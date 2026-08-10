@@ -1,0 +1,16 @@
+all: libswm backend-x11
+
+libswm:
+	cd libswm && $(MAKE)
+
+backend-x11: libswm
+	cd backend-x11 && $(MAKE)
+
+clean:
+	cd libswm && $(MAKE) clean
+	cd backend-x11 && $(MAKE) clean
+
+test: all
+	cd backend-x11/tests && unset LD_PRELOAD && bash regress.sh
+
+.PHONY: all libswm backend-x11 clean test
