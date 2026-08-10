@@ -51,10 +51,10 @@
 #include <sys/socket.h>
 
 #ifndef SWM_WM_CLASS_BAR
-#define SWM_WM_CLASS_BAR	"spectrwm-bar"
+#define SWM_WM_CLASS_BAR	"scrotwmos-bar"
 #endif
 #ifndef SWM_WM_CLASS_INSTANCE
-#define SWM_WM_CLASS_INSTANCE	"spectrwm"
+#define SWM_WM_CLASS_INSTANCE	"scrotwmos"
 #endif
 
 /* Legacy (XFontSet) vs. UTF-8 string drawing/measuring. */
@@ -857,7 +857,7 @@ bar_extra_setup(void)
 		bar_extra = true;
 		if (pipe(bar_pipe) == -1)
 			err(1, "pipe error");
-		/* Read must not block or spectrwm will hang. */
+		/* Read must not block or the WM will hang. */
 		socket_setnonblock(bar_pipe[0]);
 
 		if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)

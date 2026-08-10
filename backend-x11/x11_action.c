@@ -49,8 +49,8 @@
 #include <errno.h>
 #include <xcb/xtest.h>
 
-#ifndef SPECTRWM_VERSION
-#define SPECTRWM_VERSION	"4.0.0"
+#ifndef SWM_VERSION
+#define SWM_VERSION	"0.1.0"
 #endif
 
 /* TAILQ_FOREACH_SAFE — not in all queue.h implementations. */
@@ -3767,7 +3767,7 @@ version(struct swm_screen *s, union swm_arg *args, int flags)
 	bar_version = !bar_version;
 	if (bar_version)
 		snprintf(bar_vertext, SWM_BAR_MAX,
-		    "Version: %s", SPECTRWM_VERSION);
+		    "Version: %s", SWM_VERSION);
 	else
 		bar_vertext[0] = '\0';
 

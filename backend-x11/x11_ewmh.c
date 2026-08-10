@@ -190,7 +190,7 @@ ewmh_setup(struct swm_screen *s)
 	/* Set up _NET_SUPPORTING_WM_CHECK. */
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE,
 	    swmwin, ewmh[_NET_WM_NAME].atom, a_utf8_string,
-	    8, strlen("spectrwm"), "spectrwm");
+	    8, strlen("scrotwmos"), "scrotwmos");
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, root,
 	    a_net_wm_check, XCB_ATOM_WINDOW, 32, 1, &swmwin);
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, swmwin,

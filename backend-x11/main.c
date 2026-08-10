@@ -54,8 +54,8 @@
 #define XCB_EVENT_SENT(e)		(((e)->response_type & 0x80) != 0)
 #endif
 
-#ifndef SPECTRWM_VERSION
-#define SPECTRWM_VERSION	"4.0.0"
+#ifndef SWM_VERSION
+#define SWM_VERSION	"0.1.0"
 #endif
 
 /* Build string set by Makefile. */
@@ -309,7 +309,7 @@ sighdlr(int sig)
 /*
  * get_next_event: wrapper that handles xcb errors inline.
  * When blocking is true, waits for the next event (xcb_wait_for_event).
- * When false, polls without blocking (xcb_poll_for_queued_event).
+ * When false, polls without blocking (xcb_poll_for_event).
  */
 /*
  * Event queue for put_back_event() — allows peeking at the next event
@@ -517,7 +517,7 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: spectrwm [-c file] [-d] [-v]\n"
+	    "usage: swm-x11 [-c file] [-d] [-v]\n"
 	    "        -c FILE        load configuration file\n"
 	    "        -d             enable debug mode and logging to stderr\n"
 	    "        -v             display version information and exit\n");
@@ -548,8 +548,8 @@ main(int argc, char *argv[])
 			swm_debug = SWM_D_ALL;
 			break;
 		case 'v':
-			fprintf(stderr, "spectrwm %s Build: %s\n",
-			    SPECTRWM_VERSION, buildstr);
+			fprintf(stderr, "swm-x11 %s Build: %s\n",
+			    SWM_VERSION, buildstr);
 			exit(1);
 			break;
 		default:
@@ -558,7 +558,7 @@ main(int argc, char *argv[])
 	}
 
 	start_argv = argv;
-	warnx("Welcome to spectrwm V%s Build: %s", SPECTRWM_VERSION, buildstr);
+	warnx("Welcome to scrotwmos V%s Build: %s", SWM_VERSION, buildstr);
 	if (setlocale(LC_CTYPE, "") == NULL || setlocale(LC_TIME, "") == NULL)
 		warnx("no locale support");
 
