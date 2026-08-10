@@ -132,7 +132,7 @@ body {
 	background: rgba(0, 0, 0, 0.95);
 	border: 1px solid #008080;
 	padding: 24px;
-	z-index: 2000;
+	z-index: 4000;	/* above fullscreen windows (3000) */
 	font-size: 13px;
 	line-height: 1.8;
 	max-width: 500px;
@@ -177,6 +177,8 @@ body {
 	<button onclick="sendAction('focus_prev')">&larr;</button>
 	<button onclick="sendAction('focus_next')">&rarr;</button>
 	<button onclick="sendAction('swap_main')">swap</button>
+	<button onclick="sendAction('swap_prev')">&uarr;</button>
+	<button onclick="sendAction('swap_next')">&darr;</button>
 	<div class="sep"></div>
 	<button onclick="sendAction('cycle_layout')">layout</button>
 	<button onclick="sendAction('master_shrink')">m-</button>
@@ -185,8 +187,13 @@ body {
 	<button onclick="sendAction('master_del')">#&minus;</button>
 	<div class="sep"></div>
 	<button onclick="sendAction('float_toggle')">float</button>
+	<button onclick="sendAction('maximize_toggle')">max</button>
+	<button onclick="sendAction('fullscreen_toggle')">full</button>
+	<button onclick="sendAction('iconify')">icon</button>
+	<button onclick="sendAction('uniconify')">unic</button>
 	<button onclick="sendAction('bar_toggle')">bar</button>
 	<div class="sep"></div>
+	<button onclick="sendAction('ws_prev')">&lt;</button>
 	<button onclick="sendAction('ws_0')">1</button>
 	<button onclick="sendAction('ws_1')">2</button>
 	<button onclick="sendAction('ws_2')">3</button>
@@ -197,6 +204,8 @@ body {
 	<button onclick="sendAction('ws_7')">8</button>
 	<button onclick="sendAction('ws_8')">9</button>
 	<button onclick="sendAction('ws_9')">10</button>
+	<button onclick="sendAction('ws_next')">&gt;</button>
+	<button onclick="sendAction('ws_prior')">prior</button>
 </div>
 
 <div id="bar">
@@ -206,9 +215,9 @@ body {
 <div id="container">
 	<div id="splash">
 		<h1>scrotwmos</h1>
-		<p>Ctrl+Shift+Enter to spawn a terminal</p>
-		<p style="margin-top: 8px">Ctrl+Shift+? for keybind help</p>
-		<p style="margin-top: 4px">Ctrl+Shift+` to toggle toolbar</p>
+		<p>Mod+Enter to spawn a terminal</p>
+		<p style="margin-top: 8px">Mod+? for keybind help</p>
+		<p style="margin-top: 8px">Mod+` to toggle toolbar</p>
 	</div>
 </div>
 
@@ -227,11 +236,21 @@ body {
 	<div><span class="key">Mod+T</span> layout: vertical</div>
 	<div><span class="key">Mod+Y</span> layout: horizontal</div>
 	<div><span class="key">Mod+F</span> float toggle</div>
+	<div><span class="key">Mod+E</span> maximize toggle</div>
+	<div><span class="key">Mod+W</span> iconify</div>
 	<div><span class="key">Mod+B</span> bar toggle</div>
 	<div><span class="key">Mod+`</span> toolbar toggle</div>
 	<div style="margin-top: 8px; border-top: 1px solid #333; padding-top: 8px;">
 		<span class="key">Mod+1..9,0</span> switch workspace</div>
+	<div><span class="key">Mod+Arrow Right/Left</span> ws next/prev</div>
+	<div><span class="key">Mod+A</span> ws prior</div>
 	<div><span class="key">Mod+?</span> toggle help</div>
+	<div style="margin-top: 8px; border-top: 1px solid #333; padding-top: 8px;">
+		<span class="key" style="color:#888">Mod2 = Ctrl+Alt</span></div>
+	<div><span class="key">Mod2+J/K</span> swap next/prev</div>
+	<div><span class="key">Mod2+E</span> fullscreen toggle</div>
+	<div><span class="key">Mod2+W</span> uniconify</div>
+	<div><span class="key">Mod2+1..9,0</span> send to workspace</div>
 </div>
 
 <script src="vendor/xterm.js"></script>
@@ -304,6 +323,15 @@ function connectControl() {
 	controlWs = new WebSocket(proto + '//' + location.host, 'control');
 
 	controlWs.onopen = function() {
+		/*
+		 * Clear stale hidden windows from a previous connection.
+		 * On reconnect, the server will send fresh layout data;
+		 * hidden windows from before the disconnect are orphans.
+		 */
+		windows.forEach(function(win, id) {
+			if (win.hidden)
+				destroyWindow(id);
+		});
 		sendResize();
 	};
 
@@ -330,6 +358,12 @@ function connectControl() {
 			break;
 		case 'bar':
 			handleBar(msg);
+			break;
+		case 'hide':
+			handleHide(msg);
+			break;
+		case 'show':
+			handleShow(msg);
 			break;
 		}
 	};
@@ -388,6 +422,31 @@ function handleBar(msg) {
 	document.getElementById('bar-text').textContent = msg.text;
 }
 
+/*
+ * Hide a window without destroying it — preserves xterm.js instance
+ * and WebSocket connection so scrollback survives workspace switches.
+ */
+function handleHide(msg) {
+	var win;
+	if (msg.id === undefined) { console.error('hide: missing id'); return; }
+	win = windows.get(msg.id);
+	if (win) {
+		win.el.style.display = 'none';
+		win.hidden = true;
+	}
+}
+
+function handleShow(msg) {
+	var win;
+	if (msg.id === undefined) { console.error('show: missing id'); return; }
+	win = windows.get(msg.id);
+	if (win) {
+		win.el.style.display = '';
+		win.hidden = false;
+	}
+	/* If win doesn't exist yet, handleLayout will create it. */
+}
+
 function handleSpawn(msg) {
 	createWindow(msg.id);
 }
@@ -418,28 +477,53 @@ function handleLayout(msg) {
 		if (!win)
 			win = createWindow(winfo.id);
 
+		/* Un-hide if this window was on another workspace. */
+		if (win.hidden) {
+			win.el.style.display = '';
+			win.hidden = false;
+		}
+
 		var el = win.el;
 		var bw = cfg.border_width;
 
-		if (winfo.bordered) {
+		if (winfo.fullscreen) {
 			/*
-			 * Server sends content coordinates (layout engine
-			 * subtracted border_width).  Reconstruct the cell
-			 * coordinates so CSS border-box draws the border
-			 * in the right place — matching X11 frame behavior.
+			 * Fullscreen: cover the entire viewport, including
+			 * bar and toolbar.  position:fixed escapes the
+			 * container; z-index:3000 sits above everything.
 			 */
-			el.style.left = (winfo.x - bw) + 'px';
-			el.style.top = (winfo.y - bw) + 'px';
-			el.style.width = (winfo.w + 2 * bw) + 'px';
-			el.style.height = (winfo.h + 2 * bw) + 'px';
-			el.style.borderWidth = bw + 'px';
-			el.style.borderStyle = 'solid';
-		} else {
-			el.style.left = winfo.x + 'px';
-			el.style.top = winfo.y + 'px';
-			el.style.width = winfo.w + 'px';
-			el.style.height = winfo.h + 'px';
+			el.style.position = 'fixed';
+			el.style.left = '0';
+			el.style.top = '0';
+			el.style.width = '100vw';
+			el.style.height = '100vh';
 			el.style.borderWidth = '0';
+			el.style.zIndex = '3000';
+		} else {
+			el.style.position = 'absolute';
+			el.style.zIndex = '';
+
+			if (winfo.bordered) {
+				/*
+				 * Server sends content coordinates (layout
+				 * engine subtracted border_width).  Reconstruct
+				 * the cell coordinates so CSS border-box draws
+				 * the border in the right place — matching X11
+				 * frame behavior.
+				 */
+				el.style.left = (winfo.x - bw) + 'px';
+				el.style.top = (winfo.y - bw) + 'px';
+				el.style.width = (winfo.w + 2 * bw) + 'px';
+				el.style.height = (winfo.h + 2 * bw) + 'px';
+				el.style.borderWidth = bw + 'px';
+				el.style.borderStyle = 'solid';
+			} else {
+				el.style.left = winfo.x + 'px';
+				el.style.top = winfo.y + 'px';
+				el.style.width = winfo.w + 'px';
+				el.style.height = winfo.h + 'px';
+				el.style.borderWidth = '0';
+			}
 		}
 
 		/* Focus border — spectrwm defaults: red / #888. */
@@ -463,8 +547,9 @@ function handleLayout(msg) {
 		}
 	});
 
+	/* Destroy windows not in layout and not hidden on another ws. */
 	windows.forEach(function(win, id) {
-		if (!seen.has(id))
+		if (!seen.has(id) && !win.hidden)
 			destroyWindow(id);
 	});
 
@@ -516,6 +601,19 @@ function createWindow(id) {
 	term.attachCustomKeyEventHandler(function(ev) {
 		if (ev.ctrlKey && ev.shiftKey)
 			return false;
+		/*
+		 * Only intercept our Mod2 (Ctrl+Alt) keybinds.
+		 * Let everything else through — AltGr on European
+		 * keyboards is reported as Ctrl+Alt and must not
+		 * be swallowed or users lose @{}[]\ etc.
+		 */
+		if (ev.ctrlKey && ev.altKey) {
+			switch (ev.code) {
+			case 'KeyJ': case 'KeyK':
+			case 'KeyE': case 'KeyW':
+				return false;
+			}
+		}
 		return true;
 	});
 
@@ -564,7 +662,7 @@ function createWindow(id) {
 			sendAction('focus_win,' + id);
 	});
 
-	var win = { id: id, el: el, term: term, fitAddon: fitAddon, ws: ws };
+	var win = { id: id, el: el, term: term, fitAddon: fitAddon, ws: ws, hidden: false };
 	windows.set(id, win);
 
 	return win;
@@ -589,9 +687,56 @@ function destroyWindow(id) {
 /* --- Keybind handling (Ctrl+Shift = Mod) --------------------------------- */
 
 document.addEventListener('keydown', function(ev) {
-	if (!(ev.ctrlKey && ev.shiftKey)) return;
-
 	var handled = true;
+
+	/*
+	 * Ctrl+Shift+Alt (Mod+Alt / Mod2+Shift): send window to workspace.
+	 * Matches spectrwm MOD+Shift+N = mvws_N.
+	 */
+	if (ev.ctrlKey && ev.shiftKey && ev.altKey) {
+		switch (ev.code) {
+		case 'Digit1': sendAction('mvws_0'); break;
+		case 'Digit2': sendAction('mvws_1'); break;
+		case 'Digit3': sendAction('mvws_2'); break;
+		case 'Digit4': sendAction('mvws_3'); break;
+		case 'Digit5': sendAction('mvws_4'); break;
+		case 'Digit6': sendAction('mvws_5'); break;
+		case 'Digit7': sendAction('mvws_6'); break;
+		case 'Digit8': sendAction('mvws_7'); break;
+		case 'Digit9': sendAction('mvws_8'); break;
+		case 'Digit0': sendAction('mvws_9'); break;
+		default: handled = false; break;
+		}
+		if (handled) {
+			ev.preventDefault();
+			ev.stopPropagation();
+		}
+		return;
+	}
+
+	/*
+	 * Ctrl+Alt without Shift (Mod2): swap, fullscreen, uniconify.
+	 * Matches spectrwm MOD+Shift+key pattern (our Mod already uses
+	 * Shift, so Ctrl+Alt serves as the secondary modifier).
+	 */
+	if (ev.ctrlKey && ev.altKey && !ev.shiftKey) {
+		/* Use ev.code to avoid AltGr composition issues. */
+		switch (ev.code) {
+		case 'KeyJ': sendAction('swap_next'); break;
+		case 'KeyK': sendAction('swap_prev'); break;
+		case 'KeyE': sendAction('fullscreen_toggle'); break;
+		case 'KeyW': sendAction('uniconify'); break;
+		default: handled = false; break;
+		}
+		if (handled) {
+			ev.preventDefault();
+			ev.stopPropagation();
+		}
+		return;
+	}
+
+	/* Ctrl+Shift (Mod): primary keybinds. */
+	if (!(ev.ctrlKey && ev.shiftKey)) return;
 
 	switch (ev.key) {
 	case 'Enter':
@@ -633,8 +778,23 @@ document.addEventListener('keydown', function(ev) {
 	case 'F':
 		sendAction('float_toggle');
 		break;
+	case 'E':
+		sendAction('maximize_toggle');
+		break;
+	case 'W':
+		sendAction('iconify');
+		break;
 	case 'B':
 		sendAction('bar_toggle');
+		break;
+	case 'A':
+		sendAction('ws_prior');
+		break;
+	case 'ArrowRight':
+		sendAction('ws_next');
+		break;
+	case 'ArrowLeft':
+		sendAction('ws_prev');
 		break;
 	case '~': case '`':
 		toggleToolbar();

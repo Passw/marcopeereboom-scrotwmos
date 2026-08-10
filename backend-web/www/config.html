@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+
+  Permission to use, copy, modify, and distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrotwmos config</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+	background: #000;
+	color: #a0a0a0;
+	font-family: monospace;
+	font-size: 14px;
+	line-height: 1.6;
+	padding: 16px;
+}
+
+h1 {
+	color: #a0a0a0;
+	font-size: 20px;
+	margin-bottom: 4px;
+}
+
+.subtitle {
+	color: #555;
+	font-size: 12px;
+	margin-bottom: 16px;
+}
+
+/* Connection status indicator. */
+#status {
+	position: fixed;
+	top: 8px;
+	right: 16px;
+	font-size: 12px;
+}
+
+#status .dot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	margin-right: 4px;
+	vertical-align: middle;
+}
+
+#status .dot.connected { background: #008080; }
+#status .dot.disconnected { background: #800000; }
+
+/* Top-level action bar. */
+.actions {
+	margin-bottom: 20px;
+	display: flex;
+	gap: 8px;
+}
+
+button {
+	background: #111;
+	color: #a0a0a0;
+	border: 1px solid #333;
+	padding: 4px 12px;
+	font-family: monospace;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+button:hover {
+	background: #222;
+	color: #ccc;
+	border-color: #555;
+}
+
+button:active {
+	background: #333;
+}
+
+button.primary {
+	border-color: #008080;
+	color: #008080;
+}
+
+button.primary:hover {
+	background: #003333;
+	color: #00b0b0;
+}
+
+button.danger {
+	border-color: #800000;
+	color: #800000;
+}
+
+button.danger:hover {
+	background: #330000;
+	color: #cc0000;
+}
+
+/* Category sections. */
+.category {
+	margin-bottom: 24px;
+	border: 1px solid #222;
+}
+
+.category-header {
+	background: #111;
+	padding: 6px 10px;
+	color: #008080;
+	font-size: 14px;
+	border-bottom: 1px solid #222;
+	cursor: pointer;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+}
+
+.category-header:hover {
+	background: #1a1a1a;
+}
+
+.category-header .toggle {
+	color: #555;
+	font-size: 12px;
+}
+
+.category-body {
+	padding: 0;
+}
+
+.category-body.collapsed {
+	display: none;
+}
+
+/* Individual config rows. */
+.config-row {
+	display: flex;
+	align-items: center;
+	padding: 4px 10px;
+	border-bottom: 1px solid #111;
+}
+
+.config-row:last-child {
+	border-bottom: none;
+}
+
+.config-row:hover {
+	background: #0a0a0a;
+}
+
+.config-key {
+	width: 240px;
+	flex-shrink: 0;
+	color: #c0c0c0;
+	font-size: 13px;
+}
+
+.config-value {
+	flex: 1;
+	margin: 0 8px;
+}
+
+.config-value input[type="text"],
+.config-value input[type="number"] {
+	background: #111;
+	color: #a0a0a0;
+	border: 1px solid #333;
+	padding: 2px 6px;
+	font-family: monospace;
+	font-size: 13px;
+	width: 200px;
+}
+
+.config-value input:focus {
+	border-color: #008080;
+	outline: none;
+}
+
+.config-value input.modified {
+	border-color: #806000;
+	color: #e0c060;
+}
+
+.config-value input.saved {
+	border-color: #006000;
+}
+
+.config-value input.error {
+	border-color: #800000;
+}
+
+/* Boolean toggle styled as a checkbox. */
+.config-value label {
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+}
+
+.config-value input[type="checkbox"] {
+	-webkit-appearance: none;
+	-moz-appearance: none;
+	appearance: none;
+	width: 14px;
+	height: 14px;
+	border: 1px solid #333;
+	background: #111;
+	cursor: pointer;
+	vertical-align: middle;
+	position: relative;
+}
+
+.config-value input[type="checkbox"]:checked {
+	background: #003333;
+	border-color: #008080;
+}
+
+.config-value input[type="checkbox"]:checked::after {
+	content: "";
+	position: absolute;
+	left: 3px;
+	top: 1px;
+	width: 4px;
+	height: 8px;
+	border: solid #008080;
+	border-width: 0 2px 2px 0;
+	transform: rotate(45deg);
+}
+
+.config-desc {
+	color: #555;
+	font-size: 11px;
+	flex: 1;
+	min-width: 200px;
+}
+
+.config-save {
+	flex-shrink: 0;
+	margin-left: 8px;
+}
+
+.config-save button {
+	font-size: 11px;
+	padding: 1px 8px;
+}
+
+/* Toast notifications. */
+#toast {
+	position: fixed;
+	bottom: 16px;
+	right: 16px;
+	background: #111;
+	border: 1px solid #008080;
+	color: #a0a0a0;
+	padding: 8px 16px;
+	font-size: 12px;
+	display: none;
+	z-index: 100;
+}
+
+#toast.error {
+	border-color: #800000;
+	color: #cc0000;
+}
+
+/* Back link. */
+.back-link {
+	display: inline-block;
+	margin-bottom: 12px;
+	color: #008080;
+	text-decoration: none;
+	font-size: 12px;
+}
+
+.back-link:hover {
+	color: #00b0b0;
+}
+
+/* Color swatch preview. */
+.color-preview {
+	display: inline-block;
+	width: 14px;
+	height: 14px;
+	border: 1px solid #333;
+	vertical-align: middle;
+	margin-left: 6px;
+}
+</style>
+</head>
+<body>
+
+<a href="/" class="back-link">&larr; back to scrotwmos</a>
+
+<h1>scrotwmos config</h1>
+<p class="subtitle">spectrwm-compatible configuration &mdash; changes apply immediately</p>
+
+<div id="status">
+	<span class="dot disconnected" id="status-dot"></span>
+	<span id="status-text">disconnected</span>
+</div>
+
+<div class="actions">
+	<button class="primary" id="btn-save-all">Save All Modified</button>
+	<button id="btn-refresh">Refresh</button>
+	<button class="danger" id="btn-reset">Reset to Defaults</button>
+</div>
+
+<div id="config-container"></div>
+
+<div id="toast"></div>
+
+<script>
+'use strict';
+
+/* --- Config schema ------------------------------------------------------- */
+
+/*
+ * Each entry defines a config key, its type, default value, category,
+ * and human description.  Types: 'int', 'bool', 'string', 'color'.
+ *
+ * Order within each category matches spectrwm.conf convention.
+ */
+var CONFIG_SCHEMA = [
+	/* Appearance */
+	{ key: 'border_width',       type: 'int',    dflt: '1',        cat: 'appearance', desc: 'Window border width in pixels.' },
+	{ key: 'color_focus',        type: 'color',  dflt: 'red',      cat: 'appearance', desc: 'Focused window border color.' },
+	{ key: 'color_unfocus',      type: 'color',  dflt: '#888888',  cat: 'appearance', desc: 'Unfocused window border color.' },
+	{ key: 'disable_border',     type: 'bool',   dflt: '0',        cat: 'appearance', desc: 'Remove border when only one tiled window.' },
+
+	/* Layout */
+	{ key: 'tile_gap',           type: 'int',    dflt: '0',        cat: 'layout',     desc: 'Gap between tiled windows in pixels.' },
+	{ key: 'region_padding',     type: 'int',    dflt: '0',        cat: 'layout',     desc: 'Padding around the screen edge in pixels.' },
+	{ key: 'maximize_hide_bar',  type: 'bool',   dflt: '0',        cat: 'layout',     desc: 'Hide bar when a window is maximized.' },
+
+	/* Bar */
+	{ key: 'bar_enabled',        type: 'bool',   dflt: '1',        cat: 'bar',        desc: 'Show status bar.' },
+	{ key: 'bar_border_width',   type: 'int',    dflt: '1',        cat: 'bar',        desc: 'Bar border width in pixels.' },
+	{ key: 'bar_color',          type: 'color',  dflt: 'black',    cat: 'bar',        desc: 'Bar background color.' },
+	{ key: 'bar_font_color',     type: 'color',  dflt: '#a0a0a0',  cat: 'bar',        desc: 'Bar text color.' },
+	{ key: 'bar_border_color',   type: 'color',  dflt: '#008080',  cat: 'bar',        desc: 'Bar border color.' },
+	{ key: 'clock_enabled',      type: 'bool',   dflt: '1',        cat: 'bar',        desc: 'Show clock in the status bar.' },
+	{ key: 'clock_format',       type: 'string', dflt: '%a %b %d %R %Z %Y', cat: 'bar', desc: 'Clock strftime(3) format string.' },
+	{ key: 'stack_enabled',      type: 'bool',   dflt: '1',        cat: 'bar',        desc: 'Show stack layout indicator in bar.' },
+	{ key: 'window_class_enabled',    type: 'bool', dflt: '1',     cat: 'bar',        desc: 'Show window class in the status bar.' },
+	{ key: 'window_instance_enabled', type: 'bool', dflt: '1',     cat: 'bar',        desc: 'Show window instance in the status bar.' },
+	{ key: 'window_name_enabled',     type: 'bool', dflt: '0',     cat: 'bar',        desc: 'Show window name in the status bar.' },
+
+	/* Workspaces */
+	{ key: 'workspace_limit',    type: 'int',    dflt: '10',       cat: 'workspaces', desc: 'Number of workspaces (1-22).' },
+	{ key: 'cycle_empty',        type: 'bool',   dflt: '0',        cat: 'workspaces', desc: 'Include empty workspaces when cycling.' },
+	{ key: 'cycle_visible',      type: 'bool',   dflt: '0',        cat: 'workspaces', desc: 'Include visible workspaces when cycling.' }
+];
+
+var CATEGORIES = [
+	{ id: 'appearance', label: 'Appearance' },
+	{ id: 'layout',     label: 'Layout' },
+	{ id: 'bar',        label: 'Status Bar' },
+	{ id: 'workspaces', label: 'Workspaces' }
+];
+
+/* --- State --------------------------------------------------------------- */
+
+var controlWs = null;
+var currentValues = {};   /* key -> last-known server value */
+var inputElements = {};   /* key -> input DOM element */
+var toastTimer = null;
+
+/* --- DOM construction ---------------------------------------------------- */
+
+function buildUI() {
+	var container = document.getElementById('config-container');
+	var i, j, cat, schema, row, body;
+
+	for (i = 0; i < CATEGORIES.length; i++) {
+		cat = CATEGORIES[i];
+
+		var section = document.createElement('div');
+		section.className = 'category';
+
+		var header = document.createElement('div');
+		header.className = 'category-header';
+		header.setAttribute('data-cat', cat.id);
+
+		var headerLabel = document.createElement('span');
+		headerLabel.textContent = cat.label;
+		header.appendChild(headerLabel);
+
+		var toggle = document.createElement('span');
+		toggle.className = 'toggle';
+		toggle.textContent = '[-]';
+		header.appendChild(toggle);
+
+		header.addEventListener('click', (function(catId) {
+			return function() { toggleCategory(catId); };
+		})(cat.id));
+
+		section.appendChild(header);
+
+		body = document.createElement('div');
+		body.className = 'category-body';
+		body.id = 'cat-' + cat.id;
+
+		for (j = 0; j < CONFIG_SCHEMA.length; j++) {
+			schema = CONFIG_SCHEMA[j];
+			if (schema.cat !== cat.id)
+				continue;
+			row = buildRow(schema);
+			body.appendChild(row);
+		}
+
+		section.appendChild(body);
+		container.appendChild(section);
+	}
+}
+
+function buildRow(schema) {
+	var row = document.createElement('div');
+	row.className = 'config-row';
+	row.id = 'row-' + schema.key;
+
+	/* Key label. */
+	var keyEl = document.createElement('div');
+	keyEl.className = 'config-key';
+	keyEl.textContent = schema.key;
+	row.appendChild(keyEl);
+
+	/* Value input. */
+	var valEl = document.createElement('div');
+	valEl.className = 'config-value';
+
+	var input;
+
+	if (schema.type === 'bool') {
+		var lbl = document.createElement('label');
+		input = document.createElement('input');
+		input.type = 'checkbox';
+		input.id = 'input-' + schema.key;
+		input.checked = (schema.dflt === '1');
+
+		var lblText = document.createElement('span');
+		lblText.textContent = input.checked ? 'enabled' : 'disabled';
+		lblText.id = 'lbl-' + schema.key;
+
+		input.addEventListener('change', (function(key, span) {
+			return function() {
+				span.textContent = this.checked ? 'enabled' : 'disabled';
+				markModified(key);
+			};
+		})(schema.key, lblText));
+
+		lbl.appendChild(input);
+		lbl.appendChild(lblText);
+		valEl.appendChild(lbl);
+	} else {
+		input = document.createElement('input');
+		input.type = (schema.type === 'int') ? 'number' : 'text';
+		input.id = 'input-' + schema.key;
+		input.value = schema.dflt;
+
+		if (schema.type === 'int') {
+			input.min = '0';
+			if (schema.key === 'workspace_limit') {
+				input.min = '1';
+				input.max = '22';
+			}
+		}
+
+		input.addEventListener('input', (function(key) {
+			return function() { markModified(key); };
+		})(schema.key));
+
+		input.addEventListener('keydown', (function(key) {
+			return function(ev) {
+				if (ev.key === 'Enter') {
+					ev.preventDefault();
+					saveOne(key);
+				}
+			};
+		})(schema.key));
+
+		valEl.appendChild(input);
+
+		/* Color swatch for color fields. */
+		if (schema.type === 'color') {
+			var swatch = document.createElement('span');
+			swatch.className = 'color-preview';
+			swatch.id = 'swatch-' + schema.key;
+			swatch.style.background = schema.dflt;
+			valEl.appendChild(swatch);
+		}
+	}
+
+	inputElements[schema.key] = input;
+	row.appendChild(valEl);
+
+	/* Description. */
+	var descEl = document.createElement('div');
+	descEl.className = 'config-desc';
+	descEl.textContent = schema.desc;
+	row.appendChild(descEl);
+
+	/* Per-row save button. */
+	var saveEl = document.createElement('div');
+	saveEl.className = 'config-save';
+	var btn = document.createElement('button');
+	btn.textContent = 'save';
+	btn.addEventListener('click', (function(key) {
+		return function() { saveOne(key); };
+	})(schema.key));
+	saveEl.appendChild(btn);
+	row.appendChild(saveEl);
+
+	return row;
+}
+
+/* --- Category toggle ----------------------------------------------------- */
+
+function toggleCategory(catId) {
+	var body = document.getElementById('cat-' + catId);
+	var headers, i, toggle;
+
+	if (!body)
+		return;
+
+	body.classList.toggle('collapsed');
+
+	/* Update the toggle indicator. */
+	headers = document.querySelectorAll('.category-header');
+	for (i = 0; i < headers.length; i++) {
+		if (headers[i].getAttribute('data-cat') === catId) {
+			toggle = headers[i].querySelector('.toggle');
+			if (toggle) {
+				toggle.textContent =
+				    body.classList.contains('collapsed') ? '[+]' : '[-]';
+			}
+			break;
+		}
+	}
+}
+
+/* --- Value tracking ------------------------------------------------------ */
+
+function getInputValue(key) {
+	var input = inputElements[key];
+	var schema = findSchema(key);
+
+	if (!input || !schema)
+		return '';
+
+	if (schema.type === 'bool')
+		return input.checked ? '1' : '0';
+
+	return input.value;
+}
+
+function setInputValue(key, val) {
+	var input = inputElements[key];
+	var schema = findSchema(key);
+
+	if (!input || !schema)
+		return;
+
+	if (schema.type === 'bool') {
+		input.checked = (val === '1' || val === 'true' || val === true);
+		var lbl = document.getElementById('lbl-' + key);
+		if (lbl)
+			lbl.textContent = input.checked ? 'enabled' : 'disabled';
+	} else {
+		input.value = val;
+	}
+
+	/* Update color swatch. */
+	if (schema.type === 'color') {
+		var swatch = document.getElementById('swatch-' + key);
+		if (swatch)
+			swatch.style.background = val;
+	}
+
+	input.classList.remove('modified', 'saved', 'error');
+	currentValues[key] = String(val);
+}
+
+function markModified(key) {
+	var input = inputElements[key];
+	var schema = findSchema(key);
+
+	if (!input)
+		return;
+
+	input.classList.remove('saved', 'error');
+
+	var current = getInputValue(key);
+	if (current !== currentValues[key]) {
+		input.classList.add('modified');
+	} else {
+		input.classList.remove('modified');
+	}
+
+	/* Live-update color swatch. */
+	if (schema && schema.type === 'color') {
+		var swatch = document.getElementById('swatch-' + key);
+		if (swatch)
+			swatch.style.background = current;
+	}
+}
+
+function findSchema(key) {
+	var i;
+	for (i = 0; i < CONFIG_SCHEMA.length; i++) {
+		if (CONFIG_SCHEMA[i].key === key)
+			return CONFIG_SCHEMA[i];
+	}
+	return null;
+}
+
+/* --- WebSocket ----------------------------------------------------------- */
+
+function connect() {
+	var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+	controlWs = new WebSocket(proto + '//' + location.host, 'control');
+
+	controlWs.onopen = function() {
+		setStatus(true);
+		requestDump();
+	};
+
+	controlWs.onmessage = function(ev) {
+		var msg;
+		try {
+			msg = JSON.parse(ev.data);
+		} catch (e) {
+			/* Malformed JSON from server; disconnect. */
+			controlWs.close();
+			return;
+		}
+		handleMessage(msg);
+	};
+
+	controlWs.onclose = function() {
+		setStatus(false);
+		setTimeout(connect, 2000);
+	};
+
+	controlWs.onerror = function() {
+		controlWs.close();
+	};
+}
+
+function wsSend(obj) {
+	if (controlWs && controlWs.readyState === WebSocket.OPEN) {
+		controlWs.send(JSON.stringify(obj));
+		return true;
+	}
+	showToast('Not connected to server', true);
+	return false;
+}
+
+function setStatus(connected) {
+	var dot = document.getElementById('status-dot');
+	var txt = document.getElementById('status-text');
+
+	if (connected) {
+		dot.className = 'dot connected';
+		txt.textContent = 'connected';
+	} else {
+		dot.className = 'dot disconnected';
+		txt.textContent = 'disconnected';
+	}
+}
+
+/* --- Protocol handlers --------------------------------------------------- */
+
+function handleMessage(msg) {
+	if (typeof msg.type !== 'string')
+		return;
+
+	switch (msg.type) {
+	case 'config_dump':
+		handleConfigDump(msg);
+		break;
+	case 'config_ack':
+		handleConfigAck(msg);
+		break;
+	case 'config_error':
+		handleConfigError(msg);
+		break;
+	case 'config':
+		/*
+		 * The existing 'config' message from the main UI.
+		 * Extract values we care about.
+		 */
+		handleLegacyConfig(msg);
+		break;
+	default:
+		/* Ignore messages meant for the main UI (layout, spawn, etc). */
+		break;
+	}
+}
+
+function handleConfigDump(msg) {
+	var values = msg.values;
+	var key;
+
+	if (typeof values !== 'object' || values === null)
+		return;
+
+	for (key in values) {
+		if (values.hasOwnProperty(key) && inputElements.hasOwnProperty(key)) {
+			setInputValue(key, String(values[key]));
+		}
+	}
+
+	showToast('Config loaded from server');
+}
+
+function handleConfigAck(msg) {
+	var key = msg.key;
+	var input;
+
+	if (typeof key !== 'string')
+		return;
+
+	input = inputElements[key];
+	if (input) {
+		input.classList.remove('modified');
+		input.classList.add('saved');
+		currentValues[key] = getInputValue(key);
+
+		/* Clear saved indicator after 2 seconds. */
+		setTimeout(function() {
+			input.classList.remove('saved');
+		}, 2000);
+	}
+}
+
+function handleConfigError(msg) {
+	var key = msg.key;
+	var input;
+
+	if (typeof key === 'string') {
+		input = inputElements[key];
+		if (input) {
+			input.classList.remove('modified');
+			input.classList.add('error');
+		}
+	}
+
+	showToast('Error: ' + (msg.message || 'unknown'), true);
+}
+
+/*
+ * Handle the legacy 'config' message that the main UI uses.
+ * Pull out values we know about.
+ */
+function handleLegacyConfig(msg) {
+	if (msg.border_width !== undefined)
+		setInputValue('border_width', String(msg.border_width));
+	if (msg.tile_gap !== undefined)
+		setInputValue('tile_gap', String(msg.tile_gap));
+	if (msg.bar_border_width !== undefined)
+		setInputValue('bar_border_width', String(msg.bar_border_width));
+	if (msg.bar_enabled !== undefined)
+		setInputValue('bar_enabled', msg.bar_enabled ? '1' : '0');
+}
+
+/* --- Actions ------------------------------------------------------------- */
+
+function requestDump() {
+	wsSend({ type: 'config_dump' });
+}
+
+function saveOne(key) {
+	var val = getInputValue(key);
+
+	if (val === currentValues[key]) {
+		showToast(key + ': unchanged');
+		return;
+	}
+
+	wsSend({ type: 'config_set', key: key, value: val });
+}
+
+function saveAll() {
+	var i, key, val, count;
+
+	count = 0;
+	for (i = 0; i < CONFIG_SCHEMA.length; i++) {
+		key = CONFIG_SCHEMA[i].key;
+		val = getInputValue(key);
+
+		if (val !== currentValues[key]) {
+			wsSend({ type: 'config_set', key: key, value: val });
+			count++;
+		}
+	}
+
+	if (count === 0)
+		showToast('No modified values');
+	else
+		showToast('Sent ' + count + ' change' + (count > 1 ? 's' : ''));
+}
+
+function resetDefaults() {
+	/* Require explicit confirmation. */
+	var overlay = document.createElement('div');
+	overlay.style.cssText =
+	    'position:fixed;top:0;left:0;right:0;bottom:0;' +
+	    'background:rgba(0,0,0,0.8);z-index:200;' +
+	    'display:flex;align-items:center;justify-content:center;';
+
+	var box = document.createElement('div');
+	box.style.cssText =
+	    'background:#111;border:1px solid #800000;padding:20px;' +
+	    'text-align:center;max-width:400px;';
+
+	var msg = document.createElement('p');
+	msg.textContent = 'Reset all config values to spectrwm defaults?';
+	msg.style.marginBottom = '16px';
+	box.appendChild(msg);
+
+	var btnYes = document.createElement('button');
+	btnYes.className = 'danger';
+	btnYes.textContent = 'Reset';
+	btnYes.style.marginRight = '8px';
+	btnYes.addEventListener('click', function() {
+		document.body.removeChild(overlay);
+		wsSend({ type: 'config_reset' });
+	});
+	box.appendChild(btnYes);
+
+	var btnNo = document.createElement('button');
+	btnNo.textContent = 'Cancel';
+	btnNo.addEventListener('click', function() {
+		document.body.removeChild(overlay);
+	});
+	box.appendChild(btnNo);
+
+	overlay.appendChild(box);
+	document.body.appendChild(overlay);
+}
+
+/* --- Toast notifications ------------------------------------------------- */
+
+function showToast(msg, isError) {
+	var el = document.getElementById('toast');
+
+	if (toastTimer) {
+		clearTimeout(toastTimer);
+		toastTimer = null;
+	}
+
+	el.textContent = msg;
+	el.className = isError ? 'error' : '';
+	el.style.display = 'block';
+
+	toastTimer = setTimeout(function() {
+		el.style.display = 'none';
+		toastTimer = null;
+	}, 3000);
+}
+
+/* --- Init ---------------------------------------------------------------- */
+
+/* Event delegation for top-level action buttons. */
+document.getElementById('btn-save-all').addEventListener('click', saveAll);
+document.getElementById('btn-refresh').addEventListener('click', requestDump);
+document.getElementById('btn-reset').addEventListener('click', resetDefaults);
+
+buildUI();
+connect();
+
+</script>
+</body>
+</html>

@@ -25,6 +25,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libwebsockets.h>
@@ -106,6 +107,8 @@ void		 term_resize(struct web_win *, int, int);
 void		 send_layout(void);
 void		 send_spawn(int);
 void		 send_destroy(int);
+void		 send_hide(int);
+void		 send_show(int);
 void		 do_stack(void);
 struct web_win	*find_web_win(int);
 

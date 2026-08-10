@@ -51,6 +51,7 @@ static struct lws_context	*ws_ctx;
 static int			 screen_w = WEB_DEFAULT_WIDTH;
 static int			 screen_h = WEB_DEFAULT_HEIGHT;
 static int			 listen_port = WEB_DEFAULT_PORT;
+static time_t			 last_bar_time;
 
 /* Control message queue (FIFO, drained in WRITEABLE). */
 struct ctrl_msg {
@@ -184,10 +185,11 @@ send_layout(void)
 		first = 0;
 		n = snprintf(p, rem,
 		    "{\"id\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,"
-		    "\"bordered\":%s,\"focused\":%s}",
+		    "\"bordered\":%s,\"focused\":%s,\"fullscreen\":%s}",
 		    ww->id, X(w), Y(w), WIDTH(w), HEIGHT(w),
 		    w->bordered ? "true" : "false",
-		    win_focused(w) ? "true" : "false");
+		    win_focused(w) ? "true" : "false",
+		    FULLSCREEN(w) ? "true" : "false");
 		if (n >= rem)
 			return;
 		p += n;
@@ -209,7 +211,9 @@ send_spawn(int id)
 	int	n;
 
 	n = snprintf(buf, sizeof(buf), "{\"type\":\"spawn\",\"id\":%d}", id);
-	ctrl_queue(buf, n);
+	if (n < 0 || (size_t)n >= sizeof(buf))
+		return;
+	ctrl_queue(buf, (size_t)n);
 }
 
 void
@@ -219,7 +223,39 @@ send_destroy(int id)
 	int	n;
 
 	n = snprintf(buf, sizeof(buf), "{\"type\":\"destroy\",\"id\":%d}", id);
-	ctrl_queue(buf, n);
+	if (n < 0 || (size_t)n >= sizeof(buf))
+		return;
+	ctrl_queue(buf, (size_t)n);
+}
+
+/*
+ * Hide/show a window in the browser without destroying it.
+ * Used for workspace switching and iconify — preserves the browser-side
+ * terminal instance (scrollback, WebSocket connection) so switching back
+ * is instant.
+ */
+void
+send_hide(int id)
+{
+	char	buf[128];
+	int	n;
+
+	n = snprintf(buf, sizeof(buf), "{\"type\":\"hide\",\"id\":%d}", id);
+	if (n < 0 || (size_t)n >= sizeof(buf))
+		return;
+	ctrl_queue(buf, (size_t)n);
+}
+
+void
+send_show(int id)
+{
+	char	buf[128];
+	int	n;
+
+	n = snprintf(buf, sizeof(buf), "{\"type\":\"show\",\"id\":%d}", id);
+	if (n < 0 || (size_t)n >= sizeof(buf))
+		return;
+	ctrl_queue(buf, (size_t)n);
 }
 
 /*
@@ -336,7 +372,6 @@ action_switch_ws(int ws_idx)
 	struct swm_region	*r = s->r;
 	struct swm_workspace	*ws, *old_ws;
 	struct swm_win		*w;
-	struct web_win		*ww;
 
 	ws = get_workspace(s, ws_idx);
 	if (ws == NULL || r == NULL)
@@ -352,21 +387,20 @@ action_switch_ws(int ws_idx)
 	warnx("switch workspace: %d -> %d", old_ws->idx + 1, ws_idx + 1);
 
 	/*
-	 * Tell the browser to destroy windows from the old workspace.
-	 * These aren't really destroyed — just hidden from the browser.
+	 * Hide windows from the old workspace.  The browser keeps the
+	 * xterm.js instances and WebSocket connections alive so
+	 * scrollback is preserved when switching back.
 	 */
 	TAILQ_FOREACH(w, &old_ws->winlist, entry) {
-		ww = WEB_WIN(w);
-		send_destroy(ww->id);
-		/*
-		 * Detach the terminal WebSocket.  The browser will close
-		 * the xterm.js instance; when the user switches back, the
-		 * layout message will trigger re-creation.
-		 */
+		if (!HIDDEN(w))
+			send_hide(WEB_WIN(w)->id);
 	}
 
 	/* Detach old workspace from region. */
 	old_ws->r = NULL;
+
+	/* Track prior workspace for ws_prior action. */
+	r->ws_prior = old_ws;
 
 	/* Attach new workspace. */
 	r->ws = ws;
@@ -376,14 +410,13 @@ action_switch_ws(int ws_idx)
 	set_focus(s, ws->focus);
 
 	/*
-	 * Tell the browser to spawn windows for the new workspace.
-	 * The layout message (sent by the dirty-layout handler) will
-	 * position them; the browser creates xterm.js instances and
-	 * re-attaches terminal WebSockets.
+	 * Show windows for the new workspace.  If a window has never
+	 * been seen by the browser, handleLayout will create it via
+	 * createWindow() when the layout message arrives.
 	 */
 	TAILQ_FOREACH(w, &ws->winlist, entry) {
-		ww = WEB_WIN(w);
-		send_spawn(ww->id);
+		if (!HIDDEN(w))
+			send_show(WEB_WIN(w)->id);
 	}
 
 	layout_dirty = 1;
@@ -612,6 +645,269 @@ action_float_toggle(void)
 	layout_dirty = 1;
 }
 
+static void
+action_swap_next(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*sw, *w;
+	struct swm_win_list	*wl;
+
+	if (s->focus == NULL || FULLSCREEN(s->focus))
+		return;
+
+	sw = s->focus;
+	wl = &sw->ws->winlist;
+
+	/* Find next non-hidden window (matching spectrwm swapwin). */
+	w = TAILQ_NEXT(sw, entry);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_NEXT(w, entry);
+
+	TAILQ_REMOVE(wl, sw, entry);
+	if (w == NULL)
+		TAILQ_INSERT_HEAD(wl, sw, entry);	/* wrap to head */
+	else
+		TAILQ_INSERT_AFTER(wl, w, sw, entry);
+
+	layout_dirty = 1;
+}
+
+static void
+action_swap_prev(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*sw, *w;
+	struct swm_win_list	*wl;
+
+	if (s->focus == NULL || FULLSCREEN(s->focus))
+		return;
+
+	sw = s->focus;
+	wl = &sw->ws->winlist;
+
+	/* Find previous non-hidden window (matching spectrwm swapwin). */
+	w = TAILQ_PREV(sw, swm_win_list, entry);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_PREV(w, swm_win_list, entry);
+
+	TAILQ_REMOVE(wl, sw, entry);
+	if (w == NULL)
+		TAILQ_INSERT_TAIL(wl, sw, entry);	/* wrap to tail */
+	else
+		TAILQ_INSERT_BEFORE(w, sw, entry);
+
+	layout_dirty = 1;
+}
+
+static void
+action_ws_next(void)
+{
+	struct swm_region	*r = wscr.base.r;
+	int			 next_idx;
+
+	extern int	workspace_limit;
+
+	if (r == NULL || r->ws == NULL)
+		return;
+
+	next_idx = (r->ws->idx + 1) % workspace_limit;
+	action_switch_ws(next_idx);
+}
+
+static void
+action_ws_prev(void)
+{
+	struct swm_region	*r = wscr.base.r;
+	int			 prev_idx;
+
+	extern int	workspace_limit;
+
+	if (r == NULL || r->ws == NULL)
+		return;
+
+	prev_idx = (r->ws->idx + workspace_limit - 1) % workspace_limit;
+	action_switch_ws(prev_idx);
+}
+
+static void
+action_ws_prior(void)
+{
+	struct swm_region	*r = wscr.base.r;
+
+	if (r == NULL || r->ws_prior == NULL)
+		return;
+
+	action_switch_ws(r->ws_prior->idx);
+}
+
+/*
+ * Send focused window to a different workspace.
+ * Matches spectrwm send_to_ws() / win_to_ws().
+ */
+static void
+action_mvws(int ws_idx)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws, *old_ws;
+	struct swm_win		*w, *nfw;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	old_ws = w->ws;
+	ws = get_workspace(s, ws_idx);
+	if (ws == NULL || old_ws == ws)
+		return;
+
+	/* Browser CSS handles bar space; don't double-count. */
+	ws->bar_enabled = false;
+
+	/* Find next window to focus on old workspace. */
+	nfw = get_focus_other(w);
+
+	/* Move window from old workspace to new. */
+	TAILQ_REMOVE(&old_ws->winlist, w, entry);
+	TAILQ_INSERT_TAIL(&ws->winlist, w, entry);
+	w->ws = ws;
+
+	/* Set focus on new workspace. */
+	ws->focus = w;
+
+	/* Update focus on old workspace. */
+	if (old_ws->focus == w)
+		old_ws->focus = nfw;
+	set_focus(s, nfw);
+	set_ws_focus(old_ws, nfw);
+
+	/* Hide the moved window in the browser. */
+	send_hide(WEB_WIN(w)->id);
+
+	layout_dirty = 1;
+}
+
+/*
+ * Toggle fullscreen on focused window.
+ * Matches spectrwm fullscreen_toggle() — entering fullscreen clears
+ * maximize; the browser renders the window over the entire viewport.
+ */
+static void
+action_fullscreen_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w = s->focus;
+
+	if (w == NULL)
+		return;
+
+	w->ewmh_flags ^= SWM_F_FULLSCREEN;
+
+	/* Entering fullscreen clears maximize (matching spectrwm). */
+	if (FULLSCREEN(w))
+		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
+
+	layout_dirty = 1;
+}
+
+/*
+ * Toggle maximize on focused window.
+ * Matches spectrwm maximize_toggle() — skips fullscreen windows.
+ */
+static void
+action_maximize_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w = s->focus;
+
+	if (w == NULL || FULLSCREEN(w))
+		return;
+
+	w->ewmh_flags ^= SWM_F_MAXIMIZED;
+	layout_dirty = 1;
+}
+
+/*
+ * Iconify (minimize) the focused window.
+ * Matches spectrwm iconify() — sets HIDDEN flag, adds to iconified
+ * list, focuses the next window.
+ */
+static void
+action_iconify(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w, *nfw;
+
+	w = s->focus;
+	if (w == NULL)
+		return;
+
+	/* Find next window to focus. */
+	nfw = get_focus_other(w);
+
+	/* Set HIDDEN flag. */
+	w->ewmh_flags |= SWM_F_HIDDEN;
+
+	/* Add to iconified list. */
+	TAILQ_INSERT_HEAD(&s->iconified, w, iconify_entry);
+
+	/*
+	 * Update focus.  set_ws_focus() returns early when nfw is NULL,
+	 * so explicitly clear ws->focus to avoid a dangling pointer
+	 * when this was the last window on the workspace.
+	 */
+	if (w->ws->focus == w)
+		w->ws->focus = nfw;
+	set_focus(s, nfw);
+	if (nfw)
+		set_ws_focus(w->ws, nfw);
+
+	/* Tell browser to hide the window. */
+	send_hide(WEB_WIN(w)->id);
+
+	layout_dirty = 1;
+}
+
+/*
+ * Uniconify (restore) the most recently iconified window on the
+ * current workspace.  Matches spectrwm uniconify_quick().
+ */
+static void
+action_uniconify(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	struct swm_win		*w;
+
+	if (wscr.base.r == NULL)
+		return;
+
+	ws = wscr.base.r->ws;
+
+	/* Find first iconified window on current workspace. */
+	TAILQ_FOREACH(w, &s->iconified, iconify_entry) {
+		if (w->ws == ws)
+			break;
+	}
+
+	if (w == NULL)
+		return;
+
+	/* Clear HIDDEN flag. */
+	w->ewmh_flags &= ~SWM_F_HIDDEN;
+
+	/* Remove from iconified list. */
+	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
+
+	/* Focus the restored window. */
+	set_focus(s, w);
+	set_ws_focus(ws, w);
+
+	/* Tell browser to show the window. */
+	send_show(WEB_WIN(w)->id);
+
+	layout_dirty = 1;
+}
+
 /* --- Handle incoming control messages ------------------------------------ */
 
 static void
@@ -663,6 +959,18 @@ handle_control_msg(const char *msg, size_t len)
 			action_layout_horizontal();
 		else if (strcmp(action, "float_toggle") == 0)
 			action_float_toggle();
+		else if (strcmp(action, "swap_next") == 0)
+			action_swap_next();
+		else if (strcmp(action, "swap_prev") == 0)
+			action_swap_prev();
+		else if (strcmp(action, "fullscreen_toggle") == 0)
+			action_fullscreen_toggle();
+		else if (strcmp(action, "maximize_toggle") == 0)
+			action_maximize_toggle();
+		else if (strcmp(action, "iconify") == 0)
+			action_iconify();
+		else if (strcmp(action, "uniconify") == 0)
+			action_uniconify();
 		else if (strcmp(action, "bar_toggle") == 0) {
 			extern bool	bar_enabled;
 			bar_enabled = !bar_enabled;
@@ -670,9 +978,18 @@ handle_control_msg(const char *msg, size_t len)
 			layout_dirty = 1;
 		} else if (strcmp(action, "quit") == 0)
 			running = 0;
-		else if (strncmp(action, "ws_", 3) == 0)
-			action_switch_ws(atoi(action + 3));
-		else
+		else if (strncmp(action, "mvws_", 5) == 0)
+			action_mvws(atoi(action + 5));
+		else if (strncmp(action, "ws_", 3) == 0) {
+			if (strcmp(action + 3, "next") == 0)
+				action_ws_next();
+			else if (strcmp(action + 3, "prev") == 0)
+				action_ws_prev();
+			else if (strcmp(action + 3, "prior") == 0)
+				action_ws_prior();
+			else
+				action_switch_ws(atoi(action + 3));
+		} else
 			warnx("unknown action: %s", action);
 	} else if ((n = sscanf(msg, "{\"type\":\"resize\",\"w\":%d,\"h\":%d}",
 	    &w, &h)) == 2) {
@@ -716,6 +1033,14 @@ callback_control(struct lws *wsi, enum lws_callback_reasons reason,
 
 	switch (reason) {
 	case LWS_CALLBACK_ESTABLISHED:
+		/*
+		 * Only one control client allowed — matches spectrwm's
+		 * one-WM-per-display model.  Reject additional connections.
+		 */
+		if (ctrl_wsi != NULL) {
+			warnx("control WebSocket rejected: already connected");
+			return (-1);
+		}
 		warnx("control WebSocket connected");
 		ctrl_wsi = wsi;
 		/* Send config, then initial layout. */
@@ -1184,6 +1509,9 @@ main(int argc, char **argv)
 
 	warnx("listening on http://localhost:%d/", listen_port);
 
+	/* Initialize bar timer. */
+	last_bar_time = time(NULL);
+
 	/*
 	 * Main event loop.
 	 *
@@ -1221,6 +1549,20 @@ main(int argc, char **argv)
 			send_layout();
 			send_bar();
 			layout_dirty = 0;
+		}
+
+		/*
+		 * Refresh the bar every second (matching spectrwm's
+		 * 1-second poll timeout that drives bar_draw).
+		 */
+		{
+			time_t	now;
+
+			now = time(NULL);
+			if (now - last_bar_time >= 1 && ctrl_wsi != NULL) {
+				send_bar();
+				last_bar_time = now;
+			}
 		}
 
 		/*

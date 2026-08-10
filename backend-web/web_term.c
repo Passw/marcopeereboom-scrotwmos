@@ -263,6 +263,8 @@ term_destroy(struct web_win *ww)
 	s->managed_count--;
 	TAILQ_REMOVE(&s->fl, win, focus_entry);
 	TAILQ_REMOVE(&s->priority, win, priority_entry);
+	if (HIDDEN(win))
+		TAILQ_REMOVE(&s->iconified, win, iconify_entry);
 
 	/* Update focus. */
 	if (s->focus == win)
