@@ -446,7 +446,7 @@ parseconfcolor(uint8_t asop, const char *selector, const char *value,
 
 	/* Screen indices begin at 1; handle values <= 0 as 'all screens.' */
 	if (selector && strlen(selector)) {
-		i = atoi(selector);
+		i = (int)strtol(selector, NULL, 10);
 		if (i > num_screens) {
 			ALLOCSTR(emsg, "invalid screen index: %d", i);
 			return (1);

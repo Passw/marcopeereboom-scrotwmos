@@ -2397,35 +2397,9 @@ shutdown_cleanup(void)
 		free(bar_fontnames);
 	}
 
+	/* Backend-only allocations. Config strings are freed by swm_shutdown(). */
 	free(bsect);
-	free(bar_fontname_pua);
-	free(bar_format);
-	free(bar_fonts);
-	free(clock_format);
 	free(startup_exception);
-	free(focus_mark_none);
-	free(focus_mark_normal);
-	free(focus_mark_floating);
-	free(focus_mark_free);
-	free(focus_mark_maximized);
-	free(stack_mark_floating);
-	free(stack_mark_max);
-	free(stack_mark_vertical);
-	free(stack_mark_vertical_flip);
-	free(stack_mark_vertical_center);
-	free(stack_mark_vertical_center_flip);
-	free(stack_mark_horizontal);
-	free(stack_mark_horizontal_flip);
-	free(stack_mark_horizontal_center);
-	free(stack_mark_horizontal_center_flip);
-	free(workspace_mark_current);
-	free(workspace_mark_current_suffix);
-	free(workspace_mark_urgent);
-	free(workspace_mark_urgent_suffix);
-	free(workspace_mark_active);
-	free(workspace_mark_active_suffix);
-	free(workspace_mark_empty);
-	free(workspace_mark_empty_suffix);
 
 	if (bar_fs)
 		XFreeFontSet(display, bar_fs);

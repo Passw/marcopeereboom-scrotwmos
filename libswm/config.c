@@ -73,7 +73,7 @@ conf_atoi(const char *s, int dflt)
  * through.  For now they are extern to match spectrwm.
  */
 extern struct swm_ctx	*ctx;	/* for per-screen iteration */
-extern char		**bar_argv;
+extern char		*bar_argv[];
 extern bool		bar_action_expand;
 extern bool		bar_at_bottom;
 extern int		bar_border_width;
@@ -894,11 +894,17 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	case SWM_S_CYCLE_VISIBLE:
 		cycle_visible = (conf_atoi(value, 0) != 0);
 		break;
-	case SWM_S_DIALOG_RATIO:
-		dialog_ratio = atof(value);
-		if (dialog_ratio > 1.0 || dialog_ratio <= .3)
+	case SWM_S_DIALOG_RATIO: {
+		char	*ep;
+		double	d;
+
+		d = strtod(value, &ep);
+		if (ep == value || d <= .3 || d > 1.0)
 			dialog_ratio = .6;
+		else
+			dialog_ratio = d;
 		break;
+	}
 	case SWM_S_DISABLE_BORDER:
 		disable_border_always = (strcmp(value, "always") == 0);
 		disable_border = (conf_atoi(value, 0) != 0) || disable_border_always;

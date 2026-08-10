@@ -409,7 +409,7 @@ extern char			*bar_fonts;
 extern char			*bar_fontname_pua;
 extern char			bar_ext[];
 extern bool			bar_extra;
-extern char			**bar_argv;
+extern char			*bar_argv[];
 extern char			*clock_format;
 extern int			workspace_limit;
 

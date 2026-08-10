@@ -852,7 +852,7 @@ bar_extra_setup(void)
 	int	fd, bar_pipe[2];
 
 	/* Do this here because the conf file is in memory. */
-	if (!bar_extra && bar_argv && bar_argv[0]) {
+	if (!bar_extra && bar_argv[0]) {
 		/* Launch external status app. */
 		bar_extra = true;
 		if (pipe(bar_pipe) == -1)

@@ -1,0 +1,1707 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Unit tests for libswm.
+ *
+ * Tests the platform-agnostic library code: config parsing, keybind
+ * management, window predicates, layout geometry, quirk matching,
+ * and workspace operations.
+ *
+ * Build: cc -Wall -Wextra -Werror -I../libswm -o test_libswm \
+ *            test_libswm.c ../libswm/libswm.a
+ * Run:   ./test_libswm
+ */
+
+#include "swm.h"
+#include "swm_internal.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* --- Minimal test framework ----------------------------------------------- */
+
+static int	tests_run = 0;
+static int	tests_passed = 0;
+static int	tests_failed = 0;
+
+#define TEST(name)							\
+	static void test_##name(void);					\
+	static void run_##name(void) {					\
+		tests_run++;						\
+		printf("  %-50s ", #name);				\
+		test_##name();						\
+		tests_passed++;						\
+		printf("OK\n");						\
+	}								\
+	static void test_##name(void)
+
+#define ASSERT(cond) do {						\
+	if (!(cond)) {							\
+		printf("FAIL\n    %s:%d: %s\n", __FILE__, __LINE__,	\
+		    #cond);						\
+		tests_failed++;						\
+		tests_passed--;						\
+		return;							\
+	}								\
+} while (0)
+
+#define ASSERT_EQ(a, b) do {						\
+	long _a = (long)(a), _b = (long)(b);				\
+	if (_a != _b) {							\
+		printf("FAIL\n    %s:%d: %s == %ld, expected %ld\n",	\
+		    __FILE__, __LINE__, #a, _a, _b);			\
+		tests_failed++;						\
+		tests_passed--;						\
+		return;							\
+	}								\
+} while (0)
+
+#define ASSERT_STR_EQ(a, b) do {					\
+	const char *_a = (a), *_b = (b);				\
+	if (_a == NULL || _b == NULL || strcmp(_a, _b) != 0) {		\
+		printf("FAIL\n    %s:%d: \"%s\" != \"%s\"\n",		\
+		    __FILE__, __LINE__,					\
+		    _a ? _a : "(null)", _b ? _b : "(null)");		\
+		tests_failed++;						\
+		tests_passed--;						\
+		return;							\
+	}								\
+} while (0)
+
+/* --- Extern declarations for config globals (defined in libswm/swm.c) ----- */
+
+extern int		border_width;
+extern int		region_padding;
+extern int		tile_gap;
+extern bool		disable_border;
+extern bool		disable_padding;
+extern bool		bar_enabled;
+extern int		bar_height;
+extern bool		bar_at_bottom;
+extern int		workspace_limit;
+extern unsigned int	focus_mode;
+extern int		focus_close;
+extern bool		focus_close_wrap;
+extern int		focus_default;
+extern int		spawn_position;
+extern bool		click_to_raise;
+extern int		move_step;
+extern int		resize_step;
+
+extern char		*focus_mark_none;
+extern char		*focus_mark_normal;
+extern char		*focus_mark_floating;
+extern char		*focus_mark_free;
+extern char		*focus_mark_maximized;
+extern char		*stack_mark_floating;
+extern char		*stack_mark_max;
+extern char		*stack_mark_vertical;
+extern char		*stack_mark_horizontal;
+
+extern char		*bar_argv[];
+extern struct swm_layout *layout_order[];
+extern int		 layout_order_count;
+
+/* --- Test scaffolding ----------------------------------------------------- */
+
+/*
+ * Many win predicates dereference ws->cur_layout, ws->s->r, etc.
+ * Set up a minimal environment that won't segfault.
+ */
+extern struct swm_layout	layouts[];
+
+static struct swm_screen	test_screen;
+static struct swm_region	test_region;
+static struct swm_workspace	test_ws;
+static struct swm_layout	test_layout;
+
+static void
+init_test_env(void)
+{
+	memset(&test_screen, 0, sizeof(test_screen));
+	memset(&test_region, 0, sizeof(test_region));
+	memset(&test_ws, 0, sizeof(test_ws));
+	memset(&test_layout, 0, sizeof(test_layout));
+
+	/* Wire up: screen -> region -> workspace. */
+	test_region.s = &test_screen;
+	test_region.ws = &test_ws;
+	test_region.g = (struct swm_geometry){0, 0, 1920, 1080, 0};
+	test_region.g_usable = test_region.g;
+
+	test_ws.s = &test_screen;
+	test_ws.r = &test_region;
+	test_ws.cur_layout = &test_layout;
+	TAILQ_INIT(&test_ws.winlist);
+
+	test_screen.r = &test_region;
+	test_screen.r_focus = &test_region;
+	test_screen.focus = NULL;
+	TAILQ_INIT(&test_screen.rl);
+	TAILQ_INIT(&test_screen.orl);
+	TAILQ_INIT(&test_screen.fl);
+	TAILQ_INIT(&test_screen.managed);
+	TAILQ_INIT(&test_screen.iconified);
+	TAILQ_INIT(&test_screen.priority);
+	RB_INIT(&test_screen.workspaces);
+}
+
+static void
+init_test_win(struct swm_win *w)
+{
+	memset(w, 0, sizeof(*w));
+	w->ws = &test_ws;
+	w->s = &test_screen;
+	w->main = w;	/* self-referential: group leader */
+	w->mapped = true;
+}
+
+/* --- swm_init / swm_shutdown tests ---------------------------------------- */
+
+TEST(swm_init_returns_context)
+{
+	struct swm_ctx	*c;
+
+	c = swm_init(NULL, NULL, NULL);
+	ASSERT(c != NULL);
+	swm_shutdown(c);
+}
+
+TEST(swm_init_installs_default_keybindings)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	int			 count = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+	RB_FOREACH(bp, swm_binding_tree, &bindings)
+		count++;
+	ASSERT(count > 0);
+	swm_shutdown(c);
+}
+
+TEST(swm_init_installs_default_quirks)
+{
+	struct swm_ctx		*c;
+	struct swm_quirk	*qp;
+	int			 count = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+	TAILQ_FOREACH(qp, &quirks, entry)
+		count++;
+	ASSERT(count > 0);
+	swm_shutdown(c);
+}
+
+TEST(swm_shutdown_frees_cleanly)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	struct swm_quirk	*qp;
+
+	c = swm_init(NULL, NULL, NULL);
+	swm_shutdown(c);
+
+	bp = RB_ROOT(&bindings);
+	ASSERT(bp == NULL);
+	qp = TAILQ_FIRST(&quirks);
+	ASSERT(qp == NULL);
+}
+
+TEST(swm_init_double_init_shutdown)
+{
+	struct swm_ctx	*c1, *c2;
+
+	c1 = swm_init(NULL, NULL, NULL);
+	ASSERT(c1 != NULL);
+	swm_shutdown(c1);
+
+	/* Second init after shutdown must work. */
+	c2 = swm_init(NULL, NULL, NULL);
+	ASSERT(c2 != NULL);
+	swm_shutdown(c2);
+}
+
+/* --- swm_reload_config tests ---------------------------------------------- */
+
+TEST(reload_clears_and_reinstalls_defaults)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	int			 before = 0, after = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	RB_FOREACH(bp, swm_binding_tree, &bindings)
+		before++;
+
+	swm_reload_config(c, NULL);
+
+	RB_FOREACH(bp, swm_binding_tree, &bindings)
+		after++;
+
+	ASSERT_EQ(before, after);
+	swm_shutdown(c);
+}
+
+TEST(reload_restores_default_quirks)
+{
+	struct swm_ctx		*c;
+	struct swm_quirk	*qp;
+	int			 before = 0, after = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	TAILQ_FOREACH(qp, &quirks, entry)
+		before++;
+
+	swm_reload_config(c, NULL);
+
+	TAILQ_FOREACH(qp, &quirks, entry)
+		after++;
+
+	ASSERT_EQ(before, after);
+	swm_shutdown(c);
+}
+
+/* --- Window predicate tests ----------------------------------------------- */
+
+TEST(win_floating_default_is_false)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	/* No float flags, no transient, layout is not floating. */
+	ASSERT(!win_floating(&w));
+}
+
+TEST(win_floating_with_ewmh_untiled)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_UNTILED;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_with_ewmh_fullscreen)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_FULLSCREEN;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_with_ewmh_maximized)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_MAXIMIZED;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_with_ewmh_above)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_ABOVE;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_transient)
+{
+	struct swm_win	w, parent;
+
+	init_test_env();
+	init_test_win(&w);
+	init_test_win(&parent);
+	w.parent = &parent;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_notile_quirk)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.quirks |= SWM_Q_NOTILE;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_dock_type)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.type |= SWM_WT_DOCK;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_floating_ws_floating_layout)
+{
+	struct swm_win		w;
+	struct swm_layout	fl;
+
+	init_test_env();
+	init_test_win(&w);
+	memset(&fl, 0, sizeof(fl));
+	fl.flags = SWM_L_NOTILE;
+	test_ws.cur_layout = &fl;
+	ASSERT(win_floating(&w));
+}
+
+TEST(win_tiled_default)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(win_tiled(&w));
+}
+
+TEST(win_tiled_hidden_is_false)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_HIDDEN;
+	ASSERT(!win_tiled(&w));
+}
+
+TEST(win_tiled_floating_is_false)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_ABOVE;
+	ASSERT(!win_tiled(&w));
+}
+
+TEST(win_tiled_desktop_is_false)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.type |= SWM_WT_DESKTOP;
+	ASSERT(!win_tiled(&w));
+}
+
+TEST(win_focused_no_screen_focus)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	test_screen.focus = NULL;
+	ASSERT(!win_focused(&w));
+}
+
+TEST(win_focused_is_focus)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	test_screen.focus = &w;
+	ASSERT(win_focused(&w));
+}
+
+TEST(win_focused_different_win)
+{
+	struct swm_win	w, other;
+
+	init_test_env();
+	init_test_win(&w);
+	init_test_win(&other);
+	test_screen.focus = &other;
+	ASSERT(!win_focused(&w));
+}
+
+TEST(win_transient_null_parent)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.parent = NULL;
+	ASSERT(!win_transient(&w));
+}
+
+TEST(win_transient_with_parent)
+{
+	struct swm_win	w, parent;
+
+	init_test_env();
+	init_test_win(&w);
+	init_test_win(&parent);
+	w.parent = &parent;
+	ASSERT(win_transient(&w));
+}
+
+TEST(win_notile_transient)
+{
+	struct swm_win	w, parent;
+
+	init_test_env();
+	init_test_win(&w);
+	init_test_win(&parent);
+	w.parent = &parent;
+	ASSERT(win_notile(&w));
+}
+
+TEST(win_notile_quirk)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.quirks |= SWM_Q_NOTILE;
+	ASSERT(win_notile(&w));
+}
+
+TEST(win_notile_normal)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!win_notile(&w));
+}
+
+TEST(win_main_self)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.main = &w;
+	ASSERT(win_main(&w));
+}
+
+TEST(win_main_other)
+{
+	struct swm_win	w, leader;
+
+	init_test_env();
+	init_test_win(&w);
+	init_test_win(&leader);
+	w.main = &leader;
+	ASSERT(!win_main(&w));
+}
+
+TEST(win_related_same_leader)
+{
+	struct swm_win	w1, w2, leader;
+
+	init_test_env();
+	init_test_win(&w1);
+	init_test_win(&w2);
+	init_test_win(&leader);
+	w1.main = &leader;
+	w2.main = &leader;
+	ASSERT(win_related(&w1, &w2));
+}
+
+TEST(win_related_different_leaders)
+{
+	struct swm_win	w1, w2;
+
+	init_test_env();
+	init_test_win(&w1);
+	init_test_win(&w2);
+	/* init_test_win sets main = self, so w1.main != w2.main */
+	ASSERT(!win_related(&w1, &w2));
+}
+
+TEST(win_related_null_args)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!win_related(NULL, &w));
+	ASSERT(!win_related(&w, NULL));
+	ASSERT(!win_related(NULL, NULL));
+}
+
+TEST(win_border_bordered)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.bordered = true;
+	ASSERT_EQ(win_border(&w), border_width);
+}
+
+TEST(win_border_not_bordered)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.bordered = false;
+	ASSERT_EQ(win_border(&w), 0);
+}
+
+TEST(win_raised_focus_raise)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	test_ws.focus_raise = &w;
+	ASSERT(win_raised(&w));
+}
+
+TEST(win_raised_always_raise_focused)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	test_ws.always_raise = true;
+	test_ws.focus = &w;
+	ASSERT(win_raised(&w));
+}
+
+TEST(win_raised_normal)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!win_raised(&w));
+}
+
+TEST(ws_floating_default_is_false)
+{
+	init_test_env();
+	ASSERT(!ws_floating(&test_ws));
+}
+
+TEST(ws_floating_with_notile_layout)
+{
+	struct swm_layout	fl;
+
+	init_test_env();
+	memset(&fl, 0, sizeof(fl));
+	fl.flags = SWM_L_NOTILE;
+	test_ws.cur_layout = &fl;
+	ASSERT(ws_floating(&test_ws));
+}
+
+TEST(ws_focused_is_true)
+{
+	init_test_env();
+	/* test_region is r_focus and test_ws.r == &test_region */
+	ASSERT(ws_focused(&test_ws));
+}
+
+TEST(ws_focused_no_region)
+{
+	init_test_env();
+	test_ws.r = NULL;
+	ASSERT(!ws_focused(&test_ws));
+}
+
+TEST(ws_maponfocus_false)
+{
+	init_test_env();
+	ASSERT(!ws_maponfocus(&test_ws));
+}
+
+TEST(ws_maponfocus_true)
+{
+	struct swm_layout	ml;
+
+	init_test_env();
+	memset(&ml, 0, sizeof(ml));
+	ml.flags = SWM_L_MAPONFOCUS;
+	test_ws.cur_layout = &ml;
+	ASSERT(ws_maponfocus(&test_ws));
+}
+
+TEST(ws_maxstack_true)
+{
+	init_test_env();
+	test_ws.cur_layout = &layouts[SWM_MAX_STACK];
+	ASSERT(ws_maxstack(&test_ws));
+}
+
+TEST(ws_maxstack_false)
+{
+	init_test_env();
+	test_ws.cur_layout = &layouts[SWM_V_STACK];
+	ASSERT(!ws_maxstack(&test_ws));
+}
+
+TEST(ws_maxstack_prior_true)
+{
+	init_test_env();
+	test_ws.prev_layout = &layouts[SWM_MAX_STACK];
+	ASSERT(ws_maxstack_prior(&test_ws));
+}
+
+TEST(ws_maxstack_prior_false)
+{
+	init_test_env();
+	test_ws.prev_layout = &layouts[SWM_V_STACK];
+	ASSERT(!ws_maxstack_prior(&test_ws));
+}
+
+/* EWMH flag macros */
+
+TEST(ewmh_maximized_vert)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!MAXIMIZED_VERT(&w));
+	w.ewmh_flags |= SWM_F_MAXIMIZED_VERT;
+	ASSERT(MAXIMIZED_VERT(&w));
+}
+
+TEST(ewmh_maximized_horz)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!MAXIMIZED_HORZ(&w));
+	w.ewmh_flags |= SWM_F_MAXIMIZED_HORZ;
+	ASSERT(MAXIMIZED_HORZ(&w));
+}
+
+TEST(ewmh_fullscreen)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!FULLSCREEN(&w));
+	w.ewmh_flags |= SWM_F_FULLSCREEN;
+	ASSERT(FULLSCREEN(&w));
+}
+
+TEST(ewmh_hidden)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!HIDDEN(&w));
+	w.ewmh_flags |= SWM_F_HIDDEN;
+	ASSERT(HIDDEN(&w));
+}
+
+TEST(ewmh_above)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!ABOVE(&w));
+	w.ewmh_flags |= SWM_F_ABOVE;
+	ASSERT(ABOVE(&w));
+}
+
+TEST(ewmh_below)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!BELOW(&w));
+	w.ewmh_flags |= SWM_F_BELOW;
+	ASSERT(BELOW(&w));
+}
+
+TEST(ewmh_focused)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!FOCUSED(&w));
+	w.ewmh_flags |= SWM_F_FOCUSED;
+	ASSERT(FOCUSED(&w));
+}
+
+TEST(ewmh_maximized_combined)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!MAXIMIZED(&w));
+	w.ewmh_flags |= SWM_F_MAXIMIZED_VERT;
+	ASSERT(MAXIMIZED(&w));
+	w.ewmh_flags |= SWM_F_MAXIMIZED_HORZ;
+	ASSERT(MAXIMIZED(&w));
+}
+
+/* Window type macros */
+
+TEST(window_type_desktop)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!WINDESKTOP(&w));
+	w.type |= SWM_WT_DESKTOP;
+	ASSERT(WINDESKTOP(&w));
+}
+
+TEST(window_type_dock)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!WINDOCK(&w));
+	w.type |= SWM_WT_DOCK;
+	ASSERT(WINDOCK(&w));
+}
+
+TEST(window_type_dialog)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!WINDIALOG(&w));
+	w.type |= SWM_WT_DIALOG;
+	ASSERT(WINDIALOG(&w));
+}
+
+/* Inline predicates from swm_internal.h */
+
+TEST(win_noinput_no_focus_no_take)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.accepts_focus = false;
+	w.take_focus = false;
+	ASSERT(win_noinput(&w));
+}
+
+TEST(win_noinput_accepts_focus)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.accepts_focus = true;
+	w.take_focus = false;
+	ASSERT(!win_noinput(&w));
+}
+
+TEST(win_noinput_take_focus)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.accepts_focus = false;
+	w.take_focus = true;
+	ASSERT(!win_noinput(&w));
+}
+
+TEST(win_urgent_with_urgent_flag)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.urgent = true;
+	ASSERT(win_urgent(&w));
+}
+
+TEST(win_urgent_with_demands_attention)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;
+	ASSERT(win_urgent(&w));
+}
+
+TEST(win_urgent_suppressed_by_quirk)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.urgent = true;
+	w.quirks |= SWM_Q_IGNOREURGENT;
+	ASSERT(!win_urgent(&w));
+}
+
+TEST(win_urgent_not_urgent)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	ASSERT(!win_urgent(&w));
+}
+
+/* --- Keybind tests -------------------------------------------------------- */
+
+TEST(binding_lookup_default_return)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* Mod+Return = swap_main by default. */
+	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, SWM_XK_Return);
+	ASSERT(bp != NULL);
+	ASSERT_EQ(bp->action, FN_SWAP_MAIN);
+
+	swm_shutdown(c);
+}
+
+TEST(binding_lookup_missing)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* Random keysym that shouldn't be bound. */
+	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, 0xdead);
+	ASSERT(bp == NULL);
+
+	swm_shutdown(c);
+}
+
+TEST(binding_remove_clears_entry)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, SWM_XK_Return);
+	ASSERT(bp != NULL);
+
+	binding_remove(bp);
+
+	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, SWM_XK_Return);
+	ASSERT(bp == NULL);
+
+	swm_shutdown(c);
+}
+
+TEST(binding_insert_custom)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* Insert a custom binding: (mod, type, val, flags, action, num, name) */
+	binding_insert(SWM_MOD_4, KEYBIND, SWM_XK_F12, 0, FN_QUIT, 0, NULL);
+	bp = binding_lookup(SWM_MOD_4, KEYBIND, SWM_XK_F12);
+	ASSERT(bp != NULL);
+	ASSERT_EQ(bp->action, FN_QUIT);
+
+	swm_shutdown(c);
+}
+
+TEST(binding_count_default_keys)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	int			 keys = 0, btns = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	RB_FOREACH(bp, swm_binding_tree, &bindings) {
+		if (bp->type == KEYBIND)
+			keys++;
+		else
+			btns++;
+	}
+
+	/* spectrwm has ~80 default key bindings and ~3 button bindings. */
+	ASSERT(keys > 50);
+	ASSERT(btns > 0);
+
+	swm_shutdown(c);
+}
+
+TEST(binding_modkey_update)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* Switch mod key from Mod1 to Mod4. */
+	update_modkey(SWM_MOD_4);
+
+	/* Old Mod1 binding should be gone. */
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_Return);
+	ASSERT(bp == NULL);
+
+	/* New Mod4 binding should exist. */
+	bp = binding_lookup(SWM_MOD_4, KEYBIND, SWM_XK_Return);
+	ASSERT(bp != NULL);
+
+	swm_shutdown(c);
+}
+
+/* --- Quirk tests ---------------------------------------------------------- */
+
+TEST(quirk_default_count)
+{
+	struct swm_ctx		*c;
+	struct swm_quirk	*qp;
+	int			 count = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	TAILQ_FOREACH(qp, &quirks, entry)
+		count++;
+
+	ASSERT(count > 0);
+	swm_shutdown(c);
+}
+
+TEST(quirk_insert_and_free)
+{
+	struct swm_ctx		*c;
+	struct swm_quirk	*qp;
+	int			 before = 0, after = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	TAILQ_FOREACH(qp, &quirks, entry)
+		before++;
+
+	quirk_insert("TestClass", "TestInstance", "TestName",
+	    SWM_Q_FLOAT, SWM_ASOP_BASIC, 0, -1);
+
+	TAILQ_FOREACH(qp, &quirks, entry)
+		after++;
+
+	ASSERT_EQ(after, before + 1);
+	swm_shutdown(c);
+}
+
+TEST(quirk_clear)
+{
+	struct swm_ctx		*c;
+	struct swm_quirk	*qp;
+
+	c = swm_init(NULL, NULL, NULL);
+	clear_quirks();
+
+	qp = TAILQ_FIRST(&quirks);
+	ASSERT(qp == NULL);
+
+	swm_shutdown(c);
+}
+
+TEST(parsequirks_float)
+{
+	uint32_t	quirk = 0;
+	int		ws = -1;
+	char		*emsg = NULL;
+
+	ASSERT_EQ(parsequirks("FLOAT", &quirk, &ws, &emsg), 0);
+	ASSERT(quirk & SWM_Q_FLOAT);
+	ASSERT(emsg == NULL);
+}
+
+TEST(parsequirks_multiple)
+{
+	uint32_t	quirk = 0;
+	int		ws = -1;
+	char		*emsg = NULL;
+
+	ASSERT_EQ(parsequirks("FLOAT + ANYWHERE", &quirk, &ws, &emsg), 0);
+	ASSERT(quirk & SWM_Q_FLOAT);
+	ASSERT(quirk & SWM_Q_ANYWHERE);
+}
+
+TEST(parsequirks_none)
+{
+	uint32_t	quirk = 0;
+	int		ws = -1;
+	char		*emsg = NULL;
+
+	ASSERT_EQ(parsequirks("NONE", &quirk, &ws, &emsg), 0);
+	ASSERT_EQ(quirk, 0);
+}
+
+/* --- Layout tests --------------------------------------------------------- */
+
+TEST(layout_order_reset_populates)
+{
+	struct swm_ctx	*c;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	ASSERT(layout_order_count > 0);
+	ASSERT(layout_order[0] != NULL);
+
+	swm_shutdown(c);
+}
+
+TEST(layout_order_default_count)
+{
+	struct swm_ctx	*c;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* Default: v-stack, h-stack, max, floating = 4 */
+	ASSERT_EQ(layout_order_count, SWM_STACK_COUNT);
+
+	swm_shutdown(c);
+}
+
+TEST(layouts_names)
+{
+	ASSERT_STR_EQ(layouts[SWM_V_STACK].name, "vertical");
+	ASSERT_STR_EQ(layouts[SWM_H_STACK].name, "horizontal");
+	ASSERT_STR_EQ(layouts[SWM_MAX_STACK].name, "max");
+	ASSERT_STR_EQ(layouts[SWM_FLOATING_STACK].name, "floating");
+}
+
+TEST(layouts_flags)
+{
+	ASSERT_EQ(layouts[SWM_V_STACK].flags, 0);
+	ASSERT_EQ(layouts[SWM_H_STACK].flags, 0);
+	ASSERT(layouts[SWM_MAX_STACK].flags & SWM_L_MAPONFOCUS);
+	ASSERT(layouts[SWM_MAX_STACK].flags & SWM_L_FOCUSPREV);
+	ASSERT(layouts[SWM_FLOATING_STACK].flags & SWM_L_NOTILE);
+}
+
+TEST(layouts_have_stack_functions)
+{
+	int	i;
+
+	for (i = 0; i < SWM_STACK_COUNT; i++)
+		ASSERT(layouts[i].l_stack != NULL);
+}
+
+TEST(count_win_empty)
+{
+	init_test_env();
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_ALL), 0);
+}
+
+TEST(count_win_tiled)
+{
+	struct swm_win	w1, w2;
+
+	init_test_env();
+	init_test_win(&w1);
+	init_test_win(&w2);
+	TAILQ_INSERT_TAIL(&test_ws.winlist, &w1, entry);
+	TAILQ_INSERT_TAIL(&test_ws.winlist, &w2, entry);
+
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_TILED), 2);
+}
+
+TEST(count_win_floating)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_ABOVE;
+	TAILQ_INSERT_TAIL(&test_ws.winlist, &w, entry);
+
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_FLOATING), 1);
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_TILED), 0);
+}
+
+TEST(count_win_iconic)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.ewmh_flags |= SWM_F_HIDDEN;
+	TAILQ_INSERT_TAIL(&test_ws.winlist, &w, entry);
+
+	/*
+	 * count_win filters by category flags. A hidden (iconic) non-floating
+	 * window needs both ICONIC (to not skip hidden) and TILED (to not
+	 * skip non-floating) flags. SWM_COUNT_ALL includes both.
+	 */
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_ALL), 1);
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_TILED), 0);
+	ASSERT_EQ(count_win(&test_ws, SWM_COUNT_NORMAL), 0);
+}
+
+/* --- Geometry tests ------------------------------------------------------- */
+
+TEST(geometry_macros)
+{
+	struct swm_region	r;
+
+	memset(&r, 0, sizeof(r));
+	r.g.x = 100;
+	r.g.y = 200;
+	r.g.w = 1920;
+	r.g.h = 1080;
+
+	ASSERT_EQ(X(&r), 100);
+	ASSERT_EQ(Y(&r), 200);
+	ASSERT_EQ(WIDTH(&r), 1920);
+	ASSERT_EQ(HEIGHT(&r), 1080);
+	ASSERT_EQ(MAX_X(&r), 2020);
+	ASSERT_EQ(MAX_Y(&r), 1280);
+}
+
+TEST(swapxy)
+{
+	struct swm_geometry	g = { 10, 20, 1920, 1080, 0 };
+
+	SWAPXY(&g);
+	ASSERT_EQ(g.x, 20);
+	ASSERT_EQ(g.y, 10);
+	ASSERT_EQ(g.w, 1080);
+	ASSERT_EQ(g.h, 1920);
+}
+
+TEST(get_boundary_with_region)
+{
+	struct swm_win		w;
+	struct swm_geometry	b;
+
+	init_test_env();
+	init_test_win(&w);
+	test_region.g = (struct swm_geometry){50, 50, 1920, 1080, 0};
+
+	b = get_boundary(&w);
+	ASSERT_EQ(b.x, 50);
+	ASSERT_EQ(b.y, 50);
+	ASSERT_EQ(b.w, 1920);
+	ASSERT_EQ(b.h, 1080);
+}
+
+/* --- Config default tests ------------------------------------------------- */
+
+TEST(config_defaults)
+{
+	ASSERT_EQ(border_width, 1);
+	ASSERT_EQ(region_padding, 0);
+	ASSERT_EQ(tile_gap, 0);
+	ASSERT(bar_enabled);
+	ASSERT(!bar_at_bottom);
+	ASSERT_EQ(bar_height, 0);
+	ASSERT_EQ(workspace_limit, 10);
+	ASSERT_EQ(focus_mode, SWM_FOCUS_MODE_DEFAULT);
+	ASSERT_EQ(focus_close, SWM_STACK_BELOW);
+	ASSERT(focus_close_wrap);
+	ASSERT_EQ(focus_default, SWM_STACK_TOP);
+	ASSERT_EQ(spawn_position, SWM_STACK_TOP);
+	ASSERT(!disable_border);
+	ASSERT(!disable_padding);
+	ASSERT(click_to_raise);
+	ASSERT_EQ(move_step, SWM_MOVE_STEPS);
+	ASSERT_EQ(resize_step, SWM_RESIZE_STEPS);
+}
+
+TEST(mark_globals_are_null)
+{
+	ASSERT(focus_mark_none == NULL);
+	ASSERT(focus_mark_normal == NULL);
+	ASSERT(focus_mark_floating == NULL);
+	ASSERT(focus_mark_free == NULL);
+	ASSERT(focus_mark_maximized == NULL);
+	ASSERT(stack_mark_floating == NULL);
+	ASSERT(stack_mark_max == NULL);
+	ASSERT(stack_mark_vertical == NULL);
+	ASSERT(stack_mark_horizontal == NULL);
+}
+
+TEST(bar_argv_is_array_with_null)
+{
+	ASSERT(bar_argv[0] == NULL);
+	ASSERT(bar_argv[1] == NULL);
+}
+
+/* --- Spawn management tests ----------------------------------------------- */
+
+TEST(spawn_find_returns_null_for_unknown)
+{
+	struct swm_ctx		*c;
+	struct spawn_prog	*sp;
+
+	c = swm_init(NULL, NULL, NULL);
+	sp = spawn_find("nonexistent_program_xyz");
+	ASSERT(sp == NULL);
+	swm_shutdown(c);
+}
+
+TEST(spawn_find_after_insert)
+{
+	struct swm_ctx		*c;
+	struct spawn_prog	*sp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* swm_init does NOT install default spawns (backend does). */
+	sp = spawn_find("term");
+	ASSERT(sp == NULL);
+
+	/* Insert one and verify it's found. */
+	spawn_insert("term", "xterm", 0);
+	sp = spawn_find("term");
+	ASSERT(sp != NULL);
+	ASSERT_STR_EQ(sp->name, "term");
+
+	swm_shutdown(c);
+}
+
+TEST(spawn_insert_and_find)
+{
+	struct swm_ctx		*c;
+	struct spawn_prog	*sp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	spawn_insert("test_spawn", "echo hello", 0);
+	sp = spawn_find("test_spawn");
+	ASSERT(sp != NULL);
+	ASSERT_STR_EQ(sp->name, "test_spawn");
+
+	swm_shutdown(c);
+}
+
+TEST(spawn_clear)
+{
+	struct swm_ctx		*c;
+	struct spawn_prog	*sp;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	spawn_insert("term", "xterm", 0);
+	sp = spawn_find("term");
+	ASSERT(sp != NULL);
+
+	clear_spawns();
+
+	sp = spawn_find("term");
+	ASSERT(sp == NULL);
+
+	swm_shutdown(c);
+}
+
+/* --- Workspace tests ------------------------------------------------------ */
+
+TEST(workspace_lookup_exists)
+{
+	struct swm_ctx		*c;
+	struct swm_workspace	*ws;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/* No screens allocated by swm_init in library-only mode. */
+	init_test_env();
+	RB_INSERT(swm_workspace_tree, &test_screen.workspaces, &test_ws);
+	test_ws.idx = 0;
+
+	ws = workspace_lookup(&test_screen, 0);
+	ASSERT(ws == &test_ws);
+
+	RB_REMOVE(swm_workspace_tree, &test_screen.workspaces, &test_ws);
+	swm_shutdown(c);
+}
+
+TEST(workspace_lookup_missing)
+{
+	struct swm_ctx		*c;
+	struct swm_workspace	*ws;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	init_test_env();
+	ws = workspace_lookup(&test_screen, 99);
+	ASSERT(ws == NULL);
+
+	swm_shutdown(c);
+}
+
+/* --- Focus tests ---------------------------------------------------------- */
+
+TEST(get_ws_focus_returns_focus)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	test_ws.focus = &w;
+
+	ASSERT(get_ws_focus(&test_ws) == &w);
+}
+
+TEST(get_ws_focus_null)
+{
+	init_test_env();
+	test_ws.focus = NULL;
+
+	ASSERT(get_ws_focus(&test_ws) == NULL);
+}
+
+TEST(set_ws_focus)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+
+	set_ws_focus(&test_ws, &w);
+	ASSERT(test_ws.focus == &w);
+}
+
+TEST(set_ws_focus_null)
+{
+	init_test_env();
+
+	set_ws_focus(&test_ws, NULL);
+	ASSERT(test_ws.focus == NULL);
+}
+
+/* --- Config utility tests ------------------------------------------------- */
+
+TEST(cleanopt_trims_trailing_whitespace)
+{
+	char	buf[64];
+	char	*result;
+
+	snprintf(buf, sizeof(buf), "hello world   ");
+	result = cleanopt(buf);
+	ASSERT_STR_EQ(result, "hello world");
+}
+
+TEST(cleanopt_trims_leading_whitespace)
+{
+	char	buf[64];
+	char	*result;
+
+	snprintf(buf, sizeof(buf), "   test   ");
+	result = cleanopt(buf);
+	ASSERT_STR_EQ(result, "test");
+}
+
+TEST(cleanopt_empty_string)
+{
+	char	buf[64];
+	char	*result;
+
+	snprintf(buf, sizeof(buf), "   ");
+	result = cleanopt(buf);
+	ASSERT_STR_EQ(result, "");
+}
+
+TEST(expand_tilde_no_tilde)
+{
+	char	*result;
+
+	result = expand_tilde("/usr/bin/test");
+	ASSERT(result != NULL);
+	ASSERT_STR_EQ(result, "/usr/bin/test");
+	free(result);
+}
+
+TEST(expand_tilde_with_tilde)
+{
+	char		*result;
+	const char	*home;
+
+	home = getenv("HOME");
+	if (home == NULL)
+		return;	/* Can't test without HOME */
+
+	result = expand_tilde("~/test");
+	ASSERT(result != NULL);
+	/* Should start with $HOME */
+	ASSERT(strncmp(result, home, strlen(home)) == 0);
+	free(result);
+}
+
+/* --- Misc / regression tests ---------------------------------------------- */
+
+TEST(length_macro)
+{
+	int	arr[] = { 1, 2, 3, 4, 5 };
+
+	ASSERT_EQ(LENGTH(arr), 5);
+}
+
+TEST(yesno_macro)
+{
+	ASSERT_STR_EQ(YESNO(1), "yes");
+	ASSERT_STR_EQ(YESNO(0), "no");
+}
+
+TEST(size_hints_macros)
+{
+	struct swm_win	w;
+
+	init_test_env();
+	init_test_win(&w);
+	w.sh.flags = SWM_SH_P_MIN_SIZE | SWM_SH_P_MAX_SIZE | SWM_SH_P_RESIZE_INC;
+	w.sh.min_width = 80;
+	w.sh.min_height = 24;
+	w.sh.max_width = 3840;
+	w.sh.max_height = 2160;
+	w.sh.width_inc = 8;
+	w.sh.height_inc = 16;
+
+	ASSERT(SH_MIN(&w));
+	ASSERT(SH_MAX(&w));
+	ASSERT(SH_INC(&w));
+	ASSERT(!SH_POS(&w));
+	ASSERT_EQ(SH_MIN_W(&w), 80);
+	ASSERT_EQ(SH_MIN_H(&w), 24);
+	ASSERT_EQ(SH_MAX_W(&w), 3840);
+	ASSERT_EQ(SH_MAX_H(&w), 2160);
+	ASSERT_EQ(SH_INC_W(&w), 8);
+	ASSERT_EQ(SH_INC_H(&w), 16);
+}
+
+TEST(gravity_constants)
+{
+	/* Verify gravity constants match XCB values. */
+	ASSERT_EQ(SWM_GRAVITY_FORGET, 0);
+	ASSERT_EQ(SWM_GRAVITY_NORTH_WEST, 1);
+	ASSERT_EQ(SWM_GRAVITY_CENTER, 5);
+	ASSERT_EQ(SWM_GRAVITY_STATIC, 10);
+}
+
+/* Regression: string literal free() crash. */
+TEST(regression_mark_globals_not_literals)
+{
+	struct swm_ctx	*c;
+
+	/*
+	 * After init + shutdown, mark globals must be NULL (freed).
+	 * Previously they were string literals, and free() on them
+	 * was UB (crash on some implementations).
+	 */
+	c = swm_init(NULL, NULL, NULL);
+	swm_shutdown(c);
+
+	ASSERT(focus_mark_none == NULL);
+	ASSERT(stack_mark_floating == NULL);
+}
+
+/* Regression: bar_argv must be a static array, not a NULL pointer. */
+TEST(regression_bar_argv_addressable)
+{
+	/* Taking the address of bar_argv must not segfault. */
+	char	**p = bar_argv;
+
+	ASSERT(p != NULL);	/* Array address is never NULL. */
+	ASSERT(p[0] == NULL);
+}
+
+/* --- Main ----------------------------------------------------------------- */
+
+int
+main(void)
+{
+	printf("libswm unit tests\n");
+	printf("==================\n\n");
+
+	printf("swm_init / swm_shutdown:\n");
+	run_swm_init_returns_context();
+	run_swm_init_installs_default_keybindings();
+	run_swm_init_installs_default_quirks();
+	run_swm_shutdown_frees_cleanly();
+	run_swm_init_double_init_shutdown();
+
+	printf("\nswm_reload_config:\n");
+	run_reload_clears_and_reinstalls_defaults();
+	run_reload_restores_default_quirks();
+
+	printf("\nWindow predicates:\n");
+	run_win_floating_default_is_false();
+	run_win_floating_with_ewmh_untiled();
+	run_win_floating_with_ewmh_fullscreen();
+	run_win_floating_with_ewmh_maximized();
+	run_win_floating_with_ewmh_above();
+	run_win_floating_transient();
+	run_win_floating_notile_quirk();
+	run_win_floating_dock_type();
+	run_win_floating_ws_floating_layout();
+	run_win_tiled_default();
+	run_win_tiled_hidden_is_false();
+	run_win_tiled_floating_is_false();
+	run_win_tiled_desktop_is_false();
+	run_win_focused_no_screen_focus();
+	run_win_focused_is_focus();
+	run_win_focused_different_win();
+	run_win_transient_null_parent();
+	run_win_transient_with_parent();
+	run_win_notile_transient();
+	run_win_notile_quirk();
+	run_win_notile_normal();
+	run_win_main_self();
+	run_win_main_other();
+	run_win_related_same_leader();
+	run_win_related_different_leaders();
+	run_win_related_null_args();
+	run_win_border_bordered();
+	run_win_border_not_bordered();
+	run_win_raised_focus_raise();
+	run_win_raised_always_raise_focused();
+	run_win_raised_normal();
+
+	printf("\nWorkspace predicates:\n");
+	run_ws_floating_default_is_false();
+	run_ws_floating_with_notile_layout();
+	run_ws_focused_is_true();
+	run_ws_focused_no_region();
+	run_ws_maponfocus_false();
+	run_ws_maponfocus_true();
+	run_ws_maxstack_true();
+	run_ws_maxstack_false();
+	run_ws_maxstack_prior_true();
+	run_ws_maxstack_prior_false();
+
+	printf("\nEWMH flag macros:\n");
+	run_ewmh_maximized_vert();
+	run_ewmh_maximized_horz();
+	run_ewmh_fullscreen();
+	run_ewmh_hidden();
+	run_ewmh_above();
+	run_ewmh_below();
+	run_ewmh_focused();
+	run_ewmh_maximized_combined();
+
+	printf("\nWindow type macros:\n");
+	run_window_type_desktop();
+	run_window_type_dock();
+	run_window_type_dialog();
+
+	printf("\nInline predicates:\n");
+	run_win_noinput_no_focus_no_take();
+	run_win_noinput_accepts_focus();
+	run_win_noinput_take_focus();
+	run_win_urgent_with_urgent_flag();
+	run_win_urgent_with_demands_attention();
+	run_win_urgent_suppressed_by_quirk();
+	run_win_urgent_not_urgent();
+
+	printf("\nKeybindings:\n");
+	run_binding_lookup_default_return();
+	run_binding_lookup_missing();
+	run_binding_remove_clears_entry();
+	run_binding_insert_custom();
+	run_binding_count_default_keys();
+	run_binding_modkey_update();
+
+	printf("\nQuirks:\n");
+	run_quirk_default_count();
+	run_quirk_insert_and_free();
+	run_quirk_clear();
+	run_parsequirks_float();
+	run_parsequirks_multiple();
+	run_parsequirks_none();
+
+	printf("\nLayout:\n");
+	run_layout_order_reset_populates();
+	run_layout_order_default_count();
+	run_layouts_names();
+	run_layouts_flags();
+	run_layouts_have_stack_functions();
+	run_count_win_empty();
+	run_count_win_tiled();
+	run_count_win_floating();
+	run_count_win_iconic();
+
+	printf("\nGeometry:\n");
+	run_geometry_macros();
+	run_swapxy();
+	run_get_boundary_with_region();
+
+	printf("\nConfig defaults:\n");
+	run_config_defaults();
+	run_mark_globals_are_null();
+	run_bar_argv_is_array_with_null();
+
+	printf("\nSpawns:\n");
+	run_spawn_find_returns_null_for_unknown();
+	run_spawn_find_after_insert();
+	run_spawn_insert_and_find();
+	run_spawn_clear();
+
+	printf("\nWorkspace:\n");
+	run_workspace_lookup_exists();
+	run_workspace_lookup_missing();
+
+	printf("\nFocus:\n");
+	run_get_ws_focus_returns_focus();
+	run_get_ws_focus_null();
+	run_set_ws_focus();
+	run_set_ws_focus_null();
+
+	printf("\nConfig utilities:\n");
+	run_cleanopt_trims_trailing_whitespace();
+	run_cleanopt_trims_leading_whitespace();
+	run_cleanopt_empty_string();
+	run_expand_tilde_no_tilde();
+	run_expand_tilde_with_tilde();
+
+	printf("\nMisc / macros:\n");
+	run_length_macro();
+	run_yesno_macro();
+	run_size_hints_macros();
+	run_gravity_constants();
+
+	printf("\nRegressions:\n");
+	run_regression_mark_globals_not_literals();
+	run_regression_bar_argv_addressable();
+
+	printf("\n==================\n");
+	printf("Results: %d passed, %d failed, %d total\n",
+	    tests_passed, tests_failed, tests_run);
+
+	return (tests_failed > 0 ? 1 : 0);
+}

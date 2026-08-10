@@ -133,23 +133,23 @@ char		*workspace_mark_active_suffix = NULL;
 char		*workspace_mark_empty = NULL;
 char		*workspace_mark_empty_suffix = NULL;
 
-char		*focus_mark_none = "";
-char		*focus_mark_normal = "";
-char		*focus_mark_floating = "(f)";
-char		*focus_mark_free = "(*)";
-char		*focus_mark_maximized = "(m)";
+char		*focus_mark_none = NULL;
+char		*focus_mark_normal = NULL;
+char		*focus_mark_floating = NULL;
+char		*focus_mark_free = NULL;
+char		*focus_mark_maximized = NULL;
 
-char		*stack_mark_floating = "[~]";
-char		*stack_mark_max = "[ ]";
-char		*stack_mark_vertical = "[|]";
-char		*stack_mark_vertical_flip = "[>]";
-char		*stack_mark_vertical_center = "(|)";
-char		*stack_mark_vertical_center_flip = "(>)";
-char		*stack_mark_horizontal = "[-]";
-char		*stack_mark_horizontal_flip = "[v]";
-char		*stack_mark_horizontal_center = "(-)";
-char		*stack_mark_horizontal_center_flip = "(v)";
-size_t		stack_mark_maxlen = 4;	/* longest default mark + NUL */
+char		*stack_mark_floating = NULL;
+char		*stack_mark_max = NULL;
+char		*stack_mark_vertical = NULL;
+char		*stack_mark_vertical_flip = NULL;
+char		*stack_mark_vertical_center = NULL;
+char		*stack_mark_vertical_center_flip = NULL;
+char		*stack_mark_horizontal = NULL;
+char		*stack_mark_horizontal_flip = NULL;
+char		*stack_mark_horizontal_center = NULL;
+char		*stack_mark_horizontal_center_flip = NULL;
+size_t		stack_mark_maxlen = 1;
 
 /* --- Bar runtime state --------------------------------------------------- */
 
@@ -222,55 +222,49 @@ void
 swm_shutdown(struct swm_ctx *ctx)
 {
 	struct swm_binding	*bp, *bpnext;
-	struct swm_quirk	*qp, *qpnext;
 
 	/* Free all bindings. */
 	RB_FOREACH_SAFE(bp, swm_binding_tree, &bindings, bpnext) {
 		binding_remove(bp);
 	}
 
-	/* Free all quirks. */
-	qp = TAILQ_FIRST(&quirks);
-	while (qp != NULL) {
-		qpnext = TAILQ_NEXT(qp, entry);
-		quirk_free(qp);
-		qp = qpnext;
-	}
+	/* Free all quirks (uses TAILQ_REMOVE + free). */
+	clear_quirks();
 
 	/* Free spawns. */
 	clear_spawns();
 
-	/* Free config strings. */
-	free(bar_format);
-	free(bar_fonts);
-	free(bar_fontname_pua);
-	free(clock_format);
+	/* Free config strings and NULL them for safe re-init. */
+	free(bar_format);		bar_format = NULL;
+	free(bar_fonts);		bar_fonts = NULL;
+	free(bar_fontname_pua);		bar_fontname_pua = NULL;
+	free(clock_format);		clock_format = NULL;
 
-	free(workspace_mark_current);
-	free(workspace_mark_current_suffix);
-	free(workspace_mark_urgent);
-	free(workspace_mark_urgent_suffix);
-	free(workspace_mark_active);
-	free(workspace_mark_active_suffix);
-	free(workspace_mark_empty);
-	free(workspace_mark_empty_suffix);
+	free(workspace_mark_current);		workspace_mark_current = NULL;
+	free(workspace_mark_current_suffix);	workspace_mark_current_suffix = NULL;
+	free(workspace_mark_urgent);		workspace_mark_urgent = NULL;
+	free(workspace_mark_urgent_suffix);	workspace_mark_urgent_suffix = NULL;
+	free(workspace_mark_active);		workspace_mark_active = NULL;
+	free(workspace_mark_active_suffix);	workspace_mark_active_suffix = NULL;
+	free(workspace_mark_empty);		workspace_mark_empty = NULL;
+	free(workspace_mark_empty_suffix);	workspace_mark_empty_suffix = NULL;
 
-	free(focus_mark_none);
-	free(focus_mark_normal);
-	free(focus_mark_floating);
-	free(focus_mark_free);
-	free(focus_mark_maximized);
+	free(focus_mark_none);		focus_mark_none = NULL;
+	free(focus_mark_normal);	focus_mark_normal = NULL;
+	free(focus_mark_floating);	focus_mark_floating = NULL;
+	free(focus_mark_free);		focus_mark_free = NULL;
+	free(focus_mark_maximized);	focus_mark_maximized = NULL;
 
-	free(stack_mark_floating);
-	free(stack_mark_max);
-	free(stack_mark_vertical);
-	free(stack_mark_vertical_flip);
-	free(stack_mark_vertical_center);
-	free(stack_mark_vertical_center_flip);
-	free(stack_mark_horizontal);
-	free(stack_mark_horizontal_flip);
-	free(stack_mark_horizontal_center);
-	free(stack_mark_horizontal_center_flip);
+	free(stack_mark_floating);		stack_mark_floating = NULL;
+	free(stack_mark_max);			stack_mark_max = NULL;
+	free(stack_mark_vertical);		stack_mark_vertical = NULL;
+	free(stack_mark_vertical_flip);		stack_mark_vertical_flip = NULL;
+	free(stack_mark_vertical_center);	stack_mark_vertical_center = NULL;
+	free(stack_mark_vertical_center_flip);	stack_mark_vertical_center_flip = NULL;
+	free(stack_mark_horizontal);		stack_mark_horizontal = NULL;
+	free(stack_mark_horizontal_flip);	stack_mark_horizontal_flip = NULL;
+	free(stack_mark_horizontal_center);	stack_mark_horizontal_center = NULL;
+	free(stack_mark_horizontal_center_flip); stack_mark_horizontal_center_flip = NULL;
 
 	free(ctx);
 }
@@ -289,7 +283,6 @@ int
 swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 {
 	struct swm_binding	*bp, *bpnext;
-	struct swm_quirk	*qp, *qpnext;
 
 	(void)ctx;
 	(void)config_path;
@@ -299,13 +292,8 @@ swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 		binding_remove(bp);
 	}
 
-	/* Clear existing quirks. */
-	qp = TAILQ_FIRST(&quirks);
-	while (qp != NULL) {
-		qpnext = TAILQ_NEXT(qp, entry);
-		quirk_free(qp);
-		qp = qpnext;
-	}
+	/* Clear existing quirks (uses TAILQ_REMOVE + free). */
+	clear_quirks();
 
 	/* Clear spawns. */
 	clear_spawns();

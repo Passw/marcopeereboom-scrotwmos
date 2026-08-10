@@ -751,7 +751,7 @@ bar_split_format(char *format)
 			src += 2;
 
 			/* Set weight and justification */
-			bsect[i].weight = atoi(src);
+			bsect[i].weight = (int)strtol(src, NULL, 10);
 			if (bsect[i].weight == 0)
 				bsect[i].weight = 1;
 
