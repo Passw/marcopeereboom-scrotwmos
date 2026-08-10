@@ -1,5 +1,9 @@
 CC ?=		cc
+BUILDVERSION :=	$(shell cd .. && git rev-parse HEAD 2>/dev/null)
 CFLAGS +=	-Wall -Wextra -Werror -DHAVE_XCB_UTIL -DHAVE_XFT
+ifneq ("$(BUILDVERSION)", "")
+CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
+endif
 CFLAGS +=	-I../libswm
 CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)

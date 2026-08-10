@@ -49,6 +49,9 @@
 #include <errno.h>
 #include <xcb/xtest.h>
 
+#ifndef SWM_NAME
+#define SWM_NAME	"scrotwmos"
+#endif
 #ifndef SWM_VERSION
 #define SWM_VERSION	"0.1.0"
 #endif
@@ -68,6 +71,7 @@ extern int		bar_height;
 extern bool		bar_at_bottom;
 extern bool		bar_version;
 extern char		bar_vertext[];
+extern const char	*buildstr;
 extern char		*bar_fonts;
 extern int		region_padding;
 
@@ -3767,9 +3771,9 @@ version(struct swm_screen *s, union swm_arg *args, int flags)
 	bar_version = !bar_version;
 	if (bar_version)
 		snprintf(bar_vertext, SWM_BAR_MAX,
-		    "Version: %s", SWM_VERSION);
+		    SWM_NAME " Version: %s Build: %s", SWM_VERSION, buildstr);
 	else
-		bar_vertext[0] = '\0';
+		strlcpy(bar_vertext, "", SWM_BAR_MAX);
 
 	nscreens = get_screen_count();
 	for (i = 0; i < nscreens; i++)

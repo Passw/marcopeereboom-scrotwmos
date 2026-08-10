@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrotwmos</title>
+<link rel="stylesheet" href="vendor/xterm.css">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+	background: #000;
+	color: #a0a0a0;
+	font-family: monospace;
+	overflow: hidden;
+	width: 100vw;
+	height: 100vh;
+}
+
+/*
+ * Toolbar — hideable button bar, sits above the status bar.
+ * Toggled with Mod+` (backtick).
+ */
+#toolbar {
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	background: #111;
+	height: 28px;
+	display: flex;
+	align-items: center;
+	padding: 0 4px;
+	gap: 3px;
+	z-index: 1001;
+	border-bottom: 1px solid #333;
+}
+
+#toolbar.hidden {
+	display: none;
+}
+
+#toolbar button {
+	background: #222;
+	color: #888;
+	border: 1px solid #333;
+	padding: 1px 8px;
+	font-family: monospace;
+	font-size: 11px;
+	cursor: pointer;
+	height: 20px;
+}
+
+#toolbar button:hover {
+	background: #333;
+	color: #ccc;
+	border-color: #555;
+}
+
+#toolbar button:active {
+	background: #444;
+}
+
+#toolbar .sep {
+	width: 1px;
+	height: 16px;
+	background: #333;
+	margin: 0 2px;
+}
+
+#toolbar .label {
+	color: #555;
+	font-size: 10px;
+	margin: 0 2px;
+}
+
+/*
+ * Status bar — matches spectrwm defaults:
+ * background: black, font: #a0a0a0, border: #008080
+ * Full border on all sides, just like the X11 bar.
+ * Sits below the toolbar (when visible).
+ */
+#bar {
+	position: fixed;
+	left: 0;
+	right: 0;
+	background: #000;
+	color: #a0a0a0;
+	font-family: monospace;
+	font-size: 14px;
+	line-height: 18px;
+	padding: 2px 4px;
+	border: 1px solid #008080;
+	z-index: 1000;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+#bar.hidden {
+	display: none;
+}
+
+#container {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+}
+
+/*
+ * Windows — no decoration, just a focus border.
+ * border_width and colors match spectrwm defaults:
+ * focus: red, unfocus: #888
+ */
+.window {
+	position: absolute;
+	overflow: hidden;
+}
+
+.window .term-container {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+}
+
+#help-overlay {
+	display: none;
+	position: fixed;
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	background: rgba(0, 0, 0, 0.95);
+	border: 1px solid #008080;
+	padding: 24px;
+	z-index: 2000;
+	font-size: 13px;
+	line-height: 1.8;
+	max-width: 500px;
+	color: #a0a0a0;
+}
+
+#help-overlay h2 {
+	color: #a0a0a0;
+	margin-bottom: 12px;
+	font-size: 16px;
+}
+
+#help-overlay .key {
+	color: #e0e0e0;
+	display: inline-block;
+	min-width: 160px;
+}
+
+#splash {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	text-align: center;
+	color: #444;
+	font-size: 14px;
+}
+
+#splash h1 {
+	color: #a0a0a0;
+	font-size: 28px;
+	margin-bottom: 12px;
+}
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+	<button onclick="sendAction('spawn_term')">+term</button>
+	<button onclick="sendAction('close_win')">close</button>
+	<div class="sep"></div>
+	<button onclick="sendAction('focus_prev')">&larr;</button>
+	<button onclick="sendAction('focus_next')">&rarr;</button>
+	<button onclick="sendAction('swap_main')">swap</button>
+	<div class="sep"></div>
+	<button onclick="sendAction('cycle_layout')">layout</button>
+	<button onclick="sendAction('master_shrink')">m-</button>
+	<button onclick="sendAction('master_grow')">m+</button>
+	<button onclick="sendAction('master_add')">#&plus;</button>
+	<button onclick="sendAction('master_del')">#&minus;</button>
+	<div class="sep"></div>
+	<button onclick="sendAction('float_toggle')">float</button>
+	<button onclick="sendAction('bar_toggle')">bar</button>
+	<div class="sep"></div>
+	<button onclick="sendAction('ws_0')">1</button>
+	<button onclick="sendAction('ws_1')">2</button>
+	<button onclick="sendAction('ws_2')">3</button>
+	<button onclick="sendAction('ws_3')">4</button>
+	<button onclick="sendAction('ws_4')">5</button>
+	<button onclick="sendAction('ws_5')">6</button>
+	<button onclick="sendAction('ws_6')">7</button>
+	<button onclick="sendAction('ws_7')">8</button>
+	<button onclick="sendAction('ws_8')">9</button>
+	<button onclick="sendAction('ws_9')">10</button>
+</div>
+
+<div id="bar">
+	<span id="bar-text"></span>
+</div>
+
+<div id="container">
+	<div id="splash">
+		<h1>scrotwmos</h1>
+		<p>Ctrl+Shift+Enter to spawn a terminal</p>
+		<p style="margin-top: 8px">Ctrl+Shift+? for keybind help</p>
+		<p style="margin-top: 4px">Ctrl+Shift+` to toggle toolbar</p>
+	</div>
+</div>
+
+<div id="help-overlay">
+	<h2>Keybinds (Mod = Ctrl+Shift)</h2>
+	<div><span class="key">Mod+Enter</span> spawn terminal</div>
+	<div><span class="key">Mod+Q</span> close window</div>
+	<div><span class="key">Mod+J</span> focus next</div>
+	<div><span class="key">Mod+K</span> focus prev</div>
+	<div><span class="key">Mod+M</span> swap main</div>
+	<div><span class="key">Mod+Space</span> cycle layout</div>
+	<div><span class="key">Mod+H</span> master shrink</div>
+	<div><span class="key">Mod+L</span> master grow</div>
+	<div><span class="key">Mod+,</span> master add</div>
+	<div><span class="key">Mod+.</span> master del</div>
+	<div><span class="key">Mod+T</span> layout: vertical</div>
+	<div><span class="key">Mod+Y</span> layout: horizontal</div>
+	<div><span class="key">Mod+F</span> float toggle</div>
+	<div><span class="key">Mod+B</span> bar toggle</div>
+	<div><span class="key">Mod+`</span> toolbar toggle</div>
+	<div style="margin-top: 8px; border-top: 1px solid #333; padding-top: 8px;">
+		<span class="key">Mod+1..9,0</span> switch workspace</div>
+	<div><span class="key">Mod+?</span> toggle help</div>
+</div>
+
+<script src="vendor/xterm.js"></script>
+<script src="vendor/xterm-addon-fit.js"></script>
+<script>
+'use strict';
+
+/* --- State --------------------------------------------------------------- */
+
+const windows = new Map();	/* id -> { id, el, term, fitAddon, ws } */
+let controlWs = null;
+let focused = null;
+let helpVisible = false;
+let toolbarVisible = true;
+let suppressFocusMouse = false;
+
+/* Config from server (spectrwm defaults until overridden). */
+let cfg = {
+	border_width: 1,
+	tile_gap: 0,
+	bar_height: 24,
+	bar_border_width: 1,
+	bar_enabled: true,
+};
+
+document.addEventListener('mousemove', function() {
+	suppressFocusMouse = false;
+}, true);
+
+/* --- Layout computation -------------------------------------------------- */
+
+/*
+ * Recompute the vertical offsets of toolbar, bar, and container
+ * based on which elements are visible.
+ */
+function relayout() {
+	var toolbar = document.getElementById('toolbar');
+	var bar = document.getElementById('bar');
+	var container = document.getElementById('container');
+	var top = 0;
+
+	if (toolbarVisible) {
+		toolbar.classList.remove('hidden');
+		toolbar.style.top = top + 'px';
+		top += 28;	/* toolbar height */
+	} else {
+		toolbar.classList.add('hidden');
+	}
+
+	if (cfg.bar_enabled) {
+		bar.classList.remove('hidden');
+		bar.style.top = top + 'px';
+		bar.style.height = cfg.bar_height + 'px';
+		bar.style.borderWidth = cfg.bar_border_width + 'px';
+		top += cfg.bar_height;
+	} else {
+		bar.classList.add('hidden');
+	}
+
+	container.style.top = top + 'px';
+
+	/* Tell server about the new container size. */
+	sendResize();
+}
+
+/* --- WebSocket ----------------------------------------------------------- */
+
+function connectControl() {
+	const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+	controlWs = new WebSocket(proto + '//' + location.host, 'control');
+
+	controlWs.onopen = function() {
+		sendResize();
+	};
+
+	controlWs.onmessage = function(ev) {
+		var msg;
+		try {
+			msg = JSON.parse(ev.data);
+		} catch (e) {
+			console.error('bad control message', e);
+			return;
+		}
+		switch (msg.type) {
+		case 'config':
+			handleConfig(msg);
+			break;
+		case 'layout':
+			handleLayout(msg);
+			break;
+		case 'spawn':
+			handleSpawn(msg);
+			break;
+		case 'destroy':
+			handleDestroy(msg);
+			break;
+		case 'bar':
+			handleBar(msg);
+			break;
+		}
+	};
+
+	controlWs.onclose = function() {
+		setTimeout(connectControl, 2000);
+	};
+
+	controlWs.onerror = function() {
+		controlWs.close();
+	};
+}
+
+function sendAction(action) {
+	if (controlWs && controlWs.readyState === WebSocket.OPEN)
+		controlWs.send(JSON.stringify({ type: 'key', action: action }));
+}
+
+function sendResize() {
+	var container = document.getElementById('container');
+	var w = container.clientWidth;
+	var h = container.clientHeight;
+	if (controlWs && controlWs.readyState === WebSocket.OPEN)
+		controlWs.send(JSON.stringify({ type: 'resize', w: w, h: h }));
+}
+
+function toggleHelp() {
+	helpVisible = !helpVisible;
+	document.getElementById('help-overlay').style.display =
+	    helpVisible ? 'block' : 'none';
+}
+
+function toggleToolbar() {
+	toolbarVisible = !toolbarVisible;
+	relayout();
+}
+
+/* --- Config from server -------------------------------------------------- */
+
+function cfgval(v, fallback) {
+	return (v !== undefined && v !== null) ? v : fallback;
+}
+
+function handleConfig(msg) {
+	cfg.border_width = cfgval(msg.border_width, 1);
+	cfg.tile_gap = cfgval(msg.tile_gap, 0);
+	cfg.bar_height = cfgval(msg.bar_height, 24);
+	cfg.bar_border_width = cfgval(msg.bar_border_width, 1);
+	cfg.bar_enabled = msg.bar_enabled !== false;
+	relayout();
+}
+
+/* --- Window management --------------------------------------------------- */
+
+function handleBar(msg) {
+	document.getElementById('bar-text').textContent = msg.text;
+}
+
+function handleSpawn(msg) {
+	createWindow(msg.id);
+}
+
+function handleDestroy(msg) {
+	destroyWindow(msg.id);
+}
+
+function handleLayout(msg) {
+	var container = document.getElementById('container');
+	var splash = document.getElementById('splash');
+
+	suppressFocusMouse = true;
+
+	if (msg.windows.length === 0) {
+		if (splash) splash.style.display = '';
+	} else {
+		if (splash) splash.style.display = 'none';
+	}
+
+	var seen = new Set();
+	var focusId = null;
+
+	msg.windows.forEach(function(winfo) {
+		seen.add(winfo.id);
+		var win = windows.get(winfo.id);
+
+		if (!win)
+			win = createWindow(winfo.id);
+
+		var el = win.el;
+		var bw = cfg.border_width;
+
+		if (winfo.bordered) {
+			/*
+			 * Server sends content coordinates (layout engine
+			 * subtracted border_width).  Reconstruct the cell
+			 * coordinates so CSS border-box draws the border
+			 * in the right place — matching X11 frame behavior.
+			 */
+			el.style.left = (winfo.x - bw) + 'px';
+			el.style.top = (winfo.y - bw) + 'px';
+			el.style.width = (winfo.w + 2 * bw) + 'px';
+			el.style.height = (winfo.h + 2 * bw) + 'px';
+			el.style.borderWidth = bw + 'px';
+			el.style.borderStyle = 'solid';
+		} else {
+			el.style.left = winfo.x + 'px';
+			el.style.top = winfo.y + 'px';
+			el.style.width = winfo.w + 'px';
+			el.style.height = winfo.h + 'px';
+			el.style.borderWidth = '0';
+		}
+
+		/* Focus border — spectrwm defaults: red / #888. */
+		if (winfo.focused) {
+			el.style.borderColor = 'red';
+			focusId = winfo.id;
+		} else {
+			el.style.borderColor = '#888';
+		}
+
+		if (win.fitAddon) {
+			try {
+				win.fitAddon.fit();
+				if (win.ws && win.ws.readyState === WebSocket.OPEN)
+					win.ws.send(JSON.stringify({
+						type: 'resize',
+						cols: win.term.cols,
+						rows: win.term.rows,
+					}));
+			} catch(e) { console.error(e); }
+		}
+	});
+
+	windows.forEach(function(win, id) {
+		if (!seen.has(id))
+			destroyWindow(id);
+	});
+
+	focused = focusId;
+
+	if (focusId !== null) {
+		var fw = windows.get(focusId);
+		if (fw && fw.term)
+			fw.term.focus();
+	}
+}
+
+function createWindow(id) {
+	if (windows.has(id))
+		return windows.get(id);
+
+	var container = document.getElementById('container');
+
+	var el = document.createElement('div');
+	el.className = 'window';
+	el.dataset.id = id;
+	el.style.borderStyle = 'solid';
+	el.style.borderWidth = cfg.border_width + 'px';
+	el.style.borderColor = '#888';
+
+	var termContainer = document.createElement('div');
+	termContainer.className = 'term-container';
+	el.appendChild(termContainer);
+
+	container.appendChild(el);
+
+	var term = new Terminal({
+		cursorBlink: true,
+		fontSize: 14,
+		fontFamily: 'monospace',
+		theme: {
+			background: '#000',
+			foreground: '#a0a0a0',
+			cursor: '#a0a0a0',
+			selectionBackground: '#333',
+		},
+		allowProposedApi: true,
+	});
+
+	var fitAddon = new FitAddon.FitAddon();
+	term.loadAddon(fitAddon);
+	term.open(termContainer);
+
+	term.attachCustomKeyEventHandler(function(ev) {
+		if (ev.ctrlKey && ev.shiftKey)
+			return false;
+		return true;
+	});
+
+	var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+	var ws = new WebSocket(proto + '//' + location.host, 'terminal');
+	ws.binaryType = 'arraybuffer';
+
+	ws.onopen = function() {
+		ws.send(JSON.stringify({ id: id }));
+		try {
+			fitAddon.fit();
+			ws.send(JSON.stringify({
+				type: 'resize',
+				cols: term.cols,
+				rows: term.rows,
+			}));
+		} catch(e) { console.error(e); }
+	};
+
+	ws.onmessage = function(ev) {
+		if (ev.data instanceof ArrayBuffer)
+			term.write(new Uint8Array(ev.data));
+		else
+			term.write(ev.data);
+	};
+
+	ws.onclose = function() {};
+
+	term.onData(function(data) {
+		if (ws.readyState === WebSocket.OPEN)
+			ws.send(data);
+	});
+
+	term.onResize(function(size) {
+		if (ws.readyState === WebSocket.OPEN)
+			ws.send(JSON.stringify({
+				type: 'resize',
+				cols: size.cols,
+				rows: size.rows,
+			}));
+	});
+
+	el.addEventListener('mouseenter', function() {
+		if (suppressFocusMouse) return;
+		if (focused !== id)
+			sendAction('focus_win,' + id);
+	});
+
+	var win = { id: id, el: el, term: term, fitAddon: fitAddon, ws: ws };
+	windows.set(id, win);
+
+	return win;
+}
+
+function destroyWindow(id) {
+	var win = windows.get(id);
+	if (!win) return;
+
+	win.term.dispose();
+	if (win.ws.readyState === WebSocket.OPEN)
+		win.ws.close();
+	win.el.remove();
+	windows.delete(id);
+
+	if (windows.size === 0) {
+		var splash = document.getElementById('splash');
+		if (splash) splash.style.display = '';
+	}
+}
+
+/* --- Keybind handling (Ctrl+Shift = Mod) --------------------------------- */
+
+document.addEventListener('keydown', function(ev) {
+	if (!(ev.ctrlKey && ev.shiftKey)) return;
+
+	var handled = true;
+
+	switch (ev.key) {
+	case 'Enter':
+		sendAction('spawn_term');
+		break;
+	case 'Q':
+		sendAction('close_win');
+		break;
+	case 'J':
+		sendAction('focus_next');
+		break;
+	case 'K':
+		sendAction('focus_prev');
+		break;
+	case 'M':
+		sendAction('swap_main');
+		break;
+	case ' ':
+		sendAction('cycle_layout');
+		break;
+	case 'H':
+		sendAction('master_shrink');
+		break;
+	case 'L':
+		sendAction('master_grow');
+		break;
+	case '<':
+		sendAction('master_add');
+		break;
+	case '>':
+		sendAction('master_del');
+		break;
+	case 'T':
+		sendAction('layout_vertical');
+		break;
+	case 'Y':
+		sendAction('layout_horizontal');
+		break;
+	case 'F':
+		sendAction('float_toggle');
+		break;
+	case 'B':
+		sendAction('bar_toggle');
+		break;
+	case '~': case '`':
+		toggleToolbar();
+		break;
+	case '?':
+		toggleHelp();
+		break;
+	case '!': case '1':
+		sendAction('ws_0');
+		break;
+	case '@': case '2':
+		sendAction('ws_1');
+		break;
+	case '#': case '3':
+		sendAction('ws_2');
+		break;
+	case '$': case '4':
+		sendAction('ws_3');
+		break;
+	case '%': case '5':
+		sendAction('ws_4');
+		break;
+	case '^': case '6':
+		sendAction('ws_5');
+		break;
+	case '&': case '7':
+		sendAction('ws_6');
+		break;
+	case '*': case '8':
+		sendAction('ws_7');
+		break;
+	case '(': case '9':
+		sendAction('ws_8');
+		break;
+	case ')': case '0':
+		sendAction('ws_9');
+		break;
+	default:
+		handled = false;
+		break;
+	}
+
+	if (handled) {
+		ev.preventDefault();
+		ev.stopPropagation();
+	}
+}, true);
+
+/* --- Window resize ------------------------------------------------------- */
+
+var resizeTimer = null;
+window.addEventListener('resize', function() {
+	if (resizeTimer) clearTimeout(resizeTimer);
+	resizeTimer = setTimeout(function() {
+		sendResize();
+		windows.forEach(function(win) {
+			if (win.fitAddon) {
+				try { win.fitAddon.fit(); } catch(e) { console.error(e); }
+			}
+		});
+	}, 100);
+});
+
+/* --- Init ---------------------------------------------------------------- */
+
+connectControl();
+
+</script>
+</body>
+</html>

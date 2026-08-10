@@ -2,4 +2,6 @@
 *.a
 *.swp
 swm-x11
+swm-web
 test_libswm
+backend-web/www/vendor/

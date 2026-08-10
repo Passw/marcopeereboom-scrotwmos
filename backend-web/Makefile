@@ -1,0 +1,48 @@
+CC ?=		cc
+CFLAGS +=	-Wall -Wextra -Werror
+CFLAGS +=	-I../libswm
+LDFLAGS +=	-L../libswm
+LDLIBS +=	-lswm -lwebsockets -lutil
+
+PROG =		swm-web
+
+SRCS =		main.c \
+		web_term.c \
+		stubs.c
+
+OBJS =		$(SRCS:.c=.o)
+
+LIBSWM =	../libswm/libswm.a
+
+# xterm.js vendor files
+XTERM_VER =	5.5.0
+FIT_VER =	0.10.0
+VENDOR =	www/vendor
+
+all: $(PROG)
+
+$(PROG): $(OBJS) $(LIBSWM)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+
+$(LIBSWM):
+	cd ../libswm && $(MAKE)
+
+.c.o:
+	$(CC) $(CFLAGS) -c $<
+
+deps: $(VENDOR)
+	curl -sL -o $(VENDOR)/xterm.js \
+		"https://cdn.jsdelivr.net/npm/@xterm/xterm@$(XTERM_VER)/lib/xterm.min.js"
+	curl -sL -o $(VENDOR)/xterm.css \
+		"https://cdn.jsdelivr.net/npm/@xterm/xterm@$(XTERM_VER)/css/xterm.css"
+	curl -sL -o $(VENDOR)/xterm-addon-fit.js \
+		"https://cdn.jsdelivr.net/npm/@xterm/addon-fit@$(FIT_VER)/lib/addon-fit.min.js"
+	@echo "xterm.js $(XTERM_VER) downloaded to $(VENDOR)/"
+
+$(VENDOR):
+	mkdir -p $(VENDOR)
+
+clean:
+	rm -f $(OBJS) $(PROG)
+
+.PHONY: all clean deps

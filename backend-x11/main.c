@@ -54,15 +54,18 @@
 #define XCB_EVENT_SENT(e)		(((e)->response_type & 0x80) != 0)
 #endif
 
+#ifndef SWM_NAME
+#define SWM_NAME	"scrotwmos"
+#endif
 #ifndef SWM_VERSION
 #define SWM_VERSION	"0.1.0"
 #endif
 
-/* Build string set by Makefile. */
-#ifndef SWM_BUILDSTR
-#define SWM_BUILDSTR		__DATE__ " " __TIME__
+#ifdef SWM_BUILDSTR
+const char	*buildstr = SWM_BUILDSTR;
+#else
+const char	*buildstr = SWM_VERSION;
 #endif
-static const char	*buildstr = SWM_BUILDSTR;
 
 /* --- Font / bar macros --------------------------------------------------- */
 
@@ -548,7 +551,7 @@ main(int argc, char *argv[])
 			swm_debug = SWM_D_ALL;
 			break;
 		case 'v':
-			fprintf(stderr, "swm-x11 %s Build: %s\n",
+			fprintf(stderr, SWM_NAME " %s Build: %s\n",
 			    SWM_VERSION, buildstr);
 			exit(1);
 			break;
@@ -558,7 +561,7 @@ main(int argc, char *argv[])
 	}
 
 	start_argv = argv;
-	warnx("Welcome to scrotwmos V%s Build: %s", SWM_VERSION, buildstr);
+	warnx("Welcome to " SWM_NAME " V%s Build: %s", SWM_VERSION, buildstr);
 	if (setlocale(LC_CTYPE, "") == NULL || setlocale(LC_TIME, "") == NULL)
 		warnx("no locale support");
 
