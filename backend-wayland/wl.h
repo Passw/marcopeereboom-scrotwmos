@@ -70,6 +70,7 @@ struct wl_win {
 	struct wl_listener	request_configure;
 	struct wl_listener	set_title;
 	struct wl_listener	set_class;
+	struct wl_listener	set_override_redirect;
 };
 
 struct wl_screen {

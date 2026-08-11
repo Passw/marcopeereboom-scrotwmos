@@ -61,6 +61,8 @@ static void	xwayland_surface_unmap(struct wl_listener *, void *);
 static void	xwayland_surface_request_configure(struct wl_listener *, void *);
 static void	xwayland_surface_set_title(struct wl_listener *, void *);
 static void	xwayland_surface_set_class(struct wl_listener *, void *);
+static void	xwayland_surface_set_override_redirect(struct wl_listener *,
+		    void *);
 
 /* --- Helpers ------------------------------------------------------------- */
 
@@ -232,6 +234,11 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 
 	ww->set_class.notify = xwayland_surface_set_class;
 	wl_signal_add(&xsurface->events.set_class, &ww->set_class);
+
+	ww->set_override_redirect.notify =
+	    xwayland_surface_set_override_redirect;
+	wl_signal_add(&xsurface->events.set_override_redirect,
+	    &ww->set_override_redirect);
 }
 
 /* --- Associate / dissociate ---------------------------------------------- */
@@ -472,6 +479,7 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->request_configure.link);
 	wl_list_remove(&ww->set_title.link);
 	wl_list_remove(&ww->set_class.link);
+	wl_list_remove(&ww->set_override_redirect.link);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
@@ -537,6 +545,120 @@ xwayland_surface_set_class(struct wl_listener *listener, void *data)
 	ww->w.class_name = strdupsafe(ww->xwayland_surface->class);
 	free(ww->w.instance_name);
 	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
+}
+
+/* --- Override-redirect toggle -------------------------------------------- */
+
+/*
+ * Handle a client toggling override_redirect at runtime.
+ * Java Swing and some GTK apps do this for combo-box popups.
+ *
+ * If transitioning managed → OR: remove from tiling lists, show unmanaged.
+ * If transitioning OR → managed: insert into tiling, retile.
+ */
+static void
+xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
+{
+	struct wl_win			*ww;
+	struct wlr_xwayland_surface	*xsurface;
+	struct swm_screen		*s = &wscr.base;
+	struct swm_win			*next;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_override_redirect);
+	xsurface = ww->xwayland_surface;
+
+	/* Only care about mapped windows. */
+	if (!ww->w.mapped)
+		return;
+
+	if (xsurface->override_redirect && ww->w.ws != NULL) {
+		/*
+		 * Managed → override-redirect.
+		 * Remove from tiling and show unmanaged.
+		 */
+		if (HIDDEN(&ww->w)) {
+			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+			ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+		}
+
+		if (s->focus == &ww->w) {
+			next = get_focus_other(&ww->w);
+			if (next != NULL)
+				focus_view(WL_WIN(next));
+			else {
+				s->focus = NULL;
+				wlr_seat_keyboard_notify_clear_focus(seat);
+			}
+		}
+
+		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+		ww->w.ws = NULL;
+		ww->w.s = NULL;
+
+		/* Reparent scene tree to root (above tile_tree). */
+		if (ww->scene_tree != NULL) {
+			wlr_scene_node_reparent(&ww->scene_tree->node,
+			    &scene->tree);
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    xsurface->x, xsurface->y);
+			wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+		}
+
+		do_stack();
+
+	} else if (!xsurface->override_redirect && ww->w.ws == NULL) {
+		/*
+		 * Override-redirect → managed.
+		 * Insert into tiling.
+		 */
+		struct swm_workspace	*ws;
+
+		if (s->r == NULL || s->r->ws == NULL)
+			return;
+
+		ws = s->r->ws;
+		ww->w.ws = ws;
+		ww->w.s = s;
+
+		TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
+		TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
+		s->managed_count++;
+
+		if (s->focus != NULL) {
+			struct swm_win	*fw = TAILQ_FIRST(&s->fl);
+			if (fw != NULL)
+				TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w,
+				    focus_entry);
+			else
+				TAILQ_INSERT_HEAD(&s->fl, &ww->w,
+				    focus_entry);
+			fw = TAILQ_FIRST(&s->priority);
+			if (fw != NULL)
+				TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
+				    priority_entry);
+			else
+				TAILQ_INSERT_HEAD(&s->priority, &ww->w,
+				    priority_entry);
+		} else {
+			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
+			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
+			    priority_entry);
+		}
+
+		/* Reparent scene tree to tile_tree. */
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_reparent(&ww->scene_tree->node,
+			    tile_tree);
+
+		do_stack();
+		if (ww->w.accepts_focus)
+			focus_view(ww);
+	}
 }
 
 /* --- Setup / cleanup ----------------------------------------------------- */

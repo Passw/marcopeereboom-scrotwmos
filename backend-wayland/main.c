@@ -426,6 +426,41 @@ action_close_win(void)
 		wlr_xdg_toplevel_send_close(WL_WIN(s->focus)->toplevel);
 }
 
+/*
+ * Force-kill the focused window.
+ * For XWayland: xcb_kill_client terminates the X11 connection.
+ * For XDG: wl_client_destroy tears down the Wayland client.
+ */
+static void
+action_kill_win(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	ww = WL_WIN(s->focus);
+
+	if (ww->is_xwayland) {
+		xcb_connection_t	*xcb_conn;
+
+		xcb_conn = wlr_xwayland_get_xwm_connection(xwayland);
+		if (xcb_conn != NULL) {
+			xcb_kill_client(xcb_conn,
+			    ww->xwayland_surface->window_id);
+			xcb_flush(xcb_conn);
+		}
+	} else {
+		struct wl_client	*client;
+
+		client = wl_resource_get_client(
+		    ww->toplevel->base->resource);
+		if (client != NULL)
+			wl_client_destroy(client);
+	}
+}
+
 static void
 action_quit(void)
 {
@@ -740,8 +775,8 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_UNICONIFY:		action_uniconify(); break;
 	case FN_BAR_TOGGLE:
 	case FN_BAR_TOGGLE_WS:		bar_toggle(); break;
-	case FN_WIND_DEL:
-	case FN_WIND_KILL:		action_close_win(); break;
+	case FN_WIND_DEL:		action_close_win(); break;
+	case FN_WIND_KILL:		action_kill_win(); break;
 	case FN_QUIT:			action_quit(); break;
 	case FN_WS_NEXT:		action_ws_next(); break;
 	case FN_WS_PREV:		action_ws_prev(); break;
