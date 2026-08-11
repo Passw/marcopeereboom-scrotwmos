@@ -2112,112 +2112,25 @@ setup_screen(void)
 
 /* --- Config file --------------------------------------------------------- */
 
+static char	*conf_file;
+
 static void
 load_config(void)
 {
-	char		confpath[PATH_MAX];
-	char		line[512], ckey[64], cval[256];
-	FILE		*fp;
+	char	*cfile;
 
-	snprintf(confpath, sizeof(confpath), "%s/.scrotwmos.conf",
-	    getenv("HOME") ? getenv("HOME") : ".");
-	fp = fopen(confpath, "r");
-	if (fp == NULL)
+	/* Use -f override, or scan standard locations. */
+	if (conf_file != NULL)
+		cfile = strdup(conf_file);
+	else
+		cfile = scan_config();
+
+	if (cfile == NULL)
 		return;
 
-	warnx("loading config: %s", confpath);
-	while (fgets(line, sizeof(line), fp) != NULL) {
-		/* Skip comments and blank lines. */
-		if (line[0] == '#' || line[0] == '\n')
-			continue;
-		/* Strip trailing newline/whitespace. */
-		line[strcspn(line, "\n")] = '\0';
-		{
-			char	*ep;
-			ep = line + strlen(line) - 1;
-			while (ep >= line && (*ep == ' ' || *ep == '\t'))
-				*ep-- = '\0';
-		}
-		/*
-		 * Parse "key = value" or "key=value".
-		 * Also handle "key =" with empty value.
-		 * The key pattern includes brackets for
-		 * bind[action] syntax.
-		 */
-		if (sscanf(line, " %63[]a-z_0-9[] = %255[^\n]",
-		    ckey, cval) == 2) {
-			/* got key and value */
-		} else if (sscanf(line,
-		    " %63[]a-z_0-9[] =",
-		    ckey) == 1 && strchr(line, '=')) {
-			cval[0] = '\0';
-		} else {
-			continue;
-		}
-
-		/* bind[action] = MOD+key */
-		if (strncmp(ckey, "bind[", 5) == 0) {
-			char	 selector[64];
-			char	*emsg = NULL;
-			char	*end;
-
-			strlcpy(selector, ckey + 5, sizeof(selector));
-			end = strchr(selector, ']');
-			if (end == NULL) {
-				warnx("config: %s: missing ]", ckey);
-				continue;
-			}
-			*end = '\0';
-
-			if (setconfbinding(SWM_ASOP_BASIC, selector,
-			    cval, 0, &emsg) != 0) {
-				warnx("config: %s: %s", ckey,
-				    emsg ? emsg : "invalid binding");
-				free(emsg);
-			}
-			continue;
-		}
-
-		/* unbind = MOD+key */
-		if (strcmp(ckey, "unbind") == 0) {
-			char	*emsg = NULL;
-
-			if (setconfbinding(SWM_ASOP_BASIC, "", cval, 0,
-			    &emsg) != 0) {
-				warnx("config: %s: %s", ckey,
-				    emsg ? emsg : "invalid key");
-				free(emsg);
-			}
-			continue;
-		}
-
-		/* modkey = Mod1|Mod4|Control */
-		if (strcmp(ckey, "modkey") == 0) {
-			if (strncasecmp(cval, "Mod1", 4) == 0)
-				update_modkey(SWM_MOD_1);
-			else if (strncasecmp(cval, "Mod4", 4) == 0)
-				update_modkey(SWM_MOD_4);
-			else if (strncasecmp(cval, "Control", 7) == 0)
-				update_modkey(SWM_MOD_CONTROL);
-			else
-				warnx("config: modkey: invalid value: %s",
-				    cval);
-			continue;
-		}
-
-		/* Generic config option via libswm setconfvalue(). */
-		{
-			char	*emsg = NULL;
-
-			if (setconfvalue(SWM_ASOP_BASIC, ckey, cval, 0,
-			    &emsg) != 0) {
-				warnx("config: %s: %s", ckey,
-				    emsg ? emsg : "unknown option");
-				free(emsg);
-			}
-		}
-	}
-	fclose(fp);
+	warnx("loading config: %s", cfile);
+	conf_load(cfile);
+	free(cfile);
 }
 
 /* --- Main ---------------------------------------------------------------- */
@@ -2231,13 +2144,17 @@ main(int argc, char **argv)
 
 	(void)argc;
 
-	while ((ch = getopt(argc, argv, "s:")) != -1) {
+	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
 		switch (ch) {
+		case 'f':
+			conf_file = optarg;
+			break;
 		case 's':
 			/* Start-up command — reserved for future use. */
 			break;
 		default:
-			fprintf(stderr, "usage: swm-wl [-s startup_cmd]\n");
+			fprintf(stderr,
+			    "usage: swm-wl [-f config_file] [-s startup_cmd]\n");
 			return (1);
 		}
 	}

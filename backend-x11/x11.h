@@ -398,7 +398,7 @@ extern bool			conf_file_user;
 
 /* Config globals — kept as globals in the backend (matching spectrwm)
  * rather than routed through ctx->cfg on every access.  Defined in main.c,
- * set by x11_conf.c's conf_load(). */
+ * set by libswm's conf_load(). */
 extern bool			bar_enabled;
 extern int			bar_height;
 extern bool			bar_at_bottom;
@@ -654,9 +654,6 @@ void		 spawn(int, union swm_arg *, unsigned int);
 void		 quit(struct swm_screen *, union swm_arg *, int);
 void		 restart(struct swm_screen *, union swm_arg *, int);
 void		 reload(struct swm_screen *, union swm_arg *, int);
-int		 conf_load(const char *);
-char		*scan_config(void);
-
 /* x11_conf.c helpers */
 void		 setscreencolor(struct swm_screen *, const char *, int, int);
 void		 freecolortype(struct swm_screen *, int);

@@ -749,4 +749,7 @@ extern unsigned int			spawn_flags;
 extern struct config_option		configopt[];
 extern const int			configopt_count;
 
+int		conf_load(const char *);
+char		*scan_config(void);
+
 #endif /* _SWM_INTERNAL_H_ */

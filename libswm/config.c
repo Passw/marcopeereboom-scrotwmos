@@ -26,14 +26,13 @@
 
 /*
  * Configuration parser — dispatch table, value handlers, spawn management.
- * Pure logic — no I/O, no platform calls.
  *
- * conf_load() (the file-reading loop) and scan_config() (filesystem search)
- * remain in the backend/glue layer since they do file I/O.
+ * conf_load() and scan_config() are pure POSIX file I/O that any backend
+ * can call.
  *
- * setconfcolor/setconfcolorlist (XCB color allocation), setconfregion (XCB
- * window creation), setautorun (fork/exec), and setlayout (screen iteration)
- * also remain in the backend — they are referenced here via extern so the
+ * setconfcolor/setconfcolorlist (color allocation), setconfregion (region
+ * creation), setautorun (fork/exec), and setlayout (screen iteration)
+ * remain in the backend — they are referenced here via extern so the
  * dispatch table compiles.
  */
 
@@ -43,6 +42,7 @@
 #include <errno.h>	/* errno */
 #include <limits.h>	/* INT_MIN, INT_MAX */
 #include <pwd.h>	/* getpwnam, getpwuid */
+#include <sys/stat.h>	/* stat */
 #include <unistd.h>	/* getuid */
 
 /*
@@ -1551,3 +1551,203 @@ struct config_option configopt[] = {
 };
 
 const int configopt_count = LENGTH(configopt);
+
+/* --- conf_load / scan_config --------------------------------------------- */
+
+/*
+ * conf_load: parse a configuration file.
+ *
+ * Uses getline() for portability (no fparseln dependency).
+ */
+int
+conf_load(const char *filename)
+{
+	FILE		*config;
+	char		*line = NULL, *cp, *optsub, *optval;
+	size_t		 linesize = 0;
+	ssize_t		 linelen;
+	int		 lineno = 0;
+	int		 i, wordlen, optidx;
+	char		*emsg = NULL;
+	uint8_t		 asop;
+
+	DNPRINTF(SWM_D_CONF, "file: %s\n", filename);
+
+	if ((config = fopen(filename, "r")) == NULL) {
+		warnx("conf_load: fopen: %s", filename);
+		return (1);
+	}
+
+	while ((linelen = getline(&line, &linesize, config)) != -1) {
+		lineno++;
+
+		/* Strip trailing newline. */
+		if (linelen > 0 && line[linelen - 1] == '\n')
+			line[--linelen] = '\0';
+
+		/* Handle line continuation. */
+		while (linelen > 0 && line[linelen - 1] == '\\') {
+			char	*more = NULL;
+			size_t	 moresize = 0;
+			ssize_t	 morelen;
+
+			line[--linelen] = '\0';
+			morelen = getline(&more, &moresize, config);
+			if (morelen <= 0) {
+				free(more);
+				break;
+			}
+			lineno++;
+			/* Append to line. */
+			if ((size_t)(linelen + morelen + 1) > linesize) {
+				linesize = linelen + morelen + 1;
+				line = realloc(line, linesize);
+				if (line == NULL)
+					err(1, "conf_load: realloc");
+			}
+			memcpy(line + linelen, more, morelen + 1);
+			linelen += morelen;
+			free(more);
+			if (line[linelen - 1] == '\n')
+				line[--linelen] = '\0';
+		}
+
+		/* Skip blank lines and comments. */
+		cp = line;
+		cp += strspn(cp, SWM_CONF_WHITESPACE);
+		if (*cp == '\0' || *cp == '#')
+			continue;
+
+		/* Get option name (stop at '[' for selector). */
+		wordlen = strcspn(cp, SWM_CONF_WHITESPACE "=+-[");
+		if (wordlen == 0) {
+			warnx("%s: line %d: syntax error", filename, lineno);
+			continue;
+		}
+
+		/* Look up the option before we clobber the string. */
+		optidx = -1;
+		for (i = 0; i < configopt_count; i++) {
+			if (strncasecmp(configopt[i].name, cp,
+			    wordlen) == 0 &&
+			    (int)strlen(configopt[i].name) == wordlen) {
+				optidx = i;
+				break;
+			}
+		}
+		if (optidx == -1) {
+			cp[wordlen] = '\0';
+			warnx("%s: line %d: unknown option: %s",
+			    filename, lineno, cp);
+			continue;
+		}
+		cp += wordlen;
+		cp += strspn(cp, SWM_CONF_WHITESPACE);
+
+		/* Get [selector] if any. */
+		optsub = NULL;
+		if (*cp == '[') {
+			char	*ce;
+			int	 count = 1;
+
+			for (ce = ++cp; *ce != '\0'; ++ce) {
+				if (*ce == ']' && *(ce - 1) != '\\') {
+					--count;
+					break;
+				}
+			}
+			if (count > 0) {
+				warnx("%s: line %d: unterminated selector",
+				    filename, lineno);
+				continue;
+			}
+			*ce = '\0';
+			optsub = cp;
+			cp = ce + 1;
+		}
+		cp += strspn(cp, SWM_CONF_WHITESPACE);
+
+		/* Parse assignment operator. */
+		if (*cp == '+' && *(cp + 1) == '=') {
+			asop = SWM_ASOP_ADD;
+			cp += 2;
+		} else if (*cp == '-' && *(cp + 1) == '=') {
+			asop = SWM_ASOP_SUBTRACT;
+			cp += 2;
+		} else if (*cp == '=') {
+			asop = SWM_ASOP_BASIC;
+			cp++;
+		} else {
+			warnx("%s: line %d: expected '='", filename, lineno);
+			continue;
+		}
+
+		/* Get option value, trim trailing whitespace. */
+		cp += strspn(cp, SWM_CONF_WHITESPACE);
+		optval = cp;
+		{
+			char *ce = optval + strlen(optval) - 1;
+			while (ce > optval && isspace((unsigned char)*ce))
+				--ce;
+			*(ce + 1) = '\0';
+		}
+
+		/* Dispatch — pass selector (optsub) as second arg. */
+		emsg = NULL;
+		if (configopt[optidx].func &&
+		    configopt[optidx].func(asop, optsub,
+		    optval, configopt[optidx].flags, &emsg)) {
+			warnx("%s: line %d: %s: %s",
+			    filename, lineno, configopt[optidx].name,
+			    emsg ? emsg : "error");
+			free(emsg);
+		}
+	}
+
+	free(line);
+	fclose(config);
+	return (0);
+}
+
+/*
+ * scan_config: search for config file in standard locations.
+ *
+ * Returns allocated string with path, or NULL if not found.
+ */
+char *
+scan_config(void)
+{
+	struct stat	 sb;
+	char		*home, *conf;
+	struct passwd	*pw;
+
+	/* Try $HOME/.scrotwmos.conf first, then .spectrwm.conf */
+	home = getenv("HOME");
+	if (home == NULL) {
+		pw = getpwuid(getuid());
+		if (pw)
+			home = pw->pw_dir;
+	}
+
+	if (home) {
+		if (asprintf(&conf, "%s/.scrotwmos.conf", home) == -1)
+			err(1, "scan_config: asprintf");
+		if (stat(conf, &sb) == 0)
+			return (conf);
+		free(conf);
+
+		if (asprintf(&conf, "%s/.spectrwm.conf", home) == -1)
+			err(1, "scan_config: asprintf");
+		if (stat(conf, &sb) == 0)
+			return (conf);
+		free(conf);
+	}
+
+	/* Try /etc/ */
+	if (stat("/etc/scrotwmos.conf", &sb) == 0)
+		return (strdup("/etc/scrotwmos.conf"));
+	if (stat("/etc/spectrwm.conf", &sb) == 0)
+		return (strdup("/etc/spectrwm.conf"));
+
+	return (NULL);
+}
