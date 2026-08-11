@@ -91,6 +91,38 @@ static struct wlr_keyboard_shortcuts_inhibitor_v1 *active_kb_shortcuts_inhibitor
 
 static struct wlr_tearing_control_manager_v1 *tearing_ctrl_mgr;
 
+/* --- IME relay (text_input_v3 + input_method_v2) ------------------------- */
+
+static struct wlr_text_input_manager_v3	*text_input_mgr;
+static struct wlr_input_method_manager_v2	*input_method_mgr;
+static struct wl_listener new_text_input_listener;
+static struct wl_listener new_input_method_listener;
+
+/*
+ * Active input method connected to this seat.  Only one can be active;
+ * a new connection destroys the previous one.
+ */
+static struct wlr_input_method_v2	*active_input_method;
+static struct wl_listener		 im_commit_listener;
+static struct wl_listener		 im_new_popup_listener;
+static struct wl_listener		 im_grab_kb_listener;
+static struct wl_listener		 im_destroy_listener;
+
+/*
+ * Per-text-input bookkeeping.  Each client's text input is tracked in a
+ * linked list so the relay can find the one for the currently focused surface.
+ */
+struct text_input {
+	struct wlr_text_input_v3	*wlr_ti;
+	struct wl_listener		 enable;
+	struct wl_listener		 commit;
+	struct wl_listener		 disable;
+	struct wl_listener		 destroy;
+	struct wl_list			 link;	/* text_input_list */
+};
+
+static struct wl_list	text_input_list;
+
 char			**start_argv;		/* for restart */
 
 static uint64_t		 next_handle;
@@ -163,6 +195,10 @@ bar_timer_cb(void *data)
 	wl_event_source_timer_update(bar_timer, 1000);
 	return (0);
 }
+
+/* --- Forward declarations ------------------------------------------------ */
+
+static void	relay_handle_focus_change(struct wlr_surface *);
 
 /* --- Helpers ------------------------------------------------------------- */
 
@@ -297,20 +333,127 @@ struct pointer_constraint {
 };
 
 /*
+ * Get the effective constraint region in surface-local coordinates.
+ * If the constraint has no explicit region, the whole surface is used.
+ */
+static void
+constraint_get_region(struct wlr_pointer_constraint_v1 *con,
+    pixman_region32_t *dest)
+{
+	pixman_region32_t	surf_region;
+
+	if (pixman_region32_not_empty(&con->region)) {
+		pixman_region32_copy(dest, &con->region);
+	} else {
+		struct wlr_surface	*surf = con->surface;
+		pixman_region32_init_rect(dest, 0, 0,
+		    surf->current.width, surf->current.height);
+		return;
+	}
+
+	/* Intersect with surface bounds. */
+	pixman_region32_init_rect(&surf_region, 0, 0,
+	    con->surface->current.width, con->surface->current.height);
+	pixman_region32_intersect(dest, dest, &surf_region);
+	pixman_region32_fini(&surf_region);
+}
+
+/*
+ * Clamp a surface-local coordinate pair to the nearest point inside a
+ * pixman region.  Used for CONFINED pointer constraints.
+ */
+static void
+clamp_to_region(pixman_region32_t *region, double *sx, double *sy)
+{
+	pixman_box32_t	*boxes;
+	int		 n, i;
+	double		 best_x, best_y, best_dist, dx, dy, dist;
+	double		 cx, cy;
+
+	/* Fast path: point is already inside the region. */
+	if (pixman_region32_contains_point(region, (int)*sx, (int)*sy, NULL))
+		return;
+
+	boxes = pixman_region32_rectangles(region, &n);
+	if (n == 0)
+		return;
+
+	best_x = *sx;
+	best_y = *sy;
+	best_dist = 1e18;
+
+	for (i = 0; i < n; i++) {
+		cx = *sx;
+		cy = *sy;
+
+		if (cx < boxes[i].x1)
+			cx = boxes[i].x1;
+		else if (cx >= boxes[i].x2)
+			cx = boxes[i].x2 - 1;
+
+		if (cy < boxes[i].y1)
+			cy = boxes[i].y1;
+		else if (cy >= boxes[i].y2)
+			cy = boxes[i].y2 - 1;
+
+		dx = *sx - cx;
+		dy = *sy - cy;
+		dist = dx * dx + dy * dy;
+		if (dist < best_dist) {
+			best_dist = dist;
+			best_x = cx;
+			best_y = cy;
+		}
+	}
+
+	*sx = best_x;
+	*sy = best_y;
+}
+
+/*
  * A locked/confined pointer constraint's region changed.
  *
- * XXX motion clamping.  A correct implementation needs
- * wlr_scene_node_coords() plus a pixman region intersection in
- * cursor_motion_handler() to confine the cursor to the constraint
- * region (CONFINED) or hold it in place while only forwarding deltas
- * (LOCKED).  Only activate/deactivate is implemented for now, which is
- * the minimum the protocol requires.
+ * For CONFINED constraints, the cursor may now be outside the new region.
+ * Warp it back inside immediately.
  */
 static void
 constraint_commit_handler(struct wl_listener *listener, void *data)
 {
+	struct wlr_pointer_constraint_v1	*con;
+	pixman_region32_t			 region;
+	int					 gx, gy;
+	double					 sx, sy;
+
 	(void)listener;
 	(void)data;
+
+	con = active_constraint;
+	if (con == NULL)
+		return;
+
+	if (con->type != WLR_POINTER_CONSTRAINT_V1_CONFINED)
+		return;
+
+	/*
+	 * Get the surface's global position from the focused window's
+	 * scene tree.  The constraint is always on the focused surface.
+	 */
+	if (wscr.base.focus == NULL)
+		return;
+	if (!wlr_scene_node_coords(
+	    &WL_WIN(wscr.base.focus)->scene_tree->node, &gx, &gy))
+		return;
+
+	/* Current cursor position in surface-local coordinates. */
+	sx = cursor->x - gx;
+	sy = cursor->y - gy;
+
+	pixman_region32_init(&region);
+	constraint_get_region(con, &region);
+	clamp_to_region(&region, &sx, &sy);
+	pixman_region32_fini(&region);
+
+	wlr_cursor_warp(cursor, NULL, gx + sx, gy + sy);
 }
 
 /*
@@ -458,6 +601,9 @@ focus_view(struct wl_win *ww)
 	}
 
 	check_constraint(surface);
+
+	/* Notify text inputs about the focus change. */
+	relay_handle_focus_change(surface);
 
 	/* Update keyboard shortcuts inhibitor for new focus. */
 	if (kb_shortcuts_inhibit_mgr != NULL) {
@@ -1234,6 +1380,7 @@ action_ws(int idx)
 			s->focus = NULL;
 			deactivate_constraint();
 			deactivate_kb_shortcuts_inhibitor();
+			relay_handle_focus_change(NULL);
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 		return;
@@ -1280,6 +1427,7 @@ action_ws(int idx)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 }
@@ -1331,6 +1479,7 @@ action_mvws(int idx)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -1638,6 +1787,7 @@ action_iconify(void)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 }
@@ -1979,6 +2129,7 @@ action_mvrg_n(int n)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -2015,6 +2166,7 @@ action_rg_move_next(void)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -2051,6 +2203,7 @@ action_rg_move_prev(void)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -2717,6 +2870,392 @@ gamma_set_handler(struct wl_listener *listener, void *data)
 	wlr_output_state_finish(&state);
 }
 
+/* --- IME relay (text_input_v3 + input_method_v2) ------------------------- */
+
+/*
+ * Find the text_input owned by the currently focused surface's seat client.
+ * Returns NULL if no text input matches.
+ */
+static struct text_input *
+relay_find_focused_text_input(void)
+{
+	struct text_input	*ti;
+
+	wl_list_for_each(ti, &text_input_list, link) {
+		if (ti->wlr_ti->focused_surface != NULL)
+			return (ti);
+	}
+	return (NULL);
+}
+
+/*
+ * Send enter/leave to text inputs when the focused surface changes.
+ * Called from focus_view() and clear-focus paths.
+ */
+static void
+relay_handle_focus_change(struct wlr_surface *new_focus)
+{
+	struct text_input	*ti;
+
+	wl_list_for_each(ti, &text_input_list, link) {
+		if (ti->wlr_ti->focused_surface != NULL) {
+			/*
+			 * If this text input was enabled on the old surface,
+			 * deactivate the input method before leaving.
+			 */
+			if (ti->wlr_ti->current_enabled &&
+			    active_input_method != NULL) {
+				wlr_input_method_v2_send_deactivate(
+				    active_input_method);
+				wlr_input_method_v2_send_done(
+				    active_input_method);
+			}
+			wlr_text_input_v3_send_leave(ti->wlr_ti);
+		}
+
+		if (new_focus != NULL &&
+		    wl_resource_get_client(ti->wlr_ti->resource) ==
+		    wl_resource_get_client(new_focus->resource)) {
+			wlr_text_input_v3_send_enter(ti->wlr_ti, new_focus);
+		}
+	}
+}
+
+/*
+ * text_input_v3 enable: client wants to start text input.
+ * Forward to the input method if one is connected.
+ */
+static void
+text_input_enable_handler(struct wl_listener *listener, void *data)
+{
+	struct text_input	*ti;
+
+	(void)data;
+	ti = wl_container_of(listener, ti, enable);
+
+	if (active_input_method == NULL)
+		return;
+
+	wlr_input_method_v2_send_activate(active_input_method);
+
+	/* Forward content type and surrounding text. */
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)
+		wlr_input_method_v2_send_content_type(active_input_method,
+		    ti->wlr_ti->current.content_type.hint,
+		    ti->wlr_ti->current.content_type.purpose);
+
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_SURROUNDING_TEXT)
+		wlr_input_method_v2_send_surrounding_text(active_input_method,
+		    ti->wlr_ti->current.surrounding.text != NULL ?
+		    ti->wlr_ti->current.surrounding.text : "",
+		    ti->wlr_ti->current.surrounding.cursor,
+		    ti->wlr_ti->current.surrounding.anchor);
+
+	wlr_input_method_v2_send_done(active_input_method);
+}
+
+/*
+ * text_input_v3 commit: client updated its state.
+ * Relay content type, surrounding text, and cursor rectangle to the IM.
+ */
+static void
+text_input_commit_handler(struct wl_listener *listener, void *data)
+{
+	struct text_input	*ti;
+
+	(void)data;
+	ti = wl_container_of(listener, ti, commit);
+
+	if (active_input_method == NULL)
+		return;
+	if (!ti->wlr_ti->current_enabled)
+		return;
+
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_SURROUNDING_TEXT)
+		wlr_input_method_v2_send_surrounding_text(active_input_method,
+		    ti->wlr_ti->current.surrounding.text != NULL ?
+		    ti->wlr_ti->current.surrounding.text : "",
+		    ti->wlr_ti->current.surrounding.cursor,
+		    ti->wlr_ti->current.surrounding.anchor);
+
+	wlr_input_method_v2_send_text_change_cause(active_input_method,
+	    ti->wlr_ti->current.text_change_cause);
+
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)
+		wlr_input_method_v2_send_content_type(active_input_method,
+		    ti->wlr_ti->current.content_type.hint,
+		    ti->wlr_ti->current.content_type.purpose);
+
+	/* Position the IM popup via cursor rectangle. */
+	if ((ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE) &&
+	    active_input_method != NULL) {
+		struct wlr_input_popup_surface_v2	*popup;
+
+		wl_list_for_each(popup,
+		    &active_input_method->popup_surfaces, link)
+			wlr_input_popup_surface_v2_send_text_input_rectangle(
+			    popup, &ti->wlr_ti->current.cursor_rectangle);
+	}
+
+	wlr_input_method_v2_send_done(active_input_method);
+}
+
+/*
+ * text_input_v3 disable: client no longer wants text input.
+ */
+static void
+text_input_disable_handler(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+
+	if (active_input_method == NULL)
+		return;
+
+	wlr_input_method_v2_send_deactivate(active_input_method);
+	wlr_input_method_v2_send_done(active_input_method);
+}
+
+/*
+ * text_input_v3 destroy: clean up tracking state.
+ */
+static void
+text_input_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct text_input	*ti;
+
+	(void)data;
+	ti = wl_container_of(listener, ti, destroy);
+
+	/*
+	 * If this was enabled when destroyed, deactivate the IM.
+	 */
+	if (ti->wlr_ti->current_enabled && active_input_method != NULL) {
+		wlr_input_method_v2_send_deactivate(active_input_method);
+		wlr_input_method_v2_send_done(active_input_method);
+	}
+
+	wl_list_remove(&ti->enable.link);
+	wl_list_remove(&ti->commit.link);
+	wl_list_remove(&ti->disable.link);
+	wl_list_remove(&ti->destroy.link);
+	wl_list_remove(&ti->link);
+	free(ti);
+}
+
+/*
+ * New text_input_v3 created by a client.
+ */
+static void
+new_text_input_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_text_input_v3	*wlr_ti = data;
+	struct text_input		*ti;
+
+	(void)listener;
+
+	ti = calloc(1, sizeof(*ti));
+	if (ti == NULL)
+		err(1, "calloc text_input");
+
+	ti->wlr_ti = wlr_ti;
+
+	ti->enable.notify = text_input_enable_handler;
+	wl_signal_add(&wlr_ti->events.enable, &ti->enable);
+
+	ti->commit.notify = text_input_commit_handler;
+	wl_signal_add(&wlr_ti->events.commit, &ti->commit);
+
+	ti->disable.notify = text_input_disable_handler;
+	wl_signal_add(&wlr_ti->events.disable, &ti->disable);
+
+	ti->destroy.notify = text_input_destroy_handler;
+	wl_signal_add(&wlr_ti->events.destroy, &ti->destroy);
+
+	wl_list_insert(&text_input_list, &ti->link);
+
+	/*
+	 * If there is already a focused surface, send enter so the
+	 * text input is immediately aware of it.
+	 */
+	if (wscr.base.focus != NULL) {
+		struct wlr_surface	*surf;
+
+		surf = wl_win_surface(WL_WIN(wscr.base.focus));
+		if (surf != NULL &&
+		    wl_resource_get_client(wlr_ti->resource) ==
+		    wl_resource_get_client(surf->resource))
+			wlr_text_input_v3_send_enter(wlr_ti, surf);
+	}
+}
+
+/*
+ * input_method_v2 commit: the IM produced output (preedit, commit string,
+ * or delete surrounding).  Relay to the focused text input.
+ */
+static void
+input_method_commit_handler(struct wl_listener *listener, void *data)
+{
+	struct text_input	*ti;
+
+	(void)listener;
+	(void)data;
+
+	ti = relay_find_focused_text_input();
+	if (ti == NULL || !ti->wlr_ti->current_enabled)
+		return;
+
+	if (active_input_method->current.preedit.text != NULL)
+		wlr_text_input_v3_send_preedit_string(ti->wlr_ti,
+		    active_input_method->current.preedit.text,
+		    active_input_method->current.preedit.cursor_begin,
+		    active_input_method->current.preedit.cursor_end);
+
+	if (active_input_method->current.commit_text != NULL)
+		wlr_text_input_v3_send_commit_string(ti->wlr_ti,
+		    active_input_method->current.commit_text);
+
+	if (active_input_method->current.delete.before_length != 0 ||
+	    active_input_method->current.delete.after_length != 0)
+		wlr_text_input_v3_send_delete_surrounding_text(ti->wlr_ti,
+		    active_input_method->current.delete.before_length,
+		    active_input_method->current.delete.after_length);
+
+	wlr_text_input_v3_send_done(ti->wlr_ti);
+}
+
+/*
+ * input_method_v2 new_popup_surface: IM wants a popup (candidate window).
+ * Immediately send the cursor rectangle so it positions itself.
+ */
+static void
+input_method_new_popup_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_input_popup_surface_v2	*popup = data;
+	struct text_input			*ti;
+
+	(void)listener;
+
+	ti = relay_find_focused_text_input();
+	if (ti == NULL)
+		return;
+
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_CURSOR_RECTANGLE)
+		wlr_input_popup_surface_v2_send_text_input_rectangle(popup,
+		    &ti->wlr_ti->current.cursor_rectangle);
+}
+
+/*
+ * input_method_v2 grab_keyboard: the IM wants to intercept key events.
+ * Set the keyboard on the grab so it receives keymap and repeat info.
+ */
+static void
+input_method_grab_kb_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_input_method_keyboard_grab_v2	*grab = data;
+	struct wlr_keyboard				*kb;
+
+	(void)listener;
+
+	kb = wlr_seat_get_keyboard(seat);
+	if (kb != NULL)
+		wlr_input_method_keyboard_grab_v2_set_keyboard(grab, kb);
+}
+
+/*
+ * input_method_v2 destroy: the IM disconnected.
+ */
+static void
+input_method_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct text_input	*ti;
+
+	(void)listener;
+	(void)data;
+
+	wl_list_remove(&im_commit_listener.link);
+	wl_list_remove(&im_new_popup_listener.link);
+	wl_list_remove(&im_grab_kb_listener.link);
+	wl_list_remove(&im_destroy_listener.link);
+	active_input_method = NULL;
+
+	/*
+	 * Deactivate any enabled text input since there's no IM to
+	 * handle it anymore.
+	 */
+	ti = relay_find_focused_text_input();
+	if (ti != NULL && ti->wlr_ti->current_enabled) {
+		/* Clear any in-progress preedit. */
+		wlr_text_input_v3_send_preedit_string(ti->wlr_ti, NULL, 0, 0);
+		wlr_text_input_v3_send_done(ti->wlr_ti);
+	}
+}
+
+/*
+ * New input_method_v2 connected.  Only one can be active at a time.
+ */
+static void
+new_input_method_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_input_method_v2	*im = data;
+	struct text_input		*ti;
+
+	(void)listener;
+
+	/* If an IM is already connected, reject the new one. */
+	if (active_input_method != NULL) {
+		wlr_input_method_v2_send_unavailable(im);
+		return;
+	}
+
+	active_input_method = im;
+
+	im_commit_listener.notify = input_method_commit_handler;
+	wl_signal_add(&im->events.commit, &im_commit_listener);
+
+	im_new_popup_listener.notify = input_method_new_popup_handler;
+	wl_signal_add(&im->events.new_popup_surface, &im_new_popup_listener);
+
+	im_grab_kb_listener.notify = input_method_grab_kb_handler;
+	wl_signal_add(&im->events.grab_keyboard, &im_grab_kb_listener);
+
+	im_destroy_listener.notify = input_method_destroy_handler;
+	wl_signal_add(&im->events.destroy, &im_destroy_listener);
+
+	/*
+	 * If there's already a focused text input that was enabled,
+	 * activate the IM immediately.
+	 */
+	ti = relay_find_focused_text_input();
+	if (ti != NULL && ti->wlr_ti->current_enabled) {
+		wlr_input_method_v2_send_activate(active_input_method);
+
+		if (ti->wlr_ti->current.features &
+		    WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)
+			wlr_input_method_v2_send_content_type(
+			    active_input_method,
+			    ti->wlr_ti->current.content_type.hint,
+			    ti->wlr_ti->current.content_type.purpose);
+
+		if (ti->wlr_ti->current.features &
+		    WLR_TEXT_INPUT_V3_FEATURE_SURROUNDING_TEXT)
+			wlr_input_method_v2_send_surrounding_text(
+			    active_input_method,
+			    ti->wlr_ti->current.surrounding.text != NULL ?
+			    ti->wlr_ti->current.surrounding.text : "",
+			    ti->wlr_ti->current.surrounding.cursor,
+			    ti->wlr_ti->current.surrounding.anchor);
+
+		wlr_input_method_v2_send_done(active_input_method);
+	}
+}
+
 /* --- Keyboard events ----------------------------------------------------- */
 
 /*
@@ -2797,8 +3336,29 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		return;
 
 forward:
-	/* Forward to the focused client. */
 	wlr_seat_set_keyboard(seat, kb);
+
+	/*
+	 * If an input method has grabbed the keyboard, forward key
+	 * events to the IM instead of the client.  This lets the IM
+	 * intercept keys for composition.
+	 *
+	 * Never forward to the IM during session lock: the lock surface
+	 * must receive all keystrokes exclusively.  A third-party IM
+	 * process must not see unlock credentials.
+	 */
+	if (active_input_method != NULL &&
+	    active_input_method->keyboard_grab != NULL &&
+	    !session_locked()) {
+		wlr_input_method_keyboard_grab_v2_set_keyboard(
+		    active_input_method->keyboard_grab, kb);
+		wlr_input_method_keyboard_grab_v2_send_key(
+		    active_input_method->keyboard_grab,
+		    event->time_msec, event->keycode, event->state);
+		return;
+	}
+
+	/* Forward to the focused client. */
 	wlr_seat_keyboard_notify_key(seat, event->time_msec,
 	    event->keycode, event->state);
 }
@@ -2811,6 +3371,23 @@ keyboard_handle_modifiers(struct wl_listener *listener, void *data)
 	(void)data;
 	wlkb = wl_container_of(listener, wlkb, modifiers);
 	wlr_seat_set_keyboard(seat, wlkb->wlr_keyboard);
+
+	/*
+	 * Forward modifiers to the IM keyboard grab if active.
+	 * Never forward during session lock (same rationale as keys).
+	 */
+	if (active_input_method != NULL &&
+	    active_input_method->keyboard_grab != NULL &&
+	    !session_locked()) {
+		wlr_input_method_keyboard_grab_v2_set_keyboard(
+		    active_input_method->keyboard_grab,
+		    wlkb->wlr_keyboard);
+		wlr_input_method_keyboard_grab_v2_send_modifiers(
+		    active_input_method->keyboard_grab,
+		    &wlkb->wlr_keyboard->modifiers);
+		return;
+	}
+
 	wlr_seat_keyboard_notify_modifiers(seat,
 	    &wlkb->wlr_keyboard->modifiers);
 }
@@ -2937,6 +3514,70 @@ process_cursor_motion(uint32_t time)
 	}
 }
 
+/*
+ * Apply pointer constraint motion clamping.
+ *
+ * LOCKED: The cursor stays where it was when the constraint was activated.
+ *   The raw deltas are forwarded to the client as relative motion but the
+ *   cursor itself does not move.  When the constraint has a cursor_hint,
+ *   keep the cursor at the hint position.
+ *
+ * CONFINED: The cursor moves normally but is clamped to the constraint
+ *   region (in surface-local coordinates).
+ */
+static void
+apply_pointer_constraint(double dx, double dy)
+{
+	struct wlr_pointer_constraint_v1	*con = active_constraint;
+	pixman_region32_t			 region;
+	int					 gx, gy;
+	double					 sx, sy, new_sx, new_sy;
+
+	if (con == NULL)
+		return;
+
+	/*
+	 * Need the surface's global position to convert between
+	 * cursor (global) and surface-local coordinates.
+	 */
+	if (wscr.base.focus == NULL)
+		return;
+	if (!wlr_scene_node_coords(
+	    &WL_WIN(wscr.base.focus)->scene_tree->node, &gx, &gy))
+		return;
+
+	if (con->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
+		/*
+		 * LOCKED: undo the cursor movement, keep cursor at the
+		 * hint position if one was set, otherwise at the original
+		 * position.  Forward deltas via relative pointer.
+		 */
+		if (con->current.cursor_hint.enabled) {
+			wlr_cursor_warp(cursor, NULL,
+			    gx + con->current.cursor_hint.x,
+			    gy + con->current.cursor_hint.y);
+		} else {
+			/* Undo the move. */
+			wlr_cursor_move(cursor, NULL, -dx, -dy);
+		}
+	} else {
+		/* CONFINED: clamp cursor to the constraint region. */
+		sx = cursor->x - gx;
+		sy = cursor->y - gy;
+		new_sx = sx;
+		new_sy = sy;
+
+		pixman_region32_init(&region);
+		constraint_get_region(con, &region);
+		clamp_to_region(&region, &new_sx, &new_sy);
+		pixman_region32_fini(&region);
+
+		if (new_sx != sx || new_sy != sy)
+			wlr_cursor_warp(cursor, NULL,
+			    gx + new_sx, gy + new_sy);
+	}
+}
+
 static void
 cursor_motion_handler(struct wl_listener *listener, void *data)
 {
@@ -2947,6 +3588,10 @@ cursor_motion_handler(struct wl_listener *listener, void *data)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 	wlr_cursor_move(cursor, &event->pointer->base,
 	    event->delta_x, event->delta_y);
+
+	/* Enforce pointer constraint after cursor moves. */
+	if (active_constraint != NULL)
+		apply_pointer_constraint(event->delta_x, event->delta_y);
 
 	switch (grab_mode) {
 	case CURSOR_MOVE:
@@ -2966,12 +3611,21 @@ static void
 cursor_motion_abs_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_motion_absolute_event	*event = data;
+	double						 old_cx, old_cy;
 
 	(void)listener;
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+
+	old_cx = cursor->x;
+	old_cy = cursor->y;
 	wlr_cursor_warp_absolute(cursor, &event->pointer->base,
 	    event->x, event->y);
+
+	/* Enforce pointer constraint after absolute warp. */
+	if (active_constraint != NULL)
+		apply_pointer_constraint(cursor->x - old_cx,
+		    cursor->y - old_cy);
 
 	switch (grab_mode) {
 	case CURSOR_MOVE:
@@ -3250,9 +3904,13 @@ output_power_set_mode_handler(struct wl_listener *listener, void *data)
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
-	struct wl_output	*wlo;
-	struct wlr_scene_output	*scene_output;
-	struct timespec		 now;
+	struct wl_output			*wlo;
+	struct wlr_scene_output			*scene_output;
+	struct timespec				 now;
+	struct wlr_output_state			 state;
+	struct wlr_surface			*focused_surface;
+	enum wp_tearing_control_v1_presentation_hint hint;
+	bool					 want_tearing;
 
 	(void)data;
 	wlo = wl_container_of(listener, wlo, frame);
@@ -3261,7 +3919,49 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	if (scene_output == NULL)
 		return;
 
-	wlr_scene_output_commit(scene_output, NULL);
+	/*
+	 * Query the tearing control hint for the focused surface.
+	 * If the client requested async presentation (tearing), set
+	 * tearing_page_flip on the output state.
+	 */
+	want_tearing = false;
+	if (tearing_ctrl_mgr != NULL && wscr.base.focus != NULL) {
+		focused_surface = wl_win_surface(WL_WIN(wscr.base.focus));
+		if (focused_surface != NULL) {
+			hint =
+			    wlr_tearing_control_manager_v1_surface_hint_from_surface(
+			    tearing_ctrl_mgr, focused_surface);
+			if (hint ==
+			    WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC)
+				want_tearing = true;
+		}
+	}
+
+	if (want_tearing) {
+		/*
+		 * Build the scene state, enable tearing, and commit
+		 * manually.  If the tearing commit fails (backend doesn't
+		 * support it), fall back to a regular commit next frame.
+		 */
+		wlr_output_state_init(&state);
+		if (wlr_scene_output_build_state(scene_output, &state,
+		    NULL)) {
+			state.tearing_page_flip = true;
+			if (!wlr_output_commit_state(wlo->wlr_output,
+			    &state)) {
+				/*
+				 * Tearing commit rejected; clear tearing and
+				 * retry as a normal vsync commit.
+				 */
+				state.tearing_page_flip = false;
+				wlr_output_commit_state(wlo->wlr_output,
+				    &state);
+			}
+		}
+		wlr_output_state_finish(&state);
+	} else {
+		wlr_scene_output_commit(scene_output, NULL);
+	}
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);
@@ -3325,6 +4025,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 		s->focus = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
+		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -3658,6 +4359,7 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 				s->focus = NULL;
 				deactivate_constraint();
 				deactivate_kb_shortcuts_inhibitor();
+				relay_handle_focus_change(NULL);
 				wlr_seat_keyboard_notify_clear_focus(seat);
 			}
 		}
@@ -3901,6 +4603,7 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 			s->focus = NULL;
 			deactivate_constraint();
 			deactivate_kb_shortcuts_inhibitor();
+			relay_handle_focus_change(NULL);
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 	}
@@ -3959,6 +4662,7 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 			s->focus = NULL;
 			deactivate_constraint();
 			deactivate_kb_shortcuts_inhibitor();
+			relay_handle_focus_change(NULL);
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 		if (HIDDEN(&ww->w))
@@ -4521,6 +5225,25 @@ main(int argc, char **argv)
 	if (tearing_ctrl_mgr == NULL)
 		warnx("wlr_tearing_control_manager_v1_create failed");
 
+	/* IME relay: text_input_v3 + input_method_v2. */
+	wl_list_init(&text_input_list);
+	text_input_mgr = wlr_text_input_manager_v3_create(wl_dpy);
+	if (text_input_mgr == NULL)
+		warnx("wlr_text_input_manager_v3_create failed");
+	else {
+		new_text_input_listener.notify = new_text_input_handler;
+		wl_signal_add(&text_input_mgr->events.new_text_input,
+		    &new_text_input_listener);
+	}
+	input_method_mgr = wlr_input_method_manager_v2_create(wl_dpy);
+	if (input_method_mgr == NULL)
+		warnx("wlr_input_method_manager_v2_create failed");
+	else {
+		new_input_method_listener.notify = new_input_method_handler;
+		wl_signal_add(&input_method_mgr->events.new_input_method,
+		    &new_input_method_listener);
+	}
+
 	/* Virtual keyboard (input method / remote desktop keyboards). */
 	if (wlr_virtual_keyboard_manager_v1_create(wl_dpy) == NULL)
 		warnx("wlr_virtual_keyboard_manager_v1_create failed");
@@ -4713,6 +5436,17 @@ main(int argc, char **argv)
 		wl_list_remove(&output_power_set_mode_listener.link);
 	if (kb_shortcuts_inhibit_mgr != NULL)
 		wl_list_remove(&new_kb_shortcuts_inhibitor_listener.link);
+	if (text_input_mgr != NULL)
+		wl_list_remove(&new_text_input_listener.link);
+	if (input_method_mgr != NULL)
+		wl_list_remove(&new_input_method_listener.link);
+	if (active_input_method != NULL) {
+		wl_list_remove(&im_commit_listener.link);
+		wl_list_remove(&im_new_popup_listener.link);
+		wl_list_remove(&im_grab_kb_listener.link);
+		wl_list_remove(&im_destroy_listener.link);
+		active_input_method = NULL;
+	}
 	wl_list_remove(&new_output_listener.link);
 	wl_list_remove(&new_input_listener.link);
 	wl_list_remove(&cursor_motion_listener.link);
