@@ -672,6 +672,17 @@ function createWindow(id) {
 			}));
 	});
 
+	/*
+	 * Relay terminal title changes to the server.
+	 * Shells set the title via OSC escape sequences (e.g. \e]0;title\a).
+	 * The server updates win_name so the bar's +W format sequence and the
+	 * uniconify picker show real titles instead of "terminal".
+	 */
+	term.onTitleChange(function(title) {
+		if (ws.readyState === WebSocket.OPEN)
+			ws.send(JSON.stringify({ type: 'title', title: title }));
+	});
+
 	el.addEventListener('mouseenter', function() {
 		if (suppressFocusMouse) return;
 		if (focused !== id)

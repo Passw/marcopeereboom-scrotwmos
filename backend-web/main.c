@@ -2018,7 +2018,8 @@ handle_control_msg(const char *msg, size_t len)
 			struct swm_screen	*s = &wscr.base;
 
 			fw = find_web_win(focus_id);
-			if (fw && s->focus != &fw->w) {
+			if (fw != NULL && fw->w.ws == s->r->ws &&
+			    s->focus != &fw->w) {
 				set_focus(s, &fw->w);
 				set_ws_focus(fw->w.ws, &fw->w);
 				send_layout();
@@ -2314,6 +2315,31 @@ callback_terminal(struct lws *wsi, enum lws_callback_reasons reason,
 			if (rows < 1) rows = 1;
 			term_resize(pss->ww, cols, rows);
 			break;
+		}
+
+		/*
+		 * Check for title change message (text frame).
+		 * xterm.js fires onTitleChange when the shell sets the
+		 * window title via OSC escape sequences; the browser
+		 * relays it here so win_name stays current for the bar
+		 * (+W format) and the uniconify picker.
+		 *
+		 * Use sscanf for parsing — handles optional whitespace
+		 * from different JSON encoders (browser JSON.stringify
+		 * produces compact JSON, other clients may not).
+		 */
+		if (lws_frame_is_binary(wsi) == 0 && len > 0) {
+			char	 ttype[16], ttitle[256];
+
+			if (sscanf((const char *)in,
+			    " { \"type\" : \"%15[^\"]\" , \"title\" : \"%255[^\"]\" }",
+			    ttype, ttitle) == 2 &&
+			    strcmp(ttype, "title") == 0) {
+				free(pss->ww->w.win_name);
+				pss->ww->w.win_name = strdup(ttitle);
+				send_bar();
+				break;
+			}
 		}
 
 		/* Terminal input: write to PTY. */
