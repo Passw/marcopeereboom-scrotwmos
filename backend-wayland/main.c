@@ -61,6 +61,27 @@ static int		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
 static int		 next_ws_idx;		/* next workspace for new output */
 
+/* --- Interactive move/resize state --------------------------------------- */
+
+enum cursor_mode {
+	CURSOR_NORMAL,
+	CURSOR_MOVE,
+	CURSOR_RESIZE
+};
+
+static enum cursor_mode	 grab_mode;
+static struct wl_win	*grab_win;
+static double		 grab_x, grab_y;	/* cursor pos at grab start */
+static struct swm_geometry grab_geo;		/* window geo at grab start */
+
+/* Resize edge detection bits. */
+#define RESIZE_TOP	(1 << 0)
+#define RESIZE_BOTTOM	(1 << 1)
+#define RESIZE_LEFT	(1 << 2)
+#define RESIZE_RIGHT	(1 << 3)
+
+static uint32_t		 resize_edges;		/* active edges during resize */
+
 /* Listeners for server-level events. */
 static struct wl_listener new_output_listener;
 static struct wl_listener new_input_listener;
@@ -179,6 +200,208 @@ do_stack(void)
 			    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 		}
 	}
+}
+
+/* --- Interactive move/resize --------------------------------------------- */
+
+/*
+ * Begin interactive move: the focused window follows the cursor until
+ * the mouse button is released.  Only floating windows can be moved.
+ */
+static void
+begin_interactive_move(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	ww = WL_WIN(s->focus);
+
+	/* Float the window if it isn't already. */
+	if (!ABOVE(&ww->w)) {
+		ww->w.ewmh_flags |= SWM_F_ABOVE;
+		ww->w.g_float = ww->w.g;
+		if (!ww->is_xwayland)
+			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
+		do_stack();
+	}
+
+	grab_mode = CURSOR_MOVE;
+	grab_win = ww;
+	grab_x = cursor->x;
+	grab_y = cursor->y;
+	grab_geo = ww->w.g;
+
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "fleur");
+}
+
+/*
+ * Begin interactive resize: the focused window is resized by dragging
+ * from the nearest edge/corner.
+ */
+static void
+begin_interactive_resize(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct wl_win		*ww;
+	int			 cx, cy, half_w, half_h;
+
+	if (s->focus == NULL)
+		return;
+
+	ww = WL_WIN(s->focus);
+
+	/* Float the window if it isn't already. */
+	if (!ABOVE(&ww->w)) {
+		ww->w.ewmh_flags |= SWM_F_ABOVE;
+		ww->w.g_float = ww->w.g;
+		if (!ww->is_xwayland)
+			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
+		do_stack();
+	}
+
+	grab_mode = CURSOR_RESIZE;
+	grab_win = ww;
+	grab_x = cursor->x;
+	grab_y = cursor->y;
+	grab_geo = ww->w.g;
+
+	/* Determine edges based on cursor quadrant within window. */
+	cx = (int)cursor->x - ww->w.g.x;
+	cy = (int)cursor->y - ww->w.g.y;
+	half_w = ww->w.g.w / 2;
+	half_h = ww->w.g.h / 2;
+
+	resize_edges = 0;
+	if (cy < half_h)
+		resize_edges |= RESIZE_TOP;
+	else
+		resize_edges |= RESIZE_BOTTOM;
+	if (cx < half_w)
+		resize_edges |= RESIZE_LEFT;
+	else
+		resize_edges |= RESIZE_RIGHT;
+
+	/* Set cursor to match resize direction. */
+	if ((resize_edges & (RESIZE_TOP | RESIZE_LEFT)) ==
+	    (RESIZE_TOP | RESIZE_LEFT))
+		wlr_cursor_set_xcursor(cursor, cursor_mgr,
+		    "top_left_corner");
+	else if ((resize_edges & (RESIZE_TOP | RESIZE_RIGHT)) ==
+	    (RESIZE_TOP | RESIZE_RIGHT))
+		wlr_cursor_set_xcursor(cursor, cursor_mgr,
+		    "top_right_corner");
+	else if ((resize_edges & (RESIZE_BOTTOM | RESIZE_LEFT)) ==
+	    (RESIZE_BOTTOM | RESIZE_LEFT))
+		wlr_cursor_set_xcursor(cursor, cursor_mgr,
+		    "bottom_left_corner");
+	else
+		wlr_cursor_set_xcursor(cursor, cursor_mgr,
+		    "bottom_right_corner");
+}
+
+/*
+ * Process cursor motion during an interactive move.
+ */
+static void
+process_move(void)
+{
+	struct swm_win	*w;
+	int		 nx, ny;
+
+	if (grab_win == NULL)
+		return;
+
+	w = &grab_win->w;
+	nx = grab_geo.x + (int)(cursor->x - grab_x);
+	ny = grab_geo.y + (int)(cursor->y - grab_y);
+
+	w->g.x = (int16_t)nx;
+	w->g.y = (int16_t)ny;
+	w->g_float.x = w->g.x;
+	w->g_float.y = w->g.y;
+	w->g_float_xy_valid = true;
+
+	wlr_scene_node_set_position(&grab_win->scene_tree->node,
+	    w->g.x, w->g.y);
+}
+
+/*
+ * Process cursor motion during an interactive resize.
+ */
+static void
+process_resize(void)
+{
+	struct swm_win	*w;
+	int		 dx, dy, nw, nh, nx, ny;
+
+	if (grab_win == NULL)
+		return;
+
+	w = &grab_win->w;
+	dx = (int)(cursor->x - grab_x);
+	dy = (int)(cursor->y - grab_y);
+	nx = grab_geo.x;
+	ny = grab_geo.y;
+	nw = grab_geo.w;
+	nh = grab_geo.h;
+
+	if (resize_edges & RESIZE_RIGHT)
+		nw += dx;
+	else if (resize_edges & RESIZE_LEFT) {
+		nw -= dx;
+		nx += dx;
+	}
+
+	if (resize_edges & RESIZE_BOTTOM)
+		nh += dy;
+	else if (resize_edges & RESIZE_TOP) {
+		nh -= dy;
+		ny += dy;
+	}
+
+	/* Enforce minimum size. */
+	if (nw < 50) {
+		if (resize_edges & RESIZE_LEFT)
+			nx -= 50 - nw;
+		nw = 50;
+	}
+	if (nh < 50) {
+		if (resize_edges & RESIZE_TOP)
+			ny -= 50 - nh;
+		nh = 50;
+	}
+
+	w->g.x = (int16_t)nx;
+	w->g.y = (int16_t)ny;
+	w->g.w = (uint16_t)nw;
+	w->g.h = (uint16_t)nh;
+	w->g_float = w->g;
+
+	wlr_scene_node_set_position(&grab_win->scene_tree->node,
+	    w->g.x, w->g.y);
+
+	if (grab_win->is_xwayland) {
+		wlr_xwayland_surface_configure(
+		    grab_win->xwayland_surface,
+		    w->g.x, w->g.y, w->g.w, w->g.h);
+	} else {
+		wlr_xdg_toplevel_set_size(grab_win->toplevel,
+		    w->g.w, w->g.h);
+	}
+}
+
+/*
+ * End interactive move/resize.
+ */
+static void
+end_interactive(void)
+{
+	grab_mode = CURSOR_NORMAL;
+	grab_win = NULL;
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
 }
 
 /* --- Actions ------------------------------------------------------------- */
@@ -775,6 +998,9 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_UNICONIFY:		action_uniconify(); break;
 	case FN_BAR_TOGGLE:
 	case FN_BAR_TOGGLE_WS:		bar_toggle(); break;
+	case FN_MOVE:			begin_interactive_move(); break;
+	case FN_RESIZE:
+	case FN_RESIZE_CENTERED:	begin_interactive_resize(); break;
 	case FN_WIND_DEL:		action_close_win(); break;
 	case FN_WIND_KILL:		action_kill_win(); break;
 	case FN_QUIT:			action_quit(); break;
@@ -941,6 +1167,18 @@ cursor_motion_handler(struct wl_listener *listener, void *data)
 	(void)listener;
 	wlr_cursor_move(cursor, &event->pointer->base,
 	    event->delta_x, event->delta_y);
+
+	switch (grab_mode) {
+	case CURSOR_MOVE:
+		process_move();
+		return;
+	case CURSOR_RESIZE:
+		process_resize();
+		return;
+	case CURSOR_NORMAL:
+		break;
+	}
+
 	process_cursor_motion(event->time_msec);
 }
 
@@ -952,6 +1190,18 @@ cursor_motion_abs_handler(struct wl_listener *listener, void *data)
 	(void)listener;
 	wlr_cursor_warp_absolute(cursor, &event->pointer->base,
 	    event->x, event->y);
+
+	switch (grab_mode) {
+	case CURSOR_MOVE:
+		process_move();
+		return;
+	case CURSOR_RESIZE:
+		process_resize();
+		return;
+	case CURSOR_NORMAL:
+		break;
+	}
+
 	process_cursor_motion(event->time_msec);
 }
 
@@ -961,6 +1211,14 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 	struct wlr_pointer_button_event	*event = data;
 
 	(void)listener;
+
+	/* End interactive move/resize on button release. */
+	if (grab_mode != CURSOR_NORMAL &&
+	    event->state == WL_POINTER_BUTTON_STATE_RELEASED) {
+		end_interactive();
+		return;
+	}
+
 	wlr_seat_pointer_notify_button(seat, event->time_msec,
 	    event->button, event->state);
 }
