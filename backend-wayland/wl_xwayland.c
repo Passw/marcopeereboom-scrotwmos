@@ -49,7 +49,7 @@ struct wlr_xwayland		*xwayland;
 static struct wl_listener	 xwayland_ready_listener;
 static struct wl_listener	 xwayland_new_surface_listener;
 
-static int			 xw_next_handle = 0x10000;
+static uint64_t			 xw_next_handle = 0x10000;
 
 /* --- Forward declarations ------------------------------------------------ */
 
@@ -211,7 +211,7 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 
 	ww->xwayland_surface = xsurface;
 	ww->is_xwayland = true;
-	ww->w.handle = (uint64_t)(++xw_next_handle);
+	ww->w.handle = ++xw_next_handle;
 
 	/* Surface lifecycle: associate binds the wlr_surface. */
 	ww->associate.notify = xwayland_surface_associate;
@@ -416,8 +416,11 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	if (grab_win == ww)
 		end_interactive();
 
-	/* Tear down scene tree. */
+	/* Tear down scene tree (borders are children, so NULL them). */
 	if (ww->scene_tree != NULL) {
+		int	i;
+		for (i = 0; i < 4; i++)
+			ww->border[i] = NULL;
 		wlr_scene_node_destroy(&ww->scene_tree->node);
 		ww->scene_tree = NULL;
 	}
@@ -430,11 +433,13 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 		if (s->focus != NULL) {
 			struct wl_win		*fw = WL_WIN(s->focus);
 			struct wlr_keyboard	*kb;
+			struct wlr_surface	*surf;
 
 			kb = wlr_seat_get_keyboard(seat);
-			if (kb != NULL)
+			surf = wl_win_surface(fw);
+			if (kb != NULL && surf != NULL)
 				wlr_seat_keyboard_notify_enter(seat,
-				    wl_win_surface(fw), kb->keycodes,
+				    surf, kb->keycodes,
 				    kb->num_keycodes, &kb->modifiers);
 		}
 		return;
@@ -473,10 +478,42 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 static void
 xwayland_surface_destroy(struct wl_listener *listener, void *data)
 {
-	struct wl_win	*ww;
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
 
 	(void)data;
 	ww = wl_container_of(listener, ww, destroy);
+
+	/* Cancel interactive grab if this window is being grabbed. */
+	if (grab_win == ww)
+		end_interactive();
+
+	/*
+	 * Handle destroy-without-prior-unmap (e.g., XWayland crash,
+	 * compositor shutdown via xwayland_cleanup).
+	 */
+	if (ww->w.ws != NULL) {
+		if (s->focus == &ww->w) {
+			s->focus = NULL;
+			wlr_seat_keyboard_notify_clear_focus(seat);
+		}
+		if (HIDDEN(&ww->w))
+			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+	}
+
+	/* Destroy scene tree (borders are children). */
+	if (ww->scene_tree != NULL) {
+		int	i;
+		for (i = 0; i < 4; i++)
+			ww->border[i] = NULL;
+		wlr_scene_node_destroy(&ww->scene_tree->node);
+		ww->scene_tree = NULL;
+	}
 
 	wl_list_remove(&ww->associate.link);
 	wl_list_remove(&ww->dissociate.link);
@@ -667,8 +704,17 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 
 		/* Reparent scene tree to tile_tree. */
 		if (ww->scene_tree != NULL) {
+			int	i;
 			wlr_scene_node_reparent(&ww->scene_tree->node,
 			    tile_tree);
+			/* Destroy old borders before creating new ones. */
+			for (i = 0; i < 4; i++) {
+				if (ww->border[i] != NULL) {
+					wlr_scene_node_destroy(
+					    &ww->border[i]->node);
+					ww->border[i] = NULL;
+				}
+			}
 			border_create(ww);
 		}
 

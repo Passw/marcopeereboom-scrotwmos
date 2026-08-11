@@ -4,5 +4,8 @@
 swm-x11
 swm-web
 test_libswm
+wl_test_client
+xdg-shell-protocol.c
+xdg-shell-protocol.h
 backend-web/www/vendor/
 backend-wayland/swm-wl

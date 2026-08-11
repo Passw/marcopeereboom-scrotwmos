@@ -125,6 +125,7 @@ extern struct wlr_xcursor_manager *cursor_mgr;
 extern struct wlr_seat		*seat;
 
 extern struct wlr_scene_tree	*tile_tree;
+extern struct wlr_scene_tree	*fullscreen_tree;
 extern struct wlr_xwayland	*xwayland;
 
 /* --- Inline helpers ------------------------------------------------------ */

@@ -56,10 +56,11 @@ struct wlr_xcursor_manager *cursor_mgr;
 struct wlr_seat		*seat;
 
 struct wlr_scene_tree	*tile_tree;	/* scene subtree for tiled windows */
+struct wlr_scene_tree	*fullscreen_tree; /* above bar, for fullscreen windows */
 
 char			**start_argv;		/* for restart */
 
-static int		 next_handle;
+static uint64_t		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
 static int		 next_ws_idx;		/* next workspace for new output */
 
@@ -260,7 +261,8 @@ focus_view(struct wl_win *ww)
 				wlr_xdg_toplevel_set_activated(prev->toplevel,
 				    false);
 		}
-		border_update(prev, false);
+		if (prev->scene_tree != NULL)
+			border_update(prev, false);
 	}
 
 	set_focus(s, &ww->w);
@@ -446,7 +448,7 @@ process_move(void)
 	struct swm_win	*w;
 	int		 nx, ny;
 
-	if (grab_win == NULL)
+	if (grab_win == NULL || grab_win->scene_tree == NULL)
 		return;
 
 	w = &grab_win->w;
@@ -472,7 +474,7 @@ process_resize(void)
 	struct swm_win	*w;
 	int		 dx, dy, nw, nh, nx, ny;
 
-	if (grab_win == NULL)
+	if (grab_win == NULL || grab_win->scene_tree == NULL)
 		return;
 
 	w = &grab_win->w;
@@ -1062,9 +1064,24 @@ action_ws(int idx)
 	w = TAILQ_FIRST(&ws->winlist);
 	while (w != NULL && HIDDEN(w))
 		w = TAILQ_NEXT(w, entry);
-	if (w != NULL)
+	if (w != NULL) {
 		focus_view(WL_WIN(w));
-	else {
+	} else {
+		/* Deactivate old focused toplevel before clearing. */
+		if (s->focus != NULL) {
+			struct wl_win	*prev = WL_WIN(s->focus);
+
+			if (prev->w.mapped) {
+				if (prev->is_xwayland)
+					wlr_xwayland_surface_activate(
+					    prev->xwayland_surface, false);
+				else
+					wlr_xdg_toplevel_set_activated(
+					    prev->toplevel, false);
+			}
+			if (prev->scene_tree != NULL)
+				border_update(prev, false);
+		}
 		s->focus = NULL;
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
@@ -1317,6 +1334,10 @@ action_fullscreen_toggle(void)
 		w->ewmh_flags &= ~SWM_F_FULLSCREEN;
 		if (!ww->is_xwayland)
 			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
+		/* Move back to tile_tree (below bar). */
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_reparent(&ww->scene_tree->node,
+			    tile_tree);
 		do_stack();
 	} else {
 		w->ewmh_flags |= SWM_F_FULLSCREEN;
@@ -1331,9 +1352,13 @@ action_fullscreen_toggle(void)
 			wlr_xdg_toplevel_set_size(ww->toplevel,
 			    WIDTH(r), HEIGHT(r));
 		}
-		wlr_scene_node_set_position(&ww->scene_tree->node,
-		    X(r), Y(r));
-		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+		if (ww->scene_tree != NULL) {
+			/* Reparent to fullscreen_tree (above bar). */
+			wlr_scene_node_reparent(&ww->scene_tree->node,
+			    fullscreen_tree);
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    X(r), Y(r));
+		}
 		border_update(ww, true);
 	}
 }
@@ -2338,6 +2363,25 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 		s->r_focus = s->r;
 
 	/*
+	 * Clear focus if focused window was on the destroyed region's
+	 * workspace.  Must happen BEFORE migration changes w->ws.
+	 */
+	if (s->focus != NULL && s->focus->ws == ws) {
+		struct wl_win	*prev = WL_WIN(s->focus);
+
+		if (prev->w.mapped) {
+			if (prev->is_xwayland)
+				wlr_xwayland_surface_activate(
+				    prev->xwayland_surface, false);
+			else
+				wlr_xdg_toplevel_set_activated(
+				    prev->toplevel, false);
+		}
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
+
+	/*
 	 * Migrate windows from this region's workspace to the primary
 	 * region's workspace so they are not orphaned.
 	 */
@@ -2357,12 +2401,6 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	/* Clear dangling ws->r pointer. */
 	if (ws != NULL)
 		ws->r = NULL;
-
-	/* Clear focus if focused window was on the destroyed region. */
-	if (s->focus != NULL && s->focus->ws == ws) {
-		s->focus = NULL;
-		wlr_seat_keyboard_notify_clear_focus(seat);
-	}
 
 	/* Remove region from the region list and free it. */
 	TAILQ_REMOVE(&s->rl, r, entry);
@@ -2475,13 +2513,12 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 		if (free_ws == NULL) {
 			warnx("no free workspace for output; skipping");
-			TAILQ_REMOVE(&s->rl, r, entry);
-			free(wr);
-			wl_list_remove(&wlo->link);
+			/* r/wlo not yet inserted into rl/outputs lists. */
 			wl_list_remove(&wlo->frame.link);
 			wl_list_remove(&wlo->request_state.link);
 			wl_list_remove(&wlo->destroy.link);
 			free(wlo);
+			free(wr);
 			return;
 		}
 
@@ -2576,6 +2613,8 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 		s->managed_count--;
 		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
 		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		ww->w.ws = NULL;
+		ww->w.mapped = false;
 		free(ww->w.win_name);
 		ww->w.win_name = NULL;
 		free(ww->w.class_name);
@@ -2611,8 +2650,11 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
 	}
 
-	/* Destroy scene tree. */
+	/* Destroy scene tree (borders are children, so NULL them). */
 	if (ww->scene_tree != NULL) {
+		int	i;
+		for (i = 0; i < 4; i++)
+			ww->border[i] = NULL;
 		wlr_scene_node_destroy(&ww->scene_tree->node);
 		ww->scene_tree = NULL;
 	}
@@ -2661,10 +2703,42 @@ xdg_toplevel_commit(struct wl_listener *listener, void *data)
 static void
 xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 {
-	struct wl_win	*ww;
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
 
 	(void)data;
 	ww = wl_container_of(listener, ww, destroy);
+
+	/* Cancel interactive grab if this window is being grabbed. */
+	if (grab_win == ww)
+		end_interactive();
+
+	/*
+	 * Handle destroy-without-prior-unmap (e.g., compositor shutdown,
+	 * wl_client_destroy).  Clean up lists and focus.
+	 */
+	if (ww->w.ws != NULL) {
+		if (s->focus == &ww->w) {
+			s->focus = NULL;
+			wlr_seat_keyboard_notify_clear_focus(seat);
+		}
+		if (HIDDEN(&ww->w))
+			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+	}
+
+	/* Destroy scene tree (borders are children). */
+	if (ww->scene_tree != NULL) {
+		int	i;
+		for (i = 0; i < 4; i++)
+			ww->border[i] = NULL;
+		wlr_scene_node_destroy(&ww->scene_tree->node);
+		ww->scene_tree = NULL;
+	}
 
 	wl_list_remove(&ww->map.link);
 	wl_list_remove(&ww->unmap.link);
@@ -2716,7 +2790,7 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 		err(1, "calloc wl_win");
 
 	ww->toplevel = toplevel;
-	ww->w.handle = (uint64_t)(++next_handle);
+	ww->w.handle = ++next_handle;
 
 	/* Wire up surface/toplevel listeners. */
 	ww->map.notify = xdg_toplevel_map;
@@ -2858,6 +2932,7 @@ main(int argc, char **argv)
 	scene = wlr_scene_create();
 	tile_tree = wlr_scene_tree_create(&scene->tree);
 	bar_setup(&scene->tree);
+	fullscreen_tree = wlr_scene_tree_create(&scene->tree);
 
 	/* Output layout. */
 	output_layout = wlr_output_layout_create(wl_dpy);
@@ -3028,9 +3103,20 @@ main(int argc, char **argv)
 	/* Main event loop. */
 	wl_display_run(wl_dpy);
 
-	/* Cleanup. */
+	/* Cleanup: remove server-level listeners before destroying owners. */
 	if (bar_timer != NULL)
 		wl_event_source_remove(bar_timer);
+
+	wl_list_remove(&new_toplevel_listener.link);
+	wl_list_remove(&new_output_listener.link);
+	wl_list_remove(&new_input_listener.link);
+	wl_list_remove(&cursor_motion_listener.link);
+	wl_list_remove(&cursor_motion_abs_listener.link);
+	wl_list_remove(&cursor_button_listener.link);
+	wl_list_remove(&cursor_axis_listener.link);
+	wl_list_remove(&cursor_frame_listener.link);
+	wl_list_remove(&seat_request_cursor_listener.link);
+
 	xwayland_cleanup();
 	bar_cleanup();
 	wl_display_destroy_clients(wl_dpy);

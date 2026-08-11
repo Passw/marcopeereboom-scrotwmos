@@ -19,6 +19,9 @@ CC ?= cc
 CFLAGS += -Wall -Wextra -Werror
 CFLAGS += -I../libswm
 
+WL_CFLAGS = $(shell pkg-config --cflags wayland-client 2>/dev/null)
+WL_LIBS = $(shell pkg-config --libs wayland-client 2>/dev/null)
+
 LIBSWM = ../libswm/libswm.a
 
 TESTS = test_libswm
@@ -27,6 +30,16 @@ all: $(TESTS)
 
 test_libswm: test_libswm.c stubs.c $(LIBSWM)
 	$(CC) $(CFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
+
+# Wayland test client — requires wayland-client and wayland-scanner.
+xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+	wayland-scanner client-header $< $@
+
+xdg-shell-protocol.c: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+	wayland-scanner private-code $< $@
+
+wl_test_client: wl_test_client.c xdg-shell-protocol.h xdg-shell-protocol.c
+	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -o $@ wl_test_client.c xdg-shell-protocol.c $(WL_LIBS)
 
 check: $(TESTS)
 	@echo "=== Running libswm unit tests ==="
@@ -42,7 +55,13 @@ check-x11: $(TESTS)
 	@sh test_x11_integration.sh ../backend-x11/swm-x11
 	@echo ""
 
-clean:
-	rm -f $(TESTS)
+# Wayland integration tests — headless, no GPU required.
+check-wl: wl_test_client
+	@echo "=== Running Wayland integration tests ==="
+	@sh test_wl_integration.sh ../backend-wayland/swm-wl
+	@echo ""
 
-.PHONY: all check check-x11 clean
+clean:
+	rm -f $(TESTS) wl_test_client xdg-shell-protocol.h xdg-shell-protocol.c
+
+.PHONY: all check check-x11 check-wl clean

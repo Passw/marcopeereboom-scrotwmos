@@ -117,13 +117,17 @@ static struct bar_pixbuf *
 bar_pixbuf_create(int w, int h)
 {
 	struct bar_pixbuf	*pb;
-	int			 i, npx;
+	size_t			 npx;
+	size_t			 i;
+
+	if (w <= 0 || h <= 0)
+		errx(1, "bar_pixbuf_create: invalid dimensions %dx%d", w, h);
 
 	pb = calloc(1, sizeof(*pb));
 	if (pb == NULL)
 		err(1, "bar_pixbuf_create: calloc");
 
-	npx = w * h;
+	npx = (size_t)w * (size_t)h;
 	pb->data = calloc(npx, sizeof(uint32_t));
 	if (pb->data == NULL)
 		err(1, "bar_pixbuf_create: pixel data");
@@ -259,7 +263,8 @@ render_text(const char *text, int width, int height)
 				    py < 0 || py >= height)
 					continue;
 
-				alpha = bmp->buffer[row * (unsigned)bmp->pitch +
+				alpha = bmp->buffer[
+				    row * (unsigned int)abs(bmp->pitch) +
 				    col];
 				if (alpha == 0)
 					continue;
