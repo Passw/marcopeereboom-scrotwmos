@@ -53,6 +53,17 @@ static int			 screen_h = WEB_DEFAULT_HEIGHT;
 static int			 listen_port = WEB_DEFAULT_PORT;
 static time_t			 last_bar_time;
 
+/* Config WebSocket (separate protocol for config.html). */
+static struct lws		*cfg_wsi;
+
+/* Web-specific config: colors (not in libswm, browser-only). */
+static char	cfg_color_focus[64] = "red";
+static char	cfg_color_unfocus[64] = "#888888";
+static char	cfg_bar_color[64] = "black";
+static char	cfg_bar_font_color[64] = "#a0a0a0";
+static char	cfg_bar_border_color[64] = "#008080";
+static char	cfg_modkey[16] = "Mod1";	/* Alt, matching spectrwm default */
+
 /* Control message queue (FIFO, drained in WRITEABLE). */
 struct ctrl_msg {
 	TAILQ_ENTRY(ctrl_msg)	entry;
@@ -61,6 +72,7 @@ struct ctrl_msg {
 };
 TAILQ_HEAD(ctrl_msg_list, ctrl_msg);
 static struct ctrl_msg_list	ctrl_msgs = TAILQ_HEAD_INITIALIZER(ctrl_msgs);
+static struct ctrl_msg_list	cfg_msgs = TAILQ_HEAD_INITIALIZER(cfg_msgs);
 
 /*
  * Pending destroy queue.
@@ -138,11 +150,12 @@ do_stack(void)
 /* --- Control protocol: outgoing messages --------------------------------- */
 
 static void
-ctrl_queue(const char *msg, size_t len)
+wsi_queue(struct lws *wsi, struct ctrl_msg_list *queue, const char *msg,
+    size_t len)
 {
 	struct ctrl_msg	*cm;
 
-	if (ctrl_wsi == NULL || len > WEB_CTRLBUF_SIZE)
+	if (wsi == NULL || len > WEB_CTRLBUF_SIZE)
 		return;
 
 	if ((cm = malloc(sizeof(*cm))) == NULL)
@@ -153,8 +166,20 @@ ctrl_queue(const char *msg, size_t len)
 	}
 	memcpy(cm->data + LWS_PRE, msg, len);
 	cm->len = len;
-	TAILQ_INSERT_TAIL(&ctrl_msgs, cm, entry);
-	lws_callback_on_writable(ctrl_wsi);
+	TAILQ_INSERT_TAIL(queue, cm, entry);
+	lws_callback_on_writable(wsi);
+}
+
+static void
+ctrl_queue(const char *msg, size_t len)
+{
+	wsi_queue(ctrl_wsi, &ctrl_msgs, msg, len);
+}
+
+static void
+cfg_queue(const char *msg, size_t len)
+{
+	wsi_queue(cfg_wsi, &cfg_msgs, msg, len);
 }
 
 void
@@ -269,7 +294,7 @@ send_config(void)
 	extern bool	bar_enabled;
 	extern int	bar_border_width;
 
-	char	buf[512];
+	char	buf[1024];
 	int	n;
 
 	/*
@@ -282,11 +307,20 @@ send_config(void)
 	    "\"tile_gap\":%d,"
 	    "\"bar_height\":%d,"
 	    "\"bar_border_width\":%d,"
-	    "\"bar_enabled\":%s}",
+	    "\"bar_enabled\":%s,"
+	    "\"color_focus\":\"%s\","
+	    "\"color_unfocus\":\"%s\","
+	    "\"bar_color\":\"%s\","
+	    "\"bar_font_color\":\"%s\","
+	    "\"bar_border_color\":\"%s\","
+	    "\"modkey\":\"%s\"}",
 	    border_width, tile_gap,
 	    18 + 2 * (bar_border_width + 2),
 	    bar_border_width,
-	    bar_enabled ? "true" : "false");
+	    bar_enabled ? "true" : "false",
+	    cfg_color_focus, cfg_color_unfocus,
+	    cfg_bar_color, cfg_bar_font_color, cfg_bar_border_color,
+	    cfg_modkey);
 	if (n > 0 && (size_t)n < sizeof(buf))
 		ctrl_queue(buf, (size_t)n);
 }
@@ -302,6 +336,8 @@ send_config(void)
  * The X11 backend then splits into sections and renders with Xft;
  * we just send the final text as JSON for the browser to display.
  */
+static void	json_escape(const char *, char *, size_t);
+
 static void
 send_bar(void)
 {
@@ -338,22 +374,11 @@ send_bar(void)
 	/* Current workspace index. */
 	ws_idx = wscr.base.r->ws ? wscr.base.r->ws->idx : 0;
 
-	/*
-	 * Escape the bar text for JSON.
-	 * Handle quotes and backslashes.
-	 */
+	/* Escape the bar text for JSON. */
 	{
 		char	escaped[SWM_BAR_MAX * 2];
-		char	*ep = escaped;
-		char	*sp = bar;
 
-		while (*sp && ep < escaped + sizeof(escaped) - 2) {
-			if (*sp == '"' || *sp == '\\')
-				*ep++ = '\\';
-			*ep++ = *sp++;
-		}
-		*ep = '\0';
-
+		json_escape(bar, escaped, sizeof(escaped));
 		n = snprintf(buf, sizeof(buf),
 		    "{\"type\":\"bar\",\"text\":\"%s\",\"ws\":%d}",
 		    escaped, ws_idx);
@@ -361,6 +386,974 @@ send_bar(void)
 
 	if (n > 0 && (size_t)n < sizeof(buf))
 		ctrl_queue(buf, (size_t)n);
+}
+
+/* --- Config protocol ----------------------------------------------------- */
+
+static void
+send_config_ack(const char *key, const char *value)
+{
+	char	buf[512];
+	char	kesc[128], vesc[256];
+	int	n;
+
+	json_escape(key, kesc, sizeof(kesc));
+	json_escape(value, vesc, sizeof(vesc));
+	n = snprintf(buf, sizeof(buf),
+	    "{\"type\":\"config_ack\",\"key\":\"%s\",\"value\":\"%s\"}",
+	    kesc, vesc);
+	if (n > 0 && (size_t)n < sizeof(buf))
+		cfg_queue(buf, (size_t)n);
+}
+
+static void
+send_config_error(const char *key, const char *message)
+{
+	char	buf[512];
+	char	kesc[128], mesc[256];
+	int	n;
+
+	json_escape(key, kesc, sizeof(kesc));
+	json_escape(message, mesc, sizeof(mesc));
+	n = snprintf(buf, sizeof(buf),
+	    "{\"type\":\"config_error\",\"key\":\"%s\",\"message\":\"%s\"}",
+	    kesc, mesc);
+	if (n > 0 && (size_t)n < sizeof(buf))
+		cfg_queue(buf, (size_t)n);
+}
+
+static int
+valid_color(const char *s)
+{
+	size_t	len = strlen(s);
+
+	if (len == 0 || len >= 64)
+		return (0);
+	while (*s) {
+		if (*s == '"' || *s == '\\' || *s == '<' || *s == '>' ||
+		    (unsigned char)*s < 0x20)
+			return (0);
+		s++;
+	}
+	return (1);
+}
+
+static int
+parse_config_set(const char *msg, char *key, size_t keysz,
+    char *value, size_t valsz)
+{
+	const char	*kp, *ke, *vp, *ve;
+
+	kp = strstr(msg, "\"key\":\"");
+	if (kp == NULL)
+		return (0);
+	kp += 7;
+	ke = strchr(kp, '"');
+	if (ke == NULL || (size_t)(ke - kp) >= keysz)
+		return (0);
+
+	vp = strstr(msg, "\"value\":\"");
+	if (vp == NULL)
+		return (0);
+	vp += 9;
+	/* Skip escaped characters to find the real closing quote. */
+	ve = vp;
+	while (*ve != '\0') {
+		if (*ve == '\\' && *(ve + 1) != '\0') {
+			ve += 2;
+			continue;
+		}
+		if (*ve == '"')
+			break;
+		ve++;
+	}
+	if (*ve != '"' || (size_t)(ve - vp) >= valsz)
+		return (0);
+
+	memcpy(key, kp, (size_t)(ke - kp));
+	key[ke - kp] = '\0';
+	memcpy(value, vp, (size_t)(ve - vp));
+	value[ve - vp] = '\0';
+
+	return (1);
+}
+
+/*
+ * Escape a string for JSON embedding.
+ */
+static void
+json_escape(const char *src, char *dst, size_t dstsz)
+{
+	char	*dp = dst;
+
+	if (src == NULL)
+		src = "";
+	/* Need up to 6 bytes per char for \uXXXX escapes. */
+	while (*src && dp < dst + dstsz - 7) {
+		if (*src == '"' || *src == '\\') {
+			*dp++ = '\\';
+			*dp++ = *src++;
+		} else if (*src == '\n') {
+			*dp++ = '\\'; *dp++ = 'n'; src++;
+		} else if (*src == '\r') {
+			*dp++ = '\\'; *dp++ = 'r'; src++;
+		} else if (*src == '\t') {
+			*dp++ = '\\'; *dp++ = 't'; src++;
+		} else if ((unsigned char)*src < 0x20) {
+			dp += snprintf(dp, 7, "\\u%04x",
+			    (unsigned char)*src);
+			src++;
+		} else {
+			*dp++ = *src++;
+		}
+	}
+	*dp = '\0';
+}
+
+/*
+ * Emit one key-value pair into a JSON buffer.
+ * Returns bytes written, or 0 on overflow.
+ */
+static int
+json_kv(char **pp, int *remp, const char *key, const char *val)
+{
+	int	n;
+
+	n = snprintf(*pp, *remp, "\"%s\":\"%s\",", key, val);
+	if (n < 0 || n >= *remp)
+		return (0);
+	*pp += n;
+	*remp -= n;
+	return (n);
+}
+
+static void
+handle_config_dump(void)
+{
+	extern int	border_width;
+	extern int	tile_gap;
+	extern bool	bar_enabled;
+	extern bool	bar_at_bottom;
+	extern int	bar_border_width;
+	extern int	bar_justify;
+	extern int	bar_padding_horizontal;
+	extern int	bar_padding_vertical;
+	extern int	bar_workspace_limit;
+	extern char	*bar_format;
+	extern bool	disable_border;
+	extern bool	disable_border_always;
+	extern bool	disable_padding;
+	extern bool	disable_padding_always;
+	extern int	region_padding;
+	extern bool	maximize_hide_bar;
+	extern bool	maximize_hide_other;
+	extern bool	max_layout_maximize;
+	extern bool	fullscreen_hide_other;
+	extern int	fullscreen_unfocus;
+	extern int	maximized_unfocus;
+	extern bool	clock_enabled;
+	extern char	*clock_format;
+	extern bool	stack_enabled;
+	extern bool	iconic_enabled;
+	extern bool	urgent_enabled;
+	extern bool	urgent_collapse;
+	extern bool	window_class_enabled;
+	extern bool	window_instance_enabled;
+	extern bool	window_name_enabled;
+	extern int	workspace_limit;
+	extern bool	workspace_autorotate;
+	extern bool	workspace_clamp;
+	extern uint32_t	workspace_indicator;
+	extern bool	cycle_empty;
+	extern bool	cycle_visible;
+	extern int	focus_close;
+	extern bool	focus_close_wrap;
+	extern int	focus_default;
+	extern int	spawn_position;
+	extern int	uniconify_order;
+	extern double	dialog_ratio;
+	extern bool	center_adaptive;
+	extern bool	center_autobalance;
+	extern bool	center_noautostack;
+	extern bool	center_nowrap;
+	/* Mark strings. */
+	extern char	*focus_mark_none;
+	extern char	*focus_mark_normal;
+	extern char	*focus_mark_floating;
+	extern char	*focus_mark_free;
+	extern char	*focus_mark_maximized;
+	extern char	*workspace_mark_current;
+	extern char	*workspace_mark_current_suffix;
+	extern char	*workspace_mark_urgent;
+	extern char	*workspace_mark_urgent_suffix;
+	extern char	*workspace_mark_active;
+	extern char	*workspace_mark_active_suffix;
+	extern char	*workspace_mark_empty;
+	extern char	*workspace_mark_empty_suffix;
+	extern char	*stack_mark_vertical;
+	extern char	*stack_mark_vertical_flip;
+	extern char	*stack_mark_vertical_center;
+	extern char	*stack_mark_vertical_center_flip;
+	extern char	*stack_mark_horizontal;
+	extern char	*stack_mark_horizontal_flip;
+	extern char	*stack_mark_horizontal_center;
+	extern char	*stack_mark_horizontal_center_flip;
+	extern char	*stack_mark_max;
+	extern char	*stack_mark_floating;
+
+	char	buf[8192];
+	char	esc[256];
+	char	*p = buf;
+	int	rem = sizeof(buf);
+	int	n;
+
+	n = snprintf(p, rem, "{\"type\":\"config_dump\",\"values\":{");
+	if (n < 0 || n >= rem) return;
+	p += n; rem -= n;
+
+	/* Appearance. */
+	snprintf(esc, sizeof(esc), "%d", border_width);
+	json_kv(&p, &rem, "border_width", esc);
+	json_kv(&p, &rem, "color_focus", cfg_color_focus);
+	json_kv(&p, &rem, "color_unfocus", cfg_color_unfocus);
+	snprintf(esc, sizeof(esc), "%d", disable_border ? 1 : 0);
+	json_kv(&p, &rem, "disable_border", esc);
+	snprintf(esc, sizeof(esc), "%d", disable_border_always ? 1 : 0);
+	json_kv(&p, &rem, "disable_border_always", esc);
+	snprintf(esc, sizeof(esc), "%d", disable_padding ? 1 : 0);
+	json_kv(&p, &rem, "disable_padding", esc);
+	snprintf(esc, sizeof(esc), "%d", disable_padding_always ? 1 : 0);
+	json_kv(&p, &rem, "disable_padding_always", esc);
+
+	/* Layout. */
+	snprintf(esc, sizeof(esc), "%d", tile_gap);
+	json_kv(&p, &rem, "tile_gap", esc);
+	snprintf(esc, sizeof(esc), "%d", region_padding);
+	json_kv(&p, &rem, "region_padding", esc);
+	snprintf(esc, sizeof(esc), "%d", maximize_hide_bar ? 1 : 0);
+	json_kv(&p, &rem, "maximize_hide_bar", esc);
+	snprintf(esc, sizeof(esc), "%d", maximize_hide_other ? 1 : 0);
+	json_kv(&p, &rem, "maximize_hide_other", esc);
+	snprintf(esc, sizeof(esc), "%d", max_layout_maximize ? 1 : 0);
+	json_kv(&p, &rem, "max_layout_maximize", esc);
+	snprintf(esc, sizeof(esc), "%d", fullscreen_hide_other ? 1 : 0);
+	json_kv(&p, &rem, "fullscreen_hide_other", esc);
+	snprintf(esc, sizeof(esc), "%d", fullscreen_unfocus);
+	json_kv(&p, &rem, "fullscreen_unfocus", esc);
+	snprintf(esc, sizeof(esc), "%d", maximized_unfocus);
+	json_kv(&p, &rem, "maximized_unfocus", esc);
+	snprintf(esc, sizeof(esc), "%.2f", dialog_ratio);
+	json_kv(&p, &rem, "dialog_ratio", esc);
+	snprintf(esc, sizeof(esc), "%d", spawn_position);
+	json_kv(&p, &rem, "spawn_position", esc);
+
+	/* Center layout. */
+	snprintf(esc, sizeof(esc), "%d", center_adaptive ? 1 : 0);
+	json_kv(&p, &rem, "center_adaptive", esc);
+	snprintf(esc, sizeof(esc), "%d", center_autobalance ? 1 : 0);
+	json_kv(&p, &rem, "center_autobalance", esc);
+	snprintf(esc, sizeof(esc), "%d", center_noautostack ? 1 : 0);
+	json_kv(&p, &rem, "center_noautostack", esc);
+	snprintf(esc, sizeof(esc), "%d", center_nowrap ? 1 : 0);
+	json_kv(&p, &rem, "center_nowrap", esc);
+
+	/* Status bar. */
+	snprintf(esc, sizeof(esc), "%d", bar_enabled ? 1 : 0);
+	json_kv(&p, &rem, "bar_enabled", esc);
+	snprintf(esc, sizeof(esc), "%d", bar_at_bottom ? 1 : 0);
+	json_kv(&p, &rem, "bar_at_bottom", esc);
+	snprintf(esc, sizeof(esc), "%d", bar_border_width);
+	json_kv(&p, &rem, "bar_border_width", esc);
+	snprintf(esc, sizeof(esc), "%d", bar_justify);
+	json_kv(&p, &rem, "bar_justify", esc);
+	snprintf(esc, sizeof(esc), "%d", bar_padding_horizontal);
+	json_kv(&p, &rem, "bar_padding_horizontal", esc);
+	snprintf(esc, sizeof(esc), "%d", bar_padding_vertical);
+	json_kv(&p, &rem, "bar_padding_vertical", esc);
+	snprintf(esc, sizeof(esc), "%d", bar_workspace_limit);
+	json_kv(&p, &rem, "bar_workspace_limit", esc);
+	json_kv(&p, &rem, "bar_color", cfg_bar_color);
+	json_kv(&p, &rem, "bar_font_color", cfg_bar_font_color);
+	json_kv(&p, &rem, "bar_border_color", cfg_bar_border_color);
+	json_escape(bar_format, esc, sizeof(esc));
+	json_kv(&p, &rem, "bar_format", esc);
+	snprintf(esc, sizeof(esc), "%d", clock_enabled ? 1 : 0);
+	json_kv(&p, &rem, "clock_enabled", esc);
+	json_escape(clock_format, esc, sizeof(esc));
+	json_kv(&p, &rem, "clock_format", esc);
+	snprintf(esc, sizeof(esc), "%d", stack_enabled ? 1 : 0);
+	json_kv(&p, &rem, "stack_enabled", esc);
+	snprintf(esc, sizeof(esc), "%d", iconic_enabled ? 1 : 0);
+	json_kv(&p, &rem, "iconic_enabled", esc);
+	snprintf(esc, sizeof(esc), "%d", urgent_enabled ? 1 : 0);
+	json_kv(&p, &rem, "urgent_enabled", esc);
+	snprintf(esc, sizeof(esc), "%d", urgent_collapse ? 1 : 0);
+	json_kv(&p, &rem, "urgent_collapse", esc);
+	snprintf(esc, sizeof(esc), "%d", window_class_enabled ? 1 : 0);
+	json_kv(&p, &rem, "window_class_enabled", esc);
+	snprintf(esc, sizeof(esc), "%d", window_instance_enabled ? 1 : 0);
+	json_kv(&p, &rem, "window_instance_enabled", esc);
+	snprintf(esc, sizeof(esc), "%d", window_name_enabled ? 1 : 0);
+	json_kv(&p, &rem, "window_name_enabled", esc);
+
+	/* Focus. */
+	snprintf(esc, sizeof(esc), "%d", focus_close);
+	json_kv(&p, &rem, "focus_close", esc);
+	snprintf(esc, sizeof(esc), "%d", focus_close_wrap ? 1 : 0);
+	json_kv(&p, &rem, "focus_close_wrap", esc);
+	snprintf(esc, sizeof(esc), "%d", focus_default);
+	json_kv(&p, &rem, "focus_default", esc);
+	snprintf(esc, sizeof(esc), "%d", uniconify_order);
+	json_kv(&p, &rem, "uniconify_order", esc);
+
+	/* Workspaces. */
+	snprintf(esc, sizeof(esc), "%d", workspace_limit);
+	json_kv(&p, &rem, "workspace_limit", esc);
+	snprintf(esc, sizeof(esc), "%d", cycle_empty ? 1 : 0);
+	json_kv(&p, &rem, "cycle_empty", esc);
+	snprintf(esc, sizeof(esc), "%d", cycle_visible ? 1 : 0);
+	json_kv(&p, &rem, "cycle_visible", esc);
+	snprintf(esc, sizeof(esc), "%d", workspace_autorotate ? 1 : 0);
+	json_kv(&p, &rem, "workspace_autorotate", esc);
+	snprintf(esc, sizeof(esc), "%d", workspace_clamp ? 1 : 0);
+	json_kv(&p, &rem, "workspace_clamp", esc);
+	snprintf(esc, sizeof(esc), "%u", workspace_indicator);
+	json_kv(&p, &rem, "workspace_indicator", esc);
+
+	/* Mark strings. */
+#define DUMP_MARK(var, name) do {				\
+	json_escape((var), esc, sizeof(esc));			\
+	json_kv(&p, &rem, (name), esc);				\
+} while (0)
+	DUMP_MARK(focus_mark_none, "focus_mark_none");
+	DUMP_MARK(focus_mark_normal, "focus_mark_normal");
+	DUMP_MARK(focus_mark_floating, "focus_mark_floating");
+	DUMP_MARK(focus_mark_free, "focus_mark_free");
+	DUMP_MARK(focus_mark_maximized, "focus_mark_maximized");
+	DUMP_MARK(workspace_mark_current, "workspace_mark_current");
+	DUMP_MARK(workspace_mark_current_suffix, "workspace_mark_current_suffix");
+	DUMP_MARK(workspace_mark_urgent, "workspace_mark_urgent");
+	DUMP_MARK(workspace_mark_urgent_suffix, "workspace_mark_urgent_suffix");
+	DUMP_MARK(workspace_mark_active, "workspace_mark_active");
+	DUMP_MARK(workspace_mark_active_suffix, "workspace_mark_active_suffix");
+	DUMP_MARK(workspace_mark_empty, "workspace_mark_empty");
+	DUMP_MARK(workspace_mark_empty_suffix, "workspace_mark_empty_suffix");
+	DUMP_MARK(stack_mark_vertical, "stack_mark_vertical");
+	DUMP_MARK(stack_mark_vertical_flip, "stack_mark_vertical_flip");
+	DUMP_MARK(stack_mark_vertical_center, "stack_mark_vertical_center");
+	DUMP_MARK(stack_mark_vertical_center_flip, "stack_mark_vertical_center_flip");
+	DUMP_MARK(stack_mark_horizontal, "stack_mark_horizontal");
+	DUMP_MARK(stack_mark_horizontal_flip, "stack_mark_horizontal_flip");
+	DUMP_MARK(stack_mark_horizontal_center, "stack_mark_horizontal_center");
+	DUMP_MARK(stack_mark_horizontal_center_flip, "stack_mark_horizontal_center_flip");
+	DUMP_MARK(stack_mark_max, "stack_mark_max");
+	DUMP_MARK(stack_mark_floating, "stack_mark_floating");
+#undef DUMP_MARK
+
+	/* Modkey (web-specific). */
+	json_kv(&p, &rem, "modkey", cfg_modkey);
+
+	/* Remove trailing comma, close. */
+	if (p > buf && *(p - 1) == ',')
+		p--;
+	n = snprintf(p, rem, "}}");
+	if (n < 0 || n >= rem) return;
+	p += n;
+
+	cfg_queue(buf, (size_t)(p - buf));
+}
+
+/*
+ * Set a bool extern.  Returns 1 on success, 0 on bad value.
+ */
+static int
+set_bool(const char *key, const char *value, bool *var)
+{
+	if (strcmp(value, "0") != 0 && strcmp(value, "1") != 0) {
+		send_config_error(key, "must be 0 or 1");
+		return (0);
+	}
+	*var = value[0] == '1';
+	return (1);
+}
+
+/*
+ * Set an int extern.  Returns 1 on success, 0 on bad value.
+ */
+static int
+set_int(const char *key, const char *value, int *var, int min, int max)
+{
+	char	*ep;
+	long	 val;
+
+	val = strtol(value, &ep, 10);
+	if (ep == value || *ep != '\0' || val < min || val > max) {
+		char	msg[64];
+		snprintf(msg, sizeof(msg), "must be %d-%d", min, max);
+		send_config_error(key, msg);
+		return (0);
+	}
+	*var = (int)val;
+	return (1);
+}
+
+/*
+ * Set a strdup'd extern string.
+ */
+static int
+set_str(const char *key, const char *value, char **var, size_t maxlen)
+{
+	char	*s;
+
+	if (strlen(value) > maxlen) {
+		send_config_error(key, "too long");
+		return (0);
+	}
+	if ((s = strdup(value)) == NULL)
+		err(1, "%s: strdup", key);
+	free(*var);
+	*var = s;
+	return (1);
+}
+
+static void
+handle_config_set(const char *key, const char *value)
+{
+	extern int	border_width;
+	extern int	tile_gap;
+	extern bool	bar_enabled;
+	extern bool	bar_at_bottom;
+	extern int	bar_border_width;
+	extern int	bar_height;
+	extern int	bar_justify;
+	extern int	bar_padding_horizontal;
+	extern int	bar_padding_vertical;
+	extern int	bar_workspace_limit;
+	extern char	*bar_format;
+	extern bool	disable_border;
+	extern bool	disable_border_always;
+	extern bool	disable_padding;
+	extern bool	disable_padding_always;
+	extern int	region_padding;
+	extern bool	maximize_hide_bar;
+	extern bool	maximize_hide_other;
+	extern bool	max_layout_maximize;
+	extern bool	fullscreen_hide_other;
+	extern int	fullscreen_unfocus;
+	extern int	maximized_unfocus;
+	extern bool	clock_enabled;
+	extern char	*clock_format;
+	extern bool	stack_enabled;
+	extern bool	iconic_enabled;
+	extern bool	urgent_enabled;
+	extern bool	urgent_collapse;
+	extern bool	window_class_enabled;
+	extern bool	window_instance_enabled;
+	extern bool	window_name_enabled;
+	extern int	workspace_limit;
+	extern bool	workspace_autorotate;
+	extern bool	workspace_clamp;
+	extern uint32_t	workspace_indicator;
+	extern bool	cycle_empty;
+	extern bool	cycle_visible;
+	extern int	focus_close;
+	extern bool	focus_close_wrap;
+	extern int	focus_default;
+	extern int	spawn_position;
+	extern int	uniconify_order;
+	extern double	dialog_ratio;
+	extern bool	center_adaptive;
+	extern bool	center_autobalance;
+	extern bool	center_noautostack;
+	extern bool	center_nowrap;
+	extern char	*focus_mark_none;
+	extern char	*focus_mark_normal;
+	extern char	*focus_mark_floating;
+	extern char	*focus_mark_free;
+	extern char	*focus_mark_maximized;
+	extern char	*workspace_mark_current;
+	extern char	*workspace_mark_current_suffix;
+	extern char	*workspace_mark_urgent;
+	extern char	*workspace_mark_urgent_suffix;
+	extern char	*workspace_mark_active;
+	extern char	*workspace_mark_active_suffix;
+	extern char	*workspace_mark_empty;
+	extern char	*workspace_mark_empty_suffix;
+	extern char	*stack_mark_vertical;
+	extern char	*stack_mark_vertical_flip;
+	extern char	*stack_mark_vertical_center;
+	extern char	*stack_mark_vertical_center_flip;
+	extern char	*stack_mark_horizontal;
+	extern char	*stack_mark_horizontal_flip;
+	extern char	*stack_mark_horizontal_center;
+	extern char	*stack_mark_horizontal_center_flip;
+	extern char	*stack_mark_max;
+	extern char	*stack_mark_floating;
+
+	int	needs_layout = 0;
+	int	needs_bar = 0;
+	int	needs_config = 0;
+
+	/* --- Appearance --- */
+
+	if (strcmp(key, "border_width") == 0) {
+		if (!set_int(key, value, &border_width, 0, 100)) return;
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "tile_gap") == 0) {
+		if (!set_int(key, value, &tile_gap, -1000, 1000)) return;
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "region_padding") == 0) {
+		if (!set_int(key, value, &region_padding, 0, 1000)) return;
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "disable_border") == 0) {
+		if (!set_bool(key, value, &disable_border)) return;
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "disable_border_always") == 0) {
+		if (!set_bool(key, value, &disable_border_always)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "disable_padding") == 0) {
+		if (!set_bool(key, value, &disable_padding)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "disable_padding_always") == 0) {
+		if (!set_bool(key, value, &disable_padding_always)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "color_focus") == 0) {
+		if (!valid_color(value)) {
+			send_config_error(key, "invalid color"); return;
+		}
+		strlcpy(cfg_color_focus, value, sizeof(cfg_color_focus));
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "color_unfocus") == 0) {
+		if (!valid_color(value)) {
+			send_config_error(key, "invalid color"); return;
+		}
+		strlcpy(cfg_color_unfocus, value, sizeof(cfg_color_unfocus));
+		needs_layout = needs_config = 1;
+
+	/* --- Layout --- */
+
+	} else if (strcmp(key, "maximize_hide_bar") == 0) {
+		if (!set_bool(key, value, &maximize_hide_bar)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "maximize_hide_other") == 0) {
+		if (!set_bool(key, value, &maximize_hide_other)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "max_layout_maximize") == 0) {
+		if (!set_bool(key, value, &max_layout_maximize)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "fullscreen_hide_other") == 0) {
+		if (!set_bool(key, value, &fullscreen_hide_other)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "fullscreen_unfocus") == 0) {
+		if (!set_int(key, value, &fullscreen_unfocus, 0, 5)) return;
+	} else if (strcmp(key, "maximized_unfocus") == 0) {
+		if (!set_int(key, value, &maximized_unfocus, 0, 5)) return;
+	} else if (strcmp(key, "dialog_ratio") == 0) {
+		char	*ep;
+		double	 d = strtod(value, &ep);
+		if (ep == value || *ep != '\0' || !(d > 0.3 && d <= 1.0)) {
+			send_config_error(key, "must be >0.3 and <=1.0");
+			return;
+		}
+		dialog_ratio = d;
+	} else if (strcmp(key, "spawn_position") == 0) {
+		if (!set_int(key, value, &spawn_position, 0, 3)) return;
+
+	/* --- Center layout --- */
+
+	} else if (strcmp(key, "center_adaptive") == 0) {
+		if (!set_bool(key, value, &center_adaptive)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "center_autobalance") == 0) {
+		if (!set_bool(key, value, &center_autobalance)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "center_noautostack") == 0) {
+		if (!set_bool(key, value, &center_noautostack)) return;
+		needs_layout = 1;
+	} else if (strcmp(key, "center_nowrap") == 0) {
+		if (!set_bool(key, value, &center_nowrap)) return;
+		needs_layout = 1;
+
+	/* --- Status bar --- */
+
+	} else if (strcmp(key, "bar_enabled") == 0) {
+		if (!set_bool(key, value, &bar_enabled)) return;
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "bar_at_bottom") == 0) {
+		if (!set_bool(key, value, &bar_at_bottom)) return;
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "bar_border_width") == 0) {
+		if (!set_int(key, value, &bar_border_width, 0, 100)) return;
+		bar_height = 18 + 2 * (bar_border_width + 2);
+		needs_layout = needs_config = 1;
+	} else if (strcmp(key, "bar_justify") == 0) {
+		if (!set_int(key, value, &bar_justify, 0, 2)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "bar_padding_horizontal") == 0) {
+		if (!set_int(key, value, &bar_padding_horizontal, 0, 200))
+			return;
+		needs_bar = 1;
+	} else if (strcmp(key, "bar_padding_vertical") == 0) {
+		if (!set_int(key, value, &bar_padding_vertical, 0, 200))
+			return;
+		needs_bar = 1;
+	} else if (strcmp(key, "bar_workspace_limit") == 0) {
+		if (!set_int(key, value, &bar_workspace_limit, 0, 22)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "bar_format") == 0) {
+		if (!set_str(key, value, &bar_format, 512)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "bar_color") == 0) {
+		if (!valid_color(value)) {
+			send_config_error(key, "invalid color"); return;
+		}
+		strlcpy(cfg_bar_color, value, sizeof(cfg_bar_color));
+		needs_config = 1;
+	} else if (strcmp(key, "bar_font_color") == 0) {
+		if (!valid_color(value)) {
+			send_config_error(key, "invalid color"); return;
+		}
+		strlcpy(cfg_bar_font_color, value, sizeof(cfg_bar_font_color));
+		needs_config = 1;
+	} else if (strcmp(key, "bar_border_color") == 0) {
+		if (!valid_color(value)) {
+			send_config_error(key, "invalid color"); return;
+		}
+		strlcpy(cfg_bar_border_color, value,
+		    sizeof(cfg_bar_border_color));
+		needs_config = 1;
+	} else if (strcmp(key, "clock_enabled") == 0) {
+		if (!set_bool(key, value, &clock_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "clock_format") == 0) {
+		if (!set_str(key, value, &clock_format, 128)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "stack_enabled") == 0) {
+		if (!set_bool(key, value, &stack_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "iconic_enabled") == 0) {
+		if (!set_bool(key, value, &iconic_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "urgent_enabled") == 0) {
+		if (!set_bool(key, value, &urgent_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "urgent_collapse") == 0) {
+		if (!set_bool(key, value, &urgent_collapse)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "window_class_enabled") == 0) {
+		if (!set_bool(key, value, &window_class_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "window_instance_enabled") == 0) {
+		if (!set_bool(key, value, &window_instance_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "window_name_enabled") == 0) {
+		if (!set_bool(key, value, &window_name_enabled)) return;
+		needs_bar = 1;
+
+	/* --- Focus --- */
+
+	} else if (strcmp(key, "focus_close") == 0) {
+		if (!set_int(key, value, &focus_close, 0, 4)) return;
+	} else if (strcmp(key, "focus_close_wrap") == 0) {
+		if (!set_bool(key, value, &focus_close_wrap)) return;
+	} else if (strcmp(key, "focus_default") == 0) {
+		if (!set_int(key, value, &focus_default, 0, 1)) return;
+	} else if (strcmp(key, "uniconify_order") == 0) {
+		if (!set_int(key, value, &uniconify_order, 0, 2)) return;
+
+	/* --- Workspaces --- */
+
+	} else if (strcmp(key, "workspace_limit") == 0) {
+		if (!set_int(key, value, &workspace_limit, 1, 22)) return;
+	} else if (strcmp(key, "cycle_empty") == 0) {
+		if (!set_bool(key, value, &cycle_empty)) return;
+	} else if (strcmp(key, "cycle_visible") == 0) {
+		if (!set_bool(key, value, &cycle_visible)) return;
+	} else if (strcmp(key, "workspace_autorotate") == 0) {
+		if (!set_bool(key, value, &workspace_autorotate)) return;
+	} else if (strcmp(key, "workspace_clamp") == 0) {
+		if (!set_bool(key, value, &workspace_clamp)) return;
+	} else if (strcmp(key, "workspace_indicator") == 0) {
+		char	*ep;
+		unsigned long v = strtoul(value, &ep, 0);
+		if (ep == value || *ep != '\0' || v > UINT32_MAX) {
+			send_config_error(key, "must be 0-4294967295");
+			return;
+		}
+		workspace_indicator = (uint32_t)v;
+		needs_bar = 1;
+
+	/* --- Mark strings --- */
+
+#define SET_MARK(var, name)						\
+	} else if (strcmp(key, name) == 0) {				\
+		if (!set_str(key, value, &(var), 64)) return;		\
+		needs_bar = 1
+
+	SET_MARK(focus_mark_none, "focus_mark_none");
+	SET_MARK(focus_mark_normal, "focus_mark_normal");
+	SET_MARK(focus_mark_floating, "focus_mark_floating");
+	SET_MARK(focus_mark_free, "focus_mark_free");
+	SET_MARK(focus_mark_maximized, "focus_mark_maximized");
+	SET_MARK(workspace_mark_current, "workspace_mark_current");
+	SET_MARK(workspace_mark_current_suffix, "workspace_mark_current_suffix");
+	SET_MARK(workspace_mark_urgent, "workspace_mark_urgent");
+	SET_MARK(workspace_mark_urgent_suffix, "workspace_mark_urgent_suffix");
+	SET_MARK(workspace_mark_active, "workspace_mark_active");
+	SET_MARK(workspace_mark_active_suffix, "workspace_mark_active_suffix");
+	SET_MARK(workspace_mark_empty, "workspace_mark_empty");
+	SET_MARK(workspace_mark_empty_suffix, "workspace_mark_empty_suffix");
+	SET_MARK(stack_mark_vertical, "stack_mark_vertical");
+	SET_MARK(stack_mark_vertical_flip, "stack_mark_vertical_flip");
+	SET_MARK(stack_mark_vertical_center, "stack_mark_vertical_center");
+	SET_MARK(stack_mark_vertical_center_flip, "stack_mark_vertical_center_flip");
+	SET_MARK(stack_mark_horizontal, "stack_mark_horizontal");
+	SET_MARK(stack_mark_horizontal_flip, "stack_mark_horizontal_flip");
+	SET_MARK(stack_mark_horizontal_center, "stack_mark_horizontal_center");
+	SET_MARK(stack_mark_horizontal_center_flip, "stack_mark_horizontal_center_flip");
+	SET_MARK(stack_mark_max, "stack_mark_max");
+	SET_MARK(stack_mark_floating, "stack_mark_floating");
+#undef SET_MARK
+
+	/* --- Modkey (web-specific) --- */
+
+	} else if (strcmp(key, "modkey") == 0) {
+		/*
+		 * Web backend only: Mod2/Mod3/Mod5 have no browser
+		 * key event mapping, so restrict to usable modifiers.
+		 */
+		if (strcmp(value, "Mod1") != 0 &&
+		    strcmp(value, "Mod4") != 0 &&
+		    strcmp(value, "Control") != 0) {
+			send_config_error(key,
+			    "must be Mod1, Mod4, or Control");
+			return;
+		}
+		strlcpy(cfg_modkey, value, sizeof(cfg_modkey));
+		needs_config = 1;
+
+	/* --- Deprecated aliases --- */
+
+	} else if (strcmp(key, "title_class_enabled") == 0) {
+		if (!set_bool(key, value, &window_class_enabled)) return;
+		needs_bar = 1;
+	} else if (strcmp(key, "title_name_enabled") == 0) {
+		/* spectrwm maps this to window_instance_enabled. */
+		if (!set_bool(key, value, &window_instance_enabled)) return;
+		needs_bar = 1;
+
+	/* --- Unknown --- */
+
+	} else {
+		send_config_error(key, "unknown config key");
+		return;
+	}
+
+	if (needs_config)
+		send_config();
+	if (needs_layout)
+		layout_dirty = 1;
+	if (needs_bar)
+		send_bar();
+
+	send_config_ack(key, value);
+}
+
+static void
+handle_config_reset(void)
+{
+	extern int	border_width;
+	extern int	tile_gap;
+	extern bool	bar_enabled;
+	extern bool	bar_at_bottom;
+	extern int	bar_border_width;
+	extern int	bar_height;
+	extern int	bar_justify;
+	extern int	bar_padding_horizontal;
+	extern int	bar_padding_vertical;
+	extern int	bar_workspace_limit;
+	extern char	*bar_format;
+	extern bool	disable_border;
+	extern bool	disable_border_always;
+	extern bool	disable_padding;
+	extern bool	disable_padding_always;
+	extern int	region_padding;
+	extern bool	maximize_hide_bar;
+	extern bool	maximize_hide_other;
+	extern bool	max_layout_maximize;
+	extern bool	fullscreen_hide_other;
+	extern int	fullscreen_unfocus;
+	extern int	maximized_unfocus;
+	extern bool	clock_enabled;
+	extern char	*clock_format;
+	extern bool	stack_enabled;
+	extern bool	iconic_enabled;
+	extern bool	urgent_enabled;
+	extern bool	urgent_collapse;
+	extern bool	window_class_enabled;
+	extern bool	window_instance_enabled;
+	extern bool	window_name_enabled;
+	extern int	workspace_limit;
+	extern bool	workspace_autorotate;
+	extern bool	workspace_clamp;
+	extern uint32_t	workspace_indicator;
+	extern bool	cycle_empty;
+	extern bool	cycle_visible;
+	extern int	focus_close;
+	extern bool	focus_close_wrap;
+	extern int	focus_default;
+	extern int	spawn_position;
+	extern int	uniconify_order;
+	extern double	dialog_ratio;
+	extern bool	center_adaptive;
+	extern bool	center_autobalance;
+	extern bool	center_noautostack;
+	extern bool	center_nowrap;
+
+	/* Spectrwm defaults. */
+	border_width = 1;
+	tile_gap = 0;
+	region_padding = 0;
+	disable_border = false;
+	disable_border_always = false;
+	disable_padding = false;
+	disable_padding_always = false;
+
+	bar_enabled = true;
+	bar_at_bottom = false;
+	bar_border_width = 1;
+	bar_height = 18 + 2 * (1 + 2);
+	bar_justify = 0;
+	bar_padding_horizontal = 0;
+	bar_padding_vertical = 0;
+	bar_workspace_limit = 0;
+	free(bar_format);
+	bar_format = NULL;
+
+	maximize_hide_bar = false;
+	maximize_hide_other = false;
+	max_layout_maximize = true;
+	fullscreen_hide_other = false;
+	fullscreen_unfocus = 0;
+	maximized_unfocus = 1;
+	dialog_ratio = 0.6;
+	spawn_position = 0;
+
+	center_adaptive = false;
+	center_autobalance = false;
+	center_noautostack = false;
+	center_nowrap = false;
+
+	clock_enabled = true;
+	free(clock_format);
+	if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
+		err(1, "clock_format: strdup");
+	stack_enabled = true;
+	iconic_enabled = false;
+	urgent_enabled = false;
+	urgent_collapse = false;
+	/* Web backend shows class:instance by default. */
+	window_class_enabled = true;
+	window_instance_enabled = true;
+	window_name_enabled = false;
+
+	focus_close = 3;	/* SWM_STACK_BELOW */
+	focus_close_wrap = true;
+	focus_default = 0;
+	uniconify_order = 0;
+
+	workspace_limit = 10;
+	cycle_empty = false;
+	cycle_visible = false;
+	workspace_autorotate = false;
+	workspace_clamp = false;
+	workspace_indicator = 0x001 | 0x002 | 0x200 | 0x2000;
+
+	strlcpy(cfg_color_focus, "red", sizeof(cfg_color_focus));
+	strlcpy(cfg_color_unfocus, "#888888", sizeof(cfg_color_unfocus));
+	strlcpy(cfg_bar_color, "black", sizeof(cfg_bar_color));
+	strlcpy(cfg_bar_font_color, "#a0a0a0", sizeof(cfg_bar_font_color));
+	strlcpy(cfg_bar_border_color, "#008080", sizeof(cfg_bar_border_color));
+	strlcpy(cfg_modkey, "Mod1", sizeof(cfg_modkey));
+
+	/* Reset mark strings to match main() init / setup_marks. */
+	{
+	extern char	*focus_mark_none;
+	extern char	*focus_mark_normal;
+	extern char	*focus_mark_floating;
+	extern char	*focus_mark_free;
+	extern char	*focus_mark_maximized;
+	extern char	*workspace_mark_current;
+	extern char	*workspace_mark_current_suffix;
+	extern char	*workspace_mark_urgent;
+	extern char	*workspace_mark_urgent_suffix;
+	extern char	*workspace_mark_active;
+	extern char	*workspace_mark_active_suffix;
+	extern char	*workspace_mark_empty;
+	extern char	*workspace_mark_empty_suffix;
+	extern char	*stack_mark_vertical;
+	extern char	*stack_mark_vertical_flip;
+	extern char	*stack_mark_vertical_center;
+	extern char	*stack_mark_vertical_center_flip;
+	extern char	*stack_mark_horizontal;
+	extern char	*stack_mark_horizontal_flip;
+	extern char	*stack_mark_horizontal_center;
+	extern char	*stack_mark_horizontal_center_flip;
+	extern char	*stack_mark_max;
+	extern char	*stack_mark_floating;
+
+#define RESETMARK(var, val) do {			\
+	free(var);					\
+	if (((var) = strdup(val)) == NULL)		\
+		err(1, "reset: strdup");		\
+} while (0)
+	RESETMARK(focus_mark_none, "");
+	RESETMARK(focus_mark_normal, "");
+	RESETMARK(focus_mark_floating, "(f)");
+	RESETMARK(focus_mark_free, "(*)");
+	RESETMARK(focus_mark_maximized, "(m)");
+	RESETMARK(workspace_mark_current, "*");
+	RESETMARK(workspace_mark_current_suffix, "");
+	RESETMARK(workspace_mark_urgent, "!");
+	RESETMARK(workspace_mark_urgent_suffix, "");
+	RESETMARK(workspace_mark_active, "^");
+	RESETMARK(workspace_mark_active_suffix, "");
+	RESETMARK(workspace_mark_empty, "-");
+	RESETMARK(workspace_mark_empty_suffix, "");
+	RESETMARK(stack_mark_vertical, "[|]");
+	RESETMARK(stack_mark_vertical_flip, "[>]");
+	RESETMARK(stack_mark_vertical_center, "(|)");
+	RESETMARK(stack_mark_vertical_center_flip, "(>)");
+	RESETMARK(stack_mark_horizontal, "[-]");
+	RESETMARK(stack_mark_horizontal_flip, "[v]");
+	RESETMARK(stack_mark_horizontal_center, "(-)");
+	RESETMARK(stack_mark_horizontal_center_flip, "(v)");
+	RESETMARK(stack_mark_max, "[ ]");
+	RESETMARK(stack_mark_floating, "[~]");
+#undef RESETMARK
+	}
+
+	send_config();
+	handle_config_dump();
+	layout_dirty = 1;
+}
+
+static void
+handle_config_msg(const char *msg, size_t len)
+{
+	char	ckey[64], cval[256];
+
+	(void)len;
+
+	if (strstr(msg, "\"type\":\"config_set\"") != NULL &&
+	    parse_config_set(msg, ckey, sizeof(ckey), cval, sizeof(cval)))
+		handle_config_set(ckey, cval);
+	else if (strstr(msg, "\"type\":\"config_dump\"") != NULL)
+		handle_config_dump();
+	else if (strstr(msg, "\"type\":\"config_reset\"") != NULL)
+		handle_config_reset();
+	else
+		warnx("unknown config message");
 }
 
 /* --- Actions ------------------------------------------------------------- */
@@ -462,9 +1455,15 @@ action_focus_next(void)
 	if (s->focus == NULL)
 		return;
 
+	/* Skip hidden (iconified) windows. */
 	w = TAILQ_NEXT(s->focus, entry);
-	if (w == NULL)
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_NEXT(w, entry);
+	if (w == NULL) {
 		w = TAILQ_FIRST(&s->focus->ws->winlist);
+		while (w != NULL && HIDDEN(w))
+			w = TAILQ_NEXT(w, entry);
+	}
 	if (w == NULL || w == s->focus)
 		return;
 
@@ -483,9 +1482,15 @@ action_focus_prev(void)
 	if (s->focus == NULL)
 		return;
 
+	/* Skip hidden (iconified) windows. */
 	w = TAILQ_PREV(s->focus, swm_win_list, entry);
-	if (w == NULL)
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_PREV(w, swm_win_list, entry);
+	if (w == NULL) {
 		w = TAILQ_LAST(&s->focus->ws->winlist, swm_win_list);
+		while (w != NULL && HIDDEN(w))
+			w = TAILQ_PREV(w, swm_win_list, entry);
+	}
 	if (w == NULL || w == s->focus)
 		return;
 
@@ -533,18 +1538,35 @@ action_swap_main(void)
 	ws = cur->ws;
 	main_w = TAILQ_FIRST(&ws->winlist);
 
-	if (main_w == NULL || main_w == cur)
+	if (main_w == NULL)
 		return;
 
 	/*
+	 * Matching spectrwm: if already master, swap with the next
+	 * window in the stack.  Swap the pointers so the insertion
+	 * logic below puts the second window at HEAD (new master)
+	 * and moves the old master to the second position.
+	 */
+	if (main_w == cur) {
+		struct swm_win	*second;
+
+		second = TAILQ_NEXT(cur, entry);
+		if (second == NULL)
+			return;
+		cur = second;
+		main_w = s->focus;
+	}
+
+	/*
 	 * Swap cur and main_w in the winlist.
-	 * Save cur's successor before removing so we can insert
-	 * main_w at cur's original position.
+	 * After removal, cur goes to HEAD (master position),
+	 * main_w goes to cur's old position.
 	 */
 	{
-	struct swm_win	*after_cur;
+	struct swm_win	*prev_cur;
 
-	after_cur = TAILQ_NEXT(cur, entry);
+	/* Find cur's predecessor to place main_w after removal. */
+	prev_cur = TAILQ_PREV(cur, swm_win_list, entry);
 
 	TAILQ_REMOVE(&ws->winlist, cur, entry);
 	TAILQ_REMOVE(&ws->winlist, main_w, entry);
@@ -552,11 +1574,17 @@ action_swap_main(void)
 	/* cur goes to head (main_w's old position). */
 	TAILQ_INSERT_HEAD(&ws->winlist, cur, entry);
 
-	/* main_w goes to cur's old position. */
-	if (after_cur)
-		TAILQ_INSERT_BEFORE(after_cur, main_w, entry);
+	/*
+	 * main_w goes to cur's old position.
+	 * Use prev_cur: if it's still in the list, insert after it;
+	 * if it was main_w (already removed), insert after cur
+	 * (which is now at HEAD); if NULL, cur was second element,
+	 * so insert after cur at HEAD.
+	 */
+	if (prev_cur != NULL && prev_cur != main_w)
+		TAILQ_INSERT_AFTER(&ws->winlist, prev_cur, main_w, entry);
 	else
-		TAILQ_INSERT_TAIL(&ws->winlist, main_w, entry);
+		TAILQ_INSERT_AFTER(&ws->winlist, cur, main_w, entry);
 	}
 
 	layout_dirty = 1;
@@ -868,8 +1896,9 @@ action_iconify(void)
 }
 
 /*
- * Uniconify (restore) the most recently iconified window on the
- * current workspace.  Matches spectrwm uniconify_quick().
+ * Send list of iconified windows to the browser for a picker UI.
+ * Matches spectrwm uniconify() which uses dmenu — the web backend
+ * shows a modal in the browser instead.
  */
 static void
 action_uniconify(void)
@@ -877,20 +1906,78 @@ action_uniconify(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 	struct swm_win		*w;
+	struct web_win		*ww;
+	char			 buf[WEB_CTRLBUF_SIZE];
+	char			*p = buf;
+	int			 rem = sizeof(buf);
+	int			 n, first = 1;
 
 	if (wscr.base.r == NULL)
 		return;
 
 	ws = wscr.base.r->ws;
 
-	/* Find first iconified window on current workspace. */
+	n = snprintf(p, rem, "{\"type\":\"uniconify_list\",\"windows\":[");
+	if (n >= rem)
+		return;
+	p += n; rem -= n;
+
 	TAILQ_FOREACH(w, &s->iconified, iconify_entry) {
-		if (w->ws == ws)
-			break;
+		if (w->ws != ws)
+			continue;
+		ww = WEB_WIN(w);
+		if (!first) {
+			if (rem < 2)
+				return;
+			*p++ = ',';
+			rem--;
+		}
+		first = 0;
+
+		/* Escape window name for JSON. */
+		{
+			char	ename[128];
+
+			json_escape(w->win_name ? w->win_name : "terminal",
+			    ename, sizeof(ename));
+			n = snprintf(p, rem,
+			    "{\"id\":%d,\"name\":\"%s\"}",
+			    ww->id, ename);
+		}
+		if (n >= rem)
+			return;
+		p += n; rem -= n;
 	}
 
-	if (w == NULL)
+	n = snprintf(p, rem, "]}");
+	if (n >= rem)
 		return;
+	p += n;
+
+	ctrl_queue(buf, (size_t)(p - buf));
+}
+
+/*
+ * Uniconify a specific window by ID.
+ * Called when the user picks from the browser's uniconify list.
+ */
+static void
+action_uniconify_win(int id)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	struct web_win		*ww;
+	struct swm_win		*w;
+
+	ww = find_web_win(id);
+	if (ww == NULL)
+		return;
+
+	w = &ww->w;
+	if (!HIDDEN(w))
+		return;
+
+	ws = w->ws;
 
 	/* Clear HIDDEN flag. */
 	w->ewmh_flags &= ~SWM_F_HIDDEN;
@@ -903,7 +1990,7 @@ action_uniconify(void)
 	set_ws_focus(ws, w);
 
 	/* Tell browser to show the window. */
-	send_show(WEB_WIN(w)->id);
+	send_show(ww->id);
 
 	layout_dirty = 1;
 }
@@ -913,6 +2000,8 @@ action_uniconify(void)
 static void
 handle_control_msg(const char *msg, size_t len)
 {
+	extern int	workspace_limit;
+
 	/* Simple JSON parsing — messages are small and well-structured. */
 	char		 action[64];
 	int		 n, w, h;
@@ -971,29 +2060,41 @@ handle_control_msg(const char *msg, size_t len)
 			action_iconify();
 		else if (strcmp(action, "uniconify") == 0)
 			action_uniconify();
-		else if (strcmp(action, "bar_toggle") == 0) {
+		else if (strncmp(action, "uniconify_win,", 14) == 0) {
+			char	*ep;
+			long	 v = strtol(action + 14, &ep, 10);
+			if (*ep == '\0' && v >= 0)
+				action_uniconify_win((int)v);
+		} else if (strcmp(action, "bar_toggle") == 0) {
 			extern bool	bar_enabled;
 			bar_enabled = !bar_enabled;
 			send_config();
 			layout_dirty = 1;
 		} else if (strcmp(action, "quit") == 0)
 			running = 0;
-		else if (strncmp(action, "mvws_", 5) == 0)
-			action_mvws(atoi(action + 5));
-		else if (strncmp(action, "ws_", 3) == 0) {
+		else if (strncmp(action, "mvws_", 5) == 0) {
+			char	*ep;
+			long	 v = strtol(action + 5, &ep, 10);
+			if (*ep == '\0' && v >= 0 && v < workspace_limit)
+				action_mvws((int)v);
+		} else if (strncmp(action, "ws_", 3) == 0) {
 			if (strcmp(action + 3, "next") == 0)
 				action_ws_next();
 			else if (strcmp(action + 3, "prev") == 0)
 				action_ws_prev();
 			else if (strcmp(action + 3, "prior") == 0)
 				action_ws_prior();
-			else
-				action_switch_ws(atoi(action + 3));
+			else {
+				char	*ep;
+				long	 v = strtol(action + 3, &ep, 10);
+				if (*ep == '\0' && v >= 0 && v < workspace_limit)
+					action_switch_ws((int)v);
+			}
 		} else
 			warnx("unknown action: %s", action);
 	} else if ((n = sscanf(msg, "{\"type\":\"resize\",\"w\":%d,\"h\":%d}",
 	    &w, &h)) == 2) {
-		if (w > 0 && h > 0) {
+		if (w > 0 && w <= 32767 && h > 0 && h <= 32767) {
 			screen_w = w;
 			screen_h = h;
 			WIDTH(wscr.base.r) = w;
@@ -1072,8 +2173,77 @@ callback_control(struct lws *wsi, enum lws_callback_reasons reason,
 
 	case LWS_CALLBACK_CLOSED:
 		warnx("control WebSocket disconnected");
-		if (ctrl_wsi == wsi)
+		if (ctrl_wsi == wsi) {
+			struct ctrl_msg	*cm;
+
 			ctrl_wsi = NULL;
+			/* Drain stale messages to avoid leaks. */
+			while ((cm = TAILQ_FIRST(&ctrl_msgs)) != NULL) {
+				TAILQ_REMOVE(&ctrl_msgs, cm, entry);
+				free(cm->data);
+				free(cm);
+			}
+		}
+		break;
+
+	default:
+		break;
+	}
+	return (0);
+}
+
+static int
+callback_config(struct lws *wsi, enum lws_callback_reasons reason,
+    void *user, void *in, size_t len)
+{
+	(void)user;
+
+	switch (reason) {
+	case LWS_CALLBACK_ESTABLISHED:
+		if (cfg_wsi != NULL) {
+			warnx("config WebSocket rejected: already connected");
+			return (-1);
+		}
+		warnx("config WebSocket connected");
+		cfg_wsi = wsi;
+		/* Send initial config dump. */
+		handle_config_dump();
+		break;
+
+	case LWS_CALLBACK_RECEIVE:
+		handle_config_msg((const char *)in, len);
+		break;
+
+	case LWS_CALLBACK_SERVER_WRITEABLE:
+		{
+		struct ctrl_msg	*cm;
+
+		cm = TAILQ_FIRST(&cfg_msgs);
+		if (cm) {
+			lws_write(wsi, cm->data + LWS_PRE, cm->len,
+			    LWS_WRITE_TEXT);
+			TAILQ_REMOVE(&cfg_msgs, cm, entry);
+			free(cm->data);
+			free(cm);
+			if (!TAILQ_EMPTY(&cfg_msgs))
+				lws_callback_on_writable(wsi);
+		}
+		}
+		break;
+
+	case LWS_CALLBACK_CLOSED:
+		warnx("config WebSocket disconnected");
+		if (cfg_wsi == wsi) {
+			struct ctrl_msg	*cm;
+
+			cfg_wsi = NULL;
+			/* Drain stale messages to avoid leaks. */
+			while ((cm = TAILQ_FIRST(&cfg_msgs)) != NULL) {
+				TAILQ_REMOVE(&cfg_msgs, cm, entry);
+				free(cm->data);
+				free(cm);
+			}
+		}
 		break;
 
 	default:
@@ -1140,15 +2310,29 @@ callback_terminal(struct lws *wsi, enum lws_callback_reasons reason,
 		    sscanf((const char *)in,
 		    "{\"type\":\"resize\",\"cols\":%d,\"rows\":%d}",
 		    &cols, &rows) == 2) {
+			if (cols < 1) cols = 1;
+			if (rows < 1) rows = 1;
 			term_resize(pss->ww, cols, rows);
 			break;
 		}
 
 		/* Terminal input: write to PTY. */
 		if (pss->ww->pty_fd >= 0) {
-			if (write(pss->ww->pty_fd, in, len) < 0 &&
-			    errno != EAGAIN)
-				warnx("write to pty failed");
+			const unsigned char	*bp = in;
+			size_t			 rem = len;
+			ssize_t			 nw;
+
+			while (rem > 0) {
+				nw = write(pss->ww->pty_fd, bp, rem);
+				if (nw < 0) {
+					if (errno == EAGAIN || errno == EINTR)
+						break;
+					warnx("write to pty failed");
+					break;
+				}
+				bp += nw;
+				rem -= (size_t)nw;
+			}
 		}
 		break;
 
@@ -1256,6 +2440,7 @@ callback_raw_pty(struct lws *wsi, enum lws_callback_reasons reason,
 static struct lws_protocols protocols[] = {
 	{ "http",	callback_http,		0,			0, 0, NULL, 0 },
 	{ "control",	callback_control,	sizeof(struct ctrl_pss),	WEB_CTRLBUF_SIZE, 0, NULL, 0 },
+	{ "config",	callback_config,	0,			WEB_CTRLBUF_SIZE, 0, NULL, 0 },
 	{ "terminal",	callback_terminal,	sizeof(struct term_pss),	WEB_OUTBUF_SIZE, 0, NULL, 0 },
 	{ "raw-pty",	callback_raw_pty,	0,			4096, 0, NULL, 0 },
 	LWS_PROTOCOL_LIST_TERM
@@ -1333,15 +2518,30 @@ main(int argc, char **argv)
 	char					*p;
 
 	while ((ch = getopt(argc, argv, "p:w:h:")) != -1) {
+		char	*ep;
+		long	 val;
+
 		switch (ch) {
 		case 'p':
-			listen_port = atoi(optarg);
+			val = strtol(optarg, &ep, 10);
+			if (ep == optarg || *ep != '\0' ||
+			    val < 1 || val > 65535)
+				errx(1, "invalid port: %s", optarg);
+			listen_port = (int)val;
 			break;
 		case 'w':
-			screen_w = atoi(optarg);
+			val = strtol(optarg, &ep, 10);
+			if (ep == optarg || *ep != '\0' ||
+			    val < 1 || val > 32767)
+				errx(1, "invalid width: %s", optarg);
+			screen_w = (int)val;
 			break;
 		case 'h':
-			screen_h = atoi(optarg);
+			val = strtol(optarg, &ep, 10);
+			if (ep == optarg || *ep != '\0' ||
+			    val < 1 || val > 32767)
+				errx(1, "invalid height: %s", optarg);
+			screen_h = (int)val;
 			break;
 		default:
 			fprintf(stderr,
@@ -1405,7 +2605,7 @@ main(int argc, char **argv)
 
 	}
 
-	/* Set default mark strings (copied from X11 backend setup_marks). */
+	/* Set default mark strings (matches spectrwm load_defaults). */
 	{
 		extern char	*stack_mark_vertical;
 		extern char	*stack_mark_vertical_flip;
@@ -1422,6 +2622,14 @@ main(int argc, char **argv)
 		extern char	*focus_mark_floating;
 		extern char	*focus_mark_free;
 		extern char	*focus_mark_maximized;
+		extern char	*workspace_mark_current;
+		extern char	*workspace_mark_current_suffix;
+		extern char	*workspace_mark_urgent;
+		extern char	*workspace_mark_urgent_suffix;
+		extern char	*workspace_mark_active;
+		extern char	*workspace_mark_active_suffix;
+		extern char	*workspace_mark_empty;
+		extern char	*workspace_mark_empty_suffix;
 
 #define SETMARK(var, val) do {					\
 	if ((var) == NULL && ((var) = strdup(val)) == NULL)	\
@@ -1443,8 +2651,58 @@ main(int argc, char **argv)
 		SETMARK(focus_mark_floating, "(f)");
 		SETMARK(focus_mark_free, "(*)");
 		SETMARK(focus_mark_maximized, "(m)");
+		SETMARK(workspace_mark_current, "*");
+		SETMARK(workspace_mark_current_suffix, "");
+		SETMARK(workspace_mark_urgent, "!");
+		SETMARK(workspace_mark_urgent_suffix, "");
+		SETMARK(workspace_mark_active, "^");
+		SETMARK(workspace_mark_active_suffix, "");
+		SETMARK(workspace_mark_empty, "-");
+		SETMARK(workspace_mark_empty_suffix, "");
 
 #undef SETMARK
+	}
+
+	/*
+	 * Load config file.  Follows spectrwm convention:
+	 * ~/.scrotwmos.conf, simple key = value format.
+	 */
+	{
+		char	 confpath[PATH_MAX];
+		char	 line[512], ckey[64], cval[256];
+		FILE	*fp;
+
+		snprintf(confpath, sizeof(confpath), "%s/.scrotwmos.conf",
+		    getenv("HOME") ? getenv("HOME") : ".");
+		fp = fopen(confpath, "r");
+		if (fp != NULL) {
+			warnx("loading config: %s", confpath);
+			while (fgets(line, sizeof(line), fp) != NULL) {
+				/* Skip comments and blank lines. */
+				if (line[0] == '#' || line[0] == '\n')
+					continue;
+				/* Strip trailing newline/whitespace. */
+				line[strcspn(line, "\n")] = '\0';
+				{
+				char	*ep;
+				ep = line + strlen(line) - 1;
+				while (ep >= line && (*ep == ' ' || *ep == '\t'))
+					*ep-- = '\0';
+				}
+				/*
+				 * Parse "key = value" or "key=value".
+				 * Also handle "key =" with empty value.
+				 */
+				if (sscanf(line, " %63[a-z_] = %255[^\n]",
+				    ckey, cval) == 2) {
+					handle_config_set(ckey, cval);
+				} else if (sscanf(line, " %63[a-z_] =",
+				    ckey) == 1 && strchr(line, '=')) {
+					handle_config_set(ckey, "");
+				}
+			}
+			fclose(fp);
+		}
 	}
 
 	/* Set up screen and region. */

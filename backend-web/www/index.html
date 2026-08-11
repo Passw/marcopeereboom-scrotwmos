@@ -192,6 +192,7 @@ body {
 	<button onclick="sendAction('iconify')">icon</button>
 	<button onclick="sendAction('uniconify')">unic</button>
 	<button onclick="sendAction('bar_toggle')">bar</button>
+	<button onclick="window.open('config.html','swm-config','width=640,height=800')">config</button>
 	<div class="sep"></div>
 	<button onclick="sendAction('ws_prev')">&lt;</button>
 	<button onclick="sendAction('ws_0')">1</button>
@@ -215,42 +216,49 @@ body {
 <div id="container">
 	<div id="splash">
 		<h1>scrotwmos</h1>
-		<p>Mod+Enter to spawn a terminal</p>
+		<p>Mod+Shift+Enter to spawn a terminal</p>
 		<p style="margin-top: 8px">Mod+? for keybind help</p>
 		<p style="margin-top: 8px">Mod+` to toggle toolbar</p>
+		<p style="margin-top: 8px; color:#555; font-size:12px">Mod = Alt (spectrwm default)</p>
 	</div>
 </div>
 
 <div id="help-overlay">
-	<h2>Keybinds (Mod = Ctrl+Shift)</h2>
-	<div><span class="key">Mod+Enter</span> spawn terminal</div>
-	<div><span class="key">Mod+Q</span> close window</div>
-	<div><span class="key">Mod+J</span> focus next</div>
-	<div><span class="key">Mod+K</span> focus prev</div>
-	<div><span class="key">Mod+M</span> swap main</div>
+	<h2>Keybinds (Mod = Alt)</h2>
+	<div><span class="key">Mod+Return</span> swap main</div>
+	<div><span class="key">Mod+q</span> close window</div>
+	<div><span class="key">Mod+j</span> focus next</div>
+	<div><span class="key">Mod+k</span> focus prev</div>
 	<div><span class="key">Mod+Space</span> cycle layout</div>
-	<div><span class="key">Mod+H</span> master shrink</div>
-	<div><span class="key">Mod+L</span> master grow</div>
+	<div><span class="key">Mod+h</span> master shrink</div>
+	<div><span class="key">Mod+l</span> master grow</div>
 	<div><span class="key">Mod+,</span> master add</div>
 	<div><span class="key">Mod+.</span> master del</div>
-	<div><span class="key">Mod+T</span> layout: vertical</div>
-	<div><span class="key">Mod+Y</span> layout: horizontal</div>
-	<div><span class="key">Mod+F</span> float toggle</div>
-	<div><span class="key">Mod+E</span> maximize toggle</div>
-	<div><span class="key">Mod+W</span> iconify</div>
-	<div><span class="key">Mod+B</span> bar toggle</div>
+	<div><span class="key">Mod+t</span> layout: vertical</div>
+	<div><span class="key">Mod+y</span> layout: horizontal</div>
+	<div><span class="key">Mod+f</span> float toggle</div>
+	<div><span class="key">Mod+e</span> maximize toggle</div>
+	<div><span class="key">Mod+w</span> iconify</div>
+	<div><span class="key">Mod+b</span> bar toggle</div>
 	<div><span class="key">Mod+`</span> toolbar toggle</div>
 	<div style="margin-top: 8px; border-top: 1px solid #333; padding-top: 8px;">
 		<span class="key">Mod+1..9,0</span> switch workspace</div>
 	<div><span class="key">Mod+Arrow Right/Left</span> ws next/prev</div>
-	<div><span class="key">Mod+A</span> ws prior</div>
+	<div><span class="key">Mod+a</span> ws prior</div>
 	<div><span class="key">Mod+?</span> toggle help</div>
 	<div style="margin-top: 8px; border-top: 1px solid #333; padding-top: 8px;">
-		<span class="key" style="color:#888">Mod2 = Ctrl+Alt</span></div>
-	<div><span class="key">Mod2+J/K</span> swap next/prev</div>
-	<div><span class="key">Mod2+E</span> fullscreen toggle</div>
-	<div><span class="key">Mod2+W</span> uniconify</div>
-	<div><span class="key">Mod2+1..9,0</span> send to workspace</div>
+		<span class="key" style="color:#888">Mod+Shift</span></div>
+	<div><span class="key">Mod+Shift+Return</span> spawn terminal</div>
+	<div><span class="key">Mod+Shift+q</span> close window</div>
+	<div><span class="key">Mod+Shift+j/k</span> swap next/prev</div>
+	<div><span class="key">Mod+Shift+e</span> fullscreen toggle</div>
+	<div><span class="key">Mod+Shift+w</span> uniconify</div>
+	<div><span class="key">Mod+Shift+1..9,0</span> send to workspace</div>
+</div>
+
+<div id="uniconify-overlay" style="display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.95); border:1px solid #008080; padding:16px; z-index:4000; min-width:280px; font-size:13px; color:#a0a0a0;">
+	<h2 style="margin-bottom:8px; font-size:14px; color:#a0a0a0;">Restore Window</h2>
+	<div id="uniconify-list"></div>
 </div>
 
 <script src="vendor/xterm.js"></script>
@@ -274,6 +282,12 @@ let cfg = {
 	bar_height: 24,
 	bar_border_width: 1,
 	bar_enabled: true,
+	color_focus: 'red',
+	color_unfocus: '#888888',
+	bar_color: 'black',
+	bar_font_color: '#a0a0a0',
+	bar_border_color: '#008080',
+	modkey: 'Mod1',
 };
 
 document.addEventListener('mousemove', function() {
@@ -305,6 +319,9 @@ function relayout() {
 		bar.style.top = top + 'px';
 		bar.style.height = cfg.bar_height + 'px';
 		bar.style.borderWidth = cfg.bar_border_width + 'px';
+		bar.style.background = cfg.bar_color;
+		bar.style.color = cfg.bar_font_color;
+		bar.style.borderColor = cfg.bar_border_color;
 		top += cfg.bar_height;
 	} else {
 		bar.classList.add('hidden');
@@ -365,6 +382,9 @@ function connectControl() {
 		case 'show':
 			handleShow(msg);
 			break;
+		case 'uniconify_list':
+			handleUniconifyList(msg);
+			break;
 		}
 	};
 
@@ -413,6 +433,12 @@ function handleConfig(msg) {
 	cfg.bar_height = cfgval(msg.bar_height, 24);
 	cfg.bar_border_width = cfgval(msg.bar_border_width, 1);
 	cfg.bar_enabled = msg.bar_enabled !== false;
+	cfg.color_focus = cfgval(msg.color_focus, 'red');
+	cfg.color_unfocus = cfgval(msg.color_unfocus, '#888888');
+	cfg.bar_color = cfgval(msg.bar_color, 'black');
+	cfg.bar_font_color = cfgval(msg.bar_font_color, '#a0a0a0');
+	cfg.bar_border_color = cfgval(msg.bar_border_color, '#008080');
+	cfg.modkey = cfgval(msg.modkey, 'Mod1');
 	relayout();
 }
 
@@ -448,10 +474,12 @@ function handleShow(msg) {
 }
 
 function handleSpawn(msg) {
+	if (typeof msg.id !== 'number') return;
 	createWindow(msg.id);
 }
 
 function handleDestroy(msg) {
+	if (typeof msg.id !== 'number') return;
 	destroyWindow(msg.id);
 }
 
@@ -526,12 +554,12 @@ function handleLayout(msg) {
 			}
 		}
 
-		/* Focus border — spectrwm defaults: red / #888. */
+		/* Focus border — colors from server config. */
 		if (winfo.focused) {
-			el.style.borderColor = 'red';
+			el.style.borderColor = cfg.color_focus;
 			focusId = winfo.id;
 		} else {
-			el.style.borderColor = '#888';
+			el.style.borderColor = cfg.color_unfocus;
 		}
 
 		if (win.fitAddon) {
@@ -573,7 +601,7 @@ function createWindow(id) {
 	el.dataset.id = id;
 	el.style.borderStyle = 'solid';
 	el.style.borderWidth = cfg.border_width + 'px';
-	el.style.borderColor = '#888';
+	el.style.borderColor = cfg.color_unfocus;
 
 	var termContainer = document.createElement('div');
 	termContainer.className = 'term-container';
@@ -599,21 +627,9 @@ function createWindow(id) {
 	term.open(termContainer);
 
 	term.attachCustomKeyEventHandler(function(ev) {
-		if (ev.ctrlKey && ev.shiftKey)
+		/* Let mod-key combos through to the document handler. */
+		if (isModKey(ev))
 			return false;
-		/*
-		 * Only intercept our Mod2 (Ctrl+Alt) keybinds.
-		 * Let everything else through — AltGr on European
-		 * keyboards is reported as Ctrl+Alt and must not
-		 * be swallowed or users lose @{}[]\ etc.
-		 */
-		if (ev.ctrlKey && ev.altKey) {
-			switch (ev.code) {
-			case 'KeyJ': case 'KeyK':
-			case 'KeyE': case 'KeyW':
-				return false;
-			}
-		}
 		return true;
 	});
 
@@ -684,28 +700,132 @@ function destroyWindow(id) {
 	}
 }
 
-/* --- Keybind handling (Ctrl+Shift = Mod) --------------------------------- */
+/* --- Modifier key check -------------------------------------------------- */
+
+function isModKey(ev) {
+	switch (cfg.modkey) {
+	case 'Control': return ev.ctrlKey && !ev.altKey && !ev.metaKey;
+	case 'Mod4':    return ev.metaKey;
+	default:        return ev.altKey && !ev.ctrlKey && !ev.metaKey;
+	}
+}
+
+/* --- Uniconify picker (replaces dmenu in web backend) -------------------- */
+
+function hideUniconify() {
+	document.getElementById('uniconify-overlay').style.display = 'none';
+}
+
+function handleUniconifyList(msg) {
+	var overlay = document.getElementById('uniconify-overlay');
+	var list = document.getElementById('uniconify-list');
+	var wins = msg.windows;
+
+	list.innerHTML = '';
+
+	if (!Array.isArray(wins) || wins.length === 0) {
+		overlay.style.display = 'none';
+		return;
+	}
+
+	wins.forEach(function(w) {
+		var btn = document.createElement('button');
+		btn.textContent = 'Window ' + w.id + ' (' + w.name + ')';
+		btn.style.cssText = 'display:block; width:100%; text-align:left; ' +
+		    'background:#222; color:#a0a0a0; border:1px solid #333; ' +
+		    'padding:6px 10px; margin:2px 0; font-family:monospace; ' +
+		    'font-size:13px; cursor:pointer;';
+		btn.onmouseover = function() { btn.style.background = '#333'; };
+		btn.onmouseout = function() { btn.style.background = '#222'; };
+		btn.onclick = function() {
+			sendAction('uniconify_win,' + w.id);
+			overlay.style.display = 'none';
+		};
+		list.appendChild(btn);
+	});
+
+	overlay.style.display = 'block';
+}
+
+/* --- Keybind handling (Mod from server config, default Alt) --------------- */
 
 document.addEventListener('keydown', function(ev) {
 	var handled = true;
 
+	/* Escape closes any open overlay. */
+	if (ev.key === 'Escape') {
+		var uniconify = document.getElementById('uniconify-overlay');
+		var wasVisible = helpVisible ||
+		    (uniconify && uniconify.style.display !== 'none');
+		if (helpVisible) toggleHelp();
+		hideUniconify();
+		if (wasVisible) {
+			ev.preventDefault();
+			ev.stopPropagation();
+		}
+		return;
+	}
+
+	/* All keybinds require the configured mod key. */
+	if (!isModKey(ev)) return;
+
 	/*
-	 * Ctrl+Shift+Alt (Mod+Alt / Mod2+Shift): send window to workspace.
-	 * Matches spectrwm MOD+Shift+N = mvws_N.
+	 * Mod+Shift: secondary actions.
+	 * Matches spectrwm MOD+Shift+key bindings.
 	 */
-	if (ev.ctrlKey && ev.shiftKey && ev.altKey) {
+	if (ev.shiftKey) {
 		switch (ev.code) {
-		case 'Digit1': sendAction('mvws_0'); break;
-		case 'Digit2': sendAction('mvws_1'); break;
-		case 'Digit3': sendAction('mvws_2'); break;
-		case 'Digit4': sendAction('mvws_3'); break;
-		case 'Digit5': sendAction('mvws_4'); break;
-		case 'Digit6': sendAction('mvws_5'); break;
-		case 'Digit7': sendAction('mvws_6'); break;
-		case 'Digit8': sendAction('mvws_7'); break;
-		case 'Digit9': sendAction('mvws_8'); break;
-		case 'Digit0': sendAction('mvws_9'); break;
-		default: handled = false; break;
+		case 'Enter':
+			sendAction('spawn_term');
+			break;
+		case 'KeyQ':
+			sendAction('close_win');
+			break;
+		case 'KeyJ':
+			sendAction('swap_next');
+			break;
+		case 'KeyK':
+			sendAction('swap_prev');
+			break;
+		case 'KeyE':
+			sendAction('fullscreen_toggle');
+			break;
+		case 'KeyW':
+			sendAction('uniconify');
+			break;
+		case 'Digit1':
+			sendAction('mvws_0');
+			break;
+		case 'Digit2':
+			sendAction('mvws_1');
+			break;
+		case 'Digit3':
+			sendAction('mvws_2');
+			break;
+		case 'Digit4':
+			sendAction('mvws_3');
+			break;
+		case 'Digit5':
+			sendAction('mvws_4');
+			break;
+		case 'Digit6':
+			sendAction('mvws_5');
+			break;
+		case 'Digit7':
+			sendAction('mvws_6');
+			break;
+		case 'Digit8':
+			sendAction('mvws_7');
+			break;
+		case 'Digit9':
+			sendAction('mvws_8');
+			break;
+		case 'Digit0':
+			sendAction('mvws_9');
+			break;
+		default:
+			handled = false;
+			break;
 		}
 		if (handled) {
 			ev.preventDefault();
@@ -715,79 +835,59 @@ document.addEventListener('keydown', function(ev) {
 	}
 
 	/*
-	 * Ctrl+Alt without Shift (Mod2): swap, fullscreen, uniconify.
-	 * Matches spectrwm MOD+Shift+key pattern (our Mod already uses
-	 * Shift, so Ctrl+Alt serves as the secondary modifier).
+	 * Mod (Alt) without Shift: primary keybinds.
+	 * Matches spectrwm MOD+key defaults.
 	 */
-	if (ev.ctrlKey && ev.altKey && !ev.shiftKey) {
-		/* Use ev.code to avoid AltGr composition issues. */
-		switch (ev.code) {
-		case 'KeyJ': sendAction('swap_next'); break;
-		case 'KeyK': sendAction('swap_prev'); break;
-		case 'KeyE': sendAction('fullscreen_toggle'); break;
-		case 'KeyW': sendAction('uniconify'); break;
-		default: handled = false; break;
-		}
-		if (handled) {
-			ev.preventDefault();
-			ev.stopPropagation();
-		}
-		return;
-	}
-
-	/* Ctrl+Shift (Mod): primary keybinds. */
-	if (!(ev.ctrlKey && ev.shiftKey)) return;
-
-	switch (ev.key) {
+	switch (ev.code) {
 	case 'Enter':
-		sendAction('spawn_term');
-		break;
-	case 'Q':
-		sendAction('close_win');
-		break;
-	case 'J':
-		sendAction('focus_next');
-		break;
-	case 'K':
-		sendAction('focus_prev');
-		break;
-	case 'M':
 		sendAction('swap_main');
 		break;
-	case ' ':
+	case 'KeyQ':
+		sendAction('close_win');
+		break;
+	case 'KeyJ':
+		sendAction('focus_next');
+		break;
+	case 'KeyK':
+		sendAction('focus_prev');
+		break;
+	case 'KeyM':
+		sendAction('swap_main');
+		break;
+	case 'Space':
 		sendAction('cycle_layout');
 		break;
-	case 'H':
+	case 'KeyH':
 		sendAction('master_shrink');
 		break;
-	case 'L':
+	case 'KeyL':
 		sendAction('master_grow');
 		break;
-	case '<':
+	case 'Comma':
 		sendAction('master_add');
 		break;
-	case '>':
+	case 'Period':
 		sendAction('master_del');
 		break;
-	case 'T':
+	case 'KeyT':
 		sendAction('layout_vertical');
 		break;
-	case 'Y':
+	case 'KeyY':
 		sendAction('layout_horizontal');
 		break;
-	case 'F':
+	case 'KeyF':
 		sendAction('float_toggle');
 		break;
-	case 'E':
+	case 'KeyE':
 		sendAction('maximize_toggle');
 		break;
-	case 'W':
+	case 'KeyW':
 		sendAction('iconify');
 		break;
-	case 'B':
+	case 'KeyB':
 		sendAction('bar_toggle');
 		break;
-	case 'A':
+	case 'KeyA':
 		sendAction('ws_prior');
 		break;
 	case 'ArrowRight':
@@ -796,40 +896,41 @@ document.addEventListener('keydown', function(ev) {
 	case 'ArrowLeft':
 		sendAction('ws_prev');
 		break;
-	case '~': case '`':
+	case 'Backquote':
 		toggleToolbar();
 		break;
-	case '?':
-		toggleHelp();
+	case 'Slash':
+		if (ev.key === '?') toggleHelp();
+		else handled = false;
 		break;
-	case '!': case '1':
+	case 'Digit1':
 		sendAction('ws_0');
 		break;
-	case '@': case '2':
+	case 'Digit2':
 		sendAction('ws_1');
 		break;
-	case '#': case '3':
+	case 'Digit3':
 		sendAction('ws_2');
 		break;
-	case '$': case '4':
+	case 'Digit4':
 		sendAction('ws_3');
 		break;
-	case '%': case '5':
+	case 'Digit5':
 		sendAction('ws_4');
 		break;
-	case '^': case '6':
+	case 'Digit6':
 		sendAction('ws_5');
 		break;
-	case '&': case '7':
+	case 'Digit7':
 		sendAction('ws_6');
 		break;
-	case '*': case '8':
+	case 'Digit8':
 		sendAction('ws_7');
 		break;
-	case '(': case '9':
+	case 'Digit9':
 		sendAction('ws_8');
 		break;
-	case ')': case '0':
+	case 'Digit0':
 		sendAction('ws_9');
 		break;
 	default:

@@ -336,40 +336,106 @@ button.danger:hover {
  */
 var CONFIG_SCHEMA = [
 	/* Appearance */
-	{ key: 'border_width',       type: 'int',    dflt: '1',        cat: 'appearance', desc: 'Window border width in pixels.' },
-	{ key: 'color_focus',        type: 'color',  dflt: 'red',      cat: 'appearance', desc: 'Focused window border color.' },
-	{ key: 'color_unfocus',      type: 'color',  dflt: '#888888',  cat: 'appearance', desc: 'Unfocused window border color.' },
-	{ key: 'disable_border',     type: 'bool',   dflt: '0',        cat: 'appearance', desc: 'Remove border when only one tiled window.' },
+	{ key: 'border_width',          type: 'int',    dflt: '1',       cat: 'appearance', desc: 'Window border width in pixels.' },
+	{ key: 'color_focus',           type: 'color',  dflt: 'red',     cat: 'appearance', desc: 'Focused window border color.' },
+	{ key: 'color_unfocus',         type: 'color',  dflt: '#888888', cat: 'appearance', desc: 'Unfocused window border color.' },
+	{ key: 'disable_border',        type: 'bool',   dflt: '0',       cat: 'appearance', desc: 'Remove border when only one tiled window.' },
+	{ key: 'disable_border_always', type: 'bool',   dflt: '0',       cat: 'appearance', desc: 'Always remove border (even with multiple windows).' },
+	{ key: 'disable_padding',       type: 'bool',   dflt: '0',       cat: 'appearance', desc: 'Remove padding when only one tiled window.' },
+	{ key: 'disable_padding_always',type: 'bool',   dflt: '0',       cat: 'appearance', desc: 'Always remove padding.' },
 
 	/* Layout */
-	{ key: 'tile_gap',           type: 'int',    dflt: '0',        cat: 'layout',     desc: 'Gap between tiled windows in pixels.' },
-	{ key: 'region_padding',     type: 'int',    dflt: '0',        cat: 'layout',     desc: 'Padding around the screen edge in pixels.' },
-	{ key: 'maximize_hide_bar',  type: 'bool',   dflt: '0',        cat: 'layout',     desc: 'Hide bar when a window is maximized.' },
+	{ key: 'tile_gap',              type: 'int',    dflt: '0',       cat: 'layout', desc: 'Gap between tiled windows in pixels.' },
+	{ key: 'region_padding',        type: 'int',    dflt: '0',       cat: 'layout', desc: 'Padding around the screen edge.' },
+	{ key: 'maximize_hide_bar',     type: 'bool',   dflt: '0',       cat: 'layout', desc: 'Hide bar when a window is maximized.' },
+	{ key: 'maximize_hide_other',   type: 'bool',   dflt: '0',       cat: 'layout', desc: 'Hide other windows when maximized.' },
+	{ key: 'max_layout_maximize',   type: 'bool',   dflt: '1',       cat: 'layout', desc: 'Windows in max layout are maximized.' },
+	{ key: 'fullscreen_hide_other', type: 'bool',   dflt: '0',       cat: 'layout', desc: 'Hide other windows in fullscreen.' },
+	{ key: 'fullscreen_unfocus',    type: 'int',    dflt: '0',       cat: 'layout', desc: 'Unfocus action (0=none, 1=restore, 2=iconify, 3=float, 4=below, 5=quick_below).' },
+	{ key: 'maximized_unfocus',     type: 'int',    dflt: '1',       cat: 'layout', desc: 'Unfocus action (0=none, 1=restore, 2=iconify, 3=float, 4=below, 5=quick_below).' },
+	{ key: 'dialog_ratio',          type: 'string', dflt: '0.60',    cat: 'layout', desc: 'Default dialog size ratio (>0.3 and <=1.0).' },
+	{ key: 'spawn_position',        type: 'int',    dflt: '0',       cat: 'layout', desc: 'Where new windows appear (0=top, 1=bottom, 2=above, 3=below).' },
 
-	/* Bar */
-	{ key: 'bar_enabled',        type: 'bool',   dflt: '1',        cat: 'bar',        desc: 'Show status bar.' },
-	{ key: 'bar_border_width',   type: 'int',    dflt: '1',        cat: 'bar',        desc: 'Bar border width in pixels.' },
-	{ key: 'bar_color',          type: 'color',  dflt: 'black',    cat: 'bar',        desc: 'Bar background color.' },
-	{ key: 'bar_font_color',     type: 'color',  dflt: '#a0a0a0',  cat: 'bar',        desc: 'Bar text color.' },
-	{ key: 'bar_border_color',   type: 'color',  dflt: '#008080',  cat: 'bar',        desc: 'Bar border color.' },
-	{ key: 'clock_enabled',      type: 'bool',   dflt: '1',        cat: 'bar',        desc: 'Show clock in the status bar.' },
-	{ key: 'clock_format',       type: 'string', dflt: '%a %b %d %R %Z %Y', cat: 'bar', desc: 'Clock strftime(3) format string.' },
-	{ key: 'stack_enabled',      type: 'bool',   dflt: '1',        cat: 'bar',        desc: 'Show stack layout indicator in bar.' },
-	{ key: 'window_class_enabled',    type: 'bool', dflt: '1',     cat: 'bar',        desc: 'Show window class in the status bar.' },
-	{ key: 'window_instance_enabled', type: 'bool', dflt: '1',     cat: 'bar',        desc: 'Show window instance in the status bar.' },
-	{ key: 'window_name_enabled',     type: 'bool', dflt: '0',     cat: 'bar',        desc: 'Show window name in the status bar.' },
+	/* Center layout */
+	{ key: 'center_adaptive',       type: 'bool',   dflt: '0',       cat: 'center', desc: 'Adapt center column width to content.' },
+	{ key: 'center_autobalance',    type: 'bool',   dflt: '0',       cat: 'center', desc: 'Auto-balance side stacks.' },
+	{ key: 'center_noautostack',    type: 'bool',   dflt: '0',       cat: 'center', desc: 'Do not auto-stack in center layout.' },
+	{ key: 'center_nowrap',         type: 'bool',   dflt: '0',       cat: 'center', desc: 'Do not wrap focus in center layout.' },
+
+	/* Status bar */
+	{ key: 'bar_enabled',           type: 'bool',   dflt: '1',       cat: 'bar', desc: 'Show status bar.' },
+	{ key: 'bar_at_bottom',         type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Place bar at bottom of screen.' },
+	{ key: 'bar_border_width',      type: 'int',    dflt: '1',       cat: 'bar', desc: 'Bar border width in pixels.' },
+	{ key: 'bar_justify',           type: 'int',    dflt: '0',       cat: 'bar', desc: 'Bar text alignment (0=left, 1=center, 2=right).' },
+	{ key: 'bar_padding_horizontal',type: 'int',    dflt: '0',       cat: 'bar', desc: 'Bar horizontal padding in pixels.' },
+	{ key: 'bar_padding_vertical',  type: 'int',    dflt: '0',       cat: 'bar', desc: 'Bar vertical padding in pixels.' },
+	{ key: 'bar_workspace_limit',   type: 'int',    dflt: '0',       cat: 'bar', desc: 'Max workspaces shown in bar (0=all).' },
+	{ key: 'bar_color',             type: 'color',  dflt: 'black',   cat: 'bar', desc: 'Bar background color.' },
+	{ key: 'bar_font_color',        type: 'color',  dflt: '#a0a0a0', cat: 'bar', desc: 'Bar text color.' },
+	{ key: 'bar_border_color',      type: 'color',  dflt: '#008080', cat: 'bar', desc: 'Bar border color.' },
+	{ key: 'bar_format',            type: 'string', dflt: '',         cat: 'bar', desc: 'Bar format string (spectrwm bar_format syntax).' },
+	{ key: 'clock_enabled',         type: 'bool',   dflt: '1',       cat: 'bar', desc: 'Show clock in the status bar.' },
+	{ key: 'clock_format',          type: 'string', dflt: '%a %b %d %R %Z %Y', cat: 'bar', desc: 'Clock strftime(3) format string.' },
+	{ key: 'stack_enabled',         type: 'bool',   dflt: '1',       cat: 'bar', desc: 'Show stack layout indicator in bar.' },
+	{ key: 'iconic_enabled',        type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Show iconic (minimized) window count in bar.' },
+	{ key: 'urgent_enabled',        type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Show urgent indicator in bar.' },
+	{ key: 'urgent_collapse',       type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Collapse urgent indicator when no urgent windows.' },
+	{ key: 'window_class_enabled',  type: 'bool',   dflt: '1',       cat: 'bar', desc: 'Show window class in the status bar.' },
+	{ key: 'window_instance_enabled', type: 'bool', dflt: '1',       cat: 'bar', desc: 'Show window instance in the status bar.' },
+	{ key: 'window_name_enabled',   type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Show window name in the status bar.' },
+
+	/* Focus */
+	{ key: 'focus_close',           type: 'int',    dflt: '3',       cat: 'focus', desc: 'Focus target on close (0=top, 1=next, 2=prev, 3=below, 4=bottom).' },
+	{ key: 'focus_close_wrap',      type: 'bool',   dflt: '1',       cat: 'focus', desc: 'Wrap focus on close.' },
+	{ key: 'focus_default',         type: 'int',    dflt: '0',       cat: 'focus', desc: 'Default focus target (0=last, 1=first).' },
+	{ key: 'uniconify_order',       type: 'int',    dflt: '0',       cat: 'focus', desc: 'Order for uniconify (0=workspace, 1=oldest, 2=newest).' },
 
 	/* Workspaces */
-	{ key: 'workspace_limit',    type: 'int',    dflt: '10',       cat: 'workspaces', desc: 'Number of workspaces (1-22).' },
-	{ key: 'cycle_empty',        type: 'bool',   dflt: '0',        cat: 'workspaces', desc: 'Include empty workspaces when cycling.' },
-	{ key: 'cycle_visible',      type: 'bool',   dflt: '0',        cat: 'workspaces', desc: 'Include visible workspaces when cycling.' }
+	{ key: 'workspace_limit',       type: 'int',    dflt: '10',      cat: 'workspaces', desc: 'Number of workspaces (1-22).' },
+	{ key: 'cycle_empty',           type: 'bool',   dflt: '0',       cat: 'workspaces', desc: 'Include empty workspaces when cycling.' },
+	{ key: 'cycle_visible',         type: 'bool',   dflt: '0',       cat: 'workspaces', desc: 'Include visible workspaces when cycling.' },
+	{ key: 'workspace_autorotate',  type: 'bool',   dflt: '0',       cat: 'workspaces', desc: 'Auto-rotate workspace numbers.' },
+	{ key: 'workspace_clamp',       type: 'bool',   dflt: '0',       cat: 'workspaces', desc: 'Clamp workspace switching to limit.' },
+	{ key: 'workspace_indicator',   type: 'int',    dflt: '8707',    cat: 'workspaces', desc: 'Workspace indicator bitmask (SWM_WSI_*).' },
+
+	/* Mark strings */
+	{ key: 'focus_mark_none',       type: 'string', dflt: '',        cat: 'marks', desc: 'Mark for no focus state.' },
+	{ key: 'focus_mark_normal',     type: 'string', dflt: '',        cat: 'marks', desc: 'Mark for normal focused window.' },
+	{ key: 'focus_mark_floating',   type: 'string', dflt: '(f)',     cat: 'marks', desc: 'Mark for floating window.' },
+	{ key: 'focus_mark_free',       type: 'string', dflt: '(*)',     cat: 'marks', desc: 'Mark for free (unmanaged) window.' },
+	{ key: 'focus_mark_maximized',  type: 'string', dflt: '(m)',     cat: 'marks', desc: 'Mark for maximized window.' },
+	{ key: 'workspace_mark_current',       type: 'string', dflt: '*', cat: 'marks', desc: 'Prefix for current workspace.' },
+	{ key: 'workspace_mark_current_suffix',type: 'string', dflt: '', cat: 'marks', desc: 'Suffix for current workspace.' },
+	{ key: 'workspace_mark_urgent',        type: 'string', dflt: '!', cat: 'marks', desc: 'Prefix for urgent workspace.' },
+	{ key: 'workspace_mark_urgent_suffix', type: 'string', dflt: '', cat: 'marks', desc: 'Suffix for urgent workspace.' },
+	{ key: 'workspace_mark_active',        type: 'string', dflt: '^', cat: 'marks', desc: 'Prefix for active workspace.' },
+	{ key: 'workspace_mark_active_suffix', type: 'string', dflt: '', cat: 'marks', desc: 'Suffix for active workspace.' },
+	{ key: 'workspace_mark_empty',         type: 'string', dflt: '-', cat: 'marks', desc: 'Prefix for empty workspace.' },
+	{ key: 'workspace_mark_empty_suffix',  type: 'string', dflt: '', cat: 'marks', desc: 'Suffix for empty workspace.' },
+	{ key: 'stack_mark_vertical',          type: 'string', dflt: '[|]', cat: 'marks', desc: 'Stack indicator for vertical layout.' },
+	{ key: 'stack_mark_vertical_flip',     type: 'string', dflt: '[>]', cat: 'marks', desc: 'Stack indicator for vertical flip layout.' },
+	{ key: 'stack_mark_vertical_center',   type: 'string', dflt: '(|)', cat: 'marks', desc: 'Stack indicator for vertical center layout.' },
+	{ key: 'stack_mark_vertical_center_flip', type: 'string', dflt: '(>)', cat: 'marks', desc: 'Stack indicator for vertical center flip.' },
+	{ key: 'stack_mark_horizontal',        type: 'string', dflt: '[-]', cat: 'marks', desc: 'Stack indicator for horizontal layout.' },
+	{ key: 'stack_mark_horizontal_flip',   type: 'string', dflt: '[v]', cat: 'marks', desc: 'Stack indicator for horizontal flip layout.' },
+	{ key: 'stack_mark_horizontal_center', type: 'string', dflt: '(-)', cat: 'marks', desc: 'Stack indicator for horizontal center layout.' },
+	{ key: 'stack_mark_horizontal_center_flip', type: 'string', dflt: '(v)', cat: 'marks', desc: 'Stack indicator for horizontal center flip.' },
+	{ key: 'stack_mark_max',               type: 'string', dflt: '[ ]', cat: 'marks', desc: 'Stack indicator for max layout.' },
+	{ key: 'stack_mark_floating',          type: 'string', dflt: '[~]', cat: 'marks', desc: 'Stack indicator for floating layout.' },
+
+	/* Web-specific */
+	{ key: 'modkey',                type: 'string', dflt: 'Mod1',    cat: 'web', desc: 'Modifier key: Mod1 (Alt), Mod4 (Super), or Control.' }
 ];
 
 var CATEGORIES = [
-	{ id: 'appearance', label: 'Appearance' },
-	{ id: 'layout',     label: 'Layout' },
-	{ id: 'bar',        label: 'Status Bar' },
-	{ id: 'workspaces', label: 'Workspaces' }
+	{ id: 'appearance',  label: 'Appearance' },
+	{ id: 'layout',      label: 'Layout' },
+	{ id: 'center',      label: 'Center Layout' },
+	{ id: 'bar',         label: 'Status Bar' },
+	{ id: 'focus',       label: 'Focus' },
+	{ id: 'workspaces',  label: 'Workspaces' },
+	{ id: 'marks',       label: 'Mark Strings' },
+	{ id: 'web',         label: 'Web Backend' }
 ];
 
 /* --- State --------------------------------------------------------------- */
@@ -472,10 +538,12 @@ function buildRow(schema) {
 		input.value = schema.dflt;
 
 		if (schema.type === 'int') {
-			input.min = '0';
 			if (schema.key === 'workspace_limit') {
 				input.min = '1';
 				input.max = '22';
+			} else if (schema.key === 'tile_gap') {
+				input.min = '-1000';
+				input.max = '1000';
 			}
 		}
 
@@ -631,7 +699,7 @@ function findSchema(key) {
 
 function connect() {
 	var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-	controlWs = new WebSocket(proto + '//' + location.host, 'control');
+	controlWs = new WebSocket(proto + '//' + location.host, 'config');
 
 	controlWs.onopen = function() {
 		setStatus(true);
@@ -736,9 +804,19 @@ function handleConfigAck(msg) {
 
 	input = inputElements[key];
 	if (input) {
+		/*
+		 * Use the server's confirmed value, not the current input.
+		 * The user may have edited the field while the request
+		 * was in flight — using getInputValue() here would
+		 * silently accept the unvalidated edit as "saved".
+		 */
+		if (typeof msg.value === 'string') {
+			setInputValue(key, msg.value);
+		}
 		input.classList.remove('modified');
 		input.classList.add('saved');
-		currentValues[key] = getInputValue(key);
+		currentValues[key] = typeof msg.value === 'string' ?
+		    msg.value : getInputValue(key);
 
 		/* Clear saved indicator after 2 seconds. */
 		setTimeout(function() {
