@@ -57,6 +57,8 @@ struct wlr_seat		*seat;
 
 struct wlr_scene_tree	*tile_tree;	/* scene subtree for tiled windows */
 
+char			**start_argv;		/* for restart */
+
 static int		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
 static int		 next_ws_idx;		/* next workspace for new output */
@@ -1287,6 +1289,358 @@ action_below_toggle(void)
 	do_stack();
 }
 
+static void
+action_center_layout(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+	if (ws->cur_layout->l_config != NULL)
+		ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
+	do_stack();
+}
+
+static void
+action_stack_reset(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+	if (ws->cur_layout->l_config != NULL)
+		ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKRESET);
+	do_stack();
+}
+
+static void
+action_focus_urgent(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	TAILQ_FOREACH(w, &s->fl, focus_entry) {
+		if (win_urgent(w)) {
+			focus_view(WL_WIN(w));
+			return;
+		}
+	}
+}
+
+static void
+action_focus_free(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	TAILQ_FOREACH(w, &s->fl, focus_entry) {
+		if (ABOVE(w) && w != s->focus) {
+			focus_view(WL_WIN(w));
+			return;
+		}
+	}
+}
+
+static void
+action_free_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	ww = WL_WIN(w);
+
+	if (ABOVE(w)) {
+		w->ewmh_flags &= ~SWM_F_ABOVE;
+	} else {
+		w->ewmh_flags |= SWM_F_ABOVE;
+		w->g_float = w->g;
+		if (!ww->is_xwayland)
+			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
+	}
+	do_stack();
+	focus_view(ww);
+}
+
+static void
+action_raise_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+	ws->always_raise = !ws->always_raise;
+	do_stack();
+}
+
+static void
+action_uniconify_quick(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	/* Restore the most recently iconified window. */
+	w = TAILQ_FIRST(&s->iconified);
+	if (w == NULL)
+		return;
+
+	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
+	w->ewmh_flags &= ~SWM_F_HIDDEN;
+
+	ww = WL_WIN(w);
+	wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+	do_stack();
+	focus_view(ww);
+}
+
+static void
+action_version(void)
+{
+	warnx(SWM_NAME " V" SWM_VERSION " (Wayland backend)");
+}
+
+static void load_config(void);	/* forward decl */
+
+static void
+action_reload(void)
+{
+	warnx("reloading config");
+	swm_reload_config(ctx, NULL);
+	load_config();
+	do_stack();
+	bar_update();
+}
+
+static void
+action_spawn_custom(const char *name)
+{
+	struct spawn_prog	*sp;
+	pid_t			 pid;
+
+	sp = spawn_find(name);
+	if (sp == NULL) {
+		warnx("spawn_custom: '%s' not found", name);
+		return;
+	}
+
+	if ((pid = fork()) == 0) {
+		setsid();
+		execvp(sp->argv[0], sp->argv);
+		_exit(1);
+	}
+	if (pid < 0)
+		warn("spawn_custom: fork");
+}
+
+static void
+action_debug_toggle(void)
+{
+	extern unsigned int	swm_debug;
+
+	swm_debug = swm_debug ? 0 : 0xffffffff;
+	warnx("debug %s", swm_debug ? "enabled" : "disabled");
+}
+
+static void
+action_rg_next(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+
+	if (s->r == NULL)
+		return;
+
+	r = TAILQ_NEXT(s->r, entry);
+	if (r == NULL)
+		r = TAILQ_FIRST(&s->rl);
+	if (r == NULL || r == s->r)
+		return;
+
+	s->r = r;
+	do_stack();
+}
+
+static void
+action_rg_prev(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+
+	if (s->r == NULL)
+		return;
+
+	r = TAILQ_PREV(s->r, swm_region_list, entry);
+	if (r == NULL)
+		r = TAILQ_LAST(&s->rl, swm_region_list);
+	if (r == NULL || r == s->r)
+		return;
+
+	s->r = r;
+	do_stack();
+}
+
+static void
+action_rg_n(int n)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	int			 i = 0;
+
+	TAILQ_FOREACH(r, &s->rl, entry) {
+		if (i == n) {
+			s->r = r;
+			do_stack();
+			return;
+		}
+		i++;
+	}
+}
+
+static void
+action_mvrg_n(int n)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+	int			 i = 0;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+
+	TAILQ_FOREACH(r, &s->rl, entry) {
+		if (i == n)
+			break;
+		i++;
+	}
+	if (r == NULL || r->ws == NULL || r->ws == w->ws)
+		return;
+
+	/* Move window to the target region's workspace. */
+	TAILQ_REMOVE(&w->ws->winlist, w, entry);
+	w->ws = r->ws;
+	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
+
+	do_stack();
+}
+
+static void
+action_rg_move_next(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	w = s->focus;
+
+	r = TAILQ_NEXT(s->r, entry);
+	if (r == NULL)
+		r = TAILQ_FIRST(&s->rl);
+	if (r == NULL || r == s->r || r->ws == NULL)
+		return;
+
+	TAILQ_REMOVE(&w->ws->winlist, w, entry);
+	w->ws = r->ws;
+	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
+
+	do_stack();
+}
+
+static void
+action_rg_move_prev(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	w = s->focus;
+
+	r = TAILQ_PREV(s->r, swm_region_list, entry);
+	if (r == NULL)
+		r = TAILQ_LAST(&s->rl, swm_region_list);
+	if (r == NULL || r == s->r || r->ws == NULL)
+		return;
+
+	TAILQ_REMOVE(&w->ws->winlist, w, entry);
+	w->ws = r->ws;
+	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
+
+	do_stack();
+}
+
+static void
+action_dumpwins(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	int			 i = 0;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	warnx("=== dumpwins: ws %d ===", s->r->ws->idx);
+	TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
+		struct wl_win	*ww = WL_WIN(w);
+		warnx("[%d] handle=%lu name='%s' class='%s' "
+		    "g=%dx%d+%d+%d flags=0x%x%s%s%s",
+		    i, WINID(w),
+		    w->win_name ? w->win_name : "",
+		    w->class_name ? w->class_name : "",
+		    w->g.w, w->g.h, w->g.x, w->g.y,
+		    w->ewmh_flags,
+		    ww->is_xwayland ? " xwayland" : "",
+		    ABOVE(w) ? " floating" : "",
+		    HIDDEN(w) ? " hidden" : "");
+		i++;
+	}
+	warnx("=== end dumpwins (%d windows) ===", i);
+}
+
+static void
+action_restart(void)
+{
+	warnx("restarting");
+
+	/* Clean up and re-exec. */
+	xwayland_cleanup();
+	bar_cleanup();
+	wl_display_destroy_clients(wl_dpy);
+	wlr_scene_node_destroy(&scene->tree.node);
+	wlr_xcursor_manager_destroy(cursor_mgr);
+	wlr_cursor_destroy(cursor);
+	wlr_allocator_destroy(allocator);
+	wlr_renderer_destroy(renderer);
+	wlr_backend_destroy(backend);
+	wl_display_destroy(wl_dpy);
+	swm_shutdown(ctx);
+
+	if (start_argv != NULL)
+		execvp(start_argv[0], start_argv);
+	else
+		errx(1, "restart: no start_argv");
+}
+
 /*
  * Dispatch a libswm binding action.
  */
@@ -1349,6 +1703,33 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_WIDTH_SHRINK:		action_resize_step(-1, 0); break;
 	case FN_HEIGHT_GROW:		action_resize_step(0, 1); break;
 	case FN_HEIGHT_SHRINK:		action_resize_step(0, -1); break;
+	case FN_CENTER_LAYOUT:		action_center_layout(); break;
+	case FN_STACK_RESET:		action_stack_reset(); break;
+	case FN_FOCUS_URGENT:		action_focus_urgent(); break;
+	case FN_FOCUS_FREE:		action_focus_free(); break;
+	case FN_FREE_TOGGLE:		action_free_toggle(); break;
+	case FN_RAISE_TOGGLE:		action_raise_toggle(); break;
+	case FN_UNICONIFY_QUICK:	action_uniconify_quick(); break;
+	case FN_VERSION:		action_version(); break;
+	case FN_RELOAD:			action_reload(); break;
+	case FN_DEBUG_TOGGLE:		action_debug_toggle(); break;
+	case FN_RG_NEXT:
+	case FN_SCREEN_NEXT:		action_rg_next(); break;
+	case FN_RG_PREV:
+	case FN_SCREEN_PREV:		action_rg_prev(); break;
+	case FN_RG_N:			action_rg_n(bp->num - 1); break;
+	case FN_MVRG_N:			action_mvrg_n(bp->num - 1); break;
+	case FN_RG_MOVE_NEXT:		action_rg_move_next(); break;
+	case FN_RG_MOVE_PREV:		action_rg_move_prev(); break;
+	case FN_DUMPWINS:		action_dumpwins(); break;
+	case FN_RESTART:
+	case FN_RESTART_OF_DAY:		action_restart(); break;
+	case FN_SPAWN_CUSTOM:		action_spawn_custom(bp->spawn_name); break;
+	/* FN_FOCUS: pointer-follows-focus is handled by cursor motion. */
+	/* FN_BUTTON: mouse button simulation, not yet implemented. */
+	/* FN_NAME_WORKSPACE, FN_SEARCH_WIN, FN_SEARCH_WORKSPACE: */
+	/*   require dmenu integration, not yet implemented. */
+	case FN_INVALID:
 	default:
 		return (false);
 	}
@@ -2142,7 +2523,7 @@ main(int argc, char **argv)
 	const char		*socket;
 	int			 ch;
 
-	(void)argc;
+	start_argv = argv;
 
 	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
 		switch (ch) {
