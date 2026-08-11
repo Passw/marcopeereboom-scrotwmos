@@ -54,6 +54,9 @@ struct wl_win {
 	struct wlr_scene_tree	*scene_tree;
 	bool			is_xwayland;
 
+	/* Border rects (children of scene_tree). */
+	struct wlr_scene_rect	*border[4];	/* top, bottom, left, right */
+
 	/* Shared listeners (XDG and XWayland, different callbacks). */
 	struct wl_listener	map;
 	struct wl_listener	unmap;
@@ -129,8 +132,13 @@ extern struct wlr_xwayland	*xwayland;
 static inline struct wlr_surface *
 wl_win_surface(struct wl_win *ww)
 {
-	if (ww->is_xwayland)
+	if (ww->is_xwayland) {
+		if (ww->xwayland_surface == NULL)
+			return (NULL);
 		return (ww->xwayland_surface->surface);
+	}
+	if (ww->toplevel == NULL || ww->toplevel->base == NULL)
+		return (NULL);
 	return (ww->toplevel->base->surface);
 }
 
@@ -138,6 +146,11 @@ wl_win_surface(struct wl_win *ww)
 
 void	do_stack(void);
 void	focus_view(struct wl_win *);
+void	border_create(struct wl_win *);
+void	border_update(struct wl_win *, bool);
+void	end_interactive(void);
+
+extern struct wl_win	*grab_win;
 
 /* --- wl_xwayland.c ------------------------------------------------------- */
 

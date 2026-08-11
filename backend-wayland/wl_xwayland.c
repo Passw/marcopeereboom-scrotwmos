@@ -391,6 +391,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		return;
 	}
 	ww->scene_tree->node.data = ww;
+	border_create(ww);
 
 	do_stack();
 	if (ww->w.accepts_focus)
@@ -410,6 +411,10 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	ww = wl_container_of(listener, ww, unmap);
 
 	ww->w.mapped = false;
+
+	/* Cancel interactive move/resize if this window is being grabbed. */
+	if (grab_win == ww)
+		end_interactive();
 
 	/* Tear down scene tree. */
 	if (ww->scene_tree != NULL) {
@@ -684,6 +689,8 @@ void
 xwayland_cleanup(void)
 {
 	if (xwayland != NULL) {
+		wl_list_remove(&xwayland_ready_listener.link);
+		wl_list_remove(&xwayland_new_surface_listener.link);
 		wlr_xwayland_destroy(xwayland);
 		xwayland = NULL;
 	}

@@ -72,7 +72,7 @@ enum cursor_mode {
 };
 
 static enum cursor_mode	 grab_mode;
-static struct wl_win	*grab_win;
+struct wl_win		*grab_win;
 static double		 grab_x, grab_y;	/* cursor pos at grab start */
 static struct swm_geometry grab_geo;		/* window geo at grab start */
 
@@ -94,6 +94,22 @@ static struct wl_listener cursor_button_listener;
 static struct wl_listener cursor_axis_listener;
 static struct wl_listener cursor_frame_listener;
 static struct wl_listener seat_request_cursor_listener;
+
+static struct wl_event_source	*bar_timer;
+
+/* --- Bar timer ----------------------------------------------------------- */
+
+/*
+ * Timer callback: update the bar every second for the clock.
+ */
+static int
+bar_timer_cb(void *data)
+{
+	(void)data;
+	bar_update();
+	wl_event_source_timer_update(bar_timer, 1000);
+	return (0);
+}
 
 /* --- Helpers ------------------------------------------------------------- */
 
@@ -117,6 +133,104 @@ wl_win_from_node(struct wlr_scene_node *node)
 	return (NULL);
 }
 
+/* --- Window border management -------------------------------------------- */
+
+/* Default border colors: focused = light blue, unfocused = dark gray. */
+#define BORDER_FOCUS_R		0.3f
+#define BORDER_FOCUS_G		0.5f
+#define BORDER_FOCUS_B		0.8f
+#define BORDER_UNFOCUS_R	0.3f
+#define BORDER_UNFOCUS_G	0.3f
+#define BORDER_UNFOCUS_B	0.3f
+
+void
+border_create(struct wl_win *ww)
+{
+	float	color[4] = { BORDER_UNFOCUS_R, BORDER_UNFOCUS_G,
+		    BORDER_UNFOCUS_B, 1.0f };
+	int	i;
+
+	for (i = 0; i < 4; i++) {
+		ww->border[i] = wlr_scene_rect_create(ww->scene_tree,
+		    1, 1, color);
+		if (ww->border[i] == NULL)
+			continue;
+		/* Lower borders below window surface. */
+		wlr_scene_node_lower_to_bottom(&ww->border[i]->node);
+	}
+}
+
+void
+border_update(struct wl_win *ww, bool focused)
+{
+	extern int	border_width;
+	struct swm_win	*w = &ww->w;
+	float		color[4];
+	int		bw, i;
+
+	bw = border_width;
+
+	/* No border for borderless windows. */
+	if (bw <= 0 || FULLSCREEN(w)) {
+		for (i = 0; i < 4; i++) {
+			if (ww->border[i] != NULL)
+				wlr_scene_node_set_enabled(
+				    &ww->border[i]->node, false);
+		}
+		return;
+	}
+
+	if (focused) {
+		color[0] = BORDER_FOCUS_R;
+		color[1] = BORDER_FOCUS_G;
+		color[2] = BORDER_FOCUS_B;
+	} else {
+		color[0] = BORDER_UNFOCUS_R;
+		color[1] = BORDER_UNFOCUS_G;
+		color[2] = BORDER_UNFOCUS_B;
+	}
+	color[3] = 1.0f;
+
+	for (i = 0; i < 4; i++) {
+		if (ww->border[i] == NULL)
+			continue;
+		wlr_scene_node_set_enabled(&ww->border[i]->node, true);
+		wlr_scene_rect_set_color(ww->border[i], color);
+	}
+
+	/* Top: full width across top edge. */
+	if (ww->border[0] != NULL) {
+		wlr_scene_rect_set_size(ww->border[0],
+		    w->g.w + 2 * bw, bw);
+		wlr_scene_node_set_position(&ww->border[0]->node,
+		    -bw, -bw);
+	}
+
+	/* Bottom: full width across bottom edge. */
+	if (ww->border[1] != NULL) {
+		wlr_scene_rect_set_size(ww->border[1],
+		    w->g.w + 2 * bw, bw);
+		wlr_scene_node_set_position(&ww->border[1]->node,
+		    -bw, w->g.h);
+	}
+
+	/* Left: height of content area. */
+	if (ww->border[2] != NULL) {
+		wlr_scene_rect_set_size(ww->border[2],
+		    bw, w->g.h);
+		wlr_scene_node_set_position(&ww->border[2]->node,
+		    -bw, 0);
+	}
+
+	/* Right: height of content area. */
+	if (ww->border[3] != NULL) {
+		wlr_scene_rect_set_size(ww->border[3],
+		    bw, w->g.h);
+		wlr_scene_node_set_position(&ww->border[3]->node,
+		    w->g.w, 0);
+	}
+}
+
 /*
  * Focus a window: update libswm state, tell the XDG toplevel it is
  * activated, route keyboard to its surface.
@@ -132,26 +246,35 @@ focus_view(struct wl_win *ww)
 		return;
 
 	surface = wl_win_surface(ww);
+	if (surface == NULL)
+		return;
 
-	/* Deactivate previous. */
+	/* Deactivate previous and update its border. */
 	if (s->focus != NULL && s->focus != &ww->w) {
 		struct wl_win	*prev = WL_WIN(s->focus);
-		if (prev->is_xwayland)
-			wlr_xwayland_surface_activate(
-			    prev->xwayland_surface, false);
-		else
-			wlr_xdg_toplevel_set_activated(prev->toplevel,
-			    false);
+		if (prev->w.mapped) {
+			if (prev->is_xwayland)
+				wlr_xwayland_surface_activate(
+				    prev->xwayland_surface, false);
+			else
+				wlr_xdg_toplevel_set_activated(prev->toplevel,
+				    false);
+		}
+		border_update(prev, false);
 	}
 
 	set_focus(s, &ww->w);
-	set_ws_focus(ww->w.ws, &ww->w);
-	wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	if (ww->w.ws != NULL)
+		set_ws_focus(ww->w.ws, &ww->w);
+	if (ww->scene_tree != NULL)
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 
 	if (ww->is_xwayland)
 		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
 	else
 		wlr_xdg_toplevel_set_activated(ww->toplevel, true);
+
+	border_update(ww, true);
 
 	kb = wlr_seat_get_keyboard(seat);
 	if (kb != NULL) {
@@ -171,37 +294,47 @@ do_stack(void)
 	struct swm_region	*r;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL)
-		return;
-
-	r = s->r;
-	swm_stack(ctx, r);
-
-	TAILQ_FOREACH(w, &r->ws->winlist, entry) {
-		struct wl_win	*ww = WL_WIN(w);
-
-		if (HIDDEN(w)) {
-			wlr_scene_node_set_enabled(&ww->scene_tree->node,
-			    false);
+	/* Stack all regions, not just the current one. */
+	TAILQ_FOREACH(r, &s->rl, entry) {
+		if (r->ws == NULL)
 			continue;
-		}
 
-		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
-		wlr_scene_node_set_position(&ww->scene_tree->node,
-		    w->g.x, w->g.y);
+		swm_stack(ctx, r);
 
-		if (ww->is_xwayland) {
-			wlr_xwayland_surface_configure(
-			    ww->xwayland_surface,
-			    w->g.x, w->g.y, w->g.w, w->g.h);
-		} else {
-			wlr_xdg_toplevel_set_size(ww->toplevel,
-			    w->g.w, w->g.h);
-			wlr_xdg_toplevel_set_tiled(ww->toplevel,
-			    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-			    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+		TAILQ_FOREACH(w, &r->ws->winlist, entry) {
+			struct wl_win	*ww = WL_WIN(w);
+
+			if (ww->scene_tree == NULL)
+				continue;
+
+			if (HIDDEN(w)) {
+				wlr_scene_node_set_enabled(
+				    &ww->scene_tree->node, false);
+				continue;
+			}
+
+			wlr_scene_node_set_enabled(&ww->scene_tree->node,
+			    true);
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    w->g.x, w->g.y);
+
+			if (ww->is_xwayland) {
+				wlr_xwayland_surface_configure(
+				    ww->xwayland_surface,
+				    w->g.x, w->g.y, w->g.w, w->g.h);
+			} else {
+				wlr_xdg_toplevel_set_size(ww->toplevel,
+				    w->g.w, w->g.h);
+				wlr_xdg_toplevel_set_tiled(ww->toplevel,
+				    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+				    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+			}
+
+			border_update(ww, w == s->focus);
 		}
 	}
+
+	bar_update();
 }
 
 /* --- Interactive move/resize --------------------------------------------- */
@@ -398,7 +531,7 @@ process_resize(void)
 /*
  * End interactive move/resize.
  */
-static void
+void
 end_interactive(void)
 {
 	grab_mode = CURSOR_NORMAL;
@@ -867,7 +1000,9 @@ action_ws(int idx)
 	/* Hide current workspace windows. */
 	TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
 		struct wl_win	*ww = WL_WIN(w);
-		wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_enabled(&ww->scene_tree->node,
+			    false);
 	}
 	s->r->ws->r = NULL;
 
@@ -920,6 +1055,12 @@ action_mvws(int idx)
 	TAILQ_REMOVE(&w->ws->winlist, w, entry);
 	w->ws = ws;
 	TAILQ_INSERT_TAIL(&ws->winlist, w, entry);
+
+	/* Update focus/priority lists (re-insert at tail for target ws). */
+	TAILQ_REMOVE(&s->fl, w, focus_entry);
+	TAILQ_INSERT_TAIL(&s->fl, w, focus_entry);
+	TAILQ_REMOVE(&s->priority, w, priority_entry);
+	TAILQ_INSERT_TAIL(&s->priority, w, priority_entry);
 
 	/* Hide the moved window (not on current workspace). */
 	wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node, false);
@@ -1515,7 +1656,7 @@ action_mvrg_n(int n)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w;
+	struct swm_win		*w, *next;
 	int			 i = 0;
 
 	if (s->focus == NULL)
@@ -1531,10 +1672,19 @@ action_mvrg_n(int n)
 	if (r == NULL || r->ws == NULL || r->ws == w->ws)
 		return;
 
+	next = get_focus_other(w);
+
 	/* Move window to the target region's workspace. */
 	TAILQ_REMOVE(&w->ws->winlist, w, entry);
 	w->ws = r->ws;
 	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
+
+	if (next != NULL)
+		focus_view(WL_WIN(next));
+	else {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
 
 	do_stack();
 }
@@ -1544,7 +1694,7 @@ action_rg_move_next(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w;
+	struct swm_win		*w, *next;
 
 	if (s->focus == NULL || s->r == NULL)
 		return;
@@ -1557,9 +1707,18 @@ action_rg_move_next(void)
 	if (r == NULL || r == s->r || r->ws == NULL)
 		return;
 
+	next = get_focus_other(w);
+
 	TAILQ_REMOVE(&w->ws->winlist, w, entry);
 	w->ws = r->ws;
 	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
+
+	if (next != NULL)
+		focus_view(WL_WIN(next));
+	else {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
 
 	do_stack();
 }
@@ -1569,7 +1728,7 @@ action_rg_move_prev(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w;
+	struct swm_win		*w, *next;
 
 	if (s->focus == NULL || s->r == NULL)
 		return;
@@ -1582,9 +1741,18 @@ action_rg_move_prev(void)
 	if (r == NULL || r == s->r || r->ws == NULL)
 		return;
 
+	next = get_focus_other(w);
+
 	TAILQ_REMOVE(&w->ws->winlist, w, entry);
 	w->ws = r->ws;
 	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
+
+	if (next != NULL)
+		focus_view(WL_WIN(next));
+	else {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
 
 	do_stack();
 }
@@ -2115,8 +2283,9 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 			TAILQ_REMOVE(&ws->winlist, w, entry);
 			w->ws = primary_ws;
 			TAILQ_INSERT_TAIL(&primary_ws->winlist, w, entry);
-			wlr_scene_node_set_enabled(
-			    &WL_WIN(w)->scene_tree->node, false);
+			if (WL_WIN(w)->scene_tree != NULL)
+				wlr_scene_node_set_enabled(
+				    &WL_WIN(w)->scene_tree->node, false);
 		}
 		ws->r = NULL;
 	}
@@ -2219,6 +2388,14 @@ new_output_handler(struct wl_listener *listener, void *data)
 	r->has_bar = false;
 
 	/* Assign the next workspace to this region. */
+	{
+		extern int	workspace_limit;
+
+		if (next_ws_idx >= workspace_limit) {
+			warnx("no free workspace for output; reusing ws 0");
+			next_ws_idx = 0;
+		}
+	}
 	r->ws = get_workspace(s, next_ws_idx);
 	r->ws->r = r;
 	r->ws->cur_layout = &layouts[SWM_V_STACK];
@@ -2317,6 +2494,7 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 		return;
 	}
 	ww->scene_tree->node.data = ww;
+	border_create(ww);
 
 	do_stack();
 	focus_view(ww);
@@ -2334,10 +2512,20 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 
 	ww->w.mapped = false;
 
+	/* Cancel interactive move/resize if this window is being grabbed. */
+	if (grab_win == ww)
+		end_interactive();
+
 	/* Remove from iconified list if present. */
 	if (HIDDEN(&ww->w)) {
 		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
 		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+	}
+
+	/* Destroy scene tree. */
+	if (ww->scene_tree != NULL) {
+		wlr_scene_node_destroy(&ww->scene_tree->node);
+		ww->scene_tree = NULL;
 	}
 
 	/* Focus the next window if this was focused. */
@@ -2356,6 +2544,7 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
 	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
 	s->managed_count--;
+	ww->w.ws = NULL;
 
 	do_stack();
 }
@@ -2741,10 +2930,18 @@ main(int argc, char **argv)
 
 	setenv("WAYLAND_DISPLAY", socket, true);
 
+	/* Bar update timer (1 second for clock). */
+	bar_timer = wl_event_loop_add_timer(
+	    wl_display_get_event_loop(wl_dpy), bar_timer_cb, NULL);
+	if (bar_timer != NULL)
+		wl_event_source_timer_update(bar_timer, 1000);
+
 	/* Main event loop. */
 	wl_display_run(wl_dpy);
 
 	/* Cleanup. */
+	if (bar_timer != NULL)
+		wl_event_source_remove(bar_timer);
 	xwayland_cleanup();
 	bar_cleanup();
 	wl_display_destroy_clients(wl_dpy);
