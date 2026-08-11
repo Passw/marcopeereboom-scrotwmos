@@ -9,11 +9,16 @@ SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_xwayland.c
 OBJS	= $(SRCS:.c=.o)
 BIN	= swm-wl
 
-PROTO_HDR = wlr-layer-shell-unstable-v1-protocol.h
+PROTO_HDR = wlr-layer-shell-unstable-v1-protocol.h \
+	    wlr-output-power-management-unstable-v1-protocol.h
 
 all: $(BIN)
 
-$(PROTO_HDR): wlr-layer-shell-unstable-v1.xml
+wlr-layer-shell-unstable-v1-protocol.h: wlr-layer-shell-unstable-v1.xml
+	$(SCANNER) server-header $< $@
+
+wlr-output-power-management-unstable-v1-protocol.h: \
+    wlr-output-power-management-unstable-v1.xml
 	$(SCANNER) server-header $< $@
 
 $(BIN): $(OBJS) ../libswm/libswm.a

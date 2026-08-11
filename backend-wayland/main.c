@@ -62,6 +62,32 @@ struct wlr_scene_tree	*or_tree;	/* XWayland override-redirect windows */
 
 struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
 
+static struct wlr_idle_inhibit_manager_v1 *idle_inhibit_mgr;
+static struct wlr_idle_notifier_v1 *idle_notifier;
+
+static struct wlr_output_manager_v1 *output_mgr;
+static struct wl_listener output_mgr_apply_listener;
+static struct wl_listener output_mgr_test_listener;
+
+static struct wlr_gamma_control_manager_v1 *gamma_ctrl_mgr;
+static struct wl_listener gamma_set_listener;
+
+static struct wlr_pointer_constraints_v1 *pointer_constraints;
+static struct wlr_pointer_constraint_v1 *active_constraint;
+static struct wl_listener new_constraint_listener;
+static struct wl_listener constraint_commit_listener;
+
+static struct wlr_server_decoration_manager *server_deco_mgr;
+
+static struct wlr_output_power_manager_v1 *output_power_mgr;
+static struct wl_listener output_power_set_mode_listener;
+
+static struct wlr_keyboard_shortcuts_inhibit_manager_v1 *kb_shortcuts_inhibit_mgr;
+static struct wl_listener new_kb_shortcuts_inhibitor_listener;
+static struct wlr_keyboard_shortcuts_inhibitor_v1 *active_kb_shortcuts_inhibitor;
+
+static struct wlr_tearing_control_manager_v1 *tearing_ctrl_mgr;
+
 char			**start_argv;		/* for restart */
 
 static uint64_t		 next_handle;
@@ -243,6 +269,103 @@ border_update(struct wl_win *ww, bool focused)
 	}
 }
 
+/* --- Pointer constraints (zwp_pointer_constraints_v1) --------------------- */
+
+/*
+ * Per-constraint bookkeeping, stashed in wlr_pointer_constraint_v1.data.
+ */
+struct pointer_constraint {
+	struct wl_listener	destroy;
+};
+
+/*
+ * A locked/confined pointer constraint's region changed.
+ *
+ * XXX motion clamping.  A correct implementation needs
+ * wlr_scene_node_coords() plus a pixman region intersection in
+ * cursor_motion_handler() to confine the cursor to the constraint
+ * region (CONFINED) or hold it in place while only forwarding deltas
+ * (LOCKED).  Only activate/deactivate is implemented for now, which is
+ * the minimum the protocol requires.
+ */
+static void
+constraint_commit_handler(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+}
+
+/*
+ * Deactivate the currently active pointer constraint, if any.
+ */
+static void
+deactivate_constraint(void)
+{
+	struct wlr_pointer_constraint_v1	*con;
+
+	if (active_constraint == NULL)
+		return;
+
+	con = active_constraint;
+	active_constraint = NULL;
+
+	wl_list_remove(&constraint_commit_listener.link);
+	wlr_pointer_constraint_v1_send_deactivated(con);
+}
+
+/*
+ * Deactivate the currently active keyboard shortcuts inhibitor, if any.
+ * Must be called on every clear-focus path (not just focus_view) to
+ * prevent the inhibitor from permanently eating WM keybindings.
+ */
+static void
+deactivate_kb_shortcuts_inhibitor(void)
+{
+	if (active_kb_shortcuts_inhibitor == NULL)
+		return;
+
+	wlr_keyboard_shortcuts_inhibitor_v1_deactivate(
+	    active_kb_shortcuts_inhibitor);
+	active_kb_shortcuts_inhibitor = NULL;
+}
+
+/*
+ * Activate a pointer constraint and start tracking its region updates.
+ */
+static void
+activate_constraint(struct wlr_pointer_constraint_v1 *con)
+{
+	wlr_pointer_constraint_v1_send_activated(con);
+	active_constraint = con;
+
+	constraint_commit_listener.notify = constraint_commit_handler;
+	wl_signal_add(&con->events.set_region, &constraint_commit_listener);
+}
+
+/*
+ * Called on every focus change: deactivate whatever constraint was
+ * active, then activate the constraint (if any) owned by the newly
+ * focused surface.
+ */
+static void
+check_constraint(struct wlr_surface *surface)
+{
+	struct wlr_pointer_constraint_v1	*con;
+
+	if (pointer_constraints == NULL)
+		return;
+
+	deactivate_constraint();
+
+	if (surface == NULL)
+		return;
+
+	con = wlr_pointer_constraints_v1_constraint_for_surface(
+	    pointer_constraints, surface, seat);
+	if (con != NULL)
+		activate_constraint(con);
+}
+
 /*
  * Focus a window: update libswm state, tell the XDG toplevel it is
  * activated, route keyboard to its surface.
@@ -314,6 +437,26 @@ focus_view(struct wl_win *ww)
 	if (kb != NULL) {
 		wlr_seat_keyboard_notify_enter(seat, surface,
 		    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+	}
+
+	check_constraint(surface);
+
+	/* Update keyboard shortcuts inhibitor for new focus. */
+	if (kb_shortcuts_inhibit_mgr != NULL) {
+		struct wlr_keyboard_shortcuts_inhibitor_v1	*inh;
+
+		if (active_kb_shortcuts_inhibitor != NULL) {
+			wlr_keyboard_shortcuts_inhibitor_v1_deactivate(
+			    active_kb_shortcuts_inhibitor);
+			active_kb_shortcuts_inhibitor = NULL;
+		}
+		wl_list_for_each(inh, &kb_shortcuts_inhibit_mgr->inhibitors, link) {
+			if (inh->surface == surface && inh->seat == seat) {
+				wlr_keyboard_shortcuts_inhibitor_v1_activate(inh);
+				active_kb_shortcuts_inhibitor = inh;
+				break;
+			}
+		}
 	}
 }
 
@@ -1071,6 +1214,8 @@ action_ws(int idx)
 			focus_view(WL_WIN(w));
 		else {
 			s->focus = NULL;
+			deactivate_constraint();
+			deactivate_kb_shortcuts_inhibitor();
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 		return;
@@ -1115,6 +1260,8 @@ action_ws(int idx)
 				border_update(prev, false);
 		}
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 }
@@ -1164,6 +1311,8 @@ action_mvws(int idx)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -1469,6 +1618,8 @@ action_iconify(void)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 }
@@ -1808,6 +1959,8 @@ action_mvrg_n(int n)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -1842,6 +1995,8 @@ action_rg_move_next(void)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -1876,6 +2031,8 @@ action_rg_move_prev(void)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -2031,6 +2188,158 @@ dispatch_binding(struct swm_binding *bp)
 	return (true);
 }
 
+/* --- Idle inhibit / idle notify ------------------------------------------- */
+
+struct idle_inhibitor {
+	struct wl_listener	destroy;
+};
+
+static struct wl_listener new_idle_inhibitor_listener;
+
+/*
+ * An idle inhibitor was destroyed.  If no inhibitors remain, tell the
+ * idle notifier that idle is no longer inhibited.
+ */
+static void
+idle_inhibitor_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_idle_inhibitor_v1	*dying = data;
+	struct wlr_idle_inhibitor_v1	*tmp;
+	struct idle_inhibitor		*ii;
+	bool				 others = false;
+
+	ii = wl_container_of(listener, ii, destroy);
+	wl_list_remove(&ii->destroy.link);
+	free(ii);
+
+	if (idle_notifier == NULL)
+		return;
+
+	/*
+	 * wlroots signals destroy BEFORE removing the inhibitor from the
+	 * manager's list, so wl_list_empty() would always return false for
+	 * the last inhibitor.  Iterate and exclude the dying one.
+	 */
+	wl_list_for_each(tmp, &idle_inhibit_mgr->inhibitors, link) {
+		if (tmp != dying) {
+			others = true;
+			break;
+		}
+	}
+	if (!others)
+		wlr_idle_notifier_v1_set_inhibited(idle_notifier, false);
+}
+
+/*
+ * A client created an idle inhibitor (e.g. a video player).  Suppress
+ * idle notifications while at least one inhibitor exists.
+ */
+static void
+new_idle_inhibitor_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_idle_inhibitor_v1	*wlr_inhibitor = data;
+	struct idle_inhibitor		*ii;
+
+	(void)listener;
+
+	ii = calloc(1, sizeof(*ii));
+	if (ii == NULL)
+		err(1, "calloc idle_inhibitor");
+
+	ii->destroy.notify = idle_inhibitor_destroy_handler;
+	wl_signal_add(&wlr_inhibitor->events.destroy, &ii->destroy);
+
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_set_inhibited(idle_notifier, true);
+}
+
+/* --- Pointer constraint events --------------------------------------------- */
+
+/*
+ * A pointer constraint was destroyed: deactivate it if it was active,
+ * then free our bookkeeping.
+ */
+static void
+constraint_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct pointer_constraint		*pc;
+	struct wlr_pointer_constraint_v1	*con = data;
+
+	pc = wl_container_of(listener, pc, destroy);
+
+	if (active_constraint == con)
+		deactivate_constraint();
+
+	wl_list_remove(&pc->destroy.link);
+	free(pc);
+}
+
+/*
+ * A client created a new pointer constraint.  Track its destruction and
+ * activate it immediately if its surface already has keyboard focus.
+ */
+static void
+new_constraint_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_constraint_v1	*con = data;
+	struct pointer_constraint		*pc;
+	struct wlr_surface			*focused;
+
+	(void)listener;
+
+	pc = calloc(1, sizeof(*pc));
+	if (pc == NULL)
+		err(1, "calloc pointer_constraint");
+
+	pc->destroy.notify = constraint_destroy_handler;
+	wl_signal_add(&con->events.destroy, &pc->destroy);
+	con->data = pc;
+
+	focused = seat->keyboard_state.focused_surface;
+	if (focused != NULL && focused == con->surface)
+		activate_constraint(con);
+}
+
+/* --- Gamma control (wlr-gamma-control-unstable-v1) ------------------------ */
+
+/*
+ * A client (gammastep, wlsunset, ...) requested a new gamma LUT for an
+ * output, or released its gamma control.
+ *
+ * wlroots 0.20 has no wlr_output_state_set_gamma_lut(), so there is no
+ * portable way to reset an output's LUT when a client releases its
+ * gamma control; in that case we simply leave the output's current
+ * gamma state as-is.
+ */
+static void
+gamma_set_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_gamma_control_manager_v1_set_gamma_event *event = data;
+	struct wlr_output_state	 state;
+
+	(void)listener;
+
+	if (event->control == NULL)
+		return;
+
+	wlr_output_state_init(&state);
+	if (!wlr_gamma_control_v1_apply(event->control, &state)) {
+		wlr_output_state_finish(&state);
+		return;
+	}
+	if (!wlr_output_test_state(event->output, &state)) {
+		wlr_output_state_finish(&state);
+		wlr_gamma_control_v1_send_failed_and_destroy(event->control);
+		return;
+	}
+	if (!wlr_output_commit_state(event->output, &state)) {
+		wlr_output_state_finish(&state);
+		wlr_gamma_control_v1_send_failed_and_destroy(event->control);
+		return;
+	}
+	wlr_output_state_finish(&state);
+}
+
 /* --- Keyboard events ----------------------------------------------------- */
 
 /*
@@ -2075,8 +2384,16 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	wlkb = wl_container_of(listener, wlkb, key);
 	kb = wlkb->wlr_keyboard;
 
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+
 	/* When locked, forward all input to the lock surface. */
 	if (session_locked())
+		goto forward;
+
+	/* If shortcuts are inhibited for the focused surface, forward all keys. */
+	if (active_kb_shortcuts_inhibitor != NULL &&
+	    active_kb_shortcuts_inhibitor->active)
 		goto forward;
 
 	/* Only handle key presses, not releases. */
@@ -2134,6 +2451,68 @@ keyboard_handle_destroy(struct wl_listener *listener, void *data)
 	free(wlkb);
 }
 
+/* --- Keyboard shortcuts inhibit (zwp_keyboard_shortcuts_inhibit_v1) ------- */
+
+/*
+ * Per-inhibitor bookkeeping, stashed in wlr_keyboard_shortcuts_inhibitor_v1.data.
+ */
+struct kb_shortcuts_inhibitor {
+	struct wl_listener	destroy;
+};
+
+/*
+ * A keyboard shortcuts inhibitor was destroyed: clear it if it was the
+ * active inhibitor, then free our bookkeeping.
+ */
+static void
+kb_shortcuts_inhibitor_destroy_handler(struct wl_listener *listener,
+    void *data)
+{
+	struct kb_shortcuts_inhibitor	*inh;
+
+	(void)data;
+	inh = wl_container_of(listener, inh, destroy);
+
+	if (active_kb_shortcuts_inhibitor != NULL &&
+	    active_kb_shortcuts_inhibitor->data == inh)
+		active_kb_shortcuts_inhibitor = NULL;
+
+	wl_list_remove(&inh->destroy.link);
+	free(inh);
+}
+
+/*
+ * A client created a new keyboard shortcuts inhibitor.  Track its
+ * destruction and activate it immediately if its surface already has
+ * keyboard focus.
+ */
+static void
+new_kb_shortcuts_inhibitor_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_keyboard_shortcuts_inhibitor_v1	*inhibitor = data;
+	struct kb_shortcuts_inhibitor			*inh;
+	struct wlr_surface				*focused;
+
+	(void)listener;
+
+	inh = calloc(1, sizeof(*inh));
+	if (inh == NULL)
+		err(1, "calloc kb_shortcuts_inhibitor");
+
+	inh->destroy.notify = kb_shortcuts_inhibitor_destroy_handler;
+	wl_signal_add(&inhibitor->events.destroy, &inh->destroy);
+	inhibitor->data = inh;
+
+	/* Activate immediately if the inhibitor's surface has focus. */
+	if (wscr.base.focus != NULL) {
+		focused = wl_win_surface(WL_WIN(wscr.base.focus));
+		if (focused == inhibitor->surface) {
+			wlr_keyboard_shortcuts_inhibitor_v1_activate(inhibitor);
+			active_kb_shortcuts_inhibitor = inhibitor;
+		}
+	}
+}
+
 /* --- Pointer events ------------------------------------------------------ */
 
 static void
@@ -2187,6 +2566,8 @@ cursor_motion_handler(struct wl_listener *listener, void *data)
 	struct wlr_pointer_motion_event	*event = data;
 
 	(void)listener;
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 	wlr_cursor_move(cursor, &event->pointer->base,
 	    event->delta_x, event->delta_y);
 
@@ -2210,6 +2591,8 @@ cursor_motion_abs_handler(struct wl_listener *listener, void *data)
 	struct wlr_pointer_motion_absolute_event	*event = data;
 
 	(void)listener;
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 	wlr_cursor_warp_absolute(cursor, &event->pointer->base,
 	    event->x, event->y);
 
@@ -2234,6 +2617,9 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 
 	(void)listener;
 
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+
 	/* End interactive move/resize on button release. */
 	if (grab_mode != CURSOR_NORMAL &&
 	    event->state == WL_POINTER_BUTTON_STATE_RELEASED) {
@@ -2251,6 +2637,8 @@ cursor_axis_handler(struct wl_listener *listener, void *data)
 	struct wlr_pointer_axis_event	*event = data;
 
 	(void)listener;
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 	wlr_seat_pointer_notify_axis(seat, event->time_msec,
 	    event->orientation, event->delta, event->delta_discrete,
 	    event->source, event->relative_direction);
@@ -2362,6 +2750,124 @@ new_input_handler(struct wl_listener *listener, void *data)
 	}
 }
 
+/* --- Output management (wlr-output-management-unstable-v1) --------------- */
+
+/*
+ * Rebuild the output manager's configuration snapshot from live output
+ * state and broadcast it to clients (wlr-randr, kanshi, ...).
+ */
+static void
+update_output_config(void)
+{
+	struct wlr_output_configuration_v1	*config;
+	struct wlr_output_configuration_head_v1 *head;
+	struct wl_output			*wlo;
+	struct wlr_box				 box;
+
+	if (output_mgr == NULL)
+		return;
+
+	config = wlr_output_configuration_v1_create();
+	if (config == NULL) {
+		warnx("wlr_output_configuration_v1_create failed");
+		return;
+	}
+
+	wl_list_for_each(wlo, &outputs, link) {
+		head = wlr_output_configuration_head_v1_create(config,
+		    wlo->wlr_output);
+		if (head == NULL)
+			continue;
+		wlr_output_layout_get_box(output_layout, wlo->wlr_output,
+		    &box);
+		head->state.x = box.x;
+		head->state.y = box.y;
+	}
+
+	wlr_output_manager_v1_set_configuration(output_mgr, config);
+}
+
+/*
+ * A client requested to apply a new output configuration.
+ */
+static void
+output_mgr_apply_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_output_configuration_v1	*config = data;
+	struct wlr_backend_output_state	*states;
+	size_t					 states_len;
+
+	(void)listener;
+
+	states = wlr_output_configuration_v1_build_state(config, &states_len);
+	if (states == NULL) {
+		wlr_output_configuration_v1_send_failed(config);
+		wlr_output_configuration_v1_destroy(config);
+		return;
+	}
+
+	if (wlr_backend_commit(backend, states, states_len)) {
+		wlr_output_configuration_v1_send_succeeded(config);
+		update_output_config();
+	} else
+		wlr_output_configuration_v1_send_failed(config);
+
+	for (size_t i = 0; i < states_len; i++)
+		wlr_output_state_finish(&states[i].base);
+	free(states);
+	wlr_output_configuration_v1_destroy(config);
+}
+
+/*
+ * A client requested to test (but not apply) a new output configuration.
+ */
+static void
+output_mgr_test_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_output_configuration_v1	*config = data;
+	struct wlr_backend_output_state	*states;
+	size_t					 states_len;
+
+	(void)listener;
+
+	states = wlr_output_configuration_v1_build_state(config, &states_len);
+	if (states == NULL) {
+		wlr_output_configuration_v1_send_failed(config);
+		wlr_output_configuration_v1_destroy(config);
+		return;
+	}
+
+	if (wlr_backend_test(backend, states, states_len))
+		wlr_output_configuration_v1_send_succeeded(config);
+	else
+		wlr_output_configuration_v1_send_failed(config);
+
+	for (size_t i = 0; i < states_len; i++)
+		wlr_output_state_finish(&states[i].base);
+	free(states);
+	wlr_output_configuration_v1_destroy(config);
+}
+
+/* --- Output power management (wlr-output-power-management-unstable-v1) --- */
+
+/*
+ * A client (e.g. a lock screen) requested an output be turned on or off.
+ */
+static void
+output_power_set_mode_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_output_power_v1_set_mode_event *event = data;
+	struct wlr_output_state	 state;
+
+	(void)listener;
+
+	wlr_output_state_init(&state);
+	wlr_output_state_set_enabled(&state,
+	    event->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
+	wlr_output_commit_state(event->output, &state);
+	wlr_output_state_finish(&state);
+}
+
 /* --- Output events ------------------------------------------------------- */
 
 static void
@@ -2392,6 +2898,7 @@ output_request_state_handler(struct wl_listener *listener, void *data)
 
 	wlo = wl_container_of(listener, wlo, request_state);
 	wlr_output_commit_state(wlo->wlr_output, event->state);
+	update_output_config();
 }
 
 static void
@@ -2439,6 +2946,8 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 				    prev->toplevel, false);
 		}
 		s->focus = NULL;
+		deactivate_constraint();
+		deactivate_kb_shortcuts_inhibitor();
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
@@ -2478,6 +2987,8 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	/* Restack remaining regions. */
 	if (s->r != NULL)
 		do_stack();
+
+	update_output_config();
 }
 
 static void
@@ -2603,6 +3114,8 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	/* If locked, cover the new output with a lock surface. */
 	lock_new_output(output);
+
+	update_output_config();
 }
 
 /* --- Quirks --------------------------------------------------------------- */
@@ -2766,6 +3279,8 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 				focus_view(WL_WIN(next));
 			else {
 				s->focus = NULL;
+				deactivate_constraint();
+				deactivate_kb_shortcuts_inhibitor();
 				wlr_seat_keyboard_notify_clear_focus(seat);
 			}
 		}
@@ -3007,6 +3522,8 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 			focus_view(WL_WIN(next));
 		else {
 			s->focus = NULL;
+			deactivate_constraint();
+			deactivate_kb_shortcuts_inhibitor();
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 	}
@@ -3063,6 +3580,8 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	if (ww->w.ws != NULL) {
 		if (s->focus == &ww->w) {
 			s->focus = NULL;
+			deactivate_constraint();
+			deactivate_kb_shortcuts_inhibitor();
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 		if (HIDDEN(&ww->w))
@@ -3499,6 +4018,133 @@ main(int argc, char **argv)
 	if (ftl_mgr == NULL)
 		warnx("wlr_foreign_toplevel_manager_v1_create failed");
 
+	/* Idle inhibit + idle notify. */
+	idle_inhibit_mgr = wlr_idle_inhibit_v1_create(wl_dpy);
+	if (idle_inhibit_mgr == NULL)
+		warnx("wlr_idle_inhibit_v1_create failed");
+	else {
+		new_idle_inhibitor_listener.notify = new_idle_inhibitor_handler;
+		wl_signal_add(&idle_inhibit_mgr->events.new_inhibitor,
+		    &new_idle_inhibitor_listener);
+	}
+
+	idle_notifier = wlr_idle_notifier_v1_create(wl_dpy);
+	if (idle_notifier == NULL)
+		warnx("wlr_idle_notifier_v1_create failed");
+
+	/* Output management (wlr-randr, kanshi, ...). */
+	output_mgr = wlr_output_manager_v1_create(wl_dpy);
+	if (output_mgr == NULL)
+		warnx("wlr_output_manager_v1_create failed");
+	else {
+		output_mgr_apply_listener.notify = output_mgr_apply_handler;
+		wl_signal_add(&output_mgr->events.apply,
+		    &output_mgr_apply_listener);
+		output_mgr_test_listener.notify = output_mgr_test_handler;
+		wl_signal_add(&output_mgr->events.test,
+		    &output_mgr_test_listener);
+	}
+
+	/* Gamma control (gammastep, wlsunset, ...). */
+	gamma_ctrl_mgr = wlr_gamma_control_manager_v1_create(wl_dpy);
+	if (gamma_ctrl_mgr == NULL)
+		warnx("wlr_gamma_control_manager_v1_create failed");
+	else {
+		gamma_set_listener.notify = gamma_set_handler;
+		wl_signal_add(&gamma_ctrl_mgr->events.set_gamma,
+		    &gamma_set_listener);
+	}
+
+	/* Pointer constraints (locked/confined pointer for games). */
+	pointer_constraints = wlr_pointer_constraints_v1_create(wl_dpy);
+	if (pointer_constraints == NULL)
+		warnx("wlr_pointer_constraints_v1_create failed");
+	else {
+		new_constraint_listener.notify = new_constraint_handler;
+		wl_signal_add(&pointer_constraints->events.new_constraint,
+		    &new_constraint_listener);
+	}
+
+	/* Simple protocol globals (wlroots handles all events internally). */
+	if (wlr_cursor_shape_manager_v1_create(wl_dpy, 1) == NULL)
+		warnx("wlr_cursor_shape_manager_v1_create failed");
+	if (wlr_xdg_output_manager_v1_create(wl_dpy, output_layout) == NULL)
+		warnx("wlr_xdg_output_manager_v1_create failed");
+	if (wlr_viewporter_create(wl_dpy) == NULL)
+		warnx("wlr_viewporter_create failed");
+	if (wlr_fractional_scale_manager_v1_create(wl_dpy, 1) == NULL)
+		warnx("wlr_fractional_scale_manager_v1_create failed");
+	if (wlr_single_pixel_buffer_manager_v1_create(wl_dpy) == NULL)
+		warnx("wlr_single_pixel_buffer_manager_v1_create failed");
+	if (wlr_screencopy_manager_v1_create(wl_dpy) == NULL)
+		warnx("wlr_screencopy_manager_v1_create failed");
+	if (wlr_export_dmabuf_manager_v1_create(wl_dpy) == NULL)
+		warnx("wlr_export_dmabuf_manager_v1_create failed");
+	if (wlr_relative_pointer_manager_v1_create(wl_dpy) == NULL)
+		warnx("wlr_relative_pointer_manager_v1_create failed");
+	if (wlr_presentation_create(wl_dpy, backend, 2) == NULL)
+		warnx("wlr_presentation_create failed");
+	if (wlr_alpha_modifier_v1_create(wl_dpy) == NULL)
+		warnx("wlr_alpha_modifier_v1_create failed");
+	if (wlr_content_type_manager_v1_create(wl_dpy, 1) == NULL)
+		warnx("wlr_content_type_manager_v1_create failed");
+	if (wlr_pointer_gestures_v1_create(wl_dpy) == NULL)
+		warnx("wlr_pointer_gestures_v1_create failed");
+	if (wlr_virtual_pointer_manager_v1_create(wl_dpy) == NULL)
+		warnx("wlr_virtual_pointer_manager_v1_create failed");
+	if (wlr_xdg_system_bell_v1_create(wl_dpy, 1) == NULL)
+		warnx("wlr_xdg_system_bell_v1_create failed");
+
+	/* XDG foreign surface (screen sharing tokens). */
+	{
+		struct wlr_xdg_foreign_registry *foreign_reg;
+
+		foreign_reg = wlr_xdg_foreign_registry_create(wl_dpy);
+		if (foreign_reg != NULL) {
+			wlr_xdg_foreign_v1_create(wl_dpy, foreign_reg);
+			wlr_xdg_foreign_v2_create(wl_dpy, foreign_reg);
+		}
+	}
+
+	/* Server-side decoration (KDE protocol; fallback for xdg-decoration). */
+	server_deco_mgr = wlr_server_decoration_manager_create(wl_dpy);
+	if (server_deco_mgr != NULL)
+		wlr_server_decoration_manager_set_default_mode(server_deco_mgr,
+		    WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+	else
+		warnx("wlr_server_decoration_manager_create failed");
+
+	/* Output power management (DPMS for Wayland). */
+	output_power_mgr = wlr_output_power_manager_v1_create(wl_dpy);
+	if (output_power_mgr == NULL)
+		warnx("wlr_output_power_manager_v1_create failed");
+	else {
+		output_power_set_mode_listener.notify =
+		    output_power_set_mode_handler;
+		wl_signal_add(&output_power_mgr->events.set_mode,
+		    &output_power_set_mode_listener);
+	}
+
+	/* Keyboard shortcuts inhibit (remote desktop / VM passthrough). */
+	kb_shortcuts_inhibit_mgr = wlr_keyboard_shortcuts_inhibit_v1_create(wl_dpy);
+	if (kb_shortcuts_inhibit_mgr == NULL)
+		warnx("wlr_keyboard_shortcuts_inhibit_v1_create failed");
+	else {
+		new_kb_shortcuts_inhibitor_listener.notify =
+		    new_kb_shortcuts_inhibitor_handler;
+		wl_signal_add(&kb_shortcuts_inhibit_mgr->events.new_inhibitor,
+		    &new_kb_shortcuts_inhibitor_listener);
+	}
+
+	/* Tearing control (fullscreen games/video with vsync off). */
+	tearing_ctrl_mgr = wlr_tearing_control_manager_v1_create(wl_dpy, 1);
+	if (tearing_ctrl_mgr == NULL)
+		warnx("wlr_tearing_control_manager_v1_create failed");
+
+	/* Virtual keyboard (input method / remote desktop keyboards). */
+	if (wlr_virtual_keyboard_manager_v1_create(wl_dpy) == NULL)
+		warnx("wlr_virtual_keyboard_manager_v1_create failed");
+
 	/* Cursor. */
 	cursor = wlr_cursor_create();
 	wlr_cursor_attach_output_layout(cursor, output_layout);
@@ -3673,6 +4319,20 @@ main(int argc, char **argv)
 		wl_list_remove(&xdg_activation_request_activate_listener.link);
 	if (xdg_deco_mgr != NULL)
 		wl_list_remove(&new_xdg_decoration_listener.link);
+	if (idle_inhibit_mgr != NULL)
+		wl_list_remove(&new_idle_inhibitor_listener.link);
+	if (output_mgr != NULL) {
+		wl_list_remove(&output_mgr_apply_listener.link);
+		wl_list_remove(&output_mgr_test_listener.link);
+	}
+	if (gamma_ctrl_mgr != NULL)
+		wl_list_remove(&gamma_set_listener.link);
+	if (pointer_constraints != NULL)
+		wl_list_remove(&new_constraint_listener.link);
+	if (output_power_mgr != NULL)
+		wl_list_remove(&output_power_set_mode_listener.link);
+	if (kb_shortcuts_inhibit_mgr != NULL)
+		wl_list_remove(&new_kb_shortcuts_inhibitor_listener.link);
 	wl_list_remove(&new_output_listener.link);
 	wl_list_remove(&new_input_listener.link);
 	wl_list_remove(&cursor_motion_listener.link);
