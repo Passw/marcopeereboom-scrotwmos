@@ -56,6 +56,9 @@ static time_t			 last_bar_time;
 /* Config WebSocket (separate protocol for config.html). */
 static struct lws		*cfg_wsi;
 
+/* Forward declarations. */
+static void	send_keybinds(void);
+
 /* Web-specific config: colors (not in libswm, browser-only). */
 static char	cfg_color_focus[64] = "red";
 static char	cfg_color_unfocus[64] = "#888888";
@@ -386,6 +389,185 @@ send_bar(void)
 
 	if (n > 0 && (size_t)n < sizeof(buf))
 		ctrl_queue(buf, (size_t)n);
+}
+
+/* --- Keybind protocol ---------------------------------------------------- */
+
+/*
+ * Convert an X11 keysym to a browser KeyboardEvent.code string.
+ * Returns a pointer to a static buffer for letters/digits, or a
+ * string literal for special keys.  Returns NULL for unsupported keysyms.
+ */
+static const char *
+keysym_to_code(uint32_t ks)
+{
+	static char	buf[8];
+
+	/* Lowercase letters a-z → "KeyA"-"KeyZ" */
+	if (ks >= 0x61 && ks <= 0x7a) {
+		snprintf(buf, sizeof(buf), "Key%c", (char)(ks - 0x61 + 'A'));
+		return (buf);
+	}
+
+	/* Digits 0-9 → "Digit0"-"Digit9" */
+	if (ks >= 0x30 && ks <= 0x39) {
+		snprintf(buf, sizeof(buf), "Digit%c", (char)ks);
+		return (buf);
+	}
+
+	/* Function keys F1-F12 */
+	if (ks >= 0xffbe && ks <= 0xffc9) {
+		snprintf(buf, sizeof(buf), "F%d", (int)(ks - 0xffbe + 1));
+		return (buf);
+	}
+
+	/* Special keys — static strings. */
+	switch (ks) {
+	case 0xff0d:	return ("Enter");
+	case 0xff09:	return ("Tab");
+	case 0xffff:	return ("Delete");
+	case 0x20:	return ("Space");
+	case 0xff51:	return ("ArrowLeft");
+	case 0xff52:	return ("ArrowUp");
+	case 0xff53:	return ("ArrowRight");
+	case 0xff54:	return ("ArrowDown");
+	case 0x2c:	return ("Comma");
+	case 0x2e:	return ("Period");
+	case 0x2d:	return ("Minus");
+	case 0x3d:	return ("Equal");
+	case 0x2f:	return ("Slash");
+	case 0x5c:	return ("Backslash");
+	case 0x5b:	return ("BracketLeft");
+	case 0x5d:	return ("BracketRight");
+	case 0x60:	return ("Backquote");
+	case 0xff95:	return ("Numpad7");
+	case 0xff96:	return ("Numpad4");
+	case 0xff97:	return ("Numpad8");
+	case 0xff98:	return ("Numpad6");
+	case 0xff99:	return ("Numpad2");
+	case 0xff9a:	return ("Numpad9");
+	case 0xff9b:	return ("Numpad3");
+	case 0xff9c:	return ("Numpad1");
+	case 0xff9d:	return ("Numpad5");
+	default:	return (NULL);
+	}
+}
+
+/*
+ * Map a binding's action to the web backend action name string.
+ * Returns NULL for actions the web backend doesn't support.
+ * For numbered actions (ws_N, mvws_N), writes to abuf.
+ */
+static const char *
+web_action_name(struct swm_binding *bp, char *abuf, size_t abufsz)
+{
+	switch (bp->action) {
+	case FN_FOCUS_NEXT:		return ("focus_next");
+	case FN_FOCUS_PREV:		return ("focus_prev");
+	case FN_FOCUS_MAIN:		return ("focus_main");
+	case FN_CYCLE_LAYOUT:		return ("cycle_layout");
+	case FN_LAYOUT_VERTICAL:	return ("layout_vertical");
+	case FN_LAYOUT_HORIZONTAL:	return ("layout_horizontal");
+	case FN_SWAP_MAIN:		return ("swap_main");
+	case FN_SWAP_NEXT:		return ("swap_next");
+	case FN_SWAP_PREV:		return ("swap_prev");
+	case FN_MASTER_GROW:		return ("master_grow");
+	case FN_MASTER_SHRINK:		return ("master_shrink");
+	case FN_MASTER_ADD:		return ("master_add");
+	case FN_MASTER_DEL:		return ("master_del");
+	case FN_FLOAT_TOGGLE:		return ("float_toggle");
+	case FN_FULLSCREEN_TOGGLE:	return ("fullscreen_toggle");
+	case FN_MAXIMIZE_TOGGLE:	return ("maximize_toggle");
+	case FN_ICONIFY:		return ("iconify");
+	case FN_UNICONIFY:		return ("uniconify");
+	case FN_BAR_TOGGLE:		return ("bar_toggle");
+	case FN_BAR_TOGGLE_WS:		return ("bar_toggle");
+	case FN_WIND_DEL:		return ("close_win");
+	case FN_WIND_KILL:		return ("close_win");
+	case FN_QUIT:			return ("quit");
+	case FN_WS_NEXT:		return ("ws_next");
+	case FN_WS_PREV:		return ("ws_prev");
+	case FN_WS_PRIOR:		return ("ws_prior");
+	case FN_WS_N:
+		/* 1-based in libswm → 0-based for web handler. */
+		snprintf(abuf, abufsz, "ws_%d", bp->num - 1);
+		return (abuf);
+	case FN_MVWS_N:
+		snprintf(abuf, abufsz, "mvws_%d", bp->num - 1);
+		return (abuf);
+	case FN_SPAWN_CUSTOM:
+		if (bp->spawn_name &&
+		    strcmp(bp->spawn_name, "term") == 0)
+			return ("spawn_term");
+		return (NULL);
+	default:
+		return (NULL);
+	}
+}
+
+/*
+ * Send the keybind table to the browser.
+ *
+ * Walks the libswm binding RB tree, converts each KEYBIND entry to a
+ * {code, mod, action} triple using browser KeyboardEvent.code names
+ * and SWM_MOD_* modifier mask values.  The browser stores this table
+ * and uses it for data-driven key dispatch.
+ */
+static void
+send_keybinds(void)
+{
+	extern struct swm_binding_tree	 bindings;
+	struct swm_binding		*bp;
+	char				*buf, *p;
+	size_t				 bufsz = 16384;
+	int				 rem, n;
+	int				 first = 1;
+
+	if ((buf = malloc(bufsz)) == NULL)
+		return;
+
+	p = buf;
+	rem = (int)bufsz;
+
+	n = snprintf(p, rem, "{\"type\":\"keybinds\",\"bindings\":[");
+	if (n < 0 || n >= rem) { free(buf); return; }
+	p += n; rem -= n;
+
+	RB_FOREACH(bp, swm_binding_tree, &bindings) {
+		const char	*code, *action;
+		char		 abuf[64];
+
+		if (bp->type != KEYBIND)
+			continue;
+
+		code = keysym_to_code(bp->value);
+		if (code == NULL)
+			continue;
+
+		action = web_action_name(bp, abuf, sizeof(abuf));
+		if (action == NULL)
+			continue;
+
+		if (!first) {
+			if (rem < 2) break;
+			*p++ = ',';
+			rem--;
+		}
+		first = 0;
+
+		n = snprintf(p, rem,
+		    "{\"code\":\"%s\",\"mod\":%u,\"action\":\"%s\"}",
+		    code, bp->mod, action);
+		if (n < 0 || n >= rem) break;
+		p += n; rem -= n;
+	}
+
+	n = snprintf(p, rem, "]}");
+	if (n >= 0 && n < rem) {
+		p += n;
+		ctrl_queue(buf, (size_t)(p - buf));
+	}
+	free(buf);
 }
 
 /* --- Config protocol ----------------------------------------------------- */
@@ -893,6 +1075,7 @@ handle_config_set(const char *key, const char *value)
 	int	needs_layout = 0;
 	int	needs_bar = 0;
 	int	needs_config = 0;
+	int	needs_keybinds = 0;
 
 	/* --- Appearance --- */
 
@@ -1118,19 +1301,70 @@ handle_config_set(const char *key, const char *value)
 	/* --- Modkey (web-specific) --- */
 
 	} else if (strcmp(key, "modkey") == 0) {
+		uint16_t	newmod;
+
 		/*
 		 * Web backend only: Mod2/Mod3/Mod5 have no browser
 		 * key event mapping, so restrict to usable modifiers.
 		 */
-		if (strcmp(value, "Mod1") != 0 &&
-		    strcmp(value, "Mod4") != 0 &&
-		    strcmp(value, "Control") != 0) {
+		if (strcmp(value, "Mod1") == 0)
+			newmod = SWM_MOD_1;
+		else if (strcmp(value, "Mod4") == 0)
+			newmod = SWM_MOD_4;
+		else if (strcmp(value, "Control") == 0)
+			newmod = SWM_MOD_CONTROL;
+		else {
 			send_config_error(key,
 			    "must be Mod1, Mod4, or Control");
 			return;
 		}
+		update_modkey(newmod);
 		strlcpy(cfg_modkey, value, sizeof(cfg_modkey));
 		needs_config = 1;
+		needs_keybinds = 1;
+
+	/* --- Keybind customization --- */
+
+	} else if (strncmp(key, "bind[", 5) == 0) {
+		/*
+		 * bind[action_name] = MOD+key
+		 * Uses libswm's setconfbinding() for full spectrwm compat.
+		 */
+		char	 selector[64];
+		char	*emsg = NULL;
+		char	*end;
+
+		strlcpy(selector, key + 5, sizeof(selector));
+		end = strchr(selector, ']');
+		if (end == NULL) {
+			send_config_error(key, "missing ]");
+			return;
+		}
+		*end = '\0';
+
+		if (setconfbinding(SWM_ASOP_BASIC, selector, value, 0,
+		    &emsg) != 0) {
+			send_config_error(key, emsg ? emsg : "invalid binding");
+			free(emsg);
+			return;
+		}
+		free(emsg);
+		needs_keybinds = 1;
+
+	} else if (strcmp(key, "unbind") == 0) {
+		/*
+		 * unbind = MOD+key
+		 * Empty selector means unbind (remove binding for that key).
+		 */
+		char	*emsg = NULL;
+
+		if (setconfbinding(SWM_ASOP_BASIC, "", value, 0, &emsg) != 0) {
+			send_config_error(key, emsg ? emsg : "invalid key");
+			free(emsg);
+			return;
+		}
+		free(emsg);
+		needs_keybinds = 1;
 
 	/* --- Deprecated aliases --- */
 
@@ -1151,6 +1385,8 @@ handle_config_set(const char *key, const char *value)
 
 	if (needs_config)
 		send_config();
+	if (needs_keybinds)
+		send_keybinds();
 	if (needs_layout)
 		layout_dirty = 1;
 	if (needs_bar)
@@ -1444,6 +1680,28 @@ action_close_win(void)
 	 * pending-destroy queue and then recomputes layout.
 	 */
 	mark_dead(WEB_WIN(s->focus));
+}
+
+static void
+action_focus_main(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	/* Focus the first non-hidden window (master). */
+	w = TAILQ_FIRST(&s->r->ws->winlist);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_NEXT(w, entry);
+	if (w == NULL || w == s->focus)
+		return;
+
+	set_focus(s, w);
+	set_ws_focus(w->ws, w);
+	send_layout();
+	send_bar();
 }
 
 static void
@@ -2029,9 +2287,13 @@ handle_control_msg(const char *msg, size_t len)
 			action_focus_next();
 		else if (strcmp(action, "focus_prev") == 0)
 			action_focus_prev();
+		else if (strcmp(action, "focus_main") == 0)
+			action_focus_main();
 		else if (strcmp(action, "cycle_layout") == 0)
 			action_cycle_layout();
-		else if (strcmp(action, "close_win") == 0)
+		else if (strcmp(action, "close_win") == 0 ||
+		    strcmp(action, "wind_del") == 0 ||
+		    strcmp(action, "wind_kill") == 0)
 			action_close_win();
 		else if (strcmp(action, "swap_main") == 0)
 			action_swap_main();
@@ -2145,8 +2407,9 @@ callback_control(struct lws *wsi, enum lws_callback_reasons reason,
 		}
 		warnx("control WebSocket connected");
 		ctrl_wsi = wsi;
-		/* Send config, then initial layout. */
+		/* Send config and keybinds, then initial layout. */
 		send_config();
+		send_keybinds();
 		layout_dirty = 1;
 		break;
 
@@ -2594,6 +2857,29 @@ main(int argc, char **argv)
 		errx(1, "swm_init failed");
 
 	/*
+	 * Override spectrwm keybindings for the web backend.
+	 * - Mod+Q: close window (spectrwm: restart)
+	 * - Mod+Shift+Q: close window (spectrwm: quit)
+	 * - Mod+T: layout_vertical (spectrwm: float_toggle)
+	 * - Mod+Y: layout_horizontal (spectrwm: unbound)
+	 * - Mod+F: float_toggle (spectrwm: search_win)
+	 */
+	{
+		extern uint16_t	 mod_key;
+
+		setbinding(mod_key, KEYBIND, SWM_XK_q, 0,
+		    FN_WIND_DEL, 0, NULL);
+		setbinding(mod_key | SWM_MOD_SHIFT, KEYBIND, SWM_XK_q, 0,
+		    FN_WIND_DEL, 0, NULL);
+		setbinding(mod_key, KEYBIND, SWM_XK_t, 0,
+		    FN_LAYOUT_VERTICAL, 0, NULL);
+		setbinding(mod_key, KEYBIND, 0x79 /* y */, 0,
+		    FN_LAYOUT_HORIZONTAL, 0, NULL);
+		setbinding(mod_key, KEYBIND, SWM_XK_f, 0,
+		    FN_FLOAT_TOGGLE, 0, NULL);
+	}
+
+	/*
 	 * Configure bar and workspace settings to match spectrwm defaults.
 	 * Do NOT set bar_format — leave it NULL so bar_fmt() builds the
 	 * same default format string spectrwm uses:
@@ -2718,11 +3004,14 @@ main(int argc, char **argv)
 				/*
 				 * Parse "key = value" or "key=value".
 				 * Also handle "key =" with empty value.
+				 * The key pattern includes brackets for
+				 * bind[action] syntax.
 				 */
-				if (sscanf(line, " %63[a-z_] = %255[^\n]",
+				if (sscanf(line, " %63[]a-z_0-9[] = %255[^\n]",
 				    ckey, cval) == 2) {
 					handle_config_set(ckey, cval);
-				} else if (sscanf(line, " %63[a-z_] =",
+				} else if (sscanf(line,
+				    " %63[]a-z_0-9[] =",
 				    ckey) == 1 && strchr(line, '=')) {
 					handle_config_set(ckey, "");
 				}

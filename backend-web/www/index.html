@@ -376,6 +376,9 @@ function connectControl() {
 		case 'bar':
 			handleBar(msg);
 			break;
+		case 'keybinds':
+			handleKeybinds(msg);
+			break;
 		case 'hide':
 			handleHide(msg);
 			break;
@@ -721,6 +724,25 @@ function isModKey(ev) {
 	}
 }
 
+/* --- Keybind table from server ------------------------------------------- */
+
+/*
+ * Keybind map: "mod:code" -> action string.
+ * mod is the SWM_MOD_* bitmask from the server's binding table.
+ * code is the KeyboardEvent.code string (e.g. "KeyJ", "Enter").
+ * Populated by handleKeybinds() on connect and after config changes.
+ */
+var keybindMap = {};
+
+function handleKeybinds(msg) {
+	keybindMap = {};
+	if (!Array.isArray(msg.bindings)) return;
+	msg.bindings.forEach(function(b) {
+		if (b.code && b.action !== undefined && b.mod !== undefined)
+			keybindMap[b.mod + ':' + b.code] = b.action;
+	});
+}
+
 /* --- Uniconify picker (replaces dmenu in web backend) -------------------- */
 
 function hideUniconify() {
@@ -758,12 +780,22 @@ function handleUniconifyList(msg) {
 	overlay.style.display = 'block';
 }
 
-/* --- Keybind handling (Mod from server config, default Alt) --------------- */
+/* --- Keybind handling ----------------------------------------------------- */
 
+/*
+ * Data-driven keybind dispatch.
+ *
+ * On connect, the server sends the full keybind table as a "keybinds"
+ * message (from libswm's binding tree).  The browser builds a lookup
+ * map: "mod:code" -> action.  On keydown, compute the modifier mask
+ * from the KeyboardEvent flags (same SWM_MOD_* values the server uses),
+ * look up the action, and dispatch.
+ *
+ * Browser-only actions (Escape, toolbar toggle, help toggle) are
+ * hardcoded — they don't involve the server.
+ */
 document.addEventListener('keydown', function(ev) {
-	var handled = true;
-
-	/* Escape closes any open overlay. */
+	/* Escape always handled: close overlays. */
 	if (ev.key === 'Escape') {
 		var uniconify = document.getElementById('uniconify-overlay');
 		var wasVisible = helpVisible ||
@@ -777,179 +809,36 @@ document.addEventListener('keydown', function(ev) {
 		return;
 	}
 
-	/* All keybinds require the configured mod key. */
-	if (!isModKey(ev)) return;
+	/* Browser-only: toolbar toggle (Mod+`) */
+	if (!ev.shiftKey && ev.code === 'Backquote' && isModKey(ev)) {
+		toggleToolbar();
+		ev.preventDefault();
+		ev.stopPropagation();
+		return;
+	}
 
-	/*
-	 * Mod+Shift: secondary actions.
-	 * Matches spectrwm MOD+Shift+key bindings.
-	 */
-	if (ev.shiftKey) {
-		switch (ev.code) {
-		case 'Enter':
-			sendAction('spawn_term');
-			break;
-		case 'KeyQ':
-			sendAction('close_win');
-			break;
-		case 'KeyJ':
-			sendAction('swap_next');
-			break;
-		case 'KeyK':
-			sendAction('swap_prev');
-			break;
-		case 'KeyE':
-			sendAction('fullscreen_toggle');
-			break;
-		case 'KeyW':
-			sendAction('uniconify');
-			break;
-		case 'Digit1':
-			sendAction('mvws_0');
-			break;
-		case 'Digit2':
-			sendAction('mvws_1');
-			break;
-		case 'Digit3':
-			sendAction('mvws_2');
-			break;
-		case 'Digit4':
-			sendAction('mvws_3');
-			break;
-		case 'Digit5':
-			sendAction('mvws_4');
-			break;
-		case 'Digit6':
-			sendAction('mvws_5');
-			break;
-		case 'Digit7':
-			sendAction('mvws_6');
-			break;
-		case 'Digit8':
-			sendAction('mvws_7');
-			break;
-		case 'Digit9':
-			sendAction('mvws_8');
-			break;
-		case 'Digit0':
-			sendAction('mvws_9');
-			break;
-		default:
-			handled = false;
-			break;
-		}
-		if (handled) {
-			ev.preventDefault();
-			ev.stopPropagation();
-		}
+	/* Browser-only: help toggle (Mod+?) */
+	if (ev.key === '?' && isModKey(ev)) {
+		toggleHelp();
+		ev.preventDefault();
+		ev.stopPropagation();
 		return;
 	}
 
 	/*
-	 * Mod (Alt) without Shift: primary keybinds.
-	 * Matches spectrwm MOD+key defaults.
+	 * Data-driven lookup.
+	 * Compute the modifier mask matching SWM_MOD_* values:
+	 *   Shift=1, Control=4, Mod1/Alt=8, Mod4/Super=64
 	 */
-	switch (ev.code) {
-	case 'Enter':
-		sendAction('swap_main');
-		break;
-	case 'KeyQ':
-		sendAction('close_win');
-		break;
-	case 'KeyJ':
-		sendAction('focus_next');
-		break;
-	case 'KeyK':
-		sendAction('focus_prev');
-		break;
-	case 'KeyM':
-		sendAction('swap_main');
-		break;
-	case 'Space':
-		sendAction('cycle_layout');
-		break;
-	case 'KeyH':
-		sendAction('master_shrink');
-		break;
-	case 'KeyL':
-		sendAction('master_grow');
-		break;
-	case 'Comma':
-		sendAction('master_add');
-		break;
-	case 'Period':
-		sendAction('master_del');
-		break;
-	case 'KeyT':
-		sendAction('layout_vertical');
-		break;
-	case 'KeyY':
-		sendAction('layout_horizontal');
-		break;
-	case 'KeyF':
-		sendAction('float_toggle');
-		break;
-	case 'KeyE':
-		sendAction('maximize_toggle');
-		break;
-	case 'KeyW':
-		sendAction('iconify');
-		break;
-	case 'KeyB':
-		sendAction('bar_toggle');
-		break;
-	case 'KeyA':
-		sendAction('ws_prior');
-		break;
-	case 'ArrowRight':
-		sendAction('ws_next');
-		break;
-	case 'ArrowLeft':
-		sendAction('ws_prev');
-		break;
-	case 'Backquote':
-		toggleToolbar();
-		break;
-	case 'Slash':
-		if (ev.key === '?') toggleHelp();
-		else handled = false;
-		break;
-	case 'Digit1':
-		sendAction('ws_0');
-		break;
-	case 'Digit2':
-		sendAction('ws_1');
-		break;
-	case 'Digit3':
-		sendAction('ws_2');
-		break;
-	case 'Digit4':
-		sendAction('ws_3');
-		break;
-	case 'Digit5':
-		sendAction('ws_4');
-		break;
-	case 'Digit6':
-		sendAction('ws_5');
-		break;
-	case 'Digit7':
-		sendAction('ws_6');
-		break;
-	case 'Digit8':
-		sendAction('ws_7');
-		break;
-	case 'Digit9':
-		sendAction('ws_8');
-		break;
-	case 'Digit0':
-		sendAction('ws_9');
-		break;
-	default:
-		handled = false;
-		break;
-	}
+	var mod = 0;
+	if (ev.shiftKey) mod |= 1;	/* SWM_MOD_SHIFT */
+	if (ev.ctrlKey) mod |= 4;	/* SWM_MOD_CONTROL */
+	if (ev.altKey) mod |= 8;	/* SWM_MOD_1 */
+	if (ev.metaKey) mod |= 64;	/* SWM_MOD_4 */
 
-	if (handled) {
+	var action = keybindMap[mod + ':' + ev.code];
+	if (action) {
+		sendAction(action);
 		ev.preventDefault();
 		ev.stopPropagation();
 	}

@@ -37,7 +37,7 @@
 #define WEB_DEFAULT_WIDTH	1920
 #define WEB_DEFAULT_HEIGHT	1080
 #define WEB_OUTBUF_SIZE		65536
-#define WEB_CTRLBUF_SIZE	8192
+#define WEB_CTRLBUF_SIZE	16384
 
 /* --- Backend structs (embed swm_* as first member) ----------------------- */
 
