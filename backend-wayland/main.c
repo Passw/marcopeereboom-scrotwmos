@@ -24,7 +24,10 @@
 
 #include "wl.h"
 
+#include <linux/input-event-codes.h>
+
 #include <err.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,6 +134,21 @@ static struct wl_listener new_xdg_decoration_listener;
 static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
 
 static struct wl_event_source	*bar_timer;
+
+/* --- dmenu search state ---------------------------------------------------- */
+
+enum search_action {
+	SEARCH_NONE,
+	SEARCH_NAME_WORKSPACE,
+	SEARCH_WIN,
+	SEARCH_WORKSPACE
+};
+
+static enum search_action	 search_resp_action = SEARCH_NONE;
+static int			 search_resp_fd = -1;
+static pid_t			 search_pid = -1;
+static struct wl_event_source	*search_event_source;
+static struct wl_event_source	*search_timer;
 
 /* --- Bar timer ----------------------------------------------------------- */
 
@@ -2094,6 +2112,364 @@ action_restart(void)
 }
 
 /*
+ * Simulate a middle mouse button click (press + release).
+ */
+static void
+action_button2(void)
+{
+	struct timespec	ts;
+	uint32_t	tm;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	tm = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+
+	wlr_seat_pointer_notify_button(seat, tm, BTN_MIDDLE,
+	    WL_POINTER_BUTTON_STATE_PRESSED);
+	wlr_seat_pointer_notify_button(seat, tm, BTN_MIDDLE,
+	    WL_POINTER_BUTTON_STATE_RELEASED);
+	wlr_seat_pointer_notify_frame(seat);
+}
+
+/* --- dmenu search ---------------------------------------------------------
+ *
+ * Fork/exec a dmenu-like program, feed it a list of choices on its
+ * stdin, and read its selection back asynchronously from the wayland
+ * event loop.  This mirrors the X11 backend's spawn_select()/
+ * search_do_resp() pipe dance, but uses wl_event_loop_add_fd() instead
+ * of a SIGCHLD/SIGIO-driven read.
+ */
+
+/* Fallback argv when no "search"/"name_workspace" spawn is configured. */
+static char *const	 search_fallback_argv[] = { "dmenu", NULL };
+
+/*
+ * search_do_name_workspace: set (or clear) the current workspace's name.
+ */
+static void
+search_do_name_workspace(const char *name)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+
+	r = s->r;
+	if (r == NULL || r->ws == NULL)
+		return;
+
+	free(r->ws->name);
+	r->ws->name = strdup(name);
+	if (r->ws->name == NULL)
+		warn("search: strdup");
+
+	bar_update();
+}
+
+/*
+ * search_do_search_win: focus the managed window whose index matches
+ * the leading integer in resp ("idx: title [class]").
+ */
+static void
+search_do_search_win(const char *resp)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	int			 idx, target;
+
+	if (sscanf(resp, "%d:", &target) != 1)
+		return;
+
+	idx = 0;
+	TAILQ_FOREACH(w, &s->managed, manage_entry) {
+		if (HIDDEN(w))
+			continue;
+		if (idx == target) {
+			if (w->ws != NULL && s->r != NULL &&
+			    w->ws != s->r->ws)
+				action_ws(w->ws->idx);
+			focus_view(WL_WIN(w));
+			do_stack();
+			return;
+		}
+		idx++;
+	}
+}
+
+/*
+ * search_do_search_workspace: switch to the workspace numbered by the
+ * leading integer in resp ("idx: name").
+ */
+static void
+search_do_search_workspace(const char *resp)
+{
+	int	target;
+
+	if (sscanf(resp, "%d:", &target) != 1)
+		return;
+	target--;	/* 1-indexed display to 0-indexed */
+
+	if (target >= 0)
+		action_ws(target);
+}
+
+/*
+ * search_cleanup: tear down all search state (event sources, pipe, timer).
+ */
+static void
+search_cleanup(void)
+{
+	if (search_timer != NULL) {
+		wl_event_source_remove(search_timer);
+		search_timer = NULL;
+	}
+	if (search_event_source != NULL) {
+		wl_event_source_remove(search_event_source);
+		search_event_source = NULL;
+	}
+	if (search_resp_fd != -1) {
+		close(search_resp_fd);
+		search_resp_fd = -1;
+	}
+	search_pid = -1;
+	search_resp_action = SEARCH_NONE;
+}
+
+/*
+ * search_timeout_handler: kill a hung search child after 30 seconds.
+ */
+static int
+search_timeout_handler(void *data)
+{
+	(void)data;
+
+	if (search_pid > 0)
+		kill(search_pid, SIGTERM);
+
+	search_cleanup();
+	return (0);
+}
+
+/*
+ * search_resp_handler: wayland event loop callback fired when the
+ * search child's stdout becomes readable.  Reads one response, strips
+ * the trailing newline, dispatches on search_resp_action, and tears
+ * down the pipe/event source either way (dmenu writes one line and
+ * exits).
+ */
+static int
+search_resp_handler(int fd, uint32_t mask, void *data)
+{
+	char	buf[256];
+	ssize_t	n;
+
+	(void)mask;
+	(void)data;
+
+	n = read(fd, buf, sizeof(buf) - 1);
+	if (n > 0) {
+		buf[n] = '\0';
+		if (buf[n - 1] == '\n')
+			buf[--n] = '\0';
+
+		if (n > 0) {
+			switch (search_resp_action) {
+			case SEARCH_NAME_WORKSPACE:
+				search_do_name_workspace(buf);
+				break;
+			case SEARCH_WIN:
+				search_do_search_win(buf);
+				break;
+			case SEARCH_WORKSPACE:
+				search_do_search_workspace(buf);
+				break;
+			case SEARCH_NONE:
+			default:
+				break;
+			}
+		}
+	}
+
+	search_cleanup();
+	return (0);
+}
+
+/*
+ * search_start: fork/exec the spawn program named "spawn_name" (falling
+ * back to a bare "dmenu" invocation if it isn't configured), wire its
+ * stdout up to search_resp_handler() via the wayland event loop, and
+ * hand back the write end of its stdin so the caller can feed it a
+ * list of choices.  Returns 0 on success, -1 on failure (and resets
+ * search_resp_action).
+ */
+static int
+search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
+{
+	struct spawn_prog	*sp;
+	struct wl_event_loop	*loop;
+	char *const		*argv;
+	pid_t			 pid;
+
+	if (search_event_source != NULL) {
+		search_resp_action = SEARCH_NONE;
+		return (-1);	/* a search is already in progress */
+	}
+
+	sp = spawn_find(spawn_name);
+	argv = sp != NULL ? sp->argv : search_fallback_argv;
+
+	if (pipe2(stdin_pipe, O_CLOEXEC) == -1) {
+		warn("search: pipe2");
+		search_resp_action = SEARCH_NONE;
+		return (-1);
+	}
+	if (pipe2(stdout_pipe, O_CLOEXEC) == -1) {
+		warn("search: pipe2");
+		close(stdin_pipe[0]);
+		close(stdin_pipe[1]);
+		search_resp_action = SEARCH_NONE;
+		return (-1);
+	}
+
+	pid = fork();
+	if (pid < 0) {
+		warn("search: fork");
+		close(stdin_pipe[0]);
+		close(stdin_pipe[1]);
+		close(stdout_pipe[0]);
+		close(stdout_pipe[1]);
+		search_resp_action = SEARCH_NONE;
+		return (-1);
+	}
+
+	if (pid == 0) {
+		/* Child. */
+		setsid();
+		if (dup2(stdin_pipe[0], STDIN_FILENO) == -1)
+			_exit(1);
+		if (dup2(stdout_pipe[1], STDOUT_FILENO) == -1)
+			_exit(1);
+		close(stdin_pipe[0]);
+		close(stdin_pipe[1]);
+		close(stdout_pipe[0]);
+		close(stdout_pipe[1]);
+		execvp(argv[0], argv);
+		_exit(1);
+	}
+
+	/* Parent. */
+	close(stdin_pipe[0]);
+	close(stdout_pipe[1]);
+
+	search_resp_fd = stdout_pipe[0];
+	search_pid = pid;
+
+	loop = wl_display_get_event_loop(wl_dpy);
+	search_event_source = wl_event_loop_add_fd(loop, search_resp_fd,
+	    WL_EVENT_READABLE, search_resp_handler, NULL);
+	if (search_event_source == NULL) {
+		warnx("search: wl_event_loop_add_fd failed");
+		close(stdin_pipe[1]);
+		close(search_resp_fd);
+		search_resp_fd = -1;
+		search_pid = -1;
+		search_resp_action = SEARCH_NONE;
+		return (-1);
+	}
+
+	/* Kill hung search children after 30 seconds. */
+	search_timer = wl_event_loop_add_timer(loop,
+	    search_timeout_handler, NULL);
+	if (search_timer != NULL)
+		wl_event_source_timer_update(search_timer, 30000);
+
+	return (0);
+}
+
+/*
+ * action_name_workspace: interactive workspace naming via dmenu.  The
+ * child gets no list (the user types the name), so just close its
+ * stdin immediately.
+ */
+static void
+action_name_workspace(void)
+{
+	int	stdin_pipe[2], stdout_pipe[2];
+
+	search_resp_action = SEARCH_NAME_WORKSPACE;
+	if (search_start("name_workspace", stdin_pipe, stdout_pipe) < 0)
+		return;
+
+	close(stdin_pipe[1]);
+}
+
+/*
+ * action_search_win: list all managed windows via dmenu and focus the
+ * one selected.
+ */
+static void
+action_search_win(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	int			 stdin_pipe[2], stdout_pipe[2];
+	FILE			*f;
+	int			 idx = 0;
+
+	search_resp_action = SEARCH_WIN;
+	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+		return;
+
+	f = fdopen(stdin_pipe[1], "w");
+	if (f == NULL) {
+		warn("search: fdopen");
+		close(stdin_pipe[1]);
+		return;
+	}
+
+	TAILQ_FOREACH(w, &s->managed, manage_entry) {
+		if (HIDDEN(w))
+			continue;
+		fprintf(f, "%d: %s [%s]\n", idx,
+		    w->win_name ? w->win_name : "(untitled)",
+		    w->class_name ? w->class_name : "");
+		idx++;
+	}
+	fclose(f);
+}
+
+/*
+ * action_search_workspace: list all workspaces via dmenu and switch to
+ * the one selected.
+ */
+static void
+action_search_workspace(void)
+{
+	extern int		 workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	int			 stdin_pipe[2], stdout_pipe[2];
+	FILE			*f;
+	int			 i;
+
+	search_resp_action = SEARCH_WORKSPACE;
+	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+		return;
+
+	f = fdopen(stdin_pipe[1], "w");
+	if (f == NULL) {
+		warn("search: fdopen");
+		close(stdin_pipe[1]);
+		return;
+	}
+
+	for (i = 0; i < workspace_limit; i++) {
+		ws = workspace_lookup(s, i);
+		fprintf(f, "%d%s%s\n", i + 1,
+		    (ws != NULL && ws->name != NULL) ? ": " : "",
+		    (ws != NULL && ws->name != NULL) ? ws->name : "");
+	}
+	fclose(f);
+}
+
+/*
  * Dispatch a libswm binding action.
  */
 static bool
@@ -2178,9 +2554,10 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_RESTART_OF_DAY:		action_restart(); break;
 	case FN_SPAWN_CUSTOM:		action_spawn_custom(bp->spawn_name); break;
 	/* FN_FOCUS: pointer-follows-focus is handled by cursor motion. */
-	/* FN_BUTTON: mouse button simulation, not yet implemented. */
-	/* FN_NAME_WORKSPACE, FN_SEARCH_WIN, FN_SEARCH_WORKSPACE: */
-	/*   require dmenu integration, not yet implemented. */
+	case FN_BUTTON2:		action_button2(); break;
+	case FN_NAME_WORKSPACE:	action_name_workspace(); break;
+	case FN_SEARCH_WIN:		action_search_win(); break;
+	case FN_SEARCH_WORKSPACE:	action_search_workspace(); break;
 	case FN_INVALID:
 	default:
 		return (false);
@@ -3907,6 +4284,9 @@ main(int argc, char **argv)
 	}
 
 	wlr_log_init(WLR_ERROR, NULL);
+
+	/* Auto-reap child processes (spawned programs, dmenu search). */
+	signal(SIGCHLD, SIG_IGN);
 
 	/* Initialize libswm. */
 	ctx = swm_init(NULL, NULL, NULL);
