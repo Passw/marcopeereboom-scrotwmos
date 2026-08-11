@@ -1,0 +1,568 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * XWayland support for the scrotwmos Wayland backend.
+ *
+ * Handles X11 clients running under XWayland: surface lifecycle,
+ * geometry management, and integration with the libswm tiling engine.
+ *
+ * Required main.c changes for integration:
+ *   1. Store wlr_compositor_create() return value in a local variable.
+ *   2. Call xwayland_setup(wl_dpy, compositor) after seat creation.
+ *   3. Call xwayland_cleanup() before wl_display_destroy().
+ *   4. Make do_stack() and focus_view() non-static (prototypes in wl.h).
+ *   5. Make do_stack() type-aware: check ww->is_xwayland and call
+ *      wlr_xwayland_surface_configure() instead of wlr_xdg_toplevel_set_size
+ *      + wlr_xdg_toplevel_set_tiled for XWayland windows.
+ *   6. Make focus_view() type-aware: use wl_win_surface() for surface
+ *      access, wlr_xwayland_surface_activate() for XWayland activation
+ *      instead of wlr_xdg_toplevel_set_activated().
+ *   7. Make action_close_win() type-aware: call
+ *      wlr_xwayland_surface_close() for XWayland windows.
+ */
+
+#include "wl.h"
+
+#include <err.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* --- Globals ------------------------------------------------------------- */
+
+struct wlr_xwayland		*xwayland;
+
+static struct wl_listener	 xwayland_ready_listener;
+static struct wl_listener	 xwayland_new_surface_listener;
+
+static int			 xw_next_handle = 0x10000;
+
+/* --- Forward declarations ------------------------------------------------ */
+
+static void	xwayland_surface_associate(struct wl_listener *, void *);
+static void	xwayland_surface_dissociate(struct wl_listener *, void *);
+static void	xwayland_surface_destroy(struct wl_listener *, void *);
+static void	xwayland_surface_map(struct wl_listener *, void *);
+static void	xwayland_surface_unmap(struct wl_listener *, void *);
+static void	xwayland_surface_request_configure(struct wl_listener *, void *);
+static void	xwayland_surface_set_title(struct wl_listener *, void *);
+static void	xwayland_surface_set_class(struct wl_listener *, void *);
+
+/* --- Helpers ------------------------------------------------------------- */
+
+/*
+ * Map X11 _NET_WM_WINDOW_TYPE to SWM_WT_* flags.
+ */
+static uint32_t
+xwayland_win_type(struct wlr_xwayland_surface *xsurface)
+{
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DIALOG))
+		return (SWM_WT_DIALOG);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY))
+		return (SWM_WT_UTILITY);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR))
+		return (SWM_WT_TOOLBAR);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH))
+		return (SWM_WT_SPLASH);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DOCK))
+		return (SWM_WT_DOCK);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_NOTIFICATION))
+		return (SWM_WT_NOTIFICATION);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DESKTOP))
+		return (SWM_WT_DESKTOP);
+	return (SWM_WT_NORMAL);
+}
+
+/*
+ * Determine if an XWayland surface should float.
+ * Dialogs, transients, override_redirect, modals, utilities, splashes,
+ * toolbars, and fixed-size windows all float.
+ */
+static bool
+xwayland_should_float(struct wlr_xwayland_surface *xsurface)
+{
+	if (xsurface->override_redirect)
+		return (true);
+	if (xsurface->parent != NULL)
+		return (true);
+	if (xsurface->modal)
+		return (true);
+
+	/* Fixed size: min == max. */
+	if (xsurface->size_hints != NULL &&
+	    (xsurface->size_hints->flags &
+	    (XCB_ICCCM_SIZE_HINT_P_MIN_SIZE |
+	    XCB_ICCCM_SIZE_HINT_P_MAX_SIZE)) ==
+	    (XCB_ICCCM_SIZE_HINT_P_MIN_SIZE |
+	    XCB_ICCCM_SIZE_HINT_P_MAX_SIZE) &&
+	    xsurface->size_hints->min_width ==
+	    xsurface->size_hints->max_width &&
+	    xsurface->size_hints->min_height ==
+	    xsurface->size_hints->max_height)
+		return (true);
+
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DIALOG))
+		return (true);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY))
+		return (true);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH))
+		return (true);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR))
+		return (true);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DOCK))
+		return (true);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_NOTIFICATION))
+		return (true);
+	if (wlr_xwayland_surface_has_window_type(xsurface,
+	    WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DESKTOP))
+		return (true);
+
+	return (false);
+}
+
+/*
+ * Set ICCCM input model fields on the swm_win.
+ */
+static void
+xwayland_set_input_model(struct wl_win *ww,
+    struct wlr_xwayland_surface *xsurface)
+{
+	enum wlr_xwayland_icccm_input_model	model;
+
+	model = wlr_xwayland_surface_icccm_input_model(xsurface);
+	switch (model) {
+	case WLR_ICCCM_INPUT_MODEL_NONE:
+		ww->w.accepts_focus = false;
+		ww->w.take_focus = false;
+		break;
+	case WLR_ICCCM_INPUT_MODEL_PASSIVE:
+		ww->w.accepts_focus = true;
+		ww->w.take_focus = false;
+		break;
+	case WLR_ICCCM_INPUT_MODEL_LOCAL:
+		ww->w.accepts_focus = true;
+		ww->w.take_focus = true;
+		break;
+	case WLR_ICCCM_INPUT_MODEL_GLOBAL:
+		ww->w.accepts_focus = false;
+		ww->w.take_focus = true;
+		break;
+	}
+}
+
+/* --- XWayland ready ------------------------------------------------------ */
+
+static void
+xwayland_ready_handler(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+
+	wlr_xwayland_set_seat(xwayland, seat);
+
+	if (setenv("DISPLAY", xwayland->display_name, true) == -1)
+		warn("setenv DISPLAY");
+
+	warnx("XWayland ready on %s", xwayland->display_name);
+}
+
+/* --- New XWayland surface ------------------------------------------------ */
+
+static void
+xwayland_new_surface_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xwayland_surface	*xsurface = data;
+	struct wl_win			*ww;
+
+	(void)listener;
+
+	ww = calloc(1, sizeof(*ww));
+	if (ww == NULL)
+		err(1, "calloc wl_win (xwayland)");
+
+	ww->xwayland_surface = xsurface;
+	ww->is_xwayland = true;
+	ww->w.handle = (uint64_t)(++xw_next_handle);
+
+	/* Surface lifecycle: associate binds the wlr_surface. */
+	ww->associate.notify = xwayland_surface_associate;
+	wl_signal_add(&xsurface->events.associate, &ww->associate);
+
+	ww->dissociate.notify = xwayland_surface_dissociate;
+	wl_signal_add(&xsurface->events.dissociate, &ww->dissociate);
+
+	ww->destroy.notify = xwayland_surface_destroy;
+	wl_signal_add(&xsurface->events.destroy, &ww->destroy);
+
+	/* Configure requests can arrive before map. */
+	ww->request_configure.notify = xwayland_surface_request_configure;
+	wl_signal_add(&xsurface->events.request_configure,
+	    &ww->request_configure);
+
+	/* Property change notifications. */
+	ww->set_title.notify = xwayland_surface_set_title;
+	wl_signal_add(&xsurface->events.set_title, &ww->set_title);
+
+	ww->set_class.notify = xwayland_surface_set_class;
+	wl_signal_add(&xsurface->events.set_class, &ww->set_class);
+}
+
+/* --- Associate / dissociate ---------------------------------------------- */
+
+/*
+ * Associate: the wlr_surface is now valid.
+ * Set up map/unmap listeners on the underlying wlr_surface.
+ */
+static void
+xwayland_surface_associate(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, associate);
+
+	ww->map.notify = xwayland_surface_map;
+	wl_signal_add(&ww->xwayland_surface->surface->events.map, &ww->map);
+
+	ww->unmap.notify = xwayland_surface_unmap;
+	wl_signal_add(&ww->xwayland_surface->surface->events.unmap,
+	    &ww->unmap);
+}
+
+/*
+ * Dissociate: the wlr_surface is no longer valid.
+ * Remove map/unmap listeners added in associate.
+ */
+static void
+xwayland_surface_dissociate(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, dissociate);
+
+	wl_list_remove(&ww->map.link);
+	wl_list_remove(&ww->unmap.link);
+}
+
+/* --- Surface map --------------------------------------------------------- */
+
+static void
+xwayland_surface_map(struct wl_listener *listener, void *data)
+{
+	struct wl_win			*ww;
+	struct wlr_xwayland_surface	*xsurface;
+	struct swm_screen		*s = &wscr.base;
+	struct swm_workspace		*ws;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, map);
+	xsurface = ww->xwayland_surface;
+
+	ww->w.mapped = true;
+	ww->w.main = &ww->w;
+	ww->w.can_delete = true;
+
+	/* ICCCM input model. */
+	xwayland_set_input_model(ww, xsurface);
+
+	/* Fill class/instance/title from X11 properties. */
+	free(ww->w.class_name);
+	ww->w.class_name = strdupsafe(xsurface->class);
+	free(ww->w.instance_name);
+	ww->w.instance_name = strdupsafe(xsurface->instance);
+	free(ww->w.win_name);
+	ww->w.win_name = strdupsafe(xsurface->title);
+
+	/* Determine window type. */
+	ww->w.type = xwayland_win_type(xsurface);
+
+	/*
+	 * Override-redirect windows are unmanaged.
+	 * Show them at their requested position; do not tile.
+	 */
+	if (xsurface->override_redirect) {
+		ww->scene_tree = wlr_scene_subsurface_tree_create(
+		    &scene->tree, xsurface->surface);
+		if (ww->scene_tree == NULL)
+			return;
+		ww->scene_tree->node.data = ww;
+		wlr_scene_node_set_position(&ww->scene_tree->node,
+		    xsurface->x, xsurface->y);
+		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+
+		if (wlr_xwayland_surface_override_redirect_wants_focus(
+		    xsurface)) {
+			struct wlr_keyboard	*kb;
+
+			wlr_xwayland_surface_activate(xsurface, true);
+			kb = wlr_seat_get_keyboard(seat);
+			if (kb != NULL)
+				wlr_seat_keyboard_notify_enter(seat,
+				    xsurface->surface, kb->keycodes,
+				    kb->num_keycodes, &kb->modifiers);
+		}
+		return;
+	}
+
+	/* Floating quirk for dialogs, transients, fixed-size. */
+	if (xwayland_should_float(xsurface))
+		ww->w.quirks |= SWM_Q_FLOAT;
+
+	if (s->r == NULL || s->r->ws == NULL) {
+		warnx("xwayland surface mapped with no active output");
+		return;
+	}
+
+	ws = s->r->ws;
+	ww->w.ws = ws;
+	ww->w.s = s;
+
+	/* Insert into workspace winlist and managed list. */
+	TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
+	TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
+	s->managed_count++;
+
+	/* Insert into focus MRU and priority lists. */
+	if (s->focus != NULL) {
+		struct swm_win	*fw = TAILQ_FIRST(&s->fl);
+		if (fw != NULL)
+			TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w, focus_entry);
+		else
+			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
+		fw = TAILQ_FIRST(&s->priority);
+		if (fw != NULL)
+			TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
+			    priority_entry);
+		else
+			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
+			    priority_entry);
+	} else {
+		TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
+		TAILQ_INSERT_HEAD(&s->priority, &ww->w, priority_entry);
+	}
+
+	/* Scene tree for the raw wlr_surface. */
+	ww->scene_tree = wlr_scene_subsurface_tree_create(tile_tree,
+	    xsurface->surface);
+	if (ww->scene_tree == NULL) {
+		TAILQ_REMOVE(&ws->winlist, &ww->w, entry);
+		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+		ww->w.ws = NULL;
+		ww->w.mapped = false;
+		return;
+	}
+	ww->scene_tree->node.data = ww;
+
+	do_stack();
+	if (ww->w.accepts_focus)
+		focus_view(ww);
+}
+
+/* --- Surface unmap ------------------------------------------------------- */
+
+static void
+xwayland_surface_unmap(struct wl_listener *listener, void *data)
+{
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*next;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, unmap);
+
+	ww->w.mapped = false;
+
+	/* Tear down scene tree. */
+	if (ww->scene_tree != NULL) {
+		wlr_scene_node_destroy(&ww->scene_tree->node);
+		ww->scene_tree = NULL;
+	}
+
+	/*
+	 * Override-redirect: not in any lists.
+	 * Restore keyboard to the previously focused managed window.
+	 */
+	if (ww->w.ws == NULL) {
+		if (s->focus != NULL) {
+			struct wl_win		*fw = WL_WIN(s->focus);
+			struct wlr_keyboard	*kb;
+
+			kb = wlr_seat_get_keyboard(seat);
+			if (kb != NULL)
+				wlr_seat_keyboard_notify_enter(seat,
+				    wl_win_surface(fw), kb->keycodes,
+				    kb->num_keycodes, &kb->modifiers);
+		}
+		return;
+	}
+
+	/* Remove from iconified list if present. */
+	if (HIDDEN(&ww->w)) {
+		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+	}
+
+	/* Focus the next window if this was focused. */
+	if (s->focus == &ww->w) {
+		next = get_focus_other(&ww->w);
+		if (next != NULL)
+			focus_view(WL_WIN(next));
+		else {
+			s->focus = NULL;
+			wlr_seat_keyboard_notify_clear_focus(seat);
+		}
+	}
+
+	TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+	s->managed_count--;
+
+	ww->w.ws = NULL;
+
+	do_stack();
+}
+
+/* --- Surface destroy ----------------------------------------------------- */
+
+static void
+xwayland_surface_destroy(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, destroy);
+
+	wl_list_remove(&ww->associate.link);
+	wl_list_remove(&ww->dissociate.link);
+	wl_list_remove(&ww->destroy.link);
+	wl_list_remove(&ww->request_configure.link);
+	wl_list_remove(&ww->set_title.link);
+	wl_list_remove(&ww->set_class.link);
+
+	free(ww->w.win_name);
+	free(ww->w.class_name);
+	free(ww->w.instance_name);
+	free(ww);
+}
+
+/* --- Request configure --------------------------------------------------- */
+
+static void
+xwayland_surface_request_configure(struct wl_listener *listener, void *data)
+{
+	struct wl_win				*ww;
+	struct wlr_xwayland_surface_configure_event *ev = data;
+
+	ww = wl_container_of(listener, ww, request_configure);
+
+	/*
+	 * Unmanaged (OR) and floating windows: honor the request.
+	 * Tiled windows: send back our computed geometry.
+	 */
+	if (ww->w.ws == NULL || (ww->w.quirks & SWM_Q_FLOAT) ||
+	    win_floating(&ww->w)) {
+		wlr_xwayland_surface_configure(ww->xwayland_surface,
+		    ev->x, ev->y, ev->width, ev->height);
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    ev->x, ev->y);
+	} else if (ww->w.g.w > 0 && ww->w.g.h > 0) {
+		/* Tiled: deny and send back tiled geometry. */
+		wlr_xwayland_surface_configure(ww->xwayland_surface,
+		    ww->w.g.x, ww->w.g.y, ww->w.g.w, ww->w.g.h);
+	} else {
+		/* No geometry computed yet; allow initial size. */
+		wlr_xwayland_surface_configure(ww->xwayland_surface,
+		    ev->x, ev->y, ev->width, ev->height);
+	}
+}
+
+/* --- Property changes ---------------------------------------------------- */
+
+static void
+xwayland_surface_set_title(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_title);
+
+	free(ww->w.win_name);
+	ww->w.win_name = strdupsafe(ww->xwayland_surface->title);
+}
+
+static void
+xwayland_surface_set_class(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_class);
+
+	free(ww->w.class_name);
+	ww->w.class_name = strdupsafe(ww->xwayland_surface->class);
+	free(ww->w.instance_name);
+	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
+}
+
+/* --- Setup / cleanup ----------------------------------------------------- */
+
+void
+xwayland_setup(struct wl_display *display, struct wlr_compositor *compositor)
+{
+	xwayland = wlr_xwayland_create(display, compositor, true);
+	if (xwayland == NULL) {
+		warnx("failed to start XWayland");
+		return;
+	}
+
+	xwayland_ready_listener.notify = xwayland_ready_handler;
+	wl_signal_add(&xwayland->events.ready, &xwayland_ready_listener);
+
+	xwayland_new_surface_listener.notify = xwayland_new_surface_handler;
+	wl_signal_add(&xwayland->events.new_surface,
+	    &xwayland_new_surface_listener);
+}
+
+void
+xwayland_cleanup(void)
+{
+	if (xwayland != NULL) {
+		wlr_xwayland_destroy(xwayland);
+		xwayland = NULL;
+	}
+}

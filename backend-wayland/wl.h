@@ -1,0 +1,153 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _WL_H_
+#define _WL_H_
+
+#define _POSIX_C_SOURCE 200809L
+
+#include "swm_internal.h"
+
+#include <getopt.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <wayland-server-core.h>
+#include <wlr/backend.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/log.h>
+#include <wlr/xwayland.h>
+#include <xkbcommon/xkbcommon.h>
+
+/* --- Backend structs (embed swm_* as first member) ----------------------- */
+
+struct wl_win {
+	struct swm_win		w;		/* MUST be first */
+	struct wlr_xdg_toplevel	*toplevel;
+	struct wlr_xwayland_surface *xwayland_surface;
+	struct wlr_scene_tree	*scene_tree;
+	bool			is_xwayland;
+
+	/* Shared listeners (XDG and XWayland, different callbacks). */
+	struct wl_listener	map;
+	struct wl_listener	unmap;
+	struct wl_listener	commit;
+	struct wl_listener	destroy;
+
+	/* XDG-only listeners. */
+	struct wl_listener	request_fullscreen;
+	struct wl_listener	request_maximize;
+
+	/* XWayland-only listeners. */
+	struct wl_listener	associate;
+	struct wl_listener	dissociate;
+	struct wl_listener	request_configure;
+	struct wl_listener	set_title;
+	struct wl_listener	set_class;
+};
+
+struct wl_screen {
+	struct swm_screen	base;		/* MUST be first */
+};
+
+struct wl_region {
+	struct swm_region	base;		/* MUST be first */
+	struct wlr_output	*output;
+};
+
+struct wl_output {
+	struct wlr_output	*wlr_output;
+	struct wl_region	*region;
+	struct wl_listener	frame;
+	struct wl_listener	request_state;
+	struct wl_listener	destroy;
+	struct wl_list		link;
+};
+
+struct wl_keyboard {
+	struct wlr_keyboard	*wlr_keyboard;
+	struct wl_listener	modifiers;
+	struct wl_listener	key;
+	struct wl_listener	destroy;
+};
+
+/* --- Cast macros --------------------------------------------------------- */
+
+#define WL_WIN(w)	((struct wl_win *)(w))
+#define WL_SCREEN(s)	((struct wl_screen *)(s))
+#define WL_REGION(r)	((struct wl_region *)(r))
+
+/* --- Globals ------------------------------------------------------------- */
+
+extern struct swm_ctx		*ctx;
+extern struct wl_screen		 wscr;
+
+extern struct wl_display	*wl_dpy;
+extern struct wlr_backend	*backend;
+extern struct wlr_renderer	*renderer;
+extern struct wlr_allocator	*allocator;
+extern struct wlr_scene		*scene;
+extern struct wlr_scene_output_layout *scene_layout;
+extern struct wlr_output_layout	*output_layout;
+extern struct wlr_xdg_shell	*xdg_shell;
+extern struct wlr_cursor	*cursor;
+extern struct wlr_xcursor_manager *cursor_mgr;
+extern struct wlr_seat		*seat;
+
+extern struct wlr_scene_tree	*tile_tree;
+extern struct wlr_xwayland	*xwayland;
+
+/* --- Inline helpers ------------------------------------------------------ */
+
+static inline struct wlr_surface *
+wl_win_surface(struct wl_win *ww)
+{
+	if (ww->is_xwayland)
+		return (ww->xwayland_surface->surface);
+	return (ww->toplevel->base->surface);
+}
+
+/* --- main.c -------------------------------------------------------------- */
+
+void	do_stack(void);
+void	focus_view(struct wl_win *);
+
+/* --- wl_xwayland.c ------------------------------------------------------- */
+
+void	xwayland_setup(struct wl_display *, struct wlr_compositor *);
+void	xwayland_cleanup(void);
+
+/* --- wl_bar.c ------------------------------------------------------------ */
+
+void	bar_setup(struct wlr_scene_tree *);
+void	bar_update(void);
+void	bar_toggle(void);
+void	bar_cleanup(void);
+
+#endif /* _WL_H_ */

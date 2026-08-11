@@ -5,3 +5,4 @@ swm-x11
 swm-web
 test_libswm
 backend-web/www/vendor/
+backend-wayland/swm-wl

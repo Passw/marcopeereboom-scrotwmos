@@ -1,0 +1,1830 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * scrotwmos Wayland backend — wlroots-based compositor.
+ *
+ * Uses libswm for tiling layout computation and keybind management.
+ * The scene graph API handles all rendering; this file wires wlroots
+ * events to libswm state changes and applies the computed geometries.
+ */
+
+#include "wl.h"
+
+#include <err.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#ifndef SWM_NAME
+#define SWM_NAME	"scrotwmos"
+#endif
+#ifndef SWM_VERSION
+#define SWM_VERSION	"0.1.0"
+#endif
+
+/* --- Globals ------------------------------------------------------------- */
+
+struct swm_ctx		*ctx;
+struct wl_screen	 wscr;
+
+struct wl_display	*wl_dpy;
+struct wlr_backend	*backend;
+struct wlr_renderer	*renderer;
+struct wlr_allocator	*allocator;
+struct wlr_scene	*scene;
+struct wlr_scene_output_layout *scene_layout;
+struct wlr_output_layout *output_layout;
+struct wlr_xdg_shell	*xdg_shell;
+struct wlr_cursor	*cursor;
+struct wlr_xcursor_manager *cursor_mgr;
+struct wlr_seat		*seat;
+
+struct wlr_scene_tree	*tile_tree;	/* scene subtree for tiled windows */
+
+static int		 next_handle;
+static struct wl_list	 outputs;		/* list of struct wl_output */
+static int		 next_ws_idx;		/* next workspace for new output */
+
+/* Listeners for server-level events. */
+static struct wl_listener new_output_listener;
+static struct wl_listener new_input_listener;
+static struct wl_listener new_toplevel_listener;
+static struct wl_listener cursor_motion_listener;
+static struct wl_listener cursor_motion_abs_listener;
+static struct wl_listener cursor_button_listener;
+static struct wl_listener cursor_axis_listener;
+static struct wl_listener cursor_frame_listener;
+static struct wl_listener seat_request_cursor_listener;
+
+/* --- Helpers ------------------------------------------------------------- */
+
+/*
+ * Find the wl_win for a given wlr_scene_node by walking up the tree
+ * until we find a node with user data set.
+ */
+static struct wl_win *
+wl_win_from_node(struct wlr_scene_node *node)
+{
+	struct wlr_scene_tree	*tree;
+
+	while (node != NULL) {
+		if (node->data != NULL)
+			return (node->data);
+		tree = node->parent;
+		if (tree == NULL)
+			break;
+		node = &tree->node;
+	}
+	return (NULL);
+}
+
+/*
+ * Focus a window: update libswm state, tell the XDG toplevel it is
+ * activated, route keyboard to its surface.
+ */
+void
+focus_view(struct wl_win *ww)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct wlr_keyboard	*kb;
+	struct wlr_surface	*surface;
+
+	if (ww == NULL)
+		return;
+
+	surface = wl_win_surface(ww);
+
+	/* Deactivate previous. */
+	if (s->focus != NULL && s->focus != &ww->w) {
+		struct wl_win	*prev = WL_WIN(s->focus);
+		if (prev->is_xwayland)
+			wlr_xwayland_surface_activate(
+			    prev->xwayland_surface, false);
+		else
+			wlr_xdg_toplevel_set_activated(prev->toplevel,
+			    false);
+	}
+
+	set_focus(s, &ww->w);
+	set_ws_focus(ww->w.ws, &ww->w);
+	wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+
+	if (ww->is_xwayland)
+		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
+	else
+		wlr_xdg_toplevel_set_activated(ww->toplevel, true);
+
+	kb = wlr_seat_get_keyboard(seat);
+	if (kb != NULL) {
+		wlr_seat_keyboard_notify_enter(seat, surface,
+		    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+	}
+}
+
+/*
+ * Restack: call swm_stack() on the current region, then apply computed
+ * geometries to the scene graph.
+ */
+void
+do_stack(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	r = s->r;
+	swm_stack(ctx, r);
+
+	TAILQ_FOREACH(w, &r->ws->winlist, entry) {
+		struct wl_win	*ww = WL_WIN(w);
+
+		if (HIDDEN(w)) {
+			wlr_scene_node_set_enabled(&ww->scene_tree->node,
+			    false);
+			continue;
+		}
+
+		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+		wlr_scene_node_set_position(&ww->scene_tree->node,
+		    w->g.x, w->g.y);
+
+		if (ww->is_xwayland) {
+			wlr_xwayland_surface_configure(
+			    ww->xwayland_surface,
+			    w->g.x, w->g.y, w->g.w, w->g.h);
+		} else {
+			wlr_xdg_toplevel_set_size(ww->toplevel,
+			    w->g.w, w->g.h);
+			wlr_xdg_toplevel_set_tiled(ww->toplevel,
+			    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+			    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+		}
+	}
+}
+
+/* --- Actions ------------------------------------------------------------- */
+
+static void
+action_focus_next(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	if (s->focus == NULL)
+		return;
+
+	w = TAILQ_NEXT(s->focus, entry);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_NEXT(w, entry);
+	if (w == NULL) {
+		w = TAILQ_FIRST(&s->focus->ws->winlist);
+		while (w != NULL && HIDDEN(w))
+			w = TAILQ_NEXT(w, entry);
+	}
+	if (w == NULL || w == s->focus)
+		return;
+
+	focus_view(WL_WIN(w));
+}
+
+static void
+action_focus_prev(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	if (s->focus == NULL)
+		return;
+
+	w = TAILQ_PREV(s->focus, swm_win_list, entry);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_PREV(w, swm_win_list, entry);
+	if (w == NULL) {
+		w = TAILQ_LAST(&s->focus->ws->winlist, swm_win_list);
+		while (w != NULL && HIDDEN(w))
+			w = TAILQ_PREV(w, swm_win_list, entry);
+	}
+	if (w == NULL || w == s->focus)
+		return;
+
+	focus_view(WL_WIN(w));
+}
+
+static void
+action_focus_main(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	w = TAILQ_FIRST(&s->r->ws->winlist);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_NEXT(w, entry);
+	if (w == NULL || w == s->focus)
+		return;
+
+	focus_view(WL_WIN(w));
+}
+
+static void
+action_swap_main(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*head, *cur;
+
+	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
+		return;
+
+	cur = s->focus;
+	head = TAILQ_FIRST(&s->r->ws->winlist);
+	if (head == NULL || head == cur)
+		return;
+
+	/* Swap positions in TAILQ. */
+	TAILQ_REMOVE(&s->r->ws->winlist, cur, entry);
+	TAILQ_INSERT_HEAD(&s->r->ws->winlist, cur, entry);
+
+	do_stack();
+	focus_view(WL_WIN(cur));
+}
+
+static void
+action_swap_next(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*cur, *next;
+
+	if (s->focus == NULL)
+		return;
+	cur = s->focus;
+	next = TAILQ_NEXT(cur, entry);
+	if (next == NULL)
+		next = TAILQ_FIRST(&cur->ws->winlist);
+	if (next == NULL || next == cur)
+		return;
+
+	TAILQ_REMOVE(&cur->ws->winlist, cur, entry);
+	TAILQ_INSERT_AFTER(&cur->ws->winlist, next, cur, entry);
+	do_stack();
+	focus_view(WL_WIN(cur));
+}
+
+static void
+action_swap_prev(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*cur, *prev;
+
+	if (s->focus == NULL)
+		return;
+	cur = s->focus;
+	prev = TAILQ_PREV(cur, swm_win_list, entry);
+	if (prev == NULL)
+		prev = TAILQ_LAST(&cur->ws->winlist, swm_win_list);
+	if (prev == NULL || prev == cur)
+		return;
+
+	TAILQ_REMOVE(&cur->ws->winlist, cur, entry);
+	TAILQ_INSERT_BEFORE(prev, cur, entry);
+	do_stack();
+	focus_view(WL_WIN(cur));
+}
+
+static void
+action_cycle_layout(void)
+{
+	extern struct swm_layout	*layout_order[];
+	extern int			 layout_order_count;
+	struct swm_screen		*s = &wscr.base;
+	struct swm_workspace		*ws;
+	int				 i;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+	for (i = 0; i < layout_order_count; i++) {
+		if (ws->cur_layout == layout_order[i]) {
+			ws->cur_layout = layout_order[(i + 1) %
+			    layout_order_count];
+			break;
+		}
+	}
+
+	do_stack();
+}
+
+static void
+action_layout_vertical(void)
+{
+	extern struct swm_layout	layouts[];
+	struct swm_screen		*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	s->r->ws->cur_layout = &layouts[SWM_V_STACK];
+	do_stack();
+}
+
+static void
+action_layout_horizontal(void)
+{
+	extern struct swm_layout	layouts[];
+	struct swm_screen		*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	s->r->ws->cur_layout = &layouts[SWM_H_STACK];
+	do_stack();
+}
+
+static void
+action_master_grow(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_MASTERGROW);
+	do_stack();
+}
+
+static void
+action_master_shrink(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_MASTERSHRINK);
+	do_stack();
+}
+
+static void
+action_master_add(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_MASTERADD);
+	do_stack();
+}
+
+static void
+action_master_del(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_MASTERDEL);
+	do_stack();
+}
+
+static void
+action_close_win(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->focus == NULL)
+		return;
+
+	if (WL_WIN(s->focus)->is_xwayland)
+		wlr_xwayland_surface_close(
+		    WL_WIN(s->focus)->xwayland_surface);
+	else
+		wlr_xdg_toplevel_send_close(WL_WIN(s->focus)->toplevel);
+}
+
+static void
+action_quit(void)
+{
+	wl_display_terminate(wl_dpy);
+}
+
+static void
+action_ws(int idx)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	struct swm_win		*w;
+
+	if (s->r == NULL)
+		return;
+
+	ws = get_workspace(s, idx);
+	if (ws == NULL || ws == s->r->ws)
+		return;	/* already on this workspace */
+
+	/* Hide current workspace windows. */
+	TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
+		struct wl_win	*ww = WL_WIN(w);
+		wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
+	}
+	s->r->ws->r = NULL;
+
+	/* Switch. */
+	s->r->ws_prior = s->r->ws;
+	s->r->ws = ws;
+	ws->r = s->r;
+
+	do_stack();
+
+	/* Focus first visible window on new workspace. */
+	w = TAILQ_FIRST(&ws->winlist);
+	while (w != NULL && HIDDEN(w))
+		w = TAILQ_NEXT(w, entry);
+	if (w != NULL)
+		focus_view(WL_WIN(w));
+	else {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
+}
+
+static void
+action_mvws(int idx)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	struct swm_win		*w, *next;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	ws = get_workspace(s, idx);
+	if (ws == NULL || ws == s->r->ws)
+		return;
+
+	w = s->focus;
+
+	/* Focus next visible window before removing. */
+	next = TAILQ_NEXT(w, entry);
+	while (next != NULL && HIDDEN(next))
+		next = TAILQ_NEXT(next, entry);
+	if (next == NULL) {
+		next = TAILQ_FIRST(&w->ws->winlist);
+		while (next != NULL && next != w && HIDDEN(next))
+			next = TAILQ_NEXT(next, entry);
+	}
+
+	/* Move window to target workspace. */
+	TAILQ_REMOVE(&w->ws->winlist, w, entry);
+	w->ws = ws;
+	TAILQ_INSERT_TAIL(&ws->winlist, w, entry);
+
+	/* Hide the moved window (not on current workspace). */
+	wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node, false);
+
+	/* Re-focus and retile. */
+	if (next != NULL && next != w)
+		focus_view(WL_WIN(next));
+	else {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
+
+	do_stack();
+}
+
+static void
+action_ws_next(void)
+{
+	extern int	workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	int			cur;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	cur = s->r->ws->idx;
+	if (cur + 1 < workspace_limit)
+		action_ws(cur + 1);
+}
+
+static void
+action_ws_prev(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	int			cur;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	cur = s->r->ws->idx;
+	if (cur > 0)
+		action_ws(cur - 1);
+}
+
+static void
+action_ws_prior(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws_prior == NULL)
+		return;
+	action_ws(s->r->ws_prior->idx);
+}
+
+static void
+action_float_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	ww = WL_WIN(w);
+
+	if (ABOVE(w)) {
+		w->ewmh_flags &= ~SWM_F_ABOVE;
+		do_stack();
+	} else {
+		w->ewmh_flags |= SWM_F_ABOVE;
+		w->g_float = w->g;
+		if (w->g_float_xy_valid) {
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    w->g_float.x, w->g_float.y);
+		} else {
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    w->g.x, w->g.y);
+		}
+		if (!ww->is_xwayland)
+			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
+		do_stack();
+	}
+
+	focus_view(ww);
+}
+
+static void
+action_fullscreen_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	w = s->focus;
+	ww = WL_WIN(w);
+	r = s->r;
+
+	if (FULLSCREEN(w)) {
+		w->ewmh_flags &= ~SWM_F_FULLSCREEN;
+		if (!ww->is_xwayland)
+			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
+		do_stack();
+	} else {
+		w->ewmh_flags |= SWM_F_FULLSCREEN;
+		w->g_float = w->g;
+		w->g = r->g;
+		if (ww->is_xwayland) {
+			wlr_xwayland_surface_configure(
+			    ww->xwayland_surface,
+			    X(r), Y(r), WIDTH(r), HEIGHT(r));
+		} else {
+			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, true);
+			wlr_xdg_toplevel_set_size(ww->toplevel,
+			    WIDTH(r), HEIGHT(r));
+		}
+		wlr_scene_node_set_position(&ww->scene_tree->node,
+		    X(r), Y(r));
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	}
+}
+
+static void
+action_maximize_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	w = s->focus;
+	ww = WL_WIN(w);
+	r = s->r;
+
+	if (MAXIMIZED(w)) {
+		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
+		if (!ww->is_xwayland)
+			wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
+		do_stack();
+	} else {
+		w->ewmh_flags |= SWM_F_MAXIMIZED;
+		w->g_float = w->g;
+		w->g = r->g;
+		if (ww->is_xwayland) {
+			wlr_xwayland_surface_configure(
+			    ww->xwayland_surface,
+			    X(r), Y(r), WIDTH(r), HEIGHT(r));
+		} else {
+			wlr_xdg_toplevel_set_maximized(ww->toplevel, true);
+			wlr_xdg_toplevel_set_size(ww->toplevel,
+			    WIDTH(r), HEIGHT(r));
+		}
+		wlr_scene_node_set_position(&ww->scene_tree->node,
+		    X(r), Y(r));
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	}
+}
+
+static void
+action_iconify(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w, *next;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	ww = WL_WIN(w);
+
+	w->ewmh_flags |= SWM_F_HIDDEN;
+	wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
+	TAILQ_INSERT_TAIL(&s->iconified, w, iconify_entry);
+
+	next = get_focus_other(w);
+	if (next != NULL)
+		focus_view(WL_WIN(next));
+	else {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	}
+}
+
+static void
+action_uniconify(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	w = TAILQ_FIRST(&s->iconified);
+	if (w == NULL)
+		return;
+
+	ww = WL_WIN(w);
+
+	w->ewmh_flags &= ~SWM_F_HIDDEN;
+	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
+	wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+
+	do_stack();
+	focus_view(ww);
+}
+
+/*
+ * Dispatch a libswm binding action.
+ */
+static bool
+dispatch_binding(struct swm_binding *bp)
+{
+	switch (bp->action) {
+	case FN_FOCUS_NEXT:		action_focus_next(); break;
+	case FN_FOCUS_PREV:		action_focus_prev(); break;
+	case FN_FOCUS_MAIN:		action_focus_main(); break;
+	case FN_CYCLE_LAYOUT:		action_cycle_layout(); break;
+	case FN_LAYOUT_VERTICAL:	action_layout_vertical(); break;
+	case FN_LAYOUT_HORIZONTAL:	action_layout_horizontal(); break;
+	case FN_SWAP_MAIN:		action_swap_main(); break;
+	case FN_SWAP_NEXT:		action_swap_next(); break;
+	case FN_SWAP_PREV:		action_swap_prev(); break;
+	case FN_MASTER_GROW:		action_master_grow(); break;
+	case FN_MASTER_SHRINK:		action_master_shrink(); break;
+	case FN_MASTER_ADD:		action_master_add(); break;
+	case FN_MASTER_DEL:		action_master_del(); break;
+	case FN_FLOAT_TOGGLE:		action_float_toggle(); break;
+	case FN_FULLSCREEN_TOGGLE:	action_fullscreen_toggle(); break;
+	case FN_MAXIMIZE_TOGGLE:	action_maximize_toggle(); break;
+	case FN_ICONIFY:		action_iconify(); break;
+	case FN_UNICONIFY:		action_uniconify(); break;
+	case FN_BAR_TOGGLE:
+	case FN_BAR_TOGGLE_WS:		bar_toggle(); break;
+	case FN_WIND_DEL:
+	case FN_WIND_KILL:		action_close_win(); break;
+	case FN_QUIT:			action_quit(); break;
+	case FN_WS_NEXT:		action_ws_next(); break;
+	case FN_WS_PREV:		action_ws_prev(); break;
+	case FN_WS_PRIOR:		action_ws_prior(); break;
+	case FN_WS_N:			action_ws(bp->num - 1); break;
+	case FN_MVWS_N:			action_mvws(bp->num - 1); break;
+	default:
+		return (false);
+	}
+	return (true);
+}
+
+/* --- Keyboard events ----------------------------------------------------- */
+
+/*
+ * Translate wlroots modifier bitmask to SWM_MOD_* bitmask.
+ */
+static uint16_t
+wlr_mods_to_swm(uint32_t wlr_mods)
+{
+	uint16_t	m = 0;
+
+	if (wlr_mods & WLR_MODIFIER_SHIFT)
+		m |= SWM_MOD_SHIFT;
+	if (wlr_mods & WLR_MODIFIER_CAPS)
+		m |= SWM_MOD_LOCK;
+	if (wlr_mods & WLR_MODIFIER_CTRL)
+		m |= SWM_MOD_CONTROL;
+	if (wlr_mods & WLR_MODIFIER_ALT)
+		m |= SWM_MOD_1;
+	if (wlr_mods & WLR_MODIFIER_MOD2)
+		m |= SWM_MOD_2;
+	if (wlr_mods & WLR_MODIFIER_MOD3)
+		m |= SWM_MOD_3;
+	if (wlr_mods & WLR_MODIFIER_LOGO)
+		m |= SWM_MOD_4;
+	if (wlr_mods & WLR_MODIFIER_MOD5)
+		m |= SWM_MOD_5;
+
+	return (m);
+}
+
+static void
+keyboard_handle_key(struct wl_listener *listener, void *data)
+{
+	struct wl_keyboard		*wlkb;
+	struct wlr_keyboard_key_event	*event = data;
+	struct wlr_keyboard		*kb;
+	const xkb_keysym_t		*syms;
+	uint16_t			 mods;
+	int				 nsyms, i;
+	bool				 handled = false;
+
+	wlkb = wl_container_of(listener, wlkb, key);
+	kb = wlkb->wlr_keyboard;
+
+	/* Only handle key presses, not releases. */
+	if (event->state != WL_KEYBOARD_KEY_STATE_PRESSED)
+		goto forward;
+
+	/* Translate evdev keycode to xkb keysyms. */
+	nsyms = xkb_state_key_get_syms(kb->xkb_state,
+	    event->keycode + 8, &syms);
+	mods = wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb));
+
+	for (i = 0; i < nsyms; i++) {
+		struct swm_binding	*bp;
+
+		bp = binding_lookup(mods, KEYBIND, (uint32_t)syms[i]);
+		if (bp != NULL) {
+			handled = dispatch_binding(bp);
+			if (handled)
+				break;
+		}
+	}
+
+	if (handled)
+		return;
+
+forward:
+	/* Forward to the focused client. */
+	wlr_seat_set_keyboard(seat, kb);
+	wlr_seat_keyboard_notify_key(seat, event->time_msec,
+	    event->keycode, event->state);
+}
+
+static void
+keyboard_handle_modifiers(struct wl_listener *listener, void *data)
+{
+	struct wl_keyboard	*wlkb;
+
+	(void)data;
+	wlkb = wl_container_of(listener, wlkb, modifiers);
+	wlr_seat_set_keyboard(seat, wlkb->wlr_keyboard);
+	wlr_seat_keyboard_notify_modifiers(seat,
+	    &wlkb->wlr_keyboard->modifiers);
+}
+
+static void
+keyboard_handle_destroy(struct wl_listener *listener, void *data)
+{
+	struct wl_keyboard	*wlkb;
+
+	(void)data;
+	wlkb = wl_container_of(listener, wlkb, destroy);
+	wl_list_remove(&wlkb->modifiers.link);
+	wl_list_remove(&wlkb->key.link);
+	wl_list_remove(&wlkb->destroy.link);
+	free(wlkb);
+}
+
+/* --- Pointer events ------------------------------------------------------ */
+
+static void
+process_cursor_motion(uint32_t time)
+{
+	struct wlr_scene_node	*node;
+	struct wlr_surface	*surface = NULL;
+	struct wl_win		*ww;
+	double			 sx, sy;
+
+	/* Find the surface under the cursor. */
+	node = wlr_scene_node_at(&scene->tree.node,
+	    cursor->x, cursor->y, &sx, &sy);
+
+	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
+		wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+		wlr_seat_pointer_notify_clear_focus(seat);
+		return;
+	}
+
+	/* Try to extract a wlr_surface from the scene buffer. */
+	{
+		struct wlr_scene_buffer		*sbuf;
+		struct wlr_scene_surface	*ssurf;
+
+		sbuf = wlr_scene_buffer_from_node(node);
+		ssurf = wlr_scene_surface_try_from_buffer(sbuf);
+		if (ssurf != NULL)
+			surface = ssurf->surface;
+	}
+
+	if (surface != NULL) {
+		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+		wlr_seat_pointer_notify_motion(seat, time, sx, sy);
+	} else {
+		wlr_seat_pointer_notify_clear_focus(seat);
+	}
+
+	/* Focus-follows-pointer: focus the window under the cursor. */
+	ww = wl_win_from_node(node);
+	if (ww != NULL && &ww->w != wscr.base.focus &&
+	    ww->w.ws != NULL)		/* skip override-redirect */
+		focus_view(ww);
+}
+
+static void
+cursor_motion_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_motion_event	*event = data;
+
+	(void)listener;
+	wlr_cursor_move(cursor, &event->pointer->base,
+	    event->delta_x, event->delta_y);
+	process_cursor_motion(event->time_msec);
+}
+
+static void
+cursor_motion_abs_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_motion_absolute_event	*event = data;
+
+	(void)listener;
+	wlr_cursor_warp_absolute(cursor, &event->pointer->base,
+	    event->x, event->y);
+	process_cursor_motion(event->time_msec);
+}
+
+static void
+cursor_button_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_button_event	*event = data;
+
+	(void)listener;
+	wlr_seat_pointer_notify_button(seat, event->time_msec,
+	    event->button, event->state);
+}
+
+static void
+cursor_axis_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_pointer_axis_event	*event = data;
+
+	(void)listener;
+	wlr_seat_pointer_notify_axis(seat, event->time_msec,
+	    event->orientation, event->delta, event->delta_discrete,
+	    event->source, event->relative_direction);
+}
+
+static void
+cursor_frame_handler(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+	wlr_seat_pointer_notify_frame(seat);
+}
+
+static void
+seat_request_cursor_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_seat_pointer_request_set_cursor_event *event = data;
+
+	(void)listener;
+
+	/* Only allow the focused client to set the cursor. */
+	if (seat->pointer_state.focused_client == event->seat_client) {
+		wlr_cursor_set_surface(cursor, event->surface,
+		    event->hotspot_x, event->hotspot_y);
+	}
+}
+
+/* --- Input device events ------------------------------------------------- */
+
+static void
+new_keyboard(struct wlr_input_device *device)
+{
+	struct wl_keyboard	*wlkb;
+	struct wlr_keyboard	*kb;
+	struct xkb_context	*xkb_ctx;
+	struct xkb_keymap	*keymap;
+
+	wlkb = calloc(1, sizeof(*wlkb));
+	if (wlkb == NULL)
+		err(1, "calloc keyboard");
+
+	kb = wlr_keyboard_from_input_device(device);
+	wlkb->wlr_keyboard = kb;
+
+	/* Set up XKB keymap (default layout). */
+	xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	if (xkb_ctx == NULL) {
+		warnx("xkb_context_new failed");
+		free(wlkb);
+		return;
+	}
+	keymap = xkb_keymap_new_from_names(xkb_ctx, NULL,
+	    XKB_KEYMAP_COMPILE_NO_FLAGS);
+	if (keymap == NULL) {
+		warnx("xkb_keymap_new_from_names failed");
+		xkb_context_unref(xkb_ctx);
+		free(wlkb);
+		return;
+	}
+	wlr_keyboard_set_keymap(kb, keymap);
+	xkb_keymap_unref(keymap);
+	xkb_context_unref(xkb_ctx);
+
+	wlr_keyboard_set_repeat_info(kb, 25, 600);
+
+	/* Wire up listeners. */
+	wlkb->modifiers.notify = keyboard_handle_modifiers;
+	wl_signal_add(&kb->events.modifiers, &wlkb->modifiers);
+
+	wlkb->key.notify = keyboard_handle_key;
+	wl_signal_add(&kb->events.key, &wlkb->key);
+
+	wlkb->destroy.notify = keyboard_handle_destroy;
+	wl_signal_add(&device->events.destroy, &wlkb->destroy);
+
+	wlr_seat_set_keyboard(seat, kb);
+}
+
+static void
+new_input_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_input_device	*device = data;
+
+	(void)listener;
+
+	switch (device->type) {
+	case WLR_INPUT_DEVICE_KEYBOARD:
+		new_keyboard(device);
+		break;
+	case WLR_INPUT_DEVICE_POINTER:
+		wlr_cursor_attach_input_device(cursor, device);
+		break;
+	default:
+		break;
+	}
+
+	/* Update seat capabilities. */
+	{
+		uint32_t	caps = WL_SEAT_CAPABILITY_POINTER;
+
+		/* If we have any keyboard, advertise it. */
+		if (wlr_seat_get_keyboard(seat) != NULL)
+			caps |= WL_SEAT_CAPABILITY_KEYBOARD;
+		wlr_seat_set_capabilities(seat, caps);
+	}
+}
+
+/* --- Output events ------------------------------------------------------- */
+
+static void
+output_frame_handler(struct wl_listener *listener, void *data)
+{
+	struct wl_output	*wlo;
+	struct wlr_scene_output	*scene_output;
+	struct timespec		 now;
+
+	(void)data;
+	wlo = wl_container_of(listener, wlo, frame);
+
+	scene_output = wlr_scene_get_scene_output(scene, wlo->wlr_output);
+	if (scene_output == NULL)
+		return;
+
+	wlr_scene_output_commit(scene_output, NULL);
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	wlr_scene_output_send_frame_done(scene_output, &now);
+}
+
+static void
+output_request_state_handler(struct wl_listener *listener, void *data)
+{
+	struct wl_output			*wlo;
+	struct wlr_output_event_request_state	*event = data;
+
+	wlo = wl_container_of(listener, wlo, request_state);
+	wlr_output_commit_state(wlo->wlr_output, event->state);
+}
+
+static void
+output_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct wl_output	*wlo;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_workspace	*ws, *primary_ws;
+	struct swm_win		*w, *nxt;
+
+	(void)data;
+	wlo = wl_container_of(listener, wlo, destroy);
+
+	r = &wlo->region->base;
+	ws = r->ws;
+
+	/*
+	 * Move windows from this region's workspace to the primary
+	 * region's workspace so they are not orphaned.
+	 */
+	if (s->r != NULL && s->r != r && ws != NULL) {
+		primary_ws = s->r->ws;
+		for (w = TAILQ_FIRST(&ws->winlist); w != NULL; w = nxt) {
+			nxt = TAILQ_NEXT(w, entry);
+			TAILQ_REMOVE(&ws->winlist, w, entry);
+			w->ws = primary_ws;
+			TAILQ_INSERT_TAIL(&primary_ws->winlist, w, entry);
+			wlr_scene_node_set_enabled(
+			    &WL_WIN(w)->scene_tree->node, false);
+		}
+		ws->r = NULL;
+	}
+
+	/* Clear focus references to this region. */
+	if (s->r_focus == r)
+		s->r_focus = s->r;
+	if (s->r == r) {
+		/* Primary output gone; promote the next region. */
+		s->r = TAILQ_FIRST(&s->rl);
+		if (s->r == r)
+			s->r = TAILQ_NEXT(r, entry);
+		s->r_focus = s->r;
+	}
+
+	/* Remove region from the region list and free it. */
+	TAILQ_REMOVE(&s->rl, r, entry);
+	free(wlo->region);
+	wlo->region = NULL;
+
+	/* Remove from output list and clean up listeners. */
+	wl_list_remove(&wlo->link);
+	wl_list_remove(&wlo->frame.link);
+	wl_list_remove(&wlo->request_state.link);
+	wl_list_remove(&wlo->destroy.link);
+	free(wlo);
+
+	/* Restack remaining regions. */
+	if (s->r != NULL)
+		do_stack();
+}
+
+static void
+new_output_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_output		*output = data;
+	struct wl_output		*wlo;
+	struct wlr_output_state		 state;
+	struct wlr_output_mode		*mode;
+	struct wlr_output_layout_output	*lo;
+	struct wlr_scene_output		*sout;
+	struct swm_screen		*s = &wscr.base;
+	struct wl_region		*wr;
+	struct swm_region		*r;
+	struct wlr_box			 box;
+	int				 w, h;
+	extern struct swm_layout	 layouts[];
+
+	(void)listener;
+
+	wlo = calloc(1, sizeof(*wlo));
+	if (wlo == NULL)
+		err(1, "calloc output");
+	wlo->wlr_output = output;
+
+	/* Initialize rendering for this output. */
+	wlr_output_init_render(output, allocator, renderer);
+
+	/* Set preferred mode. */
+	wlr_output_state_init(&state);
+	wlr_output_state_set_enabled(&state, true);
+	mode = wlr_output_preferred_mode(output);
+	if (mode != NULL)
+		wlr_output_state_set_mode(&state, mode);
+	wlr_output_commit_state(output, &state);
+	wlr_output_state_finish(&state);
+
+	/* Wire listeners. */
+	wlo->frame.notify = output_frame_handler;
+	wl_signal_add(&output->events.frame, &wlo->frame);
+
+	wlo->request_state.notify = output_request_state_handler;
+	wl_signal_add(&output->events.request_state, &wlo->request_state);
+
+	wlo->destroy.notify = output_destroy_handler;
+	wl_signal_add(&output->events.destroy, &wlo->destroy);
+
+	/* Add to layout, create scene output. */
+	lo = wlr_output_layout_add_auto(output_layout, output);
+	sout = wlr_scene_output_create(scene, output);
+	wlr_scene_output_layout_add_output(scene_layout, lo, sout);
+
+	/* Allocate a region for this output. */
+	wr = calloc(1, sizeof(*wr));
+	if (wr == NULL)
+		err(1, "calloc region");
+
+	r = &wr->base;
+	wr->output = output;
+
+	/* Region geometry from layout position and effective resolution. */
+	wlr_output_effective_resolution(output, &w, &h);
+	wlr_output_layout_get_box(output_layout, output, &box);
+	X(r) = (int16_t)box.x;
+	Y(r) = (int16_t)box.y;
+	WIDTH(r) = (uint16_t)w;
+	HEIGHT(r) = (uint16_t)h;
+	r->g_usable = r->g;
+	r->s = s;
+	r->has_bar = false;
+
+	/* Assign the next workspace to this region. */
+	r->ws = get_workspace(s, next_ws_idx);
+	r->ws->r = r;
+	r->ws->cur_layout = &layouts[SWM_V_STACK];
+	next_ws_idx++;
+
+	TAILQ_INSERT_TAIL(&s->rl, r, entry);
+
+	/* First output becomes the primary region. */
+	if (s->r == NULL) {
+		s->r = r;
+		s->r_focus = r;
+	}
+
+	wlo->region = wr;
+	wl_list_insert(outputs.prev, &wlo->link);
+
+	wlr_output_create_global(output, wl_dpy);
+}
+
+/* --- XDG toplevel events ------------------------------------------------- */
+
+static void
+xdg_toplevel_map(struct wl_listener *listener, void *data)
+{
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, map);
+
+	if (s->r == NULL || s->r->ws == NULL) {
+		warnx("toplevel mapped with no active output; ignoring");
+		return;
+	}
+
+	ws = s->r->ws;
+	ww->w.ws = ws;
+	ww->w.s = s;
+	ww->w.mapped = true;
+	ww->w.type = SWM_WT_NORMAL;
+	ww->w.accepts_focus = true;
+	ww->w.can_delete = true;
+	ww->w.main = &ww->w;
+
+	/* Fill title/class from XDG properties. */
+	if (ww->toplevel->title != NULL) {
+		ww->w.win_name = strdup(ww->toplevel->title);
+		if (ww->w.win_name == NULL)
+			err(1, "strdup win_name");
+	}
+	if (ww->toplevel->app_id != NULL) {
+		ww->w.class_name = strdup(ww->toplevel->app_id);
+		if (ww->w.class_name == NULL)
+			err(1, "strdup class_name");
+	}
+
+	/* Insert into workspace winlist and managed list. */
+	TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
+	TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
+	s->managed_count++;
+
+	/* Insert into focus MRU and priority lists. */
+	if (s->focus != NULL) {
+		struct swm_win	*fw = TAILQ_FIRST(&s->fl);
+		if (fw != NULL)
+			TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w, focus_entry);
+		else
+			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
+		fw = TAILQ_FIRST(&s->priority);
+		if (fw != NULL)
+			TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
+			    priority_entry);
+		else
+			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
+			    priority_entry);
+	} else {
+		TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
+		TAILQ_INSERT_HEAD(&s->priority, &ww->w, priority_entry);
+	}
+
+	/* Create scene tree for this surface. */
+	ww->scene_tree = wlr_scene_xdg_surface_create(tile_tree,
+	    ww->toplevel->base);
+	if (ww->scene_tree == NULL) {
+		warnx("wlr_scene_xdg_surface_create failed");
+		TAILQ_REMOVE(&ws->winlist, &ww->w, entry);
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		free(ww->w.win_name);
+		ww->w.win_name = NULL;
+		free(ww->w.class_name);
+		ww->w.class_name = NULL;
+		return;
+	}
+	ww->scene_tree->node.data = ww;
+
+	do_stack();
+	focus_view(ww);
+}
+
+static void
+xdg_toplevel_unmap(struct wl_listener *listener, void *data)
+{
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*next;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, unmap);
+
+	ww->w.mapped = false;
+
+	/* Remove from iconified list if present. */
+	if (HIDDEN(&ww->w)) {
+		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+	}
+
+	/* Focus the next window if this was focused. */
+	if (s->focus == &ww->w) {
+		next = get_focus_other(&ww->w);
+		if (next != NULL)
+			focus_view(WL_WIN(next));
+		else {
+			s->focus = NULL;
+			wlr_seat_keyboard_notify_clear_focus(seat);
+		}
+	}
+
+	TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+	s->managed_count--;
+
+	do_stack();
+}
+
+static void
+xdg_toplevel_commit(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, commit);
+
+	if (ww->toplevel->base->initial_commit) {
+		/*
+		 * Initial commit: configure the toplevel with tiled
+		 * hints so the client knows it is managed.
+		 */
+		wlr_xdg_toplevel_set_tiled(ww->toplevel,
+		    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+		    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+		wlr_xdg_toplevel_set_size(ww->toplevel, 0, 0);
+	}
+}
+
+static void
+xdg_toplevel_destroy(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, destroy);
+
+	wl_list_remove(&ww->map.link);
+	wl_list_remove(&ww->unmap.link);
+	wl_list_remove(&ww->commit.link);
+	wl_list_remove(&ww->destroy.link);
+	wl_list_remove(&ww->request_fullscreen.link);
+	wl_list_remove(&ww->request_maximize.link);
+
+	free(ww->w.win_name);
+	free(ww->w.class_name);
+	free(ww->w.instance_name);
+	free(ww);
+}
+
+static void
+xdg_toplevel_request_fullscreen(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, request_fullscreen);
+
+	/* Deny for now; always tile. */
+	wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
+}
+
+static void
+xdg_toplevel_request_maximize(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, request_maximize);
+
+	/* Deny for now; always tile. */
+	wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
+}
+
+static void
+new_toplevel_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_toplevel	*toplevel = data;
+	struct wl_win		*ww;
+
+	(void)listener;
+
+	ww = calloc(1, sizeof(*ww));
+	if (ww == NULL)
+		err(1, "calloc wl_win");
+
+	ww->toplevel = toplevel;
+	ww->w.handle = (uint64_t)(++next_handle);
+
+	/* Wire up surface/toplevel listeners. */
+	ww->map.notify = xdg_toplevel_map;
+	wl_signal_add(&toplevel->base->surface->events.map, &ww->map);
+
+	ww->unmap.notify = xdg_toplevel_unmap;
+	wl_signal_add(&toplevel->base->surface->events.unmap, &ww->unmap);
+
+	ww->commit.notify = xdg_toplevel_commit;
+	wl_signal_add(&toplevel->base->surface->events.commit, &ww->commit);
+
+	ww->destroy.notify = xdg_toplevel_destroy;
+	wl_signal_add(&toplevel->events.destroy, &ww->destroy);
+
+	ww->request_fullscreen.notify = xdg_toplevel_request_fullscreen;
+	wl_signal_add(&toplevel->events.request_fullscreen,
+	    &ww->request_fullscreen);
+
+	ww->request_maximize.notify = xdg_toplevel_request_maximize;
+	wl_signal_add(&toplevel->events.request_maximize,
+	    &ww->request_maximize);
+}
+
+/* --- Screen / region setup ----------------------------------------------- */
+
+static void
+setup_screen(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	s->idx = 0;
+
+	TAILQ_INIT(&s->rl);
+	TAILQ_INIT(&s->orl);
+	RB_INIT(&s->workspaces);
+	TAILQ_INIT(&s->priority);
+	TAILQ_INIT(&s->fl);
+	TAILQ_INIT(&s->iconified);
+	TAILQ_INIT(&s->managed);
+
+	s->r = NULL;
+	s->r_focus = NULL;
+	s->focus = NULL;
+	s->managed_count = 0;
+
+	wl_list_init(&outputs);
+	next_ws_idx = 0;
+
+	ctx->screens = s;
+	ctx->num_screens = 1;
+}
+
+/* --- Config file --------------------------------------------------------- */
+
+static void
+load_config(void)
+{
+	char		confpath[PATH_MAX];
+	char		line[512], ckey[64], cval[256];
+	FILE		*fp;
+
+	snprintf(confpath, sizeof(confpath), "%s/.scrotwmos.conf",
+	    getenv("HOME") ? getenv("HOME") : ".");
+	fp = fopen(confpath, "r");
+	if (fp == NULL)
+		return;
+
+	warnx("loading config: %s", confpath);
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		/* Skip comments and blank lines. */
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		/* Strip trailing newline/whitespace. */
+		line[strcspn(line, "\n")] = '\0';
+		{
+			char	*ep;
+			ep = line + strlen(line) - 1;
+			while (ep >= line && (*ep == ' ' || *ep == '\t'))
+				*ep-- = '\0';
+		}
+		/*
+		 * Parse "key = value" or "key=value".
+		 * Also handle "key =" with empty value.
+		 * The key pattern includes brackets for
+		 * bind[action] syntax.
+		 */
+		if (sscanf(line, " %63[]a-z_0-9[] = %255[^\n]",
+		    ckey, cval) == 2) {
+			/* got key and value */
+		} else if (sscanf(line,
+		    " %63[]a-z_0-9[] =",
+		    ckey) == 1 && strchr(line, '=')) {
+			cval[0] = '\0';
+		} else {
+			continue;
+		}
+
+		/* bind[action] = MOD+key */
+		if (strncmp(ckey, "bind[", 5) == 0) {
+			char	 selector[64];
+			char	*emsg = NULL;
+			char	*end;
+
+			strlcpy(selector, ckey + 5, sizeof(selector));
+			end = strchr(selector, ']');
+			if (end == NULL) {
+				warnx("config: %s: missing ]", ckey);
+				continue;
+			}
+			*end = '\0';
+
+			if (setconfbinding(SWM_ASOP_BASIC, selector,
+			    cval, 0, &emsg) != 0) {
+				warnx("config: %s: %s", ckey,
+				    emsg ? emsg : "invalid binding");
+				free(emsg);
+			}
+			continue;
+		}
+
+		/* unbind = MOD+key */
+		if (strcmp(ckey, "unbind") == 0) {
+			char	*emsg = NULL;
+
+			if (setconfbinding(SWM_ASOP_BASIC, "", cval, 0,
+			    &emsg) != 0) {
+				warnx("config: %s: %s", ckey,
+				    emsg ? emsg : "invalid key");
+				free(emsg);
+			}
+			continue;
+		}
+
+		/* modkey = Mod1|Mod4|Control */
+		if (strcmp(ckey, "modkey") == 0) {
+			if (strncasecmp(cval, "Mod1", 4) == 0)
+				update_modkey(SWM_MOD_1);
+			else if (strncasecmp(cval, "Mod4", 4) == 0)
+				update_modkey(SWM_MOD_4);
+			else if (strncasecmp(cval, "Control", 7) == 0)
+				update_modkey(SWM_MOD_CONTROL);
+			else
+				warnx("config: modkey: invalid value: %s",
+				    cval);
+			continue;
+		}
+
+		/* Generic config option via libswm setconfvalue(). */
+		{
+			char	*emsg = NULL;
+
+			if (setconfvalue(SWM_ASOP_BASIC, ckey, cval, 0,
+			    &emsg) != 0) {
+				warnx("config: %s: %s", ckey,
+				    emsg ? emsg : "unknown option");
+				free(emsg);
+			}
+		}
+	}
+	fclose(fp);
+}
+
+/* --- Main ---------------------------------------------------------------- */
+
+int
+main(int argc, char **argv)
+{
+	struct wlr_compositor	*compositor;
+	const char		*socket;
+	int			 ch;
+
+	(void)argc;
+
+	while ((ch = getopt(argc, argv, "s:")) != -1) {
+		switch (ch) {
+		case 's':
+			/* Start-up command — reserved for future use. */
+			break;
+		default:
+			fprintf(stderr, "usage: swm-wl [-s startup_cmd]\n");
+			return (1);
+		}
+	}
+
+	wlr_log_init(WLR_ERROR, NULL);
+
+	/* Initialize libswm. */
+	ctx = swm_init(NULL, NULL, NULL);
+	if (ctx == NULL)
+		errx(1, "swm_init failed");
+
+	/* Wayland display. */
+	wl_dpy = wl_display_create();
+	if (wl_dpy == NULL)
+		errx(1, "wl_display_create failed");
+
+	/* wlroots backend — auto-detects DRM or nested. */
+	backend = wlr_backend_autocreate(wl_display_get_event_loop(wl_dpy),
+	    NULL);
+	if (backend == NULL)
+		errx(1, "wlr_backend_autocreate failed");
+
+	/* Renderer and allocator. */
+	renderer = wlr_renderer_autocreate(backend);
+	if (renderer == NULL)
+		errx(1, "wlr_renderer_autocreate failed");
+
+	wlr_renderer_init_wl_display(renderer, wl_dpy);
+
+	allocator = wlr_allocator_autocreate(backend, renderer);
+	if (allocator == NULL)
+		errx(1, "wlr_allocator_autocreate failed");
+
+	/* Wayland globals. */
+	compositor = wlr_compositor_create(wl_dpy, 6, renderer);
+	if (compositor == NULL)
+		errx(1, "wlr_compositor_create failed");
+	wlr_subcompositor_create(wl_dpy);
+	wlr_data_device_manager_create(wl_dpy);
+
+	/* Scene graph. */
+	scene = wlr_scene_create();
+	tile_tree = wlr_scene_tree_create(&scene->tree);
+	bar_setup(&scene->tree);
+
+	/* Output layout. */
+	output_layout = wlr_output_layout_create(wl_dpy);
+	scene_layout = wlr_scene_attach_output_layout(scene, output_layout);
+
+	/* XDG shell. */
+	xdg_shell = wlr_xdg_shell_create(wl_dpy, 6);
+	new_toplevel_listener.notify = new_toplevel_handler;
+	wl_signal_add(&xdg_shell->events.new_toplevel,
+	    &new_toplevel_listener);
+
+	/* Cursor. */
+	cursor = wlr_cursor_create();
+	wlr_cursor_attach_output_layout(cursor, output_layout);
+	cursor_mgr = wlr_xcursor_manager_create(NULL, 24);
+
+	cursor_motion_listener.notify = cursor_motion_handler;
+	wl_signal_add(&cursor->events.motion, &cursor_motion_listener);
+
+	cursor_motion_abs_listener.notify = cursor_motion_abs_handler;
+	wl_signal_add(&cursor->events.motion_absolute,
+	    &cursor_motion_abs_listener);
+
+	cursor_button_listener.notify = cursor_button_handler;
+	wl_signal_add(&cursor->events.button, &cursor_button_listener);
+
+	cursor_axis_listener.notify = cursor_axis_handler;
+	wl_signal_add(&cursor->events.axis, &cursor_axis_listener);
+
+	cursor_frame_listener.notify = cursor_frame_handler;
+	wl_signal_add(&cursor->events.frame, &cursor_frame_listener);
+
+	/* Seat. */
+	seat = wlr_seat_create(wl_dpy, "seat0");
+	seat_request_cursor_listener.notify = seat_request_cursor_handler;
+	wl_signal_add(&seat->events.request_set_cursor,
+	    &seat_request_cursor_listener);
+
+	/* XWayland. */
+	xwayland_setup(wl_dpy, compositor);
+
+	/* Output listener. */
+	new_output_listener.notify = new_output_handler;
+	wl_signal_add(&backend->events.new_output, &new_output_listener);
+
+	/* Input listener. */
+	new_input_listener.notify = new_input_handler;
+	wl_signal_add(&backend->events.new_input, &new_input_listener);
+
+	/* Set up libswm screen. */
+	setup_screen();
+
+	/* Set up config defaults (matches spectrwm load_defaults). */
+	{
+		extern bool	bar_enabled;
+		extern int	bar_height;
+		extern int	bar_border_width;
+		extern bool	stack_enabled;
+		extern bool	clock_enabled;
+		extern char	*clock_format;
+		extern bool	window_class_enabled;
+		extern bool	window_instance_enabled;
+		extern bool	window_name_enabled;
+		extern int	workspace_limit;
+
+		bar_enabled = true;
+		bar_border_width = 1;
+		bar_height = 18 + 2 * (bar_border_width + 2);
+
+		stack_enabled = true;
+		clock_enabled = true;
+		window_class_enabled = true;
+		window_instance_enabled = true;
+		window_name_enabled = false;
+		workspace_limit = 10;
+
+		free(clock_format);
+		if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
+			err(1, "clock_format: strdup");
+	}
+
+	/* Set default mark strings (matches spectrwm load_defaults). */
+	{
+		extern char	*stack_mark_vertical;
+		extern char	*stack_mark_vertical_flip;
+		extern char	*stack_mark_vertical_center;
+		extern char	*stack_mark_vertical_center_flip;
+		extern char	*stack_mark_horizontal;
+		extern char	*stack_mark_horizontal_flip;
+		extern char	*stack_mark_horizontal_center;
+		extern char	*stack_mark_horizontal_center_flip;
+		extern char	*stack_mark_max;
+		extern char	*stack_mark_floating;
+		extern char	*focus_mark_none;
+		extern char	*focus_mark_normal;
+		extern char	*focus_mark_floating;
+		extern char	*focus_mark_free;
+		extern char	*focus_mark_maximized;
+		extern char	*workspace_mark_current;
+		extern char	*workspace_mark_current_suffix;
+		extern char	*workspace_mark_urgent;
+		extern char	*workspace_mark_urgent_suffix;
+		extern char	*workspace_mark_active;
+		extern char	*workspace_mark_active_suffix;
+		extern char	*workspace_mark_empty;
+		extern char	*workspace_mark_empty_suffix;
+
+#define SETMARK(var, val) do {					\
+	if ((var) == NULL && ((var) = strdup(val)) == NULL)	\
+		err(1, "setup_marks: strdup");			\
+} while (0)
+
+		SETMARK(stack_mark_floating, "[~]");
+		SETMARK(stack_mark_max, "[ ]");
+		SETMARK(stack_mark_vertical, "[|]");
+		SETMARK(stack_mark_vertical_flip, "[>]");
+		SETMARK(stack_mark_vertical_center, "(|)");
+		SETMARK(stack_mark_vertical_center_flip, "(>)");
+		SETMARK(stack_mark_horizontal, "[-]");
+		SETMARK(stack_mark_horizontal_flip, "[v]");
+		SETMARK(stack_mark_horizontal_center, "(-)");
+		SETMARK(stack_mark_horizontal_center_flip, "(v)");
+		SETMARK(focus_mark_none, "");
+		SETMARK(focus_mark_normal, "");
+		SETMARK(focus_mark_floating, "(f)");
+		SETMARK(focus_mark_free, "(*)");
+		SETMARK(focus_mark_maximized, "(m)");
+		SETMARK(workspace_mark_current, "*");
+		SETMARK(workspace_mark_current_suffix, "");
+		SETMARK(workspace_mark_urgent, "!");
+		SETMARK(workspace_mark_urgent_suffix, "");
+		SETMARK(workspace_mark_active, "^");
+		SETMARK(workspace_mark_active_suffix, "");
+		SETMARK(workspace_mark_empty, "-");
+		SETMARK(workspace_mark_empty_suffix, "");
+
+#undef SETMARK
+	}
+
+	/* Load config file. */
+	load_config();
+
+	/* Add a Wayland socket. */
+	socket = wl_display_add_socket_auto(wl_dpy);
+	if (socket == NULL) {
+		wlr_backend_destroy(backend);
+		errx(1, "wl_display_add_socket_auto failed");
+	}
+
+	/* Start the backend. */
+	if (!wlr_backend_start(backend)) {
+		wlr_backend_destroy(backend);
+		wl_display_destroy(wl_dpy);
+		errx(1, "wlr_backend_start failed");
+	}
+
+	warnx("Welcome to " SWM_NAME " Wayland backend V" SWM_VERSION);
+	warnx("Running on Wayland display %s", socket);
+
+	setenv("WAYLAND_DISPLAY", socket, true);
+
+	/* Main event loop. */
+	wl_display_run(wl_dpy);
+
+	/* Cleanup. */
+	xwayland_cleanup();
+	bar_cleanup();
+	wl_display_destroy_clients(wl_dpy);
+	wlr_scene_node_destroy(&scene->tree.node);
+	wlr_xcursor_manager_destroy(cursor_mgr);
+	wlr_cursor_destroy(cursor);
+	wlr_allocator_destroy(allocator);
+	wlr_renderer_destroy(renderer);
+	wlr_backend_destroy(backend);
+	wl_display_destroy(wl_dpy);
+	swm_shutdown(ctx);
+
+	return (0);
+}
