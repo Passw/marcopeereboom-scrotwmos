@@ -48,6 +48,20 @@ TAILQ_HEAD(pid_list, pid_e);
 
 static struct pid_list	pidlist = TAILQ_HEAD_INITIALIZER(pidlist);
 
+/*
+ * Deferred autorun queue: commands are queued during config load (before
+ * WAYLAND_DISPLAY is set) and executed later via run_deferred_autoruns().
+ */
+struct autorun_cmd {
+	TAILQ_ENTRY(autorun_cmd)	entry;
+	char				*cmdline;
+	int				 ws;
+};
+TAILQ_HEAD(autorun_list, autorun_cmd);
+
+static struct autorun_list	autorun_queue =
+				    TAILQ_HEAD_INITIALIZER(autorun_queue);
+
 /* --- Keysym resolution --------------------------------------------------- */
 
 /*
@@ -118,11 +132,9 @@ int
 setautorun(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
-	struct pid_e		*p;
-	int			ws_id, argc = 0, n;
-	pid_t			pid;
-	char			*ap, *sp, *str;
-	char			**argv = NULL;
+	struct autorun_cmd	*cmd;
+	int			 ws_id, n;
+	char			*str;
 
 	(void)selector;
 	(void)flags;
@@ -147,50 +159,87 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 		return (1);
 	}
 
-	if ((sp = str = expand_tilde(value)) == NULL)
+	if ((str = expand_tilde(value)) == NULL)
 		err(1, "setautorun: expand_tilde");
 
-	while ((ap = strsep(&sp, " \t")) != NULL) {
-		if (*ap == '\0')
-			continue;
-		DNPRINTF(SWM_D_SPAWN, "arg [%s]\n", ap);
-		argc++;
-		if ((argv = realloc(argv, argc * sizeof(char *))) == NULL)
-			err(1, "setautorun: realloc");
-		argv[argc - 1] = ap;
-	}
-
-	if (argc == 0) {
-		free(argv);
-		free(str);
-		ALLOCSTR(emsg, "empty command");
-		return (1);
-	}
-
-	if ((argv = realloc(argv, (argc + 1) * sizeof(char *))) == NULL)
-		err(1, "setautorun: realloc");
-	argv[argc] = NULL;
-
-	if ((pid = fork()) == 0) {
-		/* child */
-		setsid();
-		execvp(argv[0], argv);
-		_exit(1);
-	}
-	free(argv);
-	free(str);
-
-	if (pid > 0) {
-		/* parent */
-		p = calloc(1, sizeof(*p));
-		if (p == NULL)
-			return (1);
-		TAILQ_INSERT_TAIL(&pidlist, p, entry);
-		p->pid = pid;
-		p->ws = ws_id;
-	}
+	/*
+	 * Queue the command for deferred execution.  During config load,
+	 * WAYLAND_DISPLAY is not yet set; forking now would produce
+	 * children that cannot connect to the compositor.
+	 */
+	cmd = calloc(1, sizeof(*cmd));
+	if (cmd == NULL)
+		err(1, "setautorun: calloc");
+	cmd->cmdline = str;
+	cmd->ws = ws_id;
+	TAILQ_INSERT_TAIL(&autorun_queue, cmd, entry);
 
 	return (0);
+}
+
+/*
+ * run_deferred_autoruns: execute queued autorun commands.  Must be called
+ * after WAYLAND_DISPLAY is set so children can connect to the compositor.
+ */
+void
+run_deferred_autoruns(void)
+{
+	struct autorun_cmd	*cmd, *nxt;
+	struct pid_e		*p;
+	pid_t			 pid;
+	char			*ap, *sp;
+	char			**argv;
+	int			 argc;
+
+	for (cmd = TAILQ_FIRST(&autorun_queue); cmd != NULL; cmd = nxt) {
+		nxt = TAILQ_NEXT(cmd, entry);
+		TAILQ_REMOVE(&autorun_queue, cmd, entry);
+
+		sp = cmd->cmdline;
+		argv = NULL;
+		argc = 0;
+
+		while ((ap = strsep(&sp, " \t")) != NULL) {
+			if (*ap == '\0')
+				continue;
+			argc++;
+			argv = realloc(argv, argc * sizeof(char *));
+			if (argv == NULL)
+				err(1, "autorun: realloc");
+			argv[argc - 1] = ap;
+		}
+
+		if (argc == 0) {
+			free(argv);
+			free(cmd->cmdline);
+			free(cmd);
+			continue;
+		}
+
+		argv = realloc(argv, (argc + 1) * sizeof(char *));
+		if (argv == NULL)
+			err(1, "autorun: realloc");
+		argv[argc] = NULL;
+
+		if ((pid = fork()) == 0) {
+			setsid();
+			execvp(argv[0], argv);
+			_exit(1);
+		}
+		free(argv);
+
+		if (pid > 0) {
+			p = calloc(1, sizeof(*p));
+			if (p != NULL) {
+				p->pid = pid;
+				p->ws = cmd->ws;
+				TAILQ_INSERT_TAIL(&pidlist, p, entry);
+			}
+		}
+
+		free(cmd->cmdline);
+		free(cmd);
+	}
 }
 
 /* --- setlayout ----------------------------------------------------------- */
@@ -347,17 +396,75 @@ extern float	border_focus_r, border_focus_g, border_focus_b;
 extern float	border_unfocus_r, border_unfocus_g, border_unfocus_b;
 extern uint8_t	bar_bg_r, bar_bg_g, bar_bg_b;
 extern uint8_t	bar_fg_r, bar_fg_g, bar_fg_b;
+extern uint8_t	bar_border_r, bar_border_g, bar_border_b;
 
 /*
  * parse_hex_color: parse "rgb:rr/gg/bb" or "#rrggbb" into 8-bit RGB
  * components.  Returns 0 on success, 1 on failure.
  */
+/*
+ * Named X11 color table: maps common color names to RGB values.
+ * This allows users to use named colors (e.g. "red", "SteelBlue") in their
+ * config, matching spectrwm's X11 backend which resolves them via xcb_lookup_color.
+ */
+static const struct {
+	const char	*name;
+	uint8_t		 r, g, b;
+} named_colors[] = {
+	{ "black",		0x00, 0x00, 0x00 },
+	{ "white",		0xff, 0xff, 0xff },
+	{ "red",		0xff, 0x00, 0x00 },
+	{ "green",		0x00, 0xff, 0x00 },
+	{ "blue",		0x00, 0x00, 0xff },
+	{ "cyan",		0x00, 0xff, 0xff },
+	{ "magenta",		0xff, 0x00, 0xff },
+	{ "yellow",		0xff, 0xff, 0x00 },
+	{ "gray",		0xbe, 0xbe, 0xbe },
+	{ "grey",		0xbe, 0xbe, 0xbe },
+	{ "darkgray",		0xa9, 0xa9, 0xa9 },
+	{ "darkgrey",		0xa9, 0xa9, 0xa9 },
+	{ "lightgray",		0xd3, 0xd3, 0xd3 },
+	{ "lightgrey",		0xd3, 0xd3, 0xd3 },
+	{ "darkred",		0x8b, 0x00, 0x00 },
+	{ "darkgreen",		0x00, 0x64, 0x00 },
+	{ "darkblue",		0x00, 0x00, 0x8b },
+	{ "darkcyan",		0x00, 0x8b, 0x8b },
+	{ "darkmagenta",	0x8b, 0x00, 0x8b },
+	{ "orange",		0xff, 0xa5, 0x00 },
+	{ "darkorange",		0xff, 0x8c, 0x00 },
+	{ "teal",		0x00, 0x80, 0x80 },
+	{ "steelblue",		0x46, 0x82, 0xb4 },
+	{ "slategray",		0x70, 0x80, 0x90 },
+	{ "slategrey",		0x70, 0x80, 0x90 },
+	{ "navy",		0x00, 0x00, 0x80 },
+	{ "maroon",		0x80, 0x00, 0x00 },
+	{ "olive",		0x80, 0x80, 0x00 },
+	{ "purple",		0x80, 0x00, 0x80 },
+	{ "brown",		0xa5, 0x2a, 0x2a },
+	{ "coral",		0xff, 0x7f, 0x50 },
+	{ "gold",		0xff, 0xd7, 0x00 },
+	{ "tomato",		0xff, 0x63, 0x47 },
+	{ "wheat",		0xf5, 0xde, 0xb3 },
+	{ NULL, 0, 0, 0 }
+};
+
 static int
 parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
 {
 	unsigned int	rr, gg, bb;
+	int		i;
 
-	if (sscanf(val, "rgb:%2x/%2x/%2x", &rr, &gg, &bb) == 3) {
+	/*
+	 * "rgb:rr/gg/bb" or "rgb:rrrr/gggg/bbbb" (X11 16-bit components).
+	 * Accept any hex length and mask to 8 bits, matching X11 behavior.
+	 */
+	if (sscanf(val, "rgb:%x/%x/%x", &rr, &gg, &bb) == 3) {
+		/* If values are > 0xff, assume 16-bit and shift down. */
+		if (rr > 0xff || gg > 0xff || bb > 0xff) {
+			rr >>= 8;
+			gg >>= 8;
+			bb >>= 8;
+		}
 		*r = (uint8_t)rr;
 		*g = (uint8_t)gg;
 		*b = (uint8_t)bb;
@@ -370,6 +477,16 @@ parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
 		*g = (uint8_t)gg;
 		*b = (uint8_t)bb;
 		return (0);
+	}
+
+	/* Named color lookup (case-insensitive). */
+	for (i = 0; named_colors[i].name != NULL; i++) {
+		if (strcasecmp(val, named_colors[i].name) == 0) {
+			*r = named_colors[i].r;
+			*g = named_colors[i].g;
+			*b = named_colors[i].b;
+			return (0);
+		}
 	}
 
 	return (1);
@@ -405,6 +522,11 @@ apply_color(int flags, uint8_t r, uint8_t g, uint8_t b)
 		bar_fg_r = r;
 		bar_fg_g = g;
 		bar_fg_b = b;
+		break;
+	case SWM_S_COLOR_BAR_BORDER:
+		bar_border_r = r;
+		bar_border_g = g;
+		bar_border_b = b;
 		break;
 	default:
 		break;

@@ -209,6 +209,9 @@ void	ftl_create_handle(struct wl_win *);
 void	ftl_destroy_handle(struct wl_win *);
 void	ftl_update_title(struct wl_win *);
 void	ftl_update_app_id(struct wl_win *);
+void	deactivate_constraint(void);
+void	deactivate_kb_shortcuts_inhibitor(void);
+void	relay_handle_focus_change(struct wlr_surface *);
 
 extern struct wl_win	*grab_win;
 
@@ -233,8 +236,14 @@ bool	session_locked(void);
 /* --- wl_bar.c ------------------------------------------------------------ */
 
 void	bar_setup(struct wlr_scene_tree *);
+void	bar_font_setup(void);
 void	bar_update(void);
 void	bar_toggle(void);
 void	bar_cleanup(void);
+
+/* --- stubs.c ------------------------------------------------------------- */
+
+extern uint32_t	cancel_key;
+void		run_deferred_autoruns(void);
 
 #endif /* _WL_H_ */

@@ -198,7 +198,7 @@ bar_timer_cb(void *data)
 
 /* --- Forward declarations ------------------------------------------------ */
 
-static void	relay_handle_focus_change(struct wlr_surface *);
+void	relay_handle_focus_change(struct wlr_surface *);
 
 /* --- Helpers ------------------------------------------------------------- */
 
@@ -225,15 +225,15 @@ wl_win_from_node(struct wlr_scene_node *node)
 /* --- Window border management -------------------------------------------- */
 
 /*
- * Border colors: focused = light blue, unfocused = dark gray by default.
+ * Border colors: matches spectrwm defaults (red focus, gray unfocus).
  * Overridden by setconfcolor() (stubs.c) from color_focus/color_unfocus.
  */
-float		border_focus_r = 0.3f;
-float		border_focus_g = 0.5f;
-float		border_focus_b = 0.8f;
-float		border_unfocus_r = 0.3f;
-float		border_unfocus_g = 0.3f;
-float		border_unfocus_b = 0.3f;
+float		border_focus_r = 1.0f;
+float		border_focus_g = 0.0f;
+float		border_focus_b = 0.0f;
+float		border_unfocus_r = 0.533f;
+float		border_unfocus_g = 0.533f;
+float		border_unfocus_b = 0.533f;
 
 void
 border_create(struct wl_win *ww)
@@ -459,7 +459,7 @@ constraint_commit_handler(struct wl_listener *listener, void *data)
 /*
  * Deactivate the currently active pointer constraint, if any.
  */
-static void
+void
 deactivate_constraint(void)
 {
 	struct wlr_pointer_constraint_v1	*con;
@@ -479,7 +479,7 @@ deactivate_constraint(void)
  * Must be called on every clear-focus path (not just focus_view) to
  * prevent the inhibitor from permanently eating WM keybindings.
  */
-static void
+void
 deactivate_kb_shortcuts_inhibitor(void)
 {
 	if (active_kb_shortcuts_inhibitor == NULL)
@@ -552,7 +552,7 @@ focus_view(struct wl_win *ww)
 			if (prev->is_xwayland)
 				wlr_xwayland_surface_activate(
 				    prev->xwayland_surface, false);
-			else
+			else if (prev->toplevel->base->initialized)
 				wlr_xdg_toplevel_set_activated(prev->toplevel,
 				    false);
 		}
@@ -585,7 +585,7 @@ focus_view(struct wl_win *ww)
 
 	if (ww->is_xwayland)
 		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
-	else
+	else if (ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_activated(ww->toplevel, true);
 
 	if (ww->ftl_handle != NULL)
@@ -663,7 +663,7 @@ do_stack(void)
 				wlr_xwayland_surface_configure(
 				    ww->xwayland_surface,
 				    w->g.x, w->g.y, w->g.w, w->g.h);
-			} else {
+			} else if (ww->toplevel->base->initialized) {
 				wlr_xdg_toplevel_set_size(ww->toplevel,
 				    w->g.w, w->g.h);
 				wlr_xdg_toplevel_set_tiled(ww->toplevel,
@@ -699,7 +699,7 @@ begin_interactive_move(void)
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
-		if (!ww->is_xwayland)
+		if (!ww->is_xwayland && ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
@@ -733,7 +733,7 @@ begin_interactive_resize(void)
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
-		if (!ww->is_xwayland)
+		if (!ww->is_xwayland && ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
@@ -863,7 +863,7 @@ process_resize(void)
 		wlr_xwayland_surface_configure(
 		    grab_win->xwayland_surface,
 		    w->g.x, w->g.y, w->g.w, w->g.h);
-	} else {
+	} else if (grab_win->toplevel->base->initialized) {
 		wlr_xdg_toplevel_set_size(grab_win->toplevel,
 		    w->g.w, w->g.h);
 	}
@@ -1313,7 +1313,7 @@ action_resize_step(int dw, int dh)
 	if (ww->is_xwayland) {
 		wlr_xwayland_surface_configure(ww->xwayland_surface,
 		    w->g.x, w->g.y, w->g.w, w->g.h);
-	} else {
+	} else if (ww->toplevel->base->initialized) {
 		wlr_xdg_toplevel_set_size(ww->toplevel, w->g.w, w->g.h);
 	}
 }
@@ -1417,7 +1417,7 @@ action_ws(int idx)
 				if (prev->is_xwayland)
 					wlr_xwayland_surface_activate(
 					    prev->xwayland_surface, false);
-				else
+				else if (prev->toplevel->base->initialized)
 					wlr_xdg_toplevel_set_activated(
 					    prev->toplevel, false);
 			}
@@ -1655,7 +1655,7 @@ action_float_toggle(void)
 			wlr_scene_node_set_position(&ww->scene_tree->node,
 			    w->g.x, w->g.y);
 		}
-		if (!ww->is_xwayland)
+		if (!ww->is_xwayland && ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
@@ -1680,7 +1680,7 @@ action_fullscreen_toggle(void)
 
 	if (FULLSCREEN(w)) {
 		w->ewmh_flags &= ~SWM_F_FULLSCREEN;
-		if (!ww->is_xwayland)
+		if (!ww->is_xwayland && ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
 		/* Move back to tile_tree (below bar). */
 		if (ww->scene_tree != NULL)
@@ -1695,7 +1695,7 @@ action_fullscreen_toggle(void)
 			wlr_xwayland_surface_configure(
 			    ww->xwayland_surface,
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
-		} else {
+		} else if (ww->toplevel->base->initialized) {
 			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, true);
 			wlr_xdg_toplevel_set_size(ww->toplevel,
 			    WIDTH(r), HEIGHT(r));
@@ -1732,7 +1732,7 @@ action_maximize_toggle(void)
 
 	if (MAXIMIZED(w)) {
 		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
-		if (!ww->is_xwayland)
+		if (!ww->is_xwayland && ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
 		do_stack();
 	} else {
@@ -1743,7 +1743,7 @@ action_maximize_toggle(void)
 			wlr_xwayland_surface_configure(
 			    ww->xwayland_surface,
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
-		} else {
+		} else if (ww->toplevel->base->initialized) {
 			wlr_xdg_toplevel_set_maximized(ww->toplevel, true);
 			wlr_xdg_toplevel_set_size(ww->toplevel,
 			    WIDTH(r), HEIGHT(r));
@@ -1945,7 +1945,7 @@ action_free_toggle(void)
 	} else {
 		w->ewmh_flags |= SWM_F_ABOVE;
 		w->g_float = w->g;
-		if (!ww->is_xwayland)
+		if (!ww->is_xwayland && ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 	}
 	do_stack();
@@ -2892,7 +2892,7 @@ relay_find_focused_text_input(void)
  * Send enter/leave to text inputs when the focused surface changes.
  * Called from focus_view() and clear-focus paths.
  */
-static void
+void
 relay_handle_focus_change(struct wlr_surface *new_focus)
 {
 	struct text_input	*ti;
@@ -3323,12 +3323,33 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 
 	for (i = 0; i < nsyms; i++) {
 		struct swm_binding	*bp;
+		xkb_keysym_t		 ks;
 
-		bp = binding_lookup(mods, KEYBIND, (uint32_t)syms[i]);
+		/*
+		 * Normalize to lowercase so Shift+letter bindings work.
+		 * xkb_state_key_get_syms returns shifted keysyms (e.g.,
+		 * Shift+q yields Q/0x0051), but bindings are registered
+		 * with the base keysym (q/0x0071) plus MODSHIFT.  The
+		 * X11 backend uses xcb column 0 for the same effect.
+		 */
+		ks = xkb_keysym_to_lower(syms[i]);
+		bp = binding_lookup(mods, KEYBIND, (uint32_t)ks);
 		if (bp != NULL) {
 			handled = dispatch_binding(bp);
 			if (handled)
 				break;
+		}
+	}
+
+	/* Cancel interactive grab on cancel_key press (default: Escape). */
+	if (!handled && grab_mode != CURSOR_NORMAL) {
+		for (i = 0; i < nsyms; i++) {
+			if ((uint32_t)xkb_keysym_to_lower(syms[i]) ==
+			    cancel_key) {
+				end_interactive();
+				handled = true;
+				break;
+			}
 		}
 	}
 
@@ -3396,6 +3417,7 @@ static void
 keyboard_handle_destroy(struct wl_listener *listener, void *data)
 {
 	struct wl_keyboard	*wlkb;
+	uint32_t		 caps;
 
 	(void)data;
 	wlkb = wl_container_of(listener, wlkb, destroy);
@@ -3403,6 +3425,12 @@ keyboard_handle_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlkb->key.link);
 	wl_list_remove(&wlkb->destroy.link);
 	free(wlkb);
+
+	/* Update seat capabilities after keyboard removal. */
+	caps = WL_SEAT_CAPABILITY_POINTER;
+	if (wlr_seat_get_keyboard(seat) != NULL)
+		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
+	wlr_seat_set_capabilities(seat, caps);
 }
 
 /* --- Keyboard shortcuts inhibit (zwp_keyboard_shortcuts_inhibit_v1) ------- */
@@ -3974,7 +4002,38 @@ output_request_state_handler(struct wl_listener *listener, void *data)
 	struct wlr_output_event_request_state	*event = data;
 
 	wlo = wl_container_of(listener, wlo, request_state);
-	wlr_output_commit_state(wlo->wlr_output, event->state);
+	if (!wlr_output_commit_state(wlo->wlr_output, event->state))
+		return;
+
+	/*
+	 * Update ALL region geometries; layout recalculates positions
+	 * for auto-laid-out outputs when any output changes mode.
+	 */
+	{
+		struct wl_output	*iter;
+		struct swm_region	*ir;
+		struct wlr_box		 ibox;
+		int			 iw, ih;
+
+		wl_list_for_each(iter, &outputs, link) {
+			if (iter->region == NULL)
+				continue;
+			ir = &iter->region->base;
+			wlr_output_effective_resolution(iter->wlr_output,
+			    &iw, &ih);
+			wlr_output_layout_get_box(output_layout,
+			    iter->wlr_output, &ibox);
+			X(ir) = (int16_t)ibox.x;
+			Y(ir) = (int16_t)ibox.y;
+			WIDTH(ir) = (uint16_t)iw;
+			HEIGHT(ir) = (uint16_t)ih;
+			ir->g_usable = ir->g;
+		}
+		/* Let layer shell recalculate exclusive zones. */
+		layer_arrange_all();
+		do_stack();
+	}
+
 	update_output_config();
 }
 
@@ -3989,6 +4048,16 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 
 	(void)data;
 	wlo = wl_container_of(listener, wlo, destroy);
+
+	if (wlo->region == NULL) {
+		/* Output destroyed before region was assigned (no free ws). */
+		wl_list_remove(&wlo->link);
+		wl_list_remove(&wlo->frame.link);
+		wl_list_remove(&wlo->request_state.link);
+		wl_list_remove(&wlo->destroy.link);
+		free(wlo);
+		return;
+	}
 
 	r = &wlo->region->base;
 	ws = r->ws;
@@ -4018,7 +4087,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 			if (prev->is_xwayland)
 				wlr_xwayland_surface_activate(
 				    prev->xwayland_surface, false);
-			else
+			else if (prev->toplevel->base->initialized)
 				wlr_xdg_toplevel_set_activated(
 				    prev->toplevel, false);
 		}
@@ -4194,6 +4263,9 @@ new_output_handler(struct wl_listener *listener, void *data)
 	lock_new_output(output);
 
 	update_output_config();
+
+	/* Update bar for the new output geometry. */
+	bar_update();
 }
 
 /* --- Quirks --------------------------------------------------------------- */
@@ -4507,7 +4579,8 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 
 	apply_win_quirks(&ww->w);
-	if (ww->w.ewmh_flags & SWM_F_ABOVE)
+	if ((ww->w.ewmh_flags & SWM_F_ABOVE) &&
+	    ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 
 	/* Insert into workspace winlist and managed list. */
@@ -4628,13 +4701,37 @@ xdg_toplevel_commit(struct wl_listener *listener, void *data)
 
 	if (ww->toplevel->base->initial_commit) {
 		/*
-		 * Initial commit: configure the toplevel with tiled
-		 * hints so the client knows it is managed.
+		 * First commit.  Send initial configure so the client
+		 * can ack and map.  Size 0,0 tells the client to pick
+		 * its preferred dimensions.
+		 *
+		 * Guard on initialized: in wlroots 0.20, set_size
+		 * tail-calls schedule_configure which asserts
+		 * surface->initialized.
 		 */
-		wlr_xdg_toplevel_set_tiled(ww->toplevel,
-		    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-		    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
-		wlr_xdg_toplevel_set_size(ww->toplevel, 0, 0);
+		if (ww->toplevel->base->initialized) {
+			wlr_xdg_toplevel_set_size(ww->toplevel, 0, 0);
+
+			/*
+			 * If a decoration was created before the surface
+			 * became initialized, its initial mode was deferred.
+			 * Set it now so the client uses server-side borders.
+			 */
+			if (xdg_deco_mgr != NULL) {
+				struct wlr_xdg_toplevel_decoration_v1 *d;
+
+				wl_list_for_each(d,
+				    &xdg_deco_mgr->decorations, link) {
+					if (d->toplevel == ww->toplevel) {
+						wlr_xdg_toplevel_decoration_v1_set_mode(
+						    d,
+						    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+						break;
+					}
+				}
+			}
+		}
+		return;
 	}
 }
 
@@ -4707,7 +4804,8 @@ xdg_toplevel_request_fullscreen(struct wl_listener *listener, void *data)
 	ww = wl_container_of(listener, ww, request_fullscreen);
 
 	/* Deny for now; always tile. */
-	wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
+	if (ww->toplevel->base->initialized)
+		wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
 }
 
 static void
@@ -4719,7 +4817,8 @@ xdg_toplevel_request_maximize(struct wl_listener *listener, void *data)
 	ww = wl_container_of(listener, ww, request_maximize);
 
 	/* Deny for now; always tile. */
-	wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
+	if (ww->toplevel->base->initialized)
+		wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
 }
 
 /*
@@ -4865,8 +4964,9 @@ xdg_decoration_request_mode_handler(struct wl_listener *listener, void *data)
 
 	(void)data;
 	d = wl_container_of(listener, d, request_mode);
-	wlr_xdg_toplevel_decoration_v1_set_mode(d->wlr_decoration,
-	    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	if (d->wlr_decoration->toplevel->base->initialized)
+		wlr_xdg_toplevel_decoration_v1_set_mode(d->wlr_decoration,
+		    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
 static void
@@ -4905,8 +5005,11 @@ xdg_new_toplevel_decoration_handler(struct wl_listener *listener, void *data)
 	d->destroy.notify = xdg_decoration_destroy_handler;
 	wl_signal_add(&wlr_deco->events.destroy, &d->destroy);
 
-	wlr_xdg_toplevel_decoration_v1_set_mode(wlr_deco,
-	    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	/* Only set mode if surface is initialized; otherwise defer
+	 * until the commit handler configures the surface. */
+	if (wlr_deco->toplevel->base->initialized)
+		wlr_xdg_toplevel_decoration_v1_set_mode(wlr_deco,
+		    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
 /* --- Screen / region setup ----------------------------------------------- */
@@ -5001,6 +5104,16 @@ main(int argc, char **argv)
 	wl_dpy = wl_display_create();
 	if (wl_dpy == NULL)
 		errx(1, "wl_display_create failed");
+
+	/*
+	 * Force X11 backend when running under X11.  If WAYLAND_DISPLAY is
+	 * set (e.g. XWayland or a Wayland session), wlroots will try to
+	 * nest inside the host compositor, which triggers assert crashes on
+	 * uninitialized XDG surfaces.  Clear it so wlr_backend_autocreate
+	 * picks the X11 or DRM backend instead.
+	 */
+	if (getenv("DISPLAY") != NULL)
+		unsetenv("WAYLAND_DISPLAY");
 
 	/* wlroots backend — auto-detects DRM or nested. */
 	backend = wlr_backend_autocreate(wl_display_get_event_loop(wl_dpy),
@@ -5298,7 +5411,6 @@ main(int argc, char **argv)
 	/* Set up config defaults (matches spectrwm load_defaults). */
 	{
 		extern bool	bar_enabled;
-		extern int	bar_height;
 		extern int	bar_border_width;
 		extern bool	stack_enabled;
 		extern bool	clock_enabled;
@@ -5310,7 +5422,7 @@ main(int argc, char **argv)
 
 		bar_enabled = true;
 		bar_border_width = 1;
-		bar_height = 18 + 2 * (bar_border_width + 2);
+		/* bar_height = 0: computed from font metrics in bar_font_init(). */
 
 		stack_enabled = true;
 		clock_enabled = true;
@@ -5382,8 +5494,18 @@ main(int argc, char **argv)
 #undef SETMARK
 	}
 
-	/* Load config file. */
+	/* Default spawn programs (Wayland-native terminal). */
+	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
+
+	/* Load config file (overrides defaults above). */
 	load_config();
+
+	/*
+	 * Initialize bar font and compute bar_height from font metrics.
+	 * Must happen after load_config() so user settings take effect.
+	 */
+	bar_font_setup();
 
 	/* Add a Wayland socket. */
 	socket = wl_display_add_socket_auto(wl_dpy);
@@ -5403,6 +5525,10 @@ main(int argc, char **argv)
 	warnx("Running on Wayland display %s", socket);
 
 	setenv("WAYLAND_DISPLAY", socket, true);
+	setenv("SWM_STARTED", "YES", true);
+
+	/* Execute autorun commands now that WAYLAND_DISPLAY is available. */
+	run_deferred_autoruns();
 
 	/* Bar update timer (1 second for clock). */
 	bar_timer = wl_event_loop_add_timer(

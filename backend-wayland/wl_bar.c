@@ -34,6 +34,10 @@
 
 #include "wl.h"
 
+#include <ctype.h>
+#include <dirent.h>
+#include <limits.h>
+
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -42,21 +46,30 @@
 #include <wlr/interfaces/wlr_buffer.h>
 
 /*
- * Bar background color: dark gray, fully opaque by default.  Overridden
+ * Bar background color: black by default (matches spectrwm).  Overridden
  * by setconfcolor()/setconfcolorlist() (stubs.c) from bar_color.
  */
-uint8_t		bar_bg_r = 0x1a;
-uint8_t		bar_bg_g = 0x1a;
-uint8_t		bar_bg_b = 0x1a;
+uint8_t		bar_bg_r = 0x00;
+uint8_t		bar_bg_g = 0x00;
+uint8_t		bar_bg_b = 0x00;
 #define BAR_BG_PIXEL	(0xff000000u | ((uint32_t)bar_bg_r << 16) |	\
 			    ((uint32_t)bar_bg_g << 8) | (uint32_t)bar_bg_b)
 
 /*
- * Bar text color: white by default.  Overridden from bar_font_color.
+ * Bar text color: light gray by default (matches spectrwm rgb:a0/a0/a0).
+ * Overridden from bar_font_color.
  */
-uint8_t		bar_fg_r = 0xff;
-uint8_t		bar_fg_g = 0xff;
-uint8_t		bar_fg_b = 0xff;
+uint8_t		bar_fg_r = 0xa0;
+uint8_t		bar_fg_g = 0xa0;
+uint8_t		bar_fg_b = 0xa0;
+
+/*
+ * Bar border color: teal by default (matches spectrwm rgb:00/80/80).
+ * Overridden from bar_border color config.
+ */
+uint8_t		bar_border_r = 0x00;
+uint8_t		bar_border_g = 0x80;
+uint8_t		bar_border_b = 0x80;
 
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
@@ -144,6 +157,7 @@ bar_pixbuf_create(int w, int h)
 /* --- Static state -------------------------------------------------------- */
 
 static struct wlr_scene_rect	*bar_rect;
+static struct wlr_scene_rect	*bar_border[4];	/* top, bottom, left, right */
 static struct wlr_scene_tree	*bar_tree;
 static struct wlr_scene_buffer	*bar_scbuf;
 
@@ -151,6 +165,7 @@ static struct wlr_scene_buffer	*bar_scbuf;
 static FT_Library		 ft_lib;
 static FT_Face			 ft_face;
 static bool			 ft_ready;
+static bool			 fc_inited;
 
 /* --- UTF-8 decoder ------------------------------------------------------- */
 
@@ -263,11 +278,31 @@ render_text(const char *text, int width, int height)
 				    py < 0 || py >= height)
 					continue;
 
-				alpha = bmp->buffer[
-				    row * (unsigned int)abs(bmp->pitch) +
-				    col];
-				if (alpha == 0)
-					continue;
+				if (bmp->pixel_mode == FT_PIXEL_MODE_MONO) {
+					/*
+					 * 1-bit mono bitmap: each byte holds
+					 * 8 pixels, MSB first.  Pixel is
+					 * either fully on or off.
+					 */
+					unsigned int byte_idx, bit_idx;
+
+					byte_idx = row *
+					    (unsigned int)abs(bmp->pitch) +
+					    col / 8;
+					bit_idx = 7 - (col % 8);
+					if (!(bmp->buffer[byte_idx] &
+					    (1u << bit_idx)))
+						continue;
+					alpha = 255;
+				} else {
+					/* 8-bit gray bitmap. */
+					alpha = bmp->buffer[
+					    row *
+					    (unsigned int)abs(bmp->pitch) +
+					    col];
+					if (alpha == 0)
+						continue;
+				}
 
 				/*
 				 * Blend text color onto background color.
@@ -294,65 +329,288 @@ render_text(const char *text, int width, int height)
 
 /* --- Font initialization ------------------------------------------------- */
 
+/*
+ * Extract "pixelsize=NN" from an Xft/fontconfig pattern string.
+ * Returns the value, or 0 if not found.
+ */
+static int
+parse_pixelsize(const char *pattern)
+{
+	const char	*p;
+	int		 val;
+
+	p = pattern;
+	while ((p = strstr(p, "pixelsize=")) != NULL) {
+		/* Make sure we're at a key boundary (start or after ':'). */
+		if (p != pattern && p[-1] != ':') {
+			p++;
+			continue;
+		}
+		val = atoi(p + strlen("pixelsize="));
+		if (val > 0)
+			return (val);
+		p++;
+	}
+	return (0);
+}
+
+/*
+ * Try to find a bitmap font file directly when fontconfig rejects it
+ * (e.g. Terminus OTB files blocked by 70-no-bitmaps-except-emoji.conf).
+ *
+ * Scans common font directories for files matching the family name.
+ * Returns a strdup'd path on success, NULL on failure.
+ */
+static char *
+find_bitmap_font(const char *family, int pixel_size)
+{
+	static const char *font_dirs[] = {
+		"/usr/share/fonts",
+		"/usr/local/share/fonts",
+		"/usr/share/X11/fonts",
+		NULL
+	};
+	char		 path[PATH_MAX];
+	char		 lc_family[256];
+	const char	*d;
+	size_t		 i;
+	int		 n;
+
+	/* Lowercase the family name for directory matching. */
+	for (i = 0; i < sizeof(lc_family) - 1 && family[i] != '\0'; i++)
+		lc_family[i] = (char)tolower((unsigned char)family[i]);
+	lc_family[i] = '\0';
+
+	for (i = 0; font_dirs[i] != NULL; i++) {
+		d = font_dirs[i];
+
+		/* Try: <fontdir>/<family>/ter-u<size>n.otb (Terminus convention). */
+		n = snprintf(path, sizeof(path),
+		    "%s/%s/ter-u%dn.otb", d, lc_family, pixel_size);
+		if (n > 0 && (size_t)n < sizeof(path) && access(path, R_OK) == 0)
+			return (strdup(path));
+
+		/* Try bold variant too. */
+		n = snprintf(path, sizeof(path),
+		    "%s/%s/ter-u%db.otb", d, lc_family, pixel_size);
+		if (n > 0 && (size_t)n < sizeof(path) && access(path, R_OK) == 0)
+			return (strdup(path));
+
+		/* Generic: pick largest available OTB matching pixel size. */
+		n = snprintf(path, sizeof(path),
+		    "%s/%s/", d, lc_family);
+		if (n > 0 && (size_t)n < sizeof(path)) {
+			DIR		*dp;
+			struct dirent	*de;
+			char		 best_name[NAME_MAX + 1];
+			int		 best_ps = 0;
+
+			best_name[0] = '\0';
+			dp = opendir(path);
+			if (dp == NULL)
+				continue;
+
+			while ((de = readdir(dp)) != NULL) {
+				int	 ps;
+				char	*ep;
+
+				/* Look for ter-uNNn.otb or ter-uNNb.otb */
+				if (strncmp(de->d_name, "ter-u", 5) != 0)
+					continue;
+				ps = (int)strtol(de->d_name + 5, &ep, 10);
+				if (ps <= 0 || ep == de->d_name + 5)
+					continue;
+
+				/* Pick exact match or closest smaller. */
+				if (ps == pixel_size) {
+					strlcpy(best_name, de->d_name,
+					    sizeof(best_name));
+					best_ps = ps;
+					break;
+				}
+				if (ps <= pixel_size && ps > best_ps) {
+					strlcpy(best_name, de->d_name,
+					    sizeof(best_name));
+					best_ps = ps;
+				}
+			}
+			closedir(dp);
+			if (best_name[0] != '\0') {
+				char	 full[PATH_MAX];
+				n = snprintf(full, sizeof(full),
+				    "%s%s", path, best_name);
+				if (n > 0 && (size_t)n < sizeof(full))
+					return (strdup(full));
+			}
+		}
+	}
+	return (NULL);
+}
+
 static void
 bar_font_init(void)
 {
+	extern char	*bar_fonts;
 	extern int	bar_height;
+	extern int	bar_border_width;
 	FcPattern	*pattern, *match;
 	FcResult	 result;
 	FcChar8		*font_file;
-	int		 pixel_size;
+	const char	*font_pattern;
+	char		*bitmap_path = NULL;
+	int		 pixel_size, conf_pixel_size, font_h;
+	bool		 font_loaded = false;
 
-	if (!FcInit()) {
-		warnx("bar: fontconfig init failed");
-		return;
-	}
+	/*
+	 * Use bar_fonts from config if set, otherwise default to a
+	 * monospace font matching spectrwm's default appearance.
+	 */
+	font_pattern = (bar_fonts != NULL && bar_fonts[0] != '\0') ?
+	    bar_fonts : "monospace:pixelsize=14";
 
-	pattern = FcNameParse((const FcChar8 *)"monospace:size=12");
-	if (pattern == NULL) {
-		warnx("bar: fontconfig bad pattern");
-		return;
-	}
-
-	FcConfigSubstitute(NULL, pattern, FcMatchPattern);
-	FcDefaultSubstitute(pattern);
-
-	match = FcFontMatch(NULL, pattern, &result);
-	FcPatternDestroy(pattern);
-
-	if (match == NULL) {
-		warnx("bar: fontconfig no matching font");
-		return;
-	}
-
-	if (FcPatternGetString(match, FC_FILE, 0, &font_file) !=
-	    FcResultMatch) {
-		warnx("bar: fontconfig no file for matched font");
-		FcPatternDestroy(match);
-		return;
-	}
+	/* Extract pixelsize from the pattern (if specified). */
+	conf_pixel_size = parse_pixelsize(font_pattern);
 
 	if (FT_Init_FreeType(&ft_lib) != 0) {
 		warnx("bar: FreeType init failed");
-		FcPatternDestroy(match);
 		return;
 	}
 
-	if (FT_New_Face(ft_lib, (const char *)font_file, 0, &ft_face) != 0) {
-		warnx("bar: cannot load font %s", font_file);
-		FcPatternDestroy(match);
+	/*
+	 * Try fontconfig first.  This handles scalable fonts (TTF/OTF)
+	 * and any bitmap fonts not rejected by the system config.
+	 *
+	 * Verify the match is the requested font, not a random fallback.
+	 * If the user asked for "Terminus" and fontconfig returns "DejaVu
+	 * Sans" because bitmap fonts are rejected, that's a miss — fall
+	 * through to the direct-load path below.
+	 */
+	if (FcInit()) {
+		fc_inited = true;
+		pattern = FcNameParse((const FcChar8 *)font_pattern);
+		if (pattern != NULL) {
+			FcChar8		*req_family = NULL;
+			FcChar8		*match_family = NULL;
+
+			FcPatternGetString(pattern, FC_FAMILY, 0, &req_family);
+
+			FcConfigSubstitute(NULL, pattern, FcMatchPattern);
+			FcDefaultSubstitute(pattern);
+
+			match = FcFontMatch(NULL, pattern, &result);
+			FcPatternDestroy(pattern);
+
+			if (match != NULL) {
+				FcPatternGetString(match, FC_FAMILY, 0,
+				    &match_family);
+
+				/*
+				 * Accept the match only if the family is
+				 * what we asked for, or if the pattern was
+				 * generic (monospace, sans, etc. — no
+				 * explicit family).
+				 */
+				/*
+				 * Accept the match if:
+				 *  - no family was requested,
+				 *  - fontconfig returned no family,
+				 *  - families match exactly, or
+				 *  - the request was a generic alias
+				 *    (monospace, sans-serif, etc.) that
+				 *    fontconfig resolved to a real family.
+				 */
+				if (req_family == NULL ||
+				    match_family == NULL ||
+				    FcStrCmpIgnoreCase(req_family,
+				    match_family) == 0 ||
+				    FcStrCmpIgnoreCase(req_family,
+				    (const FcChar8 *)"monospace") == 0 ||
+				    FcStrCmpIgnoreCase(req_family,
+				    (const FcChar8 *)"sans-serif") == 0 ||
+				    FcStrCmpIgnoreCase(req_family,
+				    (const FcChar8 *)"sans") == 0 ||
+				    FcStrCmpIgnoreCase(req_family,
+				    (const FcChar8 *)"serif") == 0 ||
+				    FcStrCmpIgnoreCase(req_family,
+				    (const FcChar8 *)"system-ui") == 0) {
+					if (FcPatternGetString(match, FC_FILE,
+					    0, &font_file) == FcResultMatch) {
+						if (FT_New_Face(ft_lib,
+						    (const char *)font_file, 0,
+						    &ft_face) == 0)
+							font_loaded = true;
+						else
+							warnx("bar: cannot "
+							    "load font %s",
+							    font_file);
+					}
+				}
+				FcPatternDestroy(match);
+			}
+		}
+	}
+
+	/*
+	 * Fontconfig failed or returned a fallback (bitmap fonts rejected
+	 * by 70-no-bitmaps-except-emoji.conf).  Try loading the font file
+	 * directly, which bypasses fontconfig's rejection rules.
+	 */
+	if (!font_loaded) {
+		char		family[256];
+		const char	*p;
+		size_t		len;
+
+		/* Extract family name (everything before first ':'). */
+		p = strchr(font_pattern, ':');
+		len = (p != NULL) ? (size_t)(p - font_pattern) :
+		    strlen(font_pattern);
+		if (len >= sizeof(family))
+			len = sizeof(family) - 1;
+		memcpy(family, font_pattern, len);
+		family[len] = '\0';
+
+		/* Remove "xos4 " prefix if present (Terminus convention). */
+		{
+			const char	*fam = family;
+			if (strncasecmp(fam, "xos4 ", 5) == 0)
+				fam += 5;
+
+			bitmap_path = find_bitmap_font(fam,
+			    conf_pixel_size > 0 ? conf_pixel_size : 14);
+		}
+
+		if (bitmap_path != NULL) {
+			if (FT_New_Face(ft_lib, bitmap_path, 0, &ft_face) == 0)
+				font_loaded = true;
+			else
+				warnx("bar: cannot load bitmap font %s",
+				    bitmap_path);
+			free(bitmap_path);
+		}
+	}
+
+	if (!font_loaded) {
+		warnx("bar: no usable font found for '%s'", font_pattern);
 		FT_Done_FreeType(ft_lib);
 		return;
 	}
 
-	FcPatternDestroy(match);
-
-	/* Size the font to fit the bar, with some vertical padding. */
-	pixel_size = bar_height * 2 / 3;
-	if (pixel_size < 10)
-		pixel_size = 10;
-	if (pixel_size > bar_height - 4)
-		pixel_size = bar_height - 4;
+	/*
+	 * Determine pixel size:
+	 * 1. Use pixelsize from config pattern if specified.
+	 * 2. If bar_height is set, size font to fit within it.
+	 * 3. Otherwise default to 14px.
+	 */
+	if (conf_pixel_size > 0)
+		pixel_size = conf_pixel_size;
+	else if (bar_height > 0) {
+		pixel_size = bar_height * 2 / 3;
+		if (pixel_size < 10)
+			pixel_size = 10;
+		if (pixel_size > bar_height - 4)
+			pixel_size = bar_height - 4;
+	} else
+		pixel_size = 14;
 
 	if (FT_Set_Pixel_Sizes(ft_face, 0, (FT_UInt)pixel_size) != 0) {
 		warnx("bar: FreeType set pixel sizes failed");
@@ -362,6 +620,24 @@ bar_font_init(void)
 	}
 
 	ft_ready = true;
+
+	/*
+	 * If bar_height was not set, derive it from font metrics
+	 * (ascender + descender + border + padding), matching
+	 * spectrwm's behavior.
+	 */
+	if (bar_height <= 0) {
+		extern int	bar_padding_vertical;
+
+		font_h = (int)(ft_face->size->metrics.height >> 6);
+		if (font_h < 1)
+			font_h = pixel_size;
+		bar_height = font_h +
+		    2 * (bar_border_width + bar_padding_vertical);
+		if (bar_height < 1)
+			bar_height = 1;
+	}
+
 }
 
 static void
@@ -371,7 +647,8 @@ bar_font_cleanup(void)
 		return;
 	FT_Done_Face(ft_face);
 	FT_Done_FreeType(ft_lib);
-	FcFini();
+	if (fc_inited)
+		FcFini();
 	ft_ready = false;
 }
 
@@ -385,8 +662,9 @@ bar_reposition(void)
 {
 	extern bool	bar_at_bottom;
 	extern int	bar_height;
+	extern int	bar_border_width;
 	struct swm_region	*r;
-	int			 y;
+	int			 y, bw, w, h;
 
 	if (bar_rect == NULL)
 		return;
@@ -395,10 +673,31 @@ bar_reposition(void)
 	if (r == NULL)
 		return;
 
-	wlr_scene_rect_set_size(bar_rect, WIDTH(r), bar_height);
+	bw = bar_border_width;
+	w = WIDTH(r);
+	h = bar_height;
+
+	/* Background rect sits inside the border. */
+	wlr_scene_rect_set_size(bar_rect, w - 2 * bw, h - 2 * bw);
+	wlr_scene_node_set_position(&bar_rect->node, bw, bw);
+
+	/* Border rects: top, bottom, left, right. */
+	if (bar_border[0] != NULL) {
+		wlr_scene_rect_set_size(bar_border[0], w, bw);          /* top */
+		wlr_scene_node_set_position(&bar_border[0]->node, 0, 0);
+
+		wlr_scene_rect_set_size(bar_border[1], w, bw);          /* bottom */
+		wlr_scene_node_set_position(&bar_border[1]->node, 0, h - bw);
+
+		wlr_scene_rect_set_size(bar_border[2], bw, h - 2 * bw); /* left */
+		wlr_scene_node_set_position(&bar_border[2]->node, 0, bw);
+
+		wlr_scene_rect_set_size(bar_border[3], bw, h - 2 * bw); /* right */
+		wlr_scene_node_set_position(&bar_border[3]->node, w - bw, bw);
+	}
 
 	if (bar_at_bottom)
-		y = Y(r) + HEIGHT(r) - bar_height;
+		y = Y(r) + HEIGHT(r) - h;
 	else
 		y = Y(r);
 
@@ -455,40 +754,71 @@ bar_build_text(char *out, size_t sz)
 
 /* --- Public API ---------------------------------------------------------- */
 
+/*
+ * bar_setup: create scene graph nodes for the bar.  Called early during
+ * startup to get the right z-order in the scene tree.  Does NOT init the
+ * font — call bar_font_setup() after load_config() so user bar_height
+ * and font settings take effect.
+ */
 void
 bar_setup(struct wlr_scene_tree *root)
 {
 	extern bool	bar_enabled;
-	extern int	bar_height;
 	float		color[4];
-
-	/* Set bar_height if libswm left it at zero. */
-	if (bar_height == 0)
-		bar_height = BAR_HEIGHT_DEFAULT;
 
 	/* Create a scene subtree for the bar so it layers above tiles. */
 	bar_tree = wlr_scene_tree_create(root);
 	if (bar_tree == NULL)
 		errx(1, "bar_setup: wlr_scene_tree_create");
 
+	/* Border rects (created first so they're behind the bg rect). */
+	{
+		float	bc[4];
+		int	i;
+
+		bc[0] = (float)bar_border_r / 255.0f;
+		bc[1] = (float)bar_border_g / 255.0f;
+		bc[2] = (float)bar_border_b / 255.0f;
+		bc[3] = 1.0f;
+		for (i = 0; i < 4; i++) {
+			bar_border[i] = wlr_scene_rect_create(bar_tree,
+			    1, 1, bc);
+			if (bar_border[i] == NULL)
+				errx(1, "bar_setup: border rect %d", i);
+		}
+	}
+
 	color[0] = (float)bar_bg_r / 255.0f;
 	color[1] = (float)bar_bg_g / 255.0f;
 	color[2] = (float)bar_bg_b / 255.0f;
 	color[3] = 1.0f;
 
-	bar_rect = wlr_scene_rect_create(bar_tree, 1, bar_height, color);
+	/* Background rect (inside the border). */
+	bar_rect = wlr_scene_rect_create(bar_tree, 1, 1, color);
 	if (bar_rect == NULL)
 		errx(1, "bar_setup: wlr_scene_rect_create");
 
 	wlr_scene_node_raise_to_top(&bar_tree->node);
 
-	bar_reposition();
-
 	if (!bar_enabled)
 		wlr_scene_node_set_enabled(&bar_tree->node, false);
+}
 
-	/* Initialize FreeType/fontconfig for text rendering. */
+/*
+ * bar_font_setup: initialize the font and compute bar_height from font
+ * metrics (like spectrwm).  Must be called AFTER load_config() so user
+ * settings (bar_height, bar_font, etc.) are applied first.
+ */
+void
+bar_font_setup(void)
+{
+	extern int	bar_height;
+
 	bar_font_init();
+
+	/* Fallback if font init didn't set bar_height. */
+	if (bar_height <= 0)
+		bar_height = BAR_HEIGHT_DEFAULT;
 }
 
 void
@@ -499,7 +829,7 @@ bar_update(void)
 	struct swm_region	*r;
 	struct bar_pixbuf	*pb;
 	char			 text[SWM_BAR_MAX * 2];
-	int			 w;
+	int			 w, bw;
 
 	if (bar_rect == NULL)
 		return;
@@ -512,14 +842,27 @@ bar_update(void)
 	wlr_scene_node_set_enabled(&bar_tree->node, true);
 	bar_reposition();
 
-	/* Update bar_rect color in case config changed. */
+	/* Update bar_rect and border colors in case config changed. */
 	{
-		float	color[4];
+		extern int	bar_border_width;
+		float		color[4];
+		int		i;
+
 		color[0] = (float)bar_bg_r / 255.0f;
 		color[1] = (float)bar_bg_g / 255.0f;
 		color[2] = (float)bar_bg_b / 255.0f;
 		color[3] = 1.0f;
 		wlr_scene_rect_set_color(bar_rect, color);
+
+		color[0] = (float)bar_border_r / 255.0f;
+		color[1] = (float)bar_border_g / 255.0f;
+		color[2] = (float)bar_border_b / 255.0f;
+		color[3] = 1.0f;
+		for (i = 0; i < 4; i++)
+			if (bar_border[i] != NULL)
+				wlr_scene_rect_set_color(bar_border[i], color);
+
+		bw = bar_border_width;
 	}
 
 	r = wscr.base.r;
@@ -529,12 +872,21 @@ bar_update(void)
 	/* Build the status text. */
 	bar_build_text(text, sizeof(text));
 
-	/* Render text into a pixel buffer. */
-	w = WIDTH(r);
+	/*
+	 * Render text into a pixel buffer.  The text area is inside
+	 * the border, so subtract border width from both dimensions.
+	 */
+	w = WIDTH(r) - 2 * bw;
 	if (w < 1)
 		w = 1;
+	{
+		int	th;
 
-	pb = render_text(text, w, bar_height);
+		th = bar_height - 2 * bw;
+		if (th < 1)
+			th = 1;
+		pb = render_text(text, w, th);
+	}
 
 	/* Create or update the scene buffer. */
 	if (bar_scbuf == NULL) {
@@ -543,8 +895,12 @@ bar_update(void)
 			wlr_buffer_drop(&pb->base);
 			return;
 		}
+		/* Position text inside border. */
+		wlr_scene_node_set_position(&bar_scbuf->node, bw, bw);
 	} else {
 		wlr_scene_buffer_set_buffer(bar_scbuf, &pb->base);
+		/* Reposition in case bar_border_width changed. */
+		wlr_scene_node_set_position(&bar_scbuf->node, bw, bw);
 	}
 
 	/* The scene holds a lock; release our reference. */
@@ -573,5 +929,6 @@ bar_cleanup(void)
 		bar_tree = NULL;
 		bar_rect = NULL;
 		bar_scbuf = NULL;
+		memset(bar_border, 0, sizeof(bar_border));
 	}
 }

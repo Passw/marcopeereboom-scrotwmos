@@ -342,11 +342,12 @@ spawn_insert(const char *name, const char *args, unsigned int flags)
 			continue;
 
 		sp->argc++;
-		if ((sp->argv = realloc(sp->argv, sp->argc *
+		if ((sp->argv = realloc(sp->argv, (sp->argc + 1) *
 		    sizeof *sp->argv)) == NULL)
 			err(1, "spawn_insert: realloc");
 		if ((sp->argv[sp->argc - 1] = strdup(arg)) == NULL)
 			err(1, "spawn_insert: strdup");
+		sp->argv[sp->argc] = NULL;	/* execvp sentinel */
 	}
 	free(cp);
 
@@ -1263,6 +1264,8 @@ setconfmodkey(uint8_t asop, const char *selector, const char *value, int flags,
 		update_modkey(SWM_MOD_4);
 	else if (strncasecmp(value, "Mod5", strlen("Mod5")) == 0)
 		update_modkey(SWM_MOD_5);
+	else if (strncasecmp(value, "Control", strlen("Control")) == 0)
+		update_modkey(SWM_MOD_CONTROL);
 	else {
 		ALLOCSTR(emsg, "invalid value: %s", value);
 		return (1);

@@ -472,6 +472,9 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 			focus_view(WL_WIN(next));
 		else {
 			s->focus = NULL;
+			deactivate_constraint();
+			deactivate_kb_shortcuts_inhibitor();
+			relay_handle_focus_change(NULL);
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 	}
@@ -511,6 +514,9 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	if (ww->w.ws != NULL) {
 		if (s->focus == &ww->w) {
 			s->focus = NULL;
+			deactivate_constraint();
+			deactivate_kb_shortcuts_inhibitor();
+			relay_handle_focus_change(NULL);
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 		if (HIDDEN(&ww->w))
@@ -676,6 +682,9 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 				focus_view(WL_WIN(next));
 			else {
 				s->focus = NULL;
+				deactivate_constraint();
+				deactivate_kb_shortcuts_inhibitor();
+				relay_handle_focus_change(NULL);
 				wlr_seat_keyboard_notify_clear_focus(seat);
 			}
 		}
@@ -688,10 +697,10 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		ww->w.ws = NULL;
 		ww->w.s = NULL;
 
-		/* Reparent scene tree to root (above tile_tree). */
+		/* Reparent scene tree to or_tree (above overlay, below lock). */
 		if (ww->scene_tree != NULL) {
 			wlr_scene_node_reparent(&ww->scene_tree->node,
-			    &scene->tree);
+			    or_tree);
 			wlr_scene_node_set_position(&ww->scene_tree->node,
 			    xsurface->x, xsurface->y);
 			wlr_scene_node_raise_to_top(&ww->scene_tree->node);

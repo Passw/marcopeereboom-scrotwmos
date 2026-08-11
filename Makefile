@@ -1,4 +1,4 @@
-all: libswm backend-x11
+all: libswm backend-x11 backend-wayland backend-web
 
 libswm:
 	cd libswm && $(MAKE)
