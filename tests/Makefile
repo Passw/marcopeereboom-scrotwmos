@@ -1,4 +1,4 @@
-# Unit tests for libswm
+# Tests for scrotwmos
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -33,7 +33,16 @@ check: $(TESTS)
 	@./test_libswm
 	@echo ""
 
+# Integration tests require Xvfb + built swm-x11.
+check-x11: $(TESTS)
+	@echo "=== Running libswm unit tests ==="
+	@./test_libswm
+	@echo ""
+	@echo "=== Running X11 integration tests ==="
+	@sh test_x11_integration.sh ../backend-x11/swm-x11
+	@echo ""
+
 clean:
 	rm -f $(TESTS)
 
-.PHONY: all check clean
+.PHONY: all check check-x11 clean
