@@ -160,6 +160,13 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 		argv[argc - 1] = ap;
 	}
 
+	if (argc == 0) {
+		free(argv);
+		free(str);
+		ALLOCSTR(emsg, "empty command");
+		return (1);
+	}
+
 	if ((argv = realloc(argv, (argc + 1) * sizeof(char *))) == NULL)
 		err(1, "setautorun: realloc");
 	argv[argc] = NULL;

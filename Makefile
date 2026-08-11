@@ -22,7 +22,10 @@ clean:
 test: libswm
 	cd tests && $(MAKE) check
 
+check-x11: all
+	cd tests && $(MAKE) check-x11
+
 regress: all
 	cd backend-x11/tests && unset LD_PRELOAD && bash regress.sh
 
-.PHONY: all libswm backend-x11 backend-web backend-wayland clean test regress
+.PHONY: all libswm backend-x11 backend-web backend-wayland clean test check-x11 regress

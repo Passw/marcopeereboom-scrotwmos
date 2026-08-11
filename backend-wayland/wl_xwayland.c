@@ -614,6 +614,16 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 			wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 		}
 
+		/* Disable borders on override-redirect windows. */
+		{
+			int	i;
+			for (i = 0; i < 4; i++) {
+				if (ww->border[i] != NULL)
+					wlr_scene_node_set_enabled(
+					    &ww->border[i]->node, false);
+			}
+		}
+
 		do_stack();
 
 	} else if (!xsurface->override_redirect && ww->w.ws == NULL) {
@@ -656,9 +666,11 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		}
 
 		/* Reparent scene tree to tile_tree. */
-		if (ww->scene_tree != NULL)
+		if (ww->scene_tree != NULL) {
 			wlr_scene_node_reparent(&ww->scene_tree->node,
 			    tile_tree);
+			border_create(ww);
+		}
 
 		do_stack();
 		if (ww->w.accepts_focus)

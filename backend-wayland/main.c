@@ -987,7 +987,8 @@ static void
 action_ws(int idx)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_workspace	*ws;
+	struct swm_workspace	*ws, *old_ws;
+	struct swm_region	*other_r;
 	struct swm_win		*w;
 
 	if (s->r == NULL)
@@ -997,17 +998,61 @@ action_ws(int idx)
 	if (ws == NULL || ws == s->r->ws)
 		return;	/* already on this workspace */
 
+	old_ws = s->r->ws;
+
+	/*
+	 * If target workspace is on another region, swap workspaces
+	 * between the two regions (standard multi-monitor behavior).
+	 */
+	if (ws->r != NULL && ws->r != s->r) {
+		other_r = ws->r;
+
+		/* Hide both workspaces' windows. */
+		TAILQ_FOREACH(w, &old_ws->winlist, entry) {
+			struct wl_win	*ww = WL_WIN(w);
+			if (ww->scene_tree != NULL)
+				wlr_scene_node_set_enabled(
+				    &ww->scene_tree->node, false);
+		}
+		TAILQ_FOREACH(w, &ws->winlist, entry) {
+			struct wl_win	*ww = WL_WIN(w);
+			if (ww->scene_tree != NULL)
+				wlr_scene_node_set_enabled(
+				    &ww->scene_tree->node, false);
+		}
+
+		/* Swap. */
+		s->r->ws_prior = old_ws;
+		s->r->ws = ws;
+		ws->r = s->r;
+		other_r->ws = old_ws;
+		old_ws->r = other_r;
+
+		do_stack();
+
+		w = TAILQ_FIRST(&ws->winlist);
+		while (w != NULL && HIDDEN(w))
+			w = TAILQ_NEXT(w, entry);
+		if (w != NULL)
+			focus_view(WL_WIN(w));
+		else {
+			s->focus = NULL;
+			wlr_seat_keyboard_notify_clear_focus(seat);
+		}
+		return;
+	}
+
 	/* Hide current workspace windows. */
-	TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
+	TAILQ_FOREACH(w, &old_ws->winlist, entry) {
 		struct wl_win	*ww = WL_WIN(w);
 		if (ww->scene_tree != NULL)
 			wlr_scene_node_set_enabled(&ww->scene_tree->node,
 			    false);
 	}
-	s->r->ws->r = NULL;
+	old_ws->r = NULL;
 
 	/* Switch. */
-	s->r->ws_prior = s->r->ws;
+	s->r->ws_prior = old_ws;
 	s->r->ws = ws;
 	ws->r = s->r;
 
@@ -1289,6 +1334,7 @@ action_fullscreen_toggle(void)
 		wlr_scene_node_set_position(&ww->scene_tree->node,
 		    X(r), Y(r));
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+		border_update(ww, true);
 	}
 }
 
@@ -1328,6 +1374,7 @@ action_maximize_toggle(void)
 		wlr_scene_node_set_position(&ww->scene_tree->node,
 		    X(r), Y(r));
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+		border_update(ww, true);
 	}
 }
 
@@ -2138,6 +2185,10 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 
 	(void)listener;
 
+	/* Don't let clients override the grab cursor. */
+	if (grab_mode != CURSOR_NORMAL)
+		return;
+
 	/* Only allow the focused client to set the cursor. */
 	if (seat->pointer_state.focused_client == event->seat_client) {
 		wlr_cursor_set_surface(cursor, event->surface,
@@ -2273,10 +2324,24 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	ws = r->ws;
 
 	/*
-	 * Move windows from this region's workspace to the primary
+	 * Promote s->r first, before migration, so we always have a
+	 * valid target region.  This fixes the case where the primary
+	 * output is destroyed — previously, the migration block was
+	 * skipped and windows were orphaned.
+	 */
+	if (s->r == r) {
+		s->r = TAILQ_FIRST(&s->rl);
+		if (s->r == r)
+			s->r = TAILQ_NEXT(r, entry);
+	}
+	if (s->r_focus == r)
+		s->r_focus = s->r;
+
+	/*
+	 * Migrate windows from this region's workspace to the primary
 	 * region's workspace so they are not orphaned.
 	 */
-	if (s->r != NULL && s->r != r && ws != NULL) {
+	if (s->r != NULL && ws != NULL && s->r->ws != NULL) {
 		primary_ws = s->r->ws;
 		for (w = TAILQ_FIRST(&ws->winlist); w != NULL; w = nxt) {
 			nxt = TAILQ_NEXT(w, entry);
@@ -2287,18 +2352,16 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 				wlr_scene_node_set_enabled(
 				    &WL_WIN(w)->scene_tree->node, false);
 		}
-		ws->r = NULL;
 	}
 
-	/* Clear focus references to this region. */
-	if (s->r_focus == r)
-		s->r_focus = s->r;
-	if (s->r == r) {
-		/* Primary output gone; promote the next region. */
-		s->r = TAILQ_FIRST(&s->rl);
-		if (s->r == r)
-			s->r = TAILQ_NEXT(r, entry);
-		s->r_focus = s->r;
+	/* Clear dangling ws->r pointer. */
+	if (ws != NULL)
+		ws->r = NULL;
+
+	/* Clear focus if focused window was on the destroyed region. */
+	if (s->focus != NULL && s->focus->ws == ws) {
+		s->focus = NULL;
+		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
 
 	/* Remove region from the region list and free it. */
@@ -2389,17 +2452,43 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	/* Assign the next workspace to this region. */
 	{
-		extern int	workspace_limit;
+		extern int		workspace_limit;
+		struct swm_workspace	*free_ws = NULL;
+		int			 i;
 
-		if (next_ws_idx >= workspace_limit) {
-			warnx("no free workspace for output; reusing ws 0");
-			next_ws_idx = 0;
+		if (next_ws_idx < workspace_limit) {
+			free_ws = get_workspace(s, next_ws_idx);
+			next_ws_idx++;
+		} else {
+			/* All sequential slots used; scan for unassigned. */
+			for (i = 0; i < workspace_limit; i++) {
+				struct swm_workspace *candidate;
+
+				candidate = get_workspace(s, i);
+				if (candidate != NULL &&
+				    candidate->r == NULL) {
+					free_ws = candidate;
+					break;
+				}
+			}
 		}
+
+		if (free_ws == NULL) {
+			warnx("no free workspace for output; skipping");
+			TAILQ_REMOVE(&s->rl, r, entry);
+			free(wr);
+			wl_list_remove(&wlo->link);
+			wl_list_remove(&wlo->frame.link);
+			wl_list_remove(&wlo->request_state.link);
+			wl_list_remove(&wlo->destroy.link);
+			free(wlo);
+			return;
+		}
+
+		r->ws = free_ws;
+		r->ws->r = r;
+		r->ws->cur_layout = &layouts[SWM_V_STACK];
 	}
-	r->ws = get_workspace(s, next_ws_idx);
-	r->ws->r = r;
-	r->ws->cur_layout = &layouts[SWM_V_STACK];
-	next_ws_idx++;
 
 	TAILQ_INSERT_TAIL(&s->rl, r, entry);
 
