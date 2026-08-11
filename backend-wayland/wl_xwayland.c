@@ -61,6 +61,7 @@ static void	xwayland_surface_unmap(struct wl_listener *, void *);
 static void	xwayland_surface_request_configure(struct wl_listener *, void *);
 static void	xwayland_surface_set_title(struct wl_listener *, void *);
 static void	xwayland_surface_set_class(struct wl_listener *, void *);
+static void	xwayland_surface_set_hints(struct wl_listener *, void *);
 static void	xwayland_surface_set_override_redirect(struct wl_listener *,
 		    void *);
 
@@ -235,6 +236,9 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 	ww->set_class.notify = xwayland_surface_set_class;
 	wl_signal_add(&xsurface->events.set_class, &ww->set_class);
 
+	ww->set_hints.notify = xwayland_surface_set_hints;
+	wl_signal_add(&xsurface->events.set_hints, &ww->set_hints);
+
 	ww->set_override_redirect.notify =
 	    xwayland_surface_set_override_redirect;
 	wl_signal_add(&xsurface->events.set_override_redirect,
@@ -340,9 +344,14 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		return;
 	}
 
+	/* Match configured quirks by class/instance/name/type. */
+	apply_win_quirks(&ww->w);
+
 	/* Floating quirk for dialogs, transients, fixed-size. */
-	if (xwayland_should_float(xsurface))
+	if (xwayland_should_float(xsurface)) {
 		ww->w.quirks |= SWM_Q_FLOAT;
+		ww->w.ewmh_flags |= SWM_F_ABOVE;
+	}
 
 	if (s->r == NULL || s->r->ws == NULL) {
 		warnx("xwayland surface mapped with no active output");
@@ -394,7 +403,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	border_create(ww);
 
 	do_stack();
-	if (ww->w.accepts_focus)
+	if (ww->w.accepts_focus && !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
 		focus_view(ww);
 }
 
@@ -521,6 +530,7 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->request_configure.link);
 	wl_list_remove(&ww->set_title.link);
 	wl_list_remove(&ww->set_class.link);
+	wl_list_remove(&ww->set_hints.link);
 	wl_list_remove(&ww->set_override_redirect.link);
 
 	free(ww->w.win_name);
@@ -587,6 +597,31 @@ xwayland_surface_set_class(struct wl_listener *listener, void *data)
 	ww->w.class_name = strdupsafe(ww->xwayland_surface->class);
 	free(ww->w.instance_name);
 	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
+}
+
+/*
+ * WM_HINTS changed: track ICCCM urgency (XUrgencyHint, bit 256) so
+ * win_urgent() picks it up for the bar and focus_urgent.
+ */
+static void
+xwayland_surface_set_hints(struct wl_listener *listener, void *data)
+{
+	struct wl_win			*ww;
+	struct wlr_xwayland_surface	*xsurface;
+	bool				 urgent;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_hints);
+	xsurface = ww->xwayland_surface;
+
+	urgent = xsurface->hints != NULL &&
+	    (xsurface->hints->flags & XCB_ICCCM_WM_HINT_X_URGENCY) != 0;
+
+	if (ww->w.urgent == urgent)
+		return;
+
+	ww->w.urgent = urgent;
+	bar_update();
 }
 
 /* --- Override-redirect toggle -------------------------------------------- */

@@ -40,6 +40,7 @@
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/xwayland.h>
@@ -73,6 +74,7 @@ struct wl_win {
 	struct wl_listener	request_configure;
 	struct wl_listener	set_title;
 	struct wl_listener	set_class;
+	struct wl_listener	set_hints;
 	struct wl_listener	set_override_redirect;
 };
 
@@ -120,6 +122,7 @@ extern struct wlr_scene		*scene;
 extern struct wlr_scene_output_layout *scene_layout;
 extern struct wlr_output_layout	*output_layout;
 extern struct wlr_xdg_shell	*xdg_shell;
+extern struct wlr_xdg_activation_v1 *xdg_activation;
 extern struct wlr_cursor	*cursor;
 extern struct wlr_xcursor_manager *cursor_mgr;
 extern struct wlr_seat		*seat;
@@ -150,6 +153,7 @@ void	focus_view(struct wl_win *);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);
+void	apply_win_quirks(struct swm_win *);
 
 extern struct wl_win	*grab_win;
 

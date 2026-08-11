@@ -335,33 +335,141 @@ setkeymapping(uint8_t asop, const char *selector, const char *value,
 	return (0);
 }
 
-/* --- Color stubs --------------------------------------------------------- */
+/* --- Color ----------------------------------------------------------------
+ *
+ * Border and bar colors live as globals in main.c (border_focus_*,
+ * border_unfocus_*) and wl_bar.c (bar_bg_*, bar_fg_*) so the rendering
+ * code can use them directly without an indirection layer.  setconfcolor()
+ * and setconfcolorlist() below parse config values and write into them.
+ */
+
+extern float	border_focus_r, border_focus_g, border_focus_b;
+extern float	border_unfocus_r, border_unfocus_g, border_unfocus_b;
+extern uint8_t	bar_bg_r, bar_bg_g, bar_bg_b;
+extern uint8_t	bar_fg_r, bar_fg_g, bar_fg_b;
 
 /*
- * Color handling is a no-op until bar text rendering and border drawing
- * are implemented.  Parse-and-discard for now to avoid config file errors.
+ * parse_hex_color: parse "rgb:rr/gg/bb" or "#rrggbb" into 8-bit RGB
+ * components.  Returns 0 on success, 1 on failure.
  */
+static int
+parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+	unsigned int	rr, gg, bb;
+
+	if (sscanf(val, "rgb:%2x/%2x/%2x", &rr, &gg, &bb) == 3) {
+		*r = (uint8_t)rr;
+		*g = (uint8_t)gg;
+		*b = (uint8_t)bb;
+		return (0);
+	}
+
+	if (val[0] == '#' &&
+	    sscanf(val + 1, "%2x%2x%2x", &rr, &gg, &bb) == 3) {
+		*r = (uint8_t)rr;
+		*g = (uint8_t)gg;
+		*b = (uint8_t)bb;
+		return (0);
+	}
+
+	return (1);
+}
+
+/*
+ * apply_color: store a parsed color into the backend global(s) for the
+ * given SWM_S_COLOR_* slot.  Slots this backend does not yet render
+ * (urgent colors, per-workspace bar segment colors, bar borders, etc.)
+ * are silently accepted and discarded, matching the previous stub
+ * behavior for those options.
+ */
+static void
+apply_color(int flags, uint8_t r, uint8_t g, uint8_t b)
+{
+	switch (flags) {
+	case SWM_S_COLOR_FOCUS:
+		border_focus_r = (float)r / 255.0f;
+		border_focus_g = (float)g / 255.0f;
+		border_focus_b = (float)b / 255.0f;
+		break;
+	case SWM_S_COLOR_UNFOCUS:
+		border_unfocus_r = (float)r / 255.0f;
+		border_unfocus_g = (float)g / 255.0f;
+		border_unfocus_b = (float)b / 255.0f;
+		break;
+	case SWM_S_COLOR_BAR:
+		bar_bg_r = r;
+		bar_bg_g = g;
+		bar_bg_b = b;
+		break;
+	case SWM_S_COLOR_BAR_FONT:
+		bar_fg_r = r;
+		bar_fg_g = g;
+		bar_fg_b = b;
+		break;
+	default:
+		break;
+	}
+}
+
 int
 setconfcolor(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
+	uint8_t	r, g, b;
+
+	(void)selector;	/* single-screen backend; no per-screen colors */
+
+	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
+		return (1);
+
+	if (parse_hex_color(value, &r, &g, &b)) {
+		ALLOCSTR(emsg, "invalid color: %s", value);
+		return (1);
+	}
+
+	apply_color(flags, r, g, b);
 	return (0);
 }
 
+/*
+ * setconfcolorlist: config options that accept a comma-separated list of
+ * colors (one per workspace, used for the bar's workspace indicator).
+ * This backend does not yet render per-workspace bar segments, so only
+ * the first color in the list is applied, matching the single-color
+ * behavior of setconfcolor() for the slots that are wired up.
+ */
 int
 setconfcolorlist(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
-	(void)asop;
+	uint8_t	 r, g, b;
+	char	*str, *sp, *tok;
+
 	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
+
+	if (asopcheck(asop, SWM_ASOP_BASIC | SWM_ASOP_ADD, emsg))
+		return (1);
+
+	if ((sp = str = strdup(value)) == NULL)
+		err(1, "setconfcolorlist: strdup");
+
+	tok = strsep(&sp, SWM_CONF_DELIMLIST);
+	while (tok != NULL) {
+		while (isblank((unsigned char)*tok))
+			tok++;
+		if (*tok != '\0')
+			break;
+		tok = strsep(&sp, SWM_CONF_DELIMLIST);
+	}
+
+	if (tok == NULL || parse_hex_color(tok, &r, &g, &b)) {
+		ALLOCSTR(emsg, "invalid color: %s", value);
+		free(str);
+		return (1);
+	}
+	free(str);
+
+	apply_color(flags, r, g, b);
 	return (0);
 }
 

@@ -41,22 +41,22 @@
 #include <drm_fourcc.h>
 #include <wlr/interfaces/wlr_buffer.h>
 
-/* Bar background color: dark gray, fully opaque. */
-#define BAR_BG_R	0x1a
-#define BAR_BG_G	0x1a
-#define BAR_BG_B	0x1a
-#define BAR_BG_PIXEL	(0xff000000u | (BAR_BG_R << 16) | (BAR_BG_G << 8) | BAR_BG_B)
+/*
+ * Bar background color: dark gray, fully opaque by default.  Overridden
+ * by setconfcolor()/setconfcolorlist() (stubs.c) from bar_color.
+ */
+uint8_t		bar_bg_r = 0x1a;
+uint8_t		bar_bg_g = 0x1a;
+uint8_t		bar_bg_b = 0x1a;
+#define BAR_BG_PIXEL	(0xff000000u | ((uint32_t)bar_bg_r << 16) |	\
+			    ((uint32_t)bar_bg_g << 8) | (uint32_t)bar_bg_b)
 
-/* Bar text color: white. */
-#define BAR_FG_R	0xff
-#define BAR_FG_G	0xff
-#define BAR_FG_B	0xff
-
-/* Rect color as floats for wlr_scene_rect. */
-#define BAR_COLOR_R	0.1f
-#define BAR_COLOR_G	0.1f
-#define BAR_COLOR_B	0.1f
-#define BAR_COLOR_A	1.0f
+/*
+ * Bar text color: white by default.  Overridden from bar_font_color.
+ */
+uint8_t		bar_fg_r = 0xff;
+uint8_t		bar_fg_g = 0xff;
+uint8_t		bar_fg_b = 0xff;
 
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
@@ -270,15 +270,15 @@ render_text(const char *text, int width, int height)
 					continue;
 
 				/*
-				 * Blend white text onto dark background.
+				 * Blend text color onto background color.
 				 * All pixels remain fully opaque (A=0xff).
 				 */
-				r = ((uint32_t)BAR_FG_R * alpha +
-				    (uint32_t)BAR_BG_R * (255u - alpha)) / 255u;
-				g = ((uint32_t)BAR_FG_G * alpha +
-				    (uint32_t)BAR_BG_G * (255u - alpha)) / 255u;
-				b = ((uint32_t)BAR_FG_B * alpha +
-				    (uint32_t)BAR_BG_B * (255u - alpha)) / 255u;
+				r = ((uint32_t)bar_fg_r * alpha +
+				    (uint32_t)bar_bg_r * (255u - alpha)) / 255u;
+				g = ((uint32_t)bar_fg_g * alpha +
+				    (uint32_t)bar_bg_g * (255u - alpha)) / 255u;
+				b = ((uint32_t)bar_fg_b * alpha +
+				    (uint32_t)bar_bg_b * (255u - alpha)) / 255u;
 				pb->data[py * width + px] =
 				    0xff000000u | (r << 16) | (g << 8) | b;
 			}
@@ -471,10 +471,10 @@ bar_setup(struct wlr_scene_tree *root)
 	if (bar_tree == NULL)
 		errx(1, "bar_setup: wlr_scene_tree_create");
 
-	color[0] = BAR_COLOR_R;
-	color[1] = BAR_COLOR_G;
-	color[2] = BAR_COLOR_B;
-	color[3] = BAR_COLOR_A;
+	color[0] = (float)bar_bg_r / 255.0f;
+	color[1] = (float)bar_bg_g / 255.0f;
+	color[2] = (float)bar_bg_b / 255.0f;
+	color[3] = 1.0f;
 
 	bar_rect = wlr_scene_rect_create(bar_tree, 1, bar_height, color);
 	if (bar_rect == NULL)

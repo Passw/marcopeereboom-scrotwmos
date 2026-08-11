@@ -51,6 +51,7 @@ struct wlr_scene	*scene;
 struct wlr_scene_output_layout *scene_layout;
 struct wlr_output_layout *output_layout;
 struct wlr_xdg_shell	*xdg_shell;
+struct wlr_xdg_activation_v1 *xdg_activation;
 struct wlr_cursor	*cursor;
 struct wlr_xcursor_manager *cursor_mgr;
 struct wlr_seat		*seat;
@@ -89,6 +90,7 @@ static uint32_t		 resize_edges;		/* active edges during resize */
 static struct wl_listener new_output_listener;
 static struct wl_listener new_input_listener;
 static struct wl_listener new_toplevel_listener;
+static struct wl_listener xdg_activation_request_activate_listener;
 static struct wl_listener cursor_motion_listener;
 static struct wl_listener cursor_motion_abs_listener;
 static struct wl_listener cursor_button_listener;
@@ -136,19 +138,22 @@ wl_win_from_node(struct wlr_scene_node *node)
 
 /* --- Window border management -------------------------------------------- */
 
-/* Default border colors: focused = light blue, unfocused = dark gray. */
-#define BORDER_FOCUS_R		0.3f
-#define BORDER_FOCUS_G		0.5f
-#define BORDER_FOCUS_B		0.8f
-#define BORDER_UNFOCUS_R	0.3f
-#define BORDER_UNFOCUS_G	0.3f
-#define BORDER_UNFOCUS_B	0.3f
+/*
+ * Border colors: focused = light blue, unfocused = dark gray by default.
+ * Overridden by setconfcolor() (stubs.c) from color_focus/color_unfocus.
+ */
+float		border_focus_r = 0.3f;
+float		border_focus_g = 0.5f;
+float		border_focus_b = 0.8f;
+float		border_unfocus_r = 0.3f;
+float		border_unfocus_g = 0.3f;
+float		border_unfocus_b = 0.3f;
 
 void
 border_create(struct wl_win *ww)
 {
-	float	color[4] = { BORDER_UNFOCUS_R, BORDER_UNFOCUS_G,
-		    BORDER_UNFOCUS_B, 1.0f };
+	float	color[4] = { border_unfocus_r, border_unfocus_g,
+		    border_unfocus_b, 1.0f };
 	int	i;
 
 	for (i = 0; i < 4; i++) {
@@ -182,13 +187,13 @@ border_update(struct wl_win *ww, bool focused)
 	}
 
 	if (focused) {
-		color[0] = BORDER_FOCUS_R;
-		color[1] = BORDER_FOCUS_G;
-		color[2] = BORDER_FOCUS_B;
+		color[0] = border_focus_r;
+		color[1] = border_focus_g;
+		color[2] = border_focus_b;
 	} else {
-		color[0] = BORDER_UNFOCUS_R;
-		color[1] = BORDER_UNFOCUS_G;
-		color[2] = BORDER_UNFOCUS_B;
+		color[0] = border_unfocus_r;
+		color[1] = border_unfocus_g;
+		color[2] = border_unfocus_b;
 	}
 	color[3] = 1.0f;
 
@@ -268,6 +273,14 @@ focus_view(struct wl_win *ww)
 	set_focus(s, &ww->w);
 	if (ww->w.ws != NULL)
 		set_ws_focus(ww->w.ws, &ww->w);
+
+	/* Clear urgency/demands-attention on focus, like spectrwm does. */
+	if (ww->w.ewmh_flags & SWM_F_DEMANDS_ATTENTION) {
+		ww->w.ewmh_flags &= ~SWM_F_DEMANDS_ATTENTION;
+		bar_update();
+	}
+	ww->w.urgent = false;
+
 	if (ww->scene_tree != NULL)
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 
@@ -2541,6 +2554,51 @@ new_output_handler(struct wl_listener *listener, void *data)
 	wlr_output_create_global(output, wl_dpy);
 }
 
+/* --- Quirks --------------------------------------------------------------- */
+
+
+/*
+ * Match win against the configured quirks list by class/instance/name/type
+ * and set win->quirks accordingly.  Mirrors the matching loop used by the
+ * X11 backend's manage_window()/reapply_quirks().
+ */
+void
+apply_win_quirks(struct swm_win *win)
+{
+	struct swm_quirk	*qp;
+	const char		*class, *instance, *name;
+
+	class = win->class_name ? win->class_name : "";
+	instance = win->instance_name ? win->instance_name : "";
+	name = win->win_name ? win->win_name : "";
+
+	win->quirks = 0;
+	TAILQ_FOREACH(qp, &quirks, entry) {
+		if (regexec(&qp->regex_class, class, 0, NULL, 0) == 0 &&
+		    regexec(&qp->regex_instance, instance, 0, NULL, 0) == 0 &&
+		    regexec(&qp->regex_name, name, 0, NULL, 0) == 0 &&
+		    (qp->type == 0 || win->type & qp->type)) {
+			switch (qp->mode) {
+			case SWM_ASOP_ADD:
+				win->quirks |= qp->quirk;
+				break;
+			case SWM_ASOP_SUBTRACT:
+				win->quirks &= ~qp->quirk;
+				break;
+			case SWM_ASOP_BASIC:
+			default:
+				win->quirks = qp->quirk;
+				break;
+			}
+		}
+	}
+
+	if (win->quirks & SWM_Q_FLOAT)
+		win->ewmh_flags |= SWM_F_ABOVE;
+	if (win->quirks & SWM_Q_ANYWHERE)
+		win->ewmh_flags |= SWM_F_MANUAL;
+}
+
 /* --- XDG toplevel events ------------------------------------------------- */
 
 static void
@@ -2578,6 +2636,10 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 		if (ww->w.class_name == NULL)
 			err(1, "strdup class_name");
 	}
+
+	apply_win_quirks(&ww->w);
+	if (ww->w.ewmh_flags & SWM_F_ABOVE)
+		wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 
 	/* Insert into workspace winlist and managed list. */
 	TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
@@ -2625,7 +2687,8 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	border_create(ww);
 
 	do_stack();
-	focus_view(ww);
+	if (!(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
+		focus_view(ww);
 }
 
 static void
@@ -2814,6 +2877,37 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	    &ww->request_maximize);
 }
 
+/*
+ * xdg-activation-v1: a client asked to be raised/focused (e.g. via
+ * startup-notification handoff).  There is no ICCCM urgency hint for
+ * native Wayland toplevels, so treat this as the EWMH equivalent:
+ * _NET_WM_STATE_DEMANDS_ATTENTION.  Ignore requests for the already
+ * focused window.
+ */
+static void
+xdg_activation_request_activate_handler(struct wl_listener *listener,
+    void *data)
+{
+	struct wlr_xdg_activation_v1_request_activate_event *ev = data;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww = NULL;
+
+	(void)listener;
+
+	TAILQ_FOREACH(w, &s->managed, manage_entry) {
+		if (wl_win_surface(WL_WIN(w)) == ev->surface) {
+			ww = WL_WIN(w);
+			break;
+		}
+	}
+	if (ww == NULL || s->focus == &ww->w)
+		return;
+
+	ww->w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;
+	bar_update();
+}
+
 /* --- Screen / region setup ----------------------------------------------- */
 
 static void
@@ -2943,6 +3037,17 @@ main(int argc, char **argv)
 	new_toplevel_listener.notify = new_toplevel_handler;
 	wl_signal_add(&xdg_shell->events.new_toplevel,
 	    &new_toplevel_listener);
+
+	/* XDG activation (urgency equivalent for native Wayland clients). */
+	xdg_activation = wlr_xdg_activation_v1_create(wl_dpy);
+	if (xdg_activation == NULL)
+		warnx("wlr_xdg_activation_v1_create failed");
+	else {
+		xdg_activation_request_activate_listener.notify =
+		    xdg_activation_request_activate_handler;
+		wl_signal_add(&xdg_activation->events.request_activate,
+		    &xdg_activation_request_activate_listener);
+	}
 
 	/* Cursor. */
 	cursor = wlr_cursor_create();
@@ -3108,6 +3213,8 @@ main(int argc, char **argv)
 		wl_event_source_remove(bar_timer);
 
 	wl_list_remove(&new_toplevel_listener.link);
+	if (xdg_activation != NULL)
+		wl_list_remove(&xdg_activation_request_activate_listener.link);
 	wl_list_remove(&new_output_listener.link);
 	wl_list_remove(&new_input_listener.link);
 	wl_list_remove(&cursor_motion_listener.link);
