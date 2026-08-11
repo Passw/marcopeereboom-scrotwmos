@@ -100,6 +100,8 @@ lock_hide_normal(void)
 	wlr_scene_node_set_enabled(&lock_tree->node, true);
 
 	end_interactive();
+	deactivate_constraint();
+	deactivate_kb_shortcuts_inhibitor();
 
 	/*
 	 * Clear keyboard focus so keystrokes between lock activation

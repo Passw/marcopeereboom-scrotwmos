@@ -337,18 +337,21 @@ static int
 parse_pixelsize(const char *pattern)
 {
 	const char	*p;
-	int		 val;
 
 	p = pattern;
 	while ((p = strstr(p, "pixelsize=")) != NULL) {
+		char	*ep;
+		long	 lval;
+
 		/* Make sure we're at a key boundary (start or after ':'). */
 		if (p != pattern && p[-1] != ':') {
 			p++;
 			continue;
 		}
-		val = atoi(p + strlen("pixelsize="));
-		if (val > 0)
-			return (val);
+		lval = strtol(p + strlen("pixelsize="), &ep, 10);
+		if (ep != p + strlen("pixelsize=") && lval > 0 &&
+		    lval <= INT_MAX)
+			return ((int)lval);
 		p++;
 	}
 	return (0);
@@ -592,6 +595,10 @@ bar_font_init(void)
 	if (!font_loaded) {
 		warnx("bar: no usable font found for '%s'", font_pattern);
 		FT_Done_FreeType(ft_lib);
+		if (fc_inited) {
+			FcFini();
+			fc_inited = false;
+		}
 		return;
 	}
 
@@ -643,13 +650,15 @@ bar_font_init(void)
 static void
 bar_font_cleanup(void)
 {
-	if (!ft_ready)
-		return;
-	FT_Done_Face(ft_face);
-	FT_Done_FreeType(ft_lib);
-	if (fc_inited)
+	if (ft_ready) {
+		FT_Done_Face(ft_face);
+		FT_Done_FreeType(ft_lib);
+		ft_ready = false;
+	}
+	if (fc_inited) {
 		FcFini();
-	ft_ready = false;
+		fc_inited = false;
+	}
 }
 
 /* --- Internal helpers ---------------------------------------------------- */
@@ -676,6 +685,10 @@ bar_reposition(void)
 	bw = bar_border_width;
 	w = WIDTH(r);
 	h = bar_height;
+
+	/* Clamp border width to avoid negative inner dimensions. */
+	if (w - 2 * bw < 1 || h - 2 * bw < 1)
+		bw = 0;
 
 	/* Background rect sits inside the border. */
 	wlr_scene_rect_set_size(bar_rect, w - 2 * bw, h - 2 * bw);

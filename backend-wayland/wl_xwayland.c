@@ -196,6 +196,14 @@ xwayland_ready_handler(struct wl_listener *listener, void *data)
 	warnx("XWayland ready on %s", xwayland->display_name);
 }
 
+/* --- Forward declarations for handlers registered below ------------------ */
+
+static void	xwayland_surface_set_size_hints(struct wl_listener *, void *);
+static void	xw_request_fullscreen_handler(struct wl_listener *, void *);
+static void	xw_request_maximize_handler(struct wl_listener *, void *);
+static void	xw_request_minimize_handler(struct wl_listener *, void *);
+static void	xw_request_activate_handler(struct wl_listener *, void *);
+
 /* --- New XWayland surface ------------------------------------------------ */
 
 static void
@@ -239,10 +247,31 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 	ww->set_hints.notify = xwayland_surface_set_hints;
 	wl_signal_add(&xsurface->events.set_hints, &ww->set_hints);
 
+	ww->set_size_hints.notify = xwayland_surface_set_size_hints;
+	wl_signal_add(&xsurface->events.set_size_hints,
+	    &ww->set_size_hints);
+
 	ww->set_override_redirect.notify =
 	    xwayland_surface_set_override_redirect;
 	wl_signal_add(&xsurface->events.set_override_redirect,
 	    &ww->set_override_redirect);
+
+	/* EWMH state-change requests from X11 clients. */
+	ww->xw_request_fullscreen.notify = xw_request_fullscreen_handler;
+	wl_signal_add(&xsurface->events.request_fullscreen,
+	    &ww->xw_request_fullscreen);
+
+	ww->xw_request_maximize.notify = xw_request_maximize_handler;
+	wl_signal_add(&xsurface->events.request_maximize,
+	    &ww->xw_request_maximize);
+
+	ww->xw_request_minimize.notify = xw_request_minimize_handler;
+	wl_signal_add(&xsurface->events.request_minimize,
+	    &ww->xw_request_minimize);
+
+	ww->xw_request_activate.notify = xw_request_activate_handler;
+	wl_signal_add(&xsurface->events.request_activate,
+	    &ww->xw_request_activate);
 }
 
 /* --- Associate / dissociate ---------------------------------------------- */
@@ -334,6 +363,31 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		    wlr_xwayland_surface_override_redirect_wants_focus(
 		    xsurface)) {
 			struct wlr_keyboard	*kb;
+
+			deactivate_constraint();
+			deactivate_kb_shortcuts_inhibitor();
+
+			/*
+			 * Deactivate the previously focused managed window
+			 * so it does not retain focused border / activated
+			 * state while the OR popup has keyboard focus.
+			 */
+			if (s->focus != NULL) {
+				struct wl_win	*prev = WL_WIN(s->focus);
+
+				if (prev->w.mapped) {
+					if (prev->is_xwayland)
+						wlr_xwayland_surface_activate(
+						    prev->xwayland_surface,
+						    false);
+					else if (prev->toplevel != NULL &&
+					    prev->toplevel->base->initialized)
+						wlr_xdg_toplevel_set_activated(
+						    prev->toplevel, false);
+				}
+				if (prev->scene_tree != NULL)
+					border_update(prev, false);
+			}
 
 			wlr_xwayland_surface_activate(xsurface, true);
 			kb = wlr_seat_get_keyboard(seat);
@@ -455,6 +509,10 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 				wlr_seat_keyboard_notify_enter(seat,
 				    surf, kb->keycodes,
 				    kb->num_keycodes, &kb->modifiers);
+
+			/* Reactivate constraint/relay on the managed window. */
+			if (surf != NULL)
+				relay_handle_focus_change(surf);
 		}
 		return;
 	}
@@ -544,7 +602,12 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->set_title.link);
 	wl_list_remove(&ww->set_class.link);
 	wl_list_remove(&ww->set_hints.link);
+	wl_list_remove(&ww->set_size_hints.link);
 	wl_list_remove(&ww->set_override_redirect.link);
+	wl_list_remove(&ww->xw_request_fullscreen.link);
+	wl_list_remove(&ww->xw_request_maximize.link);
+	wl_list_remove(&ww->xw_request_minimize.link);
+	wl_list_remove(&ww->xw_request_activate.link);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
@@ -597,6 +660,7 @@ xwayland_surface_set_title(struct wl_listener *listener, void *data)
 	free(ww->w.win_name);
 	ww->w.win_name = strdupsafe(ww->xwayland_surface->title);
 	ftl_update_title(ww);
+	bar_update();
 }
 
 static void
@@ -612,6 +676,7 @@ xwayland_surface_set_class(struct wl_listener *listener, void *data)
 	free(ww->w.instance_name);
 	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
 	ftl_update_app_id(ww);
+	bar_update();
 }
 
 /*
@@ -629,6 +694,9 @@ xwayland_surface_set_hints(struct wl_listener *listener, void *data)
 	ww = wl_container_of(listener, ww, set_hints);
 	xsurface = ww->xwayland_surface;
 
+	/* Refresh input model; WM_HINTS.input may have changed. */
+	xwayland_set_input_model(ww, xsurface);
+
 	urgent = xsurface->hints != NULL &&
 	    (xsurface->hints->flags & XCB_ICCCM_WM_HINT_X_URGENCY) != 0;
 
@@ -636,6 +704,142 @@ xwayland_surface_set_hints(struct wl_listener *listener, void *data)
 		return;
 
 	ww->w.urgent = urgent;
+	bar_update();
+}
+
+/* --- WM_NORMAL_HINTS (size hints) changed -------------------------------- */
+
+static void
+xwayland_surface_set_size_hints(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_size_hints);
+
+	/* Re-evaluate float status: min == max means fixed-size. */
+	if (ww->w.ws != NULL && xwayland_should_float(ww->xwayland_surface)) {
+		ww->w.quirks |= SWM_Q_FLOAT;
+		ww->w.ewmh_flags |= SWM_F_ABOVE;
+	}
+
+	do_stack();
+}
+
+/* --- XWayland EWMH request handlers -------------------------------------- */
+
+/*
+ * X11 client requests fullscreen via _NET_WM_STATE.
+ */
+static void
+xw_request_fullscreen_handler(struct wl_listener *listener, void *data)
+{
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, xw_request_fullscreen);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (s->focus != &ww->w)
+		focus_view(ww);
+	action_fullscreen_toggle();
+}
+
+/*
+ * X11 client requests maximize via _NET_WM_STATE.
+ */
+static void
+xw_request_maximize_handler(struct wl_listener *listener, void *data)
+{
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, xw_request_maximize);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (s->focus != &ww->w)
+		focus_view(ww);
+	action_maximize_toggle();
+}
+
+/*
+ * X11 client requests minimize (iconify) via _NET_WM_STATE or
+ * WM_CHANGE_STATE ClientMessage.
+ */
+static void
+xw_request_minimize_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xwayland_minimize_event	*ev = data;
+	struct wl_win				*ww;
+	struct swm_screen			*s = &wscr.base;
+	struct swm_win				*next;
+
+	ww = wl_container_of(listener, ww, xw_request_minimize);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (ev->minimize && !HIDDEN(&ww->w)) {
+		ww->w.ewmh_flags |= SWM_F_HIDDEN;
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_enabled(
+			    &ww->scene_tree->node, false);
+		TAILQ_INSERT_TAIL(&s->iconified, &ww->w, iconify_entry);
+		if (ww->ftl_handle != NULL)
+			wlr_foreign_toplevel_handle_v1_set_minimized(
+			    ww->ftl_handle, true);
+
+		if (s->focus == &ww->w) {
+			next = get_focus_other(&ww->w);
+			if (next != NULL)
+				focus_view(WL_WIN(next));
+			else {
+				s->focus = NULL;
+				deactivate_constraint();
+				deactivate_kb_shortcuts_inhibitor();
+				relay_handle_focus_change(NULL);
+				wlr_seat_keyboard_notify_clear_focus(seat);
+			}
+		}
+	} else if (!ev->minimize && HIDDEN(&ww->w)) {
+		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_enabled(
+			    &ww->scene_tree->node, true);
+		if (ww->ftl_handle != NULL)
+			wlr_foreign_toplevel_handle_v1_set_minimized(
+			    ww->ftl_handle, false);
+		do_stack();
+		focus_view(ww);
+	}
+}
+
+/*
+ * X11 client requests activation via _NET_ACTIVE_WINDOW.
+ * Set demands-attention; do not steal focus.
+ */
+static void
+xw_request_activate_handler(struct wl_listener *listener, void *data)
+{
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, xw_request_activate);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+	if (s->focus == &ww->w)
+		return;
+
+	ww->w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;
 	bar_update();
 }
 
@@ -670,6 +874,7 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		 * Remove from tiling and show unmanaged.
 		 */
 		ftl_destroy_handle(ww);
+		ww->w.ewmh_flags &= ~(SWM_F_FULLSCREEN | SWM_F_MAXIMIZED);
 
 		if (HIDDEN(&ww->w)) {
 			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
@@ -731,6 +936,13 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		ws = s->r->ws;
 		ww->w.ws = ws;
 		ww->w.s = s;
+
+		/* Refresh type, input model, and quirks from current state. */
+		apply_win_quirks(&ww->w);
+		if (xwayland_should_float(xsurface)) {
+			ww->w.quirks |= SWM_Q_FLOAT;
+			ww->w.ewmh_flags |= SWM_F_ABOVE;
+		}
 
 		TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
 		TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);

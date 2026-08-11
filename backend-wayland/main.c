@@ -41,6 +41,12 @@
 #define SWM_VERSION	"0.1.0"
 #endif
 
+#define MIN_WIN_SIZE		50	/* minimum window dimension in pixels */
+#define EVDEV_XKB_OFFSET	8	/* evdev keycode to xkb offset */
+#define KB_REPEAT_RATE		25	/* keys per second */
+#define KB_REPEAT_DELAY		600	/* milliseconds before repeat starts */
+#define DEFAULT_CURSOR_SIZE	24	/* default xcursor size in pixels */
+
 /* --- Globals ------------------------------------------------------------- */
 
 struct swm_ctx		*ctx;
@@ -839,15 +845,15 @@ process_resize(void)
 	}
 
 	/* Enforce minimum size. */
-	if (nw < 50) {
+	if (nw < MIN_WIN_SIZE) {
 		if (resize_edges & RESIZE_LEFT)
-			nx -= 50 - nw;
-		nw = 50;
+			nx -= MIN_WIN_SIZE - nw;
+		nw = MIN_WIN_SIZE;
 	}
-	if (nh < 50) {
+	if (nh < MIN_WIN_SIZE) {
 		if (resize_edges & RESIZE_TOP)
-			ny -= 50 - nh;
-		nh = 50;
+			ny -= MIN_WIN_SIZE - nh;
+		nh = MIN_WIN_SIZE;
 	}
 
 	w->g.x = (int16_t)nx;
@@ -1301,10 +1307,10 @@ action_resize_step(int dw, int dh)
 	nw = (int)w->g.w + dw * step;
 	nh = (int)w->g.h + dh * step;
 
-	if (nw < 50)
-		nw = 50;
-	if (nh < 50)
-		nh = 50;
+	if (nw < MIN_WIN_SIZE)
+		nw = MIN_WIN_SIZE;
+	if (nh < MIN_WIN_SIZE)
+		nh = MIN_WIN_SIZE;
 
 	w->g.w = (uint16_t)nw;
 	w->g.h = (uint16_t)nh;
@@ -1663,7 +1669,7 @@ action_float_toggle(void)
 	focus_view(ww);
 }
 
-static void
+void
 action_fullscreen_toggle(void)
 {
 	struct swm_screen	*s = &wscr.base;
@@ -1715,7 +1721,7 @@ action_fullscreen_toggle(void)
 		    ww->ftl_handle, FULLSCREEN(w) != 0);
 }
 
-static void
+void
 action_maximize_toggle(void)
 {
 	struct swm_screen	*s = &wscr.base;
@@ -2311,7 +2317,7 @@ search_do_name_workspace(const char *name)
 	free(r->ws->name);
 	r->ws->name = strdup(name);
 	if (r->ws->name == NULL)
-		warn("search: strdup");
+		err(1, "search: strdup");
 
 	bar_update();
 }
@@ -3318,7 +3324,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 
 	/* Translate evdev keycode to xkb keysyms. */
 	nsyms = xkb_state_key_get_syms(kb->xkb_state,
-	    event->keycode + 8, &syms);
+	    event->keycode + EVDEV_XKB_OFFSET, &syms);
 	mods = wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb));
 
 	for (i = 0; i < nsyms; i++) {
@@ -3765,7 +3771,7 @@ new_keyboard(struct wlr_input_device *device)
 	xkb_keymap_unref(keymap);
 	xkb_context_unref(xkb_ctx);
 
-	wlr_keyboard_set_repeat_info(kb, 25, 600);
+	wlr_keyboard_set_repeat_info(kb, KB_REPEAT_RATE, KB_REPEAT_DELAY);
 
 	/* Wire up listeners. */
 	wlkb->modifiers.notify = keyboard_handle_modifiers;
@@ -3853,8 +3859,9 @@ static void
 output_mgr_apply_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_configuration_v1	*config = data;
-	struct wlr_backend_output_state	*states;
+	struct wlr_backend_output_state		*states;
 	size_t					 states_len;
+	size_t					 i;
 
 	(void)listener;
 
@@ -3871,7 +3878,7 @@ output_mgr_apply_handler(struct wl_listener *listener, void *data)
 	} else
 		wlr_output_configuration_v1_send_failed(config);
 
-	for (size_t i = 0; i < states_len; i++)
+	for (i = 0; i < states_len; i++)
 		wlr_output_state_finish(&states[i].base);
 	free(states);
 	wlr_output_configuration_v1_destroy(config);
@@ -3884,8 +3891,9 @@ static void
 output_mgr_test_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_configuration_v1	*config = data;
-	struct wlr_backend_output_state	*states;
+	struct wlr_backend_output_state		*states;
 	size_t					 states_len;
+	size_t					 i;
 
 	(void)listener;
 
@@ -3901,7 +3909,7 @@ output_mgr_test_handler(struct wl_listener *listener, void *data)
 	else
 		wlr_output_configuration_v1_send_failed(config);
 
-	for (size_t i = 0; i < states_len; i++)
+	for (i = 0; i < states_len; i++)
 		wlr_output_state_finish(&states[i].base);
 	free(states);
 	wlr_output_configuration_v1_destroy(config);
@@ -3923,7 +3931,9 @@ output_power_set_mode_handler(struct wl_listener *listener, void *data)
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state,
 	    event->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
-	wlr_output_commit_state(event->output, &state);
+	if (!wlr_output_commit_state(event->output, &state))
+		warnx("output power: commit failed for %s",
+		    event->output->name);
 	wlr_output_state_finish(&state);
 }
 
@@ -4131,6 +4141,33 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlo->destroy.link);
 	free(wlo);
 
+	/*
+	 * Refresh remaining regions: the layout manager repositions
+	 * auto-laid-out outputs when one is removed.
+	 */
+	{
+		struct wl_output	*iter;
+		struct swm_region	*ir;
+		struct wlr_box		 ibox;
+		int			 iw, ih;
+
+		wl_list_for_each(iter, &outputs, link) {
+			if (iter->region == NULL)
+				continue;
+			ir = &iter->region->base;
+			wlr_output_effective_resolution(iter->wlr_output,
+			    &iw, &ih);
+			wlr_output_layout_get_box(output_layout,
+			    iter->wlr_output, &ibox);
+			X(ir) = (int16_t)ibox.x;
+			Y(ir) = (int16_t)ibox.y;
+			WIDTH(ir) = (uint16_t)iw;
+			HEIGHT(ir) = (uint16_t)ih;
+			ir->g_usable = ir->g;
+		}
+		layer_arrange_all();
+	}
+
 	/* Restack remaining regions. */
 	if (s->r != NULL)
 		do_stack();
@@ -4170,7 +4207,12 @@ new_output_handler(struct wl_listener *listener, void *data)
 	mode = wlr_output_preferred_mode(output);
 	if (mode != NULL)
 		wlr_output_state_set_mode(&state, mode);
-	wlr_output_commit_state(output, &state);
+	if (!wlr_output_commit_state(output, &state)) {
+		wlr_output_state_finish(&state);
+		warnx("output: mode commit failed for %s", output->name);
+		free(wlo);
+		return;
+	}
 	wlr_output_state_finish(&state);
 
 	/* Wire listeners. */
@@ -5051,9 +5093,11 @@ load_config(void)
 	char	*cfile;
 
 	/* Use -f override, or scan standard locations. */
-	if (conf_file != NULL)
+	if (conf_file != NULL) {
 		cfile = strdup(conf_file);
-	else
+		if (cfile == NULL)
+			err(1, "load_config: strdup");
+	} else
 		cfile = scan_config();
 
 	if (cfile == NULL)
@@ -5084,9 +5128,8 @@ main(int argc, char **argv)
 			/* Start-up command — reserved for future use. */
 			break;
 		default:
-			fprintf(stderr,
-			    "usage: swm-wl [-f config_file] [-s startup_cmd]\n");
-			return (1);
+			errx(1, "usage: swm-wl [-f config_file]"
+			    " [-s startup_cmd]");
 		}
 	}
 
@@ -5180,7 +5223,11 @@ main(int argc, char **argv)
 
 	/* Output layout. */
 	output_layout = wlr_output_layout_create(wl_dpy);
+	if (output_layout == NULL)
+		errx(1, "wlr_output_layout_create failed");
 	scene_layout = wlr_scene_attach_output_layout(scene, output_layout);
+	if (scene_layout == NULL)
+		errx(1, "wlr_scene_attach_output_layout failed");
 
 	/* XDG shell. */
 	xdg_shell = wlr_xdg_shell_create(wl_dpy, 6);
@@ -5363,8 +5410,12 @@ main(int argc, char **argv)
 
 	/* Cursor. */
 	cursor = wlr_cursor_create();
+	if (cursor == NULL)
+		errx(1, "wlr_cursor_create failed");
 	wlr_cursor_attach_output_layout(cursor, output_layout);
-	cursor_mgr = wlr_xcursor_manager_create(NULL, 24);
+	cursor_mgr = wlr_xcursor_manager_create(NULL, DEFAULT_CURSOR_SIZE);
+	if (cursor_mgr == NULL)
+		errx(1, "wlr_xcursor_manager_create failed");
 
 	cursor_motion_listener.notify = cursor_motion_handler;
 	wl_signal_add(&cursor->events.motion, &cursor_motion_listener);
@@ -5384,6 +5435,8 @@ main(int argc, char **argv)
 
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");
+	if (seat == NULL)
+		errx(1, "wlr_seat_create failed");
 	seat_request_cursor_listener.notify = seat_request_cursor_handler;
 	wl_signal_add(&seat->events.request_set_cursor,
 	    &seat_request_cursor_listener);

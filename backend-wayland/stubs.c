@@ -37,17 +37,6 @@ extern struct swm_layout	layouts[];
 uint32_t		cancel_key = 0xff1b;	/* XKB_KEY_Escape */
 uint32_t		cancel_keycode = 0;
 
-/* --- PID tracking for autorun -------------------------------------------- */
-
-struct pid_e {
-	TAILQ_ENTRY(pid_e)	entry;
-	pid_t			pid;
-	int			ws;
-};
-TAILQ_HEAD(pid_list, pid_e);
-
-static struct pid_list	pidlist = TAILQ_HEAD_INITIALIZER(pidlist);
-
 /*
  * Deferred autorun queue: commands are queued during config load (before
  * WAYLAND_DISPLAY is set) and executed later via run_deferred_autoruns().
@@ -185,7 +174,6 @@ void
 run_deferred_autoruns(void)
 {
 	struct autorun_cmd	*cmd, *nxt;
-	struct pid_e		*p;
 	pid_t			 pid;
 	char			*ap, *sp;
 	char			**argv;
@@ -228,14 +216,11 @@ run_deferred_autoruns(void)
 		}
 		free(argv);
 
-		if (pid > 0) {
-			p = calloc(1, sizeof(*p));
-			if (p != NULL) {
-				p->pid = pid;
-				p->ws = cmd->ws;
-				TAILQ_INSERT_TAIL(&pidlist, p, entry);
-			}
-		}
+		/*
+		 * SIGCHLD is SIG_IGN so children are auto-reaped.
+		 * No PID tracking needed.
+		 */
+		(void)pid;
 
 		free(cmd->cmdline);
 		free(cmd);
@@ -455,19 +440,47 @@ parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
 	int		i;
 
 	/*
-	 * "rgb:rr/gg/bb" or "rgb:rrrr/gggg/bbbb" (X11 16-bit components).
-	 * Accept any hex length and mask to 8 bits, matching X11 behavior.
+	 * "rgb:r/g/b" — X11 rgb: format.
+	 * Each component can be 1-4 hex digits; scale to 8 bits:
+	 *   1 digit: replicate (f → 0xff)
+	 *   2 digits: literal
+	 *   3 digits: shift right 4
+	 *   4 digits: shift right 8
 	 */
-	if (sscanf(val, "rgb:%x/%x/%x", &rr, &gg, &bb) == 3) {
-		/* If values are > 0xff, assume 16-bit and shift down. */
-		if (rr > 0xff || gg > 0xff || bb > 0xff) {
-			rr >>= 8;
-			gg >>= 8;
-			bb >>= 8;
+	if (strncmp(val, "rgb:", 4) == 0) {
+		const char	*p = val + 4;
+		uint8_t		 comp[3];
+		int		 c;
+
+		for (c = 0; c < 3; c++) {
+			unsigned int	v = 0;
+			int		nd = 0;
+
+			while (isxdigit((unsigned char)*p) && nd < 4) {
+				v = (v << 4) | (isdigit((unsigned char)*p) ?
+				    *p - '0' :
+				    tolower((unsigned char)*p) - 'a' + 10);
+				nd++;
+				p++;
+			}
+			if (nd == 0)
+				return (1);
+			switch (nd) {
+			case 1: v = (v << 4) | v; break;
+			case 2: break;
+			case 3: v >>= 4; break;
+			case 4: v >>= 8; break;
+			}
+			comp[c] = (uint8_t)v;
+			if (c < 2) {
+				if (*p != '/')
+					return (1);
+				p++;
+			}
 		}
-		*r = (uint8_t)rr;
-		*g = (uint8_t)gg;
-		*b = (uint8_t)bb;
+		*r = comp[0];
+		*g = comp[1];
+		*b = comp[2];
 		return (0);
 	}
 

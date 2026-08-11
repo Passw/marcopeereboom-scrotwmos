@@ -122,7 +122,12 @@ struct wl_win {
 	struct wl_listener	dissociate;
 	struct wl_listener	request_configure;
 	struct wl_listener	set_hints;
+	struct wl_listener	set_size_hints;
 	struct wl_listener	set_override_redirect;
+	struct wl_listener	xw_request_fullscreen;
+	struct wl_listener	xw_request_maximize;
+	struct wl_listener	xw_request_minimize;
+	struct wl_listener	xw_request_activate;
 };
 
 struct wl_screen {
@@ -212,6 +217,8 @@ void	ftl_update_app_id(struct wl_win *);
 void	deactivate_constraint(void);
 void	deactivate_kb_shortcuts_inhibitor(void);
 void	relay_handle_focus_change(struct wlr_surface *);
+void	action_fullscreen_toggle(void);
+void	action_maximize_toggle(void);
 
 extern struct wl_win	*grab_win;
 
