@@ -512,6 +512,16 @@ bar_update(void)
 	wlr_scene_node_set_enabled(&bar_tree->node, true);
 	bar_reposition();
 
+	/* Update bar_rect color in case config changed. */
+	{
+		float	color[4];
+		color[0] = (float)bar_bg_r / 255.0f;
+		color[1] = (float)bar_bg_g / 255.0f;
+		color[2] = (float)bar_bg_b / 255.0f;
+		color[3] = 1.0f;
+		wlr_scene_rect_set_color(bar_rect, color);
+	}
+
 	r = wscr.base.r;
 	if (r == NULL || r->ws == NULL)
 		return;

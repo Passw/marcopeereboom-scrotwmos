@@ -1676,9 +1676,9 @@ resize_win(struct swm_win *win, struct swm_binding *bp,
 		return;
 
 	dir = SWM_SIZE_HORZ | SWM_SIZE_VERT;
-	if (xpr->win_x < WIDTH(win) / 2)
+	if (xpr->win_x < (int32_t)(WIDTH(win) / 2))
 		dir |= SWM_SIZE_HFLIP;
-	if (xpr->win_y < HEIGHT(win) / 2)
+	if (xpr->win_y < (int32_t)(HEIGHT(win) / 2))
 		dir |= SWM_SIZE_VFLIP;
 
 	resize_win_pointer(win, bp, xpr->root_x, xpr->root_y, dir,

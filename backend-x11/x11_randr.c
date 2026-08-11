@@ -244,8 +244,10 @@ new_region(struct swm_screen *s, int16_t x, int16_t y, uint16_t w, uint16_t h,
 	while (n) {
 		r = n;
 		n = TAILQ_NEXT(r, entry);
-		if (X(r) < (x + w) && (X(r) + WIDTH(r)) > x &&
-		    Y(r) < (y + h) && (Y(r) + HEIGHT(r)) > y) {
+		if (X(r) < x + (int32_t)w &&
+		    X(r) + (int32_t)WIDTH(r) > x &&
+		    Y(r) < y + (int32_t)h &&
+		    Y(r) + (int32_t)HEIGHT(r) > y) {
 			if (r->ws->r != NULL)
 				r->ws->old_r = r->ws->r;
 			r->ws->r = NULL;

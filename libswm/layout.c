@@ -41,8 +41,10 @@ time_t		time_started;
 static bool
 bounds_intersect(struct swm_geometry *b1, struct swm_geometry *b2)
 {
-	return (!(b1->x + b1->w < b2->x || b1->x > b2->x + b2->w ||
-	    b1->y + b1->h < b2->y || b1->y > b2->y + b2->h));
+	return (!(b1->x + (int32_t)b1->w < b2->x ||
+	    b1->x > b2->x + (int32_t)b2->w ||
+	    b1->y + (int32_t)b1->h < b2->y ||
+	    b1->y > b2->y + (int32_t)b2->h));
 }
 
 struct swm_geometry
@@ -67,7 +69,8 @@ region_under(struct swm_screen *s, int x, int y)
 		return (NULL);
 
 	TAILQ_FOREACH(r, &s->rl, entry)
-		if (X(r) <= x && x < MAX_X(r) && Y(r) <= y && y < MAX_Y(r))
+		if (X(r) <= x && x < (int32_t)MAX_X(r) &&
+		    Y(r) <= y && y < (int32_t)MAX_Y(r))
 			break;
 
 	return (r);
@@ -134,10 +137,12 @@ contain_window(struct swm_win *win, struct swm_geometry g, int bw,
 	if (!(opts & SWM_CW_SOFTBOUNDARY))
 		bw = 0;
 
-	rt = (opts & SWM_CW_RIGHT) ? MAX_X(win) - (g.x + g.w) : bw;
-	lt = (opts & SWM_CW_LEFT) ? g.x - X(win) : bw;
-	bm = (opts & SWM_CW_BOTTOM) ? MAX_Y(win) - (g.y + g.h) : bw;
-	tp = (opts & SWM_CW_TOP) ? g.y - Y(win) : bw;
+	rt = (opts & SWM_CW_RIGHT) ?
+	    (int)(X(win) + (int32_t)WIDTH(win) - g.x - (int32_t)g.w) : bw;
+	lt = (opts & SWM_CW_LEFT) ? (int)(g.x - X(win)) : bw;
+	bm = (opts & SWM_CW_BOTTOM) ?
+	    (int)(Y(win) + (int32_t)HEIGHT(win) - g.y - (int32_t)g.h) : bw;
+	tp = (opts & SWM_CW_TOP) ? (int)(g.y - Y(win)) : bw;
 
 	DNPRINTF(SWM_D_MISC, "win %#llx, rt: %d, lt: %d, bm: %d, tp: %d, "
 	    "SOFTBOUNDARY: %s, HARDBOUNDARY: %s\n",
@@ -557,8 +562,8 @@ stack_column(struct swm_geometry *g, struct swm_win *fwin, int count, bool rot)
 		if (i == count - 1)
 			cell.h = g->h - (cell.y - g->y);
 
-		if (cell.h < min_height)
-			cell.h = min_height;
+		if (cell.h < (uint32_t)min_height)
+			cell.h = (uint32_t)min_height;
 
 		/* Apply the geometry to the window */
 		w->g = cell;

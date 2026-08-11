@@ -789,8 +789,10 @@ motionnotify(xcb_motion_notify_event_t *e)
 			focus_window_region(pointer_window);
 		else if ((s = find_screen(e->root)) != NULL) {
 			TAILQ_FOREACH(r, &s->rl, entry)
-				if (X(r) <= e->root_x && e->root_x < MAX_X(r) &&
-				    Y(r) <= e->root_y && e->root_y < MAX_Y(r))
+				if (X(r) <= e->root_x &&
+				    e->root_x < X(r) + (int32_t)WIDTH(r) &&
+				    Y(r) <= e->root_y &&
+				    e->root_y < Y(r) + (int32_t)HEIGHT(r))
 					break;
 			focus_region(r);
 		}
@@ -1261,7 +1263,7 @@ adjust_font(struct swm_win *win)
 		return;
 
 	if (win->sh.width_inc && win->last_inc != win->sh.width_inc &&
-	    WIDTH(win) / win->sh.width_inc < term_width &&
+	    (int)(WIDTH(win) / win->sh.width_inc) < term_width &&
 	    win->font_steps < SWM_MAX_FONT_STEPS) {
 		win->font_size_boundary[win->font_steps] =
 		    (win->sh.width_inc * term_width) + win->sh.base_width;
@@ -1270,7 +1272,7 @@ adjust_font(struct swm_win *win)
 		win->last_inc = win->sh.width_inc;
 		fake_keypress(win, XK_KP_Subtract, XCB_MOD_MASK_SHIFT);
 	} else if (win->font_steps && win->last_inc != win->sh.width_inc &&
-	    WIDTH(win) > win->font_size_boundary[win->font_steps - 1]) {
+	    WIDTH(win) > (uint32_t)win->font_size_boundary[win->font_steps - 1]) {
 		win->font_steps--;
 		font_adjusted++;
 		win->last_inc = win->sh.width_inc;

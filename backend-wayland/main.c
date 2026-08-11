@@ -274,12 +274,18 @@ focus_view(struct wl_win *ww)
 	if (ww->w.ws != NULL)
 		set_ws_focus(ww->w.ws, &ww->w);
 
-	/* Clear urgency/demands-attention on focus, like spectrwm does. */
+	/*
+	 * Clear EWMH demands-attention on focus (WM owns this flag).
+	 * Do NOT clear w.urgent for XWayland: ICCCM urgency is
+	 * client-driven (the client sets/clears XUrgencyHint in
+	 * WM_HINTS); the set_hints listener tracks it.
+	 */
 	if (ww->w.ewmh_flags & SWM_F_DEMANDS_ATTENTION) {
 		ww->w.ewmh_flags &= ~SWM_F_DEMANDS_ATTENTION;
 		bar_update();
 	}
-	ww->w.urgent = false;
+	if (!ww->is_xwayland)
+		ww->w.urgent = false;
 
 	if (ww->scene_tree != NULL)
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);

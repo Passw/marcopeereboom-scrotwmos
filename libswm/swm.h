@@ -49,10 +49,10 @@ struct swm_ctx;
 /* --- Geometry ------------------------------------------------------------ */
 
 struct swm_geometry {
-	int16_t		x;
-	int16_t		y;
-	uint16_t	w;
-	uint16_t	h;
+	int32_t		x;
+	int32_t		y;
+	uint32_t	w;
+	uint32_t	h;
 	uint16_t	r;	/* RandR rotation. */
 };
 
@@ -65,7 +65,7 @@ struct swm_geometry {
 #define MAX_Y(r)	(Y(r) + HEIGHT(r))
 
 #define SWAPXY(g) do {					\
-	int16_t _tmp;					\
+	int32_t _tmp;					\
 	_tmp = (g)->x; (g)->x = (g)->y; (g)->y = _tmp;	\
 	_tmp = (g)->w; (g)->w = (g)->h; (g)->h = _tmp;	\
 } while (0)

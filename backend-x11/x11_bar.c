@@ -126,7 +126,7 @@ bar_setup(struct swm_region *r)
 	bar->r = r;
 	bar->g.x = r->g.x + bar_border_width;
 	bar->g.y = bar_at_bottom ?
-	    (r->g.y + r->g.h - bar_height + bar_border_width) :
+	    (r->g.y + (int32_t)r->g.h - bar_height + bar_border_width) :
 	    r->g.y + bar_border_width;
 	bar->g.w = r->g.w - 2 * bar_border_width;
 	bar->g.h = bar_height - 2 * bar_border_width;

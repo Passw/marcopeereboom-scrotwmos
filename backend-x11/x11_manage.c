@@ -2165,7 +2165,8 @@ region_under(struct swm_screen *s, int x, int y)
 		return (NULL);
 
 	TAILQ_FOREACH(r, &s->rl, entry)
-		if (X(r) <= x && x < MAX_X(r) && Y(r) <= y && y < MAX_Y(r))
+		if (X(r) <= x && x < X(r) + (int32_t)WIDTH(r) &&
+		    Y(r) <= y && y < Y(r) + (int32_t)HEIGHT(r))
 			break;
 
 	return (r);
