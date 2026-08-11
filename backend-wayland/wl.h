@@ -42,9 +42,11 @@
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_session_lock_v1.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/xwayland.h>
@@ -59,8 +61,18 @@ struct wl_win {
 	struct wlr_scene_tree	*scene_tree;
 	bool			is_xwayland;
 
+	/* Foreign-toplevel protocol handle (taskbar integration). */
+	struct wlr_foreign_toplevel_handle_v1 *ftl_handle;
+
 	/* Border rects (children of scene_tree). */
 	struct wlr_scene_rect	*border[4];	/* top, bottom, left, right */
+
+	/* Foreign-toplevel request listeners. */
+	struct wl_listener	ftl_request_activate;
+	struct wl_listener	ftl_request_close;
+	struct wl_listener	ftl_request_fullscreen;
+	struct wl_listener	ftl_request_maximize;
+	struct wl_listener	ftl_request_minimize;
 
 	/* Shared listeners (XDG and XWayland, different callbacks). */
 	struct wl_listener	map;
@@ -72,12 +84,14 @@ struct wl_win {
 	struct wl_listener	request_fullscreen;
 	struct wl_listener	request_maximize;
 
+	/* Property-change listeners (XDG and XWayland, different cbs). */
+	struct wl_listener	set_title;
+	struct wl_listener	set_class;
+
 	/* XWayland-only listeners. */
 	struct wl_listener	associate;
 	struct wl_listener	dissociate;
 	struct wl_listener	request_configure;
-	struct wl_listener	set_title;
-	struct wl_listener	set_class;
 	struct wl_listener	set_hints;
 	struct wl_listener	set_override_redirect;
 };
@@ -137,6 +151,7 @@ extern struct wlr_scene_tree	*or_tree;	/* override-redirect */
 extern struct wlr_scene_tree	*layer_trees[4];
 extern struct wlr_scene_tree	*lock_tree;
 extern struct wlr_xwayland	*xwayland;
+extern struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
 
 /* --- Inline helpers ------------------------------------------------------ */
 
@@ -161,6 +176,10 @@ void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);
 void	apply_win_quirks(struct swm_win *);
+void	ftl_create_handle(struct wl_win *);
+void	ftl_destroy_handle(struct wl_win *);
+void	ftl_update_title(struct wl_win *);
+void	ftl_update_app_id(struct wl_win *);
 
 extern struct wl_win	*grab_win;
 

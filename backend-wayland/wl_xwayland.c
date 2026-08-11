@@ -402,6 +402,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	}
 	ww->scene_tree->node.data = ww;
 	border_create(ww);
+	ftl_create_handle(ww);
 
 	do_stack();
 	if (!session_locked() && ww->w.accepts_focus &&
@@ -422,6 +423,8 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	ww = wl_container_of(listener, ww, unmap);
 
 	ww->w.mapped = false;
+
+	ftl_destroy_handle(ww);
 
 	/* Cancel interactive move/resize if this window is being grabbed. */
 	if (grab_win == ww)
@@ -498,6 +501,8 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	/* Cancel interactive grab if this window is being grabbed. */
 	if (grab_win == ww)
 		end_interactive();
+
+	ftl_destroy_handle(ww);
 
 	/*
 	 * Handle destroy-without-prior-unmap (e.g., XWayland crash,
@@ -585,6 +590,7 @@ xwayland_surface_set_title(struct wl_listener *listener, void *data)
 
 	free(ww->w.win_name);
 	ww->w.win_name = strdupsafe(ww->xwayland_surface->title);
+	ftl_update_title(ww);
 }
 
 static void
@@ -599,6 +605,7 @@ xwayland_surface_set_class(struct wl_listener *listener, void *data)
 	ww->w.class_name = strdupsafe(ww->xwayland_surface->class);
 	free(ww->w.instance_name);
 	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
+	ftl_update_app_id(ww);
 }
 
 /*
@@ -656,6 +663,8 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		 * Managed → override-redirect.
 		 * Remove from tiling and show unmanaged.
 		 */
+		ftl_destroy_handle(ww);
+
 		if (HIDDEN(&ww->w)) {
 			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
 			ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
@@ -754,6 +763,8 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 			}
 			border_create(ww);
 		}
+
+		ftl_create_handle(ww);
 
 		do_stack();
 		if (ww->w.accepts_focus)

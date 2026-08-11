@@ -60,6 +60,8 @@ struct wlr_scene_tree	*tile_tree;	/* scene subtree for tiled windows */
 struct wlr_scene_tree	*fullscreen_tree; /* above bar, for fullscreen windows */
 struct wlr_scene_tree	*or_tree;	/* XWayland override-redirect windows */
 
+struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
+
 char			**start_argv;		/* for restart */
 
 static uint64_t		 next_handle;
@@ -98,6 +100,9 @@ static struct wl_listener cursor_button_listener;
 static struct wl_listener cursor_axis_listener;
 static struct wl_listener cursor_frame_listener;
 static struct wl_listener seat_request_cursor_listener;
+static struct wl_listener new_xdg_decoration_listener;
+
+static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
 
 static struct wl_event_source	*bar_timer;
 
@@ -267,6 +272,9 @@ focus_view(struct wl_win *ww)
 				wlr_xdg_toplevel_set_activated(prev->toplevel,
 				    false);
 		}
+		if (prev->ftl_handle != NULL)
+			wlr_foreign_toplevel_handle_v1_set_activated(
+			    prev->ftl_handle, false);
 		if (prev->scene_tree != NULL)
 			border_update(prev, false);
 	}
@@ -295,6 +303,10 @@ focus_view(struct wl_win *ww)
 		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
 	else
 		wlr_xdg_toplevel_set_activated(ww->toplevel, true);
+
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_activated(
+		    ww->ftl_handle, true);
 
 	border_update(ww, true);
 
@@ -1381,6 +1393,10 @@ action_fullscreen_toggle(void)
 		}
 		border_update(ww, true);
 	}
+
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_fullscreen(
+		    ww->ftl_handle, FULLSCREEN(w) != 0);
 }
 
 static void
@@ -1421,6 +1437,10 @@ action_maximize_toggle(void)
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 		border_update(ww, true);
 	}
+
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_maximized(
+		    ww->ftl_handle, MAXIMIZED(w) != 0);
 }
 
 static void
@@ -1439,6 +1459,10 @@ action_iconify(void)
 	w->ewmh_flags |= SWM_F_HIDDEN;
 	wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
 	TAILQ_INSERT_TAIL(&s->iconified, w, iconify_entry);
+
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_minimized(
+		    ww->ftl_handle, true);
 
 	next = get_focus_other(w);
 	if (next != NULL)
@@ -1465,6 +1489,10 @@ action_uniconify(void)
 	w->ewmh_flags &= ~SWM_F_HIDDEN;
 	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
 	wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_minimized(
+		    ww->ftl_handle, false);
 
 	do_stack();
 	focus_view(ww);
@@ -1636,6 +1664,11 @@ action_uniconify_quick(void)
 
 	ww = WL_WIN(w);
 	wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_minimized(
+		    ww->ftl_handle, false);
+
 	do_stack();
 	focus_view(ww);
 }
@@ -2617,6 +2650,226 @@ apply_win_quirks(struct swm_win *win)
 		win->ewmh_flags |= SWM_F_MANUAL;
 }
 
+/* --- Foreign-toplevel protocol (taskbar integration) --------------------- */
+
+/*
+ * Handle request_activate from a foreign-toplevel client (e.g. waybar).
+ * Focus the target window.
+ */
+static void
+ftl_handle_request_activate(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, ftl_request_activate);
+
+	if (ww->w.mapped && !session_locked())
+		focus_view(ww);
+}
+
+/*
+ * Handle request_close from a foreign-toplevel client.
+ * Send the appropriate close event.
+ */
+static void
+ftl_handle_request_close(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, ftl_request_close);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (ww->is_xwayland)
+		wlr_xwayland_surface_close(ww->xwayland_surface);
+	else
+		wlr_xdg_toplevel_send_close(ww->toplevel);
+}
+
+/*
+ * Handle request_fullscreen from a foreign-toplevel client.
+ * Focus the window and toggle fullscreen if the requested state differs.
+ */
+static void
+ftl_handle_request_fullscreen(struct wl_listener *listener, void *data)
+{
+	struct wlr_foreign_toplevel_handle_v1_fullscreen_event *ev = data;
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+
+	ww = wl_container_of(listener, ww, ftl_request_fullscreen);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (s->focus != &ww->w)
+		focus_view(ww);
+	if (ev->fullscreen != (FULLSCREEN(&ww->w) != 0))
+		action_fullscreen_toggle();
+}
+
+/*
+ * Handle request_maximize from a foreign-toplevel client.
+ * Focus the window and toggle maximize if the requested state differs.
+ */
+static void
+ftl_handle_request_maximize(struct wl_listener *listener, void *data)
+{
+	struct wlr_foreign_toplevel_handle_v1_maximized_event *ev = data;
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+
+	ww = wl_container_of(listener, ww, ftl_request_maximize);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (s->focus != &ww->w)
+		focus_view(ww);
+	if (ev->maximized != (MAXIMIZED(&ww->w) != 0))
+		action_maximize_toggle();
+}
+
+/*
+ * Handle request_minimize from a foreign-toplevel client.
+ * Iconify or uniconify the target window directly.
+ */
+static void
+ftl_handle_request_minimize(struct wl_listener *listener, void *data)
+{
+	struct wlr_foreign_toplevel_handle_v1_minimized_event *ev = data;
+	struct wl_win		*ww;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*next;
+
+	ww = wl_container_of(listener, ww, ftl_request_minimize);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	if (ev->minimized && !HIDDEN(&ww->w)) {
+		/* Iconify. */
+		ww->w.ewmh_flags |= SWM_F_HIDDEN;
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_enabled(
+			    &ww->scene_tree->node, false);
+		TAILQ_INSERT_TAIL(&s->iconified, &ww->w, iconify_entry);
+		wlr_foreign_toplevel_handle_v1_set_minimized(
+		    ww->ftl_handle, true);
+
+		if (s->focus == &ww->w) {
+			next = get_focus_other(&ww->w);
+			if (next != NULL)
+				focus_view(WL_WIN(next));
+			else {
+				s->focus = NULL;
+				wlr_seat_keyboard_notify_clear_focus(seat);
+			}
+		}
+	} else if (!ev->minimized && HIDDEN(&ww->w)) {
+		/* Uniconify. */
+		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_enabled(
+			    &ww->scene_tree->node, true);
+		wlr_foreign_toplevel_handle_v1_set_minimized(
+		    ww->ftl_handle, false);
+		do_stack();
+		focus_view(ww);
+	}
+}
+
+/*
+ * Create a foreign-toplevel handle for the given window and wire up
+ * request listeners.  Sets title and app_id from the window properties.
+ */
+void
+ftl_create_handle(struct wl_win *ww)
+{
+	if (ftl_mgr == NULL)
+		return;
+
+	ww->ftl_handle = wlr_foreign_toplevel_handle_v1_create(ftl_mgr);
+	if (ww->ftl_handle == NULL)
+		return;
+
+	if (ww->w.win_name != NULL)
+		wlr_foreign_toplevel_handle_v1_set_title(ww->ftl_handle,
+		    ww->w.win_name);
+	if (ww->w.class_name != NULL)
+		wlr_foreign_toplevel_handle_v1_set_app_id(ww->ftl_handle,
+		    ww->w.class_name);
+
+	ww->ftl_request_activate.notify = ftl_handle_request_activate;
+	wl_signal_add(&ww->ftl_handle->events.request_activate,
+	    &ww->ftl_request_activate);
+
+	ww->ftl_request_close.notify = ftl_handle_request_close;
+	wl_signal_add(&ww->ftl_handle->events.request_close,
+	    &ww->ftl_request_close);
+
+	ww->ftl_request_fullscreen.notify = ftl_handle_request_fullscreen;
+	wl_signal_add(&ww->ftl_handle->events.request_fullscreen,
+	    &ww->ftl_request_fullscreen);
+
+	ww->ftl_request_maximize.notify = ftl_handle_request_maximize;
+	wl_signal_add(&ww->ftl_handle->events.request_maximize,
+	    &ww->ftl_request_maximize);
+
+	ww->ftl_request_minimize.notify = ftl_handle_request_minimize;
+	wl_signal_add(&ww->ftl_handle->events.request_minimize,
+	    &ww->ftl_request_minimize);
+}
+
+/*
+ * Destroy the foreign-toplevel handle for the given window, removing
+ * all request listeners first.
+ */
+void
+ftl_destroy_handle(struct wl_win *ww)
+{
+	if (ww->ftl_handle == NULL)
+		return;
+
+	wl_list_remove(&ww->ftl_request_activate.link);
+	wl_list_remove(&ww->ftl_request_close.link);
+	wl_list_remove(&ww->ftl_request_fullscreen.link);
+	wl_list_remove(&ww->ftl_request_maximize.link);
+	wl_list_remove(&ww->ftl_request_minimize.link);
+	wlr_foreign_toplevel_handle_v1_destroy(ww->ftl_handle);
+	ww->ftl_handle = NULL;
+}
+
+/*
+ * Update the foreign-toplevel handle title from the window's win_name.
+ */
+void
+ftl_update_title(struct wl_win *ww)
+{
+	if (ww->ftl_handle == NULL)
+		return;
+
+	wlr_foreign_toplevel_handle_v1_set_title(ww->ftl_handle,
+	    ww->w.win_name != NULL ? ww->w.win_name : "");
+}
+
+/*
+ * Update the foreign-toplevel handle app_id from the window's class_name.
+ */
+void
+ftl_update_app_id(struct wl_win *ww)
+{
+	if (ww->ftl_handle == NULL)
+		return;
+
+	wlr_foreign_toplevel_handle_v1_set_app_id(ww->ftl_handle,
+	    ww->w.class_name != NULL ? ww->w.class_name : "");
+}
+
 /* --- XDG toplevel events ------------------------------------------------- */
 
 static void
@@ -2644,11 +2897,15 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	ww->w.main = &ww->w;
 
 	/* Fill title/class from XDG properties. */
+	free(ww->w.win_name);
+	ww->w.win_name = NULL;
 	if (ww->toplevel->title != NULL) {
 		ww->w.win_name = strdup(ww->toplevel->title);
 		if (ww->w.win_name == NULL)
 			err(1, "strdup win_name");
 	}
+	free(ww->w.class_name);
+	ww->w.class_name = NULL;
 	if (ww->toplevel->app_id != NULL) {
 		ww->w.class_name = strdup(ww->toplevel->app_id);
 		if (ww->w.class_name == NULL)
@@ -2703,6 +2960,7 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 	ww->scene_tree->node.data = ww;
 	border_create(ww);
+	ftl_create_handle(ww);
 
 	do_stack();
 	if (!session_locked() && !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
@@ -2720,6 +2978,8 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	ww = wl_container_of(listener, ww, unmap);
 
 	ww->w.mapped = false;
+
+	ftl_destroy_handle(ww);
 
 	/* Cancel interactive move/resize if this window is being grabbed. */
 	if (grab_win == ww)
@@ -2794,6 +3054,8 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	if (grab_win == ww)
 		end_interactive();
 
+	ftl_destroy_handle(ww);
+
 	/*
 	 * Handle destroy-without-prior-unmap (e.g., compositor shutdown,
 	 * wl_client_destroy).  Clean up lists and focus.
@@ -2827,6 +3089,8 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->destroy.link);
 	wl_list_remove(&ww->request_fullscreen.link);
 	wl_list_remove(&ww->request_maximize.link);
+	wl_list_remove(&ww->set_title.link);
+	wl_list_remove(&ww->set_class.link);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
@@ -2856,6 +3120,52 @@ xdg_toplevel_request_maximize(struct wl_listener *listener, void *data)
 
 	/* Deny for now; always tile. */
 	wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
+}
+
+/*
+ * XDG title changed: update the swm_win and foreign-toplevel handle.
+ */
+static void
+xdg_toplevel_set_title(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_title);
+
+	free(ww->w.win_name);
+	ww->w.win_name = NULL;
+	if (ww->toplevel->title != NULL) {
+		ww->w.win_name = strdup(ww->toplevel->title);
+		if (ww->w.win_name == NULL)
+			err(1, "strdup win_name");
+	}
+
+	ftl_update_title(ww);
+	bar_update();
+}
+
+/*
+ * XDG app_id changed: update the swm_win and foreign-toplevel handle.
+ */
+static void
+xdg_toplevel_set_app_id(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_class);
+
+	free(ww->w.class_name);
+	ww->w.class_name = NULL;
+	if (ww->toplevel->app_id != NULL) {
+		ww->w.class_name = strdup(ww->toplevel->app_id);
+		if (ww->w.class_name == NULL)
+			err(1, "strdup class_name");
+	}
+
+	ftl_update_app_id(ww);
+	bar_update();
 }
 
 static void
@@ -2893,6 +3203,12 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	ww->request_maximize.notify = xdg_toplevel_request_maximize;
 	wl_signal_add(&toplevel->events.request_maximize,
 	    &ww->request_maximize);
+
+	ww->set_title.notify = xdg_toplevel_set_title;
+	wl_signal_add(&toplevel->events.set_title, &ww->set_title);
+
+	ww->set_class.notify = xdg_toplevel_set_app_id;
+	wl_signal_add(&toplevel->events.set_app_id, &ww->set_class);
 }
 
 /*
@@ -2924,6 +3240,73 @@ xdg_activation_request_activate_handler(struct wl_listener *listener,
 
 	ww->w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;
 	bar_update();
+}
+
+/* --- XDG decoration negotiation ------------------------------------------ */
+
+/*
+ * Per-toplevel decoration tracking.  Freed on decoration destroy.
+ */
+struct xdg_decoration {
+	struct wlr_xdg_toplevel_decoration_v1	*wlr_decoration;
+	struct wl_listener			 request_mode;
+	struct wl_listener			 destroy;
+};
+
+/*
+ * Client requested a decoration mode change.  Always reassert server-side
+ * so the compositor draws borders and the client does not draw its own
+ * title bar.
+ */
+static void
+xdg_decoration_request_mode_handler(struct wl_listener *listener, void *data)
+{
+	struct xdg_decoration	*d;
+
+	(void)data;
+	d = wl_container_of(listener, d, request_mode);
+	wlr_xdg_toplevel_decoration_v1_set_mode(d->wlr_decoration,
+	    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+static void
+xdg_decoration_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct xdg_decoration	*d;
+
+	(void)data;
+	d = wl_container_of(listener, d, destroy);
+	wl_list_remove(&d->request_mode.link);
+	wl_list_remove(&d->destroy.link);
+	free(d);
+}
+
+/*
+ * A new XDG toplevel decoration was created.  Tell the client to use
+ * server-side decorations and listen for subsequent mode-change requests.
+ */
+static void
+xdg_new_toplevel_decoration_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_toplevel_decoration_v1	*wlr_deco = data;
+	struct xdg_decoration			*d;
+
+	(void)listener;
+
+	d = calloc(1, sizeof(*d));
+	if (d == NULL)
+		err(1, "calloc xdg_decoration");
+
+	d->wlr_decoration = wlr_deco;
+
+	d->request_mode.notify = xdg_decoration_request_mode_handler;
+	wl_signal_add(&wlr_deco->events.request_mode, &d->request_mode);
+
+	d->destroy.notify = xdg_decoration_destroy_handler;
+	wl_signal_add(&wlr_deco->events.destroy, &d->destroy);
+
+	wlr_xdg_toplevel_decoration_v1_set_mode(wlr_deco,
+	    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
 /* --- Screen / region setup ----------------------------------------------- */
@@ -3100,6 +3483,22 @@ main(int argc, char **argv)
 		    &xdg_activation_request_activate_listener);
 	}
 
+	/* XDG decoration negotiation (tell clients: server-side borders). */
+	xdg_deco_mgr = wlr_xdg_decoration_manager_v1_create(wl_dpy);
+	if (xdg_deco_mgr == NULL)
+		warnx("wlr_xdg_decoration_manager_v1_create failed");
+	else {
+		new_xdg_decoration_listener.notify =
+		    xdg_new_toplevel_decoration_handler;
+		wl_signal_add(&xdg_deco_mgr->events.new_toplevel_decoration,
+		    &new_xdg_decoration_listener);
+	}
+
+	/* Foreign-toplevel management (taskbar window lists). */
+	ftl_mgr = wlr_foreign_toplevel_manager_v1_create(wl_dpy);
+	if (ftl_mgr == NULL)
+		warnx("wlr_foreign_toplevel_manager_v1_create failed");
+
 	/* Cursor. */
 	cursor = wlr_cursor_create();
 	wlr_cursor_attach_output_layout(cursor, output_layout);
@@ -3272,6 +3671,8 @@ main(int argc, char **argv)
 	wl_list_remove(&new_toplevel_listener.link);
 	if (xdg_activation != NULL)
 		wl_list_remove(&xdg_activation_request_activate_listener.link);
+	if (xdg_deco_mgr != NULL)
+		wl_list_remove(&new_xdg_decoration_listener.link);
 	wl_list_remove(&new_output_listener.link);
 	wl_list_remove(&new_input_listener.link);
 	wl_list_remove(&cursor_motion_listener.link);
