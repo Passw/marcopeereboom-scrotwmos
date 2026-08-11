@@ -3021,6 +3021,8 @@ main(int argc, char **argv)
 		errx(1, "wlr_compositor_create failed");
 	wlr_subcompositor_create(wl_dpy);
 	wlr_data_device_manager_create(wl_dpy);
+	wlr_primary_selection_v1_device_manager_create(wl_dpy);
+	wlr_data_control_manager_v1_create(wl_dpy);
 
 	/* Scene graph. */
 	scene = wlr_scene_create();
