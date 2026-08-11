@@ -43,6 +43,8 @@
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/xwayland.h>
@@ -131,6 +133,9 @@ extern struct wlr_seat		*seat;
 
 extern struct wlr_scene_tree	*tile_tree;
 extern struct wlr_scene_tree	*fullscreen_tree;
+extern struct wlr_scene_tree	*or_tree;	/* override-redirect */
+extern struct wlr_scene_tree	*layer_trees[4];
+extern struct wlr_scene_tree	*lock_tree;
 extern struct wlr_xwayland	*xwayland;
 
 /* --- Inline helpers ------------------------------------------------------ */
@@ -163,6 +168,19 @@ extern struct wl_win	*grab_win;
 
 void	xwayland_setup(struct wl_display *, struct wlr_compositor *);
 void	xwayland_cleanup(void);
+
+/* --- wl_layer.c ---------------------------------------------------------- */
+
+void	layer_setup(struct wl_display *);
+void	layer_cleanup(void);
+void	layer_arrange_all(void);
+
+/* --- wl_lock.c ----------------------------------------------------------- */
+
+void	lock_setup(struct wl_display *);
+void	lock_cleanup(void);
+void	lock_new_output(struct wlr_output *);
+bool	session_locked(void);
 
 /* --- wl_bar.c ------------------------------------------------------------ */
 

@@ -1,22 +1,30 @@
-CFLAGS	= -Wall -Wextra -Werror -I../libswm \
+SCANNER	= wayland-scanner
+CFLAGS	= -Wall -Wextra -Werror -I../libswm -I. \
 	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig)
 LDFLAGS	= -L../libswm
 LIBS	= -lswm $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig) -lxcb -lm
 
-SRCS	= main.c stubs.c wl_bar.c wl_xwayland.c
+SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_xwayland.c
 OBJS	= $(SRCS:.c=.o)
 BIN	= swm-wl
 
+PROTO_HDR = wlr-layer-shell-unstable-v1-protocol.h
+
 all: $(BIN)
+
+$(PROTO_HDR): wlr-layer-shell-unstable-v1.xml
+	$(SCANNER) server-header $< $@
 
 $(BIN): $(OBJS) ../libswm/libswm.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
+
+$(OBJS): $(PROTO_HDR)
 
 .c.o:
 	$(CC) $(CFLAGS) -c $<
 
 clean:
-	rm -f $(OBJS) $(BIN)
+	rm -f $(OBJS) $(BIN) $(PROTO_HDR)
 
 .PHONY: all clean

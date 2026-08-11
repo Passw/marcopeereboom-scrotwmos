@@ -7,5 +7,6 @@ test_libswm
 wl_test_client
 xdg-shell-protocol.c
 xdg-shell-protocol.h
+wlr-layer-shell-unstable-v1-protocol.h
 backend-web/www/vendor/
 backend-wayland/swm-wl

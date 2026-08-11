@@ -58,6 +58,7 @@ struct wlr_seat		*seat;
 
 struct wlr_scene_tree	*tile_tree;	/* scene subtree for tiled windows */
 struct wlr_scene_tree	*fullscreen_tree; /* above bar, for fullscreen windows */
+struct wlr_scene_tree	*or_tree;	/* XWayland override-redirect windows */
 
 char			**start_argv;		/* for restart */
 
@@ -1882,7 +1883,9 @@ action_restart(void)
 	warnx("restarting");
 
 	/* Clean up and re-exec. */
+	lock_cleanup();
 	xwayland_cleanup();
+	layer_cleanup();
 	bar_cleanup();
 	wl_display_destroy_clients(wl_dpy);
 	wlr_scene_node_destroy(&scene->tree.node);
@@ -2039,6 +2042,10 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	wlkb = wl_container_of(listener, wlkb, key);
 	kb = wlkb->wlr_keyboard;
 
+	/* When locked, forward all input to the lock surface. */
+	if (session_locked())
+		goto forward;
+
 	/* Only handle key presses, not releases. */
 	if (event->state != WL_KEYBOARD_KEY_STATE_PRESSED)
 		goto forward;
@@ -2133,10 +2140,12 @@ process_cursor_motion(uint32_t time)
 	}
 
 	/* Focus-follows-pointer: focus the window under the cursor. */
-	ww = wl_win_from_node(node);
-	if (ww != NULL && &ww->w != wscr.base.focus &&
-	    ww->w.ws != NULL)		/* skip override-redirect */
-		focus_view(ww);
+	if (!session_locked()) {
+		ww = wl_win_from_node(node);
+		if (ww != NULL && &ww->w != wscr.base.focus &&
+		    ww->w.ws != NULL)	/* skip override-redirect */
+			focus_view(ww);
+	}
 }
 
 static void
@@ -2558,6 +2567,9 @@ new_output_handler(struct wl_listener *listener, void *data)
 	wl_list_insert(outputs.prev, &wlo->link);
 
 	wlr_output_create_global(output, wl_dpy);
+
+	/* If locked, cover the new output with a lock surface. */
+	lock_new_output(output);
 }
 
 /* --- Quirks --------------------------------------------------------------- */
@@ -2693,7 +2705,7 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	border_create(ww);
 
 	do_stack();
-	if (!(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
+	if (!session_locked() && !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
 		focus_view(ww);
 }
 
@@ -3030,11 +3042,42 @@ main(int argc, char **argv)
 	wlr_primary_selection_v1_device_manager_create(wl_dpy);
 	wlr_data_control_manager_v1_create(wl_dpy);
 
-	/* Scene graph. */
+	/* Scene graph — layers ordered bottom to top:
+	 * background -> tile_tree -> bottom -> bar -> top ->
+	 * fullscreen -> overlay -> or_tree -> lock. */
 	scene = wlr_scene_create();
+	if (scene == NULL)
+		errx(1, "wlr_scene_create failed");
+	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] =
+	    wlr_scene_tree_create(&scene->tree);
+	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] == NULL)
+		errx(1, "wlr_scene_tree_create background failed");
 	tile_tree = wlr_scene_tree_create(&scene->tree);
+	if (tile_tree == NULL)
+		errx(1, "wlr_scene_tree_create tile_tree failed");
+	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] =
+	    wlr_scene_tree_create(&scene->tree);
+	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] == NULL)
+		errx(1, "wlr_scene_tree_create bottom failed");
 	bar_setup(&scene->tree);
+	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_TOP] =
+	    wlr_scene_tree_create(&scene->tree);
+	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_TOP] == NULL)
+		errx(1, "wlr_scene_tree_create top failed");
 	fullscreen_tree = wlr_scene_tree_create(&scene->tree);
+	if (fullscreen_tree == NULL)
+		errx(1, "wlr_scene_tree_create fullscreen_tree failed");
+	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] =
+	    wlr_scene_tree_create(&scene->tree);
+	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] == NULL)
+		errx(1, "wlr_scene_tree_create overlay failed");
+	or_tree = wlr_scene_tree_create(&scene->tree);
+	if (or_tree == NULL)
+		errx(1, "wlr_scene_tree_create or_tree failed");
+	lock_tree = wlr_scene_tree_create(&scene->tree);
+	if (lock_tree == NULL)
+		errx(1, "wlr_scene_tree_create lock_tree failed");
+	wlr_scene_node_set_enabled(&lock_tree->node, false);
 
 	/* Output layout. */
 	output_layout = wlr_output_layout_create(wl_dpy);
@@ -3086,6 +3129,12 @@ main(int argc, char **argv)
 
 	/* XWayland. */
 	xwayland_setup(wl_dpy, compositor);
+
+	/* Layer shell. */
+	layer_setup(wl_dpy);
+
+	/* Session lock (ext-session-lock-v1). */
+	lock_setup(wl_dpy);
 
 	/* Output listener. */
 	new_output_listener.notify = new_output_handler;
@@ -3232,7 +3281,9 @@ main(int argc, char **argv)
 	wl_list_remove(&cursor_frame_listener.link);
 	wl_list_remove(&seat_request_cursor_listener.link);
 
+	lock_cleanup();
 	xwayland_cleanup();
+	layer_cleanup();
 	bar_cleanup();
 	wl_display_destroy_clients(wl_dpy);
 	wlr_scene_node_destroy(&scene->tree.node);

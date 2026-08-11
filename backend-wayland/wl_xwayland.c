@@ -321,7 +321,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	 */
 	if (xsurface->override_redirect) {
 		ww->scene_tree = wlr_scene_subsurface_tree_create(
-		    &scene->tree, xsurface->surface);
+		    or_tree, xsurface->surface);
 		if (ww->scene_tree == NULL)
 			return;
 		ww->scene_tree->node.data = ww;
@@ -330,7 +330,8 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 
-		if (wlr_xwayland_surface_override_redirect_wants_focus(
+		if (!session_locked() &&
+		    wlr_xwayland_surface_override_redirect_wants_focus(
 		    xsurface)) {
 			struct wlr_keyboard	*kb;
 
@@ -403,7 +404,8 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	border_create(ww);
 
 	do_stack();
-	if (ww->w.accepts_focus && !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
+	if (!session_locked() && ww->w.accepts_focus &&
+	    !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
 		focus_view(ww);
 }
 

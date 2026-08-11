@@ -1,0 +1,466 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * wlr-layer-shell-v1 support for the scrotwmos Wayland backend.
+ *
+ * Handles layer shell surfaces (panels, notifications, wallpapers,
+ * screen lockers) using the wlroots scene graph layer surface helper.
+ *
+ * Four layers in z-order (bottom to top):
+ *   BACKGROUND (0) - wallpaper
+ *   BOTTOM     (1) - panels below windows
+ *   TOP        (2) - bars (waybar, yambar), notifications
+ *   OVERLAY    (3) - screen lockers, on-screen keyboards
+ *
+ * The scene graph helper wlr_scene_layer_surface_v1_configure() handles
+ * all anchoring, sizing, positioning, and exclusive zone computation.
+ *
+ * Layer surfaces are tracked in a linked list (layer_surface_list) rather
+ * than via scene node data pointers.  This avoids type confusion with
+ * wl_win_from_node() in main.c, which casts node.data to wl_win *.
+ */
+
+#include "wl.h"
+
+#include <err.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* --- Layer scene trees (one per layer, created by main.c) ---------------- */
+
+struct wlr_scene_tree	*layer_trees[4];
+
+/* --- Layer shell global -------------------------------------------------- */
+
+static struct wlr_layer_shell_v1	*layer_shell;
+static struct wl_listener		 new_layer_surface_listener;
+
+/* --- Per-surface state --------------------------------------------------- */
+
+struct layer_surface {
+	struct wlr_layer_surface_v1		*wlr_layer_surface;
+	struct wlr_scene_layer_surface_v1	*scene_layer;
+
+	struct wl_listener	commit;
+	struct wl_listener	map;
+	struct wl_listener	unmap;
+	struct wl_listener	destroy;
+	struct wl_listener	new_popup;
+
+	bool			mapped;
+	enum zwlr_layer_shell_v1_layer	current_layer;
+
+	struct wl_list		link;	/* layer_surface_list */
+};
+
+/*
+ * All layer surfaces, tracked in a linked list.
+ * Used by layer_arrange() to iterate surfaces without relying on
+ * scene node data pointers (which would conflict with wl_win node data).
+ */
+static struct wl_list	layer_surface_list;
+
+/* --- Forward declarations ------------------------------------------------ */
+
+static void	layer_surface_commit(struct wl_listener *, void *);
+static void	layer_surface_map(struct wl_listener *, void *);
+static void	layer_surface_unmap(struct wl_listener *, void *);
+static void	layer_surface_destroy(struct wl_listener *, void *);
+static void	layer_surface_new_popup(struct wl_listener *, void *);
+static void	layer_arrange(struct wlr_output *);
+
+/* --- Helpers ------------------------------------------------------------- */
+
+/*
+ * Find the first wl_output in the output list.  Used when a layer surface
+ * has no output assigned (client passed NULL).
+ */
+static struct wlr_output *
+first_output(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+
+	r = TAILQ_FIRST(&s->rl);
+	if (r == NULL)
+		return (NULL);
+
+	return (WL_REGION(r)->output);
+}
+
+/*
+ * Compute the full area and usable area for an output, then configure
+ * all layer surfaces on that output in the correct order.  Updates the
+ * usable area which is then applied to the region for tiling.
+ *
+ * Iterates the layer_surface_list grouped by layer (0-3) so exclusive
+ * zones stack correctly: BACKGROUND, BOTTOM, TOP, OVERLAY.
+ */
+static void
+layer_arrange(struct wlr_output *output)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct wl_region	*wr;
+	struct wlr_box		 full_area;
+	struct wlr_box		 usable_area;
+	struct layer_surface	*ls;
+	int			 ow, oh;
+	int			 layer;
+
+	if (output == NULL)
+		return;
+
+	wlr_output_effective_resolution(output, &ow, &oh);
+	full_area.x = 0;
+	full_area.y = 0;
+	full_area.width = ow;
+	full_area.height = oh;
+	usable_area = full_area;
+
+	/*
+	 * Configure all layer surfaces in layer order.
+	 * wlr_scene_layer_surface_v1_configure() handles positioning,
+	 * sizing based on anchors, and exclusive zone reservation.
+	 * It updates usable_area in place.
+	 */
+	for (layer = 0; layer < 4; layer++) {
+		wl_list_for_each(ls, &layer_surface_list, link) {
+			if (ls->wlr_layer_surface->output != output)
+				continue;
+			if ((int)ls->current_layer != layer)
+				continue;
+
+			wlr_scene_layer_surface_v1_configure(ls->scene_layer,
+			    &full_area, &usable_area);
+		}
+	}
+
+	/*
+	 * Apply the usable area to the region associated with this output.
+	 * Find the region by matching the output pointer.
+	 */
+	TAILQ_FOREACH(r, &s->rl, entry) {
+		wr = WL_REGION(r);
+		if (wr->output != output)
+			continue;
+
+		/*
+		 * The usable_area is in output-local coordinates.
+		 * Translate to global coordinates using the region's
+		 * base geometry origin.
+		 *
+		 * Clamp width/height to 0 before casting to uint32_t:
+		 * exclusive zones can make the usable area negative.
+		 */
+		r->g_usable.x = r->g.x + usable_area.x;
+		r->g_usable.y = r->g.y + usable_area.y;
+		r->g_usable.w = usable_area.width > 0 ?
+		    (uint32_t)usable_area.width : 0;
+		r->g_usable.h = usable_area.height > 0 ?
+		    (uint32_t)usable_area.height : 0;
+		break;
+	}
+}
+
+/* --- Event handlers ------------------------------------------------------ */
+
+/*
+ * Handle surface commits.  On initial commit, configure the surface
+ * using the scene graph helper.  On subsequent commits where the
+ * surface needs reconfiguration, reconfigure and rearrange.
+ */
+static void
+layer_surface_commit(struct wl_listener *listener, void *data)
+{
+	struct layer_surface		*ls;
+	struct wlr_layer_surface_v1	*wlr_ls;
+	enum zwlr_layer_shell_v1_layer	 new_layer;
+
+	(void)data;
+
+	ls = wl_container_of(listener, ls, commit);
+	wlr_ls = ls->wlr_layer_surface;
+
+	if (!wlr_ls->initialized)
+		return;
+
+	/*
+	 * Check if the surface changed layers between commits.
+	 * If so, reparent the scene tree to the correct layer.
+	 */
+	new_layer = wlr_ls->current.layer;
+	if (new_layer > ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY)
+		new_layer = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
+
+	if (new_layer != ls->current_layer) {
+		wlr_scene_node_reparent(&ls->scene_layer->tree->node,
+		    layer_trees[new_layer]);
+		ls->current_layer = new_layer;
+	}
+
+	/*
+	 * Rearrange on initial commit, reconfiguration, or any
+	 * commit for a mapped surface.  The wlr-layer-shell-v1
+	 * protocol allows clients to change exclusive zones,
+	 * anchors, and margins in any commit.
+	 */
+	if (wlr_ls->initial_commit || !wlr_ls->configured || ls->mapped) {
+		layer_arrange(wlr_ls->output);
+		do_stack();
+	}
+}
+
+/*
+ * Handle surface map: surface is now visible and ready for display.
+ */
+static void
+layer_surface_map(struct wl_listener *listener, void *data)
+{
+	struct layer_surface		*ls;
+	struct wlr_layer_surface_v1	*wlr_ls;
+
+	(void)data;
+
+	ls = wl_container_of(listener, ls, map);
+	wlr_ls = ls->wlr_layer_surface;
+	ls->mapped = true;
+
+	/* Rearrange to account for exclusive zones. */
+	layer_arrange(wlr_ls->output);
+	do_stack();
+
+	/*
+	 * Handle keyboard interactivity: if EXCLUSIVE, grab keyboard
+	 * focus to this surface.
+	 *
+	 * Never steal focus while the session is locked; the lock
+	 * surface owns the keyboard exclusively.
+	 */
+	if (session_locked())
+		return;
+
+	if (wlr_ls->current.keyboard_interactive ==
+	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+		struct wlr_keyboard	*kb;
+
+		kb = wlr_seat_get_keyboard(seat);
+		if (kb != NULL) {
+			wlr_seat_keyboard_notify_enter(seat,
+			    wlr_ls->surface,
+			    kb->keycodes, kb->num_keycodes,
+			    &kb->modifiers);
+		}
+	}
+}
+
+/*
+ * Handle surface unmap: surface is no longer visible.
+ */
+static void
+layer_surface_unmap(struct wl_listener *listener, void *data)
+{
+	struct layer_surface		*ls;
+	struct wlr_layer_surface_v1	*wlr_ls;
+
+	(void)data;
+
+	ls = wl_container_of(listener, ls, unmap);
+	wlr_ls = ls->wlr_layer_surface;
+	ls->mapped = false;
+
+	/* Rearrange to release exclusive zones. */
+	layer_arrange(wlr_ls->output);
+	do_stack();
+
+	/*
+	 * If this was an exclusive keyboard surface, restore focus
+	 * to the currently focused window (if any).
+	 */
+	if (wlr_ls->current.keyboard_interactive ==
+	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
+	    !session_locked()) {
+		struct swm_win		*w;
+		struct wl_win		*ww;
+		struct wlr_surface	*surf;
+
+		w = wscr.base.focus;
+		if (w != NULL) {
+			ww = WL_WIN(w);
+			surf = wl_win_surface(ww);
+			if (surf != NULL) {
+				struct wlr_keyboard	*kb;
+
+				kb = wlr_seat_get_keyboard(seat);
+				if (kb != NULL)
+					wlr_seat_keyboard_notify_enter(seat,
+					    surf, kb->keycodes,
+					    kb->num_keycodes, &kb->modifiers);
+			}
+		}
+	}
+}
+
+/*
+ * Handle surface destruction: clean up listeners and free state.
+ */
+static void
+layer_surface_destroy(struct wl_listener *listener, void *data)
+{
+	struct layer_surface	*ls;
+
+	(void)data;
+
+	ls = wl_container_of(listener, ls, destroy);
+
+	wl_list_remove(&ls->commit.link);
+	wl_list_remove(&ls->map.link);
+	wl_list_remove(&ls->unmap.link);
+	wl_list_remove(&ls->destroy.link);
+	wl_list_remove(&ls->new_popup.link);
+	wl_list_remove(&ls->link);
+
+	free(ls);
+}
+
+/*
+ * Handle new popup on a layer surface.
+ *
+ * Popups inherit their parent scene tree via the XDG popup interface;
+ * wlroots handles the scene graph integration automatically.
+ */
+static void
+layer_surface_new_popup(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+}
+
+/* --- New layer surface handler ------------------------------------------- */
+
+static void
+new_layer_surface_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_layer_surface_v1	*wlr_ls = data;
+	struct layer_surface		*ls;
+	struct wlr_scene_tree		*parent;
+	enum zwlr_layer_shell_v1_layer	 layer;
+
+	(void)listener;
+
+	/* If no output specified, assign the first available output. */
+	if (wlr_ls->output == NULL) {
+		wlr_ls->output = first_output();
+		if (wlr_ls->output == NULL) {
+			warnx("layer_shell: no output available, "
+			    "destroying surface");
+			wlr_layer_surface_v1_destroy(wlr_ls);
+			return;
+		}
+	}
+
+	ls = calloc(1, sizeof(*ls));
+	if (ls == NULL)
+		err(1, "layer_shell: calloc");
+
+	ls->wlr_layer_surface = wlr_ls;
+
+	/* Select the scene tree for the requested layer. */
+	layer = wlr_ls->pending.layer;
+	if (layer > ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY)
+		layer = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
+	parent = layer_trees[layer];
+	ls->current_layer = layer;
+
+	/*
+	 * Create a scene layer surface node under the correct layer tree.
+	 * This handles all sub-surface management automatically.
+	 *
+	 * Do NOT set scene node data on the layer surface tree.
+	 * wl_win_from_node() in main.c casts node.data to wl_win *;
+	 * setting it here would cause type confusion when the cursor
+	 * lands on a layer surface.  Instead, we iterate the
+	 * layer_surface_list in layer_arrange().
+	 */
+	ls->scene_layer = wlr_scene_layer_surface_v1_create(parent, wlr_ls);
+	if (ls->scene_layer == NULL) {
+		warnx("layer_shell: wlr_scene_layer_surface_v1_create failed");
+		free(ls);
+		wlr_layer_surface_v1_destroy(wlr_ls);
+		return;
+	}
+
+	/* Wire up listeners. */
+	ls->commit.notify = layer_surface_commit;
+	wl_signal_add(&wlr_ls->surface->events.commit, &ls->commit);
+
+	ls->map.notify = layer_surface_map;
+	wl_signal_add(&wlr_ls->surface->events.map, &ls->map);
+
+	ls->unmap.notify = layer_surface_unmap;
+	wl_signal_add(&wlr_ls->surface->events.unmap, &ls->unmap);
+
+	ls->destroy.notify = layer_surface_destroy;
+	wl_signal_add(&wlr_ls->events.destroy, &ls->destroy);
+
+	ls->new_popup.notify = layer_surface_new_popup;
+	wl_signal_add(&wlr_ls->events.new_popup, &ls->new_popup);
+
+	/* Add to our tracking list. */
+	wl_list_insert(&layer_surface_list, &ls->link);
+
+	/* Initial arrangement. */
+	layer_arrange(wlr_ls->output);
+}
+
+/* --- Public API ---------------------------------------------------------- */
+
+void
+layer_setup(struct wl_display *display)
+{
+	wl_list_init(&layer_surface_list);
+
+	layer_shell = wlr_layer_shell_v1_create(display, 4);
+	if (layer_shell == NULL) {
+		warnx("wlr_layer_shell_v1_create failed");
+		return;
+	}
+
+	new_layer_surface_listener.notify = new_layer_surface_handler;
+	wl_signal_add(&layer_shell->events.new_surface,
+	    &new_layer_surface_listener);
+}
+
+void
+layer_cleanup(void)
+{
+	if (layer_shell != NULL) {
+		wl_list_remove(&new_layer_surface_listener.link);
+		layer_shell = NULL;
+	}
+}
+
+void
+layer_arrange_all(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+
+	TAILQ_FOREACH(r, &s->rl, entry)
+		layer_arrange(WL_REGION(r)->output);
+}
