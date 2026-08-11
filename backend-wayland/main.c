@@ -635,6 +635,101 @@ action_master_del(void)
 }
 
 static void
+action_layout_max(void)
+{
+	extern struct swm_layout	layouts[];
+	struct swm_screen		*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	s->r->ws->cur_layout = &layouts[SWM_MAX_STACK];
+	do_stack();
+}
+
+static void
+action_layout_floating(void)
+{
+	extern struct swm_layout	layouts[];
+	struct swm_screen		*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	s->r->ws->cur_layout = &layouts[SWM_FLOATING_STACK];
+	do_stack();
+}
+
+static void
+action_prior_layout(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+	if (ws->prev_layout != NULL)
+		ws->cur_layout = ws->prev_layout;
+	do_stack();
+}
+
+static void
+action_flip_layout(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_FLIPLAYOUT);
+	do_stack();
+}
+
+static void
+action_stack_inc(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_STACKINC);
+	do_stack();
+}
+
+static void
+action_stack_dec(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_STACKDEC);
+	do_stack();
+}
+
+static void
+action_stack_balance(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->r == NULL || s->r->ws == NULL ||
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
+		return;
+	s->r->ws->cur_layout->l_config(s->r->ws,
+	    SWM_ARG_ID_STACKBALANCE);
+	do_stack();
+}
+
+static void
 action_close_win(void)
 {
 	struct swm_screen	*s = &wscr.base;
@@ -681,6 +776,69 @@ action_kill_win(void)
 		    ww->toplevel->base->resource);
 		if (client != NULL)
 			wl_client_destroy(client);
+	}
+}
+
+static void
+action_move_step(int dx, int dy)
+{
+	extern int		move_step;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+	int			step;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	if (!ABOVE(w))
+		return;
+
+	ww = WL_WIN(w);
+	step = move_step > 0 ? move_step : 10;
+
+	w->g.x += dx * step;
+	w->g.y += dy * step;
+	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
+}
+
+static void
+action_resize_step(int dw, int dh)
+{
+	extern int		resize_step;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+	int			nw, nh, step;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	if (!ABOVE(w))
+		return;
+
+	ww = WL_WIN(w);
+	step = resize_step > 0 ? resize_step : 10;
+
+	nw = (int)w->g.w + dw * step;
+	nh = (int)w->g.h + dh * step;
+
+	if (nw < 50)
+		nw = 50;
+	if (nh < 50)
+		nh = 50;
+
+	w->g.w = (uint16_t)nw;
+	w->g.h = (uint16_t)nh;
+
+	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
+	if (ww->is_xwayland) {
+		wlr_xwayland_surface_configure(ww->xwayland_surface,
+		    w->g.x, w->g.y, w->g.w, w->g.h);
+	} else {
+		wlr_xdg_toplevel_set_size(ww->toplevel, w->g.w, w->g.h);
 	}
 }
 
@@ -810,6 +968,112 @@ action_ws_prior(void)
 	if (s->r == NULL || s->r->ws_prior == NULL)
 		return;
 	action_ws(s->r->ws_prior->idx);
+}
+
+static void
+action_ws_next_all(void)
+{
+	extern int		workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	int			cur;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	cur = s->r->ws->idx;
+	if (cur + 1 >= workspace_limit)
+		action_ws(0);
+	else
+		action_ws(cur + 1);
+}
+
+static void
+action_ws_prev_all(void)
+{
+	extern int		workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	int			cur;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+	cur = s->r->ws->idx;
+	if (cur == 0)
+		action_ws(workspace_limit - 1);
+	else
+		action_ws(cur - 1);
+}
+
+static void
+action_ws_next_move(void)
+{
+	extern int		workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	int			cur, next;
+
+	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
+		return;
+	cur = s->r->ws->idx;
+	next = cur + 1;
+	if (next >= workspace_limit)
+		next = 0;
+	action_mvws(next);
+	action_ws(next);
+}
+
+static void
+action_ws_prev_move(void)
+{
+	extern int		workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	int			cur, prev;
+
+	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
+		return;
+	cur = s->r->ws->idx;
+	prev = cur - 1;
+	if (prev < 0)
+		prev = workspace_limit - 1;
+	action_mvws(prev);
+	action_ws(prev);
+}
+
+static void
+action_ws_empty(void)
+{
+	extern int		workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	int			i;
+
+	if (s->r == NULL)
+		return;
+
+	for (i = 0; i < workspace_limit; i++) {
+		ws = get_workspace(s, i);
+		if (ws != NULL && TAILQ_EMPTY(&ws->winlist)) {
+			action_ws(i);
+			return;
+		}
+	}
+}
+
+static void
+action_ws_empty_move(void)
+{
+	extern int		workspace_limit;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+	int			i;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	for (i = 0; i < workspace_limit; i++) {
+		ws = get_workspace(s, i);
+		if (ws != NULL && TAILQ_EMPTY(&ws->winlist)) {
+			action_mvws(i);
+			return;
+		}
+	}
 }
 
 static void
@@ -971,6 +1235,58 @@ action_uniconify(void)
 	focus_view(ww);
 }
 
+static void
+action_focus_prior(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	if (s->focus == NULL || s->r == NULL)
+		return;
+
+	w = get_ws_focus_prev(s->r->ws);
+	if (w == NULL || w == s->focus)
+		return;
+
+	focus_view(WL_WIN(w));
+}
+
+static void
+action_raise(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	ww = WL_WIN(s->focus);
+	wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+}
+
+static void
+action_below_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+
+	if (s->focus == NULL)
+		return;
+
+	w = s->focus;
+	ww = WL_WIN(w);
+
+	if (BELOW(w)) {
+		w->ewmh_flags &= ~SWM_F_BELOW;
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	} else {
+		w->ewmh_flags |= SWM_F_BELOW;
+		wlr_scene_node_lower_to_bottom(&ww->scene_tree->node);
+	}
+	do_stack();
+}
+
 /*
  * Dispatch a libswm binding action.
  */
@@ -1009,6 +1325,30 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_WS_PRIOR:		action_ws_prior(); break;
 	case FN_WS_N:			action_ws(bp->num - 1); break;
 	case FN_MVWS_N:			action_mvws(bp->num - 1); break;
+	case FN_FOCUS_PRIOR:		action_focus_prior(); break;
+	case FN_RAISE:			action_raise(); break;
+	case FN_BELOW_TOGGLE:		action_below_toggle(); break;
+	case FN_LAYOUT_MAX:		action_layout_max(); break;
+	case FN_LAYOUT_FLOATING:	action_layout_floating(); break;
+	case FN_PRIOR_LAYOUT:		action_prior_layout(); break;
+	case FN_FLIP_LAYOUT:		action_flip_layout(); break;
+	case FN_STACK_INC:		action_stack_inc(); break;
+	case FN_STACK_DEC:		action_stack_dec(); break;
+	case FN_STACK_BALANCE:		action_stack_balance(); break;
+	case FN_WS_NEXT_ALL:		action_ws_next_all(); break;
+	case FN_WS_PREV_ALL:		action_ws_prev_all(); break;
+	case FN_WS_NEXT_MOVE:		action_ws_next_move(); break;
+	case FN_WS_PREV_MOVE:		action_ws_prev_move(); break;
+	case FN_WS_EMPTY:		action_ws_empty(); break;
+	case FN_WS_EMPTY_MOVE:		action_ws_empty_move(); break;
+	case FN_MOVE_UP:		action_move_step(0, -1); break;
+	case FN_MOVE_DOWN:		action_move_step(0, 1); break;
+	case FN_MOVE_LEFT:		action_move_step(-1, 0); break;
+	case FN_MOVE_RIGHT:		action_move_step(1, 0); break;
+	case FN_WIDTH_GROW:		action_resize_step(1, 0); break;
+	case FN_WIDTH_SHRINK:		action_resize_step(-1, 0); break;
+	case FN_HEIGHT_GROW:		action_resize_step(0, 1); break;
+	case FN_HEIGHT_SHRINK:		action_resize_step(0, -1); break;
 	default:
 		return (false);
 	}
