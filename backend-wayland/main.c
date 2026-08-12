@@ -3290,20 +3290,26 @@ wlr_mods_to_swm(uint32_t wlr_mods)
 
 	if (wlr_mods & WLR_MODIFIER_SHIFT)
 		m |= SWM_MOD_SHIFT;
-	if (wlr_mods & WLR_MODIFIER_CAPS)
-		m |= SWM_MOD_LOCK;
 	if (wlr_mods & WLR_MODIFIER_CTRL)
 		m |= SWM_MOD_CONTROL;
 	if (wlr_mods & WLR_MODIFIER_ALT)
 		m |= SWM_MOD_1;
-	if (wlr_mods & WLR_MODIFIER_MOD2)
-		m |= SWM_MOD_2;
 	if (wlr_mods & WLR_MODIFIER_MOD3)
 		m |= SWM_MOD_3;
 	if (wlr_mods & WLR_MODIFIER_LOGO)
 		m |= SWM_MOD_4;
 	if (wlr_mods & WLR_MODIFIER_MOD5)
 		m |= SWM_MOD_5;
+
+	/*
+	 * Deliberately omit CapsLock (WLR_MODIFIER_CAPS → SWM_MOD_LOCK)
+	 * and NumLock (WLR_MODIFIER_MOD2 → SWM_MOD_2) from the binding
+	 * modifier mask.  Keybindings are registered without these lock
+	 * modifiers, so including them would cause binding_lookup() to
+	 * fail whenever CapsLock or NumLock is active.  This matches
+	 * spectrwm's X11 backend which strips the same lock bits via
+	 * numlockmask before XGrabKey.
+	 */
 
 	return (m);
 }
@@ -5106,22 +5112,56 @@ static char	*conf_file;
 static void
 load_config(void)
 {
-	char	*cfile;
+	struct stat	 sb;
+	char		*cfile, *home, *base;
 
-	/* Use -f override, or scan standard locations. */
+	/* Use -f override — load only that file. */
 	if (conf_file != NULL) {
 		cfile = strdup(conf_file);
 		if (cfile == NULL)
 			err(1, "load_config: strdup");
-	} else
-		cfile = scan_config();
-
-	if (cfile == NULL)
+		warnx("loading config: %s", cfile);
+		conf_load(cfile);
+		free(cfile);
 		return;
+	}
 
-	warnx("loading config: %s", cfile);
-	conf_load(cfile);
-	free(cfile);
+	/*
+	 * No -f: try to load both spectrwm and scrotwmos configs.
+	 *
+	 * Load ~/.spectrwm.conf first (if it exists) as a base to
+	 * inherit all visual/behavioral settings, then load
+	 * ~/.scrotwmos.conf as an override for Wayland-specific
+	 * settings (e.g. modkey, spawn programs).  This means a
+	 * minimal .scrotwmos.conf only needs to override what
+	 * differs from spectrwm.
+	 */
+	home = getenv("HOME");
+	if (home == NULL)
+		home = "";
+
+	/* Base: ~/.spectrwm.conf */
+	if (asprintf(&base, "%s/.spectrwm.conf", home) != -1) {
+		if (stat(base, &sb) == 0) {
+			warnx("loading base config: %s", base);
+			conf_load(base);
+		}
+		free(base);
+	}
+
+	/* Override: ~/.scrotwmos.conf (if different from base). */
+	cfile = scan_config();
+	if (cfile != NULL) {
+		/* Skip if scan_config returned .spectrwm.conf (already loaded). */
+		if (asprintf(&base, "%s/.spectrwm.conf", home) != -1) {
+			if (strcmp(cfile, base) != 0) {
+				warnx("loading config: %s", cfile);
+				conf_load(cfile);
+			}
+			free(base);
+		}
+		free(cfile);
+	}
 }
 
 /* --- Main ---------------------------------------------------------------- */
@@ -5566,6 +5606,14 @@ main(int argc, char **argv)
 	/* Default spawn programs (Wayland-native terminal). */
 	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
+
+	/* Initialize bar version text (used by +V in bar_format). */
+	{
+		extern char	bar_vertext[];
+
+		snprintf(bar_vertext, SWM_BAR_MAX,
+		    SWM_NAME " %s", SWM_VERSION);
+	}
 
 	/* Load config file (overrides defaults above). */
 	load_config();
