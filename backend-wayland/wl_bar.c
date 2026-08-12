@@ -96,8 +96,8 @@ uint8_t		bar_fg_sel_b = 0x00;
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
 
-/* Left margin for text. */
-#define BAR_TEXT_PAD	4
+/* Per-section text offset (matches X11 backend's SWM_BAR_OFFSET). */
+#define SWM_BAR_OFFSET	4
 
 /* --- Custom wlr_buffer for pixel data ------------------------------------ */
 
@@ -227,40 +227,32 @@ utf8_decode(const unsigned char *p, uint32_t *cp)
 	return (1);
 }
 
-/* --- Text rendering ------------------------------------------------------ */
+/* --- Text measurement and rendering -------------------------------------- */
 
 /*
- * Render a UTF-8 string into a pixel buffer using FreeType.
- * Returns a new bar_pixbuf with the bar background and white text.
+ * FreeType glyph load flags: use FT_LOAD_TARGET_MONO for bitmap fonts
+ * to get crisp 1-bit rendering; scalable fonts use the default anti-aliased
+ * mode.
  */
-static struct bar_pixbuf *
-render_text(const char *text, int width, int height)
+#define FT_GLYPH_FLAGS	(FT_LOAD_RENDER | \
+			    (FT_IS_SCALABLE(ft_face) ? 0 : FT_LOAD_TARGET_MONO))
+
+/*
+ * Measure the pixel width of a UTF-8 string rendered with FreeType.
+ * Skips +@...; markup sequences and collapses "++" to a single "+".
+ */
+static int
+measure_text_width(const char *text)
 {
-	struct bar_pixbuf	*pb;
 	const unsigned char	*p;
 	uint32_t		 cp;
-	int			 len, x_off, y_base;
-	int			 asc, desc, font_h;
+	int			 len, width;
 	FT_UInt			 glyph_idx;
-	FT_GlyphSlot		 slot;
-	FT_Bitmap		*bmp;
-	unsigned int		 row, col;
-	int			 gx, gy, px, py;
-	uint8_t			 alpha;
-	uint32_t		 r, g, b;
-
-	pb = bar_pixbuf_create(width, height);
 
 	if (!ft_ready)
-		return (pb);
+		return (0);
 
-	/* Compute baseline for vertical centering. */
-	asc = (int)(ft_face->size->metrics.ascender >> 6);
-	desc = (int)(ft_face->size->metrics.descender >> 6);
-	font_h = asc - desc;
-	y_base = (height - font_h) / 2 + asc;
-
-	x_off = BAR_TEXT_PAD;
+	width = 0;
 	p = (const unsigned char *)text;
 
 	while (*p != '\0') {
@@ -275,16 +267,102 @@ render_text(const char *text, int width, int height)
 		}
 
 		/* Unescape "++" to single "+". */
-		if (p[0] == '+' && p[1] == '+') {
+		if (p[0] == '+' && p[1] == '+')
 			p++;
-			/* fall through to render this '+' */
-		}
 
 		len = utf8_decode(p, &cp);
 		p += len;
 
 		glyph_idx = FT_Get_Char_Index(ft_face, cp);
-		if (FT_Load_Glyph(ft_face, glyph_idx, FT_LOAD_RENDER) != 0)
+		if (FT_Load_Glyph(ft_face, glyph_idx,
+		    FT_LOAD_DEFAULT | (FT_IS_SCALABLE(ft_face) ? 0 :
+		    FT_LOAD_TARGET_MONO)) != 0)
+			continue;
+
+		width += (int)(ft_face->glyph->advance.x >> 6);
+	}
+
+	return (width);
+}
+
+/*
+ * Render a UTF-8 string into an existing pixel buffer at a given X offset.
+ * Glyphs are clipped to [x_clip_min, x_clip_max) horizontally.
+ * Skips +@...; markup and collapses "++" to "+".
+ */
+static void
+render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
+    int x_clip_min, int x_clip_max, int buf_width, int buf_height)
+{
+	const unsigned char	*p;
+	uint32_t		 cp;
+	int			 len, x_off, y_base;
+	int			 asc, desc, font_h;
+	FT_UInt			 glyph_idx;
+	FT_GlyphSlot		 slot;
+	FT_Bitmap		*bmp;
+	unsigned int		 row, col;
+	int			 gx, gy, px, py;
+	uint8_t			 alpha;
+	uint32_t		 r, g, b;
+	uint8_t			 fg_r, fg_g, fg_b;
+
+	if (!ft_ready)
+		return;
+
+	/* Current foreground color (may change via +@ markup). */
+	fg_r = bar_fg_r;
+	fg_g = bar_fg_g;
+	fg_b = bar_fg_b;
+
+	/* Compute baseline for vertical centering. */
+	asc = (int)(ft_face->size->metrics.ascender >> 6);
+	desc = (int)(ft_face->size->metrics.descender >> 6);
+	font_h = asc - desc;
+	y_base = (buf_height - font_h) / 2 + asc;
+
+	x_off = x_start;
+	p = (const unsigned char *)text;
+
+	while (*p != '\0') {
+		/* Parse +@...; markup sequences. */
+		if (p[0] == '+' && p[1] == '@') {
+			const unsigned char	*m = p + 2;
+
+			/*
+			 * +@fg=N; — switch foreground color.
+			 * +@bg=N; — switch background color (TODO).
+			 * +@fn=N; — switch font (TODO).
+			 * +@stp;  — stop markup processing.
+			 *
+			 * For now, fg=0 resets to default; all
+			 * other indices also use the default (the
+			 * color list infrastructure is not yet
+			 * wired up for indexed colors > 0).
+			 */
+			if (m[0] == 'f' && m[1] == 'g' && m[2] == '=') {
+				fg_r = bar_fg_r;
+				fg_g = bar_fg_g;
+				fg_b = bar_fg_b;
+			}
+			/* Skip to end of markup. */
+			while (*m != '\0' && *m != ';')
+				m++;
+			if (*m == ';')
+				m++;
+			p = m;
+			continue;
+		}
+
+		/* Unescape "++" to single "+". */
+		if (p[0] == '+' && p[1] == '+')
+			p++;
+
+		len = utf8_decode(p, &cp);
+		p += len;
+
+		glyph_idx = FT_Get_Char_Index(ft_face, cp);
+		if (FT_Load_Glyph(ft_face, glyph_idx, FT_GLYPH_FLAGS) != 0)
 			continue;
 
 		slot = ft_face->glyph;
@@ -296,15 +374,14 @@ render_text(const char *text, int width, int height)
 			for (col = 0; col < bmp->width; col++) {
 				px = gx + (int)col;
 				py = gy + (int)row;
-				if (px < 0 || px >= width ||
-				    py < 0 || py >= height)
+				if (px < x_clip_min || px >= x_clip_max ||
+				    py < 0 || py >= buf_height)
 					continue;
 
 				if (bmp->pixel_mode == FT_PIXEL_MODE_MONO) {
 					/*
 					 * 1-bit mono bitmap: each byte holds
-					 * 8 pixels, MSB first.  Pixel is
-					 * either fully on or off.
+					 * 8 pixels, MSB first.
 					 */
 					unsigned int byte_idx, bit_idx;
 
@@ -327,26 +404,24 @@ render_text(const char *text, int width, int height)
 				}
 
 				/*
-				 * Blend text color onto background color.
+				 * Blend text color onto background.
 				 * All pixels remain fully opaque (A=0xff).
 				 */
-				r = ((uint32_t)bar_fg_r * alpha +
+				r = ((uint32_t)fg_r * alpha +
 				    (uint32_t)bar_bg_r * (255u - alpha)) / 255u;
-				g = ((uint32_t)bar_fg_g * alpha +
+				g = ((uint32_t)fg_g * alpha +
 				    (uint32_t)bar_bg_g * (255u - alpha)) / 255u;
-				b = ((uint32_t)bar_fg_b * alpha +
+				b = ((uint32_t)fg_b * alpha +
 				    (uint32_t)bar_bg_b * (255u - alpha)) / 255u;
-				pb->data[py * width + px] =
+				pb->data[py * buf_width + px] =
 				    0xff000000u | (r << 16) | (g << 8) | b;
 			}
 		}
 
 		x_off += (int)(slot->advance.x >> 6);
-		if (x_off >= width - BAR_TEXT_PAD)
+		if (x_off >= x_clip_max)
 			break;
 	}
-
-	return (pb);
 }
 
 /* --- Font initialization ------------------------------------------------- */
@@ -783,21 +858,26 @@ bar_reposition(void)
 }
 
 /*
- * Build the bar status text using libswm's format engine.
+ * Build bar sections and compute section layout.
+ *
+ * Uses libswm's format engine to produce sections, then measures text
+ * widths and distributes available space by weight, matching the X11
+ * backend's bar_print_layout() algorithm.
+ *
+ * Returns the section array and count via bar_get_sections().
  */
 static void
-bar_build_text(char *out, size_t sz)
+bar_build_sections(int avail_width)
 {
 	extern bool		bar_action_expand;
+	extern int		bar_padding_horizontal;
 	struct swm_region	*r;
 	struct bar_section	*bsect;
 	char			 fmtexp[SWM_BAR_MAX];
 	char			 fmtnew[SWM_BAR_MAX];
 	char			 fmtact[SWM_BAR_MAX * 2];
-	int			 i, numsect;
-	size_t			 off;
+	int			 i, numsect, weight, space, remain, j;
 
-	*out = '\0';
 	r = wscr.base.r;
 	if (r == NULL || r->ws == NULL)
 		return;
@@ -820,14 +900,120 @@ bar_build_text(char *out, size_t sz)
 		bar_replace(bsect[i].fmtsplit, bsect[i].fmtrep, r,
 		    sizeof(bsect[i].fmtrep));
 
-	/* Concatenate all sections into a single output string. */
-	off = 0;
+	/*
+	 * Measure each section's text width and compute the section
+	 * layout using the X11 backend's weight-based algorithm.
+	 */
+	space = avail_width - 2 * bar_padding_horizontal;
+	if (space < 0)
+		space = 0;
+	weight = 0;
+
 	for (i = 0; i < numsect; i++) {
-		if (i > 0 && off < sz - 1)
-			out[off++] = ' ';
-		strlcpy(out + off, bsect[i].fmtrep, sz - off);
-		off = strlen(out);
+		bsect[i].text_width = measure_text_width(bsect[i].fmtrep);
+		if (bsect[i].fit_to_text) {
+			bsect[i].width = bsect[i].text_width +
+			    2 * SWM_BAR_OFFSET;
+			space -= bsect[i].width;
+		} else
+			weight += bsect[i].weight;
 	}
+
+	/* Distribute remaining space proportionally by weight. */
+	if (space < 0)
+		space = 0;
+	remain = space;
+	j = -1;
+	for (i = 0; i < numsect; i++) {
+		if (!bsect[i].fit_to_text && weight > 0) {
+			bsect[i].width = bsect[i].weight * space / weight;
+			remain -= bsect[i].width;
+			j = i;
+		}
+	}
+	/* Give rounding remainder to the last weighted section. */
+	if (j != -1)
+		bsect[j].width += remain;
+
+	/*
+	 * Position sections left-to-right, starting after
+	 * bar_padding_horizontal.  Within each section, position
+	 * text according to its justification.
+	 */
+	{
+		int	xpos;
+
+		xpos = bar_padding_horizontal;
+		for (i = 0; i < numsect; i++) {
+			bsect[i].start = xpos;
+
+			if (bsect[i].fit_to_text) {
+				bsect[i].text_start = bsect[i].start +
+				    SWM_BAR_OFFSET;
+			} else {
+				switch (bsect[i].justify) {
+				case SWM_BAR_JUSTIFY_RIGHT:
+					bsect[i].text_start = bsect[i].start +
+					    bsect[i].width -
+					    bsect[i].text_width -
+					    SWM_BAR_OFFSET;
+					break;
+				case SWM_BAR_JUSTIFY_CENTER:
+					bsect[i].text_start = bsect[i].start +
+					    (bsect[i].width -
+					    bsect[i].text_width) / 2;
+					break;
+				case SWM_BAR_JUSTIFY_LEFT:
+				default:
+					bsect[i].text_start = bsect[i].start +
+					    SWM_BAR_OFFSET;
+					break;
+				}
+			}
+
+			/* Guard: don't let text start before the section. */
+			if (bsect[i].text_start <
+			    bsect[i].start + SWM_BAR_OFFSET)
+				bsect[i].text_start =
+				    bsect[i].start + SWM_BAR_OFFSET;
+
+			xpos += bsect[i].width;
+		}
+	}
+}
+
+/*
+ * Render all sections into a pixel buffer, using the layout computed by
+ * bar_build_sections().
+ */
+static struct bar_pixbuf *
+render_bar(int width, int height)
+{
+	struct bar_pixbuf	*pb;
+	struct bar_section	*bsect;
+	int			 i, numsect, clip_min, clip_max;
+
+	pb = bar_pixbuf_create(width, height);
+
+	if (!ft_ready)
+		return (pb);
+
+	bsect = bar_get_sections(&numsect);
+	for (i = 0; i < numsect; i++) {
+		/* Clip each section to its allocated column. */
+		clip_min = bsect[i].start;
+		clip_max = bsect[i].start + bsect[i].width;
+		if (clip_min < 0)
+			clip_min = 0;
+		if (clip_max > width)
+			clip_max = width;
+
+		render_text_into(pb, bsect[i].fmtrep,
+		    bsect[i].text_start, clip_min, clip_max,
+		    width, height);
+	}
+
+	return (pb);
 }
 
 /* --- Public API ---------------------------------------------------------- */
@@ -908,7 +1094,6 @@ bar_update(void)
 	struct swm_region	*r;
 	struct swm_win		*focus;
 	struct bar_pixbuf	*pb;
-	char			 text[SWM_BAR_MAX * 2];
 	int			 w, bw;
 
 	if (bar_rect == NULL)
@@ -917,10 +1102,11 @@ bar_update(void)
 	r = wscr.base.r;
 
 	/*
-	 * Hide bar when disabled, or when maximize_hide_bar is set and
-	 * the focused window is maximized (matches spectrwm behavior).
+	 * Hide bar when disabled globally, per-workspace, or when
+	 * maximize_hide_bar is set and the focused window is maximized.
 	 */
-	if (!bar_enabled) {
+	if (!bar_enabled || (r != NULL && r->ws != NULL &&
+	    !r->ws->bar_enabled)) {
 		wlr_scene_node_set_enabled(&bar_tree->node, false);
 		return;
 	}
@@ -962,23 +1148,25 @@ bar_update(void)
 	if (r == NULL || r->ws == NULL)
 		return;
 
-	/* Build the status text. */
-	bar_build_text(text, sizeof(text));
-
 	/*
-	 * Render text into a pixel buffer.  The text area is inside
-	 * the border, so subtract border width from both dimensions.
+	 * Compute the text area (inside the border) and build the
+	 * section layout.  bar_build_sections() measures each section's
+	 * text width and distributes space by weight, matching the
+	 * X11 backend's bar_print_layout() algorithm.
 	 */
 	w = WIDTH(r) - 2 * bw;
 	if (w < 1)
 		w = 1;
+	bar_build_sections(w);
+
+	/* Render all sections into a pixel buffer. */
 	{
 		int	th;
 
 		th = bar_height - 2 * bw;
 		if (th < 1)
 			th = 1;
-		pb = render_text(text, w, th);
+		pb = render_bar(w, th);
 	}
 
 	/* Create or update the scene buffer. */
@@ -1009,6 +1197,31 @@ bar_toggle(void)
 	bar_update();
 
 	/* Retile windows to reclaim or yield bar space. */
+	do_stack();
+}
+
+/*
+ * Toggle bar visibility for the current workspace only.
+ * Matches the X11 backend's SWM_ARG_ID_BAR_TOGGLE_WS behavior:
+ * - If the global bar is enabled, toggle the per-workspace flag.
+ * - If the global bar is disabled, enable both global and workspace.
+ */
+void
+bar_toggle_ws(void)
+{
+	extern bool		bar_enabled;
+	struct swm_region	*r;
+
+	r = wscr.base.r;
+	if (r == NULL || r->ws == NULL)
+		return;
+
+	if (bar_enabled)
+		r->ws->bar_enabled = !r->ws->bar_enabled;
+	else
+		bar_enabled = r->ws->bar_enabled = true;
+
+	bar_update();
 	do_stack();
 }
 

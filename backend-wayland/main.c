@@ -2661,8 +2661,8 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_MAXIMIZE_TOGGLE:	action_maximize_toggle(); break;
 	case FN_ICONIFY:		action_iconify(); break;
 	case FN_UNICONIFY:		action_uniconify(); break;
-	case FN_BAR_TOGGLE:
-	case FN_BAR_TOGGLE_WS:		bar_toggle(); break;
+	case FN_BAR_TOGGLE:		bar_toggle(); break;
+	case FN_BAR_TOGGLE_WS:		bar_toggle_ws(); break;
 	case FN_MOVE:			begin_interactive_move(); break;
 	case FN_RESIZE:
 	case FN_RESIZE_CENTERED:	begin_interactive_resize(); break;
