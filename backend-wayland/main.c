@@ -24,6 +24,13 @@
 
 #include "wl.h"
 
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
+
+#include <drm_fourcc.h>
+#include <gbm.h>
+#include <xf86drm.h>
+
 #include <linux/input-event-codes.h>
 
 #include <err.h>
@@ -33,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/wait.h>
 
 #ifndef SWM_NAME
 #define SWM_NAME	"scrotwmos"
@@ -46,6 +54,8 @@
 #define KB_REPEAT_RATE		25	/* keys per second */
 #define KB_REPEAT_DELAY		600	/* milliseconds before repeat starts */
 #define DEFAULT_CURSOR_SIZE	24	/* default xcursor size in pixels */
+#define DMABUF_PROBE_SIZE	64	/* test buffer for dmabuf probe */
+#define LINUX_DMABUF_VERSION	4	/* linux-dmabuf protocol version */
 
 /* --- Globals ------------------------------------------------------------- */
 
@@ -172,6 +182,7 @@ static struct wl_listener new_xdg_decoration_listener;
 static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
 
 static struct wl_event_source	*bar_timer;
+static struct wl_event_source	*sigchld_source;
 
 /* --- dmenu search state ---------------------------------------------------- */
 
@@ -187,6 +198,77 @@ static int			 search_resp_fd = -1;
 static pid_t			 search_pid = -1;
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
+
+/* --- SIGCHLD handler ----------------------------------------------------- */
+
+/*
+ * Reap child processes via the event loop instead of signal(SIGCHLD,
+ * SIG_IGN).  SIG_IGN causes the kernel to auto-reap ALL descendants,
+ * including XWayland's xkbcomp child — that makes pclose()/waitpid()
+ * inside XWayland return ECHILD, and XWayland's keyboard init fails
+ * with "Failed to compile keymap".
+ */
+static int
+sigchld_handler(int signal, void *data)
+{
+	(void)signal;
+	(void)data;
+
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+	return (0);
+}
+
+/* --- dmabuf probe -------------------------------------------------------- */
+
+/*
+ * Probe whether the DRM driver can actually round-trip a dmabuf
+ * buffer: create a small GBM buffer, export as dmabuf fd, re-import
+ * via PRIME, and close the handle.  Some drivers (vmwgfx) advertise
+ * PRIME support via EGL but drmCloseBufferHandle() fails with EINVAL,
+ * which causes a fatal Wayland protocol error when a client submits
+ * a dmabuf.
+ */
+static bool
+probe_dmabuf(int drm_fd)
+{
+	struct gbm_device	*gbm;
+	struct gbm_bo		*bo;
+	uint32_t		 h = 0;
+	int			 probe_fd, dfd;
+	bool			 ok = false;
+
+	probe_fd = dup(drm_fd);
+	if (probe_fd < 0)
+		return (false);
+
+	gbm = gbm_create_device(probe_fd);
+	if (gbm == NULL) {
+		close(probe_fd);
+		return (false);
+	}
+
+	bo = gbm_bo_create(gbm, DMABUF_PROBE_SIZE, DMABUF_PROBE_SIZE,
+	    GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING);
+	if (bo == NULL)
+		goto out;
+
+	dfd = gbm_bo_get_fd(bo);
+	if (dfd < 0)
+		goto out_bo;
+
+	if (drmPrimeFDToHandle(drm_fd, dfd, &h) == 0 &&
+	    drmCloseBufferHandle(drm_fd, h) == 0)
+		ok = true;
+
+	close(dfd);
+out_bo:
+	gbm_bo_destroy(bo);
+out:
+	gbm_device_destroy(gbm);
+	close(probe_fd);
+	return (ok);
+}
 
 /* --- Bar timer ----------------------------------------------------------- */
 
@@ -5274,7 +5356,7 @@ main(int argc, char **argv)
 {
 	struct wlr_compositor	*compositor;
 	const char		*socket;
-	int			 ch;
+	int			 ch, drm_fd;
 
 	start_argv = argv;
 
@@ -5294,9 +5376,6 @@ main(int argc, char **argv)
 
 	wlr_log_init(WLR_ERROR, NULL);
 
-	/* Auto-reap child processes (spawned programs, dmenu search). */
-	signal(SIGCHLD, SIG_IGN);
-
 	/* Initialize libswm. */
 	ctx = swm_init(NULL, NULL, NULL);
 	if (ctx == NULL)
@@ -5306,6 +5385,12 @@ main(int argc, char **argv)
 	wl_dpy = wl_display_create();
 	if (wl_dpy == NULL)
 		errx(1, "wl_display_create failed");
+
+	/* Reap spawned children (dmenu, xterm, etc.) via the event loop. */
+	sigchld_source = wl_event_loop_add_signal(
+	    wl_display_get_event_loop(wl_dpy), SIGCHLD, sigchld_handler, NULL);
+	if (sigchld_source == NULL)
+		errx(1, "failed to install SIGCHLD handler");
 
 	/*
 	 * Force X11 backend when running under X11.  If WAYLAND_DISPLAY is
@@ -5328,7 +5413,29 @@ main(int argc, char **argv)
 	if (renderer == NULL)
 		errx(1, "wlr_renderer_autocreate failed");
 
-	wlr_renderer_init_wl_display(renderer, wl_dpy);
+	/*
+	 * Set up Wayland buffer protocols.  Always create wl_shm.
+	 * Probe the DRM driver's dmabuf import path before advertising
+	 * linux-dmabuf: some drivers (vmwgfx) advertise PRIME support
+	 * via EGL but drmCloseBufferHandle fails, which causes a fatal
+	 * Wayland protocol error and kills XWayland.
+	 */
+	if (!wlr_renderer_init_wl_shm(renderer, wl_dpy))
+		errx(1, "wlr_renderer_init_wl_shm failed");
+
+	drm_fd = wlr_renderer_get_drm_fd(renderer);
+	if (drm_fd >= 0 &&
+	    wlr_renderer_get_texture_formats(renderer,
+	    WLR_BUFFER_CAP_DMABUF) != NULL &&
+	    probe_dmabuf(drm_fd)) {
+		if (wlr_linux_dmabuf_v1_create_with_renderer(wl_dpy,
+		    LINUX_DMABUF_VERSION, renderer) == NULL)
+			warnx("linux-dmabuf global creation failed");
+		else
+			warnx("dmabuf enabled");
+	} else {
+		warnx("dmabuf unavailable, using shm");
+	}
 
 	allocator = wlr_allocator_autocreate(backend, renderer);
 	if (allocator == NULL)
@@ -5783,6 +5890,8 @@ main(int argc, char **argv)
 	wl_display_run(wl_dpy);
 
 	/* Cleanup: remove server-level listeners before destroying owners. */
+	if (sigchld_source != NULL)
+		wl_event_source_remove(sigchld_source);
 	if (bar_timer != NULL)
 		wl_event_source_remove(bar_timer);
 
