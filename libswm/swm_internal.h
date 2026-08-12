@@ -70,6 +70,11 @@
 #define STAILQ_CONCAT			SIMPLEQ_CONCAT
 #endif
 
+/* --- Utility -------------------------------------------------------------- */
+
+/* Unsigned subtract clamped to 0 (prevents uint32_t underflow). */
+#define USUB(a, b)	((a) > (uint32_t)(b) ? (a) - (uint32_t)(b) : 0)
+
 /* --- Debug ---------------------------------------------------------------- */
 
 #define SWM_D_MISC		(0x00001)

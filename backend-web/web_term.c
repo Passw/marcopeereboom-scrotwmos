@@ -146,9 +146,12 @@ term_spawn(const char *shell)
 	win->take_focus = false;
 	win->urgent = false;
 
-	win->class_name = strdup("web-term");
-	win->instance_name = strdup("swm-web");
-	win->win_name = strdup("terminal");
+	if ((win->class_name = strdup("web-term")) == NULL)
+		err(1, "term_spawn: strdup");
+	if ((win->instance_name = strdup("swm-web")) == NULL)
+		err(1, "term_spawn: strdup");
+	if ((win->win_name = strdup("terminal")) == NULL)
+		err(1, "term_spawn: strdup");
 
 	win->type = SWM_WT_NORMAL;
 	win->ewmh_flags = 0;

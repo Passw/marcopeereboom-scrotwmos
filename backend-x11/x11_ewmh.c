@@ -776,14 +776,19 @@ ewmh_update_desktops(struct swm_screen *s)
 static void
 ewmh_update_desktop_viewports(struct swm_screen *s)
 {
-	uint32_t	vals[2];
+	uint32_t	*vals;
 
-	/* Always (0,0) since regions are never larger than root. */
-	vals[0] = 0;
-	vals[1] = 0;
+	/*
+	 * EWMH requires one (x,y) pair per desktop.  All viewports are
+	 * (0,0) since regions never extend beyond root.
+	 */
+	if ((vals = calloc(workspace_limit * 2, sizeof(*vals))) == NULL)
+		err(1, "ewmh_update_desktop_viewports: calloc");
 
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, X11_SCREEN(s)->root,
-	    ewmh[_NET_DESKTOP_VIEWPORT].atom, XCB_ATOM_CARDINAL, 32, 2, &vals);
+	    ewmh[_NET_DESKTOP_VIEWPORT].atom, XCB_ATOM_CARDINAL, 32,
+	    workspace_limit * 2, vals);
+	free(vals);
 }
 
 void

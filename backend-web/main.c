@@ -1511,6 +1511,7 @@ handle_config_reset(void)
 	strlcpy(cfg_bar_font_color, "#a0a0a0", sizeof(cfg_bar_font_color));
 	strlcpy(cfg_bar_border_color, "#008080", sizeof(cfg_bar_border_color));
 	strlcpy(cfg_modkey, "Mod1", sizeof(cfg_modkey));
+	update_modkey(SWM_MOD_1);
 
 	/* Reset mark strings to match main() init / setup_marks. */
 	{
@@ -2277,7 +2278,7 @@ handle_control_msg(const char *msg, size_t len)
 
 			fw = find_web_win(focus_id);
 			if (fw != NULL && fw->w.ws == s->r->ws &&
-			    s->focus != &fw->w) {
+			    !HIDDEN(&fw->w) && s->focus != &fw->w) {
 				set_focus(s, &fw->w);
 				set_ws_focus(fw->w.ws, &fw->w);
 				send_layout();

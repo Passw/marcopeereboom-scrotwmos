@@ -590,7 +590,8 @@ parse_workspace_indicator(const char *str, uint32_t *mode, char **emsg)
 		len = strcspn(name, SWM_CONF_WHITESPACE);
 
 		for (i = 0; i < LENGTH(wsiflags); i++) {
-			if (strncasecmp(name, wsiflags[i].name, len) == 0) {
+			if (len == strlen(wsiflags[i].name) &&
+			    strncasecmp(name, wsiflags[i].name, len) == 0) {
 				DNPRINTF(SWM_D_CONF, "flag: [%s]\n", name);
 				*mode |= wsiflags[i].mask;
 				break;
@@ -1036,8 +1037,10 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		}
 		break;
 	case SWM_S_SPAWN_TERM:
-		setconfspawn(asop, "term", value, 0, emsg);
-		setconfspawn(asop, "spawn_term", value, 0, emsg);
+		if (setconfspawn(asop, "term", value, 0, emsg))
+			return (1);
+		if (setconfspawn(asop, "spawn_term", value, 0, emsg))
+			return (1);
 		break;
 	case SWM_S_STACK_ENABLED:
 		stack_enabled = (conf_atoi(value, 0) != 0);

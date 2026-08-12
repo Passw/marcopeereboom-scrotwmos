@@ -1214,10 +1214,12 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 
 			if (validate_win(win)) {
 				DNPRINTF(SWM_D_EVENT, "invalid win\n");
+				free(evt);
 				goto out;
 			}
 			if (focused && !win_focused(win)) {
 				DNPRINTF(SWM_D_EVENT, "win lost focus\n");
+				free(evt);
 				goto out;
 			}
 			break;
@@ -1515,10 +1517,12 @@ resize_win_pointer(struct swm_win *win, struct swm_binding *bp,
 
 			if (validate_win(win)) {
 				DNPRINTF(SWM_D_EVENT, "invalid win\n");
+				free(evt);
 				goto out;
 			}
 			if (focused && !win_focused(win)) {
 				DNPRINTF(SWM_D_EVENT, "win lost focus\n");
+				free(evt);
 				goto out;
 			}
 			break;
@@ -2318,29 +2322,27 @@ out:
 }
 
 /*
- * focus_pointer — focus window under pointer (keybind only).
+ * focus_pointer — focus window under pointer.
  *
- * When called from a button binding the focus is already set by
- * buttonpress(), so this is a no-op for BTNBIND.  The dispatch
- * layer sets BINDING_F_KEYBIND in flags when the caller is a key.
+ * For button bindings the focus is already set by buttonpress(), so
+ * calling this again is redundant but harmless.  For key bindings
+ * this is the only way to move focus to the window under the cursor.
  */
-#define BINDING_F_KEYBIND	(0x100)
-
 void
 focus_pointer(struct swm_screen *s, union swm_arg *args, int flags)
 {
 	struct swm_win		*win;
 
 	(void)args;
+	(void)flags;
 
-	/* Not needed for buttons since buttonpress already handled focus. */
-	if (flags & BINDING_F_KEYBIND) {
-		win = get_pointer_win(s);
-		if (click_to_raise && !win_prioritized(win))
-			prioritize_window(win);
-		focus_win(s, get_pointer_win(s));
-		flush();
-	}
+	win = get_pointer_win(s);
+	if (win == NULL)
+		return;
+	if (click_to_raise && !win_prioritized(win))
+		prioritize_window(win);
+	focus_win(s, win);
+	flush();
 }
 
 /* ====================================================================== */

@@ -444,8 +444,8 @@ update_floater(struct swm_win *win)
 		if (bordered) {
 			X(win) += border_width;
 			Y(win) += border_width;
-			HEIGHT(win) -= 2 * border_width;
-			WIDTH(win) -= 2 * border_width;
+			WIDTH(win) = USUB(WIDTH(win), 2 * border_width);
+			HEIGHT(win) = USUB(HEIGHT(win), 2 * border_width);
 		}
 
 		if (win->bordered != bordered) {
@@ -712,7 +712,7 @@ stack_master(struct swm_workspace *ws, struct swm_geometry *g, bool rot)
 					s_g2 = s_g;
 				}
 			} else {
-				s_g1.w -= m_g.w + tile_gap;
+				s_g1.w = USUB(s_g1.w, m_g.w + tile_gap);
 				if (flip)
 					m_g.x += s_g1.w + tile_gap;
 				else
@@ -757,8 +757,9 @@ stack_master(struct swm_workspace *ws, struct swm_geometry *g, bool rot)
 
 		/* Prepare for first stacking area. */
 		c_g = s_g = s_g1;
-		c_g.w = (s_g.w - (split - 1) * tile_gap) / split;
-		remain = (s_g.w - (split - 1) * tile_gap) % c_g.w;
+		c_g.w = USUB(s_g.w, (split - 1) * tile_gap) / split;
+		remain = c_g.w ? USUB(s_g.w, (split - 1) * tile_gap) %
+		    c_g.w : 0;
 
 		for (i = 0, j = 0; i < stacks; i++, j++) {
 			if (i == split) {
@@ -767,10 +768,11 @@ stack_master(struct swm_workspace *ws, struct swm_geometry *g, bool rot)
 					c_g.x -= remain;
 				j = 0;
 				c_g = s_g = s_g2;
-				c_g.w = (s_g.w - (stacks - split - 1) *
+				c_g.w = USUB(s_g.w, (stacks - split - 1) *
 				    tile_gap) / (stacks - split);
-				remain = (s_g.w - (stacks - split - 1) *
-				    tile_gap) % c_g.w;
+				remain = c_g.w ? USUB(s_g.w,
+				    (stacks - split - 1) * tile_gap) %
+				    c_g.w : 0;
 			}
 			if (flip)
 				c_g.x = s_g.x + s_g.w - (j + 1 ) * c_g.w -
@@ -1041,8 +1043,8 @@ max_stack(struct swm_workspace *ws, struct swm_geometry *g)
 			if (bordered) {
 				X(w) += border_width;
 				Y(w) += border_width;
-				WIDTH(w) -= 2 * border_width;
-				HEIGHT(w) -= 2 * border_width;
+				WIDTH(w) = USUB(WIDTH(w), 2 * border_width);
+				HEIGHT(w) = USUB(HEIGHT(w), 2 * border_width);
 			}
 
 			/*
@@ -1091,8 +1093,8 @@ swm_stack(struct swm_ctx *ctx, struct swm_region *r)
 	g = r->g_usable;
 	g.x += region_padding;
 	g.y += region_padding;
-	g.w -= 2 * region_padding;
-	g.h -= 2 * region_padding;
+	g.w = USUB(g.w, 2 * region_padding);
+	g.h = USUB(g.h, 2 * region_padding);
 	if (bar_enabled && r->ws->bar_enabled) {
 		if (!bar_at_bottom)
 			g.y += bar_height;
