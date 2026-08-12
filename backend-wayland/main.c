@@ -5603,6 +5603,22 @@ main(int argc, char **argv)
 	/* XWayland. */
 	xwayland_setup(wl_dpy, compositor);
 
+	/*
+	 * Set DISPLAY to the XWayland display immediately.  wlr_xwayland_create
+	 * allocates the X11 sockets and display name even in lazy mode (before
+	 * the X server process actually starts).  Without this, spawned X11
+	 * clients (e.g. xterm) would inherit the stale DISPLAY=:0 from the
+	 * host session and connect there instead of to our XWayland.
+	 *
+	 * When XWayland is lazy, the first client connecting to this display
+	 * triggers the X server to start; the ready handler re-confirms the
+	 * setenv as belt-and-suspenders.
+	 */
+	if (xwayland != NULL && xwayland->display_name != NULL)
+		setenv("DISPLAY", xwayland->display_name, true);
+	else
+		unsetenv("DISPLAY");
+
 	/* Layer shell. */
 	layer_setup(wl_dpy);
 

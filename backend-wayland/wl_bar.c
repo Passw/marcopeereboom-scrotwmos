@@ -577,23 +577,18 @@ bar_font_init(void)
 	}
 
 	/*
-	 * Try fontconfig first.  This handles scalable fonts (TTF/OTF)
-	 * and any bitmap fonts not rejected by the system config.
+	 * Try fontconfig first.  Accept whatever fontconfig returns,
+	 * matching XFT/spectrwm behavior: if fontconfig's rules reject
+	 * bitmap fonts and fall back to e.g. DejaVu Sans, use that.
+	 * This ensures visual parity with spectrwm's bar rendering.
 	 *
-	 * Verify the match is the requested font, not a random fallback.
-	 * If the user asked for "Terminus" and fontconfig returns "DejaVu
-	 * Sans" because bitmap fonts are rejected, that's a miss — fall
-	 * through to the direct-load path below.
+	 * The direct bitmap loading path below only kicks in when
+	 * fontconfig returns no usable match at all.
 	 */
 	if (FcInit()) {
 		fc_inited = true;
 		pattern = FcNameParse((const FcChar8 *)font_pattern);
 		if (pattern != NULL) {
-			FcChar8		*req_family = NULL;
-			FcChar8		*match_family = NULL;
-
-			FcPatternGetString(pattern, FC_FAMILY, 0, &req_family);
-
 			FcConfigSubstitute(NULL, pattern, FcMatchPattern);
 			FcDefaultSubstitute(pattern);
 
@@ -601,49 +596,18 @@ bar_font_init(void)
 			FcPatternDestroy(pattern);
 
 			if (match != NULL) {
-				FcPatternGetString(match, FC_FAMILY, 0,
-				    &match_family);
-
-				/*
-				 * Accept the match only if the family is
-				 * what we asked for, or if the pattern was
-				 * generic (monospace, sans, etc. — no
-				 * explicit family).
-				 */
-				/*
-				 * Accept the match if:
-				 *  - no family was requested,
-				 *  - fontconfig returned no family,
-				 *  - families match exactly, or
-				 *  - the request was a generic alias
-				 *    (monospace, sans-serif, etc.) that
-				 *    fontconfig resolved to a real family.
-				 */
-				if (req_family == NULL ||
-				    match_family == NULL ||
-				    FcStrCmpIgnoreCase(req_family,
-				    match_family) == 0 ||
-				    FcStrCmpIgnoreCase(req_family,
-				    (const FcChar8 *)"monospace") == 0 ||
-				    FcStrCmpIgnoreCase(req_family,
-				    (const FcChar8 *)"sans-serif") == 0 ||
-				    FcStrCmpIgnoreCase(req_family,
-				    (const FcChar8 *)"sans") == 0 ||
-				    FcStrCmpIgnoreCase(req_family,
-				    (const FcChar8 *)"serif") == 0 ||
-				    FcStrCmpIgnoreCase(req_family,
-				    (const FcChar8 *)"system-ui") == 0) {
-					if (FcPatternGetString(match, FC_FILE,
-					    0, &font_file) == FcResultMatch) {
-						if (FT_New_Face(ft_lib,
-						    (const char *)font_file, 0,
-						    &ft_face) == 0)
-							font_loaded = true;
-						else
-							warnx("bar: cannot "
-							    "load font %s",
-							    font_file);
-					}
+				if (FcPatternGetString(match, FC_FILE,
+				    0, &font_file) == FcResultMatch) {
+					if (FT_New_Face(ft_lib,
+					    (const char *)font_file, 0,
+					    &ft_face) == 0) {
+						font_loaded = true;
+						warnx("bar: fontconfig: %s",
+						    (const char *)font_file);
+					} else
+						warnx("bar: cannot "
+						    "load font %s",
+						    font_file);
 				}
 				FcPatternDestroy(match);
 			}
