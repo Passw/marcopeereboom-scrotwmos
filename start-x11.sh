@@ -3,17 +3,9 @@
 # Launch scrotwmos X11 backend.
 #
 # Usage:
-#   ./start-x11.sh                  # from a text console (startx)
-#   ./start-x11.sh --nested         # Xephyr window inside current X
-#   ./start-x11.sh --nested myconf  # nested with custom config
-#   ./start-x11.sh myconfig         # from a text console with config
-#
-# From a TTY:
-#   Uses startx.  Switch to a text console first (ctrl-alt-F2).
-#
-# Nested (--nested):
-#   Opens a Xephyr window inside your current X session.
-#   No need to leave your desktop.  Requires Xephyr installed.
+#   ./start-x11.sh              # xinit on current VT
+#   ./start-x11.sh -c myconf    # with custom config
+#   ./start-x11.sh --nested     # Xephyr inside current X session
 #
 
 set -e
@@ -23,7 +15,6 @@ WM="${SCRIPTDIR}/backend-x11/swm-x11"
 CONF=""
 MODE=""
 XEPHYR_SIZE="1280x1024"
-XEPHYR_DISPLAY=":1"
 
 # Parse args.
 while [ $# -gt 0 ]; do
@@ -37,8 +28,13 @@ while [ $# -gt 0 ]; do
 		XEPHYR_SIZE="$1"
 		shift
 		;;
+	-c)
+		shift
+		CONF="$1"
+		shift
+		;;
 	-*)
-		echo "usage: $0 [--nested [--size WxH]] [config-file]" >&2
+		echo "usage: $0 [--nested [--size WxH]] [-c config]" >&2
 		exit 1
 		;;
 	*)
@@ -104,37 +100,32 @@ nested)
 		exit 1
 	fi
 
-	echo "==> starting swm-x11 (xterm as safety net)"
-	echo "    close the Xephyr window to exit"
+	echo "==> starting swm-x11"
 	export DISPLAY="$XEPHYR_DISPLAY"
-	xterm &
 	# shellcheck disable=SC2086
 	exec "$WM" $WM_ARGS
 	;;
 
 "")
-	# TTY / startx mode.
-	XINITRC=$(mktemp /tmp/scrotwmos-xinitrc.XXXXXX)
+	# Find a free display number.
+	_dnum=1
+	while [ -e "/tmp/.X${_dnum}-lock" ]; do
+		_dnum=$((_dnum + 1))
+	done
 
-	{
-		echo "#!/bin/sh"
-		echo "xterm &"
-		if [ -n "$CONF" ]; then
-			echo "exec ${WM} -c \"${CONF}\""
-		else
-			echo "exec ${WM}"
-		fi
-	} > "$XINITRC"
-	chmod +x "$XINITRC"
+	# Detect current VT.
+	_vt=""
+	_active=$(cat /sys/class/tty/tty0/active 2>/dev/null)
+	if [ -n "$_active" ]; then
+		_vt=$(echo "$_active" | sed 's/tty//')
+	fi
 
-	cleanup() {
-		rm -f "$XINITRC"
-	}
-	trap cleanup EXIT
+	VT_ARG=""
+	if [ -n "$_vt" ]; then
+		VT_ARG="vt${_vt}"
+	fi
 
-	echo "==> starting X with swm-x11"
-	echo "    (an xterm will open as a safety net)"
-	echo "    ctrl-alt-F1 to get back to your main console if stuck"
-	startx "$XINITRC"
+	# shellcheck disable=SC2086
+	exec xinit "$WM" $WM_ARGS -- ":${_dnum}" $VT_ARG
 	;;
 esac
