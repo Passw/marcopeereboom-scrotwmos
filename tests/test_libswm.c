@@ -989,6 +989,96 @@ TEST(binding_modkey_update)
 	swm_shutdown(c);
 }
 
+TEST(binding_modkey_control_exhaustive)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	int			 found_ctrl, found_alt, total;
+
+	c = swm_init(NULL, NULL, NULL);
+
+	/*
+	 * Replicate the user's scenario: default modkey is Mod1 (Alt),
+	 * then .scrotwmos.conf sets modkey = Control.
+	 */
+	update_modkey(SWM_MOD_CONTROL);
+
+	/* Every MOD+key binding should now use Control, not Alt. */
+
+	/* MOD+q -> FN_RESTART */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_q);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_RESTART);
+
+	/* MOD+Shift+q -> FN_QUIT */
+	bp = binding_lookup(SWM_MOD_CONTROL | SWM_MOD_SHIFT, KEYBIND, SWM_XK_q);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_QUIT);
+
+	/* MOD+j -> FN_FOCUS_NEXT */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_j);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_FOCUS_NEXT);
+
+	/* MOD+k -> FN_FOCUS_PREV */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_k);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_FOCUS_PREV);
+
+	/* MOD+Return -> FN_SWAP_MAIN */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_Return);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_SWAP_MAIN);
+
+	/* MOD+Shift+Return -> term spawn */
+	bp = binding_lookup(SWM_MOD_CONTROL | SWM_MOD_SHIFT, KEYBIND,
+	    SWM_XK_Return);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_SPAWN_CUSTOM);
+
+	/* MOD+b -> FN_BAR_TOGGLE */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_b);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_BAR_TOGGLE);
+
+	/* MOD+e -> FN_MAXIMIZE_TOGGLE */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_e);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_MAXIMIZE_TOGGLE);
+
+	/* MOD+1 -> FN_WS_N */
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_1);
+	ASSERT(bp != NULL);
+	ASSERT(bp->action == FN_WS_N);
+
+	/* Alt versions should all be gone. */
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_q);
+	ASSERT(bp == NULL);
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_j);
+	ASSERT(bp == NULL);
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_Return);
+	ASSERT(bp == NULL);
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_b);
+	ASSERT(bp == NULL);
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_1);
+	ASSERT(bp == NULL);
+
+	/* Count all bindings: none should have Alt. */
+	found_ctrl = found_alt = total = 0;
+	RB_FOREACH(bp, swm_binding_tree, &bindings) {
+		total++;
+		if (bp->mod & SWM_MOD_CONTROL)
+			found_ctrl++;
+		if (bp->mod & SWM_MOD_1)
+			found_alt++;
+	}
+	ASSERT(total > 0);
+	ASSERT(found_ctrl > 0);
+	ASSERT(found_alt == 0);
+
+	swm_shutdown(c);
+}
+
 /* --- Quirk tests ---------------------------------------------------------- */
 
 TEST(quirk_default_count)
@@ -1636,6 +1726,7 @@ main(void)
 	run_binding_insert_custom();
 	run_binding_count_default_keys();
 	run_binding_modkey_update();
+	run_binding_modkey_control_exhaustive();
 
 	printf("\nQuirks:\n");
 	run_quirk_default_count();

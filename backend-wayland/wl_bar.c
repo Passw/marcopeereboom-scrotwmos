@@ -650,6 +650,10 @@ bar_font_init(void)
 
 	ft_ready = true;
 
+	warnx("bar: font loaded: %s, pixel_size=%d",
+	    ft_face->family_name ? ft_face->family_name : "(unknown)",
+	    pixel_size);
+
 	/*
 	 * If bar_height was not set, derive it from font metrics
 	 * (ascender + descender + border + padding), matching
@@ -667,6 +671,7 @@ bar_font_init(void)
 			bar_height = 1;
 	}
 
+	warnx("bar: bar_height=%d", bar_height);
 }
 
 static void

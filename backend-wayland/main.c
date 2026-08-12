@@ -2044,9 +2044,13 @@ action_spawn_custom(const char *name)
 		return;
 	}
 
+	DNPRINTF(SWM_D_SPAWN, "spawn_custom: '%s' -> '%s'\n",
+	    name, sp->argv[0]);
+
 	if ((pid = fork()) == 0) {
 		setsid();
 		execvp(sp->argv[0], sp->argv);
+		warn("spawn_custom: exec '%s'", sp->argv[0]);
 		_exit(1);
 	}
 	if (pid < 0)
@@ -2263,27 +2267,15 @@ action_dumpwins(void)
 static void
 action_restart(void)
 {
-	warnx("restarting");
-
-	/* Clean up and re-exec. */
-	lock_cleanup();
-	xwayland_cleanup();
-	layer_cleanup();
-	bar_cleanup();
-	wl_display_destroy_clients(wl_dpy);
-	wlr_scene_node_destroy(&scene->tree.node);
-	wlr_xcursor_manager_destroy(cursor_mgr);
-	wlr_cursor_destroy(cursor);
-	wlr_allocator_destroy(allocator);
-	wlr_renderer_destroy(renderer);
-	wlr_backend_destroy(backend);
-	wl_display_destroy(wl_dpy);
-	swm_shutdown(ctx);
-
-	if (start_argv != NULL)
-		execvp(start_argv[0], start_argv);
-	else
-		errx(1, "restart: no start_argv");
+	/*
+	 * On Wayland/DRM, a full re-exec is destructive: tearing down
+	 * wlr_backend releases the DRM session, so the new process
+	 * cannot reclaim it.  Instead do a soft restart: reload config,
+	 * re-apply layout and bar — same observable result as spectrwm's
+	 * restart (which re-reads the config via re-exec).
+	 */
+	warnx("restarting (reload config)");
+	action_reload();
 }
 
 /*
@@ -3281,6 +3273,38 @@ new_input_method_handler(struct wl_listener *listener, void *data)
 /* --- Keyboard events ----------------------------------------------------- */
 
 /*
+ * Track pressed keycodes to distinguish initial presses from repeats.
+ * wlroots 0.20 fires synthetic PRESSED events for key repeat (at the
+ * rate set by wlr_keyboard_set_repeat_info).  We must only dispatch
+ * keybindings on the initial press — otherwise holding a key fires
+ * actions 25x/sec (e.g., bar_toggle flickers the bar, restart loops).
+ *
+ * Linux evdev keycodes fit in 0..KEY_MAX (0x2FF = 767).  A 96-byte
+ * bitset covers the full range cheaply.
+ */
+#define KEY_BITSET_SIZE		((768 + 7) / 8)
+static uint8_t		pressed_keys[KEY_BITSET_SIZE];
+
+static inline bool
+key_is_pressed(uint32_t keycode)
+{
+	if (keycode >= 768)
+		return (false);
+	return ((pressed_keys[keycode / 8] & (1u << (keycode % 8))) != 0);
+}
+
+static inline void
+key_set_pressed(uint32_t keycode, bool pressed)
+{
+	if (keycode >= 768)
+		return;
+	if (pressed)
+		pressed_keys[keycode / 8] |= (1u << (keycode % 8));
+	else
+		pressed_keys[keycode / 8] &= ~(1u << (keycode % 8));
+}
+
+/*
  * Translate wlroots modifier bitmask to SWM_MOD_* bitmask.
  */
 static uint16_t
@@ -3331,6 +3355,12 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 
+	/* Track key press/release state for repeat detection. */
+	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+		key_set_pressed(event->keycode, false);
+		goto forward;
+	}
+
 	/* When locked, forward all input to the lock surface. */
 	if (session_locked())
 		goto forward;
@@ -3340,9 +3370,16 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	    active_kb_shortcuts_inhibitor->active)
 		goto forward;
 
-	/* Only handle key presses, not releases. */
-	if (event->state != WL_KEYBOARD_KEY_STATE_PRESSED)
+	/*
+	 * Skip binding dispatch for key repeats.  wlroots fires
+	 * synthetic PRESSED events at KB_REPEAT_RATE for held keys;
+	 * dispatching those would fire actions continuously (e.g.,
+	 * bar_toggle flickers the bar, restart loops).  Repeats are
+	 * still forwarded to the focused client.
+	 */
+	if (key_is_pressed(event->keycode))
 		goto forward;
+	key_set_pressed(event->keycode, true);
 
 	/* Translate evdev keycode to xkb keysyms. */
 	nsyms = xkb_state_key_get_syms(kb->xkb_state,
@@ -3362,6 +3399,12 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		 */
 		ks = xkb_keysym_to_lower(syms[i]);
 		bp = binding_lookup(mods, KEYBIND, (uint32_t)ks);
+
+		DNPRINTF(SWM_D_KEY, "keycode: %u, keysym: 0x%04x, "
+		    "lower: 0x%04x, mods: 0x%04x, binding: %s\n",
+		    event->keycode, syms[i], ks, mods,
+		    bp ? actions[bp->action].name : "(none)");
+
 		if (bp != NULL) {
 			handled = dispatch_binding(bp);
 			if (handled)
@@ -5640,6 +5683,13 @@ main(int argc, char **argv)
 
 	warnx("Welcome to " SWM_NAME " Wayland backend V" SWM_VERSION);
 	warnx("Running on Wayland display %s", socket);
+	{
+		extern uint16_t	mod_key;
+		warnx("modkey: 0x%04x (%s)", mod_key,
+		    mod_key == SWM_MOD_1 ? "Alt" :
+		    mod_key == SWM_MOD_CONTROL ? "Control" :
+		    mod_key == SWM_MOD_4 ? "Super" : "other");
+	}
 
 	setenv("WAYLAND_DISPLAY", socket, true);
 	setenv("SWM_STARTED", "YES", true);
