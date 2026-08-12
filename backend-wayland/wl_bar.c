@@ -71,6 +71,28 @@ uint8_t		bar_border_r = 0x00;
 uint8_t		bar_border_g = 0x80;
 uint8_t		bar_border_b = 0x80;
 
+/*
+ * Bar border unfocused color (matches spectrwm rgb:00/40/40).
+ */
+uint8_t		bar_border_unfocus_r = 0x00;
+uint8_t		bar_border_unfocus_g = 0x40;
+uint8_t		bar_border_unfocus_b = 0x40;
+
+/*
+ * Bar selected background color (matches spectrwm rgb:00/80/80).
+ * Used for the current workspace indicator.
+ */
+uint8_t		bar_bg_sel_r = 0x00;
+uint8_t		bar_bg_sel_g = 0x80;
+uint8_t		bar_bg_sel_b = 0x80;
+
+/*
+ * Bar selected font color (matches spectrwm default: black).
+ */
+uint8_t		bar_fg_sel_r = 0x00;
+uint8_t		bar_fg_sel_g = 0x00;
+uint8_t		bar_fg_sel_b = 0x00;
+
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
 
@@ -838,8 +860,10 @@ void
 bar_update(void)
 {
 	extern bool		bar_enabled;
+	extern bool		maximize_hide_bar;
 	extern int		bar_height;
 	struct swm_region	*r;
+	struct swm_win		*focus;
 	struct bar_pixbuf	*pb;
 	char			 text[SWM_BAR_MAX * 2];
 	int			 w, bw;
@@ -847,9 +871,23 @@ bar_update(void)
 	if (bar_rect == NULL)
 		return;
 
+	r = wscr.base.r;
+
+	/*
+	 * Hide bar when disabled, or when maximize_hide_bar is set and
+	 * the focused window is maximized (matches spectrwm behavior).
+	 */
 	if (!bar_enabled) {
 		wlr_scene_node_set_enabled(&bar_tree->node, false);
 		return;
+	}
+
+	if (maximize_hide_bar && r != NULL && r->ws != NULL) {
+		focus = r->ws->focus;
+		if (focus != NULL && MAXIMIZED(focus)) {
+			wlr_scene_node_set_enabled(&bar_tree->node, false);
+			return;
+		}
 	}
 
 	wlr_scene_node_set_enabled(&bar_tree->node, true);
@@ -878,7 +916,6 @@ bar_update(void)
 		bw = bar_border_width;
 	}
 
-	r = wscr.base.r;
 	if (r == NULL || r->ws == NULL)
 		return;
 

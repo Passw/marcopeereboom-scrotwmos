@@ -379,9 +379,14 @@ setkeymapping(uint8_t asop, const char *selector, const char *value,
 
 extern float	border_focus_r, border_focus_g, border_focus_b;
 extern float	border_unfocus_r, border_unfocus_g, border_unfocus_b;
+extern float	border_focus_max_r, border_focus_max_g, border_focus_max_b;
+extern float	border_unfocus_max_r, border_unfocus_max_g, border_unfocus_max_b;
 extern uint8_t	bar_bg_r, bar_bg_g, bar_bg_b;
 extern uint8_t	bar_fg_r, bar_fg_g, bar_fg_b;
 extern uint8_t	bar_border_r, bar_border_g, bar_border_b;
+extern uint8_t	bar_bg_sel_r, bar_bg_sel_g, bar_bg_sel_b;
+extern uint8_t	bar_fg_sel_r, bar_fg_sel_g, bar_fg_sel_b;
+extern uint8_t	bar_border_unfocus_r, bar_border_unfocus_g, bar_border_unfocus_b;
 
 /*
  * parse_hex_color: parse "rgb:rr/gg/bb" or "#rrggbb" into 8-bit RGB
@@ -526,6 +531,16 @@ apply_color(int flags, uint8_t r, uint8_t g, uint8_t b)
 		border_unfocus_g = (float)g / 255.0f;
 		border_unfocus_b = (float)b / 255.0f;
 		break;
+	case SWM_S_COLOR_FOCUS_MAXIMIZED:
+		border_focus_max_r = (float)r / 255.0f;
+		border_focus_max_g = (float)g / 255.0f;
+		border_focus_max_b = (float)b / 255.0f;
+		break;
+	case SWM_S_COLOR_UNFOCUS_MAXIMIZED:
+		border_unfocus_max_r = (float)r / 255.0f;
+		border_unfocus_max_g = (float)g / 255.0f;
+		border_unfocus_max_b = (float)b / 255.0f;
+		break;
 	case SWM_S_COLOR_BAR:
 		bar_bg_r = r;
 		bar_bg_g = g;
@@ -540,6 +555,21 @@ apply_color(int flags, uint8_t r, uint8_t g, uint8_t b)
 		bar_border_r = r;
 		bar_border_g = g;
 		bar_border_b = b;
+		break;
+	case SWM_S_COLOR_BAR_BORDER_UNFOCUS:
+		bar_border_unfocus_r = r;
+		bar_border_unfocus_g = g;
+		bar_border_unfocus_b = b;
+		break;
+	case SWM_S_COLOR_BAR_SELECTED:
+		bar_bg_sel_r = r;
+		bar_bg_sel_g = g;
+		bar_bg_sel_b = b;
+		break;
+	case SWM_S_COLOR_BAR_FONT_SELECTED:
+		bar_fg_sel_r = r;
+		bar_fg_sel_g = g;
+		bar_fg_sel_b = b;
 		break;
 	default:
 		break;

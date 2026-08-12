@@ -240,6 +240,12 @@ float		border_focus_b = 0.0f;
 float		border_unfocus_r = 0.533f;
 float		border_unfocus_g = 0.533f;
 float		border_unfocus_b = 0.533f;
+float		border_focus_max_r = 1.0f;
+float		border_focus_max_g = 1.0f;
+float		border_focus_max_b = 0.0f;
+float		border_unfocus_max_r = 0.533f;
+float		border_unfocus_max_g = 0.533f;
+float		border_unfocus_max_b = 0.0f;
 
 void
 border_create(struct wl_win *ww)
@@ -269,7 +275,7 @@ border_update(struct wl_win *ww, bool focused)
 	bw = border_width;
 
 	/* No border for borderless windows. */
-	if (bw <= 0 || FULLSCREEN(w)) {
+	if (bw <= 0 || FULLSCREEN(w) || !w->bordered) {
 		for (i = 0; i < 4; i++) {
 			if (ww->border[i] != NULL)
 				wlr_scene_node_set_enabled(
@@ -278,7 +284,17 @@ border_update(struct wl_win *ww, bool focused)
 		return;
 	}
 
-	if (focused) {
+	if (MAXIMIZED(w)) {
+		if (focused) {
+			color[0] = border_focus_max_r;
+			color[1] = border_focus_max_g;
+			color[2] = border_focus_max_b;
+		} else {
+			color[0] = border_unfocus_max_r;
+			color[1] = border_unfocus_max_g;
+			color[2] = border_unfocus_max_b;
+		}
+	} else if (focused) {
 		color[0] = border_focus_r;
 		color[1] = border_focus_g;
 		color[2] = border_focus_b;
