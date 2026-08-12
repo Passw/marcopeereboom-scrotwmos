@@ -105,8 +105,26 @@ headless)
 		echo ""
 	fi
 	echo "==> starting on DRM/KMS"
+
+	# Run (don't exec) so we can restore the VT if the compositor
+	# crashes or is killed without proper cleanup.  A dirty exit
+	# leaves the console in graphics mode, preventing startx.
+	# shellcheck disable=SC2086
+	"$WM" $WM_ARGS
+	_rc=$?
+
+	# Best-effort VT restore: switch to text mode and back.
+	if command -v chvt >/dev/null 2>&1; then
+		_vt=$(tty 2>/dev/null | sed 's|/dev/tty||')
+		if [ -n "$_vt" ] && [ "$_vt" -gt 0 ] 2>/dev/null; then
+			chvt "$_vt" 2>/dev/null || true
+		fi
+	fi
+
+	exit "$_rc"
 	;;
 esac
 
+# Nested / headless modes: exec is fine, no VT to restore.
 # shellcheck disable=SC2086
 exec "$WM" $WM_ARGS

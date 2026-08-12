@@ -183,6 +183,8 @@ static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
 
 static struct wl_event_source	*bar_timer;
 static struct wl_event_source	*sigchld_source;
+static struct wl_event_source	*sigint_source;
+static struct wl_event_source	*sigterm_source;
 
 /* --- dmenu search state ---------------------------------------------------- */
 
@@ -199,7 +201,23 @@ static pid_t			 search_pid = -1;
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
 
-/* --- SIGCHLD handler ----------------------------------------------------- */
+/* --- Signal handlers ----------------------------------------------------- */
+
+/*
+ * Handle SIGINT/SIGTERM: terminate the event loop so the cleanup path
+ * (wlr_backend_destroy, wl_display_destroy) runs.  Without this, a
+ * Ctrl-C or kill leaves the VT in graphics mode and DRM master held,
+ * preventing subsequent X server or compositor starts.
+ */
+static int
+sigterm_handler(int signal, void *data)
+{
+	(void)signal;
+	(void)data;
+
+	wl_display_terminate(wl_dpy);
+	return (0);
+}
 
 /*
  * Reap child processes via the event loop instead of signal(SIGCHLD,
@@ -5558,6 +5576,17 @@ main(int argc, char **argv)
 		errx(1, "failed to install SIGCHLD handler");
 
 	/*
+	 * Handle SIGINT/SIGTERM via the event loop so the cleanup path runs
+	 * (VT restore, DRM master release).  Without this, Ctrl-C leaves the
+	 * console in graphics mode and holds the DRM master fd, preventing
+	 * subsequent startx or compositor starts.
+	 */
+	sigint_source = wl_event_loop_add_signal(
+	    wl_display_get_event_loop(wl_dpy), SIGINT, sigterm_handler, NULL);
+	sigterm_source = wl_event_loop_add_signal(
+	    wl_display_get_event_loop(wl_dpy), SIGTERM, sigterm_handler, NULL);
+
+	/*
 	 * Force X11 backend when running under X11.  If WAYLAND_DISPLAY is
 	 * set (e.g. XWayland or a Wayland session), wlroots will try to
 	 * nest inside the host compositor, which triggers assert crashes on
@@ -6087,6 +6116,10 @@ main(int argc, char **argv)
 	/* Cleanup: remove server-level listeners before destroying owners. */
 	if (sigchld_source != NULL)
 		wl_event_source_remove(sigchld_source);
+	if (sigint_source != NULL)
+		wl_event_source_remove(sigint_source);
+	if (sigterm_source != NULL)
+		wl_event_source_remove(sigterm_source);
 	if (bar_timer != NULL)
 		wl_event_source_remove(bar_timer);
 
