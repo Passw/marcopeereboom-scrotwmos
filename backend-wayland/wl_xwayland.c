@@ -383,6 +383,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 						    prev->xwayland_surface,
 						    false);
 					else if (prev->toplevel != NULL &&
+					    prev->toplevel->base != NULL &&
 					    prev->toplevel->base->initialized)
 						wlr_xdg_toplevel_set_activated(
 						    prev->toplevel, false);

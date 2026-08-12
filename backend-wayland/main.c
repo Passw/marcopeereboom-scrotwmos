@@ -1434,6 +1434,9 @@ action_move_step(int dx, int dy)
 
 	w->g.x += dx * step;
 	w->g.y += dy * step;
+	w->g_float.x = w->g.x;
+	w->g_float.y = w->g.y;
+	w->g_float_xy_valid = true;
 	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
 }
 
@@ -1468,6 +1471,7 @@ action_resize_step(int dw, int dh)
 
 	w->g.w = (uint32_t)nw;
 	w->g.h = (uint32_t)nh;
+	w->g_float = w->g;
 
 	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
 	if (ww->is_xwayland) {
@@ -1477,6 +1481,7 @@ action_resize_step(int dw, int dh)
 	    ww->toplevel->base->initialized) {
 		wlr_xdg_toplevel_set_size(ww->toplevel, w->g.w, w->g.h);
 	}
+	border_update(ww, true);
 }
 
 static void
@@ -3847,6 +3852,8 @@ apply_pointer_constraint(double dx, double dy)
 	 */
 	if (wscr.base.focus == NULL)
 		return;
+	if (WL_WIN(wscr.base.focus)->scene_tree == NULL)
+		return;
 	if (!wlr_scene_node_coords(
 	    &WL_WIN(wscr.base.focus)->scene_tree->node, &gx, &gy))
 		return;
@@ -4613,6 +4620,9 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 		if (free_ws == NULL) {
 			warnx("no free workspace for output; skipping");
+			/* Undo layout/scene entries created above. */
+			wlr_scene_output_destroy(sout);
+			wlr_output_layout_remove(output_layout, output);
 			/* r/wlo not yet inserted into rl/outputs lists. */
 			wl_list_remove(&wlo->frame.link);
 			wl_list_remove(&wlo->request_state.link);
