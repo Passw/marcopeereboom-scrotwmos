@@ -641,8 +641,46 @@ bar_font_init(void)
 	} else
 		pixel_size = 14;
 
-	if (FT_Set_Pixel_Sizes(ft_face, 0, (FT_UInt)pixel_size) != 0) {
-		warnx("bar: FreeType set pixel sizes failed");
+	/*
+	 * For scalable fonts (TTF/OTF), FT_Set_Pixel_Sizes works.
+	 * For bitmap-only fonts (Terminus OTB), the font has a fixed
+	 * set of embedded sizes and FT_Set_Pixel_Sizes fails unless
+	 * the exact size is available.  Use FT_Select_Size to pick
+	 * the closest available bitmap strike.
+	 */
+	if (FT_IS_SCALABLE(ft_face)) {
+		if (FT_Set_Pixel_Sizes(ft_face, 0, (FT_UInt)pixel_size) != 0) {
+			warnx("bar: FreeType set pixel sizes failed");
+			FT_Done_Face(ft_face);
+			FT_Done_FreeType(ft_lib);
+			return;
+		}
+	} else if (FT_HAS_FIXED_SIZES(ft_face)) {
+		int	best_idx = 0;
+		int	best_diff = INT_MAX;
+		int	si;
+
+		for (si = 0; si < ft_face->num_fixed_sizes; si++) {
+			int	sz = ft_face->available_sizes[si].height;
+			int	diff = abs(sz - pixel_size);
+			if (diff < best_diff) {
+				best_diff = diff;
+				best_idx = si;
+			}
+		}
+		if (FT_Select_Size(ft_face, best_idx) != 0) {
+			warnx("bar: FT_Select_Size failed for strike %d",
+			    best_idx);
+			FT_Done_Face(ft_face);
+			FT_Done_FreeType(ft_lib);
+			return;
+		}
+		pixel_size =
+		    ft_face->available_sizes[best_idx].height;
+		warnx("bar: bitmap font, selected strike %d (size %d)",
+		    best_idx, pixel_size);
+	} else {
+		warnx("bar: font has no scalable or fixed sizes");
 		FT_Done_Face(ft_face);
 		FT_Done_FreeType(ft_lib);
 		return;

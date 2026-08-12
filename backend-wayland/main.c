@@ -2714,7 +2714,9 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_SCREEN_PREV:		action_rg_prev(); break;
 	case FN_RG_N:			action_rg_n(bp->num - 1); break;
 	case FN_MVRG_N:			action_mvrg_n(bp->num - 1); break;
+	case KF_MVRG_NEXT:
 	case FN_RG_MOVE_NEXT:		action_rg_move_next(); break;
+	case KF_MVRG_PREV:
 	case FN_RG_MOVE_PREV:		action_rg_move_prev(); break;
 	case FN_DUMPWINS:		action_dumpwins(); break;
 	case FN_RESTART:
@@ -3740,10 +3742,30 @@ cursor_motion_abs_handler(struct wl_listener *listener, void *data)
 	process_cursor_motion(event->time_msec);
 }
 
+/*
+ * Convert a Linux BTN_* code to an SWM button number (1-based, X11-style).
+ * BTN_LEFT/RIGHT/MIDDLE map to 1/3/2 respectively.
+ */
+static uint32_t
+linux_button_to_swm(uint32_t btn)
+{
+	switch (btn) {
+	case BTN_LEFT:		return (SWM_BUTTON_1);
+	case BTN_RIGHT:		return (SWM_BUTTON_3);
+	case BTN_MIDDLE:	return (2);
+	default:		return (0);
+	}
+}
+
 static void
 cursor_button_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_button_event	*event = data;
+	struct wlr_keyboard		*kb;
+	struct swm_binding		*bp;
+	uint16_t			 mods;
+	uint32_t			 swm_btn;
+	bool				 handled = false;
 
 	(void)listener;
 
@@ -3757,8 +3779,46 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 		return;
 	}
 
-	wlr_seat_pointer_notify_button(seat, event->time_msec,
-	    event->button, event->state);
+	/*
+	 * Check button bindings on press.  The modifier state comes
+	 * from the keyboard; if no keyboard is active, mods = 0.
+	 */
+	if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		kb = wlr_seat_get_keyboard(seat);
+		mods = (kb != NULL) ?
+		    wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb)) : 0;
+		swm_btn = linux_button_to_swm(event->button);
+
+		if (swm_btn != 0) {
+			/* Try exact mod match first. */
+			bp = binding_lookup(mods, BTNBIND, swm_btn);
+
+			/*
+			 * Fall back to ANYMOD binding if no exact match.
+			 * SWM_MOD_ANY bindings (e.g. click-to-focus) must
+			 * match regardless of held modifiers.
+			 */
+			if (bp == NULL)
+				bp = binding_lookup(SWM_MOD_ANY, BTNBIND,
+				    swm_btn);
+
+			if (bp != NULL) {
+				handled = dispatch_binding(bp);
+
+				/*
+				 * BINDING_F_REPLAY: the click should also
+				 * reach the client (spectrwm replays focus
+				 * clicks so the window gets the press).
+				 */
+				if (bp->flags & BINDING_F_REPLAY)
+					handled = false;
+			}
+		}
+	}
+
+	if (!handled)
+		wlr_seat_pointer_notify_button(seat, event->time_msec,
+		    event->button, event->state);
 }
 
 static void
