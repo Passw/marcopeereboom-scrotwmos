@@ -320,15 +320,15 @@ set_ws_focus(struct swm_workspace *ws, struct swm_win *win)
 	DNPRINTF(SWM_D_FOCUS, "screen:%d ws:%d win:%#lx\n", ws->s->idx,
 	    ws->idx, WINID(win));
 
-	if (win->ws->focus != win) {
+	if (ws->focus != win) {
 		/*
 		 * In spectrwm, update_win_layer() is called here
 		 * to recalculate the stacking layer of the old and new
 		 * focus.  This will become an ops callback once the
 		 * context is threaded through.
 		 */
-		win->ws->focus = win;
-		win->ws->focus_raise = NULL;
+		ws->focus = win;
+		ws->focus_raise = NULL;
 	}
 	set_focus_redirect(win);
 }

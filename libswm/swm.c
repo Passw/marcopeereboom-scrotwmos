@@ -208,6 +208,40 @@ swm_init(struct swm_backend_ops *ops, void *backend_ctx,
 	/* Initialize layout order to match layouts[] default. */
 	layout_order_reset();
 
+	/* Set default stack marks (match spectrwm setup()). */
+	if (stack_mark_vertical == NULL)
+		stack_mark_vertical = strdup("[|]");
+	if (stack_mark_vertical_flip == NULL)
+		stack_mark_vertical_flip = strdup("[>]");
+	if (stack_mark_vertical_center == NULL)
+		stack_mark_vertical_center = strdup("(|)");
+	if (stack_mark_vertical_center_flip == NULL)
+		stack_mark_vertical_center_flip = strdup("(>)");
+	if (stack_mark_horizontal == NULL)
+		stack_mark_horizontal = strdup("[-]");
+	if (stack_mark_horizontal_flip == NULL)
+		stack_mark_horizontal_flip = strdup("[v]");
+	if (stack_mark_horizontal_center == NULL)
+		stack_mark_horizontal_center = strdup("(-)");
+	if (stack_mark_horizontal_center_flip == NULL)
+		stack_mark_horizontal_center_flip = strdup("(v)");
+	if (stack_mark_max == NULL)
+		stack_mark_max = strdup("[ ]");
+	if (stack_mark_floating == NULL)
+		stack_mark_floating = strdup("[~]");
+
+	/* Set default focus marks (match spectrwm setup()). */
+	if (focus_mark_none == NULL)
+		focus_mark_none = strdup("");
+	if (focus_mark_normal == NULL)
+		focus_mark_normal = strdup("");
+	if (focus_mark_floating == NULL)
+		focus_mark_floating = strdup("(f)");
+	if (focus_mark_free == NULL)
+		focus_mark_free = strdup("(*)");
+	if (focus_mark_maximized == NULL)
+		focus_mark_maximized = strdup("(m)");
+
 	return (ctx);
 }
 

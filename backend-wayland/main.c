@@ -1384,6 +1384,8 @@ action_kill_win(void)
 	} else {
 		struct wl_client	*client;
 
+		if (ww->toplevel == NULL || ww->toplevel->base == NULL)
+			return;
 		client = wl_resource_get_client(
 		    ww->toplevel->base->resource);
 		if (client != NULL)
@@ -1453,7 +1455,8 @@ action_resize_step(int dw, int dh)
 	if (ww->is_xwayland) {
 		wlr_xwayland_surface_configure(ww->xwayland_surface,
 		    w->g.x, w->g.y, w->g.w, w->g.h);
-	} else if (ww->toplevel->base->initialized) {
+	} else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
+	    ww->toplevel->base->initialized) {
 		wlr_xdg_toplevel_set_size(ww->toplevel, w->g.w, w->g.h);
 	}
 }
@@ -1557,7 +1560,9 @@ action_ws(int idx)
 				if (prev->is_xwayland)
 					wlr_xwayland_surface_activate(
 					    prev->xwayland_surface, false);
-				else if (prev->toplevel->base->initialized)
+				else if (prev->toplevel != NULL &&
+				    prev->toplevel->base != NULL &&
+				    prev->toplevel->base->initialized)
 					wlr_xdg_toplevel_set_activated(
 					    prev->toplevel, false);
 			}
@@ -1783,6 +1788,9 @@ action_float_toggle(void)
 	w = s->focus;
 	ww = WL_WIN(w);
 
+	if (ww->scene_tree == NULL)
+		return;
+
 	if (ABOVE(w)) {
 		w->ewmh_flags &= ~SWM_F_ABOVE;
 		do_stack();
@@ -1823,8 +1831,13 @@ action_fullscreen_toggle(void)
 
 	if (FULLSCREEN(w)) {
 		w->ewmh_flags &= ~SWM_F_FULLSCREEN;
-		if (!ww->is_xwayland && ww->toplevel->base->initialized)
+		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
+		if (ww->is_xwayland)
+			wlr_xwayland_surface_set_fullscreen(
+			    ww->xwayland_surface, false);
 		/* Move back to tile_tree (below bar). */
 		if (ww->scene_tree != NULL)
 			wlr_scene_node_reparent(&ww->scene_tree->node,
@@ -1838,7 +1851,11 @@ action_fullscreen_toggle(void)
 			wlr_xwayland_surface_configure(
 			    ww->xwayland_surface,
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
-		} else if (ww->toplevel->base->initialized) {
+			wlr_xwayland_surface_set_fullscreen(
+			    ww->xwayland_surface, true);
+		} else if (ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized) {
 			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, true);
 			wlr_xdg_toplevel_set_size(ww->toplevel,
 			    WIDTH(r), HEIGHT(r));
@@ -1875,7 +1892,10 @@ action_maximize_toggle(void)
 
 	if (MAXIMIZED(w)) {
 		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
-		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		if (ww->is_xwayland)
+			wlr_xwayland_surface_set_maximized(
+			    ww->xwayland_surface, false, false);
+		else if (ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
@@ -1888,6 +1908,8 @@ action_maximize_toggle(void)
 			wlr_xwayland_surface_configure(
 			    ww->xwayland_surface,
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
+			wlr_xwayland_surface_set_maximized(
+			    ww->xwayland_surface, true, true);
 		} else if (ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized) {
@@ -1958,7 +1980,8 @@ action_uniconify(void)
 
 	w->ewmh_flags &= ~SWM_F_HIDDEN;
 	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
-	wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+	if (ww->scene_tree != NULL)
+		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
 
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_minimized(
@@ -2139,7 +2162,8 @@ action_uniconify_quick(void)
 	w->ewmh_flags &= ~SWM_F_HIDDEN;
 
 	ww = WL_WIN(w);
-	wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
+	if (ww->scene_tree != NULL)
+		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
 
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_minimized(
@@ -3919,6 +3943,9 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 	 * from the keyboard; if no keyboard is active, mods = 0.
 	 */
 	if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (session_locked())
+			goto passthrough;
+
 		kb = wlr_seat_get_keyboard(seat);
 		mods = (kb != NULL) ?
 		    wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb)) : 0;
@@ -3951,6 +3978,7 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 		}
 	}
 
+passthrough:
 	if (!handled)
 		wlr_seat_pointer_notify_button(seat, event->time_msec,
 		    event->button, event->state);

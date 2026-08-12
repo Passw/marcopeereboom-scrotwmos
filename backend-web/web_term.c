@@ -62,7 +62,7 @@ term_spawn(const char *shell)
 	struct swm_workspace	*ws;
 	struct winsize		 wsz;
 	pid_t			 pid;
-	int			 master;
+	int			 flags, master;
 
 	if (shell == NULL)
 		shell = "/bin/sh";
@@ -121,7 +121,11 @@ term_spawn(const char *shell)
 	ww->outlen = 0;
 
 	/* Set master fd non-blocking. */
-	fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+	flags = fcntl(master, F_GETFL);
+	if (flags == -1)
+		err(1, "fcntl F_GETFL");
+	if (fcntl(master, F_SETFL, flags | O_NONBLOCK) == -1)
+		err(1, "fcntl F_SETFL");
 
 	/* Fill in swm_win base fields. */
 	win->handle = (uint64_t)ww->id;
@@ -342,6 +346,11 @@ term_resize(struct web_win *ww, int cols, int rows)
 
 	if (ww->pty_fd < 0)
 		return;
+
+	if (cols > 65535)
+		cols = 65535;
+	if (rows > 65535)
+		rows = 65535;
 
 	memset(&wsz, 0, sizeof(wsz));
 	wsz.ws_col = cols;

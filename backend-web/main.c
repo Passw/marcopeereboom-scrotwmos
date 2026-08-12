@@ -3096,8 +3096,8 @@ main(int argc, char **argv)
 	while (running) {
 		/* Reap zombies. */
 		if (got_sigchld) {
-			term_reap_children();
 			got_sigchld = 0;
+			term_reap_children();
 		}
 
 		/*

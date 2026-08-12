@@ -368,27 +368,27 @@ lock_new_surface_handler(struct wl_listener *listener, void *data)
 	 */
 	lo = lock_output_find(lock_surface->output);
 	if (lo != NULL) {
-		/*
-		 * Re-use existing lock_output.  Destroy the placeholder
-		 * scene_tree and create a proper subsurface tree for the
-		 * lock surface.
-		 */
-		if (lo->scene_tree != NULL)
-			wlr_scene_node_destroy(&lo->scene_tree->node);
+		struct wlr_scene_tree	*new_tree;
 
+		/*
+		 * Re-use existing lock_output.  Create the new subsurface
+		 * tree BEFORE destroying the old one so that if creation
+		 * fails, the old tree (with its fallback rect) stays in
+		 * place keeping the output covered.
+		 */
 		lo->lock_surface = lock_surface;
-		lo->scene_tree = wlr_scene_subsurface_tree_create(lock_tree,
+		new_tree = wlr_scene_subsurface_tree_create(lock_tree,
 		    lock_surface->surface);
-		if (lo->scene_tree == NULL) {
+		if (new_tree == NULL) {
 			warnx("lock: wlr_scene_subsurface_tree_create failed");
-			wl_list_remove(&lo->surface_map.link);
-			wl_list_remove(&lo->surface_destroy.link);
-			wl_list_remove(&lo->output_destroy.link);
-			wl_list_remove(&lo->link);
-			free(lo);
+			/* Keep old scene_tree + fallback rect in place. */
 			return;
 		}
 
+		if (lo->scene_tree != NULL)
+			wlr_scene_node_destroy(&lo->scene_tree->node);
+
+		lo->scene_tree = new_tree;
 		lo->fallback_rect = NULL;
 	} else {
 		lo = calloc(1, sizeof(*lo));

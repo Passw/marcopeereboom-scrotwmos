@@ -1083,9 +1083,20 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 	int				dx, dy;
 	bool				focused, moving, snapped, inplace;
 
-	xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
-	    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC,
-	    XCB_WINDOW_NONE, cursors[XC_FLEUR].cid, XCB_CURRENT_TIME);
+	{
+		xcb_grab_pointer_cookie_t	pc;
+		xcb_grab_pointer_reply_t	*pr;
+
+		pc = xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
+		    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC,
+		    XCB_WINDOW_NONE, cursors[XC_FLEUR].cid, XCB_CURRENT_TIME);
+		pr = xcb_grab_pointer_reply(conn, pc, NULL);
+		if (pr == NULL || pr->status != XCB_GRAB_STATUS_SUCCESS) {
+			free(pr);
+			return;
+		}
+		free(pr);
+	}
 
 	/* Release keyboard freeze if called via keybind. */
 	if (bp->type == KEYBIND)
@@ -1361,9 +1372,20 @@ resize_win_pointer(struct swm_win *win, struct swm_binding *bp,
 			break;
 		}
 
-	xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
-	    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_WINDOW_NONE, cursor,
-	    XCB_CURRENT_TIME);
+	{
+		xcb_grab_pointer_cookie_t	pc;
+		xcb_grab_pointer_reply_t	*pr;
+
+		pc = xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
+		    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_WINDOW_NONE,
+		    cursor, XCB_CURRENT_TIME);
+		pr = xcb_grab_pointer_reply(conn, pc, NULL);
+		if (pr == NULL || pr->status != XCB_GRAB_STATUS_SUCCESS) {
+			free(pr);
+			return;
+		}
+		free(pr);
+	}
 
 	/* Release keyboard freeze if called via keybind. */
 	if (bp->type == KEYBIND)
@@ -1627,7 +1649,10 @@ resize_win(struct swm_win *win, struct swm_binding *bp,
 
 	switch (opt) {
 	case SWM_ARG_ID_WIDTHSHRINK:
-		WIDTH(win) -= resize_step;
+		if (WIDTH(win) > (uint32_t)resize_step)
+			WIDTH(win) -= resize_step;
+		else
+			WIDTH(win) = 1;
 		step = true;
 		break;
 	case SWM_ARG_ID_WIDTHGROW:
@@ -1635,7 +1660,10 @@ resize_win(struct swm_win *win, struct swm_binding *bp,
 		step = true;
 		break;
 	case SWM_ARG_ID_HEIGHTSHRINK:
-		HEIGHT(win) -= resize_step;
+		if (HEIGHT(win) > (uint32_t)resize_step)
+			HEIGHT(win) -= resize_step;
+		else
+			HEIGHT(win) = 1;
 		step = true;
 		break;
 	case SWM_ARG_ID_HEIGHTGROW:
@@ -1731,8 +1759,16 @@ spawn_custom(struct swm_screen *s, union swm_arg *args, const char *spawn_name)
 	if (!(flags & SWM_SPAWN_NOSPAWNWS))
 		flags |= SWM_SPAWN_WS;
 
-	if (fork() == 0)
-		spawn(wsid, &a, flags);
+	{
+		pid_t	pid;
+
+		pid = fork();
+		if (pid == -1) {
+			warn("spawn_custom: fork");
+		} else if (pid == 0) {
+			spawn(wsid, &a, flags);
+		}
+	}
 
 	for (i = 0; i < spawn_argc; i++)
 		free(real_args[i]);
@@ -2083,7 +2119,7 @@ emptyws(struct swm_screen *s, union swm_arg *args, int flags)
 		if (TAILQ_EMPTY(&ws->winlist))
 			break;
 	}
-	if (ws == NULL) {
+	if (i >= workspace_limit) {
 		DNPRINTF(SWM_D_FOCUS, "no empty ws.\n");
 		return;
 	}
@@ -2957,7 +2993,7 @@ wkill(struct swm_screen *s, union swm_arg *args, int flags)
 		xcb_kill_client(conn, X11_WIN(s->focus)->id);
 	else
 		if (s->focus->can_delete)
-			client_msg(s->focus, a_delete, 0);
+			client_msg(s->focus, a_delete, event_time);
 
 	xcb_flush(conn);
 }

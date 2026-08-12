@@ -601,7 +601,8 @@ main(int argc, char *argv[])
 		case XCB_MAPPING_NOTIFY:
 			mne = (xcb_mapping_notify_event_t *)evt;
 			if (mne->request == XCB_MAPPING_KEYBOARD)
-				xcb_refresh_keyboard_mapping(syms, mne);
+				if (syms != NULL)
+					xcb_refresh_keyboard_mapping(syms, mne);
 			break;
 		case 0:
 			if (swm_debug & SWM_D_EVENT)
@@ -1556,7 +1557,7 @@ clientmessage(xcb_client_message_event_t *e)
 		}
 	} else if (e->type == ewmh[_NET_CLOSE_WINDOW].atom) {
 		if (win->can_delete)
-			client_msg(win, a_delete, 0);
+			client_msg(win, a_delete, event_time);
 		else
 			xcb_kill_client(conn, X11_WIN(win)->id);
 		xcb_flush(conn);
@@ -2835,8 +2836,10 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 			close(fd);
 	}
 
-	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
-		err(1, "could not reset SIGPIPE");
+	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
+		warn("could not reset SIGPIPE");
+		_exit(1);
+	}
 
 	execvp(a->argv[0], a->argv);
 	warn("spawn: execvp %s", a->argv[0]);

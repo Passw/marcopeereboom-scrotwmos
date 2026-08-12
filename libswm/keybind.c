@@ -240,11 +240,40 @@ void
 update_modkey(uint16_t mod)
 {
 	struct swm_binding		*bp;
+	struct swm_binding		**affected;
+	int				 count, i;
 
-	/* Replace all instances of the old mod key. */
+	/*
+	 * Modifying bp->mod in-place corrupts the RB tree because mod is
+	 * part of the comparison key.  Collect affected bindings, remove
+	 * them, update mod, and reinsert.
+	 */
+	count = 0;
 	RB_FOREACH(bp, swm_binding_tree, &bindings)
 		if (bp->mod & mod_key)
-			bp->mod = (bp->mod & ~mod_key) | mod;
+			count++;
+
+	if (count > 0) {
+		affected = reallocarray(NULL, count, sizeof(*affected));
+		if (affected == NULL)
+			err(1, "update_modkey: reallocarray");
+
+		i = 0;
+		RB_FOREACH(bp, swm_binding_tree, &bindings)
+			if (bp->mod & mod_key)
+				affected[i++] = bp;
+
+		for (i = 0; i < count; i++) {
+			RB_REMOVE(swm_binding_tree, &bindings, affected[i]);
+			affected[i]->mod = (affected[i]->mod & ~mod_key) | mod;
+		}
+		for (i = 0; i < count; i++) {
+			if (RB_INSERT(swm_binding_tree, &bindings, affected[i]))
+				errx(1, "update_modkey: RB_INSERT duplicate");
+		}
+		free(affected);
+	}
+
 	mod_key = mod;
 }
 

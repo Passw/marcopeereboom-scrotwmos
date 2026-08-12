@@ -695,8 +695,12 @@ ewmh_update_client_list(struct swm_screen *s)
 
 	DNPRINTF(SWM_D_PROP, "win count: %d\n", s->managed_count);
 
-	if (s->managed_count == 0)
+	if (s->managed_count == 0) {
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE,
+		    X11_SCREEN(s)->root, ewmh[_NET_CLIENT_LIST].atom,
+		    XCB_ATOM_WINDOW, 32, 0, NULL);
 		return;
+	}
 
 	wins = calloc(s->managed_count, sizeof(*wins));
 	if (wins == NULL)
@@ -722,8 +726,13 @@ ewmh_update_client_list_stacking(struct swm_screen *s)
 
 	DNPRINTF(SWM_D_PROP, "win count: %d\n", s->managed_count);
 
-	if (s->managed_count == 0)
+	if (s->managed_count == 0) {
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE,
+		    X11_SCREEN(s)->root,
+		    ewmh[_NET_CLIENT_LIST_STACKING].atom,
+		    XCB_ATOM_WINDOW, 32, 0, NULL);
 		return;
+	}
 
 	wins = calloc(s->managed_count, sizeof(*wins));
 	if (wins == NULL)

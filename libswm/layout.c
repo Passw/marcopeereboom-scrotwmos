@@ -96,8 +96,12 @@ constrain_window(struct swm_win *win, struct swm_geometry *b, uint32_t *opts)
 	}
 
 	if ((*opts & SWM_CW_LEFT) && X(win) < b->x) {
-		if (*opts & SWM_CW_RESIZABLE)
-			WIDTH(win) -= b->x - X(win);
+		if (*opts & SWM_CW_RESIZABLE) {
+			if ((uint32_t)(b->x - X(win)) >= WIDTH(win))
+				WIDTH(win) = 1;
+			else
+				WIDTH(win) -= (b->x - X(win));
+		}
 
 		X(win) = b->x;
 	}
@@ -110,8 +114,12 @@ constrain_window(struct swm_win *win, struct swm_geometry *b, uint32_t *opts)
 	}
 
 	if ((*opts & SWM_CW_TOP) && Y(win) < b->y) {
-		if (*opts & SWM_CW_RESIZABLE)
-			HEIGHT(win) -= b->y - Y(win);
+		if (*opts & SWM_CW_RESIZABLE) {
+			if ((uint32_t)(b->y - Y(win)) >= HEIGHT(win))
+				HEIGHT(win) = 1;
+			else
+				HEIGHT(win) -= (b->y - Y(win));
+		}
 
 		Y(win) = b->y;
 	}
@@ -548,7 +556,11 @@ stack_column(struct swm_geometry *g, struct swm_win *fwin, int count, bool rot)
 
 		boff = w->bordered ? 2 * border_width : 0;
 		if (h_inc > 1) {
-			sh_remain = (cell.h - boff - h_base) % h_inc;
+			int avail = (int)cell.h - boff - h_base;
+			if (avail > 0)
+				sh_remain = avail % h_inc;
+			else
+				sh_remain = 0;
 			missing = h_inc - sh_remain;
 			if (missing <= hrem || i == 0) {
 				hrem -= missing;

@@ -291,7 +291,7 @@ unescape_value(const char *value)
 			double_quoted = !double_quoted;
 		else if (*vp == '\\' && ((single_quoted && *(vp + 1) == '\'') ||
 		    (double_quoted && *(vp + 1) == '\"') ||
-		    (!single_quoted && !double_quoted)))
+		    (!single_quoted && !double_quoted && *(vp + 1) != '\0')))
 			*rp++ = *(++vp);
 		else
 			*rp++ = *vp;

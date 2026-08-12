@@ -1034,6 +1034,9 @@ get_wm_protocols(struct swm_win *win)
 	int				i;
 	xcb_icccm_get_wm_protocols_reply_t	wpr;
 
+	win->take_focus = false;
+	win->can_delete = false;
+
 	if (xcb_icccm_get_wm_protocols_reply(conn,
 	    xcb_icccm_get_wm_protocols(conn, xw->id, a_prot),
 	    &wpr, NULL)) {

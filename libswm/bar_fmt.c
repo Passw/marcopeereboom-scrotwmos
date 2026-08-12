@@ -674,9 +674,14 @@ bar_replace_action(char *fmt, char *fmtact, struct swm_region *r, size_t sz)
 				break;
 		} else {
 			/* Copy '+' and the next character */
+			if (off >= sz - 1)
+				break;
 			fmtact[off++] = *fmt++;
-			if (*fmt != '\0')
+			if (*fmt != '\0') {
+				if (off >= sz - 1)
+					break;
 				fmtact[off++] = *fmt++;
+			}
 		}
 	}
 
