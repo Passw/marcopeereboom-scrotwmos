@@ -3507,7 +3507,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	struct wlr_keyboard		*kb;
 	const xkb_keysym_t		*syms;
 	uint16_t			 mods;
-	int				 nsyms, i;
+	int				 nsyms;
 	bool				 handled = false;
 
 	wlkb = wl_container_of(listener, wlkb, key);
@@ -3542,46 +3542,73 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		goto forward;
 	key_set_pressed(event->keycode, true);
 
-	/* Translate evdev keycode to xkb keysyms. */
+	/*
+	 * Get the unshifted (layout-level-0) keysym for binding lookup.
+	 * xkb_state_key_get_syms() returns the shifted keysym (e.g.,
+	 * Shift+1 yields '!' / 0x0021), but bindings are registered
+	 * with the base keysym ('1' / 0x0031) plus MODSHIFT.  The X11
+	 * backend uses xcb column 0 for the same effect.
+	 *
+	 * We get both: the shifted syms (for forwarding to clients)
+	 * and the base keysym (for binding lookup).
+	 */
 	nsyms = xkb_state_key_get_syms(kb->xkb_state,
 	    event->keycode + EVDEV_XKB_OFFSET, &syms);
 	mods = wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb));
 
-	for (i = 0; i < nsyms; i++) {
+	{
 		struct swm_binding	*bp;
-		xkb_keysym_t		 ks;
+		const xkb_keysym_t	*base_syms;
+		xkb_keysym_t		 base_sym;
+		int			 nbase;
 
 		/*
-		 * Normalize to lowercase so Shift+letter bindings work.
-		 * xkb_state_key_get_syms returns shifted keysyms (e.g.,
-		 * Shift+q yields Q/0x0051), but bindings are registered
-		 * with the base keysym (q/0x0071) plus MODSHIFT.  The
-		 * X11 backend uses xcb column 0 for the same effect.
+		 * Get keysym at layout 0, level 0 (no modifiers).
+		 * This undoes Shift for numbers/punctuation (! → 1)
+		 * and gives us the base key, matching XCB column 0.
 		 */
-		ks = xkb_keysym_to_lower(syms[i]);
-		bp = binding_lookup(mods, KEYBIND, (uint32_t)ks);
+		nbase = xkb_keymap_key_get_syms_by_level(
+		    xkb_state_get_keymap(kb->xkb_state),
+		    event->keycode + EVDEV_XKB_OFFSET,
+		    0, 0, &base_syms);
+		if (nbase == 1)
+			base_sym = xkb_keysym_to_lower(base_syms[0]);
+		else if (nsyms > 0)
+			base_sym = xkb_keysym_to_lower(syms[0]);
+		else
+			base_sym = XKB_KEY_NoSymbol;
+
+		bp = binding_lookup(mods, KEYBIND, (uint32_t)base_sym);
 
 		DNPRINTF(SWM_D_KEY, "keycode: %u, keysym: 0x%04x, "
-		    "lower: 0x%04x, mods: 0x%04x, binding: %s\n",
-		    event->keycode, syms[i], ks, mods,
-		    bp ? actions[bp->action].name : "(none)");
+		    "base: 0x%04x, mods: 0x%04x, binding: %s\n",
+		    event->keycode, nsyms > 0 ? syms[0] : 0, base_sym,
+		    mods, bp ? actions[bp->action].name : "(none)");
 
-		if (bp != NULL) {
+		if (bp != NULL)
 			handled = dispatch_binding(bp);
-			if (handled)
-				break;
-		}
 	}
 
 	/* Cancel interactive grab on cancel_key press (default: Escape). */
 	if (!handled && grab_mode != CURSOR_NORMAL) {
-		for (i = 0; i < nsyms; i++) {
-			if ((uint32_t)xkb_keysym_to_lower(syms[i]) ==
-			    cancel_key) {
-				end_interactive();
-				handled = true;
-				break;
-			}
+		const xkb_keysym_t	*base_syms;
+		xkb_keysym_t		 base_sym;
+		int			 nbase;
+
+		nbase = xkb_keymap_key_get_syms_by_level(
+		    xkb_state_get_keymap(kb->xkb_state),
+		    event->keycode + EVDEV_XKB_OFFSET,
+		    0, 0, &base_syms);
+		if (nbase == 1)
+			base_sym = xkb_keysym_to_lower(base_syms[0]);
+		else if (nsyms > 0)
+			base_sym = xkb_keysym_to_lower(syms[0]);
+		else
+			base_sym = XKB_KEY_NoSymbol;
+
+		if ((uint32_t)base_sym == cancel_key) {
+			end_interactive();
+			handled = true;
 		}
 	}
 
@@ -5977,9 +6004,27 @@ main(int argc, char **argv)
 #undef SETMARK
 	}
 
-	/* Default spawn programs (Wayland-native terminal). */
+	/* Default spawn programs (Wayland-native equivalents). */
 	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "menu",
+	    "wmenu-run", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "lock",
+	    "swaylock", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "search",
+	    "wmenu", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "name_workspace",
+	    "wmenu", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "screenshot_all",
+	    "grim", 0, NULL);
+	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_all", "optional", 0,
+	    NULL);
+	setconfspawn(SWM_ASOP_BASIC, "screenshot_wind",
+	    "grim -g \"$(slurp)\"", 0, NULL);
+	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_wind", "optional", 0,
+	    NULL);
+	setconfspawn(SWM_ASOP_BASIC, "initscr", "initscreen.sh", 0, NULL);
+	setconfspawnflags(SWM_ASOP_BASIC, "initscr", "optional", 0, NULL);
 
 	/* Initialize bar version text (used by +V in bar_format). */
 	{
