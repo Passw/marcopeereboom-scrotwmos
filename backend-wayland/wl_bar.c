@@ -206,6 +206,8 @@ utf8_decode(const unsigned char *p, uint32_t *cp)
 	if ((p[0] & 0xe0) == 0xc0 && (p[1] & 0xc0) == 0x80) {
 		*cp = ((uint32_t)(p[0] & 0x1f) << 6) |
 		    (uint32_t)(p[1] & 0x3f);
+		if (*cp < 0x80)
+			goto bad;	/* overlong */
 		return (2);
 	}
 	if ((p[0] & 0xf0) == 0xe0 && (p[1] & 0xc0) == 0x80 &&
@@ -213,6 +215,8 @@ utf8_decode(const unsigned char *p, uint32_t *cp)
 		*cp = ((uint32_t)(p[0] & 0x0f) << 12) |
 		    ((uint32_t)(p[1] & 0x3f) << 6) |
 		    (uint32_t)(p[2] & 0x3f);
+		if (*cp < 0x800 || (*cp >= 0xd800 && *cp <= 0xdfff))
+			goto bad;	/* overlong or surrogate */
 		return (3);
 	}
 	if ((p[0] & 0xf8) == 0xf0 && (p[1] & 0xc0) == 0x80 &&
@@ -221,8 +225,11 @@ utf8_decode(const unsigned char *p, uint32_t *cp)
 		    ((uint32_t)(p[1] & 0x3f) << 12) |
 		    ((uint32_t)(p[2] & 0x3f) << 6) |
 		    (uint32_t)(p[3] & 0x3f);
+		if (*cp < 0x10000 || *cp > 0x10ffff)
+			goto bad;	/* overlong or out of range */
 		return (4);
 	}
+bad:
 	*cp = 0xfffd;
 	return (1);
 }
@@ -692,6 +699,10 @@ bar_font_init(void)
 			warnx("bar: FreeType set pixel sizes failed");
 			FT_Done_Face(ft_face);
 			FT_Done_FreeType(ft_lib);
+			if (fc_inited) {
+				FcFini();
+				fc_inited = false;
+			}
 			return;
 		}
 	} else if (FT_HAS_FIXED_SIZES(ft_face)) {
@@ -712,6 +723,10 @@ bar_font_init(void)
 			    best_idx);
 			FT_Done_Face(ft_face);
 			FT_Done_FreeType(ft_lib);
+			if (fc_inited) {
+				FcFini();
+				fc_inited = false;
+			}
 			return;
 		}
 		pixel_size =
@@ -722,6 +737,10 @@ bar_font_init(void)
 		warnx("bar: font has no scalable or fixed sizes");
 		FT_Done_Face(ft_face);
 		FT_Done_FreeType(ft_lib);
+		if (fc_inited) {
+			FcFini();
+			fc_inited = false;
+		}
 		return;
 	}
 

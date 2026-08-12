@@ -49,7 +49,7 @@ struct wlr_xwayland		*xwayland;
 static struct wl_listener	 xwayland_ready_listener;
 static struct wl_listener	 xwayland_new_surface_listener;
 
-static uint64_t			 xw_next_handle = 0x10000;
+static uint64_t			 xw_next_handle = 0x80000000;
 
 /* --- Forward declarations ------------------------------------------------ */
 
@@ -351,8 +351,10 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	if (xsurface->override_redirect) {
 		ww->scene_tree = wlr_scene_subsurface_tree_create(
 		    or_tree, xsurface->surface);
-		if (ww->scene_tree == NULL)
+		if (ww->scene_tree == NULL) {
+			ww->w.mapped = false;
 			return;
+		}
 		ww->scene_tree->node.data = ww;
 		wlr_scene_node_set_position(&ww->scene_tree->node,
 		    xsurface->x, xsurface->y);
@@ -410,6 +412,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 
 	if (s->r == NULL || s->r->ws == NULL) {
 		warnx("xwayland surface mapped with no active output");
+		ww->w.mapped = false;
 		return;
 	}
 
@@ -452,6 +455,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		s->managed_count--;
 		ww->w.ws = NULL;
 		ww->w.mapped = false;
+		do_stack();
 		return;
 	}
 	ww->scene_tree->node.data = ww;
@@ -571,11 +575,18 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	 */
 	if (ww->w.ws != NULL) {
 		if (s->focus == &ww->w) {
-			s->focus = NULL;
-			deactivate_constraint();
-			deactivate_kb_shortcuts_inhibitor();
-			relay_handle_focus_change(NULL);
-			wlr_seat_keyboard_notify_clear_focus(seat);
+			struct swm_win	*next;
+
+			next = get_focus_other(&ww->w);
+			if (next != NULL)
+				focus_view(WL_WIN(next));
+			else {
+				s->focus = NULL;
+				deactivate_constraint();
+				deactivate_kb_shortcuts_inhibitor();
+				relay_handle_focus_change(NULL);
+				wlr_seat_keyboard_notify_clear_focus(seat);
+			}
 		}
 		if (HIDDEN(&ww->w))
 			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
@@ -911,13 +922,15 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 			wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 		}
 
-		/* Disable borders on override-redirect windows. */
+		/* Destroy borders on override-redirect windows. */
 		{
 			int	i;
 			for (i = 0; i < 4; i++) {
-				if (ww->border[i] != NULL)
-					wlr_scene_node_set_enabled(
-					    &ww->border[i]->node, false);
+				if (ww->border[i] != NULL) {
+					wlr_scene_node_destroy(
+					    &ww->border[i]->node);
+					ww->border[i] = NULL;
+				}
 			}
 		}
 
@@ -938,6 +951,8 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		ww->w.s = s;
 
 		/* Refresh type, input model, and quirks from current state. */
+		ww->w.type = xwayland_win_type(xsurface);
+		xwayland_set_input_model(ww, xsurface);
 		apply_win_quirks(&ww->w);
 		if (xwayland_should_float(xsurface)) {
 			ww->w.quirks |= SWM_Q_FLOAT;

@@ -217,8 +217,8 @@ run_deferred_autoruns(void)
 		free(argv);
 
 		/*
-		 * SIGCHLD is SIG_IGN so children are auto-reaped.
-		 * No PID tracking needed.
+		 * SIGCHLD is handled by the event loop handler; children
+		 * are reaped there.  No PID tracking needed here.
 		 */
 		(void)pid;
 
@@ -404,7 +404,7 @@ static const struct {
 	{ "black",		0x00, 0x00, 0x00 },
 	{ "white",		0xff, 0xff, 0xff },
 	{ "red",		0xff, 0x00, 0x00 },
-	{ "green",		0x00, 0xff, 0x00 },
+	{ "green",		0x00, 0x80, 0x00 },
 	{ "blue",		0x00, 0x00, 0xff },
 	{ "cyan",		0x00, 0xff, 0xff },
 	{ "magenta",		0xff, 0x00, 0xff },
@@ -427,9 +427,9 @@ static const struct {
 	{ "slategray",		0x70, 0x80, 0x90 },
 	{ "slategrey",		0x70, 0x80, 0x90 },
 	{ "navy",		0x00, 0x00, 0x80 },
-	{ "maroon",		0x80, 0x00, 0x00 },
+	{ "maroon",		0xb0, 0x30, 0x60 },
 	{ "olive",		0x80, 0x80, 0x00 },
-	{ "purple",		0x80, 0x00, 0x80 },
+	{ "purple",		0xa0, 0x20, 0xf0 },
 	{ "brown",		0xa5, 0x2a, 0x2a },
 	{ "coral",		0xff, 0x7f, 0x50 },
 	{ "gold",		0xff, 0xd7, 0x00 },
@@ -483,6 +483,8 @@ parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
 				p++;
 			}
 		}
+		if (*p != '\0')
+			return (1);
 		*r = comp[0];
 		*g = comp[1];
 		*b = comp[2];
@@ -491,6 +493,8 @@ parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
 
 	if (val[0] == '#' &&
 	    sscanf(val + 1, "%2x%2x%2x", &rr, &gg, &bb) == 3) {
+		if (val[7] != '\0')
+			return (1);
 		*r = (uint8_t)rr;
 		*g = (uint8_t)gg;
 		*b = (uint8_t)bb;

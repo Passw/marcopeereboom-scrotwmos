@@ -112,6 +112,8 @@ struct wl_win {
 	/* XDG-only listeners. */
 	struct wl_listener	request_fullscreen;
 	struct wl_listener	request_maximize;
+	struct wl_listener	request_move;
+	struct wl_listener	request_resize;
 
 	/* Property-change listeners (XDG and XWayland, different cbs). */
 	struct wl_listener	set_title;
@@ -232,6 +234,7 @@ void	xwayland_cleanup(void);
 void	layer_setup(struct wl_display *);
 void	layer_cleanup(void);
 void	layer_arrange_all(void);
+void	layer_close_for_output(struct wlr_output *);
 
 /* --- wl_lock.c ----------------------------------------------------------- */
 

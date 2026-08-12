@@ -436,19 +436,41 @@ layer_setup(struct wl_display *display)
 	wl_list_init(&layer_surface_list);
 
 	layer_shell = wlr_layer_shell_v1_create(display, 4);
-	if (layer_shell == NULL) {
-		warnx("wlr_layer_shell_v1_create failed");
-		return;
-	}
+	if (layer_shell == NULL)
+		errx(1, "wlr_layer_shell_v1_create failed");
 
 	new_layer_surface_listener.notify = new_layer_surface_handler;
 	wl_signal_add(&layer_shell->events.new_surface,
 	    &new_layer_surface_listener);
 }
 
+/*
+ * Close all layer surfaces bound to a dying output.
+ * Called from output_destroy_handler in main.c BEFORE the output is freed.
+ * Destroying the wlr_layer_surface triggers the destroy listener, which
+ * removes the layer_surface from our list and frees it.
+ */
+void
+layer_close_for_output(struct wlr_output *output)
+{
+	struct layer_surface	*ls, *tmp;
+
+	wl_list_for_each_safe(ls, tmp, &layer_surface_list, link) {
+		if (ls->wlr_layer_surface->output == output)
+			wlr_layer_surface_v1_destroy(ls->wlr_layer_surface);
+	}
+}
+
 void
 layer_cleanup(void)
 {
+	struct layer_surface	*ls, *tmp;
+
+	/* Destroy any surviving layer surfaces. */
+	wl_list_for_each_safe(ls, tmp, &layer_surface_list, link) {
+		wlr_layer_surface_v1_destroy(ls->wlr_layer_surface);
+	}
+
 	if (layer_shell != NULL) {
 		wl_list_remove(&new_layer_surface_listener.link);
 		layer_shell = NULL;

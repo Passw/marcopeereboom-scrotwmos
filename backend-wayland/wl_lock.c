@@ -483,6 +483,10 @@ lock_unlock_handler(struct wl_listener *listener, void *data)
 
 	/* Restore normal stacking and focus. */
 	do_stack();
+
+	/* Restore keyboard focus to the previously focused window. */
+	if (wscr.base.focus != NULL)
+		focus_view(WL_WIN(wscr.base.focus));
 }
 
 static void

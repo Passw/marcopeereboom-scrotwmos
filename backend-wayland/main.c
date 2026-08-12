@@ -339,8 +339,10 @@ border_create(struct wl_win *ww)
 	for (i = 0; i < 4; i++) {
 		ww->border[i] = wlr_scene_rect_create(ww->scene_tree,
 		    1, 1, color);
-		if (ww->border[i] == NULL)
+		if (ww->border[i] == NULL) {
+			warnx("border_create: wlr_scene_rect_create failed");
 			continue;
+		}
 		/* Lower borders below window surface. */
 		wlr_scene_node_lower_to_bottom(&ww->border[i]->node);
 	}
@@ -544,6 +546,8 @@ constraint_commit_handler(struct wl_listener *listener, void *data)
 	 */
 	if (wscr.base.focus == NULL)
 		return;
+	if (WL_WIN(wscr.base.focus)->scene_tree == NULL)
+		return;
 	if (!wlr_scene_node_coords(
 	    &WL_WIN(wscr.base.focus)->scene_tree->node, &gx, &gy))
 		return;
@@ -557,7 +561,8 @@ constraint_commit_handler(struct wl_listener *listener, void *data)
 	clamp_to_region(&region, &sx, &sy);
 	pixman_region32_fini(&region);
 
-	wlr_cursor_warp(cursor, NULL, gx + sx, gy + sy);
+	if (!wlr_cursor_warp(cursor, NULL, gx + sx, gy + sy))
+		return;
 }
 
 /*
@@ -656,7 +661,9 @@ focus_view(struct wl_win *ww)
 			if (prev->is_xwayland)
 				wlr_xwayland_surface_activate(
 				    prev->xwayland_surface, false);
-			else if (prev->toplevel->base->initialized)
+			else if (prev->toplevel != NULL &&
+			    prev->toplevel->base != NULL &&
+			    prev->toplevel->base->initialized)
 				wlr_xdg_toplevel_set_activated(prev->toplevel,
 				    false);
 		}
@@ -689,7 +696,8 @@ focus_view(struct wl_win *ww)
 
 	if (ww->is_xwayland)
 		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
-	else if (ww->toplevel->base->initialized)
+	else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
+	    ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_activated(ww->toplevel, true);
 
 	if (ww->ftl_handle != NULL)
@@ -767,7 +775,9 @@ do_stack(void)
 				wlr_xwayland_surface_configure(
 				    ww->xwayland_surface,
 				    w->g.x, w->g.y, w->g.w, w->g.h);
-			} else if (ww->toplevel->base->initialized) {
+			} else if (ww->toplevel != NULL &&
+			    ww->toplevel->base != NULL &&
+			    ww->toplevel->base->initialized) {
 				wlr_xdg_toplevel_set_size(ww->toplevel,
 				    w->g.w, w->g.h);
 				wlr_xdg_toplevel_set_tiled(ww->toplevel,
@@ -803,7 +813,9 @@ begin_interactive_move(void)
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
-		if (!ww->is_xwayland && ww->toplevel->base->initialized)
+		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
@@ -837,7 +849,9 @@ begin_interactive_resize(void)
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
-		if (!ww->is_xwayland && ww->toplevel->base->initialized)
+		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
@@ -898,14 +912,15 @@ process_move(void)
 	nx = grab_geo.x + (int)(cursor->x - grab_x);
 	ny = grab_geo.y + (int)(cursor->y - grab_y);
 
-	w->g.x = (int16_t)nx;
-	w->g.y = (int16_t)ny;
+	w->g.x = nx;
+	w->g.y = ny;
 	w->g_float.x = w->g.x;
 	w->g_float.y = w->g.y;
 	w->g_float_xy_valid = true;
 
 	wlr_scene_node_set_position(&grab_win->scene_tree->node,
 	    w->g.x, w->g.y);
+	border_update(grab_win, true);
 }
 
 /*
@@ -954,10 +969,10 @@ process_resize(void)
 		nh = MIN_WIN_SIZE;
 	}
 
-	w->g.x = (int16_t)nx;
-	w->g.y = (int16_t)ny;
-	w->g.w = (uint16_t)nw;
-	w->g.h = (uint16_t)nh;
+	w->g.x = nx;
+	w->g.y = ny;
+	w->g.w = (uint32_t)nw;
+	w->g.h = (uint32_t)nh;
 	w->g_float = w->g;
 
 	wlr_scene_node_set_position(&grab_win->scene_tree->node,
@@ -967,10 +982,14 @@ process_resize(void)
 		wlr_xwayland_surface_configure(
 		    grab_win->xwayland_surface,
 		    w->g.x, w->g.y, w->g.w, w->g.h);
-	} else if (grab_win->toplevel->base->initialized) {
+	} else if (grab_win->toplevel != NULL &&
+	    grab_win->toplevel->base != NULL &&
+	    grab_win->toplevel->base->initialized) {
 		wlr_xdg_toplevel_set_size(grab_win->toplevel,
 		    w->g.w, w->g.h);
 	}
+
+	border_update(grab_win, true);
 }
 
 /*
@@ -1064,7 +1083,11 @@ action_swap_main(void)
 	if (head == NULL || head == cur)
 		return;
 
-	/* Swap positions in TAILQ. */
+	/*
+	 * Move focused window to the head of the winlist (master position).
+	 * The previous master drops to the position after the new master,
+	 * matching spectrwm behavior.
+	 */
 	TAILQ_REMOVE(&s->r->ws->winlist, cur, entry);
 	TAILQ_INSERT_HEAD(&s->r->ws->winlist, cur, entry);
 
@@ -1168,7 +1191,8 @@ action_master_grow(void)
 	struct swm_screen	*s = &wscr.base;
 
 	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL)
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
 		return;
 	s->r->ws->cur_layout->l_config(s->r->ws,
 	    SWM_ARG_ID_MASTERGROW);
@@ -1181,7 +1205,8 @@ action_master_shrink(void)
 	struct swm_screen	*s = &wscr.base;
 
 	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL)
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
 		return;
 	s->r->ws->cur_layout->l_config(s->r->ws,
 	    SWM_ARG_ID_MASTERSHRINK);
@@ -1194,7 +1219,8 @@ action_master_add(void)
 	struct swm_screen	*s = &wscr.base;
 
 	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL)
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
 		return;
 	s->r->ws->cur_layout->l_config(s->r->ws,
 	    SWM_ARG_ID_MASTERADD);
@@ -1207,7 +1233,8 @@ action_master_del(void)
 	struct swm_screen	*s = &wscr.base;
 
 	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL)
+	    s->r->ws->cur_layout == NULL ||
+	    s->r->ws->cur_layout->l_config == NULL)
 		return;
 	s->r->ws->cur_layout->l_config(s->r->ws,
 	    SWM_ARG_ID_MASTERDEL);
@@ -1248,8 +1275,13 @@ action_prior_layout(void)
 		return;
 
 	ws = s->r->ws;
-	if (ws->prev_layout != NULL)
+	if (ws->prev_layout != NULL) {
+		struct swm_layout	*tmp;
+
+		tmp = ws->cur_layout;
 		ws->cur_layout = ws->prev_layout;
+		ws->prev_layout = tmp;
+	}
 	do_stack();
 }
 
@@ -1376,6 +1408,8 @@ action_move_step(int dx, int dy)
 		return;
 
 	ww = WL_WIN(w);
+	if (ww->scene_tree == NULL)
+		return;
 	step = move_step > 0 ? move_step : 10;
 
 	w->g.x += dx * step;
@@ -1400,6 +1434,8 @@ action_resize_step(int dw, int dh)
 		return;
 
 	ww = WL_WIN(w);
+	if (ww->scene_tree == NULL)
+		return;
 	step = resize_step > 0 ? resize_step : 10;
 
 	nw = (int)w->g.w + dw * step;
@@ -1410,8 +1446,8 @@ action_resize_step(int dw, int dh)
 	if (nh < MIN_WIN_SIZE)
 		nh = MIN_WIN_SIZE;
 
-	w->g.w = (uint16_t)nw;
-	w->g.h = (uint16_t)nh;
+	w->g.w = (uint32_t)nw;
+	w->g.h = (uint32_t)nh;
 
 	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
 	if (ww->is_xwayland) {
@@ -1574,7 +1610,8 @@ action_mvws(int idx)
 	TAILQ_INSERT_TAIL(&s->priority, w, priority_entry);
 
 	/* Hide the moved window (not on current workspace). */
-	wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node, false);
+	if (WL_WIN(w)->scene_tree != NULL)
+		wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node, false);
 
 	/* Re-focus and retile. */
 	if (next != NULL && next != w)
@@ -1759,7 +1796,9 @@ action_float_toggle(void)
 			wlr_scene_node_set_position(&ww->scene_tree->node,
 			    w->g.x, w->g.y);
 		}
-		if (!ww->is_xwayland && ww->toplevel->base->initialized)
+		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
@@ -1836,7 +1875,9 @@ action_maximize_toggle(void)
 
 	if (MAXIMIZED(w)) {
 		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
-		if (!ww->is_xwayland && ww->toplevel->base->initialized)
+		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
 		do_stack();
 	} else {
@@ -1847,14 +1888,18 @@ action_maximize_toggle(void)
 			wlr_xwayland_surface_configure(
 			    ww->xwayland_surface,
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
-		} else if (ww->toplevel->base->initialized) {
+		} else if (ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized) {
 			wlr_xdg_toplevel_set_maximized(ww->toplevel, true);
 			wlr_xdg_toplevel_set_size(ww->toplevel,
 			    WIDTH(r), HEIGHT(r));
 		}
-		wlr_scene_node_set_position(&ww->scene_tree->node,
-		    X(r), Y(r));
-		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+		if (ww->scene_tree != NULL) {
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    X(r), Y(r));
+			wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+		}
 		border_update(ww, true);
 	}
 
@@ -1877,6 +1922,8 @@ action_iconify(void)
 	ww = WL_WIN(w);
 
 	w->ewmh_flags |= SWM_F_HIDDEN;
+	if (ww->scene_tree == NULL)
+		return;
 	wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
 	TAILQ_INSERT_TAIL(&s->iconified, w, iconify_entry);
 
@@ -1947,6 +1994,8 @@ action_raise(void)
 		return;
 
 	ww = WL_WIN(s->focus);
+	if (ww->scene_tree == NULL)
+		return;
 	wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 }
 
@@ -1963,6 +2012,8 @@ action_below_toggle(void)
 	w = s->focus;
 	ww = WL_WIN(w);
 
+	if (ww->scene_tree == NULL)
+		return;
 	if (BELOW(w)) {
 		w->ewmh_flags &= ~SWM_F_BELOW;
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
@@ -1983,7 +2034,7 @@ action_center_layout(void)
 		return;
 
 	ws = s->r->ws;
-	if (ws->cur_layout->l_config != NULL)
+	if (ws->cur_layout != NULL && ws->cur_layout->l_config != NULL)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
 	do_stack();
 }
@@ -1998,7 +2049,7 @@ action_stack_reset(void)
 		return;
 
 	ws = s->r->ws;
-	if (ws->cur_layout->l_config != NULL)
+	if (ws->cur_layout != NULL && ws->cur_layout->l_config != NULL)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKRESET);
 	do_stack();
 }
@@ -2049,7 +2100,9 @@ action_free_toggle(void)
 	} else {
 		w->ewmh_flags |= SWM_F_ABOVE;
 		w->g_float = w->g;
-		if (!ww->is_xwayland && ww->toplevel->base->initialized)
+		if (!ww->is_xwayland && ww->toplevel != NULL &&
+		    ww->toplevel->base != NULL &&
+		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 	}
 	do_stack();
@@ -2374,7 +2427,7 @@ action_button2(void)
 
 	wlr_seat_pointer_notify_button(seat, tm, BTN_MIDDLE,
 	    WL_POINTER_BUTTON_STATE_PRESSED);
-	wlr_seat_pointer_notify_button(seat, tm, BTN_MIDDLE,
+	wlr_seat_pointer_notify_button(seat, tm + 1, BTN_MIDDLE,
 	    WL_POINTER_BUTTON_STATE_RELEASED);
 	wlr_seat_pointer_notify_frame(seat);
 }
@@ -4199,8 +4252,9 @@ output_frame_handler(struct wl_listener *listener, void *data)
 				 * retry as a normal vsync commit.
 				 */
 				state.tearing_page_flip = false;
-				wlr_output_commit_state(wlo->wlr_output,
-				    &state);
+				if (!wlr_output_commit_state(wlo->wlr_output,
+				    &state))
+					warnx("frame: vsync fallback commit failed");
 			}
 		}
 		wlr_output_state_finish(&state);
@@ -4240,10 +4294,10 @@ output_request_state_handler(struct wl_listener *listener, void *data)
 			    &iw, &ih);
 			wlr_output_layout_get_box(output_layout,
 			    iter->wlr_output, &ibox);
-			X(ir) = (int16_t)ibox.x;
-			Y(ir) = (int16_t)ibox.y;
-			WIDTH(ir) = (uint16_t)iw;
-			HEIGHT(ir) = (uint16_t)ih;
+			X(ir) = ibox.x;
+			Y(ir) = ibox.y;
+			WIDTH(ir) = (uint32_t)iw;
+			HEIGHT(ir) = (uint32_t)ih;
 			ir->g_usable = ir->g;
 		}
 		/* Let layer shell recalculate exclusive zones. */
@@ -4265,6 +4319,9 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 
 	(void)data;
 	wlo = wl_container_of(listener, wlo, destroy);
+
+	/* Close layer surfaces bound to this output before teardown. */
+	layer_close_for_output(wlo->wlr_output);
 
 	if (wlo->region == NULL) {
 		/* Output destroyed before region was assigned (no free ws). */
@@ -4304,7 +4361,9 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 			if (prev->is_xwayland)
 				wlr_xwayland_surface_activate(
 				    prev->xwayland_surface, false);
-			else if (prev->toplevel->base->initialized)
+			else if (prev->toplevel != NULL &&
+			    prev->toplevel->base != NULL &&
+			    prev->toplevel->base->initialized)
 				wlr_xdg_toplevel_set_activated(
 				    prev->toplevel, false);
 		}
@@ -4366,10 +4425,10 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 			    &iw, &ih);
 			wlr_output_layout_get_box(output_layout,
 			    iter->wlr_output, &ibox);
-			X(ir) = (int16_t)ibox.x;
-			Y(ir) = (int16_t)ibox.y;
-			WIDTH(ir) = (uint16_t)iw;
-			HEIGHT(ir) = (uint16_t)ih;
+			X(ir) = ibox.x;
+			Y(ir) = ibox.y;
+			WIDTH(ir) = (uint32_t)iw;
+			HEIGHT(ir) = (uint32_t)ih;
 			ir->g_usable = ir->g;
 		}
 		layer_arrange_all();
@@ -4448,10 +4507,10 @@ new_output_handler(struct wl_listener *listener, void *data)
 	/* Region geometry from layout position and effective resolution. */
 	wlr_output_effective_resolution(output, &w, &h);
 	wlr_output_layout_get_box(output_layout, output, &box);
-	X(r) = (int16_t)box.x;
-	Y(r) = (int16_t)box.y;
-	WIDTH(r) = (uint16_t)w;
-	HEIGHT(r) = (uint16_t)h;
+	X(r) = box.x;
+	Y(r) = box.y;
+	WIDTH(r) = (uint32_t)w;
+	HEIGHT(r) = (uint32_t)h;
 	r->g_usable = r->g;
 	r->s = s;
 	r->has_bar = false;
@@ -4619,6 +4678,8 @@ ftl_handle_request_fullscreen(struct wl_listener *listener, void *data)
 
 	if (s->focus != &ww->w)
 		focus_view(ww);
+	if (s->focus != &ww->w)
+		return;
 	if (ev->fullscreen != (FULLSCREEN(&ww->w) != 0))
 		action_fullscreen_toggle();
 }
@@ -4641,6 +4702,8 @@ ftl_handle_request_maximize(struct wl_listener *listener, void *data)
 
 	if (s->focus != &ww->w)
 		focus_view(ww);
+	if (s->focus != &ww->w)
+		return;
 	if (ev->maximized != (MAXIMIZED(&ww->w) != 0))
 		action_maximize_toggle();
 }
@@ -5005,11 +5068,18 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	 */
 	if (ww->w.ws != NULL) {
 		if (s->focus == &ww->w) {
-			s->focus = NULL;
-			deactivate_constraint();
-			deactivate_kb_shortcuts_inhibitor();
-			relay_handle_focus_change(NULL);
-			wlr_seat_keyboard_notify_clear_focus(seat);
+			struct swm_win	*next;
+
+			next = get_focus_other(&ww->w);
+			if (next != NULL)
+				focus_view(WL_WIN(next));
+			else {
+				s->focus = NULL;
+				deactivate_constraint();
+				deactivate_kb_shortcuts_inhibitor();
+				relay_handle_focus_change(NULL);
+				wlr_seat_keyboard_notify_clear_focus(seat);
+			}
 		}
 		if (HIDDEN(&ww->w))
 			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
@@ -5035,6 +5105,8 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->destroy.link);
 	wl_list_remove(&ww->request_fullscreen.link);
 	wl_list_remove(&ww->request_maximize.link);
+	wl_list_remove(&ww->request_move.link);
+	wl_list_remove(&ww->request_resize.link);
 	wl_list_remove(&ww->set_title.link);
 	wl_list_remove(&ww->set_class.link);
 
@@ -5068,6 +5140,36 @@ xdg_toplevel_request_maximize(struct wl_listener *listener, void *data)
 	/* Deny for now; always tile. */
 	if (ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
+}
+
+static void
+xdg_toplevel_request_move(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, request_move);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	focus_view(ww);
+	begin_interactive_move();
+}
+
+static void
+xdg_toplevel_request_resize(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, request_resize);
+
+	if (!ww->w.mapped || session_locked())
+		return;
+
+	focus_view(ww);
+	begin_interactive_resize();
 }
 
 /*
@@ -5151,6 +5253,14 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	ww->request_maximize.notify = xdg_toplevel_request_maximize;
 	wl_signal_add(&toplevel->events.request_maximize,
 	    &ww->request_maximize);
+
+	ww->request_move.notify = xdg_toplevel_request_move;
+	wl_signal_add(&toplevel->events.request_move,
+	    &ww->request_move);
+
+	ww->request_resize.notify = xdg_toplevel_request_resize;
+	wl_signal_add(&toplevel->events.request_resize,
+	    &ww->request_resize);
 
 	ww->set_title.notify = xdg_toplevel_set_title;
 	wl_signal_add(&toplevel->events.set_title, &ww->set_title);
@@ -5445,14 +5555,18 @@ main(int argc, char **argv)
 	compositor = wlr_compositor_create(wl_dpy, 6, renderer);
 	if (compositor == NULL)
 		errx(1, "wlr_compositor_create failed");
-	wlr_subcompositor_create(wl_dpy);
-	wlr_data_device_manager_create(wl_dpy);
-	wlr_primary_selection_v1_device_manager_create(wl_dpy);
-	wlr_data_control_manager_v1_create(wl_dpy);
+	if (wlr_subcompositor_create(wl_dpy) == NULL)
+		errx(1, "wlr_subcompositor_create failed");
+	if (wlr_data_device_manager_create(wl_dpy) == NULL)
+		errx(1, "wlr_data_device_manager_create failed");
+	if (wlr_primary_selection_v1_device_manager_create(wl_dpy) == NULL)
+		errx(1, "wlr_primary_selection_v1_device_manager_create failed");
+	if (wlr_data_control_manager_v1_create(wl_dpy) == NULL)
+		errx(1, "wlr_data_control_manager_v1_create failed");
 
 	/* Scene graph — layers ordered bottom to top:
 	 * background -> tile_tree -> bottom -> bar -> top ->
-	 * fullscreen -> overlay -> or_tree -> lock. */
+	 * fullscreen -> or_tree -> overlay -> lock. */
 	scene = wlr_scene_create();
 	if (scene == NULL)
 		errx(1, "wlr_scene_create failed");
@@ -5475,13 +5589,13 @@ main(int argc, char **argv)
 	fullscreen_tree = wlr_scene_tree_create(&scene->tree);
 	if (fullscreen_tree == NULL)
 		errx(1, "wlr_scene_tree_create fullscreen_tree failed");
+	or_tree = wlr_scene_tree_create(&scene->tree);
+	if (or_tree == NULL)
+		errx(1, "wlr_scene_tree_create or_tree failed");
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] =
 	    wlr_scene_tree_create(&scene->tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] == NULL)
 		errx(1, "wlr_scene_tree_create overlay failed");
-	or_tree = wlr_scene_tree_create(&scene->tree);
-	if (or_tree == NULL)
-		errx(1, "wlr_scene_tree_create or_tree failed");
 	lock_tree = wlr_scene_tree_create(&scene->tree);
 	if (lock_tree == NULL)
 		errx(1, "wlr_scene_tree_create lock_tree failed");
@@ -5497,6 +5611,8 @@ main(int argc, char **argv)
 
 	/* XDG shell. */
 	xdg_shell = wlr_xdg_shell_create(wl_dpy, 6);
+	if (xdg_shell == NULL)
+		errx(1, "wlr_xdg_shell_create failed");
 	new_toplevel_listener.notify = new_toplevel_handler;
 	wl_signal_add(&xdg_shell->events.new_toplevel,
 	    &new_toplevel_listener);
@@ -5611,8 +5727,12 @@ main(int argc, char **argv)
 
 		foreign_reg = wlr_xdg_foreign_registry_create(wl_dpy);
 		if (foreign_reg != NULL) {
-			wlr_xdg_foreign_v1_create(wl_dpy, foreign_reg);
-			wlr_xdg_foreign_v2_create(wl_dpy, foreign_reg);
+			if (wlr_xdg_foreign_v1_create(wl_dpy, foreign_reg)
+			    == NULL)
+				warnx("wlr_xdg_foreign_v1_create failed");
+			if (wlr_xdg_foreign_v2_create(wl_dpy, foreign_reg)
+			    == NULL)
+				warnx("wlr_xdg_foreign_v2_create failed");
 		}
 	}
 
@@ -5885,6 +6005,8 @@ main(int argc, char **argv)
 	    wl_display_get_event_loop(wl_dpy), bar_timer_cb, NULL);
 	if (bar_timer != NULL)
 		wl_event_source_timer_update(bar_timer, 1000);
+	else
+		warnx("bar timer creation failed");
 
 	/* Main event loop. */
 	wl_display_run(wl_dpy);
@@ -5934,11 +6056,11 @@ main(int argc, char **argv)
 	wl_list_remove(&cursor_frame_listener.link);
 	wl_list_remove(&seat_request_cursor_listener.link);
 
+	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
 	xwayland_cleanup();
 	layer_cleanup();
 	bar_cleanup();
-	wl_display_destroy_clients(wl_dpy);
 	wlr_scene_node_destroy(&scene->tree.node);
 	wlr_xcursor_manager_destroy(cursor_mgr);
 	wlr_cursor_destroy(cursor);
