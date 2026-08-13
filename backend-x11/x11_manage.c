@@ -314,9 +314,10 @@ set_input_focus(xcb_window_t winid, bool force)
 {
 	if (force) {
 		DNPRINTF(SWM_D_FOCUS, "SetInputFocus: %#x, revert-to: "
-		    "PointerRoot, time: CurrentTime\n", winid);
+		    "PointerRoot, time: %#x (force)\n", winid,
+		    (unsigned)(event_time ? event_time : XCB_CURRENT_TIME));
 		xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT, winid,
-		    XCB_CURRENT_TIME);
+		    event_time ? event_time : XCB_CURRENT_TIME);
 	} else {
 		DNPRINTF(SWM_D_FOCUS, "SetInputFocus: %#x, revert-to: "
 		    "PointerRoot, time: %#x\n", winid, event_time);
