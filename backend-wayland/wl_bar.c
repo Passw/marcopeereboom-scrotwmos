@@ -554,6 +554,8 @@ find_bitmap_font(const char *family, int pixel_size)
 	return (NULL);
 }
 
+static void	bar_font_cleanup(void);
+
 static void
 bar_font_init(void)
 {
@@ -577,6 +579,12 @@ bar_font_init(void)
 
 	/* Extract pixelsize from the pattern (if specified). */
 	conf_pixel_size = parse_pixelsize(font_pattern);
+
+	warnx("bar_font_init: pattern='%s' conf_pixel_size=%d bar_height=%d",
+	    font_pattern, conf_pixel_size, bar_height);
+
+	/* Clean up previous state on reload. */
+	bar_font_cleanup();
 
 	if (FT_Init_FreeType(&ft_lib) != 0) {
 		warnx("bar: FreeType init failed");

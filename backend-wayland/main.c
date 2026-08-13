@@ -25,6 +25,7 @@
 #include "wl.h"
 
 #include <wlr/backend/libinput.h>
+#include <wlr/backend/session.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 
@@ -71,6 +72,7 @@ struct wlr_allocator	*allocator;
 struct wlr_scene	*scene;
 struct wlr_scene_output_layout *scene_layout;
 struct wlr_output_layout *output_layout;
+struct wlr_session	*session;
 struct wlr_xdg_shell	*xdg_shell;
 struct wlr_xdg_activation_v1 *xdg_activation;
 struct wlr_cursor	*cursor;
@@ -142,6 +144,7 @@ struct text_input {
 static struct wl_list	text_input_list;
 
 char			**start_argv;		/* for restart */
+static bool		 restart_pending;	/* execvp after cleanup */
 
 static uint64_t		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
@@ -2204,14 +2207,17 @@ action_version(void)
 	warnx(SWM_NAME " V" SWM_VERSION " (Wayland backend)");
 }
 
-static void load_config(void);	/* forward decl */
+static void load_config(void);		/* forward decl */
+static void setup_defaults(void);	/* forward decl */
 
 static void
 action_reload(void)
 {
 	warnx("reloading config");
 	swm_reload_config(ctx, NULL);
+	setup_defaults();
 	load_config();
+	bar_font_setup();
 	do_stack();
 	bar_update();
 }
@@ -2452,13 +2458,14 @@ static void
 action_restart(void)
 {
 	/*
-	 * On Wayland/DRM, a full re-exec is destructive: tearing down
-	 * wlr_backend releases the DRM session, so the new process
-	 * cannot reclaim it.  Instead do a soft restart: reload config,
-	 * re-apply layout and bar — same observable result as spectrwm's
-	 * restart (which re-reads the config via re-exec).
+	 * Soft reload: re-read config and re-apply.
+	 *
+	 * Unlike spectrwm (which re-execs and relies on the X server
+	 * to keep windows alive), a Wayland compositor IS the display
+	 * server — re-exec kills all clients.  Soft reload gives the
+	 * same config-change behavior with windows surviving.
 	 */
-	warnx("restarting (reload config)");
+	warnx("restarting (soft reload)");
 	action_reload();
 }
 
@@ -3580,6 +3587,15 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	nsyms = xkb_state_key_get_syms(kb->xkb_state,
 	    event->keycode + EVDEV_XKB_OFFSET, &syms);
 	mods = wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb));
+
+	/* VT switch: Ctrl+Alt+F1..F12 → wlr_session_change_vt(). */
+	if (session != NULL && nsyms == 1 &&
+	    syms[0] >= XKB_KEY_XF86Switch_VT_1 &&
+	    syms[0] <= XKB_KEY_XF86Switch_VT_12) {
+		wlr_session_change_vt(session,
+		    syms[0] - XKB_KEY_XF86Switch_VT_1 + 1);
+		return;
+	}
 
 	{
 		struct swm_binding	*bp;
@@ -5519,11 +5535,236 @@ setup_screen(void)
 
 static char	*conf_file;
 
+/*
+ * Reset every config global to its compiled-in default.
+ * Mirrors spectrwm load_defaults() exactly, with Wayland spawn programs.
+ * Called from main() at startup and action_reload() on mod-q.
+ * Config file loads on top and overrides whatever it wants.
+ */
+static void
+setup_defaults(void)
+{
+	extern int		boundary_width;
+	extern int		snap_range;
+	extern bool		cycle_empty;
+	extern bool		cycle_visible;
+	extern int		term_width;
+	extern uint16_t		mod_key;
+	extern bool		warp_focus;
+	extern bool		warp_pointer;
+	extern bool		bar_enabled;
+	extern int		bar_border_width;
+	extern bool		bar_at_bottom;
+	extern int		bar_height;
+	extern int		bar_padding_horizontal;
+	extern int		bar_padding_vertical;
+	extern int		bar_justify;
+	extern bool		bar_action_expand;
+	extern int		bar_workspace_limit;
+	extern bool		stack_enabled;
+	extern bool		clock_enabled;
+	extern bool		iconic_enabled;
+	extern int		fullscreen_unfocus;
+	extern bool		fullscreen_hide_other;
+	extern int		maximized_unfocus;
+	extern bool		maximize_hide_bar;
+	extern bool		maximize_hide_other;
+	extern bool		max_layout_maximize;
+	extern bool		urgent_enabled;
+	extern bool		urgent_collapse;
+	extern bool		window_class_enabled;
+	extern bool		window_instance_enabled;
+	extern bool		window_name_enabled;
+	extern bool		click_to_raise;
+	extern uint32_t		workspace_indicator;
+	extern int		workspace_limit;
+	extern bool		workspace_autorotate;
+	extern bool		workspace_clamp;
+	extern unsigned int	focus_mode;
+	extern int		focus_close;
+	extern bool		focus_close_wrap;
+	extern int		focus_default;
+	extern int		spawn_position;
+	extern int		uniconify_order;
+	extern bool		disable_border;
+	extern bool		disable_border_always;
+	extern bool		disable_padding;
+	extern bool		disable_padding_always;
+	extern bool		center_adaptive;
+	extern bool		center_autobalance;
+	extern bool		center_noautostack;
+	extern bool		center_nowrap;
+	extern int		border_width;
+	extern int		region_padding;
+	extern int		tile_gap;
+	extern bool		verbose_layout;
+	extern double		dialog_ratio;
+	extern int		move_step;
+	extern int		resize_step;
+	extern char		*bar_argv[];
+	extern char		*bar_fonts;
+	extern char		*bar_fontname_pua;
+	extern char		*bar_format;
+	extern char		*clock_format;
+	extern char		*focus_mark_none;
+	extern char		*focus_mark_normal;
+	extern char		*focus_mark_floating;
+	extern char		*focus_mark_free;
+	extern char		*focus_mark_maximized;
+	extern char		*stack_mark_vertical;
+	extern char		*stack_mark_vertical_flip;
+	extern char		*stack_mark_vertical_center;
+	extern char		*stack_mark_vertical_center_flip;
+	extern char		*stack_mark_horizontal;
+	extern char		*stack_mark_horizontal_flip;
+	extern char		*stack_mark_horizontal_center;
+	extern char		*stack_mark_horizontal_center_flip;
+	extern char		*stack_mark_max;
+	extern char		*stack_mark_floating;
+	extern char		*workspace_mark_current;
+	extern char		*workspace_mark_current_suffix;
+	extern char		*workspace_mark_urgent;
+	extern char		*workspace_mark_urgent_suffix;
+	extern char		*workspace_mark_active;
+	extern char		*workspace_mark_active_suffix;
+	extern char		*workspace_mark_empty;
+	extern char		*workspace_mark_empty_suffix;
+
+	/* --- Scalar globals (matches spectrwm load_defaults order) --- */
+	boundary_width = 50;
+	snap_range = 25;
+	cycle_empty = false;
+	cycle_visible = false;
+	term_width = 0;
+	mod_key = SWM_MOD_DEFAULT;
+	warp_focus = false;
+	warp_pointer = false;
+	bar_enabled = true;
+	bar_border_width = 1;
+	bar_at_bottom = false;
+	bar_height = 0;
+	bar_padding_horizontal = 0;
+	bar_padding_vertical = 0;
+	bar_justify = SWM_BAR_JUSTIFY_LEFT;
+	bar_action_expand = false;
+	bar_workspace_limit = 0;
+	stack_enabled = true;
+	clock_enabled = true;
+	iconic_enabled = false;
+	fullscreen_unfocus = SWM_UNFOCUS_NONE;
+	fullscreen_hide_other = false;
+	maximized_unfocus = SWM_UNFOCUS_RESTORE;
+	maximize_hide_bar = false;
+	maximize_hide_other = false;
+	max_layout_maximize = true;
+	urgent_enabled = false;
+	urgent_collapse = false;
+	window_class_enabled = false;
+	window_instance_enabled = false;
+	window_name_enabled = false;
+	click_to_raise = true;
+	workspace_indicator = SWM_WSI_DEFAULT;
+	workspace_limit = 10;
+	workspace_autorotate = false;
+	workspace_clamp = false;
+	focus_mode = SWM_FOCUS_MODE_DEFAULT;
+	focus_close = SWM_STACK_BELOW;
+	focus_close_wrap = true;
+	focus_default = SWM_STACK_TOP;
+	spawn_position = SWM_STACK_TOP;
+	uniconify_order = SWM_ORDER_WORKSPACE;
+	disable_border = false;
+	disable_border_always = false;
+	disable_padding = false;
+	disable_padding_always = false;
+	center_adaptive = false;
+	center_autobalance = false;
+	center_noautostack = false;
+	center_nowrap = false;
+	border_width = 1;
+	region_padding = 0;
+	tile_gap = 0;
+	verbose_layout = false;
+	dialog_ratio = 0.6;
+	move_step = SWM_MOVE_STEPS;
+	resize_step = SWM_RESIZE_STEPS;
+
+	/* --- String globals (free + reset) --- */
+	free(bar_argv[0]);
+	bar_argv[0] = NULL;
+
+	free(bar_fonts);
+	bar_fonts = NULL;
+
+	free(bar_fontname_pua);
+	bar_fontname_pua = NULL;
+
+	free(bar_format);
+	bar_format = NULL;
+
+	free(clock_format);
+	if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
+		err(1, "setup_defaults: strdup");
+
+	/* --- Marks (free + strdup, matches spectrwm) --- */
+#define SETMARK(var, val) do {						\
+	free(var);							\
+	if (((var) = strdup(val)) == NULL)				\
+		err(1, "setup_defaults: strdup");			\
+} while (0)
+
+	SETMARK(focus_mark_none, "");
+	SETMARK(focus_mark_normal, "");
+	SETMARK(focus_mark_floating, "(f)");
+	SETMARK(focus_mark_free, "(*)");
+	SETMARK(focus_mark_maximized, "(m)");
+
+	SETMARK(stack_mark_floating, "[~]");
+	SETMARK(stack_mark_max, "[ ]");
+	SETMARK(stack_mark_vertical, "[|]");
+	SETMARK(stack_mark_vertical_flip, "[>]");
+	SETMARK(stack_mark_vertical_center, "(|)");
+	SETMARK(stack_mark_vertical_center_flip, "(>)");
+	SETMARK(stack_mark_horizontal, "[-]");
+	SETMARK(stack_mark_horizontal_flip, "[v]");
+	SETMARK(stack_mark_horizontal_center, "(-)");
+	SETMARK(stack_mark_horizontal_center_flip, "(v)");
+
+	SETMARK(workspace_mark_current, "*");
+	SETMARK(workspace_mark_current_suffix, "");
+	SETMARK(workspace_mark_urgent, "!");
+	SETMARK(workspace_mark_urgent_suffix, "");
+	SETMARK(workspace_mark_active, "^");
+	SETMARK(workspace_mark_active_suffix, "");
+	SETMARK(workspace_mark_empty, "-");
+	SETMARK(workspace_mark_empty_suffix, "");
+
+#undef SETMARK
+
+	layout_order_reset();
+
+	/* --- Spawn programs (Wayland-native) --- */
+	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "menu", "wmenu-run", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "lock", "swaylock", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "search", "wmenu", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "name_workspace", "wmenu", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "screenshot_all", "grim", 0, NULL);
+	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_all", "optional", 0,
+	    NULL);
+	setconfspawn(SWM_ASOP_BASIC, "screenshot_wind",
+	    "grim -g \"$(slurp)\"", 0, NULL);
+	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_wind", "optional", 0,
+	    NULL);
+	setconfspawn(SWM_ASOP_BASIC, "initscr", "initscreen.sh", 0, NULL);
+	setconfspawnflags(SWM_ASOP_BASIC, "initscr", "optional", 0, NULL);
+}
+
 static void
 load_config(void)
 {
-	struct stat	 sb;
-	char		*cfile, *home, *base;
+	char		*cfile;
 
 	/* Use -f override — load only that file. */
 	if (conf_file != NULL) {
@@ -5537,39 +5778,19 @@ load_config(void)
 	}
 
 	/*
-	 * No -f: try to load both spectrwm and scrotwmos configs.
+	 * Load one config file.  scan_config() prefers
+	 * ~/.scrotwmos.conf, falls back to ~/.spectrwm.conf.
 	 *
-	 * Load ~/.spectrwm.conf first (if it exists) as a base to
-	 * inherit all visual/behavioral settings, then load
-	 * ~/.scrotwmos.conf as an override for Wayland-specific
-	 * settings (e.g. modkey, spawn programs).  This means a
-	 * minimal .scrotwmos.conf only needs to override what
-	 * differs from spectrwm.
+	 * Do NOT chain .spectrwm.conf then .scrotwmos.conf:
+	 * .spectrwm.conf contains X11 program[] entries (xterm,
+	 * dmenu, xautolock) that clobber the Wayland defaults
+	 * (foot, wmenu) set in main().  One file, one set of
+	 * overrides on top of the compiled-in defaults.
 	 */
-	home = getenv("HOME");
-	if (home == NULL)
-		home = "";
-
-	/* Base: ~/.spectrwm.conf */
-	if (asprintf(&base, "%s/.spectrwm.conf", home) != -1) {
-		if (stat(base, &sb) == 0) {
-			warnx("loading base config: %s", base);
-			conf_load(base);
-		}
-		free(base);
-	}
-
-	/* Override: ~/.scrotwmos.conf (if different from base). */
 	cfile = scan_config();
 	if (cfile != NULL) {
-		/* Skip if scan_config returned .spectrwm.conf (already loaded). */
-		if (asprintf(&base, "%s/.spectrwm.conf", home) != -1) {
-			if (strcmp(cfile, base) != 0) {
-				warnx("loading config: %s", cfile);
-				conf_load(cfile);
-			}
-			free(base);
-		}
+		warnx("loading config: %s", cfile);
+		conf_load(cfile);
 		free(cfile);
 	}
 }
@@ -5640,7 +5861,7 @@ main(int argc, char **argv)
 
 	/* wlroots backend — auto-detects DRM or nested. */
 	backend = wlr_backend_autocreate(wl_display_get_event_loop(wl_dpy),
-	    NULL);
+	    &session);
 	if (backend == NULL)
 		errx(1, "wlr_backend_autocreate failed");
 
@@ -5990,113 +6211,8 @@ main(int argc, char **argv)
 	/* Set up libswm screen. */
 	setup_screen();
 
-	/* Set up config defaults (matches spectrwm load_defaults). */
-	{
-		extern bool	bar_enabled;
-		extern int	bar_border_width;
-		extern bool	stack_enabled;
-		extern bool	clock_enabled;
-		extern char	*clock_format;
-		extern bool	window_class_enabled;
-		extern bool	window_instance_enabled;
-		extern bool	window_name_enabled;
-		extern int	workspace_limit;
-
-		bar_enabled = true;
-		bar_border_width = 1;
-		/* bar_height = 0: computed from font metrics in bar_font_init(). */
-
-		stack_enabled = true;
-		clock_enabled = true;
-		window_class_enabled = true;
-		window_instance_enabled = true;
-		window_name_enabled = false;
-		workspace_limit = 10;
-
-		free(clock_format);
-		if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
-			err(1, "clock_format: strdup");
-	}
-
-	/* Set default mark strings (matches spectrwm load_defaults). */
-	{
-		extern char	*stack_mark_vertical;
-		extern char	*stack_mark_vertical_flip;
-		extern char	*stack_mark_vertical_center;
-		extern char	*stack_mark_vertical_center_flip;
-		extern char	*stack_mark_horizontal;
-		extern char	*stack_mark_horizontal_flip;
-		extern char	*stack_mark_horizontal_center;
-		extern char	*stack_mark_horizontal_center_flip;
-		extern char	*stack_mark_max;
-		extern char	*stack_mark_floating;
-		extern char	*focus_mark_none;
-		extern char	*focus_mark_normal;
-		extern char	*focus_mark_floating;
-		extern char	*focus_mark_free;
-		extern char	*focus_mark_maximized;
-		extern char	*workspace_mark_current;
-		extern char	*workspace_mark_current_suffix;
-		extern char	*workspace_mark_urgent;
-		extern char	*workspace_mark_urgent_suffix;
-		extern char	*workspace_mark_active;
-		extern char	*workspace_mark_active_suffix;
-		extern char	*workspace_mark_empty;
-		extern char	*workspace_mark_empty_suffix;
-
-#define SETMARK(var, val) do {					\
-	if ((var) == NULL && ((var) = strdup(val)) == NULL)	\
-		err(1, "setup_marks: strdup");			\
-} while (0)
-
-		SETMARK(stack_mark_floating, "[~]");
-		SETMARK(stack_mark_max, "[ ]");
-		SETMARK(stack_mark_vertical, "[|]");
-		SETMARK(stack_mark_vertical_flip, "[>]");
-		SETMARK(stack_mark_vertical_center, "(|)");
-		SETMARK(stack_mark_vertical_center_flip, "(>)");
-		SETMARK(stack_mark_horizontal, "[-]");
-		SETMARK(stack_mark_horizontal_flip, "[v]");
-		SETMARK(stack_mark_horizontal_center, "(-)");
-		SETMARK(stack_mark_horizontal_center_flip, "(v)");
-		SETMARK(focus_mark_none, "");
-		SETMARK(focus_mark_normal, "");
-		SETMARK(focus_mark_floating, "(f)");
-		SETMARK(focus_mark_free, "(*)");
-		SETMARK(focus_mark_maximized, "(m)");
-		SETMARK(workspace_mark_current, "*");
-		SETMARK(workspace_mark_current_suffix, "");
-		SETMARK(workspace_mark_urgent, "!");
-		SETMARK(workspace_mark_urgent_suffix, "");
-		SETMARK(workspace_mark_active, "^");
-		SETMARK(workspace_mark_active_suffix, "");
-		SETMARK(workspace_mark_empty, "-");
-		SETMARK(workspace_mark_empty_suffix, "");
-
-#undef SETMARK
-	}
-
-	/* Default spawn programs (Wayland-native equivalents). */
-	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "menu",
-	    "wmenu-run", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "lock",
-	    "swaylock", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "search",
-	    "wmenu", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "name_workspace",
-	    "wmenu", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "screenshot_all",
-	    "grim", 0, NULL);
-	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_all", "optional", 0,
-	    NULL);
-	setconfspawn(SWM_ASOP_BASIC, "screenshot_wind",
-	    "grim -g \"$(slurp)\"", 0, NULL);
-	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_wind", "optional", 0,
-	    NULL);
-	setconfspawn(SWM_ASOP_BASIC, "initscr", "initscreen.sh", 0, NULL);
-	setconfspawnflags(SWM_ASOP_BASIC, "initscr", "optional", 0, NULL);
+	/* All defaults in one place; config file overrides on top. */
+	setup_defaults();
 
 	/* Initialize bar version text (used by +V in bar_format). */
 	{
@@ -6221,6 +6337,11 @@ main(int argc, char **argv)
 	wlr_backend_destroy(backend);
 	wl_display_destroy(wl_dpy);
 	swm_shutdown(ctx);
+
+	if (restart_pending) {
+		execvp(start_argv[0], start_argv);
+		warn("execvp failed");
+	}
 
 	return (0);
 }
