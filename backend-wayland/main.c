@@ -24,6 +24,7 @@
 
 #include "wl.h"
 
+#include <wlr/backend/libinput.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 
@@ -54,6 +55,7 @@
 #define KB_REPEAT_RATE		25	/* keys per second */
 #define KB_REPEAT_DELAY		600	/* milliseconds before repeat starts */
 #define DEFAULT_CURSOR_SIZE	24	/* default xcursor size in pixels */
+#define DEFAULT_ACCEL_SPEED	1.0	/* libinput pointer speed (-1.0..1.0) */
 #define DMABUF_PROBE_SIZE	64	/* test buffer for dmabuf probe */
 #define LINUX_DMABUF_VERSION	4	/* linux-dmabuf protocol version */
 
@@ -4139,6 +4141,19 @@ new_input_handler(struct wl_listener *listener, void *data)
 		break;
 	case WLR_INPUT_DEVICE_POINTER:
 		wlr_cursor_attach_input_device(cursor, device);
+
+		/* Configure pointer via libinput if available. */
+		if (wlr_input_device_is_libinput(device)) {
+			struct libinput_device	*ldev;
+
+			ldev = wlr_libinput_get_device_handle(device);
+			if (ldev != NULL) {
+				libinput_device_config_accel_set_profile(ldev,
+				    LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
+				libinput_device_config_accel_set_speed(ldev,
+				    DEFAULT_ACCEL_SPEED);
+			}
+		}
 		break;
 	default:
 		break;
@@ -4547,12 +4562,29 @@ new_output_handler(struct wl_listener *listener, void *data)
 	/* Initialize rendering for this output. */
 	wlr_output_init_render(output, allocator, renderer);
 
-	/* Set preferred mode. */
+	/* Set preferred mode and scale. */
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
 	mode = wlr_output_preferred_mode(output);
 	if (mode != NULL)
 		wlr_output_state_set_mode(&state, mode);
+
+	warnx("output %s: %dx%d phys %dx%dmm scale %.0f",
+	    output->name,
+	    mode ? mode->width : 0, mode ? mode->height : 0,
+	    output->phys_width, output->phys_height, output->scale);
+
+	/* Load cursor theme at this output's scale before commit. */
+	wlr_xcursor_manager_load(cursor_mgr, output->scale);
+
+	/*
+	 * Force software cursor rendering.  Hardware cursor planes
+	 * are unreliable on virtual GPUs (VMware, VirtualBox, QEMU)
+	 * and some physical drivers.  Software cursors are composited
+	 * into the scene output and always work.
+	 */
+	wlr_output_lock_software_cursors(output, true);
+
 	if (!wlr_output_commit_state(output, &state)) {
 		wlr_output_state_finish(&state);
 		warnx("output: mode commit failed for %s", output->name);
@@ -5896,6 +5928,7 @@ main(int argc, char **argv)
 	cursor_mgr = wlr_xcursor_manager_create(NULL, DEFAULT_CURSOR_SIZE);
 	if (cursor_mgr == NULL)
 		errx(1, "wlr_xcursor_manager_create failed");
+	wlr_xcursor_manager_load(cursor_mgr, 1);
 
 	cursor_motion_listener.notify = cursor_motion_handler;
 	wl_signal_add(&cursor->events.motion, &cursor_motion_listener);
@@ -6095,6 +6128,9 @@ main(int argc, char **argv)
 		wl_display_destroy(wl_dpy);
 		errx(1, "wlr_backend_start failed");
 	}
+
+	/* Set initial cursor image now that outputs are configured. */
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
 
 	warnx("Welcome to " SWM_NAME " Wayland backend V" SWM_VERSION);
 	warnx("Running on Wayland display %s", socket);
