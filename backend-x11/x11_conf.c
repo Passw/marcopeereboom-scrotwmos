@@ -47,6 +47,52 @@ uint32_t		cancel_keycode = 0;
 /* --- Color helpers ------------------------------------------------------- */
 
 /*
+ * expand_component: replicate hex digits to fill 16 bits per X11 spec.
+ *
+ * The X11 color specification says components are scaled by replication:
+ *   1 hex digit  (4 bits):  h    -> hhhh   (val * 0x1111)
+ *   2 hex digits (8 bits):  hh   -> hhhh   (val | val << 8)
+ *   3 hex digits (12 bits): hhh  -> hhhh   ((val << 4) | (val >> 8))
+ *   4 hex digits (16 bits): hhhh -> hhhh   (val as-is)
+ */
+static uint16_t
+expand_component(unsigned int val, int ndigits)
+{
+	switch (ndigits) {
+	case 1:
+		return ((uint16_t)(val * 0x1111));
+	case 2:
+		return ((uint16_t)(val | val << 8));
+	case 3:
+		return ((uint16_t)((val << 4) | (val >> 8)));
+	case 4:
+		return ((uint16_t)val);
+	default:
+		return (0);
+	}
+}
+
+/*
+ * count_hex_digits: count hex digits in str up to the next '/' or '\0'.
+ */
+static int
+count_hex_digits(const char *str)
+{
+	int	n = 0;
+
+	while (*str != '\0' && *str != '/') {
+		if ((*str >= '0' && *str <= '9') ||
+		    (*str >= 'a' && *str <= 'f') ||
+		    (*str >= 'A' && *str <= 'F'))
+			n++;
+		else
+			break;
+		str++;
+	}
+	return (n);
+}
+
+/*
  * parse_rgba: parse "rgba:rr/gg/bb/aa" into components.
  * Returns 0 on success, 1 on failure.
  */
@@ -54,20 +100,31 @@ static int
 parse_rgba(const char *rgba, uint16_t *rr, uint16_t *gg, uint16_t *bb,
     uint16_t *aa)
 {
+	const char	*p;
 	unsigned int	r, g, b, a;
+	int		nr, ng, nb, na;
 
 	if (sscanf(rgba, "rgba:%x/%x/%x/%x", &r, &g, &b, &a) != 4)
 		return (1);
 
-	r &= 0xff;
-	g &= 0xff;
-	b &= 0xff;
-	a &= 0xff;
+	/* Count digits per component for proper expansion. */
+	p = rgba + 5;	/* skip "rgba:" */
+	nr = count_hex_digits(p);
+	p += nr + 1;	/* skip digits + '/' */
+	ng = count_hex_digits(p);
+	p += ng + 1;
+	nb = count_hex_digits(p);
+	p += nb + 1;
+	na = count_hex_digits(p);
 
-	*rr = r | r << 8;
-	*gg = g | g << 8;
-	*bb = b | b << 8;
-	*aa = a | a << 8;
+	if (nr < 1 || nr > 4 || ng < 1 || ng > 4 ||
+	    nb < 1 || nb > 4 || na < 1 || na > 4)
+		return (1);
+
+	*rr = expand_component(r, nr);
+	*gg = expand_component(g, ng);
+	*bb = expand_component(b, nb);
+	*aa = expand_component(a, na);
 	return (0);
 }
 
@@ -78,22 +135,35 @@ parse_rgba(const char *rgba, uint16_t *rr, uint16_t *gg, uint16_t *bb,
 static int
 parse_rgb(const char *rgb, uint16_t *rr, uint16_t *gg, uint16_t *bb)
 {
+	const char	*p;
 	unsigned int	r, g, b;
+	int		nr, ng, nb;
 
 	if (sscanf(rgb, "rgb:%x/%x/%x", &r, &g, &b) != 3) {
 		if (*rgb != '#' ||
 		    sscanf(rgb + 1, "%02x%02x%02x", &r, &g, &b) != 3)
 			return (1);
-	} else {
-		/* Clamp rgb: components to 8-bit range. */
-		r &= 0xff;
-		g &= 0xff;
-		b &= 0xff;
+		/* "#rrggbb" is always 2 digits per component. */
+		*rr = expand_component(r, 2);
+		*gg = expand_component(g, 2);
+		*bb = expand_component(b, 2);
+		return (0);
 	}
 
-	*rr = r | r << 8;
-	*gg = g | g << 8;
-	*bb = b | b << 8;
+	/* Count digits per component for proper expansion. */
+	p = rgb + 4;	/* skip "rgb:" */
+	nr = count_hex_digits(p);
+	p += nr + 1;	/* skip digits + '/' */
+	ng = count_hex_digits(p);
+	p += ng + 1;
+	nb = count_hex_digits(p);
+
+	if (nr < 1 || nr > 4 || ng < 1 || ng > 4 || nb < 1 || nb > 4)
+		return (1);
+
+	*rr = expand_component(r, nr);
+	*gg = expand_component(g, ng);
+	*bb = expand_component(b, nb);
 	return (0);
 }
 
