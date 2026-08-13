@@ -1123,9 +1123,6 @@ mapnotify(xcb_map_notify_event_t *e)
 {
 	struct swm_win		*win;
 
-	if (!(swm_debug & SWM_D_EVENT))
-		return;
-
 	DNPRINTF(SWM_D_EVENT, "event: %#x, win %#x, override_redirect: %u\n",
 	    e->event, e->window, e->override_redirect);
 
