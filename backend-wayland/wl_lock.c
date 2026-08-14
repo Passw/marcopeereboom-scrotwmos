@@ -97,6 +97,7 @@ lock_hide_normal(void)
 	wlr_scene_node_set_enabled(&or_tree->node, false);
 	for (i = 0; i < 4; i++)
 		wlr_scene_node_set_enabled(&layer_trees[i]->node, false);
+	bar_lock_hide();
 	wlr_scene_node_set_enabled(&lock_tree->node, true);
 
 	end_interactive();
@@ -124,6 +125,7 @@ lock_show_normal(void)
 	wlr_scene_node_set_enabled(&or_tree->node, true);
 	for (i = 0; i < 4; i++)
 		wlr_scene_node_set_enabled(&layer_trees[i]->node, true);
+	bar_lock_show();
 	wlr_scene_node_set_enabled(&lock_tree->node, false);
 }
 

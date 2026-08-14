@@ -210,17 +210,26 @@ run_deferred_autoruns(void)
 		argv[argc] = NULL;
 
 		if ((pid = fork()) == 0) {
+			sigset_t	set;
+
 			setsid();
+
+			sigemptyset(&set);
+			sigaddset(&set, SIGCHLD);
+			sigaddset(&set, SIGINT);
+			sigaddset(&set, SIGTERM);
+			sigaddset(&set, SIGHUP);
+			sigprocmask(SIG_UNBLOCK, &set, NULL);
+
+			closefrom(STDERR_FILENO + 1);
+
 			execvp(argv[0], argv);
 			_exit(1);
 		}
 		free(argv);
 
-		/*
-		 * SIGCHLD is handled by the event loop handler; children
-		 * are reaped there.  No PID tracking needed here.
-		 */
-		(void)pid;
+		if (pid < 0)
+			warn("autorun: fork");
 
 		free(cmd->cmdline);
 		free(cmd);
@@ -377,16 +386,18 @@ setkeymapping(uint8_t asop, const char *selector, const char *value,
  * and setconfcolorlist() below parse config values and write into them.
  */
 
-extern float	border_focus_r, border_focus_g, border_focus_b;
-extern float	border_unfocus_r, border_unfocus_g, border_unfocus_b;
-extern float	border_focus_max_r, border_focus_max_g, border_focus_max_b;
-extern float	border_unfocus_max_r, border_unfocus_max_g, border_unfocus_max_b;
+extern struct border_rgb	border_colors[];
 extern uint8_t	bar_bg_r, bar_bg_g, bar_bg_b;
 extern uint8_t	bar_fg_r, bar_fg_g, bar_fg_b;
 extern uint8_t	bar_border_r, bar_border_g, bar_border_b;
 extern uint8_t	bar_bg_sel_r, bar_bg_sel_g, bar_bg_sel_b;
 extern uint8_t	bar_fg_sel_r, bar_fg_sel_g, bar_fg_sel_b;
 extern uint8_t	bar_border_unfocus_r, bar_border_unfocus_g, bar_border_unfocus_b;
+extern uint8_t	bar_bg_unfocus_r, bar_bg_unfocus_g, bar_bg_unfocus_b;
+extern uint8_t	bar_fg_unfocus_r, bar_fg_unfocus_g, bar_fg_unfocus_b;
+extern uint8_t	bar_bg_free_r, bar_bg_free_g, bar_bg_free_b;
+extern uint8_t	bar_fg_free_r, bar_fg_free_g, bar_fg_free_b;
+extern uint8_t	bar_border_free_r, bar_border_free_g, bar_border_free_b;
 
 /*
  * parse_hex_color: parse "rgb:rr/gg/bb" or "#rrggbb" into 8-bit RGB
@@ -515,36 +526,65 @@ parse_hex_color(const char *val, uint8_t *r, uint8_t *g, uint8_t *b)
 }
 
 /*
+ * set_border_color: set a border_colors[] slot from 8-bit RGB.
+ * wlroots scene rects take floats; config parses uint8_t.
+ */
+static void
+set_border_color(enum border_color_idx idx, uint8_t r, uint8_t g, uint8_t b)
+{
+	border_colors[idx].r = (float)r / 255.0f;
+	border_colors[idx].g = (float)g / 255.0f;
+	border_colors[idx].b = (float)b / 255.0f;
+}
+
+/*
  * apply_color: store a parsed color into the backend global(s) for the
- * given SWM_S_COLOR_* slot.  Slots this backend does not yet render
- * (urgent colors, per-workspace bar segment colors, bar borders, etc.)
- * are silently accepted and discarded, matching the previous stub
- * behavior for those options.
+ * given SWM_S_COLOR_* slot.  Bar colors are stored as uint8_t for
+ * FreeType blending; border colors as float for wlroots scene rects.
  */
 static void
 apply_color(int flags, uint8_t r, uint8_t g, uint8_t b)
 {
 	switch (flags) {
+	/* Border colors — tiled. */
 	case SWM_S_COLOR_FOCUS:
-		border_focus_r = (float)r / 255.0f;
-		border_focus_g = (float)g / 255.0f;
-		border_focus_b = (float)b / 255.0f;
-		break;
-	case SWM_S_COLOR_UNFOCUS:
-		border_unfocus_r = (float)r / 255.0f;
-		border_unfocus_g = (float)g / 255.0f;
-		border_unfocus_b = (float)b / 255.0f;
+		set_border_color(SWM_BC_FOCUS, r, g, b);
 		break;
 	case SWM_S_COLOR_FOCUS_MAXIMIZED:
-		border_focus_max_r = (float)r / 255.0f;
-		border_focus_max_g = (float)g / 255.0f;
-		border_focus_max_b = (float)b / 255.0f;
+		set_border_color(SWM_BC_FOCUS_MAX, r, g, b);
+		break;
+	case SWM_S_COLOR_UNFOCUS:
+		set_border_color(SWM_BC_UNFOCUS, r, g, b);
 		break;
 	case SWM_S_COLOR_UNFOCUS_MAXIMIZED:
-		border_unfocus_max_r = (float)r / 255.0f;
-		border_unfocus_max_g = (float)g / 255.0f;
-		border_unfocus_max_b = (float)b / 255.0f;
+		set_border_color(SWM_BC_UNFOCUS_MAX, r, g, b);
 		break;
+	case SWM_S_COLOR_URGENT:
+		set_border_color(SWM_BC_URGENT, r, g, b);
+		break;
+	case SWM_S_COLOR_URGENT_MAXIMIZED:
+		set_border_color(SWM_BC_URGENT_MAX, r, g, b);
+		break;
+	/* Border colors — free (floating). */
+	case SWM_S_COLOR_FOCUS_FREE:
+		set_border_color(SWM_BC_FOCUS_FREE, r, g, b);
+		break;
+	case SWM_S_COLOR_FOCUS_MAXIMIZED_FREE:
+		set_border_color(SWM_BC_FOCUS_MAX_FREE, r, g, b);
+		break;
+	case SWM_S_COLOR_UNFOCUS_FREE:
+		set_border_color(SWM_BC_UNFOCUS_FREE, r, g, b);
+		break;
+	case SWM_S_COLOR_UNFOCUS_MAXIMIZED_FREE:
+		set_border_color(SWM_BC_UNFOCUS_MAX_FREE, r, g, b);
+		break;
+	case SWM_S_COLOR_URGENT_FREE:
+		set_border_color(SWM_BC_URGENT_FREE, r, g, b);
+		break;
+	case SWM_S_COLOR_URGENT_MAXIMIZED_FREE:
+		set_border_color(SWM_BC_URGENT_MAX_FREE, r, g, b);
+		break;
+	/* Bar colors — uint8_t, not floats. */
 	case SWM_S_COLOR_BAR:
 		bar_bg_r = r;
 		bar_bg_g = g;
@@ -574,6 +614,31 @@ apply_color(int flags, uint8_t r, uint8_t g, uint8_t b)
 		bar_fg_sel_r = r;
 		bar_fg_sel_g = g;
 		bar_fg_sel_b = b;
+		break;
+	case SWM_S_COLOR_BAR_UNFOCUS:
+		bar_bg_unfocus_r = r;
+		bar_bg_unfocus_g = g;
+		bar_bg_unfocus_b = b;
+		break;
+	case SWM_S_COLOR_BAR_FREE:
+		bar_bg_free_r = r;
+		bar_bg_free_g = g;
+		bar_bg_free_b = b;
+		break;
+	case SWM_S_COLOR_BAR_BORDER_FREE:
+		bar_border_free_r = r;
+		bar_border_free_g = g;
+		bar_border_free_b = b;
+		break;
+	case SWM_S_COLOR_BAR_FONT_UNFOCUS:
+		bar_fg_unfocus_r = r;
+		bar_fg_unfocus_g = g;
+		bar_fg_unfocus_b = b;
+		break;
+	case SWM_S_COLOR_BAR_FONT_FREE:
+		bar_fg_free_r = r;
+		bar_fg_free_g = g;
+		bar_fg_free_b = b;
 		break;
 	default:
 		break;

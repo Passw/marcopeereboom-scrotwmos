@@ -79,6 +79,44 @@ uint8_t		bar_border_unfocus_g = 0x40;
 uint8_t		bar_border_unfocus_b = 0x40;
 
 /*
+ * Bar background color for unfocused workspace (same default as bar_bg).
+ */
+uint8_t		bar_bg_unfocus_r = 0x00;
+uint8_t		bar_bg_unfocus_g = 0x00;
+uint8_t		bar_bg_unfocus_b = 0x00;
+
+/*
+ * Bar text color for unfocused workspace (same default as bar_fg).
+ */
+uint8_t		bar_fg_unfocus_r = 0xa0;
+uint8_t		bar_fg_unfocus_g = 0xa0;
+uint8_t		bar_fg_unfocus_b = 0xa0;
+
+/*
+ * Bar background color for free (floating focus) workspace
+ * (same default as bar_bg).
+ */
+uint8_t		bar_bg_free_r = 0x00;
+uint8_t		bar_bg_free_g = 0x00;
+uint8_t		bar_bg_free_b = 0x00;
+
+/*
+ * Bar text color for free (floating focus) workspace
+ * (same default as bar_fg).
+ */
+uint8_t		bar_fg_free_r = 0xa0;
+uint8_t		bar_fg_free_g = 0xa0;
+uint8_t		bar_fg_free_b = 0xa0;
+
+/*
+ * Bar border color for free (floating focus) workspace
+ * (same default as bar_border).
+ */
+uint8_t		bar_border_free_r = 0x00;
+uint8_t		bar_border_free_g = 0x80;
+uint8_t		bar_border_free_b = 0x80;
+
+/*
  * Bar selected background color (matches spectrwm rgb:00/80/80).
  * Used for the current workspace indicator.
  */
@@ -255,16 +293,24 @@ measure_text_width(const char *text)
 	uint32_t		 cp;
 	int			 len, width;
 	FT_UInt			 glyph_idx;
+	bool			 stop;
 
 	if (!ft_ready)
 		return (0);
 
 	width = 0;
+	stop = false;
 	p = (const unsigned char *)text;
 
 	while (*p != '\0') {
 		/* Skip markup: +@....; sequences. */
-		if (p[0] == '+' && p[1] == '@') {
+		if (!stop && p[0] == '+' && p[1] == '@') {
+			if (p[2] == 's' && p[3] == 't' &&
+			    p[4] == 'p' && p[5] == ';') {
+				p += 6;
+				stop = true;
+				continue;
+			}
 			p += 2;
 			while (*p != '\0' && *p != ';')
 				p++;
@@ -274,7 +320,7 @@ measure_text_width(const char *text)
 		}
 
 		/* Unescape "++" to single "+". */
-		if (p[0] == '+' && p[1] == '+')
+		if (!stop && p[0] == '+' && p[1] == '+')
 			p++;
 
 		len = utf8_decode(p, &cp);
@@ -313,14 +359,20 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 	uint8_t			 alpha;
 	uint32_t		 r, g, b;
 	uint8_t			 fg_r, fg_g, fg_b;
+	uint8_t			 bg_r, bg_g, bg_b;
+	bool			 stop_markup;
 
 	if (!ft_ready)
 		return;
 
-	/* Current foreground color (may change via +@ markup). */
+	/* Current foreground/background (may change via +@ markup). */
 	fg_r = bar_fg_r;
 	fg_g = bar_fg_g;
 	fg_b = bar_fg_b;
+	bg_r = bar_bg_r;
+	bg_g = bar_bg_g;
+	bg_b = bar_bg_b;
+	stop_markup = false;
 
 	/* Compute baseline for vertical centering. */
 	asc = (int)(ft_face->size->metrics.ascender >> 6);
@@ -332,25 +384,56 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 	p = (const unsigned char *)text;
 
 	while (*p != '\0') {
-		/* Parse +@...; markup sequences. */
-		if (p[0] == '+' && p[1] == '@') {
+		/* Parse +@...; markup sequences (unless stopped). */
+		if (!stop_markup && p[0] == '+' && p[1] == '@') {
 			const unsigned char	*m = p + 2;
 
 			/*
 			 * +@fg=N; — switch foreground color.
-			 * +@bg=N; — switch background color (TODO).
-			 * +@fn=N; — switch font (TODO).
-			 * +@stp;  — stop markup processing.
-			 *
-			 * For now, fg=0 resets to default; all
-			 * other indices also use the default (the
-			 * color list infrastructure is not yet
-			 * wired up for indexed colors > 0).
+			 *   N=0: default bar font color.
+			 *   N>0: selected bar font color.
+			 * +@bg=N; — switch background color.
+			 *   N=0: default bar background.
+			 *   N>0: selected bar background.
+			 * +@fn=N; — switch font (single font, ignored).
+			 * +@stp;  — stop markup processing for
+			 *           the rest of this section.
 			 */
 			if (m[0] == 'f' && m[1] == 'g' && m[2] == '=') {
-				fg_r = bar_fg_r;
-				fg_g = bar_fg_g;
-				fg_b = bar_fg_b;
+				int	idx;
+
+				idx = (int)strtol((const char *)m + 3,
+				    NULL, 10);
+				if (idx > 0) {
+					fg_r = bar_fg_sel_r;
+					fg_g = bar_fg_sel_g;
+					fg_b = bar_fg_sel_b;
+				} else {
+					fg_r = bar_fg_r;
+					fg_g = bar_fg_g;
+					fg_b = bar_fg_b;
+				}
+			} else if (m[0] == 'b' && m[1] == 'g' &&
+			    m[2] == '=') {
+				int	idx;
+
+				idx = (int)strtol((const char *)m + 3,
+				    NULL, 10);
+				if (idx > 0) {
+					bg_r = bar_bg_sel_r;
+					bg_g = bar_bg_sel_g;
+					bg_b = bar_bg_sel_b;
+				} else {
+					bg_r = bar_bg_r;
+					bg_g = bar_bg_g;
+					bg_b = bar_bg_b;
+				}
+			} else if (m[0] == 's' && m[1] == 't' &&
+			    m[2] == 'p' && m[3] == ';') {
+				/* Stop markup processing. */
+				p = m + 4;
+				stop_markup = true;
+				continue;
 			}
 			/* Skip to end of markup. */
 			while (*m != '\0' && *m != ';')
@@ -362,7 +445,7 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 		}
 
 		/* Unescape "++" to single "+". */
-		if (p[0] == '+' && p[1] == '+')
+		if (!stop_markup && p[0] == '+' && p[1] == '+')
 			p++;
 
 		len = utf8_decode(p, &cp);
@@ -376,6 +459,27 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 		bmp = &slot->bitmap;
 		gx = x_off + slot->bitmap_left;
 		gy = y_base - slot->bitmap_top;
+
+		/*
+		 * When +@bg=N; changed the background, fill the glyph's
+		 * advance columns with the new bg color before blending
+		 * text on top, matching the X11 backend's filled rectangle.
+		 */
+		if (bg_r != bar_bg_r || bg_g != bar_bg_g ||
+		    bg_b != bar_bg_b) {
+			uint32_t	bgpx;
+			int		adv, cx, cy;
+
+			bgpx = 0xff000000u | ((uint32_t)bg_r << 16) |
+			    ((uint32_t)bg_g << 8) | (uint32_t)bg_b;
+			adv = (int)(slot->advance.x >> 6);
+			for (cx = x_off; cx < x_off + adv; cx++) {
+				if (cx < x_clip_min || cx >= x_clip_max)
+					continue;
+				for (cy = 0; cy < buf_height; cy++)
+					pb->data[cy * buf_width + cx] = bgpx;
+			}
+		}
 
 		for (row = 0; row < bmp->rows; row++) {
 			for (col = 0; col < bmp->width; col++) {
@@ -411,15 +515,15 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 				}
 
 				/*
-				 * Blend text color onto background.
+				 * Blend text color onto current background.
 				 * All pixels remain fully opaque (A=0xff).
 				 */
 				r = ((uint32_t)fg_r * alpha +
-				    (uint32_t)bar_bg_r * (255u - alpha)) / 255u;
+				    (uint32_t)bg_r * (255u - alpha)) / 255u;
 				g = ((uint32_t)fg_g * alpha +
-				    (uint32_t)bar_bg_g * (255u - alpha)) / 255u;
+				    (uint32_t)bg_g * (255u - alpha)) / 255u;
 				b = ((uint32_t)fg_b * alpha +
-				    (uint32_t)bar_bg_b * (255u - alpha)) / 255u;
+				    (uint32_t)bg_b * (255u - alpha)) / 255u;
 				pb->data[py * buf_width + px] =
 				    0xff000000u | (r << 16) | (g << 8) | b;
 			}
@@ -556,17 +660,109 @@ find_bitmap_font(const char *family, int pixel_size)
 
 static void	bar_font_cleanup(void);
 
+/*
+ * isxlfd: return true if the string looks like an X Logical Font
+ * Description (14 hyphens, e.g. "-misc-fixed-medium-r-*-*-12-*-*-*-*-*-*-*").
+ * XLFD strings require X11's font infrastructure and cannot be used with
+ * fontconfig/FreeType directly.
+ */
+static bool
+isxlfd(const char *s)
+{
+	int	count = 0;
+
+	while ((s = strchr(s, '-')) != NULL) {
+		count++;
+		s++;
+	}
+	return (count == 14);
+}
+
+/*
+ * Try to load a single font pattern via fontconfig, then FreeType.
+ * Returns true if a font face was loaded into ft_face.
+ */
+static bool
+try_load_font(const char *pattern, int pixel_size)
+{
+	FcPattern	*pat, *match;
+	FcResult	 result;
+	FcChar8		*font_file;
+	char		*bitmap_path;
+	bool		 loaded = false;
+
+	/* Try fontconfig first. */
+	if (fc_inited) {
+		pat = FcNameParse((const FcChar8 *)pattern);
+		if (pat != NULL) {
+			FcConfigSubstitute(NULL, pat, FcMatchPattern);
+			FcDefaultSubstitute(pat);
+
+			match = FcFontMatch(NULL, pat, &result);
+			FcPatternDestroy(pat);
+
+			if (match != NULL) {
+				if (FcPatternGetString(match, FC_FILE,
+				    0, &font_file) == FcResultMatch) {
+					if (FT_New_Face(ft_lib,
+					    (const char *)font_file, 0,
+					    &ft_face) == 0) {
+						loaded = true;
+						DNPRINTF(SWM_D_BAR,
+						    "fontconfig: %s\n",
+						    (const char *)font_file);
+					}
+				}
+				FcPatternDestroy(match);
+			}
+		}
+	}
+
+	if (loaded)
+		return (true);
+
+	/*
+	 * Fontconfig failed — try loading a bitmap font file directly,
+	 * bypassing fontconfig's rejection rules.
+	 */
+	{
+		char		family[256];
+		const char	*p;
+		size_t		len;
+		const char	*fam;
+
+		p = strchr(pattern, ':');
+		len = (p != NULL) ? (size_t)(p - pattern) : strlen(pattern);
+		if (len >= sizeof(family))
+			len = sizeof(family) - 1;
+		memcpy(family, pattern, len);
+		family[len] = '\0';
+
+		fam = family;
+		if (strncasecmp(fam, "xos4 ", 5) == 0)
+			fam += 5;
+
+		bitmap_path = find_bitmap_font(fam,
+		    pixel_size > 0 ? pixel_size : 14);
+	}
+
+	if (bitmap_path != NULL) {
+		if (FT_New_Face(ft_lib, bitmap_path, 0, &ft_face) == 0)
+			loaded = true;
+		free(bitmap_path);
+	}
+
+	return (loaded);
+}
+
 static void
 bar_font_init(void)
 {
 	extern char	*bar_fonts;
 	extern int	bar_height;
 	extern int	bar_border_width;
-	FcPattern	*pattern, *match;
-	FcResult	 result;
-	FcChar8		*font_file;
-	const char	*font_pattern;
-	char		*bitmap_path = NULL;
+	const char	*font_list;
+	char		*copy, *sp, *tok;
 	int		 pixel_size, conf_pixel_size, font_h;
 	bool		 font_loaded = false;
 
@@ -574,14 +770,14 @@ bar_font_init(void)
 	 * Use bar_fonts from config if set, otherwise default to a
 	 * monospace font matching spectrwm's default appearance.
 	 */
-	font_pattern = (bar_fonts != NULL && bar_fonts[0] != '\0') ?
+	font_list = (bar_fonts != NULL && bar_fonts[0] != '\0') ?
 	    bar_fonts : "monospace:pixelsize=14";
 
-	/* Extract pixelsize from the pattern (if specified). */
-	conf_pixel_size = parse_pixelsize(font_pattern);
+	/* Extract pixelsize from the first pattern that has one. */
+	conf_pixel_size = parse_pixelsize(font_list);
 
-	warnx("bar_font_init: pattern='%s' conf_pixel_size=%d bar_height=%d",
-	    font_pattern, conf_pixel_size, bar_height);
+	DNPRINTF(SWM_D_BAR, "bar_font_init: pattern='%s' conf_pixel_size=%d "
+	    "bar_height=%d\n", font_list, conf_pixel_size, bar_height);
 
 	/* Clean up previous state on reload. */
 	bar_font_cleanup();
@@ -591,90 +787,44 @@ bar_font_init(void)
 		return;
 	}
 
-	/*
-	 * Try fontconfig first.  Accept whatever fontconfig returns,
-	 * matching XFT/spectrwm behavior: if fontconfig's rules reject
-	 * bitmap fonts and fall back to e.g. DejaVu Sans, use that.
-	 * This ensures visual parity with spectrwm's bar rendering.
-	 *
-	 * The direct bitmap loading path below only kicks in when
-	 * fontconfig returns no usable match at all.
-	 */
-	if (FcInit()) {
+	if (!fc_inited && FcInit())
 		fc_inited = true;
-		pattern = FcNameParse((const FcChar8 *)font_pattern);
-		if (pattern != NULL) {
-			FcConfigSubstitute(NULL, pattern, FcMatchPattern);
-			FcDefaultSubstitute(pattern);
-
-			match = FcFontMatch(NULL, pattern, &result);
-			FcPatternDestroy(pattern);
-
-			if (match != NULL) {
-				if (FcPatternGetString(match, FC_FILE,
-				    0, &font_file) == FcResultMatch) {
-					if (FT_New_Face(ft_lib,
-					    (const char *)font_file, 0,
-					    &ft_face) == 0) {
-						font_loaded = true;
-						warnx("bar: fontconfig: %s",
-						    (const char *)font_file);
-					} else
-						warnx("bar: cannot "
-						    "load font %s",
-						    font_file);
-				}
-				FcPatternDestroy(match);
-			}
-		}
-	}
 
 	/*
-	 * Fontconfig failed or returned a fallback (bitmap fonts rejected
-	 * by 70-no-bitmaps-except-emoji.conf).  Try loading the font file
-	 * directly, which bypasses fontconfig's rejection rules.
+	 * Split the font list on commas (spectrwm convention: comma-separated
+	 * fallback list) and try each entry in order until one loads.
+	 * XLFD strings (14 hyphens) are X11-only; skip them with a warning.
 	 */
-	if (!font_loaded) {
-		char		family[256];
-		const char	*p;
-		size_t		len;
+	if ((sp = copy = strdup(font_list)) == NULL)
+		err(1, "bar_font_init: strdup");
 
-		/* Extract family name (everything before first ':'). */
-		p = strchr(font_pattern, ':');
-		len = (p != NULL) ? (size_t)(p - font_pattern) :
-		    strlen(font_pattern);
-		if (len >= sizeof(family))
-			len = sizeof(family) - 1;
-		memcpy(family, font_pattern, len);
-		family[len] = '\0';
+	while ((tok = strsep(&sp, ",")) != NULL) {
+		/* Strip leading whitespace. */
+		while (*tok == ' ' || *tok == '\t')
+			tok++;
+		if (*tok == '\0')
+			continue;
 
-		/* Remove "xos4 " prefix if present (Terminus convention). */
-		{
-			const char	*fam = family;
-			if (strncasecmp(fam, "xos4 ", 5) == 0)
-				fam += 5;
-
-			bitmap_path = find_bitmap_font(fam,
-			    conf_pixel_size > 0 ? conf_pixel_size : 14);
+		if (isxlfd(tok)) {
+			DNPRINTF(SWM_D_BAR, "skipping XLFD font: %s\n", tok);
+			continue;
 		}
 
-		if (bitmap_path != NULL) {
-			if (FT_New_Face(ft_lib, bitmap_path, 0, &ft_face) == 0)
-				font_loaded = true;
-			else
-				warnx("bar: cannot load bitmap font %s",
-				    bitmap_path);
-			free(bitmap_path);
+		/* Get pixelsize from this specific entry if available. */
+		if (conf_pixel_size <= 0)
+			conf_pixel_size = parse_pixelsize(tok);
+
+		if (try_load_font(tok, conf_pixel_size)) {
+			font_loaded = true;
+			break;
 		}
 	}
+	free(copy);
 
 	if (!font_loaded) {
-		warnx("bar: no usable font found for '%s'", font_pattern);
+		warnx("bar: no usable font found for '%s'", font_list);
 		FT_Done_FreeType(ft_lib);
-		if (fc_inited) {
-			FcFini();
-			fc_inited = false;
-		}
+		ft_lib = NULL;
 		return;
 	}
 
@@ -707,10 +857,8 @@ bar_font_init(void)
 			warnx("bar: FreeType set pixel sizes failed");
 			FT_Done_Face(ft_face);
 			FT_Done_FreeType(ft_lib);
-			if (fc_inited) {
-				FcFini();
-				fc_inited = false;
-			}
+			ft_face = NULL;
+			ft_lib = NULL;
 			return;
 		}
 	} else if (FT_HAS_FIXED_SIZES(ft_face)) {
@@ -731,30 +879,26 @@ bar_font_init(void)
 			    best_idx);
 			FT_Done_Face(ft_face);
 			FT_Done_FreeType(ft_lib);
-			if (fc_inited) {
-				FcFini();
-				fc_inited = false;
-			}
+			ft_face = NULL;
+			ft_lib = NULL;
 			return;
 		}
 		pixel_size =
 		    ft_face->available_sizes[best_idx].height;
-		warnx("bar: bitmap font, selected strike %d (size %d)",
-		    best_idx, pixel_size);
+		DNPRINTF(SWM_D_BAR, "bitmap font, selected strike %d "
+		    "(size %d)\n", best_idx, pixel_size);
 	} else {
 		warnx("bar: font has no scalable or fixed sizes");
 		FT_Done_Face(ft_face);
 		FT_Done_FreeType(ft_lib);
-		if (fc_inited) {
-			FcFini();
-			fc_inited = false;
-		}
+		ft_face = NULL;
+		ft_lib = NULL;
 		return;
 	}
 
 	ft_ready = true;
 
-	warnx("bar: font loaded: %s, pixel_size=%d",
+	DNPRINTF(SWM_D_BAR, "font loaded: %s, pixel_size=%d\n",
 	    ft_face->family_name ? ft_face->family_name : "(unknown)",
 	    pixel_size);
 
@@ -775,7 +919,7 @@ bar_font_init(void)
 			bar_height = 1;
 	}
 
-	warnx("bar: bar_height=%d", bar_height);
+	DNPRINTF(SWM_D_BAR, "bar_height=%d\n", bar_height);
 }
 
 static void
@@ -786,10 +930,13 @@ bar_font_cleanup(void)
 		FT_Done_FreeType(ft_lib);
 		ft_ready = false;
 	}
-	if (fc_inited) {
-		FcFini();
-		fc_inited = false;
-	}
+	ft_face = NULL;
+	ft_lib = NULL;
+	/*
+	 * Do not call FcFini(); re-initializing fontconfig after FcFini()
+	 * is undefined behavior in older versions and has caused crashes
+	 * in sway/wlroots.  FcInit() is called once and stays active.
+	 */
 }
 
 /* --- Internal helpers ---------------------------------------------------- */
@@ -1082,12 +1229,23 @@ bar_update(void)
 	extern bool		bar_enabled;
 	extern bool		maximize_hide_bar;
 	extern int		bar_height;
+	extern int		bar_border_width;
 	struct swm_region	*r;
 	struct swm_win		*focus;
 	struct bar_pixbuf	*pb;
+	uint8_t			 act_bg_r, act_bg_g, act_bg_b;
+	uint8_t			 act_fg_r, act_fg_g, act_fg_b;
+	uint8_t			 act_bd_r, act_bd_g, act_bd_b;
+	uint8_t			 sv_bg_r, sv_bg_g, sv_bg_b;
+	uint8_t			 sv_fg_r, sv_fg_g, sv_fg_b;
 	int			 w, bw;
 
 	if (bar_rect == NULL)
+		return;
+
+	/* Don't render the bar while locked; bar_lock_hide() already
+	 * disabled the tree, and re-enabling it here would fight that. */
+	if (session_locked())
 		return;
 
 	r = wscr.base.r;
@@ -1113,37 +1271,88 @@ bar_update(void)
 	wlr_scene_node_set_enabled(&bar_tree->node, true);
 	bar_reposition();
 
-	/* Update bar_rect and border colors in case config changed. */
-	{
-		extern int	bar_border_width;
-		float		color[4];
-		int		i;
-
-		color[0] = (float)bar_bg_r / 255.0f;
-		color[1] = (float)bar_bg_g / 255.0f;
-		color[2] = (float)bar_bg_b / 255.0f;
-		color[3] = 1.0f;
-		wlr_scene_rect_set_color(bar_rect, color);
-
-		color[0] = (float)bar_border_r / 255.0f;
-		color[1] = (float)bar_border_g / 255.0f;
-		color[2] = (float)bar_border_b / 255.0f;
-		color[3] = 1.0f;
-		for (i = 0; i < 4; i++)
-			if (bar_border[i] != NULL)
-				wlr_scene_rect_set_color(bar_border[i], color);
-
-		bw = bar_border_width;
-	}
+	bw = bar_border_width;
 
 	if (r == NULL || r->ws == NULL)
 		return;
 
 	/*
+	 * Select bar colors based on focus state, matching the X11
+	 * backend's bar_print_layout() logic.
+	 */
+	if (win_free(r->s->focus) && r->s->r_focus == r) {
+		act_bg_r = bar_bg_free_r;
+		act_bg_g = bar_bg_free_g;
+		act_bg_b = bar_bg_free_b;
+		act_fg_r = bar_fg_free_r;
+		act_fg_g = bar_fg_free_g;
+		act_fg_b = bar_fg_free_b;
+		act_bd_r = bar_border_free_r;
+		act_bd_g = bar_border_free_g;
+		act_bd_b = bar_border_free_b;
+	} else if (ws_focused(r->ws)) {
+		act_bg_r = bar_bg_r;
+		act_bg_g = bar_bg_g;
+		act_bg_b = bar_bg_b;
+		act_fg_r = bar_fg_r;
+		act_fg_g = bar_fg_g;
+		act_fg_b = bar_fg_b;
+		act_bd_r = bar_border_r;
+		act_bd_g = bar_border_g;
+		act_bd_b = bar_border_b;
+	} else {
+		act_bg_r = bar_bg_unfocus_r;
+		act_bg_g = bar_bg_unfocus_g;
+		act_bg_b = bar_bg_unfocus_b;
+		act_fg_r = bar_fg_unfocus_r;
+		act_fg_g = bar_fg_unfocus_g;
+		act_fg_b = bar_fg_unfocus_b;
+		act_bd_r = bar_border_unfocus_r;
+		act_bd_g = bar_border_unfocus_g;
+		act_bd_b = bar_border_unfocus_b;
+	}
+
+	/* Update bar_rect and border colors. */
+	{
+		float	color[4];
+		int	i;
+
+		color[0] = (float)act_bg_r / 255.0f;
+		color[1] = (float)act_bg_g / 255.0f;
+		color[2] = (float)act_bg_b / 255.0f;
+		color[3] = 1.0f;
+		wlr_scene_rect_set_color(bar_rect, color);
+
+		color[0] = (float)act_bd_r / 255.0f;
+		color[1] = (float)act_bd_g / 255.0f;
+		color[2] = (float)act_bd_b / 255.0f;
+		color[3] = 1.0f;
+		for (i = 0; i < 4; i++)
+			if (bar_border[i] != NULL)
+				wlr_scene_rect_set_color(bar_border[i], color);
+	}
+
+	/*
+	 * Set bar_bg/bar_fg globals to the active focus-state colors
+	 * so bar_pixbuf_create() and render_text_into() use them.
+	 * Restore after rendering.
+	 */
+	sv_bg_r = bar_bg_r;
+	sv_bg_g = bar_bg_g;
+	sv_bg_b = bar_bg_b;
+	sv_fg_r = bar_fg_r;
+	sv_fg_g = bar_fg_g;
+	sv_fg_b = bar_fg_b;
+	bar_bg_r = act_bg_r;
+	bar_bg_g = act_bg_g;
+	bar_bg_b = act_bg_b;
+	bar_fg_r = act_fg_r;
+	bar_fg_g = act_fg_g;
+	bar_fg_b = act_fg_b;
+
+	/*
 	 * Compute the text area (inside the border) and build the
-	 * section layout.  bar_build_sections() measures each section's
-	 * text width and distributes space by weight, matching the
-	 * X11 backend's bar_print_layout() algorithm.
+	 * section layout.
 	 */
 	w = WIDTH(r) - 2 * bw;
 	if (w < 1)
@@ -1159,6 +1368,14 @@ bar_update(void)
 			th = 1;
 		pb = render_bar(w, th);
 	}
+
+	/* Restore config globals. */
+	bar_bg_r = sv_bg_r;
+	bar_bg_g = sv_bg_g;
+	bar_bg_b = sv_bg_b;
+	bar_fg_r = sv_fg_r;
+	bar_fg_g = sv_fg_g;
+	bar_fg_b = sv_fg_b;
 
 	/* Create or update the scene buffer. */
 	if (bar_scbuf == NULL) {
@@ -1214,6 +1431,24 @@ bar_toggle_ws(void)
 
 	bar_update();
 	do_stack();
+}
+
+void
+bar_lock_hide(void)
+{
+	if (bar_tree != NULL)
+		wlr_scene_node_set_enabled(&bar_tree->node, false);
+}
+
+void
+bar_lock_show(void)
+{
+	extern bool	bar_enabled;
+
+	/* Re-enable only if the bar is globally enabled;
+	 * bar_update() handles per-workspace bar_enabled. */
+	if (bar_tree != NULL && bar_enabled)
+		wlr_scene_node_set_enabled(&bar_tree->node, true);
 }
 
 void

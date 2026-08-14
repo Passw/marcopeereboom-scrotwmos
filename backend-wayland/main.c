@@ -36,6 +36,7 @@
 #include <linux/input-event-codes.h>
 
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -143,8 +144,8 @@ struct text_input {
 
 static struct wl_list	text_input_list;
 
-char			**start_argv;		/* for restart */
-static bool		 restart_pending;	/* execvp after cleanup */
+/* start_argv removed: the Wayland backend does re-exec via action_restart;
+ * re-add when that path is implemented. */
 
 static uint64_t		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
@@ -190,6 +191,7 @@ static struct wl_event_source	*bar_timer;
 static struct wl_event_source	*sigchld_source;
 static struct wl_event_source	*sigint_source;
 static struct wl_event_source	*sigterm_source;
+static struct wl_event_source	*sighup_source;
 
 /* --- dmenu search state ---------------------------------------------------- */
 
@@ -205,6 +207,12 @@ static int			 search_resp_fd = -1;
 static pid_t			 search_pid = -1;
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
+
+/*
+ * Forward declaration: sigchld_handler needs to clear stale PIDs from
+ * bar_extra and search subsystems.
+ */
+static pid_t			 bar_extra_pid;
 
 /* --- Signal handlers ----------------------------------------------------- */
 
@@ -234,11 +242,40 @@ sigterm_handler(int signal, void *data)
 static int
 sigchld_handler(int signal, void *data)
 {
+	pid_t	pid;
+
 	(void)signal;
 	(void)data;
 
-	while (waitpid(-1, NULL, WNOHANG) > 0)
-		;
+	while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+		if (pid == bar_extra_pid)
+			bar_extra_pid = 0;
+		if (pid == search_pid)
+			search_pid = -1;
+	}
+	return (0);
+}
+
+/*
+ * SIGHUP: reload config, matching spectrwm behavior.
+ * Unlike SIGTERM/SIGINT (which terminate the compositor), SIGHUP
+ * triggers a soft config reload — re-parse the config file and
+ * re-apply settings without restarting.
+ *
+ * This handler runs within the Wayland event loop dispatch (not
+ * a raw async signal handler), so it can safely call action_reload()
+ * directly.
+ */
+static void	action_reload(void);	/* forward decl */
+
+static int
+sighup_handler(int signal, void *data)
+{
+	(void)signal;
+	(void)data;
+
+	warnx("SIGHUP received, reloading config");
+	action_reload();
 	return (0);
 }
 
@@ -293,6 +330,181 @@ out:
 	return (ok);
 }
 
+/* --- Bar external script (bar_action) ------------------------------------ */
+
+/*
+ * bar_extra: fork an external script and pipe its stdout into bar_ext[],
+ * which libswm's bar_replace() uses for the +A format escape.
+ * Matches the X11 backend's bar_extra_setup/bar_extra_update mechanism.
+ */
+static int			 bar_extra_fd = -1;
+static struct wl_event_source	*bar_extra_source;
+
+/*
+ * Tear down the pipe event source, fd, and pid after the bar-extra script
+ * exits or the pipe errors out.  Shared by bar_extra_read() and
+ * bar_extra_stop() to avoid three copies of the same cleanup.
+ */
+static void
+bar_extra_drain(void)
+{
+	if (bar_extra_source != NULL) {
+		wl_event_source_remove(bar_extra_source);
+		bar_extra_source = NULL;
+	}
+	if (bar_extra_fd != -1) {
+		close(bar_extra_fd);
+		bar_extra_fd = -1;
+	}
+	bar_extra_pid = 0;
+}
+
+static int
+bar_extra_read(int fd, uint32_t mask, void *data)
+{
+	extern char	bar_ext[];
+	char		*p;
+	ssize_t		n;
+
+	(void)data;
+
+	if (mask & WL_EVENT_READABLE) {
+		n = read(fd, bar_ext, SWM_BAR_MAX - 1);
+		if (n < 0) {
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
+				return (0);
+			/* Unrecoverable read error; clean up like HUP. */
+			warn("bar_extra_read");
+			bar_ext[0] = '\0';
+			bar_extra_drain();
+			bar_update();
+			return (0);
+		} else if (n == 0) {
+			/* EOF: script closed its stdout. */
+			bar_ext[0] = '\0';
+			bar_extra_drain();
+			bar_update();
+			return (0);
+		} else {
+			bar_ext[n] = '\0';
+			/* Keep only the last complete newline-terminated line. */
+			if (n > 0 && bar_ext[n - 1] == '\n')
+				bar_ext[--n] = '\0';
+			p = strrchr(bar_ext, '\n');
+			if (p != NULL)
+				memmove(bar_ext, p + 1, strlen(p + 1) + 1);
+		}
+		bar_update();
+		return (0);	/* Let HANGUP fire on next iteration. */
+	}
+
+	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
+		/* Script exited or pipe broke. */
+		bar_ext[0] = '\0';
+		bar_extra_drain();
+		bar_update();
+		return (0);
+	}
+
+	return (0);
+}
+
+static void
+bar_extra_stop(void)
+{
+	extern char	bar_ext[];
+
+	if (bar_extra_pid > 0)
+		kill(bar_extra_pid, SIGTERM);
+	bar_extra_drain();
+	bar_ext[0] = '\0';
+}
+
+static void
+bar_extra_setup(void)
+{
+	extern char	*bar_argv[];
+	sigset_t	 set;
+	int		 devnull, pfd[2];
+	pid_t		 pid;
+
+	bar_extra_stop();
+
+	if (bar_argv[0] == NULL || bar_argv[0][0] == '\0')
+		return;
+
+	if (pipe2(pfd, O_CLOEXEC | O_NONBLOCK) == -1) {
+		warn("bar_extra_setup: pipe2");
+		return;
+	}
+
+	if ((pid = fork()) == 0) {
+		/* Child: redirect stdout to the pipe, exec the script. */
+		close(pfd[0]);
+		if (dup2(pfd[1], STDOUT_FILENO) == -1)
+			_exit(1);
+		close(pfd[1]);
+
+		/* Clear O_NONBLOCK so the script gets blocking stdout. */
+		{
+			int	fl;
+
+			fl = fcntl(STDOUT_FILENO, F_GETFL);
+			if (fl == -1 ||
+			    fcntl(STDOUT_FILENO, F_SETFL,
+			    fl & ~O_NONBLOCK) == -1)
+				_exit(1);
+		}
+
+		/* Redirect stdin from /dev/null. */
+		devnull = open("/dev/null", O_RDONLY);
+		if (devnull != -1) {
+			dup2(devnull, STDIN_FILENO);
+			if (devnull > STDERR_FILENO)
+				close(devnull);
+		}
+
+		setsid();
+
+		/* Unblock signals inherited from the event loop. */
+		sigemptyset(&set);
+		sigaddset(&set, SIGCHLD);
+		sigaddset(&set, SIGINT);
+		sigaddset(&set, SIGTERM);
+		sigaddset(&set, SIGHUP);
+		sigprocmask(SIG_UNBLOCK, &set, NULL);
+
+		closefrom(STDERR_FILENO + 1);
+
+		execl("/bin/sh", "sh", "-c", bar_argv[0], (char *)NULL);
+		_exit(1);
+	}
+
+	close(pfd[1]);
+
+	if (pid < 0) {
+		warn("bar_extra_setup: fork");
+		close(pfd[0]);
+		return;
+	}
+
+	bar_extra_pid = pid;
+	bar_extra_fd = pfd[0];
+
+	/* Monitor the read end of the pipe in the Wayland event loop. */
+	bar_extra_source = wl_event_loop_add_fd(
+	    wl_display_get_event_loop(wl_dpy), bar_extra_fd,
+	    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
+	    bar_extra_read, NULL);
+	if (bar_extra_source == NULL) {
+		warnx("bar_extra_setup: wl_event_loop_add_fd failed");
+		close(bar_extra_fd);
+		bar_extra_fd = -1;
+		kill(bar_extra_pid, SIGTERM);
+		bar_extra_pid = 0;
+	}
+}
+
 /* --- Bar timer ----------------------------------------------------------- */
 
 /*
@@ -338,26 +550,77 @@ wl_win_from_node(struct wlr_scene_node *node)
 /*
  * Border colors: matches spectrwm defaults (red focus, gray unfocus).
  * Overridden by setconfcolor() (stubs.c) from color_focus/color_unfocus.
+ *
+ * Indexed by border_color_idx (SWM_BC_*) — 12 variants matching the
+ * X11 backend: focused/urgent/unfocused × normal/maximized × tiled/free.
  */
-float		border_focus_r = 1.0f;
-float		border_focus_g = 0.0f;
-float		border_focus_b = 0.0f;
-float		border_unfocus_r = 0.533f;
-float		border_unfocus_g = 0.533f;
-float		border_unfocus_b = 0.533f;
-float		border_focus_max_r = 1.0f;
-float		border_focus_max_g = 1.0f;
-float		border_focus_max_b = 0.0f;
-float		border_unfocus_max_r = 0.533f;
-float		border_unfocus_max_g = 0.533f;
-float		border_unfocus_max_b = 0.0f;
+#define SWM_RED		{ 1.0f, 0.0f, 0.0f }
+#define SWM_GRAY	{ 0.533f, 0.533f, 0.533f }
+#define SWM_YELLOW	{ 1.0f, 1.0f, 0.0f }
+
+struct border_rgb	border_colors[SWM_BC_MAX] = {
+	[SWM_BC_FOCUS]			= SWM_RED,
+	[SWM_BC_FOCUS_MAX]		= SWM_YELLOW,
+	[SWM_BC_UNFOCUS]		= SWM_GRAY,
+	[SWM_BC_UNFOCUS_MAX]		= SWM_GRAY,
+	[SWM_BC_URGENT]			= SWM_RED,
+	[SWM_BC_URGENT_MAX]		= SWM_RED,
+	[SWM_BC_FOCUS_FREE]		= SWM_RED,
+	[SWM_BC_FOCUS_MAX_FREE]		= SWM_YELLOW,
+	[SWM_BC_UNFOCUS_FREE]		= SWM_GRAY,
+	[SWM_BC_UNFOCUS_MAX_FREE]	= SWM_GRAY,
+	[SWM_BC_URGENT_FREE]		= SWM_RED,
+	[SWM_BC_URGENT_MAX_FREE]	= SWM_RED,
+};
+
+#undef SWM_RED
+#undef SWM_GRAY
+#undef SWM_YELLOW
+
+/*
+ * border_get_color: select the right border color for a window given
+ * its focused/urgent/free/maximized state.  Priority: focused > urgent >
+ * unfocused, each with maximized and free (floating) sub-variants,
+ * matching spectrwm's X11 backend (x11_manage.c).
+ */
+static const struct border_rgb *
+border_get_color(struct swm_win *w, bool focused)
+{
+	enum border_color_idx	idx;
+	bool			isfree, ismax;
+
+	isfree = win_free(w);
+	ismax = MAXIMIZED(w);
+
+	if (focused) {
+		if (isfree)
+			idx = ismax ? SWM_BC_FOCUS_MAX_FREE :
+			    SWM_BC_FOCUS_FREE;
+		else
+			idx = ismax ? SWM_BC_FOCUS_MAX : SWM_BC_FOCUS;
+	} else if (win_urgent(w)) {
+		if (isfree)
+			idx = ismax ? SWM_BC_URGENT_MAX_FREE :
+			    SWM_BC_URGENT_FREE;
+		else
+			idx = ismax ? SWM_BC_URGENT_MAX : SWM_BC_URGENT;
+	} else {
+		if (isfree)
+			idx = ismax ? SWM_BC_UNFOCUS_MAX_FREE :
+			    SWM_BC_UNFOCUS_FREE;
+		else
+			idx = ismax ? SWM_BC_UNFOCUS_MAX : SWM_BC_UNFOCUS;
+	}
+
+	return (&border_colors[idx]);
+}
 
 void
 border_create(struct wl_win *ww)
 {
-	float	color[4] = { border_unfocus_r, border_unfocus_g,
-		    border_unfocus_b, 1.0f };
-	int	i;
+	const struct border_rgb	*c = &border_colors[SWM_BC_UNFOCUS];
+	float			 color[4] = { c->r, c->g, c->b, 1.0f };
+	int			 i;
 
 	for (i = 0; i < 4; i++) {
 		ww->border[i] = wlr_scene_rect_create(ww->scene_tree,
@@ -374,10 +637,11 @@ border_create(struct wl_win *ww)
 void
 border_update(struct wl_win *ww, bool focused)
 {
-	extern int	border_width;
-	struct swm_win	*w = &ww->w;
-	float		color[4];
-	int		bw, i;
+	extern int		 border_width;
+	struct swm_win		*w = &ww->w;
+	const struct border_rgb	*c;
+	float			 color[4];
+	int			 bw, i;
 
 	bw = border_width;
 
@@ -391,25 +655,10 @@ border_update(struct wl_win *ww, bool focused)
 		return;
 	}
 
-	if (MAXIMIZED(w)) {
-		if (focused) {
-			color[0] = border_focus_max_r;
-			color[1] = border_focus_max_g;
-			color[2] = border_focus_max_b;
-		} else {
-			color[0] = border_unfocus_max_r;
-			color[1] = border_unfocus_max_g;
-			color[2] = border_unfocus_max_b;
-		}
-	} else if (focused) {
-		color[0] = border_focus_r;
-		color[1] = border_focus_g;
-		color[2] = border_focus_b;
-	} else {
-		color[0] = border_unfocus_r;
-		color[1] = border_unfocus_g;
-		color[2] = border_unfocus_b;
-	}
+	c = border_get_color(w, focused);
+	color[0] = c->r;
+	color[1] = c->g;
+	color[2] = c->b;
 	color[3] = 1.0f;
 
 	for (i = 0; i < 4; i++) {
@@ -2213,13 +2462,25 @@ static void setup_defaults(void);	/* forward decl */
 static void
 action_reload(void)
 {
+	static bool	reloading;
+
+	if (session_locked())
+		return;
+	if (reloading)
+		return;
+	reloading = true;
+
 	warnx("reloading config");
+	bar_extra_stop();
 	swm_reload_config(ctx, NULL);
 	setup_defaults();
 	load_config();
 	bar_font_setup();
+	bar_extra_setup();
 	do_stack();
 	bar_update();
+
+	reloading = false;
 }
 
 static void
@@ -2238,7 +2499,19 @@ action_spawn_custom(const char *name)
 	    name, sp->argv[0]);
 
 	if ((pid = fork()) == 0) {
+		sigset_t	set;
+
 		setsid();
+
+		sigemptyset(&set);
+		sigaddset(&set, SIGCHLD);
+		sigaddset(&set, SIGINT);
+		sigaddset(&set, SIGTERM);
+		sigaddset(&set, SIGHUP);
+		sigprocmask(SIG_UNBLOCK, &set, NULL);
+
+		closefrom(STDERR_FILENO + 1);
+
 		execvp(sp->argv[0], sp->argv);
 		warn("spawn_custom: exec '%s'", sp->argv[0]);
 		_exit(1);
@@ -2498,7 +2771,7 @@ action_button2(void)
  */
 
 /* Fallback argv when no "search"/"name_workspace" spawn is configured. */
-static char *const	 search_fallback_argv[] = { "dmenu", NULL };
+static char *const	 search_fallback_argv[] = { "wmenu", NULL };
 
 /*
  * search_do_name_workspace: set (or clear) the current workspace's name.
@@ -2615,13 +2888,20 @@ search_timeout_handler(void *data)
 static int
 search_resp_handler(int fd, uint32_t mask, void *data)
 {
-	char	buf[256];
+	char	buf[SWM_BAR_MAX];
 	ssize_t	n;
 
 	(void)mask;
 	(void)data;
 
 	n = read(fd, buf, sizeof(buf) - 1);
+	if (n < 0) {
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			return (0);
+		/* Unrecoverable error; tear down. */
+		search_cleanup();
+		return (0);
+	}
 	if (n > 0) {
 		buf[n] = '\0';
 		if (buf[n - 1] == '\n')
@@ -2678,7 +2958,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		search_resp_action = SEARCH_NONE;
 		return (-1);
 	}
-	if (pipe2(stdout_pipe, O_CLOEXEC) == -1) {
+	if (pipe2(stdout_pipe, O_CLOEXEC | O_NONBLOCK) == -1) {
 		warn("search: pipe2");
 		close(stdin_pipe[0]);
 		close(stdin_pipe[1]);
@@ -2699,6 +2979,8 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 
 	if (pid == 0) {
 		/* Child. */
+		sigset_t	set;
+
 		setsid();
 		if (dup2(stdin_pipe[0], STDIN_FILENO) == -1)
 			_exit(1);
@@ -2708,6 +2990,27 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		close(stdin_pipe[1]);
 		close(stdout_pipe[0]);
 		close(stdout_pipe[1]);
+
+		/* Clear O_NONBLOCK so the search program gets blocking stdout. */
+		{
+			int	fl;
+
+			fl = fcntl(STDOUT_FILENO, F_GETFL);
+			if (fl == -1 ||
+			    fcntl(STDOUT_FILENO, F_SETFL,
+			    fl & ~O_NONBLOCK) == -1)
+				_exit(1);
+		}
+
+		sigemptyset(&set);
+		sigaddset(&set, SIGCHLD);
+		sigaddset(&set, SIGINT);
+		sigaddset(&set, SIGTERM);
+		sigaddset(&set, SIGHUP);
+		sigprocmask(SIG_UNBLOCK, &set, NULL);
+
+		closefrom(STDERR_FILENO + 1);
+
 		execvp(argv[0], argv);
 		_exit(1);
 	}
@@ -2727,6 +3030,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		close(stdin_pipe[1]);
 		close(search_resp_fd);
 		search_resp_fd = -1;
+		kill(pid, SIGTERM);
 		search_pid = -1;
 		search_resp_action = SEARCH_NONE;
 		return (-1);
@@ -2779,6 +3083,9 @@ action_search_win(void)
 	if (f == NULL) {
 		warn("search: fdopen");
 		close(stdin_pipe[1]);
+		if (search_pid > 0)
+			kill(search_pid, SIGTERM);
+		search_cleanup();
 		return;
 	}
 
@@ -2815,6 +3122,9 @@ action_search_workspace(void)
 	if (f == NULL) {
 		warn("search: fdopen");
 		close(stdin_pipe[1]);
+		if (search_pid > 0)
+			kill(search_pid, SIGTERM);
+		search_cleanup();
 		return;
 	}
 
@@ -3554,6 +3864,34 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		goto forward;
 	}
 
+	/*
+	 * Get the unshifted (layout-level-0) keysym for binding lookup.
+	 * xkb_state_key_get_syms() returns the shifted keysym (e.g.,
+	 * Shift+1 yields '!' / 0x0021), but bindings are registered
+	 * with the base keysym ('1' / 0x0031) plus MODSHIFT.  The X11
+	 * backend uses xcb column 0 for the same effect.
+	 *
+	 * We get both: the shifted syms (for forwarding to clients)
+	 * and the base keysym (for binding lookup).
+	 */
+	nsyms = xkb_state_key_get_syms(kb->xkb_state,
+	    event->keycode + EVDEV_XKB_OFFSET, &syms);
+	mods = wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb));
+
+	/*
+	 * VT switch: Ctrl+Alt+F1..F12 → wlr_session_change_vt().
+	 * Must be checked before the session-lock guard — VT
+	 * switching should always work, even while locked.
+	 */
+	if (session != NULL && nsyms == 1 &&
+	    syms[0] >= XKB_KEY_XF86Switch_VT_1 &&
+	    syms[0] <= XKB_KEY_XF86Switch_VT_12) {
+		wlr_session_change_vt(session,
+		    syms[0] - XKB_KEY_XF86Switch_VT_1 + 1);
+		key_set_pressed(event->keycode, true);
+		return;
+	}
+
 	/* When locked, forward all input to the lock surface. */
 	if (session_locked())
 		goto forward;
@@ -3573,29 +3911,6 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (key_is_pressed(event->keycode))
 		goto forward;
 	key_set_pressed(event->keycode, true);
-
-	/*
-	 * Get the unshifted (layout-level-0) keysym for binding lookup.
-	 * xkb_state_key_get_syms() returns the shifted keysym (e.g.,
-	 * Shift+1 yields '!' / 0x0021), but bindings are registered
-	 * with the base keysym ('1' / 0x0031) plus MODSHIFT.  The X11
-	 * backend uses xcb column 0 for the same effect.
-	 *
-	 * We get both: the shifted syms (for forwarding to clients)
-	 * and the base keysym (for binding lookup).
-	 */
-	nsyms = xkb_state_key_get_syms(kb->xkb_state,
-	    event->keycode + EVDEV_XKB_OFFSET, &syms);
-	mods = wlr_mods_to_swm(wlr_keyboard_get_modifiers(kb));
-
-	/* VT switch: Ctrl+Alt+F1..F12 → wlr_session_change_vt(). */
-	if (session != NULL && nsyms == 1 &&
-	    syms[0] >= XKB_KEY_XF86Switch_VT_1 &&
-	    syms[0] <= XKB_KEY_XF86Switch_VT_12) {
-		wlr_session_change_vt(session,
-		    syms[0] - XKB_KEY_XF86Switch_VT_1 + 1);
-		return;
-	}
 
 	{
 		struct swm_binding	*bp;
@@ -3620,6 +3935,9 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			base_sym = XKB_KEY_NoSymbol;
 
 		bp = binding_lookup(mods, KEYBIND, (uint32_t)base_sym);
+		if (bp == NULL)
+			bp = binding_lookup(SWM_MOD_ANY, KEYBIND,
+			    (uint32_t)base_sym);
 
 		DNPRINTF(SWM_D_KEY, "keycode: %u, keysym: 0x%04x, "
 		    "base: 0x%04x, mods: 0x%04x, binding: %s\n",
@@ -5804,8 +6122,6 @@ main(int argc, char **argv)
 	const char		*socket;
 	int			 ch, drm_fd;
 
-	start_argv = argv;
-
 	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
 		switch (ch) {
 		case 'f':
@@ -5832,6 +6148,9 @@ main(int argc, char **argv)
 	if (wl_dpy == NULL)
 		errx(1, "wl_display_create failed");
 
+	/* Broken-pipe writes must return EPIPE, not kill the compositor. */
+	signal(SIGPIPE, SIG_IGN);
+
 	/* Reap spawned children (dmenu, xterm, etc.) via the event loop. */
 	sigchld_source = wl_event_loop_add_signal(
 	    wl_display_get_event_loop(wl_dpy), SIGCHLD, sigchld_handler, NULL);
@@ -5846,8 +6165,18 @@ main(int argc, char **argv)
 	 */
 	sigint_source = wl_event_loop_add_signal(
 	    wl_display_get_event_loop(wl_dpy), SIGINT, sigterm_handler, NULL);
+	if (sigint_source == NULL)
+		errx(1, "failed to install SIGINT handler");
 	sigterm_source = wl_event_loop_add_signal(
 	    wl_display_get_event_loop(wl_dpy), SIGTERM, sigterm_handler, NULL);
+	if (sigterm_source == NULL)
+		errx(1, "failed to install SIGTERM handler");
+
+	/* SIGHUP: reload config, matching spectrwm convention. */
+	sighup_source = wl_event_loop_add_signal(
+	    wl_display_get_event_loop(wl_dpy), SIGHUP, sighup_handler, NULL);
+	if (sighup_source == NULL)
+		errx(1, "failed to install SIGHUP handler");
 
 	/*
 	 * Force X11 backend when running under X11.  If WAYLAND_DISPLAY is
@@ -5912,8 +6241,10 @@ main(int argc, char **argv)
 		errx(1, "wlr_data_control_manager_v1_create failed");
 
 	/* Scene graph — layers ordered bottom to top:
-	 * background -> tile_tree -> bottom -> bar -> top ->
-	 * fullscreen -> or_tree -> overlay -> lock. */
+	 * background -> bottom -> tile_tree -> bar -> top ->
+	 * fullscreen -> or_tree -> overlay -> lock.
+	 * LAYER_BOTTOM must be below tiled windows per the
+	 * zwlr-layer-shell-v1 protocol specification. */
 	scene = wlr_scene_create();
 	if (scene == NULL)
 		errx(1, "wlr_scene_create failed");
@@ -5921,13 +6252,13 @@ main(int argc, char **argv)
 	    wlr_scene_tree_create(&scene->tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND] == NULL)
 		errx(1, "wlr_scene_tree_create background failed");
-	tile_tree = wlr_scene_tree_create(&scene->tree);
-	if (tile_tree == NULL)
-		errx(1, "wlr_scene_tree_create tile_tree failed");
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] =
 	    wlr_scene_tree_create(&scene->tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM] == NULL)
 		errx(1, "wlr_scene_tree_create bottom failed");
+	tile_tree = wlr_scene_tree_create(&scene->tree);
+	if (tile_tree == NULL)
+		errx(1, "wlr_scene_tree_create tile_tree failed");
 	bar_setup(&scene->tree);
 	layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_TOP] =
 	    wlr_scene_tree_create(&scene->tree);
@@ -6264,6 +6595,9 @@ main(int argc, char **argv)
 	/* Execute autorun commands now that WAYLAND_DISPLAY is available. */
 	run_deferred_autoruns();
 
+	/* Start the external bar script if bar_action is set. */
+	bar_extra_setup();
+
 	/* Bar update timer (1 second for clock). */
 	bar_timer = wl_event_loop_add_timer(
 	    wl_display_get_event_loop(wl_dpy), bar_timer_cb, NULL);
@@ -6282,6 +6616,9 @@ main(int argc, char **argv)
 		wl_event_source_remove(sigint_source);
 	if (sigterm_source != NULL)
 		wl_event_source_remove(sigterm_source);
+	if (sighup_source != NULL)
+		wl_event_source_remove(sighup_source);
+	bar_extra_stop();
 	if (bar_timer != NULL)
 		wl_event_source_remove(bar_timer);
 
@@ -6337,11 +6674,6 @@ main(int argc, char **argv)
 	wlr_backend_destroy(backend);
 	wl_display_destroy(wl_dpy);
 	swm_shutdown(ctx);
-
-	if (restart_pending) {
-		execvp(start_argv[0], start_argv);
-		warn("execvp failed");
-	}
 
 	return (0);
 }

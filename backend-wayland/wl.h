@@ -206,6 +206,31 @@ wl_win_surface(struct wl_win *ww)
 
 /* --- main.c -------------------------------------------------------------- */
 
+/* Border color indices and storage. */
+enum border_color_idx {
+	SWM_BC_FOCUS,
+	SWM_BC_FOCUS_MAX,
+	SWM_BC_UNFOCUS,
+	SWM_BC_UNFOCUS_MAX,
+	SWM_BC_URGENT,
+	SWM_BC_URGENT_MAX,
+	SWM_BC_FOCUS_FREE,
+	SWM_BC_FOCUS_MAX_FREE,
+	SWM_BC_UNFOCUS_FREE,
+	SWM_BC_UNFOCUS_MAX_FREE,
+	SWM_BC_URGENT_FREE,
+	SWM_BC_URGENT_MAX_FREE,
+	SWM_BC_MAX
+};
+
+struct border_rgb {
+	float	r;
+	float	g;
+	float	b;
+};
+
+extern struct border_rgb	border_colors[SWM_BC_MAX];
+
 void	do_stack(void);
 void	focus_view(struct wl_win *);
 void	border_create(struct wl_win *);
@@ -250,6 +275,8 @@ void	bar_font_setup(void);
 void	bar_update(void);
 void	bar_toggle(void);
 void	bar_toggle_ws(void);
+void	bar_lock_hide(void);
+void	bar_lock_show(void);
 void	bar_cleanup(void);
 
 /* --- stubs.c ------------------------------------------------------------- */
