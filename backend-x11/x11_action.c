@@ -69,7 +69,6 @@
 extern bool		bar_enabled;
 extern int		bar_height;
 extern bool		bar_at_bottom;
-extern bool		bar_version;
 extern char		bar_vertext[];
 extern const char	*buildstr;
 extern char		*bar_fonts;
@@ -3838,12 +3837,7 @@ version(struct swm_screen *s, union swm_arg *args, int flags)
 	(void)args;
 	(void)flags;
 
-	bar_version = !bar_version;
-	if (bar_version)
-		snprintf(bar_vertext, SWM_BAR_MAX,
-		    SWM_NAME " Version: %s Build: %s", SWM_VERSION, buildstr);
-	else
-		strlcpy(bar_vertext, "", SWM_BAR_MAX);
+	bar_version_toggle(SWM_NAME, SWM_VERSION, buildstr);
 
 	nscreens = get_screen_count();
 	for (i = 0; i < nscreens; i++)

@@ -97,6 +97,28 @@ get_region_index(struct swm_region *r)
 	return (ridx);
 }
 
+/* --- Version toggle ------------------------------------------------------ */
+
+/*
+ * bar_version_toggle: flip the version display in the bar.
+ *
+ * Matches spectrwm's version() action: bar_vertext starts empty,
+ * M-S-v fills it with name/version/build, M-S-v again clears it.
+ * The backend calls this, then redraws.
+ */
+static bool	bar_version;
+
+void
+bar_version_toggle(const char *name, const char *version, const char *build)
+{
+	bar_version = !bar_version;
+	if (bar_version)
+		snprintf(bar_vertext, SWM_BAR_MAX,
+		    "%s Version: %s Build: %s", name, version, build);
+	else
+		strlcpy(bar_vertext, "", SWM_BAR_MAX);
+}
+
 /* --- String helpers ------------------------------------------------------ */
 
 static void

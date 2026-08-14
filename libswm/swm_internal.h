@@ -194,7 +194,6 @@ struct swm_config {
 	int		bar_justify;
 	int		bar_workspace_limit;
 	bool		bar_action_expand;
-	bool		bar_version;
 	char		*bar_format;
 	char		*bar_fonts;
 	char		*bar_fontname_pua;
@@ -720,6 +719,7 @@ void		 bar_split_format(char *);
 struct bar_section *bar_get_sections(int *);
 void		 bar_expand_format(struct swm_region *);
 void		 bar_layout_sections(int);
+void		 bar_version_toggle(const char *, const char *, const char *);
 
 enum bar_focus {
 	BAR_FOCUS_FREE,

@@ -194,7 +194,6 @@ bool			conf_file_user = false;
 
 /* Config globals live in libswm/swm.c — see extern decls in x11.h. */
 bool			bar_extra = false;
-bool			bar_version = false;
 
 /* Debug/search globals. */
 bool			debug_enabled = false;

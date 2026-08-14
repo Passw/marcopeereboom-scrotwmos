@@ -52,6 +52,12 @@
 #define SWM_VERSION	"0.1.0"
 #endif
 
+#ifdef SWM_BUILDSTR
+static const char	*buildstr = SWM_BUILDSTR;
+#else
+static const char	*buildstr = SWM_VERSION;
+#endif
+
 #define MIN_WIN_SIZE		50	/* minimum window dimension in pixels */
 #define EVDEV_XKB_OFFSET	8	/* evdev keycode to xkb offset */
 #define KB_REPEAT_RATE		25	/* keys per second */
@@ -2453,7 +2459,8 @@ action_uniconify_quick(void)
 static void
 action_version(void)
 {
-	warnx(SWM_NAME " V" SWM_VERSION " (Wayland backend)");
+	bar_version_toggle(SWM_NAME, SWM_VERSION, buildstr);
+	do_stack();
 }
 
 static void load_config(void);		/* forward decl */
@@ -2483,10 +2490,87 @@ action_reload(void)
 	reloading = false;
 }
 
+/*
+ * spawn_expand: expand $variables in spawn arguments.
+ *
+ * Matches spectrwm's spawn_expand() — substitutes $bar_font,
+ * $bar_color, $bar_font_color, $bar_color_selected,
+ * $bar_font_color_selected, $dmenu_bottom, $region_index,
+ * and $workspace_index.  Colors formatted as RRGGBB for wmenu.
+ *
+ * Returns the expanded argc; caller frees real_args and its elements.
+ */
+static int
+spawn_expand(struct spawn_prog *prog, char ***ret_args)
+{
+	extern char		*bar_fonts;
+	extern bool		 bar_at_bottom;
+	extern uint8_t		 bar_bg_r, bar_bg_g, bar_bg_b;
+	extern uint8_t		 bar_fg_r, bar_fg_g, bar_fg_b;
+	extern uint8_t		 bar_bg_sel_r, bar_bg_sel_g, bar_bg_sel_b;
+	extern uint8_t		 bar_fg_sel_r, bar_fg_sel_g, bar_fg_sel_b;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	int			 i, c;
+	char			*ap, **real_args;
+
+	r = s->r;
+
+	if ((real_args = calloc(prog->argc + 1, sizeof(*real_args))) == NULL)
+		err(1, "spawn_expand: calloc");
+
+	for (i = c = 0; i < prog->argc; i++) {
+		ap = prog->argv[i];
+		if (strcasecmp(ap, "$bar_font") == 0) {
+			if ((real_args[c] = strdup(bar_fonts ? bar_fonts
+			    : "monospace")) == NULL)
+				err(1, "spawn_expand: strdup");
+		} else if (strcasecmp(ap, "$bar_color") == 0) {
+			if (asprintf(&real_args[c], "%02x%02x%02x",
+			    bar_bg_r, bar_bg_g, bar_bg_b) == -1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$bar_font_color") == 0) {
+			if (asprintf(&real_args[c], "%02x%02x%02x",
+			    bar_fg_r, bar_fg_g, bar_fg_b) == -1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$bar_color_selected") == 0) {
+			if (asprintf(&real_args[c], "%02x%02x%02x",
+			    bar_bg_sel_r, bar_bg_sel_g, bar_bg_sel_b) == -1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$bar_font_color_selected") == 0) {
+			if (asprintf(&real_args[c], "%02x%02x%02x",
+			    bar_fg_sel_r, bar_fg_sel_g, bar_fg_sel_b) == -1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$region_index") == 0) {
+			if (asprintf(&real_args[c], "%d",
+			    get_region_index(r)) < 1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$workspace_index") == 0) {
+			if (asprintf(&real_args[c], "%d",
+			    r && r->ws ? r->ws->idx + 1 : 1) < 1)
+				err(1, "spawn_expand: asprintf");
+		} else if (strcasecmp(ap, "$dmenu_bottom") == 0) {
+			if (!bar_at_bottom)
+				continue;
+			if ((real_args[c] = strdup("-b")) == NULL)
+				err(1, "spawn_expand: strdup");
+		} else {
+			if ((real_args[c] = strdup(ap)) == NULL)
+				err(1, "spawn_expand: strdup");
+		}
+		++c;
+	}
+
+	*ret_args = real_args;
+	return (c);
+}
+
 static void
 action_spawn_custom(const char *name)
 {
 	struct spawn_prog	*sp;
+	char			**real_args;
+	int			 argc, i;
 	pid_t			 pid;
 
 	sp = spawn_find(name);
@@ -2497,6 +2581,8 @@ action_spawn_custom(const char *name)
 
 	DNPRINTF(SWM_D_SPAWN, "spawn_custom: '%s' -> '%s'\n",
 	    name, sp->argv[0]);
+
+	argc = spawn_expand(sp, &real_args);
 
 	if ((pid = fork()) == 0) {
 		sigset_t	set;
@@ -2512,12 +2598,17 @@ action_spawn_custom(const char *name)
 
 		closefrom(STDERR_FILENO + 1);
 
-		execvp(sp->argv[0], sp->argv);
-		warn("spawn_custom: exec '%s'", sp->argv[0]);
+		execvp(real_args[0], real_args);
+		warn("spawn_custom: exec '%s'", real_args[0]);
 		_exit(1);
 	}
 	if (pid < 0)
 		warn("spawn_custom: fork");
+
+	/* Free expanded args in the parent. */
+	for (i = 0; i < argc; i++)
+		free(real_args[i]);
+	free(real_args);
 }
 
 static void
@@ -2770,9 +2861,6 @@ action_button2(void)
  * of a SIGCHLD/SIGIO-driven read.
  */
 
-/* Fallback argv when no "search"/"name_workspace" spawn is configured. */
-static char *const	 search_fallback_argv[] = { "wmenu", NULL };
-
 /*
  * search_do_name_workspace: set (or clear) the current workspace's name.
  */
@@ -2942,7 +3030,8 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 {
 	struct spawn_prog	*sp;
 	struct wl_event_loop	*loop;
-	char *const		*argv;
+	char			**real_args;
+	int			 real_argc, j;
 	pid_t			 pid;
 
 	if (search_event_source != NULL) {
@@ -2951,19 +3040,28 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 	}
 
 	sp = spawn_find(spawn_name);
-	argv = sp != NULL ? sp->argv : search_fallback_argv;
+	real_args = NULL;
+	real_argc = 0;
+	if (sp != NULL) {
+		real_argc = spawn_expand(sp, &real_args);
+	} else {
+		/* No spawn configured — use bare "wmenu" fallback. */
+		if ((real_args = calloc(2, sizeof(*real_args))) == NULL)
+			err(1, "search_start: calloc");
+		if ((real_args[0] = strdup("wmenu")) == NULL)
+			err(1, "search_start: strdup");
+		real_argc = 1;
+	}
 
 	if (pipe2(stdin_pipe, O_CLOEXEC) == -1) {
 		warn("search: pipe2");
-		search_resp_action = SEARCH_NONE;
-		return (-1);
+		goto fail;
 	}
 	if (pipe2(stdout_pipe, O_CLOEXEC | O_NONBLOCK) == -1) {
 		warn("search: pipe2");
 		close(stdin_pipe[0]);
 		close(stdin_pipe[1]);
-		search_resp_action = SEARCH_NONE;
-		return (-1);
+		goto fail;
 	}
 
 	pid = fork();
@@ -2973,8 +3071,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		close(stdin_pipe[1]);
 		close(stdout_pipe[0]);
 		close(stdout_pipe[1]);
-		search_resp_action = SEARCH_NONE;
-		return (-1);
+		goto fail;
 	}
 
 	if (pid == 0) {
@@ -3011,11 +3108,15 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 
 		closefrom(STDERR_FILENO + 1);
 
-		execvp(argv[0], argv);
+		execvp(real_args[0], real_args);
 		_exit(1);
 	}
 
-	/* Parent. */
+	/* Parent — free expanded args. */
+	for (j = 0; j < real_argc; j++)
+		free(real_args[j]);
+	free(real_args);
+
 	close(stdin_pipe[0]);
 	close(stdout_pipe[1]);
 
@@ -3043,6 +3144,13 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		wl_event_source_timer_update(search_timer, 30000);
 
 	return (0);
+
+fail:
+	for (j = 0; j < real_argc; j++)
+		free(real_args[j]);
+	free(real_args);
+	search_resp_action = SEARCH_NONE;
+	return (-1);
 }
 
 /*
@@ -5056,8 +5164,8 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	update_output_config();
 
-	/* Update bar for the new output geometry. */
-	bar_update();
+	/* Stack the workspace so the stacker string (+S) is initialized. */
+	do_stack();
 }
 
 /* --- Quirks --------------------------------------------------------------- */
@@ -5368,10 +5476,15 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 	free(ww->w.class_name);
 	ww->w.class_name = NULL;
+	free(ww->w.instance_name);
+	ww->w.instance_name = NULL;
 	if (ww->toplevel->app_id != NULL) {
 		ww->w.class_name = strdup(ww->toplevel->app_id);
 		if (ww->w.class_name == NULL)
 			err(1, "strdup class_name");
+		ww->w.instance_name = strdup(ww->toplevel->app_id);
+		if (ww->w.instance_name == NULL)
+			err(1, "strdup instance_name");
 	}
 
 	apply_win_quirks(&ww->w);
@@ -5692,10 +5805,15 @@ xdg_toplevel_set_app_id(struct wl_listener *listener, void *data)
 
 	free(ww->w.class_name);
 	ww->w.class_name = NULL;
+	free(ww->w.instance_name);
+	ww->w.instance_name = NULL;
 	if (ww->toplevel->app_id != NULL) {
 		ww->w.class_name = strdup(ww->toplevel->app_id);
 		if (ww->w.class_name == NULL)
 			err(1, "strdup class_name");
+		ww->w.instance_name = strdup(ww->toplevel->app_id);
+		if (ww->w.instance_name == NULL)
+			err(1, "strdup instance_name");
 	}
 
 	ftl_update_app_id(ww);
@@ -5899,10 +6017,19 @@ setup_spawn_wayland(void)
 {
 	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "menu", "wmenu-run", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "menu",
+	    "wmenu-run -f $bar_font"
+	    " -N $bar_color -n $bar_font_color"
+	    " -S $bar_color_selected -s $bar_font_color_selected", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "lock", "swaylock", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "search", "wmenu", 0, NULL);
-	setconfspawn(SWM_ASOP_BASIC, "name_workspace", "wmenu", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "search",
+	    "wmenu -f $bar_font"
+	    " -N $bar_color -n $bar_font_color"
+	    " -S $bar_color_selected -s $bar_font_color_selected", 0, NULL);
+	setconfspawn(SWM_ASOP_BASIC, "name_workspace",
+	    "wmenu -p Workspace -f $bar_font"
+	    " -N $bar_color -n $bar_font_color"
+	    " -S $bar_color_selected -s $bar_font_color_selected", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "screenshot_all", "grim", 0, NULL);
 	setconfspawnflags(SWM_ASOP_BASIC, "screenshot_all", "optional", 0,
 	    NULL);
@@ -6381,14 +6508,6 @@ main(int argc, char **argv)
 
 	/* Backend-specific spawn programs (on top of libswm defaults). */
 	setup_spawn_wayland();
-
-	/* Initialize bar version text (used by +V in bar_format). */
-	{
-		extern char	bar_vertext[];
-
-		snprintf(bar_vertext, SWM_BAR_MAX,
-		    SWM_NAME " %s", SWM_VERSION);
-	}
 
 	/* Load config file (overrides defaults above). */
 	load_config();

@@ -2,6 +2,10 @@ SCANNER	= wayland-scanner
 CFLAGS	= -Wall -Wextra -Werror -I../libswm -I. \
 	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
+BUILDVERSION :=	$(shell cd .. && git rev-parse HEAD 2>/dev/null)
+ifneq ("$(BUILDVERSION)", "")
+CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
+endif
 LDFLAGS	= -L../libswm
 LIBS	= -lswm $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 

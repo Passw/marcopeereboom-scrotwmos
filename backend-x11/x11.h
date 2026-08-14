@@ -390,7 +390,6 @@ extern struct swm_region	*search_r;
 
 extern uint32_t			cancel_key;
 extern uint32_t			cancel_keycode;
-extern bool			bar_version;
 
 extern char			**start_argv;
 extern char			*conf_file;
