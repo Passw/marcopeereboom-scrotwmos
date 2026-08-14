@@ -145,6 +145,8 @@ layer_arrange(struct wlr_output *output)
 				continue;
 			if ((int)ls->current_layer != layer)
 				continue;
+			if (!ls->wlr_layer_surface->initialized)
+				continue;
 
 			wlr_scene_layer_surface_v1_configure(ls->scene_layer,
 			    &full_area, &usable_area);
@@ -424,8 +426,12 @@ new_layer_surface_handler(struct wl_listener *listener, void *data)
 	/* Add to our tracking list. */
 	wl_list_insert(&layer_surface_list, &ls->link);
 
-	/* Initial arrangement. */
-	layer_arrange(wlr_ls->output);
+	/*
+	 * Do NOT arrange here — the surface has not done its initial
+	 * commit yet, so wlr_scene_layer_surface_v1_configure() will
+	 * assert(!initialized).  The first commit triggers
+	 * layer_surface_commit() which calls layer_arrange().
+	 */
 }
 
 /* --- Public API ---------------------------------------------------------- */
