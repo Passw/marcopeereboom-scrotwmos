@@ -121,6 +121,8 @@ uint16_t	mod_key = SWM_MOD_DEFAULT;
 
 float		wayland_scale = 0;	/* 0 = use output's native scale */
 int		wayland_cursor_size = 24;
+int		wayland_output_width = 0;	/* 0 = use preferred mode */
+int		wayland_output_height = 0;
 
 /* --- String config globals (all start NULL, set by config parser) --------- */
 
@@ -256,6 +258,8 @@ setup_defaults(void)
 	/* --- Wayland-specific --- */
 	wayland_scale = 0;		/* 0 = use output's native scale */
 	wayland_cursor_size = 24;
+	wayland_output_width = 0;
+	wayland_output_height = 0;
 
 	/* --- String config globals (free + reset) --- */
 	free(bar_argv[0]);

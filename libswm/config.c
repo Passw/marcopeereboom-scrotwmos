@@ -735,6 +735,8 @@ enum {
 	SWM_S_WARP_FOCUS,
 	SWM_S_WARP_POINTER,
 	SWM_S_WAYLAND_CURSOR_SIZE,
+	SWM_S_WAYLAND_OUTPUT_HEIGHT,
+	SWM_S_WAYLAND_OUTPUT_WIDTH,
 	SWM_S_WAYLAND_SCALE,
 	SWM_S_WINDOW_CLASS_ENABLED,
 	SWM_S_WINDOW_INSTANCE_ENABLED,
@@ -1093,6 +1095,16 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		wayland_cursor_size = conf_atoi(value, 24);
 		if (wayland_cursor_size < 1)
 			wayland_cursor_size = 24;
+		break;
+	case SWM_S_WAYLAND_OUTPUT_HEIGHT:
+		wayland_output_height = conf_atoi(value, 0);
+		if (wayland_output_height < 0)
+			wayland_output_height = 0;
+		break;
+	case SWM_S_WAYLAND_OUTPUT_WIDTH:
+		wayland_output_width = conf_atoi(value, 0);
+		if (wayland_output_width < 0)
+			wayland_output_width = 0;
 		break;
 	case SWM_S_WAYLAND_SCALE: {
 		char	*ep;
@@ -1545,6 +1557,8 @@ struct config_option configopt[] = {
 	{ "warp_focus",				setconfvalue,		SWM_S_WARP_FOCUS },
 	{ "warp_pointer",			setconfvalue,		SWM_S_WARP_POINTER },
 	{ "wayland_cursor_size",		setconfvalue,		SWM_S_WAYLAND_CURSOR_SIZE },
+	{ "wayland_output_height",		setconfvalue,		SWM_S_WAYLAND_OUTPUT_HEIGHT },
+	{ "wayland_output_width",		setconfvalue,		SWM_S_WAYLAND_OUTPUT_WIDTH },
 	{ "wayland_scale",			setconfvalue,		SWM_S_WAYLAND_SCALE },
 	{ "window_class_enabled",		setconfvalue,		SWM_S_WINDOW_CLASS_ENABLED },
 	{ "window_instance_enabled",		setconfvalue,		SWM_S_WINDOW_INSTANCE_ENABLED },

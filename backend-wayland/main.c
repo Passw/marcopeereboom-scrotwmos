@@ -4897,10 +4897,33 @@ new_output_handler(struct wl_listener *listener, void *data)
 	/* Initialize rendering for this output. */
 	wlr_output_init_render(output, allocator, renderer);
 
-	/* Set preferred mode and scale. */
+	/* Set mode and scale. */
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
-	mode = wlr_output_preferred_mode(output);
+
+	/*
+	 * If wayland_output_width/height are set, find a matching mode.
+	 * Otherwise use the display's preferred mode.
+	 */
+	mode = NULL;
+	if (wayland_output_width > 0 && wayland_output_height > 0) {
+		struct wlr_output_mode	*m;
+
+		wl_list_for_each(m, &output->modes, link) {
+			if (m->width == wayland_output_width &&
+			    m->height == wayland_output_height) {
+				mode = m;
+				break;
+			}
+		}
+		if (mode == NULL)
+			warnx("output %s: mode %dx%d not found, "
+			    "using preferred", output->name,
+			    wayland_output_width,
+			    wayland_output_height);
+	}
+	if (mode == NULL)
+		mode = wlr_output_preferred_mode(output);
 	if (mode != NULL)
 		wlr_output_state_set_mode(&state, mode);
 
