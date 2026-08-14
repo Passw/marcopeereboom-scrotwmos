@@ -196,6 +196,12 @@ ewmh_setup(struct swm_screen *s)
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, swmwin,
 	    a_net_wm_check, XCB_ATOM_WINDOW, 32, 1, &swmwin);
 
+	{
+		uint32_t	pid = getpid();
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE,
+		    swmwin, a_net_wm_pid, XCB_ATOM_CARDINAL, 32, 1, &pid);
+	}
+
 	/* Report supported atoms. */
 	xcb_delete_property(conn, root, a_net_supported);
 	for (i = 0; i < SWM_EWMH_HINT_MAX; i++)

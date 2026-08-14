@@ -491,10 +491,24 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 
 	if ((pid = fork()) == 0) {
 		/* child */
+		close(xcb_get_file_descriptor(conn));
 		setsid();
+		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
+			warn("autorun: signal");
+			_exit(1);
+		}
+		{
+			sigset_t set;
+			sigemptyset(&set);
+			sigprocmask(SIG_SETMASK, &set, NULL);
+		}
+		closefrom(STDERR_FILENO + 1);
 		execvp(argv[0], argv);
+		warn("autorun: execvp %s", argv[0]);
 		_exit(1);
 	}
+	if (pid < 0)
+		warn("autorun: fork");
 	free(argv);
 	free(str);
 

@@ -198,7 +198,7 @@ bool			bar_version = false;
 
 /* Debug/search globals. */
 bool			debug_enabled = false;
-int			search_resp = 0;
+volatile sig_atomic_t	search_resp = 0;
 int			search_resp_action = 0;
 pid_t			searchpid = 0;
 int			select_list_pipe[2];
@@ -580,6 +580,8 @@ main(int argc, char *argv[])
 	sact.sa_flags = SA_NOCLDSTOP;
 	sigaction(SIGCHLD, &sact, NULL);
 
+	signal(SIGPIPE, SIG_IGN);
+
 	/* Open X display and get XCB connection. */
 	if ((display = XOpenDisplay(0)) == NULL)
 		errx(1, "unable to open display");
@@ -671,8 +673,10 @@ main(int argc, char *argv[])
 	/* Manage existing windows. */
 	grab_windows();
 
-	grabkeys(&screens[0].base);
-	grabbuttons(&screens[0].base);
+	for (i = 0; i < num_screens; i++) {
+		grabkeys(&screens[i].base);
+		grabbuttons(&screens[i].base);
+	}
 
 	/* Stack all regions to trigger mapping. */
 	for (i = 0; i < num_screens; i++) {
@@ -703,6 +707,9 @@ main(int argc, char *argv[])
 			free(evt);
 		}
 
+		if (xcb_connection_has_error(conn))
+			goto done;
+
 		if (search_resp) {
 			search_do_resp();
 			continue;
@@ -714,10 +721,10 @@ main(int argc, char *argv[])
 				goto done;
 
 			if (bar_extra) {
+				if (pfd[1].revents & POLLIN)
+					stdin_ready = true;
 				if (pfd[1].revents & POLLHUP)
 					bar_extra = false;
-				else if (pfd[1].revents & POLLIN)
-					stdin_ready = true;
 			}
 		} else if (num_readable == -1) {
 			DNPRINTF(SWM_D_MISC, "poll: %s\n", strerror(errno));
@@ -1564,6 +1571,7 @@ clientmessage(xcb_client_message_event_t *e)
 		    ws_floating(win->ws)) && !FULLSCREEN(win) &&
 		    !MAXIMIZED(win)) {
 			struct swm_region	*fr = NULL;
+			uint8_t			grav;
 
 			if (win->mapped)
 				follow = follow_pointer(s,
@@ -1593,6 +1601,8 @@ clientmessage(xcb_client_message_event_t *e)
 			if (e->data.data32[0] & (1 << 11)) /* height */
 				win->g_float.h = e->data.data32[4];
 
+			/* Use specified gravity just this once. */
+			grav = win->gravity;
 			if (e->data.data32[0] & 0xff)
 				win->gravity = e->data.data32[0] & 0xff;
 			update_gravity(win);
@@ -1612,8 +1622,11 @@ clientmessage(xcb_client_message_event_t *e)
 				update_mapping(s);
 			} else {
 				config_win(win, NULL);
+				win->gravity = grav;
 				return;
 			}
+
+			win->gravity = grav;
 		} else {
 			config_win(win, NULL);
 			return;
@@ -1719,11 +1732,19 @@ mappingnotify(xcb_mapping_notify_event_t *e)
 	    e->request, e->first_keycode, e->count);
 
 	if (e->request != XCB_MAPPING_POINTER) {
+		int		j;
+
 		xcb_refresh_keyboard_mapping(syms, e);
-		grabkeys(&screens[0].base);
+		for (j = 0; j < num_screens; j++)
+			grabkeys(&screens[j].base);
 	}
 
-	grabbuttons(&screens[0].base);
+	{
+		int		j;
+
+		for (j = 0; j < num_screens; j++)
+			grabbuttons(&screens[j].base);
+	}
 	DNPRINTF(SWM_D_EVENT, "done\n");
 }
 
@@ -2833,6 +2854,8 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 			close(fd);
 	}
 
+	closefrom(STDERR_FILENO + 1);
+
 	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
 		warn("could not reset SIGPIPE");
 		_exit(1);
@@ -3141,8 +3164,10 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 		update_bars(&screens[i].base);
 	}
 
-	grabkeys(&screens[0].base);
-	grabbuttons(&screens[0].base);
+	for (i = 0; i < num_screens; i++) {
+		grabkeys(&screens[i].base);
+		grabbuttons(&screens[i].base);
+	}
 
 	DNPRINTF(SWM_D_CONF, "done\n");
 }

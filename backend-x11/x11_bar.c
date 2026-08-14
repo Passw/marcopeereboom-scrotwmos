@@ -780,9 +780,6 @@ bar_draw(struct x11_bar *bar)
 	char			 fmtact[SWM_BAR_MAX * 2];
 	int			 i, numsect;
 
-	/* expand the format by first passing it through strftime(3) */
-	bar_fmt_expand(fmtexp, sizeof fmtexp);
-
 	if (bar == NULL)
 		return;
 
@@ -792,6 +789,9 @@ bar_draw(struct x11_bar *bar)
 		xcb_unmap_window(conn, bar->id);
 		return;
 	}
+
+	/* expand the format by first passing it through strftime(3) */
+	bar_fmt_expand(fmtexp, sizeof fmtexp);
 
 	xcb_map_window(conn, bar->id);
 
@@ -865,8 +865,10 @@ bar_extra_setup(void)
 
 		switch (bar_pid = fork()) {
 		case -1:
-			err(1, "cannot fork");
-			break;
+			warn("cannot fork");
+			close(bar_pipe[0]);
+			close(bar_pipe[1]);
+			return;
 		case 0: /* child */
 			close(bar_pipe[0]);
 
@@ -889,6 +891,15 @@ bar_extra_setup(void)
 			}
 			if (bar_pipe[1] > STDERR_FILENO)
 				close(bar_pipe[1]);
+
+			setsid();
+			signal(SIGPIPE, SIG_DFL);
+			{
+				sigset_t	set;
+				sigemptyset(&set);
+				sigprocmask(SIG_SETMASK, &set, NULL);
+			}
+			closefrom(STDERR_FILENO + 1);
 
 			execvp(bar_argv[0], bar_argv);
 			warn("%s external app failed", bar_argv[0]);

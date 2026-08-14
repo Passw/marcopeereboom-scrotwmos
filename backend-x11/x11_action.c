@@ -1238,6 +1238,8 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 	}
 	store_float_geom(win);
 out:
+	xcb_ungrab_key(conn, cancel_keycode, X11_WIN(win)->id,
+	    XCB_MOD_MASK_ANY);
 	xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
 	xcb_flush(conn);
 	DNPRINTF(SWM_D_EVENT, "done\n");
@@ -1537,6 +1539,8 @@ resize_win_pointer(struct swm_win *win, struct swm_binding *bp,
 	}
 	store_float_geom(win);
 out:
+	xcb_ungrab_key(conn, cancel_keycode, X11_WIN(win)->id,
+	    XCB_MOD_MASK_ANY);
 	xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
 	xcb_flush(conn);
 	DNPRINTF(SWM_D_EVENT, "done\n");
@@ -1810,8 +1814,12 @@ spawn_select(struct swm_region *r, union swm_arg *args,
 		err(1, "could not disable SIGPIPE");
 	switch (*pid = fork()) {
 	case -1:
-		err(1, "cannot fork");
-		break;
+		warn("spawn_select: fork");
+		close(select_list_pipe[0]);
+		close(select_list_pipe[1]);
+		close(select_resp_pipe[0]);
+		close(select_resp_pipe[1]);
+		return;
 	case 0: /* child */
 		if (dup2(select_list_pipe[0],
 		    STDIN_FILENO) == -1) {
@@ -2902,8 +2910,14 @@ uniconify(struct swm_screen *s, union swm_arg *args, int flags)
 
 	spawn_select(r, args, "search", &searchpid);
 
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL)
+	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
+		close(select_list_pipe[1]);
+		if (searchpid > 0)
+			kill(searchpid, SIGTERM);
+		searchpid = 0;
+		search_resp_action = SWM_SEARCH_NONE;
 		return;
+	}
 
 	switch (uniconify_order) {
 	case SWM_ORDER_WORKSPACE:
@@ -3562,8 +3576,14 @@ name_workspace(struct swm_screen *s, union swm_arg *args, int flags)
 
 	spawn_select(r, args, "name_workspace", &searchpid);
 
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL)
+	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
+		close(select_list_pipe[1]);
+		if (searchpid > 0)
+			kill(searchpid, SIGTERM);
+		searchpid = 0;
+		search_resp_action = SWM_SEARCH_NONE;
 		return;
+	}
 
 	fprintf(lfile, "%s", "");
 	fclose(lfile);
@@ -3592,8 +3612,14 @@ search_workspace(struct swm_screen *s, union swm_arg *args, int flags)
 
 	spawn_select(r, args, "search", &searchpid);
 
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL)
+	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
+		close(select_list_pipe[1]);
+		if (searchpid > 0)
+			kill(searchpid, SIGTERM);
+		searchpid = 0;
+		search_resp_action = SWM_SEARCH_NONE;
 		return;
+	}
 
 	for (i = 0; i < workspace_limit; ++i) {
 		ws = workspace_lookup(s, i);
@@ -3751,8 +3777,14 @@ search_win(struct swm_screen *s, union swm_arg *args, int flags)
 
 	spawn_select(r, args, "search", &searchpid);
 
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL)
+	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
+		close(select_list_pipe[1]);
+		if (searchpid > 0)
+			kill(searchpid, SIGTERM);
+		searchpid = 0;
+		search_resp_action = SWM_SEARCH_NONE;
 		return;
+	}
 
 	i = 1;
 	TAILQ_FOREACH(win, &r->ws->winlist, entry) {
