@@ -182,6 +182,7 @@ static uint32_t		 resize_edges;		/* active edges during resize */
 static struct wl_listener new_output_listener;
 static struct wl_listener new_input_listener;
 static struct wl_listener new_toplevel_listener;
+static struct wl_listener new_popup_listener;
 static struct wl_listener xdg_activation_request_activate_listener;
 static struct wl_listener cursor_motion_listener;
 static struct wl_listener cursor_motion_abs_listener;
@@ -204,6 +205,7 @@ static struct wl_event_source	*sighup_source;
 enum search_action {
 	SEARCH_NONE,
 	SEARCH_NAME_WORKSPACE,
+	SEARCH_UNICONIFY,
 	SEARCH_WIN,
 	SEARCH_WORKSPACE
 };
@@ -211,6 +213,8 @@ enum search_action {
 static enum search_action	 search_resp_action = SEARCH_NONE;
 static int			 search_resp_fd = -1;
 static pid_t			 search_pid = -1;
+static void	search_cleanup(void);
+static int	search_start(const char *, int [2], int [2]);
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
 
@@ -705,6 +709,20 @@ border_update(struct wl_win *ww, bool focused)
 		wlr_scene_node_set_position(&ww->border[3]->node,
 		    w->g.w, 0);
 	}
+
+	/*
+	 * CSD windows: raise borders above the surface so they cover
+	 * transparent rounded corners instead of bleeding through them.
+	 * SSD windows: keep borders below the surface (default).
+	 */
+	for (i = 0; i < 4; i++) {
+		if (ww->border[i] == NULL)
+			continue;
+		if (ww->using_csd)
+			wlr_scene_node_raise_to_top(&ww->border[i]->node);
+		else
+			wlr_scene_node_lower_to_bottom(&ww->border[i]->node);
+	}
 }
 
 /* --- Pointer constraints (zwp_pointer_constraints_v1) --------------------- */
@@ -928,6 +946,27 @@ focus_view(struct wl_win *ww)
 	if (ww == NULL)
 		return;
 
+	/*
+	 * Focus redirect: if focusing a non-transient (main) window that
+	 * has a mapped transient child, redirect to the child instead.
+	 * Matches spectrwm's get_focus_magic / set_focus_redirect:
+	 * clicking the parent of a modal dialog must not steal focus.
+	 * Only redirect when focusing the main window — clicking a
+	 * sibling transient should focus that sibling, not another.
+	 */
+	if (ww->w.main == &ww->w) {
+		struct swm_win	*w;
+
+		TAILQ_FOREACH(w, &s->managed, manage_entry) {
+			if (!w->mapped || w->ws != ww->w.ws)
+				continue;
+			if (w->main == &ww->w && w != &ww->w) {
+				ww = WL_WIN(w);
+				break;
+			}
+		}
+	}
+
 	surface = wl_win_surface(ww);
 	if (surface == NULL)
 		return;
@@ -1058,12 +1097,41 @@ do_stack(void)
 			    ww->toplevel->base->initialized) {
 				wlr_xdg_toplevel_set_size(ww->toplevel,
 				    w->g.w, w->g.h);
-				wlr_xdg_toplevel_set_tiled(ww->toplevel,
-				    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-				    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+				if (win_floating(w))
+					wlr_xdg_toplevel_set_tiled(
+					    ww->toplevel, 0);
+				else
+					wlr_xdg_toplevel_set_tiled(
+					    ww->toplevel,
+					    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+					    WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 			}
 
 			border_update(ww, w == s->focus);
+		}
+
+		/*
+		 * Raise floating/transient windows above tiled ones.
+		 * Matches spectrwm's update_stacking which puts
+		 * ABOVE windows in a higher stack layer.
+		 * Focused floater goes last so it lands on top.
+		 */
+		TAILQ_FOREACH(w, &r->ws->winlist, entry) {
+			struct wl_win	*ww = WL_WIN(w);
+
+			if (ww->scene_tree == NULL || HIDDEN(w))
+				continue;
+			if (win_floating(w) && w != s->focus)
+				wlr_scene_node_raise_to_top(
+				    &ww->scene_tree->node);
+		}
+		if (s->focus != NULL && s->focus->ws == r->ws &&
+		    win_floating(s->focus)) {
+			struct wl_win	*fw = WL_WIN(s->focus);
+
+			if (fw->scene_tree != NULL)
+				wlr_scene_node_raise_to_top(
+				    &fw->scene_tree->node);
 		}
 	}
 
@@ -2246,23 +2314,26 @@ action_iconify(void)
 		relay_handle_focus_change(NULL);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	}
+
+	do_stack();
 }
 
+/*
+ * Restore a single iconified window.  Shared by the dmenu response
+ * handler and action_uniconify_quick.
+ */
 static void
-action_uniconify(void)
+uniconify_win(struct swm_win *w)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
-	struct wl_win		*ww;
+	struct wl_win	*ww;
 
-	w = TAILQ_FIRST(&s->iconified);
 	if (w == NULL)
 		return;
 
 	ww = WL_WIN(w);
 
 	w->ewmh_flags &= ~SWM_F_HIDDEN;
-	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
+	TAILQ_REMOVE(&w->s->iconified, w, iconify_entry);
 	if (ww->scene_tree != NULL)
 		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
 
@@ -2272,6 +2343,82 @@ action_uniconify(void)
 
 	do_stack();
 	focus_view(ww);
+}
+
+/*
+ * action_uniconify: list iconified windows via dmenu and restore the
+ * selected one.  Matches spectrwm's uniconify() which pipes the window
+ * list (title.handle) to the search program and uniconifies the
+ * selection via search_do_uniconify().
+ */
+static void
+action_uniconify(void)
+{
+	extern int		 uniconify_order;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct swm_win		*w;
+	int			 stdin_pipe[2], stdout_pipe[2];
+	FILE			*f;
+	int			 count = 0;
+
+	r = s->r;
+	if (r == NULL || r->ws == NULL)
+		return;
+
+	TAILQ_FOREACH(w, &s->iconified, iconify_entry)
+		if (win_free(w) || w->ws == r->ws)
+			count++;
+	if (count == 0)
+		return;
+
+	search_resp_action = SEARCH_UNICONIFY;
+	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+		return;
+
+	f = fdopen(stdin_pipe[1], "w");
+	if (f == NULL) {
+		warn("uniconify: fdopen");
+		close(stdin_pipe[1]);
+		if (search_pid > 0)
+			kill(search_pid, SIGTERM);
+		search_cleanup();
+		return;
+	}
+
+	switch (uniconify_order) {
+	case SWM_ORDER_WORKSPACE:
+		/* Current workspace first. */
+		TAILQ_FOREACH(w, &r->ws->winlist, entry)
+			if (HIDDEN(w))
+				fprintf(f, "%s.%lu\n",
+				    w->win_name ? w->win_name : "(untitled)",
+				    w->handle);
+		/* Then free wins (visible on current region). */
+		TAILQ_FOREACH(w, &s->r->ws->winlist, entry)
+			if (HIDDEN(w) && w->ws != r->ws)
+				fprintf(f, "%s.%lu\n",
+				    w->win_name ? w->win_name : "(untitled)",
+				    w->handle);
+		break;
+	case SWM_ORDER_EARLIEST:
+		TAILQ_FOREACH_REVERSE(w, &s->iconified, swm_win_list,
+		    iconify_entry)
+			if (win_free(w) || w->ws == r->ws)
+				fprintf(f, "%s.%lu\n",
+				    w->win_name ? w->win_name : "(untitled)",
+				    w->handle);
+		break;
+	case SWM_ORDER_LATEST:
+		TAILQ_FOREACH(w, &s->iconified, iconify_entry)
+			if (win_free(w) || w->ws == r->ws)
+				fprintf(f, "%s.%lu\n",
+				    w->win_name ? w->win_name : "(untitled)",
+				    w->handle);
+		break;
+	}
+
+	fclose(f);
 }
 
 static void
@@ -2433,27 +2580,8 @@ static void
 action_uniconify_quick(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
-	struct wl_win		*ww;
 
-	/* Restore the most recently iconified window. */
-	w = TAILQ_FIRST(&s->iconified);
-	if (w == NULL)
-		return;
-
-	TAILQ_REMOVE(&s->iconified, w, iconify_entry);
-	w->ewmh_flags &= ~SWM_F_HIDDEN;
-
-	ww = WL_WIN(w);
-	if (ww->scene_tree != NULL)
-		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
-
-	if (ww->ftl_handle != NULL)
-		wlr_foreign_toplevel_handle_v1_set_minimized(
-		    ww->ftl_handle, false);
-
-	do_stack();
-	focus_view(ww);
+	uniconify_win(TAILQ_FIRST(&s->iconified));
 }
 
 static void
@@ -2941,6 +3069,32 @@ search_do_search_win(const char *resp)
 }
 
 /*
+ * search_do_uniconify: restore the iconified window whose handle
+ * matches the ".handle" suffix in resp ("title.handle").
+ * Matches spectrwm's search_resp_uniconify / check_search_resp_win.
+ */
+static void
+search_do_uniconify(const char *resp)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	const char		*dot;
+	unsigned long		 handle;
+
+	/* Parse trailing ".handle" suffix. */
+	dot = strrchr(resp, '.');
+	if (dot == NULL || sscanf(dot + 1, "%lu", &handle) != 1)
+		return;
+
+	TAILQ_FOREACH(w, &s->iconified, iconify_entry) {
+		if (w->handle == handle) {
+			uniconify_win(w);
+			return;
+		}
+	}
+}
+
+/*
  * search_do_search_workspace: switch to the workspace numbered by the
  * leading integer in resp ("idx: name").
  */
@@ -3027,6 +3181,9 @@ search_resp_handler(int fd, uint32_t mask, void *data)
 			switch (search_resp_action) {
 			case SEARCH_NAME_WORKSPACE:
 				search_do_name_workspace(buf);
+				break;
+			case SEARCH_UNICONIFY:
+				search_do_uniconify(buf);
 				break;
 			case SEARCH_WIN:
 				search_do_search_win(buf);
@@ -5378,17 +5535,9 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 				wlr_seat_keyboard_notify_clear_focus(seat);
 			}
 		}
-	} else if (!ev->minimized && HIDDEN(&ww->w)) {
-		/* Uniconify. */
-		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		if (ww->scene_tree != NULL)
-			wlr_scene_node_set_enabled(
-			    &ww->scene_tree->node, true);
-		wlr_foreign_toplevel_handle_v1_set_minimized(
-		    ww->ftl_handle, false);
 		do_stack();
-		focus_view(ww);
+	} else if (!ev->minimized && HIDDEN(&ww->w)) {
+		uniconify_win(&ww->w);
 	}
 }
 
@@ -5481,6 +5630,8 @@ ftl_update_app_id(struct wl_win *ww)
 
 /* --- XDG toplevel events ------------------------------------------------- */
 
+static void	resolve_parent(struct wl_win *);
+
 static void
 xdg_toplevel_map(struct wl_listener *listener, void *data)
 {
@@ -5505,6 +5656,30 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	ww->w.can_delete = true;
 	ww->w.main = &ww->w;
 
+	/*
+	 * Seed g from the XDG surface geometry so libswm has a sane
+	 * initial size.  xdg_surface->geometry is the effective box
+	 * (falls back to surface extent when the client hasn't called
+	 * set_window_geometry).  current.geometry is only what the
+	 * client explicitly set, often {0,0,0,0}.
+	 */
+	{
+		struct wlr_box	box = ww->toplevel->base->geometry;
+		struct wlr_surface *surf = ww->toplevel->base->surface;
+
+		if (box.width <= 0 || box.height <= 0) {
+			box.width = surf->current.width;
+			box.height = surf->current.height;
+		}
+		ww->w.g.x = 0;
+		ww->w.g.y = 0;
+		ww->w.g.w = box.width > 0 ? box.width : 1;
+		ww->w.g.h = box.height > 0 ? box.height : 1;
+	}
+	ww->w.g_float = ww->w.g;
+	ww->w.g_floatref_root = true;
+	ww->w.g_float_xy_valid = false;
+
 	/* Fill title/class from XDG properties. */
 	free(ww->w.win_name);
 	ww->w.win_name = NULL;
@@ -5527,7 +5702,29 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 
 	apply_win_quirks(&ww->w);
-	if ((ww->w.ewmh_flags & SWM_F_ABOVE) &&
+
+	/*
+	 * Float detection for native Wayland toplevels.  Matches
+	 * xwayland_should_float / spectrwm's manage_window:
+	 *
+	 * - Fixed size (min == max, both > 0) → float.
+	 * - Parent set at map time → handled below (transient block).
+	 *
+	 * Firefox-wayland dialogs (Save As, Print, etc.) set fixed
+	 * size hints but do NOT call xdg_toplevel.set_parent.
+	 */
+	{
+		struct wlr_xdg_toplevel_state *st = &ww->toplevel->current;
+
+		if (st->min_width > 0 && st->min_height > 0 &&
+		    st->max_width > 0 && st->max_height > 0 &&
+		    st->min_width == st->max_width &&
+		    st->min_height == st->max_height)
+			ww->w.quirks |= SWM_Q_FLOAT;
+	}
+
+	if (((ww->w.ewmh_flags & SWM_F_ABOVE) ||
+	    (ww->w.quirks & SWM_Q_FLOAT)) &&
 	    ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 
@@ -5571,11 +5768,20 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 		ww->w.win_name = NULL;
 		free(ww->w.class_name);
 		ww->w.class_name = NULL;
+		free(ww->w.instance_name);
+		ww->w.instance_name = NULL;
 		return;
 	}
 	ww->scene_tree->node.data = ww;
 	border_create(ww);
 	ftl_create_handle(ww);
+
+	/*
+	 * Resolve parent/main for transient dialogs.
+	 * Sets w.parent so libswm floats it (win_transient → win_notile
+	 * → win_floating), matching spectrwm's WM_TRANSIENT_FOR handling.
+	 */
+	resolve_parent(ww);
 
 	do_stack();
 	if (!session_locked() && !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
@@ -5594,6 +5800,7 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 
 	ww->w.mapped = false;
 
+	kill_refs(&ww->w);
 	ftl_destroy_handle(ww);
 
 	/* Cancel interactive move/resize if this window is being grabbed. */
@@ -5745,6 +5952,9 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->request_resize.link);
 	wl_list_remove(&ww->set_title.link);
 	wl_list_remove(&ww->set_class.link);
+	wl_list_remove(&ww->set_parent.link);
+
+	kill_refs(&ww->w);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
@@ -5859,6 +6069,97 @@ xdg_toplevel_set_app_id(struct wl_listener *listener, void *data)
 	bar_update();
 }
 
+/*
+ * Resolve w.parent and w.main for an XDG toplevel.
+ * Finds the managed wl_win that matches toplevel->parent,
+ * then walks the parent chain to find the root ancestor (main).
+ * Matches spectrwm's find_main_window / WM_TRANSIENT_FOR lookup.
+ */
+static void
+resolve_parent(struct wl_win *ww)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w, *m;
+	int			 i;
+
+	ww->w.parent = NULL;
+	ww->w.main = &ww->w;
+
+	if (ww->toplevel->parent == NULL)
+		return;
+
+	TAILQ_FOREACH(w, &s->managed, manage_entry) {
+		if (WL_WIN(w)->toplevel == ww->toplevel->parent) {
+			ww->w.parent = w;
+			break;
+		}
+	}
+
+	if (ww->w.parent == NULL)
+		return;
+
+	/* Walk to root ancestor; bounded to prevent cycles. */
+	m = &ww->w;
+	for (i = 0; m->parent != NULL && i < s->managed_count; i++) {
+		m = m->parent;
+		if (m == &ww->w)
+			break;
+	}
+	ww->w.main = m;
+}
+
+/*
+ * Clear stale parent/main pointers in other windows that reference w.
+ * Matches spectrwm's kill_refs.
+ */
+void
+kill_refs(struct swm_win *target)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	TAILQ_FOREACH(w, &s->managed, manage_entry) {
+		if (w->parent == target)
+			w->parent = NULL;
+		if (w->main == target)
+			w->main = w;
+	}
+}
+
+/*
+ * XDG set_parent: a toplevel declared (or changed) its parent.
+ * This can arrive after the surface is already mapped — Firefox's
+ * "Save As" dialog sets its parent after the initial commit.
+ *
+ * Update w.parent so libswm treats the window as transient (floated).
+ * Matches spectrwm's handling of WM_TRANSIENT_FOR property changes
+ * (PropertyNotify → get_wm_transient_for).
+ */
+static void
+xdg_toplevel_set_parent(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, set_parent);
+
+	resolve_parent(ww);
+
+	if (ww->w.mapped) {
+		/*
+		 * Transitioning tiled→floating: restore g from g_float
+		 * so update_floater uses the client's preferred size,
+		 * not the tiled geometry.  g_float was seeded at map time
+		 * from the surface extent.
+		 */
+		if (ww->w.parent != NULL) {
+			ww->w.g = ww->w.g_float;
+			ww->w.g_float_xy_valid = false;
+		}
+		do_stack();
+	}
+}
+
 static void
 new_toplevel_handler(struct wl_listener *listener, void *data)
 {
@@ -5872,6 +6173,8 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 		err(1, "calloc wl_win");
 
 	ww->toplevel = toplevel;
+	ww->using_csd = true;	/* assume CSD until xdg-decoration says SSD */
+	toplevel->base->data = ww;	/* decoration handler needs ww pre-map */
 	ww->w.handle = ++next_handle;
 
 	/* Wire up surface/toplevel listeners. */
@@ -5908,6 +6211,151 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 
 	ww->set_class.notify = xdg_toplevel_set_app_id;
 	wl_signal_add(&toplevel->events.set_app_id, &ww->set_class);
+
+	ww->set_parent.notify = xdg_toplevel_set_parent;
+	wl_signal_add(&toplevel->events.set_parent, &ww->set_parent);
+}
+
+/*
+ * Per-popup state for deferred unconstrain.
+ *
+ * wlr_xdg_popup_unconstrain_from_box() calls schedule_configure()
+ * which asserts surface->initialized.  The new_popup event fires
+ * before the popup's initial commit, so we must defer until the
+ * first commit makes the surface initialized.
+ */
+struct popup_state {
+	struct wlr_xdg_popup	*popup;
+	struct wlr_scene_tree	*scene_tree;
+	struct wl_listener	 commit;
+	struct wl_listener	 destroy;
+};
+
+static void	popup_unconstrain(struct wlr_xdg_popup *);
+
+static void
+popup_commit_handler(struct wl_listener *listener, void *data)
+{
+	struct popup_state	*ps;
+
+	(void)data;
+	ps = wl_container_of(listener, ps, commit);
+
+	if (!ps->popup->base->initialized)
+		return;
+
+	popup_unconstrain(ps->popup);
+
+	/* Only needed on the first initialized commit. */
+	wl_list_remove(&ps->commit.link);
+	wl_list_remove(&ps->destroy.link);
+	free(ps);
+}
+
+static void
+popup_destroy_handler(struct wl_listener *listener, void *data)
+{
+	struct popup_state	*ps;
+
+	(void)data;
+	ps = wl_container_of(listener, ps, destroy);
+	wl_list_remove(&ps->commit.link);
+	wl_list_remove(&ps->destroy.link);
+	free(ps);
+}
+
+/*
+ * Unconstrain a popup to the output boundaries.
+ * Computes the output box in toplevel-local coordinates.
+ */
+static void
+popup_unconstrain(struct wlr_xdg_popup *popup)
+{
+	struct wlr_xdg_surface	*top;
+	struct wlr_scene_node	*node;
+	struct wlr_box		 box;
+	int			 lx, ly, ow, oh;
+
+	/* Walk up to the toplevel. */
+	top = popup->base;
+	while (top->role == WLR_XDG_SURFACE_ROLE_POPUP &&
+	    top->popup != NULL && top->popup->parent != NULL) {
+		struct wlr_xdg_surface *p;
+
+		p = wlr_xdg_surface_try_from_wlr_surface(top->popup->parent);
+		if (p == NULL)
+			break;
+		top = p;
+	}
+
+	/* Get the toplevel's scene position. */
+	node = top->data;
+	if (node != NULL) {
+		wlr_scene_node_coords(node, &lx, &ly);
+	} else {
+		lx = 0;
+		ly = 0;
+	}
+
+	if (wscr.base.r != NULL) {
+		struct wl_region *wr;
+
+		wr = WL_REGION(wscr.base.r);
+		wlr_output_effective_resolution(wr->output, &ow, &oh);
+	} else {
+		ow = 1920;
+		oh = 1080;
+	}
+
+	box.x = -lx;
+	box.y = -ly;
+	box.width = ow;
+	box.height = oh;
+	wlr_xdg_popup_unconstrain_from_box(popup, &box);
+}
+
+/*
+ * XDG popup handler: dropdown menus, context menus, tooltips, etc.
+ *
+ * Create a scene tree parented to the popup's logical parent so the
+ * scene graph positions it correctly.  Unconstrain is deferred to the
+ * popup's first commit because schedule_configure() asserts
+ * surface->initialized.
+ */
+static void
+new_popup_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_popup	*popup = data;
+	struct wlr_xdg_surface	*parent_xdg;
+	struct wlr_scene_tree	*parent_tree, *popup_tree;
+	struct popup_state	*ps;
+
+	(void)listener;
+
+	parent_xdg = wlr_xdg_surface_try_from_wlr_surface(popup->parent);
+	if (parent_xdg == NULL || parent_xdg->data == NULL)
+		return;
+
+	parent_tree = parent_xdg->data;
+	popup_tree = wlr_scene_xdg_surface_create(parent_tree, popup->base);
+	if (popup_tree == NULL)
+		return;
+
+	/* Store so child popups can find this tree. */
+	popup->base->data = popup_tree;
+
+	/* Defer unconstrain until the surface is initialized. */
+	ps = calloc(1, sizeof(*ps));
+	if (ps == NULL) {
+		warn("popup: calloc");
+		return;
+	}
+	ps->popup = popup;
+	ps->scene_tree = popup_tree;
+	ps->commit.notify = popup_commit_handler;
+	wl_signal_add(&popup->base->surface->events.commit, &ps->commit);
+	ps->destroy.notify = popup_destroy_handler;
+	wl_signal_add(&popup->events.destroy, &ps->destroy);
 }
 
 /*
@@ -5964,9 +6412,17 @@ xdg_decoration_request_mode_handler(struct wl_listener *listener, void *data)
 
 	(void)data;
 	d = wl_container_of(listener, d, request_mode);
-	if (d->wlr_decoration->toplevel->base->initialized)
+	if (d->wlr_decoration->toplevel->base->initialized) {
+		struct wl_win	*ww;
+
 		wlr_xdg_toplevel_decoration_v1_set_mode(d->wlr_decoration,
 		    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+
+		/* Compositor asserted SSD — clear CSD flag. */
+		ww = d->wlr_decoration->toplevel->base->data;
+		if (ww != NULL)
+			ww->using_csd = false;
+	}
 }
 
 static void
@@ -6295,6 +6751,9 @@ main(int argc, char **argv)
 	new_toplevel_listener.notify = new_toplevel_handler;
 	wl_signal_add(&xdg_shell->events.new_toplevel,
 	    &new_toplevel_listener);
+	new_popup_listener.notify = new_popup_handler;
+	wl_signal_add(&xdg_shell->events.new_popup,
+	    &new_popup_listener);
 
 	/* XDG activation (urgency equivalent for native Wayland clients). */
 	xdg_activation = wlr_xdg_activation_v1_create(wl_dpy);
@@ -6618,6 +7077,7 @@ main(int argc, char **argv)
 		wl_event_source_remove(bar_timer);
 
 	wl_list_remove(&new_toplevel_listener.link);
+	wl_list_remove(&new_popup_listener.link);
 	if (xdg_activation != NULL)
 		wl_list_remove(&xdg_activation_request_activate_listener.link);
 	if (xdg_deco_mgr != NULL)

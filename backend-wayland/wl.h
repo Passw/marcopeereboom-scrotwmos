@@ -89,6 +89,7 @@ struct wl_win {
 	struct wlr_xwayland_surface *xwayland_surface;
 	struct wlr_scene_tree	*scene_tree;
 	bool			is_xwayland;
+	bool			using_csd;	/* client-side decorations */
 
 	/* Foreign-toplevel protocol handle (taskbar integration). */
 	struct wlr_foreign_toplevel_handle_v1 *ftl_handle;
@@ -118,6 +119,7 @@ struct wl_win {
 	/* Property-change listeners (XDG and XWayland, different cbs). */
 	struct wl_listener	set_title;
 	struct wl_listener	set_class;
+	struct wl_listener	set_parent;
 
 	/* XWayland-only listeners. */
 	struct wl_listener	associate;
@@ -233,6 +235,7 @@ extern struct border_rgb	border_colors[SWM_BC_MAX];
 
 void	do_stack(void);
 void	focus_view(struct wl_win *);
+void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);

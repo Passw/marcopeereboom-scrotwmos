@@ -330,6 +330,18 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	ww->w.main = &ww->w;
 	ww->w.can_delete = true;
 
+	/*
+	 * Seed g from XWayland geometry; matches spectrwm's
+	 * xcb_get_geometry in manage_window.
+	 */
+	ww->w.g.x = xsurface->x;
+	ww->w.g.y = xsurface->y;
+	ww->w.g.w = xsurface->width > 0 ? xsurface->width : 1;
+	ww->w.g.h = xsurface->height > 0 ? xsurface->height : 1;
+	ww->w.g_float = ww->w.g;
+	ww->w.g_floatref_root = true;
+	ww->w.g_float_xy_valid = false;
+
 	/* ICCCM input model. */
 	xwayland_set_input_model(ww, xsurface);
 
@@ -620,6 +632,8 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->xw_request_maximize.link);
 	wl_list_remove(&ww->xw_request_minimize.link);
 	wl_list_remove(&ww->xw_request_activate.link);
+
+	kill_refs(&ww->w);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
