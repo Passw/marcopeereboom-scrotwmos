@@ -42,6 +42,7 @@ extern char		*bar_format;
 extern char		bar_ext[];
 extern char		bar_vertext[];
 extern int		bar_justify;
+extern int		bar_padding_horizontal;
 extern bool		stack_enabled;
 extern bool		iconic_enabled;
 extern bool		clock_enabled;
@@ -796,4 +797,132 @@ bar_get_sections(int *n)
 {
 	*n = numsect;
 	return (bsect);
+}
+
+/*
+ * bar_expand_format: Run the full format expansion pipeline.
+ *
+ * strftime → bar_fmt → bar_replace_action (if bar_action_expand) →
+ * bar_split_format → bar_replace per section.
+ *
+ * After this call, bar_get_sections() returns sections with fmtrep[]
+ * ready for text measurement and rendering.
+ */
+void
+bar_expand_format(struct swm_region *r)
+{
+	struct bar_section	*bs;
+	char			 fmtexp[SWM_BAR_MAX];
+	char			 fmtnew[SWM_BAR_MAX];
+	char			 fmtact[SWM_BAR_MAX * 2];
+	int			 i, n;
+
+	bar_fmt_expand(fmtexp, sizeof(fmtexp));
+	bar_fmt(fmtexp, fmtnew, r, sizeof(fmtnew));
+
+	if (bar_action_expand) {
+		bar_replace_action(fmtnew, fmtact, r, sizeof(fmtact));
+		bar_split_format(fmtact);
+	} else
+		bar_split_format(fmtnew);
+
+	bs = bar_get_sections(&n);
+	for (i = 0; i < n; i++)
+		bar_replace(bs[i].fmtsplit, bs[i].fmtrep, r,
+		    sizeof(bs[i].fmtrep));
+}
+
+/*
+ * bar_layout_sections: Distribute available width among sections and
+ * position them left-to-right.
+ *
+ * avail_width is the bar content area width (total bar width minus
+ * borders).  Each section must already have text_width set by the
+ * backend's font measurement pass.
+ *
+ * On return, each section's start, width, and text_start are set.
+ */
+void
+bar_layout_sections(int avail_width)
+{
+	struct bar_section	*bs;
+	int			 i, j, n, space, remain, weight, xpos;
+
+	bs = bar_get_sections(&n);
+
+	space = avail_width - 2 * bar_padding_horizontal;
+	if (space < 0)
+		space = 0;
+	weight = 0;
+
+	/* Fit-to-text sections claim their width first. */
+	for (i = 0; i < n; i++) {
+		if (bs[i].fit_to_text) {
+			bs[i].width = bs[i].text_width + 2 * SWM_BAR_OFFSET;
+			space -= bs[i].width;
+		} else
+			weight += bs[i].weight;
+	}
+
+	/* Distribute remaining space proportionally by weight. */
+	if (space < 0)
+		space = 0;
+	remain = space;
+	j = -1;
+	for (i = 0; i < n; i++) {
+		if (!bs[i].fit_to_text && weight > 0) {
+			bs[i].width = bs[i].weight * space / weight;
+			remain -= bs[i].width;
+			j = i;
+		}
+	}
+	/* Give rounding remainder to the last weighted section. */
+	if (j != -1)
+		bs[j].width += remain;
+
+	/* Position sections and justify text within each. */
+	xpos = bar_padding_horizontal;
+	for (i = 0; i < n; i++) {
+		bs[i].start = xpos;
+
+		if (bs[i].fit_to_text) {
+			bs[i].text_start = bs[i].start + SWM_BAR_OFFSET;
+		} else {
+			switch (bs[i].justify) {
+			case SWM_BAR_JUSTIFY_RIGHT:
+				bs[i].text_start = bs[i].start +
+				    bs[i].width - bs[i].text_width -
+				    SWM_BAR_OFFSET;
+				break;
+			case SWM_BAR_JUSTIFY_CENTER:
+				bs[i].text_start = bs[i].start +
+				    (bs[i].width - bs[i].text_width) / 2;
+				break;
+			case SWM_BAR_JUSTIFY_LEFT:
+			default:
+				bs[i].text_start = bs[i].start +
+				    SWM_BAR_OFFSET;
+				break;
+			}
+		}
+
+		/* Don't overflow text to the left. */
+		if (bs[i].text_start < bs[i].start + SWM_BAR_OFFSET)
+			bs[i].text_start = bs[i].start + SWM_BAR_OFFSET;
+
+		xpos += bs[i].width;
+	}
+}
+
+/*
+ * bar_focus_state: Determine which color set to use for the bar.
+ */
+enum bar_focus
+bar_focus_state(struct swm_region *r)
+{
+	if (win_free(r->s->focus) && r->s->r_focus == r)
+		return (BAR_FOCUS_FREE);
+	if (ws_focused(r->ws))
+		return (BAR_FOCUS_NORMAL);
+	return (BAR_FOCUS_UNFOCUSED);
 }

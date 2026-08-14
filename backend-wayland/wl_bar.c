@@ -134,9 +134,6 @@ uint8_t		bar_fg_sel_b = 0x00;
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
 
-/* Per-section text offset (matches X11 backend's SWM_BAR_OFFSET). */
-#define SWM_BAR_OFFSET	4
-
 /* --- Custom wlr_buffer for pixel data ------------------------------------ */
 
 struct bar_pixbuf {
@@ -998,126 +995,32 @@ bar_reposition(void)
 /*
  * Build bar sections and compute section layout.
  *
- * Uses libswm's format engine to produce sections, then measures text
- * widths and distributes available space by weight, matching the X11
- * backend's bar_print_layout() algorithm.
+ * Calls the shared format expansion and layout functions in bar_fmt.c,
+ * then measures text widths with the Wayland FreeType2 font.
  *
  * Returns the section array and count via bar_get_sections().
  */
 static void
 bar_build_sections(int avail_width)
 {
-	extern bool		bar_action_expand;
-	extern int		bar_padding_horizontal;
 	struct swm_region	*r;
-	struct bar_section	*bsect;
-	char			 fmtexp[SWM_BAR_MAX];
-	char			 fmtnew[SWM_BAR_MAX];
-	char			 fmtact[SWM_BAR_MAX * 2];
-	int			 i, numsect, weight, space, remain, j;
+	struct bar_section	*bs;
+	int			 i, n;
 
 	r = wscr.base.r;
 	if (r == NULL || r->ws == NULL)
 		return;
 
-	/* Expand strftime sequences. */
-	bar_fmt_expand(fmtexp, sizeof(fmtexp));
+	/* Expand format string and split into sections. */
+	bar_expand_format(r);
 
-	/* Build the format string from config. */
-	bar_fmt(fmtexp, fmtnew, r, sizeof(fmtnew));
+	/* Measure each section's text width with FreeType2. */
+	bs = bar_get_sections(&n);
+	for (i = 0; i < n; i++)
+		bs[i].text_width = measure_text_width(bs[i].fmtrep);
 
-	/* Split into sections and expand +X sequences. */
-	if (bar_action_expand) {
-		bar_replace_action(fmtnew, fmtact, r, sizeof(fmtact));
-		bar_split_format(fmtact);
-	} else
-		bar_split_format(fmtnew);
-
-	bsect = bar_get_sections(&numsect);
-	for (i = 0; i < numsect; i++)
-		bar_replace(bsect[i].fmtsplit, bsect[i].fmtrep, r,
-		    sizeof(bsect[i].fmtrep));
-
-	/*
-	 * Measure each section's text width and compute the section
-	 * layout using the X11 backend's weight-based algorithm.
-	 */
-	space = avail_width - 2 * bar_padding_horizontal;
-	if (space < 0)
-		space = 0;
-	weight = 0;
-
-	for (i = 0; i < numsect; i++) {
-		bsect[i].text_width = measure_text_width(bsect[i].fmtrep);
-		if (bsect[i].fit_to_text) {
-			bsect[i].width = bsect[i].text_width +
-			    2 * SWM_BAR_OFFSET;
-			space -= bsect[i].width;
-		} else
-			weight += bsect[i].weight;
-	}
-
-	/* Distribute remaining space proportionally by weight. */
-	if (space < 0)
-		space = 0;
-	remain = space;
-	j = -1;
-	for (i = 0; i < numsect; i++) {
-		if (!bsect[i].fit_to_text && weight > 0) {
-			bsect[i].width = bsect[i].weight * space / weight;
-			remain -= bsect[i].width;
-			j = i;
-		}
-	}
-	/* Give rounding remainder to the last weighted section. */
-	if (j != -1)
-		bsect[j].width += remain;
-
-	/*
-	 * Position sections left-to-right, starting after
-	 * bar_padding_horizontal.  Within each section, position
-	 * text according to its justification.
-	 */
-	{
-		int	xpos;
-
-		xpos = bar_padding_horizontal;
-		for (i = 0; i < numsect; i++) {
-			bsect[i].start = xpos;
-
-			if (bsect[i].fit_to_text) {
-				bsect[i].text_start = bsect[i].start +
-				    SWM_BAR_OFFSET;
-			} else {
-				switch (bsect[i].justify) {
-				case SWM_BAR_JUSTIFY_RIGHT:
-					bsect[i].text_start = bsect[i].start +
-					    bsect[i].width -
-					    bsect[i].text_width -
-					    SWM_BAR_OFFSET;
-					break;
-				case SWM_BAR_JUSTIFY_CENTER:
-					bsect[i].text_start = bsect[i].start +
-					    (bsect[i].width -
-					    bsect[i].text_width) / 2;
-					break;
-				case SWM_BAR_JUSTIFY_LEFT:
-				default:
-					bsect[i].text_start = bsect[i].start +
-					    SWM_BAR_OFFSET;
-					break;
-				}
-			}
-
-			/* Guard: don't let text start before the section. */
-			if (bsect[i].text_start <
-			    bsect[i].start + SWM_BAR_OFFSET)
-				bsect[i].text_start =
-				    bsect[i].start + SWM_BAR_OFFSET;
-
-			xpos += bsect[i].width;
-		}
-	}
+	/* Distribute width and position sections. */
+	bar_layout_sections(avail_width);
 }
 
 /*
@@ -1276,11 +1179,9 @@ bar_update(void)
 	if (r == NULL || r->ws == NULL)
 		return;
 
-	/*
-	 * Select bar colors based on focus state, matching the X11
-	 * backend's bar_print_layout() logic.
-	 */
-	if (win_free(r->s->focus) && r->s->r_focus == r) {
+	/* Select bar colors based on focus state. */
+	switch (bar_focus_state(r)) {
+	case BAR_FOCUS_FREE:
 		act_bg_r = bar_bg_free_r;
 		act_bg_g = bar_bg_free_g;
 		act_bg_b = bar_bg_free_b;
@@ -1290,7 +1191,8 @@ bar_update(void)
 		act_bd_r = bar_border_free_r;
 		act_bd_g = bar_border_free_g;
 		act_bd_b = bar_border_free_b;
-	} else if (ws_focused(r->ws)) {
+		break;
+	case BAR_FOCUS_NORMAL:
 		act_bg_r = bar_bg_r;
 		act_bg_g = bar_bg_g;
 		act_bg_b = bar_bg_b;
@@ -1300,7 +1202,8 @@ bar_update(void)
 		act_bd_r = bar_border_r;
 		act_bd_g = bar_border_g;
 		act_bd_b = bar_border_b;
-	} else {
+		break;
+	case BAR_FOCUS_UNFOCUSED:
 		act_bg_r = bar_bg_unfocus_r;
 		act_bg_g = bar_bg_unfocus_g;
 		act_bg_b = bar_bg_unfocus_b;
@@ -1310,6 +1213,7 @@ bar_update(void)
 		act_bd_r = bar_border_unfocus_r;
 		act_bd_g = bar_border_unfocus_g;
 		act_bd_b = bar_border_unfocus_b;
+		break;
 	}
 
 	/* Update bar_rect and border colors. */

@@ -567,6 +567,7 @@ struct swm_ctx {
  * and lives in the backend's bar_print*() functions.
  */
 #define SWM_TEXTFRAGS_MAX	(SWM_BAR_MAX / 4)
+#define SWM_BAR_OFFSET		4	/* px between section edge and text */
 
 struct text_fragment {
 	char		*text;
@@ -715,6 +716,15 @@ void		 bar_replace(char *, char *, struct swm_region *, size_t);
 void		 bar_replace_action(char *, char *, struct swm_region *, size_t);
 void		 bar_split_format(char *);
 struct bar_section *bar_get_sections(int *);
+void		 bar_expand_format(struct swm_region *);
+void		 bar_layout_sections(int);
+
+enum bar_focus {
+	BAR_FOCUS_FREE,
+	BAR_FOCUS_NORMAL,
+	BAR_FOCUS_UNFOCUSED,
+};
+enum bar_focus	 bar_focus_state(struct swm_region *);
 
 /* Inline predicates */
 static inline bool

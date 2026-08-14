@@ -66,15 +66,11 @@
 #define TEXTEXTENTS(x...)	XmbTextExtents(x)
 #endif
 
-#define SWM_BAR_OFFSET		(4)
-
 /* Bar font / config globals defined in main.c or libswm, not yet in x11.h. */
 extern XFontSet		 bar_fs;
 extern int			 num_xftfonts;
 extern int			 font_pua_index;
 extern int			 bar_justify;
-extern int			 bar_padding_horizontal;
-extern bool			 bar_action_expand;
 extern char			*startup_exception;
 
 /* Bar external script state. */
@@ -570,63 +566,15 @@ bar_print_layout(struct swm_region *r)
 	uint32_t		gcv[2];
 	int			xpos, i, j, numsect;
 	int			bd_type, bg, bg_type, fg, fg_type, fn;
-	int			space, remain, weight;
 
 	bsect = bar_get_sections(&numsect);
 
-	space = WIDTH(r) - 2 * (bar_border_width + bar_padding_horizontal);
-	weight = 0;
-
-	/* Parse markup sequences in each section  */
-	for (i = 0; i < numsect; i++) {
-		bar_parse_markup(r->s, bsect + i);
-		if (bsect[i].fit_to_text) {
-			bsect[i].width = bsect[i].text_width + 2 *
-			    SWM_BAR_OFFSET;
-			space -= bsect[i].width;
-		} else
-			weight += bsect[i].weight;
-	}
-
-	/* Calculate width for each text justified section  */
-	remain = space;
-	j = -1;
+	/* Parse markup and measure text widths (Xft-specific). */
 	for (i = 0; i < numsect; i++)
-		if (!bsect[i].fit_to_text && weight > 0) {
-			bsect[i].width = bsect[i].weight * space / weight;
-			remain -= bsect[i].width;
-			j = i;
-		}
+		bar_parse_markup(r->s, bsect + i);
 
-	/* Add any space that was rounded off to the last section. */
-	if (j != -1)
-		bsect[j].width += remain;
-
-	/* Calculate starting position of each section and text */
-	xpos = bar_padding_horizontal;
-	for (i = 0; i < numsect; i++) {
-		bsect[i].start = xpos;
-		if (bsect[i].fit_to_text)
-			bsect[i].text_start = bsect[i].start + SWM_BAR_OFFSET;
-		else {
-			if (bsect[i].justify == SWM_BAR_JUSTIFY_LEFT)
-				bsect[i].text_start = bsect[i].start +
-				    SWM_BAR_OFFSET;
-			else if (bsect[i].justify ==  SWM_BAR_JUSTIFY_RIGHT)
-				bsect[i].text_start = bsect[i].start +
-				    bsect[i].width -
-				    bsect[i].text_width - SWM_BAR_OFFSET;
-			else
-				bsect[i].text_start = bsect[i].start +
-				    (bsect[i].width - bsect[i].text_width) / 2;
-		}
-
-		/* Don't overflow text to the left */
-		if (bsect[i].text_start < (bsect[i].start + SWM_BAR_OFFSET))
-			bsect[i].text_start = bsect[i].start + SWM_BAR_OFFSET;
-
-		xpos += bsect[i].width;
-	}
+	/* Distribute width and position sections (shared). */
+	bar_layout_sections(WIDTH(r) - 2 * bar_border_width);
 
 	/* Create drawing context */
 	if (bar_font_legacy) {
@@ -641,18 +589,22 @@ bar_print_layout(struct swm_region *r)
 	}
 
 	/* Setup default fg/bg index type */
-	if (win_free(r->s->focus) && r->s->r_focus == r) {
+	switch (bar_focus_state(r)) {
+	case BAR_FOCUS_FREE:
 		fg_type = SWM_S_COLOR_BAR_FONT_FREE;
 		bg_type = SWM_S_COLOR_BAR_FREE;
 		bd_type = SWM_S_COLOR_BAR_BORDER_FREE;
-	} else if (ws_focused(r->ws)) {
+		break;
+	case BAR_FOCUS_NORMAL:
 		fg_type = SWM_S_COLOR_BAR_FONT;
 		bg_type = SWM_S_COLOR_BAR;
 		bd_type = SWM_S_COLOR_BAR_BORDER;
-	} else {
+		break;
+	case BAR_FOCUS_UNFOCUSED:
 		fg_type = SWM_S_COLOR_BAR_FONT_UNFOCUS;
 		bg_type = SWM_S_COLOR_BAR_UNFOCUS;
 		bd_type = SWM_S_COLOR_BAR_BORDER_UNFOCUS;
+		break;
 	}
 
 	/* Paint entire bar with default background color */
@@ -775,10 +727,7 @@ void
 bar_draw(struct x11_bar *bar)
 {
 	struct swm_region	*r;
-	struct bar_section	*bsect;
-	char			 fmtexp[SWM_BAR_MAX], fmtnew[SWM_BAR_MAX];
-	char			 fmtact[SWM_BAR_MAX * 2];
-	int			 i, numsect;
+	char			 fmtexp[SWM_BAR_MAX];
 
 	if (bar == NULL)
 		return;
@@ -789,9 +738,6 @@ bar_draw(struct x11_bar *bar)
 		xcb_unmap_window(conn, bar->id);
 		return;
 	}
-
-	/* expand the format by first passing it through strftime(3) */
-	bar_fmt_expand(fmtexp, sizeof fmtexp);
 
 	xcb_map_window(conn, bar->id);
 
@@ -805,17 +751,8 @@ bar_draw(struct x11_bar *bar)
 		return;
 	}
 
-	bar_fmt(fmtexp, fmtnew, r, sizeof fmtnew);
-	if (bar_action_expand) {
-		bar_replace_action(fmtnew, fmtact, r, sizeof fmtact);
-		bar_split_format(fmtact);
-	} else
-		bar_split_format(fmtnew);
-
-	bsect = bar_get_sections(&numsect);
-	for (i = 0; i < numsect; i++)
-		bar_replace(bsect[i].fmtsplit, bsect[i].fmtrep, r,
-		    sizeof bsect[i].fmtrep);
+	/* Expand format string and split into sections (shared). */
+	bar_expand_format(r);
 
 	bar_print_layout(r);
 
