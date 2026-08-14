@@ -273,6 +273,7 @@ bool	session_locked(void);
 void	bar_setup(struct wlr_scene_tree *);
 void	bar_font_setup(void);
 void	bar_update(void);
+void	bar_blank(uint8_t, uint8_t, uint8_t);
 void	bar_toggle(void);
 void	bar_toggle_ws(void);
 void	bar_lock_hide(void);

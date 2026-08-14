@@ -224,6 +224,9 @@ static FT_Face			 ft_face;
 static bool			 ft_ready;
 static bool			 fc_inited;
 
+/* Actual font pixel size after bitmap strike selection. */
+int				 bar_font_pixel_size;
+
 /* --- UTF-8 decoder ------------------------------------------------------- */
 
 /*
@@ -894,6 +897,7 @@ bar_font_init(void)
 	}
 
 	ft_ready = true;
+	bar_font_pixel_size = pixel_size;
 
 	DNPRINTF(SWM_D_BAR, "font loaded: %s, pixel_size=%d\n",
 	    ft_face->family_name ? ft_face->family_name : "(unknown)",
@@ -1231,9 +1235,14 @@ bar_update(void)
 		color[1] = (float)act_bd_g / 255.0f;
 		color[2] = (float)act_bd_b / 255.0f;
 		color[3] = 1.0f;
-		for (i = 0; i < 4; i++)
-			if (bar_border[i] != NULL)
+		for (i = 0; i < 4; i++) {
+			if (bar_border[i] != NULL) {
 				wlr_scene_rect_set_color(bar_border[i], color);
+				/* Re-enable after bar_blank(). */
+				wlr_scene_node_set_enabled(
+				    &bar_border[i]->node, true);
+			}
+		}
 	}
 
 	/*
@@ -1296,8 +1305,42 @@ bar_update(void)
 		wlr_scene_node_set_position(&bar_scbuf->node, bw, bw);
 	}
 
+	/* Re-enable after bar_blank(). */
+	wlr_scene_node_set_enabled(&bar_scbuf->node, true);
+
 	/* The scene holds a lock; release our reference. */
 	wlr_buffer_drop(&pb->base);
+}
+
+/*
+ * Blank the bar with a solid color matching the menu background.
+ * Called before spawning wmenu so any gap between the menu and the
+ * bar's bottom edge shows the same color, making it invisible.
+ * bar_update() (via do_stack()) restores everything when the menu exits.
+ */
+void
+bar_blank(uint8_t r, uint8_t g, uint8_t b)
+{
+	float	color[4];
+	int	i;
+
+	color[0] = (float)r / 255.0f;
+	color[1] = (float)g / 255.0f;
+	color[2] = (float)b / 255.0f;
+	color[3] = 1.0f;
+
+	if (bar_rect != NULL)
+		wlr_scene_rect_set_color(bar_rect, color);
+
+	/* Hide borders so the gap is a clean solid block. */
+	for (i = 0; i < 4; i++)
+		if (bar_border[i] != NULL)
+			wlr_scene_node_set_enabled(&bar_border[i]->node,
+			    false);
+
+	/* Hide text so it doesn't peek through the gap. */
+	if (bar_scbuf != NULL)
+		wlr_scene_node_set_enabled(&bar_scbuf->node, false);
 }
 
 void

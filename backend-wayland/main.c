@@ -2522,9 +2522,37 @@ spawn_expand(struct spawn_prog *prog, char ***ret_args)
 	for (i = c = 0; i < prog->argc; i++) {
 		ap = prog->argv[i];
 		if (strcasecmp(ap, "$bar_font") == 0) {
-			if ((real_args[c] = strdup(bar_fonts ? bar_fonts
-			    : "monospace")) == NULL)
-				err(1, "spawn_expand: strdup");
+			/*
+			 * Convert fontconfig bar_font to Pango for wmenu.
+			 *
+			 * Extract family (before first ':') and use the
+			 * bar's actual font pixel size (set by bar_font_init
+			 * after bitmap strike selection).  bar_blank() hides
+			 * any gap between the menu and the bar edge.
+			 */
+			{
+				extern int	 bar_font_pixel_size;
+				const char	*src, *p;
+				char		 family[256];
+				int		 pxsz;
+				size_t		 flen;
+
+				src = bar_fonts ? bar_fonts : "monospace";
+				p = strchr(src, ':');
+				flen = p ? (size_t)(p - src) : strlen(src);
+				if (flen >= sizeof(family))
+					flen = sizeof(family) - 1;
+				memcpy(family, src, flen);
+				family[flen] = '\0';
+
+				pxsz = bar_font_pixel_size;
+				if (pxsz < 8)
+					pxsz = 8;
+
+				if (asprintf(&real_args[c], "%s %dpx",
+				    family, pxsz) == -1)
+					err(1, "spawn_expand: asprintf");
+			}
 		} else if (strcasecmp(ap, "$bar_color") == 0) {
 			if (asprintf(&real_args[c], "%02x%02x%02x",
 			    bar_bg_r, bar_bg_g, bar_bg_b) == -1)
@@ -3062,6 +3090,17 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		close(stdin_pipe[0]);
 		close(stdin_pipe[1]);
 		goto fail;
+	}
+
+	/*
+	 * Blank the bar with the menu background color so any gap
+	 * between wmenu and the bar's bottom edge is invisible.
+	 * bar_update() restores the bar when the menu exits.
+	 */
+	{
+		extern uint8_t	bar_bg_r, bar_bg_g, bar_bg_b;
+
+		bar_blank(bar_bg_r, bar_bg_g, bar_bg_b);
 	}
 
 	pid = fork();
