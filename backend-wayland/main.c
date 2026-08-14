@@ -177,6 +177,7 @@ static struct swm_geometry grab_geo;		/* window geo at grab start */
 #define RESIZE_RIGHT	(1 << 3)
 
 static uint32_t		 resize_edges;		/* active edges during resize */
+static bool		 resize_centered;	/* resize from center */
 
 /* Listeners for server-level events. */
 static struct wl_listener new_output_listener;
@@ -1111,6 +1112,20 @@ do_stack(void)
 		}
 
 		/*
+		 * Honor focus_raise: if a tiled window was explicitly
+		 * raised (mod-r), raise it above other tiled windows
+		 * but below floaters.
+		 */
+		if (r->ws->focus_raise != NULL &&
+		    !win_floating(r->ws->focus_raise)) {
+			struct wl_win	*rw = WL_WIN(r->ws->focus_raise);
+
+			if (rw->scene_tree != NULL)
+				wlr_scene_node_raise_to_top(
+				    &rw->scene_tree->node);
+		}
+
+		/*
 		 * Raise floating/transient windows above tiled ones.
 		 * Matches spectrwm's update_stacking which puts
 		 * ABOVE windows in a higher stack layer.
@@ -1180,7 +1195,7 @@ begin_interactive_move(void)
  * from the nearest edge/corner.
  */
 static void
-begin_interactive_resize(void)
+begin_interactive_resize(bool centered)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct wl_win		*ww;
@@ -1207,6 +1222,7 @@ begin_interactive_resize(void)
 	grab_x = cursor->x;
 	grab_y = cursor->y;
 	grab_geo = ww->w.g;
+	resize_centered = centered;
 
 	/* Determine edges based on cursor quadrant within window. */
 	cx = (int)cursor->x - ww->w.g.x;
@@ -1289,28 +1305,48 @@ process_resize(void)
 	nw = grab_geo.w;
 	nh = grab_geo.h;
 
-	if (resize_edges & RESIZE_RIGHT)
-		nw += dx;
-	else if (resize_edges & RESIZE_LEFT) {
-		nw -= dx;
-		nx += dx;
-	}
+	if (resize_centered) {
+		/*
+		 * Centered resize: grow/shrink symmetrically around
+		 * the window center.  Negate deltas for top/left
+		 * grabs so "outward from corner" always means grow.
+		 */
+		if (resize_edges & RESIZE_LEFT)
+			dx = -dx;
+		if (resize_edges & RESIZE_TOP)
+			dy = -dy;
+		nw += dx * 2;
+		nh += dy * 2;
+		nx = grab_geo.x + (grab_geo.w - nw) / 2;
+		ny = grab_geo.y + (grab_geo.h - nh) / 2;
+	} else {
+		if (resize_edges & RESIZE_RIGHT)
+			nw += dx;
+		else if (resize_edges & RESIZE_LEFT) {
+			nw -= dx;
+			nx += dx;
+		}
 
-	if (resize_edges & RESIZE_BOTTOM)
-		nh += dy;
-	else if (resize_edges & RESIZE_TOP) {
-		nh -= dy;
-		ny += dy;
+		if (resize_edges & RESIZE_BOTTOM)
+			nh += dy;
+		else if (resize_edges & RESIZE_TOP) {
+			nh -= dy;
+			ny += dy;
+		}
 	}
 
 	/* Enforce minimum size. */
 	if (nw < MIN_WIN_SIZE) {
-		if (resize_edges & RESIZE_LEFT)
+		if (resize_centered)
+			nx = grab_geo.x + (grab_geo.w - MIN_WIN_SIZE) / 2;
+		else if (resize_edges & RESIZE_LEFT)
 			nx -= MIN_WIN_SIZE - nw;
 		nw = MIN_WIN_SIZE;
 	}
 	if (nh < MIN_WIN_SIZE) {
-		if (resize_edges & RESIZE_TOP)
+		if (resize_centered)
+			ny = grab_geo.y + (grab_geo.h - MIN_WIN_SIZE) / 2;
+		else if (resize_edges & RESIZE_TOP)
 			ny -= MIN_WIN_SIZE - nh;
 		nh = MIN_WIN_SIZE;
 	}
@@ -2116,13 +2152,14 @@ action_ws_empty_move(void)
 	struct swm_workspace	*ws;
 	int			i;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (s->focus == NULL || s->r == NULL || win_free(s->focus))
 		return;
 
 	for (i = 0; i < workspace_limit; i++) {
 		ws = get_workspace(s, i);
 		if (ws != NULL && TAILQ_EMPTY(&ws->winlist)) {
 			action_mvws(i);
+			action_ws(i);
 			return;
 		}
 	}
@@ -2144,11 +2181,21 @@ action_float_toggle(void)
 	if (ww->scene_tree == NULL)
 		return;
 
-	if (ABOVE(w)) {
+	/* Bail on fullscreen or no-tile windows. */
+	if (FULLSCREEN(w) || win_notile(w))
+		return;
+
+	/*
+	 * Match spectrwm: MAXIMIZED or BELOW clears ABOVE (un-tile),
+	 * otherwise toggle ABOVE.  Always clear MAXIMIZED|BELOW.
+	 */
+	if (MAXIMIZED(w) || BELOW(w))
 		w->ewmh_flags &= ~SWM_F_ABOVE;
-		do_stack();
-	} else {
-		w->ewmh_flags |= SWM_F_ABOVE;
+	else
+		w->ewmh_flags ^= SWM_F_ABOVE;
+	w->ewmh_flags &= ~(SWM_F_MAXIMIZED | SWM_F_BELOW);
+
+	if (ABOVE(w)) {
 		w->g_float = w->g;
 		if (w->g_float_xy_valid) {
 			wlr_scene_node_set_position(&ww->scene_tree->node,
@@ -2161,9 +2208,13 @@ action_float_toggle(void)
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
-		do_stack();
 	}
 
+	if (ww->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_maximized(
+		    ww->ftl_handle, false);
+
+	do_stack();
 	focus_view(ww);
 }
 
@@ -2242,6 +2293,10 @@ action_maximize_toggle(void)
 	w = s->focus;
 	ww = WL_WIN(w);
 	r = s->r;
+
+	/* Don't toggle maximize on fullscreen, dock, or desktop windows. */
+	if (FULLSCREEN(w) || WINDOCK(w) || WINDESKTOP(w))
+		return;
 
 	if (MAXIMIZED(w)) {
 		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
@@ -2445,15 +2500,24 @@ static void
 action_raise(void)
 {
 	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL)
+	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
 		return;
 
-	ww = WL_WIN(s->focus);
-	if (ww->scene_tree == NULL)
+	w = s->focus;
+	ww = WL_WIN(w);
+
+	/* Already raised; nothing to do. */
+	if (w->ws->focus_raise == w ||
+	    (w->ws->always_raise && w->ws->focus == w))
 		return;
-	wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+
+	w->ws->focus_raise = w;
+
+	if (ww->scene_tree != NULL)
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 }
 
 static void
@@ -2514,15 +2578,50 @@ action_stack_reset(void)
 static void
 action_focus_urgent(void)
 {
+	extern int		 workspace_limit;
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
+	struct swm_workspace	*ws;
+	struct swm_win		*w, *winfocus = NULL;
+	int			 i, d;
 
-	TAILQ_FOREACH(w, &s->fl, focus_entry) {
-		if (win_urgent(w)) {
-			focus_view(WL_WIN(w));
-			return;
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	d = s->r->ws->idx;
+
+	/*
+	 * Search forward from the current workspace, wrapping around,
+	 * for the next urgent window.  Matches spectrwm behavior.
+	 */
+	for (i = 0; i <= workspace_limit; i++) {
+		ws = get_workspace(s, (d + i) % workspace_limit);
+		if (ws == NULL)
+			continue;
+		TAILQ_FOREACH(w, &ws->winlist, entry) {
+			if (w == s->focus) {
+				if (i > 0) {
+					winfocus = NULL;
+					break;
+				}
+				continue;
+			}
+			if (win_urgent(w)) {
+				winfocus = w;
+				break;
+			}
 		}
+		if (winfocus != NULL)
+			break;
 	}
+
+	if (winfocus == NULL)
+		return;
+
+	/* Switch workspace if the urgent window is elsewhere. */
+	if (winfocus->ws != s->r->ws)
+		action_ws(winfocus->ws->idx);
+
+	focus_view(WL_WIN(winfocus));
 }
 
 static void
@@ -2576,6 +2675,11 @@ action_raise_toggle(void)
 		return;
 
 	ws = s->r->ws;
+
+	/* Spectrwm bails if the focused window is maximized. */
+	if (ws->focus != NULL && MAXIMIZED(ws->focus))
+		return;
+
 	ws->always_raise = !ws->always_raise;
 	do_stack();
 }
@@ -2584,8 +2688,17 @@ static void
 action_uniconify_quick(void)
 {
 	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
 
-	uniconify_win(TAILQ_FIRST(&s->iconified));
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	TAILQ_FOREACH(w, &s->iconified, iconify_entry)
+		if (win_free(w) || w->ws == s->r->ws)
+			break;
+
+	if (w != NULL)
+		uniconify_win(w);
 }
 
 static void
@@ -3479,8 +3592,8 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_BAR_TOGGLE:		bar_toggle(); break;
 	case FN_BAR_TOGGLE_WS:		bar_toggle_ws(); break;
 	case FN_MOVE:			begin_interactive_move(); break;
-	case FN_RESIZE:
-	case FN_RESIZE_CENTERED:	begin_interactive_resize(); break;
+	case FN_RESIZE:		begin_interactive_resize(false); break;
+	case FN_RESIZE_CENTERED: begin_interactive_resize(true); break;
 	case FN_WIND_DEL:		action_close_win(); break;
 	case FN_WIND_KILL:		action_kill_win(); break;
 	case FN_QUIT:			action_quit(); break;
@@ -6033,7 +6146,7 @@ xdg_toplevel_request_resize(struct wl_listener *listener, void *data)
 		return;
 
 	focus_view(ww);
-	begin_interactive_resize();
+	begin_interactive_resize(false);
 }
 
 /*
