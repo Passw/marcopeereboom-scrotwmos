@@ -814,7 +814,7 @@ out:
 		}
 	}
 
-	xcb_flush(conn);
+	flush();
 	DNPRINTF(SWM_D_FOCUS, "done\n");
 }
 

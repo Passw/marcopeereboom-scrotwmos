@@ -83,8 +83,8 @@ struct swm_action	actions[FN_INVALID + 2] = {  /* +1 sentinel, +1 FN_INVALID */
 	[FN_MOVE_RIGHT]		= { "move_right",	0, {.id = SWM_ARG_ID_MOVERIGHT} },
 	[FN_MOVE_UP]		= { "move_up",		0, {.id = SWM_ARG_ID_MOVEUP} },
 	[FN_MVRG_N]		= { "mvrg_%d",		0, {0} },
-	[KF_MVRG_NEXT]		= { "mvrg_next",	0, {.id = SWM_ARG_ID_CYCLERG_MOVE_UP} },
-	[KF_MVRG_PREV]		= { "mvrg_prev",	0, {.id = SWM_ARG_ID_CYCLERG_MOVE_DOWN} },
+	[KF_MVRG_NEXT]		= { "mvrg_next",	0, {.id = 1} },
+	[KF_MVRG_PREV]		= { "mvrg_prev",	0, {.id = -1} },
 	[FN_MVWS_N]		= { "mvws_%d",		0, {0} },
 	[FN_NAME_WORKSPACE]	= { "name_workspace",	0, {0} },
 	[FN_PRIOR_LAYOUT]	= { "prior_layout",	0, {.id = SWM_ARG_ID_PRIOR_LAYOUT} },
@@ -101,8 +101,8 @@ struct swm_action	actions[FN_INVALID + 2] = {  /* +1 sentinel, +1 FN_INVALID */
 	[FN_RG_MOVE_PREV]	= { "rg_move_prev",	0, {.id = SWM_ARG_ID_CYCLERG_MOVE_DOWN} },
 	[FN_RG_NEXT]		= { "rg_next",		0, {.id = SWM_ARG_ID_CYCLERG_UP} },
 	[FN_RG_PREV]		= { "rg_prev",		0, {.id = SWM_ARG_ID_CYCLERG_DOWN} },
-	[FN_SCREEN_NEXT]	= { "screen_next",	0, {0} },
-	[FN_SCREEN_PREV]	= { "screen_prev",	0, {0} },
+	[FN_SCREEN_NEXT]	= { "screen_next",	0, {.id = SWM_ARG_ID_CYCLERG_UP} },
+	[FN_SCREEN_PREV]	= { "screen_prev",	0, {.id = SWM_ARG_ID_CYCLERG_DOWN} },
 	[FN_SEARCH_WIN]		= { "search_win",	0, {0} },
 	[FN_SEARCH_WORKSPACE]	= { "search_workspace",	0, {0} },
 	[FN_SPAWN_CUSTOM]	= { "spawn_custom",	0, {0} },
@@ -431,7 +431,17 @@ setconfbinding(uint8_t asop, const char *selector, const char *value, int flags,
 				return (1);
 		}
 	}
-	/* search by custom spawn name — needs spawn_find() from spawn.c */
+	/* search by custom spawn name */
+	if (spawn_find(selector) != NULL) {
+		DNPRINTF(SWM_D_KEY, "%s: match spawn\n", selector);
+		if (parsebinding(value, &mod, &type, &keybtn, &opts,
+		    emsg) == 0) {
+			setbinding(mod, type, keybtn, opts, FN_SPAWN_CUSTOM,
+			    0, selector);
+			return (0);
+		} else
+			return (1);
+	}
 	DNPRINTF(SWM_D_KEY, "no match\n");
 	ALLOCSTR(emsg, "invalid action: %s", selector);
 	return (1);
