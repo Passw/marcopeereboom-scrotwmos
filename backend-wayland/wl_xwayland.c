@@ -534,6 +534,8 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 		return;
 	}
 
+	kill_refs(&ww->w);
+
 	/* Remove from iconified list if present. */
 	if (HIDDEN(&ww->w)) {
 		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
@@ -547,6 +549,8 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 			focus_view(WL_WIN(next));
 		else {
 			s->focus = NULL;
+			ww->w.ws->focus = NULL;
+			ww->w.ws->focus_raise = NULL;
 			deactivate_constraint();
 			deactivate_kb_shortcuts_inhibitor();
 			relay_handle_focus_change(NULL);
@@ -587,6 +591,8 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	 * compositor shutdown via xwayland_cleanup).
 	 */
 	if (ww->w.ws != NULL) {
+		kill_refs(&ww->w);
+
 		if (s->focus == &ww->w) {
 			struct swm_win	*next;
 
@@ -595,6 +601,8 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 				focus_view(WL_WIN(next));
 			else {
 				s->focus = NULL;
+				ww->w.ws->focus = NULL;
+				ww->w.ws->focus_raise = NULL;
 				deactivate_constraint();
 				deactivate_kb_shortcuts_inhibitor();
 				relay_handle_focus_change(NULL);

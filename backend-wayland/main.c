@@ -1974,6 +1974,8 @@ action_mvws(int idx)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		s->r->ws->focus = NULL;
+		s->r->ws->focus_raise = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
@@ -2309,6 +2311,8 @@ action_iconify(void)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		w->ws->focus = NULL;
+		w->ws->focus_raise = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
@@ -2863,6 +2867,8 @@ action_mvrg_n(int n)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		s->r->ws->focus = NULL;
+		s->r->ws->focus_raise = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
@@ -2900,6 +2906,8 @@ action_rg_move_next(void)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		s->r->ws->focus = NULL;
+		s->r->ws->focus_raise = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
@@ -2937,6 +2945,8 @@ action_rg_move_prev(void)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
+		s->r->ws->focus = NULL;
+		s->r->ws->focus_raise = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
@@ -5529,6 +5539,8 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 				focus_view(WL_WIN(next));
 			else {
 				s->focus = NULL;
+				ww->w.ws->focus = NULL;
+				ww->w.ws->focus_raise = NULL;
 				deactivate_constraint();
 				deactivate_kb_shortcuts_inhibitor();
 				relay_handle_focus_change(NULL);
@@ -5829,6 +5841,8 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 			focus_view(WL_WIN(next));
 		else {
 			s->focus = NULL;
+			ww->w.ws->focus = NULL;
+			ww->w.ws->focus_raise = NULL;
 			deactivate_constraint();
 			deactivate_kb_shortcuts_inhibitor();
 			relay_handle_focus_change(NULL);
@@ -5910,6 +5924,8 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	 * wl_client_destroy).  Clean up lists and focus.
 	 */
 	if (ww->w.ws != NULL) {
+		kill_refs(&ww->w);
+
 		if (s->focus == &ww->w) {
 			struct swm_win	*next;
 
@@ -5918,6 +5934,8 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 				focus_view(WL_WIN(next));
 			else {
 				s->focus = NULL;
+				ww->w.ws->focus = NULL;
+				ww->w.ws->focus_raise = NULL;
 				deactivate_constraint();
 				deactivate_kb_shortcuts_inhibitor();
 				relay_handle_focus_change(NULL);
@@ -6123,6 +6141,8 @@ kill_refs(struct swm_win *target)
 			w->parent = NULL;
 		if (w->main == target)
 			w->main = w;
+		if (w->focus_redirect == target)
+			w->focus_redirect = NULL;
 	}
 }
 
