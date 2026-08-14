@@ -687,6 +687,7 @@ struct spawn_prog *spawn_find(const char *);
 void		 setspawn(const char *, const char *, unsigned int);
 int		 parse_workspace_indicator(const char *, uint32_t *, char **);
 int		 setlayoutorder(const char *, char **);
+void		 setup_defaults(void);
 void		 layout_order_reset(void);
 int		 setconfvalue(uint8_t, const char *, const char *, int,
 		    char **);

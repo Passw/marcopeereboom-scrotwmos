@@ -172,6 +172,135 @@ int			 layout_order_count = 0;
 /* --- Public API ---------------------------------------------------------- */
 
 /*
+ * setup_defaults: Reset all config globals to compiled-in defaults.
+ *
+ * Called from swm_init() (initial setup) and swm_reload_config() (before
+ * the backend re-applies the config file).  This is the single canonical
+ * place for default values — backends must not duplicate it.
+ *
+ * Matches spectrwm's load_defaults().
+ */
+void
+setup_defaults(void)
+{
+#define SETMARK(var, val) do {						\
+	free(var);							\
+	if (((var) = strdup(val)) == NULL)				\
+		err(1, "setup_defaults: strdup");			\
+} while (0)
+
+	/* --- Scalar config globals --- */
+	border_width = 1;
+	region_padding = 0;
+	tile_gap = 0;
+	disable_border = false;
+	disable_border_always = false;
+	disable_padding = false;
+	disable_padding_always = false;
+	bar_enabled = true;
+	bar_height = 0;
+	bar_at_bottom = false;
+	bar_border_width = 1;
+	bar_padding_horizontal = 0;
+	bar_padding_vertical = 0;
+	bar_justify = SWM_BAR_JUSTIFY_LEFT;
+	bar_workspace_limit = 0;
+	bar_action_expand = false;
+	stack_enabled = true;
+	clock_enabled = true;
+	iconic_enabled = false;
+	urgent_enabled = false;
+	urgent_collapse = false;
+	window_class_enabled = false;
+	window_instance_enabled = false;
+	window_name_enabled = false;
+	center_adaptive = false;
+	center_autobalance = false;
+	center_noautostack = false;
+	center_nowrap = false;
+	dialog_ratio = 0.6;
+	click_to_raise = true;
+	workspace_indicator = SWM_WSI_DEFAULT;
+	workspace_limit = 10;
+	workspace_autorotate = false;
+	workspace_clamp = false;
+	focus_mode = SWM_FOCUS_MODE_DEFAULT;
+	focus_close = SWM_STACK_BELOW;
+	focus_close_wrap = true;
+	focus_default = SWM_STACK_TOP;
+	spawn_position = SWM_STACK_TOP;
+	uniconify_order = SWM_ORDER_WORKSPACE;
+	fullscreen_unfocus = SWM_UNFOCUS_NONE;
+	fullscreen_hide_other = false;
+	maximized_unfocus = SWM_UNFOCUS_RESTORE;
+	maximize_hide_bar = false;
+	maximize_hide_other = false;
+	max_layout_maximize = true;
+	boundary_width = 50;
+	snap_range = 25;
+	term_width = 0;
+	move_step = SWM_MOVE_STEPS;
+	resize_step = SWM_RESIZE_STEPS;
+	cycle_empty = false;
+	cycle_visible = false;
+	verbose_layout = false;
+	mod_key = SWM_MOD_DEFAULT;
+	warp_focus = false;
+	warp_pointer = false;
+
+	/* --- String config globals (free + reset) --- */
+	free(bar_argv[0]);
+	bar_argv[0] = NULL;
+
+	free(bar_fonts);
+	bar_fonts = NULL;
+
+	free(bar_fontname_pua);
+	bar_fontname_pua = NULL;
+
+	free(bar_format);
+	bar_format = NULL;
+
+	free(clock_format);
+	if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
+		err(1, "setup_defaults: strdup");
+
+	/* --- Focus marks (match spectrwm) --- */
+	SETMARK(focus_mark_none, "");
+	SETMARK(focus_mark_normal, "");
+	SETMARK(focus_mark_floating, "(f)");
+	SETMARK(focus_mark_free, "(*)");
+	SETMARK(focus_mark_maximized, "(m)");
+
+	/* --- Stack marks (match spectrwm) --- */
+	SETMARK(stack_mark_floating, "[~]");
+	SETMARK(stack_mark_max, "[ ]");
+	SETMARK(stack_mark_vertical, "[|]");
+	SETMARK(stack_mark_vertical_flip, "[>]");
+	SETMARK(stack_mark_vertical_center, "(|)");
+	SETMARK(stack_mark_vertical_center_flip, "(>)");
+	SETMARK(stack_mark_horizontal, "[-]");
+	SETMARK(stack_mark_horizontal_flip, "[v]");
+	SETMARK(stack_mark_horizontal_center, "(-)");
+	SETMARK(stack_mark_horizontal_center_flip, "(v)");
+
+	/* --- Workspace marks (match spectrwm) --- */
+	SETMARK(workspace_mark_current, "*");
+	SETMARK(workspace_mark_current_suffix, "");
+	SETMARK(workspace_mark_urgent, "!");
+	SETMARK(workspace_mark_urgent_suffix, "");
+	SETMARK(workspace_mark_active, "^");
+	SETMARK(workspace_mark_active_suffix, "");
+	SETMARK(workspace_mark_empty, "-");
+	SETMARK(workspace_mark_empty_suffix, "");
+
+#undef SETMARK
+
+	/* --- Layout order --- */
+	layout_order_reset();
+}
+
+/*
  * swm_init: Initialize the library.
  *
  * Allocates the context, sets config defaults, initializes the
@@ -198,49 +327,15 @@ swm_init(struct swm_backend_ops *ops, void *backend_ctx,
 
 	time_started = time(NULL);
 
+	/* Set all config globals to compiled-in defaults. */
+	setup_defaults();
+
 	/* Install default key and button bindings. */
 	setup_keybindings();
 	setup_btnbindings();
 
 	/* Install default quirks. */
 	setup_quirks();
-
-	/* Initialize layout order to match layouts[] default. */
-	layout_order_reset();
-
-	/* Set default stack marks (match spectrwm setup()). */
-	if (stack_mark_vertical == NULL)
-		stack_mark_vertical = strdup("[|]");
-	if (stack_mark_vertical_flip == NULL)
-		stack_mark_vertical_flip = strdup("[>]");
-	if (stack_mark_vertical_center == NULL)
-		stack_mark_vertical_center = strdup("(|)");
-	if (stack_mark_vertical_center_flip == NULL)
-		stack_mark_vertical_center_flip = strdup("(>)");
-	if (stack_mark_horizontal == NULL)
-		stack_mark_horizontal = strdup("[-]");
-	if (stack_mark_horizontal_flip == NULL)
-		stack_mark_horizontal_flip = strdup("[v]");
-	if (stack_mark_horizontal_center == NULL)
-		stack_mark_horizontal_center = strdup("(-)");
-	if (stack_mark_horizontal_center_flip == NULL)
-		stack_mark_horizontal_center_flip = strdup("(v)");
-	if (stack_mark_max == NULL)
-		stack_mark_max = strdup("[ ]");
-	if (stack_mark_floating == NULL)
-		stack_mark_floating = strdup("[~]");
-
-	/* Set default focus marks (match spectrwm setup()). */
-	if (focus_mark_none == NULL)
-		focus_mark_none = strdup("");
-	if (focus_mark_normal == NULL)
-		focus_mark_normal = strdup("");
-	if (focus_mark_floating == NULL)
-		focus_mark_floating = strdup("(f)");
-	if (focus_mark_free == NULL)
-		focus_mark_free = strdup("(*)");
-	if (focus_mark_maximized == NULL)
-		focus_mark_maximized = strdup("(m)");
 
 	return (ctx);
 }
@@ -304,14 +399,11 @@ swm_shutdown(struct swm_ctx *ctx)
 }
 
 /*
- * swm_reload_config: Re-apply configuration.
+ * swm_reload_config: Reset all state to defaults.
  *
- * This is a stub — actual config file parsing (conf_load, scan_config)
- * involves file I/O and belongs in the backend.  The backend calls the
- * configopt[] dispatch table directly to set values.
- *
- * This function resets bindings and quirks to defaults so the backend
- * can re-apply the config file on top.
+ * Clears bindings, quirks, and spawns, then re-applies compiled-in
+ * defaults for all config globals, keybindings, button bindings, and
+ * quirks.  The backend calls this before re-loading the config file.
  */
 int
 swm_reload_config(struct swm_ctx *ctx, const char *config_path)
@@ -332,11 +424,13 @@ swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 	/* Clear spawns. */
 	clear_spawns();
 
-	/* Re-install defaults. */
+	/* Reset all config globals to compiled-in defaults. */
+	setup_defaults();
+
+	/* Re-install default bindings and quirks. */
 	setup_keybindings();
 	setup_btnbindings();
 	setup_quirks();
-	layout_order_reset();
 
 	return (0);
 }

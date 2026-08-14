@@ -2457,7 +2457,7 @@ action_version(void)
 }
 
 static void load_config(void);		/* forward decl */
-static void setup_defaults(void);	/* forward decl */
+static void setup_spawn_wayland(void);	/* forward decl */
 
 static void
 action_reload(void)
@@ -2473,7 +2473,7 @@ action_reload(void)
 	warnx("reloading config");
 	bar_extra_stop();
 	swm_reload_config(ctx, NULL);
-	setup_defaults();
+	setup_spawn_wayland();
 	load_config();
 	bar_font_setup();
 	bar_extra_setup();
@@ -5860,208 +5860,8 @@ static char	*conf_file;
  * Config file loads on top and overrides whatever it wants.
  */
 static void
-setup_defaults(void)
+setup_spawn_wayland(void)
 {
-	extern int		boundary_width;
-	extern int		snap_range;
-	extern bool		cycle_empty;
-	extern bool		cycle_visible;
-	extern int		term_width;
-	extern uint16_t		mod_key;
-	extern bool		warp_focus;
-	extern bool		warp_pointer;
-	extern bool		bar_enabled;
-	extern int		bar_border_width;
-	extern bool		bar_at_bottom;
-	extern int		bar_height;
-	extern int		bar_padding_horizontal;
-	extern int		bar_padding_vertical;
-	extern int		bar_justify;
-	extern bool		bar_action_expand;
-	extern int		bar_workspace_limit;
-	extern bool		stack_enabled;
-	extern bool		clock_enabled;
-	extern bool		iconic_enabled;
-	extern int		fullscreen_unfocus;
-	extern bool		fullscreen_hide_other;
-	extern int		maximized_unfocus;
-	extern bool		maximize_hide_bar;
-	extern bool		maximize_hide_other;
-	extern bool		max_layout_maximize;
-	extern bool		urgent_enabled;
-	extern bool		urgent_collapse;
-	extern bool		window_class_enabled;
-	extern bool		window_instance_enabled;
-	extern bool		window_name_enabled;
-	extern bool		click_to_raise;
-	extern uint32_t		workspace_indicator;
-	extern int		workspace_limit;
-	extern bool		workspace_autorotate;
-	extern bool		workspace_clamp;
-	extern unsigned int	focus_mode;
-	extern int		focus_close;
-	extern bool		focus_close_wrap;
-	extern int		focus_default;
-	extern int		spawn_position;
-	extern int		uniconify_order;
-	extern bool		disable_border;
-	extern bool		disable_border_always;
-	extern bool		disable_padding;
-	extern bool		disable_padding_always;
-	extern bool		center_adaptive;
-	extern bool		center_autobalance;
-	extern bool		center_noautostack;
-	extern bool		center_nowrap;
-	extern int		border_width;
-	extern int		region_padding;
-	extern int		tile_gap;
-	extern bool		verbose_layout;
-	extern double		dialog_ratio;
-	extern int		move_step;
-	extern int		resize_step;
-	extern char		*bar_argv[];
-	extern char		*bar_fonts;
-	extern char		*bar_fontname_pua;
-	extern char		*bar_format;
-	extern char		*clock_format;
-	extern char		*focus_mark_none;
-	extern char		*focus_mark_normal;
-	extern char		*focus_mark_floating;
-	extern char		*focus_mark_free;
-	extern char		*focus_mark_maximized;
-	extern char		*stack_mark_vertical;
-	extern char		*stack_mark_vertical_flip;
-	extern char		*stack_mark_vertical_center;
-	extern char		*stack_mark_vertical_center_flip;
-	extern char		*stack_mark_horizontal;
-	extern char		*stack_mark_horizontal_flip;
-	extern char		*stack_mark_horizontal_center;
-	extern char		*stack_mark_horizontal_center_flip;
-	extern char		*stack_mark_max;
-	extern char		*stack_mark_floating;
-	extern char		*workspace_mark_current;
-	extern char		*workspace_mark_current_suffix;
-	extern char		*workspace_mark_urgent;
-	extern char		*workspace_mark_urgent_suffix;
-	extern char		*workspace_mark_active;
-	extern char		*workspace_mark_active_suffix;
-	extern char		*workspace_mark_empty;
-	extern char		*workspace_mark_empty_suffix;
-
-	/* --- Scalar globals (matches spectrwm load_defaults order) --- */
-	boundary_width = 50;
-	snap_range = 25;
-	cycle_empty = false;
-	cycle_visible = false;
-	term_width = 0;
-	mod_key = SWM_MOD_DEFAULT;
-	warp_focus = false;
-	warp_pointer = false;
-	bar_enabled = true;
-	bar_border_width = 1;
-	bar_at_bottom = false;
-	bar_height = 0;
-	bar_padding_horizontal = 0;
-	bar_padding_vertical = 0;
-	bar_justify = SWM_BAR_JUSTIFY_LEFT;
-	bar_action_expand = false;
-	bar_workspace_limit = 0;
-	stack_enabled = true;
-	clock_enabled = true;
-	iconic_enabled = false;
-	fullscreen_unfocus = SWM_UNFOCUS_NONE;
-	fullscreen_hide_other = false;
-	maximized_unfocus = SWM_UNFOCUS_RESTORE;
-	maximize_hide_bar = false;
-	maximize_hide_other = false;
-	max_layout_maximize = true;
-	urgent_enabled = false;
-	urgent_collapse = false;
-	window_class_enabled = false;
-	window_instance_enabled = false;
-	window_name_enabled = false;
-	click_to_raise = true;
-	workspace_indicator = SWM_WSI_DEFAULT;
-	workspace_limit = 10;
-	workspace_autorotate = false;
-	workspace_clamp = false;
-	focus_mode = SWM_FOCUS_MODE_DEFAULT;
-	focus_close = SWM_STACK_BELOW;
-	focus_close_wrap = true;
-	focus_default = SWM_STACK_TOP;
-	spawn_position = SWM_STACK_TOP;
-	uniconify_order = SWM_ORDER_WORKSPACE;
-	disable_border = false;
-	disable_border_always = false;
-	disable_padding = false;
-	disable_padding_always = false;
-	center_adaptive = false;
-	center_autobalance = false;
-	center_noautostack = false;
-	center_nowrap = false;
-	border_width = 1;
-	region_padding = 0;
-	tile_gap = 0;
-	verbose_layout = false;
-	dialog_ratio = 0.6;
-	move_step = SWM_MOVE_STEPS;
-	resize_step = SWM_RESIZE_STEPS;
-
-	/* --- String globals (free + reset) --- */
-	free(bar_argv[0]);
-	bar_argv[0] = NULL;
-
-	free(bar_fonts);
-	bar_fonts = NULL;
-
-	free(bar_fontname_pua);
-	bar_fontname_pua = NULL;
-
-	free(bar_format);
-	bar_format = NULL;
-
-	free(clock_format);
-	if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
-		err(1, "setup_defaults: strdup");
-
-	/* --- Marks (free + strdup, matches spectrwm) --- */
-#define SETMARK(var, val) do {						\
-	free(var);							\
-	if (((var) = strdup(val)) == NULL)				\
-		err(1, "setup_defaults: strdup");			\
-} while (0)
-
-	SETMARK(focus_mark_none, "");
-	SETMARK(focus_mark_normal, "");
-	SETMARK(focus_mark_floating, "(f)");
-	SETMARK(focus_mark_free, "(*)");
-	SETMARK(focus_mark_maximized, "(m)");
-
-	SETMARK(stack_mark_floating, "[~]");
-	SETMARK(stack_mark_max, "[ ]");
-	SETMARK(stack_mark_vertical, "[|]");
-	SETMARK(stack_mark_vertical_flip, "[>]");
-	SETMARK(stack_mark_vertical_center, "(|)");
-	SETMARK(stack_mark_vertical_center_flip, "(>)");
-	SETMARK(stack_mark_horizontal, "[-]");
-	SETMARK(stack_mark_horizontal_flip, "[v]");
-	SETMARK(stack_mark_horizontal_center, "(-)");
-	SETMARK(stack_mark_horizontal_center_flip, "(v)");
-
-	SETMARK(workspace_mark_current, "*");
-	SETMARK(workspace_mark_current_suffix, "");
-	SETMARK(workspace_mark_urgent, "!");
-	SETMARK(workspace_mark_urgent_suffix, "");
-	SETMARK(workspace_mark_active, "^");
-	SETMARK(workspace_mark_active_suffix, "");
-	SETMARK(workspace_mark_empty, "-");
-	SETMARK(workspace_mark_empty_suffix, "");
-
-#undef SETMARK
-
-	layout_order_reset();
-
-	/* --- Spawn programs (Wayland-native) --- */
 	setconfspawn(SWM_ASOP_BASIC, "term", "foot", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "spawn_term", "foot", 0, NULL);
 	setconfspawn(SWM_ASOP_BASIC, "menu", "wmenu-run", 0, NULL);
@@ -6542,8 +6342,8 @@ main(int argc, char **argv)
 	/* Set up libswm screen. */
 	setup_screen();
 
-	/* All defaults in one place; config file overrides on top. */
-	setup_defaults();
+	/* Backend-specific spawn programs (on top of libswm defaults). */
+	setup_spawn_wayland();
 
 	/* Initialize bar version text (used by +V in bar_format). */
 	{
