@@ -39,6 +39,7 @@
 #include "swm_internal.h"
 
 #include <ctype.h>	/* isspace */
+#include <math.h>	/* isnan, strtof */
 #include <errno.h>	/* errno */
 #include <limits.h>	/* INT_MIN, INT_MAX */
 #include <pwd.h>	/* getpwnam, getpwuid */
@@ -733,6 +734,8 @@ enum {
 	SWM_S_VERBOSE_LAYOUT,
 	SWM_S_WARP_FOCUS,
 	SWM_S_WARP_POINTER,
+	SWM_S_WAYLAND_CURSOR_SIZE,
+	SWM_S_WAYLAND_SCALE,
 	SWM_S_WINDOW_CLASS_ENABLED,
 	SWM_S_WINDOW_INSTANCE_ENABLED,
 	SWM_S_WINDOW_NAME_ENABLED,
@@ -1086,6 +1089,24 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	case SWM_S_WARP_POINTER:
 		warp_pointer = (conf_atoi(value, 0) != 0);
 		break;
+	case SWM_S_WAYLAND_CURSOR_SIZE:
+		wayland_cursor_size = conf_atoi(value, 24);
+		if (wayland_cursor_size < 1)
+			wayland_cursor_size = 24;
+		break;
+	case SWM_S_WAYLAND_SCALE: {
+		char	*ep;
+		float	f;
+
+		errno = 0;
+		f = strtof(value, &ep);
+		if (ep == value || *ep != '\0' || errno == ERANGE ||
+		    isnan(f) || f < 0 || f > 10.0f)
+			wayland_scale = 0;	/* use native */
+		else
+			wayland_scale = f;
+		break;
+	}
 	case SWM_S_WINDOW_CLASS_ENABLED:
 		window_class_enabled = (conf_atoi(value, 0) != 0);
 		break;
@@ -1523,6 +1544,8 @@ struct config_option configopt[] = {
 	{ "verbose_layout",			setconfvalue,		SWM_S_VERBOSE_LAYOUT },
 	{ "warp_focus",				setconfvalue,		SWM_S_WARP_FOCUS },
 	{ "warp_pointer",			setconfvalue,		SWM_S_WARP_POINTER },
+	{ "wayland_cursor_size",		setconfvalue,		SWM_S_WAYLAND_CURSOR_SIZE },
+	{ "wayland_scale",			setconfvalue,		SWM_S_WAYLAND_SCALE },
 	{ "window_class_enabled",		setconfvalue,		SWM_S_WINDOW_CLASS_ENABLED },
 	{ "window_instance_enabled",		setconfvalue,		SWM_S_WINDOW_INSTANCE_ENABLED },
 	{ "window_name_enabled",		setconfvalue,		SWM_S_WINDOW_NAME_ENABLED },

@@ -4884,6 +4884,7 @@ new_output_handler(struct wl_listener *listener, void *data)
 	struct swm_region		*r;
 	struct wlr_box			 box;
 	int				 w, h;
+	float				 oscale;
 	extern struct swm_layout	 layouts[];
 
 	(void)listener;
@@ -4903,13 +4904,24 @@ new_output_handler(struct wl_listener *listener, void *data)
 	if (mode != NULL)
 		wlr_output_state_set_mode(&state, mode);
 
-	warnx("output %s: %dx%d phys %dx%dmm scale %.0f",
+	/*
+	 * wayland_scale = 0 means use the output's native scale
+	 * (whatever the display reports).  Any positive value
+	 * overrides it.
+	 */
+	oscale = (wayland_scale > 0) ? wayland_scale : output->scale;
+	if (oscale < 1)
+		oscale = 1;
+	wlr_output_state_set_scale(&state, oscale);
+
+	warnx("output %s: %dx%d phys %dx%dmm scale %.1f (config %.1f)",
 	    output->name,
 	    mode ? mode->width : 0, mode ? mode->height : 0,
-	    output->phys_width, output->phys_height, output->scale);
+	    output->phys_width, output->phys_height, oscale,
+	    wayland_scale);
 
 	/* Load cursor theme at this output's scale before commit. */
-	wlr_xcursor_manager_load(cursor_mgr, output->scale);
+	wlr_xcursor_manager_load(cursor_mgr, oscale);
 
 	/*
 	 * Force software cursor rendering.  Hardware cursor planes
@@ -6277,7 +6289,9 @@ main(int argc, char **argv)
 	if (cursor == NULL)
 		errx(1, "wlr_cursor_create failed");
 	wlr_cursor_attach_output_layout(cursor, output_layout);
-	cursor_mgr = wlr_xcursor_manager_create(NULL, DEFAULT_CURSOR_SIZE);
+	cursor_mgr = wlr_xcursor_manager_create(NULL,
+	    (wayland_cursor_size > 0) ? wayland_cursor_size
+	    : DEFAULT_CURSOR_SIZE);
 	if (cursor_mgr == NULL)
 		errx(1, "wlr_xcursor_manager_create failed");
 	wlr_xcursor_manager_load(cursor_mgr, 1);

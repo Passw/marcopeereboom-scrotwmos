@@ -99,6 +99,10 @@
 extern uint32_t		swm_debug;
 extern time_t		time_started;
 
+/* Wayland-specific config globals (defined in swm.c). */
+extern float		wayland_scale;
+extern int		wayland_cursor_size;
+
 #define DPRINTF(...) do {						\
 	if (swm_debug)							\
 		fprintf(stderr, __VA_ARGS__);				\

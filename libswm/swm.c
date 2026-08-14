@@ -117,6 +117,11 @@ bool		verbose_layout = false;
 
 uint16_t	mod_key = SWM_MOD_DEFAULT;
 
+/* --- Wayland-specific config globals ------------------------------------- */
+
+float		wayland_scale = 0;	/* 0 = use output's native scale */
+int		wayland_cursor_size = 24;
+
 /* --- String config globals (all start NULL, set by config parser) --------- */
 
 char		*bar_format = NULL;
@@ -247,6 +252,10 @@ setup_defaults(void)
 	mod_key = SWM_MOD_DEFAULT;
 	warp_focus = false;
 	warp_pointer = false;
+
+	/* --- Wayland-specific --- */
+	wayland_scale = 0;		/* 0 = use output's native scale */
+	wayland_cursor_size = 24;
 
 	/* --- String config globals (free + reset) --- */
 	free(bar_argv[0]);
