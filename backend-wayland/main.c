@@ -1115,14 +1115,22 @@ do_stack(void)
 		 * Honor focus_raise: if a tiled window was explicitly
 		 * raised (mod-r), raise it above other tiled windows
 		 * but below floaters.
+		 *
+		 * Validate that focus_raise is still mapped and on this
+		 * workspace; stale pointers crash win_floating().
 		 */
-		if (r->ws->focus_raise != NULL &&
-		    !win_floating(r->ws->focus_raise)) {
-			struct wl_win	*rw = WL_WIN(r->ws->focus_raise);
+		if (r->ws->focus_raise != NULL) {
+			struct swm_win	*fr = r->ws->focus_raise;
 
-			if (rw->scene_tree != NULL)
-				wlr_scene_node_raise_to_top(
-				    &rw->scene_tree->node);
+			if (!fr->mapped || fr->ws != r->ws) {
+				r->ws->focus_raise = NULL;
+			} else if (!win_floating(fr)) {
+				struct wl_win	*rw = WL_WIN(fr);
+
+				if (rw->scene_tree != NULL)
+					wlr_scene_node_raise_to_top(
+					    &rw->scene_tree->node);
+			}
 		}
 
 		/*
@@ -1990,6 +1998,10 @@ action_mvws(int idx)
 			next = TAILQ_NEXT(next, entry);
 	}
 
+	/* Clear stale raise on source workspace before moving. */
+	if (w->ws->focus_raise == w)
+		w->ws->focus_raise = NULL;
+
 	/* Move window to target workspace. */
 	TAILQ_REMOVE(&w->ws->winlist, w, entry);
 	w->ws = ws;
@@ -2361,13 +2373,16 @@ action_iconify(void)
 		wlr_foreign_toplevel_handle_v1_set_minimized(
 		    ww->ftl_handle, true);
 
+	/* Hidden window cannot be the raised one. */
+	if (w->ws->focus_raise == w)
+		w->ws->focus_raise = NULL;
+
 	next = get_focus_other(w);
 	if (next != NULL)
 		focus_view(WL_WIN(next));
 	else {
 		s->focus = NULL;
 		w->ws->focus = NULL;
-		w->ws->focus_raise = NULL;
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
@@ -5646,6 +5661,10 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 		wlr_foreign_toplevel_handle_v1_set_minimized(
 		    ww->ftl_handle, true);
 
+		/* Hidden window cannot be the raised one. */
+		if (ww->w.ws->focus_raise == &ww->w)
+			ww->w.ws->focus_raise = NULL;
+
 		if (s->focus == &ww->w) {
 			next = get_focus_other(&ww->w);
 			if (next != NULL)
@@ -5653,7 +5672,6 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 			else {
 				s->focus = NULL;
 				ww->w.ws->focus = NULL;
-				ww->w.ws->focus_raise = NULL;
 				deactivate_constraint();
 				deactivate_kb_shortcuts_inhibitor();
 				relay_handle_focus_change(NULL);
@@ -6248,6 +6266,8 @@ kill_refs(struct swm_win *target)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
+	extern int		 workspace_limit;
+	int			 i;
 
 	TAILQ_FOREACH(w, &s->managed, manage_entry) {
 		if (w->parent == target)
@@ -6256,6 +6276,19 @@ kill_refs(struct swm_win *target)
 			w->main = w;
 		if (w->focus_redirect == target)
 			w->focus_redirect = NULL;
+	}
+
+	/* Clear per-workspace pointers that reference the target. */
+	for (i = 0; i < workspace_limit; i++) {
+		struct swm_workspace	*ws;
+
+		ws = get_workspace(s, i);
+		if (ws == NULL)
+			continue;
+		if (ws->focus == target)
+			ws->focus = NULL;
+		if (ws->focus_raise == target)
+			ws->focus_raise = NULL;
 	}
 }
 
