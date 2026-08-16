@@ -1518,7 +1518,12 @@ action_swap_main(void)
 	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
 		return;
 
-	if (win_free(s->focus) || FULLSCREEN(s->focus))
+	/*
+	 * win_free() is unusable until root-region split lands because
+	 * s->r doubles as the focused region, making every focused
+	 * window appear "free."  Guard only on FULLSCREEN.
+	 */
+	if (FULLSCREEN(s->focus))
 		return;
 
 	ws = s->r->ws;
@@ -1569,7 +1574,7 @@ action_swap_next(void)
 	if (s->focus == NULL)
 		return;
 
-	if (win_free(s->focus) || FULLSCREEN(s->focus))
+	if (FULLSCREEN(s->focus))
 		return;
 	if (ws_maxstack(s->focus->ws))
 		return;
@@ -1600,7 +1605,7 @@ action_swap_prev(void)
 	if (s->focus == NULL)
 		return;
 
-	if (win_free(s->focus) || FULLSCREEN(s->focus))
+	if (FULLSCREEN(s->focus))
 		return;
 	if (ws_maxstack(s->focus->ws))
 		return;
@@ -2312,7 +2317,7 @@ action_ws_empty_move(void)
 	struct swm_workspace	*ws;
 	int			i;
 
-	if (s->focus == NULL || s->r == NULL || win_free(s->focus))
+	if (s->focus == NULL || s->r == NULL)
 		return;
 
 	for (i = 0; i < workspace_limit; i++) {
