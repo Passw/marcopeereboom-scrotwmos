@@ -1887,6 +1887,7 @@ static void
 action_move_step(int dx, int dy)
 {
 	extern int		move_step;
+	extern int		boundary_width;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 	struct wl_win		*ww;
@@ -1896,7 +1897,7 @@ action_move_step(int dx, int dy)
 		return;
 
 	w = s->focus;
-	if (!ABOVE(w))
+	if (!ABOVE(w) || FULLSCREEN(w) || WINDOCK(w))
 		return;
 
 	ww = WL_WIN(w);
@@ -1906,6 +1907,10 @@ action_move_step(int dx, int dy)
 
 	w->g.x += dx * step;
 	w->g.y += dy * step;
+
+	contain_window(w, get_boundary(w), boundary_width,
+	    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY);
+
 	w->g_float.x = w->g.x;
 	w->g_float.y = w->g.y;
 	w->g_float_xy_valid = true;
@@ -1916,6 +1921,7 @@ static void
 action_resize_step(int dw, int dh)
 {
 	extern int		resize_step;
+	extern int		boundary_width;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 	struct wl_win		*ww;
@@ -1925,7 +1931,7 @@ action_resize_step(int dw, int dh)
 		return;
 
 	w = s->focus;
-	if (!ABOVE(w))
+	if (!ABOVE(w) || FULLSCREEN(w) || WINDOCK(w))
 		return;
 
 	ww = WL_WIN(w);
@@ -1943,6 +1949,10 @@ action_resize_step(int dw, int dh)
 
 	w->g.w = (uint32_t)nw;
 	w->g.h = (uint32_t)nh;
+
+	contain_window(w, get_boundary(w), boundary_width,
+	    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY | SWM_CW_RESIZABLE);
+
 	w->g_float = w->g;
 
 	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
@@ -3096,6 +3106,26 @@ action_debug_toggle(void)
 	warnx("debug %s", swm_debug ? "enabled" : "disabled");
 }
 
+/*
+ * focus_region: focus the target region's focused window.
+ */
+static void
+focus_region(struct swm_region *rr)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+
+	if (rr == NULL || rr->ws == NULL)
+		return;
+
+	s->r = rr;
+
+	w = get_focus_magic(get_ws_focus(rr->ws));
+	if (w != NULL)
+		focus_view(WL_WIN(w));
+	do_stack();
+}
+
 static void
 action_rg_next(void)
 {
@@ -3111,8 +3141,7 @@ action_rg_next(void)
 	if (r == NULL || r == s->r)
 		return;
 
-	s->r = r;
-	do_stack();
+	focus_region(r);
 }
 
 static void
@@ -3130,8 +3159,7 @@ action_rg_prev(void)
 	if (r == NULL || r == s->r)
 		return;
 
-	s->r = r;
-	do_stack();
+	focus_region(r);
 }
 
 static void
@@ -3143,8 +3171,7 @@ action_rg_n(int n)
 
 	TAILQ_FOREACH(r, &s->rl, entry) {
 		if (i == n) {
-			s->r = r;
-			do_stack();
+			focus_region(r);
 			return;
 		}
 		i++;
@@ -3156,55 +3183,36 @@ action_mvrg_n(int n)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w, *next;
 	int			 i = 0;
 
 	if (s->focus == NULL)
 		return;
-
-	w = s->focus;
 
 	TAILQ_FOREACH(r, &s->rl, entry) {
 		if (i == n)
 			break;
 		i++;
 	}
-	if (r == NULL || r->ws == NULL || r->ws == w->ws)
+	if (r == NULL || r->ws == NULL || r == s->r)
 		return;
 
-	next = get_focus_other(w);
-
-	/* Move window to the target region's workspace. */
-	TAILQ_REMOVE(&w->ws->winlist, w, entry);
-	w->ws = r->ws;
-	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
-
-	if (next != NULL)
-		focus_view(WL_WIN(next));
-	else {
-		s->focus = NULL;
-		s->r->ws->focus = NULL;
-		s->r->ws->focus_raise = NULL;
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
-	}
-
-	do_stack();
+	/* Workspace swap between current region and target region. */
+	action_ws(r->ws->idx);
 }
 
+/*
+ * rg_move_next/prev: swap workspaces between current and target region.
+ * Matches spectrwm's cyclerg() MOVE variants which call
+ * switch_workspace(r, rr->ws, noclamp=true).
+ */
 static void
 action_rg_move_next(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w, *next;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (s->r == NULL)
 		return;
-
-	w = s->focus;
 
 	r = TAILQ_NEXT(s->r, entry);
 	if (r == NULL)
@@ -3212,25 +3220,8 @@ action_rg_move_next(void)
 	if (r == NULL || r == s->r || r->ws == NULL)
 		return;
 
-	next = get_focus_other(w);
-
-	TAILQ_REMOVE(&w->ws->winlist, w, entry);
-	w->ws = r->ws;
-	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
-
-	if (next != NULL)
-		focus_view(WL_WIN(next));
-	else {
-		s->focus = NULL;
-		s->r->ws->focus = NULL;
-		s->r->ws->focus_raise = NULL;
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
-	}
-
-	do_stack();
+	/* Workspace swap. */
+	action_ws(r->ws->idx);
 }
 
 static void
@@ -3238,12 +3229,9 @@ action_rg_move_prev(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w, *next;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (s->r == NULL)
 		return;
-
-	w = s->focus;
 
 	r = TAILQ_PREV(s->r, swm_region_list, entry);
 	if (r == NULL)
@@ -3251,25 +3239,7 @@ action_rg_move_prev(void)
 	if (r == NULL || r == s->r || r->ws == NULL)
 		return;
 
-	next = get_focus_other(w);
-
-	TAILQ_REMOVE(&w->ws->winlist, w, entry);
-	w->ws = r->ws;
-	TAILQ_INSERT_TAIL(&r->ws->winlist, w, entry);
-
-	if (next != NULL)
-		focus_view(WL_WIN(next));
-	else {
-		s->focus = NULL;
-		s->r->ws->focus = NULL;
-		s->r->ws->focus_raise = NULL;
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
-	}
-
-	do_stack();
+	action_ws(r->ws->idx);
 }
 
 static void
