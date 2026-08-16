@@ -1965,6 +1965,7 @@ action_quit(void)
 static void
 action_ws(int idx)
 {
+	extern bool		 workspace_clamp;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws, *old_ws;
 	struct swm_region	*other_r;
@@ -1980,11 +1981,27 @@ action_ws(int idx)
 	old_ws = s->r->ws;
 
 	/*
+	 * workspace_clamp: if the target workspace is visible on another
+	 * region, just warp focus there instead of swapping.
+	 */
+	if (workspace_clamp && ws->r != NULL && ws->r != s->r) {
+		/* Warp focus to the other region's workspace. */
+		w = get_focus_magic(get_ws_focus(ws));
+		if (w != NULL)
+			focus_view(WL_WIN(w));
+		return;
+	}
+
+	swm_apply_unfocus(old_ws, NULL);
+
+	/*
 	 * If target workspace is on another region, swap workspaces
 	 * between the two regions (standard multi-monitor behavior).
 	 */
 	if (ws->r != NULL && ws->r != s->r) {
 		other_r = ws->r;
+
+		swm_apply_unfocus(ws, NULL);
 
 		/* Hide both workspaces' windows. */
 		TAILQ_FOREACH(w, &old_ws->winlist, entry) {
@@ -2009,9 +2026,8 @@ action_ws(int idx)
 
 		do_stack();
 
-		w = TAILQ_FIRST(&ws->winlist);
-		while (w != NULL && HIDDEN(w))
-			w = TAILQ_NEXT(w, entry);
+		/* MRU focus restoration. */
+		w = get_focus_magic(get_ws_focus(ws));
 		if (w != NULL)
 			focus_view(WL_WIN(w));
 		else {
@@ -2040,10 +2056,8 @@ action_ws(int idx)
 
 	do_stack();
 
-	/* Focus first visible window on new workspace. */
-	w = TAILQ_FIRST(&ws->winlist);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_NEXT(w, entry);
+	/* MRU focus restoration. */
+	w = get_focus_magic(get_ws_focus(ws));
 	if (w != NULL) {
 		focus_view(WL_WIN(w));
 	} else {
@@ -2072,12 +2086,38 @@ action_ws(int idx)
 	}
 }
 
+/*
+ * move_win_to_ws: move a single window from its current workspace to nws.
+ * Handles winlist, focus list, priority list, scene visibility.
+ */
+static void
+move_win_to_ws(struct swm_screen *s, struct swm_win *w,
+    struct swm_workspace *nws)
+{
+	if (w->ws->focus_raise == w)
+		w->ws->focus_raise = NULL;
+
+	TAILQ_REMOVE(&w->ws->winlist, w, entry);
+	w->ws = nws;
+	TAILQ_INSERT_TAIL(&nws->winlist, w, entry);
+
+	TAILQ_REMOVE(&s->fl, w, focus_entry);
+	TAILQ_INSERT_TAIL(&s->fl, w, focus_entry);
+	TAILQ_REMOVE(&s->priority, w, priority_entry);
+	TAILQ_INSERT_TAIL(&s->priority, w, priority_entry);
+
+	/* Hide if target ws is not visible. */
+	if (nws->r == NULL && WL_WIN(w)->scene_tree != NULL)
+		wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node,
+		    false);
+}
+
 static void
 action_mvws(int idx)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_workspace	*ws;
-	struct swm_win		*w, *next;
+	struct swm_workspace	*ws, *ows;
+	struct swm_win		*w, *nfw, *tw, *tmp;
 
 	if (s->focus == NULL || s->r == NULL)
 		return;
@@ -2087,43 +2127,27 @@ action_mvws(int idx)
 		return;
 
 	w = s->focus;
+	ows = w->ws;
 
-	/* Focus next visible window before removing. */
-	next = TAILQ_NEXT(w, entry);
-	while (next != NULL && HIDDEN(next))
-		next = TAILQ_NEXT(next, entry);
-	if (next == NULL) {
-		next = TAILQ_FIRST(&w->ws->winlist);
-		while (next != NULL && next != w && HIDDEN(next))
-			next = TAILQ_NEXT(next, entry);
-	}
+	/* Find next focus before removing. */
+	nfw = get_focus_other(w);
 
-	/* Clear stale raise on source workspace before moving. */
-	if (w->ws->focus_raise == w)
-		w->ws->focus_raise = NULL;
+	swm_apply_unfocus(ows, w);
 
-	/* Move window to target workspace. */
-	TAILQ_REMOVE(&w->ws->winlist, w, entry);
-	w->ws = ws;
-	TAILQ_INSERT_TAIL(&ws->winlist, w, entry);
-
-	/* Update focus/priority lists (re-insert at tail for target ws). */
-	TAILQ_REMOVE(&s->fl, w, focus_entry);
-	TAILQ_INSERT_TAIL(&s->fl, w, focus_entry);
-	TAILQ_REMOVE(&s->priority, w, priority_entry);
-	TAILQ_INSERT_TAIL(&s->priority, w, priority_entry);
-
-	/* Hide the moved window (not on current workspace). */
-	if (WL_WIN(w)->scene_tree != NULL)
-		wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node, false);
+	/* Move the focused window and its transient group. */
+	TAILQ_FOREACH_SAFE(tw, &ows->winlist, entry, tmp)
+		if (win_related(tw, w))
+			move_win_to_ws(s, tw, ws);
 
 	/* Re-focus and retile. */
-	if (next != NULL && next != w)
-		focus_view(WL_WIN(next));
+	if (nfw != NULL && nfw != w && nfw->ws == ows)
+		focus_view(WL_WIN(nfw));
 	else {
 		s->focus = NULL;
-		s->r->ws->focus = NULL;
-		s->r->ws->focus_raise = NULL;
+		if (s->r->ws != NULL) {
+			s->r->ws->focus = NULL;
+			s->r->ws->focus_raise = NULL;
+		}
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
 		relay_handle_focus_change(NULL);
