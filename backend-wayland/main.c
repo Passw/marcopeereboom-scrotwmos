@@ -1717,60 +1717,30 @@ action_layout_horizontal(void)
 	switch_layout(s->r->ws, &layouts[SWM_H_STACK]);
 }
 
+static void	stack_config_action(int);
+
 static void
 action_master_grow(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_MASTERGROW);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_MASTERGROW);
 }
 
 static void
 action_master_shrink(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_MASTERSHRINK);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_MASTERSHRINK);
 }
 
 static void
 action_master_add(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_MASTERADD);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_MASTERADD);
 }
 
 static void
 action_master_del(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_MASTERDEL);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_MASTERDEL);
 }
 
 static void
@@ -1815,60 +1785,50 @@ action_prior_layout(void)
 	switch_layout(ws, ws->prev_layout);
 }
 
+/*
+ * stack_config_action: shared logic for all stack config actions.
+ * Calls swm_apply_unfocus(), then l_config(ws, arg_id), then do_stack().
+ */
+static void
+stack_config_action(int arg_id)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
+
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+	if (ws->cur_layout == NULL || ws->cur_layout->l_config == NULL)
+		return;
+
+	swm_apply_unfocus(ws, NULL);
+	ws->cur_layout->l_config(ws, arg_id);
+	do_stack();
+}
+
 static void
 action_flip_layout(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_FLIPLAYOUT);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_FLIPLAYOUT);
 }
 
 static void
 action_stack_inc(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_STACKINC);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_STACKINC);
 }
 
 static void
 action_stack_dec(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_STACKDEC);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_STACKDEC);
 }
 
 static void
 action_stack_balance(void)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (s->r == NULL || s->r->ws == NULL ||
-	    s->r->ws->cur_layout == NULL ||
-	    s->r->ws->cur_layout->l_config == NULL)
-		return;
-	s->r->ws->cur_layout->l_config(s->r->ws,
-	    SWM_ARG_ID_STACKBALANCE);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_STACKBALANCE);
 }
 
 static void
@@ -2347,9 +2307,14 @@ action_float_toggle(void)
 	if (ww->scene_tree == NULL)
 		return;
 
-	/* Bail on fullscreen or no-tile windows. */
-	if (FULLSCREEN(w) || win_notile(w))
+	/* Bail on floating ws (unless root ws or below), fullscreen, notile. */
+	if ((ws_floating(w->ws) && !ws_root(w->ws) && !BELOW(w)) ||
+	    FULLSCREEN(w) || win_notile(w))
 		return;
+
+	/* Save maxstackmax before clearing MAXIMIZED. */
+	if (ws_maxstack(w->ws))
+		w->maxstackmax = MAXIMIZED(w);
 
 	/*
 	 * Match spectrwm: MAXIMIZED or BELOW clears ABOVE (un-tile),
@@ -2392,6 +2357,9 @@ action_fullscreen_toggle(void)
 	w = s->focus;
 	ww = WL_WIN(w);
 	r = s->r;
+
+	if (WINDOCK(w) || WINDESKTOP(w))
+		return;
 
 	if (FULLSCREEN(w)) {
 		w->ewmh_flags &= ~SWM_F_FULLSCREEN;
@@ -2493,9 +2461,12 @@ action_maximize_toggle(void)
 		border_update(ww, true);
 	}
 
+	swm_apply_unfocus(w->ws, w);
+
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_maximized(
 		    ww->ftl_handle, MAXIMIZED(w) != 0);
+	do_stack();
 }
 
 static void
@@ -2717,6 +2688,7 @@ action_below_toggle(void)
 static void
 action_center_layout(void)
 {
+	extern bool		 center_autobalance;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 
@@ -2724,24 +2696,20 @@ action_center_layout(void)
 		return;
 
 	ws = s->r->ws;
-	if (ws->cur_layout != NULL && ws->cur_layout->l_config != NULL)
-		ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
+	if (ws->cur_layout == NULL || ws->cur_layout->l_config == NULL)
+		return;
+
+	swm_apply_unfocus(ws, NULL);
+	ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
+	if (center_autobalance)
+		ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKBALANCE);
 	do_stack();
 }
 
 static void
 action_stack_reset(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_workspace	*ws;
-
-	if (s->r == NULL || s->r->ws == NULL)
-		return;
-
-	ws = s->r->ws;
-	if (ws->cur_layout != NULL && ws->cur_layout->l_config != NULL)
-		ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKRESET);
-	do_stack();
+	stack_config_action(SWM_ARG_ID_STACKRESET);
 }
 
 static void
