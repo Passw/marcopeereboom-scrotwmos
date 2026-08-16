@@ -3071,7 +3071,9 @@ action_spawn_custom(const char *name)
 	argc = spawn_expand(sp, &real_args);
 
 	if ((pid = fork()) == 0) {
-		sigset_t	set;
+		struct swm_screen	*s = &wscr.base;
+		sigset_t		set;
+		char			wsbuf[16];
 
 		setsid();
 
@@ -3083,6 +3085,16 @@ action_spawn_custom(const char *name)
 		sigprocmask(SIG_UNBLOCK, &set, NULL);
 
 		closefrom(STDERR_FILENO + 1);
+
+		/* Set _SWM_WS so spawned apps land on the current ws. */
+		if (s->r != NULL && s->r->ws != NULL) {
+			snprintf(wsbuf, sizeof(wsbuf), "%d",
+			    s->r->ws->idx);
+			setenv("_SWM_WS", wsbuf, 1);
+		}
+
+		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
+			warn("spawn_custom: SIGPIPE");
 
 		execvp(real_args[0], real_args);
 		warn("spawn_custom: exec '%s'", real_args[0]);
