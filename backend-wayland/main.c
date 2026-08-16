@@ -1512,68 +1512,114 @@ static void
 action_swap_main(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*head, *cur;
+	struct swm_workspace	*ws;
+	struct swm_win		*sw, *w, *pw;
 
 	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
 		return;
 
-	cur = s->focus;
-	head = TAILQ_FIRST(&s->r->ws->winlist);
-	if (head == NULL || head == cur)
+	if (win_free(s->focus) || FULLSCREEN(s->focus))
 		return;
 
-	/*
-	 * Move focused window to the head of the winlist (master position).
-	 * The previous master drops to the position after the new master,
-	 * matching spectrwm behavior.
-	 */
-	TAILQ_REMOVE(&s->r->ws->winlist, cur, entry);
-	TAILQ_INSERT_HEAD(&s->r->ws->winlist, cur, entry);
+	ws = s->r->ws;
+	if (ws_maxstack(ws))
+		return;
+
+	swm_apply_unfocus(ws, NULL);
+
+	sw = s->focus->main;
+	w = get_main_window(ws);
+	if (w != NULL) {
+		w = w->main;
+		if (w == sw) {
+			/* Already on master; swap with previous focus. */
+			sw = get_ws_focus_prev(ws);
+			if (sw != NULL)
+				sw = sw->main;
+		}
+	}
+	if (w == NULL || sw == NULL || w->ws != sw->ws)
+		return;
+
+	/* True bidirectional position swap. */
+	pw = w;
+	while ((pw = TAILQ_PREV(pw, swm_win_list, entry)) != NULL)
+		if (pw != sw)
+			break;
+
+	set_focus_prev(w);
+	TAILQ_REMOVE(&ws->winlist, w, entry);
+	TAILQ_INSERT_BEFORE(sw, w, entry);
+	TAILQ_REMOVE(&ws->winlist, sw, entry);
+	if (pw != NULL)
+		TAILQ_INSERT_AFTER(&ws->winlist, pw, sw, entry);
+	else
+		TAILQ_INSERT_HEAD(&ws->winlist, sw, entry);
 
 	do_stack();
-	focus_view(WL_WIN(cur));
+	focus_view(WL_WIN(s->focus));
 }
 
 static void
 action_swap_next(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*cur, *next;
+	struct swm_win		*sw, *w;
 
 	if (s->focus == NULL)
 		return;
-	cur = s->focus;
-	next = TAILQ_NEXT(cur, entry);
-	if (next == NULL)
-		next = TAILQ_FIRST(&cur->ws->winlist);
-	if (next == NULL || next == cur)
+
+	if (win_free(s->focus) || FULLSCREEN(s->focus))
+		return;
+	if (ws_maxstack(s->focus->ws))
 		return;
 
-	TAILQ_REMOVE(&cur->ws->winlist, cur, entry);
-	TAILQ_INSERT_AFTER(&cur->ws->winlist, next, cur, entry);
+	swm_apply_unfocus(s->focus->ws, NULL);
+
+	w = sw = s->focus->main;
+	while ((w = TAILQ_NEXT(w, entry)) != NULL)
+		if (!HIDDEN(w) && win_main(w))
+			break;
+
+	TAILQ_REMOVE(&sw->ws->winlist, sw, entry);
+	if (w == NULL)
+		TAILQ_INSERT_HEAD(&sw->ws->winlist, sw, entry);
+	else
+		TAILQ_INSERT_AFTER(&sw->ws->winlist, w, sw, entry);
+
 	do_stack();
-	focus_view(WL_WIN(cur));
+	focus_view(WL_WIN(s->focus));
 }
 
 static void
 action_swap_prev(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*cur, *prev;
+	struct swm_win		*sw, *w;
 
 	if (s->focus == NULL)
 		return;
-	cur = s->focus;
-	prev = TAILQ_PREV(cur, swm_win_list, entry);
-	if (prev == NULL)
-		prev = TAILQ_LAST(&cur->ws->winlist, swm_win_list);
-	if (prev == NULL || prev == cur)
+
+	if (win_free(s->focus) || FULLSCREEN(s->focus))
+		return;
+	if (ws_maxstack(s->focus->ws))
 		return;
 
-	TAILQ_REMOVE(&cur->ws->winlist, cur, entry);
-	TAILQ_INSERT_BEFORE(prev, cur, entry);
+	swm_apply_unfocus(s->focus->ws, NULL);
+
+	w = sw = s->focus->main;
+	while ((w = TAILQ_PREV(w, swm_win_list, entry)) != NULL)
+		if (!HIDDEN(w) && win_main(w))
+			break;
+
+	TAILQ_REMOVE(&sw->ws->winlist, sw, entry);
+	if (w == NULL)
+		TAILQ_INSERT_TAIL(&sw->ws->winlist, sw, entry);
+	else
+		TAILQ_INSERT_BEFORE(w, sw, entry);
+
 	do_stack();
-	focus_view(WL_WIN(cur));
+	focus_view(WL_WIN(s->focus));
 }
 
 static void
@@ -2760,12 +2806,22 @@ action_free_toggle(void)
 	w = s->focus;
 	ww = WL_WIN(w);
 
+	/*
+	 * Full free semantics require root-region workspace migration
+	 * (not yet done).  For now, toggle the ABOVE flag as an approximation
+	 * with proper guards and geometry handling.
+	 */
+	swm_apply_unfocus(w->ws, w);
+
 	if (ABOVE(w)) {
 		w->ewmh_flags &= ~SWM_F_ABOVE;
 	} else {
+		/* Save float geometry before going free. */
+		if (win_floating(w) && !FULLSCREEN(w) && !MAXIMIZED(w)) {
+			w->g_float = w->g;
+			w->g_float_xy_valid = true;
+		}
 		w->ewmh_flags |= SWM_F_ABOVE;
-		w->g_float = w->g;
-		w->g_float_xy_valid = true;
 		if (!ww->is_xwayland && ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
