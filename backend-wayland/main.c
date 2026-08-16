@@ -2035,31 +2035,87 @@ action_mvws(int idx)
 	do_stack();
 }
 
+/*
+ * cyclews: cycle workspaces, matching spectrwm's cyclews().
+ *
+ * UP/DOWN:     skip empty workspaces (unless cycle_empty is set).
+ * UP_ALL/DOWN_ALL: visit all workspaces including empty ones.
+ * MOVE_UP/DOWN:    move the focused window then follow it.
+ *
+ * All variants wrap around.  cycle_visible controls whether workspaces
+ * already visible on another region are skipped.
+ */
 static void
-action_ws_next(void)
+cyclews(int id)
 {
-	extern int	workspace_limit;
+	extern int		workspace_limit;
+	extern bool		cycle_empty;
+	extern bool		cycle_visible;
 	struct swm_screen	*s = &wscr.base;
-	int			cur;
+	struct swm_workspace	*nws;
+	int			cur, i;
+	bool			allowempty = false, mv = false;
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
+
 	cur = s->r->ws->idx;
-	if (cur + 1 < workspace_limit)
-		action_ws(cur + 1);
+
+	for (i = 0; i < workspace_limit; i++) {
+		switch (id) {
+		case SWM_ARG_ID_CYCLEWS_MOVE_UP:
+			mv = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_UP_ALL:
+			allowempty = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_UP:
+			nws = get_workspace(s, (cur + i + 1) %
+			    workspace_limit);
+			break;
+		case SWM_ARG_ID_CYCLEWS_MOVE_DOWN:
+			mv = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_DOWN_ALL:
+			allowempty = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_DOWN:
+			nws = get_workspace(s, (workspace_limit +
+			    cur - i - 1) % workspace_limit);
+			break;
+		default:
+			return;
+		}
+
+		if (nws == NULL)
+			return;
+
+		if (!allowempty && !cycle_empty &&
+		    TAILQ_EMPTY(&nws->winlist))
+			continue;
+		if (!cycle_visible && nws->r)
+			continue;
+		break;
+	}
+
+	if (nws == NULL || nws == s->r->ws)
+		return;
+
+	if (mv && s->focus != NULL)
+		action_mvws(nws->idx);
+	action_ws(nws->idx);
+}
+
+static void
+action_ws_next(void)
+{
+	cyclews(SWM_ARG_ID_CYCLEWS_UP);
 }
 
 static void
 action_ws_prev(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	int			cur;
-
-	if (s->r == NULL || s->r->ws == NULL)
-		return;
-	cur = s->r->ws->idx;
-	if (cur > 0)
-		action_ws(cur - 1);
+	cyclews(SWM_ARG_ID_CYCLEWS_DOWN);
 }
 
 static void
@@ -2075,67 +2131,25 @@ action_ws_prior(void)
 static void
 action_ws_next_all(void)
 {
-	extern int		workspace_limit;
-	struct swm_screen	*s = &wscr.base;
-	int			cur;
-
-	if (s->r == NULL || s->r->ws == NULL)
-		return;
-	cur = s->r->ws->idx;
-	if (cur + 1 >= workspace_limit)
-		action_ws(0);
-	else
-		action_ws(cur + 1);
+	cyclews(SWM_ARG_ID_CYCLEWS_UP_ALL);
 }
 
 static void
 action_ws_prev_all(void)
 {
-	extern int		workspace_limit;
-	struct swm_screen	*s = &wscr.base;
-	int			cur;
-
-	if (s->r == NULL || s->r->ws == NULL)
-		return;
-	cur = s->r->ws->idx;
-	if (cur == 0)
-		action_ws(workspace_limit - 1);
-	else
-		action_ws(cur - 1);
+	cyclews(SWM_ARG_ID_CYCLEWS_DOWN_ALL);
 }
 
 static void
 action_ws_next_move(void)
 {
-	extern int		workspace_limit;
-	struct swm_screen	*s = &wscr.base;
-	int			cur, next;
-
-	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
-		return;
-	cur = s->r->ws->idx;
-	next = cur + 1;
-	if (next >= workspace_limit)
-		next = 0;
-	action_mvws(next);
-	action_ws(next);
+	cyclews(SWM_ARG_ID_CYCLEWS_MOVE_UP);
 }
 
 static void
 action_ws_prev_move(void)
 {
-	extern int		workspace_limit;
-	struct swm_screen	*s = &wscr.base;
-	int			cur, prev;
-
-	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
-		return;
-	cur = s->r->ws->idx;
-	prev = cur - 1;
-	if (prev < 0)
-		prev = workspace_limit - 1;
-	action_mvws(prev);
-	action_ws(prev);
+	cyclews(SWM_ARG_ID_CYCLEWS_MOVE_DOWN);
 }
 
 static void
