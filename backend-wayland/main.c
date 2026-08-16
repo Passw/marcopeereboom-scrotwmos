@@ -1182,6 +1182,7 @@ begin_interactive_move(void)
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
+		ww->w.g_float_xy_valid = true;
 		if (!ww->is_xwayland && ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
@@ -1218,6 +1219,7 @@ begin_interactive_resize(bool centered)
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
+		ww->w.g_float_xy_valid = true;
 		if (!ww->is_xwayland && ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
@@ -2209,13 +2211,7 @@ action_float_toggle(void)
 
 	if (ABOVE(w)) {
 		w->g_float = w->g;
-		if (w->g_float_xy_valid) {
-			wlr_scene_node_set_position(&ww->scene_tree->node,
-			    w->g_float.x, w->g_float.y);
-		} else {
-			wlr_scene_node_set_position(&ww->scene_tree->node,
-			    w->g.x, w->g.y);
-		}
+		w->g_float_xy_valid = true;
 		if (!ww->is_xwayland && ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
@@ -2671,6 +2667,7 @@ action_free_toggle(void)
 	} else {
 		w->ewmh_flags |= SWM_F_ABOVE;
 		w->g_float = w->g;
+		w->g_float_xy_valid = true;
 		if (!ww->is_xwayland && ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
