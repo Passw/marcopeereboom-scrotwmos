@@ -1622,6 +1622,52 @@ action_swap_prev(void)
 	focus_view(WL_WIN(s->focus));
 }
 
+/*
+ * switch_layout: shared layout-switch logic.
+ *
+ * Saves prev_layout, applies max_layout_maximize flag policy, calls
+ * swm_apply_unfocus(), and restacks.  All layout actions route here.
+ */
+static void
+switch_layout(struct swm_workspace *ws, struct swm_layout *new_layout)
+{
+	extern bool		max_layout_maximize;
+	struct swm_win		*w;
+
+	if (new_layout == NULL || new_layout == ws->cur_layout)
+		return;
+
+	ws->prev_layout = ws->cur_layout;
+	ws->cur_layout = new_layout;
+
+	if (max_layout_maximize) {
+		if (!ws_maxstack_prior(ws) && ws_maxstack(ws)) {
+			/* Entering max layout. */
+			TAILQ_FOREACH(w, &ws->winlist, entry) {
+				if (win_notile(w) || WINDOCK(w) ||
+				    WINDESKTOP(w))
+					continue;
+				w->normalmax = MAXIMIZED(w);
+				if (!MAXIMIZED(w) && w->maxstackmax)
+					w->ewmh_flags |= SWM_F_MAXIMIZED;
+			}
+		} else if (ws_maxstack_prior(ws) && !ws_maxstack(ws)) {
+			/* Leaving max layout. */
+			TAILQ_FOREACH(w, &ws->winlist, entry) {
+				if (win_notile(w) || WINDOCK(w) ||
+				    WINDESKTOP(w))
+					continue;
+				w->maxstackmax = MAXIMIZED(w);
+				if (MAXIMIZED(w) && !w->normalmax)
+					w->ewmh_flags &= ~SWM_F_MAXIMIZED;
+			}
+		}
+	}
+
+	swm_apply_unfocus(ws, NULL);
+	do_stack();
+}
+
 static void
 action_cycle_layout(void)
 {
@@ -1629,6 +1675,7 @@ action_cycle_layout(void)
 	extern int			 layout_order_count;
 	struct swm_screen		*s = &wscr.base;
 	struct swm_workspace		*ws;
+	struct swm_layout		*new_layout = NULL;
 	int				 i;
 
 	if (s->r == NULL || s->r->ws == NULL)
@@ -1637,13 +1684,15 @@ action_cycle_layout(void)
 	ws = s->r->ws;
 	for (i = 0; i < layout_order_count; i++) {
 		if (ws->cur_layout == layout_order[i]) {
-			ws->cur_layout = layout_order[(i + 1) %
+			new_layout = layout_order[(i + 1) %
 			    layout_order_count];
 			break;
 		}
 	}
+	if (new_layout == NULL)
+		new_layout = layout_order[0];
 
-	do_stack();
+	switch_layout(ws, new_layout);
 }
 
 static void
@@ -1654,8 +1703,7 @@ action_layout_vertical(void)
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
-	s->r->ws->cur_layout = &layouts[SWM_V_STACK];
-	do_stack();
+	switch_layout(s->r->ws, &layouts[SWM_V_STACK]);
 }
 
 static void
@@ -1666,8 +1714,7 @@ action_layout_horizontal(void)
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
-	s->r->ws->cur_layout = &layouts[SWM_H_STACK];
-	do_stack();
+	switch_layout(s->r->ws, &layouts[SWM_H_STACK]);
 }
 
 static void
@@ -1734,8 +1781,7 @@ action_layout_max(void)
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
-	s->r->ws->cur_layout = &layouts[SWM_MAX_STACK];
-	do_stack();
+	switch_layout(s->r->ws, &layouts[SWM_MAX_STACK]);
 }
 
 static void
@@ -1746,8 +1792,7 @@ action_layout_floating(void)
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
-	s->r->ws->cur_layout = &layouts[SWM_FLOATING_STACK];
-	do_stack();
+	switch_layout(s->r->ws, &layouts[SWM_FLOATING_STACK]);
 }
 
 static void
@@ -1760,14 +1805,14 @@ action_prior_layout(void)
 		return;
 
 	ws = s->r->ws;
-	if (ws->prev_layout != NULL) {
-		struct swm_layout	*tmp;
+	if (ws->prev_layout == NULL)
+		return;
 
-		tmp = ws->cur_layout;
-		ws->cur_layout = ws->prev_layout;
-		ws->prev_layout = tmp;
-	}
-	do_stack();
+	/*
+	 * switch_layout() handles prev_layout save, so this is just
+	 * a swap: the new prev becomes what we were on.
+	 */
+	switch_layout(ws, ws->prev_layout);
 }
 
 static void
