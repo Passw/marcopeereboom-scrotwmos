@@ -618,6 +618,8 @@ bool	ws_maponfocus(struct swm_workspace *);
 bool	ws_maxstack(struct swm_workspace *);
 bool	ws_maxstack_prior(struct swm_workspace *);
 bool	ws_floating(struct swm_workspace *);
+struct swm_win	*get_main_window(struct swm_workspace *);
+int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *);
 
 /* layout.c */
 void	update_gravity(struct swm_win *);

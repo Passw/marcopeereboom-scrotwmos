@@ -1401,46 +1401,91 @@ static void
 action_focus_next(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
+	struct swm_workspace	*ws;
+	struct swm_win		*cur, *w;
+	int			 i, wincount;
 
-	if (s->focus == NULL)
-		return;
-
-	w = TAILQ_NEXT(s->focus, entry);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_NEXT(w, entry);
-	if (w == NULL) {
-		w = TAILQ_FIRST(&s->focus->ws->winlist);
+	cur = s->focus;
+	if (cur == NULL) {
+		/* No focus; try to find something. */
+		if (s->r == NULL || s->r->ws == NULL)
+			return;
+		ws = s->r->ws;
+		w = TAILQ_FIRST(&ws->winlist);
 		while (w != NULL && HIDDEN(w))
 			w = TAILQ_NEXT(w, entry);
+		if (w != NULL)
+			focus_view(WL_WIN(w));
+		return;
 	}
-	if (w == NULL || w == s->focus)
+
+	ws = cur->ws;
+	wincount = count_win(ws, SWM_COUNT_ALL);
+	w = cur->main;	/* Start from the main (parent) window. */
+	for (i = 0; i < wincount; i++) {
+		w = TAILQ_NEXT(w, entry);
+		if (w == NULL)
+			w = TAILQ_FIRST(&ws->winlist);
+		if (w == NULL)
+			break;
+		if (HIDDEN(w) || !win_main(w))
+			continue;
+		if (w->quirks & SWM_Q_NOFOCUSCYCLE)
+			continue;
+		break;
+	}
+
+	if (w == NULL || w == cur)
 		return;
 
+	swm_apply_unfocus(ws, NULL);
 	focus_view(WL_WIN(w));
+	do_stack();
 }
 
 static void
 action_focus_prev(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
+	struct swm_workspace	*ws;
+	struct swm_win		*cur, *w;
+	int			 i, wincount;
 
-	if (s->focus == NULL)
-		return;
-
-	w = TAILQ_PREV(s->focus, swm_win_list, entry);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_PREV(w, swm_win_list, entry);
-	if (w == NULL) {
-		w = TAILQ_LAST(&s->focus->ws->winlist, swm_win_list);
+	cur = s->focus;
+	if (cur == NULL) {
+		if (s->r == NULL || s->r->ws == NULL)
+			return;
+		ws = s->r->ws;
+		w = TAILQ_LAST(&ws->winlist, swm_win_list);
 		while (w != NULL && HIDDEN(w))
 			w = TAILQ_PREV(w, swm_win_list, entry);
+		if (w != NULL)
+			focus_view(WL_WIN(w));
+		return;
 	}
-	if (w == NULL || w == s->focus)
+
+	ws = cur->ws;
+	wincount = count_win(ws, SWM_COUNT_ALL);
+	w = cur->main;
+	for (i = 0; i < wincount; i++) {
+		w = TAILQ_PREV(w, swm_win_list, entry);
+		if (w == NULL)
+			w = TAILQ_LAST(&ws->winlist, swm_win_list);
+		if (w == NULL)
+			break;
+		if (HIDDEN(w) || !win_main(w))
+			continue;
+		if (w->quirks & SWM_Q_NOFOCUSCYCLE)
+			continue;
+		break;
+	}
+
+	if (w == NULL || w == cur)
 		return;
 
+	swm_apply_unfocus(ws, NULL);
 	focus_view(WL_WIN(w));
+	do_stack();
 }
 
 static void
@@ -1449,16 +1494,18 @@ action_focus_main(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r == NULL || s->r->ws == NULL || s->focus == NULL)
 		return;
 
-	w = TAILQ_FIRST(&s->r->ws->winlist);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_NEXT(w, entry);
+	w = get_main_window(s->r->ws);
+	if (w == s->focus)
+		w = get_ws_focus_prev(s->r->ws);
 	if (w == NULL || w == s->focus)
 		return;
 
+	swm_apply_unfocus(s->r->ws, NULL);
 	focus_view(WL_WIN(w));
+	do_stack();
 }
 
 static void
@@ -2511,14 +2558,20 @@ action_focus_prior(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (s->r == NULL || s->r->ws == NULL)
 		return;
 
 	w = get_ws_focus_prev(s->r->ws);
+	if (w == NULL && s->focus == NULL) {
+		/* No prior and no current; try any visible window. */
+		w = get_focus_magic(get_ws_focus(s->r->ws));
+	}
 	if (w == NULL || w == s->focus)
 		return;
 
+	swm_apply_unfocus(s->r->ws, NULL);
 	focus_view(WL_WIN(w));
+	do_stack();
 }
 
 static void
@@ -2605,36 +2658,43 @@ action_focus_urgent(void)
 {
 	extern int		 workspace_limit;
 	struct swm_screen	*s = &wscr.base;
-	struct swm_workspace	*ws;
-	struct swm_win		*w, *winfocus = NULL;
+	struct swm_workspace	*ws, *cws;
+	struct swm_win		*head, *winfocus = NULL;
 	int			 i, d;
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
 
-	d = s->r->ws->idx;
+	cws = s->r->ws;
+	ws = s->focus ? s->focus->ws : cws;
+	d = cws ? cws->idx : ws->idx;
 
 	/*
-	 * Search forward from the current workspace, wrapping around,
-	 * for the next urgent window.  Matches spectrwm behavior.
+	 * Search forward from the focused window, wrapping through
+	 * all workspaces including root (idx -1).
 	 */
-	for (i = 0; i <= workspace_limit; i++) {
-		ws = get_workspace(s, (d + i) % workspace_limit);
-		if (ws == NULL)
-			continue;
-		TAILQ_FOREACH(w, &ws->winlist, entry) {
-			if (w == s->focus) {
+	head = s->focus;
+	for (i = 0; i <= workspace_limit + 1; i++) {
+		if (head == NULL) {
+			ws = workspace_lookup(s,
+			    (d + i + 1) % (workspace_limit + 1) - 1);
+			if (ws != NULL)
+				head = TAILQ_FIRST(&ws->winlist);
+		}
+
+		while (head != NULL) {
+			if (head == s->focus) {
 				if (i > 0) {
 					winfocus = NULL;
 					break;
 				}
-				continue;
-			}
-			if (win_urgent(w)) {
-				winfocus = w;
+			} else if (win_urgent(head)) {
+				winfocus = head;
 				break;
 			}
+			head = TAILQ_NEXT(head, entry);
 		}
+
 		if (winfocus != NULL)
 			break;
 	}
@@ -2643,24 +2703,48 @@ action_focus_urgent(void)
 		return;
 
 	/* Switch workspace if the urgent window is elsewhere. */
-	if (winfocus->ws != s->r->ws)
+	if (winfocus->ws != cws && !ws_root(winfocus->ws))
 		action_ws(winfocus->ws->idx);
 
+	swm_apply_unfocus(winfocus->ws, NULL);
+	swm_apply_unfocus(cws, NULL);
 	focus_view(WL_WIN(winfocus));
+	do_stack();
 }
 
 static void
 action_focus_free(void)
 {
 	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
 	struct swm_win		*w;
 
-	TAILQ_FOREACH(w, &s->fl, focus_entry) {
-		if (ABOVE(w) && w != s->focus) {
-			focus_view(WL_WIN(w));
-			return;
-		}
+	if (s->r == NULL || s->r->ws == NULL)
+		return;
+
+	ws = s->r->ws;
+
+	/*
+	 * Toggle between free and tiled focus.
+	 * Full free-window semantics require the root-region split
+	 * (not yet done); for now, toggle within the current workspace.
+	 */
+	if (s->focus != NULL && win_free(s->focus)) {
+		/* On a free window; jump to tiled focus. */
+		w = get_focus_magic(get_ws_focus(ws));
+	} else {
+		/* On a tiled window; jump to free window focus. */
+		w = get_focus_magic(get_ws_focus(s->r->ws));
+		if (w == NULL)
+			w = s->focus;
 	}
+
+	if (w == NULL || w == s->focus)
+		return;
+
+	swm_apply_unfocus(ws, NULL);
+	focus_view(WL_WIN(w));
+	do_stack();
 }
 
 static void

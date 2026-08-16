@@ -168,3 +168,129 @@ ws_maxstack_prior(struct swm_workspace *ws)
 
 	return (ws->prev_layout == &layouts[SWM_MAX_STACK]);
 }
+
+/*
+ * get_main_window: find the "main" window on a workspace.
+ *
+ * In non-max layouts, returns the first non-hidden, non-floating (tiled)
+ * window.  Falls back to the first non-hidden main window (win_main()).
+ * Returns NULL if the workspace is empty or all windows are hidden.
+ */
+struct swm_win *
+get_main_window(struct swm_workspace *ws)
+{
+	struct swm_win	*mwin = NULL;
+
+	if (ws == NULL)
+		return (NULL);
+
+	/* Use the first tiled window, unless layout is max. */
+	if (!ws_maxstack(ws)) {
+		TAILQ_FOREACH(mwin, &ws->winlist, entry) {
+			if (HIDDEN(mwin))
+				continue;
+			if (!win_floating(mwin))
+				break;
+		}
+	}
+
+	/* Fallback to the first 'main' window. */
+	if (mwin == NULL)
+		TAILQ_FOREACH(mwin, &ws->winlist, entry)
+			if (!HIDDEN(mwin) && win_main(mwin))
+				break;
+
+	return (mwin);
+}
+
+/*
+ * swm_apply_unfocus: apply unfocus policy to non-related windows.
+ *
+ * Iterates the workspace's winlist and mutates ewmh_flags on windows
+ * that are not related to `win` according to the maximized_unfocus and
+ * fullscreen_unfocus config options.  Returns the count of windows
+ * whose flags were changed.
+ *
+ * This is a pure model operation — no platform I/O.  Each backend must
+ * apply its own side effects (EWMH properties, scene graph, etc.) on
+ * the changed windows after calling this function.
+ */
+int
+swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win)
+{
+	extern int	fullscreen_unfocus;
+	extern int	maximized_unfocus;
+	struct swm_win	*w;
+	uint32_t	newf;
+	int		count = 0;
+
+	if (ws == NULL)
+		return (0);
+
+	if (ws_maxstack(ws))
+		return (0);
+
+	if (maximized_unfocus == SWM_UNFOCUS_NONE &&
+	    fullscreen_unfocus == SWM_UNFOCUS_NONE)
+		return (0);
+
+	TAILQ_FOREACH(w, &ws->winlist, entry) {
+		if (win_related(w, win))
+			continue;
+
+		newf = w->ewmh_flags;
+
+		if (MAXIMIZED(w))
+			switch (maximized_unfocus) {
+			case SWM_UNFOCUS_RESTORE:
+				newf &= ~SWM_F_MAXIMIZED;
+				break;
+			case SWM_UNFOCUS_ICONIFY:
+				newf |= SWM_F_HIDDEN;
+				break;
+			case SWM_UNFOCUS_FLOAT:
+				newf = (newf | SWM_F_ABOVE) &
+				    ~SWM_F_MAXIMIZED;
+				break;
+			case SWM_UNFOCUS_BELOW:
+				newf |= SWM_F_BELOW;
+				break;
+			case SWM_UNFOCUS_QUICK_BELOW:
+				/* Stacking-only; no flag mutation. */
+				break;
+			default:
+				break;
+			}
+
+		if (FULLSCREEN(w))
+			switch (fullscreen_unfocus) {
+			case SWM_UNFOCUS_RESTORE:
+				newf &= ~SWM_F_FULLSCREEN;
+				break;
+			case SWM_UNFOCUS_ICONIFY:
+				newf |= SWM_F_HIDDEN;
+				break;
+			case SWM_UNFOCUS_FLOAT:
+				newf = (newf | SWM_F_ABOVE) &
+				    ~SWM_F_FULLSCREEN;
+				break;
+			case SWM_UNFOCUS_BELOW:
+				newf |= SWM_F_BELOW;
+				break;
+			case SWM_UNFOCUS_QUICK_BELOW:
+				break;
+			default:
+				break;
+			}
+
+		if (newf != w->ewmh_flags || (MAXIMIZED(w) &&
+		    maximized_unfocus == SWM_UNFOCUS_QUICK_BELOW) ||
+		    (FULLSCREEN(w) &&
+		    fullscreen_unfocus == SWM_UNFOCUS_QUICK_BELOW)) {
+			w->ewmh_flags = newf;
+			count++;
+		}
+	}
+
+	return (count);
+}
