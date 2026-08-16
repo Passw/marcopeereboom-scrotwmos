@@ -191,6 +191,8 @@ static struct wl_listener cursor_button_listener;
 static struct wl_listener cursor_axis_listener;
 static struct wl_listener cursor_frame_listener;
 static struct wl_listener seat_request_cursor_listener;
+static struct wl_listener seat_request_set_selection_listener;
+static struct wl_listener seat_request_set_primary_selection_listener;
 static struct wl_listener new_xdg_decoration_listener;
 
 static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
@@ -224,8 +226,6 @@ static struct wl_event_source	*search_timer;
  * bar_extra and search subsystems.
  */
 static pid_t			 bar_extra_pid;
-
-/* --- Signal handlers ----------------------------------------------------- */
 
 /*
  * Handle SIGINT/SIGTERM: terminate the event loop so the cleanup path
@@ -3129,21 +3129,69 @@ action_restart(void)
 
 /*
  * Simulate a middle mouse button click (press + release).
+ *
+ * Send BTN_MIDDLE to the keyboard-focused surface so Mod-V pastes
+ * into the active window even when the pointer is elsewhere.
+ *
+ * The modifier key (Alt) is still physically held when this fires,
+ * so clients like foot see Alt+Middle-Click and interpret it as a
+ * modified mouse event rather than a plain paste.  Clear the
+ * modifier state around the synthetic button to avoid this.
  */
 static void
 action_button2(void)
 {
-	struct timespec	ts;
-	uint32_t	tm;
+	struct swm_screen		*s = &wscr.base;
+	struct wlr_surface		*surface, *prev_focus;
+	struct wlr_keyboard		*kb;
+	struct wlr_keyboard_modifiers	 saved_mods, zero_mods;
+	struct timespec			 ts;
+	double				 prev_sx, prev_sy;
+	uint32_t			 tm;
+
+	if (session_locked())
+		return;
+	if (s->focus == NULL)
+		return;
+
+	surface = wl_win_surface(WL_WIN(s->focus));
+	if (surface == NULL)
+		return;
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	tm = (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 
+	/* Clear modifier state so the client sees a plain middle-click. */
+	kb = wlr_seat_get_keyboard(seat);
+	if (kb != NULL) {
+		saved_mods = kb->modifiers;
+		memset(&zero_mods, 0, sizeof(zero_mods));
+		wlr_seat_keyboard_notify_modifiers(seat, &zero_mods);
+	}
+
+	/* Save current pointer focus to restore after the click. */
+	prev_focus = seat->pointer_state.focused_surface;
+	prev_sx = seat->pointer_state.sx;
+	prev_sy = seat->pointer_state.sy;
+
+	wlr_seat_pointer_notify_enter(seat, surface, 0, 0);
 	wlr_seat_pointer_notify_button(seat, tm, BTN_MIDDLE,
 	    WL_POINTER_BUTTON_STATE_PRESSED);
+	wlr_seat_pointer_notify_frame(seat);
 	wlr_seat_pointer_notify_button(seat, tm + 1, BTN_MIDDLE,
 	    WL_POINTER_BUTTON_STATE_RELEASED);
 	wlr_seat_pointer_notify_frame(seat);
+
+	/* Restore original pointer focus (or clear if there was none). */
+	if (prev_focus == NULL)
+		wlr_seat_pointer_clear_focus(seat);
+	else
+		wlr_seat_pointer_notify_enter(seat, prev_focus,
+		    prev_sx, prev_sy);
+
+	/* Restore modifier state. */
+	if (kb != NULL)
+		wlr_seat_keyboard_notify_modifiers(seat, &saved_mods);
 }
 
 /* --- dmenu search ---------------------------------------------------------
@@ -4853,6 +4901,41 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 	}
 }
 
+/*
+ * Selection request handlers.  wlroots requires the compositor to
+ * approve selection changes by calling the corresponding set function.
+ * Without these, clipboard and primary selection are never stored on
+ * the seat, and paste (Ctrl+V, middle-click, Mod-V) silently does
+ * nothing.
+ *
+ * Deny changes while the session is locked: a pre-lock client could
+ * overwrite the selection with attacker-controlled content that the
+ * user pastes after unlocking.  The data-control protocol bypasses
+ * serial validation, so the session_locked() guard is required.
+ */
+static void
+seat_request_set_selection_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_seat_request_set_selection_event *event = data;
+
+	(void)listener;
+	if (session_locked())
+		return;
+	wlr_seat_set_selection(seat, event->source, event->serial);
+}
+
+static void
+seat_request_set_primary_selection_handler(struct wl_listener *listener,
+    void *data)
+{
+	struct wlr_seat_request_set_primary_selection_event *event = data;
+
+	(void)listener;
+	if (session_locked())
+		return;
+	wlr_seat_set_primary_selection(seat, event->source, event->serial);
+}
+
 /* --- Input device events ------------------------------------------------- */
 
 static void
@@ -6431,6 +6514,24 @@ popup_destroy_handler(struct wl_listener *listener, void *data)
 }
 
 /*
+ * Extract the scene tree from an xdg_surface.  For toplevels,
+ * xdg_surface->data is our wl_win*; for popups, it is the
+ * wlr_scene_tree* directly.  Returns NULL if unavailable.
+ */
+static struct wlr_scene_tree *
+xdg_surface_scene_tree(struct wlr_xdg_surface *xdg)
+{
+	if (xdg->data == NULL)
+		return (NULL);
+	if (xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL) {
+		struct wl_win	*ww = xdg->data;
+
+		return (ww->scene_tree);
+	}
+	return (xdg->data);
+}
+
+/*
  * Unconstrain a popup to the output boundaries.
  * Computes the output box in toplevel-local coordinates.
  */
@@ -6455,7 +6556,13 @@ popup_unconstrain(struct wlr_xdg_popup *popup)
 	}
 
 	/* Get the toplevel's scene position. */
-	node = top->data;
+	{
+		struct wlr_scene_tree	*tree;
+
+		tree = xdg_surface_scene_tree(top);
+		node = (tree != NULL) ? &tree->node : NULL;
+	}
+
 	if (node != NULL) {
 		wlr_scene_node_coords(node, &lx, &ly);
 	} else {
@@ -6502,7 +6609,10 @@ new_popup_handler(struct wl_listener *listener, void *data)
 	if (parent_xdg == NULL || parent_xdg->data == NULL)
 		return;
 
-	parent_tree = parent_xdg->data;
+	parent_tree = xdg_surface_scene_tree(parent_xdg);
+	if (parent_tree == NULL)
+		return;
+
 	popup_tree = wlr_scene_xdg_surface_create(parent_tree, popup->base);
 	if (popup_tree == NULL)
 		return;
@@ -7134,6 +7244,16 @@ main(int argc, char **argv)
 	wl_signal_add(&seat->events.request_set_cursor,
 	    &seat_request_cursor_listener);
 
+	seat_request_set_selection_listener.notify =
+	    seat_request_set_selection_handler;
+	wl_signal_add(&seat->events.request_set_selection,
+	    &seat_request_set_selection_listener);
+
+	seat_request_set_primary_selection_listener.notify =
+	    seat_request_set_primary_selection_handler;
+	wl_signal_add(&seat->events.request_set_primary_selection,
+	    &seat_request_set_primary_selection_listener);
+
 	/* XWayland. */
 	xwayland_setup(wl_dpy, compositor);
 
@@ -7281,6 +7401,8 @@ main(int argc, char **argv)
 	wl_list_remove(&cursor_axis_listener.link);
 	wl_list_remove(&cursor_frame_listener.link);
 	wl_list_remove(&seat_request_cursor_listener.link);
+	wl_list_remove(&seat_request_set_selection_listener.link);
+	wl_list_remove(&seat_request_set_primary_selection_listener.link);
 
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
