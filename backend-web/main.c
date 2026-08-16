@@ -481,7 +481,7 @@ web_action_name(struct swm_binding *bp, char *abuf, size_t abufsz)
 	case FN_ICONIFY:		return ("iconify");
 	case FN_UNICONIFY:		return ("uniconify");
 	case FN_BAR_TOGGLE:		return ("bar_toggle");
-	case FN_BAR_TOGGLE_WS:		return ("bar_toggle");
+	case FN_BAR_TOGGLE_WS:		return ("bar_toggle_ws");
 	case FN_WIND_DEL:		return ("close_win");
 	case FN_WIND_KILL:		return ("close_win");
 	case FN_QUIT:			return ("quit");
@@ -495,6 +495,28 @@ web_action_name(struct swm_binding *bp, char *abuf, size_t abufsz)
 	case FN_MVWS_N:
 		snprintf(abuf, abufsz, "mvws_%d", bp->num - 1);
 		return (abuf);
+	case FN_WS_NEXT_ALL:		return ("ws_next_all");
+	case FN_WS_PREV_ALL:		return ("ws_prev_all");
+	case FN_WS_NEXT_MOVE:		return ("ws_next_move");
+	case FN_WS_PREV_MOVE:		return ("ws_prev_move");
+	case FN_FOCUS_PRIOR:		return ("focus_prior");
+	case FN_FOCUS_URGENT:		return ("focus_urgent");
+	case FN_FOCUS_FREE:		return ("focus_free");
+	case FN_FREE_TOGGLE:		return ("free_toggle");
+	case FN_BELOW_TOGGLE:		return ("below_toggle");
+	case FN_RAISE:			return ("raise");
+	case FN_RAISE_TOGGLE:		return ("raise_toggle");
+	case FN_UNICONIFY_QUICK:	return ("uniconify_quick");
+	case FN_VERSION:		return ("version");
+	case FN_STACK_INC:		return ("stack_inc");
+	case FN_STACK_DEC:		return ("stack_dec");
+	case FN_STACK_BALANCE:		return ("stack_balance");
+	case FN_STACK_RESET:		return ("stack_reset");
+	case FN_FLIP_LAYOUT:		return ("flip_layout");
+	case FN_CENTER_LAYOUT:		return ("center_layout");
+	case FN_LAYOUT_MAX:		return ("layout_max");
+	case FN_LAYOUT_FLOATING:	return ("layout_floating");
+	case FN_PRIOR_LAYOUT:		return ("prior_layout");
 	case FN_SPAWN_CUSTOM:
 		if (bp->spawn_name &&
 		    strcmp(bp->spawn_name, "term") == 0)
