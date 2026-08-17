@@ -346,35 +346,6 @@ get_pointer_win(struct swm_screen *s)
 	return (win);
 }
 
-/* Return the 'main' window in specified workspace. */
-struct swm_win *
-get_main_window(struct swm_workspace *ws)
-{
-	struct swm_win		*mwin = NULL;
-
-	if (ws == NULL)
-		return (NULL);
-
-	/* Use the first tiled window, unless layout is max. */
-	if (!ws_maxstack(ws)) {
-		TAILQ_FOREACH(mwin, &ws->winlist, entry) {
-			if (HIDDEN(mwin))
-				continue;
-
-			if (!win_floating(mwin))
-				break;
-		}
-	}
-
-	/* Fallback to the first 'main' window. */
-	if (mwin == NULL)
-		TAILQ_FOREACH(mwin, &ws->winlist, entry)
-			if (!HIDDEN(mwin) && win_main(mwin))
-				break;
-
-	return (mwin);
-}
-
 void
 stack(struct swm_region *r)
 {
