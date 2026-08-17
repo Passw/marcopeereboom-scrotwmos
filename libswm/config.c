@@ -1764,7 +1764,6 @@ scan_config(void)
 	char		*home, *conf;
 	struct passwd	*pw;
 
-	/* Try $HOME/.scrotwmos.conf first, then .spectrwm.conf */
 	home = getenv("HOME");
 	if (home == NULL) {
 		pw = getpwuid(getuid());
@@ -1778,19 +1777,10 @@ scan_config(void)
 		if (stat(conf, &sb) == 0)
 			return (conf);
 		free(conf);
-
-		if (asprintf(&conf, "%s/.spectrwm.conf", home) == -1)
-			err(1, "scan_config: asprintf");
-		if (stat(conf, &sb) == 0)
-			return (conf);
-		free(conf);
 	}
 
-	/* Try /etc/ */
 	if (stat("/etc/scrotwmos.conf", &sb) == 0)
 		return (strdup("/etc/scrotwmos.conf"));
-	if (stat("/etc/spectrwm.conf", &sb) == 0)
-		return (strdup("/etc/spectrwm.conf"));
 
 	return (NULL);
 }
