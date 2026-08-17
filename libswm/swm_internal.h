@@ -104,6 +104,7 @@ extern float		wayland_scale;
 extern int		wayland_cursor_size;
 extern int		wayland_output_width;
 extern int		wayland_output_height;
+extern int		wayland_clipboard_sync;
 
 #define DPRINTF(...) do {						\
 	if (swm_debug)							\

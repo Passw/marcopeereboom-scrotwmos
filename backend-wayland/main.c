@@ -2966,7 +2966,6 @@ action_reload(void)
 static int
 spawn_expand(struct spawn_prog *prog, char ***ret_args)
 {
-	extern char		*bar_fonts;
 	extern bool		 bar_at_bottom;
 	extern uint8_t		 bar_bg_r, bar_bg_g, bar_bg_b;
 	extern uint8_t		 bar_fg_r, bar_fg_g, bar_fg_b;
@@ -2986,34 +2985,25 @@ spawn_expand(struct spawn_prog *prog, char ***ret_args)
 		ap = prog->argv[i];
 		if (strcasecmp(ap, "$bar_font") == 0) {
 			/*
-			 * Convert fontconfig bar_font to Pango for wmenu.
-			 *
-			 * Extract family (before first ':') and use the
-			 * bar's actual font pixel size (set by bar_font_init
-			 * after bitmap strike selection).  bar_blank() hides
-			 * any gap between the menu and the bar edge.
+			 * Build Pango font description for wmenu from
+			 * the resolved fontconfig family and pixel size.
+			 * bar_font_family is set by try_load_font() after
+			 * FcFontMatch; bar_font_pixel_size by bar_font_init().
 			 */
 			{
-				extern int	 bar_font_pixel_size;
-				const char	*src, *p;
-				char		 family[256];
-				int		 pxsz;
-				size_t		 flen;
+				extern int	bar_font_pixel_size;
+				extern char	bar_font_family[];
+				const char	*fam;
+				int		pxsz;
 
-				src = bar_fonts ? bar_fonts : "monospace";
-				p = strchr(src, ':');
-				flen = p ? (size_t)(p - src) : strlen(src);
-				if (flen >= sizeof(family))
-					flen = sizeof(family) - 1;
-				memcpy(family, src, flen);
-				family[flen] = '\0';
-
+				fam = bar_font_family[0] != '\0' ?
+				    bar_font_family : "monospace";
 				pxsz = bar_font_pixel_size;
 				if (pxsz < 8)
 					pxsz = 8;
 
 				if (asprintf(&real_args[c], "%s %dpx",
-				    family, pxsz) == -1)
+				    fam, pxsz) == -1)
 					err(1, "spawn_expand: asprintf");
 			}
 		} else if (strcasecmp(ap, "$bar_color") == 0) {
@@ -3492,6 +3482,9 @@ search_cleanup(void)
 	}
 	search_pid = -1;
 	search_resp_action = SEARCH_NONE;
+
+	/* Restore the bar now that the menu is gone. */
+	bar_unblank();
 }
 
 /*
@@ -3611,15 +3604,11 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 	}
 
 	/*
-	 * Blank the bar with the menu background color so any gap
-	 * between wmenu and the bar's bottom edge is invisible.
-	 * bar_update() restores the bar when the menu exits.
+	 * Hide the bar completely so wmenu's layer surface occupies
+	 * the bar area cleanly.  bar_update() (via do_stack() when
+	 * wmenu exits) restores the bar.
 	 */
-	{
-		extern uint8_t	bar_bg_r, bar_bg_g, bar_bg_b;
-
-		bar_blank(bar_bg_r, bar_bg_g, bar_bg_b);
-	}
+	bar_blank();
 
 	pid = fork();
 	if (pid < 0) {
@@ -5109,6 +5098,221 @@ seat_request_set_primary_selection_handler(struct wl_listener *listener,
 	if (session_locked())
 		return;
 	wlr_seat_set_primary_selection(seat, event->source, event->serial);
+}
+
+/*
+ * Clipboard sync (wayland_clipboard_sync = 1).
+ *
+ * Wayland separates PRIMARY (select-to-copy, middle-click paste) from
+ * CLIPBOARD (Ctrl-C/Ctrl-V) into entirely different protocol objects
+ * with no built-in synchronization.  X11 had autocutsel; Wayland has
+ * nothing.  Bridge sources proxy between the two so that selecting text
+ * in any window makes it available to both paste mechanisms.
+ *
+ * When the PRIMARY selection changes, we create a wlr_data_source that
+ * forwards send() calls to the PRIMARY source, and set it as CLIPBOARD.
+ * When the CLIPBOARD changes, we do the reverse.  A recursion guard
+ * prevents the obvious infinite loop.
+ */
+
+/* Bridge: PRIMARY source wrapped as a CLIPBOARD data source. */
+struct clip_bridge {
+	struct wlr_data_source			base;
+	struct wlr_primary_selection_source	*origin;
+	struct wl_listener			origin_destroy;
+};
+
+static void
+clip_bridge_send(struct wlr_data_source *source, const char *mime_type,
+    int32_t fd)
+{
+	struct clip_bridge	*b;
+
+	b = wl_container_of(source, b, base);
+	if (b->origin != NULL)
+		wlr_primary_selection_source_send(b->origin, mime_type, fd);
+	else
+		close(fd);
+}
+
+static void
+clip_bridge_destroy(struct wlr_data_source *source)
+{
+	struct clip_bridge	*b;
+
+	b = wl_container_of(source, b, base);
+	wl_list_remove(&b->origin_destroy.link);
+	free(b);
+}
+
+static const struct wlr_data_source_impl clip_bridge_impl = {
+	.send = clip_bridge_send,
+	.destroy = clip_bridge_destroy,
+};
+
+static void
+clip_bridge_origin_destroyed(struct wl_listener *listener, void *data)
+{
+	struct clip_bridge	*b;
+
+	(void)data;
+	b = wl_container_of(listener, b, origin_destroy);
+	b->origin = NULL;
+}
+
+/* Bridge: CLIPBOARD source wrapped as a PRIMARY selection source. */
+struct pri_bridge {
+	struct wlr_primary_selection_source	base;
+	struct wlr_data_source			*origin;
+	struct wl_listener			origin_destroy;
+};
+
+static void
+pri_bridge_send(struct wlr_primary_selection_source *source,
+    const char *mime_type, int fd)
+{
+	struct pri_bridge	*b;
+
+	b = wl_container_of(source, b, base);
+	if (b->origin != NULL)
+		wlr_data_source_send(b->origin, mime_type, fd);
+	else
+		close(fd);
+}
+
+static void
+pri_bridge_destroy(struct wlr_primary_selection_source *source)
+{
+	struct pri_bridge	*b;
+
+	b = wl_container_of(source, b, base);
+	wl_list_remove(&b->origin_destroy.link);
+	free(b);
+}
+
+static const struct wlr_primary_selection_source_impl pri_bridge_impl = {
+	.send = pri_bridge_send,
+	.destroy = pri_bridge_destroy,
+};
+
+static void
+pri_bridge_origin_destroyed(struct wl_listener *listener, void *data)
+{
+	struct pri_bridge	*b;
+
+	(void)data;
+	b = wl_container_of(listener, b, origin_destroy);
+	b->origin = NULL;
+}
+
+static bool syncing_selection;
+static struct wl_listener seat_set_selection_listener;
+static struct wl_listener seat_set_primary_selection_listener;
+
+/*
+ * Copy mime types from a wl_array of char* pointers.  The source array
+ * contains pointers to strings; each must be strdup'd into the target.
+ */
+static int
+copy_mime_types(struct wl_array *dst, const struct wl_array *src)
+{
+	char	**sp, **dp;
+
+	wl_array_for_each(sp, src) {
+		dp = wl_array_add(dst, sizeof(char *));
+		if (dp == NULL)
+			return (-1);
+		*dp = strdup(*sp);
+		if (*dp == NULL)
+			return (-1);
+	}
+	return (0);
+}
+
+/* PRIMARY changed → sync to CLIPBOARD. */
+static void
+seat_set_primary_selection_sync(struct wl_listener *listener, void *data)
+{
+	struct clip_bridge			*b;
+	struct wlr_primary_selection_source	*ps;
+
+	(void)listener;
+	(void)data;
+
+	if (!wayland_clipboard_sync || syncing_selection)
+		return;
+
+	ps = seat->primary_selection_source;
+	if (ps == NULL) {
+		/* PRIMARY cleared — clear CLIPBOARD too. */
+		syncing_selection = true;
+		wlr_seat_set_selection(seat, NULL,
+		    wl_display_next_serial(wl_dpy));
+		syncing_selection = false;
+		return;
+	}
+
+	b = calloc(1, sizeof(*b));
+	if (b == NULL)
+		return;
+
+	wlr_data_source_init(&b->base, &clip_bridge_impl);
+	if (copy_mime_types(&b->base.mime_types, &ps->mime_types) == -1) {
+		wlr_data_source_destroy(&b->base);
+		return;
+	}
+
+	b->origin = ps;
+	b->origin_destroy.notify = clip_bridge_origin_destroyed;
+	wl_signal_add(&ps->events.destroy, &b->origin_destroy);
+
+	syncing_selection = true;
+	wlr_seat_set_selection(seat, &b->base,
+	    wl_display_next_serial(wl_dpy));
+	syncing_selection = false;
+}
+
+/* CLIPBOARD changed → sync to PRIMARY. */
+static void
+seat_set_selection_sync(struct wl_listener *listener, void *data)
+{
+	struct pri_bridge	*b;
+	struct wlr_data_source	*ds;
+
+	(void)listener;
+	(void)data;
+
+	if (!wayland_clipboard_sync || syncing_selection)
+		return;
+
+	ds = seat->selection_source;
+	if (ds == NULL) {
+		/* CLIPBOARD cleared — clear PRIMARY too. */
+		syncing_selection = true;
+		wlr_seat_set_primary_selection(seat, NULL,
+		    wl_display_next_serial(wl_dpy));
+		syncing_selection = false;
+		return;
+	}
+
+	b = calloc(1, sizeof(*b));
+	if (b == NULL)
+		return;
+
+	wlr_primary_selection_source_init(&b->base, &pri_bridge_impl);
+	if (copy_mime_types(&b->base.mime_types, &ds->mime_types) == -1) {
+		wlr_primary_selection_source_destroy(&b->base);
+		return;
+	}
+
+	b->origin = ds;
+	b->origin_destroy.notify = pri_bridge_origin_destroyed;
+	wl_signal_add(&ds->events.destroy, &b->origin_destroy);
+
+	syncing_selection = true;
+	wlr_seat_set_primary_selection(seat, &b->base,
+	    wl_display_next_serial(wl_dpy));
+	syncing_selection = false;
 }
 
 /* --- Input device events ------------------------------------------------- */
@@ -7019,6 +7223,29 @@ load_config(void)
 		conf_load(cfile);
 		free(cfile);
 	}
+
+	/*
+	 * Load Wayland-specific overlay config if it exists.
+	 * ~/.scrotwmos-wayland.conf overrides the base config for
+	 * Wayland-only settings (scale, DPI env vars via autorun,
+	 * font adjustments, etc.) without affecting X11.
+	 */
+	{
+		struct stat	 sb;
+		char		*home, *wlconf;
+
+		home = getenv("HOME");
+		if (home != NULL) {
+			if (asprintf(&wlconf, "%s/.scrotwmos-wayland.conf",
+			    home) == -1)
+				err(1, "load_config: asprintf");
+			if (stat(wlconf, &sb) == 0) {
+				warnx("loading wayland config: %s", wlconf);
+				conf_load(wlconf);
+			}
+			free(wlconf);
+		}
+	}
 }
 
 /* --- Main ---------------------------------------------------------------- */
@@ -7429,6 +7656,15 @@ main(int argc, char **argv)
 	wl_signal_add(&seat->events.request_set_primary_selection,
 	    &seat_request_set_primary_selection_listener);
 
+	/* Clipboard sync (PRIMARY ↔ CLIPBOARD bridge). */
+	seat_set_selection_listener.notify = seat_set_selection_sync;
+	wl_signal_add(&seat->events.set_selection,
+	    &seat_set_selection_listener);
+	seat_set_primary_selection_listener.notify =
+	    seat_set_primary_selection_sync;
+	wl_signal_add(&seat->events.set_primary_selection,
+	    &seat_set_primary_selection_listener);
+
 	/* XWayland. */
 	xwayland_setup(wl_dpy, compositor);
 
@@ -7575,6 +7811,8 @@ main(int argc, char **argv)
 	wl_list_remove(&seat_request_cursor_listener.link);
 	wl_list_remove(&seat_request_set_selection_listener.link);
 	wl_list_remove(&seat_request_set_primary_selection_listener.link);
+	wl_list_remove(&seat_set_selection_listener.link);
+	wl_list_remove(&seat_set_primary_selection_listener.link);
 
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();

@@ -701,6 +701,7 @@ enum {
 	SWM_S_CENTER_NOAUTOSTACK,
 	SWM_S_CENTER_NOWRAP,
 	SWM_S_CLICK_TO_RAISE,
+	SWM_S_WAYLAND_CLIPBOARD_SYNC,
 	SWM_S_CLOCK_ENABLED,
 	SWM_S_CLOCK_FORMAT,
 	SWM_S_CYCLE_EMPTY,
@@ -884,6 +885,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		break;
 	case SWM_S_CLICK_TO_RAISE:
 		click_to_raise = (conf_atoi(value, 0) != 0);
+		break;
+	case SWM_S_WAYLAND_CLIPBOARD_SYNC:
+		wayland_clipboard_sync = (conf_atoi(value, 0) != 0);
 		break;
 	case SWM_S_CLOCK_ENABLED:
 		clock_enabled = (conf_atoi(value, 0) != 0);
@@ -1460,6 +1464,93 @@ setconfspawnflags(uint8_t asop, const char *selector, const char *value,
 	return (0);
 }
 
+/*
+ * setconfenv: set an environment variable from the config file.
+ *
+ * This abomination exists solely because Wayland's scaling model is broken
+ * by design.  X11 solved HiDPI scaling decades ago: set Xft.dpi in
+ * .Xdefaults, toolkits scale their fonts, the window manager draws borders
+ * and gaps in physical pixels.  A 1px border is 1px.  Simple, correct, done.
+ *
+ * The Wayland protocol provides no mechanism to scale selectively.  Output
+ * scaling is applied to the entire compositor buffer — every surface, every
+ * border, every pixel.  There is no per-element opt-out.  At fractional
+ * scales (e.g. 1.5x), a 1px border becomes 2px because fractional pixels
+ * do not exist in a discrete framebuffer.  This is not a bug in the
+ * compositor; it is a fundamental limitation of the protocol.  The authors
+ * designed a scaling system that cannot express "scale application content
+ * but not window manager geometry" — a requirement so obvious that X11
+ * handled it as a side effect of not being terrible.
+ *
+ * The wp_fractional_scale_v1 protocol does not help: it tells clients what
+ * scale to render at, but the compositor still composites everything at
+ * the output scale.  The compositor cannot render its own decorations at
+ * a different scale than client surfaces.  This means pixel-precise tiling
+ * window managers are fundamentally incompatible with Wayland output
+ * scaling unless you enjoy your 1px borders being 2px.
+ *
+ * The only workaround is to run the output at scale 1 — giving the
+ * compositor full control of every physical pixel — and then beg each
+ * toolkit to scale itself via environment variables.  GTK needs
+ * GDK_DPI_SCALE.  Qt needs QT_SCALE_FACTOR.  Electron needs
+ * --force-device-scale-factor.  Firefox has its own about:config knob.
+ * Every toolkit reinvents the same wheel that X11's Xft.dpi turned once
+ * for everyone.
+ *
+ * These variables must be set in the compositor process before forking
+ * children.  The autorun directive forks, so setenv() in a child does not
+ * propagate back to the compositor or its future children.  Hence this
+ * config directive: it calls setenv() during config load, in the
+ * compositor process, so every subsequently spawned application inherits
+ * the correct values.
+ *
+ * Twenty years of X11 DPI handling replaced by per-toolkit env var hacks
+ * in a config file.  Progress.
+ *
+ * Config syntax:  wayland_setenv = GDK_DPI_SCALE=1.5
+ */
+int
+setconfenv(uint8_t asop, const char *selector, const char *value,
+    int flags, char **emsg)
+{
+	char	*copy, *eq;
+
+	/* Suppress warnings. */
+	(void)asop;
+	(void)selector;
+	(void)flags;
+
+	if (value == NULL || *value == '\0') {
+		ALLOCSTR(emsg, "setenv: missing value");
+		return (1);
+	}
+
+	copy = strdup(value);
+	if (copy == NULL) {
+		ALLOCSTR(emsg, "setenv: strdup failed");
+		return (1);
+	}
+
+	eq = strchr(copy, '=');
+	if (eq == NULL || eq == copy) {
+		ALLOCSTR(emsg, "setenv: expected KEY=VALUE, got: %s", value);
+		free(copy);
+		return (1);
+	}
+
+	*eq = '\0';
+	if (setenv(copy, eq + 1, 1) == -1) {
+		ALLOCSTR(emsg, "setenv: setenv failed: %s", value);
+		free(copy);
+		return (1);
+	}
+
+	DNPRINTF(SWM_D_CONF, "setenv: %s=%s\n", copy, eq + 1);
+	free(copy);
+
+	return (0);
+}
+
 /* --- Dispatch table ------------------------------------------------------ */
 
 struct config_option configopt[] = {
@@ -1498,6 +1589,7 @@ struct config_option configopt[] = {
 	{ "center_noautostack",			setconfvalue,		SWM_S_CENTER_NOAUTOSTACK },
 	{ "center_nowrap",			setconfvalue,		SWM_S_CENTER_NOWRAP },
 	{ "click_to_raise",			setconfvalue,		SWM_S_CLICK_TO_RAISE },
+	{ "wayland_clipboard_sync",			setconfvalue,		SWM_S_WAYLAND_CLIPBOARD_SYNC },
 	{ "clock_enabled",			setconfvalue,		SWM_S_CLOCK_ENABLED },
 	{ "clock_format",			setconfvalue,		SWM_S_CLOCK_FORMAT },
 	{ "color_focus",			setconfcolor,		SWM_S_COLOR_FOCUS },
@@ -1560,6 +1652,7 @@ struct config_option configopt[] = {
 	{ "wayland_output_height",		setconfvalue,		SWM_S_WAYLAND_OUTPUT_HEIGHT },
 	{ "wayland_output_width",		setconfvalue,		SWM_S_WAYLAND_OUTPUT_WIDTH },
 	{ "wayland_scale",			setconfvalue,		SWM_S_WAYLAND_SCALE },
+	{ "wayland_setenv",			setconfenv,		0 },
 	{ "window_class_enabled",		setconfvalue,		SWM_S_WINDOW_CLASS_ENABLED },
 	{ "window_instance_enabled",		setconfvalue,		SWM_S_WINDOW_INSTANCE_ENABLED },
 	{ "window_name_enabled",		setconfvalue,		SWM_S_WINDOW_NAME_ENABLED },

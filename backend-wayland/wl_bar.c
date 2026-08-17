@@ -236,8 +236,14 @@ static FT_Face			 ft_face;
 static bool			 ft_ready;
 static bool			 fc_inited;
 
+/* True while a menu (wmenu) is active; prevents bar_update from re-enabling. */
+static bool			 bar_blanked;
+
 /* Actual font pixel size after bitmap strike selection. */
 int				 bar_font_pixel_size;
+
+/* Resolved font family name from fontconfig match (for Pango/wmenu). */
+char				 bar_font_family[256];
 
 /* --- UTF-8 decoder ------------------------------------------------------- */
 
@@ -550,30 +556,25 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 /* --- Font initialization ------------------------------------------------- */
 
 /*
- * Extract "pixelsize=NN" from an Xft/fontconfig pattern string.
+ * Extract pixelsize from a fontconfig pattern string using FcNameParse.
  * Returns the value, or 0 if not found.
  */
 static int
 parse_pixelsize(const char *pattern)
 {
-	const char	*p;
+	FcPattern	*pat;
+	double		 pxsz;
 
-	p = pattern;
-	while ((p = strstr(p, "pixelsize=")) != NULL) {
-		char	*ep;
-		long	 lval;
+	pat = FcNameParse((const FcChar8 *)pattern);
+	if (pat == NULL)
+		return (0);
 
-		/* Make sure we're at a key boundary (start or after ':'). */
-		if (p != pattern && p[-1] != ':') {
-			p++;
-			continue;
-		}
-		lval = strtol(p + strlen("pixelsize="), &ep, 10);
-		if (ep != p + strlen("pixelsize=") && lval > 0 &&
-		    lval <= INT_MAX)
-			return ((int)lval);
-		p++;
-	}
+	pxsz = 0;
+	FcPatternGetDouble(pat, FC_PIXEL_SIZE, 0, &pxsz);
+	FcPatternDestroy(pat);
+
+	if (pxsz > 0 && pxsz <= INT_MAX)
+		return ((int)(pxsz + 0.5));
 	return (0);
 }
 
@@ -745,6 +746,8 @@ try_load_font(const char *pattern, int pixel_size)
 			FcPatternDestroy(pat);
 
 			if (match != NULL) {
+				FcChar8	*matched_family;
+
 				if (FcPatternGetString(match, FC_FILE,
 				    0, &font_file) == FcResultMatch) {
 					if (FT_New_Face(ft_lib,
@@ -756,6 +759,13 @@ try_load_font(const char *pattern, int pixel_size)
 						    (const char *)font_file);
 					}
 				}
+				/* Save resolved family for Pango/wmenu. */
+				if (loaded && FcPatternGetString(match,
+				    FC_FAMILY, 0, &matched_family) ==
+				    FcResultMatch)
+					strlcpy(bar_font_family,
+					    (const char *)matched_family,
+					    sizeof(bar_font_family));
 				FcPatternDestroy(match);
 			}
 		}
@@ -1213,9 +1223,10 @@ bar_update(void)
 	if (bar_rect == NULL)
 		return;
 
-	/* Don't render the bar while locked; bar_lock_hide() already
-	 * disabled the tree, and re-enabling it here would fight that. */
-	if (session_locked())
+	/* Don't render the bar while locked or while a menu is active;
+	 * bar_lock_hide()/bar_blank() disabled the tree, re-enabling
+	 * here would fight that. */
+	if (session_locked() || bar_blanked)
 		return;
 
 	r = wscr.base.r;
@@ -1301,7 +1312,7 @@ bar_update(void)
 		for (i = 0; i < 4; i++) {
 			if (bar_border[i] != NULL) {
 				wlr_scene_rect_set_color(bar_border[i], color);
-				/* Re-enable after bar_blank(). */
+				/* Ensure enabled. */
 				wlr_scene_node_set_enabled(
 				    &bar_border[i]->node, true);
 			}
@@ -1410,34 +1421,29 @@ bar_update(void)
 }
 
 /*
- * Blank the bar with a solid color matching the menu background.
- * Called before spawning wmenu so any gap between the menu and the
- * bar's bottom edge shows the same color, making it invisible.
- * bar_update() (via do_stack()) restores everything when the menu exits.
+ * Hide the bar completely before spawning wmenu.
+ *
+ * Disables the entire bar scene tree (background rect, borders, text
+ * buffer) so wmenu's layer surface occupies the bar area cleanly
+ * without height mismatches — wmenu sizes itself from Pango metrics
+ * which may differ from our FreeType-derived bar_height by a pixel.
+ *
+ * bar_update() (called via do_stack() when wmenu exits) re-enables
+ * the bar tree and redraws everything.
  */
 void
-bar_blank(uint8_t r, uint8_t g, uint8_t b)
+bar_blank(void)
 {
-	float	color[4];
-	int	i;
+	bar_blanked = true;
+	if (bar_tree != NULL)
+		wlr_scene_node_set_enabled(&bar_tree->node, false);
+}
 
-	color[0] = (float)r / 255.0f;
-	color[1] = (float)g / 255.0f;
-	color[2] = (float)b / 255.0f;
-	color[3] = 1.0f;
-
-	if (bar_rect != NULL)
-		wlr_scene_rect_set_color(bar_rect, color);
-
-	/* Hide borders so the gap is a clean solid block. */
-	for (i = 0; i < 4; i++)
-		if (bar_border[i] != NULL)
-			wlr_scene_node_set_enabled(&bar_border[i]->node,
-			    false);
-
-	/* Hide text so it doesn't peek through the gap. */
-	if (bar_scbuf != NULL)
-		wlr_scene_node_set_enabled(&bar_scbuf->node, false);
+void
+bar_unblank(void)
+{
+	bar_blanked = false;
+	bar_update();
 }
 
 void
