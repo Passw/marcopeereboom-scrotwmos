@@ -134,6 +134,18 @@ uint8_t		bar_fg_sel_b = 0x00;
 /* Default bar height when libswm hasn't set one yet. */
 #define BAR_HEIGHT_DEFAULT	24
 
+/*
+ * Get the effective output scale for bar rendering.
+ * Returns wayland_scale if set, otherwise 1.
+ */
+static float
+bar_get_scale(void)
+{
+	extern float	wayland_scale;
+
+	return ((wayland_scale > 0) ? wayland_scale : 1.0f);
+}
+
 /* --- Custom wlr_buffer for pixel data ------------------------------------ */
 
 struct bar_pixbuf {
@@ -690,10 +702,41 @@ try_load_font(const char *pattern, int pixel_size)
 	FcChar8		*font_file;
 	char		*bitmap_path;
 	bool		 loaded = false;
+	const char	*fc_pattern;
+	char		 stripped[512];
+
+	/*
+	 * Strip XLFD foundry prefix (e.g. "xos4 Terminus" -> "Terminus").
+	 * spectrwm's X11 bar uses Xft which handles XLFD foundry names,
+	 * but fontconfig's FcNameParse treats the whole string as the
+	 * family name and fails to match.  Detect this by checking if the
+	 * family portion (before the first ':') contains a space followed
+	 * by a word that fontconfig can match.
+	 */
+	fc_pattern = pattern;
+	{
+		const char	*colon, *space;
+		size_t		 fam_len;
+
+		colon = strchr(pattern, ':');
+		fam_len = colon ? (size_t)(colon - pattern) : strlen(pattern);
+		space = memchr(pattern, ' ', fam_len);
+		if (space != NULL) {
+			/* Skip the foundry prefix, keep the rest. */
+			space++;
+			while (*space == ' ')
+				space++;
+			if (*space != '\0' && *space != ':') {
+				snprintf(stripped, sizeof(stripped), "%s",
+				    space);
+				fc_pattern = stripped;
+			}
+		}
+	}
 
 	/* Try fontconfig first. */
 	if (fc_inited) {
-		pat = FcNameParse((const FcChar8 *)pattern);
+		pat = FcNameParse((const FcChar8 *)fc_pattern);
 		if (pat != NULL) {
 			FcConfigSubstitute(NULL, pat, FcMatchPattern);
 			FcDefaultSubstitute(pat);
@@ -851,6 +894,10 @@ bar_font_init(void)
 	 * set of embedded sizes and FT_Set_Pixel_Sizes fails unless
 	 * the exact size is available.  Use FT_Select_Size to pick
 	 * the closest available bitmap strike.
+	 *
+	 * First load at the LOGICAL pixel_size to compute bar_height
+	 * from font metrics.  Then reload at the scaled size for
+	 * crisp rendering into the physical-resolution buffer.
 	 */
 	if (FT_IS_SCALABLE(ft_face)) {
 		if (FT_Set_Pixel_Sizes(ft_face, 0, (FT_UInt)pixel_size) != 0) {
@@ -906,7 +953,8 @@ bar_font_init(void)
 	/*
 	 * If bar_height was not set, derive it from font metrics
 	 * (ascender + descender + border + padding), matching
-	 * spectrwm's behavior.
+	 * spectrwm's behavior.  Use LOGICAL (unscaled) metrics so
+	 * bar_height is in logical pixels for the layout engine.
 	 */
 	if (bar_height <= 0) {
 		extern int	bar_padding_vertical;
@@ -918,6 +966,21 @@ bar_font_init(void)
 		    2 * (bar_border_width + bar_padding_vertical);
 		if (bar_height < 1)
 			bar_height = 1;
+	}
+
+	/*
+	 * Now scale the font to physical resolution for crisp rendering.
+	 * Bitmap fonts can't scale; they render at their native size and
+	 * the compositor handles the upscale (inherently blurry).
+	 */
+	{
+		float	scale = bar_get_scale();
+		if (scale > 1.0f && FT_IS_SCALABLE(ft_face)) {
+			int	phys_size;
+
+			phys_size = (int)(pixel_size * scale + 0.5f);
+			FT_Set_Pixel_Sizes(ft_face, 0, (FT_UInt)phys_size);
+		}
 	}
 
 	DNPRINTF(SWM_D_BAR, "bar_height=%d\n", bar_height);
@@ -1264,45 +1327,79 @@ bar_update(void)
 	bar_fg_b = act_fg_b;
 
 	/*
-	 * Compute the text area (inside the border) and build the
-	 * section layout.
+	 * Compute the text area and build the section layout.
+	 *
+	 * For scalable fonts, work in physical pixels so the font
+	 * renders at the higher resolution.  For bitmap fonts, work
+	 * in logical pixels — they can't scale, so upscaling just
+	 * makes them blurry and bigger for no benefit.
 	 */
 	w = WIDTH(r) - 2 * bw;
 	if (w < 1)
 		w = 1;
-	bar_build_sections(w);
 
-	/* Render all sections into a pixel buffer. */
 	{
-		int	th;
+		float	scale;
+		bool	use_scale;
+		int	rw, rh, th;
+
+		scale = bar_get_scale();
+		use_scale = (scale > 1.0f && ft_ready &&
+		    FT_IS_SCALABLE(ft_face));
 
 		th = bar_height - 2 * bw;
 		if (th < 1)
 			th = 1;
-		pb = render_bar(w, th);
-	}
 
-	/* Restore config globals. */
-	bar_bg_r = sv_bg_r;
-	bar_bg_g = sv_bg_g;
-	bar_bg_b = sv_bg_b;
-	bar_fg_r = sv_fg_r;
-	bar_fg_g = sv_fg_g;
-	bar_fg_b = sv_fg_b;
-
-	/* Create or update the scene buffer. */
-	if (bar_scbuf == NULL) {
-		bar_scbuf = wlr_scene_buffer_create(bar_tree, &pb->base);
-		if (bar_scbuf == NULL) {
-			wlr_buffer_drop(&pb->base);
-			return;
+		if (use_scale) {
+			rw = (int)(w * scale + 0.5f);
+			rh = (int)(th * scale + 0.5f);
+		} else {
+			rw = w;
+			rh = th;
 		}
-		/* Position text inside border. */
-		wlr_scene_node_set_position(&bar_scbuf->node, bw, bw);
-	} else {
-		wlr_scene_buffer_set_buffer(bar_scbuf, &pb->base);
-		/* Reposition in case bar_border_width changed. */
-		wlr_scene_node_set_position(&bar_scbuf->node, bw, bw);
+		if (rw < 1)
+			rw = 1;
+		if (rh < 1)
+			rh = 1;
+
+		bar_build_sections(rw);
+		pb = render_bar(rw, rh);
+
+		/* Restore config globals. */
+		bar_bg_r = sv_bg_r;
+		bar_bg_g = sv_bg_g;
+		bar_bg_b = sv_bg_b;
+		bar_fg_r = sv_fg_r;
+		bar_fg_g = sv_fg_g;
+		bar_fg_b = sv_fg_b;
+
+		/* Create or update the scene buffer. */
+		if (bar_scbuf == NULL) {
+			bar_scbuf = wlr_scene_buffer_create(bar_tree,
+			    &pb->base);
+			if (bar_scbuf == NULL) {
+				wlr_buffer_drop(&pb->base);
+				return;
+			}
+			wlr_scene_node_set_position(&bar_scbuf->node,
+			    bw, bw);
+		} else {
+			wlr_scene_buffer_set_buffer(bar_scbuf, &pb->base);
+			wlr_scene_node_set_position(&bar_scbuf->node,
+			    bw, bw);
+		}
+
+		/*
+		 * For scaled buffers, tell the compositor the logical
+		 * size so it maps physical pixels 1:1 with the output.
+		 * For unscaled (bitmap) buffers, set dest_size to the
+		 * buffer dimensions so the compositor doesn't rescale.
+		 */
+		if (use_scale)
+			wlr_scene_buffer_set_dest_size(bar_scbuf, w, th);
+		else
+			wlr_scene_buffer_set_dest_size(bar_scbuf, rw, rh);
 	}
 
 	/* Re-enable after bar_blank(). */
