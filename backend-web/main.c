@@ -1709,20 +1709,31 @@ static void
 action_focus_main(void)
 {
 	struct swm_screen	*s = &wscr.base;
+	struct swm_workspace	*ws;
 	struct swm_win		*w;
 
 	if (s->r == NULL || s->r->ws == NULL)
 		return;
 
-	/* Focus the first non-hidden window (master). */
-	w = TAILQ_FIRST(&s->r->ws->winlist);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_NEXT(w, entry);
-	if (w == NULL || w == s->focus)
+	ws = s->r->ws;
+
+	/* Find the master window via libswm helper. */
+	w = get_main_window(ws);
+	if (w == NULL)
 		return;
 
+	/*
+	 * If already on main, toggle back to previously focused
+	 * window (matching spectrwm focus_main behavior).
+	 */
+	if (w == s->focus) {
+		w = get_ws_focus_prev(ws);
+		if (w == NULL || w == s->focus)
+			return;
+	}
+
 	set_focus(s, w);
-	set_ws_focus(w->ws, w);
+	set_ws_focus(ws, w);
 	send_layout();
 	send_bar();
 }
@@ -1797,6 +1808,7 @@ action_cycle_layout(void)
 	for (i = 0; i < layout_order_count; i++) {
 		if (ws->cur_layout == layout_order[i]) {
 			i = (i + 1) % layout_order_count;
+			ws->prev_layout = ws->cur_layout;
 			ws->cur_layout = layout_order[i];
 			break;
 		}
@@ -1812,29 +1824,27 @@ action_swap_main(void)
 	struct swm_win		*cur, *main_w;
 	struct swm_workspace	*ws;
 
-	if (s->focus == NULL)
+	if (s->focus == NULL || FULLSCREEN(s->focus))
+		return;
+
+	ws = s->focus->ws;
+	if (ws_maxstack(ws))
 		return;
 
 	cur = s->focus;
-	ws = cur->ws;
-	main_w = TAILQ_FIRST(&ws->winlist);
+	main_w = get_main_window(ws);
 
 	if (main_w == NULL)
 		return;
 
 	/*
-	 * Matching spectrwm: if already master, swap with the next
-	 * window in the stack.  Swap the pointers so the insertion
-	 * logic below puts the second window at HEAD (new master)
-	 * and moves the old master to the second position.
+	 * Matching spectrwm: if already master, swap with the
+	 * previously-focused window (toggle-back behavior).
 	 */
 	if (main_w == cur) {
-		struct swm_win	*second;
-
-		second = TAILQ_NEXT(cur, entry);
-		if (second == NULL)
+		cur = get_ws_focus_prev(ws);
+		if (cur == NULL)
 			return;
-		cur = second;
 		main_w = s->focus;
 	}
 
@@ -1919,6 +1929,7 @@ action_layout_vertical(void)
 
 	if (ws == NULL)
 		return;
+	ws->prev_layout = ws->cur_layout;
 	ws->cur_layout = &layouts[SWM_V_STACK];
 	layout_dirty = 1;
 }
@@ -1931,6 +1942,7 @@ action_layout_horizontal(void)
 
 	if (ws == NULL)
 		return;
+	ws->prev_layout = ws->cur_layout;
 	ws->cur_layout = &layouts[SWM_H_STACK];
 	layout_dirty = 1;
 }
@@ -1941,14 +1953,39 @@ action_float_toggle(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w = s->focus;
 
-	if (w == NULL)
+	if (w == NULL || FULLSCREEN(w))
 		return;
 
-	if (ABOVE(w))
-		w->ewmh_flags &= ~SWM_F_ABOVE;
-	else {
+	if (ABOVE(w)) {
+		/*
+		 * Going tiled: save float geometry (ABOVE is still set
+		 * so store_float_geom's guard passes), then clear flags.
+		 */
 		store_float_geom(w);
+		w->ewmh_flags &= ~(SWM_F_ABOVE | SWM_F_MAXIMIZED |
+		    SWM_F_BELOW);
+	} else if (MAXIMIZED(w) || BELOW(w)) {
+		/*
+		 * MAXIMIZED/BELOW: just clear those without setting
+		 * ABOVE (matching spectrwm).
+		 */
+		w->ewmh_flags &= ~(SWM_F_MAXIMIZED | SWM_F_BELOW);
+	} else {
+		/*
+		 * Going floating: save current tiled geometry directly.
+		 * store_float_geom() would bail because ABOVE is not
+		 * yet set, so save g_float by hand.
+		 */
+		w->g_float = w->g;
+		w->g_float.x -= w->g_grav.x;
+		w->g_float.y -= w->g_grav.y;
+		if (w->ws->r) {
+			w->g_floatref = w->ws->r->g;
+			w->g_floatref_root = false;
+		}
+		w->g_float_xy_valid = true;
 		w->ewmh_flags |= SWM_F_ABOVE;
+		w->ewmh_flags &= ~(SWM_F_MAXIMIZED | SWM_F_BELOW);
 	}
 
 	layout_dirty = 1;
@@ -2011,31 +2048,64 @@ action_swap_prev(void)
 static void
 action_ws_next(void)
 {
-	struct swm_region	*r = wscr.base.r;
-	int			 next_idx;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r = s->r;
+	struct swm_workspace	*nws;
+	int			 idx, start;
 
 	extern int	workspace_limit;
+	extern bool	cycle_empty;
 
 	if (r == NULL || r->ws == NULL)
 		return;
 
-	next_idx = (r->ws->idx + 1) % workspace_limit;
-	action_switch_ws(next_idx);
+	start = r->ws->idx;
+	idx = start;
+	do {
+		idx = (idx + 1) % workspace_limit;
+		if (idx == start)
+			return;	/* wrapped without finding one */
+		if (cycle_empty)
+			break;
+		nws = get_workspace(s, idx);
+		/* Skip empty, non-visible workspaces. */
+		if (nws != NULL && (!TAILQ_EMPTY(&nws->winlist) ||
+		    nws->r != NULL))
+			break;
+	} while (1);
+
+	action_switch_ws(idx);
 }
 
 static void
 action_ws_prev(void)
 {
-	struct swm_region	*r = wscr.base.r;
-	int			 prev_idx;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r = s->r;
+	struct swm_workspace	*nws;
+	int			 idx, start;
 
 	extern int	workspace_limit;
+	extern bool	cycle_empty;
 
 	if (r == NULL || r->ws == NULL)
 		return;
 
-	prev_idx = (r->ws->idx + workspace_limit - 1) % workspace_limit;
-	action_switch_ws(prev_idx);
+	start = r->ws->idx;
+	idx = start;
+	do {
+		idx = (idx + workspace_limit - 1) % workspace_limit;
+		if (idx == start)
+			return;
+		if (cycle_empty)
+			break;
+		nws = get_workspace(s, idx);
+		if (nws != NULL && (!TAILQ_EMPTY(&nws->winlist) ||
+		    nws->r != NULL))
+			break;
+	} while (1);
+
+	action_switch_ws(idx);
 }
 
 static void

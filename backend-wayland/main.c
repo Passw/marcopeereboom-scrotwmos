@@ -2356,6 +2356,15 @@ action_float_toggle(void)
 		w->maxstackmax = MAXIMIZED(w);
 
 	/*
+	 * Going tiled: save float geometry while ABOVE is still set
+	 * so store_float_geom's guard passes.  Match spectrwm's
+	 * ewmh_apply_flags which calls store_float_geom when ABOVE
+	 * transitions from set to clear.
+	 */
+	if (ABOVE(w) && !(MAXIMIZED(w) || BELOW(w)))
+		store_float_geom(w);
+
+	/*
 	 * Match spectrwm: MAXIMIZED or BELOW clears ABOVE (un-tile),
 	 * otherwise toggle ABOVE.  Always clear MAXIMIZED|BELOW.
 	 */
@@ -2366,12 +2375,24 @@ action_float_toggle(void)
 	w->ewmh_flags &= ~(SWM_F_MAXIMIZED | SWM_F_BELOW);
 
 	if (ABOVE(w)) {
-		w->g_float = w->g;
-		w->g_float_xy_valid = true;
-		if (!ww->is_xwayland && ww->toplevel != NULL &&
-		    ww->toplevel->base != NULL &&
-		    ww->toplevel->base->initialized)
-			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
+		/*
+		 * Going floating: restore saved float geometry so the
+		 * window returns to where it was last floating.  First
+		 * time, there is no saved position — save tiled geometry
+		 * as the initial float position.
+		 */
+		if (w->g_float_xy_valid)
+			load_float_geom(w);
+		else {
+			w->g_float = w->g;
+			w->g_float.x -= w->g_grav.x;
+			w->g_float.y -= w->g_grav.y;
+			if (w->ws->r) {
+				w->g_floatref = w->ws->r->g;
+				w->g_floatref_root = false;
+			}
+			w->g_float_xy_valid = true;
+		}
 	}
 
 	if (ww->ftl_handle != NULL)
