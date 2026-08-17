@@ -27,6 +27,8 @@
 #include "wl.h"
 
 #include <ctype.h>
+#include <fcntl.h>
+#include <paths.h>
 #include <xkbcommon/xkbcommon.h>
 
 extern int			workspace_limit;
@@ -167,14 +169,70 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 }
 
 /*
+ * spawn: set up child environment and exec.
+ * Called in the child after fork — does not return.
+ * Mirrors spectrwm spawn() exactly.
+ */
+static void
+spawn(int ws_idx, char **argv, unsigned int flags)
+{
+	int	fd;
+	char	*ret = NULL;
+
+	if (argv == NULL || argv[0] == NULL)
+		_exit(1);
+
+	if (flags & SWM_SPAWN_WS) {
+		if (asprintf(&ret, "%d", ws_idx) == -1) {
+			warn("spawn: asprintf SWM_WS");
+			_exit(1);
+		}
+		setenv("_SWM_WS", ret, 1);
+		free(ret);
+		ret = NULL;
+	}
+
+	if (setsid() == -1) {
+		warn("spawn: setsid");
+		_exit(1);
+	}
+
+	if (flags & SWM_SPAWN_CLOSE_FD) {
+		/*
+		 * close stdin and stdout to prevent interaction between apps
+		 * and the baraction script
+		 * leave stderr open to record errors
+		 */
+		if ((fd = open(_PATH_DEVNULL, O_RDWR, 0)) == -1) {
+			warn("spawn: open");
+			_exit(1);
+		}
+		dup2(fd, STDIN_FILENO);
+		dup2(fd, STDOUT_FILENO);
+		if (fd > 2)
+			close(fd);
+	}
+
+	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
+		err(1, "could not reset SIGPIPE");
+
+	execvp(argv[0], argv);
+
+	warn("spawn: execvp");
+	_exit(1);
+}
+
+/*
  * run_deferred_autoruns: execute queued autorun commands.  Must be called
- * after WAYLAND_DISPLAY is set so children can connect to the compositor.
+ * after XWayland is ready so children can connect to the X server.
+ * Mirrors spectrwm setautorun() fork+spawn path exactly.
  */
 void
 run_deferred_autoruns(void)
 {
 	struct autorun_cmd	*cmd, *nxt;
 	pid_t			 pid;
+	unsigned int		 sf;
 	char			*ap, *sp;
 	char			**argv;
 	int			 argc;
@@ -191,9 +249,9 @@ run_deferred_autoruns(void)
 			if (*ap == '\0')
 				continue;
 			argc++;
-			argv = realloc(argv, argc * sizeof(char *));
-			if (argv == NULL)
-				err(1, "autorun: realloc");
+			if ((argv = realloc(argv, argc *
+			    sizeof(char *))) == NULL)
+				err(1, "setautorun: realloc");
 			argv[argc - 1] = ap;
 		}
 
@@ -204,26 +262,18 @@ run_deferred_autoruns(void)
 			continue;
 		}
 
-		argv = realloc(argv, (argc + 1) * sizeof(char *));
-		if (argv == NULL)
-			err(1, "autorun: realloc");
+		if ((argv = realloc(argv, (argc + 1) *
+		    sizeof(char *))) == NULL)
+			err(1, "setautorun: realloc");
 		argv[argc] = NULL;
 
+		sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
+		if (!(sf & SWM_SPAWN_NOSPAWNWS))
+			sf |= SWM_SPAWN_WS;
+
 		if ((pid = fork()) == 0) {
-			sigset_t	set;
-
-			setsid();
-
-			sigemptyset(&set);
-			sigaddset(&set, SIGCHLD);
-			sigaddset(&set, SIGINT);
-			sigaddset(&set, SIGTERM);
-			sigaddset(&set, SIGHUP);
-			sigprocmask(SIG_UNBLOCK, &set, NULL);
-
-			closefrom(STDERR_FILENO + 1);
-
-			execvp(argv[0], argv);
+			spawn(cmd->ws, argv, sf);
+			/* NOTREACHED */
 			_exit(1);
 		}
 		free(argv);

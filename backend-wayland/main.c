@@ -7507,9 +7507,6 @@ main(int argc, char **argv)
 	setenv("WAYLAND_DISPLAY", socket, true);
 	setenv("SWM_STARTED", "YES", true);
 
-	/* Execute autorun commands now that WAYLAND_DISPLAY is available. */
-	run_deferred_autoruns();
-
 	/* Start the external bar script if bar_action is set. */
 	bar_extra_setup();
 
