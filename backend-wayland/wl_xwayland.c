@@ -1036,7 +1036,7 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 void
 xwayland_setup(struct wl_display *display, struct wlr_compositor *compositor)
 {
-	xwayland = wlr_xwayland_create(display, compositor, true);
+	xwayland = wlr_xwayland_create(display, compositor, false);
 	if (xwayland == NULL) {
 		warnx("failed to start XWayland");
 		return;
