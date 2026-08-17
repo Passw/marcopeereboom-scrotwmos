@@ -6427,6 +6427,13 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 		ww->scene_tree = NULL;
 	}
 
+	/*
+	 * Reset cursor to default.  The exiting client may have set a
+	 * custom cursor surface via request_set_cursor; that surface is
+	 * destroyed with the client, leaving the cursor invisible.
+	 */
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+
 	/* Focus the next window if this was focused. */
 	if (s->focus == &ww->w) {
 		next = get_focus_other(&ww->w);

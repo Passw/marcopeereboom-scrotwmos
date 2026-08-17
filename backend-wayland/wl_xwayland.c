@@ -514,6 +514,13 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	}
 
 	/*
+	 * Reset cursor to default.  The exiting client may have set a
+	 * custom cursor surface via request_set_cursor; that surface is
+	 * destroyed with the client, leaving the cursor invisible.
+	 */
+	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+
+	/*
 	 * Override-redirect: not in any lists.
 	 * Restore keyboard to the previously focused managed window.
 	 */
