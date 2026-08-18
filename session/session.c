@@ -31,14 +31,11 @@
 #include <linux/sched.h>
 #include <sched.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
-
-/* Bus socket location inside the container. */
-#define CONTAINER_SOCK_DIR	"/run/scrotwm"
-#define CONTAINER_SOCK_PATH	"/run/scrotwm/bus.sock"
 
 /* Prefix for host-side paths accessed before umount of old root. */
 #define OLD_ROOT		"/.old_root"
@@ -192,34 +189,6 @@ setup_gpu(void)
 	}
 
 	return (found > 0 ? 0 : -1);
-}
-
-/*
- * Bind-mount the bus socket into the container.
- * Called BEFORE umount of old root — host_path via OLD_ROOT.
- */
-static int
-setup_socket(const char *host_path)
-{
-	char	src[SESSION_PATH_MAX];
-	int	fd;
-
-	if (snprintf_safe(src, sizeof(src), OLD_ROOT "%s", host_path) != 0)
-		return (-1);
-
-	if (mkdirp(CONTAINER_SOCK_DIR, 0755) != 0)
-		return (-1);
-
-	/* Create mount point for the socket. */
-	fd = open(CONTAINER_SOCK_PATH, O_CREAT | O_WRONLY, 0600);
-	if (fd < 0)
-		return (-1);
-	close(fd);
-
-	if (mount(src, CONTAINER_SOCK_PATH, NULL, MS_BIND, NULL) != 0)
-		return (-1);
-
-	return (0);
 }
 
 /*
@@ -495,9 +464,11 @@ child_setup(const struct session_config *cfg)
 			_exit(126);
 	}
 
-	/* Bus socket. */
-	if (setup_socket(cfg->socket_path) != 0)
-		_exit(126);
+	/*
+	 * Bus socket is passed via inherited fd (set up in
+	 * session_launch via socketpair).  No filesystem socket
+	 * crossing the namespace boundary — skip setup_socket.
+	 */
 
 	/* User bind mounts. */
 	if (setup_mounts(cfg->mounts, cfg->nmounts) != 0)
@@ -521,17 +492,22 @@ child_setup(const struct session_config *cfg)
 	if (drop_caps() != 0)
 		_exit(126);
 
-	/* Exec the daemon. */
+	/* Exec the daemon with the pre-connected bus fd. */
 	{
-		char	sockarg[] = "-s";
-		char	sockpath[] = CONTAINER_SOCK_PATH;
+		char	fdarg[] = "-f";
+		char	fdstr[16];
 		char	pathenv[] = "PATH=/usr/bin:/bin";
 		char	*argv[4];
 		char	*envp[2];
+		int	n;
+
+		n = snprintf_safe(fdstr, sizeof(fdstr), "%d", cfg->bus_fd);
+		if (n != 0)
+			_exit(126);
 
 		argv[0] = (char *)cfg->daemon_path;
-		argv[1] = sockarg;
-		argv[2] = sockpath;
+		argv[1] = fdarg;
+		argv[2] = fdstr;
 		argv[3] = NULL;
 		envp[0] = pathenv;
 		envp[1] = NULL;
@@ -542,22 +518,41 @@ child_setup(const struct session_config *cfg)
 }
 
 pid_t
-session_launch(const struct session_config *cfg)
+session_launch(struct session_config *cfg)
 {
 	pid_t	pid;
 	char	errbuf[256];
+	int	sv[2];
 
 	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0)
 		return (-1);
 
-	pid = fork();
-	if (pid < 0)
+	/*
+	 * Create a socketpair for bus communication.  sv[0] stays
+	 * with the compositor (caller), sv[1] goes to the daemon
+	 * via fd inheritance + execve -f.
+	 */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		return (-1);
 
+	cfg->bus_fd = sv[1];
+
+	pid = fork();
+	if (pid < 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return (-1);
+	}
+
 	if (pid == 0) {
+		close(sv[0]);	/* child doesn't need compositor's end */
 		child_setup(cfg);
 		/* NOTREACHED */
 	}
+
+	/* Parent: close daemon's end, keep compositor's end. */
+	close(sv[1]);
+	cfg->bus_fd = sv[0];
 
 	/*
 	 * Return the intermediate child PID.  This child:

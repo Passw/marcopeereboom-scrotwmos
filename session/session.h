@@ -52,12 +52,13 @@ struct session_mount {
 struct session_config {
 	const char		*name;		/* "work", "banking", etc. */
 	const char		*rootfs;	/* path to rootfs directory */
-	const char		*socket_path;	/* bus socket (host side) */
-	const char		*daemon_path;	/* path to scrotwmd binary */
+	const char		*socket_path;	/* unused, kept for validation */
+	const char		*daemon_path;	/* path to scrotwmd inside rootfs */
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
+	int			 bus_fd;	/* set by session_launch */
 };
 
 /*
@@ -68,15 +69,16 @@ int	session_config_validate(const struct session_config *cfg,
 	    char *errbuf, size_t errlen);
 
 /*
- * Launch a session.  Forks, enters namespaces, sets up the rootfs,
- * and execs the daemon.  Returns the child PID on success, -1 on error.
+ * Launch a session.  Creates a socketpair for bus communication,
+ * forks, enters namespaces, sets up the rootfs, and execs the
+ * daemon with the bus fd.
  *
- * The bus socket at cfg->socket_path is bind-mounted into the container
- * at /run/scrotwm/bus.sock.
+ * On success, returns the child PID and sets cfg->bus_fd to the
+ * compositor's end of the socketpair.  Returns -1 on error.
  *
  * Requires CAP_SYS_ADMIN.
  */
-pid_t	session_launch(const struct session_config *cfg);
+pid_t	session_launch(struct session_config *cfg);
 
 /*
  * Wait for a session to exit.  Returns the exit status (as from

@@ -155,23 +155,56 @@ handle_msg(struct bus_conn *conn, struct bus_msg *msg)
 	}
 }
 
+/*
+ * Message loop on a connected fd.  Handles handshake, recv, dispatch.
+ * Returns when the client disconnects or quit is signaled.
+ */
+static void
+message_loop(int client_fd)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+
+	bus_conn_init(&conn, client_fd);
+
+	if (bus_conn_handshake_server(&conn) != 0) {
+		warnx("handshake failed");
+		return;
+	}
+	fprintf(stderr, "scrotwmd: handshake ok (peer v%llu.%llu)\n",
+	    (unsigned long long)conn.peer_major,
+	    (unsigned long long)conn.peer_minor);
+
+	while (!quit) {
+		if (bus_conn_recv(&conn, &msg) != 0) {
+			if (quit)
+				break;
+			fprintf(stderr, "scrotwmd: client disconnected\n");
+			break;
+		}
+		handle_msg(&conn, &msg);
+	}
+}
+
 static void __attribute__((__noreturn__))
 usage(void)
 {
-	fprintf(stderr, "usage: scrotwmd [-s socket_path]\n");
+	fprintf(stderr, "usage: scrotwmd [-f fd | -s socket_path]\n");
 	exit(1);
 }
 
 int
 main(int argc, char *argv[])
 {
-	struct bus_conn		conn;
-	struct bus_msg		msg;
 	const char		*sock_path = DEFAULT_SOCK_PATH;
 	int			listen_fd, client_fd, ch;
+	int			preconn_fd = -1;
 
-	while ((ch = getopt(argc, argv, "s:")) != -1) {
+	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
 		switch (ch) {
+		case 'f':
+			preconn_fd = (int)strtol(optarg, NULL, 10);
+			break;
 		case 's':
 			sock_path = optarg;
 			break;
@@ -194,6 +227,20 @@ main(int argc, char *argv[])
 		sigaction(SIGPIPE, &sa, NULL);
 	}
 
+	/*
+	 * Pre-connected fd mode (-f): compositor already set up
+	 * a socketpair and passed one end to us.  No listen/accept.
+	 */
+	if (preconn_fd >= 0) {
+		fprintf(stderr, "scrotwmd: using pre-connected fd %d\n",
+		    preconn_fd);
+		message_loop(preconn_fd);
+		close(preconn_fd);
+		fprintf(stderr, "scrotwmd: exiting\n");
+		return (0);
+	}
+
+	/* Listen mode (-s): bind a unix socket, accept clients. */
 	listen_fd = listen_unix(sock_path);
 	fprintf(stderr, "scrotwmd: listening on %s\n", sock_path);
 
@@ -205,28 +252,7 @@ main(int argc, char *argv[])
 			err(1, "accept");
 		}
 		fprintf(stderr, "scrotwmd: client connected\n");
-
-		bus_conn_init(&conn, client_fd);
-
-		if (bus_conn_handshake_server(&conn) != 0) {
-			warnx("handshake failed");
-			close(client_fd);
-			continue;
-		}
-		fprintf(stderr, "scrotwmd: handshake ok (peer v%llu.%llu)\n",
-		    (unsigned long long)conn.peer_major,
-		    (unsigned long long)conn.peer_minor);
-
-		while (!quit) {
-			if (bus_conn_recv(&conn, &msg) != 0) {
-				if (quit)
-					break;
-				fprintf(stderr,
-				    "scrotwmd: client disconnected\n");
-				break;
-			}
-			handle_msg(&conn, &msg);
-		}
+		message_loop(client_fd);
 		close(client_fd);
 	}
 
