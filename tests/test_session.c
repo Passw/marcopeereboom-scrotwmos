@@ -26,10 +26,10 @@
 #include "session/session.h"
 
 #include <errno.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sched.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -569,9 +569,6 @@ test_kill_exited_child(void)
 		_exit(0);
 
 	ASSERT(pid > 0, "fork should succeed");
-
-	/* Let child exit. */
-	(void)usleep(50000);
 
 	/* session_kill on an already-exited child should not hang. */
 	ASSERT(session_kill(pid, 500) == 0,

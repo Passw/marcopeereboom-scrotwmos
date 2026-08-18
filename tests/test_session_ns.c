@@ -59,15 +59,61 @@ have_cap_sys_admin(void)
 	return (WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/*
+ * Send a surface lifecycle + shutdown sequence over the bus.
+ */
+static void
+run_bus_test(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+
+	/* Ping. */
+	if (bus_conn_ping(conn) != 0)
+		errx(1, "ping failed");
+	printf("PING -> PONG ok\n");
+
+	/* Surface create. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
+	msg.hdr.len = sizeof(msg.u.surface_create);
+	msg.u.surface_create.surface_id = 1;
+	msg.u.surface_create.width = 1920;
+	msg.u.surface_create.height = 1080;
+	msg.u.surface_create.format = BUS_FMT_ARGB8888;
+	if (bus_conn_send(conn, &msg) != 0)
+		errx(1, "send SURFACE_CREATE failed");
+	printf("SURFACE_CREATE 1 1920x1080 sent\n");
+
+	/* Surface damage. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
+	msg.hdr.len = sizeof(msg.u.surface_damage);
+	msg.u.surface_damage.surface_id = 1;
+	msg.u.surface_damage.x = 0;
+	msg.u.surface_damage.y = 0;
+	msg.u.surface_damage.w = 640;
+	msg.u.surface_damage.h = 480;
+	if (bus_conn_send(conn, &msg) != 0)
+		errx(1, "send SURFACE_DAMAGE failed");
+	printf("SURFACE_DAMAGE 1 0,0 640x480 sent\n");
+
+	/* Shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	if (bus_conn_send(conn, &msg) != 0)
+		errx(1, "send SHUTDOWN failed");
+	printf("SHUTDOWN sent\n");
+}
+
 int
 main(int argc, char *argv[])
 {
 	struct session_config	cfg;
 	struct bus_conn		conn;
-	struct bus_msg		msg;
+	const char		*rootfs;
 	pid_t			pid;
 	int			status;
-	const char		*rootfs;
 
 	if (argc < 2) {
 		fprintf(stderr, "usage: %s <rootfs_path>\n", argv[0]);
@@ -99,10 +145,11 @@ main(int argc, char *argv[])
 	printf("session launched, pid=%d, bus_fd=%d\n",
 	    (int)pid, cfg.bus_fd);
 
-	/* Give the daemon a moment to exec and start. */
-	usleep(300000);
-
-	/* Handshake over the socketpair. */
+	/*
+	 * Handshake over the socketpair.  The fd is blocking, so
+	 * bus_conn_handshake_client will block until the daemon
+	 * execs and reaches its recv loop.
+	 */
 	bus_conn_init(&conn, cfg.bus_fd);
 	if (bus_conn_handshake_client(&conn) != 0)
 		errx(1, "handshake failed");
@@ -110,45 +157,8 @@ main(int argc, char *argv[])
 	    (unsigned long long)conn.peer_major,
 	    (unsigned long long)conn.peer_minor);
 
-	/* Ping. */
-	if (bus_conn_ping(&conn) != 0)
-		errx(1, "ping failed");
-	printf("PING -> PONG ok\n");
-
-	/* Surface create. */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
-	msg.hdr.len = sizeof(struct bus_surface_create);
-	msg.u.surface_create.surface_id = 1;
-	msg.u.surface_create.width = 1920;
-	msg.u.surface_create.height = 1080;
-	msg.u.surface_create.format = BUS_FMT_ARGB8888;
-	if (bus_conn_send(&conn, &msg) != 0)
-		errx(1, "send SURFACE_CREATE failed");
-	printf("SURFACE_CREATE 1 1920x1080 sent\n");
-
-	/* Surface damage. */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
-	msg.hdr.len = sizeof(struct bus_surface_damage);
-	msg.u.surface_damage.surface_id = 1;
-	msg.u.surface_damage.x = 0;
-	msg.u.surface_damage.y = 0;
-	msg.u.surface_damage.w = 640;
-	msg.u.surface_damage.h = 480;
-	if (bus_conn_send(&conn, &msg) != 0)
-		errx(1, "send SURFACE_DAMAGE failed");
-	printf("SURFACE_DAMAGE 1 0,0 640x480 sent\n");
-
-	/* Shutdown. */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SHUTDOWN;
-	msg.hdr.len = 0;
-	if (bus_conn_send(&conn, &msg) != 0)
-		errx(1, "send SHUTDOWN failed");
-	printf("SHUTDOWN sent\n");
-
-	close(cfg.bus_fd);
+	run_bus_test(&conn);
+	(void)close(cfg.bus_fd);
 
 	/* Wait for session to exit. */
 	status = session_wait(pid);

@@ -37,8 +37,12 @@ LIBSESSION = $(BUILDDIR)/session/libsession.a
 TESTS = $(B)/test_libswm
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session
+ISOLATION_TESTS = $(B)/test_isolation
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS)
+# Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
+NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier
+
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
 
 $(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
@@ -51,6 +55,15 @@ $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) | $(B)
 
 $(B)/test_session: test_session.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/session -lsession
+
+$(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/bus -lbus -L$(BUILDDIR)/session -lsession
+
+$(B)/test_ns_security: test_ns_security.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_ns_security.c -L$(BUILDDIR)/session -lsession
+
+$(B)/ns_verifier: ns_verifier.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 $(B)/xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
@@ -65,7 +78,7 @@ $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-p
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""
@@ -77,6 +90,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS)
 	@echo ""
 	@echo "=== Running session unit tests ==="
 	@$(B)/test_session
+	@echo ""
+	@echo "=== Running isolation guard tests ==="
+	@$(B)/test_isolation
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
@@ -94,8 +110,17 @@ check-wl: $(B)/wl_test_client
 	@sh test_wl_integration.sh $(BUILDDIR)/backend-wayland/swm-wl
 	@echo ""
 
+# Namespace security tests — require CAP_SYS_ADMIN.
+# Usage: make check-ns ROOTFS=/path/to/rootfs
+# ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
+check-ns: $(NS_TESTS)
+	@echo "=== Running namespace security tests (requires sudo) ==="
+	@sudo $(B)/test_ns_security $(ROOTFS)
+	@echo ""
+
 clean:
-	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) \
+	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS) \
+		$(NS_TESTS) \
 		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c
 
-.PHONY: all check check-x11 check-wl clean
+.PHONY: all check check-x11 check-wl check-ns clean

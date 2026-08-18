@@ -35,11 +35,62 @@
 #include <stdint.h>
 #include <string.h>
 
+/*
+ * Exercise union field access for alignment and layout coverage.
+ */
+static void
+fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
+{
+	struct bus_msg	msg;
+
+	if (bus_msg_validate(hdr, 64 * 1024) != 0 ||
+	    size < sizeof(*hdr) + hdr->len)
+		return;
+
+	memset(&msg, 0, sizeof(msg));
+	memcpy(&msg.hdr, data, sizeof(msg.hdr));
+	memcpy(&msg.u, data + sizeof(msg.hdr), (size_t)hdr->len);
+
+	switch (msg.hdr.type) {
+	case BUS_MSG_SURFACE_CREATE:
+		(void)msg.u.surface_create.surface_id;
+		(void)msg.u.surface_create.width;
+		(void)msg.u.surface_create.height;
+		(void)msg.u.surface_create.format;
+		break;
+	case BUS_MSG_SURFACE_DAMAGE:
+		(void)msg.u.surface_damage.surface_id;
+		(void)msg.u.surface_damage.buf_offset;
+		(void)msg.u.surface_damage.buf_len;
+		break;
+	case BUS_MSG_KEY:
+		(void)msg.u.key.keycode;
+		(void)msg.u.key.state;
+		(void)msg.u.key.mods;
+		break;
+	case BUS_MSG_POINTER:
+		(void)msg.u.pointer.x;
+		(void)msg.u.pointer.y;
+		(void)msg.u.pointer.button;
+		break;
+	case BUS_MSG_HELLO:
+		(void)msg.u.hello.endian;
+		(void)msg.u.hello.version_major;
+		break;
+	case BUS_MSG_CLIP_DATA:
+		(void)msg.u.clip_data.mime_type;
+		(void)msg.u.clip_data.buf_offset;
+		(void)msg.u.clip_data.buf_len;
+		break;
+	default:
+		break;
+	}
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	struct bus_hdr	hdr;
-	struct bus_msg	msg;
 
 	/*
 	 * Feed raw bytes into the header.  If we have fewer bytes
@@ -63,48 +114,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	 * If the header validates, try to fill a full bus_msg
 	 * and access the union.  This exercises the struct layout.
 	 */
-	if (bus_msg_validate(&hdr, 64 * 1024) == 0 &&
-	    size >= sizeof(hdr) + hdr.len) {
-		memset(&msg, 0, sizeof(msg));
-		memcpy(&msg.hdr, data, sizeof(msg.hdr));
-		memcpy(&msg.u, data + sizeof(msg.hdr), (size_t)hdr.len);
-
-		/* Touch union fields to catch alignment issues. */
-		switch (msg.hdr.type) {
-		case BUS_MSG_SURFACE_CREATE:
-			(void)msg.u.surface_create.surface_id;
-			(void)msg.u.surface_create.width;
-			(void)msg.u.surface_create.height;
-			(void)msg.u.surface_create.format;
-			break;
-		case BUS_MSG_SURFACE_DAMAGE:
-			(void)msg.u.surface_damage.surface_id;
-			(void)msg.u.surface_damage.buf_offset;
-			(void)msg.u.surface_damage.buf_len;
-			break;
-		case BUS_MSG_KEY:
-			(void)msg.u.key.keycode;
-			(void)msg.u.key.state;
-			(void)msg.u.key.mods;
-			break;
-		case BUS_MSG_POINTER:
-			(void)msg.u.pointer.x;
-			(void)msg.u.pointer.y;
-			(void)msg.u.pointer.button;
-			break;
-		case BUS_MSG_HELLO:
-			(void)msg.u.hello.endian;
-			(void)msg.u.hello.version_major;
-			break;
-		case BUS_MSG_CLIP_DATA:
-			(void)msg.u.clip_data.mime_type;
-			(void)msg.u.clip_data.buf_offset;
-			(void)msg.u.clip_data.buf_len;
-			break;
-		default:
-			break;
-		}
-	}
+	fuzz_msg_fields(data, size, &hdr);
 
 	return (0);
 }

@@ -42,7 +42,7 @@ static int	tests;
 /* --- payload_len tests --------------------------------------------------- */
 
 static void
-test_payload_len(void)
+test_payload_len_known(void)
 {
 	int	valid;
 
@@ -84,6 +84,11 @@ test_payload_len(void)
 	CHECK(bus_msg_payload_len(BUS_MSG_LEAVE, NULL) ==
 	    sizeof(struct bus_enter_leave),
 	    "payload_len LEAVE");
+}
+
+static void
+test_payload_len_clipboard(void)
+{
 	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_OFFER, NULL) ==
 	    sizeof(struct bus_clip_offer),
 	    "payload_len CLIP_OFFER");
@@ -96,8 +101,13 @@ test_payload_len(void)
 	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_DENY, NULL) ==
 	    sizeof(struct bus_clip_deny),
 	    "payload_len CLIP_DENY");
+}
 
-	/* Unknown type returns 0 with valid == 0. */
+static void
+test_payload_len_unknown(void)
+{
+	int	valid;
+
 	valid = -1;
 	CHECK(bus_msg_payload_len(0, &valid) == 0 && valid == 0,
 	    "payload_len unknown type 0");
@@ -128,7 +138,7 @@ test_type_name(void)
 /* --- validate tests ------------------------------------------------------ */
 
 static void
-test_validate(void)
+test_validate_good(void)
 {
 	struct bus_hdr	hdr;
 
@@ -147,6 +157,20 @@ test_validate(void)
 	hdr.seq = 2;
 	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid PING");
+
+	/* Valid SURFACE_DAMAGE. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_SURFACE_DAMAGE;
+	hdr.len = sizeof(struct bus_surface_damage);
+	hdr.seq = 7;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	    "validate valid SURFACE_DAMAGE");
+}
+
+static void
+test_validate_bad(void)
+{
+	struct bus_hdr	hdr;
 
 	/* Wrong payload length. */
 	memset(&hdr, 0, sizeof(hdr));
@@ -183,14 +207,6 @@ test_validate(void)
 	/* NULL header. */
 	CHECK(bus_msg_validate(NULL, 64 * 1024) == -1,
 	    "validate NULL hdr");
-
-	/* Valid SURFACE_DAMAGE. */
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.type = BUS_MSG_SURFACE_DAMAGE;
-	hdr.len = sizeof(struct bus_surface_damage);
-	hdr.seq = 7;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
-	    "validate valid SURFACE_DAMAGE");
 
 	/* Non-zero len for PING (should fail — PING has 0-len payload). */
 	memset(&hdr, 0, sizeof(hdr));
@@ -253,7 +269,7 @@ test_msg_union(void)
 	/* Verify the union + header is a flat, memset-able blob. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
-	msg.hdr.len = sizeof(struct bus_surface_create);
+	msg.hdr.len = sizeof(msg.u.surface_create);
 	msg.hdr.seq = 42;
 	msg.u.surface_create.surface_id = 1;
 	msg.u.surface_create.width = 1920;
@@ -273,9 +289,12 @@ main(void)
 {
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
-	test_payload_len();
+	test_payload_len_known();
+	test_payload_len_clipboard();
+	test_payload_len_unknown();
 	test_type_name();
-	test_validate();
+	test_validate_good();
+	test_validate_bad();
 	test_struct_sanity();
 	test_msg_union();
 

@@ -54,7 +54,7 @@ connect_unix(const char *path)
 	if (strlen(path) >= sizeof(sun.sun_path))
 		errx(1, "socket path too long: %s", path);
 
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		err(1, "socket");
 
@@ -74,6 +74,8 @@ parse_u64(const char *s, const char *name)
 	char			*end;
 	unsigned long long	 v;
 
+	if (*s == '-')
+		errx(1, "invalid %s: %s", name, s);
 	errno = 0;
 	v = strtoull(s, &end, 0);
 	if (*s == '\0' || *end != '\0')
@@ -117,7 +119,7 @@ cmd_surface_create(struct bus_conn *conn, int argc, char *argv[])
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
-	msg.hdr.len = sizeof(struct bus_surface_create);
+	msg.hdr.len = sizeof(msg.u.surface_create);
 	msg.u.surface_create.surface_id = parse_u64(argv[0], "id");
 	msg.u.surface_create.width = parse_u64(argv[1], "width");
 	msg.u.surface_create.height = parse_u64(argv[2], "height");
@@ -142,7 +144,7 @@ cmd_surface_damage(struct bus_conn *conn, int argc, char *argv[])
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
-	msg.hdr.len = sizeof(struct bus_surface_damage);
+	msg.hdr.len = sizeof(msg.u.surface_damage);
 	msg.u.surface_damage.surface_id = parse_u64(argv[0], "id");
 	msg.u.surface_damage.x = parse_u64(argv[1], "x");
 	msg.u.surface_damage.y = parse_u64(argv[2], "y");
@@ -170,7 +172,7 @@ cmd_surface_resize(struct bus_conn *conn, int argc, char *argv[])
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_RESIZE;
-	msg.hdr.len = sizeof(struct bus_surface_resize);
+	msg.hdr.len = sizeof(msg.u.surface_resize);
 	msg.u.surface_resize.surface_id = parse_u64(argv[0], "id");
 	msg.u.surface_resize.width = parse_u64(argv[1], "width");
 	msg.u.surface_resize.height = parse_u64(argv[2], "height");
@@ -194,7 +196,7 @@ cmd_surface_destroy(struct bus_conn *conn, int argc, char *argv[])
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_DESTROY;
-	msg.hdr.len = sizeof(struct bus_surface_destroy);
+	msg.hdr.len = sizeof(msg.u.surface_destroy);
 	msg.u.surface_destroy.surface_id = parse_u64(argv[0], "id");
 
 	if (bus_conn_send(conn, &msg) != 0)

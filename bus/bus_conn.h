@@ -40,6 +40,7 @@ struct bus_conn {
 	uint64_t	peer_major;	/* peer's protocol version */
 	uint64_t	peer_minor;
 	int		handshake_done;
+	int		recv_started;	/* set after first recv */
 };
 
 /*

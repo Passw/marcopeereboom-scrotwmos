@@ -21,20 +21,24 @@
  * bus handshake, and enters a message loop.  Responds to PING
  * with PONG.  Logs all received messages to stderr.
  *
- * Usage: scrotwmd [-s socket_path]
+ * Usage: scrotwmd [-f fd] [-s socket_path]
  */
+
+#define _GNU_SOURCE	/* accept4(2) */
 
 #include "bus/bus_conn.h"
 #include "bus/bus_msg.h"
 
 #include <err.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 
 #define DEFAULT_SOCK_PATH	"/tmp/scrotwmd.sock"
@@ -57,6 +61,7 @@ static int
 listen_unix(const char *path)
 {
 	struct sockaddr_un	sun;
+	mode_t			old_umask;
 	int			fd, probe;
 
 	if (strlen(path) >= sizeof(sun.sun_path))
@@ -66,16 +71,18 @@ listen_unix(const char *path)
 	sun.sun_family = AF_UNIX;
 	strlcpy(sun.sun_path, path, sizeof(sun.sun_path));
 
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		err(1, "socket");
 
+	/* Restrict socket permissions to owner only. */
+	old_umask = umask(0077);
 	if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
 		if (errno != EADDRINUSE)
 			err(1, "bind: %s", path);
 
 		/* something is there — probe it */
-		probe = socket(AF_UNIX, SOCK_STREAM, 0);
+		probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 		if (probe < 0)
 			err(1, "socket");
 		if (connect(probe, (struct sockaddr *)&sun,
@@ -92,6 +99,8 @@ listen_unix(const char *path)
 		if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
 			err(1, "bind: %s", path);
 	}
+
+	(void)umask(old_umask);
 
 	if (listen(fd, 1) != 0)
 		err(1, "listen");
@@ -193,17 +202,41 @@ usage(void)
 	exit(1);
 }
 
+static void
+setup_signals(void)
+{
+	struct sigaction	sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = sighandler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;	/* no SA_RESTART — let accept() EINTR */
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+
+	sa.sa_handler = SIG_IGN;
+	sigaction(SIGPIPE, &sa, NULL);
+}
+
 int
 main(int argc, char *argv[])
 {
 	const char		*sock_path = DEFAULT_SOCK_PATH;
+	char			*endptr;
+	long			 lval;
 	int			listen_fd, client_fd, ch;
 	int			preconn_fd = -1;
 
 	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
 		switch (ch) {
 		case 'f':
-			preconn_fd = (int)strtol(optarg, NULL, 10);
+			errno = 0;
+			lval = strtol(optarg, &endptr, 10);
+			if (*optarg == '\0' || *endptr != '\0')
+				errx(1, "invalid fd: %s", optarg);
+			if (errno == ERANGE || lval < 0 || lval > INT_MAX)
+				errx(1, "fd out of range: %s", optarg);
+			preconn_fd = (int)lval;
 			break;
 		case 's':
 			sock_path = optarg;
@@ -213,19 +246,7 @@ main(int argc, char *argv[])
 		}
 	}
 
-	{
-		struct sigaction	sa;
-
-		memset(&sa, 0, sizeof(sa));
-		sa.sa_handler = sighandler;
-		sigemptyset(&sa.sa_mask);
-		sa.sa_flags = 0;	/* no SA_RESTART — let accept() EINTR */
-		sigaction(SIGINT, &sa, NULL);
-		sigaction(SIGTERM, &sa, NULL);
-
-		sa.sa_handler = SIG_IGN;
-		sigaction(SIGPIPE, &sa, NULL);
-	}
+	setup_signals();
 
 	/*
 	 * Pre-connected fd mode (-f): compositor already set up
@@ -245,7 +266,7 @@ main(int argc, char *argv[])
 	fprintf(stderr, "scrotwmd: listening on %s\n", sock_path);
 
 	while (!quit) {
-		client_fd = accept(listen_fd, NULL, NULL);
+		client_fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
 		if (client_fd < 0) {
 			if (quit || errno == EINTR)
 				continue;

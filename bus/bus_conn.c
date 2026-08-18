@@ -27,10 +27,12 @@
 static int
 readn(int fd, void *buf, size_t len)
 {
-	uint8_t		*p = buf;
-	size_t		 left = len;
+	uint8_t		*p;
+	size_t		 left;
 	ssize_t		 n;
 
+	p = buf;
+	left = len;
 	while (left > 0) {
 		n = read(fd, p, left);
 		if (n < 0) {
@@ -52,10 +54,12 @@ readn(int fd, void *buf, size_t len)
 static int
 writen(int fd, const void *buf, size_t len)
 {
-	const uint8_t	*p = buf;
-	size_t		 left = len;
+	const uint8_t	*p;
+	size_t		 left;
 	ssize_t		 n;
 
+	p = buf;
+	left = len;
 	while (left > 0) {
 		n = write(fd, p, left);
 		if (n < 0) {
@@ -63,6 +67,8 @@ writen(int fd, const void *buf, size_t len)
 				continue;
 			return (-1);
 		}
+		if (n == 0)
+			return (-1);	/* no progress */
 		p += n;
 		left -= (size_t)n;
 	}
@@ -134,8 +140,9 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 			off = sizeof(hdr);
 		}
 		if (hdr.len > 0) {
-			size_t	payload_off = off - sizeof(hdr);
+			size_t	payload_off;
 
+			payload_off = off - sizeof(hdr);
 			if (writen(conn->fd,
 			    (const uint8_t *)&msg->u + payload_off,
 			    (size_t)hdr.len - payload_off) != 0)
@@ -163,15 +170,18 @@ bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg)
 	}
 
 	/*
-	 * Validate sequence number ordering.  First message after
-	 * handshake has recv_seq == 0 and we accept any seq from the
-	 * peer (it starts at whatever the peer's send_seq was after
+	 * Validate sequence number ordering.  The first recv accepts
+	 * any seq (the peer starts at whatever send_seq it had after
 	 * handshake).  After that, seq must increment monotonically.
+	 *
+	 * A separate recv_started flag prevents a peer from replaying
+	 * seq=0 on every message to bypass validation.
 	 */
-	if (conn->recv_seq != 0 && msg->hdr.seq != conn->recv_seq + 1)
+	if (conn->recv_started && msg->hdr.seq != conn->recv_seq + 1)
 		return (-1);
 
 	conn->recv_seq = msg->hdr.seq;
+	conn->recv_started = 1;
 	return (0);
 }
 
@@ -183,7 +193,7 @@ bus_conn_handshake_client(struct bus_conn *conn)
 	/* Send HELLO. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_HELLO;
-	msg.hdr.len = sizeof(struct bus_hello);
+	msg.hdr.len = sizeof(msg.u.hello);
 	msg.u.hello.endian = BUS_ENDIAN_MAGIC;
 	msg.u.hello.version_major = BUS_VERSION_MAJOR;
 	msg.u.hello.version_minor = BUS_VERSION_MINOR;
@@ -243,7 +253,7 @@ bus_conn_handshake_server(struct bus_conn *conn)
 	/* Send HELLO_ACK. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_HELLO_ACK;
-	msg.hdr.len = sizeof(struct bus_hello_ack);
+	msg.hdr.len = sizeof(msg.u.hello_ack);
 	msg.u.hello_ack.endian = BUS_ENDIAN_MAGIC;
 	msg.u.hello_ack.version_major = BUS_VERSION_MAJOR;
 	msg.u.hello_ack.version_minor = BUS_VERSION_MINOR;

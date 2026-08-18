@@ -108,7 +108,7 @@ test_surface_lifecycle(struct bus_conn *conn)
 	/* CREATE */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
-	msg.hdr.len = sizeof(struct bus_surface_create);
+	msg.hdr.len = sizeof(msg.u.surface_create);
 	msg.u.surface_create.surface_id = 42;
 	msg.u.surface_create.width = 1920;
 	msg.u.surface_create.height = 1080;
@@ -118,7 +118,7 @@ test_surface_lifecycle(struct bus_conn *conn)
 	/* DAMAGE */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
-	msg.hdr.len = sizeof(struct bus_surface_damage);
+	msg.hdr.len = sizeof(msg.u.surface_damage);
 	msg.u.surface_damage.surface_id = 42;
 	msg.u.surface_damage.x = 10;
 	msg.u.surface_damage.y = 20;
@@ -131,7 +131,7 @@ test_surface_lifecycle(struct bus_conn *conn)
 	/* RESIZE */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_RESIZE;
-	msg.hdr.len = sizeof(struct bus_surface_resize);
+	msg.hdr.len = sizeof(msg.u.surface_resize);
 	msg.u.surface_resize.surface_id = 42;
 	msg.u.surface_resize.width = 2560;
 	msg.u.surface_resize.height = 1440;
@@ -140,7 +140,7 @@ test_surface_lifecycle(struct bus_conn *conn)
 	/* DESTROY */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_DESTROY;
-	msg.hdr.len = sizeof(struct bus_surface_destroy);
+	msg.hdr.len = sizeof(msg.u.surface_destroy);
 	msg.u.surface_destroy.surface_id = 42;
 	CHECK(bus_conn_send(conn, &msg) == 0, "send SURFACE_DESTROY");
 }
@@ -156,14 +156,14 @@ test_sequence_numbers(struct bus_conn *conn)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_PING;
 	msg.hdr.len = 0;
-	bus_conn_send(conn, &msg);
+	CHECK(bus_conn_send(conn, &msg) == 0, "send PING for seq test");
 
 	CHECK(conn->send_seq == before + 1, "send_seq increments");
 	/* send no longer mutates caller's msg — seq is stamped on copy. */
 	CHECK(msg.hdr.seq == 0, "msg.hdr.seq unchanged by send");
 
 	/* Recv the PONG to keep the protocol in sync. */
-	bus_conn_recv(conn, &msg);
+	CHECK(bus_conn_recv(conn, &msg) == 0, "recv PONG for seq test");
 }
 
 static void
@@ -174,21 +174,21 @@ test_clipboard(struct bus_conn *conn)
 	/* OFFER */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_CLIP_OFFER;
-	msg.hdr.len = sizeof(struct bus_clip_offer);
+	msg.hdr.len = sizeof(msg.u.clip_offer);
 	msg.u.clip_offer.mime_type = BUS_MIME_TEXT_UTF8;
 	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_OFFER");
 
 	/* REQUEST */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_CLIP_REQUEST;
-	msg.hdr.len = sizeof(struct bus_clip_request);
+	msg.hdr.len = sizeof(msg.u.clip_request);
 	msg.u.clip_request.mime_type = BUS_MIME_TEXT_UTF8;
 	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_REQUEST");
 
 	/* DATA */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_CLIP_DATA;
-	msg.hdr.len = sizeof(struct bus_clip_data);
+	msg.hdr.len = sizeof(msg.u.clip_data);
 	msg.u.clip_data.mime_type = BUS_MIME_TEXT_UTF8;
 	msg.u.clip_data.buf_offset = 0x1000;
 	msg.u.clip_data.buf_len = 512;
@@ -197,7 +197,7 @@ test_clipboard(struct bus_conn *conn)
 	/* DENY */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_CLIP_DENY;
-	msg.hdr.len = sizeof(struct bus_clip_deny);
+	msg.hdr.len = sizeof(msg.u.clip_deny);
 	msg.u.clip_deny.mime_type = BUS_MIME_IMAGE_PNG;
 	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_DENY");
 }
@@ -217,8 +217,8 @@ int
 main(void)
 {
 	struct bus_conn	conn;
-	int		sv[2];
 	pid_t		pid;
+	int		sv[2];
 	int		status;
 
 	fprintf(stderr, "--- test_bus_conn ---\n");
