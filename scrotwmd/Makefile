@@ -22,20 +22,26 @@ CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -I..
-LDFLAGS += -L../bus -Wl,--gc-sections
+
+BUILDDIR ?= ../build
+B = $(BUILDDIR)/scrotwmd
+LDFLAGS += -L$(BUILDDIR)/bus -Wl,--gc-sections
 LDLIBS += -lbus
 
-PROG = scrotwmd
+PROG = $(B)/scrotwmd
 
 all: $(PROG)
 
-$(PROG): main.o ../bus/libbus.a
-	$(CC) $(LDFLAGS) -o $@ main.o $(LDLIBS)
+$(PROG): $(B)/main.o $(BUILDDIR)/bus/libbus.a | $(B)
+	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
 
-main.o: main.c
+$(B)/main.o: main.c | $(B)
 	$(CC) $(CFLAGS) -c -o $@ main.c
 
+$(B):
+	mkdir -p $@
+
 clean:
-	rm -f main.o $(PROG)
+	rm -f $(B)/main.o $(PROG)
 
 .PHONY: all clean

@@ -24,17 +24,23 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -I..
 
+BUILDDIR ?= ../build
+B = $(BUILDDIR)/session
+
 SRCS = session.c
-OBJS = $(SRCS:.c=.o)
-LIB = libsession.a
+OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+LIB = $(B)/libsession.a
 
 all: $(LIB)
 
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
-.c.o:
+$(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B):
+	mkdir -p $@
 
 clean:
 	rm -f $(OBJS) $(LIB)

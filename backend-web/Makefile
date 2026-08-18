@@ -5,18 +5,19 @@ CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS +=	-Wno-unused-parameter
 CFLAGS +=	-ffunction-sections -fdata-sections
 CFLAGS +=	-I..
-LDFLAGS +=	-L../libswm -Wl,--gc-sections
+
+BUILDDIR ?=	../build
+B =		$(BUILDDIR)/backend-web
+LDFLAGS +=	-L$(BUILDDIR)/libswm -Wl,--gc-sections
 LDLIBS +=	-lswm -lwebsockets -lutil
 
-PROG =		swm-web
+PROG =		$(B)/swm-web
 
 SRCS =		main.c \
 		web_term.c \
 		stubs.c
 
-OBJS =		$(SRCS:.c=.o)
-
-LIBSWM =	../libswm/libswm.a
+OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
 
 # xterm.js vendor files
 XTERM_VER =	5.5.0
@@ -25,14 +26,14 @@ VENDOR =	www/vendor
 
 all: $(PROG)
 
-$(PROG): $(OBJS) $(LIBSWM)
+$(PROG): $(OBJS) $(BUILDDIR)/libswm/libswm.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(LIBSWM):
-	cd ../libswm && $(MAKE)
+$(B)/%.o: %.c | $(B)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-.c.o:
-	$(CC) $(CFLAGS) -c $<
+$(B):
+	mkdir -p $@
 
 deps: $(VENDOR)
 	curl -sL -o $(VENDOR)/xterm.js \

@@ -11,12 +11,15 @@ endif
 CFLAGS +=	-I..
 CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
-LDFLAGS +=	-L../libswm -Wl,--gc-sections
+
+BUILDDIR ?=	../build
+B =		$(BUILDDIR)/backend-x11
+LDFLAGS +=	-L$(BUILDDIR)/libswm -Wl,--gc-sections
 LDLIBS +=	-lswm
 LDLIBS +=	$(shell pkg-config --libs xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
 
-PROG =		swm-x11
+PROG =		$(B)/swm-x11
 
 SRCS =		main.c \
 		x11_action.c \
@@ -28,15 +31,18 @@ SRCS =		main.c \
 		x11_randr.c \
 		x11_stacking.c
 
-OBJS =		$(SRCS:.c=.o)
+OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
 
 all: $(PROG)
 
-$(PROG): $(OBJS)
+$(PROG): $(OBJS) $(BUILDDIR)/libswm/libswm.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-.c.o:
-	$(CC) $(CFLAGS) -c $<
+$(B)/%.o: %.c | $(B)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B):
+	mkdir -p $@
 
 clean:
 	rm -f $(OBJS) $(PROG)

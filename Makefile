@@ -1,48 +1,42 @@
+BUILDDIR := $(CURDIR)/build
+
 all: libswm bus session backend-x11 backend-wayland backend-web scrotwmd scrotwmctl
 
 libswm:
-	cd libswm && $(MAKE)
+	cd libswm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 bus:
-	cd bus && $(MAKE)
+	cd bus && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 session:
-	cd session && $(MAKE)
+	cd session && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 backend-x11: libswm
-	cd backend-x11 && $(MAKE)
+	cd backend-x11 && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 backend-web: libswm
-	cd backend-web && $(MAKE)
+	cd backend-web && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 backend-wayland: libswm
-	cd backend-wayland && $(MAKE)
+	cd backend-wayland && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 scrotwmd: bus
-	cd scrotwmd && $(MAKE)
+	cd scrotwmd && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 scrotwmctl: bus
-	cd scrotwmctl && $(MAKE)
+	cd scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 clean:
-	cd libswm && $(MAKE) clean
-	cd bus && $(MAKE) clean
-	cd session && $(MAKE) clean
-	cd backend-x11 && $(MAKE) clean
-	cd backend-web && $(MAKE) clean
-	cd backend-wayland && $(MAKE) clean
-	cd scrotwmd && $(MAKE) clean
-	cd scrotwmctl && $(MAKE) clean
-	cd tests && $(MAKE) clean
+	rm -rf $(BUILDDIR)
 
 test: libswm bus session
-	cd tests && $(MAKE) check
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check
 
 check-x11: all
-	cd tests && $(MAKE) check-x11
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11
 
 check-wl: backend-wayland
-	cd tests && $(MAKE) check-wl
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-wl
 
 regress: all
 	cd backend-x11/tests && unset LD_PRELOAD && bash regress.sh

@@ -34,17 +34,23 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -I..
 
+BUILDDIR ?= ../build
+B = $(BUILDDIR)/libswm
+
 SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c bar_fmt.c
-OBJS = $(SRCS:.c=.o)
-LIB = libswm.a
+OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+LIB = $(B)/libswm.a
 
 all: $(LIB)
 
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
-.c.o:
+$(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B):
+	mkdir -p $@
 
 check-headers:
 	@echo "Checking swm.h compiles standalone..."

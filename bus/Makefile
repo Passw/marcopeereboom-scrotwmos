@@ -24,17 +24,23 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -I..
 
+BUILDDIR ?= ../build
+B = $(BUILDDIR)/bus
+
 SRCS = bus_msg.c bus_conn.c
-OBJS = $(SRCS:.c=.o)
-LIB = libbus.a
+OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+LIB = $(B)/libbus.a
 
 all: $(LIB)
 
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
-.c.o:
+$(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B):
+	mkdir -p $@
 
 clean:
 	rm -f $(OBJS) $(LIB)
