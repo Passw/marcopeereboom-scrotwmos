@@ -1,0 +1,242 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _BUS_MSG_H_
+#define _BUS_MSG_H_
+
+/*
+ * bus_msg — wire protocol between compositor and session daemon.
+ *
+ * All fields are uint64_t, native endian (negotiated at handshake).
+ * No strings.  Large payloads (pixel buffers, clipboard data) are
+ * referenced out-of-band via offset+length, never serialized inline.
+ *
+ * The first field of every message is the type.  Invalid type = skip.
+ */
+
+#include <stdint.h>
+
+/* Protocol version.  Bump major on breaking changes. */
+#define BUS_VERSION_MAJOR	1
+#define BUS_VERSION_MINOR	0
+
+/* --- Message types ------------------------------------------------------- */
+
+/* Control */
+#define BUS_MSG_HELLO		0x0001	/* handshake: version + endian */
+#define BUS_MSG_HELLO_ACK	0x0002	/* handshake response */
+#define BUS_MSG_PING		0x0003
+#define BUS_MSG_PONG		0x0004
+#define BUS_MSG_SHUTDOWN	0x0005	/* compositor tells session to die */
+
+/* Surface channel — session → compositor */
+#define BUS_MSG_SURFACE_CREATE	0x0100
+#define BUS_MSG_SURFACE_DAMAGE	0x0101
+#define BUS_MSG_SURFACE_RESIZE	0x0102
+#define BUS_MSG_SURFACE_DESTROY	0x0103
+
+/* Input channel — compositor → session */
+#define BUS_MSG_KEY		0x0200
+#define BUS_MSG_POINTER		0x0201
+#define BUS_MSG_ENTER		0x0202
+#define BUS_MSG_LEAVE		0x0203
+
+/* Clipboard channel — bidirectional, policy-gated */
+#define BUS_MSG_CLIP_OFFER	0x0300
+#define BUS_MSG_CLIP_REQUEST	0x0301
+#define BUS_MSG_CLIP_DATA	0x0302
+#define BUS_MSG_CLIP_DENY	0x0303
+
+/* --- Pixel formats ------------------------------------------------------- */
+
+#define BUS_FMT_ARGB8888	1
+#define BUS_FMT_XRGB8888	2
+
+/* --- Clipboard MIME type enums (no strings) ------------------------------ */
+
+#define BUS_MIME_TEXT_PLAIN	1
+#define BUS_MIME_TEXT_UTF8	2
+#define BUS_MIME_IMAGE_PNG	3
+
+/* --- Key/pointer state --------------------------------------------------- */
+
+#define BUS_KEY_PRESSED		1
+#define BUS_KEY_RELEASED	0
+#define BUS_BTN_PRESSED		1
+#define BUS_BTN_RELEASED	0
+
+/* --- Endian magic -------------------------------------------------------- */
+
+#define BUS_ENDIAN_MAGIC	0x0102030405060708ULL
+
+/* --- Message header ------------------------------------------------------ */
+
+/*
+ * Every message starts with this header.  Fixed size.
+ * Total message size is sizeof(bus_hdr) + hdr.len bytes of payload,
+ * where payload is an array of uint64_t fields specific to the type.
+ */
+struct bus_hdr {
+	uint64_t	type;		/* BUS_MSG_* */
+	uint64_t	len;		/* payload length in bytes */
+	uint64_t	seq;		/* monotonic sequence number */
+};
+
+/* --- Message payloads ---------------------------------------------------- */
+
+/*
+ * Payloads are flat arrays of uint64_t.  Each struct below defines
+ * the payload layout for one message type.  All sizes are in bytes.
+ */
+
+/* BUS_MSG_HELLO: initiator → responder */
+struct bus_hello {
+	uint64_t	endian;		/* BUS_ENDIAN_MAGIC */
+	uint64_t	version_major;
+	uint64_t	version_minor;
+};
+
+/* BUS_MSG_HELLO_ACK: responder → initiator */
+struct bus_hello_ack {
+	uint64_t	endian;		/* BUS_ENDIAN_MAGIC */
+	uint64_t	version_major;
+	uint64_t	version_minor;
+	uint64_t	status;		/* 0 = ok, nonzero = error */
+};
+
+/* BUS_MSG_SURFACE_CREATE */
+struct bus_surface_create {
+	uint64_t	surface_id;
+	uint64_t	width;
+	uint64_t	height;
+	uint64_t	format;		/* BUS_FMT_* */
+};
+
+/* BUS_MSG_SURFACE_DAMAGE */
+struct bus_surface_damage {
+	uint64_t	surface_id;
+	uint64_t	x;
+	uint64_t	y;
+	uint64_t	w;
+	uint64_t	h;
+	uint64_t	buf_offset;	/* offset into shared region */
+	uint64_t	buf_len;	/* size in bytes */
+};
+
+/* BUS_MSG_SURFACE_RESIZE */
+struct bus_surface_resize {
+	uint64_t	surface_id;
+	uint64_t	width;
+	uint64_t	height;
+};
+
+/* BUS_MSG_SURFACE_DESTROY */
+struct bus_surface_destroy {
+	uint64_t	surface_id;
+};
+
+/* BUS_MSG_KEY */
+struct bus_key {
+	uint64_t	surface_id;
+	uint64_t	keycode;
+	uint64_t	state;		/* BUS_KEY_PRESSED/RELEASED */
+	uint64_t	mods;		/* modifier mask */
+};
+
+/* BUS_MSG_POINTER */
+struct bus_pointer {
+	uint64_t	surface_id;
+	uint64_t	x;
+	uint64_t	y;
+	uint64_t	button;
+	uint64_t	state;		/* BUS_BTN_PRESSED/RELEASED */
+};
+
+/* BUS_MSG_ENTER / BUS_MSG_LEAVE */
+struct bus_enter_leave {
+	uint64_t	surface_id;
+};
+
+/* BUS_MSG_CLIP_OFFER */
+struct bus_clip_offer {
+	uint64_t	mime_type;	/* BUS_MIME_* */
+};
+
+/* BUS_MSG_CLIP_REQUEST */
+struct bus_clip_request {
+	uint64_t	mime_type;	/* BUS_MIME_* */
+};
+
+/* BUS_MSG_CLIP_DATA */
+struct bus_clip_data {
+	uint64_t	mime_type;	/* BUS_MIME_* */
+	uint64_t	buf_offset;	/* offset into shared region */
+	uint64_t	buf_len;
+};
+
+/* BUS_MSG_CLIP_DENY */
+struct bus_clip_deny {
+	uint64_t	mime_type;	/* BUS_MIME_* */
+};
+
+/* --- Union for dispatch -------------------------------------------------- */
+
+struct bus_msg {
+	struct bus_hdr	hdr;
+	union {
+		struct bus_hello		hello;
+		struct bus_hello_ack		hello_ack;
+		struct bus_surface_create	surface_create;
+		struct bus_surface_damage	surface_damage;
+		struct bus_surface_resize	surface_resize;
+		struct bus_surface_destroy	surface_destroy;
+		struct bus_key			key;
+		struct bus_pointer		pointer;
+		struct bus_enter_leave		enter_leave;
+		struct bus_clip_offer		clip_offer;
+		struct bus_clip_request		clip_request;
+		struct bus_clip_data		clip_data;
+		struct bus_clip_deny		clip_deny;
+	} u;
+};
+
+/* Compile-time check: union must hold the largest payload. */
+_Static_assert(sizeof(((struct bus_msg *)0)->u) >=
+    sizeof(struct bus_surface_damage),
+    "bus_msg union too small for largest payload");
+
+/* --- Validation ---------------------------------------------------------- */
+
+/*
+ * Returns 0 if the header is valid, -1 otherwise.
+ * Checks: known type, len matches expected payload size, len not
+ * exceeding max_len (to prevent controlled allocation).
+ */
+int	bus_msg_validate(const struct bus_hdr *hdr, uint64_t max_len);
+
+/*
+ * Returns the expected payload length in bytes for a given message
+ * type.  Returns 0 and sets *valid to 0 for unknown types.
+ * If valid is NULL, it is not set.
+ */
+uint64_t	bus_msg_payload_len(uint64_t type, int *valid);
+
+/*
+ * Returns a static string name for a message type, or "UNKNOWN".
+ */
+const char	*bus_msg_type_name(uint64_t type);
+
+#endif /* _BUS_MSG_H_ */

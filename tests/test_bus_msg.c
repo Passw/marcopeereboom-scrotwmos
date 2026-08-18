@@ -1,0 +1,285 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_bus_msg — unit tests for bus message validation and helpers.
+ *
+ * Exit 0 on success, non-zero on failure.  Prints one line per test.
+ */
+
+#include "bus/bus_msg.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int	failures;
+static int	tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else {							\
+		fprintf(stderr, "  ok: %s\n", (name));			\
+	}								\
+} while (0)
+
+/* --- payload_len tests --------------------------------------------------- */
+
+static void
+test_payload_len(void)
+{
+	int	valid;
+
+	CHECK(bus_msg_payload_len(BUS_MSG_HELLO, NULL) ==
+	    sizeof(struct bus_hello),
+	    "payload_len HELLO");
+	CHECK(bus_msg_payload_len(BUS_MSG_HELLO_ACK, NULL) ==
+	    sizeof(struct bus_hello_ack),
+	    "payload_len HELLO_ACK");
+
+	valid = -1;
+	CHECK(bus_msg_payload_len(BUS_MSG_PING, &valid) == 0 && valid == 1,
+	    "payload_len PING (valid)");
+	CHECK(bus_msg_payload_len(BUS_MSG_PONG, NULL) == 0,
+	    "payload_len PONG");
+	CHECK(bus_msg_payload_len(BUS_MSG_SHUTDOWN, NULL) == 0,
+	    "payload_len SHUTDOWN");
+	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_CREATE, NULL) ==
+	    sizeof(struct bus_surface_create),
+	    "payload_len SURFACE_CREATE");
+	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_DAMAGE, NULL) ==
+	    sizeof(struct bus_surface_damage),
+	    "payload_len SURFACE_DAMAGE");
+	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_RESIZE, NULL) ==
+	    sizeof(struct bus_surface_resize),
+	    "payload_len SURFACE_RESIZE");
+	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_DESTROY, NULL) ==
+	    sizeof(struct bus_surface_destroy),
+	    "payload_len SURFACE_DESTROY");
+	CHECK(bus_msg_payload_len(BUS_MSG_KEY, NULL) ==
+	    sizeof(struct bus_key),
+	    "payload_len KEY");
+	CHECK(bus_msg_payload_len(BUS_MSG_POINTER, NULL) ==
+	    sizeof(struct bus_pointer),
+	    "payload_len POINTER");
+	CHECK(bus_msg_payload_len(BUS_MSG_ENTER, NULL) ==
+	    sizeof(struct bus_enter_leave),
+	    "payload_len ENTER");
+	CHECK(bus_msg_payload_len(BUS_MSG_LEAVE, NULL) ==
+	    sizeof(struct bus_enter_leave),
+	    "payload_len LEAVE");
+	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_OFFER, NULL) ==
+	    sizeof(struct bus_clip_offer),
+	    "payload_len CLIP_OFFER");
+	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_REQUEST, NULL) ==
+	    sizeof(struct bus_clip_request),
+	    "payload_len CLIP_REQUEST");
+	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_DATA, NULL) ==
+	    sizeof(struct bus_clip_data),
+	    "payload_len CLIP_DATA");
+	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_DENY, NULL) ==
+	    sizeof(struct bus_clip_deny),
+	    "payload_len CLIP_DENY");
+
+	/* Unknown type returns 0 with valid == 0. */
+	valid = -1;
+	CHECK(bus_msg_payload_len(0, &valid) == 0 && valid == 0,
+	    "payload_len unknown type 0");
+	valid = -1;
+	CHECK(bus_msg_payload_len(0xDEAD, &valid) == 0 && valid == 0,
+	    "payload_len unknown type 0xDEAD");
+	valid = -1;
+	CHECK(bus_msg_payload_len(UINT64_MAX, &valid) == 0 && valid == 0,
+	    "payload_len unknown type UINT64_MAX");
+}
+
+/* --- type_name tests ----------------------------------------------------- */
+
+static void
+test_type_name(void)
+{
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_HELLO), "HELLO") == 0,
+	    "type_name HELLO");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_DAMAGE),
+	    "SURFACE_DAMAGE") == 0,
+	    "type_name SURFACE_DAMAGE");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_CLIP_DENY), "CLIP_DENY") == 0,
+	    "type_name CLIP_DENY");
+	CHECK(strcmp(bus_msg_type_name(0xDEAD), "UNKNOWN") == 0,
+	    "type_name unknown");
+}
+
+/* --- validate tests ------------------------------------------------------ */
+
+static void
+test_validate(void)
+{
+	struct bus_hdr	hdr;
+
+	/* Valid HELLO. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_HELLO;
+	hdr.len = sizeof(struct bus_hello);
+	hdr.seq = 1;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	    "validate valid HELLO");
+
+	/* Valid PING (zero-length payload). */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_PING;
+	hdr.len = 0;
+	hdr.seq = 2;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	    "validate valid PING");
+
+	/* Wrong payload length. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_HELLO;
+	hdr.len = 1;	/* wrong */
+	hdr.seq = 3;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	    "validate wrong len HELLO");
+
+	/* Zero len for a message that needs payload. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_KEY;
+	hdr.len = 0;
+	hdr.seq = 4;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	    "validate zero len KEY");
+
+	/* Unknown type. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = 0xDEAD;
+	hdr.len = 0;
+	hdr.seq = 5;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	    "validate unknown type");
+
+	/* Payload exceeds max_len. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_SURFACE_DAMAGE;
+	hdr.len = sizeof(struct bus_surface_damage);
+	hdr.seq = 6;
+	CHECK(bus_msg_validate(&hdr, 1) == -1,
+	    "validate exceeds max_len");
+
+	/* NULL header. */
+	CHECK(bus_msg_validate(NULL, 64 * 1024) == -1,
+	    "validate NULL hdr");
+
+	/* Valid SURFACE_DAMAGE. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_SURFACE_DAMAGE;
+	hdr.len = sizeof(struct bus_surface_damage);
+	hdr.seq = 7;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	    "validate valid SURFACE_DAMAGE");
+
+	/* Non-zero len for PING (should fail — PING has 0-len payload). */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_PING;
+	hdr.len = 8;
+	hdr.seq = 8;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	    "validate PING with payload");
+}
+
+/* --- struct size / alignment sanity -------------------------------------- */
+
+static void
+test_struct_sanity(void)
+{
+	/* All payload fields are uint64_t, so sizes must be multiples of 8. */
+	CHECK(sizeof(struct bus_hello) % 8 == 0,
+	    "sizeof bus_hello aligned");
+	CHECK(sizeof(struct bus_hello_ack) % 8 == 0,
+	    "sizeof bus_hello_ack aligned");
+	CHECK(sizeof(struct bus_surface_create) % 8 == 0,
+	    "sizeof bus_surface_create aligned");
+	CHECK(sizeof(struct bus_surface_damage) % 8 == 0,
+	    "sizeof bus_surface_damage aligned");
+	CHECK(sizeof(struct bus_surface_resize) % 8 == 0,
+	    "sizeof bus_surface_resize aligned");
+	CHECK(sizeof(struct bus_surface_destroy) % 8 == 0,
+	    "sizeof bus_surface_destroy aligned");
+	CHECK(sizeof(struct bus_key) % 8 == 0,
+	    "sizeof bus_key aligned");
+	CHECK(sizeof(struct bus_pointer) % 8 == 0,
+	    "sizeof bus_pointer aligned");
+	CHECK(sizeof(struct bus_enter_leave) % 8 == 0,
+	    "sizeof bus_enter_leave aligned");
+	CHECK(sizeof(struct bus_clip_offer) % 8 == 0,
+	    "sizeof bus_clip_offer aligned");
+	CHECK(sizeof(struct bus_clip_request) % 8 == 0,
+	    "sizeof bus_clip_request aligned");
+	CHECK(sizeof(struct bus_clip_data) % 8 == 0,
+	    "sizeof bus_clip_data aligned");
+	CHECK(sizeof(struct bus_clip_deny) % 8 == 0,
+	    "sizeof bus_clip_deny aligned");
+
+	/* Header is exactly 3 uint64_t. */
+	CHECK(sizeof(struct bus_hdr) == 24,
+	    "sizeof bus_hdr == 24");
+
+	/* Endian magic is self-describing. */
+	CHECK(BUS_ENDIAN_MAGIC == 0x0102030405060708ULL,
+	    "endian magic value");
+}
+
+/* --- bus_msg union coverage ---------------------------------------------- */
+
+static void
+test_msg_union(void)
+{
+	struct bus_msg	msg;
+
+	/* Verify the union + header is a flat, memset-able blob. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
+	msg.hdr.len = sizeof(struct bus_surface_create);
+	msg.hdr.seq = 42;
+	msg.u.surface_create.surface_id = 1;
+	msg.u.surface_create.width = 1920;
+	msg.u.surface_create.height = 1080;
+	msg.u.surface_create.format = BUS_FMT_ARGB8888;
+
+	CHECK(msg.hdr.type == BUS_MSG_SURFACE_CREATE,
+	    "msg union type preserved");
+	CHECK(msg.u.surface_create.width == 1920,
+	    "msg union field preserved");
+	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
+	    "msg union validates");
+}
+
+int
+main(void)
+{
+	fprintf(stderr, "--- test_bus_msg ---\n");
+
+	test_payload_len();
+	test_type_name();
+	test_validate();
+	test_struct_sanity();
+	test_msg_union();
+
+	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
+
+	return (failures > 0 ? 1 : 0);
+}
