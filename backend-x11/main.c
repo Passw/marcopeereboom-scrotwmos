@@ -220,7 +220,7 @@ enum {
 };
 
 struct cursors {
-	char		*name;		/* Name used by Xcursor. */
+	const char	*name;		/* Name used by Xcursor. */
 	uint8_t		cf_char;	/* cursorfont index. */
 	xcb_cursor_t	cid;
 } cursors[XC_MAX] = {
@@ -3025,9 +3025,10 @@ reapply_quirks(struct swm_win *win)
 	struct swm_quirk	*qp;
 	char			*class, *instance, *name;
 
-	class = X11_WIN(win)->ch.class_name ? X11_WIN(win)->ch.class_name : "";
+	class = X11_WIN(win)->ch.class_name ?
+	    X11_WIN(win)->ch.class_name : (char *)"";
 	instance = X11_WIN(win)->ch.instance_name ?
-	    X11_WIN(win)->ch.instance_name : "";
+	    X11_WIN(win)->ch.instance_name : (char *)"";
 	name = get_win_name(X11_WIN(win)->id);
 	win->quirks = 0;
 	TAILQ_FOREACH(qp, &quirks, entry) {

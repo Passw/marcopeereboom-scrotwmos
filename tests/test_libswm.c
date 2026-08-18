@@ -26,8 +26,8 @@
  * Run:   ./test_libswm
  */
 
-#include "swm.h"
-#include "swm_internal.h"
+#include "libswm/swm.h"
+#include "libswm/swm_internal.h"
 
 #include <assert.h>
 #include <stdio.h>

@@ -29,7 +29,7 @@
  * Pure logic — no I/O, no platform calls.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 /* Is win on the free (root) workspace? */
 bool

@@ -107,7 +107,7 @@ get_setup(void)
 	int	 errcode = xcb_connection_has_error(conn);
 #ifdef XCB_CONN_ERROR
 	/* libxcb >= 1.8 */
-	char	*s;
+	const char	*s;
 	switch (errcode) {
 	case XCB_CONN_ERROR:
 		s = "Socket, pipe or other stream error.";

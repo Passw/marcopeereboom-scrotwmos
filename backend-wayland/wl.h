@@ -19,7 +19,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 #include <getopt.h>
 #include <signal.h>

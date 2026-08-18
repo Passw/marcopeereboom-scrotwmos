@@ -36,7 +36,7 @@
  * dispatch table compiles.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 #include <ctype.h>	/* isspace */
 #include <math.h>	/* isnan, strtof */
@@ -167,21 +167,9 @@ extern void			plain_stacker(struct swm_workspace *);
 extern void			fancy_stacker(struct swm_workspace *);
 
 /*
- * Backend-provided config handlers.  These stay in the backend because
- * they make XCB calls (color allocation, screen/region creation) or do
- * fork/exec.  Declared here so the configopt[] dispatch table compiles.
+ * Backend-provided config handlers.  Prototypes now in swm_internal.h
+ * so both callers and implementors see them.
  */
-extern int	setconfcolor(uint8_t, const char *, const char *, int, char **);
-extern int	setconfcolorlist(uint8_t, const char *, const char *, int,
-		    char **);
-extern int	setconfregion(uint8_t, const char *, const char *, int,
-		    char **);
-extern int	setautorun(uint8_t, const char *, const char *, int, char **);
-extern int	setlayout(uint8_t, const char *, const char *, int, char **);
-extern int	setkeymapping(uint8_t, const char *, const char *, int,
-		    char **);
-extern int	setconfcancelkey(uint8_t, const char *, const char *, int,
-		    char **);
 
 /* --- Spawn infrastructure ------------------------------------------------ */
 
@@ -430,7 +418,7 @@ setspawn(const char *name, const char *args, unsigned int flags)
 /* --- Spawn flag parser --------------------------------------------------- */
 
 static struct spawn_flag {
-	char		*name;
+	const char	*name;
 	unsigned int	 mask;
 } spawnflags[] = {
 	{"none",		0},
@@ -488,7 +476,7 @@ parse_spawn_flags(const char *str, uint32_t *flags, char **emsg)
 /* --- Focus type parser --------------------------------------------------- */
 
 static struct focus_type {
-	char		*name;
+	const char	*name;
 	unsigned int	 mask;
 } focustypes[] = {
 	{"startup",		SWM_FOCUS_TYPE_STARTUP},
@@ -552,7 +540,7 @@ parse_focus_types(const char *str, uint32_t *ftypes, char **emsg)
 /* --- Workspace indicator parser ------------------------------------------ */
 
 static struct wsi_flag {
-	char		*name;
+	const char	*name;
 	uint32_t	 mask;
 } wsiflags[] = {
 	{"listcurrent",		SWM_WSI_LISTCURRENT},
@@ -1509,7 +1497,7 @@ setconfspawnflags(uint8_t asop, const char *selector, const char *value,
  *
  * Config syntax:  wayland_setenv = GDK_DPI_SCALE=1.5
  */
-int
+static int
 setconfenv(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {

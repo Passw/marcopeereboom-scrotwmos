@@ -17,13 +17,10 @@
 
 CC ?= cc
 CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -I../libswm
-
-# Tighter flags for bus tests.
-BUS_CFLAGS = $(CFLAGS) -I..
-BUS_CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-BUS_CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-BUS_CFLAGS += -Wno-unused-parameter
+CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
+CFLAGS += -Wno-unused-parameter
+CFLAGS += -I..
 
 WL_CFLAGS = $(shell pkg-config --cflags wayland-client 2>/dev/null)
 WL_LIBS = $(shell pkg-config --libs wayland-client 2>/dev/null)
@@ -40,10 +37,10 @@ test_libswm: test_libswm.c stubs.c $(LIBSWM)
 	$(CC) $(CFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
 
 test_bus_msg: test_bus_msg.c $(LIBBUS)
-	$(CC) $(BUS_CFLAGS) -o $@ test_bus_msg.c -L../bus -lbus
+	$(CC) $(CFLAGS) -o $@ test_bus_msg.c -L../bus -lbus
 
 test_bus_conn: test_bus_conn.c $(LIBBUS)
-	$(CC) $(BUS_CFLAGS) -o $@ test_bus_conn.c -L../bus -lbus
+	$(CC) $(CFLAGS) -o $@ test_bus_conn.c -L../bus -lbus
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml

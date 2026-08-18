@@ -22,8 +22,8 @@
  * These stubs satisfy the linker for test builds.
  */
 
-#include "swm.h"
-#include "swm_internal.h"
+#include "libswm/swm.h"
+#include "libswm/swm_internal.h"
 
 /* Global context pointer (normally in backend main.c). */
 struct swm_ctx	*ctx;

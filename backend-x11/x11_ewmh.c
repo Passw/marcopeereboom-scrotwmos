@@ -117,7 +117,7 @@ static void	ewmh_update_desktop_viewports(struct swm_screen *);
 #define EWMH_WINDOW_TYPE_COUNT		(14)
 
 struct ewmh_window_type {
-	char		*name;
+	const char	*name;
 	int		id;
 	uint32_t	flag;
 };

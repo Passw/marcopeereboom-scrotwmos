@@ -31,7 +31,7 @@
  * Internal header for libswm.  Backend code should not include this.
  */
 
-#include "swm.h"
+#include "libswm/swm.h"
 
 #include <err.h>
 #include <regex.h>
@@ -46,8 +46,8 @@
 #include <sys/queue.h>
 #include <sys/tree.h>
 #else
-#include "compat/queue.h"
-#include "compat/tree.h"
+#include "libswm/compat/queue.h"
+#include "libswm/compat/tree.h"
 #endif
 
 /* STAILQ compat for OpenBSD (has SIMPLEQ, not STAILQ). */
@@ -333,7 +333,7 @@ TAILQ_HEAD(spawn_list, spawn_prog);
 /* --- Config option ------------------------------------------------------- */
 
 struct config_option {
-	char	*name;
+	const char	*name;
 	int	(*func)(uint8_t, const char *, const char *, int, char **);
 	int	flags;
 };
@@ -398,14 +398,14 @@ struct swm_action {
 /* --- Window type name table ---------------------------------------------- */
 
 struct swm_window_type {
-	char		*name;
+	const char	*name;
 	uint32_t	flag;
 };
 
 /* --- Layout -------------------------------------------------------------- */
 
 struct swm_layout {
-	char		*name;
+	const char	*name;
 	void		(*l_stack)(struct swm_workspace *,
 			    struct swm_geometry *);
 	void		(*l_config)(struct swm_workspace *, int);
@@ -776,5 +776,31 @@ extern const int			configopt_count;
 
 int		conf_load(const char *);
 char		*scan_config(void);
+
+/*
+ * Backend-provided callbacks.  Each backend (x11, wayland, web) and
+ * test stubs must implement these.  Prototypes here so both callers
+ * (config.c, keybind.c) and implementors compile with
+ * -Wmissing-prototypes.
+ */
+uint32_t	get_string_keysym(const char *);
+int		setconfcolor(uint8_t, const char *, const char *, int,
+		    char **);
+int		setconfcolorlist(uint8_t, const char *, const char *, int,
+		    char **);
+int		setconfregion(uint8_t, const char *, const char *, int,
+		    char **);
+int		setautorun(uint8_t, const char *, const char *, int,
+		    char **);
+int		setlayout(uint8_t, const char *, const char *, int,
+		    char **);
+int		setkeymapping(uint8_t, const char *, const char *, int,
+		    char **);
+int		setconfcancelkey(uint8_t, const char *, const char *, int,
+		    char **);
+
+/* layout.c stacker functions — used as function pointers in layouts[]. */
+void		fancy_stacker(struct swm_workspace *);
+void		plain_stacker(struct swm_workspace *);
 
 #endif /* _SWM_INTERNAL_H_ */

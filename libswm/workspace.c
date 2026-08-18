@@ -34,7 +34,7 @@
  * glue layer (swm.c / backend) once the ops interface is complete.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 /* --- RB tree ------------------------------------------------------------- */
 

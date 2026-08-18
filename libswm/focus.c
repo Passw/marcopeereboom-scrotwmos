@@ -32,7 +32,7 @@
  * set_input_focus / draw_frame / etc.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 /* --- Focus queries ------------------------------------------------------- */
 

@@ -1,6 +1,9 @@
 CC ?=		cc
 CFLAGS +=	-Wall -Wextra -Werror
-CFLAGS +=	-I../libswm
+CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes
+CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
+CFLAGS +=	-Wno-unused-parameter
+CFLAGS +=	-I..
 LDFLAGS +=	-L../libswm
 LDLIBS +=	-lswm -lwebsockets -lutil
 

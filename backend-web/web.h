@@ -17,7 +17,7 @@
 #ifndef _WEB_H_
 #define _WEB_H_
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>

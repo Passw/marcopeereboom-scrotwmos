@@ -897,7 +897,7 @@ focus_region(struct swm_region *r)
 }
 
 /* Try to set window region based on coords or window center. */
-void
+static void
 regionize(struct swm_win *win, int x, int y)
 {
 	struct swm_region *r, *r_orig;
@@ -952,7 +952,7 @@ regionize(struct swm_win *win, int x, int y)
 	}
 }
 
-void
+static void
 unsnap_win(struct swm_win *win, bool inplace)
 {
 	uint32_t	newf;

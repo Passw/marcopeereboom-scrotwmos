@@ -29,7 +29,7 @@
  * Pure geometry computation.  No I/O, no platform calls.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 /* Globals — will be replaced by ctx->cfg.* once context is threaded. */
 /* temporary until full context threading */

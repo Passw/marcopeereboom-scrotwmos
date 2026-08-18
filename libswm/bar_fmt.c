@@ -32,7 +32,7 @@
  * that turn the formatted string into pixels remain in the backend.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 #include <strings.h>	/* strlcat, strlcpy */
 
@@ -284,7 +284,7 @@ bar_workspace_indicator(char *s, size_t sz, struct swm_region *r)
 				mark = workspace_mark_empty;
 				suffix = workspace_mark_empty_suffix;
 			} else if (!collapse) {
-				mark = " ";
+				mark = (char *)" ";  /* not modified */
 				suffix = NULL;
 			} else {
 				mark = NULL;
@@ -451,8 +451,11 @@ bar_fmt_expand(char *fmtexp, size_t sz)
 	strlcpy(fmtexp, fmt, sz);
 	/* finally pass the string through strftime(3) */
 #ifndef SWM_DENY_CLOCK_FORMAT
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
 	if ((len = strftime(fmtexp, sz, fmt, &tm)) == 0)
 		warnx("format too long");
+#pragma GCC diagnostic pop
 	fmtexp[len] = '\0';
 #endif
 }

@@ -37,7 +37,7 @@
  * layout_order_count globals.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 /*
  * swm_debug and time_started are defined in layout.c (which uses them

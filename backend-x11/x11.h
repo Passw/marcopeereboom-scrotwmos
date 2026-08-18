@@ -36,7 +36,7 @@
  * are interchangeable via C guaranteed initial-member layout.
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 #include <signal.h>
 #include <unistd.h>
@@ -299,7 +299,7 @@ enum {
 };
 
 struct ewmh_hint {
-	char		*name;
+	const char	*name;
 	xcb_atom_t	atom;
 };
 

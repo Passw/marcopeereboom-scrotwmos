@@ -24,8 +24,8 @@
 
 #include <strings.h>
 
-#include "swm.h"
-#include "swm_internal.h"
+#include "libswm/swm.h"
+#include "libswm/swm_internal.h"
 
 /*
  * Keysym resolution for the web backend.

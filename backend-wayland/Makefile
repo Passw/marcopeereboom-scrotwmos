@@ -1,5 +1,8 @@
 SCANNER	= wayland-scanner
-CFLAGS	= -Wall -Wextra -Werror -I../libswm -I. \
+CFLAGS	= -Wall -Wextra -Werror -I.. -I. \
+	  -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
+	  -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings \
+	  -Wno-unused-parameter \
 	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
 BUILDVERSION :=	$(shell cd .. && git rev-parse HEAD 2>/dev/null)

@@ -28,7 +28,10 @@
 CC ?= cc
 AR ?= ar
 CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -I.
+CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
+CFLAGS += -Wno-unused-parameter
+CFLAGS += -I..
 
 SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c bar_fmt.c
 OBJS = $(SRCS:.c=.o)
@@ -44,9 +47,9 @@ $(LIB): $(OBJS)
 
 check-headers:
 	@echo "Checking swm.h compiles standalone..."
-	@echo '#include "swm.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
+	@echo '#include "libswm/swm.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
 	@echo "Checking swm_internal.h compiles standalone..."
-	@echo '#include "swm_internal.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
+	@echo '#include "libswm/swm_internal.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
 	@echo "Headers OK."
 
 clean:

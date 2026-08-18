@@ -32,7 +32,7 @@
  * Modifier masks use SWM_MOD_* constants (same numeric values as XCB).
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 /* --- Globals ------------------------------------------------------------- */
 
@@ -288,8 +288,7 @@ update_modkey(uint16_t mod)
  * which the backend provides.
  */
 
-/* get_string_keysym is backend-provided; will become an ops callback */
-extern uint32_t		get_string_keysym(const char *);
+/* get_string_keysym — prototype now in swm_internal.h */
 
 int
 parsebinding(const char *bindstr, uint16_t *mod, enum swm_binding_type *type,
@@ -401,7 +400,10 @@ setconfbinding(uint8_t asop, const char *selector, const char *value, int flags,
 	for (aid = 0; aid < FN_INVALID; aid++) {
 		/* Special handling for actions with a number e.g. "ws_%d". */
 		if (strstr(actions[aid].name, "%d")) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
 			if (sscanf(selector, actions[aid].name, &num) == 1) {
+#pragma GCC diagnostic pop
 				DNPRINTF(SWM_D_KEY, "%s: match action\n",
 				    selector);
 				if (num < 1) {

@@ -29,7 +29,7 @@
  * Pure logic — no I/O, no platform calls (POSIX regex only).
  */
 
-#include "swm_internal.h"
+#include "libswm/swm_internal.h"
 
 struct swm_quirk_list	quirks = TAILQ_HEAD_INITIALIZER(quirks);
 
@@ -393,7 +393,7 @@ setconfquirk(uint8_t asop, const char *selector, const char *value, int flags,
 		instance = class + strlen(class) + 1;
 		unescape_selector(instance);
 	} else {
-		instance = ".*";
+		instance = (char *)".*";  /* default; never modified */
 	}
 
 	/* Name */
@@ -401,7 +401,7 @@ setconfquirk(uint8_t asop, const char *selector, const char *value, int flags,
 		name = instance + strlen(instance) + 1;
 		unescape_selector(name);
 	} else {
-		name = ".*";
+		name = (char *)".*";  /* default; never modified */
 	}
 
 	/* Type */
