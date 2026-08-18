@@ -40,7 +40,7 @@ SESSION_TESTS = $(B)/test_session
 ISOLATION_TESTS = $(B)/test_isolation
 
 # Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
-NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier
+NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app
 
 all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
 
@@ -64,6 +64,9 @@ $(B)/test_ns_security: test_ns_security.c $(LIBSESSION) | $(B)
 
 $(B)/ns_verifier: ns_verifier.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
+
+$(B)/test_launch_app: test_launch_app.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/session -lsession
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 $(B)/xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)

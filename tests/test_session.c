@@ -308,13 +308,15 @@ test_validate_max_mounts(void)
 {
 	struct session_config	cfg;
 	int			i;
+	char			dsts[SESSION_MOUNTS_MAX][16];
 
 	TEST(validate_max_mounts);
 	default_config(&cfg);
 	cfg.nmounts = SESSION_MOUNTS_MAX;
 	for (i = 0; i < SESSION_MOUNTS_MAX; i++) {
 		cfg.mounts[i].src = "/src";
-		cfg.mounts[i].dst = "/dst";
+		snprintf(dsts[i], sizeof(dsts[i]), "/dst%d", i);
+		cfg.mounts[i].dst = dsts[i];
 		cfg.mounts[i].flags = SESSION_MOUNT_RO;	/* 2 */
 	}
 	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,

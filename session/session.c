@@ -20,10 +20,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -47,6 +49,22 @@
 
 /* Polling interval for session_kill(), milliseconds. */
 #define KILL_POLL_STEP_MS	50
+
+const char *
+session_exit_str(int code)
+{
+	switch (code) {
+	case SESSION_EXIT_UNSHARE:	return ("unshare failed");
+	case SESSION_EXIT_FORK:		return ("double-fork failed");
+	case SESSION_EXIT_CHDIR:	return ("chdir failed in relay");
+	case SESSION_EXIT_ROOTFS:	return ("rootfs/mount setup failed");
+	case SESSION_EXIT_CAPS:		return ("capability drop failed");
+	case SESSION_EXIT_FDSETUP:	return ("fd string format failed");
+	case SESSION_EXIT_SETID:	return ("setuid/setgid failed");
+	case SESSION_EXIT_EXEC:		return ("execve failed");
+	default:			return (NULL);
+	}
+}
 
 /* Static /dev nodes to create. */
 static const struct {
@@ -118,10 +136,15 @@ do_pivot_root(const char *new_root, const char *put_old)
 
 /*
  * Set up a minimal /dev with static nodes.  Called after pivot_root.
+ *
+ * Provides the POSIX device floor expected by everything from shells
+ * to browsers: null, zero, full, random, urandom, tty, ptys, shm,
+ * and the /proc/self/fd convenience symlinks.
  */
 static int
 setup_dev(void)
 {
+	mode_t	old_umask;
 	size_t	i;
 	char	path[SESSION_PATH_MAX];
 
@@ -134,14 +157,23 @@ setup_dev(void)
 	    "mode=0755,size=512k") != 0)
 		return (-1);
 
+	/* mknod honours umask; clear it so 0666 stays 0666. */
+	old_umask = umask(0);
+
 	for (i = 0; i < NDEVNODES; i++) {
 		if (snprintf_safe(path, sizeof(path), "/dev/%s",
-		    devnodes[i].name) != 0)
+		    devnodes[i].name) != 0) {
+			(void)umask(old_umask);
 			return (-1);
+		}
 		if (mknod(path, devnodes[i].mode,
-		    makedev(devnodes[i].major, devnodes[i].minor)) != 0)
+		    makedev(devnodes[i].major, devnodes[i].minor)) != 0) {
+			(void)umask(old_umask);
 			return (-1);
+		}
 	}
+
+	(void)umask(old_umask);
 
 	/* /dev/pts for ptys. */
 	if (mkdir("/dev/pts", 0755) != 0)
@@ -152,6 +184,23 @@ setup_dev(void)
 
 	/* Symlink /dev/ptmx -> /dev/pts/ptmx. */
 	if (symlink("pts/ptmx", "/dev/ptmx") != 0)
+		return (-1);
+
+	/* /dev/shm for POSIX shared memory (tmux, browsers, etc.). */
+	if (mkdir("/dev/shm", 01777) != 0)
+		return (-1);
+	if (mount("tmpfs", "/dev/shm", "tmpfs",
+	    MS_NOSUID | MS_NODEV, "size=64m") != 0)
+		return (-1);
+
+	/* /proc/self/fd convenience symlinks. */
+	if (symlink("/proc/self/fd", "/dev/fd") != 0)
+		return (-1);
+	if (symlink("/proc/self/fd/0", "/dev/stdin") != 0)
+		return (-1);
+	if (symlink("/proc/self/fd/1", "/dev/stdout") != 0)
+		return (-1);
+	if (symlink("/proc/self/fd/2", "/dev/stderr") != 0)
 		return (-1);
 
 	return (0);
@@ -201,8 +250,54 @@ setup_gpu(void)
 }
 
 /*
+ * Create mount point at dst.  For directories, create the full path.
+ * For non-directories (files, sockets, device nodes), create parent
+ * directories and touch an empty file at dst.
+ */
+static int
+create_mountpoint(const char *src, const char *dst)
+{
+	struct stat	 st;
+	char		*slash;
+	int		 fd;
+	char		 parent[SESSION_PATH_MAX];
+
+	if (stat(src, &st) != 0)
+		return (-1);
+
+	if (S_ISDIR(st.st_mode))
+		return (mkdirp(dst, 0755));
+
+	/* Non-directory: create parent dirs, then touch a file. */
+	if (strlen(dst) >= sizeof(parent))
+		return (-1);
+	memcpy(parent, dst, strlen(dst) + 1);
+	slash = strrchr(parent, '/');
+	if (slash != NULL && slash != parent) {
+		*slash = '\0';
+		if (mkdirp(parent, 0755) != 0)
+			return (-1);
+	}
+
+	fd = open(dst, O_CREAT | O_WRONLY, 0600);
+	if (fd < 0)
+		return (-1);
+	(void)close(fd);
+
+	return (0);
+}
+
+/*
  * Apply user-specified bind mounts.
  * Called BEFORE umount of old root — src paths via OLD_ROOT.
+ *
+ * Note: mount(2) follows symlinks in the destination path.  The
+ * reserved-path check in mount_dst_reserved() operates on the
+ * literal string, not the resolved path.  A symlink in the rootfs
+ * (e.g. /safe -> /proc) could bypass the check.  This is safe as
+ * long as the rootfs is trusted (admin-controlled host / or a
+ * signed image).  Proper rootfs support should resolve symlinks
+ * before the reserved check.
  */
 static int
 setup_mounts(const struct session_mount *mounts, int nmounts)
@@ -216,7 +311,7 @@ setup_mounts(const struct session_mount *mounts, int nmounts)
 		    mounts[i].src) != 0)
 			return (-1);
 
-		if (mkdirp(mounts[i].dst, 0755) != 0)
+		if (create_mountpoint(src, mounts[i].dst) != 0)
 			return (-1);
 
 		if (mount(src, mounts[i].dst, NULL, MS_BIND, NULL) != 0)
@@ -241,25 +336,66 @@ setup_mounts(const struct session_mount *mounts, int nmounts)
 /*
  * Returns 1 if dst is a reserved mount destination that could
  * shadow critical filesystems or reach the host via old root.
+ *
+ * Two classes:
+ *   Sealed: block exact match AND children.  Mounting into
+ *           /proc or /dev could shadow security-critical paths.
+ *   Exact: block only the exact path.  /tmp is a tmpfs that
+ *          user mounts are expected to populate (Wayland
+ *          sockets, state files).
+ *
+ * Paths must be normalized (no double slashes, no trailing slash
+ * except root "/").
  */
 static int
 mount_dst_reserved(const char *dst)
 {
-	static const char	*reserved[] = {
-		"/", "/proc", "/dev", "/tmp", OLD_ROOT,
+	static const char	*sealed[] = {
+		"/", "/proc", "/dev", OLD_ROOT,
 	};
-	size_t			 i, len;
+	static const char	*exact[] = {
+		"/tmp",
+	};
+	const char		*p;
+	size_t			 dstlen, i, len;
 
-	/* Reject path traversal components. */
-	if (strstr(dst, "/..") != NULL)
+	/*
+	 * Reject non-normalized paths.  The kernel resolves /./proc
+	 * to /proc, so any dot-component or double-slash would bypass
+	 * the sealed-path string comparisons below.
+	 */
+	if (strstr(dst, "//") != NULL)
+		return (1);
+	dstlen = strlen(dst);
+	if (dstlen > 1 && dst[dstlen - 1] == '/')
 		return (1);
 
-	for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
-		if (strcmp(dst, reserved[i]) == 0)
+	/* Reject "." and ".." path components (not substrings). */
+	for (p = dst; *p != '\0'; ) {
+		if (*p == '/') {
+			p++;
+			if (p[0] == '.' &&
+			    (p[1] == '/' || p[1] == '\0'))
+				return (1);
+			if (p[0] == '.' && p[1] == '.' &&
+			    (p[2] == '/' || p[2] == '\0'))
+				return (1);
+		} else {
+			p++;
+		}
+	}
+
+	for (i = 0; i < sizeof(sealed) / sizeof(sealed[0]); i++) {
+		if (strcmp(dst, sealed[i]) == 0)
 			return (1);
-		len = strlen(reserved[i]);
-		if (len > 1 && strncmp(dst, reserved[i], len) == 0 &&
+		len = strlen(sealed[i]);
+		if (len > 1 && strncmp(dst, sealed[i], len) == 0 &&
 		    dst[len] == '/')
+			return (1);
+	}
+
+	for (i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
+		if (strcmp(dst, exact[i]) == 0)
 			return (1);
 	}
 
@@ -267,20 +403,21 @@ mount_dst_reserved(const char *dst)
 }
 
 /*
- * Drop all capabilities and prevent regaining them.
+ * Two-phase cap drop for identity change.
  *
- * 1. PR_SET_NO_NEW_PRIVS prevents privilege escalation via setuid/setgid
- *    binaries across execve.
- * 2. Clear ambient caps (Linux 4.3+) which survive execve.
- * 3. Clear effective, permitted, and inheritable capability sets via capset.
- * 4. Drop every capability from the bounding set via prctl.
+ * Phase 1: NO_NEW_PRIVS, clear ambient, drop bounding set.
+ * After this, setuid/setgid is still possible (CAP_SETUID and
+ * CAP_SETGID are in the effective set, which hasn't been zeroed).
+ *
+ * Phase 2: zero effective/permitted/inheritable via capset.
+ * After setuid from root to non-root, the kernel auto-clears
+ * the effective and permitted sets but NOT the inheritable set.
+ * The explicit capset zeroes all three as defense in depth.
  */
 static int
-drop_caps(void)
+drop_caps_phase1(void)
 {
-	struct __user_cap_header_struct	hdr;
-	struct __user_cap_data_struct	data[2];
-	int				cap;
+	int	cap;
 
 	/* Prevent privilege escalation across execve. */
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
@@ -298,6 +435,15 @@ drop_caps(void)
 	for (cap = 0; cap <= 63; cap++)
 		(void)prctl(PR_CAPBSET_DROP, (unsigned long)cap, 0, 0, 0);
 
+	return (0);
+}
+
+static int
+drop_caps_phase2(void)
+{
+	struct __user_cap_header_struct	hdr;
+	struct __user_cap_data_struct	data[2];
+
 	/* Clear effective, permitted, and inheritable sets. */
 	memset(&hdr, 0, sizeof(hdr));
 	memset(data, 0, sizeof(data));
@@ -310,12 +456,25 @@ drop_caps(void)
 }
 
 /*
+ * Drop all capabilities.  Combines phase 1 (bounding set) and
+ * phase 2 (effective/permitted/inheritable) in one call.
+ * Used when no identity change is needed between phases.
+ */
+static int
+drop_caps(void)
+{
+	if (drop_caps_phase1() != 0)
+		return (-1);
+	return (drop_caps_phase2());
+}
+
+/*
  * Validate mount entries in a session config.
  */
 static int
 validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 {
-	int	i;
+	int	i, j;
 
 	for (i = 0; i < cfg->nmounts; i++) {
 		if (cfg->mounts[i].src == NULL ||
@@ -325,11 +484,25 @@ validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 				    "mount[%d] src is empty", i);
 			return (-1);
 		}
+		if (cfg->mounts[i].src[0] != '/') {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "mount[%d] src must be absolute: %s",
+				    i, cfg->mounts[i].src);
+			return (-1);
+		}
 		if (cfg->mounts[i].dst == NULL ||
 		    cfg->mounts[i].dst[0] == '\0') {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
 				    "mount[%d] dst is empty", i);
+			return (-1);
+		}
+		if (cfg->mounts[i].dst[0] != '/') {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "mount[%d] dst must be absolute: %s",
+				    i, cfg->mounts[i].dst);
 			return (-1);
 		}
 		if (cfg->mounts[i].flags != SESSION_MOUNT_RW &&
@@ -346,6 +519,17 @@ validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 				    "mount[%d] dst is reserved: %s",
 				    i, cfg->mounts[i].dst);
 			return (-1);
+		}
+		/* Reject duplicate destinations (mount stacking). */
+		for (j = 0; j < i; j++) {
+			if (strcmp(cfg->mounts[i].dst,
+			    cfg->mounts[j].dst) == 0) {
+				if (errbuf != NULL)
+					snprintf(errbuf, errlen,
+					    "mount[%d] duplicate dst: %s",
+					    i, cfg->mounts[i].dst);
+				return (-1);
+			}
 		}
 	}
 
@@ -380,16 +564,43 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
-	if (cfg->socket_path == NULL || cfg->socket_path[0] == '\0') {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "socket_path is empty");
-		return (-1);
-	}
-
 	if (cfg->daemon_path == NULL || cfg->daemon_path[0] == '\0') {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "daemon_path is empty");
 		return (-1);
+	}
+
+	/*
+	 * Bus mode requires socket_path.  Custom mode (argv != NULL)
+	 * doesn't use it.
+	 */
+	if (cfg->argv == NULL) {
+		if (cfg->socket_path == NULL ||
+		    cfg->socket_path[0] == '\0') {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "socket_path is empty");
+			return (-1);
+		}
+	}
+
+	if (cfg->argv != NULL) {
+		int	ei;
+
+		if (cfg->nenvp < 0 || cfg->nenvp > SESSION_ENV_MAX) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "nenvp out of range: %d", cfg->nenvp);
+			return (-1);
+		}
+		for (ei = 0; ei < cfg->nenvp; ei++) {
+			if (cfg->envp[ei] == NULL) {
+				if (errbuf != NULL)
+					snprintf(errbuf, errlen,
+					    "envp[%d] is NULL", ei);
+				return (-1);
+			}
+		}
 	}
 
 	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_HOST) {
@@ -403,6 +614,17 @@ session_config_validate(const struct session_config *cfg,
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "nmounts out of range: %d",
 			    cfg->nmounts);
+		return (-1);
+	}
+
+	/*
+	 * Identity change: run_gid must be set when run_uid is set.
+	 * Leaving run_gid at 0 would keep gid root.
+	 */
+	if (cfg->run_uid != 0 && cfg->run_gid == 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "run_gid must be set when run_uid is set");
 		return (-1);
 	}
 
@@ -426,12 +648,15 @@ relay_signal(int sig)
 /*
  * Intermediate child: relay signals to the grandchild and
  * wait for it to exit.  Never returns.
+ *
+ * oldmask is the signal mask to restore after handlers are
+ * installed, closing the window between fork and handler setup.
  */
 static void __attribute__((__noreturn__))
-relay_and_exit(pid_t child)
+relay_and_exit(pid_t child, const sigset_t *oldmask)
 {
 	struct sigaction	sa;
-	int			status;
+	int			status, termsig;
 
 	relay_child_pid = child;
 	memset(&sa, 0, sizeof(sa));
@@ -445,24 +670,26 @@ relay_and_exit(pid_t child)
 	sigaction(SIGUSR1, &sa, NULL);
 	sigaction(SIGUSR2, &sa, NULL);
 
+	/* Handlers installed; restore signal mask. */
+	(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
+
 	for (;;) {
 		if (waitpid(child, &status, 0) < 0) {
 			if (errno == EINTR)
 				continue;
-			_exit(126);
+			_exit(SESSION_EXIT_FORK);
 		}
 		break;
 	}
 	if (WIFEXITED(status))
 		_exit(WEXITSTATUS(status));
 	if (WIFSIGNALED(status)) {
-		int	termsig = WTERMSIG(status);
-
+		termsig = WTERMSIG(status);
 		signal(termsig, SIG_DFL);
 		raise(termsig);
 		_exit(128 + termsig);
 	}
-	_exit(126);
+	_exit(SESSION_EXIT_FORK);
 }
 
 /*
@@ -489,12 +716,157 @@ close_fds_above(int start_fd)
 }
 
 /*
- * Set up the rootfs inside the namespace.  Called in the grandchild
- * after entering the new PID namespace.  Returns 0 on success.
+ * Writable mount paths exempt from the read-only remount.
+ * These are our own mounts (tmpfs, procfs, devpts), not host
+ * bind mounts.
  */
+static const char *rw_exempt[] = {
+	"/proc",
+	"/tmp",
+	"/dev",
+	"/dev/pts",
+	"/dev/shm",
+};
+#define N_RW_EXEMPT	(sizeof(rw_exempt) / sizeof(rw_exempt[0]))
+
+/* Limits for remount_recursive_ro mountinfo parsing. */
+#define MOUNTINFO_BUFSZ		65536
+#define MOUNTINFO_MAX		1024
+
+/*
+ * Remount all host bind mounts read-only by walking
+ * /proc/self/mountinfo.  Skips our own writable mounts
+ * (tmpfs, procfs, devpts) and user-specified RW bind mounts.
+ *
+ * A single MS_REMOUNT|MS_RDONLY|MS_BIND on "/" only affects the
+ * root mount itself — nested mounts from the recursive bind of
+ * the host rootfs keep their original read-write state.  Walking
+ * mountinfo and remounting each individually is the proven approach
+ * used by runc and bubblewrap.
+ *
+ * Must be called after /proc is mounted.
+ */
+static int
+remount_recursive_ro(const struct session_config *cfg)
+{
+	char	*mpoints[MOUNTINFO_MAX];
+	char	*line, *end, *p, *mp;
+	size_t	 i;
+	ssize_t	 r;
+	int	 fd, j, n, total, skip;
+	char	 buf[MOUNTINFO_BUFSZ];
+
+	fd = open("/proc/self/mountinfo", O_RDONLY);
+	if (fd < 0)
+		return (-1);
+
+	/* Read entire mountinfo; loop until EOF or buffer full. */
+	total = 0;
+	while (total < (int)sizeof(buf) - 1) {
+		r = read(fd, buf + total, sizeof(buf) - 1 - total);
+		if (r < 0) {
+			(void)close(fd);
+			return (-1);
+		}
+		if (r == 0)
+			break;
+		total += (int)r;
+	}
+	(void)close(fd);
+
+	if (total <= 0)
+		return (-1);
+
+	/* Detect truncation: mountinfo didn't fit in buffer. */
+	if (total == (int)sizeof(buf) - 1)
+		return (-1);
+	buf[total] = '\0';
+
+	/* Parse mount points from mountinfo. */
+	n = 0;
+	line = buf;
+	while (line != NULL && *line != '\0' && n < MOUNTINFO_MAX) {
+		end = strchr(line, '\n');
+		if (end != NULL)
+			*end = '\0';
+
+		/*
+		 * mountinfo format:
+		 * id parent major:minor root mount_point ...
+		 * Skip to the 5th field (mount_point).
+		 */
+		p = line;
+		for (j = 0; j < 4 && *p != '\0'; j++) {
+			while (*p != '\0' && *p != ' ')
+				p++;
+			while (*p == ' ')
+				p++;
+		}
+		mp = p;
+		while (*p != '\0' && *p != ' ')
+			p++;
+		*p = '\0';
+
+		mpoints[n++] = mp;
+		line = (end != NULL) ? end + 1 : NULL;
+	}
+
+	/* Detect array overflow. */
+	if (n == MOUNTINFO_MAX && line != NULL && *line != '\0')
+		return (-1);
+
+	/*
+	 * Remount leaf-first (reverse order) so children are
+	 * made read-only before parents.
+	 */
+	for (j = n - 1; j >= 0; j--) {
+		/* Skip our own writable mounts. */
+		skip = 0;
+		for (i = 0; i < N_RW_EXEMPT; i++) {
+			if (strcmp(mpoints[j], rw_exempt[i]) == 0) {
+				skip = 1;
+				break;
+			}
+		}
+		if (skip)
+			continue;
+
+		/* Skip render node bind mounts under /dev/dri/. */
+		if (strncmp(mpoints[j], "/dev/dri/", 9) == 0)
+			continue;
+
+		/* Skip user-specified writable mounts. */
+		for (i = 0; i < (size_t)cfg->nmounts; i++) {
+			if (cfg->mounts[i].flags == SESSION_MOUNT_RW &&
+			    strcmp(mpoints[j], cfg->mounts[i].dst) == 0) {
+				skip = 1;
+				break;
+			}
+		}
+		if (skip)
+			continue;
+
+		/*
+		 * Remount read-only.  Non-bind mounts (our tmpfs,
+		 * procfs) fail with EINVAL — that's expected.
+		 * Stale mount points (host mounts shadowed by our
+		 * overlay, e.g. /dev/shm after we mount tmpfs on
+		 * /dev) fail with ENOENT — also expected.
+		 */
+		if (mount(NULL, mpoints[j], NULL,
+		    MS_REMOUNT | MS_RDONLY | MS_BIND |
+		    MS_NOSUID | MS_NODEV, NULL) != 0 &&
+		    errno != EINVAL && errno != ENOENT)
+			return (-1);
+	}
+
+	return (0);
+}
+
 /*
  * Post-pivot mount setup: /proc, /tmp, /dev, GPU, user mounts,
  * detach old root, remount read-only, set hostname.
+ * Called in the grandchild after pivot_root.
  */
 static int
 setup_rootfs_inner(const struct session_config *cfg)
@@ -532,9 +904,12 @@ setup_rootfs_inner(const struct session_config *cfg)
 		return (-1);
 	(void)rmdir(OLD_ROOT);
 
-	/* Remount rootfs read-only. */
-	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_BIND,
-	    NULL) != 0)
+	/*
+	 * Remount all host bind mounts read-only.  Walks
+	 * /proc/self/mountinfo to catch nested mounts that a
+	 * single remount of "/" would miss.
+	 */
+	if (remount_recursive_ro(cfg) != 0)
 		return (-1);
 
 	/* Set hostname to session name. */
@@ -548,7 +923,9 @@ setup_rootfs_inner(const struct session_config *cfg)
 static int
 setup_rootfs(const struct session_config *cfg)
 {
-	char	oldroot[SESSION_PATH_MAX];
+	const char	*rootfs;
+	char		 oldroot[SESSION_PATH_MAX];
+	char		 staging[SESSION_PATH_MAX];
 
 	/*
 	 * Make all mounts private so changes don't propagate
@@ -557,22 +934,44 @@ setup_rootfs(const struct session_config *cfg)
 	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
 		return (-1);
 
-	/* Bind-mount rootfs onto itself so pivot_root works. */
-	if (mount(cfg->rootfs, cfg->rootfs, NULL, MS_BIND | MS_REC,
-	    NULL) != 0)
-		return (-1);
+	rootfs = cfg->rootfs;
 
-	if (chdir(cfg->rootfs) != 0)
+	/*
+	 * pivot_root(2) rejects new_root="/".  When the caller
+	 * wants to use the host root as rootfs, bind-mount it
+	 * to a random staging directory and pivot from there.
+	 * mkdtemp avoids TOCTOU on a predictable path.
+	 */
+	if (strcmp(rootfs, "/") == 0) {
+		if (snprintf_safe(staging, sizeof(staging),
+		    "/tmp/.session_XXXXXX") != 0)
+			return (-1);
+		if (mkdtemp(staging) == NULL)
+			return (-1);
+		if (mount("/", staging, NULL,
+		    MS_BIND | MS_REC, NULL) != 0) {
+			(void)rmdir(staging);
+			return (-1);
+		}
+		rootfs = staging;
+	} else {
+		/* Bind-mount rootfs onto itself so pivot_root works. */
+		if (mount(rootfs, rootfs, NULL,
+		    MS_BIND | MS_REC, NULL) != 0)
+			return (-1);
+	}
+
+	if (chdir(rootfs) != 0)
 		return (-1);
 
 	/* Create old_root mountpoint inside the new rootfs. */
 	if (snprintf_safe(oldroot, sizeof(oldroot), "%s/.old_root",
-	    cfg->rootfs) != 0)
+	    rootfs) != 0)
 		return (-1);
 	if (mkdir(oldroot, 0700) != 0 && errno != EEXIST)
 		return (-1);
 
-	if (do_pivot_root(cfg->rootfs, oldroot) != 0)
+	if (do_pivot_root(rootfs, oldroot) != 0)
 		return (-1);
 
 	if (chdir("/") != 0)
@@ -582,35 +981,80 @@ setup_rootfs(const struct session_config *cfg)
 }
 
 /*
- * Harden and exec the daemon.  Called in the grandchild after
+ * Harden and exec the target.  Called in the grandchild after
  * rootfs setup.  Never returns.
+ *
+ * Bus mode (argv == NULL): exec daemon_path with "-f <bus_fd>".
+ * Custom mode (argv != NULL): exec daemon_path with caller's argv/envp.
  */
 static void __attribute__((__noreturn__))
 child_exec(const struct session_config *cfg)
 {
-	char		*argv[4];
-	char		*envp[2];
+	char		*full_envp[SESSION_ENV_MAX + 2];
+	char		*bus_argv[4];
 	sigset_t	 empty;
-	int		 fd, bus_fd, flags;
+	int		 bus_fd, fd, flags, i;
 	char		 fdarg[] = "-f";
 	char		 fdstr[16];
-	char		 pathenv[] = "PATH=/usr/bin:/bin";
-
-	if (drop_caps() != 0)
-		_exit(126);
+	char		 pathenv[] = "PATH=/usr/bin:/bin:/usr/local/bin";
 
 	/*
-	 * Close all fds except the bus fd.  Compositor fds (DRM, GPU,
-	 * Wayland) must not leak into the namespace.
+	 * Drop capabilities and optionally change identity.
+	 *
+	 * Two-phase when run_uid is set: drop bounding set first
+	 * (requires CAP_SETPCAP), then clear supplementary groups
+	 * and setgid/setuid (requires CAP_SETGID/CAP_SETUID),
+	 * then zero remaining capability sets.
+	 *
+	 * After setuid from root to non-root, the kernel auto-clears
+	 * the effective and permitted sets but NOT the inheritable
+	 * set.  The explicit capset in phase 2 zeroes all three.
+	 */
+	if (cfg->run_uid != 0) {
+		if (drop_caps_phase1() != 0)
+			_exit(SESSION_EXIT_CAPS);
+		if (setgroups(0, NULL) != 0 ||
+		    setgid(cfg->run_gid) != 0 ||
+		    setuid(cfg->run_uid) != 0)
+			_exit(SESSION_EXIT_SETID);
+		if (drop_caps_phase2() != 0)
+			_exit(SESSION_EXIT_CAPS);
+	} else {
+		if (drop_caps() != 0)
+			_exit(SESSION_EXIT_CAPS);
+	}
+
+	if (cfg->argv != NULL) {
+		/*
+		 * Custom exec mode.  Close all fds above stderr;
+		 * the bus fd is not passed to custom-mode targets.
+		 */
+		close_fds_above(STDERR_FILENO);
+
+		/* Reset signal mask before exec. */
+		sigemptyset(&empty);
+		(void)sigprocmask(SIG_SETMASK, &empty, NULL);
+
+		/* Build envp: PATH first, then caller's env vars. */
+		full_envp[0] = pathenv;
+		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++)
+			full_envp[i + 1] = (char *)cfg->envp[i];
+		full_envp[i + 1] = NULL;
+
+		execve(cfg->daemon_path, (char *const *)cfg->argv,
+		    full_envp);
+		_exit(SESSION_EXIT_EXEC);
+	}
+
+	/*
+	 * Bus mode: close all fds except the bus fd.
+	 * Compositor fds (DRM, GPU, Wayland) must not leak
+	 * into the namespace.
 	 */
 	bus_fd = cfg->bus_fd;
 	for (fd = 3; fd < bus_fd; fd++)
 		(void)close(fd);
-#ifdef SYS_close_range
-	(void)syscall(SYS_close_range, bus_fd + 1, ~0U, 0);
-#else
 	close_fds_above(bus_fd);
-#endif
 
 	/*
 	 * Clear CLOEXEC on bus_fd so it survives execve.
@@ -624,18 +1068,19 @@ child_exec(const struct session_config *cfg)
 	sigemptyset(&empty);
 	(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
+	/* Bus mode: daemon_path -f <bus_fd>. */
 	if (snprintf_safe(fdstr, sizeof(fdstr), "%d", bus_fd) != 0)
-		_exit(126);
+		_exit(SESSION_EXIT_FDSETUP);
 
-	argv[0] = (char *)cfg->daemon_path;
-	argv[1] = fdarg;
-	argv[2] = fdstr;
-	argv[3] = NULL;
-	envp[0] = pathenv;
-	envp[1] = NULL;
+	bus_argv[0] = (char *)cfg->daemon_path;
+	bus_argv[1] = fdarg;
+	bus_argv[2] = fdstr;
+	bus_argv[3] = NULL;
+	full_envp[0] = pathenv;
+	full_envp[1] = NULL;
 
-	execve(cfg->daemon_path, argv, envp);
-	_exit(127);
+	execve(cfg->daemon_path, bus_argv, full_envp);
+	_exit(SESSION_EXIT_EXEC);
 }
 
 /*
@@ -648,12 +1093,19 @@ child_exec(const struct session_config *cfg)
  * So we fork again; the grandchild is PID 1 in the new namespace.
  * The intermediate child stays alive, forwarding signals and
  * relaying the grandchild's exit status.
+ *
+ * Limitation: the grandchild runs as PID 1 in the namespace and
+ * does not reap orphaned descendants.  Long-running sessions with
+ * programs that double-fork may accumulate zombies.  A minimal
+ * reaper (waitpid(-1, ..., WNOHANG) on SIGCHLD) is needed for
+ * production use.
  */
 static void __attribute__((__noreturn__))
 child_setup(const struct session_config *cfg)
 {
-	pid_t	pid;
-	int	clone_flags;
+	sigset_t	block, old;
+	pid_t		pid;
+	int		clone_flags;
 
 	clone_flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
 	    CLONE_NEWIPC | CLONE_NEWCGROUP;
@@ -661,7 +1113,21 @@ child_setup(const struct session_config *cfg)
 		clone_flags |= CLONE_NEWNET;
 
 	if (unshare(clone_flags) != 0)
-		_exit(126);
+		_exit(SESSION_EXIT_UNSHARE);
+
+	/*
+	 * Block relay-forwarded signals before forking so the
+	 * intermediate child can install handlers before any
+	 * signal arrives.
+	 */
+	sigemptyset(&block);
+	sigaddset(&block, SIGTERM);
+	sigaddset(&block, SIGINT);
+	sigaddset(&block, SIGHUP);
+	sigaddset(&block, SIGQUIT);
+	sigaddset(&block, SIGUSR1);
+	sigaddset(&block, SIGUSR2);
+	(void)sigprocmask(SIG_BLOCK, &block, &old);
 
 	/*
 	 * Fork to enter the new PID namespace as PID 1.
@@ -670,19 +1136,39 @@ child_setup(const struct session_config *cfg)
 	 */
 	pid = fork();
 	if (pid < 0)
-		_exit(126);
+		_exit(SESSION_EXIT_FORK);
 	if (pid > 0) {
-		/* Close leaked compositor fds. */
+		/*
+		 * Intermediate relay: close leaked compositor fds,
+		 * drop privileges.  When identity change is configured,
+		 * change uid/gid to match the grandchild so signal
+		 * delivery works without CAP_KILL.
+		 */
 		close_fds_above(STDERR_FILENO);
 		if (chdir("/") != 0)
-			_exit(126);
-		relay_and_exit(pid);
+			_exit(SESSION_EXIT_CHDIR);
+		if (cfg->run_uid != 0) {
+			if (drop_caps_phase1() != 0)
+				_exit(SESSION_EXIT_CAPS);
+			if (setgroups(0, NULL) != 0 ||
+			    setgid(cfg->run_gid) != 0 ||
+			    setuid(cfg->run_uid) != 0)
+				_exit(SESSION_EXIT_SETID);
+			if (drop_caps_phase2() != 0)
+				_exit(SESSION_EXIT_CAPS);
+		} else {
+			if (drop_caps() != 0)
+				_exit(SESSION_EXIT_CAPS);
+		}
+		relay_and_exit(pid, &old);
 		/* NOTREACHED */
 	}
 
 	/* Grandchild: PID 1 in the new namespace. */
+	(void)sigprocmask(SIG_SETMASK, &old, NULL);
+
 	if (setup_rootfs(cfg) != 0)
-		_exit(126);
+		_exit(SESSION_EXIT_ROOTFS);
 
 	child_exec(cfg);
 	/* NOTREACHED */

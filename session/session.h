@@ -20,9 +20,15 @@
 /*
  * session — namespace-based session isolation (Linux only).
  *
- * Launches a session daemon (scrotwmd) inside a mount/PID/UTS/net
- * namespace with a minimal rootfs.  The bus socket is the only
- * communication channel back to the compositor.
+ * Launches a process inside a mount/PID/UTS/net namespace with a
+ * rootfs.  Two exec modes:
+ *
+ *   Bus mode (default): execs daemon_path with "-f <bus_fd>",
+ *   minimal envp.  Used for scrotwmd.
+ *
+ *   Custom mode (argv != NULL): execs daemon_path with the
+ *   caller's argv/envp.  Used for Wayland clients (foot, etc.).
+ *   The bus socketpair is still created for lifetime management.
  *
  * The caller must have CAP_SYS_ADMIN or be running as root.
  */
@@ -42,6 +48,23 @@
 #define SESSION_NAME_MAX	64
 #define SESSION_PATH_MAX	1024
 #define SESSION_MOUNTS_MAX	32
+#define SESSION_ENV_MAX		32
+
+/*
+ * Child exit codes.  These are returned by the namespaced child
+ * process before execve when setup fails.  The parent sees them
+ * via WEXITSTATUS.
+ */
+#define SESSION_EXIT_UNSHARE	110	/* unshare(2) failed */
+#define SESSION_EXIT_FORK	111	/* double-fork failed */
+#define SESSION_EXIT_CHDIR	112	/* chdir("/") in relay failed */
+#define SESSION_EXIT_ROOTFS	113	/* rootfs/mount setup failed */
+#define SESSION_EXIT_CAPS	114	/* capability drop failed */
+#define SESSION_EXIT_FDSETUP	115	/* fd string formatting failed */
+#define SESSION_EXIT_SETID	116	/* setuid/setgid failed */
+#define SESSION_EXIT_EXEC	127	/* execve(2) failed */
+
+const char	*session_exit_str(int code);
 
 struct session_mount {
 	const char	*src;		/* host path (caller expands ~) */
@@ -52,13 +75,46 @@ struct session_mount {
 struct session_config {
 	const char		*name;		/* "work", "banking", etc. */
 	const char		*rootfs;	/* path to rootfs directory */
-	const char		*socket_path;	/* unused, kept for validation */
-	const char		*daemon_path;	/* path to scrotwmd inside rootfs */
+	const char		*socket_path;	/* unused in custom mode */
+	const char		*daemon_path;	/* binary to exec (inside rootfs) */
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	int			 bus_fd;	/* set by session_launch */
+
+	/*
+	 * Custom exec mode.  If argv is non-NULL, exec daemon_path
+	 * with these argv/envp instead of the default "-f <bus_fd>".
+	 * argv[0] should be the program name.  PATH is always
+	 * prepended to envp.
+	 */
+	const char		*const *argv;	/* NULL = bus mode */
+	const char		*envp[SESSION_ENV_MAX];
+	int			 nenvp;
+
+	/*
+	 * Identity change.  If run_uid is non-zero, clear the
+	 * supplementary group list, then setgid/setuid to
+	 * run_gid/run_uid after rootfs setup but before exec.
+	 * run_gid must also be non-zero when run_uid is set.
+	 *
+	 * Combined with a two-phase cap drop: bounding set first
+	 * (while CAP_SETPCAP is held), then identity change (while
+	 * CAP_SETUID/CAP_SETGID are held), then zero all remaining
+	 * sets.  After setuid from root to non-root, the kernel
+	 * auto-clears effective and permitted but NOT inheritable;
+	 * the explicit capset zeroes all three.
+	 *
+	 * The process ends up at the target uid/gid with an empty
+	 * supplementary group list and zero capabilities in every
+	 * set.
+	 *
+	 * Callers must ensure fds 0/1/2 are safe before calling
+	 * session_launch(); the library does not redirect stdio.
+	 */
+	uid_t			 run_uid;	/* 0 = run as root */
+	gid_t			 run_gid;	/* required when run_uid != 0 */
 };
 
 /*
