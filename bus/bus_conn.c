@@ -17,6 +17,7 @@
 #include "bus/bus_conn.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/uio.h>
@@ -76,10 +77,18 @@ writen(int fd, const void *buf, size_t len)
 }
 
 void
-bus_conn_init(struct bus_conn *conn, int fd)
+bus_conn_init(struct bus_conn *conn, int fd, int role)
 {
 	memset(conn, 0, sizeof(*conn));
 	conn->fd = fd;
+
+	/*
+	 * Role must be COMPOSITOR or SESSION.  An invalid role
+	 * silently disables direction enforcement — catch it now.
+	 */
+	if (role != BUS_ROLE_COMPOSITOR && role != BUS_ROLE_SESSION)
+		abort();
+	conn->role = role;
 }
 
 int
@@ -164,10 +173,46 @@ bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg)
 	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
 		return (-1);
 
+	/*
+	 * Read payload before any further checks.  The header is
+	 * already consumed from the stream; if we reject below and
+	 * return without reading, the payload bytes stay in the
+	 * socket buffer and the next recv() parses them as a header
+	 * — a stream desync that an attacker can exploit.
+	 */
 	if (msg->hdr.len > 0) {
 		if (readn(conn->fd, &msg->u, (size_t)msg->hdr.len) != 0)
 			return (-1);
 	}
+
+	/*
+	 * Direction enforcement.  A compositor-role connection only
+	 * accepts messages directed to the compositor (or bidirectional).
+	 * A session-role connection only accepts messages directed to
+	 * the session.  This prevents a compromised session daemon
+	 * from sending SHUTDOWN, KEY, or POINTER.
+	 */
+	{
+		int	dir;
+
+		dir = bus_msg_direction(msg->hdr.type);
+		if (conn->role == BUS_ROLE_COMPOSITOR &&
+		    !(dir & BUS_DIR_TO_COMPOSITOR))
+			return (-1);
+		if (conn->role == BUS_ROLE_SESSION &&
+		    !(dir & BUS_DIR_TO_SESSION))
+			return (-1);
+	}
+
+	/*
+	 * Reject HELLO/HELLO_ACK after handshake.  These are
+	 * handshake-only messages; a post-handshake replay could
+	 * overwrite peer version or confuse state machines.
+	 */
+	if (conn->handshake_done &&
+	    (msg->hdr.type == BUS_MSG_HELLO ||
+	     msg->hdr.type == BUS_MSG_HELLO_ACK))
+		return (-1);
 
 	/*
 	 * Validate sequence number ordering.  The first recv accepts

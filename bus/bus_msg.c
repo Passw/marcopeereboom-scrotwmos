@@ -22,43 +22,44 @@ struct msg_info {
 	uint64_t	type;
 	uint64_t	payload_len;
 	const char	*name;
+	int		direction;	/* BUS_DIR_* */
 };
 
 static const struct msg_info msg_table[] = {
 	{ BUS_MSG_HELLO,		sizeof(struct bus_hello),
-	    "HELLO" },
+	    "HELLO",		BUS_DIR_BIDIR },
 	{ BUS_MSG_HELLO_ACK,		sizeof(struct bus_hello_ack),
-	    "HELLO_ACK" },
+	    "HELLO_ACK",	BUS_DIR_BIDIR },
 	{ BUS_MSG_PING,			0,
-	    "PING" },
+	    "PING",		BUS_DIR_BIDIR },
 	{ BUS_MSG_PONG,			0,
-	    "PONG" },
+	    "PONG",		BUS_DIR_BIDIR },
 	{ BUS_MSG_SHUTDOWN,		0,
-	    "SHUTDOWN" },
+	    "SHUTDOWN",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SURFACE_CREATE,	sizeof(struct bus_surface_create),
-	    "SURFACE_CREATE" },
+	    "SURFACE_CREATE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SURFACE_DAMAGE,	sizeof(struct bus_surface_damage),
-	    "SURFACE_DAMAGE" },
+	    "SURFACE_DAMAGE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SURFACE_RESIZE,	sizeof(struct bus_surface_resize),
-	    "SURFACE_RESIZE" },
+	    "SURFACE_RESIZE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SURFACE_DESTROY,	sizeof(struct bus_surface_destroy),
-	    "SURFACE_DESTROY" },
+	    "SURFACE_DESTROY",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_KEY,			sizeof(struct bus_key),
-	    "KEY" },
+	    "KEY",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_POINTER,		sizeof(struct bus_pointer),
-	    "POINTER" },
+	    "POINTER",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_ENTER,		sizeof(struct bus_enter_leave),
-	    "ENTER" },
+	    "ENTER",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_LEAVE,		sizeof(struct bus_enter_leave),
-	    "LEAVE" },
+	    "LEAVE",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_CLIP_OFFER,		sizeof(struct bus_clip_offer),
-	    "CLIP_OFFER" },
+	    "CLIP_OFFER",	BUS_DIR_BIDIR },
 	{ BUS_MSG_CLIP_REQUEST,		sizeof(struct bus_clip_request),
-	    "CLIP_REQUEST" },
+	    "CLIP_REQUEST",	BUS_DIR_BIDIR },
 	{ BUS_MSG_CLIP_DATA,		sizeof(struct bus_clip_data),
-	    "CLIP_DATA" },
+	    "CLIP_DATA",	BUS_DIR_BIDIR },
 	{ BUS_MSG_CLIP_DENY,		sizeof(struct bus_clip_deny),
-	    "CLIP_DENY" },
+	    "CLIP_DENY",	BUS_DIR_BIDIR },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -122,5 +123,46 @@ bus_msg_validate(const struct bus_hdr *hdr, uint64_t max_len)
 	if (hdr->len > max_len)
 		return (-1);
 
+	return (0);
+}
+
+int
+bus_msg_direction(uint64_t type)
+{
+	const struct msg_info	*mi;
+
+	mi = msg_lookup(type);
+	if (mi == NULL)
+		return (0);
+	return (mi->direction);
+}
+
+int
+bus_msg_validate_surface_create(const struct bus_surface_create *sc)
+{
+	if (sc == NULL)
+		return (-1);
+	if (sc->surface_id == 0)
+		return (-1);
+	if (sc->width == 0 || sc->width > BUS_SURFACE_MAX_DIM)
+		return (-1);
+	if (sc->height == 0 || sc->height > BUS_SURFACE_MAX_DIM)
+		return (-1);
+	if (sc->format != BUS_FMT_ARGB8888 && sc->format != BUS_FMT_XRGB8888)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_buf_range(uint64_t buf_offset, uint64_t buf_len,
+    uint64_t region_size)
+{
+	if (buf_len == 0)
+		return (-1);
+	/* Overflow check. */
+	if (buf_offset > UINT64_MAX - buf_len)
+		return (-1);
+	if (buf_offset + buf_len > region_size)
+		return (-1);
 	return (0);
 }

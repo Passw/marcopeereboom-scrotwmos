@@ -33,6 +33,17 @@
 /* Maximum payload accepted on recv. */
 #define BUS_MAX_PAYLOAD		(64 * 1024)
 
+/*
+ * Connection role — set at init, immutable.  Determines which
+ * message types are accepted on recv (direction enforcement).
+ *
+ * Rate limiting belongs in the compositor's event loop, not here.
+ * Recommended policy: token bucket per connection, 1000 msg/s
+ * sustained, burst 100.  On violation: disconnect and log.
+ */
+#define BUS_ROLE_COMPOSITOR	1
+#define BUS_ROLE_SESSION	2
+
 struct bus_conn {
 	int		fd;
 	uint64_t	send_seq;	/* next sequence number to send */
@@ -41,13 +52,15 @@ struct bus_conn {
 	uint64_t	peer_minor;
 	int		handshake_done;
 	int		recv_started;	/* set after first recv */
+	int		role;		/* BUS_ROLE_* */
 };
 
 /*
- * Initialize a bus_conn on an existing fd.  Does not perform
- * the handshake — call bus_conn_handshake_* after init.
+ * Initialize a bus_conn on an existing fd with a role.
+ * Role determines direction enforcement on recv.
+ * Does not perform the handshake — call bus_conn_handshake_* after.
  */
-void		bus_conn_init(struct bus_conn *conn, int fd);
+void		bus_conn_init(struct bus_conn *conn, int fd, int role);
 
 /*
  * Send a message.  Fills in hdr.seq automatically.

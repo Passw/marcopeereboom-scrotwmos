@@ -632,6 +632,80 @@ session_config_validate(const struct session_config *cfg,
 	return (validate_mounts(cfg, errbuf, errlen));
 }
 
+/* Exit code for "killed by signal N" per POSIX convention. */
+#define SIG_EXIT_BASE		128
+
+/* Signals forwarded between relay/reaper layers. */
+static const int fwd_signals[] = {
+	SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2
+};
+#define NFWD_SIGNALS	(sizeof(fwd_signals) / sizeof(fwd_signals[0]))
+
+/*
+ * Block the forwarded signal set.  Used before fork so the child
+ * can install handlers before any signal arrives.  If oldmask is
+ * non-NULL, the previous signal mask is stored there.
+ */
+static void
+block_fwd_signals(sigset_t *oldmask)
+{
+	sigset_t	set;
+	size_t		i;
+
+	sigemptyset(&set);
+	for (i = 0; i < NFWD_SIGNALS; i++)
+		sigaddset(&set, fwd_signals[i]);
+	(void)sigprocmask(SIG_BLOCK, &set, oldmask);
+}
+
+/*
+ * Install a signal handler for all forwarded signals and restore
+ * the signal mask.
+ *
+ * sa_flags is deliberately 0 (no SA_RESTART).  This is load-bearing:
+ * the relay and reaper both block in waitpid(-1).  Without SA_RESTART,
+ * signal delivery causes waitpid to return EINTR, which the loop
+ * retries.  With SA_RESTART, waitpid would silently restart and the
+ * caller could miss a child exit if SIGCHLD arrives during the
+ * handler.  Do not add SA_RESTART.
+ */
+static void
+install_fwd_handlers(void (*handler)(int), const sigset_t *oldmask)
+{
+	struct sigaction	sa;
+	size_t			i;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	for (i = 0; i < NFWD_SIGNALS; i++)
+		(void)sigaction(fwd_signals[i], &sa, NULL);
+
+	(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
+}
+
+/*
+ * Propagate a child's exit status.  For normal exit, call _exit
+ * with the child's code.  For signal death, re-raise the signal
+ * so the parent sees the correct wait status.
+ */
+static void __attribute__((__noreturn__))
+propagate_exit(int status, int fallback)
+{
+	int	termsig;
+
+	if (WIFEXITED(status))
+		_exit(WEXITSTATUS(status));
+	if (WIFSIGNALED(status)) {
+		termsig = WTERMSIG(status);
+		signal(termsig, SIG_DFL);
+		raise(termsig);
+		_exit(SIG_EXIT_BASE + termsig);
+	}
+	_exit(fallback);
+}
+
 /*
  * Signal forwarding for the intermediate child.
  * When the parent sends SIGTERM to kill the session, the intermediate
@@ -656,23 +730,10 @@ relay_signal(int sig)
 static void __attribute__((__noreturn__))
 relay_and_exit(pid_t child, const sigset_t *oldmask)
 {
-	struct sigaction	sa;
-	int			status, termsig;
+	int	status;
 
 	relay_child_pid = child;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = relay_signal;
-	sigemptyset(&sa.sa_mask);
-	sa.sa_flags = 0;
-	sigaction(SIGTERM, &sa, NULL);
-	sigaction(SIGINT, &sa, NULL);
-	sigaction(SIGHUP, &sa, NULL);
-	sigaction(SIGQUIT, &sa, NULL);
-	sigaction(SIGUSR1, &sa, NULL);
-	sigaction(SIGUSR2, &sa, NULL);
-
-	/* Handlers installed; restore signal mask. */
-	(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
+	install_fwd_handlers(relay_signal, oldmask);
 
 	for (;;) {
 		if (waitpid(child, &status, 0) < 0) {
@@ -682,15 +743,8 @@ relay_and_exit(pid_t child, const sigset_t *oldmask)
 		}
 		break;
 	}
-	if (WIFEXITED(status))
-		_exit(WEXITSTATUS(status));
-	if (WIFSIGNALED(status)) {
-		termsig = WTERMSIG(status);
-		signal(termsig, SIG_DFL);
-		raise(termsig);
-		_exit(128 + termsig);
-	}
-	_exit(SESSION_EXIT_FORK);
+	propagate_exit(status, SESSION_EXIT_FORK);
+	/* NOTREACHED */
 }
 
 /* Forward declaration; defined after close_fds_above(). */
@@ -724,23 +778,10 @@ reaper_signal(int sig)
 static void __attribute__((__noreturn__))
 reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 {
-	struct sigaction	sa;
-	sigset_t		block;
-	pid_t			pid;
-	int			status, termsig;
+	pid_t	pid;
+	int	status;
 
-	/*
-	 * Block signals before forking so the reaper can install
-	 * handlers before any signal arrives.
-	 */
-	sigemptyset(&block);
-	sigaddset(&block, SIGTERM);
-	sigaddset(&block, SIGINT);
-	sigaddset(&block, SIGHUP);
-	sigaddset(&block, SIGQUIT);
-	sigaddset(&block, SIGUSR1);
-	sigaddset(&block, SIGUSR2);
-	(void)sigprocmask(SIG_BLOCK, &block, NULL);
+	block_fwd_signals(NULL);
 
 	pid = fork();
 	if (pid < 0)
@@ -752,21 +793,16 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 		/* NOTREACHED */
 	}
 
-	/* PID 1 reaper: forward signals to the app child. */
-	reaper_app_pid = pid;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = reaper_signal;
-	sigemptyset(&sa.sa_mask);
-	sa.sa_flags = 0;
-	sigaction(SIGTERM, &sa, NULL);
-	sigaction(SIGINT, &sa, NULL);
-	sigaction(SIGHUP, &sa, NULL);
-	sigaction(SIGQUIT, &sa, NULL);
-	sigaction(SIGUSR1, &sa, NULL);
-	sigaction(SIGUSR2, &sa, NULL);
+	/*
+	 * PID 1 reaper.  Drop capabilities — the reaper only needs
+	 * waitpid(2) and kill(2), neither of which requires caps.
+	 * Also set NO_NEW_PRIVS for defense in depth.
+	 */
+	if (drop_caps() != 0)
+		_exit(SESSION_EXIT_CAPS);
 
-	/* Handlers installed; restore signal mask. */
-	(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
+	reaper_app_pid = pid;
+	install_fwd_handlers(reaper_signal, oldmask);
 
 	/*
 	 * Reap loop: wait for any child.  When the app exits, break.
@@ -784,16 +820,8 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 		/* Reaped an orphan; continue. */
 	}
 
-	/* Propagate the app's exit status. */
-	if (WIFEXITED(status))
-		_exit(WEXITSTATUS(status));
-	if (WIFSIGNALED(status)) {
-		termsig = WTERMSIG(status);
-		signal(termsig, SIG_DFL);
-		raise(termsig);
-		_exit(128 + termsig);
-	}
-	_exit(SESSION_EXIT_REAPER);
+	propagate_exit(status, SESSION_EXIT_REAPER);
+	/* NOTREACHED */
 }
 
 /*
@@ -1206,7 +1234,7 @@ child_exec(const struct session_config *cfg)
 static void __attribute__((__noreturn__))
 child_setup(const struct session_config *cfg)
 {
-	sigset_t	block, old;
+	sigset_t	old;
 	pid_t		pid;
 	int		clone_flags;
 
@@ -1223,14 +1251,7 @@ child_setup(const struct session_config *cfg)
 	 * intermediate child can install handlers before any
 	 * signal arrives.
 	 */
-	sigemptyset(&block);
-	sigaddset(&block, SIGTERM);
-	sigaddset(&block, SIGINT);
-	sigaddset(&block, SIGHUP);
-	sigaddset(&block, SIGQUIT);
-	sigaddset(&block, SIGUSR1);
-	sigaddset(&block, SIGUSR2);
-	(void)sigprocmask(SIG_BLOCK, &block, &old);
+	block_fwd_signals(&old);
 
 	/*
 	 * Fork to enter the new PID namespace as PID 1.

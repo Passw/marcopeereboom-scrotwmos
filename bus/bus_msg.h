@@ -218,6 +218,21 @@ _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
     sizeof(struct bus_surface_damage),
     "bus_msg union too small for largest payload");
 
+/* --- Message direction --------------------------------------------------- */
+
+/*
+ * Direction flags for message type enforcement.  Each message type
+ * has a fixed direction.  bus_conn uses these to reject messages
+ * from the wrong peer (e.g., a session sending SHUTDOWN).
+ */
+#define BUS_DIR_TO_SESSION	0x01	/* compositor → session */
+#define BUS_DIR_TO_COMPOSITOR	0x02	/* session → compositor */
+#define BUS_DIR_BIDIR		0x03	/* either direction */
+
+/* --- Surface limits ------------------------------------------------------ */
+
+#define BUS_SURFACE_MAX_DIM	16384	/* 16K pixels */
+
 /* --- Validation ---------------------------------------------------------- */
 
 /*
@@ -238,5 +253,27 @@ uint64_t	bus_msg_payload_len(uint64_t type, int *valid);
  * Returns a static string name for a message type, or "UNKNOWN".
  */
 const char	*bus_msg_type_name(uint64_t type);
+
+/*
+ * Returns the direction flags (BUS_DIR_*) for a message type.
+ * Returns 0 for unknown types.
+ */
+int		bus_msg_direction(uint64_t type);
+
+/*
+ * Validate a SURFACE_CREATE payload.  Checks that width/height are
+ * 1..BUS_SURFACE_MAX_DIM, format is known, and surface_id is non-zero.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_surface_create(
+		    const struct bus_surface_create *sc);
+
+/*
+ * Validate a buffer range (buf_offset + buf_len) against a shared
+ * memory region size.  Checks for overflow and bounds.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_buf_range(uint64_t buf_offset,
+		    uint64_t buf_len, uint64_t region_size);
 
 #endif /* _BUS_MSG_H_ */

@@ -386,9 +386,9 @@ check_mount_flags(void)
 static void
 check_pid_namespace(void)
 {
-	if (getppid() == 1)
+	if (getppid() == 1) {
 		pass("pid_namespace");
-	else {
+	} else {
 		char	detail[64];
 
 		snprintf(detail, sizeof(detail), "ppid=%d, expected 1",

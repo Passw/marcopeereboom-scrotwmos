@@ -46,7 +46,8 @@ static int	tests;
 } while (0)
 
 /*
- * Server side: handshake, then loop responding to messages.
+ * Server side (session role): handshake, send surface lifecycle
+ * messages, then loop responding to messages.
  * Runs in the child process.
  */
 static void
@@ -55,9 +56,52 @@ server_loop(int fd)
 	struct bus_conn	conn;
 	struct bus_msg	msg, reply;
 
-	bus_conn_init(&conn, fd);
+	bus_conn_init(&conn, fd, BUS_ROLE_SESSION);
 
 	if (bus_conn_handshake_server(&conn) != 0)
+		_exit(1);
+
+	/*
+	 * Send surface lifecycle messages.  Surface messages are
+	 * session → compositor, so the session side sends them.
+	 */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
+	msg.hdr.len = sizeof(msg.u.surface_create);
+	msg.u.surface_create.surface_id = 42;
+	msg.u.surface_create.width = 1920;
+	msg.u.surface_create.height = 1080;
+	msg.u.surface_create.format = BUS_FMT_ARGB8888;
+	if (bus_conn_send(&conn, &msg) != 0)
+		_exit(1);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
+	msg.hdr.len = sizeof(msg.u.surface_damage);
+	msg.u.surface_damage.surface_id = 42;
+	msg.u.surface_damage.x = 10;
+	msg.u.surface_damage.y = 20;
+	msg.u.surface_damage.w = 100;
+	msg.u.surface_damage.h = 50;
+	msg.u.surface_damage.buf_offset = 0;
+	msg.u.surface_damage.buf_len = 20000;
+	if (bus_conn_send(&conn, &msg) != 0)
+		_exit(1);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_RESIZE;
+	msg.hdr.len = sizeof(msg.u.surface_resize);
+	msg.u.surface_resize.surface_id = 42;
+	msg.u.surface_resize.width = 2560;
+	msg.u.surface_resize.height = 1440;
+	if (bus_conn_send(&conn, &msg) != 0)
+		_exit(1);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_DESTROY;
+	msg.hdr.len = sizeof(msg.u.surface_destroy);
+	msg.u.surface_destroy.surface_id = 42;
+	if (bus_conn_send(&conn, &msg) != 0)
 		_exit(1);
 
 	for (;;) {
@@ -77,7 +121,6 @@ server_loop(int fd)
 			_exit(0);
 			break;
 		default:
-			/* Echo type name back by doing nothing — just ack. */
 			break;
 		}
 	}
@@ -105,44 +148,27 @@ test_surface_lifecycle(struct bus_conn *conn)
 {
 	struct bus_msg	msg;
 
-	/* CREATE */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
-	msg.hdr.len = sizeof(msg.u.surface_create);
-	msg.u.surface_create.surface_id = 42;
-	msg.u.surface_create.width = 1920;
-	msg.u.surface_create.height = 1080;
-	msg.u.surface_create.format = BUS_FMT_ARGB8888;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send SURFACE_CREATE");
+	/*
+	 * Surface messages are session → compositor.  The server
+	 * (session) sends them; we (compositor) receive them.
+	 */
+	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_CREATE,
+	    "recv SURFACE_CREATE");
+	CHECK(msg.u.surface_create.surface_id == 42,
+	    "SURFACE_CREATE surface_id");
 
-	/* DAMAGE */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
-	msg.hdr.len = sizeof(msg.u.surface_damage);
-	msg.u.surface_damage.surface_id = 42;
-	msg.u.surface_damage.x = 10;
-	msg.u.surface_damage.y = 20;
-	msg.u.surface_damage.w = 100;
-	msg.u.surface_damage.h = 50;
-	msg.u.surface_damage.buf_offset = 0;
-	msg.u.surface_damage.buf_len = 20000;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send SURFACE_DAMAGE");
+	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_DAMAGE,
+	    "recv SURFACE_DAMAGE");
 
-	/* RESIZE */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_RESIZE;
-	msg.hdr.len = sizeof(msg.u.surface_resize);
-	msg.u.surface_resize.surface_id = 42;
-	msg.u.surface_resize.width = 2560;
-	msg.u.surface_resize.height = 1440;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send SURFACE_RESIZE");
+	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_RESIZE,
+	    "recv SURFACE_RESIZE");
 
-	/* DESTROY */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_DESTROY;
-	msg.hdr.len = sizeof(msg.u.surface_destroy);
-	msg.u.surface_destroy.surface_id = 42;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send SURFACE_DESTROY");
+	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
+	    "recv SURFACE_DESTROY");
 }
 
 static void
@@ -213,6 +239,212 @@ test_shutdown(struct bus_conn *conn)
 	CHECK(bus_conn_send(conn, &msg) == 0, "send SHUTDOWN");
 }
 
+/*
+ * Raw-send a message to a fd, bypassing bus_conn_send (which
+ * would stamp a sequence number).  For direction violation tests.
+ */
+static int
+raw_send_msg(int fd, uint64_t type, uint64_t seq)
+{
+	struct bus_msg	msg;
+	int		valid;
+	uint64_t	plen;
+	size_t		total;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = type;
+	msg.hdr.seq = seq;
+	plen = bus_msg_payload_len(type, &valid);
+	msg.hdr.len = valid ? plen : 0;
+	total = sizeof(msg.hdr) + (size_t)msg.hdr.len;
+
+	return (write(fd, &msg, total) == (ssize_t)total ? 0 : -1);
+}
+
+/*
+ * Helper: open a socketpair, init conn with role, set handshake_done,
+ * raw-send a message, check recv result.  Closes both fds.
+ */
+static void
+check_direction(int role, uint64_t type, int expect, const char *name)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2], rv;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], role);
+	conn.handshake_done = 1;
+	raw_send_msg(sv[1], type, 0);
+	rv = bus_conn_recv(&conn, &msg);
+	CHECK(rv == expect, name);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * Direction enforcement tests on fresh socketpairs.
+ *
+ * Every TO_SESSION type must be: compositor rejects, session accepts.
+ * Every TO_COMPOSITOR type must be: session rejects, compositor accepts.
+ * BIDIR types must be accepted by both.
+ */
+static void
+test_direction_violations(void)
+{
+	/* --- TO_SESSION: compositor rejects, session accepts --- */
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SHUTDOWN, -1,
+	    "direction: compositor rejects SHUTDOWN");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SHUTDOWN, 0,
+	    "direction: session accepts SHUTDOWN");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_KEY, -1,
+	    "direction: compositor rejects KEY");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_KEY, 0,
+	    "direction: session accepts KEY");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_POINTER, -1,
+	    "direction: compositor rejects POINTER");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_POINTER, 0,
+	    "direction: session accepts POINTER");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_ENTER, -1,
+	    "direction: compositor rejects ENTER");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_ENTER, 0,
+	    "direction: session accepts ENTER");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_LEAVE, -1,
+	    "direction: compositor rejects LEAVE");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_LEAVE, 0,
+	    "direction: session accepts LEAVE");
+
+	/* --- TO_COMPOSITOR: session rejects, compositor accepts --- */
+
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_CREATE, -1,
+	    "direction: session rejects SURFACE_CREATE");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SURFACE_CREATE, 0,
+	    "direction: compositor accepts SURFACE_CREATE");
+
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_DAMAGE, -1,
+	    "direction: session rejects SURFACE_DAMAGE");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SURFACE_DAMAGE, 0,
+	    "direction: compositor accepts SURFACE_DAMAGE");
+
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_RESIZE, -1,
+	    "direction: session rejects SURFACE_RESIZE");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SURFACE_RESIZE, 0,
+	    "direction: compositor accepts SURFACE_RESIZE");
+
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_DESTROY, -1,
+	    "direction: session rejects SURFACE_DESTROY");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SURFACE_DESTROY, 0,
+	    "direction: compositor accepts SURFACE_DESTROY");
+
+	/* --- BIDIR: both accept --- */
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_PING, 0,
+	    "direction: compositor accepts PING");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_PING, 0,
+	    "direction: session accepts PING");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_PONG, 0,
+	    "direction: compositor accepts PONG");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_PONG, 0,
+	    "direction: session accepts PONG");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_OFFER, 0,
+	    "direction: compositor accepts CLIP_OFFER");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_OFFER, 0,
+	    "direction: session accepts CLIP_OFFER");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_REQUEST, 0,
+	    "direction: compositor accepts CLIP_REQUEST");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_REQUEST, 0,
+	    "direction: session accepts CLIP_REQUEST");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_DATA, 0,
+	    "direction: compositor accepts CLIP_DATA");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_DATA, 0,
+	    "direction: session accepts CLIP_DATA");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CLIP_DENY, 0,
+	    "direction: compositor accepts CLIP_DENY");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_CLIP_DENY, 0,
+	    "direction: session accepts CLIP_DENY");
+}
+
+/*
+ * Verify the stream stays coherent after a direction rejection.
+ * A rejected message's payload must be consumed; the next recv
+ * must succeed on a valid follow-up message.
+ */
+static void
+test_direction_recovery(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+
+	/*
+	 * Send KEY (TO_SESSION, has 32-byte payload) — compositor
+	 * must reject it but drain the payload from the stream.
+	 */
+	raw_send_msg(sv[1], BUS_MSG_KEY, 0);
+	CHECK(bus_conn_recv(&conn, &msg) == -1,
+	    "recovery: compositor rejects KEY");
+
+	/*
+	 * Send SURFACE_CREATE (TO_COMPOSITOR) as a valid follow-up.
+	 * If the stream desynced, these bytes would be misaligned
+	 * and recv would fail.
+	 */
+	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 1);
+	CHECK(bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_CREATE,
+	    "recovery: next recv succeeds after rejection");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * Verify HELLO/HELLO_ACK are rejected after handshake.
+ */
+static void
+test_hello_replay(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	raw_send_msg(sv[1], BUS_MSG_HELLO, 0);
+	CHECK(bus_conn_recv(&conn, &msg) == -1,
+	    "hello replay: compositor rejects post-handshake HELLO");
+	close(sv[0]);
+	close(sv[1]);
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_SESSION);
+	conn.handshake_done = 1;
+	raw_send_msg(sv[1], BUS_MSG_HELLO_ACK, 0);
+	CHECK(bus_conn_recv(&conn, &msg) == -1,
+	    "hello replay: session rejects post-handshake HELLO_ACK");
+	close(sv[0]);
+	close(sv[1]);
+}
+
 int
 main(void)
 {
@@ -244,7 +476,7 @@ main(void)
 	/* Parent: client. */
 	close(sv[1]);
 
-	bus_conn_init(&conn, sv[0]);
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&conn) != 0) {
 		fprintf(stderr, "FAIL: handshake\n");
 		kill(pid, SIGTERM);
@@ -253,8 +485,8 @@ main(void)
 	CHECK(1, "handshake succeeds");
 
 	test_handshake(&conn);
-	test_ping(&conn);
 	test_surface_lifecycle(&conn);
+	test_ping(&conn);
 	test_sequence_numbers(&conn);
 	test_clipboard(&conn);
 	test_shutdown(&conn);
@@ -264,6 +496,14 @@ main(void)
 
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "server exited cleanly");
+
+	/*
+	 * Direction violation tests.  Use fresh socketpairs so
+	 * sequence numbers and state don't interfere.
+	 */
+	test_direction_violations();
+	test_direction_recovery();
+	test_hello_replay();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

@@ -250,7 +250,7 @@ main(int argc, char *argv[])
 	argv++;
 
 	fd = connect_unix(sock_path);
-	bus_conn_init(&conn, fd);
+	bus_conn_init(&conn, fd, BUS_ROLE_COMPOSITOR);
 
 	if (bus_conn_handshake_client(&conn) != 0)
 		errx(1, "handshake failed");

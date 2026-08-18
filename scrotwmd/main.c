@@ -174,7 +174,7 @@ message_loop(int client_fd)
 	struct bus_conn	conn;
 	struct bus_msg	msg;
 
-	bus_conn_init(&conn, client_fd);
+	bus_conn_init(&conn, client_fd, BUS_ROLE_SESSION);
 
 	if (bus_conn_handshake_server(&conn) != 0) {
 		warnx("handshake failed");

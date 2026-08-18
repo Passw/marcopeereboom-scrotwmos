@@ -150,7 +150,7 @@ main(int argc, char *argv[])
 	 * bus_conn_handshake_client will block until the daemon
 	 * execs and reaches its recv loop.
 	 */
-	bus_conn_init(&conn, cfg.bus_fd);
+	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&conn) != 0)
 		errx(1, "handshake failed");
 	printf("handshake ok (peer v%llu.%llu)\n",

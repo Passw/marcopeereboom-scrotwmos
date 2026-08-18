@@ -137,7 +137,7 @@ test_cloexec_survives_bus_ops(void)
 
 		if (pid == 0) {
 			close(sv[0]);
-			bus_conn_init(&server, sv[1]);
+			bus_conn_init(&server, sv[1], BUS_ROLE_SESSION);
 			if (bus_conn_handshake_server(&server) != 0)
 				_exit(1);
 			/* Check CLOEXEC after handshake. */
@@ -156,7 +156,7 @@ test_cloexec_survives_bus_ops(void)
 		}
 
 		close(sv[1]);
-		bus_conn_init(&client, sv[0]);
+		bus_conn_init(&client, sv[0], BUS_ROLE_COMPOSITOR);
 
 		if (bus_conn_handshake_client(&client) != 0) {
 			CHECK(0, "handshake");
@@ -233,7 +233,7 @@ test_seq_zero_replay(void)
 	 * After handshake, recv_started=0 and recv_seq=0.
 	 * First recv sets recv_started=1.
 	 */
-	bus_conn_init(&conn, sv[0]);
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	conn.handshake_done = 1;
 
 	/* First message with seq=0 — should be accepted (first recv). */
@@ -276,7 +276,7 @@ test_seq_out_of_order(void)
 		return;
 	}
 
-	bus_conn_init(&conn, sv[0]);
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	conn.handshake_done = 1;
 
 	/* First message: seq=5 (arbitrary start, accepted). */
@@ -327,7 +327,7 @@ test_seq_duplicate(void)
 		return;
 	}
 
-	bus_conn_init(&conn, sv[0]);
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	conn.handshake_done = 1;
 
 	/* First message: seq=10. */
@@ -378,7 +378,7 @@ test_seq_backward(void)
 		return;
 	}
 
-	bus_conn_init(&conn, sv[0]);
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	conn.handshake_done = 1;
 
 	if (raw_send(sv[1], BUS_MSG_PING, 100, 0) != 0) {
@@ -432,7 +432,7 @@ test_seq_wraparound(void)
 		return;
 	}
 
-	bus_conn_init(&conn, sv[0]);
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	conn.handshake_done = 1;
 
 	/* First message: seq=UINT64_MAX. */

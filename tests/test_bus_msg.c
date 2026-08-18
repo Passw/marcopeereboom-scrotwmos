@@ -284,6 +284,182 @@ test_msg_union(void)
 	    "msg union validates");
 }
 
+/* --- direction ---------------------------------------------------------- */
+
+static void
+test_direction(void)
+{
+	/* Every row in msg_table must be tested — it's a security table. */
+
+	/* Control — BIDIR */
+	CHECK(bus_msg_direction(BUS_MSG_HELLO) == BUS_DIR_BIDIR,
+	    "direction HELLO is BIDIR");
+	CHECK(bus_msg_direction(BUS_MSG_HELLO_ACK) == BUS_DIR_BIDIR,
+	    "direction HELLO_ACK is BIDIR");
+	CHECK(bus_msg_direction(BUS_MSG_PING) == BUS_DIR_BIDIR,
+	    "direction PING is BIDIR");
+	CHECK(bus_msg_direction(BUS_MSG_PONG) == BUS_DIR_BIDIR,
+	    "direction PONG is BIDIR");
+
+	/* Control — TO_SESSION */
+	CHECK(bus_msg_direction(BUS_MSG_SHUTDOWN) == BUS_DIR_TO_SESSION,
+	    "direction SHUTDOWN is TO_SESSION");
+
+	/* Surface — TO_COMPOSITOR */
+	CHECK(bus_msg_direction(BUS_MSG_SURFACE_CREATE) == BUS_DIR_TO_COMPOSITOR,
+	    "direction SURFACE_CREATE is TO_COMPOSITOR");
+	CHECK(bus_msg_direction(BUS_MSG_SURFACE_DAMAGE) == BUS_DIR_TO_COMPOSITOR,
+	    "direction SURFACE_DAMAGE is TO_COMPOSITOR");
+	CHECK(bus_msg_direction(BUS_MSG_SURFACE_RESIZE) == BUS_DIR_TO_COMPOSITOR,
+	    "direction SURFACE_RESIZE is TO_COMPOSITOR");
+	CHECK(bus_msg_direction(BUS_MSG_SURFACE_DESTROY) == BUS_DIR_TO_COMPOSITOR,
+	    "direction SURFACE_DESTROY is TO_COMPOSITOR");
+
+	/* Input — TO_SESSION */
+	CHECK(bus_msg_direction(BUS_MSG_KEY) == BUS_DIR_TO_SESSION,
+	    "direction KEY is TO_SESSION");
+	CHECK(bus_msg_direction(BUS_MSG_POINTER) == BUS_DIR_TO_SESSION,
+	    "direction POINTER is TO_SESSION");
+	CHECK(bus_msg_direction(BUS_MSG_ENTER) == BUS_DIR_TO_SESSION,
+	    "direction ENTER is TO_SESSION");
+	CHECK(bus_msg_direction(BUS_MSG_LEAVE) == BUS_DIR_TO_SESSION,
+	    "direction LEAVE is TO_SESSION");
+
+	/* Clipboard — BIDIR */
+	CHECK(bus_msg_direction(BUS_MSG_CLIP_OFFER) == BUS_DIR_BIDIR,
+	    "direction CLIP_OFFER is BIDIR");
+	CHECK(bus_msg_direction(BUS_MSG_CLIP_REQUEST) == BUS_DIR_BIDIR,
+	    "direction CLIP_REQUEST is BIDIR");
+	CHECK(bus_msg_direction(BUS_MSG_CLIP_DATA) == BUS_DIR_BIDIR,
+	    "direction CLIP_DATA is BIDIR");
+	CHECK(bus_msg_direction(BUS_MSG_CLIP_DENY) == BUS_DIR_BIDIR,
+	    "direction CLIP_DENY is BIDIR");
+
+	/* Unknown */
+	CHECK(bus_msg_direction(0xDEAD) == 0,
+	    "direction unknown type is 0");
+}
+
+/* --- semantic validators ------------------------------------------------ */
+
+static void
+test_validate_surface_create(void)
+{
+	struct bus_surface_create	sc;
+
+	/* Valid. */
+	sc.surface_id = 1;
+	sc.width = 1920;
+	sc.height = 1080;
+	sc.format = BUS_FMT_ARGB8888;
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create good");
+
+	/* Zero width. */
+	sc.width = 0;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create zero width");
+	sc.width = 1920;
+
+	/* Huge width. */
+	sc.width = 100000;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create huge width");
+	sc.width = 1920;
+
+	/* Zero height. */
+	sc.height = 0;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create zero height");
+	sc.height = 1080;
+
+	/* Bad format. */
+	sc.format = 99;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create bad format");
+	sc.format = BUS_FMT_ARGB8888;
+
+	/* Zero surface_id. */
+	sc.surface_id = 0;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create zero id");
+	sc.surface_id = 1;
+
+	/* Min valid dimensions (width=1, height=1). */
+	sc.width = 1;
+	sc.height = 1;
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create min dims");
+
+	/* Max valid dimensions. */
+	sc.width = BUS_SURFACE_MAX_DIM;
+	sc.height = BUS_SURFACE_MAX_DIM;
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create max dims");
+
+	/* One past max (boundary + 1). */
+	sc.width = BUS_SURFACE_MAX_DIM + 1;
+	sc.height = 1080;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create width max+1");
+	sc.width = 1920;
+	sc.height = BUS_SURFACE_MAX_DIM + 1;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create height max+1");
+	sc.height = 1080;
+
+	/* Format zero (uninitialized). */
+	sc.format = 0;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create format zero");
+
+	/* Second valid format. */
+	sc.format = BUS_FMT_XRGB8888;
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create XRGB8888");
+	sc.format = BUS_FMT_ARGB8888;
+
+	/* NULL pointer. */
+	CHECK(bus_msg_validate_surface_create(NULL) == -1,
+	    "validate_surface_create NULL");
+}
+
+static void
+test_validate_buf_range(void)
+{
+	/* Valid range. */
+	CHECK(bus_msg_validate_buf_range(0, 100, 1000) == 0,
+	    "validate_buf_range good");
+
+	/* Exactly at boundary. */
+	CHECK(bus_msg_validate_buf_range(900, 100, 1000) == 0,
+	    "validate_buf_range exact boundary");
+
+	/* Exceeds region. */
+	CHECK(bus_msg_validate_buf_range(500, 600, 1000) == -1,
+	    "validate_buf_range exceeds");
+
+	/* Zero length. */
+	CHECK(bus_msg_validate_buf_range(0, 0, 1000) == -1,
+	    "validate_buf_range zero len");
+
+	/* Overflow. */
+	CHECK(bus_msg_validate_buf_range(UINT64_MAX, 1, UINT64_MAX) == -1,
+	    "validate_buf_range overflow");
+
+	/* Offset at end. */
+	CHECK(bus_msg_validate_buf_range(1000, 1, 1000) == -1,
+	    "validate_buf_range offset at end");
+
+	/* Region size zero. */
+	CHECK(bus_msg_validate_buf_range(0, 1, 0) == -1,
+	    "validate_buf_range region zero");
+
+	/* Both at UINT64_MAX. */
+	CHECK(bus_msg_validate_buf_range(UINT64_MAX, UINT64_MAX, UINT64_MAX) == -1,
+	    "validate_buf_range both max");
+}
+
 int
 main(void)
 {
@@ -297,6 +473,9 @@ main(void)
 	test_validate_bad();
 	test_struct_sanity();
 	test_msg_union();
+	test_direction();
+	test_validate_surface_create();
+	test_validate_buf_range();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 
