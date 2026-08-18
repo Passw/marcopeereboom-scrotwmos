@@ -61,6 +61,7 @@ session_exit_str(int code)
 	case SESSION_EXIT_CAPS:		return ("capability drop failed");
 	case SESSION_EXIT_FDSETUP:	return ("fd string format failed");
 	case SESSION_EXIT_SETID:	return ("setuid/setgid failed");
+	case SESSION_EXIT_REAPER:	return ("reaper fork failed");
 	case SESSION_EXIT_EXEC:		return ("execve failed");
 	default:			return (NULL);
 	}
@@ -692,6 +693,109 @@ relay_and_exit(pid_t child, const sigset_t *oldmask)
 	_exit(SESSION_EXIT_FORK);
 }
 
+/* Forward declaration; defined after close_fds_above(). */
+static void __attribute__((__noreturn__))
+child_exec(const struct session_config *cfg);
+
+/*
+ * Signal forwarding for the PID 1 reaper.
+ * Same pattern as relay_signal() but in the grandchild's address
+ * space (separate process after fork, so the global is independent).
+ */
+static volatile sig_atomic_t	reaper_app_pid;
+
+static void
+reaper_signal(int sig)
+{
+	if (reaper_app_pid > 0)
+		kill(reaper_app_pid, sig);
+}
+
+/*
+ * PID 1 reaper: fork the actual application as a child, then
+ * enter a waitpid loop that reaps both the app and any orphaned
+ * descendants.  Without this, programs that double-fork (browsers,
+ * daemons) would leave zombies because PID 1 never called waitpid.
+ *
+ * The great-grandchild calls child_exec() and becomes the target
+ * application.  This process (PID 1) stays alive forwarding signals
+ * and reaping until the app exits.
+ */
+static void __attribute__((__noreturn__))
+reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
+{
+	struct sigaction	sa;
+	sigset_t		block;
+	pid_t			pid;
+	int			status, termsig;
+
+	/*
+	 * Block signals before forking so the reaper can install
+	 * handlers before any signal arrives.
+	 */
+	sigemptyset(&block);
+	sigaddset(&block, SIGTERM);
+	sigaddset(&block, SIGINT);
+	sigaddset(&block, SIGHUP);
+	sigaddset(&block, SIGQUIT);
+	sigaddset(&block, SIGUSR1);
+	sigaddset(&block, SIGUSR2);
+	(void)sigprocmask(SIG_BLOCK, &block, NULL);
+
+	pid = fork();
+	if (pid < 0)
+		_exit(SESSION_EXIT_REAPER);
+	if (pid == 0) {
+		/* Great-grandchild: the actual application. */
+		(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
+		child_exec(cfg);
+		/* NOTREACHED */
+	}
+
+	/* PID 1 reaper: forward signals to the app child. */
+	reaper_app_pid = pid;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = reaper_signal;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	sigaction(SIGQUIT, &sa, NULL);
+	sigaction(SIGUSR1, &sa, NULL);
+	sigaction(SIGUSR2, &sa, NULL);
+
+	/* Handlers installed; restore signal mask. */
+	(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
+
+	/*
+	 * Reap loop: wait for any child.  When the app exits, break.
+	 * All other exits are orphaned descendants being reaped.
+	 */
+	for (;;) {
+		pid = waitpid(-1, &status, 0);
+		if (pid < 0) {
+			if (errno == EINTR)
+				continue;
+			_exit(SESSION_EXIT_REAPER);
+		}
+		if (pid == reaper_app_pid)
+			break;
+		/* Reaped an orphan; continue. */
+	}
+
+	/* Propagate the app's exit status. */
+	if (WIFEXITED(status))
+		_exit(WEXITSTATUS(status));
+	if (WIFSIGNALED(status)) {
+		termsig = WTERMSIG(status);
+		signal(termsig, SIG_DFL);
+		raise(termsig);
+		_exit(128 + termsig);
+	}
+	_exit(SESSION_EXIT_REAPER);
+}
+
 /*
  * Close all file descriptors above start_fd.
  * Uses close_range(2) (Linux 5.9+) with sysconf fallback.
@@ -1094,11 +1198,10 @@ child_exec(const struct session_config *cfg)
  * The intermediate child stays alive, forwarding signals and
  * relaying the grandchild's exit status.
  *
- * Limitation: the grandchild runs as PID 1 in the namespace and
- * does not reap orphaned descendants.  Long-running sessions with
- * programs that double-fork may accumulate zombies.  A minimal
- * reaper (waitpid(-1, ..., WNOHANG) on SIGCHLD) is needed for
- * production use.
+ * The grandchild is PID 1 in the namespace and acts as a minimal
+ * init/reaper via reaper_exec().  It forks the actual application
+ * as a great-grandchild, then enters a waitpid(-1) loop to reap
+ * orphaned descendants from programs that double-fork.
  */
 static void __attribute__((__noreturn__))
 child_setup(const struct session_config *cfg)
@@ -1170,7 +1273,7 @@ child_setup(const struct session_config *cfg)
 	if (setup_rootfs(cfg) != 0)
 		_exit(SESSION_EXIT_ROOTFS);
 
-	child_exec(cfg);
+	reaper_exec(cfg, &old);
 	/* NOTREACHED */
 }
 

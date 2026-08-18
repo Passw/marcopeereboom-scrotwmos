@@ -62,6 +62,7 @@
 #define SESSION_EXIT_CAPS	114	/* capability drop failed */
 #define SESSION_EXIT_FDSETUP	115	/* fd string formatting failed */
 #define SESSION_EXIT_SETID	116	/* setuid/setgid failed */
+#define SESSION_EXIT_REAPER	117	/* reaper fork failed */
 #define SESSION_EXIT_EXEC	127	/* execve(2) failed */
 
 const char	*session_exit_str(int code);

@@ -380,18 +380,19 @@ check_mount_flags(void)
 }
 
 /*
- * PID should be 1 inside the namespace.
+ * PID namespace check.  The reaper is PID 1; we are its child,
+ * so getppid() must return 1.
  */
 static void
 check_pid_namespace(void)
 {
-	if (getpid() == 1)
+	if (getppid() == 1)
 		pass("pid_namespace");
 	else {
 		char	detail[64];
 
-		snprintf(detail, sizeof(detail), "pid=%d, expected 1",
-		    (int)getpid());
+		snprintf(detail, sizeof(detail), "ppid=%d, expected 1",
+		    (int)getppid());
 		fail("pid_namespace", detail);
 	}
 }
