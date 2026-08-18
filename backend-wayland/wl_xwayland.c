@@ -414,6 +414,8 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 				    xsurface->surface, kb->keycodes,
 				    kb->num_keycodes, &kb->modifiers);
 		}
+		/* OR windows skip do_stack(); recheck pointer here. */
+		recheck_pointer_focus();
 		return;
 	}
 

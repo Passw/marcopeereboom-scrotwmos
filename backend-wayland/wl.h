@@ -236,6 +236,7 @@ extern struct border_rgb	border_colors[SWM_BC_MAX];
 
 void	do_stack(void);
 void	focus_view(struct wl_win *);
+void	recheck_pointer_focus(void);
 void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);

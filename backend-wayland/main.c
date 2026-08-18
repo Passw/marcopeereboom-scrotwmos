@@ -1052,6 +1052,13 @@ focus_view(struct wl_win *ww)
 			}
 		}
 	}
+
+	/*
+	 * raise_to_top changed the scene graph; the surface under the
+	 * cursor may now be different.  Re-evaluate pointer focus so the
+	 * new surface receives pointer_enter and can set a cursor image.
+	 */
+	recheck_pointer_focus();
 }
 
 /*
@@ -1159,6 +1166,7 @@ do_stack(void)
 	}
 
 	bar_update();
+	recheck_pointer_focus();
 }
 
 /* --- Interactive move/resize --------------------------------------------- */
@@ -4788,6 +4796,52 @@ new_kb_shortcuts_inhibitor_handler(struct wl_listener *listener, void *data)
 	}
 }
 
+/*
+ * Re-evaluate pointer focus after the scene graph changes (e.g. a new
+ * window maps and is raised on top of the surface that previously held
+ * pointer focus).  Without this, the new surface never receives
+ * pointer_enter and cannot set a cursor — leaving it invisible.
+ *
+ * Unlike process_cursor_motion this does NOT trigger focus-follows-pointer
+ * so it is safe to call right after focus_view() in map handlers.
+ */
+void
+recheck_pointer_focus(void)
+{
+	struct wlr_scene_node	*node;
+	struct wlr_surface	*surface = NULL;
+	double			 sx, sy;
+
+	/*
+	 * Don't change pointer focus while a button is held — the
+	 * Wayland protocol requires an implicit grab: events keep
+	 * going to the surface that received the button press until
+	 * all buttons are released.  Violating this crashes wlroots.
+	 */
+	if (seat->pointer_state.button_count > 0)
+		return;
+
+	node = wlr_scene_node_at(&scene->tree.node,
+	    cursor->x, cursor->y, &sx, &sy);
+
+	if (node != NULL && node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_buffer		*sbuf;
+		struct wlr_scene_surface	*ssurf;
+
+		sbuf = wlr_scene_buffer_from_node(node);
+		ssurf = wlr_scene_surface_try_from_buffer(sbuf);
+		if (ssurf != NULL)
+			surface = ssurf->surface;
+	}
+
+	if (surface != NULL)
+		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+	else {
+		wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
+		wlr_seat_pointer_notify_clear_focus(seat);
+	}
+}
+
 /* --- Pointer events ------------------------------------------------------ */
 
 static void
@@ -5179,6 +5233,10 @@ clip_bridge_origin_destroyed(struct wl_listener *listener, void *data)
 	(void)data;
 	b = wl_container_of(listener, b, origin_destroy);
 	b->origin = NULL;
+	/* Unlink from the now-dead source's signal list; re-init so
+	 * clip_bridge_destroy's wl_list_remove is a safe no-op. */
+	wl_list_remove(&b->origin_destroy.link);
+	wl_list_init(&b->origin_destroy.link);
 }
 
 /* Bridge: CLIPBOARD source wrapped as a PRIMARY selection source. */
@@ -5224,6 +5282,10 @@ pri_bridge_origin_destroyed(struct wl_listener *listener, void *data)
 	(void)data;
 	b = wl_container_of(listener, b, origin_destroy);
 	b->origin = NULL;
+	/* Unlink from the now-dead source's signal list; re-init so
+	 * pri_bridge_destroy's wl_list_remove is a safe no-op. */
+	wl_list_remove(&b->origin_destroy.link);
+	wl_list_init(&b->origin_destroy.link);
 }
 
 static bool syncing_selection;
@@ -6901,6 +6963,7 @@ popup_commit_handler(struct wl_listener *listener, void *data)
 		return;
 
 	popup_unconstrain(ps->popup);
+	recheck_pointer_focus();
 
 	/* Only needed on the first initialized commit. */
 	wl_list_remove(&ps->commit.link);
