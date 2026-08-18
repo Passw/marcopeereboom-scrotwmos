@@ -48,27 +48,50 @@ sighandler(int sig)
 	quit = 1;
 }
 
+/*
+ * Bind a unix listen socket.  If bind fails because the path exists,
+ * probe with connect: if someone answers, they own it — die.  If
+ * nobody answers (ECONNREFUSED), the socket is stale — reap and retry.
+ */
 static int
 listen_unix(const char *path)
 {
 	struct sockaddr_un	sun;
-	int			fd;
+	int			fd, probe;
 
 	if (strlen(path) >= sizeof(sun.sun_path))
 		errx(1, "socket path too long: %s", path);
-
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0)
-		err(1, "socket");
 
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
 	strlcpy(sun.sun_path, path, sizeof(sun.sun_path));
 
-	(void)unlink(path);
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0)
+		err(1, "socket");
 
-	if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
-		err(1, "bind: %s", path);
+	if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
+		if (errno != EADDRINUSE)
+			err(1, "bind: %s", path);
+
+		/* something is there — probe it */
+		probe = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (probe < 0)
+			err(1, "socket");
+		if (connect(probe, (struct sockaddr *)&sun,
+		    sizeof(sun)) == 0) {
+			close(probe);
+			errx(1, "already running on %s", path);
+		}
+		close(probe);
+
+		/* nobody home — reap stale socket */
+		warnx("reaping stale socket %s", path);
+		(void)unlink(path);
+
+		if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
+			err(1, "bind: %s", path);
+	}
 
 	if (listen(fd, 1) != 0)
 		err(1, "listen");
@@ -174,40 +197,40 @@ main(int argc, char *argv[])
 	listen_fd = listen_unix(sock_path);
 	fprintf(stderr, "scrotwmd: listening on %s\n", sock_path);
 
-	for (;;) {
-		client_fd = accept(listen_fd, NULL, NULL);
-		if (client_fd >= 0)
-			break;
-		if (quit) {
-			close(listen_fd);
-			(void)unlink(sock_path);
-			return (0);
-		}
-		if (errno == EINTR)
-			continue;
-		err(1, "accept");
-	}
-	fprintf(stderr, "scrotwmd: client connected\n");
-
-	bus_conn_init(&conn, client_fd);
-
-	if (bus_conn_handshake_server(&conn) != 0)
-		errx(1, "handshake failed");
-	fprintf(stderr, "scrotwmd: handshake ok (peer v%llu.%llu)\n",
-	    (unsigned long long)conn.peer_major,
-	    (unsigned long long)conn.peer_minor);
-
 	while (!quit) {
-		if (bus_conn_recv(&conn, &msg) != 0) {
-			if (quit)
-				break;
-			errx(1, "recv failed");
+		client_fd = accept(listen_fd, NULL, NULL);
+		if (client_fd < 0) {
+			if (quit || errno == EINTR)
+				continue;
+			err(1, "accept");
 		}
-		handle_msg(&conn, &msg);
+		fprintf(stderr, "scrotwmd: client connected\n");
+
+		bus_conn_init(&conn, client_fd);
+
+		if (bus_conn_handshake_server(&conn) != 0) {
+			warnx("handshake failed");
+			close(client_fd);
+			continue;
+		}
+		fprintf(stderr, "scrotwmd: handshake ok (peer v%llu.%llu)\n",
+		    (unsigned long long)conn.peer_major,
+		    (unsigned long long)conn.peer_minor);
+
+		while (!quit) {
+			if (bus_conn_recv(&conn, &msg) != 0) {
+				if (quit)
+					break;
+				fprintf(stderr,
+				    "scrotwmd: client disconnected\n");
+				break;
+			}
+			handle_msg(&conn, &msg);
+		}
+		close(client_fd);
 	}
 
 	fprintf(stderr, "scrotwmd: exiting\n");
-	close(client_fd);
 	close(listen_fd);
 	(void)unlink(sock_path);
 
