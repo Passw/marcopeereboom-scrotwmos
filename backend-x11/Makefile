@@ -4,13 +4,14 @@ CFLAGS +=	-Wall -Wextra -Werror -DHAVE_XCB_UTIL -DHAVE_XFT
 CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS +=	-Wno-unused-parameter
+CFLAGS +=	-ffunction-sections -fdata-sections
 ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 CFLAGS +=	-I..
 CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
-LDFLAGS +=	-L../libswm
+LDFLAGS +=	-L../libswm -Wl,--gc-sections
 LDLIBS +=	-lswm
 LDLIBS +=	$(shell pkg-config --libs xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)

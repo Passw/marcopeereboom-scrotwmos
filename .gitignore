@@ -4,7 +4,13 @@
 swm-x11
 swm-web
 test_libswm
+test_bus_msg
+test_bus_conn
+test_session
+fuzz_bus_msg
 wl_test_client
+scrotwmd/scrotwmd
+scrotwmctl/scrotwmctl
 xdg-shell-protocol.c
 xdg-shell-protocol.h
 wlr-layer-shell-unstable-v1-protocol.h

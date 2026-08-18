@@ -21,6 +21,7 @@ CFLAGS += -Wall -Wextra -Werror
 CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -Wno-unused-parameter
+CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -I..
 
 SRCS = bus_msg.c bus_conn.c
