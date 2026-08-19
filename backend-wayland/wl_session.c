@@ -1010,6 +1010,45 @@ session_bus_init(struct wl_display *dpy)
 	wl_list_init(&bus_sessions);
 }
 
+/*
+ * Launch all configured sessions.  Called once after load_config().
+ * Iterates the session list; sessions with a daemon_path get launched
+ * via session_bus_launch().  Sessions without a daemon_path are config
+ * stubs (workspace coloring, move restrictions) and are skipped.
+ */
+void
+session_bus_launch_configured(void)
+{
+	extern struct swm_ctx	*ctx;
+	struct swm_session	*ss;
+	const char		*driver_name;
+	int			 i;
+
+	if (ctx == NULL)
+		return;
+
+	for (i = 0; i < ctx->num_screens; i++) {
+		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
+			if (ss->daemon_path == NULL ||
+			    ss->daemon_path[0] == '\0') {
+				warnx("session %s: no daemon_path, skipping",
+				    ss->name);
+				continue;
+			}
+
+			driver_name = (ss->isolation == SWM_SESSION_CONTAINER) ?
+			    "container" : "none";
+
+			warnx("session %s: launching (driver=%s daemon=%s)",
+			    ss->name, driver_name, ss->daemon_path);
+
+			if (session_bus_launch(ss->name, driver_name,
+			    ss->daemon_path) != 0)
+				warnx("session %s: launch failed", ss->name);
+		}
+	}
+}
+
 void
 session_bus_cleanup(void)
 {

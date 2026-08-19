@@ -305,6 +305,7 @@ void		run_deferred_autoruns(void);
 struct bus_session;	/* opaque, defined in wl_session.c */
 
 void	session_bus_init(struct wl_display *);
+void	session_bus_launch_configured(void);
 void	session_bus_cleanup(void);
 int	session_bus_launch(const char *name, const char *driver_name,
 	    const char *daemon_path);

@@ -125,10 +125,19 @@ check-wl: $(B)/wl_test_client
 	@sh test_wl_integration.sh $(BUILDDIR)/backend-wayland/swm-wl
 	@echo ""
 
-# End-to-end tests — headless, no GPU required.
+# End-to-end tests — bus pipe only, headless, no GPU required.
 check-e2e: $(E2E_TESTS)
 	@echo "=== Running e2e tests ==="
 	@$(B)/test_e2e
+	@echo ""
+
+# Full compositor e2e — swm-wl + scrotwmd + test client through bus.
+check-compositor-e2e: $(B)/wl_test_client $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
+	@echo "=== Running compositor e2e tests ==="
+	@sh test_compositor_e2e.sh \
+		$(BUILDDIR)/backend-wayland/swm-wl \
+		$(BUILDDIR)/scrotwmd/scrotwmd \
+		$(B)/wl_test_client
 	@echo ""
 
 # Namespace security tests — require CAP_SYS_ADMIN.
@@ -144,4 +153,4 @@ clean:
 		$(E2E_TESTS) $(NS_TESTS) \
 		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-ns clean
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-ns clean

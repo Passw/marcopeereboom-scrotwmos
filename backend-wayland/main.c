@@ -7950,6 +7950,9 @@ main(int argc, char **argv)
 	setenv("WAYLAND_DISPLAY", socket, true);
 	setenv("SWM_STARTED", "YES", true);
 
+	/* Launch configured bus sessions (after config + backend start). */
+	session_bus_launch_configured();
+
 	/* Start the external bar script if bar_action is set. */
 	bar_extra_setup();
 
