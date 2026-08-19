@@ -855,6 +855,51 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	if (cfg->rootfs[0] != '/') {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "rootfs must be absolute");
+		return (-1);
+	}
+
+	if (strlen(cfg->rootfs) >= SESSION_PATH_MAX) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "rootfs path too long");
+		return (-1);
+	}
+
+	/*
+	 * Rootfs sanity check: if the directory exists and is not "/",
+	 * it should contain /bin or /usr/bin.  This catches wrong paths
+	 * and empty directories at config time.  Skip the check when the
+	 * directory doesn't exist yet -- it might be created between
+	 * validation and launch.
+	 */
+	if (strcmp(cfg->rootfs, "/") != 0) {
+		struct stat	st;
+		char		probe[SESSION_PATH_MAX];
+		int		have_bin;
+
+		have_bin = 0;
+		if (lstat(cfg->rootfs, &st) == 0 && S_ISDIR(st.st_mode)) {
+			if (snprintf(probe, sizeof(probe), "%s/usr/bin",
+			    cfg->rootfs) < (int)sizeof(probe) &&
+			    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
+				have_bin = 1;
+			if (!have_bin &&
+			    snprintf(probe, sizeof(probe), "%s/bin",
+			    cfg->rootfs) < (int)sizeof(probe) &&
+			    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
+				have_bin = 1;
+			if (!have_bin) {
+				if (errbuf != NULL)
+					snprintf(errbuf, errlen,
+					    "rootfs %s: no /bin or /usr/bin",
+					    cfg->rootfs);
+				return (-1);
+			}
+		}
+	}
+
 	if (cfg->daemon_path == NULL || cfg->daemon_path[0] == '\0') {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "daemon_path is empty");

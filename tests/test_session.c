@@ -171,6 +171,99 @@ test_validate_null_rootfs(void)
 }
 
 static void
+test_validate_rootfs_host(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_host);
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "host rootfs '/' should pass");
+	PASS();
+}
+
+static void
+test_validate_rootfs_nonexistent(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_nonexistent);
+	default_config(&cfg);
+	cfg.rootfs = "/no/such/rootfs/path";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "nonexistent rootfs should pass (may be created later)");
+	PASS();
+}
+
+static void
+test_validate_rootfs_empty_dir(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+	char			tmpdir[] = "/tmp/rootfs_test.XXXXXX";
+
+	TEST(validate_rootfs_empty_dir);
+	ASSERT(mkdtemp(tmpdir) != NULL, "mkdtemp");
+	default_config(&cfg);
+	cfg.rootfs = tmpdir;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "empty dir rootfs should fail");
+	ASSERT(strstr(errbuf, "/bin") != NULL,
+	    "errbuf should mention /bin");
+	(void)rmdir(tmpdir);
+	PASS();
+}
+
+static void
+test_validate_rootfs_valid(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_valid);
+	default_config(&cfg);
+	/* /usr/bin exists, so rootfs="/usr" passes via the /bin probe. */
+	cfg.rootfs = "/usr";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "/usr has bin/, should pass");
+	PASS();
+}
+
+static void
+test_validate_rootfs_not_a_directory(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_not_a_directory);
+	default_config(&cfg);
+	/*
+	 * /etc/passwd is a regular file.  lstat succeeds but
+	 * S_ISDIR is false, so the /bin probe is skipped.
+	 * Treated same as nonexistent (lenient).
+	 */
+	cfg.rootfs = "/etc/passwd";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "regular file rootfs should pass (lenient)");
+	PASS();
+}
+
+static void
+test_validate_rootfs_relative(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+
+	TEST(validate_rootfs_relative);
+	default_config(&cfg);
+	cfg.rootfs = "relative/path";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "relative rootfs should fail");
+	ASSERT(strstr(errbuf, "absolute") != NULL,
+	    "errbuf should mention absolute");
+	PASS();
+}
+
+static void
 test_validate_empty_socket(void)
 {
 	struct session_config	cfg;
@@ -1161,6 +1254,15 @@ main(int argc, char *argv[])
 	test_validate_mount_empty_dst();
 	test_validate_mount_zero_flags();
 	test_validate_mount_errbuf_mentions_index();
+
+	/* Rootfs validation -- always run. */
+	printf("\n--- rootfs validation ---\n");
+	test_validate_rootfs_host();
+	test_validate_rootfs_nonexistent();
+	test_validate_rootfs_empty_dir();
+	test_validate_rootfs_valid();
+	test_validate_rootfs_not_a_directory();
+	test_validate_rootfs_relative();
 
 	/* Cgroup validation tests — always run. */
 	printf("\n--- cgroup validation ---\n");

@@ -17,12 +17,14 @@
 /*
  * test_launch_app — launch a Wayland client inside a namespace.
  *
- * Uses host / as rootfs (bind-mounted read-only), passes through
- * Wayland socket and GPU render nodes.
+ * By default uses host / as rootfs.  Pass --rootfs <path> to use a
+ * dedicated rootfs (created with scripts/mkrootfs.sh).
  *
- * Usage: sudo test_launch_app <binary> [args...]
+ * Usage: sudo test_launch_app [--rootfs <path>] <binary> [args...]
  *
- * Example: sudo test_launch_app /usr/bin/foot
+ * Examples:
+ *     sudo test_launch_app /usr/bin/foot
+ *     sudo test_launch_app --rootfs /var/lib/scrotwmos/rootfs/terminal /usr/bin/foot
  */
 
 #define _GNU_SOURCE
@@ -64,16 +66,29 @@ main(int argc, char *argv[])
 	const char		*xdg_runtime_dir;
 	const char		*sudo_uid_str;
 	const char		*sudo_gid_str;
+	const char		*progname;
+	const char		*rootfs;
 	pid_t			 pid;
 	int			 status;
 	char			 wl_sock_src[256];
 
+	progname = argv[0];
+	rootfs = "/";
+
+	if (argc >= 3 && strcmp(argv[1], "--rootfs") == 0) {
+		rootfs = argv[2];
+		argv += 2;
+		argc -= 2;
+	}
+
 	if (argc < 2) {
 		fprintf(stderr,
-		    "usage: %s <binary> [args...]\n"
+		    "usage: %s [--rootfs <path>] <binary> [args...]\n"
 		    "\n"
-		    "example: sudo %s /usr/bin/foot\n",
-		    argv[0], argv[0]);
+		    "example: sudo %s /usr/bin/foot\n"
+		    "         sudo %s --rootfs /var/lib/scrotwmos/rootfs/base "
+		    "/usr/bin/foot\n",
+		    progname, progname, progname);
 		return (1);
 	}
 
@@ -111,7 +126,7 @@ main(int argc, char *argv[])
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "app";
-	cfg.rootfs = "/";
+	cfg.rootfs = rootfs;
 	cfg.daemon_path = argv[1];
 	cfg.gpu = 1;
 	cfg.net = SESSION_NET_HOST;
@@ -174,7 +189,8 @@ main(int argc, char *argv[])
 	cfg.envp[5] = "LANG=C.UTF-8";
 	cfg.nenvp = 6;
 
-	fprintf(stderr, "launching %s in namespace (rootfs=/)...\n", argv[1]);
+	fprintf(stderr, "launching %s in namespace (rootfs=%s)...\n",
+	    argv[1], rootfs);
 	fprintf(stderr, "  wayland socket: %s -> /tmp/wayland-0\n", wl_sock_src);
 	fprintf(stderr, "  gpu: %d, net: host\n", cfg.gpu);
 	fprintf(stderr, "  run as: uid %u, gid %u\n",
