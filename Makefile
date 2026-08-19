@@ -38,7 +38,10 @@ check-x11: all
 check-wl: backend-wayland
 	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-wl
 
+check-e2e: bus scrotwmd
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-e2e
+
 regress: all
 	cd backend-x11/tests && unset LD_PRELOAD && bash regress.sh
 
-.PHONY: all libswm bus session backend-x11 backend-web backend-wayland scrotwmd scrotwmctl clean test check-x11 check-wl regress
+.PHONY: all libswm bus session backend-x11 backend-web backend-wayland scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e regress

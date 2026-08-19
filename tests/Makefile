@@ -39,6 +39,9 @@ BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_driver
 ISOLATION_TESTS = $(B)/test_isolation
 
+# End-to-end tests — require scrotwmd + wl_test_client, no GPU.
+E2E_TESTS = $(B)/test_e2e
+
 # Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app
 
@@ -70,6 +73,9 @@ $(B)/ns_verifier: ns_verifier.c | $(B)
 
 $(B)/test_launch_app: test_launch_app.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/session -lsession
+
+$(B)/test_e2e: test_e2e.c $(LIBBUS) $(BUILDDIR)/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/bus -lbus
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 $(B)/xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
@@ -119,6 +125,12 @@ check-wl: $(B)/wl_test_client
 	@sh test_wl_integration.sh $(BUILDDIR)/backend-wayland/swm-wl
 	@echo ""
 
+# End-to-end tests — headless, no GPU required.
+check-e2e: $(E2E_TESTS)
+	@echo "=== Running e2e tests ==="
+	@$(B)/test_e2e
+	@echo ""
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
@@ -129,7 +141,7 @@ check-ns: $(NS_TESTS)
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS) \
-		$(NS_TESTS) \
+		$(E2E_TESTS) $(NS_TESTS) \
 		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c
 
-.PHONY: all check check-x11 check-wl check-ns clean
+.PHONY: all check check-x11 check-wl check-e2e check-ns clean
