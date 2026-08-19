@@ -727,3 +727,16 @@ get_string_keysym(const char *name)
 		return (SWM_NO_SYMBOL);
 	return ((uint32_t)ks);
 }
+
+/* Session config is Wayland-only; stub for X11 backend. */
+int
+setconfsession(uint8_t asop, const char *selector, const char *value,
+    int flags, char **emsg)
+{
+	(void)asop;
+	(void)selector;
+	(void)value;
+	(void)flags;
+	(void)emsg;
+	return (0);
+}

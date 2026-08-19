@@ -757,6 +757,187 @@ setconfcolorlist(uint8_t asop, const char *selector, const char *value,
 	return (0);
 }
 
+/* --- Session config ------------------------------------------------------ */
+
+/*
+ * Parse a session mount specification: "src dst rw" or "src dst ro".
+ * Returns 0 on success, 1 on error.
+ */
+static int
+parse_session_mount(struct swm_session *ss, const char *value, char **emsg)
+{
+	char	*str, *src, *dst, *mode;
+
+	if (ss->nmounts >= SWM_SESSION_MOUNTS_MAX) {
+		ALLOCSTR(emsg, "mount limit reached (%d)",
+		    SWM_SESSION_MOUNTS_MAX);
+		return (1);
+	}
+
+	str = strdup(value);
+	if (str == NULL)
+		err(1, "parse_session_mount: strdup");
+
+	src = str;
+	dst = strchr(src, ' ');
+	if (dst == NULL) {
+		ALLOCSTR(emsg, "mount requires: src dst [ro|rw]");
+		free(str);
+		return (1);
+	}
+	*dst++ = '\0';
+
+	if (*src == '\0') {
+		ALLOCSTR(emsg, "mount requires non-empty source path");
+		free(str);
+		return (1);
+	}
+
+	dst += strspn(dst, " \t");
+
+	if (*dst == '\0') {
+		ALLOCSTR(emsg, "mount requires: src dst [ro|rw]");
+		free(str);
+		return (1);
+	}
+
+	mode = strchr(dst, ' ');
+	if (mode != NULL) {
+		*mode++ = '\0';
+		mode += strspn(mode, " \t");
+	}
+
+	ss->mounts[ss->nmounts].src = expand_tilde(src);
+	ss->mounts[ss->nmounts].dst = strdup(dst);
+	if (ss->mounts[ss->nmounts].dst == NULL)
+		err(1, "parse_session_mount: strdup dst");
+
+	if (mode != NULL && strcasecmp(mode, "rw") == 0)
+		ss->mounts[ss->nmounts].flags = SWM_MOUNT_RW;
+	else
+		ss->mounts[ss->nmounts].flags = SWM_MOUNT_RO;
+
+	ss->nmounts++;
+	free(str);
+	return (0);
+}
+
+/*
+ * setconfsession: handler for session_* config directives.
+ *
+ * Syntax: session_<field>[name] = value
+ *
+ * The [bracket] selector carries the session name.  The flags arg
+ * (from configopt[].flags) identifies which field to set.
+ */
+int
+setconfsession(uint8_t asop, const char *selector, const char *value,
+    int flags, char **emsg)
+{
+	extern struct swm_ctx	*ctx;
+	struct swm_session	*ss;
+	uint8_t			 r, g, b;
+	int			 i;
+
+	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
+		return (1);
+
+	if (selector == NULL || selector[0] == '\0') {
+		ALLOCSTR(emsg, "session option requires [name] selector");
+		return (1);
+	}
+
+	if (value == NULL || value[0] == '\0') {
+		ALLOCSTR(emsg, "missing value");
+		return (1);
+	}
+
+	if (ctx == NULL)
+		return (0);
+
+	for (i = 0; i < ctx->num_screens; i++) {
+		ss = session_find_or_create(&ctx->screens[i], selector, emsg);
+		if (ss == NULL)
+			return (1);
+
+		switch (flags) {
+		case SWM_S_SESSION_ISOLATION:
+			if (strcasecmp(value, "none") == 0)
+				ss->isolation = SWM_SESSION_NONE;
+			else if (strcasecmp(value, "container") == 0)
+				ss->isolation = SWM_SESSION_CONTAINER;
+			else {
+				ALLOCSTR(emsg,
+				    "invalid isolation: %s (none|container)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_COLOR:
+			if (parse_hex_color(value, &r, &g, &b)) {
+				ALLOCSTR(emsg, "invalid color: %s", value);
+				return (1);
+			}
+			ss->color = 0xff000000 |
+			    ((uint32_t)r << 16) |
+			    ((uint32_t)g << 8) |
+			    (uint32_t)b;
+			break;
+		case SWM_S_SESSION_CLIPBOARD:
+			if (strcasecmp(value, "allow") == 0)
+				ss->clipboard = SWM_CLIP_ALLOW;
+			else if (strcasecmp(value, "deny") == 0)
+				ss->clipboard = SWM_CLIP_DENY;
+			else if (strcasecmp(value, "prompt") == 0)
+				ss->clipboard = SWM_CLIP_PROMPT;
+			else {
+				ALLOCSTR(emsg,
+				    "invalid clipboard: %s (allow|deny|prompt)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_NET:
+			if (strcasecmp(value, "none") == 0)
+				ss->net = SWM_SESSION_NET_NONE;
+			else if (strcasecmp(value, "loopback") == 0)
+				ss->net = SWM_SESSION_NET_LOOPBACK;
+			else if (strcasecmp(value, "host") == 0)
+				ss->net = SWM_SESSION_NET_HOST;
+			else {
+				ALLOCSTR(emsg,
+				    "invalid net: %s (none|loopback|host)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_AUTOSTART:
+			free(ss->autostart);
+			ss->autostart = strdup(value);
+			if (ss->autostart == NULL)
+				err(1, "setconfsession: strdup autostart");
+			break;
+		case SWM_S_SESSION_ROOTFS:
+			free(ss->rootfs);
+			ss->rootfs = expand_tilde(value);
+			break;
+		case SWM_S_SESSION_DAEMON:
+			free(ss->daemon_path);
+			ss->daemon_path = expand_tilde(value);
+			break;
+		case SWM_S_SESSION_MOUNT:
+			if (parse_session_mount(ss, value, emsg))
+				return (1);
+			break;
+		default:
+			ALLOCSTR(emsg, "unknown session field");
+			return (1);
+		}
+	}
+
+	return (0);
+}
+
 /* --- Region stub --------------------------------------------------------- */
 
 /*

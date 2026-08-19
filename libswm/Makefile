@@ -37,7 +37,7 @@ CFLAGS += -I..
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/libswm
 
-SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c bar_fmt.c
+SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c bar_fmt.c session_cfg.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libswm.a
 

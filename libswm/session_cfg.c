@@ -1,0 +1,177 @@
+/*
+ * Copyright (c) 2009-2026 Marco Peereboom <marco@peereboom.us>
+ * Copyright (c) 2009-2011 Ryan McBride <mcbride@countersiege.com>
+ * Copyright (c) 2009 Darrin Chandler <dwchandler@stilyagin.com>
+ * Copyright (c) 2009 Pierre-Yves Ritschard <pyr@spootnik.org>
+ * Copyright (c) 2010 Tuukka Kataja <stuge@xor.fi>
+ * Copyright (c) 2011 Jason L. Wright <jason@thought.net>
+ * Copyright (c) 2011-2026 Reginald Kennedy <rk@rejii.com>
+ * Copyright (c) 2011-2012 Lawrence Teo <lteo@lteo.net>
+ * Copyright (c) 2011-2012 Tiago Cunha <tcunha@gmx.com>
+ * Copyright (c) 2012-2015 David Hill <dhill@mindcry.org>
+ * Copyright (c) 2014-2015 Yuri D'Elia <yuri.delia@eurac.edu>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * session_cfg — config handlers for session and workspace-session mapping.
+ *
+ * session_lookup/session_find_or_create manage the per-screen session
+ * list.  setconfwssession maps workspaces to sessions.  The main
+ * setconfsession handler lives in the backend (stubs.c) because it
+ * needs parse_hex_color for session_color.
+ */
+
+#include "swm_internal.h"
+
+#include <err.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern struct swm_ctx	*ctx;
+extern int		 workspace_limit;
+
+/* --- session lookup / create -------------------------------------------- */
+
+struct swm_session *
+session_lookup(struct swm_screen *s, const char *name)
+{
+	struct swm_session	*ss;
+
+	if (name == NULL)
+		return (NULL);
+
+	TAILQ_FOREACH(ss, &s->sessions, entry) {
+		if (strcasecmp(ss->name, name) == 0)
+			return (ss);
+	}
+	return (NULL);
+}
+
+struct swm_session *
+session_find_or_create(struct swm_screen *s, const char *name, char **emsg)
+{
+	struct swm_session	*ss;
+
+	if (name == NULL || name[0] == '\0') {
+		ALLOCSTR(emsg, "missing session name");
+		return (NULL);
+	}
+
+	if (strlen(name) >= SWM_SESSION_NAME_MAX) {
+		ALLOCSTR(emsg, "session name too long: %s", name);
+		return (NULL);
+	}
+
+	ss = session_lookup(s, name);
+	if (ss != NULL)
+		return (ss);
+
+	ss = calloc(1, sizeof(*ss));
+	if (ss == NULL)
+		err(1, "session_find_or_create: calloc");
+
+	strlcpy(ss->name, name, sizeof(ss->name));
+	ss->isolation = SWM_SESSION_NONE;
+	ss->clipboard = SWM_CLIP_DENY;
+	ss->net = SWM_SESSION_NET_NONE;
+
+	TAILQ_INSERT_TAIL(&s->sessions, ss, entry);
+	return (ss);
+}
+
+/* --- workspace-session mapping ------------------------------------------ */
+
+/*
+ * workspace_session[N] = session_name
+ *
+ * Maps workspace N to the named session.  Windows on workspaces with
+ * different sessions cannot be moved between them.
+ */
+int
+setconfwssession(uint8_t asop, const char *selector, const char *value,
+    int flags, char **emsg)
+{
+	struct swm_workspace	*ws;
+	struct swm_session	*ss;
+	char			*ep;
+	long			 val;
+	int			 i, ws_id;
+
+	(void)flags;
+
+	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
+		return (1);
+
+	if (selector == NULL || selector[0] == '\0') {
+		ALLOCSTR(emsg, "workspace_session requires [N] selector");
+		return (1);
+	}
+
+	errno = 0;
+	val = strtol(selector, &ep, 10);
+	if (selector == ep || *ep != '\0' || errno == ERANGE ||
+	    val < 1 || val > workspace_limit) {
+		ALLOCSTR(emsg, "invalid workspace: %s", selector);
+		return (1);
+	}
+	ws_id = (int)val - 1;
+
+	if (value == NULL || value[0] == '\0') {
+		ALLOCSTR(emsg, "missing session name");
+		return (1);
+	}
+
+	if (ctx == NULL)
+		return (0);
+
+	for (i = 0; i < ctx->num_screens; i++) {
+		ss = session_find_or_create(&ctx->screens[i], value, emsg);
+		if (ss == NULL)
+			return (1);
+		ws = get_workspace(&ctx->screens[i], ws_id);
+		if (ws != NULL)
+			ws->session = ss;
+	}
+
+	return (0);
+}
+
+/* --- init / cleanup ----------------------------------------------------- */
+
+void
+session_cfg_init(struct swm_screen *s)
+{
+	TAILQ_INIT(&s->sessions);
+}
+
+void
+session_cfg_cleanup(struct swm_screen *s)
+{
+	struct swm_session	*ss;
+	int			 i;
+
+	while ((ss = TAILQ_FIRST(&s->sessions)) != NULL) {
+		TAILQ_REMOVE(&s->sessions, ss, entry);
+		free(ss->autostart);
+		free(ss->rootfs);
+		free(ss->daemon_path);
+		for (i = 0; i < ss->nmounts; i++) {
+			free(ss->mounts[i].src);
+			free(ss->mounts[i].dst);
+		}
+		free(ss);
+	}
+}

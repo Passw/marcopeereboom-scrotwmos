@@ -160,6 +160,7 @@ init_test_env(void)
 	TAILQ_INIT(&test_screen.iconified);
 	TAILQ_INIT(&test_screen.priority);
 	RB_INIT(&test_screen.workspaces);
+	TAILQ_INIT(&test_screen.sessions);
 }
 
 static void
@@ -1631,6 +1632,202 @@ TEST(regression_bar_argv_addressable)
 	ASSERT(p[0] == NULL);
 }
 
+/* --- Session config tests ------------------------------------------------- */
+
+TEST(session_lookup_null_name)
+{
+	init_test_env();
+	ASSERT(session_lookup(&test_screen, NULL) == NULL);
+}
+
+TEST(session_lookup_not_found)
+{
+	init_test_env();
+	ASSERT(session_lookup(&test_screen, "nonexistent") == NULL);
+}
+
+TEST(session_lookup_found)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+
+	init_test_env();
+	ss = session_find_or_create(&test_screen, "test", &emsg);
+	ASSERT(ss != NULL);
+	ASSERT(emsg == NULL);
+	ASSERT(session_lookup(&test_screen, "test") == ss);
+	/* Case-insensitive. */
+	ASSERT(session_lookup(&test_screen, "TEST") == ss);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(session_find_or_create_new)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+
+	init_test_env();
+	ss = session_find_or_create(&test_screen, "mysession", &emsg);
+	ASSERT(ss != NULL);
+	ASSERT(emsg == NULL);
+	ASSERT_STR_EQ(ss->name, "mysession");
+	ASSERT_EQ(ss->isolation, SWM_SESSION_NONE);
+	ASSERT_EQ(ss->clipboard, SWM_CLIP_DENY);
+	ASSERT_EQ(ss->net, SWM_SESSION_NET_NONE);
+	ASSERT(ss->autostart == NULL);
+	ASSERT(ss->rootfs == NULL);
+	ASSERT(ss->daemon_path == NULL);
+	ASSERT_EQ(ss->nmounts, 0);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(session_find_or_create_existing)
+{
+	struct swm_session	*ss1, *ss2;
+	char			*emsg = NULL;
+
+	init_test_env();
+	ss1 = session_find_or_create(&test_screen, "dup", &emsg);
+	ASSERT(ss1 != NULL);
+	ss2 = session_find_or_create(&test_screen, "dup", &emsg);
+	ASSERT(ss2 == ss1);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(session_find_or_create_empty_name)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+
+	init_test_env();
+	ss = session_find_or_create(&test_screen, "", &emsg);
+	ASSERT(ss == NULL);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(session_find_or_create_null_name)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+
+	init_test_env();
+	ss = session_find_or_create(&test_screen, NULL, &emsg);
+	ASSERT(ss == NULL);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(session_find_or_create_long_name)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+	char			 longname[SWM_SESSION_NAME_MAX + 1];
+
+	init_test_env();
+	memset(longname, 'a', sizeof(longname) - 1);
+	longname[sizeof(longname) - 1] = '\0';
+	ss = session_find_or_create(&test_screen, longname, &emsg);
+	ASSERT(ss == NULL);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(session_cfg_init_cleanup_lifecycle)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+
+	init_test_env();
+	/* Create a session with allocated fields. */
+	ss = session_find_or_create(&test_screen, "lifecycle", &emsg);
+	ASSERT(ss != NULL);
+	ss->autostart = strdup("foot");
+	ss->rootfs = strdup("/var/rootfs");
+	ss->daemon_path = strdup("/usr/bin/scrotwmd");
+	/* Cleanup must free all without crashing. */
+	session_cfg_cleanup(&test_screen);
+	/* Re-init must leave an empty list. */
+	session_cfg_init(&test_screen);
+	ASSERT(TAILQ_EMPTY(&test_screen.sessions));
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(setconfwssession_missing_selector)
+{
+	char	*emsg = NULL;
+	int	 rv;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, NULL, "s1", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(setconfwssession_empty_selector)
+{
+	char	*emsg = NULL;
+	int	 rv;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, "", "s1", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(setconfwssession_invalid_workspace)
+{
+	char	*emsg = NULL;
+	int	 rv;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, "0", "s1", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+	emsg = NULL;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, "abc", "s1", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+	emsg = NULL;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, "999", "s1", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(setconfwssession_missing_value)
+{
+	char	*emsg = NULL;
+	int	 rv;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, "1", NULL, 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+	emsg = NULL;
+
+	rv = setconfwssession(SWM_ASOP_BASIC, "1", "", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(setconfwssession_null_ctx_succeeds)
+{
+	extern struct swm_ctx	*ctx;
+	char			*emsg = NULL;
+	int			 rv;
+
+	/* With ctx == NULL (no screens), should return success. */
+	ctx = NULL;
+	rv = setconfwssession(SWM_ASOP_BASIC, "1", "s1", 0, &emsg);
+	ASSERT_EQ(rv, 0);
+	ASSERT(emsg == NULL);
+}
+
 /* --- Main ----------------------------------------------------------------- */
 
 int
@@ -1789,6 +1986,22 @@ main(void)
 	printf("\nRegressions:\n");
 	run_regression_mark_globals_not_literals();
 	run_regression_bar_argv_addressable();
+
+	printf("\nSession config:\n");
+	run_session_lookup_null_name();
+	run_session_lookup_not_found();
+	run_session_lookup_found();
+	run_session_find_or_create_new();
+	run_session_find_or_create_existing();
+	run_session_find_or_create_empty_name();
+	run_session_find_or_create_null_name();
+	run_session_find_or_create_long_name();
+	run_session_cfg_init_cleanup_lifecycle();
+	run_setconfwssession_missing_selector();
+	run_setconfwssession_empty_selector();
+	run_setconfwssession_invalid_workspace();
+	run_setconfwssession_missing_value();
+	run_setconfwssession_null_ctx_succeeds();
 
 	printf("\n==================\n");
 	printf("Results: %d passed, %d failed, %d total\n",

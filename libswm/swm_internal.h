@@ -313,6 +313,61 @@ enum {
 	SWM_S_COLOR_MAX
 };
 
+/* --- Session ------------------------------------------------------------- */
+
+/* Session isolation modes. */
+#define SWM_SESSION_NONE	0
+#define SWM_SESSION_CONTAINER	1
+
+/* Session clipboard policy. */
+#define SWM_CLIP_ALLOW		0
+#define SWM_CLIP_DENY		1
+#define SWM_CLIP_PROMPT		2
+
+/* Session network modes (match SESSION_NET_* values in session.h). */
+#define SWM_SESSION_NET_NONE		1
+#define SWM_SESSION_NET_LOOPBACK	2
+#define SWM_SESSION_NET_HOST		3
+
+#define SWM_SESSION_NAME_MAX	64
+#define SWM_SESSION_MOUNTS_MAX	32
+
+#define SWM_MOUNT_RO	1
+#define SWM_MOUNT_RW	2
+
+struct swm_session_mount {
+	char	*src;
+	char	*dst;
+	int	 flags;		/* SWM_MOUNT_RO / SWM_MOUNT_RW */
+};
+
+struct swm_session {
+	char			 name[SWM_SESSION_NAME_MAX];
+	int			 isolation;	/* SWM_SESSION_* */
+	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
+	int			 clipboard;	/* SWM_CLIP_* */
+	int			 net;		/* SWM_SESSION_NET_* */
+	char			*autostart;
+	char			*rootfs;
+	char			*daemon_path;
+	struct swm_session_mount mounts[SWM_SESSION_MOUNTS_MAX];
+	int			 nmounts;
+	TAILQ_ENTRY(swm_session) entry;
+};
+TAILQ_HEAD(swm_session_list, swm_session);
+
+/* Session config option flags — passed as configopt.flags to setconfsession. */
+enum {
+	SWM_S_SESSION_ISOLATION,
+	SWM_S_SESSION_COLOR,
+	SWM_S_SESSION_CLIPBOARD,
+	SWM_S_SESSION_NET,
+	SWM_S_SESSION_AUTOSTART,
+	SWM_S_SESSION_ROOTFS,
+	SWM_S_SESSION_DAEMON,
+	SWM_S_SESSION_MOUNT
+};
+
 /* --- Spawn --------------------------------------------------------------- */
 
 #define SWM_SPAWN_OPTIONAL	(1 << 0)
@@ -488,6 +543,7 @@ struct swm_workspace {
 	struct swm_win		*focus;		/* may be NULL */
 	struct swm_win		*focus_raise;	/* may be NULL */
 	struct swm_screen	*s;		/* always valid, never changes */
+	struct swm_session	*session;	/* NULL = default (no isolation) */
 	struct swm_region	*r;		/* may be NULL */
 	struct swm_region	*old_r;		/* may be NULL */
 	struct swm_win_list	winlist;
@@ -542,6 +598,7 @@ struct swm_screen {
 	struct swm_win_list	managed;	/* all managed windows */
 	int			managed_count;
 	struct swm_win_list	iconified;
+	struct swm_session_list	sessions;	/* configured sessions */
 };
 
 /* --- Context ------------------------------------------------------------- */
@@ -798,6 +855,17 @@ int		setkeymapping(uint8_t, const char *, const char *, int,
 		    char **);
 int		setconfcancelkey(uint8_t, const char *, const char *, int,
 		    char **);
+int		setconfsession(uint8_t, const char *, const char *, int,
+		    char **);
+
+/* session_cfg.c — session config helpers. */
+struct swm_session	*session_lookup(struct swm_screen *, const char *);
+struct swm_session	*session_find_or_create(struct swm_screen *,
+			    const char *, char **);
+int			 setconfwssession(uint8_t, const char *, const char *,
+			    int, char **);
+void			 session_cfg_init(struct swm_screen *);
+void			 session_cfg_cleanup(struct swm_screen *);
 
 /* layout.c stacker functions — used as function pointers in layouts[]. */
 void		fancy_stacker(struct swm_workspace *);

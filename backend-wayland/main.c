@@ -651,6 +651,7 @@ border_update(struct wl_win *ww, bool focused)
 	extern int		 border_width;
 	struct swm_win		*w = &ww->w;
 	const struct border_rgb	*c;
+	struct border_rgb	 sc;
 	float			 color[4];
 	int			 bw, i;
 
@@ -667,6 +668,23 @@ border_update(struct wl_win *ww, bool focused)
 	}
 
 	c = border_get_color(w, focused);
+
+	/*
+	 * Per-session focus color: if this window's workspace has a
+	 * session with a custom color, override the global focus color.
+	 * Unfocused and urgent colors are always global.
+	 */
+	if (focused && w->ws != NULL && w->ws->session != NULL &&
+	    w->ws->session->color != 0) {
+		uint32_t	argb;
+
+		argb = w->ws->session->color;
+		sc.r = (float)((argb >> 16) & 0xff) / 255.0f;
+		sc.g = (float)((argb >> 8) & 0xff) / 255.0f;
+		sc.b = (float)(argb & 0xff) / 255.0f;
+		c = &sc;
+	}
+
 	color[0] = c->r;
 	color[1] = c->g;
 	color[2] = c->b;
@@ -2174,6 +2192,14 @@ action_mvws(int idx)
 
 	w = s->focus;
 	ows = w->ws;
+
+	/* Reject cross-session moves. */
+	if (ows->session != ws->session) {
+		warnx("mvws: cannot move across sessions (%s -> %s)",
+		    ows->session ? ows->session->name : "default",
+		    ws->session ? ws->session->name : "default");
+		return;
+	}
 
 	/* Find next focus before removing. */
 	nfw = get_focus_other(w);
@@ -7316,6 +7342,7 @@ setup_screen(void)
 	TAILQ_INIT(&s->fl);
 	TAILQ_INIT(&s->iconified);
 	TAILQ_INIT(&s->managed);
+	session_cfg_init(s);
 
 	s->r = NULL;
 	s->r_focus = NULL;
@@ -7995,6 +8022,7 @@ main(int argc, char **argv)
 	wl_list_remove(&seat_set_primary_selection_listener.link);
 
 	session_bus_cleanup();
+	session_cfg_cleanup(&wscr.base);
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
 	xwayland_cleanup();
