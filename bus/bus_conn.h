@@ -30,6 +30,8 @@
 
 #include "bus/bus_msg.h"
 
+#include <stddef.h>
+
 /* Maximum payload accepted on recv. */
 #define BUS_MAX_PAYLOAD		(64 * 1024)
 
@@ -53,6 +55,19 @@ struct bus_conn {
 	int		handshake_done;
 	int		recv_started;	/* set after first recv */
 	int		role;		/* BUS_ROLE_* */
+
+	/*
+	 * Nonblocking recv state.  Used only by bus_conn_recv_nb().
+	 * The blocking bus_conn_recv() ignores these fields.
+	 *
+	 * recv_buf accumulates partial reads.  recv_off tracks how
+	 * many bytes have been read so far.  recv_have_hdr is set
+	 * once the header is complete and validated — payload length
+	 * is then derived from the header's len field.
+	 */
+	uint8_t		recv_buf[sizeof(struct bus_msg)];
+	size_t		recv_off;	/* bytes read so far */
+	int		recv_have_hdr;	/* header complete? */
 };
 
 /*
@@ -96,5 +111,50 @@ int		bus_conn_ping(struct bus_conn *conn);
  * Return the fd for use with poll/epoll.
  */
 int		bus_conn_fd(const struct bus_conn *conn);
+
+/*
+ * Set the fd to nonblocking mode.  Call once after init, before
+ * using bus_conn_recv_nb().  Returns 0 on success, -1 on error.
+ *
+ * The blocking API (bus_conn_send/recv) must NOT be used after this.
+ * The handshake functions are blocking — complete the handshake
+ * before calling bus_conn_set_nonblock().
+ */
+int		bus_conn_set_nonblock(struct bus_conn *conn);
+
+/*
+ * Send a message with an ancillary file descriptor (SCM_RIGHTS).
+ * Used for SHM_CREATE to pass memfd.  If fd < 0, behaves like
+ * bus_conn_send (no ancillary data).
+ * Returns 0 on success, -1 on error.
+ */
+int		bus_conn_send_fd(struct bus_conn *conn,
+		    const struct bus_msg *msg, int fd);
+
+/*
+ * Receive a message, extracting any ancillary file descriptor.
+ * On success, *fd is the received fd (>= 0) or -1 if none was
+ * attached.  The received fd has FD_CLOEXEC set.
+ * On error, *fd is -1 and any received fd is closed.
+ * Blocking — complete the handshake and SHM setup before switching
+ * to nonblocking mode.
+ * Returns 0 on success, -1 on error.
+ */
+int		bus_conn_recv_fd(struct bus_conn *conn,
+		    struct bus_msg *msg, int *fd);
+
+/*
+ * Nonblocking receive.  Call when poll/epoll says the fd is readable.
+ *
+ * Returns:
+ *   0   — complete message in *msg, ready to process
+ *   1   — incomplete, call again when fd is readable
+ *  -1   — error (EOF, protocol violation, direction mismatch)
+ *
+ * On return 0, the internal buffer is reset for the next message.
+ * On return 1, partial state is preserved across calls.
+ * On return -1, the connection should be closed.
+ */
+int		bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg);
 
 #endif /* _BUS_CONN_H_ */

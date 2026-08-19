@@ -60,6 +60,10 @@ static const struct msg_info msg_table[] = {
 	    "CLIP_DATA",	BUS_DIR_BIDIR },
 	{ BUS_MSG_CLIP_DENY,		sizeof(struct bus_clip_deny),
 	    "CLIP_DENY",	BUS_DIR_BIDIR },
+	{ BUS_MSG_SHM_CREATE,		sizeof(struct bus_shm_create),
+	    "SHM_CREATE",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SHM_DESTROY,		sizeof(struct bus_shm_destroy),
+	    "SHM_DESTROY",	BUS_DIR_TO_COMPOSITOR },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -149,6 +153,18 @@ bus_msg_validate_surface_create(const struct bus_surface_create *sc)
 	if (sc->height == 0 || sc->height > BUS_SURFACE_MAX_DIM)
 		return (-1);
 	if (sc->format != BUS_FMT_ARGB8888 && sc->format != BUS_FMT_XRGB8888)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_shm_create(const struct bus_shm_create *sc)
+{
+	if (sc == NULL)
+		return (-1);
+	if (sc->shm_id == 0)
+		return (-1);
+	if (sc->size == 0 || sc->size > BUS_SHM_MAX_SIZE)
 		return (-1);
 	return (0);
 }

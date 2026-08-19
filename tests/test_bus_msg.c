@@ -101,6 +101,12 @@ test_payload_len_clipboard(void)
 	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_DENY, NULL) ==
 	    sizeof(struct bus_clip_deny),
 	    "payload_len CLIP_DENY");
+	CHECK(bus_msg_payload_len(BUS_MSG_SHM_CREATE, NULL) ==
+	    sizeof(struct bus_shm_create),
+	    "payload_len SHM_CREATE");
+	CHECK(bus_msg_payload_len(BUS_MSG_SHM_DESTROY, NULL) ==
+	    sizeof(struct bus_shm_destroy),
+	    "payload_len SHM_DESTROY");
 }
 
 static void
@@ -131,6 +137,10 @@ test_type_name(void)
 	    "type_name SURFACE_DAMAGE");
 	CHECK(strcmp(bus_msg_type_name(BUS_MSG_CLIP_DENY), "CLIP_DENY") == 0,
 	    "type_name CLIP_DENY");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SHM_CREATE), "SHM_CREATE") == 0,
+	    "type_name SHM_CREATE");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SHM_DESTROY), "SHM_DESTROY") == 0,
+	    "type_name SHM_DESTROY");
 	CHECK(strcmp(bus_msg_type_name(0xDEAD), "UNKNOWN") == 0,
 	    "type_name unknown");
 }
@@ -249,6 +259,10 @@ test_struct_sanity(void)
 	    "sizeof bus_clip_data aligned");
 	CHECK(sizeof(struct bus_clip_deny) % 8 == 0,
 	    "sizeof bus_clip_deny aligned");
+	CHECK(sizeof(struct bus_shm_create) % 8 == 0,
+	    "sizeof bus_shm_create aligned");
+	CHECK(sizeof(struct bus_shm_destroy) % 8 == 0,
+	    "sizeof bus_shm_destroy aligned");
 
 	/* Header is exactly 3 uint64_t. */
 	CHECK(sizeof(struct bus_hdr) == 24,
@@ -334,6 +348,12 @@ test_direction(void)
 	    "direction CLIP_DATA is BIDIR");
 	CHECK(bus_msg_direction(BUS_MSG_CLIP_DENY) == BUS_DIR_BIDIR,
 	    "direction CLIP_DENY is BIDIR");
+
+	/* Shared memory — TO_COMPOSITOR */
+	CHECK(bus_msg_direction(BUS_MSG_SHM_CREATE) == BUS_DIR_TO_COMPOSITOR,
+	    "direction SHM_CREATE is TO_COMPOSITOR");
+	CHECK(bus_msg_direction(BUS_MSG_SHM_DESTROY) == BUS_DIR_TO_COMPOSITOR,
+	    "direction SHM_DESTROY is TO_COMPOSITOR");
 
 	/* Unknown */
 	CHECK(bus_msg_direction(0xDEAD) == 0,
@@ -460,6 +480,51 @@ test_validate_buf_range(void)
 	    "validate_buf_range both max");
 }
 
+static void
+test_validate_shm_create(void)
+{
+	struct bus_shm_create	sc;
+	struct bus_hdr		hdr;
+
+	/* Valid. */
+	sc.shm_id = 1;
+	sc.size = 4096;
+	CHECK(bus_msg_validate_shm_create(&sc) == 0,
+	    "validate_shm_create good");
+
+	/* Zero id. */
+	sc.shm_id = 0;
+	CHECK(bus_msg_validate_shm_create(&sc) == -1,
+	    "validate_shm_create zero id");
+	sc.shm_id = 1;
+
+	/* Zero size. */
+	sc.size = 0;
+	CHECK(bus_msg_validate_shm_create(&sc) == -1,
+	    "validate_shm_create zero size");
+
+	/* Size exceeds cap. */
+	sc.size = BUS_SHM_MAX_SIZE + 1;
+	CHECK(bus_msg_validate_shm_create(&sc) == -1,
+	    "validate_shm_create exceeds max");
+
+	/* Exactly at cap. */
+	sc.size = BUS_SHM_MAX_SIZE;
+	CHECK(bus_msg_validate_shm_create(&sc) == 0,
+	    "validate_shm_create at max");
+
+	/* NULL. */
+	CHECK(bus_msg_validate_shm_create(NULL) == -1,
+	    "validate_shm_create NULL");
+
+	/* Wrong payload len for SHM_CREATE. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_SHM_CREATE;
+	hdr.len = 0;
+	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	    "validate zero len SHM_CREATE");
+}
+
 int
 main(void)
 {
@@ -475,6 +540,7 @@ main(void)
 	test_msg_union();
 	test_direction();
 	test_validate_surface_create();
+	test_validate_shm_create();
 	test_validate_buf_range();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);

@@ -36,7 +36,7 @@ LIBSESSION = $(BUILDDIR)/session/libsession.a
 
 TESTS = $(B)/test_libswm
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session
+SESSION_TESTS = $(B)/test_session $(B)/test_driver
 ISOLATION_TESTS = $(B)/test_isolation
 
 # Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
@@ -55,6 +55,9 @@ $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) | $(B)
 
 $(B)/test_session: test_session.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/session -lsession
+
+$(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/session -lsession -L$(BUILDDIR)/bus -lbus
 
 $(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/bus -lbus -L$(BUILDDIR)/session -lsession
@@ -93,6 +96,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
 	@echo ""
 	@echo "=== Running session unit tests ==="
 	@$(B)/test_session
+	@echo ""
+	@echo "=== Running session driver tests ==="
+	@$(B)/test_driver
 	@echo ""
 	@echo "=== Running isolation guard tests ==="
 	@$(B)/test_isolation

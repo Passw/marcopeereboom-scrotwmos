@@ -24,6 +24,7 @@
 #include "bus/bus_conn.h"
 #include "bus/bus_msg.h"
 
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -445,6 +446,516 @@ test_hello_replay(void)
 	close(sv[1]);
 }
 
+/* --- nonblocking recv tests ------------------------------------------------ */
+
+static void
+test_nb_set_nonblock(void)
+{
+	struct bus_conn	conn;
+	int		sv[2], flags;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+
+	CHECK(bus_conn_set_nonblock(&conn) == 0, "nb: set_nonblock succeeds");
+
+	flags = fcntl(sv[0], F_GETFL);
+	CHECK((flags & O_NONBLOCK) != 0, "nb: fd has O_NONBLOCK");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+static void
+test_nb_eagain_on_empty(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	CHECK(bus_conn_recv_nb(&conn, &msg) == 1,
+	    "nb: empty fd returns 1 (EAGAIN)");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * Write a complete message, verify recv_nb returns it in one call.
+ */
+static void
+test_nb_complete_message(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 0);
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: complete msg returns 0");
+	CHECK(out.hdr.type == BUS_MSG_SURFACE_CREATE,
+	    "nb: complete msg correct type");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * Write a PING in two halves, verify the state machine accumulates
+ * partial header bytes across calls.
+ */
+static void
+test_nb_partial_header(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg, out;
+	size_t		total, half;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	/* PING: header only, no payload. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PING;
+	msg.hdr.len = 0;
+	msg.hdr.seq = 0;
+	total = sizeof(struct bus_hdr);
+	half = total / 2;
+
+	CHECK((ssize_t)half == write(sv[1], &msg, half),
+	    "nb: wrote partial header");
+	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	    "nb: partial header returns 1");
+
+	CHECK((ssize_t)(total - half) ==
+	    write(sv[1], (uint8_t *)&msg + half, total - half),
+	    "nb: wrote rest of header");
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: completed header returns 0");
+	CHECK(out.hdr.type == BUS_MSG_PING,
+	    "nb: partial-hdr correct type");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * Write a SURFACE_CREATE with the payload split across two writes.
+ * First write: full header + half the payload.  Second: the rest.
+ */
+static void
+test_nb_partial_payload(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg, out;
+	int		valid;
+	uint64_t	plen;
+	size_t		total, split;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
+	plen = bus_msg_payload_len(BUS_MSG_SURFACE_CREATE, &valid);
+	msg.hdr.len = plen;
+	msg.hdr.seq = 0;
+	total = sizeof(struct bus_hdr) + (size_t)plen;
+
+	/* Header + first half of payload. */
+	split = sizeof(struct bus_hdr) + (size_t)plen / 2;
+	CHECK((ssize_t)split == write(sv[1], &msg, split),
+	    "nb: wrote header + half payload");
+	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	    "nb: partial payload returns 1");
+
+	/* Remaining payload bytes. */
+	CHECK((ssize_t)(total - split) ==
+	    write(sv[1], (uint8_t *)&msg + split, total - split),
+	    "nb: wrote rest of payload");
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: completed payload returns 0");
+	CHECK(out.hdr.type == BUS_MSG_SURFACE_CREATE,
+	    "nb: partial-payload correct type");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+static void
+test_nb_eof(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	close(sv[1]);
+
+	CHECK(bus_conn_recv_nb(&conn, &msg) == -1,
+	    "nb: EOF returns -1");
+
+	close(sv[0]);
+}
+
+/*
+ * Write two messages back-to-back.  recv_nb returns each one, then
+ * returns 1 when drained.
+ */
+static void
+test_nb_multiple_messages(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 0);
+	raw_send_msg(sv[1], BUS_MSG_SURFACE_DESTROY, 1);
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: first of two returns 0");
+	CHECK(out.hdr.type == BUS_MSG_SURFACE_CREATE,
+	    "nb: first msg is SURFACE_CREATE");
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: second of two returns 0");
+	CHECK(out.hdr.type == BUS_MSG_SURFACE_DESTROY,
+	    "nb: second msg is SURFACE_DESTROY");
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	    "nb: drained, returns 1");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * Direction enforcement in nonblocking mode — KEY is TO_SESSION,
+ * so compositor role must reject it.
+ */
+static void
+test_nb_direction_enforcement(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	raw_send_msg(sv[1], BUS_MSG_KEY, 0);
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	    "nb: direction violation returns -1");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/* --- fd passing tests ------------------------------------------------------ */
+
+/*
+ * Send SHM_CREATE with a pipe fd via SCM_RIGHTS, verify the received
+ * fd is usable — write on the original pipe, read from the passed fd.
+ */
+static void
+test_send_recv_fd(void)
+{
+	struct bus_conn	sender, receiver;
+	struct bus_msg	msg, out;
+	int		sv[2], pv[2], recv_fd;
+	char		buf[4];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	if (pipe(pv) != 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+
+	bus_conn_init(&sender, sv[0], BUS_ROLE_SESSION);
+	bus_conn_init(&receiver, sv[1], BUS_ROLE_COMPOSITOR);
+	sender.handshake_done = 1;
+	receiver.handshake_done = 1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHM_CREATE;
+	msg.hdr.len = sizeof(msg.u.shm_create);
+	msg.u.shm_create.shm_id = 1;
+	msg.u.shm_create.size = 4096;
+
+	CHECK(bus_conn_send_fd(&sender, &msg, pv[0]) == 0,
+	    "fd: send_fd succeeds");
+	(void)close(pv[0]);	/* close our copy of the read end */
+
+	CHECK(bus_conn_recv_fd(&receiver, &out, &recv_fd) == 0,
+	    "fd: recv_fd succeeds");
+	CHECK(recv_fd >= 0, "fd: received fd is valid");
+	CHECK(out.hdr.type == BUS_MSG_SHM_CREATE, "fd: correct type");
+	CHECK(out.u.shm_create.shm_id == 1, "fd: correct shm_id");
+	CHECK(out.u.shm_create.size == 4096, "fd: correct size");
+
+	/* Verify the fd works. */
+	CHECK(write(pv[1], "shm!", 4) == 4, "fd: wrote to pipe");
+	CHECK(read(recv_fd, buf, 4) == 4 &&
+	    memcmp(buf, "shm!", 4) == 0,
+	    "fd: read from received fd matches");
+
+	(void)close(pv[1]);
+	(void)close(recv_fd);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * Send a message via send_fd with fd=-1 (no ancillary data).
+ * recv_fd should return *fd = -1.
+ */
+static void
+test_recv_fd_no_fd(void)
+{
+	struct bus_conn	sender, receiver;
+	struct bus_msg	msg, out;
+	int		sv[2], recv_fd;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+
+	bus_conn_init(&sender, sv[0], BUS_ROLE_SESSION);
+	bus_conn_init(&receiver, sv[1], BUS_ROLE_COMPOSITOR);
+	sender.handshake_done = 1;
+	receiver.handshake_done = 1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHM_DESTROY;
+	msg.hdr.len = sizeof(msg.u.shm_destroy);
+	msg.u.shm_destroy.shm_id = 1;
+
+	CHECK(bus_conn_send_fd(&sender, &msg, -1) == 0,
+	    "fd: send_fd without fd succeeds");
+
+	CHECK(bus_conn_recv_fd(&receiver, &out, &recv_fd) == 0,
+	    "fd: recv_fd without fd succeeds");
+	CHECK(recv_fd == -1, "fd: no fd received when none sent");
+	CHECK(out.hdr.type == BUS_MSG_SHM_DESTROY, "fd: correct type");
+	CHECK(out.u.shm_destroy.shm_id == 1, "fd: correct shm_id");
+
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * Verify SHM_CREATE direction: session → compositor.
+ * Compositor cannot send it; session cannot receive it.
+ */
+static void
+test_shm_direction(void)
+{
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SHM_CREATE, -1,
+	    "direction: session rejects SHM_CREATE");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SHM_CREATE, 0,
+	    "direction: compositor accepts SHM_CREATE");
+
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SHM_DESTROY, -1,
+	    "direction: session rejects SHM_DESTROY");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SHM_DESTROY, 0,
+	    "direction: compositor accepts SHM_DESTROY");
+}
+
+/*
+ * recv_nb must recover after rejecting an invalid message.
+ * Write garbage type, verify -1, then write valid PING, verify 0.
+ */
+static void
+test_nb_recovery_after_error(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	/* Send message with unknown type — header validation fails. */
+	{
+		struct bus_hdr	bad;
+
+		memset(&bad, 0, sizeof(bad));
+		bad.type = 0xDEAD;
+		bad.len = 0;
+		bad.seq = 0;
+		(void)write(sv[1], &bad, sizeof(bad));
+	}
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	    "nb: invalid type returns -1");
+
+	/* Now send valid PING — state machine must be clean. */
+	raw_send_msg(sv[1], BUS_MSG_PING, 0);
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: recovery after error succeeds");
+	CHECK(out.hdr.type == BUS_MSG_PING,
+	    "nb: recovered msg is PING");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * recv_nb must reject post-handshake HELLO replay.
+ */
+static void
+test_nb_hello_replay(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	raw_send_msg(sv[1], BUS_MSG_HELLO, 0);
+
+	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	    "nb: post-handshake HELLO rejected");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * recv_nb must reject out-of-order sequence numbers.
+ */
+static void
+test_nb_sequence_violation(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	/* First message seq=0 accepted. */
+	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 0);
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "nb: seq 0 accepted");
+
+	/* Skip seq=1, send seq=5 — must reject. */
+	raw_send_msg(sv[1], BUS_MSG_SURFACE_DESTROY, 5);
+	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	    "nb: seq skip rejected");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * recv_fd must close the received fd on direction violation.
+ * Send SHM_CREATE (TO_COMPOSITOR) to a SESSION-role conn with a pipe fd.
+ * recv_fd must return -1 AND close the fd (so *fd == -1).
+ */
+static void
+test_recv_fd_direction_closes_fd(void)
+{
+	struct bus_conn	sender, receiver;
+	struct bus_msg	msg, out;
+	int		sv[2], pv[2], recv_fd;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	if (pipe(pv) != 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+
+	bus_conn_init(&sender, sv[0], BUS_ROLE_SESSION);
+	/* Receiver is SESSION role — SHM_CREATE (TO_COMPOSITOR) is wrong. */
+	bus_conn_init(&receiver, sv[1], BUS_ROLE_SESSION);
+	sender.handshake_done = 1;
+	receiver.handshake_done = 1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHM_CREATE;
+	msg.hdr.len = sizeof(msg.u.shm_create);
+	msg.u.shm_create.shm_id = 1;
+	msg.u.shm_create.size = 4096;
+
+	CHECK(bus_conn_send_fd(&sender, &msg, pv[0]) == 0,
+	    "fd: sent SHM_CREATE with fd to wrong role");
+	(void)close(pv[0]);
+
+	CHECK(bus_conn_recv_fd(&receiver, &out, &recv_fd) == -1,
+	    "fd: direction violation returns -1");
+	CHECK(recv_fd == -1,
+	    "fd: direction violation closed received fd");
+
+	(void)close(pv[1]);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * set_nonblock on an invalid fd must return -1.
+ */
+static void
+test_nb_set_nonblock_bad_fd(void)
+{
+	struct bus_conn	conn;
+
+	bus_conn_init(&conn, -1, BUS_ROLE_COMPOSITOR);
+	CHECK(bus_conn_set_nonblock(&conn) == -1,
+	    "nb: set_nonblock on fd -1 returns -1");
+}
+
 int
 main(void)
 {
@@ -504,6 +1015,30 @@ main(void)
 	test_direction_violations();
 	test_direction_recovery();
 	test_hello_replay();
+
+	/*
+	 * Nonblocking recv tests.  Fresh socketpairs, no fork needed.
+	 */
+	test_nb_set_nonblock();
+	test_nb_eagain_on_empty();
+	test_nb_complete_message();
+	test_nb_partial_header();
+	test_nb_partial_payload();
+	test_nb_eof();
+	test_nb_multiple_messages();
+	test_nb_direction_enforcement();
+	test_nb_recovery_after_error();
+	test_nb_hello_replay();
+	test_nb_sequence_violation();
+	test_nb_set_nonblock_bad_fd();
+
+	/*
+	 * SCM_RIGHTS fd passing and SHM message tests.
+	 */
+	test_send_recv_fd();
+	test_recv_fd_no_fd();
+	test_recv_fd_direction_closes_fd();
+	test_shm_direction();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

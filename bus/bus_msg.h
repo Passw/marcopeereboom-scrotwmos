@@ -60,6 +60,10 @@
 #define BUS_MSG_CLIP_DATA	0x0302
 #define BUS_MSG_CLIP_DENY	0x0303
 
+/* Shared memory — session → compositor */
+#define BUS_MSG_SHM_CREATE	0x0400	/* create region, fd via SCM_RIGHTS */
+#define BUS_MSG_SHM_DESTROY	0x0401	/* unmap region */
+
 /* --- Pixel formats ------------------------------------------------------- */
 
 #define BUS_FMT_ARGB8888	1
@@ -192,6 +196,17 @@ struct bus_clip_deny {
 	uint64_t	mime_type;	/* BUS_MIME_* */
 };
 
+/* BUS_MSG_SHM_CREATE — session sends memfd to compositor via SCM_RIGHTS */
+struct bus_shm_create {
+	uint64_t	shm_id;		/* unique region identifier */
+	uint64_t	size;		/* region size in bytes */
+};
+
+/* BUS_MSG_SHM_DESTROY — session tells compositor to unmap */
+struct bus_shm_destroy {
+	uint64_t	shm_id;
+};
+
 /* --- Union for dispatch -------------------------------------------------- */
 
 struct bus_msg {
@@ -210,6 +225,8 @@ struct bus_msg {
 		struct bus_clip_request		clip_request;
 		struct bus_clip_data		clip_data;
 		struct bus_clip_deny		clip_deny;
+		struct bus_shm_create		shm_create;
+		struct bus_shm_destroy		shm_destroy;
 	} u;
 };
 
@@ -232,6 +249,10 @@ _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
 /* --- Surface limits ------------------------------------------------------ */
 
 #define BUS_SURFACE_MAX_DIM	16384	/* 16K pixels */
+
+/* --- Shared memory limits ------------------------------------------------ */
+
+#define BUS_SHM_MAX_SIZE	(256ULL * 1024 * 1024)	/* 256 MiB per region */
 
 /* --- Validation ---------------------------------------------------------- */
 
@@ -267,6 +288,14 @@ int		bus_msg_direction(uint64_t type);
  */
 int		bus_msg_validate_surface_create(
 		    const struct bus_surface_create *sc);
+
+/*
+ * Validate a SHM_CREATE payload.  Checks that shm_id is non-zero
+ * and size is 1..BUS_SHM_MAX_SIZE.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_shm_create(
+		    const struct bus_shm_create *sc);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

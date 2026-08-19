@@ -17,9 +17,11 @@
 #include "bus/bus_conn.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/socket.h>
 #include <sys/uio.h>
 
 /*
@@ -337,4 +339,322 @@ int
 bus_conn_fd(const struct bus_conn *conn)
 {
 	return (conn->fd);
+}
+
+int
+bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
+{
+	struct bus_hdr	hdr;
+	struct iovec	iov[2];
+	struct msghdr	mh;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	struct cmsghdr	*cp;
+	ssize_t		total, n;
+	int		iovcnt;
+
+	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
+		return (-1);
+
+	hdr = msg->hdr;
+	hdr.seq = conn->send_seq++;
+
+	iov[0].iov_base = &hdr;
+	iov[0].iov_len = sizeof(hdr);
+	iovcnt = 1;
+	total = (ssize_t)sizeof(hdr);
+
+	if (hdr.len > 0) {
+		iov[1].iov_base = (void *)&msg->u;
+		iov[1].iov_len = (size_t)hdr.len;
+		iovcnt = 2;
+		total += (ssize_t)hdr.len;
+	}
+
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = iov;
+	mh.msg_iovlen = iovcnt;
+
+	if (fd >= 0) {
+		memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+		cp = &cmsg_buf.align;
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		cp->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+		mh.msg_control = cmsg_buf.buf;
+		mh.msg_controllen = CMSG_SPACE(sizeof(int));
+	}
+
+	n = sendmsg(conn->fd, &mh, 0);
+	if (n < 0)
+		return (-1);
+	if (n == total)
+		return (0);
+
+	/* Partial sendmsg — fd is already delivered, finish data. */
+	{
+		size_t	off;
+
+		off = (size_t)n;
+		if (off < sizeof(hdr)) {
+			if (writen(conn->fd, (const uint8_t *)&hdr + off,
+			    sizeof(hdr) - off) != 0)
+				return (-1);
+			off = sizeof(hdr);
+		}
+		if (hdr.len > 0) {
+			size_t	poff;
+
+			poff = off - sizeof(hdr);
+			if (writen(conn->fd,
+			    (const uint8_t *)&msg->u + poff,
+			    (size_t)hdr.len - poff) != 0)
+				return (-1);
+		}
+	}
+
+	return (0);
+}
+
+int
+bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
+{
+	struct iovec	iov;
+	struct msghdr	mh;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	struct cmsghdr	*cp;
+	ssize_t		n;
+
+	*fd = -1;
+	memset(msg, 0, sizeof(*msg));
+
+	/*
+	 * Read header via recvmsg to extract any SCM_RIGHTS fd.
+	 * Limit to sizeof(bus_hdr) so we don't consume payload
+	 * bytes from the next message on the stream.
+	 */
+	iov.iov_base = &msg->hdr;
+	iov.iov_len = sizeof(msg->hdr);
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = sizeof(cmsg_buf.buf);
+
+	n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
+	if (n <= 0)
+		return (-1);
+
+	/*
+	 * If the kernel truncated ancillary data, extra fds were
+	 * received but not delivered to us — they leak.  Reject.
+	 */
+	if (mh.msg_flags & MSG_CTRUNC)
+		return (-1);
+
+	/* Extract fd immediately — must close on any failure. */
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
+	    cp = CMSG_NXTHDR(&mh, cp)) {
+		if (cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS) {
+			memcpy(fd, CMSG_DATA(cp), sizeof(int));
+			break;
+		}
+	}
+
+	/* Complete partial header read. */
+	{
+		size_t	nread;
+
+		nread = (size_t)n;
+		if (nread < sizeof(msg->hdr)) {
+			if (readn(conn->fd,
+			    (uint8_t *)&msg->hdr + nread,
+			    sizeof(msg->hdr) - nread) != 0)
+				goto fail;
+		}
+	}
+
+	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
+		goto fail;
+
+	/* Read payload. */
+	if (msg->hdr.len > 0) {
+		if (readn(conn->fd, &msg->u, (size_t)msg->hdr.len) != 0)
+			goto fail;
+	}
+
+	/* Same post-read checks as bus_conn_recv. */
+	{
+		int	dir;
+
+		dir = bus_msg_direction(msg->hdr.type);
+		if (conn->role == BUS_ROLE_COMPOSITOR &&
+		    !(dir & BUS_DIR_TO_COMPOSITOR))
+			goto fail;
+		if (conn->role == BUS_ROLE_SESSION &&
+		    !(dir & BUS_DIR_TO_SESSION))
+			goto fail;
+	}
+
+	if (conn->handshake_done &&
+	    (msg->hdr.type == BUS_MSG_HELLO ||
+	     msg->hdr.type == BUS_MSG_HELLO_ACK))
+		goto fail;
+
+	if (conn->recv_started && msg->hdr.seq != conn->recv_seq + 1)
+		goto fail;
+
+	conn->recv_seq = msg->hdr.seq;
+	conn->recv_started = 1;
+	return (0);
+
+fail:
+	if (*fd >= 0) {
+		(void)close(*fd);
+		*fd = -1;
+	}
+	return (-1);
+}
+
+int
+bus_conn_set_nonblock(struct bus_conn *conn)
+{
+	int	flags;
+
+	flags = fcntl(conn->fd, F_GETFL);
+	if (flags < 0)
+		return (-1);
+	if (fcntl(conn->fd, F_SETFL, flags | O_NONBLOCK) != 0)
+		return (-1);
+
+	/* Reset recv buffer state. */
+	conn->recv_off = 0;
+	conn->recv_have_hdr = 0;
+
+	return (0);
+}
+
+/*
+ * Nonblocking receive.  Accumulates partial reads across calls.
+ *
+ * State machine:
+ *   1. Read header bytes (sizeof(bus_hdr)).
+ *   2. Once header is complete, validate it.
+ *   3. Read payload bytes (hdr.len).
+ *   4. Validate direction, sequence, etc.
+ *   5. Return 0 with complete message.
+ *
+ * Returns 0 (message ready), 1 (incomplete), -1 (error).
+ */
+int
+bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
+{
+	struct bus_hdr	*hdr;
+	size_t		 need;
+	ssize_t		 n;
+
+	/*
+	 * Phase 1: accumulate header bytes.
+	 */
+	if (!conn->recv_have_hdr) {
+		need = sizeof(struct bus_hdr) - conn->recv_off;
+		n = read(conn->fd, conn->recv_buf + conn->recv_off, need);
+		if (n < 0) {
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
+				return (1);
+			if (errno == EINTR)
+				return (1);
+			return (-1);
+		}
+		if (n == 0)
+			return (-1);	/* EOF */
+
+		conn->recv_off += (size_t)n;
+		if (conn->recv_off < sizeof(struct bus_hdr))
+			return (1);	/* still need more header bytes */
+
+		/* Header complete — validate. */
+		hdr = (struct bus_hdr *)conn->recv_buf;
+		if (bus_msg_validate(hdr, BUS_MAX_PAYLOAD) != 0) {
+			conn->recv_off = 0;
+			return (-1);
+		}
+
+		conn->recv_have_hdr = 1;
+
+		/* If no payload, fall through to completion. */
+		if (hdr->len == 0)
+			goto complete;
+	}
+
+	/*
+	 * Phase 2: accumulate payload bytes.
+	 */
+	hdr = (struct bus_hdr *)conn->recv_buf;
+	need = sizeof(struct bus_hdr) + (size_t)hdr->len - conn->recv_off;
+	if (need > 0) {
+		n = read(conn->fd, conn->recv_buf + conn->recv_off, need);
+		if (n < 0) {
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
+				return (1);
+			if (errno == EINTR)
+				return (1);
+			return (-1);
+		}
+		if (n == 0)
+			return (-1);	/* EOF mid-payload */
+
+		conn->recv_off += (size_t)n;
+		if (conn->recv_off < sizeof(struct bus_hdr) + (size_t)hdr->len)
+			return (1);	/* still need more payload bytes */
+	}
+
+complete:
+	/* Copy assembled message to output. */
+	hdr = (struct bus_hdr *)conn->recv_buf;
+	memset(msg, 0, sizeof(*msg));
+	msg->hdr = *hdr;
+	if (hdr->len > 0)
+		memcpy(&msg->u, conn->recv_buf + sizeof(struct bus_hdr),
+		    (size_t)hdr->len);
+
+	/* Reset buffer for next message. */
+	conn->recv_off = 0;
+	conn->recv_have_hdr = 0;
+
+	/*
+	 * Apply the same post-read checks as bus_conn_recv():
+	 * direction enforcement, HELLO replay, sequence ordering.
+	 */
+	{
+		int	dir;
+
+		dir = bus_msg_direction(msg->hdr.type);
+		if (conn->role == BUS_ROLE_COMPOSITOR &&
+		    !(dir & BUS_DIR_TO_COMPOSITOR))
+			return (-1);
+		if (conn->role == BUS_ROLE_SESSION &&
+		    !(dir & BUS_DIR_TO_SESSION))
+			return (-1);
+	}
+
+	if (conn->handshake_done &&
+	    (msg->hdr.type == BUS_MSG_HELLO ||
+	     msg->hdr.type == BUS_MSG_HELLO_ACK))
+		return (-1);
+
+	if (conn->recv_started && msg->hdr.seq != conn->recv_seq + 1)
+		return (-1);
+
+	conn->recv_seq = msg->hdr.seq;
+	conn->recv_started = 1;
+	return (0);
 }
