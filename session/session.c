@@ -50,6 +50,9 @@
 /* Polling interval for session_kill(), milliseconds. */
 #define KILL_POLL_STEP_MS	50
 
+/* Buffer size for cgroup value strings (uint64_t max is 20 digits). */
+#define CGROUP_VALUE_MAX	32
+
 const char *
 session_exit_str(int code)
 {
@@ -62,6 +65,7 @@ session_exit_str(int code)
 	case SESSION_EXIT_FDSETUP:	return ("fd string format failed");
 	case SESSION_EXIT_SETID:	return ("setuid/setgid failed");
 	case SESSION_EXIT_REAPER:	return ("reaper fork failed");
+	case SESSION_EXIT_CGROUP:	return ("cgroup setup failed");
 	case SESSION_EXIT_EXEC:		return ("execve failed");
 	default:			return (NULL);
 	}
@@ -123,6 +127,30 @@ mkdirp(const char *path, mode_t mode)
 	if (mkdir(tmp, mode) != 0 && errno != EEXIST)
 		return (-1);
 
+	return (0);
+}
+
+/*
+ * Write a string value to a cgroup control file.
+ * Returns 0 on success, -1 on error.
+ */
+static int
+cgroup_write(const char *path, const char *value)
+{
+	ssize_t	 n;
+	size_t	 len;
+	int	 fd;
+
+	fd = open(path, O_WRONLY);
+	if (fd < 0)
+		return (-1);
+
+	len = strlen(value);
+	n = write(fd, value, len);
+	(void)close(fd);
+
+	if (n < 0 || (size_t)n != len)
+		return (-1);
 	return (0);
 }
 
@@ -537,6 +565,32 @@ validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 	return (0);
 }
 
+/*
+ * Validate session name characters.  Names are used as directory
+ * names in the cgroup hierarchy — reject anything that could
+ * allow path traversal.
+ */
+static int
+validate_session_name(const char *name)
+{
+	const char	*p;
+
+	if (name == NULL)
+		return (-1);
+
+	/* Reject names starting with '.' (covers "." and ".."). */
+	if (name[0] == '.')
+		return (-1);
+
+	/* Reject slashes — name must be a single path component. */
+	for (p = name; *p != '\0'; p++) {
+		if (*p == '/')
+			return (-1);
+	}
+
+	return (0);
+}
+
 int
 session_config_validate(const struct session_config *cfg,
     char *errbuf, size_t errlen)
@@ -556,6 +610,13 @@ session_config_validate(const struct session_config *cfg,
 	if (strlen(cfg->name) >= SESSION_NAME_MAX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "name too long");
+		return (-1);
+	}
+
+	if (validate_session_name(cfg->name) != 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "name contains invalid characters");
 		return (-1);
 	}
 
@@ -626,6 +687,22 @@ session_config_validate(const struct session_config *cfg,
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "run_gid must be set when run_uid is set");
+		return (-1);
+	}
+
+	/* Cgroup resource limits validation. */
+	if (cfg->cg_cpu_weight > SESSION_CPU_WEIGHT_MAX) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "cg_cpu_weight out of range: %u",
+			    cfg->cg_cpu_weight);
+		return (-1);
+	}
+	if (cfg->cg_mem_high != 0 && cfg->cg_mem_max != 0 &&
+	    cfg->cg_mem_high > cfg->cg_mem_max) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "cg_mem_high exceeds cg_mem_max");
 		return (-1);
 	}
 
@@ -1232,11 +1309,33 @@ child_exec(const struct session_config *cfg)
  * orphaned descendants from programs that double-fork.
  */
 static void __attribute__((__noreturn__))
-child_setup(const struct session_config *cfg)
+child_setup(const struct session_config *cfg, int sync_fd)
 {
 	sigset_t	old;
 	pid_t		pid;
 	int		clone_flags;
+
+	/*
+	 * Wait for the parent to finish cgroup setup.  The parent
+	 * writes one byte on success; EOF (read returns 0) means
+	 * cgroup setup failed and we must exit.  The read must
+	 * happen before unshare so the child is in the cgroup
+	 * before entering the new cgroup namespace.
+	 */
+	if (sync_fd >= 0) {
+		ssize_t	 n;
+		char	 byte;
+
+		for (;;) {
+			n = read(sync_fd, &byte, 1);
+			if (n < 0 && errno == EINTR)
+				continue;
+			break;
+		}
+		(void)close(sync_fd);
+		if (n != 1)
+			_exit(SESSION_EXIT_CGROUP);
+	}
 
 	clone_flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
 	    CLONE_NEWIPC | CLONE_NEWCGROUP;
@@ -1298,15 +1397,163 @@ child_setup(const struct session_config *cfg)
 	/* NOTREACHED */
 }
 
+static int
+cgroup_configured(const struct session_config *cfg)
+{
+	return (cfg->cg_mem_max != 0 || cfg->cg_mem_high != 0 ||
+	    cfg->cg_swap_max != 0 ||
+	    cfg->cg_pids_max != 0 || cfg->cg_cpu_weight != 0);
+}
+
+/*
+ * Set up cgroup v2 resource limits for a session.
+ *
+ * Creates the per-session cgroup directory under SESSION_CGROUP_ROOT,
+ * enables memory/pids/cpu controllers, writes the requested limits,
+ * and moves the child process into the cgroup.
+ *
+ * Called from the parent after fork, before signaling the child
+ * to proceed with namespace setup.  The child inherits the cgroup
+ * membership; all its descendants (grandchild, reaper, app) end
+ * up in the same cgroup.
+ */
+static int
+cgroup_setup(const struct session_config *cfg, pid_t child_pid)
+{
+	char	path[SESSION_PATH_MAX];
+	char	value[CGROUP_VALUE_MAX];
+
+	/* Create the scrotwm parent cgroup. */
+	if (mkdirp(SESSION_CGROUP_ROOT, 0700) != 0)
+		return (-1);
+
+	/*
+	 * Enable controllers at each level of the hierarchy.
+	 * Write one controller at a time — the kernel processes
+	 * subtree_control writes atomically, so requesting an
+	 * unavailable controller would block all others.
+	 * These writes are idempotent.
+	 */
+	if (snprintf_safe(path, sizeof(path),
+	    SESSION_CGROUP_ROOT "/cgroup.subtree_control") != 0)
+		return (-1);
+	if (cfg->cg_mem_max != 0 || cfg->cg_mem_high != 0 ||
+	    cfg->cg_swap_max != 0) {
+		(void)cgroup_write(
+		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+		    "+memory");
+		if (cgroup_write(path, "+memory") != 0)
+			return (-1);
+	}
+	if (cfg->cg_pids_max != 0) {
+		(void)cgroup_write(
+		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+		    "+pids");
+		if (cgroup_write(path, "+pids") != 0)
+			return (-1);
+	}
+	if (cfg->cg_cpu_weight != 0) {
+		(void)cgroup_write(
+		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+		    "+cpu");
+		if (cgroup_write(path, "+cpu") != 0)
+			return (-1);
+	}
+
+	/* Create per-session cgroup. */
+	if (snprintf_safe(path, sizeof(path), SESSION_CGROUP_ROOT "/%s",
+	    cfg->name) != 0)
+		return (-1);
+	if (mkdir(path, 0700) != 0 && errno != EEXIST)
+		return (-1);
+
+	/* Write resource limits. */
+	if (cfg->cg_mem_max != 0) {
+		if (snprintf_safe(path, sizeof(path),
+		    SESSION_CGROUP_ROOT "/%s/memory.max",
+		    cfg->name) != 0)
+			return (-1);
+		if (snprintf_safe(value, sizeof(value), "%llu",
+		    (unsigned long long)cfg->cg_mem_max) != 0)
+			return (-1);
+		if (cgroup_write(path, value) != 0)
+			return (-1);
+	}
+
+	if (cfg->cg_mem_high != 0) {
+		if (snprintf_safe(path, sizeof(path),
+		    SESSION_CGROUP_ROOT "/%s/memory.high",
+		    cfg->name) != 0)
+			return (-1);
+		if (snprintf_safe(value, sizeof(value), "%llu",
+		    (unsigned long long)cfg->cg_mem_high) != 0)
+			return (-1);
+		if (cgroup_write(path, value) != 0)
+			return (-1);
+	}
+
+	if (cfg->cg_swap_max != 0) {
+		if (snprintf_safe(path, sizeof(path),
+		    SESSION_CGROUP_ROOT "/%s/memory.swap.max",
+		    cfg->name) != 0)
+			return (-1);
+		if (snprintf_safe(value, sizeof(value), "%llu",
+		    (unsigned long long)cfg->cg_swap_max) != 0)
+			return (-1);
+		if (cgroup_write(path, value) != 0)
+			return (-1);
+	}
+
+	if (cfg->cg_pids_max != 0) {
+		if (snprintf_safe(path, sizeof(path),
+		    SESSION_CGROUP_ROOT "/%s/pids.max",
+		    cfg->name) != 0)
+			return (-1);
+		if (snprintf_safe(value, sizeof(value), "%u",
+		    cfg->cg_pids_max) != 0)
+			return (-1);
+		if (cgroup_write(path, value) != 0)
+			return (-1);
+	}
+
+	if (cfg->cg_cpu_weight != 0) {
+		if (snprintf_safe(path, sizeof(path),
+		    SESSION_CGROUP_ROOT "/%s/cpu.weight",
+		    cfg->name) != 0)
+			return (-1);
+		if (snprintf_safe(value, sizeof(value), "%u",
+		    cfg->cg_cpu_weight) != 0)
+			return (-1);
+		if (cgroup_write(path, value) != 0)
+			return (-1);
+	}
+
+	/* Move child into the cgroup. */
+	if (snprintf_safe(path, sizeof(path),
+	    SESSION_CGROUP_ROOT "/%s/cgroup.procs", cfg->name) != 0)
+		return (-1);
+	if (snprintf_safe(value, sizeof(value), "%d",
+	    (int)child_pid) != 0)
+		return (-1);
+	if (cgroup_write(path, value) != 0)
+		return (-1);
+
+	return (0);
+}
+
 pid_t
 session_launch(struct session_config *cfg)
 {
 	pid_t	pid;
 	int	sv[2];
+	int	sync_fd[2];
+	int	do_cgroup;
 	char	errbuf[256];
 
 	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0)
 		return (-1);
+
+	do_cgroup = cgroup_configured(cfg);
 
 	/*
 	 * Create a socketpair for bus communication.  sv[0] stays
@@ -1320,23 +1567,104 @@ session_launch(struct session_config *cfg)
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		return (-1);
 
+	/*
+	 * Sync pipe for cgroup setup.  The child blocks on
+	 * read(sync_fd[0]) until the parent has created the
+	 * cgroup, written limits, and moved the child into it.
+	 * One byte means proceed; EOF means cgroup setup failed.
+	 */
+	sync_fd[0] = -1;
+	sync_fd[1] = -1;
+	if (do_cgroup) {
+		if (pipe2(sync_fd, O_CLOEXEC) != 0) {
+			(void)close(sv[0]);
+			(void)close(sv[1]);
+			return (-1);
+		}
+	}
+
 	cfg->bus_fd = sv[1];
 
 	pid = fork();
 	if (pid < 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
+		if (sync_fd[0] >= 0)
+			(void)close(sync_fd[0]);
+		if (sync_fd[1] >= 0)
+			(void)close(sync_fd[1]);
 		return (-1);
 	}
 
 	if (pid == 0) {
 		(void)close(sv[0]);	/* child doesn't need compositor's end */
-		child_setup(cfg);
+		if (sync_fd[1] >= 0)
+			(void)close(sync_fd[1]);
+		child_setup(cfg, sync_fd[0]);
 		/* NOTREACHED */
 	}
 
 	/* Parent: close daemon's end, keep compositor's end. */
 	(void)close(sv[1]);
+	if (sync_fd[0] >= 0)
+		(void)close(sync_fd[0]);
+
+	/*
+	 * Set up cgroup resource limits before signaling the child
+	 * to proceed.  On failure, close the sync pipe without
+	 * writing — the child sees EOF and exits SESSION_EXIT_CGROUP.
+	 */
+	if (do_cgroup) {
+		if (cgroup_setup(cfg, pid) != 0) {
+			(void)close(sync_fd[1]);
+			(void)waitpid(pid, NULL, 0);
+			(void)session_cleanup(cfg->name);
+			(void)close(sv[0]);
+			return (-1);
+		}
+		/*
+		 * Signal child to proceed.  Block SIGPIPE so a
+		 * broken pipe (child died) yields EPIPE instead
+		 * of killing the compositor.  Per-thread mask
+		 * via sigprocmask — safe even if compositor
+		 * becomes multi-threaded (on Linux, sigprocmask
+		 * is per-thread when linked against glibc).
+		 */
+		{
+			sigset_t	set, oset, pend;
+			ssize_t		nw;
+			int		sig;
+			char		byte;
+
+			sigemptyset(&set);
+			sigaddset(&set, SIGPIPE);
+			(void)sigprocmask(SIG_BLOCK, &set, &oset);
+
+			byte = 1;
+			for (;;) {
+				nw = write(sync_fd[1], &byte, 1);
+				if (nw < 0 && errno == EINTR)
+					continue;
+				break;
+			}
+
+			/* Drain pending SIGPIPE before restoring mask. */
+			sigpending(&pend);
+			if (sigismember(&pend, SIGPIPE))
+				(void)sigwait(&set, &sig);
+			(void)sigprocmask(SIG_SETMASK, &oset, NULL);
+
+			if (nw != 1) {
+				(void)close(sync_fd[1]);
+				(void)waitpid(pid, NULL, 0);
+				(void)session_cleanup(cfg->name);
+				(void)close(sv[0]);
+				return (-1);
+			}
+		}
+		(void)close(sync_fd[1]);
+	}
+
 	cfg->bus_fd = sv[0];
 
 	/*
@@ -1413,6 +1741,36 @@ session_kill(pid_t pid, int timeout_ms)
 		}
 		break;
 	}
+
+	return (0);
+}
+
+int
+session_cleanup(const char *name)
+{
+	char	path[SESSION_PATH_MAX];
+
+	if (name == NULL || name[0] == '\0')
+		return (-1);
+
+	if (strlen(name) >= SESSION_NAME_MAX)
+		return (-1);
+
+	if (validate_session_name(name) != 0)
+		return (-1);
+
+	if (snprintf_safe(path, sizeof(path), SESSION_CGROUP_ROOT "/%s",
+	    name) != 0)
+		return (-1);
+
+	/*
+	 * Remove the per-session cgroup directory.  This succeeds
+	 * only when no processes remain and there are no child
+	 * cgroups.  ENOENT means no cgroup was created — not an
+	 * error from the caller's perspective.
+	 */
+	if (rmdir(path) != 0 && errno != ENOENT)
+		return (-1);
 
 	return (0);
 }

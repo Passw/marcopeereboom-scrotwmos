@@ -34,6 +34,7 @@
  */
 
 #include <sys/types.h>
+#include <stdint.h>
 
 /* Network policy for a session.  0 is invalid (catches uninitialized). */
 #define SESSION_NET_NONE	1	/* new net namespace, no connectivity */
@@ -50,6 +51,11 @@
 #define SESSION_MOUNTS_MAX	32
 #define SESSION_ENV_MAX		32
 
+/* Cgroup v2 hierarchy. */
+#define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
+#define SESSION_CGROUP_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm"
+#define SESSION_CPU_WEIGHT_MAX	10000
+
 /*
  * Child exit codes.  These are returned by the namespaced child
  * process before execve when setup fails.  The parent sees them
@@ -63,6 +69,7 @@
 #define SESSION_EXIT_FDSETUP	115	/* fd string formatting failed */
 #define SESSION_EXIT_SETID	116	/* setuid/setgid failed */
 #define SESSION_EXIT_REAPER	117	/* reaper fork failed */
+#define SESSION_EXIT_CGROUP	118	/* cgroup setup failed */
 #define SESSION_EXIT_EXEC	127	/* execve(2) failed */
 
 const char	*session_exit_str(int code);
@@ -116,6 +123,17 @@ struct session_config {
 	 */
 	uid_t			 run_uid;	/* 0 = run as root */
 	gid_t			 run_gid;	/* required when run_uid != 0 */
+
+	/*
+	 * Cgroup resource limits (cgroup v2).  Applied from the parent
+	 * side before the child enters namespaces.  Zero means no limit
+	 * (uses the controller's default).
+	 */
+	uint64_t		 cg_mem_max;	/* memory.max bytes */
+	uint64_t		 cg_mem_high;	/* memory.high bytes */
+	uint64_t		 cg_swap_max;	/* memory.swap.max bytes */
+	uint32_t		 cg_pids_max;	/* pids.max count */
+	uint32_t		 cg_cpu_weight;	/* cpu.weight 1-10000 */
 };
 
 /*
@@ -148,5 +166,12 @@ int	session_wait(pid_t pid);
  * then SIGKILL if still alive.  Returns 0 if exited, -1 on error.
  */
 int	session_kill(pid_t pid, int timeout_ms);
+
+/*
+ * Clean up a session's cgroup directory.  Call after session_wait()
+ * or session_kill().  Returns 0 on success, -1 on error.
+ * Harmless if no cgroup was created (returns 0).
+ */
+int	session_cleanup(const char *name);
 
 #endif /* _SESSION_H_ */

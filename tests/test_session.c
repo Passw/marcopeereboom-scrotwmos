@@ -26,6 +26,7 @@
 #include "session/session.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -478,6 +479,258 @@ test_validate_mount_errbuf_mentions_index(void)
 	PASS();
 }
 
+/* --- Cgroup validation tests --- */
+
+static void
+test_validate_cgroup_valid(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_valid);
+	default_config(&cfg);
+	cfg.cg_mem_max = 512 * 1024 * 1024ULL;
+	cfg.cg_mem_high = 256 * 1024 * 1024ULL;
+	cfg.cg_pids_max = 100;
+	cfg.cg_cpu_weight = 100;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "valid cgroup config should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_zeros(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_zeros);
+	default_config(&cfg);
+	/* All cgroup fields are zero (memset) — no limits. */
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "zero cgroup fields should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_cpu_weight_max(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_cpu_weight_max);
+	default_config(&cfg);
+	cfg.cg_cpu_weight = 10000;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "cpu_weight 10000 should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_cpu_weight_over(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_cgroup_cpu_weight_over);
+	default_config(&cfg);
+	cfg.cg_cpu_weight = 10001;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "cpu_weight 10001 should fail");
+	ASSERT(strstr(errbuf, "cg_cpu_weight") != NULL,
+	    "error should mention cg_cpu_weight");
+	PASS();
+}
+
+static void
+test_validate_cgroup_high_exceeds_max(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_cgroup_high_exceeds_max);
+	default_config(&cfg);
+	cfg.cg_mem_max = 100;
+	cfg.cg_mem_high = 200;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "mem_high > mem_max should fail");
+	ASSERT(strstr(errbuf, "cg_mem_high") != NULL,
+	    "error should mention cg_mem_high");
+	PASS();
+}
+
+static void
+test_validate_cgroup_high_equals_max(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_high_equals_max);
+	default_config(&cfg);
+	cfg.cg_mem_max = 1024;
+	cfg.cg_mem_high = 1024;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "mem_high == mem_max should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_high_without_max(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_high_without_max);
+	default_config(&cfg);
+	cfg.cg_mem_high = 1024;
+	/* mem_max is 0 (no limit) — high alone is valid. */
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "mem_high without mem_max should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_pids_only(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_pids_only);
+	default_config(&cfg);
+	cfg.cg_pids_max = 50;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "pids_max alone should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_cpu_weight_min(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_cpu_weight_min);
+	default_config(&cfg);
+	cfg.cg_cpu_weight = 1;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "cpu_weight 1 should pass");
+	PASS();
+}
+
+/* --- Name character validation tests --- */
+
+static void
+test_validate_name_with_slash(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_name_with_slash);
+	default_config(&cfg);
+	cfg.name = "foo/bar";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "name with slash should fail");
+	ASSERT(strstr(errbuf, "invalid") != NULL,
+	    "error should mention invalid");
+	PASS();
+}
+
+static void
+test_validate_name_dotdot(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_dotdot);
+	default_config(&cfg);
+	cfg.name = "..";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name '..' should fail");
+	PASS();
+}
+
+static void
+test_validate_name_leading_dot(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_leading_dot);
+	default_config(&cfg);
+	cfg.name = ".hidden";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name starting with '.' should fail");
+	PASS();
+}
+
+static void
+test_validate_name_dot(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_dot);
+	default_config(&cfg);
+	cfg.name = ".";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name '.' should fail");
+	PASS();
+}
+
+static void
+test_validate_name_traversal(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_traversal);
+	default_config(&cfg);
+	cfg.name = "../../etc";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "path traversal name should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_with_slash(void)
+{
+	TEST(cleanup_name_with_slash);
+	ASSERT(session_cleanup("foo/bar") == -1,
+	    "cleanup with slash in name should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_dotdot(void)
+{
+	TEST(cleanup_name_dotdot);
+	ASSERT(session_cleanup("..") == -1,
+	    "cleanup with '..' should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_dot(void)
+{
+	TEST(cleanup_name_dot);
+	ASSERT(session_cleanup(".") == -1,
+	    "cleanup with '.' should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_leading_dot(void)
+{
+	TEST(cleanup_name_leading_dot);
+	ASSERT(session_cleanup(".hidden") == -1,
+	    "cleanup with leading dot should fail");
+	PASS();
+}
+
+/* --- Cgroup swap validation --- */
+
+static void
+test_validate_cgroup_swap_only(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_swap_only);
+	default_config(&cfg);
+	cfg.cg_swap_max = 128 * 1024 * 1024ULL;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "swap_max alone should pass");
+	PASS();
+}
+
 /* --- Launch tests (require CAP_SYS_ADMIN) --- */
 
 static int
@@ -521,11 +774,11 @@ test_launch_no_rootfs(void)
 	pid = session_launch(&cfg);
 	ASSERT(pid > 0, "fork should succeed");
 
-	/* Child should exit 126 (namespace setup failure). */
+	/* Child should exit SESSION_EXIT_ROOTFS (113). */
 	status = session_wait(pid);
 	ASSERT(WIFEXITED(status), "child should exit");
-	ASSERT(WEXITSTATUS(status) == 126,
-	    "child should exit 126 on bad rootfs");
+	ASSERT(WEXITSTATUS(status) == SESSION_EXIT_ROOTFS,
+	    "child should exit SESSION_EXIT_ROOTFS on bad rootfs");
 	PASS();
 }
 
@@ -611,6 +864,160 @@ test_wait_bad_pid(void)
 	PASS();
 }
 
+static void
+test_cleanup_no_cgroup(void)
+{
+	TEST(cleanup_no_cgroup);
+	/* Cleaning up a nonexistent cgroup should succeed (ENOENT). */
+	ASSERT(session_cleanup("nonexistent_session_xyz") == 0,
+	    "cleanup of absent cgroup should succeed");
+	PASS();
+}
+
+static void
+test_cleanup_null_name(void)
+{
+	TEST(cleanup_null_name);
+	ASSERT(session_cleanup(NULL) == -1, "NULL name should fail");
+	PASS();
+}
+
+static void
+test_cleanup_empty_name(void)
+{
+	TEST(cleanup_empty_name);
+	ASSERT(session_cleanup("") == -1, "empty name should fail");
+	PASS();
+}
+
+static int
+have_cgroup_v2(void)
+{
+	struct stat	st;
+
+	return (stat("/sys/fs/cgroup/cgroup.controllers", &st) == 0);
+}
+
+static int
+read_cgroup_file(const char *path, char *buf, size_t len)
+{
+	ssize_t	 n;
+	int	 fd;
+
+	if (len == 0)
+		return (-1);
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return (-1);
+	n = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (n < 0)
+		return (-1);
+	buf[n] = '\0';
+	/* Strip trailing newline. */
+	if (n > 0 && buf[n - 1] == '\n')
+		buf[n - 1] = '\0';
+	return (0);
+}
+
+static void
+test_cgroup_limits(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[3];
+	pid_t			 pid;
+	char			 buf[64];
+
+	TEST(cgroup_limits);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+
+	/* Clean up stale cgroup from a prior crashed run. */
+	(void)session_cleanup("cgtest");
+
+	default_config(&cfg);
+	cfg.name = "cgtest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sleep";
+	argv[0] = "sleep";
+	argv[1] = "30";
+	argv[2] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+
+	/* Exercise all four cgroup knobs. */
+	cfg.cg_pids_max = 42;
+	cfg.cg_mem_max = 256 * 1024 * 1024ULL;
+	cfg.cg_mem_high = 128 * 1024 * 1024ULL;
+	cfg.cg_cpu_weight = 500;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	/*
+	 * Cgroup files are written by the parent before
+	 * session_launch returns — no race with the child.
+	 */
+
+	/* Verify pids.max was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/pids.max",
+	    buf, sizeof(buf)) == 0,
+	    "should read pids.max");
+	ASSERT(strcmp(buf, "42") == 0, "pids.max should be 42");
+
+	/* Verify memory.max was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/memory.max",
+	    buf, sizeof(buf)) == 0,
+	    "should read memory.max");
+	ASSERT(strcmp(buf, "268435456") == 0,
+	    "memory.max should be 268435456");
+
+	/* Verify memory.high was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/memory.high",
+	    buf, sizeof(buf)) == 0,
+	    "should read memory.high");
+	ASSERT(strcmp(buf, "134217728") == 0,
+	    "memory.high should be 134217728");
+
+	/* Verify cpu.weight was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/cpu.weight",
+	    buf, sizeof(buf)) == 0,
+	    "should read cpu.weight");
+	ASSERT(strcmp(buf, "500") == 0,
+	    "cpu.weight should be 500");
+
+	/* Verify child is actually in the cgroup. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/cgroup.procs",
+	    buf, sizeof(buf)) == 0,
+	    "should read cgroup.procs");
+	ASSERT(buf[0] != '\0',
+	    "cgroup.procs should list at least one PID");
+
+	/* Kill session and clean up cgroup. */
+	ASSERT(session_kill(pid, 2000) == 0,
+	    "session_kill should succeed");
+	ASSERT(session_cleanup("cgtest") == 0,
+	    "cleanup should succeed");
+
+	/* Verify cgroup directory was removed. */
+	{
+		struct stat	st;
+
+		ASSERT(stat(SESSION_CGROUP_ROOT "/cgtest", &st) != 0,
+		    "cgroup dir should be gone");
+	}
+
+	PASS();
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -648,6 +1055,40 @@ main(int argc, char *argv[])
 	test_validate_mount_zero_flags();
 	test_validate_mount_errbuf_mentions_index();
 
+	/* Cgroup validation tests — always run. */
+	printf("\n--- cgroup validation ---\n");
+	test_validate_cgroup_valid();
+	test_validate_cgroup_zeros();
+	test_validate_cgroup_cpu_weight_max();
+	test_validate_cgroup_cpu_weight_over();
+	test_validate_cgroup_high_exceeds_max();
+	test_validate_cgroup_high_equals_max();
+	test_validate_cgroup_high_without_max();
+	test_validate_cgroup_pids_only();
+	test_validate_cgroup_cpu_weight_min();
+
+	/* Name character validation — always run. */
+	printf("\n--- name validation ---\n");
+	test_validate_name_with_slash();
+	test_validate_name_dot();
+	test_validate_name_dotdot();
+	test_validate_name_leading_dot();
+	test_validate_name_traversal();
+
+	/* Cleanup validation — always run (unprivileged). */
+	printf("\n--- cleanup validation ---\n");
+	test_cleanup_no_cgroup();
+	test_cleanup_null_name();
+	test_cleanup_empty_name();
+	test_cleanup_name_with_slash();
+	test_cleanup_name_dot();
+	test_cleanup_name_dotdot();
+	test_cleanup_name_leading_dot();
+
+	/* Swap validation — always run. */
+	printf("\n--- swap validation ---\n");
+	test_validate_cgroup_swap_only();
+
 	/* Launch tests — need root. */
 	printf("\n--- launch (may skip without CAP_SYS_ADMIN) ---\n");
 	test_launch_no_rootfs();
@@ -656,6 +1097,10 @@ main(int argc, char *argv[])
 	test_kill_exited_child();
 	test_kill_negative_timeout();
 	test_wait_bad_pid();
+
+	/* Cgroup integration — needs root + cgroup v2. */
+	printf("\n--- cgroup integration (may skip) ---\n");
+	test_cgroup_limits();
 
 	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
 	    tests_run, tests_passed, tests_skipped,
