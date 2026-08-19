@@ -35,6 +35,8 @@
 
 #include <linux/input-event-codes.h>
 
+#include "session/privsep.h"
+
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -7475,6 +7477,15 @@ main(int argc, char **argv)
 			    " [-s startup_cmd]");
 		}
 	}
+
+	/*
+	 * Privilege separation — MUST happen before touching wlroots.
+	 * If euid == 0: fork, parent stays root as session monitor
+	 * (never returns), child drops to real uid/gid.
+	 * If euid != 0: no-op, returns 0.
+	 */
+	if (privsep_init() != 0)
+		errx(1, "privsep initialization failed");
 
 	wlr_log_init(WLR_ERROR, NULL);
 

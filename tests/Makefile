@@ -36,7 +36,7 @@ LIBSESSION = $(BUILDDIR)/session/libsession.a
 
 TESTS = $(B)/test_libswm
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire
 ISOLATION_TESTS = $(B)/test_isolation
 
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
@@ -61,6 +61,9 @@ $(B)/test_session: test_session.c $(LIBSESSION) | $(B)
 
 $(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/session -lsession -L$(BUILDDIR)/bus -lbus
+
+$(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/session -lsession
 
 $(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/bus -lbus -L$(BUILDDIR)/session -lsession
@@ -105,6 +108,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
 	@echo ""
 	@echo "=== Running session driver tests ==="
 	@$(B)/test_driver
+	@echo ""
+	@echo "=== Running helper wire tests ==="
+	@$(B)/test_helper_wire
 	@echo ""
 	@echo "=== Running isolation guard tests ==="
 	@$(B)/test_isolation

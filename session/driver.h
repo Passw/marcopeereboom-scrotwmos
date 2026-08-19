@@ -87,6 +87,7 @@ struct session_driver {
 /* Built-in drivers. */
 extern const struct session_driver	session_driver_none;
 extern const struct session_driver	session_driver_container;
+extern const struct session_driver	session_driver_privsep;
 
 /*
  * Look up a driver by name.  Returns NULL for unknown names.

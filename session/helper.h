@@ -1,0 +1,168 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_HELPER_H_
+#define _SESSION_HELPER_H_
+
+/*
+ * helper — privsep wire format for compositor ↔ session monitor.
+ *
+ * Single-binary privsep model (OpenSSH/OpenNTPD pattern): the
+ * compositor forks early, parent stays root as session monitor,
+ * child drops privileges and runs the compositor.  They communicate
+ * over a socketpair using these wire format structures.
+ *
+ * Request flow (compositor → monitor):
+ *   helper_cmd      command header (op code)
+ *   helper_req      CREATE: session config + string table
+ *   helper_destroy  DESTROY: session name + pid
+ *
+ * Response flow (monitor → compositor):
+ *   helper_resp     bus_fd via SCM_RIGHTS (CREATE) or status (DESTROY)
+ *
+ * Async (monitor → compositor, reserved for future use):
+ *   helper_notify   child death notification
+ */
+
+#include "session/session.h"
+
+#include <stdint.h>
+
+/* Magic values for wire format validation. */
+#define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
+#define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
+#define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
+
+#define HELPER_VERSION		1
+
+/* Notification event types. */
+#define HELPER_CHILD_EXITED	1
+
+/* Operation codes for monitor requests. */
+#define HELPER_OP_CREATE	1
+#define HELPER_OP_DESTROY	2
+
+/* Maximum total size of the string table (64 KiB). */
+#define HELPER_STR_MAX		(64 * 1024)
+
+/* Maximum error message length in helper_resp. */
+#define HELPER_ERR_MAX		256
+
+/*
+ * Request: compositor → helper.
+ *
+ * Fixed-size header followed by nstrings NUL-terminated strings
+ * in a fixed order:
+ *   name, rootfs, daemon_path,
+ *   mount[0].src, mount[0].dst, ..., mount[N-1].src, mount[N-1].dst,
+ *   envp[0], ..., envp[N-1],
+ *   argv[0], ..., argv[N-1]
+ *
+ * Total string count: 3 + (2 * nmounts) + nenvp + nargv
+ */
+struct helper_req {
+	uint32_t	magic;		/* HELPER_MAGIC_REQ */
+	uint32_t	version;	/* HELPER_VERSION */
+	uint32_t	gpu;
+	uint32_t	net;		/* SESSION_NET_* */
+	uint32_t	seccomp;	/* SESSION_SECCOMP_* */
+	uint32_t	nmounts;
+	uint32_t	nenvp;
+	uint32_t	nargv;		/* 0 = bus mode */
+	uint32_t	run_uid;
+	uint32_t	run_gid;
+	uint64_t	cg_mem_max;
+	uint64_t	cg_mem_high;
+	uint64_t	cg_swap_max;
+	uint32_t	cg_pids_max;
+	uint32_t	cg_cpu_weight;
+	uint32_t	mount_flags[SESSION_MOUNTS_MAX];
+	uint32_t	nstrings;	/* expected string count */
+	uint32_t	str_total;	/* total bytes of string data */
+};
+
+/*
+ * Response: helper → compositor.
+ *
+ * On success (status == 0): bus_fd sent as SCM_RIGHTS ancillary.
+ * On failure (status != 0): errlen bytes of error text follow.
+ */
+struct helper_resp {
+	uint32_t	magic;		/* HELPER_MAGIC_RESP */
+	uint32_t	status;		/* 0 = success */
+	int32_t		pid;		/* child PID (valid on success) */
+	uint32_t	errlen;		/* error string length (on failure) */
+};
+
+/*
+ * Command header — first thing read by the monitor on each request.
+ * Determines which request body follows.
+ */
+struct helper_cmd {
+	uint32_t	magic;		/* HELPER_MAGIC_REQ */
+	uint32_t	version;	/* HELPER_VERSION */
+	uint32_t	op;		/* HELPER_OP_* */
+	uint32_t	pad;		/* reserved, must be 0 */
+};
+
+/*
+ * Destroy request body (follows helper_cmd with op=DESTROY).
+ * Fixed-size, no string table needed.
+ */
+struct helper_destroy {
+	int32_t		pid;		/* session child PID to kill */
+	int32_t		timeout_ms;	/* kill timeout */
+	char		name[SESSION_NAME_MAX];	/* for cgroup cleanup */
+};
+
+/*
+ * Notification: monitor → compositor (asynchronous, reserved).
+ *
+ * Sent when a session child exits unexpectedly.  The compositor
+ * discovers child death through bus fd EOF; this notification is
+ * reserved for future proactive cleanup.
+ */
+struct helper_notify {
+	uint32_t	magic;		/* HELPER_MAGIC_NOTIFY */
+	uint32_t	event;		/* HELPER_CHILD_EXITED */
+	int32_t		pid;		/* child PID that exited */
+	int32_t		status;		/* raw waitpid(2) status */
+};
+
+/*
+ * Serialize a session_config into a helper_req header + string table.
+ *
+ * On success, sets *hdr to the filled header and *strtab to a
+ * malloc'd string table of *strtab_len bytes.  Caller must free
+ * *strtab.  Returns 0 on success, -1 on error.
+ */
+int	helper_req_serialize(const struct session_config *cfg,
+	    struct helper_req *hdr, uint8_t **strtab, size_t *strtab_len);
+
+/*
+ * Deserialize a helper_req header + string table into a session_config.
+ *
+ * The cfg structure is zeroed and populated from the wire data.
+ * String pointers in cfg point into the strtab buffer — the caller
+ * must keep strtab alive as long as cfg is used.
+ *
+ * Returns 0 on success, -1 on validation error (errbuf filled).
+ */
+int	helper_req_deserialize(const struct helper_req *hdr,
+	    const uint8_t *strtab, size_t strtab_len,
+	    struct session_config *cfg, char *errbuf, size_t errlen);
+
+#endif /* _SESSION_HELPER_H_ */

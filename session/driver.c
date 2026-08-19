@@ -27,6 +27,7 @@
 static const struct session_driver *drivers[] = {
 	&session_driver_none,
 	&session_driver_container,
+	&session_driver_privsep,
 };
 
 #define NDRIVERS	(sizeof(drivers) / sizeof(drivers[0]))

@@ -1,0 +1,59 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_PRIVSEP_H_
+#define _SESSION_PRIVSEP_H_
+
+/*
+ * privsep — privilege separation for the compositor.
+ *
+ * OpenSSH/OpenNTPD single-binary model: the compositor starts as root,
+ * forks early.  The parent keeps root and becomes the session monitor.
+ * The child drops to real uid/gid and runs the compositor.
+ *
+ * If not started as root, privsep_init() is a no-op — the compositor
+ * runs normally with session[none] only (no container support).
+ *
+ * RULE: if euid == 0, privileges are ALWAYS dropped, unconditionally,
+ * even if zero container sessions are configured.
+ */
+
+/*
+ * Global monitor fd.  Set by privsep_init() in the child (compositor)
+ * process.  -1 if not running in privsep mode (not started as root).
+ * Used by driver_privsep to send CREATE/DESTROY requests.
+ */
+extern int	privsep_monitor_fd;
+
+/*
+ * Fork and set up privilege separation.
+ *
+ * If euid == 0:
+ *   - Creates a socketpair for monitor ↔ compositor IPC
+ *   - fork(): parent enters monitor loop (never returns)
+ *   - Child drops to real uid/gid, sets privsep_monitor_fd
+ *   - Returns 0
+ *
+ * If euid != 0:
+ *   - privsep_monitor_fd stays -1
+ *   - Returns 0 (not an error — just no privsep)
+ *
+ * Returns -1 on fatal error (fork failed, privdrop failed,
+ * started as real root without sudo/setuid).
+ */
+int	privsep_init(void);
+
+#endif /* _SESSION_PRIVSEP_H_ */

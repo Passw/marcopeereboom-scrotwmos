@@ -1,0 +1,397 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * driver_privsep — session driver using the privsep monitor.
+ *
+ * Single-binary privsep model: the compositor (unprivileged child)
+ * sends CREATE/DESTROY requests to the session monitor (root parent)
+ * over a socketpair established by privsep_init().  The monitor does
+ * all privileged operations and sends the bus fd back via SCM_RIGHTS.
+ *
+ * This is the compositor side.  See privsep.c for the monitor side.
+ */
+
+#include "session/driver.h"
+#include "session/helper.h"
+#include "session/privsep.h"
+
+#include <err.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/socket.h>
+
+/* Maximum sessions the compositor tracks. */
+#define MAX_PRIVSEP_SESSIONS	32
+
+struct privsep_entry {
+	char	name[SESSION_NAME_MAX];
+	pid_t	session_pid;	/* container child PID (from monitor) */
+	int	active;
+};
+
+static struct privsep_entry	sessions[MAX_PRIVSEP_SESSIONS];
+
+static struct privsep_entry *
+find_entry(const char *name)
+{
+	int	i;
+
+	for (i = 0; i < MAX_PRIVSEP_SESSIONS; i++) {
+		if (sessions[i].active &&
+		    strcmp(sessions[i].name, name) == 0)
+			return (&sessions[i]);
+	}
+	return (NULL);
+}
+
+static struct privsep_entry *
+alloc_entry(void)
+{
+	int	i;
+
+	for (i = 0; i < MAX_PRIVSEP_SESSIONS; i++) {
+		if (!sessions[i].active)
+			return (&sessions[i]);
+	}
+	return (NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* I/O helpers (compositor side)                                      */
+/* ------------------------------------------------------------------ */
+
+/* Write exactly n bytes. */
+static int
+writen(int fd, const void *buf, size_t n)
+{
+	const uint8_t	*p;
+	ssize_t		 nw;
+
+	p = buf;
+	while (n > 0) {
+		nw = write(fd, p, n);
+		if (nw < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		p += nw;
+		n -= (size_t)nw;
+	}
+	return (0);
+}
+
+/* Read exactly n bytes. */
+static int
+readn(int fd, void *buf, size_t n)
+{
+	uint8_t	*p;
+	ssize_t	 nr;
+
+	p = buf;
+	while (n > 0) {
+		nr = read(fd, p, n);
+		if (nr < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		if (nr == 0)
+			return (-1);
+		p += nr;
+		n -= (size_t)nr;
+	}
+	return (0);
+}
+
+/*
+ * Receive a helper_resp, optionally with an SCM_RIGHTS fd.
+ * Returns 0 on success, -1 on error.
+ */
+static int
+recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd)
+{
+	struct iovec	iov;
+	struct msghdr	mh;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	struct cmsghdr	*cp;
+	ssize_t		 n;
+
+	*bus_fd = -1;
+
+	iov.iov_base = resp;
+	iov.iov_len = sizeof(*resp);
+
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = sizeof(cmsg_buf.buf);
+
+	for (;;) {
+		n = recvmsg(ctl_fd, &mh, MSG_CMSG_CLOEXEC);
+		if (n >= 0)
+			break;
+		if (errno == EINTR)
+			continue;
+		return (-1);
+	}
+
+	/*
+	 * Extract ancillary fd BEFORE checking message size.
+	 * The kernel may install the SCM_RIGHTS fd with the first
+	 * byte of data.  If we checked size first and returned -1,
+	 * the fd would leak.
+	 */
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
+	    cp = CMSG_NXTHDR(&mh, cp)) {
+		if (cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS) {
+			memcpy(bus_fd, CMSG_DATA(cp), sizeof(int));
+			break;
+		}
+	}
+
+	if (n != (ssize_t)sizeof(*resp)) {
+		/* Short read — close any received fd to prevent leak. */
+		if (*bus_fd >= 0) {
+			(void)close(*bus_fd);
+			*bus_fd = -1;
+		}
+		return (-1);
+	}
+
+	return (0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Driver vtable implementation                                       */
+/* ------------------------------------------------------------------ */
+
+static int
+privsep_driver_init(void)
+{
+	if (privsep_monitor_fd < 0) {
+		warnx("driver-privsep: not available "
+		    "(compositor not started as root)");
+		return (-1);
+	}
+	return (0);
+}
+
+static pid_t
+privsep_create(struct session_config *cfg)
+{
+	struct privsep_entry	*entry;
+	struct helper_cmd	 cmd;
+	struct helper_req	 hdr;
+	struct helper_resp	 resp;
+	uint8_t			*strtab;
+	size_t			 strtab_len;
+	char			 errbuf[HELPER_ERR_MAX + 1];
+	int			 bus_fd;
+
+	if (cfg->name == NULL || cfg->name[0] == '\0') {
+		warnx("driver-privsep: session name required");
+		return (-1);
+	}
+
+	if (privsep_monitor_fd < 0) {
+		warnx("driver-privsep: no monitor connection");
+		return (-1);
+	}
+
+	entry = alloc_entry();
+	if (entry == NULL) {
+		warnx("driver-privsep: max sessions reached");
+		return (-1);
+	}
+
+	/* Serialize config for the wire. */
+	if (helper_req_serialize(cfg, &hdr, &strtab, &strtab_len) != 0) {
+		warnx("driver-privsep: serialize failed");
+		return (-1);
+	}
+
+	/* Send command header + request + string table. */
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_CREATE;
+
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, &hdr, sizeof(hdr)) != 0 ||
+	    (strtab_len > 0 &&
+	     writen(privsep_monitor_fd, strtab, strtab_len) != 0)) {
+		warnx("driver-privsep: failed to send create request");
+		free(strtab);
+		return (-1);
+	}
+	free(strtab);
+
+	/* Receive response with bus_fd via SCM_RIGHTS. */
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd) != 0) {
+		warnx("driver-privsep: failed to receive response");
+		return (-1);
+	}
+
+	if (resp.magic != HELPER_MAGIC_RESP) {
+		warnx("driver-privsep: bad response magic");
+		if (bus_fd >= 0)
+			(void)close(bus_fd);
+		return (-1);
+	}
+
+	if (resp.status != 0) {
+		/* Close any spurious fd. */
+		if (bus_fd >= 0)
+			(void)close(bus_fd);
+		/* errlen > HELPER_ERR_MAX would desync the stream. */
+		if (resp.errlen > HELPER_ERR_MAX) {
+			warnx("driver-privsep: error response too large: %u",
+			    resp.errlen);
+			return (-1);
+		}
+		errbuf[0] = '\0';
+		if (resp.errlen > 0)
+			(void)readn(privsep_monitor_fd, errbuf, resp.errlen);
+		errbuf[resp.errlen] = '\0';
+		warnx("driver-privsep: monitor error: %s", errbuf);
+		return (-1);
+	}
+
+	if (bus_fd < 0) {
+		warnx("driver-privsep: no bus fd in response");
+		return (-1);
+	}
+
+	/*
+	 * Validate pid — kill(0) signals the process group,
+	 * kill(-1) signals all processes.  Both are catastrophic
+	 * if they leak through to a later destroy path.
+	 */
+	if (resp.pid <= 0) {
+		warnx("driver-privsep: invalid pid in response: %d",
+		    (int)resp.pid);
+		(void)close(bus_fd);
+		return (-1);
+	}
+
+	(void)strlcpy(entry->name, cfg->name, sizeof(entry->name));
+	entry->session_pid = (pid_t)resp.pid;
+	entry->active = 1;
+
+	cfg->bus_fd = bus_fd;
+
+	return ((pid_t)resp.pid);
+}
+
+static int
+privsep_destroy(pid_t pid, const char *name, int timeout_ms)
+{
+	struct privsep_entry	*entry;
+	struct helper_cmd	 cmd;
+	struct helper_destroy	 dreq;
+	struct helper_resp	 resp;
+	int			 bus_fd;
+
+	(void)pid;
+
+	entry = find_entry(name);
+	if (entry == NULL) {
+		warnx("driver-privsep: unknown session: %s", name);
+		return (-1);
+	}
+
+	if (privsep_monitor_fd < 0) {
+		warnx("driver-privsep: no monitor connection");
+		entry->active = 0;
+		return (-1);
+	}
+
+	/* Send destroy command. */
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_DESTROY;
+
+	memset(&dreq, 0, sizeof(dreq));
+	dreq.pid = entry->session_pid;
+	dreq.timeout_ms = timeout_ms;
+	(void)strlcpy(dreq.name, name, sizeof(dreq.name));
+
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, &dreq, sizeof(dreq)) != 0) {
+		warnx("driver-privsep: failed to send destroy request");
+		entry->active = 0;
+		return (-1);
+	}
+
+	/* Receive response. */
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd) != 0) {
+		warnx("driver-privsep: failed to receive destroy response");
+		entry->active = 0;
+		return (-1);
+	}
+
+	/* Destroy response should not carry an fd. */
+	if (bus_fd >= 0)
+		(void)close(bus_fd);
+
+	if (resp.status != 0) {
+		char	errmsg[HELPER_ERR_MAX + 1];
+
+		if (resp.errlen > HELPER_ERR_MAX) {
+			warnx("driver-privsep: destroy error too large: %u",
+			    resp.errlen);
+			entry->active = 0;
+			return (-1);
+		}
+		errmsg[0] = '\0';
+		if (resp.errlen > 0)
+			(void)readn(privsep_monitor_fd, errmsg, resp.errlen);
+		errmsg[resp.errlen] = '\0';
+		warnx("driver-privsep: destroy error: %s", errmsg);
+		entry->active = 0;
+		return (-1);
+	}
+
+	entry->active = 0;
+	return (0);
+}
+
+static int
+privsep_get_bus_fd(struct session_config *cfg)
+{
+	return (cfg->bus_fd);
+}
+
+const struct session_driver session_driver_privsep = {
+	.name		= "privsep",
+	.init		= privsep_driver_init,
+	.create		= privsep_create,
+	.destroy	= privsep_destroy,
+	.get_bus_fd	= privsep_get_bus_fd,
+};

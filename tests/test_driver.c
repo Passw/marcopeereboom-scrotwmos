@@ -80,6 +80,17 @@ test_lookup_container(void)
 }
 
 static void
+test_lookup_privsep(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("privsep");
+	ASSERT(d != NULL, "lookup(\"privsep\") returned NULL");
+	ASSERT(strcmp(d->name, "privsep") == 0, "name mismatch");
+	PASS("lookup_privsep");
+}
+
+static void
 test_lookup_unknown(void)
 {
 	const struct session_driver	*d;
@@ -296,6 +307,14 @@ test_vtable_completeness(void)
 	ASSERT(d->destroy != NULL, "container destroy NULL");
 	ASSERT(d->get_bus_fd != NULL, "container get_bus_fd NULL");
 
+	d = session_driver_lookup("privsep");
+	ASSERT(d != NULL, "privsep lookup");
+	ASSERT(d->name != NULL, "privsep name NULL");
+	ASSERT(d->init != NULL, "privsep init NULL");
+	ASSERT(d->create != NULL, "privsep create NULL");
+	ASSERT(d->destroy != NULL, "privsep destroy NULL");
+	ASSERT(d->get_bus_fd != NULL, "privsep get_bus_fd NULL");
+
 	PASS("vtable_completeness");
 }
 
@@ -306,6 +325,7 @@ main(void)
 
 	test_lookup_none();
 	test_lookup_container();
+	test_lookup_privsep();
 	test_lookup_unknown();
 	test_none_init();
 	test_none_create_bad_path();

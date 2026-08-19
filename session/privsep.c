@@ -1,0 +1,894 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * privsep — single-binary privilege separation.
+ *
+ * OpenSSH/OpenNTPD model: one binary, fork early, parent keeps root
+ * as the session monitor, child drops to real uid/gid and runs the
+ * compositor.  The monitor handles CREATE/DESTROY requests over a
+ * socketpair and does all privileged operations (namespaces, cgroups,
+ * mknod, pivot_root) via session_launch().
+ *
+ * The monitor is the ONLY code that retains root.  Keep it small,
+ * auditable, and paranoid about its inputs.
+ */
+
+#define _GNU_SOURCE
+
+#include "session/privsep.h"
+#include "session/helper.h"
+#include "session/session.h"
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+/* Maximum sessions the monitor tracks concurrently. */
+#define MONITOR_MAX_SESSIONS	32
+
+/* Maximum timeout for DESTROY requests (30 seconds). */
+#define MONITOR_TIMEOUT_MAX_MS	30000
+
+/* Monitor-side session tracking. */
+struct monitor_session {
+	char	name[SESSION_NAME_MAX];
+	pid_t	child_pid;
+	int	active;
+};
+
+int				privsep_monitor_fd = -1;
+
+/*
+ * Compositor identity — saved before fork, used by the monitor
+ * to force run_uid/run_gid on CREATE requests.  A compromised
+ * compositor must not choose what identity runs in the container.
+ */
+static uid_t			monitor_compositor_uid;
+static gid_t			monitor_compositor_gid;
+
+static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
+
+/* ------------------------------------------------------------------ */
+/* I/O helpers (monitor side)                                         */
+/* ------------------------------------------------------------------ */
+
+/* Read exactly n bytes.  Returns 0 on success, -1 on error/short. */
+static int
+readn(int fd, void *buf, size_t n)
+{
+	uint8_t	*p;
+	ssize_t	 nr;
+
+	p = buf;
+	while (n > 0) {
+		nr = read(fd, p, n);
+		if (nr < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		if (nr == 0)
+			return (-1);	/* EOF */
+		p += nr;
+		n -= (size_t)nr;
+	}
+	return (0);
+}
+
+/* Write exactly n bytes.  Returns 0 on success, -1 on error. */
+static int
+writen(int fd, const void *buf, size_t n)
+{
+	const uint8_t	*p;
+	ssize_t		 nw;
+
+	p = buf;
+	while (n > 0) {
+		nw = write(fd, p, n);
+		if (nw < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		p += nw;
+		n -= (size_t)nw;
+	}
+	return (0);
+}
+
+/*
+ * Send a helper_resp with an ancillary fd via SCM_RIGHTS.
+ * If bus_fd < 0, no ancillary data is sent (error response).
+ *
+ * The const cast on iov_base is intentional — sendmsg(2) never
+ * writes through iov_base, but struct iovec declares it void *.
+ */
+static int
+send_resp(int ctl_fd, const struct helper_resp *resp, int bus_fd)
+{
+	struct iovec	iov;
+	struct msghdr	mh;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	struct cmsghdr	*cp;
+	ssize_t		 n;
+
+	iov.iov_base = (void *)resp;
+	iov.iov_len = sizeof(*resp);
+
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+
+	if (bus_fd >= 0) {
+		memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+		cp = &cmsg_buf.align;
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		cp->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cp), &bus_fd, sizeof(int));
+		mh.msg_control = cmsg_buf.buf;
+		mh.msg_controllen = CMSG_SPACE(sizeof(int));
+	}
+
+	for (;;) {
+		n = sendmsg(ctl_fd, &mh, 0);
+		if (n >= 0)
+			break;
+		if (errno == EINTR)
+			continue;
+		return (-1);
+	}
+	return (n == (ssize_t)sizeof(*resp) ? 0 : -1);
+}
+
+/* Send an error response with a message string. */
+static void
+send_error(int ctl_fd, const char *msg)
+{
+	struct helper_resp	resp;
+	size_t			 len;
+
+	len = strlen(msg);
+	if (len > HELPER_ERR_MAX)
+		len = HELPER_ERR_MAX;
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = 1;
+	resp.pid = -1;
+	resp.errlen = (uint32_t)len;
+
+	(void)send_resp(ctl_fd, &resp, -1);
+	(void)writen(ctl_fd, msg, len);
+}
+
+/* ------------------------------------------------------------------ */
+/* Input validation (monitor side — untrusted input)                  */
+/* ------------------------------------------------------------------ */
+
+/* Reject paths containing ".." components (traversal attack). */
+static int
+path_has_dotdot(const char *path)
+{
+	const char	*p;
+
+	if (path == NULL)
+		return (0);
+
+	p = path;
+	while ((p = strstr(p, "..")) != NULL) {
+		if ((p == path || *(p - 1) == '/') &&
+		    (*(p + 2) == '\0' || *(p + 2) == '/'))
+			return (1);
+		p += 2;
+	}
+	return (0);
+}
+
+/*
+ * Validate a name field for [a-zA-Z0-9_-] only.
+ * Returns 0 if valid, -1 if invalid (errbuf filled).
+ */
+static int
+validate_name(const char *name, const char *label,
+    char *errbuf, size_t errlen)
+{
+	const char	*p;
+
+	if (name == NULL)
+		return (0);
+
+	for (p = name; *p != '\0'; p++) {
+		if (!((*p >= 'a' && *p <= 'z') ||
+		    (*p >= 'A' && *p <= 'Z') ||
+		    (*p >= '0' && *p <= '9') ||
+		    *p == '_' || *p == '-')) {
+			(void)snprintf(errbuf, errlen,
+			    "%s contains invalid char: '%c'", label, *p);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * Validate deserialized session_config.  The monitor runs as root —
+ * it must not trust any input from the unprivileged compositor.
+ */
+static int
+helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
+{
+	int	i;
+
+	/* Name: required, non-empty, [a-zA-Z0-9_-] only. */
+	if (cfg->name == NULL || cfg->name[0] == '\0') {
+		(void)snprintf(errbuf, errlen, "name is empty");
+		return (-1);
+	}
+	if (validate_name(cfg->name, "name", errbuf, errlen) != 0)
+		return (-1);
+
+	/* Rootfs: absolute, no traversal, not host root. */
+	if (cfg->rootfs != NULL && cfg->rootfs[0] != '\0') {
+		if (cfg->rootfs[0] != '/') {
+			(void)snprintf(errbuf, errlen,
+			    "rootfs must be absolute");
+			return (-1);
+		}
+		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0') {
+			(void)snprintf(errbuf, errlen,
+			    "rootfs must not be host root");
+			return (-1);
+		}
+		if (path_has_dotdot(cfg->rootfs)) {
+			(void)snprintf(errbuf, errlen,
+			    "rootfs contains '..'");
+			return (-1);
+		}
+	}
+
+	/* Daemon path: absolute, no traversal. */
+	if (cfg->daemon_path != NULL && cfg->daemon_path[0] != '\0') {
+		if (cfg->daemon_path[0] != '/') {
+			(void)snprintf(errbuf, errlen,
+			    "daemon_path must be absolute");
+			return (-1);
+		}
+		if (path_has_dotdot(cfg->daemon_path)) {
+			(void)snprintf(errbuf, errlen,
+			    "daemon_path contains '..'");
+			return (-1);
+		}
+	}
+
+	/* Mount paths: absolute, no traversal. */
+	for (i = 0; i < cfg->nmounts; i++) {
+		if (cfg->mounts[i].src != NULL &&
+		    cfg->mounts[i].src[0] != '/') {
+			(void)snprintf(errbuf, errlen,
+			    "mount[%d].src must be absolute", i);
+			return (-1);
+		}
+		if (path_has_dotdot(cfg->mounts[i].src)) {
+			(void)snprintf(errbuf, errlen,
+			    "mount[%d].src contains '..'", i);
+			return (-1);
+		}
+		if (cfg->mounts[i].dst != NULL &&
+		    cfg->mounts[i].dst[0] != '/') {
+			(void)snprintf(errbuf, errlen,
+			    "mount[%d].dst must be absolute", i);
+			return (-1);
+		}
+		if (path_has_dotdot(cfg->mounts[i].dst)) {
+			(void)snprintf(errbuf, errlen,
+			    "mount[%d].dst contains '..'", i);
+			return (-1);
+		}
+	}
+
+	return (0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Monitor session tracking                                           */
+/* ------------------------------------------------------------------ */
+
+static struct monitor_session *
+monitor_alloc_session(void)
+{
+	int	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		if (!msessions[i].active)
+			return (&msessions[i]);
+	}
+	return (NULL);
+}
+
+static void
+monitor_sigchld(int sig)
+{
+	(void)sig;
+	/* Just interrupt poll() — reap happens in the main loop. */
+}
+
+/* Reap dead session children, clean up their cgroups. */
+static void
+reap_sessions(void)
+{
+	pid_t	pid;
+	int	status, i;
+
+	for (;;) {
+		pid = waitpid(-1, &status, WNOHANG);
+		if (pid <= 0)
+			break;
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+			if (msessions[i].active &&
+			    msessions[i].child_pid == pid) {
+				(void)session_cleanup(msessions[i].name);
+				msessions[i].active = 0;
+				break;
+			}
+		}
+	}
+}
+
+/* Kill all active sessions (compositor died). */
+static void
+kill_all_sessions(void)
+{
+	int	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		if (msessions[i].active) {
+			(void)session_kill(msessions[i].child_pid, 5000);
+			(void)session_cleanup(msessions[i].name);
+			msessions[i].active = 0;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Monitor request handlers                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Handle CREATE request.
+ * Returns 0 on success or recoverable error (stream is synced).
+ * Returns -1 on protocol error (stream is desynced, monitor must exit).
+ *
+ * Protocol errors happen when the header is corrupt or the string
+ * table cannot be read — the stream has unknown bytes pending and
+ * no way to resynchronize.  Following OpenSSH's model, any framing
+ * violation is fatal.
+ */
+static int
+handle_create(int ctl_fd)
+{
+	struct helper_req	 hdr;
+	struct helper_resp	 resp;
+	struct session_config	 cfg;
+	struct monitor_session	*ms;
+	uint8_t			*strtab;
+	char			 errbuf[256];
+	char			 name_copy[SESSION_NAME_MAX];
+	sigset_t		 mask, omask;
+	pid_t			 child_pid;
+	int			 bus_fd, i;
+
+	/* Read request header. */
+	if (readn(ctl_fd, &hdr, sizeof(hdr)) != 0) {
+		warnx("monitor: failed to read CREATE header");
+		return (-1);	/* stream dead */
+	}
+
+	/*
+	 * Validate header before reading string table.  If any of
+	 * these fail, the string table bytes remain in the socket
+	 * buffer and the stream is desynced — fatal.
+	 */
+	if (hdr.magic != HELPER_MAGIC_REQ) {
+		warnx("monitor: bad CREATE request magic: 0x%08x",
+		    hdr.magic);
+		return (-1);
+	}
+	if (hdr.version != HELPER_VERSION) {
+		warnx("monitor: bad CREATE version: %u", hdr.version);
+		return (-1);
+	}
+	if (hdr.str_total > HELPER_STR_MAX) {
+		warnx("monitor: CREATE string table too large: %u",
+		    hdr.str_total);
+		return (-1);
+	}
+
+	/* Read string table — after this, the full message is consumed. */
+	strtab = NULL;
+	if (hdr.str_total > 0) {
+		strtab = malloc(hdr.str_total);
+		if (strtab == NULL) {
+			send_error(ctl_fd, "malloc failed");
+			return (-1);	/* can't drain, fatal */
+		}
+		if (readn(ctl_fd, strtab, hdr.str_total) != 0) {
+			warnx("monitor: failed to read string table");
+			free(strtab);
+			return (-1);	/* stream dead */
+		}
+	}
+
+	/*
+	 * From here on, the full message has been consumed.
+	 * Errors are application-level — stream stays synced.
+	 */
+
+	/* Deserialize. */
+	if (helper_req_deserialize(&hdr, strtab, hdr.str_total,
+	    &cfg, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		free(strtab);
+		return (0);
+	}
+
+	/*
+	 * Force run_uid/run_gid to the compositor's real identity.
+	 * The unprivileged compositor must not choose what uid runs
+	 * inside the container — that would let a compromised
+	 * compositor escalate to arbitrary users.
+	 */
+	cfg.run_uid = monitor_compositor_uid;
+	cfg.run_gid = monitor_compositor_gid;
+
+	/* Validate (monitor is root — paranoid about all input). */
+	if (helper_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+	if (session_config_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+
+	/* Reject duplicate session names. */
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		if (msessions[i].active && cfg.name != NULL &&
+		    strcmp(msessions[i].name, cfg.name) == 0) {
+			send_error(ctl_fd, "duplicate session name");
+			free((void *)cfg.argv);
+			free(strtab);
+			return (0);
+		}
+	}
+
+	/* Find a slot. */
+	ms = monitor_alloc_session();
+	if (ms == NULL) {
+		send_error(ctl_fd, "max sessions reached");
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+
+	/*
+	 * Copy name before session_launch — session_launch takes a
+	 * non-const pointer and could theoretically modify cfg.
+	 */
+	if (cfg.name != NULL)
+		(void)strlcpy(name_copy, cfg.name, sizeof(name_copy));
+	else
+		name_copy[0] = '\0';
+
+	/*
+	 * Block SIGCHLD during session_launch().  session_launch()
+	 * double-forks internally and waitpids the intermediate child.
+	 * Our SIGCHLD handler must not reap it first.
+	 */
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGCHLD);
+	(void)sigprocmask(SIG_BLOCK, &mask, &omask);
+
+	/* The privileged part: create the namespace jail. */
+	child_pid = session_launch(&cfg);
+
+	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+
+	if (child_pid < 0) {
+		send_error(ctl_fd, "session_launch failed");
+		/* Clean up partially-created cgroup. */
+		(void)session_cleanup(name_copy);
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+
+	bus_fd = cfg.bus_fd;
+
+	/* Record session in monitor table. */
+	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
+	ms->child_pid = child_pid;
+	ms->active = 1;
+
+	/* Send success response with bus_fd via SCM_RIGHTS. */
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = 0;
+	resp.pid = (int32_t)child_pid;
+	resp.errlen = 0;
+
+	if (send_resp(ctl_fd, &resp, bus_fd) != 0) {
+		(void)session_kill(child_pid, 5000);
+		(void)session_cleanup(name_copy);
+		ms->active = 0;
+	}
+
+	/* Monitor doesn't need the bus fd — compositor owns it now. */
+	(void)close(bus_fd);
+	free((void *)cfg.argv);
+	free(strtab);
+	return (0);
+}
+
+/*
+ * Handle DESTROY request.
+ * Returns 0 on success or recoverable error, -1 on stream error.
+ */
+static int
+handle_destroy(int ctl_fd)
+{
+	struct helper_destroy	 dreq;
+	struct helper_resp	 resp;
+	struct monitor_session	*ms;
+	char			 errbuf[128];
+	int			 i, timeout;
+
+	if (readn(ctl_fd, &dreq, sizeof(dreq)) != 0) {
+		warnx("monitor: failed to read DESTROY body");
+		return (-1);	/* stream dead */
+	}
+
+	/* NUL-terminate name (paranoia). */
+	dreq.name[SESSION_NAME_MAX - 1] = '\0';
+
+	/*
+	 * Validate name chars — same rules as CREATE.
+	 * A compromised compositor must not feed path separators
+	 * into session_cleanup() which operates on cgroup paths.
+	 */
+	if (validate_name(dreq.name, "destroy name",
+	    errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		return (0);	/* message fully read, stream synced */
+	}
+
+	/* Find session. */
+	ms = NULL;
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		if (msessions[i].active &&
+		    strcmp(msessions[i].name, dreq.name) == 0) {
+			ms = &msessions[i];
+			break;
+		}
+	}
+
+	if (ms == NULL) {
+		/*
+		 * Session not found — might have already been reaped
+		 * by SIGCHLD.  Not an error, just acknowledge.
+		 */
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.status = 0;
+		resp.pid = -1;
+		resp.errlen = 0;
+		(void)send_resp(ctl_fd, &resp, -1);
+		return (0);
+	}
+
+	/*
+	 * Cap timeout to prevent a compromised compositor from
+	 * stalling the monitor indefinitely.
+	 */
+	timeout = dreq.timeout_ms;
+	if (timeout <= 0)
+		timeout = 5000;
+	if (timeout > MONITOR_TIMEOUT_MAX_MS)
+		timeout = MONITOR_TIMEOUT_MAX_MS;
+
+	(void)session_kill(ms->child_pid, timeout);
+	(void)session_cleanup(ms->name);
+	ms->active = 0;
+
+	/* Send success. */
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = 0;
+	resp.pid = -1;
+	resp.errlen = 0;
+
+	(void)send_resp(ctl_fd, &resp, -1);
+	return (0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Monitor main loop                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Close all fds in the monitor except stderr and the control
+ * socketpair.  Redirect stdin/stdout to /dev/null to prevent
+ * fd reuse confusion.  The monitor inherits fds from before
+ * fork — close them to shrink the attack surface.
+ */
+static void
+monitor_close_fds(int ctl_fd)
+{
+	long	maxfd;
+	int	devnull, fd;
+
+	devnull = open("/dev/null", O_RDWR);
+	if (devnull >= 0) {
+		(void)dup2(devnull, STDIN_FILENO);
+		(void)dup2(devnull, STDOUT_FILENO);
+		if (devnull > STDERR_FILENO && devnull != ctl_fd)
+			(void)close(devnull);
+	}
+
+	maxfd = sysconf(_SC_OPEN_MAX);
+	if (maxfd < 0 || maxfd > 65536)
+		maxfd = 1024;
+
+	for (fd = STDERR_FILENO + 1; fd < (int)maxfd; fd++) {
+		if (fd != ctl_fd)
+			(void)close(fd);
+	}
+}
+
+/*
+ * Monitor loop — runs as root in the parent process.
+ * Never returns.  Handles CREATE/DESTROY requests from the
+ * compositor (child) and reaps session children on SIGCHLD.
+ */
+static void
+monitor_loop(int ctl_fd)
+{
+	struct sigaction	sa;
+	struct pollfd		pfd;
+	struct helper_cmd	cmd;
+	int			nfds;
+
+	/* Close unnecessary fds inherited from before fork. */
+	monitor_close_fds(ctl_fd);
+
+	/* SIGCHLD for session children — just interrupts poll(). */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = monitor_sigchld;
+	sa.sa_flags = SA_NOCLDSTOP;
+	(void)sigaction(SIGCHLD, &sa, NULL);
+
+	/* SIGPIPE: compositor might close the socketpair. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_IGN;
+	(void)sigaction(SIGPIPE, &sa, NULL);
+
+	for (;;) {
+		/*
+		 * Always try to reap — cheap (non-blocking waitpid)
+		 * and avoids the race where SIGCHLD arrives between
+		 * flag check and reap.
+		 */
+		reap_sessions();
+
+		pfd.fd = ctl_fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+
+		nfds = poll(&pfd, 1, 1000);	/* 1s timeout for SIGCHLD */
+		if (nfds < 0) {
+			if (errno == EINTR)
+				continue;
+			break;	/* poll error */
+		}
+		if (nfds == 0)
+			continue;
+
+		/*
+		 * Check POLLIN first — on Linux, POLLIN and POLLHUP
+		 * can arrive simultaneously.  Read pending data before
+		 * checking for hangup, so the last message is not lost.
+		 */
+		if (pfd.revents & POLLIN) {
+			/* Read command header. */
+			if (readn(ctl_fd, &cmd, sizeof(cmd)) != 0) {
+				/* EOF — compositor closed its end. */
+				kill_all_sessions();
+				break;
+			}
+
+			if (cmd.magic != HELPER_MAGIC_REQ) {
+				warnx("monitor: bad command magic: 0x%08x",
+				    cmd.magic);
+				goto fatal;
+			}
+
+			if (cmd.version != HELPER_VERSION) {
+				warnx("monitor: bad command version: %u",
+				    cmd.version);
+				goto fatal;
+			}
+
+			switch (cmd.op) {
+			case HELPER_OP_CREATE:
+				if (handle_create(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_DESTROY:
+				if (handle_destroy(ctl_fd) != 0)
+					goto fatal;
+				break;
+			default:
+				warnx("monitor: unknown op: %u", cmd.op);
+				goto fatal;
+			}
+		} else if (pfd.revents & (POLLHUP | POLLERR)) {
+			/* Compositor died — kill all sessions and exit. */
+			kill_all_sessions();
+			break;
+		}
+		continue;
+
+	fatal:
+		/*
+		 * Protocol error — stream is desynced and cannot be
+		 * recovered.  Kill all sessions and exit.  This matches
+		 * OpenSSH's model where any framing violation is fatal.
+		 */
+		warnx("monitor: protocol error, killing all sessions");
+		kill_all_sessions();
+		break;
+	}
+
+	/*
+	 * Belt-and-suspenders: kill any remaining sessions on every
+	 * exit path.  Harmless if already called — second pass finds
+	 * all sessions inactive and does nothing.
+	 */
+	kill_all_sessions();
+	(void)close(ctl_fd);
+	_exit(0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                         */
+/* ------------------------------------------------------------------ */
+
+int
+privsep_init(void)
+{
+	uid_t	ruid, euid;
+	gid_t	rgid;
+	int	sv[2];
+	pid_t	pid;
+
+	euid = geteuid();
+
+	/* Not root — no privsep, no monitor. */
+	if (euid != 0) {
+		privsep_monitor_fd = -1;
+		return (0);
+	}
+
+	ruid = getuid();
+	rgid = getgid();
+
+	/*
+	 * Real uid must be non-root.  If both real and effective are
+	 * root, we have nowhere to drop to.  The compositor should be
+	 * started via sudo or setuid, never as a root login.
+	 */
+	if (ruid == 0) {
+		warnx("privsep: euid is root but real uid is also root; "
+		    "start via sudo or setuid, not as root");
+		return (-1);
+	}
+
+	/*
+	 * Save compositor identity for monitor-side enforcement.
+	 * The monitor forces these on every CREATE request — the
+	 * unprivileged compositor must not choose exec identity.
+	 */
+	monitor_compositor_uid = ruid;
+	monitor_compositor_gid = rgid;
+
+	/* Control socketpair for monitor ↔ compositor. */
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("privsep: socketpair");
+		return (-1);
+	}
+
+	pid = fork();
+	if (pid < 0) {
+		warn("privsep: fork");
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		return (-1);
+	}
+
+	if (pid > 0) {
+		/*
+		 * Parent: session monitor.  Stays root.
+		 * Close compositor's end, enter monitor loop.
+		 * Never returns.
+		 */
+		(void)close(sv[0]);
+		monitor_loop(sv[1]);
+		/* NOTREACHED */
+		_exit(0);
+	}
+
+	/*
+	 * Child: compositor.  Drop privileges unconditionally.
+	 */
+	(void)close(sv[1]);
+
+	if (setgroups(0, NULL) != 0) {
+		warn("privsep: setgroups");
+		(void)close(sv[0]);
+		return (-1);
+	}
+	if (setgid(rgid) != 0) {
+		warn("privsep: setgid(%d)", (int)rgid);
+		(void)close(sv[0]);
+		return (-1);
+	}
+	if (setuid(ruid) != 0) {
+		warn("privsep: setuid(%d)", (int)ruid);
+		(void)close(sv[0]);
+		return (-1);
+	}
+
+	/* Verify the drop stuck. */
+	if (geteuid() != ruid || getegid() != rgid) {
+		warnx("privsep: privdrop verification failed "
+		    "(euid=%d egid=%d, expected uid=%d gid=%d)",
+		    (int)geteuid(), (int)getegid(),
+		    (int)ruid, (int)rgid);
+		(void)close(sv[0]);
+		return (-1);
+	}
+
+	privsep_monitor_fd = sv[0];
+	return (0);
+}
