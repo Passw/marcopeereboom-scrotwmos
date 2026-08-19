@@ -171,11 +171,31 @@ test_none_lifecycle(void)
 	ASSERT(rv >= 0, "get_bus_fd returned < 0");
 	ASSERT(rv == cfg.bus_fd, "get_bus_fd != cfg.bus_fd");
 
-	/* Handshake + PING/PONG over the bus. */
+	/* Handshake over the bus. */
 	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
 
 	rv = bus_conn_handshake_client(&conn);
 	ASSERT(rv == 0, "handshake failed");
+
+	/*
+	 * scrotwmd sends SHM_CREATE with a memfd after handshake.
+	 * Receive it via recv_fd so the ancillary fd is extracted
+	 * and closed properly.
+	 */
+	{
+		struct bus_msg	shm_msg;
+		int		shm_fd = -1;
+
+		rv = bus_conn_recv_fd(&conn, &shm_msg, &shm_fd);
+		ASSERT(rv == 0, "recv SHM_CREATE failed");
+		ASSERT(shm_msg.hdr.type == BUS_MSG_SHM_CREATE,
+		    "expected SHM_CREATE after handshake");
+		ASSERT(shm_msg.u.shm_create.shm_id == 1, "shm_id != 1");
+		ASSERT(shm_msg.u.shm_create.size > 0, "shm size == 0");
+		ASSERT(shm_fd >= 0, "no memfd received");
+		if (shm_fd >= 0)
+			(void)close(shm_fd);
+	}
 
 	rv = bus_conn_ping(&conn);
 	ASSERT(rv == 0, "ping failed");

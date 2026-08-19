@@ -1,4 +1,4 @@
-# scrotwmd — session daemon
+# scrotwmd — headless wlroots compositor (session daemon)
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -21,12 +21,15 @@ CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
+CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I..
+CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server)
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/scrotwmd
 LDFLAGS += -L$(BUILDDIR)/bus -Wl,--gc-sections
 LDLIBS += -lbus
+LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server)
 
 PROG = $(B)/scrotwmd
 

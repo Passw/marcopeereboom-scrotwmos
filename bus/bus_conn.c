@@ -18,11 +18,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+
+/* Timeout for poll() when EAGAIN on a nonblocking write (ms). */
+#define WRITE_POLL_TIMEOUT_MS	1000
 
 /*
  * Read exactly len bytes.  Returns 0 on success, -1 on error/EOF.
@@ -53,11 +57,16 @@ readn(int fd, void *buf, size_t len)
 
 /*
  * Write exactly len bytes.  Returns 0 on success, -1 on error.
+ *
+ * Handles EAGAIN on nonblocking fds by polling for writability
+ * with a bounded timeout.  This avoids silently dropping messages
+ * when the socket buffer is momentarily full.
  */
 static int
 writen(int fd, const void *buf, size_t len)
 {
 	const uint8_t	*p;
+	struct pollfd	 pfd;
 	size_t		 left;
 	ssize_t		 n;
 
@@ -68,6 +77,13 @@ writen(int fd, const void *buf, size_t len)
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
+			if (errno == EAGAIN || errno == EWOULDBLOCK) {
+				pfd.fd = fd;
+				pfd.events = POLLOUT;
+				if (poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS) <= 0)
+					return (-1);
+				continue;
+			}
 			return (-1);
 		}
 		if (n == 0)
@@ -126,10 +142,26 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 	 * But it avoids the partial-header-then-fail desync that two
 	 * separate write calls create.  Fall back to writen for the
 	 * remainder if needed.
+	 *
+	 * Handle EAGAIN on nonblocking fds by polling for writability.
 	 */
-	n = writev(conn->fd, iov, iovcnt);
-	if (n < 0)
+	for (;;) {
+		n = writev(conn->fd, iov, iovcnt);
+		if (n >= 0)
+			break;
+		if (errno == EINTR)
+			continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			struct pollfd	pfd;
+
+			pfd.fd = conn->fd;
+			pfd.events = POLLOUT;
+			if (poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS) <= 0)
+				return (-1);
+			continue;
+		}
 		return (-1);
+	}
 	if (n == total)
 		return (0);
 
@@ -388,9 +420,23 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 		mh.msg_controllen = CMSG_SPACE(sizeof(int));
 	}
 
-	n = sendmsg(conn->fd, &mh, 0);
-	if (n < 0)
+	for (;;) {
+		n = sendmsg(conn->fd, &mh, 0);
+		if (n >= 0)
+			break;
+		if (errno == EINTR)
+			continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			struct pollfd	pfd;
+
+			pfd.fd = conn->fd;
+			pfd.events = POLLOUT;
+			if (poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS) <= 0)
+				return (-1);
+			continue;
+		}
 		return (-1);
+	}
 	if (n == total)
 		return (0);
 
