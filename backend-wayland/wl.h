@@ -133,6 +133,15 @@ struct wl_win {
 	struct wl_listener	xw_request_maximize;
 	struct wl_listener	xw_request_minimize;
 	struct wl_listener	xw_request_activate;
+
+	/* Bus surface fields (non-NULL for remote surfaces only). */
+	struct bus_session	*bus_session;
+	struct wlr_scene_buffer	*bus_scene_buf;
+	struct wlr_buffer	*bus_buffer;	/* pixel data wrapper */
+	uint64_t		 bus_surface_id;
+	uint32_t		 bus_fb_w;	/* session framebuffer dims */
+	uint32_t		 bus_fb_h;
+	uint32_t		 bus_format;	/* DRM_FORMAT_* from create */
 };
 
 struct wl_screen {
@@ -290,5 +299,26 @@ void	bar_cleanup(void);
 
 extern uint32_t	cancel_key;
 void		run_deferred_autoruns(void);
+
+/* --- wl_session.c -------------------------------------------------------- */
+
+struct bus_session;	/* opaque, defined in wl_session.c */
+
+void	session_bus_init(struct wl_display *);
+void	session_bus_cleanup(void);
+int	session_bus_launch(const char *name, const char *driver_name,
+	    const char *daemon_path);
+bool	wl_win_is_bus(struct wl_win *);
+int	bus_session_send_key(struct bus_session *, uint64_t surface_id,
+	    uint32_t keycode, uint32_t state, uint32_t mods);
+int	bus_session_send_pointer(struct bus_session *, uint64_t surface_id,
+	    double x, double y, uint32_t button, uint32_t state);
+int	bus_session_send_enter(struct bus_session *, uint64_t surface_id);
+int	bus_session_send_leave(struct bus_session *, uint64_t surface_id);
+int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
+	    uint64_t orientation, uint64_t source, uint64_t delta,
+	    uint64_t delta_discrete);
+
+extern uint64_t	next_handle;	/* shared with wl_session.c */
 
 #endif /* _WL_H_ */

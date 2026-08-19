@@ -689,6 +689,24 @@ bus_handle_leave(struct bus_msg *msg)
 }
 
 static void
+bus_handle_scroll(struct bus_msg *msg)
+{
+	double	delta;
+	int64_t	d;
+
+	d = (int64_t)msg->u.scroll.delta;
+	delta = (double)d / 256.0;
+
+	wlr_seat_pointer_notify_axis(seat, now_msec(),
+	    (enum wl_pointer_axis)msg->u.scroll.orientation,
+	    delta,
+	    (int32_t)(int64_t)msg->u.scroll.delta_discrete,
+	    (enum wl_pointer_axis_source)msg->u.scroll.source,
+	    WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+	wlr_seat_pointer_notify_frame(seat);
+}
+
+static void
 bus_handle_shutdown(void)
 {
 	wlr_log(WLR_INFO, "bus shutdown received");
@@ -721,6 +739,9 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_LEAVE:
 		bus_handle_leave(msg);
+		break;
+	case BUS_MSG_SCROLL:
+		bus_handle_scroll(msg);
 		break;
 	case BUS_MSG_SHUTDOWN:
 		bus_handle_shutdown();

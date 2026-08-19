@@ -153,7 +153,7 @@ static struct wl_list	text_input_list;
 /* start_argv removed: the Wayland backend does re-exec via action_restart;
  * re-add when that path is implemented. */
 
-static uint64_t		 next_handle;
+uint64_t		 next_handle;
 static struct wl_list	 outputs;		/* list of struct wl_output */
 static int		 next_ws_idx;		/* next workspace for new output */
 
@@ -969,14 +969,17 @@ focus_view(struct wl_win *ww)
 	}
 
 	surface = wl_win_surface(ww);
-	if (surface == NULL)
+	if (surface == NULL && !wl_win_is_bus(ww))
 		return;
 
 	/* Deactivate previous and update its border. */
 	if (s->focus != NULL && s->focus != &ww->w) {
 		struct wl_win	*prev = WL_WIN(s->focus);
 		if (prev->w.mapped) {
-			if (prev->is_xwayland)
+			if (wl_win_is_bus(prev)) {
+				bus_session_send_leave(prev->bus_session,
+				    prev->bus_surface_id);
+			} else if (prev->is_xwayland)
 				wlr_xwayland_surface_activate(
 				    prev->xwayland_surface, false);
 			else if (prev->toplevel != NULL &&
@@ -1012,7 +1015,13 @@ focus_view(struct wl_win *ww)
 	if (ww->scene_tree != NULL)
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 
-	if (ww->is_xwayland)
+	if (wl_win_is_bus(ww)) {
+		/* Bus surface: send ENTER, clear local keyboard focus. */
+		deactivate_constraint();
+		bus_session_send_enter(ww->bus_session,
+		    ww->bus_surface_id);
+		wlr_seat_keyboard_notify_clear_focus(seat);
+	} else if (ww->is_xwayland)
 		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
 	else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
 	    ww->toplevel->base->initialized)
@@ -1024,16 +1033,18 @@ focus_view(struct wl_win *ww)
 
 	border_update(ww, true);
 
-	kb = wlr_seat_get_keyboard(seat);
-	if (kb != NULL) {
-		wlr_seat_keyboard_notify_enter(seat, surface,
-		    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+	if (!wl_win_is_bus(ww)) {
+		kb = wlr_seat_get_keyboard(seat);
+		if (kb != NULL) {
+			wlr_seat_keyboard_notify_enter(seat, surface,
+			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+		}
+
+		check_constraint(surface);
+
+		/* Notify text inputs about the focus change. */
+		relay_handle_focus_change(surface);
 	}
-
-	check_constraint(surface);
-
-	/* Notify text inputs about the focus change. */
-	relay_handle_focus_change(surface);
 
 	/* Update keyboard shortcuts inhibitor for new focus. */
 	if (kb_shortcuts_inhibit_mgr != NULL) {
@@ -1044,11 +1055,16 @@ focus_view(struct wl_win *ww)
 			    active_kb_shortcuts_inhibitor);
 			active_kb_shortcuts_inhibitor = NULL;
 		}
-		wl_list_for_each(inh, &kb_shortcuts_inhibit_mgr->inhibitors, link) {
-			if (inh->surface == surface && inh->seat == seat) {
-				wlr_keyboard_shortcuts_inhibitor_v1_activate(inh);
-				active_kb_shortcuts_inhibitor = inh;
-				break;
+		/* Bus windows have no wlr_surface; skip inhibitor match. */
+		if (!wl_win_is_bus(ww)) {
+			wl_list_for_each(inh,
+			    &kb_shortcuts_inhibit_mgr->inhibitors, link) {
+				if (inh->surface == surface &&
+				    inh->seat == seat) {
+					wlr_keyboard_shortcuts_inhibitor_v1_activate(inh);
+					active_kb_shortcuts_inhibitor = inh;
+					break;
+				}
 			}
 		}
 	}
@@ -1096,7 +1112,14 @@ do_stack(void)
 			wlr_scene_node_set_position(&ww->scene_tree->node,
 			    w->g.x, w->g.y);
 
-			if (ww->is_xwayland) {
+			if (wl_win_is_bus(ww)) {
+				/*
+				 * Bus surface: position only.  The
+				 * session's compositor owns the client
+				 * surface size; we tile at whatever
+				 * dimensions it reported.
+				 */
+			} else if (ww->is_xwayland) {
 				wlr_xwayland_surface_configure(
 				    ww->xwayland_surface,
 				    w->g.x, w->g.y, w->g.w, w->g.h);
@@ -4680,6 +4703,20 @@ forward:
 		return;
 	}
 
+	/* Forward to bus session if focused window is remote. */
+	if (!session_locked() && wscr.base.focus != NULL &&
+	    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
+		struct wl_win	*bw = WL_WIN(wscr.base.focus);
+		uint32_t	 bus_mods;
+
+		bus_mods = (kb != NULL) ?
+		    wlr_keyboard_get_modifiers(kb) : 0;
+		bus_session_send_key(bw->bus_session,
+		    bw->bus_surface_id, event->keycode, event->state,
+		    bus_mods);
+		return;
+	}
+
 	/* Forward to the focused client. */
 	wlr_seat_keyboard_notify_key(seat, event->time_msec,
 	    event->keycode, event->state);
@@ -4873,6 +4910,22 @@ process_cursor_motion(uint32_t time)
 			surface = ssurf->surface;
 	}
 
+	/*
+	 * Check if the node belongs to a bus surface.  Bus surfaces
+	 * don't have a wlr_surface — pointer events go over the bus.
+	 */
+	ww = wl_win_from_node(node);
+	if (ww != NULL && wl_win_is_bus(ww)) {
+		if (session_locked())
+			return;
+		bus_session_send_pointer(ww->bus_session,
+		    ww->bus_surface_id, sx, sy, 0, 0);
+		wlr_seat_pointer_notify_clear_focus(seat);
+		if (&ww->w != wscr.base.focus && ww->w.ws != NULL)
+			focus_view(ww);
+		return;
+	}
+
 	if (surface != NULL) {
 		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
 		wlr_seat_pointer_notify_motion(seat, time, sx, sy);
@@ -4882,7 +4935,6 @@ process_cursor_motion(uint32_t time)
 
 	/* Focus-follows-pointer: focus the window under the cursor. */
 	if (!session_locked()) {
-		ww = wl_win_from_node(node);
 		if (ww != NULL && &ww->w != wscr.base.focus &&
 		    ww->w.ws != NULL)	/* skip override-redirect */
 			focus_view(ww);
@@ -5096,19 +5148,53 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 	}
 
 passthrough:
-	if (!handled)
-		wlr_seat_pointer_notify_button(seat, event->time_msec,
-		    event->button, event->state);
+	if (!handled) {
+		/* Forward button to bus session if focused window is remote. */
+		if (!session_locked() && wscr.base.focus != NULL &&
+		    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
+			struct wl_win	*bw = WL_WIN(wscr.base.focus);
+			double		 bx, by;
+
+			/* Convert to surface-local coordinates. */
+			bx = cursor->x - bw->w.g.x;
+			by = cursor->y - bw->w.g.y;
+			bus_session_send_pointer(bw->bus_session,
+			    bw->bus_surface_id,
+			    bx, by,
+			    event->button, event->state);
+		} else {
+			wlr_seat_pointer_notify_button(seat,
+			    event->time_msec,
+			    event->button, event->state);
+		}
+	}
 }
 
 static void
 cursor_axis_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_axis_event	*event = data;
+	struct wl_win			*bw;
+	int64_t				 d;
 
 	(void)listener;
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+
+	/* Forward scroll to bus session if focused window is remote. */
+	if (!session_locked() && wscr.base.focus != NULL &&
+	    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
+		bw = WL_WIN(wscr.base.focus);
+		d = (int64_t)(event->delta * 256.0);
+		bus_session_send_scroll(bw->bus_session,
+		    bw->bus_surface_id,
+		    (uint64_t)event->orientation,
+		    (uint64_t)event->source,
+		    (uint64_t)d,
+		    (uint64_t)(int64_t)event->delta_discrete);
+		return;
+	}
+
 	wlr_seat_pointer_notify_axis(seat, event->time_msec,
 	    event->orientation, event->delta, event->delta_discrete,
 	    event->source, event->relative_direction);
@@ -7781,6 +7867,9 @@ main(int argc, char **argv)
 	/* Session lock (ext-session-lock-v1). */
 	lock_setup(wl_dpy);
 
+	/* Bus session integration. */
+	session_bus_init(wl_dpy);
+
 	/* Output listener. */
 	new_output_listener.notify = new_output_handler;
 	wl_signal_add(&backend->events.new_output, &new_output_listener);
@@ -7905,6 +7994,7 @@ main(int argc, char **argv)
 	wl_list_remove(&seat_set_selection_listener.link);
 	wl_list_remove(&seat_set_primary_selection_listener.link);
 
+	session_bus_cleanup();
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
 	xwayland_cleanup();

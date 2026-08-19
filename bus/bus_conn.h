@@ -136,9 +136,11 @@ int		bus_conn_send_fd(struct bus_conn *conn,
  * On success, *fd is the received fd (>= 0) or -1 if none was
  * attached.  The received fd has FD_CLOEXEC set.
  * On error, *fd is -1 and any received fd is closed.
- * Blocking — complete the handshake and SHM setup before switching
- * to nonblocking mode.
- * Returns 0 on success, -1 on error.
+ *
+ * Returns:
+ *   0   — complete message in *msg
+ *   1   — would block (EAGAIN), call again when readable
+ *  -1   — error (EOF, protocol violation, direction mismatch)
  */
 int		bus_conn_recv_fd(struct bus_conn *conn,
 		    struct bus_msg *msg, int *fd);

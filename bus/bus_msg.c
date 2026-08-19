@@ -52,6 +52,8 @@ static const struct msg_info msg_table[] = {
 	    "ENTER",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_LEAVE,		sizeof(struct bus_enter_leave),
 	    "LEAVE",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SCROLL,		sizeof(struct bus_scroll),
+	    "SCROLL",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_CLIP_OFFER,		sizeof(struct bus_clip_offer),
 	    "CLIP_OFFER",	BUS_DIR_BIDIR },
 	{ BUS_MSG_CLIP_REQUEST,		sizeof(struct bus_clip_request),

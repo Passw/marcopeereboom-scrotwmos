@@ -53,6 +53,7 @@
 #define BUS_MSG_POINTER		0x0201
 #define BUS_MSG_ENTER		0x0202
 #define BUS_MSG_LEAVE		0x0203
+#define BUS_MSG_SCROLL		0x0204
 
 /* Clipboard channel — bidirectional, policy-gated */
 #define BUS_MSG_CLIP_OFFER	0x0300
@@ -174,6 +175,15 @@ struct bus_enter_leave {
 	uint64_t	surface_id;
 };
 
+/* BUS_MSG_SCROLL — scroll/axis events from compositor to session */
+struct bus_scroll {
+	uint64_t	surface_id;
+	uint64_t	orientation;	/* WL_POINTER_AXIS_* (0=vertical, 1=horiz) */
+	uint64_t	source;		/* WL_POINTER_AXIS_SOURCE_* */
+	uint64_t	delta;		/* double × 256, stored as two's complement */
+	uint64_t	delta_discrete;	/* int32_t as uint64_t two's complement */
+};
+
 /* BUS_MSG_CLIP_OFFER */
 struct bus_clip_offer {
 	uint64_t	mime_type;	/* BUS_MIME_* */
@@ -221,6 +231,7 @@ struct bus_msg {
 		struct bus_key			key;
 		struct bus_pointer		pointer;
 		struct bus_enter_leave		enter_leave;
+		struct bus_scroll		scroll;
 		struct bus_clip_offer		clip_offer;
 		struct bus_clip_request		clip_request;
 		struct bus_clip_data		clip_data;

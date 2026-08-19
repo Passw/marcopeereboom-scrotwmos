@@ -495,8 +495,11 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	mh.msg_controllen = sizeof(cmsg_buf.buf);
 
 	n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
-	if (n <= 0)
+	if (n <= 0) {
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return (1);
 		return (-1);
+	}
 
 	/*
 	 * If the kernel truncated ancillary data, extra fds were

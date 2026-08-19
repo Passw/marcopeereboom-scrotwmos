@@ -14,10 +14,10 @@ endif
 BUILDDIR ?=	../build
 B =		$(BUILDDIR)/backend-wayland
 CFLAGS +=	-I$(B)
-LDFLAGS	=	-L$(BUILDDIR)/libswm -Wl,--gc-sections
-LIBS	=	-lswm $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
+LDFLAGS	=	-L$(BUILDDIR)/libswm -L$(BUILDDIR)/bus -L$(BUILDDIR)/session -Wl,--gc-sections
+LIBS	=	-lswm -lbus -lsession $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 
-SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_xwayland.c
+SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
 BIN	= $(B)/swm-wl
 
@@ -33,7 +33,7 @@ $(B)/wlr-output-power-management-unstable-v1-protocol.h: \
     wlr-output-power-management-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@
 
-$(BIN): $(OBJS) $(BUILDDIR)/libswm/libswm.a
+$(BIN): $(OBJS) $(BUILDDIR)/libswm/libswm.a $(BUILDDIR)/bus/libbus.a $(BUILDDIR)/session/libsession.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
 $(OBJS): $(PROTO_HDR)
