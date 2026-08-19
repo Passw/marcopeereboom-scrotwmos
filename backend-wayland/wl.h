@@ -310,6 +310,7 @@ void	session_bus_cleanup(void);
 int	session_bus_launch(const char *name, const char *driver_name,
 	    const char *daemon_path);
 bool	wl_win_is_bus(struct wl_win *);
+void	send_surface_configure(struct bus_session *, struct wl_win *);
 int	bus_session_send_key(struct bus_session *, uint64_t surface_id,
 	    uint32_t keycode, uint32_t state, uint32_t mods);
 int	bus_session_send_pointer(struct bus_session *, uint64_t surface_id,

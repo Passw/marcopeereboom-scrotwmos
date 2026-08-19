@@ -48,6 +48,9 @@
 #define BUS_MSG_SURFACE_RESIZE	0x0102
 #define BUS_MSG_SURFACE_DESTROY	0x0103
 
+/* Surface configure — compositor → session (tiling geometry) */
+#define BUS_MSG_SURFACE_CONFIGURE 0x0104
+
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
 #define BUS_MSG_POINTER		0x0201
@@ -148,6 +151,13 @@ struct bus_surface_resize {
 	uint64_t	height;
 };
 
+/* BUS_MSG_SURFACE_CONFIGURE — compositor tells session the tiled size */
+struct bus_surface_configure {
+	uint64_t	surface_id;
+	uint64_t	width;
+	uint64_t	height;
+};
+
 /* BUS_MSG_SURFACE_DESTROY */
 struct bus_surface_destroy {
 	uint64_t	surface_id;
@@ -227,6 +237,7 @@ struct bus_msg {
 		struct bus_surface_create	surface_create;
 		struct bus_surface_damage	surface_damage;
 		struct bus_surface_resize	surface_resize;
+		struct bus_surface_configure	surface_configure;
 		struct bus_surface_destroy	surface_destroy;
 		struct bus_key			key;
 		struct bus_pointer		pointer;

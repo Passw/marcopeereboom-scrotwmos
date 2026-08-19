@@ -188,7 +188,7 @@ static int
 shm_setup(void)
 {
 	shm_size = SHM_REGION_SIZE;
-	shm_memfd = memfd_create("scrotwmd-shm", MFD_CLOEXEC);
+	shm_memfd = memfd_create("scrotwmd-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (shm_memfd < 0)
 		return (-1);
 
@@ -638,12 +638,33 @@ new_popup_handler(struct wl_listener *listener, void *data)
 static void
 bus_handle_key(struct bus_msg *msg)
 {
-	uint32_t	keycode, state;
+	struct wlr_keyboard_modifiers	 mods;
+	uint32_t			 keycode, state;
 
 	keycode = (uint32_t)msg->u.key.keycode;
 	state = (msg->u.key.state == BUS_KEY_PRESSED) ?
 	    WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED;
 
+	/*
+	 * Update the xkb state machine so modifier keys (Ctrl, Shift,
+	 * Alt) are tracked.  Without this, clients see raw keycodes
+	 * without modifiers applied.
+	 */
+	xkb_state_update_key(bus_keyboard.xkb_state,
+	    keycode + 8,	/* evdev → xkb offset */
+	    state == WL_KEYBOARD_KEY_STATE_PRESSED ?
+	    XKB_KEY_DOWN : XKB_KEY_UP);
+
+	mods.depressed = xkb_state_serialize_mods(bus_keyboard.xkb_state,
+	    XKB_STATE_MODS_DEPRESSED);
+	mods.latched = xkb_state_serialize_mods(bus_keyboard.xkb_state,
+	    XKB_STATE_MODS_LATCHED);
+	mods.locked = xkb_state_serialize_mods(bus_keyboard.xkb_state,
+	    XKB_STATE_MODS_LOCKED);
+	mods.group = xkb_state_serialize_layout(bus_keyboard.xkb_state,
+	    XKB_STATE_LAYOUT_EFFECTIVE);
+
+	wlr_seat_keyboard_notify_modifiers(seat, &mods);
 	wlr_seat_keyboard_notify_key(seat, now_msec(), keycode, state);
 }
 
@@ -720,6 +741,29 @@ bus_handle_scroll(struct bus_msg *msg)
 }
 
 static void
+bus_handle_configure(struct bus_msg *msg)
+{
+	struct swd_surface	*ss;
+	uint32_t		 w, h;
+
+	ss = surface_find(msg->u.surface_configure.surface_id);
+	if (ss == NULL || !ss->mapped)
+		return;
+
+	w = (uint32_t)msg->u.surface_configure.width;
+	h = (uint32_t)msg->u.surface_configure.height;
+
+	if (w == 0 || h == 0 || w > BUS_SURFACE_MAX_DIM ||
+	    h > BUS_SURFACE_MAX_DIM)
+		return;
+
+	wlr_log(WLR_INFO, "surface %llu configure %ux%u",
+	    (unsigned long long)ss->surface_id, w, h);
+
+	wlr_xdg_toplevel_set_size(ss->toplevel, w, h);
+}
+
+static void
 bus_handle_shutdown(void)
 {
 	wlr_log(WLR_INFO, "bus shutdown received");
@@ -755,6 +799,9 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_SCROLL:
 		bus_handle_scroll(msg);
+		break;
+	case BUS_MSG_SURFACE_CONFIGURE:
+		bus_handle_configure(msg);
 		break;
 	case BUS_MSG_SHUTDOWN:
 		bus_handle_shutdown();

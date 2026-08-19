@@ -314,6 +314,24 @@ bus_format_to_drm(uint64_t bus_fmt)
 	}
 }
 
+void
+send_surface_configure(struct bus_session *bs, struct wl_win *ww)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = ww->bus_surface_id;
+	msg.u.surface_configure.width = (uint64_t)ww->w.g.w;
+	msg.u.surface_configure.height = (uint64_t)ww->w.g.h;
+
+	if (bus_conn_send(&bs->conn, &msg) != 0)
+		warnx("session %s: send configure failed for surface %llu",
+		    bs->name,
+		    (unsigned long long)ww->bus_surface_id);
+}
+
 static void
 handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 {
@@ -430,6 +448,10 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	    ww->bus_fb_w, ww->bus_fb_h);
 
 	do_stack();
+
+	/* Tell scrotwmd the tiled size so it can configure the client. */
+	send_surface_configure(bs, ww);
+
 	if (!session_locked())
 		focus_view(ww);
 }

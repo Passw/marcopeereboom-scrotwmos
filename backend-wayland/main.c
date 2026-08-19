@@ -1132,11 +1132,12 @@ do_stack(void)
 
 			if (wl_win_is_bus(ww)) {
 				/*
-				 * Bus surface: position only.  The
-				 * session's compositor owns the client
-				 * surface size; we tile at whatever
-				 * dimensions it reported.
+				 * Bus surface: send SURFACE_CONFIGURE
+				 * so scrotwmd resizes the client to
+				 * match the tiled geometry.
 				 */
+				send_surface_configure(ww->bus_session,
+				    ww);
 			} else if (ww->is_xwayland) {
 				wlr_xwayland_surface_configure(
 				    ww->xwayland_surface,
