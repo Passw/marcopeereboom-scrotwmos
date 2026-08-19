@@ -41,6 +41,10 @@
 #define SESSION_NET_LOOPBACK	2	/* loopback only */
 #define SESSION_NET_HOST	3	/* share host network (no CLONE_NEWNET) */
 
+/* Seccomp-BPF syscall filter policy.  0 = no filtering. */
+#define SESSION_SECCOMP_NONE	0	/* no seccomp filter */
+#define SESSION_SECCOMP_BASIC	1	/* role-based allowlists */
+
 /* Mount flags.  0 is invalid (catches uninitialized). */
 #define SESSION_MOUNT_RW	1
 #define SESSION_MOUNT_RO	2
@@ -70,6 +74,7 @@
 #define SESSION_EXIT_SETID	116	/* setuid/setgid failed */
 #define SESSION_EXIT_REAPER	117	/* reaper fork failed */
 #define SESSION_EXIT_CGROUP	118	/* cgroup setup failed */
+#define SESSION_EXIT_SECCOMP	119	/* seccomp filter install failed */
 #define SESSION_EXIT_EXEC	127	/* execve(2) failed */
 
 const char	*session_exit_str(int code);
@@ -87,6 +92,7 @@ struct session_config {
 	const char		*daemon_path;	/* binary to exec (inside rootfs) */
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
+	int			 seccomp;	/* SESSION_SECCOMP_* */
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	int			 bus_fd;	/* set by session_launch */

@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -731,6 +732,63 @@ test_validate_cgroup_swap_only(void)
 	PASS();
 }
 
+/* --- Seccomp validation tests (unprivileged) --- */
+
+static void
+test_validate_seccomp_none(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_seccomp_none);
+	default_config(&cfg);
+	cfg.seccomp = SESSION_SECCOMP_NONE;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "seccomp=0 (none) should pass");
+	PASS();
+}
+
+static void
+test_validate_seccomp_basic(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_seccomp_basic);
+	default_config(&cfg);
+	cfg.seccomp = SESSION_SECCOMP_BASIC;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "seccomp=1 (basic) should pass");
+	PASS();
+}
+
+static void
+test_validate_seccomp_invalid(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_seccomp_invalid);
+	default_config(&cfg);
+	cfg.seccomp = 99;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "seccomp=99 should fail");
+	ASSERT(strstr(errbuf, "seccomp") != NULL,
+	    "error should mention seccomp");
+	PASS();
+}
+
+static void
+test_validate_seccomp_negative(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_seccomp_negative);
+	default_config(&cfg);
+	cfg.seccomp = -1;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "seccomp=-1 should fail");
+	PASS();
+}
+
 /* --- Launch tests (require CAP_SYS_ADMIN) --- */
 
 static int
@@ -1018,6 +1076,55 @@ test_cgroup_limits(void)
 	PASS();
 }
 
+static void
+test_seccomp_basic_launch(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[3];
+	pid_t			 pid, ret;
+	int			 status;
+	struct timespec		 ts;
+
+	TEST(seccomp_basic_launch);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	(void)session_cleanup("sectest");
+	default_config(&cfg);
+	cfg.name = "sectest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sleep";
+	argv[0] = "sleep";
+	argv[1] = "30";
+	argv[2] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+	cfg.seccomp = SESSION_SECCOMP_BASIC;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	/*
+	 * If the seccomp filter is too restrictive, sleep dies
+	 * immediately with SIGSYS (SECCOMP_RET_KILL_PROCESS) or
+	 * an error from EPERM.  Give it 500ms to start, then
+	 * verify it's still alive.
+	 */
+	ts.tv_sec = 0;
+	ts.tv_nsec = 500000000;
+	(void)nanosleep(&ts, NULL);
+
+	ret = waitpid(pid, &status, WNOHANG);
+	ASSERT(ret == 0,
+	    "child should be alive (seccomp not too restrictive)");
+
+	ASSERT(session_kill(pid, 2000) == 0,
+	    "session_kill should succeed");
+	(void)session_cleanup("sectest");
+
+	PASS();
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1089,6 +1196,13 @@ main(int argc, char *argv[])
 	printf("\n--- swap validation ---\n");
 	test_validate_cgroup_swap_only();
 
+	/* Seccomp validation — always run. */
+	printf("\n--- seccomp validation ---\n");
+	test_validate_seccomp_none();
+	test_validate_seccomp_basic();
+	test_validate_seccomp_invalid();
+	test_validate_seccomp_negative();
+
 	/* Launch tests — need root. */
 	printf("\n--- launch (may skip without CAP_SYS_ADMIN) ---\n");
 	test_launch_no_rootfs();
@@ -1101,6 +1215,10 @@ main(int argc, char *argv[])
 	/* Cgroup integration — needs root + cgroup v2. */
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
+
+	/* Seccomp integration — needs root. */
+	printf("\n--- seccomp integration (may skip) ---\n");
+	test_seccomp_basic_launch();
 
 	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
 	    tests_run, tests_passed, tests_skipped,

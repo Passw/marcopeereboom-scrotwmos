@@ -29,8 +29,11 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <linux/audit.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
 #include <linux/sched.h>
+#include <linux/seccomp.h>
 #include <sched.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -66,6 +69,7 @@ session_exit_str(int code)
 	case SESSION_EXIT_SETID:	return ("setuid/setgid failed");
 	case SESSION_EXIT_REAPER:	return ("reaper fork failed");
 	case SESSION_EXIT_CGROUP:	return ("cgroup setup failed");
+	case SESSION_EXIT_SECCOMP:	return ("seccomp install failed");
 	case SESSION_EXIT_EXEC:		return ("execve failed");
 	default:			return (NULL);
 	}
@@ -498,6 +502,231 @@ drop_caps(void)
 }
 
 /*
+ * Seccomp-BPF syscall filtering.
+ *
+ * Three filters for three process roles:
+ *   relay  — signal relay (intermediate child)
+ *   reaper — PID 1 zombie reaper
+ *   app    — the target application (browser, etc.)
+ *
+ * Relay and reaper use SECCOMP_RET_KILL_PROCESS since they should
+ * never call anything outside the allowlist.  The app filter uses
+ * SECCOMP_RET_ERRNO(EPERM) because browsers probe for syscalls
+ * (clone3, io_uring_setup, etc.) and expect graceful failure.
+ *
+ * Every filter opens with an architecture check: the compile-time
+ * SECCOMP_AUDIT_ARCH must match, otherwise the process is killed.
+ * On x86_64, a second check rejects x32 ABI syscall numbers.
+ */
+
+/* Guard for older kernel headers. */
+#ifndef SECCOMP_RET_KILL_PROCESS
+#define SECCOMP_RET_KILL_PROCESS	0x80000000U
+#endif
+#ifndef SECCOMP_MODE_FILTER
+#define SECCOMP_MODE_FILTER		2
+#endif
+
+/* Stable ABI offsets into struct seccomp_data. */
+#define SECCOMP_DATA_NR		0
+#define SECCOMP_DATA_ARCH	4
+
+/* Compile-time arch selection for the BPF arch check. */
+#if defined(__x86_64__)
+#define SECCOMP_AUDIT_ARCH	AUDIT_ARCH_X86_64
+#define SECCOMP_X32_CHECK	1	/* reject x32 ABI via bit 30 */
+#elif defined(__aarch64__)
+#define SECCOMP_AUDIT_ARCH	AUDIT_ARCH_AARCH64
+#define SECCOMP_X32_CHECK	0	/* no x32 ABI on aarch64 */
+#else
+#error "seccomp: unsupported architecture"
+#endif
+
+/* x32 ABI syscall bit (x86_64 only). */
+#define X32_SYSCALL_BIT		0x40000000
+
+/* Maximum allowed rules in a filter.  Sized for the app allowlist. */
+#define SECCOMP_MAX_RULES	128
+#if SECCOMP_MAX_RULES > 255
+#error "SECCOMP_MAX_RULES exceeds BPF uint8_t jump offset limit"
+#endif
+
+/*
+ * BPF filter overhead: preamble (arch check, load NR, optional x32
+ * guard) plus epilogue (deny, allow).  Worst case is x86_64 with
+ * the x32 check: 4 preamble + 2 x32 + 2 epilogue = 8.
+ */
+#define SECCOMP_FILTER_OVERHEAD	8
+
+/*
+ * Relay/reaper allowlist: waitpid + signal forwarding loop.
+ * Both roles do the same work after seccomp is installed.
+ */
+static const int seccomp_relay[] = {
+	SYS_wait4,
+	SYS_kill,
+	SYS_tgkill,
+	SYS_tkill,		/* older glibc raise() uses tkill, not tgkill */
+	SYS_getpid,
+	SYS_gettid,
+	SYS_rt_sigaction,
+	SYS_rt_sigprocmask,
+	SYS_rt_sigreturn,
+	SYS_exit_group,
+	SYS_restart_syscall,
+};
+
+/*
+ * App allowlist: full Wayland + GPU + browser syscall set.
+ * Notably absent: mount, ptrace, io_uring_*, bpf, perf_event_open,
+ * kexec_load, add_key, keyctl, personality, pivot_root, unshare,
+ * setns, settimeofday, reboot.  Blocked calls return EPERM so
+ * applications that probe for newer syscalls fall back gracefully.
+ *
+ * Accepted risks (documented, not bugs):
+ *   clone/clone3: allow CLONE_NEWUSER (browsers need it for their
+ *     own sandbox).  Mitigated by host sysctl and cap drop.
+ *   ioctl: blanket allow — argument filtering impractical given
+ *     DRM/tty/socket diversity.  Render nodes limit DRM surface.
+ *   prctl: blanket allow — dangerous ops require capabilities
+ *     that are already dropped.
+ */
+static const int seccomp_app[] = {
+	/* Memory management. */
+	SYS_brk, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_mremap,
+	SYS_madvise, SYS_mlock, SYS_mlock2, SYS_munlock,
+	SYS_memfd_create, SYS_msync,
+
+	/* File I/O. */
+	SYS_read, SYS_write, SYS_readv, SYS_writev,
+	SYS_pread64, SYS_pwrite64, SYS_lseek, SYS_sendfile,
+
+	/* File operations. */
+	SYS_openat, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx,
+	SYS_fcntl, SYS_dup, SYS_dup3,
+	SYS_getdents64, SYS_readlinkat, SYS_statfs, SYS_fstatfs,
+	SYS_ftruncate, SYS_fallocate, SYS_faccessat, SYS_faccessat2,
+	SYS_unlinkat, SYS_mkdirat, SYS_renameat2,
+	SYS_fchmod, SYS_fchmodat, SYS_flock, SYS_getcwd,
+	SYS_chdir, SYS_utimensat,
+	SYS_close_range, SYS_copy_file_range, SYS_splice,
+	SYS_inotify_init1, SYS_inotify_add_watch, SYS_inotify_rm_watch,
+
+	/* Sockets. */
+	SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept4,
+	SYS_sendmsg, SYS_recvmsg, SYS_sendto, SYS_recvfrom,
+	SYS_getsockname, SYS_getpeername,
+	SYS_getsockopt, SYS_setsockopt, SYS_shutdown, SYS_socketpair,
+
+	/* Event polling. */
+	SYS_ppoll, SYS_epoll_create1, SYS_epoll_ctl,
+	SYS_epoll_pwait, SYS_pselect6,
+
+	/* Signals. */
+	SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
+	SYS_sigaltstack, SYS_kill, SYS_tgkill,
+
+	/* Process management. */
+	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4,
+	SYS_exit, SYS_exit_group,
+	SYS_getpid, SYS_getppid, SYS_gettid,
+	SYS_getuid, SYS_getgid, SYS_geteuid, SYS_getegid,
+	SYS_set_tid_address, SYS_set_robust_list,
+	SYS_sched_getaffinity, SYS_sched_yield,
+	SYS_setsid, SYS_setpgid, SYS_getpgid,
+
+	/* Time. */
+	SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep,
+	SYS_nanosleep, SYS_gettimeofday,
+
+	/* IPC primitives. */
+	SYS_pipe2, SYS_eventfd2,
+	SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime,
+
+	/* Miscellaneous. */
+	SYS_ioctl, SYS_prctl, SYS_futex, SYS_getrandom,
+	SYS_uname, SYS_sysinfo, SYS_umask,
+	SYS_getrlimit, SYS_prlimit64,
+	SYS_rseq, SYS_restart_syscall,
+	SYS_seccomp,		/* browsers use seccomp(2) with TSYNC */
+};
+
+/* Named element counts — avoids repeating sizeof at each call site. */
+#define NSECCOMP_RELAY	\
+	(int)(sizeof(seccomp_relay) / sizeof(seccomp_relay[0]))
+#define NSECCOMP_APP	\
+	(int)(sizeof(seccomp_app) / sizeof(seccomp_app[0]))
+
+_Static_assert(sizeof(seccomp_relay) / sizeof(seccomp_relay[0])
+    <= SECCOMP_MAX_RULES, "seccomp_relay exceeds SECCOMP_MAX_RULES");
+_Static_assert(sizeof(seccomp_app) / sizeof(seccomp_app[0])
+    <= SECCOMP_MAX_RULES, "seccomp_app exceeds SECCOMP_MAX_RULES");
+
+/*
+ * Install a seccomp-BPF allowlist filter.
+ *
+ * Build a BPF program that:
+ *   1. Checks arch matches the compile-time target (kills on mismatch)
+ *   2. On x86_64: rejects x32 ABI syscalls (bit 30 set)
+ *   3. Allows each syscall in the list
+ *   4. Returns deny_action for anything else
+ *
+ * Requires NO_NEW_PRIVS (set in drop_caps_phase1).
+ */
+static int
+seccomp_install(const int *allowlist, int nrules, uint32_t deny_action)
+{
+	struct sock_filter	filter[SECCOMP_MAX_RULES + SECCOMP_FILTER_OVERHEAD];
+	struct sock_fprog	prog;
+	int			i, off;
+
+	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
+		return (-1);
+
+	/* Check architecture — reject wrong ABI. */
+	filter[0] = (struct sock_filter)
+	    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, SECCOMP_DATA_ARCH);
+	filter[1] = (struct sock_filter)
+	    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_AUDIT_ARCH, 1, 0);
+	filter[2] = (struct sock_filter)
+	    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+
+	filter[3] = (struct sock_filter)
+	    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, SECCOMP_DATA_NR);
+
+	off = 4;
+
+#if SECCOMP_X32_CHECK
+	/* Reject x32 ABI (syscall numbers with bit 30 set). */
+	filter[off] = (struct sock_filter)
+	    BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1);
+	filter[off + 1] = (struct sock_filter)
+	    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+	off += 2;
+#endif
+
+	for (i = 0; i < nrules; i++) {
+		filter[off + i] = (struct sock_filter)
+		    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+		    (uint32_t)allowlist[i], nrules - i, 0);
+	}
+
+	filter[off + nrules] = (struct sock_filter)
+	    BPF_STMT(BPF_RET | BPF_K, deny_action);
+
+	filter[off + nrules + 1] = (struct sock_filter)
+	    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+
+	prog.len = (unsigned short)(off + nrules + 2);
+	prog.filter = filter;
+
+	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0)
+		return (-1);
+
+	return (0);
+}
+
+/*
  * Validate mount entries in a session config.
  */
 static int
@@ -690,6 +919,14 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	if (cfg->seccomp < SESSION_SECCOMP_NONE ||
+	    cfg->seccomp > SESSION_SECCOMP_BASIC) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "invalid seccomp policy: %d", cfg->seccomp);
+		return (-1);
+	}
+
 	/* Cgroup resource limits validation. */
 	if (cfg->cg_cpu_weight > SESSION_CPU_WEIGHT_MAX) {
 		if (errbuf != NULL)
@@ -877,6 +1114,11 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	 */
 	if (drop_caps() != 0)
 		_exit(SESSION_EXIT_CAPS);
+	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
+		if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
+		    SECCOMP_RET_KILL_PROCESS) != 0)
+			_exit(SESSION_EXIT_SECCOMP);
+	}
 
 	reaper_app_pid = pid;
 	install_fwd_handlers(reaper_signal, oldmask);
@@ -1233,6 +1475,12 @@ child_exec(const struct session_config *cfg)
 			_exit(SESSION_EXIT_CAPS);
 	}
 
+	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
+		if (seccomp_install(seccomp_app, NSECCOMP_APP,
+		    SECCOMP_RET_ERRNO | EPERM) != 0)
+			_exit(SESSION_EXIT_SECCOMP);
+	}
+
 	if (cfg->argv != NULL) {
 		/*
 		 * Custom exec mode.  Close all fds above stderr;
@@ -1383,11 +1631,17 @@ child_setup(const struct session_config *cfg, int sync_fd)
 			if (drop_caps() != 0)
 				_exit(SESSION_EXIT_CAPS);
 		}
+		if (cfg->seccomp != SESSION_SECCOMP_NONE) {
+			if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
+			    SECCOMP_RET_KILL_PROCESS) != 0)
+				_exit(SESSION_EXIT_SECCOMP);
+		}
 		relay_and_exit(pid, &old);
 		/* NOTREACHED */
 	}
 
 	/* Grandchild: PID 1 in the new namespace. */
+	close_fds_above(STDERR_FILENO);
 	(void)sigprocmask(SIG_SETMASK, &old, NULL);
 
 	if (setup_rootfs(cfg) != 0)
