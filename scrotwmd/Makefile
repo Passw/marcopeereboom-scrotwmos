@@ -39,12 +39,14 @@ $(PROG): $(B)/main.o $(BUILDDIR)/bus/libbus.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
 
 $(B)/main.o: main.c | $(B)
-	$(CC) $(CFLAGS) -c -o $@ main.c
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
+
+-include $(B)/main.d
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(B)/main.o $(PROG)
+	rm -f $(B)/main.o $(B)/main.d $(PROG)
 
 .PHONY: all clean

@@ -38,13 +38,17 @@ all: $(PROG)
 $(PROG): $(OBJS) $(BUILDDIR)/libswm/libswm.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
+DEPS =		$(OBJS:.o=.d)
+
 $(B)/%.o: %.c | $(B)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(DEPS)
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(PROG)
+	rm -f $(OBJS) $(DEPS) $(PROG)
 
 .PHONY: all clean

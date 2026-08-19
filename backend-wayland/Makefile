@@ -38,13 +38,17 @@ $(BIN): $(OBJS) $(BUILDDIR)/libswm/libswm.a $(BUILDDIR)/bus/libbus.a $(BUILDDIR)
 
 $(OBJS): $(PROTO_HDR)
 
+DEPS	= $(OBJS:.o=.d)
+
 $(B)/%.o: %.c | $(B)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(DEPS)
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(BIN) $(PROTO_HDR)
+	rm -f $(OBJS) $(DEPS) $(BIN) $(PROTO_HDR)
 
 .PHONY: all clean
