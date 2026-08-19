@@ -26,9 +26,9 @@
 #include "session/driver.h"
 #include "session/session.h"
 
+#include <err.h>
 #include <errno.h>
 #include <sched.h>
-#include <stdio.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -82,14 +82,12 @@ static int
 container_init(void)
 {
 	if (!have_cap_sys_admin()) {
-		fprintf(stderr,
-		    "driver-container: need CAP_SYS_ADMIN\n");
+		warnx("driver-container: need CAP_SYS_ADMIN");
 		return (-1);
 	}
 
 	if (ensure_cgroup_root() != 0) {
-		fprintf(stderr,
-		    "driver-container: cannot create %s\n",
+		warnx("driver-container: cannot create %s",
 		    SESSION_CGROUP_ROOT);
 		return (-1);
 	}
@@ -109,7 +107,8 @@ container_destroy(pid_t pid, const char *name, int timeout_ms)
 	int	rv;
 
 	rv = session_kill(pid, timeout_ms);
-	(void)session_cleanup(name);
+	if (session_cleanup(name) != 0)
+		warnx("driver-container: cleanup failed for %s", name);
 	return (rv);
 }
 

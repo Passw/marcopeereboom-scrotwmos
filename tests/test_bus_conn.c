@@ -321,6 +321,11 @@ test_direction_violations(void)
 	check_direction(BUS_ROLE_SESSION, BUS_MSG_LEAVE, 0,
 	    "direction: session accepts LEAVE");
 
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SCROLL, -1,
+	    "direction: compositor rejects SCROLL");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SCROLL, 0,
+	    "direction: session accepts SCROLL");
+
 	/* --- TO_COMPOSITOR: session rejects, compositor accepts --- */
 
 	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_CREATE, -1,

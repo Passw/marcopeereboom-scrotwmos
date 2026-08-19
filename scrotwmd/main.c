@@ -153,7 +153,7 @@ now_msec(void)
 {
 	struct timespec	ts;
 
-	clock_gettime(CLOCK_MONOTONIC, &ts);
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ((uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
 }
 
@@ -169,6 +169,10 @@ shm_alloc(uint64_t len)
 	uint64_t	off;
 
 	if (len == 0)
+		return (UINT64_MAX);
+
+	/* Guard against bug in bump allocator. */
+	if (shm_alloc_off > shm_size)
 		return (UINT64_MAX);
 
 	/* Overflow check before addition. */
@@ -343,8 +347,15 @@ capture_surface_pixels(struct swd_surface *ss, struct wlr_surface *surface)
 	 * pack rows tightly (width * 4) in the shared region so the
 	 * compositor can read them without stride metadata.
 	 */
-	dst = (uint8_t *)shm_base + ss->shm_offset;
 	copy_len = (size_t)ss->width * 4;
+
+	/* Validate source dimensions before pixel copy. */
+	if (stride < copy_len || ss->height > (uint32_t)cbuf->base.height) {
+		wlr_buffer_end_data_ptr_access(&cbuf->base);
+		return (-1);
+	}
+
+	dst = (uint8_t *)shm_base + ss->shm_offset;
 	for (y = 0; y < (int)ss->height; y++) {
 		memcpy(dst + (size_t)y * copy_len,
 		    (const uint8_t *)data + (size_t)y * stride,
@@ -577,6 +588,8 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	}
 
 	ss->surface_id = next_surface_id++;
+	if (next_surface_id == 0)
+		next_surface_id = 1;	/* 0 is invalid per protocol */
 	ss->toplevel = toplevel;
 	toplevel->base->data = ss;
 
@@ -1006,7 +1019,13 @@ main(int argc, char *argv[])
 	}
 
 	/* Ignore SIGPIPE before any write(). */
-	signal(SIGPIPE, SIG_IGN);
+	{
+		struct sigaction	sa;
+
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = SIG_IGN;
+		(void)sigaction(SIGPIPE, &sa, NULL);
+	}
 
 	/*
 	 * Get bus connection.
@@ -1059,8 +1078,12 @@ main(int argc, char *argv[])
 	event_loop = wl_display_get_event_loop(wl_dpy);
 
 	/* Signal handling via event loop. */
-	wl_event_loop_add_signal(event_loop, SIGINT, sig_handler, NULL);
-	wl_event_loop_add_signal(event_loop, SIGTERM, sig_handler, NULL);
+	if (wl_event_loop_add_signal(event_loop, SIGINT,
+	    sig_handler, NULL) == NULL)
+		errx(1, "wl_event_loop_add_signal SIGINT failed");
+	if (wl_event_loop_add_signal(event_loop, SIGTERM,
+	    sig_handler, NULL) == NULL)
+		errx(1, "wl_event_loop_add_signal SIGTERM failed");
 
 	/* Headless backend (no DRM, no session). */
 	wl_backend = wlr_headless_backend_create(event_loop);

@@ -78,9 +78,14 @@ writen(int fd, const void *buf, size_t len)
 			if (errno == EINTR)
 				continue;
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
+				int	pret;
+
 				pfd.fd = fd;
 				pfd.events = POLLOUT;
-				if (poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS) <= 0)
+				pret = poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS);
+				if (pret < 0 && errno == EINTR)
+					continue;
+				if (pret <= 0)
 					return (-1);
 				continue;
 			}
@@ -131,6 +136,7 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 	total = (ssize_t)sizeof(hdr);
 
 	if (hdr.len > 0) {
+		/* POSIX iov_base is void*, not const void*; cast is safe. */
 		iov[1].iov_base = (void *)&msg->u;
 		iov[1].iov_len = (size_t)hdr.len;
 		iovcnt = 2;
@@ -607,15 +613,23 @@ int
 bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 {
 	struct bus_hdr	*hdr;
+	uint8_t		*buf;
 	size_t		 need;
 	ssize_t		 n;
+
+	/*
+	 * recv_u is a union guaranteeing alignment for bus_hdr
+	 * access, so this cast is safe (no strict-aliasing violation).
+	 */
+	buf = conn->recv_u.buf;
+	hdr = (struct bus_hdr *)buf;
 
 	/*
 	 * Phase 1: accumulate header bytes.
 	 */
 	if (!conn->recv_have_hdr) {
 		need = sizeof(struct bus_hdr) - conn->recv_off;
-		n = read(conn->fd, conn->recv_buf + conn->recv_off, need);
+		n = read(conn->fd, buf + conn->recv_off, need);
 		if (n < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return (1);
@@ -631,7 +645,6 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 			return (1);	/* still need more header bytes */
 
 		/* Header complete — validate. */
-		hdr = (struct bus_hdr *)conn->recv_buf;
 		if (bus_msg_validate(hdr, BUS_MAX_PAYLOAD) != 0) {
 			conn->recv_off = 0;
 			return (-1);
@@ -647,10 +660,9 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 	/*
 	 * Phase 2: accumulate payload bytes.
 	 */
-	hdr = (struct bus_hdr *)conn->recv_buf;
 	need = sizeof(struct bus_hdr) + (size_t)hdr->len - conn->recv_off;
 	if (need > 0) {
-		n = read(conn->fd, conn->recv_buf + conn->recv_off, need);
+		n = read(conn->fd, buf + conn->recv_off, need);
 		if (n < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return (1);
@@ -668,11 +680,10 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 
 complete:
 	/* Copy assembled message to output. */
-	hdr = (struct bus_hdr *)conn->recv_buf;
 	memset(msg, 0, sizeof(*msg));
 	msg->hdr = *hdr;
 	if (hdr->len > 0)
-		memcpy(&msg->u, conn->recv_buf + sizeof(struct bus_hdr),
+		memcpy(&msg->u, buf + sizeof(struct bus_hdr),
 		    (size_t)hdr->len);
 
 	/* Reset buffer for next message. */

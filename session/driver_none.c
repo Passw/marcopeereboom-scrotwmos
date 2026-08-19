@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -50,8 +51,8 @@ none_init(void)
 static pid_t
 none_create(struct session_config *cfg)
 {
-	char	fdstr[16];
 	pid_t	pid;
+	char	fdstr[16];
 	int	sv[2];
 	int	flags;
 
@@ -82,8 +83,10 @@ none_create(struct session_config *cfg)
 
 		/* Clear CLOEXEC on the bus fd so it survives exec. */
 		flags = fcntl(sv[1], F_GETFD);
-		if (flags >= 0)
-			(void)fcntl(sv[1], F_SETFD, flags & ~FD_CLOEXEC);
+		if (flags < 0)
+			_exit(SESSION_EXIT_EXEC);
+		if (fcntl(sv[1], F_SETFD, flags & ~FD_CLOEXEC) != 0)
+			_exit(SESSION_EXIT_EXEC);
 
 		(void)snprintf(fdstr, sizeof(fdstr), "%d", sv[1]);
 
@@ -120,7 +123,7 @@ none_destroy(pid_t pid, const char *name, int timeout_ms)
 	while (elapsed < timeout_ms) {
 		if (waitpid(pid, &status, WNOHANG) > 0)
 			return (0);
-		usleep(KILL_POLL_STEP_MS * 1000);
+		(void)poll(NULL, 0, KILL_POLL_STEP_MS);
 		elapsed += KILL_POLL_STEP_MS;
 	}
 

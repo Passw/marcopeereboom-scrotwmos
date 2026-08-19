@@ -22,6 +22,7 @@
 
 #include <stddef.h>
 #include <string.h>
+#include <strings.h>
 
 static const struct session_driver *drivers[] = {
 	&session_driver_none,
@@ -39,7 +40,7 @@ session_driver_lookup(const char *name)
 		return (NULL);
 
 	for (i = 0; i < NDRIVERS; i++) {
-		if (strcmp(drivers[i]->name, name) == 0)
+		if (strcasecmp(drivers[i]->name, name) == 0)
 			return (drivers[i]);
 	}
 

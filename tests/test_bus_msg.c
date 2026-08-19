@@ -84,6 +84,9 @@ test_payload_len_known(void)
 	CHECK(bus_msg_payload_len(BUS_MSG_LEAVE, NULL) ==
 	    sizeof(struct bus_enter_leave),
 	    "payload_len LEAVE");
+	CHECK(bus_msg_payload_len(BUS_MSG_SCROLL, NULL) ==
+	    sizeof(struct bus_scroll),
+	    "payload_len SCROLL");
 }
 
 static void
@@ -338,6 +341,8 @@ test_direction(void)
 	    "direction ENTER is TO_SESSION");
 	CHECK(bus_msg_direction(BUS_MSG_LEAVE) == BUS_DIR_TO_SESSION,
 	    "direction LEAVE is TO_SESSION");
+	CHECK(bus_msg_direction(BUS_MSG_SCROLL) == BUS_DIR_TO_SESSION,
+	    "direction SCROLL is TO_SESSION");
 
 	/* Clipboard — BIDIR */
 	CHECK(bus_msg_direction(BUS_MSG_CLIP_OFFER) == BUS_DIR_BIDIR,

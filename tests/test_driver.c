@@ -30,6 +30,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#define TEST_DESTROY_TIMEOUT_MS	5000
+
 static int	pass_count;
 static int	fail_count;
 static int	skip_count;
@@ -211,7 +213,7 @@ test_none_lifecycle(void)
 		ASSERT(rv == 0, "send SHUTDOWN failed");
 	}
 
-	rv = d->destroy(pid, "test", 5000);
+	rv = d->destroy(pid, "test", TEST_DESTROY_TIMEOUT_MS);
 	ASSERT(rv == 0, "destroy failed");
 
 	(void)close(cfg.bus_fd);

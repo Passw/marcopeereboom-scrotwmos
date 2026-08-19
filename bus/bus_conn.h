@@ -65,7 +65,14 @@ struct bus_conn {
 	 * once the header is complete and validated — payload length
 	 * is then derived from the header's len field.
 	 */
-	uint8_t		recv_buf[sizeof(struct bus_msg)];
+	/*
+	 * Union guarantees alignment for struct bus_hdr access
+	 * without strict-aliasing violations.
+	 */
+	union {
+		struct bus_msg	_align;
+		uint8_t		buf[sizeof(struct bus_msg)];
+	}		recv_u;
 	size_t		recv_off;	/* bytes read so far */
 	int		recv_have_hdr;	/* header complete? */
 };
@@ -137,9 +144,14 @@ int		bus_conn_send_fd(struct bus_conn *conn,
  * attached.  The received fd has FD_CLOEXEC set.
  * On error, *fd is -1 and any received fd is closed.
  *
+ * Uses readn() internally for partial header/payload reads, so this
+ * function is for BLOCKING fds only.  The EAGAIN return (1) applies
+ * only to the initial recvmsg; once any bytes arrive, the remainder
+ * blocks.  For nonblocking fds, use bus_conn_recv_nb() instead.
+ *
  * Returns:
  *   0   — complete message in *msg
- *   1   — would block (EAGAIN), call again when readable
+ *   1   — would block (EAGAIN on initial recvmsg only)
  *  -1   — error (EOF, protocol violation, direction mismatch)
  */
 int		bus_conn_recv_fd(struct bus_conn *conn,
