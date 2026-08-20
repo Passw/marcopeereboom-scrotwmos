@@ -51,6 +51,9 @@
 /* Surface configure — compositor → session (tiling geometry) */
 #define BUS_MSG_SURFACE_CONFIGURE 0x0104
 
+/* Surface close — compositor → session (request client close) */
+#define BUS_MSG_SURFACE_CLOSE	0x0105
+
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
 #define BUS_MSG_POINTER		0x0201
@@ -68,6 +71,9 @@
 #define BUS_MSG_SHM_CREATE	0x0400	/* create region, fd via SCM_RIGHTS */
 #define BUS_MSG_SHM_DESTROY	0x0401	/* unmap region */
 
+/* Process control — compositor → session */
+#define BUS_MSG_SPAWN		0x0500	/* launch a program in the session */
+
 /* --- Pixel formats ------------------------------------------------------- */
 
 #define BUS_FMT_ARGB8888	1
@@ -78,6 +84,10 @@
 #define BUS_MIME_TEXT_PLAIN	1
 #define BUS_MIME_TEXT_UTF8	2
 #define BUS_MIME_IMAGE_PNG	3
+
+/* --- Surface create flags ------------------------------------------------ */
+
+#define BUS_CREATE_OVERLAY	(1ULL << 0)	/* render above bar, no tiling */
 
 /* --- Key/pointer state --------------------------------------------------- */
 
@@ -131,6 +141,7 @@ struct bus_surface_create {
 	uint64_t	width;
 	uint64_t	height;
 	uint64_t	format;		/* BUS_FMT_* */
+	uint64_t	flags;		/* BUS_CREATE_* */
 };
 
 /* BUS_MSG_SURFACE_DAMAGE */
@@ -151,15 +162,25 @@ struct bus_surface_resize {
 	uint64_t	height;
 };
 
-/* BUS_MSG_SURFACE_CONFIGURE — compositor tells session the tiled size */
+/* BUS_MSG_SURFACE_CONFIGURE — compositor tells session the tiled size + state */
+#define BUS_STATE_FULLSCREEN	0x01
+#define BUS_STATE_MAXIMIZED	0x02
+#define BUS_STATE_ACTIVATED	0x04
+
 struct bus_surface_configure {
 	uint64_t	surface_id;
 	uint64_t	width;
 	uint64_t	height;
+	uint64_t	states;		/* BUS_STATE_* bitmask */
 };
 
 /* BUS_MSG_SURFACE_DESTROY */
 struct bus_surface_destroy {
+	uint64_t	surface_id;
+};
+
+/* BUS_MSG_SURFACE_CLOSE */
+struct bus_surface_close {
 	uint64_t	surface_id;
 };
 
@@ -227,6 +248,16 @@ struct bus_shm_destroy {
 	uint64_t	shm_id;
 };
 
+/*
+ * BUS_MSG_SPAWN — compositor tells session to launch a program.
+ * Command is a NUL-terminated string packed into uint64_t slots.
+ * Max 256 bytes including the NUL.
+ */
+#define BUS_SPAWN_CMD_MAX	256
+struct bus_spawn {
+	uint64_t	cmd[BUS_SPAWN_CMD_MAX / sizeof(uint64_t)];
+};
+
 /* --- Union for dispatch -------------------------------------------------- */
 
 struct bus_msg {
@@ -239,6 +270,7 @@ struct bus_msg {
 		struct bus_surface_resize	surface_resize;
 		struct bus_surface_configure	surface_configure;
 		struct bus_surface_destroy	surface_destroy;
+		struct bus_surface_close	surface_close;
 		struct bus_key			key;
 		struct bus_pointer		pointer;
 		struct bus_enter_leave		enter_leave;
@@ -249,12 +281,13 @@ struct bus_msg {
 		struct bus_clip_deny		clip_deny;
 		struct bus_shm_create		shm_create;
 		struct bus_shm_destroy		shm_destroy;
+		struct bus_spawn		spawn;
 	} u;
 };
 
 /* Compile-time check: union must hold the largest payload. */
 _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
-    sizeof(struct bus_surface_damage),
+    sizeof(struct bus_spawn),
     "bus_msg union too small for largest payload");
 
 /* --- Message direction --------------------------------------------------- */

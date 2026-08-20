@@ -263,6 +263,10 @@ test_validate_rootfs_relative(void)
 	PASS();
 }
 
+/*
+ * socket_path is unused in bus mode (fd via socketpair).
+ * Empty and NULL are valid — validate must not reject them.
+ */
 static void
 test_validate_empty_socket(void)
 {
@@ -271,8 +275,8 @@ test_validate_empty_socket(void)
 	TEST(validate_empty_socket);
 	default_config(&cfg);
 	cfg.socket_path = "";
-	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
-	    "empty socket_path should fail");
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "empty socket_path is valid (bus mode)");
 	PASS();
 }
 
@@ -284,8 +288,8 @@ test_validate_null_socket(void)
 	TEST(validate_null_socket);
 	default_config(&cfg);
 	cfg.socket_path = NULL;
-	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
-	    "NULL socket_path should fail");
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "NULL socket_path is valid (bus mode)");
 	PASS();
 }
 
@@ -570,6 +574,157 @@ test_validate_mount_errbuf_mentions_index(void)
 	    "should fail on mount[2]");
 	ASSERT(strstr(errbuf, "2") != NULL,
 	    "error should mention index 2");
+	PASS();
+}
+
+/*
+ * Mount destination sealed-path tests.
+ *
+ * mount_dst_reserved() blocks mounts targeting / (root), /proc, /dev, /sys,
+ * and OLD_ROOT — including children.  Verify each sealed path is rejected
+ * and that non-sealed paths are accepted.
+ */
+static void
+test_validate_mount_dst_root(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_root);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to / should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_proc(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_proc);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/proc";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /proc should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_proc_child(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_proc_child);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/proc/self";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /proc/self should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_dev(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_dev);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/dev";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /dev should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_dev_child(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_dev_child);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/dev/shm";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /dev/shm should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_sys(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_sys);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/sys";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /sys should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_sys_child(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_sys_child);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/sys/class/net";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /sys/class/net should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_non_sealed(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_non_sealed);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/opt";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "mount to /opt should be accepted");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_double_slash(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_double_slash);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "//proc";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to //proc (bypass attempt) should be rejected");
 	PASS();
 }
 
@@ -1169,6 +1324,191 @@ test_cgroup_limits(void)
 	PASS();
 }
 
+/*
+ * Verify that session_env entries reach the daemon's environ.
+ *
+ * Creates a shell script that dumps env to a file, launches it
+ * via session_launch in custom mode, waits for exit, reads the
+ * dump, and asserts each configured env var is present.
+ */
+static void
+test_envp_custom_mode(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[3];
+	char			 script[] = "/var/tmp/scrotwm-test-env.sh";
+	char			 envout[] = "/var/tmp/scrotwm-test-env.out";
+	pid_t			 pid;
+	int			 status, fd;
+	FILE			*fp;
+	char			 line[512];
+	int			 found_path, found_home, found_lang, found_term;
+
+	TEST(envp_custom_mode);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	/*
+	 * Write a script that dumps env and exits.
+	 * Output goes to /tmp which is a private tmpfs inside the
+	 * namespace, so we bind-mount /var/tmp rw to retrieve it.
+	 */
+	(void)unlink(envout);
+	fd = open(script, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (fd < 0)
+		FAIL("cannot create test script");
+	{
+		const char *s =
+		    "#!/bin/sh\n"
+		    "/usr/bin/env > /var/tmp/scrotwm-test-env.out\n";
+		(void)write(fd, s, strlen(s));
+	}
+	(void)close(fd);
+
+	(void)session_cleanup("envtest");
+	default_config(&cfg);
+	cfg.name = "envtest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = script;
+	cfg.net = SESSION_NET_HOST;
+	argv[0] = script;
+	argv[1] = NULL;
+	cfg.argv = argv;
+
+	/* Bind-mount /var/tmp rw so the script can write output. */
+	cfg.mounts[0].src = "/var/tmp";
+	cfg.mounts[0].dst = "/var/tmp";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	cfg.nmounts = 1;
+
+	/* Set env vars via the config mechanism. */
+	cfg.envp[0] = "HOME=/home/testuser";
+	cfg.envp[1] = "LANG=en_US.UTF-8";
+	cfg.envp[2] = "TERM=xterm-256color";
+	cfg.nenvp = 3;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	status = session_wait(pid);
+	ASSERT(WIFEXITED(status), "child should exit normally");
+	ASSERT(WEXITSTATUS(status) == 0, "child should exit 0");
+
+	(void)session_cleanup("envtest");
+
+	/* Read and verify the env dump. */
+	fp = fopen(envout, "r");
+	ASSERT(fp != NULL, "env output file should exist");
+
+	found_path = found_home = found_lang = found_term = 0;
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (strncmp(line, "PATH=", 5) == 0)
+			found_path = 1;
+		if (strcmp(line, "HOME=/home/testuser\n") == 0)
+			found_home = 1;
+		if (strcmp(line, "LANG=en_US.UTF-8\n") == 0)
+			found_lang = 1;
+		if (strcmp(line, "TERM=xterm-256color\n") == 0)
+			found_term = 1;
+	}
+	(void)fclose(fp);
+	(void)unlink(script);
+	(void)unlink(envout);
+
+	ASSERT(found_path, "PATH should be in env");
+	ASSERT(found_home, "HOME should be in env");
+	ASSERT(found_lang, "LANG should be in env");
+	ASSERT(found_term, "TERM should be in env");
+	PASS();
+}
+
+/*
+ * Verify that session_env entries reach a bus-mode daemon's environ.
+ *
+ * Same approach but uses bus mode (argv == NULL).  The daemon_path
+ * must accept "-f <fd>" and we use a script that ignores the args
+ * and just dumps env.
+ */
+static void
+test_envp_bus_mode(void)
+{
+	struct session_config	 cfg;
+	char			 script[] = "/var/tmp/scrotwm-test-envbus.sh";
+	char			 envout[] = "/var/tmp/scrotwm-test-envbus.out";
+	pid_t			 pid;
+	int			 status, fd;
+	FILE			*fp;
+	char			 line[512];
+	int			 found_path, found_home, found_lang;
+
+	TEST(envp_bus_mode);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	/* Write a script that ignores args, dumps env, and exits. */
+	(void)unlink(envout);
+	fd = open(script, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (fd < 0)
+		FAIL("cannot create test script");
+	{
+		const char *s =
+		    "#!/bin/sh\n"
+		    "/usr/bin/env > /var/tmp/scrotwm-test-envbus.out\n"
+		    "exit 0\n";
+		(void)write(fd, s, strlen(s));
+	}
+	(void)close(fd);
+
+	(void)session_cleanup("envbus");
+	default_config(&cfg);
+	cfg.name = "envbus";
+	cfg.rootfs = "/";
+	cfg.daemon_path = script;
+	cfg.net = SESSION_NET_HOST;
+	/* Bus mode: argv == NULL (default from memset). */
+
+	/* Bind-mount /var/tmp rw so the script can write output. */
+	cfg.mounts[0].src = "/var/tmp";
+	cfg.mounts[0].dst = "/var/tmp";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	cfg.nmounts = 1;
+
+	/* Set env vars via the config mechanism. */
+	cfg.envp[0] = "HOME=/home/bustest";
+	cfg.envp[1] = "LANG=C.UTF-8";
+	cfg.nenvp = 2;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	status = session_wait(pid);
+	ASSERT(WIFEXITED(status), "child should exit normally");
+
+	(void)session_cleanup("envbus");
+
+	/* Read and verify the env dump. */
+	fp = fopen(envout, "r");
+	ASSERT(fp != NULL, "env output file should exist");
+
+	found_path = found_home = found_lang = 0;
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (strncmp(line, "PATH=", 5) == 0)
+			found_path = 1;
+		if (strcmp(line, "HOME=/home/bustest\n") == 0)
+			found_home = 1;
+		if (strcmp(line, "LANG=C.UTF-8\n") == 0)
+			found_lang = 1;
+	}
+	(void)fclose(fp);
+	(void)unlink(script);
+	(void)unlink(envout);
+
+	ASSERT(found_path, "PATH should be in env");
+	ASSERT(found_home, "HOME should be in env");
+	ASSERT(found_lang, "LANG should be in env");
+	PASS();
+}
+
 static void
 test_seccomp_basic_launch(void)
 {
@@ -1255,6 +1595,17 @@ main(int argc, char *argv[])
 	test_validate_mount_zero_flags();
 	test_validate_mount_errbuf_mentions_index();
 
+	printf("\n--- mount sealed destinations ---\n");
+	test_validate_mount_dst_root();
+	test_validate_mount_dst_proc();
+	test_validate_mount_dst_proc_child();
+	test_validate_mount_dst_dev();
+	test_validate_mount_dst_dev_child();
+	test_validate_mount_dst_sys();
+	test_validate_mount_dst_sys_child();
+	test_validate_mount_dst_non_sealed();
+	test_validate_mount_dst_double_slash();
+
 	/* Rootfs validation -- always run. */
 	printf("\n--- rootfs validation ---\n");
 	test_validate_rootfs_host();
@@ -1317,6 +1668,11 @@ main(int argc, char *argv[])
 	/* Cgroup integration — needs root + cgroup v2. */
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
+
+	/* Environment passthrough — needs root. */
+	printf("\n--- envp e2e (may skip) ---\n");
+	test_envp_custom_mode();
+	test_envp_bus_mode();
 
 	/* Seccomp integration — needs root. */
 	printf("\n--- seccomp integration (may skip) ---\n");

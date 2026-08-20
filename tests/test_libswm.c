@@ -1080,6 +1080,149 @@ TEST(binding_modkey_control_exhaustive)
 	swm_shutdown(c);
 }
 
+/* --- Binding action classification tests ---------------------------------- */
+
+/*
+ * binding_action_is_structural() determines which keybindings the
+ * compositor handles vs. which get forwarded to bus session apps.
+ * Getting this wrong means either M-x kills the compositor (should
+ * forward) or Mod-j doesn't move focus (should dispatch).
+ */
+
+TEST(structural_focus_actions)
+{
+	ASSERT(binding_action_is_structural(FN_FOCUS_NEXT) == 1);
+	ASSERT(binding_action_is_structural(FN_FOCUS_PREV) == 1);
+	ASSERT(binding_action_is_structural(FN_FOCUS_MAIN) == 1);
+	ASSERT(binding_action_is_structural(FN_FOCUS_PRIOR) == 1);
+	ASSERT(binding_action_is_structural(FN_FOCUS_URGENT) == 1);
+	ASSERT(binding_action_is_structural(FN_FOCUS_FREE) == 1);
+}
+
+TEST(structural_workspace_actions)
+{
+	ASSERT(binding_action_is_structural(FN_WS_N) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_NEXT) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_PREV) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_NEXT_ALL) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_PREV_ALL) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_NEXT_MOVE) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_PREV_MOVE) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_PRIOR) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_EMPTY) == 1);
+	ASSERT(binding_action_is_structural(FN_WS_EMPTY_MOVE) == 1);
+	ASSERT(binding_action_is_structural(FN_MVWS_N) == 1);
+}
+
+TEST(structural_layout_actions)
+{
+	ASSERT(binding_action_is_structural(FN_CYCLE_LAYOUT) == 1);
+	ASSERT(binding_action_is_structural(FN_LAYOUT_VERTICAL) == 1);
+	ASSERT(binding_action_is_structural(FN_LAYOUT_HORIZONTAL) == 1);
+	ASSERT(binding_action_is_structural(FN_LAYOUT_MAX) == 1);
+	ASSERT(binding_action_is_structural(FN_LAYOUT_FLOATING) == 1);
+	ASSERT(binding_action_is_structural(FN_PRIOR_LAYOUT) == 1);
+	ASSERT(binding_action_is_structural(FN_FLIP_LAYOUT) == 1);
+	ASSERT(binding_action_is_structural(FN_CENTER_LAYOUT) == 1);
+	ASSERT(binding_action_is_structural(FN_MASTER_GROW) == 1);
+	ASSERT(binding_action_is_structural(FN_MASTER_SHRINK) == 1);
+	ASSERT(binding_action_is_structural(FN_MASTER_ADD) == 1);
+	ASSERT(binding_action_is_structural(FN_MASTER_DEL) == 1);
+	ASSERT(binding_action_is_structural(FN_STACK_INC) == 1);
+	ASSERT(binding_action_is_structural(FN_STACK_DEC) == 1);
+	ASSERT(binding_action_is_structural(FN_STACK_BALANCE) == 1);
+	ASSERT(binding_action_is_structural(FN_STACK_RESET) == 1);
+}
+
+TEST(structural_lifecycle_actions)
+{
+	ASSERT(binding_action_is_structural(FN_SPAWN_CUSTOM) == 1);
+	ASSERT(binding_action_is_structural(FN_QUIT) == 1);
+	ASSERT(binding_action_is_structural(FN_RESTART) == 1);
+	ASSERT(binding_action_is_structural(FN_RESTART_OF_DAY) == 1);
+	ASSERT(binding_action_is_structural(FN_RELOAD) == 1);
+	ASSERT(binding_action_is_structural(FN_BAR_TOGGLE) == 1);
+	ASSERT(binding_action_is_structural(FN_BAR_TOGGLE_WS) == 1);
+}
+
+TEST(structural_region_actions)
+{
+	ASSERT(binding_action_is_structural(FN_RG_N) == 1);
+	ASSERT(binding_action_is_structural(FN_RG_NEXT) == 1);
+	ASSERT(binding_action_is_structural(FN_RG_PREV) == 1);
+	ASSERT(binding_action_is_structural(FN_RG_MOVE_NEXT) == 1);
+	ASSERT(binding_action_is_structural(FN_RG_MOVE_PREV) == 1);
+	ASSERT(binding_action_is_structural(FN_SCREEN_NEXT) == 1);
+	ASSERT(binding_action_is_structural(FN_SCREEN_PREV) == 1);
+	ASSERT(binding_action_is_structural(FN_MVRG_N) == 1);
+	ASSERT(binding_action_is_structural(KF_MVRG_NEXT) == 1);
+	ASSERT(binding_action_is_structural(KF_MVRG_PREV) == 1);
+}
+
+TEST(structural_misc_actions)
+{
+	ASSERT(binding_action_is_structural(FN_SEARCH_WIN) == 1);
+	ASSERT(binding_action_is_structural(FN_SEARCH_WORKSPACE) == 1);
+	ASSERT(binding_action_is_structural(FN_NAME_WORKSPACE) == 1);
+	ASSERT(binding_action_is_structural(FN_UNICONIFY) == 1);
+	ASSERT(binding_action_is_structural(FN_UNICONIFY_QUICK) == 1);
+	ASSERT(binding_action_is_structural(FN_VERSION) == 1);
+	ASSERT(binding_action_is_structural(FN_DEBUG_TOGGLE) == 1);
+	ASSERT(binding_action_is_structural(FN_DUMPWINS) == 1);
+}
+
+/*
+ * Window-specific actions — these MUST return 0 (not structural).
+ * If any of these returns 1, the compositor eats the key instead
+ * of forwarding it to the bus session app.
+ */
+TEST(window_specific_kill_close)
+{
+	ASSERT(binding_action_is_structural(FN_WIND_DEL) == 0);
+	ASSERT(binding_action_is_structural(FN_WIND_KILL) == 0);
+}
+
+TEST(window_specific_geometry)
+{
+	ASSERT(binding_action_is_structural(FN_FLOAT_TOGGLE) == 0);
+	ASSERT(binding_action_is_structural(FN_FULLSCREEN_TOGGLE) == 0);
+	ASSERT(binding_action_is_structural(FN_MAXIMIZE_TOGGLE) == 0);
+	ASSERT(binding_action_is_structural(FN_ICONIFY) == 0);
+	ASSERT(binding_action_is_structural(FN_MOVE) == 0);
+	ASSERT(binding_action_is_structural(FN_MOVE_UP) == 0);
+	ASSERT(binding_action_is_structural(FN_MOVE_DOWN) == 0);
+	ASSERT(binding_action_is_structural(FN_MOVE_LEFT) == 0);
+	ASSERT(binding_action_is_structural(FN_MOVE_RIGHT) == 0);
+	ASSERT(binding_action_is_structural(FN_RESIZE) == 0);
+	ASSERT(binding_action_is_structural(FN_RESIZE_CENTERED) == 0);
+	ASSERT(binding_action_is_structural(FN_WIDTH_GROW) == 0);
+	ASSERT(binding_action_is_structural(FN_WIDTH_SHRINK) == 0);
+	ASSERT(binding_action_is_structural(FN_HEIGHT_GROW) == 0);
+	ASSERT(binding_action_is_structural(FN_HEIGHT_SHRINK) == 0);
+}
+
+TEST(window_specific_swap_raise)
+{
+	ASSERT(binding_action_is_structural(FN_SWAP_MAIN) == 0);
+	ASSERT(binding_action_is_structural(FN_SWAP_NEXT) == 0);
+	ASSERT(binding_action_is_structural(FN_SWAP_PREV) == 0);
+	ASSERT(binding_action_is_structural(FN_RAISE) == 0);
+	ASSERT(binding_action_is_structural(FN_RAISE_TOGGLE) == 0);
+	ASSERT(binding_action_is_structural(FN_BELOW_TOGGLE) == 0);
+}
+
+TEST(window_specific_misc)
+{
+	ASSERT(binding_action_is_structural(FN_FREE_TOGGLE) == 0);
+	ASSERT(binding_action_is_structural(FN_FOCUS) == 0);
+	ASSERT(binding_action_is_structural(FN_BUTTON2) == 0);
+}
+
+TEST(window_specific_invalid)
+{
+	ASSERT(binding_action_is_structural(FN_INVALID) == 0);
+}
+
 /* --- Quirk tests ---------------------------------------------------------- */
 
 TEST(quirk_default_count)
@@ -1818,12 +1961,15 @@ TEST(setconfwssession_missing_value)
 TEST(setconfwssession_null_ctx_succeeds)
 {
 	extern struct swm_ctx	*ctx;
+	struct swm_ctx		*saved_ctx;
 	char			*emsg = NULL;
 	int			 rv;
 
 	/* With ctx == NULL (no screens), should return success. */
+	saved_ctx = ctx;
 	ctx = NULL;
 	rv = setconfwssession(SWM_ASOP_BASIC, "1", "s1", 0, &emsg);
+	ctx = saved_ctx;
 	ASSERT_EQ(rv, 0);
 	ASSERT(emsg == NULL);
 }
@@ -1924,6 +2070,19 @@ main(void)
 	run_binding_count_default_keys();
 	run_binding_modkey_update();
 	run_binding_modkey_control_exhaustive();
+
+	printf("\nBinding action classification:\n");
+	run_structural_focus_actions();
+	run_structural_workspace_actions();
+	run_structural_layout_actions();
+	run_structural_lifecycle_actions();
+	run_structural_region_actions();
+	run_structural_misc_actions();
+	run_window_specific_kill_close();
+	run_window_specific_geometry();
+	run_window_specific_swap_raise();
+	run_window_specific_misc();
+	run_window_specific_invalid();
 
 	printf("\nQuirks:\n");
 	run_quirk_default_count();

@@ -46,6 +46,8 @@ static const struct msg_info msg_table[] = {
 	    "SURFACE_CONFIGURE", BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SURFACE_DESTROY,	sizeof(struct bus_surface_destroy),
 	    "SURFACE_DESTROY",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SURFACE_CLOSE,	sizeof(struct bus_surface_close),
+	    "SURFACE_CLOSE",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_KEY,			sizeof(struct bus_key),
 	    "KEY",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_POINTER,		sizeof(struct bus_pointer),
@@ -68,6 +70,8 @@ static const struct msg_info msg_table[] = {
 	    "SHM_CREATE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SHM_DESTROY,		sizeof(struct bus_shm_destroy),
 	    "SHM_DESTROY",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
+	    "SPAWN",		BUS_DIR_TO_SESSION },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -157,6 +161,8 @@ bus_msg_validate_surface_create(const struct bus_surface_create *sc)
 	if (sc->height == 0 || sc->height > BUS_SURFACE_MAX_DIM)
 		return (-1);
 	if (sc->format != BUS_FMT_ARGB8888 && sc->format != BUS_FMT_XRGB8888)
+		return (-1);
+	if (sc->flags & ~(uint64_t)BUS_CREATE_OVERLAY)
 		return (-1);
 	return (0);
 }

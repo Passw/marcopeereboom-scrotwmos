@@ -16,7 +16,20 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 SWM_WL="${1:-../backend-wayland/swm-wl}"
-TEST_CLIENT="$SCRIPT_DIR/wl_test_client"
+
+# Find test client: prefer build dir sibling to swm-wl, fall back to
+# script dir, then build/tests/ relative to the repo root.
+_swm_dir="$(dirname "$SWM_WL")"
+if [ -x "$_swm_dir/../tests/wl_test_client" ]; then
+	TEST_CLIENT="$_swm_dir/../tests/wl_test_client"
+elif [ -x "$SCRIPT_DIR/wl_test_client" ]; then
+	TEST_CLIENT="$SCRIPT_DIR/wl_test_client"
+elif [ -x "$SCRIPT_DIR/../build/tests/wl_test_client" ]; then
+	TEST_CLIENT="$SCRIPT_DIR/../build/tests/wl_test_client"
+else
+	echo "ERROR: cannot find wl_test_client"
+	exit 1
+fi
 PASS=0
 FAIL=0
 TOTAL=0
@@ -24,7 +37,7 @@ WM_PID=""
 CLIENT_PIDS=""
 
 # Scratch dir for test artifacts.
-TMPDIR=$(mktemp -d)
+WORKDIR=$(mktemp -d)
 
 cleanup() {
 	# Kill any lingering test clients — by PID only.
@@ -37,7 +50,7 @@ cleanup() {
 		kill "$WM_PID" 2>/dev/null || true
 		wait "$WM_PID" 2>/dev/null || true
 	fi
-	rm -rf "$TMPDIR"
+	rm -rf "$WORKDIR"
 }
 
 trap cleanup EXIT INT TERM
@@ -58,7 +71,7 @@ fail() {
 
 start_compositor() {
 	# Write a minimal config.
-	cat > "$TMPDIR/swm.conf" <<'EOF'
+	cat > "$WORKDIR/swm.conf" <<'EOF'
 bar_enabled		= 0
 border_width		= 1
 workspace_limit		= 4
@@ -69,7 +82,7 @@ EOF
 	WLR_BACKENDS=headless \
 	WLR_RENDERER=pixman \
 	XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" \
-	"$SWM_WL" -f "$TMPDIR/swm.conf" > "$TMPDIR/wm.stdout" 2>"$TMPDIR/wm.log" &
+	"$SWM_WL" -f "$WORKDIR/swm.conf" > "$WORKDIR/wm.stdout" 2>"$WORKDIR/wm.log" &
 	WM_PID=$!
 
 	# The compositor prints "Running on Wayland display <name>" to stderr.
@@ -81,15 +94,15 @@ EOF
 		_tries=$((_tries + 1))
 		if [ "$_tries" -gt 50 ]; then
 			echo "ERROR: compositor failed to start (no socket after 5s)"
-			cat "$TMPDIR/wm.log"
+			cat "$WORKDIR/wm.log"
 			exit 1
 		fi
 		if ! kill -0 "$WM_PID" 2>/dev/null; then
 			echo "ERROR: compositor exited early"
-			cat "$TMPDIR/wm.log"
+			cat "$WORKDIR/wm.log"
 			exit 1
 		fi
-		WL_SOCKET=$(grep "Running on Wayland display" "$TMPDIR/wm.log" 2>/dev/null \
+		WL_SOCKET=$(grep "Running on Wayland display" "$WORKDIR/wm.log" 2>/dev/null \
 		    | sed 's/.*Running on Wayland display //' | tr -d '\n' || true)
 		if [ -n "$WL_SOCKET" ] && [ -S "$_runtime/$WL_SOCKET" ]; then
 			break
@@ -118,6 +131,7 @@ spawn_client() {
 	_dur="$2"
 	_out="$3"
 
+	env -u DISPLAY \
 	WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
 	XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" \
 	"$TEST_CLIENT" -t "$_title" -d "$_dur" > "$_out" 2>"$_out.err" &
@@ -144,11 +158,22 @@ wait_for_output() {
 	grep -q "$_pattern" "$_file" 2>/dev/null
 }
 
+# Remove a PID from CLIENT_PIDS list (exact match, no substring).
+_remove_pid() {
+	_new=""
+	for _p in $CLIENT_PIDS; do
+		if [ "$_p" != "$1" ]; then
+			_new="$_new $_p"
+		fi
+	done
+	CLIENT_PIDS="$_new"
+}
+
 # Wait for a client PID to finish.
 wait_client() {
 	_pid="$1"
 	wait "$_pid" 2>/dev/null || true
-	CLIENT_PIDS=$(echo "$CLIENT_PIDS" | sed "s/ *$_pid//g")
+	_remove_pid "$_pid"
 }
 
 # Kill a client by PID.
@@ -156,7 +181,7 @@ kill_client() {
 	_pid="$1"
 	kill "$_pid" 2>/dev/null || true
 	wait "$_pid" 2>/dev/null || true
-	CLIENT_PIDS=$(echo "$CLIENT_PIDS" | sed "s/ *$_pid//g")
+	_remove_pid "$_pid"
 }
 
 # ── Tests ────────────────────────────────────────────────────────────
@@ -178,7 +203,7 @@ fi
 # ── Test: single client gets configured ──────────────────────────────
 
 echo "[2] Single window mapping"
-_out="$TMPDIR/client1.out"
+_out="$WORKDIR/client1.out"
 spawn_client "test_single" 5000 "$_out"
 _pid=$SPAWN_PID
 
@@ -206,8 +231,8 @@ kill_client "$_pid"
 # ── Test: two clients get tiled ──────────────────────────────────────
 
 echo "[3] Two-window tiling"
-_out1="$TMPDIR/tile1.out"
-_out2="$TMPDIR/tile2.out"
+_out1="$WORKDIR/tile1.out"
+_out2="$WORKDIR/tile2.out"
 
 spawn_client "tile_a" 5000 "$_out1"
 _pid1=$SPAWN_PID
@@ -262,9 +287,9 @@ kill_client "$_pid2"
 # ── Test: three clients tiling ───────────────────────────────────────
 
 echo "[4] Three-window tiling"
-_out1="$TMPDIR/tri1.out"
-_out2="$TMPDIR/tri2.out"
-_out3="$TMPDIR/tri3.out"
+_out1="$WORKDIR/tri1.out"
+_out2="$WORKDIR/tri2.out"
+_out3="$WORKDIR/tri3.out"
 
 spawn_client "tri_a" 5000 "$_out1"
 _pid1=$SPAWN_PID
@@ -307,7 +332,7 @@ kill_client "$_pid3"
 # ── Test: client disconnect ──────────────────────────────────────────
 
 echo "[5] Client disconnect / unmap"
-_out="$TMPDIR/disconnect.out"
+_out="$WORKDIR/disconnect.out"
 spawn_client "disc_test" 1500 "$_out"
 _pid=$SPAWN_PID
 wait_for_output "$_out" "MAPPED" 50
@@ -333,7 +358,7 @@ fi
 echo "[6] Rapid window churn"
 _churn_ok=true
 for _i in 1 2 3 4 5; do
-	_out="$TMPDIR/churn${_i}.out"
+	_out="$WORKDIR/churn${_i}.out"
 	spawn_client "churn_${_i}" 800 "$_out"
 	_pid=$SPAWN_PID
 	wait_for_output "$_out" "MAPPED" 30 || true
@@ -360,7 +385,7 @@ fi
 echo "[7] Concurrent clients"
 _conc_pids=""
 for _i in 1 2 3 4; do
-	_out="$TMPDIR/conc${_i}.out"
+	_out="$WORKDIR/conc${_i}.out"
 	spawn_client "conc_${_i}" 3000 "$_out"
 	_conc_pids="$_conc_pids $SPAWN_PID"
 done
@@ -370,7 +395,7 @@ sleep 1.5
 
 _mapped=0
 for _i in 1 2 3 4; do
-	if grep -q "MAPPED" "$TMPDIR/conc${_i}.out" 2>/dev/null; then
+	if grep -q "MAPPED" "$WORKDIR/conc${_i}.out" 2>/dev/null; then
 		_mapped=$((_mapped + 1))
 	fi
 done
@@ -383,7 +408,7 @@ fi
 
 _configured=0
 for _i in 1 2 3 4; do
-	if grep -q "CONFIGURED" "$TMPDIR/conc${_i}.out" 2>/dev/null; then
+	if grep -q "CONFIGURED" "$WORKDIR/conc${_i}.out" 2>/dev/null; then
 		_configured=$((_configured + 1))
 	fi
 done
@@ -412,11 +437,11 @@ if ! kill -0 "$WM_PID" 2>/dev/null; then
 	echo "=== Results: $PASS passed, $FAIL failed, $TOTAL total ==="
 	echo ""
 	echo "WM log tail:"
-	tail -20 "$TMPDIR/wm.log" 2>/dev/null || true
+	tail -20 "$WORKDIR/wm.log" 2>/dev/null || true
 	exit 1
 fi
 
-_out="$TMPDIR/after_empty.out"
+_out="$WORKDIR/after_empty.out"
 spawn_client "after_empty" 3000 "$_out"
 _pid=$SPAWN_PID
 
@@ -455,7 +480,7 @@ stop_compositor
 if [ "$FAIL" -gt 0 ]; then
 	echo ""
 	echo "WM log tail:"
-	tail -20 "$TMPDIR/wm.log" 2>/dev/null || true
+	tail -20 "$WORKDIR/wm.log" 2>/dev/null || true
 	exit 1
 fi
 

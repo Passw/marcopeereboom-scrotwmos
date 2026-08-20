@@ -331,6 +331,7 @@ enum {
 
 #define SWM_SESSION_NAME_MAX	64
 #define SWM_SESSION_MOUNTS_MAX	32
+#define SWM_SESSION_ENV_MAX	32
 
 #define SWM_MOUNT_RO	1
 #define SWM_MOUNT_RW	2
@@ -347,11 +348,14 @@ struct swm_session {
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
 	int			 clipboard;	/* SWM_CLIP_* */
 	int			 net;		/* SWM_SESSION_NET_* */
+	int			 gpu;		/* bind-mount render nodes */
 	char			*autostart;
 	char			*rootfs;
 	char			*daemon_path;
 	struct swm_session_mount mounts[SWM_SESSION_MOUNTS_MAX];
 	int			 nmounts;
+	char			*envp[SWM_SESSION_ENV_MAX];
+	int			 nenvp;
 	TAILQ_ENTRY(swm_session) entry;
 };
 TAILQ_HEAD(swm_session_list, swm_session);
@@ -365,6 +369,8 @@ enum {
 	SWM_S_SESSION_AUTOSTART,
 	SWM_S_SESSION_ROOTFS,
 	SWM_S_SESSION_DAEMON,
+	SWM_S_SESSION_ENV,
+	SWM_S_SESSION_GPU,
 	SWM_S_SESSION_MOUNT
 };
 
@@ -707,6 +713,7 @@ void	unescape_selector(char *);
 /* keybind.c */
 int		 binding_cmp(struct swm_binding *, struct swm_binding *);
 struct swm_binding *binding_lookup(uint16_t, enum swm_binding_type, uint32_t);
+int		 binding_action_is_structural(enum swm_actionid);
 void		 binding_insert(uint16_t, enum swm_binding_type, uint32_t,
 		    uint32_t, enum swm_actionid, int, const char *);
 void		 binding_remove(struct swm_binding *);

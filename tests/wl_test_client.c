@@ -18,13 +18,18 @@
  * Minimal Wayland test client for scrotwmos integration tests.
  *
  * Creates an XDG toplevel surface, attaches a shared-memory buffer,
- * and reports configuration events (position, size, state) to stdout
- * in a machine-parseable format.
+ * and reports events to stdout in a machine-parseable format.
+ * Binds the wl_seat so keyboard focus and key events are observable.
  *
- * Usage: wl_test_client [-t title] [-w width] [-h height] [-d duration_ms]
+ * Usage: wl_test_client [-t title] [-d duration_ms]
  *
  * Output format (one event per line):
  *   CONFIGURED <width> <height>
+ *   ACTIVATED
+ *   DEACTIVATED
+ *   FOCUS_IN
+ *   FOCUS_OUT
+ *   KEY <keycode> pressed|released
  *   CLOSED
  *   MAPPED
  *   DONE
@@ -47,6 +52,8 @@
 #include <wayland-client.h>
 
 #include "xdg-shell-protocol.h"
+#include "wlr-layer-shell-unstable-v1-client.h"
+#include "xdg-activation-v1-client.h"
 
 /* --- Globals ------------------------------------------------------------- */
 
@@ -54,16 +61,25 @@ static struct wl_display	*display;
 static struct wl_registry	*registry;
 static struct wl_compositor	*compositor;
 static struct wl_shm		*shm;
+static struct wl_seat		*seat;
+static struct wl_keyboard	*keyboard;
 static struct xdg_wm_base	*xdg_wm_base;
+static struct zwlr_layer_shell_v1 *layer_shell;
+static struct xdg_activation_v1	*xdg_activation;
 
 static struct wl_surface	*surface;
 static struct xdg_surface	*xdg_surface;
 static struct xdg_toplevel	*xdg_toplevel;
+static struct zwlr_layer_surface_v1 *layer_surface;
 
 static int			 conf_width;
 static int			 conf_height;
 static bool			 configured;
 static bool			 closed;
+static bool			 has_focus;
+static bool			 layer_mode;
+static bool			 activation_mode;
+static bool			 activation_token_received;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
 
@@ -128,15 +144,81 @@ create_buffer(int width, int height)
 	return (buffer);
 }
 
+/* --- Layer surface listeners ---------------------------------------------- */
+
+static void
+layer_surface_configure(void *data,
+    struct zwlr_layer_surface_v1 *lsurface, uint32_t serial,
+    uint32_t width, uint32_t height)
+{
+	struct wl_buffer	*buffer;
+
+	(void)data;
+
+	zwlr_layer_surface_v1_ack_configure(lsurface, serial);
+
+	conf_width = (int)width;
+	conf_height = (int)height;
+	printf("CONFIGURED %d %d\n", conf_width, conf_height);
+	fflush(stdout);
+
+	if (conf_width > 0 && conf_height > 0) {
+		buffer = create_buffer(conf_width, conf_height);
+		if (buffer != NULL) {
+			wl_surface_attach(surface, buffer, 0, 0);
+			wl_surface_damage_buffer(surface, 0, 0,
+			    conf_width, conf_height);
+			wl_surface_commit(surface);
+
+			if (!configured) {
+				configured = true;
+				printf("MAPPED\n");
+				fflush(stdout);
+			}
+		}
+	}
+}
+
+static void
+layer_surface_closed(void *data, struct zwlr_layer_surface_v1 *lsurface)
+{
+	(void)data;
+	(void)lsurface;
+
+	closed = true;
+	printf("CLOSED\n");
+	fflush(stdout);
+}
+
+static const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
+	.configure = layer_surface_configure,
+	.closed = layer_surface_closed,
+};
+
 /* --- XDG listeners ------------------------------------------------------- */
 
 static void
 xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel,
     int32_t width, int32_t height, struct wl_array *states)
 {
+	enum xdg_toplevel_state	*state;
+	bool			 activated = false;
+
 	(void)data;
 	(void)toplevel;
-	(void)states;
+
+	wl_array_for_each(state, states) {
+		if (*state == XDG_TOPLEVEL_STATE_ACTIVATED)
+			activated = true;
+	}
+
+	if (activated) {
+		printf("ACTIVATED\n");
+		fflush(stdout);
+	} else {
+		printf("DEACTIVATED\n");
+		fflush(stdout);
+	}
 
 	if (width > 0 && height > 0) {
 		conf_width = width;
@@ -226,6 +308,139 @@ static const struct xdg_wm_base_listener wm_base_listener = {
 	.ping = xdg_wm_base_ping,
 };
 
+/* --- Keyboard listener --------------------------------------------------- */
+
+static void
+kbd_keymap(void *data, struct wl_keyboard *kbd, uint32_t format,
+    int32_t fd, uint32_t size)
+{
+	(void)data;
+	(void)kbd;
+	(void)format;
+	(void)size;
+	close(fd);
+}
+
+static void
+kbd_enter(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    struct wl_surface *surf, struct wl_array *keys)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)surf;
+	(void)keys;
+
+	has_focus = true;
+	printf("FOCUS_IN\n");
+	fflush(stdout);
+}
+
+static void
+kbd_leave(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    struct wl_surface *surf)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)surf;
+
+	has_focus = false;
+	printf("FOCUS_OUT\n");
+	fflush(stdout);
+}
+
+static void
+kbd_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    uint32_t time, uint32_t key, uint32_t state)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)time;
+
+	printf("KEY %u %s\n", key,
+	    state == WL_KEYBOARD_KEY_STATE_PRESSED ? "pressed" : "released");
+	fflush(stdout);
+}
+
+static void
+kbd_modifiers(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    uint32_t mods_depressed, uint32_t mods_latched, uint32_t mods_locked,
+    uint32_t group)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)mods_depressed;
+	(void)mods_latched;
+	(void)mods_locked;
+	(void)group;
+}
+
+static void
+kbd_repeat_info(void *data, struct wl_keyboard *kbd, int32_t rate,
+    int32_t delay)
+{
+	(void)data;
+	(void)kbd;
+	(void)rate;
+	(void)delay;
+}
+
+static const struct wl_keyboard_listener kbd_listener = {
+	.keymap = kbd_keymap,
+	.enter = kbd_enter,
+	.leave = kbd_leave,
+	.key = kbd_key,
+	.modifiers = kbd_modifiers,
+	.repeat_info = kbd_repeat_info,
+};
+
+/* --- Seat listener ------------------------------------------------------- */
+
+static void
+seat_capabilities(void *data, struct wl_seat *s, uint32_t caps)
+{
+	(void)data;
+
+	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard == NULL) {
+		keyboard = wl_seat_get_keyboard(s);
+		wl_keyboard_add_listener(keyboard, &kbd_listener, NULL);
+	}
+}
+
+static void
+seat_name(void *data, struct wl_seat *s, const char *name)
+{
+	(void)data;
+	(void)s;
+	(void)name;
+}
+
+static const struct wl_seat_listener seat_listener = {
+	.capabilities = seat_capabilities,
+	.name = seat_name,
+};
+
+/* --- XDG Activation ------------------------------------------------------ */
+
+static void
+activation_token_done(void *data, struct xdg_activation_token_v1 *token,
+    const char *tok_str)
+{
+	(void)data;
+
+	printf("ACTIVATION_TOKEN %s\n", tok_str);
+	fflush(stdout);
+	activation_token_received = true;
+	xdg_activation_token_v1_destroy(token);
+}
+
+static const struct xdg_activation_token_v1_listener activation_token_listener = {
+	.done = activation_token_done,
+};
+
 /* --- Registry ------------------------------------------------------------ */
 
 static void
@@ -244,6 +459,19 @@ registry_global(void *data, struct wl_registry *reg, uint32_t name,
 		    &xdg_wm_base_interface, version < 6 ? version : 6);
 		xdg_wm_base_add_listener(xdg_wm_base, &wm_base_listener,
 		    NULL);
+	} else if (strcmp(interface, wl_seat_interface.name) == 0) {
+		seat = wl_registry_bind(reg, name, &wl_seat_interface,
+		    version < 5 ? version : 5);
+		wl_seat_add_listener(seat, &seat_listener, NULL);
+	} else if (strcmp(interface,
+	    zwlr_layer_shell_v1_interface.name) == 0) {
+		layer_shell = wl_registry_bind(reg, name,
+		    &zwlr_layer_shell_v1_interface,
+		    version < 4 ? version : 4);
+	} else if (strcmp(interface,
+	    xdg_activation_v1_interface.name) == 0) {
+		xdg_activation = wl_registry_bind(reg, name,
+		    &xdg_activation_v1_interface, 1);
 	}
 }
 
@@ -278,8 +506,14 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "alt:d:")) != -1) {
 		switch (ch) {
+		case 'a':
+			activation_mode = true;
+			break;
+		case 'l':
+			layer_mode = true;
+			break;
 		case 't':
 			win_title = optarg;
 			break;
@@ -288,7 +522,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-t title] [-d ms]\n");
+			    "usage: wl_test_client [-a] [-l] [-t title]"
+			    " [-d ms]\n");
 			return (1);
 		}
 	}
@@ -303,23 +538,70 @@ main(int argc, char **argv)
 	wl_registry_add_listener(registry, &registry_listener, NULL);
 	wl_display_roundtrip(display);
 
-	if (compositor == NULL || shm == NULL || xdg_wm_base == NULL) {
+	if (compositor == NULL || shm == NULL) {
 		fprintf(stderr, "missing required globals\n");
+		wl_display_disconnect(display);
+		return (1);
+	}
+
+	if (activation_mode && xdg_activation == NULL) {
+		fprintf(stderr, "xdg_activation_v1 not available\n");
+		wl_display_disconnect(display);
+		return (1);
+	}
+	if (layer_mode && layer_shell == NULL) {
+		fprintf(stderr, "layer shell not available\n");
+		wl_display_disconnect(display);
+		return (1);
+	}
+	if (!layer_mode && xdg_wm_base == NULL) {
+		fprintf(stderr, "xdg_wm_base not available\n");
 		wl_display_disconnect(display);
 		return (1);
 	}
 
 	/* Create surface. */
 	surface = wl_compositor_create_surface(compositor);
-	xdg_surface = xdg_wm_base_get_xdg_surface(xdg_wm_base, surface);
-	xdg_surface_add_listener(xdg_surface, &xdg_surface_listener, NULL);
 
-	xdg_toplevel = xdg_surface_get_toplevel(xdg_surface);
-	xdg_toplevel_add_listener(xdg_toplevel, &toplevel_listener, NULL);
-	xdg_toplevel_set_title(xdg_toplevel, win_title);
-	xdg_toplevel_set_app_id(xdg_toplevel, "wl_test_client");
+	if (layer_mode) {
+		layer_surface = zwlr_layer_shell_v1_get_layer_surface(
+		    layer_shell, surface, NULL,
+		    ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "wl_test_layer");
+		zwlr_layer_surface_v1_set_size(layer_surface, 0, 28);
+		zwlr_layer_surface_v1_set_anchor(layer_surface,
+		    ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+		    ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+		    ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+		zwlr_layer_surface_v1_set_keyboard_interactivity(layer_surface,
+		    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+		zwlr_layer_surface_v1_add_listener(layer_surface,
+		    &layer_surface_listener, NULL);
+		wl_surface_commit(surface);
+	} else {
+		xdg_surface = xdg_wm_base_get_xdg_surface(xdg_wm_base,
+		    surface);
+		xdg_surface_add_listener(xdg_surface, &xdg_surface_listener,
+		    NULL);
 
-	wl_surface_commit(surface);
+		xdg_toplevel = xdg_surface_get_toplevel(xdg_surface);
+		xdg_toplevel_add_listener(xdg_toplevel, &toplevel_listener,
+		    NULL);
+		xdg_toplevel_set_title(xdg_toplevel, win_title);
+		xdg_toplevel_set_app_id(xdg_toplevel, "wl_test_client");
+
+		wl_surface_commit(surface);
+	}
+
+	/* Request activation token if in activation mode. */
+	if (activation_mode) {
+		struct xdg_activation_token_v1 *token;
+
+		token = xdg_activation_v1_get_activation_token(xdg_activation);
+		xdg_activation_token_v1_set_surface(token, surface);
+		xdg_activation_token_v1_add_listener(token,
+		    &activation_token_listener, NULL);
+		xdg_activation_token_v1_commit(token);
+	}
 
 	/*
 	 * Event loop with poll()-based timeout.
@@ -381,10 +663,25 @@ out:
 	fflush(stdout);
 
 	/* Cleanup. */
-	xdg_toplevel_destroy(xdg_toplevel);
-	xdg_surface_destroy(xdg_surface);
+	if (keyboard != NULL)
+		wl_keyboard_destroy(keyboard);
+	if (seat != NULL)
+		wl_seat_destroy(seat);
+	if (layer_surface != NULL)
+		zwlr_layer_surface_v1_destroy(layer_surface);
+	if (xdg_toplevel != NULL)
+		xdg_toplevel_destroy(xdg_toplevel);
+	if (xdg_surface != NULL)
+		xdg_surface_destroy(xdg_surface);
+	if (xdg_activation != NULL)
+		xdg_activation_v1_destroy(xdg_activation);
 	wl_surface_destroy(surface);
 	wl_display_disconnect(display);
+
+	if (activation_mode && !activation_token_received) {
+		fprintf(stderr, "activation token never received\n");
+		return (1);
+	}
 
 	return (0);
 }

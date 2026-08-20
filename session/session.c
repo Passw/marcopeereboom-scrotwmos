@@ -219,11 +219,15 @@ setup_dev(void)
 	if (symlink("pts/ptmx", "/dev/ptmx") != 0)
 		return (-1);
 
-	/* /dev/shm for POSIX shared memory (tmux, browsers, etc.). */
+	/*
+	 * /dev/shm for POSIX shared memory.  Browsers use this
+	 * heavily for multi-process IPC.  256m matches common
+	 * container defaults; 64m causes allocation failures.
+	 */
 	if (mkdir("/dev/shm", 01777) != 0)
 		return (-1);
 	if (mount("tmpfs", "/dev/shm", "tmpfs",
-	    MS_NOSUID | MS_NODEV, "size=64m") != 0)
+	    MS_NOSUID | MS_NODEV, "size=256m") != 0)
 		return (-1);
 
 	/* /proc/self/fd convenience symlinks. */
@@ -384,7 +388,7 @@ static int
 mount_dst_reserved(const char *dst)
 {
 	static const char	*sealed[] = {
-		"/", "/proc", "/dev", OLD_ROOT,
+		"/", "/proc", "/dev", "/sys", OLD_ROOT,
 	};
 	static const char	*exact[] = {
 		"/tmp",
@@ -907,18 +911,10 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * Bus mode requires socket_path.  Custom mode (argv != NULL)
-	 * doesn't use it.
+	 * socket_path is unused — bus mode passes the fd via
+	 * socketpair, not a named socket.  Kept in the struct
+	 * for potential future use but not validated.
 	 */
-	if (cfg->argv == NULL) {
-		if (cfg->socket_path == NULL ||
-		    cfg->socket_path[0] == '\0') {
-			if (errbuf != NULL)
-				snprintf(errbuf, errlen,
-				    "socket_path is empty");
-			return (-1);
-		}
-	}
 
 	if (cfg->argv != NULL) {
 		int	ei;
@@ -1375,10 +1371,26 @@ setup_rootfs_inner(const struct session_config *cfg)
 	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
 		return (-1);
 
+	/*
+	 * Mount /sys read-only.  Browsers (Chromium, Firefox) probe
+	 * /sys/devices for GPU enumeration and PCI bus info.  Without
+	 * it they crash or fall into error storms.
+	 *
+	 * EBUSY: rootfs="/" inherits the host's sysfs via the
+	 * bind-mount — already present, nothing to do.
+	 */
+	if (mkdir("/sys", 0555) != 0 && errno != EEXIST)
+		return (-1);
+	if (mount("sysfs", "/sys", "sysfs",
+	    MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY, NULL) != 0 &&
+	    errno != EBUSY)
+		return (-1);
+
+	/* Mount /tmp — 512m for browser caches, profiles, crash dumps. */
 	if (mkdir("/tmp", 01777) != 0 && errno != EEXIST)
 		return (-1);
 	if (mount("tmpfs", "/tmp", "tmpfs",
-	    MS_NOSUID | MS_NODEV, "size=64m") != 0)
+	    MS_NOSUID | MS_NODEV, "size=512m") != 0)
 		return (-1);
 
 	/* Set up /dev with static nodes. */
@@ -1486,13 +1498,14 @@ setup_rootfs(const struct session_config *cfg)
 static void __attribute__((__noreturn__))
 child_exec(const struct session_config *cfg)
 {
-	char		*full_envp[SESSION_ENV_MAX + 2];
+	char		*full_envp[SESSION_ENV_MAX + 4];
 	char		*bus_argv[4];
 	sigset_t	 empty;
-	int		 bus_fd, fd, flags, i;
+	int		 bus_fd, fd, flags, i, ei;
 	char		 fdarg[] = "-f";
 	char		 fdstr[16];
 	char		 pathenv[] = "PATH=/usr/bin:/bin:/usr/local/bin";
+	char		 xdgenv[] = "XDG_RUNTIME_DIR=/tmp";
 
 	/*
 	 * Drop capabilities and optionally change identity.
@@ -1537,11 +1550,21 @@ child_exec(const struct session_config *cfg)
 		sigemptyset(&empty);
 		(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
-		/* Build envp: PATH first, then caller's env vars. */
-		full_envp[0] = pathenv;
-		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++)
-			full_envp[i + 1] = (char *)cfg->envp[i];
-		full_envp[i + 1] = NULL;
+		/* Build envp: PATH + XDG_RUNTIME_DIR, then caller's.
+		 * Skip caller duplicates of PATH/XDG_RUNTIME_DIR to
+		 * avoid ambiguity on non-glibc (POSIX allows any match
+		 * for duplicate keys). */
+		ei = 0;
+		full_envp[ei++] = pathenv;
+		full_envp[ei++] = xdgenv;
+		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
+			if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
+				continue;
+			if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=", 17) == 0)
+				continue;
+			full_envp[ei++] = (char *)cfg->envp[i];
+		}
+		full_envp[ei] = NULL;
 
 		execve(cfg->daemon_path, (char *const *)cfg->argv,
 		    full_envp);
@@ -1578,8 +1601,24 @@ child_exec(const struct session_config *cfg)
 	bus_argv[1] = fdarg;
 	bus_argv[2] = fdstr;
 	bus_argv[3] = NULL;
-	full_envp[0] = pathenv;
-	full_envp[1] = NULL;
+
+	/*
+	 * Build envp: PATH and XDG_RUNTIME_DIR first, then caller's
+	 * env vars.  The session daemon needs XDG_RUNTIME_DIR to create
+	 * its Wayland socket — inside the container, /tmp is a fresh
+	 * tmpfs and is the natural location.
+	 */
+	ei = 0;
+	full_envp[ei++] = pathenv;
+	full_envp[ei++] = xdgenv;
+	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
+		if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
+			continue;
+		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=", 17) == 0)
+			continue;
+		full_envp[ei++] = (char *)cfg->envp[i];
+	}
+	full_envp[ei] = NULL;
 
 	execve(cfg->daemon_path, bus_argv, full_envp);
 	_exit(SESSION_EXIT_EXEC);
@@ -1685,8 +1724,27 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		/* NOTREACHED */
 	}
 
-	/* Grandchild: PID 1 in the new namespace. */
-	close_fds_above(STDERR_FILENO);
+	/*
+	 * Grandchild: PID 1 in the new namespace.
+	 *
+	 * Close all inherited fds except the bus fd.  Move the bus
+	 * fd to fd 3 (lowest slot above stderr) so close_fds_above
+	 * can wipe everything else.  This prevents compositor fds
+	 * (DRM, GPU, Wayland) from leaking into the namespace while
+	 * keeping the bus channel alive for child_exec().
+	 */
+	{
+		int	bfd = cfg->bus_fd;
+
+		if (bfd != 3) {
+			if (dup2(bfd, 3) < 0)
+				_exit(SESSION_EXIT_FDSETUP);
+			(void)close(bfd);
+		}
+		/* Safe: we own this memory post-fork, const is advisory. */
+		((struct session_config *)cfg)->bus_fd = 3;
+	}
+	close_fds_above(3);
 	(void)sigprocmask(SIG_SETMASK, &old, NULL);
 
 	if (setup_rootfs(cfg) != 0)

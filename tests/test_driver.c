@@ -159,6 +159,10 @@ test_none_lifecycle(void)
 	struct session_config		 cfg;
 	struct bus_conn			 conn;
 	const char			*daemon;
+	const char			*orig_xrd;
+	const char			*orig_renderer;
+	const char			*orig_backends;
+	char				 tmpdir[256];
 	pid_t				 pid;
 	int				 rv;
 
@@ -170,6 +174,22 @@ test_none_lifecycle(void)
 		SKIP("none_lifecycle (scrotwmd not found)");
 		return;
 	}
+
+	/*
+	 * Isolate from the live Wayland session: use a private
+	 * XDG_RUNTIME_DIR so scrotwmd binds wayland-0 in a
+	 * tempdir instead of colliding with the running compositor.
+	 */
+	(void)snprintf(tmpdir, sizeof(tmpdir),
+	    "/tmp/scrotwm-driver-XXXXXX");
+	ASSERT(mkdtemp(tmpdir) != NULL, "mkdtemp");
+
+	orig_xrd = getenv("XDG_RUNTIME_DIR");
+	orig_renderer = getenv("WLR_RENDERER");
+	orig_backends = getenv("WLR_BACKENDS");
+	(void)setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+	(void)setenv("WLR_RENDERER", "pixman", 1);
+	(void)setenv("WLR_BACKENDS", "headless", 1);
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.name = "test";
@@ -228,6 +248,30 @@ test_none_lifecycle(void)
 	ASSERT(rv == 0, "destroy failed");
 
 	(void)close(cfg.bus_fd);
+
+	/* Restore environment and clean up tmpdir. */
+	if (orig_xrd != NULL)
+		(void)setenv("XDG_RUNTIME_DIR", orig_xrd, 1);
+	else
+		(void)unsetenv("XDG_RUNTIME_DIR");
+	if (orig_renderer != NULL)
+		(void)setenv("WLR_RENDERER", orig_renderer, 1);
+	else
+		(void)unsetenv("WLR_RENDERER");
+	if (orig_backends != NULL)
+		(void)setenv("WLR_BACKENDS", orig_backends, 1);
+	else
+		(void)unsetenv("WLR_BACKENDS");
+	{
+		char	sock[512];
+
+		(void)snprintf(sock, sizeof(sock), "%s/wayland-0", tmpdir);
+		(void)unlink(sock);
+		(void)snprintf(sock, sizeof(sock), "%s/wayland-0.lock",
+		    tmpdir);
+		(void)unlink(sock);
+	}
+	(void)rmdir(tmpdir);
 
 	PASS("none_lifecycle");
 }

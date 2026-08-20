@@ -37,6 +37,7 @@ LIBSESSION = $(BUILDDIR)/session/libsession.a
 TESTS = $(B)/test_libswm
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire
+SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
 
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
@@ -45,7 +46,7 @@ E2E_TESTS = $(B)/test_e2e
 # Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 
 $(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
@@ -64,6 +65,9 @@ $(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) | $(B)
 
 $(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/session -lsession
+
+$(B)/test_shm_alloc: test_shm_alloc.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c
 
 $(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/bus -lbus -L$(BUILDDIR)/session -lsession
@@ -87,13 +91,32 @@ $(B)/xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-she
 $(B)/xdg-shell-protocol.c: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
 	wayland-scanner private-code $< $@
 
-$(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c | $(B)
-	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -I$(B) -o $@ wl_test_client.c $(B)/xdg-shell-protocol.c $(WL_LIBS)
+LAYER_PROTO_XML = ../backend-wayland/wlr-layer-shell-unstable-v1.xml
+ACTIVATION_PROTO_XML = /usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml
+
+$(B)/wlr-layer-shell-unstable-v1-client.h: $(LAYER_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/wlr-layer-shell-unstable-v1-protocol.c: $(LAYER_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@
+
+$(B)/xdg-activation-v1-client.h: $(ACTIVATION_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/xdg-activation-v1-protocol.c: $(ACTIVATION_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@
+
+$(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
+    $(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
+    $(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c | $(B)
+	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -I$(B) -o $@ wl_test_client.c \
+		$(B)/xdg-shell-protocol.c $(B)/wlr-layer-shell-unstable-v1-protocol.c \
+		$(B)/xdg-activation-v1-protocol.c $(WL_LIBS)
 
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""
@@ -111,6 +134,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS)
 	@echo ""
 	@echo "=== Running helper wire tests ==="
 	@$(B)/test_helper_wire
+	@echo ""
+	@echo "=== Running scrotwmd allocator tests ==="
+	@$(B)/test_shm_alloc
 	@echo ""
 	@echo "=== Running isolation guard tests ==="
 	@$(B)/test_isolation
@@ -155,8 +181,10 @@ check-ns: $(NS_TESTS)
 	@echo ""
 
 clean:
-	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(ISOLATION_TESTS) \
+	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
 		$(E2E_TESTS) $(NS_TESTS) \
-		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c
+		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
+		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
+		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c
 
 .PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-ns clean

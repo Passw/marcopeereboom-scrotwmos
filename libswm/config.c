@@ -1625,6 +1625,8 @@ struct config_option configopt[] = {
 	{ "session_clipboard",			setconfsession,		SWM_S_SESSION_CLIPBOARD },
 	{ "session_color",			setconfsession,		SWM_S_SESSION_COLOR },
 	{ "session_daemon",			setconfsession,		SWM_S_SESSION_DAEMON },
+	{ "session_env",			setconfsession,		SWM_S_SESSION_ENV },
+	{ "session_gpu",			setconfsession,		SWM_S_SESSION_GPU },
 	{ "session_isolation",			setconfsession,		SWM_S_SESSION_ISOLATION },
 	{ "session_mount",			setconfsession,		SWM_S_SESSION_MOUNT },
 	{ "session_net",			setconfsession,		SWM_S_SESSION_NET },

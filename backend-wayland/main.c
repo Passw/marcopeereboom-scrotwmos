@@ -23,11 +23,13 @@
  */
 
 #include "wl.h"
+#include "bus/bus_msg.h"
 
 #include <wlr/backend/libinput.h>
 #include <wlr/backend/session.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_virtual_keyboard_v1.h>
 
 #include <drm_fourcc.h>
 #include <gbm.h>
@@ -184,6 +186,7 @@ static bool		 resize_centered;	/* resize from center */
 /* Listeners for server-level events. */
 static struct wl_listener new_output_listener;
 static struct wl_listener new_input_listener;
+static struct wl_listener new_virtual_keyboard_listener;
 static struct wl_listener new_toplevel_listener;
 static struct wl_listener new_popup_listener;
 static struct wl_listener xdg_activation_request_activate_listener;
@@ -1058,6 +1061,16 @@ focus_view(struct wl_win *ww)
 		if (kb != NULL) {
 			wlr_seat_keyboard_notify_enter(seat, surface,
 			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+		} else {
+			/*
+			 * No physical keyboard attached; pass empty modifiers
+			 * because wlroots dereferences the pointer in
+			 * wlr_seat_keyboard_send_modifiers() unconditionally
+			 * when a focused client exists.
+			 */
+			struct wlr_keyboard_modifiers mods = {0};
+			wlr_seat_keyboard_notify_enter(seat, surface,
+			    NULL, 0, &mods);
 		}
 
 		check_constraint(surface);
@@ -1422,7 +1435,9 @@ process_resize(void)
 	wlr_scene_node_set_position(&grab_win->scene_tree->node,
 	    w->g.x, w->g.y);
 
-	if (grab_win->is_xwayland) {
+	if (wl_win_is_bus(grab_win)) {
+		send_surface_configure(grab_win->bus_session, grab_win);
+	} else if (grab_win->is_xwayland) {
 		wlr_xwayland_surface_configure(
 		    grab_win->xwayland_surface,
 		    w->g.x, w->g.y, w->g.w, w->g.h);
@@ -1471,7 +1486,10 @@ action_focus_next(void)
 		return;
 	}
 
+	/* Overlay windows have no workspace; focus cycling is a no-op. */
 	ws = cur->ws;
+	if (ws == NULL)
+		return;
 	wincount = count_win(ws, SWM_COUNT_ALL);
 	w = cur->main;	/* Start from the main (parent) window. */
 	for (i = 0; i < wincount; i++) {
@@ -1516,7 +1534,10 @@ action_focus_prev(void)
 		return;
 	}
 
+	/* Overlay windows have no workspace; focus cycling is a no-op. */
 	ws = cur->ws;
+	if (ws == NULL)
+		return;
 	wincount = count_win(ws, SWM_COUNT_ALL);
 	w = cur->main;
 	for (i = 0; i < wincount; i++) {
@@ -1623,7 +1644,7 @@ action_swap_next(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*sw, *w;
 
-	if (s->focus == NULL)
+	if (s->focus == NULL || s->focus->ws == NULL)
 		return;
 
 	if (FULLSCREEN(s->focus))
@@ -1654,7 +1675,7 @@ action_swap_prev(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*sw, *w;
 
-	if (s->focus == NULL)
+	if (s->focus == NULL || s->focus->ws == NULL)
 		return;
 
 	if (FULLSCREEN(s->focus))
@@ -1892,15 +1913,23 @@ static void
 action_close_win(void)
 {
 	struct swm_screen	*s = &wscr.base;
+	struct wl_win		*ww;
 
 	if (s->focus == NULL)
 		return;
 
-	if (WL_WIN(s->focus)->is_xwayland)
-		wlr_xwayland_surface_close(
-		    WL_WIN(s->focus)->xwayland_surface);
-	else
-		wlr_xdg_toplevel_send_close(WL_WIN(s->focus)->toplevel);
+	ww = WL_WIN(s->focus);
+
+	if (wl_win_is_bus(ww)) {
+		bus_session_send_close(ww->bus_session,
+		    ww->bus_surface_id);
+		return;
+	}
+
+	if (ww->is_xwayland)
+		wlr_xwayland_surface_close(ww->xwayland_surface);
+	else if (ww->toplevel != NULL)
+		wlr_xdg_toplevel_send_close(ww->toplevel);
 }
 
 /*
@@ -1918,6 +1947,17 @@ action_kill_win(void)
 		return;
 
 	ww = WL_WIN(s->focus);
+
+	/*
+	 * Bus windows: send close to session daemon, which will
+	 * tear down the client.  Same as close for now; a future
+	 * BUS_MSG_SURFACE_KILL can add forced termination.
+	 */
+	if (wl_win_is_bus(ww)) {
+		bus_session_send_close(ww->bus_session,
+		    ww->bus_surface_id);
+		return;
+	}
 
 	if (ww->is_xwayland) {
 		xcb_connection_t	*xcb_conn;
@@ -2013,7 +2053,9 @@ action_resize_step(int dw, int dh)
 	w->g_float = w->g;
 
 	wlr_scene_node_set_position(&ww->scene_tree->node, w->g.x, w->g.y);
-	if (ww->is_xwayland) {
+	if (wl_win_is_bus(ww)) {
+		send_surface_configure(ww->bus_session, ww);
+	} else if (ww->is_xwayland) {
 		wlr_xwayland_surface_configure(ww->xwayland_surface,
 		    w->g.x, w->g.y, w->g.w, w->g.h);
 	} else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
@@ -2505,6 +2547,8 @@ action_fullscreen_toggle(void)
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
 			wlr_xwayland_surface_set_fullscreen(
 			    ww->xwayland_surface, true);
+		} else if (wl_win_is_bus(ww)) {
+			send_surface_configure(ww->bus_session, ww);
 		} else if (ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized) {
@@ -2566,6 +2610,8 @@ action_maximize_toggle(void)
 			    X(r), Y(r), WIDTH(r), HEIGHT(r));
 			wlr_xwayland_surface_set_maximized(
 			    ww->xwayland_surface, true, true);
+		} else if (wl_win_is_bus(ww)) {
+			send_surface_configure(ww->bus_session, ww);
 		} else if (ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized) {
@@ -3131,6 +3177,7 @@ static void
 action_spawn_custom(const char *name)
 {
 	struct spawn_prog	*sp;
+	struct bus_session	*bs;
 	char			**real_args;
 	int			 argc, i;
 	pid_t			 pid;
@@ -3144,6 +3191,81 @@ action_spawn_custom(const char *name)
 	DNPRINTF(SWM_D_SPAWN, "spawn_custom: '%s' -> '%s'\n",
 	    name, sp->argv[0]);
 
+	/*
+	 * If an isolated session exists, route the spawn through
+	 * the bus.  The session daemon will fork+exec inside the
+	 * container.  Host-side fork+exec MUST NOT happen when
+	 * isolation is configured — that defeats the whole point.
+	 */
+	bs = bus_session_get_isolated();
+	if (bs != NULL) {
+		char	cmd[BUS_SPAWN_CMD_MAX];
+		int	len, off;
+
+		argc = spawn_expand(sp, &real_args);
+
+		/*
+		 * Reconstruct the command line for the session daemon.
+		 * It will run it through /bin/sh -c.
+		 *
+		 * Shell-quote each argument with single quotes to
+		 * prevent metacharacter injection.  Internal single
+		 * quotes are escaped as '\'' (end quote, escaped
+		 * literal, resume quote).
+		 */
+		off = 0;
+		for (i = 0; i < argc; i++) {
+			const char	*arg = real_args[i];
+			const char	*p;
+
+			if (i > 0 && off < (int)sizeof(cmd) - 1)
+				cmd[off++] = ' ';
+
+			if (off < (int)sizeof(cmd) - 1)
+				cmd[off++] = '\'';
+
+			for (p = arg; *p != '\0'; p++) {
+				if (*p == '\'') {
+					/* '\'' = end + escaped + resume */
+					len = snprintf(cmd + off,
+					    sizeof(cmd) - (size_t)off,
+					    "'\\''");
+				} else {
+					len = snprintf(cmd + off,
+					    sizeof(cmd) - (size_t)off,
+					    "%c", *p);
+				}
+				if (len < 0 ||
+				    (size_t)(off + len) >= sizeof(cmd))
+					goto toolong;
+				off += len;
+			}
+
+			if (off >= (int)sizeof(cmd) - 1)
+				goto toolong;
+			cmd[off++] = '\'';
+		}
+		if (off >= (int)sizeof(cmd))
+			goto toolong;
+		cmd[off] = '\0';
+
+		for (i = 0; i < argc; i++)
+			free(real_args[i]);
+		free(real_args);
+
+		bus_session_send_spawn(bs, cmd);
+		return;
+toolong:
+		warnx("spawn_custom: command too long");
+		for (i = 0; i < argc; i++)
+			free(real_args[i]);
+		free(real_args);
+		return;
+	}
+
+	/*
+	 * No isolated session — direct fork+exec on the host.
+	 */
 	argc = spawn_expand(sp, &real_args);
 
 	if ((pid = fork()) == 0) {
@@ -4593,12 +4715,6 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 
-	/* Track key press/release state for repeat detection. */
-	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
-		key_set_pressed(event->keycode, false);
-		goto forward;
-	}
-
 	/*
 	 * Get the unshifted (layout-level-0) keysym for binding lookup.
 	 * xkb_state_key_get_syms() returns the shifted keysym (e.g.,
@@ -4619,12 +4735,21 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 * switching should always work, even while locked.
 	 */
 	if (session != NULL && nsyms == 1 &&
+	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
 	    syms[0] >= XKB_KEY_XF86Switch_VT_1 &&
 	    syms[0] <= XKB_KEY_XF86Switch_VT_12) {
 		wlr_session_change_vt(session,
 		    syms[0] - XKB_KEY_XF86Switch_VT_1 + 1);
 		key_set_pressed(event->keycode, true);
 		return;
+	}
+
+	/* Track releases before the lock guard — a key pressed before
+	 * lock and released during lock must clear the pressed table,
+	 * otherwise the first press after unlock is misdetected as repeat. */
+	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+		key_set_pressed(event->keycode, false);
+		goto forward;
 	}
 
 	/* When locked, forward all input to the lock surface. */
@@ -4679,6 +4804,15 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		    event->keycode, nsyms > 0 ? syms[0] : 0, base_sym,
 		    mods, bp ? actions[bp->action].name : "(none)");
 
+		/*
+		 * Dispatch ALL bindings locally, including for bus
+		 * windows.  Action handlers are bus-aware: close/kill
+		 * send BUS_MSG_SURFACE_CLOSE, geometry ops call
+		 * do_stack() which sends SURFACE_CONFIGURE.  Only
+		 * non-binding keystrokes fall through to forward:
+		 * where they are sent as raw BUS_MSG_KEY events to
+		 * the session daemon.
+		 */
 		if (bp != NULL)
 			handled = dispatch_binding(bp);
 	}
@@ -4784,7 +4918,6 @@ static void
 keyboard_handle_destroy(struct wl_listener *listener, void *data)
 {
 	struct wl_keyboard	*wlkb;
-	uint32_t		 caps;
 
 	(void)data;
 	wlkb = wl_container_of(listener, wlkb, destroy);
@@ -4793,11 +4926,16 @@ keyboard_handle_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlkb->destroy.link);
 	free(wlkb);
 
-	/* Update seat capabilities after keyboard removal. */
-	caps = WL_SEAT_CAPABILITY_POINTER;
-	if (wlr_seat_get_keyboard(seat) != NULL)
-		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
-	wlr_seat_set_capabilities(seat, caps);
+	/*
+	 * Always advertise keyboard capability even when no physical
+	 * device remains.  Clients need a wl_keyboard resource to
+	 * receive focus enter/leave and key events from virtual
+	 * keyboards (wtype, remote desktop).  Dropping the capability
+	 * forces clients to destroy their wl_keyboard, losing queued
+	 * events on reconnect.
+	 */
+	wlr_seat_set_capabilities(seat,
+	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
 }
 
 /* --- Keyboard shortcuts inhibit (zwp_keyboard_shortcuts_inhibit_v1) ------- */
@@ -5178,18 +5316,31 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 
 passthrough:
 	if (!handled) {
-		/* Forward button to bus session if focused window is remote. */
-		if (!session_locked() && wscr.base.focus != NULL &&
-		    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
-			struct wl_win	*bw = WL_WIN(wscr.base.focus);
-			double		 bx, by;
+		/*
+		 * Route the button to the window under the cursor,
+		 * not the focused window.  For bus surfaces, do a
+		 * scene hit-test to find the correct wl_win, then
+		 * compute surface-local coordinates from the window
+		 * geometry (not from the hit node — the hit may be
+		 * on a border rect whose local coords are wrong).
+		 */
+		struct wlr_scene_node	*btn_node;
+		struct wl_win		*btn_ww;
+		double			 bsx, bsy;
 
-			/* Convert to surface-local coordinates. */
-			bx = cursor->x - bw->w.g.x;
-			by = cursor->y - bw->w.g.y;
-			bus_session_send_pointer(bw->bus_session,
-			    bw->bus_surface_id,
-			    bx, by,
+		btn_node = wlr_scene_node_at(&scene->tree.node,
+		    cursor->x, cursor->y, &bsx, &bsy);
+		btn_ww = (btn_node != NULL) ?
+		    wl_win_from_node(btn_node) : NULL;
+
+		if (!session_locked() && btn_ww != NULL &&
+		    wl_win_is_bus(btn_ww)) {
+			/* Window-geometry-relative coordinates. */
+			bsx = cursor->x - btn_ww->w.g.x;
+			bsy = cursor->y - btn_ww->w.g.y;
+			bus_session_send_pointer(btn_ww->bus_session,
+			    btn_ww->bus_surface_id,
+			    bsx, bsy,
 			    event->button, event->state);
 		} else {
 			wlr_seat_pointer_notify_button(seat,
@@ -5203,17 +5354,25 @@ static void
 cursor_axis_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_axis_event	*event = data;
+	struct wlr_scene_node		*node;
 	struct wl_win			*bw;
+	double				 sx, sy;
 	int64_t				 d;
 
 	(void)listener;
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 
-	/* Forward scroll to bus session if focused window is remote. */
-	if (!session_locked() && wscr.base.focus != NULL &&
-	    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
-		bw = WL_WIN(wscr.base.focus);
+	/*
+	 * Route scroll to the window under the cursor, not the focused
+	 * window.  Same approach as cursor_button_handler: scene hit-test
+	 * to find the correct bus surface_id.
+	 */
+	node = wlr_scene_node_at(&scene->tree.node,
+	    cursor->x, cursor->y, &sx, &sy);
+	bw = (node != NULL) ? wl_win_from_node(node) : NULL;
+
+	if (!session_locked() && bw != NULL && wl_win_is_bus(bw)) {
 		d = (int64_t)(event->delta * 256.0);
 		bus_session_send_scroll(bw->bus_session,
 		    bw->bus_surface_id,
@@ -5562,6 +5721,22 @@ new_keyboard(struct wlr_input_device *device)
 	wl_signal_add(&device->events.destroy, &wlkb->destroy);
 
 	wlr_seat_set_keyboard(seat, kb);
+
+	/*
+	 * If a surface already has focus but never received keyboard
+	 * enter (because no keyboard device existed at focus time),
+	 * send it now.  This happens in headless mode when a virtual
+	 * keyboard connects after the first window opened.
+	 */
+	if (wscr.base.focus != NULL) {
+		struct wl_win		*fw = WL_WIN(wscr.base.focus);
+		struct wlr_surface	*focused_surface;
+
+		focused_surface = wl_win_surface(fw);
+		if (!wl_win_is_bus(fw) && focused_surface != NULL)
+			wlr_seat_keyboard_notify_enter(seat, focused_surface,
+			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+	}
 }
 
 static void
@@ -5595,15 +5770,23 @@ new_input_handler(struct wl_listener *listener, void *data)
 		break;
 	}
 
-	/* Update seat capabilities. */
-	{
-		uint32_t	caps = WL_SEAT_CAPABILITY_POINTER;
+	/* Always advertise pointer + keyboard capabilities. */
+	wlr_seat_set_capabilities(seat,
+	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+}
 
-		/* If we have any keyboard, advertise it. */
-		if (wlr_seat_get_keyboard(seat) != NULL)
-			caps |= WL_SEAT_CAPABILITY_KEYBOARD;
-		wlr_seat_set_capabilities(seat, caps);
-	}
+/*
+ * Virtual keyboards (from wtype, remote desktop, input methods) arrive
+ * through zwp_virtual_keyboard_manager_v1, NOT through the backend's
+ * new_input signal.  Handle them identically to physical keyboards.
+ */
+static void
+new_virtual_keyboard_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_virtual_keyboard_v1	*vkb = data;
+
+	(void)listener;
+	new_keyboard(&vkb->keyboard.base);
 }
 
 /* --- Output management (wlr-output-management-unstable-v1) --------------- */
@@ -6240,9 +6423,12 @@ ftl_handle_request_close(struct wl_listener *listener, void *data)
 	if (!ww->w.mapped || session_locked())
 		return;
 
-	if (ww->is_xwayland)
+	if (wl_win_is_bus(ww))
+		bus_session_send_close(ww->bus_session,
+		    ww->bus_surface_id);
+	else if (ww->is_xwayland)
 		wlr_xwayland_surface_close(ww->xwayland_surface);
-	else
+	else if (ww->toplevel != NULL)
 		wlr_xdg_toplevel_send_close(ww->toplevel);
 }
 
@@ -7464,6 +7650,36 @@ main(int argc, char **argv)
 	const char		*socket;
 	int			 ch, drm_fd;
 
+#ifndef NDEBUG
+	/*
+	 * Scan for the absurdly-named flag that allows rootfs="/" in
+	 * container sessions.  Must happen before getopt() which doesn't
+	 * understand long options.
+	 *
+	 * session_launch() handles rootfs="/" correctly (bind-mount staging,
+	 * pivot_root, recursive read-only remount), but it exposes the host
+	 * filesystem read-only.  The flag name is intentionally ridiculous.
+	 * Compiled out with NDEBUG.
+	 */
+	{
+		extern int privsep_allow_host_rootfs;
+		int	i, j;
+
+		for (i = 1; i < argc; i++) {
+			if (strcmp(argv[i],
+			    "--rootfsislash-is-ok-with-me") == 0) {
+				privsep_allow_host_rootfs = 1;
+				warnx("rootfs=/ allowed (you asked for it)");
+				/* Remove from argv so getopt doesn't choke. */
+				for (j = i; j < argc - 1; j++)
+					argv[j] = argv[j + 1];
+				argc--;
+				break;
+			}
+		}
+	}
+#endif
+
 	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
 		switch (ch) {
 		case 'f':
@@ -7823,8 +8039,19 @@ main(int argc, char **argv)
 	}
 
 	/* Virtual keyboard (input method / remote desktop keyboards). */
-	if (wlr_virtual_keyboard_manager_v1_create(wl_dpy) == NULL)
-		warnx("wlr_virtual_keyboard_manager_v1_create failed");
+	{
+		struct wlr_virtual_keyboard_manager_v1	*vkb_mgr;
+
+		vkb_mgr = wlr_virtual_keyboard_manager_v1_create(wl_dpy);
+		if (vkb_mgr == NULL) {
+			warnx("wlr_virtual_keyboard_manager_v1_create failed");
+		} else {
+			new_virtual_keyboard_listener.notify =
+			    new_virtual_keyboard_handler;
+			wl_signal_add(&vkb_mgr->events.new_virtual_keyboard,
+			    &new_virtual_keyboard_listener);
+		}
+	}
 
 	/* Cursor. */
 	cursor = wlr_cursor_create();
@@ -7858,6 +8085,18 @@ main(int argc, char **argv)
 	seat = wlr_seat_create(wl_dpy, "seat0");
 	if (seat == NULL)
 		errx(1, "wlr_seat_create failed");
+
+	/*
+	 * Always advertise keyboard capability.  Clients must be able
+	 * to create wl_keyboard resources at connect time so they can
+	 * receive focus enter/leave events from the compositor.
+	 * Without this, headless mode (no physical input devices)
+	 * starts with capabilities=0, and clients that bind the seat
+	 * before a virtual keyboard appears never get a keyboard.
+	 */
+	wlr_seat_set_capabilities(seat,
+	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+
 	seat_request_cursor_listener.notify = seat_request_cursor_handler;
 	wl_signal_add(&seat->events.request_set_cursor,
 	    &seat_request_cursor_listener);
@@ -8016,6 +8255,8 @@ main(int argc, char **argv)
 		wl_list_remove(&new_text_input_listener.link);
 	if (input_method_mgr != NULL)
 		wl_list_remove(&new_input_method_listener.link);
+	if (new_virtual_keyboard_listener.notify != NULL)
+		wl_list_remove(&new_virtual_keyboard_listener.link);
 	if (active_input_method != NULL) {
 		wl_list_remove(&im_commit_listener.link);
 		wl_list_remove(&im_new_popup_listener.link);

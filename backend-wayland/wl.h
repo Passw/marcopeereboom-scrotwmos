@@ -142,6 +142,7 @@ struct wl_win {
 	uint32_t		 bus_fb_w;	/* session framebuffer dims */
 	uint32_t		 bus_fb_h;
 	uint32_t		 bus_format;	/* DRM_FORMAT_* from create */
+	uint64_t		 bus_flags;	/* BUS_CREATE_* */
 };
 
 struct wl_screen {
@@ -307,8 +308,7 @@ struct bus_session;	/* opaque, defined in wl_session.c */
 void	session_bus_init(struct wl_display *);
 void	session_bus_launch_configured(void);
 void	session_bus_cleanup(void);
-int	session_bus_launch(const char *name, const char *driver_name,
-	    const char *daemon_path);
+int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);
 void	send_surface_configure(struct bus_session *, struct wl_win *);
 int	bus_session_send_key(struct bus_session *, uint64_t surface_id,
@@ -320,6 +320,9 @@ int	bus_session_send_leave(struct bus_session *, uint64_t surface_id);
 int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t orientation, uint64_t source, uint64_t delta,
 	    uint64_t delta_discrete);
+int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
+struct bus_session *bus_session_get_isolated(void);
+int	bus_session_send_spawn(struct bus_session *, const char *cmd);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */
 

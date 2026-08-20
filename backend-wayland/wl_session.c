@@ -28,6 +28,7 @@
 #include "bus/bus_conn.h"
 #include "bus/bus_msg.h"
 #include "session/driver.h"
+#include "session/privsep.h"
 
 #include <err.h>
 #include <errno.h>
@@ -325,6 +326,12 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 	msg.u.surface_configure.surface_id = ww->bus_surface_id;
 	msg.u.surface_configure.width = (uint64_t)ww->w.g.w;
 	msg.u.surface_configure.height = (uint64_t)ww->w.g.h;
+	if (FULLSCREEN(&ww->w))
+		msg.u.surface_configure.states |= BUS_STATE_FULLSCREEN;
+	if (MAXIMIZED(&ww->w))
+		msg.u.surface_configure.states |= BUS_STATE_MAXIMIZED;
+	if (ww->w.s != NULL && ww->w.s->focus == &ww->w)
+		msg.u.surface_configure.states |= BUS_STATE_ACTIVATED;
 
 	if (bus_conn_send(&bs->conn, &msg) != 0)
 		warnx("session %s: send configure failed for surface %llu",
@@ -348,6 +355,15 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	if (bs->surface_count >= BUS_MAX_SURFACES_PER_SESSION) {
 		warnx("session %s: surface limit reached (%u)",
 		    bs->name, BUS_MAX_SURFACES_PER_SESSION);
+		return;
+	}
+
+	/* Reject overlays while session is locked — no surface may
+	 * render above the lock screen. */
+	if ((msg->u.surface_create.flags & BUS_CREATE_OVERLAY) &&
+	    session_locked()) {
+		warnx("session %s: rejecting overlay during lock",
+		    bs->name);
 		return;
 	}
 
@@ -386,24 +402,18 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	ww->bus_fb_w = (uint32_t)w64;
 	ww->bus_fb_h = (uint32_t)h64;
 	ww->bus_format = bus_format_to_drm(msg->u.surface_create.format);
+	ww->bus_flags = msg->u.surface_create.flags;
 
 	/* Window properties. */
 	ww->w.handle = ++next_handle;
-	ww->w.ws = ws;
 	ww->w.s = s;
 	ww->w.mapped = true;
-	ww->w.type = SWM_WT_NORMAL;
-	ww->w.accepts_focus = true;
-	ww->w.can_delete = true;
 	ww->w.main = &ww->w;
 
-	/* Initial geometry from bus message. */
 	ww->w.g.x = 0;
 	ww->w.g.y = 0;
 	ww->w.g.w = (int)ww->bus_fb_w;
 	ww->w.g.h = (int)ww->bus_fb_h;
-	ww->w.g_float = ww->w.g;
-	ww->w.g_floatref_root = true;
 
 	/* Name from session (strdup failure is tolerable — NULL is safe). */
 	if (asprintf(&ww->w.class_name, "bus/%s", bs->name) < 0)
@@ -413,8 +423,46 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		ww->w.win_name = strdup(ww->w.class_name);
 	}
 
-	/* Scene tree for positioning and borders. */
-	ww->scene_tree = wlr_scene_tree_create(tile_tree);
+	/*
+	 * Overlay surfaces (wmenu, screen lockers) render above the bar
+	 * in the overlay layer.  Not tiled, no border.
+	 * Regular surfaces go through normal tiling.
+	 *
+	 * Overlays are NOT in any workspace — ws stays NULL.
+	 * Normal surfaces get the current workspace.
+	 */
+	if (ww->bus_flags & BUS_CREATE_OVERLAY) {
+		/* Reject overlays while session is locked. */
+		if (session_locked()) {
+			warnx("session %s: overlay rejected — session locked",
+			    bs->name);
+			free(ww->w.class_name);
+			free(ww->w.instance_name);
+			free(ww->w.win_name);
+			free(ww);
+			return;
+		}
+
+		ww->w.type = SWM_WT_DOCK;
+		ww->w.accepts_focus = true;
+		ww->w.can_delete = false;
+
+		/* Use host screen width, keep client's height. */
+		if (s->r != NULL)
+			ww->w.g.w = s->r->g.w;
+
+		ww->scene_tree = wlr_scene_tree_create(
+		    layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY]);
+	} else {
+		ww->w.ws = ws;
+		ww->w.type = SWM_WT_NORMAL;
+		ww->w.accepts_focus = true;
+		ww->w.can_delete = true;
+		ww->w.g_float = ww->w.g;
+		ww->w.g_floatref_root = true;
+
+		ww->scene_tree = wlr_scene_tree_create(tile_tree);
+	}
 	if (ww->scene_tree == NULL) {
 		warnx("session %s: wlr_scene_tree_create failed", bs->name);
 		free(ww->w.class_name);
@@ -425,7 +473,6 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	}
 	ww->scene_tree->node.data = ww;
 
-	/* Scene buffer for pixel data (initially empty). */
 	ww->bus_scene_buf = wlr_scene_buffer_create(ww->scene_tree, NULL);
 	if (ww->bus_scene_buf == NULL) {
 		warnx("session %s: wlr_scene_buffer_create failed", bs->name);
@@ -437,23 +484,56 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 
-	apply_win_quirks(&ww->w);
-	bus_surface_insert(s, ws, ww);
-	bs->surface_count++;
-	border_create(ww);
+	if (ww->bus_flags & BUS_CREATE_OVERLAY) {
+		/* Only in managed list — not tiled, no border. */
+		TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
+		s->managed_count++;
+		bs->surface_count++;
 
-	warnx("session %s: surface %llu created (%ux%u)",
-	    bs->name,
-	    (unsigned long long)ww->bus_surface_id,
-	    ww->bus_fb_w, ww->bus_fb_h);
+		warnx("session %s: surface %llu created (overlay %ux%u)",
+		    bs->name,
+		    (unsigned long long)ww->bus_surface_id,
+		    ww->bus_fb_w, ww->bus_fb_h);
 
-	do_stack();
+		do_stack();
+		send_surface_configure(bs, ww);
 
-	/* Tell scrotwmd the tiled size so it can configure the client. */
-	send_surface_configure(bs, ww);
+		/*
+		 * Set as focused so keystrokes route through the bus.
+		 * Can't use focus_view — overlay isn't in focus list.
+		 * Send LEAVE to the previous bus surface so it can
+		 * release modifiers and reset its keyboard state.
+		 * For non-bus surfaces, clear local keyboard focus so
+		 * the Wayland client receives wl_keyboard.leave.
+		 */
+		if (!session_locked()) {
+			struct wl_win	*prev;
 
-	if (!session_locked())
-		focus_view(ww);
+			prev = WL_WIN(s->focus);
+			if (prev != NULL && wl_win_is_bus(prev))
+				bus_session_send_leave(prev->bus_session,
+				    prev->bus_surface_id);
+			s->focus = &ww->w;
+			bus_session_send_enter(bs, ww->bus_surface_id);
+			wlr_seat_keyboard_notify_clear_focus(seat);
+		}
+	} else {
+		apply_win_quirks(&ww->w);
+		bus_surface_insert(s, ws, ww);
+		bs->surface_count++;
+		border_create(ww);
+
+		warnx("session %s: surface %llu created (%ux%u)",
+		    bs->name,
+		    (unsigned long long)ww->bus_surface_id,
+		    ww->bus_fb_w, ww->bus_fb_h);
+
+		do_stack();
+		send_surface_configure(bs, ww);
+
+		if (!session_locked())
+			focus_view(ww);
+	}
 }
 
 static void
@@ -532,6 +612,14 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
 	wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
 	    &pb->base, &damage);
 	pixman_region32_fini(&damage);
+
+	wlr_log(WLR_DEBUG, "bus rx SURFACE_DAMAGE session=%s id=%llu "
+	    "rect=%ux%u+%u+%u shm_off=%llu fb=%ux%u",
+	    bs->name,
+	    (unsigned long long)msg->u.surface_damage.surface_id,
+	    dw, dh, dx, dy,
+	    (unsigned long long)buf_offset,
+	    fb_w, fb_h);
 }
 
 static void
@@ -550,6 +638,13 @@ handle_surface_resize(struct bus_session *bs, struct bus_msg *msg)
 	if (w64 == 0 || h64 == 0 ||
 	    w64 > BUS_SURFACE_MAX_DIM || h64 > BUS_SURFACE_MAX_DIM)
 		return;
+
+	wlr_log(WLR_DEBUG, "bus rx SURFACE_RESIZE session=%s id=%llu "
+	    "%ux%u -> %llux%llu",
+	    bs->name,
+	    (unsigned long long)msg->u.surface_resize.surface_id,
+	    ww->bus_fb_w, ww->bus_fb_h,
+	    (unsigned long long)w64, (unsigned long long)h64);
 
 	ww->bus_fb_w = (uint32_t)w64;
 	ww->bus_fb_h = (uint32_t)h64;
@@ -609,7 +704,19 @@ handle_surface_destroy(struct bus_session *bs, struct bus_msg *msg)
 
 	/* Focus next window if this was focused. */
 	if (s->focus == &ww->w) {
-		next = get_focus_other(&ww->w);
+		if (ww->bus_flags & BUS_CREATE_OVERLAY) {
+			/*
+			 * Overlay bypassed focus_view when taking focus;
+			 * the focus list still has the pre-overlay order.
+			 * Restore focus to the first mapped window in fl.
+			 */
+			next = NULL;
+			TAILQ_FOREACH(next, &s->fl, focus_entry)
+				if (next->mapped)
+					break;
+		} else {
+			next = get_focus_other(&ww->w);
+		}
 		if (next != NULL) {
 			focus_view(WL_WIN(next));
 		} else {
@@ -624,12 +731,18 @@ handle_surface_destroy(struct bus_session *bs, struct bus_msg *msg)
 		}
 	}
 
-	if (ww->w.ws != NULL)
-		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-	s->managed_count--;
+	if (ww->bus_flags & BUS_CREATE_OVERLAY) {
+		/* Overlay surfaces are only in managed list. */
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+	} else {
+		if (ww->w.ws != NULL)
+			TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+		s->managed_count--;
+	}
 	bs->surface_count--;
 
 	free(ww->w.win_name);
@@ -721,7 +834,24 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	(void)fd;
 
 	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
-		warnx("session %s: bus hangup/error", bs->name);
+		/*
+		 * Container/privsep sessions dying is fatal.  The
+		 * compositor must not continue without isolation —
+		 * that silently degrades to an unprotected session.
+		 *
+		 * Use wl_display_terminate() instead of errx() so
+		 * wlroots cleanup (DRM, outputs, clients) runs via
+		 * the normal main-loop exit path.
+		 */
+		if (bs->driver != NULL &&
+		    strcmp(bs->driver->name, "none") != 0) {
+			warnx("FATAL: session %s: bus hangup/error — "
+			    "isolated session died, refusing to "
+			    "continue", bs->name);
+			wl_display_terminate(session_dpy);
+		} else {
+			warnx("session %s: bus hangup/error", bs->name);
+		}
 		bus_session_destroy_surfaces(bs);
 		wl_event_loop_add_idle(
 		    wl_display_get_event_loop(session_dpy),
@@ -790,6 +920,12 @@ bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
 	    BUS_KEY_PRESSED : BUS_KEY_RELEASED;
 	msg.u.key.mods = mods;
 
+	wlr_log(WLR_DEBUG, "bus tx KEY session=%s surface=%llu "
+	    "keycode=%u state=%s mods=0x%x",
+	    bs->name, (unsigned long long)surface_id, keycode,
+	    (state == WL_KEYBOARD_KEY_STATE_PRESSED) ? "press" : "release",
+	    mods);
+
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
 		warnx("session %s: send_key failed", bs->name);
@@ -813,6 +949,11 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	msg.u.pointer.state = (state == WL_POINTER_BUTTON_STATE_PRESSED) ?
 	    BUS_BTN_PRESSED : BUS_BTN_RELEASED;
 
+	wlr_log(WLR_DEBUG, "bus tx POINTER session=%s surface=%llu "
+	    "pos=%.1f,%.1f btn=%u state=%s",
+	    bs->name, (unsigned long long)surface_id, x, y, button,
+	    (state == WL_POINTER_BUTTON_STATE_PRESSED) ? "press" : "release");
+
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
 		warnx("session %s: send_pointer failed", bs->name);
@@ -830,6 +971,9 @@ bus_session_send_enter(struct bus_session *bs, uint64_t surface_id)
 	msg.hdr.len = sizeof(msg.u.enter_leave);
 	msg.u.enter_leave.surface_id = surface_id;
 
+	wlr_log(WLR_DEBUG, "bus tx ENTER session=%s surface=%llu",
+	    bs->name, (unsigned long long)surface_id);
+
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
 		warnx("session %s: send_enter failed", bs->name);
@@ -846,6 +990,9 @@ bus_session_send_leave(struct bus_session *bs, uint64_t surface_id)
 	msg.hdr.type = BUS_MSG_LEAVE;
 	msg.hdr.len = sizeof(msg.u.enter_leave);
 	msg.u.enter_leave.surface_id = surface_id;
+
+	wlr_log(WLR_DEBUG, "bus tx LEAVE session=%s surface=%llu",
+	    bs->name, (unsigned long long)surface_id);
 
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
@@ -870,9 +1017,90 @@ bus_session_send_scroll(struct bus_session *bs, uint64_t surface_id,
 	msg.u.scroll.delta = delta;
 	msg.u.scroll.delta_discrete = delta_discrete;
 
+	wlr_log(WLR_DEBUG, "bus tx SCROLL session=%s surface=%llu "
+	    "orient=%llu delta=%llu discrete=%llu",
+	    bs->name, (unsigned long long)surface_id,
+	    (unsigned long long)orientation,
+	    (unsigned long long)delta,
+	    (unsigned long long)delta_discrete);
+
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
 		warnx("session %s: send_scroll failed", bs->name);
+	return (rv);
+}
+
+int
+bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
+{
+	struct bus_msg	msg;
+	int		rv;
+
+	if (bs == NULL)
+		return (-1);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
+	msg.hdr.len = sizeof(msg.u.surface_close);
+	msg.u.surface_close.surface_id = surface_id;
+
+	wlr_log(WLR_INFO, "bus tx SURFACE_CLOSE session=%s surface=%llu",
+	    bs->name, (unsigned long long)surface_id);
+
+	rv = bus_conn_send(&bs->conn, &msg);
+	if (rv != 0)
+		warnx("session %s: send_close failed", bs->name);
+	return (rv);
+}
+
+/* --- spawn routing ------------------------------------------------------- */
+
+/*
+ * Return the first bus session that uses an isolation driver
+ * (container or privsep — anything other than "none").
+ * Returns NULL if no isolated session exists.
+ */
+struct bus_session *
+bus_session_get_isolated(void)
+{
+	struct bus_session	*bs;
+
+	wl_list_for_each(bs, &bus_sessions, link) {
+		if (bs->driver != NULL &&
+		    strcmp(bs->driver->name, "none") != 0)
+			return (bs);
+	}
+	return (NULL);
+}
+
+int
+bus_session_send_spawn(struct bus_session *bs, const char *cmd)
+{
+	struct bus_msg	msg;
+	size_t		len;
+	int		rv;
+
+	if (bs == NULL || cmd == NULL)
+		return (-1);
+
+	len = strlen(cmd) + 1;
+	if (len > BUS_SPAWN_CMD_MAX) {
+		warnx("session %s: spawn command too long (%zu > %d)",
+		    bs->name, len, BUS_SPAWN_CMD_MAX);
+		return (-1);
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	memcpy(msg.u.spawn.cmd, cmd, len);
+
+	wlr_log(WLR_INFO, "bus tx SPAWN session=%s cmd='%s'",
+	    bs->name, cmd);
+
+	rv = bus_conn_send(&bs->conn, &msg);
+	if (rv != 0)
+		warnx("session %s: send_spawn failed", bs->name);
 	return (rv);
 }
 
@@ -928,28 +1156,48 @@ bus_session_destroy(struct bus_session *bs)
 }
 
 int
-session_bus_launch(const char *name, const char *driver_name,
-    const char *daemon_path)
+session_bus_launch(struct swm_session *ss)
 {
 	const struct session_driver	*drv;
 	struct bus_session		*bs;
 	struct wl_event_loop		*event_loop;
+	const char			*driver_name;
+	int				 i;
+
+	if (ss->name[0] == '\0') {
+		warnx("session_bus_launch: empty name");
+		return (-1);
+	}
 
 	if (session_count >= BUS_MAX_SESSIONS) {
 		warnx("session %s: session limit reached (%u)",
-		    name, BUS_MAX_SESSIONS);
+		    ss->name, BUS_MAX_SESSIONS);
 		return (-1);
+	}
+
+	/*
+	 * Driver selection: if isolation is "container" and the privsep
+	 * monitor is running (started as root), use "privsep".  Otherwise
+	 * use "container" (direct, requires root compositor) or "none".
+	 */
+	if (ss->isolation == SWM_SESSION_CONTAINER) {
+		if (privsep_monitor_fd >= 0)
+			driver_name = "privsep";
+		else
+			driver_name = "container";
+	} else {
+		driver_name = "none";
 	}
 
 	drv = session_driver_lookup(driver_name);
 	if (drv == NULL) {
-		warnx("session %s: unknown driver '%s'", name, driver_name);
+		warnx("session %s: unknown driver '%s'", ss->name, driver_name);
 		return (-1);
 	}
 
 	/* init() is idempotent; calling per-launch avoids tracking state. */
 	if (drv->init() != 0) {
-		warnx("session %s: driver init failed", name);
+		warnx("session %s: driver init failed", ss->name);
 		return (-1);
 	}
 
@@ -959,43 +1207,58 @@ session_bus_launch(const char *name, const char *driver_name,
 		return (-1);
 	}
 
-	strlcpy(bs->name, name, sizeof(bs->name));
+	strlcpy(bs->name, ss->name, sizeof(bs->name));
 	bs->driver = drv;
 	bs->shm_fd = -1;
 	bs->bus_fd = -1;
 
-	/* Configure and launch session. */
+	/* Populate session_config from swm_session. */
 	memset(&bs->cfg, 0, sizeof(bs->cfg));
 	bs->cfg.name = bs->name;
-	bs->cfg.rootfs = "/";
-	bs->cfg.daemon_path = daemon_path;
-	bs->cfg.net = SESSION_NET_HOST;
+	bs->cfg.rootfs = ss->rootfs;
+	bs->cfg.daemon_path = ss->daemon_path;
+	bs->cfg.net = ss->net;
+	bs->cfg.gpu = ss->gpu;
+
+	for (i = 0; i < ss->nmounts && i < SESSION_MOUNTS_MAX; i++) {
+		bs->cfg.mounts[i].src = ss->mounts[i].src;
+		bs->cfg.mounts[i].dst = ss->mounts[i].dst;
+		bs->cfg.mounts[i].flags = ss->mounts[i].flags;
+	}
+	bs->cfg.nmounts = i;
+
+	/* Copy environment variables. */
+	for (i = 0; i < ss->nenvp && i < SESSION_ENV_MAX; i++)
+		bs->cfg.envp[i] = ss->envp[i];
+	bs->cfg.nenvp = i;
+
+	warnx("session %s: launching (driver=%s)", ss->name, driver_name);
 
 	bs->pid = drv->create(&bs->cfg);
 	if (bs->pid <= 0) {
-		warnx("session %s: create failed", name);
+		warnx("session %s: create failed", ss->name);
 		goto fail;
 	}
 
 	bs->bus_fd = drv->get_bus_fd(&bs->cfg);
 	if (bs->bus_fd < 0) {
-		warnx("session %s: get_bus_fd failed", name);
+		warnx("session %s: get_bus_fd failed", ss->name);
 		goto fail;
 	}
 
 	/* Bus handshake (blocking), then switch to nonblocking. */
 	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&bs->conn) != 0) {
-		warnx("session %s: bus handshake failed", name);
+		warnx("session %s: bus handshake failed", ss->name);
 		goto fail;
 	}
 
-	warnx("session %s: handshake ok (peer v%llu.%llu)", name,
+	warnx("session %s: handshake ok (peer v%llu.%llu)", ss->name,
 	    (unsigned long long)bs->conn.peer_major,
 	    (unsigned long long)bs->conn.peer_minor);
 
 	if (bus_conn_set_nonblock(&bs->conn) != 0) {
-		warnx("session %s: set_nonblock failed", name);
+		warnx("session %s: set_nonblock failed", ss->name);
 		goto fail;
 	}
 
@@ -1005,7 +1268,7 @@ session_bus_launch(const char *name, const char *driver_name,
 	    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
 	    bus_session_readable, bs);
 	if (bs->bus_source == NULL) {
-		warnx("session %s: wl_event_loop_add_fd failed", name);
+		warnx("session %s: wl_event_loop_add_fd failed", ss->name);
 		goto fail;
 	}
 
@@ -1013,14 +1276,14 @@ session_bus_launch(const char *name, const char *driver_name,
 	session_count++;
 
 	warnx("session %s: launched (pid %d, bus fd %d)",
-	    name, (int)bs->pid, bs->bus_fd);
+	    ss->name, (int)bs->pid, bs->bus_fd);
 	return (0);
 
 fail:
 	if (bs->bus_fd >= 0)
 		close(bs->bus_fd);
 	if (bs->pid > 0)
-		drv->destroy(bs->pid, name, BUS_DESTROY_TIMEOUT_MS);
+		drv->destroy(bs->pid, ss->name, BUS_DESTROY_TIMEOUT_MS);
 	free(bs);
 	return (-1);
 }
@@ -1037,13 +1300,16 @@ session_bus_init(struct wl_display *dpy)
  * Iterates the session list; sessions with a daemon_path get launched
  * via session_bus_launch().  Sessions without a daemon_path are config
  * stubs (workspace coloring, move restrictions) and are skipped.
+ *
+ * If a container session fails to launch, the compositor MUST exit.
+ * Silent fallback to no isolation is a false sense of security —
+ * the user thinks they are protected when they are not.
  */
 void
 session_bus_launch_configured(void)
 {
 	extern struct swm_ctx	*ctx;
 	struct swm_session	*ss;
-	const char		*driver_name;
 	int			 i;
 
 	if (ctx == NULL)
@@ -1058,15 +1324,14 @@ session_bus_launch_configured(void)
 				continue;
 			}
 
-			driver_name = (ss->isolation == SWM_SESSION_CONTAINER) ?
-			    "container" : "none";
-
-			warnx("session %s: launching (driver=%s daemon=%s)",
-			    ss->name, driver_name, ss->daemon_path);
-
-			if (session_bus_launch(ss->name, driver_name,
-			    ss->daemon_path) != 0)
-				warnx("session %s: launch failed", ss->name);
+			if (session_bus_launch(ss) != 0) {
+				if (ss->isolation == SWM_SESSION_CONTAINER)
+					errx(1, "session %s: launch failed"
+					    " — refusing to start without"
+					    " isolation", ss->name);
+				warnx("session %s: launch failed",
+				    ss->name);
+			}
 		}
 	}
 }

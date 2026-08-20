@@ -925,6 +925,36 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			free(ss->daemon_path);
 			ss->daemon_path = expand_tilde(value);
 			break;
+		case SWM_S_SESSION_GPU:
+			ss->gpu = (atoi(value) != 0);
+			break;
+		case SWM_S_SESSION_ENV:
+			if (ss->nenvp >= SWM_SESSION_ENV_MAX) {
+				ALLOCSTR(emsg,
+				    "too many env vars (max %d)",
+				    SWM_SESSION_ENV_MAX);
+				return (1);
+			}
+			if (strchr(value, '=') == NULL) {
+				ALLOCSTR(emsg,
+				    "env var must be KEY=VALUE: %s", value);
+				return (1);
+			}
+			/*
+			 * Reject loader injection vectors at parse time.
+			 * These would load into scrotwmd's own process
+			 * via execve() and could bypass isolation.
+			 */
+			if (strncmp(value, "LD_", 3) == 0) {
+				ALLOCSTR(emsg,
+				    "LD_* env vars rejected: %s", value);
+				return (1);
+			}
+			ss->envp[ss->nenvp] = strdup(value);
+			if (ss->envp[ss->nenvp] == NULL)
+				err(1, "setconfsession: strdup env");
+			ss->nenvp++;
+			break;
 		case SWM_S_SESSION_MOUNT:
 			if (parse_session_mount(ss, value, emsg))
 				return (1);

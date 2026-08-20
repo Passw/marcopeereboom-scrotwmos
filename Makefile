@@ -44,7 +44,22 @@ check-e2e: bus scrotwmd
 check-compositor-e2e: all
 	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-compositor-e2e
 
+check-full-e2e: backend-wayland
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-full-e2e
+
+check-keybindings-e2e: backend-wayland
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-keybindings-e2e
+
+check-apps-e2e: backend-wayland
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-apps-e2e
+
+check-config-e2e: backend-wayland
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-config-e2e
+
+check-all-e2e: backend-wayland
+	cd tests && $(MAKE) BUILDDIR=$(BUILDDIR) check-all-e2e
+
 regress: all
 	cd backend-x11/tests && unset LD_PRELOAD && bash regress.sh
 
-.PHONY: all libswm bus session backend-x11 backend-web backend-wayland scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e regress
+.PHONY: all libswm bus session backend-x11 backend-web backend-wayland scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-full-e2e check-keybindings-e2e check-apps-e2e check-config-e2e check-all-e2e regress

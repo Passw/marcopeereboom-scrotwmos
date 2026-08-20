@@ -39,6 +39,21 @@
 extern int	privsep_monitor_fd;
 
 /*
+ * Allow rootfs="/" in the privsep monitor.  Normally rejected because
+ * it exposes the host filesystem to the container (read-only, but still).
+ * session_launch() handles it correctly (bind-mount staging, pivot_root,
+ * recursive read-only remount), so it IS safe — just not great practice.
+ *
+ * Set by --rootfsislash-is-ok-with-me before privsep_init().  The
+ * monitor inherits this across the fork.
+ *
+ * Debug/testing only — compile out with NDEBUG.
+ */
+#ifndef NDEBUG
+extern int	privsep_allow_host_rootfs;
+#endif
+
+/*
  * Fork and set up privilege separation.
  *
  * If euid == 0:

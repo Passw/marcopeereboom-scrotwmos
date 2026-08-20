@@ -39,7 +39,9 @@
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +52,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
@@ -61,11 +64,13 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
@@ -79,6 +84,11 @@
 
 /* --- per-surface state --------------------------------------------------- */
 
+enum swd_surface_type {
+	SWD_SURFACE_XDG,
+	SWD_SURFACE_LAYER,
+};
+
 struct swd_surface {
 	uint64_t		 surface_id;
 	uint64_t		 shm_offset;	/* offset in shared region */
@@ -87,7 +97,11 @@ struct swd_surface {
 	uint32_t		 height;
 	int			 mapped;
 
-	struct wlr_xdg_toplevel	*toplevel;
+	enum swd_surface_type	 type;
+	union {
+		struct wlr_xdg_toplevel		*toplevel;
+		struct wlr_layer_surface_v1	*layer_surface;
+	};
 	struct wlr_scene_tree	*scene_tree;
 
 	struct wl_listener	 map;
@@ -111,6 +125,7 @@ static struct wlr_scene_tree		*surface_tree;
 static struct wlr_scene_output_layout	*scene_layout;
 static struct wlr_output_layout		*output_layout;
 static struct wlr_xdg_shell		*xdg_shell;
+static struct wlr_layer_shell_v1	*layer_shell;
 static struct wlr_seat			*seat;
 static struct wlr_output		*headless_output;
 static struct wlr_scene_output		*scene_output;
@@ -128,6 +143,7 @@ static const struct wlr_keyboard_impl	 bus_keyboard_impl = {
 
 static struct bus_conn			 bus;
 static int				 bus_fd = -1;
+static struct wl_event_loop		*event_loop;
 static struct wl_event_source		*bus_source;
 
 /* Shared memory region. */
@@ -139,9 +155,36 @@ static uint64_t				 shm_alloc_off;	/* bump allocator */
 static uint64_t				 next_surface_id = 1;
 static struct wl_list			 surfaces;
 
+/* Wayland socket name — set at startup, used by spawn handler. */
+static const char			*wayland_socket_name;
+
+/*
+ * Spawned child tracking.
+ *
+ * Each spawned app gets a pipe for stdout+stderr capture.  The read
+ * end is added to the event loop; incoming data is logged line-by-line
+ * with the command name so app output (errors, warnings, crash info)
+ * is visible in scrotwmd's log.
+ */
+#define SPAWN_TRACK_MAX		64
+#define SPAWN_LOG_BUFSZ		4096
+
+struct spawn_track {
+	pid_t			 pid;
+	int			 fd;		/* read end of pipe */
+	struct wl_event_source	*source;
+	char			 cmd[128];	/* truncated command for log */
+	char			 buf[SPAWN_LOG_BUFSZ];
+	size_t			 buflen;
+};
+
+static struct spawn_track	 spawn_table[SPAWN_TRACK_MAX];
+static int			 spawn_count;
+
 /* Listeners declared at file scope (wl_signal_add needs stable addresses). */
 static struct wl_listener		 new_toplevel_listener;
 static struct wl_listener		 new_popup_listener;
+static struct wl_listener		 new_layer_surface_listener;
 static struct wl_listener		 new_output_listener;
 static struct wl_listener		 output_frame_listener;
 static struct wl_listener		 output_destroy_listener;
@@ -163,6 +206,122 @@ now_msec(void)
  * Allocate space in the shared region.  Bump allocator; no free.
  * Returns offset on success, UINT64_MAX if the region is full.
  */
+/*
+ * Compact the SHM region by packing all mapped surfaces contiguously.
+ *
+ * The bump allocator wastes space on every resize (the old allocation
+ * is abandoned).  When the region fills up, walk all mapped surfaces,
+ * memmove their pixel data to the front, and reset the bump pointer.
+ *
+ * This is O(n) in the number of mapped surfaces and touches memory
+ * proportional to total live pixel data — in practice a few MB and
+ * a handful of surfaces, so it's fast.
+ */
+static int	send_surface_damage(struct swd_surface *, int, int, int, int);
+
+/*
+ * Comparison function for qsort: sort surfaces by shm_offset ascending.
+ * This ensures memmove during compaction never overwrites data that
+ * hasn't been moved yet (lower offsets are packed first).
+ */
+static int
+shm_offset_cmp(const void *a, const void *b)
+{
+	const struct swd_surface *sa = *(const struct swd_surface *const *)a;
+	const struct swd_surface *sb = *(const struct swd_surface *const *)b;
+
+	if (sa->shm_offset < sb->shm_offset)
+		return (-1);
+	if (sa->shm_offset > sb->shm_offset)
+		return (1);
+	return (0);
+}
+
+static int
+shm_compact(void)
+{
+	struct swd_surface	**sorted;
+	struct swd_surface	*ss;
+	uint64_t		 new_off, old_off;
+	int			 rv, n, i, cap;
+
+	/*
+	 * Build a sorted array of mapped surfaces.  The linked list
+	 * order reflects insertion (newest first), NOT shm_offset order.
+	 * Compacting in list order would memmove a high-offset surface
+	 * down to offset 0, clobbering lower-offset data that hasn't
+	 * been moved yet.  Sort by shm_offset ascending to guarantee
+	 * each memmove source range is above the destination.
+	 */
+	cap = 0;
+	wl_list_for_each(ss, &surfaces, link) {
+		if (ss->mapped && ss->shm_len > 0)
+			cap++;
+	}
+	if (cap == 0)
+		return (0);
+
+	sorted = calloc((size_t)cap, sizeof(*sorted));
+	if (sorted == NULL) {
+		wlr_log(WLR_ERROR, "shm_compact: calloc %d ptrs failed", cap);
+		return (-1);
+	}
+
+	n = 0;
+	wl_list_for_each(ss, &surfaces, link) {
+		if (!ss->mapped || ss->shm_len == 0)
+			continue;
+		sorted[n++] = ss;
+	}
+
+	if (n > 1)
+		qsort(sorted, (size_t)n, sizeof(sorted[0]), shm_offset_cmp);
+
+	new_off = 0;
+	for (i = 0; i < n; i++) {
+		ss = sorted[i];
+		old_off = ss->shm_offset;
+		if (new_off != old_off) {
+			memmove((uint8_t *)shm_base + new_off,
+			    (uint8_t *)shm_base + old_off,
+			    (size_t)ss->shm_len);
+			ss->shm_offset = new_off;
+
+			/*
+			 * Notify compositor of the new offset.  Without
+			 * this, the compositor's scene buffer points at
+			 * the old (now invalid) SHM location.  If the
+			 * send fails, revert this surface's data and
+			 * offset so the compositor's view stays valid.
+			 */
+			rv = send_surface_damage(ss, 0, 0,
+			    (int)ss->width, (int)ss->height);
+			if (rv != 0) {
+				wlr_log(WLR_ERROR, "shm compact: "
+				    "damage notify failed for surface %llu",
+				    (unsigned long long)ss->surface_id);
+				memmove((uint8_t *)shm_base + old_off,
+				    (uint8_t *)shm_base + new_off,
+				    (size_t)ss->shm_len);
+				ss->shm_offset = old_off;
+				free(sorted);
+				return (-1);
+			}
+		}
+		new_off += ss->shm_len;
+	}
+
+	wlr_log(WLR_INFO, "shm compact: %llu -> %llu bytes used "
+	    "(%llu freed)",
+	    (unsigned long long)shm_alloc_off,
+	    (unsigned long long)new_off,
+	    (unsigned long long)(shm_alloc_off - new_off));
+
+	shm_alloc_off = new_off;
+	free(sorted);
+	return (0);
+}
+
 static uint64_t
 shm_alloc(uint64_t len)
 {
@@ -175,10 +334,17 @@ shm_alloc(uint64_t len)
 	if (shm_alloc_off > shm_size)
 		return (UINT64_MAX);
 
-	/* Overflow check before addition. */
+	/* Fast path: space available. */
+	if (len <= shm_size - shm_alloc_off)
+		goto alloc;
+
+	/* Slow path: compact and retry. */
+	if (shm_compact() != 0)
+		return (UINT64_MAX);
 	if (len > shm_size - shm_alloc_off)
 		return (UINT64_MAX);
 
+alloc:
 	off = shm_alloc_off;
 	shm_alloc_off += len;
 	return (off);
@@ -256,6 +422,14 @@ send_surface_create(struct swd_surface *ss)
 	msg.u.surface_create.height = ss->height;
 	msg.u.surface_create.format = BUS_FMT_ARGB8888;
 
+	if (ss->type == SWD_SURFACE_LAYER)
+		msg.u.surface_create.flags |= BUS_CREATE_OVERLAY;
+
+	wlr_log(WLR_DEBUG, "bus tx SURFACE_CREATE id=%llu %ux%u flags=0x%llx",
+	    (unsigned long long)ss->surface_id,
+	    ss->width, ss->height,
+	    (unsigned long long)msg.u.surface_create.flags);
+
 	return (bus_conn_send(&bus, &msg));
 }
 
@@ -276,6 +450,12 @@ send_surface_damage(struct swd_surface *ss, int x, int y,
 	msg.u.surface_damage.buf_offset = ss->shm_offset;
 	msg.u.surface_damage.buf_len = ss->shm_len;
 
+	wlr_log(WLR_DEBUG, "bus tx SURFACE_DAMAGE id=%llu "
+	    "rect=%dx%d+%d+%d shm_off=%llu len=%llu",
+	    (unsigned long long)ss->surface_id, w, h, x, y,
+	    (unsigned long long)ss->shm_offset,
+	    (unsigned long long)ss->shm_len);
+
 	return (bus_conn_send(&bus, &msg));
 }
 
@@ -291,6 +471,10 @@ send_surface_resize(struct swd_surface *ss)
 	msg.u.surface_resize.width = ss->width;
 	msg.u.surface_resize.height = ss->height;
 
+	wlr_log(WLR_DEBUG, "bus tx SURFACE_RESIZE id=%llu %ux%u",
+	    (unsigned long long)ss->surface_id,
+	    ss->width, ss->height);
+
 	return (bus_conn_send(&bus, &msg));
 }
 
@@ -303,6 +487,9 @@ send_surface_destroy(struct swd_surface *ss)
 	msg.hdr.type = BUS_MSG_SURFACE_DESTROY;
 	msg.hdr.len = sizeof(msg.u.surface_destroy);
 	msg.u.surface_destroy.surface_id = ss->surface_id;
+
+	wlr_log(WLR_DEBUG, "bus tx SURFACE_DESTROY id=%llu",
+	    (unsigned long long)ss->surface_id);
 
 	return (bus_conn_send(&bus, &msg));
 }
@@ -363,10 +550,33 @@ capture_surface_pixels(struct swd_surface *ss, struct wlr_surface *surface)
 	}
 
 	wlr_buffer_end_data_ptr_access(&cbuf->base);
+
+	wlr_log(WLR_DEBUG, "capture: surface %llu %ux%u fmt=0x%x "
+	    "stride=%zu shm_off=%llu",
+	    (unsigned long long)ss->surface_id,
+	    ss->width, ss->height, fmt, stride,
+	    (unsigned long long)ss->shm_offset);
+
 	return (0);
 }
 
-/* --- surface lookup ------------------------------------------------------ */
+/* --- surface helpers ----------------------------------------------------- */
+
+static struct wlr_surface *
+swd_get_wlr_surface(struct swd_surface *ss)
+{
+	switch (ss->type) {
+	case SWD_SURFACE_XDG:
+		if (ss->toplevel != NULL && ss->toplevel->base != NULL)
+			return (ss->toplevel->base->surface);
+		break;
+	case SWD_SURFACE_LAYER:
+		if (ss->layer_surface != NULL)
+			return (ss->layer_surface->surface);
+		break;
+	}
+	return (NULL);
+}
 
 static struct swd_surface *
 surface_find(uint64_t surface_id)
@@ -391,10 +601,13 @@ toplevel_handle_commit(struct wl_listener *listener, void *data)
 	uint64_t		 new_len, off;
 
 	ss = wl_container_of(listener, ss, commit);
-	surface = ss->toplevel->base->surface;
+	surface = swd_get_wlr_surface(ss);
+	if (surface == NULL)
+		return;
 
 	/* Initial commit: send configure with 0x0 (client picks size). */
-	if (ss->toplevel->base->initial_commit) {
+	if (ss->type == SWD_SURFACE_XDG &&
+	    ss->toplevel->base->initial_commit) {
 		if (ss->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_size(ss->toplevel, 0, 0);
 		return;
@@ -453,7 +666,9 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 	uint64_t		 len, off;
 
 	ss = wl_container_of(listener, ss, map);
-	surface = ss->toplevel->base->surface;
+	surface = swd_get_wlr_surface(ss);
+	if (surface == NULL)
+		return;
 
 	/* Determine initial dimensions from the buffer. */
 	ss->width = (uint32_t)surface->current.buffer_width;
@@ -486,8 +701,12 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 	ss->mapped = 1;
 
 	/* Create scene tree node for frame-done callbacks. */
-	ss->scene_tree = wlr_scene_xdg_surface_create(
-	    surface_tree, ss->toplevel->base);
+	if (ss->type == SWD_SURFACE_XDG)
+		ss->scene_tree = wlr_scene_xdg_surface_create(
+		    surface_tree, ss->toplevel->base);
+	else
+		ss->scene_tree = wlr_scene_subsurface_tree_create(
+		    surface_tree, surface);
 	if (ss->scene_tree != NULL)
 		ss->scene_tree->node.data = ss;
 
@@ -498,6 +717,21 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 		wlr_log(WLR_ERROR, "bus send create failed for surface %llu",
 		    (unsigned long long)ss->surface_id);
 		return;
+	}
+
+	/*
+	 * Layer surfaces with exclusive keyboard interactivity (wmenu,
+	 * screen lockers) must receive keyboard focus immediately on map.
+	 * Without this, wmenu never sees key events.
+	 */
+	if (ss->type == SWD_SURFACE_LAYER &&
+	    ss->layer_surface->current.keyboard_interactive ==
+	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+		struct wlr_keyboard_modifiers	mods;
+
+		memset(&mods, 0, sizeof(mods));
+		wlr_seat_keyboard_notify_enter(seat, surface,
+		    NULL, 0, &mods);
 	}
 
 	/* Send initial pixels if available. */
@@ -590,6 +824,7 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	ss->surface_id = next_surface_id++;
 	if (next_surface_id == 0)
 		next_surface_id = 1;	/* 0 is invalid per protocol */
+	ss->type = SWD_SURFACE_XDG;
 	ss->toplevel = toplevel;
 	toplevel->base->data = ss;
 
@@ -631,6 +866,121 @@ new_popup_handler(struct wl_listener *listener, void *data)
 	 * positioning when the parent is tiled on the host side.
 	 */
 	(void)popup;
+}
+
+/* --- layer shell lifecycle ----------------------------------------------- */
+
+/*
+ * Layer shell commit handler.  On initial commit, configure the surface
+ * to fill the headless output width.  Subsequent commits reuse the
+ * shared toplevel_handle_commit path for pixel capture.
+ */
+static void
+layer_handle_commit(struct wl_listener *listener, void *data)
+{
+	struct swd_surface		*ss;
+	struct wlr_layer_surface_v1	*ls;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, commit);
+	ls = ss->layer_surface;
+
+	if (ls->initial_commit) {
+		/*
+		 * Configure: full output width, client-requested height.
+		 * If height is 0, the client fills both dimensions.
+		 */
+		uint32_t	w, h;
+
+		w = (headless_output != NULL) ?
+		    (uint32_t)headless_output->width : DEFAULT_WIDTH;
+		h = ls->pending.desired_height;
+		if (h == 0)
+			h = (headless_output != NULL) ?
+			    (uint32_t)headless_output->height : DEFAULT_HEIGHT;
+
+		wlr_layer_surface_v1_configure(ls, w, h);
+		return;
+	}
+
+	/* Reuse the xdg commit path for pixel capture and resize. */
+	toplevel_handle_commit(listener, data);
+}
+
+static void
+layer_handle_destroy(struct wl_listener *listener, void *data)
+{
+	struct swd_surface	*ss;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, destroy);
+
+	if (ss->mapped) {
+		if (send_surface_destroy(ss) != 0)
+			wlr_log(WLR_ERROR, "bus send destroy failed for "
+			    "layer surface %llu",
+			    (unsigned long long)ss->surface_id);
+	}
+
+	wl_list_remove(&ss->map.link);
+	wl_list_remove(&ss->unmap.link);
+	wl_list_remove(&ss->commit.link);
+	wl_list_remove(&ss->destroy.link);
+	wl_list_remove(&ss->link);
+
+	if (ss->scene_tree != NULL)
+		wlr_scene_node_destroy(&ss->scene_tree->node);
+
+	wlr_log(WLR_INFO, "layer surface %llu destroyed",
+	    (unsigned long long)ss->surface_id);
+
+	free(ss);
+}
+
+static void
+new_layer_surface_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_layer_surface_v1	*ls = data;
+	struct swd_surface		*ss;
+
+	(void)listener;
+
+	/* Assign the headless output if the client didn't specify one. */
+	if (ls->output == NULL)
+		ls->output = headless_output;
+
+	ss = calloc(1, sizeof(*ss));
+	if (ss == NULL) {
+		wlr_log(WLR_ERROR, "calloc layer swd_surface failed");
+		wlr_layer_surface_v1_destroy(ls);
+		return;
+	}
+
+	ss->surface_id = next_surface_id++;
+	if (next_surface_id == 0)
+		next_surface_id = 1;
+	ss->type = SWD_SURFACE_LAYER;
+	ss->layer_surface = ls;
+
+	ss->map.notify = toplevel_handle_map;
+	wl_signal_add(&ls->surface->events.map, &ss->map);
+
+	ss->unmap.notify = toplevel_handle_unmap;
+	wl_signal_add(&ls->surface->events.unmap, &ss->unmap);
+
+	ss->commit.notify = layer_handle_commit;
+	wl_signal_add(&ls->surface->events.commit, &ss->commit);
+
+	ss->destroy.notify = layer_handle_destroy;
+	wl_signal_add(&ls->events.destroy, &ss->destroy);
+
+	wl_list_insert(&surfaces, &ss->link);
+
+	wlr_log(WLR_INFO, "new layer surface, assigned surface id %llu "
+	    "(layer=%d kb_interactive=%d)",
+	    (unsigned long long)ss->surface_id,
+	    ls->pending.layer,
+	    ls->pending.keyboard_interactive);
 }
 
 /* --- bus input handling --------------------------------------------------- */
@@ -698,12 +1048,31 @@ bus_handle_enter(struct bus_msg *msg)
 	struct swd_surface		*ss;
 	struct wlr_surface		*surface;
 	struct wlr_keyboard_modifiers	 mods;
+	struct xkb_state		*fresh;
 
 	ss = surface_find(msg->u.enter_leave.surface_id);
 	if (ss == NULL || !ss->mapped)
 		return;
 
-	surface = ss->toplevel->base->surface;
+	surface = swd_get_wlr_surface(ss);
+	if (surface == NULL)
+		return;
+
+	/*
+	 * Reset the XKB state machine.  The compositor tracks
+	 * which keys are pressed/released and forwards them over
+	 * the bus, but a focus change can race with key events:
+	 * a key-down might reach us just before a surface destroy,
+	 * and the corresponding key-up goes to the compositor's
+	 * local seat instead.  That leaves our xkb_state with a
+	 * permanently stuck modifier.  Fresh state on every ENTER
+	 * guarantees no stale keys bleed across focus changes.
+	 */
+	fresh = xkb_state_new(bus_keyboard.keymap);
+	if (fresh != NULL) {
+		xkb_state_unref(bus_keyboard.xkb_state);
+		bus_keyboard.xkb_state = fresh;
+	}
 
 	memset(&mods, 0, sizeof(mods));
 	wlr_seat_keyboard_notify_enter(seat, surface, NULL, 0, &mods);
@@ -757,10 +1126,527 @@ bus_handle_configure(struct bus_msg *msg)
 	    h > BUS_SURFACE_MAX_DIM)
 		return;
 
-	wlr_log(WLR_INFO, "surface %llu configure %ux%u",
-	    (unsigned long long)ss->surface_id, w, h);
+	wlr_log(WLR_INFO, "surface %llu configure %ux%u states=0x%llx",
+	    (unsigned long long)ss->surface_id, w, h,
+	    (unsigned long long)msg->u.surface_configure.states);
+
+	/*
+	 * Grow the headless output to match the host screen.
+	 * Clients (wmenu, etc.) size buffer pools from the output
+	 * dimensions; a configure wider than the output causes them
+	 * to write past their pool and crash.  Resizing the output
+	 * first also means future layer surface initial configures
+	 * use the correct width from the start.
+	 */
+	if (headless_output != NULL &&
+	    ((uint32_t)headless_output->width < w ||
+	     (uint32_t)headless_output->height < h)) {
+		struct wlr_output_state	ostate;
+		int			ow, oh;
+
+		ow = (int)w > headless_output->width ?
+		    (int)w : headless_output->width;
+		oh = (int)h > headless_output->height ?
+		    (int)h : headless_output->height;
+
+		wlr_output_state_init(&ostate);
+		wlr_output_state_set_custom_mode(&ostate, ow, oh, 60000);
+		if (!wlr_output_commit_state(headless_output, &ostate)) {
+			wlr_log(WLR_ERROR, "headless output resize "
+			    "failed, skipping configure");
+			wlr_output_state_finish(&ostate);
+			return;
+		}
+		wlr_log(WLR_INFO, "headless output resized to %dx%d",
+		    ow, oh);
+		wlr_output_state_finish(&ostate);
+	}
+
+	if (ss->type == SWD_SURFACE_LAYER) {
+		wlr_layer_surface_v1_configure(ss->layer_surface, w, h);
+		return;
+	}
+
+	/*
+	 * These calls tail-call wlr_xdg_surface_schedule_configure()
+	 * which asserts that the surface is initialized.  A configure
+	 * can arrive between initial_commit and map — guard against it.
+	 */
+	if (!ss->toplevel->base->initialized)
+		return;
+
+	/*
+	 * Apply state flags before size.  CSD clients (GTK, Qt) use
+	 * the fullscreen/maximized state to decide whether to draw
+	 * window decorations.  Without these, fullscreened CSD apps
+	 * keep their title bar and clip the content area.
+	 */
+	wlr_xdg_toplevel_set_fullscreen(ss->toplevel,
+	    (msg->u.surface_configure.states & BUS_STATE_FULLSCREEN) != 0);
+	wlr_xdg_toplevel_set_maximized(ss->toplevel,
+	    (msg->u.surface_configure.states & BUS_STATE_MAXIMIZED) != 0);
+	wlr_xdg_toplevel_set_activated(ss->toplevel,
+	    (msg->u.surface_configure.states & BUS_STATE_ACTIVATED) != 0);
 
 	wlr_xdg_toplevel_set_size(ss->toplevel, w, h);
+}
+
+/*
+ * Find a spawn_track slot for a given PID.
+ * Returns NULL if not tracked (normal for children we didn't pipe).
+ */
+static struct spawn_track *
+spawn_track_find(pid_t pid)
+{
+	int	i;
+
+	for (i = 0; i < spawn_count; i++) {
+		if (spawn_table[i].pid == pid)
+			return (&spawn_table[i]);
+	}
+	return (NULL);
+}
+
+/*
+ * Remove a spawn_track entry, closing its fd and event source.
+ * Called from spawn_output_handler when the pipe gets HANGUP
+ * (all writers — including grandchildren — have exited).
+ */
+static int	spawn_output_handler(int, uint32_t, void *);
+
+static void
+spawn_track_remove(struct spawn_track *st)
+{
+	char			*p, *nl;
+	int			 last;
+
+	/* Drain any remaining data before closing. */
+	for (;;) {
+		ssize_t	n;
+
+		n = read(st->fd, st->buf + st->buflen,
+		    sizeof(st->buf) - st->buflen - 1);
+		if (n <= 0)
+			break;
+		st->buflen += n;
+	}
+
+	/* Flush remaining lines. */
+	if (st->buflen > 0) {
+		st->buf[st->buflen] = '\0';
+		p = st->buf;
+		while ((nl = strchr(p, '\n')) != NULL) {
+			*nl = '\0';
+			wlr_log(WLR_INFO, "[%s:%d] %s", st->cmd,
+			    (int)st->pid, p);
+			p = nl + 1;
+		}
+		/* Partial last line (no trailing newline). */
+		if (*p != '\0')
+			wlr_log(WLR_INFO, "[%s:%d] %s", st->cmd,
+			    (int)st->pid, p);
+	}
+
+	if (st->source != NULL)
+		wl_event_source_remove(st->source);
+	close(st->fd);
+
+	/*
+	 * Swap with last entry.  The swapped-in entry's event source
+	 * has a data pointer to the old slot (&spawn_table[last]).
+	 * Re-register so the callback gets the correct address.
+	 */
+	last = spawn_count - 1;
+	if (st != &spawn_table[last]) {
+		*st = spawn_table[last];
+		if (st->source != NULL) {
+			wl_event_source_remove(st->source);
+			st->source = wl_event_loop_add_fd(event_loop,
+			    st->fd, WL_EVENT_READABLE,
+			    spawn_output_handler, st);
+			if (st->source == NULL) {
+				wlr_log(WLR_ERROR,
+				    "spawn: re-register log fd failed");
+				close(st->fd);
+				st->fd = -1;
+			}
+		}
+	}
+	spawn_count--;
+}
+
+/*
+ * Event loop callback: spawned app wrote to stdout/stderr.
+ * Buffer data and log complete lines.
+ */
+static int
+spawn_output_handler(int fd, uint32_t mask, void *data)
+{
+	struct spawn_track	*st = data;
+	ssize_t			 n;
+	char			*p, *nl;
+
+	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
+		/*
+		 * All writers closed the pipe — the spawned process and
+		 * any grandchildren (e.g., programs launched by wmenu-run)
+		 * have exited.  Drain remaining data and clean up.
+		 */
+		spawn_track_remove(st);
+		return (0);
+	}
+
+	n = read(fd, st->buf + st->buflen,
+	    sizeof(st->buf) - st->buflen - 1);
+	if (n <= 0)
+		return (0);
+
+	st->buflen += n;
+	st->buf[st->buflen] = '\0';
+
+	/* Log complete lines. */
+	p = st->buf;
+	while ((nl = strchr(p, '\n')) != NULL) {
+		*nl = '\0';
+		wlr_log(WLR_INFO, "[%s:%d] %s", st->cmd, (int)st->pid, p);
+		p = nl + 1;
+	}
+
+	/* Shift leftover partial line to front of buffer. */
+	if (p != st->buf) {
+		st->buflen = strlen(p);
+		memmove(st->buf, p, st->buflen);
+	}
+
+	/* If buffer full with no newlines, flush and reset. */
+	if (st->buflen >= sizeof(st->buf) - 2) {
+		st->buf[st->buflen] = '\0';
+		wlr_log(WLR_INFO, "[%s:%d] %s", st->cmd, (int)st->pid,
+		    st->buf);
+		st->buflen = 0;
+	}
+
+	return (0);
+}
+
+/*
+ * Build an envp array for spawned children.
+ *
+ * Security: use an allowlist — only safe variables from scrotwmd's
+ * environ are copied.  Loader injection vectors (LD_PRELOAD,
+ * LD_LIBRARY_PATH, LD_AUDIT, etc.) are blocked.  The user controls
+ * additional variables via session_env[] in the config, which arrive
+ * through cfg->envp[] and are already in scrotwmd's environ.
+ *
+ * Forced overrides:
+ *   WAYLAND_DISPLAY  — the socket name only scrotwmd knows
+ *   XDG_RUNTIME_DIR  — /tmp inside the container
+ */
+#define SPAWN_ENV_MAX	64
+
+/*
+ * Allowlist of environment variable prefixes that are safe to pass
+ * into a contained process.  Anything not on this list is dropped.
+ *
+ * SECURITY: use exact name= matches, not bare prefixes.  A prefix
+ * like "GTK_" would admit GTK_MODULES= which loads arbitrary .so
+ * files — functionally equivalent to LD_PRELOAD.  Same for
+ * QT_PLUGIN_PATH=, GDK_PIXBUF_MODULE_FILE=, MESA_LOADER_DRIVER_OVERRIDE=,
+ * LIBGL_DRIVERS_PATH=, etc.
+ */
+static const char *env_allowlist[] = {
+	"PATH=",
+	"HOME=",
+	"USER=",
+	"SHELL=",
+	"LANG=",
+	"LANGUAGE=",
+	"LC_",		/* LC_ALL, LC_CTYPE, etc. */
+	"TERM=",
+	"DISPLAY=",	/* for XWayland */
+	"DBUS_SESSION_BUS_ADDRESS=",
+	/* GPU debug/override (safe — control output, not loading). */
+	"MESA_DEBUG=",
+	"MESA_NO_ERROR=",
+	"MESA_GL_VERSION_OVERRIDE=",
+	"MESA_GLSL_VERSION_OVERRIDE=",
+	"LIBGL_ALWAYS_SOFTWARE=",
+	"LIBGL_ALWAYS_INDIRECT=",
+	/* Toolkit — specific safe variables only (not GTK_MODULES etc.). */
+	"GDK_BACKEND=",
+	"GDK_SCALE=",
+	"GDK_DPI_SCALE=",
+	"QT_QPA_PLATFORM=",
+	"QT_SCALE_FACTOR=",
+	"QT_SCREEN_SCALE_FACTORS=",
+	"QT_AUTO_SCREEN_SCALE_FACTOR=",
+	"GTK_THEME=",
+	"GTK_IM_MODULE=",
+	"NO_AT_BRIDGE=",
+	NULL,
+};
+
+static int
+env_allowed(const char *var)
+{
+	const char	**p;
+
+	for (p = env_allowlist; *p != NULL; p++) {
+		if (strncmp(var, *p, strlen(*p)) == 0)
+			return (1);
+	}
+	return (0);
+}
+
+static int
+spawn_build_envp(char **out, int max)
+{
+	extern char		**environ;
+	char			 wlbuf[PATH_MAX];
+	struct passwd		*pw;
+	int			 ei, i;
+	int			 have_home, have_user;
+
+	ei = 0;
+	have_home = have_user = 0;
+
+	/*
+	 * WAYLAND_DISPLAY: always set from auto-detected socket.
+	 * This is the one thing only scrotwmd knows.
+	 */
+	snprintf(wlbuf, sizeof(wlbuf), "WAYLAND_DISPLAY=%s",
+	    wayland_socket_name);
+	out[ei] = strdup(wlbuf);
+	if (out[ei] == NULL) {
+		out[0] = NULL;
+		return (0);
+	}
+	ei++;
+
+	/*
+	 * Copy allowlisted variables from scrotwmd's environ.
+	 * Skip WAYLAND_DISPLAY and XDG_RUNTIME_DIR (we override them).
+	 */
+	if (environ != NULL) {
+		for (i = 0; environ[i] != NULL && ei < max - 4; i++) {
+			if (strncmp(environ[i], "WAYLAND_DISPLAY=", 16) == 0)
+				continue;
+			if (strncmp(environ[i], "XDG_RUNTIME_DIR=", 17) == 0)
+				continue;
+			if (!env_allowed(environ[i]))
+				continue;
+			if (strncmp(environ[i], "HOME=", 5) == 0)
+				have_home = 1;
+			if (strncmp(environ[i], "USER=", 5) == 0)
+				have_user = 1;
+			out[ei++] = environ[i];
+		}
+	}
+
+	/*
+	 * XDG_RUNTIME_DIR: use scrotwmd's own value so spawned
+	 * processes can find the Wayland socket.  The container
+	 * launcher sets this to /tmp; fall back to /tmp if unset.
+	 */
+	{
+		const char	*xrd;
+		char		 xrdbuf[PATH_MAX];
+
+		xrd = getenv("XDG_RUNTIME_DIR");
+		if (xrd != NULL) {
+			snprintf(xrdbuf, sizeof(xrdbuf),
+			    "XDG_RUNTIME_DIR=%s", xrd);
+			out[ei] = strdup(xrdbuf);
+			if (out[ei] != NULL)
+				ei++;
+		} else {
+			out[ei++] = (char *)"XDG_RUNTIME_DIR=/tmp";
+		}
+	}
+
+	/*
+	 * HOME and USER: add from getpwuid if not in environ.
+	 * The user can override via session_env in the config.
+	 */
+	if (!have_home || !have_user) {
+		pw = getpwuid(getuid());
+		if (pw != NULL) {
+			if (!have_home && pw->pw_dir != NULL) {
+				char	buf[256];
+				char	*s;
+				snprintf(buf, sizeof(buf),
+				    "HOME=%s", pw->pw_dir);
+				s = strdup(buf);
+				if (s != NULL)
+					out[ei++] = s;
+			}
+			if (!have_user && pw->pw_name != NULL) {
+				char	buf[128];
+				char	*s;
+				snprintf(buf, sizeof(buf),
+				    "USER=%s", pw->pw_name);
+				s = strdup(buf);
+				if (s != NULL)
+					out[ei++] = s;
+			}
+		}
+	}
+
+	out[ei] = NULL;
+	return (ei);
+}
+
+static void
+bus_handle_spawn(struct bus_msg *msg)
+{
+	struct spawn_track	*st;
+	const char		*cmd;
+	pid_t			 pid;
+	int			 logpipe[2];
+
+	/*
+	 * Command is a NUL-terminated string packed into uint64_t slots.
+	 * Validate the NUL terminator is present within bounds.
+	 */
+	cmd = (const char *)msg->u.spawn.cmd;
+	if (memchr(cmd, '\0', BUS_SPAWN_CMD_MAX) == NULL) {
+		wlr_log(WLR_ERROR, "spawn: command not NUL-terminated");
+		return;
+	}
+	if (cmd[0] == '\0') {
+		wlr_log(WLR_ERROR, "spawn: empty command");
+		return;
+	}
+
+	wlr_log(WLR_INFO, "spawn: %s", cmd);
+
+	/*
+	 * Create pipe for capturing child stdout+stderr.
+	 * If the table is full or pipe fails, spawn without capture.
+	 */
+	logpipe[0] = logpipe[1] = -1;
+	if (spawn_count < SPAWN_TRACK_MAX) {
+		if (pipe2(logpipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+			wlr_log(WLR_ERROR, "spawn: pipe: %s",
+			    strerror(errno));
+			logpipe[0] = logpipe[1] = -1;
+		}
+	} else {
+		wlr_log(WLR_ERROR,
+		    "spawn: tracking table full (%d), output not captured",
+		    SPAWN_TRACK_MAX);
+	}
+
+	pid = fork();
+	if (pid < 0) {
+		wlr_log(WLR_ERROR, "spawn: fork: %s", strerror(errno));
+		if (logpipe[0] >= 0) {
+			close(logpipe[0]);
+			close(logpipe[1]);
+		}
+		return;
+	}
+	if (pid == 0) {
+		char		*argv[4];
+		char		*envp[SPAWN_ENV_MAX];
+		const char	*shell;
+		sigset_t	 set;
+
+		(void)setsid();
+
+		sigemptyset(&set);
+		(void)sigprocmask(SIG_SETMASK, &set, NULL);
+
+		/* Redirect stdout+stderr to log pipe if available. */
+		if (logpipe[1] >= 0) {
+			(void)close(logpipe[0]);
+			/* Clear O_NONBLOCK — child expects blocking I/O. */
+			(void)fcntl(logpipe[1], F_SETFL,
+			    fcntl(logpipe[1], F_GETFL) & ~O_NONBLOCK);
+			(void)dup2(logpipe[1], STDOUT_FILENO);
+			(void)dup2(logpipe[1], STDERR_FILENO);
+			(void)close(logpipe[1]);
+		}
+
+		closefrom(STDERR_FILENO + 1);
+
+		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
+			_exit(1);
+
+		spawn_build_envp(envp, SPAWN_ENV_MAX);
+
+		/*
+		 * Hard-code /bin/sh.  SHELL from environ may point
+		 * to a binary that doesn't exist in the container
+		 * rootfs, or to a path an attacker controls via
+		 * session_env.  The compositor controls which program
+		 * to run via spawn_custom config.
+		 */
+		shell = "/bin/sh";
+
+		argv[0] = (char *)shell;
+		argv[1] = (char *)"-c";
+		argv[2] = (char *)cmd;
+		argv[3] = NULL;
+
+		wlr_log(WLR_INFO, "spawn: child exec: %s -c '%s'",
+		    shell, cmd);
+
+		execve(shell, argv, envp);
+		_exit(127);
+	}
+
+	/* Parent: track child for output capture. */
+	wlr_log(WLR_INFO, "spawn: child pid %d: %s", (int)pid, cmd);
+	if (logpipe[1] >= 0)
+		close(logpipe[1]);
+
+	if (logpipe[0] >= 0) {
+		st = &spawn_table[spawn_count++];
+		memset(st, 0, sizeof(*st));
+		st->pid = pid;
+		st->fd = logpipe[0];
+		/* Truncate command for log labels (intentional). */
+		strlcpy(st->cmd, cmd, sizeof(st->cmd));
+		st->source = wl_event_loop_add_fd(event_loop, logpipe[0],
+		    WL_EVENT_READABLE, spawn_output_handler, st);
+		if (st->source == NULL) {
+			wlr_log(WLR_ERROR,
+			    "spawn: failed to add log fd to event loop");
+			close(logpipe[0]);
+			spawn_count--;
+		}
+	}
+}
+
+static void
+bus_handle_close(struct bus_msg *msg)
+{
+	struct swd_surface	*ss;
+	uint64_t		 id;
+
+	id = msg->u.surface_close.surface_id;
+	ss = surface_find(id);
+	if (ss == NULL) {
+		wlr_log(WLR_INFO, "SURFACE_CLOSE: unknown surface %llu",
+		    (unsigned long long)id);
+		return;
+	}
+
+	if (!ss->mapped) {
+		wlr_log(WLR_INFO, "SURFACE_CLOSE: surface %llu not mapped",
+		    (unsigned long long)id);
+		return;
+	}
+
+	wlr_log(WLR_INFO, "SURFACE_CLOSE: closing surface %llu",
+	    (unsigned long long)id);
+
+	if (ss->type == SWD_SURFACE_LAYER)
+		/* Sends zwlr_layer_surface_v1.closed to client. */
+		wlr_layer_surface_v1_destroy(ss->layer_surface);
+	else if (ss->toplevel != NULL)
+		wlr_xdg_toplevel_send_close(ss->toplevel);
 }
 
 static void
@@ -802,6 +1688,12 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_SURFACE_CONFIGURE:
 		bus_handle_configure(msg);
+		break;
+	case BUS_MSG_SURFACE_CLOSE:
+		bus_handle_close(msg);
+		break;
+	case BUS_MSG_SPAWN:
+		bus_handle_spawn(msg);
 		break;
 	case BUS_MSG_SHUTDOWN:
 		bus_handle_shutdown();
@@ -962,6 +1854,60 @@ setup_bus_keyboard(void)
 /* --- signal handling ----------------------------------------------------- */
 
 static int
+sigchld_handler(int signum, void *data)
+{
+	pid_t	pid;
+	int	status;
+
+	(void)signum;
+	(void)data;
+
+	/*
+	 * Reap all finished children.  Log exit status so spawned app
+	 * failures are visible in scrotwmd's stderr — without this,
+	 * crashed browsers, terminals, etc. are silent zombies.
+	 */
+	for (;;) {
+		struct spawn_track	*st;
+		const char		*name;
+
+		pid = waitpid(-1, &status, WNOHANG);
+		if (pid <= 0)
+			break;
+
+		st = spawn_track_find(pid);
+		name = (st != NULL) ? st->cmd : "unknown";
+
+		if (WIFEXITED(status)) {
+			if (WEXITSTATUS(status) != 0)
+				wlr_log(WLR_ERROR,
+				    "child %d (%s) exited with status %d",
+				    (int)pid, name, WEXITSTATUS(status));
+			else
+				wlr_log(WLR_INFO,
+				    "child %d (%s) exited normally",
+				    (int)pid, name);
+		} else if (WIFSIGNALED(status)) {
+			wlr_log(WLR_ERROR,
+			    "child %d (%s) killed by signal %d%s",
+			    (int)pid, name, WTERMSIG(status),
+			    WCOREDUMP(status) ? " (core dumped)" : "");
+		}
+
+		/*
+		 * Don't close the pipe here — grandchildren (e.g.,
+		 * programs launched by wmenu-run) may still hold the
+		 * write end.  Closing the read end would SIGPIPE them.
+		 * Clear the PID so the slot won't match future children;
+		 * pipe HANGUP handles the actual cleanup.
+		 */
+		if (st != NULL)
+			st->pid = -1;
+	}
+	return (0);
+}
+
+static int
 sig_handler(int signum, void *data)
 {
 	wlr_log(WLR_INFO, "signal %d received, shutting down", signum);
@@ -1035,7 +1981,6 @@ usage(void)
 int
 main(int argc, char *argv[])
 {
-	struct wl_event_loop	*event_loop;
 	const char		*sock_path = DEFAULT_SOCK_PATH;
 	const char		*wl_socket;
 	char			*endptr;
@@ -1131,6 +2076,9 @@ main(int argc, char *argv[])
 	if (wl_event_loop_add_signal(event_loop, SIGTERM,
 	    sig_handler, NULL) == NULL)
 		errx(1, "wl_event_loop_add_signal SIGTERM failed");
+	if (wl_event_loop_add_signal(event_loop, SIGCHLD,
+	    sigchld_handler, NULL) == NULL)
+		errx(1, "wl_event_loop_add_signal SIGCHLD failed");
 
 	/* Headless backend (no DRM, no session). */
 	wl_backend = wlr_headless_backend_create(event_loop);
@@ -1168,6 +2116,17 @@ main(int argc, char *argv[])
 	new_popup_listener.notify = new_popup_handler;
 	wl_signal_add(&xdg_shell->events.new_popup, &new_popup_listener);
 
+	/* Layer shell (wmenu, notifications, overlays). */
+	layer_shell = wlr_layer_shell_v1_create(wl_dpy, 4);
+	if (layer_shell == NULL)
+		errx(1, "wlr_layer_shell_v1_create failed");
+	new_layer_surface_listener.notify = new_layer_surface_handler;
+	wl_signal_add(&layer_shell->events.new_surface,
+	    &new_layer_surface_listener);
+
+	/* XDG activation (required by wmenu-run to fork+exec). */
+	wlr_xdg_activation_v1_create(wl_dpy);
+
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");
 
@@ -1193,11 +2152,12 @@ main(int argc, char *argv[])
 	/* Create headless output (triggers new_output_handler). */
 	wlr_headless_add_output(wl_backend, DEFAULT_WIDTH, DEFAULT_HEIGHT);
 
+	/* Wayland server socket for local clients. */
 	wl_socket = wl_display_add_socket_auto(wl_dpy);
 	if (wl_socket == NULL)
 		errx(1, "wl_display_add_socket_auto failed");
-	setenv("WAYLAND_DISPLAY", wl_socket, 1);
-	wlr_log(WLR_INFO, "wayland socket: %s", wl_socket);
+	wayland_socket_name = wl_socket;
+	wlr_log(WLR_INFO, "wayland socket: %s", wayland_socket_name);
 
 	/*
 	 * Enter event loop.  Wayland client events and bus messages
@@ -1221,6 +2181,7 @@ main(int argc, char *argv[])
 	 */
 	wl_list_remove(&new_toplevel_listener.link);
 	wl_list_remove(&new_popup_listener.link);
+	wl_list_remove(&new_layer_surface_listener.link);
 	wl_list_remove(&new_output_listener.link);
 	if (headless_output != NULL) {
 		wl_list_remove(&output_frame_listener.link);

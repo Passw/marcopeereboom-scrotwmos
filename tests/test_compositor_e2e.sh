@@ -25,7 +25,7 @@ WM_PID=""
 CLIENT_PID=""
 
 # Scratch dir for test artifacts.
-TMPDIR=$(mktemp -d)
+WORKDIR=$(mktemp -d)
 
 cleanup() {
 	if [ -n "$CLIENT_PID" ]; then
@@ -36,7 +36,7 @@ cleanup() {
 		kill "$WM_PID" 2>/dev/null || true
 		wait "$WM_PID" 2>/dev/null || true
 	fi
-	rm -rf "$TMPDIR"
+	rm -rf "$WORKDIR"
 }
 trap cleanup EXIT INT TERM
 
@@ -51,7 +51,7 @@ fail() {
 	TOTAL=$((TOTAL + 1))
 	printf "  FAIL: %s\n" "$1"
 	printf "  --- compositor log (last 30 lines) ---\n"
-	tail -30 "$TMPDIR/wm.log" 2>/dev/null || true
+	tail -30 "$WORKDIR/wm.log" 2>/dev/null || true
 	printf "  --- end log ---\n"
 }
 
@@ -88,7 +88,7 @@ done
 # ── Start compositor with session config ────────────────────────────
 
 # Write config that defines a session using driver-none + scrotwmd.
-cat > "$TMPDIR/swm.conf" <<EOF
+cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
 border_width		= 1
 workspace_limit		= 4
@@ -107,8 +107,8 @@ echo ""
 
 WLR_BACKENDS=headless \
 WLR_RENDERER=pixman \
-XDG_RUNTIME_DIR="$TMPDIR" \
-"$SWM_WL" -f "$TMPDIR/swm.conf" > "$TMPDIR/wm.stdout" 2>"$TMPDIR/wm.log" &
+XDG_RUNTIME_DIR="$WORKDIR" \
+"$SWM_WL" -f "$WORKDIR/swm.conf" > "$WORKDIR/wm.stdout" 2>"$WORKDIR/wm.log" &
 WM_PID=$!
 
 # Wait for compositor's wayland socket.
@@ -118,17 +118,17 @@ while [ -z "$WL_SOCKET" ]; do
 	_tries=$((_tries + 1))
 	if [ "$_tries" -gt 50 ]; then
 		echo "ERROR: compositor failed to start (no socket after 5s)"
-		cat "$TMPDIR/wm.log"
+		cat "$WORKDIR/wm.log"
 		exit 1
 	fi
 	if ! kill -0 "$WM_PID" 2>/dev/null; then
 		echo "ERROR: compositor exited early"
-		cat "$TMPDIR/wm.log"
+		cat "$WORKDIR/wm.log"
 		exit 1
 	fi
-	WL_SOCKET=$(grep "Running on Wayland display" "$TMPDIR/wm.log" 2>/dev/null \
+	WL_SOCKET=$(grep "Running on Wayland display" "$WORKDIR/wm.log" 2>/dev/null \
 	    | sed 's/.*Running on Wayland display //' | tr -d '\n' || true)
-	if [ -n "$WL_SOCKET" ] && [ -S "$TMPDIR/$WL_SOCKET" ]; then
+	if [ -n "$WL_SOCKET" ] && [ -S "$WORKDIR/$WL_SOCKET" ]; then
 		break
 	fi
 	WL_SOCKET=""
@@ -143,7 +143,7 @@ echo ""
 echo "--- test 1: scrotwmd session launches ---"
 
 # The compositor should launch scrotwmd on startup and log the handshake.
-if wait_for_log "$TMPDIR/wm.log" "session test: launched" 80; then
+if wait_for_log "$WORKDIR/wm.log" "session test: launched" 80; then
 	pass "scrotwmd session launched"
 else
 	fail "scrotwmd session did not launch (no 'session test: launched' in log)"
@@ -152,7 +152,7 @@ else
 fi
 
 # scrotwmd should create its wayland socket.
-if wait_for_log "$TMPDIR/wm.log" "wayland socket:" 30; then
+if wait_for_log "$WORKDIR/wm.log" "wayland socket:" 30; then
 	pass "scrotwmd created wayland socket"
 else
 	fail "scrotwmd did not create wayland socket"
@@ -161,14 +161,14 @@ else
 fi
 
 # Find scrotwmd's wayland socket name from its log line.
-SWD_SOCKET=$(grep "wayland socket:" "$TMPDIR/wm.log" \
+SWD_SOCKET=$(grep "wayland socket:" "$WORKDIR/wm.log" \
     | sed 's/.*wayland socket: //' | tr -d '\n')
 echo "scrotwmd socket: $SWD_SOCKET"
 
-if [ -S "$TMPDIR/$SWD_SOCKET" ]; then
+if [ -S "$WORKDIR/$SWD_SOCKET" ]; then
 	pass "scrotwmd socket file exists"
 else
-	fail "scrotwmd socket file not found at $TMPDIR/$SWD_SOCKET"
+	fail "scrotwmd socket file not found at $WORKDIR/$SWD_SOCKET"
 	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
 	exit 1
 fi
@@ -179,18 +179,19 @@ echo ""
 echo "--- test 2: client surface through full pipeline ---"
 
 # Launch test client connected to scrotwmd's wayland.
+env -u DISPLAY \
 WAYLAND_DISPLAY="$SWD_SOCKET" \
-XDG_RUNTIME_DIR="$TMPDIR" \
-"$TEST_CLIENT" -t "e2e-test" -d 10000 > "$TMPDIR/client.out" 2>"$TMPDIR/client.err" &
+XDG_RUNTIME_DIR="$WORKDIR" \
+"$TEST_CLIENT" -t "e2e-test" -d 10000 > "$WORKDIR/client.out" 2>"$WORKDIR/client.err" &
 CLIENT_PID=$!
 
 # Wait for the compositor to log that it received the surface via bus.
-if wait_for_log "$TMPDIR/wm.log" "session test: surface.*created" 80; then
+if wait_for_log "$WORKDIR/wm.log" "session test: surface.*created" 80; then
 	pass "compositor received bus surface"
 else
 	fail "compositor did not receive bus surface"
 	echo "client stderr:"
-	cat "$TMPDIR/client.err" 2>/dev/null || true
+	cat "$WORKDIR/client.err" 2>/dev/null || true
 	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
 	exit 1
 fi
@@ -198,7 +199,7 @@ fi
 # The client should get a CONFIGURED event back through the full pipeline:
 # compositor tiles → (future: resize msg) → scrotwmd configures client
 # For now, check that scrotwmd reports the surface mapped.
-if wait_for_log "$TMPDIR/wm.log" "surface.*mapped" 30; then
+if wait_for_log "$WORKDIR/wm.log" "surface.*mapped" 30; then
 	pass "scrotwmd mapped client surface"
 else
 	fail "scrotwmd did not map client surface"
@@ -221,7 +222,7 @@ CLIENT_PID=""
 
 # scrotwmd should report surface destroyed; compositor should clean up.
 # Allow time for: client exit → scrotwmd unmap → bus SURFACE_DESTROY → compositor log.
-if wait_for_log "$TMPDIR/wm.log" "surface.*destroy|surface.*unmapped" 50; then
+if wait_for_log "$WORKDIR/wm.log" "surface.*destroy|surface.*unmapped" 50; then
 	pass "surface cleaned up on client exit"
 else
 	fail "no surface cleanup logged after client exit"

@@ -161,6 +161,87 @@ binding_cmp(struct swm_binding *bp1, struct swm_binding *bp2)
 
 RB_GENERATE(swm_binding_tree, swm_binding, entry, binding_cmp);
 
+/*
+ * Classify a binding action as WM-structural or window-specific.
+ *
+ * WM-structural actions (focus navigation, workspace switching, layout
+ * changes, spawning, quit/restart, bar, search, debug) must always be
+ * handled by the compositor — even when focus is on a bus session window.
+ *
+ * Window-specific actions (kill, close, resize, move, swap, float,
+ * iconify, fullscreen, maximize, raise) act on the focused window and
+ * must be forwarded to the bus session so the app gets those keys.
+ *
+ * Returns 1 if the action is WM-structural, 0 if window-specific.
+ */
+int
+binding_action_is_structural(enum swm_actionid action)
+{
+	switch (action) {
+	case FN_FOCUS_NEXT:
+	case FN_FOCUS_PREV:
+	case FN_FOCUS_MAIN:
+	case FN_FOCUS_PRIOR:
+	case FN_FOCUS_URGENT:
+	case FN_FOCUS_FREE:
+	case FN_WS_N:
+	case FN_WS_NEXT:
+	case FN_WS_PREV:
+	case FN_WS_NEXT_ALL:
+	case FN_WS_PREV_ALL:
+	case FN_WS_NEXT_MOVE:
+	case FN_WS_PREV_MOVE:
+	case FN_WS_PRIOR:
+	case FN_WS_EMPTY:
+	case FN_WS_EMPTY_MOVE:
+	case FN_MVWS_N:
+	case FN_SPAWN_CUSTOM:
+	case FN_QUIT:
+	case FN_RESTART:
+	case FN_RESTART_OF_DAY:
+	case FN_RELOAD:
+	case FN_BAR_TOGGLE:
+	case FN_BAR_TOGGLE_WS:
+	case FN_CYCLE_LAYOUT:
+	case FN_LAYOUT_VERTICAL:
+	case FN_LAYOUT_HORIZONTAL:
+	case FN_LAYOUT_MAX:
+	case FN_LAYOUT_FLOATING:
+	case FN_PRIOR_LAYOUT:
+	case FN_FLIP_LAYOUT:
+	case FN_CENTER_LAYOUT:
+	case FN_MASTER_GROW:
+	case FN_MASTER_SHRINK:
+	case FN_MASTER_ADD:
+	case FN_MASTER_DEL:
+	case FN_STACK_INC:
+	case FN_STACK_DEC:
+	case FN_STACK_BALANCE:
+	case FN_STACK_RESET:
+	case FN_RG_N:
+	case FN_RG_NEXT:
+	case FN_RG_PREV:
+	case FN_RG_MOVE_NEXT:
+	case FN_RG_MOVE_PREV:
+	case FN_SCREEN_NEXT:
+	case FN_SCREEN_PREV:
+	case FN_MVRG_N:
+	case KF_MVRG_NEXT:
+	case KF_MVRG_PREV:
+	case FN_SEARCH_WIN:
+	case FN_SEARCH_WORKSPACE:
+	case FN_NAME_WORKSPACE:
+	case FN_UNICONIFY:
+	case FN_UNICONIFY_QUICK:
+	case FN_VERSION:
+	case FN_DEBUG_TOGGLE:
+	case FN_DUMPWINS:
+		return (1);
+	default:
+		return (0);
+	}
+}
+
 struct swm_binding *
 binding_lookup(uint16_t mod, enum swm_binding_type type, uint32_t val)
 {

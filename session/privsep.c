@@ -37,8 +37,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +64,9 @@ struct monitor_session {
 };
 
 int				privsep_monitor_fd = -1;
+#ifndef NDEBUG
+int				privsep_allow_host_rootfs;
+#endif
 
 /*
  * Compositor identity — saved before fork, used by the monitor
@@ -263,9 +269,17 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 			return (-1);
 		}
 		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0') {
-			(void)snprintf(errbuf, errlen,
-			    "rootfs must not be host root");
-			return (-1);
+#ifndef NDEBUG
+			if (!privsep_allow_host_rootfs) {
+#endif
+				(void)snprintf(errbuf, errlen,
+				    "rootfs must not be host root");
+				return (-1);
+#ifndef NDEBUG
+			}
+			warnx("privsep: allowing rootfs=/ "
+			    "(--rootfsislash-is-ok-with-me)");
+#endif
 		}
 		if (path_has_dotdot(cfg->rootfs)) {
 			(void)snprintf(errbuf, errlen,
@@ -797,10 +811,11 @@ monitor_loop(int ctl_fd)
 int
 privsep_init(void)
 {
-	uid_t	ruid, euid;
-	gid_t	rgid;
-	int	sv[2];
-	pid_t	pid;
+	const char	*env_uid, *env_gid;
+	uid_t		 ruid, euid;
+	gid_t		 rgid;
+	pid_t		 pid;
+	int		 sv[2];
 
 	euid = geteuid();
 
@@ -814,14 +829,81 @@ privsep_init(void)
 	rgid = getgid();
 
 	/*
-	 * Real uid must be non-root.  If both real and effective are
-	 * root, we have nowhere to drop to.  The compositor should be
-	 * started via sudo or setuid, never as a root login.
+	 * Determine the user identity to drop to.
+	 *
+	 * If ruid != 0 (setuid binary), use the real uid/gid.
+	 *
+	 * If ruid == 0 (sudo or root login), check SUDO_UID/SUDO_GID.
+	 * sudo(8) sets these to the invoking user's identity.
+	 * Without them we have no identity to drop to — refuse.
 	 */
 	if (ruid == 0) {
-		warnx("privsep: euid is root but real uid is also root; "
-		    "start via sudo or setuid, not as root");
-		return (-1);
+		unsigned long	val;
+		char		*ep;
+
+		env_uid = getenv("SUDO_UID");
+		env_gid = getenv("SUDO_GID");
+		if (env_uid == NULL || env_gid == NULL) {
+			warnx("privsep: running as root with no SUDO_UID/"
+			    "SUDO_GID; start via sudo, not as root");
+			return (-1);
+		}
+
+		errno = 0;
+		val = strtoul(env_uid, &ep, 10);
+		if (*ep != '\0' || errno != 0 || val == 0 ||
+		    val > (unsigned long)UINT32_MAX) {
+			warnx("privsep: invalid SUDO_UID: %s", env_uid);
+			return (-1);
+		}
+		ruid = (uid_t)val;
+
+		errno = 0;
+		val = strtoul(env_gid, &ep, 10);
+		if (*ep != '\0' || errno != 0 ||
+		    val > (unsigned long)UINT32_MAX) {
+			warnx("privsep: invalid SUDO_GID: %s", env_gid);
+			return (-1);
+		}
+		rgid = (gid_t)val;
+
+		if (rgid == 0) {
+			warnx("privsep: SUDO_GID is 0; "
+			    "cannot drop to gid 0");
+			return (-1);
+		}
+
+		/* Verify uid maps to a real user. */
+		if (getpwuid(ruid) == NULL) {
+			warnx("privsep: SUDO_UID %u does not map "
+			    "to a user", (unsigned)ruid);
+			return (-1);
+		}
+	}
+
+	/*
+	 * sudo(8) with env_reset (the default) strips XDG_RUNTIME_DIR
+	 * and resets HOME to /root.  After privdrop the compositor runs
+	 * as the user but with root's HOME — config, fonts, everything
+	 * goes to the wrong place.  We do not set env vars; just warn
+	 * so the user knows what to pass.
+	 */
+	if (getenv("XDG_RUNTIME_DIR") == NULL)
+		warnx("privsep: XDG_RUNTIME_DIR not set; "
+		    "use 'sudo -E' or pass it explicitly");
+
+	/* Check HOME mismatch separately; scoped for pw/home locals. */
+	{
+		const char	*home;
+		struct passwd	*pw;
+
+		home = getenv("HOME");
+		pw = getpwuid(ruid);
+		if (pw != NULL && home != NULL &&
+		    strcmp(home, pw->pw_dir) != 0)
+			warnx("privsep: HOME=%s but user home is %s; "
+			    "use 'sudo -E' or 'sudo HOME=%s ...'",
+			    home, pw->pw_dir, pw->pw_dir);
 	}
 
 	/*

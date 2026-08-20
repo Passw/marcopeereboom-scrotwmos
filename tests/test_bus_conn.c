@@ -117,6 +117,39 @@ server_loop(int fd)
 			if (bus_conn_send(&conn, &reply) != 0)
 				_exit(1);
 			break;
+		case BUS_MSG_SURFACE_CLOSE:
+			/*
+			 * Simulate session daemon: on close request,
+			 * respond with SURFACE_DESTROY (client closed).
+			 */
+			memset(&reply, 0, sizeof(reply));
+			reply.hdr.type = BUS_MSG_SURFACE_DESTROY;
+			reply.hdr.len = sizeof(reply.u.surface_destroy);
+			reply.u.surface_destroy.surface_id =
+			    msg.u.surface_close.surface_id;
+			if (bus_conn_send(&conn, &reply) != 0)
+				_exit(1);
+			break;
+		case BUS_MSG_SPAWN:
+			/*
+			 * Simulate session daemon: ack spawn with PONG.
+			 */
+			memset(&reply, 0, sizeof(reply));
+			reply.hdr.type = BUS_MSG_PONG;
+			reply.hdr.len = 0;
+			if (bus_conn_send(&conn, &reply) != 0)
+				_exit(1);
+			break;
+		case BUS_MSG_SURFACE_CONFIGURE:
+			/*
+			 * Simulate session daemon: ack configure with PONG.
+			 */
+			memset(&reply, 0, sizeof(reply));
+			reply.hdr.type = BUS_MSG_PONG;
+			reply.hdr.len = 0;
+			if (bus_conn_send(&conn, &reply) != 0)
+				_exit(1);
+			break;
 		case BUS_MSG_SHUTDOWN:
 			close(fd);
 			_exit(0);
@@ -191,6 +224,84 @@ test_sequence_numbers(struct bus_conn *conn)
 
 	/* Recv the PONG to keep the protocol in sync. */
 	CHECK(bus_conn_recv(conn, &msg) == 0, "recv PONG for seq test");
+}
+
+/*
+ * E2E: compositor sends SURFACE_CLOSE to session, session acks
+ * with SURFACE_DESTROY.  This exercises the full close lifecycle
+ * over the wire — the path that was crashing when the compositor
+ * called wlr_xdg_toplevel_send_close(NULL) on bus windows.
+ */
+static void
+test_e2e_close_lifecycle(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+
+	/* Send SURFACE_CLOSE (compositor → session). */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
+	msg.hdr.len = sizeof(msg.u.surface_close);
+	msg.u.surface_close.surface_id = 99;
+	CHECK(bus_conn_send(conn, &msg) == 0,
+	    "e2e close: send SURFACE_CLOSE");
+
+	/* Session responds with SURFACE_DESTROY (session → compositor). */
+	CHECK(bus_conn_recv(conn, &msg) == 0,
+	    "e2e close: recv response");
+	CHECK(msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
+	    "e2e close: response is SURFACE_DESTROY");
+	CHECK(msg.u.surface_destroy.surface_id == 99,
+	    "e2e close: surface_id matches");
+}
+
+/*
+ * E2E: compositor sends SPAWN, session acks with a simple status.
+ * Tests the message round-trip over the wire.
+ */
+static void
+test_e2e_spawn(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+
+	/* Send SPAWN (compositor → session). */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, "echo hello",
+	    sizeof(msg.u.spawn.cmd));
+	CHECK(bus_conn_send(conn, &msg) == 0,
+	    "e2e spawn: send SPAWN");
+
+	/* Session acks with PONG (simple ack signal). */
+	CHECK(bus_conn_recv(conn, &msg) == 0,
+	    "e2e spawn: recv ack");
+	CHECK(msg.hdr.type == BUS_MSG_PONG,
+	    "e2e spawn: ack is PONG");
+}
+
+/*
+ * E2E: compositor sends SURFACE_CONFIGURE, session receives it.
+ * Tests the geometry update path over the wire.
+ */
+static void
+test_e2e_configure(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = 42;
+	msg.u.surface_configure.width = 1920;
+	msg.u.surface_configure.height = 1080;
+	CHECK(bus_conn_send(conn, &msg) == 0,
+	    "e2e configure: send SURFACE_CONFIGURE");
+
+	/* Session acks with PONG. */
+	CHECK(bus_conn_recv(conn, &msg) == 0,
+	    "e2e configure: recv ack");
+	CHECK(msg.hdr.type == BUS_MSG_PONG,
+	    "e2e configure: ack is PONG");
 }
 
 static void
@@ -325,6 +436,21 @@ test_direction_violations(void)
 	    "direction: compositor rejects SCROLL");
 	check_direction(BUS_ROLE_SESSION, BUS_MSG_SCROLL, 0,
 	    "direction: session accepts SCROLL");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SURFACE_CLOSE, -1,
+	    "direction: compositor rejects SURFACE_CLOSE");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_CLOSE, 0,
+	    "direction: session accepts SURFACE_CLOSE");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SURFACE_CONFIGURE, -1,
+	    "direction: compositor rejects SURFACE_CONFIGURE");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_CONFIGURE, 0,
+	    "direction: session accepts SURFACE_CONFIGURE");
+
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SPAWN, -1,
+	    "direction: compositor rejects SPAWN");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SPAWN, 0,
+	    "direction: session accepts SPAWN");
 
 	/* --- TO_COMPOSITOR: session rejects, compositor accepts --- */
 
@@ -1005,6 +1131,9 @@ main(void)
 	test_ping(&conn);
 	test_sequence_numbers(&conn);
 	test_clipboard(&conn);
+	test_e2e_close_lifecycle(&conn);
+	test_e2e_spawn(&conn);
+	test_e2e_configure(&conn);
 	test_shutdown(&conn);
 
 	close(sv[0]);
