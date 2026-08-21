@@ -70,7 +70,9 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
@@ -188,6 +190,7 @@ static struct wl_listener		 new_layer_surface_listener;
 static struct wl_listener		 new_output_listener;
 static struct wl_listener		 output_frame_listener;
 static struct wl_listener		 output_destroy_listener;
+static struct wl_listener		 new_xdg_decoration_listener;
 
 /* --- utility ------------------------------------------------------------- */
 
@@ -497,18 +500,90 @@ send_surface_destroy(struct swd_surface *ss)
 /* --- pixel capture ------------------------------------------------------- */
 
 /*
- * Copy pixel data from a wlr_surface buffer into the shared region.
- * Returns 0 on success, -1 if the buffer cannot be read.
+ * Per-surface compositing callback for capture_surface_pixels.
+ * Paints one wlr_surface buffer into the SHM region at (sx, sy).
+ * Handles the toplevel surface AND each subsurface.
+ */
+struct capture_ctx {
+	uint8_t		*dst;		/* SHM destination base */
+	size_t		 dst_stride;	/* destination row stride (width * 4) */
+	uint32_t	 dst_w, dst_h;	/* destination dimensions */
+	int		 geo_x, geo_y;	/* window geometry origin offset */
+	int		 captured;	/* non-zero if any data was painted */
+};
+
+static void
+capture_surface_cb(struct wlr_surface *surface, int sx, int sy, void *data)
+{
+	struct capture_ctx		*ctx = data;
+	struct wlr_client_buffer	*cbuf;
+	void				*buf_data;
+	uint32_t			 fmt;
+	size_t				 stride;
+	int				 y, dx, dy, src_w, src_h;
+	int				 x0, y0, x1, y1;
+
+	cbuf = surface->buffer;
+	if (cbuf == NULL)
+		return;
+
+	if (!wlr_buffer_begin_data_ptr_access(&cbuf->base,
+	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride))
+		return;
+
+	src_w = cbuf->base.width;
+	src_h = cbuf->base.height;
+
+	/*
+	 * Translate from surface coordinates to window geometry
+	 * coordinates.  For XDG surfaces with CSD, geo_x/geo_y
+	 * is the shadow offset — subtracting it crops the shadow.
+	 */
+	dx = sx - ctx->geo_x;
+	dy = sy - ctx->geo_y;
+
+	/* Clamp to destination bounds. */
+	x0 = dx < 0 ? -dx : 0;
+	y0 = dy < 0 ? -dy : 0;
+	x1 = src_w;
+	if (dx + x1 > (int)ctx->dst_w)
+		x1 = (int)ctx->dst_w - dx;
+	y1 = src_h;
+	if (dy + y1 > (int)ctx->dst_h)
+		y1 = (int)ctx->dst_h - dy;
+
+	/* Paint this surface's buffer into the SHM region. */
+	for (y = y0; y < y1; y++) {
+		const uint8_t	*src_row;
+		uint8_t		*dst_row;
+		size_t		 len;
+
+		src_row = (const uint8_t *)buf_data + (size_t)y * stride +
+		    (size_t)x0 * 4;
+		dst_row = ctx->dst + (size_t)(dy + y) * ctx->dst_stride +
+		    (size_t)(dx + x0) * 4;
+		len = (size_t)(x1 - x0) * 4;
+
+		if (len > 0)
+			memcpy(dst_row, src_row, len);
+	}
+
+	wlr_buffer_end_data_ptr_access(&cbuf->base);
+	ctx->captured = 1;
+}
+
+/*
+ * Capture pixel data from a surface and all its subsurfaces into
+ * the shared memory region.  Uses wlr_surface_for_each_surface to
+ * iterate over the parent and any subsurfaces, compositing each
+ * at its correct position.
+ *
+ * Returns 0 on success, -1 if nothing could be captured.
  */
 static int
 capture_surface_pixels(struct swd_surface *ss, struct wlr_surface *surface)
 {
-	struct wlr_client_buffer	*cbuf;
-	void				*data;
-	uint32_t			 fmt;
-	size_t				 stride, copy_len;
-	uint8_t				*dst;
-	int				 y;
+	struct capture_ctx	ctx;
 
 	/* Bounds check: verify the SHM region can hold this surface. */
 	if (ss->shm_offset + ss->shm_len > shm_size) {
@@ -521,43 +596,44 @@ capture_surface_pixels(struct swd_surface *ss, struct wlr_surface *surface)
 		return (-1);
 	}
 
-	cbuf = surface->buffer;
-	if (cbuf == NULL)
-		return (-1);
-
-	if (!wlr_buffer_begin_data_ptr_access(&cbuf->base,
-	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &fmt, &stride))
-		return (-1);
+	ctx.dst = (uint8_t *)shm_base + ss->shm_offset;
+	ctx.dst_stride = (size_t)ss->width * 4;
+	ctx.dst_w = ss->width;
+	ctx.dst_h = ss->height;
+	ctx.captured = 0;
 
 	/*
-	 * Copy pixel rows.  The source stride may include padding;
-	 * pack rows tightly (width * 4) in the shared region so the
-	 * compositor can read them without stride metadata.
+	 * For XDG surfaces, offset capture by the window geometry
+	 * origin.  This crops CSD shadows — the compositor only
+	 * sees the window content, not the decoration border.
 	 */
-	copy_len = (size_t)ss->width * 4;
-
-	/* Validate source dimensions before pixel copy. */
-	if (stride < copy_len || ss->height > (uint32_t)cbuf->base.height) {
-		wlr_buffer_end_data_ptr_access(&cbuf->base);
-		return (-1);
+	if (ss->type == SWD_SURFACE_XDG &&
+	    ss->toplevel->base->current.geometry.width > 0) {
+		ctx.geo_x = ss->toplevel->base->current.geometry.x;
+		ctx.geo_y = ss->toplevel->base->current.geometry.y;
+	} else {
+		ctx.geo_x = 0;
+		ctx.geo_y = 0;
 	}
 
-	dst = (uint8_t *)shm_base + ss->shm_offset;
-	for (y = 0; y < (int)ss->height; y++) {
-		memcpy(dst + (size_t)y * copy_len,
-		    (const uint8_t *)data + (size_t)y * stride,
-		    copy_len);
-	}
+	/* Clear to opaque black before compositing. */
+	memset(ctx.dst, 0, ss->shm_len);
 
-	wlr_buffer_end_data_ptr_access(&cbuf->base);
+	/*
+	 * Iterate over the surface and all subsurfaces, compositing
+	 * each at its position minus the geometry offset.  CSD shadow
+	 * pixels outside the window geometry get clipped.
+	 */
+	wlr_surface_for_each_surface(surface, capture_surface_cb, &ctx);
 
-	wlr_log(WLR_DEBUG, "capture: surface %llu %ux%u fmt=0x%x "
-	    "stride=%zu shm_off=%llu",
+	wlr_log(WLR_DEBUG, "capture: surface %llu %ux%u "
+	    "shm_off=%llu captured=%d",
 	    (unsigned long long)ss->surface_id,
-	    ss->width, ss->height, fmt, stride,
-	    (unsigned long long)ss->shm_offset);
+	    ss->width, ss->height,
+	    (unsigned long long)ss->shm_offset,
+	    ctx.captured);
 
-	return (0);
+	return (ctx.captured ? 0 : -1);
 }
 
 /* --- surface helpers ----------------------------------------------------- */
@@ -616,9 +692,18 @@ toplevel_handle_commit(struct wl_listener *listener, void *data)
 	if (!ss->mapped || surface->buffer == NULL)
 		return;
 
-	/* Detect resize. */
-	new_w = (uint32_t)surface->current.buffer_width;
-	new_h = (uint32_t)surface->current.buffer_height;
+	/* Detect resize — use window geometry for XDG surfaces. */
+	if (ss->type == SWD_SURFACE_XDG &&
+	    ss->toplevel->base->current.geometry.width > 0 &&
+	    ss->toplevel->base->current.geometry.height > 0) {
+		new_w = (uint32_t)
+		    ss->toplevel->base->current.geometry.width;
+		new_h = (uint32_t)
+		    ss->toplevel->base->current.geometry.height;
+	} else {
+		new_w = (uint32_t)surface->current.buffer_width;
+		new_h = (uint32_t)surface->current.buffer_height;
+	}
 
 	if (new_w == 0 || new_h == 0)
 		return;
@@ -670,12 +755,25 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 	if (surface == NULL)
 		return;
 
-	/* Determine initial dimensions from the buffer. */
-	ss->width = (uint32_t)surface->current.buffer_width;
-	ss->height = (uint32_t)surface->current.buffer_height;
+	/*
+	 * Use XDG window geometry if available — this is the window
+	 * rectangle excluding CSD shadows/borders per the xdg_shell
+	 * spec.  Fall back to buffer dimensions for non-XDG surfaces
+	 * or clients that don't set window geometry.
+	 */
+	if (ss->type == SWD_SURFACE_XDG &&
+	    ss->toplevel->base->current.geometry.width > 0 &&
+	    ss->toplevel->base->current.geometry.height > 0) {
+		ss->width = (uint32_t)
+		    ss->toplevel->base->current.geometry.width;
+		ss->height = (uint32_t)
+		    ss->toplevel->base->current.geometry.height;
+	} else {
+		ss->width = (uint32_t)surface->current.buffer_width;
+		ss->height = (uint32_t)surface->current.buffer_height;
+	}
 
 	if (ss->width == 0 || ss->height == 0) {
-		/* Client mapped with no buffer — use requested size. */
 		ss->width = ss->width ? ss->width : DEFAULT_WIDTH;
 		ss->height = ss->height ? ss->height : DEFAULT_HEIGHT;
 	}
@@ -807,6 +905,16 @@ static void
 toplevel_handle_set_app_id(struct wl_listener *listener, void *data)
 {
 	/* Could forward to compositor in the future. */
+}
+
+static void
+new_xdg_decoration_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_toplevel_decoration_v1	*d = data;
+
+	(void)listener;
+	wlr_xdg_toplevel_decoration_v1_set_mode(d,
+	    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 }
 
 static void
@@ -1755,6 +1863,17 @@ output_frame_handler(struct wl_listener *listener, void *data)
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);
+
+	/*
+	 * Schedule the next frame event.  Real display hardware fires
+	 * vsync continuously; the headless backend needs explicit
+	 * scheduling.  Without this, the frame cycle stops when
+	 * wlr_scene_output_commit has no pending changes, and clients
+	 * that are waiting for frame_done (e.g. Firefox content process)
+	 * never get it — causing a deadlock where the client has content
+	 * to paint but no permission to commit.
+	 */
+	wlr_output_schedule_frame(headless_output);
 }
 
 static void
@@ -2124,6 +2243,29 @@ main(int argc, char *argv[])
 	wl_signal_add(&layer_shell->events.new_surface,
 	    &new_layer_surface_listener);
 
+	/* Tell clients to use SSD (no CSD borders/shadows). */
+	{
+		struct wlr_xdg_decoration_manager_v1	*xdg_deco;
+		struct wlr_server_decoration_manager	*srv_deco;
+
+		/* XDG decoration — standard protocol, GTK/Qt apps. */
+		xdg_deco = wlr_xdg_decoration_manager_v1_create(wl_dpy);
+		if (xdg_deco != NULL) {
+			new_xdg_decoration_listener.notify =
+			    new_xdg_decoration_handler;
+			wl_signal_add(
+			    &xdg_deco->events.new_toplevel_decoration,
+			    &new_xdg_decoration_listener);
+		}
+
+		/* KDE server decoration — older protocol, Firefox. */
+		srv_deco = wlr_server_decoration_manager_create(wl_dpy);
+		if (srv_deco != NULL)
+			wlr_server_decoration_manager_set_default_mode(
+			    srv_deco,
+			    WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+	}
+
 	/* XDG activation (required by wmenu-run to fork+exec). */
 	wlr_xdg_activation_v1_create(wl_dpy);
 
@@ -2182,6 +2324,7 @@ main(int argc, char *argv[])
 	wl_list_remove(&new_toplevel_listener.link);
 	wl_list_remove(&new_popup_listener.link);
 	wl_list_remove(&new_layer_surface_listener.link);
+	wl_list_remove(&new_xdg_decoration_listener.link);
 	wl_list_remove(&new_output_listener.link);
 	if (headless_output != NULL) {
 		wl_list_remove(&output_frame_listener.link);

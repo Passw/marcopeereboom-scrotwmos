@@ -2271,6 +2271,312 @@ test_xdg_activation(void)
 	PASS("xdg_activation");
 }
 
+/*
+ * Save ARGB pixel data as a PPM screenshot.
+ * PPM is trivial to write — no library needed.
+ * Input: ARGB8888 (or XRGB8888) pixel buffer, width, height.
+ */
+static void
+save_screenshot_ppm(const char *path, const uint8_t *argb,
+    uint32_t w, uint32_t h)
+{
+	FILE		*f;
+	uint32_t	 x, y;
+	const uint8_t	*px;
+
+	f = fopen(path, "wb");
+	if (f == NULL) {
+		fprintf(stderr, "    screenshot: cannot open %s: %s\n",
+		    path, strerror(errno));
+		return;
+	}
+
+	fprintf(f, "P6\n%u %u\n255\n", w, h);
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			/* ARGB8888: byte order is B, G, R, A (little-endian). */
+			px = argb + (y * w + x) * 4;
+			fputc(px[2], f);	/* R */
+			fputc(px[1], f);	/* G */
+			fputc(px[0], f);	/* B */
+		}
+	}
+
+	fclose(f);
+	printf("    screenshot saved: %s (%ux%u)\n", path, w, h);
+}
+
+/*
+ * Firefox launch — verify that Firefox can start inside scrotwmd,
+ * create a Wayland surface, render pixels, and produce a screenshot.
+ *
+ * This is the full proof: SURFACE_CREATE + SURFACE_DAMAGE + non-zero
+ * pixel data in the shared memory region + saved screenshot.
+ *
+ * Firefox is the primary target for container sessions.  It requires:
+ *   - WAYLAND_DISPLAY and XDG_RUNTIME_DIR (spawn_build_envp provides)
+ *   - xdg_shell, xdg_activation_v1, and various Wayland protocols
+ *   - Enough startup time (Firefox is slow — use generous timeout)
+ */
+#define FIREFOX_TIMEOUT_MS	30000
+static const char	*screenshot_dir;
+
+static void
+test_spawn_firefox(void)
+{
+	struct bus_msg	msg;
+	int		rv, flags, i, got_create, got_damage;
+	uint64_t	surface_id, dmg_offset, dmg_w, dmg_h;
+
+	/* Skip if firefox not installed. */
+	if (access("/usr/bin/firefox", X_OK) != 0) {
+		printf("  SKIP  spawn_firefox (not installed)\n");
+		return;
+	}
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	/* Receive SHM_CREATE and mmap shared memory. */
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Spawn Firefox via BUS_MSG_SPAWN.  Use a fresh --profile so
+	 * it doesn't conflict with the user's running Firefox (profile
+	 * lock).  Without this, Firefox shows "Close Firefox" dialog
+	 * instead of opening a window.
+	 */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd,
+	    "p=$(mktemp -d); "
+	    "firefox --no-remote --profile \"$p\" "
+	    "about:blank; rm -rf \"$p\"",
+	    sizeof(msg.u.spawn.cmd));
+
+	printf("    sending SPAWN: firefox\n");
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	/*
+	 * Wait for SURFACE_CREATE + SURFACE_DAMAGE.  Firefox is slow
+	 * to start — use a generous timeout.  We need both to prove
+	 * Firefox actually rendered, not just registered a surface.
+	 *
+	 * Firefox's first frame is often opaque black (0xFF000000).
+	 * Keep collecting damage until we see non-black content
+	 * (pixels where R, G, or B > 0).  That proves Firefox
+	 * actually painted its UI, not just cleared the surface.
+	 */
+	got_create = 0;
+	got_damage = 0;
+	surface_id = 0;
+	dmg_offset = 0;
+	dmg_w = 0;
+	dmg_h = 0;
+	{
+		int	colorful, damagecount;
+
+		colorful = 0;
+		damagecount = 0;
+		for (i = 0; i < 120 && (!got_create || !colorful); i++) {
+			rv = recv_timeout(&bus, &msg, FIREFOX_TIMEOUT_MS);
+			if (rv != 0) {
+				printf("    recv_timeout: rv=%d errno=%d"
+				    " (%s)\n",
+				    rv, errno, strerror(errno));
+				break;
+			}
+
+			switch (msg.hdr.type) {
+			case BUS_MSG_SURFACE_CREATE:
+				surface_id =
+				    msg.u.surface_create.surface_id;
+				printf("    SURFACE_CREATE: id=%llu "
+				    "%llux%llu flags=0x%llx\n",
+				    (unsigned long long)surface_id,
+				    (unsigned long long)
+				    msg.u.surface_create.width,
+				    (unsigned long long)
+				    msg.u.surface_create.height,
+				    (unsigned long long)
+				    msg.u.surface_create.flags);
+				got_create = 1;
+				break;
+			case BUS_MSG_SURFACE_DAMAGE:
+				dmg_offset =
+				    msg.u.surface_damage.buf_offset;
+				dmg_w = msg.u.surface_damage.w;
+				dmg_h = msg.u.surface_damage.h;
+				damagecount++;
+				got_damage = 1;
+
+				/*
+				 * Check for non-black content.  Opaque
+				 * black is 0xFF000000 — doesn't count.
+				 * We want pixels where RGB > 0.
+				 */
+				if (dmg_offset + dmg_w * dmg_h * 4 <=
+				    shm_size) {
+					const uint32_t	*px;
+					size_t		 np, j;
+					int		 c;
+
+					px = (const uint32_t *)
+					    ((const uint8_t *)shm_base +
+					    dmg_offset);
+					np = (size_t)(dmg_w * dmg_h);
+					c = 0;
+					for (j = 0; j < np &&
+					    j < 65536; j++) {
+						if ((px[j] & 0x00FFFFFF)
+						    != 0)
+							c++;
+					}
+					if (c > 100) {
+						colorful = 1;
+						printf("    DAMAGE #%d: "
+						    "%llux%llu "
+						    "(%d colorful px)\n",
+						    damagecount,
+						    (unsigned long long)
+						    dmg_w,
+						    (unsigned long long)
+						    dmg_h, c);
+					}
+				}
+				break;
+			case BUS_MSG_SURFACE_RESIZE:
+				printf("    SURFACE_RESIZE: %llux%llu\n",
+				    (unsigned long long)
+				    msg.u.surface_resize.width,
+				    (unsigned long long)
+				    msg.u.surface_resize.height);
+				break;
+			default:
+				break;
+			}
+		}
+
+		printf("    total damage events: %d\n", damagecount);
+	}
+
+	if (!got_create || !got_damage) {
+		fprintf(stderr, "\n--- Firefox failed ---\n");
+		dump_scrotwmd_log();
+	}
+
+	ASSERT(got_create,
+	    "Firefox SURFACE_CREATE (surface registered on bus)");
+	ASSERT(surface_id > 0, "surface_id > 0");
+	ASSERT(got_damage,
+	    "Firefox SURFACE_DAMAGE (pixels rendered into SHM)");
+
+	printf("    firefox surface: id=%llu, damage %llux%llu\n",
+	    (unsigned long long)surface_id,
+	    (unsigned long long)dmg_w,
+	    (unsigned long long)dmg_h);
+
+	/* Verify non-black pixel data (RGB > 0, not just alpha). */
+	{
+		const uint32_t	*pixels;
+		size_t		 npixels, j;
+		int		 nonblack;
+
+		ASSERT(dmg_offset + dmg_w * dmg_h * 4 <= shm_size,
+		    "damage region within shm bounds");
+
+		pixels = (const uint32_t *)((const uint8_t *)shm_base +
+		    dmg_offset);
+		npixels = (size_t)(dmg_w * dmg_h);
+		nonblack = 0;
+		for (j = 0; j < npixels && j < 65536; j++) {
+			if ((pixels[j] & 0x00FFFFFF) != 0)
+				nonblack++;
+		}
+		printf("    pixel check: %d non-black in first %zu\n",
+		    nonblack, j);
+
+		/*
+		 * Always save screenshot + scrotwmd log BEFORE asserting
+		 * so diagnostics survive failures.
+		 */
+		if (dmg_w > 0 && dmg_h > 0 && screenshot_dir != NULL) {
+			char	spath[512];
+
+			(void)snprintf(spath, sizeof(spath),
+			    "%s/firefox.ppm", screenshot_dir);
+			save_screenshot_ppm(spath,
+			    (const uint8_t *)shm_base + dmg_offset,
+			    (uint32_t)dmg_w, (uint32_t)dmg_h);
+			printf("    screenshot saved: %s\n", spath);
+		}
+
+		if (screenshot_dir != NULL) {
+			char	dst2[512];
+			FILE	*fin, *fout;
+			int	ch;
+
+			(void)snprintf(dst2, sizeof(dst2),
+			    "%s/firefox_scrotwmd.log", screenshot_dir);
+			fin = fopen(logpath, "r");
+			fout = fopen(dst2, "w");
+			if (fin != NULL && fout != NULL) {
+				while ((ch = fgetc(fin)) != EOF)
+					fputc(ch, fout);
+				printf("    scrotwmd log saved: %s\n",
+				    dst2);
+			}
+			if (fin != NULL) fclose(fin);
+			if (fout != NULL) fclose(fout);
+		}
+
+		ASSERT(nonblack > 0,
+		    "Firefox rendered non-black pixels (UI visible)");
+	}
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn_firefox");
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 int
@@ -2288,6 +2594,9 @@ main(void)
 		fprintf(stderr, "SKIP all: wl_test_client not found\n");
 		return (0);
 	}
+
+	/* Screenshot output directory: argv[1] or current dir. */
+	screenshot_dir = ".";
 
 	printf("scrotwmd:       %s\n", scrotwmd_path);
 	printf("wl_test_client: %s\n", client_path);
@@ -2309,6 +2618,7 @@ main(void)
 	test_configure_zero_dimensions();
 	test_overlay_surface();
 	test_xdg_activation();
+	test_spawn_firefox();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 
