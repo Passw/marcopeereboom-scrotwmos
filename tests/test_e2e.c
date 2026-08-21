@@ -24,7 +24,7 @@
  * 1. Fork/exec scrotwmd with a bus fd (driver-none style)
  * 2. Bus handshake, receive SHM_CREATE, mmap shared memory
  * 3. Wait for scrotwmd's wayland socket, launch wl_test_client
- * 4. Receive SURFACE_CREATE and SURFACE_DAMAGE over the bus
+ * 4. Receive SURFACE_CREATE and FRAME_DAMAGE over the bus
  * 5. Verify pixel data in the shared memory region
  * 6. Kill wl_test_client, receive SURFACE_DESTROY
  * 7. Send SHUTDOWN, verify scrotwmd exits cleanly
@@ -391,6 +391,36 @@ recv_timeout(struct bus_conn *conn, struct bus_msg *msg, int timeout_ms)
 }
 
 /*
+ * Ping the bus and wait for PONG, skipping any FRAME_DAMAGE that
+ * arrives between PING and PONG.  The headless output sends frame
+ * damage continuously; bus_conn_ping (single blocking recv) breaks
+ * when FRAME_DAMAGE arrives before PONG.
+ */
+static int
+bus_ping(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+	int		i, rv;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PING;
+	msg.hdr.len = 0;
+
+	if (bus_conn_send(conn, &msg) != 0)
+		return (-1);
+
+	for (i = 0; i < 30; i++) {
+		rv = recv_timeout(conn, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			return (-1);
+		if (msg.hdr.type == BUS_MSG_PONG)
+			return (0);
+		/* Skip FRAME_DAMAGE and other non-PONG messages. */
+	}
+	return (-1);
+}
+
+/*
  * Wait for scrotwmd to exit after SHUTDOWN.  Returns 0 if it exited
  * on its own, -1 if we had to SIGKILL it (test failure).
  */
@@ -421,7 +451,7 @@ wait_scrotwmd_exit(void)
 /*
  * Full surface lifecycle:
  *   launch scrotwmd -> handshake -> SHM -> launch client ->
- *   SURFACE_CREATE -> SURFACE_DAMAGE -> verify pixels ->
+ *   SURFACE_CREATE -> FRAME_DAMAGE -> verify pixels ->
  *   kill client -> SURFACE_DESTROY -> SHUTDOWN -> clean exit
  */
 static void
@@ -482,9 +512,9 @@ test_surface_lifecycle(void)
 	 * Step 7: receive surface messages.
 	 *
 	 * wl_test_client creates an xdg_toplevel, attaches an SHM buffer
-	 * filled with 0xff003366 (dark blue), and commits.  scrotwmd
-	 * captures the surface and sends SURFACE_CREATE + SURFACE_DAMAGE
-	 * over the bus.  We may also see SURFACE_RESIZE.
+	 * filled with 0xff003366 (dark blue), and commits.  scrotwmd's
+	 * scene graph composites the surface and sends SURFACE_CREATE
+	 * (surface metadata) + FRAME_DAMAGE (full composited output).
 	 */
 	got_create = 0;
 	got_damage = 0;
@@ -505,22 +535,20 @@ test_surface_lifecycle(void)
 			    "format is ARGB8888");
 			got_create = 1;
 			break;
-		case BUS_MSG_SURFACE_DAMAGE:
-			printf("    SURFACE_DAMAGE: id=%llu off=%llu len=%llu\n",
-			    (unsigned long long)msg.u.surface_damage.surface_id,
-			    (unsigned long long)msg.u.surface_damage.buf_offset,
-			    (unsigned long long)msg.u.surface_damage.buf_len);
-			/* Validate buffer range against shm region. */
-			ASSERT(msg.u.surface_damage.buf_offset +
-			    msg.u.surface_damage.buf_len <= shm_size,
-			    "SURFACE_DAMAGE buf_offset+buf_len within shm");
-			got_damage = 1;
-			break;
-		case BUS_MSG_SURFACE_RESIZE:
-			printf("    SURFACE_RESIZE: id=%llu %llux%llu\n",
-			    (unsigned long long)msg.u.surface_resize.surface_id,
-			    (unsigned long long)msg.u.surface_resize.width,
-			    (unsigned long long)msg.u.surface_resize.height);
+		case BUS_MSG_FRAME_DAMAGE:
+			printf("    FRAME_DAMAGE: %llux%llu stride=%llu\n",
+			    (unsigned long long)msg.u.frame_damage.width,
+			    (unsigned long long)msg.u.frame_damage.height,
+			    (unsigned long long)msg.u.frame_damage.stride);
+			ASSERT(msg.u.frame_damage.stride *
+			    msg.u.frame_damage.height <= shm_size,
+			    "FRAME_DAMAGE within shm bounds");
+			/*
+			 * Only accept frame damage after the surface is
+			 * mapped — frames before SURFACE_CREATE are blank.
+			 */
+			if (got_create)
+				got_damage = 1;
 			break;
 		default:
 			printf("    msg type=0x%04llx\n",
@@ -531,7 +559,7 @@ test_surface_lifecycle(void)
 
 	ASSERT(got_create, "SURFACE_CREATE received");
 	ASSERT(surface_id > 0, "surface_id > 0");
-	ASSERT(got_damage, "SURFACE_DAMAGE received");
+	ASSERT(got_damage, "FRAME_DAMAGE received");
 
 	/*
 	 * Step 8: verify pixel data in shared memory region.
@@ -1186,33 +1214,21 @@ test_configure_resize(void)
 	}
 
 	/*
-	 * After configure, client re-attaches a buffer.
-	 * We should get a new SURFACE_DAMAGE with the 640x480 buffer.
+	 * After configure, client re-attaches a buffer at the new size.
+	 * The scene graph composites it; we get FRAME_DAMAGE.
 	 */
 	{
-		int	got_damage, got_resize;
+		int	got_damage;
 
 		got_damage = 0;
-		got_resize = 0;
-		for (i = 0; i < 10 && !(got_damage && got_resize); i++) {
+		for (i = 0; i < 10 && !got_damage; i++) {
 			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
 			if (rv != 0)
 				break;
-			if (msg.hdr.type == BUS_MSG_SURFACE_DAMAGE)
+			if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
 				got_damage = 1;
-			else if (msg.hdr.type == BUS_MSG_SURFACE_RESIZE) {
-				printf("    SURFACE_RESIZE: %llux%llu\n",
-				    (unsigned long long)msg.u.surface_resize.width,
-				    (unsigned long long)msg.u.surface_resize.height);
-				ASSERT(msg.u.surface_resize.width == 640,
-				    "resize width matches 640");
-				ASSERT(msg.u.surface_resize.height == 480,
-				    "resize height matches 480");
-				got_resize = 1;
-			}
 		}
-		ASSERT(got_damage, "SURFACE_DAMAGE after configure");
-		ASSERT(got_resize, "SURFACE_RESIZE matches 640x480");
+		ASSERT(got_damage, "FRAME_DAMAGE after configure");
 	}
 
 	/* Clean shutdown. */
@@ -1626,12 +1642,7 @@ test_spawn_wayland_surface(void)
 			    (unsigned long long)msg.u.surface_create.height);
 			got_create = 1;
 			break;
-		case BUS_MSG_SURFACE_DAMAGE:
-			printf("    SURFACE_DAMAGE: id=%llu\n",
-			    (unsigned long long)
-			    msg.u.surface_damage.surface_id);
-			break;
-		case BUS_MSG_SURFACE_RESIZE:
+		case BUS_MSG_FRAME_DAMAGE:
 			break;
 		default:
 			break;
@@ -1716,7 +1727,7 @@ test_spawn_empty_command(void)
 	    "scrotwmd alive after empty SPAWN");
 
 	/* Verify bus is still functional — ping. */
-	rv = bus_conn_ping(&bus);
+	rv = bus_ping(&bus);
 	ASSERT(rv == 0, "ping after empty SPAWN");
 
 	/* Clean shutdown. */
@@ -1774,7 +1785,7 @@ test_close_nonexistent_surface(void)
 	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
 	    "scrotwmd alive after bogus CLOSE");
 
-	rv = bus_conn_ping(&bus);
+	rv = bus_ping(&bus);
 	ASSERT(rv == 0, "ping after bogus CLOSE");
 
 	memset(&msg, 0, sizeof(msg));
@@ -1860,7 +1871,7 @@ test_configure_zero_dimensions(void)
 	ASSERT(waitpid(client_pid, NULL, WNOHANG) == 0,
 	    "client alive after zero-width CONFIGURE");
 
-	rv = bus_conn_ping(&bus);
+	rv = bus_ping(&bus);
 	ASSERT(rv == 0, "ping after zero-width CONFIGURE");
 
 	/* Clean up. */
@@ -1958,7 +1969,7 @@ test_overlay_surface(void)
 
 	/*
 	 * Receive SURFACE_CREATE — must have BUS_CREATE_OVERLAY flag.
-	 * Also wait for SURFACE_DAMAGE to confirm pixels were captured.
+	 * Also wait for FRAME_DAMAGE to confirm the frame was composited.
 	 */
 	got_create = 0;
 	got_damage = 0;
@@ -1981,10 +1992,8 @@ test_overlay_surface(void)
 			    "BUS_CREATE_OVERLAY flag set");
 			got_create = 1;
 			break;
-		case BUS_MSG_SURFACE_DAMAGE:
+		case BUS_MSG_FRAME_DAMAGE:
 			got_damage = 1;
-			break;
-		case BUS_MSG_SURFACE_RESIZE:
 			break;
 		default:
 			break;
@@ -1993,7 +2002,7 @@ test_overlay_surface(void)
 
 	ASSERT(got_create, "SURFACE_CREATE received for layer surface");
 	ASSERT(surface_id > 0, "surface_id > 0");
-	ASSERT(got_damage, "SURFACE_DAMAGE received for layer surface");
+	ASSERT(got_damage, "FRAME_DAMAGE received for layer surface");
 
 	/* Verify scrotwmd is still alive (no crash on configure). */
 	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
@@ -2012,7 +2021,6 @@ test_overlay_surface(void)
 	 */
 	{
 		uint64_t	new_w;
-		int		got_resize;
 		int		cw, ch;
 
 		new_w = (create_w == 2560) ? 1280 : 2560;
@@ -2042,30 +2050,16 @@ test_overlay_surface(void)
 			ASSERT(0, "parse CONFIGURED line");
 		}
 
-		/* Verify SURFACE_RESIZE with new dimensions. */
-		got_resize = 0;
+		/* Verify scene graph re-composited after configure. */
 		got_damage = 0;
-		for (i = 0; i < 15 && !(got_resize && got_damage); i++) {
+		for (i = 0; i < 15 && !got_damage; i++) {
 			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
 			if (rv != 0)
 				break;
-			if (msg.hdr.type == BUS_MSG_SURFACE_RESIZE) {
-				printf("    SURFACE_RESIZE: %llux%llu\n",
-				    (unsigned long long)
-				    msg.u.surface_resize.width,
-				    (unsigned long long)
-				    msg.u.surface_resize.height);
-				ASSERT(msg.u.surface_resize.width == new_w,
-				    "resize width matches");
-				ASSERT(msg.u.surface_resize.height == 28,
-				    "resize height is 28");
-				got_resize = 1;
-			} else if (msg.hdr.type == BUS_MSG_SURFACE_DAMAGE) {
+			if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
 				got_damage = 1;
-			}
 		}
-		ASSERT(got_resize, "SURFACE_RESIZE after configure");
-		ASSERT(got_damage, "SURFACE_DAMAGE after configure");
+		ASSERT(got_damage, "FRAME_DAMAGE after configure");
 	}
 
 	/* Verify scrotwmd survived the reconfigure. */
@@ -2310,7 +2304,7 @@ save_screenshot_ppm(const char *path, const uint8_t *argb,
  * Firefox launch — verify that Firefox can start inside scrotwmd,
  * create a Wayland surface, render pixels, and produce a screenshot.
  *
- * This is the full proof: SURFACE_CREATE + SURFACE_DAMAGE + non-zero
+ * This is the full proof: SURFACE_CREATE + FRAME_DAMAGE + non-zero
  * pixel data in the shared memory region + saved screenshot.
  *
  * Firefox is the primary target for container sessions.  It requires:
@@ -2326,7 +2320,7 @@ test_spawn_firefox(void)
 {
 	struct bus_msg	msg;
 	int		rv, flags, i, got_create, got_damage;
-	uint64_t	surface_id, dmg_offset, dmg_w, dmg_h;
+	uint64_t	surface_id, dmg_w, dmg_h;
 
 	/* Skip if firefox not installed. */
 	if (access("/usr/bin/firefox", X_OK) != 0) {
@@ -2380,19 +2374,18 @@ test_spawn_firefox(void)
 	ASSERT(rv == 0, "send SPAWN");
 
 	/*
-	 * Wait for SURFACE_CREATE + SURFACE_DAMAGE.  Firefox is slow
+	 * Wait for SURFACE_CREATE + FRAME_DAMAGE.  Firefox is slow
 	 * to start — use a generous timeout.  We need both to prove
 	 * Firefox actually rendered, not just registered a surface.
 	 *
 	 * Firefox's first frame is often opaque black (0xFF000000).
-	 * Keep collecting damage until we see non-black content
+	 * Keep collecting frames until we see non-black content
 	 * (pixels where R, G, or B > 0).  That proves Firefox
 	 * actually painted its UI, not just cleared the surface.
 	 */
 	got_create = 0;
 	got_damage = 0;
 	surface_id = 0;
-	dmg_offset = 0;
 	dmg_w = 0;
 	dmg_h = 0;
 	{
@@ -2424,11 +2417,9 @@ test_spawn_firefox(void)
 				    msg.u.surface_create.flags);
 				got_create = 1;
 				break;
-			case BUS_MSG_SURFACE_DAMAGE:
-				dmg_offset =
-				    msg.u.surface_damage.buf_offset;
-				dmg_w = msg.u.surface_damage.w;
-				dmg_h = msg.u.surface_damage.h;
+			case BUS_MSG_FRAME_DAMAGE:
+				dmg_w = msg.u.frame_damage.width;
+				dmg_h = msg.u.frame_damage.height;
 				damagecount++;
 				got_damage = 1;
 
@@ -2437,15 +2428,13 @@ test_spawn_firefox(void)
 				 * black is 0xFF000000 — doesn't count.
 				 * We want pixels where RGB > 0.
 				 */
-				if (dmg_offset + dmg_w * dmg_h * 4 <=
+				if (msg.u.frame_damage.stride * dmg_h <=
 				    shm_size) {
 					const uint32_t	*px;
 					size_t		 np, j;
 					int		 c;
 
-					px = (const uint32_t *)
-					    ((const uint8_t *)shm_base +
-					    dmg_offset);
+					px = (const uint32_t *)shm_base;
 					np = (size_t)(dmg_w * dmg_h);
 					c = 0;
 					for (j = 0; j < np &&
@@ -2456,7 +2445,7 @@ test_spawn_firefox(void)
 					}
 					if (c > 100) {
 						colorful = 1;
-						printf("    DAMAGE #%d: "
+						printf("    FRAME #%d: "
 						    "%llux%llu "
 						    "(%d colorful px)\n",
 						    damagecount,
@@ -2466,13 +2455,6 @@ test_spawn_firefox(void)
 						    dmg_h, c);
 					}
 				}
-				break;
-			case BUS_MSG_SURFACE_RESIZE:
-				printf("    SURFACE_RESIZE: %llux%llu\n",
-				    (unsigned long long)
-				    msg.u.surface_resize.width,
-				    (unsigned long long)
-				    msg.u.surface_resize.height);
 				break;
 			default:
 				break;
@@ -2491,7 +2473,7 @@ test_spawn_firefox(void)
 	    "Firefox SURFACE_CREATE (surface registered on bus)");
 	ASSERT(surface_id > 0, "surface_id > 0");
 	ASSERT(got_damage,
-	    "Firefox SURFACE_DAMAGE (pixels rendered into SHM)");
+	    "Firefox FRAME_DAMAGE (pixels rendered into SHM)");
 
 	printf("    firefox surface: id=%llu, damage %llux%llu\n",
 	    (unsigned long long)surface_id,
@@ -2504,11 +2486,10 @@ test_spawn_firefox(void)
 		size_t		 npixels, j;
 		int		 nonblack;
 
-		ASSERT(dmg_offset + dmg_w * dmg_h * 4 <= shm_size,
-		    "damage region within shm bounds");
+		ASSERT(dmg_w * dmg_h * 4 <= shm_size,
+		    "frame within shm bounds");
 
-		pixels = (const uint32_t *)((const uint8_t *)shm_base +
-		    dmg_offset);
+		pixels = (const uint32_t *)shm_base;
 		npixels = (size_t)(dmg_w * dmg_h);
 		nonblack = 0;
 		for (j = 0; j < npixels && j < 65536; j++) {
@@ -2528,7 +2509,7 @@ test_spawn_firefox(void)
 			(void)snprintf(spath, sizeof(spath),
 			    "%s/firefox.ppm", screenshot_dir);
 			save_screenshot_ppm(spath,
-			    (const uint8_t *)shm_base + dmg_offset,
+			    (const uint8_t *)shm_base,
 			    (uint32_t)dmg_w, (uint32_t)dmg_h);
 			printf("    screenshot saved: %s\n", spath);
 		}

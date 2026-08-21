@@ -93,8 +93,6 @@ enum swd_surface_type {
 
 struct swd_surface {
 	uint64_t		 surface_id;
-	uint64_t		 shm_offset;	/* offset in shared region */
-	uint64_t		 shm_len;	/* allocated bytes */
 	uint32_t		 width;
 	uint32_t		 height;
 	int			 mapped;
@@ -152,10 +150,10 @@ static struct wl_event_source		*bus_source;
 static void				*shm_base;
 static int				 shm_memfd = -1;
 static uint64_t				 shm_size;
-static uint64_t				 shm_alloc_off;	/* bump allocator */
 
 static uint64_t				 next_surface_id = 1;
 static struct wl_list			 surfaces;
+static int				 mapped_count;
 
 /* Wayland socket name — set at startup, used by spawn handler. */
 static const char			*wayland_socket_name;
@@ -205,154 +203,6 @@ now_msec(void)
 
 /* --- SHM management ------------------------------------------------------ */
 
-/*
- * Allocate space in the shared region.  Bump allocator; no free.
- * Returns offset on success, UINT64_MAX if the region is full.
- */
-/*
- * Compact the SHM region by packing all mapped surfaces contiguously.
- *
- * The bump allocator wastes space on every resize (the old allocation
- * is abandoned).  When the region fills up, walk all mapped surfaces,
- * memmove their pixel data to the front, and reset the bump pointer.
- *
- * This is O(n) in the number of mapped surfaces and touches memory
- * proportional to total live pixel data — in practice a few MB and
- * a handful of surfaces, so it's fast.
- */
-static int	send_surface_damage(struct swd_surface *, int, int, int, int);
-
-/*
- * Comparison function for qsort: sort surfaces by shm_offset ascending.
- * This ensures memmove during compaction never overwrites data that
- * hasn't been moved yet (lower offsets are packed first).
- */
-static int
-shm_offset_cmp(const void *a, const void *b)
-{
-	const struct swd_surface *sa = *(const struct swd_surface *const *)a;
-	const struct swd_surface *sb = *(const struct swd_surface *const *)b;
-
-	if (sa->shm_offset < sb->shm_offset)
-		return (-1);
-	if (sa->shm_offset > sb->shm_offset)
-		return (1);
-	return (0);
-}
-
-static int
-shm_compact(void)
-{
-	struct swd_surface	**sorted;
-	struct swd_surface	*ss;
-	uint64_t		 new_off, old_off;
-	int			 rv, n, i, cap;
-
-	/*
-	 * Build a sorted array of mapped surfaces.  The linked list
-	 * order reflects insertion (newest first), NOT shm_offset order.
-	 * Compacting in list order would memmove a high-offset surface
-	 * down to offset 0, clobbering lower-offset data that hasn't
-	 * been moved yet.  Sort by shm_offset ascending to guarantee
-	 * each memmove source range is above the destination.
-	 */
-	cap = 0;
-	wl_list_for_each(ss, &surfaces, link) {
-		if (ss->mapped && ss->shm_len > 0)
-			cap++;
-	}
-	if (cap == 0)
-		return (0);
-
-	sorted = calloc((size_t)cap, sizeof(*sorted));
-	if (sorted == NULL) {
-		wlr_log(WLR_ERROR, "shm_compact: calloc %d ptrs failed", cap);
-		return (-1);
-	}
-
-	n = 0;
-	wl_list_for_each(ss, &surfaces, link) {
-		if (!ss->mapped || ss->shm_len == 0)
-			continue;
-		sorted[n++] = ss;
-	}
-
-	if (n > 1)
-		qsort(sorted, (size_t)n, sizeof(sorted[0]), shm_offset_cmp);
-
-	new_off = 0;
-	for (i = 0; i < n; i++) {
-		ss = sorted[i];
-		old_off = ss->shm_offset;
-		if (new_off != old_off) {
-			memmove((uint8_t *)shm_base + new_off,
-			    (uint8_t *)shm_base + old_off,
-			    (size_t)ss->shm_len);
-			ss->shm_offset = new_off;
-
-			/*
-			 * Notify compositor of the new offset.  Without
-			 * this, the compositor's scene buffer points at
-			 * the old (now invalid) SHM location.  If the
-			 * send fails, revert this surface's data and
-			 * offset so the compositor's view stays valid.
-			 */
-			rv = send_surface_damage(ss, 0, 0,
-			    (int)ss->width, (int)ss->height);
-			if (rv != 0) {
-				wlr_log(WLR_ERROR, "shm compact: "
-				    "damage notify failed for surface %llu",
-				    (unsigned long long)ss->surface_id);
-				memmove((uint8_t *)shm_base + old_off,
-				    (uint8_t *)shm_base + new_off,
-				    (size_t)ss->shm_len);
-				ss->shm_offset = old_off;
-				free(sorted);
-				return (-1);
-			}
-		}
-		new_off += ss->shm_len;
-	}
-
-	wlr_log(WLR_INFO, "shm compact: %llu -> %llu bytes used "
-	    "(%llu freed)",
-	    (unsigned long long)shm_alloc_off,
-	    (unsigned long long)new_off,
-	    (unsigned long long)(shm_alloc_off - new_off));
-
-	shm_alloc_off = new_off;
-	free(sorted);
-	return (0);
-}
-
-static uint64_t
-shm_alloc(uint64_t len)
-{
-	uint64_t	off;
-
-	if (len == 0)
-		return (UINT64_MAX);
-
-	/* Guard against bug in bump allocator. */
-	if (shm_alloc_off > shm_size)
-		return (UINT64_MAX);
-
-	/* Fast path: space available. */
-	if (len <= shm_size - shm_alloc_off)
-		goto alloc;
-
-	/* Slow path: compact and retry. */
-	if (shm_compact() != 0)
-		return (UINT64_MAX);
-	if (len > shm_size - shm_alloc_off)
-		return (UINT64_MAX);
-
-alloc:
-	off = shm_alloc_off;
-	shm_alloc_off += len;
-	return (off);
-}
-
 static int
 shm_setup(void)
 {
@@ -376,7 +226,6 @@ shm_setup(void)
 		return (-1);
 	}
 
-	shm_alloc_off = 0;
 	return (0);
 }
 
@@ -437,46 +286,20 @@ send_surface_create(struct swd_surface *ss)
 }
 
 static int
-send_surface_damage(struct swd_surface *ss, int x, int y,
-    int w, int h)
+send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
 {
 	struct bus_msg	msg;
 
 	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
-	msg.hdr.len = sizeof(msg.u.surface_damage);
-	msg.u.surface_damage.surface_id = ss->surface_id;
-	msg.u.surface_damage.x = (uint64_t)x;
-	msg.u.surface_damage.y = (uint64_t)y;
-	msg.u.surface_damage.w = (uint64_t)w;
-	msg.u.surface_damage.h = (uint64_t)h;
-	msg.u.surface_damage.buf_offset = ss->shm_offset;
-	msg.u.surface_damage.buf_len = ss->shm_len;
+	msg.hdr.type = BUS_MSG_FRAME_DAMAGE;
+	msg.hdr.len = sizeof(msg.u.frame_damage);
+	msg.u.frame_damage.buf_offset = 0;
+	msg.u.frame_damage.width = width;
+	msg.u.frame_damage.height = height;
+	msg.u.frame_damage.stride = stride;
 
-	wlr_log(WLR_DEBUG, "bus tx SURFACE_DAMAGE id=%llu "
-	    "rect=%dx%d+%d+%d shm_off=%llu len=%llu",
-	    (unsigned long long)ss->surface_id, w, h, x, y,
-	    (unsigned long long)ss->shm_offset,
-	    (unsigned long long)ss->shm_len);
-
-	return (bus_conn_send(&bus, &msg));
-}
-
-static int
-send_surface_resize(struct swd_surface *ss)
-{
-	struct bus_msg	msg;
-
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_RESIZE;
-	msg.hdr.len = sizeof(msg.u.surface_resize);
-	msg.u.surface_resize.surface_id = ss->surface_id;
-	msg.u.surface_resize.width = ss->width;
-	msg.u.surface_resize.height = ss->height;
-
-	wlr_log(WLR_DEBUG, "bus tx SURFACE_RESIZE id=%llu %ux%u",
-	    (unsigned long long)ss->surface_id,
-	    ss->width, ss->height);
+	wlr_log(WLR_DEBUG, "bus tx FRAME_DAMAGE %ux%u stride=%u",
+	    width, height, stride);
 
 	return (bus_conn_send(&bus, &msg));
 }
@@ -495,145 +318,6 @@ send_surface_destroy(struct swd_surface *ss)
 	    (unsigned long long)ss->surface_id);
 
 	return (bus_conn_send(&bus, &msg));
-}
-
-/* --- pixel capture ------------------------------------------------------- */
-
-/*
- * Per-surface compositing callback for capture_surface_pixels.
- * Paints one wlr_surface buffer into the SHM region at (sx, sy).
- * Handles the toplevel surface AND each subsurface.
- */
-struct capture_ctx {
-	uint8_t		*dst;		/* SHM destination base */
-	size_t		 dst_stride;	/* destination row stride (width * 4) */
-	uint32_t	 dst_w, dst_h;	/* destination dimensions */
-	int		 geo_x, geo_y;	/* window geometry origin offset */
-	int		 captured;	/* non-zero if any data was painted */
-};
-
-static void
-capture_surface_cb(struct wlr_surface *surface, int sx, int sy, void *data)
-{
-	struct capture_ctx		*ctx = data;
-	struct wlr_client_buffer	*cbuf;
-	void				*buf_data;
-	uint32_t			 fmt;
-	size_t				 stride;
-	int				 y, dx, dy, src_w, src_h;
-	int				 x0, y0, x1, y1;
-
-	cbuf = surface->buffer;
-	if (cbuf == NULL)
-		return;
-
-	if (!wlr_buffer_begin_data_ptr_access(&cbuf->base,
-	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride))
-		return;
-
-	src_w = cbuf->base.width;
-	src_h = cbuf->base.height;
-
-	/*
-	 * Translate from surface coordinates to window geometry
-	 * coordinates.  For XDG surfaces with CSD, geo_x/geo_y
-	 * is the shadow offset — subtracting it crops the shadow.
-	 */
-	dx = sx - ctx->geo_x;
-	dy = sy - ctx->geo_y;
-
-	/* Clamp to destination bounds. */
-	x0 = dx < 0 ? -dx : 0;
-	y0 = dy < 0 ? -dy : 0;
-	x1 = src_w;
-	if (dx + x1 > (int)ctx->dst_w)
-		x1 = (int)ctx->dst_w - dx;
-	y1 = src_h;
-	if (dy + y1 > (int)ctx->dst_h)
-		y1 = (int)ctx->dst_h - dy;
-
-	/* Paint this surface's buffer into the SHM region. */
-	for (y = y0; y < y1; y++) {
-		const uint8_t	*src_row;
-		uint8_t		*dst_row;
-		size_t		 len;
-
-		src_row = (const uint8_t *)buf_data + (size_t)y * stride +
-		    (size_t)x0 * 4;
-		dst_row = ctx->dst + (size_t)(dy + y) * ctx->dst_stride +
-		    (size_t)(dx + x0) * 4;
-		len = (size_t)(x1 - x0) * 4;
-
-		if (len > 0)
-			memcpy(dst_row, src_row, len);
-	}
-
-	wlr_buffer_end_data_ptr_access(&cbuf->base);
-	ctx->captured = 1;
-}
-
-/*
- * Capture pixel data from a surface and all its subsurfaces into
- * the shared memory region.  Uses wlr_surface_for_each_surface to
- * iterate over the parent and any subsurfaces, compositing each
- * at its correct position.
- *
- * Returns 0 on success, -1 if nothing could be captured.
- */
-static int
-capture_surface_pixels(struct swd_surface *ss, struct wlr_surface *surface)
-{
-	struct capture_ctx	ctx;
-
-	/* Bounds check: verify the SHM region can hold this surface. */
-	if (ss->shm_offset + ss->shm_len > shm_size) {
-		wlr_log(WLR_ERROR, "surface %llu shm region out of bounds "
-		    "(off=%llu len=%llu size=%llu)",
-		    (unsigned long long)ss->surface_id,
-		    (unsigned long long)ss->shm_offset,
-		    (unsigned long long)ss->shm_len,
-		    (unsigned long long)shm_size);
-		return (-1);
-	}
-
-	ctx.dst = (uint8_t *)shm_base + ss->shm_offset;
-	ctx.dst_stride = (size_t)ss->width * 4;
-	ctx.dst_w = ss->width;
-	ctx.dst_h = ss->height;
-	ctx.captured = 0;
-
-	/*
-	 * For XDG surfaces, offset capture by the window geometry
-	 * origin.  This crops CSD shadows — the compositor only
-	 * sees the window content, not the decoration border.
-	 */
-	if (ss->type == SWD_SURFACE_XDG &&
-	    ss->toplevel->base->current.geometry.width > 0) {
-		ctx.geo_x = ss->toplevel->base->current.geometry.x;
-		ctx.geo_y = ss->toplevel->base->current.geometry.y;
-	} else {
-		ctx.geo_x = 0;
-		ctx.geo_y = 0;
-	}
-
-	/* Clear to opaque black before compositing. */
-	memset(ctx.dst, 0, ss->shm_len);
-
-	/*
-	 * Iterate over the surface and all subsurfaces, compositing
-	 * each at its position minus the geometry offset.  CSD shadow
-	 * pixels outside the window geometry get clipped.
-	 */
-	wlr_surface_for_each_surface(surface, capture_surface_cb, &ctx);
-
-	wlr_log(WLR_DEBUG, "capture: surface %llu %ux%u "
-	    "shm_off=%llu captured=%d",
-	    (unsigned long long)ss->surface_id,
-	    ss->width, ss->height,
-	    (unsigned long long)ss->shm_offset,
-	    ctx.captured);
-
-	return (ctx.captured ? 0 : -1);
 }
 
 /* --- surface helpers ----------------------------------------------------- */
@@ -666,80 +350,30 @@ surface_find(uint64_t surface_id)
 	return (NULL);
 }
 
+static int
+has_mapped_surfaces(void)
+{
+	return (mapped_count > 0);
+}
+
 /* --- xdg toplevel lifecycle ---------------------------------------------- */
 
 static void
 toplevel_handle_commit(struct wl_listener *listener, void *data)
 {
 	struct swd_surface	*ss;
-	struct wlr_surface	*surface;
-	uint32_t		 new_w, new_h;
-	uint64_t		 new_len, off;
 
+	(void)data;
 	ss = wl_container_of(listener, ss, commit);
-	surface = swd_get_wlr_surface(ss);
-	if (surface == NULL)
-		return;
 
-	/* Initial commit: send configure with 0x0 (client picks size). */
+	/*
+	 * Initial commit: send configure with 0x0 so the client picks
+	 * its own size.  Scene graph handles compositing on frame.
+	 */
 	if (ss->type == SWD_SURFACE_XDG &&
 	    ss->toplevel->base->initial_commit) {
 		if (ss->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_size(ss->toplevel, 0, 0);
-		return;
-	}
-
-	if (!ss->mapped || surface->buffer == NULL)
-		return;
-
-	/* Detect resize — use window geometry for XDG surfaces. */
-	if (ss->type == SWD_SURFACE_XDG &&
-	    ss->toplevel->base->current.geometry.width > 0 &&
-	    ss->toplevel->base->current.geometry.height > 0) {
-		new_w = (uint32_t)
-		    ss->toplevel->base->current.geometry.width;
-		new_h = (uint32_t)
-		    ss->toplevel->base->current.geometry.height;
-	} else {
-		new_w = (uint32_t)surface->current.buffer_width;
-		new_h = (uint32_t)surface->current.buffer_height;
-	}
-
-	if (new_w == 0 || new_h == 0)
-		return;
-
-	/* Reject absurd dimensions from malicious clients. */
-	if (new_w > BUS_SURFACE_MAX_DIM || new_h > BUS_SURFACE_MAX_DIM)
-		return;
-
-	if (new_w != ss->width || new_h != ss->height) {
-		/* Reallocate SHM space for new dimensions. */
-		new_len = (uint64_t)new_w * (uint64_t)new_h * 4;
-		off = shm_alloc(new_len);
-		if (off == UINT64_MAX) {
-			wlr_log(WLR_ERROR, "shm full, cannot resize "
-			    "surface %llu to %ux%u",
-			    (unsigned long long)ss->surface_id, new_w, new_h);
-			return;
-		}
-		ss->shm_offset = off;
-		ss->shm_len = new_len;
-		ss->width = new_w;
-		ss->height = new_h;
-
-		if (send_surface_resize(ss) != 0)
-			wlr_log(WLR_ERROR, "bus send resize failed for "
-			    "surface %llu",
-			    (unsigned long long)ss->surface_id);
-	}
-
-	/* Copy pixels and notify compositor. */
-	if (capture_surface_pixels(ss, surface) == 0) {
-		if (send_surface_damage(ss, 0, 0,
-		    (int)ss->width, (int)ss->height) != 0)
-			wlr_log(WLR_ERROR, "bus send damage failed for "
-			    "surface %llu",
-			    (unsigned long long)ss->surface_id);
 	}
 }
 
@@ -748,7 +382,6 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 {
 	struct swd_surface	*ss;
 	struct wlr_surface	*surface;
-	uint64_t		 len, off;
 
 	ss = wl_container_of(listener, ss, map);
 	surface = swd_get_wlr_surface(ss);
@@ -787,18 +420,14 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 		return;
 	}
 
-	len = (uint64_t)ss->width * (uint64_t)ss->height * 4;
-	off = shm_alloc(len);
-	if (off == UINT64_MAX) {
-		wlr_log(WLR_ERROR, "shm full, cannot map surface %llu (%ux%u)",
-		    (unsigned long long)ss->surface_id, ss->width, ss->height);
-		return;
-	}
-	ss->shm_offset = off;
-	ss->shm_len = len;
 	ss->mapped = 1;
+	mapped_count++;
 
-	/* Create scene tree node for frame-done callbacks. */
+	/* Kick-start frame cycle if this is the first mapped surface. */
+	if (mapped_count == 1 && headless_output != NULL)
+		wlr_output_schedule_frame(headless_output);
+
+	/* Create scene tree node for compositing + frame-done callbacks. */
 	if (ss->type == SWD_SURFACE_XDG)
 		ss->scene_tree = wlr_scene_xdg_surface_create(
 		    surface_tree, ss->toplevel->base);
@@ -831,16 +460,6 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 		wlr_seat_keyboard_notify_enter(seat, surface,
 		    NULL, 0, &mods);
 	}
-
-	/* Send initial pixels if available. */
-	if (surface->buffer != NULL &&
-	    capture_surface_pixels(ss, surface) == 0) {
-		if (send_surface_damage(ss, 0, 0,
-		    (int)ss->width, (int)ss->height) != 0)
-			wlr_log(WLR_ERROR, "bus send damage failed for "
-			    "surface %llu",
-			    (unsigned long long)ss->surface_id);
-	}
 }
 
 static void
@@ -850,6 +469,7 @@ toplevel_handle_unmap(struct wl_listener *listener, void *data)
 
 	ss = wl_container_of(listener, ss, unmap);
 	ss->mapped = 0;
+	mapped_count--;
 
 	if (ss->scene_tree != NULL) {
 		wlr_scene_node_destroy(&ss->scene_tree->node);
@@ -872,6 +492,8 @@ toplevel_handle_destroy(struct wl_listener *listener, void *data)
 	ss = wl_container_of(listener, ss, destroy);
 
 	if (ss->mapped) {
+		ss->mapped = 0;
+		mapped_count--;
 		if (send_surface_destroy(ss) != 0)
 			wlr_log(WLR_ERROR, "bus send destroy failed for "
 			    "surface %llu",
@@ -980,8 +602,7 @@ new_popup_handler(struct wl_listener *listener, void *data)
 
 /*
  * Layer shell commit handler.  On initial commit, configure the surface
- * to fill the headless output width.  Subsequent commits reuse the
- * shared toplevel_handle_commit path for pixel capture.
+ * to fill the headless output width.  Scene graph handles compositing.
  */
 static void
 layer_handle_commit(struct wl_listener *listener, void *data)
@@ -993,11 +614,14 @@ layer_handle_commit(struct wl_listener *listener, void *data)
 	ss = wl_container_of(listener, ss, commit);
 	ls = ss->layer_surface;
 
-	if (ls->initial_commit) {
-		/*
-		 * Configure: full output width, client-requested height.
-		 * If height is 0, the client fills both dimensions.
-		 */
+	if (!ls->initial_commit)
+		return;
+
+	/*
+	 * Configure: full output width, client-requested height.
+	 * If height is 0, the client fills both dimensions.
+	 */
+	{
 		uint32_t	w, h;
 
 		w = (headless_output != NULL) ?
@@ -1008,11 +632,7 @@ layer_handle_commit(struct wl_listener *listener, void *data)
 			    (uint32_t)headless_output->height : DEFAULT_HEIGHT;
 
 		wlr_layer_surface_v1_configure(ls, w, h);
-		return;
 	}
-
-	/* Reuse the xdg commit path for pixel capture and resize. */
-	toplevel_handle_commit(listener, data);
 }
 
 static void
@@ -1024,6 +644,8 @@ layer_handle_destroy(struct wl_listener *listener, void *data)
 	ss = wl_container_of(listener, ss, destroy);
 
 	if (ss->mapped) {
+		ss->mapped = 0;
+		mapped_count--;
 		if (send_surface_destroy(ss) != 0)
 			wlr_log(WLR_ERROR, "bus send destroy failed for "
 			    "layer surface %llu",
@@ -1245,17 +867,40 @@ bus_handle_configure(struct bus_msg *msg)
 	 * to write past their pool and crash.  Resizing the output
 	 * first also means future layer surface initial configures
 	 * use the correct width from the start.
+	 *
+	 * Clamp to what fits in the SHM region.  The frame readback
+	 * path copies stride*height bytes; if the output exceeds SHM
+	 * capacity, frames silently stop with no recovery path.
 	 */
 	if (headless_output != NULL &&
 	    ((uint32_t)headless_output->width < w ||
 	     (uint32_t)headless_output->height < h)) {
 		struct wlr_output_state	ostate;
 		int			ow, oh;
+		uint64_t		frame_bytes;
 
 		ow = (int)w > headless_output->width ?
 		    (int)w : headless_output->width;
 		oh = (int)h > headless_output->height ?
 		    (int)h : headless_output->height;
+
+		/* Reject if the resulting frame would exceed SHM. */
+		frame_bytes = (uint64_t)ow * (uint64_t)oh * 4;
+		if (frame_bytes > shm_size) {
+			wlr_log(WLR_ERROR, "configure %dx%d exceeds "
+			    "shm region (%llu bytes), clamping",
+			    ow, oh, (unsigned long long)shm_size);
+			/* Clamp to largest output that fits. */
+			oh = (int)(shm_size / ((uint64_t)ow * 4));
+			if (oh < 1) {
+				wlr_log(WLR_ERROR, "cannot fit any "
+				    "output in shm region");
+				return;
+			}
+			frame_bytes = (uint64_t)ow * (uint64_t)oh * 4;
+			if (frame_bytes > shm_size)
+				return;
+		}
 
 		wlr_output_state_init(&ostate);
 		wlr_output_state_set_custom_mode(&ostate, ow, oh, 60000);
@@ -1297,6 +942,12 @@ bus_handle_configure(struct bus_msg *msg)
 	    (msg->u.surface_configure.states & BUS_STATE_ACTIVATED) != 0);
 
 	wlr_xdg_toplevel_set_size(ss->toplevel, w, h);
+
+	/* Position the surface in the scene graph for compositing. */
+	if (ss->scene_tree != NULL)
+		wlr_scene_node_set_position(&ss->scene_tree->node,
+		    (int)msg->u.surface_configure.x,
+		    (int)msg->u.surface_configure.y);
 }
 
 /*
@@ -1852,28 +1503,77 @@ bus_readable(int fd, uint32_t mask, void *data)
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
-	struct timespec	now;
+	struct wlr_output_state	 state;
+	struct timespec		 now;
+	void			*buf_data;
+	uint32_t		 fmt, w, h;
+	size_t			 stride, frame_bytes;
+
+	(void)listener;
+	(void)data;
 
 	/*
-	 * Commit the scene to the headless output.  This is required
-	 * for wlroots to send frame-done callbacks to surfaces — without
-	 * it, clients stop drawing after the first frame.
+	 * Build the scene output state without committing.  This renders
+	 * all surfaces into state.buffer via the scene graph — the same
+	 * compositing that wlr_scene_output_commit() does internally.
+	 * Returns false when there is no damage (nothing changed).
 	 */
-	wlr_scene_output_commit(scene_output, NULL);
+	wlr_output_state_init(&state);
+	if (!wlr_scene_output_build_state(scene_output, &state, NULL)) {
+		wlr_output_state_finish(&state);
+		goto done;
+	}
 
+	/*
+	 * Read the composited frame from the output buffer.  The pixman
+	 * renderer on the headless backend uses SHM-backed buffers that
+	 * support data pointer access.
+	 *
+	 * Only send when there are mapped surfaces.  The pixman renderer's
+	 * swap chain always returns a fresh buffer (full-output damage),
+	 * so build_state() succeeds every frame even with no visible
+	 * content.  Sending blank frames wastes bus bandwidth and races
+	 * with control messages the frontend is waiting for.
+	 */
+	if (has_mapped_surfaces() &&
+	    state.buffer != NULL &&
+	    wlr_buffer_begin_data_ptr_access(state.buffer,
+	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride)) {
+		w = (uint32_t)headless_output->width;
+		h = (uint32_t)headless_output->height;
+		frame_bytes = stride * h;
+
+		if (frame_bytes <= shm_size) {
+			memcpy(shm_base, buf_data, frame_bytes);
+			send_frame_damage(w, h, (uint32_t)stride);
+		} else {
+			wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) "
+			    "exceeds shm region (%llu bytes)",
+			    w, h, frame_bytes,
+			    (unsigned long long)shm_size);
+		}
+
+		wlr_buffer_end_data_ptr_access(state.buffer);
+	}
+
+	/* Commit the rendered state to the headless output. */
+	wlr_output_commit_state(headless_output, &state);
+	wlr_output_state_finish(&state);
+
+done:
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(scene_output, &now);
 
 	/*
-	 * Schedule the next frame event.  Real display hardware fires
-	 * vsync continuously; the headless backend needs explicit
-	 * scheduling.  Without this, the frame cycle stops when
-	 * wlr_scene_output_commit has no pending changes, and clients
-	 * that are waiting for frame_done (e.g. Firefox content process)
-	 * never get it — causing a deadlock where the client has content
-	 * to paint but no permission to commit.
+	 * Schedule the next frame when there are mapped surfaces.
+	 * The headless backend needs explicit scheduling (no vsync).
+	 * Without this, clients waiting for frame_done (Firefox)
+	 * deadlock.  But when idle (no surfaces), let the cycle stop
+	 * to avoid burning CPU at 60fps.  toplevel_handle_map()
+	 * kick-starts the cycle when the first surface maps.
 	 */
-	wlr_output_schedule_frame(headless_output);
+	if (has_mapped_surfaces())
+		wlr_output_schedule_frame(headless_output);
 }
 
 static void

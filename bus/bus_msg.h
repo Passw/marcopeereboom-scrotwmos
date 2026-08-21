@@ -54,6 +54,9 @@
 /* Surface close — compositor → session (request client close) */
 #define BUS_MSG_SURFACE_CLOSE	0x0105
 
+/* Frame damage — session → compositor (full composited output) */
+#define BUS_MSG_FRAME_DAMAGE	0x0106
+
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
 #define BUS_MSG_POINTER		0x0201
@@ -169,6 +172,8 @@ struct bus_surface_resize {
 
 struct bus_surface_configure {
 	uint64_t	surface_id;
+	uint64_t	x;		/* tiled position within output */
+	uint64_t	y;
 	uint64_t	width;
 	uint64_t	height;
 	uint64_t	states;		/* BUS_STATE_* bitmask */
@@ -182,6 +187,14 @@ struct bus_surface_destroy {
 /* BUS_MSG_SURFACE_CLOSE */
 struct bus_surface_close {
 	uint64_t	surface_id;
+};
+
+/* BUS_MSG_FRAME_DAMAGE — full composited output frame */
+struct bus_frame_damage {
+	uint64_t	buf_offset;	/* offset into shared region (always 0) */
+	uint64_t	width;
+	uint64_t	height;
+	uint64_t	stride;		/* bytes per row */
 };
 
 /* BUS_MSG_KEY */
@@ -271,6 +284,7 @@ struct bus_msg {
 		struct bus_surface_configure	surface_configure;
 		struct bus_surface_destroy	surface_destroy;
 		struct bus_surface_close	surface_close;
+		struct bus_frame_damage		frame_damage;
 		struct bus_key			key;
 		struct bus_pointer		pointer;
 		struct bus_enter_leave		enter_leave;

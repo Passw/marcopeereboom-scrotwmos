@@ -48,6 +48,8 @@ static const struct msg_info msg_table[] = {
 	    "SURFACE_DESTROY",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SURFACE_CLOSE,	sizeof(struct bus_surface_close),
 	    "SURFACE_CLOSE",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_FRAME_DAMAGE,		sizeof(struct bus_frame_damage),
+	    "FRAME_DAMAGE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_KEY,			sizeof(struct bus_key),
 	    "KEY",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_POINTER,		sizeof(struct bus_pointer),
