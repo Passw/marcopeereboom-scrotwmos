@@ -1129,20 +1129,19 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 /* --- spawn routing ------------------------------------------------------- */
 
 /*
- * Return the first bus session that uses an isolation driver
- * (container or privsep — anything other than "none").
- * Returns NULL if no isolated session exists.
+ * Return the first active bus session, regardless of driver type.
+ * When a session daemon exists, all spawns go through it — the daemon
+ * is the Wayland server for session apps.  Direct host-side fork+exec
+ * would bypass the session, connecting clients to the compositor
+ * instead of the session daemon.  Returns NULL if no session exists.
  */
 struct bus_session *
 bus_session_get_isolated(void)
 {
 	struct bus_session	*bs;
 
-	wl_list_for_each(bs, &bus_sessions, link) {
-		if (bs->driver != NULL &&
-		    strcmp(bs->driver->name, "none") != 0)
-			return (bs);
-	}
+	wl_list_for_each(bs, &bus_sessions, link)
+		return (bs);
 	return (NULL);
 }
 

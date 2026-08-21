@@ -3192,10 +3192,9 @@ action_spawn_custom(const char *name)
 	    name, sp->argv[0]);
 
 	/*
-	 * If an isolated session exists, route the spawn through
-	 * the bus.  The session daemon will fork+exec inside the
-	 * container.  Host-side fork+exec MUST NOT happen when
-	 * isolation is configured — that defeats the whole point.
+	 * If a bus session exists, route the spawn through it.
+	 * The session daemon is the Wayland server for session
+	 * apps — direct host-side fork+exec would bypass it.
 	 */
 	bs = bus_session_get_isolated();
 	if (bs != NULL) {

@@ -85,15 +85,21 @@ for bin in "$SWM_WL" "$SCROTWMD" "$TEST_CLIENT"; do
 	fi
 done
 
+# wtype(1) injects keystrokes via zwp_virtual_keyboard_v1.
+WTYPE="$(command -v wtype 2>/dev/null || true)"
+
 # ── Start compositor with session config ────────────────────────────
 
 # Write config that defines a session using driver-none + scrotwmd.
+# Set program[term] to the test client so Mod+Shift+Return spawns
+# something predictable inside the session.
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
 border_width		= 1
 workspace_limit		= 4
 session_isolation[test]	= none
 session_daemon[test]	= $SCROTWMD
+program[term]		= $TEST_CLIENT -t keystroke_spawn -d 5000
 EOF
 
 unset LD_PRELOAD
@@ -235,10 +241,132 @@ else
 	fail "compositor crashed after client exit"
 fi
 
-# ── Test 4: compositor shutdown cleans up session ───────────────────
+# ── Test 4: Mod+Shift+Return spawns terminal via bus ───────────────
 
 echo ""
-echo "--- test 4: compositor shutdown ---"
+echo "--- test 4: keystroke spawn (Mod+Shift+Return) ---"
+
+if [ -z "$WTYPE" ]; then
+	echo "  SKIP: wtype not found (install wtype for keystroke tests)"
+else
+	# Count surfaces before the keystroke.
+	_before=$(grep -c "session test: surface.*created" "$WORKDIR/wm.log" 2>/dev/null || echo 0)
+
+	# Inject Mod+Shift+Return into the compositor.
+	# Default mod_key is Mod1 (Alt).  wtype talks to the compositor's
+	# Wayland via zwp_virtual_keyboard_v1.
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$WTYPE" -M alt -M shift -P Return -p Return -m shift -m alt 2>"$WORKDIR/wtype.err"
+
+	# The keystroke triggers: compositor keybind → action_spawn_custom("term")
+	# → bus_session_send_spawn → scrotwmd forks wl_test_client → client
+	# connects to scrotwmd → SURFACE_CREATE flows back over bus.
+	#
+	# wait_for_log can't be used here — the pattern "surface.*created"
+	# already matches from test 2.  Poll for count increase instead.
+	_after="$_before"
+	_tries=0
+	while [ "$_tries" -lt 80 ]; do
+		_after=$(grep -c "session test: surface.*created" "$WORKDIR/wm.log" 2>/dev/null || echo 0)
+		if [ "$_after" -gt "$_before" ]; then
+			break
+		fi
+		_tries=$((_tries + 1))
+		sleep 0.1
+	done
+
+	if [ "$_after" -gt "$_before" ]; then
+		pass "Mod+Shift+Return spawned surface via bus"
+	else
+		fail "no new surface created after Mod+Shift+Return"
+	fi
+
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor alive after keystroke spawn"
+	else
+		fail "compositor crashed after keystroke spawn"
+	fi
+fi
+
+# ── Test 5: Mod+Return swaps main (no crash) ──────────────────────
+
+echo ""
+echo "--- test 5: Mod+Return (swap_main, no crash) ---"
+
+if [ -z "$WTYPE" ]; then
+	echo "  SKIP: wtype not found"
+else
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$WTYPE" -M alt -P Return -p Return -m alt 2>/dev/null
+
+	sleep 0.3
+
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor survived Mod+Return"
+	else
+		fail "compositor crashed on Mod+Return"
+	fi
+fi
+
+# ── Test 6: Mod+j / Mod+k focus cycling (no crash) ────────────────
+
+echo ""
+echo "--- test 6: Mod+j / Mod+k focus cycle ---"
+
+if [ -z "$WTYPE" ]; then
+	echo "  SKIP: wtype not found"
+else
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$WTYPE" -M alt -P j -p j -m alt 2>/dev/null
+
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$WTYPE" -M alt -P k -p k -m alt 2>/dev/null
+
+	sleep 0.3
+
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor survived focus cycling"
+	else
+		fail "compositor crashed on focus cycle"
+	fi
+fi
+
+# ── Test 7: Mod+x close window (wind_del) ─────────────────────────
+
+echo ""
+echo "--- test 7: Mod+x close window (wind_del) ---"
+
+if [ -z "$WTYPE" ]; then
+	echo "  SKIP: wtype not found"
+else
+	# Mod+x is FN_WIND_DEL (close focused window).
+	# Mod+Shift+q is FN_QUIT (kills compositor) — never use it here.
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$WTYPE" -M alt -P x -p x -m alt 2>/dev/null
+
+	sleep 1
+
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor survived Mod+x (wind_del)"
+	else
+		fail "compositor crashed on Mod+x"
+	fi
+fi
+
+# ── Test 8: compositor shutdown cleans up session ───────────────────
+
+echo ""
+echo "--- test 8: compositor shutdown ---"
 
 kill "$WM_PID" 2>/dev/null || true
 
