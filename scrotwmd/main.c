@@ -104,6 +104,9 @@ struct swd_surface {
 	};
 	struct wlr_scene_tree	*scene_tree;
 
+	/* Decoration object — set_mode deferred until initialized. */
+	struct wlr_xdg_toplevel_decoration_v1	*decoration;
+
 	struct wl_listener	 map;
 	struct wl_listener	 unmap;
 	struct wl_listener	 commit;
@@ -372,8 +375,14 @@ toplevel_handle_commit(struct wl_listener *listener, void *data)
 	 */
 	if (ss->type == SWD_SURFACE_XDG &&
 	    ss->toplevel->base->initial_commit) {
-		if (ss->toplevel->base->initialized)
+		if (ss->toplevel->base->initialized) {
 			wlr_xdg_toplevel_set_size(ss->toplevel, 0, 0);
+			/* Apply deferred decoration mode. */
+			if (ss->decoration != NULL)
+				wlr_xdg_toplevel_decoration_v1_set_mode(
+				    ss->decoration,
+				    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+		}
 	}
 }
 
@@ -533,10 +542,19 @@ static void
 new_xdg_decoration_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_xdg_toplevel_decoration_v1	*d = data;
+	struct swd_surface			*ss;
 
 	(void)listener;
-	wlr_xdg_toplevel_decoration_v1_set_mode(d,
-	    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+
+	/*
+	 * Stash the decoration object.  set_mode() calls
+	 * wlr_xdg_surface_schedule_configure() which asserts
+	 * initialized.  The surface is not initialized until the
+	 * first client commit — defer set_mode to the commit handler.
+	 */
+	ss = d->toplevel->base->data;
+	if (ss != NULL)
+		ss->decoration = d;
 }
 
 static void

@@ -54,6 +54,7 @@
 #include "xdg-shell-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client.h"
 #include "xdg-activation-v1-client.h"
+#include "xdg-decoration-unstable-v1-client.h"
 
 /* --- Globals ------------------------------------------------------------- */
 
@@ -66,6 +67,7 @@ static struct wl_keyboard	*keyboard;
 static struct xdg_wm_base	*xdg_wm_base;
 static struct zwlr_layer_shell_v1 *layer_shell;
 static struct xdg_activation_v1	*xdg_activation;
+static struct zxdg_decoration_manager_v1 *decoration_mgr;
 
 static struct wl_surface	*surface;
 static struct xdg_surface	*xdg_surface;
@@ -472,6 +474,10 @@ registry_global(void *data, struct wl_registry *reg, uint32_t name,
 	    xdg_activation_v1_interface.name) == 0) {
 		xdg_activation = wl_registry_bind(reg, name,
 		    &xdg_activation_v1_interface, 1);
+	} else if (strcmp(interface,
+	    zxdg_decoration_manager_v1_interface.name) == 0) {
+		decoration_mgr = wl_registry_bind(reg, name,
+		    &zxdg_decoration_manager_v1_interface, 1);
 	}
 }
 
@@ -588,6 +594,16 @@ main(int argc, char **argv)
 		    NULL);
 		xdg_toplevel_set_title(xdg_toplevel, win_title);
 		xdg_toplevel_set_app_id(xdg_toplevel, "wl_test_client");
+
+		/* Request SSD — exercises xdg_decoration before initial commit. */
+		if (decoration_mgr != NULL) {
+			struct zxdg_toplevel_decoration_v1 *deco;
+
+			deco = zxdg_decoration_manager_v1_get_toplevel_decoration(
+			    decoration_mgr, xdg_toplevel);
+			zxdg_toplevel_decoration_v1_set_mode(deco,
+			    ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+		}
 
 		wl_surface_commit(surface);
 	}

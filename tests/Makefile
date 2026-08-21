@@ -93,6 +93,7 @@ $(B)/xdg-shell-protocol.c: /usr/share/wayland-protocols/stable/xdg-shell/xdg-she
 
 LAYER_PROTO_XML = ../backend-wayland/wlr-layer-shell-unstable-v1.xml
 ACTIVATION_PROTO_XML = /usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml
+DECORATION_PROTO_XML = /usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
 
 $(B)/wlr-layer-shell-unstable-v1-client.h: $(LAYER_PROTO_XML) | $(B)
 	wayland-scanner client-header $< $@
@@ -106,12 +107,20 @@ $(B)/xdg-activation-v1-client.h: $(ACTIVATION_PROTO_XML) | $(B)
 $(B)/xdg-activation-v1-protocol.c: $(ACTIVATION_PROTO_XML) | $(B)
 	wayland-scanner private-code $< $@
 
+$(B)/xdg-decoration-unstable-v1-client.h: $(DECORATION_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/xdg-decoration-unstable-v1-protocol.c: $(DECORATION_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@
+
 $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
     $(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
-    $(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c | $(B)
+    $(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
+    $(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c | $(B)
 	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -I$(B) -o $@ wl_test_client.c \
 		$(B)/xdg-shell-protocol.c $(B)/wlr-layer-shell-unstable-v1-protocol.c \
-		$(B)/xdg-activation-v1-protocol.c $(WL_LIBS)
+		$(B)/xdg-activation-v1-protocol.c \
+		$(B)/xdg-decoration-unstable-v1-protocol.c $(WL_LIBS)
 
 $(B):
 	mkdir -p $@
@@ -185,6 +194,7 @@ clean:
 		$(E2E_TESTS) $(NS_TESTS) \
 		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
-		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c
+		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
+		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
 .PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-ns clean
