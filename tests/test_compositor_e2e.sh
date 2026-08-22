@@ -23,11 +23,16 @@ FAIL=0
 TOTAL=0
 WM_PID=""
 CLIENT_PID=""
+GVIM_PID=""
 
 # Scratch dir for test artifacts.
 WORKDIR=$(mktemp -d)
 
 cleanup() {
+	if [ -n "$GVIM_PID" ]; then
+		kill "$GVIM_PID" 2>/dev/null || true
+		wait "$GVIM_PID" 2>/dev/null || true
+	fi
 	if [ -n "$CLIENT_PID" ]; then
 		kill "$CLIENT_PID" 2>/dev/null || true
 		wait "$CLIENT_PID" 2>/dev/null || true
@@ -93,10 +98,17 @@ WTYPE="$(command -v wtype 2>/dev/null || true)"
 # Write config that defines a session using driver-none + scrotwmd.
 # Set program[term] to the test client so Mod+Shift+Return spawns
 # something predictable inside the session.
+#
+# 2560x1600 matches the real deployment and forces the paths that
+# 1920x1080 never exercises: the compositor sets a custom output mode
+# (headless has no mode list) and scrotwmd must GROW its headless
+# output beyond its 1920x1080 default to fit tiled surfaces.
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
 border_width		= 1
 workspace_limit		= 4
+wayland_output_width	= 2560
+wayland_output_height	= 1600
 session_isolation[test]	= none
 session_daemon[test]	= $SCROTWMD
 program[term]		= $TEST_CLIENT -t keystroke_spawn -d 5000
@@ -111,8 +123,11 @@ echo "scrotwmd:   $SCROTWMD"
 echo "client:     $TEST_CLIENT"
 echo ""
 
+# Renderer defaults to pixman (deterministic, no GPU needed).  Override
+# with WLR_RENDERER=gles2 to exercise the GPU texture-upload path the
+# real DRM deployment uses.
 WLR_BACKENDS=headless \
-WLR_RENDERER=pixman \
+WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 XDG_RUNTIME_DIR="$WORKDIR" \
 "$SWM_WL" -f "$WORKDIR/swm.conf" > "$WORKDIR/wm.stdout" 2>"$WORKDIR/wm.log" &
 WM_PID=$!
@@ -211,15 +226,95 @@ else
 	fail "scrotwmd did not map client surface"
 fi
 
-# Verify scrotwmd sent pixels (it logs at WLR_INFO on damage failure,
-# but normal damage is silent).  The bus handshake + surface creation
-# already proves the full pipeline; pixel transport was verified by
-# the bus-level e2e test (test_e2e.c).  No fake pass here.
-
-# ── Test 3: client cleanup ──────────────────────────────────────────
+# ── Test 3: rendered output has pixels (grim capture) ───────────────
+#
+# Log-based checks CANNOT catch a black screen: every bus message can
+# flow correctly while the frontend renders nothing.  Capture what the
+# compositor actually outputs and verify the client's pixels are there.
 
 echo ""
-echo "--- test 3: surface cleanup on client exit ---"
+echo "--- test 3: rendered output (pixel capture) ---"
+
+GRIM="$(command -v grim 2>/dev/null || true)"
+PPM_REGION="$(dirname "$TEST_CLIENT")/ppm_region"
+
+if [ -z "$GRIM" ] || [ ! -x "$PPM_REGION" ]; then
+	echo "  SKIP: grim or ppm_region not available"
+else
+	# Give the pipeline a frame or two to settle.
+	sleep 1
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$GRIM" -t ppm "$WORKDIR/render1.ppm" 2>>"$WORKDIR/wm.log" || true
+
+	# The tiled client covers the whole 2560x1600 output; check a
+	# large central region for content.
+	if "$PPM_REGION" "$WORKDIR/render1.ppm" 100 100 2400 1500 \
+	    > "$WORKDIR/render1.txt" 2>&1; then
+		pass "rendered frame contains client pixels"
+	else
+		cat "$WORKDIR/render1.txt" 2>/dev/null || true
+		fail "rendered frame is black (frontend display path broken)"
+	fi
+fi
+
+# ── Test 4: split rendering with a real application ─────────────────
+#
+# gvim into the session next to the test client.  Verifies the
+# per-window frame distribution: both tiles must show content after
+# the retile, at positions past scrotwmd's 1920x1080 initial output.
+
+echo ""
+echo "--- test 4: split rendering with real application (gvim) ---"
+
+GVIM="$(command -v gvim 2>/dev/null || true)"
+
+if [ -z "$GRIM" ] || [ -z "$GVIM" ] || [ ! -x "$PPM_REGION" ]; then
+	echo "  SKIP: grim/gvim/ppm_region not available"
+else
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$SWD_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	GDK_BACKEND=wayland \
+	"$GVIM" -f --clean > /dev/null 2>"$WORKDIR/gvim.err" &
+	GVIM_PID=$!
+	sleep 6
+
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$GRIM" -t ppm "$WORKDIR/render2.ppm" 2>>"$WORKDIR/wm.log" || true
+
+	_left=ok
+	_right=ok
+	"$PPM_REGION" "$WORKDIR/render2.ppm" 100 100 1200 1500 \
+	    > "$WORKDIR/render2l.txt" 2>&1 || _left=black
+	"$PPM_REGION" "$WORKDIR/render2.ppm" 1350 100 2500 1500 \
+	    > "$WORKDIR/render2r.txt" 2>&1 || _right=black
+
+	if [ "$_left" = ok ] && [ "$_right" = ok ]; then
+		pass "both tiles render (client left, gvim right)"
+	else
+		cat "$WORKDIR/render2l.txt" "$WORKDIR/render2r.txt" \
+		    2>/dev/null || true
+		fail "black tile after split (left=$_left right=$_right)"
+	fi
+
+	kill "$GVIM_PID" 2>/dev/null || true
+	wait "$GVIM_PID" 2>/dev/null || true
+	GVIM_PID=""
+fi
+
+# ── Test 5: client cleanup ──────────────────────────────────────────
+
+echo ""
+echo "--- test 5: surface cleanup on client exit ---"
+
+# gvim's exit above may already have logged destroys — count, then
+# poll for an increase rather than matching any occurrence.
+_before=$(grep -cE "surface.*destroy|surface.*unmapped" "$WORKDIR/wm.log" \
+    2>/dev/null || echo 0)
 
 # Kill the test client.
 kill "$CLIENT_PID" 2>/dev/null || true
@@ -228,7 +323,19 @@ CLIENT_PID=""
 
 # scrotwmd should report surface destroyed; compositor should clean up.
 # Allow time for: client exit → scrotwmd unmap → bus SURFACE_DESTROY → compositor log.
-if wait_for_log "$WORKDIR/wm.log" "surface.*destroy|surface.*unmapped" 50; then
+_after="$_before"
+_tries=0
+while [ "$_tries" -lt 50 ]; do
+	_after=$(grep -cE "surface.*destroy|surface.*unmapped" \
+	    "$WORKDIR/wm.log" 2>/dev/null || echo 0)
+	if [ "$_after" -gt "$_before" ]; then
+		break
+	fi
+	_tries=$((_tries + 1))
+	sleep 0.1
+done
+
+if [ "$_after" -gt "$_before" ]; then
 	pass "surface cleaned up on client exit"
 else
 	fail "no surface cleanup logged after client exit"
@@ -241,10 +348,10 @@ else
 	fail "compositor crashed after client exit"
 fi
 
-# ── Test 4: Mod+Shift+Return spawns terminal via bus ───────────────
+# ── Test 6: Mod+Shift+Return spawns terminal via bus ───────────────
 
 echo ""
-echo "--- test 4: keystroke spawn (Mod+Shift+Return) ---"
+echo "--- test 6: keystroke spawn (Mod+Shift+Return) ---"
 
 if [ -z "$WTYPE" ]; then
 	echo "  SKIP: wtype not found (install wtype for keystroke tests)"
@@ -290,10 +397,10 @@ else
 	fi
 fi
 
-# ── Test 5: Mod+Return swaps main (no crash) ──────────────────────
+# ── Test 7: Mod+Return swaps main (no crash) ──────────────────────
 
 echo ""
-echo "--- test 5: Mod+Return (swap_main, no crash) ---"
+echo "--- test 7: Mod+Return (swap_main, no crash) ---"
 
 if [ -z "$WTYPE" ]; then
 	echo "  SKIP: wtype not found"
@@ -312,10 +419,10 @@ else
 	fi
 fi
 
-# ── Test 6: Mod+j / Mod+k focus cycling (no crash) ────────────────
+# ── Test 8: Mod+j / Mod+k focus cycling (no crash) ────────────────
 
 echo ""
-echo "--- test 6: Mod+j / Mod+k focus cycle ---"
+echo "--- test 8: Mod+j / Mod+k focus cycle ---"
 
 if [ -z "$WTYPE" ]; then
 	echo "  SKIP: wtype not found"
@@ -339,10 +446,10 @@ else
 	fi
 fi
 
-# ── Test 7: Mod+x close window (wind_del) ─────────────────────────
+# ── Test 9: Mod+x close window (wind_del) ─────────────────────────
 
 echo ""
-echo "--- test 7: Mod+x close window (wind_del) ---"
+echo "--- test 9: Mod+x close window (wind_del) ---"
 
 if [ -z "$WTYPE" ]; then
 	echo "  SKIP: wtype not found"
@@ -363,10 +470,10 @@ else
 	fi
 fi
 
-# ── Test 8: compositor shutdown cleans up session ───────────────────
+# ── Test 10: compositor shutdown cleans up session ───────────────────
 
 echo ""
-echo "--- test 8: compositor shutdown ---"
+echo "--- test 10: compositor shutdown ---"
 
 kill "$WM_PID" 2>/dev/null || true
 

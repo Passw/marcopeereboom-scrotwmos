@@ -122,6 +122,10 @@ $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-p
 		$(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-protocol.c $(WL_LIBS)
 
+# Screenshot region analyzer for compositor rendering tests.
+$(B)/ppm_region: ppm_region.c | $(B)
+	$(CC) $(CFLAGS) -o $@ ppm_region.c
+
 $(B):
 	mkdir -p $@
 
@@ -172,8 +176,9 @@ check-e2e: $(E2E_TESTS)
 	@$(B)/test_e2e
 	@echo ""
 
-# Full compositor e2e — swm-wl + scrotwmd + test client through bus.
-check-compositor-e2e: $(B)/wl_test_client $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
+# Full compositor e2e — swm-wl + scrotwmd + test client through bus,
+# including rendered-pixel verification via grim (skipped if absent).
+check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
 	@echo "=== Running compositor e2e tests ==="
 	@sh test_compositor_e2e.sh \
 		$(BUILDDIR)/backend-wayland/swm-wl \

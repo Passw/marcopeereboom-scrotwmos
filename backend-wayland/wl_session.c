@@ -129,10 +129,6 @@ struct bus_session {
 	void			*shm_base;
 	size_t			 shm_size;
 
-	/* Full-frame buffer — composited output from scrotwmd. */
-	struct wlr_scene_buffer	*frame_scene_buf;
-	struct wlr_buffer	*frame_buffer;
-
 	/* Driver info. */
 	const struct session_driver *driver;
 	struct session_config	 cfg;
@@ -188,14 +184,6 @@ bus_session_invalidate_buffers(struct bus_session *bs)
 {
 	struct swm_win	*w;
 	struct wl_win	*ww;
-
-	/* Invalidate per-session frame buffer. */
-	if (bs->frame_buffer != NULL) {
-		wlr_buffer_drop(bs->frame_buffer);
-		bs->frame_buffer = NULL;
-	}
-	if (bs->frame_scene_buf != NULL)
-		wlr_scene_buffer_set_buffer(bs->frame_scene_buf, NULL);
 
 	/* Invalidate per-surface buffers. */
 	TAILQ_FOREACH(w, &wscr.base.managed, manage_entry) {
@@ -281,19 +269,6 @@ handle_shm_create(struct bus_session *bs, struct bus_msg *msg, int fd)
 	warnx("session %s: SHM region mapped (%zu bytes)",
 	    bs->name, bs->shm_size);
 
-	/*
-	 * Create the frame scene buffer for the full composited output.
-	 * Positioned at (0, 0) in tile_tree — below per-surface border
-	 * rects which are children of per-surface scene trees added later.
-	 */
-	if (bs->frame_scene_buf == NULL) {
-		bs->frame_scene_buf =
-		    wlr_scene_buffer_create(tile_tree, NULL);
-		if (bs->frame_scene_buf != NULL)
-			wlr_scene_node_lower_to_bottom(
-			    &bs->frame_scene_buf->node);
-	}
-
 	return (0);
 }
 
@@ -362,6 +337,9 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 		msg.u.surface_configure.states |= BUS_STATE_MAXIMIZED;
 	if (ww->w.s != NULL && ww->w.s->focus == &ww->w)
 		msg.u.surface_configure.states |= BUS_STATE_ACTIVATED;
+	/* Scene tree disabled → surface on invisible workspace. */
+	if (ww->scene_tree != NULL && !ww->scene_tree->node.enabled)
+		msg.u.surface_configure.states |= BUS_STATE_HIDDEN;
 
 	if (bus_conn_send(&bs->conn, &msg) != 0)
 		warnx("session %s: send configure failed for surface %llu",
@@ -655,8 +633,10 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
 static void
 handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 {
-	struct bus_pixel_buffer	*pb;
-	uint32_t		 w, h;
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
+	struct wl_win		*ww;
+	uint32_t		 fw, fh;
 	uint64_t		 stride, needed;
 
 	if (bs->shm_base == NULL) {
@@ -664,32 +644,73 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 
-	if (bs->frame_scene_buf == NULL)
-		return;
-
-	w = (uint32_t)msg->u.frame_damage.width;
-	h = (uint32_t)msg->u.frame_damage.height;
+	fw = (uint32_t)msg->u.frame_damage.width;
+	fh = (uint32_t)msg->u.frame_damage.height;
 	stride = msg->u.frame_damage.stride;
 
-	if (w == 0 || h == 0 || w > BUS_SURFACE_MAX_DIM ||
-	    h > BUS_SURFACE_MAX_DIM)
+	if (fw == 0 || fh == 0 || fw > BUS_SURFACE_MAX_DIM ||
+	    fh > BUS_SURFACE_MAX_DIM)
+		return;
+
+	/*
+	 * Validate stride: window rects index rows by it, so it must
+	 * cover a full row of pixels.  The upper bound keeps
+	 * stride * fh from overflowing.
+	 */
+	if (stride < (uint64_t)fw * 4 ||
+	    stride > (uint64_t)BUS_SURFACE_MAX_DIM * 4)
 		return;
 
 	/* Validate frame fits in SHM region. */
-	needed = stride * h;
+	needed = stride * fh;
 	if (needed > (uint64_t)bs->shm_size)
 		return;
 
-	pb = bus_pbuf_create(bs->shm_base, w, h, DRM_FORMAT_ARGB8888,
-	    (size_t)stride);
-	if (pb == NULL)
-		return;
+	/*
+	 * Distribute the composited frame across per-surface scene
+	 * buffers.  Each bus window gets a pixel buffer pointing
+	 * directly into the frame SHM at its tiled position.  The
+	 * buffer width is the window width; the stride is the frame
+	 * stride so rows are read at the correct offset.  Format is
+	 * XRGB8888: the composited output is opaque — ignore alpha so
+	 * the renderer always treats pixels as fully opaque.
+	 *
+	 * This avoids wlr_scene_buffer_set_source_box(), which requires
+	 * matching dest_size and has renderer-specific UV mapping.
+	 */
+	TAILQ_FOREACH(w, &s->managed, manage_entry) {
+		struct bus_pixel_buffer	*wpb;
+		uint8_t			*win_data;
+		int			 gx, gy, gw, gh;
 
-	if (bs->frame_buffer != NULL)
-		wlr_buffer_drop(bs->frame_buffer);
-	bs->frame_buffer = &pb->base;
+		ww = WL_WIN(w);
+		if (ww->bus_session != bs || ww->bus_scene_buf == NULL)
+			continue;
 
-	wlr_scene_buffer_set_buffer(bs->frame_scene_buf, &pb->base);
+		gx = ww->w.g.x;
+		gy = ww->w.g.y;
+		gw = ww->w.g.w;
+		gh = ww->w.g.h;
+
+		if (gx < 0 || gy < 0 || gw <= 0 || gh <= 0 ||
+		    gx + gw > (int)fw || gy + gh > (int)fh) {
+			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
+			continue;
+		}
+
+		win_data = (uint8_t *)bs->shm_base +
+		    (size_t)gy * (size_t)stride + (size_t)gx * 4;
+		wpb = bus_pbuf_create(win_data, (uint32_t)gw, (uint32_t)gh,
+		    DRM_FORMAT_XRGB8888, (size_t)stride);
+		if (wpb == NULL) {
+			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
+			continue;
+		}
+
+		wlr_scene_buffer_set_buffer(ww->bus_scene_buf, &wpb->base);
+		/* Scene buffer holds a ref; drop ours. */
+		wlr_buffer_drop(&wpb->base);
+	}
 }
 
 static void
@@ -1212,18 +1233,8 @@ bus_session_destroy(struct bus_session *bs)
 
 	/*
 	 * All surfaces already destroyed above — their pixel buffers
-	 * are gone.  Drop the frame buffer before unmapping SHM so
-	 * the scene graph does not dereference dangling pointers.
+	 * are gone, so nothing references the SHM region anymore.
 	 */
-	if (bs->frame_buffer != NULL) {
-		wlr_buffer_drop(bs->frame_buffer);
-		bs->frame_buffer = NULL;
-	}
-	if (bs->frame_scene_buf != NULL) {
-		wlr_scene_node_destroy(&bs->frame_scene_buf->node);
-		bs->frame_scene_buf = NULL;
-	}
-
 	if (bs->shm_base != NULL && bs->shm_base != MAP_FAILED)
 		munmap(bs->shm_base, bs->shm_size);
 	if (bs->shm_fd >= 0)

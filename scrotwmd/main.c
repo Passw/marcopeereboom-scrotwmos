@@ -374,15 +374,14 @@ toplevel_handle_commit(struct wl_listener *listener, void *data)
 	 * its own size.  Scene graph handles compositing on frame.
 	 */
 	if (ss->type == SWD_SURFACE_XDG &&
-	    ss->toplevel->base->initial_commit) {
-		if (ss->toplevel->base->initialized) {
-			wlr_xdg_toplevel_set_size(ss->toplevel, 0, 0);
-			/* Apply deferred decoration mode. */
-			if (ss->decoration != NULL)
-				wlr_xdg_toplevel_decoration_v1_set_mode(
-				    ss->decoration,
-				    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
-		}
+	    ss->toplevel->base->initial_commit &&
+	    ss->toplevel->base->initialized) {
+		wlr_xdg_toplevel_set_size(ss->toplevel, 0, 0);
+		/* Apply deferred decoration mode. */
+		if (ss->decoration != NULL)
+			wlr_xdg_toplevel_decoration_v1_set_mode(
+			    ss->decoration,
+			    WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 	}
 }
 
@@ -857,6 +856,63 @@ bus_handle_scroll(struct bus_msg *msg)
 	wlr_seat_pointer_notify_frame(seat);
 }
 
+/*
+ * Grow the headless output to at least need_w x need_h so a surface
+ * tiled at that extent renders without clipping.  Never shrinks.
+ *
+ * Clamps to what fits in the SHM region: the frame readback path
+ * copies stride*height bytes, and an output larger than SHM would
+ * silently stop frames with no recovery path.
+ *
+ * Returns 0 when the output was grown (possibly clamped to SHM
+ * capacity) or was already large enough, -1 when no usable output
+ * size fits.
+ */
+static int
+headless_output_grow(int need_w, int need_h)
+{
+	struct wlr_output_state	 ostate;
+	uint64_t		 frame_bytes;
+	int			 ow, oh;
+
+	if (headless_output == NULL ||
+	    (headless_output->width >= need_w &&
+	     headless_output->height >= need_h))
+		return (0);
+
+	ow = need_w > headless_output->width ?
+	    need_w : headless_output->width;
+	oh = need_h > headless_output->height ?
+	    need_h : headless_output->height;
+
+	/* Reject if the resulting frame would exceed SHM. */
+	frame_bytes = (uint64_t)ow * (uint64_t)oh * 4;
+	if (frame_bytes > shm_size) {
+		wlr_log(WLR_ERROR, "grow %dx%d exceeds shm region "
+		    "(%llu bytes), clamping",
+		    ow, oh, (unsigned long long)shm_size);
+		/* Clamp to the largest output that fits. */
+		oh = (int)(shm_size / ((uint64_t)ow * 4));
+		if (oh < 1) {
+			wlr_log(WLR_ERROR,
+			    "cannot fit any output in shm region");
+			return (-1);
+		}
+	}
+
+	wlr_output_state_init(&ostate);
+	wlr_output_state_set_custom_mode(&ostate, ow, oh, 60000);
+	if (!wlr_output_commit_state(headless_output, &ostate)) {
+		wlr_log(WLR_ERROR, "headless output resize failed");
+		wlr_output_state_finish(&ostate);
+		return (-1);
+	}
+	wlr_output_state_finish(&ostate);
+	wlr_log(WLR_INFO, "headless output resized to %dx%d", ow, oh);
+
+	return (0);
+}
+
 static void
 bus_handle_configure(struct bus_msg *msg)
 {
@@ -867,6 +923,17 @@ bus_handle_configure(struct bus_msg *msg)
 	if (ss == NULL || !ss->mapped)
 		return;
 
+	/*
+	 * Hidden surfaces are on an invisible workspace.  Hide
+	 * the scene node so the composited frame excludes them.
+	 */
+	if (msg->u.surface_configure.states & BUS_STATE_HIDDEN) {
+		if (ss->scene_tree != NULL)
+			wlr_scene_node_set_enabled(
+			    &ss->scene_tree->node, false);
+		return;
+	}
+
 	w = (uint32_t)msg->u.surface_configure.width;
 	h = (uint32_t)msg->u.surface_configure.height;
 
@@ -874,64 +941,24 @@ bus_handle_configure(struct bus_msg *msg)
 	    h > BUS_SURFACE_MAX_DIM)
 		return;
 
-	wlr_log(WLR_INFO, "surface %llu configure %ux%u states=0x%llx",
-	    (unsigned long long)ss->surface_id, w, h,
+	/* Re-show in case it was previously hidden. */
+	if (ss->scene_tree != NULL)
+		wlr_scene_node_set_enabled(&ss->scene_tree->node, true);
+
+	wlr_log(WLR_INFO, "surface %llu configure %d,%d %ux%u states=0x%llx",
+	    (unsigned long long)ss->surface_id,
+	    (int)msg->u.surface_configure.x,
+	    (int)msg->u.surface_configure.y, w, h,
 	    (unsigned long long)msg->u.surface_configure.states);
 
 	/*
-	 * Grow the headless output to match the host screen.
-	 * Clients (wmenu, etc.) size buffer pools from the output
-	 * dimensions; a configure wider than the output causes them
-	 * to write past their pool and crash.  Resizing the output
-	 * first also means future layer surface initial configures
-	 * use the correct width from the start.
-	 *
-	 * Clamp to what fits in the SHM region.  The frame readback
-	 * path copies stride*height bytes; if the output exceeds SHM
-	 * capacity, frames silently stop with no recovery path.
+	 * Grow the headless output to fit the surface at its tiled
+	 * position, before configuring the client at that size.
 	 */
-	if (headless_output != NULL &&
-	    ((uint32_t)headless_output->width < w ||
-	     (uint32_t)headless_output->height < h)) {
-		struct wlr_output_state	ostate;
-		int			ow, oh;
-		uint64_t		frame_bytes;
-
-		ow = (int)w > headless_output->width ?
-		    (int)w : headless_output->width;
-		oh = (int)h > headless_output->height ?
-		    (int)h : headless_output->height;
-
-		/* Reject if the resulting frame would exceed SHM. */
-		frame_bytes = (uint64_t)ow * (uint64_t)oh * 4;
-		if (frame_bytes > shm_size) {
-			wlr_log(WLR_ERROR, "configure %dx%d exceeds "
-			    "shm region (%llu bytes), clamping",
-			    ow, oh, (unsigned long long)shm_size);
-			/* Clamp to largest output that fits. */
-			oh = (int)(shm_size / ((uint64_t)ow * 4));
-			if (oh < 1) {
-				wlr_log(WLR_ERROR, "cannot fit any "
-				    "output in shm region");
-				return;
-			}
-			frame_bytes = (uint64_t)ow * (uint64_t)oh * 4;
-			if (frame_bytes > shm_size)
-				return;
-		}
-
-		wlr_output_state_init(&ostate);
-		wlr_output_state_set_custom_mode(&ostate, ow, oh, 60000);
-		if (!wlr_output_commit_state(headless_output, &ostate)) {
-			wlr_log(WLR_ERROR, "headless output resize "
-			    "failed, skipping configure");
-			wlr_output_state_finish(&ostate);
-			return;
-		}
-		wlr_log(WLR_INFO, "headless output resized to %dx%d",
-		    ow, oh);
-		wlr_output_state_finish(&ostate);
-	}
+	if (headless_output_grow(
+	    (int)msg->u.surface_configure.x + (int)w,
+	    (int)msg->u.surface_configure.y + (int)h) != 0)
+		return;
 
 	if (ss->type == SWD_SURFACE_LAYER) {
 		wlr_layer_surface_v1_configure(ss->layer_surface, w, h);
@@ -1547,27 +1574,75 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	 * renderer on the headless backend uses SHM-backed buffers that
 	 * support data pointer access.
 	 *
-	 * Only send when there are mapped surfaces.  The pixman renderer's
-	 * swap chain always returns a fresh buffer (full-output damage),
-	 * so build_state() succeeds every frame even with no visible
-	 * content.  Sending blank frames wastes bus bandwidth and races
-	 * with control messages the frontend is waiting for.
+	 * wlroots 0.20 optimizes by rendering only damaged regions into
+	 * a partial buffer.  The buffer dimensions may be smaller than
+	 * the full output (buffer_dst_box places it on the output).
+	 * We accumulate partial frames into the persistent SHM buffer
+	 * and always send the full output dimensions.
+	 *
+	 * Only send when there are mapped surfaces.  build_state()
+	 * succeeds every frame even with no visible content; sending
+	 * blank frames wastes bus bandwidth.
 	 */
 	if (has_mapped_surfaces() &&
 	    state.buffer != NULL &&
 	    wlr_buffer_begin_data_ptr_access(state.buffer,
 	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride)) {
+		uint32_t	buf_w, buf_h;
+		uint32_t	dst_x, dst_y;
+		size_t		out_stride;
+
 		w = (uint32_t)headless_output->width;
 		h = (uint32_t)headless_output->height;
-		frame_bytes = stride * h;
+		buf_w = (uint32_t)state.buffer->width;
+		buf_h = (uint32_t)state.buffer->height;
+		out_stride = (size_t)w * 4;
 
-		if (frame_bytes <= shm_size) {
-			memcpy(shm_base, buf_data, frame_bytes);
-			send_frame_damage(w, h, (uint32_t)stride);
+		/*
+		 * Full-output buffer: single memcpy.
+		 * Partial-damage buffer: copy row by row at dst_box
+		 * offset into the persistent SHM frame.
+		 */
+		if (buf_w == w && buf_h == h && stride == out_stride) {
+			frame_bytes = stride * h;
+			if (frame_bytes <= shm_size) {
+				memcpy(shm_base, buf_data, frame_bytes);
+				send_frame_damage(w, h, (uint32_t)stride);
+			}
+		} else if (out_stride * h <= shm_size) {
+			/*
+			 * Partial buffer — blit into SHM at dst_box.
+			 * state.buffer_dst_box tells us where on the
+			 * output this buffer belongs.
+			 */
+			dst_x = (uint32_t)state.buffer_dst_box.x;
+			dst_y = (uint32_t)state.buffer_dst_box.y;
+
+			if (dst_x + buf_w <= w && dst_y + buf_h <= h) {
+				uint32_t	row;
+				uint8_t		*dst;
+				const uint8_t	*src;
+				size_t		 copy_w;
+
+				dst = (uint8_t *)shm_base;
+				src = (const uint8_t *)buf_data;
+				copy_w = (size_t)buf_w * 4;
+				if (copy_w > stride)
+					copy_w = stride;
+
+				for (row = 0; row < buf_h; row++) {
+					memcpy(dst + (dst_y + row) *
+					    out_stride + dst_x * 4,
+					    src + row * stride,
+					    copy_w);
+				}
+			}
+
+			send_frame_damage(w, h, (uint32_t)out_stride);
 		} else {
 			wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) "
 			    "exceeds shm region (%llu bytes)",
-			    w, h, frame_bytes,
+			    w, h, out_stride * h,
 			    (unsigned long long)shm_size);
 		}
 
@@ -1824,6 +1899,8 @@ main(int argc, char *argv[])
 	long			 lval;
 	int			 ch, listen_fd, client_fd;
 	int			 preconn_fd = -1;
+
+	setbuf(stderr, NULL);
 
 	wlr_log_init(WLR_INFO, NULL);
 	wl_list_init(&surfaces);

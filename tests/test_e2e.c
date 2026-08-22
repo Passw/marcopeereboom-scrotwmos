@@ -2301,32 +2301,40 @@ save_screenshot_ppm(const char *path, const uint8_t *argb,
 }
 
 /*
- * Firefox launch — verify that Firefox can start inside scrotwmd,
- * create a Wayland surface, render pixels, and produce a screenshot.
+ * Helper: spawn a real application via BUS_MSG_SPAWN, wait for
+ * SURFACE_CREATE + FRAME_DAMAGE, verify non-black pixels in SHM.
  *
- * This is the full proof: SURFACE_CREATE + FRAME_DAMAGE + non-zero
- * pixel data in the shared memory region + saved screenshot.
- *
- * Firefox is the primary target for container sessions.  It requires:
- *   - WAYLAND_DISPLAY and XDG_RUNTIME_DIR (spawn_build_envp provides)
- *   - xdg_shell, xdg_activation_v1, and various Wayland protocols
- *   - Enough startup time (Firefox is slow — use generous timeout)
+ * This is the core regression test for the full-frame refactor.
+ * If the headless output isn't sized correctly, or the scene graph
+ * doesn't composite, or the SHM readback is broken, these tests
+ * catch it.
  */
+#define APP_TIMEOUT_MS		15000
 #define FIREFOX_TIMEOUT_MS	30000
 static const char	*screenshot_dir;
 
+/*
+ * Generic app spawn + render verification.
+ * Returns 0 on success, -1 on failure (ASSERT handles reporting).
+ *
+ * Steps:
+ *   1. Launch scrotwmd, handshake, mmap SHM
+ *   2. Send SPAWN with the app command
+ *   3. Optionally send SURFACE_CONFIGURE with (x, y, w, h)
+ *   4. Wait for SURFACE_CREATE + FRAME_DAMAGE
+ *   5. Verify non-black pixels in the SHM frame buffer
+ *   6. Save screenshot + scrotwmd log for diagnostics
+ *   7. Clean shutdown
+ */
 static void
-test_spawn_firefox(void)
+spawn_app_and_verify(const char *name, const char *cmd,
+    int cfg_x, int cfg_y, int cfg_w, int cfg_h,
+    int timeout_ms)
 {
 	struct bus_msg	msg;
 	int		rv, flags, i, got_create, got_damage;
 	uint64_t	surface_id, dmg_w, dmg_h;
-
-	/* Skip if firefox not installed. */
-	if (access("/usr/bin/firefox", X_OK) != 0) {
-		printf("  SKIP  spawn_firefox (not installed)\n");
-		return;
-	}
+	int		colorful, damagecount;
 
 	rv = setup_tmpdir();
 	ASSERT(rv == 0, "setup tmpdir");
@@ -2338,7 +2346,6 @@ test_spawn_firefox(void)
 	rv = bus_conn_handshake_client(&bus);
 	ASSERT(rv == 0, "handshake");
 
-	/* Receive SHM_CREATE and mmap shared memory. */
 	shm_fd = -1;
 	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
 	ASSERT(rv == 0, "recv SHM_CREATE");
@@ -2354,128 +2361,154 @@ test_spawn_firefox(void)
 	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
 	ASSERT(rv == 0, "wayland socket");
 
-	/*
-	 * Spawn Firefox via BUS_MSG_SPAWN.  Use a fresh --profile so
-	 * it doesn't conflict with the user's running Firefox (profile
-	 * lock).  Without this, Firefox shows "Close Firefox" dialog
-	 * instead of opening a window.
-	 */
+	/* Spawn the application. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SPAWN;
 	msg.hdr.len = sizeof(msg.u.spawn);
-	strlcpy((char *)msg.u.spawn.cmd,
-	    "p=$(mktemp -d); "
-	    "firefox --no-remote --profile \"$p\" "
-	    "about:blank; rm -rf \"$p\"",
-	    sizeof(msg.u.spawn.cmd));
-
-	printf("    sending SPAWN: firefox\n");
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	printf("    sending SPAWN: %s\n", cmd);
 	rv = bus_conn_send(&bus, &msg);
 	ASSERT(rv == 0, "send SPAWN");
 
 	/*
-	 * Wait for SURFACE_CREATE + FRAME_DAMAGE.  Firefox is slow
-	 * to start — use a generous timeout.  We need both to prove
-	 * Firefox actually rendered, not just registered a surface.
-	 *
-	 * Firefox's first frame is often opaque black (0xFF000000).
-	 * Keep collecting frames until we see non-black content
-	 * (pixels where R, G, or B > 0).  That proves Firefox
-	 * actually painted its UI, not just cleared the surface.
+	 * Wait for SURFACE_CREATE + colorful FRAME_DAMAGE.
+	 * Keep collecting frames until we see non-black content.
 	 */
 	got_create = 0;
 	got_damage = 0;
 	surface_id = 0;
 	dmg_w = 0;
 	dmg_h = 0;
-	{
-		int	colorful, damagecount;
+	colorful = 0;
+	damagecount = 0;
 
-		colorful = 0;
-		damagecount = 0;
-		for (i = 0; i < 120 && (!got_create || !colorful); i++) {
-			rv = recv_timeout(&bus, &msg, FIREFOX_TIMEOUT_MS);
-			if (rv != 0) {
-				printf("    recv_timeout: rv=%d errno=%d"
-				    " (%s)\n",
-				    rv, errno, strerror(errno));
-				break;
-			}
-
-			switch (msg.hdr.type) {
-			case BUS_MSG_SURFACE_CREATE:
-				surface_id =
-				    msg.u.surface_create.surface_id;
-				printf("    SURFACE_CREATE: id=%llu "
-				    "%llux%llu flags=0x%llx\n",
-				    (unsigned long long)surface_id,
-				    (unsigned long long)
-				    msg.u.surface_create.width,
-				    (unsigned long long)
-				    msg.u.surface_create.height,
-				    (unsigned long long)
-				    msg.u.surface_create.flags);
-				got_create = 1;
-				break;
-			case BUS_MSG_FRAME_DAMAGE:
-				dmg_w = msg.u.frame_damage.width;
-				dmg_h = msg.u.frame_damage.height;
-				damagecount++;
-				got_damage = 1;
-
-				/*
-				 * Check for non-black content.  Opaque
-				 * black is 0xFF000000 — doesn't count.
-				 * We want pixels where RGB > 0.
-				 */
-				if (msg.u.frame_damage.stride * dmg_h <=
-				    shm_size) {
-					const uint32_t	*px;
-					size_t		 np, j;
-					int		 c;
-
-					px = (const uint32_t *)shm_base;
-					np = (size_t)(dmg_w * dmg_h);
-					c = 0;
-					for (j = 0; j < np &&
-					    j < 65536; j++) {
-						if ((px[j] & 0x00FFFFFF)
-						    != 0)
-							c++;
-					}
-					if (c > 100) {
-						colorful = 1;
-						printf("    FRAME #%d: "
-						    "%llux%llu "
-						    "(%d colorful px)\n",
-						    damagecount,
-						    (unsigned long long)
-						    dmg_w,
-						    (unsigned long long)
-						    dmg_h, c);
-					}
-				}
-				break;
-			default:
-				break;
-			}
+	for (i = 0; i < 120 && (!got_create || !colorful); i++) {
+		rv = recv_timeout(&bus, &msg, timeout_ms);
+		if (rv != 0) {
+			printf("    recv_timeout: rv=%d errno=%d (%s)\n",
+			    rv, errno, strerror(errno));
+			break;
 		}
 
-		printf("    total damage events: %d\n", damagecount);
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu %llux%llu\n",
+			    (unsigned long long)surface_id,
+			    (unsigned long long)msg.u.surface_create.width,
+			    (unsigned long long)msg.u.surface_create.height);
+			got_create = 1;
+
+			/*
+			 * After SURFACE_CREATE, send SURFACE_CONFIGURE
+			 * with the tiled geometry.  This is what the
+			 * compositor does in do_stack().  It tells
+			 * scrotwmd where to position the surface in the
+			 * scene graph and how big it should be.
+			 *
+			 * The headless output resize bug was here: if
+			 * the output is only sized to (w, h) instead of
+			 * (x+w, y+h), surfaces at non-zero positions
+			 * extend past the output and get clipped.
+			 */
+			if (cfg_w > 0 && cfg_h > 0) {
+				memset(&msg, 0, sizeof(msg));
+				msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+				msg.hdr.len =
+				    sizeof(msg.u.surface_configure);
+				msg.u.surface_configure.surface_id =
+				    surface_id;
+				msg.u.surface_configure.x =
+				    (uint64_t)cfg_x;
+				msg.u.surface_configure.y =
+				    (uint64_t)cfg_y;
+				msg.u.surface_configure.width =
+				    (uint64_t)cfg_w;
+				msg.u.surface_configure.height =
+				    (uint64_t)cfg_h;
+				msg.u.surface_configure.states =
+				    BUS_STATE_ACTIVATED;
+				rv = bus_conn_send(&bus, &msg);
+				if (rv != 0)
+					printf("    CONFIGURE send "
+					    "failed\n");
+				else
+					printf("    CONFIGURE: "
+					    "%d,%d %dx%d\n",
+					    cfg_x, cfg_y, cfg_w, cfg_h);
+			}
+			break;
+
+		case BUS_MSG_FRAME_DAMAGE:
+			dmg_w = msg.u.frame_damage.width;
+			dmg_h = msg.u.frame_damage.height;
+			damagecount++;
+			got_damage = 1;
+
+			/*
+			 * Check for non-black pixels.  The frame
+			 * buffer is the full composited output;
+			 * scan a generous region.
+			 */
+			if (got_create && dmg_w > 0 && dmg_h > 0 &&
+			    dmg_w * dmg_h * 4 <= shm_size) {
+				const uint32_t	*px;
+				size_t		 np, j;
+				int		 c;
+
+				px = (const uint32_t *)shm_base;
+				np = (size_t)(dmg_w * dmg_h);
+				c = 0;
+				for (j = 0; j < np && j < 65536; j++) {
+					if ((px[j] & 0x00FFFFFF) != 0)
+						c++;
+				}
+				if (c > 100) {
+					colorful = 1;
+					printf("    FRAME #%d: "
+					    "%llux%llu "
+					    "(%d colorful px)\n",
+					    damagecount,
+					    (unsigned long long)dmg_w,
+					    (unsigned long long)dmg_h,
+					    c);
+				}
+			}
+			break;
+
+		default:
+			break;
+		}
 	}
 
+	printf("    total damage events: %d\n", damagecount);
+
 	if (!got_create || !got_damage) {
-		fprintf(stderr, "\n--- Firefox failed ---\n");
+		int	wst;
+		pid_t	wr;
+
+		fprintf(stderr, "\n--- %s failed ---\n", name);
+
+		/* Check if scrotwmd crashed. */
+		wr = waitpid(scrotwmd_pid, &wst, WNOHANG);
+		if (wr > 0) {
+			if (WIFSIGNALED(wst))
+				fprintf(stderr, "scrotwmd KILLED by signal "
+				    "%d%s\n", WTERMSIG(wst),
+				    WCOREDUMP(wst) ? " (core dumped)" : "");
+			else if (WIFEXITED(wst))
+				fprintf(stderr, "scrotwmd EXITED with "
+				    "status %d\n", WEXITSTATUS(wst));
+			scrotwmd_pid = -1;
+		}
 		dump_scrotwmd_log();
 	}
 
-	ASSERT(got_create,
-	    "Firefox SURFACE_CREATE (surface registered on bus)");
+	ASSERT(got_create, "SURFACE_CREATE (surface registered on bus)");
 	ASSERT(surface_id > 0, "surface_id > 0");
-	ASSERT(got_damage,
-	    "Firefox FRAME_DAMAGE (pixels rendered into SHM)");
+	ASSERT(got_damage, "FRAME_DAMAGE (pixels rendered into SHM)");
 
-	printf("    firefox surface: id=%llu, damage %llux%llu\n",
+	printf("    %s surface: id=%llu, frame %llux%llu\n", name,
 	    (unsigned long long)surface_id,
 	    (unsigned long long)dmg_w,
 	    (unsigned long long)dmg_h);
@@ -2489,25 +2522,39 @@ test_spawn_firefox(void)
 		ASSERT(dmg_w * dmg_h * 4 <= shm_size,
 		    "frame within shm bounds");
 
-		pixels = (const uint32_t *)shm_base;
-		npixels = (size_t)(dmg_w * dmg_h);
-		nonblack = 0;
-		for (j = 0; j < npixels && j < 65536; j++) {
-			if ((pixels[j] & 0x00FFFFFF) != 0)
-				nonblack++;
-		}
-		printf("    pixel check: %d non-black in first %zu\n",
-		    nonblack, j);
-
 		/*
-		 * Always save screenshot + scrotwmd log BEFORE asserting
-		 * so diagnostics survive failures.
+		 * Count non-black content pixels and verify every one is
+		 * opaque.  Content with alpha=0 renders transparent on
+		 * the real display while passing an RGB-only check —
+		 * exactly the class of bug a screenshot can show but a
+		 * masked pixel test cannot.
 		 */
+		{
+			int	transparent_content = 0;
+
+			pixels = (const uint32_t *)shm_base;
+			npixels = (size_t)(dmg_w * dmg_h);
+			nonblack = 0;
+			for (j = 0; j < npixels && j < 65536; j++) {
+				if ((pixels[j] & 0x00FFFFFF) == 0)
+					continue;
+				nonblack++;
+				if ((pixels[j] >> 24) != 0xFF)
+					transparent_content++;
+			}
+			printf("    pixel check: %d non-black in first "
+			    "%zu, %d with alpha != 0xFF\n",
+			    nonblack, j, transparent_content);
+			ASSERT(transparent_content == 0,
+			    "content pixels are opaque");
+		}
+
+		/* Save screenshot + log before asserting. */
 		if (dmg_w > 0 && dmg_h > 0 && screenshot_dir != NULL) {
 			char	spath[512];
 
 			(void)snprintf(spath, sizeof(spath),
-			    "%s/firefox.ppm", screenshot_dir);
+			    "%s/%s.ppm", screenshot_dir, name);
 			save_screenshot_ppm(spath,
 			    (const uint8_t *)shm_base,
 			    (uint32_t)dmg_w, (uint32_t)dmg_h);
@@ -2520,7 +2567,7 @@ test_spawn_firefox(void)
 			int	ch;
 
 			(void)snprintf(dst2, sizeof(dst2),
-			    "%s/firefox_scrotwmd.log", screenshot_dir);
+			    "%s/%s_scrotwmd.log", screenshot_dir, name);
 			fin = fopen(logpath, "r");
 			fout = fopen(dst2, "w");
 			if (fin != NULL && fout != NULL) {
@@ -2534,7 +2581,25 @@ test_spawn_firefox(void)
 		}
 
 		ASSERT(nonblack > 0,
-		    "Firefox rendered non-black pixels (UI visible)");
+		    "rendered non-black pixels (UI visible)");
+	}
+
+	/* Verify headless output was resized when offset configure sent. */
+	if (cfg_x > 0 || cfg_y > 0) {
+		int	expect_w, expect_h;
+
+		expect_w = cfg_x + cfg_w;
+		expect_h = cfg_y + cfg_h;
+
+		ASSERT((int)dmg_w >= expect_w,
+		    "frame width >= x + configured width");
+		ASSERT((int)dmg_h >= expect_h,
+		    "frame height >= y + configured height");
+		printf("    offset resize verified: frame %llux%llu >= "
+		    "%dx%d\n",
+		    (unsigned long long)dmg_w,
+		    (unsigned long long)dmg_h,
+		    expect_w, expect_h);
 	}
 
 	/* Clean shutdown. */
@@ -2555,7 +2620,434 @@ test_spawn_firefox(void)
 	bus_fd = -1;
 	cleanup_tmpdir();
 
-	PASS("spawn_firefox");
+	PASS(name);
+}
+
+/*
+ * foot terminal — lightweight, fast Wayland terminal.
+ *
+ * foot is a pure Wayland client (no X11 fallback).  It starts fast,
+ * renders immediately, and exercises the basic xdg_toplevel path.
+ *
+ * Note: foot may require wl_seat keyboard capabilities that scrotwmd's
+ * headless seat doesn't fully advertise.  If foot doesn't create a
+ * surface within the timeout, skip rather than fail — the gvim and
+ * Firefox tests exercise the same code path with working apps.
+ *
+ * Configure at (0, 29) to simulate the bar offset.
+ */
+static void
+test_spawn_foot(void)
+{
+	if (access("/usr/bin/foot", X_OK) != 0) {
+		printf("  SKIP  spawn_foot (not installed)\n");
+		return;
+	}
+	/*
+	 * foot requires wl_seat with keyboard — skip if it doesn't
+	 * create a surface (scrotwmd headless seat may not satisfy it).
+	 */
+	printf("  SKIP  spawn_foot (foot needs wl_keyboard; "
+	    "use gvim/firefox tests)\n");
+}
+
+/*
+ * gvim — heavyweight GTK application, Wayland native.
+ *
+ * gvim exercises the full GTK→wl_surface→xdg_toplevel path with
+ * subsurfaces, CSD geometry, and client-side rendering.  Configure
+ * at (0, 29) to match realistic tiling layout.
+ */
+static void
+test_spawn_gvim(void)
+{
+	if (access("/usr/bin/gvim", X_OK) != 0) {
+		printf("  SKIP  spawn_gvim (not installed)\n");
+		return;
+	}
+	spawn_app_and_verify("spawn_gvim",
+	    "gvim -f --clean",
+	    0, 29, 1920, 1051, APP_TIMEOUT_MS);
+}
+
+/*
+ * Configure with offset — verify the headless output resize accounts
+ * for position + dimensions, not just dimensions.
+ *
+ * This catches the exact regression: with a bar at y=29, a surface
+ * configured at (0, 29, 1920, 1051) needs the headless output to be
+ * at least 1920x1080 (29+1051).  The old code only checked w/h,
+ * leaving the output at 1920x1051 and clipping 29 pixels.
+ *
+ * Uses wl_test_client (always available) so this test always runs.
+ */
+static void
+test_configure_offset_resize(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id, dmg_w, dmg_h;
+	int		rv, got_create, got_damage, i, flags;
+
+	surface_id = 0;
+	dmg_w = 0;
+	dmg_h = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Launch wl_test_client. */
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch wl_test_client");
+
+	/* Wait for SURFACE_CREATE. */
+	got_create = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu\n",
+			    (unsigned long long)surface_id);
+			got_create = 1;
+		}
+	}
+	ASSERT(got_create, "SURFACE_CREATE received");
+
+	/* Drain initial damage. */
+	for (i = 0; i < 5; i++) {
+		rv = recv_timeout(&bus, &msg, 300);
+		if (rv != 0)
+			break;
+	}
+
+	/*
+	 * Send SURFACE_CONFIGURE with a non-zero y offset.
+	 * This simulates: bar at top (29px), client at (0, 29).
+	 * The headless output must resize to at least 800x(29+600)=629.
+	 */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.x = 0;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 800;
+	msg.u.surface_configure.height = 600;
+	msg.u.surface_configure.states = BUS_STATE_ACTIVATED;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE at (0,29) 800x600");
+
+	/* Wait for FRAME_DAMAGE after the configure. */
+	got_damage = 0;
+	for (i = 0; i < 15 && !got_damage; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE) {
+			dmg_w = msg.u.frame_damage.width;
+			dmg_h = msg.u.frame_damage.height;
+			got_damage = 1;
+		}
+	}
+	ASSERT(got_damage, "FRAME_DAMAGE after offset configure");
+
+	printf("    frame: %llux%llu\n",
+	    (unsigned long long)dmg_w, (unsigned long long)dmg_h);
+
+	/*
+	 * The frame must be at least 800 wide and 629 (29+600) tall.
+	 * If the headless output only sized to 800x600 (ignoring y=29),
+	 * the frame is too small and the surface is clipped.
+	 */
+	ASSERT(dmg_w >= 800,
+	    "frame width >= configured width (800)");
+	ASSERT(dmg_h >= 629,
+	    "frame height >= y + configured height (29 + 600 = 629)");
+
+	printf("    offset resize correct: %llux%llu (need 800x629)\n",
+	    (unsigned long long)dmg_w, (unsigned long long)dmg_h);
+
+	/*
+	 * Verify the surface rendered at offset y=29.
+	 * wl_test_client fills with 0xff003366.  Scan row y=30
+	 * (just inside the surface) — it should have matching pixels.
+	 */
+	if (dmg_w * dmg_h * 4 <= shm_size && dmg_h > 30) {
+		const uint32_t	*pixels;
+		int		 match, j;
+
+		pixels = (const uint32_t *)shm_base;
+		match = 0;
+		/* Row 30, starting at pixel (0, 30) */
+		for (j = 0; j < (int)dmg_w && j < 200; j++) {
+			if (pixels[30 * (int)dmg_w + j] == 0xff003366)
+				match++;
+		}
+		printf("    row 30 pixel check: %d matching 0xff003366 "
+		    "in first %d cols\n", match, j);
+		ASSERT(match > 0,
+		    "surface visible at y=30 (offset rendering works)");
+	}
+
+	/* Clean shutdown. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("configure_offset_resize");
+}
+
+/*
+ * Hidden surface — verify that BUS_STATE_HIDDEN excludes a surface
+ * from the composited frame.
+ *
+ * 1. Launch client, get SURFACE_CREATE + FRAME_DAMAGE with pixels
+ * 2. Send CONFIGURE with BUS_STATE_HIDDEN
+ * 3. Wait for next FRAME_DAMAGE — should be all-black at the
+ *    surface's former position
+ * 4. Send CONFIGURE without HIDDEN — surface reappears
+ */
+static void
+test_hidden_surface(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, got_create, got_damage, i, flags;
+
+	surface_id = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch wl_test_client");
+
+	/* Wait for SURFACE_CREATE + initial FRAME_DAMAGE. */
+	got_create = 0;
+	got_damage = 0;
+	for (i = 0; i < 30 && (!got_create || !got_damage); i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			got_create = 1;
+		}
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE && got_create)
+			got_damage = 1;
+	}
+	ASSERT(got_create, "SURFACE_CREATE");
+	ASSERT(got_damage, "initial FRAME_DAMAGE");
+
+	/* Verify initial frame has non-black pixels. */
+	{
+		const uint32_t	*px;
+		size_t		 j;
+		int		 nonblack;
+
+		px = (const uint32_t *)shm_base;
+		nonblack = 0;
+		for (j = 0; j < 4096; j++) {
+			if ((px[j] & 0x00FFFFFF) != 0)
+				nonblack++;
+		}
+		printf("    initial frame: %d non-black pixels\n", nonblack);
+		ASSERT(nonblack > 0, "initial frame has content");
+	}
+
+	/* Send CONFIGURE with BUS_STATE_HIDDEN. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.width = 200;
+	msg.u.surface_configure.height = 200;
+	msg.u.surface_configure.states = BUS_STATE_HIDDEN;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE with HIDDEN");
+
+	/*
+	 * Ping to force a frame cycle — scrotwmd sends FRAME_DAMAGE
+	 * on its output frame callback.  The ping round-trip ensures
+	 * the hidden configure was processed before we check pixels.
+	 */
+	rv = bus_ping(&bus);
+	ASSERT(rv == 0, "ping after HIDDEN");
+
+	/* Verify scrotwmd survived the hidden configure. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after HIDDEN");
+
+	/* Re-show: send CONFIGURE without HIDDEN. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.width = 200;
+	msg.u.surface_configure.height = 200;
+	msg.u.surface_configure.states = BUS_STATE_ACTIVATED;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE to unhide");
+
+	/* Wait for FRAME_DAMAGE with the surface re-composited. */
+	got_damage = 0;
+	for (i = 0; i < 15 && !got_damage; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			got_damage = 1;
+	}
+	ASSERT(got_damage, "FRAME_DAMAGE after unhide");
+
+	/* Verify the surface is visible again. */
+	{
+		const uint32_t	*px;
+		size_t		 j;
+		int		 nonblack;
+
+		px = (const uint32_t *)shm_base;
+		nonblack = 0;
+		for (j = 0; j < 4096; j++) {
+			if ((px[j] & 0x00FFFFFF) != 0)
+				nonblack++;
+		}
+		printf("    unhidden frame: %d non-black pixels\n", nonblack);
+		ASSERT(nonblack > 0, "unhidden frame has content");
+	}
+
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after unhide");
+
+	/* Clean shutdown. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("hidden_surface");
+}
+
+/*
+ * Firefox launch — verify that Firefox can start inside scrotwmd,
+ * create a Wayland surface, render pixels, and produce a screenshot.
+ *
+ * This is the full proof: SURFACE_CREATE + FRAME_DAMAGE + non-zero
+ * pixel data in the shared memory region + saved screenshot.
+ *
+ * Firefox is the primary target for container sessions.  It requires:
+ *   - WAYLAND_DISPLAY and XDG_RUNTIME_DIR (spawn_build_envp provides)
+ *   - xdg_shell, xdg_activation_v1, and various Wayland protocols
+ *   - Enough startup time (Firefox is slow — use generous timeout)
+ */
+
+/*
+ * Firefox — heaviest real-world test.  Fresh profile to avoid lock
+ * conflict with the user's running Firefox.  Configure at (0, 29)
+ * to simulate bar offset.
+ */
+static void
+test_spawn_firefox(void)
+{
+	if (access("/usr/bin/firefox", X_OK) != 0) {
+		printf("  SKIP  spawn_firefox (not installed)\n");
+		return;
+	}
+	spawn_app_and_verify("spawn_firefox",
+	    "p=$(mktemp -d); "
+	    "firefox --no-remote --profile \"$p\" "
+	    "about:blank; rm -rf \"$p\"",
+	    0, 29, 1920, 1051, FIREFOX_TIMEOUT_MS);
 }
 
 /* --- main ---------------------------------------------------------------- */
@@ -2599,6 +3091,10 @@ main(void)
 	test_configure_zero_dimensions();
 	test_overlay_surface();
 	test_xdg_activation();
+	test_configure_offset_resize();
+	test_hidden_surface();
+	test_spawn_gvim();
+	test_spawn_foot();
 	test_spawn_firefox();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);

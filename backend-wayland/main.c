@@ -2155,6 +2155,9 @@ action_ws(int idx)
 		if (ww->scene_tree != NULL)
 			wlr_scene_node_set_enabled(&ww->scene_tree->node,
 			    false);
+		/* Tell scrotwmd to exclude this surface from the frame. */
+		if (wl_win_is_bus(ww))
+			send_surface_configure(ww->bus_session, ww);
 	}
 	old_ws->r = NULL;
 
@@ -6200,13 +6203,22 @@ new_output_handler(struct wl_listener *listener, void *data)
 				break;
 			}
 		}
-		if (mode == NULL)
-			warnx("output %s: mode %dx%d not found, "
-			    "using preferred", output->name,
-			    wayland_output_width,
-			    wayland_output_height);
+		if (mode == NULL) {
+			/*
+			 * No matching fixed mode — use a custom mode.
+			 * Virtual outputs (headless, nested Wayland/X11)
+			 * have no mode list; DRM outputs that lack the
+			 * requested resolution can still try it.
+			 */
+			warnx("output %s: mode %dx%d not in mode list, "
+			    "setting custom mode", output->name,
+			    wayland_output_width, wayland_output_height);
+			wlr_output_state_set_custom_mode(&state,
+			    wayland_output_width, wayland_output_height, 0);
+		}
 	}
-	if (mode == NULL)
+	if (mode == NULL &&
+	    !(wayland_output_width > 0 && wayland_output_height > 0))
 		mode = wlr_output_preferred_mode(output);
 	if (mode != NULL)
 		wlr_output_state_set_mode(&state, mode);
@@ -6239,10 +6251,25 @@ new_output_handler(struct wl_listener *listener, void *data)
 	wlr_output_lock_software_cursors(output, true);
 
 	if (!wlr_output_commit_state(output, &state)) {
-		wlr_output_state_finish(&state);
-		warnx("output: mode commit failed for %s", output->name);
-		free(wlo);
-		return;
+		/*
+		 * A custom mode (from wayland_output_width/height) can be
+		 * rejected by the backend.  Retry with the preferred mode
+		 * rather than dropping the output.
+		 */
+		mode = wlr_output_preferred_mode(output);
+		if (mode != NULL) {
+			warnx("output %s: custom mode commit failed, "
+			    "retrying preferred %dx%d", output->name,
+			    mode->width, mode->height);
+			wlr_output_state_set_mode(&state, mode);
+		}
+		if (mode == NULL || !wlr_output_commit_state(output, &state)) {
+			wlr_output_state_finish(&state);
+			warnx("output: mode commit failed for %s",
+			    output->name);
+			free(wlo);
+			return;
+		}
 	}
 	wlr_output_state_finish(&state);
 
@@ -8170,18 +8197,25 @@ main(int argc, char **argv)
 	 */
 	bar_font_setup();
 
-	/* Add a Wayland socket. */
+	/*
+	 * Add a Wayland socket.  Print the error before tearing down —
+	 * wlr_backend_destroy() can assert with listeners still attached,
+	 * aborting before errx() ever prints.
+	 */
 	socket = wl_display_add_socket_auto(wl_dpy);
 	if (socket == NULL) {
+		warnx("wl_display_add_socket_auto failed "
+		    "(XDG_RUNTIME_DIR unset, or socket path too long?)");
 		wlr_backend_destroy(backend);
-		errx(1, "wl_display_add_socket_auto failed");
+		exit(1);
 	}
 
 	/* Start the backend. */
 	if (!wlr_backend_start(backend)) {
+		warnx("wlr_backend_start failed");
 		wlr_backend_destroy(backend);
 		wl_display_destroy(wl_dpy);
-		errx(1, "wlr_backend_start failed");
+		exit(1);
 	}
 
 	/* Set initial cursor image now that outputs are configured. */

@@ -169,6 +169,7 @@ struct bus_surface_resize {
 #define BUS_STATE_FULLSCREEN	0x01
 #define BUS_STATE_MAXIMIZED	0x02
 #define BUS_STATE_ACTIVATED	0x04
+#define BUS_STATE_HIDDEN	0x08	/* surface on invisible workspace */
 
 struct bus_surface_configure {
 	uint64_t	surface_id;
