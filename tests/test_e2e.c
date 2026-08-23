@@ -2643,12 +2643,9 @@ test_spawn_foot(void)
 		printf("  SKIP  spawn_foot (not installed)\n");
 		return;
 	}
-	/*
-	 * foot requires wl_seat with keyboard — skip if it doesn't
-	 * create a surface (scrotwmd headless seat may not satisfy it).
-	 */
-	printf("  SKIP  spawn_foot (foot needs wl_keyboard; "
-	    "use gvim/firefox tests)\n");
+	spawn_app_and_verify("spawn_foot",
+	    "foot",
+	    0, 29, 1920, 1051, APP_TIMEOUT_MS);
 }
 
 /*

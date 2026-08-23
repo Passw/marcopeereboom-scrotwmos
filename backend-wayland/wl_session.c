@@ -129,6 +129,9 @@ struct bus_session {
 	void			*shm_base;
 	size_t			 shm_size;
 
+	/* First FRAME_DAMAGE seen (diagnostic for black sessions). */
+	bool			 saw_frame;
+
 	/* Driver info. */
 	const struct session_driver *driver;
 	struct session_config	 cfg;
@@ -665,6 +668,13 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 	needed = stride * fh;
 	if (needed > (uint64_t)bs->shm_size)
 		return;
+
+	/* One INFO line per session: proof the frame path is alive. */
+	if (!bs->saw_frame) {
+		bs->saw_frame = true;
+		warnx("session %s: first frame %ux%u stride=%llu",
+		    bs->name, fw, fh, (unsigned long long)stride);
+	}
 
 	/*
 	 * Distribute the composited frame across per-surface scene

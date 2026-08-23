@@ -133,12 +133,14 @@ capture_png() {
 # Capture the rendered output.  Saves a PNG for human review and,
 # when a region is given, polls until the region renders (clients
 # need time to map and draw) before asserting.
-#   shot <name>                     capture only
-#   shot <name> <x0> <y0> <x1> <y1> capture + assert region renders
+#   shot <name>                              capture only
+#   shot <name> <x0> <y0> <x1> <y1> [minpct] capture + assert region
+# minpct defaults to 50 (solid windows); terminal text on a black
+# background needs ~1.
 shot() {
 	_name="$1"
 	shift
-	if [ $# -ne 4 ]; then
+	if [ $# -lt 4 ]; then
 		capture_png "$_name"
 		echo "  shot: $_name.png"
 		return 0
@@ -147,7 +149,7 @@ shot() {
 	_tries=0
 	while [ "$_tries" -lt 15 ]; do
 		capture_ppm
-		if "$PPM_REGION" "$WORKDIR/shot.ppm" "$1" "$2" "$3" "$4" \
+		if "$PPM_REGION" "$WORKDIR/shot.ppm" "$@" \
 		    > "$WORKDIR/shot.txt" 2>&1; then
 			_ok=1
 			break
@@ -210,6 +212,8 @@ wayland_output_height	= 1600
 session_isolation[test]	= none
 session_daemon[test]	= $SCROTWMD
 program[term]		= $TEST_CLIENT -t keystroke_spawn -d 60000
+program[footspawn]	= foot
+bind[footspawn]		= MOD+Shift+f
 EOF
 
 unset LD_PRELOAD
@@ -365,10 +369,35 @@ else
 	shot e2e_03_split_gvim 1350 100 2500 1500
 fi
 
-# ── Test 5: keystroke spawn (Mod+Shift+Return) ──────────────────────
+# ── Test 5: foot terminal spawned in the session ────────────────────
+#
+# foot is the real deployment's terminal, launched the way the user
+# launches it: a keybind spawn routed over the bus, forked by scrotwmd
+# inside the session.  foot draws light text on a black background, so
+# its prompt lights only a few percent of its tile.
 
 echo ""
-echo "--- test 5: keystroke spawn (Mod+Shift+Return) ---"
+echo "--- test 5: foot terminal renders (session spawn) ---"
+
+FOOT="$(command -v foot 2>/dev/null || true)"
+
+if [ -z "$GRIM" ] || [ -z "$FOOT" ] || [ -z "$WTYPE" ]; then
+	echo "  SKIP: grim/foot/wtype not available"
+else
+	key f alt shift
+
+	# Three windows: client main-left, gvim top-right, foot
+	# bottom-right (1281,815)-(2559,1599).  Assert the prompt line
+	# (foot's first text row, y ~815-860) with a 1-30% band: below
+	# 1% foot has not drawn, above 30% the region still shows what
+	# was there before foot mapped (gvim's white background).
+	shot e2e_04_split_foot 1290 815 1950 860 1 30
+fi
+
+# ── Test 6: keystroke spawn (Mod+Shift+Return) ──────────────────────
+
+echo ""
+echo "--- test 6: keystroke spawn (Mod+Shift+Return) ---"
 
 if [ -z "$WTYPE" ]; then
 	echo "  SKIP: wtype not found (install wtype for keystroke tests)"
@@ -400,57 +429,57 @@ else
 
 	if [ -n "$GRIM" ]; then
 		sleep 1
-		shot e2e_04_three_windows 100 100 2400 1500
+		shot e2e_05_windows 100 100 2400 1500
 	fi
 fi
 
-# ── Test 6: layout cycling (Mod+Space) ──────────────────────────────
+# ── Test 7: layout cycling (Mod+Space) ──────────────────────────────
 #
 # The cycle is vertical → horizontal → max → floating → vertical.
 
 echo ""
-echo "--- test 6: layout cycle (Mod+Space) ---"
+echo "--- test 7: layout cycle (Mod+Space) ---"
 
 if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
 	echo "  SKIP: wtype/grim not available"
 else
 	key space alt
 	sleep 1
-	shot e2e_05_layout_horizontal 100 100 2400 1500
+	shot e2e_06_layout_horizontal 100 100 2400 1500
 
 	key space alt
 	sleep 1
-	shot e2e_06_layout_max 100 100 2400 1500
+	shot e2e_07_layout_max 100 100 2400 1500
 
 	# Floating: windows at natural size.  The 200x200 test client
 	# centers at (1180,700) on 2560x1600 — assert inside its
 	# content area, since most of the desktop is legitimately bare.
 	key space alt
 	sleep 1
-	shot e2e_07_layout_floating 1190 710 1370 890
+	shot e2e_08_layout_floating 1190 710 1370 890
 
 	# Fourth press returns to vertical tiling — the full-region
 	# assert catches floating→tiled restore breakage.
 	key space alt
 	sleep 1
-	shot e2e_08_layout_vertical 100 100 2400 1500
+	shot e2e_09_layout_vertical 100 100 2400 1500
 fi
 
-# ── Test 7: workspace switch and return ─────────────────────────────
+# ── Test 8: workspace switch and return ─────────────────────────────
 #
 # Mod+2 hides every window (BUS_STATE_HIDDEN excludes them from the
 # composited frame); Mod+1 must bring them all back.  The return
 # capture catches hidden-surface re-show regressions.
 
 echo ""
-echo "--- test 7: workspace switch (Mod+2 / Mod+1) ---"
+echo "--- test 8: workspace switch (Mod+2 / Mod+1) ---"
 
 if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
 	echo "  SKIP: wtype/grim not available"
 else
 	key 2 alt
 	sleep 1
-	capture_png e2e_09_ws2_empty
+	capture_png e2e_10_ws2_empty
 	capture_ppm
 	# Empty workspace with no bar must render black — a non-black
 	# frame means the switch did not happen or windows leaked.
@@ -464,13 +493,13 @@ else
 
 	key 1 alt
 	sleep 1
-	shot e2e_10_ws1_return 100 100 2400 1500
+	shot e2e_11_ws1_return 100 100 2400 1500
 fi
 
-# ── Test 8: window management keybinds (no crash) ───────────────────
+# ── Test 9: window management keybinds (no crash) ───────────────────
 
 echo ""
-echo "--- test 8: swap_main / focus cycle / wind_del ---"
+echo "--- test 9: swap_main / focus cycle / wind_del ---"
 
 if [ -z "$WTYPE" ]; then
 	echo "  SKIP: wtype not found"
@@ -492,10 +521,10 @@ else
 	fi
 fi
 
-# ── Test 9: surface cleanup on client exit ──────────────────────────
+# ── Test 10: surface cleanup on client exit ──────────────────────────
 
 echo ""
-echo "--- test 9: surface cleanup on client exit ---"
+echo "--- test 10: surface cleanup on client exit ---"
 
 # Earlier windows may already have logged destroys — count, then
 # poll for an increase rather than matching any occurrence.
@@ -532,10 +561,10 @@ else
 	fail "compositor crashed after client exit"
 fi
 
-# ── Test 10: compositor shutdown cleans up session ──────────────────
+# ── Test 11: compositor shutdown cleans up session ──────────────────
 
 echo ""
-echo "--- test 10: compositor shutdown ---"
+echo "--- test 11: compositor shutdown ---"
 
 kill "$WM_PID" 2>/dev/null || true
 

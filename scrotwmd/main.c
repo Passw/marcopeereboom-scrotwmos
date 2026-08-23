@@ -59,6 +59,7 @@
 #include <wlr/backend/headless.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/render/allocator.h>
+#include <wlr/render/pixman.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
@@ -291,7 +292,9 @@ send_surface_create(struct swd_surface *ss)
 static int
 send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
 {
+	static int	first = 1;
 	struct bus_msg	msg;
+	int		rv;
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_FRAME_DAMAGE;
@@ -304,7 +307,22 @@ send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
 	wlr_log(WLR_DEBUG, "bus tx FRAME_DAMAGE %ux%u stride=%u",
 	    width, height, stride);
 
-	return (bus_conn_send(&bus, &msg));
+	rv = bus_conn_send(&bus, &msg);
+
+	/*
+	 * A black session with no log trail cost days once.  Log the
+	 * first frame (proof the readback path works) and every send
+	 * failure.
+	 */
+	if (first && rv == 0) {
+		first = 0;
+		wlr_log(WLR_INFO, "first frame sent %ux%u stride=%u",
+		    width, height, stride);
+	}
+	if (rv != 0)
+		wlr_log(WLR_ERROR, "FRAME_DAMAGE send failed");
+
+	return (rv);
 }
 
 static int
@@ -1545,14 +1563,89 @@ bus_readable(int fd, uint32_t mask, void *data)
 
 /* --- output handling ----------------------------------------------------- */
 
+/*
+ * Read the composited output buffer and ship it to the compositor:
+ * copy the pixels into the SHM region and send FRAME_DAMAGE.
+ *
+ * wlroots 0.20 renders only damaged regions into a partial buffer —
+ * its dimensions may be smaller than the output, with buffer_dst_box
+ * giving its position.  Partial frames accumulate into the persistent
+ * SHM buffer; the message always carries full output dimensions.
+ */
+static void
+frame_readback(struct wlr_output_state *state)
+{
+	void		*buf_data;
+	uint32_t	 fmt, w, h, buf_w, buf_h, dst_x, dst_y;
+	size_t		 stride, frame_bytes, out_stride;
+
+	if (!wlr_buffer_begin_data_ptr_access(state->buffer,
+	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride)) {
+		/*
+		 * Never silent: an unreadable output buffer means no
+		 * frame ever reaches the compositor — black session.
+		 * Pixman output buffers always have a data pointer;
+		 * a GPU renderer's do not.
+		 */
+		wlr_log(WLR_ERROR, "output buffer has no data pointer — "
+		    "frame not sent (wrong renderer?)");
+		return;
+	}
+
+	w = (uint32_t)headless_output->width;
+	h = (uint32_t)headless_output->height;
+	buf_w = (uint32_t)state->buffer->width;
+	buf_h = (uint32_t)state->buffer->height;
+	out_stride = (size_t)w * 4;
+
+	/*
+	 * Full-output buffer: single memcpy.
+	 * Partial-damage buffer: copy row by row at dst_box offset
+	 * into the persistent SHM frame.
+	 */
+	if (buf_w == w && buf_h == h && stride == out_stride) {
+		frame_bytes = stride * h;
+		if (frame_bytes <= shm_size) {
+			memcpy(shm_base, buf_data, frame_bytes);
+			send_frame_damage(w, h, (uint32_t)stride);
+		}
+	} else if (out_stride * h <= shm_size) {
+		dst_x = (uint32_t)state->buffer_dst_box.x;
+		dst_y = (uint32_t)state->buffer_dst_box.y;
+
+		if (dst_x + buf_w <= w && dst_y + buf_h <= h) {
+			uint32_t	row;
+			uint8_t		*dst;
+			const uint8_t	*src;
+			size_t		 copy_w;
+
+			dst = (uint8_t *)shm_base;
+			src = (const uint8_t *)buf_data;
+			copy_w = (size_t)buf_w * 4;
+			if (copy_w > stride)
+				copy_w = stride;
+
+			for (row = 0; row < buf_h; row++) {
+				memcpy(dst + (dst_y + row) * out_stride +
+				    dst_x * 4, src + row * stride, copy_w);
+			}
+		}
+
+		send_frame_damage(w, h, (uint32_t)out_stride);
+	} else {
+		wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) exceeds "
+		    "shm region (%llu bytes)",
+		    w, h, out_stride * h, (unsigned long long)shm_size);
+	}
+
+	wlr_buffer_end_data_ptr_access(state->buffer);
+}
+
 static void
 output_frame_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_output_state	 state;
 	struct timespec		 now;
-	void			*buf_data;
-	uint32_t		 fmt, w, h;
-	size_t			 stride, frame_bytes;
 
 	(void)listener;
 	(void)data;
@@ -1570,84 +1663,12 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * Read the composited frame from the output buffer.  The pixman
-	 * renderer on the headless backend uses SHM-backed buffers that
-	 * support data pointer access.
-	 *
-	 * wlroots 0.20 optimizes by rendering only damaged regions into
-	 * a partial buffer.  The buffer dimensions may be smaller than
-	 * the full output (buffer_dst_box places it on the output).
-	 * We accumulate partial frames into the persistent SHM buffer
-	 * and always send the full output dimensions.
-	 *
-	 * Only send when there are mapped surfaces.  build_state()
-	 * succeeds every frame even with no visible content; sending
-	 * blank frames wastes bus bandwidth.
+	 * Ship the composited frame.  Only when there are mapped
+	 * surfaces: build_state() succeeds every frame even with no
+	 * visible content, and blank frames waste bus bandwidth.
 	 */
-	if (has_mapped_surfaces() &&
-	    state.buffer != NULL &&
-	    wlr_buffer_begin_data_ptr_access(state.buffer,
-	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride)) {
-		uint32_t	buf_w, buf_h;
-		uint32_t	dst_x, dst_y;
-		size_t		out_stride;
-
-		w = (uint32_t)headless_output->width;
-		h = (uint32_t)headless_output->height;
-		buf_w = (uint32_t)state.buffer->width;
-		buf_h = (uint32_t)state.buffer->height;
-		out_stride = (size_t)w * 4;
-
-		/*
-		 * Full-output buffer: single memcpy.
-		 * Partial-damage buffer: copy row by row at dst_box
-		 * offset into the persistent SHM frame.
-		 */
-		if (buf_w == w && buf_h == h && stride == out_stride) {
-			frame_bytes = stride * h;
-			if (frame_bytes <= shm_size) {
-				memcpy(shm_base, buf_data, frame_bytes);
-				send_frame_damage(w, h, (uint32_t)stride);
-			}
-		} else if (out_stride * h <= shm_size) {
-			/*
-			 * Partial buffer — blit into SHM at dst_box.
-			 * state.buffer_dst_box tells us where on the
-			 * output this buffer belongs.
-			 */
-			dst_x = (uint32_t)state.buffer_dst_box.x;
-			dst_y = (uint32_t)state.buffer_dst_box.y;
-
-			if (dst_x + buf_w <= w && dst_y + buf_h <= h) {
-				uint32_t	row;
-				uint8_t		*dst;
-				const uint8_t	*src;
-				size_t		 copy_w;
-
-				dst = (uint8_t *)shm_base;
-				src = (const uint8_t *)buf_data;
-				copy_w = (size_t)buf_w * 4;
-				if (copy_w > stride)
-					copy_w = stride;
-
-				for (row = 0; row < buf_h; row++) {
-					memcpy(dst + (dst_y + row) *
-					    out_stride + dst_x * 4,
-					    src + row * stride,
-					    copy_w);
-				}
-			}
-
-			send_frame_damage(w, h, (uint32_t)out_stride);
-		} else {
-			wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) "
-			    "exceeds shm region (%llu bytes)",
-			    w, h, out_stride * h,
-			    (unsigned long long)shm_size);
-		}
-
-		wlr_buffer_end_data_ptr_access(state.buffer);
-	}
+	if (has_mapped_surfaces() && state.buffer != NULL)
+		frame_readback(&state);
 
 	/* Commit the rendered state to the headless output. */
 	wlr_output_commit_state(headless_output, &state);
@@ -1999,9 +2020,18 @@ main(int argc, char *argv[])
 	if (wl_backend == NULL)
 		errx(1, "wlr_headless_backend_create failed");
 
-	wl_renderer = wlr_renderer_autocreate(wl_backend);
+	/*
+	 * Renderer: always pixman, never autocreate.  The frame path
+	 * reads the composited output buffer with
+	 * wlr_buffer_begin_data_ptr_access() and copies it into SHM.
+	 * GPU renderers (GLES2/Vulkan) back output buffers with GPU
+	 * memory that has no data pointer — the readback silently
+	 * fails and no frame ever reaches the compositor.  With a GPU
+	 * render node in the container, autocreate picks exactly that.
+	 */
+	wl_renderer = wlr_pixman_renderer_create();
 	if (wl_renderer == NULL)
-		errx(1, "wlr_renderer_autocreate failed");
+		errx(1, "wlr_pixman_renderer_create failed");
 	wlr_renderer_init_wl_shm(wl_renderer, wl_dpy);
 
 	wl_allocator = wlr_allocator_autocreate(wl_backend, wl_renderer);

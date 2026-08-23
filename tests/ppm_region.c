@@ -16,13 +16,19 @@
 
 /*
  * ppm_region: verify a rectangular region of a PPM screenshot has
- * rendered content.  Exits 0 when at least half the region's pixels
- * are non-black, 1 when the region is (mostly) black, 2 on error.
+ * rendered content.  Exits 0 when the non-black share of the region
+ * is within [minpct, maxpct] (default 50..100), 1 when outside,
+ * 2 on error.
+ *
+ * The band matters for terminal text on a black background: a prompt
+ * line lights 1-30% of its region, so [1, 30] rejects both an
+ * undrawn window (0%) and whatever solid content occupied the region
+ * before the terminal mapped (100%).  Solid windows use the default.
  *
  * Used by test_compositor_e2e.sh to check what the compositor
  * actually renders — log-based checks cannot catch a black screen.
  *
- * usage: ppm_region file.ppm x0 y0 x1 y1
+ * usage: ppm_region file.ppm x0 y0 x1 y1 [minpct [maxpct]]
  */
 
 #include <stdio.h>
@@ -36,10 +42,20 @@ main(int argc, char *argv[])
 	char		 magic[8];
 	uint8_t		*rgb;
 	long		 nonblack, total;
+	double		 minpct, maxpct, pct;
 	int		 w, h, maxval, x0, y0, x1, y1, x, y;
 
-	if (argc != 6) {
-		fprintf(stderr, "usage: %s file.ppm x0 y0 x1 y1\n", argv[0]);
+	if (argc < 6 || argc > 8) {
+		fprintf(stderr,
+		    "usage: %s file.ppm x0 y0 x1 y1 [minpct [maxpct]]\n",
+		    argv[0]);
+		return (2);
+	}
+	minpct = (argc >= 7) ? atof(argv[6]) : 50.0;
+	maxpct = (argc == 8) ? atof(argv[7]) : 100.0;
+	if (minpct <= 0.0 || minpct > 100.0 || maxpct < minpct ||
+	    maxpct > 100.0) {
+		fprintf(stderr, "invalid minpct/maxpct\n");
 		return (2);
 	}
 
@@ -108,5 +124,6 @@ main(int argc, char *argv[])
 	}
 
 	free(rgb);
-	return (nonblack * 2 >= total ? 0 : 1);
+	pct = 100.0 * nonblack / total;
+	return (pct >= minpct && pct <= maxpct ? 0 : 1);
 }
