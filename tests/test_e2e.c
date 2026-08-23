@@ -3068,8 +3068,16 @@ main(void)
 		return (0);
 	}
 
-	/* Screenshot output directory: argv[1] or current dir. */
-	screenshot_dir = ".";
+	/*
+	 * Screenshot output directory: screenshots/ next to the tests
+	 * (shared with test_compositor_e2e.sh) when present, else cwd.
+	 */
+	{
+		struct stat	sd;
+
+		screenshot_dir = (stat("screenshots", &sd) == 0 &&
+		    S_ISDIR(sd.st_mode)) ? "screenshots" : ".";
+	}
 
 	printf("scrotwmd:       %s\n", scrotwmd_path);
 	printf("wl_test_client: %s\n", client_path);
