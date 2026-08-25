@@ -123,6 +123,11 @@ $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-p
 		$(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-protocol.c $(WL_LIBS)
 
+# X11 twin of wl_test_client, for swm-x11 e2e tests.
+$(B)/x11_test_client: x11_test_client.c | $(B)
+	$(CC) -Wall -Wextra -Werror -o $@ x11_test_client.c \
+		$(shell pkg-config --cflags --libs xcb)
+
 # Screenshot region analyzer for compositor rendering tests.
 $(B)/ppm_region: ppm_region.c | $(B)
 	$(CC) $(CFLAGS) -o $@ ppm_region.c
@@ -185,6 +190,17 @@ check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(BUILDDIR)/backend-wa
 		$(BUILDDIR)/backend-wayland/swm-wl \
 		$(BUILDDIR)/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
+	@echo ""
+
+# X11 e2e — swm-x11 under Xvfb with real XCB clients and rendered-
+# pixel verification (transient stacking parity with the wayland
+# tour).  Skips cleanly if Xvfb/xdotool/import are absent.
+check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/backend-x11/swm-x11
+	@echo "=== Running swm-x11 e2e tests ==="
+	@sh test_x11_e2e.sh \
+		$(BUILDDIR)/backend-x11/swm-x11 \
+		$(B)/x11_test_client \
+		$(B)/ppm_region
 	@echo ""
 
 # Container e2e — the real deployment path: privsep launch, container

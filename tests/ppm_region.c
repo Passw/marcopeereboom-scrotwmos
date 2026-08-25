@@ -93,6 +93,14 @@ main(int argc, char *argv[])
 		fclose(f);
 		return (2);
 	}
+	if (maxval != 255) {
+		/* 16-bit PPM (maxval 65535) would silently misread as
+		 * shifted colors; demand 8-bit (e.g. import -depth 8). */
+		fprintf(stderr, "%s: maxval %d, need 255 (8-bit)\n",
+		    argv[1], maxval);
+		fclose(f);
+		return (2);
+	}
 	(void)fgetc(f);
 
 	rgb = malloc((size_t)w * h * 3);
