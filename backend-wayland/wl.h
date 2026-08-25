@@ -307,6 +307,17 @@ extern uint32_t	cancel_key;
 void		run_deferred_autoruns(void);
 int		spawn_ws_token(int, char *, size_t);
 
+/*
+ * Client-requested window state changes (F11 fullscreen etc.).
+ * Shared by foreign-toplevel requests and session surface requests.
+ */
+enum win_req {
+	WIN_REQ_FULLSCREEN,
+	WIN_REQ_MAXIMIZE,
+	WIN_REQ_MINIMIZE,
+};
+void		request_win_state(struct wl_win *, enum win_req, bool);
+
 /* --- wl_session.c -------------------------------------------------------- */
 
 struct bus_session;	/* opaque, defined in wl_session.c */

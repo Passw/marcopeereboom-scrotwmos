@@ -6442,19 +6442,9 @@ ftl_handle_request_fullscreen(struct wl_listener *listener, void *data)
 {
 	struct wlr_foreign_toplevel_handle_v1_fullscreen_event *ev = data;
 	struct wl_win		*ww;
-	struct swm_screen	*s = &wscr.base;
 
 	ww = wl_container_of(listener, ww, ftl_request_fullscreen);
-
-	if (!ww->w.mapped || session_locked())
-		return;
-
-	if (s->focus != &ww->w)
-		focus_view(ww);
-	if (s->focus != &ww->w)
-		return;
-	if (ev->fullscreen != (FULLSCREEN(&ww->w) != 0))
-		action_fullscreen_toggle();
+	request_win_state(ww, WIN_REQ_FULLSCREEN, ev->fullscreen);
 }
 
 /*
@@ -6466,19 +6456,9 @@ ftl_handle_request_maximize(struct wl_listener *listener, void *data)
 {
 	struct wlr_foreign_toplevel_handle_v1_maximized_event *ev = data;
 	struct wl_win		*ww;
-	struct swm_screen	*s = &wscr.base;
 
 	ww = wl_container_of(listener, ww, ftl_request_maximize);
-
-	if (!ww->w.mapped || session_locked())
-		return;
-
-	if (s->focus != &ww->w)
-		focus_view(ww);
-	if (s->focus != &ww->w)
-		return;
-	if (ev->maximized != (MAXIMIZED(&ww->w) != 0))
-		action_maximize_toggle();
+	request_win_state(ww, WIN_REQ_MAXIMIZE, ev->maximized);
 }
 
 /*
@@ -6490,44 +6470,79 @@ ftl_handle_request_minimize(struct wl_listener *listener, void *data)
 {
 	struct wlr_foreign_toplevel_handle_v1_minimized_event *ev = data;
 	struct wl_win		*ww;
-	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*next;
 
 	ww = wl_container_of(listener, ww, ftl_request_minimize);
+	request_win_state(ww, WIN_REQ_MINIMIZE, ev->minimized);
+}
+
+/*
+ * Apply a client-requested state change: focus the window, then
+ * toggle the state through the same paths keybindings use.  Shared
+ * by foreign-toplevel requests (waybar) and session surface requests
+ * forwarded over the bus (F11 in an in-session client).
+ */
+void
+request_win_state(struct wl_win *ww, enum win_req which, bool value)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*next;
 
 	if (!ww->w.mapped || session_locked())
 		return;
 
-	if (ev->minimized && !HIDDEN(&ww->w)) {
-		/* Iconify. */
-		ww->w.ewmh_flags |= SWM_F_HIDDEN;
-		if (ww->scene_tree != NULL)
-			wlr_scene_node_set_enabled(
-			    &ww->scene_tree->node, false);
-		TAILQ_INSERT_TAIL(&s->iconified, &ww->w, iconify_entry);
-		wlr_foreign_toplevel_handle_v1_set_minimized(
-		    ww->ftl_handle, true);
+	switch (which) {
+	case WIN_REQ_FULLSCREEN:
+		if (s->focus != &ww->w)
+			focus_view(ww);
+		if (s->focus != &ww->w)
+			return;
+		if (value != (FULLSCREEN(&ww->w) != 0))
+			action_fullscreen_toggle();
+		break;
+	case WIN_REQ_MAXIMIZE:
+		if (s->focus != &ww->w)
+			focus_view(ww);
+		if (s->focus != &ww->w)
+			return;
+		if (value != (MAXIMIZED(&ww->w) != 0))
+			action_maximize_toggle();
+		break;
+	case WIN_REQ_MINIMIZE:
+		if (value && !HIDDEN(&ww->w)) {
+			/* Iconify. */
+			ww->w.ewmh_flags |= SWM_F_HIDDEN;
+			if (ww->scene_tree != NULL)
+				wlr_scene_node_set_enabled(
+				    &ww->scene_tree->node, false);
+			TAILQ_INSERT_TAIL(&s->iconified, &ww->w,
+			    iconify_entry);
+			if (ww->ftl_handle != NULL)
+				wlr_foreign_toplevel_handle_v1_set_minimized(
+				    ww->ftl_handle, true);
 
-		/* Hidden window cannot be the raised one. */
-		if (ww->w.ws->focus_raise == &ww->w)
-			ww->w.ws->focus_raise = NULL;
+			/* Hidden window cannot be the raised one. */
+			if (ww->w.ws->focus_raise == &ww->w)
+				ww->w.ws->focus_raise = NULL;
 
-		if (s->focus == &ww->w) {
-			next = get_focus_other(&ww->w);
-			if (next != NULL)
-				focus_view(WL_WIN(next));
-			else {
-				s->focus = NULL;
-				ww->w.ws->focus = NULL;
-				deactivate_constraint();
-				deactivate_kb_shortcuts_inhibitor();
-				relay_handle_focus_change(NULL);
-				wlr_seat_keyboard_notify_clear_focus(seat);
+			if (s->focus == &ww->w) {
+				next = get_focus_other(&ww->w);
+				if (next != NULL)
+					focus_view(WL_WIN(next));
+				else {
+					s->focus = NULL;
+					ww->w.ws->focus = NULL;
+					deactivate_constraint();
+					deactivate_kb_shortcuts_inhibitor();
+					relay_handle_focus_change(NULL);
+					wlr_seat_keyboard_notify_clear_focus(
+					    seat);
+				}
 			}
+			do_stack();
+		} else if (!value && HIDDEN(&ww->w)) {
+			uniconify_win(&ww->w);
 		}
-		do_stack();
-	} else if (!ev->minimized && HIDDEN(&ww->w)) {
-		uniconify_win(&ww->w);
+		break;
 	}
 }
 

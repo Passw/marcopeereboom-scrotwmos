@@ -2695,6 +2695,103 @@ test_spawn_gvim(void)
 }
 
 /*
+ * A client requests fullscreen before mapping (mpv --fs).  scrotwmd
+ * must forward it as SURFACE_REQUEST after SURFACE_CREATE — the
+ * compositor decides, the session only transports.
+ */
+static void
+test_client_fullscreen_request(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	int		rv, flags, i, got_create, got_req;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	(void)snprintf(cmd, sizeof(cmd), "exec %s -F -t fs_test -d 3000",
+	    client_path);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	got_create = 0;
+	got_req = 0;
+	for (i = 0; i < 40 && (!got_create || !got_req); i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			got_create = 1;
+			break;
+		case BUS_MSG_SURFACE_REQUEST:
+			printf("    SURFACE_REQUEST: id=%llu req=%llu "
+			    "val=%llu\n",
+			    (unsigned long long)
+			    msg.u.surface_request.surface_id,
+			    (unsigned long long)
+			    msg.u.surface_request.request,
+			    (unsigned long long)
+			    msg.u.surface_request.value);
+			ASSERT(bus_msg_validate_surface_request(
+			    &msg.u.surface_request) == 0,
+			    "SURFACE_REQUEST validates");
+			if (msg.u.surface_request.request ==
+			    BUS_REQ_FULLSCREEN &&
+			    msg.u.surface_request.value == 1)
+				got_req = 1;
+			break;
+		default:
+			break;
+		}
+	}
+
+	ASSERT(got_create, "SURFACE_CREATE received");
+	ASSERT(got_req, "fullscreen request forwarded after create");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  client_fullscreen_request\n");
+	pass_count++;
+}
+
+/*
  * Two tiled clients; the second one exits.  Its region of the frame
  * must go black — not keep the dead window's last pixels.
  *
@@ -3316,6 +3413,7 @@ main(void)
 	test_xdg_activation();
 	test_configure_offset_resize();
 	test_hidden_surface();
+	test_client_fullscreen_request();
 	test_close_clears_frame();
 	test_spawn_gvim();
 	test_spawn_foot();

@@ -107,6 +107,13 @@ struct swd_surface {
 	uint64_t		 ws_hint;
 
 	/*
+	 * State requests that arrived before map (mpv --fs at
+	 * startup).  Flushed right after SURFACE_CREATE.
+	 */
+	int			 pending_fullscreen;	/* -1 none, 0/1 */
+	int			 pending_maximize;
+
+	/*
 	 * Last size configure sent to the client: dimensions, the
 	 * xdg configure serial, and the compliance-check state.  The
 	 * commit that acks cfg_serial is compared against cfg_w/cfg_h
@@ -134,6 +141,9 @@ struct swd_surface {
 	struct wl_listener	 destroy;
 	struct wl_listener	 set_title;
 	struct wl_listener	 set_app_id;
+	struct wl_listener	 request_fullscreen;
+	struct wl_listener	 request_maximize;
+	struct wl_listener	 request_minimize;
 
 	struct wl_list		 link;		/* in surfaces list */
 };
@@ -383,6 +393,79 @@ spawn_ws_token_mint(uint64_t ws, char *buf, size_t len)
 	snprintf(buf, len, "%s", name);
 	wlr_log(WLR_INFO, "spawn ws token minted for ws %llu",
 	    (unsigned long long)ws);
+}
+
+/*
+ * Forward a client state request (F11 fullscreen, maximize,
+ * minimize) to the compositor.  Transport only — the compositor
+ * decides whether to honor it, and its answer comes back as
+ * BUS_STATE_* flags in the next SURFACE_CONFIGURE.
+ */
+static int
+send_surface_request(struct swd_surface *ss, uint64_t request,
+    uint64_t value)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_REQUEST;
+	msg.hdr.len = sizeof(msg.u.surface_request);
+	msg.u.surface_request.surface_id = ss->surface_id;
+	msg.u.surface_request.request = request;
+	msg.u.surface_request.value = value;
+
+	wlr_log(WLR_INFO, "bus tx SURFACE_REQUEST id=%llu req=%llu val=%llu",
+	    (unsigned long long)ss->surface_id,
+	    (unsigned long long)request, (unsigned long long)value);
+
+	return (bus_conn_send(&bus, &msg));
+}
+
+static void
+toplevel_handle_request_fullscreen(struct wl_listener *listener, void *data)
+{
+	struct swd_surface	*ss;
+	int			 want;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, request_fullscreen);
+	want = ss->toplevel->requested.fullscreen ? 1 : 0;
+
+	if (ss->mapped)
+		(void)send_surface_request(ss, BUS_REQ_FULLSCREEN,
+		    (uint64_t)want);
+	else
+		ss->pending_fullscreen = want;
+}
+
+static void
+toplevel_handle_request_maximize(struct wl_listener *listener, void *data)
+{
+	struct swd_surface	*ss;
+	int			 want;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, request_maximize);
+	want = ss->toplevel->requested.maximized ? 1 : 0;
+
+	if (ss->mapped)
+		(void)send_surface_request(ss, BUS_REQ_MAXIMIZE,
+		    (uint64_t)want);
+	else
+		ss->pending_maximize = want;
+}
+
+static void
+toplevel_handle_request_minimize(struct wl_listener *listener, void *data)
+{
+	struct swd_surface	*ss;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, request_minimize);
+
+	/* Minimize before map makes no sense — forward mapped only. */
+	if (ss->mapped)
+		(void)send_surface_request(ss, BUS_REQ_MINIMIZE, 1);
 }
 
 /*
@@ -653,6 +736,18 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 	/* Initial title/app_id — clients usually set them before map. */
 	(void)send_surface_meta(ss);
 
+	/* Flush state requests that arrived before map (mpv --fs). */
+	if (ss->pending_fullscreen >= 0) {
+		(void)send_surface_request(ss, BUS_REQ_FULLSCREEN,
+		    (uint64_t)ss->pending_fullscreen);
+		ss->pending_fullscreen = -1;
+	}
+	if (ss->pending_maximize >= 0) {
+		(void)send_surface_request(ss, BUS_REQ_MAXIMIZE,
+		    (uint64_t)ss->pending_maximize);
+		ss->pending_maximize = -1;
+	}
+
 	/*
 	 * Layer surfaces with exclusive keyboard interactivity (wmenu,
 	 * screen lockers) must receive keyboard focus immediately on map.
@@ -713,6 +808,9 @@ toplevel_handle_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ss->destroy.link);
 	wl_list_remove(&ss->set_title.link);
 	wl_list_remove(&ss->set_app_id.link);
+	wl_list_remove(&ss->request_fullscreen.link);
+	wl_list_remove(&ss->request_maximize.link);
+	wl_list_remove(&ss->request_minimize.link);
 	wl_list_remove(&ss->link);
 
 	if (ss->scene_tree != NULL)
@@ -801,6 +899,18 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 
 	ss->set_app_id.notify = toplevel_handle_set_app_id;
 	wl_signal_add(&toplevel->events.set_app_id, &ss->set_app_id);
+
+	ss->pending_fullscreen = -1;
+	ss->pending_maximize = -1;
+	ss->request_fullscreen.notify = toplevel_handle_request_fullscreen;
+	wl_signal_add(&toplevel->events.request_fullscreen,
+	    &ss->request_fullscreen);
+	ss->request_maximize.notify = toplevel_handle_request_maximize;
+	wl_signal_add(&toplevel->events.request_maximize,
+	    &ss->request_maximize);
+	ss->request_minimize.notify = toplevel_handle_request_minimize;
+	wl_signal_add(&toplevel->events.request_minimize,
+	    &ss->request_minimize);
 
 	wl_list_insert(&surfaces, &ss->link);
 

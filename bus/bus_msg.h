@@ -60,6 +60,9 @@
 /* Session tells compositor the surface's title/app_id changed. */
 #define BUS_MSG_SURFACE_META	0x0107
 
+/* Session forwards a client state request (F11 fullscreen etc.). */
+#define BUS_MSG_SURFACE_REQUEST	0x0108
+
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
 #define BUS_MSG_POINTER		0x0201
@@ -184,6 +187,21 @@ struct bus_surface_meta {
 	char		app_id[BUS_META_APP_ID_MAX];
 };
 
+/*
+ * BUS_MSG_SURFACE_REQUEST — a session client asked its compositor
+ * for a state change; the request is forwarded verbatim and the
+ * compositor decides (it may ignore it).
+ */
+#define BUS_REQ_FULLSCREEN	0
+#define BUS_REQ_MAXIMIZE	1
+#define BUS_REQ_MINIMIZE	2
+
+struct bus_surface_request {
+	uint64_t	surface_id;
+	uint64_t	request;	/* BUS_REQ_* */
+	uint64_t	value;		/* 0 = unset, 1 = set */
+};
+
 /* BUS_MSG_SURFACE_CONFIGURE — compositor tells session the tiled size + state */
 #define BUS_STATE_FULLSCREEN	0x01
 #define BUS_STATE_MAXIMIZED	0x02
@@ -303,6 +321,7 @@ struct bus_msg {
 		struct bus_surface_damage	surface_damage;
 		struct bus_surface_resize	surface_resize;
 		struct bus_surface_meta		surface_meta;
+		struct bus_surface_request	surface_request;
 		struct bus_surface_configure	surface_configure;
 		struct bus_surface_destroy	surface_destroy;
 		struct bus_surface_close	surface_close;
@@ -398,6 +417,14 @@ int		bus_msg_validate_shm_create(
  */
 int		bus_msg_validate_surface_meta(
 		    const struct bus_surface_meta *sm);
+
+/*
+ * Validate a SURFACE_REQUEST payload.  Checks that surface_id is
+ * non-zero, request is a known BUS_REQ_*, and value is 0 or 1.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_surface_request(
+		    const struct bus_surface_request *sr);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

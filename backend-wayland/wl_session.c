@@ -790,6 +790,41 @@ handle_surface_meta(struct bus_session *bs, struct bus_msg *msg)
 	bar_update();
 }
 
+/*
+ * A session client asked its compositor for a state change; apply it
+ * through the same path foreign-toplevel requests take.  spectrwm
+ * honors _NET_WM_STATE requests the same way.
+ */
+static void
+handle_surface_request(struct bus_session *bs, struct bus_msg *msg)
+{
+	struct wl_win	*ww;
+
+	if (bus_msg_validate_surface_request(&msg->u.surface_request) != 0) {
+		warnx("session %s: invalid SURFACE_REQUEST", bs->name);
+		return;
+	}
+
+	ww = bus_surface_find(bs, msg->u.surface_request.surface_id);
+	if (ww == NULL)
+		return;
+
+	switch (msg->u.surface_request.request) {
+	case BUS_REQ_FULLSCREEN:
+		request_win_state(ww, WIN_REQ_FULLSCREEN,
+		    msg->u.surface_request.value != 0);
+		break;
+	case BUS_REQ_MAXIMIZE:
+		request_win_state(ww, WIN_REQ_MAXIMIZE,
+		    msg->u.surface_request.value != 0);
+		break;
+	case BUS_REQ_MINIMIZE:
+		request_win_state(ww, WIN_REQ_MINIMIZE,
+		    msg->u.surface_request.value != 0);
+		break;
+	}
+}
+
 static void
 handle_surface_resize(struct bus_session *bs, struct bus_msg *msg)
 {
@@ -938,6 +973,9 @@ bus_session_handle_msg(struct bus_session *bs, struct bus_msg *msg)
 		break;
 	case BUS_MSG_SURFACE_META:
 		handle_surface_meta(bs, msg);
+		break;
+	case BUS_MSG_SURFACE_REQUEST:
+		handle_surface_request(bs, msg);
 		break;
 	case BUS_MSG_SURFACE_RESIZE:
 		handle_surface_resize(bs, msg);

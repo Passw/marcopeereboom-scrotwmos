@@ -695,6 +695,40 @@ test_validate_surface_meta(void)
 }
 
 static void
+test_validate_surface_request(void)
+{
+	struct bus_surface_request	sr;
+
+	memset(&sr, 0, sizeof(sr));
+
+	sr.surface_id = 1;
+	sr.request = BUS_REQ_FULLSCREEN;
+	sr.value = 1;
+	CHECK(bus_msg_validate_surface_request(&sr) == 0,
+	    "validate_surface_request good");
+
+	sr.surface_id = 0;
+	CHECK(bus_msg_validate_surface_request(&sr) == -1,
+	    "validate_surface_request zero id");
+	sr.surface_id = 1;
+
+	sr.request = BUS_REQ_MINIMIZE + 1;
+	CHECK(bus_msg_validate_surface_request(&sr) == -1,
+	    "validate_surface_request bad request");
+	sr.request = BUS_REQ_MAXIMIZE;
+
+	sr.value = 2;
+	CHECK(bus_msg_validate_surface_request(&sr) == -1,
+	    "validate_surface_request bad value");
+	sr.value = 0;
+	CHECK(bus_msg_validate_surface_request(&sr) == 0,
+	    "validate_surface_request unset value");
+
+	CHECK(bus_msg_validate_surface_request(NULL) == -1,
+	    "validate_surface_request NULL");
+}
+
+static void
 test_validate_shm_create(void)
 {
 	struct bus_shm_create	sc;
@@ -755,6 +789,7 @@ main(void)
 	test_direction();
 	test_validate_surface_create();
 	test_validate_surface_meta();
+	test_validate_surface_request();
 	test_validate_shm_create();
 	test_validate_buf_range();
 

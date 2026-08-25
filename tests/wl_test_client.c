@@ -82,6 +82,7 @@ static bool			 has_focus;
 static bool			 layer_mode;
 static bool			 activation_mode;
 static bool			 activation_token_received;
+static bool			 fullscreen_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
 
@@ -512,10 +513,13 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "alt:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "aFlt:d:")) != -1) {
 		switch (ch) {
 		case 'a':
 			activation_mode = true;
+			break;
+		case 'F':
+			fullscreen_mode = true;
 			break;
 		case 'l':
 			layer_mode = true;
@@ -528,7 +532,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-a] [-l] [-t title]"
+			    "usage: wl_test_client [-a] [-F] [-l] [-t title]"
 			    " [-d ms]\n");
 			return (1);
 		}
@@ -618,6 +622,10 @@ main(int argc, char **argv)
 		    &activation_token_listener, NULL);
 		xdg_activation_token_v1_commit(token);
 	}
+
+	/* Request fullscreen like F11 in a real application. */
+	if (fullscreen_mode && xdg_toplevel != NULL)
+		xdg_toplevel_set_fullscreen(xdg_toplevel, NULL);
 
 	/*
 	 * Hand a launcher-provided activation token back, like real

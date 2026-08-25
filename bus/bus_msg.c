@@ -53,6 +53,8 @@ static const struct msg_info msg_table[] = {
 	    "FRAME_DAMAGE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SURFACE_META,		sizeof(struct bus_surface_meta),
 	    "SURFACE_META",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SURFACE_REQUEST,	sizeof(struct bus_surface_request),
+	    "SURFACE_REQUEST",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_KEY,			sizeof(struct bus_key),
 	    "KEY",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_POINTER,		sizeof(struct bus_pointer),
@@ -182,6 +184,20 @@ bus_msg_validate_surface_meta(const struct bus_surface_meta *sm)
 	if (memchr(sm->title, '\0', sizeof(sm->title)) == NULL)
 		return (-1);
 	if (memchr(sm->app_id, '\0', sizeof(sm->app_id)) == NULL)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_surface_request(const struct bus_surface_request *sr)
+{
+	if (sr == NULL)
+		return (-1);
+	if (sr->surface_id == 0)
+		return (-1);
+	if (sr->request > BUS_REQ_MINIMIZE)
+		return (-1);
+	if (sr->value > 1)
 		return (-1);
 	return (0);
 }
