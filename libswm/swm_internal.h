@@ -700,6 +700,7 @@ void	quirk_insert(const char *, const char *, const char *,
 	    uint32_t, uint8_t, uint32_t, int);
 void	quirk_remove(struct swm_quirk *);
 void	quirk_free(struct swm_quirk *);
+void	win_apply_quirks(struct swm_win *);
 void	clear_quirks(void);
 void	quirk_replace(struct swm_quirk *, const char *, const char *,
 	    const char *, uint32_t, uint8_t, uint32_t, int);

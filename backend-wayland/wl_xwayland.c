@@ -420,7 +420,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	}
 
 	/* Match configured quirks by class/instance/name/type. */
-	apply_win_quirks(&ww->w);
+	win_apply_quirks(&ww->w);
 
 	/* Floating quirk for dialogs, transients, fixed-size. */
 	if (xwayland_should_float(xsurface)) {
@@ -988,7 +988,7 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		/* Refresh type, input model, and quirks from current state. */
 		ww->w.type = xwayland_win_type(xsurface);
 		xwayland_set_input_model(ww, xsurface);
-		apply_win_quirks(&ww->w);
+		win_apply_quirks(&ww->w);
 		if (xwayland_should_float(xsurface)) {
 			ww->w.quirks |= SWM_Q_FLOAT;
 			ww->w.ewmh_flags |= SWM_F_ABOVE;

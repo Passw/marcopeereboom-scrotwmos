@@ -303,6 +303,41 @@ send_surface_create(struct swd_surface *ss)
 	return (bus_conn_send(&bus, &msg));
 }
 
+/*
+ * Send the surface's current title and app_id.  Called on map and on
+ * every set_title/set_app_id — the compositor needs both for the bar,
+ * window search, and quirk matching.
+ */
+static int
+send_surface_meta(struct swd_surface *ss)
+{
+	struct bus_msg	 msg;
+	const char	*title, *app_id;
+
+	if (ss->type != SWD_SURFACE_XDG || ss->toplevel == NULL)
+		return (0);
+
+	title = ss->toplevel->title;
+	app_id = ss->toplevel->app_id;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_META;
+	msg.hdr.len = sizeof(msg.u.surface_meta);
+	msg.u.surface_meta.surface_id = ss->surface_id;
+	if (title != NULL)
+		snprintf(msg.u.surface_meta.title,
+		    sizeof(msg.u.surface_meta.title), "%s", title);
+	if (app_id != NULL)
+		snprintf(msg.u.surface_meta.app_id,
+		    sizeof(msg.u.surface_meta.app_id), "%s", app_id);
+
+	wlr_log(WLR_DEBUG, "bus tx SURFACE_META id=%llu title='%s' app='%s'",
+	    (unsigned long long)ss->surface_id,
+	    msg.u.surface_meta.title, msg.u.surface_meta.app_id);
+
+	return (bus_conn_send(&bus, &msg));
+}
+
 static int
 send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
 {
@@ -533,6 +568,9 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 		return;
 	}
 
+	/* Initial title/app_id — clients usually set them before map. */
+	(void)send_surface_meta(ss);
+
 	/*
 	 * Layer surfaces with exclusive keyboard interactivity (wmenu,
 	 * screen lockers) must receive keyboard focus immediately on map.
@@ -607,13 +645,23 @@ toplevel_handle_destroy(struct wl_listener *listener, void *data)
 static void
 toplevel_handle_set_title(struct wl_listener *listener, void *data)
 {
-	/* Could forward to compositor in the future. */
+	struct swd_surface	*ss;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, set_title);
+	if (ss->mapped)
+		(void)send_surface_meta(ss);
 }
 
 static void
 toplevel_handle_set_app_id(struct wl_listener *listener, void *data)
 {
-	/* Could forward to compositor in the future. */
+	struct swd_surface	*ss;
+
+	(void)data;
+	ss = wl_container_of(listener, ss, set_app_id);
+	if (ss->mapped)
+		(void)send_surface_meta(ss);
 }
 
 static void

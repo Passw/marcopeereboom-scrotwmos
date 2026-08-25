@@ -463,3 +463,47 @@ setup_quirks(void)
 	setquirk("SDL_App", "SDL_App", ".*", 0,
 	    SWM_ASOP_BASIC, SWM_Q_FLOAT | SWM_Q_FULLSCREEN, -2);
 }
+
+/*
+ * Match win against the configured quirks list by class/instance/name/
+ * type and set win->quirks accordingly.  Shared by all backends —
+ * whoever owns the window's name storage fills win->class_name/
+ * instance_name/win_name and calls this on manage and on every name
+ * change.  Mirrors spectrwm's reapply_quirks().
+ */
+void
+win_apply_quirks(struct swm_win *win)
+{
+	struct swm_quirk	*qp;
+	const char		*class, *instance, *name;
+
+	class = win->class_name ? win->class_name : "";
+	instance = win->instance_name ? win->instance_name : "";
+	name = win->win_name ? win->win_name : "";
+
+	win->quirks = 0;
+	TAILQ_FOREACH(qp, &quirks, entry) {
+		if (regexec(&qp->regex_class, class, 0, NULL, 0) == 0 &&
+		    regexec(&qp->regex_instance, instance, 0, NULL, 0) == 0 &&
+		    regexec(&qp->regex_name, name, 0, NULL, 0) == 0 &&
+		    (qp->type == 0 || win->type & qp->type)) {
+			switch (qp->mode) {
+			case SWM_ASOP_ADD:
+				win->quirks |= qp->quirk;
+				break;
+			case SWM_ASOP_SUBTRACT:
+				win->quirks &= ~qp->quirk;
+				break;
+			case SWM_ASOP_BASIC:
+			default:
+				win->quirks = qp->quirk;
+				break;
+			}
+		}
+	}
+
+	if (win->quirks & SWM_Q_FLOAT)
+		win->ewmh_flags |= SWM_F_ABOVE;
+	if (win->quirks & SWM_Q_ANYWHERE)
+		win->ewmh_flags |= SWM_F_MANUAL;
+}

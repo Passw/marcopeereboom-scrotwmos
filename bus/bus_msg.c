@@ -17,6 +17,7 @@
 #include "bus/bus_msg.h"
 
 #include <stddef.h>
+#include <string.h>
 
 struct msg_info {
 	uint64_t	type;
@@ -50,6 +51,8 @@ static const struct msg_info msg_table[] = {
 	    "SURFACE_CLOSE",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_FRAME_DAMAGE,		sizeof(struct bus_frame_damage),
 	    "FRAME_DAMAGE",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SURFACE_META,		sizeof(struct bus_surface_meta),
+	    "SURFACE_META",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_KEY,			sizeof(struct bus_key),
 	    "KEY",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_POINTER,		sizeof(struct bus_pointer),
@@ -165,6 +168,20 @@ bus_msg_validate_surface_create(const struct bus_surface_create *sc)
 	if (sc->format != BUS_FMT_ARGB8888 && sc->format != BUS_FMT_XRGB8888)
 		return (-1);
 	if (sc->flags & ~(uint64_t)BUS_CREATE_OVERLAY)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_surface_meta(const struct bus_surface_meta *sm)
+{
+	if (sm == NULL)
+		return (-1);
+	if (sm->surface_id == 0)
+		return (-1);
+	if (memchr(sm->title, '\0', sizeof(sm->title)) == NULL)
+		return (-1);
+	if (memchr(sm->app_id, '\0', sizeof(sm->app_id)) == NULL)
 		return (-1);
 	return (0);
 }

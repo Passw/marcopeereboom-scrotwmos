@@ -459,7 +459,7 @@ test_surface_lifecycle(void)
 {
 	struct bus_msg	msg;
 	uint64_t	surface_id;
-	int		rv, got_create, got_damage, i, flags;
+	int		rv, got_create, got_damage, got_meta, i, flags;
 
 	surface_id = 0;
 
@@ -518,7 +518,9 @@ test_surface_lifecycle(void)
 	 */
 	got_create = 0;
 	got_damage = 0;
-	for (i = 0; i < 30 && (!got_create || !got_damage); i++) {
+	got_meta = 0;
+	for (i = 0; i < 30 && (!got_create || !got_damage || !got_meta);
+	    i++) {
 		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
 		if (rv != 0)
 			break;
@@ -534,6 +536,19 @@ test_surface_lifecycle(void)
 			ASSERT(msg.u.surface_create.format == BUS_FMT_ARGB8888,
 			    "format is ARGB8888");
 			got_create = 1;
+			break;
+		case BUS_MSG_SURFACE_META:
+			printf("    SURFACE_META: id=%llu title='%s' "
+			    "app='%s'\n",
+			    (unsigned long long)msg.u.surface_meta.surface_id,
+			    msg.u.surface_meta.title,
+			    msg.u.surface_meta.app_id);
+			ASSERT(bus_msg_validate_surface_meta(
+			    &msg.u.surface_meta) == 0, "META validates");
+			/* launch_client() passes -t e2e_test. */
+			if (strcmp(msg.u.surface_meta.title,
+			    "e2e_test") == 0)
+				got_meta = 1;
 			break;
 		case BUS_MSG_FRAME_DAMAGE:
 			printf("    FRAME_DAMAGE: %llux%llu stride=%llu\n",
@@ -560,6 +575,7 @@ test_surface_lifecycle(void)
 	ASSERT(got_create, "SURFACE_CREATE received");
 	ASSERT(surface_id > 0, "surface_id > 0");
 	ASSERT(got_damage, "FRAME_DAMAGE received");
+	ASSERT(got_meta, "SURFACE_META received with client title");
 
 	/*
 	 * Step 8: verify pixel data in shared memory region.

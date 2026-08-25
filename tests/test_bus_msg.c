@@ -652,6 +652,47 @@ test_validate_buf_range(void)
 }
 
 static void
+test_validate_surface_meta(void)
+{
+	struct bus_surface_meta	sm;
+
+	memset(&sm, 0, sizeof(sm));
+
+	/* Valid: empty strings are NUL-terminated. */
+	sm.surface_id = 1;
+	CHECK(bus_msg_validate_surface_meta(&sm) == 0,
+	    "validate_surface_meta good empty");
+
+	/* Valid: normal strings. */
+	snprintf(sm.title, sizeof(sm.title), "gvim: file.c");
+	snprintf(sm.app_id, sizeof(sm.app_id), "gvim");
+	CHECK(bus_msg_validate_surface_meta(&sm) == 0,
+	    "validate_surface_meta good strings");
+
+	/* Zero surface id. */
+	sm.surface_id = 0;
+	CHECK(bus_msg_validate_surface_meta(&sm) == -1,
+	    "validate_surface_meta zero id");
+	sm.surface_id = 1;
+
+	/* Unterminated title. */
+	memset(sm.title, 'A', sizeof(sm.title));
+	CHECK(bus_msg_validate_surface_meta(&sm) == -1,
+	    "validate_surface_meta unterminated title");
+	memset(sm.title, 0, sizeof(sm.title));
+
+	/* Unterminated app_id. */
+	memset(sm.app_id, 'B', sizeof(sm.app_id));
+	CHECK(bus_msg_validate_surface_meta(&sm) == -1,
+	    "validate_surface_meta unterminated app_id");
+	memset(sm.app_id, 0, sizeof(sm.app_id));
+
+	/* NULL. */
+	CHECK(bus_msg_validate_surface_meta(NULL) == -1,
+	    "validate_surface_meta NULL");
+}
+
+static void
 test_validate_shm_create(void)
 {
 	struct bus_shm_create	sc;
@@ -711,6 +752,7 @@ main(void)
 	test_msg_union();
 	test_direction();
 	test_validate_surface_create();
+	test_validate_surface_meta();
 	test_validate_shm_create();
 	test_validate_buf_range();
 

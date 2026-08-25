@@ -57,6 +57,9 @@
 /* Frame damage — session → compositor (full composited output) */
 #define BUS_MSG_FRAME_DAMAGE	0x0106
 
+/* Session tells compositor the surface's title/app_id changed. */
+#define BUS_MSG_SURFACE_META	0x0107
+
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
 #define BUS_MSG_POINTER		0x0201
@@ -163,6 +166,21 @@ struct bus_surface_resize {
 	uint64_t	surface_id;
 	uint64_t	width;
 	uint64_t	height;
+};
+
+/*
+ * BUS_MSG_SURFACE_META — title and app_id, NUL-terminated and
+ * truncated to fit.  Sent on map and whenever either changes; both
+ * fields always carry the current values.  The compositor uses them
+ * for the bar, window search, and quirk matching.
+ */
+#define BUS_META_TITLE_MAX	192
+#define BUS_META_APP_ID_MAX	64
+
+struct bus_surface_meta {
+	uint64_t	surface_id;
+	char		title[BUS_META_TITLE_MAX];
+	char		app_id[BUS_META_APP_ID_MAX];
 };
 
 /* BUS_MSG_SURFACE_CONFIGURE — compositor tells session the tiled size + state */
@@ -282,6 +300,7 @@ struct bus_msg {
 		struct bus_surface_create	surface_create;
 		struct bus_surface_damage	surface_damage;
 		struct bus_surface_resize	surface_resize;
+		struct bus_surface_meta		surface_meta;
 		struct bus_surface_configure	surface_configure;
 		struct bus_surface_destroy	surface_destroy;
 		struct bus_surface_close	surface_close;
@@ -304,6 +323,9 @@ struct bus_msg {
 _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
     sizeof(struct bus_spawn),
     "bus_msg union too small for largest payload");
+_Static_assert(sizeof(((struct bus_msg *)0)->u) >=
+    sizeof(struct bus_surface_meta),
+    "bus_msg union too small for surface_meta");
 
 /* --- Message direction --------------------------------------------------- */
 
@@ -366,6 +388,14 @@ int		bus_msg_validate_surface_create(
  */
 int		bus_msg_validate_shm_create(
 		    const struct bus_shm_create *sc);
+
+/*
+ * Validate a SURFACE_META payload.  Checks that surface_id is
+ * non-zero and both strings are NUL-terminated within their buffers.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_surface_meta(
+		    const struct bus_surface_meta *sm);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

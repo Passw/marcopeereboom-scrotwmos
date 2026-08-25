@@ -251,7 +251,6 @@ void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);
-void	apply_win_quirks(struct swm_win *);
 void	ftl_create_handle(struct wl_win *);
 void	ftl_destroy_handle(struct wl_win *);
 void	ftl_update_title(struct wl_win *);

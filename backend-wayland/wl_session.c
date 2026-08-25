@@ -529,7 +529,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 			wlr_seat_keyboard_notify_clear_focus(seat);
 		}
 	} else {
-		apply_win_quirks(&ww->w);
+		win_apply_quirks(&ww->w);
 		bus_surface_insert(s, ws, ww);
 		bs->surface_count++;
 		border_create(ww);
@@ -723,6 +723,56 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 	}
 }
 
+/*
+ * Title/app_id update from the session.  Store the names on the
+ * shared swm_win and let the engine re-match quirks — the same path
+ * native toplevels take on set_title/set_app_id.
+ */
+static void
+handle_surface_meta(struct bus_session *bs, struct bus_msg *msg)
+{
+	struct wl_win	*ww;
+	const char	*title, *app_id;
+
+	if (bus_msg_validate_surface_meta(&msg->u.surface_meta) != 0) {
+		warnx("session %s: invalid SURFACE_META", bs->name);
+		return;
+	}
+
+	ww = bus_surface_find(bs, msg->u.surface_meta.surface_id);
+	if (ww == NULL)
+		return;
+
+	title = msg->u.surface_meta.title;
+	app_id = msg->u.surface_meta.app_id;
+
+	free(ww->w.win_name);
+	ww->w.win_name = NULL;
+	if (title[0] != '\0') {
+		ww->w.win_name = strdup(title);
+		if (ww->w.win_name == NULL)
+			err(1, "strdup win_name");
+	}
+
+	free(ww->w.class_name);
+	ww->w.class_name = NULL;
+	free(ww->w.instance_name);
+	ww->w.instance_name = NULL;
+	if (app_id[0] != '\0') {
+		ww->w.class_name = strdup(app_id);
+		if (ww->w.class_name == NULL)
+			err(1, "strdup class_name");
+		ww->w.instance_name = strdup(app_id);
+		if (ww->w.instance_name == NULL)
+			err(1, "strdup instance_name");
+	}
+
+	win_apply_quirks(&ww->w);
+	ftl_update_title(ww);
+	ftl_update_app_id(ww);
+	bar_update();
+}
+
 static void
 handle_surface_resize(struct bus_session *bs, struct bus_msg *msg)
 {
@@ -868,6 +918,9 @@ bus_session_handle_msg(struct bus_session *bs, struct bus_msg *msg)
 		break;
 	case BUS_MSG_FRAME_DAMAGE:
 		handle_frame_damage(bs, msg);
+		break;
+	case BUS_MSG_SURFACE_META:
+		handle_surface_meta(bs, msg);
 		break;
 	case BUS_MSG_SURFACE_RESIZE:
 		handle_surface_resize(bs, msg);
