@@ -184,6 +184,7 @@ WTYPE="$(command -v wtype 2>/dev/null || true)"
 # grim(1) captures the rendered output via wlr-screencopy.
 GRIM="$(command -v grim 2>/dev/null || true)"
 PPM_REGION="$(dirname "$TEST_CLIENT")/ppm_region"
+TESTAPP="$(dirname "$TEST_CLIENT")/wl_testapp"
 
 if [ -z "$GRIM" ] || [ ! -x "$PPM_REGION" ]; then
 	echo "WARNING: grim or ppm_region missing — rendering unverified"
@@ -864,6 +865,149 @@ EOF
 	done
 	wait "$TWM" 2>/dev/null || true
 	rm -rf "$TWORK"
+fi
+
+# ── Test 14: wl_testapp instrument ──────────────────────────────────
+#
+# The scriptable test app: checkerboard with corner markers proves
+# exact size/position on screen, keystroke echo proves input routing,
+# the transient command proves dialog handling, and the fullscreen
+# command proves client state requests are honored.
+
+echo ""
+echo "--- test 14: wl_testapp instrument ---"
+
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
+	echo "  SKIP: need grim + wtype"
+else
+	AWORK=$(mktemp -d /tmp/swmtapp.XXXXXX)
+	cat > "$AWORK/swm.conf" <<EOF
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$AWORK" \
+	"$SWM_WL" -f "$AWORK/swm.conf" > "$AWORK/wm.log" 2>&1 &
+	AWM=$!
+
+	_i=0
+	ASOCK=""
+	while [ $_i -lt 50 ]; do
+		ASOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$AWORK/wm.log" | head -1)
+		[ -n "$ASOCK" ] && [ -S "$AWORK/$ASOCK" ] && break
+		ASOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	TAPP=""
+	if [ -z "$ASOCK" ]; then
+		fail "testapp compositor did not start"
+	else
+		mkfifo "$AWORK/cmd"
+		exec 8<>"$AWORK/cmd"
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$TESTAPP" -t instrument -c 336699 \
+		    < "$AWORK/cmd" > "$AWORK/app.log" 2>&1 &
+		TAPP=$!
+		sleep 2
+
+		if grep -q 'MAPPED' "$AWORK/app.log" &&
+		    grep -q 'CONFIGURED 1278x798' "$AWORK/app.log"; then
+			pass "testapp mapped and tiled at reported size"
+		else
+			sed 's/^/    /' "$AWORK/app.log" | head -6
+			fail "testapp did not map/tile"
+		fi
+
+		# Corner markers at the reported geometry: window at
+		# (1,1) size 1278x798 -> markers land at fixed spots.
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$GRIM" -t ppm "$AWORK/shot.ppm" 2>>"$AWORK/wm.log" \
+		    || true
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_16_testapp.png" \
+		    2>>"$AWORK/wm.log" || true
+		_c=ok
+		"$PPM_REGION" -c ff0000 "$AWORK/shot.ppm" 3 3 20 20 90 \
+		    > "$AWORK/c1.txt" 2>&1 || _c=bad
+		"$PPM_REGION" -c 00ff00 "$AWORK/shot.ppm" 1259 3 1276 20 90 \
+		    > "$AWORK/c2.txt" 2>&1 || _c=bad
+		"$PPM_REGION" -c 0000ff "$AWORK/shot.ppm" 3 779 20 796 90 \
+		    > "$AWORK/c3.txt" 2>&1 || _c=bad
+		"$PPM_REGION" -c ffffff "$AWORK/shot.ppm" 1259 779 1276 796 \
+		    90 > "$AWORK/c4.txt" 2>&1 || _c=bad
+		if [ "$_c" = ok ]; then
+			pass "corner markers at exact reported geometry"
+		else
+			cat "$AWORK"/c?.txt 2>/dev/null | sed 's/^/    /'
+			fail "corner markers misplaced — size/position wrong"
+		fi
+
+		# Keystroke echo: inject a plain key, expect the keysym.
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$WTYPE" -P a -p a 2>>"$AWORK/wtype.err"
+		sleep 1
+		if grep -q 'KEY press a' "$AWORK/app.log"; then
+			pass "keystroke echoed with keysym"
+		else
+			fail "keystroke did not reach the app"
+		fi
+
+		# Transient command: dialog at requested size, its own
+		# red corner marker lands near the parent's center.
+		echo "transient 300x200 stripes" >&8
+		sleep 2
+		if grep -q 'TRANSIENT_MAPPED 300x200' "$AWORK/app.log"; then
+			pass "transient command mapped at requested size"
+		else
+			fail "transient did not map"
+		fi
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$GRIM" -t ppm "$AWORK/shot.ppm" 2>>"$AWORK/wm.log" \
+		    || true
+		if "$PPM_REGION" -c ff0000 "$AWORK/shot.ppm" 300 200 980 600 \
+		    0.05 5 > "$AWORK/d.txt" 2>&1; then
+			pass "transient renders centered on parent"
+		else
+			cat "$AWORK/d.txt" 2>/dev/null | sed 's/^/    /'
+			fail "transient marker not found near center"
+		fi
+
+		# Fullscreen request honored (spectrwm _NET_WM_STATE).
+		echo "fullscreen 1" >&8
+		sleep 1
+		if grep -q 'CONFIGURED 1280x800 fullscreen' "$AWORK/app.log"; then
+			pass "client fullscreen request honored"
+		else
+			grep CONFIGURED "$AWORK/app.log" | tail -2 | \
+			    sed 's/^/    /'
+			fail "fullscreen request ignored"
+		fi
+
+		echo "quit" >&8
+		sleep 1
+		exec 8>&-
+	fi
+
+	[ -n "$TAPP" ] && kill "$TAPP" 2>/dev/null || true
+	kill "$AWM" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		kill -0 "$AWM" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	wait "$AWM" 2>/dev/null || true
+	rm -rf "$AWORK"
 fi
 
 # ── Summary ─────────────────────────────────────────────────────────

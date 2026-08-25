@@ -1,0 +1,1119 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * wl_testapp: scriptable Wayland test instrument for scrotwmos.
+ *
+ * Replaces real applications (terminals, editors, browsers) in WM
+ * tests: it renders a deterministic checkerboard with distinct corner
+ * markers so pixel checks catch cropping, scaling, and offset errors;
+ * it echoes every keystroke (xkbcommon keysym names) so input routing
+ * is verifiable end to end; and it reports every configure/commit so
+ * sizing is verifiable without trusting the compositor's own logs.
+ *
+ * Control channel: line-based commands on stdin and, with -S PATH, on
+ * a unix listening socket (one client).  Events go to stdout and to
+ * the connected socket client.
+ *
+ * Commands:
+ *   transient WxH [checker|stripes|solid]   map a transient dialog
+ *   close_transient                          unmap/destroy the dialog
+ *   fullscreen 0|1                           request state
+ *   maximize 0|1                             request state
+ *   title TEXT                               set toplevel title
+ *   report                                   dump current state
+ *   quit                                     exit
+ *
+ * Events (one per line):
+ *   READY / MAPPED WxH / CONFIGURED WxH [flags] / COMMITTED WxH
+ *   TRANSIENT_CONFIGURED WxH / TRANSIENT_MAPPED WxH
+ *   FOCUS_IN / FOCUS_OUT / KEY press|release NAME code=N mods=M
+ *   POINTER_ENTER / POINTER_LEAVE / BUTTON N press|release
+ *   CLOSED / OK cmd / ERR reason / DONE
+ *
+ * Corner markers (24px): TL red, TR green, BL blue, BR white.
+ *
+ * Usage: wl_testapp [-t title] [-c RRGGBB] [-g grid] [-p pattern]
+ *                   [-d ms] [-S sockpath]
+ */
+
+#define _DEFAULT_SOURCE	/* strlcpy/strlcat + POSIX 2008 on glibc */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+
+#include "xdg-shell-protocol.h"
+
+#define MARKER		24	/* corner marker size in px */
+
+enum pattern {
+	PAT_CHECKER,
+	PAT_STRIPES,
+	PAT_SOLID,
+};
+
+/* --- Globals ------------------------------------------------------------- */
+
+static struct wl_display	*display;
+static struct wl_registry	*registry;
+static struct wl_compositor	*compositor;
+static struct wl_shm		*shm;
+static struct wl_seat		*seat;
+static struct wl_keyboard	*keyboard;
+static struct wl_pointer	*pointer;
+static struct xdg_wm_base	*wm_base;
+
+static struct wl_surface	*surface;
+static struct xdg_surface	*xsurface;
+static struct xdg_toplevel	*toplevel;
+
+static struct wl_surface	*dlg_surface;
+static struct xdg_surface	*dlg_xsurface;
+static struct xdg_toplevel	*dlg_toplevel;
+
+static struct xkb_context	*xkb_ctx;
+static struct xkb_keymap	*xkb_map;
+static struct xkb_state		*xkb_st;
+
+static bool		 running = true;
+static bool		 mapped;
+static bool		 dlg_mapped;
+static int		 conf_w, conf_h;
+static int		 cur_w, cur_h;
+static int		 dlg_req_w = 160, dlg_req_h = 120;
+static int		 dlg_w, dlg_h;
+static bool		 dlg_wanted;
+static char		 conf_flags[128];
+static uint32_t		 base_color = 0x336699;
+static int		 grid = 32;
+static enum pattern	 main_pattern = PAT_CHECKER;
+static enum pattern	 dlg_pattern = PAT_STRIPES;
+static int		 duration_ms;	/* 0 = run until quit/close */
+static const char	*win_title = "wl_testapp";
+static const char	*sock_path;
+static int		 listen_fd = -1;
+static int		 client_fd = -1;
+
+/* --- Event output (stdout + socket client) -------------------------------- */
+
+static void
+emit(const char *fmt, ...)
+{
+	char	line[512];
+	va_list	ap;
+	int	n;
+
+	va_start(ap, fmt);
+	n = vsnprintf(line, sizeof(line) - 1, fmt, ap);
+	va_end(ap);
+	if (n < 0)
+		return;
+	if (n > (int)sizeof(line) - 2)
+		n = (int)sizeof(line) - 2;
+	line[n] = '\n';
+	line[n + 1] = '\0';
+
+	fputs(line, stdout);
+	fflush(stdout);
+	if (client_fd >= 0 &&
+	    write(client_fd, line, (size_t)n + 1) < 0 &&
+	    errno != EINTR && errno != EAGAIN) {
+		close(client_fd);
+		client_fd = -1;
+	}
+}
+
+/* --- SHM + pattern rendering --------------------------------------------- */
+
+static int
+create_shm_file(size_t size)
+{
+	char	name[] = "/tmp/wl-testapp-XXXXXX";
+	int	fd;
+
+	fd = mkstemp(name);
+	if (fd < 0)
+		return (-1);
+	unlink(name);
+	if (ftruncate(fd, (off_t)size) < 0) {
+		close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+static uint32_t
+darken(uint32_t c)
+{
+	return (((c >> 1) & 0x7f7f7f));
+}
+
+static void
+draw_pattern(uint32_t *px, int w, int h, enum pattern pat)
+{
+	uint32_t	a = 0xff000000 | base_color;
+	uint32_t	b = 0xff000000 | darken(base_color);
+	int		x, y;
+
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			switch (pat) {
+			case PAT_CHECKER:
+				px[y * w + x] =
+				    (((x / grid) ^ (y / grid)) & 1) ? b : a;
+				break;
+			case PAT_STRIPES:
+				px[y * w + x] = ((y / 16) & 1) ? b : a;
+				break;
+			case PAT_SOLID:
+				px[y * w + x] = a;
+				break;
+			}
+		}
+	}
+
+	/* Corner markers: TL red, TR green, BL blue, BR white. */
+	for (y = 0; y < MARKER && y < h; y++) {
+		for (x = 0; x < MARKER && x < w; x++) {
+			px[y * w + x] = 0xffff0000;
+			px[y * w + (w - 1 - x)] = 0xff00ff00;
+			px[(h - 1 - y) * w + x] = 0xff0000ff;
+			px[(h - 1 - y) * w + (w - 1 - x)] = 0xffffffff;
+		}
+	}
+}
+
+static struct wl_buffer *
+create_buffer(int w, int h, enum pattern pat)
+{
+	struct wl_shm_pool	*pool;
+	struct wl_buffer	*buffer;
+	uint32_t		*data;
+	int			 stride, size, fd;
+
+	stride = w * 4;
+	size = stride * h;
+	fd = create_shm_file((size_t)size);
+	if (fd < 0)
+		return (NULL);
+
+	data = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
+	    MAP_SHARED, fd, 0);
+	if (data == MAP_FAILED) {
+		close(fd);
+		return (NULL);
+	}
+	draw_pattern(data, w, h, pat);
+
+	pool = wl_shm_create_pool(shm, fd, size);
+	buffer = wl_shm_pool_create_buffer(pool, 0, w, h, stride,
+	    WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	munmap(data, (size_t)size);
+	close(fd);
+	return (buffer);
+}
+
+/* --- Keyboard (xkbcommon) ------------------------------------------------- */
+
+static void
+kbd_keymap(void *data, struct wl_keyboard *kbd, uint32_t format,
+    int32_t fd, uint32_t size)
+{
+	char	*map;
+
+	(void)data;
+	(void)kbd;
+
+	if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+		close(fd);
+		return;
+	}
+	map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+	if (map == MAP_FAILED) {
+		close(fd);
+		return;
+	}
+	if (xkb_map != NULL)
+		xkb_keymap_unref(xkb_map);
+	if (xkb_st != NULL)
+		xkb_state_unref(xkb_st);
+	xkb_map = xkb_keymap_new_from_string(xkb_ctx, map,
+	    XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+	munmap(map, size);
+	close(fd);
+	xkb_st = (xkb_map != NULL) ? xkb_state_new(xkb_map) : NULL;
+}
+
+static void
+kbd_enter(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    struct wl_surface *surf, struct wl_array *keys)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)surf;
+	(void)keys;
+	emit("FOCUS_IN");
+}
+
+static void
+kbd_leave(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    struct wl_surface *surf)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)surf;
+	emit("FOCUS_OUT");
+}
+
+static void
+kbd_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    uint32_t time, uint32_t key, uint32_t state)
+{
+	char		 name[64] = "?";
+	char		 mods[64] = "";
+	xkb_keysym_t	 sym;
+
+	(void)data;
+	(void)kbd;
+	(void)serial;
+	(void)time;
+
+	if (xkb_st != NULL) {
+		sym = xkb_state_key_get_one_sym(xkb_st, key + 8);
+		xkb_keysym_get_name(sym, name, sizeof(name));
+
+		if (xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_SHIFT,
+		    XKB_STATE_MODS_EFFECTIVE) > 0)
+			strlcat(mods, "shift,", sizeof(mods));
+		if (xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_CTRL,
+		    XKB_STATE_MODS_EFFECTIVE) > 0)
+			strlcat(mods, "ctrl,", sizeof(mods));
+		if (xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_ALT,
+		    XKB_STATE_MODS_EFFECTIVE) > 0)
+			strlcat(mods, "alt,", sizeof(mods));
+		if (xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_LOGO,
+		    XKB_STATE_MODS_EFFECTIVE) > 0)
+			strlcat(mods, "logo,", sizeof(mods));
+		if (mods[0] != '\0')
+			mods[strlen(mods) - 1] = '\0';
+	}
+
+	emit("KEY %s %s code=%u mods=%s",
+	    state == WL_KEYBOARD_KEY_STATE_PRESSED ? "press" : "release",
+	    name, key, mods);
+}
+
+static void
+kbd_modifiers(void *data, struct wl_keyboard *kbd, uint32_t serial,
+    uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group)
+{
+	(void)data;
+	(void)kbd;
+	(void)serial;
+
+	if (xkb_st != NULL)
+		xkb_state_update_mask(xkb_st, depressed, latched, locked,
+		    0, 0, group);
+}
+
+static void
+kbd_repeat_info(void *data, struct wl_keyboard *kbd, int32_t rate,
+    int32_t delay)
+{
+	(void)data;
+	(void)kbd;
+	(void)rate;
+	(void)delay;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+	.keymap = kbd_keymap,
+	.enter = kbd_enter,
+	.leave = kbd_leave,
+	.key = kbd_key,
+	.modifiers = kbd_modifiers,
+	.repeat_info = kbd_repeat_info,
+};
+
+/* --- Pointer -------------------------------------------------------------- */
+
+static void
+ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
+    struct wl_surface *surf, wl_fixed_t sx, wl_fixed_t sy)
+{
+	(void)data;
+	(void)p;
+	(void)serial;
+	(void)surf;
+	(void)sx;
+	(void)sy;
+	emit("POINTER_ENTER");
+}
+
+static void
+ptr_leave(void *data, struct wl_pointer *p, uint32_t serial,
+    struct wl_surface *surf)
+{
+	(void)data;
+	(void)p;
+	(void)serial;
+	(void)surf;
+	emit("POINTER_LEAVE");
+}
+
+static void
+ptr_motion(void *data, struct wl_pointer *p, uint32_t time,
+    wl_fixed_t sx, wl_fixed_t sy)
+{
+	(void)data;
+	(void)p;
+	(void)time;
+	(void)sx;
+	(void)sy;
+}
+
+static void
+ptr_button(void *data, struct wl_pointer *p, uint32_t serial,
+    uint32_t time, uint32_t button, uint32_t state)
+{
+	(void)data;
+	(void)p;
+	(void)serial;
+	(void)time;
+	emit("BUTTON %u %s", button,
+	    state == WL_POINTER_BUTTON_STATE_PRESSED ? "press" : "release");
+}
+
+static void
+ptr_axis(void *data, struct wl_pointer *p, uint32_t time,
+    uint32_t axis, wl_fixed_t value)
+{
+	(void)data;
+	(void)p;
+	(void)time;
+	(void)axis;
+	(void)value;
+}
+
+static void
+ptr_frame(void *data, struct wl_pointer *p)
+{
+	(void)data;
+	(void)p;
+}
+
+static void
+ptr_axis_source(void *data, struct wl_pointer *p, uint32_t source)
+{
+	(void)data;
+	(void)p;
+	(void)source;
+}
+
+static void
+ptr_axis_stop(void *data, struct wl_pointer *p, uint32_t time,
+    uint32_t axis)
+{
+	(void)data;
+	(void)p;
+	(void)time;
+	(void)axis;
+}
+
+static void
+ptr_axis_discrete(void *data, struct wl_pointer *p, uint32_t axis,
+    int32_t discrete)
+{
+	(void)data;
+	(void)p;
+	(void)axis;
+	(void)discrete;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+	.enter = ptr_enter,
+	.leave = ptr_leave,
+	.motion = ptr_motion,
+	.button = ptr_button,
+	.axis = ptr_axis,
+	.frame = ptr_frame,
+	.axis_source = ptr_axis_source,
+	.axis_stop = ptr_axis_stop,
+	.axis_discrete = ptr_axis_discrete,
+};
+
+/* --- Seat ----------------------------------------------------------------- */
+
+static void
+seat_capabilities(void *data, struct wl_seat *s, uint32_t caps)
+{
+	(void)data;
+
+	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard == NULL) {
+		keyboard = wl_seat_get_keyboard(s);
+		wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+	}
+	if ((caps & WL_SEAT_CAPABILITY_POINTER) && pointer == NULL) {
+		pointer = wl_seat_get_pointer(s);
+		wl_pointer_add_listener(pointer, &pointer_listener, NULL);
+	}
+}
+
+static void
+seat_name(void *data, struct wl_seat *s, const char *name)
+{
+	(void)data;
+	(void)s;
+	(void)name;
+}
+
+static const struct wl_seat_listener seat_listener = {
+	.capabilities = seat_capabilities,
+	.name = seat_name,
+};
+
+/* --- Transient dialog ----------------------------------------------------- */
+
+static void
+dlg_configure(void *data, struct xdg_surface *xs, uint32_t serial)
+{
+	struct wl_buffer	*buffer;
+	int			 w, h;
+
+	(void)data;
+
+	xdg_surface_ack_configure(xs, serial);
+
+	/* Compositor size wins; 0x0 means the client picks. */
+	w = (dlg_w > 0) ? dlg_w : dlg_req_w;
+	h = (dlg_h > 0) ? dlg_h : dlg_req_h;
+
+	buffer = create_buffer(w, h, dlg_pattern);
+	if (buffer == NULL)
+		return;
+	wl_surface_attach(dlg_surface, buffer, 0, 0);
+	wl_surface_damage_buffer(dlg_surface, 0, 0, w, h);
+	wl_surface_commit(dlg_surface);
+
+	if (!dlg_mapped) {
+		dlg_mapped = true;
+		emit("TRANSIENT_MAPPED %dx%d", w, h);
+	}
+}
+
+static const struct xdg_surface_listener dlg_surface_listener = {
+	.configure = dlg_configure,
+};
+
+static void
+dlg_tl_configure(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h,
+    struct wl_array *states)
+{
+	(void)data;
+	(void)tl;
+	(void)states;
+
+	dlg_w = (int)w;
+	dlg_h = (int)h;
+	if (w > 0 && h > 0)
+		emit("TRANSIENT_CONFIGURED %dx%d", w, h);
+}
+
+static void
+dlg_tl_close(void *data, struct xdg_toplevel *tl)
+{
+	(void)data;
+	(void)tl;
+	emit("TRANSIENT_CLOSED");
+	dlg_wanted = false;
+}
+
+static void
+dlg_tl_bounds(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h)
+{
+	(void)data;
+	(void)tl;
+	(void)w;
+	(void)h;
+}
+
+static void
+dlg_tl_caps(void *data, struct xdg_toplevel *tl, struct wl_array *caps)
+{
+	(void)data;
+	(void)tl;
+	(void)caps;
+}
+
+static const struct xdg_toplevel_listener dlg_toplevel_listener = {
+	.configure = dlg_tl_configure,
+	.close = dlg_tl_close,
+	.configure_bounds = dlg_tl_bounds,
+	.wm_capabilities = dlg_tl_caps,
+};
+
+static void
+destroy_transient(void)
+{
+	if (dlg_toplevel != NULL) {
+		xdg_toplevel_destroy(dlg_toplevel);
+		dlg_toplevel = NULL;
+	}
+	if (dlg_xsurface != NULL) {
+		xdg_surface_destroy(dlg_xsurface);
+		dlg_xsurface = NULL;
+	}
+	if (dlg_surface != NULL) {
+		wl_surface_destroy(dlg_surface);
+		dlg_surface = NULL;
+	}
+	dlg_mapped = false;
+	dlg_w = dlg_h = 0;
+}
+
+static void
+create_transient(void)
+{
+	dlg_surface = wl_compositor_create_surface(compositor);
+	dlg_xsurface = xdg_wm_base_get_xdg_surface(wm_base, dlg_surface);
+	xdg_surface_add_listener(dlg_xsurface, &dlg_surface_listener, NULL);
+	dlg_toplevel = xdg_surface_get_toplevel(dlg_xsurface);
+	xdg_toplevel_add_listener(dlg_toplevel, &dlg_toplevel_listener, NULL);
+	xdg_toplevel_set_parent(dlg_toplevel, toplevel);
+	xdg_toplevel_set_title(dlg_toplevel, "testapp_dialog");
+	wl_surface_commit(dlg_surface);
+}
+
+/* --- Main toplevel -------------------------------------------------------- */
+
+static void
+tl_configure(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h,
+    struct wl_array *states)
+{
+	enum xdg_toplevel_state	*st;
+
+	(void)data;
+	(void)tl;
+
+	conf_flags[0] = '\0';
+	wl_array_for_each(st, states) {
+		switch (*st) {
+		case XDG_TOPLEVEL_STATE_ACTIVATED:
+			strlcat(conf_flags, "activated,",
+			    sizeof(conf_flags));
+			break;
+		case XDG_TOPLEVEL_STATE_FULLSCREEN:
+			strlcat(conf_flags, "fullscreen,",
+			    sizeof(conf_flags));
+			break;
+		case XDG_TOPLEVEL_STATE_MAXIMIZED:
+			strlcat(conf_flags, "maximized,",
+			    sizeof(conf_flags));
+			break;
+		case XDG_TOPLEVEL_STATE_TILED_LEFT:
+		case XDG_TOPLEVEL_STATE_TILED_RIGHT:
+		case XDG_TOPLEVEL_STATE_TILED_TOP:
+		case XDG_TOPLEVEL_STATE_TILED_BOTTOM:
+			if (strstr(conf_flags, "tiled") == NULL)
+				strlcat(conf_flags, "tiled,",
+				    sizeof(conf_flags));
+			break;
+		default:
+			break;
+		}
+	}
+	if (conf_flags[0] != '\0')
+		conf_flags[strlen(conf_flags) - 1] = '\0';
+
+	if (w > 0 && h > 0) {
+		conf_w = (int)w;
+		conf_h = (int)h;
+	}
+	emit("CONFIGURED %dx%d %s", conf_w, conf_h, conf_flags);
+}
+
+static void
+tl_close(void *data, struct xdg_toplevel *tl)
+{
+	(void)data;
+	(void)tl;
+	emit("CLOSED");
+	running = false;
+}
+
+static void
+tl_bounds(void *data, struct xdg_toplevel *tl, int32_t w, int32_t h)
+{
+	(void)data;
+	(void)tl;
+	(void)w;
+	(void)h;
+}
+
+static void
+tl_caps(void *data, struct xdg_toplevel *tl, struct wl_array *caps)
+{
+	(void)data;
+	(void)tl;
+	(void)caps;
+}
+
+static const struct xdg_toplevel_listener tl_listener = {
+	.configure = tl_configure,
+	.close = tl_close,
+	.configure_bounds = tl_bounds,
+	.wm_capabilities = tl_caps,
+};
+
+static void
+surf_configure(void *data, struct xdg_surface *xs, uint32_t serial)
+{
+	struct wl_buffer	*buffer;
+	int			 w, h;
+
+	(void)data;
+
+	xdg_surface_ack_configure(xs, serial);
+
+	w = (conf_w > 0) ? conf_w : 640;
+	h = (conf_h > 0) ? conf_h : 480;
+
+	buffer = create_buffer(w, h, main_pattern);
+	if (buffer == NULL)
+		return;
+	wl_surface_attach(surface, buffer, 0, 0);
+	wl_surface_damage_buffer(surface, 0, 0, w, h);
+	wl_surface_commit(surface);
+
+	cur_w = w;
+	cur_h = h;
+	if (!mapped) {
+		mapped = true;
+		emit("MAPPED %dx%d", w, h);
+		if (dlg_wanted)
+			create_transient();
+	} else
+		emit("COMMITTED %dx%d", w, h);
+}
+
+static const struct xdg_surface_listener surface_listener = {
+	.configure = surf_configure,
+};
+
+/* --- Registry ------------------------------------------------------------- */
+
+static void
+wm_base_ping(void *data, struct xdg_wm_base *base, uint32_t serial)
+{
+	(void)data;
+	xdg_wm_base_pong(base, serial);
+}
+
+static const struct xdg_wm_base_listener wm_base_listener = {
+	.ping = wm_base_ping,
+};
+
+static void
+registry_global(void *data, struct wl_registry *reg, uint32_t name,
+    const char *iface, uint32_t version)
+{
+	(void)data;
+	(void)version;
+
+	if (strcmp(iface, wl_compositor_interface.name) == 0)
+		compositor = wl_registry_bind(reg, name,
+		    &wl_compositor_interface, 4);
+	else if (strcmp(iface, wl_shm_interface.name) == 0)
+		shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+	else if (strcmp(iface, wl_seat_interface.name) == 0) {
+		seat = wl_registry_bind(reg, name, &wl_seat_interface, 5);
+		wl_seat_add_listener(seat, &seat_listener, NULL);
+	} else if (strcmp(iface, xdg_wm_base_interface.name) == 0) {
+		wm_base = wl_registry_bind(reg, name,
+		    &xdg_wm_base_interface, 2);
+		xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
+	}
+}
+
+static void
+registry_global_remove(void *data, struct wl_registry *reg, uint32_t name)
+{
+	(void)data;
+	(void)reg;
+	(void)name;
+}
+
+static const struct wl_registry_listener registry_listener = {
+	.global = registry_global,
+	.global_remove = registry_global_remove,
+};
+
+/* --- Command handling ------------------------------------------------------ */
+
+static enum pattern
+parse_pattern(const char *s, enum pattern fallback)
+{
+	if (s == NULL)
+		return (fallback);
+	if (strcmp(s, "checker") == 0)
+		return (PAT_CHECKER);
+	if (strcmp(s, "stripes") == 0)
+		return (PAT_STRIPES);
+	if (strcmp(s, "solid") == 0)
+		return (PAT_SOLID);
+	return (fallback);
+}
+
+static void
+handle_command(char *line)
+{
+	char	*cmd, *arg, *sp;
+
+	/* Strip trailing whitespace. */
+	sp = line + strlen(line);
+	while (sp > line && (sp[-1] == '\n' || sp[-1] == '\r' ||
+	    sp[-1] == ' '))
+		*--sp = '\0';
+	if (line[0] == '\0')
+		return;
+
+	cmd = line;
+	arg = strchr(line, ' ');
+	if (arg != NULL) {
+		*arg++ = '\0';
+		while (*arg == ' ')
+			arg++;
+	}
+
+	if (strcmp(cmd, "transient") == 0) {
+		int	w, h;
+		char	pat[16] = "";
+
+		if (arg == NULL ||
+		    sscanf(arg, "%dx%d %15s", &w, &h, pat) < 2 ||
+		    w < 1 || h < 1 || w > 16384 || h > 16384) {
+			emit("ERR transient WxH [pattern]");
+			return;
+		}
+		if (!mapped) {
+			emit("ERR not mapped yet");
+			return;
+		}
+		if (dlg_surface != NULL)
+			destroy_transient();
+		dlg_req_w = w;
+		dlg_req_h = h;
+		dlg_pattern = parse_pattern(pat[0] ? pat : NULL,
+		    PAT_STRIPES);
+		dlg_wanted = true;
+		create_transient();
+		emit("OK transient");
+	} else if (strcmp(cmd, "close_transient") == 0) {
+		dlg_wanted = false;
+		destroy_transient();
+		emit("OK close_transient");
+	} else if (strcmp(cmd, "fullscreen") == 0) {
+		if (arg != NULL && arg[0] == '1')
+			xdg_toplevel_set_fullscreen(toplevel, NULL);
+		else
+			xdg_toplevel_unset_fullscreen(toplevel);
+		wl_surface_commit(surface);
+		emit("OK fullscreen");
+	} else if (strcmp(cmd, "maximize") == 0) {
+		if (arg != NULL && arg[0] == '1')
+			xdg_toplevel_set_maximized(toplevel);
+		else
+			xdg_toplevel_unset_maximized(toplevel);
+		wl_surface_commit(surface);
+		emit("OK maximize");
+	} else if (strcmp(cmd, "title") == 0) {
+		if (arg == NULL) {
+			emit("ERR title TEXT");
+			return;
+		}
+		xdg_toplevel_set_title(toplevel, arg);
+		wl_surface_commit(surface);
+		emit("OK title");
+	} else if (strcmp(cmd, "report") == 0) {
+		emit("REPORT size=%dx%d configured=%dx%d flags=%s "
+		    "transient=%s %dx%d", cur_w, cur_h, conf_w, conf_h,
+		    conf_flags[0] ? conf_flags : "-",
+		    dlg_mapped ? "mapped" : "none", dlg_w, dlg_h);
+	} else if (strcmp(cmd, "quit") == 0) {
+		emit("OK quit");
+		running = false;
+	} else
+		emit("ERR unknown command '%s'", cmd);
+}
+
+/*
+ * Accumulate stream data and dispatch complete lines.  Each channel
+ * (stdin, socket client) keeps its own buffer.
+ */
+struct linebuf {
+	char	buf[512];
+	size_t	len;
+};
+
+static void
+feed_lines(struct linebuf *lb, const char *data, ssize_t n)
+{
+	ssize_t	i;
+	char	*nl;
+
+	for (i = 0; i < n; i++) {
+		if (lb->len < sizeof(lb->buf) - 1)
+			lb->buf[lb->len++] = data[i];
+	}
+	lb->buf[lb->len] = '\0';
+
+	while ((nl = strchr(lb->buf, '\n')) != NULL) {
+		*nl = '\0';
+		handle_command(lb->buf);
+		lb->len -= (size_t)(nl - lb->buf) + 1;
+		memmove(lb->buf, nl + 1, lb->len + 1);
+	}
+}
+
+/* --- Main ------------------------------------------------------------------ */
+
+static long
+now_ms(void)
+{
+	struct timespec	ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+int
+main(int argc, char **argv)
+{
+	struct linebuf	stdin_lb, sock_lb;
+	struct pollfd	pfd[4];
+	long		deadline;
+	int		ch, nfds, wl_fd, timeout;
+
+	memset(&stdin_lb, 0, sizeof(stdin_lb));
+	memset(&sock_lb, 0, sizeof(sock_lb));
+
+	while ((ch = getopt(argc, argv, "t:c:g:p:d:S:")) != -1) {
+		switch (ch) {
+		case 't':
+			win_title = optarg;
+			break;
+		case 'c':
+			base_color = (uint32_t)strtoul(optarg, NULL, 16) &
+			    0xffffff;
+			break;
+		case 'g':
+			grid = atoi(optarg);
+			if (grid < 2)
+				grid = 2;
+			break;
+		case 'p':
+			main_pattern = parse_pattern(optarg, PAT_CHECKER);
+			break;
+		case 'd':
+			duration_ms = atoi(optarg);
+			break;
+		case 'S':
+			sock_path = optarg;
+			break;
+		default:
+			fprintf(stderr, "usage: wl_testapp [-t title]"
+			    " [-c RRGGBB] [-g grid] [-p pattern] [-d ms]"
+			    " [-S sockpath]\n");
+			return (1);
+		}
+	}
+
+	if (sock_path != NULL) {
+		struct sockaddr_un	sun;
+
+		if (strlen(sock_path) >= sizeof(sun.sun_path)) {
+			fprintf(stderr, "socket path too long\n");
+			return (1);
+		}
+		listen_fd = socket(AF_UNIX,
+		    SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		if (listen_fd < 0) {
+			perror("socket");
+			return (1);
+		}
+		memset(&sun, 0, sizeof(sun));
+		sun.sun_family = AF_UNIX;
+		strlcpy(sun.sun_path, sock_path, sizeof(sun.sun_path));
+		unlink(sock_path);
+		if (bind(listen_fd, (struct sockaddr *)&sun,
+		    sizeof(sun)) < 0 || listen(listen_fd, 1) < 0) {
+			perror("bind/listen");
+			return (1);
+		}
+	}
+
+	xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+
+	display = wl_display_connect(NULL);
+	if (display == NULL) {
+		fprintf(stderr, "cannot connect to wayland display\n");
+		return (1);
+	}
+	registry = wl_display_get_registry(display);
+	wl_registry_add_listener(registry, &registry_listener, NULL);
+	wl_display_roundtrip(display);
+
+	if (compositor == NULL || shm == NULL || wm_base == NULL) {
+		fprintf(stderr, "missing wayland globals\n");
+		return (1);
+	}
+
+	surface = wl_compositor_create_surface(compositor);
+	xsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
+	xdg_surface_add_listener(xsurface, &surface_listener, NULL);
+	toplevel = xdg_surface_get_toplevel(xsurface);
+	xdg_toplevel_add_listener(toplevel, &tl_listener, NULL);
+	xdg_toplevel_set_title(toplevel, win_title);
+	xdg_toplevel_set_app_id(toplevel, "wl_testapp");
+	wl_surface_commit(surface);
+
+	emit("READY");
+
+	wl_fd = wl_display_get_fd(display);
+	deadline = duration_ms > 0 ? now_ms() + duration_ms : 0;
+
+	while (running) {
+		if (deadline != 0 && now_ms() >= deadline)
+			break;
+
+		wl_display_flush(display);
+
+		nfds = 0;
+		pfd[nfds].fd = wl_fd;
+		pfd[nfds].events = POLLIN;
+		pfd[nfds++].revents = 0;
+		pfd[nfds].fd = STDIN_FILENO;
+		pfd[nfds].events = POLLIN;
+		pfd[nfds++].revents = 0;
+		if (listen_fd >= 0) {
+			pfd[nfds].fd = listen_fd;
+			pfd[nfds].events = POLLIN;
+			pfd[nfds++].revents = 0;
+		}
+		if (client_fd >= 0) {
+			pfd[nfds].fd = client_fd;
+			pfd[nfds].events = POLLIN;
+			pfd[nfds++].revents = 0;
+		}
+
+		timeout = 200;
+		if (deadline != 0) {
+			long left = deadline - now_ms();
+
+			if (left < timeout)
+				timeout = (left > 0) ? (int)left : 0;
+		}
+		if (poll(pfd, (nfds_t)nfds, timeout) < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+
+		if (pfd[0].revents & POLLIN) {
+			if (wl_display_dispatch(display) == -1)
+				break;
+		} else if (pfd[0].revents & (POLLHUP | POLLERR))
+			break;
+
+		if (pfd[1].revents & POLLIN) {
+			char	buf[256];
+			ssize_t	n;
+
+			n = read(STDIN_FILENO, buf, sizeof(buf));
+			if (n > 0)
+				feed_lines(&stdin_lb, buf, n);
+			/* EOF on stdin is fine; socket may drive us. */
+		}
+
+		nfds = 2;
+		if (listen_fd >= 0) {
+			if (pfd[nfds].revents & POLLIN) {
+				int	fd;
+
+				fd = accept(listen_fd, NULL, NULL);
+				if (fd >= 0) {
+					if (client_fd >= 0)
+						close(client_fd);
+					client_fd = fd;
+					sock_lb.len = 0;
+				}
+			}
+			nfds++;
+		}
+		if (client_fd >= 0 && nfds < 4) {
+			if (pfd[nfds].revents & (POLLIN | POLLHUP)) {
+				char	buf[256];
+				ssize_t	n;
+
+				n = read(client_fd, buf, sizeof(buf));
+				if (n > 0)
+					feed_lines(&sock_lb, buf, n);
+				else if (n == 0 ||
+				    (n < 0 && errno != EINTR &&
+				     errno != EAGAIN)) {
+					close(client_fd);
+					client_fd = -1;
+				}
+			}
+		}
+	}
+
+	emit("DONE");
+
+	destroy_transient();
+	if (toplevel != NULL)
+		xdg_toplevel_destroy(toplevel);
+	if (xsurface != NULL)
+		xdg_surface_destroy(xsurface);
+	if (surface != NULL)
+		wl_surface_destroy(surface);
+	if (client_fd >= 0)
+		close(client_fd);
+	if (listen_fd >= 0) {
+		close(listen_fd);
+		unlink(sock_path);
+	}
+	wl_display_disconnect(display);
+	return (0);
+}

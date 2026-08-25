@@ -128,6 +128,16 @@ $(B)/x11_test_client: x11_test_client.c | $(B)
 	$(CC) -Wall -Wextra -Werror -o $@ x11_test_client.c \
 		$(shell pkg-config --cflags --libs xcb)
 
+# Scriptable Wayland test instrument: checkerboard rendering with
+# corner markers, keystroke echo, size reporting, command-driven
+# transients — replaces real apps in WM tests.
+$(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
+    $(B)/xdg-shell-protocol.c | $(B)
+	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) \
+		$(shell pkg-config --cflags xkbcommon) -I$(B) \
+		-o $@ wl_testapp.c $(B)/xdg-shell-protocol.c \
+		$(WL_LIBS) $(shell pkg-config --libs xkbcommon)
+
 # Screenshot region analyzer for compositor rendering tests.
 $(B)/ppm_region: ppm_region.c | $(B)
 	$(CC) $(CFLAGS) -o $@ ppm_region.c
@@ -184,7 +194,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
 	@echo "=== Running compositor e2e tests ==="
 	@sh test_compositor_e2e.sh \
 		$(BUILDDIR)/backend-wayland/swm-wl \

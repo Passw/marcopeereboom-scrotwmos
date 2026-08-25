@@ -2605,20 +2605,20 @@ action_float_toggle(void)
 	focus_view(ww);
 }
 
-void
-action_fullscreen_toggle(void)
+static void
+win_fullscreen_toggle(struct swm_win *w)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (w == NULL)
 		return;
 
-	w = s->focus;
 	ww = WL_WIN(w);
-	r = s->r;
+	r = (w->ws != NULL && w->ws->r != NULL) ? w->ws->r : s->r;
+	if (r == NULL)
+		return;
 
 	if (WINDOCK(w) || WINDESKTOP(w))
 		return;
@@ -2672,19 +2672,29 @@ action_fullscreen_toggle(void)
 }
 
 void
-action_maximize_toggle(void)
+action_fullscreen_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->focus == NULL)
+		return;
+	win_fullscreen_toggle(s->focus);
+}
+
+static void
+win_maximize_toggle(struct swm_win *w)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (w == NULL)
 		return;
 
-	w = s->focus;
 	ww = WL_WIN(w);
-	r = s->r;
+	r = (w->ws != NULL && w->ws->r != NULL) ? w->ws->r : s->r;
+	if (r == NULL)
+		return;
 
 	/* Don't toggle maximize on fullscreen, dock, or desktop windows. */
 	if (FULLSCREEN(w) || WINDOCK(w) || WINDESKTOP(w))
@@ -2731,6 +2741,16 @@ action_maximize_toggle(void)
 		wlr_foreign_toplevel_handle_v1_set_maximized(
 		    ww->ftl_handle, MAXIMIZED(w) != 0);
 	do_stack();
+}
+
+void
+action_maximize_toggle(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->focus == NULL)
+		return;
+	win_maximize_toggle(s->focus);
 }
 
 static void
@@ -6688,20 +6708,22 @@ request_win_state(struct wl_win *ww, enum win_req which, bool value)
 
 	switch (which) {
 	case WIN_REQ_FULLSCREEN:
+		/*
+		 * Apply the state to the requesting window itself
+		 * (spectrwm: _NET_WM_STATE) — focus_view may redirect
+		 * to a transient child, so focus alone cannot carry
+		 * the target.
+		 */
 		if (s->focus != &ww->w)
 			focus_view(ww);
-		if (s->focus != &ww->w)
-			return;
 		if (value != (FULLSCREEN(&ww->w) != 0))
-			action_fullscreen_toggle();
+			win_fullscreen_toggle(&ww->w);
 		break;
 	case WIN_REQ_MAXIMIZE:
 		if (s->focus != &ww->w)
 			focus_view(ww);
-		if (s->focus != &ww->w)
-			return;
 		if (value != (MAXIMIZED(&ww->w) != 0))
-			action_maximize_toggle();
+			win_maximize_toggle(&ww->w);
 		break;
 	case WIN_REQ_MINIMIZE:
 		if (value && !HIDDEN(&ww->w)) {
@@ -7013,6 +7035,15 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	/* SWM_Q_ICONIFY: minimize on map through the normal path. */
 	if (ww->w.quirks & SWM_Q_ICONIFY)
 		request_win_state(ww, WIN_REQ_MINIMIZE, true);
+
+	/*
+	 * A state requested before mapping (mpv --fs) was dropped by
+	 * request_win_state's mapped guard; flush it now.
+	 */
+	if (ww->toplevel->requested.fullscreen)
+		request_win_state(ww, WIN_REQ_FULLSCREEN, true);
+	else if (ww->toplevel->requested.maximized)
+		request_win_state(ww, WIN_REQ_MAXIMIZE, true);
 }
 
 static void
@@ -7210,9 +7241,9 @@ xdg_toplevel_request_fullscreen(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, request_fullscreen);
 
-	/* Deny for now; always tile. */
-	if (ww->toplevel->base->initialized)
-		wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
+	/* Honor the client's request (spectrwm: _NET_WM_STATE). */
+	request_win_state(ww, WIN_REQ_FULLSCREEN,
+	    ww->toplevel->requested.fullscreen);
 }
 
 static void
@@ -7223,9 +7254,9 @@ xdg_toplevel_request_maximize(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, request_maximize);
 
-	/* Deny for now; always tile. */
-	if (ww->toplevel->base->initialized)
-		wlr_xdg_toplevel_set_maximized(ww->toplevel, false);
+	/* Honor the client's request (spectrwm: _NET_WM_STATE). */
+	request_win_state(ww, WIN_REQ_MAXIMIZE,
+	    ww->toplevel->requested.maximized);
 }
 
 static void
