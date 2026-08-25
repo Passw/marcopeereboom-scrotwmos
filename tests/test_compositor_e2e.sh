@@ -162,7 +162,7 @@ shot() {
 		pass "$_name renders"
 	else
 		cat "$WORKDIR/shot.txt" 2>/dev/null || true
-		fail "$_name region ($1,$2)-($3,$4) is black"
+		fail "$_name region ($1,$2)-($3,$4) not as expected"
 	fi
 }
 

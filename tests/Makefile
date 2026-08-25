@@ -186,6 +186,17 @@ check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(BUILDDIR)/backend-wa
 		$(B)/wl_test_client
 	@echo ""
 
+# Container e2e — the real deployment path: privsep launch, container
+# session, real apps, rendered-pixel verification.  Needs passwordless
+# sudo + a rootfs; skips cleanly otherwise.
+check-container: $(B)/wl_test_client $(B)/ppm_region $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
+	@echo "=== Running container e2e tests ==="
+	@sh test_container_e2e.sh \
+		$(BUILDDIR)/backend-wayland/swm-wl \
+		$(BUILDDIR)/scrotwmd/scrotwmd \
+		$(B)/wl_test_client
+	@echo ""
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
@@ -202,4 +213,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-ns clean
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-container check-ns clean

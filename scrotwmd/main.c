@@ -54,6 +54,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <drm_fourcc.h>
+
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
@@ -97,6 +99,18 @@ struct swd_surface {
 	uint32_t		 width;
 	uint32_t		 height;
 	int			 mapped;
+
+	/*
+	 * Last size configure sent to the client: dimensions, the
+	 * xdg configure serial, and the compliance-check state.  The
+	 * commit that acks cfg_serial is compared against cfg_w/cfg_h
+	 * and the configure is re-sent once on mismatch.
+	 */
+	uint32_t		 cfg_w;
+	uint32_t		 cfg_h;
+	uint32_t		 cfg_serial;
+	int			 cfg_pending;
+	int			 cfg_retried;
 
 	enum swd_surface_type	 type;
 	union {
@@ -379,6 +393,51 @@ has_mapped_surfaces(void)
 
 /* --- xdg toplevel lifecycle ---------------------------------------------- */
 
+/*
+ * Watch for the commit that acks the last bus configure.  Log the
+ * committed size against the configured size and, when they differ,
+ * re-send the configure once.
+ *
+ * GTK clients that receive a resize while still realizing the window
+ * (gvim, Firefox during startup) ack it but keep their initial size
+ * until another configure arrives — which in a tiling session may be
+ * never.  The single retry cannot loop: a client that deliberately
+ * commits smaller (CSD geometry deltas) gets one repeat and its
+ * answer stands.
+ */
+static void
+surface_check_configure(struct swd_surface *ss)
+{
+	uint32_t	cw, ch;
+
+	if (!ss->cfg_pending || !ss->mapped || ss->type != SWD_SURFACE_XDG)
+		return;
+
+	/* Wait for the commit that acks our configure serial. */
+	if (ss->toplevel->base->current.configure_serial < ss->cfg_serial)
+		return;
+
+	cw = (uint32_t)ss->toplevel->base->current.geometry.width;
+	ch = (uint32_t)ss->toplevel->base->current.geometry.height;
+	if (cw == 0)
+		return;
+
+	ss->cfg_pending = 0;
+	wlr_log(WLR_INFO, "surface %llu committed %ux%u (configured %ux%u)",
+	    (unsigned long long)ss->surface_id, cw, ch, ss->cfg_w, ss->cfg_h);
+
+	if ((cw != ss->cfg_w || ch != ss->cfg_h) && !ss->cfg_retried &&
+	    ss->toplevel->base->initialized) {
+		wlr_log(WLR_INFO, "surface %llu resending configure %ux%u",
+		    (unsigned long long)ss->surface_id,
+		    ss->cfg_w, ss->cfg_h);
+		ss->cfg_serial = wlr_xdg_toplevel_set_size(ss->toplevel,
+		    (int32_t)ss->cfg_w, (int32_t)ss->cfg_h);
+		ss->cfg_pending = 1;
+		ss->cfg_retried = 1;
+	}
+}
+
 static void
 toplevel_handle_commit(struct wl_listener *listener, void *data)
 {
@@ -386,6 +445,8 @@ toplevel_handle_commit(struct wl_listener *listener, void *data)
 
 	(void)data;
 	ss = wl_container_of(listener, ss, commit);
+
+	surface_check_configure(ss);
 
 	/*
 	 * Initial commit: send configure with 0x0 so the client picks
@@ -1004,7 +1065,13 @@ bus_handle_configure(struct bus_msg *msg)
 	wlr_xdg_toplevel_set_activated(ss->toplevel,
 	    (msg->u.surface_configure.states & BUS_STATE_ACTIVATED) != 0);
 
-	wlr_xdg_toplevel_set_size(ss->toplevel, w, h);
+	/* Arm the compliance check on this configure's serial. */
+	ss->cfg_w = w;
+	ss->cfg_h = h;
+	ss->cfg_serial = wlr_xdg_toplevel_set_size(ss->toplevel,
+	    (int32_t)w, (int32_t)h);
+	ss->cfg_pending = 1;
+	ss->cfg_retried = 0;
 
 	/* Position the surface in the scene graph for compositing. */
 	if (ss->scene_tree != NULL)
@@ -1185,7 +1252,11 @@ static const char *env_allowlist[] = {
 	"LANGUAGE=",
 	"LC_",		/* LC_ALL, LC_CTYPE, etc. */
 	"TERM=",
-	"DISPLAY=",	/* for XWayland */
+	/*
+	 * DISPLAY is deliberately NOT passed.  scrotwmd has no
+	 * XWayland; a leaked host DISPLAY makes X11-capable clients
+	 * (chromium) open on the host X server, escaping the session.
+	 */
 	"DBUS_SESSION_BUS_ADDRESS=",
 	/* GPU debug/override (safe — control output, not loading). */
 	"MESA_DEBUG=",
@@ -1590,6 +1661,22 @@ frame_readback(struct wlr_output_state *state)
 		wlr_log(WLR_ERROR, "output buffer has no data pointer — "
 		    "frame not sent (wrong renderer?)");
 		return;
+	}
+
+	/*
+	 * The compositor displays the SHM frame as 4-byte XRGB.  Any
+	 * other output format would render with wrong colors — log
+	 * once instead of silently shipping garbage.
+	 */
+	if (fmt != DRM_FORMAT_ARGB8888 && fmt != DRM_FORMAT_XRGB8888) {
+		static int	warned;
+
+		if (!warned) {
+			warned = 1;
+			wlr_log(WLR_ERROR,
+			    "unexpected output format 0x%08x "
+			    "(want AR24/XR24)", fmt);
+		}
 	}
 
 	w = (uint32_t)headless_output->width;

@@ -1322,10 +1322,19 @@ session_bus_launch(struct swm_session *ss)
 	bs->cfg.net = ss->net;
 	bs->cfg.gpu = ss->gpu;
 
+	/*
+	 * Copy mounts, translating the flag constants.  SWM_MOUNT_*
+	 * (libswm) and SESSION_MOUNT_* (session lib) have SWAPPED
+	 * numeric values — copying raw inverts the mount policy:
+	 * every "ro" mount silently becomes read-write and vice
+	 * versa.  Unknown values fail closed to read-only.
+	 */
 	for (i = 0; i < ss->nmounts && i < SESSION_MOUNTS_MAX; i++) {
 		bs->cfg.mounts[i].src = ss->mounts[i].src;
 		bs->cfg.mounts[i].dst = ss->mounts[i].dst;
-		bs->cfg.mounts[i].flags = ss->mounts[i].flags;
+		bs->cfg.mounts[i].flags =
+		    (ss->mounts[i].flags == SWM_MOUNT_RW) ?
+		    SESSION_MOUNT_RW : SESSION_MOUNT_RO;
 	}
 	bs->cfg.nmounts = i;
 
