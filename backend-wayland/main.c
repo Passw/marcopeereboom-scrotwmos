@@ -6090,7 +6090,9 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 		struct swm_region	*r2, *rnxt;
 
 		TAILQ_FOREACH_SAFE(r2, &s->rl, entry, rnxt) {
-			if (WL_REGION(r2)->output != wlo->wlr_output ||
+			if (WL_REGION(r2)->output != wlo->wlr_output)
+				continue;
+			if (wlo->region != NULL &&
 			    r2 == &wlo->region->base)
 				continue;
 			if (r2->ws != NULL)
@@ -6754,21 +6756,6 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 
 	ws = s->r->ws;
-
-	/* Spawn workspace from the activation token, if one arrived. */
-	{
-		extern int	workspace_limit;
-
-		if (ww->spawn_ws >= 0 && ww->spawn_ws < workspace_limit) {
-			struct swm_workspace	*sws;
-
-			sws = get_workspace(s, ww->spawn_ws);
-			if (sws != NULL)
-				ws = sws;
-		}
-		ww->spawn_ws = -1;
-	}
-
 	ww->w.ws = ws;
 	ww->w.s = s;
 	ww->w.mapped = true;
@@ -6823,6 +6810,28 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 
 	win_apply_quirks(&ww->w);
+
+	/*
+	 * Spawn workspace from the activation token.  Consumed here,
+	 * after quirks are matched, so IGNORESPAWNWS/IGNOREPID can
+	 * veto the placement.
+	 */
+	{
+		extern int	workspace_limit;
+
+		if (ww->spawn_ws >= 0 && ww->spawn_ws < workspace_limit &&
+		    !(ww->w.quirks &
+		    (SWM_Q_IGNORESPAWNWS | SWM_Q_IGNOREPID))) {
+			struct swm_workspace	*sws;
+
+			sws = get_workspace(s, ww->spawn_ws);
+			if (sws != NULL) {
+				ws = sws;
+				ww->w.ws = ws;
+			}
+		}
+		ww->spawn_ws = -1;
+	}
 
 	/*
 	 * Float detection for native Wayland toplevels.  Matches
@@ -7624,8 +7633,13 @@ xdg_activation_request_activate_handler(struct wl_listener *listener,
 	if (ww == NULL)
 		return;
 
-	if (spawn_ws >= 0 && spawn_ws < workspace_limit &&
-	    !(ww->w.quirks & (SWM_Q_IGNORESPAWNWS | SWM_Q_IGNOREPID))) {
+	/*
+	 * Stash the target unconditionally: quirks are matched at map
+	 * time (win_apply_quirks), so IGNORESPAWNWS/IGNOREPID are
+	 * checked when the hint is consumed, not here where the
+	 * window's quirks are not yet known.
+	 */
+	if (spawn_ws >= 0 && spawn_ws < workspace_limit) {
 		if (!ww->w.mapped) {
 			/* Placed when the toplevel maps. */
 			ww->spawn_ws = spawn_ws;

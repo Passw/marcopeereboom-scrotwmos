@@ -995,6 +995,11 @@ static int			region_spec_count;
 int
 region_specs_for_screen(int screen, const struct region_spec **out)
 {
+	/*
+	 * Static result buffer: called once per output from the
+	 * single-threaded event loop; the result is consumed before
+	 * the next call.
+	 */
 	static struct region_spec	matches[REGION_SPEC_MAX];
 	int				i, n;
 
