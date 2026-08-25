@@ -101,6 +101,12 @@ struct swd_surface {
 	int			 mapped;
 
 	/*
+	 * Spawn workspace hint from the activation token (0 = none,
+	 * else workspace idx + 1).  Forwarded in SURFACE_CREATE.
+	 */
+	uint64_t		 ws_hint;
+
+	/*
 	 * Last size configure sent to the client: dimensions, the
 	 * xdg configure serial, and the compliance-check state.  The
 	 * commit that acks cfg_serial is compared against cfg_w/cfg_h
@@ -207,6 +213,9 @@ static struct wl_listener		 new_output_listener;
 static struct wl_listener		 output_frame_listener;
 static struct wl_listener		 output_destroy_listener;
 static struct wl_listener		 new_xdg_decoration_listener;
+static struct wl_listener		 activation_request_listener;
+
+static struct wlr_xdg_activation_v1	*activation;
 
 /* --- utility ------------------------------------------------------------- */
 
@@ -291,6 +300,7 @@ send_surface_create(struct swd_surface *ss)
 	msg.u.surface_create.width = ss->width;
 	msg.u.surface_create.height = ss->height;
 	msg.u.surface_create.format = BUS_FMT_ARGB8888;
+	msg.u.surface_create.ws_hint = ss->ws_hint;
 
 	if (ss->type == SWD_SURFACE_LAYER)
 		msg.u.surface_create.flags |= BUS_CREATE_OVERLAY;
@@ -301,6 +311,78 @@ send_surface_create(struct swd_surface *ss)
 	    (unsigned long long)msg.u.surface_create.flags);
 
 	return (bus_conn_send(&bus, &msg));
+}
+
+static struct wlr_surface *swd_get_wlr_surface(struct swd_surface *);
+
+/*
+ * A client activated a surface with a token.  Tokens minted by
+ * bus_handle_spawn carry the target workspace in token->data; pin it
+ * on the surface so SURFACE_CREATE forwards it.  The compositor
+ * decides placement — this is transport, not policy.
+ */
+static void
+activation_request_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_activation_v1_request_activate_event *ev = data;
+	struct swd_surface	*ss;
+	uint64_t		 hint;
+
+	(void)listener;
+
+	if (ev->token == NULL || ev->token->data == NULL)
+		return;
+	hint = (uint64_t)(uintptr_t)ev->token->data;
+
+	wl_list_for_each(ss, &surfaces, link) {
+		if (swd_get_wlr_surface(ss) == ev->surface) {
+			if (ss->mapped)
+				wlr_log(WLR_INFO, "activation after map "
+				    "for surface %llu — ws hint ignored",
+				    (unsigned long long)ss->surface_id);
+			else {
+				ss->ws_hint = hint;
+				wlr_log(WLR_INFO,
+				    "surface %llu spawn ws hint %llu",
+				    (unsigned long long)ss->surface_id,
+				    (unsigned long long)hint);
+			}
+			return;
+		}
+	}
+	wlr_log(WLR_INFO, "activation token for unknown surface");
+}
+
+/*
+ * Mint an activation token carrying the spawn's target workspace and
+ * write its exportable name into buf (empty on failure).  The child
+ * exports it as XDG_ACTIVATION_TOKEN; toolkits hand it back via
+ * xdg_activation.activate at startup.
+ */
+static void
+spawn_ws_token_mint(uint64_t ws, char *buf, size_t len)
+{
+	struct wlr_xdg_activation_token_v1	*token;
+	const char				*name;
+
+	buf[0] = '\0';
+	if (activation == NULL || ws == 0)
+		return;
+
+	token = wlr_xdg_activation_token_v1_create(activation);
+	if (token == NULL)
+		return;
+
+	token->data = (void *)(uintptr_t)ws;
+	name = wlr_xdg_activation_token_v1_get_name(token);
+	if (name == NULL || strlen(name) >= len) {
+		wlr_log(WLR_ERROR, "spawn ws token mint failed");
+		wlr_xdg_activation_token_v1_destroy(token);
+		return;
+	}
+	snprintf(buf, len, "%s", name);
+	wlr_log(WLR_INFO, "spawn ws token minted for ws %llu",
+	    (unsigned long long)ws);
 }
 
 /*
@@ -1340,9 +1422,10 @@ env_allowed(const char *var)
 }
 
 static int
-spawn_build_envp(char **out, int max)
+spawn_build_envp(char **out, int max, const char *token)
 {
 	extern char		**environ;
+	static char		 tokenv[192];
 	char			 wlbuf[PATH_MAX];
 	struct passwd		*pw;
 	int			 ei, i;
@@ -1433,6 +1516,17 @@ spawn_build_envp(char **out, int max)
 		}
 	}
 
+	/*
+	 * Spawn-workspace activation token, minted by the parent.
+	 * Static buffer: this runs post-fork in the child, whose
+	 * address space is a copy — no reentrancy.
+	 */
+	if (token != NULL && token[0] != '\0' && ei < max - 1) {
+		snprintf(tokenv, sizeof(tokenv),
+		    "XDG_ACTIVATION_TOKEN=%s", token);
+		out[ei++] = tokenv;
+	}
+
 	out[ei] = NULL;
 	return (ei);
 }
@@ -1443,6 +1537,7 @@ bus_handle_spawn(struct bus_msg *msg)
 	struct spawn_track	*st;
 	const char		*cmd;
 	pid_t			 pid;
+	char			 tokbuf[128];
 	int			 logpipe[2];
 
 	/*
@@ -1477,6 +1572,10 @@ bus_handle_spawn(struct bus_msg *msg)
 		    "spawn: tracking table full (%d), output not captured",
 		    SPAWN_TRACK_MAX);
 	}
+
+	/* Mint the spawn-workspace token in the parent (compositor
+	 * side owns the token object; the child only exports it). */
+	spawn_ws_token_mint(msg->u.spawn.ws, tokbuf, sizeof(tokbuf));
 
 	pid = fork();
 	if (pid < 0) {
@@ -1514,7 +1613,7 @@ bus_handle_spawn(struct bus_msg *msg)
 		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
 			_exit(1);
 
-		spawn_build_envp(envp, SPAWN_ENV_MAX);
+		spawn_build_envp(envp, SPAWN_ENV_MAX, tokbuf);
 
 		/*
 		 * Hard-code /bin/sh.  SHELL from environ may point
@@ -2218,8 +2317,19 @@ main(int argc, char *argv[])
 			    WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
 	}
 
-	/* XDG activation (required by wmenu-run to fork+exec). */
-	wlr_xdg_activation_v1_create(wl_dpy);
+	/*
+	 * XDG activation: wmenu-run needs it to fork+exec, and spawn
+	 * workspace placement rides on it — SPAWN mints a token whose
+	 * data is the target workspace; the client hands it back and
+	 * the activate handler pins the hint on the surface.
+	 */
+	activation = wlr_xdg_activation_v1_create(wl_dpy);
+	if (activation != NULL) {
+		activation_request_listener.notify =
+		    activation_request_handler;
+		wl_signal_add(&activation->events.request_activate,
+		    &activation_request_listener);
+	}
 
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");

@@ -171,10 +171,11 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 /*
  * spawn: set up child environment and exec.
  * Called in the child after fork — does not return.
- * Mirrors spectrwm spawn() exactly.
+ * Mirrors spectrwm spawn() exactly.  token is the spawn-workspace
+ * activation token minted in the parent (NULL/empty = none).
  */
 static void
-spawn(int ws_idx, char **argv, unsigned int flags)
+spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 {
 	int	fd;
 	char	*ret = NULL;
@@ -191,6 +192,10 @@ spawn(int ws_idx, char **argv, unsigned int flags)
 		free(ret);
 		ret = NULL;
 	}
+
+	/* Spawn-workspace token (spectrwm _SWM_WS, Wayland-native). */
+	if (token != NULL && token[0] != '\0')
+		setenv("XDG_ACTIVATION_TOKEN", token, 1);
 
 	if (setsid() == -1) {
 		warn("spawn: setsid");
@@ -235,6 +240,7 @@ run_deferred_autoruns(void)
 	unsigned int		 sf;
 	char			*ap, *sp;
 	char			**argv;
+	char			 tokbuf[128];
 	int			 argc;
 
 	for (cmd = TAILQ_FIRST(&autorun_queue); cmd != NULL; cmd = nxt) {
@@ -271,8 +277,14 @@ run_deferred_autoruns(void)
 		if (!(sf & SWM_SPAWN_NOSPAWNWS))
 			sf |= SWM_SPAWN_WS;
 
+		/* Token minted in the parent; child exports it. */
+		tokbuf[0] = '\0';
+		if (cmd->ws >= 0)
+			(void)spawn_ws_token(cmd->ws, tokbuf,
+			    sizeof(tokbuf));
+
 		if ((pid = fork()) == 0) {
-			spawn(cmd->ws, argv, sf);
+			spawn(cmd->ws, argv, sf, tokbuf);
 			/* NOTREACHED */
 			_exit(1);
 		}

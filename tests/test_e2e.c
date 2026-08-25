@@ -1632,6 +1632,13 @@ test_spawn_wayland_surface(void)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SPAWN;
 	msg.hdr.len = sizeof(msg.u.spawn);
+	/*
+	 * Target workspace 5 (idx 4 + 1).  The activation token
+	 * travels through sh, the subshell, and the exec — env
+	 * inheritance, no process identity — and must come back as
+	 * the surface's ws_hint.
+	 */
+	msg.u.spawn.ws = 5;
 	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
 
 	printf("    sending SPAWN: %s\n", (const char *)msg.u.spawn.cmd);
@@ -1652,10 +1659,14 @@ test_spawn_wayland_surface(void)
 		switch (msg.hdr.type) {
 		case BUS_MSG_SURFACE_CREATE:
 			surface_id = msg.u.surface_create.surface_id;
-			printf("    SURFACE_CREATE: id=%llu %llux%llu\n",
+			printf("    SURFACE_CREATE: id=%llu %llux%llu "
+			    "ws_hint=%llu\n",
 			    (unsigned long long)surface_id,
 			    (unsigned long long)msg.u.surface_create.width,
-			    (unsigned long long)msg.u.surface_create.height);
+			    (unsigned long long)msg.u.surface_create.height,
+			    (unsigned long long)msg.u.surface_create.ws_hint);
+			ASSERT(msg.u.surface_create.ws_hint == 5,
+			    "spawn workspace hint round-tripped");
 			got_create = 1;
 			break;
 		case BUS_MSG_FRAME_DAMAGE:

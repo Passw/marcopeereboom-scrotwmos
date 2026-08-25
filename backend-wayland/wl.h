@@ -92,6 +92,12 @@ struct wl_win {
 	bool			is_xwayland;
 	bool			using_csd;	/* client-side decorations */
 
+	/*
+	 * Spawn workspace from an xdg-activation token minted at spawn
+	 * time (spectrwm's _SWM_WS).  -1 = none; consumed at map.
+	 */
+	int			spawn_ws;
+
 	/* Foreign-toplevel protocol handle (taskbar integration). */
 	struct wlr_foreign_toplevel_handle_v1 *ftl_handle;
 
@@ -299,6 +305,7 @@ void	bar_cleanup(void);
 
 extern uint32_t	cancel_key;
 void		run_deferred_autoruns(void);
+int		spawn_ws_token(int, char *, size_t);
 
 /* --- wl_session.c -------------------------------------------------------- */
 
@@ -321,7 +328,7 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t delta_discrete);
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
 struct bus_session *bus_session_get_isolated(void);
-int	bus_session_send_spawn(struct bus_session *, const char *cmd);
+int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */
 

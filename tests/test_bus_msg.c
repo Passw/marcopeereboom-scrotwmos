@@ -311,8 +311,10 @@ test_struct_sanity(void)
 	    "sizeof bus_surface_close aligned");
 	CHECK(sizeof(struct bus_spawn) % 8 == 0,
 	    "sizeof bus_spawn aligned");
-	CHECK(sizeof(struct bus_spawn) == BUS_SPAWN_CMD_MAX,
-	    "sizeof bus_spawn == BUS_SPAWN_CMD_MAX");
+	/* ws field + command buffer. */
+	CHECK(sizeof(struct bus_spawn) ==
+	    sizeof(uint64_t) + BUS_SPAWN_CMD_MAX,
+	    "sizeof bus_spawn == ws + BUS_SPAWN_CMD_MAX");
 	CHECK(sizeof(struct bus_surface_configure) % 8 == 0,
 	    "sizeof bus_surface_configure aligned");
 

@@ -3182,6 +3182,7 @@ action_spawn_custom(const char *name)
 	struct spawn_prog	*sp;
 	struct bus_session	*bs;
 	char			**real_args;
+	char			 tokbuf[128];
 	int			 argc, i;
 	pid_t			 pid;
 
@@ -3255,7 +3256,9 @@ action_spawn_custom(const char *name)
 			free(real_args[i]);
 		free(real_args);
 
-		bus_session_send_spawn(bs, cmd);
+		bus_session_send_spawn(bs, cmd,
+		    (wscr.base.r != NULL && wscr.base.r->ws != NULL) ?
+		    wscr.base.r->ws->idx : -1);
 		return;
 toolong:
 		warnx("spawn_custom: command too long");
@@ -3269,6 +3272,16 @@ toolong:
 	 * No isolated session — direct fork+exec on the host.
 	 */
 	argc = spawn_expand(sp, &real_args);
+
+	/*
+	 * Mint the spawn-workspace activation token in the parent —
+	 * the token object must live in the compositor.  The child
+	 * only exports the string.
+	 */
+	tokbuf[0] = '\0';
+	if (wscr.base.r != NULL && wscr.base.r->ws != NULL)
+		(void)spawn_ws_token(wscr.base.r->ws->idx, tokbuf,
+		    sizeof(tokbuf));
 
 	if ((pid = fork()) == 0) {
 		struct swm_screen	*s = &wscr.base;
@@ -3292,6 +3305,10 @@ toolong:
 			    s->r->ws->idx);
 			setenv("_SWM_WS", wsbuf, 1);
 		}
+
+		/* Spawn-workspace token (spectrwm _SWM_WS, Wayland). */
+		if (tokbuf[0] != '\0')
+			setenv("XDG_ACTIVATION_TOKEN", tokbuf, 1);
 
 		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
 			warn("spawn_custom: SIGPIPE");
@@ -6621,6 +6638,21 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 
 	ws = s->r->ws;
+
+	/* Spawn workspace from the activation token, if one arrived. */
+	{
+		extern int	workspace_limit;
+
+		if (ww->spawn_ws >= 0 && ww->spawn_ws < workspace_limit) {
+			struct swm_workspace	*sws;
+
+			sws = get_workspace(s, ww->spawn_ws);
+			if (sws != NULL)
+				ws = sws;
+		}
+		ww->spawn_ws = -1;
+	}
+
 	ww->w.ws = ws;
 	ww->w.s = s;
 	ww->w.mapped = true;
@@ -7174,6 +7206,7 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	ww = calloc(1, sizeof(*ww));
 	if (ww == NULL)
 		err(1, "calloc wl_win");
+	ww->spawn_ws = -1;
 
 	ww->toplevel = toplevel;
 	ww->using_csd = true;	/* assume CSD until xdg-decoration says SSD */
@@ -7396,24 +7429,96 @@ new_popup_handler(struct wl_listener *listener, void *data)
  * _NET_WM_STATE_DEMANDS_ATTENTION.  Ignore requests for the already
  * focused window.
  */
+
+/*
+ * Mint an xdg-activation token carrying a target workspace and write
+ * its exportable name into buf.  The spawned child exports it as
+ * XDG_ACTIVATION_TOKEN; when the client activates with it, the
+ * request_activate handler places the window — the Wayland-native
+ * replacement for spectrwm's _SWM_WS/libswmhack property round trip.
+ * No process identity involved: the token string is the only link.
+ */
+int
+spawn_ws_token(int ws_idx, char *buf, size_t len)
+{
+	struct wlr_xdg_activation_token_v1	*token;
+	const char				*name;
+
+	if (xdg_activation == NULL || ws_idx < 0)
+		return (-1);
+
+	token = wlr_xdg_activation_token_v1_create(xdg_activation);
+	if (token == NULL)
+		return (-1);
+
+	token->data = (void *)(intptr_t)(ws_idx + 1);
+	name = wlr_xdg_activation_token_v1_get_name(token);
+	if (name == NULL || strlen(name) >= len) {
+		wlr_xdg_activation_token_v1_destroy(token);
+		return (-1);
+	}
+
+	snprintf(buf, len, "%s", name);
+	return (0);
+}
+
 static void
 xdg_activation_request_activate_handler(struct wl_listener *listener,
     void *data)
 {
 	struct wlr_xdg_activation_v1_request_activate_event *ev = data;
+	extern int		 workspace_limit;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 	struct wl_win		*ww = NULL;
+	int			 spawn_ws = -1;
 
 	(void)listener;
 
-	TAILQ_FOREACH(w, &s->managed, manage_entry) {
-		if (wl_win_surface(WL_WIN(w)) == ev->surface) {
-			ww = WL_WIN(w);
-			break;
+	/* Token minted at spawn time carries the target workspace. */
+	if (ev->token != NULL && ev->token->data != NULL)
+		spawn_ws = (int)(intptr_t)ev->token->data - 1;
+
+	/*
+	 * Startup activations arrive BEFORE map, when the window is
+	 * not yet in the managed list.  XDG toplevels are reachable
+	 * through the surface's xdg data; everything else (XWayland,
+	 * bus) is only findable once managed.
+	 */
+	{
+		struct wlr_xdg_surface	*xs;
+
+		xs = wlr_xdg_surface_try_from_wlr_surface(ev->surface);
+		/* Popups store a scene tree in data — toplevels only. */
+		if (xs != NULL && xs->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL)
+			ww = xs->data;
+	}
+	if (ww == NULL) {
+		TAILQ_FOREACH(w, &s->managed, manage_entry) {
+			if (wl_win_surface(WL_WIN(w)) == ev->surface) {
+				ww = WL_WIN(w);
+				break;
+			}
 		}
 	}
-	if (ww == NULL || s->focus == &ww->w)
+	if (ww == NULL)
+		return;
+
+	if (spawn_ws >= 0 && spawn_ws < workspace_limit &&
+	    !(ww->w.quirks & SWM_Q_IGNORESPAWNWS)) {
+		if (!ww->w.mapped) {
+			/* Placed when the toplevel maps. */
+			ww->spawn_ws = spawn_ws;
+			return;
+		}
+		/*
+		 * Already mapped: activation raced the map.  Leave it
+		 * where it is — moving a visible window under the user
+		 * is worse than a missed placement.
+		 */
+	}
+
+	if (s->focus == &ww->w)
 		return;
 
 	ww->w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;

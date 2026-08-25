@@ -220,6 +220,7 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 	ww = calloc(1, sizeof(*ww));
 	if (ww == NULL)
 		err(1, "calloc wl_win (xwayland)");
+	ww->spawn_ws = -1;
 
 	ww->xwayland_surface = xsurface;
 	ww->is_xwayland = true;

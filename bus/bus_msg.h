@@ -148,6 +148,7 @@ struct bus_surface_create {
 	uint64_t	height;
 	uint64_t	format;		/* BUS_FMT_* */
 	uint64_t	flags;		/* BUS_CREATE_* */
+	uint64_t	ws_hint;	/* 0 = none, else workspace idx + 1 */
 };
 
 /* BUS_MSG_SURFACE_DAMAGE */
@@ -287,6 +288,7 @@ struct bus_shm_destroy {
  */
 #define BUS_SPAWN_CMD_MAX	256
 struct bus_spawn {
+	uint64_t	ws;	/* target workspace: 0 = none, else idx + 1 */
 	uint64_t	cmd[BUS_SPAWN_CMD_MAX / sizeof(uint64_t)];
 };
 

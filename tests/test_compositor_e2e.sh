@@ -214,6 +214,7 @@ session_daemon[test]	= $SCROTWMD
 program[term]		= $TEST_CLIENT -t keystroke_spawn -d 60000
 program[footspawn]	= foot
 bind[footspawn]		= MOD+Shift+f
+autorun			= ws[4]:$TEST_CLIENT -t autorun_ws4 -d 120000
 EOF
 
 unset LD_PRELOAD
@@ -494,6 +495,16 @@ else
 	key 1 alt
 	sleep 1
 	shot e2e_11_ws1_return 100 100 2400 1500
+
+	# Spawn workspace placement: the autorun targeted ws[4]; its
+	# client must be there — placed via the xdg-activation token
+	# minted at spawn, not on the workspace that was current when
+	# it mapped.
+	key 4 alt
+	sleep 1
+	shot e2e_12_autorun_ws4 100 100 2400 1500
+	key 1 alt
+	sleep 1
 fi
 
 # ── Test 9: window management keybinds (no crash) ───────────────────

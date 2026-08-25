@@ -620,6 +620,19 @@ main(int argc, char **argv)
 	}
 
 	/*
+	 * Hand a launcher-provided activation token back, like real
+	 * toolkits do at startup.  This is how the compositor's spawn
+	 * workspace placement finds us.
+	 */
+	if (xdg_activation != NULL) {
+		const char	*envtok = getenv("XDG_ACTIVATION_TOKEN");
+
+		if (envtok != NULL && envtok[0] != '\0')
+			xdg_activation_v1_activate(xdg_activation,
+			    envtok, surface);
+	}
+
+	/*
 	 * Event loop with poll()-based timeout.
 	 *
 	 * Cannot rely on SIGALRM because libwayland-client internally

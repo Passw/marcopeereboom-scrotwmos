@@ -391,6 +391,23 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	}
 	ws = s->r->ws;
 
+	/*
+	 * Spawn workspace hint: scrotwmd resolved the activation token
+	 * that traveled with the SPAWN into a workspace index.
+	 */
+	{
+		extern int	workspace_limit;
+		uint64_t	hint = msg->u.surface_create.ws_hint;
+
+		if (hint > 0 && hint <= (uint64_t)workspace_limit) {
+			struct swm_workspace	*hws;
+
+			hws = get_workspace(s, (int)hint - 1);
+			if (hws != NULL)
+				ws = hws;
+		}
+	}
+
 	/* Validate dimensions before truncating to uint32_t/int. */
 	w64 = msg->u.surface_create.width;
 	h64 = msg->u.surface_create.height;
@@ -1230,7 +1247,7 @@ bus_session_get_isolated(void)
 }
 
 int
-bus_session_send_spawn(struct bus_session *bs, const char *cmd)
+bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 {
 	struct bus_msg	msg;
 	size_t		len;
@@ -1249,6 +1266,8 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SPAWN;
 	msg.hdr.len = sizeof(msg.u.spawn);
+	if (ws_idx >= 0)
+		msg.u.spawn.ws = (uint64_t)ws_idx + 1;
 	memcpy(msg.u.spawn.cmd, cmd, len);
 
 	wlr_log(WLR_INFO, "bus tx SPAWN session=%s cmd='%s'",
