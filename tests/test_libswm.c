@@ -1974,6 +1974,44 @@ TEST(setconfwssession_null_ctx_succeeds)
 	ASSERT(emsg == NULL);
 }
 
+/* --- win_focus_on_map ------------------------------------------------------ */
+
+TEST(focus_on_map_quirks)
+{
+	struct swm_workspace	ws;
+	struct swm_win		a, b;
+
+	memset(&ws, 0, sizeof(ws));
+	memset(&a, 0, sizeof(a));
+	memset(&b, 0, sizeof(b));
+	TAILQ_INIT(&ws.winlist);
+
+	/* Default: focus on map. */
+	a.ws = &ws;
+	ASSERT(win_focus_on_map(&a));
+
+	/* NOFOCUSONMAP wins. */
+	a.quirks = SWM_Q_NOFOCUSONMAP;
+	ASSERT(!win_focus_on_map(&a));
+	a.quirks = 0;
+
+	/* FOCUSONMAP_SINGLE: focus only the first of its class. */
+	a.quirks = SWM_Q_FOCUSONMAP_SINGLE;
+	a.class_name = (char *)"term";
+	TAILQ_INSERT_TAIL(&ws.winlist, &a, entry);
+	ASSERT(win_focus_on_map(&a));
+
+	b.ws = &ws;
+	b.mapped = true;
+	b.class_name = (char *)"term";
+	TAILQ_INSERT_TAIL(&ws.winlist, &b, entry);
+	ASSERT(!win_focus_on_map(&a));
+
+	/* Different class does not block. */
+	b.class_name = (char *)"editor";
+	ASSERT(win_focus_on_map(&a));
+}
+
 /* --- Main ----------------------------------------------------------------- */
 
 int
@@ -2161,6 +2199,9 @@ main(void)
 	run_setconfwssession_invalid_workspace();
 	run_setconfwssession_missing_value();
 	run_setconfwssession_null_ctx_succeeds();
+
+	printf("\nwin_focus_on_map quirks:\n");
+	run_focus_on_map_quirks();
 
 	printf("\n==================\n");
 	printf("Results: %d passed, %d failed, %d total\n",

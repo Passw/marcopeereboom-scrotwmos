@@ -317,6 +317,7 @@ enum win_req {
 	WIN_REQ_MINIMIZE,
 };
 void		request_win_state(struct wl_win *, enum win_req, bool);
+void		uniconify_win(struct swm_win *);
 
 /* --- wl_session.c -------------------------------------------------------- */
 

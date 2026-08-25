@@ -483,8 +483,12 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 
 	do_stack();
 	if (!session_locked() && ww->w.accepts_focus &&
-	    !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
+	    win_focus_on_map(&ww->w))
 		focus_view(ww);
+
+	/* SWM_Q_ICONIFY: minimize on map through the normal path. */
+	if (ww->w.quirks & SWM_Q_ICONIFY)
+		request_win_state(ww, WIN_REQ_MINIMIZE, true);
 }
 
 /* --- Surface unmap ------------------------------------------------------- */
@@ -884,6 +888,17 @@ xw_request_activate_handler(struct wl_listener *listener, void *data)
 	if (!ww->w.mapped || session_locked())
 		return;
 	if (s->focus == &ww->w)
+		return;
+
+	/* SWM_Q_OBEYAPPFOCUSREQ: honor the request outright. */
+	if (ww->w.quirks & SWM_Q_OBEYAPPFOCUSREQ) {
+		if (HIDDEN(&ww->w))
+			uniconify_win(&ww->w);
+		focus_view(ww);
+		return;
+	}
+
+	if (ww->w.quirks & SWM_Q_IGNOREURGENT)
 		return;
 
 	ww->w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;

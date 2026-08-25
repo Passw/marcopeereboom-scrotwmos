@@ -506,4 +506,36 @@ win_apply_quirks(struct swm_win *win)
 		win->ewmh_flags |= SWM_F_ABOVE;
 	if (win->quirks & SWM_Q_ANYWHERE)
 		win->ewmh_flags |= SWM_F_MANUAL;
+	if (win->quirks & SWM_Q_BELOW)
+		win->ewmh_flags |= SWM_F_BELOW;
+	if (win->quirks & SWM_Q_MAXIMIZE)
+		win->ewmh_flags |= SWM_F_MAXIMIZED;
+}
+
+/*
+ * Should this window receive focus when it maps?  Consults
+ * SWM_Q_NOFOCUSONMAP and SWM_Q_FOCUSONMAP_SINGLE — the latter only
+ * focuses the first window of its class on the workspace (mirrors
+ * spectrwm's map focus logic).
+ */
+bool
+win_focus_on_map(struct swm_win *win)
+{
+	struct swm_win	*w;
+
+	if (win->quirks & SWM_Q_NOFOCUSONMAP)
+		return (false);
+
+	if (win->quirks & SWM_Q_FOCUSONMAP_SINGLE && win->ws != NULL) {
+		TAILQ_FOREACH(w, &win->ws->winlist, entry) {
+			if (w == win || !w->mapped)
+				continue;
+			if (w->class_name != NULL &&
+			    win->class_name != NULL &&
+			    strcmp(w->class_name, win->class_name) == 0)
+				return (false);
+		}
+	}
+
+	return (true);
 }

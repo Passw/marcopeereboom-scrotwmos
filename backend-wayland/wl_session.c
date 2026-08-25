@@ -578,8 +578,12 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		do_stack();
 		send_surface_configure(bs, ww);
 
-		if (!session_locked())
+		if (!session_locked() && win_focus_on_map(&ww->w))
 			focus_view(ww);
+
+		/* SWM_Q_ICONIFY: minimize on map. */
+		if (ww->w.quirks & SWM_Q_ICONIFY)
+			request_win_state(ww, WIN_REQ_MINIMIZE, true);
 	}
 }
 

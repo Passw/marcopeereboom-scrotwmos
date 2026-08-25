@@ -2684,7 +2684,7 @@ action_iconify(void)
  * Restore a single iconified window.  Shared by the dmenu response
  * handler and action_uniconify_quick.
  */
-static void
+void
 uniconify_win(struct swm_win *w)
 {
 	struct wl_win	*ww;
@@ -5107,7 +5107,8 @@ process_cursor_motion(uint32_t time)
 		bus_session_send_pointer(ww->bus_session,
 		    ww->bus_surface_id, sx, sy, 0, 0);
 		wlr_seat_pointer_notify_clear_focus(seat);
-		if (&ww->w != wscr.base.focus && ww->w.ws != NULL)
+		if (&ww->w != wscr.base.focus && ww->w.ws != NULL &&
+		    !(ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
 			focus_view(ww);
 		return;
 	}
@@ -5122,7 +5123,8 @@ process_cursor_motion(uint32_t time)
 	/* Focus-follows-pointer: focus the window under the cursor. */
 	if (!session_locked()) {
 		if (ww != NULL && &ww->w != wscr.base.focus &&
-		    ww->w.ws != NULL)	/* skip override-redirect */
+		    ww->w.ws != NULL &&	/* skip override-redirect */
+		    !(ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
 			focus_view(ww);
 	}
 }
@@ -6804,8 +6806,12 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	resolve_parent(ww);
 
 	do_stack();
-	if (!session_locked() && !(ww->w.quirks & SWM_Q_NOFOCUSONMAP))
+	if (!session_locked() && win_focus_on_map(&ww->w))
 		focus_view(ww);
+
+	/* SWM_Q_ICONIFY: minimize on map through the normal path. */
+	if (ww->w.quirks & SWM_Q_ICONIFY)
+		request_win_state(ww, WIN_REQ_MINIMIZE, true);
 }
 
 static void
@@ -7520,7 +7526,7 @@ xdg_activation_request_activate_handler(struct wl_listener *listener,
 		return;
 
 	if (spawn_ws >= 0 && spawn_ws < workspace_limit &&
-	    !(ww->w.quirks & SWM_Q_IGNORESPAWNWS)) {
+	    !(ww->w.quirks & (SWM_Q_IGNORESPAWNWS | SWM_Q_IGNOREPID))) {
 		if (!ww->w.mapped) {
 			/* Placed when the toplevel maps. */
 			ww->spawn_ws = spawn_ws;
@@ -7533,7 +7539,24 @@ xdg_activation_request_activate_handler(struct wl_listener *listener,
 		 */
 	}
 
-	if (s->focus == &ww->w)
+	if (s->focus == &ww->w || !ww->w.mapped)
+		return;
+
+	/*
+	 * SWM_Q_OBEYAPPFOCUSREQ: actually focus when the application
+	 * asks.  Everyone else just gets the urgency mark (unless
+	 * SWM_Q_IGNOREURGENT suppresses even that) — spectrwm's
+	 * _NET_ACTIVE_WINDOW policy.
+	 */
+	if (ww->w.quirks & SWM_Q_OBEYAPPFOCUSREQ) {
+		if (HIDDEN(&ww->w))
+			uniconify_win(&ww->w);
+		if (!session_locked())
+			focus_view(ww);
+		return;
+	}
+
+	if (ww->w.quirks & SWM_Q_IGNOREURGENT)
 		return;
 
 	ww->w.ewmh_flags |= SWM_F_DEMANDS_ATTENTION;
