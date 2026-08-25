@@ -4014,6 +4014,29 @@ action_search_workspace(void)
 }
 
 /*
+ * FN_FOCUS: focus the window under the pointer.  Bound by default to
+ * Button1 with BINDING_F_REPLAY so the click also reaches the client
+ * — spectrwm's click-to-focus.  Matters when focus follows the
+ * pointer is off or the window carries SWM_Q_NOFOCUSPOINTER.
+ */
+static void
+action_focus_pointer(void)
+{
+	struct wlr_scene_node	*node;
+	struct wl_win		*ww;
+	double			 sx, sy;
+
+	if (session_locked())
+		return;
+
+	node = wlr_scene_node_at(&scene->tree.node, cursor->x, cursor->y,
+	    &sx, &sy);
+	ww = (node != NULL) ? wl_win_from_node(node) : NULL;
+	if (ww != NULL && &ww->w != wscr.base.focus && ww->w.ws != NULL)
+		focus_view(ww);
+}
+
+/*
  * Dispatch a libswm binding action.
  */
 static bool
@@ -4099,7 +4122,7 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_RESTART:
 	case FN_RESTART_OF_DAY:		action_restart(); break;
 	case FN_SPAWN_CUSTOM:		action_spawn_custom(bp->spawn_name); break;
-	/* FN_FOCUS: pointer-follows-focus is handled by cursor motion. */
+	case FN_FOCUS:			action_focus_pointer(); break;
 	case FN_BUTTON2:		action_button2(); break;
 	case FN_NAME_WORKSPACE:	action_name_workspace(); break;
 	case FN_SEARCH_WIN:		action_search_win(); break;
