@@ -205,6 +205,10 @@ static const char			*wayland_socket_name;
 
 struct spawn_track {
 	pid_t			 pid;
+	pid_t			 pgid;		/* child setsid group; kept
+						 * after leader reap for
+						 * shutdown cleanup, cleared
+						 * once the group empties */
 	int			 fd;		/* read end of pipe */
 	struct wl_event_source	*source;
 	char			 cmd[128];	/* truncated command for log */
@@ -613,15 +617,17 @@ has_mapped_surfaces(void)
 /*
  * Watch for the commit that acks the last bus configure.  Log the
  * committed size against the configured size and, when they differ,
- * re-send the configure once.
+ * re-send the configure up to SWD_CFG_RETRY_MAX times.
  *
  * GTK clients that receive a resize while still realizing the window
  * (gvim, Firefox during startup) ack it but keep their initial size
  * until another configure arrives — which in a tiling session may be
- * never.  The single retry cannot loop: a client that deliberately
- * commits smaller (CSD geometry deltas) gets one repeat and its
- * answer stands.
+ * never.  Each retry is gated on the previous configure being acked,
+ * so the loop is bounded: a client that deliberately commits smaller
+ * (CSD geometry deltas) gets a few repeats and its answer stands.
  */
+#define SWD_CFG_RETRY_MAX	3
+
 static void
 surface_check_configure(struct swd_surface *ss)
 {
@@ -643,15 +649,24 @@ surface_check_configure(struct swd_surface *ss)
 	wlr_log(WLR_INFO, "surface %llu committed %ux%u (configured %ux%u)",
 	    (unsigned long long)ss->surface_id, cw, ch, ss->cfg_w, ss->cfg_h);
 
-	if ((cw != ss->cfg_w || ch != ss->cfg_h) && !ss->cfg_retried &&
+	if (cw == ss->cfg_w && ch == ss->cfg_h)
+		return;
+
+	if (ss->cfg_retried < SWD_CFG_RETRY_MAX &&
 	    ss->toplevel->base->initialized) {
-		wlr_log(WLR_INFO, "surface %llu resending configure %ux%u",
+		ss->cfg_retried++;
+		wlr_log(WLR_INFO,
+		    "surface %llu resending configure %ux%u (try %d)",
 		    (unsigned long long)ss->surface_id,
-		    ss->cfg_w, ss->cfg_h);
+		    ss->cfg_w, ss->cfg_h, ss->cfg_retried);
 		ss->cfg_serial = wlr_xdg_toplevel_set_size(ss->toplevel,
 		    (int32_t)ss->cfg_w, (int32_t)ss->cfg_h);
 		ss->cfg_pending = 1;
-		ss->cfg_retried = 1;
+	} else if (ss->cfg_retried >= SWD_CFG_RETRY_MAX) {
+		wlr_log(WLR_INFO, "surface %llu keeps %ux%u "
+		    "(configured %ux%u) — client's choice stands",
+		    (unsigned long long)ss->surface_id,
+		    cw, ch, ss->cfg_w, ss->cfg_h);
 	}
 }
 
@@ -1772,6 +1787,7 @@ bus_handle_spawn(struct bus_msg *msg)
 		st = &spawn_table[spawn_count++];
 		memset(st, 0, sizeof(*st));
 		st->pid = pid;
+		st->pgid = pid;	/* child setsid()s: pgid == pid */
 		st->fd = logpipe[0];
 		/* Truncate command for log labels (intentional). */
 		strlcpy(st->cmd, cmd, sizeof(st->cmd));
@@ -2190,6 +2206,22 @@ sigchld_handler(int signum, void *data)
 		if (st != NULL)
 			st->pid = -1;
 	}
+
+	/*
+	 * Drop pgids whose group has no members left — a dead group
+	 * id can be recycled by the kernel, and the shutdown sweep
+	 * must never signal a recycled group.  A group emptied by
+	 * grandchildren raises no SIGCHLD here and lingers until the
+	 * next reap or shutdown — known, narrow window.
+	 */
+	{
+		int	i;
+
+		for (i = 0; i < spawn_count; i++)
+			if (spawn_table[i].pgid > 0 &&
+			    kill(-spawn_table[i].pgid, 0) != 0)
+				spawn_table[i].pgid = -1;
+	}
 	return (0);
 }
 
@@ -2502,6 +2534,23 @@ main(int argc, char *argv[])
 	 */
 	wlr_log(WLR_INFO, "shutting down");
 
+	/*
+	 * Terminate spawned app trees: our Wayland display dies with
+	 * us, so any client left behind would linger disconnected
+	 * forever.  Each spawn setsid()s, so killing the group reaches
+	 * shell wrappers and grandchildren still in it.  A slot
+	 * outlives its reaped leader while the log pipe stays open;
+	 * the reaper clears pgids of groups that emptied, so the
+	 * sweep only signals groups that are still ours.
+	 */
+	{
+		int	i;
+
+		for (i = 0; i < spawn_count; i++)
+			if (spawn_table[i].pgid > 0)
+				(void)kill(-spawn_table[i].pgid, SIGTERM);
+	}
+
 	if (bus_source != NULL)
 		wl_event_source_remove(bus_source);
 
@@ -2515,6 +2564,8 @@ main(int argc, char *argv[])
 	wl_list_remove(&new_layer_surface_listener.link);
 	wl_list_remove(&new_xdg_decoration_listener.link);
 	wl_list_remove(&new_output_listener.link);
+	if (activation != NULL)
+		wl_list_remove(&activation_request_listener.link);
 	if (headless_output != NULL) {
 		wl_list_remove(&output_frame_listener.link);
 		wl_list_remove(&output_destroy_listener.link);

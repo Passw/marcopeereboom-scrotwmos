@@ -845,7 +845,6 @@ update_win_layer_related(struct swm_win *win)
 {
 	struct swm_win	*w;
 
-	/* Update main window first. */
 	update_win_layer(win->main);
 	TAILQ_FOREACH(w, &win->ws->winlist, entry)
 		if (win_related(w, win))
@@ -1082,26 +1081,13 @@ update_win_layer(struct swm_win *win)
 	struct x11_win	*xw = X11_WIN(win);
 	enum swm_layer	layer;
 
-	if (win_raised(win))
-		layer = SWM_LAYER_RAISED;
-	else if (WINDESKTOP(win))
-		layer = SWM_LAYER_DESKTOP;
-	else if (win_below(win))
-		layer = SWM_LAYER_BELOW;
-	else if (FULLSCREEN(win))
-		layer = SWM_LAYER_FULLSCREEN;
-	else if (MAXIMIZED(win))
-		layer = SWM_LAYER_MAXIMIZED;
-	else if (WINDOCK(win))
-		layer = SWM_LAYER_DOCK;
-	else if (win_floating(win))
-		layer = SWM_LAYER_ABOVE;
-	else
-		layer = SWM_LAYER_TILED;
-
-	/* Keep descendents above main. */
-	if (!win_main(win) && layer < X11_WIN(win->main)->st->layer)
-		layer = X11_WIN(win->main)->st->layer;
+	/*
+	 * libswm's win_layer() evaluates the main window's state, so
+	 * a transient always shares its main's layer — no cached
+	 * st->layer clamp and no main-before-descendants ordering
+	 * requirement.
+	 */
+	layer = win_layer(win);
 
 	DNPRINTF(SWM_D_MISC, "win %#x, layer %d->%d\n",
 	    (unsigned)xw->id, xw->st->layer, layer);

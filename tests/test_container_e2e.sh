@@ -37,7 +37,7 @@ cleanup() {
 		sudo -n kill "$WM_PID" 2>/dev/null || true
 		_i=0
 		while [ $_i -lt 50 ]; do
-			kill -0 "$WM_PID" 2>/dev/null || break
+			sudo -n kill -0 "$WM_PID" 2>/dev/null || break
 			sleep 0.1
 			_i=$((_i + 1))
 		done
@@ -361,7 +361,7 @@ sudo kill "$WM_PID" 2>/dev/null || true
 _i=0
 _exited=0
 while [ $_i -lt 80 ]; do
-	if ! kill -0 "$WM_PID" 2>/dev/null; then
+	if ! sudo -n kill -0 "$WM_PID" 2>/dev/null; then
 		_exited=1
 		break
 	fi
@@ -374,6 +374,24 @@ if [ "$_exited" -eq 1 ]; then
 	pass "compositor exited cleanly"
 else
 	fail "compositor did not exit"
+fi
+
+# Nothing referencing this run's unique workdir may survive shutdown —
+# monitors, compositors, session daemons, spawned apps, all of it.
+# TERM'd app trees may take a moment to die; poll bounded.
+_i=0
+_left=$(pgrep -f "$WORKDIR" 2>/dev/null || true)
+while [ -n "$_left" ] && [ $_i -lt 50 ]; do
+	sleep 0.1
+	_i=$((_i + 1))
+	_left=$(pgrep -f "$WORKDIR" 2>/dev/null || true)
+done
+if [ -z "$_left" ]; then
+	pass "no leftover processes"
+else
+	fail "leftover processes: $(echo "$_left" | tr '\n' ' ')"
+	ps -o pid,user,args -p "$(echo "$_left" | tr '\n' ',')" \
+	    2>/dev/null | sed 's/^/    /'
 fi
 
 echo ""

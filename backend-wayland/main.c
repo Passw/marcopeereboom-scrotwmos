@@ -232,6 +232,10 @@ static struct wl_event_source	*search_timer;
  */
 static pid_t			 bar_extra_pid;
 
+static struct wl_event_source	*privsep_watch_source;
+
+static void	restack_ws(struct swm_screen *, struct swm_region *);
+
 /*
  * Handle SIGINT/SIGTERM: terminate the event loop so the cleanup path
  * (wlr_backend_destroy, wl_display_destroy) runs.  Without this, a
@@ -244,6 +248,23 @@ sigterm_handler(int signal, void *data)
 	(void)signal;
 	(void)data;
 
+	wl_display_terminate(wl_dpy);
+	return (0);
+}
+
+/*
+ * The privsep monitor's end of the control socketpair hung up: the
+ * root monitor is gone, so privileged session operations are dead and
+ * root-owned session children have no keeper.  Shut down cleanly.
+ */
+static int
+privsep_monitor_hup_handler(int fd, uint32_t mask, void *data)
+{
+	(void)fd;
+	(void)mask;
+	(void)data;
+
+	warnx("privsep monitor died; shutting down");
 	wl_display_terminate(wl_dpy);
 	return (0);
 }
@@ -268,6 +289,7 @@ sigchld_handler(int signal, void *data)
 			bar_extra_pid = 0;
 		if (pid == search_pid)
 			search_pid = -1;
+		spawn_pid_reaped(pid);
 	}
 	return (0);
 }
@@ -1018,9 +1040,10 @@ focus_view(struct wl_win *ww)
 			border_update(prev, false);
 	}
 
+	/* Every window reaching focus_view has a workspace: overlays
+	 * and OR windows are routed elsewhere and never enter s->fl. */
 	set_focus(s, &ww->w);
-	if (ww->w.ws != NULL)
-		set_ws_focus(ww->w.ws, &ww->w);
+	set_ws_focus(ww->w.ws, &ww->w);
 
 	/*
 	 * Clear EWMH demands-attention on focus (WM owns this flag).
@@ -1035,8 +1058,16 @@ focus_view(struct wl_win *ww)
 	if (!ww->is_xwayland)
 		ww->w.urgent = false;
 
-	if (ww->scene_tree != NULL)
-		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	/*
+	 * Track the focused region (spectrwm: set_region) so
+	 * ws_focused()/bar_focus_state() follow focus across regions.
+	 * All wayland regions are real — no root-region guard needed.
+	 */
+	if (ww->w.ws->r != NULL)
+		s->r_focus = ww->w.ws->r;
+
+	/* Raise the focused window's whole group, layers respected. */
+	restack_ws(s, ww->w.ws->r);
 
 	if (wl_win_is_bus(ww)) {
 		/* Bus surface: send ENTER, clear local keyboard focus. */
@@ -1103,11 +1134,112 @@ focus_view(struct wl_win *ww)
 	}
 
 	/*
-	 * raise_to_top changed the scene graph; the surface under the
+	 * restack_ws() changed the scene graph; the surface under the
 	 * cursor may now be different.  Re-evaluate pointer focus so the
 	 * new surface receives pointer_enter and can set a cursor image.
 	 */
 	recheck_pointer_focus();
+}
+
+/*
+ * Place one window into the top-down restack chain.  The first window
+ * goes to the top of tile_tree; each later one directly below its
+ * predecessor.  wlr_scene_node_place_below() is a no-op when the node
+ * is already in place, so an unchanged restack costs no scene damage
+ * within a region.
+ *
+ * Only windows whose scene tree lives in tile_tree join the chain:
+ * fullscreen windows are reparented into fullscreen_tree (above the
+ * bar), and wlroots asserts if place_below crosses parent trees.
+ */
+static void
+restack_put(struct wlr_scene_node **prev, struct swm_win *w)
+{
+	struct wl_win	*ww = WL_WIN(w);
+
+	if (ww->scene_tree == NULL ||
+	    ww->scene_tree->node.parent != tile_tree)
+		return;
+	if (*prev == NULL)
+		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	else
+		wlr_scene_node_place_below(&ww->scene_tree->node, *prev);
+	*prev = &ww->scene_tree->node;
+}
+
+/*
+ * Rebuild the scene z-order for one workspace, top-down by layer
+ * (matching spectrwm's refresh_stack).  A group's slice of a layer
+ * sits at its most recently focused member's position; within the
+ * slice, transients stack above their main and among themselves by
+ * focus MRU.  win_layer() gives transients their main's layer unless
+ * they carry an explicit state of their own, so an unrelated window
+ * that gains focus covers a dialog together with its main — a
+ * transient never floats above another program's window.
+ */
+static void
+restack_ws(struct swm_screen *s, struct swm_region *r)
+{
+	static const enum swm_layer order[] = {
+		SWM_LAYER_RAISED, SWM_LAYER_FULLSCREEN,
+		SWM_LAYER_MAXIMIZED, SWM_LAYER_ABOVE, SWM_LAYER_DOCK,
+		SWM_LAYER_TILED, SWM_LAYER_BELOW, SWM_LAYER_DESKTOP,
+	};
+	struct wlr_scene_node	*prev = NULL;
+	struct swm_win		*w, *m, *t, *p;
+	size_t			 li;
+
+	if (r == NULL || r->ws == NULL)
+		return;
+
+	for (li = 0; li < LENGTH(order); li++) {
+		TAILQ_FOREACH(w, &s->fl, focus_entry) {
+			if (w->ws != r->ws || !w->mapped || HIDDEN(w))
+				continue;
+			if (win_layer(w) != order[li])
+				continue;
+			m = (w->main != NULL) ? w->main : w;
+
+			/*
+			 * The group's slice is emitted at its most
+			 * recently focused member; skip later ones.
+			 */
+			for (p = TAILQ_FIRST(&s->fl); p != w;
+			    p = TAILQ_NEXT(p, focus_entry))
+				if (p->ws == r->ws && p->mapped &&
+				    !HIDDEN(p) &&
+				    ((p->main != NULL) ? p->main : p) == m &&
+				    win_layer(p) == order[li])
+					break;
+			if (p != w)
+				continue;
+
+			/* Transients above the main, MRU order. */
+			TAILQ_FOREACH(t, &s->fl, focus_entry) {
+				if (t->main != m || t == m ||
+				    t->ws != r->ws || !t->mapped ||
+				    HIDDEN(t) || win_layer(t) != order[li])
+					continue;
+				restack_put(&prev, t);
+			}
+			if (m->ws == r->ws && m->mapped && !HIDDEN(m) &&
+			    win_layer(m) == order[li])
+				restack_put(&prev, m);
+		}
+	}
+
+	/*
+	 * Windows reparented into fullscreen_tree sit outside the
+	 * tile_tree chain; raise the focused one within its own tree
+	 * so switching focus between fullscreen windows still works.
+	 */
+	if (s->focus != NULL && s->focus->ws == r->ws) {
+		struct wl_win	*fw = WL_WIN(s->focus);
+
+		if (fw->scene_tree != NULL &&
+		    fw->scene_tree->node.parent == fullscreen_tree)
+			wlr_scene_node_raise_to_top(&fw->scene_tree->node);
+	}
 }
 
 /*
@@ -1176,50 +1308,15 @@ do_stack(void)
 		}
 
 		/*
-		 * Honor focus_raise: if a tiled window was explicitly
-		 * raised (mod-r), raise it above other tiled windows
-		 * but below floaters.
-		 *
-		 * Validate that focus_raise is still mapped and on this
-		 * workspace; stale pointers crash win_floating().
+		 * Validate focus_raise before restacking; stale
+		 * pointers crash the layer predicates.
 		 */
-		if (r->ws->focus_raise != NULL) {
-			struct swm_win	*fr = r->ws->focus_raise;
+		if (r->ws->focus_raise != NULL &&
+		    (!r->ws->focus_raise->mapped ||
+		    r->ws->focus_raise->ws != r->ws))
+			r->ws->focus_raise = NULL;
 
-			if (!fr->mapped || fr->ws != r->ws) {
-				r->ws->focus_raise = NULL;
-			} else if (!win_floating(fr)) {
-				struct wl_win	*rw = WL_WIN(fr);
-
-				if (rw->scene_tree != NULL)
-					wlr_scene_node_raise_to_top(
-					    &rw->scene_tree->node);
-			}
-		}
-
-		/*
-		 * Raise floating/transient windows above tiled ones.
-		 * Matches spectrwm's update_stacking which puts
-		 * ABOVE windows in a higher stack layer.
-		 * Focused floater goes last so it lands on top.
-		 */
-		TAILQ_FOREACH(w, &r->ws->winlist, entry) {
-			struct wl_win	*ww = WL_WIN(w);
-
-			if (ww->scene_tree == NULL || HIDDEN(w))
-				continue;
-			if (win_floating(w) && w != s->focus)
-				wlr_scene_node_raise_to_top(
-				    &ww->scene_tree->node);
-		}
-		if (s->focus != NULL && s->focus->ws == r->ws &&
-		    win_floating(s->focus)) {
-			struct wl_win	*fw = WL_WIN(s->focus);
-
-			if (fw->scene_tree != NULL)
-				wlr_scene_node_raise_to_top(
-				    &fw->scene_tree->node);
-		}
+		restack_ws(s, r);
 	}
 
 	bar_update();
@@ -2622,11 +2719,9 @@ action_maximize_toggle(void)
 			wlr_xdg_toplevel_set_size(ww->toplevel,
 			    WIDTH(r), HEIGHT(r));
 		}
-		if (ww->scene_tree != NULL) {
+		if (ww->scene_tree != NULL)
 			wlr_scene_node_set_position(&ww->scene_tree->node,
 			    X(r), Y(r));
-			wlr_scene_node_raise_to_top(&ww->scene_tree->node);
-		}
 		border_update(ww, true);
 	}
 
@@ -2810,13 +2905,11 @@ action_raise(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
-	struct wl_win		*ww;
 
 	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
 		return;
 
 	w = s->focus;
-	ww = WL_WIN(w);
 
 	/* Already raised; nothing to do. */
 	if (w->ws->focus_raise == w ||
@@ -2825,8 +2918,7 @@ action_raise(void)
 
 	w->ws->focus_raise = w;
 
-	if (ww->scene_tree != NULL)
-		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
+	restack_ws(s, w->ws->r);
 }
 
 static void
@@ -2834,23 +2926,16 @@ action_below_toggle(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
-	struct wl_win		*ww;
 
 	if (s->focus == NULL)
 		return;
 
 	w = s->focus;
-	ww = WL_WIN(w);
-
-	if (ww->scene_tree == NULL)
-		return;
-	if (BELOW(w)) {
+	if (BELOW(w))
 		w->ewmh_flags &= ~SWM_F_BELOW;
-		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
-	} else {
+	else
 		w->ewmh_flags |= SWM_F_BELOW;
-		wlr_scene_node_lower_to_bottom(&ww->scene_tree->node);
-	}
+	/* do_stack() restacks by layer; BELOW takes effect there. */
 	do_stack();
 }
 
@@ -3319,6 +3404,8 @@ toolong:
 	}
 	if (pid < 0)
 		warn("spawn_custom: fork");
+	else
+		spawn_pid_register(pid);
 
 	/* Free expanded args in the parent. */
 	for (i = 0; i < argc; i++)
@@ -3348,6 +3435,8 @@ focus_region(struct swm_region *rr)
 		return;
 
 	s->r = rr;
+	/* Empty region: no focus_view runs, track the region here. */
+	s->r_focus = rr;
 
 	w = get_focus_magic(get_ws_focus(rr->ws));
 	if (w != NULL)
@@ -3890,6 +3979,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 
 	search_resp_fd = stdout_pipe[0];
 	search_pid = pid;
+	spawn_pid_register(pid);
 
 	loop = wl_display_get_event_loop(wl_dpy);
 	search_event_source = wl_event_loop_add_fd(loop, search_resp_fd,
@@ -7986,6 +8076,20 @@ main(int argc, char **argv)
 		errx(1, "failed to install SIGHUP handler");
 
 	/*
+	 * Privsep monitor watchdog: if the root monitor dies, its
+	 * sessions are unreachable (root-owned) and new CREATE/DESTROY
+	 * requests would hang.  Shut down cleanly instead of running
+	 * on without it.  Mask 0 still delivers HUP/ERROR.
+	 */
+	if (privsep_monitor_fd >= 0) {
+		privsep_watch_source = wl_event_loop_add_fd(
+		    wl_display_get_event_loop(wl_dpy), privsep_monitor_fd,
+		    0, privsep_monitor_hup_handler, NULL);
+		if (privsep_watch_source == NULL)
+			warnx("failed to watch privsep monitor fd");
+	}
+
+	/*
 	 * Force X11 backend when running under X11.  If WAYLAND_DISPLAY is
 	 * set (e.g. XWayland or a Wayland session), wlroots will try to
 	 * nest inside the host compositor, which triggers assert crashes on
@@ -8465,6 +8569,12 @@ main(int argc, char **argv)
 	/* Main event loop. */
 	wl_display_run(wl_dpy);
 
+	/*
+	 * Terminate spawned app trees first: our display dies with us,
+	 * so clients left behind would linger disconnected forever.
+	 */
+	spawn_pid_killall();
+
 	/* Cleanup: remove server-level listeners before destroying owners. */
 	if (sigchld_source != NULL)
 		wl_event_source_remove(sigchld_source);
@@ -8474,6 +8584,8 @@ main(int argc, char **argv)
 		wl_event_source_remove(sigterm_source);
 	if (sighup_source != NULL)
 		wl_event_source_remove(sighup_source);
+	if (privsep_watch_source != NULL)
+		wl_event_source_remove(privsep_watch_source);
 	bar_extra_stop();
 	if (bar_timer != NULL)
 		wl_event_source_remove(bar_timer);

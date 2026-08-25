@@ -225,10 +225,22 @@ bar_pixbuf_create(int w, int h)
 
 /* --- Static state -------------------------------------------------------- */
 
-static struct wlr_scene_rect	*bar_rect;
-static struct wlr_scene_rect	*bar_border[4];	/* top, bottom, left, right */
-static struct wlr_scene_tree	*bar_tree;
-static struct wlr_scene_buffer	*bar_scbuf;
+/*
+ * One bar per region, spectrwm-style.  Instances are created lazily by
+ * bar_update() for every region in the screen's region list and torn
+ * down when their region disappears (output removal).  All bar trees
+ * live under bar_root so blanking/z-order is a single node toggle.
+ */
+struct wl_bar {
+	TAILQ_ENTRY(wl_bar)	 entry;
+	struct swm_region	*r;		/* owning region */
+	struct wlr_scene_tree	*tree;
+	struct wlr_scene_rect	*rect;		/* background */
+	struct wlr_scene_rect	*border[4];	/* top, bottom, left, right */
+	struct wlr_scene_buffer	*scbuf;		/* text buffer */
+};
+static TAILQ_HEAD(wl_bar_list, wl_bar) bars = TAILQ_HEAD_INITIALIZER(bars);
+static struct wlr_scene_tree	*bar_root;
 
 /* FreeType state. */
 static FT_Library		 ft_lib;
@@ -1019,7 +1031,7 @@ bar_font_cleanup(void)
  * Reposition and resize the bar rect to match the current output geometry.
  */
 static void
-bar_reposition(void)
+bar_reposition(struct wl_bar *b)
 {
 	extern bool	bar_at_bottom;
 	extern int	bar_height;
@@ -1027,10 +1039,7 @@ bar_reposition(void)
 	struct swm_region	*r;
 	int			 y, bw, w, h;
 
-	if (bar_rect == NULL)
-		return;
-
-	r = wscr.base.r;
+	r = b->r;
 	if (r == NULL)
 		return;
 
@@ -1043,22 +1052,22 @@ bar_reposition(void)
 		bw = 0;
 
 	/* Background rect sits inside the border. */
-	wlr_scene_rect_set_size(bar_rect, w - 2 * bw, h - 2 * bw);
-	wlr_scene_node_set_position(&bar_rect->node, bw, bw);
+	wlr_scene_rect_set_size(b->rect, w - 2 * bw, h - 2 * bw);
+	wlr_scene_node_set_position(&b->rect->node, bw, bw);
 
 	/* Border rects: top, bottom, left, right. */
-	if (bar_border[0] != NULL) {
-		wlr_scene_rect_set_size(bar_border[0], w, bw);          /* top */
-		wlr_scene_node_set_position(&bar_border[0]->node, 0, 0);
+	if (b->border[0] != NULL) {
+		wlr_scene_rect_set_size(b->border[0], w, bw);           /* top */
+		wlr_scene_node_set_position(&b->border[0]->node, 0, 0);
 
-		wlr_scene_rect_set_size(bar_border[1], w, bw);          /* bottom */
-		wlr_scene_node_set_position(&bar_border[1]->node, 0, h - bw);
+		wlr_scene_rect_set_size(b->border[1], w, bw);           /* bottom */
+		wlr_scene_node_set_position(&b->border[1]->node, 0, h - bw);
 
-		wlr_scene_rect_set_size(bar_border[2], bw, h - 2 * bw); /* left */
-		wlr_scene_node_set_position(&bar_border[2]->node, 0, bw);
+		wlr_scene_rect_set_size(b->border[2], bw, h - 2 * bw);  /* left */
+		wlr_scene_node_set_position(&b->border[2]->node, 0, bw);
 
-		wlr_scene_rect_set_size(bar_border[3], bw, h - 2 * bw); /* right */
-		wlr_scene_node_set_position(&bar_border[3]->node, w - bw, bw);
+		wlr_scene_rect_set_size(b->border[3], bw, h - 2 * bw);  /* right */
+		wlr_scene_node_set_position(&b->border[3]->node, w - bw, bw);
 	}
 
 	if (bar_at_bottom)
@@ -1066,7 +1075,7 @@ bar_reposition(void)
 	else
 		y = Y(r);
 
-	wlr_scene_node_set_position(&bar_tree->node, X(r), y);
+	wlr_scene_node_set_position(&b->tree->node, X(r), y);
 }
 
 /*
@@ -1078,13 +1087,11 @@ bar_reposition(void)
  * Returns the section array and count via bar_get_sections().
  */
 static void
-bar_build_sections(int avail_width)
+bar_build_sections(struct swm_region *r, int avail_width)
 {
-	struct swm_region	*r;
 	struct bar_section	*bs;
 	int			 i, n;
 
-	r = wscr.base.r;
 	if (r == NULL || r->ws == NULL)
 		return;
 
@@ -1145,28 +1152,52 @@ render_bar(int width, int height)
 void
 bar_setup(struct wlr_scene_tree *root)
 {
-	extern bool	bar_enabled;
-	float		color[4];
-
-	/* Create a scene subtree for the bar so it layers above tiles. */
-	bar_tree = wlr_scene_tree_create(root);
-	if (bar_tree == NULL)
+	/* Container for all per-region bars; creation order gives it
+	 * its z-slot above the tile tree.  Individual bars are
+	 * created lazily by bar_update() once regions exist. */
+	bar_root = wlr_scene_tree_create(root);
+	if (bar_root == NULL)
 		errx(1, "bar_setup: wlr_scene_tree_create");
+}
+
+/*
+ * Create the scene nodes for one region's bar.  Runs from
+ * bar_update() at any point in the compositor's life, so allocation
+ * failure only costs this region its bar, never the session.
+ */
+static struct wl_bar *
+bar_create(struct swm_region *r)
+{
+	struct wl_bar	*b;
+	float		 color[4];
+	int		 i;
+
+	b = calloc(1, sizeof(*b));
+	if (b == NULL) {
+		warn("bar_create");
+		return (NULL);
+	}
+	b->r = r;
+
+	b->tree = wlr_scene_tree_create(bar_root);
+	if (b->tree == NULL) {
+		warnx("bar_create: wlr_scene_tree_create");
+		free(b);
+		return (NULL);
+	}
 
 	/* Border rects (created first so they're behind the bg rect). */
-	{
-		float	bc[4];
-		int	i;
-
-		bc[0] = (float)bar_border_r / 255.0f;
-		bc[1] = (float)bar_border_g / 255.0f;
-		bc[2] = (float)bar_border_b / 255.0f;
-		bc[3] = 1.0f;
-		for (i = 0; i < 4; i++) {
-			bar_border[i] = wlr_scene_rect_create(bar_tree,
-			    1, 1, bc);
-			if (bar_border[i] == NULL)
-				errx(1, "bar_setup: border rect %d", i);
+	color[0] = (float)bar_border_r / 255.0f;
+	color[1] = (float)bar_border_g / 255.0f;
+	color[2] = (float)bar_border_b / 255.0f;
+	color[3] = 1.0f;
+	for (i = 0; i < 4; i++) {
+		b->border[i] = wlr_scene_rect_create(b->tree, 1, 1, color);
+		if (b->border[i] == NULL) {
+			warnx("bar_create: border rect %d", i);
+			wlr_scene_node_destroy(&b->tree->node);
+			free(b);
+			return (NULL);
 		}
 	}
 
@@ -1176,14 +1207,57 @@ bar_setup(struct wlr_scene_tree *root)
 	color[3] = 1.0f;
 
 	/* Background rect (inside the border). */
-	bar_rect = wlr_scene_rect_create(bar_tree, 1, 1, color);
-	if (bar_rect == NULL)
-		errx(1, "bar_setup: wlr_scene_rect_create");
+	b->rect = wlr_scene_rect_create(b->tree, 1, 1, color);
+	if (b->rect == NULL) {
+		warnx("bar_create: wlr_scene_rect_create");
+		wlr_scene_node_destroy(&b->tree->node);
+		free(b);
+		return (NULL);
+	}
 
-	wlr_scene_node_raise_to_top(&bar_tree->node);
+	TAILQ_INSERT_TAIL(&bars, b, entry);
+	return (b);
+}
 
-	if (!bar_enabled)
-		wlr_scene_node_set_enabled(&bar_tree->node, false);
+static void
+bar_destroy(struct wl_bar *b)
+{
+	TAILQ_REMOVE(&bars, b, entry);
+	wlr_scene_node_destroy(&b->tree->node);
+	free(b);
+}
+
+/*
+ * Find the bar for a region, creating it on first use.
+ */
+static struct wl_bar *
+bar_for_region(struct swm_region *r)
+{
+	struct wl_bar	*b;
+
+	TAILQ_FOREACH(b, &bars, entry)
+		if (b->r == r)
+			return (b);
+	return (bar_create(r));
+}
+
+/*
+ * Destroy bars whose region is no longer in the screen's region list
+ * (output removed / region detached).
+ */
+static void
+bar_gc(void)
+{
+	struct wl_bar		*b, *tmp;
+	struct swm_region	*r;
+
+	TAILQ_FOREACH_SAFE(b, &bars, entry, tmp) {
+		TAILQ_FOREACH(r, &wscr.base.rl, entry)
+			if (r == b->r)
+				break;
+		if (r == NULL)
+			bar_destroy(b);
+	}
 }
 
 /*
@@ -1203,8 +1277,12 @@ bar_font_setup(void)
 		bar_height = BAR_HEIGHT_DEFAULT;
 }
 
-void
-bar_update(void)
+/*
+ * Render one region's bar: colors by focus state, per-region format
+ * expansion, text render, scene buffer update.
+ */
+static void
+bar_update_one(struct wl_bar *b)
 {
 	extern bool		bar_enabled;
 	extern bool		maximize_hide_bar;
@@ -1220,16 +1298,7 @@ bar_update(void)
 	uint8_t			 sv_fg_r, sv_fg_g, sv_fg_b;
 	int			 w, bw;
 
-	if (bar_rect == NULL)
-		return;
-
-	/* Don't render the bar while locked or while a menu is active;
-	 * bar_lock_hide()/bar_blank() disabled the tree, re-enabling
-	 * here would fight that. */
-	if (session_locked() || bar_blanked)
-		return;
-
-	r = wscr.base.r;
+	r = b->r;
 
 	/*
 	 * Hide bar when disabled globally, per-workspace, or when
@@ -1237,20 +1306,20 @@ bar_update(void)
 	 */
 	if (!bar_enabled || (r != NULL && r->ws != NULL &&
 	    !r->ws->bar_enabled)) {
-		wlr_scene_node_set_enabled(&bar_tree->node, false);
+		wlr_scene_node_set_enabled(&b->tree->node, false);
 		return;
 	}
 
 	if (maximize_hide_bar && r != NULL && r->ws != NULL) {
 		focus = r->ws->focus;
 		if (focus != NULL && MAXIMIZED(focus)) {
-			wlr_scene_node_set_enabled(&bar_tree->node, false);
+			wlr_scene_node_set_enabled(&b->tree->node, false);
 			return;
 		}
 	}
 
-	wlr_scene_node_set_enabled(&bar_tree->node, true);
-	bar_reposition();
+	wlr_scene_node_set_enabled(&b->tree->node, true);
+	bar_reposition(b);
 
 	bw = bar_border_width;
 
@@ -1294,7 +1363,7 @@ bar_update(void)
 		break;
 	}
 
-	/* Update bar_rect and border colors. */
+	/* Update background rect and border colors. */
 	{
 		float	color[4];
 		int	i;
@@ -1303,18 +1372,18 @@ bar_update(void)
 		color[1] = (float)act_bg_g / 255.0f;
 		color[2] = (float)act_bg_b / 255.0f;
 		color[3] = 1.0f;
-		wlr_scene_rect_set_color(bar_rect, color);
+		wlr_scene_rect_set_color(b->rect, color);
 
 		color[0] = (float)act_bd_r / 255.0f;
 		color[1] = (float)act_bd_g / 255.0f;
 		color[2] = (float)act_bd_b / 255.0f;
 		color[3] = 1.0f;
 		for (i = 0; i < 4; i++) {
-			if (bar_border[i] != NULL) {
-				wlr_scene_rect_set_color(bar_border[i], color);
+			if (b->border[i] != NULL) {
+				wlr_scene_rect_set_color(b->border[i], color);
 				/* Ensure enabled. */
 				wlr_scene_node_set_enabled(
-				    &bar_border[i]->node, true);
+				    &b->border[i]->node, true);
 			}
 		}
 	}
@@ -1374,7 +1443,7 @@ bar_update(void)
 		if (rh < 1)
 			rh = 1;
 
-		bar_build_sections(rw);
+		bar_build_sections(r, rw);
 		pb = render_bar(rw, rh);
 
 		/* Restore config globals. */
@@ -1386,18 +1455,18 @@ bar_update(void)
 		bar_fg_b = sv_fg_b;
 
 		/* Create or update the scene buffer. */
-		if (bar_scbuf == NULL) {
-			bar_scbuf = wlr_scene_buffer_create(bar_tree,
+		if (b->scbuf == NULL) {
+			b->scbuf = wlr_scene_buffer_create(b->tree,
 			    &pb->base);
-			if (bar_scbuf == NULL) {
+			if (b->scbuf == NULL) {
 				wlr_buffer_drop(&pb->base);
 				return;
 			}
-			wlr_scene_node_set_position(&bar_scbuf->node,
+			wlr_scene_node_set_position(&b->scbuf->node,
 			    bw, bw);
 		} else {
-			wlr_scene_buffer_set_buffer(bar_scbuf, &pb->base);
-			wlr_scene_node_set_position(&bar_scbuf->node,
+			wlr_scene_buffer_set_buffer(b->scbuf, &pb->base);
+			wlr_scene_node_set_position(&b->scbuf->node,
 			    bw, bw);
 		}
 
@@ -1408,16 +1477,43 @@ bar_update(void)
 		 * buffer dimensions so the compositor doesn't rescale.
 		 */
 		if (use_scale)
-			wlr_scene_buffer_set_dest_size(bar_scbuf, w, th);
+			wlr_scene_buffer_set_dest_size(b->scbuf, w, th);
 		else
-			wlr_scene_buffer_set_dest_size(bar_scbuf, rw, rh);
+			wlr_scene_buffer_set_dest_size(b->scbuf, rw, rh);
 	}
 
-	/* Re-enable after bar_blank(). */
-	wlr_scene_node_set_enabled(&bar_scbuf->node, true);
+	wlr_scene_node_set_enabled(&b->scbuf->node, true);
 
 	/* The scene holds a lock; release our reference. */
 	wlr_buffer_drop(&pb->base);
+}
+
+void
+bar_update(void)
+{
+	struct swm_region	*r;
+
+	if (bar_root == NULL)
+		return;
+
+	/* Don't render the bar while locked or while a menu is active;
+	 * bar_lock_hide()/bar_blank() disabled bar_root, re-enabling
+	 * here would fight that. */
+	if (session_locked() || bar_blanked)
+		return;
+
+	/* Re-enable after bar_blank()/bar_lock_hide(). */
+	wlr_scene_node_set_enabled(&bar_root->node, true);
+
+	/* Drop bars for removed regions, then draw one per region. */
+	bar_gc();
+	TAILQ_FOREACH(r, &wscr.base.rl, entry) {
+		struct wl_bar	*b;
+
+		b = bar_for_region(r);
+		if (b != NULL)
+			bar_update_one(b);
+	}
 }
 
 /*
@@ -1435,8 +1531,8 @@ void
 bar_blank(void)
 {
 	bar_blanked = true;
-	if (bar_tree != NULL)
-		wlr_scene_node_set_enabled(&bar_tree->node, false);
+	if (bar_root != NULL)
+		wlr_scene_node_set_enabled(&bar_root->node, false);
 }
 
 void
@@ -1470,7 +1566,7 @@ bar_toggle_ws(void)
 	extern bool		bar_enabled;
 	struct swm_region	*r;
 
-	r = wscr.base.r;
+	r = wscr.base.r_focus != NULL ? wscr.base.r_focus : wscr.base.r;
 	if (r == NULL || r->ws == NULL)
 		return;
 
@@ -1486,8 +1582,8 @@ bar_toggle_ws(void)
 void
 bar_lock_hide(void)
 {
-	if (bar_tree != NULL)
-		wlr_scene_node_set_enabled(&bar_tree->node, false);
+	if (bar_root != NULL)
+		wlr_scene_node_set_enabled(&bar_root->node, false);
 }
 
 void
@@ -1497,20 +1593,22 @@ bar_lock_show(void)
 
 	/* Re-enable only if the bar is globally enabled;
 	 * bar_update() handles per-workspace bar_enabled. */
-	if (bar_tree != NULL && bar_enabled)
-		wlr_scene_node_set_enabled(&bar_tree->node, true);
+	if (bar_root != NULL && bar_enabled)
+		wlr_scene_node_set_enabled(&bar_root->node, true);
 }
 
 void
 bar_cleanup(void)
 {
+	struct wl_bar	*b;
+
 	bar_font_cleanup();
 
-	if (bar_tree != NULL) {
-		wlr_scene_node_destroy(&bar_tree->node);
-		bar_tree = NULL;
-		bar_rect = NULL;
-		bar_scbuf = NULL;
-		memset(bar_border, 0, sizeof(bar_border));
+	while ((b = TAILQ_FIRST(&bars)) != NULL)
+		bar_destroy(b);
+
+	if (bar_root != NULL) {
+		wlr_scene_node_destroy(&bar_root->node);
+		bar_root = NULL;
 	}
 }

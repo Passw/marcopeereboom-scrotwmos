@@ -603,7 +603,9 @@ fi
 #
 # Fresh compositor instance: one output carved into two side-by-side
 # regions.  A client tiles into region 1 and must be confined to the
-# left half; the empty right region stays black.
+# left half; the empty right region stays black.  The bar is enabled
+# here: each region must draw its own bar (spectrwm bar-per-region),
+# verified as rendered text pixels in each region's top strip.
 
 echo ""
 echo "--- test 12: manual region split ---"
@@ -613,7 +615,8 @@ if [ -z "$GRIM" ]; then
 else
 	RWORK=$(mktemp -d /tmp/swmreg.XXXXXX)
 	cat > "$RWORK/swm.conf" <<EOF
-bar_enabled		= 0
+bar_enabled		= 1
+bar_font		= Terminus (TTF):pixelsize=22:antialias=false
 wayland_output_width	= 2560
 wayland_output_height	= 1600
 region			= screen[1]:1280x1600+0+0
@@ -671,6 +674,22 @@ EOF
 			fail "region split wrong (left=$_left right=$_right)"
 		fi
 
+		# Bar per region: both top strips carry rendered bar
+		# text (sparse lit pixels on the black bar background).
+		_lbar=ok
+		_rbar=ok
+		"$PPM_REGION" "$RWORK/shot.ppm" 2 2 1278 24 0.05 40 \
+		    > "$RWORK/lb.txt" 2>&1 || _lbar=bad
+		"$PPM_REGION" "$RWORK/shot.ppm" 1282 2 2558 24 0.05 40 \
+		    > "$RWORK/rb.txt" 2>&1 || _rbar=bad
+
+		if [ "$_lbar" = ok ] && [ "$_rbar" = ok ]; then
+			pass "bar rendered on each region"
+		else
+			cat "$RWORK/lb.txt" "$RWORK/rb.txt" 2>/dev/null || true
+			fail "bar missing (left=$_lbar right=$_rbar)"
+		fi
+
 		kill "$RCLIENT" 2>/dev/null || true
 		wait "$RCLIENT" 2>/dev/null || true
 	fi
@@ -684,6 +703,167 @@ EOF
 	done
 	wait "$RWM" 2>/dev/null || true
 	rm -rf "$RWORK"
+fi
+
+# ── Test 13: transient stacking ─────────────────────────────────────
+#
+# A transient rides its main window's group: focusing an unrelated
+# window must cover the dialog together with its main.  Fresh
+# instance, max layout, two clients with distinct fill colors — the
+# dialog's color must vanish from the frame when the unrelated
+# window has focus, and return when its group is refocused.
+
+echo ""
+echo "--- test 13: transient stacking ---"
+
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
+	echo "  SKIP: need grim + wtype"
+else
+	TWORK=$(mktemp -d /tmp/swmtrans.XXXXXX)
+	cat > "$TWORK/swm.conf" <<EOF
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+bind[cycle_layout]	= MOD+space
+bind[focus_prev]	= MOD+k
+bind[fullscreen_toggle]	= MOD+e
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$TWORK" \
+	"$SWM_WL" -f "$TWORK/swm.conf" > "$TWORK/wm.log" 2>&1 &
+	TWM=$!
+
+	_i=0
+	TSOCK=""
+	while [ $_i -lt 50 ]; do
+		TSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$TWORK/wm.log" | head -1)
+		[ -n "$TSOCK" ] && [ -S "$TWORK/$TSOCK" ] && break
+		TSOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if [ -z "$TSOCK" ]; then
+		fail "transient-test compositor did not start"
+		TCA=""
+		TCB=""
+	else
+		# Client A: orange main + orange 160x120 dialog.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$TEST_CLIENT" -C -t par -c cc4400 -d 30000 \
+		    > /dev/null 2>&1 &
+		TCA=$!
+		sleep 2
+
+		# Client B: green, unrelated, focused on map.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$TEST_CLIENT" -t other -c 00cc44 -d 30000 \
+		    > /dev/null 2>&1 &
+		TCB=$!
+		sleep 2
+
+		# vertical -> horizontal -> max: B fills the region.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P space -p space -m alt \
+		    2>>"$TWORK/wtype.err"
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P space -p space -m alt \
+		    2>>"$TWORK/wtype.err"
+		sleep 2
+
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t ppm "$TWORK/shot.ppm" 2>>"$TWORK/wm.log" \
+		    || true
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_14_transient_behind.png" \
+		    2>>"$TWORK/wm.log" || true
+
+		# B (green) on top, orange group — dialog included —
+		# fully covered.
+		_green=ok
+		_orange=ok
+		"$PPM_REGION" -c 00cc44 "$TWORK/shot.ppm" 20 20 1260 780 \
+		    > "$TWORK/g.txt" 2>&1 || _green=bad
+		"$PPM_REGION" -c cc4400 "$TWORK/shot.ppm" 20 20 1260 780 \
+		    0.5 > "$TWORK/o.txt" 2>&1 && _orange=bad
+
+		if [ "$_green" = ok ] && [ "$_orange" = ok ]; then
+			pass "transient covered by unrelated window"
+		else
+			cat "$TWORK/g.txt" "$TWORK/o.txt" 2>/dev/null || true
+			fail "transient still visible (green=$_green orange=$_orange)"
+		fi
+
+		# Refocus the dialog's group: orange returns on top.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P k -p k -m alt 2>>"$TWORK/wtype.err"
+		sleep 2
+
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t ppm "$TWORK/shot.ppm" 2>>"$TWORK/wm.log" \
+		    || true
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_15_transient_refocus.png" \
+		    2>>"$TWORK/wm.log" || true
+
+		_orange2=ok
+		"$PPM_REGION" -c cc4400 "$TWORK/shot.ppm" 20 20 1260 780 \
+		    > "$TWORK/o2.txt" 2>&1 || _orange2=bad
+
+		if [ "$_orange2" = ok ]; then
+			pass "refocused group raises above unrelated window"
+		else
+			cat "$TWORK/o2.txt" 2>/dev/null || true
+			fail "group did not raise on refocus"
+		fi
+
+		# Fullscreen reparents the window's scene tree out of
+		# tile_tree; the restack chain must survive fullscreen
+		# plus focus changes without tripping wlroots's
+		# same-parent assert.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P e -p e -m alt 2>>"$TWORK/wtype.err"
+		sleep 1
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P k -p k -m alt 2>>"$TWORK/wtype.err"
+		sleep 1
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P e -p e -m alt 2>>"$TWORK/wtype.err"
+		sleep 1
+
+		if kill -0 "$TWM" 2>/dev/null; then
+			pass "restack survives fullscreen toggles"
+		else
+			fail "compositor died during fullscreen restack"
+		fi
+
+		kill "$TCA" "$TCB" 2>/dev/null || true
+		wait "$TCA" "$TCB" 2>/dev/null || true
+	fi
+
+	kill "$TWM" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		kill -0 "$TWM" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	wait "$TWM" 2>/dev/null || true
+	rm -rf "$TWORK"
 fi
 
 # ── Summary ─────────────────────────────────────────────────────────

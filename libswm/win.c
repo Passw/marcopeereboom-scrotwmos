@@ -94,6 +94,58 @@ win_prioritized(struct swm_win *win)
 	return (TAILQ_FIRST(&win->s->priority) == win);
 }
 
+/*
+ * Explicit per-window stacking state, or SWM_LAYER_INVALID when the
+ * window has none.
+ */
+static enum swm_layer
+win_layer_own(struct swm_win *win)
+{
+	if (win_raised(win))
+		return (SWM_LAYER_RAISED);
+	if (WINDESKTOP(win))
+		return (SWM_LAYER_DESKTOP);
+	if (win_below(win))
+		return (SWM_LAYER_BELOW);
+	if (FULLSCREEN(win))
+		return (SWM_LAYER_FULLSCREEN);
+	if (MAXIMIZED(win))
+		return (SWM_LAYER_MAXIMIZED);
+	if (WINDOCK(win))
+		return (SWM_LAYER_DOCK);
+	return (SWM_LAYER_INVALID);
+}
+
+/*
+ * Stacking layer for a window.  Explicit per-window states (raised,
+ * fullscreen, maximized, ...) always win.  A transient with no
+ * explicit state of its own rides its main window's layer instead of
+ * being promoted to ABOVE for merely being floating — a dialog must
+ * never float above an unrelated window that covers its main.  The
+ * transient hop is a single non-recursive step so a corrupt main
+ * cycle can never recurse.
+ */
+enum swm_layer
+win_layer(struct swm_win *win)
+{
+	enum swm_layer	l;
+
+	l = win_layer_own(win);
+	if (l != SWM_LAYER_INVALID)
+		return (l);
+
+	if (win->main != NULL && win->main != win) {
+		win = win->main;
+		l = win_layer_own(win);
+		if (l != SWM_LAYER_INVALID)
+			return (l);
+	}
+
+	if (win_floating(win))
+		return (SWM_LAYER_ABOVE);
+	return (SWM_LAYER_TILED);
+}
+
 bool
 ws_focused(struct swm_workspace *ws)
 {

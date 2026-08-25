@@ -3467,14 +3467,18 @@ main(void)
 	}
 
 	/*
-	 * Screenshot output directory: screenshots/ next to the tests
-	 * (shared with test_compositor_e2e.sh) when present, else cwd.
+	 * Screenshot output directory: screenshots/ in the cwd
+	 * (shared with test_compositor_e2e.sh), created on demand so
+	 * artifacts never litter the working directory itself.
 	 */
 	{
 		struct stat	sd;
 
-		screenshot_dir = (stat("screenshots", &sd) == 0 &&
-		    S_ISDIR(sd.st_mode)) ? "screenshots" : ".";
+		if ((stat("screenshots", &sd) == 0 && S_ISDIR(sd.st_mode)) ||
+		    mkdir("screenshots", 0755) == 0)
+			screenshot_dir = "screenshots";
+		else
+			screenshot_dir = ".";
 	}
 
 	printf("scrotwmd:       %s\n", scrotwmd_path);

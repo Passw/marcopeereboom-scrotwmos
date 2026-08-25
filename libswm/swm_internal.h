@@ -673,6 +673,7 @@ bool	win_tiled(struct swm_win *);
 bool	win_focused(struct swm_win *);
 bool	win_raised(struct swm_win *);
 bool	win_below(struct swm_win *);
+enum swm_layer	win_layer(struct swm_win *);
 bool	win_main(struct swm_win *);
 bool	win_related(struct swm_win *, struct swm_win *);
 int	win_border(struct swm_win *);

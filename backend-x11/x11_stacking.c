@@ -40,10 +40,6 @@
  * - free_stackable()            5565
  * - clear_stack()               5920
  * - refresh_stack()             5928
- * - win_layer()                 5984   pure half of spectrwm.c's
- *                                     update_win_layer(): computes the
- *                                     layer without assigning it (see
- *                                     "Not extracted" below)
  * - update_stackable()          6015   xcb_configure_window() one stackable
  * - map_window()                6033   xcb_map_window() + WM_STATE
  * - unmap_window()               6062   xcb_unmap_window() + WM_STATE
@@ -53,14 +49,13 @@
  *
  * Not extracted here:
  *
+ * - win_layer() (spectrwm.c:5984, the pure half of update_win_layer())
+ *   lives in libswm/win.c so both backends share one layer policy:
+ *   transients take their main window's layer.
  * - update_win_layer() / update_win_layer_related() (spectrwm.c:5984,
  *   5971) are reserved for x11_manage.c by that file's own header
- *   comment ("update_win_layer() ~line 3600 compute win's stacking
- *   layer") and by x11.h, which prototypes update_win_layer() under
- *   the "x11_manage.c" section.  win_layer() above is the layer-
- *   computation logic split out of update_win_layer() for this file;
- *   update_win_layer() itself will call win_layer() and assign
- *   win->st->layer when x11_manage.c is written.
+ *   comment and by x11.h; update_win_layer() calls libswm's
+ *   win_layer() and assigns win->st->layer.
  * - raise_window() does not exist anywhere in spectrwm.c under that
  *   name.  The nearest concepts are win_raised() (predicate, already
  *   ported to libswm/win.c) and the ws->focus_raise assignment done by
@@ -244,6 +239,22 @@ clear_stack(struct swm_screen *s)
 		SLIST_REMOVE_HEAD(&X11_SCREEN(s)->stack, entry);
 }
 
+/*
+ * True when st is already in the screen's stack list.  Guards
+ * refresh_stack()'s group emission: inserting the same stackable
+ * twice would cycle the SLIST.
+ */
+static bool
+stack_has(struct swm_screen *s, struct swm_stackable *st)
+{
+	struct swm_stackable	*it;
+
+	SLIST_FOREACH(it, &X11_SCREEN(s)->stack, entry)
+		if (it == st)
+			return (true);
+	return (false);
+}
+
 /* Updates current stacking order with all rules/priorities/etc. */
 void
 refresh_stack(struct swm_screen *s)
@@ -274,11 +285,40 @@ refresh_stack(struct swm_screen *s)
 					    X11_REGION(r)->bar->st, entry);
 			break;
 		case SWM_LAYER_TILED:
-			/* Windows by recent focus. */
-			TAILQ_FOREACH(w, &s->fl, focus_entry)
-				if (X11_WIN(w)->st->layer == layer - 1)
-					SLIST_INSERT_HEAD(&X11_SCREEN(s)->stack,
-					    X11_WIN(w)->st, entry);
+			/*
+			 * Windows by recent focus, group slices at a
+			 * time: transients share their main's layer
+			 * (win_layer()) unless they carry an explicit
+			 * state of their own, stack directly above
+			 * their main, and among themselves by focus
+			 * MRU.  The slice sits at its most recently
+			 * focused member's position.  Insertion is
+			 * top-first, so transients go in before their
+			 * main and more recent siblings before older
+			 * ones.
+			 */
+			TAILQ_FOREACH(w, &s->fl, focus_entry) {
+				struct swm_win	*m, *t;
+
+				if (X11_WIN(w)->st->layer != layer - 1)
+					continue;
+				if (stack_has(s, X11_WIN(w)->st))
+					continue;
+				m = (w->main != NULL) ? w->main : w;
+				TAILQ_FOREACH(t, &s->fl, focus_entry)
+					if (t->main == m && t != m &&
+					    X11_WIN(t)->st->layer ==
+					    layer - 1 &&
+					    !stack_has(s, X11_WIN(t)->st))
+						SLIST_INSERT_HEAD(
+						    &X11_SCREEN(s)->stack,
+						    X11_WIN(t)->st, entry);
+				if (X11_WIN(m)->st->layer == layer - 1 &&
+				    !stack_has(s, X11_WIN(m)->st))
+					SLIST_INSERT_HEAD(
+					    &X11_SCREEN(s)->stack,
+					    X11_WIN(m)->st, entry);
+			}
 			break;
 		default:
 			/* Windows by priority. */
@@ -292,39 +332,12 @@ refresh_stack(struct swm_screen *s)
 }
 
 /*
- * Compute (but do not assign) the stacking layer for a window.  Split out
- * of spectrwm.c's update_win_layer() so x11_manage.c's update_win_layer()
- * can call this, assign win->st->layer, and propagate to related windows
- * (update_win_layer_related()) on its own.  See "Not extracted" above.
+ * The stacking layer comes from libswm's win_layer(), which evaluates
+ * the main window's state so transients always share their main's
+ * layer — a dialog never floats above an unrelated window that covers
+ * its main.  x11_manage.c's update_win_layer() assigns win->st->layer
+ * from it and propagates to related windows.
  */
-enum swm_layer
-win_layer(struct swm_win *win)
-{
-	enum swm_layer	layer;
-
-	if (win_raised(win))
-		layer = SWM_LAYER_RAISED;
-	else if (WINDESKTOP(win))
-		layer = SWM_LAYER_DESKTOP;
-	else if (win_below(win))
-		layer = SWM_LAYER_BELOW;
-	else if (FULLSCREEN(win))
-		layer = SWM_LAYER_FULLSCREEN;
-	else if (MAXIMIZED(win))
-		layer = SWM_LAYER_MAXIMIZED;
-	else if (WINDOCK(win))
-		layer = SWM_LAYER_DOCK;
-	else if (win_floating(win))
-		layer = SWM_LAYER_ABOVE;
-	else
-		layer = SWM_LAYER_TILED;
-
-	/* Keep descendents above main. */
-	if (!win_main(win) && layer < X11_WIN(win->main)->st->layer)
-		layer = X11_WIN(win->main)->st->layer;
-
-	return (layer);
-}
 
 static void
 update_stackable(struct swm_stackable *st, struct swm_stackable *st_sib)

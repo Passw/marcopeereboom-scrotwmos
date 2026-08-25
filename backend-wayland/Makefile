@@ -5,6 +5,7 @@ CFLAGS	= -Wall -Wextra -Werror -I.. \
 	  -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings \
 	  -Wno-unused-parameter \
 	  -ffunction-sections -fdata-sections \
+	  -g -fno-omit-frame-pointer \
 	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
 ifneq ("$(BUILDVERSION)", "")

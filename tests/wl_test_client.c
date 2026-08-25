@@ -86,6 +86,7 @@ static bool			 fullscreen_mode;
 static bool			 dialog_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
+static uint32_t			 fill_color = 0xff003366;
 
 /* --- SHM buffer ---------------------------------------------------------- */
 
@@ -130,11 +131,11 @@ create_buffer(int width, int height)
 		return (NULL);
 	}
 
-	/* Fill with a solid color (dark blue). */
+	/* Fill with a solid color (-c, default dark blue). */
 	{
 		int	i;
 		for (i = 0; i < width * height; i++)
-			data[i] = 0xff003366;
+			data[i] = fill_color;
 	}
 
 	pool = wl_shm_create_pool(shm, fd, size);
@@ -570,7 +571,7 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "aCFlt:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "aCFlc:t:d:")) != -1) {
 		switch (ch) {
 		case 'a':
 			activation_mode = true;
@@ -584,6 +585,10 @@ main(int argc, char **argv)
 		case 'l':
 			layer_mode = true;
 			break;
+		case 'c':
+			fill_color = 0xff000000 |
+			    (uint32_t)strtoul(optarg, NULL, 16);
+			break;
 		case 't':
 			win_title = optarg;
 			break;
@@ -592,8 +597,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-a] [-F] [-l] [-t title]"
-			    " [-d ms]\n");
+			    "usage: wl_test_client [-a] [-C] [-F] [-l]"
+			    " [-c RRGGBB] [-t title] [-d ms]\n");
 			return (1);
 		}
 	}

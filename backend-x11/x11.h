@@ -577,7 +577,6 @@ void		 update_stacking(struct swm_screen *);
 void		 update_mapping(struct swm_screen *);
 struct swm_stackable *new_stackable(struct swm_screen *);
 void		 free_stackable(struct swm_stackable *);
-enum swm_layer	 win_layer(struct swm_win *);
 bool		 map_window(struct swm_win *);
 bool		 unmap_window(struct swm_win *);
 void		 print_stacking(struct swm_screen *);

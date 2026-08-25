@@ -305,6 +305,9 @@ void	bar_cleanup(void);
 
 extern uint32_t	cancel_key;
 void		run_deferred_autoruns(void);
+void		spawn_pid_register(pid_t);
+void		spawn_pid_reaped(pid_t);
+void		spawn_pid_killall(void);
 int		spawn_ws_token(int, char *, size_t);
 
 /* Manual region specs (region = screen[N]:WxH+X+Y). */

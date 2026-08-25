@@ -169,6 +169,67 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 }
 
 /*
+ * Live spawn process groups, for shutdown cleanup only.  Every
+ * spawned child setsid()s, so its process group id equals its pid
+ * and kill(-pid) reaches every group member — shell wrappers and
+ * their children included, for as long as any member stays in the
+ * group.  A registered group is dropped only once it is empty, so a
+ * wrapper that forks and exits does not orphan its tree from the
+ * sweep.  Unlike spectrwm on X11, compositor exit kills the display,
+ * so orphaned clients are useless — terminate them with us.
+ */
+#define SPAWN_PIDS_MAX	128
+static pid_t	spawn_pids[SPAWN_PIDS_MAX];
+static int	spawn_npids;
+
+void
+spawn_pid_register(pid_t pid)
+{
+	if (pid <= 0)
+		return;
+	if (spawn_npids >= SPAWN_PIDS_MAX) {
+		warnx("spawn: pid table full, %d not tracked for shutdown",
+		    (int)pid);
+		return;
+	}
+	spawn_pids[spawn_npids++] = pid;
+}
+
+/*
+ * Called from the SIGCHLD reaper for every reaped child.  Drop every
+ * group that no longer has members — a dead group id can be recycled
+ * by the kernel, and killing a recycled group would hit an unrelated
+ * process.  Groups whose leader died but whose members live on stay
+ * registered so the shutdown sweep still reaches them.  A group
+ * emptied by grandchildren raises no SIGCHLD here and lingers until
+ * the next direct-child reap or shutdown — known, narrow window.
+ */
+void
+spawn_pid_reaped(pid_t pid)
+{
+	int	i;
+
+	(void)pid;
+
+	for (i = 0; i < spawn_npids; ) {
+		if (kill(-spawn_pids[i], 0) != 0)
+			spawn_pids[i] = spawn_pids[--spawn_npids];
+		else
+			i++;
+	}
+}
+
+void
+spawn_pid_killall(void)
+{
+	int	i;
+
+	for (i = 0; i < spawn_npids; i++)
+		(void)kill(-spawn_pids[i], SIGTERM);
+	spawn_npids = 0;
+}
+
+/*
  * spawn: set up child environment and exec.
  * Called in the child after fork — does not return.
  * Mirrors spectrwm spawn() exactly.  token is the spawn-workspace
@@ -292,6 +353,8 @@ run_deferred_autoruns(void)
 
 		if (pid < 0)
 			warn("autorun: fork");
+		else
+			spawn_pid_register(pid);
 
 		free(cmd->cmdline);
 		free(cmd);

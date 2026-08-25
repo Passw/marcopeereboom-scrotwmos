@@ -39,6 +39,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <poll.h>
+#include <time.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
@@ -82,7 +83,15 @@ static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
 /* I/O helpers (monitor side)                                         */
 /* ------------------------------------------------------------------ */
 
-/* Read exactly n bytes.  Returns 0 on success, -1 on error/short. */
+/* Set by the monitor's SIGTERM/SIGINT handler; see monitor_loop(). */
+static volatile sig_atomic_t	monitor_quit;
+
+/*
+ * Read exactly n bytes.  Returns 0 on success, -1 on error/short.
+ * A SIGTERM/SIGINT-interrupted read fails instead of retrying so a
+ * compositor wedged mid-message cannot park the monitor past its
+ * shutdown deadline — the caller's error path kills all sessions.
+ */
 static int
 readn(int fd, void *buf, size_t n)
 {
@@ -93,8 +102,11 @@ readn(int fd, void *buf, size_t n)
 	while (n > 0) {
 		nr = read(fd, p, n);
 		if (nr < 0) {
-			if (errno == EINTR)
+			if (errno == EINTR) {
+				if (monitor_quit)
+					return (-1);
 				continue;
+			}
 			return (-1);
 		}
 		if (nr == 0)
@@ -105,7 +117,12 @@ readn(int fd, void *buf, size_t n)
 	return (0);
 }
 
-/* Write exactly n bytes.  Returns 0 on success, -1 on error. */
+/*
+ * Write exactly n bytes.  Returns 0 on success, -1 on error.
+ * Fails on a quit-interrupted write for the same reason readn()
+ * does — a full socketpair must not park the monitor past its
+ * shutdown deadline.
+ */
 static int
 writen(int fd, const void *buf, size_t n)
 {
@@ -116,8 +133,11 @@ writen(int fd, const void *buf, size_t n)
 	while (n > 0) {
 		nw = write(fd, p, n);
 		if (nw < 0) {
-			if (errno == EINTR)
+			if (errno == EINTR) {
+				if (monitor_quit)
+					return (-1);
 				continue;
+			}
 			return (-1);
 		}
 		p += nw;
@@ -354,6 +374,27 @@ monitor_sigchld(int sig)
 	/* Just interrupt poll() — reap happens in the main loop. */
 }
 
+/*
+ * SIGTERM/SIGINT: request an orderly shutdown.  The handler only sets
+ * a flag (async-signal-safe); the loop forwards the signal to the
+ * compositor so teardown flows through the normal DESTROY requests.
+ */
+/* monitor_quit is declared above readn(), which checks it on EINTR. */
+
+/*
+ * Compositor child pid.  Cleared by reap_sessions() the moment the
+ * compositor is reaped so the quit path can never signal a recycled
+ * pid as root.
+ */
+static pid_t			monitor_child_pid = -1;
+
+static void
+monitor_sigterm(int sig)
+{
+	(void)sig;
+	monitor_quit = 1;
+}
+
 /* Reap dead session children, clean up their cgroups. */
 static void
 reap_sessions(void)
@@ -365,6 +406,8 @@ reap_sessions(void)
 		pid = waitpid(-1, &status, WNOHANG);
 		if (pid <= 0)
 			break;
+		if (pid == monitor_child_pid)
+			monitor_child_pid = -1;
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
@@ -694,14 +737,25 @@ monitor_close_fds(int ctl_fd)
  * Monitor loop — runs as root in the parent process.
  * Never returns.  Handles CREATE/DESTROY requests from the
  * compositor (child) and reaps session children on SIGCHLD.
+ *
+ * SIGTERM/SIGINT are forwarded to the compositor: its clean shutdown
+ * destroys sessions through normal DESTROY requests, and its EOF ends
+ * the loop.  If the compositor does not finish within a deadline, the
+ * monitor kills everything itself — killing the monitor must never
+ * leave root-owned session children behind that the user cannot
+ * signal.
  */
+#define MONITOR_QUIT_DEADLINE_MS	10000
+
 static void
-monitor_loop(int ctl_fd)
+monitor_loop(int ctl_fd, pid_t compositor_pid)
 {
 	struct sigaction	sa;
 	struct pollfd		pfd;
 	struct helper_cmd	cmd;
-	int			nfds;
+	struct timespec		ts;
+	long long		quit_deadline_ms, now_ms;
+	int			nfds, quit_forwarded;
 
 	/* Close unnecessary fds inherited from before fork. */
 	monitor_close_fds(ctl_fd);
@@ -717,7 +771,38 @@ monitor_loop(int ctl_fd)
 	sa.sa_handler = SIG_IGN;
 	(void)sigaction(SIGPIPE, &sa, NULL);
 
+	/* SIGTERM/SIGINT: orderly shutdown via the compositor. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = monitor_sigterm;
+	(void)sigaction(SIGTERM, &sa, NULL);
+	(void)sigaction(SIGINT, &sa, NULL);
+
+	monitor_child_pid = compositor_pid;
+	quit_forwarded = 0;
+	quit_deadline_ms = 0;
+
 	for (;;) {
+		if (monitor_quit) {
+			(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+			now_ms = (long long)ts.tv_sec * 1000 +
+			    ts.tv_nsec / 1000000;
+			if (!quit_forwarded) {
+				quit_forwarded = 1;
+				quit_deadline_ms = now_ms +
+				    MONITOR_QUIT_DEADLINE_MS;
+				if (monitor_child_pid > 0)
+					(void)kill(monitor_child_pid,
+					    SIGTERM);
+			} else if (now_ms >= quit_deadline_ms) {
+				warnx("monitor: compositor did not "
+				    "shut down, killing sessions");
+				if (monitor_child_pid > 0)
+					(void)kill(monitor_child_pid,
+					    SIGKILL);
+				break;
+			}
+		}
+
 		/*
 		 * Always try to reap — cheap (non-blocking waitpid)
 		 * and avoids the race where SIGCHLD arrives between
@@ -935,7 +1020,7 @@ privsep_init(void)
 		 * Never returns.
 		 */
 		(void)close(sv[0]);
-		monitor_loop(sv[1]);
+		monitor_loop(sv[1], pid);
 		/* NOTREACHED */
 		_exit(0);
 	}

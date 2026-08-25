@@ -28,12 +28,17 @@
  * Used by test_compositor_e2e.sh to check what the compositor
  * actually renders — log-based checks cannot catch a black screen.
  *
- * usage: ppm_region file.ppm x0 y0 x1 y1 [minpct [maxpct]]
+ * With -c RRGGBB the counted pixels are those matching the given
+ * color (±16 per channel) instead of non-black ones — used to tell
+ * differently colored windows apart in stacking tests.
+ *
+ * usage: ppm_region [-c RRGGBB] file.ppm x0 y0 x1 y1 [minpct [maxpct]]
  */
 
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 int
 main(int argc, char *argv[])
@@ -41,14 +46,32 @@ main(int argc, char *argv[])
 	FILE		*f;
 	char		 magic[8];
 	uint8_t		*rgb;
-	long		 nonblack, total;
+	long		 nonblack, total, want;
 	double		 minpct, maxpct, pct;
-	int		 w, h, maxval, x0, y0, x1, y1, x, y;
+	int		 w, h, maxval, x0, y0, x1, y1, x, y, ch, use_color;
+	uint8_t		 cr = 0, cg = 0, cb = 0;
+
+	use_color = 0;
+	while ((ch = getopt(argc, argv, "c:")) != -1) {
+		switch (ch) {
+		case 'c':
+			want = strtol(optarg, NULL, 16);
+			cr = (want >> 16) & 0xff;
+			cg = (want >> 8) & 0xff;
+			cb = want & 0xff;
+			use_color = 1;
+			break;
+		default:
+			return (2);
+		}
+	}
+	argc -= optind - 1;
+	argv += optind - 1;
 
 	if (argc < 6 || argc > 8) {
 		fprintf(stderr,
-		    "usage: %s file.ppm x0 y0 x1 y1 [minpct [maxpct]]\n",
-		    argv[0]);
+		    "usage: ppm_region [-c RRGGBB] file.ppm x0 y0 x1 y1 "
+		    "[minpct [maxpct]]\n");
 		return (2);
 	}
 	minpct = (argc >= 7) ? atof(argv[6]) : 50.0;
@@ -106,13 +129,19 @@ main(int argc, char *argv[])
 			const uint8_t	*p = rgb + ((size_t)y * w + x) * 3;
 
 			total++;
-			if (p[0] > 8 || p[1] > 8 || p[2] > 8)
+			if (use_color) {
+				if (abs(p[0] - cr) <= 16 &&
+				    abs(p[1] - cg) <= 16 &&
+				    abs(p[2] - cb) <= 16)
+					nonblack++;
+			} else if (p[0] > 8 || p[1] > 8 || p[2] > 8)
 				nonblack++;
 		}
 	}
 
-	printf("%dx%d region (%d,%d)-(%d,%d): %ld/%ld non-black (%.1f%%)\n",
+	printf("%dx%d region (%d,%d)-(%d,%d): %ld/%ld %s (%.1f%%)\n",
 	    w, h, x0, y0, x1, y1, nonblack, total,
+	    use_color ? "color-match" : "non-black",
 	    100.0 * nonblack / total);
 
 	/* Sample pixels down the region's center line. */
