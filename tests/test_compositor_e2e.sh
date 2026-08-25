@@ -599,6 +599,93 @@ else
 	fail "compositor did not exit within 5 seconds"
 fi
 
+# ── Test 12: manual regions (region = screen[N]:WxH+X+Y) ────────────
+#
+# Fresh compositor instance: one output carved into two side-by-side
+# regions.  A client tiles into region 1 and must be confined to the
+# left half; the empty right region stays black.
+
+echo ""
+echo "--- test 12: manual region split ---"
+
+if [ -z "$GRIM" ]; then
+	echo "  SKIP: no pixel capture available"
+else
+	RWORK=$(mktemp -d /tmp/swmreg.XXXXXX)
+	cat > "$RWORK/swm.conf" <<EOF
+bar_enabled		= 0
+wayland_output_width	= 2560
+wayland_output_height	= 1600
+region			= screen[1]:1280x1600+0+0
+region			= screen[1]:1280x1600+1280+0
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$RWORK" \
+	"$SWM_WL" -f "$RWORK/swm.conf" > "$RWORK/wm.log" 2>&1 &
+	RWM=$!
+
+	_i=0
+	RSOCK=""
+	while [ $_i -lt 50 ]; do
+		RSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$RWORK/wm.log" | head -1)
+		[ -n "$RSOCK" ] && [ -S "$RWORK/$RSOCK" ] && break
+		RSOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if [ -z "$RSOCK" ]; then
+		fail "region-split compositor did not start"
+	else
+		env -u DISPLAY \
+		WAYLAND_DISPLAY="$RSOCK" \
+		XDG_RUNTIME_DIR="$RWORK" \
+		"$TEST_CLIENT" -t region_test -d 20000 \
+		    > /dev/null 2>&1 &
+		RCLIENT=$!
+		sleep 2
+
+		env -u DISPLAY \
+		WAYLAND_DISPLAY="$RSOCK" \
+		XDG_RUNTIME_DIR="$RWORK" \
+		"$GRIM" -t ppm "$RWORK/shot.ppm" 2>>"$RWORK/wm.log" || true
+		env -u DISPLAY \
+		WAYLAND_DISPLAY="$RSOCK" \
+		XDG_RUNTIME_DIR="$RWORK" \
+		"$GRIM" -t png "$SHOTS/e2e_13_region_split.png" \
+		    2>>"$RWORK/wm.log" || true
+
+		_left=ok
+		_right=ok
+		"$PPM_REGION" "$RWORK/shot.ppm" 100 100 1180 1500 \
+		    > "$RWORK/l.txt" 2>&1 || _left=bad
+		"$PPM_REGION" "$RWORK/shot.ppm" 1380 100 2400 1500 1 \
+		    > "$RWORK/r.txt" 2>&1 && _right=bad
+
+		if [ "$_left" = ok ] && [ "$_right" = ok ]; then
+			pass "client confined to its region"
+		else
+			cat "$RWORK/l.txt" "$RWORK/r.txt" 2>/dev/null || true
+			fail "region split wrong (left=$_left right=$_right)"
+		fi
+
+		kill "$RCLIENT" 2>/dev/null || true
+		wait "$RCLIENT" 2>/dev/null || true
+	fi
+
+	kill "$RWM" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		kill -0 "$RWM" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	wait "$RWM" 2>/dev/null || true
+	rm -rf "$RWORK"
+fi
+
 # ── Summary ─────────────────────────────────────────────────────────
 
 echo ""

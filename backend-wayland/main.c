@@ -6058,6 +6058,29 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	/* Close layer surfaces bound to this output before teardown. */
 	layer_close_for_output(wlo->wlr_output);
 
+	/*
+	 * Detach extra manual regions carved from this output.  Their
+	 * workspaces keep their windows and become reachable again
+	 * when a region frees up — never orphan windows silently.
+	 */
+	{
+		struct swm_region	*r2, *rnxt;
+
+		TAILQ_FOREACH_SAFE(r2, &s->rl, entry, rnxt) {
+			if (WL_REGION(r2)->output != wlo->wlr_output ||
+			    r2 == &wlo->region->base)
+				continue;
+			if (r2->ws != NULL)
+				r2->ws->r = NULL;
+			if (s->r == r2)
+				s->r = NULL;
+			if (s->r_focus == r2)
+				s->r_focus = NULL;
+			TAILQ_REMOVE(&s->rl, r2, entry);
+			free(r2);
+		}
+	}
+
 	if (wlo->region == NULL) {
 		/* Output destroyed before region was assigned (no free ws). */
 		wl_list_remove(&wlo->link);
@@ -6179,6 +6202,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 static void
 new_output_handler(struct wl_listener *listener, void *data)
 {
+	static int			 output_seq;
 	struct wlr_output		*output = data;
 	struct wl_output		*wlo;
 	struct wlr_output_state		 state;
@@ -6188,10 +6212,14 @@ new_output_handler(struct wl_listener *listener, void *data)
 	struct swm_screen		*s = &wscr.base;
 	struct wl_region		*wr;
 	struct swm_region		*r;
+	const struct region_spec	*specs;
 	struct wlr_box			 box;
-	int				 w, h;
+	int				 w, h, i, nspecs, my_seq;
 	float				 oscale;
 	extern struct swm_layout	 layouts[];
+	extern int			 workspace_limit;
+
+	my_seq = output_seq++;
 
 	(void)listener;
 
@@ -6322,15 +6350,28 @@ new_output_handler(struct wl_listener *listener, void *data)
 	Y(r) = box.y;
 	WIDTH(r) = (uint32_t)w;
 	HEIGHT(r) = (uint32_t)h;
+
+	/*
+	 * Manual regions: region = screen[N]:WxH+X+Y carves this
+	 * output.  The first spec replaces the automatic full-output
+	 * region; the rest are created below once the output is up.
+	 */
+	nspecs = region_specs_for_screen(my_seq, &specs);
+	if (nspecs > 0 && specs[0].w <= (uint32_t)w &&
+	    specs[0].h <= (uint32_t)h) {
+		X(r) = box.x + (int)specs[0].x;
+		Y(r) = box.y + (int)specs[0].y;
+		WIDTH(r) = specs[0].w;
+		HEIGHT(r) = specs[0].h;
+	}
+
 	r->g_usable = r->g;
 	r->s = s;
 	r->has_bar = false;
 
 	/* Assign the next workspace to this region. */
 	{
-		extern int		workspace_limit;
 		struct swm_workspace	*free_ws = NULL;
-		int			 i;
 
 		if (next_ws_idx < workspace_limit) {
 			free_ws = get_workspace(s, next_ws_idx);
@@ -6378,6 +6419,41 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	wlo->region = wr;
 	wl_list_insert(outputs.prev, &wlo->link);
+
+	/* Additional manual regions carved from this output. */
+	for (i = 1; i < nspecs; i++) {
+		struct wl_region	*xr;
+		struct swm_region	*r2;
+		struct swm_workspace	*xws;
+
+		if (specs[i].w > (uint32_t)w || specs[i].h > (uint32_t)h)
+			continue;
+		if (next_ws_idx >= workspace_limit) {
+			warnx("region %d: no free workspace, skipping", i);
+			continue;
+		}
+		xws = get_workspace(s, next_ws_idx);
+		if (xws == NULL)
+			continue;
+		next_ws_idx++;
+
+		xr = calloc(1, sizeof(*xr));
+		if (xr == NULL)
+			err(1, "calloc region");
+		r2 = &xr->base;
+		xr->output = output;
+		X(r2) = box.x + (int)specs[i].x;
+		Y(r2) = box.y + (int)specs[i].y;
+		WIDTH(r2) = specs[i].w;
+		HEIGHT(r2) = specs[i].h;
+		r2->g_usable = r2->g;
+		r2->s = s;
+		r2->has_bar = false;
+		r2->ws = xws;
+		xws->r = r2;
+		xws->cur_layout = &layouts[SWM_V_STACK];
+		TAILQ_INSERT_TAIL(&s->rl, r2, entry);
+	}
 
 	wlr_output_create_global(output, wl_dpy);
 

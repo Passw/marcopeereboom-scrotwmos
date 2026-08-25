@@ -980,20 +980,73 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 	return (0);
 }
 
-/* --- Region stub --------------------------------------------------------- */
+/* --- Manual regions ------------------------------------------------------ */
 
 /*
- * Manual region configuration is not yet supported on the Wayland backend.
- * Regions are created automatically from wl_output events.
+ * region = screen[N]:WxH+X+Y — carve an output into tiling regions,
+ * spectrwm syntax.  screen[1] is the first output.  Specs are stored
+ * at config time and consumed when the output appears.  The optional
+ * spectrwm rotation suffix is X11 RandR-only and ignored with a
+ * warning.
  */
+static struct region_spec	region_specs[REGION_SPEC_MAX];
+static int			region_spec_count;
+
+int
+region_specs_for_screen(int screen, const struct region_spec **out)
+{
+	static struct region_spec	matches[REGION_SPEC_MAX];
+	int				i, n;
+
+	n = 0;
+	for (i = 0; i < region_spec_count; i++) {
+		if (region_specs[i].screen == screen)
+			matches[n++] = region_specs[i];
+	}
+	*out = matches;
+	return (n);
+}
+
 int
 setconfregion(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
-	(void)asop;
+	unsigned int	x, y, w, h;
+	int		sidx;
+	char		rot[9];
+
 	(void)selector;
-	(void)value;
 	(void)flags;
-	(void)emsg;
+
+	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
+		return (1);
+
+	if (sscanf(value, "screen[%d]:%ux%u+%u+%u,%8s",
+	    &sidx, &w, &h, &x, &y, rot) == 6) {
+		warnx("region: rotation '%s' is X11-only, ignored", rot);
+	} else if (sscanf(value, "screen[%d]:%ux%u+%u+%u",
+	    &sidx, &w, &h, &x, &y) != 5) {
+		ALLOCSTR(emsg, "invalid region spec: %s", value);
+		return (1);
+	}
+
+	if (sidx < 1 || w == 0 || h == 0) {
+		ALLOCSTR(emsg, "invalid region geometry: %s", value);
+		return (1);
+	}
+
+	if (region_spec_count >= REGION_SPEC_MAX) {
+		ALLOCSTR(emsg, "too many regions (max %d)",
+		    REGION_SPEC_MAX);
+		return (1);
+	}
+
+	region_specs[region_spec_count].screen = sidx - 1;
+	region_specs[region_spec_count].x = x;
+	region_specs[region_spec_count].y = y;
+	region_specs[region_spec_count].w = w;
+	region_specs[region_spec_count].h = h;
+	region_spec_count++;
+
 	return (0);
 }

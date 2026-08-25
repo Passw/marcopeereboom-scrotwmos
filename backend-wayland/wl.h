@@ -307,6 +307,14 @@ extern uint32_t	cancel_key;
 void		run_deferred_autoruns(void);
 int		spawn_ws_token(int, char *, size_t);
 
+/* Manual region specs (region = screen[N]:WxH+X+Y). */
+#define REGION_SPEC_MAX	16
+struct region_spec {
+	int		screen;		/* 0-based output index */
+	uint32_t	x, y, w, h;
+};
+int		region_specs_for_screen(int, const struct region_spec **);
+
 /*
  * Client-requested window state changes (F11 fullscreen etc.).
  * Shared by foreign-toplevel requests and session surface requests.
