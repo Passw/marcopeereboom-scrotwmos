@@ -2792,6 +2792,92 @@ test_client_fullscreen_request(void)
 }
 
 /*
+ * A client opens a transient dialog (xdg_toplevel.set_parent, like a
+ * file chooser).  SURFACE_CREATE for the dialog must carry the
+ * parent's surface id so the compositor floats it.
+ */
+static void
+test_transient_dialog(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	uint64_t	main_id, dlg_parent;
+	int		rv, flags, i, ncreates;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	(void)snprintf(cmd, sizeof(cmd), "exec %s -C -t dlg_test -d 3000",
+	    client_path);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	main_id = 0;
+	dlg_parent = 0;
+	ncreates = 0;
+	for (i = 0; i < 40 && ncreates < 2; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type != BUS_MSG_SURFACE_CREATE)
+			continue;
+		ncreates++;
+		printf("    SURFACE_CREATE: id=%llu parent=%llu\n",
+		    (unsigned long long)msg.u.surface_create.surface_id,
+		    (unsigned long long)msg.u.surface_create.parent_id);
+		if (ncreates == 1)
+			main_id = msg.u.surface_create.surface_id;
+		else
+			dlg_parent = msg.u.surface_create.parent_id;
+	}
+
+	ASSERT(ncreates == 2, "two SURFACE_CREATEs (window + dialog)");
+	ASSERT(main_id > 0, "main surface id");
+	ASSERT(dlg_parent == main_id, "dialog carries parent id");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  transient_dialog\n");
+	pass_count++;
+}
+
+/*
  * Two tiled clients; the second one exits.  Its region of the frame
  * must go black — not keep the dead window's last pixels.
  *
@@ -3414,6 +3500,7 @@ main(void)
 	test_configure_offset_resize();
 	test_hidden_surface();
 	test_client_fullscreen_request();
+	test_transient_dialog();
 	test_close_clears_frame();
 	test_spawn_gvim();
 	test_spawn_foot();

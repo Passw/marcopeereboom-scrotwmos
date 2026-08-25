@@ -547,6 +547,25 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		}
 	} else {
 		win_apply_quirks(&ww->w);
+		ww->w.main = &ww->w;
+
+		/*
+		 * Transient parent: link to the parent bus window so
+		 * the engine floats the dialog (win_transient) at its
+		 * natural size, exactly like native toplevels.
+		 */
+		if (msg->u.surface_create.parent_id != 0) {
+			struct wl_win	*pw;
+
+			pw = bus_surface_find(bs,
+			    msg->u.surface_create.parent_id);
+			if (pw != NULL) {
+				ww->w.parent = &pw->w;
+				ww->w.main = pw->w.main != NULL ?
+				    pw->w.main : &pw->w;
+			}
+		}
+
 		bus_surface_insert(s, ws, ww);
 		bs->surface_count++;
 		border_create(ww);

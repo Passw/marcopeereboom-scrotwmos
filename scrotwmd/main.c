@@ -312,6 +312,23 @@ send_surface_create(struct swd_surface *ss)
 	msg.u.surface_create.format = BUS_FMT_ARGB8888;
 	msg.u.surface_create.ws_hint = ss->ws_hint;
 
+	/*
+	 * Transient parent: dialogs float on the compositor side, so
+	 * it needs the relationship (spectrwm's WM_TRANSIENT_FOR).
+	 */
+	if (ss->type == SWD_SURFACE_XDG && ss->toplevel->parent != NULL) {
+		struct swd_surface	*ps;
+
+		wl_list_for_each(ps, &surfaces, link) {
+			if (ps->type == SWD_SURFACE_XDG &&
+			    ps->toplevel == ss->toplevel->parent) {
+				msg.u.surface_create.parent_id =
+				    ps->surface_id;
+				break;
+			}
+		}
+	}
+
 	if (ss->type == SWD_SURFACE_LAYER)
 		msg.u.surface_create.flags |= BUS_CREATE_OVERLAY;
 

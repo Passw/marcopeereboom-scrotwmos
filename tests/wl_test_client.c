@@ -83,6 +83,7 @@ static bool			 layer_mode;
 static bool			 activation_mode;
 static bool			 activation_token_received;
 static bool			 fullscreen_mode;
+static bool			 dialog_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
 
@@ -268,6 +269,8 @@ static const struct xdg_toplevel_listener toplevel_listener = {
 	.wm_capabilities = xdg_toplevel_wm_capabilities,
 };
 
+static void	create_dialog(void);
+
 static void
 xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
     uint32_t serial)
@@ -292,8 +295,62 @@ xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
 			configured = true;
 			printf("MAPPED\n");
 			fflush(stdout);
+
+			/*
+			 * Open the transient dialog only once the main
+			 * window is mapped — wlroots drops a parent
+			 * that is not mapped yet, and real file
+			 * choosers open from a mapped window anyway.
+			 */
+			if (dialog_mode)
+				create_dialog();
 		}
 	}
+}
+
+/* --- Child dialog (transient toplevel, -C mode) -------------------------- */
+
+static struct wl_surface	*dlg_surface;
+static struct xdg_surface	*dlg_xdg_surface;
+static struct xdg_toplevel	*dlg_toplevel;
+
+static void
+dlg_surface_configure(void *data, struct xdg_surface *xdg_surf,
+    uint32_t serial)
+{
+	struct wl_buffer	*buffer;
+
+	(void)data;
+	xdg_surface_ack_configure(xdg_surf, serial);
+
+	buffer = create_buffer(160, 120);
+	if (buffer != NULL) {
+		wl_surface_attach(dlg_surface, buffer, 0, 0);
+		wl_surface_damage_buffer(dlg_surface, 0, 0, 160, 120);
+		wl_surface_commit(dlg_surface);
+	}
+}
+
+static const struct xdg_surface_listener dlg_surface_listener = {
+	.configure = dlg_surface_configure,
+};
+
+/*
+ * Create a transient dialog parented to the main toplevel, the way
+ * an application file chooser is: xdg_toplevel.set_parent.
+ */
+static void
+create_dialog(void)
+{
+	dlg_surface = wl_compositor_create_surface(compositor);
+	dlg_xdg_surface = xdg_wm_base_get_xdg_surface(xdg_wm_base,
+	    dlg_surface);
+	xdg_surface_add_listener(dlg_xdg_surface, &dlg_surface_listener,
+	    NULL);
+	dlg_toplevel = xdg_surface_get_toplevel(dlg_xdg_surface);
+	xdg_toplevel_set_parent(dlg_toplevel, xdg_toplevel);
+	xdg_toplevel_set_title(dlg_toplevel, "dialog");
+	wl_surface_commit(dlg_surface);
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {
@@ -513,10 +570,13 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "aFlt:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "aCFlt:d:")) != -1) {
 		switch (ch) {
 		case 'a':
 			activation_mode = true;
+			break;
+		case 'C':
+			dialog_mode = true;
 			break;
 		case 'F':
 			fullscreen_mode = true;
@@ -626,6 +686,7 @@ main(int argc, char **argv)
 	/* Request fullscreen like F11 in a real application. */
 	if (fullscreen_mode && xdg_toplevel != NULL)
 		xdg_toplevel_set_fullscreen(xdg_toplevel, NULL);
+
 
 	/*
 	 * Hand a launcher-provided activation token back, like real

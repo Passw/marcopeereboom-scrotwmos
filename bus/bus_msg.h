@@ -152,6 +152,7 @@ struct bus_surface_create {
 	uint64_t	format;		/* BUS_FMT_* */
 	uint64_t	flags;		/* BUS_CREATE_* */
 	uint64_t	ws_hint;	/* 0 = none, else workspace idx + 1 */
+	uint64_t	parent_id;	/* transient parent, 0 = none */
 };
 
 /* BUS_MSG_SURFACE_DAMAGE */
