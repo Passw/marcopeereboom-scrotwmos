@@ -2668,6 +2668,197 @@ test_spawn_gvim(void)
 }
 
 /*
+ * Two tiled clients; the second one exits.  Its region of the frame
+ * must go black — not keep the dead window's last pixels.
+ *
+ * Regression: with direct scan-out enabled, a single remaining window
+ * makes the scene hand over the client's own buffer instead of a
+ * composited frame, so the vacated region is never repainted (stale
+ * scrollbar columns after gvim :q).
+ */
+static void
+test_close_clears_frame(void)
+{
+	struct bus_msg	msg;
+	uint64_t	id1, id2, fw, fh, fstride;
+	int		rv, got, i, flags;
+
+	id1 = id2 = 0;
+	fw = fh = fstride = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Client 1, tiled left half. */
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client 1");
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id1 = msg.u.surface_create.surface_id;
+			got = 1;
+		}
+	}
+	ASSERT(id1 > 0, "client 1 SURFACE_CREATE");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id1;
+	msg.u.surface_configure.x = 0;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 960;
+	msg.u.surface_configure.height = 1051;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure client 1");
+
+	/* Client 2, tiled right half. */
+	client2_pid = launch_client();
+	ASSERT(client2_pid > 0, "launch client 2");
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id2 = msg.u.surface_create.surface_id;
+			got = 1;
+		}
+	}
+	ASSERT(id2 > 0, "client 2 SURFACE_CREATE");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id2;
+	msg.u.surface_configure.x = 960;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 960;
+	msg.u.surface_configure.height = 1051;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure client 2");
+
+	/*
+	 * Drain frames until both tiles show the client color — the
+	 * clients need a beat to ack the configure and redraw.
+	 */
+	got = 0;
+	for (i = 0; i < 100 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
+			continue;
+		fw = msg.u.frame_damage.width;
+		fh = msg.u.frame_damage.height;
+		fstride = msg.u.frame_damage.stride;
+		if (fw >= 1920 && fh >= 1080) {
+			const uint32_t	*px = (const uint32_t *)shm_base;
+			size_t		 rw = fstride / 4;
+
+			if (px[500 * rw + 400] == 0xff003366 &&
+			    px[500 * rw + 1400] == 0xff003366)
+				got = 1;
+		}
+	}
+	ASSERT(got, "both tiles show client pixels");
+
+	/* Client 2 exits — like typing :q. */
+	(void)kill(client2_pid, SIGTERM);
+	(void)waitpid(client2_pid, NULL, 0);
+	client2_pid = -1;
+
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY)
+			got = 1;
+	}
+	ASSERT(got, "SURFACE_DESTROY for client 2");
+
+	/* At least one frame after the destroy. */
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE) {
+			fw = msg.u.frame_damage.width;
+			fh = msg.u.frame_damage.height;
+			fstride = msg.u.frame_damage.stride;
+			got = 1;
+		}
+	}
+	ASSERT(got, "frame after destroy");
+
+	/*
+	 * Client 2's whole former tile must be black now; client 1's
+	 * tile keeps its pixels.
+	 */
+	{
+		const uint32_t	*px = (const uint32_t *)shm_base;
+		size_t		 rw = fstride / 4;
+		int		 stale, x, y;
+
+		stale = 0;
+		for (y = 40; y < 1070 && y < (int)fh; y += 100) {
+			for (x = 970; x < 1910 && x < (int)fw; x += 100) {
+				if ((px[(size_t)y * rw + x] &
+				    0x00FFFFFF) != 0)
+					stale++;
+			}
+		}
+		printf("    stale pixels in vacated tile: %d\n", stale);
+		ASSERT(stale == 0, "vacated tile is black");
+		ASSERT(px[500 * rw + 400] == 0xff003366,
+		    "surviving tile keeps pixels");
+	}
+
+	/* Cleanup. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  close_clears_frame\n");
+	pass_count++;
+}
+
+/*
  * Configure with offset — verify the headless output resize accounts
  * for position + dimensions, not just dimensions.
  *
@@ -3098,6 +3289,7 @@ main(void)
 	test_xdg_activation();
 	test_configure_offset_resize();
 	test_hidden_surface();
+	test_close_clears_frame();
 	test_spawn_gvim();
 	test_spawn_foot();
 	test_spawn_firefox();

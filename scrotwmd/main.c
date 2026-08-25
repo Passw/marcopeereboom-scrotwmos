@@ -1638,17 +1638,17 @@ bus_readable(int fd, uint32_t mask, void *data)
  * Read the composited output buffer and ship it to the compositor:
  * copy the pixels into the SHM region and send FRAME_DAMAGE.
  *
- * wlroots 0.20 renders only damaged regions into a partial buffer —
- * its dimensions may be smaller than the output, with buffer_dst_box
- * giving its position.  Partial frames accumulate into the persistent
- * SHM buffer; the message always carries full output dimensions.
+ * Direct scan-out is locked off on the output, so the scene always
+ * renders into a full-resolution swapchain buffer — the buffer
+ * dimensions match the output every frame.  A mismatch means the
+ * lock is broken; drop the frame loudly rather than ship garbage.
  */
 static void
 frame_readback(struct wlr_output_state *state)
 {
 	void		*buf_data;
-	uint32_t	 fmt, w, h, buf_w, buf_h, dst_x, dst_y;
-	size_t		 stride, frame_bytes, out_stride;
+	uint32_t	 fmt, w, h, row;
+	size_t		 stride, out_stride;
 
 	if (!wlr_buffer_begin_data_ptr_access(state->buffer,
 	    WLR_BUFFER_DATA_PTR_ACCESS_READ, &buf_data, &fmt, &stride)) {
@@ -1681,48 +1681,31 @@ frame_readback(struct wlr_output_state *state)
 
 	w = (uint32_t)headless_output->width;
 	h = (uint32_t)headless_output->height;
-	buf_w = (uint32_t)state->buffer->width;
-	buf_h = (uint32_t)state->buffer->height;
 	out_stride = (size_t)w * 4;
 
-	/*
-	 * Full-output buffer: single memcpy.
-	 * Partial-damage buffer: copy row by row at dst_box offset
-	 * into the persistent SHM frame.
-	 */
-	if (buf_w == w && buf_h == h && stride == out_stride) {
-		frame_bytes = stride * h;
-		if (frame_bytes <= shm_size) {
-			memcpy(shm_base, buf_data, frame_bytes);
-			send_frame_damage(w, h, (uint32_t)stride);
-		}
-	} else if (out_stride * h <= shm_size) {
-		dst_x = (uint32_t)state->buffer_dst_box.x;
-		dst_y = (uint32_t)state->buffer_dst_box.y;
-
-		if (dst_x + buf_w <= w && dst_y + buf_h <= h) {
-			uint32_t	row;
-			uint8_t		*dst;
-			const uint8_t	*src;
-			size_t		 copy_w;
-
-			dst = (uint8_t *)shm_base;
-			src = (const uint8_t *)buf_data;
-			copy_w = (size_t)buf_w * 4;
-			if (copy_w > stride)
-				copy_w = stride;
-
-			for (row = 0; row < buf_h; row++) {
-				memcpy(dst + (dst_y + row) * out_stride +
-				    dst_x * 4, src + row * stride, copy_w);
-			}
-		}
-
-		send_frame_damage(w, h, (uint32_t)out_stride);
-	} else {
+	if ((uint32_t)state->buffer->width != w ||
+	    (uint32_t)state->buffer->height != h ||
+	    stride < out_stride) {
+		wlr_log(WLR_ERROR, "buffer %dx%d stride %zu does not match "
+		    "output %ux%u — frame not sent (scan-out leak?)",
+		    state->buffer->width, state->buffer->height, stride,
+		    w, h);
+	} else if (out_stride * h > shm_size) {
 		wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) exceeds "
 		    "shm region (%llu bytes)",
 		    w, h, out_stride * h, (unsigned long long)shm_size);
+	} else {
+		if (stride == out_stride) {
+			memcpy(shm_base, buf_data, out_stride * h);
+		} else {
+			/* Padded renderer stride: copy row by row. */
+			for (row = 0; row < h; row++) {
+				memcpy((uint8_t *)shm_base + row * out_stride,
+				    (const uint8_t *)buf_data + row * stride,
+				    out_stride);
+			}
+		}
+		send_frame_damage(w, h, (uint32_t)out_stride);
 	}
 
 	wlr_buffer_end_data_ptr_access(state->buffer);
@@ -1793,6 +1776,15 @@ new_output_handler(struct wl_listener *listener, void *data)
 	struct wlr_output_layout_output	*lo;
 
 	wlr_output_init_render(output, wl_allocator, wl_renderer);
+
+	/*
+	 * Every frame is read back into SHM — a permanent screen
+	 * capture.  Lock out direct scan-out: with a single window the
+	 * scene would otherwise hand us the client's own buffer at its
+	 * position instead of a composited frame, and regions outside
+	 * it (dead windows, background) would never be repainted.
+	 */
+	wlr_output_lock_attach_render(output, true);
 
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
