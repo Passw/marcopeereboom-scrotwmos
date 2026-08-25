@@ -5937,6 +5937,9 @@ update_output_config(void)
 	struct wl_output			*wlo;
 	struct wlr_box				 box;
 
+	/* Sessions mirror the screen size on every output change. */
+	session_bus_output_size_changed();
+
 	if (output_mgr == NULL)
 		return;
 

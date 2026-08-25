@@ -352,6 +352,16 @@ else
 	fail "no first-frame log — frame path silent"
 fi
 
+# The session's headless output must be resized to the compositor's
+# real screen size by OUTPUT_SIZE at session launch — before any
+# surface exists — so clients never see the built-in default screen.
+if grep -q 'headless output resized to 2560x1600' "$LOG"; then
+	pass "session output matches compositor screen (2560x1600)"
+else
+	grep 'headless output' "$LOG" | head -3 | sed 's/^/    /'
+	fail "session output never took the compositor's screen size"
+fi
+
 # ── Test 8: shutdown ────────────────────────────────────────────────────────
 
 echo ""

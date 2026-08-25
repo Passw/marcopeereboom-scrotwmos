@@ -729,6 +729,35 @@ test_validate_surface_request(void)
 }
 
 static void
+test_validate_output_size(void)
+{
+	struct bus_output_size	os;
+
+	os.width = 2560;
+	os.height = 1600;
+	CHECK(bus_msg_validate_output_size(&os) == 0,
+	    "validate_output_size good");
+
+	os.width = 0;
+	CHECK(bus_msg_validate_output_size(&os) == -1,
+	    "validate_output_size zero width");
+	os.width = BUS_SURFACE_MAX_DIM + 1;
+	CHECK(bus_msg_validate_output_size(&os) == -1,
+	    "validate_output_size oversized width");
+	os.width = 2560;
+
+	os.height = 0;
+	CHECK(bus_msg_validate_output_size(&os) == -1,
+	    "validate_output_size zero height");
+	os.height = BUS_SURFACE_MAX_DIM + 1;
+	CHECK(bus_msg_validate_output_size(&os) == -1,
+	    "validate_output_size oversized height");
+
+	CHECK(bus_msg_validate_output_size(NULL) == -1,
+	    "validate_output_size NULL");
+}
+
+static void
 test_validate_shm_create(void)
 {
 	struct bus_shm_create	sc;
@@ -790,6 +819,7 @@ main(void)
 	test_validate_surface_create();
 	test_validate_surface_meta();
 	test_validate_surface_request();
+	test_validate_output_size();
 	test_validate_shm_create();
 	test_validate_buf_range();
 

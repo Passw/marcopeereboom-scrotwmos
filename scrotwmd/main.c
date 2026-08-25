@@ -1208,8 +1208,11 @@ bus_handle_scroll(struct bus_msg *msg)
 }
 
 /*
- * Grow the headless output to at least need_w x need_h so a surface
- * tiled at that extent renders without clipping.  Never shrinks.
+ * Set the headless output to exactly ow x oh.  The primary caller is
+ * OUTPUT_SIZE from the compositor (the real screen size, sent at
+ * launch and on output changes); headless_output_grow() routes here
+ * for surface configures that exceed the current output as a
+ * fallback.
  *
  * Clamps to what fits in the SHM region: the frame readback path
  * copies stride*height bytes, and an output larger than SHM would
@@ -1220,26 +1223,20 @@ bus_handle_scroll(struct bus_msg *msg)
  * size fits.
  */
 static int
-headless_output_grow(int need_w, int need_h)
+headless_output_set(int ow, int oh)
 {
 	struct wlr_output_state	 ostate;
 	uint64_t		 frame_bytes;
-	int			 ow, oh;
 
-	if (headless_output == NULL ||
-	    (headless_output->width >= need_w &&
-	     headless_output->height >= need_h))
+	if (headless_output == NULL)
+		return (-1);
+	if (headless_output->width == ow && headless_output->height == oh)
 		return (0);
-
-	ow = need_w > headless_output->width ?
-	    need_w : headless_output->width;
-	oh = need_h > headless_output->height ?
-	    need_h : headless_output->height;
 
 	/* Reject if the resulting frame would exceed SHM. */
 	frame_bytes = (uint64_t)ow * (uint64_t)oh * 4;
 	if (frame_bytes > shm_size) {
-		wlr_log(WLR_ERROR, "grow %dx%d exceeds shm region "
+		wlr_log(WLR_ERROR, "resize %dx%d exceeds shm region "
 		    "(%llu bytes), clamping",
 		    ow, oh, (unsigned long long)shm_size);
 		/* Clamp to the largest output that fits. */
@@ -1262,6 +1259,47 @@ headless_output_grow(int need_w, int need_h)
 	wlr_log(WLR_INFO, "headless output resized to %dx%d", ow, oh);
 
 	return (0);
+}
+
+static int
+headless_output_grow(int need_w, int need_h)
+{
+	int	ow, oh;
+
+	if (headless_output == NULL ||
+	    (headless_output->width >= need_w &&
+	     headless_output->height >= need_h))
+		return (0);
+
+	ow = need_w > headless_output->width ?
+	    need_w : headless_output->width;
+	oh = need_h > headless_output->height ?
+	    need_h : headless_output->height;
+
+	return (headless_output_set(ow, oh));
+}
+
+/*
+ * OUTPUT_SIZE: the compositor's real screen size.  Resize the
+ * headless output to exactly that so clients see the true screen
+ * from the moment they bind wl_output — Firefox and friends cache
+ * screen metrics at connect time and lay out for whatever they
+ * first saw.  headless_output_set() clamps to the SHM region.
+ */
+static void
+bus_handle_output_size(struct bus_msg *msg)
+{
+	int	w, h;
+
+	if (bus_msg_validate_output_size(&msg->u.output_size) != 0) {
+		wlr_log(WLR_ERROR, "OUTPUT_SIZE: invalid payload");
+		return;
+	}
+
+	w = (int)msg->u.output_size.width;
+	h = (int)msg->u.output_size.height;
+
+	(void)headless_output_set(w, h);
 }
 
 static void
@@ -1871,6 +1909,9 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_SURFACE_CONFIGURE:
 		bus_handle_configure(msg);
+		break;
+	case BUS_MSG_OUTPUT_SIZE:
+		bus_handle_output_size(msg);
 		break;
 	case BUS_MSG_SURFACE_CLOSE:
 		bus_handle_close(msg);

@@ -63,6 +63,15 @@
 /* Session forwards a client state request (F11 fullscreen etc.). */
 #define BUS_MSG_SURFACE_REQUEST	0x0108
 
+/*
+ * Compositor tells the session its output size.  Sent at session
+ * launch and whenever the compositor's output layout changes, so the
+ * session's headless output always advertises the real screen size —
+ * clients like Firefox cache wl_output metrics at connect time and
+ * lay out for whatever screen they first saw.
+ */
+#define BUS_MSG_OUTPUT_SIZE	0x0109
+
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
 #define BUS_MSG_POINTER		0x0201
@@ -236,6 +245,12 @@ struct bus_frame_damage {
 	uint64_t	stride;		/* bytes per row */
 };
 
+/* BUS_MSG_OUTPUT_SIZE — compositor output size for the session */
+struct bus_output_size {
+	uint64_t	width;
+	uint64_t	height;
+};
+
 /* BUS_MSG_KEY */
 struct bus_key {
 	uint64_t	surface_id;
@@ -327,6 +342,7 @@ struct bus_msg {
 		struct bus_surface_destroy	surface_destroy;
 		struct bus_surface_close	surface_close;
 		struct bus_frame_damage		frame_damage;
+		struct bus_output_size		output_size;
 		struct bus_key			key;
 		struct bus_pointer		pointer;
 		struct bus_enter_leave		enter_leave;
@@ -426,6 +442,13 @@ int		bus_msg_validate_surface_meta(
  */
 int		bus_msg_validate_surface_request(
 		    const struct bus_surface_request *sr);
+
+/*
+ * Validate an OUTPUT_SIZE payload.  Both dimensions must be in
+ * 1..BUS_SURFACE_MAX_DIM.  Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_output_size(
+		    const struct bus_output_size *os);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

@@ -1340,6 +1340,53 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 	return (rv);
 }
 
+/*
+ * Tell one session the compositor's screen size — the extent covering
+ * every region — so its headless output advertises the real screen
+ * instead of a built-in default.  Clients cache wl_output metrics at
+ * connect time (Firefox lays out for the first screen it sees), so
+ * this must arrive before any client connects, and again whenever
+ * outputs change.
+ */
+static void
+bus_session_send_output_size(struct bus_session *bs)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r;
+	struct bus_msg		 msg;
+	int			 w = 0, h = 0;
+
+	TAILQ_FOREACH(r, &s->rl, entry) {
+		if (X(r) + (int)WIDTH(r) > w)
+			w = X(r) + (int)WIDTH(r);
+		if (Y(r) + (int)HEIGHT(r) > h)
+			h = Y(r) + (int)HEIGHT(r);
+	}
+	if (w <= 0 || h <= 0)
+		return;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
+	msg.hdr.len = sizeof(msg.u.output_size);
+	msg.u.output_size.width = (uint64_t)w;
+	msg.u.output_size.height = (uint64_t)h;
+	if (bus_conn_send(&bs->conn, &msg) != 0)
+		warnx("session %s: send_output_size failed", bs->name);
+}
+
+/*
+ * Broadcast the current screen size to every session; called from
+ * the output-configuration paths in main.c.
+ */
+void
+session_bus_output_size_changed(void)
+{
+	struct bus_session	*bs;
+
+	wl_list_for_each(bs, &bus_sessions, link)
+		bus_session_send_output_size(bs);
+}
+
 /* --- session lifecycle --------------------------------------------------- */
 
 static void
@@ -1518,6 +1565,12 @@ session_bus_launch(struct swm_session *ss)
 
 	wl_list_insert(&bus_sessions, &bs->link);
 	session_count++;
+
+	/*
+	 * Real screen size, before any SPAWN can put a client on the
+	 * session's display.
+	 */
+	bus_session_send_output_size(bs);
 
 	warnx("session %s: launched (pid %d, bus fd %d)",
 	    ss->name, (int)bs->pid, bs->bus_fd);
