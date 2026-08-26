@@ -39,6 +39,21 @@ static xcb_window_t	 main_win;
 static xcb_window_t	 dlg_win;
 static bool		 dialog_mode;
 static bool		 dialog_mapped;
+static bool		 steal_focus;
+static bool		 globally_active;
+static bool		 late_transient;
+static xcb_atom_t	 a_protocols;
+static xcb_atom_t	 a_take_focus;
+
+static const char *
+win_name(xcb_window_t w)
+{
+	if (w == main_win)
+		return ("main");
+	if (w == dlg_win)
+		return ("dialog");
+	return ("other");
+}
 static uint32_t		 fill_color = 0x003366;
 static const char	*win_title = "x11_test";
 static int		 duration_ms = 2000;
@@ -61,7 +76,8 @@ create_win(int w, int h, const char *title, xcb_window_t transient_for)
 	win = xcb_generate_id(conn);
 	values[0] = fill_color;
 	values[1] = XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-	    XCB_EVENT_MASK_EXPOSURE;
+	    XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_FOCUS_CHANGE |
+	    XCB_EVENT_MASK_KEY_PRESS;
 	xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, screen->root,
 	    0, 0, (uint16_t)w, (uint16_t)h, 0,
 	    XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
@@ -79,6 +95,22 @@ create_win(int w, int h, const char *title, xcb_window_t transient_for)
 		    XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1,
 		    &transient_for);
 
+	if (globally_active) {
+		/*
+		 * Firefox-style Globally Active input model: input
+		 * hint False + WM_TAKE_FOCUS.  The WM never sets
+		 * focus on us directly — it sends WM_TAKE_FOCUS and
+		 * we call SetInputFocus ourselves with the message's
+		 * timestamp (ICCCM 4.1.7).
+		 */
+		uint32_t	hints[9] = { 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+		    XCB_ATOM_WM_HINTS, XCB_ATOM_WM_HINTS, 32, 9, hints);
+		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
+		    a_protocols, XCB_ATOM_ATOM, 32, 1, &a_take_focus);
+	}
+
 	xcb_map_window(conn, win);
 	return (win);
 }
@@ -90,10 +122,19 @@ main(int argc, char **argv)
 	long			 deadline;
 	int			 ch, screen_num;
 
-	while ((ch = getopt(argc, argv, "Cc:t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "CSGLc:t:d:")) != -1) {
 		switch (ch) {
 		case 'C':
 			dialog_mode = true;
+			break;
+		case 'S':
+			steal_focus = true;
+			break;
+		case 'G':
+			globally_active = true;
+			break;
+		case 'L':
+			late_transient = true;
 			break;
 		case 'c':
 			fill_color = (uint32_t)strtoul(optarg, NULL, 16) &
@@ -119,6 +160,19 @@ main(int argc, char **argv)
 	}
 	screen = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
 
+	{
+		xcb_intern_atom_reply_t	*r;
+
+		r = xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0,
+		    sizeof("WM_PROTOCOLS") - 1, "WM_PROTOCOLS"), NULL);
+		a_protocols = r ? r->atom : XCB_ATOM_NONE;
+		free(r);
+		r = xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0,
+		    sizeof("WM_TAKE_FOCUS") - 1, "WM_TAKE_FOCUS"), NULL);
+		a_take_focus = r ? r->atom : XCB_ATOM_NONE;
+		free(r);
+	}
+
 	main_win = create_win(640, 480, win_title, XCB_WINDOW_NONE);
 	xcb_flush(conn);
 
@@ -136,13 +190,89 @@ main(int argc, char **argv)
 					if (dialog_mode && !dialog_mapped) {
 						dialog_mapped = true;
 						dlg_win = create_win(160, 120,
-						    "dialog", main_win);
+						    "dialog", late_transient ?
+						    XCB_WINDOW_NONE : main_win);
 						xcb_flush(conn);
 					}
 				} else if (dialog_mode &&
 				    mn->window == dlg_win) {
 					printf("DIALOG_MAPPED\n");
 					fflush(stdout);
+					if (late_transient) {
+						/*
+						 * GTK sometimes sets the
+						 * transient hint only after
+						 * mapping the dialog.
+						 */
+						xcb_change_property(conn,
+						    XCB_PROP_MODE_REPLACE,
+						    dlg_win,
+						    XCB_ATOM_WM_TRANSIENT_FOR,
+						    XCB_ATOM_WINDOW, 32, 1,
+						    &main_win);
+						xcb_flush(conn);
+						printf("LATE_TRANSIENT\n");
+						fflush(stdout);
+					}
+					if (steal_focus) {
+						/*
+						 * Firefox/GTK-style focus
+						 * juggling: the client sets
+						 * input focus onto the MAIN
+						 * window right after its
+						 * dialog maps.
+						 */
+						xcb_set_input_focus(conn,
+						    XCB_INPUT_FOCUS_PARENT,
+						    main_win,
+						    XCB_CURRENT_TIME);
+						xcb_flush(conn);
+						printf("STOLE_FOCUS main\n");
+						fflush(stdout);
+					}
+				}
+				break;
+			}
+			case XCB_FOCUS_IN: {
+				xcb_focus_in_event_t *fe =
+				    (xcb_focus_in_event_t *)ev;
+
+				printf("FOCUS_IN %s\n", win_name(fe->event));
+				fflush(stdout);
+				break;
+			}
+			case XCB_FOCUS_OUT: {
+				xcb_focus_out_event_t *fe =
+				    (xcb_focus_out_event_t *)ev;
+
+				printf("FOCUS_OUT %s\n", win_name(fe->event));
+				fflush(stdout);
+				break;
+			}
+			case XCB_KEY_PRESS: {
+				xcb_key_press_event_t *ke =
+				    (xcb_key_press_event_t *)ev;
+
+				printf("KEY %s code=%u\n",
+				    win_name(ke->event), ke->detail);
+				fflush(stdout);
+				break;
+			}
+			case XCB_CLIENT_MESSAGE: {
+				xcb_client_message_event_t *cm =
+				    (xcb_client_message_event_t *)ev;
+
+				if (cm->type == a_protocols &&
+				    cm->data.data32[0] == a_take_focus) {
+					printf("TAKE_FOCUS %s time=%u\n",
+					    win_name(cm->window),
+					    cm->data.data32[1]);
+					fflush(stdout);
+					xcb_set_input_focus(conn,
+					    XCB_INPUT_FOCUS_PARENT,
+					    cm->window,
+					    cm->data.data32[1]);
+					xcb_flush(conn);
 				}
 				break;
 			}

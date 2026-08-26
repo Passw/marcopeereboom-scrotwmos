@@ -313,11 +313,19 @@ void
 set_input_focus(xcb_window_t winid, bool force)
 {
 	if (force) {
+		/*
+		 * CurrentTime, matching spectrwm: a force assertion
+		 * must always win.  Stamping the stale event_time here
+		 * made the server silently discard region/fallback
+		 * focus whenever a client had focused with a newer
+		 * timestamp — X focus then lingered on the client's
+		 * choice (Firefox's main window) while the WM believed
+		 * otherwise.
+		 */
 		DNPRINTF(SWM_D_FOCUS, "SetInputFocus: %#x, revert-to: "
-		    "PointerRoot, time: %#x (force)\n", winid,
-		    (unsigned)(event_time ? event_time : XCB_CURRENT_TIME));
+		    "PointerRoot, time: CurrentTime (force)\n", winid);
 		xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT, winid,
-		    event_time ? event_time : XCB_CURRENT_TIME);
+		    XCB_CURRENT_TIME);
 	} else {
 		DNPRINTF(SWM_D_FOCUS, "SetInputFocus: %#x, revert-to: "
 		    "PointerRoot, time: %#x\n", winid, event_time);
@@ -688,6 +696,29 @@ focus_win_input(struct swm_win *win, bool force_input)
 	/* Tell app it can adjust focus to a specific window. */
 	if (win->take_focus)
 		client_msg(win, a_takefocus, event_time);
+}
+
+/*
+ * Re-assert input focus with a current timestamp.  Reverting a
+ * client's own SetInputFocus (GTK focus juggling around dialogs)
+ * needs a time newer than the client's, or the server discards the
+ * request — and FocusIn events carry no timestamp to refresh
+ * event_time from.
+ */
+void
+focus_win_input_now(struct swm_win *win)
+{
+	struct x11_win	*xw = X11_WIN(win);
+
+	if (accepts_focus(win))
+		xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT,
+		    xw->id, XCB_CURRENT_TIME);
+	else
+		xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT,
+		    xw->frame, XCB_CURRENT_TIME);
+
+	if (win->take_focus)
+		client_msg(win, a_takefocus, XCB_CURRENT_TIME);
 }
 
 /* --- Unfocus ------------------------------------------------------------- */

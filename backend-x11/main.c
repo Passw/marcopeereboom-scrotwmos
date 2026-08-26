@@ -902,8 +902,33 @@ focusin(xcb_focus_in_event_t *e)
 
 	/* Managed window. */
 	if ((win = find_window(e->event))) {
+		struct swm_win	*redirect;
+
 		s = win->s;
 		cfw = s->focus;
+
+		/*
+		 * A client may set input focus onto a window whose
+		 * focus is redirected to a mapped transient — GTK
+		 * juggles focus around its dialogs this way (Firefox).
+		 * The dialog keeps exclusive focus: re-assert it
+		 * instead of accepting the switch.  spectrwm accepts
+		 * here; deliberate improvement.
+		 */
+		redirect = get_focus_magic(win);
+		if (win_main(win) && redirect != NULL && redirect != win &&
+		    redirect->mapped && !HIDDEN(redirect)) {
+			/*
+			 * The client focused with a newer timestamp
+			 * than our last event; the revert must carry
+			 * XCB_CURRENT_TIME or the server discards it.
+			 */
+			focus_win(s, redirect);
+			focus_win_input_now(redirect);
+			flush();
+			DNPRINTF(SWM_D_EVENT, "redirected to transient\n");
+			return;
+		}
 
 		/* Ignore if there is a current focus and its unrelated. */
 		if (win->mapped && win != cfw &&
@@ -1431,8 +1456,20 @@ propertynotify(xcb_property_notify_event_t *e)
 		get_wm_normal_hints(win);
 		win->gravity = win_gravity_from_sh(win);
 	} else if (e->atom == XCB_ATOM_WM_TRANSIENT_FOR) {
-		if (get_wm_transient_for(win))
+		if (get_wm_transient_for(win)) {
 			update_win_refs(win);
+			/*
+			 * A client that sets WM_TRANSIENT_FOR after
+			 * mapping (and after its dialog was focused)
+			 * would otherwise leave the parent without a
+			 * focus redirect until the dialog is focused
+			 * again — focus magic on the main would land
+			 * on the main.  Mirror manage_window's
+			 * unconditional call now that the parent
+			 * link exists.
+			 */
+			set_focus_redirect(win);
+		}
 		if (win->main->ws != win->ws)
 			win_to_ws(win, win->main->ws, SWM_WIN_UNFOCUS);
 		update_win_layer_related(win);

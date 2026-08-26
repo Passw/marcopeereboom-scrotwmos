@@ -37,7 +37,11 @@ cleanup() {
 	[ -n "$CA" ] && kill "$CA" 2>/dev/null
 	[ -n "$CB" ] && kill "$CB" 2>/dev/null
 	[ -n "$WM_PID" ] && kill "$WM_PID" 2>/dev/null
-	[ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null
+	if [ -n "$XVFB_PID" ]; then
+		kill "$XVFB_PID" 2>/dev/null
+		sleep 0.3
+		kill -9 "$XVFB_PID" 2>/dev/null
+	fi
 	rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
@@ -157,10 +161,62 @@ else
 	fail "group did not return on refocus (orange=$_o2 green=$_g2)"
 fi
 
-# ── clean shutdown ──────────────────────────────────────────────────
+# ── transient keeps exclusive focus against client focus juggling ───
+#
+# GTK/Firefox set input focus back onto the main window around their
+# dialogs.  The WM must revert to the transient (with a current
+# timestamp — the client's SetInputFocus carries a newer time than
+# the WM's last event).  Keys must land on the dialog.
+
 kill "$CA" "$CB" 2>/dev/null
 wait "$CA" "$CB" 2>/dev/null
 CA=""; CB=""
+
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" \
+    "$CLIENT" -C -S -t stealer -c 8844cc -d 60000 > "$WORK/cs.log" 2>&1 &
+CA=$!
+sleep 2
+
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" xdotool key z 2>>"$WORK/xdotool.err"
+sleep 1
+if grep -q 'KEY dialog' "$WORK/cs.log" && \
+    ! grep -q 'KEY main' "$WORK/cs.log"; then
+	pass "transient keeps focus against client focus steal"
+else
+	grep -E 'FOCUS|KEY|STOLE' "$WORK/cs.log" | tail -6 | sed 's/^/    /'
+	fail "focus steal onto main was not reverted"
+fi
+
+# ── late WM_TRANSIENT_FOR still earns the redirect ──────────────────
+#
+# GTK sometimes sets the transient hint only after mapping.  The
+# redirect must be established when the hint resolves, or focus magic
+# on the main lands on the main.  Combined with the focus steal.
+
+kill "$CA" 2>/dev/null
+wait "$CA" 2>/dev/null
+CA=""
+
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" \
+    "$CLIENT" -C -L -S -t late -c 44cc88 -d 60000 > "$WORK/cl.log" 2>&1 &
+CA=$!
+sleep 2
+
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" xdotool key z 2>>"$WORK/xdotool.err"
+sleep 1
+if grep -q 'KEY dialog' "$WORK/cl.log" && \
+    ! grep -q 'KEY main' "$WORK/cl.log"; then
+	pass "late transient hint still keeps dialog focus"
+else
+	grep -E 'FOCUS|KEY|STOLE|LATE' "$WORK/cl.log" | tail -6 | \
+	    sed 's/^/    /'
+	fail "late transient lost exclusive focus"
+fi
+
+# ── clean shutdown ──────────────────────────────────────────────────
+kill "$CA" 2>/dev/null
+wait "$CA" 2>/dev/null
+CA=""
 
 kill -TERM "$WM_PID" 2>/dev/null
 _i=0
