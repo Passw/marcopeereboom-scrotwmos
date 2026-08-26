@@ -104,6 +104,7 @@ bus_conn_init(struct bus_conn *conn, int fd, int role)
 {
 	memset(conn, 0, sizeof(*conn));
 	conn->fd = fd;
+	conn->recv_fd = -1;
 
 	/*
 	 * Role must be COMPOSITOR or SESSION.  An invalid role
@@ -625,11 +626,31 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 	hdr = (struct bus_hdr *)buf;
 
 	/*
-	 * Phase 1: accumulate header bytes.
+	 * Phase 1: accumulate header bytes.  Use recvmsg so an
+	 * SCM_RIGHTS fd sent with the message (keymap fd) is captured
+	 * instead of being silently closed by the kernel; the fd
+	 * arrives with the first byte of the message.
 	 */
 	if (!conn->recv_have_hdr) {
+		struct msghdr	 mh;
+		struct iovec	 iov;
+		struct cmsghdr	*cp;
+		union {
+			struct cmsghdr	align;
+			uint8_t		buf[CMSG_SPACE(sizeof(int))];
+		} cmsg;
+
 		need = sizeof(struct bus_hdr) - conn->recv_off;
-		n = read(conn->fd, buf + conn->recv_off, need);
+		memset(&mh, 0, sizeof(mh));
+		memset(&cmsg, 0, sizeof(cmsg));
+		iov.iov_base = buf + conn->recv_off;
+		iov.iov_len = need;
+		mh.msg_iov = &iov;
+		mh.msg_iovlen = 1;
+		mh.msg_control = cmsg.buf;
+		mh.msg_controllen = sizeof(cmsg.buf);
+
+		n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
 		if (n < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return (1);
@@ -639,6 +660,22 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 		}
 		if (n == 0)
 			return (-1);	/* EOF */
+
+		for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
+		    cp = CMSG_NXTHDR(&mh, cp)) {
+			if (cp->cmsg_level == SOL_SOCKET &&
+			    cp->cmsg_type == SCM_RIGHTS) {
+				int	nfd;
+
+				memcpy(&nfd, CMSG_DATA(cp), sizeof(nfd));
+				/* One pending fd at a time; a handler
+				 * that never took the previous one
+				 * forfeits it. */
+				if (conn->recv_fd >= 0)
+					close(conn->recv_fd);
+				conn->recv_fd = nfd;
+			}
+		}
 
 		conn->recv_off += (size_t)n;
 		if (conn->recv_off < sizeof(struct bus_hdr))
@@ -717,4 +754,14 @@ complete:
 	conn->recv_seq = msg->hdr.seq;
 	conn->recv_started = 1;
 	return (0);
+}
+
+int
+bus_conn_take_fd(struct bus_conn *conn)
+{
+	int	fd;
+
+	fd = conn->recv_fd;
+	conn->recv_fd = -1;
+	return (fd);
 }

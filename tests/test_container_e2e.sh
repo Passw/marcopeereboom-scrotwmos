@@ -75,6 +75,9 @@ sudo -n true 2>/dev/null || skip "no passwordless sudo"
 GRIM="$(command -v grim 2>/dev/null || true)"
 WTYPE="$(command -v wtype 2>/dev/null || true)"
 PPM_REGION="$(dirname "$TEST_CLIENT")/ppm_region"
+# Absolute: this path is exec'd INSIDE the container, where the
+# suite's cwd means nothing.
+TESTAPP_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/wl_testapp"
 [ -n "$GRIM" ] || skip "grim not installed"
 [ -n "$WTYPE" ] || skip "wtype not installed"
 [ -x "$PPM_REGION" ] || skip "ppm_region not built"
@@ -122,6 +125,9 @@ program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromi
 bind[crspawn]		= MOD+Shift+c
 program[rotest]		= sh -c 'touch /home/user/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
 bind[rotest]		= MOD+Shift+m
+program[tapp]		= $TESTAPP_BIN -t tapp -c 336699 -e 'transient 300x200 stripes'
+bind[tapp]		= MOD+Shift+a
+bind[ws_5]		= MOD+5
 EOF
 
 unset LD_PRELOAD
@@ -306,6 +312,74 @@ else
 	else
 		fail "chromium did not map within 60s"
 	fi
+fi
+
+# ── Test 5b: wl_testapp inside the container ────────────────────────
+#
+# The scriptable instrument, host-built, executed from the read-only
+# /home mount inside the container.  Its corner markers must survive
+# the whole session pixel path (render → scrotwmd frame readback →
+# bus SHM → host scene), its keystroke echo proves host wtype →
+# compositor → bus KEY → session forwarding end to end, and the -e
+# startup command maps a transient through the bus with no command
+# channel into the container.  Runs on an empty workspace so the
+# geometry is the full region.
+
+echo ""
+echo "--- test 5b: wl_testapp in container session ---"
+
+key 5 alt
+sleep 1
+key a alt shift
+_i=0
+while [ $_i -lt 300 ]; do
+	grep -q 'TRANSIENT_MAPPED 300x200' "$LOG" 2>/dev/null && break
+	sleep 0.1
+	_i=$((_i + 1))
+done
+if grep -q 'TRANSIENT_MAPPED 300x200' "$LOG"; then
+	pass "testapp + startup transient mapped in container"
+else
+	fail "testapp/transient did not map"
+	cp "$LOG" "$SHOTS/ct_testapp_fail.log" 2>/dev/null || true
+fi
+
+# Keystroke echo through the bus: plain key, no bind collision.
+key z
+sleep 1
+if grep -q 'KEY press z' "$LOG"; then
+	pass "keystroke forwarded through bus to container app"
+else
+	fail "keystroke did not reach container app"
+fi
+
+# Corner markers through the frame path.  Full-region tile below the
+# bar: window near (1, 30) size ~2558x1569; probe boxes are generous
+# to absorb font-derived bar height.  The dialog (300x200, centered)
+# puts its own red TL marker near the region center.
+sleep 1
+capture_ppm
+capture_png ct_05_testapp
+_m=ok
+"$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" 2 28 30 62 25 \
+    > "$WORKDIR/m1.txt" 2>&1 || _m=bad
+"$PPM_REGION" -c ffffff "$WORKDIR/shot.ppm" 2528 1556 2558 1598 25 \
+    > "$WORKDIR/m2.txt" 2>&1 || _m=bad
+if [ "$_m" = ok ]; then
+	pass "corner markers survive the session frame path"
+else
+	cat "$WORKDIR"/m?.txt 2>/dev/null | sed 's/^/    /'
+	fail "markers wrong through frame path"
+fi
+
+_d=ok
+"$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" 1000 600 1600 1000 0.1 5 \
+    > "$WORKDIR/m3.txt" 2>&1 || _d=bad
+if [ "$_d" = ok ]; then
+	pass "container transient rendered centered"
+else
+	cat "$WORKDIR/m3.txt" 2>/dev/null | sed 's/^/    /'
+	fail "container transient marker not found"
 fi
 
 # ── Test 6: mount policy — ro means ro ──────────────────────────────

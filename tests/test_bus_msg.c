@@ -758,6 +758,24 @@ test_validate_output_size(void)
 }
 
 static void
+test_validate_keymap(void)
+{
+	struct bus_keymap	km;
+
+	km.size = 1434;
+	CHECK(bus_msg_validate_keymap(&km) == 0, "validate_keymap good");
+
+	km.size = 0;
+	CHECK(bus_msg_validate_keymap(&km) == -1, "validate_keymap zero");
+
+	km.size = BUS_KEYMAP_MAX + 1;
+	CHECK(bus_msg_validate_keymap(&km) == -1,
+	    "validate_keymap oversized");
+
+	CHECK(bus_msg_validate_keymap(NULL) == -1, "validate_keymap NULL");
+}
+
+static void
 test_validate_shm_create(void)
 {
 	struct bus_shm_create	sc;
@@ -820,6 +838,7 @@ main(void)
 	test_validate_surface_meta();
 	test_validate_surface_request();
 	test_validate_output_size();
+	test_validate_keymap();
 	test_validate_shm_create();
 	test_validate_buf_range();
 

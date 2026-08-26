@@ -75,6 +75,9 @@ struct bus_conn {
 	}		recv_u;
 	size_t		recv_off;	/* bytes read so far */
 	int		recv_have_hdr;	/* header complete? */
+	int		recv_fd;	/* SCM_RIGHTS fd from the current
+					 * message, -1 if none; taken via
+					 * bus_conn_take_fd() */
 };
 
 /*
@@ -156,6 +159,14 @@ int		bus_conn_send_fd(struct bus_conn *conn,
  */
 int		bus_conn_recv_fd(struct bus_conn *conn,
 		    struct bus_msg *msg, int *fd);
+
+/*
+ * Take ownership of the SCM_RIGHTS fd captured with the message just
+ * returned by bus_conn_recv_nb().  Returns the fd (caller closes) or
+ * -1 if the message carried none.  An untaken fd is closed when the
+ * next fd-bearing message arrives.
+ */
+int		bus_conn_take_fd(struct bus_conn *conn);
 
 /*
  * Nonblocking receive.  Call when poll/epoll says the fd is readable.

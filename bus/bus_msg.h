@@ -79,6 +79,16 @@
 #define BUS_MSG_LEAVE		0x0203
 #define BUS_MSG_SCROLL		0x0204
 
+/*
+ * Compositor ships its active xkb keymap to the session as an
+ * SCM_RIGHTS memfd (wayland-style), so the session's virtual
+ * keyboard resolves the forwarded keycodes with the same map the
+ * host used.  Without this, any host keymap that differs from the
+ * session's built-in default (virtual keyboards, non-us layouts)
+ * delivers wrong keysyms to session clients.
+ */
+#define BUS_MSG_KEYMAP		0x0205
+
 /* Clipboard channel — bidirectional, policy-gated */
 #define BUS_MSG_CLIP_OFFER	0x0300
 #define BUS_MSG_CLIP_REQUEST	0x0301
@@ -282,6 +292,16 @@ struct bus_scroll {
 	uint64_t	delta_discrete;	/* int32_t as uint64_t two's complement */
 };
 
+/*
+ * BUS_MSG_KEYMAP — xkb keymap size; the keymap text arrives as an
+ * SCM_RIGHTS memfd on the same message.  size includes the
+ * terminating NUL, wayland-style.
+ */
+#define BUS_KEYMAP_MAX	(1024 * 1024)
+struct bus_keymap {
+	uint64_t	size;
+};
+
 /* BUS_MSG_CLIP_OFFER */
 struct bus_clip_offer {
 	uint64_t	mime_type;	/* BUS_MIME_* */
@@ -347,6 +367,7 @@ struct bus_msg {
 		struct bus_pointer		pointer;
 		struct bus_enter_leave		enter_leave;
 		struct bus_scroll		scroll;
+		struct bus_keymap		keymap;
 		struct bus_clip_offer		clip_offer;
 		struct bus_clip_request		clip_request;
 		struct bus_clip_data		clip_data;
@@ -449,6 +470,12 @@ int		bus_msg_validate_surface_request(
  */
 int		bus_msg_validate_output_size(
 		    const struct bus_output_size *os);
+
+/*
+ * Validate a KEYMAP payload.  size must be 1..BUS_KEYMAP_MAX.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_keymap(const struct bus_keymap *km);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

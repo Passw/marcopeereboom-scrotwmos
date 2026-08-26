@@ -47,7 +47,7 @@
  * Corner markers (24px): TL red, TR green, BL blue, BR white.
  *
  * Usage: wl_testapp [-t title] [-c RRGGBB] [-g grid] [-p pattern]
- *                   [-d ms] [-S sockpath]
+ *                   [-d ms] [-S sockpath] [-e "cmd[;cmd]"]
  */
 
 #define _DEFAULT_SOURCE	/* strlcpy/strlcat + POSIX 2008 on glibc */
@@ -119,8 +119,11 @@ static enum pattern	 dlg_pattern = PAT_STRIPES;
 static int		 duration_ms;	/* 0 = run until quit/close */
 static const char	*win_title = "wl_testapp";
 static const char	*sock_path;
+static char		*startup_cmds;	/* -e: run once mapped */
 static int		 listen_fd = -1;
 static int		 client_fd = -1;
+
+static void	run_startup_cmds(void);
 
 /* --- Event output (stdout + socket client) -------------------------------- */
 
@@ -723,6 +726,7 @@ surf_configure(void *data, struct xdg_surface *xs, uint32_t serial)
 		emit("MAPPED %dx%d", w, h);
 		if (dlg_wanted)
 			create_transient();
+		run_startup_cmds();
 	} else
 		emit("COMMITTED %dx%d", w, h);
 }
@@ -906,6 +910,31 @@ feed_lines(struct linebuf *lb, const char *data, ssize_t n)
 	}
 }
 
+/*
+ * -e startup commands, semicolon-separated, run once the main window
+ * is mapped — lets a spawn line script the app where no command
+ * channel reaches (e.g. inside a container session).
+ */
+static void
+run_startup_cmds(void)
+{
+	char	*cmd, *next;
+
+	if (startup_cmds == NULL)
+		return;
+
+	for (cmd = startup_cmds; cmd != NULL; cmd = next) {
+		next = strchr(cmd, ';');
+		if (next != NULL)
+			*next++ = '\0';
+		while (*cmd == ' ')
+			cmd++;
+		if (*cmd != '\0')
+			handle_command(cmd);
+	}
+	startup_cmds = NULL;
+}
+
 /* --- Main ------------------------------------------------------------------ */
 
 static long
@@ -928,10 +957,13 @@ main(int argc, char **argv)
 	memset(&stdin_lb, 0, sizeof(stdin_lb));
 	memset(&sock_lb, 0, sizeof(sock_lb));
 
-	while ((ch = getopt(argc, argv, "t:c:g:p:d:S:")) != -1) {
+	while ((ch = getopt(argc, argv, "t:c:g:p:d:S:e:")) != -1) {
 		switch (ch) {
 		case 't':
 			win_title = optarg;
+			break;
+		case 'e':
+			startup_cmds = strdup(optarg);
 			break;
 		case 'c':
 			base_color = (uint32_t)strtoul(optarg, NULL, 16) &
@@ -954,7 +986,7 @@ main(int argc, char **argv)
 		default:
 			fprintf(stderr, "usage: wl_testapp [-t title]"
 			    " [-c RRGGBB] [-g grid] [-p pattern] [-d ms]"
-			    " [-S sockpath]\n");
+			    " [-S sockpath] [-e cmds]\n");
 			return (1);
 		}
 	}

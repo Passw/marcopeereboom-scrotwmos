@@ -5026,6 +5026,9 @@ forward:
 
 		bus_mods = (kb != NULL) ?
 		    wlr_keyboard_get_modifiers(kb) : 0;
+		/* Keycodes only make sense under the keymap that
+		 * produced them; ship it when it changed. */
+		bus_session_send_keymap(bw->bus_session, kb);
 		bus_session_send_key(bw->bus_session,
 		    bw->bus_surface_id, event->keycode, event->state,
 		    bus_mods);

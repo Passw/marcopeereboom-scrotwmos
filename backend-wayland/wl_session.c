@@ -132,6 +132,9 @@ struct bus_session {
 	/* First FRAME_DAMAGE seen (diagnostic for black sessions). */
 	bool			 saw_frame;
 
+	/* Last xkb keymap shipped to the session (identity only). */
+	struct xkb_keymap	*sent_keymap;
+
 	/* Driver info. */
 	const struct session_driver *driver;
 	struct session_config	 cfg;
@@ -1139,6 +1142,39 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 
 /* --- input forwarding ---------------------------------------------------- */
 
+/*
+ * Ship the active xkb keymap to the session when it changed, as an
+ * SCM_RIGHTS memfd (wayland-style: size includes the NUL).  The
+ * session applies it to its virtual keyboard so forwarded keycodes
+ * resolve to the same keysyms the host would produce — without this,
+ * a virtual keyboard's synthetic map or a non-us layout delivers
+ * wrong keys to session clients.
+ */
+void
+bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
+{
+	struct bus_msg	msg;
+
+	if (bs == NULL || kb == NULL || kb->keymap == NULL)
+		return;
+	if (kb->keymap == bs->sent_keymap)
+		return;
+	if (kb->keymap_fd < 0 || kb->keymap_size == 0 ||
+	    kb->keymap_size > BUS_KEYMAP_MAX)
+		return;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_KEYMAP;
+	msg.hdr.len = sizeof(msg.u.keymap);
+	msg.u.keymap.size = kb->keymap_size;
+
+	if (bus_conn_send_fd(&bs->conn, &msg, kb->keymap_fd) != 0) {
+		warnx("session %s: send_keymap failed", bs->name);
+		return;
+	}
+	bs->sent_keymap = kb->keymap;
+}
+
 int
 bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
     uint32_t keycode, uint32_t state, uint32_t mods)
@@ -1567,10 +1603,11 @@ session_bus_launch(struct swm_session *ss)
 	session_count++;
 
 	/*
-	 * Real screen size, before any SPAWN can put a client on the
-	 * session's display.
+	 * Real screen size and current keymap, before any SPAWN can
+	 * put a client on the session's display.
 	 */
 	bus_session_send_output_size(bs);
+	bus_session_send_keymap(bs, wlr_seat_get_keyboard(seat));
 
 	warnx("session %s: launched (pid %d, bus fd %d)",
 	    ss->name, (int)bs->pid, bs->bus_fd);

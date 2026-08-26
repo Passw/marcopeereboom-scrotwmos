@@ -57,6 +57,8 @@ static const struct msg_info msg_table[] = {
 	    "SURFACE_REQUEST",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_OUTPUT_SIZE,		sizeof(struct bus_output_size),
 	    "OUTPUT_SIZE",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_KEYMAP,		sizeof(struct bus_keymap),
+	    "KEYMAP",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_KEY,			sizeof(struct bus_key),
 	    "KEY",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_POINTER,		sizeof(struct bus_pointer),
@@ -212,6 +214,16 @@ bus_msg_validate_output_size(const struct bus_output_size *os)
 	if (os->width == 0 || os->width > BUS_SURFACE_MAX_DIM)
 		return (-1);
 	if (os->height == 0 || os->height > BUS_SURFACE_MAX_DIM)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_keymap(const struct bus_keymap *km)
+{
+	if (km == NULL)
+		return (-1);
+	if (km->size == 0 || km->size > BUS_KEYMAP_MAX)
 		return (-1);
 	return (0);
 }

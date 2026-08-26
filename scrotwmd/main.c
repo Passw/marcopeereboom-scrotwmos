@@ -1877,6 +1877,8 @@ bus_handle_shutdown(void)
 	wl_display_terminate(wl_dpy);
 }
 
+static void	bus_handle_keymap(struct bus_msg *);
+
 static void
 bus_handle_msg(struct bus_msg *msg)
 {
@@ -1912,6 +1914,9 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_OUTPUT_SIZE:
 		bus_handle_output_size(msg);
+		break;
+	case BUS_MSG_KEYMAP:
+		bus_handle_keymap(msg);
 		break;
 	case BUS_MSG_SURFACE_CLOSE:
 		bus_handle_close(msg);
@@ -2192,6 +2197,60 @@ setup_bus_keyboard(void)
 
 	wlr_log(WLR_INFO, "bus keyboard initialized");
 	return (0);
+}
+
+/*
+ * KEYMAP: the compositor's active xkb keymap, delivered as an
+ * SCM_RIGHTS memfd.  Apply it to the bus keyboard so forwarded
+ * keycodes resolve to the keysyms the host produced — the built-in
+ * default only matches when the host also runs it.
+ */
+static void
+bus_handle_keymap(struct bus_msg *msg)
+{
+	struct xkb_context	*ctx;
+	struct xkb_keymap	*keymap;
+	char			*str;
+	size_t			 size;
+	int			 fd;
+
+	fd = bus_conn_take_fd(&bus);
+	if (bus_msg_validate_keymap(&msg->u.keymap) != 0) {
+		wlr_log(WLR_ERROR, "KEYMAP: invalid payload");
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	if (fd < 0) {
+		wlr_log(WLR_ERROR, "KEYMAP: no fd attached");
+		return;
+	}
+	size = (size_t)msg->u.keymap.size;
+
+	str = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (str == MAP_FAILED) {
+		wlr_log(WLR_ERROR, "KEYMAP: mmap: %s", strerror(errno));
+		return;
+	}
+
+	ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	keymap = (ctx != NULL) ? xkb_keymap_new_from_buffer(ctx, str,
+	    strnlen(str, size), XKB_KEYMAP_FORMAT_TEXT_V1,
+	    XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+	munmap(str, size);
+	if (keymap == NULL) {
+		wlr_log(WLR_ERROR, "KEYMAP: compile failed");
+		if (ctx != NULL)
+			xkb_context_unref(ctx);
+		return;
+	}
+
+	wlr_keyboard_set_keymap(&bus_keyboard, keymap);
+	xkb_keymap_unref(keymap);
+	xkb_context_unref(ctx);
+	wlr_log(WLR_INFO, "keymap updated from compositor (%zu bytes)",
+	    size);
 }
 
 /* --- signal handling ----------------------------------------------------- */

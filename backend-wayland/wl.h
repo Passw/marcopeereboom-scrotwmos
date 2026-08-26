@@ -341,6 +341,8 @@ void	session_bus_cleanup(void);
 int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);
 void	send_surface_configure(struct bus_session *, struct wl_win *);
+void	bus_session_send_keymap(struct bus_session *,
+	    struct wlr_keyboard *);
 int	bus_session_send_key(struct bus_session *, uint64_t surface_id,
 	    uint32_t keycode, uint32_t state, uint32_t mods);
 int	bus_session_send_pointer(struct bus_session *, uint64_t surface_id,
