@@ -216,7 +216,7 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/backend-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/wl_test_client $(B)/ppm_region $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
+check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(BUILDDIR)/backend-wayland/swm-wl $(BUILDDIR)/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
 	@sh test_container_e2e.sh \
 		$(BUILDDIR)/backend-wayland/swm-wl \
@@ -235,7 +235,9 @@ check-ns: $(NS_TESTS)
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
 		$(E2E_TESTS) $(NS_TESTS) \
-		$(B)/wl_test_client $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
+		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client \
+		$(B)/ppm_region \
+		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c

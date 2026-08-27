@@ -661,6 +661,10 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 		if (n == 0)
 			return (-1);	/* EOF */
 
+		/* Truncated control data — matches bus_conn_recv_fd. */
+		if (mh.msg_flags & MSG_CTRUNC)
+			return (-1);
+
 		for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
 		    cp = CMSG_NXTHDR(&mh, cp)) {
 			if (cp->cmsg_level == SOL_SOCKET &&

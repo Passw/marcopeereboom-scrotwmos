@@ -493,7 +493,6 @@ char		*get_win_name(xcb_window_t);
 void		 get_wm_protocols(struct swm_win *);
 void		 get_wm_normal_hints(struct swm_win *);
 void		 focus_win_input(struct swm_win *, bool);
-void		 focus_win_input_now(struct swm_win *);
 void		 get_wm_hints(struct swm_win *);
 bool		 get_wm_transient_for(struct swm_win *);
 void		 update_win_refs(struct swm_win *);

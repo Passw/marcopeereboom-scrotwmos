@@ -1172,7 +1172,14 @@ bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 		warnx("session %s: send_keymap failed", bs->name);
 		return;
 	}
-	bs->sent_keymap = kb->keymap;
+	/*
+	 * Hold a ref for the identity compare above: without it a
+	 * freed keymap's address can be recycled for a different map
+	 * and the compare would silently skip the resend.
+	 */
+	if (bs->sent_keymap != NULL)
+		xkb_keymap_unref(bs->sent_keymap);
+	bs->sent_keymap = xkb_keymap_ref(kb->keymap);
 }
 
 int
@@ -1467,6 +1474,17 @@ bus_session_destroy(struct bus_session *bs)
 		close(bs->shm_fd);
 	if (bs->bus_fd >= 0)
 		close(bs->bus_fd);
+
+	/* Drain any SCM_RIGHTS fd captured but never taken. */
+	{
+		int	fd = bus_conn_take_fd(&bs->conn);
+
+		if (fd >= 0)
+			close(fd);
+	}
+
+	if (bs->sent_keymap != NULL)
+		xkb_keymap_unref(bs->sent_keymap);
 
 	wl_list_remove(&bs->link);
 	session_count--;

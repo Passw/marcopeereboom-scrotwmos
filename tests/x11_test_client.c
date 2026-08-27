@@ -20,9 +20,11 @@
  * maps a 160x120 transient dialog (WM_TRANSIENT_FOR) once the main
  * window is up, the way an application file chooser is.
  *
- * Usage: x11_test_client [-C] [-c RRGGBB] [-t title] [-d ms]
+ * Usage: x11_test_client [-C] [-S] [-G] [-L] [-c RRGGBB] [-t title]
+ *                        [-d ms]
  */
 
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -44,6 +46,9 @@ static bool		 globally_active;
 static bool		 late_transient;
 static xcb_atom_t	 a_protocols;
 static xcb_atom_t	 a_take_focus;
+static uint32_t		 fill_color = 0x003366;
+static const char	*win_title = "x11_test";
+static int		 duration_ms = 2000;
 
 static const char *
 win_name(xcb_window_t w)
@@ -54,9 +59,6 @@ win_name(xcb_window_t w)
 		return ("dialog");
 	return ("other");
 }
-static uint32_t		 fill_color = 0x003366;
-static const char	*win_title = "x11_test";
-static int		 duration_ms = 2000;
 
 static long
 now_ms(void)
@@ -88,7 +90,7 @@ create_win(int w, int h, const char *title, xcb_window_t transient_for)
 	    (uint32_t)strlen(title), title);
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
 	    XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8,
-	    sizeof("x11test\0x11test") - 1, "x11test\0x11test");
+	    sizeof("x11test\0x11test"), "x11test\0x11test");
 
 	if (transient_for != XCB_WINDOW_NONE)
 		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
@@ -147,7 +149,7 @@ main(int argc, char **argv)
 			duration_ms = atoi(optarg);
 			break;
 		default:
-			fprintf(stderr, "usage: x11_test_client [-C]"
+			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L]"
 			    " [-c RRGGBB] [-t title] [-d ms]\n");
 			return (1);
 		}
@@ -198,6 +200,23 @@ main(int argc, char **argv)
 				    mn->window == dlg_win) {
 					printf("DIALOG_MAPPED\n");
 					fflush(stdout);
+					if (globally_active) {
+						/*
+						 * GTK focuses its own
+						 * dialog when it maps;
+						 * the WM's trust model
+						 * for Globally Active
+						 * families depends on
+						 * it.
+						 */
+						xcb_set_input_focus(conn,
+						    XCB_INPUT_FOCUS_PARENT,
+						    dlg_win,
+						    XCB_CURRENT_TIME);
+						xcb_flush(conn);
+						printf("SELF_FOCUS dialog\n");
+						fflush(stdout);
+					}
 					if (late_transient) {
 						/*
 						 * GTK sometimes sets the
@@ -283,7 +302,19 @@ main(int argc, char **argv)
 		}
 		if (xcb_connection_has_error(conn))
 			break;
-		usleep(20000);
+		{
+			struct pollfd	pfd;
+			long		left;
+			int		timeout;
+
+			pfd.fd = xcb_get_file_descriptor(conn);
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+			left = deadline - now_ms();
+			timeout = (left > 200) ? 200 : (int)left;
+			if (timeout > 0)
+				(void)poll(&pfd, 1, timeout);
+		}
 	}
 
 	printf("DONE\n");

@@ -81,6 +81,7 @@ TESTAPP_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/wl_testapp"
 [ -n "$GRIM" ] || skip "grim not installed"
 [ -n "$WTYPE" ] || skip "wtype not installed"
 [ -x "$PPM_REGION" ] || skip "ppm_region not built"
+[ -x "$TESTAPP_BIN" ] || skip "wl_testapp not built"
 [ -x "$ROOTFS/usr/bin/gvim" ] || skip "gvim not in rootfs"
 [ -x "$ROOTFS/usr/bin/foot" ] || skip "foot not in rootfs"
 

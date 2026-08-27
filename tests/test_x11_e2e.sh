@@ -9,6 +9,10 @@
 
 set -u
 
+# The live spectrwm session preloads libswmhack into everything;
+# it corrupts WM tests through _SWM_WS injection.
+unset LD_PRELOAD
+
 SWM_X11="$1"
 CLIENT="$2"
 PPM="$3"
@@ -187,6 +191,33 @@ else
 	fail "focus steal onto main was not reverted"
 fi
 
+# ── Globally Active client (the Firefox input model) ────────────────
+#
+# input hint False + WM_TAKE_FOCUS: the WM never sets focus on the
+# client directly — it sends WM_TAKE_FOCUS and the client responds
+# with its own SetInputFocus.  Combined with the steal, this
+# exercises focus_win_input_now's take-focus path end to end.
+
+kill "$CA" 2>/dev/null
+wait "$CA" 2>/dev/null
+CA=""
+
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" \
+    "$CLIENT" -C -G -S -t ga -c cc8844 -d 60000 > "$WORK/cg.log" 2>&1 &
+CA=$!
+sleep 2
+
+env -u WAYLAND_DISPLAY DISPLAY="$DPY" xdotool key z 2>>"$WORK/xdotool.err"
+sleep 1
+if grep -q 'KEY dialog' "$WORK/cg.log" && \
+    ! grep -q 'KEY main' "$WORK/cg.log"; then
+	pass "globally active client keeps dialog focus through steal"
+else
+	grep -E 'FOCUS|KEY|STOLE|TAKE' "$WORK/cg.log" | tail -8 | \
+	    sed 's/^/    /'
+	fail "globally active steal reached the main"
+fi
+
 # ── late WM_TRANSIENT_FOR still earns the redirect ──────────────────
 #
 # GTK sometimes sets the transient hint only after mapping.  The
@@ -232,8 +263,10 @@ done
 if [ "$_exited" -eq 1 ]; then
 	wait "$WM_PID" 2>/dev/null
 	_st=$?
-	if [ "$_st" -le 128 ]; then
-		pass "swm-x11 exited cleanly (status $_st)"
+	if [ "$_st" -eq 0 ]; then
+		pass "swm-x11 exited cleanly"
+	elif [ "$_st" -le 128 ]; then
+		fail "swm-x11 exited with status $_st"
 	else
 		fail "swm-x11 died on signal $((_st - 128))"
 	fi

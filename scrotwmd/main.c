@@ -1218,9 +1218,9 @@ bus_handle_scroll(struct bus_msg *msg)
  * copies stride*height bytes, and an output larger than SHM would
  * silently stop frames with no recovery path.
  *
- * Returns 0 when the output was grown (possibly clamped to SHM
- * capacity) or was already large enough, -1 when no usable output
- * size fits.
+ * Returns 0 when the output was resized (possibly height-clamped to
+ * SHM capacity) or already had exactly this size, -1 when no usable
+ * output size fits or the commit failed.
  */
 static int
 headless_output_set(int ow, int oh)
@@ -1877,7 +1877,76 @@ bus_handle_shutdown(void)
 	wl_display_terminate(wl_dpy);
 }
 
-static void	bus_handle_keymap(struct bus_msg *);
+/*
+ * KEYMAP: the compositor's active xkb keymap, delivered as an
+ * SCM_RIGHTS memfd.  Apply it to the bus keyboard so forwarded
+ * keycodes resolve to the keysyms the host produced — the built-in
+ * default only matches when the host also runs it.
+ */
+static void
+bus_handle_keymap(struct bus_msg *msg)
+{
+	struct xkb_context	*ctx;
+	struct xkb_keymap	*keymap;
+	char			*str;
+	size_t			 size;
+	int			 fd;
+
+	fd = bus_conn_take_fd(&bus);
+	if (bus_msg_validate_keymap(&msg->u.keymap) != 0) {
+		wlr_log(WLR_ERROR, "KEYMAP: invalid payload");
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	if (fd < 0) {
+		wlr_log(WLR_ERROR, "KEYMAP: no fd attached");
+		return;
+	}
+	size = (size_t)msg->u.keymap.size;
+
+	/*
+	 * The claimed size travels separately from the fd; a shorter
+	 * backing file would SIGBUS the strnlen walk below.
+	 */
+	{
+		struct stat	st;
+
+		if (fstat(fd, &st) != 0 || st.st_size < (off_t)size) {
+			wlr_log(WLR_ERROR,
+			    "KEYMAP: fd smaller than claimed size");
+			close(fd);
+			return;
+		}
+	}
+
+	str = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (str == MAP_FAILED) {
+		wlr_log(WLR_ERROR, "KEYMAP: mmap: %s", strerror(errno));
+		return;
+	}
+
+	ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	keymap = (ctx != NULL) ? xkb_keymap_new_from_buffer(ctx, str,
+	    strnlen(str, size), XKB_KEYMAP_FORMAT_TEXT_V1,
+	    XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+	munmap(str, size);
+	if (keymap == NULL) {
+		wlr_log(WLR_ERROR, "KEYMAP: compile failed");
+		if (ctx != NULL)
+			xkb_context_unref(ctx);
+		return;
+	}
+
+	if (!wlr_keyboard_set_keymap(&bus_keyboard, keymap))
+		wlr_log(WLR_ERROR, "KEYMAP: wlr_keyboard_set_keymap failed");
+	else
+		wlr_log(WLR_INFO,
+		    "keymap updated from compositor (%zu bytes)", size);
+	xkb_keymap_unref(keymap);
+	xkb_context_unref(ctx);
+}
 
 static void
 bus_handle_msg(struct bus_msg *msg)
@@ -2199,59 +2268,6 @@ setup_bus_keyboard(void)
 	return (0);
 }
 
-/*
- * KEYMAP: the compositor's active xkb keymap, delivered as an
- * SCM_RIGHTS memfd.  Apply it to the bus keyboard so forwarded
- * keycodes resolve to the keysyms the host produced — the built-in
- * default only matches when the host also runs it.
- */
-static void
-bus_handle_keymap(struct bus_msg *msg)
-{
-	struct xkb_context	*ctx;
-	struct xkb_keymap	*keymap;
-	char			*str;
-	size_t			 size;
-	int			 fd;
-
-	fd = bus_conn_take_fd(&bus);
-	if (bus_msg_validate_keymap(&msg->u.keymap) != 0) {
-		wlr_log(WLR_ERROR, "KEYMAP: invalid payload");
-		if (fd >= 0)
-			close(fd);
-		return;
-	}
-	if (fd < 0) {
-		wlr_log(WLR_ERROR, "KEYMAP: no fd attached");
-		return;
-	}
-	size = (size_t)msg->u.keymap.size;
-
-	str = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-	close(fd);
-	if (str == MAP_FAILED) {
-		wlr_log(WLR_ERROR, "KEYMAP: mmap: %s", strerror(errno));
-		return;
-	}
-
-	ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	keymap = (ctx != NULL) ? xkb_keymap_new_from_buffer(ctx, str,
-	    strnlen(str, size), XKB_KEYMAP_FORMAT_TEXT_V1,
-	    XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
-	munmap(str, size);
-	if (keymap == NULL) {
-		wlr_log(WLR_ERROR, "KEYMAP: compile failed");
-		if (ctx != NULL)
-			xkb_context_unref(ctx);
-		return;
-	}
-
-	wlr_keyboard_set_keymap(&bus_keyboard, keymap);
-	xkb_keymap_unref(keymap);
-	xkb_context_unref(ctx);
-	wlr_log(WLR_INFO, "keymap updated from compositor (%zu bytes)",
-	    size);
-}
 
 /* --- signal handling ----------------------------------------------------- */
 

@@ -50,11 +50,12 @@
  *                   [-d ms] [-S sockpath] [-e "cmd[;cmd]"]
  */
 
-#define _DEFAULT_SOURCE	/* strlcpy/strlcat + POSIX 2008 on glibc */
+#define _GNU_SOURCE	/* strlcpy, accept4, POSIX 2008 on glibc */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -214,21 +215,40 @@ draw_pattern(uint32_t *px, int w, int h, enum pattern pat)
 	}
 }
 
+/*
+ * Destroy buffers once the compositor releases them — a new buffer is
+ * created per configure, and without this the proxies and their
+ * backing memory accumulate for the instrument's whole runtime.
+ */
+static void
+buffer_release(void *data, struct wl_buffer *buffer)
+{
+	(void)data;
+	wl_buffer_destroy(buffer);
+}
+
+static const struct wl_buffer_listener buffer_listener = {
+	.release = buffer_release,
+};
+
 static struct wl_buffer *
 create_buffer(int w, int h, enum pattern pat)
 {
 	struct wl_shm_pool	*pool;
 	struct wl_buffer	*buffer;
 	uint32_t		*data;
-	int			 stride, size, fd;
+	size_t			 size;
+	int			 stride, fd;
 
+	if (w < 1 || h < 1 || w > 16384 || h > 16384)
+		return (NULL);
 	stride = w * 4;
-	size = stride * h;
-	fd = create_shm_file((size_t)size);
+	size = (size_t)stride * (size_t)h;
+	fd = create_shm_file(size);
 	if (fd < 0)
 		return (NULL);
 
-	data = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
+	data = mmap(NULL, size, PROT_READ | PROT_WRITE,
 	    MAP_SHARED, fd, 0);
 	if (data == MAP_FAILED) {
 		close(fd);
@@ -236,12 +256,14 @@ create_buffer(int w, int h, enum pattern pat)
 	}
 	draw_pattern(data, w, h, pat);
 
-	pool = wl_shm_create_pool(shm, fd, size);
+	pool = wl_shm_create_pool(shm, fd, (int32_t)size);
 	buffer = wl_shm_pool_create_buffer(pool, 0, w, h, stride,
 	    WL_SHM_FORMAT_ARGB8888);
 	wl_shm_pool_destroy(pool);
-	munmap(data, (size_t)size);
+	munmap(data, size);
 	close(fd);
+	if (buffer != NULL)
+		wl_buffer_add_listener(buffer, &buffer_listener, NULL);
 	return (buffer);
 }
 
@@ -276,6 +298,16 @@ kbd_keymap(void *data, struct wl_keyboard *kbd, uint32_t format,
 	xkb_st = (xkb_map != NULL) ? xkb_state_new(xkb_map) : NULL;
 }
 
+static const char *
+surf_name(struct wl_surface *surf)
+{
+	if (surf == surface)
+		return ("main");
+	if (surf == dlg_surface)
+		return ("dialog");
+	return ("other");
+}
+
 static void
 kbd_enter(void *data, struct wl_keyboard *kbd, uint32_t serial,
     struct wl_surface *surf, struct wl_array *keys)
@@ -283,9 +315,8 @@ kbd_enter(void *data, struct wl_keyboard *kbd, uint32_t serial,
 	(void)data;
 	(void)kbd;
 	(void)serial;
-	(void)surf;
 	(void)keys;
-	emit("FOCUS_IN");
+	emit("FOCUS_IN %s", surf_name(surf));
 }
 
 static void
@@ -295,8 +326,7 @@ kbd_leave(void *data, struct wl_keyboard *kbd, uint32_t serial,
 	(void)data;
 	(void)kbd;
 	(void)serial;
-	(void)surf;
-	emit("FOCUS_OUT");
+	emit("FOCUS_OUT %s", surf_name(surf));
 }
 
 static void
@@ -888,6 +918,7 @@ handle_command(char *line)
 struct linebuf {
 	char	buf[512];
 	size_t	len;
+	bool	discard;	/* dropping an oversized line */
 };
 
 static void
@@ -897,8 +928,23 @@ feed_lines(struct linebuf *lb, const char *data, ssize_t n)
 	char	*nl;
 
 	for (i = 0; i < n; i++) {
-		if (lb->len < sizeof(lb->buf) - 1)
-			lb->buf[lb->len++] = data[i];
+		/*
+		 * An oversized line is discarded through its newline;
+		 * silently dropping the newline instead would leave
+		 * the buffer full and wedge the channel forever.
+		 */
+		if (!lb->discard && lb->len >= sizeof(lb->buf) - 1) {
+			lb->discard = true;
+			lb->len = 0;
+		}
+		if (lb->discard) {
+			if (data[i] == '\n') {
+				lb->discard = false;
+				emit("ERR line too long");
+			}
+			continue;
+		}
+		lb->buf[lb->len++] = data[i];
 	}
 	lb->buf[lb->len] = '\0';
 
@@ -932,6 +978,7 @@ run_startup_cmds(void)
 		if (*cmd != '\0')
 			handle_command(cmd);
 	}
+	free(startup_cmds);
 	startup_cmds = NULL;
 }
 
@@ -952,6 +999,7 @@ main(int argc, char **argv)
 	struct linebuf	stdin_lb, sock_lb;
 	struct pollfd	pfd[4];
 	long		deadline;
+	bool		stdin_open = true;
 	int		ch, nfds, wl_fd, timeout;
 
 	memset(&stdin_lb, 0, sizeof(stdin_lb));
@@ -964,6 +1012,10 @@ main(int argc, char **argv)
 			break;
 		case 'e':
 			startup_cmds = strdup(optarg);
+			if (startup_cmds == NULL) {
+				perror("strdup");
+				return (1);
+			}
 			break;
 		case 'c':
 			base_color = (uint32_t)strtoul(optarg, NULL, 16) &
@@ -1015,7 +1067,17 @@ main(int argc, char **argv)
 		}
 	}
 
+	/*
+	 * The socket client can vanish between poll iterations; a
+	 * write into the dead peer must not kill the instrument.
+	 */
+	(void)signal(SIGPIPE, SIG_IGN);
+
 	xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	if (xkb_ctx == NULL) {
+		fprintf(stderr, "xkb_context_new failed\n");
+		return (1);
+	}
 
 	display = wl_display_connect(NULL);
 	if (display == NULL) {
@@ -1046,24 +1108,35 @@ main(int argc, char **argv)
 	deadline = duration_ms > 0 ? now_ms() + duration_ms : 0;
 
 	while (running) {
+		int	wl_i, in_i, ls_i, cl_i;
+
 		if (deadline != 0 && now_ms() >= deadline)
 			break;
 
 		wl_display_flush(display);
 
 		nfds = 0;
+		wl_i = nfds;
 		pfd[nfds].fd = wl_fd;
 		pfd[nfds].events = POLLIN;
 		pfd[nfds++].revents = 0;
-		pfd[nfds].fd = STDIN_FILENO;
-		pfd[nfds].events = POLLIN;
-		pfd[nfds++].revents = 0;
+		in_i = -1;
+		if (stdin_open) {
+			in_i = nfds;
+			pfd[nfds].fd = STDIN_FILENO;
+			pfd[nfds].events = POLLIN;
+			pfd[nfds++].revents = 0;
+		}
+		ls_i = -1;
 		if (listen_fd >= 0) {
+			ls_i = nfds;
 			pfd[nfds].fd = listen_fd;
 			pfd[nfds].events = POLLIN;
 			pfd[nfds++].revents = 0;
 		}
+		cl_i = -1;
 		if (client_fd >= 0) {
+			cl_i = nfds;
 			pfd[nfds].fd = client_fd;
 			pfd[nfds].events = POLLIN;
 			pfd[nfds++].revents = 0;
@@ -1082,51 +1155,59 @@ main(int argc, char **argv)
 			break;
 		}
 
-		if (pfd[0].revents & POLLIN) {
+		if (pfd[wl_i].revents & POLLIN) {
 			if (wl_display_dispatch(display) == -1)
 				break;
-		} else if (pfd[0].revents & (POLLHUP | POLLERR))
+		} else if (pfd[wl_i].revents & (POLLHUP | POLLERR))
 			break;
 
-		if (pfd[1].revents & POLLIN) {
+		if (in_i >= 0 && pfd[in_i].revents != 0) {
 			char	buf[256];
 			ssize_t	n;
 
 			n = read(STDIN_FILENO, buf, sizeof(buf));
 			if (n > 0)
 				feed_lines(&stdin_lb, buf, n);
-			/* EOF on stdin is fine; socket may drive us. */
-		}
-
-		nfds = 2;
-		if (listen_fd >= 0) {
-			if (pfd[nfds].revents & POLLIN) {
-				int	fd;
-
-				fd = accept(listen_fd, NULL, NULL);
-				if (fd >= 0) {
-					if (client_fd >= 0)
-						close(client_fd);
-					client_fd = fd;
-					sock_lb.len = 0;
-				}
+			else if (n == 0 || (pfd[in_i].revents &
+			    (POLLHUP | POLLNVAL))) {
+				/*
+				 * EOF (or /dev/null under a spawn):
+				 * stop polling stdin, or the loop
+				 * spins at full speed forever.  The
+				 * socket can still drive us.
+				 */
+				stdin_open = false;
 			}
-			nfds++;
 		}
-		if (client_fd >= 0 && nfds < 4) {
-			if (pfd[nfds].revents & (POLLIN | POLLHUP)) {
-				char	buf[256];
-				ssize_t	n;
 
-				n = read(client_fd, buf, sizeof(buf));
-				if (n > 0)
-					feed_lines(&sock_lb, buf, n);
-				else if (n == 0 ||
-				    (n < 0 && errno != EINTR &&
-				     errno != EAGAIN)) {
+		if (ls_i >= 0 && (pfd[ls_i].revents & POLLIN)) {
+			int	fd;
+
+			fd = accept4(listen_fd, NULL, NULL,
+			    SOCK_NONBLOCK | SOCK_CLOEXEC);
+			if (fd >= 0) {
+				if (client_fd >= 0)
 					close(client_fd);
-					client_fd = -1;
-				}
+				client_fd = fd;
+				sock_lb.len = 0;
+				sock_lb.discard = false;
+				/* Not part of this poll; revents for
+				 * the new client would be stale. */
+				continue;
+			}
+		}
+		if (cl_i >= 0 && (pfd[cl_i].revents & (POLLIN | POLLHUP))) {
+			char	buf[256];
+			ssize_t	n;
+
+			n = read(client_fd, buf, sizeof(buf));
+			if (n > 0)
+				feed_lines(&sock_lb, buf, n);
+			else if (n == 0 ||
+			    (n < 0 && errno != EINTR &&
+			     errno != EAGAIN)) {
+				close(client_fd);
+				client_fd = -1;
 			}
 		}
 	}

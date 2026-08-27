@@ -682,6 +682,12 @@ clear_attention(struct swm_win *win)
 
 /* --- Focus input --------------------------------------------------------- */
 
+/*
+ * force_input asserts with CurrentTime (via set_input_focus's force
+ * path) so the request wins against a client's newer timestamp —
+ * reverting GTK focus juggling depends on it, and FocusIn events
+ * carry no timestamp to refresh event_time from.
+ */
 void
 focus_win_input(struct swm_win *win, bool force_input)
 {
@@ -691,34 +697,12 @@ focus_win_input(struct swm_win *win, bool force_input)
 	if (accepts_focus(win))
 		set_input_focus(xw->id, force_input);
 	else
-		set_input_focus(xw->frame, false);
+		set_input_focus(xw->frame, force_input);
 
 	/* Tell app it can adjust focus to a specific window. */
 	if (win->take_focus)
-		client_msg(win, a_takefocus, event_time);
-}
-
-/*
- * Re-assert input focus with a current timestamp.  Reverting a
- * client's own SetInputFocus (GTK focus juggling around dialogs)
- * needs a time newer than the client's, or the server discards the
- * request — and FocusIn events carry no timestamp to refresh
- * event_time from.
- */
-void
-focus_win_input_now(struct swm_win *win)
-{
-	struct x11_win	*xw = X11_WIN(win);
-
-	if (accepts_focus(win))
-		xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT,
-		    xw->id, XCB_CURRENT_TIME);
-	else
-		xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT,
-		    xw->frame, XCB_CURRENT_TIME);
-
-	if (win->take_focus)
-		client_msg(win, a_takefocus, XCB_CURRENT_TIME);
+		client_msg(win, a_takefocus,
+		    force_input ? XCB_CURRENT_TIME : event_time);
 }
 
 /* --- Unfocus ------------------------------------------------------------- */

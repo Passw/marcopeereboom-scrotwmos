@@ -877,8 +877,8 @@ fi
 echo ""
 echo "--- test 14: wl_testapp instrument ---"
 
-if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
-	echo "  SKIP: need grim + wtype"
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ]; then
+	echo "  SKIP: need grim + wtype + wl_testapp"
 else
 	AWORK=$(mktemp -d /tmp/swmtapp.XXXXXX)
 	cat > "$AWORK/swm.conf" <<EOF

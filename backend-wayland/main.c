@@ -235,6 +235,7 @@ static pid_t			 bar_extra_pid;
 static struct wl_event_source	*privsep_watch_source;
 
 static void	restack_ws(struct swm_screen *, struct swm_region *);
+static void	win_group_reparent(struct swm_win *, struct wlr_scene_tree *);
 
 /*
  * Handle SIGINT/SIGTERM: terminate the event loop so the cleanup path
@@ -2636,6 +2637,7 @@ win_fullscreen_toggle(struct swm_win *w)
 		if (ww->scene_tree != NULL)
 			wlr_scene_node_reparent(&ww->scene_tree->node,
 			    tile_tree);
+		win_group_reparent(w, tile_tree);
 		do_stack();
 	} else {
 		w->ewmh_flags |= SWM_F_FULLSCREEN;
@@ -2663,12 +2665,41 @@ win_fullscreen_toggle(struct swm_win *w)
 			wlr_scene_node_set_position(&ww->scene_tree->node,
 			    X(r), Y(r));
 		}
+		/*
+		 * Mapped transients ride along: left in tile_tree they
+		 * would render below the fullscreen surface, hiding a
+		 * modal dialog behind its own parent.
+		 */
+		win_group_reparent(w, fullscreen_tree);
 		border_update(ww, true);
 	}
 
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_fullscreen(
 		    ww->ftl_handle, FULLSCREEN(w) != 0);
+}
+
+/*
+ * Move the mapped transients of a main window into the given scene
+ * tree, above it — fullscreen reparents the main out of tile_tree
+ * and its dialogs must stay on top of it.
+ */
+static void
+win_group_reparent(struct swm_win *m, struct wlr_scene_tree *tree)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*t;
+	struct wl_win		*tw;
+
+	TAILQ_FOREACH(t, &s->managed, manage_entry) {
+		if (t->main != m || t == m || !t->mapped)
+			continue;
+		tw = WL_WIN(t);
+		if (tw->scene_tree == NULL)
+			continue;
+		wlr_scene_node_reparent(&tw->scene_tree->node, tree);
+		wlr_scene_node_raise_to_top(&tw->scene_tree->node);
+	}
 }
 
 void
@@ -7031,6 +7062,19 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	 */
 	resolve_parent(ww);
 
+	/*
+	 * A dialog of a fullscreen main joins it above the bar; a
+	 * remap after the main left fullscreen returns to tile_tree.
+	 */
+	if (ww->scene_tree != NULL) {
+		struct wlr_scene_tree	*want;
+
+		want = (ww->w.main != NULL && ww->w.main != &ww->w &&
+		    FULLSCREEN(ww->w.main)) ? fullscreen_tree : tile_tree;
+		if (ww->scene_tree->node.parent != want)
+			wlr_scene_node_reparent(&ww->scene_tree->node, want);
+	}
+
 	do_stack();
 	if (!session_locked() && win_focus_on_map(&ww->w))
 		focus_view(ww);
@@ -7041,12 +7085,18 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 
 	/*
 	 * A state requested before mapping (mpv --fs) was dropped by
-	 * request_win_state's mapped guard; flush it now.
+	 * request_win_state's mapped guard; apply it now — directly,
+	 * without the focus grab: win_focus_on_map just decided
+	 * whether this window gets focus, and a background spawn must
+	 * not steal it via the state flush.
 	 */
-	if (ww->toplevel->requested.fullscreen)
-		request_win_state(ww, WIN_REQ_FULLSCREEN, true);
-	else if (ww->toplevel->requested.maximized)
-		request_win_state(ww, WIN_REQ_MAXIMIZE, true);
+	if (ww->toplevel->requested.fullscreen) {
+		if (!FULLSCREEN(&ww->w))
+			win_fullscreen_toggle(&ww->w);
+	} else if (ww->toplevel->requested.maximized) {
+		if (!MAXIMIZED(&ww->w))
+			win_maximize_toggle(&ww->w);
+	}
 }
 
 static void

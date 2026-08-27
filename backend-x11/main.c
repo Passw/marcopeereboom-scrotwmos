@@ -902,33 +902,53 @@ focusin(xcb_focus_in_event_t *e)
 
 	/* Managed window. */
 	if ((win = find_window(e->event))) {
-		struct swm_win	*redirect;
+		static xcb_window_t	revert_id = XCB_WINDOW_NONE;
+		static int		revert_count;
+		struct swm_win		*redirect;
 
 		s = win->s;
 		cfw = s->focus;
 
 		/*
-		 * A client may set input focus onto a window whose
-		 * focus is redirected to a mapped transient — GTK
-		 * juggles focus around its dialogs this way (Firefox).
-		 * The dialog keeps exclusive focus: re-assert it
-		 * instead of accepting the switch.  spectrwm accepts
-		 * here; deliberate improvement.
+		 * A client may set input focus onto a main window
+		 * whose transient currently holds focus — GTK juggles
+		 * focus around its dialogs this way (Firefox).  The
+		 * dialog keeps exclusive focus: re-assert it instead
+		 * of accepting the switch.  spectrwm accepts here;
+		 * deliberate improvement.  Requiring cfw == redirect
+		 * keeps quirked (NOFOCUSONMAP) dialogs, steals made
+		 * while an unrelated window was focused, and stale
+		 * redirects out of the guard.  A client that fights
+		 * the revert wins after a few rounds — a livelock
+		 * with a hostile client is worse than losing focus.
 		 */
 		redirect = get_focus_magic(win);
 		if (win_main(win) && redirect != NULL && redirect != win &&
-		    redirect->mapped && !HIDDEN(redirect)) {
-			/*
-			 * The client focused with a newer timestamp
-			 * than our last event; the revert must carry
-			 * XCB_CURRENT_TIME or the server discards it.
-			 */
-			focus_win(s, redirect);
-			focus_win_input_now(redirect);
-			flush();
-			DNPRINTF(SWM_D_EVENT, "redirected to transient\n");
-			return;
-		}
+		    cfw == redirect && redirect->mapped &&
+		    !HIDDEN(redirect)) {
+			/* Budget is per dialog, not per main. */
+			if (X11_WIN(redirect)->id != revert_id) {
+				revert_id = X11_WIN(redirect)->id;
+				revert_count = 0;
+			}
+			if (revert_count++ < 8) {
+				/*
+				 * The client focused with a newer
+				 * timestamp than our last event; the
+				 * revert must carry XCB_CURRENT_TIME
+				 * or the server discards it.
+				 */
+				focus_win(s, redirect);
+				focus_win_input(((win_noinput(redirect) &&
+				    win_transient(redirect)) ?
+				    redirect->main : redirect), true);
+				flush();
+				DNPRINTF(SWM_D_EVENT,
+				    "redirected to transient\n");
+				return;
+			}
+		} else
+			revert_id = XCB_WINDOW_NONE;
 
 		/* Ignore if there is a current focus and its unrelated. */
 		if (win->mapped && win != cfw &&
