@@ -1,0 +1,245 @@
+# Tests for scrotwmos
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+CC ?= cc
+CFLAGS += -Wall -Wextra -Werror
+CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
+CFLAGS += -Wno-unused-parameter
+CFLAGS += -ffunction-sections -fdata-sections
+CFLAGS += -g -fno-omit-frame-pointer
+CFLAGS += -I..
+LDFLAGS += -Wl,--gc-sections
+
+BUILDDIR ?= ../build
+B = $(BUILDDIR)/regress
+
+WL_CFLAGS = $(shell pkg-config --cflags wayland-client 2>/dev/null)
+WL_LIBS = $(shell pkg-config --libs wayland-client 2>/dev/null)
+
+LIBSWM = $(BUILDDIR)/lib/libswm/libswm.a
+LIBBUS = $(BUILDDIR)/lib/libbus/libbus.a
+LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
+
+TESTS = $(B)/test_libswm
+BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire
+SCROTWMD_TESTS = $(B)/test_shm_alloc
+ISOLATION_TESTS = $(B)/test_isolation
+
+# End-to-end tests — require scrotwmd + wl_test_client, no GPU.
+E2E_TESTS = $(B)/test_e2e
+
+# Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
+NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app
+
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
+
+$(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
+
+$(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus
+
+$(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus
+
+$(B)/test_session: test_session.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession
+
+$(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/lib/libsession -lsession -L$(BUILDDIR)/lib/libbus -lbus
+
+$(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession
+
+$(B)/test_shm_alloc: test_shm_alloc.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c
+
+$(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/lib/libbus -lbus -L$(BUILDDIR)/lib/libsession -lsession
+
+$(B)/test_ns_security: test_ns_security.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_ns_security.c -L$(BUILDDIR)/lib/libsession -lsession
+
+$(B)/ns_verifier: ns_verifier.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
+
+$(B)/test_launch_app: test_launch_app.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession
+
+$(B)/test_e2e: test_e2e.c $(LIBBUS) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus
+
+# Wayland test client — requires wayland-client and wayland-scanner.
+$(B)/xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/xdg-shell-protocol.c: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
+	wayland-scanner private-code $< $@
+
+LAYER_PROTO_XML = ../bin/swm-wl/wlr-layer-shell-unstable-v1.xml
+ACTIVATION_PROTO_XML = /usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml
+DECORATION_PROTO_XML = /usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
+
+$(B)/wlr-layer-shell-unstable-v1-client.h: $(LAYER_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/wlr-layer-shell-unstable-v1-protocol.c: $(LAYER_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@
+
+$(B)/xdg-activation-v1-client.h: $(ACTIVATION_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/xdg-activation-v1-protocol.c: $(ACTIVATION_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@
+
+$(B)/xdg-decoration-unstable-v1-client.h: $(DECORATION_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@
+
+$(B)/xdg-decoration-unstable-v1-protocol.c: $(DECORATION_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@
+
+$(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
+    $(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
+    $(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
+    $(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c | $(B)
+	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -I$(B) -o $@ wl_test_client.c \
+		$(B)/xdg-shell-protocol.c $(B)/wlr-layer-shell-unstable-v1-protocol.c \
+		$(B)/xdg-activation-v1-protocol.c \
+		$(B)/xdg-decoration-unstable-v1-protocol.c $(WL_LIBS)
+
+# X11 twin of wl_test_client, for swm-x11 e2e tests.
+$(B)/x11_test_client: x11_test_client.c | $(B)
+	$(CC) -Wall -Wextra -Werror -o $@ x11_test_client.c \
+		$(shell pkg-config --cflags --libs xcb)
+
+# Scriptable Wayland test instrument: checkerboard rendering with
+# corner markers, keystroke echo, size reporting, command-driven
+# transients — replaces real apps in WM tests.
+$(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
+    $(B)/xdg-shell-protocol.c | $(B)
+	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) \
+		$(shell pkg-config --cflags xkbcommon) -I$(B) \
+		-o $@ wl_testapp.c $(B)/xdg-shell-protocol.c \
+		$(WL_LIBS) $(shell pkg-config --libs xkbcommon)
+
+# Screenshot region analyzer for compositor rendering tests.
+$(B)/ppm_region: ppm_region.c | $(B)
+	$(CC) $(CFLAGS) -o $@ ppm_region.c
+
+$(B):
+	mkdir -p $@
+
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
+	@echo "=== Running libswm unit tests ==="
+	@$(B)/test_libswm
+	@echo ""
+	@echo "=== Running bus_msg unit tests ==="
+	@$(B)/test_bus_msg
+	@echo ""
+	@echo "=== Running bus_conn integration tests ==="
+	@$(B)/test_bus_conn
+	@echo ""
+	@echo "=== Running session unit tests ==="
+	@$(B)/test_session
+	@echo ""
+	@echo "=== Running session driver tests ==="
+	@$(B)/test_driver
+	@echo ""
+	@echo "=== Running helper wire tests ==="
+	@$(B)/test_helper_wire
+	@echo ""
+	@echo "=== Running scrotwmd allocator tests ==="
+	@$(B)/test_shm_alloc
+	@echo ""
+	@echo "=== Running isolation guard tests ==="
+	@$(B)/test_isolation
+	@echo ""
+
+# Integration tests require Xvfb + built swm-x11.
+check-x11: $(TESTS)
+	@echo "=== Running libswm unit tests ==="
+	@$(B)/test_libswm
+	@echo ""
+	@echo "=== Running X11 integration tests ==="
+	@sh test_x11_integration.sh $(BUILDDIR)/bin/swm-x11/swm-x11
+	@echo ""
+
+# Wayland integration tests — headless, no GPU required.
+check-wl: $(B)/wl_test_client
+	@echo "=== Running Wayland integration tests ==="
+	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+
+# End-to-end tests — bus pipe only, headless, no GPU required.
+check-e2e: $(E2E_TESTS)
+	@echo "=== Running e2e tests ==="
+	@$(B)/test_e2e
+	@echo ""
+
+# Full compositor e2e — swm-wl + scrotwmd + test client through bus,
+# including rendered-pixel verification via grim (skipped if absent).
+check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@echo "=== Running compositor e2e tests ==="
+	@sh test_compositor_e2e.sh \
+		$(BUILDDIR)/bin/swm-wl/swm-wl \
+		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
+		$(B)/wl_test_client
+	@echo ""
+
+# X11 e2e — swm-x11 under Xvfb with real XCB clients and rendered-
+# pixel verification (transient stacking parity with the wayland
+# tour).  Skips cleanly if Xvfb/xdotool/import are absent.
+check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-x11
+	@echo "=== Running swm-x11 e2e tests ==="
+	@sh test_x11_e2e.sh \
+		$(BUILDDIR)/bin/swm-x11/swm-x11 \
+		$(B)/x11_test_client \
+		$(B)/ppm_region
+	@echo ""
+
+# Container e2e — the real deployment path: privsep launch, container
+# session, real apps, rendered-pixel verification.  Needs passwordless
+# sudo + a rootfs; skips cleanly otherwise.
+check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@echo "=== Running container e2e tests ==="
+	@sh test_container_e2e.sh \
+		$(BUILDDIR)/bin/swm-wl/swm-wl \
+		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
+		$(B)/wl_test_client
+	@echo ""
+
+# Namespace security tests — require CAP_SYS_ADMIN.
+# Usage: make check-ns ROOTFS=/path/to/rootfs
+# ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
+check-ns: $(NS_TESTS)
+	@echo "=== Running namespace security tests (requires sudo) ==="
+	@sudo $(B)/test_ns_security $(ROOTFS)
+	@echo ""
+
+clean:
+	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
+		$(E2E_TESTS) $(NS_TESTS) \
+		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client \
+		$(B)/ppm_region \
+		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
+		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
+		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
+		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
+
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-container check-ns clean

@@ -1,0 +1,1686 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_session — unit and integration tests for session isolation.
+ *
+ * Validation tests run unprivileged.
+ * Launch tests require CAP_SYS_ADMIN and are skipped without it.
+ */
+
+#define _GNU_SOURCE	/* unshare(2) */
+
+#include "lib/libsession/session.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+static int	tests_run;
+static int	tests_passed;
+static int	tests_skipped;
+
+#define TEST(name)							\
+	do {								\
+		printf("  %-50s ", #name);				\
+		tests_run++;						\
+	} while (0)
+
+#define PASS()								\
+	do {								\
+		tests_passed++;						\
+		printf("PASS\n");					\
+		return;							\
+	} while (0)
+
+#define FAIL(msg)							\
+	do {								\
+		printf("FAIL: %s\n", msg);				\
+		return;							\
+	} while (0)
+
+#define SKIP(msg)							\
+	do {								\
+		tests_skipped++;					\
+		tests_run--;						\
+		printf("SKIP: %s\n", msg);				\
+		return;							\
+	} while (0)
+
+#define ASSERT(cond, msg)						\
+	do {								\
+		if (!(cond))						\
+			FAIL(msg);					\
+	} while (0)
+
+/* Helper: fill a valid default config. */
+static void
+default_config(struct session_config *cfg)
+{
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = "test";
+	cfg->rootfs = "/tmp/scrotwm-test-rootfs";
+	cfg->socket_path = "/tmp/scrotwm-test.sock";
+	cfg->daemon_path = "/bin/true";
+	cfg->gpu = 0;
+	cfg->net = SESSION_NET_NONE;
+	cfg->nmounts = 0;
+	/* No mounts — memset zeroed the array. */
+}
+
+/* --- Validation tests (unprivileged) --- */
+
+static void
+test_validate_null_config(void)
+{
+	TEST(validate_null_config);
+	ASSERT(session_config_validate(NULL, NULL, 0) == -1,
+	    "NULL config should fail");
+	PASS();
+}
+
+static void
+test_validate_empty_name(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_empty_name);
+	default_config(&cfg);
+	cfg.name = "";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "empty name should fail");
+	ASSERT(strstr(errbuf, "name") != NULL,
+	    "error should mention name");
+	PASS();
+}
+
+static void
+test_validate_null_name(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_null_name);
+	default_config(&cfg);
+	cfg.name = NULL;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "NULL name should fail");
+	PASS();
+}
+
+static void
+test_validate_long_name(void)
+{
+	struct session_config	cfg;
+	char			longname[SESSION_NAME_MAX + 1];
+
+	TEST(validate_long_name);
+	default_config(&cfg);
+	memset(longname, 'a', sizeof(longname) - 1);
+	longname[sizeof(longname) - 1] = '\0';
+	cfg.name = longname;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name >= SESSION_NAME_MAX should fail");
+	PASS();
+}
+
+static void
+test_validate_empty_rootfs(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_empty_rootfs);
+	default_config(&cfg);
+	cfg.rootfs = "";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "empty rootfs should fail");
+	PASS();
+}
+
+static void
+test_validate_null_rootfs(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_null_rootfs);
+	default_config(&cfg);
+	cfg.rootfs = NULL;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "NULL rootfs should fail");
+	PASS();
+}
+
+static void
+test_validate_rootfs_host(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_host);
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "host rootfs '/' should pass");
+	PASS();
+}
+
+static void
+test_validate_rootfs_nonexistent(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_nonexistent);
+	default_config(&cfg);
+	cfg.rootfs = "/no/such/rootfs/path";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "nonexistent rootfs should pass (may be created later)");
+	PASS();
+}
+
+static void
+test_validate_rootfs_empty_dir(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+	char			tmpdir[] = "/tmp/rootfs_test.XXXXXX";
+
+	TEST(validate_rootfs_empty_dir);
+	ASSERT(mkdtemp(tmpdir) != NULL, "mkdtemp");
+	default_config(&cfg);
+	cfg.rootfs = tmpdir;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "empty dir rootfs should fail");
+	ASSERT(strstr(errbuf, "/bin") != NULL,
+	    "errbuf should mention /bin");
+	(void)rmdir(tmpdir);
+	PASS();
+}
+
+static void
+test_validate_rootfs_valid(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_valid);
+	default_config(&cfg);
+	/* /usr/bin exists, so rootfs="/usr" passes via the /bin probe. */
+	cfg.rootfs = "/usr";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "/usr has bin/, should pass");
+	PASS();
+}
+
+static void
+test_validate_rootfs_not_a_directory(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_rootfs_not_a_directory);
+	default_config(&cfg);
+	/*
+	 * /etc/passwd is a regular file.  lstat succeeds but
+	 * S_ISDIR is false, so the /bin probe is skipped.
+	 * Treated same as nonexistent (lenient).
+	 */
+	cfg.rootfs = "/etc/passwd";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "regular file rootfs should pass (lenient)");
+	PASS();
+}
+
+static void
+test_validate_rootfs_relative(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+
+	TEST(validate_rootfs_relative);
+	default_config(&cfg);
+	cfg.rootfs = "relative/path";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "relative rootfs should fail");
+	ASSERT(strstr(errbuf, "absolute") != NULL,
+	    "errbuf should mention absolute");
+	PASS();
+}
+
+/*
+ * socket_path is unused in bus mode (fd via socketpair).
+ * Empty and NULL are valid — validate must not reject them.
+ */
+static void
+test_validate_empty_socket(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_empty_socket);
+	default_config(&cfg);
+	cfg.socket_path = "";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "empty socket_path is valid (bus mode)");
+	PASS();
+}
+
+static void
+test_validate_null_socket(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_null_socket);
+	default_config(&cfg);
+	cfg.socket_path = NULL;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "NULL socket_path is valid (bus mode)");
+	PASS();
+}
+
+static void
+test_validate_empty_daemon(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_empty_daemon);
+	default_config(&cfg);
+	cfg.daemon_path = "";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "empty daemon_path should fail");
+	PASS();
+}
+
+static void
+test_validate_null_daemon(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_null_daemon);
+	default_config(&cfg);
+	cfg.daemon_path = NULL;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "NULL daemon_path should fail");
+	PASS();
+}
+
+static void
+test_validate_bad_net(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_bad_net);
+	default_config(&cfg);
+	cfg.net = 99;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "invalid net policy should fail");
+	PASS();
+}
+
+static void
+test_validate_zero_net(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_zero_net);
+	default_config(&cfg);
+	cfg.net = 0;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "zero net policy should fail");
+	PASS();
+}
+
+static void
+test_validate_negative_nmounts(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_negative_nmounts);
+	default_config(&cfg);
+	cfg.nmounts = -1;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "negative nmounts should fail");
+	PASS();
+}
+
+static void
+test_validate_too_many_mounts(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_too_many_mounts);
+	default_config(&cfg);
+	cfg.nmounts = SESSION_MOUNTS_MAX + 1;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "nmounts > max should fail");
+	PASS();
+}
+
+static void
+test_validate_valid_config(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_valid_config);
+	default_config(&cfg);
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "valid config should pass");
+	PASS();
+}
+
+static void
+test_validate_valid_with_mounts(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_valid_with_mounts);
+	default_config(&cfg);
+	cfg.mounts[0].src = "/home/user/code";
+	cfg.mounts[0].dst = "/code";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;	/* 1 */
+	cfg.mounts[1].src = "/home/user/docs";
+	cfg.mounts[1].dst = "/docs";
+	cfg.mounts[1].flags = SESSION_MOUNT_RO;	/* 2 */
+	cfg.nmounts = 2;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "valid config with mounts should pass");
+	PASS();
+}
+
+static void
+test_validate_max_mounts(void)
+{
+	struct session_config	cfg;
+	int			i;
+	char			dsts[SESSION_MOUNTS_MAX][16];
+
+	TEST(validate_max_mounts);
+	default_config(&cfg);
+	cfg.nmounts = SESSION_MOUNTS_MAX;
+	for (i = 0; i < SESSION_MOUNTS_MAX; i++) {
+		cfg.mounts[i].src = "/src";
+		snprintf(dsts[i], sizeof(dsts[i]), "/dst%d", i);
+		cfg.mounts[i].dst = dsts[i];
+		cfg.mounts[i].flags = SESSION_MOUNT_RO;	/* 2 */
+	}
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "max mounts should pass");
+	PASS();
+}
+
+static void
+test_validate_all_net_policies(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_all_net_policies);
+	default_config(&cfg);
+	cfg.net = SESSION_NET_NONE;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "NET_NONE should pass");
+	cfg.net = SESSION_NET_LOOPBACK;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "NET_LOOPBACK should pass");
+	cfg.net = SESSION_NET_HOST;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "NET_HOST should pass");
+	PASS();
+}
+
+static void
+test_validate_errbuf_null_safe(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_errbuf_null_safe);
+	default_config(&cfg);
+	cfg.name = "";
+	/* Should not crash with NULL errbuf. */
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "should fail without crash");
+	PASS();
+}
+
+static void
+test_validate_errbuf_zero_len(void)
+{
+	struct session_config	cfg;
+	char			errbuf[1];
+
+	TEST(validate_errbuf_zero_len);
+	default_config(&cfg);
+	cfg.name = "";
+	errbuf[0] = 'X';
+	/* Zero-length buffer — should not write. */
+	ASSERT(session_config_validate(&cfg, errbuf, 0) == -1,
+	    "should fail");
+	PASS();
+}
+
+static void
+test_validate_mount_null_src(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_null_src);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = NULL;
+	cfg.mounts[0].dst = "/dst";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "NULL mount src should fail");
+	PASS();
+}
+
+static void
+test_validate_mount_empty_src(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_empty_src);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "";
+	cfg.mounts[0].dst = "/dst";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "empty mount src should fail");
+	PASS();
+}
+
+static void
+test_validate_mount_null_dst(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_null_dst);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/src";
+	cfg.mounts[0].dst = NULL;
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "NULL mount dst should fail");
+	PASS();
+}
+
+static void
+test_validate_mount_empty_dst(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_empty_dst);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/src";
+	cfg.mounts[0].dst = "";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "empty mount dst should fail");
+	PASS();
+}
+
+static void
+test_validate_mount_zero_flags(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_zero_flags);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/src";
+	cfg.mounts[0].dst = "/dst";
+	cfg.mounts[0].flags = 0;	/* invalid — catches uninitialized */
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "zero mount flags should fail");
+	PASS();
+}
+
+static void
+test_validate_mount_errbuf_mentions_index(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_mount_errbuf_mentions_index);
+	default_config(&cfg);
+	cfg.nmounts = 3;
+	cfg.mounts[0].src = "/a";
+	cfg.mounts[0].dst = "/a";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	cfg.mounts[1].src = "/b";
+	cfg.mounts[1].dst = "/b";
+	cfg.mounts[1].flags = SESSION_MOUNT_RO;
+	cfg.mounts[2].src = NULL;
+	cfg.mounts[2].dst = "/c";
+	cfg.mounts[2].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "should fail on mount[2]");
+	ASSERT(strstr(errbuf, "2") != NULL,
+	    "error should mention index 2");
+	PASS();
+}
+
+/*
+ * Mount destination sealed-path tests.
+ *
+ * mount_dst_reserved() blocks mounts targeting / (root), /proc, /dev, /sys,
+ * and OLD_ROOT — including children.  Verify each sealed path is rejected
+ * and that non-sealed paths are accepted.
+ */
+static void
+test_validate_mount_dst_root(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_root);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to / should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_proc(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_proc);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/proc";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /proc should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_proc_child(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_proc_child);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/proc/self";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /proc/self should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_dev(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_dev);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/dev";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /dev should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_dev_child(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_dev_child);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/dev/shm";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /dev/shm should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_sys(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_sys);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/sys";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /sys should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_sys_child(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_sys_child);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/sys/class/net";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to /sys/class/net should be rejected");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_non_sealed(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_non_sealed);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "/opt";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "mount to /opt should be accepted");
+	PASS();
+}
+
+static void
+test_validate_mount_dst_double_slash(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_mount_dst_double_slash);
+	default_config(&cfg);
+	cfg.nmounts = 1;
+	cfg.mounts[0].src = "/host";
+	cfg.mounts[0].dst = "//proc";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "mount to //proc (bypass attempt) should be rejected");
+	PASS();
+}
+
+/* --- Cgroup validation tests --- */
+
+static void
+test_validate_cgroup_valid(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_valid);
+	default_config(&cfg);
+	cfg.cg_mem_max = 512 * 1024 * 1024ULL;
+	cfg.cg_mem_high = 256 * 1024 * 1024ULL;
+	cfg.cg_pids_max = 100;
+	cfg.cg_cpu_weight = 100;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "valid cgroup config should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_zeros(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_zeros);
+	default_config(&cfg);
+	/* All cgroup fields are zero (memset) — no limits. */
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "zero cgroup fields should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_cpu_weight_max(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_cpu_weight_max);
+	default_config(&cfg);
+	cfg.cg_cpu_weight = 10000;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "cpu_weight 10000 should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_cpu_weight_over(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_cgroup_cpu_weight_over);
+	default_config(&cfg);
+	cfg.cg_cpu_weight = 10001;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "cpu_weight 10001 should fail");
+	ASSERT(strstr(errbuf, "cg_cpu_weight") != NULL,
+	    "error should mention cg_cpu_weight");
+	PASS();
+}
+
+static void
+test_validate_cgroup_high_exceeds_max(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_cgroup_high_exceeds_max);
+	default_config(&cfg);
+	cfg.cg_mem_max = 100;
+	cfg.cg_mem_high = 200;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "mem_high > mem_max should fail");
+	ASSERT(strstr(errbuf, "cg_mem_high") != NULL,
+	    "error should mention cg_mem_high");
+	PASS();
+}
+
+static void
+test_validate_cgroup_high_equals_max(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_high_equals_max);
+	default_config(&cfg);
+	cfg.cg_mem_max = 1024;
+	cfg.cg_mem_high = 1024;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "mem_high == mem_max should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_high_without_max(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_high_without_max);
+	default_config(&cfg);
+	cfg.cg_mem_high = 1024;
+	/* mem_max is 0 (no limit) — high alone is valid. */
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "mem_high without mem_max should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_pids_only(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_pids_only);
+	default_config(&cfg);
+	cfg.cg_pids_max = 50;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "pids_max alone should pass");
+	PASS();
+}
+
+static void
+test_validate_cgroup_cpu_weight_min(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_cpu_weight_min);
+	default_config(&cfg);
+	cfg.cg_cpu_weight = 1;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "cpu_weight 1 should pass");
+	PASS();
+}
+
+/* --- Name character validation tests --- */
+
+static void
+test_validate_name_with_slash(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_name_with_slash);
+	default_config(&cfg);
+	cfg.name = "foo/bar";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "name with slash should fail");
+	ASSERT(strstr(errbuf, "invalid") != NULL,
+	    "error should mention invalid");
+	PASS();
+}
+
+static void
+test_validate_name_dotdot(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_dotdot);
+	default_config(&cfg);
+	cfg.name = "..";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name '..' should fail");
+	PASS();
+}
+
+static void
+test_validate_name_leading_dot(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_leading_dot);
+	default_config(&cfg);
+	cfg.name = ".hidden";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name starting with '.' should fail");
+	PASS();
+}
+
+static void
+test_validate_name_dot(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_dot);
+	default_config(&cfg);
+	cfg.name = ".";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "name '.' should fail");
+	PASS();
+}
+
+static void
+test_validate_name_traversal(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_name_traversal);
+	default_config(&cfg);
+	cfg.name = "../../etc";
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "path traversal name should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_with_slash(void)
+{
+	TEST(cleanup_name_with_slash);
+	ASSERT(session_cleanup("foo/bar") == -1,
+	    "cleanup with slash in name should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_dotdot(void)
+{
+	TEST(cleanup_name_dotdot);
+	ASSERT(session_cleanup("..") == -1,
+	    "cleanup with '..' should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_dot(void)
+{
+	TEST(cleanup_name_dot);
+	ASSERT(session_cleanup(".") == -1,
+	    "cleanup with '.' should fail");
+	PASS();
+}
+
+static void
+test_cleanup_name_leading_dot(void)
+{
+	TEST(cleanup_name_leading_dot);
+	ASSERT(session_cleanup(".hidden") == -1,
+	    "cleanup with leading dot should fail");
+	PASS();
+}
+
+/* --- Cgroup swap validation --- */
+
+static void
+test_validate_cgroup_swap_only(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_cgroup_swap_only);
+	default_config(&cfg);
+	cfg.cg_swap_max = 128 * 1024 * 1024ULL;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "swap_max alone should pass");
+	PASS();
+}
+
+/* --- Seccomp validation tests (unprivileged) --- */
+
+static void
+test_validate_seccomp_none(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_seccomp_none);
+	default_config(&cfg);
+	cfg.seccomp = SESSION_SECCOMP_NONE;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "seccomp=0 (none) should pass");
+	PASS();
+}
+
+static void
+test_validate_seccomp_basic(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_seccomp_basic);
+	default_config(&cfg);
+	cfg.seccomp = SESSION_SECCOMP_BASIC;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == 0,
+	    "seccomp=1 (basic) should pass");
+	PASS();
+}
+
+static void
+test_validate_seccomp_invalid(void)
+{
+	struct session_config	cfg;
+	char			errbuf[128];
+
+	TEST(validate_seccomp_invalid);
+	default_config(&cfg);
+	cfg.seccomp = 99;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "seccomp=99 should fail");
+	ASSERT(strstr(errbuf, "seccomp") != NULL,
+	    "error should mention seccomp");
+	PASS();
+}
+
+static void
+test_validate_seccomp_negative(void)
+{
+	struct session_config	cfg;
+
+	TEST(validate_seccomp_negative);
+	default_config(&cfg);
+	cfg.seccomp = -1;
+	ASSERT(session_config_validate(&cfg, NULL, 0) == -1,
+	    "seccomp=-1 should fail");
+	PASS();
+}
+
+/* --- Launch tests (require CAP_SYS_ADMIN) --- */
+
+static int
+have_cap_sys_admin(void)
+{
+	/*
+	 * Quick check: try unshare(CLONE_NEWUTS).
+	 * If it works, we have the caps.
+	 */
+	pid_t	pid;
+	int	status;
+
+	pid = fork();
+	if (pid < 0)
+		return (0);
+	if (pid == 0) {
+		if (unshare(CLONE_NEWUTS) == 0)
+			_exit(0);
+		_exit(1);
+	}
+	if (waitpid(pid, &status, 0) < 0)
+		return (0);
+	return (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void
+test_launch_no_rootfs(void)
+{
+	struct session_config	cfg;
+	pid_t			pid;
+	int			status;
+
+	TEST(launch_no_rootfs);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	default_config(&cfg);
+	cfg.rootfs = "/nonexistent-rootfs-path";
+	cfg.daemon_path = "/bin/true";
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "fork should succeed");
+
+	/* Child should exit SESSION_EXIT_ROOTFS (113). */
+	status = session_wait(pid);
+	ASSERT(WIFEXITED(status), "child should exit");
+	ASSERT(WEXITSTATUS(status) == SESSION_EXIT_ROOTFS,
+	    "child should exit SESSION_EXIT_ROOTFS on bad rootfs");
+	PASS();
+}
+
+static void
+test_launch_invalid_config(void)
+{
+	struct session_config	cfg;
+	pid_t			pid;
+
+	TEST(launch_invalid_config);
+	default_config(&cfg);
+	cfg.name = NULL;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid == -1, "invalid config should return -1");
+	PASS();
+}
+
+static void
+test_kill_nonexistent(void)
+{
+	int	rv;
+
+	TEST(kill_nonexistent);
+	/*
+	 * session_kill on a PID that doesn't exist should handle
+	 * ESRCH gracefully and not crash.
+	 */
+	rv = session_kill(99999999, 100);
+	(void)rv;	/* may return 0 (ESRCH->ECHILD) or -1 */
+	PASS();
+}
+
+static void
+test_kill_exited_child(void)
+{
+	pid_t	pid;
+
+	TEST(kill_exited_child);
+
+	pid = fork();
+	if (pid == 0)
+		_exit(0);
+
+	ASSERT(pid > 0, "fork should succeed");
+
+	/* session_kill on an already-exited child should not hang. */
+	ASSERT(session_kill(pid, 500) == 0,
+	    "kill of exited child should succeed");
+	PASS();
+}
+
+static void
+test_kill_negative_timeout(void)
+{
+	pid_t	pid;
+	int	status;
+
+	TEST(kill_negative_timeout);
+
+	pid = fork();
+	if (pid == 0) {
+		(void)pause();
+		_exit(0);
+	}
+
+	ASSERT(pid > 0, "fork should succeed");
+
+	/* Negative timeout should go straight to SIGKILL. */
+	ASSERT(session_kill(pid, -1) == 0,
+	    "negative timeout should still work");
+
+	/* Ensure no zombie. */
+	(void)waitpid(pid, &status, WNOHANG);
+	PASS();
+}
+
+static void
+test_wait_bad_pid(void)
+{
+	TEST(wait_bad_pid);
+	ASSERT(session_wait(-1) == -1, "bad PID should fail");
+	PASS();
+}
+
+static void
+test_cleanup_no_cgroup(void)
+{
+	TEST(cleanup_no_cgroup);
+	/* Cleaning up a nonexistent cgroup should succeed (ENOENT). */
+	ASSERT(session_cleanup("nonexistent_session_xyz") == 0,
+	    "cleanup of absent cgroup should succeed");
+	PASS();
+}
+
+static void
+test_cleanup_null_name(void)
+{
+	TEST(cleanup_null_name);
+	ASSERT(session_cleanup(NULL) == -1, "NULL name should fail");
+	PASS();
+}
+
+static void
+test_cleanup_empty_name(void)
+{
+	TEST(cleanup_empty_name);
+	ASSERT(session_cleanup("") == -1, "empty name should fail");
+	PASS();
+}
+
+static int
+have_cgroup_v2(void)
+{
+	struct stat	st;
+
+	return (stat("/sys/fs/cgroup/cgroup.controllers", &st) == 0);
+}
+
+static int
+read_cgroup_file(const char *path, char *buf, size_t len)
+{
+	ssize_t	 n;
+	int	 fd;
+
+	if (len == 0)
+		return (-1);
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return (-1);
+	n = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (n < 0)
+		return (-1);
+	buf[n] = '\0';
+	/* Strip trailing newline. */
+	if (n > 0 && buf[n - 1] == '\n')
+		buf[n - 1] = '\0';
+	return (0);
+}
+
+static void
+test_cgroup_limits(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[3];
+	pid_t			 pid;
+	char			 buf[64];
+
+	TEST(cgroup_limits);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+
+	/* Clean up stale cgroup from a prior crashed run. */
+	(void)session_cleanup("cgtest");
+
+	default_config(&cfg);
+	cfg.name = "cgtest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sleep";
+	argv[0] = "sleep";
+	argv[1] = "30";
+	argv[2] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+
+	/* Exercise all four cgroup knobs. */
+	cfg.cg_pids_max = 42;
+	cfg.cg_mem_max = 256 * 1024 * 1024ULL;
+	cfg.cg_mem_high = 128 * 1024 * 1024ULL;
+	cfg.cg_cpu_weight = 500;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	/*
+	 * Cgroup files are written by the parent before
+	 * session_launch returns — no race with the child.
+	 */
+
+	/* Verify pids.max was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/pids.max",
+	    buf, sizeof(buf)) == 0,
+	    "should read pids.max");
+	ASSERT(strcmp(buf, "42") == 0, "pids.max should be 42");
+
+	/* Verify memory.max was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/memory.max",
+	    buf, sizeof(buf)) == 0,
+	    "should read memory.max");
+	ASSERT(strcmp(buf, "268435456") == 0,
+	    "memory.max should be 268435456");
+
+	/* Verify memory.high was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/memory.high",
+	    buf, sizeof(buf)) == 0,
+	    "should read memory.high");
+	ASSERT(strcmp(buf, "134217728") == 0,
+	    "memory.high should be 134217728");
+
+	/* Verify cpu.weight was written. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/cpu.weight",
+	    buf, sizeof(buf)) == 0,
+	    "should read cpu.weight");
+	ASSERT(strcmp(buf, "500") == 0,
+	    "cpu.weight should be 500");
+
+	/* Verify child is actually in the cgroup. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/cgroup.procs",
+	    buf, sizeof(buf)) == 0,
+	    "should read cgroup.procs");
+	ASSERT(buf[0] != '\0',
+	    "cgroup.procs should list at least one PID");
+
+	/* Kill session and clean up cgroup. */
+	ASSERT(session_kill(pid, 2000) == 0,
+	    "session_kill should succeed");
+	ASSERT(session_cleanup("cgtest") == 0,
+	    "cleanup should succeed");
+
+	/* Verify cgroup directory was removed. */
+	{
+		struct stat	st;
+
+		ASSERT(stat(SESSION_CGROUP_ROOT "/cgtest", &st) != 0,
+		    "cgroup dir should be gone");
+	}
+
+	PASS();
+}
+
+/*
+ * Verify that session_env entries reach the daemon's environ.
+ *
+ * Creates a shell script that dumps env to a file, launches it
+ * via session_launch in custom mode, waits for exit, reads the
+ * dump, and asserts each configured env var is present.
+ */
+static void
+test_envp_custom_mode(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[3];
+	char			 script[] = "/var/tmp/scrotwm-test-env.sh";
+	char			 envout[] = "/var/tmp/scrotwm-test-env.out";
+	pid_t			 pid;
+	int			 status, fd;
+	FILE			*fp;
+	char			 line[512];
+	int			 found_path, found_home, found_lang, found_term;
+
+	TEST(envp_custom_mode);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	/*
+	 * Write a script that dumps env and exits.
+	 * Output goes to /tmp which is a private tmpfs inside the
+	 * namespace, so we bind-mount /var/tmp rw to retrieve it.
+	 */
+	(void)unlink(envout);
+	fd = open(script, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (fd < 0)
+		FAIL("cannot create test script");
+	{
+		const char *s =
+		    "#!/bin/sh\n"
+		    "/usr/bin/env > /var/tmp/scrotwm-test-env.out\n";
+		(void)write(fd, s, strlen(s));
+	}
+	(void)close(fd);
+
+	(void)session_cleanup("envtest");
+	default_config(&cfg);
+	cfg.name = "envtest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = script;
+	cfg.net = SESSION_NET_HOST;
+	argv[0] = script;
+	argv[1] = NULL;
+	cfg.argv = argv;
+
+	/* Bind-mount /var/tmp rw so the script can write output. */
+	cfg.mounts[0].src = "/var/tmp";
+	cfg.mounts[0].dst = "/var/tmp";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	cfg.nmounts = 1;
+
+	/* Set env vars via the config mechanism. */
+	cfg.envp[0] = "HOME=/home/testuser";
+	cfg.envp[1] = "LANG=en_US.UTF-8";
+	cfg.envp[2] = "TERM=xterm-256color";
+	cfg.nenvp = 3;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	status = session_wait(pid);
+	ASSERT(WIFEXITED(status), "child should exit normally");
+	ASSERT(WEXITSTATUS(status) == 0, "child should exit 0");
+
+	(void)session_cleanup("envtest");
+
+	/* Read and verify the env dump. */
+	fp = fopen(envout, "r");
+	ASSERT(fp != NULL, "env output file should exist");
+
+	found_path = found_home = found_lang = found_term = 0;
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (strncmp(line, "PATH=", 5) == 0)
+			found_path = 1;
+		if (strcmp(line, "HOME=/home/testuser\n") == 0)
+			found_home = 1;
+		if (strcmp(line, "LANG=en_US.UTF-8\n") == 0)
+			found_lang = 1;
+		if (strcmp(line, "TERM=xterm-256color\n") == 0)
+			found_term = 1;
+	}
+	(void)fclose(fp);
+	(void)unlink(script);
+	(void)unlink(envout);
+
+	ASSERT(found_path, "PATH should be in env");
+	ASSERT(found_home, "HOME should be in env");
+	ASSERT(found_lang, "LANG should be in env");
+	ASSERT(found_term, "TERM should be in env");
+	PASS();
+}
+
+/*
+ * Verify that session_env entries reach a bus-mode daemon's environ.
+ *
+ * Same approach but uses bus mode (argv == NULL).  The daemon_path
+ * must accept "-f <fd>" and we use a script that ignores the args
+ * and just dumps env.
+ */
+static void
+test_envp_bus_mode(void)
+{
+	struct session_config	 cfg;
+	char			 script[] = "/var/tmp/scrotwm-test-envbus.sh";
+	char			 envout[] = "/var/tmp/scrotwm-test-envbus.out";
+	pid_t			 pid;
+	int			 status, fd;
+	FILE			*fp;
+	char			 line[512];
+	int			 found_path, found_home, found_lang;
+
+	TEST(envp_bus_mode);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	/* Write a script that ignores args, dumps env, and exits. */
+	(void)unlink(envout);
+	fd = open(script, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (fd < 0)
+		FAIL("cannot create test script");
+	{
+		const char *s =
+		    "#!/bin/sh\n"
+		    "/usr/bin/env > /var/tmp/scrotwm-test-envbus.out\n"
+		    "exit 0\n";
+		(void)write(fd, s, strlen(s));
+	}
+	(void)close(fd);
+
+	(void)session_cleanup("envbus");
+	default_config(&cfg);
+	cfg.name = "envbus";
+	cfg.rootfs = "/";
+	cfg.daemon_path = script;
+	cfg.net = SESSION_NET_HOST;
+	/* Bus mode: argv == NULL (default from memset). */
+
+	/* Bind-mount /var/tmp rw so the script can write output. */
+	cfg.mounts[0].src = "/var/tmp";
+	cfg.mounts[0].dst = "/var/tmp";
+	cfg.mounts[0].flags = SESSION_MOUNT_RW;
+	cfg.nmounts = 1;
+
+	/* Set env vars via the config mechanism. */
+	cfg.envp[0] = "HOME=/home/bustest";
+	cfg.envp[1] = "LANG=C.UTF-8";
+	cfg.nenvp = 2;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	status = session_wait(pid);
+	ASSERT(WIFEXITED(status), "child should exit normally");
+
+	(void)session_cleanup("envbus");
+
+	/* Read and verify the env dump. */
+	fp = fopen(envout, "r");
+	ASSERT(fp != NULL, "env output file should exist");
+
+	found_path = found_home = found_lang = 0;
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (strncmp(line, "PATH=", 5) == 0)
+			found_path = 1;
+		if (strcmp(line, "HOME=/home/bustest\n") == 0)
+			found_home = 1;
+		if (strcmp(line, "LANG=C.UTF-8\n") == 0)
+			found_lang = 1;
+	}
+	(void)fclose(fp);
+	(void)unlink(script);
+	(void)unlink(envout);
+
+	ASSERT(found_path, "PATH should be in env");
+	ASSERT(found_home, "HOME should be in env");
+	ASSERT(found_lang, "LANG should be in env");
+	PASS();
+}
+
+static void
+test_seccomp_basic_launch(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[3];
+	pid_t			 pid, ret;
+	int			 status;
+	struct timespec		 ts;
+
+	TEST(seccomp_basic_launch);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	(void)session_cleanup("sectest");
+	default_config(&cfg);
+	cfg.name = "sectest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sleep";
+	argv[0] = "sleep";
+	argv[1] = "30";
+	argv[2] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+	cfg.seccomp = SESSION_SECCOMP_BASIC;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	/*
+	 * If the seccomp filter is too restrictive, sleep dies
+	 * immediately with SIGSYS (SECCOMP_RET_KILL_PROCESS) or
+	 * an error from EPERM.  Give it 500ms to start, then
+	 * verify it's still alive.
+	 */
+	ts.tv_sec = 0;
+	ts.tv_nsec = 500000000;
+	(void)nanosleep(&ts, NULL);
+
+	ret = waitpid(pid, &status, WNOHANG);
+	ASSERT(ret == 0,
+	    "child should be alive (seccomp not too restrictive)");
+
+	ASSERT(session_kill(pid, 2000) == 0,
+	    "session_kill should succeed");
+	(void)session_cleanup("sectest");
+
+	PASS();
+}
+
+int
+main(int argc, char *argv[])
+{
+	(void)argc;
+	(void)argv;
+
+	printf("=== session unit tests ===\n\n");
+
+	/* Validation tests — always run. */
+	printf("--- config validation ---\n");
+	test_validate_null_config();
+	test_validate_empty_name();
+	test_validate_null_name();
+	test_validate_long_name();
+	test_validate_empty_rootfs();
+	test_validate_null_rootfs();
+	test_validate_empty_socket();
+	test_validate_null_socket();
+	test_validate_empty_daemon();
+	test_validate_null_daemon();
+	test_validate_bad_net();
+	test_validate_negative_nmounts();
+	test_validate_too_many_mounts();
+	test_validate_valid_config();
+	test_validate_valid_with_mounts();
+	test_validate_max_mounts();
+	test_validate_all_net_policies();
+	test_validate_errbuf_null_safe();
+	test_validate_errbuf_zero_len();
+	test_validate_zero_net();
+	test_validate_mount_null_src();
+	test_validate_mount_empty_src();
+	test_validate_mount_null_dst();
+	test_validate_mount_empty_dst();
+	test_validate_mount_zero_flags();
+	test_validate_mount_errbuf_mentions_index();
+
+	printf("\n--- mount sealed destinations ---\n");
+	test_validate_mount_dst_root();
+	test_validate_mount_dst_proc();
+	test_validate_mount_dst_proc_child();
+	test_validate_mount_dst_dev();
+	test_validate_mount_dst_dev_child();
+	test_validate_mount_dst_sys();
+	test_validate_mount_dst_sys_child();
+	test_validate_mount_dst_non_sealed();
+	test_validate_mount_dst_double_slash();
+
+	/* Rootfs validation -- always run. */
+	printf("\n--- rootfs validation ---\n");
+	test_validate_rootfs_host();
+	test_validate_rootfs_nonexistent();
+	test_validate_rootfs_empty_dir();
+	test_validate_rootfs_valid();
+	test_validate_rootfs_not_a_directory();
+	test_validate_rootfs_relative();
+
+	/* Cgroup validation tests — always run. */
+	printf("\n--- cgroup validation ---\n");
+	test_validate_cgroup_valid();
+	test_validate_cgroup_zeros();
+	test_validate_cgroup_cpu_weight_max();
+	test_validate_cgroup_cpu_weight_over();
+	test_validate_cgroup_high_exceeds_max();
+	test_validate_cgroup_high_equals_max();
+	test_validate_cgroup_high_without_max();
+	test_validate_cgroup_pids_only();
+	test_validate_cgroup_cpu_weight_min();
+
+	/* Name character validation — always run. */
+	printf("\n--- name validation ---\n");
+	test_validate_name_with_slash();
+	test_validate_name_dot();
+	test_validate_name_dotdot();
+	test_validate_name_leading_dot();
+	test_validate_name_traversal();
+
+	/* Cleanup validation — always run (unprivileged). */
+	printf("\n--- cleanup validation ---\n");
+	test_cleanup_no_cgroup();
+	test_cleanup_null_name();
+	test_cleanup_empty_name();
+	test_cleanup_name_with_slash();
+	test_cleanup_name_dot();
+	test_cleanup_name_dotdot();
+	test_cleanup_name_leading_dot();
+
+	/* Swap validation — always run. */
+	printf("\n--- swap validation ---\n");
+	test_validate_cgroup_swap_only();
+
+	/* Seccomp validation — always run. */
+	printf("\n--- seccomp validation ---\n");
+	test_validate_seccomp_none();
+	test_validate_seccomp_basic();
+	test_validate_seccomp_invalid();
+	test_validate_seccomp_negative();
+
+	/* Launch tests — need root. */
+	printf("\n--- launch (may skip without CAP_SYS_ADMIN) ---\n");
+	test_launch_no_rootfs();
+	test_launch_invalid_config();
+	test_kill_nonexistent();
+	test_kill_exited_child();
+	test_kill_negative_timeout();
+	test_wait_bad_pid();
+
+	/* Cgroup integration — needs root + cgroup v2. */
+	printf("\n--- cgroup integration (may skip) ---\n");
+	test_cgroup_limits();
+
+	/* Environment passthrough — needs root. */
+	printf("\n--- envp e2e (may skip) ---\n");
+	test_envp_custom_mode();
+	test_envp_bus_mode();
+
+	/* Seccomp integration — needs root. */
+	printf("\n--- seccomp integration (may skip) ---\n");
+	test_seccomp_basic_launch();
+
+	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
+	    tests_run, tests_passed, tests_skipped,
+	    tests_run - tests_passed);
+
+	return (tests_run == tests_passed ? 0 : 1);
+}

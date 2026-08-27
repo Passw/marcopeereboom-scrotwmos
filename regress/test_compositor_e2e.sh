@@ -1,0 +1,1025 @@
+#!/bin/sh
+#
+# End-to-end test: compositor ← bus ← scrotwmd ← wayland ← test client
+#
+# Exercises the FULL path: swm-wl launches scrotwmd as a bus session
+# (driver-none), wl_test_client connects to scrotwmd's wayland, and
+# the compositor receives the surface through the bus.
+#
+# Every visual state is captured with grim into regress/screenshots/
+# as e2e_NN_<state>.png — the rendered output, not SHM contents —
+# and asserted non-black via ppm_region.  Log-based checks cannot
+# catch a black screen; screenshots can, and a human can review them
+# after every run.
+#
+# Headless — no GPU, no display server required.
+#
+# Usage: sh test_compositor_e2e.sh <path/to/swm-wl> <path/to/scrotwmd>
+#                                  <path/to/wl_test_client>
+#
+
+set -e
+
+SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
+SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
+TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
+
+PASS=0
+FAIL=0
+TOTAL=0
+WM_PID=""
+CLIENT_PID=""
+GVIM_PID=""
+
+# Scratch dir for test artifacts.
+WORKDIR=$(mktemp -d)
+
+# Rendered screenshots persist here for human review, one set per run.
+SHOTS="$(cd "$(dirname "$0")" && pwd)/screenshots"
+
+cleanup() {
+	if [ -n "$GVIM_PID" ]; then
+		kill "$GVIM_PID" 2>/dev/null || true
+		wait "$GVIM_PID" 2>/dev/null || true
+	fi
+	if [ -n "$CLIENT_PID" ]; then
+		kill "$CLIENT_PID" 2>/dev/null || true
+		wait "$CLIENT_PID" 2>/dev/null || true
+	fi
+	if [ -n "$WM_PID" ]; then
+		kill "$WM_PID" 2>/dev/null || true
+		wait "$WM_PID" 2>/dev/null || true
+	fi
+	rm -rf "$WORKDIR"
+}
+trap cleanup EXIT INT TERM
+
+pass() {
+	PASS=$((PASS + 1))
+	TOTAL=$((TOTAL + 1))
+	printf "  PASS: %s\n" "$1"
+}
+
+fail() {
+	FAIL=$((FAIL + 1))
+	TOTAL=$((TOTAL + 1))
+	printf "  FAIL: %s\n" "$1"
+	printf "  --- compositor log (last 30 lines) ---\n"
+	tail -30 "$WORKDIR/wm.log" 2>/dev/null || true
+	printf "  --- end log ---\n"
+}
+
+# Wait for a pattern in a log file.
+# $1 = file, $2 = pattern, $3 = timeout (tenths of seconds)
+wait_for_log() {
+	_file="$1"
+	_pat="$2"
+	_max="$3"
+	_tries=0
+	while [ "$_tries" -lt "$_max" ]; do
+		if grep -qE "$_pat" "$_file" 2>/dev/null; then
+			return 0
+		fi
+		_tries=$((_tries + 1))
+		sleep 0.1
+	done
+	return 1
+}
+
+# Count log lines matching a pattern.  Always prints one number:
+# `grep -c` prints 0 AND exits 1 on no match, so `|| echo 0` would
+# produce two lines and break -gt comparisons.
+count_log() {
+	_c=$(grep -cE "$1" "$WORKDIR/wm.log" 2>/dev/null || true)
+	[ -n "$_c" ] || _c=0
+	echo "$_c"
+}
+
+# Inject a key chord into the compositor via zwp_virtual_keyboard_v1.
+# key <keysym> [modifier...] — wtype processes arguments in order, so
+# modifiers must be pressed before the key and released after it.
+key() {
+	_k="$1"
+	shift
+	_press=""
+	_release=""
+	for _m in "$@"; do
+		_press="$_press -M $_m"
+		_release="-m $_m $_release"
+	done
+	# shellcheck disable=SC2086 — deliberate word splitting.
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$WTYPE" $_press -P "$_k" -p "$_k" $_release 2>>"$WORKDIR/wtype.err"
+}
+
+# Capture one rendered frame into $WORKDIR/shot.ppm.
+capture_ppm() {
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$GRIM" -t ppm "$WORKDIR/shot.ppm" 2>>"$WORKDIR/wm.log" || true
+}
+
+# Save the current rendered frame as a reviewable PNG.
+capture_png() {
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$WL_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	"$GRIM" -t png "$SHOTS/$1.png" 2>>"$WORKDIR/wm.log" || true
+}
+
+# Capture the rendered output.  Saves a PNG for human review and,
+# when a region is given, polls until the region renders (clients
+# need time to map and draw) before asserting.
+#   shot <name>                              capture only
+#   shot <name> <x0> <y0> <x1> <y1> [minpct] capture + assert region
+# minpct defaults to 50 (solid windows); terminal text on a black
+# background needs ~1.
+shot() {
+	_name="$1"
+	shift
+	if [ $# -lt 4 ]; then
+		capture_png "$_name"
+		echo "  shot: $_name.png"
+		return 0
+	fi
+	_ok=0
+	_tries=0
+	while [ "$_tries" -lt 15 ]; do
+		capture_ppm
+		if "$PPM_REGION" "$WORKDIR/shot.ppm" "$@" \
+		    > "$WORKDIR/shot.txt" 2>&1; then
+			_ok=1
+			break
+		fi
+		_tries=$((_tries + 1))
+		sleep 1
+	done
+	capture_png "$_name"
+	if [ "$_ok" -eq 1 ]; then
+		pass "$_name renders"
+	else
+		cat "$WORKDIR/shot.txt" 2>/dev/null || true
+		fail "$_name region ($1,$2)-($3,$4) not as expected"
+	fi
+}
+
+# ── Resolve absolute paths (driver-none requires absolute) ──────────
+
+SWM_WL="$(cd "$(dirname "$SWM_WL")" && pwd)/$(basename "$SWM_WL")"
+SCROTWMD="$(cd "$(dirname "$SCROTWMD")" && pwd)/$(basename "$SCROTWMD")"
+TEST_CLIENT="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/$(basename "$TEST_CLIENT")"
+
+for bin in "$SWM_WL" "$SCROTWMD" "$TEST_CLIENT"; do
+	if [ ! -x "$bin" ]; then
+		echo "ERROR: $bin not found or not executable"
+		exit 1
+	fi
+done
+
+# wtype(1) injects keystrokes via zwp_virtual_keyboard_v1.
+WTYPE="$(command -v wtype 2>/dev/null || true)"
+# grim(1) captures the rendered output via wlr-screencopy.
+GRIM="$(command -v grim 2>/dev/null || true)"
+PPM_REGION="$(dirname "$TEST_CLIENT")/ppm_region"
+TESTAPP="$(dirname "$TEST_CLIENT")/wl_testapp"
+
+if [ -z "$GRIM" ] || [ ! -x "$PPM_REGION" ]; then
+	echo "WARNING: grim or ppm_region missing — rendering unverified"
+	GRIM=""
+fi
+
+mkdir -p "$SHOTS"
+rm -f "$SHOTS"/e2e_*.png
+
+# ── Start compositor with session config ────────────────────────────
+
+# Write config that defines a session using driver-none + scrotwmd.
+# Set program[term] to the test client so Mod+Shift+Return spawns
+# something predictable inside the session.
+#
+# 2560x1600 matches the real deployment and forces the paths that
+# 1920x1080 never exercises: the compositor sets a custom output mode
+# (headless has no mode list) and scrotwmd must GROW its headless
+# output beyond its 1920x1080 default to fit tiled surfaces.
+cat > "$WORKDIR/swm.conf" <<EOF
+bar_enabled		= 0
+border_width		= 1
+workspace_limit		= 4
+wayland_output_width	= 2560
+wayland_output_height	= 1600
+session_isolation[test]	= none
+session_daemon[test]	= $SCROTWMD
+program[term]		= $TEST_CLIENT -t keystroke_spawn -d 60000
+program[footspawn]	= foot
+bind[footspawn]		= MOD+Shift+f
+autorun			= ws[4]:$TEST_CLIENT -t autorun_ws4 -d 120000
+EOF
+
+unset LD_PRELOAD
+
+echo "=== Compositor E2E Tests ==="
+echo ""
+echo "compositor: $SWM_WL"
+echo "scrotwmd:   $SCROTWMD"
+echo "client:     $TEST_CLIENT"
+echo "shots:      $SHOTS"
+echo ""
+
+# Renderer defaults to pixman (deterministic, no GPU needed).  Override
+# with WLR_RENDERER=gles2 to exercise the GPU texture-upload path the
+# real DRM deployment uses.
+WLR_BACKENDS=headless \
+WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+XDG_RUNTIME_DIR="$WORKDIR" \
+"$SWM_WL" -f "$WORKDIR/swm.conf" > "$WORKDIR/wm.stdout" 2>"$WORKDIR/wm.log" &
+WM_PID=$!
+
+# Wait for compositor's wayland socket.
+WL_SOCKET=""
+_tries=0
+while [ -z "$WL_SOCKET" ]; do
+	_tries=$((_tries + 1))
+	if [ "$_tries" -gt 50 ]; then
+		echo "ERROR: compositor failed to start (no socket after 5s)"
+		cat "$WORKDIR/wm.log"
+		exit 1
+	fi
+	if ! kill -0 "$WM_PID" 2>/dev/null; then
+		echo "ERROR: compositor exited early"
+		cat "$WORKDIR/wm.log"
+		exit 1
+	fi
+	WL_SOCKET=$(grep "Running on Wayland display" "$WORKDIR/wm.log" 2>/dev/null \
+	    | sed 's/.*Running on Wayland display //' | tr -d '\n' || true)
+	if [ -n "$WL_SOCKET" ] && [ -S "$WORKDIR/$WL_SOCKET" ]; then
+		break
+	fi
+	WL_SOCKET=""
+	sleep 0.1
+done
+
+echo "compositor started (PID $WM_PID, socket $WL_SOCKET)"
+
+# ── Test 1: scrotwmd session launches ───────────────────────────────
+
+echo ""
+echo "--- test 1: scrotwmd session launches ---"
+
+# The compositor should launch scrotwmd on startup and log the handshake.
+if wait_for_log "$WORKDIR/wm.log" "session test: launched" 80; then
+	pass "scrotwmd session launched"
+else
+	fail "scrotwmd session did not launch (no 'session test: launched' in log)"
+	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
+	exit 1
+fi
+
+# scrotwmd should create its wayland socket.
+if wait_for_log "$WORKDIR/wm.log" "wayland socket:" 30; then
+	pass "scrotwmd created wayland socket"
+else
+	fail "scrotwmd did not create wayland socket"
+	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
+	exit 1
+fi
+
+# Find scrotwmd's wayland socket name from its log line.
+SWD_SOCKET=$(grep "wayland socket:" "$WORKDIR/wm.log" \
+    | sed 's/.*wayland socket: //' | tr -d '\n')
+echo "scrotwmd socket: $SWD_SOCKET"
+
+if [ -S "$WORKDIR/$SWD_SOCKET" ]; then
+	pass "scrotwmd socket file exists"
+else
+	fail "scrotwmd socket file not found at $WORKDIR/$SWD_SOCKET"
+	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
+	exit 1
+fi
+
+# ── Test 2: client surface appears in compositor ────────────────────
+
+echo ""
+echo "--- test 2: client surface through full pipeline ---"
+
+# Launch test client connected to scrotwmd's wayland.  Long duration:
+# this window stays alive through the whole visual tour below.
+env -u DISPLAY \
+WAYLAND_DISPLAY="$SWD_SOCKET" \
+XDG_RUNTIME_DIR="$WORKDIR" \
+"$TEST_CLIENT" -t "e2e-test" -d 120000 > "$WORKDIR/client.out" 2>"$WORKDIR/client.err" &
+CLIENT_PID=$!
+
+# Wait for the compositor to log that it received the surface via bus.
+if wait_for_log "$WORKDIR/wm.log" "session test: surface.*created" 80; then
+	pass "compositor received bus surface"
+else
+	fail "compositor did not receive bus surface"
+	echo "client stderr:"
+	cat "$WORKDIR/client.err" 2>/dev/null || true
+	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
+	exit 1
+fi
+
+# The client should get a CONFIGURED event back through the full pipeline:
+# compositor tiles → scrotwmd configures client at the tiled geometry.
+if wait_for_log "$WORKDIR/wm.log" "surface.*mapped" 30; then
+	pass "scrotwmd mapped client surface"
+else
+	fail "scrotwmd did not map client surface"
+fi
+
+# ── Test 3: rendered output — single client fills the screen ────────
+
+echo ""
+echo "--- test 3: rendered output (single client) ---"
+
+if [ -z "$GRIM" ]; then
+	echo "  SKIP: no pixel capture available"
+else
+	# Give the pipeline a frame or two to settle.
+	sleep 1
+	shot e2e_01_single_client 100 100 2400 1500
+fi
+
+# ── Test 4: split rendering with a real application ─────────────────
+#
+# gvim into the session next to the test client.  Verifies the
+# per-window frame distribution: both tiles must show content after
+# the retile, at positions past scrotwmd's 1920x1080 initial output.
+# gvim stays open for the rest of the tour.
+
+echo ""
+echo "--- test 4: split rendering with real application (gvim) ---"
+
+GVIM="$(command -v gvim 2>/dev/null || true)"
+
+if [ -z "$GRIM" ] || [ -z "$GVIM" ]; then
+	echo "  SKIP: grim/gvim not available"
+else
+	env -u DISPLAY \
+	WAYLAND_DISPLAY="$SWD_SOCKET" \
+	XDG_RUNTIME_DIR="$WORKDIR" \
+	GDK_BACKEND=wayland \
+	"$GVIM" -f --clean > /dev/null 2>"$WORKDIR/gvim.err" &
+	GVIM_PID=$!
+
+	# shot() polls until the region renders — no fixed gvim sleep.
+	shot e2e_02_split_left 100 100 1200 1500
+	shot e2e_03_split_gvim 1350 100 2500 1500
+fi
+
+# ── Test 5: foot terminal spawned in the session ────────────────────
+#
+# foot is the real deployment's terminal, launched the way the user
+# launches it: a keybind spawn routed over the bus, forked by scrotwmd
+# inside the session.  foot draws light text on a black background, so
+# its prompt lights only a few percent of its tile.
+
+echo ""
+echo "--- test 5: foot terminal renders (session spawn) ---"
+
+FOOT="$(command -v foot 2>/dev/null || true)"
+
+if [ -z "$GRIM" ] || [ -z "$FOOT" ] || [ -z "$WTYPE" ]; then
+	echo "  SKIP: grim/foot/wtype not available"
+else
+	key f alt shift
+
+	# Three windows: client main-left, gvim top-right, foot
+	# bottom-right (1281,815)-(2559,1599).  Assert the prompt line
+	# (foot's first text row, y ~815-860) with a 1-30% band: below
+	# 1% foot has not drawn, above 30% the region still shows what
+	# was there before foot mapped (gvim's white background).
+	shot e2e_04_split_foot 1290 815 1950 860 1 30
+fi
+
+# ── Test 6: keystroke spawn (Mod+Shift+Return) ──────────────────────
+
+echo ""
+echo "--- test 6: keystroke spawn (Mod+Shift+Return) ---"
+
+if [ -z "$WTYPE" ]; then
+	echo "  SKIP: wtype not found (install wtype for keystroke tests)"
+else
+	# Count surfaces before the keystroke.
+	_before=$(count_log "session test: surface.*created")
+
+	# The keystroke triggers: compositor keybind → spawn_custom("term")
+	# → bus_session_send_spawn → scrotwmd forks wl_test_client →
+	# SURFACE_CREATE flows back over the bus.
+	key Return alt shift
+
+	_after="$_before"
+	_tries=0
+	while [ "$_tries" -lt 80 ]; do
+		_after=$(count_log "session test: surface.*created")
+		if [ "$_after" -gt "$_before" ]; then
+			break
+		fi
+		_tries=$((_tries + 1))
+		sleep 0.1
+	done
+
+	if [ "$_after" -gt "$_before" ]; then
+		pass "Mod+Shift+Return spawned surface via bus"
+	else
+		fail "no new surface created after Mod+Shift+Return"
+	fi
+
+	if [ -n "$GRIM" ]; then
+		sleep 1
+		shot e2e_05_windows 100 100 2400 1500
+	fi
+fi
+
+# ── Test 7: layout cycling (Mod+Space) ──────────────────────────────
+#
+# The cycle is vertical → horizontal → max → floating → vertical.
+
+echo ""
+echo "--- test 7: layout cycle (Mod+Space) ---"
+
+if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
+	echo "  SKIP: wtype/grim not available"
+else
+	key space alt
+	sleep 1
+	shot e2e_06_layout_horizontal 100 100 2400 1500
+
+	key space alt
+	sleep 1
+	shot e2e_07_layout_max 100 100 2400 1500
+
+	# Floating: windows at natural size.  The 200x200 test client
+	# centers at (1180,700) on 2560x1600 — assert inside its
+	# content area, since most of the desktop is legitimately bare.
+	key space alt
+	sleep 1
+	shot e2e_08_layout_floating 1190 710 1370 890
+
+	# Fourth press returns to vertical tiling — the full-region
+	# assert catches floating→tiled restore breakage.
+	key space alt
+	sleep 1
+	shot e2e_09_layout_vertical 100 100 2400 1500
+fi
+
+# ── Test 8: workspace switch and return ─────────────────────────────
+#
+# Mod+2 hides every window (BUS_STATE_HIDDEN excludes them from the
+# composited frame); Mod+1 must bring them all back.  The return
+# capture catches hidden-surface re-show regressions.
+
+echo ""
+echo "--- test 8: workspace switch (Mod+2 / Mod+1) ---"
+
+if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
+	echo "  SKIP: wtype/grim not available"
+else
+	key 2 alt
+	sleep 1
+	capture_png e2e_10_ws2_empty
+	capture_ppm
+	# Empty workspace with no bar must render black — a non-black
+	# frame means the switch did not happen or windows leaked.
+	if "$PPM_REGION" "$WORKDIR/shot.ppm" 100 100 2400 1500 \
+	    > "$WORKDIR/shot.txt" 2>&1; then
+		cat "$WORKDIR/shot.txt" 2>/dev/null || true
+		fail "ws2 not empty (workspace switch did not happen)"
+	else
+		pass "ws2 empty after Mod+2"
+	fi
+
+	key 1 alt
+	sleep 1
+	shot e2e_11_ws1_return 100 100 2400 1500
+
+	# Spawn workspace placement: the autorun targeted ws[4]; its
+	# client must be there — placed via the xdg-activation token
+	# minted at spawn, not on the workspace that was current when
+	# it mapped.
+	key 4 alt
+	sleep 1
+	shot e2e_12_autorun_ws4 100 100 2400 1500
+	key 1 alt
+	sleep 1
+fi
+
+# ── Test 9: window management keybinds (no crash) ───────────────────
+
+echo ""
+echo "--- test 9: swap_main / focus cycle / wind_del ---"
+
+if [ -z "$WTYPE" ]; then
+	echo "  SKIP: wtype not found"
+else
+	key Return alt
+	sleep 0.3
+	key j alt
+	key k alt
+	sleep 0.3
+	# Mod+x is FN_WIND_DEL (close focused window).
+	# Mod+Shift+q is FN_QUIT (kills compositor) — never use it here.
+	key x alt
+	sleep 1
+
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor survived swap/focus/wind_del"
+	else
+		fail "compositor crashed during window management"
+	fi
+fi
+
+# ── Test 10: surface cleanup on client exit ──────────────────────────
+
+echo ""
+echo "--- test 10: surface cleanup on client exit ---"
+
+# Earlier windows may already have logged destroys — count, then
+# poll for an increase rather than matching any occurrence.
+_before=$(count_log "surface.*destroy|surface.*unmapped")
+
+# Kill the test client.
+kill "$CLIENT_PID" 2>/dev/null || true
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+
+# scrotwmd should report surface destroyed; compositor should clean up.
+# Allow time for: client exit → scrotwmd unmap → bus SURFACE_DESTROY → compositor log.
+_after="$_before"
+_tries=0
+while [ "$_tries" -lt 50 ]; do
+	_after=$(count_log "surface.*destroy|surface.*unmapped")
+	if [ "$_after" -gt "$_before" ]; then
+		break
+	fi
+	_tries=$((_tries + 1))
+	sleep 0.1
+done
+
+if [ "$_after" -gt "$_before" ]; then
+	pass "surface cleaned up on client exit"
+else
+	fail "no surface cleanup logged after client exit"
+fi
+
+# Compositor should still be running.
+if kill -0 "$WM_PID" 2>/dev/null; then
+	pass "compositor still running after client exit"
+else
+	fail "compositor crashed after client exit"
+fi
+
+# ── Test 11: compositor shutdown cleans up session ──────────────────
+
+echo ""
+echo "--- test 11: compositor shutdown ---"
+
+kill "$WM_PID" 2>/dev/null || true
+
+# Wait for clean exit.
+_tries=0
+_exited=0
+while [ "$_tries" -lt 50 ]; do
+	if ! kill -0 "$WM_PID" 2>/dev/null; then
+		_exited=1
+		break
+	fi
+	_tries=$((_tries + 1))
+	sleep 0.1
+done
+wait "$WM_PID" 2>/dev/null || true
+WM_PID=""
+
+if [ "$_exited" -eq 1 ]; then
+	pass "compositor exited cleanly"
+else
+	fail "compositor did not exit within 5 seconds"
+fi
+
+# ── Test 12: manual regions (region = screen[N]:WxH+X+Y) ────────────
+#
+# Fresh compositor instance: one output carved into two side-by-side
+# regions.  A client tiles into region 1 and must be confined to the
+# left half; the empty right region stays black.  The bar is enabled
+# here: each region must draw its own bar (spectrwm bar-per-region),
+# verified as rendered text pixels in each region's top strip.
+
+echo ""
+echo "--- test 12: manual region split ---"
+
+if [ -z "$GRIM" ]; then
+	echo "  SKIP: no pixel capture available"
+else
+	RWORK=$(mktemp -d /tmp/swmreg.XXXXXX)
+	cat > "$RWORK/swm.conf" <<EOF
+bar_enabled		= 1
+bar_font		= Terminus (TTF):pixelsize=22:antialias=false
+wayland_output_width	= 2560
+wayland_output_height	= 1600
+region			= screen[1]:1280x1600+0+0
+region			= screen[1]:1280x1600+1280+0
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$RWORK" \
+	"$SWM_WL" -f "$RWORK/swm.conf" > "$RWORK/wm.log" 2>&1 &
+	RWM=$!
+
+	_i=0
+	RSOCK=""
+	while [ $_i -lt 50 ]; do
+		RSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$RWORK/wm.log" | head -1)
+		[ -n "$RSOCK" ] && [ -S "$RWORK/$RSOCK" ] && break
+		RSOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if [ -z "$RSOCK" ]; then
+		fail "region-split compositor did not start"
+	else
+		env -u DISPLAY \
+		WAYLAND_DISPLAY="$RSOCK" \
+		XDG_RUNTIME_DIR="$RWORK" \
+		"$TEST_CLIENT" -t region_test -d 20000 \
+		    > /dev/null 2>&1 &
+		RCLIENT=$!
+		sleep 2
+
+		env -u DISPLAY \
+		WAYLAND_DISPLAY="$RSOCK" \
+		XDG_RUNTIME_DIR="$RWORK" \
+		"$GRIM" -t ppm "$RWORK/shot.ppm" 2>>"$RWORK/wm.log" || true
+		env -u DISPLAY \
+		WAYLAND_DISPLAY="$RSOCK" \
+		XDG_RUNTIME_DIR="$RWORK" \
+		"$GRIM" -t png "$SHOTS/e2e_13_region_split.png" \
+		    2>>"$RWORK/wm.log" || true
+
+		_left=ok
+		_right=ok
+		"$PPM_REGION" "$RWORK/shot.ppm" 100 100 1180 1500 \
+		    > "$RWORK/l.txt" 2>&1 || _left=bad
+		"$PPM_REGION" "$RWORK/shot.ppm" 1380 100 2400 1500 1 \
+		    > "$RWORK/r.txt" 2>&1 && _right=bad
+
+		if [ "$_left" = ok ] && [ "$_right" = ok ]; then
+			pass "client confined to its region"
+		else
+			cat "$RWORK/l.txt" "$RWORK/r.txt" 2>/dev/null || true
+			fail "region split wrong (left=$_left right=$_right)"
+		fi
+
+		# Bar per region: both top strips carry rendered bar
+		# text (sparse lit pixels on the black bar background).
+		_lbar=ok
+		_rbar=ok
+		"$PPM_REGION" "$RWORK/shot.ppm" 2 2 1278 24 0.05 40 \
+		    > "$RWORK/lb.txt" 2>&1 || _lbar=bad
+		"$PPM_REGION" "$RWORK/shot.ppm" 1282 2 2558 24 0.05 40 \
+		    > "$RWORK/rb.txt" 2>&1 || _rbar=bad
+
+		if [ "$_lbar" = ok ] && [ "$_rbar" = ok ]; then
+			pass "bar rendered on each region"
+		else
+			cat "$RWORK/lb.txt" "$RWORK/rb.txt" 2>/dev/null || true
+			fail "bar missing (left=$_lbar right=$_rbar)"
+		fi
+
+		kill "$RCLIENT" 2>/dev/null || true
+		wait "$RCLIENT" 2>/dev/null || true
+	fi
+
+	kill "$RWM" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		kill -0 "$RWM" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	wait "$RWM" 2>/dev/null || true
+	rm -rf "$RWORK"
+fi
+
+# ── Test 13: transient stacking ─────────────────────────────────────
+#
+# A transient rides its main window's group: focusing an unrelated
+# window must cover the dialog together with its main.  Fresh
+# instance, max layout, two clients with distinct fill colors — the
+# dialog's color must vanish from the frame when the unrelated
+# window has focus, and return when its group is refocused.
+
+echo ""
+echo "--- test 13: transient stacking ---"
+
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
+	echo "  SKIP: need grim + wtype"
+else
+	TWORK=$(mktemp -d /tmp/swmtrans.XXXXXX)
+	cat > "$TWORK/swm.conf" <<EOF
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+bind[cycle_layout]	= MOD+space
+bind[focus_prev]	= MOD+k
+bind[fullscreen_toggle]	= MOD+e
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$TWORK" \
+	"$SWM_WL" -f "$TWORK/swm.conf" > "$TWORK/wm.log" 2>&1 &
+	TWM=$!
+
+	_i=0
+	TSOCK=""
+	while [ $_i -lt 50 ]; do
+		TSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$TWORK/wm.log" | head -1)
+		[ -n "$TSOCK" ] && [ -S "$TWORK/$TSOCK" ] && break
+		TSOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if [ -z "$TSOCK" ]; then
+		fail "transient-test compositor did not start"
+		TCA=""
+		TCB=""
+	else
+		# Client A: orange main + orange 160x120 dialog.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$TEST_CLIENT" -C -t par -c cc4400 -d 30000 \
+		    > /dev/null 2>&1 &
+		TCA=$!
+		sleep 2
+
+		# Client B: green, unrelated, focused on map.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$TEST_CLIENT" -t other -c 00cc44 -d 30000 \
+		    > /dev/null 2>&1 &
+		TCB=$!
+		sleep 2
+
+		# vertical -> horizontal -> max: B fills the region.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P space -p space -m alt \
+		    2>>"$TWORK/wtype.err"
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P space -p space -m alt \
+		    2>>"$TWORK/wtype.err"
+		sleep 2
+
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t ppm "$TWORK/shot.ppm" 2>>"$TWORK/wm.log" \
+		    || true
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_14_transient_behind.png" \
+		    2>>"$TWORK/wm.log" || true
+
+		# B (green) on top, orange group — dialog included —
+		# fully covered.
+		_green=ok
+		_orange=ok
+		"$PPM_REGION" -c 00cc44 "$TWORK/shot.ppm" 20 20 1260 780 \
+		    > "$TWORK/g.txt" 2>&1 || _green=bad
+		"$PPM_REGION" -c cc4400 "$TWORK/shot.ppm" 20 20 1260 780 \
+		    0.5 > "$TWORK/o.txt" 2>&1 && _orange=bad
+
+		if [ "$_green" = ok ] && [ "$_orange" = ok ]; then
+			pass "transient covered by unrelated window"
+		else
+			cat "$TWORK/g.txt" "$TWORK/o.txt" 2>/dev/null || true
+			fail "transient still visible (green=$_green orange=$_orange)"
+		fi
+
+		# Refocus the dialog's group: orange returns on top.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P k -p k -m alt 2>>"$TWORK/wtype.err"
+		sleep 2
+
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t ppm "$TWORK/shot.ppm" 2>>"$TWORK/wm.log" \
+		    || true
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_15_transient_refocus.png" \
+		    2>>"$TWORK/wm.log" || true
+
+		_orange2=ok
+		"$PPM_REGION" -c cc4400 "$TWORK/shot.ppm" 20 20 1260 780 \
+		    > "$TWORK/o2.txt" 2>&1 || _orange2=bad
+
+		if [ "$_orange2" = ok ]; then
+			pass "refocused group raises above unrelated window"
+		else
+			cat "$TWORK/o2.txt" 2>/dev/null || true
+			fail "group did not raise on refocus"
+		fi
+
+		# Fullscreen reparents the window's scene tree out of
+		# tile_tree; the restack chain must survive fullscreen
+		# plus focus changes without tripping wlroots's
+		# same-parent assert.
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P e -p e -m alt 2>>"$TWORK/wtype.err"
+		sleep 1
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P k -p k -m alt 2>>"$TWORK/wtype.err"
+		sleep 1
+		env -u DISPLAY WAYLAND_DISPLAY="$TSOCK" \
+		    XDG_RUNTIME_DIR="$TWORK" \
+		    "$WTYPE" -M alt -P e -p e -m alt 2>>"$TWORK/wtype.err"
+		sleep 1
+
+		if kill -0 "$TWM" 2>/dev/null; then
+			pass "restack survives fullscreen toggles"
+		else
+			fail "compositor died during fullscreen restack"
+		fi
+
+		kill "$TCA" "$TCB" 2>/dev/null || true
+		wait "$TCA" "$TCB" 2>/dev/null || true
+	fi
+
+	kill "$TWM" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		kill -0 "$TWM" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	wait "$TWM" 2>/dev/null || true
+	rm -rf "$TWORK"
+fi
+
+# ── Test 14: wl_testapp instrument ──────────────────────────────────
+#
+# The scriptable test app: checkerboard with corner markers proves
+# exact size/position on screen, keystroke echo proves input routing,
+# the transient command proves dialog handling, and the fullscreen
+# command proves client state requests are honored.
+
+echo ""
+echo "--- test 14: wl_testapp instrument ---"
+
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ]; then
+	echo "  SKIP: need grim + wtype + wl_testapp"
+else
+	AWORK=$(mktemp -d /tmp/swmtapp.XXXXXX)
+	cat > "$AWORK/swm.conf" <<EOF
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$AWORK" \
+	"$SWM_WL" -f "$AWORK/swm.conf" > "$AWORK/wm.log" 2>&1 &
+	AWM=$!
+
+	_i=0
+	ASOCK=""
+	while [ $_i -lt 50 ]; do
+		ASOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$AWORK/wm.log" | head -1)
+		[ -n "$ASOCK" ] && [ -S "$AWORK/$ASOCK" ] && break
+		ASOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	TAPP=""
+	if [ -z "$ASOCK" ]; then
+		fail "testapp compositor did not start"
+	else
+		mkfifo "$AWORK/cmd"
+		exec 8<>"$AWORK/cmd"
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$TESTAPP" -t instrument -c 336699 \
+		    < "$AWORK/cmd" > "$AWORK/app.log" 2>&1 &
+		TAPP=$!
+		sleep 2
+
+		if grep -q 'MAPPED' "$AWORK/app.log" &&
+		    grep -q 'CONFIGURED 1278x798' "$AWORK/app.log"; then
+			pass "testapp mapped and tiled at reported size"
+		else
+			sed 's/^/    /' "$AWORK/app.log" | head -6
+			fail "testapp did not map/tile"
+		fi
+
+		# Corner markers at the reported geometry: window at
+		# (1,1) size 1278x798 -> markers land at fixed spots.
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$GRIM" -t ppm "$AWORK/shot.ppm" 2>>"$AWORK/wm.log" \
+		    || true
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_16_testapp.png" \
+		    2>>"$AWORK/wm.log" || true
+		_c=ok
+		"$PPM_REGION" -c ff0000 "$AWORK/shot.ppm" 3 3 20 20 90 \
+		    > "$AWORK/c1.txt" 2>&1 || _c=bad
+		"$PPM_REGION" -c 00ff00 "$AWORK/shot.ppm" 1259 3 1276 20 90 \
+		    > "$AWORK/c2.txt" 2>&1 || _c=bad
+		"$PPM_REGION" -c 0000ff "$AWORK/shot.ppm" 3 779 20 796 90 \
+		    > "$AWORK/c3.txt" 2>&1 || _c=bad
+		"$PPM_REGION" -c ffffff "$AWORK/shot.ppm" 1259 779 1276 796 \
+		    90 > "$AWORK/c4.txt" 2>&1 || _c=bad
+		if [ "$_c" = ok ]; then
+			pass "corner markers at exact reported geometry"
+		else
+			cat "$AWORK"/c?.txt 2>/dev/null | sed 's/^/    /'
+			fail "corner markers misplaced — size/position wrong"
+		fi
+
+		# Keystroke echo: inject a plain key, expect the keysym.
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$WTYPE" -P a -p a 2>>"$AWORK/wtype.err"
+		sleep 1
+		if grep -q 'KEY press a' "$AWORK/app.log"; then
+			pass "keystroke echoed with keysym"
+		else
+			fail "keystroke did not reach the app"
+		fi
+
+		# Transient command: dialog at requested size, its own
+		# red corner marker lands near the parent's center.
+		echo "transient 300x200 stripes" >&8
+		sleep 2
+		if grep -q 'TRANSIENT_MAPPED 300x200' "$AWORK/app.log"; then
+			pass "transient command mapped at requested size"
+		else
+			fail "transient did not map"
+		fi
+		env -u DISPLAY WAYLAND_DISPLAY="$ASOCK" \
+		    XDG_RUNTIME_DIR="$AWORK" \
+		    "$GRIM" -t ppm "$AWORK/shot.ppm" 2>>"$AWORK/wm.log" \
+		    || true
+		if "$PPM_REGION" -c ff0000 "$AWORK/shot.ppm" 300 200 980 600 \
+		    0.05 5 > "$AWORK/d.txt" 2>&1; then
+			pass "transient renders centered on parent"
+		else
+			cat "$AWORK/d.txt" 2>/dev/null | sed 's/^/    /'
+			fail "transient marker not found near center"
+		fi
+
+		# Fullscreen request honored (spectrwm _NET_WM_STATE).
+		echo "fullscreen 1" >&8
+		sleep 1
+		if grep -q 'CONFIGURED 1280x800 fullscreen' "$AWORK/app.log"; then
+			pass "client fullscreen request honored"
+		else
+			grep CONFIGURED "$AWORK/app.log" | tail -2 | \
+			    sed 's/^/    /'
+			fail "fullscreen request ignored"
+		fi
+
+		echo "quit" >&8
+		sleep 1
+		exec 8>&-
+	fi
+
+	[ -n "$TAPP" ] && kill "$TAPP" 2>/dev/null || true
+	kill "$AWM" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		kill -0 "$AWM" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	wait "$AWM" 2>/dev/null || true
+	rm -rf "$AWORK"
+fi
+
+# ── Summary ─────────────────────────────────────────────────────────
+
+echo ""
+if [ -n "$GRIM" ]; then
+	echo "screenshots (review these):"
+	ls "$SHOTS"/e2e_*.png 2>/dev/null | sed 's/^/  /'
+	echo ""
+fi
+echo "--- $PASS/$TOTAL passed ---"
+if [ "$FAIL" -gt 0 ]; then
+	exit 1
+fi
+exit 0

@@ -1,0 +1,55 @@
+CC ?=		cc
+BUILDVERSION :=	$(shell cd ../.. && git rev-parse HEAD 2>/dev/null)
+CFLAGS +=	-Wall -Wextra -Werror -DHAVE_XCB_UTIL -DHAVE_XFT
+CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes
+CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
+CFLAGS +=	-Wno-unused-parameter
+CFLAGS +=	-ffunction-sections -fdata-sections
+CFLAGS +=	-g -fno-omit-frame-pointer
+ifneq ("$(BUILDVERSION)", "")
+CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
+endif
+CFLAGS +=	-I../..
+CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
+		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
+
+BUILDDIR ?=	../../build
+B =		$(BUILDDIR)/bin/swm-x11
+LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -Wl,--gc-sections
+LDLIBS +=	-lswm
+LDLIBS +=	$(shell pkg-config --libs xcb xcb-icccm xcb-randr xcb-keysyms \
+		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
+
+PROG =		$(B)/swm-x11
+
+SRCS =		main.c \
+		x11_action.c \
+		x11_bar.c \
+		x11_conf.c \
+		x11_ewmh.c \
+		x11_hid.c \
+		x11_manage.c \
+		x11_randr.c \
+		x11_stacking.c
+
+OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
+
+all: $(PROG)
+
+$(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+
+DEPS =		$(OBJS:.o=.d)
+
+$(B)/%.o: %.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(DEPS)
+
+$(B):
+	mkdir -p $@
+
+clean:
+	rm -f $(OBJS) $(DEPS) $(PROG)
+
+.PHONY: all clean

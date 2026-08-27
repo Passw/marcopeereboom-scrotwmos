@@ -1,4 +1,4 @@
 build/
 *.swp
-backend-web/www/vendor/
-tests/screenshots/
+bin/swm-web/www/vendor/
+regress/screenshots/

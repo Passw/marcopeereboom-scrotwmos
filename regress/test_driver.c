@@ -1,0 +1,383 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_driver — unit tests for session driver interface.
+ *
+ * Tests driver lookup, init, and driver-none create/destroy.
+ * driver-container tests require CAP_SYS_ADMIN and are in test_session.
+ */
+
+#include "lib/libsession/driver.h"
+#include "lib/libbus/bus_conn.h"
+#include "lib/libbus/bus_msg.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define TEST_DESTROY_TIMEOUT_MS	5000
+
+static int	pass_count;
+static int	fail_count;
+static int	skip_count;
+
+#define ASSERT(cond, msg) do {						\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL %s:%d: %s\n",			\
+		    __func__, __LINE__, msg);				\
+		fail_count++;						\
+		return;							\
+	}								\
+} while (0)
+
+#define PASS(name) do {							\
+	printf("  PASS  %s\n", name);					\
+	pass_count++;							\
+} while (0)
+
+#define SKIP(name) do {							\
+	printf("  SKIP  %s\n", name);					\
+	skip_count++;							\
+} while (0)
+
+/* --- lookup tests ------------------------------------------------------- */
+
+static void
+test_lookup_none(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup(\"none\") returned NULL");
+	ASSERT(strcmp(d->name, "none") == 0, "name mismatch");
+	PASS("lookup_none");
+}
+
+static void
+test_lookup_container(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("container");
+	ASSERT(d != NULL, "lookup(\"container\") returned NULL");
+	ASSERT(strcmp(d->name, "container") == 0, "name mismatch");
+	PASS("lookup_container");
+}
+
+static void
+test_lookup_privsep(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("privsep");
+	ASSERT(d != NULL, "lookup(\"privsep\") returned NULL");
+	ASSERT(strcmp(d->name, "privsep") == 0, "name mismatch");
+	PASS("lookup_privsep");
+}
+
+static void
+test_lookup_unknown(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("vm");
+	ASSERT(d == NULL, "lookup(\"vm\") should return NULL");
+
+	d = session_driver_lookup("");
+	ASSERT(d == NULL, "lookup(\"\") should return NULL");
+
+	d = session_driver_lookup(NULL);
+	ASSERT(d == NULL, "lookup(NULL) should return NULL");
+
+	PASS("lookup_unknown");
+}
+
+/* --- driver-none tests -------------------------------------------------- */
+
+static void
+test_none_init(void)
+{
+	const struct session_driver	*d;
+	int				 rv;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	rv = d->init();
+	ASSERT(rv == 0, "none init should always succeed");
+
+	PASS("none_init");
+}
+
+/*
+ * Find scrotwmd binary.  Look relative to the test binary's
+ * location (../scrotwmd/scrotwmd) or fall back to build dir.
+ */
+static const char *
+find_scrotwmd(void)
+{
+	static char	path[1024];
+	const char	*try[] = {
+		"../build/bin/scrotwmd/scrotwmd",
+		"build/bin/scrotwmd/scrotwmd",
+		NULL,
+	};
+	int		i;
+
+	for (i = 0; try[i] != NULL; i++) {
+		if (access(try[i], X_OK) == 0) {
+			if (realpath(try[i], path) != NULL)
+				return (path);
+		}
+	}
+	return (NULL);
+}
+
+/*
+ * Launch scrotwmd via driver-none, do a bus PING/PONG, then destroy.
+ * This exercises the full lifecycle through the vtable.
+ */
+static void
+test_none_lifecycle(void)
+{
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	struct bus_conn			 conn;
+	const char			*daemon;
+	const char			*orig_xrd;
+	const char			*orig_renderer;
+	const char			*orig_backends;
+	char				 tmpdir[256];
+	pid_t				 pid;
+	int				 rv;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	daemon = find_scrotwmd();
+	if (daemon == NULL) {
+		SKIP("none_lifecycle (scrotwmd not found)");
+		return;
+	}
+
+	/*
+	 * Isolate from the live Wayland session: use a private
+	 * XDG_RUNTIME_DIR so scrotwmd binds wayland-0 in a
+	 * tempdir instead of colliding with the running compositor.
+	 */
+	(void)snprintf(tmpdir, sizeof(tmpdir),
+	    "/tmp/scrotwm-driver-XXXXXX");
+	ASSERT(mkdtemp(tmpdir) != NULL, "mkdtemp");
+
+	orig_xrd = getenv("XDG_RUNTIME_DIR");
+	orig_renderer = getenv("WLR_RENDERER");
+	orig_backends = getenv("WLR_BACKENDS");
+	(void)setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+	(void)setenv("WLR_RENDERER", "pixman", 1);
+	(void)setenv("WLR_BACKENDS", "headless", 1);
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "test";
+	cfg.rootfs = "/";
+	cfg.daemon_path = daemon;
+	cfg.net = SESSION_NET_HOST;
+
+	pid = d->create(&cfg);
+	ASSERT(pid > 0, "create returned <= 0");
+
+	rv = d->get_bus_fd(&cfg);
+	ASSERT(rv >= 0, "get_bus_fd returned < 0");
+	ASSERT(rv == cfg.bus_fd, "get_bus_fd != cfg.bus_fd");
+
+	/* Handshake over the bus. */
+	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
+
+	rv = bus_conn_handshake_client(&conn);
+	ASSERT(rv == 0, "handshake failed");
+
+	/*
+	 * scrotwmd sends SHM_CREATE with a memfd after handshake.
+	 * Receive it via recv_fd so the ancillary fd is extracted
+	 * and closed properly.
+	 */
+	{
+		struct bus_msg	shm_msg;
+		int		shm_fd = -1;
+
+		rv = bus_conn_recv_fd(&conn, &shm_msg, &shm_fd);
+		ASSERT(rv == 0, "recv SHM_CREATE failed");
+		ASSERT(shm_msg.hdr.type == BUS_MSG_SHM_CREATE,
+		    "expected SHM_CREATE after handshake");
+		ASSERT(shm_msg.u.shm_create.shm_id == 1, "shm_id != 1");
+		ASSERT(shm_msg.u.shm_create.size > 0, "shm size == 0");
+		ASSERT(shm_fd >= 0, "no memfd received");
+		if (shm_fd >= 0)
+			(void)close(shm_fd);
+	}
+
+	rv = bus_conn_ping(&conn);
+	ASSERT(rv == 0, "ping failed");
+
+	/* Clean shutdown via bus SHUTDOWN message. */
+	{
+		struct bus_msg	msg;
+
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SHUTDOWN;
+		msg.hdr.len = 0;
+		rv = bus_conn_send(&conn, &msg);
+		ASSERT(rv == 0, "send SHUTDOWN failed");
+	}
+
+	rv = d->destroy(pid, "test", TEST_DESTROY_TIMEOUT_MS);
+	ASSERT(rv == 0, "destroy failed");
+
+	(void)close(cfg.bus_fd);
+
+	/* Restore environment and clean up tmpdir. */
+	if (orig_xrd != NULL)
+		(void)setenv("XDG_RUNTIME_DIR", orig_xrd, 1);
+	else
+		(void)unsetenv("XDG_RUNTIME_DIR");
+	if (orig_renderer != NULL)
+		(void)setenv("WLR_RENDERER", orig_renderer, 1);
+	else
+		(void)unsetenv("WLR_RENDERER");
+	if (orig_backends != NULL)
+		(void)setenv("WLR_BACKENDS", orig_backends, 1);
+	else
+		(void)unsetenv("WLR_BACKENDS");
+	{
+		char	sock[512];
+
+		(void)snprintf(sock, sizeof(sock), "%s/wayland-0", tmpdir);
+		(void)unlink(sock);
+		(void)snprintf(sock, sizeof(sock), "%s/wayland-0.lock",
+		    tmpdir);
+		(void)unlink(sock);
+	}
+	(void)rmdir(tmpdir);
+
+	PASS("none_lifecycle");
+}
+
+static void
+test_none_get_bus_fd_before_create(void)
+{
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	int				 rv;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.bus_fd = -1;
+
+	rv = d->get_bus_fd(&cfg);
+	ASSERT(rv == -1, "get_bus_fd should return -1 before create");
+
+	PASS("none_get_bus_fd_before_create");
+}
+
+static void
+test_none_create_bad_path(void)
+{
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	pid_t				 pid;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "test";
+	cfg.rootfs = "/";
+	cfg.net = SESSION_NET_HOST;
+
+	/* NULL daemon_path. */
+	cfg.daemon_path = NULL;
+	pid = d->create(&cfg);
+	ASSERT(pid < 0, "NULL daemon_path rejected");
+
+	/* Empty daemon_path. */
+	cfg.daemon_path = "";
+	pid = d->create(&cfg);
+	ASSERT(pid < 0, "empty daemon_path rejected");
+
+	/* Relative daemon_path (no PATH search). */
+	cfg.daemon_path = "scrotwmd";
+	pid = d->create(&cfg);
+	ASSERT(pid < 0, "relative daemon_path rejected");
+
+	PASS("none_create_bad_path");
+}
+
+/* --- driver vtable completeness ----------------------------------------- */
+
+static void
+test_vtable_completeness(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "none lookup");
+	ASSERT(d->name != NULL, "none name NULL");
+	ASSERT(d->init != NULL, "none init NULL");
+	ASSERT(d->create != NULL, "none create NULL");
+	ASSERT(d->destroy != NULL, "none destroy NULL");
+	ASSERT(d->get_bus_fd != NULL, "none get_bus_fd NULL");
+
+	d = session_driver_lookup("container");
+	ASSERT(d != NULL, "container lookup");
+	ASSERT(d->name != NULL, "container name NULL");
+	ASSERT(d->init != NULL, "container init NULL");
+	ASSERT(d->create != NULL, "container create NULL");
+	ASSERT(d->destroy != NULL, "container destroy NULL");
+	ASSERT(d->get_bus_fd != NULL, "container get_bus_fd NULL");
+
+	d = session_driver_lookup("privsep");
+	ASSERT(d != NULL, "privsep lookup");
+	ASSERT(d->name != NULL, "privsep name NULL");
+	ASSERT(d->init != NULL, "privsep init NULL");
+	ASSERT(d->create != NULL, "privsep create NULL");
+	ASSERT(d->destroy != NULL, "privsep destroy NULL");
+	ASSERT(d->get_bus_fd != NULL, "privsep get_bus_fd NULL");
+
+	PASS("vtable_completeness");
+}
+
+int
+main(void)
+{
+	printf("session driver tests\n");
+
+	test_lookup_none();
+	test_lookup_container();
+	test_lookup_privsep();
+	test_lookup_unknown();
+	test_none_init();
+	test_none_create_bad_path();
+	test_vtable_completeness();
+	test_none_get_bus_fd_before_create();
+	test_none_lifecycle();
+
+	printf("\n%d passed, %d skipped, %d failed\n",
+	    pass_count, skip_count, fail_count);
+	return (fail_count > 0 ? 1 : 0);
+}

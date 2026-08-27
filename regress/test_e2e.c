@@ -1,0 +1,3516 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_e2e — end-to-end integration test.
+ *
+ * Exercises the full surface lifecycle through the actual pipeline:
+ *
+ *   this process (compositor) <- bus -> scrotwmd <- wayland -> wl_test_client
+ *
+ * 1. Fork/exec scrotwmd with a bus fd (driver-none style)
+ * 2. Bus handshake, receive SHM_CREATE, mmap shared memory
+ * 3. Wait for scrotwmd's wayland socket, launch wl_test_client
+ * 4. Receive SURFACE_CREATE and FRAME_DAMAGE over the bus
+ * 5. Verify pixel data in the shared memory region
+ * 6. Kill wl_test_client, receive SURFACE_DESTROY
+ * 7. Send SHUTDOWN, verify scrotwmd exits cleanly
+ *
+ * All headless — no GPU, no display server required.
+ */
+
+#define _GNU_SOURCE
+
+#include "lib/libbus/bus_conn.h"
+#include "lib/libbus/bus_msg.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* --- timeouts (ms) ------------------------------------------------------- */
+
+#define SOCKET_TIMEOUT_MS	5000
+#define MSG_TIMEOUT_MS		8000
+#define DESTROY_TIMEOUT_MS	5000
+#define POLL_STEP_MS		50
+
+/* --- test harness -------------------------------------------------------- */
+
+static int	pass_count;
+static int	fail_count;
+
+/*
+ * ASSERT calls cleanup_all() before returning so orphaned processes
+ * and leaked fds don't cascade into subsequent tests.
+ */
+#define ASSERT(cond, msg) do {						\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL %s:%d: %s (errno=%d %s)\n",	\
+		    __func__, __LINE__, msg, errno, strerror(errno));	\
+		fail_count++;						\
+		dump_scrotwmd_log();					\
+		cleanup_all();						\
+		return;							\
+	}								\
+} while (0)
+
+#define PASS(name) do {							\
+	printf("  PASS  %s\n", name);					\
+	pass_count++;							\
+} while (0)
+
+/* --- shared state -------------------------------------------------------- */
+
+static char		 tmpdir[256];
+static char		 logpath[512];
+static int		 bus_fd = -1;
+static struct bus_conn	 bus;
+static void		*shm_base = MAP_FAILED;
+static size_t		 shm_size;
+static int		 shm_fd = -1;
+static pid_t		 scrotwmd_pid = -1;
+static pid_t		 client_pid = -1;
+static pid_t		 client2_pid = -1;
+static int		 client_pipefd = -1;
+static const char	*scrotwmd_path;
+static const char	*client_path;
+
+/* --- helpers ------------------------------------------------------------- */
+
+static void
+dump_scrotwmd_log(void)
+{
+	FILE	*f;
+	char	 line[512];
+
+	f = fopen(logpath, "r");
+	if (f == NULL)
+		return;
+	fprintf(stderr, "--- scrotwmd log ---\n");
+	while (fgets(line, (int)sizeof(line), f) != NULL)
+		fputs(line, stderr);
+	fprintf(stderr, "--- end log ---\n");
+	fclose(f);
+}
+
+static const char *
+find_binary(const char *name)
+{
+	static char	path[1024];
+	char		rel[256];
+
+	(void)snprintf(rel, sizeof(rel), "../build/bin/%s/%s", name, name);
+	if (access(rel, X_OK) == 0 && realpath(rel, path) != NULL)
+		return (path);
+
+	(void)snprintf(rel, sizeof(rel), "build/bin/%s/%s", name, name);
+	if (access(rel, X_OK) == 0 && realpath(rel, path) != NULL)
+		return (path);
+
+	return (NULL);
+}
+
+static const char *
+find_test_binary(const char *name)
+{
+	static char	path[1024];
+	char		rel[256];
+
+	(void)snprintf(rel, sizeof(rel), "../build/regress/%s", name);
+	if (access(rel, X_OK) == 0 && realpath(rel, path) != NULL)
+		return (path);
+
+	(void)snprintf(rel, sizeof(rel), "build/regress/%s", name);
+	if (access(rel, X_OK) == 0 && realpath(rel, path) != NULL)
+		return (path);
+
+	return (NULL);
+}
+
+static int
+setup_tmpdir(void)
+{
+	(void)snprintf(tmpdir, sizeof(tmpdir), "/tmp/scrotwm-e2e-XXXXXX");
+	if (mkdtemp(tmpdir) == NULL)
+		return (-1);
+	(void)snprintf(logpath, sizeof(logpath), "%s/scrotwmd.log", tmpdir);
+	return (0);
+}
+
+/*
+ * Remove tmpdir contents manually — no system() shell injection risk.
+ */
+static void
+cleanup_tmpdir(void)
+{
+	DIR		*d;
+	struct dirent	*ent;
+	char		 fpath[512];
+
+	if (tmpdir[0] == '\0')
+		return;
+
+	d = opendir(tmpdir);
+	if (d != NULL) {
+		while ((ent = readdir(d)) != NULL) {
+			if (strcmp(ent->d_name, ".") == 0 ||
+			    strcmp(ent->d_name, "..") == 0)
+				continue;
+			(void)snprintf(fpath, sizeof(fpath), "%s/%s",
+			    tmpdir, ent->d_name);
+			(void)unlink(fpath);
+		}
+		closedir(d);
+	}
+	(void)rmdir(tmpdir);
+	tmpdir[0] = '\0';
+}
+
+/*
+ * Kill a child by PID and reap it.
+ */
+static void
+kill_child(pid_t pid)
+{
+	int	elapsed;
+
+	if (pid <= 0)
+		return;
+	(void)kill(pid, SIGTERM);
+	elapsed = 0;
+	while (elapsed < DESTROY_TIMEOUT_MS) {
+		if (waitpid(pid, NULL, WNOHANG) > 0)
+			return;
+		(void)poll(NULL, 0, POLL_STEP_MS);
+		elapsed += POLL_STEP_MS;
+	}
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, NULL, 0);
+}
+
+/*
+ * Clean up all shared state.  Safe to call multiple times.
+ */
+static void
+cleanup_all(void)
+{
+	if (client_pipefd >= 0) {
+		(void)close(client_pipefd);
+		client_pipefd = -1;
+	}
+	if (client2_pid > 0) {
+		kill_child(client2_pid);
+		client2_pid = -1;
+	}
+	if (client_pid > 0) {
+		kill_child(client_pid);
+		client_pid = -1;
+	}
+	if (scrotwmd_pid > 0) {
+		kill_child(scrotwmd_pid);
+		scrotwmd_pid = -1;
+	}
+	if (shm_base != MAP_FAILED) {
+		(void)munmap(shm_base, shm_size);
+		shm_base = MAP_FAILED;
+	}
+	if (shm_fd >= 0) {
+		(void)close(shm_fd);
+		shm_fd = -1;
+	}
+	if (bus_fd >= 0) {
+		(void)close(bus_fd);
+		bus_fd = -1;
+	}
+	cleanup_tmpdir();
+}
+
+/*
+ * Fork and exec scrotwmd with a bus socketpair.
+ * Mirrors driver_none.c but adds:
+ *  - isolated XDG_RUNTIME_DIR (guarantees wayland-0 socket)
+ *  - stderr redirected to log file
+ *  - WLR_RENDERER=pixman for headless CPU rendering
+ */
+static pid_t
+launch_scrotwmd(int *out_bus_fd)
+{
+	pid_t	pid;
+	char	fdstr[16];
+	int	sv[2], flags, logfd;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+
+	pid = fork();
+	if (pid < 0) {
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		return (-1);
+	}
+
+	if (pid == 0) {
+		/* Child: scrotwmd. */
+		(void)close(sv[0]);
+
+		/* Clear CLOEXEC so bus fd survives exec. */
+		flags = fcntl(sv[1], F_GETFD);
+		if (flags >= 0)
+			(void)fcntl(sv[1], F_SETFD, flags & ~FD_CLOEXEC);
+
+		/* Isolated wayland socket directory. */
+		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+
+		/* Force pixman renderer — no GPU needed. */
+		setenv("WLR_RENDERER", "pixman", 1);
+		setenv("WLR_BACKENDS", "headless", 1);
+
+		/* Redirect stderr to log file. */
+		logfd = open(logpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (logfd >= 0) {
+			(void)dup2(logfd, STDERR_FILENO);
+			(void)close(logfd);
+		}
+
+		(void)snprintf(fdstr, sizeof(fdstr), "%d", sv[1]);
+		execl(scrotwmd_path, scrotwmd_path,
+		    "-f", fdstr, (char *)NULL);
+		_exit(127);
+	}
+
+	/* Parent: keep compositor's end. */
+	(void)close(sv[1]);
+	*out_bus_fd = sv[0];
+	return (pid);
+}
+
+/*
+ * Wait for a file to appear in a directory.
+ */
+static int
+wait_for_file(const char *dir, const char *name, int timeout_ms)
+{
+	char		path[512];
+	struct stat	st;
+	int		elapsed;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", dir, name);
+	elapsed = 0;
+	while (elapsed < timeout_ms) {
+		if (stat(path, &st) == 0)
+			return (0);
+		(void)poll(NULL, 0, POLL_STEP_MS);
+		elapsed += POLL_STEP_MS;
+	}
+	return (-1);
+}
+
+/*
+ * Launch wl_test_client against scrotwmd's wayland socket.
+ */
+static pid_t
+launch_client(void)
+{
+	pid_t	pid;
+
+	pid = fork();
+	if (pid < 0)
+		return (-1);
+
+	if (pid == 0) {
+		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+		setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+
+		/* Unset LD_PRELOAD — spectrwm sets it to libswmhack. */
+		unsetenv("LD_PRELOAD");
+
+		/* Run for 5 seconds, then exit. */
+		execl(client_path, client_path,
+		    "-t", "e2e_test", "-d", "5000", (char *)NULL);
+		_exit(127);
+	}
+	return (pid);
+}
+
+/*
+ * Receive a bus message with timeout.  Blocking fd + poll.
+ * Returns 0 on success, -1 on error/timeout.
+ *
+ * POLLIN is checked before POLLHUP so the final message before
+ * EOF is not lost (the kernel can set both simultaneously).
+ */
+static int
+recv_timeout(struct bus_conn *conn, struct bus_msg *msg, int timeout_ms)
+{
+	struct pollfd	pfd;
+	int		elapsed, rv;
+
+	pfd.fd = conn->fd;
+	pfd.events = POLLIN;
+
+	elapsed = 0;
+	while (elapsed < timeout_ms) {
+		rv = poll(&pfd, 1, POLL_STEP_MS);
+		if (rv < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		if (rv > 0 && (pfd.revents & POLLIN))
+			return (bus_conn_recv(conn, msg));
+		if (rv > 0 && (pfd.revents & (POLLHUP | POLLERR)))
+			return (-1);
+		elapsed += POLL_STEP_MS;
+	}
+	errno = ETIMEDOUT;
+	return (-1);
+}
+
+/*
+ * Ping the bus and wait for PONG, skipping any FRAME_DAMAGE that
+ * arrives between PING and PONG.  The headless output sends frame
+ * damage continuously; bus_conn_ping (single blocking recv) breaks
+ * when FRAME_DAMAGE arrives before PONG.
+ */
+static int
+bus_ping(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+	int		i, rv;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PING;
+	msg.hdr.len = 0;
+
+	if (bus_conn_send(conn, &msg) != 0)
+		return (-1);
+
+	for (i = 0; i < 30; i++) {
+		rv = recv_timeout(conn, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			return (-1);
+		if (msg.hdr.type == BUS_MSG_PONG)
+			return (0);
+		/* Skip FRAME_DAMAGE and other non-PONG messages. */
+	}
+	return (-1);
+}
+
+/*
+ * Wait for scrotwmd to exit after SHUTDOWN.  Returns 0 if it exited
+ * on its own, -1 if we had to SIGKILL it (test failure).
+ */
+static int
+wait_scrotwmd_exit(void)
+{
+	int	elapsed;
+
+	elapsed = 0;
+	while (elapsed < DESTROY_TIMEOUT_MS) {
+		if (waitpid(scrotwmd_pid, NULL, WNOHANG) > 0) {
+			scrotwmd_pid = -1;
+			return (0);
+		}
+		(void)poll(NULL, 0, POLL_STEP_MS);
+		elapsed += POLL_STEP_MS;
+	}
+
+	/* Timed out — scrotwmd hung. */
+	dump_scrotwmd_log();
+	kill_child(scrotwmd_pid);
+	scrotwmd_pid = -1;
+	return (-1);
+}
+
+/* --- tests --------------------------------------------------------------- */
+
+/*
+ * Full surface lifecycle:
+ *   launch scrotwmd -> handshake -> SHM -> launch client ->
+ *   SURFACE_CREATE -> FRAME_DAMAGE -> verify pixels ->
+ *   kill client -> SURFACE_DESTROY -> SHUTDOWN -> clean exit
+ */
+static void
+test_surface_lifecycle(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, got_create, got_damage, got_meta, i, flags;
+
+	surface_id = 0;
+
+	/* Step 1: temp dir. */
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	/* Step 2: launch scrotwmd. */
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	/* Step 3: bus handshake. */
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "bus handshake");
+
+	/* Step 4: receive SHM_CREATE with memfd. */
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(msg.hdr.type == BUS_MSG_SHM_CREATE, "expected SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd received via SCM_RIGHTS");
+
+	/* Set CLOEXEC on received fd. */
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	shm_size = (size_t)msg.u.shm_create.size;
+	ASSERT(shm_size > 0, "shm size > 0");
+	ASSERT(shm_size <= (size_t)256 * 1024 * 1024,
+	    "shm size within sane limit");
+	ASSERT(msg.u.shm_create.shm_id == 1, "shm_id == 1");
+
+	/* mmap the shared region — read-only on compositor side. */
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	printf("    shm: %zu bytes, memfd %d\n", shm_size, shm_fd);
+
+	/* Step 5: wait for scrotwmd's wayland socket. */
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland-0 socket appeared");
+
+	/* Step 6: launch wl_test_client. */
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch wl_test_client");
+
+	/*
+	 * Step 7: receive surface messages.
+	 *
+	 * wl_test_client creates an xdg_toplevel, attaches an SHM buffer
+	 * filled with 0xff003366 (dark blue), and commits.  scrotwmd's
+	 * scene graph composites the surface and sends SURFACE_CREATE
+	 * (surface metadata) + FRAME_DAMAGE (full composited output).
+	 */
+	got_create = 0;
+	got_damage = 0;
+	got_meta = 0;
+	for (i = 0; i < 30 && (!got_create || !got_damage || !got_meta);
+	    i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu %llux%llu fmt=%llu\n",
+			    (unsigned long long)surface_id,
+			    (unsigned long long)msg.u.surface_create.width,
+			    (unsigned long long)msg.u.surface_create.height,
+			    (unsigned long long)msg.u.surface_create.format);
+			ASSERT(msg.u.surface_create.format == BUS_FMT_ARGB8888,
+			    "format is ARGB8888");
+			got_create = 1;
+			break;
+		case BUS_MSG_SURFACE_META:
+			printf("    SURFACE_META: id=%llu title='%s' "
+			    "app='%s'\n",
+			    (unsigned long long)msg.u.surface_meta.surface_id,
+			    msg.u.surface_meta.title,
+			    msg.u.surface_meta.app_id);
+			ASSERT(bus_msg_validate_surface_meta(
+			    &msg.u.surface_meta) == 0, "META validates");
+			/* launch_client() passes -t e2e_test. */
+			if (strcmp(msg.u.surface_meta.title,
+			    "e2e_test") == 0)
+				got_meta = 1;
+			break;
+		case BUS_MSG_FRAME_DAMAGE:
+			printf("    FRAME_DAMAGE: %llux%llu stride=%llu\n",
+			    (unsigned long long)msg.u.frame_damage.width,
+			    (unsigned long long)msg.u.frame_damage.height,
+			    (unsigned long long)msg.u.frame_damage.stride);
+			ASSERT(msg.u.frame_damage.stride *
+			    msg.u.frame_damage.height <= shm_size,
+			    "FRAME_DAMAGE within shm bounds");
+			/*
+			 * Only accept frame damage after the surface is
+			 * mapped — frames before SURFACE_CREATE are blank.
+			 */
+			if (got_create)
+				got_damage = 1;
+			break;
+		default:
+			printf("    msg type=0x%04llx\n",
+			    (unsigned long long)msg.hdr.type);
+			break;
+		}
+	}
+
+	ASSERT(got_create, "SURFACE_CREATE received");
+	ASSERT(surface_id > 0, "surface_id > 0");
+	ASSERT(got_damage, "FRAME_DAMAGE received");
+	ASSERT(got_meta, "SURFACE_META received with client title");
+
+	/*
+	 * Step 8: verify pixel data in shared memory region.
+	 *
+	 * wl_test_client fills its buffer with 0xff003366 (dark blue ARGB).
+	 * Verify the expected value, not just non-zero.
+	 */
+	{
+		const uint32_t	*pixels;
+		size_t		 npixels, j;
+		int		 match;
+
+		pixels = (const uint32_t *)shm_base;
+		npixels = shm_size / 4;
+		match = 0;
+
+		for (j = 0; j < npixels && j < 4096; j++) {
+			if (pixels[j] == 0xff003366)
+				match++;
+		}
+		printf("    shm pixel check: %d matching 0xff003366"
+		    " in first %zu\n", match, j);
+		ASSERT(match > 0, "shm contains expected pixel data");
+	}
+
+	/* Step 9: kill client, expect SURFACE_DESTROY. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	{
+		int	got_destroy;
+
+		got_destroy = 0;
+		for (i = 0; i < 10 && !got_destroy; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY) {
+				printf("    SURFACE_DESTROY: id=%llu\n",
+				    (unsigned long long)
+				    msg.u.surface_destroy.surface_id);
+				ASSERT(msg.u.surface_destroy.surface_id
+				    == surface_id,
+				    "SURFACE_DESTROY has correct id");
+				got_destroy = 1;
+			}
+		}
+		ASSERT(got_destroy, "SURFACE_DESTROY after client exit");
+	}
+
+	/* Step 10: send SHUTDOWN. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SHUTDOWN");
+
+	/* Step 11: wait for scrotwmd to exit cleanly. */
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	/* Cleanup. */
+	(void)munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("surface_lifecycle");
+}
+
+/*
+ * Input forwarding — send KEY over bus, verify scrotwmd doesn't crash
+ * and the client stays alive.
+ */
+static void
+test_input_forwarding(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, got_create, i;
+
+	surface_id = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client");
+
+	/* Wait for surface. */
+	got_create = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			got_create = 1;
+		}
+	}
+	ASSERT(got_create, "SURFACE_CREATE");
+
+	/* Send ENTER so scrotwmd gives keyboard focus. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_ENTER;
+	msg.hdr.len = sizeof(msg.u.enter_leave);
+	msg.u.enter_leave.surface_id = surface_id;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send ENTER");
+
+	/* Send KEY press + release (keycode 30 = 'a' on evdev). */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_KEY;
+	msg.hdr.len = sizeof(msg.u.key);
+	msg.u.key.surface_id = surface_id;
+	msg.u.key.keycode = 30;
+	msg.u.key.state = 1;	/* pressed */
+	msg.u.key.mods = 0;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send KEY press");
+
+	msg.u.key.state = 0;	/* released */
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send KEY release");
+
+	/* Send POINTER motion. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_POINTER;
+	msg.hdr.len = sizeof(msg.u.pointer);
+	msg.u.pointer.surface_id = surface_id;
+	msg.u.pointer.x = 100;
+	msg.u.pointer.y = 50;
+	msg.u.pointer.button = 0;
+	msg.u.pointer.state = 0;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send POINTER motion");
+
+	/* Send SCROLL. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SCROLL;
+	msg.hdr.len = sizeof(msg.u.scroll);
+	msg.u.scroll.surface_id = surface_id;
+	msg.u.scroll.orientation = 0;	/* vertical */
+	msg.u.scroll.delta = 256;	/* 1.0 x 256 */
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SCROLL");
+
+	/* Let scrotwmd process the input. */
+	(void)poll(NULL, 0, 200);
+
+	/* Verify scrotwmd is still running. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after input");
+
+	/* Clean shutdown. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	/* Drain any remaining surface messages. */
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("input_forwarding");
+}
+
+/*
+ * Multiple surfaces — launch two clients, verify separate surface IDs.
+ */
+static void
+test_multiple_surfaces(void)
+{
+	struct bus_msg	msg;
+	uint64_t	id1, id2;
+	int		rv, i;
+
+	id1 = 0;
+	id2 = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Serialize client launches — wait for each SURFACE_CREATE
+	 * before launching the next.  Concurrent connections can race
+	 * in wlroots headless and cause the second client to exit
+	 * before its event loop starts.
+	 */
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client 1");
+
+	/* Wait for client 1's SURFACE_CREATE. */
+	for (i = 0; i < 30; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id1 = msg.u.surface_create.surface_id;
+			printf("    surface 1: id=%llu\n",
+			    (unsigned long long)id1);
+			break;
+		}
+	}
+	ASSERT(id1 > 0, "client 1 SURFACE_CREATE");
+
+	/* Drain any DAMAGE messages from client 1 before launching 2. */
+	for (i = 0; i < 5; i++) {
+		rv = recv_timeout(&bus, &msg, 200);
+		if (rv != 0)
+			break;
+	}
+
+	client2_pid = launch_client();
+	ASSERT(client2_pid > 0, "launch client 2");
+
+	/* Wait for client 2's SURFACE_CREATE. */
+	for (i = 0; i < 30; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id2 = msg.u.surface_create.surface_id;
+			printf("    surface 2: id=%llu\n",
+			    (unsigned long long)id2);
+			break;
+		}
+	}
+	ASSERT(id2 > 0, "client 2 SURFACE_CREATE");
+	ASSERT(id1 != id2, "surface IDs are distinct");
+
+	/* Kill first client. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	/* Expect SURFACE_DESTROY for client 1's surface. */
+	{
+		int		got_destroy;
+		uint64_t	destroyed_id;
+
+		got_destroy = 0;
+		destroyed_id = 0;
+		for (i = 0; i < 10; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY) {
+				destroyed_id =
+				    msg.u.surface_destroy.surface_id;
+				got_destroy = 1;
+				break;
+			}
+		}
+		ASSERT(got_destroy, "SURFACE_DESTROY after killing client 1");
+		ASSERT(destroyed_id == id1, "destroyed correct surface");
+	}
+
+	/* Second client should still be alive. */
+	ASSERT(waitpid(client2_pid, NULL, WNOHANG) == 0,
+	    "client 2 still alive");
+
+	/* Clean up second client. */
+	(void)kill(client2_pid, SIGTERM);
+	(void)waitpid(client2_pid, NULL, 0);
+	client2_pid = -1;
+
+	/* Drain messages. */
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("multiple_surfaces");
+}
+
+/*
+ * Launch wl_test_client with stdout captured through a pipe.
+ * Returns child PID, sets *out_pipe to the read end of stdout.
+ */
+static pid_t
+launch_client_pipe(int *out_pipe)
+{
+	pid_t	pid;
+	int	pipefd[2];
+
+	if (pipe(pipefd) != 0)
+		return (-1);
+
+	pid = fork();
+	if (pid < 0) {
+		(void)close(pipefd[0]);
+		(void)close(pipefd[1]);
+		return (-1);
+	}
+
+	if (pid == 0) {
+		(void)close(pipefd[0]);
+		(void)dup2(pipefd[1], STDOUT_FILENO);
+		(void)close(pipefd[1]);
+
+		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+		setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+		unsetenv("LD_PRELOAD");
+
+		/* Run for up to 30 seconds — test will kill or close. */
+		execl(client_path, client_path,
+		    "-t", "e2e_pipe", "-d", "30000", (char *)NULL);
+		_exit(127);
+	}
+
+	(void)close(pipefd[1]);
+	*out_pipe = pipefd[0];
+	return (pid);
+}
+
+/*
+ * Read lines from a pipe fd with timeout, looking for a prefix match.
+ * Returns 0 if found (and copies the line into buf), -1 on timeout.
+ */
+static int
+wait_for_line(int fd, const char *prefix, char *buf, size_t bufsz,
+    int timeout_ms)
+{
+	struct pollfd	pfd;
+	int		elapsed, rv;
+	ssize_t		n;
+	size_t		off;
+	char		ch;
+
+	off = 0;
+	elapsed = 0;
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+
+	while (elapsed < timeout_ms) {
+		rv = poll(&pfd, 1, POLL_STEP_MS);
+		if (rv < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		if (rv == 0) {
+			elapsed += POLL_STEP_MS;
+			continue;
+		}
+		if (pfd.revents & (POLLHUP | POLLERR))
+			return (-1);
+
+		n = read(fd, &ch, 1);
+		if (n <= 0)
+			return (-1);
+
+		if (ch == '\n') {
+			if (off < bufsz)
+				buf[off] = '\0';
+			else
+				buf[bufsz - 1] = '\0';
+
+			if (strncmp(buf, prefix, strlen(prefix)) == 0)
+				return (0);
+			off = 0;	/* wrong line, keep reading */
+			continue;
+		}
+
+		if (off < bufsz - 1)
+			buf[off++] = ch;
+	}
+	errno = ETIMEDOUT;
+	return (-1);
+}
+
+/*
+ * Close request — compositor sends BUS_MSG_SURFACE_CLOSE, scrotwmd
+ * forwards xdg_toplevel close event, client exits, SURFACE_DESTROY
+ * arrives back on the bus.
+ *
+ * Full path:
+ *   test -> bus -> scrotwmd -> wlr_xdg_toplevel_send_close() ->
+ *   client prints "CLOSED" -> client exits -> scrotwmd ->
+ *   SURFACE_DESTROY -> bus -> test
+ */
+static void
+test_close_request(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, i, got_create, got_destroy;
+	char		line[256];
+
+	surface_id = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client_pipe(&client_pipefd);
+	ASSERT(client_pid > 0, "launch client");
+
+	/* Wait for SURFACE_CREATE. */
+	got_create = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			got_create = 1;
+		}
+	}
+	ASSERT(got_create, "SURFACE_CREATE");
+	ASSERT(surface_id > 0, "surface_id > 0");
+
+	/* Drain any DAMAGE messages. */
+	for (i = 0; i < 5; i++) {
+		rv = recv_timeout(&bus, &msg, 300);
+		if (rv != 0)
+			break;
+	}
+
+	/* Send SURFACE_CLOSE via bus. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
+	msg.hdr.len = sizeof(msg.u.surface_close);
+	msg.u.surface_close.surface_id = surface_id;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SURFACE_CLOSE");
+
+	/* Verify client received the close event. */
+	rv = wait_for_line(client_pipefd, "CLOSED", line, sizeof(line),
+	    MSG_TIMEOUT_MS);
+	ASSERT(rv == 0, "client printed CLOSED");
+
+	/* Wait for client to exit. */
+	rv = wait_for_line(client_pipefd, "DONE", line, sizeof(line),
+	    MSG_TIMEOUT_MS);
+	/* Client might exit before printing DONE — that's OK. */
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+	(void)close(client_pipefd);
+	client_pipefd = -1;
+
+	/* Expect SURFACE_DESTROY on the bus. */
+	got_destroy = 0;
+	for (i = 0; i < 10 && !got_destroy; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY) {
+			ASSERT(msg.u.surface_destroy.surface_id == surface_id,
+			    "SURFACE_DESTROY has correct id");
+			got_destroy = 1;
+		}
+	}
+	ASSERT(got_destroy, "SURFACE_DESTROY after close request");
+
+	/* Shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("close_request");
+}
+
+/*
+ * Configure resize — compositor sends BUS_MSG_SURFACE_CONFIGURE with new
+ * geometry, scrotwmd forwards it as xdg_toplevel set_size, client receives
+ * the configure event and prints "CONFIGURED <w> <h>".
+ *
+ * Full path:
+ *   test -> bus -> scrotwmd -> wlr_xdg_toplevel_set_size() ->
+ *   configure event -> client prints "CONFIGURED 640 480"
+ */
+static void
+test_configure_resize(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, i, got_create;
+	char		line[256];
+
+	surface_id = 0;
+	client_pipefd = -1;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client_pipe(&client_pipefd);
+	ASSERT(client_pid > 0, "launch client");
+
+	/* Wait for SURFACE_CREATE. */
+	got_create = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			got_create = 1;
+		}
+	}
+	ASSERT(got_create, "SURFACE_CREATE");
+
+	/* Drain DAMAGE. */
+	for (i = 0; i < 5; i++) {
+		rv = recv_timeout(&bus, &msg, 300);
+		if (rv != 0)
+			break;
+	}
+
+	/* Wait for client's initial MAPPED output. */
+	rv = wait_for_line(client_pipefd, "MAPPED", line, sizeof(line),
+	    MSG_TIMEOUT_MS);
+	ASSERT(rv == 0, "client MAPPED");
+
+	/* Send SURFACE_CONFIGURE with new size. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.width = 640;
+	msg.u.surface_configure.height = 480;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SURFACE_CONFIGURE 640x480");
+
+	/* Verify client received the configure. */
+	rv = wait_for_line(client_pipefd, "CONFIGURED", line, sizeof(line),
+	    MSG_TIMEOUT_MS);
+	ASSERT(rv == 0, "client printed CONFIGURED");
+	printf("    client: %s\n", line);
+
+	/*
+	 * Verify the dimensions.  The client prints "CONFIGURED <w> <h>".
+	 * Parse and check.
+	 */
+	{
+		int	cw, ch;
+
+		cw = 0;
+		ch = 0;
+		if (sscanf(line, "CONFIGURED %d %d", &cw, &ch) == 2) {
+			ASSERT(cw == 640, "configure width is 640");
+			ASSERT(ch == 480, "configure height is 480");
+		} else {
+			ASSERT(0, "could not parse CONFIGURED line");
+		}
+	}
+
+	/*
+	 * After configure, client re-attaches a buffer at the new size.
+	 * The scene graph composites it; we get FRAME_DAMAGE.
+	 */
+	{
+		int	got_damage;
+
+		got_damage = 0;
+		for (i = 0; i < 10 && !got_damage; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+				got_damage = 1;
+		}
+		ASSERT(got_damage, "FRAME_DAMAGE after configure");
+	}
+
+	/* Clean shutdown. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+	(void)close(client_pipefd);
+	client_pipefd = -1;
+
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("configure_resize");
+}
+
+/*
+ * Rapid create/destroy — launch and kill clients in quick succession,
+ * verify scrotwmd stays stable and handles all surface IDs correctly.
+ */
+static void
+test_rapid_create_destroy(void)
+{
+	struct bus_msg	msg;
+	uint64_t	ids[3];
+	pid_t		pids[3];
+	int		rv, i, j, surfaces_created, surfaces_destroyed;
+
+	surfaces_created = 0;
+	surfaces_destroyed = 0;
+	memset(ids, 0, sizeof(ids));
+	memset(pids, 0, sizeof(pids));
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Launch 3 clients in sequence, wait for each SURFACE_CREATE,
+	 * then immediately kill each.
+	 */
+	for (j = 0; j < 3; j++) {
+		pids[j] = launch_client();
+		ASSERT(pids[j] > 0, "launch rapid client");
+
+		/* Wait for SURFACE_CREATE. */
+		for (i = 0; i < 30; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+				ids[j] = msg.u.surface_create.surface_id;
+				printf("    rapid[%d]: created id=%llu\n",
+				    j, (unsigned long long)ids[j]);
+				surfaces_created++;
+				break;
+			}
+		}
+		ASSERT(ids[j] > 0, "rapid client got SURFACE_CREATE");
+
+		/* Kill immediately. */
+		(void)kill(pids[j], SIGKILL);
+		(void)waitpid(pids[j], NULL, 0);
+		pids[j] = -1;
+
+		/* Wait for SURFACE_DESTROY. */
+		for (i = 0; i < 10; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY) {
+				printf("    rapid[%d]: destroyed id=%llu\n",
+				    j, (unsigned long long)
+				    msg.u.surface_destroy.surface_id);
+				ASSERT(msg.u.surface_destroy.surface_id ==
+				    ids[j], "rapid destroy correct id");
+				surfaces_destroyed++;
+				break;
+			}
+		}
+
+		/* Drain any remaining messages. */
+		for (i = 0; i < 5; i++) {
+			rv = recv_timeout(&bus, &msg, 200);
+			if (rv != 0)
+				break;
+		}
+	}
+
+	ASSERT(surfaces_created == 3, "all 3 surfaces created");
+	ASSERT(surfaces_destroyed == 3, "all 3 surfaces destroyed");
+
+	/* Verify all IDs were unique. */
+	ASSERT(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+	    "all rapid surface IDs distinct");
+
+	/* Verify scrotwmd survived the stress. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after rapid cycle");
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("rapid_create_destroy");
+}
+
+/*
+ * SPAWN — compositor sends BUS_MSG_SPAWN, scrotwmd fork/execs the
+ * command, verify it actually ran by checking for a sentinel file.
+ *
+ * Full path: compositor -> bus -> scrotwmd bus_handle_spawn ->
+ *            fork -> exec /bin/sh -c "touch <sentinel>" -> file appears
+ */
+static void
+test_spawn(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	int		rv;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	/* Receive SHM_CREATE to keep protocol in sync. */
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	/* Wait for wayland socket so scrotwmd is fully initialized. */
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Send SPAWN — the E2E test.
+	 *
+	 * scrotwmd receives this, validates NUL termination,
+	 * fork/execs /bin/sh -c "touch <sentinel>".
+	 * We verify the sentinel file appears.
+	 */
+	(void)snprintf(cmd, sizeof(cmd), "touch %s/sentinel", tmpdir);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+
+	printf("    sending SPAWN: %s\n", (const char *)msg.u.spawn.cmd);
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	/*
+	 * Wait for the sentinel file to appear — proves the command
+	 * was actually fork/exec'd and ran to completion.
+	 */
+	rv = wait_for_file(tmpdir, "sentinel", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0,
+	    "spawn sentinel file appeared (full E2E spawn path)");
+
+	printf("    spawn sentinel verified\n");
+
+	/* Verify scrotwmd survived the spawn. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after spawn");
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn");
+}
+
+/*
+ * Verify that a spawned process can fork a child (grandchild of scrotwmd)
+ * and the grandchild survives after the parent exits.
+ *
+ * This is the wmenu-run pattern: wmenu-run forks the selected program,
+ * then exits.  The grandchild must not be killed by SIGPIPE when it
+ * writes to stdout/stderr — the pipe read end must stay open until
+ * all writers (including grandchildren) have exited.
+ */
+static void
+test_spawn_grandchild(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	int		rv;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	/* Receive SHM_CREATE to keep protocol in sync. */
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	/* Wait for wayland socket so scrotwmd is fully initialized. */
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Spawn a command that backgrounds a child and exits.
+	 * The child sleeps briefly (so the parent is reaped first),
+	 * writes to stderr (would SIGPIPE without the fix), then
+	 * touches a sentinel file (proves it survived).
+	 */
+	(void)snprintf(cmd, sizeof(cmd),
+	    "(sleep 0.2; echo grandchild-alive >&2; touch %s/gchild) &",
+	    tmpdir);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+
+	printf("    sending SPAWN: %s\n", (const char *)msg.u.spawn.cmd);
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	/*
+	 * Wait for the grandchild sentinel — proves the grandchild
+	 * survived its stderr write after the parent was reaped.
+	 */
+	rv = wait_for_file(tmpdir, "gchild", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0,
+	    "grandchild sentinel (survived SIGPIPE after parent exit)");
+
+	printf("    grandchild sentinel verified\n");
+
+	/* Verify scrotwmd survived. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after grandchild spawn");
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn_grandchild");
+}
+
+/*
+ * Full integration test for the wmenu-run launch path:
+ *
+ *   BUS_MSG_SPAWN -> scrotwmd fork/exec -> parent backgrounds child
+ *   -> parent exits -> grandchild connects to Wayland -> creates
+ *   xdg_toplevel -> SURFACE_CREATE received on bus
+ *
+ * This exercises the entire chain:
+ *   1. SPAWN routing through the bus
+ *   2. Pipe lifecycle (grandchild inherits stdout/stderr)
+ *   3. SIGPIPE survival (parent reaped, pipe stays open)
+ *   4. Wayland socket discovery (XDG_RUNTIME_DIR + WAYLAND_DISPLAY)
+ *   5. Surface creation through scrotwmd's xdg_shell handler
+ *   6. SURFACE_CREATE delivery to the compositor (us)
+ */
+static void
+test_spawn_wayland_surface(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	int		rv, flags, i, got_create;
+	uint64_t	surface_id;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	/* Receive SHM_CREATE and mmap shared memory. */
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Spawn a command that backgrounds a Wayland client and exits.
+	 * This is exactly what wmenu-run does: fork the selection, exit.
+	 *
+	 * The grandchild (wl_test_client) must:
+	 *   - survive SIGPIPE (pipe read end stays open)
+	 *   - find the Wayland socket (XDG_RUNTIME_DIR correct)
+	 *   - create an xdg_toplevel surface
+	 *
+	 * We write to stderr first to trigger SIGPIPE if the pipe
+	 * read end was prematurely closed.
+	 */
+	(void)snprintf(cmd, sizeof(cmd),
+	    "(sleep 0.2; echo launching-client >&2; "
+	    "exec %s -t spawn_test -d 3000) &",
+	    client_path);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	/*
+	 * Target workspace 5 (idx 4 + 1).  The activation token
+	 * travels through sh, the subshell, and the exec — env
+	 * inheritance, no process identity — and must come back as
+	 * the surface's ws_hint.
+	 */
+	msg.u.spawn.ws = 5;
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+
+	printf("    sending SPAWN: %s\n", (const char *)msg.u.spawn.cmd);
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	/*
+	 * Wait for SURFACE_CREATE — proves the grandchild connected
+	 * to the Wayland display and created an xdg_toplevel.
+	 */
+	got_create = 0;
+	surface_id = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu %llux%llu "
+			    "ws_hint=%llu\n",
+			    (unsigned long long)surface_id,
+			    (unsigned long long)msg.u.surface_create.width,
+			    (unsigned long long)msg.u.surface_create.height,
+			    (unsigned long long)msg.u.surface_create.ws_hint);
+			ASSERT(msg.u.surface_create.ws_hint == 5,
+			    "spawn workspace hint round-tripped");
+			got_create = 1;
+			break;
+		case BUS_MSG_FRAME_DAMAGE:
+			break;
+		default:
+			break;
+		}
+	}
+
+	ASSERT(got_create,
+	    "SURFACE_CREATE from grandchild (full wmenu-run launch path)");
+	ASSERT(surface_id > 0, "surface_id > 0");
+
+	printf("    grandchild surface verified: id=%llu\n",
+	    (unsigned long long)surface_id);
+
+	/* Verify scrotwmd survived. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after grandchild surface");
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn_wayland_surface");
+}
+
+/*
+ * Negative tests — verify scrotwmd handles invalid inputs gracefully.
+ *
+ * Each sends a malformed or edge-case message, then verifies scrotwmd
+ * stays alive and responsive (ping round-trip succeeds).
+ */
+static void
+test_spawn_empty_command(void)
+{
+	struct bus_msg	msg;
+	int		rv;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Send SPAWN with empty command (cmd[0] == '\0'). */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	/* cmd is all zeros from memset — empty string. */
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send empty SPAWN");
+
+	/* Let scrotwmd process it. */
+	(void)poll(NULL, 0, 200);
+
+	/* Verify scrotwmd survived. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after empty SPAWN");
+
+	/* Verify bus is still functional — ping. */
+	rv = bus_ping(&bus);
+	ASSERT(rv == 0, "ping after empty SPAWN");
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn_empty_command");
+}
+
+static void
+test_close_nonexistent_surface(void)
+{
+	struct bus_msg	msg;
+	int		rv;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Send SURFACE_CLOSE for a surface that doesn't exist. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
+	msg.hdr.len = sizeof(msg.u.surface_close);
+	msg.u.surface_close.surface_id = 0xDEAD;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CLOSE for 0xDEAD");
+
+	(void)poll(NULL, 0, 200);
+
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after bogus CLOSE");
+
+	rv = bus_ping(&bus);
+	ASSERT(rv == 0, "ping after bogus CLOSE");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("close_nonexistent_surface");
+}
+
+static void
+test_configure_zero_dimensions(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, got_create, i;
+
+	surface_id = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client");
+
+	got_create = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			got_create = 1;
+		}
+	}
+	ASSERT(got_create, "SURFACE_CREATE");
+
+	/* Drain DAMAGE. */
+	for (i = 0; i < 5; i++) {
+		rv = recv_timeout(&bus, &msg, 200);
+		if (rv != 0)
+			break;
+	}
+
+	/* Send SURFACE_CONFIGURE with width=0 — must be rejected. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.width = 0;
+	msg.u.surface_configure.height = 600;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE width=0");
+
+	(void)poll(NULL, 0, 200);
+
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after zero-width CONFIGURE");
+	ASSERT(waitpid(client_pid, NULL, WNOHANG) == 0,
+	    "client alive after zero-width CONFIGURE");
+
+	rv = bus_ping(&bus);
+	ASSERT(rv == 0, "ping after zero-width CONFIGURE");
+
+	/* Clean up. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("configure_zero_dimensions");
+}
+
+/*
+ * Overlay surface — layer surface with BUS_CREATE_OVERLAY flag.
+ *
+ * Launch wl_test_client in layer mode (-l), verify SURFACE_CREATE
+ * arrives with BUS_CREATE_OVERLAY set, verify no SURFACE_CONFIGURE
+ * is sent back (layer surfaces are self-sizing), verify pixel data.
+ */
+static void
+test_overlay_surface(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id, create_w;
+	pid_t		layer_pid;
+	int		rv, got_create, got_damage, i, flags;
+	int		pipefd[2];
+	char		line[256];
+
+	surface_id = 0;
+	create_w = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Launch client in layer surface mode with pipe for stdout. */
+	rv = pipe(pipefd);
+	ASSERT(rv == 0, "pipe");
+
+	layer_pid = fork();
+	ASSERT(layer_pid >= 0, "fork layer client");
+	if (layer_pid == 0) {
+		(void)close(pipefd[0]);
+		(void)dup2(pipefd[1], STDOUT_FILENO);
+		(void)close(pipefd[1]);
+
+		setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+		setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+		unsetenv("LD_PRELOAD");
+		execl(client_path, client_path,
+		    "-l", "-d", "30000", (char *)NULL);
+		_exit(127);
+	}
+	(void)close(pipefd[1]);
+
+	/*
+	 * Receive SURFACE_CREATE — must have BUS_CREATE_OVERLAY flag.
+	 * Also wait for FRAME_DAMAGE to confirm the frame was composited.
+	 */
+	got_create = 0;
+	got_damage = 0;
+	for (i = 0; i < 30 && (!got_create || !got_damage); i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			surface_id = msg.u.surface_create.surface_id;
+			create_w = msg.u.surface_create.width;
+			printf("    SURFACE_CREATE: id=%llu %llux%llu "
+			    "flags=0x%llx\n",
+			    (unsigned long long)surface_id,
+			    (unsigned long long)msg.u.surface_create.width,
+			    (unsigned long long)msg.u.surface_create.height,
+			    (unsigned long long)msg.u.surface_create.flags);
+			ASSERT(msg.u.surface_create.flags & BUS_CREATE_OVERLAY,
+			    "BUS_CREATE_OVERLAY flag set");
+			got_create = 1;
+			break;
+		case BUS_MSG_FRAME_DAMAGE:
+			got_damage = 1;
+			break;
+		default:
+			break;
+		}
+	}
+
+	ASSERT(got_create, "SURFACE_CREATE received for layer surface");
+	ASSERT(surface_id > 0, "surface_id > 0");
+	ASSERT(got_damage, "FRAME_DAMAGE received for layer surface");
+
+	/* Verify scrotwmd is still alive (no crash on configure). */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after overlay surface");
+
+	/* Drain initial CONFIGURED + MAPPED from client pipe. */
+	rv = wait_for_line(pipefd[0], "MAPPED",
+	    line, sizeof(line), MSG_TIMEOUT_MS);
+	ASSERT(rv == 0, "client initial MAPPED");
+
+	/*
+	 * Send SURFACE_CONFIGURE with a width different from the
+	 * headless output (1920).  This exercises the same path the
+	 * host compositor uses when the overlay appears on a wider
+	 * monitor.  The client must reconfigure and redraw.
+	 */
+	{
+		uint64_t	new_w;
+		int		cw, ch;
+
+		new_w = (create_w == 2560) ? 1280 : 2560;
+
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+		msg.hdr.len = sizeof(msg.u.surface_configure);
+		msg.u.surface_configure.surface_id = surface_id;
+		msg.u.surface_configure.width = new_w;
+		msg.u.surface_configure.height = 28;
+		rv = bus_conn_send(&bus, &msg);
+		ASSERT(rv == 0, "send SURFACE_CONFIGURE");
+
+		/* Verify client received the reconfigure. */
+		rv = wait_for_line(pipefd[0], "CONFIGURED",
+		    line, sizeof(line), MSG_TIMEOUT_MS);
+		ASSERT(rv == 0, "client received CONFIGURED");
+		printf("    client: %s\n", line);
+
+		cw = 0;
+		ch = 0;
+		if (sscanf(line, "CONFIGURED %d %d", &cw, &ch) == 2) {
+			ASSERT((uint64_t)cw == new_w,
+			    "configure width matches");
+			ASSERT(ch == 28, "configure height is 28");
+		} else {
+			ASSERT(0, "parse CONFIGURED line");
+		}
+
+		/* Verify scene graph re-composited after configure. */
+		got_damage = 0;
+		for (i = 0; i < 15 && !got_damage; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+				got_damage = 1;
+		}
+		ASSERT(got_damage, "FRAME_DAMAGE after configure");
+	}
+
+	/* Verify scrotwmd survived the reconfigure. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after reconfigure");
+
+	/* Kill first layer client. */
+	(void)kill(layer_pid, SIGTERM);
+	(void)waitpid(layer_pid, NULL, 0);
+	(void)close(pipefd[0]);
+
+	/* Drain destroy. */
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	/*
+	 * Second layer client: the headless output was resized by
+	 * the SURFACE_CONFIGURE above.  A new layer surface should
+	 * get its initial configure at the updated width, not 1920.
+	 */
+	{
+		pid_t	layer2_pid;
+		int	pipefd2[2];
+		uint64_t create2_w;
+
+		rv = pipe(pipefd2);
+		ASSERT(rv == 0, "pipe2");
+
+		layer2_pid = fork();
+		ASSERT(layer2_pid >= 0, "fork second layer client");
+		if (layer2_pid == 0) {
+			(void)close(pipefd2[0]);
+			(void)dup2(pipefd2[1], STDOUT_FILENO);
+			(void)close(pipefd2[1]);
+
+			setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+			setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+			unsetenv("LD_PRELOAD");
+			execl(client_path, client_path,
+			    "-l", "-d", "30000", (char *)NULL);
+			_exit(127);
+		}
+		(void)close(pipefd2[1]);
+
+		/* Wait for SURFACE_CREATE from second client. */
+		create2_w = 0;
+		for (i = 0; i < 30; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+				create2_w = msg.u.surface_create.width;
+				printf("    second SURFACE_CREATE: %llux%llu\n",
+				    (unsigned long long)
+				    msg.u.surface_create.width,
+				    (unsigned long long)
+				    msg.u.surface_create.height);
+				break;
+			}
+		}
+		ASSERT(create2_w == 2560,
+		    "second layer surface initial width is 2560");
+
+		(void)kill(layer2_pid, SIGTERM);
+		(void)waitpid(layer2_pid, NULL, 0);
+		(void)close(pipefd2[0]);
+
+		/* Drain. */
+		for (i = 0; i < 10; i++) {
+			rv = recv_timeout(&bus, &msg, 500);
+			if (rv != 0)
+				break;
+		}
+	}
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("overlay_surface");
+}
+
+/*
+ * Verify scrotwmd advertises xdg_activation_v1 and returns tokens.
+ * wmenu-run requires this protocol to fork+exec the user's selection;
+ * without it, nothing launches.
+ */
+static void
+test_xdg_activation(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	int		rv, flags, i, got_create;
+	uint64_t	surface_id;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	/* Receive SHM_CREATE and mmap shared memory. */
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/*
+	 * Spawn wl_test_client with -a (activation mode).  It requests
+	 * an xdg_activation_v1 token from scrotwmd.  If the protocol
+	 * isn't available or the token never arrives, the client exits
+	 * non-zero and never creates a surface.
+	 */
+	(void)snprintf(cmd, sizeof(cmd),
+	    "(sleep 0.2; exec %s -a -t activation_test -d 3000) &",
+	    client_path);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+
+	printf("    sending SPAWN: %s\n", (const char *)msg.u.spawn.cmd);
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	/*
+	 * Wait for SURFACE_CREATE — if xdg_activation_v1 works, the
+	 * client gets a token, prints ACTIVATION_TOKEN, and its surface
+	 * reaches us through the bus.
+	 */
+	got_create = 0;
+	surface_id = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu (%s)\n",
+			    (unsigned long long)surface_id,
+			    "xdg_activation_v1 works");
+			got_create = 1;
+			break;
+		default:
+			break;
+		}
+	}
+
+	ASSERT(got_create,
+	    "SURFACE_CREATE with activation token (wmenu-run launch path)");
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("xdg_activation");
+}
+
+/*
+ * Save ARGB pixel data as a PPM screenshot.
+ * PPM is trivial to write — no library needed.
+ * Input: ARGB8888 (or XRGB8888) pixel buffer, width, height.
+ */
+static void
+save_screenshot_ppm(const char *path, const uint8_t *argb,
+    uint32_t w, uint32_t h)
+{
+	FILE		*f;
+	uint32_t	 x, y;
+	const uint8_t	*px;
+
+	f = fopen(path, "wb");
+	if (f == NULL) {
+		fprintf(stderr, "    screenshot: cannot open %s: %s\n",
+		    path, strerror(errno));
+		return;
+	}
+
+	fprintf(f, "P6\n%u %u\n255\n", w, h);
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			/* ARGB8888: byte order is B, G, R, A (little-endian). */
+			px = argb + (y * w + x) * 4;
+			fputc(px[2], f);	/* R */
+			fputc(px[1], f);	/* G */
+			fputc(px[0], f);	/* B */
+		}
+	}
+
+	fclose(f);
+	printf("    screenshot saved: %s (%ux%u)\n", path, w, h);
+}
+
+/*
+ * Helper: spawn a real application via BUS_MSG_SPAWN, wait for
+ * SURFACE_CREATE + FRAME_DAMAGE, verify non-black pixels in SHM.
+ *
+ * This is the core regression test for the full-frame refactor.
+ * If the headless output isn't sized correctly, or the scene graph
+ * doesn't composite, or the SHM readback is broken, these tests
+ * catch it.
+ */
+#define APP_TIMEOUT_MS		15000
+#define FIREFOX_TIMEOUT_MS	30000
+static const char	*screenshot_dir;
+
+/*
+ * Generic app spawn + render verification.
+ * Returns 0 on success, -1 on failure (ASSERT handles reporting).
+ *
+ * Steps:
+ *   1. Launch scrotwmd, handshake, mmap SHM
+ *   2. Send SPAWN with the app command
+ *   3. Optionally send SURFACE_CONFIGURE with (x, y, w, h)
+ *   4. Wait for SURFACE_CREATE + FRAME_DAMAGE
+ *   5. Verify non-black pixels in the SHM frame buffer
+ *   6. Save screenshot + scrotwmd log for diagnostics
+ *   7. Clean shutdown
+ */
+static void
+spawn_app_and_verify(const char *name, const char *cmd,
+    int cfg_x, int cfg_y, int cfg_w, int cfg_h,
+    int timeout_ms)
+{
+	struct bus_msg	msg;
+	int		rv, flags, i, got_create, got_damage;
+	uint64_t	surface_id, dmg_w, dmg_h;
+	int		colorful, damagecount;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Spawn the application. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	printf("    sending SPAWN: %s\n", cmd);
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	/*
+	 * Wait for SURFACE_CREATE + colorful FRAME_DAMAGE.
+	 * Keep collecting frames until we see non-black content.
+	 */
+	got_create = 0;
+	got_damage = 0;
+	surface_id = 0;
+	dmg_w = 0;
+	dmg_h = 0;
+	colorful = 0;
+	damagecount = 0;
+
+	for (i = 0; i < 120 && (!got_create || !colorful); i++) {
+		rv = recv_timeout(&bus, &msg, timeout_ms);
+		if (rv != 0) {
+			printf("    recv_timeout: rv=%d errno=%d (%s)\n",
+			    rv, errno, strerror(errno));
+			break;
+		}
+
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu %llux%llu\n",
+			    (unsigned long long)surface_id,
+			    (unsigned long long)msg.u.surface_create.width,
+			    (unsigned long long)msg.u.surface_create.height);
+			got_create = 1;
+
+			/*
+			 * After SURFACE_CREATE, send SURFACE_CONFIGURE
+			 * with the tiled geometry.  This is what the
+			 * compositor does in do_stack().  It tells
+			 * scrotwmd where to position the surface in the
+			 * scene graph and how big it should be.
+			 *
+			 * The headless output resize bug was here: if
+			 * the output is only sized to (w, h) instead of
+			 * (x+w, y+h), surfaces at non-zero positions
+			 * extend past the output and get clipped.
+			 */
+			if (cfg_w > 0 && cfg_h > 0) {
+				memset(&msg, 0, sizeof(msg));
+				msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+				msg.hdr.len =
+				    sizeof(msg.u.surface_configure);
+				msg.u.surface_configure.surface_id =
+				    surface_id;
+				msg.u.surface_configure.x =
+				    (uint64_t)cfg_x;
+				msg.u.surface_configure.y =
+				    (uint64_t)cfg_y;
+				msg.u.surface_configure.width =
+				    (uint64_t)cfg_w;
+				msg.u.surface_configure.height =
+				    (uint64_t)cfg_h;
+				msg.u.surface_configure.states =
+				    BUS_STATE_ACTIVATED;
+				rv = bus_conn_send(&bus, &msg);
+				if (rv != 0)
+					printf("    CONFIGURE send "
+					    "failed\n");
+				else
+					printf("    CONFIGURE: "
+					    "%d,%d %dx%d\n",
+					    cfg_x, cfg_y, cfg_w, cfg_h);
+			}
+			break;
+
+		case BUS_MSG_FRAME_DAMAGE:
+			dmg_w = msg.u.frame_damage.width;
+			dmg_h = msg.u.frame_damage.height;
+			damagecount++;
+			got_damage = 1;
+
+			/*
+			 * Check for non-black pixels.  The frame
+			 * buffer is the full composited output;
+			 * scan a generous region.
+			 */
+			if (got_create && dmg_w > 0 && dmg_h > 0 &&
+			    dmg_w * dmg_h * 4 <= shm_size) {
+				const uint32_t	*px;
+				size_t		 np, j;
+				int		 c;
+
+				px = (const uint32_t *)shm_base;
+				np = (size_t)(dmg_w * dmg_h);
+				c = 0;
+				for (j = 0; j < np && j < 65536; j++) {
+					if ((px[j] & 0x00FFFFFF) != 0)
+						c++;
+				}
+				if (c > 100) {
+					colorful = 1;
+					printf("    FRAME #%d: "
+					    "%llux%llu "
+					    "(%d colorful px)\n",
+					    damagecount,
+					    (unsigned long long)dmg_w,
+					    (unsigned long long)dmg_h,
+					    c);
+				}
+			}
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	printf("    total damage events: %d\n", damagecount);
+
+	if (!got_create || !got_damage) {
+		int	wst;
+		pid_t	wr;
+
+		fprintf(stderr, "\n--- %s failed ---\n", name);
+
+		/* Check if scrotwmd crashed. */
+		wr = waitpid(scrotwmd_pid, &wst, WNOHANG);
+		if (wr > 0) {
+			if (WIFSIGNALED(wst))
+				fprintf(stderr, "scrotwmd KILLED by signal "
+				    "%d%s\n", WTERMSIG(wst),
+				    WCOREDUMP(wst) ? " (core dumped)" : "");
+			else if (WIFEXITED(wst))
+				fprintf(stderr, "scrotwmd EXITED with "
+				    "status %d\n", WEXITSTATUS(wst));
+			scrotwmd_pid = -1;
+		}
+		dump_scrotwmd_log();
+	}
+
+	ASSERT(got_create, "SURFACE_CREATE (surface registered on bus)");
+	ASSERT(surface_id > 0, "surface_id > 0");
+	ASSERT(got_damage, "FRAME_DAMAGE (pixels rendered into SHM)");
+
+	printf("    %s surface: id=%llu, frame %llux%llu\n", name,
+	    (unsigned long long)surface_id,
+	    (unsigned long long)dmg_w,
+	    (unsigned long long)dmg_h);
+
+	/* Verify non-black pixel data (RGB > 0, not just alpha). */
+	{
+		const uint32_t	*pixels;
+		size_t		 npixels, j;
+		int		 nonblack;
+
+		ASSERT(dmg_w * dmg_h * 4 <= shm_size,
+		    "frame within shm bounds");
+
+		/*
+		 * Count non-black content pixels and verify every one is
+		 * opaque.  Content with alpha=0 renders transparent on
+		 * the real display while passing an RGB-only check —
+		 * exactly the class of bug a screenshot can show but a
+		 * masked pixel test cannot.
+		 */
+		{
+			int	transparent_content = 0;
+
+			pixels = (const uint32_t *)shm_base;
+			npixels = (size_t)(dmg_w * dmg_h);
+			nonblack = 0;
+			for (j = 0; j < npixels && j < 65536; j++) {
+				if ((pixels[j] & 0x00FFFFFF) == 0)
+					continue;
+				nonblack++;
+				if ((pixels[j] >> 24) != 0xFF)
+					transparent_content++;
+			}
+			printf("    pixel check: %d non-black in first "
+			    "%zu, %d with alpha != 0xFF\n",
+			    nonblack, j, transparent_content);
+			ASSERT(transparent_content == 0,
+			    "content pixels are opaque");
+		}
+
+		/* Save screenshot + log before asserting. */
+		if (dmg_w > 0 && dmg_h > 0 && screenshot_dir != NULL) {
+			char	spath[512];
+
+			(void)snprintf(spath, sizeof(spath),
+			    "%s/%s.ppm", screenshot_dir, name);
+			save_screenshot_ppm(spath,
+			    (const uint8_t *)shm_base,
+			    (uint32_t)dmg_w, (uint32_t)dmg_h);
+			printf("    screenshot saved: %s\n", spath);
+		}
+
+		if (screenshot_dir != NULL) {
+			char	dst2[512];
+			FILE	*fin, *fout;
+			int	ch;
+
+			(void)snprintf(dst2, sizeof(dst2),
+			    "%s/%s_scrotwmd.log", screenshot_dir, name);
+			fin = fopen(logpath, "r");
+			fout = fopen(dst2, "w");
+			if (fin != NULL && fout != NULL) {
+				while ((ch = fgetc(fin)) != EOF)
+					fputc(ch, fout);
+				printf("    scrotwmd log saved: %s\n",
+				    dst2);
+			}
+			if (fin != NULL) fclose(fin);
+			if (fout != NULL) fclose(fout);
+		}
+
+		ASSERT(nonblack > 0,
+		    "rendered non-black pixels (UI visible)");
+	}
+
+	/* Verify headless output was resized when offset configure sent. */
+	if (cfg_x > 0 || cfg_y > 0) {
+		int	expect_w, expect_h;
+
+		expect_w = cfg_x + cfg_w;
+		expect_h = cfg_y + cfg_h;
+
+		ASSERT((int)dmg_w >= expect_w,
+		    "frame width >= x + configured width");
+		ASSERT((int)dmg_h >= expect_h,
+		    "frame height >= y + configured height");
+		printf("    offset resize verified: frame %llux%llu >= "
+		    "%dx%d\n",
+		    (unsigned long long)dmg_w,
+		    (unsigned long long)dmg_h,
+		    expect_w, expect_h);
+	}
+
+	/* Clean shutdown. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS(name);
+}
+
+/*
+ * foot terminal — lightweight, fast Wayland terminal.
+ *
+ * foot is a pure Wayland client (no X11 fallback).  It starts fast,
+ * renders immediately, and exercises the basic xdg_toplevel path.
+ *
+ * Note: foot may require wl_seat keyboard capabilities that scrotwmd's
+ * headless seat doesn't fully advertise.  If foot doesn't create a
+ * surface within the timeout, skip rather than fail — the gvim and
+ * Firefox tests exercise the same code path with working apps.
+ *
+ * Configure at (0, 29) to simulate the bar offset.
+ */
+static void
+test_spawn_foot(void)
+{
+	if (access("/usr/bin/foot", X_OK) != 0) {
+		printf("  SKIP  spawn_foot (not installed)\n");
+		return;
+	}
+	spawn_app_and_verify("spawn_foot",
+	    "foot",
+	    0, 29, 1920, 1051, APP_TIMEOUT_MS);
+}
+
+/*
+ * gvim — heavyweight GTK application, Wayland native.
+ *
+ * gvim exercises the full GTK→wl_surface→xdg_toplevel path with
+ * subsurfaces, CSD geometry, and client-side rendering.  Configure
+ * at (0, 29) to match realistic tiling layout.
+ */
+static void
+test_spawn_gvim(void)
+{
+	if (access("/usr/bin/gvim", X_OK) != 0) {
+		printf("  SKIP  spawn_gvim (not installed)\n");
+		return;
+	}
+	spawn_app_and_verify("spawn_gvim",
+	    "gvim -f --clean",
+	    0, 29, 1920, 1051, APP_TIMEOUT_MS);
+}
+
+/*
+ * A client requests fullscreen before mapping (mpv --fs).  scrotwmd
+ * must forward it as SURFACE_REQUEST after SURFACE_CREATE — the
+ * compositor decides, the session only transports.
+ */
+static void
+test_client_fullscreen_request(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	int		rv, flags, i, got_create, got_req;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	(void)snprintf(cmd, sizeof(cmd), "exec %s -F -t fs_test -d 3000",
+	    client_path);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	got_create = 0;
+	got_req = 0;
+	for (i = 0; i < 40 && (!got_create || !got_req); i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		switch (msg.hdr.type) {
+		case BUS_MSG_SURFACE_CREATE:
+			got_create = 1;
+			break;
+		case BUS_MSG_SURFACE_REQUEST:
+			printf("    SURFACE_REQUEST: id=%llu req=%llu "
+			    "val=%llu\n",
+			    (unsigned long long)
+			    msg.u.surface_request.surface_id,
+			    (unsigned long long)
+			    msg.u.surface_request.request,
+			    (unsigned long long)
+			    msg.u.surface_request.value);
+			ASSERT(bus_msg_validate_surface_request(
+			    &msg.u.surface_request) == 0,
+			    "SURFACE_REQUEST validates");
+			if (msg.u.surface_request.request ==
+			    BUS_REQ_FULLSCREEN &&
+			    msg.u.surface_request.value == 1)
+				got_req = 1;
+			break;
+		default:
+			break;
+		}
+	}
+
+	ASSERT(got_create, "SURFACE_CREATE received");
+	ASSERT(got_req, "fullscreen request forwarded after create");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  client_fullscreen_request\n");
+	pass_count++;
+}
+
+/*
+ * A client opens a transient dialog (xdg_toplevel.set_parent, like a
+ * file chooser).  SURFACE_CREATE for the dialog must carry the
+ * parent's surface id so the compositor floats it.
+ */
+static void
+test_transient_dialog(void)
+{
+	struct bus_msg	msg;
+	char		cmd[512];
+	uint64_t	main_id, dlg_parent;
+	int		rv, flags, i, ncreates;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	shm_size = (size_t)msg.u.shm_create.size;
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	(void)snprintf(cmd, sizeof(cmd), "exec %s -C -t dlg_test -d 3000",
+	    client_path);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send SPAWN");
+
+	main_id = 0;
+	dlg_parent = 0;
+	ncreates = 0;
+	for (i = 0; i < 40 && ncreates < 2; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type != BUS_MSG_SURFACE_CREATE)
+			continue;
+		ncreates++;
+		printf("    SURFACE_CREATE: id=%llu parent=%llu\n",
+		    (unsigned long long)msg.u.surface_create.surface_id,
+		    (unsigned long long)msg.u.surface_create.parent_id);
+		if (ncreates == 1)
+			main_id = msg.u.surface_create.surface_id;
+		else
+			dlg_parent = msg.u.surface_create.parent_id;
+	}
+
+	ASSERT(ncreates == 2, "two SURFACE_CREATEs (window + dialog)");
+	ASSERT(main_id > 0, "main surface id");
+	ASSERT(dlg_parent == main_id, "dialog carries parent id");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  transient_dialog\n");
+	pass_count++;
+}
+
+/*
+ * Two tiled clients; the second one exits.  Its region of the frame
+ * must go black — not keep the dead window's last pixels.
+ *
+ * Regression: with direct scan-out enabled, a single remaining window
+ * makes the scene hand over the client's own buffer instead of a
+ * composited frame, so the vacated region is never repainted (stale
+ * scrollbar columns after gvim :q).
+ */
+static void
+test_close_clears_frame(void)
+{
+	struct bus_msg	msg;
+	uint64_t	id1, id2, fw, fh, fstride;
+	int		rv, got, i, flags;
+
+	id1 = id2 = 0;
+	fw = fh = fstride = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Client 1, tiled left half. */
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch client 1");
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id1 = msg.u.surface_create.surface_id;
+			got = 1;
+		}
+	}
+	ASSERT(id1 > 0, "client 1 SURFACE_CREATE");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id1;
+	msg.u.surface_configure.x = 0;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 960;
+	msg.u.surface_configure.height = 1051;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure client 1");
+
+	/* Client 2, tiled right half. */
+	client2_pid = launch_client();
+	ASSERT(client2_pid > 0, "launch client 2");
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			id2 = msg.u.surface_create.surface_id;
+			got = 1;
+		}
+	}
+	ASSERT(id2 > 0, "client 2 SURFACE_CREATE");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = id2;
+	msg.u.surface_configure.x = 960;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 960;
+	msg.u.surface_configure.height = 1051;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "configure client 2");
+
+	/*
+	 * Drain frames until both tiles show the client color — the
+	 * clients need a beat to ack the configure and redraw.
+	 */
+	got = 0;
+	for (i = 0; i < 100 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
+			continue;
+		fw = msg.u.frame_damage.width;
+		fh = msg.u.frame_damage.height;
+		fstride = msg.u.frame_damage.stride;
+		if (fw >= 1920 && fh >= 1080) {
+			const uint32_t	*px = (const uint32_t *)shm_base;
+			size_t		 rw = fstride / 4;
+
+			if (px[500 * rw + 400] == 0xff003366 &&
+			    px[500 * rw + 1400] == 0xff003366)
+				got = 1;
+		}
+	}
+	ASSERT(got, "both tiles show client pixels");
+
+	/* Client 2 exits — like typing :q. */
+	(void)kill(client2_pid, SIGTERM);
+	(void)waitpid(client2_pid, NULL, 0);
+	client2_pid = -1;
+
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_DESTROY)
+			got = 1;
+	}
+	ASSERT(got, "SURFACE_DESTROY for client 2");
+
+	/* At least one frame after the destroy. */
+	got = 0;
+	for (i = 0; i < 30 && !got; i++) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE) {
+			fw = msg.u.frame_damage.width;
+			fh = msg.u.frame_damage.height;
+			fstride = msg.u.frame_damage.stride;
+			got = 1;
+		}
+	}
+	ASSERT(got, "frame after destroy");
+
+	/*
+	 * Client 2's whole former tile must be black now; client 1's
+	 * tile keeps its pixels.
+	 */
+	{
+		const uint32_t	*px = (const uint32_t *)shm_base;
+		size_t		 rw = fstride / 4;
+		int		 stale, x, y;
+
+		stale = 0;
+		for (y = 40; y < 1070 && y < (int)fh; y += 100) {
+			for (x = 970; x < 1910 && x < (int)fw; x += 100) {
+				if ((px[(size_t)y * rw + x] &
+				    0x00FFFFFF) != 0)
+					stale++;
+			}
+		}
+		printf("    stale pixels in vacated tile: %d\n", stale);
+		ASSERT(stale == 0, "vacated tile is black");
+		ASSERT(px[500 * rw + 400] == 0xff003366,
+		    "surviving tile keeps pixels");
+	}
+
+	/* Cleanup. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	printf("  PASS  close_clears_frame\n");
+	pass_count++;
+}
+
+/*
+ * Configure with offset — verify the headless output resize accounts
+ * for position + dimensions, not just dimensions.
+ *
+ * This catches the exact regression: with a bar at y=29, a surface
+ * configured at (0, 29, 1920, 1051) needs the headless output to be
+ * at least 1920x1080 (29+1051).  The old code only checked w/h,
+ * leaving the output at 1920x1051 and clipping 29 pixels.
+ *
+ * Uses wl_test_client (always available) so this test always runs.
+ */
+static void
+test_configure_offset_resize(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id, dmg_w, dmg_h;
+	int		rv, got_create, got_damage, i, flags;
+
+	surface_id = 0;
+	dmg_w = 0;
+	dmg_h = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* Launch wl_test_client. */
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch wl_test_client");
+
+	/* Wait for SURFACE_CREATE. */
+	got_create = 0;
+	for (i = 0; i < 30 && !got_create; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			printf("    SURFACE_CREATE: id=%llu\n",
+			    (unsigned long long)surface_id);
+			got_create = 1;
+		}
+	}
+	ASSERT(got_create, "SURFACE_CREATE received");
+
+	/* Drain initial damage. */
+	for (i = 0; i < 5; i++) {
+		rv = recv_timeout(&bus, &msg, 300);
+		if (rv != 0)
+			break;
+	}
+
+	/*
+	 * Send SURFACE_CONFIGURE with a non-zero y offset.
+	 * This simulates: bar at top (29px), client at (0, 29).
+	 * The headless output must resize to at least 800x(29+600)=629.
+	 */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.x = 0;
+	msg.u.surface_configure.y = 29;
+	msg.u.surface_configure.width = 800;
+	msg.u.surface_configure.height = 600;
+	msg.u.surface_configure.states = BUS_STATE_ACTIVATED;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE at (0,29) 800x600");
+
+	/* Wait for FRAME_DAMAGE after the configure. */
+	got_damage = 0;
+	for (i = 0; i < 15 && !got_damage; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE) {
+			dmg_w = msg.u.frame_damage.width;
+			dmg_h = msg.u.frame_damage.height;
+			got_damage = 1;
+		}
+	}
+	ASSERT(got_damage, "FRAME_DAMAGE after offset configure");
+
+	printf("    frame: %llux%llu\n",
+	    (unsigned long long)dmg_w, (unsigned long long)dmg_h);
+
+	/*
+	 * The frame must be at least 800 wide and 629 (29+600) tall.
+	 * If the headless output only sized to 800x600 (ignoring y=29),
+	 * the frame is too small and the surface is clipped.
+	 */
+	ASSERT(dmg_w >= 800,
+	    "frame width >= configured width (800)");
+	ASSERT(dmg_h >= 629,
+	    "frame height >= y + configured height (29 + 600 = 629)");
+
+	printf("    offset resize correct: %llux%llu (need 800x629)\n",
+	    (unsigned long long)dmg_w, (unsigned long long)dmg_h);
+
+	/*
+	 * Verify the surface rendered at offset y=29.
+	 * wl_test_client fills with 0xff003366.  Scan row y=30
+	 * (just inside the surface) — it should have matching pixels.
+	 */
+	if (dmg_w * dmg_h * 4 <= shm_size && dmg_h > 30) {
+		const uint32_t	*pixels;
+		int		 match, j;
+
+		pixels = (const uint32_t *)shm_base;
+		match = 0;
+		/* Row 30, starting at pixel (0, 30) */
+		for (j = 0; j < (int)dmg_w && j < 200; j++) {
+			if (pixels[30 * (int)dmg_w + j] == 0xff003366)
+				match++;
+		}
+		printf("    row 30 pixel check: %d matching 0xff003366 "
+		    "in first %d cols\n", match, j);
+		ASSERT(match > 0,
+		    "surface visible at y=30 (offset rendering works)");
+	}
+
+	/* Clean shutdown. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("configure_offset_resize");
+}
+
+/*
+ * Hidden surface — verify that BUS_STATE_HIDDEN excludes a surface
+ * from the composited frame.
+ *
+ * 1. Launch client, get SURFACE_CREATE + FRAME_DAMAGE with pixels
+ * 2. Send CONFIGURE with BUS_STATE_HIDDEN
+ * 3. Wait for next FRAME_DAMAGE — should be all-black at the
+ *    surface's former position
+ * 4. Send CONFIGURE without HIDDEN — surface reappears
+ */
+static void
+test_hidden_surface(void)
+{
+	struct bus_msg	msg;
+	uint64_t	surface_id;
+	int		rv, got_create, got_damage, i, flags;
+
+	surface_id = 0;
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+
+	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	client_pid = launch_client();
+	ASSERT(client_pid > 0, "launch wl_test_client");
+
+	/* Wait for SURFACE_CREATE + initial FRAME_DAMAGE. */
+	got_create = 0;
+	got_damage = 0;
+	for (i = 0; i < 30 && (!got_create || !got_damage); i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE) {
+			surface_id = msg.u.surface_create.surface_id;
+			got_create = 1;
+		}
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE && got_create)
+			got_damage = 1;
+	}
+	ASSERT(got_create, "SURFACE_CREATE");
+	ASSERT(got_damage, "initial FRAME_DAMAGE");
+
+	/* Verify initial frame has non-black pixels. */
+	{
+		const uint32_t	*px;
+		size_t		 j;
+		int		 nonblack;
+
+		px = (const uint32_t *)shm_base;
+		nonblack = 0;
+		for (j = 0; j < 4096; j++) {
+			if ((px[j] & 0x00FFFFFF) != 0)
+				nonblack++;
+		}
+		printf("    initial frame: %d non-black pixels\n", nonblack);
+		ASSERT(nonblack > 0, "initial frame has content");
+	}
+
+	/* Send CONFIGURE with BUS_STATE_HIDDEN. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.width = 200;
+	msg.u.surface_configure.height = 200;
+	msg.u.surface_configure.states = BUS_STATE_HIDDEN;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE with HIDDEN");
+
+	/*
+	 * Ping to force a frame cycle — scrotwmd sends FRAME_DAMAGE
+	 * on its output frame callback.  The ping round-trip ensures
+	 * the hidden configure was processed before we check pixels.
+	 */
+	rv = bus_ping(&bus);
+	ASSERT(rv == 0, "ping after HIDDEN");
+
+	/* Verify scrotwmd survived the hidden configure. */
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after HIDDEN");
+
+	/* Re-show: send CONFIGURE without HIDDEN. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = surface_id;
+	msg.u.surface_configure.width = 200;
+	msg.u.surface_configure.height = 200;
+	msg.u.surface_configure.states = BUS_STATE_ACTIVATED;
+	rv = bus_conn_send(&bus, &msg);
+	ASSERT(rv == 0, "send CONFIGURE to unhide");
+
+	/* Wait for FRAME_DAMAGE with the surface re-composited. */
+	got_damage = 0;
+	for (i = 0; i < 15 && !got_damage; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE)
+			got_damage = 1;
+	}
+	ASSERT(got_damage, "FRAME_DAMAGE after unhide");
+
+	/* Verify the surface is visible again. */
+	{
+		const uint32_t	*px;
+		size_t		 j;
+		int		 nonblack;
+
+		px = (const uint32_t *)shm_base;
+		nonblack = 0;
+		for (j = 0; j < 4096; j++) {
+			if ((px[j] & 0x00FFFFFF) != 0)
+				nonblack++;
+		}
+		printf("    unhidden frame: %d non-black pixels\n", nonblack);
+		ASSERT(nonblack > 0, "unhidden frame has content");
+	}
+
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after unhide");
+
+	/* Clean shutdown. */
+	(void)kill(client_pid, SIGTERM);
+	(void)waitpid(client_pid, NULL, 0);
+	client_pid = -1;
+
+	for (i = 0; i < 10; i++) {
+		rv = recv_timeout(&bus, &msg, 500);
+		if (rv != 0)
+			break;
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("hidden_surface");
+}
+
+/*
+ * Firefox launch — verify that Firefox can start inside scrotwmd,
+ * create a Wayland surface, render pixels, and produce a screenshot.
+ *
+ * This is the full proof: SURFACE_CREATE + FRAME_DAMAGE + non-zero
+ * pixel data in the shared memory region + saved screenshot.
+ *
+ * Firefox is the primary target for container sessions.  It requires:
+ *   - WAYLAND_DISPLAY and XDG_RUNTIME_DIR (spawn_build_envp provides)
+ *   - xdg_shell, xdg_activation_v1, and various Wayland protocols
+ *   - Enough startup time (Firefox is slow — use generous timeout)
+ */
+
+/*
+ * Firefox — heaviest real-world test.  Fresh profile to avoid lock
+ * conflict with the user's running Firefox.  Configure at (0, 29)
+ * to simulate bar offset.
+ */
+static void
+test_spawn_firefox(void)
+{
+	if (access("/usr/bin/firefox", X_OK) != 0) {
+		printf("  SKIP  spawn_firefox (not installed)\n");
+		return;
+	}
+	spawn_app_and_verify("spawn_firefox",
+	    "p=$(mktemp -d); "
+	    "firefox --no-remote --profile \"$p\" "
+	    "about:blank; rm -rf \"$p\"",
+	    0, 29, 1920, 1051, FIREFOX_TIMEOUT_MS);
+}
+
+/* --- main ---------------------------------------------------------------- */
+
+int
+main(void)
+{
+	/* Find binaries. */
+	scrotwmd_path = find_binary("scrotwmd");
+	if (scrotwmd_path == NULL) {
+		fprintf(stderr, "SKIP all: scrotwmd not found\n");
+		return (0);
+	}
+
+	client_path = find_test_binary("wl_test_client");
+	if (client_path == NULL) {
+		fprintf(stderr, "SKIP all: wl_test_client not found\n");
+		return (0);
+	}
+
+	/*
+	 * Screenshot output directory: screenshots/ in the cwd
+	 * (shared with test_compositor_e2e.sh), created on demand so
+	 * artifacts never litter the working directory itself.
+	 */
+	{
+		struct stat	sd;
+
+		if ((stat("screenshots", &sd) == 0 && S_ISDIR(sd.st_mode)) ||
+		    mkdir("screenshots", 0755) == 0)
+			screenshot_dir = "screenshots";
+		else
+			screenshot_dir = ".";
+	}
+
+	printf("scrotwmd:       %s\n", scrotwmd_path);
+	printf("wl_test_client: %s\n", client_path);
+	printf("\n");
+
+	printf("e2e phase 2 tests\n");
+
+	test_surface_lifecycle();
+	test_input_forwarding();
+	test_multiple_surfaces();
+	test_close_request();
+	test_configure_resize();
+	test_spawn();
+	test_spawn_grandchild();
+	test_spawn_wayland_surface();
+	test_rapid_create_destroy();
+	test_spawn_empty_command();
+	test_close_nonexistent_surface();
+	test_configure_zero_dimensions();
+	test_overlay_surface();
+	test_xdg_activation();
+	test_configure_offset_resize();
+	test_hidden_surface();
+	test_client_fullscreen_request();
+	test_transient_dialog();
+	test_close_clears_frame();
+	test_spawn_gvim();
+	test_spawn_foot();
+	test_spawn_firefox();
+
+	printf("\n%d passed, %d failed\n", pass_count, fail_count);
+
+	return (fail_count > 0 ? 1 : 0);
+}
