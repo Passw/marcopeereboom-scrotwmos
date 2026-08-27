@@ -41,25 +41,19 @@ check-wl: swm-wl
 check-e2e: libbus scrotwmd
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-e2e
 
-check-compositor-e2e: all
+check-compositor-e2e: swm-wl scrotwmd
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-compositor-e2e
 
-check-full-e2e: swm-wl
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-full-e2e
+check-x11-e2e: swm-x11
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11-e2e
 
-check-keybindings-e2e: swm-wl
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-keybindings-e2e
+check-container: swm-wl scrotwmd
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-container
 
-check-apps-e2e: swm-wl
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-apps-e2e
-
-check-config-e2e: swm-wl
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-config-e2e
-
-check-all-e2e: swm-wl
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-all-e2e
+check-ns: libsession
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-ns ROOTFS=$(ROOTFS)
 
 regress: all
 	cd bin/swm-x11/regress && unset LD_PRELOAD && bash regress.sh
 
-.PHONY: all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-full-e2e check-keybindings-e2e check-apps-e2e check-config-e2e check-all-e2e regress
+.PHONY: all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

@@ -242,4 +242,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-container check-ns clean
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns clean
