@@ -8019,13 +8019,12 @@ load_config(void)
 
 	/*
 	 * Load one config file.  scan_config() prefers
-	 * ~/.scrotwmos.conf, falls back to ~/.spectrwm.conf.
+	 * ~/.scrotwmos.conf, falls back to /etc/scrotwmos.conf.
 	 *
-	 * Do NOT chain .spectrwm.conf then .scrotwmos.conf:
-	 * .spectrwm.conf contains X11 program[] entries (xterm,
-	 * dmenu, xautolock) that clobber the Wayland defaults
-	 * (foot, wmenu) set in main().  One file, one set of
-	 * overrides on top of the compiled-in defaults.
+	 * Do NOT chain a spectrwm config on top: its X11 program[]
+	 * entries (xterm, dmenu, xautolock) would clobber the
+	 * Wayland defaults (foot, wmenu) set in main().  One file,
+	 * one set of overrides on top of the compiled-in defaults.
 	 */
 	cfile = scan_config();
 	if (cfile != NULL) {

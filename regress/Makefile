@@ -44,10 +44,13 @@ ISOLATION_TESTS = $(B)/test_isolation
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
 E2E_TESTS = $(B)/test_e2e
 
-# Namespace tests require CAP_SYS_ADMIN — built but not in `check`.
-NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app
+# Namespace tests require CAP_SYS_ADMIN to run; `check` builds them but
+# runs none.  ns_verifier links -static (needs a static libc), so only
+# check-ns builds it.
+NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
+NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK)
 
 $(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
@@ -82,37 +85,54 @@ $(B)/ns_verifier: ns_verifier.c | $(B)
 $(B)/test_launch_app: test_launch_app.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession
 
+$(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session_ns.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus
+
+# libFuzzer harness — opt in with `make fuzz`, needs clang.
+$(B)/fuzz_bus_msg: fuzz_bus_msg.c $(LIBBUS) | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address -I.. -o $@ fuzz_bus_msg.c \
+		-L$(BUILDDIR)/lib/libbus -lbus
+
+fuzz: $(B)/fuzz_bus_msg
+	$(B)/fuzz_bus_msg -max_total_time=60
+
 $(B)/test_e2e: test_e2e.c $(LIBBUS) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus
 
 # Wayland test client — requires wayland-client and wayland-scanner.
-$(B)/xdg-shell-protocol.h: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
-	wayland-scanner client-header $< $@
+WP_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
+ifeq ($(WP_DIR),)
+WP_DIR = /usr/share/wayland-protocols
+endif
+$(B)/xdg-shell-protocol.h: $(WP_DIR)/stable/xdg-shell/xdg-shell.xml | $(B)
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
 
-$(B)/xdg-shell-protocol.c: /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml | $(B)
-	wayland-scanner private-code $< $@
+$(B)/xdg-shell-protocol.c: $(WP_DIR)/stable/xdg-shell/xdg-shell.xml | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
 LAYER_PROTO_XML = ../bin/swm-wl/wlr-layer-shell-unstable-v1.xml
-ACTIVATION_PROTO_XML = /usr/share/wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml
-DECORATION_PROTO_XML = /usr/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
+ACTIVATION_PROTO_XML = $(WP_DIR)/staging/xdg-activation/xdg-activation-v1.xml
+DECORATION_PROTO_XML = $(WP_DIR)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
 
 $(B)/wlr-layer-shell-unstable-v1-client.h: $(LAYER_PROTO_XML) | $(B)
-	wayland-scanner client-header $< $@
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
 
 $(B)/wlr-layer-shell-unstable-v1-protocol.c: $(LAYER_PROTO_XML) | $(B)
-	wayland-scanner private-code $< $@
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
 $(B)/xdg-activation-v1-client.h: $(ACTIVATION_PROTO_XML) | $(B)
-	wayland-scanner client-header $< $@
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
 
 $(B)/xdg-activation-v1-protocol.c: $(ACTIVATION_PROTO_XML) | $(B)
-	wayland-scanner private-code $< $@
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
 $(B)/xdg-decoration-unstable-v1-client.h: $(DECORATION_PROTO_XML) | $(B)
-	wayland-scanner client-header $< $@
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
 
 $(B)/xdg-decoration-unstable-v1-protocol.c: $(DECORATION_PROTO_XML) | $(B)
-	wayland-scanner private-code $< $@
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
 $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
     $(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
@@ -145,7 +165,7 @@ $(B)/ppm_region: ppm_region.c | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK)
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""
@@ -235,11 +255,11 @@ check-ns: $(NS_TESTS)
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
 		$(E2E_TESTS) $(NS_TESTS) \
-		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client \
+		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/*.tmp \
 		$(B)/ppm_region \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns clean
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns fuzz clean

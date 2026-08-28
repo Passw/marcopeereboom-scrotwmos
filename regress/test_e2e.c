@@ -42,6 +42,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,7 +121,7 @@ dump_scrotwmd_log(void)
 static const char *
 find_binary(const char *name)
 {
-	static char	path[1024];
+	static char	path[PATH_MAX];
 	char		rel[256];
 
 	(void)snprintf(rel, sizeof(rel), "../build/bin/%s/%s", name, name);
@@ -137,7 +138,7 @@ find_binary(const char *name)
 static const char *
 find_test_binary(const char *name)
 {
-	static char	path[1024];
+	static char	path[PATH_MAX];
 	char		rel[256];
 
 	(void)snprintf(rel, sizeof(rel), "../build/regress/%s", name);

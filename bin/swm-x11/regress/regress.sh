@@ -9,17 +9,28 @@
 
 set -e
 
+SCRIPTDIR="$(cd "$(dirname "$0")" && pwd)"
 SPECTRWM="${1:-spectrwm}"
-SWM_X11="${2:-../../../build/bin/swm-x11/swm-x11}"
+SWM_X11="${2:-${SCRIPTDIR}/../../../build/bin/swm-x11/swm-x11}"
 NWINS=4
-DISPLAY_NUM=99
+DISPLAY_NUM=
 SCREEN="1280x1024x24"
 WORKDIR="${TMPDIR:-/tmp}/swm-regress.$$"
-CONFFILE="$(cd "$(dirname "$0")" && pwd)/regression.conf"
+CONFFILE="${SCRIPTDIR}/regression.conf"
 
 # spectrwm sets LD_PRELOAD=libswmhack.so globally; that intercepts
 # XOpenDisplay/xcb_connect and breaks Xvfb client connections.
 unset LD_PRELOAD
+
+for _tool in Xvfb xdpyinfo xterm xwininfo; do
+	command -v "$_tool" >/dev/null 2>&1 || {
+		echo "SKIP: $_tool not available"; exit 0; }
+done
+command -v "$SPECTRWM" >/dev/null 2>&1 || {
+	echo "SKIP: spectrwm not available"; exit 0; }
+[ -x "$SWM_X11" ] || {
+	echo "FAIL: $SWM_X11 not found; build first (make swm-x11)" >&2
+	exit 2; }
 
 xvfb_pid=
 wm_pid=
@@ -39,8 +50,6 @@ cleanup() {
 	[ -n "$xvfb_pid" ] && kill "$xvfb_pid" 2>/dev/null
 	wait "$xvfb_pid" 2>/dev/null || true
 	xvfb_pid=
-	rm -f "/tmp/.X${DISPLAY_NUM}-lock" \
-		"/tmp/.X11-unix/X${DISPLAY_NUM}" 2>/dev/null
 	rm -rf "$WORKDIR"
 }
 trap cleanup EXIT INT TERM
@@ -50,17 +59,26 @@ mkdir -p "$WORKDIR"
 # ---- helpers ----
 
 start_xvfb() {
-	rm -f "/tmp/.X${DISPLAY_NUM}-lock" \
-		"/tmp/.X11-unix/X${DISPLAY_NUM}" 2>/dev/null
-
-	Xvfb ":${DISPLAY_NUM}" -screen 0 "${SCREEN}" -ac +extension RANDR \
-		>/dev/null 2>&1 &
+	# -displayfd: Xvfb picks a free display; never touch another
+	# server's locks or sockets.
+	Xvfb -displayfd 3 -screen 0 "${SCREEN}" -ac +extension RANDR \
+		3>"$WORKDIR/displaynum" >/dev/null 2>&1 &
 	xvfb_pid=$!
+
+	n=0
+	DISPLAY_NUM=
+	while [ -z "$DISPLAY_NUM" ]; do
+		DISPLAY_NUM=$(head -1 "$WORKDIR/displaynum" 2>/dev/null || true)
+		[ -n "$DISPLAY_NUM" ] && break
+		n=$((n + 1))
+		[ "$n" -gt 50 ] && die "Xvfb did not start"
+		sleep 0.1
+	done
 
 	n=0
 	while ! DISPLAY=":${DISPLAY_NUM}" xdpyinfo >/dev/null 2>&1; do
 		n=$((n + 1))
-		[ "$n" -gt 50 ] && die "Xvfb did not start"
+		[ "$n" -gt 50 ] && die "Xvfb did not accept connections"
 		sleep 0.1
 	done
 }
@@ -69,8 +87,8 @@ stop_xvfb() {
 	[ -n "$xvfb_pid" ] && kill "$xvfb_pid" 2>/dev/null
 	wait "$xvfb_pid" 2>/dev/null || true
 	xvfb_pid=
-	rm -f "/tmp/.X${DISPLAY_NUM}-lock" \
-		"/tmp/.X11-unix/X${DISPLAY_NUM}" 2>/dev/null
+	: > "$WORKDIR/displaynum"
+	DISPLAY_NUM=
 }
 
 start_wm() {

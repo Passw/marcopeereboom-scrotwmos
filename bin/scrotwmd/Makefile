@@ -23,7 +23,7 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
-CFLAGS += -I../.. -I$(BUILDDIR)/bin/swm-wl
+CFLAGS += -I../.. -I$(B)
 CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server)
 
 BUILDDIR ?= ../../build
@@ -32,14 +32,22 @@ LDFLAGS += -L$(BUILDDIR)/lib/libbus -Wl,--gc-sections
 LDLIBS += -lbus
 LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server)
 
+SCANNER = wayland-scanner
+
+# wlroots' wlr_layer_shell_v1.h includes this generated header.
+PROTO_HDR = $(B)/wlr-layer-shell-unstable-v1-protocol.h
+
 PROG = $(B)/scrotwmd
 
 all: $(PROG)
 
+$(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
+	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
+
 $(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
 
-$(B)/main.o: main.c | $(B)
+$(B)/main.o: main.c $(PROTO_HDR) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
 
 -include $(B)/main.d
@@ -48,6 +56,6 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(B)/main.o $(B)/main.d $(PROG)
+	rm -f $(B)/main.o $(B)/main.d $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
 
 .PHONY: all clean

@@ -59,9 +59,9 @@ $(B):
 
 check-headers:
 	@echo "Checking swm.h compiles standalone..."
-	@echo '#include "libswm/swm.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
+	@echo '#include "lib/libswm/swm.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
 	@echo "Checking swm_internal.h compiles standalone..."
-	@echo '#include "libswm/swm_internal.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
+	@echo '#include "lib/libswm/swm_internal.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
 	@echo "Headers OK."
 
 clean:

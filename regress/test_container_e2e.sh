@@ -21,7 +21,7 @@ set -u
 SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
-ROOTFS="${ROOTFS:-/home/user/scrotwmos-root}"
+ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
 PASS=0
 FAIL=0
@@ -45,6 +45,9 @@ cleanup() {
 	# On the skip path nothing ran as root; never prompt for a
 	# password from a trap handler.
 	rm -rf "$WORKDIR" 2>/dev/null || sudo -n rm -rf "$WORKDIR" || true
+	# Remove the cgroup root the run created; a leftover root-owned
+	# dir would turn later unprivileged rmdir probes into EACCES.
+	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 

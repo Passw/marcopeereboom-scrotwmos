@@ -25,10 +25,14 @@ XTERM_VER =	5.5.0
 FIT_VER =	0.10.0
 VENDOR =	www/vendor
 
-all: $(PROG)
+all: $(PROG) www-sync
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+
+# swm-web serves dirname(argv[0])/www; keep a copy beside the binary.
+www-sync: | $(B)
+	cp -R www $(B)/
 
 DEPS =		$(OBJS:.o=.d)
 
@@ -54,5 +58,6 @@ $(VENDOR):
 
 clean:
 	rm -f $(OBJS) $(DEPS) $(PROG)
+	rm -rf $(B)/www
 
-.PHONY: all clean deps
+.PHONY: all clean deps www-sync

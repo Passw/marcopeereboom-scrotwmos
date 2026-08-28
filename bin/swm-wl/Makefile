@@ -28,11 +28,11 @@ PROTO_HDR = $(B)/wlr-layer-shell-unstable-v1-protocol.h \
 all: $(BIN)
 
 $(B)/wlr-layer-shell-unstable-v1-protocol.h: wlr-layer-shell-unstable-v1.xml | $(B)
-	$(SCANNER) server-header $< $@
+	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
 $(B)/wlr-output-power-management-unstable-v1-protocol.h: \
     wlr-output-power-management-unstable-v1.xml | $(B)
-	$(SCANNER) server-header $< $@
+	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
 $(BIN): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
@@ -50,6 +50,6 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(BIN) $(PROTO_HDR)
+	rm -f $(OBJS) $(DEPS) $(BIN) $(PROTO_HDR) $(B)/*.tmp
 
 .PHONY: all clean

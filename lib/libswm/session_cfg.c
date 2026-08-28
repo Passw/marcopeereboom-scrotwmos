@@ -33,7 +33,7 @@
  * needs parse_hex_color for session_color.
  */
 
-#include "swm_internal.h"
+#include "lib/libswm/swm_internal.h"
 
 #include <err.h>
 #include <errno.h>

@@ -25,6 +25,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,13 +126,13 @@ test_none_init(void)
 }
 
 /*
- * Find scrotwmd binary.  Look relative to the test binary's
- * location (../scrotwmd/scrotwmd) or fall back to build dir.
+ * Find scrotwmd binary.  Paths are cwd-relative: from regress/
+ * (../build/bin/scrotwmd/scrotwmd) or from the repo root.
  */
 static const char *
 find_scrotwmd(void)
 {
-	static char	path[1024];
+	static char	path[PATH_MAX];
 	const char	*try[] = {
 		"../build/bin/scrotwmd/scrotwmd",
 		"build/bin/scrotwmd/scrotwmd",

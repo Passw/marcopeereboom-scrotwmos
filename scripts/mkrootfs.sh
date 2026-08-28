@@ -228,5 +228,5 @@ SIZE=$(du -sh "$TARGET" | cut -f1)
 echo "mkrootfs: done -- $TARGET ($SIZE)"
 echo ""
 echo "  Test with:"
-echo "    sudo test_launch_app /usr/bin/foot"
+echo "    sudo ./build/regress/test_launch_app /usr/bin/foot"
 echo "    (set cfg.rootfs = \"$TARGET\")"

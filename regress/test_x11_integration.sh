@@ -15,7 +15,7 @@ set -e
 # --- Configuration ---
 
 SWM="${1:-../build/bin/swm-x11/swm-x11}"
-DISPLAY_NUM=99
+DISPLAY_NUM=
 SCREEN_W=1280
 SCREEN_H=1024
 DEPTH=24
@@ -118,21 +118,36 @@ if [ ! -x "$SWM" ]; then
 	exit 1
 fi
 
-for cmd in Xvfb xdotool xterm; do
+for cmd in Xvfb xdotool xterm xdpyinfo; do
 	if ! command -v "$cmd" >/dev/null 2>&1; then
-		echo "ERROR: $cmd not found"
-		exit 1
+		echo "SKIP: $cmd not available"
+		exit 0
 	fi
 done
 
 # --- Start Xvfb ---
 
-echo "=== Starting Xvfb on :${DISPLAY_NUM} ==="
-
-Xvfb ":${DISPLAY_NUM}" -screen 0 "${SCREEN_W}x${SCREEN_H}x${DEPTH}" \
-    -ac -nolisten tcp 2>/dev/null &
+# -displayfd: Xvfb picks a free display; never assume :N is ours.
+_dispfile=$(mktemp /tmp/swm-x11-int.XXXXXX)
+Xvfb -displayfd 3 -screen 0 "${SCREEN_W}x${SCREEN_H}x${DEPTH}" \
+    -ac -nolisten tcp 3>"$_dispfile" 2>/dev/null &
 XVFB_PID=$!
 
+_i=0
+DISPLAY_NUM=
+while [ $_i -lt 50 ]; do
+	DISPLAY_NUM=$(head -1 "$_dispfile" 2>/dev/null || true)
+	[ -n "$DISPLAY_NUM" ] && break
+	sleep 0.1
+	_i=$((_i + 1))
+done
+rm -f "$_dispfile"
+if [ -z "$DISPLAY_NUM" ]; then
+	echo "ERROR: Xvfb failed to start"
+	exit 1
+fi
+
+echo "=== Xvfb on :${DISPLAY_NUM} ==="
 export DISPLAY=":${DISPLAY_NUM}"
 
 # Wait for X server to be ready.

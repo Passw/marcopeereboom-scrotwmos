@@ -1780,8 +1780,16 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	char	path[SESSION_PATH_MAX];
 	char	value[CGROUP_VALUE_MAX];
 
-	/* Create the scrotwm parent cgroup. */
-	if (mkdirp(SESSION_CGROUP_ROOT, 0700) != 0)
+	/*
+	 * Create the scrotwm parent cgroup.  0755 per cgroup2
+	 * convention: control files stay root-writable, and an
+	 * unprivileged lookup under the root gets an honest ENOENT
+	 * instead of EACCES.
+	 */
+	if (mkdirp(SESSION_CGROUP_ROOT, 0755) != 0)
+		return (-1);
+	/* mkdir mode is umask-filtered; pin it. */
+	if (chmod(SESSION_CGROUP_ROOT, 0755) != 0)
 		return (-1);
 
 	/*

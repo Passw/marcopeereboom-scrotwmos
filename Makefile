@@ -32,7 +32,7 @@ clean:
 test: libswm libbus libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
 
-check-x11: all
+check-x11: swm-x11
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11
 
 check-wl: swm-wl
@@ -53,7 +53,7 @@ check-container: swm-wl scrotwmd
 check-ns: libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-ns ROOTFS=$(ROOTFS)
 
-regress: all
-	cd bin/swm-x11/regress && unset LD_PRELOAD && bash regress.sh
+regress: swm-x11
+	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
 
 .PHONY: all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
