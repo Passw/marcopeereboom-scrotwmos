@@ -411,6 +411,28 @@ reap_sessions(void)
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
+				/*
+				 * Say WHY it died — SESSION_EXIT_*
+				 * strings are useless if the only
+				 * reaper stays silent.
+				 */
+				if (WIFEXITED(status) &&
+				    WEXITSTATUS(status) != 0) {
+					const char	*es;
+
+					es = session_exit_str(
+					    WEXITSTATUS(status));
+					warnx("session %s: exited %d%s%s",
+					    msessions[i].name,
+					    WEXITSTATUS(status),
+					    es != NULL ? ": " : "",
+					    es != NULL ? es : "");
+				} else if (WIFSIGNALED(status)) {
+					warnx("session %s: killed by "
+					    "signal %d",
+					    msessions[i].name,
+					    WTERMSIG(status));
+				}
 				(void)session_cleanup(msessions[i].name);
 				msessions[i].active = 0;
 				break;

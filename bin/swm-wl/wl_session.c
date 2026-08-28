@@ -120,6 +120,9 @@ bus_pbuf_create(void *data, uint32_t width, uint32_t height, uint32_t format,
 
 /* --- bus session state --------------------------------------------------- */
 
+static bool	ws_accepts_session(struct swm_workspace *,
+		    struct bus_session *);
+
 struct bus_session {
 	char			 name[BUS_SESSION_NAME_MAX];
 	struct bus_conn		 conn;
@@ -392,23 +395,46 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		warnx("session %s: no active output for surface", bs->name);
 		return;
 	}
-	ws = s->r->ws;
-
 	/*
 	 * Spawn workspace hint: scrotwmd resolved the activation token
-	 * that traveled with the SPAWN into a workspace index.
+	 * that traveled with the SPAWN into a workspace index.  The
+	 * hint is container-controlled input — a surface may only land
+	 * on a workspace its own session owns or on an unassigned one,
+	 * never inside another session's workspaces.
 	 */
+	ws = NULL;
 	{
-		extern int	workspace_limit;
-		uint64_t	hint = msg->u.surface_create.ws_hint;
+		extern int		 workspace_limit;
+		struct swm_region	*pr;
+		struct swm_workspace	*cand;
+		uint64_t		 hint;
+		int			 wi;
 
+		hint = msg->u.surface_create.ws_hint;
 		if (hint > 0 && hint <= (uint64_t)workspace_limit) {
-			struct swm_workspace	*hws;
-
-			hws = get_workspace(s, (int)hint - 1);
-			if (hws != NULL)
-				ws = hws;
+			cand = get_workspace(s, (int)hint - 1);
+			if (ws_accepts_session(cand, bs))
+				ws = cand;
+			else
+				warnx("session %s: ws hint %d rejected "
+				    "(foreign workspace)", bs->name,
+				    (int)hint);
 		}
+		if (ws == NULL) {
+			pr = (s->r_focus != NULL) ? s->r_focus : s->r;
+			if (pr != NULL && ws_accepts_session(pr->ws, bs))
+				ws = pr->ws;
+		}
+		for (wi = 0; ws == NULL && wi < workspace_limit; wi++) {
+			cand = get_workspace(s, wi);
+			if (ws_accepts_session(cand, bs))
+				ws = cand;
+		}
+	}
+	if (ws == NULL) {
+		warnx("session %s: no workspace accepts this surface",
+		    bs->name);
+		return;
 	}
 
 	/* Validate dimensions before truncating to uint32_t/int. */
@@ -1334,20 +1360,33 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 /* --- spawn routing ------------------------------------------------------- */
 
 /*
- * Return the first active bus session, regardless of driver type.
- * When a session daemon exists, all spawns go through it — the daemon
- * is the Wayland server for session apps.  Direct host-side fork+exec
- * would bypass the session, connecting clients to the compositor
- * instead of the session daemon.  Returns NULL if no session exists.
+ * Default spawn target: the first configured bus session, regardless
+ * of driver type.  When a session daemon exists, spawns on unassigned
+ * workspaces go through it — the daemon is the Wayland server for
+ * session apps.  Returns NULL if no session exists.
  */
 struct bus_session *
-bus_session_get_isolated(void)
+bus_session_default(void)
 {
 	struct bus_session	*bs;
 
 	wl_list_for_each(bs, &bus_sessions, link)
 		return (bs);
 	return (NULL);
+}
+
+/*
+ * A bus surface may only land on a workspace its own session owns or
+ * on an unassigned one.
+ */
+static bool
+ws_accepts_session(struct swm_workspace *ws, struct bus_session *bs)
+{
+	if (ws == NULL)
+		return (false);
+	if (ws->session == NULL)
+		return (true);
+	return (bus_session_for_name(ws->session->name) == bs);
 }
 
 /*
@@ -1564,12 +1603,32 @@ session_bus_launch(struct swm_session *ss)
 	bs->shm_fd = -1;
 	bs->bus_fd = -1;
 
-	/* Populate session_config from swm_session. */
+	/*
+	 * Populate session_config from swm_session.  The string
+	 * fields ALIAS the swm_session strings — valid because every
+	 * bs->cfg use is launch-time; nothing may dereference these
+	 * after launch (config reload frees/replaces the originals).
+	 */
 	memset(&bs->cfg, 0, sizeof(bs->cfg));
 	bs->cfg.name = bs->name;
 	bs->cfg.rootfs = ss->rootfs;
 	bs->cfg.daemon_path = ss->daemon_path;
-	bs->cfg.net = ss->net;
+	/*
+	 * Translate net constants explicitly.  SWM_SESSION_NET_* and
+	 * SESSION_NET_* agree numerically today, but so did the mount
+	 * flags until they didn't.  Unknown values fail closed.
+	 */
+	switch (ss->net) {
+	case SWM_SESSION_NET_HOST:
+		bs->cfg.net = SESSION_NET_HOST;
+		break;
+	case SWM_SESSION_NET_LOOPBACK:
+		bs->cfg.net = SESSION_NET_LOOPBACK;
+		break;
+	default:
+		bs->cfg.net = SESSION_NET_NONE;
+		break;
+	}
 	bs->cfg.gpu = ss->gpu;
 	bs->cfg.cg_mem_max = ss->cg_mem_max;
 	bs->cfg.cg_mem_high = ss->cg_mem_high;
@@ -1695,8 +1754,28 @@ session_bus_launch_configured(void)
 
 	for (i = 0; i < ctx->num_screens; i++) {
 		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
+			/*
+			 * A session that exists only because
+			 * workspace_session named it is a typo, not a
+			 * session.  Fail at config time — at spawn
+			 * time the stub would fail open to the host.
+			 */
+			if (!ss->defined)
+				errx(1, "workspace_session names "
+				    "undefined session '%s'", ss->name);
+			if ((ss->cg_mem_max != 0 || ss->cg_mem_high != 0 ||
+			    ss->cg_swap_max != 0 || ss->cg_pids_max != 0 ||
+			    ss->cg_cpu_weight != 0) &&
+			    ss->isolation == SWM_SESSION_NONE)
+				warnx("session %s: resource caps have no "
+				    "effect without isolation", ss->name);
 			if (ss->daemon_path == NULL ||
 			    ss->daemon_path[0] == '\0') {
+				if (ss->isolation ==
+				    SWM_SESSION_CONTAINER)
+					errx(1, "session %s: container "
+					    "isolation requires "
+					    "session_daemon", ss->name);
 				warnx("session %s: no daemon_path, skipping",
 				    ss->name);
 				continue;

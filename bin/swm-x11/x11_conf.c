@@ -733,6 +733,12 @@ int
 setconfsession(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
+	static int	warned;
+
+	if (!warned) {
+		warned = 1;
+		warnx("session_* options are ignored on the X11 backend");
+	}
 	(void)asop;
 	(void)selector;
 	(void)value;

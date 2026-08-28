@@ -344,6 +344,8 @@ struct swm_session_mount {
 
 struct swm_session {
 	char			 name[SWM_SESSION_NAME_MAX];
+	int			 defined;	/* set by session_*, not by
+						   workspace_session */
 	int			 isolation;	/* SWM_SESSION_* */
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
 	int			 clipboard;	/* SWM_CLIP_* */
@@ -887,6 +889,7 @@ int			 setconfwssession(uint8_t, const char *, const char *,
 			    int, char **);
 void			 session_cfg_init(struct swm_screen *);
 void			 session_cfg_cleanup(struct swm_screen *);
+void			 session_cfg_reload_reset(struct swm_screen *);
 
 /* layout.c stacker functions — used as function pointers in layouts[]. */
 void		fancy_stacker(struct swm_workspace *);

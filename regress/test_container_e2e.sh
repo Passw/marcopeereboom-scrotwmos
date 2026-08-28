@@ -41,6 +41,7 @@ cleanup() {
 			sleep 0.1
 			_i=$((_i + 1))
 		done
+		sudo -n kill -9 "$WM_PID" 2>/dev/null || true
 	fi
 	# Keep the compositor log for postmortem next to the shots.
 	cp "$LOG" "$SHOTS/ct_last.log" 2>/dev/null || true
@@ -129,7 +130,7 @@ fi
 NETPROBE_TARGET="${NETPROBE_TARGET:-example.com:443}"
 NT_HOST="${NETPROBE_TARGET%:*}"
 NT_PORT="${NETPROBE_TARGET#*:}"
-NT_IP=$(getent hosts "$NT_HOST" 2>/dev/null | awk '{print $1; exit}')
+NT_IP=$(getent ahostsv4 "$NT_HOST" 2>/dev/null | awk '{print $1; exit}')
 NET_GATE=1
 [ -n "$NT_IP" ] || { NET_GATE=0; NT_IP="192.0.2.1"; }
 if [ "$NET_GATE" = 1 ]; then
@@ -268,6 +269,13 @@ while [ $_i -lt 150 ]; do
 	_i=$((_i + 1))
 done
 
+if [ -z "$WM_PID" ] || \
+    [ "$(grep -c ': launched' "$LOG" 2>/dev/null)" -lt 6 ]; then
+	echo "FATAL: sessions did not come up" >&2
+	tail -20 "$LOG" 2>/dev/null | sed 's/^/    /'
+	exit 1
+fi
+
 WL_SOCKET=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 
 key() {
@@ -281,7 +289,8 @@ key() {
 	done
 	# shellcheck disable=SC2086 — deliberate word splitting.
 	sudo env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$WL_SOCKET" \
-	    "$WTYPE" $_press -P "$_k" -p "$_k" $_release 2>/dev/null
+	    "$WTYPE" $_press -P "$_k" -p "$_k" $_release || \
+	    fail "wtype dropped key $_k"
 }
 
 capture_ppm() {
@@ -510,21 +519,21 @@ echo "--- test 6: mount policy (ro is ro, tmp is rw) ---"
 key m alt shift
 _i=0
 while [ $_i -lt 50 ]; do
-	grep -qE 'MOUNT-POLICY-(RO|RW)' "$LOG" 2>/dev/null && break
+	grep -qE '] MOUNT-POLICY-(RO|RW)$' "$LOG" 2>/dev/null && break
 	sleep 0.1
 	_i=$((_i + 1))
 done
 
-if grep -q 'MOUNT-POLICY-RO' "$LOG"; then
+if grep -q '] MOUNT-POLICY-RO$' "$LOG"; then
 	pass "read-only mount enforced"
-elif grep -q 'MOUNT-POLICY-RW' "$LOG"; then
+elif grep -q '] MOUNT-POLICY-RW$' "$LOG"; then
 	fail "ro mount is WRITABLE (mount policy inverted)"
 	rm -f /home/user/.swmct-ro-canary
 else
 	fail "mount policy probe did not run"
 fi
 
-if grep -q 'TMP-RW' "$LOG"; then
+if grep -q '] TMP-RW$' "$LOG"; then
 	pass "container /tmp writable"
 else
 	fail "container /tmp not writable"
@@ -578,30 +587,34 @@ wait_marker() {
 	return 1
 }
 
+# Park focus on a known workspace: the default-route probes must not
+# inherit whatever workspace the previous block ended on.
+key 5 alt
+
 # net=host: name resolution and TCP work from inside the session.
 if [ "$NET_GATE" = 1 ]; then
 	key F10 alt
-	wait_marker "NETPROBE hostnet DNS-OK$" "host net: DNS resolves in-session"
+	wait_marker "] NETPROBE hostnet DNS-OK$" "host net: DNS resolves in-session"
 	key F11 alt
-	wait_marker "NETPROBE hosttcp TCP-OK$" "host net: TCP connects in-session"
+	wait_marker "] NETPROBE hosttcp TCP-OK$" "host net: TCP connects in-session"
 else
 	echo "  SKIP: $NETPROBE_TARGET unreachable from host; host-net asserts skipped"
 fi
 
 # Ephemerality by construction: /tmp is a tmpfs.
 key F12 alt
-wait_marker "NETPROBE eph MOUNT: tmpfs /tmp tmpfs" "ephemeral: /tmp is tmpfs"
+wait_marker "] NETPROBE eph MOUNT: tmpfs /tmp tmpfs" "ephemeral: /tmp is tmpfs"
 
 # vault: no network at all, but its bind persists.
 key 6 alt
 key F1 alt
-wait_marker "NETPROBE vault DNS-FAIL$" "vault: DNS dead (net none)"
+wait_marker "] NETPROBE vault DNS-FAIL$" "vault: DNS dead (net none)"
 key F2 alt
-wait_marker "NETPROBE vaulttcp TCP-FAIL$" "vault: TCP dead (net none)"
+wait_marker "] NETPROBE vaulttcp TCP-FAIL$" "vault: TCP dead (net none)"
 key F3 alt
-wait_marker "VAULT-WRITE-OK$" "vault: rw bind writable"
+wait_marker "] VAULT-WRITE-OK$" "vault: rw bind writable"
 key F4 alt
-wait_marker "VAULT-READ-OK$" "vault: bind persists across spawns"
+wait_marker "] VAULT-READ-OK$" "vault: bind persists across spawns"
 if [ -s "$WORKDIR/vaultdata/canary" ]; then
 	pass "vault: canary visible on host side"
 else
@@ -611,23 +624,23 @@ fi
 # loopback: lo round-trips, external is dead.
 key 7 alt
 key F5 alt
-wait_marker "NETPROBE lo SELF-OK$" "loopback: lo round-trip works"
+wait_marker "] NETPROBE lo SELF-OK$" "loopback: lo round-trip works"
 key F6 alt
-wait_marker "NETPROBE lotcp TCP-FAIL$" "loopback: external TCP dead"
+wait_marker "] NETPROBE lotcp TCP-FAIL$" "loopback: external TCP dead"
 
 # shared storage: ro readable-not-writable, rw crosses sessions.
 key 8 alt
 key F7 alt
-wait_marker "SHA-RW-OK$" "shared rw: session A writes"
+wait_marker "] SHA-RW-OK$" "shared rw: session A writes"
 key F8 alt
-wait_marker "SHA-RO-READ-OK$" "shared ro: readable"
-wait_marker "SHA-RO-WRITE-DENIED$" "shared ro: write denied"
-if grep -q "SHA-RO-WRITE-ALLOWED$" "$LOG"; then
+wait_marker "] SHA-RO-READ-OK$" "shared ro: readable"
+wait_marker "] SHA-RO-WRITE-DENIED$" "shared ro: write denied"
+if grep -q "] SHA-RO-WRITE-ALLOWED$" "$LOG"; then
 	fail "shared ro: write went through"
 fi
 key 9 alt
 key F9 alt
-wait_marker "SHB-SEES-A$" "shared rw: session B sees A's write"
+wait_marker "] SHB-SEES-A$" "shared rw: session B sees A's write"
 
 # agent caps: cgroup files carry the configured limits.
 _pm=$(sudo -n cat /sys/fs/cgroup/scrotwm/agentc/pids.max 2>/dev/null)
@@ -685,7 +698,7 @@ if [ "$UBU_GATE" = 1 ]; then
 			sed 's/^/    /' "$WORKDIR/ubu.log" | tail -6
 			fail "ubuntu root: foot never rendered"
 		fi
-	shot ct_05_ubuntu_foot
+		shot ct_06_ubuntu_foot
 		sudo -n kill "$UBU_PID" 2>/dev/null || true
 		wait "$UBU_PID" 2>/dev/null || true
 	fi

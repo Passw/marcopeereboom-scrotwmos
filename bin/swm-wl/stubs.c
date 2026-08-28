@@ -845,6 +845,13 @@ parse_size(const char *s, uint64_t *out)
 	char		*end;
 	uint64_t	 v, mult;
 
+	/*
+	 * strtoull negates a leading minus without setting errno;
+	 * "-1" would parse as an astronomically large cap — no limit
+	 * at all, on the key whose purpose is the limit.
+	 */
+	if (!isdigit((unsigned char)s[0]))
+		return (-1);
 	errno = 0;
 	v = strtoull(s, &end, 10);
 	if (errno != 0 || end == s)
@@ -977,6 +984,11 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		if (ss == NULL)
 			return (1);
 
+		/* Any session_* key makes the session real; a session
+		 * named only by workspace_session stays undefined and
+		 * is rejected at launch. */
+		ss->defined = 1;
+
 		switch (flags) {
 		case SWM_S_SESSION_ISOLATION:
 			if (strcasecmp(value, "none") == 0)
@@ -1106,7 +1118,8 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 
 			errno = 0;
 			v = strtoul(value, &end, 10);
-			if (errno != 0 || end == value || *end != '\0' ||
+			if (!isdigit((unsigned char)value[0]) ||
+			    errno != 0 || end == value || *end != '\0' ||
 			    v == 0 || v > UINT32_MAX) {
 				ALLOCSTR(emsg, "invalid pids limit: %s",
 				    value);
@@ -1126,8 +1139,9 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			 */
 			errno = 0;
 			v = strtoul(value, &end, 10);
-			if (errno != 0 || end == value || *end != '\0' ||
-			    v < 1 || v > 10000) {
+			if (!isdigit((unsigned char)value[0]) ||
+			    errno != 0 || end == value || *end != '\0' ||
+			    v == 0 || v > 10000) {
 				ALLOCSTR(emsg,
 				    "invalid cpu weight: %s (1-10000)",
 				    value);

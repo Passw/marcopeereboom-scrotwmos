@@ -172,6 +172,40 @@ session_cfg_cleanup(struct swm_screen *s)
 			free(ss->mounts[i].src);
 			free(ss->mounts[i].dst);
 		}
+		for (i = 0; i < ss->nenvp; i++)
+			free(ss->envp[i]);
 		free(ss);
+	}
+}
+
+/*
+ * Config reload: re-parsing appends to mounts/envp, so a reload
+ * would duplicate them until the limits turn a valid config into a
+ * parse error.  Zero the counts WITHOUT freeing — a launched session
+ * daemon still references the strings — and clear workspace
+ * assignments for the re-parse to restore.  Session topology changes
+ * (daemons, isolation, caps) need a compositor restart; the launched
+ * sessions keep their launch-time settings.
+ */
+void
+session_cfg_reload_reset(struct swm_screen *s)
+{
+	struct swm_session	*ss;
+	struct swm_workspace	*ws;
+	int			 i;
+
+	TAILQ_FOREACH(ss, &s->sessions, entry) {
+		ss->nmounts = 0;
+		ss->nenvp = 0;
+	}
+	/*
+	 * workspace_lookup, not get_workspace: the getter creates
+	 * workspaces on demand, and a reload would materialize all
+	 * SWM_WS_MAX of them into the bar's listempty view.
+	 */
+	for (i = 0; i < SWM_WS_MAX; i++) {
+		ws = workspace_lookup(s, i);
+		if (ws != NULL)
+			ws->session = NULL;
 	}
 }

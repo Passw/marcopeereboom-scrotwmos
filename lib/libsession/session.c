@@ -18,6 +18,7 @@
 
 #include "lib/libsession/session.h"
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -265,7 +266,7 @@ setup_loopback(void)
 		(void)close(fd);
 		return (-1);
 	}
-	ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+	ifr.ifr_flags |= IFF_UP;
 	if (ioctl(fd, SIOCSIFFLAGS, &ifr) == -1) {
 		(void)close(fd);
 		return (-1);
@@ -1953,8 +1954,10 @@ session_launch(struct session_config *cfg)
 	int	do_cgroup;
 	char	errbuf[256];
 
-	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0)
+	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("session config invalid: %s", errbuf);
 		return (-1);
+	}
 
 	do_cgroup = cgroup_configured(cfg);
 
@@ -2116,8 +2119,30 @@ session_kill(pid_t pid, int timeout_ms)
 	step = KILL_POLL_STEP_MS;
 	while (elapsed < timeout_ms) {
 		ret = waitpid(pid, &status, WNOHANG);
-		if (ret > 0)
+		if (ret > 0) {
+			/*
+			 * Launch failures are reaped HERE — the
+			 * compositor's DESTROY beats the monitor's
+			 * SIGCHLD sweep — so this is the only place
+			 * the SESSION_EXIT_* strings can reach a log
+			 * on the flow that needs them.
+			 */
+			if (WIFEXITED(status) &&
+			    WEXITSTATUS(status) != 0) {
+				const char	*es;
+
+				es = session_exit_str(WEXITSTATUS(status));
+				warnx("session child %d exited %d%s%s",
+				    (int)pid, WEXITSTATUS(status),
+				    es != NULL ? ": " : "",
+				    es != NULL ? es : "");
+			} else if (WIFSIGNALED(status)) {
+				warnx("session child %d killed by "
+				    "signal %d", (int)pid,
+				    WTERMSIG(status));
+			}
 			return (0);
+		}
 		if (ret < 0) {
 			if (errno == ECHILD)
 				return (0);	/* already reaped */

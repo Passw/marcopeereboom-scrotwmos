@@ -3317,6 +3317,7 @@ action_spawn_custom(const char *name)
 {
 	struct spawn_prog	*sp;
 	struct bus_session	*bs;
+	struct swm_region	*sr;
 	char			**real_args;
 	char			 tokbuf[128];
 	int			 argc, i;
@@ -3332,31 +3333,39 @@ action_spawn_custom(const char *name)
 	    name, sp->argv[0]);
 
 	/*
-	 * Route the spawn through the focused workspace's session
+	 * Route the spawn through the FOCUSED workspace's session
 	 * daemon — the daemon is the Wayland server for session
-	 * apps; a host-side fork+exec would bypass it.  A workspace
-	 * with no session assignment keeps the single-session
-	 * behavior: the first active daemon.  A workspace assigned
-	 * to an isolated session whose daemon is gone fails closed —
-	 * never fall back to the host for an isolated workspace.
+	 * apps; a host-side fork+exec would bypass it.  The focused
+	 * region, not the root region: on multihead they differ, and
+	 * routing off the wrong output would put a vaulted app on
+	 * the host.  A session's daemon is used whenever it exists,
+	 * isolation none included; only true daemonless stubs spawn
+	 * host-side.  A workspace assigned to an isolated session
+	 * whose daemon is gone fails closed.  A workspace with no
+	 * session assignment keeps the single-session behavior: the
+	 * first configured daemon.
 	 */
-	if (wscr.base.r != NULL && wscr.base.r->ws != NULL &&
-	    wscr.base.r->ws->session != NULL) {
-		struct swm_session	*cs = wscr.base.r->ws->session;
+	sr = (wscr.base.r_focus != NULL) ? wscr.base.r_focus : wscr.base.r;
+	if (sr != NULL && sr->ws != NULL && sr->ws->session != NULL) {
+		struct swm_session	*cs = sr->ws->session;
 
-		if (cs->isolation == SWM_SESSION_NONE) {
-			bs = NULL;
-		} else {
-			bs = bus_session_for_name(cs->name);
-			if (bs == NULL) {
-				warnx("spawn_custom: session %s has no "
-				    "daemon; refusing host-side spawn",
-				    cs->name);
-				return;
-			}
+		/*
+		 * Refuse undefined stubs too: config reload can mint
+		 * one (workspace_session typo) after the startup errx
+		 * already ran — without this, the typo fails open to
+		 * the host.
+		 */
+		bs = bus_session_for_name(cs->name);
+		if (bs == NULL &&
+		    (cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
+			warnx("spawn_custom: session %s has no "
+			    "daemon; refusing host-side spawn",
+			    cs->name);
+			return;
 		}
-	} else
-		bs = bus_session_get_isolated();
+	} else {
+		bs = bus_session_default();
+	}
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
 		int	len, off;
@@ -3413,8 +3422,7 @@ action_spawn_custom(const char *name)
 		free(real_args);
 
 		bus_session_send_spawn(bs, cmd,
-		    (wscr.base.r != NULL && wscr.base.r->ws != NULL) ?
-		    wscr.base.r->ws->idx : -1);
+		    (sr != NULL && sr->ws != NULL) ? sr->ws->idx : -1);
 		return;
 toolong:
 		warnx("spawn_custom: command too long");

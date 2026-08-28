@@ -34,7 +34,7 @@
 #
 # Environment (ubuntu flavor):
 #     UBUNTU_RELEASE  release name (default: noble)
-#     UBUNTU_MIRROR   archive mirror (default: http://archive.ubuntu.com/ubuntu)
+#     UBUNTU_MIRROR   archive mirror (default: https, arch-dependent)
 #
 
 set -e
@@ -65,20 +65,27 @@ shift $((OPTIND - 1))
 
 [ $# -lt 1 ] && usage
 
-TARGET="$1"
-shift
-EXTRA_PKGS="$*"
-
-[ "$(id -u)" -ne 0 ] && die "must be root"
-
 case "$FLAVOR" in
 void|ubuntu|fedora) ;;
 *)	die "unknown flavor: $FLAVOR (void|ubuntu|fedora)" ;;
 esac
 
+TARGET="$1"
+shift
+EXTRA_PKGS="$*"
+
+# Canonicalize: realpath collapses trailing slashes, "..", "//", and
+# symlinks, so "/etc/", "//etc", and "/tmp/../etc" cannot walk past
+# the blacklist.  Reject empty (an empty TARGET would turn the update
+# path loose on the host's own /etc).
+[ -n "$TARGET" ] || usage
+TARGET=$(realpath -m -- "$TARGET") || die "cannot canonicalize $TARGET"
+
+[ "$(id -u)" -ne 0 ] && die "must be root"
+
 # Reject system directories.
 case "$TARGET" in
-/|/usr|/etc|/var|/home|/root|/boot|/dev|/proc|/sys|/run|/tmp)
+""|/|/usr|/etc|/var|/home|/root|/boot|/dev|/proc|/sys|/run|/tmp)
 	die "refusing to use '$TARGET' as rootfs (system directory)" ;;
 esac
 
@@ -101,7 +108,7 @@ FRESH=0
 cleanup() {
 	if [ "$FRESH" -eq 1 ]; then
 		echo "mkrootfs: bootstrap failed, removing partial $TARGET" >&2
-		rm -rf "$TARGET"
+		rm -rf "${TARGET:?}"
 	fi
 }
 trap cleanup EXIT
@@ -160,9 +167,9 @@ ubuntu_check() {
 	# x86 lives on archive.ubuntu.com; every other arch on ports.
 	case "$(uname -m)" in
 	x86_64|i686)
-		_def_mirror="http://archive.ubuntu.com/ubuntu" ;;
+		_def_mirror="https://archive.ubuntu.com/ubuntu" ;;
 	*)
-		_def_mirror="http://ports.ubuntu.com/ubuntu-ports" ;;
+		_def_mirror="https://ports.ubuntu.com/ubuntu-ports" ;;
 	esac
 	UBUNTU_MIRROR="${UBUNTU_MIRROR:-$_def_mirror}"
 }
@@ -182,13 +189,20 @@ ubuntu_fresh() {
 }
 
 ubuntu_update() {
+	# Regenerate sources from the (https) mirror: pre-fix trees
+	# carry a plaintext-http sources.list forever otherwise.
+	cat > "$TARGET/etc/apt/sources.list" <<SRCEOF
+deb $UBUNTU_MIRROR $UBUNTU_RELEASE main universe
+deb $UBUNTU_MIRROR $UBUNTU_RELEASE-updates main universe
+deb $UBUNTU_MIRROR $UBUNTU_RELEASE-security main universe
+SRCEOF
 	chroot "$TARGET" apt-get update
 	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
 	    apt-get -y upgrade
 }
 
 ubuntu_extra() {
-	chroot "$TARGET" apt-get update
+	# Called only after ubuntu_update/_fresh; lists are current.
 	# shellcheck disable=SC2086
 	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
 	    apt-get -y install $EXTRA_PKGS
@@ -209,6 +223,12 @@ esac
 # --- install base system ---------------------------------------------------
 
 if [ -d "$TARGET/usr/bin" ]; then
+	# Session binds live in private namespaces, invisible in the
+	# host mount table; running daemons are the observable signal.
+	if pgrep -x scrotwmd >/dev/null 2>&1; then
+		echo "mkrootfs: WARNING: scrotwmd is running" >&2
+		echo "mkrootfs: WARNING: updating under running sessions can crash them" >&2
+	fi
 	echo "mkrootfs: $TARGET already exists, updating ($FLAVOR)"
 	"${FLAVOR}_update"
 	if [ -n "$EXTRA_PKGS" ]; then
@@ -320,10 +340,25 @@ EOF
 
 echo "scrotwmos" > "$TARGET/etc/hostname"
 
+# --- /etc/hosts ------------------------------------------------------------
+#
+# nsswitch says "hosts: files dns"; without this file, localhost does
+# not resolve in a net=loopback session (no DNS there to fall back to).
+#
+
+cat > "$TARGET/etc/hosts" <<'EOF'
+127.0.0.1	localhost
+::1		localhost
+EOF
+
 # --- cleanup ---------------------------------------------------------------
 
 # Remove the package cache to save space.
-rm -rf "${TARGET:?}/${CACHE_DIR}"
+if [ "$FLAVOR" = "ubuntu" ]; then
+	chroot "$TARGET" apt-get clean
+else
+	rm -rf "${TARGET:?}/${CACHE_DIR}"
+fi
 
 # --- verify ----------------------------------------------------------------
 #
@@ -344,12 +379,15 @@ vwarn() {
 [ -f "$TARGET/etc/resolv.conf" ] || \
     vfail "no /etc/resolv.conf (DNS dead in sessions)"
 [ -f "$TARGET/etc/nsswitch.conf" ] || vfail "no /etc/nsswitch.conf"
+[ -f "$TARGET/etc/hosts" ] || \
+    vfail "no /etc/hosts (localhost dead in loopback sessions)"
 grep -q '^ws0:' "$TARGET/etc/passwd" 2>/dev/null || \
     vfail "workspace uid pool missing from /etc/passwd"
 [ -e "$TARGET/bin/sh" ] || [ -e "$TARGET/usr/bin/sh" ] || \
     vfail "no /bin/sh in rootfs"
-[ -d "$TARGET/etc/ssl/certs" ] || \
-    vwarn "no CA certificates (TLS will fail; install ca-certificates)"
+if [ -z "$(ls "$TARGET/etc/ssl/certs" 2>/dev/null | head -1)" ]; then
+	vwarn "no CA certificates (TLS will fail; install ca-certificates)"
+fi
 [ -d "$TARGET/usr/share/fonts" ] || [ -d "$TARGET/usr/share/fontconfig" ] || \
     vwarn "no fonts (GUI apps render tofu; install a font package)"
 
@@ -357,6 +395,13 @@ grep -q '^ws0:' "$TARGET/etc/passwd" 2>/dev/null || \
 
 SIZE=$(du -sh "$TARGET" | cut -f1)
 echo "mkrootfs: done -- $FLAVOR rootfs $TARGET ($SIZE)"
+if [ "$FLAVOR" = "ubuntu" ] && \
+    [ ! -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ]; then
+	echo "" >&2
+	echo "mkrootfs: WARNING: Release signature NOT verified" >&2
+	echo "mkrootfs: WARNING: no ubuntu-archive-keyring on this host;" >&2
+	echo "mkrootfs: WARNING: packages fetched over TLS but unsigned" >&2
+fi
 echo ""
 echo "  Test with:"
 echo "    sudo ./build/regress/test_launch_app /usr/bin/foot"

@@ -424,9 +424,18 @@ int
 swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 {
 	struct swm_binding	*bp, *bpnext;
+	int			 i;
 
-	(void)ctx;
 	(void)config_path;
+
+	/*
+	 * Session lists survive reload (launched daemons reference
+	 * them), but repeatable keys must not accumulate across
+	 * re-parses.  Topology changes need a restart.
+	 */
+	if (ctx != NULL)
+		for (i = 0; i < ctx->num_screens; i++)
+			session_cfg_reload_reset(&ctx->screens[i]);
 
 	/* Clear existing bindings. */
 	RB_FOREACH_SAFE(bp, swm_binding_tree, &bindings, bpnext) {

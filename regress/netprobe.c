@@ -121,8 +121,10 @@ probe_dns(const char *name)
 			label++;
 	}
 	pkt[off++] = 0;
-	pkt[off++] = 0; pkt[off++] = 1;	/* QTYPE A */
-	pkt[off++] = 0; pkt[off++] = 1;	/* QCLASS IN */
+	pkt[off++] = 0;
+	pkt[off++] = 1;			/* QTYPE A */
+	pkt[off++] = 0;
+	pkt[off++] = 1;			/* QCLASS IN */
 
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd == -1)
@@ -133,8 +135,16 @@ probe_dns(const char *name)
 	sin.sin_port = htons(DNS_PORT);
 	sin.sin_addr = ns;
 
-	if (sendto(fd, pkt, off, 0, (struct sockaddr *)&sin,
-	    sizeof(sin)) == -1) {
+	/*
+	 * connect() the socket: the kernel then filters foreign
+	 * sources and delivers ICMP port-unreachable as ECONNREFUSED
+	 * instead of a silent 3s timeout.
+	 */
+	if (connect(fd, (struct sockaddr *)&sin, sizeof(sin)) == -1) {
+		close(fd);
+		return (0);
+	}
+	if (send(fd, pkt, off, 0) == -1) {
 		close(fd);
 		return (0);
 	}
@@ -153,6 +163,8 @@ probe_dns(const char *name)
 		return (0);
 	if (resp[0] != pkt[0] || resp[1] != pkt[1])
 		return (0);
+	if ((resp[2] & 0x80) == 0)	/* QR: must be a response */
+		return (0);
 	rcode = resp[3] & 0x0f;
 	ancount = (resp[6] << 8) | resp[7];
 	return (rcode == 0 && ancount > 0);
@@ -167,11 +179,19 @@ probe_tcp(const char *ip, const char *port)
 	struct sockaddr_in	 sin;
 	struct pollfd		 pfd;
 	socklen_t		 elen;
+	unsigned long		 pnum;
+	char			*end;
 	int			 fd, err, rv;
+
+	errno = 0;
+	pnum = strtoul(port, &end, 10);
+	if (errno != 0 || end == port || *end != '\0' ||
+	    pnum < 1 || pnum > 65535)
+		return (0);
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
-	sin.sin_port = htons((uint16_t)atoi(port));
+	sin.sin_port = htons((uint16_t)pnum);
 	if (inet_pton(AF_INET, ip, &sin.sin_addr) != 1)
 		return (0);
 
@@ -218,7 +238,8 @@ probe_self(void)
 {
 	struct sockaddr_in	 sin;
 	socklen_t		 slen;
-	int			 lfd, cfd, afd, ok = 0;
+	int			 lfd, cfd, afd;
+	int			 ok = 0;
 
 	lfd = socket(AF_INET, SOCK_STREAM, 0);
 	if (lfd == -1)
@@ -259,7 +280,7 @@ static void
 probe_mounts(void)
 {
 	FILE	*f;
-	char	 line[512];
+	char	 line[1024];
 
 	f = fopen("/proc/mounts", "r");
 	if (f == NULL) {
