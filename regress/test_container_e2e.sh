@@ -42,6 +42,8 @@ cleanup() {
 			_i=$((_i + 1))
 		done
 	fi
+	# Keep the compositor log for postmortem next to the shots.
+	cp "$LOG" "$SHOTS/ct_last.log" 2>/dev/null || true
 	# On the skip path nothing ran as root; never prompt for a
 	# password from a trap handler.
 	rm -rf "$WORKDIR" 2>/dev/null || sudo -n rm -rf "$WORKDIR" || true
@@ -81,18 +83,59 @@ PPM_REGION="$(dirname "$TEST_CLIENT")/ppm_region"
 # Absolute: this path is exec'd INSIDE the container, where the
 # suite's cwd means nothing.
 TESTAPP_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/wl_testapp"
+NETPROBE_BIN="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/netprobe"
 [ -n "$GRIM" ] || skip "grim not installed"
 [ -n "$WTYPE" ] || skip "wtype not installed"
 [ -x "$PPM_REGION" ] || skip "ppm_region not built"
 [ -x "$TESTAPP_BIN" ] || skip "wl_testapp not built"
+[ -x "$NETPROBE_BIN" ] || skip "netprobe not built"
 [ -x "$ROOTFS/usr/bin/gvim" ] || skip "gvim not in rootfs"
 [ -x "$ROOTFS/usr/bin/foot" ] || skip "foot not in rootfs"
 
 SWM_WL="$(cd "$(dirname "$SWM_WL")" && pwd)/$(basename "$SWM_WL")"
 SCROTWMD="$(cd "$(dirname "$SCROTWMD")" && pwd)/$(basename "$SCROTWMD")"
+# The daemon must be reachable INSIDE each container; shape sessions
+# bind only its directory, not all of /home.
+SCROTWMD_DIR="$(dirname "$SCROTWMD")"
 
 mkdir -p "$SHOTS"
 rm -f "$SHOTS"/ct_*.png
+
+# ── Session shape fixtures ──────────────────────────────────────────
+#
+# The shape sessions run as ws-pool uids; the probe and data dirs
+# must be traversable and (where the shape says so) writable by them.
+mkdir -p "$WORKDIR/probe" "$WORKDIR/vaultdata" \
+    "$WORKDIR/shared_ro" "$WORKDIR/shared_rw"
+cp "$NETPROBE_BIN" "$WORKDIR/probe/netprobe"
+chmod 755 "$WORKDIR" "$WORKDIR/probe" "$WORKDIR/probe/netprobe" \
+    "$WORKDIR/shared_ro"
+chmod 777 "$WORKDIR/vaultdata" "$WORKDIR/shared_rw"
+echo seed > "$WORKDIR/shared_ro/seed"
+chmod 644 "$WORKDIR/shared_ro/seed"
+
+# Network target for the host-net truth tests: LAN service, no
+# internet dependency.  Gate on the host itself reaching it — when
+# the host cannot, in-session success is unprovable and those two
+# asserts skip honestly.  FAIL-expected probes keep a documentation
+# address (TEST-NET-1) when resolution fails.
+# Ubuntu-root smoke: gated on a prebuilt ubuntu flavor rootfs.
+UBU_ROOT="${ROOTFS_UBUNTU:-${HOME}/scrotwmos-root-ubuntu}"
+UBU_GATE=0
+if [ -d "$UBU_ROOT/usr/bin" ] && [ -x "$UBU_ROOT/usr/bin/foot" ]; then
+	UBU_GATE=1
+fi
+
+NETPROBE_TARGET="${NETPROBE_TARGET:-example.com:443}"
+NT_HOST="${NETPROBE_TARGET%:*}"
+NT_PORT="${NETPROBE_TARGET#*:}"
+NT_IP=$(getent hosts "$NT_HOST" 2>/dev/null | awk '{print $1; exit}')
+NET_GATE=1
+[ -n "$NT_IP" ] || { NET_GATE=0; NT_IP="192.0.2.1"; }
+if [ "$NET_GATE" = 1 ]; then
+	"$NETPROBE_BIN" gate tcp "$NT_IP" "$NT_PORT" 2>/dev/null \
+	    | grep -q 'TCP-OK' || NET_GATE=0
+fi
 
 # ── Config mirroring the real deployment ────────────────────────────
 #
@@ -132,6 +175,74 @@ bind[rotest]		= MOD+Shift+m
 program[tapp]		= $TESTAPP_BIN -t tapp -c 336699 -e 'transient 300x200 stripes'
 bind[tapp]		= MOD+Shift+a
 bind[ws_5]		= MOD+5
+session_isolation[vault]	= container
+session_rootfs[vault]	= $ROOTFS
+session_daemon[vault]	= $SCROTWMD
+session_net[vault]	= none
+session_mount[vault]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[vault]	= $WORKDIR/probe /probe ro
+session_mount[vault]	= $WORKDIR/vaultdata /data rw
+session_isolation[lo]	= container
+session_rootfs[lo]	= $ROOTFS
+session_daemon[lo]	= $SCROTWMD
+session_net[lo]		= loopback
+session_mount[lo]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[lo]	= $WORKDIR/probe /probe ro
+session_isolation[sha]	= container
+session_rootfs[sha]	= $ROOTFS
+session_daemon[sha]	= $SCROTWMD
+session_net[sha]	= none
+session_mount[sha]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[sha]	= $WORKDIR/shared_ro /shro ro
+session_mount[sha]	= $WORKDIR/shared_rw /shrw rw
+session_isolation[shb]	= container
+session_rootfs[shb]	= $ROOTFS
+session_daemon[shb]	= $SCROTWMD
+session_net[shb]	= none
+session_mount[shb]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[shb]	= $WORKDIR/shared_ro /shro ro
+session_mount[shb]	= $WORKDIR/shared_rw /shrw rw
+session_isolation[agentc]	= container
+session_rootfs[agentc]	= $ROOTFS
+session_daemon[agentc]	= $SCROTWMD
+session_net[agentc]	= none
+session_mount[agentc]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_pids_max[agentc]	= 64
+session_mem_max[agentc]	= 256M
+workspace_session[6]	= vault
+workspace_session[7]	= lo
+workspace_session[8]	= sha
+workspace_session[9]	= shb
+workspace_session[10]	= agentc
+bind[ws_6]		= MOD+6
+bind[ws_7]		= MOD+7
+bind[ws_8]		= MOD+8
+bind[ws_9]		= MOD+9
+bind[ws_10]		= MOD+0
+program[vdns]		= /probe/netprobe vault dns $NT_HOST
+bind[vdns]		= MOD+F1
+program[vtcp]		= /probe/netprobe vaulttcp tcp $NT_IP $NT_PORT
+bind[vtcp]		= MOD+F2
+program[vwrite]		= sh -c 'echo s3cret > /data/canary && echo VAULT-WRITE-OK || echo VAULT-WRITE-FAIL'
+bind[vwrite]		= MOD+F3
+program[vread]		= sh -c 'cat /data/canary >/dev/null 2>&1 && echo VAULT-READ-OK || echo VAULT-READ-FAIL'
+bind[vread]		= MOD+F4
+program[lself]		= /probe/netprobe lo self
+bind[lself]		= MOD+F5
+program[ltcp]		= /probe/netprobe lotcp tcp $NT_IP $NT_PORT
+bind[ltcp]		= MOD+F6
+program[sharw]		= sh -c 'echo ping > /shrw/from_a && echo SHA-RW-OK || echo SHA-RW-FAIL'
+bind[sharw]		= MOD+F7
+program[sharo]		= sh -c 'cat /shro/seed >/dev/null && echo SHA-RO-READ-OK; touch /shro/x 2>/dev/null && echo SHA-RO-WRITE-ALLOWED || echo SHA-RO-WRITE-DENIED'
+bind[sharo]		= MOD+F8
+program[shbr]		= sh -c 'cat /shrw/from_a >/dev/null 2>&1 && echo SHB-SEES-A || echo SHB-BLIND'
+bind[shbr]		= MOD+F9
+program[ndns]		= $NETPROBE_BIN hostnet dns $NT_HOST
+bind[ndns]		= MOD+F10
+program[ntcp]		= $NETPROBE_BIN hosttcp tcp $NT_IP $NT_PORT
+bind[ntcp]		= MOD+F11
+program[emnt]		= $NETPROBE_BIN eph mounts
+bind[emnt]		= MOD+F12
 EOF
 
 unset LD_PRELOAD
@@ -149,10 +260,10 @@ sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman \
     "$SWM_WL" -f "$WORKDIR/swm.conf" > "$LOG" 2>&1 &
 
 _i=0
-while [ $_i -lt 100 ]; do
+while [ $_i -lt 150 ]; do
 	WM_PID=$(pgrep -f "swm-wl -f $WORKDIR/swm.conf" | head -1)
-	grep -q 'session test: launched' "$LOG" 2>/dev/null && \
-	    [ -n "$WM_PID" ] && break
+	[ -n "$WM_PID" ] && \
+	    [ "$(grep -c ': launched' "$LOG" 2>/dev/null)" -ge 6 ] && break
 	sleep 0.1
 	_i=$((_i + 1))
 done
@@ -438,6 +549,149 @@ if grep -q 'headless output resized to 2560x1600' "$LOG"; then
 else
 	grep 'headless output' "$LOG" | head -3 | sed 's/^/    /'
 	fail "session output never took the compositor's screen size"
+fi
+
+# ── Test 7b: session shape truth — network, storage, caps ──────────────────
+#
+# Every doc claim about session shapes gets a marker: probes run
+# INSIDE each session (spawned through its own daemon via the
+# workspace's session routing) and print greppable verdicts into the
+# compositor log.
+
+echo ""
+echo "--- test 7b: session shape truth ---"
+
+# Poll the log for a marker; spawns land asynchronously.
+wait_marker() {
+	_re="$1"
+	_name="$2"
+	_j=0
+	while [ $_j -lt 100 ]; do
+		if grep -q "$_re" "$LOG" 2>/dev/null; then
+			pass "$_name"
+			return 0
+		fi
+		sleep 0.1
+		_j=$((_j + 1))
+	done
+	fail "$_name (no '$_re' in log)"
+	return 1
+}
+
+# net=host: name resolution and TCP work from inside the session.
+if [ "$NET_GATE" = 1 ]; then
+	key F10 alt
+	wait_marker "NETPROBE hostnet DNS-OK$" "host net: DNS resolves in-session"
+	key F11 alt
+	wait_marker "NETPROBE hosttcp TCP-OK$" "host net: TCP connects in-session"
+else
+	echo "  SKIP: $NETPROBE_TARGET unreachable from host; host-net asserts skipped"
+fi
+
+# Ephemerality by construction: /tmp is a tmpfs.
+key F12 alt
+wait_marker "NETPROBE eph MOUNT: tmpfs /tmp tmpfs" "ephemeral: /tmp is tmpfs"
+
+# vault: no network at all, but its bind persists.
+key 6 alt
+key F1 alt
+wait_marker "NETPROBE vault DNS-FAIL$" "vault: DNS dead (net none)"
+key F2 alt
+wait_marker "NETPROBE vaulttcp TCP-FAIL$" "vault: TCP dead (net none)"
+key F3 alt
+wait_marker "VAULT-WRITE-OK$" "vault: rw bind writable"
+key F4 alt
+wait_marker "VAULT-READ-OK$" "vault: bind persists across spawns"
+if [ -s "$WORKDIR/vaultdata/canary" ]; then
+	pass "vault: canary visible on host side"
+else
+	fail "vault: canary missing on host side"
+fi
+
+# loopback: lo round-trips, external is dead.
+key 7 alt
+key F5 alt
+wait_marker "NETPROBE lo SELF-OK$" "loopback: lo round-trip works"
+key F6 alt
+wait_marker "NETPROBE lotcp TCP-FAIL$" "loopback: external TCP dead"
+
+# shared storage: ro readable-not-writable, rw crosses sessions.
+key 8 alt
+key F7 alt
+wait_marker "SHA-RW-OK$" "shared rw: session A writes"
+key F8 alt
+wait_marker "SHA-RO-READ-OK$" "shared ro: readable"
+wait_marker "SHA-RO-WRITE-DENIED$" "shared ro: write denied"
+if grep -q "SHA-RO-WRITE-ALLOWED$" "$LOG"; then
+	fail "shared ro: write went through"
+fi
+key 9 alt
+key F9 alt
+wait_marker "SHB-SEES-A$" "shared rw: session B sees A's write"
+
+# agent caps: cgroup files carry the configured limits.
+_pm=$(sudo -n cat /sys/fs/cgroup/scrotwm/agentc/pids.max 2>/dev/null)
+if [ "$_pm" = "64" ]; then
+	pass "agent caps: pids.max = 64"
+else
+	fail "agent caps: pids.max is '$_pm', want 64"
+fi
+_mm=$(sudo -n cat /sys/fs/cgroup/scrotwm/agentc/memory.max 2>/dev/null)
+if [ "$_mm" = "268435456" ]; then
+	pass "agent caps: memory.max = 256M"
+else
+	fail "agent caps: memory.max is '$_mm', want 268435456"
+fi
+
+# ── Test 7c: ubuntu root flavor smoke (gated) ───────────────────────────────
+#
+# Same-install across distros: an app from an ubuntu tree runs under
+# the session machinery on the host kernel, displaying on this
+# compositor.  test_launch_app builds the namespace jail directly —
+# scrotwmd itself cannot run inside a foreign root yet (it needs its
+# wlroots library closure).
+
+if [ "$UBU_GATE" = 1 ]; then
+	echo ""
+	echo "--- test 7c: ubuntu root smoke ---"
+	LAUNCH_APP="$(dirname "$TEST_CLIENT")/test_launch_app"
+	if [ ! -x "$LAUNCH_APP" ]; then
+		echo "  SKIP: test_launch_app not built"
+	else
+		# Empty workspace, then pixels: bus-surface log lines do
+		# not exist for direct clients, so mapping is proven by
+		# the region no longer being black.
+		key 4 alt
+		sudo -n env XDG_RUNTIME_DIR="$WORKDIR" \
+		    WAYLAND_DISPLAY="$WL_SOCKET" \
+		    "$LAUNCH_APP" --rootfs "$UBU_ROOT" /usr/bin/foot \
+		    > "$WORKDIR/ubu.log" 2>&1 &
+		UBU_PID=$!
+		_j=0
+		_ubu_ok=0
+		while [ $_j -lt 15 ]; do
+			capture_ppm
+			if ! "$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
+			    200 200 2300 1400 99 >/dev/null 2>&1; then
+				_ubu_ok=1
+				break
+			fi
+			sleep 1
+			_j=$((_j + 1))
+		done
+		if [ "$_ubu_ok" = 1 ]; then
+			pass "ubuntu root: foot renders via session machinery"
+		else
+			sed 's/^/    /' "$WORKDIR/ubu.log" | tail -6
+			fail "ubuntu root: foot never rendered"
+		fi
+	shot ct_05_ubuntu_foot
+		sudo -n kill "$UBU_PID" 2>/dev/null || true
+		wait "$UBU_PID" 2>/dev/null || true
+	fi
+else
+	echo ""
+	echo "  SKIP: no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)"
 fi
 
 # ── Test 8: shutdown ────────────────────────────────────────────────────────

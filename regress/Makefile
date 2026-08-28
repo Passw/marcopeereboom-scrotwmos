@@ -82,6 +82,10 @@ $(B)/test_ns_security: test_ns_security.c $(LIBSESSION) | $(B)
 $(B)/ns_verifier: ns_verifier.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
 
+# Network truth probe — static so it runs on any distro root.
+$(B)/netprobe: netprobe.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprobe.c
+
 $(B)/test_launch_app: test_launch_app.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession
 
@@ -236,7 +240,7 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
 	@sh test_container_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
@@ -255,7 +259,7 @@ check-ns: $(NS_TESTS)
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
 		$(E2E_TESTS) $(NS_TESTS) \
-		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/*.tmp \
+		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/ppm_region \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
