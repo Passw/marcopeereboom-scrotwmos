@@ -15,20 +15,26 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 #
-# mkrootfs.sh -- create a minimal Void Linux rootfs for session isolation.
+# mkrootfs.sh -- create a rootfs for session isolation.
 #
-# Creates a rootfs with base-container plus optional extra packages.
-# The rootfs is usable with session_launch(cfg->rootfs = "<target>").
+# Roots have flavors; flavors mean distros.  One rootfs serves any
+# number of sessions and both isolation tiers (containers bind it,
+# the VM tier builds a disk from it).  The rootfs is usable with
+# session_launch(cfg->rootfs = "<target>").
 #
-# Requires root.  Uses the host's xbps repositories.
+# Requires root.
 #
 # Usage:
-#     sudo ./mkrootfs.sh <target_dir> [extra_packages...]
+#     sudo ./mkrootfs.sh [-f void|ubuntu|fedora] <target_dir> [extra_packages...]
 #
 # Examples:
 #     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/base
 #     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/browser firefox mesa-dri
-#     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/terminal foot
+#     sudo ./mkrootfs.sh -f ubuntu ~/scrotwmos-root-ubuntu foot
+#
+# Environment (ubuntu flavor):
+#     UBUNTU_RELEASE  release name (default: noble)
+#     UBUNTU_MIRROR   archive mirror (default: http://archive.ubuntu.com/ubuntu)
 #
 
 set -e
@@ -42,11 +48,20 @@ die() {
 }
 
 usage() {
-	echo "usage: mkrootfs.sh <target_dir> [extra_packages...]" >&2
+	echo "usage: mkrootfs.sh [-f void|ubuntu|fedora] <target_dir> [extra_packages...]" >&2
 	exit 1
 }
 
 # --- arguments -------------------------------------------------------------
+
+FLAVOR=void
+while getopts f: ch; do
+	case "$ch" in
+	f)	FLAVOR="$OPTARG" ;;
+	*)	usage ;;
+	esac
+done
+shift $((OPTIND - 1))
 
 [ $# -lt 1 ] && usage
 
@@ -55,25 +70,17 @@ shift
 EXTRA_PKGS="$*"
 
 [ "$(id -u)" -ne 0 ] && die "must be root"
-command -v xbps-install >/dev/null 2>&1 || die "xbps-install not found"
+
+case "$FLAVOR" in
+void|ubuntu|fedora) ;;
+*)	die "unknown flavor: $FLAVOR (void|ubuntu|fedora)" ;;
+esac
 
 # Reject system directories.
 case "$TARGET" in
 /|/usr|/etc|/var|/home|/root|/boot|/dev|/proc|/sys|/run|/tmp)
 	die "refusing to use '$TARGET' as rootfs (system directory)" ;;
 esac
-
-# --- detect host repositories ----------------------------------------------
-#
-# A fresh rootfs has no repo config.  Detect the host's repos and pass
-# them via -R so xbps can find packages (including nonfree).  Updates on
-# existing rootfs use the target's own repo config.
-#
-HOST_REPOS=""
-for url in $(xbps-query -L 2>/dev/null | awk '{print $2}'); do
-	[ -n "$url" ] && HOST_REPOS="$HOST_REPOS -R $url"
-done
-[ -z "$HOST_REPOS" ] && die "cannot detect xbps repositories (xbps-query -L)"
 
 # --- UID/GID range for session workspaces ----------------------------------
 #
@@ -87,8 +94,8 @@ GID_BASE=65000
 
 # --- partial failure cleanup -----------------------------------------------
 #
-# On a fresh install, if xbps-install fails partway (network, disk, ^C),
-# remove the partial rootfs so the next run starts clean.
+# On a fresh install, if the bootstrap fails partway (network, disk,
+# ^C), remove the partial rootfs so the next run starts clean.
 #
 FRESH=0
 cleanup() {
@@ -99,32 +106,126 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- install base system ---------------------------------------------------
+# --- flavor backends -------------------------------------------------------
+#
+# Each backend provides: <flavor>_check (host tools), <flavor>_fresh
+# (bootstrap a new tree), <flavor>_update (update an existing tree),
+# <flavor>_extra (install $EXTRA_PKGS), and CACHE_DIR (purged at the
+# end).  Everything after the backend runs is distro-agnostic.
+#
 
-if [ -d "$TARGET/usr/bin" ]; then
-	echo "mkrootfs: $TARGET already exists, updating"
-	# shellcheck disable=SC2086
-	xbps-install -Syu $HOST_REPOS -r "$TARGET" -y
-else
-	echo "mkrootfs: creating rootfs at $TARGET"
-	FRESH=1
-	mkdir -p "$TARGET"
+void_check() {
+	command -v xbps-install >/dev/null 2>&1 || die "xbps-install not found"
 
+	# A fresh rootfs has no repo config.  Detect the host's repos
+	# and pass them via -R so xbps can find packages (including
+	# nonfree).  Updates on existing rootfs also get -R so behavior
+	# does not depend on the target's stale config.
+	HOST_REPOS=""
+	for url in $(xbps-query -L 2>/dev/null | awk '{print $2}'); do
+		if [ -n "$url" ]; then
+			HOST_REPOS="$HOST_REPOS -R $url"
+		fi
+	done
+	if [ -z "$HOST_REPOS" ]; then
+		die "cannot detect xbps repositories (xbps-query -L)"
+	fi
+}
+
+void_fresh() {
 	# Copy host xbps signing keys so the target can verify packages.
 	if ls /var/db/xbps/keys/*.plist >/dev/null 2>&1; then
 		mkdir -p "$TARGET/var/db/xbps/keys"
 		cp /var/db/xbps/keys/*.plist "$TARGET/var/db/xbps/keys/"
 	fi
-
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y base-container
-	FRESH=0
-fi
+}
 
-if [ -n "$EXTRA_PKGS" ]; then
-	echo "mkrootfs: installing extra packages: $EXTRA_PKGS"
+void_update() {
+	# shellcheck disable=SC2086
+	xbps-install -Syu $HOST_REPOS -r "$TARGET" -y
+}
+
+void_extra() {
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y $EXTRA_PKGS
+}
+
+ubuntu_check() {
+	if ! command -v debootstrap >/dev/null 2>&1; then
+		die "debootstrap not found (xbps-install debootstrap)"
+	fi
+	UBUNTU_RELEASE="${UBUNTU_RELEASE:-noble}"
+	# x86 lives on archive.ubuntu.com; every other arch on ports.
+	case "$(uname -m)" in
+	x86_64|i686)
+		_def_mirror="http://archive.ubuntu.com/ubuntu" ;;
+	*)
+		_def_mirror="http://ports.ubuntu.com/ubuntu-ports" ;;
+	esac
+	UBUNTU_MIRROR="${UBUNTU_MIRROR:-$_def_mirror}"
+}
+
+ubuntu_fresh() {
+	_inc=""
+	if [ -n "$EXTRA_PKGS" ]; then
+		_inc="--include=$(echo "$EXTRA_PKGS" | tr ' ' ',')"
+	fi
+	# main,universe: most desktop packages (foot included) live in
+	# universe.  Void ships no ubuntu-archive-keyring, so
+	# debootstrap warns that it cannot verify the Release
+	# signature.
+	# shellcheck disable=SC2086
+	debootstrap --variant=minbase --components=main,universe \
+	    $_inc "$UBUNTU_RELEASE" "$TARGET" "$UBUNTU_MIRROR"
+}
+
+ubuntu_update() {
+	chroot "$TARGET" apt-get update
+	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
+	    apt-get -y upgrade
+}
+
+ubuntu_extra() {
+	chroot "$TARGET" apt-get update
+	# shellcheck disable=SC2086
+	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
+	    apt-get -y install $EXTRA_PKGS
+}
+
+fedora_check() {
+	die "fedora flavor not implemented (no dnf in Void repos; rinse is the candidate)"
+}
+
+case "$FLAVOR" in
+void)	CACHE_DIR="var/cache/xbps" ;;
+ubuntu)	CACHE_DIR="var/cache/apt" ;;
+fedora)	CACHE_DIR="var/cache/dnf" ;;
+esac
+
+"${FLAVOR}_check"
+
+# --- install base system ---------------------------------------------------
+
+if [ -d "$TARGET/usr/bin" ]; then
+	echo "mkrootfs: $TARGET already exists, updating ($FLAVOR)"
+	"${FLAVOR}_update"
+	if [ -n "$EXTRA_PKGS" ]; then
+		echo "mkrootfs: installing extra packages: $EXTRA_PKGS"
+		"${FLAVOR}_extra"
+	fi
+else
+	echo "mkrootfs: creating $FLAVOR rootfs at $TARGET"
+	FRESH=1
+	mkdir -p "$TARGET"
+	"${FLAVOR}_fresh"
+	FRESH=0
+	if [ "$FLAVOR" != "ubuntu" ] && [ -n "$EXTRA_PKGS" ]; then
+		# ubuntu installs extras via --include during bootstrap.
+		echo "mkrootfs: installing extra packages: $EXTRA_PKGS"
+		"${FLAVOR}_extra"
+	fi
 fi
 
 # --- minimal identity files ------------------------------------------------
@@ -221,11 +322,41 @@ echo "scrotwmos" > "$TARGET/etc/hostname"
 
 # --- cleanup ---------------------------------------------------------------
 
-# Remove xbps cache to save space.
-rm -rf "$TARGET/var/cache/xbps"
+# Remove the package cache to save space.
+rm -rf "${TARGET:?}/${CACHE_DIR}"
+
+# --- verify ----------------------------------------------------------------
+#
+# File-based, distro-agnostic.  Hard failures are the invisible gaps
+# that surface as "the network is broken" or NSS hangs at app start;
+# warnings are quality-of-life for desktop flavors.
+#
+
+VERIFY_FAILED=0
+vfail() {
+	echo "mkrootfs: VERIFY FAIL: $*" >&2
+	VERIFY_FAILED=1
+}
+vwarn() {
+	echo "mkrootfs: verify warn: $*" >&2
+}
+
+[ -f "$TARGET/etc/resolv.conf" ] || \
+    vfail "no /etc/resolv.conf (DNS dead in sessions)"
+[ -f "$TARGET/etc/nsswitch.conf" ] || vfail "no /etc/nsswitch.conf"
+grep -q '^ws0:' "$TARGET/etc/passwd" 2>/dev/null || \
+    vfail "workspace uid pool missing from /etc/passwd"
+[ -e "$TARGET/bin/sh" ] || [ -e "$TARGET/usr/bin/sh" ] || \
+    vfail "no /bin/sh in rootfs"
+[ -d "$TARGET/etc/ssl/certs" ] || \
+    vwarn "no CA certificates (TLS will fail; install ca-certificates)"
+[ -d "$TARGET/usr/share/fonts" ] || [ -d "$TARGET/usr/share/fontconfig" ] || \
+    vwarn "no fonts (GUI apps render tofu; install a font package)"
+
+[ "$VERIFY_FAILED" -eq 0 ] || die "verification failed"
 
 SIZE=$(du -sh "$TARGET" | cut -f1)
-echo "mkrootfs: done -- $TARGET ($SIZE)"
+echo "mkrootfs: done -- $FLAVOR rootfs $TARGET ($SIZE)"
 echo ""
 echo "  Test with:"
 echo "    sudo ./build/regress/test_launch_app /usr/bin/foot"
