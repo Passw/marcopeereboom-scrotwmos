@@ -1350,6 +1350,22 @@ bus_session_get_isolated(void)
 	return (NULL);
 }
 
+/*
+ * Bus session by session name, or NULL when no daemon runs under
+ * that name.  Bus sessions are created from swm_session entries at
+ * launch, so the names match by construction.
+ */
+struct bus_session *
+bus_session_for_name(const char *name)
+{
+	struct bus_session	*bs;
+
+	wl_list_for_each(bs, &bus_sessions, link)
+		if (strcmp(bs->name, name) == 0)
+			return (bs);
+	return (NULL);
+}
+
 int
 bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 {
@@ -1555,6 +1571,11 @@ session_bus_launch(struct swm_session *ss)
 	bs->cfg.daemon_path = ss->daemon_path;
 	bs->cfg.net = ss->net;
 	bs->cfg.gpu = ss->gpu;
+	bs->cfg.cg_mem_max = ss->cg_mem_max;
+	bs->cfg.cg_mem_high = ss->cg_mem_high;
+	bs->cfg.cg_swap_max = ss->cg_swap_max;
+	bs->cfg.cg_pids_max = ss->cg_pids_max;
+	bs->cfg.cg_cpu_weight = ss->cg_cpu_weight;
 
 	/*
 	 * Copy mounts, translating the flag constants.  SWM_MOUNT_*
@@ -1617,7 +1638,12 @@ session_bus_launch(struct swm_session *ss)
 		goto fail;
 	}
 
-	wl_list_insert(&bus_sessions, &bs->link);
+	/*
+	 * Append: iteration order is launch (config) order, so the
+	 * first *configured* session is the default spawn target for
+	 * workspaces without a session assignment.
+	 */
+	wl_list_insert(bus_sessions.prev, &bs->link);
 	session_count++;
 
 	/*

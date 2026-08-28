@@ -356,6 +356,12 @@ struct swm_session {
 	int			 nmounts;
 	char			*envp[SWM_SESSION_ENV_MAX];
 	int			 nenvp;
+	/* Cgroup v2 resource caps; 0 = controller default (no limit). */
+	uint64_t		 cg_mem_max;	/* memory.max bytes */
+	uint64_t		 cg_mem_high;	/* memory.high bytes */
+	uint64_t		 cg_swap_max;	/* memory.swap.max bytes */
+	uint32_t		 cg_pids_max;	/* pids.max count */
+	uint32_t		 cg_cpu_weight;	/* cpu.weight 1-10000 */
 	TAILQ_ENTRY(swm_session) entry;
 };
 TAILQ_HEAD(swm_session_list, swm_session);
@@ -371,7 +377,12 @@ enum {
 	SWM_S_SESSION_DAEMON,
 	SWM_S_SESSION_ENV,
 	SWM_S_SESSION_GPU,
-	SWM_S_SESSION_MOUNT
+	SWM_S_SESSION_MOUNT,
+	SWM_S_SESSION_MEM_MAX,
+	SWM_S_SESSION_MEM_HIGH,
+	SWM_S_SESSION_SWAP_MAX,
+	SWM_S_SESSION_PIDS_MAX,
+	SWM_S_SESSION_CPU_WEIGHT
 };
 
 /* --- Spawn --------------------------------------------------------------- */

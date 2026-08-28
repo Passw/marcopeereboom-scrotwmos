@@ -34,7 +34,9 @@
 #include <linux/filter.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
+#include <net/if.h>
 #include <sched.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -70,6 +72,7 @@ session_exit_str(int code)
 	case SESSION_EXIT_REAPER:	return ("reaper fork failed");
 	case SESSION_EXIT_CGROUP:	return ("cgroup setup failed");
 	case SESSION_EXIT_SECCOMP:	return ("seccomp install failed");
+	case SESSION_EXIT_NET:		return ("loopback bring-up failed");
 	case SESSION_EXIT_EXEC:		return ("execve failed");
 	default:			return (NULL);
 	}
@@ -240,6 +243,34 @@ setup_dev(void)
 	if (symlink("/proc/self/fd/2", "/dev/stderr") != 0)
 		return (-1);
 
+	return (0);
+}
+
+/*
+ * Raise lo in a fresh netns.  Needs CAP_NET_ADMIN in the netns;
+ * called right after unshare, before any privilege drop.
+ */
+static int
+setup_loopback(void)
+{
+	struct ifreq	ifr;
+	int		fd;
+
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd == -1)
+		return (-1);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, "lo", sizeof(ifr.ifr_name));
+	if (ioctl(fd, SIOCGIFFLAGS, &ifr) == -1) {
+		(void)close(fd);
+		return (-1);
+	}
+	ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+	if (ioctl(fd, SIOCSIFFLAGS, &ifr) == -1) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
 	return (0);
 }
 
@@ -1676,6 +1707,13 @@ child_setup(const struct session_config *cfg, int sync_fd)
 
 	if (unshare(clone_flags) != 0)
 		_exit(SESSION_EXIT_UNSHARE);
+
+	/*
+	 * A fresh netns has lo DOWN; loopback mode is only loopback
+	 * if someone raises it.  Done here while still privileged.
+	 */
+	if (cfg->net == SESSION_NET_LOOPBACK && setup_loopback() != 0)
+		_exit(SESSION_EXIT_NET);
 
 	/*
 	 * Block relay-forwarded signals before forking so the

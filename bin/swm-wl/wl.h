@@ -354,6 +354,7 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t delta_discrete);
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
 struct bus_session *bus_session_get_isolated(void);
+struct bus_session *bus_session_for_name(const char *name);
 int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */

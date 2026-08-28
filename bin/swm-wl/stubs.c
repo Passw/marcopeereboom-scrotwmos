@@ -27,6 +27,7 @@
 #include "wl.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <paths.h>
 #include <xkbcommon/xkbcommon.h>
@@ -835,6 +836,47 @@ setconfcolorlist(uint8_t asop, const char *selector, const char *value,
 /* --- Session config ------------------------------------------------------ */
 
 /*
+ * Parse a size value: plain bytes or with a binary K/M/G suffix.
+ * Returns 0 on success, -1 on malformed input or overflow.
+ */
+static int
+parse_size(const char *s, uint64_t *out)
+{
+	char		*end;
+	uint64_t	 v, mult;
+
+	errno = 0;
+	v = strtoull(s, &end, 10);
+	if (errno != 0 || end == s)
+		return (-1);
+	mult = 1;
+	switch (*end) {
+	case '\0':
+		break;
+	case 'k': case 'K':
+		mult = 1024ULL;
+		end++;
+		break;
+	case 'm': case 'M':
+		mult = 1024ULL * 1024;
+		end++;
+		break;
+	case 'g': case 'G':
+		mult = 1024ULL * 1024 * 1024;
+		end++;
+		break;
+	default:
+		return (-1);
+	}
+	if (*end != '\0')
+		return (-1);
+	if (v != 0 && v > UINT64_MAX / mult)
+		return (-1);
+	*out = v * mult;
+	return (0);
+}
+
+/*
  * Parse a session mount specification: "src dst rw" or "src dst ro".
  * Returns 0 on success, 1 on error.
  */
@@ -1034,6 +1076,66 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			if (parse_session_mount(ss, value, emsg))
 				return (1);
 			break;
+		case SWM_S_SESSION_MEM_MAX:
+			if (parse_size(value, &ss->cg_mem_max)) {
+				ALLOCSTR(emsg,
+				    "invalid size: %s (bytes or K/M/G)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_MEM_HIGH:
+			if (parse_size(value, &ss->cg_mem_high)) {
+				ALLOCSTR(emsg,
+				    "invalid size: %s (bytes or K/M/G)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_SWAP_MAX:
+			if (parse_size(value, &ss->cg_swap_max)) {
+				ALLOCSTR(emsg,
+				    "invalid size: %s (bytes or K/M/G)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_PIDS_MAX: {
+			char		*end;
+			unsigned long	 v;
+
+			errno = 0;
+			v = strtoul(value, &end, 10);
+			if (errno != 0 || end == value || *end != '\0' ||
+			    v == 0 || v > UINT32_MAX) {
+				ALLOCSTR(emsg, "invalid pids limit: %s",
+				    value);
+				return (1);
+			}
+			ss->cg_pids_max = (uint32_t)v;
+			break;
+		}
+		case SWM_S_SESSION_CPU_WEIGHT: {
+			char		*end;
+			unsigned long	 v;
+
+			/*
+			 * cgroup v2 cpu.weight range; the authoritative
+			 * check re-runs in session_config_validate at
+			 * launch.
+			 */
+			errno = 0;
+			v = strtoul(value, &end, 10);
+			if (errno != 0 || end == value || *end != '\0' ||
+			    v < 1 || v > 10000) {
+				ALLOCSTR(emsg,
+				    "invalid cpu weight: %s (1-10000)",
+				    value);
+				return (1);
+			}
+			ss->cg_cpu_weight = (uint32_t)v;
+			break;
+		}
 		default:
 			ALLOCSTR(emsg, "unknown session field");
 			return (1);

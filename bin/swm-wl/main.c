@@ -3332,11 +3332,31 @@ action_spawn_custom(const char *name)
 	    name, sp->argv[0]);
 
 	/*
-	 * If a bus session exists, route the spawn through it.
-	 * The session daemon is the Wayland server for session
-	 * apps — direct host-side fork+exec would bypass it.
+	 * Route the spawn through the focused workspace's session
+	 * daemon — the daemon is the Wayland server for session
+	 * apps; a host-side fork+exec would bypass it.  A workspace
+	 * with no session assignment keeps the single-session
+	 * behavior: the first active daemon.  A workspace assigned
+	 * to an isolated session whose daemon is gone fails closed —
+	 * never fall back to the host for an isolated workspace.
 	 */
-	bs = bus_session_get_isolated();
+	if (wscr.base.r != NULL && wscr.base.r->ws != NULL &&
+	    wscr.base.r->ws->session != NULL) {
+		struct swm_session	*cs = wscr.base.r->ws->session;
+
+		if (cs->isolation == SWM_SESSION_NONE) {
+			bs = NULL;
+		} else {
+			bs = bus_session_for_name(cs->name);
+			if (bs == NULL) {
+				warnx("spawn_custom: session %s has no "
+				    "daemon; refusing host-side spawn",
+				    cs->name);
+				return;
+			}
+		}
+	} else
+		bs = bus_session_get_isolated();
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
 		int	len, off;
