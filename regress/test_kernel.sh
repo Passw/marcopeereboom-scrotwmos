@@ -77,6 +77,61 @@ else
 	pass "flavor missing from index refused"
 fi
 
+# ── bus wire over virtio-console ────────────────────────────────────
+#
+# The guest agent (in the initramfs) serves the bus on /dev/hvc0;
+# the host end is libbus verbatim against qemu's chardev socket.
+
+WIRETEST="$ROOT/build/regress/vm_wire_test"
+if [ ! -x "$WIRETEST" ]; then
+	echo "  SKIP: vm_wire_test not built (make check-kernel builds it)"
+else
+	QPID=""
+	timeout 240 qemu-system-aarch64 -M virt -cpu max -m 512 \
+	    -nographic -no-reboot -kernel "$OUT/$BLOB" \
+	    -device virtio-serial-pci \
+	    -chardev socket,id=c0,path="$WORK/wire.sock",server=on,wait=off \
+	    -device virtconsole,chardev=c0 \
+	    > "$WORK/wire-serial.log" 2>&1 &
+	QPID=$!
+
+	# Wait for the agent to reach raw mode; bytes sent to the
+	# cooked tty before that would be echoed and mangled.
+	_i=0
+	while [ $_i -lt 300 ]; do
+		[ -S "$WORK/wire.sock" ] && \
+		    grep -q 'guest-std wire ready' "$WORK/wire-serial.log" \
+		    2>/dev/null && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if [ -S "$WORK/wire.sock" ] && \
+	    timeout 120 "$WIRETEST" "$WORK/wire.sock" \
+	    > "$WORK/wire.out" 2>&1; then
+		pass "wire: handshake + PONG over virtio-console"
+	else
+		sed 's/^/    /' "$WORK/wire.out" 2>/dev/null
+		tail -5 "$WORK/wire-serial.log" | sed 's/^/    /'
+		fail "wire echo failed"
+	fi
+
+	_i=0
+	while [ $_i -lt 50 ]; do
+		grep -q 'guest-std wire ok' "$WORK/wire-serial.log" && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if grep -q 'guest-std wire ok' "$WORK/wire-serial.log"; then
+		pass "wire: guest reports handshake on serial"
+	else
+		fail "guest never reported wire ok"
+	fi
+
+	kill "$QPID" 2>/dev/null
+	wait "$QPID" 2>/dev/null
+fi
+
 echo ""
 echo "--- $PASS/$TOTAL passed ---"
 [ "$FAIL" -gt 0 ] && exit 1

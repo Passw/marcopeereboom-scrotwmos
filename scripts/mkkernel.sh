@@ -84,7 +84,7 @@ fi
 
 # --- smoke initramfs -------------------------------------------------------
 
-cc -static -Wall -Wextra -Werror -o "$OUT/init" "$KDIR/init.c"
+cc -static -Wall -Wextra -Werror -I"$ROOT" -o "$OUT/init" "$KDIR/init.c" "$ROOT/lib/libbus/bus_msg.c"
 cat > "$OUT/initramfs.list" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1

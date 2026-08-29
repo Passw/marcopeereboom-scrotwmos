@@ -102,6 +102,10 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c $(LIBBUS) | $(B)
 fuzz: $(B)/fuzz_bus_msg
 	$(B)/fuzz_bus_msg -max_total_time=60
 
+# Host end of the kernel wire echo (bus over virtio-console).
+$(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vm_wire_test.c -L$(BUILDDIR)/lib/libbus -lbus
+
 $(B)/test_e2e: test_e2e.c $(LIBBUS) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus
 

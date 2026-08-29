@@ -56,7 +56,8 @@ check-ns: libsession
 kernel:
 	sh scripts/mkkernel.sh
 
-check-kernel:
+check-kernel: libbus
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/vm_wire_test
 	cd regress && sh test_kernel.sh
 
 regress: swm-x11
