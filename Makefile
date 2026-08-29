@@ -60,7 +60,7 @@ vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 check-kernel: libbus
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/vm_wire_test
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
 
 regress: swm-x11

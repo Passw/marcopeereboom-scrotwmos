@@ -19,11 +19,13 @@
 
 #include <linux/kvm.h>
 
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
 
 #define VMM_RAM_SIZE	(512ULL << 20)
+#define VMM_MMIO_DATA_MAX	sizeof(((struct kvm_run *)0)->mmio.data)
 
 struct vm {
 	int		 kvm_fd;
@@ -33,12 +35,34 @@ struct vm {
 	size_t		 run_size;
 	uint8_t		*ram;		/* guest physical 0.. */
 	size_t		 ram_size;
+	pthread_t	 vcpu_thread;	/* the thread inside KVM_RUN */
 };
 
-extern volatile sig_atomic_t vmm_deadline;
+extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
+
+/*
+ * A device model ends the guest from any thread: why, then a kick
+ * that makes KVM_RUN return.  vm_run() reports the why as its result.
+ */
+#define VMM_HALT_PEER		1	/* the bus peer hung up: clean */
+#define VMM_HALT_HOSTILE	2	/* the guest lied to a device */
+extern int vmm_halt;
+void	vm_halt(struct vm *vm, int why);
+
+/*
+ * virtio-mmio console window and its interrupt line.  x86 learns of
+ * it from the kernel command line; arm64 will get a device tree node.
+ * The window sits above guest RAM, so no memslot backs it and every
+ * access exits to us.
+ */
+#define VCON_MMIO_BASE	0xd0000000ULL
+#define VCON_MMIO_SIZE	0x1000ULL
+#define VCON_IRQ	5
+#define VCON_QUEUE_MAX	64
 
 /* kvm.c — arch-independent KVM plumbing. */
 int	vm_create(struct vm *vm, size_t ram_size);
+/* Returns 0 = stopped clean, VMM_HALT_HOSTILE, or -1 = VMM failure. */
 int	vm_run(struct vm *vm);
 
 /* arch backend. */
@@ -47,5 +71,12 @@ int	arch_load_kernel(struct vm *vm, const char *path, const char *cmdline);
 int	arch_vcpu_init(struct vm *vm);
 /* Returns 0 = handled, 1 = clean guest exit, -1 = fatal. */
 int	arch_handle_exit(struct vm *vm);
+
+/* virtio_console.c — the bus wire, a unix socket on the host side. */
+int	vcon_start(struct vm *vm, const char *path);
+void	vcon_stop(void);
+/* Returns 1 = ours (data filled or consumed), 0 = not our window. */
+int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
+	    int is_write);
 
 #endif

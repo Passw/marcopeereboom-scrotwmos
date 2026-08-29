@@ -44,13 +44,23 @@ ISOLATION_TESTS = $(B)/test_isolation
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
 E2E_TESTS = $(B)/test_e2e
 
+# The virtio-mmio console device model, driven like the Linux driver.
+# No KVM, so it runs on every arch, including the ones with no VMM.
+VMM_TESTS = $(B)/test_vcon
+
+# The halt reaching a guest that never exits: /dev/kvm and the x86_64
+# backend, so only check-kernel builds it, and only there.
+ifeq ($(shell uname -m),x86_64)
+KVM_TESTS = $(B)/test_vmm_halt
+endif
+
 # Namespace tests require CAP_SYS_ADMIN to run; `check` builds them but
 # runs none.  ns_verifier links -static (needs a static libc), so only
 # check-ns builds it.
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK)
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS)
 
 $(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
@@ -72,6 +82,16 @@ $(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) | $(B)
 
 $(B)/test_shm_alloc: test_shm_alloc.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c
+
+$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/vmm.h ../vmm/virtio_mmio.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c
+
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/vmm.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c
+
+# What check-kernel needs beyond the libraries; empty where there is no backend.
+kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
 
 $(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/lib/libbus -lbus -L$(BUILDDIR)/lib/libsession -lsession
@@ -173,7 +193,7 @@ $(B)/ppm_region: ppm_region.c | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS)
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""
@@ -197,6 +217,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running isolation guard tests ==="
 	@$(B)/test_isolation
+	@echo ""
+	@echo "=== Running virtio console device tests ==="
+	@$(B)/test_vcon
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
@@ -262,7 +285,7 @@ check-ns: $(NS_TESTS)
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
-		$(E2E_TESTS) $(NS_TESTS) \
+		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/vm_wire_test \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/ppm_region \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
@@ -270,4 +293,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns fuzz clean
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns kvm-tests fuzz clean

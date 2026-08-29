@@ -22,13 +22,15 @@ CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -Wno-unused-parameter
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I..
+CFLAGS += -pthread
+LDFLAGS += -pthread
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
 
-SRCS = main.c kvm.c
+SRCS = main.c kvm.c virtio_console.c
 ifeq ($(ARCH),x86_64)
 SRCS += arch_x86_64.c
 endif

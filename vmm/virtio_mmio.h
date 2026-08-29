@@ -1,0 +1,102 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * virtio-mmio (spec 4.2.2) and split virtqueue (spec 2.7) constants,
+ * shared by the device model and the test that plays its driver.
+ * Only what we use.
+ */
+
+#ifndef _VIRTIO_MMIO_H_
+#define _VIRTIO_MMIO_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Register block, 32-bit accesses only. */
+#define R_MAGIC		0x000	/* "virt" */
+#define R_VERSION	0x004	/* 2 */
+#define R_DEVICE_ID	0x008	/* 3 = console */
+#define R_VENDOR_ID	0x00c
+#define R_DEV_FEAT	0x010
+#define R_DEV_FEAT_SEL	0x014
+#define R_DRV_FEAT	0x020
+#define R_DRV_FEAT_SEL	0x024
+#define R_QUEUE_SEL	0x030
+#define R_QUEUE_NUM_MAX	0x034
+#define R_QUEUE_NUM	0x038
+#define R_QUEUE_READY	0x044
+#define R_QUEUE_NOTIFY	0x050
+#define R_INT_STATUS	0x060
+#define R_INT_ACK	0x064
+#define R_STATUS	0x070
+#define R_QUEUE_DESC_LO	0x080
+#define R_QUEUE_DESC_HI	0x084
+#define R_QUEUE_DRV_LO	0x090
+#define R_QUEUE_DRV_HI	0x094
+#define R_QUEUE_DEV_LO	0x0a0
+#define R_QUEUE_DEV_HI	0x0a4
+#define R_CONFIG_GEN	0x0fc
+#define R_CONFIG	0x100	/* device config space starts here */
+
+#define VMMIO_MAGIC	0x74726976
+#define VMMIO_VERSION	2
+#define VMMIO_ID_CONSOLE	3
+
+#define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
+
+#define VIRTIO_S_ACKNOWLEDGE	1
+#define VIRTIO_S_DRIVER		2
+#define VIRTIO_S_DRIVER_OK	4
+#define VIRTIO_S_FEATURES_OK	8
+#define VIRTIO_S_NEEDS_RESET	0x40
+#define INT_VRING		0x1	/* used-buffer notification */
+#define AVAIL_F_NO_INTERRUPT	1	/* driver: skip the used irq */
+
+/* Split virtqueue descriptor (spec 2.7.5). */
+struct vring_desc {
+	uint64_t	addr;
+	uint32_t	len;
+	uint16_t	flags;
+	uint16_t	next;
+};
+#define DESC_F_NEXT	1
+#define DESC_F_WRITE	2
+
+/* Used ring element (spec 2.7.8). */
+struct vring_used_elem {
+	uint32_t	id;
+	uint32_t	len;
+};
+
+/*
+ * Split ring layout (spec 2.7.6, 2.7.8) as byte offsets from each
+ * ring's base, defined once so device and test agree to the byte.
+ * The *_SIZE forms include the trailing used_event / avail_event.
+ */
+#define VRING_DESC_SIZE(n)	((n) * sizeof(struct vring_desc))
+#define VRING_AVAIL_FLAGS	0
+#define VRING_AVAIL_IDX		2
+#define VRING_AVAIL_RING(i)	(4 + 2 * (uint64_t)(i))
+#define VRING_AVAIL_SIZE(n)	(6 + 2 * (uint64_t)(n))
+#define VRING_USED_IDX		2
+#define VRING_USED_ELEM(i)	(4 + 8 * (uint64_t)(i))
+#define VRING_USED_SIZE(n)	(6 + 8 * (uint64_t)(n))
+#define VRING_DESC_ALIGN	16
+#define VRING_AVAIL_ALIGN	2
+#define VRING_USED_ALIGN	4
+
+#endif

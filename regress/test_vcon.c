@@ -1,0 +1,1236 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_vcon — the virtio-mmio console device model, without KVM.
+ *
+ * The test plays the Linux driver: it lays split virtqueues out in
+ * "guest" RAM, drives the register block through vcon_mmio() with the
+ * same 32-bit accesses the driver makes, and talks to the host end
+ * over the unix socket.  Guest RAM sits between two PROT_NONE guard
+ * pages, so a device bug that reaches past it faults the test instead
+ * of passing quietly.  There is no vcpu: the interrupt line goes to
+ * fd -1 and vanishes, the interrupt decision is observed through the
+ * InterruptStatus register, and vm_halt() is a recorder.
+ *
+ * Every wait is bounded; the whole run sits under a watchdog, so a
+ * device that blocks fails instead of hanging make check.  Positive
+ * cases are the driver's real sequence.  Negative cases are the
+ * hostile guest: every one must halt the guest and nothing else.
+ */
+
+#include "vmm/vmm.h"
+#include "vmm/virtio_mmio.h"
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+#include <linux/sockios.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define RAM_SIZE	(1ULL << 20)
+#define QNUM		VCON_QUEUE_MAX
+#define RXBUF		4096		/* what the driver posts: a page */
+#define WAIT_MS		5000		/* io thread latency bound */
+#define WATCHDOG_S	120		/* the whole run, or it is a hang */
+#define BULK		(3 * RXBUF + 100)
+#define BIGTX		(300 * 1024)	/* two of these outgrow a socket */
+#define WRAP_CHAINS	65536		/* one trip around a uint16 index */
+
+/* Guest layout: one page of rings per queue, buffers above. */
+#define Q_DESC(q)	(0x10000ULL + (uint64_t)(q) * 0x1000)
+#define Q_AVAIL(q)	(Q_DESC(q) + 0x400)
+#define Q_USED(q)	(Q_DESC(q) + 0x800)
+#define RX_BUF(i)	(0x20000ULL + (uint64_t)(i) * RXBUF)
+#define TX_BUF		0x60000ULL	/* up to the top of RAM */
+
+#define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
+			    VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
+#define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
+
+static int	failures;
+static int	tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else {							\
+		fprintf(stderr, "  ok: %s\n", (name));			\
+	}								\
+} while (0)
+
+static struct vm	vm;
+static char		sockdir[] = "/tmp/swmvcon.XXXXXX";
+static char		sockpath[64];
+static uint16_t		avail_idx[VCON_QUEUE_MAX > 1 ? 2 : 2];
+static uint16_t		next_used;	/* rx used elements consumed */
+static uint16_t		next_post;	/* next rx buffer to post */
+static int		halts;		/* vm_halt() calls */
+
+/* The VMM core's side of vm_halt(), without KVM: record and count. */
+int	vmm_halt;
+
+void
+vm_halt(struct vm *v, int why)
+{
+	(void)v;
+	vmm_halt = why;
+	halts++;
+}
+
+/* --- harness -------------------------------------------------------------- */
+
+static void
+cleanup(void)
+{
+	(void)unlink(sockpath);
+	(void)rmdir(sockdir);
+}
+
+/* A guard-page hit or the watchdog: clean up, then die the normal way. */
+static void
+fatal_handler(int sig)
+{
+	cleanup();
+	(void)signal(sig, SIG_DFL);
+	(void)raise(sig);
+}
+
+/* --- register block, as the driver touches it --------------------------- */
+
+static uint32_t
+reg_read(uint64_t off)
+{
+	uint8_t		data[8];
+	uint32_t	v;
+
+	memset(data, 0, sizeof(data));
+	if (vcon_mmio(&vm, VCON_MMIO_BASE + off, 4, data, 0) != 1)
+		errx(1, "read 0x%llx: not our window", (unsigned long long)off);
+	memcpy(&v, data, sizeof(v));
+	return (v);
+}
+
+static void
+reg_write(uint64_t off, uint32_t v)
+{
+	uint8_t	data[8];
+
+	memset(data, 0, sizeof(data));
+	memcpy(data, &v, sizeof(v));
+	if (vcon_mmio(&vm, VCON_MMIO_BASE + off, 4, data, 1) != 1)
+		errx(1, "write 0x%llx: not our window", (unsigned long long)off);
+}
+
+/* --- guest memory, as the driver touches it ----------------------------- */
+
+static uint8_t *
+gpa(uint64_t addr)
+{
+	return (vm.ram + addr);
+}
+
+static void
+st16(uint64_t addr, uint16_t v)
+{
+	__atomic_store_n((uint16_t *)gpa(addr), v, __ATOMIC_RELEASE);
+}
+
+static uint16_t
+ld16(uint64_t addr)
+{
+	return (__atomic_load_n((uint16_t *)gpa(addr), __ATOMIC_ACQUIRE));
+}
+
+static uint32_t
+ld32(uint64_t addr)
+{
+	return (__atomic_load_n((uint32_t *)gpa(addr), __ATOMIC_ACQUIRE));
+}
+
+static void
+desc_set(int q, uint16_t i, uint64_t addr, uint32_t len, uint16_t flags,
+    uint16_t next)
+{
+	struct vring_desc	d;
+
+	d.addr = addr;
+	d.len = len;
+	d.flags = flags;
+	d.next = next;
+	memcpy(gpa(Q_DESC(q) + VRING_DESC_SIZE(i)), &d, sizeof(d));
+}
+
+static void
+avail_push(int q, uint16_t head)
+{
+	st16(Q_AVAIL(q) + VRING_AVAIL_RING(avail_idx[q] % QNUM), head);
+	avail_idx[q]++;
+	st16(Q_AVAIL(q) + VRING_AVAIL_IDX, avail_idx[q]);
+}
+
+static void
+avail_flags(int q, uint16_t flags)
+{
+	st16(Q_AVAIL(q) + VRING_AVAIL_FLAGS, flags);
+}
+
+static uint16_t
+used_idx(int q)
+{
+	return (ld16(Q_USED(q) + VRING_USED_IDX));
+}
+
+static void
+used_elem(int q, uint16_t i, uint32_t *id, uint32_t *len)
+{
+	*id = ld32(Q_USED(q) + VRING_USED_ELEM(i % QNUM) +
+	    offsetof(struct vring_used_elem, id));
+	*len = ld32(Q_USED(q) + VRING_USED_ELEM(i % QNUM) +
+	    offsetof(struct vring_used_elem, len));
+}
+
+/* The io thread is asynchronous; bound the wait, never the outcome. */
+static int
+wait_used(int q, uint16_t want)
+{
+	int	i;
+
+	for (i = 0; i < WAIT_MS; i++) {
+		if (used_idx(q) == want)
+			return (1);
+		(void)poll(NULL, 0, 1);
+	}
+	return (0);
+}
+
+static int
+wait_wedged(void)
+{
+	int	i;
+
+	for (i = 0; i < WAIT_MS; i++) {
+		if (WEDGED)
+			return (1);
+		(void)poll(NULL, 0, 1);
+	}
+	return (0);
+}
+
+static int
+wait_halt(int why)
+{
+	int	i;
+
+	for (i = 0; i < WAIT_MS; i++) {
+		if (vmm_halt == why)
+			return (1);
+		(void)poll(NULL, 0, 1);
+	}
+	return (0);
+}
+
+/* --- the driver's setup sequence ----------------------------------------- */
+
+static uint32_t
+queue_setup(int q, uint32_t num, uint64_t desc, uint64_t avail,
+    uint64_t used)
+{
+	reg_write(R_QUEUE_SEL, (uint32_t)q);
+	reg_write(R_QUEUE_NUM, num);
+	reg_write(R_QUEUE_DESC_LO, (uint32_t)desc);
+	reg_write(R_QUEUE_DESC_HI, (uint32_t)(desc >> 32));
+	reg_write(R_QUEUE_DRV_LO, (uint32_t)avail);
+	reg_write(R_QUEUE_DRV_HI, (uint32_t)(avail >> 32));
+	reg_write(R_QUEUE_DEV_LO, (uint32_t)used);
+	reg_write(R_QUEUE_DEV_HI, (uint32_t)(used >> 32));
+	reg_write(R_QUEUE_READY, 1);
+	return (reg_read(R_QUEUE_READY));
+}
+
+/* Reset, then negotiate: the driver accepts the given feature words. */
+static void
+negotiate(uint32_t feat_lo, uint32_t feat_hi)
+{
+	reg_write(R_STATUS, 0);
+	memset(gpa(Q_DESC(0)), 0, 2 * 0x1000);
+	avail_idx[0] = avail_idx[1] = 0;
+	next_used = next_post = 0;
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER);
+	reg_write(R_DRV_FEAT_SEL, 1);
+	reg_write(R_DRV_FEAT, feat_hi);
+	reg_write(R_DRV_FEAT_SEL, 0);
+	reg_write(R_DRV_FEAT, feat_lo);
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_FEATURES_OK);
+}
+
+/* The whole probe: both queues at the sane layout, DRIVER_OK. */
+static void
+driver_init(void)
+{
+	negotiate(0, VF_VERSION_1);
+	(void)queue_setup(0, QNUM, Q_DESC(0), Q_AVAIL(0), Q_USED(0));
+	(void)queue_setup(1, QNUM, Q_DESC(1), Q_AVAIL(1), Q_USED(1));
+	reg_write(R_STATUS, STATUS_LIVE);
+}
+
+/* --- the host peer ------------------------------------------------------- */
+
+static int
+peer_connect(void)
+{
+	struct sockaddr_un	sun;
+	struct timeval		tv = { WAIT_MS / 1000, 0 };
+	int			fd;
+
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd == -1)
+		err(1, "socket");
+	if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0)
+		err(1, "setsockopt");
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	memcpy(sun.sun_path, sockpath, strlen(sockpath) + 1);
+	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
+		err(1, "connect %s", sockpath);
+	return (fd);
+}
+
+static void
+peer_send(int fd, const void *buf, size_t n)
+{
+	const uint8_t	*p = buf;
+	ssize_t		 nw;
+
+	while (n > 0) {
+		nw = write(fd, p, n);
+		if (nw <= 0)
+			err(1, "peer write");
+		p += nw;
+		n -= (size_t)nw;
+	}
+}
+
+static int
+peer_recv(int fd, void *buf, size_t n)
+{
+	struct pollfd	 pfd;
+	uint8_t		*p = buf;
+	ssize_t		 nr;
+
+	while (n > 0) {
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, WAIT_MS) <= 0)
+			return (0);
+		nr = read(fd, p, n);
+		if (nr <= 0)
+			return (0);
+		p += nr;
+		n -= (size_t)nr;
+	}
+	return (1);
+}
+
+/* Has the device read everything the peer sent?  SIOCOUTQ says. */
+static int
+peer_drained(int fd)
+{
+	int	i, n;
+
+	for (i = 0; i < WAIT_MS; i++) {
+		if (ioctl(fd, SIOCOUTQ, &n) == 0 && n == 0)
+			return (1);
+		(void)poll(NULL, 0, 1);
+	}
+	return (0);
+}
+
+/* Post count rx buffers and kick, the way the driver refills in_vq. */
+static void
+rx_post(uint16_t count)
+{
+	uint16_t	i;
+
+	for (i = 0; i < count; i++) {
+		desc_set(0, next_post, RX_BUF(next_post), RXBUF, DESC_F_WRITE,
+		    0);
+		avail_push(0, next_post);
+		next_post = (uint16_t)((next_post + 1) % QNUM);
+	}
+	reg_write(R_QUEUE_NOTIFY, 0);
+}
+
+/*
+ * Collect want bytes out of the used ring into out, refilling buffers
+ * as the driver would.  How many chains the io thread needs is its
+ * business: reads fragment.  Returns 1 with out filled, 0 on timeout.
+ */
+static int
+rx_collect(uint8_t *out, size_t want)
+{
+	size_t		got = 0;
+	uint32_t	id, len;
+	int		i;
+
+	for (i = 0; got < want && i < WAIT_MS; i++) {
+		if (used_idx(0) == next_used) {
+			(void)poll(NULL, 0, 1);
+			continue;
+		}
+		used_elem(0, next_used, &id, &len);
+		if (id >= QNUM || len > RXBUF || got + len > want)
+			return (0);
+		memcpy(out + got, gpa(RX_BUF(id)), len);
+		got += len;
+		next_used++;
+		rx_post(1);
+	}
+	return (got == want);
+}
+
+/* --- sessions ------------------------------------------------------------ */
+
+static void
+dev_start(void)
+{
+	if (vcon_start(&vm, sockpath) != 0)
+		errx(1, "vcon_start %s", sockpath);
+	vmm_halt = 0;
+}
+
+/*
+ * The driver's whole probe plus one attached peer, proven by an rx
+ * round trip: without MULTIPORT the guest cannot see a peer, and tx
+ * before the io thread accepted vanishes by design.  The bus is
+ * client-initiated, so the real wire never meets that window.
+ */
+static int
+session_open(void)
+{
+	uint8_t	b;
+	int	peer;
+
+	dev_start();
+	driver_init();
+	peer = peer_connect();
+	rx_post(1);
+	peer_send(peer, "?", 1);
+	if (!rx_collect(&b, 1) || b != '?')
+		errx(1, "peer did not attach");
+	reg_write(R_INT_ACK, INT_VRING);
+	return (peer);
+}
+
+/* One tx chain of one descriptor; the peer must see exactly these. */
+static void
+tx_one(uint16_t i, const char *s)
+{
+	memcpy(gpa(TX_BUF + 64 * i), s, strlen(s));
+	desc_set(1, i, TX_BUF + 64 * i, (uint32_t)strlen(s), 0, 0);
+	avail_push(1, i);
+	reg_write(R_QUEUE_NOTIFY, 1);
+}
+
+/* --- cases: bringing the wire up ----------------------------------------- */
+
+static void
+test_start(void)
+{
+	static char	longpath[200], other[64];
+	struct stat	st;
+	mode_t		old;
+	int		fd;
+
+	memset(longpath, 'x', sizeof(longpath) - 1);
+	CHECK(vcon_start(&vm, longpath) == -1,
+	    "start: refuses a socket path that cannot fit sun_path");
+	CHECK(vcon_start(&vm, "") == -1,
+	    "start: refuses an empty path (the abstract namespace)");
+
+	if (snprintf(other, sizeof(other), "%s/other", sockdir) >=
+	    (int)sizeof(other))
+		errx(1, "path");
+	fd = open(other, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd == -1)
+		err(1, "open %s", other);
+	(void)close(fd);
+	CHECK(vcon_start(&vm, other) == -1 && lstat(other, &st) == 0 &&
+	    S_ISREG(st.st_mode),
+	    "start: refuses a path holding a regular file, leaves it");
+	(void)unlink(other);
+
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd == -1)
+		err(1, "socket");
+	{
+		struct sockaddr_un	sun;
+
+		memset(&sun, 0, sizeof(sun));
+		sun.sun_family = AF_UNIX;
+		memcpy(sun.sun_path, sockpath, strlen(sockpath) + 1);
+		if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
+		    listen(fd, 1) != 0)
+			err(1, "bind %s", sockpath);
+	}
+	CHECK(vcon_start(&vm, sockpath) == -1,
+	    "start: refuses a path with a live listener on it");
+	(void)close(fd);
+
+	/* The path is now a stale socket: reaped, and bound privately. */
+	old = umask(0);
+	CHECK(vcon_start(&vm, sockpath) == 0,
+	    "start: reaps a stale socket nobody answers on");
+	CHECK(umask(old) == 0, "start: the caller's umask is restored");
+	CHECK(stat(sockpath, &st) == 0 && S_ISSOCK(st.st_mode) &&
+	    (st.st_mode & (S_IRWXG | S_IRWXO)) == 0,
+	    "start: the socket is private to the owner whatever the umask");
+	vcon_stop();
+	CHECK(access(sockpath, F_OK) != 0, "stop: socket path removed");
+}
+
+/* --- cases: the register block ------------------------------------------- */
+
+static void
+test_probe(void)
+{
+	dev_start();
+	CHECK(reg_read(R_MAGIC) == VMMIO_MAGIC, "probe: magic is \"virt\"");
+	CHECK(reg_read(R_VERSION) == VMMIO_VERSION, "probe: version 2");
+	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_CONSOLE,
+	    "probe: device id is console");
+	CHECK(reg_read(R_VENDOR_ID) != 0, "probe: vendor id set");
+	reg_write(R_DEV_FEAT_SEL, 0);
+	CHECK(reg_read(R_DEV_FEAT) == 0, "probe: no legacy feature bits");
+	reg_write(R_DEV_FEAT_SEL, 1);
+	CHECK(reg_read(R_DEV_FEAT) == VF_VERSION_1,
+	    "probe: VERSION_1 is the only feature offered");
+	reg_write(R_DEV_FEAT_SEL, 7);
+	CHECK(reg_read(R_DEV_FEAT) == 0, "probe: feature words above 1 are 0");
+	reg_write(R_QUEUE_SEL, 0);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: rx queue size max");
+	reg_write(R_QUEUE_SEL, 1);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: tx queue size max");
+	reg_write(R_QUEUE_SEL, 2);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no third queue");
+	CHECK(reg_read(R_CONFIG_GEN) == 0 && reg_read(R_CONFIG) == 0 &&
+	    reg_read(R_CONFIG + 8) == 0, "probe: config space reads zero");
+	vcon_stop();
+}
+
+static void
+test_negotiate(void)
+{
+	dev_start();
+	negotiate(0, VF_VERSION_1);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	    "negotiate: FEATURES_OK sticks for VERSION_1 alone");
+	negotiate(1, VF_VERSION_1);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	    "negotiate: FEATURES_OK refused with a low bit we did not offer");
+	negotiate(0, VF_VERSION_1 | (1U << 1));
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	    "negotiate: FEATURES_OK refused with a high bit we did not offer");
+	negotiate(0, 0);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	    "negotiate: FEATURES_OK refused without VERSION_1");
+
+	/* Feature words beyond the two we have must land nowhere. */
+	negotiate(0, VF_VERSION_1);
+	reg_write(R_QUEUE_SEL, 0);
+	reg_write(R_DRV_FEAT_SEL, 2);
+	reg_write(R_DRV_FEAT, 0xdeadbeef);
+	reg_write(R_DRV_FEAT_SEL, 0xffffffff);
+	reg_write(R_DRV_FEAT, 0xdeadbeef);
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_FEATURES_OK);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM &&
+	    (reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	    "negotiate: feature selector beyond the words writes nothing");
+
+	driver_init();
+	CHECK(reg_read(R_STATUS) == STATUS_LIVE, "probe: DRIVER_OK reads back");
+	reg_write(R_QUEUE_SEL, 0);
+	CHECK(reg_read(R_QUEUE_READY) == 1, "probe: rx queue ready");
+	reg_write(R_QUEUE_SEL, 1);
+	CHECK(reg_read(R_QUEUE_READY) == 1, "probe: tx queue ready");
+
+	/* DRIVER_OK without FEATURES_OK is not our driver: no service. */
+	negotiate(0, VF_VERSION_1);
+	(void)queue_setup(1, QNUM, Q_DESC(1), Q_AVAIL(1), Q_USED(1));
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_DRIVER_OK);
+	tx_one(0, "no");
+	CHECK(used_idx(1) == 0 && !WEDGED,
+	    "negotiate: DRIVER_OK without FEATURES_OK serves nothing");
+	reg_write(R_STATUS, STATUS_LIVE);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 1, "negotiate: service starts with the full status");
+	vcon_stop();
+}
+
+/* --- cases: host to guest ------------------------------------------------ */
+
+/* Each rx case starts from a fresh probe: no buffer outstanding. */
+static void
+test_rx_basic(int peer)
+{
+	uint32_t	id, len;
+
+	driver_init();
+	rx_post(1);
+	peer_send(peer, "hello wire", 10);
+	CHECK(wait_used(0, 1), "rx: used ring advances when the peer sends");
+	used_elem(0, 0, &id, &len);
+	CHECK(id == 0 && len == 10 &&
+	    memcmp(gpa(RX_BUF(0)), "hello wire", 10) == 0,
+	    "rx: bytes land in the posted buffer, used len is the count");
+	CHECK(reg_read(R_INT_STATUS) == INT_VRING,
+	    "rx: InterruptStatus reports a used buffer");
+	reg_write(R_INT_ACK, INT_VRING);
+	CHECK(reg_read(R_INT_STATUS) == 0, "rx: InterruptACK clears it");
+
+	avail_flags(0, AVAIL_F_NO_INTERRUPT);
+	rx_post(1);
+	peer_send(peer, "quiet", 5);
+	CHECK(wait_used(0, 2) && memcmp(gpa(RX_BUF(1)), "quiet", 5) == 0,
+	    "rx: delivery with NO_INTERRUPT set");
+	CHECK(reg_read(R_INT_STATUS) == 0,
+	    "rx: NO_INTERRUPT suppresses the interrupt");
+	avail_flags(0, 0);
+}
+
+/* Small and chained rx descriptors: the pending-buffer walk. */
+static void
+test_rx_layout(int peer)
+{
+	uint32_t	id, len;
+	uint16_t	base = 0;
+
+	driver_init();
+
+	/* Two 16-byte buffers, 20 bytes: (id, 16) then (id, 4). */
+	desc_set(0, 10, RX_BUF(10), 16, DESC_F_WRITE, 0);
+	desc_set(0, 11, RX_BUF(11), 16, DESC_F_WRITE, 0);
+	avail_push(0, 10);
+	avail_push(0, 11);
+	reg_write(R_QUEUE_NOTIFY, 0);
+	peer_send(peer, "twenty bytes exactly", 20);
+	CHECK(wait_used(0, (uint16_t)(base + 2)),
+	    "rx: a read larger than a buffer spans two chains");
+	used_elem(0, base, &id, &len);
+	CHECK(id == 10 && len == 16 &&
+	    memcmp(gpa(RX_BUF(10)), "twenty bytes exactly", 16) == 0,
+	    "rx: first chain holds the first 16 bytes");
+	used_elem(0, (uint16_t)(base + 1), &id, &len);
+	CHECK(id == 11 && len == 4 && memcmp(gpa(RX_BUF(11)), "ctly", 4) == 0,
+	    "rx: second chain holds the rest, offset kept");
+	next_used = (uint16_t)(base + 2);
+
+	/* One chain of two 8-byte descriptors, 12 bytes. */
+	desc_set(0, 12, RX_BUF(12), 8, DESC_F_WRITE | DESC_F_NEXT, 13);
+	desc_set(0, 13, RX_BUF(13), 8, DESC_F_WRITE, 0);
+	avail_push(0, 12);
+	reg_write(R_QUEUE_NOTIFY, 0);
+	peer_send(peer, "twelve chars", 12);
+	CHECK(wait_used(0, (uint16_t)(next_used + 1)),
+	    "rx: a chained buffer takes one used entry");
+	used_elem(0, next_used, &id, &len);
+	CHECK(id == 12 && len == 12 &&
+	    memcmp(gpa(RX_BUF(12)), "twelve c", 8) == 0 &&
+	    memcmp(gpa(RX_BUF(13)), "hars", 4) == 0,
+	    "rx: the chain walk fills descriptor after descriptor");
+}
+
+static void
+test_rx_flow(int peer)
+{
+	static uint8_t	bulk[BULK], got[BULK];
+	int		i;
+
+	for (i = 0; i < BULK; i++)
+		bulk[i] = (uint8_t)(i * 7 + 3);
+	driver_init();
+	rx_post(4);
+	peer_send(peer, bulk, sizeof(bulk));
+	CHECK(rx_collect(got, sizeof(got)) && memcmp(got, bulk, BULK) == 0,
+	    "rx: bulk spans buffers and reads, arrives complete and in order");
+
+	/* Nothing posted: the bytes wait in the device for a buffer. */
+	driver_init();
+	peer_send(peer, "late", 4);
+	CHECK(peer_drained(peer), "rx: the io thread takes bytes into pending");
+	rx_post(1);
+	CHECK(rx_collect(got, 4) && memcmp(got, "late", 4) == 0,
+	    "rx: pending bytes leave on the driver's kick");
+
+	/* More than one read's worth with nothing posted: reads stop. */
+	driver_init();
+	peer_send(peer, bulk, RXBUF + 1);
+	rx_post(2);
+	CHECK(rx_collect(got, RXBUF + 1) && memcmp(got, bulk, RXBUF + 1) == 0,
+	    "rx: the socket is read only while pending is empty");
+
+	/* Reset drops what the driver never took. */
+	driver_init();
+	peer_send(peer, "old", 3);
+	CHECK(peer_drained(peer), "rx: pending bytes before a reset");
+	driver_init();
+	rx_post(1);
+	peer_send(peer, "new", 3);
+	CHECK(rx_collect(got, 3) && memcmp(got, "new", 3) == 0,
+	    "rx: reset drops pending bytes, the next ones are first");
+}
+
+static void
+test_rx(void)
+{
+	int	peer;
+
+	peer = session_open();
+	test_rx_basic(peer);
+	test_rx_layout(peer);
+	test_rx_flow(peer);
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* --- cases: guest to host ------------------------------------------------ */
+
+static void
+test_tx_basic(int peer)
+{
+	uint8_t		buf[4];
+	uint32_t	id, len;
+
+	/* A chain of two; the driver may opt out of the interrupt. */
+	avail_flags(1, AVAIL_F_NO_INTERRUPT);
+	memcpy(gpa(TX_BUF), "ab", 2);
+	memcpy(gpa(TX_BUF + 16), "cd", 2);
+	desc_set(1, 0, TX_BUF, 2, DESC_F_NEXT, 1);
+	desc_set(1, 1, TX_BUF + 16, 2, 0, 0);
+	avail_push(1, 0);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 1, "tx: chain returned inside the notify");
+	used_elem(1, 0, &id, &len);
+	CHECK(id == 0 && len == 0, "tx: used len is 0 for a readable chain");
+	CHECK(peer_recv(peer, buf, 4) && memcmp(buf, "abcd", 4) == 0,
+	    "tx: both descriptors reach the peer, in order");
+	CHECK(reg_read(R_INT_STATUS) == 0,
+	    "tx: no interrupt when the driver opted out");
+
+	avail_flags(1, 0);
+	tx_one(2, "a");
+	CHECK(reg_read(R_INT_STATUS) == INT_VRING,
+	    "tx: interrupt when the driver wants one");
+	reg_write(R_INT_ACK, INT_VRING);
+	CHECK(peer_recv(peer, buf, 1) && buf[0] == 'a',
+	    "tx: single descriptor reaches the peer");
+
+	/* Legal oddities: empty, and flush against the end of RAM. */
+	desc_set(1, 3, TX_BUF, 0, 0, 0);
+	avail_push(1, 3);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 3 && !WEDGED,
+	    "tx: a zero-length descriptor is served, not hostile");
+	memcpy(gpa(RAM_SIZE - 2), "ok", 2);
+	desc_set(1, 4, RAM_SIZE - 2, 2, 0, 0);
+	avail_push(1, 4);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 4 && !WEDGED && peer_recv(peer, buf, 2) &&
+	    memcmp(buf, "ok", 2) == 0,
+	    "tx: a buffer ending exactly at the end of RAM is served");
+}
+
+/* Ring limits: a chain as long as the ring, and an index that wraps. */
+static void
+test_tx_limits(int peer)
+{
+	static uint8_t	got[QNUM];
+	uint16_t	i;
+
+	driver_init();
+	for (i = 0; i < QNUM; i++) {
+		*gpa(TX_BUF + i) = (uint8_t)('A' + i % 26);
+		desc_set(1, i, TX_BUF + i, 1, i + 1 < QNUM ? DESC_F_NEXT : 0,
+		    (uint16_t)(i + 1));
+	}
+	avail_push(1, 0);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 1 && !WEDGED && peer_recv(peer, got, QNUM) &&
+	    got[0] == 'A' && got[QNUM - 1] == (uint8_t)('A' + (QNUM - 1) % 26),
+	    "tx: a chain exactly one ring long is legal");
+
+	driver_init();
+	for (i = 0; ; i++) {
+		desc_set(1, i % QNUM, TX_BUF, 0, 0, 0);
+		avail_push(1, i % QNUM);
+		if (i % QNUM == QNUM - 1)
+			reg_write(R_QUEUE_NOTIFY, 1);
+		if (i == WRAP_CHAINS - 1)
+			break;
+	}
+	CHECK(used_idx(1) == 0 && avail_idx[1] == 0 && !WEDGED,
+	    "tx: the used index wraps with the avail index");
+	tx_one(0, "wrap");
+	CHECK(used_idx(1) == 1 && peer_recv(peer, got, 4) &&
+	    memcmp(got, "wrap", 4) == 0, "tx: service continues past the wrap");
+
+	/* The smallest ring. */
+	negotiate(0, VF_VERSION_1);
+	CHECK(queue_setup(1, 1, Q_DESC(1), Q_AVAIL(1), Q_USED(1)) == 1,
+	    "tx: a ring of one is a valid size");
+	reg_write(R_STATUS, STATUS_LIVE);
+	tx_one(0, "1");
+	CHECK(used_idx(1) == 1 && peer_recv(peer, got, 1) && got[0] == '1',
+	    "tx: a ring of one serves");
+	desc_set(1, 0, TX_BUF, 1, DESC_F_NEXT, 1);
+	avail_push(1, 0);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	    "tx: a chain longer than a ring of one is hostile");
+}
+
+static void
+test_tx(void)
+{
+	int	peer;
+
+	peer = session_open();
+	test_tx_basic(peer);
+	test_tx_limits(peer);
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* A peer that stops reading: the chain parks, the vcpu returns. */
+static void
+test_tx_parked(void)
+{
+	static uint8_t	got[2 * BIGTX];
+	int		peer, i;
+
+	peer = session_open();
+	for (i = 0; i < 2 * BIGTX; i++)
+		*gpa(TX_BUF + i) = (uint8_t)(i * 3 + 1);
+	desc_set(1, 0, TX_BUF, BIGTX, DESC_F_NEXT, 1);
+	desc_set(1, 1, TX_BUF + BIGTX, BIGTX, 0, 0);
+	avail_push(1, 0);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 0 && !WEDGED,
+	    "tx: a full peer parks the chain and the notify returns");
+	CHECK(peer_recv(peer, got, sizeof(got)) &&
+	    memcmp(got, gpa(TX_BUF), sizeof(got)) == 0,
+	    "tx: the parked chain drains as the peer reads");
+	CHECK(wait_used(1, 1), "tx: the io thread returns the parked chain");
+
+	/* Park again, then hang up: the chain is released, the VM halts. */
+	desc_set(1, 2, TX_BUF, BIGTX, DESC_F_NEXT, 3);
+	desc_set(1, 3, TX_BUF + BIGTX, BIGTX, 0, 0);
+	avail_push(1, 2);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == 1, "tx: parked again");
+	(void)close(peer);
+	CHECK(wait_used(1, 2) && !WEDGED,
+	    "tx: hang-up releases the parked chain into the void");
+	CHECK(wait_halt(VMM_HALT_PEER),
+	    "wire: the peer's hang-up halts the guest, clean");
+	peer = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	{
+		struct sockaddr_un	sun;
+
+		memset(&sun, 0, sizeof(sun));
+		sun.sun_family = AF_UNIX;
+		memcpy(sun.sun_path, sockpath, strlen(sockpath) + 1);
+		CHECK(peer != -1 && connect(peer, (struct sockaddr *)&sun,
+		    sizeof(sun)) != 0 && errno == ECONNREFUSED,
+		    "wire: nobody inherits the session after the hang-up");
+	}
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* The unplugged serial line: no peer, bytes vanish, chains return. */
+static void
+test_unplugged(void)
+{
+	int	peer;
+
+	dev_start();
+	driver_init();
+	tx_one(0, "void");
+	CHECK(used_idx(1) == 1 && !WEDGED && vmm_halt == 0,
+	    "tx: with no peer the chain returns and the bytes vanish");
+	vcon_stop();
+
+	/* A peer that left before the device noticed. */
+	peer = session_open();
+	(void)close(peer);
+	tx_one(0, "gone");
+	CHECK(used_idx(1) == 1 && !WEDGED,
+	    "tx: a dead peer takes the bytes, the chain returns");
+	CHECK(wait_halt(VMM_HALT_PEER), "wire: the dead peer halts the guest");
+	vcon_stop();
+}
+
+/* --- cases: the window and the geometry ---------------------------------- */
+
+static void
+test_window(void)
+{
+	uint8_t	data[8];
+
+	dev_start();
+	memset(data, 0xaa, sizeof(data));
+	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE - 4, 4, data, 0) == 0 &&
+	    vcon_mmio(&vm, VCON_MMIO_BASE + VCON_MMIO_SIZE, 4, data, 0) == 0 &&
+	    vcon_mmio(&vm, 0, 4, data, 1) == 0,
+	    "window: addresses outside it are not ours");
+	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 1, data, 0) == 1 &&
+	    data[0] == 0 && data[1] == 0xaa,
+	    "window: a 1-byte read is ours and reads zero, no more");
+	memset(data, 0xaa, sizeof(data));
+	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 2, data, 0) == 1 &&
+	    data[0] == 0 && data[1] == 0 && data[2] == 0xaa,
+	    "window: a 2-byte read is ours and reads zero");
+	memset(data, 0xaa, sizeof(data));
+	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 8, data, 0) == 1 &&
+	    data[7] == 0, "window: an 8-byte read is ours and reads zero");
+	driver_init();
+	memset(data, 0, sizeof(data));
+	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_STATUS, 1, data, 1) == 1 &&
+	    reg_read(R_STATUS) == STATUS_LIVE,
+	    "window: a 1-byte write is ours and changes nothing");
+	reg_write(R_CONFIG, 0xffffffff);
+	reg_write(R_QUEUE_NOTIFY, 5);
+	reg_write(R_QUEUE_SEL, 9);
+	reg_write(R_QUEUE_NUM, 3);
+	reg_write(R_QUEUE_DESC_LO, 1);
+	reg_write(R_QUEUE_READY, 1);
+	CHECK(reg_read(R_CONFIG) == 0 && reg_read(R_QUEUE_READY) == 0 &&
+	    reg_read(R_STATUS) == STATUS_LIVE,
+	    "window: config writes, a notify and geometry on a queue we lack "
+	    "do nothing");
+	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_STATUS, 4, data, 1) == 1 &&
+	    reg_read(R_STATUS) == 0, "window: a 4-byte write of 0 resets");
+	reg_write(R_QUEUE_SEL, 0);
+	CHECK(reg_read(R_QUEUE_READY) == 0 && reg_read(R_INT_STATUS) == 0,
+	    "reset: queues not ready, no interrupt pending");
+	vcon_stop();
+}
+
+/* Every geometry register, poked while the queue is live: ignored. */
+static void
+test_live_geometry(void)
+{
+	static const struct {
+		uint64_t	 reg;
+		const char	*name;
+	} regs[] = {
+		{ R_QUEUE_NUM, "geometry: NUM on a live queue is ignored" },
+		{ R_QUEUE_DESC_LO, "geometry: DESC low on a live queue" },
+		{ R_QUEUE_DESC_HI, "geometry: DESC high on a live queue" },
+		{ R_QUEUE_DRV_LO, "geometry: AVAIL low on a live queue" },
+		{ R_QUEUE_DRV_HI, "geometry: AVAIL high on a live queue" },
+		{ R_QUEUE_DEV_LO, "geometry: USED low on a live queue" },
+		{ R_QUEUE_DEV_HI, "geometry: USED high on a live queue" },
+	};
+	uint8_t	buf[4];
+	size_t	i;
+	int	peer;
+
+	peer = session_open();
+	for (i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+		reg_write(R_QUEUE_SEL, 1);
+		reg_write((uint64_t)regs[i].reg, 0xdead0001);
+		tx_one((uint16_t)i, "live");
+		CHECK(used_idx(1) == i + 1 && !WEDGED &&
+		    peer_recv(peer, buf, 4) && memcmp(buf, "live", 4) == 0,
+		    regs[i].name);
+	}
+
+	/* READY 0 stops service; READY 1 re-checks what is stored. */
+	reg_write(R_QUEUE_SEL, 1);
+	reg_write(R_QUEUE_READY, 0);
+	tx_one(10, "off");
+	CHECK(used_idx(1) == i && !WEDGED,
+	    "geometry: READY 0 on a live queue stops service");
+	reg_write(R_QUEUE_READY, 1);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx(1) == i + 1 && peer_recv(peer, buf, 3) &&
+	    memcmp(buf, "off", 3) == 0,
+	    "geometry: READY 1 again re-validates and serves the backlog");
+	reg_write(R_QUEUE_READY, 0);
+	reg_write(R_QUEUE_DRV_LO, (uint32_t)Q_AVAIL(1) + 1);
+	reg_write(R_QUEUE_READY, 1);
+	CHECK(reg_read(R_QUEUE_READY) == 0 && WEDGED &&
+	    vmm_halt == VMM_HALT_HOSTILE,
+	    "geometry: READY 1 with bad geometry stored is hostile");
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* --- cases: the hostile guest ------------------------------------------- */
+
+static void
+test_hostile_geometry(void)
+{
+	static const struct {
+		uint32_t	 num;
+		uint64_t	 desc, avail, used;
+		const char	*name;
+	} bad[] = {
+		{ 0, Q_DESC(0), Q_AVAIL(0), Q_USED(0),
+		    "hostile: queue size 0" },
+		{ 48, Q_DESC(0), Q_AVAIL(0), Q_USED(0),
+		    "hostile: queue size not a power of two" },
+		{ 128, Q_DESC(0), Q_AVAIL(0), Q_USED(0),
+		    "hostile: queue size above the maximum" },
+		{ QNUM, Q_DESC(0) + 8, Q_AVAIL(0), Q_USED(0),
+		    "hostile: descriptor table misaligned" },
+		{ QNUM, Q_DESC(0), Q_AVAIL(0) + 1, Q_USED(0),
+		    "hostile: avail ring misaligned" },
+		{ QNUM, Q_DESC(0), Q_AVAIL(0), Q_USED(0) + 2,
+		    "hostile: used ring misaligned" },
+		{ QNUM, RAM_SIZE - 16, Q_AVAIL(0), Q_USED(0),
+		    "hostile: descriptor table runs past RAM" },
+		{ QNUM, Q_DESC(0), RAM_SIZE - 2, Q_USED(0),
+		    "hostile: avail ring runs past RAM" },
+		{ QNUM, Q_DESC(0), Q_AVAIL(0), RAM_SIZE - 4,
+		    "hostile: used ring runs past RAM" },
+		{ QNUM, 1ULL << 40, Q_AVAIL(0), Q_USED(0),
+		    "hostile: descriptor table beyond the address space" },
+		{ QNUM, ~0ULL << 4, Q_AVAIL(0), Q_USED(0),
+		    "hostile: descriptor table wrapping the address space" },
+		{ QNUM, Q_DESC(0), ~0ULL - 5, Q_USED(0),
+		    "hostile: avail ring wrapping the address space" },
+		{ QNUM, Q_DESC(0), Q_AVAIL(0), ~0ULL - 3,
+		    "hostile: used ring wrapping the address space" },
+	};
+	size_t	i;
+
+	dev_start();
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		negotiate(0, VF_VERSION_1);
+		vmm_halt = 0;
+		CHECK(queue_setup(0, bad[i].num, bad[i].desc, bad[i].avail,
+		    bad[i].used) == 0 && WEDGED &&
+		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+	}
+	vcon_stop();
+}
+
+static void
+test_hostile_rx(void)
+{
+	static const struct {
+		uint64_t	 addr;
+		uint32_t	 len;
+		uint16_t	 flags, next, head;
+		size_t		 nsend;
+		const char	*name;
+	} bad[] = {
+		{ RAM_SIZE + 0x1000, RXBUF, DESC_F_WRITE, 0, 0, 1,
+		    "hostile: rx buffer past RAM" },
+		{ RAM_SIZE - 4, RXBUF, DESC_F_WRITE, 0, 0, 8,
+		    "hostile: rx buffer straddling the end of RAM, no write" },
+		{ UINT64_MAX - 1, RXBUF, DESC_F_WRITE, 0, 0, 8,
+		    "hostile: rx buffer wrapping the address space" },
+		{ RX_BUF(0), 0, DESC_F_WRITE | DESC_F_NEXT, 0, 0, 1,
+		    "hostile: looping rx chain" },
+		{ RX_BUF(0), RXBUF, 0, 0, 0, 1,
+		    "hostile: read-only rx descriptor" },
+		{ RX_BUF(0), RXBUF, DESC_F_WRITE, 0, QNUM, 1,
+		    "hostile: rx chain head beyond the table" },
+		{ RX_BUF(0), 1, DESC_F_WRITE | DESC_F_NEXT, QNUM, 0, 2,
+		    "hostile: rx chain running off the table" },
+	};
+	static const uint8_t	eight[8] = "eightbyt";
+	size_t			i;
+	int			peer;
+
+	peer = session_open();
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		driver_init();
+		vmm_halt = 0;
+		desc_set(0, 0, bad[i].addr, bad[i].len, bad[i].flags,
+		    bad[i].next);
+		avail_push(0, bad[i].head);
+		reg_write(R_QUEUE_NOTIFY, 0);
+		peer_send(peer, eight, bad[i].nsend);
+		CHECK(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE,
+		    bad[i].name);
+	}
+
+	/* Wedged means wedged: DRIVER_OK again does not revive it. */
+	reg_write(R_STATUS, STATUS_LIVE);
+	CHECK(WEDGED, "hostile: NEEDS_RESET survives a status rewrite");
+	tx_one(0, "no");
+	CHECK(used_idx(1) == 0, "hostile: a wedged device returns no chains");
+	reg_write(R_STATUS, 0);
+	CHECK(reg_read(R_STATUS) == 0, "hostile: only reset clears it");
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* Each hostile tx chain wedges, and sends nothing: "ok" comes next. */
+static void
+test_hostile_tx(void)
+{
+	static const struct {
+		uint64_t	 addr;
+		uint32_t	 len;
+		uint16_t	 flags, next;
+		const char	*name;
+	} bad[] = {
+		{ TX_BUF, 2, DESC_F_WRITE, 0,
+		    "hostile: writable tx descriptor" },
+		{ RAM_SIZE - 1, 2, 0, 0,
+		    "hostile: tx buffer past RAM" },
+		{ UINT64_MAX - 1, 4, 0, 0,
+		    "hostile: tx buffer wrapping the address space" },
+		{ TX_BUF, 1, DESC_F_NEXT, QNUM,
+		    "hostile: tx chain running off the table" },
+		{ TX_BUF, UINT32_MAX, 0, 0,
+		    "hostile: tx length overflowing RAM" },
+		{ TX_BUF, 0, DESC_F_NEXT, 0,
+		    "hostile: looping tx chain" },
+	};
+	uint8_t	buf[2];
+	size_t	i;
+	int	peer;
+
+	peer = session_open();
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		driver_init();
+		vmm_halt = 0;
+		desc_set(1, 0, bad[i].addr, bad[i].len, bad[i].flags,
+		    bad[i].next);
+		avail_push(1, 0);
+		reg_write(R_QUEUE_NOTIFY, 1);
+		CHECK(WEDGED && used_idx(1) == 0 &&
+		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+		driver_init();
+		tx_one(0, "ok");
+		CHECK(peer_recv(peer, buf, 2) && memcmp(buf, "ok", 2) == 0,
+		    "hostile: nothing of the hostile chain reached the peer");
+	}
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* The avail index: too far ahead, or behind what was served. */
+static void
+test_hostile_tx_idx(void)
+{
+	uint8_t	buf[2];
+	int	peer;
+
+	peer = session_open();
+	vmm_halt = 0;
+	st16(Q_AVAIL(1) + VRING_AVAIL_IDX, (uint16_t)(QNUM + 1));
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	    "hostile: avail index jump wedges the device");
+	driver_init();
+	vmm_halt = 0;
+	tx_one(0, "1");
+	tx_one(1, "2");
+	tx_one(2, "3");
+	CHECK(used_idx(1) == 3 && peer_recv(peer, buf, 1) &&
+	    peer_recv(peer, buf, 1) && peer_recv(peer, buf, 1),
+	    "hostile: three chains served before the index goes backwards");
+	st16(Q_AVAIL(1) + VRING_AVAIL_IDX, 1);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && used_idx(1) == 3,
+	    "hostile: avail index behind the served chains wedges");
+	(void)close(peer);
+	vcon_stop();
+}
+
+/* --- main ----------------------------------------------------------------- */
+
+int
+main(void)
+{
+	struct sigaction	 sa;
+	uint8_t			*base;
+	long			 page;
+
+	(void)alarm(WATCHDOG_S);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = fatal_handler;
+	if (sigaction(SIGSEGV, &sa, NULL) != 0 ||
+	    sigaction(SIGBUS, &sa, NULL) != 0 ||
+	    sigaction(SIGALRM, &sa, NULL) != 0)
+		err(1, "sigaction");
+
+	page = sysconf(_SC_PAGESIZE);
+	if (page <= 0)
+		err(1, "sysconf");
+	base = mmap(NULL, RAM_SIZE + 2 * (size_t)page, PROT_NONE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (base == MAP_FAILED)
+		err(1, "mmap");
+	if (mprotect(base + page, RAM_SIZE, PROT_READ | PROT_WRITE) != 0)
+		err(1, "mprotect");
+	memset(&vm, 0, sizeof(vm));
+	vm.kvm_fd = vm.vm_fd = vm.vcpu_fd = -1;
+	vm.ram = base + page;
+	vm.ram_size = RAM_SIZE;
+
+	if (mkdtemp(sockdir) == NULL)
+		err(1, "mkdtemp");
+	if (snprintf(sockpath, sizeof(sockpath), "%s/wire", sockdir) >=
+	    (int)sizeof(sockpath))
+		errx(1, "socket path too long");
+	if (atexit(cleanup) != 0)
+		err(1, "atexit");
+
+	test_start();
+	test_probe();
+	test_negotiate();
+	test_rx();
+	test_tx();
+	test_tx_parked();
+	test_unplugged();
+	test_window();
+	test_live_geometry();
+	test_hostile_geometry();
+	test_hostile_rx();
+	test_hostile_tx();
+	test_hostile_tx_idx();
+
+	CHECK(halts > 0 && vmm_halt != 0, "halt: the recorder saw the halts");
+	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures != 0);
+}

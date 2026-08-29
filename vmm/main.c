@@ -20,9 +20,15 @@
  * Verifies the signed index chain BEFORE any byte of the blob is
  * mapped; an unverified kernel never boots.  Serial console goes to
  * stdout.  -t bounds the guest's wall time (the smoke image powers
- * off itself; a wedged guest must not wedge the harness).
+ * off itself; a wedged guest must not wedge the harness); TERM and
+ * INT end it the same clean way.  -w serves the guest's virtio
+ * console on a unix socket: the bus wire, one peer per session, and
+ * the peer's hang-up ends the guest too.
  *
- * usage: swm-vmm [-d blobdir] [-f flavor] [-t seconds]
+ * Exit 0: the guest stopped clean.  1: the VMM failed.  2: the guest
+ * lied to a device and was halted as hostile.
+ *
+ * usage: swm-vmm [-d blobdir] [-f flavor] [-t seconds] [-w socket]
  */
 
 #include "vmm/vmm.h"
@@ -36,13 +42,12 @@
 #include <string.h>
 #include <unistd.h>
 
-volatile sig_atomic_t vmm_deadline;
+volatile sig_atomic_t vmm_stop;
 
 static void
-alarm_handler(int sig)
+stop_handler(int sig)
 {
-	(void)sig;
-	vmm_deadline = 1;
+	vmm_stop = sig;
 }
 
 static void
@@ -118,18 +123,63 @@ index_blob(const char *dir, const char *flavor, char *blob, size_t len)
 	return (-1);
 }
 
+/*
+ * The blob: the repo's build dir or -d, and the chain must verify
+ * before a byte of it is mapped.
+ */
+static void
+find_blob(const char *root, const char *dopt, const char *flavor,
+    char *blob, size_t len)
+{
+	char	dir[PATH_MAX];
+
+	if (dopt != NULL) {
+		if (snprintf(dir, sizeof(dir), "%s", dopt) >=
+		    (int)sizeof(dir))
+			errx(1, "blobdir path too long");
+	} else {
+		if (snprintf(dir, sizeof(dir), "%s/build/kernel", root) >=
+		    (int)sizeof(dir))
+			errx(1, "repo path too long");
+	}
+	if (verify_blob(root, flavor, dir) != 0)
+		errx(1, "%s: verification FAILED, refusing to boot", flavor);
+	if (index_blob(dir, flavor, blob, len) != 0)
+		errx(1, "%s: not in index", flavor);
+}
+
+/*
+ * The guest's command line.  x86 has no device tree, so the console
+ * window rides here when a wire is attached.
+ */
+static void
+build_cmdline(char *buf, size_t len, int wire)
+{
+	int	n;
+
+	if (wire)
+		n = snprintf(buf, len,
+		    "console=ttyS0 virtio_mmio.device=%lluK@0x%llx:%d",
+		    (unsigned long long)(VCON_MMIO_SIZE >> 10),
+		    (unsigned long long)VCON_MMIO_BASE, VCON_IRQ);
+	else
+		n = snprintf(buf, len, "console=ttyS0");
+	if (n < 0 || n >= (int)len)
+		errx(1, "cmdline too long");
+}
+
 int
 main(int argc, char **argv)
 {
 	struct sigaction	 sa;
 	struct vm		 vm;
-	char			 root[PATH_MAX], dir[PATH_MAX];
-	char			 blob[PATH_MAX];
+	char			 root[PATH_MAX], blob[PATH_MAX];
+	char			 cmdline[256];
 	const char		*flavor = "guest-std";
-	const char		*dopt = NULL;
-	int			 ch, tmo = 0;
+	const char		*dopt = NULL, *wire = NULL;
+	int			 ch, rv, tmo = 0;
 
-	while ((ch = getopt(argc, argv, "d:f:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "d:f:t:w:")) != -1) {
 		switch (ch) {
 		case 'd':
 			dopt = optarg;
@@ -140,46 +190,43 @@ main(int argc, char **argv)
 		case 't':
 			tmo = atoi(optarg);
 			break;
+		case 'w':
+			wire = optarg;
+			break;
 		default:
 			errx(1, "usage: swm-vmm [-d blobdir] [-f flavor]"
-			    " [-t seconds]");
+			    " [-t seconds] [-w socket]");
 		}
 	}
 
 	repo_root(root, sizeof(root));
-	if (dopt != NULL) {
-		if (snprintf(dir, sizeof(dir), "%s", dopt) >=
-		    (int)sizeof(dir))
-			errx(1, "blobdir path too long");
-	} else {
-		if (snprintf(dir, sizeof(dir), "%s/build/kernel", root) >=
-		    (int)sizeof(dir))
-			errx(1, "repo path too long");
-	}
-
-	/* The chain, or nothing boots. */
-	if (verify_blob(root, flavor, dir) != 0)
-		errx(1, "%s: verification FAILED, refusing to boot", flavor);
-	if (index_blob(dir, flavor, blob, sizeof(blob)) != 0)
-		errx(1, "%s: not in index", flavor);
-
+	find_blob(root, dopt, flavor, blob, sizeof(blob));
+	build_cmdline(cmdline, sizeof(cmdline), wire != NULL);
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
 		errx(1, "vm setup failed");
-	if (arch_load_kernel(&vm, blob, "console=ttyS0") != 0)
+	if (arch_load_kernel(&vm, blob, cmdline) != 0)
 		errx(1, "kernel load failed");
 	if (arch_vcpu_init(&vm) != 0)
 		errx(1, "vcpu setup failed");
 
-	if (tmo > 0) {
-		memset(&sa, 0, sizeof(sa));
-		sa.sa_handler = alarm_handler;
-		if (sigaction(SIGALRM, &sa, NULL) != 0)
-			err(1, "sigaction");
+	/*
+	 * TERM and INT end the guest cleanly; ALRM is the -t deadline.
+	 * Installed before the wire exists, so nothing that needs
+	 * cleaning up is ever created without its cleanup armed.
+	 */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = stop_handler;
+	if (sigaction(SIGTERM, &sa, NULL) != 0 ||
+	    sigaction(SIGINT, &sa, NULL) != 0 ||
+	    sigaction(SIGALRM, &sa, NULL) != 0)
+		err(1, "sigaction");
+	if (wire != NULL && vcon_start(&vm, wire) != 0)
+		errx(1, "wire setup failed");
+	if (tmo > 0)
 		(void)alarm((unsigned)tmo);
-	}
 
 	warnx("booting %s", blob);
-	if (vm_run(&vm) != 0)
-		return (1);
-	return (0);
+	rv = vm_run(&vm);
+	vcon_stop();
+	return (rv < 0 ? 1 : rv);
 }

@@ -21,8 +21,9 @@
  * flat segments, paging off, and %esi pointing at boot_params — the
  * kvmtool/firecracker path.  No real-mode setup code ever runs, so
  * the guest never owns a boot chain.  Devices: in-kernel irqchip and
- * PIT, an 8250 transmit path on COM1 for the console, and all-ones
- * PCI config reads so probing finds an empty bus.
+ * PIT, an 8250 transmit path on COM1 for the console, all-ones PCI
+ * config reads so probing finds an empty bus, and the virtio-mmio
+ * console window (virtio_console.c) when a wire is attached.
  */
 
 #include "vmm/vmm.h"
@@ -371,6 +372,9 @@ arch_handle_exit(struct vm *vm)
 		}
 		return (0);
 	case KVM_EXIT_MMIO:
+		if (vcon_mmio(vm, run->mmio.phys_addr, run->mmio.len,
+		    run->mmio.data, run->mmio.is_write))
+			return (0);
 		/* Reads see all-ones, writes vanish. */
 		if (!run->mmio.is_write)
 			memset(run->mmio.data, 0xff, run->mmio.len);

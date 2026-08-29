@@ -32,16 +32,67 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Definition lives in main.c; kvm.c reads it via the header extern. */
+int	vmm_halt;
+
+/* SIGUSR1 exists only to make KVM_RUN return EINTR; see vm_halt(). */
+static void
+kick_handler(int sig)
+{
+	(void)sig;
+}
+
+/*
+ * A device model, from any thread, ends the guest: record why, then
+ * kick the vcpu thread out of KVM_RUN so vm_run() sees it.
+ */
+void
+vm_halt(struct vm *vm, int why)
+{
+	__atomic_store_n(&vmm_halt, why, __ATOMIC_RELEASE);
+	(void)pthread_kill(vm->vcpu_thread, SIGUSR1);
+}
+
+/* Guest RAM: one anonymous mapping, one memslot at guest physical 0. */
+static int
+vm_ram(struct vm *vm, size_t ram_size)
+{
+	struct kvm_userspace_memory_region	region;
+
+	vm->ram_size = ram_size;
+	vm->ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (vm->ram == MAP_FAILED) {
+		warn("mmap guest ram");
+		return (-1);
+	}
+
+	memset(&region, 0, sizeof(region));
+	region.slot = 0;
+	region.guest_phys_addr = 0;
+	region.memory_size = ram_size;
+	region.userspace_addr = (uintptr_t)vm->ram;
+	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
+		warn("KVM_SET_USER_MEMORY_REGION");
+		return (-1);
+	}
+	return (0);
+}
 
 int
 vm_create(struct vm *vm, size_t ram_size)
 {
-	struct kvm_userspace_memory_region	region;
-	int					 ver;
+	struct sigaction	sa;
+	int			ver;
 
 	memset(vm, 0, sizeof(*vm));
 	vm->vcpu_fd = -1;
+	vm->vcpu_thread = pthread_self();
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = kick_handler;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+		warn("sigaction");
+		return (-1);
+	}
 
 	vm->kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
 	if (vm->kvm_fd == -1) {
@@ -61,24 +112,8 @@ vm_create(struct vm *vm, size_t ram_size)
 		return (-1);
 	}
 
-	vm->ram_size = ram_size;
-	vm->ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (vm->ram == MAP_FAILED) {
-		warn("mmap guest ram");
+	if (vm_ram(vm, ram_size) != 0)
 		return (-1);
-	}
-
-	memset(&region, 0, sizeof(region));
-	region.slot = 0;
-	region.guest_phys_addr = 0;
-	region.memory_size = ram_size;
-	region.userspace_addr = (uintptr_t)vm->ram;
-	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
-		warn("KVM_SET_USER_MEMORY_REGION");
-		return (-1);
-	}
-
 	if (arch_vm_init(vm) != 0)
 		return (-1);
 
@@ -99,19 +134,69 @@ vm_create(struct vm *vm, size_t ram_size)
 	return (0);
 }
 
+/* The registers at a triple fault, for bisecting a guest's boot. */
+static void
+dump_shutdown(struct vm *vm)
+{
+	struct kvm_regs		r;
+	struct kvm_sregs	sr;
+
+	if (ioctl(vm->vcpu_fd, KVM_GET_REGS, &r) != 0 ||
+	    ioctl(vm->vcpu_fd, KVM_GET_SREGS, &sr) != 0) {
+		warnx("guest shutdown (no regs)");
+		return;
+	}
+	warnx("cs: limit=0x%x g=%u type=%u s=%u p=%u "
+	    "ds: limit=0x%x g=%u type=%u",
+	    sr.cs.limit, sr.cs.g, sr.cs.type, sr.cs.s, sr.cs.present,
+	    sr.ds.limit, sr.ds.g, sr.ds.type);
+	warnx("shutdown: rip=0x%llx rsp=0x%llx rsi=0x%llx cr0=0x%llx "
+	    "cr3=0x%llx cr4=0x%llx efer=0x%llx cs.base=0x%llx "
+	    "cs.l=%u cs.db=%u",
+	    (unsigned long long)r.rip, (unsigned long long)r.rsp,
+	    (unsigned long long)r.rsi, (unsigned long long)sr.cr0,
+	    (unsigned long long)sr.cr3, (unsigned long long)sr.cr4,
+	    (unsigned long long)sr.efer, (unsigned long long)sr.cs.base,
+	    sr.cs.l, sr.cs.db);
+}
+
+/*
+ * A halt or a signal pending?  1 with the run's result, 0 to keep
+ * going.  Checked every pass, not only on EINTR: either can land while
+ * the vcpu thread is in an exit handler rather than in KVM_RUN.
+ * Hostile wins.
+ */
+static int
+vm_stopped(int *result)
+{
+	int	halt;
+
+	halt = __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE);
+	if (halt == VMM_HALT_HOSTILE) {
+		warnx("hostile guest, stopping");
+		*result = VMM_HALT_HOSTILE;
+	} else if (halt == VMM_HALT_PEER) {
+		warnx("peer hung up, stopping guest");
+		*result = 0;
+	} else if (vmm_stop) {
+		warnx("signal %d, stopping guest", (int)vmm_stop);
+		*result = 0;
+	} else
+		return (0);
+	return (1);
+}
+
 int
 vm_run(struct vm *vm)
 {
+	int	result;
+
 	for (;;) {
+		if (vm_stopped(&result))
+			return (result);
 		if (ioctl(vm->vcpu_fd, KVM_RUN, 0) != 0) {
-			if (errno == EINTR) {
-				if (vmm_deadline) {
-					warnx("deadline reached, "
-					    "stopping guest");
-					return (0);
-				}
+			if (errno == EINTR)
 				continue;
-			}
 			warn("KVM_RUN");
 			return (-1);
 		}
@@ -130,34 +215,9 @@ vm_run(struct vm *vm)
 		case KVM_EXIT_HLT:
 			warnx("guest halted");
 			return (0);
-		case KVM_EXIT_SHUTDOWN: {
-			struct kvm_regs		r;
-			struct kvm_sregs	sr;
-
-			if (ioctl(vm->vcpu_fd, KVM_GET_REGS, &r) == 0 &&
-			    ioctl(vm->vcpu_fd, KVM_GET_SREGS, &sr) == 0) {
-				warnx("cs: limit=0x%x g=%u type=%u s=%u p=%u "
-				    "ds: limit=0x%x g=%u type=%u",
-				    sr.cs.limit, sr.cs.g, sr.cs.type,
-				    sr.cs.s, sr.cs.present,
-				    sr.ds.limit, sr.ds.g, sr.ds.type);
-				warnx("shutdown: rip=0x%llx rsp=0x%llx "
-				    "rsi=0x%llx cr0=0x%llx cr3=0x%llx "
-				    "cr4=0x%llx efer=0x%llx cs.base=0x%llx "
-				    "cs.l=%u cs.db=%u",
-				    (unsigned long long)r.rip,
-				    (unsigned long long)r.rsp,
-				    (unsigned long long)r.rsi,
-				    (unsigned long long)sr.cr0,
-				    (unsigned long long)sr.cr3,
-				    (unsigned long long)sr.cr4,
-				    (unsigned long long)sr.efer,
-				    (unsigned long long)sr.cs.base,
-				    sr.cs.l, sr.cs.db);
-			} else
-				warnx("guest shutdown (no regs)");
+		case KVM_EXIT_SHUTDOWN:
+			dump_shutdown(vm);
 			return (0);
-		}
 		case KVM_EXIT_FAIL_ENTRY:
 			warnx("KVM_EXIT_FAIL_ENTRY: reason 0x%llx",
 			    (unsigned long long)vm->run->
