@@ -18,10 +18,41 @@ pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); printf "  PASS: %s\n" "$1"; }
 fail() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); printf "  FAIL: %s\n" "$1"; }
 skip() { echo "SKIP: $1"; exit 0; }
 
-command -v qemu-system-aarch64 >/dev/null 2>&1 || \
-    skip "qemu-system-aarch64 not installed"
-[ "$(uname -m)" = "aarch64" ] || skip "aarch64 only for now"
+ARCH="$(uname -m)"
+case "$ARCH" in
+aarch64)
+	QEMU="$(command -v qemu-system-aarch64 2>/dev/null || true)"
+	;;
+x86_64)
+	QEMU="$(command -v qemu-system-x86_64 2>/dev/null || true)"
+	[ -n "$QEMU" ] || [ ! -x /usr/libexec/qemu-kvm ] || \
+	    QEMU=/usr/libexec/qemu-kvm
+	;;
+*)
+	skip "unsupported arch: $ARCH"
+	;;
+esac
+[ -n "$QEMU" ] || skip "no qemu system emulator for $ARCH"
 [ -f "$OUT/index" ] || skip "no kernel artifacts (build with: make kernel)"
+
+# Boot the blob; arch decides machine, console, and accelerator.
+run_qemu() {
+	_blob="$1"
+	_log="$2"
+	shift 2
+	case "$ARCH" in
+	aarch64)
+		timeout 240 "$QEMU" -M virt -cpu max -m 512 \
+		    -nographic -no-reboot -kernel "$_blob" "$@" \
+		    > "$_log" 2>&1
+		;;
+	x86_64)
+		timeout 240 "$QEMU" -M q35 -cpu max -m 512 \
+		    -nographic -no-reboot -kernel "$_blob" \
+		    -append "console=ttyS0" "$@" > "$_log" 2>&1
+		;;
+	esac
+}
 
 WORK=$(mktemp -d /tmp/swmkrn.XXXXXX)
 cleanup() { rm -rf "$WORK"; }
@@ -49,9 +80,7 @@ else
 fi
 
 # ── positive: the blob boots and says hello ─────────────────────────
-timeout 180 qemu-system-aarch64 -M virt -cpu max -m 512 \
-    -nographic -no-reboot -kernel "$OUT/$BLOB" \
-    > "$WORK/serial.log" 2>&1 || true
+run_qemu "$OUT/$BLOB" "$WORK/serial.log" || true
 if grep -q 'guest-std hello' "$WORK/serial.log"; then
 	pass "guest-std boots: hello on serial"
 else
@@ -87,12 +116,10 @@ if [ ! -x "$WIRETEST" ]; then
 	echo "  SKIP: vm_wire_test not built (make check-kernel builds it)"
 else
 	QPID=""
-	timeout 240 qemu-system-aarch64 -M virt -cpu max -m 512 \
-	    -nographic -no-reboot -kernel "$OUT/$BLOB" \
+	run_qemu "$OUT/$BLOB" "$WORK/wire-serial.log" \
 	    -device virtio-serial-pci \
 	    -chardev socket,id=c0,path="$WORK/wire.sock",server=on,wait=off \
-	    -device virtconsole,chardev=c0 \
-	    > "$WORK/wire-serial.log" 2>&1 &
+	    -device virtconsole,chardev=c0 &
 	QPID=$!
 
 	# Wait for the agent to reach raw mode; bytes sent to the
