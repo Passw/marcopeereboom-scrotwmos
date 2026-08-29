@@ -1,0 +1,20 @@
+# guest-std — kconfig fragment over config.base.<arch>.
+#
+# Monolithic: no module loading surface, nothing to ship beside the
+# one Image.  Virtio built in so direct kernel load needs no initrd
+# driver dance.  The base (defconfig) already carries serial console,
+# PSCI, cgroup2, and namespaces for systemd-distro userspace.
+
+# CONFIG_MODULES is not set
+
+CONFIG_VIRTIO=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_NET=y
+CONFIG_HW_RANDOM_VIRTIO=y
+
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y

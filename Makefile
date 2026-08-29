@@ -53,7 +53,13 @@ check-container: swm-wl scrotwmd
 check-ns: libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-ns ROOTFS=$(ROOTFS)
 
+kernel:
+	sh scripts/mkkernel.sh
+
+check-kernel:
+	cd regress && sh test_kernel.sh
+
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
 
-.PHONY: all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: kernel check-kernel all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
