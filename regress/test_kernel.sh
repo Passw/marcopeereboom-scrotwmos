@@ -159,6 +159,28 @@ else
 	wait "$QPID" 2>/dev/null
 fi
 
+# ── our own loader (KVM) ────────────────────────────────────────────
+
+VMM="$ROOT/build/vmm/swm-vmm"
+if [ ! -e /dev/kvm ] || [ ! -x "$VMM" ]; then
+	echo "  SKIP: swm-vmm (needs /dev/kvm and make vmm)"
+else
+	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
+	    grep -q 'guest-std hello' "$WORK/vmm.log"; then
+		pass "swm-vmm boots the signed blob to hello"
+	else
+		tail -8 "$WORK/vmm.log" | sed 's/^/    /'
+		fail "swm-vmm boot failed"
+	fi
+
+	if timeout 60 "$VMM" -d "$WORK/tampered" -t 20 \
+	    > "$WORK/vmm-tamper.log" 2>&1; then
+		fail "swm-vmm BOOTED a tampered blob"
+	else
+		pass "swm-vmm refuses the tampered blob"
+	fi
+fi
+
 echo ""
 echo "--- $PASS/$TOTAL passed ---"
 [ "$FAIL" -gt 0 ] && exit 1

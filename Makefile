@@ -56,6 +56,9 @@ check-ns: libsession
 kernel:
 	sh scripts/mkkernel.sh
 
+vmm:
+	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
+
 check-kernel: libbus
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/vm_wire_test
 	cd regress && sh test_kernel.sh
@@ -63,4 +66,4 @@ check-kernel: libbus
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
 
-.PHONY: kernel check-kernel all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: kernel vmm check-kernel all libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
