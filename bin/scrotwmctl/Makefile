@@ -26,8 +26,8 @@ CFLAGS += -I../..
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/bin/scrotwmctl
-LDFLAGS += -L$(BUILDDIR)/lib/libbus -Wl,--gc-sections
-LDLIBS += -lbus
+LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
+LDLIBS += -lbus -lcompat
 
 PROG = $(B)/scrotwmctl
 

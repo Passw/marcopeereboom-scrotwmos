@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lib/libcompat/strl.h"
 
 static int	pass_count;
 static int	fail_count;

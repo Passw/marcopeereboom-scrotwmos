@@ -17,8 +17,8 @@ CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
 
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-x11
-LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -Wl,--gc-sections
-LDLIBS +=	-lswm
+LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
+LDLIBS +=	-lswm -lcompat
 LDLIBS +=	$(shell pkg-config --libs xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
 

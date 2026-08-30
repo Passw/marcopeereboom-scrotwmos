@@ -11,8 +11,8 @@ CFLAGS +=	-D_GNU_SOURCE
 
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-web
-LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -Wl,--gc-sections
-LDLIBS +=	-lswm -lwebsockets -lutil
+LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
+LDLIBS +=	-lswm -lcompat -lwebsockets -lutil
 
 PROG =		$(B)/swm-web
 

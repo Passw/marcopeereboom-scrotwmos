@@ -15,8 +15,8 @@ endif
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-wl
 CFLAGS +=	-I$(B)
-LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -Wl,--gc-sections
-LIBS	=	-lswm -lbus -lsession $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
+LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
+LIBS	=	-lswm -lbus -lsession -lcompat $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 
 SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))

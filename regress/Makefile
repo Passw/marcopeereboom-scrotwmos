@@ -34,6 +34,8 @@ WL_LIBS = $(shell pkg-config --libs wayland-client 2>/dev/null)
 LIBSWM = $(BUILDDIR)/lib/libswm/libswm.a
 LIBBUS = $(BUILDDIR)/lib/libbus/libbus.a
 LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
+LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
+COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
@@ -64,26 +66,26 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these two include; see lib/libswm/Makefile.
-$(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
+$(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT)
 
-$(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus
+$(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus
+$(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_session: test_session.c $(LIBSESSION) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession
+$(B)/test_session: test_session.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/lib/libsession -lsession -L$(BUILDDIR)/lib/libbus -lbus
+$(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/lib/libsession -lsession -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession
+$(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_shm_alloc: test_shm_alloc.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c
+$(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
 
 $(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/vmm.h ../vmm/virtio_mmio.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c
@@ -95,11 +97,11 @@ $(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/vir
 # What check-kernel needs beyond the libraries; empty where there is no backend.
 kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
 
-$(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/lib/libbus -lbus -L$(BUILDDIR)/lib/libsession -lsession
+$(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/lib/libbus -lbus -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_ns_security: test_ns_security.c $(LIBSESSION) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_ns_security.c -L$(BUILDDIR)/lib/libsession -lsession
+$(B)/test_ns_security: test_ns_security.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_ns_security.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/ns_verifier: ns_verifier.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
@@ -108,13 +110,13 @@ $(B)/ns_verifier: ns_verifier.c | $(B)
 $(B)/netprobe: netprobe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprobe.c
 
-$(B)/test_launch_app: test_launch_app.c $(LIBSESSION) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession
+$(B)/test_launch_app: test_launch_app.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) | $(B)
+$(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session_ns.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
-		-L$(BUILDDIR)/lib/libbus -lbus
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 # libFuzzer harness — opt in with `make fuzz`, needs clang.
 $(B)/fuzz_bus_msg: fuzz_bus_msg.c $(LIBBUS) | $(B)
@@ -128,8 +130,8 @@ fuzz: $(B)/fuzz_bus_msg
 $(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vm_wire_test.c -L$(BUILDDIR)/lib/libbus -lbus
 
-$(B)/test_e2e: test_e2e.c $(LIBBUS) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus
+$(B)/test_e2e: test_e2e.c $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 WP_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
@@ -182,11 +184,11 @@ $(B)/x11_test_client: x11_test_client.c | $(B)
 # corner markers, keystroke echo, size reporting, command-driven
 # transients — replaces real apps in WM tests.
 $(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
-    $(B)/xdg-shell-protocol.c | $(B)
+    $(B)/xdg-shell-protocol.c $(LIBCOMPAT) | $(B)
 	$(CC) -Wall -Wextra -Werror $(WL_CFLAGS) \
-		$(shell pkg-config --cflags xkbcommon) -I$(B) \
+		$(shell pkg-config --cflags xkbcommon) -I.. -I$(B) \
 		-o $@ wl_testapp.c $(B)/xdg-shell-protocol.c \
-		$(WL_LIBS) $(shell pkg-config --libs xkbcommon)
+		$(WL_LIBS) $(shell pkg-config --libs xkbcommon) $(COMPAT)
 
 # Screenshot region analyzer for compositor rendering tests.
 $(B)/ppm_region: ppm_region.c | $(B)

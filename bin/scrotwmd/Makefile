@@ -28,8 +28,8 @@ CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server)
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/bin/scrotwmd
-LDFLAGS += -L$(BUILDDIR)/lib/libbus -Wl,--gc-sections
-LDLIBS += -lbus
+LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
+LDLIBS += -lbus -lcompat
 LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server)
 
 SCANNER = wayland-scanner
