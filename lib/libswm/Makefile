@@ -34,6 +34,9 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I../..
+# asprintf(3) behind ALLOCSTR in swm_internal.h: glibc declares it only
+# under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
+CFLAGS += -D_GNU_SOURCE
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libswm

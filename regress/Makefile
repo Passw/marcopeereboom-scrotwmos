@@ -62,8 +62,10 @@ NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
 all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS)
 
+# -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
+# these two include; see lib/libswm/Makefile.
 $(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM)
 
 $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus

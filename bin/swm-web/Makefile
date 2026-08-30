@@ -6,6 +6,8 @@ CFLAGS +=	-Wno-unused-parameter
 CFLAGS +=	-ffunction-sections -fdata-sections
 CFLAGS +=	-g -fno-omit-frame-pointer
 CFLAGS +=	-I../..
+# asprintf(3) behind ALLOCSTR in swm_internal.h; see lib/libswm/Makefile.
+CFLAGS +=	-D_GNU_SOURCE
 
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-web
