@@ -75,6 +75,7 @@ session_exit_str(int code)
 	case SESSION_EXIT_CGROUP:	return ("cgroup setup failed");
 	case SESSION_EXIT_SECCOMP:	return ("seccomp install failed");
 	case SESSION_EXIT_NET:		return ("loopback bring-up failed");
+	case SESSION_EXIT_PDEATH:	return ("parent-death signal refused");
 	case SESSION_EXIT_EXEC:		return ("execve failed");
 	default:			return (NULL);
 	}
@@ -1182,12 +1183,29 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	}
 
 	/*
-	 * PID 1 reaper.  Drop capabilities — the reaper only needs
-	 * waitpid(2) and kill(2), neither of which requires caps.
-	 * Also set NO_NEW_PRIVS for defense in depth.
+	 * PID 1 reaper.  It only needs waitpid(2) and kill(2) on its own
+	 * children, so it takes the session's identity, then no caps.
+	 *
+	 * Then the parent-death signal.  The relay is this process's
+	 * parent, and kill -9 on the relay — the session's host pid —
+	 * is the one signal no relay can forward: PID 1 must die with
+	 * it, and PID 1 dying takes the whole namespace, so no container
+	 * outlives its pid and the compositor gets the bus EOF that is
+	 * its only truth.  A parent-death signal is a kill(2) like any
+	 * other: the relay runs as the session uid, so this must too,
+	 * and the signal is set after the identity change, which would
+	 * clear it.  Before seccomp, which forbids prctl.
 	 */
+	if (cfg->run_uid != 0) {
+		if (setgroups(0, NULL) != 0 ||
+		    setgid(cfg->run_gid) != 0 ||
+		    setuid(cfg->run_uid) != 0)
+			_exit(SESSION_EXIT_SETID);
+	}
 	if (drop_caps() != 0)
 		_exit(SESSION_EXIT_CAPS);
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+		_exit(SESSION_EXIT_PDEATH);
 	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
 		if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
 		    SECCOMP_RET_KILL_PROCESS) != 0)
@@ -2174,10 +2192,15 @@ session_kill(pid_t pid, int timeout_ms)
 	return (0);
 }
 
+/* cgroup.kill is asynchronous: how long rmdir may wait for it. */
+#define CGROUP_RMDIR_TRIES	50
+#define CGROUP_RMDIR_STEP_MS	10
+
 int
 session_cleanup(const char *name)
 {
-	char	path[SESSION_PATH_MAX];
+	char	path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
+	int	i;
 
 	if (name == NULL || name[0] == '\0')
 		return (-1);
@@ -2193,13 +2216,28 @@ session_cleanup(const char *name)
 		return (-1);
 
 	/*
-	 * Remove the per-session cgroup directory.  This succeeds
-	 * only when no processes remain and there are no child
-	 * cgroups.  ENOENT means no cgroup was created — not an
-	 * error from the caller's perspective.
+	 * Whatever the session left running goes first: cgroup.kill
+	 * takes every process in the group, so a namespace that outlived
+	 * its host pid dies here.  ENOENT means no cgroup was created —
+	 * nothing to kill, nothing to remove.
 	 */
-	if (rmdir(path) != 0 && errno != ENOENT)
+	if (snprintf_safe(kpath, sizeof(kpath),
+	    SESSION_CGROUP_ROOT "/%s/cgroup.kill", name) != 0)
 		return (-1);
+	if (cgroup_write(kpath, "1") != 0 && errno == ENOENT)
+		return (0);
 
-	return (0);
+	/*
+	 * Remove the per-session cgroup directory.  The kill above is
+	 * asynchronous; EBUSY means the group is still emptying, so
+	 * give it a bounded moment.
+	 */
+	for (i = 0; i < CGROUP_RMDIR_TRIES; i++) {
+		if (rmdir(path) == 0 || errno == ENOENT)
+			return (0);
+		if (errno != EBUSY)
+			return (-1);
+		(void)poll(NULL, 0, CGROUP_RMDIR_STEP_MS);
+	}
+	return (-1);
 }

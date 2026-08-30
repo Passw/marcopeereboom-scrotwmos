@@ -1099,23 +1099,14 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 
 	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
 		/*
-		 * Container/privsep sessions dying is fatal.  The
-		 * compositor must not continue without isolation —
-		 * that silently degrades to an unprotected session.
-		 *
-		 * Use wl_display_terminate() instead of errx() so
-		 * wlroots cleanup (DRM, outputs, clients) runs via
-		 * the normal main-loop exit path.
+		 * The session died: crash, kill, or its own exit.  That
+		 * is contained here — its surfaces go, its pid gets
+		 * reaped by the driver, and the compositor and every
+		 * other session carry on.  Isolation is per session; a
+		 * dead one protects nothing and endangers nothing.
 		 */
-		if (bs->driver != NULL &&
-		    strcmp(bs->driver->name, "none") != 0) {
-			warnx("FATAL: session %s: bus hangup/error — "
-			    "isolated session died, refusing to "
-			    "continue", bs->name);
-			wl_display_terminate(session_dpy);
-		} else {
-			warnx("session %s: bus hangup/error", bs->name);
-		}
+		warnx("session %s: bus hangup/error, session gone",
+		    bs->name);
 		bus_session_destroy_surfaces(bs);
 		wl_event_loop_add_idle(
 		    wl_display_get_event_loop(session_dpy),

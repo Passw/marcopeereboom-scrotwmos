@@ -707,6 +707,47 @@ else
 	echo "  SKIP: no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)"
 fi
 
+# ── Test 7d: a session's death is contained ────────────────────────────────
+#
+# kill -9 one session's pid, the way a crash would.  The compositor
+# logs the hangup, drops the session, and keeps running; the other
+# sessions are untouched.  A forked crash never takes the machine down.
+
+echo ""
+echo "--- test 7d: session death is contained ---"
+
+LO_PID=$(sed -n 's/^.*session lo: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
+TEST_PID=$(sed -n 's/^.*session test: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
+if [ -z "$LO_PID" ] || [ -z "$TEST_PID" ]; then
+	fail "session pids not found in the compositor log"
+else
+	sudo -n kill -9 "$LO_PID" 2>/dev/null
+	_i=0
+	while [ $_i -lt 100 ]; do
+		grep -q 'session lo: bus hangup/error, session gone' "$LOG" && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if grep -q 'session lo: bus hangup/error, session gone' "$LOG" && \
+	    grep -q 'session lo: destroying' "$LOG"; then
+		pass "killed session logged as gone and destroyed"
+	else
+		grep 'session lo' "$LOG" | tail -5 | sed 's/^/    /'
+		fail "compositor did not log the killed session"
+	fi
+	if sudo -n kill -0 "$WM_PID" 2>/dev/null && \
+	    ! grep -q 'FATAL' "$LOG"; then
+		pass "compositor survives a session's death"
+	else
+		fail "compositor died with the session"
+	fi
+	if sudo -n kill -0 "$TEST_PID" 2>/dev/null; then
+		pass "the other session is untouched"
+	else
+		fail "another session died with the killed one"
+	fi
+fi
+
 # ── Test 8: shutdown ────────────────────────────────────────────────────────
 
 echo ""
