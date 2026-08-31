@@ -132,10 +132,8 @@ index_blob(const char *dir, const char *flavor, char *blob, size_t len)
 		if (strcmp(f, flavor) == 0) {
 			(void)fclose(fp);
 			if (snprintf(blob, len, "%s/%s", dir, b) >=
-			    (int)len) {
-				(void)fclose(fp);
+			    (int)len)
 				return (-1);
-			}
 			return (0);
 		}
 	}
