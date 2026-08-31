@@ -169,12 +169,12 @@ session_env[test]	= LANG=en_US.UTF-8
 session_env[test]	= XKB_DEFAULT_LAYOUT=us
 session_env[test]	= XDG_RUNTIME_DIR=/tmp
 session_env[test]	= MOZ_ENABLE_WAYLAND=1
-program[term]		= foot
+program[term]		= foot -o colors.background=000000 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
 program[gvspawn]	= gvim -f --clean
 bind[gvspawn]		= MOD+Shift+g
 program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\$p" about:blank'
 bind[ffspawn]		= MOD+Shift+b
-program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --no-sandbox
+program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --no-sandbox --disable-gpu
 bind[crspawn]		= MOD+Shift+c
 program[rotest]		= sh -c 'touch /home/user/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
 bind[rotest]		= MOD+Shift+m
@@ -414,7 +414,7 @@ sleep 2
 echo ""
 echo "--- test 4: firefox renders in container ---"
 
-if [ ! -x "$ROOTFS/usr/bin/firefox" ]; then
+if ! { [ -x "$ROOTFS/usr/bin/firefox" ] || [ -L "$ROOTFS/usr/bin/firefox" ]; }; then
 	echo "  SKIP: firefox not in rootfs"
 else
 	key b alt shift
