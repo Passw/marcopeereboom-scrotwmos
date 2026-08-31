@@ -1735,8 +1735,31 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	if (cfg->run_uid != 0) {
 		if (drop_caps_phase1() != 0)
 			_exit(SESSION_EXIT_CAPS);
-		if (setgroups(0, NULL) != 0 ||
-		    setgid(cfg->run_gid) != 0 ||
+		/*
+		 * A VM session IS the kvm consumer: /dev/kvm is
+		 * group-gated on sane hosts, and clearing every
+		 * supplementary group strips the one this kind
+		 * exists to use.  Keep exactly kvm, nothing else;
+		 * daemons keep the empty set.  No kvm group on the
+		 * host degrades to the empty set and the VMM fails
+		 * closed at open(2), with the honest errno.
+		 */
+		if (cfg->kind == SESSION_KIND_VM) {
+			struct group	*gr;
+			gid_t		 kg;
+
+			gr = getgrnam("kvm");
+			if (gr != NULL) {
+				kg = gr->gr_gid;
+				if (setgroups(1, &kg) != 0)
+					_exit(SESSION_EXIT_SETID);
+			} else if (setgroups(0, NULL) != 0) {
+				_exit(SESSION_EXIT_SETID);
+			}
+		} else if (setgroups(0, NULL) != 0) {
+			_exit(SESSION_EXIT_SETID);
+		}
+		if (setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
 		if (drop_caps_phase2() != 0)
