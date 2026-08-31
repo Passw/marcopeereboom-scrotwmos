@@ -35,12 +35,14 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RAM_SIZE	(16ULL << 20)
 #define SPIN_GPA	0x1000ULL	/* where jmp $ lives */
 #define KICK_MS		200		/* let the guest spin first */
 #define WATCHDOG_S	30
+#define KICK_DEADLINE_MS 5000		/* a kick is prompt or it is lost */
 
 static int	failures;
 static int	tests;
@@ -55,13 +57,29 @@ static int	tests;
 	}								\
 } while (0)
 
-/* main.c's side: the signal that ends the guest. */
+/* main.c's side: the signal that ends the guest.  Mirror it exactly —
+ * the kick is what closes the check-then-KVM_RUN window. */
 volatile sig_atomic_t vmm_stop;
 
 static void
 stop_handler(int sig)
 {
 	vmm_stop = sig;
+	vm_kick();
+}
+
+/* Wall clock of the last run: a kick that lands 30 s late is a kick
+ * that did not land — the watchdog rescued a regression. */
+static long long	last_ms;
+
+static long long
+now_ms(void)
+{
+	struct timespec	t;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
+		err(1, "clock_gettime");
+	return ((long long)t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
 struct kick {
@@ -129,7 +147,9 @@ run_kicked(int why)
 	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
 	if (rv != 0)
 		errx(1, "pthread_create");
+	last_ms = now_ms();
 	rv = vm_run(&vm);
+	last_ms = now_ms() - last_ms;
 	(void)pthread_join(t, NULL);
 	return (rv);
 }
@@ -151,11 +171,41 @@ main(void)
 
 	CHECK(run_kicked(VMM_HALT_HOSTILE) == VMM_HALT_HOSTILE,
 	    "halt: hostile reaches a spinning guest, verdict 2");
+	CHECK(last_ms < KICK_DEADLINE_MS,
+	    "halt: the hostile kick lands promptly, not via watchdog");
+	(void)alarm(WATCHDOG_S);
 	CHECK(run_kicked(VMM_HALT_PEER) == 0,
 	    "halt: a departed peer reaches a spinning guest, verdict 0");
+	CHECK(last_ms < KICK_DEADLINE_MS,
+	    "halt: the peer kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
 	CHECK(run_kicked(0) == 0 && vmm_stop == SIGALRM,
 	    "halt: the deadline signal reaches a spinning guest, verdict 0");
+	CHECK(last_ms < KICK_DEADLINE_MS,
+	    "halt: the deadline lands promptly, not via watchdog");
+
+	/*
+	 * The kick outside KVM_RUN: a verdict recorded before the loop
+	 * ever enters the guest must be seen without entering it.
+	 * vm_halt() self-kicks on this thread; if the immediate-exit
+	 * store is gone, this spins until the watchdog instead.
+	 */
+	(void)alarm(WATCHDOG_S);
+	{
+		struct vm	vm2;
+
+		spinning_vm(&vm2);
+		vmm_stop = 0;
+		vmm_halt = 0;
+		vm_halt(&vm2, VMM_HALT_HOSTILE);
+		last_ms = now_ms();
+		CHECK(vm_run(&vm2) == VMM_HALT_HOSTILE,
+		    "halt: a verdict set before KVM_RUN needs no guest entry");
+		last_ms = now_ms() - last_ms;
+		CHECK(last_ms < KICK_DEADLINE_MS,
+		    "halt: the pre-run verdict returns at once");
+	}
+	(void)alarm(0);
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

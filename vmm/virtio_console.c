@@ -17,11 +17,16 @@
 /*
  * virtio_console — virtio-mmio (v2) console, the bus wire without qemu.
  *
- * One port, no MULTIPORT, so the guest sees /dev/hvc0 exactly as it
- * did under qemu's virtconsole and the agent does not change.  Queue 0
- * is rx (host to guest), queue 1 is tx.  The host side is a listening
- * unix socket that serves exactly one peer: the peer is the session's
- * owner, and its hang-up ends the guest.
+ * One port, MULTIPORT, so the guest agent owns /dev/vport0p0 and its
+ * open(2) tells us when the guest is listening: the driver discards
+ * data that arrives before a port is connected, so nothing may be
+ * delivered until the guest says PORT_OPEN.  Queue 0 is port data rx
+ * (host to guest), queue 1 is port data tx, queues 2 and 3 are the
+ * control ring the PORT_* dance rides on.  The host side is one
+ * socket the launcher handed us — its end of a socketpair, the bus —
+ * so there is one peer by construction, no path anyone else could
+ * reach, and nothing to listen on.  The peer is the session's owner;
+ * its hang-up ends the guest.
  *
  * Threading: the vcpu thread owns the register block and drives tx
  * from the QueueNotify exit, because the console driver spins on the
@@ -32,6 +37,12 @@
  * on POLLOUT, and a wake pipe tells the io thread when the vcpu thread
  * changed what it should wait for.  KVM_IRQ_LINE is safe from either
  * thread.
+ *
+ * The bus is spoken by the compositor first, seconds before the guest
+ * has a driver up, so no byte the peer sends may ever be lost: the
+ * socket is read only while the rx queue is live, so early bytes wait
+ * in the kernel's socket buffer, and what was read stays pending
+ * across a driver reset until the driver comes back for it.
  *
  * Trust boundary: we are the good guy.  The VMM owns the register
  * block, the socket, and the interrupt line; the guest owns only its
@@ -45,7 +56,7 @@
  * with it.
  */
 
-#define _GNU_SOURCE	/* accept4(2), pipe2(2), SO_PEERCRED */
+#define _GNU_SOURCE	/* pipe2(2) */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
@@ -53,7 +64,6 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/un.h>
 
 #include <err.h>
 #include <errno.h>
@@ -67,9 +77,13 @@
 /* Device parameters; the register map is virtio_mmio.h. */
 #define VCON_VENDOR	0x006d7773	/* "swm" */
 #define VCON_RXBUF	4096		/* one driver rx buffer */
-#define VCON_NQUEUES	2
-#define VCON_RXQ	0
-#define VCON_TXQ	1
+#define VCON_NQUEUES	4
+#define VCON_RXQ	0		/* port 0 data, host to guest */
+#define VCON_TXQ	1		/* port 0 data, guest to host */
+#define VCON_CRXQ	2		/* control, host to guest */
+#define VCON_CTXQ	3		/* control, guest to host */
+#define VCON_NPORTS	1
+#define VCON_CTL_PENDING	8	/* control answers not yet taken */
 #define VF_WORDS	2		/* 64 feature bits, two selectors */
 
 struct vq {
@@ -94,10 +108,8 @@ struct txpend {
 static struct {
 	pthread_mutex_t		mtx;
 	pthread_t		thread;
-	struct sockaddr_un	sun;		/* our path, for unlink */
 	int			enabled;
-	int			listen_fd;
-	int			client_fd;
+	int			client_fd;	/* the bus; -1 once the peer left */
 	int			wake[2];	/* vcpu -> io thread: look again */
 	int			stop;
 
@@ -110,13 +122,17 @@ static struct {
 	struct vq		q[VCON_NQUEUES];
 	struct txpend		txp;
 
+	/* The port dance: the gate, and answers awaiting ring room. */
+	int			guest_open;
+	uint32_t		ctl_npend;
+	struct vcon_ctl		ctl_pend[VCON_CTL_PENDING];
+
 	/* Host bytes the guest has not yet given us buffers for. */
 	uint8_t			rx_buf[VCON_RXBUF];
 	uint32_t		rx_off;
 	uint32_t		rx_len;
 } vc = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
-	.listen_fd = -1,
 	.client_fd = -1,
 	.wake = { -1, -1 },
 };
@@ -339,9 +355,10 @@ rx_chain(struct vm *vm, const struct vq *q, uint16_t head, uint32_t *done)
 /*
  * Host to guest.  Serve rx chains from the pending buffer until one
  * side runs dry, at most one ring's worth per pass: a guest that feeds
- * chains as fast as we eat them does not keep this thread.  Mutex
- * held; runs on whichever thread made it possible, bytes arrived or
- * the driver posted buffers.
+ * chains as fast as we eat them does not keep this thread.  Gated on
+ * the agent's PORT_OPEN: the driver discards what lands before that.
+ * Mutex held; runs on whichever thread made it possible, bytes
+ * arrived, buffers posted, or the gate opened.
  */
 static void
 rx_flush(struct vm *vm)
@@ -351,7 +368,8 @@ rx_flush(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vc.rx_len > 0 && vq_live(q); k++) {
+	for (k = 0; k < q->num && vc.rx_len > 0 && vc.guest_open &&
+	    vq_live(q); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			vq_wedge(vm, "rx avail ring");
@@ -514,8 +532,10 @@ tx_drain(struct vm *vm)
 
 /*
  * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten, including bytes it had not yet given
- * us buffers for and a tx chain the peer had not taken.  Mutex held.
+ * driver negotiated is forgotten — the port dance included — and a tx
+ * chain the peer had not taken goes with the ring it sat in.  Pending
+ * host bytes are not the driver's to lose: they wait for the driver
+ * to come back and open the port again.  Mutex held.
  */
 static void
 vcon_reset(void)
@@ -528,9 +548,205 @@ vcon_reset(void)
 	vc.dev_feat_sel = 0;
 	vc.drv_feat_sel = 0;
 	vc.queue_sel = 0;
-	vc.rx_off = 0;
-	vc.rx_len = 0;
+	vc.guest_open = 0;
+	vc.ctl_npend = 0;
 	io_wake();
+}
+
+/* Queue a control answer; a full table means a flooding guest: drop. */
+static void
+ctl_queue(uint32_t id, uint16_t event, uint16_t value)
+{
+	struct vcon_ctl	*c;
+
+	if (vc.ctl_npend >= VCON_CTL_PENDING)
+		return;
+	c = &vc.ctl_pend[vc.ctl_npend++];
+	c->id = id;
+	c->event = event;
+	c->value = value;
+}
+
+/*
+ * Put one control answer into a device-writable chain.  -1 when the
+ * chain lies or cannot even hold the eight bytes.
+ */
+static int
+ctl_put(struct vm *vm, const struct vq *q, uint16_t head,
+    const struct vcon_ctl *c, uint32_t *done)
+{
+	struct vring_desc	 d;
+	uint8_t			*p;
+	uint32_t		 len, n, off;
+	uint16_t		 i;
+
+	off = 0;
+	for (i = head, n = 0;; i = d.next, n++) {
+		if (n >= q->num || vq_desc(vm, q, i, &d) != 0 ||
+		    (d.flags & DESC_F_WRITE) == 0)
+			return (-1);
+		len = (uint32_t)sizeof(*c) - off;
+		if (d.len < len)
+			len = d.len;
+		if (len > 0) {
+			p = gpa_ptr(vm, d.addr, len);
+			if (p == NULL)
+				return (-1);
+			memcpy(p, (const uint8_t *)c + off, len);
+			off += len;
+		}
+		if (off == sizeof(*c)) {
+			*done = off;
+			return (0);
+		}
+		if ((d.flags & DESC_F_NEXT) == 0)
+			return (-1);
+	}
+}
+
+/*
+ * Read one control message out of a device-readable chain.  -1 when
+ * the chain lies or holds less than a message.
+ */
+static int
+ctl_get(struct vm *vm, const struct vq *q, uint16_t head,
+    struct vcon_ctl *c)
+{
+	struct vring_desc	 d;
+	uint8_t			*p;
+	uint32_t		 len, n, off;
+	uint16_t		 i;
+
+	off = 0;
+	for (i = head, n = 0;; i = d.next, n++) {
+		if (n >= q->num || vq_desc(vm, q, i, &d) != 0 ||
+		    (d.flags & DESC_F_WRITE) != 0)
+			return (-1);
+		len = (uint32_t)sizeof(*c) - off;
+		if (d.len < len)
+			len = d.len;
+		if (len > 0) {
+			p = gpa_ptr(vm, d.addr, len);
+			if (p == NULL)
+				return (-1);
+			memcpy((uint8_t *)c + off, p, len);
+			off += len;
+		}
+		if (off == sizeof(*c))
+			return (0);
+		if ((d.flags & DESC_F_NEXT) == 0)
+			return (-1);
+	}
+}
+
+/*
+ * Deliver pending control answers into the guest's control rx ring.
+ * Mutex held.
+ */
+static void
+ctl_flush(struct vm *vm)
+{
+	struct vq	*q = &vc.q[VCON_CRXQ];
+	uint32_t	 done, k;
+	uint16_t	 head;
+	int		 rv, irq = 0;
+
+	for (k = 0; k < q->num && vc.ctl_npend > 0 && vq_live(q); k++) {
+		rv = vq_peek(vm, q, &head);
+		if (rv < 0)
+			vq_wedge(vm, "control rx ring");
+		if (rv <= 0)
+			break;
+		if (ctl_put(vm, q, head, &vc.ctl_pend[0], &done) != 0) {
+			vq_wedge(vm, "control rx chain");
+			break;
+		}
+		vc.ctl_npend--;
+		memmove(vc.ctl_pend, vc.ctl_pend + 1,
+		    vc.ctl_npend * sizeof(vc.ctl_pend[0]));
+		rv = vq_used(vm, q, head, done);
+		if (rv < 0) {
+			vq_wedge(vm, "control used ring");
+			break;
+		}
+		irq |= rv;
+	}
+	if (irq)
+		pulse_irq(vm);
+}
+
+/*
+ * A control message from the guest.  DEVICE_READY starts the dance,
+ * PORT_READY asks for the host's side, PORT_OPEN is the agent opening
+ * or closing the port: the gate on everything the peer sends.
+ */
+static void
+ctl_input(struct vm *vm, const struct vcon_ctl *c)
+{
+	switch (c->event) {
+	case VCON_CTL_DEVICE_READY:
+		if (c->value == 1)
+			ctl_queue(0, VCON_CTL_PORT_ADD, 1);
+		break;
+	case VCON_CTL_PORT_READY:
+		if (c->id < VCON_NPORTS && c->value == 1)
+			ctl_queue(c->id, VCON_CTL_PORT_OPEN, 1);
+		break;
+	case VCON_CTL_PORT_OPEN:
+		if (c->id < VCON_NPORTS) {
+			vc.guest_open = c->value != 0;
+			/*
+			 * Bytes parked in pending waited for exactly
+			 * this gate; deliver them now, on this thread,
+			 * under this mutex.  Leaving them for the io
+			 * thread would wait on a queue-0 kick the
+			 * driver has no reason to send — its buffers
+			 * are already posted.
+			 */
+			if (vc.guest_open)
+				rx_flush(vm);
+			io_wake();	/* the gate moved either way */
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * The guest's control queue, one ring's worth per pass.  A control
+ * chain that lies is hostile like any other.  Mutex held.
+ */
+static void
+ctl_drain(struct vm *vm)
+{
+	struct vq	*q = &vc.q[VCON_CTXQ];
+	struct vcon_ctl	 c;
+	uint32_t	 k;
+	uint16_t	 head;
+	int		 rv, irq = 0;
+
+	for (k = 0; k < q->num && vq_live(q); k++) {
+		rv = vq_peek(vm, q, &head);
+		if (rv < 0)
+			vq_wedge(vm, "control avail ring");
+		if (rv <= 0)
+			break;
+		if (ctl_get(vm, q, head, &c) != 0) {
+			vq_wedge(vm, "control message");
+			break;
+		}
+		ctl_input(vm, &c);
+		rv = vq_used(vm, q, head, 0);
+		if (rv < 0) {
+			vq_wedge(vm, "control used ring");
+			break;
+		}
+		irq |= rv;
+	}
+	if (irq)
+		pulse_irq(vm);
+	ctl_flush(vm);
 }
 
 /*
@@ -546,7 +762,8 @@ status_write(uint32_t v)
 		return;
 	}
 	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (vc.drv_feat[0] != 0 || vc.drv_feat[1] != VF_VERSION_1))
+	    (vc.drv_feat[0] != VCON_F_MULTIPORT ||
+	    vc.drv_feat[1] != VF_VERSION_1))
 		v &= ~VIRTIO_S_FEATURES_OK;
 	vc.status = v | (vc.status & VIRTIO_S_NEEDS_RESET);
 }
@@ -626,6 +843,8 @@ mmio_read(uint64_t off)
 	case R_VENDOR_ID:
 		return (VCON_VENDOR);
 	case R_DEV_FEAT:
+		if (vc.dev_feat_sel == 0)
+			return (VCON_F_MULTIPORT);
 		return (vc.dev_feat_sel == 1 ? VF_VERSION_1 : 0);
 	case R_QUEUE_NUM_MAX:
 		return (q != NULL ? VCON_QUEUE_MAX : 0);
@@ -635,6 +854,8 @@ mmio_read(uint64_t off)
 		return (vc.isr);
 	case R_STATUS:
 		return (vc.status);
+	case R_CONFIG + VCON_CFG_MAX_PORTS:
+		return (VCON_NPORTS);
 	case R_CONFIG_GEN:
 	default:
 		return (0);
@@ -666,12 +887,17 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 			rx_flush(vm);
 		else if (v == VCON_TXQ)
 			tx_drain(vm);
+		else if (v == VCON_CRXQ)
+			ctl_flush(vm);
+		else if (v == VCON_CTXQ)
+			ctl_drain(vm);
 		break;
 	case R_INT_ACK:
 		vc.isr &= ~v;
 		break;
 	case R_STATUS:
 		status_write(v);
+		io_wake();	/* the rx queue may have come alive */
 		break;
 	case R_QUEUE_NUM:
 	case R_QUEUE_READY:
@@ -683,6 +909,8 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 	case R_QUEUE_DEV_HI:
 		if (q != NULL)
 			queue_write(vm, q, off, v);
+		if (off == R_QUEUE_READY)
+			io_wake();
 		break;
 	default:
 		break;
@@ -735,54 +963,24 @@ io_drain_wake(void)
 }
 
 /*
- * A connection.  The socket is the bus into the session, so only the
- * uid that runs the VMM may attach; anyone else is dropped and we keep
- * listening.  One peer at a time: the listener is only polled while
- * no peer is attached.
- */
-static void
-io_accept(void)
-{
-	struct ucred	cred;
-	socklen_t	len = sizeof(cred);
-	int		fd;
-
-	fd = accept4(vc.listen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
-	if (fd == -1)
-		return;
-	memset(&cred, 0, sizeof(cred));
-	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 ||
-	    cred.uid != geteuid()) {
-		warnx("virtio-console: peer uid %u refused",
-		    (unsigned)cred.uid);
-		(void)close(fd);
-		return;
-	}
-	pthread_mutex_lock(&vc.mtx);
-	vc.client_fd = fd;
-	pthread_mutex_unlock(&vc.mtx);
-}
-
-/*
  * The peer is gone.  It was the session's owner, so the guest is
  * halted; a parked tx chain is released into the void first so the
- * driver does not spin on a corpse, and the listener closes so nobody
- * inherits a session mid-flight.  Mutex held.
+ * driver does not spin on a corpse.  Mutex held.
  */
 static void
 io_peer_gone(struct vm *vm)
 {
 	close_fd(&vc.client_fd);
 	tx_drain(vm);
-	close_fd(&vc.listen_fd);
 	vm_halt(vm, VMM_HALT_PEER);
 }
 
 /*
  * One event on the peer: bytes to read, room to send, or a hang-up.
- * Reads happen only while the pending buffer is empty, so a guest that
- * stops posting rx buffers stalls the socket, never grows our memory.
- * Returns 1 when the peer is gone.
+ * Reads happen only while the pending buffer is empty and the rx queue
+ * is live, so a guest that is not up yet, or stops posting rx buffers,
+ * stalls the socket: never our memory, never a lost byte.  Returns 1
+ * when the peer is gone.
  */
 static int
 io_client(struct vm *vm, const struct pollfd *pfd)
@@ -816,10 +1014,10 @@ io_client(struct vm *vm, const struct pollfd *pfd)
 }
 
 /*
- * The io thread: one peer, then whatever it sends, until it leaves.
- * The socket is this thread's alone: it opens and closes the peer fd;
- * the vcpu thread only ever sends on it, under the mutex.  What it
- * waits for is recomputed from device state on every wake.
+ * The io thread: the one peer, whatever it sends, until it leaves.
+ * The socket is this thread's alone: it closes the peer fd; the vcpu
+ * thread only ever sends on it, under the mutex.  What it waits for is
+ * recomputed from device state on every wake.
  */
 static void *
 io_thread(void *arg)
@@ -831,15 +1029,16 @@ io_thread(void *arg)
 	pfd[0].events = POLLIN;
 	for (;;) {
 		pthread_mutex_lock(&vc.mtx);
-		if (vc.stop) {
+		if (vc.stop || vc.client_fd == -1) {
 			pthread_mutex_unlock(&vc.mtx);
 			break;
 		}
-		pfd[1].fd = vc.client_fd != -1 ? vc.client_fd : vc.listen_fd;
+		pfd[1].fd = vc.client_fd;
 		pfd[1].events = 0;
-		if (vc.client_fd == -1 || vc.rx_len == 0)
+		if (vc.rx_len == 0 && vc.guest_open &&
+		    vq_live(&vc.q[VCON_RXQ]))
 			pfd[1].events |= POLLIN;
-		if (vc.client_fd != -1 && vc.txp.active)
+		if (vc.txp.active)
 			pfd[1].events |= POLLOUT;
 		pthread_mutex_unlock(&vc.mtx);
 
@@ -848,108 +1047,52 @@ io_thread(void *arg)
 			continue;
 		if (pfd[0].revents & POLLIN)
 			io_drain_wake();
-		if (pfd[1].revents == 0)
-			continue;
-		if (pfd[1].fd == vc.listen_fd)
-			io_accept();
-		else if (io_client(vm, &pfd[1]))
+		if (pfd[1].revents != 0 && io_client(vm, &pfd[1]))
 			break;
 	}
 	return (NULL);
 }
 
 /*
- * Is the path a stale socket: exists, is a socket, nobody listening?
- * Only that may be reaped.  A live listener means another VMM owns
- * it, and any other kind of file is somebody's, never ours.
- */
-static int
-stale_socket(const struct sockaddr_un *sun)
-{
-	struct stat	st;
-	int		fd, rv, e;
-
-	if (lstat(sun->sun_path, &st) != 0 || !S_ISSOCK(st.st_mode))
-		return (0);
-	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (fd == -1)
-		return (0);
-	rv = connect(fd, (const struct sockaddr *)sun, sizeof(*sun));
-	e = errno;
-	(void)close(fd);
-	return (rv != 0 && e == ECONNREFUSED);
-}
-
-/*
- * Bind under a private umask: the socket is the bus into the session,
- * and connect needs only write on the inode.  A path already taken is
- * reaped only when it is a stale socket; a live listener or any other
- * file stays.  On failure nothing of ours is left behind.
- */
-static int
-vcon_listen(void)
-{
-	mode_t	old;
-	int	rv;
-
-	vc.listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (vc.listen_fd == -1) {
-		warn("socket");
-		return (-1);
-	}
-	old = umask(S_IRWXG | S_IRWXO);
-	rv = bind(vc.listen_fd, (struct sockaddr *)&vc.sun, sizeof(vc.sun));
-	if (rv != 0 && errno == EADDRINUSE && stale_socket(&vc.sun)) {
-		warnx("reaping stale socket %s", vc.sun.sun_path);
-		(void)unlink(vc.sun.sun_path);
-		rv = bind(vc.listen_fd, (struct sockaddr *)&vc.sun,
-		    sizeof(vc.sun));
-	}
-	(void)umask(old);
-	if (rv != 0) {
-		warn("bind %s", vc.sun.sun_path);
-		return (-1);
-	}
-	if (listen(vc.listen_fd, 1) != 0) {
-		warn("listen %s", vc.sun.sun_path);
-		(void)unlink(vc.sun.sun_path);
-		return (-1);
-	}
-	return (0);
-}
-
-/*
- * Bring the wire up: a listening unix socket at path, the device at
- * reset, and the io thread.  Runs before the vcpu does, so the enabled
+ * Bring the wire up on the bus fd the launcher handed us: it must be a
+ * socket — a pipe has no hang-up we can trust and no way to send — and
+ * it becomes ours, non-blocking, closed on exec.  Then the device at
+ * reset and the io thread.  Runs before the vcpu does, so the enabled
  * flag needs no lock.  The stop and kick signals belong to the vcpu
  * thread; they are blocked around the create so the io thread can
  * never swallow the one that has to interrupt KVM_RUN.
  */
 int
-vcon_start(struct vm *vm, const char *path)
+vcon_start(struct vm *vm, int fd)
 {
+	struct stat	st;
 	sigset_t	set, old;
-	size_t		len;
-	int		rv;
+	int		rv, flags;
 
-	len = strlen(path);
-	if (len == 0 || len >= sizeof(vc.sun.sun_path)) {
-		warnx("wire socket path %s", len == 0 ? "empty" : "too long");
+	if (fd < 0 || fstat(fd, &st) != 0 || !S_ISSOCK(st.st_mode)) {
+		warnx("bus fd %d is not a socket", fd);
 		return (-1);
 	}
-	memset(&vc.sun, 0, sizeof(vc.sun));
-	vc.sun.sun_family = AF_UNIX;
-	memcpy(vc.sun.sun_path, path, len + 1);
+	flags = fcntl(fd, F_GETFL);
+	if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
+	    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+		warn("bus fd %d", fd);
+		return (-1);
+	}
 	vc.stop = 0;
 	vcon_reset();
-
+	/*
+	 * vcon_reset() preserves pending bytes across a driver reset
+	 * by design; a fresh wire must not inherit a dead session's.
+	 */
+	vc.rx_off = 0;
+	vc.rx_len = 0;
 	if (pipe2(vc.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		warn("pipe");
 		vc.wake[0] = vc.wake[1] = -1;
 		return (-1);
 	}
-	if (vcon_listen() != 0)
-		goto fail;
+	vc.client_fd = fd;
 
 	sigemptyset(&set);
 	sigaddset(&set, SIGALRM);
@@ -961,22 +1104,18 @@ vcon_start(struct vm *vm, const char *path)
 	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
 	if (rv != 0) {
 		warnx("pthread_create: %s", strerror(rv));
-		(void)unlink(vc.sun.sun_path);
-		goto fail;
+		vc.client_fd = -1;
+		close_fd(&vc.wake[0]);
+		close_fd(&vc.wake[1]);
+		return (-1);
 	}
 	vc.enabled = 1;
 	return (0);
-
-fail:
-	close_fd(&vc.listen_fd);
-	close_fd(&vc.wake[0]);
-	close_fd(&vc.wake[1]);
-	return (-1);
 }
 
 /*
- * Tear the wire down once the guest is gone: stop the io thread, drop
- * the peer, and take the socket path with us.
+ * Tear the wire down once the guest is gone: stop the io thread and
+ * drop the peer.
  */
 void
 vcon_stop(void)
@@ -989,9 +1128,7 @@ vcon_stop(void)
 	io_wake();
 	(void)pthread_join(vc.thread, NULL);
 	close_fd(&vc.client_fd);
-	close_fd(&vc.listen_fd);
 	close_fd(&vc.wake[0]);
 	close_fd(&vc.wake[1]);
-	(void)unlink(vc.sun.sun_path);
 	vc.enabled = 0;
 }

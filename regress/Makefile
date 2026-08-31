@@ -78,7 +78,7 @@ $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 $(B)/test_session: test_session.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_driver: test_driver.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+$(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/lib/libsession -lsession -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 $(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -110,6 +110,27 @@ $(B)/ns_verifier: ns_verifier.c | $(B)
 $(B)/netprobe: netprobe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprobe.c
 
+# Seccomp truth probe — static, same reason.
+$(B)/secprobe: secprobe.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ secprobe.c
+
+# A daemon that ignores TERM: the KILL escalation's only real target.
+$(B)/ignore_term: ignore_term.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ ignore_term.c
+
+# A daemon that handshakes then writes junk: drives the compositor's
+# recv-error funnel, the path a clean crash (HANGUP) never takes.
+$(B)/garbage_session: garbage_session.c $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ garbage_session.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+
+# A session whose pid dies while a child keeps the bus open: SIGCHLD
+# with no hangup — the only deterministic driver of the sweep's
+# reaped-pid stamp.
+$(B)/linger_session: linger_session.c $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ linger_session.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+
 $(B)/test_launch_app: test_launch_app.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
@@ -126,9 +147,12 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c $(LIBBUS) | $(B)
 fuzz: $(B)/fuzz_bus_msg
 	$(B)/fuzz_bus_msg -max_total_time=60
 
-# Host end of the kernel wire echo (bus over virtio-console).
-$(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vm_wire_test.c -L$(BUILDDIR)/lib/libbus -lbus
+# Host end of the wire: connects to qemu's chardev, or launches
+# swm-vmm as a session through the none driver.
+$(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vm_wire_test.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 $(B)/test_e2e: test_e2e.c $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2e.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -249,7 +273,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running compositor e2e tests ==="
 	@sh test_compositor_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
@@ -271,7 +295,7 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
 	@sh test_container_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
@@ -291,6 +315,7 @@ clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
 		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/vm_wire_test \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
+		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \

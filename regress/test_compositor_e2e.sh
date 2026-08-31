@@ -170,6 +170,10 @@ shot() {
 
 SWM_WL="$(cd "$(dirname "$SWM_WL")" && pwd)/$(basename "$SWM_WL")"
 SCROTWMD="$(cd "$(dirname "$SCROTWMD")" && pwd)/$(basename "$SCROTWMD")"
+GARBAGE="$(cd "$(dirname "$0")" && pwd)/../build/regress/garbage_session"
+[ -x "$GARBAGE" ] || GARBAGE="$(pwd)/build/regress/garbage_session"
+LINGER="$(cd "$(dirname "$0")" && pwd)/../build/regress/linger_session"
+[ -x "$LINGER" ] || LINGER="$(pwd)/build/regress/linger_session"
 TEST_CLIENT="$(cd "$(dirname "$TEST_CLIENT")" && pwd)/$(basename "$TEST_CLIENT")"
 
 for bin in "$SWM_WL" "$SCROTWMD" "$TEST_CLIENT"; do
@@ -212,6 +216,10 @@ wayland_output_width	= 2560
 wayland_output_height	= 1600
 session_isolation[test]	= none
 session_daemon[test]	= $SCROTWMD
+session_isolation[junk]	= none
+session_daemon[junk]	= $GARBAGE
+session_isolation[linger]	= none
+session_daemon[linger]	= $LINGER
 program[term]		= $TEST_CLIENT -t keystroke_spawn -d 60000
 program[footspawn]	= foot
 bind[footspawn]		= MOD+Shift+f
@@ -571,6 +579,79 @@ if kill -0 "$WM_PID" 2>/dev/null; then
 	pass "compositor still running after client exit"
 else
 	fail "compositor crashed after client exit"
+fi
+
+# ── Test 10b: a desynced session is dropped, not waited out ─────────
+#
+# The junk session handshakes, then writes bytes that can never parse
+# as a bus header.  A half-broken peer raises no HANGUP — the only
+# correct road is the recv-error funnel: same teardown as a crash,
+# compositor alive.  This is the path a clean kill never drives.
+
+echo ""
+echo "--- test 10b: desynced session dropped ---"
+
+if wait_for_log "$WORKDIR/wm.log" "session junk: bus recv error, session gone" 50 && \
+    wait_for_log "$WORKDIR/wm.log" "session junk: destroying" 50; then
+	pass "desynced session funneled into teardown"
+else
+	grep 'session junk' "$WORKDIR/wm.log" | tail -3 | sed 's/^/    /'
+	fail "desynced session was not dropped"
+fi
+if kill -0 "$WM_PID" 2>/dev/null; then
+	pass "compositor survives a desynced session"
+else
+	fail "compositor died with the desynced session"
+fi
+
+# ── Test 10c: two reapers, one pid — the sweep wins, nobody stalls ──
+#
+# kill -9 the scrotwmd session.  The compositor's SIGCHLD sweep reaps
+# the pid and stamps the session (bus_session_pid_reaped) before the
+# deferred destroy runs; the destroy must treat the reaped pid as
+# gone — fast, no 5s freeze, no signal into a recycled number.  This
+# only fires with driver none: under privsep (the container e2e) the
+# monitor owns the pids and the sweep never sees them.
+
+echo ""
+echo "--- test 10c: session death, sweep-first ---"
+
+# The sweep's stamp, deterministically: the linger session's pid
+# exited 7 at launch while its child holds the bus open — SIGCHLD
+# with no hangup, so only the sweep can have reaped it.  (A plain
+# kill -9 closes the fd first and the destroy's own waitpid wins the
+# race legitimately; both orders are correct, only this one stamps.)
+if wait_for_log "$WORKDIR/wm.log" "session linger: pid [0-9]* exited 7" 50; then
+	pass "sweep reaped the session pid and stamped it"
+else
+	grep 'session linger' "$WORKDIR/wm.log" | tail -3 | sed 's/^/    /'
+	fail "sweep never stamped the reaped session pid"
+fi
+
+# And the loud crash: kill -9 the scrotwmd session.  Whichever
+# reaper wins, teardown must be prompt (the old ECHILD bug polled a
+# 5s timeout inside the event loop) and clean.
+TEST_SPID=$(sed -n 's/^.*session test: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$WORKDIR/wm.log" | head -1)
+if [ -z "$TEST_SPID" ]; then
+	fail "session test pid not found in log"
+else
+	kill -9 "$TEST_SPID" 2>/dev/null
+	if wait_for_log "$WORKDIR/wm.log" "session test: bus hangup/error, session gone" 40 && \
+	    wait_for_log "$WORKDIR/wm.log" "session test: destroying" 40; then
+		pass "killed session torn down without a stall"
+	else
+		fail "killed session teardown missing or stalled"
+	fi
+	if grep -q 'session test: destroy failed' "$WORKDIR/wm.log"; then
+		fail "driver destroy failed on the killed session"
+	else
+		pass "driver destroy clean on the killed session"
+	fi
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor survives the killed session"
+	else
+		fail "compositor died with the killed session"
+	fi
 fi
 
 # ── Test 11: compositor shutdown cleans up session ──────────────────

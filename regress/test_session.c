@@ -27,7 +27,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1138,6 +1140,21 @@ test_kill_exited_child(void)
 }
 
 static void
+test_kill_bad_pid(void)
+{
+	TEST(kill_bad_pid);
+	/*
+	 * pid 0 and -1 mean "reaped by another owner" after the
+	 * SIGCHLD-sweep stamp; they must be fast no-ops.  kill(0)
+	 * or kill(-1) leaving session_kill would signal the whole
+	 * process group or everything the uid owns.
+	 */
+	ASSERT(session_kill(0, 100) == 0, "session_kill(0) must no-op");
+	ASSERT(session_kill(-1, 100) == 0, "session_kill(-1) must no-op");
+	PASS();
+}
+
+static void
 test_kill_negative_timeout(void)
 {
 	pid_t	pid;
@@ -1558,6 +1575,71 @@ test_seccomp_basic_launch(void)
 	PASS();
 }
 
+/*
+ * The parent-death cascade, discriminated from the cgroup backstop:
+ * kill -9 the relay and the namespace must empty by pdeathsig alone —
+ * cgroup.procs drains with NO destroy or cleanup call.  Deleting any
+ * of the three prctls leaves the reaper (and the app under it)
+ * orphaned and this poll times out; the cgroup.kill backstop only
+ * runs from session_cleanup, which is deliberately not called until
+ * the assert has already decided.
+ */
+static void
+test_pdeathsig_cascade(void)
+{
+	struct session_config	 cfg;
+	const char		*sargv[3];
+	char			 buf[256];
+	pid_t			 pid;
+	int			 i, empty;
+
+	TEST(pdeathsig_cascade);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+
+	(void)session_cleanup("pdtest");
+
+	default_config(&cfg);
+	cfg.name = "pdtest";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sleep";
+	sargv[0] = "sleep";
+	sargv[1] = "30";
+	sargv[2] = NULL;
+	cfg.argv = sargv;
+	cfg.net = SESSION_NET_HOST;
+
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+
+	/* The crash: SIGKILL the relay, the one unforwardable end. */
+	ASSERT(kill(pid, SIGKILL) == 0, "kill relay");
+	for (;;) {
+		if (waitpid(pid, NULL, 0) == pid)
+			break;
+		if (errno != EINTR)
+			break;
+	}
+
+	/* pdeathsig alone must drain the namespace. */
+	empty = 0;
+	for (i = 0; i < 300; i++) {
+		if (read_cgroup_file(
+		    SESSION_CGROUP_ROOT "/pdtest/cgroup.procs",
+		    buf, sizeof(buf)) == 0 && buf[0] == '\0') {
+			empty = 1;
+			break;
+		}
+		(void)poll(NULL, 0, 10);
+	}
+	ASSERT(empty, "namespace must die with its relay (pdeathsig)");
+
+	ASSERT(session_cleanup("pdtest") == 0, "cleanup after cascade");
+	PASS();
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1662,12 +1744,14 @@ main(int argc, char *argv[])
 	test_launch_invalid_config();
 	test_kill_nonexistent();
 	test_kill_exited_child();
+	test_kill_bad_pid();
 	test_kill_negative_timeout();
 	test_wait_bad_pid();
 
 	/* Cgroup integration — needs root + cgroup v2. */
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
+	test_pdeathsig_cascade();
 
 	/* Environment passthrough — needs root. */
 	printf("\n--- envp e2e (may skip) ---\n");

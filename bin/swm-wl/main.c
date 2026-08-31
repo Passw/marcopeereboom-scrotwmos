@@ -276,21 +276,30 @@ privsep_monitor_hup_handler(int fd, uint32_t mask, void *data)
  * including XWayland's xkbcomp child — that makes pclose()/waitpid()
  * inside XWayland return ECHILD, and XWayland's keyboard init fails
  * with "Failed to compile keymap".
+ *
+ * waitpid(-1) here can also win the race against wlroots' own
+ * waitpid for its Xwayland fork; wlroots tolerates exactly that
+ * (xwayland/server.c) and recovers via its notify pipe — do not
+ * "fix" this into SIG_IGN.  Session host pids are handed to
+ * bus_session_pid_reaped() so no destroy path ever signals a
+ * reaped — possibly recycled — pid.
  */
 static int
 sigchld_handler(int signal, void *data)
 {
 	pid_t	pid;
+	int	status;
 
 	(void)signal;
 	(void)data;
 
-	while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
 		if (pid == bar_extra_pid)
 			bar_extra_pid = 0;
 		if (pid == search_pid)
 			search_pid = -1;
 		spawn_pid_reaped(pid);
+		bus_session_pid_reaped(pid, status);
 	}
 	return (0);
 }

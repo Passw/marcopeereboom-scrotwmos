@@ -109,9 +109,14 @@ none_create(struct session_config *cfg)
 static int
 none_destroy(pid_t pid, const char *name, int timeout_ms)
 {
+	pid_t	ret;
 	int	elapsed, status;
 
 	(void)name;	/* no cgroup to clean up */
+
+	/* Already reaped by whoever owns SIGCHLD: nothing to signal. */
+	if (pid <= 0)
+		return (0);
 
 	if (kill(pid, SIGTERM) != 0 && errno != ESRCH)
 		return (-1);
@@ -121,8 +126,20 @@ none_destroy(pid_t pid, const char *name, int timeout_ms)
 
 	elapsed = 0;
 	while (elapsed < timeout_ms) {
-		if (waitpid(pid, &status, WNOHANG) > 0)
+		ret = waitpid(pid, &status, WNOHANG);
+		if (ret > 0)
 			return (0);
+		if (ret < 0) {
+			/*
+			 * ECHILD: a SIGCHLD reaper got there first.
+			 * Gone is gone — polling out the timeout here
+			 * would freeze the caller's event loop, then
+			 * SIGKILL a pid the kernel may have recycled.
+			 */
+			if (errno == ECHILD)
+				return (0);
+			return (-1);
+		}
 		(void)poll(NULL, 0, KILL_POLL_STEP_MS);
 		elapsed += KILL_POLL_STEP_MS;
 	}

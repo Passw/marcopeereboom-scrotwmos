@@ -18,10 +18,13 @@
  * guest-std init: the smoke userland.
  *
  * Says hello on the serial console, then serves the bus wire on
- * /dev/hvc0 when a virtio console port exists — HELLO/HELLO_ACK and
- * PING/PONG, the same bus_msg wire the compositor speaks, framed by
- * hand because hvc0 is a tty and bus_conn's receive path wants a
- * socket.  No port: power off after hello.
+ * /dev/vport0p0 when a virtio serial port exists — HELLO/HELLO_ACK,
+ * PING/PONG, and SHUTDOWN, the same bus_msg wire the compositor
+ * speaks, framed by hand because bus_conn's receive path wants a
+ * socket.  The open(2) itself tells the host we are listening; no
+ * tty, so no raw-mode dance.  SHUTDOWN, or the host hanging up, ends
+ * the wire and the guest powers off.  No port (a boot smoke test):
+ * power off after hello.
  */
 
 #include "lib/libbus/bus_conn.h"
@@ -31,20 +34,50 @@
 #include <sys/reboot.h>
 #include <sys/stat.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <string.h>
-#include <termios.h>
 #include <unistd.h>
 
-#define HVC_PATH	"/dev/hvc0"
-#define HVC_TRIES	20	/* x 100ms */
+#define VPORT_TRIES	50	/* x 100ms */
 
 static void
 say(const char *s)
 {
 	(void)write(STDOUT_FILENO, s, strlen(s));
+}
+
+/*
+ * The wire port: the first vport the guest has.  Its name encodes the
+ * virtio device index and the port number, and both vary by machine —
+ * 0p0 under swm-vmm, 1p1 under qemu-aarch64's virt, port 0 being
+ * reserved for consoles there — so scan, never guess.
+ */
+static int
+open_wire(void)
+{
+	char		 path[280];
+	DIR		*d;
+	struct dirent	*e;
+	int		 fd, n;
+
+	fd = -1;
+	d = opendir("/dev");
+	if (d == NULL)
+		return (-1);
+	while (fd < 0 && (e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, "vport", 5) != 0)
+			continue;
+		n = snprintf(path, sizeof(path), "/dev/%s", e->d_name);
+		if (n < 0 || n >= (int)sizeof(path))
+			continue;
+		fd = open(path, O_RDWR);
+	}
+	(void)closedir(d);
+	return (fd);
 }
 
 static int
@@ -100,9 +133,9 @@ send_msg(int fd, struct bus_msg *msg, uint64_t *seq)
 }
 
 /*
- * Serve the wire until the host hangs up.  Framing only; message
- * structs and validation come from libbus so the protocol cannot
- * fork between host and guest.
+ * Serve the wire until SHUTDOWN or the host hangs up.  Framing only;
+ * message structs and validation come from libbus so the protocol
+ * cannot fork between host and guest.
  */
 static void
 serve(int fd)
@@ -147,6 +180,9 @@ serve(int fd)
 			if (send_msg(fd, &msg, &seq) != 0)
 				return;
 			break;
+		case BUS_MSG_SHUTDOWN:
+			say("guest-std shutdown\n");
+			return;
 		default:
 			break;
 		}
@@ -163,23 +199,48 @@ main(void)
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 
 	fd = -1;
-	for (i = 0; i < HVC_TRIES; i++) {
-		fd = open(HVC_PATH, O_RDWR);
+	for (i = 0; i < VPORT_TRIES; i++) {
+		fd = open_wire();
 		if (fd >= 0)
 			break;
 		(void)poll(NULL, 0, 100);
 	}
+	if (fd < 0) {
+		/* Say what the guest actually has; grep-able evidence. */
+		DIR		*d;
+		struct dirent	*e;
+
+		say("guest-std no wire port; /dev has:");
+		d = opendir("/dev");
+		if (d != NULL) {
+			while ((e = readdir(d)) != NULL) {
+				if (strncmp(e->d_name, "vport", 5) == 0 ||
+				    strncmp(e->d_name, "hvc", 3) == 0 ||
+				    strncmp(e->d_name, "virtio", 6) == 0) {
+					say(" ");
+					say(e->d_name);
+				}
+			}
+			(void)closedir(d);
+		}
+		say("\n");
+	}
 	if (fd >= 0) {
-		struct termios	tio;
+		struct pollfd	pfd;
 
 		/*
-		 * hvc0 comes up as a cooked tty: the line discipline
-		 * echoes the peer's bytes back and translates CR/LF —
-		 * fatal for a binary wire.  Raw, no echo.
+		 * Our open(2) told the host we are listening; wait for
+		 * its side of the handshake — the port reads EOF until
+		 * the host says it is connected.  Bounded: serve() then
+		 * copes either way.
 		 */
-		if (tcgetattr(fd, &tio) == 0) {
-			cfmakeraw(&tio);
-			(void)tcsetattr(fd, TCSANOW, &tio);
+		for (i = 0; i < VPORT_TRIES; i++) {
+			pfd.fd = fd;
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+			if (poll(&pfd, 1, 100) >= 0 &&
+			    (pfd.revents & POLLHUP) == 0)
+				break;
 		}
 		say("guest-std wire ready\n");
 		serve(fd);

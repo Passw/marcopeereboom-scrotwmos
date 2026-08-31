@@ -83,6 +83,25 @@ struct vring_used_elem {
 };
 
 /*
+ * virtio-console device class (spec 5.3), MULTIPORT: the feature bit,
+ * the config field the driver reads, and the control-queue protocol.
+ */
+#define VCON_F_MULTIPORT	(1U << 1)	/* feature bit 1, low word */
+#define VCON_CFG_MAX_PORTS	4	/* u32 max_nr_ports, from R_CONFIG */
+
+struct vcon_ctl {
+	uint32_t	id;		/* port number */
+	uint16_t	event;
+	uint16_t	value;
+};
+#define VCON_CTL_DEVICE_READY	0	/* guest: driver is up */
+#define VCON_CTL_PORT_ADD	1	/* host: the port exists */
+#define VCON_CTL_PORT_READY	3	/* guest: port set up */
+#define VCON_CTL_CONSOLE_PORT	4	/* host: make it a console (unused) */
+#define VCON_CTL_PORT_OPEN	6	/* both: (dis)connected */
+#define VCON_CTL_BAD_ID		(~0U)
+
+/*
  * Split ring layout (spec 2.7.6, 2.7.8) as byte offsets from each
  * ring's base, defined once so device and test agree to the byte.
  * The *_SIZE forms include the trailing used_event / avail_event.

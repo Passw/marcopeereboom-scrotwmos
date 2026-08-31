@@ -73,7 +73,13 @@ writen(int fd, const void *buf, size_t len)
 	p = buf;
 	left = len;
 	while (left > 0) {
-		n = write(fd, p, left);
+		/*
+		 * send, not write: every bus fd is a socket, and
+		 * MSG_NOSIGNAL turns a dead peer into EPIPE instead
+		 * of SIGPIPE — no caller should have to remember a
+		 * process-wide disposition to survive a hangup.
+		 */
+		n = send(fd, p, left, MSG_NOSIGNAL);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
@@ -145,15 +151,20 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 	}
 
 	/*
-	 * writev is not guaranteed to write everything in one call.
-	 * But it avoids the partial-header-then-fail desync that two
-	 * separate write calls create.  Fall back to writen for the
-	 * remainder if needed.
+	 * One gathered send: it avoids the partial-header-then-fail
+	 * desync that two separate writes create, and MSG_NOSIGNAL
+	 * keeps a dead peer an EPIPE, never a SIGPIPE.  Fall back to
+	 * writen for the remainder if needed.
 	 *
 	 * Handle EAGAIN on nonblocking fds by polling for writability.
 	 */
 	for (;;) {
-		n = writev(conn->fd, iov, iovcnt);
+		struct msghdr	mh;
+
+		memset(&mh, 0, sizeof(mh));
+		mh.msg_iov = iov;
+		mh.msg_iovlen = iovcnt;
+		n = sendmsg(conn->fd, &mh, MSG_NOSIGNAL);
 		if (n >= 0)
 			break;
 		if (errno == EINTR)
@@ -428,7 +439,7 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 	}
 
 	for (;;) {
-		n = sendmsg(conn->fd, &mh, 0);
+		n = sendmsg(conn->fd, &mh, MSG_NOSIGNAL);
 		if (n >= 0)
 			break;
 		if (errno == EINTR)

@@ -62,7 +62,7 @@ kernel:
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
-check-kernel: libbus
+check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
 

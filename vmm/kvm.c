@@ -34,11 +34,29 @@
 
 int	vmm_halt;
 
-/* SIGUSR1 exists only to make KVM_RUN return EINTR; see vm_halt(). */
+/* The vcpu's mmapped kvm_run, for vm_kick() from signal handlers. */
+static struct kvm_run	*vcpu_run;
+
+/*
+ * Async-signal-safe: one store into the vcpu's mmapped kvm_run.  A
+ * signal that lands between vm_run()'s stop check and the KVM_RUN
+ * ioctl is consumed outside the guest; without this store a spinning
+ * guest then never exits.  With it, KVM_RUN returns EINTR at once and
+ * the loop sees the flag it raced.
+ */
+void
+vm_kick(void)
+{
+	if (vcpu_run != NULL)
+		vcpu_run->immediate_exit = 1;
+}
+
+/* SIGUSR1 exists only to make KVM_RUN return; see vm_halt(). */
 static void
 kick_handler(int sig)
 {
 	(void)sig;
+	vm_kick();
 }
 
 /*
@@ -130,6 +148,7 @@ vm_create(struct vm *vm, size_t ram_size)
 		warn("mmap kvm_run");
 		return (-1);
 	}
+	vcpu_run = vm->run;
 
 	return (0);
 }
@@ -192,6 +211,14 @@ vm_run(struct vm *vm)
 	int	result;
 
 	for (;;) {
+		/*
+		 * Clear the kick BEFORE the stop check: a signal after
+		 * the clear either raises the flag the check reads, or
+		 * re-arms immediate_exit and KVM_RUN returns at once.
+		 * Clearing after the check would reopen the race this
+		 * closes.
+		 */
+		vm->run->immediate_exit = 0;
 		if (vm_stopped(&result))
 			return (result);
 		if (ioctl(vm->vcpu_fd, KVM_RUN, 0) != 0) {

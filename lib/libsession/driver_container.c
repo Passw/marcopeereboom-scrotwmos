@@ -106,7 +106,15 @@ container_destroy(pid_t pid, const char *name, int timeout_ms)
 {
 	int	rv;
 
-	rv = session_kill(pid, timeout_ms);
+	/*
+	 * pid <= 0 means a SIGCHLD reaper beat us to the host pid.
+	 * There is nothing to signal, but the name-keyed cleanup must
+	 * still run: the cgroup is the handle on whatever the
+	 * namespace still holds.
+	 */
+	rv = 0;
+	if (pid > 0)
+		rv = session_kill(pid, timeout_ms);
 	if (session_cleanup(name) != 0)
 		warnx("driver-container: cleanup failed for %s", name);
 	return (rv);

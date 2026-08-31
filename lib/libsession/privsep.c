@@ -548,6 +548,14 @@ handle_create(int ctl_fd)
 	cfg.run_uid = monitor_compositor_uid;
 	cfg.run_gid = monitor_compositor_gid;
 
+	/*
+	 * Force seccomp on, same shape as the uid force: the filter
+	 * is policy the monitor enforces, not a favor the compositor
+	 * asks for.  A compromised compositor sending seccomp=none
+	 * must not strip the last line of defense off its sessions.
+	 */
+	cfg.seccomp = SESSION_SECCOMP_BASIC;
+
 	/* Validate (monitor is root — paranoid about all input). */
 	if (helper_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);

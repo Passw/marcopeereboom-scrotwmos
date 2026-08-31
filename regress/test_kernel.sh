@@ -153,16 +153,32 @@ else
 	run_qemu "$OUT/$BLOB" "$WORK/wire-serial.log" \
 	    -device virtio-serial-pci \
 	    -chardev socket,id=c0,path="$WORK/wire.sock",server=on,wait=off \
-	    -device virtconsole,chardev=c0 &
+	    -device virtserialport,chardev=c0 &
 	QPID=$!
 
-	# Wait for the agent to reach raw mode; bytes sent to the
-	# cooked tty before that would be echoed and mangled.
-	wait_log 'guest-std wire ready' "$WORK/wire-serial.log" 300
+	# Attach the peer BEFORE the guest boots, as the compositor
+	# does: qemu 11 tears the listener down when the guest opens a
+	# port nobody is attached to, and an established connection is
+	# also the production shape.  The handshake blocks until the
+	# agent opens the port; PORT_OPEN gates delivery on both
+	# transports.
+	_i=0
+	while [ $_i -lt 100 ]; do
+		[ -S "$WORK/wire.sock" ] && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	timeout 120 "$WIRETEST" "$WORK/wire.sock" \
+	    > "$WORK/wire.out" 2>&1 &
+	WTPID=$!
 
-	if [ -S "$WORK/wire.sock" ] && \
-	    timeout 120 "$WIRETEST" "$WORK/wire.sock" \
-	    > "$WORK/wire.out" 2>&1; then
+	if wait_log 'guest-std wire ready' "$WORK/wire-serial.log" 2400; then
+		pass "wire: guest found the port and listens"
+	else
+		fail "guest never reported wire ready"
+	fi
+
+	if wait "$WTPID"; then
 		pass "wire: handshake + PONG over virtio-console"
 	else
 		sed 's/^/    /' "$WORK/wire.out" 2>/dev/null
@@ -201,50 +217,32 @@ else
 		pass "swm-vmm refuses the tampered blob"
 	fi
 
-	# ── the wire over swm-vmm's own virtio-console ──────────────
+	# ── a VM is a session ──────────────────────────────────────────
 	#
-	# Same agent, same libbus bytes; the transport is now our
-	# virtio-mmio device and the socket is swm-vmm's, not qemu's.
-	# One peer per session: its hang-up ends the guest.
+	# Same agent, same libbus bytes; the transport is our virtio-mmio
+	# device, and the VMM is launched the way every
+	# session daemon is: vm_wire_test -s runs the none driver —
+	# socketpair, fork, exec swm-vmm -f <fd> — then speaks the bus,
+	# sends SHUTDOWN, destroys, and expects EOF.  The VMM's serial
+	# console lands in the same log.
 
-	# Negative: a socket path that cannot fit sun_path, one in a
-	# directory that does not exist, and one that is a regular file.
-	# All refused before the guest runs, each for the right reason,
-	# and the file is left alone.
-	LONG=$(printf 'x%.0s' $(seq 1 110))
-	if timeout 60 "$VMM" -d "$OUT" -t 5 -w "$WORK/$LONG" \
-	    > "$WORK/vmm-long.log" 2>&1; then
-		fail "swm-vmm accepted an over-long socket path"
-	elif grep -q 'too long' "$WORK/vmm-long.log"; then
-		pass "swm-vmm refuses an over-long socket path"
+	# Negative: the bus must be a socket; a stray fd number is refused
+	# before the guest runs.
+	if timeout 60 "$VMM" -d "$OUT" -t 5 -f 99 \
+	    > "$WORK/vmm-badfd.log" 2>&1; then
+		fail "swm-vmm accepted a closed fd as its bus"
+	elif grep -q 'not a socket' "$WORK/vmm-badfd.log" && \
+	    grep -q 'wire setup failed' "$WORK/vmm-badfd.log"; then
+		pass "swm-vmm refuses a bus fd that is not a socket"
 	else
-		tail -3 "$WORK/vmm-long.log" | sed 's/^/    /'
-		fail "swm-vmm failed the long path for the wrong reason"
-	fi
-	if timeout 60 "$VMM" -d "$OUT" -t 5 -w "$WORK/nodir/wire.sock" \
-	    > "$WORK/vmm-nodir.log" 2>&1; then
-		fail "swm-vmm accepted an unbindable socket path"
-	elif grep -q 'wire setup failed' "$WORK/vmm-nodir.log"; then
-		pass "swm-vmm refuses an unbindable socket path"
-	else
-		tail -3 "$WORK/vmm-nodir.log" | sed 's/^/    /'
-		fail "swm-vmm failed the bad directory for the wrong reason"
-	fi
-	: > "$WORK/vmm-file.sock"
-	if timeout 60 "$VMM" -d "$OUT" -t 5 -w "$WORK/vmm-file.sock" \
-	    > "$WORK/vmm-file.log" 2>&1; then
-		fail "swm-vmm accepted a regular file as its socket path"
-	elif grep -q 'wire setup failed' "$WORK/vmm-file.log" && \
-	    [ -f "$WORK/vmm-file.sock" ]; then
-		pass "swm-vmm refuses a regular file at the socket path, keeps it"
-	else
-		tail -3 "$WORK/vmm-file.log" | sed 's/^/    /'
-		fail "swm-vmm mishandled a regular file at the socket path"
+		tail -3 "$WORK/vmm-badfd.log" | sed 's/^/    /'
+		fail "swm-vmm failed the bad bus fd for the wrong reason"
 	fi
 
 	# The halt reaches a guest that never exits: hostile is exit 2.
+	# timeout: a lost kick must FAIL here, not hang the harness.
 	if [ -x "$HALTTEST" ]; then
-		if "$HALTTEST" > "$WORK/halt.out" 2>&1; then
+		if timeout 60 "$HALTTEST" > "$WORK/halt.out" 2>&1; then
 			pass "swm-vmm halts a spinning guest: hostile 2, peer 0, deadline 0"
 		else
 			sed 's/^/    /' "$WORK/halt.out"
@@ -252,113 +250,106 @@ else
 		fi
 	fi
 
-	# The -t deadline fires on its own, and takes the socket with it.
-	timeout 60 "$VMM" -d "$OUT" -t 1 -w "$WORK/vmm-alarm.sock" \
-	    > "$WORK/vmm-alarm.log" 2>&1
+	# The -t deadline fires on its own.
+	timeout 60 "$VMM" -d "$OUT" -t 1 > "$WORK/vmm-alarm.log" 2>&1
 	RC=$?
-	if [ "$RC" -eq 0 ] && [ ! -e "$WORK/vmm-alarm.sock" ] && \
+	if [ "$RC" -eq 0 ] && \
 	    grep -q 'signal 14, stopping guest' "$WORK/vmm-alarm.log"; then
-		pass "swm-vmm stops clean on its deadline, socket removed"
+		pass "swm-vmm stops clean on its deadline"
 	else
 		echo "    exit=$RC"
 		tail -3 "$WORK/vmm-alarm.log" | sed 's/^/    /'
 		fail "swm-vmm did not stop cleanly on its deadline"
 	fi
 
+	# TERM ends a guest nobody is talking to, cleanly.
+	"$VMM" -d "$OUT" -t 400 > "$WORK/vmm-term.log" 2>&1 &
+	VPID=$!
+	wait_log 'guest-std hello' "$WORK/vmm-term.log" 300
+	kill -TERM "$VPID" 2>/dev/null
+	# Bounded: a TERM that does not land is the regression this leg
+	# exists to catch — it must FAIL, not hang the harness on wait.
+	_i=0
+	while [ $_i -lt 300 ]; do
+		kill -0 "$VPID" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if kill -0 "$VPID" 2>/dev/null; then
+		kill -9 "$VPID" 2>/dev/null
+		wait "$VPID" 2>/dev/null
+		RC=137
+	else
+		wait "$VPID"
+		RC=$?
+	fi
+	VPID=""
+	if [ "$RC" -eq 0 ] && \
+	    grep -q 'signal 15, stopping guest' "$WORK/vmm-term.log"; then
+		pass "swm-vmm stops clean on TERM"
+	else
+		echo "    exit=$RC"
+		tail -3 "$WORK/vmm-term.log" | sed 's/^/    /'
+		fail "swm-vmm did not stop cleanly on TERM"
+	fi
+
 	if [ ! -x "$WIRETEST" ]; then
 		echo "  SKIP: vm_wire_test not built (make check-kernel builds it)"
 	else
-		# -t above this section's own worst-case wait budget: the
-		# deadline is the backstop, never the reason a case ends.
-		"$VMM" -d "$OUT" -t 400 -w "$WORK/vmm-wire.sock" \
-		    > "$WORK/vmm-wire.log" 2>&1 &
-		VPID=$!
-		wait_log 'guest-std wire ready' "$WORK/vmm-wire.log" 300
+		# The session: launched, spoken to, shut down, destroyed.
+		if timeout 300 "$WIRETEST" -s > "$WORK/vmm-wire.log" 2>&1; then
+			pass "swm-vmm session: launched through the none driver, handshake + PONG"
+		else
+			tail -8 "$WORK/vmm-wire.log" | sed 's/^/    /'
+			fail "swm-vmm session failed"
+		fi
 		if grep -q 'virtio-mmio.*IRQ' "$WORK/vmm-wire.log"; then
-			pass "swm-vmm wire: guest registered the window from the cmdline"
+			pass "swm-vmm session: guest registered the window from the cmdline"
 		else
 			fail "guest never registered the virtio-mmio console"
 		fi
-		if [ -S "$WORK/vmm-wire.sock" ] && \
-		    timeout 120 "$WIRETEST" "$WORK/vmm-wire.sock" \
-		    > "$WORK/vmm-wire.out" 2>&1; then
-			pass "swm-vmm wire: handshake + PONG over virtio-mmio"
-		else
-			sed 's/^/    /' "$WORK/vmm-wire.out" 2>/dev/null
-			tail -5 "$WORK/vmm-wire.log" | sed 's/^/    /'
-			fail "swm-vmm wire echo failed"
-		fi
-		if wait_log 'guest-std wire ok' "$WORK/vmm-wire.log" 50; then
-			pass "swm-vmm wire: guest reports handshake on serial"
+		if grep -q 'guest-std wire ok' "$WORK/vmm-wire.log"; then
+			pass "swm-vmm session: guest reports handshake on serial"
 		else
 			fail "swm-vmm guest never reported wire ok"
 		fi
-
-		# The peer hung up: the session is over, the guest stops.
-		wait "$VPID"
-		RC=$?
-		VPID=""
-		if [ "$RC" -eq 0 ] && [ ! -e "$WORK/vmm-wire.sock" ] && \
-		    grep -q 'peer hung up, stopping guest' "$WORK/vmm-wire.log"; then
-			pass "swm-vmm wire: the peer's hang-up ends the session"
+		if grep -q 'guest-std shutdown' "$WORK/vmm-wire.log"; then
+			pass "swm-vmm session: SHUTDOWN over the bus powers the guest off"
 		else
-			echo "    exit=$RC"
-			tail -3 "$WORK/vmm-wire.log" | sed 's/^/    /'
-			fail "swm-vmm did not stop when its peer hung up"
+			fail "guest did not act on SHUTDOWN"
+		fi
+		if grep -q 'WIRE DESTROY-OK' "$WORK/vmm-wire.log" && \
+		    grep -q 'signal 15, stopping guest' "$WORK/vmm-wire.log" && \
+		    grep -q 'WIRE EOF-OK' "$WORK/vmm-wire.log"; then
+			pass "swm-vmm session: destroy is TERM, the bus reads EOF"
+		else
+			fail "destroy did not end the session cleanly"
 		fi
 
-		# Another uid may reach the socket inode; it may not attach.
-		# The owner is still served afterwards.
-		if ! sudo -n true 2>/dev/null || ! id nobody >/dev/null 2>&1; then
-			echo "  SKIP: other-uid peer (needs passwordless sudo and nobody)"
+		# TERM inside the SHUTDOWN grace: grace=0 lands the TERM
+		# while the agent is still reading the SHUTDOWN, and the
+		# signal must win cleanly — destroy, EOF, no wedge.
+		if SWM_SHUTDOWN_GRACE_MS=0 timeout 300 "$WIRETEST" -s \
+		    > "$WORK/vmm-graze.log" 2>&1 && \
+		    grep -q 'WIRE DESTROY-OK' "$WORK/vmm-graze.log" && \
+		    grep -q 'WIRE EOF-OK' "$WORK/vmm-graze.log"; then
+			pass "swm-vmm session: TERM during the SHUTDOWN grace stays clean"
 		else
-			"$VMM" -d "$OUT" -t 400 -w "$WORK/vmm-uid.sock" \
-			    > "$WORK/vmm-uid.log" 2>&1 &
-			VPID=$!
-			wait_log 'guest-std wire ready' "$WORK/vmm-uid.log" 300
-			cp "$WIRETEST" "$WORK/wt"
-			chmod 755 "$WORK/wt"
-			chmod 711 "$WORK"
-			chmod 666 "$WORK/vmm-uid.sock"
-			if timeout 60 sudo -n -u nobody "$WORK/wt" "$WORK/vmm-uid.sock" \
-			    > "$WORK/vmm-uid.out" 2>&1; then
-				fail "swm-vmm served a peer of another uid"
-			elif wait_log "peer uid $(id -u nobody) refused" \
-			    "$WORK/vmm-uid.log" 50; then
-				pass "swm-vmm refuses a peer of another uid"
-			else
-				sed 's/^/    /' "$WORK/vmm-uid.out"
-				tail -3 "$WORK/vmm-uid.log" | sed 's/^/    /'
-				fail "other-uid peer failed for the wrong reason"
-			fi
-			chmod 700 "$WORK"
-			if timeout 120 "$WIRETEST" "$WORK/vmm-uid.sock" \
-			    > "$WORK/vmm-uid2.out" 2>&1; then
-				pass "swm-vmm still serves its owner after the refusal"
-			else
-				sed 's/^/    /' "$WORK/vmm-uid2.out"
-				fail "swm-vmm did not serve its owner after the refusal"
-			fi
-			wait "$VPID"
-			VPID=""
+			tail -6 "$WORK/vmm-graze.log" | sed 's/^/    /'
+			fail "TERM during the SHUTDOWN grace broke the contract"
 		fi
 
-		# TERM ends a session nobody attached to, cleanly.
-		"$VMM" -d "$OUT" -t 400 -w "$WORK/vmm-term.sock" \
-		    > "$WORK/vmm-term.log" 2>&1 &
-		VPID=$!
-		wait_log 'guest-std wire ready' "$WORK/vmm-term.log" 300
-		kill -TERM "$VPID" 2>/dev/null
-		wait "$VPID"
-		RC=$?
-		VPID=""
-		if [ "$RC" -eq 0 ] && [ ! -e "$WORK/vmm-term.sock" ] && \
-		    grep -q 'signal 15, stopping guest' "$WORK/vmm-term.log"; then
-			pass "swm-vmm stops clean on TERM, socket removed"
+		# Death is contained: kill -9 the VMM, the bus reads EOF.
+		# The driver then destroys the already-reaped pid: fast,
+		# ESRCH/ECHILD-tolerant, no recycled-pid SIGKILL.
+		if timeout 300 "$WIRETEST" -s -k > "$WORK/vmm-kill.log" 2>&1 && \
+		    grep -q 'WIRE EOF-OK after kill' "$WORK/vmm-kill.log" && \
+		    grep -q 'WIRE REAPED-OK' "$WORK/vmm-kill.log" && \
+		    grep -q 'WIRE DESTROY-REAPED-OK' "$WORK/vmm-kill.log"; then
+			pass "swm-vmm session: kill -9 reaches the bus as EOF, reaped"
 		else
-			echo "    exit=$RC"
-			tail -3 "$WORK/vmm-term.log" | sed 's/^/    /'
-			fail "swm-vmm did not stop cleanly on TERM"
+			tail -6 "$WORK/vmm-kill.log" | sed 's/^/    /'
+			fail "a killed VMM did not surface as EOF"
 		fi
 	fi
 fi

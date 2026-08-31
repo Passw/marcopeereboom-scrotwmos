@@ -38,6 +38,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <drm_fourcc.h>
 #include <wlr/interfaces/wlr_buffer.h>
@@ -1086,6 +1087,38 @@ bus_session_destroy_surfaces(struct bus_session *bs)
 }
 
 /*
+ * The session is over: crash, kill, its own exit, or a bus stream that
+ * can no longer be trusted.  All of them land here — a half-closed fd
+ * never raises HANGUP and a desynced peer never reads sense again, so
+ * on a level-triggered loop anything short of full teardown refires
+ * every dispatch, forever, at 100%% CPU.  Disarm the source, drop the
+ * surfaces, destroy once the dispatch unwinds.  The compositor and
+ * every other session carry on: isolation is per session; a dead one
+ * protects nothing and endangers nothing.
+ */
+static int
+bus_session_gone(struct bus_session *bs, const char *why)
+{
+	warnx("session %s: %s, session gone", bs->name, why);
+	if (bs->bus_source != NULL) {
+		wl_event_source_remove(bs->bus_source);
+		bs->bus_source = NULL;
+	}
+	bus_session_destroy_surfaces(bs);
+	if (wl_event_loop_add_idle(wl_display_get_event_loop(session_dpy),
+	    bus_session_destroy_idle, bs) == NULL) {
+		/*
+		 * No idle means no deferred destroy would ever run and
+		 * the dead session would leak.  The source is already
+		 * removed — destroying here, inside the callback, is
+		 * legal, and nothing touches bs after this returns.
+		 */
+		bus_session_destroy(bs);
+	}
+	return (0);
+}
+
+/*
  * Called by wl_event_loop when the bus fd is readable.
  */
 static int
@@ -1097,22 +1130,8 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 
 	(void)fd;
 
-	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
-		/*
-		 * The session died: crash, kill, or its own exit.  That
-		 * is contained here — its surfaces go, its pid gets
-		 * reaped by the driver, and the compositor and every
-		 * other session carry on.  Isolation is per session; a
-		 * dead one protects nothing and endangers nothing.
-		 */
-		warnx("session %s: bus hangup/error, session gone",
-		    bs->name);
-		bus_session_destroy_surfaces(bs);
-		wl_event_loop_add_idle(
-		    wl_display_get_event_loop(session_dpy),
-		    bus_session_destroy_idle, bs);
-		return (0);
-	}
+	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
+		return (bus_session_gone(bs, "bus hangup/error"));
 
 	for (;;) {
 		/*
@@ -1130,9 +1149,8 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 			if (rv != 0) {
 				if (shm_fd >= 0)
 					close(shm_fd);
-				warnx("session %s: bus recv error",
-				    bs->name);
-				return (0);
+				return (bus_session_gone(bs,
+				    "bus recv error"));
 			}
 			if (msg.hdr.type == BUS_MSG_SHM_CREATE) {
 				handle_shm_create(bs, &msg, shm_fd);
@@ -1149,8 +1167,7 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 			}
 			if (rv == 1)
 				break;
-			warnx("session %s: bus recv_nb error", bs->name);
-			return (0);
+			return (bus_session_gone(bs, "bus recv_nb error"));
 		}
 	}
 
@@ -1505,8 +1522,14 @@ bus_session_destroy(struct bus_session *bs)
 
 	bus_session_send_shutdown(bs);
 
-	if (bs->driver != NULL && bs->pid > 0) {
-		if (bs->driver->destroy(bs->pid, bs->name, BUS_DESTROY_TIMEOUT_MS) != 0)
+	/*
+	 * Kill the session process.  pid -1 means the SIGCHLD sweep
+	 * already reaped it; the driver still runs for the name-keyed
+	 * cleanup (the cgroup), it just has nothing left to signal.
+	 */
+	if (bs->driver != NULL) {
+		if (bs->driver->destroy(bs->pid, bs->name,
+		    BUS_DESTROY_TIMEOUT_MS) != 0)
 			warnx("session %s: destroy failed", bs->name);
 	}
 
@@ -1721,6 +1744,40 @@ session_bus_init(struct wl_display *dpy)
 {
 	session_dpy = dpy;
 	wl_list_init(&bus_sessions);
+}
+
+/*
+ * The compositor's SIGCHLD sweep reaped a child.  If it was a
+ * session's host pid, record the death so no later destroy path
+ * signals a number the kernel may have already handed to a stranger,
+ * and log why it died — this sweep is the only reaper that ever sees
+ * the status, and the SESSION_EXIT_* strings are useless unseen.
+ */
+void
+bus_session_pid_reaped(pid_t pid, int status)
+{
+	struct bus_session	*bs;
+
+	if (session_dpy == NULL)
+		return;
+	wl_list_for_each(bs, &bus_sessions, link) {
+		if (bs->pid != pid)
+			continue;
+		if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+			const char	*es;
+
+			es = session_exit_str(WEXITSTATUS(status));
+			warnx("session %s: pid %d exited %d%s%s",
+			    bs->name, (int)pid, WEXITSTATUS(status),
+			    es != NULL ? ": " : "",
+			    es != NULL ? es : "");
+		} else if (WIFSIGNALED(status)) {
+			warnx("session %s: pid %d killed by signal %d",
+			    bs->name, (int)pid, WTERMSIG(status));
+		}
+		bs->pid = -1;
+		return;
+	}
 }
 
 /*

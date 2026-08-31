@@ -48,6 +48,7 @@ extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
 #define VMM_HALT_HOSTILE	2	/* the guest lied to a device */
 extern int vmm_halt;
 void	vm_halt(struct vm *vm, int why);
+void	vm_kick(void);
 
 /*
  * virtio-mmio console window and its interrupt line.  x86 learns of
@@ -72,8 +73,8 @@ int	arch_vcpu_init(struct vm *vm);
 /* Returns 0 = handled, 1 = clean guest exit, -1 = fatal. */
 int	arch_handle_exit(struct vm *vm);
 
-/* virtio_console.c — the bus wire, a unix socket on the host side. */
-int	vcon_start(struct vm *vm, const char *path);
+/* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */
+int	vcon_start(struct vm *vm, int fd);
 void	vcon_stop(void);
 /* Returns 1 = ours (data filled or consumed), 0 = not our window. */
 int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,

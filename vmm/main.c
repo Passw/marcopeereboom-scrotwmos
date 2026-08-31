@@ -21,14 +21,15 @@
  * mapped; an unverified kernel never boots.  Serial console goes to
  * stdout.  -t bounds the guest's wall time (the smoke image powers
  * off itself; a wedged guest must not wedge the harness); TERM and
- * INT end it the same clean way.  -w serves the guest's virtio
- * console on a unix socket: the bus wire, one peer per session, and
- * the peer's hang-up ends the guest too.
+ * INT end it the same clean way.  -f <fd> is the bus, the launcher's
+ * end of a socketpair, the same convention every session daemon is
+ * launched with: it is wired to the guest's virtio console, and the
+ * peer's hang-up ends the guest.
  *
  * Exit 0: the guest stopped clean.  1: the VMM failed.  2: the guest
  * lied to a device and was halted as hostile.
  *
- * usage: swm-vmm [-d blobdir] [-f flavor] [-t seconds] [-w socket]
+ * usage: swm-vmm [-d blobdir] [-F flavor] [-t seconds] [-f fd]
  */
 
 #include "vmm/vmm.h"
@@ -36,6 +37,8 @@
 #include <sys/wait.h>
 
 #include <err.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +51,23 @@ static void
 stop_handler(int sig)
 {
 	vmm_stop = sig;
+	vm_kick();	/* close the check-then-KVM_RUN window */
+}
+
+/* Bounded decimal or die; option arguments deserve no benefit of doubt. */
+static int
+parse_num(const char *s, int min, const char *what)
+{
+	char	*end;
+	long	 v;
+
+	errno = 0;
+	v = strtol(s, &end, 10);
+	if (errno != 0 || end == s || *end != '\0' || v < min ||
+	    v > INT_MAX)
+		errx(1, "-%s %s: not a number in [%d, %d]", what, s, min,
+		    INT_MAX);
+	return ((int)v);
 }
 
 static void
@@ -176,32 +196,40 @@ main(int argc, char **argv)
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[256];
 	const char		*flavor = "guest-std";
-	const char		*dopt = NULL, *wire = NULL;
-	int			 ch, rv, tmo = 0;
+	const char		*dopt = NULL;
+	int			 ch, rv, tmo = 0, bus = -1;
 
-	while ((ch = getopt(argc, argv, "d:f:t:w:")) != -1) {
+	while ((ch = getopt(argc, argv, "d:F:f:t:")) != -1) {
 		switch (ch) {
 		case 'd':
 			dopt = optarg;
 			break;
-		case 'f':
+		case 'F':
 			flavor = optarg;
 			break;
-		case 't':
-			tmo = atoi(optarg);
+		case 'f':
+			bus = parse_num(optarg, 0, "f");
 			break;
-		case 'w':
-			wire = optarg;
+		case 't':
+			tmo = parse_num(optarg, 0, "t");
 			break;
 		default:
-			errx(1, "usage: swm-vmm [-d blobdir] [-f flavor]"
-			    " [-t seconds] [-w socket]");
+			errx(1, "usage: swm-vmm [-d blobdir] [-F flavor]"
+			    " [-t seconds] [-f fd]");
 		}
 	}
 
+	/*
+	 * The bus must not leak into the verifier's fork+exec below:
+	 * close-on-exec now.  Validation stays vcon_start()'s job —
+	 * a bad fd number is a no-op here and is refused there.
+	 */
+	if (bus >= 0)
+		(void)fcntl(bus, F_SETFD, FD_CLOEXEC);
+
 	repo_root(root, sizeof(root));
 	find_blob(root, dopt, flavor, blob, sizeof(blob));
-	build_cmdline(cmdline, sizeof(cmdline), wire != NULL);
+	build_cmdline(cmdline, sizeof(cmdline), bus >= 0);
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
 		errx(1, "vm setup failed");
 	if (arch_load_kernel(&vm, blob, cmdline) != 0)
@@ -220,7 +248,7 @@ main(int argc, char **argv)
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    sigaction(SIGALRM, &sa, NULL) != 0)
 		err(1, "sigaction");
-	if (wire != NULL && vcon_start(&vm, wire) != 0)
+	if (bus >= 0 && vcon_start(&vm, bus) != 0)
 		errx(1, "wire setup failed");
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);

@@ -109,6 +109,8 @@ rm -f "$SHOTS"/ct_*.png
 mkdir -p "$WORKDIR/probe" "$WORKDIR/vaultdata" \
     "$WORKDIR/shared_ro" "$WORKDIR/shared_rw"
 cp "$NETPROBE_BIN" "$WORKDIR/probe/netprobe"
+cp "$(dirname "$NETPROBE_BIN")/secprobe" "$WORKDIR/probe/secprobe"
+chmod 755 "$WORKDIR/probe/secprobe"
 chmod 755 "$WORKDIR" "$WORKDIR/probe" "$WORKDIR/probe/netprobe" \
     "$WORKDIR/shared_ro"
 chmod 777 "$WORKDIR/vaultdata" "$WORKDIR/shared_rw"
@@ -144,7 +146,10 @@ fi
 # ephemeral profiles in the container tmpfs (a read-only \$HOME means
 # host profile locks and unwritable config dirs otherwise).  chromium
 # additionally needs its wayland ozone backend selected — there is no
-# X server inside a session.
+# X server inside a session — and --no-sandbox: its own sandbox wants
+# CLONE_NEWUSER and capset, which the session seccomp policy denies on
+# purpose (the container is the sandbox; same stance as Docker's
+# default profile).
 
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_font		= Terminus (TTF):pixelsize=22:antialias=false
@@ -169,7 +174,7 @@ program[gvspawn]	= gvim -f --clean
 bind[gvspawn]		= MOD+Shift+g
 program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\$p" about:blank'
 bind[ffspawn]		= MOD+Shift+b
-program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland
+program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --no-sandbox
 bind[crspawn]		= MOD+Shift+c
 program[rotest]		= sh -c 'touch /home/user/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
 bind[rotest]		= MOD+Shift+m
@@ -228,6 +233,8 @@ program[vwrite]		= sh -c 'echo s3cret > /data/canary && echo VAULT-WRITE-OK || e
 bind[vwrite]		= MOD+F3
 program[vread]		= sh -c 'cat /data/canary >/dev/null 2>&1 && echo VAULT-READ-OK || echo VAULT-READ-FAIL'
 bind[vread]		= MOD+F4
+program[vsec]		= /probe/secprobe
+bind[vsec]		= MOD+Shift+p
 program[lself]		= /probe/netprobe lo self
 bind[lself]		= MOD+F5
 program[ltcp]		= /probe/netprobe lotcp tcp $NT_IP $NT_PORT
@@ -620,6 +627,13 @@ if [ -s "$WORKDIR/vaultdata/canary" ]; then
 else
 	fail "vault: canary missing on host side"
 fi
+# The seccomp filter is installed, not just claimed: a syscall off
+# the allowlist must come back EPERM inside the session.
+key p alt shift
+wait_marker "] SECPROBE-DENIED$" "seccomp: off-allowlist syscall EPERM in-session"
+if grep -q "] SECPROBE-OPEN" "$LOG"; then
+	fail "seccomp: filter not installed (probe ran open)"
+fi
 
 # loopback: lo round-trips, external is dead.
 key 7 alt
@@ -721,10 +735,20 @@ TEST_PID=$(sed -n 's/^.*session test: launched (pid \([0-9][0-9]*\), bus fd.*$/\
 if [ -z "$LO_PID" ] || [ -z "$TEST_PID" ]; then
 	fail "session pids not found in the compositor log"
 else
+	# The relay's own seccomp filter (KILL_PROCESS mode): the only
+	# outside observer a filter on an exec-less process can have.
+	if sudo -n grep -q '^Seccomp:[[:space:]]*2' "/proc/$LO_PID/status"; then
+		pass "relay runs under its seccomp filter (Seccomp: 2)"
+	else
+		fail "relay has no seccomp filter installed"
+	fi
 	sudo -n kill -9 "$LO_PID" 2>/dev/null
+	# The destroy is idle-scheduled after the hangup: wait for BOTH
+	# lines, or a loaded box fails here spuriously.
 	_i=0
 	while [ $_i -lt 100 ]; do
-		grep -q 'session lo: bus hangup/error, session gone' "$LOG" && break
+		grep -q 'session lo: bus hangup/error, session gone' "$LOG" && \
+		    grep -q 'session lo: destroying' "$LOG" && break
 		sleep 0.1
 		_i=$((_i + 1))
 	done
@@ -735,8 +759,10 @@ else
 		grep 'session lo' "$LOG" | tail -5 | sed 's/^/    /'
 		fail "compositor did not log the killed session"
 	fi
-	if sudo -n kill -0 "$WM_PID" 2>/dev/null && \
-	    ! grep -q 'FATAL' "$LOG"; then
+	# kill -0 is the oracle; grepping the log for FATAL is not —
+	# apps inside sessions print their own (chromium's sandbox
+	# says FATAL when the seccomp policy denies it, correctly).
+	if sudo -n kill -0 "$WM_PID" 2>/dev/null; then
 		pass "compositor survives a session's death"
 	else
 		fail "compositor died with the session"
@@ -745,6 +771,21 @@ else
 		pass "the other session is untouched"
 	else
 		fail "another session died with the killed one"
+	fi
+	# The unconditional cgroup is the death backstop, and destroy
+	# must leave nothing of it: this poll is the only observer the
+	# cgroup.kill + bounded-rmdir path has.  Without it, reverting
+	# that code passes every suite.
+	_i=0
+	while sudo -n test -d /sys/fs/cgroup/scrotwm/lo 2>/dev/null && \
+	    [ $_i -lt 30 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if sudo -n test -d /sys/fs/cgroup/scrotwm/lo 2>/dev/null; then
+		fail "killed session's cgroup was not removed"
+	else
+		pass "killed session's cgroup killed and removed"
 	fi
 fi
 
@@ -772,21 +813,28 @@ else
 	fail "compositor did not exit"
 fi
 
-# Nothing referencing this run's unique workdir may survive shutdown —
-# monitors, compositors, session daemons, spawned apps, all of it.
+# Nothing of this run may survive shutdown — monitors, compositors,
+# session daemons, spawned apps, all of it.  The cgroups are the
+# honest registry: pgrep -f only sees argv, and most session
+# processes carry no workdir there, so on its own it passes vacuously.
 # TERM'd app trees may take a moment to die; poll bounded.
 _i=0
 _left=$(pgrep -f "$WORKDIR" 2>/dev/null || true)
-while [ -n "$_left" ] && [ $_i -lt 50 ]; do
+_cgleft=$(sudo -n sh -c \
+    'cat /sys/fs/cgroup/scrotwm/*/cgroup.procs 2>/dev/null' || true)
+while { [ -n "$_left" ] || [ -n "$_cgleft" ]; } && [ $_i -lt 50 ]; do
 	sleep 0.1
 	_i=$((_i + 1))
 	_left=$(pgrep -f "$WORKDIR" 2>/dev/null || true)
+	_cgleft=$(sudo -n sh -c \
+	    'cat /sys/fs/cgroup/scrotwm/*/cgroup.procs 2>/dev/null' || true)
 done
-if [ -z "$_left" ]; then
-	pass "no leftover processes"
+if [ -z "$_left" ] && [ -z "$_cgleft" ]; then
+	pass "no leftover processes (cgroups empty)"
 else
-	fail "leftover processes: $(echo "$_left" | tr '\n' ' ')"
-	ps -o pid,user,args -p "$(echo "$_left" | tr '\n' ',')" \
+	fail "leftover processes: argv [$(echo "$_left" | tr '\n' ' ')] cgroup [$(echo "$_cgleft" | tr '\n' ' ')]"
+	# shellcheck disable=SC2086
+	ps -o pid,user,args -p $(echo "$_left" "$_cgleft" | tr ' \n' ',,') \
 	    2>/dev/null | sed 's/^/    /'
 fi
 

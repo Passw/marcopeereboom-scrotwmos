@@ -761,6 +761,64 @@ test_nb_eof(void)
  * Write two messages back-to-back.  recv_nb returns each one, then
  * returns 1 when drained.
  */
+/*
+ * Send into a closed peer.  MSG_NOSIGNAL on every send path is what
+ * makes this -1/EPIPE instead of death by SIGPIPE — the disposition
+ * here stays at default ON PURPOSE, so removing MSG_NOSIGNAL kills
+ * this whole test process, loudly.
+ */
+static void
+test_send_dead_peer(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	close(sv[1]);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PING;
+	msg.hdr.len = 0;
+	CHECK(bus_conn_send(&conn, &msg) == -1,
+	    "dead peer: send returns -1, never SIGPIPE");
+	close(sv[0]);
+}
+
+/* The SCM_RIGHTS path has its own sendmsg — same contract. */
+static void
+test_send_fd_dead_peer(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	int		sv[2], pv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	if (pipe(pv) != 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+	bus_conn_init(&conn, sv[0], BUS_ROLE_SESSION);
+	conn.handshake_done = 1;
+	close(sv[1]);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHM_CREATE;
+	msg.hdr.len = sizeof(msg.u.shm_create);
+	msg.u.shm_create.shm_id = 1;
+	msg.u.shm_create.size = 4096;
+	CHECK(bus_conn_send_fd(&conn, &msg, pv[0]) == -1,
+	    "dead peer: send_fd returns -1, never SIGPIPE");
+	close(pv[0]);
+	close(pv[1]);
+	close(sv[0]);
+}
+
 static void
 test_nb_multiple_messages(void)
 {
@@ -1166,6 +1224,8 @@ main(void)
 	test_nb_hello_replay();
 	test_nb_sequence_violation();
 	test_nb_set_nonblock_bad_fd();
+	test_send_dead_peer();
+	test_send_fd_dead_peer();
 
 	/*
 	 * SCM_RIGHTS fd passing and SHM message tests.

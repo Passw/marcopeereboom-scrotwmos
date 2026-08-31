@@ -584,7 +584,7 @@ drop_caps(void)
 #define X32_SYSCALL_BIT		0x40000000
 
 /* Maximum allowed rules in a filter.  Sized for the app allowlist. */
-#define SECCOMP_MAX_RULES	128
+#define SECCOMP_MAX_RULES	192
 #if SECCOMP_MAX_RULES > 255
 #error "SECCOMP_MAX_RULES exceeds BPF uint8_t jump offset limit"
 #endif
@@ -644,15 +644,17 @@ static const int seccomp_app[] = {
 	SYS_fcntl, SYS_dup, SYS_dup3,
 	SYS_getdents64, SYS_readlinkat, SYS_statfs, SYS_fstatfs,
 	SYS_ftruncate, SYS_fallocate, SYS_faccessat, SYS_faccessat2,
-	SYS_unlinkat, SYS_mkdirat, SYS_renameat2,
+	SYS_unlinkat, SYS_mkdirat, SYS_renameat2, SYS_renameat,
 	SYS_fchmod, SYS_fchmodat, SYS_flock, SYS_getcwd,
-	SYS_chdir, SYS_utimensat,
+	SYS_chdir, SYS_fchdir, SYS_utimensat, SYS_fadvise64,
 	SYS_close_range, SYS_copy_file_range, SYS_splice,
 	SYS_inotify_init1, SYS_inotify_add_watch, SYS_inotify_rm_watch,
 
-	/* Sockets. */
+	/* Sockets.  accept exists beside accept4 on BOTH arches and
+	 * glibc's accept() uses it directly — netprobe proved it. */
 	SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept4,
-	SYS_sendmsg, SYS_recvmsg, SYS_sendto, SYS_recvfrom,
+	SYS_accept, SYS_sendmsg, SYS_recvmsg, SYS_sendto, SYS_recvfrom,
+	SYS_sendmmsg, SYS_recvmmsg,
 	SYS_getsockname, SYS_getpeername,
 	SYS_getsockopt, SYS_setsockopt, SYS_shutdown, SYS_socketpair,
 
@@ -660,9 +662,14 @@ static const int seccomp_app[] = {
 	SYS_ppoll, SYS_epoll_create1, SYS_epoll_ctl,
 	SYS_epoll_pwait, SYS_pselect6,
 
-	/* Signals. */
+	/* Signals.  sigsuspend is how shells wait for job control;
+	 * a terminal whose shell cannot wait is a dead terminal. */
 	SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
 	SYS_sigaltstack, SYS_kill, SYS_tgkill,
+	SYS_rt_sigsuspend, SYS_rt_sigtimedwait, SYS_rt_sigpending,
+	SYS_signalfd4,		/* wl_event_loop_add_signal — every
+				 * wayland daemon dies at startup
+				 * without it */
 
 	/* Process management. */
 	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4,
@@ -673,9 +680,39 @@ static const int seccomp_app[] = {
 	SYS_sched_getaffinity, SYS_sched_yield,
 	SYS_setsid, SYS_setpgid, SYS_getpgid,
 
-	/* Time. */
+	/* Time.  The POSIX timer family is how vim (E1286, seen) and
+	 * every glib main loop arm timeouts; setitimer is the classic
+	 * form the same programs fall back to. */
 	SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep,
 	SYS_nanosleep, SYS_gettimeofday,
+	SYS_timer_create, SYS_timer_settime, SYS_timer_gettime,
+	SYS_timer_getoverrun, SYS_timer_delete,
+	SYS_setitimer, SYS_getitimer,
+
+	/* Durability and links — editors fsync, sqlite (browsers)
+	 * fsyncs constantly, profile locks are symlinks. */
+	SYS_fsync, SYS_fdatasync, SYS_syncfs, SYS_sync_file_range,
+	SYS_symlinkat, SYS_linkat,
+
+	/*
+	 * Identity syscalls.  With every capability dropped and
+	 * NO_NEW_PRIVS set, the kernel lets these only shed within the
+	 * session uid — they cannot escalate — and browsers' sandbox
+	 * helpers (chromium's zygote) die at startup without them.
+	 * Docker's default profile draws the same line.
+	 */
+	SYS_capget, SYS_capset,
+	SYS_setuid, SYS_setgid, SYS_setreuid, SYS_setregid,
+	SYS_setresuid, SYS_setresgid, SYS_setgroups,
+	SYS_setfsuid, SYS_setfsgid,
+
+	/* Read-only identity and metadata queries.  getgroups is the
+	 * one loksh dies without — a terminal whose shell is loksh
+	 * comes up black. */
+	SYS_getresuid, SYS_getresgid, SYS_getgroups,
+	SYS_getxattr, SYS_lgetxattr, SYS_fgetxattr,
+	SYS_listxattr, SYS_llistxattr, SYS_flistxattr,
+	SYS_membarrier,
 
 	/* IPC primitives. */
 	SYS_pipe2, SYS_eventfd2,
@@ -684,9 +721,93 @@ static const int seccomp_app[] = {
 	/* Miscellaneous. */
 	SYS_ioctl, SYS_prctl, SYS_futex, SYS_getrandom,
 	SYS_uname, SYS_sysinfo, SYS_umask,
-	SYS_getrlimit, SYS_prlimit64,
+	SYS_getrlimit, SYS_prlimit64, SYS_getrusage,
+	SYS_setpriority, SYS_getpriority,
 	SYS_rseq, SYS_restart_syscall,
 	SYS_seccomp,		/* browsers use seccomp(2) with TSYNC */
+
+	/*
+	 * Legacy aliases that exist only on some architectures —
+	 * x86_64 glibc still emits these where aarch64 glibc has only
+	 * the modern form.  arch_prctl is the hard one: the dynamic
+	 * linker sets up TLS with it, so without it every exec'd
+	 * binary on x86_64 dies before main().
+	 */
+#ifdef SYS_arch_prctl
+	SYS_arch_prctl,
+#endif
+#ifdef SYS_open
+	SYS_open,
+#endif
+#ifdef SYS_access
+	SYS_access,
+#endif
+#ifdef SYS_stat
+	SYS_stat,
+#endif
+#ifdef SYS_lstat
+	SYS_lstat,
+#endif
+#ifdef SYS_readlink
+	SYS_readlink,
+#endif
+#ifdef SYS_mkdir
+	SYS_mkdir,
+#endif
+#ifdef SYS_unlink
+	SYS_unlink,
+#endif
+#ifdef SYS_rename
+	SYS_rename,
+#endif
+#ifdef SYS_chmod
+	SYS_chmod,
+#endif
+#ifdef SYS_dup2
+	SYS_dup2,
+#endif
+#ifdef SYS_pipe
+	SYS_pipe,
+#endif
+#ifdef SYS_poll
+	SYS_poll,
+#endif
+#ifdef SYS_select
+	SYS_select,
+#endif
+#ifdef SYS_epoll_wait
+	SYS_epoll_wait,
+#endif
+#ifdef SYS_epoll_create
+	SYS_epoll_create,
+#endif
+#ifdef SYS_signalfd
+	SYS_signalfd,
+#endif
+#ifdef SYS_eventfd
+	SYS_eventfd,
+#endif
+#ifdef SYS_inotify_init
+	SYS_inotify_init,
+#endif
+#ifdef SYS_getdents
+	SYS_getdents,
+#endif
+#ifdef SYS_getpgrp
+	SYS_getpgrp,
+#endif
+#ifdef SYS_alarm
+	SYS_alarm,
+#endif
+#ifdef SYS_symlink
+	SYS_symlink,
+#endif
+#ifdef SYS_link
+	SYS_link,
+#endif
+#ifdef SYS_time
+	SYS_time,
+#endif
 };
 
 /* Named element counts — avoids repeating sizeof at each call site. */
@@ -1197,13 +1318,18 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	 * clear it.  Before seccomp, which forbids prctl.
 	 */
 	if (cfg->run_uid != 0) {
+		if (drop_caps_phase1() != 0)
+			_exit(SESSION_EXIT_CAPS);
 		if (setgroups(0, NULL) != 0 ||
 		    setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
+		if (drop_caps_phase2() != 0)
+			_exit(SESSION_EXIT_CAPS);
+	} else {
+		if (drop_caps() != 0)
+			_exit(SESSION_EXIT_CAPS);
 	}
-	if (drop_caps() != 0)
-		_exit(SESSION_EXIT_CAPS);
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
 		_exit(SESSION_EXIT_PDEATH);
 	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
@@ -1773,6 +1899,15 @@ child_setup(const struct session_config *cfg, int sync_fd)
 			if (drop_caps() != 0)
 				_exit(SESSION_EXIT_CAPS);
 		}
+		/*
+		 * The launcher dying must cascade: the relay dies with
+		 * the compositor or monitor, the reaper dies with the
+		 * relay, PID 1 takes the namespace.  Same rule as the
+		 * reaper's: armed after the identity change that would
+		 * clear it, before seccomp forbids prctl.
+		 */
+		if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+			_exit(SESSION_EXIT_PDEATH);
 		if (cfg->seccomp != SESSION_SECCOMP_NONE) {
 			if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
 			    SECCOMP_RET_KILL_PROCESS) != 0)
@@ -1783,8 +1918,18 @@ child_setup(const struct session_config *cfg, int sync_fd)
 	}
 
 	/*
-	 * Grandchild: PID 1 in the new namespace.
-	 *
+	 * Grandchild: PID 1 in the new namespace.  Death containment
+	 * is armed as the first instruction: if the relay is killed
+	 * before reaper_exec() re-arms this after the identity change,
+	 * PID 1 must still die with it, or the namespace outlives its
+	 * host pid with nobody left to tell the compositor.  The
+	 * microseconds before this prctl are covered by the launcher's
+	 * unconditional cgroup: session_cleanup() writes cgroup.kill.
+	 */
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+		_exit(SESSION_EXIT_PDEATH);
+
+	/*
 	 * Close all inherited fds except the bus fd.  Move the bus
 	 * fd to fd 3 (lowest slot above stderr) so close_fds_above
 	 * can wipe everything else.  This prevents compositor fds
@@ -1810,14 +1955,6 @@ child_setup(const struct session_config *cfg, int sync_fd)
 
 	reaper_exec(cfg, &old);
 	/* NOTREACHED */
-}
-
-static int
-cgroup_configured(const struct session_config *cfg)
-{
-	return (cfg->cg_mem_max != 0 || cfg->cg_mem_high != 0 ||
-	    cfg->cg_swap_max != 0 ||
-	    cfg->cg_pids_max != 0 || cfg->cg_cpu_weight != 0);
 }
 
 /*
@@ -1978,7 +2115,13 @@ session_launch(struct session_config *cfg)
 		return (-1);
 	}
 
-	do_cgroup = cgroup_configured(cfg);
+	/*
+	 * Every session gets a cgroup, limits or not: it is the one
+	 * handle that can always kill whatever the namespace still
+	 * holds — the backstop for the instants before PID 1 arms its
+	 * parent-death signal.  The limit writes stay conditional.
+	 */
+	do_cgroup = 1;
 
 	/*
 	 * Create a socketpair for bus communication.  sv[0] stays
@@ -2127,6 +2270,13 @@ session_kill(pid_t pid, int timeout_ms)
 	pid_t		ret;
 	int		elapsed, step, status;
 
+	/*
+	 * Already reaped by whoever owns SIGCHLD: gone is gone, and
+	 * kill(0)/kill(-1) must never leave this function.
+	 */
+	if (pid <= 0)
+		return (0);
+
 	if (timeout_ms < 0)
 		timeout_ms = 0;
 
@@ -2217,15 +2367,17 @@ session_cleanup(const char *name)
 
 	/*
 	 * Whatever the session left running goes first: cgroup.kill
-	 * takes every process in the group, so a namespace that outlived
-	 * its host pid dies here.  ENOENT means no cgroup was created —
-	 * nothing to kill, nothing to remove.
+	 * takes every process in the group, so a namespace that
+	 * outlived its host pid dies here.  The write can fail two
+	 * ways that look alike — no cgroup directory at all, or a
+	 * kernel too old for cgroup.kill — so no early return on
+	 * ENOENT: the rmdir below is the arbiter, and rmdir of a
+	 * missing directory already reports clean.
 	 */
 	if (snprintf_safe(kpath, sizeof(kpath),
 	    SESSION_CGROUP_ROOT "/%s/cgroup.kill", name) != 0)
 		return (-1);
-	if (cgroup_write(kpath, "1") != 0 && errno == ENOENT)
-		return (0);
+	(void)cgroup_write(kpath, "1");
 
 	/*
 	 * Remove the per-session cgroup directory.  The kill above is

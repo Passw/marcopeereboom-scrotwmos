@@ -25,10 +25,16 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
+#include <sys/wait.h>
+
+#include <errno.h>
 #include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define TEST_DESTROY_TIMEOUT_MS	5000
@@ -147,6 +153,173 @@ find_scrotwmd(void)
 		}
 	}
 	return (NULL);
+}
+
+/* Sibling helper binary in the same build directory as this test. */
+static const char *
+find_helper(const char *name)
+{
+	static char	path[PATH_MAX];
+	char		self[PATH_MAX];
+	ssize_t		n;
+	char		*p;
+
+	n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+	if (n <= 0)
+		return (NULL);
+	self[n] = '\0';
+	p = strrchr(self, '/');
+	if (p == NULL)
+		return (NULL);
+	*p = '\0';
+	if ((size_t)snprintf(path, sizeof(path), "%s/%s", self, name) >=
+	    sizeof(path))
+		return (NULL);
+	if (access(path, X_OK) != 0)
+		return (NULL);
+	return (path);
+}
+
+/*
+ * The KILL escalation, observed.  Every well-behaved daemon dies on
+ * TERM, so without a target that refuses, deleting the SIGKILL path
+ * passes every suite.  ignore_term refuses: destroy must ride out
+ * its TERM window (proving TERM was really ignored), escalate, and
+ * come back reaped — bounded by the watchdog, never hanging.
+ */
+static void
+test_none_kill_escalation(void)
+{
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	struct timespec			 t0, t1;
+	const char			*daemon;
+	long long			 ms;
+	pid_t				 pid;
+	int				 rv;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	daemon = find_helper("ignore_term");
+	if (daemon == NULL) {
+		SKIP("none_kill_escalation (ignore_term not found)");
+		return;
+	}
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "esc";
+	cfg.rootfs = "/";
+	cfg.daemon_path = daemon;
+	cfg.net = SESSION_NET_HOST;
+
+	pid = d->create(&cfg);
+	ASSERT(pid > 0, "create returned <= 0");
+
+	/*
+	 * Wait for the helper's readiness byte: TERM must not land in
+	 * its fork-to-exec window, where the default action still
+	 * rules and the escalation never gets its stubborn target.
+	 */
+	{
+		struct pollfd	pfd;
+		char		b;
+
+		pfd.fd = cfg.bus_fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		ASSERT(poll(&pfd, 1, 5000) == 1, "helper never came up");
+		ASSERT(read(cfg.bus_fd, &b, 1) == 1 && b == 'R',
+		    "helper readiness byte");
+	}
+
+	(void)alarm(30);	/* a hung escalation is a FAIL, not a hang */
+	ASSERT(clock_gettime(CLOCK_MONOTONIC, &t0) == 0, "clock_gettime");
+	rv = d->destroy(pid, cfg.name, 300);
+	ASSERT(clock_gettime(CLOCK_MONOTONIC, &t1) == 0, "clock_gettime");
+	(void)alarm(0);
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 +
+	    (t1.tv_nsec - t0.tv_nsec) / 1000000;
+
+	ASSERT(rv == 0, "destroy of a TERM-ignoring daemon failed");
+	ASSERT(ms >= 300, "TERM was not ignored: helper is broken");
+	ASSERT(ms < 5000, "KILL escalation took too long");
+	ASSERT(waitpid(pid, NULL, WNOHANG) < 0 && errno == ECHILD,
+	    "destroy did not reap the escalated pid");
+
+	(void)close(cfg.bus_fd);
+	PASS("none_kill_escalation");
+}
+
+/*
+ * Destroy after someone else reaped the pid — the compositor's
+ * SIGCHLD sweep in production.  Must return 0 fast: no timeout
+ * polling, no SIGKILL into a recycled pid.  Portable twin of the
+ * KVM harness's WIRE DESTROY-REAPED-OK leg.
+ */
+static void
+test_none_destroy_reaped(void)
+{
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	struct timespec			 t0, t1;
+	const char			*daemon;
+	long long			 ms;
+	pid_t				 pid;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+
+	daemon = find_helper("ignore_term");
+	if (daemon == NULL) {
+		SKIP("none_destroy_reaped (ignore_term not found)");
+		return;
+	}
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "reaped";
+	cfg.rootfs = "/";
+	cfg.daemon_path = daemon;
+	cfg.net = SESSION_NET_HOST;
+
+	pid = d->create(&cfg);
+	ASSERT(pid > 0, "create returned <= 0");
+
+	/* Play the sweep: kill and reap before the driver runs. */
+	ASSERT(kill(pid, SIGKILL) == 0, "kill");
+	ASSERT(waitpid(pid, NULL, 0) == pid, "waitpid");
+
+	ASSERT(clock_gettime(CLOCK_MONOTONIC, &t0) == 0, "clock_gettime");
+	ASSERT(d->destroy(pid, cfg.name, TEST_DESTROY_TIMEOUT_MS) == 0,
+	    "destroy of a reaped pid failed");
+	ASSERT(clock_gettime(CLOCK_MONOTONIC, &t1) == 0, "clock_gettime");
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 +
+	    (t1.tv_nsec - t0.tv_nsec) / 1000000;
+	ASSERT(ms < 1000, "destroy of a reaped pid polled its timeout");
+
+	/* The sweep's stamp: pid -1 means nothing to signal at all. */
+	ASSERT(d->destroy(-1, cfg.name, TEST_DESTROY_TIMEOUT_MS) == 0,
+	    "destroy of pid -1 must be a fast no-op");
+
+	(void)close(cfg.bus_fd);
+	PASS("none_destroy_reaped");
+}
+
+/*
+ * The container driver's pid<=0 path runs unprivileged: nothing to
+ * signal, but the name-keyed cleanup must still run and report clean
+ * when there is no cgroup to clean.
+ */
+static void
+test_container_destroy_reaped(void)
+{
+	const struct session_driver	*d;
+
+	d = session_driver_lookup("container");
+	ASSERT(d != NULL, "lookup failed");
+	ASSERT(d->destroy(-1, "no-such-session", 100) == 0,
+	    "container destroy of pid -1 must still clean up by name");
+	PASS("container_destroy_reaped");
 }
 
 /*
@@ -377,6 +550,9 @@ main(void)
 	test_vtable_completeness();
 	test_none_get_bus_fd_before_create();
 	test_none_lifecycle();
+	test_none_kill_escalation();
+	test_none_destroy_reaped();
+	test_container_destroy_reaped();
 
 	printf("\n%d passed, %d skipped, %d failed\n",
 	    pass_count, skip_count, fail_count);
