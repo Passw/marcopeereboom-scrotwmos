@@ -808,6 +808,15 @@ static const int seccomp_app[] = {
 #ifdef SYS_time
 	SYS_time,
 #endif
+#ifdef SYS_vfork
+	/*
+	 * Raw vfork exists on x86_64 and Void's toolchain emits it
+	 * (signify's chain under the VMM: "Cannot fork", EPERM from
+	 * this filter, one strace line to find it).  A vfork child
+	 * shares nothing an allowed clone+execve doesn't.
+	 */
+	SYS_vfork,
+#endif
 };
 
 /* Named element counts — avoids repeating sizeof at each call site. */
