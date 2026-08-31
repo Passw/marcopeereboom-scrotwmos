@@ -118,6 +118,8 @@ test_full_config(void)
 	in.cg_swap_max = 512ULL * 1024 * 1024;
 	in.cg_pids_max = 512;
 	in.cg_cpu_weight = 100;
+	in.cg_cpu_max = 150;
+	in.kind = SESSION_KIND_VM;
 
 	/* Mounts. */
 	in.mounts[0].src = "/home/user/code";
@@ -155,6 +157,8 @@ test_full_config(void)
 	ASSERT(out.cg_swap_max == 512ULL * 1024 * 1024, "cg_swap_max");
 	ASSERT(out.cg_pids_max == 512, "cg_pids_max");
 	ASSERT(out.cg_cpu_weight == 100, "cg_cpu_weight");
+	ASSERT(out.cg_cpu_max == 150, "cg_cpu_max");
+	ASSERT(out.kind == SESSION_KIND_VM, "kind");
 
 	ASSERT(out.nmounts == 2, "nmounts");
 	ASSERT_STR(out.mounts[0].src, "/home/user/code", "mount[0].src");
@@ -363,6 +367,31 @@ test_bad_version(void)
 	ASSERT(helper_req_deserialize(&hdr, &dummy, 0,
 	    &cfg, errbuf, sizeof(errbuf)) == -1,
 	    "bad version should fail");
+
+	/*
+	 * OLDER versions fail too, and for the RIGHT reason: an
+	 * otherwise-valid serialized request with only the version
+	 * rewritten to 1 must die at the version gate — a zeroed
+	 * header dies at nstrings first and proves nothing about
+	 * the check being != instead of >.
+	 */
+	{
+		struct session_config	 in;
+		uint8_t			*strtab;
+		size_t			 strtab_len;
+
+		memset(&in, 0, sizeof(in));
+		in.name = "v1";
+		in.rootfs = "/r";
+		in.daemon_path = "/d";
+		ASSERT(helper_req_serialize(&in, &hdr, &strtab,
+		    &strtab_len) == 0, "serialize for v1 test");
+		hdr.version = 1;
+		ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+		    &cfg, errbuf, sizeof(errbuf)) == -1,
+		    "version 1 must be rejected, not grandfathered");
+		free(strtab);
+	}
 
 	PASS("test_bad_version");
 }

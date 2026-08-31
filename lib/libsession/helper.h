@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		1
+#define HELPER_VERSION		2	/* v2: kind, cg_cpu_max */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -89,6 +89,8 @@ struct helper_req {
 	uint64_t	cg_swap_max;
 	uint32_t	cg_pids_max;
 	uint32_t	cg_cpu_weight;
+	uint32_t	cg_cpu_max;	/* percent of one CPU; 0 = none */
+	uint32_t	kind;		/* SESSION_KIND_* */
 	uint32_t	mount_flags[SESSION_MOUNTS_MAX];
 	uint32_t	nstrings;	/* expected string count */
 	uint32_t	str_total;	/* total bytes of string data */

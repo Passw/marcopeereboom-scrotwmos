@@ -159,6 +159,8 @@ helper_req_serialize(const struct session_config *cfg,
 	hdr->cg_swap_max = cfg->cg_swap_max;
 	hdr->cg_pids_max = cfg->cg_pids_max;
 	hdr->cg_cpu_weight = cfg->cg_cpu_weight;
+	hdr->cg_cpu_max = cfg->cg_cpu_max;
+	hdr->kind = (uint32_t)cfg->kind;
 
 	for (i = 0; i < cfg->nmounts; i++)
 		hdr->mount_flags[i] = (uint32_t)cfg->mounts[i].flags;
@@ -270,6 +272,8 @@ helper_req_deserialize(const struct helper_req *hdr,
 	cfg->cg_swap_max = hdr->cg_swap_max;
 	cfg->cg_pids_max = hdr->cg_pids_max;
 	cfg->cg_cpu_weight = hdr->cg_cpu_weight;
+	cfg->cg_cpu_max = hdr->cg_cpu_max;
+	cfg->kind = (int)hdr->kind;
 
 	/* Unpack strings in fixed order. */
 	off = 0;

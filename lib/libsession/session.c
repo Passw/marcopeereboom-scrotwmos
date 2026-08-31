@@ -1123,7 +1123,32 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	if (cfg->kind != SESSION_KIND_DAEMON &&
+	    cfg->kind != SESSION_KIND_VM) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "invalid session kind: %d", cfg->kind);
+		return (-1);
+	}
+
+	/* A VM speaks only the bus: custom argv has no meaning. */
+	if (cfg->kind == SESSION_KIND_VM && cfg->argv != NULL) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "vm sessions take no argv");
+		return (-1);
+	}
+
 	/* Cgroup resource limits validation. */
+
+	if (cfg->cg_cpu_max > SESSION_CPU_MAX_PCT) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "cg_cpu_max out of range: %u",
+			    cfg->cg_cpu_max);
+		return (-1);
+	}
+
 	if (cfg->cg_cpu_weight > SESSION_CPU_WEIGHT_MAX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
@@ -1259,7 +1284,7 @@ relay_and_exit(pid_t child, const sigset_t *oldmask)
 
 /* Forward declaration; defined after close_fds_above(). */
 static void __attribute__((__noreturn__))
-child_exec(const struct session_config *cfg);
+child_exec(const struct session_config *cfg, pid_t launcher);
 
 /*
  * Signal forwarding for the PID 1 reaper.
@@ -1299,7 +1324,7 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	if (pid == 0) {
 		/* Great-grandchild: the actual application. */
 		(void)sigprocmask(SIG_SETMASK, oldmask, NULL);
-		child_exec(cfg);
+		child_exec(cfg, 0);
 		/* NOTREACHED */
 	}
 
@@ -1330,6 +1355,8 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 		if (drop_caps() != 0)
 			_exit(SESSION_EXIT_CAPS);
 	}
+	/* No getppid() recheck: PID-ns getppid() reads 0 — see the
+	 * first arm in child_setup(). */
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
 		_exit(SESSION_EXIT_PDEATH);
 	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
@@ -1673,7 +1700,7 @@ setup_rootfs(const struct session_config *cfg)
  * Custom mode (argv != NULL): exec daemon_path with caller's argv/envp.
  */
 static void __attribute__((__noreturn__))
-child_exec(const struct session_config *cfg)
+child_exec(const struct session_config *cfg, pid_t launcher)
 {
 	char		*full_envp[SESSION_ENV_MAX + 4];
 	char		*bus_argv[4];
@@ -1708,6 +1735,21 @@ child_exec(const struct session_config *cfg)
 	} else {
 		if (drop_caps() != 0)
 			_exit(SESSION_EXIT_CAPS);
+	}
+
+	/*
+	 * A VM session has no PID-1 reaper above it, so the VMM
+	 * carries its own parent-death signal: armed after the
+	 * identity change that would clear it, before seccomp, and
+	 * it survives the execve below.  A parent that died before
+	 * the arm never delivers — the getppid() recheck closes
+	 * that window.
+	 */
+	if (cfg->kind == SESSION_KIND_VM) {
+		if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+			_exit(SESSION_EXIT_PDEATH);
+		if (getppid() != launcher)
+			_exit(SESSION_EXIT_PDEATH);
 	}
 
 	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
@@ -1821,7 +1863,7 @@ static void __attribute__((__noreturn__))
 child_setup(const struct session_config *cfg, int sync_fd)
 {
 	sigset_t	old;
-	pid_t		pid;
+	pid_t		pid, launcher;
 	int		clone_flags;
 
 	/*
@@ -1844,6 +1886,32 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		(void)close(sync_fd);
 		if (n != 1)
 			_exit(SESSION_EXIT_CGROUP);
+	}
+
+	launcher = getppid();
+
+	/*
+	 * A VM session: the guest is the jail, so no PID/mount
+	 * namespaces, no double fork, no reaper.  The network policy
+	 * still binds, though — an escaped guest must find the netns
+	 * the config promised, never the host's — so the one
+	 * namespace a VM does get is netns, while still privileged.
+	 * The bus fd crosses namespaces untouched.  Then
+	 * child_exec()'s bus mode is exactly the recipe — identity,
+	 * caps, fd hygiene, parent-death signal, seccomp, exec
+	 * swm-vmm -f <fd> — so monitor death takes the VMM the way
+	 * PID 1's death takes a container.
+	 */
+	if (cfg->kind == SESSION_KIND_VM) {
+		if (cfg->net != SESSION_NET_HOST) {
+			if (unshare(CLONE_NEWNET) != 0)
+				_exit(SESSION_EXIT_UNSHARE);
+			if (cfg->net == SESSION_NET_LOOPBACK &&
+			    setup_loopback() != 0)
+				_exit(SESSION_EXIT_NET);
+		}
+		child_exec(cfg, launcher);
+		/* NOTREACHED */
 	}
 
 	clone_flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
@@ -1904,9 +1972,12 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		 * the compositor or monitor, the reaper dies with the
 		 * relay, PID 1 takes the namespace.  Same rule as the
 		 * reaper's: armed after the identity change that would
-		 * clear it, before seccomp forbids prctl.
+		 * clear it, before seccomp forbids prctl.  A launcher
+		 * already dead never delivers — recheck.
 		 */
 		if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+			_exit(SESSION_EXIT_PDEATH);
+		if (getppid() != launcher)
 			_exit(SESSION_EXIT_PDEATH);
 		if (cfg->seccomp != SESSION_SECCOMP_NONE) {
 			if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
@@ -1925,6 +1996,10 @@ child_setup(const struct session_config *cfg, int sync_fd)
 	 * host pid with nobody left to tell the compositor.  The
 	 * microseconds before this prctl are covered by the launcher's
 	 * unconditional cgroup: session_cleanup() writes cgroup.kill.
+	 * No getppid() recheck here: PID 1's parent lives outside
+	 * this PID namespace, so getppid() reads 0 whether the relay
+	 * is alive or dead — the arm-after-death sliver stays with
+	 * the cgroup.kill backstop.
 	 */
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
 		_exit(SESSION_EXIT_PDEATH);
@@ -1988,6 +2063,18 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		return (-1);
 
 	/*
+	 * Memory accounting is unconditional: a VM's guest RAM (and
+	 * any session's footprint) must be charged to the session
+	 * cgroup whether or not a limit is configured, or "OOM kills
+	 * the right thing" is a claim, not a property.  Accounting
+	 * without limits costs next to nothing.
+	 */
+	(void)cgroup_write(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
+	    "+memory");
+	(void)cgroup_write(SESSION_CGROUP_ROOT "/cgroup.subtree_control",
+	    "+memory");
+
+	/*
 	 * Enable controllers at each level of the hierarchy.
 	 * Write one controller at a time — the kernel processes
 	 * subtree_control writes atomically, so requesting an
@@ -2012,7 +2099,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		if (cgroup_write(path, "+pids") != 0)
 			return (-1);
 	}
-	if (cfg->cg_cpu_weight != 0) {
+	if (cfg->cg_cpu_weight != 0 || cfg->cg_cpu_max != 0) {
 		(void)cgroup_write(
 		    SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",
 		    "+cpu");
@@ -2083,6 +2170,23 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%u",
 		    cfg->cg_cpu_weight) != 0)
+			return (-1);
+		if (cgroup_write(path, value) != 0)
+			return (-1);
+	}
+
+	/*
+	 * cpu.max is the ceiling cpu.weight is not: quota out of the
+	 * kernel's 100 ms period.  100 percent = one full CPU, so a
+	 * spinning guest burns its budget, not the machine's idle.
+	 */
+	if (cfg->cg_cpu_max != 0) {
+		if (snprintf_safe(path, sizeof(path),
+		    SESSION_CGROUP_ROOT "/%s/cpu.max",
+		    cfg->name) != 0)
+			return (-1);
+		if (snprintf_safe(value, sizeof(value), "%llu 100000",
+		    (unsigned long long)cfg->cg_cpu_max * 1000) != 0)
 			return (-1);
 		if (cgroup_write(path, value) != 0)
 			return (-1);

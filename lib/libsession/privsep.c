@@ -289,7 +289,15 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 			    "rootfs must be absolute");
 			return (-1);
 		}
-		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0') {
+		/*
+		 * A daemon must never pivot to the host root — that
+		 * is the whole point of the rootfs.  A VM never
+		 * pivots at all: its rootfs is a placeholder the
+		 * launch path ignores, so "/" is the one honest
+		 * value for it.
+		 */
+		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0' &&
+		    cfg->kind != SESSION_KIND_VM) {
 #ifndef NDEBUG
 			if (!privsep_allow_host_rootfs) {
 #endif
@@ -388,6 +396,17 @@ monitor_sigchld(int sig)
  * pid as root.
  */
 static pid_t			monitor_child_pid = -1;
+
+/*
+ * The monitor's original stdout, saved before monitor_close_fds()
+ * nulls fd 1: a VM's guest console rides its child's stdout and is
+ * the only boot diagnostic a guest has, so kind=vm children get the
+ * real one back for the duration of their launch.
+ */
+static int			monitor_saved_stdout = -1;
+
+static void	monitor_stdout_expose(void);
+static void	monitor_stdout_null(void);
 
 static void
 monitor_sigterm(int sig)
@@ -609,7 +628,11 @@ handle_create(int ctl_fd)
 	(void)sigprocmask(SIG_BLOCK, &mask, &omask);
 
 	/* The privileged part: create the namespace jail. */
+	if (cfg.kind == SESSION_KIND_VM)
+		monitor_stdout_expose();
 	child_pid = session_launch(&cfg);
+	if (cfg.kind == SESSION_KIND_VM)
+		monitor_stdout_null();
 
 	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
 
@@ -746,6 +769,8 @@ monitor_close_fds(int ctl_fd)
 	long	maxfd;
 	int	devnull, fd;
 
+	monitor_saved_stdout = dup(STDOUT_FILENO);
+
 	devnull = open("/dev/null", O_RDWR);
 	if (devnull >= 0) {
 		(void)dup2(devnull, STDIN_FILENO);
@@ -759,8 +784,32 @@ monitor_close_fds(int ctl_fd)
 		maxfd = 1024;
 
 	for (fd = STDERR_FILENO + 1; fd < (int)maxfd; fd++) {
-		if (fd != ctl_fd)
+		if (fd != ctl_fd && fd != monitor_saved_stdout)
 			(void)close(fd);
+	}
+}
+
+/* Hand the saved stdout to a VM child's launch window... */
+static void
+monitor_stdout_expose(void)
+{
+	if (monitor_saved_stdout >= 0)
+		(void)dup2(monitor_saved_stdout, STDOUT_FILENO);
+}
+
+/* ...and take it back the moment the launch returns. */
+static void
+monitor_stdout_null(void)
+{
+	int	nullfd;
+
+	if (monitor_saved_stdout < 0)
+		return;
+	nullfd = open("/dev/null", O_RDWR);
+	if (nullfd >= 0) {
+		(void)dup2(nullfd, STDOUT_FILENO);
+		if (nullfd > STDERR_FILENO)
+			(void)close(nullfd);
 	}
 }
 

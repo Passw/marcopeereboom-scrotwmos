@@ -1,0 +1,301 @@
+#!/bin/sh
+# test_vm_session.sh — a VM is a session the compositor manages.
+#
+# session_isolation vm.  The compositor launches swm-vmm the
+# way it launches every session daemon; the guest agent answers the
+# handshake; kill -9 on the VMM is one dead session, never a dead
+# desktop.  Two legs:
+#
+#   unprivileged  driver none through the real compositor: launch,
+#                 handshake, the agent's wire-ok on the serial log,
+#                 kill -9, hangup funnel, compositor survives.
+#   privsep       root only (sudo -n): the monitor CREATEs kind=vm,
+#                 the session cgroup exists and drains after the kill.
+#
+# Needs /dev/kvm, build/vmm/swm-vmm, and signed kernel blobs; skips
+# honestly where the hardware or privileges are missing.
+#
+# usage: test_vm_session.sh <swm-wl>
+
+SWM_WL="${1:?usage: $0 <swm-wl>}"
+
+PASS=0
+FAIL=0
+TOTAL=0
+
+pass() {
+	PASS=$((PASS + 1))
+	TOTAL=$((TOTAL + 1))
+	printf "  PASS: %s\n" "$1"
+}
+
+fail() {
+	FAIL=$((FAIL + 1))
+	TOTAL=$((TOTAL + 1))
+	printf "  FAIL: %s\n" "$1"
+}
+
+wait_log() {
+	_n=0
+	while [ "$_n" -lt "$3" ]; do
+		grep -q "$1" "$2" 2>/dev/null && return 0
+		sleep 0.1
+		_n=$((_n + 1))
+	done
+	return 1
+}
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VMM="$ROOT/build/vmm/swm-vmm"
+
+echo "=== VM session tests ==="
+
+if [ ! -e /dev/kvm ]; then
+	echo "SKIP: no /dev/kvm"
+	exit 0
+fi
+if [ ! -x "$VMM" ]; then
+	echo "SKIP: no swm-vmm (make vmm)"
+	exit 0
+fi
+if [ ! -f "$ROOT/build/kernel/index" ]; then
+	echo "SKIP: no kernel artifacts (make kernel)"
+	exit 0
+fi
+if [ ! -x "$SWM_WL" ]; then
+	echo "SKIP: no swm-wl"
+	exit 0
+fi
+
+# AF_UNIX sun_path is 108 bytes; keep runtime dirs short.
+WORKDIR=$(mktemp -d /tmp/swm-vm.XXXXXX)
+[ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] || exit 1
+LOG="$WORKDIR/wm.log"
+SERIAL="$WORKDIR/serial.log"
+
+cleanup() {
+	if [ -n "$WM_PID" ]; then
+		kill "$WM_PID" 2>/dev/null || true
+		_i=0
+		while [ $_i -lt 50 ]; do
+			kill -0 "$WM_PID" 2>/dev/null || break
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		kill -9 "$WM_PID" 2>/dev/null || true
+		wait "$WM_PID" 2>/dev/null || true
+	fi
+	# Interrupt during leg 2: the sudo job pid is recorded in
+	# WM_ROOT; sudo forwards TERM to the root compositor.  Never
+	# leave a root wlroots behind.
+	if [ -n "$WM_ROOT" ]; then
+		kill "$WM_ROOT" 2>/dev/null || true
+		_i=0
+		while [ $_i -lt 50 ]; do
+			kill -0 "$WM_ROOT" 2>/dev/null || break
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		kill -9 "$WM_ROOT" 2>/dev/null || true
+		wait "$WM_ROOT" 2>/dev/null || true
+	fi
+	if [ -n "$SUDO_RAN" ]; then
+		sudo -n rm -rf "$WORKDIR" 2>/dev/null || rm -rf "$WORKDIR"
+		sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+	else
+		rm -rf "$WORKDIR"
+	fi
+}
+trap cleanup EXIT INT TERM
+
+cat > "$WORKDIR/swm.conf" <<EOF
+bar_enabled		= 0
+session_isolation[vm1]	= vm
+session_daemon[vm1]	= $VMM
+session_cpu_max[vm1]	= 150
+EOF
+
+unset LD_PRELOAD
+
+# ── Leg 1: unprivileged, driver none ────────────────────────────────
+
+echo "--- leg 1: driver none (unprivileged) ---"
+
+# Streams stay apart on purpose: the VMM's guest serial rides the
+# compositor's inherited stdout, warnx rides stderr, and two writers
+# on one fd tear each other's lines mid-grep.
+WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORKDIR" \
+    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
+WM_PID=$!
+
+if wait_log 'session vm1: launched (pid' "$LOG" 100; then
+	pass "vm session launched through the compositor"
+else
+	tail -5 "$LOG" | sed 's/^/    /'
+	fail "vm session did not launch"
+fi
+
+# The compositor's own handshake answered by the guest agent, and the
+# agent's serial line lands in the shared log (the VMM inherits the
+# compositor's stdout/stderr).
+if wait_log 'session vm1: handshake ok' "$LOG" 100; then
+	pass "guest agent answered the bus handshake"
+else
+	tail -8 "$LOG" | sed 's/^/    /'
+	fail "no handshake from the guest agent"
+fi
+if wait_log 'guest-std wire ok' "$SERIAL" 100; then
+	pass "agent reports the wire on serial"
+else
+	tail -5 "$SERIAL" 2>/dev/null | sed 's/^/    /'
+	fail "agent never reported the wire"
+fi
+
+VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
+if [ -z "$VM_PID" ]; then
+	fail "vm pid not found in log"
+else
+	kill -9 "$VM_PID" 2>/dev/null
+	if wait_log 'session vm1: bus hangup/error, session gone' "$LOG" 100 && \
+	    wait_log 'session vm1: destroying' "$LOG" 100; then
+		pass "killed VM funneled into teardown"
+	else
+		grep 'session vm1' "$LOG" | tail -4 | sed 's/^/    /'
+		fail "killed VM not torn down"
+	fi
+	if kill -0 "$WM_PID" 2>/dev/null; then
+		pass "compositor survives the killed VM"
+	else
+		fail "compositor died with the VM"
+	fi
+fi
+
+kill "$WM_PID" 2>/dev/null || true
+wait "$WM_PID" 2>/dev/null || true
+WM_PID=""
+
+# ── Leg 2: privsep monitor, kind=vm on the CREATE wire ─────────────
+
+echo "--- leg 2: privsep monitor (root) ---"
+
+if ! sudo -n true 2>/dev/null; then
+	echo "  SKIP: no passwordless sudo; privsep leg needs root"
+else
+	SUDO_RAN=1
+	LOG="$WORKDIR/wm-priv.log"
+	SERIAL="$WORKDIR/serial-priv.log"
+	sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
+	    XDG_RUNTIME_DIR="$WORKDIR" \
+	    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
+	# $! is the sudo job — a RECORDED pid; sudo forwards signals
+	# to the root compositor.  No pgrep, per the house rule.
+	WM_ROOT=$!
+	_i=0
+	while [ $_i -lt 150 ]; do
+		grep -q 'session vm1: launched' "$LOG" 2>/dev/null && break
+		kill -0 "$WM_ROOT" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if grep -q 'session vm1: launching (driver=privsep)' "$LOG" && \
+	    grep -q 'session vm1: launched (pid' "$LOG"; then
+		pass "monitor CREATE launched the vm session (privsep)"
+	else
+		tail -6 "$LOG" | sed 's/^/    /'
+		fail "vm session did not launch through the monitor"
+	fi
+	# The monitor nulls session stdout for daemons, but hands its
+	# saved original to kind=vm children — the guest console is
+	# the only boot diagnostic a VM has — so the serial lands in
+	# $SERIAL here too.  The handshake line is the wire proof;
+	# the serial line is the monitor-stdout-restore proof.
+	if wait_log 'session vm1: handshake ok' "$LOG" 100; then
+		pass "guest agent answers under the monitor"
+	else
+		tail -6 "$LOG" | sed 's/^/    /'
+		fail "no agent handshake under the monitor"
+	fi
+	if wait_log 'guest-std wire ok' "$SERIAL" 100; then
+		pass "guest serial reaches the log under the monitor"
+	else
+		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
+		fail "guest serial lost under the monitor"
+	fi
+	if sudo -n test -d /sys/fs/cgroup/scrotwm/vm1; then
+		pass "vm session has its cgroup"
+	else
+		fail "no cgroup for the vm session"
+	fi
+	# The ceiling crossed keyword -> wire -> kernel: 150% = 150ms
+	# of quota per 100ms period.
+	if [ "$(sudo -n cat /sys/fs/cgroup/scrotwm/vm1/cpu.max 2>/dev/null)" = "150000 100000" ]; then
+		pass "session_cpu_max landed in cpu.max"
+	else
+		sudo -n cat /sys/fs/cgroup/scrotwm/vm1/cpu.max 2>/dev/null | sed 's/^/    /'
+		fail "cpu.max not written from the config"
+	fi
+
+	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
+	# kind=vm crossed the wire, structurally: the session pid IS
+	# the VMM (comm) and shares the host mount namespace — a
+	# daemon-kind launch would make the host pid a relay in its
+	# own mnt ns.
+	if [ -n "$VM_PID" ]; then
+		if [ "$(sudo -n cat /proc/$VM_PID/comm 2>/dev/null)" = "swm-vmm" ] && \
+		    [ "$(sudo -n readlink /proc/$VM_PID/ns/mnt 2>/dev/null)" = "$(sudo -n readlink /proc/1/ns/mnt)" ]; then
+			pass "session pid is the VMM in the host mount ns (kind crossed)"
+		else
+			fail "session pid shape wrong: kind did not cross the wire"
+		fi
+	fi
+	if [ -n "$VM_PID" ]; then
+		sudo -n kill -9 "$VM_PID" 2>/dev/null
+		if wait_log 'session vm1: bus hangup/error, session gone' \
+		    "$LOG" 100 && \
+		    wait_log 'session vm1: destroying' "$LOG" 100; then
+			pass "killed VM torn down under the monitor"
+		else
+			grep 'session vm1' "$LOG" | tail -4 | sed 's/^/    /'
+			fail "killed VM not torn down under the monitor"
+		fi
+		# The cgroup is the corpse detector: kill + rmdir done.
+		_i=0
+		while sudo -n test -d /sys/fs/cgroup/scrotwm/vm1 \
+		    2>/dev/null && [ $_i -lt 30 ]; do
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		if sudo -n test -d /sys/fs/cgroup/scrotwm/vm1 2>/dev/null; then
+			fail "vm cgroup not removed after the kill"
+		else
+			pass "vm cgroup killed and removed"
+		fi
+	else
+		fail "vm pid not found under the monitor"
+	fi
+	if [ -n "$WM_ROOT" ] && kill -0 "$WM_ROOT" 2>/dev/null; then
+		pass "monitor tree survives the killed VM"
+	else
+		fail "monitor tree died with the VM"
+	fi
+
+	kill "$WM_ROOT" 2>/dev/null || true
+	_i=0
+	while [ $_i -lt 80 ]; do
+		kill -0 "$WM_ROOT" 2>/dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	# -9 through sudo only kills the wrapper (KILL is not
+	# forwarded), but it bounds the script; a TERM-deaf root
+	# compositor is a FAIL to investigate, never a hang here.
+	kill -9 "$WM_ROOT" 2>/dev/null || true
+	wait "$WM_ROOT" 2>/dev/null || true
+	WM_ROOT=""
+fi
+
+echo ""
+echo "--- $PASS/$TOTAL passed ---"
+[ "$FAIL" -gt 0 ] && exit 1
+exit 0

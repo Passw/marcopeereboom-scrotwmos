@@ -37,7 +37,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 #include <drm_fourcc.h>
@@ -51,6 +53,7 @@
 #define BUS_MAX_SURFACES_PER_SESSION	256
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		5000	/* SIGTERM → SIGKILL grace */
+#define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
 
 /* --- bus pixel buffer ---------------------------------------------------- */
 
@@ -1584,12 +1587,24 @@ session_bus_launch(struct swm_session *ss)
 	 * Driver selection: if isolation is "container" and the privsep
 	 * monitor is running (started as root), use "privsep".  Otherwise
 	 * use "container" (direct, requires root compositor) or "none".
+	 *
+	 * A VM session rides the same drivers — the kind field on the
+	 * config picks WHAT gets launched, the driver picks WHO
+	 * launches it.  Without the monitor the none driver execs the
+	 * same "-f <fd>" line, unprivileged: the dev path, not a
+	 * second recipe.  Never "container": namespaces around a VM
+	 * add nothing but failure modes.
 	 */
 	if (ss->isolation == SWM_SESSION_CONTAINER) {
 		if (privsep_monitor_fd >= 0)
 			driver_name = "privsep";
 		else
 			driver_name = "container";
+	} else if (ss->isolation == SWM_SESSION_VM) {
+		if (privsep_monitor_fd >= 0)
+			driver_name = "privsep";
+		else
+			driver_name = "none";
 	} else {
 		driver_name = "none";
 	}
@@ -1625,7 +1640,17 @@ session_bus_launch(struct swm_session *ss)
 	 */
 	memset(&bs->cfg, 0, sizeof(bs->cfg));
 	bs->cfg.name = bs->name;
-	bs->cfg.rootfs = ss->rootfs;
+	/*
+	 * A VM session has no rootfs — the guest brings its own — but
+	 * the config contract demands one, so "/" stands in when the
+	 * config names none.  Daemon sessions keep the hard
+	 * requirement: a container without a rootfs is an error, not
+	 * a default.
+	 */
+	if (ss->isolation == SWM_SESSION_VM && ss->rootfs == NULL)
+		bs->cfg.rootfs = "/";
+	else
+		bs->cfg.rootfs = ss->rootfs;
 	bs->cfg.daemon_path = ss->daemon_path;
 	/*
 	 * Translate net constants explicitly.  SWM_SESSION_NET_* and
@@ -1644,11 +1669,14 @@ session_bus_launch(struct swm_session *ss)
 		break;
 	}
 	bs->cfg.gpu = ss->gpu;
+	bs->cfg.kind = (ss->isolation == SWM_SESSION_VM) ?
+	    SESSION_KIND_VM : SESSION_KIND_DAEMON;
 	bs->cfg.cg_mem_max = ss->cg_mem_max;
 	bs->cfg.cg_mem_high = ss->cg_mem_high;
 	bs->cfg.cg_swap_max = ss->cg_swap_max;
 	bs->cfg.cg_pids_max = ss->cg_pids_max;
 	bs->cfg.cg_cpu_weight = ss->cg_cpu_weight;
+	bs->cfg.cg_cpu_max = ss->cg_cpu_max;
 
 	/*
 	 * Copy mounts, translating the flag constants.  SWM_MOUNT_*
@@ -1685,7 +1713,25 @@ session_bus_launch(struct swm_session *ss)
 		goto fail;
 	}
 
-	/* Bus handshake (blocking), then switch to nonblocking. */
+	/*
+	 * Bus handshake, blocking but BOUNDED, then nonblocking.  A
+	 * daemon ACKs instantly; a VM answers only once the guest has
+	 * booted and the agent opened the port — and a guest that
+	 * wedges before the agent holds the socket open forever, so
+	 * an untimed read here would park the whole compositor on one
+	 * broken session.  The deadline turns that into a failed
+	 * launch, which fails closed below like any other.
+	 */
+	{
+		struct timeval	tv;
+
+		tv.tv_sec = BUS_HANDSHAKE_TIMEOUT_S;
+		tv.tv_usec = 0;
+		if (setsockopt(bs->bus_fd, SOL_SOCKET, SO_RCVTIMEO,
+		    &tv, sizeof(tv)) != 0)
+			warnx("session %s: handshake deadline not armed",
+			    ss->name);
+	}
 	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&bs->conn) != 0) {
 		warnx("session %s: bus handshake failed", ss->name);
@@ -1699,6 +1745,20 @@ session_bus_launch(struct swm_session *ss)
 	if (bus_conn_set_nonblock(&bs->conn) != 0) {
 		warnx("session %s: set_nonblock failed", ss->name);
 		goto fail;
+	}
+
+	/*
+	 * Disarm the handshake deadline: inert under O_NONBLOCK, but
+	 * a hidden 30s timeout waiting for some future blocking read
+	 * is a trap worth not leaving.
+	 */
+	{
+		struct timeval	tv;
+
+		tv.tv_sec = 0;
+		tv.tv_usec = 0;
+		(void)setsockopt(bs->bus_fd, SOL_SOCKET, SO_RCVTIMEO,
+		    &tv, sizeof(tv));
 	}
 
 	/* Add bus fd to compositor event loop. */
@@ -1813,24 +1873,34 @@ session_bus_launch_configured(void)
 				    "undefined session '%s'", ss->name);
 			if ((ss->cg_mem_max != 0 || ss->cg_mem_high != 0 ||
 			    ss->cg_swap_max != 0 || ss->cg_pids_max != 0 ||
-			    ss->cg_cpu_weight != 0) &&
+			    ss->cg_cpu_weight != 0 ||
+			    ss->cg_cpu_max != 0) &&
 			    ss->isolation == SWM_SESSION_NONE)
 				warnx("session %s: resource caps have no "
 				    "effect without isolation", ss->name);
 			if (ss->daemon_path == NULL ||
 			    ss->daemon_path[0] == '\0') {
-				if (ss->isolation ==
-				    SWM_SESSION_CONTAINER)
-					errx(1, "session %s: container "
-					    "isolation requires "
-					    "session_daemon", ss->name);
+				if (ss->isolation == SWM_SESSION_CONTAINER ||
+				    ss->isolation == SWM_SESSION_VM)
+					errx(1, "session %s: %s isolation "
+					    "requires session_daemon",
+					    ss->name,
+					    ss->isolation == SWM_SESSION_VM ?
+					    "vm" : "container");
 				warnx("session %s: no daemon_path, skipping",
 				    ss->name);
 				continue;
 			}
 
+			/*
+			 * An isolated session that fails to launch is
+			 * a dead stop, vm included: running on with
+			 * the "isolated" session silently missing is
+			 * the false security this function forbids.
+			 */
 			if (session_bus_launch(ss) != 0) {
-				if (ss->isolation == SWM_SESSION_CONTAINER)
+				if (ss->isolation == SWM_SESSION_CONTAINER ||
+				    ss->isolation == SWM_SESSION_VM)
 					errx(1, "session %s: launch failed"
 					    " — refusing to start without"
 					    " isolation", ss->name);

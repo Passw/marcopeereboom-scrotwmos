@@ -319,6 +319,7 @@ enum {
 /* Session isolation modes. */
 #define SWM_SESSION_NONE	0
 #define SWM_SESSION_CONTAINER	1
+#define SWM_SESSION_VM		2
 
 /* Session clipboard policy. */
 #define SWM_CLIP_ALLOW		0
@@ -365,6 +366,8 @@ struct swm_session {
 	uint64_t		 cg_swap_max;	/* memory.swap.max bytes */
 	uint32_t		 cg_pids_max;	/* pids.max count */
 	uint32_t		 cg_cpu_weight;	/* cpu.weight 1-10000 */
+	uint32_t		 cg_cpu_max;	/* cpu.max, percent of one
+						 * CPU; 0 = no ceiling */
 	TAILQ_ENTRY(swm_session) entry;
 };
 TAILQ_HEAD(swm_session_list, swm_session);
@@ -385,7 +388,8 @@ enum {
 	SWM_S_SESSION_MEM_HIGH,
 	SWM_S_SESSION_SWAP_MAX,
 	SWM_S_SESSION_PIDS_MAX,
-	SWM_S_SESSION_CPU_WEIGHT
+	SWM_S_SESSION_CPU_WEIGHT,
+	SWM_S_SESSION_CPU_MAX
 };
 
 /* --- Spawn --------------------------------------------------------------- */

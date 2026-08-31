@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -35,8 +36,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include "lib/libcompat/strl.h"
 
 static int	tests_run;
 static int	tests_passed;
@@ -1140,6 +1143,45 @@ test_kill_exited_child(void)
 }
 
 static void
+test_validate_kind(void)
+{
+	struct session_config	 cfg;
+	const char		*sargv[2];
+	char			 errbuf[256];
+
+	TEST(validate_kind);
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	ASSERT(session_config_validate(&cfg, errbuf,
+	    sizeof(errbuf)) == 0, "kind vm should validate");
+
+	default_config(&cfg);
+	cfg.kind = 99;
+	ASSERT(session_config_validate(&cfg, errbuf,
+	    sizeof(errbuf)) == -1, "unknown kind must fail closed");
+
+	/* A VM speaks only the bus: custom argv is a config error. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	sargv[0] = "sleep";
+	sargv[1] = NULL;
+	cfg.argv = sargv;
+	ASSERT(session_config_validate(&cfg, errbuf,
+	    sizeof(errbuf)) == -1, "vm with argv must fail closed");
+
+	default_config(&cfg);
+	cfg.cg_cpu_max = SESSION_CPU_MAX_PCT;
+	ASSERT(session_config_validate(&cfg, errbuf,
+	    sizeof(errbuf)) == 0, "cpu_max at the cap validates");
+	cfg.cg_cpu_max = SESSION_CPU_MAX_PCT + 1;
+	ASSERT(session_config_validate(&cfg, errbuf,
+	    sizeof(errbuf)) == -1, "cpu_max past the cap must fail");
+
+	PASS();
+}
+
+static void
 test_kill_bad_pid(void)
 {
 	TEST(kill_bad_pid);
@@ -1271,11 +1313,12 @@ test_cgroup_limits(void)
 	cfg.argv = argv;
 	cfg.net = SESSION_NET_HOST;
 
-	/* Exercise all four cgroup knobs. */
+	/* Exercise all five cgroup knobs. */
 	cfg.cg_pids_max = 42;
 	cfg.cg_mem_max = 256 * 1024 * 1024ULL;
 	cfg.cg_mem_high = 128 * 1024 * 1024ULL;
 	cfg.cg_cpu_weight = 500;
+	cfg.cg_cpu_max = 150;
 
 	pid = session_launch(&cfg);
 	ASSERT(pid > 0, "launch should succeed");
@@ -1315,6 +1358,14 @@ test_cgroup_limits(void)
 	    "should read cpu.weight");
 	ASSERT(strcmp(buf, "500") == 0,
 	    "cpu.weight should be 500");
+
+	/* Verify cpu.max was written: 150% = 150000us per 100ms. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/cpu.max",
+	    buf, sizeof(buf)) == 0,
+	    "should read cpu.max");
+	ASSERT(strcmp(buf, "150000 100000") == 0,
+	    "cpu.max should be 150000 100000");
 
 	/* Verify child is actually in the cgroup. */
 	ASSERT(read_cgroup_file(
@@ -1614,6 +1665,35 @@ test_pdeathsig_cascade(void)
 	pid = session_launch(&cfg);
 	ASSERT(pid > 0, "launch should succeed");
 
+	/*
+	 * The FULL tree must be alive before the crash — relay,
+	 * reaper, app: three pids.  "Non-empty" is tautological (the
+	 * parent moves the relay in before launch returns), and an
+	 * instantly dead grandchild latches it — the exact vacuity
+	 * that hid the getppid-in-pid-ns bug.
+	 */
+	{
+		int	npids = 0;
+
+		for (i = 0; i < 300 && npids < 3; i++) {
+			npids = 0;
+			if (read_cgroup_file(
+			    SESSION_CGROUP_ROOT "/pdtest/cgroup.procs",
+			    buf, sizeof(buf)) == 0 && buf[0] != '\0') {
+				const char	*p;
+
+				npids = 1;
+				for (p = buf; *p != '\0'; p++)
+					if (*p == '\n' && p[1] != '\0')
+						npids++;
+			}
+			if (npids < 3)
+				(void)poll(NULL, 0, 10);
+		}
+		ASSERT(npids >= 3,
+		    "relay+reaper+app all alive before the kill");
+	}
+
 	/* The crash: SIGKILL the relay, the one unforwardable end. */
 	ASSERT(kill(pid, SIGKILL) == 0, "kill relay");
 	for (;;) {
@@ -1637,6 +1717,189 @@ test_pdeathsig_cascade(void)
 	ASSERT(empty, "namespace must die with its relay (pdeathsig)");
 
 	ASSERT(session_cleanup("pdtest") == 0, "cleanup after cascade");
+	PASS();
+}
+
+/*
+ * The VM kind's death containment, portably: no KVM needed — any
+ * bus-mode binary is a fake VMM, and ignore_term is already in the
+ * tree.  Launch kind=VM from a sacrificial launcher child, then
+ * SIGKILL the launcher: the VMM's own PR_SET_PDEATHSIG (armed in
+ * child_exec for this kind) must drain the cgroup with no destroy or
+ * cleanup call.  Before the kill, the cgroup holds exactly ONE pid —
+ * the daemon path's relay+reaper+app would be three, so this line
+ * also dies if the child_setup VM branch is deleted.
+ */
+static void
+test_vm_pdeathsig(void)
+{
+	struct session_config	 cfg;
+	char			 helper[PATH_MAX];
+	char			 pubhelper[64];
+	char			 buf[256];
+	ssize_t			 n;
+	pid_t			 launcher, target;
+	int			 i, empty, npids, status;
+	int			 sv[2];
+
+	TEST(vm_pdeathsig);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+
+	n = readlink("/proc/self/exe", helper, sizeof(helper) - 1);
+	ASSERT(n > 0, "readlink self");
+	helper[n] = '\0';
+	*strrchr(helper, '/') = '\0';
+	ASSERT(strlcat(helper, "/ignore_term", sizeof(helper)) <
+	    sizeof(helper), "helper path");
+	if (access(helper, X_OK) != 0)
+		SKIP("ignore_term not built");
+
+	/*
+	 * The VM child is capless before execve; a helper under a
+	 * 0700 home is EACCES to capless root and the whole test
+	 * rides a corpse.  Copy it somewhere world-traversable.
+	 */
+	(void)snprintf(pubhelper, sizeof(pubhelper),
+	    "/tmp/vmpd-helper.%d", (int)getpid());
+	{
+		char	cbuf[4096];
+		int	in, out;
+
+		in = open(helper, O_RDONLY);
+		ASSERT(in >= 0, "open helper");
+		out = open(pubhelper, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+		ASSERT(out >= 0, "create public helper");
+		for (;;) {
+			n = read(in, cbuf, sizeof(cbuf));
+			if (n <= 0)
+				break;
+			ASSERT(write(out, cbuf, (size_t)n) == n,
+			    "copy helper");
+		}
+		(void)close(in);
+		(void)close(out);
+	}
+
+	(void)session_cleanup("vmpd");
+
+	/*
+	 * The launcher must be a sacrificial child — killing the
+	 * parent of the VM is the whole test.  It reports the
+	 * session pid back over a socketpair.
+	 */
+	ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+	launcher = fork();
+	ASSERT(launcher >= 0, "fork launcher");
+	if (launcher == 0) {
+		pid_t	pid;
+
+		(void)close(sv[0]);
+		default_config(&cfg);
+		cfg.name = "vmpd";
+		cfg.rootfs = "/";
+		cfg.daemon_path = pubhelper;
+		cfg.net = SESSION_NET_HOST;
+		cfg.kind = SESSION_KIND_VM;
+		pid = session_launch(&cfg);
+		if (pid <= 0)
+			_exit(1);
+		if (write(sv[1], &pid, sizeof(pid)) != sizeof(pid))
+			_exit(1);
+		/* Hold the parenthood until the test kills us. */
+		for (;;)
+			(void)pause();
+	}
+	(void)close(sv[1]);
+	target = -1;
+	n = read(sv[0], &target, sizeof(target));
+	(void)close(sv[0]);
+	if (n != sizeof(target) || target <= 0) {
+		/* Never leave the pause()ing launcher behind. */
+		(void)kill(launcher, SIGKILL);
+		(void)waitpid(launcher, NULL, 0);
+	}
+	ASSERT(n == sizeof(target), "launcher reported the session pid");
+	ASSERT(target > 0, "session pid sane");
+
+	/* Exactly one pid: the VM kind has no relay/reaper tree. */
+	npids = 0;
+	for (i = 0; i < 300 && npids != 1; i++) {
+		if (read_cgroup_file(
+		    SESSION_CGROUP_ROOT "/vmpd/cgroup.procs",
+		    buf, sizeof(buf)) == 0 && buf[0] != '\0') {
+			const char	*p;
+
+			npids = 1;
+			for (p = buf; *p != '\0'; p++)
+				if (*p == '\n' && p[1] != '\0')
+					npids++;
+		}
+		(void)poll(NULL, 0, 10);
+	}
+	if (npids != 1) {
+		/* Never leave the pause()ing launcher behind. */
+		(void)kill(launcher, SIGKILL);
+		(void)waitpid(launcher, NULL, 0);
+		(void)unlink(pubhelper);
+	}
+	ASSERT(npids == 1, "vm session is one pid, no reaper tree");
+
+	/*
+	 * The pid must be the EXEC'D helper, not a child that died
+	 * on the way to execve: every assert below rides a corpse
+	 * otherwise, and a corpse latches npids==1 too.  This is
+	 * what kills the branch- and prctl-deletion mutants.
+	 */
+	{
+		char	comm[64];
+		int	ok = 0;
+
+		(void)snprintf(comm, sizeof(comm),
+		    "/proc/%d/comm", (int)target);
+		for (i = 0; i < 300 && !ok; i++) {
+			/* comm is the exec'd basename: our copy's. */
+			if (read_cgroup_file(comm, buf, sizeof(buf)) == 0 &&
+			    strncmp(buf, "vmpd-helper", 11) == 0)
+				ok = 1;
+			else
+				(void)poll(NULL, 0, 10);
+		}
+		if (!ok) {
+			(void)kill(launcher, SIGKILL);
+			(void)waitpid(launcher, NULL, 0);
+			(void)unlink(pubhelper);
+		}
+		ASSERT(ok, "the fake VMM actually exec'd (comm)");
+	}
+
+	/* The crash: the launcher dies, pdeathsig must cascade. */
+	ASSERT(kill(launcher, SIGKILL) == 0, "kill launcher");
+	for (;;) {
+		if (waitpid(launcher, &status, 0) == launcher)
+			break;
+		if (errno != EINTR)
+			break;
+	}
+
+	empty = 0;
+	for (i = 0; i < 300; i++) {
+		if (read_cgroup_file(
+		    SESSION_CGROUP_ROOT "/vmpd/cgroup.procs",
+		    buf, sizeof(buf)) == 0 && buf[0] == '\0') {
+			empty = 1;
+			break;
+		}
+		(void)poll(NULL, 0, 10);
+	}
+	if (!empty)
+		(void)unlink(pubhelper);
+	ASSERT(empty, "VM dies with its launcher (pdeathsig)");
+
+	(void)unlink(pubhelper);
+	ASSERT(session_cleanup("vmpd") == 0, "cleanup after cascade");
 	PASS();
 }
 
@@ -1742,6 +2005,7 @@ main(int argc, char *argv[])
 	printf("\n--- launch (may skip without CAP_SYS_ADMIN) ---\n");
 	test_launch_no_rootfs();
 	test_launch_invalid_config();
+	test_validate_kind();
 	test_kill_nonexistent();
 	test_kill_exited_child();
 	test_kill_bad_pid();
@@ -1752,6 +2016,7 @@ main(int argc, char *argv[])
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
 	test_pdeathsig_cascade();
+	test_vm_pdeathsig();
 
 	/* Environment passthrough — needs root. */
 	printf("\n--- envp e2e (may skip) ---\n");

@@ -303,6 +303,14 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 		$(B)/wl_test_client
 	@echo ""
 
+# VM sessions — needs /dev/kvm, swm-vmm, signed blobs, and swm-wl;
+# the privsep leg additionally wants passwordless sudo.  Skips
+# honestly where any of that is missing.
+check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo "=== Running VM session tests ==="
+	@sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
@@ -322,4 +330,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns kvm-tests fuzz clean
+.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm kvm-tests fuzz clean

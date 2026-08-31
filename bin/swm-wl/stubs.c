@@ -995,9 +995,12 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				ss->isolation = SWM_SESSION_NONE;
 			else if (strcasecmp(value, "container") == 0)
 				ss->isolation = SWM_SESSION_CONTAINER;
+			else if (strcasecmp(value, "vm") == 0)
+				ss->isolation = SWM_SESSION_VM;
 			else {
 				ALLOCSTR(emsg,
-				    "invalid isolation: %s (none|container)",
+				    "invalid isolation: %s "
+				    "(none|container|vm)",
 				    value);
 				return (1);
 			}
@@ -1148,6 +1151,28 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				return (1);
 			}
 			ss->cg_cpu_weight = (uint32_t)v;
+			break;
+		}
+		case SWM_S_SESSION_CPU_MAX: {
+			char		*end;
+			unsigned long	 v;
+
+			/*
+			 * Percent of one CPU: 100 = one full core.
+			 * The authoritative check re-runs in
+			 * session_config_validate at launch.
+			 */
+			errno = 0;
+			v = strtoul(value, &end, 10);
+			if (!isdigit((unsigned char)value[0]) ||
+			    errno != 0 || end == value || *end != '\0' ||
+			    v == 0 || v > 10000) {
+				ALLOCSTR(emsg,
+				    "invalid cpu max: %s (1-10000 %%)",
+				    value);
+				return (1);
+			}
+			ss->cg_cpu_max = (uint32_t)v;
 			break;
 		}
 		default:

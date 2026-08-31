@@ -1624,6 +1624,7 @@ struct config_option configopt[] = {
 	{ "session_autostart",			setconfsession,		SWM_S_SESSION_AUTOSTART },
 	{ "session_clipboard",			setconfsession,		SWM_S_SESSION_CLIPBOARD },
 	{ "session_color",			setconfsession,		SWM_S_SESSION_COLOR },
+	{ "session_cpu_max",			setconfsession,		SWM_S_SESSION_CPU_MAX },
 	{ "session_cpu_weight",			setconfsession,		SWM_S_SESSION_CPU_WEIGHT },
 	{ "session_daemon",			setconfsession,		SWM_S_SESSION_DAEMON },
 	{ "session_env",			setconfsession,		SWM_S_SESSION_ENV },

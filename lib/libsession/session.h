@@ -45,6 +45,15 @@
 #define SESSION_SECCOMP_NONE	0	/* no seccomp filter */
 #define SESSION_SECCOMP_BASIC	1	/* role-based allowlists */
 
+/*
+ * What the session runs.  A daemon gets the namespace jail (unshare,
+ * pivot_root, PID 1 reaper).  A VM is one host process whose isolation
+ * IS the VM: no namespaces, no reaper — identity, cgroup, fd hygiene,
+ * parent-death signal, exec swm-vmm -f <fd>.
+ */
+#define SESSION_KIND_DAEMON	0
+#define SESSION_KIND_VM		1
+
 /* Mount flags.  0 is invalid (catches uninitialized). */
 #define SESSION_MOUNT_RW	1
 #define SESSION_MOUNT_RO	2
@@ -59,6 +68,7 @@
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
 #define SESSION_CGROUP_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm"
 #define SESSION_CPU_WEIGHT_MAX	10000
+#define SESSION_CPU_MAX_PCT	10000	/* cpu.max ceiling: 100 CPUs */
 
 /*
  * Child exit codes.  These are returned by the namespaced child
@@ -95,6 +105,7 @@ struct session_config {
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
+	int			 kind;		/* SESSION_KIND_* */
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	int			 bus_fd;	/* set by session_launch */
@@ -142,6 +153,9 @@ struct session_config {
 	uint64_t		 cg_swap_max;	/* memory.swap.max bytes */
 	uint32_t		 cg_pids_max;	/* pids.max count */
 	uint32_t		 cg_cpu_weight;	/* cpu.weight 1-10000 */
+	uint32_t		 cg_cpu_max;	/* cpu.max, percent of one
+						 * CPU (100 = one core);
+						 * 0 = no ceiling */
 };
 
 /*
