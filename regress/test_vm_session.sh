@@ -62,6 +62,16 @@ if [ ! -f "$ROOT/build/kernel/index" ]; then
 	echo "SKIP: no kernel artifacts (make kernel)"
 	exit 0
 fi
+# Stale blobs boot a different-era agent and fail misleadingly; skip
+# honestly instead (same guard as test_kernel.sh).
+for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
+    "$ROOT/scripts/mkkernel.sh"; do
+	[ -f "$_src" ] || continue
+	if [ "$_src" -nt "$ROOT/build/kernel/index" ]; then
+		echo "SKIP: kernel artifacts older than $_src (make kernel)"
+		exit 0
+	fi
+done
 if [ ! -x "$SWM_WL" ]; then
 	echo "SKIP: no swm-wl"
 	exit 0

@@ -45,6 +45,20 @@ x86_64)
 esac
 [ -f "$OUT/index" ] || skip "no kernel artifacts (build with: make kernel)"
 
+# The blob bakes the agent into its initramfs: a blob older than the
+# kernel sources is a different program wearing this tree's name, and
+# running it produces misleading FAILs, not honest ones.  Branch
+# switches refresh source mtimes, so after a checkout this demands a
+# rebuild even when content matches — that is the cheap side of the
+# trade.
+for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
+    "$ROOT/scripts/mkkernel.sh"; do
+	[ -f "$_src" ] || continue
+	if [ "$_src" -nt "$OUT/index" ]; then
+		skip "kernel artifacts older than $_src (rebuild: make kernel)"
+	fi
+done
+
 # qemu is the oracle only where our own loader cannot run: the TCG
 # boot smoke everywhere, the wire over qemu on a box with no KVM or no
 # backend.  Neither gates the rest.
