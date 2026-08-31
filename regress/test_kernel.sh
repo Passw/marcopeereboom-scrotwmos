@@ -56,6 +56,10 @@ VMM_OK=0
 [ -n "$QEMU" ] || echo "  SKIP: no qemu system emulator for $ARCH"
 
 # Boot the blob; arch decides machine, console, and accelerator.
+# stdin comes from /dev/null: -nographic qemu muxes its monitor on
+# stdio and takes the terminal raw — run foreground from an
+# interactive shell it hangs producing ZERO output until the
+# timeout.
 run_qemu() {
 	_blob="$1"
 	_log="$2"
@@ -64,12 +68,13 @@ run_qemu() {
 	aarch64)
 		timeout 240 "$QEMU" -M virt -cpu max -m 512 \
 		    -nographic -no-reboot -kernel "$_blob" "$@" \
-		    > "$_log" 2>&1
+		    < /dev/null > "$_log" 2>&1
 		;;
 	x86_64)
 		timeout 240 "$QEMU" -M q35 -cpu max -m 512 \
 		    -nographic -no-reboot -kernel "$_blob" \
-		    -append "console=ttyS0" "$@" > "$_log" 2>&1
+		    -append "console=ttyS0" "$@" \
+		    < /dev/null > "$_log" 2>&1
 		;;
 	esac
 }
