@@ -144,7 +144,7 @@ cleanup() {
 		rm -rf "$WORKDIR"
 	fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0

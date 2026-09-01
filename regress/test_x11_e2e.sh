@@ -48,7 +48,7 @@ cleanup() {
 	fi
 	rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 echo "=== swm-x11 e2e tests ==="
 

@@ -60,7 +60,7 @@ cleanup() {
 	# dir would turn later unprivileged rmdir probes into EACCES.
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 pass() {
 	PASS=$((PASS + 1))

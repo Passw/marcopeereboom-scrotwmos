@@ -45,7 +45,7 @@ cleanup() {
 	rm -f "$TMPCONF"
 }
 
-trap cleanup EXIT
+trap cleanup EXIT INT TERM HUP
 
 # --- Counters ---
 

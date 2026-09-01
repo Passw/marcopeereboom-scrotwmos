@@ -60,7 +60,7 @@ cleanup() {
 	fi
 	rm -rf "$WORKDIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 pass() {
 	PASS=$((PASS + 1))
