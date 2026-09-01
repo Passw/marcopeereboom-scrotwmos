@@ -20,10 +20,13 @@
  * protocol or a device model needs lives in the arch backend.
  */
 
+#define _GNU_SOURCE	/* memfd_create(2) */
+
 #include "vmm/vmm.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #include <err.h>
 #include <errno.h>
@@ -96,6 +99,100 @@ vm_ram(struct vm *vm, size_t ram_size)
 	return (0);
 }
 
+/*
+ * The pixel window.  A memfd rather than anonymous memory because
+ * the whole point is that somebody else can map it: the descriptor
+ * goes to the compositor, which maps the same pages the guest draws
+ * into.  Nothing is copied and nothing is parsed — the guest writes
+ * pixels and says where, and the compositor reads exactly there.
+ *
+ * Sealed against resizing before it is shared.  A guest cannot
+ * shrink a memfd it does not hold the descriptor for, but the seal
+ * costs nothing and removes the question: the compositor's mapping
+ * can never be made to fall off the end of the object.
+ */
+int
+vm_fb(struct vm *vm)
+{
+	struct kvm_userspace_memory_region	region;
+
+	vm->fb = MAP_FAILED;
+	vm->fb_size = 0;
+	vm->fb_fd = memfd_create("swm-vmm-fb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	if (vm->fb_fd == -1) {
+		warn("memfd_create fb");
+		return (-1);
+	}
+	if (ftruncate(vm->fb_fd, (off_t)VMM_FB_SIZE) != 0) {
+		warn("ftruncate fb");
+		goto fail;
+	}
+	if (fcntl(vm->fb_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
+		warn("seal fb");
+		goto fail;
+	}
+
+	vm->fb = mmap(NULL, VMM_FB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    vm->fb_fd, 0);
+	if (vm->fb == MAP_FAILED) {
+		warn("mmap fb");
+		goto fail;
+	}
+	vm->fb_size = VMM_FB_SIZE;
+
+	memset(&region, 0, sizeof(region));
+	region.slot = 1;
+	region.guest_phys_addr = VMM_FB_BASE;
+	region.memory_size = VMM_FB_SIZE;
+	region.userspace_addr = (uintptr_t)vm->fb;
+	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
+		warn("KVM_SET_USER_MEMORY_REGION fb");
+		(void)munmap(vm->fb, VMM_FB_SIZE);
+		vm->fb = MAP_FAILED;
+		vm->fb_size = 0;
+		goto fail;
+	}
+	return (0);
+
+fail:
+	(void)close(vm->fb_fd);
+	vm->fb_fd = -1;
+	return (-1);
+}
+
+/*
+ * Give the window back.  Process exit would reclaim all of it, but a
+ * mapping of guest memory that outlives the guest is exactly the
+ * thing worth not leaving lying around in a process that also holds
+ * a vcpu: whoever compromises the VMM later should find as little as
+ * possible still mapped.
+ */
+void
+vm_fb_release(struct vm *vm)
+{
+	struct kvm_userspace_memory_region	region;
+
+	if (vm->fb == MAP_FAILED && vm->fb_fd == -1)
+		return;
+
+	/* A zero size retires the slot; the guest is gone by now. */
+	memset(&region, 0, sizeof(region));
+	region.slot = 1;
+	region.guest_phys_addr = VMM_FB_BASE;
+	region.memory_size = 0;
+	(void)ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region);
+
+	if (vm->fb != MAP_FAILED) {
+		(void)munmap(vm->fb, vm->fb_size);
+		vm->fb = MAP_FAILED;
+	}
+	vm->fb_size = 0;
+	if (vm->fb_fd != -1) {
+		(void)close(vm->fb_fd);
+		vm->fb_fd = -1;
+	}
+}
+
 int
 vm_create(struct vm *vm, size_t ram_size)
 {
@@ -104,6 +201,13 @@ vm_create(struct vm *vm, size_t ram_size)
 
 	memset(vm, 0, sizeof(*vm));
 	vm->vcpu_fd = -1;
+	/*
+	 * Zero is a descriptor like any other — stdin, here, since the
+	 * guest's serial rides inherited stdio.  Say what "no window"
+	 * means explicitly rather than letting a memset decide.
+	 */
+	vm->fb_fd = -1;
+	vm->fb = MAP_FAILED;
 	vm->vcpu_thread = pthread_self();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = kick_handler;

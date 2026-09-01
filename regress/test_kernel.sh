@@ -329,6 +329,16 @@ else
 		fail "swm-vmm did not stop cleanly on TERM"
 	fi
 
+	FBTEST="$ROOT/build/regress/test_vmm_fb"
+	if [ ! -x "$FBTEST" ]; then
+		skip_note "test_vmm_fb not built"
+	elif "$FBTEST" "$VMM" "$OUT" > "$WORK/fb.log" 2>&1; then
+		pass "the pixel window reaches the compositor read-only"
+	else
+		sed 's/^/    /' "$WORK/fb.log" | tail -8
+		fail "the pixel window did not reach the compositor"
+	fi
+
 	if [ ! -x "$WIRETEST" ]; then
 		skip_note "vm_wire_test not built (make check-kernel builds it)"
 	else

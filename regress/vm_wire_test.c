@@ -102,10 +102,69 @@ find_vmm(char *buf, size_t len)
 		errx(1, "vmm path too long");
 }
 
-/* The bus, client side: HELLO, then PING. */
+/*
+ * A VM session opens with a prologue the guest knows nothing about:
+ * the VMM hands over the pixel window before the guest exists.  It
+ * has to be taken off the socket with a bare read, before any bus
+ * connection is built, or the bus sees SHM_CREATE where it expects
+ * HELLO_ACK — and, worse, would put the VMM into the sequence space
+ * the guest is about to start counting in.
+ *
+ * Returns the descriptor, or -1 when the VMM offered no window.
+ */
+static int
+take_fb_prologue(int fd)
+{
+	struct bus_hdr		hdr;
+	struct bus_shm_create	body;
+	struct msghdr		mh;
+	struct cmsghdr		*cp;
+	struct iovec		iov[2];
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	ssize_t			n;
+	int			passed = -1;
+
+	iov[0].iov_base = &hdr;
+	iov[0].iov_len = sizeof(hdr);
+	iov[1].iov_base = &body;
+	iov[1].iov_len = sizeof(body);
+
+	memset(&mh, 0, sizeof(mh));
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	mh.msg_iov = iov;
+	mh.msg_iovlen = 2;
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = sizeof(cmsg_buf.buf);
+
+	do {
+		n = recvmsg(fd, &mh, 0);
+	} while (n == -1 && errno == EINTR);
+	if (n != (ssize_t)(sizeof(hdr) + sizeof(body)) ||
+	    hdr.type != BUS_MSG_SHM_CREATE)
+		return (-1);
+
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
+		if (cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS)
+			memcpy(&passed, CMSG_DATA(cp), sizeof(int));
+	}
+	return (passed);
+}
+
+/* The bus, client side: the fb prologue, then HELLO, then PING. */
 static void
 speak(struct bus_conn *conn)
 {
+	int	fbfd;
+
+	fbfd = take_fb_prologue(conn->fd);
+	if (fbfd >= 0) {
+		printf("WIRE FB-WINDOW-OK\n");
+		(void)close(fbfd);
+	}
 	if (bus_conn_handshake_client(conn) != 0)
 		errx(1, "handshake failed");
 	printf("WIRE HANDSHAKE-OK (peer v%u.%u)\n",

@@ -35,6 +35,9 @@ struct vm {
 	size_t		 run_size;
 	uint8_t		*ram;		/* guest physical 0.. */
 	size_t		 ram_size;
+	uint8_t		*fb;		/* guest physical VMM_FB_BASE.. */
+	size_t		 fb_size;
+	int		 fb_fd;		/* memfd; goes to the compositor */
 	pthread_t	 vcpu_thread;	/* the thread inside KVM_RUN */
 };
 
@@ -56,6 +59,32 @@ void	vm_kick(void);
  * The window sits above guest RAM, so no memslot backs it and every
  * access exits to us.
  */
+/*
+ * The framebuffer window: a second memory slot, and the only guest
+ * memory anyone outside the VMM ever sees.
+ *
+ * Guest RAM stays private and anonymous on purpose.  Handing the
+ * compositor the whole of a guest's memory to get at its pixels
+ * would make the guest transparent to the process that composites
+ * it, which is the opposite of what a VM session is for.  Only this
+ * window is shared, it holds nothing but pixels, and the guest can
+ * write nowhere else that the host will read.
+ *
+ * Sized for the largest output we claim to drive: 2560x1600 at four
+ * bytes a pixel is 16,384,000, so sixteen mebibytes covers it with
+ * room to spare.  It is a memfd, so the pages only exist once the
+ * guest touches them.
+ */
+#define VMM_FB_BASE	0xe0000000ULL
+#define VMM_FB_SIZE	(16ULL << 20)
+
+/*
+ * There is exactly one region and the VMM is the only thing that
+ * creates one, so the identifier is a constant rather than a counter
+ * nobody increments.
+ */
+#define VMM_FB_SHM_ID	1ULL
+
 #define VCON_MMIO_BASE	0xd0000000ULL
 #define VCON_MMIO_SIZE	0x1000ULL
 #define VCON_IRQ	5
@@ -63,6 +92,9 @@ void	vm_kick(void);
 
 /* kvm.c — arch-independent KVM plumbing. */
 int	vm_create(struct vm *vm, size_t ram_size);
+/* The shared pixel window; -1 if it could not be made. */
+int	vm_fb(struct vm *vm);
+void	vm_fb_release(struct vm *vm);
 /* Returns 0 = stopped clean, VMM_HALT_HOSTILE, or -1 = VMM failure. */
 int	vm_run(struct vm *vm);
 

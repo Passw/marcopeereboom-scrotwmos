@@ -48,7 +48,7 @@ E2E_TESTS = $(B)/test_e2e
 
 # The virtio-mmio console device model, driven like the Linux driver.
 # No KVM, so it runs on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_vcon
+VMM_TESTS = $(B)/test_vcon $(B)/test_vmm_fb
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -105,6 +105,9 @@ SEAT_LIBS != pkg-config --libs libseat 2>/dev/null || echo -lseat
 
 $(B)/test_seat_live: test_seat_live.c | $(B)
 	$(CC) $(CFLAGS) $(SEAT_CFLAGS) $(LDFLAGS) -o $@ test_seat_live.c $(SEAT_LIBS)
+
+$(B)/test_vmm_fb: test_vmm_fb.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c
 
 $(B)/test_seat: test_seat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)

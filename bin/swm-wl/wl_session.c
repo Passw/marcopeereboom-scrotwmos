@@ -250,11 +250,29 @@ handle_shm_create(struct bus_session *bs, struct bus_msg *msg, int fd)
 		return (-1);
 	}
 
-	/* Seal against shrink so the guest cannot SIGBUS us. */
-	if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
-		warn("session %s: F_SEAL_SHRINK failed", bs->name);
-		close(fd);
-		return (-1);
+	/*
+	 * The region must be shrink-sealed so a session cannot pull it
+	 * out from under us and turn our reads into SIGBUS.  What
+	 * matters is that the seal is there, not that we applied it: a
+	 * VM's window arrives already sealed and read-only, and
+	 * F_ADD_SEALS refuses a descriptor it cannot write.  Ask first,
+	 * and only seal what is not sealed already.
+	 */
+	{
+		int	seals;
+
+		seals = fcntl(fd, F_GET_SEALS);
+		if (seals == -1) {
+			warn("session %s: F_GET_SEALS failed", bs->name);
+			close(fd);
+			return (-1);
+		}
+		if (!(seals & F_SEAL_SHRINK) &&
+		    fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
+			warn("session %s: F_SEAL_SHRINK failed", bs->name);
+			close(fd);
+			return (-1);
+		}
 	}
 
 	/* Invalidate live pixel buffers before unmapping old region. */
@@ -283,6 +301,62 @@ handle_shm_create(struct bus_session *bs, struct bus_msg *msg, int fd)
 	    bs->name, bs->shm_size);
 
 	return (0);
+}
+
+/*
+ * Take a VM's opening SHM_CREATE off the socket by hand, before any
+ * bus connection exists, and feed it through the ordinary mapping
+ * path — so a guest's window and a container's are validated by the
+ * same code rather than by two versions of it that drift.
+ *
+ * Returns 0 when a window was mapped.
+ */
+static int
+bus_session_take_fb(struct bus_session *bs)
+{
+	struct bus_hdr	hdr;
+	struct bus_msg	msg;
+	struct msghdr	mh;
+	struct cmsghdr	*cp;
+	struct iovec	iov[2];
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	ssize_t		n;
+	int		passed = -1;
+
+	memset(&msg, 0, sizeof(msg));
+	iov[0].iov_base = &hdr;
+	iov[0].iov_len = sizeof(hdr);
+	iov[1].iov_base = &msg.u.shm_create;
+	iov[1].iov_len = sizeof(msg.u.shm_create);
+
+	memset(&mh, 0, sizeof(mh));
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	mh.msg_iov = iov;
+	mh.msg_iovlen = 2;
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = sizeof(cmsg_buf.buf);
+
+	do {
+		n = recvmsg(bs->bus_fd, &mh, 0);
+	} while (n == -1 && errno == EINTR);
+
+	if (n != (ssize_t)(sizeof(hdr) + sizeof(msg.u.shm_create)) ||
+	    hdr.type != BUS_MSG_SHM_CREATE)
+		return (-1);
+
+	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
+		if (cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS)
+			memcpy(&passed, CMSG_DATA(cp), sizeof(int));
+	}
+	if (passed < 0)
+		return (-1);
+
+	msg.hdr = hdr;
+	return (handle_shm_create(bs, &msg, passed));
 }
 
 /* --- surface lifecycle --------------------------------------------------- */
@@ -1732,6 +1806,22 @@ session_bus_launch(struct swm_session *ss)
 			warnx("session %s: handshake deadline not armed",
 			    ss->name);
 	}
+	/*
+	 * A VM session opens with a prologue: the VMM hands over the
+	 * pixel window before the guest exists, because the descriptor
+	 * is the VMM's and the guest only ever knew an address.  It has
+	 * to come off the socket with a bare recvmsg, ahead of any bus
+	 * connection — the bus validates sequence numbers strictly, and
+	 * a message from the VMM inside the guest's stream would desync
+	 * the guest's first reply and fail the handshake below.
+	 *
+	 * A VM that offers no window is not an error.  There is nothing
+	 * to draw with, which the session will notice when it tries.
+	 */
+	if (ss->isolation == SWM_SESSION_VM &&
+	    bus_session_take_fb(bs) != 0)
+		warnx("session %s: no pixel window offered", ss->name);
+
 	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&bs->conn) != 0) {
 		warnx("session %s: bus handshake failed", ss->name);

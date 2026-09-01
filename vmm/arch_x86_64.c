@@ -28,6 +28,8 @@
 
 #include "vmm/vmm.h"
 
+#include <sys/mman.h>
+
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 
@@ -47,6 +49,10 @@
 #define BP_E820_ENTRIES	0x1e8
 #define BP_HDR		0x1f1
 #define BP_E820_TABLE	0x2d0
+
+/* e820 entry types, from the boot protocol. */
+#define E820_USABLE	1
+#define E820_RESERVED	2
 #define BP_SIZE		4096
 
 /* setup_header offsets within the bzImage file. */
@@ -179,14 +185,30 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 		return (-1);
 	}
 
-	/* e820: low RAM below EBDA, then everything above 1M. */
+	/*
+	 * e820: low RAM below EBDA, then everything above 1M, then the
+	 * pixel window declared reserved.
+	 *
+	 * The window would be a hole in the map otherwise, and a hole
+	 * is an absence of a statement rather than a statement.  Saying
+	 * reserved says it: this is memory, it is not yours, do not
+	 * allocate it and do not assume nothing is there.  It also
+	 * gives the guest a name for the region it was handed on the
+	 * command line, so the two agree.
+	 */
 	wr64(bp, BP_E820_TABLE + 0, 0);
 	wr64(bp, BP_E820_TABLE + 8, 0x9fc00);
-	wr32(bp, BP_E820_TABLE + 16, 1);
+	wr32(bp, BP_E820_TABLE + 16, E820_USABLE);
 	wr64(bp, BP_E820_TABLE + 20, KERNEL_GPA);
 	wr64(bp, BP_E820_TABLE + 28, vm->ram_size - KERNEL_GPA);
-	wr32(bp, BP_E820_TABLE + 36, 1);
-	wr8(bp, BP_E820_ENTRIES, 2);
+	wr32(bp, BP_E820_TABLE + 36, E820_USABLE);
+	if (vm->fb != MAP_FAILED) {
+		wr64(bp, BP_E820_TABLE + 40, VMM_FB_BASE);
+		wr64(bp, BP_E820_TABLE + 48, vm->fb_size);
+		wr32(bp, BP_E820_TABLE + 56, E820_RESERVED);
+		wr8(bp, BP_E820_ENTRIES, 3);
+	} else
+		wr8(bp, BP_E820_ENTRIES, 2);
 
 	free(img);
 	return (0);

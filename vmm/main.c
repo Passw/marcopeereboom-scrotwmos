@@ -34,6 +34,9 @@
 
 #include "vmm/vmm.h"
 
+#include "lib/libbus/bus_msg.h"
+
+#include <sys/socket.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -167,21 +170,138 @@ find_blob(const char *root, const char *dopt, const char *flavor,
 }
 
 /*
+ * Hand the pixel window to the compositor.
+ *
+ * This is the VMM speaking on its own behalf, not relaying for the
+ * guest, and it happens before the guest exists.  That ordering is
+ * the design, not an accident: the descriptor is ours, the guest
+ * never needs it — a physical address is all it was told — and the
+ * wire afterwards belongs entirely to the guest.  Announcing first
+ * means the VMM never has to inspect guest traffic to find a safe
+ * moment, which would make a byte relay into a parser.
+ *
+ * Sent while the socket is still blocking, before vcon_start() takes
+ * it over: one message, complete, with nothing else in flight.
+ */
+static int
+fb_announce(int bus, struct vm *vm)
+{
+	struct bus_hdr		hdr;
+	struct bus_shm_create	body;
+	struct msghdr		mh;
+	struct cmsghdr		*cp;
+	struct iovec		iov[2];
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	char			fdpath[32];
+	ssize_t			n;
+	int			rofd;
+
+	/*
+	 * Written out by hand rather than through libbus.  The VMM
+	 * links nothing on purpose — it is the process sitting between
+	 * a guest and everything else — and pulling in the bus to send
+	 * one fixed message would trade that for a saving of twenty
+	 * lines.
+	 */
+	/*
+	 * seq is left at zero and means nothing here.  This message is
+	 * read by the compositor with a bare recvmsg before it builds
+	 * a bus connection, precisely so the VMM and the guest never
+	 * share a sequence space: the bus validates seq strictly, and
+	 * a message from us in the guest's stream would desync the
+	 * guest's very first reply.
+	 */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_SHM_CREATE;
+	hdr.len = sizeof(body);
+
+	memset(&body, 0, sizeof(body));
+	body.shm_id = VMM_FB_SHM_ID;
+	body.size = vm->fb_size;
+
+	iov[0].iov_base = &hdr;
+	iov[0].iov_len = sizeof(hdr);
+	iov[1].iov_base = &body;
+	iov[1].iov_len = sizeof(body);
+
+	memset(&mh, 0, sizeof(mh));
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	mh.msg_iov = iov;
+	mh.msg_iovlen = 2;
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = sizeof(cmsg_buf.buf);
+
+	/*
+	 * A descriptor is a capability, so send the smallest one that
+	 * does the job.  The compositor reads pixels and never writes
+	 * them, and our own descriptor is read-write because the guest
+	 * needs it that way — handing that one over would let a
+	 * compromised compositor write into memory the guest reads.
+	 * Reopening through /proc/self/fd yields the same object with
+	 * the lesser right.
+	 *
+	 * If the reopen fails there is no read-only descriptor to send
+	 * and we do not fall back to the writable one: quietly handing
+	 * over more authority than intended is worse than no pixels.
+	 */
+	(void)snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", vm->fb_fd);
+	rofd = open(fdpath, O_RDONLY | O_CLOEXEC);
+	if (rofd == -1) {
+		warn("read-only view of the pixel window");
+		return (-1);
+	}
+
+	cp = CMSG_FIRSTHDR(&mh);
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cp), &rofd, sizeof(int));
+
+	do {
+		n = sendmsg(bus, &mh, 0);
+	} while (n == -1 && errno == EINTR);
+	(void)close(rofd);
+
+	if (n != (ssize_t)(sizeof(hdr) + sizeof(body))) {
+		warnx("could not hand the pixel window to the compositor");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * The guest's command line.  x86 has no device tree, so the console
  * window rides here when a wire is attached.
  */
 static void
-build_cmdline(char *buf, size_t len, int wire)
+build_cmdline(char *buf, size_t len, int wire, int fb)
 {
+	char	fbarg[64];
 	int	n;
+
+	/*
+	 * The guest is told where its pixels go the same way it is
+	 * told where its wire is: on the command line.  It is PID 1 in
+	 * a kernel we build, so an address and a length are all it
+	 * needs — no device to probe, nothing to negotiate, and no
+	 * config space for either side to get wrong.
+	 */
+	fbarg[0] = '\0';
+	if (fb && snprintf(fbarg, sizeof(fbarg), " swm_fb=%lluK@0x%llx",
+	    (unsigned long long)(VMM_FB_SIZE >> 10),
+	    (unsigned long long)VMM_FB_BASE) >= (int)sizeof(fbarg))
+		errx(1, "fb cmdline too long");
 
 	if (wire)
 		n = snprintf(buf, len,
-		    "console=ttyS0 virtio_mmio.device=%lluK@0x%llx:%d",
+		    "console=ttyS0 virtio_mmio.device=%lluK@0x%llx:%d%s",
 		    (unsigned long long)(VCON_MMIO_SIZE >> 10),
-		    (unsigned long long)VCON_MMIO_BASE, VCON_IRQ);
+		    (unsigned long long)VCON_MMIO_BASE, VCON_IRQ, fbarg);
 	else
-		n = snprintf(buf, len, "console=ttyS0");
+		n = snprintf(buf, len, "console=ttyS0%s", fbarg);
 	if (n < 0 || n >= (int)len)
 		errx(1, "cmdline too long");
 }
@@ -195,7 +315,7 @@ main(int argc, char **argv)
 	char			 cmdline[256];
 	const char		*flavor = "guest-std";
 	const char		*dopt = NULL;
-	int			 ch, rv, tmo = 0, bus = -1;
+	int			 ch, rv, tmo = 0, bus = -1, fb;
 
 	while ((ch = getopt(argc, argv, "d:F:f:t:")) != -1) {
 		switch (ch) {
@@ -227,9 +347,19 @@ main(int argc, char **argv)
 
 	repo_root(root, sizeof(root));
 	find_blob(root, dopt, flavor, blob, sizeof(blob));
-	build_cmdline(cmdline, sizeof(cmdline), bus >= 0);
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
 		errx(1, "vm setup failed");
+
+	/*
+	 * The pixel window is only worth having when somebody is
+	 * listening: without a bus there is nobody to hand the
+	 * descriptor to, and a guest drawing into memory no one reads
+	 * is just a slower way to warm the RAM.
+	 */
+	fb = 0;
+	if (bus >= 0 && vm_fb(&vm) == 0 && fb_announce(bus, &vm) == 0)
+		fb = 1;
+	build_cmdline(cmdline, sizeof(cmdline), bus >= 0, fb);
 	if (arch_load_kernel(&vm, blob, cmdline) != 0)
 		errx(1, "kernel load failed");
 	if (arch_vcpu_init(&vm) != 0)
