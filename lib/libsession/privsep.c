@@ -31,6 +31,7 @@
 
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"
 
 #include <err.h>
@@ -764,7 +765,7 @@ handle_destroy(int ctl_fd)
  * fork — close them to shrink the attack surface.
  */
 static void
-monitor_close_fds(int ctl_fd)
+monitor_close_fds(int ctl_fd, int seat_fd)
 {
 	long	maxfd;
 	int	devnull, fd;
@@ -784,7 +785,8 @@ monitor_close_fds(int ctl_fd)
 		maxfd = 1024;
 
 	for (fd = STDERR_FILENO + 1; fd < (int)maxfd; fd++) {
-		if (fd != ctl_fd && fd != monitor_saved_stdout)
+		if (fd != ctl_fd && fd != monitor_saved_stdout &&
+		    fd != seat_fd)
 			(void)close(fd);
 	}
 }
@@ -828,17 +830,18 @@ monitor_stdout_null(void)
 #define MONITOR_QUIT_DEADLINE_MS	10000
 
 static void
-monitor_loop(int ctl_fd, pid_t compositor_pid)
+monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd;
+	struct pollfd		pfd[3];
 	struct helper_cmd	cmd;
 	struct timespec		ts;
 	long long		quit_deadline_ms, now_ms;
-	int			nfds, quit_forwarded;
+	int			nfds, quit_forwarded, seat_client;
 
 	/* Close unnecessary fds inherited from before fork. */
-	monitor_close_fds(ctl_fd);
+	monitor_close_fds(ctl_fd, seat_fd);
+	seat_client = -1;
 
 	/* SIGCHLD for session children — just interrupts poll(). */
 	memset(&sa, 0, sizeof(sa));
@@ -890,11 +893,24 @@ monitor_loop(int ctl_fd, pid_t compositor_pid)
 		 */
 		reap_sessions();
 
-		pfd.fd = ctl_fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
+		pfd[0].fd = ctl_fd;
+		pfd[0].events = POLLIN;
+		pfd[0].revents = 0;
+		/*
+		 * The seat listener and its one client.  A negative fd
+		 * makes poll(2) ignore the slot, which is how the
+		 * client slot stays empty until the compositor
+		 * connects, and how both vanish when the seat is not
+		 * being served at all.
+		 */
+		pfd[1].fd = seat_fd;
+		pfd[1].events = POLLIN;
+		pfd[1].revents = 0;
+		pfd[2].fd = seat_client;
+		pfd[2].events = POLLIN;
+		pfd[2].revents = 0;
 
-		nfds = poll(&pfd, 1, 1000);	/* 1s timeout for SIGCHLD */
+		nfds = poll(pfd, 3, 1000);	/* 1s timeout for SIGCHLD */
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -904,11 +920,46 @@ monitor_loop(int ctl_fd, pid_t compositor_pid)
 			continue;
 
 		/*
+		 * One client at a time: the compositor.  A second
+		 * connection is refused by closing it rather than by
+		 * queueing, so a stranger cannot sit in the backlog
+		 * waiting for the real client to die.
+		 */
+		if (seat_fd >= 0 && (pfd[1].revents & POLLIN)) {
+			int	newfd = seat_server_accept(seat_fd);
+
+			if (newfd >= 0) {
+				if (seat_client >= 0)
+					(void)close(newfd);
+				else
+					seat_client = newfd;
+			}
+		}
+
+		if (seat_client >= 0 && (pfd[2].revents & (POLLIN | POLLHUP))) {
+			/*
+			 * Bounded by the socket's receive timeout, so a
+			 * half-sent message costs the monitor a stall
+			 * and not its life.  Session work waits behind
+			 * it; that is the price of one loop, and the
+			 * reason the timeout is short.
+			 */
+			if (seat_server_dispatch(seat_client) != 0) {
+				(void)close(seat_client);
+				seat_client = -1;
+				seat_server_reset();
+			}
+		}
+
+		if (!(pfd[0].revents & (POLLIN | POLLHUP)))
+			continue;
+
+		/*
 		 * Check POLLIN first — on Linux, POLLIN and POLLHUP
 		 * can arrive simultaneously.  Read pending data before
 		 * checking for hangup, so the last message is not lost.
 		 */
-		if (pfd.revents & POLLIN) {
+		if (pfd[0].revents & POLLIN) {
 			/* Read command header. */
 			if (readn(ctl_fd, &cmd, sizeof(cmd)) != 0) {
 				/* EOF — compositor closed its end. */
@@ -941,7 +992,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid)
 				warnx("monitor: unknown op: %u", cmd.op);
 				goto fatal;
 			}
-		} else if (pfd.revents & (POLLHUP | POLLERR)) {
+		} else if (pfd[0].revents & (POLLHUP | POLLERR)) {
 			/* Compositor died — kill all sessions and exit. */
 			kill_all_sessions();
 			break;
@@ -965,6 +1016,22 @@ monitor_loop(int ctl_fd, pid_t compositor_pid)
 	 * all sessions inactive and does nothing.
 	 */
 	kill_all_sessions();
+
+	/*
+	 * Take the seat down with us.  Startup unlinks a stale socket
+	 * so a leftover is survivable, but a root-created node
+	 * outliving the process that answered on it is the kind of
+	 * litter that later reads as a running service.
+	 */
+	if (seat_client >= 0)
+		(void)close(seat_client);
+	seat_server_reset();
+	if (seat_fd >= 0) {
+		(void)close(seat_fd);
+		(void)unlink(SEAT_SOCK_PATH);
+		(void)rmdir(SEAT_SOCK_DIR);
+	}
+
 	(void)close(ctl_fd);
 	_exit(0);
 }
@@ -980,6 +1047,7 @@ privsep_init(void)
 	struct passwd	*pw;
 	uid_t		 ruid, euid;
 	gid_t		 rgid;
+	int		 seat_fd;
 	pid_t		 pid;
 	int		 sv[2];
 
@@ -1085,9 +1153,25 @@ privsep_init(void)
 		return (-1);
 	}
 
+	/*
+	 * The seat listener has to exist before the compositor does.
+	 * The child connects as soon as wlroots reaches libseat, and
+	 * a listener created after the fork is a race the child loses
+	 * on a fast machine.
+	 *
+	 * Failure here is not fatal.  Sessions do not need a seat, and
+	 * a compositor pointed at a socket that never appears learns
+	 * so from libseat with a better message than we could give.
+	 */
+	seat_fd = seat_server_listen(ruid, rgid);
+	if (seat_fd == -1)
+		warn("privsep: seat listener");
+
 	pid = fork();
 	if (pid < 0) {
 		warn("privsep: fork");
+		if (seat_fd >= 0)
+			(void)close(seat_fd);
 		(void)close(sv[0]);
 		(void)close(sv[1]);
 		return (-1);
@@ -1100,7 +1184,7 @@ privsep_init(void)
 		 * Never returns.
 		 */
 		(void)close(sv[0]);
-		monitor_loop(sv[1], pid);
+		monitor_loop(sv[1], pid, seat_fd);
 		/* NOTREACHED */
 		_exit(0);
 	}
@@ -1109,6 +1193,8 @@ privsep_init(void)
 	 * Child: compositor.  Drop privileges unconditionally.
 	 */
 	(void)close(sv[1]);
+	if (seat_fd >= 0)
+		(void)close(seat_fd);
 
 	/*
 	 * The compositor runs as the user, so it gets the user's login

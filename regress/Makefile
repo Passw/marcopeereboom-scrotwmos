@@ -100,6 +100,12 @@ kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
 $(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/lib/libbus -lbus -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
+SEAT_CFLAGS != pkg-config --cflags libseat 2>/dev/null || echo
+SEAT_LIBS != pkg-config --libs libseat 2>/dev/null || echo -lseat
+
+$(B)/test_seat_live: test_seat_live.c | $(B)
+	$(CC) $(CFLAGS) $(SEAT_CFLAGS) $(LDFLAGS) -o $@ test_seat_live.c $(SEAT_LIBS)
+
 $(B)/test_seat: test_seat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
@@ -317,6 +323,16 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
+SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
+
+# Seat integration: the monitor serving a real libseat client.
+# Needs root (the monitor is root) and stops the system seat manager
+# for the duration, so it is not part of plain check.
+check-seat: $(SEAT_CHECK) $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo "=== Running seat tests (requires sudo) ==="
+	@sh test_seat_monitor.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+
 check-ns: $(NS_TESTS)
 	@echo "=== Running namespace security tests (requires sudo) ==="
 	@if [ -d "$(ROOTFS)/bin" ]; then \
@@ -336,4 +352,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm kvm-tests fuzz clean
+.PHONY: check-seat all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm kvm-tests fuzz clean

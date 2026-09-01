@@ -58,6 +58,9 @@ check-container: swm-wl scrotwmd libcompat
 check-ns: libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-ns ROOTFS=$(ROOTFS)
 
+check-seat: swm-wl libsession libcompat
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
+
 kernel:
 	sh scripts/mkkernel.sh
 
@@ -74,9 +77,9 @@ check-kernel: libbus libsession libcompat
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # REQUIRE_ALL=1 turns any skipped leg into a failure.
-check-all: all vmm test check-ns check-kernel check-vm check-container check-compositor-e2e
+check-all: all vmm test check-ns check-seat check-kernel check-vm check-container check-compositor-e2e
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
 
-.PHONY: kernel vmm check-kernel check-vm check-all all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: kernel vmm check-kernel check-vm check-all check-seat all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
