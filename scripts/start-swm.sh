@@ -1,0 +1,81 @@
+#!/bin/sh
+#
+# Start scrotwmos on a virtual console (real DRM, real input).
+# Not over ssh: DRM master and input belong to the seat in front of
+# you, and an ssh login has no seat.
+#
+# usage: start-swm.sh [config]
+
+set -e
+
+SWM_BIN="${SWM_BIN:-$HOME/scrotwmos/build/bin/swm-wl/swm-wl}"
+SWM_CONF="${SWM_CONF:-${1:-$HOME/swm-console.conf}}"
+SWM_LOG="${SWM_LOG:-$HOME/swm-console.log}"
+
+die() {
+	echo "start-swm: $1" >&2
+	exit 1
+}
+
+[ -x "$SWM_BIN" ] || die "no compositor at $SWM_BIN (run make)"
+[ -r "$SWM_CONF" ] || die "no config at $SWM_CONF"
+
+# Only the first pass can judge this.  sudo allocates a pty, so the
+# re-exec below sees /dev/pts/N no matter which VT you started on —
+# checking again there would kill the privileged pass for being
+# privileged.  tty(1) prints "not a tty" on stdout and exits non-zero.
+if [ -z "${SWM_REEXEC:-}" ]; then
+	swm_tty=$(tty 2>/dev/null) || true
+	case "$swm_tty" in
+	/dev/tty[0-9]*)	;;
+	*)		die "needs a virtual console (this is: $swm_tty)" ;;
+	esac
+fi
+
+# The seat socket is group-gated, and group membership is granted at
+# login — a session older than the usermod still cannot reach it.
+# Unreadable here surfaces four frames deep in libseat as a DRM
+# error, which reads like a graphics fault and is not one.
+if [ "$(id -u)" -ne 0 ] && [ -S /run/seatd.sock ] &&
+    ! [ -r /run/seatd.sock ]; then
+	die "no access to /run/seatd.sock; log out of this console and back in"
+fi
+
+# No logind here, so nothing creates /run/user/$uid.  Any short,
+# user-owned dir works — the Wayland socket lives in it, and
+# AF_UNIX sun_path is only 108 bytes, so keep it short.
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/swm-$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_RUNTIME_DIR
+
+# spectrwm sets this to libswmhack; it must not follow us in.
+unset LD_PRELOAD
+
+# Container and VM sessions are built by the privsep monitor, which
+# needs the privileges it then drops: namespaces, mounts, cgroups,
+# /dev/kvm.  Re-exec under sudo rather than let the driver fall back
+# to none and run supposedly-isolated apps on the host.  HOME must
+# survive: sudo would hand the monitor /root, and it refuses a home
+# that is not the invoking user's.
+if [ "$(id -u)" -ne 0 ] && grep -qE \
+    '^[[:space:]]*session_isolation\[[^]]*\][[:space:]]*=[[:space:]]*(container|vm)' \
+    "$SWM_CONF"; then
+	echo "start-swm: isolated sessions need the monitor; re-exec as root"
+	exec sudo HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+	    SWM_BIN="$SWM_BIN" SWM_CONF="$SWM_CONF" SWM_LOG="$SWM_LOG" \
+	    SWM_REEXEC=1 "$0"
+fi
+
+# The log must stay writable by the user who will read it: root runs
+# the compositor, so create it first and hand tee an existing file.
+[ -e "$SWM_LOG" ] || : > "$SWM_LOG"
+if [ -n "${SUDO_UID:-}" ]; then
+	chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$SWM_LOG" || true
+fi
+
+# Errors go to the screen AND the log: hiding stderr in a file makes
+# a compositor that refused to start look like a script that did
+# nothing at all.
+# WLR_BACKENDS unset on purpose: wlroots picks DRM on a TTY.
+"$SWM_BIN" -f "$SWM_CONF" 2>&1 | tee "$SWM_LOG"
