@@ -73,6 +73,41 @@ int	seat_server_accept(int listen_fd);
  */
 int	seat_server_dispatch(int client_fd);
 
+/*
+ * VT management, which exists only under BYOL.  Switching arbitrates
+ * between sessions; as the OS there is no getty and nowhere to
+ * switch to, so none of this runs there.
+ *
+ * The VT is named explicitly by the launcher (SWM_VT) and never
+ * guessed.  Asking /dev/tty0 which console is in the foreground
+ * would answer honestly and disastrously: run the monitor over ssh
+ * and it would take the console somebody is sitting at.  A number we
+ * were handed is a number somebody meant.
+ *
+ * Returns the VT taken, or -1 when there is none to take, which is
+ * the normal answer everywhere except a console.
+ */
+int	seat_vt_setup(void);
+
+/* The signals the kernel will use to ask for the VT and give it back. */
+int	seat_vt_relsig(void);
+int	seat_vt_acqsig(void);
+
+/*
+ * The kernel is asking us to leave.  Tell the client, drop DRM
+ * master, and let the switch proceed.
+ */
+void	seat_vt_release(int client_fd);
+
+/* We have the VT again: take master back and tell the client. */
+void	seat_vt_acquire(int client_fd);
+
+/* Ask the kernel to switch; the release path then runs as usual. */
+int	seat_vt_switch(int vt);
+
+/* Put the console back the way we found it. */
+void	seat_vt_teardown(void);
+
 /* Release every device this seat opened.  Idempotent. */
 void	seat_server_reset(void);
 

@@ -29,6 +29,7 @@
 #include "lib/libsession/seat.h"
 #include "lib/libsession/seat_proto.h"
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -36,6 +37,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/vt.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -687,6 +689,120 @@ test_stalled_client_drops(void)
 	(void)close(s);
 }
 
+/*
+ * VT management.  The switch itself needs a console — VT_ACTIVATE
+ * changes what is on the physical screen, so a test that called it
+ * over ssh would yank the display out from under whoever is sitting
+ * there.  What is provable here is everything up to that: that the
+ * VT is taken only when named, that the console is put into the mode
+ * the switch protocol requires, and that it is handed back intact.
+ */
+static void
+test_vt_not_taken_unless_named(void)
+{
+	(void)unsetenv("SWM_VT");
+	check(seat_vt_setup() == -1,
+	    "no VT is taken when none was named");
+
+	(void)setenv("SWM_VT", "", 1);
+	check(seat_vt_setup() == -1, "an empty SWM_VT takes nothing");
+
+	(void)setenv("SWM_VT", "0", 1);
+	check(seat_vt_setup() == -1, "VT 0 is refused");
+	(void)setenv("SWM_VT", "999", 1);
+	check(seat_vt_setup() == -1, "an out-of-range VT is refused");
+	(void)setenv("SWM_VT", "tty2", 1);
+	check(seat_vt_setup() == -1, "a non-numeric SWM_VT is refused");
+	(void)setenv("SWM_VT", "2x", 1);
+	check(seat_vt_setup() == -1, "trailing junk is refused");
+	(void)unsetenv("SWM_VT");
+}
+
+/*
+ * Switching must refuse rather than pretend when no console was
+ * taken: a silent success leaves the client believing the display
+ * changed hands.
+ */
+static void
+test_switch_refused_without_vt(void)
+{
+	(void)unsetenv("SWM_VT");
+	errno = 0;
+	check(seat_vt_switch(2) == -1, "switching without a VT is refused");
+	check(errno == ENOSYS, "and says ENOSYS rather than something vague");
+}
+
+/*
+ * Take a console nobody is looking at, confirm the kernel agrees we
+ * asked to be consulted before switches, and give it back.  Taking a
+ * background VT changes nothing on screen; only activating it would.
+ */
+static void
+test_vt_setup_and_teardown(void)
+{
+	struct vt_mode	 mode;
+	const char	*want;
+	char		 buf[8], vtpath[32];
+	int		 got, vtfd;
+
+	if (geteuid() != 0) {
+		skip_note("taking a VT needs root");
+		return;
+	}
+	want = getenv("SEAT_TEST_VT");
+	if (want == NULL) {
+		skip_note("set SEAT_TEST_VT to an unused console to test this");
+		return;
+	}
+	(void)snprintf(buf, sizeof(buf), "%s", want);
+	(void)setenv("SWM_VT", buf, 1);
+
+	got = seat_vt_setup();
+	if (got == -1) {
+		check(0, "the named VT is taken");
+		(void)unsetenv("SWM_VT");
+		return;
+	}
+	check(got == atoi(buf), "the named VT is the one taken");
+
+	/*
+	 * Ask the kernel what it thinks, rather than trusting that our
+	 * ioctl returned zero.  VT_PROCESS is the whole mechanism: it
+	 * is the difference between being consulted before a switch
+	 * and being told after one.
+	 */
+	(void)snprintf(vtpath, sizeof(vtpath), "/dev/tty%s", buf);
+	vtfd = open(vtpath, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (vtfd == -1) {
+		skip_note("could not reopen the VT to read its mode back");
+	} else {
+		memset(&mode, 0, sizeof(mode));
+		check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
+		    mode.mode == VT_PROCESS,
+		    "the kernel agrees it must ask before switching");
+		check(mode.relsig == seat_vt_relsig() &&
+		    mode.acqsig == seat_vt_acqsig(),
+		    "the signals it will use are the ones we handle");
+		(void)close(vtfd);
+	}
+
+	check(seat_vt_relsig() != seat_vt_acqsig(),
+	    "release and acquire are distinct signals");
+
+	seat_vt_teardown();
+
+	vtfd = open(vtpath, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (vtfd != -1) {
+		memset(&mode, 0, sizeof(mode));
+		check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
+		    mode.mode == VT_AUTO,
+		    "teardown gives the console back to the kernel");
+		(void)close(vtfd);
+	} else
+		skip_note("could not reopen the VT after teardown");
+	(void)unsetenv("SWM_VT");
+}
+
 int
 main(void)
 {
@@ -709,6 +825,10 @@ main(void)
 	test_double_close();
 	test_table_exhaustion();
 	test_stalled_client_drops();
+
+	test_vt_not_taken_unless_named();
+	test_switch_refused_without_vt();
+	test_vt_setup_and_teardown();
 
 	seat_server_reset();
 	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,

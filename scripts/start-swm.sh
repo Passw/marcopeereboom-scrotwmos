@@ -24,6 +24,7 @@ die() {
 # re-exec below sees /dev/pts/N no matter which VT you started on —
 # checking again there would kill the privileged pass for being
 # privileged.  tty(1) prints "not a tty" on stdout and exits non-zero.
+swm_tty=""
 if [ -z "${SWM_REEXEC:-}" ]; then
 	swm_tty=$(tty 2>/dev/null) || true
 	case "$swm_tty" in
@@ -52,6 +53,14 @@ export XDG_RUNTIME_DIR
 # spectrwm sets this to libswmhack; it must not follow us in.
 unset LD_PRELOAD
 
+# Name the console for the monitor, which will not guess.  Asking
+# /dev/tty0 which VT is in the foreground answers honestly and
+# disastrously: run over ssh and the monitor would take the console
+# somebody else is sitting at.  We already know we are on a VT — the
+# check above proved it — so say which one.
+SWM_VT="${SWM_VT:-${swm_tty#/dev/tty}}"
+export SWM_VT
+
 # Container and VM sessions are built by the privsep monitor, which
 # needs the privileges it then drops: namespaces, mounts, cgroups,
 # /dev/kvm.  Re-exec under sudo rather than let the driver fall back
@@ -64,7 +73,7 @@ if [ "$(id -u)" -ne 0 ] && grep -qE \
 	echo "start-swm: isolated sessions need the monitor; re-exec as root"
 	exec sudo HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
 	    SWM_BIN="$SWM_BIN" SWM_CONF="$SWM_CONF" SWM_LOG="$SWM_LOG" \
-	    SWM_REEXEC=1 "$0"
+	    SWM_VT="$SWM_VT" SWM_REEXEC=1 "$0"
 fi
 
 # The log must stay writable by the user who will read it: root runs

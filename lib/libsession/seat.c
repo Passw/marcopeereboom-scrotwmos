@@ -27,15 +27,21 @@
 #include "lib/libsession/seat.h"
 #include "lib/libsession/seat_proto.h"
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/un.h>
 
+#include <linux/kd.h>
+#include <linux/vt.h>
+
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -581,16 +587,213 @@ seat_server_dispatch(int client_fd)
 		if (seat_drain(client_fd, hdr.size) != 0)
 			return (-1);
 		return (seat_send_bare(client_fd, SEAT_SERVER_SEAT_DISABLED));
-	case SEAT_CLIENT_SWITCH_SESSION:
-		/*
-		 * VT switching is the BYOL backend's job and is not
-		 * built yet.  Refuse honestly: a silent success would
-		 * leave the client believing it had changed VT.
-		 */
-		if (seat_drain(client_fd, hdr.size) != 0)
+	case SEAT_CLIENT_SWITCH_SESSION: {
+		struct seat_proto_switch_session	req;
+
+		if (hdr.size != sizeof(req) ||
+		    seat_readn(client_fd, &req, sizeof(req)) != 0)
 			return (-1);
-		return (seat_send_error(client_fd, ENOSYS));
+		/*
+		 * Without a VT there is nothing to switch to, and
+		 * saying so beats pretending: a silent success would
+		 * leave the client believing it had changed console.
+		 */
+		if (seat_vt_switch(req.session) != 0)
+			return (seat_send_error(client_fd,
+			    errno == 0 ? ENOSYS : errno));
+		/*
+		 * The kernel now raises the release signal, and the
+		 * usual path runs.  Answering the switch here reports
+		 * that the request was accepted, not that the console
+		 * has already changed hands.
+		 */
+		return (seat_send_bare(client_fd,
+		    SEAT_SERVER_SESSION_SWITCHED));
+	}
 	default:
 		return (-1);
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* VT management (BYOL only)                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * DRM master, by ioctl rather than by linking libdrm.  Two numbers
+ * and no dependency; libdrm would arrive in the privileged process
+ * for the sake of a pair of _IO()s.
+ */
+#define SEAT_DRM_IOCTL_BASE	'd'
+#define SEAT_DRM_SET_MASTER	_IO(SEAT_DRM_IOCTL_BASE, 0x1e)
+#define SEAT_DRM_DROP_MASTER	_IO(SEAT_DRM_IOCTL_BASE, 0x1f)
+
+/* The signals the kernel raises to ask for, and return, the VT. */
+#define SEAT_VT_RELSIG		SIGUSR1
+#define SEAT_VT_ACQSIG		SIGUSR2
+
+static int	seat_vt_fd = -1;
+static int	seat_vt_num;
+static int	seat_vt_kd_saved = -1;
+
+int
+seat_vt_relsig(void)
+{
+	return (SEAT_VT_RELSIG);
+}
+
+int
+seat_vt_acqsig(void)
+{
+	return (SEAT_VT_ACQSIG);
+}
+
+/*
+ * Master follows the file description, not the descriptor, so
+ * dropping it on our copy drops it for the compositor holding the
+ * other one.  That is the whole reason the monitor keeps a copy of
+ * every descriptor it hands out.
+ */
+static void
+seat_drm_master(int enable)
+{
+	struct stat	sb;
+	size_t		i;
+
+	seat_table_init();
+	for (i = 0; i < SEAT_MAX_SEAT_DEVICES; i++) {
+		if (seat_devices[i].fd == -1)
+			continue;
+		if (fstat(seat_devices[i].fd, &sb) != 0 ||
+		    major(sb.st_rdev) != SEAT_MAJOR_DRM)
+			continue;
+		(void)ioctl(seat_devices[i].fd, enable ?
+		    SEAT_DRM_SET_MASTER : SEAT_DRM_DROP_MASTER, 0);
+	}
+}
+
+int
+seat_vt_setup(void)
+{
+	struct vt_mode	 mode;
+	char		 path[32];
+	const char	*env;
+	char		*end;
+	long		 vt;
+
+	env = getenv("SWM_VT");
+	if (env == NULL || *env == '\0')
+		return (-1);
+
+	errno = 0;
+	vt = strtol(env, &end, 10);
+	if (errno != 0 || *end != '\0' || vt < 1 || vt > 63)
+		return (-1);
+
+	if (snprintf(path, sizeof(path), "/dev/tty%ld", vt) >=
+	    (int)sizeof(path))
+		return (-1);
+
+	seat_vt_fd = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY);
+	if (seat_vt_fd == -1)
+		return (-1);
+
+	/*
+	 * Stop the kernel drawing text on a console the compositor is
+	 * about to scan out.  Remember what it was, so a crash on the
+	 * way back does not leave a console that accepts input and
+	 * shows nothing.
+	 */
+	if (ioctl(seat_vt_fd, KDGETMODE, &seat_vt_kd_saved) != 0)
+		seat_vt_kd_saved = -1;
+	(void)ioctl(seat_vt_fd, KDSETMODE, KD_GRAPHICS);
+
+	/*
+	 * VT_PROCESS means the kernel asks before switching instead of
+	 * switching and telling us afterwards.  Asking is the only
+	 * reason any of this works: it is the window in which the
+	 * compositor gets to let go of the GPU.
+	 */
+	memset(&mode, 0, sizeof(mode));
+	mode.mode = VT_PROCESS;
+	mode.waitv = 0;
+	mode.relsig = SEAT_VT_RELSIG;
+	mode.acqsig = SEAT_VT_ACQSIG;
+	if (ioctl(seat_vt_fd, VT_SETMODE, &mode) != 0) {
+		if (seat_vt_kd_saved != -1)
+			(void)ioctl(seat_vt_fd, KDSETMODE, seat_vt_kd_saved);
+		(void)close(seat_vt_fd);
+		seat_vt_fd = -1;
+		return (-1);
+	}
+
+	seat_vt_num = (int)vt;
+	return (seat_vt_num);
+}
+
+void
+seat_vt_release(int client_fd)
+{
+	if (seat_vt_fd == -1)
+		return;
+
+	/*
+	 * Order matters and is not negotiable.  The client is told
+	 * first so it can stop drawing, master is dropped second, and
+	 * only then does the kernel get its answer.  Acknowledging
+	 * first would hand the console to the next session while we
+	 * still owned the GPU.
+	 */
+	if (client_fd >= 0)
+		(void)seat_send_bare(client_fd, SEAT_SERVER_DISABLE_SEAT);
+	seat_drm_master(0);
+	(void)ioctl(seat_vt_fd, VT_RELDISP, 1);
+}
+
+void
+seat_vt_acquire(int client_fd)
+{
+	if (seat_vt_fd == -1)
+		return;
+
+	(void)ioctl(seat_vt_fd, VT_RELDISP, VT_ACKACQ);
+	seat_drm_master(1);
+	if (client_fd >= 0)
+		(void)seat_send_bare(client_fd, SEAT_SERVER_ENABLE_SEAT);
+}
+
+int
+seat_vt_switch(int vt)
+{
+	if (seat_vt_fd == -1 || vt < 1 || vt > 63) {
+		errno = ENOSYS;
+		return (-1);
+	}
+	if (ioctl(seat_vt_fd, VT_ACTIVATE, vt) != 0)
+		return (-1);
+	return (0);
+}
+
+void
+seat_vt_teardown(void)
+{
+	struct vt_mode	mode;
+
+	if (seat_vt_fd == -1)
+		return;
+
+	/*
+	 * Hand the console back in the state we found it.  A monitor
+	 * that dies owning a KD_GRAPHICS console leaves a machine that
+	 * looks off and is not.
+	 */
+	memset(&mode, 0, sizeof(mode));
+	mode.mode = VT_AUTO;
+	(void)ioctl(seat_vt_fd, VT_SETMODE, &mode);
+	if (seat_vt_kd_saved != -1)
+		(void)ioctl(seat_vt_fd, KDSETMODE, seat_vt_kd_saved);
+	else
+		(void)ioctl(seat_vt_fd, KDSETMODE, KD_TEXT);
+	(void)close(seat_vt_fd);
+	seat_vt_fd = -1;
 }

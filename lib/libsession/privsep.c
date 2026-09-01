@@ -85,6 +85,29 @@ static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
 /* I/O helpers (monitor side)                                         */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Set by the VT signal handlers.  The kernel asks for the console
+ * with a signal, and answering it involves talking to the client and
+ * to DRM — neither of which belongs in signal context.  The handler
+ * records that it happened; the loop does the work.
+ */
+static volatile sig_atomic_t	monitor_vt_release;
+static volatile sig_atomic_t	monitor_vt_acquire;
+
+static void
+monitor_vt_relhandler(int sig)
+{
+	(void)sig;
+	monitor_vt_release = 1;
+}
+
+static void
+monitor_vt_acqhandler(int sig)
+{
+	(void)sig;
+	monitor_vt_acquire = 1;
+}
+
 /* Set by the monitor's SIGTERM/SIGINT handler; see monitor_loop(). */
 static volatile sig_atomic_t	monitor_quit;
 
@@ -843,6 +866,21 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	monitor_close_fds(ctl_fd, seat_fd);
 	seat_client = -1;
 
+	/*
+	 * Take the console, if the launcher told us there is one.
+	 * Everywhere else — ssh, headless tests, a session with no VT
+	 * at all — this does nothing and switching stays refused.
+	 */
+	if (seat_fd >= 0 && seat_vt_setup() != -1) {
+		struct sigaction	vsa;
+
+		memset(&vsa, 0, sizeof(vsa));
+		vsa.sa_handler = monitor_vt_relhandler;
+		(void)sigaction(seat_vt_relsig(), &vsa, NULL);
+		vsa.sa_handler = monitor_vt_acqhandler;
+		(void)sigaction(seat_vt_acqsig(), &vsa, NULL);
+	}
+
 	/* SIGCHLD for session children — just interrupts poll(). */
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = monitor_sigchld;
@@ -918,6 +956,21 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		}
 		if (nfds == 0)
 			continue;
+
+		/*
+		 * The kernel asked for the console and is holding the
+		 * switch open until it hears back.  Answer before any
+		 * other work: everything else can wait a loop, and a
+		 * user pressing Ctrl-Alt-F1 cannot.
+		 */
+		if (monitor_vt_release) {
+			monitor_vt_release = 0;
+			seat_vt_release(seat_client);
+		}
+		if (monitor_vt_acquire) {
+			monitor_vt_acquire = 0;
+			seat_vt_acquire(seat_client);
+		}
 
 		/*
 		 * One client at a time: the compositor.  A second
@@ -1025,6 +1078,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	 */
 	if (seat_client >= 0)
 		(void)close(seat_client);
+	seat_vt_teardown();
 	seat_server_reset();
 	if (seat_fd >= 0) {
 		(void)close(seat_fd);
