@@ -175,17 +175,16 @@ ubuntu_check() {
 }
 
 ubuntu_fresh() {
-	_inc=""
-	if [ -n "$EXTRA_PKGS" ]; then
-		_inc="--include=$(echo "$EXTRA_PKGS" | tr ' ' ',')"
-	fi
+	# Base only — extras go through apt afterwards.  --include
+	# drags the extras' dependency closure into debootstrap's
+	# primitive configure stage, which noble's set does not
+	# survive (harfbuzz); apt orders the same set fine.
 	# main,universe: most desktop packages (foot included) live in
 	# universe.  Void ships no ubuntu-archive-keyring, so
 	# debootstrap warns that it cannot verify the Release
 	# signature.
-	# shellcheck disable=SC2086
 	debootstrap --variant=minbase --components=main,universe \
-	    $_inc "$UBUNTU_RELEASE" "$TARGET" "$UBUNTU_MIRROR"
+	    "$UBUNTU_RELEASE" "$TARGET" "$UBUNTU_MIRROR"
 }
 
 ubuntu_update() {
@@ -241,8 +240,12 @@ else
 	mkdir -p "$TARGET"
 	"${FLAVOR}_fresh"
 	FRESH=0
-	if [ "$FLAVOR" != "ubuntu" ] && [ -n "$EXTRA_PKGS" ]; then
-		# ubuntu installs extras via --include during bootstrap.
+	if [ "$FLAVOR" = "ubuntu" ]; then
+		# Fresh trees have no apt lists yet; write sources and
+		# update before any extras can install.
+		"${FLAVOR}_update"
+	fi
+	if [ -n "$EXTRA_PKGS" ]; then
 		echo "mkrootfs: installing extra packages: $EXTRA_PKGS"
 		"${FLAVOR}_extra"
 	fi
