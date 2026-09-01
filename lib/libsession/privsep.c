@@ -977,6 +977,7 @@ int
 privsep_init(void)
 {
 	const char	*env_uid, *env_gid;
+	struct passwd	*pw;
 	uid_t		 ruid, euid;
 	gid_t		 rgid;
 	pid_t		 pid;
@@ -1060,7 +1061,6 @@ privsep_init(void)
 	/* Check HOME mismatch separately; scoped for pw/home locals. */
 	{
 		const char	*home;
-		struct passwd	*pw;
 
 		home = getenv("HOME");
 		pw = getpwuid(ruid);
@@ -1110,7 +1110,27 @@ privsep_init(void)
 	 */
 	(void)close(sv[1]);
 
-	if (setgroups(0, NULL) != 0) {
+	/*
+	 * The compositor runs as the user, so it gets the user's login
+	 * groups — no more, and no less.  Clearing them instead looks
+	 * safer and is not: it drops below what a login shell for the
+	 * same uid already has, and takes the device groups with it.
+	 * seatd's socket is root:_seatd, so a groupless compositor
+	 * cannot open a seat, and libseat reports that four frames
+	 * later as "Failed to start a DRM session" — a graphics error
+	 * for a credentials bug.  Same shape as the VMM losing kvm.
+	 *
+	 * The session children are the opposite case and stay
+	 * groupless: they are isolated workloads, not the user.
+	 */
+	pw = getpwuid(ruid);
+	if (pw != NULL) {
+		if (initgroups(pw->pw_name, rgid) != 0) {
+			warn("privsep: initgroups(%s)", pw->pw_name);
+			(void)close(sv[0]);
+			return (-1);
+		}
+	} else if (setgroups(0, NULL) != 0) {
 		warn("privsep: setgroups");
 		(void)close(sv[0]);
 		return (-1);
