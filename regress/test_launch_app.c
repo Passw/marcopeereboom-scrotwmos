@@ -33,11 +33,20 @@
 
 #include <errno.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+
+static volatile sig_atomic_t	got_sig;
+
+static void
+on_signal(int sig)
+{
+	got_sig = sig;
+}
 
 static int
 have_cap_sys_admin(void)
@@ -62,6 +71,7 @@ int
 main(int argc, char *argv[])
 {
 	struct session_config	 cfg;
+	struct sigaction	 sa;
 	const char		*wayland_display;
 	const char		*xdg_runtime_dir;
 	const char		*sudo_uid_str;
@@ -206,6 +216,20 @@ main(int argc, char *argv[])
 		}
 	}
 
+	/*
+	 * The harness ends this launcher with TERM.  session_wait()
+	 * retries EINTR, so the handler only sets a flag and the wait
+	 * here is its own loop that lets the signal out — the cgroup
+	 * must be cleaned by every exit, not just the natural one.
+	 */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_signal;
+	if (sigaction(SIGTERM, &sa, NULL) != 0 ||
+	    sigaction(SIGINT, &sa, NULL) != 0) {
+		fprintf(stderr, "sigaction failed\n");
+		return (1);
+	}
+
 	pid = session_launch(&cfg);
 	if (pid < 0) {
 		fprintf(stderr, "session_launch failed: %s\n",
@@ -216,11 +240,22 @@ main(int argc, char *argv[])
 	    (int)pid, cfg.bus_fd);
 
 	/* Wait for the session to exit. */
-	status = session_wait(pid);
-	if (status < 0) {
-		fprintf(stderr, "session_wait failed\n");
-		return (1);
+	for (;;) {
+		if (waitpid(pid, &status, 0) < 0) {
+			if (errno == EINTR && got_sig == 0)
+				continue;
+			if (got_sig != 0) {
+				(void)session_kill(pid, 2000);
+				(void)session_cleanup("app");
+				return (128 + got_sig);
+			}
+			fprintf(stderr, "session_wait failed\n");
+			(void)session_cleanup("app");
+			return (1);
+		}
+		break;
 	}
+	(void)session_cleanup("app");
 
 	if (WIFEXITED(status)) {
 		const char	*reason;

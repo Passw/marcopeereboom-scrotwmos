@@ -212,6 +212,8 @@ main(int argc, char *argv[])
 		CHECK(0, "verifier killed by signal");
 	}
 
+	(void)session_cleanup("nstest");
+
 	fprintf(stderr, "\n--- %d/%d passed ---\n",
 	    tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

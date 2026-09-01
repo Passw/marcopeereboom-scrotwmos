@@ -170,6 +170,8 @@ main(int argc, char *argv[])
 	else
 		printf("session killed signal=%d\n", WTERMSIG(status));
 
+	(void)session_cleanup(cfg.name);
+
 	printf("=== PASS ===\n");
 	return (0);
 }
