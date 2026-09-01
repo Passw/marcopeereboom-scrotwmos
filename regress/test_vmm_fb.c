@@ -26,6 +26,7 @@
  * must not share a sequence space.
  */
 
+#include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
 #include <sys/mman.h>
@@ -43,6 +44,29 @@
 #include <unistd.h>
 
 static int	tests, failures;
+
+/* The size the host claims, small enough to check every pixel of. */
+#define FB_W	64
+#define FB_H	48
+
+/*
+ * Read until the message we want arrives.  A guest is entitled to say
+ * other things first, and a test that demanded exact ordering would
+ * fail on politeness rather than on error.
+ */
+static int
+await(struct bus_conn *conn, uint64_t type, struct bus_msg *msg)
+{
+	int	i;
+
+	for (i = 0; i < 64; i++) {
+		if (bus_conn_recv(conn, msg) != 0)
+			return (-1);
+		if (msg->hdr.type == type)
+			return (0);
+	}
+	return (-1);
+}
 
 static void
 check(int cond, const char *what)
@@ -107,6 +131,8 @@ int
 main(int argc, char **argv)
 {
 	struct bus_shm_create	body;
+	struct bus_conn		conn;
+	struct bus_msg		msg;
 	struct stat		sb;
 	const char		*vmm;
 	pid_t			pid;
@@ -181,6 +207,71 @@ main(int argc, char **argv)
 	/* Sealed: the object cannot be resized under the mapping. */
 	check(ftruncate(passed, (off_t)body.size / 2) != 0,
 	    "the region cannot be shrunk out from under a mapping");
+
+	/*
+	 * Now be the compositor properly: the prologue was taken with a
+	 * bare recvmsg, so a bus connection built afterwards starts on
+	 * the guest's own first message and its sequence numbering.
+	 * That this handshake succeeds at all is the evidence that the
+	 * VMM and the guest do not share a sequence space.
+	 */
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	if (bus_conn_handshake_client(&conn) != 0) {
+		check(0, "the guest handshakes after the prologue");
+		goto done;
+	}
+	check(1, "the guest handshakes after the prologue is consumed");
+
+	/* The guest draws at the size we give it, and not before. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
+	msg.hdr.len = sizeof(msg.u.output_size);
+	msg.u.output_size.width = FB_W;
+	msg.u.output_size.height = FB_H;
+	if (bus_conn_send(&conn, &msg) != 0) {
+		check(0, "OUTPUT_SIZE reaches the guest");
+		goto done;
+	}
+
+	if (await(&conn, BUS_MSG_SURFACE_CREATE, &msg) != 0) {
+		check(0, "the guest announces a surface");
+		goto done;
+	}
+	check(msg.u.surface_create.width == FB_W &&
+	    msg.u.surface_create.height == FB_H,
+	    "the surface is the size the host asked for");
+	check(msg.u.surface_create.format == BUS_FMT_XRGB8888,
+	    "the surface declares the format it wrote");
+
+	if (await(&conn, BUS_MSG_SURFACE_DAMAGE, &msg) != 0) {
+		check(0, "the guest reports damage");
+		goto done;
+	}
+	check(msg.u.surface_damage.buf_len == (uint64_t)FB_W * FB_H * 4,
+	    "the damage covers exactly the pixels it claims");
+	check(msg.u.surface_damage.buf_offset + msg.u.surface_damage.buf_len
+	    <= body.size, "the damage stays inside the region");
+
+	/*
+	 * The main check: pixels written by
+	 * a guest, read by the host, out of memory neither copied nor
+	 * parsed on the way.
+	 */
+	ro = mmap(NULL, (size_t)body.size, PROT_READ, MAP_SHARED, passed, 0);
+	if (ro == MAP_FAILED) {
+		check(0, "the host can read the region the guest drew in");
+		goto done;
+	}
+	{
+		const uint8_t	*px = ro;
+
+		check(px[0] == 0x40 && px[1] == 0x80 && px[2] == 0xc0,
+		    "the first pixel is the color the guest wrote");
+		px += ((size_t)FB_W * FB_H - 1) * 4;
+		check(px[0] == 0x40 && px[1] == 0x80 && px[2] == 0xc0,
+		    "so is the last, so the whole surface was written");
+	}
+	(void)munmap(ro, (size_t)body.size);
 
 	(void)close(passed);
 

@@ -88,6 +88,7 @@ cc -static -Wall -Wextra -Werror -I"$ROOT" -o "$OUT/init" "$KDIR/init.c" "$ROOT/
 cat > "$OUT/initramfs.list" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
+dir /proc 0755 0 0
 file /init $OUT/init 0755 0 0
 EOF
 

@@ -106,8 +106,8 @@ SEAT_LIBS != pkg-config --libs libseat 2>/dev/null || echo -lseat
 $(B)/test_seat_live: test_seat_live.c | $(B)
 	$(CC) $(CFLAGS) $(SEAT_CFLAGS) $(LDFLAGS) -o $@ test_seat_live.c $(SEAT_LIBS)
 
-$(B)/test_vmm_fb: test_vmm_fb.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c
+$(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 $(B)/test_seat: test_seat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)

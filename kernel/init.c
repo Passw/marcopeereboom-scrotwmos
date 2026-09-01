@@ -30,6 +30,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -38,17 +39,115 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #define VPORT_TRIES	50	/* x 100ms */
+
 
 static void
 say(const char *s)
 {
 	(void)write(STDOUT_FILENO, s, strlen(s));
 }
+
+/*
+ * The pixel window.  The VMM put a shared region in our physical
+ * address space and told us where on the command line; the host maps
+ * the same pages, so what we write here is what it composites.  We
+ * never see the descriptor and do not need it — an address is the
+ * whole of our side of the arrangement.
+ */
+static uint8_t	*fb;
+static uint64_t	 fb_size;
+
+/* One surface, so a constant rather than a counter nobody advances. */
+#define FB_SURFACE_ID	1ULL
+
+/*
+ * Read swm_fb=<size>K@0x<addr> out of the command line.  Kernel
+ * parameters are the one input here that did not come from us — a
+ * bootloader or a careless launcher could say anything — so parse
+ * defensively and refuse anything that does not look exactly right.
+ */
+static int
+fb_parse(uint64_t *base, uint64_t *size)
+{
+	char		 buf[1024], *p, *end;
+	unsigned long	 kib, addr;
+	ssize_t		 n;
+	int		 fd;
+
+	fd = open("/proc/cmdline", O_RDONLY);
+	if (fd < 0)
+		return (-1);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (-1);
+	buf[n] = '\0';
+
+	p = strstr(buf, "swm_fb=");
+	if (p == NULL)
+		return (-1);
+	p += strlen("swm_fb=");
+
+	errno = 0;
+	kib = strtoul(p, &end, 10);
+	if (errno != 0 || end == p || *end != 'K' || kib == 0)
+		return (-1);
+	if (end[1] != '@' || end[2] != '0' || end[3] != 'x')
+		return (-1);
+
+	p = end + 4;
+	errno = 0;
+	addr = strtoul(p, &end, 16);
+	if (errno != 0 || end == p || addr == 0)
+		return (-1);
+	/* One token: anything but a separator after it is a malformed line. */
+	if (*end != '\0' && *end != ' ' && *end != '\n')
+		return (-1);
+
+	*base = (uint64_t)addr;
+	*size = (uint64_t)kib * 1024;
+	return (0);
+}
+
+/*
+ * Map it.  STRICT_DEVMEM lets /dev/mem reach reserved regions and
+ * not RAM, which is exactly the distinction the VMM drew in e820 —
+ * so this succeeds for the window and would fail for guest memory.
+ */
+static void
+fb_open(void)
+{
+	uint64_t	base, size;
+	void		*p;
+	int		fd;
+
+	if (fb_parse(&base, &size) != 0)
+		return;
+
+	fd = open("/dev/mem", O_RDWR | O_SYNC);
+	if (fd < 0) {
+		say("guest-std no /dev/mem\n");
+		return;
+	}
+	p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    fd, (off_t)base);
+	(void)close(fd);
+	if (p == MAP_FAILED) {
+		say("guest-std pixel window unmapped\n");
+		return;
+	}
+	fb = p;
+	fb_size = size;
+	say("guest-std pixel window ready\n");
+}
+
 
 /*
  * The wire port: the first vport the guest has.  Its name encodes the
@@ -133,6 +232,68 @@ send_msg(int fd, struct bus_msg *msg, uint64_t *seq)
 }
 
 /*
+ * Fill the window and tell the host about it.
+ *
+ * The color is a constant the e2e can look for: a guest that draws
+ * nothing and a guest that draws the wrong thing must not look alike
+ * from the outside, and "some pixels arrived" is not an assertion.
+ *
+ * Geometry comes from the host's OUTPUT_SIZE, clamped to what the
+ * window can hold.  The host decides how big its screen is; we
+ * decide nothing except what goes in the buffer.
+ */
+static int
+fb_draw(int fd, uint64_t *seq, uint64_t w, uint64_t h)
+{
+	struct bus_msg	msg;
+	uint64_t	i, px;
+
+	if (fb == NULL || w == 0 || h == 0)
+		return (-1);
+
+	/*
+	 * Refuse rather than truncate.  A surface we announce as WxH
+	 * and only partly wrote is a host reading uninitialised pages
+	 * and calling them pixels.
+	 */
+	if (w > UINT64_MAX / 4 || h > UINT64_MAX / (w * 4))
+		return (-1);
+	px = w * h * 4;
+	if (px > fb_size)
+		return (-1);
+
+	for (i = 0; i < px; i += 4) {
+		fb[i + 0] = 0x40;	/* B */
+		fb[i + 1] = 0x80;	/* G */
+		fb[i + 2] = 0xc0;	/* R */
+		fb[i + 3] = 0xff;	/* X */
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
+	msg.hdr.len = sizeof(msg.u.surface_create);
+	msg.u.surface_create.surface_id = FB_SURFACE_ID;
+	msg.u.surface_create.width = w;
+	msg.u.surface_create.height = h;
+	msg.u.surface_create.format = BUS_FMT_XRGB8888;
+	if (send_msg(fd, &msg, seq) != 0)
+		return (-1);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
+	msg.hdr.len = sizeof(msg.u.surface_damage);
+	msg.u.surface_damage.surface_id = FB_SURFACE_ID;
+	msg.u.surface_damage.w = w;
+	msg.u.surface_damage.h = h;
+	msg.u.surface_damage.buf_len = px;
+	if (send_msg(fd, &msg, seq) != 0)
+		return (-1);
+
+	say("guest-std drew a surface\n");
+	return (0);
+}
+
+/*
  * Serve the wire until SHUTDOWN or the host hangs up.  Framing only;
  * message structs and validation come from libbus so the protocol
  * cannot fork between host and guest.
@@ -142,7 +303,7 @@ serve(int fd)
 {
 	struct bus_msg	msg;
 	uint64_t	seq = 0;
-	int		hs = 0;
+	int		hs = 0, drawn = 0;
 
 	for (;;) {
 		memset(&msg, 0, sizeof(msg));
@@ -180,6 +341,19 @@ serve(int fd)
 			if (send_msg(fd, &msg, &seq) != 0)
 				return;
 			break;
+		case BUS_MSG_OUTPUT_SIZE:
+			/*
+			 * The first size we are given is the one we
+			 * draw at.  Later ones are resizes, which are
+			 * not handled; drawing again on every one
+			 * would repaint over a host that has moved on.
+			 */
+			if (drawn)
+				break;
+			if (fb_draw(fd, &seq, msg.u.output_size.width,
+			    msg.u.output_size.height) == 0)
+				drawn = 1;
+			break;
 		case BUS_MSG_SHUTDOWN:
 			say("guest-std shutdown\n");
 			return;
@@ -197,6 +371,10 @@ main(void)
 	say("guest-std hello\n");
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+
+	/* Needs devtmpfs for /dev/mem, and procfs for the cmdline. */
+	(void)mount("proc", "/proc", "proc", 0, NULL);
+	fb_open();
 
 	fd = -1;
 	for (i = 0; i < VPORT_TRIES; i++) {
