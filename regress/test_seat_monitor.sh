@@ -57,7 +57,7 @@ trap cleanup EXIT INT TERM HUP
 
 skip() {
 	echo "SKIP: $1"
-	[ "${REQUIRE_ALL:-0}" = 1 ] && exit 1
+	[ "${FAIL_ON_SKIP:-0}" = 1 ] && exit 1
 	exit 0
 }
 
@@ -166,8 +166,8 @@ fi
 echo ""
 echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
 [ "$FAIL" -gt 0 ] && exit 1
-if [ "${REQUIRE_ALL:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "REQUIRE_ALL: $SKIPPED skipped case(s) count as failures"
+if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
+	echo "FAIL_ON_SKIP: $SKIPPED case(s) did not run; that is the failure"
 	exit 1
 fi
 exit 0

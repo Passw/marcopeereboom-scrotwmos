@@ -28,8 +28,10 @@ FAIL=0
 TOTAL=0
 SKIPPED=0
 
-# A skipped leg is lost coverage.  It shows in the tally, and with
-# REQUIRE_ALL=1 (the full test box) it is a failure, not a shrug.
+# A skipped leg is lost coverage.  It shows in the tally always, and
+# with FAIL_ON_SKIP=1 it stops the run: on a machine that has
+# everything, a leg that did not run means something is missing, and
+# that is worth hearing about rather than passing quietly.
 skip_note() {
 	SKIPPED=$((SKIPPED + 1))
 	echo "  SKIP: $1"
@@ -81,8 +83,8 @@ fail() {
 
 skip() {
 	echo "SKIP: $1"
-	if [ "${REQUIRE_ALL:-0}" = 1 ]; then
-		echo "REQUIRE_ALL: a skipped suite is a failure"
+	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
+		echo "FAIL_ON_SKIP: this suite did not run at all"
 		exit 1
 	fi
 	exit 0
@@ -856,8 +858,8 @@ ls "$SHOTS"/ct_*.png 2>/dev/null | sed 's/^/  /'
 echo ""
 echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
 [ "$FAIL" -gt 0 ] && exit 1
-if [ "${REQUIRE_ALL:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "REQUIRE_ALL: $SKIPPED skipped leg(s) count as failures"
+if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
+	echo "FAIL_ON_SKIP: $SKIPPED leg(s) did not run; that is the failure"
 	exit 1
 fi
 exit 0

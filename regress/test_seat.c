@@ -715,10 +715,10 @@ main(void)
 	    skipped);
 	if (failures > 0)
 		return (1);
-	if (getenv("REQUIRE_ALL") != NULL &&
-	    strcmp(getenv("REQUIRE_ALL"), "1") == 0 && skipped > 0) {
-		printf("REQUIRE_ALL: %d skipped case(s) count as failures\n",
-		    skipped);
+	if (getenv("FAIL_ON_SKIP") != NULL &&
+	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0 && skipped > 0) {
+		printf("FAIL_ON_SKIP: %d case(s) did not run; that is the "
+		    "failure\n", skipped);
 		return (1);
 	}
 	return (0);
