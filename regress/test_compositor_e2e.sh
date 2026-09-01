@@ -221,7 +221,7 @@ session_daemon[junk]	= $GARBAGE
 session_isolation[linger]	= none
 session_daemon[linger]	= $LINGER
 program[term]		= $TEST_CLIENT -t keystroke_spawn -d 60000
-program[footspawn]	= foot
+program[footspawn]	= foot -o colors.background=001122 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
 bind[footspawn]		= MOD+Shift+f
 autorun			= ws[4]:$TEST_CLIENT -t autorun_ws4 -d 120000
 EOF
@@ -391,17 +391,39 @@ echo "--- test 5: foot terminal renders (session spawn) ---"
 
 FOOT="$(command -v foot 2>/dev/null || true)"
 
-if [ -z "$GRIM" ] || [ -z "$FOOT" ] || [ -z "$WTYPE" ]; then
-	echo "  SKIP: grim/foot/wtype not available"
+# Without gvim test 4 skipped, the split is two windows, and the
+# bottom-right band this assert is calibrated for does not exist.
+if [ -z "$GRIM" ] || [ -z "$FOOT" ] || [ -z "$WTYPE" ] || \
+    [ -z "$GVIM" ]; then
+	echo "  SKIP: grim/foot/wtype/gvim not available"
 else
 	key f alt shift
 
-	# Three windows: client main-left, gvim top-right, foot
-	# bottom-right (1281,815)-(2559,1599).  Assert the prompt line
-	# (foot's first text row, y ~815-860) with a 1-30% band: below
-	# 1% foot has not drawn, above 30% the region still shows what
-	# was there before foot mapped (gvim's white background).
-	shot e2e_04_split_foot 1290 815 1950 860 1 30
+	# Which right-column slot foot gets is stack policy, not what
+	# this test asserts.  foot paints a background color nothing
+	# else on this screen uses; require its canvas to hold a
+	# tile-sized share of the right column (half of it, give or
+	# take borders and glyphs), wherever the stack put it.
+	_ok=0
+	_tries=0
+	while [ "$_tries" -lt 15 ]; do
+		capture_ppm
+		if "$PPM_REGION" -c 001122 "$WORKDIR/shot.ppm" \
+		    1290 10 2540 1590 20 70 \
+		    > "$WORKDIR/shot.txt" 2>&1; then
+			_ok=1
+			break
+		fi
+		_tries=$((_tries + 1))
+		sleep 1
+	done
+	capture_png e2e_04_split_foot
+	if [ "$_ok" -eq 1 ]; then
+		pass "e2e_04_split_foot renders"
+	else
+		cat "$WORKDIR/shot.txt" 2>/dev/null || true
+		fail "e2e_04_split_foot: foot canvas not in right column"
+	fi
 fi
 
 # ── Test 6: keystroke spawn (Mod+Shift+Return) ──────────────────────
