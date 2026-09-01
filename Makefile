@@ -1,4 +1,6 @@
 BUILDDIR := $(CURDIR)/build
+# Rootfs for the container/ns suites; override for a nonstandard path.
+ROOTFS ?= $(HOME)/scrotwmos-root
 
 all: libcompat libswm libbus libsession swm-x11 swm-wl swm-web scrotwmd scrotwmctl
 
@@ -69,7 +71,12 @@ check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
 
+# The whole ladder in one word: build everything, then every suite
+# this box can run, in the order the failures are cheapest to read.
+# REQUIRE_ALL=1 turns any skipped leg into a failure.
+check-all: all vmm test check-ns check-kernel check-vm check-container check-compositor-e2e
+
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
 
-.PHONY: kernel vmm check-kernel check-vm all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: kernel vmm check-kernel check-vm check-all all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

@@ -316,6 +316,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
 check-ns: $(NS_TESTS)
 	@echo "=== Running namespace security tests (requires sudo) ==="
+	@if [ -d "$(ROOTFS)/bin" ]; then \
+		sudo -n cp -f $(B)/ns_verifier $(ROOTFS)/bin/ns_verifier; \
+	fi
 	@sudo $(B)/test_ns_security $(ROOTFS)
 	@echo ""
 
