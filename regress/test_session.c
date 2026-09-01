@@ -2031,5 +2031,24 @@ main(int argc, char *argv[])
 	    tests_run, tests_passed, tests_skipped,
 	    tests_run - tests_passed);
 
-	return (tests_run == tests_passed ? 0 : 1);
+	if (tests_run != tests_passed)
+		return (1);
+
+	/*
+	 * Most of the skips here are "no CAP_SYS_ADMIN", which is the
+	 * normal answer for `make test` and a wrong one on a machine
+	 * that has root.  A skip always shows in the count above; with
+	 * FAIL_ON_SKIP=1 it stops the run, so the cases that only
+	 * execute as root cannot go unexecuted quietly.
+	 */
+	if (tests_skipped > 0) {
+		const char	*strict = getenv("FAIL_ON_SKIP");
+
+		if (strict != NULL && strcmp(strict, "1") == 0) {
+			printf("FAIL_ON_SKIP: %d case(s) did not run; "
+			    "that is the failure\n", tests_skipped);
+			return (1);
+		}
+	}
+	return (0);
 }

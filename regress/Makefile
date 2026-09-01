@@ -241,7 +241,10 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@$(B)/test_bus_conn
 	@echo ""
 	@echo "=== Running session unit tests ==="
-	@$(B)/test_session
+	@# Unprivileged by design: the root-only cases are supposed to
+	@# skip here, so this run does not answer to FAIL_ON_SKIP.
+	@# check-root is where those cases must actually execute.
+	@FAIL_ON_SKIP= $(B)/test_session
 	@echo ""
 	@echo "=== Running session driver tests ==="
 	@$(B)/test_driver
@@ -323,6 +326,16 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
+# The session unit tests hold cases that only execute with
+# CAP_SYS_ADMIN — cgroup limits, pdeathsig cascade, the VM pdeathsig
+# shape, envp delivery, seccomp launch.  `make check` runs the same
+# binary unprivileged and skips them, which is honest but proves
+# nothing about them.  Here they must run, and FAIL_ON_SKIP says so.
+check-root: $(SESSION_TESTS)
+	@echo "=== Running session unit tests as root ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
+	@echo ""
+
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
 
 # Seat integration: the monitor serving a real libseat client.
@@ -352,4 +365,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: check-seat all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm kvm-tests fuzz clean
+.PHONY: check-seat check-root all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm kvm-tests fuzz clean
