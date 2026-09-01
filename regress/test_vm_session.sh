@@ -168,7 +168,7 @@ WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORKDIR" \
     "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
 WM_PID=$!
 
-if wait_log 'session vm1: launched (pid' "$LOG" 350; then
+if wait_log 'session vm1: launched (pid' "$LOG" 1200; then
 	pass "vm session launched through the compositor"
 else
 	tail -5 "$LOG" | sed 's/^/    /'
@@ -230,13 +230,18 @@ else
 	# $! is the sudo job — a RECORDED pid; sudo forwards signals
 	# to the root compositor.  No pgrep, per the house rule.
 	WM_ROOT=$!
-	# The launch budget must outlive the bus handshake: the
-	# launcher allows BUS_HANDSHAKE_TIMEOUT_S (30s), and a cold
-	# cache spends most of it verifying the signed blob.  A
-	# shorter wait here fails the launch assert on a fresh boot
-	# while every later assert (own windows) still passes.
+	# The launch budget must outlive a cold start, not just the
+	# handshake.  Measured on the test box with caches dropped —
+	# which is the fresh-boot case, since it makes the compositor,
+	# wlroots, the VMM and the fifteen-megabyte image all cold at
+	# once — a privsep VM takes 65s to report launched.  Anything
+	# near that fails the launch assert on a fresh boot while every
+	# later assert, each with its own window, still passes: the
+	# session was fine, the clock was not.  120s is roughly double
+	# what was measured, and the loop still exits early the moment
+	# the compositor dies.
 	_i=0
-	while [ $_i -lt 350 ]; do
+	while [ $_i -lt 1200 ]; do
 		grep -q 'session vm1: launched' "$LOG" 2>/dev/null && break
 		kill -0 "$WM_ROOT" 2>/dev/null || break
 		sleep 0.1
