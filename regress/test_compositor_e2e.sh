@@ -27,6 +27,14 @@ TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 PASS=0
 FAIL=0
 TOTAL=0
+SKIPPED=0
+
+# A skipped leg is lost coverage.  It shows in the tally, and with
+# REQUIRE_ALL=1 (the full test box) it is a failure, not a shrug.
+skip_note() {
+	SKIPPED=$((SKIPPED + 1))
+	echo "  SKIP: $1"
+}
 WM_PID=""
 CLIENT_PID=""
 GVIM_PID=""
@@ -345,7 +353,7 @@ echo ""
 echo "--- test 3: rendered output (single client) ---"
 
 if [ -z "$GRIM" ]; then
-	echo "  SKIP: no pixel capture available"
+	skip_note "no pixel capture available"
 else
 	# Give the pipeline a frame or two to settle.
 	sleep 1
@@ -365,7 +373,7 @@ echo "--- test 4: split rendering with real application (gvim) ---"
 GVIM="$(command -v gvim 2>/dev/null || true)"
 
 if [ -z "$GRIM" ] || [ -z "$GVIM" ]; then
-	echo "  SKIP: grim/gvim not available"
+	skip_note "grim/gvim not available"
 else
 	env -u DISPLAY \
 	WAYLAND_DISPLAY="$SWD_SOCKET" \
@@ -395,7 +403,7 @@ FOOT="$(command -v foot 2>/dev/null || true)"
 # bottom-right band this assert is calibrated for does not exist.
 if [ -z "$GRIM" ] || [ -z "$FOOT" ] || [ -z "$WTYPE" ] || \
     [ -z "$GVIM" ]; then
-	echo "  SKIP: grim/foot/wtype/gvim not available"
+	skip_note "grim/foot/wtype/gvim not available"
 else
 	key f alt shift
 
@@ -432,7 +440,7 @@ echo ""
 echo "--- test 6: keystroke spawn (Mod+Shift+Return) ---"
 
 if [ -z "$WTYPE" ]; then
-	echo "  SKIP: wtype not found (install wtype for keystroke tests)"
+	skip_note "wtype not found (install wtype for keystroke tests)"
 else
 	# Count surfaces before the keystroke.
 	_before=$(count_log "session test: surface.*created")
@@ -473,7 +481,7 @@ echo ""
 echo "--- test 7: layout cycle (Mod+Space) ---"
 
 if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
-	echo "  SKIP: wtype/grim not available"
+	skip_note "wtype/grim not available"
 else
 	key space alt
 	sleep 1
@@ -507,7 +515,7 @@ echo ""
 echo "--- test 8: workspace switch (Mod+2 / Mod+1) ---"
 
 if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
-	echo "  SKIP: wtype/grim not available"
+	skip_note "wtype/grim not available"
 else
 	key 2 alt
 	sleep 1
@@ -544,7 +552,7 @@ echo ""
 echo "--- test 9: swap_main / focus cycle / wind_del ---"
 
 if [ -z "$WTYPE" ]; then
-	echo "  SKIP: wtype not found"
+	skip_note "wtype not found"
 else
 	key Return alt
 	sleep 0.3
@@ -715,7 +723,7 @@ echo ""
 echo "--- test 12: manual region split ---"
 
 if [ -z "$GRIM" ]; then
-	echo "  SKIP: no pixel capture available"
+	skip_note "no pixel capture available"
 else
 	RWORK=$(mktemp -d /tmp/swmreg.XXXXXX)
 	cat > "$RWORK/swm.conf" <<EOF
@@ -821,7 +829,7 @@ echo ""
 echo "--- test 13: transient stacking ---"
 
 if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
-	echo "  SKIP: need grim + wtype"
+	skip_note "need grim + wtype"
 else
 	TWORK=$(mktemp -d /tmp/swmtrans.XXXXXX)
 	cat > "$TWORK/swm.conf" <<EOF
@@ -981,7 +989,7 @@ echo ""
 echo "--- test 14: wl_testapp instrument ---"
 
 if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ]; then
-	echo "  SKIP: need grim + wtype + wl_testapp"
+	skip_note "need grim + wtype + wl_testapp"
 else
 	AWORK=$(mktemp -d /tmp/swmtapp.XXXXXX)
 	cat > "$AWORK/swm.conf" <<EOF
@@ -1121,8 +1129,12 @@ if [ -n "$GRIM" ]; then
 	ls "$SHOTS"/e2e_*.png 2>/dev/null | sed 's/^/  /'
 	echo ""
 fi
-echo "--- $PASS/$TOTAL passed ---"
+echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
 if [ "$FAIL" -gt 0 ]; then
+	exit 1
+fi
+if [ "${REQUIRE_ALL:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
+	echo "REQUIRE_ALL: $SKIPPED skipped leg(s) count as failures"
 	exit 1
 fi
 exit 0

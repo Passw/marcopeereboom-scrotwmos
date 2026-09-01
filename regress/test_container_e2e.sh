@@ -26,6 +26,14 @@ ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 PASS=0
 FAIL=0
 TOTAL=0
+SKIPPED=0
+
+# A skipped leg is lost coverage.  It shows in the tally, and with
+# REQUIRE_ALL=1 (the full test box) it is a failure, not a shrug.
+skip_note() {
+	SKIPPED=$((SKIPPED + 1))
+	echo "  SKIP: $1"
+}
 WM_PID=""
 
 SHOTS="$(cd "$(dirname "$0")" && pwd)/screenshots"
@@ -73,6 +81,10 @@ fail() {
 
 skip() {
 	echo "SKIP: $1"
+	if [ "${REQUIRE_ALL:-0}" = 1 ]; then
+		echo "REQUIRE_ALL: a skipped suite is a failure"
+		exit 1
+	fi
 	exit 0
 }
 
@@ -415,7 +427,7 @@ echo ""
 echo "--- test 4: firefox renders in container ---"
 
 if ! { [ -x "$ROOTFS/usr/bin/firefox" ] || [ -L "$ROOTFS/usr/bin/firefox" ]; }; then
-	echo "  SKIP: firefox not in rootfs"
+	skip_note "firefox not in rootfs"
 else
 	key b alt shift
 	# Firefox cold start in a container takes tens of seconds.
@@ -433,7 +445,7 @@ echo ""
 echo "--- test 5: chromium renders in container ---"
 
 if [ ! -x "$ROOTFS/usr/bin/chromium" ]; then
-	echo "  SKIP: chromium not in rootfs"
+	skip_note "chromium not in rootfs"
 else
 	key c alt shift
 	if wait_mapped 4 600; then
@@ -605,7 +617,7 @@ if [ "$NET_GATE" = 1 ]; then
 	key F11 alt
 	wait_marker "] NETPROBE hosttcp TCP-OK$" "host net: TCP connects in-session"
 else
-	echo "  SKIP: $NETPROBE_TARGET unreachable from host; host-net asserts skipped"
+	skip_note "$NETPROBE_TARGET unreachable from host; host-net asserts skipped"
 fi
 
 # Ephemerality by construction: /tmp is a tmpfs.
@@ -683,7 +695,7 @@ if [ "$UBU_GATE" = 1 ]; then
 	echo "--- test 7c: ubuntu root smoke ---"
 	LAUNCH_APP="$(dirname "$TEST_CLIENT")/test_launch_app"
 	if [ ! -x "$LAUNCH_APP" ]; then
-		echo "  SKIP: test_launch_app not built"
+		skip_note "test_launch_app not built"
 	else
 		# Empty workspace, then pixels: bus-surface log lines do
 		# not exist for direct clients, so mapping is proven by
@@ -718,7 +730,7 @@ if [ "$UBU_GATE" = 1 ]; then
 	fi
 else
 	echo ""
-	echo "  SKIP: no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)"
+	skip_note "no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)"
 fi
 
 # ── Test 7d: a session's death is contained ────────────────────────────────
@@ -842,6 +854,10 @@ echo ""
 echo "screenshots (review these):"
 ls "$SHOTS"/ct_*.png 2>/dev/null | sed 's/^/  /'
 echo ""
-echo "--- $PASS/$TOTAL passed ---"
+echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
 [ "$FAIL" -gt 0 ] && exit 1
+if [ "${REQUIRE_ALL:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
+	echo "REQUIRE_ALL: $SKIPPED skipped leg(s) count as failures"
+	exit 1
+fi
 exit 0

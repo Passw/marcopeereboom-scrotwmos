@@ -22,6 +22,14 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 PASS=0
 FAIL=0
 TOTAL=0
+SKIPPED=0
+
+# A skipped leg is lost coverage.  It shows in the tally, and with
+# REQUIRE_ALL=1 (the full test box) it is a failure, not a shrug.
+skip_note() {
+	SKIPPED=$((SKIPPED + 1))
+	echo "  SKIP: $1"
+}
 
 pass() {
 	PASS=$((PASS + 1))
@@ -52,14 +60,26 @@ echo "=== VM session tests ==="
 
 if [ ! -e /dev/kvm ]; then
 	echo "SKIP: no /dev/kvm"
+	if [ "${REQUIRE_ALL:-0}" = 1 ]; then
+		echo "REQUIRE_ALL: a skipped suite is a failure"
+		exit 1
+	fi
 	exit 0
 fi
 if [ ! -x "$VMM" ]; then
 	echo "SKIP: no swm-vmm (make vmm)"
+	if [ "${REQUIRE_ALL:-0}" = 1 ]; then
+		echo "REQUIRE_ALL: a skipped suite is a failure"
+		exit 1
+	fi
 	exit 0
 fi
 if [ ! -f "$ROOT/build/kernel/index" ]; then
 	echo "SKIP: no kernel artifacts (make kernel)"
+	if [ "${REQUIRE_ALL:-0}" = 1 ]; then
+		echo "REQUIRE_ALL: a skipped suite is a failure"
+		exit 1
+	fi
 	exit 0
 fi
 # Stale blobs boot a different-era agent and fail misleadingly; skip
@@ -69,11 +89,19 @@ for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
 	[ -f "$_src" ] || continue
 	if [ "$_src" -nt "$ROOT/build/kernel/index" ]; then
 		echo "SKIP: kernel artifacts older than $_src (make kernel)"
+		if [ "${REQUIRE_ALL:-0}" = 1 ]; then
+			echo "REQUIRE_ALL: a skipped suite is a failure"
+			exit 1
+		fi
 		exit 0
 	fi
 done
 if [ ! -x "$SWM_WL" ]; then
 	echo "SKIP: no swm-wl"
+	if [ "${REQUIRE_ALL:-0}" = 1 ]; then
+		echo "REQUIRE_ALL: a skipped suite is a failure"
+		exit 1
+	fi
 	exit 0
 fi
 
@@ -189,7 +217,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	echo "  SKIP: no passwordless sudo; privsep leg needs root"
+	skip_note "no passwordless sudo; privsep leg needs root"
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -311,6 +339,10 @@ else
 fi
 
 echo ""
-echo "--- $PASS/$TOTAL passed ---"
+echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
 [ "$FAIL" -gt 0 ] && exit 1
+if [ "${REQUIRE_ALL:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
+	echo "REQUIRE_ALL: $SKIPPED skipped leg(s) count as failures"
+	exit 1
+fi
 exit 0
