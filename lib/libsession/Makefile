@@ -28,7 +28,7 @@ CFLAGS += -I../..
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libsession
 
-SRCS = session.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c
+SRCS = session.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libsession.a
 

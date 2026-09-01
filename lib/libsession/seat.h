@@ -1,0 +1,79 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef LIBSESSION_SEAT_H
+#define LIBSESSION_SEAT_H
+
+#include <sys/types.h>
+
+/*
+ * The monitor as seat provider.  The compositor drops privileges and
+ * then cannot open a GPU or an input device; it asks here instead,
+ * and gets a file descriptor or nothing.
+ */
+
+/* The socket the compositor's libseat is pointed at via SEATD_SOCK. */
+#define SEAT_SOCK_DIR	"/run/scrotwmos"
+#define SEAT_SOCK_PATH	SEAT_SOCK_DIR "/seat.sock"
+
+/*
+ * Open a device on behalf of an unprivileged client.
+ *
+ * The policy is deliberately a rule applied at open time and never a
+ * list built at startup: a hotplugged keyboard is an event node that
+ * did not exist when we started, and a snapshot would refuse it
+ * forever.  The path is matched against the permitted patterns,
+ * opened, and then the FD is interrogated — a character device whose
+ * major is DRM or input, or it is closed and refused.
+ *
+ * Judging the fd rather than the path is the whole point.  A path
+ * check races anyone who can move a symlink and answers a question
+ * about a name; fstat(2) on the open descriptor answers a question
+ * about the object, and a link pointing at /etc/shadow fails on its
+ * major regardless of what it is called.
+ *
+ * Returns an open fd on success, -1 on refusal.
+ */
+int	seat_open_device(const char *path);
+
+/*
+ * The seat server.  The monitor listens; the compositor's libseat
+ * connects and asks.  One client: our own compositor child, which is
+ * also the only process that should ever know the socket exists.
+ */
+
+/*
+ * Create the listening socket and hand it to the user who will
+ * connect — the compositor has already dropped to them by the time
+ * it asks.  Returns a listening fd, or -1.
+ */
+int	seat_server_listen(uid_t uid, gid_t gid);
+
+/*
+ * Accept the compositor.  Returns a connected fd, or -1.
+ */
+int	seat_server_accept(int listen_fd);
+
+/*
+ * Serve one message.  Returns 0 when the client is still there, -1
+ * when it has gone or spoken nonsense; the caller closes.
+ */
+int	seat_server_dispatch(int client_fd);
+
+/* Release every device this seat opened.  Idempotent. */
+void	seat_server_reset(void);
+
+#endif /* LIBSESSION_SEAT_H */
