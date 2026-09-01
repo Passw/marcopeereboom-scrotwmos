@@ -48,7 +48,7 @@ E2E_TESTS = $(B)/test_e2e
 
 # The virtio-mmio console device model, driven like the Linux driver.
 # No KVM, so it runs on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vmm_fb
+VMM_TESTS = $(B)/test_vcon $(B)/test_vmm_fb $(B)/test_fb_cmdline
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -105,6 +105,9 @@ SEAT_LIBS != pkg-config --libs libseat 2>/dev/null || echo -lseat
 
 $(B)/test_seat_live: test_seat_live.c | $(B)
 	$(CC) $(CFLAGS) $(SEAT_CFLAGS) $(LDFLAGS) -o $@ test_seat_live.c $(SEAT_LIBS)
+
+$(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fb_cmdline.c ../kernel/fb_cmdline.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -263,6 +266,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running virtio console device tests ==="
 	@$(B)/test_vcon
+	@echo ""
+	@echo "=== Running guest cmdline parser tests ==="
+	@$(B)/test_fb_cmdline
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.

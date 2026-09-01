@@ -1,0 +1,36 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef KERNEL_FB_CMDLINE_H
+#define KERNEL_FB_CMDLINE_H
+
+#include <stdint.h>
+
+/*
+ * The kernel command line is the one input the guest agent gets that
+ * did not come from us, and true the moment a
+ * bootloader is not locked down.  Kept apart from the agent so it can
+ * be handed hostile strings by a test without booting anything.
+ *
+ * Parses swm_fb=<kib>K@0x<addr>.  Returns 0 and fills base and size,
+ * or -1 and touches nothing.
+ */
+int	fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size);
+
+/* The largest window we will believe in. */
+#define FB_MAX_KIB	(64UL * 1024UL)
+
+#endif /* KERNEL_FB_CMDLINE_H */

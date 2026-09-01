@@ -27,6 +27,8 @@
  * power off after hello.
  */
 
+#include "kernel/fb_cmdline.h"
+
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -67,19 +69,17 @@ static uint64_t	 fb_size;
 /* One surface, so a constant rather than a counter nobody advances. */
 #define FB_SURFACE_ID	1ULL
 
+
 /*
- * Read swm_fb=<size>K@0x<addr> out of the command line.  Kernel
- * parameters are the one input here that did not come from us — a
- * bootloader or a careless launcher could say anything — so parse
- * defensively and refuse anything that does not look exactly right.
+ * Read the command line and hand it to the parser, which lives apart
+ * so a test can feed it hostile strings without booting a guest.
  */
 static int
 fb_parse(uint64_t *base, uint64_t *size)
 {
-	char		 buf[1024], *p, *end;
-	unsigned long	 kib, addr;
-	ssize_t		 n;
-	int		 fd;
+	char	buf[1024];
+	ssize_t	n;
+	int	fd;
 
 	fd = open("/proc/cmdline", O_RDONLY);
 	if (fd < 0)
@@ -90,30 +90,7 @@ fb_parse(uint64_t *base, uint64_t *size)
 		return (-1);
 	buf[n] = '\0';
 
-	p = strstr(buf, "swm_fb=");
-	if (p == NULL)
-		return (-1);
-	p += strlen("swm_fb=");
-
-	errno = 0;
-	kib = strtoul(p, &end, 10);
-	if (errno != 0 || end == p || *end != 'K' || kib == 0)
-		return (-1);
-	if (end[1] != '@' || end[2] != '0' || end[3] != 'x')
-		return (-1);
-
-	p = end + 4;
-	errno = 0;
-	addr = strtoul(p, &end, 16);
-	if (errno != 0 || end == p || addr == 0)
-		return (-1);
-	/* One token: anything but a separator after it is a malformed line. */
-	if (*end != '\0' && *end != ' ' && *end != '\n')
-		return (-1);
-
-	*base = (uint64_t)addr;
-	*size = (uint64_t)kib * 1024;
-	return (0);
+	return (fb_cmdline_parse(buf, base, size));
 }
 
 /*
