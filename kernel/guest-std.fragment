@@ -14,6 +14,11 @@ CONFIG_VIRTIO_MMIO=y
 CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
 CONFIG_VIRTIO_CONSOLE=y
 CONFIG_VIRTIO_BLK=y
+
+# Volumes the host formats are XFS (the mkfs-here rule); the guest
+# needs the driver to mount /dev/vda.  ext4 stays in the base config
+# only to read a disk someone else formatted.
+CONFIG_XFS_FS=y
 CONFIG_VIRTIO_NET=y
 CONFIG_HW_RANDOM_VIRTIO=y
 
