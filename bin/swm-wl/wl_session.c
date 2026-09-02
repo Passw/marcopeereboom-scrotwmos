@@ -1184,42 +1184,30 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
 		return (bus_session_gone(bs, "bus hangup/error"));
 
+	/*
+	 * The fd is nonblocking and a stream owes us a frame in as
+	 * many pieces as it likes; a VM's frame routinely lands as
+	 * header, then payload.  Only bus_conn_recv_nb accumulates
+	 * across wakeups.  A blocking-style reader here read the
+	 * EAGAIN between the pieces as an error and killed the
+	 * session — deterministically, once the host was busy.
+	 * recv_nb also captures an SCM_RIGHTS fd, so SHM_CREATE needs
+	 * nothing special: take it, and close it on any other message.
+	 */
 	for (;;) {
-		/*
-		 * Check for SHM_CREATE which carries ancillary fd.
-		 * The nonblocking recv doesn't handle SCM_RIGHTS,
-		 * so peek at the state: if we're starting a fresh
-		 * message, use recv_fd to check for ancillary data.
-		 * Otherwise use recv_nb for in-progress messages.
-		 */
-		if (bs->conn.recv_off == 0) {
-			shm_fd = -1;
-			rv = bus_conn_recv_fd(&bs->conn, &msg, &shm_fd);
-			if (rv == 1)
-				break;	/* would block */
-			if (rv != 0) {
-				if (shm_fd >= 0)
-					close(shm_fd);
-				return (bus_session_gone(bs,
-				    "bus recv error"));
-			}
-			if (msg.hdr.type == BUS_MSG_SHM_CREATE) {
-				handle_shm_create(bs, &msg, shm_fd);
-				continue;
-			}
-			if (shm_fd >= 0)
-				close(shm_fd);
-			bus_session_handle_msg(bs, &msg);
-		} else {
-			rv = bus_conn_recv_nb(&bs->conn, &msg);
-			if (rv == 0) {
-				bus_session_handle_msg(bs, &msg);
-				continue;
-			}
-			if (rv == 1)
-				break;
-			return (bus_session_gone(bs, "bus recv_nb error"));
+		rv = bus_conn_recv_nb(&bs->conn, &msg);
+		if (rv == 1)
+			break;	/* would block */
+		if (rv != 0)
+			return (bus_session_gone(bs, "bus recv error"));
+		shm_fd = bus_conn_take_fd(&bs->conn);
+		if (msg.hdr.type == BUS_MSG_SHM_CREATE) {
+			handle_shm_create(bs, &msg, shm_fd);
+			continue;
 		}
+		if (shm_fd >= 0)
+			close(shm_fd);
+		bus_session_handle_msg(bs, &msg);
 	}
 
 	return (0);
