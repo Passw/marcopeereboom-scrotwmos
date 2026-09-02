@@ -24,19 +24,8 @@ SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 
-PASS=0
-FAIL=0
-TOTAL=0
-SKIPPED=0
-
-# A skipped leg is lost coverage.  It shows in the tally always, and
-# with FAIL_ON_SKIP=1 it stops the run: on a machine that has
-# everything, a leg that did not run means something is missing, and
-# that is worth hearing about rather than passing quietly.
-skip_note() {
-	SKIPPED=$((SKIPPED + 1))
-	echo "  SKIP: $1"
-}
+PLAN=39
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
 GVIM_PID=""
@@ -64,16 +53,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
-pass() {
-	PASS=$((PASS + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  PASS: %s\n" "$1"
-}
-
+# Every failure carries the compositor's tail: it is the only witness.
 fail() {
-	FAIL=$((FAIL + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  FAIL: %s\n" "$1"
+	tally_fail "$@"
 	printf "  --- compositor log (last 30 lines) ---\n"
 	tail -30 "$WORKDIR/wm.log" 2>/dev/null || true
 	printf "  --- end log ---\n"
@@ -291,8 +273,7 @@ if wait_for_log "$WORKDIR/wm.log" "session test: launched" 80; then
 	pass "scrotwmd session launched"
 else
 	fail "scrotwmd session did not launch (no 'session test: launched' in log)"
-	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
-	exit 1
+	tally_done
 fi
 
 # scrotwmd should create its wayland socket.
@@ -300,8 +281,7 @@ if wait_for_log "$WORKDIR/wm.log" "wayland socket:" 30; then
 	pass "scrotwmd created wayland socket"
 else
 	fail "scrotwmd did not create wayland socket"
-	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
-	exit 1
+	tally_done
 fi
 
 # Find scrotwmd's wayland socket name from its log line.
@@ -313,8 +293,7 @@ if [ -S "$WORKDIR/$SWD_SOCKET" ]; then
 	pass "scrotwmd socket file exists"
 else
 	fail "scrotwmd socket file not found at $WORKDIR/$SWD_SOCKET"
-	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
-	exit 1
+	tally_done
 fi
 
 # ── Test 2: client surface appears in compositor ────────────────────
@@ -337,8 +316,7 @@ else
 	fail "compositor did not receive bus surface"
 	echo "client stderr:"
 	cat "$WORKDIR/client.err" 2>/dev/null || true
-	echo "RESULTS: $PASS passed, $FAIL failed out of $TOTAL tests"
-	exit 1
+	tally_done
 fi
 
 # The client should get a CONFIGURED event back through the full pipeline:
@@ -355,7 +333,7 @@ echo ""
 echo "--- test 3: rendered output (single client) ---"
 
 if [ -z "$GRIM" ]; then
-	skip_note "no pixel capture available"
+	skip_note "no pixel capture available" 1
 else
 	# Give the pipeline a frame or two to settle.
 	sleep 1
@@ -375,7 +353,7 @@ echo "--- test 4: split rendering with real application (gvim) ---"
 GVIM="$(command -v gvim 2>/dev/null || true)"
 
 if [ -z "$GRIM" ] || [ -z "$GVIM" ]; then
-	skip_note "grim/gvim not available"
+	skip_note "grim/gvim not available" 2
 else
 	env -u DISPLAY \
 	WAYLAND_DISPLAY="$SWD_SOCKET" \
@@ -405,7 +383,7 @@ FOOT="$(command -v foot 2>/dev/null || true)"
 # bottom-right band this assert is calibrated for does not exist.
 if [ -z "$GRIM" ] || [ -z "$FOOT" ] || [ -z "$WTYPE" ] || \
     [ -z "$GVIM" ]; then
-	skip_note "grim/foot/wtype/gvim not available"
+	skip_note "grim/foot/wtype/gvim not available" 1
 else
 	key f alt shift
 
@@ -442,7 +420,7 @@ echo ""
 echo "--- test 6: keystroke spawn (Mod+Shift+Return) ---"
 
 if [ -z "$WTYPE" ]; then
-	skip_note "wtype not found (install wtype for keystroke tests)"
+	skip_note "wtype not found (install wtype for keystroke tests)" 2
 else
 	# Count surfaces before the keystroke.
 	_before=$(count_log "session test: surface.*created")
@@ -472,6 +450,8 @@ else
 	if [ -n "$GRIM" ]; then
 		sleep 1
 		shot e2e_05_windows 100 100 2400 1500
+	else
+		skip_note "no pixel capture available" 1
 	fi
 fi
 
@@ -483,7 +463,7 @@ echo ""
 echo "--- test 7: layout cycle (Mod+Space) ---"
 
 if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
-	skip_note "wtype/grim not available"
+	skip_note "wtype/grim not available" 4
 else
 	key space alt
 	sleep 1
@@ -517,7 +497,7 @@ echo ""
 echo "--- test 8: workspace switch (Mod+2 / Mod+1) ---"
 
 if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
-	skip_note "wtype/grim not available"
+	skip_note "wtype/grim not available" 4
 else
 	key 2 alt
 	sleep 1
@@ -554,7 +534,7 @@ echo ""
 echo "--- test 9: swap_main / focus cycle / wind_del ---"
 
 if [ -z "$WTYPE" ]; then
-	skip_note "wtype not found"
+	skip_note "wtype not found" 1
 else
 	key Return alt
 	sleep 0.3
@@ -725,7 +705,7 @@ echo ""
 echo "--- test 12: manual region split ---"
 
 if [ -z "$GRIM" ]; then
-	skip_note "no pixel capture available"
+	skip_note "no pixel capture available" 2
 else
 	RWORK=$(mktemp -d /tmp/swmreg.XXXXXX)
 	cat > "$RWORK/swm.conf" <<EOF
@@ -831,7 +811,7 @@ echo ""
 echo "--- test 13: transient stacking ---"
 
 if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
-	skip_note "need grim + wtype"
+	skip_note "need grim + wtype" 3
 else
 	TWORK=$(mktemp -d /tmp/swmtrans.XXXXXX)
 	cat > "$TWORK/swm.conf" <<EOF
@@ -991,7 +971,7 @@ echo ""
 echo "--- test 14: wl_testapp instrument ---"
 
 if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ]; then
-	skip_note "need grim + wtype + wl_testapp"
+	skip_note "need grim + wtype + wl_testapp" 6
 else
 	AWORK=$(mktemp -d /tmp/swmtapp.XXXXXX)
 	cat > "$AWORK/swm.conf" <<EOF
@@ -1131,12 +1111,4 @@ if [ -n "$GRIM" ]; then
 	ls "$SHOTS"/e2e_*.png 2>/dev/null | sed 's/^/  /'
 	echo ""
 fi
-echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-if [ "$FAIL" -gt 0 ]; then
-	exit 1
-fi
-if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "FAIL_ON_SKIP: $SKIPPED leg(s) did not run; that is the failure"
-	exit 1
-fi
-exit 0
+tally_done

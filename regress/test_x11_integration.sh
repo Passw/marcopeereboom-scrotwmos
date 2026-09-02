@@ -49,22 +49,8 @@ trap cleanup EXIT INT TERM HUP
 
 # --- Counters ---
 
-tests_run=0
-tests_passed=0
-tests_failed=0
-
-pass() {
-	tests_run=$((tests_run + 1))
-	tests_passed=$((tests_passed + 1))
-	printf "  %-50s OK\n" "$1"
-}
-
-fail() {
-	tests_run=$((tests_run + 1))
-	tests_failed=$((tests_failed + 1))
-	printf "  %-50s FAIL\n" "$1"
-	printf "    %s\n" "$2"
-}
+PLAN=23
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 # --- Helpers ---
 
@@ -119,10 +105,7 @@ if [ ! -x "$SWM" ]; then
 fi
 
 for cmd in Xvfb xdotool xterm xdpyinfo; do
-	if ! command -v "$cmd" >/dev/null 2>&1; then
-		echo "SKIP: $cmd not available"
-		exit 0
-	fi
+	command -v "$cmd" >/dev/null 2>&1 || skip "$cmd not available"
 done
 
 # --- Start Xvfb ---
@@ -523,12 +506,4 @@ fi
 
 # --- Summary ---
 
-echo ""
-echo "=================="
-printf "Results: %d passed, %d failed, %d total\n" \
-    "$tests_passed" "$tests_failed" "$tests_run"
-
-if [ "$tests_failed" -gt 0 ]; then
-	exit 1
-fi
-exit 0
+tally_done

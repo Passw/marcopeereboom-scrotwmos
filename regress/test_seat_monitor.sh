@@ -23,17 +23,11 @@ LIVE="${LIVE:-$(cd "$BIN/../../regress" 2>/dev/null && pwd)/test_seat_live}"
 SOCK=/run/scrotwmos/seat.sock
 SOCKDIR=/run/scrotwmos
 
-PASS=0
-FAIL=0
-TOTAL=0
-SKIPPED=0
+PLAN=9
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 SEATD_WAS_UP=0
 WORKDIR=$(mktemp -d /tmp/swmseat.XXXXXX)
-
-pass() { PASS=$((PASS+1)); TOTAL=$((TOTAL+1)); printf "  PASS: %s\n" "$1"; }
-fail() { FAIL=$((FAIL+1)); TOTAL=$((TOTAL+1)); printf "  FAIL: %s\n" "$1"; }
-skip_note() { SKIPPED=$((SKIPPED+1)); printf "  SKIP: %s\n" "$1"; }
 
 cleanup() {
 	if [ -n "$WM_PID" ]; then
@@ -54,12 +48,6 @@ cleanup() {
 	fi
 }
 trap cleanup EXIT INT TERM HUP
-
-skip() {
-	echo "SKIP: $1"
-	[ "${FAIL_ON_SKIP:-0}" = 1 ] && exit 1
-	exit 0
-}
 
 echo "=== seat monitor tests ==="
 
@@ -104,8 +92,7 @@ else
 	fail "no seat socket appeared"
 	echo "--- compositor log ---"
 	tail -10 "$WORKDIR/wm.log" 2>/dev/null | sed 's/^/    /'
-	echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-	exit 1
+	tally_done
 fi
 
 # ── It belongs to the user, not to root ─────────────────────────────
@@ -163,11 +150,4 @@ else
 	pass "the seat socket goes down with the monitor"
 fi
 
-echo ""
-echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-[ "$FAIL" -gt 0 ] && exit 1
-if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "FAIL_ON_SKIP: $SKIPPED case(s) did not run; that is the failure"
-	exit 1
-fi
-exit 0
+tally_done

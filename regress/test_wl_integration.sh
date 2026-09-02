@@ -30,9 +30,8 @@ else
 	echo "ERROR: cannot find wl_test_client"
 	exit 1
 fi
-PASS=0
-FAIL=0
-TOTAL=0
+PLAN=17
+. "$SCRIPT_DIR/tally.sh"
 WM_PID=""
 CLIENT_PIDS=""
 
@@ -56,18 +55,6 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 # ── Helpers ──────────────────────────────────────────────────────────
-
-pass() {
-	PASS=$((PASS + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  PASS: %s\n" "$1"
-}
-
-fail() {
-	FAIL=$((FAIL + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  FAIL: %s\n" "$1"
-}
 
 start_compositor() {
 	# Write a minimal config.
@@ -197,7 +184,7 @@ if kill -0 "$WM_PID" 2>/dev/null; then
 	pass "compositor runs headlessly"
 else
 	fail "compositor did not start"
-	exit 1
+	tally_done
 fi
 
 # ── Test: single client gets configured ──────────────────────────────
@@ -434,11 +421,9 @@ echo "[8] Window after empty workspace"
 if ! kill -0 "$WM_PID" 2>/dev/null; then
 	fail "compositor crashed during concurrent client cleanup"
 	echo ""
-	echo "=== Results: $PASS passed, $FAIL failed, $TOTAL total ==="
-	echo ""
 	echo "WM log tail:"
 	tail -20 "$WORKDIR/wm.log" 2>/dev/null || true
-	exit 1
+	tally_done
 fi
 
 _out="$WORKDIR/after_empty.out"
@@ -472,16 +457,13 @@ fi
 
 # ── Summary ──────────────────────────────────────────────────────────
 
-echo ""
-echo "=== Results: $PASS passed, $FAIL failed, $TOTAL total ==="
-
 stop_compositor
 
 if [ "$FAIL" -gt 0 ]; then
 	echo ""
 	echo "WM log tail:"
 	tail -20 "$WORKDIR/wm.log" 2>/dev/null || true
-	exit 1
 fi
+tally_done
 
 exit 0

@@ -19,31 +19,9 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-PASS=0
-FAIL=0
-TOTAL=0
-SKIPPED=0
-
-# A skipped leg is lost coverage.  It shows in the tally always, and
-# with FAIL_ON_SKIP=1 it stops the run: on a machine that has
-# everything, a leg that did not run means something is missing, and
-# that is worth hearing about rather than passing quietly.
-skip_note() {
-	SKIPPED=$((SKIPPED + 1))
-	echo "  SKIP: $1"
-}
-
-pass() {
-	PASS=$((PASS + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  PASS: %s\n" "$1"
-}
-
-fail() {
-	FAIL=$((FAIL + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  FAIL: %s\n" "$1"
-}
+# Leg 1 (driver none) makes 8 asserts, leg 2 (privsep) 12.
+PLAN=20
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
 	_n=0
@@ -71,52 +49,19 @@ VM_OUT_H=720
 
 echo "=== VM session tests ==="
 
-if [ ! -e /dev/kvm ]; then
-	echo "SKIP: no /dev/kvm"
-	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-		echo "FAIL_ON_SKIP: this suite did not run at all"
-		exit 1
-	fi
-	exit 0
-fi
-if [ ! -x "$VMM" ]; then
-	echo "SKIP: no swm-vmm (make vmm)"
-	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-		echo "FAIL_ON_SKIP: this suite did not run at all"
-		exit 1
-	fi
-	exit 0
-fi
-if [ ! -f "$ROOT/build/kernel/index" ]; then
-	echo "SKIP: no kernel artifacts (make kernel)"
-	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-		echo "FAIL_ON_SKIP: this suite did not run at all"
-		exit 1
-	fi
-	exit 0
-fi
+[ -e /dev/kvm ] || skip "no /dev/kvm"
+[ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
+[ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
     "$ROOT/scripts/mkkernel.sh"; do
 	[ -f "$_src" ] || continue
 	if [ "$_src" -nt "$ROOT/build/kernel/index" ]; then
-		echo "SKIP: kernel artifacts older than $_src (make kernel)"
-		if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-			echo "FAIL_ON_SKIP: this suite did not run at all"
-			exit 1
-		fi
-		exit 0
+		skip "kernel artifacts older than $_src (make kernel)"
 	fi
 done
-if [ ! -x "$SWM_WL" ]; then
-	echo "SKIP: no swm-wl"
-	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-		echo "FAIL_ON_SKIP: this suite did not run at all"
-		exit 1
-	fi
-	exit 0
-fi
+[ -x "$SWM_WL" ] || skip "no swm-wl"
 
 # AF_UNIX sun_path is 108 bytes; keep runtime dirs short.
 WORKDIR=$(mktemp -d /tmp/swm-vm.XXXXXX)
@@ -178,6 +123,8 @@ vm_pixels() {
 	else
 		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 		fail "guest never drew ($1)"
+		fail "compositor mapped the guest surface ($1): not reached"
+		fail "the guest's pixels are on screen ($1): not reached"
 		return
 	fi
 	if wait_log 'session vm1: surface 1 created' "$LOG" 100; then
@@ -185,10 +132,11 @@ vm_pixels() {
 	else
 		grep 'session vm1' "$LOG" | tail -4 | sed 's/^/    /'
 		fail "compositor did not map the guest surface ($1)"
+		fail "the guest's pixels are on screen ($1): not reached"
 		return
 	fi
 	if [ -z "$GRIM" ] || [ ! -x "$PPM_REGION" ]; then
-		skip_note "grim/ppm_region missing; pixels not asserted ($1)"
+		skip_note "grim/ppm_region missing; pixels not asserted ($1)" 1
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -287,7 +235,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root"
+	skip_note "no passwordless sudo; privsep leg needs root" 12
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -415,11 +363,4 @@ else
 	WM_ROOT=""
 fi
 
-echo ""
-echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-[ "$FAIL" -gt 0 ] && exit 1
-if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "FAIL_ON_SKIP: $SKIPPED leg(s) did not run; that is the failure"
-	exit 1
-fi
-exit 0
+tally_done

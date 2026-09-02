@@ -23,19 +23,8 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PASS=0
-FAIL=0
-TOTAL=0
-SKIPPED=0
-
-# A skipped leg is lost coverage.  It shows in the tally always, and
-# with FAIL_ON_SKIP=1 it stops the run: on a machine that has
-# everything, a leg that did not run means something is missing, and
-# that is worth hearing about rather than passing quietly.
-skip_note() {
-	SKIPPED=$((SKIPPED + 1))
-	echo "  SKIP: $1"
-}
+PLAN=43
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 
 SHOTS="$(cd "$(dirname "$0")" && pwd)/screenshots"
@@ -64,31 +53,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
-pass() {
-	PASS=$((PASS + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  PASS: %s\n" "$1"
-}
-
+# Every failure carries the compositor's tail: it is the only witness.
 fail() {
-	FAIL=$((FAIL + 1))
-	TOTAL=$((TOTAL + 1))
-	printf "  FAIL: %s\n" "$1"
+	tally_fail "$@"
 	printf "  --- compositor log (last 30 lines) ---\n"
 	tail -30 "$LOG" 2>/dev/null || true
 	printf "  --- end log ---\n"
 }
 
 # ── Prerequisites — skip cleanly, this is a privileged test ────────
-
-skip() {
-	echo "SKIP: $1"
-	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-		echo "FAIL_ON_SKIP: this suite did not run at all"
-		exit 1
-	fi
-	exit 0
-}
 
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -d "$ROOTFS/usr/bin" ] || skip "no rootfs at $ROOTFS"
@@ -380,8 +353,7 @@ if grep -q 'session test: launched' "$LOG"; then
 	pass "container session launched"
 else
 	fail "container session did not launch"
-	echo "RESULTS: $PASS/$TOTAL"
-	exit 1
+	tally_done
 fi
 
 if grep -q 'driver=privsep' "$LOG"; then
@@ -429,7 +401,7 @@ echo ""
 echo "--- test 4: firefox renders in container ---"
 
 if ! { [ -x "$ROOTFS/usr/bin/firefox" ] || [ -L "$ROOTFS/usr/bin/firefox" ]; }; then
-	skip_note "firefox not in rootfs"
+	skip_note "firefox not in rootfs" 2
 else
 	key b alt shift
 	# Firefox cold start in a container takes tens of seconds.
@@ -447,7 +419,7 @@ echo ""
 echo "--- test 5: chromium renders in container ---"
 
 if [ ! -x "$ROOTFS/usr/bin/chromium" ]; then
-	skip_note "chromium not in rootfs"
+	skip_note "chromium not in rootfs" 2
 else
 	key c alt shift
 	if wait_mapped 4 600; then
@@ -619,7 +591,7 @@ if [ "$NET_GATE" = 1 ]; then
 	key F11 alt
 	wait_marker "] NETPROBE hosttcp TCP-OK$" "host net: TCP connects in-session"
 else
-	skip_note "$NETPROBE_TARGET unreachable from host; host-net asserts skipped"
+	skip_note "$NETPROBE_TARGET unreachable from host; host-net asserts skipped" 2
 fi
 
 # Ephemerality by construction: /tmp is a tmpfs.
@@ -697,7 +669,7 @@ if [ "$UBU_GATE" = 1 ]; then
 	echo "--- test 7c: ubuntu root smoke ---"
 	LAUNCH_APP="$(dirname "$TEST_CLIENT")/test_launch_app"
 	if [ ! -x "$LAUNCH_APP" ]; then
-		skip_note "test_launch_app not built"
+		skip_note "test_launch_app not built" 1
 	else
 		# Empty workspace, then pixels: bus-surface log lines do
 		# not exist for direct clients, so mapping is proven by
@@ -732,7 +704,7 @@ if [ "$UBU_GATE" = 1 ]; then
 	fi
 else
 	echo ""
-	skip_note "no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)"
+	skip_note "no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)" 1
 fi
 
 # ── Test 7d: a session's death is contained ────────────────────────────────
@@ -855,11 +827,4 @@ fi
 echo ""
 echo "screenshots (review these):"
 ls "$SHOTS"/ct_*.png 2>/dev/null | sed 's/^/  /'
-echo ""
-echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-[ "$FAIL" -gt 0 ] && exit 1
-if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "FAIL_ON_SKIP: $SKIPPED leg(s) did not run; that is the failure"
-	exit 1
-fi
-exit 0
+tally_done

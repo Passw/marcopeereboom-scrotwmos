@@ -1,0 +1,84 @@
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+# The tally every shell suite shares.  Source it after the usage
+# check, set PLAN, assert with pass/fail, announce lost coverage with
+# skip_note, and end with tally_done.
+#
+# PLAN is the number of asserts a full run makes, and it is the
+# denominator.  It never moves.  A run that reaches fewer asserts has
+# skipped work it never announced — an early return after a failure,
+# an else branch with no assert in it — and that is a failure, not a
+# smaller suite.  A skip states how many asserts it stands for, so
+# announced skips reconcile against the plan too.  A run that reaches
+# more asserts than planned is a stale plan, and fails the same way.
+
+PASS=0
+FAIL=0
+SKIPPED=0
+
+pass() {
+	PASS=$((PASS + 1))
+	printf "  PASS: %s\n" "$1"
+}
+
+# tally_fail <what> [<detail>].  A suite that wants context on every
+# failure redefines fail() around this; it does not redefine the
+# count.
+tally_fail() {
+	FAIL=$((FAIL + 1))
+	printf "  FAIL: %s\n" "$1"
+	[ $# -gt 1 ] && printf "    %s\n" "$2"
+	return 0
+}
+
+fail() {
+	tally_fail "$@"
+}
+
+# skip_note <why> <asserts it stands for>.  The count is not optional:
+# a skip that cannot say what it skipped is not announced coverage.
+skip_note() {
+	SKIPPED=$((SKIPPED + ${2:?skip_note: how many asserts does this skip stand for}))
+	printf "  SKIP: %s (%d asserts)\n" "$1" "$2"
+}
+
+# Nothing ran, so there is nothing to reconcile: say so and leave.
+# With FAIL_ON_SKIP=1 a suite that did not run is the failure.
+skip() {
+	echo "SKIP: $1"
+	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
+		echo "FAIL_ON_SKIP: this suite did not run at all"
+		exit 1
+	fi
+	exit 0
+}
+
+tally_done() {
+	_ran=$((PASS + FAIL + SKIPPED))
+	echo ""
+	echo "--- $PASS/$PLAN passed, $FAIL failed, $SKIPPED skipped ---"
+	if [ "$_ran" -ne "$PLAN" ]; then
+		echo "FAIL: the plan is $PLAN asserts and $_ran were reached"
+		exit 1
+	fi
+	[ "$FAIL" -gt 0 ] && exit 1
+	if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
+		echo "FAIL_ON_SKIP: $SKIPPED asserts did not run; that is the failure"
+		exit 1
+	fi
+	exit 0
+}

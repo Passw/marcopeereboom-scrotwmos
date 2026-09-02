@@ -17,16 +17,11 @@ SWM_X11="$1"
 CLIENT="$2"
 PPM="$3"
 
-PASS=0
-FAIL=0
-TOTAL=0
-
-pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); printf "  PASS: %s\n" "$1"; }
-fail() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); printf "  FAIL: %s\n" "$1"; }
+PLAN=10
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 for tool in Xvfb xdotool import; do
-	command -v "$tool" >/dev/null 2>&1 || {
-		echo "SKIP: $tool not available"; exit 0; }
+	command -v "$tool" >/dev/null 2>&1 || skip "$tool not available"
 done
 
 WORK=$(mktemp -d /tmp/swmx11.XXXXXX)
@@ -66,8 +61,7 @@ while [ $_i -lt 50 ]; do
 done
 if [ -z "$DPY" ]; then
 	fail "Xvfb did not start"
-	echo "--- $PASS/$TOTAL passed ---"
-	exit 1
+	tally_done
 fi
 DPY=":$DPY"
 pass "Xvfb up on $DPY"
@@ -89,8 +83,7 @@ if kill -0 "$WM_PID" 2>/dev/null; then
 else
 	fail "swm-x11 died at startup"
 	sed 's/^/    /' "$WORK/wm.log" | head -10
-	echo "--- $PASS/$TOTAL passed ---"
-	exit 1
+	tally_done
 fi
 
 key() {
@@ -279,6 +272,4 @@ echo ""
 echo "screenshots (review these):"
 ls "$SHOTS"/x11_*.png 2>/dev/null | sed 's/^/  /'
 echo ""
-echo "--- $PASS/$TOTAL passed ---"
-[ "$FAIL" -gt 0 ] && exit 1
-exit 0
+tally_done

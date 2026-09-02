@@ -237,6 +237,8 @@ $(B):
 	mkdir -p $@
 
 check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS)
+	@sh test_tally.sh
+	@echo ""
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""

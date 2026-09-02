@@ -10,30 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/build/kernel}"
 VERIFY="$ROOT/scripts/kernel-verify.sh"
 
-PASS=0
-FAIL=0
-TOTAL=0
-SKIPPED=0
-
-# A skipped leg is lost coverage.  It shows in the tally always, and
-# with FAIL_ON_SKIP=1 it stops the run: on a machine that has
-# everything, a leg that did not run means something is missing, and
-# that is worth hearing about rather than passing quietly.
-skip_note() {
-	SKIPPED=$((SKIPPED + 1))
-	echo "  SKIP: $1"
-}
-
-pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); printf "  PASS: %s\n" "$1"; }
-fail() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); printf "  FAIL: %s\n" "$1"; }
-skip() {
-	echo "SKIP: $1"
-	if [ "${FAIL_ON_SKIP:-0}" = 1 ]; then
-		echo "FAIL_ON_SKIP: this suite did not run at all"
-		exit 1
-	fi
-	exit 0
-}
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 # Poll a log for a pattern, up to $3 tenths of a second.
 wait_log() {
@@ -84,7 +61,10 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-[ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH"
+# Five artifact asserts and fourteen over swm-vmm; the qemu wire leg
+# (three) only stands in where swm-vmm cannot run.
+PLAN=$((19 + (1 - VMM_OK) * 3))
+[ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
 # stdin comes from /dev/null: -nographic qemu muxes its monitor on
@@ -131,8 +111,7 @@ if [ $# -eq 4 ] && [ "${#3}" -eq 64 ] && [ -f "$OUT/$4" ]; then
 	BLOB="$4"
 else
 	fail "index entry malformed: '$LINE'"
-	echo "--- $PASS/$TOTAL passed ---"
-	exit 1
+	tally_done
 fi
 
 # ── positive: signature chain verifies ──────────────────────────────
@@ -178,12 +157,12 @@ fi
 # The wire asserts live in the swm-vmm section; this is
 # the oracle where swm-vmm cannot run.
 
-if [ ! -x "$WIRETEST" ]; then
-	skip_note "vm_wire_test not built (make check-kernel builds it)"
-elif [ "$VMM_OK" -eq 1 ]; then
+if [ "$VMM_OK" -eq 1 ]; then
 	echo "  note: wire asserts run over swm-vmm on this box; qemu leg not applicable"
+elif [ ! -x "$WIRETEST" ]; then
+	skip_note "vm_wire_test not built (make check-kernel builds it)" 3
 elif [ -z "$QEMU" ]; then
-	skip_note "wire over qemu: no qemu"
+	skip_note "wire over qemu: no qemu" 3
 else
 	QPID=""
 	run_qemu "$OUT/$BLOB" "$WORK/wire-serial.log" \
@@ -236,7 +215,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)"
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 14
 else
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
 	    grep -q 'guest-std hello' "$WORK/vmm.log"; then
@@ -284,6 +263,8 @@ else
 			sed 's/^/    /' "$WORK/halt.out"
 			fail "swm-vmm halt did not reach a spinning guest"
 		fi
+	else
+		skip_note "test_vmm_halt not built" 1
 	fi
 
 	# The -t deadline fires on its own.
@@ -331,7 +312,7 @@ else
 
 	FBTEST="$ROOT/build/regress/test_vmm_fb"
 	if [ ! -x "$FBTEST" ]; then
-		skip_note "test_vmm_fb not built"
+		skip_note "test_vmm_fb not built" 1
 	elif "$FBTEST" "$VMM" "$OUT" > "$WORK/fb.log" 2>&1; then
 		pass "the pixel window reaches the compositor read-only"
 	else
@@ -340,7 +321,7 @@ else
 	fi
 
 	if [ ! -x "$WIRETEST" ]; then
-		skip_note "vm_wire_test not built (make check-kernel builds it)"
+		skip_note "vm_wire_test not built (make check-kernel builds it)" 7
 	else
 		# The session: launched, spoken to, shut down, destroyed.
 		if timeout 300 "$WIRETEST" -s > "$WORK/vmm-wire.log" 2>&1; then
@@ -400,11 +381,4 @@ else
 	fi
 fi
 
-echo ""
-echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-[ "$FAIL" -gt 0 ] && exit 1
-if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "FAIL_ON_SKIP: $SKIPPED leg(s) did not run; that is the failure"
-	exit 1
-fi
-exit 0
+tally_done

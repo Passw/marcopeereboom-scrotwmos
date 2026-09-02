@@ -27,10 +27,9 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd>}"
 # it has to be absolute.
 SWM_WL="$(cd "$(dirname "$SWM_WL")" && pwd)/$(basename "$SWM_WL")"
 SCROTWMD="$(cd "$(dirname "$SCROTWMD")" && pwd)/$(basename "$SCROTWMD")"
-PASS=0; FAIL=0; TOTAL=0; SKIPPED=0
-pass() { PASS=$((PASS+1)); TOTAL=$((TOTAL+1)); printf "  PASS: %s\n" "$1"; }
-fail() { FAIL=$((FAIL+1)); TOTAL=$((TOTAL+1)); printf "  FAIL: %s\n" "$1"; }
-skip_note() { SKIPPED=$((SKIPPED+1)); printf "  SKIP: %s\n" "$1"; }
+# Up under trace, two log files found, two asserts per process.
+PLAN=7
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 W=$(mktemp -d /tmp/swmll.XXXXXX)
 SP=""
@@ -53,7 +52,7 @@ echo "=== log line atomicity ==="
 
 STRACE=$(command -v strace 2>/dev/null || true)
 if [ -z "$STRACE" ]; then
-	skip_note "strace not installed; atomicity not traced"
+	skip_note "strace not installed; atomicity not traced" 7
 else
 	cat > "$W/swm.conf" <<EOF
 bar_enabled		= 0
@@ -81,6 +80,7 @@ EOF
 	if [ -z "$CPID" ]; then
 		fail "compositor never came up under strace"
 	else
+		pass "compositor came up under strace"
 		kill "$CPID" 2>/dev/null
 		wait "$SP" 2>/dev/null
 		SP=""
@@ -91,8 +91,16 @@ EOF
 	# XWayland and xkbcomp get files too and are not ours to fix.
 	MAIN=$(grep -l 'Running on Wayland' "$W"/st.* 2>/dev/null | head -1)
 	DAEMON=$(grep -l 'entering event loop' "$W"/st.* 2>/dev/null | head -1)
-	[ -n "$MAIN" ] || fail "compositor never logged under trace"
-	[ -n "$DAEMON" ] || fail "scrotwmd never logged under trace"
+	if [ -n "$MAIN" ]; then
+		pass "compositor logged under trace"
+	else
+		fail "compositor never logged under trace"
+	fi
+	if [ -n "$DAEMON" ]; then
+		pass "scrotwmd logged under trace"
+	else
+		fail "scrotwmd never logged under trace"
+	fi
 	for f in "$MAIN" "$DAEMON"; do
 		[ -n "$f" ] || continue
 		case "$f" in "$MAIN") who=compositor ;; *) who=scrotwmd ;; esac
@@ -112,10 +120,4 @@ EOF
 	done
 fi
 
-echo "--- $PASS/$TOTAL passed, $SKIPPED skipped ---"
-[ "$FAIL" -gt 0 ] && exit 1
-if [ "${FAIL_ON_SKIP:-0}" = 1 ] && [ "$SKIPPED" -gt 0 ]; then
-	echo "FAIL_ON_SKIP: $SKIPPED case(s) did not run; that is the failure"
-	exit 1
-fi
-exit 0
+tally_done
