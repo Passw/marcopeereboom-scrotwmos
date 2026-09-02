@@ -317,6 +317,9 @@ main(int argc, char **argv)
 	const char		*dopt = NULL;
 	int			 ch, rv, tmo = 0, bus = -1, fb;
 
+	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
+	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+
 	while ((ch = getopt(argc, argv, "d:F:f:t:")) != -1) {
 		switch (ch) {
 		case 'd':

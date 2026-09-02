@@ -8103,6 +8103,18 @@ main(int argc, char **argv)
 	const char		*socket;
 	int			 ch, drm_fd;
 
+	/*
+	 * One write(2) per log line.  Everything here logs through
+	 * stdio on stderr — warnx, wlr_log, err — and each of those
+	 * emits a line as several fprintfs.  Unbuffered, that is
+	 * several writes, and any other process on the same fd (a
+	 * session daemon, XWayland, its xkbcomp) can land between a
+	 * message and its newline.  The harnesses grep lines out of
+	 * exactly that shared log.  Line-buffered, a line is one write,
+	 * and a write is atomic against other writers.
+	 */
+	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+
 #ifndef NDEBUG
 	/*
 	 * Scan for the absurdly-named flag that allows rootfs="/" in

@@ -2423,7 +2423,8 @@ main(int argc, char *argv[])
 	int			 ch, listen_fd, client_fd;
 	int			 preconn_fd = -1;
 
-	setbuf(stderr, NULL);
+	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
+	(void)setvbuf(stderr, NULL, _IOLBF, 0);
 
 	wlr_log_init(WLR_INFO, NULL);
 	wl_list_init(&surfaces);
