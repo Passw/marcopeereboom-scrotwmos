@@ -106,6 +106,8 @@ int	arch_vcpu_init(struct vm *vm);
 int	arch_handle_exit(struct vm *vm);
 
 /* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */
+/* Refuses a bus fd that is not a socket; the only check on it. */
+int	vcon_check_fd(int fd);
 int	vcon_start(struct vm *vm, int fd);
 void	vcon_stop(void);
 /* Returns 1 = ours (data filled or consumed), 0 = not our window. */

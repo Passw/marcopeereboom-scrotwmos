@@ -356,9 +356,21 @@ main(int argc, char **argv)
 	 * descriptor to, and a guest drawing into memory no one reads
 	 * is just a slower way to warm the RAM.
 	 */
+	/*
+	 * On a bus the window is not optional.  The compositor takes the
+	 * prologue before it will talk to the guest, so a VMM that could
+	 * not make one would stall the launch for the whole handshake
+	 * budget and fail anyway.  Fail here, now, with the reason.
+	 */
 	fb = 0;
-	if (bus >= 0 && vm_fb(&vm) == 0 && fb_announce(bus, &vm) == 0)
+	if (bus >= 0) {
+		/* The first byte on the bus is ours; check it first. */
+		if (vcon_check_fd(bus) != 0)
+			errx(1, "wire setup failed");
+		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
+			errx(1, "pixel window: refusing to boot a blind guest");
 		fb = 1;
+	}
 	build_cmdline(cmdline, sizeof(cmdline), bus >= 0, fb);
 	if (arch_load_kernel(&vm, blob, cmdline) != 0)
 		errx(1, "kernel load failed");

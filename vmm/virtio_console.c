@@ -1062,17 +1062,32 @@ io_thread(void *arg)
  * thread; they are blocked around the create so the io thread can
  * never swallow the one that has to interrupt KVM_RUN.
  */
+/*
+ * The bus must be a socket: the launcher's end of a socketpair.  Any
+ * other descriptor is a launcher bug, and the message names the fd so
+ * the bug is findable.  Called before the first byte is sent on it,
+ * which is now the pixel-window prologue rather than the wire.
+ */
 int
-vcon_start(struct vm *vm, int fd)
+vcon_check_fd(int fd)
 {
 	struct stat	st;
-	sigset_t	set, old;
-	int		rv, flags;
 
 	if (fd < 0 || fstat(fd, &st) != 0 || !S_ISSOCK(st.st_mode)) {
 		warnx("bus fd %d is not a socket", fd);
 		return (-1);
 	}
+	return (0);
+}
+
+int
+vcon_start(struct vm *vm, int fd)
+{
+	sigset_t	set, old;
+	int		rv, flags;
+
+	if (vcon_check_fd(fd) != 0)
+		return (-1);
 	flags = fcntl(fd, F_GETFL);
 	if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
 	    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {

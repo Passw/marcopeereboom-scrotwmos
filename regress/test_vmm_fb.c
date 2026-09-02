@@ -81,49 +81,26 @@ check(int cond, const char *what)
 }
 
 /*
- * Receive the prologue with a bare recvmsg, exactly as the compositor
- * will: before any bus connection exists, so the VMM's message never
+ * Receive the prologue exactly as the compositor does: on a throwaway
+ * connection, before the real one exists, so the VMM's message never
  * enters the guest's sequence space.
  */
 static int
 take_prologue(int fd, struct bus_shm_create *body, int *passed)
 {
-	struct bus_hdr	hdr;
-	struct msghdr	mh;
-	struct cmsghdr	*cp;
-	struct iovec	iov[2];
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
-	} cmsg_buf;
-	ssize_t		n;
+	struct bus_conn	pro;
+	struct bus_msg	msg;
 
-	*passed = -1;
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
-	iov[1].iov_base = body;
-	iov[1].iov_len = sizeof(*body);
-
-	memset(&mh, 0, sizeof(mh));
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	mh.msg_iov = iov;
-	mh.msg_iovlen = 2;
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = sizeof(cmsg_buf.buf);
-
-	do {
-		n = recvmsg(fd, &mh, 0);
-	} while (n == -1 && errno == EINTR);
-	if (n != (ssize_t)(sizeof(hdr) + sizeof(*body)))
+	bus_conn_init(&pro, fd, BUS_ROLE_COMPOSITOR);
+	if (bus_conn_recv_fd(&pro, &msg, passed) != 0)
 		return (-1);
-	if (hdr.type != BUS_MSG_SHM_CREATE)
+	if (msg.hdr.type != BUS_MSG_SHM_CREATE) {
+		if (*passed >= 0)
+			(void)close(*passed);
+		*passed = -1;
 		return (-1);
-
-	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
-		if (cp->cmsg_level == SOL_SOCKET &&
-		    cp->cmsg_type == SCM_RIGHTS)
-			memcpy(passed, CMSG_DATA(cp), sizeof(int));
 	}
+	*body = msg.u.shm_create;
 	return (0);
 }
 

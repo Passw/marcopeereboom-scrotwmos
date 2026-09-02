@@ -304,59 +304,33 @@ handle_shm_create(struct bus_session *bs, struct bus_msg *msg, int fd)
 }
 
 /*
- * Take a VM's opening SHM_CREATE off the socket by hand, before any
- * bus connection exists, and feed it through the ordinary mapping
- * path — so a guest's window and a container's are validated by the
- * same code rather than by two versions of it that drift.
+ * Take a VM's opening SHM_CREATE off the socket before any bus
+ * connection exists, and feed it through the ordinary mapping path
+ * so a guest's window and a container's are validated by one piece
+ * of code.
  *
- * Returns 0 when a window was mapped.
+ * A throwaway connection does the reading: bus_conn_recv_fd owns the
+ * framing, the descriptor extraction and the close-on-failure, and a
+ * fresh conn accepts any first sequence number.  Discarding it
+ * afterwards is what keeps the VMM out of the guest's sequence space
+ * — the real connection starts fresh on the guest's own first reply.
  */
 static int
 bus_session_take_fb(struct bus_session *bs)
 {
-	struct bus_hdr	hdr;
+	struct bus_conn	pro;
 	struct bus_msg	msg;
-	struct msghdr	mh;
-	struct cmsghdr	*cp;
-	struct iovec	iov[2];
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
-	} cmsg_buf;
-	ssize_t		n;
-	int		passed = -1;
+	int		fd;
 
-	memset(&msg, 0, sizeof(msg));
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
-	iov[1].iov_base = &msg.u.shm_create;
-	iov[1].iov_len = sizeof(msg.u.shm_create);
-
-	memset(&mh, 0, sizeof(mh));
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	mh.msg_iov = iov;
-	mh.msg_iovlen = 2;
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = sizeof(cmsg_buf.buf);
-
-	do {
-		n = recvmsg(bs->bus_fd, &mh, 0);
-	} while (n == -1 && errno == EINTR);
-
-	if (n != (ssize_t)(sizeof(hdr) + sizeof(msg.u.shm_create)) ||
-	    hdr.type != BUS_MSG_SHM_CREATE)
+	bus_conn_init(&pro, bs->bus_fd, BUS_ROLE_COMPOSITOR);
+	if (bus_conn_recv_fd(&pro, &msg, &fd) != 0)
 		return (-1);
-
-	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
-		if (cp->cmsg_level == SOL_SOCKET &&
-		    cp->cmsg_type == SCM_RIGHTS)
-			memcpy(&passed, CMSG_DATA(cp), sizeof(int));
+	if (msg.hdr.type != BUS_MSG_SHM_CREATE) {
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
 	}
-	if (passed < 0)
-		return (-1);
-
-	msg.hdr = hdr;
-	return (handle_shm_create(bs, &msg, passed));
+	return (handle_shm_create(bs, &msg, fd));
 }
 
 /* --- surface lifecycle --------------------------------------------------- */
@@ -1815,12 +1789,14 @@ session_bus_launch(struct swm_session *ss)
 	 * a message from the VMM inside the guest's stream would desync
 	 * the guest's first reply and fail the handshake below.
 	 *
-	 * A VM that offers no window is not an error.  There is nothing
-	 * to draw with, which the session will notice when it tries.
+	 * The VMM refuses to boot a guest without a window, so no
+	 * prologue means a broken VMM, and the launch fails closed.
 	 */
 	if (ss->isolation == SWM_SESSION_VM &&
-	    bus_session_take_fb(bs) != 0)
-		warnx("session %s: no pixel window offered", ss->name);
+	    bus_session_take_fb(bs) != 0) {
+		warnx("session %s: no pixel window from the VMM", ss->name);
+		goto fail;
+	}
 
 	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&bs->conn) != 0) {

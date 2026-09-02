@@ -104,54 +104,26 @@ find_vmm(char *buf, size_t len)
 
 /*
  * A VM session opens with a prologue the guest knows nothing about:
- * the VMM hands over the pixel window before the guest exists.  It
- * has to be taken off the socket with a bare read, before any bus
- * connection is built, or the bus sees SHM_CREATE where it expects
- * HELLO_ACK — and, worse, would put the VMM into the sequence space
- * the guest is about to start counting in.
- *
- * Returns the descriptor, or -1 when the VMM offered no window.
+ * the VMM hands over the pixel window before the guest exists.  A
+ * throwaway connection reads it, so the real one starts fresh on the
+ * guest's own sequence numbering.  Returns the descriptor, or -1.
  */
 static int
 take_fb_prologue(int fd)
 {
-	struct bus_hdr		hdr;
-	struct bus_shm_create	body;
-	struct msghdr		mh;
-	struct cmsghdr		*cp;
-	struct iovec		iov[2];
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
-	} cmsg_buf;
-	ssize_t			n;
-	int			passed = -1;
+	struct bus_conn	pro;
+	struct bus_msg	msg;
+	int		fbfd;
 
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
-	iov[1].iov_base = &body;
-	iov[1].iov_len = sizeof(body);
-
-	memset(&mh, 0, sizeof(mh));
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	mh.msg_iov = iov;
-	mh.msg_iovlen = 2;
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = sizeof(cmsg_buf.buf);
-
-	do {
-		n = recvmsg(fd, &mh, 0);
-	} while (n == -1 && errno == EINTR);
-	if (n != (ssize_t)(sizeof(hdr) + sizeof(body)) ||
-	    hdr.type != BUS_MSG_SHM_CREATE)
+	bus_conn_init(&pro, fd, BUS_ROLE_COMPOSITOR);
+	if (bus_conn_recv_fd(&pro, &msg, &fbfd) != 0)
 		return (-1);
-
-	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
-		if (cp->cmsg_level == SOL_SOCKET &&
-		    cp->cmsg_type == SCM_RIGHTS)
-			memcpy(&passed, CMSG_DATA(cp), sizeof(int));
+	if (msg.hdr.type != BUS_MSG_SHM_CREATE) {
+		if (fbfd >= 0)
+			(void)close(fbfd);
+		return (-1);
 	}
-	return (passed);
+	return (fbfd);
 }
 
 /* The bus, client side: the fb prologue, then HELLO, then PING. */
