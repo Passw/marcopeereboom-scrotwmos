@@ -327,7 +327,7 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 # VM sessions — needs /dev/kvm, swm-vmm, signed blobs, and swm-wl;
 # the privsep leg additionally wants passwordless sudo.  Skips
 # honestly where any of that is missing.
-check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl
+check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo "=== Running VM session tests ==="
 	@sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""

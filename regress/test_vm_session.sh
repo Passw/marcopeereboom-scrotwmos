@@ -57,6 +57,17 @@ wait_log() {
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VMM="$ROOT/build/vmm/swm-vmm"
+PPM_REGION="$ROOT/build/regress/ppm_region"
+GRIM="$(command -v grim 2>/dev/null || true)"
+SHOTS="$ROOT/regress/screenshots"
+
+# The guest paints exactly one color (kernel/init.c, fb_draw), so the
+# screen assert looks for that color and not for "something that is
+# not black": a guest that drew nothing and one that drew the wrong
+# thing must not look alike from here.  R c0, G 80, B 40.
+VM_FB_COLOUR=c08040
+VM_OUT_W=1280
+VM_OUT_H=720
 
 echo "=== VM session tests ==="
 
@@ -150,10 +161,65 @@ trap cleanup EXIT INT TERM HUP
 
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
+wayland_output_width	= $VM_OUT_W
+wayland_output_height	= $VM_OUT_H
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_cpu_max[vm1]	= 150
 EOF
+
+# The guest draws, the compositor maps what it drew, and the pixels
+# reach the screen.  Three asserts because each fails in a different
+# place, and a single "pixels arrived" would not say which.  $1 names
+# the leg.
+vm_pixels() {
+	if wait_log 'guest-std drew a surface' "$SERIAL" 600; then
+		pass "guest drew into its window ($1)"
+	else
+		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
+		fail "guest never drew ($1)"
+		return
+	fi
+	if wait_log 'session vm1: surface 1 created' "$LOG" 100; then
+		pass "compositor mapped the guest surface ($1)"
+	else
+		grep 'session vm1' "$LOG" | tail -4 | sed 's/^/    /'
+		fail "compositor did not map the guest surface ($1)"
+		return
+	fi
+	if [ -z "$GRIM" ] || [ ! -x "$PPM_REGION" ]; then
+		skip_note "grim/ppm_region missing; pixels not asserted ($1)"
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	# One window and no bar, so the surface fills the output.  Inset
+	# past the focus border and require the guest's color nearly
+	# everywhere.  Retried: damage lands on the next frame, and a
+	# capture can arrive a frame early.
+	_ok=0
+	_i=0
+	while [ $_i -lt 30 ]; do
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$GRIM" -t ppm "$WORKDIR/shot.ppm" 2>>"$LOG" || true
+		if "$PPM_REGION" -c "$VM_FB_COLOUR" "$WORKDIR/shot.ppm" \
+		    10 10 $((VM_OUT_W - 10)) $((VM_OUT_H - 10)) 95 \
+		    > "$WORKDIR/shot.txt" 2>&1; then
+			_ok=1
+			break
+		fi
+		_i=$((_i + 1))
+		sleep 1
+	done
+	mkdir -p "$SHOTS"
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$GRIM" -t png "$SHOTS/vm_pixels_$1.png" 2>>"$LOG" || true
+	if [ "$_ok" -eq 1 ]; then
+		pass "the guest's pixels are on screen ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+		fail "the guest's pixels did not reach the screen ($1)"
+	fi
+}
 
 unset LD_PRELOAD
 
@@ -190,6 +256,8 @@ else
 	tail -5 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 	fail "agent never reported the wire"
 fi
+
+vm_pixels none
 
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 if [ -z "$VM_PID" ]; then
@@ -285,6 +353,8 @@ else
 		sudo -n cat /sys/fs/cgroup/scrotwm/vm1/cpu.max 2>/dev/null | sed 's/^/    /'
 		fail "cpu.max not written from the config"
 	fi
+
+	vm_pixels privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	# kind=vm crossed the wire, structurally: the session pid IS
