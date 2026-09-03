@@ -103,6 +103,13 @@ main(void)
 	    &base, &size) == 0 && size == 4096,
 	    "a parameter that is not last still parses");
 
+	base = size = 0;
+	check(fb_cmdline_parse(
+	    "console=ttyS0 virtio_mmio.device=4K@0xd0000000:5 "
+	    "virtio_mmio.device=4K@0xd0001000:6 swm_fb=16384K@0xe0000000",
+	    &base, &size) == 0 && base == 0xe0000000ULL,
+	    "the line with a disk on it is accepted");
+
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
 }

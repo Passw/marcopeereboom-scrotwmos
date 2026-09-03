@@ -397,6 +397,9 @@ arch_handle_exit(struct vm *vm)
 		if (vcon_mmio(vm, run->mmio.phys_addr, run->mmio.len,
 		    run->mmio.data, run->mmio.is_write))
 			return (0);
+		if (vblk_mmio(vm, run->mmio.phys_addr, run->mmio.len,
+		    run->mmio.data, run->mmio.is_write))
+			return (0);
 		/* Reads see all-ones, writes vanish. */
 		if (!run->mmio.is_write)
 			memset(run->mmio.data, 0xff, run->mmio.len);

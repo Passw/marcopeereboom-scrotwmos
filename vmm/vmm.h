@@ -103,6 +103,21 @@ void	vm_kick(void);
 #define VCON_IRQ	5
 #define VCON_QUEUE_MAX	64
 
+/*
+ * virtio-mmio block device: the page after the console's, the next
+ * free line (0 is the PIT, 4 COM1, 5 the console).  One request is
+ * at most SEG_MAX buffers of SIZE_MAX bytes, which is what the driver
+ * is told and what the device enforces whether or not it listened.
+ */
+#define VBLK_MMIO_BASE	0xd0001000ULL
+#define VBLK_MMIO_SIZE	0x1000ULL
+#define VBLK_IRQ	6
+#define VBLK_QUEUE_MAX	128
+#define VBLK_SEG_MAX	(VBLK_QUEUE_MAX - 2)	/* header and status */
+#define VBLK_SIZE_MAX	65536
+#define VBLK_REQ_MAX	((uint64_t)VBLK_SEG_MAX * VBLK_SIZE_MAX)
+#define VBLK_SECTOR	512
+
 /* kvm.c — arch-independent KVM plumbing. */
 int	vm_create(struct vm *vm, size_t ram_size);
 /* The shared pixel window; -1 if it could not be made. */
@@ -125,6 +140,14 @@ int	vcon_start(struct vm *vm, int fd);
 void	vcon_stop(void);
 /* Returns 1 = ours (data filled or consumed), 0 = not our window. */
 int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
+	    int is_write);
+
+/* virtio_blk.c — the disk; fd is the launcher's open, read-write file. */
+/* Refuses a disk fd that is not a regular read-write file of sectors. */
+int	vblk_check_fd(int fd);
+int	vblk_start(struct vm *vm, int fd);
+void	vblk_stop(void);
+int	vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 #endif

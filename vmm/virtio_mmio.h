@@ -54,6 +54,7 @@
 
 #define VMMIO_MAGIC	0x74726976
 #define VMMIO_VERSION	2
+#define VMMIO_ID_BLOCK	2
 #define VMMIO_ID_CONSOLE	3
 
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
@@ -100,6 +101,31 @@ struct vcon_ctl {
 #define VCON_CTL_CONSOLE_PORT	4	/* host: make it a console (unused) */
 #define VCON_CTL_PORT_OPEN	6	/* both: (dis)connected */
 #define VCON_CTL_BAD_ID		(~0U)
+
+/*
+ * virtio-blk device class (spec 5.2): the features we offer, the
+ * config fields the driver reads for them, and the request the
+ * driver posts — a 16-byte header, the data, one status byte.
+ */
+#define VBLK_F_SIZE_MAX		(1U << 1)	/* config size_max holds */
+#define VBLK_F_SEG_MAX		(1U << 2)	/* config seg_max holds */
+#define VBLK_F_FLUSH		(1U << 9)	/* T_FLUSH is served */
+#define VBLK_CFG_CAPACITY	0	/* u64 sectors, from R_CONFIG */
+#define VBLK_CFG_SIZE_MAX	8	/* u32 bytes per data buffer */
+#define VBLK_CFG_SEG_MAX	12	/* u32 data buffers per request */
+
+struct virtio_blk_req {
+	uint32_t	type;
+	uint32_t	reserved;
+	uint64_t	sector;
+};
+#define VIRTIO_BLK_T_IN		0
+#define VIRTIO_BLK_T_OUT	1
+#define VIRTIO_BLK_T_FLUSH	4
+#define VIRTIO_BLK_T_GET_ID	8
+#define VIRTIO_BLK_S_OK		0
+#define VIRTIO_BLK_S_IOERR	1
+#define VIRTIO_BLK_S_UNSUPP	2
 
 /*
  * Split ring layout (spec 2.7.6, 2.7.8) as byte offsets from each

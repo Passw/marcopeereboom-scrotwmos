@@ -29,7 +29,10 @@
  * Exit 0: the guest stopped clean.  1: the VMM failed.  2: the guest
  * lied to a device and was halted as hostile.
  *
- * usage: swm-vmm [-d blobdir] [-F flavor] [-t seconds] [-f fd]
+ * -b is a disk: an open, read-write regular file, presented to the
+ * guest as virtio-blk.  The launcher opened it; we never see a path.
+ *
+ * usage: swm-vmm [-d blobdir] [-F flavor] [-t seconds] [-f fd] [-b fd]
  */
 
 #include "vmm/vmm.h"
@@ -274,13 +277,23 @@ fb_announce(int bus, struct vm *vm)
 
 /*
  * The guest's command line.  x86 has no device tree, so the console
- * window rides here when a wire is attached.
+ * window rides here when a wire is attached, and the disk's window
+ * when there is a disk; the kernel takes one virtio_mmio.device per
+ * device, space-separated.
  */
 static void
-build_cmdline(char *buf, size_t len, int wire, int fb)
+build_cmdline(char *buf, size_t len, int wire, int fb, int disk)
 {
-	char	fbarg[64];
+	char	fbarg[64], diskarg[64];
 	int	n;
+
+	diskarg[0] = '\0';
+	if (disk && snprintf(diskarg, sizeof(diskarg),
+	    " virtio_mmio.device=%lluK@0x%llx:%d",
+	    (unsigned long long)(VBLK_MMIO_SIZE >> 10),
+	    (unsigned long long)VBLK_MMIO_BASE, VBLK_IRQ) >=
+	    (int)sizeof(diskarg))
+		errx(1, "disk cmdline too long");
 
 	/*
 	 * The guest is told where its pixels go the same way it is
@@ -297,11 +310,12 @@ build_cmdline(char *buf, size_t len, int wire, int fb)
 
 	if (wire)
 		n = snprintf(buf, len,
-		    "console=ttyS0 virtio_mmio.device=%lluK@0x%llx:%d%s",
+		    "console=ttyS0 virtio_mmio.device=%lluK@0x%llx:%d%s%s",
 		    (unsigned long long)(VCON_MMIO_SIZE >> 10),
-		    (unsigned long long)VCON_MMIO_BASE, VCON_IRQ, fbarg);
+		    (unsigned long long)VCON_MMIO_BASE, VCON_IRQ, diskarg,
+		    fbarg);
 	else
-		n = snprintf(buf, len, "console=ttyS0%s", fbarg);
+		n = snprintf(buf, len, "console=ttyS0%s%s", diskarg, fbarg);
 	if (n < 0 || n >= (int)len)
 		errx(1, "cmdline too long");
 }
@@ -315,13 +329,16 @@ main(int argc, char **argv)
 	char			 cmdline[256];
 	const char		*flavor = "guest-std";
 	const char		*dopt = NULL;
-	int			 ch, rv, tmo = 0, bus = -1, fb;
+	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb;
 
 	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
 	(void)setvbuf(stderr, NULL, _IOLBF, 0);
 
-	while ((ch = getopt(argc, argv, "d:F:f:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:t:")) != -1) {
 		switch (ch) {
+		case 'b':
+			disk = parse_num(optarg, 0, "b");
+			break;
 		case 'd':
 			dopt = optarg;
 			break;
@@ -336,22 +353,28 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: swm-vmm [-d blobdir] [-F flavor]"
-			    " [-t seconds] [-f fd]");
+			    " [-t seconds] [-f fd] [-b fd]");
 		}
 	}
 
 	/*
-	 * The bus must not leak into the verifier's fork+exec below:
-	 * close-on-exec now.  Validation stays vcon_start()'s job —
-	 * a bad fd number is a no-op here and is refused there.
+	 * Neither fd may leak into the verifier's fork+exec below:
+	 * close-on-exec now.  Validation stays the device's job — a bad
+	 * fd number is a no-op here and is refused there.
 	 */
 	if (bus >= 0)
 		(void)fcntl(bus, F_SETFD, FD_CLOEXEC);
+	if (disk >= 0)
+		(void)fcntl(disk, F_SETFD, FD_CLOEXEC);
 
 	repo_root(root, sizeof(root));
 	find_blob(root, dopt, flavor, blob, sizeof(blob));
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
 		errx(1, "vm setup failed");
+
+	/* A disk that is not a disk is refused before the guest exists. */
+	if (disk >= 0 && vblk_start(&vm, disk) != 0)
+		errx(1, "disk setup failed");
 
 	/*
 	 * The pixel window is only worth having when somebody is
@@ -374,7 +397,7 @@ main(int argc, char **argv)
 			errx(1, "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), bus >= 0, fb);
+	build_cmdline(cmdline, sizeof(cmdline), bus >= 0, fb, disk >= 0);
 	if (arch_load_kernel(&vm, blob, cmdline) != 0)
 		errx(1, "kernel load failed");
 	if (arch_vcpu_init(&vm) != 0)
@@ -399,5 +422,6 @@ main(int argc, char **argv)
 	warnx("booting %s", blob);
 	rv = vm_run(&vm);
 	vcon_stop();
+	vblk_stop();
 	return (rv < 0 ? 1 : rv);
 }
