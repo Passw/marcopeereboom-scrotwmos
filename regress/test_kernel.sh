@@ -61,9 +61,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and seventeen over swm-vmm; the qemu wire leg
+# Five artifact asserts and eighteen over swm-vmm; the qemu wire leg
 # (three) only stands in where swm-vmm cannot run.
-PLAN=$((22 + (1 - VMM_OK) * 3))
+PLAN=$((23 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -215,7 +215,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 17
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 18
 else
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
 	    grep -q 'guest-std hello' "$WORK/vmm.log"; then
@@ -318,6 +318,21 @@ else
 	else
 		sed 's/^/    /' "$WORK/fb.log" | tail -8
 		fail "the pixel window did not reach the compositor"
+	fi
+
+	# The guest's serial rides the VMM's stdout.  A log reader that
+	# went away must not let the guest's next byte end the VMM by
+	# SIGPIPE, with none of the exit codes: the deadline must still
+	# be what ends it, and the exit still 0.
+	( timeout 60 "$VMM" -d "$OUT" -t 5 < /dev/null 2> "$WORK/vmm-pipe.err"
+	  echo "vmm exit=$?" > "$WORK/vmm-pipe.rc" ) | head -c 1 > /dev/null
+	if grep -q '^vmm exit=0$' "$WORK/vmm-pipe.rc" 2>/dev/null && \
+	    grep -q 'signal 14, stopping guest' "$WORK/vmm-pipe.err"; then
+		pass "swm-vmm outlives a serial reader that went away"
+	else
+		cat "$WORK/vmm-pipe.rc" 2>/dev/null | sed 's/^/    /'
+		tail -3 "$WORK/vmm-pipe.err" | sed 's/^/    /'
+		fail "swm-vmm did not survive the serial pipe closing"
 	fi
 
 	# ── the disk ───────────────────────────────────────────────────

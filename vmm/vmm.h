@@ -27,6 +27,14 @@
 #define VMM_RAM_SIZE	(512ULL << 20)
 #define VMM_MMIO_DATA_MAX	sizeof(((struct kvm_run *)0)->mmio.data)
 
+/*
+ * One vcpu.  More than a size: the block device serves requests from
+ * MMIO exits without a lock because there is exactly one thread that
+ * can take one, and it asserts on this at compile time.  Raising it
+ * means giving that device its lock first.
+ */
+#define VMM_NVCPU	1
+
 struct vm {
 	int		 kvm_fd;
 	int		 vm_fd;
@@ -65,13 +73,9 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 extern int vmm_halt;
 void	vm_halt(struct vm *vm, int why);
 void	vm_kick(void);
+/* A stop or halt has been asked for; a device mid-work should leave. */
+int	vm_stopping(void);
 
-/*
- * virtio-mmio console window and its interrupt line.  x86 learns of
- * it from the kernel command line; arm64 will get a device tree node.
- * The window sits above guest RAM, so no memslot backs it and every
- * access exits to us.
- */
 /*
  * The framebuffer window: a second memory slot, and the only guest
  * memory anyone outside the VMM ever sees.
@@ -98,6 +102,12 @@ void	vm_kick(void);
  */
 #define VMM_FB_SHM_ID	1ULL
 
+/*
+ * virtio-mmio console window and its interrupt line.  x86 learns of
+ * it from the kernel command line; arm64 will get a device tree node.
+ * The window sits above guest RAM, so no memslot backs it and every
+ * access exits to us.
+ */
 #define VCON_MMIO_BASE	0xd0000000ULL
 #define VCON_MMIO_SIZE	0x1000ULL
 #define VCON_IRQ	5
@@ -106,8 +116,9 @@ void	vm_kick(void);
 /*
  * virtio-mmio block device: the page after the console's, the next
  * free line (0 is the PIT, 4 COM1, 5 the console).  One request is
- * at most SEG_MAX buffers of SIZE_MAX bytes, which is what the driver
- * is told and what the device enforces whether or not it listened.
+ * at most SEG_MAX buffers of at most SIZE_MAX bytes each, which is
+ * what the driver is told and what the device enforces, buffer by
+ * buffer, whether or not it listened.
  */
 #define VBLK_MMIO_BASE	0xd0001000ULL
 #define VBLK_MMIO_SIZE	0x1000ULL
@@ -117,6 +128,17 @@ void	vm_kick(void);
 #define VBLK_SIZE_MAX	65536
 #define VBLK_REQ_MAX	((uint64_t)VBLK_SEG_MAX * VBLK_SIZE_MAX)
 #define VBLK_SECTOR	512
+
+/*
+ * A memslot wins over an MMIO exit without a word: RAM that grew over
+ * a device window would bury the device, and the fb slot over one
+ * likewise.  The layout is a fact the compiler keeps.
+ */
+_Static_assert(VMM_RAM_SIZE <= VCON_MMIO_BASE, "RAM overlaps the console");
+_Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= VBLK_MMIO_BASE,
+    "the console window overlaps the disk's");
+_Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VMM_FB_BASE,
+    "the disk window overlaps the framebuffer");
 
 /* kvm.c — arch-independent KVM plumbing. */
 int	vm_create(struct vm *vm, size_t ram_size);

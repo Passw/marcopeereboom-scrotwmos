@@ -76,6 +76,7 @@ struct vring_desc {
 };
 #define DESC_F_NEXT	1
 #define DESC_F_WRITE	2
+#define DESC_F_INDIRECT	4	/* never offered; a descriptor that lies */
 
 /* Used ring element (spec 2.7.8). */
 struct vring_used_elem {

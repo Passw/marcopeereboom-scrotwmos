@@ -414,6 +414,15 @@ main(int argc, char **argv)
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    sigaction(SIGALRM, &sa, NULL) != 0)
 		err(1, "sigaction");
+	/*
+	 * The guest's serial console rides our stdout.  A launcher whose
+	 * log reader went away must not let the guest's next byte end
+	 * the VMM by SIGPIPE, at a moment the guest chooses, with none
+	 * of the exit codes above; the write fails with EPIPE instead
+	 * and the byte is lost, as on an unplugged line.
+	 */
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+		err(1, "signal");
 	if (bus >= 0 && vcon_start(&vm, bus) != 0)
 		errx(1, "wire setup failed");
 	if (tmo > 0)

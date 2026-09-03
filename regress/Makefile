@@ -46,14 +46,17 @@ ISOLATION_TESTS = $(B)/test_isolation
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
 E2E_TESTS = $(B)/test_e2e
 
-# The virtio-mmio console device model, driven like the Linux driver.
-# No KVM, so it runs on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vmm_fb $(B)/test_fb_cmdline
+# The virtio-mmio device models — console and block — driven like the
+# Linux driver.  No KVM, so they run on every arch, including the ones
+# with no VMM.
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
 ifeq ($(shell uname -m),x86_64)
 KVM_TESTS = $(B)/test_vmm_halt
+# The bzImage loader: the x86_64 backend, but no KVM, so `check` runs it.
+X86_TESTS = $(B)/test_vmm_load
 endif
 
 # Namespace tests require CAP_SYS_ADMIN to run; `check` builds them but
@@ -111,6 +114,13 @@ $(B)/test_seat_live: test_seat_live.c | $(B)
 
 $(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fb_cmdline.c ../kernel/fb_cmdline.c
+
+$(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_count.c ../kernel/count.c
+
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -239,7 +249,7 @@ $(B)/ppm_region: ppm_region.c | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS)
 	@sh test_tally.sh
 	@echo ""
 	@echo "=== Running libswm unit tests ==="
@@ -277,6 +287,11 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline
+	@echo ""
+	@echo "=== Running guest boot count tests ==="
+	@$(B)/test_count
+	@echo ""
+	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
@@ -374,7 +389,7 @@ check-ns: $(NS_TESTS)
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
-		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/vm_wire_test \
+		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region \

@@ -20,30 +20,42 @@
  * The launcher opens the file and hands us the descriptor; we never
  * see a path.  The guest sees /dev/vda, capacity is the file's size
  * in 512-byte sectors, and the host maps bytes: what filesystem the
- * guest puts on them is the guest's business.  FLUSH is fdatasync(2),
- * so what a guest fsyncs is on the host's disk when the request comes
- * back, and a guest that is killed loses only what it had not synced,
- * exactly as on real hardware.
+ * guest puts on them is the guest's business.  FLUSH is fdatasync(2)
+ * when there is something to sync, so what a guest fsyncs is on the
+ * host's disk when the request comes back, and a guest that is killed
+ * loses only what it had not synced, exactly as on real hardware.
+ * The file is leased for the VMM's lifetime: a second VMM handed the
+ * same file is refused before its guest exists.
  *
- * Threading: none.  Every access is an MMIO exit on the vcpu thread,
- * and a request is served synchronously inside the QueueNotify exit
- * with preadv(2)/pwritev(2) straight into the guest's buffers.  The
- * guest waits on its own I/O, as it would on a disk; there is no io
- * thread, no mutex, and nothing for one to protect.  The console is
- * different because its peer is a socket that may not be ready.
+ * Threading: none.  Every access is an MMIO exit on the one vcpu
+ * thread, and a request is served synchronously inside the
+ * QueueNotify exit with preadv(2)/pwritev(2) straight into the
+ * guest's buffers.  The guest waits on its own I/O, as it would on a
+ * disk; there is no io thread, no mutex, and nothing for one to
+ * protect — which is true only while VMM_NVCPU is one, and the
+ * static assertion below is what makes a second vcpu fail this file
+ * before it fails the guest.  The console is different because its
+ * peer is a socket that may not be ready.
  *
  * Trust boundary: as the console's, and this device is the newer and
  * larger guest-to-host surface, because a request names sectors and
  * lengths as well as buffers.  The ring is walked by virtqueue.c, so
- * every buffer is inside guest RAM before a byte moves.  A request
- * whose chain has no header or no status byte cannot be answered and
- * is a lie: the guest is halted as hostile.  A request that is
- * well-formed but wrong — a sector past the end, a length that is not
- * whole sectors or is larger than we ever offered to take, a buffer
- * pointing the wrong way — is answered with IOERR and touches
- * nothing, because a driver bug is not a compromise and the driver
- * deserves to hear about it.  A type we do not serve is UNSUPP.
+ * every buffer is inside guest RAM before a byte moves.  A request is
+ * read the way the spec insists a device reads one (2.7.4): the
+ * header is the first sixteen device-readable bytes wherever the
+ * descriptors put them, the status byte is the last byte of the last
+ * descriptor, which must be device-writable, and the data is what
+ * lies between.  A chain that has no such header or no such status
+ * byte cannot be answered and is a lie: the guest is halted as
+ * hostile.  A request that is well-formed but wrong — a sector past
+ * the end, a length that is not whole sectors or larger than we ever
+ * offered to take, a buffer pointing the wrong way — is answered with
+ * IOERR and touches nothing, because a driver bug is not a compromise
+ * and the driver deserves to hear about it.  A type we do not serve
+ * is UNSUPP.
  */
+
+#define _GNU_SOURCE	/* F_OFD_SETLK */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
@@ -55,15 +67,17 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+_Static_assert(VMM_NVCPU == 1,
+    "virtio-blk serves requests without a lock: one vcpu, or add one");
 
 #define VBLK_VENDOR	0x006d7773	/* "swm" */
 #define VBLK_NQUEUES	1
 #define VBLK_ID		"swm-vblk"	/* what GET_ID answers */
 #define VBLK_ID_LEN	20		/* the buffer the spec sizes for it */
-#define VBLK_NSEGS	(VBLK_SEG_MAX + 2)	/* header, data, status */
+#define VBLK_NSEGS	VBLK_QUEUE_MAX	/* a chain fills the ring at most */
 #define VF_WORDS	2		/* 64 feature bits, two selectors */
 
 #define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_FLUSH)
@@ -72,6 +86,8 @@ static struct {
 	int		enabled;
 	int		fd;
 	uint64_t	capacity;	/* sectors */
+	int		dirty;		/* written since the last fdatasync */
+	int		refused;	/* the first refusal was logged */
 
 	uint32_t	status;
 	uint32_t	dev_feat_sel;
@@ -81,19 +97,29 @@ static struct {
 	uint32_t	isr;
 	struct vq	q[VBLK_NQUEUES];
 
-	/* The chain being served; one request at a time, by design. */
+	/*
+	 * The chain being served, one request at a time by design: the
+	 * descriptors as walked, then the data as an iovec with the
+	 * header and status byte carved out, however the driver framed
+	 * them.
+	 */
 	struct vq_seg	segs[VBLK_NSEGS];
-	struct iovec	iov[VBLK_SEG_MAX];
+	struct iovec	iov[VBLK_NSEGS];
+	uint32_t	niov;
+	uint64_t	total;		/* data bytes */
+	uint64_t	readable;	/* of which device-readable */
+	uint64_t	writable;	/* of which device-writable */
+	int		oversize;	/* a data segment over SIZE_MAX */
 } vb = {
 	.fd = -1,
 };
 
-/* The used-buffer interrupt: note it in the isr, then pulse the line. */
+/* The used-buffer interrupt: note it in the isr, then raise the line. */
 static void
-pulse_irq(struct vm *vm)
+raise_irq(struct vm *vm)
 {
 	vb.isr |= INT_VRING;
-	vq_pulse_irq(vm, VBLK_IRQ);
+	vq_irq(vm, VBLK_IRQ, 1);
 }
 
 /* The ring lied; vq_wedge() says what that means.  Ours is the disk. */
@@ -105,8 +131,8 @@ wedge(struct vm *vm, const char *what)
 
 /*
  * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten.  The file and its capacity are not
- * the driver's: they stay.
+ * driver negotiated is forgotten.  The file, its capacity, its lease
+ * and what is unsynced in it are not the driver's: they stay.
  */
 static void
 vblk_reset(void)
@@ -125,82 +151,84 @@ vblk_reset(void)
  * the sector offset.  -1 on any short or failed transfer: a regular
  * file inside its size has no honest reason for either, and a
  * partial answer would be a lie to the guest about its own data.
+ * A write marks the file dirty before it is attempted, because a
+ * failed write may still have landed in part.
  */
 static int
-transfer(int write, struct iovec *iov, uint32_t n, uint64_t total,
-    uint64_t sector)
+transfer(int to_file, uint64_t sector)
 {
 	ssize_t	rv;
-	off_t	off = (off_t)(sector * VBLK_SECTOR);
+	off_t	off;
 
+	/* Inside capacity, so inside the file's size, so inside off_t. */
+	off = sector * VBLK_SECTOR;
+	if (to_file)
+		vb.dirty = 1;
 	for (;;) {
-		rv = write ? pwritev(vb.fd, iov, (int)n, off) :
-		    preadv(vb.fd, iov, (int)n, off);
+		rv = to_file ? pwritev(vb.fd, vb.iov, (int)vb.niov, off) :
+		    preadv(vb.fd, vb.iov, (int)vb.niov, off);
 		if (rv < 0 && errno == EINTR)
 			continue;
 		break;
 	}
-	return (rv >= 0 && (uint64_t)rv == total ? 0 : -1);
+	return (rv >= 0 && (uint64_t)rv == vb.total ? 0 : -1);
 }
 
 /*
- * Serve one well-formed request: hdr is the guest's header, the data
- * segments are segs[1..n-2], and the answer is the status byte, plus
- * how many bytes of device-writable buffer we filled for the used
- * element.
+ * Serve one framed request: the header, and the data laid out in
+ * vb.iov.  The answer is the status byte, plus how many bytes of
+ * device-writable buffer we filled for the used element.  Every
+ * refusal is decided before a byte moves.
  */
 static uint8_t
-execute(const struct virtio_blk_req *hdr, uint32_t nd, uint32_t *filled)
+execute(const struct virtio_blk_req *hdr, uint32_t *filled)
 {
-	uint64_t	total, sectors;
+	uint64_t	sectors;
 	uint32_t	i, len, off;
 	uint8_t		id[VBLK_ID_LEN];
-	int		write;
+	int		to_file;
 
 	*filled = 0;
 	switch (hdr->type) {
 	case VIRTIO_BLK_T_IN:
 	case VIRTIO_BLK_T_OUT:
-		write = hdr->type == VIRTIO_BLK_T_OUT;
-		total = 0;
-		for (i = 0; i < nd; i++) {
-			if (vb.segs[1 + i].write == write)
-				return (VIRTIO_BLK_S_IOERR);
-			vb.iov[i].iov_base = vb.segs[1 + i].p;
-			vb.iov[i].iov_len = vb.segs[1 + i].len;
-			total += vb.segs[1 + i].len;
-		}
-		if (total == 0 || total % VBLK_SECTOR != 0 ||
-		    total > VBLK_REQ_MAX)
+		to_file = hdr->type == VIRTIO_BLK_T_OUT;
+		if ((to_file ? vb.writable : vb.readable) != 0 || vb.oversize)
 			return (VIRTIO_BLK_S_IOERR);
-		sectors = total / VBLK_SECTOR;
+		if (vb.total == 0 || vb.total % VBLK_SECTOR != 0 ||
+		    vb.total > VBLK_REQ_MAX)
+			return (VIRTIO_BLK_S_IOERR);
+		sectors = vb.total / VBLK_SECTOR;
 		if (hdr->sector >= vb.capacity ||
 		    sectors > vb.capacity - hdr->sector)
 			return (VIRTIO_BLK_S_IOERR);
-		if (transfer(write, vb.iov, nd, total, hdr->sector) != 0)
+		if (transfer(to_file, hdr->sector) != 0)
 			return (VIRTIO_BLK_S_IOERR);
-		if (!write)
-			*filled = (uint32_t)total;
+		if (!to_file)
+			*filled = (uint32_t)vb.total;
 		return (VIRTIO_BLK_S_OK);
 	case VIRTIO_BLK_T_FLUSH:
 		/* No data, and the spec has the driver name sector 0. */
-		if (nd != 0 || hdr->sector != 0)
+		if (vb.total != 0 || hdr->sector != 0)
 			return (VIRTIO_BLK_S_IOERR);
-		return (fdatasync(vb.fd) == 0 ? VIRTIO_BLK_S_OK :
-		    VIRTIO_BLK_S_IOERR);
+		if (!vb.dirty)
+			return (VIRTIO_BLK_S_OK);
+		if (fdatasync(vb.fd) != 0)
+			return (VIRTIO_BLK_S_IOERR);
+		vb.dirty = 0;
+		return (VIRTIO_BLK_S_OK);
 	case VIRTIO_BLK_T_GET_ID:
 		/* The spec sizes the answer at twenty bytes, NUL-padded. */
+		if (vb.readable != 0)
+			return (VIRTIO_BLK_S_IOERR);
 		memset(id, 0, sizeof(id));
 		memcpy(id, VBLK_ID, sizeof(VBLK_ID));
 		off = 0;
-		for (i = 0; i < nd && off < sizeof(id); i++) {
-			if (!vb.segs[1 + i].write)
-				return (VIRTIO_BLK_S_IOERR);
-			len = vb.segs[1 + i].len;
+		for (i = 0; i < vb.niov && off < sizeof(id); i++) {
+			len = (uint32_t)vb.iov[i].iov_len;
 			if (len > sizeof(id) - off)
 				len = (uint32_t)(sizeof(id) - off);
-			if (len > 0)
-				memcpy(vb.segs[1 + i].p, id + off, len);
+			memcpy(vb.iov[i].iov_base, id + off, len);
 			off += len;
 		}
 		*filled = off;
@@ -211,24 +239,90 @@ execute(const struct virtio_blk_req *hdr, uint32_t nd, uint32_t *filled)
 }
 
 /*
- * A chain the driver posted.  Its shape is the contract: a 16-byte
- * device-readable header first, a 1-byte device-writable status last,
- * and the data between them.  Anything else cannot be answered and
- * is a lie (-1).  A chain of the right shape is always answered, in
- * the status byte, and *used says how much of the guest's writable
- * buffer we filled, the status byte included.
+ * Frame the chain the driver posted (spec 2.7.4): copy the header
+ * out of the first sixteen device-readable bytes, take the status
+ * byte as the last byte of the last descriptor, and lay the rest out
+ * as data in vb.iov with its direction and size accounted.  -1 when
+ * the chain cannot be answered: fewer than sixteen readable bytes in
+ * front, or a last descriptor the device may not write.
+ */
+static int
+frame(uint32_t n, struct virtio_blk_req *hdr, uint8_t **status)
+{
+	const struct vq_seg	*s;
+	uint32_t		 si, so, off, take, len;
+
+	si = so = off = 0;
+	while (off < sizeof(*hdr)) {
+		if (si >= n || vb.segs[si].write)
+			return (-1);
+		s = &vb.segs[si];
+		take = (uint32_t)sizeof(*hdr) - off;
+		if (take > s->len - so)
+			take = s->len - so;
+		if (take > 0)
+			memcpy((uint8_t *)hdr + off, s->p + so, take);
+		off += take;
+		so += take;
+		if (so == s->len) {
+			si++;
+			so = 0;
+		}
+	}
+	s = &vb.segs[n - 1];
+	if (!s->write || s->len == 0)
+		return (-1);
+	*status = s->p + s->len - 1;
+
+	vb.niov = 0;
+	vb.total = vb.readable = vb.writable = 0;
+	vb.oversize = 0;
+	for (; si < n; si++, so = 0) {
+		s = &vb.segs[si];
+		len = s->len - so;
+		if (si == n - 1)
+			len--;		/* the status byte */
+		if (len == 0)
+			continue;
+		if (len > VBLK_SIZE_MAX)
+			vb.oversize = 1;
+		vb.iov[vb.niov].iov_base = s->p + so;
+		vb.iov[vb.niov].iov_len = len;
+		vb.niov++;
+		vb.total += len;
+		if (s->write)
+			vb.writable += len;
+		else
+			vb.readable += len;
+	}
+	return (0);
+}
+
+/*
+ * A chain the driver posted: frame it, serve it, answer in the
+ * status byte, and say how much of the guest's writable buffer we
+ * filled, the status byte included.  A refusal is the driver's to
+ * see, in the status byte; the first one is also said here, once per
+ * VMM, because a driver bug is otherwise invisible from the host and
+ * a hostile guest must not get a log line per request.
  */
 static int
 request(uint32_t n, uint32_t *used)
 {
 	struct virtio_blk_req	hdr;
+	uint8_t			*status;
 	uint32_t		filled;
+	uint8_t			st;
 
-	if (n < 2 || vb.segs[0].write || vb.segs[0].len != sizeof(hdr) ||
-	    !vb.segs[n - 1].write || vb.segs[n - 1].len != 1)
+	if (frame(n, &hdr, &status) != 0)
 		return (-1);
-	memcpy(&hdr, vb.segs[0].p, sizeof(hdr));
-	*vb.segs[n - 1].p = execute(&hdr, n - 2, &filled);
+	st = execute(&hdr, &filled);
+	if (st != VIRTIO_BLK_S_OK && !vb.refused) {
+		vb.refused = 1;
+		warnx("virtio-blk: refused a request: type %u sector %llu, "
+		    "status %u", hdr.type, (unsigned long long)hdr.sector, st);
+	}
+	*status = st;
 	*used = filled + 1;
 	return (0);
 }
@@ -236,7 +330,11 @@ request(uint32_t n, uint32_t *used)
 /*
  * The request queue, one ring's worth per pass: the driver spins on
  * the used ring for each chain, so everything is served inside the
- * notify exit that announced it.
+ * notify exit that announced it.  A pass can be a ring's worth of
+ * megabytes of synchronous I/O, so a stop that arrived — TERM, the
+ * deadline, a halt — is honoured between chains rather than after
+ * the whole pass; a chain not yet served is not consumed, so nothing
+ * is lost by leaving.
  */
 static void
 vblk_drain(struct vm *vm)
@@ -246,7 +344,8 @@ vblk_drain(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vb.status); k++) {
+	for (k = 0; k < q->num && vq_live(q, vb.status) && !vm_stopping();
+	    k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "avail ring");
@@ -257,7 +356,7 @@ vblk_drain(struct vm *vm)
 			break;
 		}
 		if (request(n, &used) != 0) {
-			wedge(vm, "request shape");
+			wedge(vm, "request framing");
 			break;
 		}
 		rv = vq_used(vm, q, head, used);
@@ -268,13 +367,14 @@ vblk_drain(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		pulse_irq(vm);
+		raise_irq(vm);
 }
 
 /*
  * Driver status writes.  FEATURES_OK is granted only when the driver
- * accepted exactly what we offered; and NEEDS_RESET, once we set it,
- * outlives every write but zero.
+ * accepted exactly what we offered; NEEDS_RESET is the device's bit,
+ * never the driver's to set, and once we set it, it outlives every
+ * write but zero.
  */
 static void
 status_write(uint32_t v)
@@ -283,6 +383,7 @@ status_write(uint32_t v)
 		vblk_reset();
 		return;
 	}
+	v &= ~VIRTIO_S_NEEDS_RESET;
 	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
 	    (vb.drv_feat[0] != VBLK_FEATURES || vb.drv_feat[1] != VF_VERSION_1))
 		v &= ~VIRTIO_S_FEATURES_OK;
@@ -363,6 +464,8 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 		break;
 	case R_INT_ACK:
 		vb.isr &= ~v;
+		if (vb.isr == 0)
+			vq_irq(vm, VBLK_IRQ, 0);
 		break;
 	case R_STATUS:
 		status_write(v);
@@ -418,12 +521,17 @@ vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 }
 
 /*
- * The disk is a regular file, open read-write, of whole sectors and
- * at least one.  Refused before the guest exists, like the bus fd;
- * a path never reaches us, so this is the only check there is.
+ * The disk is a regular file, open read-write and plain — no
+ * O_APPEND, which makes the kernel ignore every offset we pass, no
+ * O_DIRECT, which makes every unaligned guest buffer an error, no
+ * O_PATH, which is not open at all — of whole sectors and at least
+ * one.  Refused before the guest
+ * exists, like the bus fd; a path never reaches us, so this is the
+ * only check there is.  *size is the file's, for the caller that
+ * goes on to use it.
  */
-int
-vblk_check_fd(int fd)
+static int
+disk_check(int fd, off_t *size)
 {
 	struct stat	st;
 	int		fl;
@@ -437,28 +545,61 @@ vblk_check_fd(int fd)
 		warnx("disk fd %d is not open read-write", fd);
 		return (-1);
 	}
+	if ((fl & (O_APPEND | O_DIRECT | O_PATH)) != 0) {
+		warnx("disk fd %d is open with O_APPEND, O_DIRECT or O_PATH",
+		    fd);
+		return (-1);
+	}
 	if (st.st_size <= 0 || st.st_size % VBLK_SECTOR != 0) {
 		warnx("disk fd %d: %lld bytes is not whole sectors", fd,
 		    (long long)st.st_size);
 		return (-1);
 	}
+	*size = st.st_size;
 	return (0);
 }
 
 int
+vblk_check_fd(int fd)
+{
+	off_t	size;
+
+	return (disk_check(fd, &size));
+}
+
+/*
+ * Take the disk, and lease it: an open-file-description lock over the
+ * whole file, so the launcher's own descriptor for it does not
+ * conflict and any other VMM's does.  Two guests on one image would
+ * each corrupt the other's filesystem and nothing on the host would
+ * notice; this is what notices.
+ */
+int
 vblk_start(struct vm *vm, int fd)
 {
-	struct stat	st;
+	struct flock	fl;
+	off_t		size;
 
-	if (vblk_check_fd(fd) != 0 || fstat(fd, &st) != 0)
+	if (disk_check(fd, &size) != 0)
 		return (-1);
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	if (fcntl(fd, F_OFD_SETLK, &fl) != 0) {
+		warnx("disk fd %d is in use by another VMM", fd);
+		return (-1);
+	}
 	vblk_reset();
 	vb.fd = fd;
-	vb.capacity = (uint64_t)st.st_size / VBLK_SECTOR;
+	vb.capacity = (uint64_t)size / VBLK_SECTOR;
+	/* Whatever the launcher wrote and did not sync, the first FLUSH does. */
+	vb.dirty = 1;
+	vb.refused = 0;
 	vb.enabled = 1;
 	return (0);
 }
 
+/* Closing the descriptor releases the lease with it. */
 void
 vblk_stop(void)
 {

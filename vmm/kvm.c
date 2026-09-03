@@ -73,6 +73,18 @@ vm_halt(struct vm *vm, int why)
 	(void)pthread_kill(vm->vcpu_thread, SIGUSR1);
 }
 
+/*
+ * The signal or the halt has landed and vm_run() will act on it at
+ * the next exit; a device serving a long pass inside this exit asks
+ * here between units of work, so a stop is never a whole pass late.
+ */
+int
+vm_stopping(void)
+{
+	return (vmm_stop != 0 ||
+	    __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE) != 0);
+}
+
 /* Guest RAM: one anonymous mapping, one memslot at guest physical 0. */
 static int
 vm_ram(struct vm *vm, size_t ram_size)
@@ -239,7 +251,8 @@ vm_create(struct vm *vm, size_t ram_size)
 	if (arch_vm_init(vm) != 0)
 		return (-1);
 
-	vm->vcpu_fd = ioctl(vm->vm_fd, KVM_CREATE_VCPU, 0);
+	/* vcpu 0 of VMM_NVCPU; the device models are written to that. */
+	vm->vcpu_fd = ioctl(vm->vm_fd, KVM_CREATE_VCPU, VMM_NVCPU - 1);
 	if (vm->vcpu_fd == -1) {
 		warn("KVM_CREATE_VCPU");
 		return (-1);

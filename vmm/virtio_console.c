@@ -128,12 +128,12 @@ static struct {
 	.wake = { -1, -1 },
 };
 
-/* The used-buffer interrupt: note it in the isr, then pulse the line. */
+/* The used-buffer interrupt: note it in the isr, then raise the line. */
 static void
-pulse_irq(struct vm *vm)
+raise_irq(struct vm *vm)
 {
 	vc.isr |= INT_VRING;
-	vq_pulse_irq(vm, VCON_IRQ);
+	vq_irq(vm, VCON_IRQ, 1);
 }
 
 /* Tell the io thread to recompute what it waits for. */
@@ -183,7 +183,7 @@ rx_chain(struct vm *vm, const struct vq *q, uint16_t head, uint32_t *done)
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
-			p = vm_gpa(vm,d.addr, len);
+			p = vm_gpa(vm, d.addr, len);
 			if (p == NULL)
 				return (-1);
 			memcpy(p, vc.rx_buf + vc.rx_off + *done, len);
@@ -235,7 +235,7 @@ rx_flush(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		pulse_irq(vm);
+		raise_irq(vm);
 }
 
 /*
@@ -276,7 +276,7 @@ tx_check(struct vm *vm, const struct vq *q, uint16_t head)
 	for (i = head, n = 0;; i = d.next, n++) {
 		if (n >= q->num || vq_desc(vm, q, i, &d) != 0 ||
 		    (d.flags & DESC_F_WRITE) != 0 ||
-		    (d.len > 0 && vm_gpa(vm,d.addr, d.len) == NULL))
+		    (d.len > 0 && vm_gpa(vm, d.addr, d.len) == NULL))
 			return (-1);
 		if ((d.flags & DESC_F_NEXT) == 0)
 			return (0);
@@ -303,7 +303,7 @@ tx_chain(struct vm *vm, const struct vq *q)
 		    (d.flags & DESC_F_WRITE) != 0)
 			return (-1);
 		if (d.len > 0) {
-			p = vm_gpa(vm,d.addr, d.len);
+			p = vm_gpa(vm, d.addr, d.len);
 			if (p == NULL)
 				return (-1);
 			while (t->off < d.len) {
@@ -369,7 +369,7 @@ tx_drain(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		pulse_irq(vm);
+		raise_irq(vm);
 }
 
 /*
@@ -431,7 +431,7 @@ ctl_put(struct vm *vm, const struct vq *q, uint16_t head,
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
-			p = vm_gpa(vm,d.addr, len);
+			p = vm_gpa(vm, d.addr, len);
 			if (p == NULL)
 				return (-1);
 			memcpy(p, (const uint8_t *)c + off, len);
@@ -468,7 +468,7 @@ ctl_get(struct vm *vm, const struct vq *q, uint16_t head,
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
-			p = vm_gpa(vm,d.addr, len);
+			p = vm_gpa(vm, d.addr, len);
 			if (p == NULL)
 				return (-1);
 			memcpy((uint8_t *)c + off, p, len);
@@ -493,7 +493,8 @@ ctl_flush(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vc.ctl_npend > 0 && vq_live(q, vc.status); k++) {
+	for (k = 0; k < q->num && vc.ctl_npend > 0 &&
+	    vq_live(q, vc.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "control rx ring");
@@ -514,7 +515,7 @@ ctl_flush(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		pulse_irq(vm);
+		raise_irq(vm);
 }
 
 /*
@@ -587,14 +588,15 @@ ctl_drain(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		pulse_irq(vm);
+		raise_irq(vm);
 	ctl_flush(vm);
 }
 
 /*
  * Driver status writes.  FEATURES_OK is granted only when the driver
- * accepted exactly what we offered, VERSION_1 and nothing else; and
- * NEEDS_RESET, once we set it, outlives every write but zero.
+ * accepted exactly what we offered, VERSION_1 and nothing else;
+ * NEEDS_RESET is the device's bit, never the driver's to set, and
+ * once we set it, it outlives every write but zero.
  */
 static void
 status_write(uint32_t v)
@@ -603,6 +605,7 @@ status_write(uint32_t v)
 		vcon_reset();
 		return;
 	}
+	v &= ~VIRTIO_S_NEEDS_RESET;
 	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
 	    (vc.drv_feat[0] != VCON_F_MULTIPORT ||
 	    vc.drv_feat[1] != VF_VERSION_1))
@@ -612,13 +615,14 @@ status_write(uint32_t v)
 
 /*
  * Queue geometry, checked once when the driver flips QueueReady; see
- * vq_queue_write().  Any READY write drops a parked tx chain: the ring
- * it sat in is being torn down.
+ * vq_queue_write().  A READY write to the tx queue drops a parked tx
+ * chain: the ring it sat in is being torn down.  Another queue's
+ * READY leaves it alone, or the chain would go out twice.
  */
 static void
 queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
 {
-	if (off == R_QUEUE_READY)
+	if (off == R_QUEUE_READY && q == &vc.q[VCON_TXQ])
 		memset(&vc.txp, 0, sizeof(vc.txp));
 	vq_queue_write(vm, q, off, v, VCON_QUEUE_MAX, &vc.status,
 	    "virtio-console");
@@ -696,6 +700,8 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 		break;
 	case R_INT_ACK:
 		vc.isr &= ~v;
+		if (vc.isr == 0)
+			vq_irq(vm, VCON_IRQ, 0);
 		break;
 	case R_STATUS:
 		status_write(v);

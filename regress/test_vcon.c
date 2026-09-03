@@ -1057,10 +1057,18 @@ test_tx_parked(void)
 	reg_write(R_QUEUE_NOTIFY, 1);
 	CHECK(used_idx(1) == 0 && !WEDGED,
 	    "tx: a full peer parks the chain and the notify returns");
+	/*
+	 * Another queue's READY write, while the chain is parked, is
+	 * that queue's business: the parked send must not restart.
+	 */
+	reg_write(R_QUEUE_SEL, 0);
+	reg_write(R_QUEUE_READY, 1);
 	CHECK(peer_recv(peer, got, sizeof(got)) &&
 	    memcmp(got, gpa(TX_BUF), sizeof(got)) == 0,
 	    "tx: the parked chain drains as the peer reads");
 	CHECK(wait_used(1, 1), "tx: the io thread returns the parked chain");
+	CHECK(recv(peer, got, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN,
+	    "tx: the rx queue's READY did not send the parked chain twice");
 
 	/* Park again, then hang up: the chain is released, the VM halts. */
 	desc_set(1, 2, TX_BUF, BIGTX, DESC_F_NEXT, 3);
@@ -1232,6 +1240,12 @@ test_hostile_geometry(void)
 	size_t	i;
 
 	dev_start();
+	/* NEEDS_RESET is the device's bit: the driver cannot set it. */
+	negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_FEATURES_OK | VIRTIO_S_NEEDS_RESET);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) == 0,
+	    "hostile: the driver cannot set NEEDS_RESET on itself");
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
 		vmm_halt = 0;

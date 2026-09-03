@@ -27,6 +27,7 @@
  * power off after hello.
  */
 
+#include "kernel/count.h"
 #include "kernel/fb_cmdline.h"
 
 #include "lib/libbus/bus_conn.h"
@@ -190,6 +191,8 @@ writen(int fd, const void *buf, size_t n)
 				continue;
 			return (-1);
 		}
+		if (nw == 0)	/* a target that takes nothing, for ever */
+			return (-1);
 		p += nw;
 		n -= (size_t)nw;
 	}
@@ -355,19 +358,22 @@ say_err(const char *what, int e)
 }
 
 /*
- * The disk, when the VMM attached one.  Mount it, read the boot count
- * it holds, write it back one higher, and say the number: the count
- * is the proof that what one boot wrote the next boot reads.  The
- * root switch replaces this; until then the disk carries one number.
- * No disk is not an error, and is said as plainly as the rest.
+ * The disk, when the VMM attached one.  Mount it — nodev, nosuid,
+ * noexec: it carries data, never a device node or a program, and the
+ * root switch will inherit the rule — read the boot count it holds
+ * (count.c: a file the guest owns, believed only when it is a plain
+ * file holding a number), write it back one higher, and say the
+ * number: the count is the proof that what one boot wrote the next
+ * boot reads.  The root switch replaces this; until then the disk
+ * carries one number.  No disk is not an error, and is said as
+ * plainly as the rest.
  */
 static void
 disk_probe(void)
 {
 	char		buf[32];
 	unsigned long	n;
-	ssize_t		nr;
-	int		fd, i;
+	int		i;
 
 	for (i = 0; i < DISK_TRIES; i++) {
 		if (access(DISK_DEV, F_OK) == 0)
@@ -379,33 +385,19 @@ disk_probe(void)
 		return;
 	}
 	(void)mkdir(DISK_MNT, 0755);
-	if (mount(DISK_DEV, DISK_MNT, "xfs", 0, NULL) != 0) {
+	if (mount(DISK_DEV, DISK_MNT, "xfs", MS_NODEV | MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0) {
 		say_err("guest-std disk mount failed", errno);
 		return;
 	}
 
-	n = 0;
-	fd = open(DISK_COUNT, O_RDONLY);
-	if (fd >= 0) {
-		nr = read(fd, buf, sizeof(buf) - 1);
-		if (nr > 0) {
-			buf[nr] = '\0';
-			n = strtoul(buf, NULL, 10);
-		}
-		(void)close(fd);
-	}
-	n++;
-	(void)snprintf(buf, sizeof(buf), "%lu\n", n);
-
-	fd = open(DISK_COUNT, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0 || writen(fd, buf, strlen(buf)) != 0 || fsync(fd) != 0) {
+	n = count_read(DISK_COUNT) + 1;
+	if (count_write(DISK_COUNT, n) != 0) {
 		say_err("guest-std disk write failed", errno);
-		if (fd >= 0)
-			(void)close(fd);
 		(void)umount(DISK_MNT);
 		return;
 	}
-	(void)close(fd);
+	(void)snprintf(buf, sizeof(buf), "%lu\n", n);
 	if (umount(DISK_MNT) != 0) {
 		say_err("guest-std disk unmount failed", errno);
 		return;

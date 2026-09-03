@@ -63,7 +63,7 @@ int	vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len);
 int	vq_valid(struct vm *vm, const struct vq *q, uint32_t queue_max);
 int	vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
 	    struct vq_seg *segs, uint32_t max, uint32_t *n);
-void	vq_pulse_irq(struct vm *vm, int irq);
+void	vq_irq(struct vm *vm, int irq, int level);
 void	vq_queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v,
 	    uint32_t queue_max, uint32_t *status, const char *dev);
 

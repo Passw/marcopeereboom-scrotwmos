@@ -59,8 +59,11 @@ vq_wedge(struct vm *vm, uint32_t *status, const char *dev, const char *what)
 
 /*
  * Fetch descriptor i from the table.  -1 means a hostile index or
- * address.  The copy is what gets used, so the guest cannot change a
- * descriptor between its check and its use.
+ * address, or an indirect descriptor: no device here offers that
+ * feature, so a table the guest points at instead of a buffer is a
+ * lie, and refusing it in the one fetch keeps every walker honest.
+ * The copy is what gets used, so the guest cannot change a descriptor
+ * between its check and its use.
  */
 int
 vq_desc(struct vm *vm, const struct vq *q, uint16_t i, struct vring_desc *d)
@@ -73,6 +76,8 @@ vq_desc(struct vm *vm, const struct vq *q, uint16_t i, struct vring_desc *d)
 	if (p == NULL)
 		return (-1);
 	memcpy(d, p, sizeof(*d));
+	if ((d->flags & DESC_F_INDIRECT) != 0)
+		return (-1);
 	return (0);
 }
 
@@ -86,7 +91,7 @@ int
 vq_peek(struct vm *vm, const struct vq *q, uint16_t *head)
 {
 	uint8_t		*a;
-	uint16_t	 idx;
+	uint16_t	 idx, h;
 
 	a = vm_gpa(vm, q->avail, VRING_AVAIL_SIZE(q->num));
 	if (a == NULL)
@@ -97,10 +102,11 @@ vq_peek(struct vm *vm, const struct vq *q, uint16_t *head)
 		return (0);
 	if ((uint16_t)(idx - q->last_avail) > q->num)
 		return (-1);
-	*head = __atomic_load_n((uint16_t *)(a +
+	h = __atomic_load_n((uint16_t *)(a +
 	    VRING_AVAIL_RING(q->last_avail % q->num)), __ATOMIC_RELAXED);
-	if (*head >= q->num)
+	if (h >= q->num)
 		return (-1);
+	*head = h;	/* only a checked index reaches the caller's state */
 	return (1);
 }
 
@@ -202,20 +208,31 @@ vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
 }
 
 /*
- * Raise and drop the device's line.  KVM_IRQ_LINE on the VM fd is safe
- * from any thread.
+ * Set the device's interrupt line.  A device raises it when its
+ * interrupt status becomes non-zero and drops it when the driver's
+ * acknowledge clears the status: a level, which is what virtio-mmio
+ * describes and what both an edge-mode 8259 (today's guest, no
+ * IOAPIC) and a level-triggered IOAPIC entry (the ACPI boot path)
+ * deliver without losing a completion that lands while the previous
+ * interrupt is in service.  KVM_IRQ_LINE on the VM fd is safe from
+ * any thread.  A line that cannot be set is a guest waiting on its
+ * I/O for ever; say so once, since a guest that notifies in a loop
+ * must not turn it into a log flood.
  */
 void
-vq_pulse_irq(struct vm *vm, int irq)
+vq_irq(struct vm *vm, int irq, int level)
 {
+	static int		said;
 	struct kvm_irq_level	il;
 
 	memset(&il, 0, sizeof(il));
 	il.irq = irq;
-	il.level = 1;
-	(void)ioctl(vm->vm_fd, KVM_IRQ_LINE, &il);
-	il.level = 0;
-	(void)ioctl(vm->vm_fd, KVM_IRQ_LINE, &il);
+	il.level = level;
+	if (ioctl(vm->vm_fd, KVM_IRQ_LINE, &il) != 0) {
+		if (!said)
+			warn("KVM_IRQ_LINE %d", irq);
+		said = 1;
+	}
 }
 
 static void

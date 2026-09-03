@@ -40,33 +40,8 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Guest physical layout. */
-#define BOOT_PARAMS_GPA	0x10000ULL
-#define CMDLINE_GPA	0x20000ULL
-#define KERNEL_GPA	0x100000ULL
-
-/* boot_params (zero page) offsets — Documentation/x86/boot. */
-#define BP_E820_ENTRIES	0x1e8
-#define BP_HDR		0x1f1
-#define BP_E820_TABLE	0x2d0
-
-/* e820 entry types, from the boot protocol. */
-#define E820_USABLE	1
-#define E820_RESERVED	2
-#define BP_SIZE		4096
-
-/* setup_header offsets within the bzImage file. */
-#define SH_SETUP_SECTS	0x1f1
-#define SH_BOOT_FLAG	0x1fe	/* 0xaa55 */
-#define SH_HEADER	0x202	/* "HdrS" */
-#define SH_VERSION	0x206
-#define SH_TYPE_LOADER	0x210
-#define SH_LOADFLAGS	0x211
-#define SH_RAMDISK	0x218
-#define SH_RAMDISK_SZ	0x21c
-#define SH_HEAP_END	0x224
-#define SH_CMDLINE_PTR	0x228
-#define SH_END		0x290	/* copy header up to here */
+/* The boot protocol and the guest physical layout: vmm/bzimage.h. */
+#include "vmm/bzimage.h"
 
 static void
 wr8(uint8_t *p, uint64_t off, uint8_t v) { p[off] = v; }
@@ -114,26 +89,43 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd == -1 || fstat(fd, &st) != 0) {
 		warn("open %s", path);
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	/*
+	 * Every header field below is read at a fixed offset inside
+	 * SH_END; a file shorter than that has no header to read, only
+	 * heap past the end of the copy.
+	 */
+	if (st.st_size < SH_END) {
+		warnx("%s: too short for a bzImage", path);
+		(void)close(fd);
 		return (-1);
 	}
 	img = malloc((size_t)st.st_size);
 	if (img == NULL) {
 		warn("malloc kernel image");
+		(void)close(fd);
 		return (-1);
 	}
 	if (read(fd, img, (size_t)st.st_size) != st.st_size) {
 		warn("read %s", path);
+		(void)close(fd);
+		free(img);
 		return (-1);
 	}
 	(void)close(fd);
 
-	if (rd16(img, SH_BOOT_FLAG) != 0xaa55 ||
-	    rd32(img, SH_HEADER) != 0x53726448) {
+	if (rd16(img, SH_BOOT_FLAG) != SH_BOOT_MAGIC ||
+	    rd32(img, SH_HEADER) != SH_HEADER_MAGIC) {
 		warnx("%s: not a bzImage (bad magic)", path);
+		free(img);
 		return (-1);
 	}
-	if (rd16(img, SH_VERSION) < 0x020c) {
+	if (rd16(img, SH_VERSION) < SH_MIN_VERSION) {
 		warnx("%s: boot protocol too old", path);
+		free(img);
 		return (-1);
 	}
 
@@ -145,6 +137,7 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 	if (setup_len >= (size_t)st.st_size ||
 	    KERNEL_GPA + plen > vm->ram_size) {
 		warnx("%s: image does not fit", path);
+		free(img);
 		return (-1);
 	}
 

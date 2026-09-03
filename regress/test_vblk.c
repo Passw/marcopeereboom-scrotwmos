@@ -22,35 +22,46 @@
  * guard pages, the register block driven through vblk_mmio() with the
  * driver's 32-bit accesses, and a backing file of known content.  The
  * device is synchronous, so every answer is in the used ring when
- * QueueNotify returns; there is nothing to wait for.
+ * QueueNotify returns; there is nothing to wait for.  The interrupt
+ * line goes to fd -1 and vanishes; the interrupt decision is observed
+ * through InterruptStatus.
  *
- * Positive cases are the driver's real requests.  The negative cases
- * are the point of the file: a request that is well-formed but wrong
- * gets IOERR and touches nothing, a type we do not serve gets UNSUPP,
- * and a chain that cannot be answered halts the guest as hostile and
- * nothing else.  The whole run sits under a watchdog.
+ * Positive cases are the driver's real requests, in the framings the
+ * spec allows.  The negative cases are the point of the file: a
+ * request that is well-formed but wrong gets IOERR and touches
+ * nothing, a type we do not serve gets UNSUPP, a chain that cannot be
+ * answered halts the guest as hostile and nothing else, and the file
+ * descriptor contract refuses every descriptor that is not a plain
+ * read-write regular file of sectors.  The whole run sits under a
+ * watchdog.
  */
+
+#define _GNU_SOURCE	/* F_OFD_SETLK */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
 
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#define RAM_SIZE	(16ULL << 20)	/* room for one oversize request */
+#define RAM_SIZE	(16ULL << 20)	/* room for an oversize buffer */
 #define QNUM		VBLK_QUEUE_MAX
 #define WATCHDOG_S	60
 #define FILE_SECTORS	256ULL		/* the disk: 128 KiB of pattern */
+#define NOT_SERVED	0xffffffffU
 
 /* Guest layout: the rings in one page, buffers above. */
 #define Q_DESC		0x10000ULL
@@ -63,6 +74,7 @@
 #define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
 			    VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
 #define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
+#define HDR_LEN		((uint32_t)sizeof(struct virtio_blk_req))
 
 static int	failures;
 static int	tests;
@@ -82,8 +94,9 @@ static int		disk = -1;	/* the backing file, read-write */
 static uint16_t		avail_idx;
 static uint16_t		next_used;
 static int		halts;		/* vm_halt() calls */
+static int		stopping;	/* what vm_stopping() answers */
 
-/* The VMM core's side of vm_halt(), without KVM: record and count. */
+/* The VMM core's side, without KVM: record, count, answer. */
 int	vmm_halt;
 
 void
@@ -92,6 +105,49 @@ vm_halt(struct vm *v, int why)
 	(void)v;
 	vmm_halt = why;
 	halts++;
+}
+
+int
+vm_stopping(void)
+{
+	return (stopping);
+}
+
+/*
+ * The interrupt line and the sync, interposed: the device's calls
+ * land here instead of in libc, so the test sees the level the line
+ * was last set to and counts the fdatasync(2)s the device made —
+ * neither of which a status byte shows.
+ */
+static int	line;		/* the line, as the device last set it */
+static int	line_sets;	/* KVM_IRQ_LINE calls */
+static int	syncs;		/* fdatasync(2) calls */
+
+int
+ioctl(int fd, unsigned long req, ...)
+{
+	struct kvm_irq_level	*il;
+	va_list			 ap;
+
+	if (fd != -1 || req != KVM_IRQ_LINE)
+		errx(1, "unexpected ioctl 0x%lx on fd %d", req, fd);
+	va_start(ap, req);
+	il = va_arg(ap, struct kvm_irq_level *);
+	va_end(ap);
+	if (il->irq != VBLK_IRQ)
+		errx(1, "unexpected irq %u", il->irq);
+	line = (int)il->level;
+	line_sets++;
+	return (0);
+}
+
+int
+fdatasync(int fd)
+{
+	if (fd < 0)
+		errx(1, "fdatasync on a closed fd");
+	syncs++;
+	return (0);
 }
 
 /* A guard-page hit or the watchdog: die the normal way, loudly. */
@@ -105,27 +161,40 @@ fatal_handler(int sig)
 /* --- register block, as the driver touches it --------------------------- */
 
 static uint32_t
-reg_read(uint64_t off)
+reg_read_len(uint64_t off, uint32_t len)
 {
 	uint8_t		data[8];
 	uint32_t	v;
 
-	memset(data, 0, sizeof(data));
-	if (vblk_mmio(&vm, VBLK_MMIO_BASE + off, 4, data, 0) != 1)
+	memset(data, 0x5a, sizeof(data));
+	if (vblk_mmio(&vm, VBLK_MMIO_BASE + off, len, data, 0) != 1)
 		errx(1, "read 0x%llx not ours", (unsigned long long)off);
-	memcpy(&v, data, sizeof(v));
+	v = 0;
+	memcpy(&v, data, len);	/* only the bytes the access covered */
 	return (v);
 }
 
+static uint32_t
+reg_read(uint64_t off)
+{
+	return (reg_read_len(off, 4));
+}
+
 static void
-reg_write(uint64_t off, uint32_t v)
+reg_write_len(uint64_t off, uint32_t v, uint32_t len)
 {
 	uint8_t	data[8];
 
 	memset(data, 0, sizeof(data));
 	memcpy(data, &v, sizeof(v));
-	if (vblk_mmio(&vm, VBLK_MMIO_BASE + off, 4, data, 1) != 1)
+	if (vblk_mmio(&vm, VBLK_MMIO_BASE + off, len, data, 1) != 1)
 		errx(1, "write 0x%llx not ours", (unsigned long long)off);
+}
+
+static void
+reg_write(uint64_t off, uint32_t v)
+{
+	reg_write_len(off, v, 4);
 }
 
 /* --- guest memory, as the driver lays it out ---------------------------- */
@@ -173,6 +242,12 @@ avail_push(uint16_t head)
 	st16(Q_AVAIL + VRING_AVAIL_RING(avail_idx % QNUM), head);
 	avail_idx++;
 	st16(Q_AVAIL + VRING_AVAIL_IDX, avail_idx);
+}
+
+static void
+avail_flags(uint16_t flags)
+{
+	st16(Q_AVAIL + VRING_AVAIL_FLAGS, flags);
 }
 
 static uint16_t
@@ -245,41 +320,64 @@ driver_up(void)
 
 /* --- requests, as the driver posts them --------------------------------- */
 
+/* Write a header for the driver. */
+static void
+hdr_set(uint64_t at, uint32_t type, uint64_t sector)
+{
+	struct virtio_blk_req	hdr;
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = type;
+	hdr.sector = sector;
+	memcpy(gpa(at), &hdr, sizeof(hdr));
+}
+
 /*
- * One request: header at HDR_BUF, nd data descriptors of dlen bytes
- * each starting at DATA_BUF, status at STATUS_BUF.  dflags is what the
- * data descriptors carry (DESC_F_WRITE for device-writable).  Returns
- * the status byte the device wrote, or 0xff when it answered nothing.
+ * Post the chain at descriptor 0 and kick.  Returns the used length
+ * the device reported, or NOT_SERVED when it answered nothing.
+ */
+static uint32_t
+post(void)
+{
+	uint32_t	id, len;
+	uint16_t	want = (uint16_t)(next_used + 1);
+
+	avail_push(0);
+	reg_write(R_QUEUE_NOTIFY, 0);
+	if (used_idx() != want)
+		return (NOT_SERVED);
+	used_elem(next_used, &id, &len);
+	next_used = want;
+	if (id != 0)
+		errx(1, "used element names chain %u, posted 0", id);
+	return (len);
+}
+
+/*
+ * One request the way Linux frames it: header at HDR_BUF, nd data
+ * descriptors of dlen bytes each starting at DATA_BUF, status at
+ * STATUS_BUF.  dflags is what the data descriptors carry
+ * (DESC_F_WRITE for device-writable).  Returns the status byte the
+ * device wrote, or 0xff when it answered nothing.
  */
 static uint8_t
 submit(uint32_t type, uint64_t sector, uint32_t nd, uint32_t dlen,
     uint16_t dflags, uint32_t *used_len)
 {
-	struct virtio_blk_req	hdr;
-	uint32_t		id, i;
-	uint16_t		want = (uint16_t)(next_used + 1);
+	uint32_t	i;
 
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.type = type;
-	hdr.sector = sector;
-	memcpy(gpa(HDR_BUF), &hdr, sizeof(hdr));
+	hdr_set(HDR_BUF, type, sector);
 	*gpa(STATUS_BUF) = 0xff;
-
-	desc_set(0, HDR_BUF, (uint32_t)sizeof(hdr), DESC_F_NEXT, 1);
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
 	for (i = 0; i < nd; i++)
 		desc_set((uint16_t)(1 + i), DATA_BUF + (uint64_t)i * dlen, dlen,
 		    (uint16_t)(dflags | DESC_F_NEXT), (uint16_t)(2 + i));
 	desc_set((uint16_t)(1 + nd), STATUS_BUF, 1, DESC_F_WRITE, 0);
-	avail_push(0);
-	reg_write(R_QUEUE_NOTIFY, 0);
-
-	*used_len = 0;
-	if (used_idx() != want)
+	*used_len = post();
+	if (*used_len == NOT_SERVED) {
+		*used_len = 0;
 		return (0xff);
-	used_elem(next_used, &id, used_len);
-	next_used = want;
-	if (id != 0)
-		errx(1, "used element names chain %u, posted 0", id);
+	}
 	return (*gpa(STATUS_BUF));
 }
 
@@ -324,7 +422,108 @@ file_is(uint64_t sector, uint8_t byte)
 	return (1);
 }
 
+static off_t
+file_size(void)
+{
+	struct stat	st;
+
+	if (fstat(disk, &st) != 0)
+		err(1, "fstat disk");
+	return (st.st_size);
+}
+
+/* A named scratch file of the given size, for the fd contract. */
+static int
+scratch(char *path, off_t size)
+{
+	int	fd;
+
+	fd = mkstemp(path);
+	if (fd < 0)
+		err(1, "mkstemp");
+	if (ftruncate(fd, size) != 0)
+		err(1, "ftruncate");
+	return (fd);
+}
+
 /* --- the cases ----------------------------------------------------------- */
+
+static void
+test_fd(void)
+{
+	struct flock	fl;
+	/*
+	 * In the working directory, not /tmp: O_DIRECT needs a real
+	 * filesystem, and /tmp may be a tmpfs.  On one this case fails
+	 * loudly rather than passing for the wrong reason.
+	 */
+	char		path[] = "vblk-fd-XXXXXX";
+	int		fd, other, sv[2];
+
+	fd = open("/dev/null", O_RDWR);
+	CHECK(fd >= 0 && vblk_check_fd(fd) == -1,
+	    "fd: a character device is refused");
+	close(fd);
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		err(1, "socketpair");
+	CHECK(vblk_check_fd(sv[0]) == -1, "fd: a socket is refused");
+	close(sv[0]);
+	close(sv[1]);
+	CHECK(vblk_check_fd(-1) == -1, "fd: -1 is refused");
+
+	fd = scratch(path, VBLK_SECTOR);
+	other = open(path, O_RDONLY);
+	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	    "fd: a read-only regular file is refused");
+	close(other);
+	other = open(path, O_WRONLY);
+	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	    "fd: a write-only regular file is refused");
+	close(other);
+	other = open(path, O_RDWR | O_APPEND);
+	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	    "fd: O_APPEND is refused, the kernel would ignore every offset");
+	close(other);
+	other = open(path, O_PATH);
+	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	    "fd: O_PATH is refused, it is not open");
+	close(other);
+	other = open(path, O_RDWR | O_DIRECT);
+	CHECK(other >= 0 && vblk_check_fd(other) == -1,
+	    "fd: O_DIRECT is refused, every unaligned buffer would fail");
+	close(other);
+	CHECK(vblk_check_fd(fd) == 0, "fd: the same file read-write is accepted");
+	if (ftruncate(fd, 1000) != 0)
+		err(1, "ftruncate");
+	CHECK(vblk_check_fd(fd) == -1, "fd: a file of partial sectors is refused");
+	if (ftruncate(fd, 0) != 0)
+		err(1, "ftruncate");
+	CHECK(vblk_check_fd(fd) == -1, "fd: an empty file is refused");
+
+	/* The lease: another VMM's lock on the same file refuses us. */
+	if (ftruncate(fd, VBLK_SECTOR) != 0)
+		err(1, "ftruncate");
+	other = open(path, O_RDWR);
+	if (other < 0)
+		err(1, "open");
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	if (fcntl(other, F_OFD_SETLK, &fl) != 0)
+		err(1, "F_OFD_SETLK");
+	CHECK(vblk_start(&vm, fd) == -1,
+	    "lease: a file another description holds locked is refused");
+	close(other);
+	CHECK(vblk_start(&vm, fd) == 0,
+	    "lease: the same file is taken once the other lock is gone");
+	other = open(path, O_RDWR);
+	CHECK(other >= 0 && fcntl(other, F_OFD_SETLK, &fl) == -1,
+	    "lease: while taken, another description cannot lock it");
+	close(other);
+	vblk_stop();
+	unlink(path);
+	CHECK(vblk_check_fd(disk) == 0, "fd: the disk is accepted");
+}
 
 static void
 test_probe(void)
@@ -351,25 +550,86 @@ test_probe(void)
 	    "probe: the limits the features promise");
 	reg_write(R_QUEUE_SEL, 0);
 	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: queue depth");
+	reg_write(R_QUEUE_SEL, 1);
+	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0 && reg_read(R_QUEUE_READY) == 0,
+	    "probe: a queue that does not exist has no depth and no ready");
+	CHECK(reg_read_len(R_MAGIC, 2) == 0 && reg_read_len(R_MAGIC, 1) == 0,
+	    "probe: a register read that is not 32 bits reads zero");
 	CHECK(queue_setup(QNUM, Q_DESC, Q_AVAIL, Q_USED) == 1,
 	    "probe: the queue comes ready at the sane layout");
 	reg_write(R_STATUS, STATUS_LIVE);
+	reg_write_len(R_STATUS, 0, 1);
+	CHECK(reg_read(R_STATUS) == STATUS_LIVE,
+	    "probe: a status write that is not 32 bits writes nowhere");
+	{
+		uint8_t	data[8];
+
+		CHECK(vblk_mmio(&vm, VBLK_MMIO_BASE + VBLK_MMIO_SIZE, 4, data,
+		    0) == 0 && vblk_mmio(&vm, VBLK_MMIO_BASE - 4, 4, data, 0) == 0,
+		    "probe: an address just past the window is not ours");
+	}
+	reg_write(R_QUEUE_NOTIFY, 1);
+	CHECK(used_idx() == 0 && !WEDGED,
+	    "probe: a notify for a queue that does not exist does nothing");
+	reg_write(R_STATUS, 0);
+	reg_write(R_QUEUE_SEL, 0);
+	CHECK(reg_read(R_STATUS) == 0 && reg_read(R_QUEUE_READY) == 0,
+	    "probe: reset forgets the status and the queue");
+	CHECK((negotiate(0, 0) & VIRTIO_S_FEATURES_OK) == 0,
+	    "probe: and the features, until negotiated again");
+	driver_up();
+
+	/* NEEDS_RESET is the device's bit: the driver cannot set it... */
+	reg_write(R_STATUS, STATUS_LIVE | VIRTIO_S_NEEDS_RESET);
+	CHECK(reg_read(R_STATUS) == STATUS_LIVE,
+	    "probe: the driver cannot set NEEDS_RESET on itself");
+	/* ...and so cannot mute the halt a lying layout earns. */
+	(void)negotiate(dev_feat(0), dev_feat(1));
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_FEATURES_OK | VIRTIO_S_NEEDS_RESET);
+	CHECK(queue_setup(3, Q_DESC, Q_AVAIL, Q_USED) == 0 && WEDGED &&
+	    vmm_halt == VMM_HALT_HOSTILE,
+	    "probe: a lying layout still halts the guest");
+	driver_up();
 }
 
 static void
 test_io(void)
 {
 	uint32_t	len;
+	int		sets;
 	uint8_t		st;
+
+	/* What the launcher wrote and did not sync, the first FLUSH does. */
+	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
+	CHECK(st == VIRTIO_BLK_S_OK && syncs == 1,
+	    "FLUSH: the first one syncs what was there before us");
+	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
+	CHECK(st == VIRTIO_BLK_S_OK && syncs == 1,
+	    "FLUSH: the next one, with nothing written, syncs nothing");
+	reg_write(R_INT_ACK, INT_VRING);
 
 	memset(gpa(DATA_BUF), 0xaa, 4 * VBLK_SECTOR);
 	st = submit(VIRTIO_BLK_T_IN, 2, 1, 2 * VBLK_SECTOR, DESC_F_WRITE, &len);
 	CHECK(st == VIRTIO_BLK_S_OK && len == 2 * VBLK_SECTOR + 1 &&
 	    data_is(0, VBLK_SECTOR, 2) && data_is(VBLK_SECTOR, VBLK_SECTOR, 3),
 	    "IN: two sectors arrive, used length counts data and status");
-	CHECK(reg_read(R_INT_STATUS) == INT_VRING, "IN: the interrupt is owed");
+	CHECK(reg_read(R_INT_STATUS) == INT_VRING && line == 1,
+	    "IN: the interrupt is owed and the line is raised");
+	st = submit(VIRTIO_BLK_T_IN, 2, 1, VBLK_SECTOR, DESC_F_WRITE, &len);
+	CHECK(st == VIRTIO_BLK_S_OK && line == 1,
+	    "IN: a second completion before the acknowledge keeps it raised");
 	reg_write(R_INT_ACK, INT_VRING);
-	CHECK(reg_read(R_INT_STATUS) == 0, "IN: and acknowledged");
+	CHECK(reg_read(R_INT_STATUS) == 0 && line == 0,
+	    "IN: the acknowledge clears the status and drops the line");
+
+	avail_flags(AVAIL_F_NO_INTERRUPT);
+	sets = line_sets;
+	st = submit(VIRTIO_BLK_T_IN, 2, 1, VBLK_SECTOR, DESC_F_WRITE, &len);
+	CHECK(st == VIRTIO_BLK_S_OK && reg_read(R_INT_STATUS) == 0 &&
+	    line_sets == sets,
+	    "IN: a driver that asked for no interrupt gets none, line untouched");
+	avail_flags(0);
 
 	memset(gpa(DATA_BUF), 0xaa, 4 * VBLK_SECTOR);
 	st = submit(VIRTIO_BLK_T_IN, 4, 4, VBLK_SECTOR / 2, DESC_F_WRITE, &len);
@@ -384,7 +644,11 @@ test_io(void)
 	    "OUT: two sectors land in the file, neighbours untouched");
 
 	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
-	CHECK(st == VIRTIO_BLK_S_OK && len == 1, "FLUSH: answered");
+	CHECK(st == VIRTIO_BLK_S_OK && len == 1 && syncs == 2,
+	    "FLUSH: after a write, it syncs");
+	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
+	CHECK(st == VIRTIO_BLK_S_OK && len == 1 && syncs == 2,
+	    "FLUSH: with nothing new to sync, it does not");
 
 	/* The longest request the driver may post: every segment used. */
 	memset(gpa(DATA_BUF), 0xaa, VBLK_SEG_MAX * VBLK_SECTOR);
@@ -395,6 +659,21 @@ test_io(void)
 	    data_is((VBLK_SEG_MAX - 1) * VBLK_SECTOR, VBLK_SECTOR,
 	    (uint8_t)(100 + VBLK_SEG_MAX - 1)),
 	    "IN: a request that fills the whole ring is served whole");
+
+	/* An empty descriptor in the middle of a chain carries nothing. */
+	memset(gpa(DATA_BUF), 0xaa, 2 * VBLK_SECTOR);
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_IN, 30);
+	*gpa(STATUS_BUF) = 0xff;
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	desc_set(1, DATA_BUF, VBLK_SECTOR, DESC_F_WRITE | DESC_F_NEXT, 2);
+	desc_set(2, DATA_BUF + VBLK_SECTOR, 0, DESC_F_WRITE | DESC_F_NEXT, 3);
+	desc_set(3, DATA_BUF + VBLK_SECTOR, VBLK_SECTOR,
+	    DESC_F_WRITE | DESC_F_NEXT, 4);
+	desc_set(4, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	len = post();
+	CHECK(*gpa(STATUS_BUF) == VIRTIO_BLK_S_OK && len == 2 * VBLK_SECTOR + 1 &&
+	    data_is(0, VBLK_SECTOR, 30) && data_is(VBLK_SECTOR, VBLK_SECTOR, 31),
+	    "IN: an empty descriptor mid-chain is skipped");
 
 	memset(gpa(DATA_BUF), 0xaa, 32);
 	st = submit(VIRTIO_BLK_T_GET_ID, 0, 1, 20, DESC_F_WRITE, &len);
@@ -407,9 +686,50 @@ test_io(void)
 	    "unknown type: UNSUPP, nothing else");
 }
 
+/* The framings the spec allows and Linux does not use. */
+static void
+test_framing(void)
+{
+	uint32_t	len;
+
+	/* The header split over two descriptors. */
+	memset(gpa(DATA_BUF), 0xaa, VBLK_SECTOR);
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_IN, 7);
+	*gpa(STATUS_BUF) = 0xff;
+	desc_set(0, HDR_BUF, 8, DESC_F_NEXT, 1);
+	desc_set(1, HDR_BUF + 8, 8, DESC_F_NEXT, 2);
+	desc_set(2, DATA_BUF, VBLK_SECTOR, DESC_F_WRITE | DESC_F_NEXT, 3);
+	desc_set(3, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	len = post();
+	CHECK(*gpa(STATUS_BUF) == VIRTIO_BLK_S_OK && len == VBLK_SECTOR + 1 &&
+	    data_is(0, VBLK_SECTOR, 7), "framing: a header split in two");
+
+	/* Header and data in one readable descriptor: a write. */
+	hdr_set(DATA_BUF, VIRTIO_BLK_T_OUT, 40);
+	memset(gpa(DATA_BUF + HDR_LEN), 0x77, VBLK_SECTOR);
+	*gpa(STATUS_BUF) = 0xff;
+	desc_set(0, DATA_BUF, HDR_LEN + VBLK_SECTOR, DESC_F_NEXT, 1);
+	desc_set(1, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	len = post();
+	CHECK(*gpa(STATUS_BUF) == VIRTIO_BLK_S_OK && len == 1 &&
+	    file_is(40, 0x77) && file_is(41, 41),
+	    "framing: header and data in one descriptor");
+
+	/* Data and status in one writable descriptor: a read. */
+	memset(gpa(DATA_BUF), 0xaa, VBLK_SECTOR + 1);
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_IN, 8);
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	desc_set(1, DATA_BUF, VBLK_SECTOR + 1, DESC_F_WRITE, 0);
+	len = post();
+	CHECK(*gpa(DATA_BUF + VBLK_SECTOR) == VIRTIO_BLK_S_OK &&
+	    len == VBLK_SECTOR + 1 && data_is(0, VBLK_SECTOR, 8),
+	    "framing: data and status in one descriptor");
+}
+
 static void
 test_wrong(void)
 {
+	off_t		size = file_size();
 	uint32_t	len;
 	uint8_t		st;
 
@@ -422,16 +742,16 @@ test_wrong(void)
 	st = submit(VIRTIO_BLK_T_IN, 1ULL << 62, 1, VBLK_SECTOR, DESC_F_WRITE,
 	    &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR && data_is(0, VBLK_SECTOR, 0xaa),
-	    "wrong: a sector that would overflow the arithmetic is IOERR");
+	    "wrong: a sector far past capacity is IOERR");
 	st = submit(VIRTIO_BLK_T_IN, 0, 1, 100, DESC_F_WRITE, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR && data_is(0, 100, 0xaa),
 	    "wrong: a length that is not whole sectors is IOERR");
 	st = submit(VIRTIO_BLK_T_IN, 0, 1, 0, DESC_F_WRITE, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR, "wrong: an empty read is IOERR");
-	st = submit(VIRTIO_BLK_T_IN, 0, 1, VBLK_REQ_MAX + VBLK_SECTOR,
+	st = submit(VIRTIO_BLK_T_IN, 0, 1, VBLK_SIZE_MAX + VBLK_SECTOR,
 	    DESC_F_WRITE, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR && data_is(0, VBLK_SECTOR, 0xaa),
-	    "wrong: more than we ever offered to take is IOERR");
+	    "wrong: a buffer larger than size_max is IOERR");
 	st = submit(VIRTIO_BLK_T_IN, 0, 1, VBLK_SECTOR, 0, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR && data_is(0, VBLK_SECTOR, 0xaa),
 	    "wrong: a read into a device-readable buffer is IOERR");
@@ -439,10 +759,33 @@ test_wrong(void)
 	st = submit(VIRTIO_BLK_T_OUT, 20, 1, VBLK_SECTOR, DESC_F_WRITE, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR && file_is(20, 20),
 	    "wrong: a write from a device-writable buffer is IOERR, file untouched");
+	memset(gpa(DATA_BUF), 0x11, 2 * VBLK_SECTOR);
+	st = submit(VIRTIO_BLK_T_OUT, FILE_SECTORS - 1, 1, 2 * VBLK_SECTOR, 0,
+	    &len);
+	CHECK(st == VIRTIO_BLK_S_IOERR &&
+	    file_is(FILE_SECTORS - 1, (uint8_t)(FILE_SECTORS - 1)) &&
+	    file_size() == size,
+	    "wrong: a write past the end is IOERR, last sector and size untouched");
 	st = submit(VIRTIO_BLK_T_FLUSH, 0, 1, VBLK_SECTOR, 0, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR, "wrong: FLUSH with data is IOERR");
 	st = submit(VIRTIO_BLK_T_FLUSH, 7, 0, 0, 0, &len);
 	CHECK(st == VIRTIO_BLK_S_IOERR, "wrong: FLUSH naming a sector is IOERR");
+	memset(gpa(DATA_BUF), 0xaa, 20);
+	st = submit(VIRTIO_BLK_T_GET_ID, 0, 1, 20, 0, &len);
+	CHECK(st == VIRTIO_BLK_S_IOERR && data_is(0, 20, 0xaa),
+	    "wrong: GET_ID into a device-readable buffer is IOERR, untouched");
+
+	/* The file shrank under the device: a short read is IOERR. */
+	if (ftruncate(disk, (off_t)(8 * VBLK_SECTOR)) != 0)
+		err(1, "ftruncate");
+	memset(gpa(DATA_BUF), 0xaa, VBLK_SECTOR);
+	st = submit(VIRTIO_BLK_T_IN, 100, 1, VBLK_SECTOR, DESC_F_WRITE, &len);
+	CHECK(st == VIRTIO_BLK_S_IOERR && len == 1,
+	    "wrong: a read the file cannot fill whole is IOERR");
+	if (ftruncate(disk, size) != 0)
+		err(1, "ftruncate");
+	fill_file();
+
 	CHECK(!WEDGED && vmm_halt == 0,
 	    "wrong: none of it wedged the device or halted the guest");
 }
@@ -467,38 +810,61 @@ hostile(const char *name)
 static void
 test_hostile(void)
 {
-	struct virtio_blk_req	hdr;
-	uint32_t		len;
-
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.type = VIRTIO_BLK_T_IN;
-	hdr.sector = 1;
+	uint32_t	len;
 
 	driver_up();
-	memcpy(gpa(HDR_BUF), &hdr, sizeof(hdr));
-	desc_set(0, HDR_BUF, (uint32_t)sizeof(hdr), DESC_F_NEXT, 1);
-	desc_set(1, DATA_BUF, VBLK_SECTOR, DESC_F_WRITE, 0);
-	CHECK(hostile("no status"), "hostile: a chain with no status byte");
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_IN, 1);
+	desc_set(0, HDR_BUF, HDR_LEN + 1, 0, 0);
+	CHECK(hostile("one descriptor"),
+	    "hostile: one descriptor cannot be both header and status");
+
+	driver_up();
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_WRITE | DESC_F_NEXT, 1);
+	desc_set(1, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	CHECK(hostile("writable header"),
+	    "hostile: a header the device may write is no header");
 
 	driver_up();
 	desc_set(0, HDR_BUF, 8, DESC_F_NEXT, 1);
 	desc_set(1, STATUS_BUF, 1, DESC_F_WRITE, 0);
-	CHECK(hostile("short header"), "hostile: a header that is not 16 bytes");
+	CHECK(hostile("short header"),
+	    "hostile: fewer than sixteen readable bytes in front");
 
 	driver_up();
-	desc_set(0, HDR_BUF, (uint32_t)sizeof(hdr), DESC_F_NEXT, 1);
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	desc_set(1, DATA_BUF, VBLK_SECTOR, DESC_F_NEXT, 2);
+	desc_set(2, STATUS_BUF, 1, 0, 0);
+	CHECK(hostile("readable status"),
+	    "hostile: a status byte the device may not write");
+
+	driver_up();
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
 	desc_set(1, RAM_SIZE - 100, VBLK_SECTOR, DESC_F_WRITE | DESC_F_NEXT, 2);
 	desc_set(2, STATUS_BUF, 1, DESC_F_WRITE, 0);
 	CHECK(hostile("outside RAM"), "hostile: a buffer past the end of RAM");
 
 	driver_up();
-	desc_set(0, HDR_BUF, (uint32_t)sizeof(hdr), DESC_F_NEXT, 1);
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
 	desc_set(1, DATA_BUF, VBLK_SECTOR, DESC_F_WRITE | DESC_F_NEXT, 0);
 	CHECK(hostile("loop"), "hostile: a chain that loops");
 
 	driver_up();
-	desc_set(0, HDR_BUF, (uint32_t)sizeof(hdr), DESC_F_NEXT, QNUM + 5);
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, QNUM + 5);
 	CHECK(hostile("bad next"), "hostile: a next index past the ring");
+
+	driver_up();
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	desc_set(1, DATA_BUF, 16, DESC_F_INDIRECT | DESC_F_NEXT, 2);
+	desc_set(2, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	CHECK(hostile("indirect"),
+	    "hostile: an indirect descriptor, a feature never offered");
+
+	driver_up();
+	vmm_halt = 0;
+	st16(Q_AVAIL + VRING_AVAIL_IDX, (uint16_t)(avail_idx + QNUM + 1));
+	reg_write(R_QUEUE_NOTIFY, 0);
+	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && used_idx() == 0,
+	    "hostile: an avail index further ahead than the ring is long");
 
 	/* Wedged stays wedged: nothing served, until the driver resets. */
 	st16(Q_AVAIL + VRING_AVAIL_IDX, (uint16_t)(avail_idx + 1));
@@ -511,32 +877,79 @@ test_hostile(void)
 	    "hostile: only reset clears it, and the disk is still there");
 }
 
+/*
+ * A buffer that is the used ring itself: the device writes sector
+ * data over the guest's ring, then its used element over that.  The
+ * guest corrupts only its own ring; nothing here may fault or wedge.
+ */
 static void
-test_fd(void)
+test_alias(void)
 {
-	char	path[] = "/tmp/vblk-odd-XXXXXX";
-	int	fd, ro;
+	uint32_t	len;
 
-	fd = open("/dev/null", O_RDWR);
-	CHECK(fd >= 0 && vblk_check_fd(fd) == -1,
-	    "fd: a character device is refused");
-	close(fd);
-	ro = open("/dev/null", O_RDONLY);
-	CHECK(vblk_check_fd(-1) == -1 && ro >= 0 && vblk_check_fd(ro) == -1,
-	    "fd: -1 and a read-only descriptor are refused");
-	close(ro);
-	fd = mkstemp(path);
-	if (fd < 0)
-		err(1, "mkstemp");
+	driver_up();
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_IN, 3);
+	*gpa(STATUS_BUF) = 0xff;
+	desc_set(0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	desc_set(1, Q_USED, VBLK_SECTOR, DESC_F_WRITE | DESC_F_NEXT, 2);
+	desc_set(2, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	len = post();
+	CHECK(len == VBLK_SECTOR + 1 && *gpa(STATUS_BUF) == VIRTIO_BLK_S_OK &&
+	    !WEDGED,
+	    "alias: a read into the used ring corrupts only the guest's ring");
+	driver_up();
+}
+
+/*
+ * A disk past four billion sectors: the high word of the capacity
+ * is real, and a sector above 2^32 reaches the right bytes.  Sparse,
+ * so it costs nothing but needs a real filesystem: the working
+ * directory, not /tmp.
+ */
+static void
+test_big(void)
+{
+	char		path[] = "vblk-big-XXXXXX";
+	uint32_t	len;
+	uint8_t		st;
+	int		fd;
+
+	fd = scratch(path, (off_t)((1ULL << 32) + 1) * VBLK_SECTOR);
 	unlink(path);
-	if (ftruncate(fd, 1000) != 0)
-		err(1, "ftruncate");
-	CHECK(vblk_check_fd(fd) == -1, "fd: a file of partial sectors is refused");
-	if (ftruncate(fd, 0) != 0)
-		err(1, "ftruncate");
-	CHECK(vblk_check_fd(fd) == -1, "fd: an empty file is refused");
-	close(fd);
-	CHECK(vblk_check_fd(disk) == 0, "fd: the disk is accepted");
+	CHECK(vblk_start(&vm, fd) == 0, "big: a two-tebibyte disk is taken");
+	driver_up();
+	CHECK(reg_read(R_CONFIG + VBLK_CFG_CAPACITY) == 1 &&
+	    reg_read(R_CONFIG + VBLK_CFG_CAPACITY + 4) == 1,
+	    "big: the capacity's high word is real");
+	memset(gpa(DATA_BUF), 0xaa, VBLK_SECTOR);
+	st = submit(VIRTIO_BLK_T_IN, 1ULL << 32, 1, VBLK_SECTOR, DESC_F_WRITE,
+	    &len);
+	CHECK(st == VIRTIO_BLK_S_OK && data_is(0, VBLK_SECTOR, 0),
+	    "big: the last sector, above 2^32, reads as its bytes");
+	st = submit(VIRTIO_BLK_T_IN, (1ULL << 32) + 1, 1, VBLK_SECTOR,
+	    DESC_F_WRITE, &len);
+	CHECK(st == VIRTIO_BLK_S_IOERR, "big: one sector past it is IOERR");
+	vblk_stop();
+}
+
+/* A stop that arrived is honoured before the next chain, not after. */
+static void
+test_stop(void)
+{
+	uint32_t	len;
+	uint8_t		st;
+
+	stopping = 1;
+	st = submit(VIRTIO_BLK_T_IN, 1, 1, VBLK_SECTOR, DESC_F_WRITE, &len);
+	CHECK(st == 0xff && !WEDGED && vmm_halt == 0,
+	    "stop: a stopping VMM serves no chain and wedges nothing");
+	stopping = 0;
+	memset(gpa(DATA_BUF), 0xaa, VBLK_SECTOR);
+	reg_write(R_QUEUE_NOTIFY, 0);
+	CHECK(used_idx() == (uint16_t)(next_used + 1) &&
+	    *gpa(STATUS_BUF) == VIRTIO_BLK_S_OK && data_is(0, VBLK_SECTOR, 1),
+	    "stop: the chain it left is served by the next notify");
+	next_used++;
 }
 
 int
@@ -573,12 +986,16 @@ main(void)
 
 	fprintf(stderr, "--- test_vblk ---\n");
 	test_fd();
+	test_big();
 	CHECK(vblk_start(&vm, disk) == 0, "start: the device takes the disk");
 	test_probe();
 	test_io();
+	test_framing();
 	test_wrong();
+	test_alias();
 	test_hostile();
-	CHECK(halts == 5, "halt: one halt per hostile chain, five");
+	test_stop();
+	CHECK(halts == 10, "halt: one halt per hostile chain or layout, ten");
 	vblk_stop();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
