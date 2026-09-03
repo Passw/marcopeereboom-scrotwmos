@@ -64,13 +64,38 @@ kick_handler(int sig)
 
 /*
  * A device model, from any thread, ends the guest: record why, then
- * kick the vcpu thread out of KVM_RUN so vm_run() sees it.
+ * kick the vcpu thread out of KVM_RUN so vm_run() sees it.  A
+ * hostile verdict is final: a guest that lied to a device and then
+ * powers itself off, or whose peer hangs up a moment later, does
+ * not lower it.  The reason that reaches the exit code is the worst
+ * one recorded, never the last.
  */
 void
 vm_halt(struct vm *vm, int why)
 {
-	__atomic_store_n(&vmm_halt, why, __ATOMIC_RELEASE);
+	int	cur;
+
+	cur = __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE);
+	while (cur != VMM_HALT_HOSTILE &&
+	    !__atomic_compare_exchange_n(&vmm_halt, &cur, why, 0,
+	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		;
 	(void)pthread_kill(vm->vcpu_thread, SIGUSR1);
+}
+
+/*
+ * The exit code a run ends with, given what the run loop concluded:
+ * a hostile verdict recorded by any thread outranks it.  Every way
+ * out of vm_run() passes through here, and main() asks once more
+ * after the device threads are joined, so a lie found while the
+ * guest was already on its way out still reports as hostile.
+ */
+int
+vm_verdict(int code)
+{
+	if (__atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE) == VMM_HALT_HOSTILE)
+		return (VMM_EXIT_HOSTILE);
+	return (code);
 }
 
 /*
@@ -121,7 +146,13 @@ vm_ram(struct vm *vm, size_t ram_size)
  * Sealed against resizing before it is shared.  A guest cannot
  * shrink a memfd it does not hold the descriptor for, but the seal
  * costs nothing and removes the question: the compositor's mapping
- * can never be made to fall off the end of the object.
+ * can never be made to fall off the end of the object.  Sealed
+ * against future writes once our own mapping exists: that mapping,
+ * the one the guest draws through, keeps working, and the descriptor
+ * that goes to the compositor can neither be mapped writable nor
+ * written — a compromised compositor cannot write into memory the
+ * guest reads, and no second, read-only descriptor has to be minted
+ * by name.
  */
 int
 vm_fb(struct vm *vm)
@@ -148,6 +179,12 @@ vm_fb(struct vm *vm)
 	    vm->fb_fd, 0);
 	if (vm->fb == MAP_FAILED) {
 		warn("mmap fb");
+		goto fail;
+	}
+	if (fcntl(vm->fb_fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE) != 0) {
+		warn("seal fb against writes");
+		(void)munmap(vm->fb, VMM_FB_SIZE);
+		vm->fb = MAP_FAILED;
 		goto fail;
 	}
 	vm->fb_size = VMM_FB_SIZE;
@@ -300,7 +337,7 @@ dump_shutdown(struct vm *vm)
  * A halt or a signal pending?  1 with the run's result, 0 to keep
  * going.  Checked every pass, not only on EINTR: either can land while
  * the vcpu thread is in an exit handler rather than in KVM_RUN.
- * Hostile wins.
+ * Hostile wins: vm_halt() never lowers it, and it is read first.
  */
 static int
 vm_stopped(int *result)
@@ -310,16 +347,16 @@ vm_stopped(int *result)
 	halt = __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE);
 	if (halt == VMM_HALT_HOSTILE) {
 		warnx("hostile guest, stopping");
-		*result = VMM_HALT_HOSTILE;
+		*result = VMM_EXIT_HOSTILE;
 	} else if (halt == VMM_HALT_PEER) {
 		warnx("peer hung up, stopping guest");
-		*result = 0;
+		*result = VMM_EXIT_CLEAN;
 	} else if (halt == VMM_HALT_GUEST) {
 		warnx("guest powered off");
-		*result = 0;
+		*result = VMM_EXIT_CLEAN;
 	} else if (vmm_stop) {
 		warnx("signal %d, stopping guest", (int)vmm_stop);
-		*result = 0;
+		*result = VMM_EXIT_CLEAN;
 	} else
 		return (0);
 	return (1);
@@ -350,28 +387,35 @@ vm_run(struct vm *vm)
 
 		switch (vm->run->exit_reason) {
 		case KVM_EXIT_IO:
-		case KVM_EXIT_MMIO: {
-			int	rv = arch_handle_exit(vm);
-
-			if (rv == 1)
-				return (0);
-			if (rv < 0)
+		case KVM_EXIT_MMIO:
+			if (arch_handle_exit(vm) < 0)
 				return (-1);
 			break;
-		}
 		case KVM_EXIT_HLT:
 			warnx("guest halted");
-			return (0);
+			return (vm_verdict(VMM_EXIT_CLEAN));
 		case KVM_EXIT_SHUTDOWN:
 			/* A triple fault: the guest crashed, not stopped. */
 			dump_shutdown(vm);
-			return (VMM_EXIT_CRASH);
+			return (vm_verdict(VMM_EXIT_CRASH));
 		case KVM_EXIT_FAIL_ENTRY:
 			warnx("KVM_EXIT_FAIL_ENTRY: reason 0x%llx",
 			    (unsigned long long)vm->run->
 			    fail_entry.hardware_entry_failure_reason);
 			return (-1);
 		case KVM_EXIT_INTERNAL_ERROR:
+			/*
+			 * An instruction the emulator cannot handle is the
+			 * guest's doing: it crashed itself, and does not get
+			 * to call that a failure of ours.  Anything else is
+			 * KVM's, and is.
+			 */
+			if (vm->run->internal.suberror ==
+			    KVM_INTERNAL_ERROR_EMULATION) {
+				warnx("guest ran an instruction the emulator "
+				    "cannot handle");
+				return (vm_verdict(VMM_EXIT_CRASH));
+			}
 			warnx("KVM internal error %u",
 			    vm->run->internal.suberror);
 			return (-1);

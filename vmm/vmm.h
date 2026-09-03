@@ -66,16 +66,27 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 
 /*
  * A device model ends the guest from any thread: why, then a kick
- * that makes KVM_RUN return.  vm_run() reports the why as its result:
- * 0 for the clean ends, the hostile and crash codes as themselves,
- * and they are swm-vmm's exit codes.
+ * that makes KVM_RUN return.
  */
-#define VMM_HALT_PEER		1	/* the bus peer hung up: clean */
+#define VMM_HALT_PEER		1	/* the bus peer hung up */
 #define VMM_HALT_HOSTILE	2	/* the guest lied to a device */
-#define VMM_EXIT_CRASH		3	/* the guest triple-faulted */
-#define VMM_HALT_GUEST		4	/* the guest powered off: clean */
+#define VMM_HALT_GUEST		3	/* the guest powered off */
 extern int vmm_halt;
+
+/*
+ * swm-vmm's exit codes, which vm_run() returns (or -1 for a failure
+ * of the VMM itself): the peer gone, the guest powered off and a
+ * signal are all clean; a hostile guest and a crashed guest are
+ * told apart from a clean end and from each other.
+ */
+#define VMM_EXIT_CLEAN		0
+#define VMM_EXIT_FAILURE	1
+#define VMM_EXIT_HOSTILE	2
+#define VMM_EXIT_CRASH		3	/* triple fault or emulation error */
+
 void	vm_halt(struct vm *vm, int why);
+/* The code a run ends with: a hostile verdict outranks the given one. */
+int	vm_verdict(int code);
 void	vm_kick(void);
 /* A stop or halt has been asked for; a device mid-work should leave. */
 int	vm_stopping(void);
@@ -149,24 +160,30 @@ int	vm_create(struct vm *vm, size_t ram_size);
 /* The shared pixel window; -1 if it could not be made. */
 int	vm_fb(struct vm *vm);
 void	vm_fb_release(struct vm *vm);
-/*
- * Returns 0 = stopped clean (signal, peer gone, or the guest powered
- * off), VMM_HALT_HOSTILE, VMM_EXIT_CRASH, or -1 = VMM failure.
- */
+/* Returns a VMM_EXIT_* code, or -1 when the VMM itself failed. */
 int	vm_run(struct vm *vm);
 
 /* arch backend. */
 int	arch_vm_init(struct vm *vm);
 /*
- * Load a bzImage at 1M with its zero page, command line and ACPI
- * tables under 1M, and the initrd (NULL when the kernel carries its
- * own) at the top of RAM; devs says which ACPI_DEV_* the DSDT
- * declares.  Returns 0, or -1 with the reason said.
+ * Load the bzImage open on the kernel fd at 1M with its zero page,
+ * command line and ACPI tables under 1M, and the initrd open on its
+ * fd (-1 when the kernel carries its own) at the top of RAM; devs
+ * says which ACPI_DEV_* the DSDT declares.  The loader opens nothing
+ * by name: the fds are the launcher's (-k, -i) or, for the blob,
+ * main()'s one open after verification.  Each file's length and
+ * sha256 are said once it has passed every check, and the kernel's
+ * digest must equal expect (64 hex digits from the signed index, or
+ * NULL for a kernel taken as it is) or nothing boots.  Returns 0, or
+ * -1 with the reason said.
  */
-int	arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
-	    const char *cmdline, unsigned devs);
+int	arch_load_kernel(struct vm *vm, int kernel, int initrd,
+	    const char *cmdline, unsigned devs, const char *expect);
 int	arch_vcpu_init(struct vm *vm);
-/* Returns 0 = handled, 1 = clean guest exit, -1 = fatal. */
+/*
+ * Returns 0 = handled, -1 = fatal.  A guest that ends itself does so
+ * through vm_halt(VMM_HALT_GUEST) from the sleep port.
+ */
 int	arch_handle_exit(struct vm *vm);
 
 /* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */

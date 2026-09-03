@@ -30,23 +30,30 @@
  * Exit 0: the guest stopped clean — a signal, the peer gone, or the
  * guest powering itself off through ACPI.  1: the VMM failed.  2: the
  * guest lied to a device and was halted as hostile.  3: the guest
- * crashed (a triple fault).
+ * crashed (a triple fault, or an instruction the emulator cannot
+ * handle).  The verdict is the guest's worst deed, not its last: a
+ * hostile halt is never lowered, every exit path consults it, and it
+ * is asked once more after the device threads are joined.
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
  *
- * -k boots a kernel file as it is — the host's own vmlinuz, trusted
- * as the host is, with -i the initramfs that carries our agent and
- * the host's modules — in place of the verified blob.  Either way
- * the guest finds its devices through the ACPI tables we write.
+ * -k boots the kernel open on a descriptor as it is — the host's own
+ * vmlinuz, trusted as the host is, with -i the initramfs that carries
+ * our agent and the host's modules — in place of the verified blob.
+ * Once a file has passed every check the loader says its length and
+ * sha256 on stderr; with the exit code, that is the record of what
+ * booted.  Either way the guest finds its devices through the ACPI
+ * tables we write.
  *
- * usage: swm-vmm [-d blobdir] [-F flavor] [-k bzImage [-i initrd]]
+ * usage: swm-vmm [-d blobdir] [-F flavor] [-k fd [-i fd]]
  *                [-t seconds] [-f fd] [-b fd]
  */
 
 #include "vmm/vmm.h"
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
+#include "vmm/sha256.h"
 
 #include "lib/libbus/bus_msg.h"
 
@@ -54,6 +61,8 @@
 #include <sys/wait.h>
 
 #include <err.h>
+#include <sys/stat.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -82,8 +91,8 @@ parse_num(const char *s, int min, const char *what)
 	v = strtol(s, &end, 10);
 	if (errno != 0 || end == s || *end != '\0' || v < min ||
 	    v > INT_MAX)
-		errx(1, "-%s %s: not a number in [%d, %d]", what, s, min,
-		    INT_MAX);
+		errx(VMM_EXIT_FAILURE, "-%s %s: not a number in [%d, %d]",
+		    what, s, min, INT_MAX);
 	return ((int)v);
 }
 
@@ -96,91 +105,219 @@ repo_root(char *buf, size_t len)
 
 	n = readlink("/proc/self/exe", buf, len - 1);
 	if (n <= 0)
-		errx(1, "cannot resolve own path");
+		errx(VMM_EXIT_FAILURE, "cannot resolve own path");
 	buf[n] = '\0';
 	/* build/vmm/swm-vmm -> repo root. */
 	for (i = 0; i < 3; i++) {
 		p = strrchr(buf, '/');
 		if (p == NULL)
-			errx(1, "unexpected binary location");
+			errx(VMM_EXIT_FAILURE, "unexpected binary location");
 		*p = '\0';
 	}
 }
 
+/*
+ * The index, read once into memory.  The verifier checks the
+ * signature over exactly these bytes, fed to it on its stdin, and
+ * the entry is then parsed from the same bytes, so what was verified
+ * is what is parsed, whatever happens to the file afterwards.  An
+ * index is a few lines; a file larger than INDEX_MAX is not one.
+ */
+#define INDEX_MAX	65536
+
+static size_t
+read_index(const char *path, char *buf, size_t len)
+{
+	ssize_t	n;
+	size_t	got;
+	int	fd;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		err(VMM_EXIT_FAILURE, "open %s", path);
+	for (got = 0; got < len - 1; got += (size_t)n) {
+		n = read(fd, buf + got, len - 1 - got);
+		if (n < 0)
+			err(VMM_EXIT_FAILURE, "read %s", path);
+		if (n == 0)
+			break;
+	}
+	(void)close(fd);
+	if (got >= len - 1)
+		errx(VMM_EXIT_FAILURE, "%s: larger than an index", path);
+	buf[got] = '\0';
+	return (got);
+}
+
+/*
+ * The signature check, by the tree's verifier script: the tree's
+ * pubkey, signify over the index, and the index's digest of the blob
+ * by path, the operator's check.  The index it checks arrives on its
+ * stdin, from the buffer we hold.  /bin/sh by path: the VMM execs
+ * nothing PATH finds.
+ */
 static int
-verify_blob(const char *root, const char *flavor, const char *dir)
+verify_blob(const char *root, const char *flavor, const char *dir,
+    const char *index, size_t len)
 {
 	char	script[PATH_MAX];
+	ssize_t	n;
+	size_t	sent;
 	pid_t	pid;
-	int	status;
+	int	status, p[2];
 
 	if (snprintf(script, sizeof(script),
 	    "%s/scripts/kernel-verify.sh", root) >= (int)sizeof(script))
-		errx(1, "repo path too long");
+		errx(VMM_EXIT_FAILURE, "repo path too long");
+	if (pipe(p) != 0)
+		err(VMM_EXIT_FAILURE, "pipe");
 	pid = fork();
 	if (pid < 0)
-		err(1, "fork");
+		err(VMM_EXIT_FAILURE, "fork");
 	if (pid == 0) {
-		execlp("sh", "sh", script, flavor, dir, (char *)NULL);
+		if (dup2(p[0], 0) < 0)
+			_exit(127);
+		(void)close(p[0]);
+		(void)close(p[1]);
+		execl("/bin/sh", "sh", script, flavor, dir, "-", (char *)NULL);
 		_exit(127);
 	}
+	(void)close(p[0]);
+	for (sent = 0; sent < len; sent += (size_t)n) {
+		n = write(p[1], index + sent, len - sent);
+		if (n < 0 && errno == EINTR) {
+			n = 0;
+			continue;
+		}
+		if (n <= 0)
+			break;
+	}
+	(void)close(p[1]);
 	if (waitpid(pid, &status, 0) < 0)
-		err(1, "waitpid");
-	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		err(VMM_EXIT_FAILURE, "waitpid");
+	if (sent == len && WIFEXITED(status) && WEXITSTATUS(status) == 0)
 		return (0);
 	return (-1);
 }
 
+/*
+ * The flavor's entry, from the verified bytes: the blob's name, a
+ * plain file name in the blob directory, and its digest, 64 hex
+ * digits the loader holds the bytes it maps against.  Anything else
+ * in the entry is malformed and refused.
+ */
 static int
-index_blob(const char *dir, const char *flavor, char *blob, size_t len)
+index_blob(const char *index, const char *dir, const char *flavor,
+    char *blob, size_t len, char *hash, size_t hlen)
 {
-	char	path[PATH_MAX], line[512], f[64], v[64], h[128], b[256];
-	FILE	*fp;
+	char		 f[64], v[64], h[128], b[256];
+	const char	*line, *nl;
 
-	if (snprintf(path, sizeof(path), "%s/index", dir) >=
-	    (int)sizeof(path))
-		return (-1);
-	fp = fopen(path, "r");
-	if (fp == NULL)
-		return (-1);
-	while (fgets(line, sizeof(line), fp) != NULL) {
+	for (line = index; *line != '\0'; line = nl) {
+		nl = strchr(line, '\n');
+		nl = nl != NULL ? nl + 1 : line + strlen(line);
 		if (sscanf(line, "%63s %63s %127s %255s", f, v, h, b) != 4)
 			continue;
-		if (strcmp(f, flavor) == 0) {
-			(void)fclose(fp);
-			if (snprintf(blob, len, "%s/%s", dir, b) >=
-			    (int)len)
-				return (-1);
-			return (0);
-		}
+		if (strcmp(f, flavor) != 0)
+			continue;
+		if (strlen(h) != SHA256_HEX - 1 ||
+		    strspn(h, "0123456789abcdef") != SHA256_HEX - 1 ||
+		    strchr(b, '/') != NULL)
+			return (-1);
+		if (snprintf(blob, len, "%s/%s", dir, b) >= (int)len ||
+		    snprintf(hash, hlen, "%s", h) >= (int)hlen)
+			return (-1);
+		return (0);
 	}
-	(void)fclose(fp);
 	return (-1);
 }
 
 /*
- * The blob: the repo's build dir or -d, and the chain must verify
- * before a byte of it is mapped.
+ * The blob: the repo's build dir or -d.  The index is read once into
+ * memory: the verifier checks the signature over those bytes and the
+ * entry is parsed from them, so what was verified is what is parsed.
+ * The blob the entry names is opened by path, and the loader holds
+ * the bytes it maps against the entry's digest, so a file swapped
+ * after the signature check boots nothing.
  */
 static void
 find_blob(const char *root, const char *dopt, const char *flavor,
-    char *blob, size_t len)
+    char *blob, size_t len, char *hash, size_t hlen)
 {
-	char	dir[PATH_MAX];
+	static char	index[INDEX_MAX];
+	char		dir[PATH_MAX], path[PATH_MAX];
+	size_t		n;
 
 	if (dopt != NULL) {
 		if (snprintf(dir, sizeof(dir), "%s", dopt) >=
 		    (int)sizeof(dir))
-			errx(1, "blobdir path too long");
+			errx(VMM_EXIT_FAILURE, "blobdir path too long");
 	} else {
 		if (snprintf(dir, sizeof(dir), "%s/build/kernel", root) >=
 		    (int)sizeof(dir))
-			errx(1, "repo path too long");
+			errx(VMM_EXIT_FAILURE, "repo path too long");
 	}
-	if (verify_blob(root, flavor, dir) != 0)
-		errx(1, "%s: verification FAILED, refusing to boot", flavor);
-	if (index_blob(dir, flavor, blob, len) != 0)
-		errx(1, "%s: not in index", flavor);
+	if (snprintf(path, sizeof(path), "%s/index", dir) >=
+	    (int)sizeof(path))
+		errx(VMM_EXIT_FAILURE, "blobdir path too long");
+	n = read_index(path, index, sizeof(index));
+	if (verify_blob(root, flavor, dir, index, n) != 0)
+		errx(VMM_EXIT_FAILURE,
+		    "%s: verification FAILED, refusing to boot", flavor);
+	if (index_blob(index, dir, flavor, blob, len, hash, hlen) != 0)
+		errx(VMM_EXIT_FAILURE, "%s: not in the verified index, or its "
+		    "entry is malformed", flavor);
+}
+
+struct fdopt {
+	int		 fd;
+	const char	*opt;
+	struct stat	 st;
+};
+
+/*
+ * One descriptor option: above stdio — 0..2 are the guest's console
+ * and our log — open, read-only when the option only reads, and
+ * close-on-exec so it never reaches the verifier's shell.  What the
+ * file is stays the device's or the loader's judgement; this judges
+ * only that the number names a file at all, before the VMM's own
+ * descriptors could reuse it.
+ */
+static void
+fd_option(struct fdopt *o, int fd, const char *opt, int ro)
+{
+	int	fl;
+
+	o->fd = fd;
+	o->opt = opt;
+	if (fd < 3)
+		errx(VMM_EXIT_FAILURE, "-%s %d: stdio is not an option", opt,
+		    fd);
+	if (fstat(fd, &o->st) != 0)
+		err(VMM_EXIT_FAILURE, "-%s %d", opt, fd);
+	fl = fcntl(fd, F_GETFL);
+	if (fl == -1 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
+		err(VMM_EXIT_FAILURE, "-%s %d", opt, fd);
+	if (ro && (fl & O_ACCMODE) != O_RDONLY)
+		errx(VMM_EXIT_FAILURE, "-%s %d: not read-only", opt, fd);
+}
+
+/*
+ * No two options name the same file: a guest handed its disk as its
+ * next initramfs would author its own PID 1 across boots.
+ */
+static void
+fd_distinct(const struct fdopt *o, int n)
+{
+	int	i, j;
+
+	for (i = 0; i < n; i++)
+		for (j = i + 1; j < n; j++)
+			if (o[i].st.st_dev == o[j].st.st_dev &&
+			    o[i].st.st_ino == o[j].st.st_ino)
+				errx(VMM_EXIT_FAILURE,
+				    "-%s %d and -%s %d name the same file",
+				    o[i].opt, o[i].fd, o[j].opt, o[j].fd);
 }
 
 /*
@@ -209,9 +346,7 @@ fb_announce(int bus, struct vm *vm)
 		struct cmsghdr	align;
 		uint8_t		buf[CMSG_SPACE(sizeof(int))];
 	} cmsg_buf;
-	char			fdpath[32];
 	ssize_t			n;
-	int			rofd;
 
 	/*
 	 * Written out by hand rather than through libbus.  The VMM
@@ -249,35 +384,23 @@ fb_announce(int bus, struct vm *vm)
 	mh.msg_controllen = sizeof(cmsg_buf.buf);
 
 	/*
-	 * A descriptor is a capability, so send the smallest one that
-	 * does the job.  The compositor reads pixels and never writes
-	 * them, and our own descriptor is read-write because the guest
-	 * needs it that way — handing that one over would let a
-	 * compromised compositor write into memory the guest reads.
-	 * Reopening through /proc/self/fd yields the same object with
-	 * the lesser right.
-	 *
-	 * If the reopen fails there is no read-only descriptor to send
-	 * and we do not fall back to the writable one: quietly handing
-	 * over more authority than intended is worse than no pixels.
+	 * A descriptor is a capability, so send one that carries only
+	 * the right the compositor needs.  It reads pixels and never
+	 * writes them; the memfd is sealed against future writes once
+	 * our own mapping, the one the guest draws through, exists
+	 * (vm_fb), so this descriptor can neither be mapped writable nor
+	 * written by whoever holds it, and no second descriptor has to
+	 * be minted by name.
 	 */
-	(void)snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", vm->fb_fd);
-	rofd = open(fdpath, O_RDONLY | O_CLOEXEC);
-	if (rofd == -1) {
-		warn("read-only view of the pixel window");
-		return (-1);
-	}
-
 	cp = CMSG_FIRSTHDR(&mh);
 	cp->cmsg_level = SOL_SOCKET;
 	cp->cmsg_type = SCM_RIGHTS;
 	cp->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cp), &rofd, sizeof(int));
+	memcpy(CMSG_DATA(cp), &vm->fb_fd, sizeof(int));
 
 	do {
 		n = sendmsg(bus, &mh, 0);
 	} while (n == -1 && errno == EINTR);
-	(void)close(rofd);
 
 	if (n != (ssize_t)(sizeof(hdr) + sizeof(body))) {
 		warnx("could not hand the pixel window to the compositor");
@@ -309,11 +432,11 @@ build_cmdline(char *buf, size_t len, int fb)
 	if (fb && snprintf(fbarg, sizeof(fbarg), " swm_fb=%lluK@0x%llx",
 	    (unsigned long long)(VMM_FB_SIZE >> 10),
 	    (unsigned long long)VMM_FB_BASE) >= (int)sizeof(fbarg))
-		errx(1, "fb cmdline too long");
+		errx(VMM_EXIT_FAILURE, "fb cmdline too long");
 
 	n = snprintf(buf, len, "console=ttyS0%s", fbarg);
 	if (n < 0 || n >= (int)len)
-		errx(1, "cmdline too long");
+		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
 
 int
@@ -323,13 +446,25 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	const char		*flavor = NULL;
-	const char		*dopt = NULL, *kpath = NULL, *initrd = NULL;
+	struct fdopt		 fds[4];
+	char			 hash[SHA256_HEX];
+	const char		*flavor = NULL, *dopt = NULL, *expect;
 	unsigned		 devs;
-	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb;
+	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
+	int			 kernel = -1, initrd = -1, as_is;
 
 	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
 	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+	/*
+	 * The guest's serial console rides our stdout, and the verifier
+	 * reads the index from a pipe we write.  A reader that went away
+	 * must not end the VMM by SIGPIPE, at a moment the guest or a
+	 * child chooses, with none of the exit codes above; the write
+	 * fails with EPIPE instead and is answered as a failure of its
+	 * own.
+	 */
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv, "b:d:F:f:i:k:t:")) != -1) {
 		switch (ch) {
@@ -346,52 +481,65 @@ main(int argc, char **argv)
 			bus = parse_num(optarg, 0, "f");
 			break;
 		case 'i':
-			initrd = optarg;
+			initrd = parse_num(optarg, 0, "i");
 			break;
 		case 'k':
-			kpath = optarg;
+			kernel = parse_num(optarg, 0, "k");
 			break;
 		case 't':
 			tmo = parse_num(optarg, 0, "t");
 			break;
 		default:
-			errx(1, "usage: swm-vmm [-d blobdir] [-F flavor]"
-			    " [-k bzImage [-i initrd]] [-t seconds] [-f fd]"
+			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
+			    " [-F flavor] [-k fd [-i fd]] [-t seconds] [-f fd]"
 			    " [-b fd]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
-	if (kpath != NULL && (dopt != NULL || flavor != NULL))
-		errx(1, "-k takes no -d or -F: the file is the kernel");
-	if (initrd != NULL && kpath == NULL)
-		errx(1, "-i needs -k: the blob carries its own initramfs");
+	if (kernel >= 0 && (dopt != NULL || flavor != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-k takes no -d or -F: the file is the kernel");
+	if (initrd >= 0 && kernel < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-i needs -k: the blob carries its own initramfs");
 	if (flavor == NULL)
 		flavor = "guest-std";
+	as_is = kernel >= 0;
+
+	/* Every descriptor option, before anything is opened. */
+	nfd = 0;
+	if (bus >= 0)
+		fd_option(&fds[nfd++], bus, "f", 0);
+	if (disk >= 0)
+		fd_option(&fds[nfd++], disk, "b", 0);
+	if (kernel >= 0)
+		fd_option(&fds[nfd++], kernel, "k", 1);
+	if (initrd >= 0)
+		fd_option(&fds[nfd++], initrd, "i", 1);
+	fd_distinct(fds, nfd);
 
 	/*
-	 * Neither fd may leak into the verifier's fork+exec below:
-	 * close-on-exec now.  Validation stays the device's job — a bad
-	 * fd number is a no-op here and is refused there.
+	 * The blob is the one guest file the VMM opens by name: found
+	 * under the repo, whose path is resolved only here, or -d;
+	 * verified; then opened once for the loader, which takes only
+	 * descriptors and holds the bytes against the index's digest.
 	 */
-	if (bus >= 0)
-		(void)fcntl(bus, F_SETFD, FD_CLOEXEC);
-	if (disk >= 0)
-		(void)fcntl(disk, F_SETFD, FD_CLOEXEC);
-
-	repo_root(root, sizeof(root));
-	if (kpath != NULL) {
-		if (snprintf(blob, sizeof(blob), "%s", kpath) >=
-		    (int)sizeof(blob))
-			errx(1, "kernel path too long");
-	} else {
-		find_blob(root, dopt, flavor, blob, sizeof(blob));
+	expect = NULL;
+	if (kernel < 0) {
+		repo_root(root, sizeof(root));
+		find_blob(root, dopt, flavor, blob, sizeof(blob), hash,
+		    sizeof(hash));
+		kernel = open(blob, O_RDONLY | O_CLOEXEC);
+		if (kernel < 0)
+			err(VMM_EXIT_FAILURE, "open %s", blob);
+		expect = hash;
 	}
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
-		errx(1, "vm setup failed");
+		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */
 	if (disk >= 0 && vblk_start(&vm, disk) != 0)
-		errx(1, "disk setup failed");
+		errx(VMM_EXIT_FAILURE, "disk setup failed");
 
 	/*
 	 * The pixel window is only worth having when somebody is
@@ -409,21 +557,28 @@ main(int argc, char **argv)
 	if (bus >= 0) {
 		/* The first byte on the bus is ours; check it first. */
 		if (vcon_check_fd(bus) != 0)
-			errx(1, "wire setup failed");
+			errx(VMM_EXIT_FAILURE, "wire setup failed");
 		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
-			errx(1, "pixel window: refusing to boot a blind guest");
+			errx(VMM_EXIT_FAILURE,
+			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
 	build_cmdline(cmdline, sizeof(cmdline), fb);
+	/* Part of the record: what the guest was told, on our stream. */
+	warnx("cmdline: %s", cmdline);
 	devs = 0;
 	if (bus >= 0)
 		devs |= ACPI_DEV_CONSOLE;
 	if (disk >= 0)
 		devs |= ACPI_DEV_DISK;
-	if (arch_load_kernel(&vm, blob, initrd, cmdline, devs) != 0)
-		errx(1, "kernel load failed");
+	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect) != 0)
+		errx(VMM_EXIT_FAILURE, "kernel load failed");
+	/* Loaded: nothing needs the files again, so nothing holds them. */
+	(void)close(kernel);
+	if (initrd >= 0)
+		(void)close(initrd);
 	if (arch_vcpu_init(&vm) != 0)
-		errx(1, "vcpu setup failed");
+		errx(VMM_EXIT_FAILURE, "vcpu setup failed");
 
 	/*
 	 * TERM and INT end the guest cleanly; ALRM is the -t deadline.
@@ -435,24 +590,22 @@ main(int argc, char **argv)
 	if (sigaction(SIGTERM, &sa, NULL) != 0 ||
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    sigaction(SIGALRM, &sa, NULL) != 0)
-		err(1, "sigaction");
-	/*
-	 * The guest's serial console rides our stdout.  A launcher whose
-	 * log reader went away must not let the guest's next byte end
-	 * the VMM by SIGPIPE, at a moment the guest chooses, with none
-	 * of the exit codes above; the write fails with EPIPE instead
-	 * and the byte is lost, as on an unplugged line.
-	 */
-	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
-		err(1, "signal");
+		err(VMM_EXIT_FAILURE, "sigaction");
 	if (bus >= 0 && vcon_start(&vm, bus) != 0)
-		errx(1, "wire setup failed");
+		errx(VMM_EXIT_FAILURE, "wire setup failed");
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);
 
-	warnx("booting %s%s", blob, kpath != NULL ? " (as it is)" : "");
+	if (as_is)
+		warnx("booting kernel fd %d%s (as it is)", kernel,
+		    initrd >= 0 ? " with an initrd" : "");
+	else
+		warnx("booting %s", blob);
 	rv = vm_run(&vm);
 	vcon_stop();
 	vblk_stop();
-	return (rv < 0 ? 1 : rv);
+	/* The device threads are joined: the verdict is complete. */
+	if (rv >= 0)
+		rv = vm_verdict(rv);
+	return (rv < 0 ? VMM_EXIT_FAILURE : rv);
 }

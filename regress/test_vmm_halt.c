@@ -15,14 +15,20 @@
  */
 
 /*
- * test_vmm_halt — the halt reaches a guest that never exits.
+ * test_vmm_halt — the halt reaches a guest that never exits, and the
+ * verdict is the guest's worst deed, never its last.
  *
  * A two-byte guest, jmp $, spins with no I/O and no MMIO, so KVM_RUN
  * never returns on its own.  A second thread calls vm_halt() the way
  * the device model does, and vm_run() must come back with the halt's
- * verdict: hostile is 2, a departed peer is a clean 0.  The -t
- * deadline goes through the same loop as a signal: a clean 0 too.
- * Needs /dev/kvm and x86_64; the run sits under a watchdog.
+ * verdict: hostile is 2, a departed peer or the guest's own power-off
+ * is a clean 0.  The -t deadline goes through the same loop as a
+ * signal: a clean 0 too.  A guest that executes ud2 with no IDT
+ * triple-faults: a crash, 3, with no halt recorded.  And a hostile
+ * verdict once recorded is not lowered by a power-off or a hang-up
+ * after it, nor by a crash.  The exit codes are the numbers the
+ * launcher reads, and are pinned as numbers.  Needs /dev/kvm and
+ * x86_64; the run sits under a watchdog.
  */
 
 #include "vmm/vmm.h"
@@ -100,9 +106,9 @@ kicker(void *arg)
 	return (NULL);
 }
 
-/* A VM whose one vcpu spins at SPIN_GPA forever. */
+/* A VM whose one vcpu starts at SPIN_GPA. */
 static void
-spinning_vm(struct vm *vm)
+vm_at(struct vm *vm)
 {
 	struct kvm_regs	regs;
 
@@ -110,13 +116,39 @@ spinning_vm(struct vm *vm)
 		errx(1, "vm_create");
 	if (arch_vcpu_init(vm) != 0)
 		errx(1, "arch_vcpu_init");
-	vm->ram[SPIN_GPA] = 0xeb;	/* jmp $ */
-	vm->ram[SPIN_GPA + 1] = 0xfe;
 	if (ioctl(vm->vcpu_fd, KVM_GET_REGS, &regs) != 0)
 		err(1, "KVM_GET_REGS");
 	regs.rip = SPIN_GPA;
 	if (ioctl(vm->vcpu_fd, KVM_SET_REGS, &regs) != 0)
 		err(1, "KVM_SET_REGS");
+}
+
+/* A VM whose one vcpu spins at SPIN_GPA forever. */
+static void
+spinning_vm(struct vm *vm)
+{
+	vm_at(vm);
+	vm->ram[SPIN_GPA] = 0xeb;	/* jmp $ */
+	vm->ram[SPIN_GPA + 1] = 0xfe;
+}
+
+/*
+ * A VM whose one vcpu executes ud2 with no IDT: #UD, then #DF with no
+ * handler for that either, then the triple fault, whatever RAM holds.
+ */
+static void
+crashing_vm(struct vm *vm)
+{
+	struct kvm_sregs	sregs;
+
+	vm_at(vm);
+	vm->ram[SPIN_GPA] = 0x0f;	/* ud2 */
+	vm->ram[SPIN_GPA + 1] = 0x0b;
+	if (ioctl(vm->vcpu_fd, KVM_GET_SREGS, &sregs) != 0)
+		err(1, "KVM_GET_SREGS");
+	sregs.idt.limit = 0;
+	if (ioctl(vm->vcpu_fd, KVM_SET_SREGS, &sregs) != 0)
+		err(1, "KVM_SET_SREGS");
 }
 
 /*
@@ -169,7 +201,14 @@ main(void)
 	if (sigaction(SIGALRM, &sa, NULL) != 0)
 		err(1, "sigaction");
 
-	CHECK(run_kicked(VMM_HALT_HOSTILE) == VMM_HALT_HOSTILE,
+	fprintf(stderr, "--- test_vmm_halt ---\n");
+
+	/* The numbers are the contract the launcher reads. */
+	CHECK(VMM_EXIT_CLEAN == 0 && VMM_EXIT_FAILURE == 1 &&
+	    VMM_EXIT_HOSTILE == 2 && VMM_EXIT_CRASH == 3,
+	    "the exit codes are 0, 1, 2 and 3, as the launcher reads them");
+
+	CHECK(run_kicked(VMM_HALT_HOSTILE) == 2,
 	    "halt: hostile reaches a spinning guest, verdict 2");
 	CHECK(last_ms < KICK_DEADLINE_MS,
 	    "halt: the hostile kick lands promptly, not via watchdog");
@@ -178,6 +217,12 @@ main(void)
 	    "halt: a departed peer reaches a spinning guest, verdict 0");
 	CHECK(last_ms < KICK_DEADLINE_MS,
 	    "halt: the peer kick lands promptly, not via watchdog");
+	(void)alarm(WATCHDOG_S);
+	CHECK(run_kicked(VMM_HALT_GUEST) == 0,
+	    "halt: the guest's own power-off reaches a spinning guest, "
+	    "verdict 0");
+	CHECK(last_ms < KICK_DEADLINE_MS,
+	    "halt: the power-off kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
 	CHECK(run_kicked(0) == 0 && vmm_stop == SIGALRM,
 	    "halt: the deadline signal reaches a spinning guest, verdict 0");
@@ -199,13 +244,58 @@ main(void)
 		vmm_halt = 0;
 		vm_halt(&vm2, VMM_HALT_HOSTILE);
 		last_ms = now_ms();
-		CHECK(vm_run(&vm2) == VMM_HALT_HOSTILE,
+		CHECK(vm_run(&vm2) == 2,
 		    "halt: a verdict set before KVM_RUN needs no guest entry");
 		last_ms = now_ms() - last_ms;
 		CHECK(last_ms < KICK_DEADLINE_MS,
-		    "halt: the pre-run verdict returns at once");
+		    "halt: the pre-run verdict lands promptly");
 	}
-	(void)alarm(0);
+
+	/* A guest that crashes: 3, with no halt recorded. */
+	(void)alarm(WATCHDOG_S);
+	{
+		struct vm	vm3;
+
+		crashing_vm(&vm3);
+		vmm_stop = 0;
+		vmm_halt = 0;
+		last_ms = now_ms();
+		CHECK(vm_run(&vm3) == 3 && vmm_halt == 0,
+		    "crash: a triple fault is verdict 3, no halt recorded");
+		last_ms = now_ms() - last_ms;
+		CHECK(last_ms < KICK_DEADLINE_MS,
+		    "crash: the triple fault lands at once");
+	}
+
+	/*
+	 * Hostile is final.  Recorded, then the guest powers off and
+	 * the peer hangs up: still hostile, and the run says so.  And
+	 * whatever the loop concludes on its own — a clean halt, a
+	 * crash — the verdict outranks it.
+	 */
+	(void)alarm(WATCHDOG_S);
+	{
+		struct vm	vm4;
+
+		spinning_vm(&vm4);
+		vmm_stop = 0;
+		vmm_halt = 0;
+		vm_halt(&vm4, VMM_HALT_HOSTILE);
+		vm_halt(&vm4, VMM_HALT_GUEST);
+		vm_halt(&vm4, VMM_HALT_PEER);
+		CHECK(vmm_halt == VMM_HALT_HOSTILE,
+		    "verdict: a hostile halt is not lowered by a power-off "
+		    "or a hang-up after it");
+		CHECK(vm_run(&vm4) == 2,
+		    "verdict: and the run reports hostile");
+		CHECK(vm_verdict(VMM_EXIT_CLEAN) == 2 &&
+		    vm_verdict(VMM_EXIT_CRASH) == 2,
+		    "verdict: hostile outranks a clean end and a crash");
+		vmm_halt = 0;
+		CHECK(vm_verdict(VMM_EXIT_CLEAN) == 0 &&
+		    vm_verdict(VMM_EXIT_CRASH) == 3,
+		    "verdict: with no hostile halt the loop's own code stands");
+	}
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

@@ -30,26 +30,32 @@
 # goes in plain, unpacked here by the tool for its format, and the
 # agent inserts it as it is.
 #
+# The archive is bound to a kernel version, and the kernel is the
+# input: the version comes out of the bzImage's own header, so the
+# modules packed are the ones under that version's directory and
+# nothing else, and the agent, told the version, says so if it is
+# ever booted by another kernel.
+#
 # Operator tooling, like mkkernel: it runs where the kernel's modules
 # are and it writes an archive.  dom0 never runs it; the appliance
 # never carries it.  The cpio is written here rather than by cpio(1)
 # because the console node cannot be made without root and newc is
-# thirteen fields of hex.  The archive is bound to one kernel version;
-# the host's kernel and this archive are made as a pair.
+# thirteen fields of hex.
 #
-# usage: mkguestrd.sh <kernel-version> <agent> <out.cpio> [basedir]
+# usage: mkguestrd.sh <bzImage> <agent> <out.cpio> [basedir]
 #
 # basedir is the tree /lib/modules lives under, the root by default;
 # the test hands a fake one.
 
 set -eu
+LC_ALL=C
+export LC_ALL
 
-USAGE="usage: $0 <kernel-version> <agent> <out.cpio> [basedir]"
-KVER="${1:?$USAGE}"
+USAGE="usage: $0 <bzImage> <agent> <out.cpio> [basedir]"
+KERNEL="${1:?$USAGE}"
 AGENT="${2:?$USAGE}"
 OUT="${3:?$USAGE}"
 BASE="${4:-}"
-MODDIR="$BASE/lib/modules/$KVER"
 WANT="virtio_mmio virtio_blk virtio_console xfs"
 
 die() {
@@ -57,14 +63,45 @@ die() {
 	exit 1
 }
 
+# ── the kernel's version, from its header ──────────────────────────
+#
+# The x86 boot protocol (Documentation/arch/x86/boot.rst): the boot
+# flag 0xaa55 at 0x1fe and "HdrS" at 0x202 say it is a bzImage; the
+# u16 at 0x20e, when it is not zero, is the offset from 0x200 of the
+# kernel version string, whose first word is what uname -r will say.
+# That word becomes a directory name under /lib/modules and a path in
+# the archive, so it is held to the characters a release carries.
+
+[ -r "$KERNEL" ] || die "cannot read $KERNEL"
+_size=$(wc -c < "$KERNEL")
+[ "$_size" -ge 528 ] || die "$KERNEL: not a bzImage"
+[ "$(od -An -tx1 -j 510 -N 2 "$KERNEL" | tr -d ' \n')" = "55aa" ] ||
+    die "$KERNEL: not a bzImage"
+[ "$(od -An -c -j 514 -N 4 "$KERNEL" | tr -d ' \n')" = "HdrS" ] ||
+    die "$KERNEL: not a bzImage"
+set -- $(od -An -tu1 -j 526 -N 2 "$KERNEL")
+_off=$(( $1 + $2 * 256 ))
+[ "$_off" -gt 0 ] && [ $((512 + _off)) -lt "$_size" ] ||
+    die "$KERNEL: no kernel version in its header"
+KVER=$(dd if="$KERNEL" bs=1 skip=$((512 + _off)) count=128 2>/dev/null |
+    tr '\0' '\n' | head -n 1 | cut -d' ' -f1)
+case "$KVER" in
+''|*[!A-Za-z0-9_.+-]*|.*|-*)
+	die "$KERNEL: '$KVER' is not a kernel version" ;;
+esac
+
+MODDIR="$BASE/lib/modules/$KVER"
 [ -f "$MODDIR/modules.dep" ] || die "no $MODDIR/modules.dep"
 [ -x "$AGENT" ] || die "no agent at $AGENT"
+[ -d "$OUT" ] && die "$OUT is a directory"
 
 # Nothing half-written survives a failure: the archive is built under
-# a temporary name and renamed once it is complete, and the scratch
-# file goes with it.
+# a name mktemp made in the output's directory — ours alone, so no
+# link planted there is followed — and renamed once it is complete;
+# the scratch file goes with it.
 TMP=""
-TMPOUT="$OUT.tmp"
+TMPOUT=$(mktemp "$(dirname "$OUT")/.mkguestrd.XXXXXX") ||
+    die "cannot write in $(dirname "$OUT")"
 trap 'rm -f "$TMP" "$TMPOUT"' EXIT
 
 # ── the module closure, in load order ──────────────────────────────
@@ -91,33 +128,38 @@ done
 
 # ── unpacking ──────────────────────────────────────────────────────
 #
-# The formats a distro packs modules in, each unpacked by its own
-# tool; anything else is refused before a byte is written.
+# The formats a distro packs modules in and the tool for each: one
+# table, asked three times — is the format known, is its tool here,
+# and how is the module unpacked.  Anything else is refused before a
+# byte is written.
 
+tool() {
+	case "$1" in
+	*.ko) echo cat ;;
+	*.ko.zst) echo zstd ;;
+	*.ko.xz) echo xz ;;
+	*.ko.gz) echo gzip ;;
+	*) echo "" ;;
+	esac
+}
 plain() {
 	case "$1" in
 	*.ko) echo "$1" ;;
-	*.ko.zst) echo "${1%.zst}" ;;
-	*.ko.xz) echo "${1%.xz}" ;;
-	*.ko.gz) echo "${1%.gz}" ;;
+	*) echo "${1%.*}" ;;
 	esac
 }
 unpack() {
-	case "$1" in
-	*.ko) cat "$1" ;;
-	*.ko.zst) zstd -q -d -c "$1" ;;
-	*.ko.xz) xz -d -c "$1" ;;
-	*.ko.gz) gzip -d -c "$1" ;;
+	case "$(tool "$1")" in
+	cat) cat "$1" ;;
+	zstd) zstd -q -d -c "$1" ;;
+	xz) xz -d -c "$1" ;;
+	gzip) gzip -d -c "$1" ;;
 	esac
 }
 for m in $LIST; do
-	case "$m" in
-	*.ko) ;;
-	*.ko.zst) command -v zstd > /dev/null 2>&1 || die "$m needs zstd" ;;
-	*.ko.xz) command -v xz > /dev/null 2>&1 || die "$m needs xz" ;;
-	*.ko.gz) command -v gzip > /dev/null 2>&1 || die "$m needs gzip" ;;
-	*) die "$m: not a module format I unpack" ;;
-	esac
+	_t=$(tool "$m")
+	[ -n "$_t" ] || die "$m: not a module format I unpack"
+	command -v "$_t" > /dev/null 2>&1 || die "$m needs $_t"
 	[ -r "$MODDIR/$m" ] || die "cannot read $MODDIR/$m"
 done
 
@@ -179,12 +221,13 @@ TMP=$(mktemp)
 				SEEN="$SEEN $_p" ;;
 			esac
 		done
-		unpack "$MODDIR/$m" > "$TMP"
+		unpack "$MODDIR/$m" > "$TMP" || die "cannot unpack $MODDIR/$m"
 		file "lib/modules/$KVER/$(plain "$m")" "$TMP" $((0100644))
 	done
 
 	entry 'TRAILER!!!' 0 0 0 0 1
 } > "$TMPOUT"
+chmod 0644 "$TMPOUT"
 mv "$TMPOUT" "$OUT"
 
 echo "mkguestrd: $OUT: $(wc -c < "$OUT") bytes for $KVER, modules:$LIST"

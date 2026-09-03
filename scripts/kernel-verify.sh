@@ -18,11 +18,20 @@
 # kernel-verify.sh -- verify a kernel blob against the signed index.
 #
 # The trust chain: tree pubkey -> signify(index) -> sha256(blob).
-# Anything that does not check out exits nonzero, loudly.  This is
-# the same check the loader performs before booting a guest.
+# Anything that does not check out exits nonzero, loudly.  swm-vmm
+# runs this before it boots a blob, over the index it holds open,
+# then holds the bytes it maps against the index's digest itself:
+# this script is the operator's check of a blob directory; the
+# loader's is of what actually boots.
 #
 # Usage:
-#     ./kernel-verify.sh <flavor> [blobdir]
+#     ./kernel-verify.sh <flavor> [blobdir [index]]
+#
+# index defaults to blobdir/index.  "-" means the index arrives on
+# stdin: swm-vmm feeds the bytes it holds in memory, so what this
+# script signs off on is exactly what the VMM then parses, whatever
+# happens to the file afterwards.  (signify opens its message with
+# O_NOFOLLOW, so a /proc/self/fd name would not do.)
 #
 
 set -e
@@ -32,19 +41,26 @@ die() {
 	exit 1
 }
 
-FLAVOR="${1:?usage: kernel-verify.sh <flavor> [blobdir]}"
+FLAVOR="${1:?usage: kernel-verify.sh <flavor> [blobdir [index]]}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${2:-$ROOT/build/kernel}"
+INDEX="${3:-$OUT/index}"
 PUB="$ROOT/kernel/keys/kernel.pub"
 
+if [ "$INDEX" = - ]; then
+	INDEX=$(mktemp) || die "cannot make a temporary file"
+	trap 'rm -f "$INDEX"' EXIT
+	cat > "$INDEX"
+fi
+
 [ -f "$PUB" ] || die "no tree pubkey at $PUB"
-[ -f "$OUT/index" ] || die "no index at $OUT/index"
+[ -f "$INDEX" ] || die "no index at $INDEX"
 [ -f "$OUT/index.sig" ] || die "no index signature"
 
-signify -V -q -p "$PUB" -x "$OUT/index.sig" -m "$OUT/index" || \
+signify -V -q -p "$PUB" -x "$OUT/index.sig" -m "$INDEX" || \
     die "index signature INVALID"
 
-LINE=$(grep "^$FLAVOR " "$OUT/index" | head -1) || true
+LINE=$(grep "^$FLAVOR " "$INDEX" | head -1) || true
 [ -n "$LINE" ] || die "flavor $FLAVOR not in index"
 
 set -- $LINE

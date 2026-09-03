@@ -48,10 +48,11 @@ E2E_TESTS = $(B)/test_e2e
 
 # The VMM's and the agent's pieces that need no KVM: the virtio-mmio
 # device models (console, block) driven like the Linux driver, the
-# ACPI tables read back like a kernel, the pixel-window hand-off, and
-# the guest's cmdline, count and module-list parsers.  They run on
-# every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules
+# ACPI tables read back like a kernel, the digest against the FIPS
+# examples, the pixel-window hand-off, and the guest's cmdline, count
+# and module-list parsers.  They run on every arch, including the
+# ones with no VMM.
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_sha256 $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -98,9 +99,9 @@ $(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/virtqueue.c ../vmm/vm
 $(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
 
 # What check-kernel needs beyond the libraries; empty where there is no backend.
 kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
@@ -126,9 +127,12 @@ $(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h ../vmm/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+
+$(B)/test_sha256: test_sha256.c ../vmm/sha256.c ../vmm/sha256.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../vmm/sha256.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -296,12 +300,17 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running ACPI table tests ==="
 	@$(B)/test_acpi
 	@echo ""
+	@echo "=== Running digest tests ==="
+	@$(B)/test_sha256
+	@echo ""
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline
 	@echo ""
-	@echo "=== Running guest boot count tests ==="
+	@echo "=== Running guest boot count and module list tests ==="
 	@$(B)/test_count
 	@$(B)/test_modules
+	@echo ""
+	@echo "=== Running initramfs builder tests ==="
 	@sh test_mkguestrd.sh
 	@echo ""
 	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done

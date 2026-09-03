@@ -264,10 +264,18 @@ else
 		_i=$((_i + 1))
 	done
 
+	# The time is part of the record: a launch that passes at 100s
+	# is a fresh-boot failure waiting to happen.  On failure the wait
+	# says which: the loop leaves early when the sudo job dies, so a
+	# short wait with a dead job is a compositor that never came up,
+	# and the whole budget with the job alive and an empty log is a
+	# compositor that never spoke — neither is a slow guest.
 	if grep -q 'session vm1: launching (driver=privsep)' "$LOG" && \
 	    grep -q 'session vm1: launched (pid' "$LOG"; then
+		echo "    launched in $((_i / 10)).$((_i % 10))s"
 		pass "monitor CREATE launched the vm session (privsep)"
 	else
+		echo "    waited $((_i / 10)).$((_i % 10))s; sudo job alive: $(kill -0 "$WM_ROOT" 2>/dev/null && echo yes || echo no); log: $(wc -c < "$LOG" 2>/dev/null || echo missing) bytes"
 		tail -6 "$LOG" | sed 's/^/    /'
 		fail "vm session did not launch through the monitor"
 	fi

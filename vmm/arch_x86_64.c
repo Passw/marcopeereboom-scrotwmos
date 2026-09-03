@@ -38,18 +38,19 @@
 #include <sys/stat.h>
 
 #include <err.h>
-#include <fcntl.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 /*
- * The ACPI tables, then the boot protocol and the guest physical
- * layout: vmm/bzimage.h.
+ * The ACPI tables, the boot protocol and the guest physical layout
+ * (vmm/bzimage.h), and the digest of what gets loaded.
  */
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
+#include "vmm/sha256.h"
 
 static void
 wr8(uint8_t *p, uint64_t off, uint8_t v) { p[off] = v; }
@@ -60,11 +61,31 @@ wr32(uint8_t *p, uint64_t off, uint32_t v) { memcpy(p + off, &v, 4); }
 static void
 wr64(uint8_t *p, uint64_t off, uint64_t v) { memcpy(p + off, &v, 8); }
 static uint16_t
-rd16(const uint8_t *p, uint64_t off) { uint16_t v; memcpy(&v, p + off, 2); return (v); }
+rd16(const uint8_t *p, uint64_t off)
+{
+	uint16_t	v;
+
+	memcpy(&v, p + off, sizeof(v));
+	return (v);
+}
+
 static uint32_t
-rd32(const uint8_t *p, uint64_t off) { uint32_t v; memcpy(&v, p + off, 4); return (v); }
+rd32(const uint8_t *p, uint64_t off)
+{
+	uint32_t	v;
+
+	memcpy(&v, p + off, sizeof(v));
+	return (v);
+}
+
 static uint64_t
-rd64(const uint8_t *p, uint64_t off) { uint64_t v; memcpy(&v, p + off, 8); return (v); }
+rd64(const uint8_t *p, uint64_t off)
+{
+	uint64_t	v;
+
+	memcpy(&v, p + off, sizeof(v));
+	return (v);
+}
 
 int
 arch_vm_init(struct vm *vm)
@@ -87,50 +108,85 @@ arch_vm_init(struct vm *vm)
 }
 
 /*
- * A whole file into memory, at least min bytes of it and at most max:
- * the caller reads fields at fixed offsets and a short file would be
- * heap past the end of the copy, and a file larger than the guest's
- * RAM could never be placed, so it is refused before it is read.
- * NULL, with the reason said, on any failure.
+ * A whole file into memory from an fd the launcher opened, at least
+ * min bytes of it and at most max: the caller reads fields at fixed
+ * offsets and a short file would be heap past the end of the copy,
+ * and a file larger than the guest's RAM could never be placed, so
+ * it is refused before it is read.  A regular file only, read from
+ * offset 0 whatever the fd's own offset is, so a descriptor another
+ * process positioned still yields the whole file.  The VMM opens
+ * nothing by name here.  NULL, with the reason said, on any failure.
  */
 static uint8_t *
-slurp(const char *path, size_t min, size_t max, size_t *len)
+slurp(int fd, const char *what, size_t min, size_t max, size_t *len)
 {
 	struct stat	 st;
 	uint8_t		*buf;
-	int		 fd;
+	size_t		 got;
+	ssize_t		 n;
 
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd == -1) {
-		warn("open %s", path);
+	if (fstat(fd, &st) != 0) {
+		warn("%s fd %d", what, fd);
 		return (NULL);
 	}
-	if (fstat(fd, &st) != 0) {
-		warn("fstat %s", path);
-		(void)close(fd);
+	if (!S_ISREG(st.st_mode)) {
+		warnx("%s fd %d: not a regular file", what, fd);
 		return (NULL);
 	}
 	if (st.st_size < (off_t)min || (uint64_t)st.st_size > max) {
-		warnx("%s: %lld bytes, wanted %zu to %zu", path,
+		warnx("%s: %lld bytes, wanted %zu to %zu", what,
 		    (long long)st.st_size, min, max);
-		(void)close(fd);
 		return (NULL);
 	}
 	buf = malloc((size_t)st.st_size);
 	if (buf == NULL) {
-		warn("malloc %s", path);
-		(void)close(fd);
+		warn("malloc %s", what);
 		return (NULL);
 	}
-	if (read(fd, buf, (size_t)st.st_size) != st.st_size) {
-		warn("read %s", path);
-		(void)close(fd);
-		free(buf);
-		return (NULL);
+	for (got = 0; got < (size_t)st.st_size; got += (size_t)n) {
+		n = pread(fd, buf + got, (size_t)st.st_size - got, (off_t)got);
+		if (n < 0 && errno == EINTR) {
+			/*
+			 * A signal cut a read a FUSE filesystem lets be
+			 * interrupted; the kick handler is installed before
+			 * the load.  Resume where it stopped.
+			 */
+			n = 0;
+			continue;
+		}
+		if (n <= 0) {
+			if (n < 0)
+				warn("read %s", what);
+			else
+				warnx("%s: shorter than its size", what);
+			free(buf);
+			return (NULL);
+		}
 	}
-	(void)close(fd);
 	*len = (size_t)st.st_size;
 	return (buf);
+}
+
+/*
+ * The record of what was loaded — the file's length and digest —
+ * said once it has passed every check, and for the blob held against
+ * the digest the signed index carries: the bytes that go into guest
+ * RAM are the bytes the signature vouched for, or nothing boots.  A
+ * refused file gets no line, so the record is complete with the exit
+ * code.
+ */
+static int
+loaded(const char *what, const uint8_t *buf, size_t len, const char *expect)
+{
+	char	hex[SHA256_HEX];
+
+	sha256_hex(buf, len, hex);
+	if (expect != NULL && strcmp(hex, expect) != 0) {
+		warnx("%s: sha256 %s is not the index's %s", what, hex, expect);
+		return (-1);
+	}
+	warnx("%s %zu bytes sha256=%s", what, len, hex);
+	return (0);
 }
 
 /*
@@ -143,16 +199,19 @@ slurp(const char *path, size_t min, size_t max, size_t *len)
 static uint64_t
 unpack_end(const uint8_t *img)
 {
-	uint64_t	run, align;
+	uint64_t	run, align, up;
 
 	run = rd64(img, SH_PREF_ADDRESS);
 	if (img[SH_RELOCATABLE] != 0) {
+		/* A power of two, checked by the caller before this. */
 		align = rd32(img, SH_KERNEL_ALIGN);
-		if (align == 0 || (align & (align - 1)) != 0)
-			align = 1;
-		if (((KERNEL_GPA + align - 1) & ~(align - 1)) > run)
-			run = (KERNEL_GPA + align - 1) & ~(align - 1);
+		up = (KERNEL_GPA + align - 1) & ~(align - 1);
+		if (up > run)
+			run = up;
 	}
+	/* Past the end of the address space is past the end of RAM. */
+	if (rd32(img, SH_INIT_SIZE) > UINT64_MAX - run)
+		return (UINT64_MAX);
 	return (run + rd32(img, SH_INIT_SIZE));
 }
 
@@ -182,12 +241,13 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 }
 
 int
-arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
-    const char *cmdline, unsigned devs)
+arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
+    unsigned devs, const char *expect)
 {
 	uint8_t		*img, *rd, *bp;
 	size_t		 img_len, rd_len, setup_len, plen;
-	uint64_t	 rd_gpa;
+	uint64_t	 rd_gpa, need, room;
+	uint32_t	 align;
 	uint8_t		 sects;
 	int		 n;
 
@@ -202,18 +262,48 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	 * Every header field below is read at a fixed offset inside
 	 * SH_END; a file shorter than that has no header to read.
 	 */
-	img = slurp(path, SH_END, vm->ram_size, &img_len);
+	img = slurp(kernel, "kernel", SH_END, vm->ram_size, &img_len);
 	if (img == NULL)
 		return (-1);
 
 	if (rd16(img, SH_BOOT_FLAG) != SH_BOOT_MAGIC ||
 	    rd32(img, SH_HEADER) != SH_HEADER_MAGIC) {
-		warnx("%s: not a bzImage (bad magic)", path);
+		warnx("kernel: not a bzImage (bad magic)");
 		free(img);
 		return (-1);
 	}
 	if (rd16(img, SH_VERSION) < SH_MIN_VERSION) {
-		warnx("%s: boot protocol too old", path);
+		warnx("kernel: boot protocol too old");
+		free(img);
+		return (-1);
+	}
+	/*
+	 * The fields the placement below trusts, as the kernel's own
+	 * build constrains them (arch/x86/include/asm/boot.h, header.S):
+	 * a relocatable kernel's alignment is a power of two no smaller
+	 * than the least it names, init_size is never zero, and the area
+	 * it unpacks into lies in RAM whether or not an initrd follows.
+	 * A header outside that is corrupt, not a shape to model.
+	 */
+	if (img[SH_RELOCATABLE] != 0) {
+		align = rd32(img, SH_KERNEL_ALIGN);
+		if (align == 0 || (align & (align - 1)) != 0 ||
+		    img[SH_MIN_ALIGN] >= 32 ||
+		    align < (1U << img[SH_MIN_ALIGN])) {
+			warnx("kernel: kernel_alignment 0x%x is not one a "
+			    "build makes", align);
+			free(img);
+			return (-1);
+		}
+	}
+	if (rd32(img, SH_INIT_SIZE) == 0) {
+		warnx("kernel: init_size 0 is not one a build makes");
+		free(img);
+		return (-1);
+	}
+	need = unpack_end(img);
+	if (need > vm->ram_size) {
+		warnx("kernel: unpacks past the end of RAM");
 		free(img);
 		return (-1);
 	}
@@ -223,7 +313,7 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 		sects = 4;
 	setup_len = ((size_t)sects + 1) * 512;
 	if (setup_len >= img_len) {
-		warnx("%s: setup sectors run past the file", path);
+		warnx("kernel: setup sectors run past the file");
 		free(img);
 		return (-1);
 	}
@@ -234,12 +324,20 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	 * fault or worse and is refused here instead.
 	 */
 	if (plen < (size_t)rd32(img, SH_SYSSIZE) * 16) {
-		warnx("%s: payload shorter than its header says", path);
+		warnx("kernel: payload shorter than its header says");
 		free(img);
 		return (-1);
 	}
 	if (KERNEL_GPA + plen > vm->ram_size) {
-		warnx("%s: image does not fit", path);
+		warnx("kernel: image does not fit");
+		free(img);
+		return (-1);
+	}
+	if (KERNEL_GPA + plen > need)
+		need = KERNEL_GPA + plen;
+
+	/* Every check passed: the record, and for the blob the digest. */
+	if (loaded("kernel", img, img_len, expect) != 0) {
 		free(img);
 		return (-1);
 	}
@@ -250,19 +348,35 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	/* The initrd, when the kernel does not carry its own. */
 	rd_gpa = 0;
 	rd_len = 0;
-	if (initrd != NULL) {
-		rd = slurp(initrd, 1, vm->ram_size, &rd_len);
+	if (initrd >= 0) {
+		/*
+		 * The room for it: from the end of the image or of the
+		 * area the kernel unpacks into, whichever is higher, to the
+		 * top of RAM, on page boundaries, since it goes in at the
+		 * top on one.  An archive larger than that cannot be
+		 * placed and is refused by its size alone, before a byte of
+		 * it is read.
+		 */
+		room = need < vm->ram_size ?
+		    (vm->ram_size - need) & GPA_PAGE_MASK : 0;
+		if (room == 0) {
+			warnx("no room for an initrd above the kernel");
+			free(img);
+			return (-1);
+		}
+		rd = slurp(initrd, "initrd", 1, room, &rd_len);
 		if (rd == NULL) {
 			free(img);
 			return (-1);
 		}
 		rd_gpa = place_initrd(vm, img, plen, rd_len);
 		if (rd_gpa == 0) {
-			warnx("%s: initrd does not fit", initrd);
+			warnx("initrd does not fit");
 			free(rd);
 			free(img);
 			return (-1);
 		}
+		(void)loaded("initrd", rd, rd_len, NULL);
 		memcpy(vm->ram + rd_gpa, rd, rd_len);
 		free(rd);
 	}
@@ -361,6 +475,28 @@ flat_seg(struct kvm_segment *s, uint8_t type)
 	s->g = 1;
 }
 
+/*
+ * The host's leaves carry the APIC id of whichever core answered
+ * KVM_GET_SUPPORTED_CPUID: leaf 1's EBX[31:24] and the x2APIC id in
+ * EDX of leaves 0xb and 0x1f.  The guest's one vcpu is APIC id 0, as
+ * the MADT and the local APIC say, and a kernel that finds three
+ * answers calls it a firmware bug.
+ */
+static void
+cpuid_one_vcpu(struct kvm_cpuid2 *c)
+{
+	struct kvm_cpuid_entry2	*e;
+	uint32_t		 i;
+
+	for (i = 0; i < c->nent; i++) {
+		e = &c->entries[i];
+		if (e->function == 1)
+			e->ebx &= 0x00ffffffU;
+		else if (e->function == 0xb || e->function == 0x1f)
+			e->edx = 0;
+	}
+}
+
 static int
 setup_cpuid(struct vm *vm)
 {
@@ -380,24 +516,7 @@ setup_cpuid(struct vm *vm)
 		free(c);
 		return (-1);
 	}
-	/*
-	 * The host's leaves carry the APIC id of whichever core
-	 * answered; the guest's one vcpu is APIC id 0, as the MADT and
-	 * the local APIC say, and a kernel that finds three answers
-	 * calls it a firmware bug.
-	 */
-	{
-		struct kvm_cpuid_entry2	*e;
-		uint32_t		 i;
-
-		for (i = 0; i < c->nent; i++) {
-			e = &c->entries[i];
-			if (e->function == 1)
-				e->ebx &= 0x00ffffffU;
-			else if (e->function == 0xb || e->function == 0x1f)
-				e->edx = 0;
-		}
-	}
+	cpuid_one_vcpu(c);
 	rv = ioctl(vm->vcpu_fd, KVM_SET_CPUID2, c);
 	free(c);
 	if (rv != 0) {

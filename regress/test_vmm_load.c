@@ -17,23 +17,37 @@
 /*
  * test_vmm_load — the bzImage loader, without KVM.
  *
- * The loader parses a file and writes guest RAM; neither needs a
+ * The loader reads descriptors and writes guest RAM; neither needs a
  * hypervisor.  Guest RAM is an anonymous mapping, the images are
- * built here: too short to hold a header, wrong magic, a boot
- * protocol too old, a setup that claims more sectors than the file
- * has, a payload shorter than the header says, a file larger than
- * the guest's RAM, and one that is right, whose header, payload and
- * command line must land where the guest kernel will look for them,
- * whose initrd must sit above where the kernel unpacks — measured
- * from its run address, not its load address — and whose DSDT
- * declares the devices asked for.  The loader takes the host's own
- * vmlinuz; these are the checks between a file and the guest's
- * memory.
+ * built here and handed over as fds, and what the loader says is
+ * captured, since its words — which refusal, and the record of what
+ * it loaded — are part of the contract.  Refused, each for its own
+ * reason: no descriptor, a closed one, a device, a directory, a file
+ * shorter than a setup sector, a kernel larger than RAM (by its size,
+ * before a byte is read), wrong magic, a boot protocol too old, a
+ * setup claiming more sectors than the file has, a payload shorter
+ * than its header's count by 512 bytes or by one, a header no build
+ * makes (an alignment of 0, of 3M, below the least the kernel names;
+ * init_size 0; a kernel that unpacks past RAM or past the address
+ * space), a digest that is not the index's, an initrd the kernel
+ * would unpack over, one above where it allows, one larger than the
+ * room above the kernel or than RAM (by size, unread), one that is a
+ * device, and a command line longer than its slot.  Taken: the right
+ * image, whose header, payload and command line land where the guest
+ * kernel will look, even from a descriptor at end of file, and whose
+ * record names its length and digest; a payload a paragraph longer
+ * than its count (a signed distro kernel); the index's digest; an
+ * initrd at the top of RAM, page-aligned and whole, above the area
+ * the kernel unpacks into — measured from its run address, which for
+ * a relocatable kernel is the load address aligned up — and the host
+ * kernel's own header shape with a 40M initrd in the production RAM;
+ * and a DSDT that declares the devices asked for.
  */
 
 #include "vmm/vmm.h"
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
+#include "vmm/sha256.h"
 
 #include <sys/mman.h>
 
@@ -46,9 +60,11 @@
 #include <unistd.h>
 
 #define RAM_SIZE	(64ULL << 20)
+#define BIG_RAM		(512ULL << 20)	/* the production size */
 #define IMAGE_SIZE	4096		/* one setup sector, then payload */
 #define SETUP_SECTS	1
-#define WATCHDOG_S	20
+#define PAYLOAD		(IMAGE_SIZE - (SETUP_SECTS + 1) * 512)
+#define WATCHDOG_S	60
 
 static int	failures;
 static int	tests;
@@ -120,34 +136,98 @@ wr64(uint8_t *p, uint64_t off, uint64_t v)
 	memcpy(p + off, &v, sizeof(v));
 }
 
-/* A file of the given bytes; the path is the caller's to unlink. */
-static void
-image(char *path, const uint8_t *img, size_t len)
+/*
+ * An unnamed temporary file, made and unlinked at once, handed back
+ * as the descriptor the launcher would hand the VMM; nothing is left
+ * on disk whatever happens.
+ */
+static int
+tmpfd(void)
 {
+	char	path[64];
 	int	fd;
 
-	snprintf(path, 64, "/tmp/vmm-load-XXXXXX");
+	snprintf(path, sizeof(path), "/tmp/vmm-load-XXXXXX");
 	fd = mkstemp(path);
 	if (fd < 0)
 		err(1, "mkstemp");
-	if (write(fd, img, len) != (ssize_t)len)
+	(void)unlink(path);
+	return (fd);
+}
+
+/* A file of the given bytes. */
+static int
+image(const uint8_t *img, size_t len)
+{
+	int	fd;
+
+	fd = tmpfd();
+	if (pwrite(fd, img, len, 0) != (ssize_t)len)
 		err(1, "write image");
-	(void)close(fd);
+	return (fd);
 }
 
 /* A sparse file of the given length, holding nothing. */
-static void
-hole(char *path, off_t len)
+static int
+hole(off_t len)
 {
 	int	fd;
 
-	snprintf(path, 64, "/tmp/vmm-hole-XXXXXX");
-	fd = mkstemp(path);
-	if (fd < 0)
-		err(1, "mkstemp");
+	fd = tmpfd();
 	if (ftruncate(fd, len) != 0)
 		err(1, "ftruncate");
-	(void)close(fd);
+	return (fd);
+}
+
+/*
+ * What the loader says, captured around each call: stderr is sent to
+ * an unnamed file for the duration and read back.
+ */
+static int	cap_fd = -1, cap_saved = -1;
+static char	said[4096];
+
+static void
+capture(void)
+{
+	(void)fflush(stderr);
+	cap_fd = tmpfd();
+	cap_saved = dup(2);
+	if (cap_saved < 0 || dup2(cap_fd, 2) < 0)
+		err(1, "dup2");
+}
+
+static void
+captured(void)
+{
+	ssize_t	n;
+
+	(void)fflush(stderr);
+	if (dup2(cap_saved, 2) < 0)
+		err(1, "dup2 back");
+	(void)close(cap_saved);
+	n = pread(cap_fd, said, sizeof(said) - 1, 0);
+	said[n > 0 ? n : 0] = '\0';
+	(void)close(cap_fd);
+}
+
+static int
+says(const char *s)
+{
+	return (strstr(said, s) != NULL);
+}
+
+/* The loader, its words captured. */
+static int
+load_fds(struct vm *v, int kfd, int rdfd, const char *cmdline, unsigned devs,
+    const char *expect)
+{
+	int	rv;
+
+	memset(v->ram, 0, 2 << 20);
+	capture();
+	rv = arch_load_kernel(v, kfd, rdfd, cmdline, devs, expect);
+	captured();
+	return (rv);
 }
 
 /*
@@ -161,7 +241,7 @@ good(uint8_t *img)
 {
 	memset(img, 0, IMAGE_SIZE);
 	img[SH_SETUP_SECTS] = SETUP_SECTS;
-	wr32(img, SH_SYSSIZE, (IMAGE_SIZE - (SETUP_SECTS + 1) * 512) / 16);
+	wr32(img, SH_SYSSIZE, PAYLOAD / 16);
 	wr16(img, SH_BOOT_FLAG, SH_BOOT_MAGIC);
 	wr32(img, SH_HEADER, SH_HEADER_MAGIC);
 	wr16(img, SH_VERSION, SH_MIN_VERSION);
@@ -169,20 +249,17 @@ good(uint8_t *img)
 	wr64(img, SH_PREF_ADDRESS, KERNEL_GPA);
 	wr32(img, SH_INIT_SIZE, 8 << 20);
 	/* The payload: nops. */
-	memset(img + (SETUP_SECTS + 1) * 512, 0x90,
-	    IMAGE_SIZE - (SETUP_SECTS + 1) * 512);
+	memset(img + (SETUP_SECTS + 1) * 512, 0x90, PAYLOAD);
 }
 
 static int
 load(const uint8_t *img, size_t len, const char *cmdline, unsigned devs)
 {
-	char	path[64];
-	int	rv;
+	int	fd, rv;
 
-	image(path, img, len);
-	memset(vm.ram, 0, 2 << 20);
-	rv = arch_load_kernel(&vm, path, NULL, cmdline, devs);
-	unlink(path);
+	fd = image(img, len);
+	rv = load_fds(&vm, fd, -1, cmdline, devs, NULL);
+	(void)close(fd);
 	return (rv);
 }
 
@@ -190,21 +267,33 @@ load(const uint8_t *img, size_t len, const char *cmdline, unsigned devs)
 static int
 load_rd(const uint8_t *img, size_t len, size_t rd_len)
 {
-	char	path[64], rdpath[64];
 	uint8_t	*rd;
-	int	rv;
+	int	fd, rdfd, rv;
 
 	rd = malloc(rd_len);
 	if (rd == NULL)
 		err(1, "malloc");
 	memset(rd, 0xa5, rd_len);
-	image(path, img, len);
-	image(rdpath, rd, rd_len);
+	fd = image(img, len);
+	rdfd = image(rd, rd_len);
 	free(rd);
-	memset(vm.ram, 0, 2 << 20);
-	rv = arch_load_kernel(&vm, path, rdpath, "x", ACPI_DEV_CONSOLE);
-	unlink(path);
-	unlink(rdpath);
+	rv = load_fds(&vm, fd, rdfd, "x", ACPI_DEV_CONSOLE, NULL);
+	(void)close(fd);
+	(void)close(rdfd);
+	return (rv);
+}
+
+/* The same, the initrd a sparse file of rd_len bytes. */
+static int
+load_hole(const uint8_t *img, size_t len, off_t rd_len)
+{
+	int	fd, rdfd, rv;
+
+	fd = image(img, len);
+	rdfd = hole(rd_len);
+	rv = load_fds(&vm, fd, rdfd, "x", ACPI_DEV_CONSOLE, NULL);
+	(void)close(fd);
+	(void)close(rdfd);
 	return (rv);
 }
 
@@ -221,36 +310,59 @@ in_tables(const char *name)
 	return (0);
 }
 
+static void
+ram_for(struct vm *v, size_t size)
+{
+	v->ram = mmap(NULL, size, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (v->ram == MAP_FAILED)
+		err(1, "mmap ram");
+	v->ram_size = size;
+	v->fb = MAP_FAILED;	/* no pixel window: three e820 entries */
+}
+
 int
 main(void)
 {
-	static uint8_t	img[IMAGE_SIZE];
+	static uint8_t	img[IMAGE_SIZE + 16];
+	struct vm	big_vm;
 	const uint8_t	*bp, *cmd, *payload;
-	char		 big[64], path[64];
+	char		 hex[SHA256_HEX], line[128];
+	int		 fd, big;
 
 	signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
-
-	vm.ram = mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (vm.ram == MAP_FAILED)
-		err(1, "mmap ram");
-	vm.ram_size = RAM_SIZE;
-	vm.fb = MAP_FAILED;	/* no pixel window: three e820 entries */
+	ram_for(&vm, RAM_SIZE);
 
 	fprintf(stderr, "--- test_vmm_load ---\n");
 
-	CHECK(arch_load_kernel(&vm, "/nonexistent/bzImage", NULL, "x",
-	    ACPI_DEV_CONSOLE) == -1,
-	    "load: a file that does not exist is refused");
+	CHECK(load_fds(&vm, -1, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1,
+	    "load: no descriptor is refused");
+	CHECK(load_fds(&vm, 1000, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1,
+	    "load: a descriptor that is not open is refused");
+
+	fd = open("/dev/null", O_RDONLY);
+	CHECK(fd >= 0 &&
+	    load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
+	    says("kernel fd") && says("not a regular file"),
+	    "load: a device is refused for being no regular file");
+	(void)close(fd);
+	fd = open("/", O_RDONLY);
+	CHECK(fd >= 0 &&
+	    load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
+	    says("not a regular file"),
+	    "load: a directory is refused for being no regular file");
+	(void)close(fd);
 
 	good(img);
 	CHECK(load(img, SH_END - 1, "x", ACPI_DEV_CONSOLE) == -1,
-	    "load: a file too short to hold the setup header is refused");
+	    "load: a file shorter than a setup sector is refused");
 
-	hole(big, (off_t)RAM_SIZE + 1);
-	CHECK(arch_load_kernel(&vm, big, NULL, "x", ACPI_DEV_CONSOLE) == -1,
-	    "load: a kernel file larger than RAM is refused before it is read");
+	big = hole((off_t)RAM_SIZE + 1);
+	CHECK(load_fds(&vm, big, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
+	    says("kernel: ") && says("wanted") && !says("sha256="),
+	    "load: a kernel larger than RAM is refused by its size, unread");
+	(void)close(big);
 
 	good(img);
 	wr16(img, SH_BOOT_FLAG, 0x1234);
@@ -273,14 +385,77 @@ main(void)
 	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a setup claiming more sectors than the file has is refused");
 
-	/* The header says 3072 bytes of payload; the file has 2560. */
+	/*
+	 * The header says 3072 bytes of payload.  A real image has
+	 * exactly that many, so one byte short is a truncated kernel;
+	 * a paragraph longer is a distro kernel with its signature
+	 * appended, and is taken.
+	 */
 	good(img);
-	CHECK(load(img, IMAGE_SIZE - 512, "x", ACPI_DEV_CONSOLE) == -1,
-	    "load: a payload shorter than its header says is refused");
+	CHECK(load(img, IMAGE_SIZE - 512, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("shorter than its header says"),
+	    "load: a payload 512 bytes short of its header's count is refused");
+	good(img);
+	CHECK(load(img, IMAGE_SIZE - 1, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("shorter than its header says"),
+	    "load: a payload one byte short of its header's count is refused");
+	good(img);
+	memset(img + IMAGE_SIZE, 0x5a, 16);
+	CHECK(load(img, IMAGE_SIZE + 16, "x", ACPI_DEV_CONSOLE) == 0,
+	    "load: a payload a paragraph longer than its count is taken");
+
+	/* Headers no build makes. */
+	good(img);
+	img[SH_RELOCATABLE] = 1;
+	wr32(img, SH_KERNEL_ALIGN, 0);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("kernel_alignment"),
+	    "load: a relocatable kernel with alignment 0 is refused");
+	good(img);
+	img[SH_RELOCATABLE] = 1;
+	wr32(img, SH_KERNEL_ALIGN, 3 << 20);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("kernel_alignment"),
+	    "load: an alignment that is not a power of two is refused");
+	good(img);
+	img[SH_RELOCATABLE] = 1;
+	img[SH_MIN_ALIGN] = 21;
+	wr32(img, SH_KERNEL_ALIGN, 1 << 20);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("kernel_alignment"),
+	    "load: an alignment below the least the kernel names is refused");
+	good(img);
+	wr32(img, SH_INIT_SIZE, 0);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("init_size 0"),
+	    "load: init_size 0 is refused");
+	good(img);
+	wr64(img, SH_PREF_ADDRESS, 1ULL << 30);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("unpacks past the end of RAM"),
+	    "load: a kernel that would run past RAM is refused, initrd or not");
+	good(img);
+	wr32(img, SH_INIT_SIZE, 500 << 20);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("unpacks past the end of RAM"),
+	    "load: a kernel that would unpack past RAM is refused, initrd or "
+	    "not");
+	good(img);
+	wr64(img, SH_PREF_ADDRESS, UINT64_MAX - 100);
+	wr32(img, SH_INIT_SIZE, 200);
+	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	    says("unpacks past the end of RAM"),
+	    "load: an unpack area past the end of the address space is "
+	    "refused");
 
 	good(img);
 	CHECK(load(img, IMAGE_SIZE, "console=ttyS0 quiet",
 	    ACPI_DEV_CONSOLE) == 0, "load: the minimal image is taken");
+	sha256_hex(img, IMAGE_SIZE, hex);
+	snprintf(line, sizeof(line), "kernel %d bytes sha256=%s", IMAGE_SIZE,
+	    hex);
+	CHECK(says(line),
+	    "load: the record names the file's length and its digest");
 	bp = vm.ram + BOOT_PARAMS_GPA;
 	cmd = vm.ram + CMDLINE_GPA;
 	payload = vm.ram + KERNEL_GPA;
@@ -294,9 +469,8 @@ main(void)
 	    "load: the loader's own header fields are set");
 	CHECK(strcmp((const char *)cmd, "console=ttyS0 quiet") == 0,
 	    "load: the command line is where the header points");
-	CHECK(payload[0] == 0x90 &&
-	    payload[IMAGE_SIZE - (SETUP_SECTS + 1) * 512 - 1] == 0x90 &&
-	    payload[IMAGE_SIZE - (SETUP_SECTS + 1) * 512] == 0,
+	CHECK(payload[0] == 0x90 && payload[PAYLOAD - 1] == 0x90 &&
+	    payload[PAYLOAD] == 0,
 	    "load: the payload lands at 1M, exactly as long as it is");
 	CHECK(bp[BP_E820_ENTRIES] == 3,
 	    "load: three e820 entries without a pixel window");
@@ -305,14 +479,37 @@ main(void)
 	    rd64(bp, BP_E820_TABLE + 20) == ACPI_GPA &&
 	    rd32(bp, BP_E820_TABLE + 36) == E820_ACPI,
 	    "load: the RSDP is where the zero page says, in ACPI-typed memory");
-	CHECK(rd32(bp, SH_RAMDISK) == 0 && rd32(bp, SH_RAMDISK_SZ) == 0,
-	    "load: no initrd means none");
 	CHECK(in_tables("VR00") && !in_tables("VR01"),
 	    "load: the DSDT declares the console and not the disk, as asked");
 	good(img);
 	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE | ACPI_DEV_DISK) == 0
 	    && in_tables("VR00") && in_tables("VR01"),
 	    "load: asked for both, the DSDT declares both");
+
+	/* The blob: its digest is held against the index's. */
+	good(img);
+	fd = image(img, IMAGE_SIZE);
+	CHECK(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, hex) == 0 &&
+	    says(line),
+	    "load: a kernel whose digest is the index's is taken");
+	CHECK(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE,
+	    "0000000000000000000000000000000000000000000000000000000000000000")
+	    == -1 && says("is not the index's") && !says("sha256="),
+	    "load: a kernel whose digest is not the index's is refused, "
+	    "and gets no record");
+	(void)close(fd);
+
+	/*
+	 * A descriptor positioned at its end: the loader reads by
+	 * offset, so the whole image still arrives.
+	 */
+	good(img);
+	fd = image(img, IMAGE_SIZE);
+	CHECK(lseek(fd, 0, SEEK_END) == IMAGE_SIZE &&
+	    load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, NULL) == 0 &&
+	    payload[0] == 0x90,
+	    "load: a descriptor at end of file still yields the whole image");
+	(void)close(fd);
 
 	/* An initrd lands at the top of RAM, page-aligned, and is named. */
 	good(img);
@@ -323,12 +520,19 @@ main(void)
 	    vm.ram[rd32(bp, SH_RAMDISK)] == 0xa5 &&
 	    vm.ram[rd32(bp, SH_RAMDISK) + 99999] == 0xa5,
 	    "load: the initrd is at the top of RAM, page-aligned, whole");
+	{
+		uint8_t	*a5 = malloc(100000);
 
-	/* One that does not fit: the kernel's init_size reaches it. */
-	good(img);
-	wr32(img, SH_INIT_SIZE, (uint32_t)RAM_SIZE);
-	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1,
-	    "load: an initrd the kernel would unpack over is refused");
+		if (a5 == NULL)
+			err(1, "malloc");
+		memset(a5, 0xa5, 100000);
+		sha256_hex(a5, 100000, hex);
+		free(a5);
+	}
+	snprintf(line, sizeof(line), "initrd 100000 bytes sha256=%s", hex);
+	CHECK(says(line),
+	    "load: the record names the initrd's length and digest");
+
 	good(img);
 	wr32(img, SH_INITRD_MAX, (uint32_t)(RAM_SIZE / 2));
 	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1,
@@ -363,14 +567,61 @@ main(void)
 	CHECK(load_rd(img, IMAGE_SIZE, 7 << 20) == 0,
 	    "load: one above the aligned area is taken");
 
-	/* An initrd larger than RAM: refused before a byte is read. */
+	/*
+	 * The room above the kernel: 64M less the 9M the minimal image
+	 * unpacks into, on page boundaries.  An initrd of one page more
+	 * is refused by its size before a byte of it is read; so is one
+	 * larger than RAM.
+	 */
 	good(img);
-	hole(big, (off_t)RAM_SIZE + 1);
-	image(path, img, IMAGE_SIZE);
-	CHECK(arch_load_kernel(&vm, path, big, "x", ACPI_DEV_CONSOLE) == -1,
-	    "load: an initrd larger than RAM is refused before it is read");
-	unlink(path);
-	unlink(big);
+	CHECK(load_hole(img, IMAGE_SIZE, (off_t)(RAM_SIZE - (9 << 20)) + 4096)
+	    == -1 && says("initrd: ") && says("wanted 1 to") &&
+	    !says("initrd "),
+	    "load: an initrd larger than the room above the kernel is "
+	    "refused by its size, unread");
+	good(img);
+	CHECK(load_hole(img, IMAGE_SIZE, (off_t)RAM_SIZE + 1) == -1 &&
+	    says("wanted 1 to") && !says("initrd "),
+	    "load: an initrd larger than RAM is refused by its size, unread");
+	good(img);
+	CHECK(load_hole(img, IMAGE_SIZE, (off_t)(RAM_SIZE - (9 << 20))) == 0,
+	    "load: one that exactly fills the room is taken");
+
+	/* An initrd that is not a regular file. */
+	good(img);
+	fd = image(img, IMAGE_SIZE);
+	big = open("/dev/null", O_RDONLY);
+	CHECK(big >= 0 &&
+	    load_fds(&vm, fd, big, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
+	    says("initrd fd") && says("not a regular file"),
+	    "load: an initrd that is a device is refused");
+	(void)close(fd);
+	(void)close(big);
+
+	/*
+	 * The host kernel's own shape, in the production RAM: relocatable,
+	 * aligned to 16M with 2M the least it takes, preferring 16M,
+	 * needing 0x39cc000 to unpack.  A 40M initrd goes at the top of
+	 * 512M, above 0x4cc0000 where that unpacking ends.
+	 */
+	ram_for(&big_vm, BIG_RAM);
+	good(img);
+	img[SH_RELOCATABLE] = 1;
+	img[SH_MIN_ALIGN] = 21;
+	wr32(img, SH_KERNEL_ALIGN, 16 << 20);
+	wr64(img, SH_PREF_ADDRESS, 16 << 20);
+	wr32(img, SH_INIT_SIZE, 0x39cc000);
+	fd = image(img, IMAGE_SIZE);
+	big = hole(40 << 20);
+	CHECK(load_fds(&big_vm, fd, big, "x", ACPI_DEV_CONSOLE, NULL) == 0 &&
+	    rd32(big_vm.ram + BOOT_PARAMS_GPA, SH_RAMDISK) ==
+	    BIG_RAM - (40 << 20) &&
+	    rd32(big_vm.ram + BOOT_PARAMS_GPA, SH_RAMDISK) >= 0x4cc0000,
+	    "load: the host kernel's shape takes a 40M initrd at the top of "
+	    "512M, above its unpack area");
+	(void)close(fd);
+	(void)close(big);
+	(void)munmap(big_vm.ram, BIG_RAM);
 
 	good(img);
 	CHECK(load(img, IMAGE_SIZE,

@@ -175,6 +175,8 @@ main(int argc, char **argv)
 	    "the descriptor cannot be mapped writable");
 	if (rw != MAP_FAILED)
 		(void)munmap(rw, (size_t)body.size);
+	check(write(passed, "x", 1) == -1,
+	    "nor written: the region is sealed against writes");
 
 	ro = mmap(NULL, (size_t)body.size, PROT_READ, MAP_SHARED, passed, 0);
 	check(ro != MAP_FAILED, "it can be mapped for reading");

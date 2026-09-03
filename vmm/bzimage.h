@@ -62,6 +62,7 @@
 #define SH_INITRD_MAX	0x22c	/* highest address an initrd may end */
 #define SH_KERNEL_ALIGN	0x230	/* the run address aligns to this */
 #define SH_RELOCATABLE	0x234	/* runs where loaded, aligned up */
+#define SH_MIN_ALIGN	0x235	/* log2 of the least alignment it takes */
 #define SH_XLOADFLAGS	0x236	/* 64-bit entry, what it can take */
 #define SH_PREF_ADDRESS	0x258	/* where it would rather run, u64 */
 #define SH_INIT_SIZE	0x260	/* needed from its run address */

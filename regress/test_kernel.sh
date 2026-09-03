@@ -63,12 +63,11 @@ done
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
-HOSTK_ANY="/nonexistent/bzImage"	# refused before it is ever opened
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and thirty over swm-vmm; the qemu wire leg
-# (three) only stands in where swm-vmm cannot run.
-PLAN=$((35 + (1 - VMM_OK) * 3))
+# Five artifact asserts and thirty-five over swm-vmm; the qemu wire
+# leg (three) only stands in where swm-vmm cannot run.
+PLAN=$((40 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -113,6 +112,7 @@ LINE=$(grep '^guest-std ' "$OUT/index" | head -1 || true)
 set -- $LINE
 if [ $# -eq 4 ] && [ "${#3}" -eq 64 ] && [ -f "$OUT/$4" ]; then
 	pass "index entry round-trips (guest-std $2)"
+	BLOB_SHA="$3"
 	BLOB="$4"
 else
 	fail "index entry malformed: '$LINE'"
@@ -220,26 +220,42 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 30
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 35
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
-	# which the VMM takes as a clean end.
-	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
-	    grep -q 'guest-std hello' "$WORK/vmm.log" && \
-	    grep -q 'guest powered off' "$WORK/vmm.log"; then
+	# which the VMM takes as a clean end.  The guest's serial is the
+	# VMM's stdout and the VMM's own words are its stderr: kept apart,
+	# so nothing the guest prints can pass for the VMM's record.
+	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.out" \
+	    2> "$WORK/vmm.err" && \
+	    grep -q 'guest-std hello' "$WORK/vmm.out" && \
+	    grep -q 'guest powered off' "$WORK/vmm.err"; then
 		pass "swm-vmm boots the signed blob to hello; the guest powers off through ACPI"
 	else
-		tail -8 "$WORK/vmm.log" | sed 's/^/    /'
+		tail -n 4 "$WORK/vmm.out" "$WORK/vmm.err" | sed 's/^/    /'
 		fail "swm-vmm boot failed, or the guest could not power off"
 	fi
 	# A kernel that finds its tables or its CPUID at odds with itself
 	# says "Firmware Bug"; ours must give it no cause.
-	if grep -q 'Firmware Bug' "$WORK/vmm.log"; then
-		grep 'Firmware Bug' "$WORK/vmm.log" | sed 's/^/    /'
+	if grep -q 'Firmware Bug' "$WORK/vmm.out"; then
+		grep 'Firmware Bug' "$WORK/vmm.out" | sed 's/^/    /'
 		fail "the guest kernel reports a firmware bug: our tables or CPUID lie"
 	else
 		pass "swm-vmm boot: the guest kernel reports no firmware bug"
+	fi
+	# The VMM's record of what it loaded: the blob's exact length and
+	# its sha256, on the VMM's own stream.  That digest must be the
+	# index's, and sha256sum's — an implementation we did not write.
+	_sum=$(sha256sum "$OUT/$BLOB" | cut -d' ' -f1)
+	_len=$(wc -c < "$OUT/$BLOB" | tr -d ' ')
+	if [ "$_sum" = "$BLOB_SHA" ] && \
+	    grep -q "^swm-vmm: kernel $_len bytes sha256=$_sum\$" "$WORK/vmm.err"; then
+		pass "swm-vmm boot: the record of the kernel is its length and the index's sha256, and sha256sum agrees"
+	else
+		echo "    index $BLOB_SHA, sha256sum $_sum, $_len bytes"
+		grep 'sha256' "$WORK/vmm.err" | sed 's/^/    /'
+		fail "the VMM's record of the kernel it booted is wrong"
 	fi
 
 	if timeout 60 "$VMM" -d "$WORK/tampered" -t 20 \
@@ -260,9 +276,9 @@ else
 
 	# Negative: the bus must be a socket; a stray fd number is refused
 	# before the guest runs.
-	if timeout 60 "$VMM" -d "$OUT" -t 5 -f 99 \
+	if timeout 60 "$VMM" -d "$OUT" -t 5 -f 8 8< /dev/null \
 	    > "$WORK/vmm-badfd.log" 2>&1; then
-		fail "swm-vmm accepted a closed fd as its bus"
+		fail "swm-vmm accepted a device as its bus"
 	elif grep -q 'not a socket' "$WORK/vmm-badfd.log" && \
 	    grep -q 'wire setup failed' "$WORK/vmm-badfd.log"; then
 		pass "swm-vmm refuses a bus fd that is not a socket"
@@ -359,7 +375,7 @@ else
 	# host's mkfs, and the guest bumps a number on it every boot: the
 	# second boot reading what the first wrote is the reboot proof.
 	# No wire, so the guest says its piece and powers off.
-	if timeout 60 "$VMM" -d "$OUT" -t 5 -b 0 < /dev/null \
+	if timeout 60 "$VMM" -d "$OUT" -t 5 -b 8 8<> /dev/null < /dev/null \
 	    > "$WORK/vmm-baddisk.log" 2>&1; then
 		fail "swm-vmm accepted /dev/null as a disk"
 	elif grep -q 'not a regular file' "$WORK/vmm-baddisk.log" && \
@@ -372,7 +388,7 @@ else
 
 	# One kernel per boot: -k excludes the blob's -d and -F, and -i
 	# means nothing without -k, since the blob carries its initramfs.
-	if timeout 30 "$VMM" -k "$HOSTK_ANY" -d "$OUT" -t 1 < /dev/null \
+	if timeout 30 "$VMM" -k 99 -d "$OUT" -t 1 < /dev/null \
 	    > "$WORK/vmm-kd.log" 2>&1; then
 		fail "swm-vmm accepted -k together with -d"
 	elif grep -q 'takes no -d or -F' "$WORK/vmm-kd.log"; then
@@ -381,7 +397,7 @@ else
 		tail -2 "$WORK/vmm-kd.log" | sed 's/^/    /'
 		fail "swm-vmm refused -k with -d for the wrong reason"
 	fi
-	if timeout 30 "$VMM" -d "$OUT" -i /dev/null -t 1 < /dev/null \
+	if timeout 30 "$VMM" -d "$OUT" -i 99 -t 1 < /dev/null \
 	    > "$WORK/vmm-i.log" 2>&1; then
 		fail "swm-vmm accepted -i without -k"
 	elif grep -q 'needs -k' "$WORK/vmm-i.log"; then
@@ -391,43 +407,55 @@ else
 		fail "swm-vmm refused -i without -k for the wrong reason"
 	fi
 
-	# The blob is itself a bzImage: -k boots it as a file, no chain
-	# checked and the log says so, and it powers off through ACPI —
-	# the -k path proven without a host kernel.  An initrd the size
-	# of RAM, an empty kernel file and a truncated one are refused
-	# before a vcpu exists, and -k never takes the blob's -F.
-	if timeout 60 "$VMM" -k "$OUT/$BLOB" -t 20 < /dev/null \
-	    > "$WORK/vmm-kblob.log" 2>&1 && \
-	    grep -q 'booting .* (as it is)' "$WORK/vmm-kblob.log" && \
-	    grep -q 'guest-std hello' "$WORK/vmm-kblob.log" && \
-	    grep -q 'guest powered off' "$WORK/vmm-kblob.log"; then
-		pass "swm-vmm -k boots the blob as a file, unverified and said so"
+	# The blob is itself a bzImage.  -k boots the TAMPERED copy from
+	# a descriptor: its flipped byte sits in a setup sector the direct
+	# loader never executes, so it boots the same; no chain is checked
+	# and the log says so; the record is the digest of what was read
+	# — sha256sum's of the tampered file, not the index's — and the
+	# guest powers off through ACPI.  The -k path proven without a
+	# host kernel, and proven to read the descriptor it was given.
+	# Then: an initrd the size of RAM is refused by its size before a
+	# byte of it is read, a device as the kernel and a truncated
+	# kernel are refused before the guest runs, and -k never takes
+	# the blob's -F.
+	_tsum=$(sha256sum "$WORK/tampered/$BLOB" | cut -d' ' -f1)
+	_tlen=$(wc -c < "$WORK/tampered/$BLOB" | tr -d ' ')
+	if timeout 60 "$VMM" -k 8 -t 20 8< "$WORK/tampered/$BLOB" < /dev/null \
+	    > "$WORK/vmm-kblob.out" 2> "$WORK/vmm-kblob.err" && \
+	    grep -q 'booting kernel fd 8 (as it is)' "$WORK/vmm-kblob.err" && \
+	    [ "$_tsum" != "$BLOB_SHA" ] && \
+	    grep -q "^swm-vmm: kernel $_tlen bytes sha256=$_tsum\$" \
+	    "$WORK/vmm-kblob.err" && \
+	    grep -q 'guest-std hello' "$WORK/vmm-kblob.out" && \
+	    grep -q 'guest powered off' "$WORK/vmm-kblob.err"; then
+		pass "swm-vmm -k boots the tampered blob from its descriptor, unverified, recorded as read"
 	else
-		tail -6 "$WORK/vmm-kblob.log" | sed 's/^/    /'
-		fail "swm-vmm -k did not boot the blob as a file"
+		tail -n 4 "$WORK/vmm-kblob.out" "$WORK/vmm-kblob.err" | sed 's/^/    /'
+		fail "swm-vmm -k did not boot the tampered blob from its descriptor, or misrecorded it"
 	fi
 	truncate -s 512M "$WORK/hole.img"
-	if timeout 30 "$VMM" -k "$OUT/$BLOB" -i "$WORK/hole.img" -t 1 \
+	if timeout 30 "$VMM" -k 8 -i 7 -t 1 8< "$OUT/$BLOB" 7< "$WORK/hole.img" \
 	    < /dev/null > "$WORK/vmm-kbig.log" 2>&1; then
 		fail "swm-vmm accepted an initrd the size of the guest's RAM"
-	elif grep -q 'initrd does not fit' "$WORK/vmm-kbig.log"; then
-		pass "swm-vmm refuses an initrd that cannot sit above the kernel"
+	elif grep -q 'initrd: [0-9]* bytes, wanted' "$WORK/vmm-kbig.log" && \
+	    ! grep -q 'initrd [0-9]* bytes sha256=' "$WORK/vmm-kbig.log"; then
+		pass "swm-vmm refuses an initrd the size of RAM by its size, before reading it"
 	else
 		tail -3 "$WORK/vmm-kbig.log" | sed 's/^/    /'
-		fail "the oversize initrd was refused for the wrong reason"
+		fail "the oversize initrd was refused for the wrong reason, or read first"
 	fi
 	rm -f "$WORK/hole.img"
-	if timeout 30 "$VMM" -k /dev/null -t 1 < /dev/null \
+	if timeout 30 "$VMM" -k 8 -t 1 8< /dev/null < /dev/null \
 	    > "$WORK/vmm-knull.log" 2>&1; then
-		fail "swm-vmm accepted an empty kernel file"
-	elif grep -q 'kernel load failed' "$WORK/vmm-knull.log"; then
-		pass "swm-vmm refuses an empty kernel file"
+		fail "swm-vmm accepted a device as its kernel"
+	elif grep -q 'kernel fd 8: not a regular file' "$WORK/vmm-knull.log"; then
+		pass "swm-vmm refuses a kernel descriptor that is not a regular file"
 	else
 		tail -3 "$WORK/vmm-knull.log" | sed 's/^/    /'
-		fail "the empty kernel was refused for the wrong reason"
+		fail "the device kernel was refused for the wrong reason"
 	fi
 	head -c 2M "$OUT/$BLOB" > "$WORK/truncated.img"
-	if timeout 30 "$VMM" -k "$WORK/truncated.img" -t 5 < /dev/null \
+	if timeout 30 "$VMM" -k 8 -t 5 8< "$WORK/truncated.img" < /dev/null \
 	    > "$WORK/vmm-ktrunc.log" 2>&1; then
 		fail "swm-vmm booted a truncated kernel"
 	elif grep -q 'payload shorter than its header says' \
@@ -438,7 +466,7 @@ else
 		fail "the truncated kernel was refused for the wrong reason, or not"
 	fi
 	rm -f "$WORK/truncated.img"
-	if timeout 30 "$VMM" -k "$OUT/$BLOB" -F guest-std -t 1 < /dev/null \
+	if timeout 30 "$VMM" -k 8 -F guest-std -t 1 8< "$OUT/$BLOB" < /dev/null \
 	    > "$WORK/vmm-kF.log" 2>&1; then
 		fail "swm-vmm accepted -k together with -F"
 	elif grep -q 'takes no -d or -F' "$WORK/vmm-kF.log"; then
@@ -447,6 +475,60 @@ else
 		tail -2 "$WORK/vmm-kF.log" | sed 's/^/    /'
 		fail "swm-vmm refused -k with -F for the wrong reason"
 	fi
+
+	# The descriptor options are checked before anything is opened:
+	# no two may name the same file (a guest handed its disk as its
+	# next initramfs would author its own PID 1), and stdio is never
+	# one of them (0 and 1 are the guest's console, 2 the VMM's log).
+	if timeout 30 "$VMM" -k 8 -i 8 -t 1 8< "$OUT/$BLOB" < /dev/null \
+	    > "$WORK/vmm-same.log" 2>&1; then
+		fail "swm-vmm accepted one file as both kernel and initrd"
+	elif grep -q 'name the same file' "$WORK/vmm-same.log"; then
+		pass "swm-vmm refuses one file as both kernel and initrd"
+	else
+		tail -2 "$WORK/vmm-same.log" | sed 's/^/    /'
+		fail "the shared file was refused for the wrong reason"
+	fi
+	if timeout 30 "$VMM" -k 0 -t 1 < "$OUT/$BLOB" \
+	    > "$WORK/vmm-stdio.log" 2>&1; then
+		fail "swm-vmm accepted stdin as its kernel"
+	elif grep -q 'stdio is not an option' "$WORK/vmm-stdio.log"; then
+		pass "swm-vmm refuses stdio as a descriptor option"
+	else
+		tail -2 "$WORK/vmm-stdio.log" | sed 's/^/    /'
+		fail "stdin was refused for the wrong reason"
+	fi
+
+	# A kernel that crashes: a bzImage whose payload is ud2, with the
+	# header fields the loader demands and nothing else.  The guest
+	# triple-faults at its first instruction and the VMM says so with
+	# exit 3, not a clean 0 — the -t backstop would give 0, so a
+	# missed crash shows.
+	head -c 4096 /dev/zero > "$WORK/crash.img"
+	_put() {
+		printf "$2" | dd of="$WORK/crash.img" bs=1 seek="$1" \
+		    conv=notrunc 2>/dev/null
+	}
+	_put 497 '\001'			# setup_sects 1
+	_put 500 '\300'			# syssize 192 paragraphs
+	_put 510 '\125\252'		# the boot flag
+	_put 514 'HdrS'
+	_put 518 '\014\002'		# protocol 2.12
+	_put 556 '\377\377\377\177'	# initrd_addr_max
+	_put 600 '\000\000\020'		# pref_address 1M
+	_put 608 '\000\000\200'		# init_size 8M
+	_put 1024 '\017\013'		# ud2
+	timeout 30 "$VMM" -k 8 -t 5 8< "$WORK/crash.img" < /dev/null \
+	    > "$WORK/vmm-crash.log" 2>&1
+	RC=$?
+	if [ "$RC" -eq 3 ] && grep -q 'shutdown: rip=' "$WORK/vmm-crash.log"; then
+		pass "swm-vmm reports a guest that triple-faults as exit 3, not a clean stop"
+	else
+		echo "    exit=$RC"
+		tail -3 "$WORK/vmm-crash.log" | sed 's/^/    /'
+		fail "a crashed guest was not reported as exit 3"
+	fi
+	rm -f "$WORK/crash.img"
 
 	# ── the host's own kernel ────────────────────────────────────────
 	#
@@ -469,11 +551,12 @@ else
 		_tools=0
 	fi
 	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || [ "$_tools" -ne 1 ]; then
-		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 4
-	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$(uname -r)" "$OUT/init" \
+		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 5
+	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$HOSTK" "$OUT/init" \
 	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
 		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
 		fail "mkguestrd could not build the host kernel's initramfs"
+		fail "host kernel: the record: not reached"
 		fail "host kernel: the agent boots: not reached"
 		fail "host kernel: the modules load: not reached"
 		fail "host kernel: the disk counts: not reached"
@@ -486,27 +569,51 @@ else
 		truncate -s 512M "$WORK/hostdisk.img"
 		mkfs.xfs -q "$WORK/hostdisk.img" > "$WORK/mkfs-host.log" 2>&1 || \
 		    sed 's/^/    /' "$WORK/mkfs-host.log"
+		# The guest's serial (stdout, CR LF) and the VMM's own words
+		# (stderr) kept apart: the record is asserted on the VMM's.
 		for _n in 1 2; do
-			timeout 60 "$VMM" -k "$HOSTK" -i "$WORK/guest.cpio" -t 15 \
-			    -b 9 9<> "$WORK/hostdisk.img" < /dev/null \
-			    > "$WORK/vmm-host$_n.log" 2>&1
+			timeout 60 "$VMM" -k 8 -i 7 -t 15 -b 9 8< "$HOSTK" \
+			    7< "$WORK/guest.cpio" 9<> "$WORK/hostdisk.img" \
+			    < /dev/null > "$WORK/vmm-host$_n.log" \
+			    2> "$WORK/vmm-host$_n.err"
 			tr -d '\r' < "$WORK/vmm-host$_n.log" > "$WORK/vmm-host$_n.txt"
 		done
+		# The record: what the VMM says it loaded is what sha256sum
+		# says the files are, exact lengths, kernel and initramfs.
+		_ksum=$(sha256sum "$HOSTK" | cut -d' ' -f1)
+		_klen=$(wc -c < "$HOSTK" | tr -d ' ')
+		_rsum=$(sha256sum "$WORK/guest.cpio" | cut -d' ' -f1)
+		_rlen=$(wc -c < "$WORK/guest.cpio" | tr -d ' ')
+		if grep -q "^swm-vmm: kernel $_klen bytes sha256=$_ksum\$" \
+		    "$WORK/vmm-host1.err" && \
+		    grep -q "^swm-vmm: initrd $_rlen bytes sha256=$_rsum\$" \
+		    "$WORK/vmm-host1.err"; then
+			pass "host kernel: the VMM's record of kernel and initramfs matches sha256sum"
+		else
+			grep 'sha256' "$WORK/vmm-host1.err" | sed 's/^/    /'
+			fail "host kernel: the VMM's record of what it booted is wrong"
+		fi
 		if grep -q '^guest-std hello$' "$WORK/vmm-host1.txt" && \
 		    grep -q 'ACPI: DSDT.*SWMVMM' "$WORK/vmm-host1.txt" && \
 		    grep 'Kernel command line:' "$WORK/vmm-host1.txt" | \
 		    grep -qv 'virtio_mmio.device=' && \
-		    grep -q 'guest powered off' "$WORK/vmm-host1.txt"; then
+		    grep -q 'guest powered off' "$WORK/vmm-host1.err"; then
 			pass "host kernel: $(basename "$HOSTK") reads our tables, no device token, boots our agent, powers off"
 		else
 			grep -E 'guest-std|swm-vmm|panic|DSDT|command line' \
 			    "$WORK/vmm-host1.txt" | tail -8 | sed 's/^/    /'
 			fail "host kernel: the agent never said hello, or the tables were not read"
 		fi
-		if grep -q "^guest-std modules $_want loaded for $(uname -r)\$" \
+		# mkguestrd was given only the kernel file; the archive it
+		# built must name the running kernel, and the agent under it
+		# must find no skew and insert every module on the builder's
+		# list.  That the version came from the header and not from
+		# uname is test_mkguestrd's decoy case.
+		if grep -q "for $(uname -r)," "$WORK/mkguestrd.log" && \
+		    grep -q "^guest-std modules $_want loaded for $(uname -r)\$" \
 		    "$WORK/vmm-host1.txt" && \
 		    ! grep -q 'guest-std kernel skew' "$WORK/vmm-host1.txt"; then
-			pass "host kernel: the agent inserted all $_want modules for the kernel it runs"
+			pass "host kernel: mkguestrd's archive names $(uname -r), the agent finds no skew and inserted all $_want modules"
 		else
 			grep -E 'guest-std|module' "$WORK/vmm-host1.txt" | tail -8 | \
 			    sed 's/^/    /'
