@@ -61,9 +61,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and fourteen over swm-vmm; the qemu wire leg
+# Five artifact asserts and seventeen over swm-vmm; the qemu wire leg
 # (three) only stands in where swm-vmm cannot run.
-PLAN=$((19 + (1 - VMM_OK) * 3))
+PLAN=$((22 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -215,7 +215,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 14
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 17
 else
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
 	    grep -q 'guest-std hello' "$WORK/vmm.log"; then
@@ -318,6 +318,49 @@ else
 	else
 		sed 's/^/    /' "$WORK/fb.log" | tail -8
 		fail "the pixel window did not reach the compositor"
+	fi
+
+	# ── the disk ───────────────────────────────────────────────────
+	#
+	# A -b that is not a regular read-write file is refused before
+	# the guest exists.  A real one is /dev/vda inside, XFS from the
+	# host's mkfs, and the guest bumps a number on it every boot: the
+	# second boot reading what the first wrote is the reboot proof.
+	# No wire, so the guest says its piece and powers off.
+	if timeout 60 "$VMM" -d "$OUT" -t 5 -b 0 < /dev/null \
+	    > "$WORK/vmm-baddisk.log" 2>&1; then
+		fail "swm-vmm accepted /dev/null as a disk"
+	elif grep -q 'not a regular file' "$WORK/vmm-baddisk.log" && \
+	    grep -q 'disk setup failed' "$WORK/vmm-baddisk.log"; then
+		pass "swm-vmm refuses a disk that is not a regular file"
+	else
+		tail -3 "$WORK/vmm-baddisk.log" | sed 's/^/    /'
+		fail "swm-vmm failed the bad disk for the wrong reason"
+	fi
+
+	if ! command -v mkfs.xfs > /dev/null 2>&1; then
+		skip_note "mkfs.xfs not installed; the disk boots need a filesystem" 2
+	else
+		# Sparse: mkfs.xfs wants 300M and the guest touches a page.
+		truncate -s 512M "$WORK/disk.img"
+		mkfs.xfs -q "$WORK/disk.img" > "$WORK/mkfs.log" 2>&1 || \
+		    sed 's/^/    /' "$WORK/mkfs.log"
+		# A halted guest never exits under the in-kernel irqchip;
+		# the deadline ends each boot, so it is sized to the boot:
+		# ~3s to the count, 5s of vport scan, then halt.
+		for _n in 1 2; do
+			timeout 60 "$VMM" -d "$OUT" -t 15 -b 9 9<> "$WORK/disk.img" \
+			    < /dev/null > "$WORK/vmm-disk$_n.log" 2>&1
+			# The guest's console is a tty: its lines end CR LF.
+			if tr -d '\r' < "$WORK/vmm-disk$_n.log" | \
+			    grep -q "^guest-std disk boot $_n\$"; then
+				pass "boot $_n: the guest mounted /dev/vda and counted $_n"
+			else
+				grep -E 'guest-std|virtio|vda|XFS|xfs' "$WORK/vmm-disk$_n.log" | \
+				    tail -8 | sed 's/^/    /'
+				fail "boot $_n: no disk count from the guest"
+			fi
+		done
 	fi
 
 	if [ ! -x "$WIRETEST" ]; then
