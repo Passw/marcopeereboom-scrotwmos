@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 /* The boot protocol and the guest physical layout: vmm/bzimage.h. */
+#include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 
 static void
@@ -77,45 +78,89 @@ arch_vm_init(struct vm *vm)
 	return (0);
 }
 
-int
-arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
+/*
+ * A whole file into memory, at least min bytes of it: the caller
+ * reads fields at fixed offsets and a short file would be heap past
+ * the end of the copy.  NULL, with the reason said, on any failure.
+ */
+static uint8_t *
+slurp(const char *path, size_t min, size_t *len)
 {
 	struct stat	 st;
-	uint8_t		*img, *bp;
-	size_t		 setup_len, plen;
-	uint8_t		 sects;
-	int		 fd, n;
+	uint8_t		*buf;
+	int		 fd;
 
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd == -1 || fstat(fd, &st) != 0) {
 		warn("open %s", path);
 		if (fd != -1)
 			(void)close(fd);
-		return (-1);
+		return (NULL);
 	}
-	/*
-	 * Every header field below is read at a fixed offset inside
-	 * SH_END; a file shorter than that has no header to read, only
-	 * heap past the end of the copy.
-	 */
-	if (st.st_size < SH_END) {
-		warnx("%s: too short for a bzImage", path);
+	if (st.st_size < (off_t)min) {
+		warnx("%s: too short (%lld bytes)", path, (long long)st.st_size);
 		(void)close(fd);
-		return (-1);
+		return (NULL);
 	}
-	img = malloc((size_t)st.st_size);
-	if (img == NULL) {
-		warn("malloc kernel image");
+	buf = malloc((size_t)st.st_size);
+	if (buf == NULL) {
+		warn("malloc %s", path);
 		(void)close(fd);
-		return (-1);
+		return (NULL);
 	}
-	if (read(fd, img, (size_t)st.st_size) != st.st_size) {
+	if (read(fd, buf, (size_t)st.st_size) != st.st_size) {
 		warn("read %s", path);
 		(void)close(fd);
-		free(img);
-		return (-1);
+		free(buf);
+		return (NULL);
 	}
 	(void)close(fd);
+	*len = (size_t)st.st_size;
+	return (buf);
+}
+
+/*
+ * The initrd goes to the top of RAM: above everything the kernel
+ * unpacks into (init_size from its load address), below where the
+ * kernel says an initrd may end, page-aligned.  Returns its address,
+ * 0 when it does not fit.
+ */
+static uint64_t
+place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
+    size_t rd_len)
+{
+	uint64_t	gpa, need;
+
+	if (rd_len == 0 || rd_len >= vm->ram_size)
+		return (0);
+	gpa = (vm->ram_size - rd_len) & ~0xfffULL;
+	need = rd32(img, SH_INIT_SIZE);
+	if (need < plen)
+		need = plen;
+	if (gpa < KERNEL_GPA + need)
+		return (0);
+	if (gpa + rd_len - 1 > rd32(img, SH_INITRD_MAX))
+		return (0);
+	return (gpa);
+}
+
+int
+arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
+    const char *cmdline, unsigned devs)
+{
+	uint8_t		*img, *rd, *bp;
+	size_t		 img_len, rd_len, setup_len, plen;
+	uint64_t	 rd_gpa;
+	uint8_t		 sects;
+	int		 n;
+
+	/*
+	 * Every header field below is read at a fixed offset inside
+	 * SH_END; a file shorter than that has no header to read.
+	 */
+	img = slurp(path, SH_END, &img_len);
+	if (img == NULL)
+		return (-1);
 
 	if (rd16(img, SH_BOOT_FLAG) != SH_BOOT_MAGIC ||
 	    rd32(img, SH_HEADER) != SH_HEADER_MAGIC) {
@@ -133,9 +178,8 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 	if (sects == 0)
 		sects = 4;
 	setup_len = ((size_t)sects + 1) * 512;
-	plen = (size_t)st.st_size - setup_len;
-	if (setup_len >= (size_t)st.st_size ||
-	    KERNEL_GPA + plen > vm->ram_size) {
+	plen = img_len - setup_len;
+	if (setup_len >= img_len || KERNEL_GPA + plen > vm->ram_size) {
 		warnx("%s: image does not fit", path);
 		free(img);
 		return (-1);
@@ -144,13 +188,33 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 	/* Protected-mode kernel to 1M. */
 	memcpy(vm->ram + KERNEL_GPA, img + setup_len, plen);
 
+	/* The initrd, when the kernel does not carry its own. */
+	rd_gpa = 0;
+	rd_len = 0;
+	if (initrd != NULL) {
+		rd = slurp(initrd, 1, &rd_len);
+		if (rd == NULL) {
+			free(img);
+			return (-1);
+		}
+		rd_gpa = place_initrd(vm, img, plen, rd_len);
+		if (rd_gpa == 0) {
+			warnx("%s: initrd does not fit", initrd);
+			free(rd);
+			free(img);
+			return (-1);
+		}
+		memcpy(vm->ram + rd_gpa, rd, rd_len);
+		free(rd);
+	}
+
 	if (getenv("SWM_VMM_DEBUG") != NULL) {
 		const uint8_t	*e = vm->ram + KERNEL_GPA;
 
-		warnx("image: size=%lld setup_sects=%u setup_len=%zu "
-		    "plen=%zu ver=0x%04x",
-		    (long long)st.st_size, sects, setup_len, plen,
-		    rd16(img, SH_VERSION));
+		warnx("image: size=%zu setup_sects=%u setup_len=%zu "
+		    "plen=%zu ver=0x%04x initrd=0x%llx+%zu",
+		    img_len, sects, setup_len, plen, rd16(img, SH_VERSION),
+		    (unsigned long long)rd_gpa, rd_len);
 		warnx("hdr: xloadflags=0x%04x relocatable=%u "
 		    "kernel_align=0x%x pref_address=0x%llx init_size=0x%x",
 		    rd16(img, 0x236), img[0x234], rd32(img, 0x230),
@@ -168,19 +232,32 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 	wr8(bp, SH_LOADFLAGS, (uint8_t)(bp[SH_LOADFLAGS] | 0x80));
 	wr16(bp, SH_HEAP_END, 0xde00);
 	wr32(bp, SH_CMDLINE_PTR, (uint32_t)CMDLINE_GPA);
-	wr32(bp, SH_RAMDISK, 0);
-	wr32(bp, SH_RAMDISK_SZ, 0);
+	wr32(bp, SH_RAMDISK, (uint32_t)rd_gpa);
+	wr32(bp, SH_RAMDISK_SZ, (uint32_t)rd_len);
+
+	/*
+	 * The ACPI tables that name our devices, and where they are:
+	 * the boot protocol carries the RSDP address, so no scan of the
+	 * BIOS area is needed, and e820 says the block is ACPI data.
+	 */
+	if (acpi_build(vm->ram + ACPI_GPA, ACPI_SIZE, ACPI_GPA, devs) == 0) {
+		warnx("acpi tables do not fit");
+		free(img);
+		return (-1);
+	}
+	wr64(bp, BP_ACPI_RSDP, ACPI_GPA);
 
 	/* Command line. */
-	n = snprintf((char *)vm->ram + CMDLINE_GPA, 512, "%s", cmdline);
-	if (n < 0 || n >= 512) {
+	n = snprintf((char *)vm->ram + CMDLINE_GPA, CMDLINE_MAX, "%s", cmdline);
+	if (n < 0 || n >= CMDLINE_MAX) {
 		warnx("cmdline too long");
 		return (-1);
 	}
 
 	/*
-	 * e820: low RAM below EBDA, then everything above 1M, then the
-	 * pixel window declared reserved.
+	 * e820: low RAM below EBDA, the ACPI block in the hole under
+	 * 1M, everything above 1M, then the pixel window declared
+	 * reserved.
 	 *
 	 * The window would be a hole in the map otherwise, and a hole
 	 * is an absence of a statement rather than a statement.  Saying
@@ -192,16 +269,19 @@ arch_load_kernel(struct vm *vm, const char *path, const char *cmdline)
 	wr64(bp, BP_E820_TABLE + 0, 0);
 	wr64(bp, BP_E820_TABLE + 8, 0x9fc00);
 	wr32(bp, BP_E820_TABLE + 16, E820_USABLE);
-	wr64(bp, BP_E820_TABLE + 20, KERNEL_GPA);
-	wr64(bp, BP_E820_TABLE + 28, vm->ram_size - KERNEL_GPA);
-	wr32(bp, BP_E820_TABLE + 36, E820_USABLE);
+	wr64(bp, BP_E820_TABLE + 20, ACPI_GPA);
+	wr64(bp, BP_E820_TABLE + 28, ACPI_SIZE);
+	wr32(bp, BP_E820_TABLE + 36, E820_ACPI);
+	wr64(bp, BP_E820_TABLE + 40, KERNEL_GPA);
+	wr64(bp, BP_E820_TABLE + 48, vm->ram_size - KERNEL_GPA);
+	wr32(bp, BP_E820_TABLE + 56, E820_USABLE);
 	if (vm->fb != MAP_FAILED) {
-		wr64(bp, BP_E820_TABLE + 40, VMM_FB_BASE);
-		wr64(bp, BP_E820_TABLE + 48, vm->fb_size);
-		wr32(bp, BP_E820_TABLE + 56, E820_RESERVED);
-		wr8(bp, BP_E820_ENTRIES, 3);
+		wr64(bp, BP_E820_TABLE + 60, VMM_FB_BASE);
+		wr64(bp, BP_E820_TABLE + 68, vm->fb_size);
+		wr32(bp, BP_E820_TABLE + 76, E820_RESERVED);
+		wr8(bp, BP_E820_ENTRIES, 4);
 	} else
-		wr8(bp, BP_E820_ENTRIES, 2);
+		wr8(bp, BP_E820_ENTRIES, 3);
 
 	free(img);
 	return (0);

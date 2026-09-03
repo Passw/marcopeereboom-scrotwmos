@@ -35,6 +35,7 @@
 
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/syscall.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
 
@@ -348,6 +349,99 @@ serve(int fd)
 #define DISK_COUNT	"/mnt/swm-boot"
 #define DISK_TRIES	50	/* x 100ms */
 
+#define MODULES_LIST	"/modules.list"
+#define MODULES_MAX	32
+#define MODULE_PASSES	4
+#ifndef MODULE_INIT_COMPRESSED_FILE
+#define MODULE_INIT_COMPRESSED_FILE	4	/* the kernel decompresses it */
+#endif
+
+static void	say_err(const char *what, int e);
+
+/*
+ * The modules the initramfs brought, when it brought any: a host
+ * kernel is modular, and our devices are files under /lib/modules
+ * until they are inserted.  The list is in load order, but a module
+ * refused for a symbol it needs is tried again once the rest are in,
+ * so the order need only be roughly right.  Our own blob has every
+ * driver built in and no list, and nothing happens.
+ */
+static void
+modules_load(void)
+{
+	static char	buf[4096];
+	char		*path[MODULES_MAX], *p, *nl, magic[4];
+	ssize_t		 nr;
+	int		 err[MODULES_MAX];
+	int		 fd, n, i, pass, pending, loaded, e, flags;
+
+	fd = open(MODULES_LIST, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	nr = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (nr < 0)
+		nr = 0;
+	buf[nr] = '\0';
+
+	/* A list that exists is always answered, even an empty one. */
+	memset(err, 0, sizeof(err));
+	n = 0;
+	for (p = buf; *p != '\0' && n < MODULES_MAX; p = nl + 1) {
+		nl = strchr(p, '\n');
+		if (nl == NULL)
+			nl = p + strlen(p) - 1;
+		*nl = '\0';
+		if (*p != '\0')
+			path[n++] = p;
+		if (nl[1] == '\0')
+			break;
+	}
+
+	loaded = 0;
+	for (pass = 0; pass < MODULE_PASSES; pass++) {
+		pending = 0;
+		for (i = 0; i < n; i++) {
+			if (path[i] == NULL)
+				continue;
+			fd = open(path[i], O_RDONLY | O_CLOEXEC);
+			if (fd < 0) {
+				say_err(path[i], errno);
+				path[i] = NULL;
+				continue;
+			}
+			/*
+			 * A plain ELF is inserted as it is; anything else
+			 * is a compressed module for the kernel to unpack,
+			 * if it speaks the format.
+			 */
+			e = 0;
+			flags = MODULE_INIT_COMPRESSED_FILE;
+			if (read(fd, magic, sizeof(magic)) == (ssize_t)sizeof(magic) &&
+			    memcmp(magic, "\177ELF", sizeof(magic)) == 0)
+				flags = 0;
+			if (syscall(SYS_finit_module, fd, "", flags) != 0 &&
+			    errno != EEXIST)
+				e = errno;
+			(void)close(fd);
+			if (e == 0) {
+				path[i] = NULL;
+				loaded++;
+			} else {
+				err[i] = e;	/* the last reason, for the log */
+				pending++;
+			}
+		}
+		if (pending == 0)
+			break;
+	}
+	for (i = 0; i < n; i++)
+		if (path[i] != NULL)
+			say_err(path[i], err[i]);
+	(void)snprintf(buf, sizeof(buf), "guest-std modules %d loaded\n", loaded);
+	say(buf);
+}
+
 static void
 say_err(const char *what, int e)
 {
@@ -417,6 +511,7 @@ main(void)
 
 	/* Needs devtmpfs for /dev/mem, and procfs for the cmdline. */
 	(void)mount("proc", "/proc", "proc", 0, NULL);
+	modules_load();
 	disk_probe();
 	fb_open();
 

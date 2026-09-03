@@ -92,11 +92,9 @@ main(void)
 	    "the line the VMM actually writes is accepted");
 
 	base = size = 0;
-	check(fb_cmdline_parse(
-	    "console=ttyS0 virtio_mmio.device=4K@0xd0000000:5 "
-	    "swm_fb=16384K@0xe0000000", &base, &size) == 0 &&
-	    base == 0xe0000000ULL,
-	    "it is found among the other parameters");
+	check(fb_cmdline_parse("console=ttyS0 swm_fb=16384K@0xe0000000",
+	    &base, &size) == 0 && base == 0xe0000000ULL,
+	    "the whole line the VMM writes today");
 
 	base = size = 0;
 	check(fb_cmdline_parse("swm_fb=4K@0x1000 console=ttyS0",
@@ -108,7 +106,7 @@ main(void)
 	    "console=ttyS0 virtio_mmio.device=4K@0xd0000000:5 "
 	    "virtio_mmio.device=4K@0xd0001000:6 swm_fb=16384K@0xe0000000",
 	    &base, &size) == 0 && base == 0xe0000000ULL,
-	    "the line with a disk on it is accepted");
+	    "it is found among other parameters");
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

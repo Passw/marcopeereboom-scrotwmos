@@ -28,6 +28,7 @@
  */
 
 #include "vmm/vmm.h"
+#include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 
 #include <sys/mman.h>
@@ -88,6 +89,15 @@ rd32(const uint8_t *p, uint64_t off)
 	return (v);
 }
 
+static uint64_t
+rd64(const uint8_t *p, uint64_t off)
+{
+	uint64_t	v;
+
+	memcpy(&v, p + off, sizeof(v));
+	return (v);
+}
+
 static void
 wr16(uint8_t *p, uint64_t off, uint16_t v)
 {
@@ -115,7 +125,10 @@ image(char *path, const uint8_t *img, size_t len)
 	(void)close(fd);
 }
 
-/* A minimal image the loader must take: header right, one setup sector. */
+/*
+ * A minimal image the loader must take: header right, one setup
+ * sector, an initrd allowed anywhere below 2G, an unpack size of 8M.
+ */
 static void
 good(uint8_t *img)
 {
@@ -124,6 +137,8 @@ good(uint8_t *img)
 	wr16(img, SH_BOOT_FLAG, SH_BOOT_MAGIC);
 	wr32(img, SH_HEADER, SH_HEADER_MAGIC);
 	wr16(img, SH_VERSION, SH_MIN_VERSION);
+	wr32(img, SH_INITRD_MAX, 0x7fffffff);
+	wr32(img, SH_INIT_SIZE, 8 << 20);
 	memset(img + (SETUP_SECTS + 1) * 512, 0x90,
 	    IMAGE_SIZE - (SETUP_SECTS + 1) * 512);	/* the payload: nops */
 }
@@ -136,8 +151,30 @@ load(const uint8_t *img, size_t len, const char *cmdline)
 
 	image(path, img, len);
 	memset(vm.ram, 0, 2 << 20);
-	rv = arch_load_kernel(&vm, path, cmdline);
+	rv = arch_load_kernel(&vm, path, NULL, cmdline, ACPI_DEV_CONSOLE);
 	unlink(path);
+	return (rv);
+}
+
+/* The same, with an initrd of rd_len bytes of 0xa5. */
+static int
+load_rd(const uint8_t *img, size_t len, size_t rd_len)
+{
+	char	path[64], rdpath[64];
+	uint8_t	*rd;
+	int	rv;
+
+	rd = malloc(rd_len);
+	if (rd == NULL)
+		err(1, "malloc");
+	memset(rd, 0xa5, rd_len);
+	image(path, img, len);
+	image(rdpath, rd, rd_len);
+	free(rd);
+	memset(vm.ram, 0, 2 << 20);
+	rv = arch_load_kernel(&vm, path, rdpath, "x", ACPI_DEV_CONSOLE);
+	unlink(path);
+	unlink(rdpath);
 	return (rv);
 }
 
@@ -159,7 +196,8 @@ main(void)
 
 	fprintf(stderr, "--- test_vmm_load ---\n");
 
-	CHECK(arch_load_kernel(&vm, "/nonexistent/bzImage", "x") == -1,
+	CHECK(arch_load_kernel(&vm, "/nonexistent/bzImage", NULL, "x",
+	    ACPI_DEV_CONSOLE) == -1,
 	    "load: a file that does not exist is refused");
 
 	good(img);
@@ -206,8 +244,35 @@ main(void)
 	    payload[IMAGE_SIZE - (SETUP_SECTS + 1) * 512 - 1] == 0x90 &&
 	    payload[IMAGE_SIZE - (SETUP_SECTS + 1) * 512] == 0,
 	    "load: the payload lands at 1M, exactly as long as it is");
-	CHECK(bp[BP_E820_ENTRIES] == 2,
-	    "load: two e820 entries without a pixel window");
+	CHECK(bp[BP_E820_ENTRIES] == 3,
+	    "load: three e820 entries without a pixel window");
+	CHECK(rd64(bp, BP_ACPI_RSDP) == ACPI_GPA &&
+	    memcmp(vm.ram + ACPI_GPA, "RSD PTR ", 8) == 0 &&
+	    rd64(bp, BP_E820_TABLE + 20) == ACPI_GPA &&
+	    rd32(bp, BP_E820_TABLE + 36) == E820_ACPI,
+	    "load: the RSDP is where the zero page says, in ACPI-typed memory");
+	CHECK(rd32(bp, SH_RAMDISK) == 0 && rd32(bp, SH_RAMDISK_SZ) == 0,
+	    "load: no initrd means none");
+
+	/* An initrd lands at the top of RAM, page-aligned, and is named. */
+	good(img);
+	CHECK(load_rd(img, IMAGE_SIZE, 100000) == 0,
+	    "load: the image with an initrd is taken");
+	CHECK(rd32(bp, SH_RAMDISK_SZ) == 100000 &&
+	    rd32(bp, SH_RAMDISK) == ((RAM_SIZE - 100000) & ~0xfffULL) &&
+	    vm.ram[rd32(bp, SH_RAMDISK)] == 0xa5 &&
+	    vm.ram[rd32(bp, SH_RAMDISK) + 99999] == 0xa5,
+	    "load: the initrd is at the top of RAM, page-aligned, whole");
+
+	/* One that does not fit: the kernel's init_size reaches it. */
+	good(img);
+	wr32(img, SH_INIT_SIZE, (uint32_t)RAM_SIZE);
+	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1,
+	    "load: an initrd the kernel would unpack over is refused");
+	good(img);
+	wr32(img, SH_INITRD_MAX, (uint32_t)(RAM_SIZE / 2));
+	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1,
+	    "load: an initrd above where the kernel allows is refused");
 
 	good(img);
 	CHECK(load(img, IMAGE_SIZE,

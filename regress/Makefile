@@ -49,7 +49,7 @@ E2E_TESTS = $(B)/test_e2e
 # The virtio-mmio device models — console and block — driven like the
 # Linux driver.  No KVM, so they run on every arch, including the ones
 # with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -96,9 +96,9 @@ $(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/virtqueue.c ../vmm/vm
 $(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
 
 # What check-kernel needs beyond the libraries; empty where there is no backend.
 kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
@@ -118,9 +118,12 @@ $(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c | $(B)
 $(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_count.c ../kernel/count.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h | $(B)
+$(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
+
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -284,6 +287,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running virtio block device tests ==="
 	@$(B)/test_vblk
+	@echo ""
+	@echo "=== Running ACPI table tests ==="
+	@$(B)/test_acpi
 	@echo ""
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline

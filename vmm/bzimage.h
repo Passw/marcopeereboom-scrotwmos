@@ -24,12 +24,20 @@
 #ifndef _BZIMAGE_H_
 #define _BZIMAGE_H_
 
-/* Guest physical layout the loader writes. */
+/*
+ * Guest physical layout the loader writes.  The ACPI tables sit in
+ * the hole under 1M where firmware keeps them, declared as such in
+ * e820; the initrd goes to the top of RAM, where the kernel's own
+ * decompression cannot reach it.
+ */
 #define BOOT_PARAMS_GPA	0x10000ULL
 #define CMDLINE_GPA	0x20000ULL
+#define ACPI_GPA	0xe0000ULL
+#define ACPI_SIZE	0x1000ULL
 #define KERNEL_GPA	0x100000ULL
 
 /* boot_params (the zero page). */
+#define BP_ACPI_RSDP	0x070	/* u64, boot protocol 2.14 */
 #define BP_E820_ENTRIES	0x1e8
 #define BP_HDR		0x1f1
 #define BP_E820_TABLE	0x2d0
@@ -37,6 +45,7 @@
 
 #define E820_USABLE	1
 #define E820_RESERVED	2
+#define E820_ACPI	3
 
 /* The setup header, offsets from the start of the image. */
 #define SH_SETUP_SECTS	0x1f1
@@ -49,10 +58,21 @@
 #define SH_RAMDISK_SZ	0x21c
 #define SH_HEAP_END	0x224
 #define SH_CMDLINE_PTR	0x228
+#define SH_INITRD_MAX	0x22c	/* highest address the initrd may end at */
+#define SH_INIT_SIZE	0x260	/* what the kernel needs from its load address */
 #define SH_END		0x290	/* copy header up to here */
 
 #define SH_BOOT_MAGIC	0xaa55
 #define SH_HEADER_MAGIC	0x53726448	/* "HdrS" */
 #define SH_MIN_VERSION	0x020c
+
+/* What the loader writes below 1M must not write over itself. */
+#define CMDLINE_MAX	512
+_Static_assert(BOOT_PARAMS_GPA + BP_SIZE <= CMDLINE_GPA,
+    "the zero page overlaps the command line");
+_Static_assert(CMDLINE_GPA + CMDLINE_MAX <= ACPI_GPA,
+    "the command line overlaps the ACPI tables");
+_Static_assert(ACPI_GPA + ACPI_SIZE <= KERNEL_GPA,
+    "the ACPI tables overlap the kernel");
 
 #endif

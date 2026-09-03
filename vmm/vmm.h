@@ -150,7 +150,12 @@ int	vm_run(struct vm *vm);
 
 /* arch backend. */
 int	arch_vm_init(struct vm *vm);
-int	arch_load_kernel(struct vm *vm, const char *path, const char *cmdline);
+/*
+ * A bzImage, an initrd (NULL when the kernel carries its own), the
+ * command line, and which devices the ACPI tables declare (ACPI_DEV_*).
+ */
+int	arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
+	    const char *cmdline, unsigned devs);
 int	arch_vcpu_init(struct vm *vm);
 /* Returns 0 = handled, 1 = clean guest exit, -1 = fatal. */
 int	arch_handle_exit(struct vm *vm);

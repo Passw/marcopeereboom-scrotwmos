@@ -59,11 +59,12 @@ done
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
+HOSTK_ANY="/nonexistent/bzImage"	# refused before it is ever opened
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and eighteen over swm-vmm; the qemu wire leg
-# (three) only stands in where swm-vmm cannot run.
-PLAN=$((23 + (1 - VMM_OK) * 3))
+# Five artifact asserts and twenty-four over swm-vmm; the qemu wire
+# leg (three) only stands in where swm-vmm cannot run.
+PLAN=$((29 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -215,7 +216,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 18
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 24
 else
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
 	    grep -q 'guest-std hello' "$WORK/vmm.log"; then
@@ -353,6 +354,84 @@ else
 		fail "swm-vmm failed the bad disk for the wrong reason"
 	fi
 
+	# One kernel per boot: -k excludes the blob's -d and -F, and -i
+	# means nothing without -k, since the blob carries its initramfs.
+	if timeout 30 "$VMM" -k "$HOSTK_ANY" -d "$OUT" -t 1 < /dev/null \
+	    > "$WORK/vmm-kd.log" 2>&1; then
+		fail "swm-vmm accepted -k together with -d"
+	elif grep -q 'takes no -d or -F' "$WORK/vmm-kd.log"; then
+		pass "swm-vmm refuses -k together with -d"
+	else
+		tail -2 "$WORK/vmm-kd.log" | sed 's/^/    /'
+		fail "swm-vmm refused -k with -d for the wrong reason"
+	fi
+	if timeout 30 "$VMM" -d "$OUT" -i /dev/null -t 1 < /dev/null \
+	    > "$WORK/vmm-i.log" 2>&1; then
+		fail "swm-vmm accepted -i without -k"
+	elif grep -q 'needs -k' "$WORK/vmm-i.log"; then
+		pass "swm-vmm refuses -i without -k"
+	else
+		tail -2 "$WORK/vmm-i.log" | sed 's/^/    /'
+		fail "swm-vmm refused -i without -k for the wrong reason"
+	fi
+
+	# ── the host's own kernel ────────────────────────────────────────
+	#
+	# Not our blob: the kernel the host runs, as it is on /boot, with
+	# the initramfs mkguestrd builds from our agent and the host's
+	# modules.  It finds the serial port and our devices through the
+	# ACPI tables, inserts the modules, mounts the disk, and counts —
+	# the same proof as the blob's, on the kernel a real VM boots.
+	HOSTK="/boot/vmlinuz-$(uname -r)"
+	HOSTMODS="/lib/modules/$(uname -r)"
+	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || \
+	    ! command -v mkfs.xfs > /dev/null 2>&1; then
+		skip_note "host kernel $HOSTK, its modules, or mkfs.xfs missing" 4
+	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$(uname -r)" "$OUT/init" \
+	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
+		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
+		fail "mkguestrd could not build the host kernel's initramfs"
+		fail "host kernel: the agent boots: not reached"
+		fail "host kernel: the modules load: not reached"
+		fail "host kernel: the disk counts: not reached"
+	else
+		_want=$(cpio -i --to-stdout modules.list < "$WORK/guest.cpio" \
+		    2>/dev/null | wc -l | tr -d ' ')
+		truncate -s 512M "$WORK/hostdisk.img"
+		mkfs.xfs -q "$WORK/hostdisk.img" > "$WORK/mkfs-host.log" 2>&1 || \
+		    sed 's/^/    /' "$WORK/mkfs-host.log"
+		for _n in 1 2; do
+			timeout 60 "$VMM" -k "$HOSTK" -i "$WORK/guest.cpio" -t 15 \
+			    -b 9 9<> "$WORK/hostdisk.img" < /dev/null \
+			    > "$WORK/vmm-host$_n.log" 2>&1
+			tr -d '\r' < "$WORK/vmm-host$_n.log" > "$WORK/vmm-host$_n.txt"
+		done
+		if grep -q '^guest-std hello$' "$WORK/vmm-host1.txt"; then
+			pass "host kernel: $(basename "$HOSTK") boots our agent"
+		else
+			grep -E 'guest-std|swm-vmm|panic' "$WORK/vmm-host1.txt" | \
+			    tail -8 | sed 's/^/    /'
+			fail "host kernel: the agent never said hello"
+		fi
+		if grep -q "^guest-std modules $_want loaded\$" \
+		    "$WORK/vmm-host1.txt"; then
+			pass "host kernel: the agent inserted all $_want modules"
+		else
+			grep -E 'guest-std|module' "$WORK/vmm-host1.txt" | tail -8 | \
+			    sed 's/^/    /'
+			fail "host kernel: not every module loaded"
+		fi
+		for _n in 1 2; do
+			if grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt"; then
+				pass "host kernel boot $_n: /dev/vda by ACPI, counted $_n"
+			else
+				grep -E 'guest-std|vda|XFS' "$WORK/vmm-host$_n.txt" | \
+				    tail -8 | sed 's/^/    /'
+				fail "host kernel boot $_n: no disk count"
+			fi
+		done
+	fi
+
 	if ! command -v mkfs.xfs > /dev/null 2>&1; then
 		skip_note "mkfs.xfs not installed; the disk boots need a filesystem" 2
 	else
@@ -388,10 +467,10 @@ else
 			tail -8 "$WORK/vmm-wire.log" | sed 's/^/    /'
 			fail "swm-vmm session failed"
 		fi
-		if grep -q 'virtio-mmio.*IRQ' "$WORK/vmm-wire.log"; then
-			pass "swm-vmm session: guest registered the window from the cmdline"
+		if grep -q 'ACPI: DSDT.*SWMVMM' "$WORK/vmm-wire.log"; then
+			pass "swm-vmm session: the guest read our ACPI tables"
 		else
-			fail "guest never registered the virtio-mmio console"
+			fail "the guest never saw our DSDT"
 		fi
 		if grep -q 'guest-std wire ok' "$WORK/vmm-wire.log"; then
 			pass "swm-vmm session: guest reports handshake on serial"

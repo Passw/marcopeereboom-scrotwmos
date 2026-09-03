@@ -32,10 +32,17 @@
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
  *
- * usage: swm-vmm [-d blobdir] [-F flavor] [-t seconds] [-f fd] [-b fd]
+ * -k boots a kernel file as it is — the host's own vmlinuz, trusted
+ * as the host is, with -i the initramfs that carries our agent and
+ * the host's modules — in place of the verified blob.  Either way
+ * the guest finds its devices through the ACPI tables we write.
+ *
+ * usage: swm-vmm [-d blobdir] [-F flavor] [-k bzImage [-i initrd]]
+ *                [-t seconds] [-f fd] [-b fd]
  */
 
 #include "vmm/vmm.h"
+#include "vmm/acpi.h"
 
 #include "lib/libbus/bus_msg.h"
 
@@ -276,24 +283,15 @@ fb_announce(int bus, struct vm *vm)
 }
 
 /*
- * The guest's command line.  x86 has no device tree, so the console
- * window rides here when a wire is attached, and the disk's window
- * when there is a disk; the kernel takes one virtio_mmio.device per
- * device, space-separated.
+ * The guest's command line.  The devices are not on it: the kernel
+ * finds them through the ACPI tables, which a distro kernel can read
+ * and a virtio_mmio.device= token it cannot.
  */
 static void
-build_cmdline(char *buf, size_t len, int wire, int fb, int disk)
+build_cmdline(char *buf, size_t len, int fb)
 {
-	char	fbarg[64], diskarg[64];
+	char	fbarg[64];
 	int	n;
-
-	diskarg[0] = '\0';
-	if (disk && snprintf(diskarg, sizeof(diskarg),
-	    " virtio_mmio.device=%lluK@0x%llx:%d",
-	    (unsigned long long)(VBLK_MMIO_SIZE >> 10),
-	    (unsigned long long)VBLK_MMIO_BASE, VBLK_IRQ) >=
-	    (int)sizeof(diskarg))
-		errx(1, "disk cmdline too long");
 
 	/*
 	 * The guest is told where its pixels go the same way it is
@@ -308,14 +306,7 @@ build_cmdline(char *buf, size_t len, int wire, int fb, int disk)
 	    (unsigned long long)VMM_FB_BASE) >= (int)sizeof(fbarg))
 		errx(1, "fb cmdline too long");
 
-	if (wire)
-		n = snprintf(buf, len,
-		    "console=ttyS0 virtio_mmio.device=%lluK@0x%llx:%d%s%s",
-		    (unsigned long long)(VCON_MMIO_SIZE >> 10),
-		    (unsigned long long)VCON_MMIO_BASE, VCON_IRQ, diskarg,
-		    fbarg);
-	else
-		n = snprintf(buf, len, "console=ttyS0%s%s", diskarg, fbarg);
+	n = snprintf(buf, len, "console=ttyS0%s", fbarg);
 	if (n < 0 || n >= (int)len)
 		errx(1, "cmdline too long");
 }
@@ -327,14 +318,15 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[256];
-	const char		*flavor = "guest-std";
-	const char		*dopt = NULL;
+	const char		*flavor = NULL;
+	const char		*dopt = NULL, *kpath = NULL, *initrd = NULL;
+	unsigned		 devs;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb;
 
 	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
 	(void)setvbuf(stderr, NULL, _IOLBF, 0);
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:i:k:t:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -348,14 +340,28 @@ main(int argc, char **argv)
 		case 'f':
 			bus = parse_num(optarg, 0, "f");
 			break;
+		case 'i':
+			initrd = optarg;
+			break;
+		case 'k':
+			kpath = optarg;
+			break;
 		case 't':
 			tmo = parse_num(optarg, 0, "t");
 			break;
 		default:
 			errx(1, "usage: swm-vmm [-d blobdir] [-F flavor]"
-			    " [-t seconds] [-f fd] [-b fd]");
+			    " [-k bzImage [-i initrd]] [-t seconds] [-f fd]"
+			    " [-b fd]");
 		}
 	}
+	/* One kernel: the verified blob, or a file taken as it is. */
+	if (kpath != NULL && (dopt != NULL || flavor != NULL))
+		errx(1, "-k takes no -d or -F: the file is the kernel");
+	if (initrd != NULL && kpath == NULL)
+		errx(1, "-i needs -k: the blob carries its own initramfs");
+	if (flavor == NULL)
+		flavor = "guest-std";
 
 	/*
 	 * Neither fd may leak into the verifier's fork+exec below:
@@ -368,7 +374,12 @@ main(int argc, char **argv)
 		(void)fcntl(disk, F_SETFD, FD_CLOEXEC);
 
 	repo_root(root, sizeof(root));
-	find_blob(root, dopt, flavor, blob, sizeof(blob));
+	if (kpath != NULL) {
+		if (snprintf(blob, sizeof(blob), "%s", kpath) >=
+		    (int)sizeof(blob))
+			errx(1, "kernel path too long");
+	} else
+		find_blob(root, dopt, flavor, blob, sizeof(blob));
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
 		errx(1, "vm setup failed");
 
@@ -397,8 +408,13 @@ main(int argc, char **argv)
 			errx(1, "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), bus >= 0, fb, disk >= 0);
-	if (arch_load_kernel(&vm, blob, cmdline) != 0)
+	build_cmdline(cmdline, sizeof(cmdline), fb);
+	devs = 0;
+	if (bus >= 0)
+		devs |= ACPI_DEV_CONSOLE;
+	if (disk >= 0)
+		devs |= ACPI_DEV_DISK;
+	if (arch_load_kernel(&vm, blob, initrd, cmdline, devs) != 0)
 		errx(1, "kernel load failed");
 	if (arch_vcpu_init(&vm) != 0)
 		errx(1, "vcpu setup failed");
@@ -428,7 +444,7 @@ main(int argc, char **argv)
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);
 
-	warnx("booting %s", blob);
+	warnx("booting %s%s", blob, kpath != NULL ? " (as it is)" : "");
 	rv = vm_run(&vm);
 	vcon_stop();
 	vblk_stop();
