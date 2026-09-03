@@ -18,7 +18,8 @@
  * swm-vmm — direct kernel loader for guest sessions.
  *
  * Verifies the signed index chain BEFORE any byte of the blob is
- * mapped; an unverified kernel never boots.  Serial console goes to
+ * mapped; an unverified blob never boots.  -k, below, is the one
+ * exception: a kernel file trusted as the host is.  Serial console goes to
  * stdout.  -t bounds the guest's wall time (the smoke image powers
  * off itself; a wedged guest must not wedge the harness); TERM and
  * INT end it the same clean way.  -f <fd> is the bus, the launcher's
@@ -26,8 +27,10 @@
  * launched with: it is wired to the guest's virtio console, and the
  * peer's hang-up ends the guest.
  *
- * Exit 0: the guest stopped clean.  1: the VMM failed.  2: the guest
- * lied to a device and was halted as hostile.
+ * Exit 0: the guest stopped clean — a signal, the peer gone, or the
+ * guest powering itself off through ACPI.  1: the VMM failed.  2: the
+ * guest lied to a device and was halted as hostile.  3: the guest
+ * crashed (a triple fault).
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
@@ -43,6 +46,7 @@
 
 #include "vmm/vmm.h"
 #include "vmm/acpi.h"
+#include "vmm/bzimage.h"
 
 #include "lib/libbus/bus_msg.h"
 
@@ -294,11 +298,12 @@ build_cmdline(char *buf, size_t len, int fb)
 	int	n;
 
 	/*
-	 * The guest is told where its pixels go the same way it is
-	 * told where its wire is: on the command line.  It is PID 1 in
-	 * a kernel we build, so an address and a length are all it
-	 * needs — no device to probe, nothing to negotiate, and no
-	 * config space for either side to get wrong.
+	 * The pixel window is the one thing that stays on the command
+	 * line.  The agent is PID 1, under our blob or the host's
+	 * kernel, and reads /proc/cmdline before it needs any device: an
+	 * address and a length are all it needs — no device to probe,
+	 * nothing to negotiate, and no config space for either side to
+	 * get wrong.
 	 */
 	fbarg[0] = '\0';
 	if (fb && snprintf(fbarg, sizeof(fbarg), " swm_fb=%lluK@0x%llx",
@@ -317,7 +322,7 @@ main(int argc, char **argv)
 	struct sigaction	 sa;
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
-	char			 cmdline[256];
+	char			 cmdline[CMDLINE_MAX];
 	const char		*flavor = NULL;
 	const char		*dopt = NULL, *kpath = NULL, *initrd = NULL;
 	unsigned		 devs;
@@ -378,8 +383,9 @@ main(int argc, char **argv)
 		if (snprintf(blob, sizeof(blob), "%s", kpath) >=
 		    (int)sizeof(blob))
 			errx(1, "kernel path too long");
-	} else
+	} else {
 		find_blob(root, dopt, flavor, blob, sizeof(blob));
+	}
 	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
 		errx(1, "vm setup failed");
 

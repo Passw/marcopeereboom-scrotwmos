@@ -15,12 +15,15 @@
  */
 
 /*
- * The ACPI tables a Linux kernel needs to find our virtio-mmio devices
- * without a device tree or a command-line token: RSDP, XSDT, a
- * hardware-reduced FADT, a MADT naming the one vcpu and the IOAPIC,
- * and a DSDT whose AML declares one LNRO0005 device per window with
- * its memory range and its level-triggered line.  Host-authored, read
- * by the guest, no guest input.
+ * The ACPI tables a Linux kernel needs to find this machine without a
+ * device tree or a command-line token: RSDP, XSDT, a hardware-reduced
+ * FADT, a MADT naming the one vcpu and the IOAPIC, and a DSDT whose
+ * AML declares one LNRO0005 device per virtio-mmio window with its
+ * memory range and its level-triggered line, the serial port as
+ * PNP0501 with IRQ 4 (without it the 8250 driver has no line for
+ * ttyS0 and the guest's own console writes stall), and _S5_ with the
+ * sleep registers that let the guest power itself off.  Host-authored,
+ * read by the guest, no guest input.
  */
 
 #ifndef _ACPI_H_
@@ -34,10 +37,20 @@
 #define ACPI_DEV_DISK		2
 
 /*
+ * The sleep control and status registers the FADT names: one byte
+ * each in I/O port space, at ports the VMM answers.  A write to the
+ * control port with SLP_EN set is the guest powering itself off.
+ */
+#define ACPI_SLEEP_CTL_PORT	0x600
+#define ACPI_SLEEP_STS_PORT	0x601
+#define ACPI_SLP_EN		(1U << 5)
+
+/*
  * Write the tables into buf, which the guest will see at physical
  * address base (the pointers inside are absolute).  Returns the bytes
- * used, 0 when len is too small.
+ * used, 0 when len is under the 4K block the tables are laid out in.
  */
-size_t	acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs);
+size_t	acpi_build(uint8_t *buf, size_t len, uint64_t base,
+	    unsigned devs);
 
 #endif

@@ -10,8 +10,7 @@
 CONFIG_VIRTIO=y
 CONFIG_VIRTIO_PCI=y
 CONFIG_VIRTIO_MMIO=y
-# x86 has no device tree: swm-vmm names its console window on the cmdline.
-CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y
+# swm-vmm declares its windows in ACPI; no cmdline devices.
 CONFIG_VIRTIO_CONSOLE=y
 CONFIG_VIRTIO_BLK=y
 

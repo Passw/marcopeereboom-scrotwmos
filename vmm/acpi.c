@@ -16,18 +16,25 @@
 
 /*
  * acpi — the smallest set of tables that makes a stock Linux kernel
- * find virtio-mmio devices (ACPI 6.5: 5.2.5 RSDP, 5.2.8 XSDT, 5.2.9
- * FADT, 5.2.12 MADT, 5.2.11 DSDT; the AML grammar in 20.2).  A
+ * find what this machine has (ACPI 6.5: 5.2.5 RSDP, 5.2.8 XSDT,
+ * 5.2.9 FADT, 5.2.12 MADT, 5.2.11 DSDT; the AML grammar in 20.2).  A
  * distro kernel builds virtio-mmio without command-line devices and
  * has no device tree on x86; what it does have is an ACPI driver
  * binding that matches the id LNRO0005 and reads the window and the
  * line out of the device's _CRS.  So: a hardware-reduced FADT (no PM
- * registers to emulate), a MADT for the local APIC and the IOAPIC the
- * in-kernel irqchip provides, and a DSDT with one device per window.
+ * registers to emulate, and told there is no CMOS RTC and no VGA,
+ * or the kernel spends two seconds polling a clock that is not
+ * there), a MADT for the local APIC and the IOAPIC the in-kernel
+ * irqchip provides, and a DSDT with one device per window and the
+ * serial port as PNP0501 — without that the 8250 driver has no line
+ * for ttyS0, polls, and the guest's own console writes stall.
  *
- * The line is declared level-triggered, active high, which is how
- * virtqueue.c drives it.  The tables are written once, before the
- * guest runs, from constants; nothing in them comes from the guest.
+ * The one thing the guest may do to the host through these tables
+ * is power itself off: _S5_ names the sleep type and the FADT names
+ * a sleep-control port the VMM owns, and a write there with SLP_EN
+ * ends the VM cleanly.  Everything else is written once, before the
+ * guest runs, from constants; nothing in the tables comes from the
+ * guest.
  */
 
 #include "vmm/acpi.h"
@@ -43,53 +50,108 @@
 #define OFF_DSDT	0x300
 #define BLOCK_MAX	0x1000
 
+_Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the console window");
+_Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the disk window");
+
+/* Table header (5.2.6): signature, length, revision, checksum, ids. */
 #define HDR_LEN		36
+#define HDR_LENGTH	4
+#define HDR_REVISION	8
+#define HDR_CHECKSUM	9
+#define HDR_OEMID	10
+#define HDR_OEMTABLE	16
+#define HDR_OEMREV	24
+#define HDR_CREATOR	28
+#define HDR_CREATORREV	32
+
+/* RSDP (5.2.5.3): signature, checksum, oem, revision, xsdt, ext sum. */
 #define RSDP_LEN	36
-#define FADT_LEN	276	/* revision 6 */
+#define RSDP_CHECKSUM	8
+#define RSDP_OEMID	9
+#define RSDP_REVISION	15
+#define RSDP_RSDT	16
+#define RSDP_LENGTH	20
+#define RSDP_XSDT	24
+#define RSDP_EXTSUM	32
+
+/* FADT (5.2.9), revision 6: the fields a reduced-hardware kernel reads. */
+#define FADT_LEN	276
 #define FADT_REV	6
-#define FADT_FLAGS_OFF	112
-#define FADT_MINOR_OFF	131
-#define FADT_DSDT_OFF	40
-#define FADT_XDSDT_OFF	140
+#define FADT_DSDT	40
+#define FADT_BOOT_ARCH	109	/* IA-PC boot architecture, u16 */
+#define FADT_FLAGS	112
+#define FADT_MINOR	131
+#define FADT_XDSDT	140
+#define FADT_SLEEP_CTL	244	/* GAS: the sleep control register */
+#define FADT_SLEEP_STS	256	/* GAS: the sleep status register */
+#define BOOT_ARCH_NO_VGA	(1U << 2)
+#define BOOT_ARCH_NO_CMOS_RTC	(1U << 5)
 #define HW_REDUCED_ACPI	(1U << 20)
+
+/* Generic address structure (5.2.3.2): space, widths, address. */
+#define GAS_SYSTEM_IO	1
+#define GAS_ACCESS_BYTE	1
+
+/* MADT (5.2.12): the local APIC address and flags, then entries. */
 #define MADT_REV	5
+#define MADT_LAPIC_ADDR	36
+#define MADT_FLAGS	40
+#define MADT_ENTRIES	44
+#define MADT_PCAT_COMPAT	1
 #define LAPIC_ADDR	0xfee00000U
 #define IOAPIC_ADDR	0xfec00000U
-#define MADT_PCAT_COMPAT	1
+#define MADT_TYPE_LAPIC	0
+#define MADT_LAPIC_LEN	8
+#define MADT_TYPE_IOAPIC	1
+#define MADT_IOAPIC_LEN	12
+#define LAPIC_ENABLED	1
 
-/* AML opcodes and prefixes (20.2.1, 20.2.3, 20.2.5). */
+/* AML opcodes and prefixes (20.2.2 names, 20.2.3 data, 20.2.5 terms). */
 #define AML_SCOPE	0x10
 #define AML_NAME	0x08
 #define AML_BUFFER	0x11
+#define AML_PACKAGE	0x12
 #define AML_STRING	0x0d
 #define AML_BYTE	0x0a
+#define AML_DWORD	0x0c
+#define AML_ZERO	0x00
 #define AML_EXT		0x5b
 #define AML_DEVICE	0x82
 #define AML_ROOT	0x5c
 
 /*
- * Resource descriptors: 6.4.2.2 IRQ and 6.4.2.5 I/O port, the small
+ * Resource descriptors: 6.4.2.1 IRQ and 6.4.2.5 I/O port, the small
  * ones, for the serial port; 6.4.3.4 Memory32Fixed and 6.4.3.6
  * Extended Interrupt, the large ones, for the virtio windows.
  */
-#define RES_IRQ		0x22	/* two bytes of mask: edge, active high */
-#define RES_IO		0x47	/* 16-bit decode, min, max, align, length */
+#define RES_IRQ		0x22	/* two bytes of mask: edge, high */
+#define RES_IO		0x47	/* decode, min, max, align, length */
 #define RES_MEM32FIXED	0x86
 #define RES_EXTIRQ	0x89
 #define RES_END		0x79
-#define EXTIRQ_CONSUMER	0x01	/* level, active high, exclusive: the rest 0 */
+#define EXTIRQ_CONSUMER	0x01	/* level, high, exclusive: the rest 0 */
 
 /* COM1 as the kernel's 8250 driver expects to be told about it. */
-#define AML_DWORD	0x0c
-#define PNP0501		0x0105d041U	/* EISA id "PNP0501", encoded */
+#define PNP0501		0x0105d041U	/* EISA id "PNP0501" */
 #define COM1_PORT	0x3f8
 #define COM1_PORTS	8
 #define COM1_IRQ	4
+
+/* The sleep type _S5_ names; the kernel writes it with SLP_EN set. */
+#define S5_TYPE		5
 
 static void
 wr8(uint8_t *p, size_t off, uint8_t v)
 {
 	p[off] = v;
+}
+
+static void
+wr16(uint8_t *p, size_t off, uint16_t v)
+{
+	memcpy(p + off, &v, sizeof(v));
 }
 
 static void
@@ -122,20 +184,35 @@ static void
 header(uint8_t *t, const char *sig, uint32_t len, uint8_t rev)
 {
 	memset(t, 0, HDR_LEN);
-	memcpy(t + 0, sig, 4);
-	wr32(t, 4, len);
-	wr8(t, 8, rev);
-	memcpy(t + 10, "SWM   ", 6);
-	memcpy(t + 16, "SWMVMM  ", 8);
-	wr32(t, 24, 1);
-	memcpy(t + 28, "SWM ", 4);
-	wr32(t, 32, 1);
+	memcpy(t, sig, 4);
+	wr32(t, HDR_LENGTH, len);
+	wr8(t, HDR_REVISION, rev);
+	memcpy(t + HDR_OEMID, "SWM   ", 6);
+	memcpy(t + HDR_OEMTABLE, "SWMVMM  ", 8);
+	wr32(t, HDR_OEMREV, 1);
+	memcpy(t + HDR_CREATOR, "SWM ", 4);
+	wr32(t, HDR_CREATORREV, 1);
+}
+
+/* A generic address: a byte-wide register in I/O port space. */
+static void
+gas_io(uint8_t *t, size_t off, uint16_t port)
+{
+	wr8(t, off + 0, GAS_SYSTEM_IO);
+	wr8(t, off + 1, 8);		/* bit width */
+	wr8(t, off + 2, 0);		/* bit offset */
+	wr8(t, off + 3, GAS_ACCESS_BYTE);
+	wr64(t, off + 4, port);
 }
 
 /*
- * The AML encoder: a cursor into the DSDT body.  PkgLength (20.2.4)
- * counts itself; one byte carries up to 63, two carry up to 4095,
- * which is more than these tables will ever need.
+ * The AML encoder: a cursor into the DSDT body.  A package's length
+ * is not known until its body is written, so a package opens with
+ * two bytes reserved and closes by writing the length back into
+ * them.  PkgLength (20.2.4) counts itself: one byte carries up to 63,
+ * and a package that small is slid down to use one, as iasl would
+ * encode it; two bytes carry up to 4095, more than these tables will
+ * ever need.
  */
 struct aml {
 	uint8_t	*p;
@@ -155,26 +232,34 @@ put_bytes(struct aml *a, const void *b, size_t n)
 	a->n += n;
 }
 
+/* Reserve the PkgLength; returns where it goes. */
 static size_t
-pkglen_size(size_t body)
+open_pkg(struct aml *a)
 {
-	return (body + 1 < 64 ? 1 : 2);
+	size_t	at = a->n;
+
+	a->n += 2;
+	return (at);
 }
 
+/* The package is complete: its length, PkgLength bytes included. */
 static void
-put_pkglen(struct aml *a, size_t body)
+close_pkg(struct aml *a, size_t at)
 {
-	size_t	total = body + pkglen_size(body);
+	size_t	body = a->n - at - 2, total;
 
-	if (total < 64) {
-		put(a, (uint8_t)total);
+	if (body + 1 < 64) {
+		memmove(a->p + at + 1, a->p + at + 2, body);
+		a->p[at] = (uint8_t)(body + 1);
+		a->n--;
 		return;
 	}
-	put(a, (uint8_t)(0x40 | (total & 0x0f)));
-	put(a, (uint8_t)(total >> 4));
+	total = body + 2;
+	a->p[at] = (uint8_t)(0x40 | (total & 0x0f));
+	a->p[at + 1] = (uint8_t)(total >> 4);
 }
 
-/* Name(_XXX, "string") and Name(_XXX, byte). */
+/* Name(_XXX, "string"), Name(_XXX, byte), Name(_XXX, dword). */
 static void
 name_string(struct aml *a, const char *name, const char *s)
 {
@@ -193,133 +278,153 @@ name_byte(struct aml *a, const char *name, uint8_t v)
 	put(a, v);
 }
 
-/*
- * One virtio-mmio device: Device(VRnn) { Name(_HID, "LNRO0005")
- * Name(_UID, n) Name(_CRS, ResourceTemplate() { Memory32Fixed(RW,
- * base, size) Interrupt(Consumer, Level, ActiveHigh, Exclusive) {irq}
- * }) }.  The body is a fixed size, so it is emitted straight.
- */
-#define RES_LEN		(12 + 9 + 2)
-#define CRS_BODY	(1 + 1 + RES_LEN)		/* size prefix, size, bytes */
-#define DEV_BODY	(15 + 7 + (1 + 4 + 1 + 1 + CRS_BODY))
-
 static void
-device(struct aml *a, uint8_t uid, uint32_t base, uint32_t size, uint32_t irq)
+name_dword(struct aml *a, const char *name, uint32_t v)
 {
-	char	seg[5];
+	put(a, AML_NAME);
+	put_bytes(a, name, 4);
+	put(a, AML_DWORD);
+	put_bytes(a, &v, sizeof(v));
+}
 
-	put(a, AML_EXT);
-	put(a, AML_DEVICE);
-	put_pkglen(a, 4 + DEV_BODY);
-	seg[0] = 'V';
-	seg[1] = 'R';
-	seg[2] = (char)('0' + uid / 10);
-	seg[3] = (char)('0' + uid % 10);
-	seg[4] = '\0';
-	put_bytes(a, seg, 4);
-
-	name_string(a, "_HID", "LNRO0005");
-	name_byte(a, "_UID", uid);
+/* Name(_CRS, ResourceTemplate() { the bytes }). */
+static void
+name_crs(struct aml *a, const uint8_t *res, uint8_t len)
+{
+	size_t	pkg;
 
 	put(a, AML_NAME);
 	put_bytes(a, "_CRS", 4);
 	put(a, AML_BUFFER);
-	put_pkglen(a, CRS_BODY);
+	pkg = open_pkg(a);
 	put(a, AML_BYTE);
-	put(a, RES_LEN);
+	put(a, len);
+	put_bytes(a, res, len);
+	close_pkg(a, pkg);
+}
+
+/*
+ * One virtio-mmio device: Device(VRnn) { Name(_HID, "LNRO0005")
+ * Name(_UID, n) Name(_CRS, ResourceTemplate() { Memory32Fixed(RW,
+ * base, size) Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive)
+ * {irq} }) }.
+ */
+static void
+device(struct aml *a, uint8_t uid, uint32_t base, uint32_t size, uint32_t irq)
+{
+	uint8_t	res[12 + 9 + 2], seg[4];
+	size_t	pkg;
+
+	put(a, AML_EXT);
+	put(a, AML_DEVICE);
+	pkg = open_pkg(a);
+	seg[0] = 'V';
+	seg[1] = 'R';
+	seg[2] = (uint8_t)('0' + uid / 10);
+	seg[3] = (uint8_t)('0' + uid % 10);
+	put_bytes(a, seg, 4);
+	name_string(a, "_HID", "LNRO0005");
+	name_byte(a, "_UID", uid);
+
 	/* Memory32Fixed: tag, length 9, read-write, base, size. */
-	put(a, RES_MEM32FIXED);
-	put(a, 9);
-	put(a, 0);
-	put(a, 1);
-	put_bytes(a, &base, 4);
-	put_bytes(a, &size, 4);
+	res[0] = RES_MEM32FIXED;
+	res[1] = 9;
+	res[2] = 0;
+	res[3] = 1;
+	memcpy(res + 4, &base, 4);
+	memcpy(res + 8, &size, 4);
 	/* Extended interrupt: tag, length 6, flags, one line, the line. */
-	put(a, RES_EXTIRQ);
-	put(a, 6);
-	put(a, 0);
-	put(a, EXTIRQ_CONSUMER);
-	put(a, 1);
-	put_bytes(a, &irq, 4);
-	put(a, RES_END);
-	put(a, 0);
+	res[12] = RES_EXTIRQ;
+	res[13] = 6;
+	res[14] = 0;
+	res[15] = EXTIRQ_CONSUMER;
+	res[16] = 1;
+	memcpy(res + 17, &irq, 4);
+	res[21] = RES_END;
+	res[22] = 0;
+	name_crs(a, res, sizeof(res));
+	close_pkg(a, pkg);
 }
 
 /*
  * The serial port: Device(COM1) { Name(_HID, EisaId("PNP0501"))
  * Name(_UID, 1) Name(_CRS, ResourceTemplate() { IO(Decode16, 0x3f8,
- * 0x3f8, 8, 8) IRQNoFlags() {4} }) }.  Without it the 8250 driver on
- * an ACPI system has no line for ttyS0 and polls, and the guest's
- * writes to its console stall; with it the driver takes IRQ 4 as an
- * edge through the IOAPIC, which is the pulse the emulation sends.
+ * 0x3f8, 8, 8) IRQNoFlags() {4} }) }.  The line is GSI 4, an edge
+ * through the IOAPIC, which is the pulse the emulation sends.
  */
-#define COM1_RES	(8 + 3 + 2)
-#define COM1_CRS_BODY	(1 + 1 + COM1_RES)
-#define COM1_BODY	(10 + 7 + (1 + 4 + 1 + 1 + COM1_CRS_BODY))
-
 static void
 com1(struct aml *a)
 {
-	uint32_t	hid = PNP0501;
+	uint8_t		res[8 + 3 + 2];
 	uint16_t	port = COM1_PORT, mask = 1U << COM1_IRQ;
+	size_t		pkg;
 
 	put(a, AML_EXT);
 	put(a, AML_DEVICE);
-	put_pkglen(a, 4 + COM1_BODY);
+	pkg = open_pkg(a);
 	put_bytes(a, "COM1", 4);
-
-	put(a, AML_NAME);
-	put_bytes(a, "_HID", 4);
-	put(a, AML_DWORD);
-	put_bytes(a, &hid, 4);
+	name_dword(a, "_HID", PNP0501);
 	name_byte(a, "_UID", 1);
 
-	put(a, AML_NAME);
-	put_bytes(a, "_CRS", 4);
-	put(a, AML_BUFFER);
-	put_pkglen(a, COM1_CRS_BODY);
-	put(a, AML_BYTE);
-	put(a, COM1_RES);
-	put(a, RES_IO);
-	put(a, 1);			/* 16-bit decode */
-	put_bytes(a, &port, 2);		/* min */
-	put_bytes(a, &port, 2);		/* max */
-	put(a, 1);			/* alignment */
-	put(a, COM1_PORTS);
-	put(a, RES_IRQ);
-	put_bytes(a, &mask, 2);
-	put(a, RES_END);
-	put(a, 0);
+	res[0] = RES_IO;
+	res[1] = 1;			/* 16-bit decode */
+	memcpy(res + 2, &port, 2);	/* min */
+	memcpy(res + 4, &port, 2);	/* max */
+	res[6] = 1;			/* alignment */
+	res[7] = COM1_PORTS;
+	res[8] = RES_IRQ;
+	memcpy(res + 9, &mask, 2);
+	res[11] = RES_END;
+	res[12] = 0;
+	name_crs(a, res, sizeof(res));
+	close_pkg(a, pkg);
 }
 
-/* The DSDT body: Scope(\_SB) { the serial port, the devices }. */
+/*
+ * Name(\_S5_, Package() { 5, 0, 0, 0 }): the sleep type for soft
+ * off, and the three the kernel ignores.
+ */
+static void
+s5(struct aml *a)
+{
+	size_t	pkg;
+
+	put(a, AML_NAME);
+	put(a, AML_ROOT);
+	put_bytes(a, "_S5_", 4);
+	put(a, AML_PACKAGE);
+	pkg = open_pkg(a);
+	put(a, 4);			/* elements */
+	put(a, AML_BYTE);
+	put(a, S5_TYPE);
+	put(a, AML_ZERO);
+	put(a, AML_ZERO);
+	put(a, AML_ZERO);
+	close_pkg(a, pkg);
+}
+
+/* The DSDT body: \_S5_, then Scope(\_SB) { COM1, the devices }. */
 static size_t
 dsdt_body(uint8_t *p, unsigned devs)
 {
 	struct aml	a;
-	size_t		n, body;
-
-	n = 0;
-	if (devs & ACPI_DEV_CONSOLE)
-		n++;
-	if (devs & ACPI_DEV_DISK)
-		n++;
-	body = 5 + (2 + pkglen_size(4 + COM1_BODY) + 4 + COM1_BODY) +
-	    n * (2 + pkglen_size(4 + DEV_BODY) + 4 + DEV_BODY);
+	size_t		pkg;
 
 	a.p = p;
 	a.n = 0;
+	s5(&a);
 	put(&a, AML_SCOPE);
-	put_pkglen(&a, body);
+	pkg = open_pkg(&a);
 	put(&a, AML_ROOT);
 	put_bytes(&a, "_SB_", 4);
 	com1(&a);
 	if (devs & ACPI_DEV_CONSOLE)
-		device(&a, 0, (uint32_t)VCON_MMIO_BASE, (uint32_t)VCON_MMIO_SIZE,
-		    VCON_IRQ);
+		device(&a, 0, (uint32_t)VCON_MMIO_BASE,
+		    (uint32_t)VCON_MMIO_SIZE, VCON_IRQ);
 	if (devs & ACPI_DEV_DISK)
-		device(&a, 1, (uint32_t)VBLK_MMIO_BASE, (uint32_t)VBLK_MMIO_SIZE,
-		    VBLK_IRQ);
+		device(&a, 1, (uint32_t)VBLK_MMIO_BASE,
+		    (uint32_t)VBLK_MMIO_SIZE, VBLK_IRQ);
+	close_pkg(&a, pkg);
 	return (a.n);
 }
 
@@ -338,52 +443,61 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs)
 	aml = dsdt_body(t + HDR_LEN, devs);
 	dsdt_len = HDR_LEN + aml;
 	header(t, "DSDT", (uint32_t)dsdt_len, 2);
-	checksum(t, dsdt_len, 9);
+	checksum(t, dsdt_len, HDR_CHECKSUM);
 
-	/* FADT: hardware-reduced, pointing at the DSDT both ways. */
+	/*
+	 * FADT: hardware-reduced, no CMOS RTC and no VGA to probe, the
+	 * DSDT named both ways, and the sleep registers the guest
+	 * writes to power itself off.
+	 */
 	t = buf + OFF_FADT;
 	header(t, "FACP", FADT_LEN, FADT_REV);
-	wr32(t, FADT_DSDT_OFF, (uint32_t)(base + OFF_DSDT));
-	wr32(t, FADT_FLAGS_OFF, HW_REDUCED_ACPI);
-	wr8(t, FADT_MINOR_OFF, 0);
-	wr64(t, FADT_XDSDT_OFF, base + OFF_DSDT);
-	checksum(t, FADT_LEN, 9);
+	wr32(t, FADT_DSDT, (uint32_t)(base + OFF_DSDT));
+	wr16(t, FADT_BOOT_ARCH, BOOT_ARCH_NO_VGA | BOOT_ARCH_NO_CMOS_RTC);
+	wr32(t, FADT_FLAGS, HW_REDUCED_ACPI);
+	wr8(t, FADT_MINOR, 0);
+	wr64(t, FADT_XDSDT, base + OFF_DSDT);
+	gas_io(t, FADT_SLEEP_CTL, ACPI_SLEEP_CTL_PORT);
+	gas_io(t, FADT_SLEEP_STS, ACPI_SLEEP_STS_PORT);
+	checksum(t, FADT_LEN, HDR_CHECKSUM);
 
 	/* MADT: one local APIC, enabled, and the IOAPIC at GSI 0. */
 	t = buf + OFF_MADT;
-	header(t, "APIC", HDR_LEN + 8 + 8 + 12, MADT_REV);
-	wr32(t, 36, LAPIC_ADDR);
-	wr32(t, 40, MADT_PCAT_COMPAT);
-	wr8(t, 44, 0);			/* processor local APIC */
-	wr8(t, 45, 8);
-	wr8(t, 46, 0);			/* ACPI processor id */
-	wr8(t, 47, 0);			/* APIC id */
-	wr32(t, 48, 1);			/* enabled */
-	wr8(t, 52, 1);			/* I/O APIC */
-	wr8(t, 53, 12);
-	wr8(t, 54, 0);			/* id */
-	wr8(t, 55, 0);
-	wr32(t, 56, IOAPIC_ADDR);
-	wr32(t, 60, 0);			/* GSI base */
-	checksum(t, HDR_LEN + 28, 9);
+	header(t, "APIC", HDR_LEN + MADT_LAPIC_LEN + MADT_IOAPIC_LEN + 8,
+	    MADT_REV);
+	wr32(t, MADT_LAPIC_ADDR, LAPIC_ADDR);
+	wr32(t, MADT_FLAGS, MADT_PCAT_COMPAT);
+	wr8(t, MADT_ENTRIES + 0, MADT_TYPE_LAPIC);
+	wr8(t, MADT_ENTRIES + 1, MADT_LAPIC_LEN);
+	wr8(t, MADT_ENTRIES + 2, 0);		/* ACPI processor id */
+	wr8(t, MADT_ENTRIES + 3, 0);		/* APIC id */
+	wr32(t, MADT_ENTRIES + 4, LAPIC_ENABLED);
+	wr8(t, MADT_ENTRIES + 8, MADT_TYPE_IOAPIC);
+	wr8(t, MADT_ENTRIES + 9, MADT_IOAPIC_LEN);
+	wr8(t, MADT_ENTRIES + 10, 0);		/* IOAPIC id */
+	wr8(t, MADT_ENTRIES + 11, 0);
+	wr32(t, MADT_ENTRIES + 12, IOAPIC_ADDR);
+	wr32(t, MADT_ENTRIES + 16, 0);		/* GSI base */
+	checksum(t, HDR_LEN + MADT_LAPIC_LEN + MADT_IOAPIC_LEN + 8,
+	    HDR_CHECKSUM);
 
 	/* XSDT: the FADT and the MADT. */
 	t = buf + OFF_XSDT;
 	header(t, "XSDT", HDR_LEN + 16, 1);
-	wr64(t, 36, base + OFF_FADT);
-	wr64(t, 44, base + OFF_MADT);
-	checksum(t, HDR_LEN + 16, 9);
+	wr64(t, HDR_LEN, base + OFF_FADT);
+	wr64(t, HDR_LEN + 8, base + OFF_MADT);
+	checksum(t, HDR_LEN + 16, HDR_CHECKSUM);
 
 	/* RSDP, revision 2: the XSDT, two checksums. */
 	t = buf + OFF_RSDP;
 	memcpy(t, "RSD PTR ", 8);
-	memcpy(t + 9, "SWM   ", 6);
-	wr8(t, 15, 2);
-	wr32(t, 16, 0);
-	wr32(t, 20, RSDP_LEN);
-	wr64(t, 24, base + OFF_XSDT);
-	checksum(t, 20, 8);
-	checksum(t, RSDP_LEN, 32);
+	memcpy(t + RSDP_OEMID, "SWM   ", 6);
+	wr8(t, RSDP_REVISION, 2);
+	wr32(t, RSDP_RSDT, 0);
+	wr32(t, RSDP_LENGTH, RSDP_LEN);
+	wr64(t, RSDP_XSDT, base + OFF_XSDT);
+	checksum(t, 20, RSDP_CHECKSUM);
+	checksum(t, RSDP_LEN, RSDP_EXTSUM);
 
 	return (OFF_DSDT + dsdt_len);
 }

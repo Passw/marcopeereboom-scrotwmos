@@ -314,6 +314,9 @@ vm_stopped(int *result)
 	} else if (halt == VMM_HALT_PEER) {
 		warnx("peer hung up, stopping guest");
 		*result = 0;
+	} else if (halt == VMM_HALT_GUEST) {
+		warnx("guest powered off");
+		*result = 0;
 	} else if (vmm_stop) {
 		warnx("signal %d, stopping guest", (int)vmm_stop);
 		*result = 0;
@@ -360,8 +363,9 @@ vm_run(struct vm *vm)
 			warnx("guest halted");
 			return (0);
 		case KVM_EXIT_SHUTDOWN:
+			/* A triple fault: the guest crashed, not stopped. */
 			dump_shutdown(vm);
-			return (0);
+			return (VMM_EXIT_CRASH);
 		case KVM_EXIT_FAIL_ENTRY:
 			warnx("KVM_EXIT_FAIL_ENTRY: reason 0x%llx",
 			    (unsigned long long)vm->run->

@@ -89,7 +89,7 @@ main(void)
 	base = size = 0;
 	check(fb_cmdline_parse("swm_fb=16384K@0xe0000000", &base, &size) == 0 &&
 	    base == 0xe0000000ULL && size == 16384ULL * 1024,
-	    "the line the VMM actually writes is accepted");
+	    "the token alone is accepted");
 
 	base = size = 0;
 	check(fb_cmdline_parse("console=ttyS0 swm_fb=16384K@0xe0000000",

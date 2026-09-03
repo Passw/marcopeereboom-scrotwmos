@@ -1,6 +1,10 @@
 #!/bin/sh
-# Kernel artifact truth tests: the signed guest-std Image boots and
-# says hello; tampering and unknown flavors are refused.
+# Kernel truth tests: the signed guest-std blob verifies, boots and
+# says hello, tampering and unknown flavors are refused; then swm-vmm
+# end to end — bus wire, halt, deadline, pixel window, disk, the -k
+# path on the blob itself — and the host's own kernel direct-loaded
+# with mkguestrd's initramfs.  qemu stands in only where swm-vmm
+# cannot run.
 #
 # usage: sh test_kernel.sh [blobdir]
 
@@ -62,9 +66,9 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 HOSTK_ANY="/nonexistent/bzImage"	# refused before it is ever opened
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and twenty-four over swm-vmm; the qemu wire
-# leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((29 + (1 - VMM_OK) * 3))
+# Five artifact asserts and thirty over swm-vmm; the qemu wire leg
+# (three) only stands in where swm-vmm cannot run.
+PLAN=$((35 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -216,14 +220,26 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 24
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 30
 else
+	# No wire: the agent says hello and powers off, and the power-off
+	# is the guest writing SLP_EN to the sleep port our FADT names,
+	# which the VMM takes as a clean end.
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.log" 2>&1 && \
-	    grep -q 'guest-std hello' "$WORK/vmm.log"; then
-		pass "swm-vmm boots the signed blob to hello"
+	    grep -q 'guest-std hello' "$WORK/vmm.log" && \
+	    grep -q 'guest powered off' "$WORK/vmm.log"; then
+		pass "swm-vmm boots the signed blob to hello; the guest powers off through ACPI"
 	else
 		tail -8 "$WORK/vmm.log" | sed 's/^/    /'
-		fail "swm-vmm boot failed"
+		fail "swm-vmm boot failed, or the guest could not power off"
+	fi
+	# A kernel that finds its tables or its CPUID at odds with itself
+	# says "Firmware Bug"; ours must give it no cause.
+	if grep -q 'Firmware Bug' "$WORK/vmm.log"; then
+		grep 'Firmware Bug' "$WORK/vmm.log" | sed 's/^/    /'
+		fail "the guest kernel reports a firmware bug: our tables or CPUID lie"
+	else
+		pass "swm-vmm boot: the guest kernel reports no firmware bug"
 	fi
 
 	if timeout 60 "$VMM" -d "$WORK/tampered" -t 20 \
@@ -375,6 +391,63 @@ else
 		fail "swm-vmm refused -i without -k for the wrong reason"
 	fi
 
+	# The blob is itself a bzImage: -k boots it as a file, no chain
+	# checked and the log says so, and it powers off through ACPI —
+	# the -k path proven without a host kernel.  An initrd the size
+	# of RAM, an empty kernel file and a truncated one are refused
+	# before a vcpu exists, and -k never takes the blob's -F.
+	if timeout 60 "$VMM" -k "$OUT/$BLOB" -t 20 < /dev/null \
+	    > "$WORK/vmm-kblob.log" 2>&1 && \
+	    grep -q 'booting .* (as it is)' "$WORK/vmm-kblob.log" && \
+	    grep -q 'guest-std hello' "$WORK/vmm-kblob.log" && \
+	    grep -q 'guest powered off' "$WORK/vmm-kblob.log"; then
+		pass "swm-vmm -k boots the blob as a file, unverified and said so"
+	else
+		tail -6 "$WORK/vmm-kblob.log" | sed 's/^/    /'
+		fail "swm-vmm -k did not boot the blob as a file"
+	fi
+	truncate -s 512M "$WORK/hole.img"
+	if timeout 30 "$VMM" -k "$OUT/$BLOB" -i "$WORK/hole.img" -t 1 \
+	    < /dev/null > "$WORK/vmm-kbig.log" 2>&1; then
+		fail "swm-vmm accepted an initrd the size of the guest's RAM"
+	elif grep -q 'initrd does not fit' "$WORK/vmm-kbig.log"; then
+		pass "swm-vmm refuses an initrd that cannot sit above the kernel"
+	else
+		tail -3 "$WORK/vmm-kbig.log" | sed 's/^/    /'
+		fail "the oversize initrd was refused for the wrong reason"
+	fi
+	rm -f "$WORK/hole.img"
+	if timeout 30 "$VMM" -k /dev/null -t 1 < /dev/null \
+	    > "$WORK/vmm-knull.log" 2>&1; then
+		fail "swm-vmm accepted an empty kernel file"
+	elif grep -q 'kernel load failed' "$WORK/vmm-knull.log"; then
+		pass "swm-vmm refuses an empty kernel file"
+	else
+		tail -3 "$WORK/vmm-knull.log" | sed 's/^/    /'
+		fail "the empty kernel was refused for the wrong reason"
+	fi
+	head -c 2M "$OUT/$BLOB" > "$WORK/truncated.img"
+	if timeout 30 "$VMM" -k "$WORK/truncated.img" -t 5 < /dev/null \
+	    > "$WORK/vmm-ktrunc.log" 2>&1; then
+		fail "swm-vmm booted a truncated kernel"
+	elif grep -q 'payload shorter than its header says' \
+	    "$WORK/vmm-ktrunc.log"; then
+		pass "swm-vmm refuses a truncated kernel by its own header"
+	else
+		tail -3 "$WORK/vmm-ktrunc.log" | sed 's/^/    /'
+		fail "the truncated kernel was refused for the wrong reason, or not"
+	fi
+	rm -f "$WORK/truncated.img"
+	if timeout 30 "$VMM" -k "$OUT/$BLOB" -F guest-std -t 1 < /dev/null \
+	    > "$WORK/vmm-kF.log" 2>&1; then
+		fail "swm-vmm accepted -k together with -F"
+	elif grep -q 'takes no -d or -F' "$WORK/vmm-kF.log"; then
+		pass "swm-vmm refuses -k together with -F"
+	else
+		tail -2 "$WORK/vmm-kF.log" | sed 's/^/    /'
+		fail "swm-vmm refused -k with -F for the wrong reason"
+	fi
+
 	# ── the host's own kernel ────────────────────────────────────────
 	#
 	# Not our blob: the kernel the host runs, as it is on /boot, with
@@ -382,11 +455,21 @@ else
 	# modules.  It finds the serial port and our devices through the
 	# ACPI tables, inserts the modules, mounts the disk, and counts —
 	# the same proof as the blob's, on the kernel a real VM boots.
+	# Needs the kernel readable, its modules, modprobe, mkfs.xfs, and
+	# zstd where the modules are packed with it.
 	HOSTK="/boot/vmlinuz-$(uname -r)"
 	HOSTMODS="/lib/modules/$(uname -r)"
-	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || \
-	    ! command -v mkfs.xfs > /dev/null 2>&1; then
-		skip_note "host kernel $HOSTK, its modules, or mkfs.xfs missing" 4
+	_tools=1
+	for _t in mkfs.xfs modprobe; do
+		command -v "$_t" > /dev/null 2>&1 || _tools=0
+	done
+	if [ -d "$HOSTMODS" ] && \
+	    [ -n "$(find "$HOSTMODS" -name '*.ko.zst' -print -quit 2>/dev/null)" ] && \
+	    ! command -v zstd > /dev/null 2>&1; then
+		_tools=0
+	fi
+	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || [ "$_tools" -ne 1 ]; then
+		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 4
 	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$(uname -r)" "$OUT/init" \
 	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
 		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
@@ -395,8 +478,11 @@ else
 		fail "host kernel: the modules load: not reached"
 		fail "host kernel: the disk counts: not reached"
 	else
-		_want=$(cpio -i --to-stdout modules.list < "$WORK/guest.cpio" \
-		    2>/dev/null | wc -l | tr -d ' ')
+		# What the builder resolved, from its own word; the agent's
+		# count must match it, and the kernel's own lines must show
+		# the disk the modules brought.
+		_want=$(sed -n 's/^mkguestrd: .* modules://p' "$WORK/mkguestrd.log" | \
+		    wc -w | tr -d ' ')
 		truncate -s 512M "$WORK/hostdisk.img"
 		mkfs.xfs -q "$WORK/hostdisk.img" > "$WORK/mkfs-host.log" 2>&1 || \
 		    sed 's/^/    /' "$WORK/mkfs-host.log"
@@ -406,28 +492,35 @@ else
 			    > "$WORK/vmm-host$_n.log" 2>&1
 			tr -d '\r' < "$WORK/vmm-host$_n.log" > "$WORK/vmm-host$_n.txt"
 		done
-		if grep -q '^guest-std hello$' "$WORK/vmm-host1.txt"; then
-			pass "host kernel: $(basename "$HOSTK") boots our agent"
+		if grep -q '^guest-std hello$' "$WORK/vmm-host1.txt" && \
+		    grep -q 'ACPI: DSDT.*SWMVMM' "$WORK/vmm-host1.txt" && \
+		    grep 'Kernel command line:' "$WORK/vmm-host1.txt" | \
+		    grep -qv 'virtio_mmio.device=' && \
+		    grep -q 'guest powered off' "$WORK/vmm-host1.txt"; then
+			pass "host kernel: $(basename "$HOSTK") reads our tables, no device token, boots our agent, powers off"
 		else
-			grep -E 'guest-std|swm-vmm|panic' "$WORK/vmm-host1.txt" | \
-			    tail -8 | sed 's/^/    /'
-			fail "host kernel: the agent never said hello"
+			grep -E 'guest-std|swm-vmm|panic|DSDT|command line' \
+			    "$WORK/vmm-host1.txt" | tail -8 | sed 's/^/    /'
+			fail "host kernel: the agent never said hello, or the tables were not read"
 		fi
-		if grep -q "^guest-std modules $_want loaded\$" \
-		    "$WORK/vmm-host1.txt"; then
-			pass "host kernel: the agent inserted all $_want modules"
+		if grep -q "^guest-std modules $_want loaded for $(uname -r)\$" \
+		    "$WORK/vmm-host1.txt" && \
+		    ! grep -q 'guest-std kernel skew' "$WORK/vmm-host1.txt"; then
+			pass "host kernel: the agent inserted all $_want modules for the kernel it runs"
 		else
 			grep -E 'guest-std|module' "$WORK/vmm-host1.txt" | tail -8 | \
 			    sed 's/^/    /'
-			fail "host kernel: not every module loaded"
+			fail "host kernel: not every module loaded, or a skew was reported"
 		fi
 		for _n in 1 2; do
-			if grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt"; then
-				pass "host kernel boot $_n: /dev/vda by ACPI, counted $_n"
+			if grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
+			    grep -q 'virtio_blk virtio[0-9]*: \[vda\]' "$WORK/vmm-host$_n.txt" && \
+			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-host$_n.txt"; then
+				pass "host kernel boot $_n: vda by the host's virtio_blk, XFS mounted, counted $_n"
 			else
 				grep -E 'guest-std|vda|XFS' "$WORK/vmm-host$_n.txt" | \
 				    tail -8 | sed 's/^/    /'
-				fail "host kernel boot $_n: no disk count"
+				fail "host kernel boot $_n: no disk count, or not by the modules"
 			fi
 		done
 	fi
@@ -439,9 +532,9 @@ else
 		truncate -s 512M "$WORK/disk.img"
 		mkfs.xfs -q "$WORK/disk.img" > "$WORK/mkfs.log" 2>&1 || \
 		    sed 's/^/    /' "$WORK/mkfs.log"
-		# A halted guest never exits under the in-kernel irqchip;
-		# the deadline ends each boot, so it is sized to the boot:
-		# ~3s to the count, 5s of vport scan, then halt.
+		# No wire: the guest counts, scans 5s for a vport, and
+		# powers itself off through ACPI, which ends the VMM; the
+		# deadline is the backstop.
 		for _n in 1 2; do
 			timeout 60 "$VMM" -d "$OUT" -t 15 -b 9 9<> "$WORK/disk.img" \
 			    < /dev/null > "$WORK/vmm-disk$_n.log" 2>&1
@@ -467,10 +560,16 @@ else
 			tail -8 "$WORK/vmm-wire.log" | sed 's/^/    /'
 			fail "swm-vmm session failed"
 		fi
-		if grep -q 'ACPI: DSDT.*SWMVMM' "$WORK/vmm-wire.log"; then
-			pass "swm-vmm session: the guest read our ACPI tables"
+		# The tables are the only way the guest can have found its
+		# wire: the DSDT was read, and its command line carries no
+		# device token.
+		if grep -q 'ACPI: DSDT.*SWMVMM' "$WORK/vmm-wire.log" && \
+		    grep 'Kernel command line:' "$WORK/vmm-wire.log" | \
+		    grep -qv 'virtio_mmio.device='; then
+			pass "swm-vmm session: the guest read our ACPI tables, no device token on its command line"
 		else
-			fail "the guest never saw our DSDT"
+			grep -E 'DSDT|command line' "$WORK/vmm-wire.log" | sed 's/^/    /'
+			fail "the guest never saw our DSDT, or a device token is back"
 		fi
 		if grep -q 'guest-std wire ok' "$WORK/vmm-wire.log"; then
 			pass "swm-vmm session: guest reports handshake on serial"
@@ -482,12 +581,16 @@ else
 		else
 			fail "guest did not act on SHUTDOWN"
 		fi
+		# SHUTDOWN ends the guest by its own hand: it powers off
+		# through ACPI, the VMM exits, destroy finds it gone within
+		# the grace and never needs the TERM.
 		if grep -q 'WIRE DESTROY-OK' "$WORK/vmm-wire.log" && \
-		    grep -q 'signal 15, stopping guest' "$WORK/vmm-wire.log" && \
+		    grep -q 'guest powered off' "$WORK/vmm-wire.log" && \
 		    grep -q 'WIRE EOF-OK' "$WORK/vmm-wire.log"; then
-			pass "swm-vmm session: destroy is TERM, the bus reads EOF"
+			pass "swm-vmm session: SHUTDOWN powers the guest off, destroy finds it gone, the bus reads EOF"
 		else
-			fail "destroy did not end the session cleanly"
+			grep -E 'WIRE|stopping|powered' "$WORK/vmm-wire.log" | sed 's/^/    /'
+			fail "SHUTDOWN did not end the session by the guest's own power-off"
 		fi
 
 		# TERM inside the SHUTDOWN grace: grace=0 lands the TERM

@@ -15,20 +15,25 @@
  */
 
 /*
- * guest-std init: the smoke userland.
+ * guest-std init: the agent, PID 1 under our blob or the host's
+ * kernel.
  *
- * Says hello on the serial console, then serves the bus wire on
- * /dev/vport0p0 when a virtio serial port exists — HELLO/HELLO_ACK,
- * PING/PONG, and SHUTDOWN, the same bus_msg wire the compositor
+ * Says hello on the serial console; inserts the modules the
+ * initramfs brought, if any (modules_load); bumps the boot count on
+ * /dev/vda when the VMM attached a disk (disk_probe); maps the pixel
+ * window named on the command line (fb_open); then serves the bus
+ * wire on the first vport it finds — HELLO/HELLO_ACK, PING/PONG,
+ * OUTPUT_SIZE, SHUTDOWN, the same bus_msg wire the compositor
  * speaks, framed by hand because bus_conn's receive path wants a
  * socket.  The open(2) itself tells the host we are listening; no
  * tty, so no raw-mode dance.  SHUTDOWN, or the host hanging up, ends
- * the wire and the guest powers off.  No port (a boot smoke test):
- * power off after hello.
+ * the wire and the guest powers off, through ACPI, which ends the
+ * VMM.  No port: power off after the rest.
  */
 
 #include "kernel/count.h"
 #include "kernel/fb_cmdline.h"
+#include "kernel/modules.h"
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -38,6 +43,9 @@
 #include <sys/syscall.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
+
+#include <linux/module.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -350,30 +358,61 @@ serve(int fd)
 #define DISK_TRIES	50	/* x 100ms */
 
 #define MODULES_LIST	"/modules.list"
-#define MODULES_MAX	32
+#define MODULES_KERNEL	"/modules.kernel"
+#define MODULES_BUF	4096
 #define MODULE_PASSES	4
-#ifndef MODULE_INIT_COMPRESSED_FILE
-#define MODULE_INIT_COMPRESSED_FILE	4	/* the kernel decompresses it */
-#endif
 
-static void	say_err(const char *what, int e);
+static void
+say_err(const char *what, int e)
+{
+	char	buf[96];
+
+	(void)snprintf(buf, sizeof(buf), "%s errno=%d\n", what, e);
+	say(buf);
+}
+
+/*
+ * A small whole file into buf as a string, its final newline dropped;
+ * empty when it is not there.
+ */
+static void
+read_line(const char *file, char *buf, size_t len)
+{
+	ssize_t	nr;
+	int	fd;
+
+	buf[0] = '\0';
+	fd = open(file, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	nr = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (nr < 0)
+		nr = 0;
+	buf[nr] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+}
 
 /*
  * The modules the initramfs brought, when it brought any: a host
  * kernel is modular, and our devices are files under /lib/modules
  * until they are inserted.  The list is in load order, but a module
  * refused for a symbol it needs is tried again once the rest are in,
- * so the order need only be roughly right.  Our own blob has every
- * driver built in and no list, and nothing happens.
+ * so the order need only be roughly right.  The archive was built for
+ * one kernel version and says which; a different kernel running is
+ * said before the first insert, since every one will fail on its
+ * version magic.  Our own blob has every driver built in and no list,
+ * and nothing happens.
  */
 static void
 modules_load(void)
 {
-	static char	buf[4096];
-	char		*path[MODULES_MAX], *p, *nl, magic[4];
+	static char	buf[MODULES_BUF];
+	struct utsname	u;
+	char		*path[MODULES_MAX], magic[4], kver[80], line[200];
 	ssize_t		 nr;
 	int		 err[MODULES_MAX];
-	int		 fd, n, i, pass, pending, loaded, e, flags;
+	int		 fd, n, i, pass, pending, loaded, e, flags, over;
 
 	fd = open(MODULES_LIST, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
@@ -383,19 +422,26 @@ modules_load(void)
 	if (nr < 0)
 		nr = 0;
 	buf[nr] = '\0';
+	if (nr == (ssize_t)sizeof(buf) - 1)
+		say("guest-std modules list longer than its buffer\n");
+
+	memset(&u, 0, sizeof(u));
+	(void)uname(&u);
+	read_line(MODULES_KERNEL, kver, sizeof(kver));
+	if (strcmp(kver, u.release) != 0) {
+		(void)snprintf(line, sizeof(line),
+		    "guest-std kernel skew: initramfs for %s, running %s\n",
+		    kver, u.release);
+		say(line);
+	}
 
 	/* A list that exists is always answered, even an empty one. */
 	memset(err, 0, sizeof(err));
-	n = 0;
-	for (p = buf; *p != '\0' && n < MODULES_MAX; p = nl + 1) {
-		nl = strchr(p, '\n');
-		if (nl == NULL)
-			nl = p + strlen(p) - 1;
-		*nl = '\0';
-		if (*p != '\0')
-			path[n++] = p;
-		if (nl[1] == '\0')
-			break;
+	n = modules_parse(buf, path, MODULES_MAX, &over);
+	if (over > 0) {
+		(void)snprintf(line, sizeof(line),
+		    "guest-std modules list has %d more than I insert\n", over);
+		say(line);
 	}
 
 	loaded = 0;
@@ -411,13 +457,14 @@ modules_load(void)
 				continue;
 			}
 			/*
-			 * A plain ELF is inserted as it is; anything else
-			 * is a compressed module for the kernel to unpack,
-			 * if it speaks the format.
+			 * A plain ELF is inserted as it is, and mkguestrd
+			 * packs nothing else; anything else is handed to
+			 * the kernel to unpack, if it speaks the format.
 			 */
 			e = 0;
 			flags = MODULE_INIT_COMPRESSED_FILE;
-			if (read(fd, magic, sizeof(magic)) == (ssize_t)sizeof(magic) &&
+			if (read(fd, magic, sizeof(magic)) ==
+			    (ssize_t)sizeof(magic) &&
 			    memcmp(magic, "\177ELF", sizeof(magic)) == 0)
 				flags = 0;
 			if (syscall(SYS_finit_module, fd, "", flags) != 0 &&
@@ -428,7 +475,7 @@ modules_load(void)
 				path[i] = NULL;
 				loaded++;
 			} else {
-				err[i] = e;	/* the last reason, for the log */
+				err[i] = e;	/* the last reason, said */
 				pending++;
 			}
 		}
@@ -438,17 +485,9 @@ modules_load(void)
 	for (i = 0; i < n; i++)
 		if (path[i] != NULL)
 			say_err(path[i], err[i]);
-	(void)snprintf(buf, sizeof(buf), "guest-std modules %d loaded\n", loaded);
-	say(buf);
-}
-
-static void
-say_err(const char *what, int e)
-{
-	char	buf[96];
-
-	(void)snprintf(buf, sizeof(buf), "%s errno=%d\n", what, e);
-	say(buf);
+	(void)snprintf(line, sizeof(line),
+	    "guest-std modules %d loaded for %s\n", loaded, u.release);
+	say(line);
 }
 
 /*
@@ -509,7 +548,11 @@ main(void)
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 
-	/* Needs devtmpfs for /dev/mem, and procfs for the cmdline. */
+	/*
+	 * Needs devtmpfs for /dev/vda and /dev/mem, procfs for the
+	 * cmdline; modules first, since under a host kernel /dev/vda
+	 * exists only once they are in.
+	 */
 	(void)mount("proc", "/proc", "proc", 0, NULL);
 	modules_load();
 	disk_probe();

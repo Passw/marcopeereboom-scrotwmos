@@ -66,10 +66,14 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 
 /*
  * A device model ends the guest from any thread: why, then a kick
- * that makes KVM_RUN return.  vm_run() reports the why as its result.
+ * that makes KVM_RUN return.  vm_run() reports the why as its result:
+ * 0 for the clean ends, the hostile and crash codes as themselves,
+ * and they are swm-vmm's exit codes.
  */
 #define VMM_HALT_PEER		1	/* the bus peer hung up: clean */
 #define VMM_HALT_HOSTILE	2	/* the guest lied to a device */
+#define VMM_EXIT_CRASH		3	/* the guest triple-faulted */
+#define VMM_HALT_GUEST		4	/* the guest powered off: clean */
 extern int vmm_halt;
 void	vm_halt(struct vm *vm, int why);
 void	vm_kick(void);
@@ -104,9 +108,9 @@ int	vm_stopping(void);
 
 /*
  * virtio-mmio console window and its interrupt line.  x86 learns of
- * it from the kernel command line; arm64 will get a device tree node.
- * The window sits above guest RAM, so no memslot backs it and every
- * access exits to us.
+ * it from the ACPI tables (acpi.c: one LNRO0005 device per window);
+ * arm64 will get a device tree node.  The window sits above guest
+ * RAM, so no memslot backs it and every access exits to us.
  */
 #define VCON_MMIO_BASE	0xd0000000ULL
 #define VCON_MMIO_SIZE	0x1000ULL
@@ -115,7 +119,7 @@ int	vm_stopping(void);
 
 /*
  * virtio-mmio block device: the page after the console's, the next
- * free line (0 is the PIT, 4 COM1, 5 the console).  One request is
+ * free line (4 is COM1, 5 the console).  One request is
  * at most SEG_MAX buffers of at most SIZE_MAX bytes each, which is
  * what the driver is told and what the device enforces, buffer by
  * buffer, whether or not it listened.
@@ -145,14 +149,19 @@ int	vm_create(struct vm *vm, size_t ram_size);
 /* The shared pixel window; -1 if it could not be made. */
 int	vm_fb(struct vm *vm);
 void	vm_fb_release(struct vm *vm);
-/* Returns 0 = stopped clean, VMM_HALT_HOSTILE, or -1 = VMM failure. */
+/*
+ * Returns 0 = stopped clean (signal, peer gone, or the guest powered
+ * off), VMM_HALT_HOSTILE, VMM_EXIT_CRASH, or -1 = VMM failure.
+ */
 int	vm_run(struct vm *vm);
 
 /* arch backend. */
 int	arch_vm_init(struct vm *vm);
 /*
- * A bzImage, an initrd (NULL when the kernel carries its own), the
- * command line, and which devices the ACPI tables declare (ACPI_DEV_*).
+ * Load a bzImage at 1M with its zero page, command line and ACPI
+ * tables under 1M, and the initrd (NULL when the kernel carries its
+ * own) at the top of RAM; devs says which ACPI_DEV_* the DSDT
+ * declares.  Returns 0, or -1 with the reason said.
  */
 int	arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	    const char *cmdline, unsigned devs);

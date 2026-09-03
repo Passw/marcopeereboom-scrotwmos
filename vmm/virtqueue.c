@@ -211,10 +211,11 @@ vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
  * Set the device's interrupt line.  A device raises it when its
  * interrupt status becomes non-zero and drops it when the driver's
  * acknowledge clears the status: a level, which is what virtio-mmio
- * describes and what both an edge-mode 8259 (today's guest, no
- * IOAPIC) and a level-triggered IOAPIC entry (the ACPI boot path)
- * deliver without losing a completion that lands while the previous
- * interrupt is in service.  KVM_IRQ_LINE on the VM fd is safe from
+ * describes and what the level-triggered IOAPIC entry our DSDT
+ * declares (acpi.c) delivers without losing a completion that lands
+ * while the previous interrupt is in service; an edge-mode 8259, for
+ * a guest that ignored the tables, would too.  KVM_IRQ_LINE on the
+ * VM fd is safe from
  * any thread.  A line that cannot be set is a guest waiting on its
  * I/O for ever; say so once, since a guest that notifies in a loop
  * must not turn it into a log flood.

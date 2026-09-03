@@ -49,6 +49,7 @@
 
 /* The setup header, offsets from the start of the image. */
 #define SH_SETUP_SECTS	0x1f1
+#define SH_SYSSIZE	0x1f4	/* payload length, 16-byte paragraphs */
 #define SH_BOOT_FLAG	0x1fe	/* 0xaa55 */
 #define SH_HEADER	0x202	/* "HdrS" */
 #define SH_VERSION	0x206
@@ -58,9 +59,15 @@
 #define SH_RAMDISK_SZ	0x21c
 #define SH_HEAP_END	0x224
 #define SH_CMDLINE_PTR	0x228
-#define SH_INITRD_MAX	0x22c	/* highest address the initrd may end at */
-#define SH_INIT_SIZE	0x260	/* what the kernel needs from its load address */
+#define SH_INITRD_MAX	0x22c	/* highest address an initrd may end */
+#define SH_KERNEL_ALIGN	0x230	/* the run address aligns to this */
+#define SH_RELOCATABLE	0x234	/* runs where loaded, aligned up */
+#define SH_XLOADFLAGS	0x236	/* 64-bit entry, what it can take */
+#define SH_PREF_ADDRESS	0x258	/* where it would rather run, u64 */
+#define SH_INIT_SIZE	0x260	/* needed from its run address */
 #define SH_END		0x290	/* copy header up to here */
+
+#define GPA_PAGE_MASK	(~0xfffULL)
 
 #define SH_BOOT_MAGIC	0xaa55
 #define SH_HEADER_MAGIC	0x53726448	/* "HdrS" */

@@ -20,40 +20,61 @@
 # our disk carries are files under /lib/modules, and a guest that
 # boots that kernel must bring them, because its disk holds only
 # userspace.  This builds the archive: the static agent as /init, a
-# console node, the mount points, and the modules our devices need
-# with everything modules.dep says they need, listed in load order
-# in /modules.list for the agent to insert before it looks for a
-# device.  A distro compresses its modules when it packages them and
-# its kmod decompresses them in userspace; the kernel itself may not
-# speak that format (Void: zstd files, a gzip-only kernel).  So they
-# go in plain, decompressed here, and the agent inserts them as they
-# are.
+# console node, the mount points, the kernel version the archive is
+# for in /modules.kernel, and the modules our devices need with
+# everything modules.dep says they need, listed in load order in
+# /modules.list for the agent to insert before it looks for a device.
+# A distro compresses its modules when it packages them and its kmod
+# unpacks them in userspace; the kernel itself may not speak the
+# format (Void: zstd files, a gzip-only kernel).  So every module
+# goes in plain, unpacked here by the tool for its format, and the
+# agent inserts it as it is.
 #
 # Operator tooling, like mkkernel: it runs where the kernel's modules
 # are and it writes an archive.  dom0 never runs it; the appliance
 # never carries it.  The cpio is written here rather than by cpio(1)
 # because the console node cannot be made without root and newc is
-# ten fields of hex.
+# thirteen fields of hex.  The archive is bound to one kernel version;
+# the host's kernel and this archive are made as a pair.
 #
-# usage: mkguestrd.sh <kernel-version> <agent> <out.cpio>
+# usage: mkguestrd.sh <kernel-version> <agent> <out.cpio> [basedir]
+#
+# basedir is the tree /lib/modules lives under, the root by default;
+# the test hands a fake one.
 
 set -eu
 
-KVER="${1:?usage: $0 <kernel-version> <agent> <out.cpio>}"
-AGENT="${2:?usage: $0 <kernel-version> <agent> <out.cpio>}"
-OUT="${3:?usage: $0 <kernel-version> <agent> <out.cpio>}"
-MODDIR="/lib/modules/$KVER"
+USAGE="usage: $0 <kernel-version> <agent> <out.cpio> [basedir]"
+KVER="${1:?$USAGE}"
+AGENT="${2:?$USAGE}"
+OUT="${3:?$USAGE}"
+BASE="${4:-}"
+MODDIR="$BASE/lib/modules/$KVER"
 WANT="virtio_mmio virtio_blk virtio_console xfs"
 
-[ -f "$MODDIR/modules.dep" ] || {
-	echo "mkguestrd: no $MODDIR/modules.dep" >&2; exit 1; }
-[ -x "$AGENT" ] || { echo "mkguestrd: no agent at $AGENT" >&2; exit 1; }
+die() {
+	echo "mkguestrd: $*" >&2
+	exit 1
+}
+
+[ -f "$MODDIR/modules.dep" ] || die "no $MODDIR/modules.dep"
+[ -x "$AGENT" ] || die "no agent at $AGENT"
+
+# Nothing half-written survives a failure: the archive is built under
+# a temporary name and renamed once it is complete, and the scratch
+# file goes with it.
+TMP=""
+TMPOUT="$OUT.tmp"
+trap 'rm -f "$TMP" "$TMPOUT"' EXIT
 
 # ── the module closure, in load order ──────────────────────────────
 #
-# kmod resolves it from modules.dep and prints one insmod per module,
-# dependencies first; a module the kernel has built in prints as
-# builtin and is not a file.  Each module once, in that order.
+# kmod resolves it from modules.dep and prints one line per module,
+# dependencies first: "insmod <file> [options]" for a file, "builtin
+# <name>" for one the kernel carries.  Its exit status is the only
+# word on whether a module exists at all; one it cannot resolve ends
+# the build here, named.  Each module once, in that order; an empty
+# closure is a kernel with all four built in, the best case.
 
 LIST=""
 add() {
@@ -61,13 +82,44 @@ add() {
 	LIST="$LIST $1"
 }
 for m in $WANT; do
-	for f in $(modprobe -S "$KVER" --show-depends "$m" 2>/dev/null |
-	    sed -n 's/^insmod //p'); do
+	_deps=$(modprobe ${BASE:+-d "$BASE"} -S "$KVER" --show-depends "$m") ||
+	    die "cannot resolve $m for $KVER"
+	for f in $(echo "$_deps" | sed -n 's/^insmod \([^ ]*\).*/\1/p'); do
 		add "${f#"$MODDIR"/}"
 	done
 done
-[ -n "$LIST" ] || { echo "mkguestrd: no modules resolved for: $WANT" >&2;
-	exit 1; }
+
+# ── unpacking ──────────────────────────────────────────────────────
+#
+# The formats a distro packs modules in, each unpacked by its own
+# tool; anything else is refused before a byte is written.
+
+plain() {
+	case "$1" in
+	*.ko) echo "$1" ;;
+	*.ko.zst) echo "${1%.zst}" ;;
+	*.ko.xz) echo "${1%.xz}" ;;
+	*.ko.gz) echo "${1%.gz}" ;;
+	esac
+}
+unpack() {
+	case "$1" in
+	*.ko) cat "$1" ;;
+	*.ko.zst) zstd -q -d -c "$1" ;;
+	*.ko.xz) xz -d -c "$1" ;;
+	*.ko.gz) gzip -d -c "$1" ;;
+	esac
+}
+for m in $LIST; do
+	case "$m" in
+	*.ko) ;;
+	*.ko.zst) command -v zstd > /dev/null 2>&1 || die "$m needs zstd" ;;
+	*.ko.xz) command -v xz > /dev/null 2>&1 || die "$m needs xz" ;;
+	*.ko.gz) command -v gzip > /dev/null 2>&1 || die "$m needs gzip" ;;
+	*) die "$m: not a module format I unpack" ;;
+	esac
+	[ -r "$MODDIR/$m" ] || die "cannot read $MODDIR/$m"
+done
 
 # ── the archive, newc ──────────────────────────────────────────────
 #
@@ -91,12 +143,14 @@ entry() {
 dir() {
 	entry "$1" $((040755)) 0 0 0 2
 }
+# file <name> <source> <mode>
 file() {
 	_size=$(wc -c < "$2")
 	entry "$1" "$3" "$_size" 0 0 1
 	cat "$2"
 	pad4 "$_size"
 }
+TMP=$(mktemp)
 {
 	dir dev
 	entry dev/console $((020600)) 0 5 1 1
@@ -104,43 +158,33 @@ file() {
 	dir mnt
 	file init "$AGENT" $((0100755))
 
-	TMP=$(mktemp)
+	echo "$KVER" > "$TMP"
+	file modules.kernel "$TMP" $((0100644))
 	for m in $LIST; do
-		echo "lib/modules/$KVER/${m%.zst}"
+		echo "/lib/modules/$KVER/$(plain "$m")"
 	done > "$TMP"
 	file modules.list "$TMP" $((0100644))
-	rm -f "$TMP"
 
 	dir lib
 	dir "lib/modules"
 	dir "lib/modules/$KVER"
 	SEEN=""
 	for m in $LIST; do
-		_d="lib/modules/$KVER/$(dirname "$m")"
-		_p=""
-		for _c in $(echo "$_d" | tr / ' '); do
-			_p="${_p:+$_p/}$_c"
+		_d=$(dirname "$m")
+		_p="lib/modules/$KVER"
+		[ "$_d" = . ] || for _c in $(echo "$_d" | tr / ' '); do
+			_p="$_p/$_c"
 			case " $SEEN " in *" $_p "*) ;; *)
-				case "$_p" in lib|lib/modules|"lib/modules/$KVER") ;; *)
-					dir "$_p" ;;
-				esac
+				dir "$_p"
 				SEEN="$SEEN $_p" ;;
 			esac
 		done
-		case "$m" in
-		*.zst)
-			TMP=$(mktemp)
-			zstd -q -d -c "$MODDIR/$m" > "$TMP"
-			file "lib/modules/$KVER/${m%.zst}" "$TMP" $((0100644))
-			rm -f "$TMP"
-			;;
-		*)
-			file "lib/modules/$KVER/$m" "$MODDIR/$m" $((0100644))
-			;;
-		esac
+		unpack "$MODDIR/$m" > "$TMP"
+		file "lib/modules/$KVER/$(plain "$m")" "$TMP" $((0100644))
 	done
 
 	entry 'TRAILER!!!' 0 0 0 0 1
-} > "$OUT"
+} > "$TMPOUT"
+mv "$TMPOUT" "$OUT"
 
-echo "mkguestrd: $OUT: $(wc -c < "$OUT") bytes, modules:$LIST"
+echo "mkguestrd: $OUT: $(wc -c < "$OUT") bytes for $KVER, modules:$LIST"

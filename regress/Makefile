@@ -46,10 +46,12 @@ ISOLATION_TESTS = $(B)/test_isolation
 # End-to-end tests — require scrotwmd + wl_test_client, no GPU.
 E2E_TESTS = $(B)/test_e2e
 
-# The virtio-mmio device models — console and block — driven like the
-# Linux driver.  No KVM, so they run on every arch, including the ones
-# with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count
+# The VMM's and the agent's pieces that need no KVM: the virtio-mmio
+# device models (console, block) driven like the Linux driver, the
+# ACPI tables read back like a kernel, the pixel-window hand-off, and
+# the guest's cmdline, count and module-list parsers.  They run on
+# every arch, including the ones with no VMM.
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -117,6 +119,9 @@ $(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c | $(B)
 
 $(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_count.c ../kernel/count.c
+
+$(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_modules.c ../kernel/modules.c
 
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
@@ -296,6 +301,8 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running guest boot count tests ==="
 	@$(B)/test_count
+	@$(B)/test_modules
+	@sh test_mkguestrd.sh
 	@echo ""
 	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
 	@echo ""

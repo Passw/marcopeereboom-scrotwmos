@@ -20,10 +20,14 @@
  * The kernel is entered at its protected-mode entry (0x100000) with
  * flat segments, paging off, and %esi pointing at boot_params — the
  * kvmtool/firecracker path.  No real-mode setup code ever runs, so
- * the guest never owns a boot chain.  Devices: in-kernel irqchip and
- * PIT, an 8250 transmit path on COM1 for the console, all-ones PCI
- * config reads so probing finds an empty bus, and the virtio-mmio
- * console window (virtio_console.c) when a wire is attached.
+ * the guest never owns a boot chain.  Devices: in-kernel irqchip, an
+ * 8250 transmit path on COM1 for the console, all-ones PCI config
+ * reads so probing finds an empty bus, the virtio-mmio console window
+ * (virtio_console.c) when a wire is attached and the disk
+ * (virtio_blk.c) when one is, and the sleep-control port a guest
+ * powers itself off through.  The guest learns of COM1, the windows
+ * and the port from the ACPI tables (acpi.c) that arch_load_kernel
+ * writes under 1M.
  */
 
 #include "vmm/vmm.h"
@@ -40,7 +44,10 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The boot protocol and the guest physical layout: vmm/bzimage.h. */
+/*
+ * The ACPI tables, then the boot protocol and the guest physical
+ * layout: vmm/bzimage.h.
+ */
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 
@@ -56,49 +63,56 @@ static uint16_t
 rd16(const uint8_t *p, uint64_t off) { uint16_t v; memcpy(&v, p + off, 2); return (v); }
 static uint32_t
 rd32(const uint8_t *p, uint64_t off) { uint32_t v; memcpy(&v, p + off, 4); return (v); }
+static uint64_t
+rd64(const uint8_t *p, uint64_t off) { uint64_t v; memcpy(&v, p + off, 8); return (v); }
 
 int
 arch_vm_init(struct vm *vm)
 {
-	struct kvm_pit_config	pit;
-
 	if (ioctl(vm->vm_fd, KVM_SET_TSS_ADDR, 0xfffbd000) != 0) {
 		warn("KVM_SET_TSS_ADDR");
 		return (-1);
 	}
+	/*
+	 * The irqchip brings the local APIC, the IOAPIC and the 8259s.
+	 * No PIT: under a hardware-reduced FADT a kernel keeps time on
+	 * the local APIC and never programs one, and an i8254 nobody
+	 * drives is emulation in ring 0 for no one.
+	 */
 	if (ioctl(vm->vm_fd, KVM_CREATE_IRQCHIP, 0) != 0) {
 		warn("KVM_CREATE_IRQCHIP");
-		return (-1);
-	}
-	memset(&pit, 0, sizeof(pit));
-	if (ioctl(vm->vm_fd, KVM_CREATE_PIT2, &pit) != 0) {
-		warn("KVM_CREATE_PIT2");
 		return (-1);
 	}
 	return (0);
 }
 
 /*
- * A whole file into memory, at least min bytes of it: the caller
- * reads fields at fixed offsets and a short file would be heap past
- * the end of the copy.  NULL, with the reason said, on any failure.
+ * A whole file into memory, at least min bytes of it and at most max:
+ * the caller reads fields at fixed offsets and a short file would be
+ * heap past the end of the copy, and a file larger than the guest's
+ * RAM could never be placed, so it is refused before it is read.
+ * NULL, with the reason said, on any failure.
  */
 static uint8_t *
-slurp(const char *path, size_t min, size_t *len)
+slurp(const char *path, size_t min, size_t max, size_t *len)
 {
 	struct stat	 st;
 	uint8_t		*buf;
 	int		 fd;
 
 	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd == -1 || fstat(fd, &st) != 0) {
+	if (fd == -1) {
 		warn("open %s", path);
-		if (fd != -1)
-			(void)close(fd);
 		return (NULL);
 	}
-	if (st.st_size < (off_t)min) {
-		warnx("%s: too short (%lld bytes)", path, (long long)st.st_size);
+	if (fstat(fd, &st) != 0) {
+		warn("fstat %s", path);
+		(void)close(fd);
+		return (NULL);
+	}
+	if (st.st_size < (off_t)min || (uint64_t)st.st_size > max) {
+		warnx("%s: %lld bytes, wanted %zu to %zu", path,
+		    (long long)st.st_size, min, max);
 		(void)close(fd);
 		return (NULL);
 	}
@@ -120,10 +134,33 @@ slurp(const char *path, size_t min, size_t *len)
 }
 
 /*
- * The initrd goes to the top of RAM: above everything the kernel
- * unpacks into (init_size from its load address), below where the
- * kernel says an initrd may end, page-aligned.  Returns its address,
- * 0 when it does not fit.
+ * Where the kernel unpacks itself (Documentation/arch/x86/boot.rst,
+ * init_size): from its run address, which is not its load address —
+ * a relocatable kernel runs at the load address aligned up to
+ * kernel_alignment, never below pref_address; one that is not runs
+ * at pref_address.  What it needs ends init_size bytes past that.
+ */
+static uint64_t
+unpack_end(const uint8_t *img)
+{
+	uint64_t	run, align;
+
+	run = rd64(img, SH_PREF_ADDRESS);
+	if (img[SH_RELOCATABLE] != 0) {
+		align = rd32(img, SH_KERNEL_ALIGN);
+		if (align == 0 || (align & (align - 1)) != 0)
+			align = 1;
+		if (((KERNEL_GPA + align - 1) & ~(align - 1)) > run)
+			run = (KERNEL_GPA + align - 1) & ~(align - 1);
+	}
+	return (run + rd32(img, SH_INIT_SIZE));
+}
+
+/*
+ * The initrd goes to the top of RAM: page-aligned, above everything
+ * the kernel unpacks into and above the image as loaded, below where
+ * the kernel says an initrd may end.  Returns its address, 0 when it
+ * does not fit.
  */
 static uint64_t
 place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
@@ -133,11 +170,11 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 
 	if (rd_len == 0 || rd_len >= vm->ram_size)
 		return (0);
-	gpa = (vm->ram_size - rd_len) & ~0xfffULL;
-	need = rd32(img, SH_INIT_SIZE);
-	if (need < plen)
-		need = plen;
-	if (gpa < KERNEL_GPA + need)
+	gpa = (vm->ram_size - rd_len) & GPA_PAGE_MASK;
+	need = unpack_end(img);
+	if (need < KERNEL_GPA + plen)
+		need = KERNEL_GPA + plen;
+	if (gpa < need)
 		return (0);
 	if (gpa + rd_len - 1 > rd32(img, SH_INITRD_MAX))
 		return (0);
@@ -154,11 +191,18 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	uint8_t		 sects;
 	int		 n;
 
+	/* The command line first: it depends on nothing in the image. */
+	n = snprintf((char *)vm->ram + CMDLINE_GPA, CMDLINE_MAX, "%s", cmdline);
+	if (n < 0 || n >= CMDLINE_MAX) {
+		warnx("cmdline too long");
+		return (-1);
+	}
+
 	/*
 	 * Every header field below is read at a fixed offset inside
 	 * SH_END; a file shorter than that has no header to read.
 	 */
-	img = slurp(path, SH_END, &img_len);
+	img = slurp(path, SH_END, vm->ram_size, &img_len);
 	if (img == NULL)
 		return (-1);
 
@@ -178,8 +222,23 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	if (sects == 0)
 		sects = 4;
 	setup_len = ((size_t)sects + 1) * 512;
+	if (setup_len >= img_len) {
+		warnx("%s: setup sectors run past the file", path);
+		free(img);
+		return (-1);
+	}
 	plen = img_len - setup_len;
-	if (setup_len >= img_len || KERNEL_GPA + plen > vm->ram_size) {
+	/*
+	 * The header says how long the payload is; a file that ends
+	 * before that is a truncated kernel, which boots to a triple
+	 * fault or worse and is refused here instead.
+	 */
+	if (plen < (size_t)rd32(img, SH_SYSSIZE) * 16) {
+		warnx("%s: payload shorter than its header says", path);
+		free(img);
+		return (-1);
+	}
+	if (KERNEL_GPA + plen > vm->ram_size) {
 		warnx("%s: image does not fit", path);
 		free(img);
 		return (-1);
@@ -192,7 +251,7 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 	rd_gpa = 0;
 	rd_len = 0;
 	if (initrd != NULL) {
-		rd = slurp(initrd, 1, &rd_len);
+		rd = slurp(initrd, 1, vm->ram_size, &rd_len);
 		if (rd == NULL) {
 			free(img);
 			return (-1);
@@ -217,9 +276,10 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 		    (unsigned long long)rd_gpa, rd_len);
 		warnx("hdr: xloadflags=0x%04x relocatable=%u "
 		    "kernel_align=0x%x pref_address=0x%llx init_size=0x%x",
-		    rd16(img, 0x236), img[0x234], rd32(img, 0x230),
-		    (unsigned long long)((uint64_t)rd32(img, 0x25c) << 32 |
-		    rd32(img, 0x258)), rd32(img, 0x260));
+		    rd16(img, SH_XLOADFLAGS), img[SH_RELOCATABLE],
+		    rd32(img, SH_KERNEL_ALIGN),
+		    (unsigned long long)rd64(img, SH_PREF_ADDRESS),
+		    rd32(img, SH_INIT_SIZE));
 		warnx("entry bytes: %02x %02x %02x %02x %02x %02x %02x %02x",
 		    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
 	}
@@ -246,13 +306,6 @@ arch_load_kernel(struct vm *vm, const char *path, const char *initrd,
 		return (-1);
 	}
 	wr64(bp, BP_ACPI_RSDP, ACPI_GPA);
-
-	/* Command line. */
-	n = snprintf((char *)vm->ram + CMDLINE_GPA, CMDLINE_MAX, "%s", cmdline);
-	if (n < 0 || n >= CMDLINE_MAX) {
-		warnx("cmdline too long");
-		return (-1);
-	}
 
 	/*
 	 * e820: low RAM below EBDA, the ACPI block in the hole under
@@ -326,6 +379,24 @@ setup_cpuid(struct vm *vm)
 		warn("KVM_GET_SUPPORTED_CPUID");
 		free(c);
 		return (-1);
+	}
+	/*
+	 * The host's leaves carry the APIC id of whichever core
+	 * answered; the guest's one vcpu is APIC id 0, as the MADT and
+	 * the local APIC say, and a kernel that finds three answers
+	 * calls it a firmware bug.
+	 */
+	{
+		struct kvm_cpuid_entry2	*e;
+		uint32_t		 i;
+
+		for (i = 0; i < c->nent; i++) {
+			e = &c->entries[i];
+			if (e->function == 1)
+				e->ebx &= 0x00ffffffU;
+			else if (e->function == 0xb || e->function == 0x1f)
+				e->edx = 0;
+		}
 	}
 	rv = ioctl(vm->vcpu_fd, KVM_SET_CPUID2, c);
 	free(c);
@@ -412,6 +483,15 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 		com1_ier = data[0];
 		if (com1_ier & 0x02)
 			com1_tx_irq(vm);
+		break;
+	case ACPI_SLEEP_CTL_PORT:
+		/*
+		 * The sleep control register the FADT named: SLP_EN with
+		 * the _S5_ type is the guest powering itself off, the one
+		 * thing it may do to the VMM through its tables.
+		 */
+		if ((data[0] & ACPI_SLP_EN) != 0)
+			vm_halt(vm, VMM_HALT_GUEST);
 		break;
 	default:
 		break;
