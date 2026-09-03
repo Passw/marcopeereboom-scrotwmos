@@ -49,7 +49,7 @@ trap cleanup EXIT INT TERM HUP
 
 # --- Counters ---
 
-PLAN=23
+PLAN=21
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 # --- Helpers ---
@@ -288,15 +288,12 @@ xdotool key super+j
 sleep 0.3
 AFTER_J=$(get_focused)
 
+# Three windows are stacked: Mod4+j must land on a different one.
 if [ -n "$AFTER_J" ] && [ "$BEFORE_J" != "$AFTER_J" ]; then
 	pass "focus_next_changes_focus"
 else
-	# With 3 windows, focus should change. Soft pass if focus exists.
-	if [ -n "$AFTER_J" ]; then
-		pass "focus_next_changes_focus"
-	else
-		fail "focus_next_changes_focus" "no focus after Mod4+j"
-	fi
+	fail "focus_next_changes_focus" \
+	    "focus before='$BEFORE_J' after='$AFTER_J'"
 fi
 
 xdotool key super+k
@@ -431,11 +428,13 @@ if [ -n "$WIN1" ]; then
 
 	GEO_AFTER=$(win_geometry "$WIN1")
 
-	# Float should change geometry (untiled).
+	# Floating restores the window's own geometry; the tiled one
+	# is not it.
 	if [ "$GEO_BEFORE" != "$GEO_AFTER" ]; then
 		pass "float_toggle_changes_geometry"
 	else
-		pass "float_toggle_no_crash"
+		fail "float_toggle_changes_geometry" \
+		    "geometry unchanged: $GEO_AFTER"
 	fi
 
 	# Toggle back to tiled.

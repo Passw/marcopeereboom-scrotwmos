@@ -28,10 +28,13 @@ PLAN=10
 echo "=== tally tests ==="
 
 # probe <want: exit code, or nz> <what> <suite body>
+# The body starts with FAIL_ON_SKIP unset whatever the caller's
+# environment says (check-all exports it); a probe that wants it sets
+# it itself.
 probe() {
 	_want="$1"
 	_what="$2"
-	OUT=$(sh -c ". '$T'; $3" 2>&1)
+	OUT=$(sh -c "unset FAIL_ON_SKIP; . '$T'; $3" 2>&1)
 	_rc=$?
 	if [ "$_want" = nz ] && [ "$_rc" -ne 0 ]; then
 		pass "$_what (exit $_rc)"
