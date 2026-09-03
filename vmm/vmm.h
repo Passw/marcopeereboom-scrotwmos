@@ -44,6 +44,19 @@ struct vm {
 extern volatile sig_atomic_t vmm_stop;	/* the signal that ends the guest */
 
 /*
+ * Translate a guest physical range.  NULL means the guest lied: this
+ * is the one place that knows where RAM ends, and every device asks
+ * it before touching a byte a guest named.
+ */
+static inline uint8_t *
+vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
+{
+	if (len == 0 || len > vm->ram_size || addr > vm->ram_size - len)
+		return (NULL);
+	return (vm->ram + addr);
+}
+
+/*
  * A device model ends the guest from any thread: why, then a kick
  * that makes KVM_RUN return.  vm_run() reports the why as its result.
  */

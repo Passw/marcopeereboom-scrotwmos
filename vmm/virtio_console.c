@@ -53,15 +53,16 @@
  * compromised guest kernel — the driver is ours, signed — so the
  * device stops serving and halts the guest with the hostile exit.  It
  * never reaches a byte outside guest RAM and never takes the VMM down
- * with it.
+ * with it.  The ring machinery those checks live in is virtqueue.c,
+ * one copy for every device.
  */
 
 #define _GNU_SOURCE	/* pipe2(2) */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
+#include "vmm/virtqueue.h"
 
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
@@ -85,16 +86,6 @@
 #define VCON_NPORTS	1
 #define VCON_CTL_PENDING	8	/* control answers not yet taken */
 #define VF_WORDS	2		/* 64 feature bits, two selectors */
-
-struct vq {
-	uint32_t	num;
-	uint32_t	ready;
-	uint64_t	desc;
-	uint64_t	avail;
-	uint64_t	used;
-	uint16_t	last_avail;
-	uint16_t	used_idx;
-};
 
 /* A tx chain the peer has not taken yet: where we are in it. */
 struct txpend {
@@ -137,28 +128,12 @@ static struct {
 	.wake = { -1, -1 },
 };
 
-/*
- * Translate a guest physical range.  NULL means the guest lied.
- */
-static uint8_t *
-gpa_ptr(struct vm *vm, uint64_t addr, uint64_t len)
-{
-	if (len == 0 || len > vm->ram_size || addr > vm->ram_size - len)
-		return (NULL);
-	return (vm->ram + addr);
-}
-
+/* The used-buffer interrupt: note it in the isr, then pulse the line. */
 static void
 pulse_irq(struct vm *vm)
 {
-	struct kvm_irq_level	irq;
-
-	memset(&irq, 0, sizeof(irq));
-	irq.irq = VCON_IRQ;
-	irq.level = 1;
-	(void)ioctl(vm->vm_fd, KVM_IRQ_LINE, &irq);
-	irq.level = 0;
-	(void)ioctl(vm->vm_fd, KVM_IRQ_LINE, &irq);
+	vc.isr |= INT_VRING;
+	vq_pulse_irq(vm, VCON_IRQ);
 }
 
 /* Tell the io thread to recompute what it waits for. */
@@ -179,144 +154,11 @@ close_fd(int *fd)
 	*fd = -1;
 }
 
-/*
- * A queue is served only by a driver that finished the whole dance:
- * features accepted, DRIVER_OK set, and nothing hostile since.
- */
-static int
-vq_live(const struct vq *q)
-{
-	return (q->ready && (vc.status & VIRTIO_S_FEATURES_OK) &&
-	    (vc.status & VIRTIO_S_DRIVER_OK) &&
-	    !(vc.status & VIRTIO_S_NEEDS_RESET));
-}
-
-/*
- * The ring lied.  The driver is ours, so this is a compromised guest,
- * not a bug to retry: stop serving both queues and halt the guest with
- * the hostile exit.  The status bit keeps the device quiet until the
- * halt lands, and makes the log line once per wedge, so once per VMM.
- */
+/* The ring lied; vq_wedge() says what that means.  Ours is the console. */
 static void
-vq_wedge(struct vm *vm, const char *what)
+wedge(struct vm *vm, const char *what)
 {
-	if (!(vc.status & VIRTIO_S_NEEDS_RESET)) {
-		warnx("virtio-console: hostile %s, halting guest", what);
-		vm_halt(vm, VMM_HALT_HOSTILE);
-	}
-	vc.status |= VIRTIO_S_NEEDS_RESET;
-}
-
-/*
- * Fetch descriptor i from the table.  -1 means a hostile index or
- * address.  The copy is what gets used, so the guest cannot change a
- * descriptor between its check and its use.
- */
-static int
-vq_desc(struct vm *vm, const struct vq *q, uint16_t i, struct vring_desc *d)
-{
-	uint8_t	*p;
-
-	if (i >= q->num)
-		return (-1);
-	p = gpa_ptr(vm, q->desc + VRING_DESC_SIZE(i), sizeof(*d));
-	if (p == NULL)
-		return (-1);
-	memcpy(d, p, sizeof(*d));
-	return (0);
-}
-
-/*
- * Peek the next available chain head without consuming it.  1 with
- * *head set, 0 when the driver has nothing queued, -1 when the avail
- * ring lies.  Nothing is consumed until vq_used(), so a hostile ring
- * never costs us a chain we did not serve.
- */
-static int
-vq_peek(struct vm *vm, const struct vq *q, uint16_t *head)
-{
-	uint8_t		*a;
-	uint16_t	 idx;
-
-	a = gpa_ptr(vm, q->avail, VRING_AVAIL_SIZE(q->num));
-	if (a == NULL)
-		return (-1);
-	idx = __atomic_load_n((uint16_t *)(a + VRING_AVAIL_IDX),
-	    __ATOMIC_ACQUIRE);
-	if (idx == q->last_avail)
-		return (0);
-	if ((uint16_t)(idx - q->last_avail) > q->num)
-		return (-1);
-	*head = __atomic_load_n((uint16_t *)(a +
-	    VRING_AVAIL_RING(q->last_avail % q->num)), __ATOMIC_RELAXED);
-	if (*head >= q->num)
-		return (-1);
-	return (1);
-}
-
-/*
- * Hand the chain at the head of the avail ring back to the driver:
- * used element, then the index that publishes it, then the interrupt
- * unless the driver opted out in the avail flags.  1 = an interrupt
- * is owed (callers batch the pulse), 0 = not, -1 = the used ring
- * lies.  Mutex held.
- */
-static int
-vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len)
-{
-	uint8_t		*u, *a, *e;
-	uint16_t	 flags;
-
-	u = gpa_ptr(vm, q->used, VRING_USED_SIZE(q->num));
-	a = gpa_ptr(vm, q->avail, VRING_AVAIL_SIZE(q->num));
-	if (u == NULL || a == NULL)
-		return (-1);
-	e = u + VRING_USED_ELEM(q->used_idx % q->num);
-	__atomic_store_n((uint32_t *)(e + offsetof(struct vring_used_elem, id)),
-	    (uint32_t)head, __ATOMIC_RELAXED);
-	__atomic_store_n((uint32_t *)(e + offsetof(struct vring_used_elem, len)),
-	    len, __ATOMIC_RELAXED);
-	q->used_idx++;
-	q->last_avail++;
-	__atomic_store_n((uint16_t *)(u + VRING_USED_IDX), q->used_idx,
-	    __ATOMIC_RELEASE);
-
-	/*
-	 * Publish, then look.  The driver enables interrupts and then
-	 * re-checks the used ring; a full fence on both sides is what
-	 * keeps a notification from falling between the two.
-	 */
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);
-	flags = __atomic_load_n((uint16_t *)(a + VRING_AVAIL_FLAGS),
-	    __ATOMIC_RELAXED);
-	if (flags & AVAIL_F_NO_INTERRUPT)
-		return (0);
-	vc.isr |= INT_VRING;
-	return (1);
-}
-
-/*
- * A queue the driver just marked ready: a power-of-two size no larger
- * than we advertised, and three ring areas aligned as the spec demands
- * and lying entirely inside guest RAM.  The alignment is what makes
- * the atomic ring accesses above legal on every arch.
- */
-static int
-vq_valid(struct vm *vm, const struct vq *q)
-{
-	uint64_t	n = q->num;
-
-	if (n == 0 || n > VCON_QUEUE_MAX || (n & (n - 1)) != 0)
-		return (0);
-	if (q->desc % VRING_DESC_ALIGN != 0 ||
-	    q->avail % VRING_AVAIL_ALIGN != 0 ||
-	    q->used % VRING_USED_ALIGN != 0)
-		return (0);
-	if (gpa_ptr(vm, q->desc, VRING_DESC_SIZE(n)) == NULL ||
-	    gpa_ptr(vm, q->avail, VRING_AVAIL_SIZE(n)) == NULL ||
-	    gpa_ptr(vm, q->used, VRING_USED_SIZE(n)) == NULL)
-		return (0);
-	return (1);
+	vq_wedge(vm, &vc.status, "virtio-console", what);
 }
 
 /*
@@ -341,7 +183,7 @@ rx_chain(struct vm *vm, const struct vq *q, uint16_t head, uint32_t *done)
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
-			p = gpa_ptr(vm, d.addr, len);
+			p = vm_gpa(vm,d.addr, len);
 			if (p == NULL)
 				return (-1);
 			memcpy(p, vc.rx_buf + vc.rx_off + *done, len);
@@ -369,14 +211,14 @@ rx_flush(struct vm *vm)
 	int		 rv, irq = 0;
 
 	for (k = 0; k < q->num && vc.rx_len > 0 && vc.guest_open &&
-	    vq_live(q); k++) {
+	    vq_live(q, vc.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
-			vq_wedge(vm, "rx avail ring");
+			wedge(vm, "rx avail ring");
 		if (rv <= 0)
 			break;
 		if (rx_chain(vm, q, head, &done) != 0) {
-			vq_wedge(vm, "rx descriptor");
+			wedge(vm, "rx descriptor");
 			break;
 		}
 		vc.rx_off += done;
@@ -387,7 +229,7 @@ rx_flush(struct vm *vm)
 		}
 		rv = vq_used(vm, q, head, done);
 		if (rv < 0) {
-			vq_wedge(vm, "rx used ring");
+			wedge(vm, "rx used ring");
 			break;
 		}
 		irq |= rv;
@@ -434,7 +276,7 @@ tx_check(struct vm *vm, const struct vq *q, uint16_t head)
 	for (i = head, n = 0;; i = d.next, n++) {
 		if (n >= q->num || vq_desc(vm, q, i, &d) != 0 ||
 		    (d.flags & DESC_F_WRITE) != 0 ||
-		    (d.len > 0 && gpa_ptr(vm, d.addr, d.len) == NULL))
+		    (d.len > 0 && vm_gpa(vm,d.addr, d.len) == NULL))
 			return (-1);
 		if ((d.flags & DESC_F_NEXT) == 0)
 			return (0);
@@ -461,7 +303,7 @@ tx_chain(struct vm *vm, const struct vq *q)
 		    (d.flags & DESC_F_WRITE) != 0)
 			return (-1);
 		if (d.len > 0) {
-			p = gpa_ptr(vm, d.addr, d.len);
+			p = vm_gpa(vm,d.addr, d.len);
 			if (p == NULL)
 				return (-1);
 			while (t->off < d.len) {
@@ -493,15 +335,15 @@ tx_drain(struct vm *vm)
 	uint32_t	 k;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q); k++) {
+	for (k = 0; k < q->num && vq_live(q, vc.status); k++) {
 		if (!vc.txp.active) {
 			rv = vq_peek(vm, q, &vc.txp.head);
 			if (rv < 0)
-				vq_wedge(vm, "tx avail ring");
+				wedge(vm, "tx avail ring");
 			if (rv <= 0)
 				break;
 			if (tx_check(vm, q, vc.txp.head) != 0) {
-				vq_wedge(vm, "tx descriptor");
+				wedge(vm, "tx descriptor");
 				break;
 			}
 			vc.txp.idx = vc.txp.head;
@@ -511,7 +353,7 @@ tx_drain(struct vm *vm)
 		}
 		rv = tx_chain(vm, q);
 		if (rv < 0) {
-			vq_wedge(vm, "tx descriptor");
+			wedge(vm, "tx descriptor");
 			break;
 		}
 		if (rv == 0) {
@@ -521,7 +363,7 @@ tx_drain(struct vm *vm)
 		vc.txp.active = 0;
 		rv = vq_used(vm, q, vc.txp.head, 0);
 		if (rv < 0) {
-			vq_wedge(vm, "tx used ring");
+			wedge(vm, "tx used ring");
 			break;
 		}
 		irq |= rv;
@@ -589,7 +431,7 @@ ctl_put(struct vm *vm, const struct vq *q, uint16_t head,
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
-			p = gpa_ptr(vm, d.addr, len);
+			p = vm_gpa(vm,d.addr, len);
 			if (p == NULL)
 				return (-1);
 			memcpy(p, (const uint8_t *)c + off, len);
@@ -626,7 +468,7 @@ ctl_get(struct vm *vm, const struct vq *q, uint16_t head,
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
-			p = gpa_ptr(vm, d.addr, len);
+			p = vm_gpa(vm,d.addr, len);
 			if (p == NULL)
 				return (-1);
 			memcpy((uint8_t *)c + off, p, len);
@@ -651,14 +493,14 @@ ctl_flush(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vc.ctl_npend > 0 && vq_live(q); k++) {
+	for (k = 0; k < q->num && vc.ctl_npend > 0 && vq_live(q, vc.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
-			vq_wedge(vm, "control rx ring");
+			wedge(vm, "control rx ring");
 		if (rv <= 0)
 			break;
 		if (ctl_put(vm, q, head, &vc.ctl_pend[0], &done) != 0) {
-			vq_wedge(vm, "control rx chain");
+			wedge(vm, "control rx chain");
 			break;
 		}
 		vc.ctl_npend--;
@@ -666,7 +508,7 @@ ctl_flush(struct vm *vm)
 		    vc.ctl_npend * sizeof(vc.ctl_pend[0]));
 		rv = vq_used(vm, q, head, done);
 		if (rv < 0) {
-			vq_wedge(vm, "control used ring");
+			wedge(vm, "control used ring");
 			break;
 		}
 		irq |= rv;
@@ -726,20 +568,20 @@ ctl_drain(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q); k++) {
+	for (k = 0; k < q->num && vq_live(q, vc.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
-			vq_wedge(vm, "control avail ring");
+			wedge(vm, "control avail ring");
 		if (rv <= 0)
 			break;
 		if (ctl_get(vm, q, head, &c) != 0) {
-			vq_wedge(vm, "control message");
+			wedge(vm, "control message");
 			break;
 		}
 		ctl_input(vm, &c);
 		rv = vq_used(vm, q, head, 0);
 		if (rv < 0) {
-			vq_wedge(vm, "control used ring");
+			wedge(vm, "control used ring");
 			break;
 		}
 		irq |= rv;
@@ -768,58 +610,18 @@ status_write(uint32_t v)
 	vc.status = v | (vc.status & VIRTIO_S_NEEDS_RESET);
 }
 
-static void
-set_half(uint64_t *a, int hi, uint32_t v)
-{
-	if (hi)
-		*a = (*a & 0xffffffffULL) | ((uint64_t)v << 32);
-	else
-		*a = (*a & ~0xffffffffULL) | v;
-}
-
 /*
- * Queue geometry lands in our shadow, never in guest memory, and is
- * checked once when the driver flips QueueReady; a queue that fails
- * the check stays dead and the guest is halted as hostile.  Geometry
- * writes to a live queue are ignored, so what was checked is what
- * gets used.  Any READY write drops a parked tx chain: the ring it sat
- * in is being torn down.
+ * Queue geometry, checked once when the driver flips QueueReady; see
+ * vq_queue_write().  Any READY write drops a parked tx chain: the ring
+ * it sat in is being torn down.
  */
 static void
 queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
 {
-	if (off == R_QUEUE_READY) {
+	if (off == R_QUEUE_READY)
 		memset(&vc.txp, 0, sizeof(vc.txp));
-		q->ready = 0;
-		if ((v & 1) != 0) {
-			if (vq_valid(vm, q))
-				q->ready = 1;
-			else
-				vq_wedge(vm, "queue layout");
-		}
-		return;
-	}
-	if (q->ready)
-		return;
-	switch (off) {
-	case R_QUEUE_NUM:
-		q->num = v;
-		break;
-	case R_QUEUE_DESC_LO:
-	case R_QUEUE_DESC_HI:
-		set_half(&q->desc, off == R_QUEUE_DESC_HI, v);
-		break;
-	case R_QUEUE_DRV_LO:
-	case R_QUEUE_DRV_HI:
-		set_half(&q->avail, off == R_QUEUE_DRV_HI, v);
-		break;
-	case R_QUEUE_DEV_LO:
-	case R_QUEUE_DEV_HI:
-		set_half(&q->used, off == R_QUEUE_DEV_HI, v);
-		break;
-	default:
-		break;
-	}
+	vq_queue_write(vm, q, off, v, VCON_QUEUE_MAX, &vc.status,
+	    "virtio-console");
 }
 
 /*
@@ -1036,7 +838,7 @@ io_thread(void *arg)
 		pfd[1].fd = vc.client_fd;
 		pfd[1].events = 0;
 		if (vc.rx_len == 0 && vc.guest_open &&
-		    vq_live(&vc.q[VCON_RXQ]))
+		    vq_live(&vc.q[VCON_RXQ], vc.status))
 			pfd[1].events |= POLLIN;
 		if (vc.txp.active)
 			pfd[1].events |= POLLOUT;

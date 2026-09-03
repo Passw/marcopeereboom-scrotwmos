@@ -30,7 +30,7 @@ B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
 
-SRCS = main.c kvm.c virtio_console.c
+SRCS = main.c kvm.c virtqueue.c virtio_console.c
 ifeq ($(ARCH),x86_64)
 SRCS += arch_x86_64.c
 endif
