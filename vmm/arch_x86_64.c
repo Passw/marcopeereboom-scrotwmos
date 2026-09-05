@@ -593,8 +593,7 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 	(void)size;
 	switch (port) {
 	case 0x3f8:
-		(void)fputc(data[0], stdout);
-		(void)fflush(stdout);
+		(void)fputc(data[0], stdout);	/* unbuffered: one write */
 		if (com1_ier & 0x02)
 			com1_tx_irq(vm);
 		break;

@@ -1,0 +1,161 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The VMM's own seccomp filter, installed once its setup is done —
+ * the files read, the devices attached, the io thread running, the
+ * deadline armed — and before the guest runs.  From then on the VMM
+ * needs exactly what serving a guest takes: KVM_RUN and the
+ * interrupt line, the register dumps of a crash, the socket and pipe
+ * the console rides, the disk's positional I/O and its flush, the
+ * serial and log writes, the thread's futexes and the kick, and its
+ * own exit.  Nothing after setup opens by name, forks, execs or
+ * makes a socket, and so none of that is allowed.
+ *
+ * What this holds, said plainly: a guest that escapes into the VMM
+ * process cannot open a file by name, exec, fork, make a socket, map
+ * memory or pass a descriptor — so nothing else the session's user
+ * owns, other sessions' volumes included, is within its reach — and
+ * ioctl answers only the four KVM requests, on any descriptor.  What
+ * it does not hold: that process is the session user's uid in the
+ * host's mount namespace, so an escaped guest is that user; it can
+ * speak on the descriptors it holds — its disk, and the bus socket
+ * into the compositor's parser — and signal the user's processes.
+ * Until LUKS puts a secret through the VMM and the VMM gets a uid
+ * and a mount namespace of its own, as containers do, this filter is
+ * a fence, not a wall
+ * (doc/open-questions.html) — built now so it sits in
+ * its right place and is never bolted on later.  Installed with
+ * TSYNC: the console's io thread already runs, and a filter that
+ * reached the vcpu thread alone would leave the thread that reads
+ * the peer outside it.
+ *
+ * The list is from a census: a build with -DSWM_VMM_CENSUS (make vmm
+ * VMM_CENSUS=1) installs the filter with SECCOMP_RET_LOG as its deny
+ * action, every suite runs under it, and the kernel's audit log
+ * names what was missing.  Each line says who needs it.  The shipped
+ * binary has no such switch: a refused call kills the process, loud
+ * and final, since with a strict list it is either a hole in the
+ * list or a stranger probing, and neither deserves an errno to work
+ * with.
+ */
+
+#include "vmm/vmm.h"
+#include "lib/libsession/seccomp.h"
+
+#include <linux/kvm.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+
+#include <err.h>
+
+#ifndef SECCOMP_RET_KILL_PROCESS
+#define SECCOMP_RET_KILL_PROCESS	0x80000000U
+#endif
+
+/*
+ * Every syscall here must also be in lib/libsession's seccomp_app: a
+ * monitor-launched VM runs under that filter too (installed before
+ * exec), filters intersect and the harsher action wins, so a needed
+ * syscall missing from seccomp_app would be answered by its EPERM
+ * before this filter's ALLOW — the swallow this filter exists to
+ * avoid.  (A stray syscall's KILL here is never lowered by the app
+ * filter's ALLOW; KILL outranks all.)
+ */
+static const struct seccomp_rule vmm_rules[] = {
+	/* The vcpu thread: the guest runs, and its interrupt line. */
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_RUN),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_IRQ_LINE),
+	/* A crashed guest: the registers of the dump (kvm.c). */
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_GET_REGS),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_GET_SREGS),
+	/* The console: its socket, the io thread's wake pipe, the serial. */
+	SECCOMP_ALLOW(SYS_read),
+	SECCOMP_ALLOW(SYS_write),
+	SECCOMP_ALLOW(SYS_sendto),		/* send(2) is sendto on the wire */
+#ifdef SYS_poll
+	SECCOMP_ALLOW(SYS_poll),
+#endif
+	SECCOMP_ALLOW(SYS_ppoll),		/* poll(2) on aarch64 */
+	/* The disk: positional I/O per request, fdatasync on FLUSH. */
+	SECCOMP_ALLOW(SYS_preadv),
+	SECCOMP_ALLOW(SYS_pwritev),
+	SECCOMP_ALLOW(SYS_fdatasync),
+	/*
+	 * Threads and signals: the mutex, the kick and the deadline.
+	 * pthread_kill is tgkill of getpid, and raise in a signal handler
+	 * asks gettid; both showed in the census at every kicked end.
+	 */
+	SECCOMP_ALLOW(SYS_futex),
+	SECCOMP_ALLOW(SYS_tgkill),
+	SECCOMP_ALLOW(SYS_getpid),
+	SECCOMP_ALLOW(SYS_gettid),
+	/*
+	 * glibc's per-thread lifecycle, seen once the census reached the
+	 * VMM under the monitor (the driver-none leg had already run its
+	 * threads' setup before the filter): restartable sequences and
+	 * the robust-futex list, each registering a thread's own memory,
+	 * nothing outside the process.
+	 */
+#ifdef SYS_rseq
+	SECCOMP_ALLOW(SYS_rseq),
+#endif
+	SECCOMP_ALLOW(SYS_set_robust_list),
+	SECCOMP_ALLOW(SYS_rt_sigreturn),
+	SECCOMP_ALLOW(SYS_rt_sigprocmask),
+	SECCOMP_ALLOW(SYS_restart_syscall),
+	SECCOMP_ALLOW(SYS_clock_gettime),	/* where the vDSO falls back */
+	/* Leaving: the thread's stack, the descriptors, the process. */
+	SECCOMP_ALLOW(SYS_madvise),
+	SECCOMP_ALLOW(SYS_munmap),
+	SECCOMP_ALLOW(SYS_close),
+	SECCOMP_ALLOW(SYS_exit),
+	SECCOMP_ALLOW(SYS_exit_group),
+};
+
+#define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
+
+_Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) <= SECCOMP_MAX_RULES,
+    "vmm_rules exceeds SECCOMP_MAX_RULES");
+
+/*
+ * Install.  NO_NEW_PRIVS first: a launcher without a monitor set
+ * none, and a filter needs it.  Everything not listed kills the
+ * process: a hole in the list shows as a SIGSYS in the launcher's
+ * log with the number in the audit log, never as an I/O error the
+ * code swallows.
+ */
+int
+vmm_seccomp_install(void)
+{
+	uint32_t	deny = SECCOMP_RET_KILL_PROCESS;
+
+#ifdef SWM_VMM_CENSUS
+	/* The census build: log instead of deny.  Never shipped. */
+	warnx("seccomp: census build, denials are logged, not refused");
+	deny = SECCOMP_RET_LOG;
+#endif
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+		warn("PR_SET_NO_NEW_PRIVS");
+		return (-1);
+	}
+	if (seccomp_install_rules(vmm_rules, NVMM_RULES, deny) != 0) {
+		warn("seccomp filter");
+		return (-1);
+	}
+	return (0);
+}

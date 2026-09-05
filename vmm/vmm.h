@@ -186,6 +186,12 @@ int	arch_vcpu_init(struct vm *vm);
  */
 int	arch_handle_exit(struct vm *vm);
 
+/*
+ * seccomp_vmm.c — the VMM's own filter, installed once setup is done
+ * and before the guest runs; -1 with the reason said.
+ */
+int	vmm_seccomp_install(void);
+
 /* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */
 /* Refuses a bus fd that is not a socket; the only check on it. */
 int	vcon_check_fd(int fd);

@@ -24,21 +24,34 @@ CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I..
 CFLAGS += -pthread
 LDFLAGS += -pthread
+# The seccomp census build (seccomp_vmm.c): make vmm VMM_CENSUS=1.  The
+# flag state is stamped into a file that is a prerequisite of the object
+# that reads it, so toggling VMM_CENSUS rebuilds seccomp_vmm.o instead
+# of silently keeping the last build's flavor — a census binary must
+# never ship as the enforcing one.
+ifdef VMM_CENSUS
+CFLAGS += -DSWM_VMM_CENSUS
+endif
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
 
-SRCS = main.c kvm.c acpi.c virtqueue.c virtio_console.c virtio_blk.c
+SRCS = main.c kvm.c acpi.c seccomp_vmm.c virtqueue.c virtio_console.c virtio_blk.c
 ifeq ($(ARCH),x86_64)
 SRCS += arch_x86_64.c
 endif
 
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest lives in lib/libdigest and is compiled from there: the
-# VMM links no library, so the source is shared, not an archive.
-OBJS += $(B)/sha256.o
+# VMM links no library, so the source is shared, not an archive.  Its
+# object is named apart from the vmm/sha256.o an older checkout's
+# dependency file in build/ may still describe, so switching branches
+# over a build never asks make for a source that moved.
+OBJS += $(B)/digest_sha256.o
+# The seccomp builder likewise, from lib/libsession.
+OBJS += $(B)/seccomp.o
 PROG = $(B)/swm-vmm
 
 ifeq ($(ARCH),x86_64)
@@ -51,8 +64,19 @@ endif
 $(PROG): $(OBJS) | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS)
 
-$(B)/sha256.o: ../lib/libdigest/sha256.c | $(B)
+$(B)/digest_sha256.o: ../lib/libdigest/sha256.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/seccomp.o: ../lib/libsession/seccomp.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+# The census flag is not a file dependency make can see on its own; a
+# stamp whose name encodes it makes a flip change a prerequisite.
+CENSUS_STAMP = $(B)/.census.$(if $(VMM_CENSUS),on,off)
+$(CENSUS_STAMP): | $(B)
+	rm -f $(B)/.census.on $(B)/.census.off
+	touch $@
+$(B)/seccomp_vmm.o: $(CENSUS_STAMP)
 
 $(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -64,5 +88,7 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROG)
+	rm -f $(B)/.census.on $(B)/.census.off
+	rm -f $(B)/sha256.o $(B)/sha256.d	# orphan from before the rename
 
 .PHONY: all clean

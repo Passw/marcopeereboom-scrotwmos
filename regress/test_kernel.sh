@@ -65,9 +65,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and thirty-five over swm-vmm; the qemu wire
+# Five artifact asserts and thirty-six over swm-vmm; the qemu wire
 # leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((40 + (1 - VMM_OK) * 3))
+PLAN=$((41 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -220,7 +220,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 35
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 36
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -316,6 +316,14 @@ else
 	"$VMM" -d "$OUT" -t 400 > "$WORK/vmm-term.log" 2>&1 &
 	VPID=$!
 	wait_log 'guest-std hello' "$WORK/vmm-term.log" 300
+	# A guest is running: the VMM is under its own filter by now
+	# (seccomp mode 2), the way the container e2e reads the relay's.
+	if grep -q '^Seccomp:[[:space:]]*2$' "/proc/$VPID/status" 2>/dev/null; then
+		pass "swm-vmm serves its guest under its own seccomp filter"
+	else
+		grep '^Seccomp' "/proc/$VPID/status" 2>/dev/null | sed 's/^/    /'
+		fail "swm-vmm runs its guest with no seccomp filter"
+	fi
 	kill -TERM "$VPID" 2>/dev/null
 	# Bounded: a TERM that does not land is the regression this leg
 	# exists to catch — it must FAIL, not hang the harness on wait.

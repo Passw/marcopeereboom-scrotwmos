@@ -453,8 +453,15 @@ main(int argc, char **argv)
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, as_is;
 
-	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
+	/*
+	 * One write(2) per log line; see bin/swm-wl/main.c for why.  The
+	 * serial console on stdout is one byte per port write, so it is
+	 * unbuffered: stdio then never allocates a buffer or fstats the
+	 * descriptor on its first write, which would happen after the
+	 * seccomp filter is up and be refused.
+	 */
 	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+	(void)setvbuf(stdout, NULL, _IONBF, 0);
 	/*
 	 * The guest's serial console rides our stdout, and the verifier
 	 * reads the index from a pipe we write.  A reader that went away
@@ -601,6 +608,12 @@ main(int argc, char **argv)
 		    initrd >= 0 ? " with an initrd" : "");
 	else
 		warnx("booting %s", blob);
+	/*
+	 * Setup is done and said; from here the VMM serves a guest and
+	 * needs nothing more than that takes (seccomp_vmm.c).
+	 */
+	if (vmm_seccomp_install() != 0)
+		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();
 	vblk_stop();
