@@ -227,19 +227,23 @@ send_msg(int fd, struct bus_msg *msg, uint64_t *seq)
  * nothing and a guest that draws the wrong thing must not look alike
  * from the outside, and "some pixels arrived" is not an assertion.
  *
- * Geometry comes from the host's OUTPUT_SIZE, clamped to what the
- * window can hold.  The host decides how big its screen is; we
- * decide nothing except what goes in the buffer.
+ * Geometry comes from the host: OUTPUT_SIZE for the first frame,
+ * then every SURFACE_CONFIGURE that changes the size — the tile the
+ * host put the window in — is a repaint at that size, announced with
+ * a resize and the damage, the way a container's windows follow their
+ * tiles.  The host decides how big the window is; we decide nothing
+ * except what goes in the buffer.
  */
+static uint64_t	fb_w, fb_h;	/* what the surface is now */
+
+/* Fill w x h with the color; -1 when the window cannot hold it. */
 static int
-fb_draw(int fd, uint64_t *seq, uint64_t w, uint64_t h)
+fb_paint(uint64_t w, uint64_t h, uint64_t *px)
 {
-	struct bus_msg	msg;
-	uint64_t	i, px;
+	uint64_t	i;
 
 	if (fb == NULL || w == 0 || h == 0)
 		return (-1);
-
 	/*
 	 * Refuse rather than truncate.  A surface we announce as WxH
 	 * and only partly wrote is a host reading uninitialised pages
@@ -247,26 +251,23 @@ fb_draw(int fd, uint64_t *seq, uint64_t w, uint64_t h)
 	 */
 	if (w > UINT64_MAX / 4 || h > UINT64_MAX / (w * 4))
 		return (-1);
-	px = w * h * 4;
-	if (px > fb_size)
+	*px = w * h * 4;
+	if (*px > fb_size)
 		return (-1);
-
-	for (i = 0; i < px; i += 4) {
+	for (i = 0; i < *px; i += 4) {
 		fb[i + 0] = 0x40;	/* B */
 		fb[i + 1] = 0x80;	/* G */
 		fb[i + 2] = 0xc0;	/* R */
 		fb[i + 3] = 0xff;	/* X */
 	}
+	return (0);
+}
 
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
-	msg.hdr.len = sizeof(msg.u.surface_create);
-	msg.u.surface_create.surface_id = FB_SURFACE_ID;
-	msg.u.surface_create.width = w;
-	msg.u.surface_create.height = h;
-	msg.u.surface_create.format = BUS_FMT_XRGB8888;
-	if (send_msg(fd, &msg, seq) != 0)
-		return (-1);
+/* The surface changed: the host reads w x h from the window now. */
+static int
+fb_damage(int fd, uint64_t *seq, uint64_t w, uint64_t h, uint64_t px)
+{
+	struct bus_msg	msg;
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_DAMAGE;
@@ -275,10 +276,61 @@ fb_draw(int fd, uint64_t *seq, uint64_t w, uint64_t h)
 	msg.u.surface_damage.w = w;
 	msg.u.surface_damage.h = h;
 	msg.u.surface_damage.buf_len = px;
-	if (send_msg(fd, &msg, seq) != 0)
-		return (-1);
+	return (send_msg(fd, &msg, seq));
+}
 
+/* The first frame: paint, announce the surface, and its damage. */
+static int
+fb_draw(int fd, uint64_t *seq, uint64_t w, uint64_t h)
+{
+	struct bus_msg	msg;
+	uint64_t	px;
+
+	if (fb_paint(w, h, &px) != 0)
+		return (-1);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
+	msg.hdr.len = sizeof(msg.u.surface_create);
+	msg.u.surface_create.surface_id = FB_SURFACE_ID;
+	msg.u.surface_create.width = w;
+	msg.u.surface_create.height = h;
+	msg.u.surface_create.format = BUS_FMT_XRGB8888;
+	if (send_msg(fd, &msg, seq) != 0 || fb_damage(fd, seq, w, h, px) != 0)
+		return (-1);
+	fb_w = w;
+	fb_h = h;
 	say("guest-std drew a surface\n");
+	return (0);
+}
+
+/*
+ * The host moved the window into a tile of another size: repaint at
+ * that size, tell the host the surface is that size now, and where
+ * the new pixels are.  A size the window cannot hold is ignored, and
+ * the host keeps the surface it has.
+ */
+static int
+fb_resize(int fd, uint64_t *seq, uint64_t w, uint64_t h)
+{
+	struct bus_msg	msg;
+	char		line[64];
+	uint64_t	px;
+
+	if (fb_paint(w, h, &px) != 0)
+		return (-1);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_RESIZE;
+	msg.hdr.len = sizeof(msg.u.surface_resize);
+	msg.u.surface_resize.surface_id = FB_SURFACE_ID;
+	msg.u.surface_resize.width = w;
+	msg.u.surface_resize.height = h;
+	if (send_msg(fd, &msg, seq) != 0 || fb_damage(fd, seq, w, h, px) != 0)
+		return (-1);
+	fb_w = w;
+	fb_h = h;
+	(void)snprintf(line, sizeof(line), "guest-std resized to %llux%llu\n",
+	    (unsigned long long)w, (unsigned long long)h);
+	say(line);
 	return (0);
 }
 
@@ -332,16 +384,30 @@ serve(int fd)
 			break;
 		case BUS_MSG_OUTPUT_SIZE:
 			/*
-			 * The first size we are given is the one we
-			 * draw at.  Later ones are resizes, which are
-			 * not handled; drawing again on every one
-			 * would repaint over a host that has moved on.
+			 * The first size we are given is the one the
+			 * first frame is drawn at; the tile the host then
+			 * puts the window in arrives as a configure.
 			 */
 			if (drawn)
 				break;
 			if (fb_draw(fd, &seq, msg.u.output_size.width,
 			    msg.u.output_size.height) == 0)
 				drawn = 1;
+			break;
+		case BUS_MSG_SURFACE_CONFIGURE:
+			/*
+			 * Our surface, in a tile of another size: follow
+			 * it.  The same size again — a focus change, a
+			 * state — is nothing to repaint.
+			 */
+			if (!drawn ||
+			    msg.u.surface_configure.surface_id != FB_SURFACE_ID)
+				break;
+			if (msg.u.surface_configure.width == fb_w &&
+			    msg.u.surface_configure.height == fb_h)
+				break;
+			(void)fb_resize(fd, &seq, msg.u.surface_configure.width,
+			    msg.u.surface_configure.height);
 			break;
 		case BUS_MSG_SHUTDOWN:
 			say("guest-std shutdown\n");

@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Leg 1 (driver none) makes 8 asserts, leg 2 (privsep) 12.
-PLAN=20
+# Leg 1 (driver none) makes 12 asserts, leg 2 (privsep) 16.
+PLAN=28
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -46,6 +46,11 @@ SHOTS="$ROOT/regress/screenshots"
 VM_FB_COLOUR=c08040
 VM_OUT_W=1280
 VM_OUT_H=720
+# The tile one window gets: the output inside the focus border.
+VM_BORDER=4
+VM_TILE_W=$((VM_OUT_W - 2 * VM_BORDER))
+VM_TILE_H=$((VM_OUT_H - 2 * VM_BORDER))
+WTYPE="$(command -v wtype 2>/dev/null || true)"
 
 echo "=== VM session tests ==="
 
@@ -104,13 +109,21 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
+# The VM owns workspace 2, not the one focused at startup: its window
+# must land there, unhinted.  A fat focus border in a color the guest
+# never paints, so the capture can tell the border from the window on
+# every side.
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
+modkey			= Mod4
+border_width		= $VM_BORDER
+color_focus		= rgb:ff/00/00
 wayland_output_width	= $VM_OUT_W
 wayland_output_height	= $VM_OUT_H
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_cpu_max[vm1]	= 150
+workspace_session[2]	= vm1
 EOF
 
 # The guest draws, the compositor maps what it drew, and the pixels
@@ -124,7 +137,11 @@ vm_pixels() {
 		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 		fail "guest never drew ($1)"
 		fail "compositor mapped the guest surface ($1): not reached"
+		fail "the guest surface is on the VM's workspace ($1): not reached"
+		fail "the guest surface stays off screen ($1): not reached"
+		fail "the guest followed its tile ($1): not reached"
 		fail "the guest's pixels are on screen ($1): not reached"
+		fail "the focus border shows on all four sides ($1): not reached"
 		return
 	fi
 	if wait_log 'session vm1: surface 1 created' "$LOG" 100; then
@@ -132,28 +149,83 @@ vm_pixels() {
 	else
 		grep 'session vm1' "$LOG" | tail -4 | sed 's/^/    /'
 		fail "compositor did not map the guest surface ($1)"
+		fail "the guest surface is on the VM's workspace ($1): not reached"
+		fail "the guest surface stays off screen ($1): not reached"
+		fail "the guest followed its tile ($1): not reached"
 		fail "the guest's pixels are on screen ($1): not reached"
+		fail "the focus border shows on all four sides ($1): not reached"
 		return
 	fi
-	if [ -z "$GRIM" ] || [ ! -x "$PPM_REGION" ]; then
-		skip_note "grim/ppm_region missing; pixels not asserted ($1)" 1
+	# Unhinted, the surface lands on the workspace the config bound to
+	# the VM, not on the host's workspace that was focused.
+	if grep -q 'session vm1: surface 1 created .* on ws 2$' "$LOG"; then
+		pass "the guest surface is on the VM's workspace ($1)"
+	else
+		grep 'surface 1 created' "$LOG" | sed 's/^/    /'
+		fail "the guest surface landed on the wrong workspace ($1)"
+	fi
+	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ]; then
+		skip_note "grim/wtype/ppm_region missing; the hidden surface, tile, pixels and border not asserted ($1)" 4
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
-	# One window and no bar, so the surface fills the output.  Inset
-	# past the focus border and require the guest's color nearly
-	# everywhere.  Retried: damage lands on the next frame, and a
-	# capture can arrive a frame early.
+	# Workspace 1, the host's, is still on screen and the VM's window
+	# is not: none of the guest's color anywhere in a capture taken
+	# now.  Two frames' grace for the surface to have been drawn at
+	# all, then the capture must stay clean.
+	sleep 1
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$GRIM" -t ppm "$WORKDIR/shot1.ppm" 2>>"$LOG" || true
+	# ppm_region answers 1 when the color's share is outside the
+	# band: below one percent here.  0 is the guest on screen; 2 is
+	# no capture at all.  Both fail.
+	"$PPM_REGION" -c "$VM_FB_COLOUR" "$WORKDIR/shot1.ppm" \
+	    0 0 $VM_OUT_W $VM_OUT_H 1 100 > "$WORKDIR/shot1.txt" 2>&1
+	if [ $? -eq 1 ]; then
+		pass "the guest surface stays off screen while its workspace is ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/shot1.txt" 2>/dev/null
+		fail "the guest surface was drawn over the host's workspace ($1)"
+	fi
+	# Switch to the VM's workspace: the compositor lays the window out
+	# in its tile, one window inside the focus border, and the guest
+	# must repaint at that size and say so.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	if wait_log "guest-std resized to $VM_TILE_W""x$VM_TILE_H" "$SERIAL" 300; then
+		pass "the guest followed its tile ($1)"
+	else
+		grep 'guest-std' "$SERIAL" | tail -3 | sed 's/^/    /'
+		fail "the guest did not repaint at the tile's size ($1)"
+	fi
+	# Inside the border, the guest's color nearly everywhere; on all
+	# four edges, the focus border's color and nothing of the guest's.
+	# Retried: damage lands on the next frame, and a capture can
+	# arrive a frame early.
 	_ok=0
+	_border=0
 	_i=0
 	while [ $_i -lt 30 ]; do
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$GRIM" -t ppm "$WORKDIR/shot.ppm" 2>>"$LOG" || true
 		if "$PPM_REGION" -c "$VM_FB_COLOUR" "$WORKDIR/shot.ppm" \
-		    10 10 $((VM_OUT_W - 10)) $((VM_OUT_H - 10)) 95 \
-		    > "$WORKDIR/shot.txt" 2>&1; then
+		    $((VM_BORDER + 2)) $((VM_BORDER + 2)) \
+		    $((VM_OUT_W - VM_BORDER - 2)) $((VM_OUT_H - VM_BORDER - 2)) \
+		    95 > "$WORKDIR/shot.txt" 2>&1; then
 			_ok=1
-			break
+			if "$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" \
+			    0 0 $VM_OUT_W $VM_BORDER 95 >> "$WORKDIR/shot.txt" 2>&1 && \
+			    "$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" \
+			    0 $((VM_OUT_H - VM_BORDER)) $VM_OUT_W $VM_OUT_H 95 \
+			    >> "$WORKDIR/shot.txt" 2>&1 && \
+			    "$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" \
+			    0 0 $VM_BORDER $VM_OUT_H 95 >> "$WORKDIR/shot.txt" 2>&1 && \
+			    "$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" \
+			    $((VM_OUT_W - VM_BORDER)) 0 $VM_OUT_W $VM_OUT_H 95 \
+			    >> "$WORKDIR/shot.txt" 2>&1; then
+				_border=1
+				break
+			fi
 		fi
 		_i=$((_i + 1))
 		sleep 1
@@ -166,6 +238,12 @@ vm_pixels() {
 	else
 		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
 		fail "the guest's pixels did not reach the screen ($1)"
+	fi
+	if [ "$_border" -eq 1 ]; then
+		pass "the focus border shows on all four sides ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+		fail "the focus border is missing on a side ($1)"
 	fi
 }
 
@@ -235,7 +313,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root" 12
+	skip_note "no passwordless sudo; privsep leg needs root" 16
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"

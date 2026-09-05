@@ -124,6 +124,8 @@ bus_pbuf_create(void *data, uint32_t width, uint32_t height, uint32_t format,
 
 /* --- bus session state --------------------------------------------------- */
 
+static struct swm_workspace *ws_owned_by(struct swm_screen *,
+		    struct bus_session *);
 static bool	ws_accepts_session(struct swm_workspace *,
 		    struct bus_session *);
 
@@ -448,11 +450,18 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 	/*
-	 * Spawn workspace hint: scrotwmd resolved the activation token
-	 * that traveled with the SPAWN into a workspace index.  The
-	 * hint is container-controlled input — a surface may only land
-	 * on a workspace its own session owns or on an unassigned one,
-	 * never inside another session's workspaces.
+	 * Where the surface lands.  A spawn's workspace hint first:
+	 * scrotwmd resolved the activation token that traveled with the
+	 * SPAWN into a workspace index, container-controlled input, so
+	 * a surface may only land on a workspace its own session owns or
+	 * on an unassigned one, never inside another session's.  Without
+	 * a hint, a session the config bound to workspaces lands on its
+	 * own — the focused one if it is the session's, else its first —
+	 * never on whichever unassigned workspace happens to be focused:
+	 * a VM's window belongs on the VM's workspace, not on the host's
+	 * because the host's was up when the guest drew.  Only a session
+	 * with no workspace of its own falls through to the focused one,
+	 * then to any that accepts it.
 	 */
 	ws = NULL;
 	{
@@ -472,6 +481,8 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 				    "(foreign workspace)", bs->name,
 				    (int)hint);
 		}
+		if (ws == NULL)
+			ws = ws_owned_by(s, bs);
 		if (ws == NULL) {
 			pr = (s->r_focus != NULL) ? s->r_focus : s->r;
 			if (pr != NULL && ws_accepts_session(pr->ws, bs))
@@ -650,11 +661,20 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		bus_surface_insert(s, ws, ww);
 		bs->surface_count++;
 		border_create(ww);
+		/*
+		 * A workspace on no region is not on screen.  do_stack()
+		 * lays out only the workspaces regions show, so a surface
+		 * left enabled here would be drawn over whatever workspace
+		 * is current until its own has been shown and left.  Hide
+		 * it, as a window moved to an unseen workspace is hidden.
+		 */
+		if (ws->r == NULL)
+			wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
 
-		warnx("session %s: surface %llu created (%ux%u)",
+		warnx("session %s: surface %llu created (%ux%u) on ws %d",
 		    bs->name,
 		    (unsigned long long)ww->bus_surface_id,
-		    ww->bus_fb_w, ww->bus_fb_h);
+		    ww->bus_fb_w, ww->bus_fb_h, ws->idx + 1);
 
 		do_stack();
 		send_surface_configure(bs, ww);
@@ -1434,6 +1454,38 @@ ws_accepts_session(struct swm_workspace *ws, struct bus_session *bs)
 	if (ws->session == NULL)
 		return (true);
 	return (bus_session_for_name(ws->session->name) == bs);
+}
+
+/* The workspace the config bound to this session. */
+static bool
+ws_owned_by_session(struct swm_workspace *ws, struct bus_session *bs)
+{
+	return (ws != NULL && ws->session != NULL &&
+	    bus_session_for_name(ws->session->name) == bs);
+}
+
+/*
+ * The session's own workspace, when the config gave it one: the
+ * focused one if it is the session's, else the first that is.  NULL
+ * for a session bound to none.
+ */
+static struct swm_workspace *
+ws_owned_by(struct swm_screen *s, struct bus_session *bs)
+{
+	extern int		 workspace_limit;
+	struct swm_region	*pr;
+	struct swm_workspace	*cand;
+	int			 wi;
+
+	pr = (s->r_focus != NULL) ? s->r_focus : s->r;
+	if (pr != NULL && ws_owned_by_session(pr->ws, bs))
+		return (pr->ws);
+	for (wi = 0; wi < workspace_limit; wi++) {
+		cand = get_workspace(s, wi);
+		if (ws_owned_by_session(cand, bs))
+			return (cand);
+	}
+	return (NULL);
 }
 
 /*
