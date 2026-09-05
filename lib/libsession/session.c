@@ -599,6 +599,13 @@ static const int seccomp_app[] = {
 	/* File I/O. */
 	SYS_read, SYS_write, SYS_readv, SYS_writev,
 	SYS_pread64, SYS_pwrite64, SYS_lseek, SYS_sendfile,
+	/*
+	 * Vectored positional I/O: what the VMM's disk does (vmm/
+	 * virtio_blk.c, preadv/pwritev per request) and what any
+	 * program may do; the app filter refused it with EPERM until
+	 * a privsep VM's first disk request found it missing.
+	 */
+	SYS_preadv, SYS_pwritev, SYS_preadv2, SYS_pwritev2,
 
 	/* File operations. */
 	SYS_openat, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx,
