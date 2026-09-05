@@ -29,7 +29,7 @@
  * bytes shows — every kernel the VMM loads is longer than that.
  */
 
-#include "vmm/sha256.h"
+#include "lib/libdigest/sha256.h"
 
 #include <err.h>
 #include <stdio.h>

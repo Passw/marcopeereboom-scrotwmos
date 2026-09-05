@@ -50,7 +50,7 @@
  */
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
-#include "vmm/sha256.h"
+#include "lib/libdigest/sha256.h"
 
 static void
 wr8(uint8_t *p, uint64_t off, uint8_t v) { p[off] = v; }

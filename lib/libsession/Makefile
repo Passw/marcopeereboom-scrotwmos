@@ -30,6 +30,8 @@ B = $(BUILDDIR)/lib/libsession
 
 SRCS = session.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+# The digest, shared with the VMM as source (lib/libdigest).
+OBJS += $(B)/sha256.o
 LIB = $(B)/libsession.a
 
 all: $(LIB)
@@ -38,6 +40,9 @@ $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
+
+$(B)/sha256.o: ../libdigest/sha256.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<

@@ -47,7 +47,7 @@
 #include "vmm/vmm.h"
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
-#include "vmm/sha256.h"
+#include "lib/libdigest/sha256.h"
 
 #include <sys/mman.h>
 

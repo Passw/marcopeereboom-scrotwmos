@@ -30,12 +30,15 @@ B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
 
-SRCS = main.c kvm.c acpi.c sha256.c virtqueue.c virtio_console.c virtio_blk.c
+SRCS = main.c kvm.c acpi.c virtqueue.c virtio_console.c virtio_blk.c
 ifeq ($(ARCH),x86_64)
 SRCS += arch_x86_64.c
 endif
 
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+# The digest lives in lib/libdigest and is compiled from there: the
+# VMM links no library, so the source is shared, not an archive.
+OBJS += $(B)/sha256.o
 PROG = $(B)/swm-vmm
 
 ifeq ($(ARCH),x86_64)
@@ -47,6 +50,9 @@ endif
 
 $(PROG): $(OBJS) | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS)
+
+$(B)/sha256.o: ../lib/libdigest/sha256.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/%.o: %.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<

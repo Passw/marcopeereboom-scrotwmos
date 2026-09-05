@@ -14,7 +14,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#include "vmm/sha256.h"
+#include "lib/libdigest/sha256.h"
 
 #include <string.h>
 

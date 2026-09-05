@@ -15,14 +15,16 @@
  */
 
 /*
- * SHA-256 (FIPS 180-4) over one buffer: the VMM's check of the blob
- * it maps against the signed index, and its record of what it
- * booted.  In-process rather than sha256sum(1): the verifier's fork
- * is the VMM's one exec today and is to go when verification moves
- * in-process.
- * Small because it hashes two buffers it already holds, each bounded
- * by the guest's RAM, far below the 2^61 bytes the length field
- * allows.
+ * SHA-256 (FIPS 180-4) over one buffer.  One implementation, two
+ * readers, compiled from this source into each: the monitor hashes
+ * the kernel and initramfs it opens for a VM and records them; the
+ * VMM hashes the bytes it maps and holds them against the monitor's
+ * digest, or the signed index's for the blob.  In-process rather
+ * than sha256sum(1): the verifier's fork is the VMM's one exec today
+ * and is to go when verification moves in-process
+ * (doc/open-questions.html).  Small because
+ * it hashes buffers bounded by a guest's RAM, far below the 2^61
+ * bytes the length field allows.
  */
 
 #ifndef _SHA256_H_
