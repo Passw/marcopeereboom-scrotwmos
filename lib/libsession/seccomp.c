@@ -1,0 +1,186 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include "lib/libsession/seccomp.h"
+
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/syscall.h>
+
+#include <errno.h>
+
+#include <stddef.h>
+#include <unistd.h>
+
+/* Guards for older kernel headers. */
+#ifndef SECCOMP_RET_KILL_PROCESS
+#define SECCOMP_RET_KILL_PROCESS	0x80000000U
+#endif
+#ifndef SECCOMP_SET_MODE_FILTER
+#define SECCOMP_SET_MODE_FILTER		1
+#endif
+#ifndef SECCOMP_FILTER_FLAG_TSYNC
+#define SECCOMP_FILTER_FLAG_TSYNC	(1UL << 0)
+#endif
+
+/*
+ * Where the filter reads: the syscall number, the arch, and the six
+ * arguments, each 64 bits that BPF loads as two 32-bit words.  Both
+ * targets are little-endian, so the low word comes first.
+ */
+#define DATA_NR		offsetof(struct seccomp_data, nr)
+#define DATA_ARCH	offsetof(struct seccomp_data, arch)
+#define DATA_ARGS	offsetof(struct seccomp_data, args)
+#define ARG_LO(i)	(DATA_ARGS + 8 * (i))
+#define ARG_HI(i)	(DATA_ARGS + 8 * (i) + 4)
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "seccomp: the argument words assume little-endian"
+#endif
+
+/* Compile-time arch selection for the BPF arch check. */
+#if defined(__x86_64__)
+#define SECCOMP_AUDIT_ARCH	AUDIT_ARCH_X86_64
+#define SECCOMP_X32_CHECK	1	/* reject x32 ABI via bit 30 */
+#elif defined(__aarch64__)
+#define SECCOMP_AUDIT_ARCH	AUDIT_ARCH_AARCH64
+#define SECCOMP_X32_CHECK	0	/* no x32 ABI on aarch64 */
+#else
+#error "seccomp: unsupported architecture"
+#endif
+
+/* x32 ABI syscall bit (x86_64 only). */
+#define X32_SYSCALL_BIT		0x40000000
+
+/*
+ * The program's size: the preamble (arch check, load nr, the x32
+ * guard on x86_64), then one clause per rule — a reload of nr when
+ * the clause before read an argument, the compare, and an allow; an
+ * argument clause compares the number, the argument's high word and
+ * its low word — then the deny.  Well under BPF_MAXINSNS.
+ */
+#define PREAMBLE_MAX	6
+#define CLAUSE_MAX	8
+#define PROG_MAX	(PREAMBLE_MAX + SECCOMP_MAX_RULES * CLAUSE_MAX + 1)
+
+#define STMT(code, k)		((struct sock_filter)BPF_STMT((code), (k)))
+#define JUMP(code, k, jt, jf)	\
+	((struct sock_filter)BPF_JUMP((code), (k), (jt), (jf)))
+#define LD_W(off)		STMT(BPF_LD | BPF_W | BPF_ABS, (off))
+#define JEQ(k, jt, jf)		JUMP(BPF_JMP | BPF_JEQ | BPF_K, (k), (jt), (jf))
+#define RET(k)			STMT(BPF_RET | BPF_K, (k))
+
+/*
+ * Install an allowlist.  Every clause allows when its rule matches
+ * and falls through when it does not, and no jump reaches past its
+ * own clause, so the program grows with the list without a jump
+ * ever exceeding what BPF's byte offsets hold.  Everything else gets
+ * deny; a wrong arch or the x32 ABI is killed outright.
+ */
+int
+seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
+    uint32_t deny)
+{
+	long			rv;
+	struct sock_filter	filter[PROG_MAX];
+	struct sock_fprog	prog;
+	int			i, off, acc_nr;
+
+	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
+		return (-1);
+	for (i = 0; i < nrules; i++)
+		if (rules[i].arg < SECCOMP_ARG_ANY || rules[i].arg > 5)
+			return (-1);
+
+	off = 0;
+	filter[off++] = LD_W(DATA_ARCH);
+	filter[off++] = JEQ(SECCOMP_AUDIT_ARCH, 1, 0);
+	filter[off++] = RET(SECCOMP_RET_KILL_PROCESS);
+	filter[off++] = LD_W(DATA_NR);
+#if SECCOMP_X32_CHECK
+	filter[off++] = JUMP(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1);
+	filter[off++] = RET(SECCOMP_RET_KILL_PROCESS);
+#endif
+
+	acc_nr = 1;
+	for (i = 0; i < nrules; i++) {
+		const struct seccomp_rule	*r = &rules[i];
+
+		if (!acc_nr) {
+			filter[off++] = LD_W(DATA_NR);
+			acc_nr = 1;
+		}
+		if (r->arg == SECCOMP_ARG_ANY) {
+			filter[off++] = JEQ((uint32_t)r->nr, 0, 1);
+			filter[off++] = RET(SECCOMP_RET_ALLOW);
+			continue;
+		}
+		/*
+		 * The number, then the argument in two words; a mismatch
+		 * at any step skips the rest of the clause.  An argument
+		 * read leaves the accumulator without the number.
+		 */
+		filter[off++] = JEQ((uint32_t)r->nr, 0, 5);
+		filter[off++] = LD_W(ARG_HI(r->arg));
+		filter[off++] = JEQ((uint32_t)(r->value >> 32), 0, 3);
+		filter[off++] = LD_W(ARG_LO(r->arg));
+		filter[off++] = JEQ((uint32_t)r->value, 0, 1);
+		filter[off++] = RET(SECCOMP_RET_ALLOW);
+		acc_nr = 0;
+	}
+	filter[off++] = RET(deny);
+
+	prog.len = (unsigned short)off;
+	prog.filter = filter;
+	/*
+	 * seccomp(2) with TSYNC, not prctl: a filter attaches to the
+	 * calling thread alone, and the VMM installs its own with the
+	 * console's io thread already running — the thread that reads
+	 * the peer.  TSYNC gives every thread of the process the filter
+	 * and no_new_privs; a thread that cannot take it is returned as
+	 * its tid, so anything but zero is a failure.
+	 */
+	rv = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
+	    SECCOMP_FILTER_FLAG_TSYNC, &prog);
+	if (rv != 0) {
+		/*
+		 * A positive return is the tid TSYNC could not sync;
+		 * syscall(2) sets errno only on -1, so set one the
+		 * caller's warn() can print instead of a stale value.
+		 */
+		if (rv > 0)
+			errno = EAGAIN;
+		return (-1);
+	}
+	return (0);
+}
+
+/* A plain list of syscall numbers: every rule matches any argument. */
+int
+seccomp_install(const int *allowlist, int nrules, uint32_t deny)
+{
+	struct seccomp_rule	rules[SECCOMP_MAX_RULES];
+	int			i;
+
+	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
+		return (-1);
+	for (i = 0; i < nrules; i++) {
+		rules[i].nr = allowlist[i];
+		rules[i].arg = SECCOMP_ARG_ANY;
+		rules[i].value = 0;
+	}
+	return (seccomp_install_rules(rules, nrules, deny));
+}

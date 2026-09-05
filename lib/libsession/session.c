@@ -31,11 +31,10 @@
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
-#include <linux/audit.h>
 #include <linux/capability.h>
-#include <linux/filter.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
+#include "lib/libsession/seccomp.h"
 #include <net/if.h>
 #include <sched.h>
 #include <sys/ioctl.h>
@@ -552,49 +551,11 @@ drop_caps(void)
  * SECCOMP_RET_ERRNO(EPERM) because browsers probe for syscalls
  * (clone3, io_uring_setup, etc.) and expect graceful failure.
  *
- * Every filter opens with an architecture check: the compile-time
- * SECCOMP_AUDIT_ARCH must match, otherwise the process is killed.
- * On x86_64, a second check rejects x32 ABI syscall numbers.
+ * The lists live here; the program that installs one is
+ * lib/libsession/seccomp.c, shared with the VMM, and opens every
+ * filter with an architecture check that kills on a mismatch and, on
+ * x86_64, a rejection of x32 ABI syscall numbers.
  */
-
-/* Guard for older kernel headers. */
-#ifndef SECCOMP_RET_KILL_PROCESS
-#define SECCOMP_RET_KILL_PROCESS	0x80000000U
-#endif
-#ifndef SECCOMP_MODE_FILTER
-#define SECCOMP_MODE_FILTER		2
-#endif
-
-/* Stable ABI offsets into struct seccomp_data. */
-#define SECCOMP_DATA_NR		0
-#define SECCOMP_DATA_ARCH	4
-
-/* Compile-time arch selection for the BPF arch check. */
-#if defined(__x86_64__)
-#define SECCOMP_AUDIT_ARCH	AUDIT_ARCH_X86_64
-#define SECCOMP_X32_CHECK	1	/* reject x32 ABI via bit 30 */
-#elif defined(__aarch64__)
-#define SECCOMP_AUDIT_ARCH	AUDIT_ARCH_AARCH64
-#define SECCOMP_X32_CHECK	0	/* no x32 ABI on aarch64 */
-#else
-#error "seccomp: unsupported architecture"
-#endif
-
-/* x32 ABI syscall bit (x86_64 only). */
-#define X32_SYSCALL_BIT		0x40000000
-
-/* Maximum allowed rules in a filter.  Sized for the app allowlist. */
-#define SECCOMP_MAX_RULES	192
-#if SECCOMP_MAX_RULES > 255
-#error "SECCOMP_MAX_RULES exceeds BPF uint8_t jump offset limit"
-#endif
-
-/*
- * BPF filter overhead: preamble (arch check, load NR, optional x32
- * guard) plus epilogue (deny, allow).  Worst case is x86_64 with
- * the x32 check: 4 preamble + 2 x32 + 2 epilogue = 8.
- */
-#define SECCOMP_FILTER_OVERHEAD	8
 
 /*
  * Relay/reaper allowlist: waitpid + signal forwarding loop.
@@ -829,70 +790,6 @@ _Static_assert(sizeof(seccomp_relay) / sizeof(seccomp_relay[0])
     <= SECCOMP_MAX_RULES, "seccomp_relay exceeds SECCOMP_MAX_RULES");
 _Static_assert(sizeof(seccomp_app) / sizeof(seccomp_app[0])
     <= SECCOMP_MAX_RULES, "seccomp_app exceeds SECCOMP_MAX_RULES");
-
-/*
- * Install a seccomp-BPF allowlist filter.
- *
- * Build a BPF program that:
- *   1. Checks arch matches the compile-time target (kills on mismatch)
- *   2. On x86_64: rejects x32 ABI syscalls (bit 30 set)
- *   3. Allows each syscall in the list
- *   4. Returns deny_action for anything else
- *
- * Requires NO_NEW_PRIVS (set in drop_caps_phase1).
- */
-static int
-seccomp_install(const int *allowlist, int nrules, uint32_t deny_action)
-{
-	struct sock_filter	filter[SECCOMP_MAX_RULES + SECCOMP_FILTER_OVERHEAD];
-	struct sock_fprog	prog;
-	int			i, off;
-
-	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
-		return (-1);
-
-	/* Check architecture — reject wrong ABI. */
-	filter[0] = (struct sock_filter)
-	    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, SECCOMP_DATA_ARCH);
-	filter[1] = (struct sock_filter)
-	    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_AUDIT_ARCH, 1, 0);
-	filter[2] = (struct sock_filter)
-	    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
-
-	filter[3] = (struct sock_filter)
-	    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, SECCOMP_DATA_NR);
-
-	off = 4;
-
-#if SECCOMP_X32_CHECK
-	/* Reject x32 ABI (syscall numbers with bit 30 set). */
-	filter[off] = (struct sock_filter)
-	    BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1);
-	filter[off + 1] = (struct sock_filter)
-	    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
-	off += 2;
-#endif
-
-	for (i = 0; i < nrules; i++) {
-		filter[off + i] = (struct sock_filter)
-		    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
-		    (uint32_t)allowlist[i], nrules - i, 0);
-	}
-
-	filter[off + nrules] = (struct sock_filter)
-	    BPF_STMT(BPF_RET | BPF_K, deny_action);
-
-	filter[off + nrules + 1] = (struct sock_filter)
-	    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-
-	prog.len = (unsigned short)(off + nrules + 2);
-	prog.filter = filter;
-
-	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0)
-		return (-1);
-
-	return (0);
-}
 
 /*
  * Validate mount entries in a session config.

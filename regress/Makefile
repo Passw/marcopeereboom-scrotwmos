@@ -49,10 +49,11 @@ E2E_TESTS = $(B)/test_e2e
 # The VMM's and the agent's pieces that need no KVM: the virtio-mmio
 # device models (console, block) driven like the Linux driver, the
 # ACPI tables read back like a kernel, the digest against the FIPS
-# examples, the pixel-window hand-off, and the guest's cmdline, count
-# and module-list parsers.  They run on every arch, including the
+# examples, the seccomp builder against a real filter, the
+# pixel-window hand-off, and the guest's cmdline, count and
+# module-list parsers.  They run on every arch, including the
 # ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_sha256 $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -133,6 +134,9 @@ $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acp
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
+
+$(B)/test_seccomp: test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seccomp.c ../lib/libsession/seccomp.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -302,6 +306,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running digest tests ==="
 	@$(B)/test_sha256
+	@echo ""
+	@echo "=== Running seccomp builder tests ==="
+	@$(B)/test_seccomp
 	@echo ""
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline

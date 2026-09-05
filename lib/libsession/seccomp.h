@@ -1,0 +1,55 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Seccomp-BPF allowlists, built and installed here for every process
+ * that gets one: a session's relay and reaper, the app, and the VMM,
+ * which compiles this file into itself since it links nothing.  A
+ * rule allows one syscall, either whatever its arguments, or only
+ * when one argument equals a value — the shape ioctl needs, where
+ * the request is the whole story.  Everything not allowed gets the
+ * deny action.  Requires NO_NEW_PRIVS, set by the caller.
+ */
+
+#ifndef _SESSION_SECCOMP_H_
+#define _SESSION_SECCOMP_H_
+
+#include <stdint.h>
+
+/*
+ * The most rules a filter takes.  The program is bounded by it; the
+ * jumps inside never reach past their own clause, so the bound is
+ * ours to choose, not BPF's.
+ */
+#define SECCOMP_MAX_RULES	224
+
+/* A rule: the syscall, and which argument must equal which value. */
+#define SECCOMP_ARG_ANY		(-1)
+struct seccomp_rule {
+	int		nr;
+	int		arg;		/* 0..5, or SECCOMP_ARG_ANY */
+	uint64_t	value;
+};
+#define SECCOMP_ALLOW(n)		{ (n), SECCOMP_ARG_ANY, 0 }
+#define SECCOMP_ALLOW_ARG(n, a, v)	{ (n), (a), (v) }
+
+/* A plain allowlist of syscall numbers. */
+int	seccomp_install(const int *allowlist, int nrules, uint32_t deny);
+/* Rules, argument matches included. */
+int	seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
+	    uint32_t deny);
+
+#endif
