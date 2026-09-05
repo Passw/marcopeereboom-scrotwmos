@@ -1427,10 +1427,11 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 /* --- spawn routing ------------------------------------------------------- */
 
 /*
- * Default spawn target: the first configured bus session, regardless
- * of driver type.  When a session daemon exists, spawns on unassigned
- * workspaces go through it — the daemon is the Wayland server for
- * session apps.  Returns NULL if no session exists.
+ * Default spawn target: the first configured bus session whose daemon
+ * is a Wayland server for session apps — a container's or a none
+ * session's, never a VM's, whose guest runs nothing a spawn could
+ * reach.  Spawns on unassigned workspaces go through it.  Returns
+ * NULL if there is none.
  */
 struct bus_session *
 bus_session_default(void)
@@ -1438,7 +1439,8 @@ bus_session_default(void)
 	struct bus_session	*bs;
 
 	wl_list_for_each(bs, &bus_sessions, link)
-		return (bs);
+		if (bs->cfg.kind != SESSION_KIND_VM)
+			return (bs);
 	return (NULL);
 }
 
@@ -1502,6 +1504,18 @@ bus_session_for_name(const char *name)
 		if (strcmp(bs->name, name) == 0)
 			return (bs);
 	return (NULL);
+}
+
+int
+bus_session_is_vm(const struct bus_session *bs)
+{
+	return (bs->cfg.kind == SESSION_KIND_VM);
+}
+
+const char *
+bus_session_name(const struct bus_session *bs)
+{
+	return (bs->name);
 }
 
 int

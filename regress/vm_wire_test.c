@@ -34,6 +34,10 @@
  *                           and hashes as the launcher of a VM
  *                           session does; its record lands on stderr
  *                           and the VMM holds the bytes to it.
+ *   vm_wire_test -s -H      the same, holding after the handshake —
+ *                           "WIRE HOLDING", the VMM alive and served
+ *                           — until a newline on stdin lets it go:
+ *                           the harness inspects a running VMM.
  *
  * Exit 0 is the verdict.  The VMM inherits our stdout, so its serial
  * console lands in whatever log the harness gave us.
@@ -200,7 +204,7 @@ run_socket(const char *path)
  * SHUTDOWN over the bus, destroy (TERM, deadline, KILL), EOF.
  */
 static int
-run_session(int kill9, const char *kpath, const char *ipath)
+run_session(int kill9, int hold, const char *kpath, const char *ipath)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
@@ -230,6 +234,16 @@ run_session(int kill9, const char *kpath, const char *ipath)
 
 	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
 	speak(&conn);
+
+	if (hold) {
+		char	b;
+
+		/* The harness looks at the running VMM; a newline lets go. */
+		printf("WIRE HOLDING\n");
+		(void)fflush(stdout);
+		while (read(STDIN_FILENO, &b, 1) == 1 && b != '\n')
+			;
+	}
 
 	if (kill9) {
 		if (kill(pid, SIGKILL) != 0)
@@ -291,7 +305,7 @@ int
 main(int argc, char **argv)
 {
 	const char	*kpath = NULL, *ipath = NULL;
-	int		 ch, spawn = 0, kill9 = 0;
+	int		 ch, spawn = 0, kill9 = 0, hold = 0;
 
 	/*
 	 * The VMM can die between our handshake and our next send;
@@ -301,8 +315,11 @@ main(int argc, char **argv)
 	 */
 	(void)signal(SIGPIPE, SIG_IGN);
 
-	while ((ch = getopt(argc, argv, "I:K:ks")) != -1) {
+	while ((ch = getopt(argc, argv, "HI:K:ks")) != -1) {
 		switch (ch) {
+		case 'H':
+			hold = 1;
+			break;
 		case 'I':
 			ipath = optarg;
 			break;
@@ -317,7 +334,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-k] [-K kernel [-I initrd]]");
+			    "-s [-k | -H] [-K kernel [-I initrd]]");
 		}
 	}
 	argc -= optind;
@@ -325,8 +342,8 @@ main(int argc, char **argv)
 	if (ipath != NULL && kpath == NULL)
 		errx(1, "-I needs -K: an initramfs rides on a kernel");
 	if (spawn && argc == 0)
-		return (run_session(kill9, kpath, ipath));
-	if (!spawn && !kill9 && kpath == NULL && argc == 1)
+		return (run_session(kill9, hold, kpath, ipath));
+	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
-	errx(1, "usage: vm_wire_test <socket> | -s [-k] [-K kernel [-I initrd]]");
+	errx(1, "usage: vm_wire_test <socket> | -s [-k | -H] [-K kernel [-I initrd]]");
 }

@@ -65,9 +65,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and forty-two over swm-vmm; the qemu wire
+# Five artifact asserts and forty-six over swm-vmm; the qemu wire
 # leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((47 + (1 - VMM_OK) * 3))
+PLAN=$((51 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -220,7 +220,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 42
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 46
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -316,14 +316,6 @@ else
 	"$VMM" -d "$OUT" -t 400 > "$WORK/vmm-term.log" 2>&1 &
 	VPID=$!
 	wait_log 'guest-std hello' "$WORK/vmm-term.log" 300
-	# A guest is running: the VMM is under its own filter by now
-	# (seccomp mode 2), the way the container e2e reads the relay's.
-	if grep -q '^Seccomp:[[:space:]]*2$' "/proc/$VPID/status" 2>/dev/null; then
-		pass "swm-vmm serves its guest under its own seccomp filter"
-	else
-		grep '^Seccomp' "/proc/$VPID/status" 2>/dev/null | sed 's/^/    /'
-		fail "swm-vmm runs its guest with no seccomp filter"
-	fi
 	kill -TERM "$VPID" 2>/dev/null
 	# Bounded: a TERM that does not land is the regression this leg
 	# exists to catch — it must FAIL, not hang the harness on wait.
@@ -429,6 +421,24 @@ else
 	else
 		tail -2 "$WORK/vmm-K.log" | sed 's/^/    /'
 		fail "swm-vmm refused -K without -k for the wrong reason"
+	fi
+	if timeout 30 "$VMM" -k 8 -I "$_zero" -t 1 8< "$OUT/$BLOB" < /dev/null \
+	    > "$WORK/vmm-I.log" 2>&1; then
+		fail "swm-vmm accepted -I without -i"
+	elif grep -q '^swm-vmm: -I needs -i' "$WORK/vmm-I.log"; then
+		pass "swm-vmm refuses -I without -i"
+	else
+		tail -2 "$WORK/vmm-I.log" | sed 's/^/    /'
+		fail "swm-vmm refused -I without -i for the wrong reason"
+	fi
+	if timeout 30 "$VMM" -k 8 -K 0123abc -t 1 8< "$OUT/$BLOB" < /dev/null \
+	    > "$WORK/vmm-Kshort.log" 2>&1; then
+		fail "swm-vmm accepted a digest that is not 64 hex digits"
+	elif grep -q '^swm-vmm: -K: not a sha256 in 64 hex digits' "$WORK/vmm-Kshort.log"; then
+		pass "swm-vmm refuses a digest that is not 64 hex digits"
+	else
+		tail -2 "$WORK/vmm-Kshort.log" | sed 's/^/    /'
+		fail "swm-vmm refused the short digest for the wrong reason"
 	fi
 	timeout 30 "$VMM" -k 8 -K "$_zero" -t 5 8< "$OUT/$BLOB" < /dev/null \
 	    > "$WORK/vmm-Kbad.log" 2>&1
@@ -557,19 +567,23 @@ else
 	# triple-faults at its first instruction and the VMM says so with
 	# exit 3, not a clean 0 — the -t backstop would give 0, so a
 	# missed crash shows.
-	head -c 4096 /dev/zero > "$WORK/crash.img"
-	_put() {
-		printf "$2" | dd of="$WORK/crash.img" bs=1 seek="$1" \
+	_put() {	# _put <offset> <bytes>, into $_IMG
+		printf "$2" | dd of="$_IMG" bs=1 seek="$1" \
 		    conv=notrunc 2>/dev/null
 	}
-	_put 497 '\001'			# setup_sects 1
-	_put 500 '\300'			# syssize 192 paragraphs
-	_put 510 '\125\252'		# the boot flag
-	_put 514 'HdrS'
-	_put 518 '\014\002'		# protocol 2.12
-	_put 556 '\377\377\377\177'	# initrd_addr_max
-	_put 600 '\000\000\020'		# pref_address 1M
-	_put 608 '\000\000\200'		# init_size 8M
+	_skeleton() {	# _skeleton <image>: the header, payload zeros
+		_IMG="$1"
+		head -c 4096 /dev/zero > "$_IMG"
+		_put 497 '\001'			# setup_sects 1
+		_put 500 '\300'			# syssize 192 paragraphs
+		_put 510 '\125\252'		# the boot flag
+		_put 514 'HdrS'
+		_put 518 '\014\002'		# protocol 2.12
+		_put 556 '\377\377\377\177'	# initrd_addr_max
+		_put 600 '\000\000\020'		# pref_address 1M
+		_put 608 '\000\000\200'		# init_size 8M
+	}
+	_skeleton "$WORK/crash.img"
 	_put 1024 '\017\013'		# ud2
 	timeout 30 "$VMM" -k 8 -t 5 8< "$WORK/crash.img" < /dev/null \
 	    > "$WORK/vmm-crash.log" 2>&1
@@ -582,6 +596,37 @@ else
 		fail "a crashed guest was not reported as exit 3"
 	fi
 	rm -f "$WORK/crash.img"
+
+	# A kernel that asks to reboot: the same skeleton, its payload a
+	# write of the reset value to the reset register the FADT names.
+	# A reboot is its own end, exit 4 — neither the clean stop the -t
+	# backstop would give nor a crash — so the launcher can decide
+	# what a guest that reboots gets.  First it writes three bytes to
+	# COM1 — an escape, then "Q!" — and the VMM's stdout must carry
+	# the text and not the escape: a guest console cannot drive the
+	# operator's terminal.
+	_skeleton "$WORK/reboot.img"
+	# mov dx,0x3f8; mov al,0x1b; out; mov al,'Q'; out; mov al,'!'; out;
+	# mov dx,0x602; mov al,0xcf; out dx,al
+	_put 1024 '\146\272\370\003\260\033\356\260\121\356\260\041\356\146\272\002\006\260\317\356'
+	timeout 30 "$VMM" -k 8 -t 5 8< "$WORK/reboot.img" < /dev/null \
+	    > "$WORK/vmm-reboot.log" 2>&1
+	RC=$?
+	if [ "$RC" -eq 4 ] && grep -q 'guest asked to reboot' "$WORK/vmm-reboot.log"; then
+		pass "swm-vmm reports a guest that writes the reset register as exit 4, a reboot"
+	else
+		echo "    exit=$RC"
+		tail -3 "$WORK/vmm-reboot.log" | sed 's/^/    /'
+		fail "a rebooting guest was not reported as exit 4"
+	fi
+	if grep -q 'Q!' "$WORK/vmm-reboot.log" && \
+	    ! LC_ALL=C grep -q "$(printf '\033')" "$WORK/vmm-reboot.log"; then
+		pass "the guest's serial passes text and drops control bytes"
+	else
+		LC_ALL=C od -c "$WORK/vmm-reboot.log" | head -3 | sed 's/^/    /'
+		fail "the guest's serial passed an escape, or dropped the text"
+	fi
+	rm -f "$WORK/reboot.img"
 
 	# ── the host's own kernel ────────────────────────────────────────
 	#
@@ -760,8 +805,50 @@ else
 	fi
 
 	if [ ! -x "$WIRETEST" ]; then
-		skip_note "vm_wire_test not built (make check-kernel builds it)" 7
+		skip_note "vm_wire_test not built (make check-kernel builds it)" 8
 	else
+		# The filter on every thread of a VMM that has a bus.  The
+		# console's io thread exists before the install, so a filter
+		# that reached the vcpu thread alone would leave the thread
+		# that reads the peer outside it, and the group leader's
+		# status would still say 2.  vm_wire_test -H holds the VMM
+		# after the handshake until a newline on its stdin lets go.
+		mkfifo "$WORK/hold"
+		exec 4<> "$WORK/hold"
+		# Kept apart: WIRE lines and the guest serial on stdout, the
+		# VMM's own words (the census marker among them) on stderr,
+		# so the census guard below reads a stream no guest can write.
+		timeout 300 "$WIRETEST" -s -H < "$WORK/hold" \
+		    > "$WORK/vmm-hold.out" 2> "$WORK/vmm-hold.err" &
+		_hp=$!
+		if wait_log 'WIRE HOLDING' "$WORK/vmm-hold.out" 300; then
+			VPID=$(sed -n 's/^WIRE SESSION pid \([0-9][0-9]*\) bus fd.*$/\1/p' \
+			    "$WORK/vmm-hold.out" | head -1)
+			_threads=0
+			_filtered=0
+			for _t in /proc/"$VPID"/task/*/status; do
+				_threads=$((_threads + 1))
+				grep -q '^Seccomp:[[:space:]]*2$' "$_t" 2>/dev/null && \
+				    _filtered=$((_filtered + 1))
+			done
+			if [ -n "$VPID" ] && [ "$_threads" -ge 2 ] && \
+			    [ "$_filtered" -eq "$_threads" ] && \
+			    ! grep -q 'census build' "$WORK/vmm-hold.err"; then
+				pass "swm-vmm serves its guest under its own seccomp filter on all $_threads threads"
+			else
+				echo "    threads=$_threads filtered=$_filtered"
+				grep -h '^Seccomp' /proc/"$VPID"/task/*/status 2>/dev/null | \
+				    sed 's/^/    /'
+				fail "swm-vmm has a thread outside its seccomp filter"
+			fi
+		else
+			tail -5 "$WORK/vmm-hold.out" "$WORK/vmm-hold.err" | sed 's/^/    /'
+			fail "swm-vmm never reached the hold; the filter on its threads not asserted"
+		fi
+		echo >&4
+		wait "$_hp" 2>/dev/null
+		exec 4>&-
+
 		# The session: launched, spoken to, shut down, destroyed.
 		if timeout 300 "$WIRETEST" -s > "$WORK/vmm-wire.log" 2>&1; then
 			pass "swm-vmm session: launched through the none driver, handshake + PONG"

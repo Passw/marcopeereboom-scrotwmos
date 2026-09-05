@@ -205,8 +205,9 @@ main(void)
 
 	/* The numbers are the contract the launcher reads. */
 	CHECK(VMM_EXIT_CLEAN == 0 && VMM_EXIT_FAILURE == 1 &&
-	    VMM_EXIT_HOSTILE == 2 && VMM_EXIT_CRASH == 3,
-	    "the exit codes are 0, 1, 2 and 3, as the launcher reads them");
+	    VMM_EXIT_HOSTILE == 2 && VMM_EXIT_CRASH == 3 &&
+	    VMM_EXIT_REBOOT == 4,
+	    "the exit codes are 0, 1, 2, 3 and 4, as the launcher reads them");
 
 	CHECK(run_kicked(VMM_HALT_HOSTILE) == 2,
 	    "halt: hostile reaches a spinning guest, verdict 2");
@@ -223,6 +224,11 @@ main(void)
 	    "verdict 0");
 	CHECK(last_ms < KICK_DEADLINE_MS,
 	    "halt: the power-off kick lands promptly, not via watchdog");
+	(void)alarm(WATCHDOG_S);
+	CHECK(run_kicked(VMM_HALT_REBOOT) == 4,
+	    "halt: the guest's reboot reaches a spinning guest, verdict 4");
+	CHECK(last_ms < KICK_DEADLINE_MS,
+	    "halt: the reboot kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
 	CHECK(run_kicked(0) == 0 && vmm_stop == SIGALRM,
 	    "halt: the deadline signal reaches a spinning guest, verdict 0");
@@ -286,6 +292,25 @@ main(void)
 		CHECK(vmm_halt == VMM_HALT_HOSTILE,
 		    "verdict: a hostile halt is not lowered by a power-off "
 		    "or a hang-up after it");
+		/*
+		 * The worst reason stands, never the last: a reboot asked
+		 * as the peer hangs up is a reboot whichever came first,
+		 * and outranks a power-off; hostile outranks a reboot.
+		 */
+		vmm_halt = 0;
+		vm_halt(&vm4, VMM_HALT_PEER);
+		vm_halt(&vm4, VMM_HALT_REBOOT);
+		CHECK(vmm_halt == VMM_HALT_REBOOT,
+		    "halt: a reboot after a hang-up is the reason that stands");
+		vmm_halt = 0;
+		vm_halt(&vm4, VMM_HALT_REBOOT);
+		vm_halt(&vm4, VMM_HALT_PEER);
+		vm_halt(&vm4, VMM_HALT_GUEST);
+		CHECK(vmm_halt == VMM_HALT_REBOOT,
+		    "halt: a hang-up or a power-off after a reboot does not lower it");
+		vm_halt(&vm4, VMM_HALT_HOSTILE);
+		CHECK(vmm_halt == VMM_HALT_HOSTILE,
+		    "halt: hostile outranks a reboot");
 		CHECK(vm_run(&vm4) == 2,
 		    "verdict: and the run reports hostile");
 		CHECK(vm_verdict(VMM_EXIT_CLEAN) == 2 &&

@@ -66,23 +66,29 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 
 /*
  * A device model ends the guest from any thread: why, then a kick
- * that makes KVM_RUN return.
+ * that makes KVM_RUN return.  Numbered by severity: vm_halt keeps
+ * the worst reason recorded, never the last, so a guest that asks to
+ * reboot as its peer hangs up is a reboot whichever came first, and
+ * a guest that lied is hostile whatever it does after.
  */
 #define VMM_HALT_PEER		1	/* the bus peer hung up */
-#define VMM_HALT_HOSTILE	2	/* the guest lied to a device */
-#define VMM_HALT_GUEST		3	/* the guest powered off */
+#define VMM_HALT_GUEST		2	/* the guest powered off */
+#define VMM_HALT_REBOOT		3	/* the guest asked to reboot */
+#define VMM_HALT_HOSTILE	4	/* the guest lied to a device */
 extern int vmm_halt;
 
 /*
  * swm-vmm's exit codes, which vm_run() returns (or -1 for a failure
  * of the VMM itself): the peer gone, the guest powered off and a
- * signal are all clean; a hostile guest and a crashed guest are
- * told apart from a clean end and from each other.
+ * signal are all clean; a hostile guest, a crashed guest and a guest
+ * that asked to reboot are told apart from a clean end and from each
+ * other — what a rebooting guest gets is the launcher's decision.
  */
 #define VMM_EXIT_CLEAN		0
 #define VMM_EXIT_FAILURE	1
 #define VMM_EXIT_HOSTILE	2
 #define VMM_EXIT_CRASH		3	/* triple fault or emulation error */
+#define VMM_EXIT_REBOOT		4	/* the FADT's reset register written */
 
 void	vm_halt(struct vm *vm, int why);
 /* The code a run ends with: a hostile verdict outranks the given one. */
@@ -159,7 +165,6 @@ _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VMM_FB_BASE,
 int	vm_create(struct vm *vm, size_t ram_size);
 /* The shared pixel window; -1 if it could not be made. */
 int	vm_fb(struct vm *vm);
-void	vm_fb_release(struct vm *vm);
 /* Returns a VMM_EXIT_* code, or -1 when the VMM itself failed. */
 int	vm_run(struct vm *vm);
 

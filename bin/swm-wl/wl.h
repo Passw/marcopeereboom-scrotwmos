@@ -356,6 +356,9 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
 struct bus_session *bus_session_default(void);
 struct bus_session *bus_session_for_name(const char *name);
+/* What a session is, for the spawn path that must not enter a VM. */
+int	bus_session_is_vm(const struct bus_session *);
+const char *bus_session_name(const struct bus_session *);
 int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */

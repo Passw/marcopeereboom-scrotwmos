@@ -82,12 +82,15 @@ _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= 0x100000000ULL,
 #define FADT_DSDT	40
 #define FADT_BOOT_ARCH	109	/* IA-PC boot architecture, u16 */
 #define FADT_FLAGS	112
+#define FADT_RESET_REG	116	/* GAS: the reset register */
+#define FADT_RESET_VALUE 128
 #define FADT_MINOR	131
 #define FADT_XDSDT	140
 #define FADT_SLEEP_CTL	244	/* GAS: the sleep control register */
 #define FADT_SLEEP_STS	256	/* GAS: the sleep status register */
 #define BOOT_ARCH_NO_VGA	(1U << 2)
 #define BOOT_ARCH_NO_CMOS_RTC	(1U << 5)
+#define RESET_REG_SUP	(1U << 10)
 #define HW_REDUCED_ACPI	(1U << 20)
 
 /* Generic address structure (5.2.3.2): space, widths, address. */
@@ -217,17 +220,27 @@ gas_io(uint8_t *t, size_t off, uint16_t port)
 struct aml {
 	uint8_t	*p;
 	size_t	 n;
+	size_t	 cap;		/* p[0..cap) is writable */
+	int	 overflow;	/* a write would have passed cap */
 };
 
 static void
 put(struct aml *a, uint8_t b)
 {
+	if (a->n >= a->cap) {
+		a->overflow = 1;
+		return;
+	}
 	a->p[a->n++] = b;
 }
 
 static void
 put_bytes(struct aml *a, const void *b, size_t n)
 {
+	if (n > a->cap - a->n) {
+		a->overflow = 1;
+		return;
+	}
 	memcpy(a->p + a->n, b, n);
 	a->n += n;
 }
@@ -238,6 +251,10 @@ open_pkg(struct aml *a)
 {
 	size_t	at = a->n;
 
+	if (a->cap - a->n < 2) {
+		a->overflow = 1;
+		return (at);
+	}
 	a->n += 2;
 	return (at);
 }
@@ -246,8 +263,17 @@ open_pkg(struct aml *a)
 static void
 close_pkg(struct aml *a, size_t at)
 {
-	size_t	body = a->n - at - 2, total;
+	size_t	body, total;
 
+	/*
+	 * Past the buffer, open_pkg reserved nothing and the cursor is
+	 * no longer a length: patch nothing, and say so.
+	 */
+	if (a->overflow || a->n < at + 2) {
+		a->overflow = 1;
+		return;
+	}
+	body = a->n - at - 2;
 	if (body + 1 < 64) {
 		memmove(a->p + at + 1, a->p + at + 2, body);
 		a->p[at] = (uint8_t)(body + 1);
@@ -405,13 +431,15 @@ s5(struct aml *a)
 
 /* The DSDT body: \_S5_, then Scope(\_SB) { COM1, the devices }. */
 static size_t
-dsdt_body(uint8_t *p, unsigned devs)
+dsdt_body(uint8_t *p, size_t cap, unsigned devs)
 {
 	struct aml	a;
 	size_t		pkg;
 
 	a.p = p;
 	a.n = 0;
+	a.cap = cap;
+	a.overflow = 0;
 	s5(&a);
 	put(&a, AML_SCOPE);
 	pkg = open_pkg(&a);
@@ -425,6 +453,9 @@ dsdt_body(uint8_t *p, unsigned devs)
 		device(&a, 1, (uint32_t)VBLK_MMIO_BASE,
 		    (uint32_t)VBLK_MMIO_SIZE, VBLK_IRQ);
 	close_pkg(&a, pkg);
+	/* Past the buffer means the device set outgrew the block. */
+	if (a.overflow)
+		return (0);
 	return (a.n);
 }
 
@@ -440,21 +471,25 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs)
 
 	/* DSDT first: its length feeds nothing, but its address does. */
 	t = buf + OFF_DSDT;
-	aml = dsdt_body(t + HDR_LEN, devs);
+	aml = dsdt_body(t + HDR_LEN, BLOCK_MAX - OFF_DSDT - HDR_LEN, devs);
+	if (aml == 0)
+		return (0);
 	dsdt_len = HDR_LEN + aml;
 	header(t, "DSDT", (uint32_t)dsdt_len, 2);
 	checksum(t, dsdt_len, HDR_CHECKSUM);
 
 	/*
 	 * FADT: hardware-reduced, no CMOS RTC and no VGA to probe, the
-	 * DSDT named both ways, and the sleep registers the guest
-	 * writes to power itself off.
+	 * DSDT named both ways, the sleep registers the guest writes to
+	 * power itself off, and the reset register it writes to reboot.
 	 */
 	t = buf + OFF_FADT;
 	header(t, "FACP", FADT_LEN, FADT_REV);
 	wr32(t, FADT_DSDT, (uint32_t)(base + OFF_DSDT));
 	wr16(t, FADT_BOOT_ARCH, BOOT_ARCH_NO_VGA | BOOT_ARCH_NO_CMOS_RTC);
-	wr32(t, FADT_FLAGS, HW_REDUCED_ACPI);
+	wr32(t, FADT_FLAGS, HW_REDUCED_ACPI | RESET_REG_SUP);
+	gas_io(t, FADT_RESET_REG, ACPI_RESET_PORT);
+	wr8(t, FADT_RESET_VALUE, ACPI_RESET_VALUE);
 	wr8(t, FADT_MINOR, 0);
 	wr64(t, FADT_XDSDT, base + OFF_DSDT);
 	gas_io(t, FADT_SLEEP_CTL, ACPI_SLEEP_CTL_PORT);

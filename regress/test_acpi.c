@@ -231,6 +231,11 @@ main(void)
 	CHECK(gas_is_port(fadt, 244, ACPI_SLEEP_CTL_PORT) &&
 	    gas_is_port(fadt, 256, ACPI_SLEEP_STS_PORT),
 	    "FADT: the sleep control and status registers are the VMM's ports");
+	CHECK((rd32(fadt, 112) & (1U << 10)) != 0,
+	    "FADT: RESET_REG_SUP, so a kernel reboots through the register");
+	CHECK(gas_is_port(fadt, 116, ACPI_RESET_PORT) &&
+	    fadt[128] == ACPI_RESET_VALUE,
+	    "FADT: the reset register is the VMM's port, with its value");
 	CHECK(rd32(fadt, 40) == (uint32_t)rd64(fadt, 140),
 	    "FADT: X_DSDT and DSDT name the same table");
 

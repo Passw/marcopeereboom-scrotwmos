@@ -64,11 +64,12 @@ kick_handler(int sig)
 
 /*
  * A device model, from any thread, ends the guest: record why, then
- * kick the vcpu thread out of KVM_RUN so vm_run() sees it.  A
- * hostile verdict is final: a guest that lied to a device and then
- * powers itself off, or whose peer hangs up a moment later, does
- * not lower it.  The reason that reaches the exit code is the worst
- * one recorded, never the last.
+ * kick the vcpu thread out of KVM_RUN so vm_run() sees it.  The
+ * reasons are numbered by severity and the worse one stands: a guest
+ * that lied to a device and then powers itself off, or whose peer
+ * hangs up a moment later, is hostile; a guest that asked to reboot
+ * as its peer hung up rebooted.  The reason that reaches the exit
+ * code is the worst one recorded, never the last.
  */
 void
 vm_halt(struct vm *vm, int why)
@@ -76,7 +77,7 @@ vm_halt(struct vm *vm, int why)
 	int	cur;
 
 	cur = __atomic_load_n(&vmm_halt, __ATOMIC_ACQUIRE);
-	while (cur != VMM_HALT_HOSTILE &&
+	while (cur < why &&
 	    !__atomic_compare_exchange_n(&vmm_halt, &cur, why, 0,
 	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		;
@@ -209,39 +210,6 @@ fail:
 	return (-1);
 }
 
-/*
- * Give the window back.  Process exit would reclaim all of it, but a
- * mapping of guest memory that outlives the guest is exactly the
- * thing worth not leaving lying around in a process that also holds
- * a vcpu: whoever compromises the VMM later should find as little as
- * possible still mapped.
- */
-void
-vm_fb_release(struct vm *vm)
-{
-	struct kvm_userspace_memory_region	region;
-
-	if (vm->fb == MAP_FAILED && vm->fb_fd == -1)
-		return;
-
-	/* A zero size retires the slot; the guest is gone by now. */
-	memset(&region, 0, sizeof(region));
-	region.slot = 1;
-	region.guest_phys_addr = VMM_FB_BASE;
-	region.memory_size = 0;
-	(void)ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region);
-
-	if (vm->fb != MAP_FAILED) {
-		(void)munmap(vm->fb, vm->fb_size);
-		vm->fb = MAP_FAILED;
-	}
-	vm->fb_size = 0;
-	if (vm->fb_fd != -1) {
-		(void)close(vm->fb_fd);
-		vm->fb_fd = -1;
-	}
-}
-
 int
 vm_create(struct vm *vm, size_t ram_size)
 {
@@ -354,6 +322,9 @@ vm_stopped(int *result)
 	} else if (halt == VMM_HALT_GUEST) {
 		warnx("guest powered off");
 		*result = VMM_EXIT_CLEAN;
+	} else if (halt == VMM_HALT_REBOOT) {
+		warnx("guest asked to reboot");
+		*result = VMM_EXIT_REBOOT;
 	} else if (vmm_stop) {
 		warnx("signal %d, stopping guest", (int)vmm_stop);
 		*result = VMM_EXIT_CLEAN;
@@ -392,6 +363,14 @@ vm_run(struct vm *vm)
 				return (-1);
 			break;
 		case KVM_EXIT_HLT:
+			/*
+			 * Not reached with the in-kernel irqchip: KVM parks
+			 * a halted vcpu inside KVM_RUN and reports HLT only
+			 * with a userspace LAPIC.  A guest that halts ends at
+			 * the deadline, clean; a kernel that panics reboots
+			 * instead (panic=-1 on its command line) and is exit
+			 * 4 at once.  Kept for the day the irqchip moves.
+			 */
 			warnx("guest halted");
 			return (vm_verdict(VMM_EXIT_CLEAN));
 		case KVM_EXIT_SHUTDOWN:

@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Leg 1 (driver none) makes 16 asserts, leg 2 (privsep) 20.
-PLAN=36
+# Leg 1 (driver none) makes 19 asserts, leg 2 (privsep) 23.
+PLAN=42
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -60,12 +60,13 @@ echo "=== VM session tests ==="
 # The blob, by the file name the signed index gives it: the config
 # names it as the VM's kernel, so the launcher opens and hashes it
 # and the VMM holds the bytes it maps to that digest.
-BLOB=$(awk '$1 == "guest-std" { print $4 }' "$ROOT/build/kernel/index")
+BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
 BLOBFILE="$ROOT/build/kernel/$BLOB"
 [ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob in the index (make kernel)"
 BLOB_SUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
 BLOB_LEN=$(wc -c < "$BLOBFILE" | tr -d ' ')
 command -v mkfs.xfs > /dev/null 2>&1 || skip "no mkfs.xfs (the guest's root needs a filesystem)"
+command -v fallocate > /dev/null 2>&1 || skip "no fallocate (the volume tool allocates)"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
@@ -82,32 +83,11 @@ WORKDIR=$(mktemp -d /tmp/swm-vm.XXXXXX)
 [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] || exit 1
 LOG="$WORKDIR/wm.log"
 SERIAL="$WORKDIR/serial.log"
-# The VM's disk: a file the launcher opens read-write and names in
-# its record, an XFS the guest makes its root.  Made by the volume
-# tool from a fake rootfs whose os-release the agent names, when sudo
-# lets the tool mount; otherwise an empty XFS, and the userland
-# asserts are announced as skipped.  Sparse either way: XFS wants
-# 300M and the guest touches a page.  Both legs boot it, so the count
-# leg 2 reads is the one leg 1 wrote.
-DISK="$WORKDIR/disk.img"
-VOLUME_OK=0
-if sudo -n true 2> /dev/null; then
-	mkdir -p "$WORKDIR/rootfs/etc"
-	printf 'NAME="Fake"\nID=fake\n' > "$WORKDIR/rootfs/etc/os-release"
-	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$WORKDIR/rootfs" "$DISK" 512M \
-	    > "$WORKDIR/mkvolume.log" 2>&1 || {
-		sed 's/^/    /' "$WORKDIR/mkvolume.log"
-		exit 1
-	}
-	VOLUME_OK=1
-else
-	truncate -s 512M "$DISK"
-	mkfs.xfs -q "$DISK" > "$WORKDIR/mkfs.log" 2>&1 || {
-		sed 's/^/    /' "$WORKDIR/mkfs.log"
-		exit 1
-	}
-fi
-
+# Nothing started yet, but the trap goes on before anything is made:
+# a volume step that fails or is interrupted must not leave WORKDIR.
+WM_PID=""
+WM_ROOT=""
+SUDO_RAN=""
 cleanup() {
 	if [ -n "$WM_PID" ]; then
 		kill "$WM_PID" 2>/dev/null || true
@@ -143,6 +123,34 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
+# The VM's disk: a file the launcher opens read-write and names in
+# its record, an XFS the guest makes its root.  Made by the volume
+# tool from a fake rootfs whose os-release the agent names, when sudo
+# lets the tool mount; otherwise an empty XFS, and the userland
+# asserts are announced as skipped.  The tool allocates its volume
+# in full (512M; XFS wants 300M at least); the
+# fallback is sparse.  Both legs boot it, so the count leg 2 reads is
+# the one leg 1 wrote.
+DISK="$WORKDIR/disk.img"
+VOLUME_OK=0
+if sudo -n true 2> /dev/null; then
+	mkdir -p "$WORKDIR/rootfs/etc"
+	printf 'NAME="Fake"\nID=fake\n' > "$WORKDIR/rootfs/etc/os-release"
+	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$WORKDIR/rootfs" "$DISK" 512M \
+	    > "$WORKDIR/mkvolume.log" 2>&1 || {
+		sed 's/^/    /' "$WORKDIR/mkvolume.log"
+		exit 1
+	}
+	VOLUME_OK=1
+else
+	truncate -s 512M "$DISK"
+	mkfs.xfs -q "$DISK" > "$WORKDIR/mkfs.log" 2>&1 || {
+		sed 's/^/    /' "$WORKDIR/mkfs.log"
+		exit 1
+	}
+fi
+
+
 # The VM owns workspace 2, not the one focused at startup: its window
 # must land there, unhinted.  A fat focus border in a color the guest
 # never paints, so the capture can tell the border from the window on
@@ -160,12 +168,14 @@ session_kernel[vm1]	= $BLOBFILE
 session_disk[vm1]	= $DISK
 session_cpu_max[vm1]	= 150
 workspace_session[2]	= vm1
+program[term]		= touch $WORKDIR/spawned
+bind[term]		= MOD+Shift+Return
 EOF
 
 # The guest draws, the compositor maps what it drew, and the pixels
-# reach the screen.  Three asserts because each fails in a different
-# place, and a single "pixels arrived" would not say which.  $1 names
-# the leg.
+# reach the screen; then a spawn on the VM's workspace is refused.
+# Separate asserts because each fails in a different place, and a
+# single "pixels arrived" would not say which.  $1 names the leg.
 vm_pixels() {
 	if wait_log 'guest-std drew a surface' "$SERIAL" 600; then
 		pass "guest drew into its window ($1)"
@@ -178,6 +188,8 @@ vm_pixels() {
 		fail "the guest followed its tile ($1): not reached"
 		fail "the guest's pixels are on screen ($1): not reached"
 		fail "the focus border shows on all four sides ($1): not reached"
+		fail "the spawn key on the host's workspace runs on the host ($1): not reached"
+		fail "a spawn into the VM is refused ($1): not reached"
 		return
 	fi
 	if wait_log 'session vm1: surface 1 created' "$LOG" 100; then
@@ -190,6 +202,8 @@ vm_pixels() {
 		fail "the guest followed its tile ($1): not reached"
 		fail "the guest's pixels are on screen ($1): not reached"
 		fail "the focus border shows on all four sides ($1): not reached"
+		fail "the spawn key on the host's workspace runs on the host ($1): not reached"
+		fail "a spawn into the VM is refused ($1): not reached"
 		return
 	fi
 	# Unhinted, the surface lands on the workspace the config bound to
@@ -201,10 +215,32 @@ vm_pixels() {
 		fail "the guest surface landed on the wrong workspace ($1)"
 	fi
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ]; then
-		skip_note "grim/wtype/ppm_region missing; the hidden surface, tile, pixels and border not asserted ($1)" 4
+		skip_note "grim/wtype/ppm_region missing; the hidden surface, tile, pixels, border and spawns not asserted ($1)" 6
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	# Workspace 1, the host's, has no session: the spawn key runs its
+	# program on the host, and does not go to the VM just because the
+	# VM is the only session configured.  The program touches a file;
+	# a new mtime is the proof.
+	_m0=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
+	_i=0
+	while [ $_i -lt 50 ]; do
+		[ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" != "$_m0" ] && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if [ -e "$WORKDIR/spawned" ] && \
+	    [ "$(stat -c %y "$WORKDIR/spawned")" != "$_m0" ] && \
+	    ! grep -q 'is a VM; its guest runs nothing yet' "$LOG"; then
+		pass "the spawn key on the host's workspace runs on the host ($1)"
+	else
+		grep -i 'spawn' "$LOG" | tail -3 | sed 's/^/    /'
+		fail "the spawn key on the host's workspace went to the VM, or nowhere ($1)"
+	fi
+	_m1=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
 	# Workspace 1, the host's, is still on screen and the VM's window
 	# is not: none of the guest's color anywhere in a capture taken
 	# now.  Two frames' grace for the surface to have been drawn at
@@ -281,6 +317,19 @@ vm_pixels() {
 		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
 		fail "the focus border is missing on a side ($1)"
 	fi
+	# On the VM's workspace the spawn key goes to the VM's session,
+	# whose guest runs nothing yet: refused by name, and not run on
+	# the host either — the file's mtime stays what the host's
+	# workspace left it.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
+	if wait_log 'spawn_custom: session vm1 is a VM; its guest runs nothing yet' "$LOG" 50 && \
+	    [ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" = "$_m1" ]; then
+		pass "a spawn into the VM is refused, and not run on the host ($1)"
+	else
+		grep -i 'spawn' "$LOG" | tail -3 | sed 's/^/    /'
+		fail "a spawn into the VM was not refused, or ran on the host ($1)"
+	fi
 }
 
 unset LD_PRELOAD
@@ -304,10 +353,12 @@ else
 fi
 
 # The launcher's record: the kernel it opened, at its length and with
-# sha256sum's digest, and the disk by name.  The VMM held the bytes it
-# mapped to that digest, or the launch above would have failed.
+# sha256sum's digest, and the disk by name; and the VMM's own word
+# that it was held to that digest, or the launch above would have
+# failed.
 if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
-    grep -q "session vm1: disk $DISK " "$LOG"; then
+    grep -q "session vm1: disk $DISK " "$LOG" && \
+    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG"; then
 	pass "the launcher's record names the kernel with sha256sum's digest and the disk (none)"
 else
 	grep -E 'session vm1: (kernel|initrd|disk)' "$LOG" | sed 's/^/    /'
@@ -347,7 +398,7 @@ fi
 # The userland the volume tool copied in, named from its os-release.
 if [ "$VOLUME_OK" -ne 1 ]; then
 	skip_note "no passwordless sudo; the volume tool mounts" 1
-elif grep -q '^guest-std userland fake' "$SERIAL"; then
+elif grep -qE '^guest-std userland fake($|[^a-z0-9._-])' "$SERIAL"; then
 	pass "the guest names the userland the volume tool copied in (none)"
 else
 	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -359,6 +410,7 @@ vm_pixels none
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 if [ -z "$VM_PID" ]; then
 	fail "vm pid not found in log"
+	fail "compositor survives the killed VM: not reached"
 else
 	kill -9 "$VM_PID" 2>/dev/null
 	if wait_log 'session vm1: bus hangup/error, session gone' "$LOG" 100 && \
@@ -375,6 +427,39 @@ else
 	fi
 fi
 
+# No host fall-through after a reload: the dead VM's config is flipped
+# to isolation none and reloaded, and its workspace must still refuse
+# the spawn.  A dead VM refuses through the same daemon_path clause
+# whether it reads vm or none, so this proves the flip opens no host
+# spawn, not that spawn behavior can see the flip; the reload itself
+# is asserted, so a dropped SIGHUP cannot pass as a reload.  The
+# focused workspace is still the VM's from the pixel leg.
+if [ -z "$WTYPE" ]; then
+	skip_note "wtype missing; the reload flip not asserted" 1
+else
+	sed -i 's/^session_isolation\[vm1\].*/session_isolation[vm1]\t= none/' "$WORKDIR/swm.conf"
+	kill -HUP "$WM_PID" 2>/dev/null || true
+	_reloaded=0
+	wait_log 'SIGHUP received, reloading config' "$LOG" 50 && _reloaded=1
+	_m2=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
+	if [ "$_reloaded" -eq 1 ] && \
+	    wait_log 'spawn_custom: session vm1 has no daemon; refusing host-side spawn' "$LOG" 50 && \
+	    [ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" = "$_m2" ]; then
+		pass "a reloaded dead VM's workspace refuses the spawn, no host fall-through"
+	else
+		echo "    reloaded=$_reloaded"
+		grep -iE 'spawn|reload' "$LOG" | tail -4 | sed 's/^/    /'
+		fail "after the reload the dead VM's workspace spawned on the host, or the reload was not seen"
+	fi
+	# Leg 2 boots the same config: put the VM back.
+	sed -i 's/^session_isolation\[vm1\].*/session_isolation[vm1]\t= vm/' "$WORKDIR/swm.conf"
+fi
+
 kill "$WM_PID" 2>/dev/null || true
 wait "$WM_PID" 2>/dev/null || true
 WM_PID=""
@@ -384,7 +469,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root" 20
+	skip_note "no passwordless sudo; privsep leg needs root" 23
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -408,7 +493,16 @@ else
 	_i=0
 	while [ $_i -lt 1200 ]; do
 		grep -q 'session vm1: launched' "$LOG" 2>/dev/null && break
-		kill -0 "$WM_ROOT" 2>/dev/null || break
+		# Confirm death before giving up: kill -0 on the just-launched
+		# sudo job can read a transient false-negative right after
+		# backgrounding, and a spurious break here fails the launch
+		# assert even though the session comes up fine.  A truly dead
+		# compositor stays dead across the recheck.
+		if ! kill -0 "$WM_ROOT" 2>/dev/null; then
+			sleep 0.3
+			_i=$((_i + 3))
+			kill -0 "$WM_ROOT" 2>/dev/null || break
+		fi
 		sleep 0.1
 		_i=$((_i + 1))
 	done
@@ -431,7 +525,8 @@ else
 	# The monitor's record, made as the compositor's user: the same
 	# kernel at the same length and digest, and the disk by name.
 	if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
-	    grep -q "session vm1: disk $DISK " "$LOG"; then
+	    grep -q "session vm1: disk $DISK " "$LOG" && \
+	    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG"; then
 		pass "the monitor's record names the kernel with sha256sum's digest and the disk (privsep)"
 	else
 		grep -E 'session vm1: (kernel|initrd|disk)' "$LOG" | sed 's/^/    /'
@@ -468,7 +563,7 @@ else
 		grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
 		fail "the boot count on the disk is not two (privsep)"
 	fi
-	if grep -q '^guest-std userland fake' "$SERIAL"; then
+	if grep -qE '^guest-std userland fake($|[^a-z0-9._-])' "$SERIAL"; then
 		pass "the guest names the userland the volume tool copied in (privsep)"
 	else
 		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -527,11 +622,46 @@ else
 		fi
 	else
 		fail "vm pid not found under the monitor"
+		fail "session pid is the VMM in the host mount ns: not reached"
+		fail "vm cgroup killed and removed: not reached"
 	fi
 	if [ -n "$WM_ROOT" ] && kill -0 "$WM_ROOT" 2>/dev/null; then
 		pass "monitor tree survives the killed VM"
 	else
 		fail "monitor tree died with the VM"
+	fi
+
+	# A hostile disk whose root carries /dev as a symlink: the guest
+	# must refuse to move its devtmpfs through it and NOT root on the
+	# disk.  Booted straight through swm-vmm (no compositor needed);
+	# reverting the lstat S_ISDIR guard makes mkdir's EEXIST accept the
+	# symlink and the boot proceeds to root on vda.
+	BADVOL="$WORKDIR/baddev.img"
+	BADMNT=$(mktemp -d "$WORKDIR/badmnt.XXXXXX")
+	# Every setup step checked: a bare volume (mount or link failed)
+	# would make the guest root on it and the correct guard read as a
+	# failure.
+	if sudo -n truncate -s 512M "$BADVOL" && \
+	    sudo -n mkfs.xfs -q "$BADVOL" > "$WORKDIR/badmkfs.log" 2>&1 && \
+	    sudo -n mount -o loop "$BADVOL" "$BADMNT" 2>> "$WORKDIR/badmkfs.log" && \
+	    sudo -n ln -s proc "$BADMNT/dev" 2>> "$WORKDIR/badmkfs.log" && \
+	    sudo -n umount "$BADMNT" 2>> "$WORKDIR/badmkfs.log" && \
+	    rmdir "$BADMNT" && \
+	    sudo -n chown "$(id -u):$(id -g)" "$BADVOL"; then
+		timeout 60 "$VMM" -d "$ROOT/build/kernel" -t 25 -b 9 \
+		    9<> "$BADVOL" < /dev/null > "$WORKDIR/vmm-baddev.log" 2>&1
+		tr -d '\r' < "$WORKDIR/vmm-baddev.log" > "$WORKDIR/vmm-baddev.txt"
+		if grep -q 'guest-std root: no /dev or /proc directory on the disk' \
+		    "$WORKDIR/vmm-baddev.txt" && \
+		    ! grep -q '^guest-std root on /dev/vda' "$WORKDIR/vmm-baddev.txt"; then
+			pass "a disk with /dev as a symlink is refused; the guest does not root on it"
+		else
+			grep 'guest-std' "$WORKDIR/vmm-baddev.txt" | tail -5 | sed 's/^/    /'
+			fail "the /dev symlink guard did not fire"
+		fi
+	else
+		sed 's/^/    /' "$WORKDIR/badmkfs.log"
+		fail "could not make the bad-/dev volume"
 	fi
 
 	kill "$WM_ROOT" 2>/dev/null || true

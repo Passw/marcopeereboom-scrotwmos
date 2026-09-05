@@ -598,7 +598,18 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 	(void)size;
 	switch (port) {
 	case 0x3f8:
-		(void)fputc(data[0], stdout);	/* unbuffered: one write */
+		/*
+		 * The guest's console byte, to whatever our stdout is: a
+		 * log, or under the launcher script a terminal.  Printable
+		 * ASCII and the common whitespace pass; control bytes,
+		 * escapes and the 0x80-0xFF range (so any UTF-8 multibyte
+		 * too) do not, so a hostile guest cannot drive the
+		 * operator's terminal through its own console.  Unbuffered:
+		 * one write.
+		 */
+		if ((data[0] >= 0x20 && data[0] < 0x7f) || data[0] == '\n' ||
+		    data[0] == '\r' || data[0] == '\t')
+			(void)fputc(data[0], stdout);
 		if (com1_ier & 0x02)
 			com1_tx_irq(vm);
 		break;
@@ -615,6 +626,16 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 		 */
 		if ((data[0] & ACPI_SLP_EN) != 0)
 			vm_halt(vm, VMM_HALT_GUEST);
+		break;
+	case ACPI_RESET_PORT:
+		/*
+		 * The reset register the FADT named: the reset value is
+		 * the guest asking to reboot — a distinct end, since what
+		 * a rebooting guest gets is the launcher's decision, not
+		 * a clean stop it could pass for.
+		 */
+		if (data[0] == ACPI_RESET_VALUE)
+			vm_halt(vm, VMM_HALT_REBOOT);
 		break;
 	default:
 		break;

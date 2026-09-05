@@ -31,7 +31,9 @@
  * guest powering itself off through ACPI.  1: the VMM failed.  2: the
  * guest lied to a device and was halted as hostile.  3: the guest
  * crashed (a triple fault, or an instruction the emulator cannot
- * handle).  The verdict is the guest's worst deed, not its last: a
+ * handle).  4: the guest asked to reboot, through the reset register
+ * the tables name; what it gets is the launcher's decision.  The
+ * verdict is the guest's worst deed, not its last: a
  * hostile halt is never lowered, every exit path consults it, and it
  * is asked once more after the device threads are joined.
  *
@@ -449,7 +451,19 @@ build_cmdline(char *buf, size_t len, int fb)
 	    (unsigned long long)VMM_FB_BASE) >= (int)sizeof(fbarg))
 		errx(VMM_EXIT_FAILURE, "fb cmdline too long");
 
-	n = snprintf(buf, len, "console=ttyS0%s", fbarg);
+	/*
+	 * panic=-1: a kernel that panics restarts at once instead of
+	 * looping until the -t deadline reads as a clean stop.  Once the
+	 * guest's reboot subsystem is up it restarts the ACPI way (the
+	 * Linux default for a HW_REDUCED_ACPI machine with a reset
+	 * register), which reaches our reset register and is exit 4, the
+	 * same distinct end a deliberate reboot gets; a panic before that
+	 * subsystem is up, or a guest that restarts by a method we do not
+	 * answer, ends at the deadline or a triple fault instead.  The
+	 * reset-register-to-exit-4 contract itself is proven by the
+	 * skeleton leg in test_kernel.
+	 */
+	n = snprintf(buf, len, "console=ttyS0 panic=-1%s", fbarg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -470,13 +484,18 @@ main(int argc, char **argv)
 	int			 kernel = -1, initrd = -1, as_is;
 
 	/*
-	 * One write(2) per log line; see bin/swm-wl/main.c for why.  The
-	 * serial console on stdout is one byte per port write, so it is
-	 * unbuffered: stdio then never allocates a buffer or fstats the
-	 * descriptor on its first write, which would happen after the
-	 * seccomp filter is up and be refused.
+	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
+	 * streams are set up so stdio never lazily allocates a buffer
+	 * after the seccomp filter is up — the allocation fstats and
+	 * ioctls the descriptor, which the filter refuses.  stderr gets
+	 * an explicit buffer here (line-buffered, so a warnx is one
+	 * write); stdout, the guest's serial, is unbuffered, one byte a
+	 * port write anyway.  Neither then touches the descriptor's
+	 * buffering again once the guest runs.
 	 */
-	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+	static char		logbuf[BUFSIZ];
+
+	(void)setvbuf(stderr, logbuf, _IOLBF, sizeof(logbuf));
 	(void)setvbuf(stdout, NULL, _IONBF, 0);
 	/*
 	 * The guest's serial console rides our stdout, and the verifier

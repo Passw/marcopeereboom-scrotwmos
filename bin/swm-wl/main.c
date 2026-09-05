@@ -3362,11 +3362,14 @@ action_spawn_custom(const char *name)
 		 * Refuse undefined stubs too: config reload can mint
 		 * one (workspace_session typo) after the startup errx
 		 * already ran — without this, the typo fails open to
-		 * the host.
+		 * the host.  A session that had a daemon configured is
+		 * not a daemonless stub either: its daemon gone — dead,
+		 * or the session flipped to none by a reload while it
+		 * was — must not fall through to the host.
 		 */
 		bs = bus_session_for_name(cs->name);
-		if (bs == NULL &&
-		    (cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
+		if (bs == NULL && (cs->daemon_path != NULL ||
+		    cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
 			warnx("spawn_custom: session %s has no "
 			    "daemon; refusing host-side spawn",
 			    cs->name);
@@ -3374,6 +3377,16 @@ action_spawn_custom(const char *name)
 		}
 	} else {
 		bs = bus_session_default();
+	}
+	/*
+	 * A VM's guest runs nothing yet (it has no userland to
+	 * run): a spawn routed to it has nowhere to go, and must not
+	 * fall through to the host either.  Refused by name, and said.
+	 */
+	if (bs != NULL && bus_session_is_vm(bs)) {
+		warnx("spawn_custom: session %s is a VM; its guest runs "
+		    "nothing yet", bus_session_name(bs));
+		return;
 	}
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];

@@ -46,6 +46,14 @@
 #define ACPI_SLP_EN		(1U << 5)
 
 /*
+ * The reset register the FADT names, one byte in I/O port space: a
+ * write of the reset value is the guest asking to reboot, a distinct
+ * end the launcher decides about.
+ */
+#define ACPI_RESET_PORT		0x602
+#define ACPI_RESET_VALUE	0xcf
+
+/*
  * Write the tables into buf, which the guest will see at physical
  * address base (the pointers inside are absolute).  Returns the bytes
  * used, 0 when len is under the 4K block the tables are laid out in.
