@@ -53,7 +53,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers.  They run on every arch, including the
 # ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -124,6 +124,9 @@ $(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
 
 $(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_modules.c ../kernel/modules.c
+
+$(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_osrelease.c ../kernel/osrelease.c
 
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
@@ -313,9 +316,10 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline
 	@echo ""
-	@echo "=== Running guest boot count and module list tests ==="
+	@echo "=== Running guest boot count, module list and os-release tests ==="
 	@$(B)/test_count
 	@$(B)/test_modules
+	@$(B)/test_osrelease
 	@echo ""
 	@echo "=== Running initramfs builder tests ==="
 	@sh test_mkguestrd.sh

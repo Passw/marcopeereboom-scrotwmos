@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Leg 1 (driver none) makes 13 asserts, leg 2 (privsep) 17.
-PLAN=30
+# Leg 1 (driver none) makes 15 asserts, leg 2 (privsep) 19.
+PLAN=34
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -65,6 +65,7 @@ BLOBFILE="$ROOT/build/kernel/$BLOB"
 [ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob in the index (make kernel)"
 BLOB_SUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
 BLOB_LEN=$(wc -c < "$BLOBFILE" | tr -d ' ')
+command -v mkfs.xfs > /dev/null 2>&1 || skip "no mkfs.xfs (the guest's root needs a filesystem)"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
@@ -82,9 +83,15 @@ WORKDIR=$(mktemp -d /tmp/swm-vm.XXXXXX)
 LOG="$WORKDIR/wm.log"
 SERIAL="$WORKDIR/serial.log"
 # The VM's disk: a file the launcher opens read-write and names in
-# its record.  Raw for now; nothing on it is read by anyone yet.
+# its record, an XFS the guest makes its root.  Sparse: mkfs.xfs
+# wants 300M and the guest touches a page.  Both legs boot it, so the
+# count leg 2 reads is the one leg 1 wrote.
 DISK="$WORKDIR/disk.img"
-truncate -s 64M "$DISK"
+truncate -s 512M "$DISK"
+mkfs.xfs -q "$DISK" > "$WORKDIR/mkfs.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/mkfs.log"
+	exit 1
+}
 
 cleanup() {
 	if [ -n "$WM_PID" ]; then
@@ -308,6 +315,21 @@ else
 	fail "agent never reported the wire"
 fi
 
+# The guest's root is the disk: it says so before the wire, and the
+# count it wrote there is the first.
+if grep -q '^guest-std root on /dev/vda' "$SERIAL"; then
+	pass "guest switched root onto the disk (none)"
+else
+	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
+	fail "guest did not switch root onto the disk (none)"
+fi
+if grep -qE '^guest-std disk boot 1($|[^0-9])' "$SERIAL"; then
+	pass "the first boot counted one on the disk (none)"
+else
+	grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
+	fail "the boot count on the disk is not one (none)"
+fi
+
 vm_pixels none
 
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
@@ -338,7 +360,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root" 17
+	skip_note "no passwordless sudo; privsep leg needs root" 19
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -407,6 +429,20 @@ else
 	else
 		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 		fail "guest serial lost under the monitor"
+	fi
+	# The same disk, opened by the monitor as the user: the guest
+	# roots on it and reads the count leg 1 wrote.
+	if grep -q '^guest-std root on /dev/vda' "$SERIAL"; then
+		pass "guest switched root onto the disk (privsep)"
+	else
+		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
+		fail "guest did not switch root onto the disk (privsep)"
+	fi
+	if grep -qE '^guest-std disk boot 2($|[^0-9])' "$SERIAL"; then
+		pass "the second boot read leg 1's count and wrote two (privsep)"
+	else
+		grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
+		fail "the boot count on the disk is not two (privsep)"
 	fi
 	if sudo -n test -d /sys/fs/cgroup/scrotwm/vm1; then
 		pass "vm session has its cgroup"

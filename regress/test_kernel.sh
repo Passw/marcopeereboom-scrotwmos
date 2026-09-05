@@ -680,10 +680,11 @@ else
 			fail "host kernel: not every module loaded, or a skew was reported"
 		fi
 		for _n in 1 2; do
-			if grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
+			if grep -q '^guest-std root on /dev/vda$' "$WORK/vmm-host$_n.txt" && \
+			    grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'virtio_blk virtio[0-9]*: \[vda\]' "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-host$_n.txt"; then
-				pass "host kernel boot $_n: vda by the host's virtio_blk, XFS mounted, counted $_n"
+				pass "host kernel boot $_n: vda by the host's virtio_blk, XFS the root, counted $_n"
 			else
 				grep -E 'guest-std|vda|XFS' "$WORK/vmm-host$_n.txt" | \
 				    tail -8 | sed 's/^/    /'
@@ -742,9 +743,14 @@ else
 			timeout 60 "$VMM" -d "$OUT" -t 15 -b 9 9<> "$WORK/disk.img" \
 			    < /dev/null > "$WORK/vmm-disk$_n.log" 2>&1
 			# The guest's console is a tty: its lines end CR LF.
-			if tr -d '\r' < "$WORK/vmm-disk$_n.log" | \
-			    grep -q "^guest-std disk boot $_n\$"; then
-				pass "boot $_n: the guest mounted /dev/vda and counted $_n"
+			# The disk is the root, the count is on it, and it was
+			# left clean by the boot before: a root powered off
+			# read-write is recovered, not mounted clean.
+			tr -d '\r' < "$WORK/vmm-disk$_n.log" > "$WORK/vmm-disk$_n.txt"
+			if grep -q '^guest-std root on /dev/vda$' "$WORK/vmm-disk$_n.txt" && \
+			    grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-disk$_n.txt" && \
+			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-disk$_n.txt"; then
+				pass "boot $_n: the guest rooted on /dev/vda, mounted clean, counted $_n"
 			else
 				grep -E 'guest-std|virtio|vda|XFS|xfs' "$WORK/vmm-disk$_n.log" | \
 				    tail -8 | sed 's/^/    /'

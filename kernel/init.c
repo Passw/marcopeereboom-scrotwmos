@@ -19,9 +19,10 @@
  * kernel.
  *
  * Says hello on the serial console; inserts the modules the
- * initramfs brought, if any (modules_load); bumps the boot count on
- * /dev/vda when the VMM attached a disk (disk_probe); maps the pixel
- * window named on the command line (fb_open); then serves the bus
+ * initramfs brought, if any (modules_load); makes /dev/vda the root
+ * when the VMM attached a disk, and bumps the boot count it holds
+ * (root_switch); maps the pixel window named on the command line
+ * (fb_open); then serves the bus
  * wire on the first vport it finds — HELLO/HELLO_ACK, PING/PONG,
  * OUTPUT_SIZE, SHUTDOWN, the same bus_msg wire the compositor
  * speaks, framed by hand because bus_conn's receive path wants a
@@ -34,6 +35,7 @@
 #include "kernel/count.h"
 #include "kernel/fb_cmdline.h"
 #include "kernel/modules.h"
+#include "kernel/osrelease.h"
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -420,7 +422,8 @@ serve(int fd)
 
 #define DISK_DEV	"/dev/vda"
 #define DISK_MNT	"/mnt"
-#define DISK_COUNT	"/mnt/swm-boot"
+#define DISK_COUNT	"/swm-boot"	/* on the root, once the disk is it */
+#define ROOT_OSRELEASE	"/etc/os-release"
 #define DISK_TRIES	50	/* x 100ms */
 
 #define MODULES_LIST	"/modules.list"
@@ -557,20 +560,26 @@ modules_load(void)
 }
 
 /*
- * The disk, when the VMM attached one.  Mount it — nodev, nosuid,
- * noexec: it carries data, never a device node or a program, and the
- * root switch will inherit the rule — read the boot count it holds
- * (count.c: a file the guest owns, believed only when it is a plain
- * file holding a number), write it back one higher, and say the
- * number: the count is the proof that what one boot wrote the next
- * boot reads.  The root switch replaces this; until then the disk
- * carries one number.  No disk is not an error, and is said as
- * plainly as the rest.
+ * The root: the disk the VMM attached, when it did.  Mounted — nodev,
+ * nosuid, noexec: it carries data and no
+ * program the agent runs — then made the root the way switch_root
+ * does it: /dev and /proc moved onto it, the mount moved onto /, a
+ * chroot into it.  The agent stays PID 1; its pages and descriptors
+ * survive; the initramfs stays in memory, unreachable.
+ * Then the boot count the root holds (count.c: a file
+ * the guest owns, believed only when it is a plain file holding a
+ * number) is read, written back one higher and said — the proof that
+ * what one boot wrote the next boot reads — and the userland's name,
+ * when the root carries an os-release.  No disk, or a disk that will
+ * not mount, is said and served on from the initramfs.  A namespace
+ * half-switched — one move done, the next refused — is not served
+ * on: -1, and main powers off.
  */
-static void
-disk_probe(void)
+static int
+root_switch(void)
 {
-	char		buf[32];
+	char		buf[OSRELEASE_ID_MAX + 32], id[OSRELEASE_ID_MAX + 1];
+	struct stat	st;
 	unsigned long	n;
 	int		i;
 
@@ -581,28 +590,79 @@ disk_probe(void)
 	}
 	if (i == DISK_TRIES) {
 		say("guest-std no disk\n");
-		return;
+		return (0);
 	}
 	(void)mkdir(DISK_MNT, 0755);
 	if (mount(DISK_DEV, DISK_MNT, "xfs", MS_NODEV | MS_NOSUID | MS_NOEXEC,
 	    NULL) != 0) {
 		say_err("guest-std disk mount failed", errno);
-		return;
+		return (0);
 	}
+	/*
+	 * Where the moves land, on the volume; already there is fine,
+	 * as long as it is a directory: a link there would send the
+	 * moves where the disk's author pointed, and PID 1 places its
+	 * devtmpfs where it chooses.
+	 */
+	if ((mkdir(DISK_MNT "/dev", 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(DISK_MNT "/proc", 0555) != 0 && errno != EEXIST) ||
+	    lstat(DISK_MNT "/dev", &st) != 0 || !S_ISDIR(st.st_mode) ||
+	    lstat(DISK_MNT "/proc", &st) != 0 || !S_ISDIR(st.st_mode)) {
+		say_err("guest-std root: no /dev or /proc directory on the disk",
+		    errno);
+		(void)umount(DISK_MNT);
+		return (0);
+	}
+	/* Nothing has moved yet: refused here, the initramfs serves on. */
+	if (mount("/dev", DISK_MNT "/dev", NULL, MS_MOVE, NULL) != 0) {
+		say_err("guest-std root: /dev would not move", errno);
+		(void)umount(DISK_MNT);
+		return (0);
+	}
+	/* From here a refusal leaves a namespace nobody should serve on. */
+	if (mount("/proc", DISK_MNT "/proc", NULL, MS_MOVE, NULL) != 0) {
+		say_err("guest-std root: /proc would not move", errno);
+		return (-1);
+	}
+	if (chdir(DISK_MNT) != 0 ||
+	    mount(".", "/", NULL, MS_MOVE, NULL) != 0 ||
+	    chroot(".") != 0 || chdir("/") != 0) {
+		say_err("guest-std root: the switch failed", errno);
+		return (-1);
+	}
+	say("guest-std root on " DISK_DEV "\n");
 
 	n = count_read(DISK_COUNT) + 1;
 	if (count_write(DISK_COUNT, n) != 0) {
 		say_err("guest-std disk write failed", errno);
-		(void)umount(DISK_MNT);
-		return;
+	} else {
+		(void)snprintf(buf, sizeof(buf), "guest-std disk boot %lu\n", n);
+		say(buf);
 	}
-	(void)snprintf(buf, sizeof(buf), "%lu\n", n);
-	if (umount(DISK_MNT) != 0) {
-		say_err("guest-std disk unmount failed", errno);
-		return;
+	if (osrelease_id(ROOT_OSRELEASE, id, sizeof(id)) == 0) {
+		(void)snprintf(buf, sizeof(buf), "guest-std userland %s\n", id);
+		say(buf);
 	}
-	say("guest-std disk boot ");
-	say(buf);
+	return (0);
+}
+
+/*
+ * The end: what is written is written, the root is left clean, then
+ * the host's ACPI sleep.  A root that is the disk cannot be unmounted
+ * by the process living on it, so it is remounted read-only, which
+ * quiesces the filesystem and closes its log: the next boot mounts
+ * it clean instead of recovering it.  On the initramfs it is a no-op.
+ */
+static void __attribute__((__noreturn__))
+power_off(void)
+{
+	sync();
+	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NODEV |
+	    MS_NOSUID | MS_NOEXEC, NULL) != 0)
+		say_err("guest-std root remount read-only failed", errno);
+	(void)reboot(RB_POWER_OFF);
+	for (;;)
+		pause();
 }
 
 int
@@ -617,11 +677,14 @@ main(void)
 	/*
 	 * Needs devtmpfs for /dev/vda and /dev/mem, procfs for the
 	 * cmdline; modules first, since under a host kernel /dev/vda
-	 * exists only once they are in.
+	 * exists only once they are in.  The root switch moves both
+	 * along; the window and the wire are opened on the moved ones.
+	 * A namespace half-switched is not served on.
 	 */
 	(void)mount("proc", "/proc", "proc", 0, NULL);
 	modules_load();
-	disk_probe();
+	if (root_switch() != 0)
+		power_off();
 	fb_open();
 
 	fd = -1;
@@ -671,9 +734,5 @@ main(void)
 		say("guest-std wire ready\n");
 		serve(fd);
 	}
-
-	sync();
-	(void)reboot(RB_POWER_OFF);
-	for (;;)
-		pause();
+	power_off();
 }
