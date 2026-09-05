@@ -63,6 +63,19 @@
 #define SESSION_PATH_MAX	1024
 #define SESSION_MOUNTS_MAX	32
 #define SESSION_ENV_MAX		32
+#define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
+/*
+ * The most a kernel or initramfs may be: the guest's RAM, which is
+ * the VMM's own ceiling on what it will load (VMM_RAM_SIZE).  Held
+ * before the launcher reads a byte, so a compositor cannot have it
+ * hash a file the size of a disk.
+ */
+#define SESSION_VM_FILE_MAX	(512ULL << 20)
+/* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
+#define SESSION_ARGV_MAX	14
+#define SESSION_ARGBUF_MAX	64
+/* The descriptors the exec'd program keeps: the bus and a VM's files. */
+#define SESSION_KEEP_MAX	4
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
@@ -102,6 +115,22 @@ struct session_config {
 	const char		*rootfs;	/* path to rootfs directory */
 	const char		*socket_path;	/* unused in custom mode */
 	const char		*daemon_path;	/* binary to exec (inside rootfs) */
+	/*
+	 * A VM's files.  The paths are the config's and cross the
+	 * privsep wire; the launcher opens them (session_vm_files_open)
+	 * as the identity the session will run as, hashes the two it
+	 * will not write, and hands the VMM the descriptors with the
+	 * digests it expects.  A descriptor of 0 is none: a guest file
+	 * is never stdio.
+	 */
+	const char		*kernel_path;
+	const char		*initrd_path;	/* rides on kernel_path */
+	const char		*disk_path;
+	int			 kernel_fd;
+	int			 initrd_fd;
+	int			 disk_fd;
+	char			 kernel_hash[SESSION_HASH_MAX];
+	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
@@ -164,6 +193,45 @@ struct session_config {
  */
 int	session_config_validate(const struct session_config *cfg,
 	    char *errbuf, size_t errlen);
+
+/*
+ * Open a VM's files from the paths the config names.  The paths are
+ * checked first, the way session_config_validate checks them — only
+ * a VM names them, an initramfs rides on a kernel, absolute, bounded,
+ * printable — so a launcher that never validates (driver none) makes
+ * the same refusals.  The opens are made as the identity the session
+ * will run as when run_uid is set and the caller is root, so a
+ * privileged launcher never opens for a session what the session
+ * could not open for itself; they never wait (a fifo is refused, not
+ * blocked on) and refuse anything but a regular file.  The kernel
+ * and initramfs are opened read-only, refused above
+ * SESSION_VM_FILE_MAX, read through and hashed, and each is said on
+ * stderr with its length and digest: the launcher's record of what
+ * it let boot.  The disk is opened read-write, named, never hashed.
+ * The descriptors are close-on-exec until the child keeps them.
+ * Returns 0, or -1 with errbuf filled and nothing left open.  A
+ * config naming no files opens none.
+ */
+int	session_vm_files_open(struct session_config *cfg, char *errbuf,
+	    size_t errlen);
+void	session_vm_files_close(struct session_config *cfg);
+
+/*
+ * The descriptors the exec'd program inherits, into keep of
+ * SESSION_KEEP_MAX: the bus, then a VM's open files.  Returns the
+ * count.
+ */
+int	session_bus_fds(const struct session_config *cfg, int *keep);
+
+/*
+ * The bus-mode argv: daemon_path -f <bus>, then for a VM each open
+ * file on its descriptor, the kernel and initramfs each with the
+ * digest the launcher expects.  argv takes SESSION_ARGV_MAX pointers,
+ * the numbers among them into buf of SESSION_ARGBUF_MAX bytes; both
+ * are the caller's.  Returns 0, or -1 when they do not fit.
+ */
+int	session_bus_argv(const struct session_config *cfg, char **argv,
+	    char *buf, size_t len);
 
 /*
  * Launch a session.  Creates a socketpair for bus communication,

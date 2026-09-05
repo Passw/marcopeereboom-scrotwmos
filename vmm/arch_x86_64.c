@@ -169,11 +169,12 @@ slurp(int fd, const char *what, size_t min, size_t max, size_t *len)
 
 /*
  * The record of what was loaded — the file's length and digest —
- * said once it has passed every check, and for the blob held against
- * the digest the signed index carries: the bytes that go into guest
- * RAM are the bytes the signature vouched for, or nothing boots.  A
- * refused file gets no line, so the record is complete with the exit
- * code.
+ * said once it has passed every check, and held against the digest
+ * expected of it when there is one: the signed index's for the blob,
+ * the launcher's for a file it opened and hashed itself.  The bytes
+ * that go into guest RAM are the bytes vouched for, or nothing
+ * boots.  A refused file gets no line, so the record is complete
+ * with the exit code.
  */
 static int
 loaded(const char *what, const uint8_t *buf, size_t len, const char *expect)
@@ -182,7 +183,7 @@ loaded(const char *what, const uint8_t *buf, size_t len, const char *expect)
 
 	sha256_hex(buf, len, hex);
 	if (expect != NULL && strcmp(hex, expect) != 0) {
-		warnx("%s: sha256 %s is not the index's %s", what, hex, expect);
+		warnx("%s: sha256 %s is not the expected %s", what, hex, expect);
 		return (-1);
 	}
 	warnx("%s %zu bytes sha256=%s", what, len, hex);
@@ -242,7 +243,7 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 
 int
 arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
-    unsigned devs, const char *expect)
+    unsigned devs, const char *expect, const char *rd_expect)
 {
 	uint8_t		*img, *rd, *bp;
 	size_t		 img_len, rd_len, setup_len, plen;
@@ -376,7 +377,11 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 			free(img);
 			return (-1);
 		}
-		(void)loaded("initrd", rd, rd_len, NULL);
+		if (loaded("initrd", rd, rd_len, rd_expect) != 0) {
+			free(rd);
+			free(img);
+			return (-1);
+		}
 		memcpy(vm->ram + rd_gpa, rd, rd_len);
 		free(rd);
 	}

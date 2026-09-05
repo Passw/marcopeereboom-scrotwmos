@@ -1740,6 +1740,10 @@ session_bus_launch(struct swm_session *ss)
 	else
 		bs->cfg.rootfs = ss->rootfs;
 	bs->cfg.daemon_path = ss->daemon_path;
+	/* A VM's files, by path; the launcher opens them. */
+	bs->cfg.kernel_path = ss->kernel;
+	bs->cfg.initrd_path = ss->initrd;
+	bs->cfg.disk_path = ss->disk;
 	/*
 	 * Translate net constants explicitly.  SWM_SESSION_NET_* and
 	 * SESSION_NET_* agree numerically today, but so did the mount

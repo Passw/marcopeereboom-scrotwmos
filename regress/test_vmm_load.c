@@ -225,7 +225,21 @@ load_fds(struct vm *v, int kfd, int rdfd, const char *cmdline, unsigned devs,
 
 	memset(v->ram, 0, 2 << 20);
 	capture();
-	rv = arch_load_kernel(v, kfd, rdfd, cmdline, devs, expect);
+	rv = arch_load_kernel(v, kfd, rdfd, cmdline, devs, expect, NULL);
+	captured();
+	return (rv);
+}
+
+/* The loader with an initrd held to a digest, its words captured. */
+static int
+load_held(struct vm *v, int kfd, int rdfd, const char *rd_expect)
+{
+	int	rv;
+
+	memset(v->ram, 0, 2 << 20);
+	capture();
+	rv = arch_load_kernel(v, kfd, rdfd, "x", ACPI_DEV_CONSOLE, NULL,
+	    rd_expect);
 	captured();
 	return (rv);
 }
@@ -494,9 +508,34 @@ main(void)
 	    "load: a kernel whose digest is the index's is taken");
 	CHECK(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE,
 	    "0000000000000000000000000000000000000000000000000000000000000000")
-	    == -1 && says("is not the index's") && !says("sha256="),
+	    == -1 && says("is not the expected") && !says("sha256="),
 	    "load: a kernel whose digest is not the index's is refused, "
 	    "and gets no record");
+
+	/*
+	 * An initrd is held the same way, to the digest the launcher
+	 * that opened and hashed it says: the kernel passes and is
+	 * recorded, the initrd is not.
+	 */
+	{
+		static uint8_t	rdbuf[4096];
+		char		rdhex[SHA256_HEX];
+		int		rdfd;
+
+		memset(rdbuf, 0xa5, sizeof(rdbuf));
+		sha256_hex(rdbuf, sizeof(rdbuf), rdhex);
+		rdfd = image(rdbuf, sizeof(rdbuf));
+		CHECK(load_held(&vm, fd, rdfd, rdhex) == 0 &&
+		    says("initrd 4096 bytes sha256="),
+		    "load: an initrd whose digest is the launcher's is taken");
+		CHECK(load_held(&vm, fd, rdfd,
+		    "0000000000000000000000000000000000000000000000000000000000000000")
+		    == -1 && says("initrd: sha256") &&
+		    says("is not the expected") && !says("initrd 4096 bytes"),
+		    "load: an initrd whose digest is not the launcher's is "
+		    "refused, and gets no record");
+		(void)close(rdfd);
+	}
 	(void)close(fd);
 
 	/*

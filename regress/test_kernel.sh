@@ -65,9 +65,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and thirty-six over swm-vmm; the qemu wire
+# Five artifact asserts and forty-two over swm-vmm; the qemu wire
 # leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((41 + (1 - VMM_OK) * 3))
+PLAN=$((47 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -220,7 +220,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 36
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 42
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -415,6 +415,51 @@ else
 		fail "swm-vmm refused -i without -k for the wrong reason"
 	fi
 
+	# A digest is a promise about a file the launcher opened: -K
+	# without -k, and -I without -i, name nothing to hold it to.  A
+	# file that reads otherwise boots nothing and gets no record —
+	# the refusal the blob gets against its signed index — and an
+	# initramfs refused leaves the kernel's record standing alone.
+	_zero=0000000000000000000000000000000000000000000000000000000000000000
+	if timeout 30 "$VMM" -d "$OUT" -K "$_zero" -t 1 < /dev/null \
+	    > "$WORK/vmm-K.log" 2>&1; then
+		fail "swm-vmm accepted -K without -k"
+	elif grep -q '^swm-vmm: -K needs -k' "$WORK/vmm-K.log"; then
+		pass "swm-vmm refuses -K without -k"
+	else
+		tail -2 "$WORK/vmm-K.log" | sed 's/^/    /'
+		fail "swm-vmm refused -K without -k for the wrong reason"
+	fi
+	timeout 30 "$VMM" -k 8 -K "$_zero" -t 5 8< "$OUT/$BLOB" < /dev/null \
+	    > "$WORK/vmm-Kbad.log" 2>&1
+	RC=$?
+	if [ "$RC" -eq 1 ] && \
+	    grep -q '^swm-vmm: kernel: sha256 [0-9a-f]* is not the expected 0000' \
+	    "$WORK/vmm-Kbad.log" && \
+	    ! grep -q 'bytes sha256=' "$WORK/vmm-Kbad.log"; then
+		pass "swm-vmm -K: a kernel whose digest is not the launcher's boots nothing and gets no record"
+	else
+		echo "    exit=$RC"
+		tail -3 "$WORK/vmm-Kbad.log" | sed 's/^/    /'
+		fail "the kernel with the wrong digest was not refused, or was recorded"
+	fi
+	head -c 4096 /dev/urandom > "$WORK/rd.bin"
+	timeout 30 "$VMM" -k 8 -i 7 -I "$_zero" -t 5 8< "$OUT/$BLOB" \
+	    7< "$WORK/rd.bin" < /dev/null > "$WORK/vmm-Ibad.log" 2>&1
+	RC=$?
+	if [ "$RC" -eq 1 ] && \
+	    grep -q '^swm-vmm: kernel [0-9]* bytes sha256=' "$WORK/vmm-Ibad.log" && \
+	    grep -q '^swm-vmm: initrd: sha256 [0-9a-f]* is not the expected 0000' \
+	    "$WORK/vmm-Ibad.log" && \
+	    ! grep -q '^swm-vmm: initrd [0-9]* bytes sha256=' "$WORK/vmm-Ibad.log"; then
+		pass "swm-vmm -I: an initramfs whose digest is not the launcher's boots nothing; the kernel is recorded, the initramfs is not"
+	else
+		echo "    exit=$RC"
+		tail -3 "$WORK/vmm-Ibad.log" | sed 's/^/    /'
+		fail "the initramfs with the wrong digest was not refused, or was recorded"
+	fi
+	rm -f "$WORK/rd.bin"
+
 	# The blob is itself a bzImage.  -k boots the TAMPERED copy from
 	# a descriptor: its flipped byte sits in a setup sector the direct
 	# loader never executes, so it boots the same; no chain is checked
@@ -559,7 +604,7 @@ else
 		_tools=0
 	fi
 	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || [ "$_tools" -ne 1 ]; then
-		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 5
+		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 8
 	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$HOSTK" "$OUT/init" \
 	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
 		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
@@ -568,6 +613,9 @@ else
 		fail "host kernel: the agent boots: not reached"
 		fail "host kernel: the modules load: not reached"
 		fail "host kernel: the disk counts: not reached"
+		fail "host kernel: the wire: not reached"
+		fail "host kernel: the launcher's record of the kernel: not reached"
+		fail "host kernel: the launcher's record of the initramfs: not reached"
 	else
 		# What the builder resolved, from its own word; the agent's
 		# count must match it, and the kernel's own lines must show
@@ -577,21 +625,25 @@ else
 		truncate -s 512M "$WORK/hostdisk.img"
 		mkfs.xfs -q "$WORK/hostdisk.img" > "$WORK/mkfs-host.log" 2>&1 || \
 		    sed 's/^/    /' "$WORK/mkfs-host.log"
-		# The guest's serial (stdout, CR LF) and the VMM's own words
-		# (stderr) kept apart: the record is asserted on the VMM's.
+		# The VMM is told what the launcher expects of both files,
+		# from sha256sum here; a file that read otherwise would boot
+		# nothing.  The guest's serial (stdout, CR LF) and the VMM's
+		# own words (stderr) kept apart: the record is asserted on
+		# the VMM's.
+		_ksum=$(sha256sum "$HOSTK" | cut -d' ' -f1)
+		_klen=$(wc -c < "$HOSTK" | tr -d ' ')
+		_rsum=$(sha256sum "$WORK/guest.cpio" | cut -d' ' -f1)
+		_rlen=$(wc -c < "$WORK/guest.cpio" | tr -d ' ')
 		for _n in 1 2; do
-			timeout 60 "$VMM" -k 8 -i 7 -t 15 -b 9 8< "$HOSTK" \
-			    7< "$WORK/guest.cpio" 9<> "$WORK/hostdisk.img" \
+			timeout 60 "$VMM" -k 8 -K "$_ksum" -i 7 -I "$_rsum" -t 15 \
+			    -b 9 8< "$HOSTK" 7< "$WORK/guest.cpio" \
+			    9<> "$WORK/hostdisk.img" \
 			    < /dev/null > "$WORK/vmm-host$_n.log" \
 			    2> "$WORK/vmm-host$_n.err"
 			tr -d '\r' < "$WORK/vmm-host$_n.log" > "$WORK/vmm-host$_n.txt"
 		done
 		# The record: what the VMM says it loaded is what sha256sum
 		# says the files are, exact lengths, kernel and initramfs.
-		_ksum=$(sha256sum "$HOSTK" | cut -d' ' -f1)
-		_klen=$(wc -c < "$HOSTK" | tr -d ' ')
-		_rsum=$(sha256sum "$WORK/guest.cpio" | cut -d' ' -f1)
-		_rlen=$(wc -c < "$WORK/guest.cpio" | tr -d ' ')
 		if grep -q "^swm-vmm: kernel $_klen bytes sha256=$_ksum\$" \
 		    "$WORK/vmm-host1.err" && \
 		    grep -q "^swm-vmm: initrd $_rlen bytes sha256=$_rsum\$" \
@@ -638,6 +690,42 @@ else
 				fail "host kernel boot $_n: no disk count, or not by the modules"
 			fi
 		done
+		# The wire under the host kernel, launched as a VM session
+		# is: vm_wire_test -s through the none driver, which opens
+		# the kernel and the initramfs, hashes them, says so, and
+		# hands the VMM descriptors and the digests it must find.
+		# The launcher's record must be sha256sum's.
+		if [ ! -x "$WIRETEST" ]; then
+			skip_note "vm_wire_test not built (make check-kernel builds it)" 3
+		else
+			timeout 120 "$WIRETEST" -s -K "$HOSTK" -I "$WORK/guest.cpio" \
+			    > "$WORK/wire-host.out" 2> "$WORK/wire-host.err"
+			RC=$?
+			tr -d '\r' < "$WORK/wire-host.out" > "$WORK/wire-host.txt"
+			if [ "$RC" -eq 0 ] && grep -q 'WIRE PONG-OK' "$WORK/wire-host.txt" && \
+			    grep -q '^guest-std wire ok$' "$WORK/wire-host.txt"; then
+				pass "host kernel: the wire answers through the none driver, kernel and initramfs as descriptors"
+			else
+				echo "    exit=$RC"
+				grep -hE 'WIRE|guest-std|swm-vmm|session' "$WORK/wire-host.txt" \
+				    "$WORK/wire-host.err" | tail -8 | sed 's/^/    /'
+				fail "host kernel: the wire failed through the none driver"
+			fi
+			if grep -q "session wire: kernel $HOSTK $_klen bytes sha256=$_ksum\$" \
+			    "$WORK/wire-host.err"; then
+				pass "host kernel: the launcher's record of the kernel is sha256sum's"
+			else
+				grep 'session wire' "$WORK/wire-host.err" | sed 's/^/    /'
+				fail "host kernel: the launcher's record of the kernel is wrong or missing"
+			fi
+			if grep -q "session wire: initrd $WORK/guest.cpio $_rlen bytes sha256=$_rsum\$" \
+			    "$WORK/wire-host.err"; then
+				pass "host kernel: the launcher's record of the initramfs is sha256sum's"
+			else
+				grep 'session wire' "$WORK/wire-host.err" | sed 's/^/    /'
+				fail "host kernel: the launcher's record of the initramfs is wrong or missing"
+			fi
+		fi
 	fi
 
 	if ! command -v mkfs.xfs > /dev/null 2>&1; then

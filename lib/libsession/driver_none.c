@@ -25,6 +25,7 @@
 
 #include "lib/libsession/driver.h"
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -45,16 +46,19 @@ none_init(void)
 
 /*
  * Fork and exec the daemon with the bus fd.  No namespaces, no
- * pivot_root, no seccomp.  The daemon gets "-f <fd>" just like
- * the container path, so scrotwmd works identically.
+ * pivot_root, no seccomp.  The daemon gets "-f <fd>" just like the
+ * container path, so scrotwmd works identically; a VM also gets the
+ * files the config names, opened and hashed here as the monitor
+ * would, on their descriptors with the digests the VMM must find.
  */
 static pid_t
 none_create(struct session_config *cfg)
 {
-	pid_t	pid;
-	char	fdstr[16];
-	int	sv[2];
-	int	flags;
+	char	*argv[SESSION_ARGV_MAX];
+	char	 argbuf[SESSION_ARGBUF_MAX];
+	char	 errbuf[256];
+	pid_t	 pid;
+	int	 sv[2], keep[SESSION_KEEP_MAX], nkeep, flags, i;
 
 	if (cfg->daemon_path == NULL || cfg->daemon_path[0] == '\0') {
 		errno = EINVAL;
@@ -67,40 +71,52 @@ none_create(struct session_config *cfg)
 		return (-1);
 	}
 
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+	if (session_vm_files_open(cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("session %s: %s",
+		    cfg->name != NULL ? cfg->name : "-", errbuf);
+		errno = EINVAL;
 		return (-1);
+	}
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		session_vm_files_close(cfg);
+		return (-1);
+	}
 
 	pid = fork();
 	if (pid < 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
+		session_vm_files_close(cfg);
 		return (-1);
 	}
 
 	if (pid == 0) {
 		/* Child: close compositor's end. */
 		(void)close(sv[0]);
-
-		/* Clear CLOEXEC on the bus fd so it survives exec. */
-		flags = fcntl(sv[1], F_GETFD);
-		if (flags < 0)
-			_exit(SESSION_EXIT_EXEC);
-		if (fcntl(sv[1], F_SETFD, flags & ~FD_CLOEXEC) != 0)
-			_exit(SESSION_EXIT_EXEC);
-
-		(void)snprintf(fdstr, sizeof(fdstr), "%d", sv[1]);
+		cfg->bus_fd = sv[1];
 
 		/*
-		 * Exec the daemon.  argv = { daemon_path, "-f", fdstr, NULL }.
-		 * envp inherits from parent (no isolation, no env scrubbing).
+		 * What the child hands on — the bus and a VM's files —
+		 * is close-on-exec until here.  No isolation: nothing
+		 * else is closed, and envp is inherited unscrubbed.
 		 */
-		execl(cfg->daemon_path, cfg->daemon_path,
-		    "-f", fdstr, (char *)NULL);
+		nkeep = session_bus_fds(cfg, keep);
+		for (i = 0; i < nkeep; i++) {
+			flags = fcntl(keep[i], F_GETFD);
+			if (flags < 0 ||
+			    fcntl(keep[i], F_SETFD, flags & ~FD_CLOEXEC) != 0)
+				_exit(SESSION_EXIT_EXEC);
+		}
+		if (session_bus_argv(cfg, argv, argbuf, sizeof(argbuf)) != 0)
+			_exit(SESSION_EXIT_FDSETUP);
+		execv(cfg->daemon_path, argv);
 		_exit(SESSION_EXIT_EXEC);
 	}
 
-	/* Parent: close daemon's end, keep compositor's end. */
+	/* Parent: close daemon's end and the files; keep compositor's end. */
 	(void)close(sv[1]);
+	session_vm_files_close(cfg);
 	cfg->bus_fd = sv[0];
 
 	return (pid);

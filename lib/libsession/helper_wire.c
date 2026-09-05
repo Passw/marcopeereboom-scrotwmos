@@ -99,6 +99,9 @@ helper_req_serialize(const struct session_config *cfg,
 	bufsz += (cfg->name ? strlen(cfg->name) : 0) + 1;
 	bufsz += (cfg->rootfs ? strlen(cfg->rootfs) : 0) + 1;
 	bufsz += (cfg->daemon_path ? strlen(cfg->daemon_path) : 0) + 1;
+	bufsz += (cfg->kernel_path ? strlen(cfg->kernel_path) : 0) + 1;
+	bufsz += (cfg->initrd_path ? strlen(cfg->initrd_path) : 0) + 1;
+	bufsz += (cfg->disk_path ? strlen(cfg->disk_path) : 0) + 1;
 	for (i = 0; i < cfg->nmounts; i++) {
 		bufsz += (cfg->mounts[i].src ? strlen(cfg->mounts[i].src) : 0)
 		    + 1;
@@ -123,7 +126,10 @@ helper_req_serialize(const struct session_config *cfg,
 	off = 0;
 	if (strtab_append(buf, bufsz, &off, cfg->name) != 0 ||
 	    strtab_append(buf, bufsz, &off, cfg->rootfs) != 0 ||
-	    strtab_append(buf, bufsz, &off, cfg->daemon_path) != 0)
+	    strtab_append(buf, bufsz, &off, cfg->daemon_path) != 0 ||
+	    strtab_append(buf, bufsz, &off, cfg->kernel_path) != 0 ||
+	    strtab_append(buf, bufsz, &off, cfg->initrd_path) != 0 ||
+	    strtab_append(buf, bufsz, &off, cfg->disk_path) != 0)
 		goto fail;
 
 	for (i = 0; i < cfg->nmounts; i++) {
@@ -165,7 +171,7 @@ helper_req_serialize(const struct session_config *cfg,
 	for (i = 0; i < cfg->nmounts; i++)
 		hdr->mount_flags[i] = (uint32_t)cfg->mounts[i].flags;
 
-	hdr->nstrings = 3 + (2 * (uint32_t)cfg->nmounts) +
+	hdr->nstrings = 6 + (2 * (uint32_t)cfg->nmounts) +
 	    (uint32_t)cfg->nenvp + (uint32_t)nargv;
 	hdr->str_total = (uint32_t)off;
 
@@ -239,7 +245,7 @@ helper_req_deserialize(const struct helper_req *hdr,
 	 * make this impossible today, but the cast makes the
 	 * arithmetic safe regardless of check ordering.
 	 */
-	expected = 3 + (2 * (uint64_t)hdr->nmounts) +
+	expected = 6 + (2 * (uint64_t)hdr->nmounts) +
 	    (uint64_t)hdr->nenvp + (uint64_t)hdr->nargv;
 	if (expected > UINT32_MAX || hdr->nstrings != (uint32_t)expected) {
 		if (errbuf != NULL)
@@ -292,6 +298,26 @@ helper_req_deserialize(const struct helper_req *hdr,
 	if (s == NULL)
 		goto trunc;
 	cfg->daemon_path = s;
+
+	/*
+	 * A VM's files: named or not, and not is NULL, so every reader
+	 * has one test to make.  The launcher opens them; nothing on
+	 * the wire is a descriptor or a digest.
+	 */
+	s = strtab_next(strtab, strtab_len, &off);
+	if (s == NULL)
+		goto trunc;
+	cfg->kernel_path = s[0] != '\0' ? s : NULL;
+
+	s = strtab_next(strtab, strtab_len, &off);
+	if (s == NULL)
+		goto trunc;
+	cfg->initrd_path = s[0] != '\0' ? s : NULL;
+
+	s = strtab_next(strtab, strtab_len, &off);
+	if (s == NULL)
+		goto trunc;
+	cfg->disk_path = s[0] != '\0' ? s : NULL;
 
 	for (i = 0; i < cfg->nmounts; i++) {
 		s = strtab_next(strtab, strtab_len, &off);

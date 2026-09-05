@@ -15,11 +15,12 @@
  */
 
 /*
- * SHA-256 (FIPS 180-4) over one buffer.  One implementation, two
- * readers, compiled from this source into each: the monitor hashes
- * the kernel and initramfs it opens for a VM and records them; the
- * VMM hashes the bytes it maps and holds them against the monitor's
- * digest, or the signed index's for the blob.  In-process rather
+ * SHA-256 (FIPS 180-4), over one buffer or in pieces.  One
+ * implementation, two readers, compiled from this source into each:
+ * the launcher hashes the kernel and initramfs it opens for a VM as
+ * it reads them and records them; the VMM hashes the bytes it maps
+ * and holds them against the launcher's digest, or the signed
+ * index's for the blob.  In-process rather
  * than sha256sum(1): the verifier's fork is the VMM's one exec today
  * and is to go when verification moves in-process
  * (doc/open-questions.html).  Small because
@@ -36,8 +37,20 @@
 #define SHA256_LEN	32
 #define SHA256_HEX	(SHA256_LEN * 2 + 1)
 
+struct sha256_ctx {
+	uint32_t	state[8];
+	uint8_t		buf[64];	/* the block in progress */
+	size_t		buflen;
+	uint64_t	total;		/* bytes seen */
+};
+
+void	sha256_init(struct sha256_ctx *c);
+void	sha256_update(struct sha256_ctx *c, const void *data, size_t len);
+void	sha256_final(struct sha256_ctx *c, uint8_t out[SHA256_LEN]);
+
 void	sha256(const void *data, size_t len, uint8_t out[SHA256_LEN]);
-/* The digest as 64 lowercase hex digits and a NUL. */
+/* A digest as 64 lowercase hex digits and a NUL. */
+void	sha256_tohex(const uint8_t d[SHA256_LEN], char out[SHA256_HEX]);
 void	sha256_hex(const void *data, size_t len, char out[SHA256_HEX]);
 
 #endif

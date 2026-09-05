@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Leg 1 (driver none) makes 12 asserts, leg 2 (privsep) 16.
-PLAN=28
+# Leg 1 (driver none) makes 13 asserts, leg 2 (privsep) 17.
+PLAN=30
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -57,6 +57,14 @@ echo "=== VM session tests ==="
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
 [ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
+# The blob, by the file name the signed index gives it: the config
+# names it as the VM's kernel, so the launcher opens and hashes it
+# and the VMM holds the bytes it maps to that digest.
+BLOB=$(awk '$1 == "guest-std" { print $4 }' "$ROOT/build/kernel/index")
+BLOBFILE="$ROOT/build/kernel/$BLOB"
+[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob in the index (make kernel)"
+BLOB_SUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
+BLOB_LEN=$(wc -c < "$BLOBFILE" | tr -d ' ')
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
@@ -73,6 +81,10 @@ WORKDIR=$(mktemp -d /tmp/swm-vm.XXXXXX)
 [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] || exit 1
 LOG="$WORKDIR/wm.log"
 SERIAL="$WORKDIR/serial.log"
+# The VM's disk: a file the launcher opens read-write and names in
+# its record.  Raw for now; nothing on it is read by anyone yet.
+DISK="$WORKDIR/disk.img"
+truncate -s 64M "$DISK"
 
 cleanup() {
 	if [ -n "$WM_PID" ]; then
@@ -122,6 +134,8 @@ wayland_output_width	= $VM_OUT_W
 wayland_output_height	= $VM_OUT_H
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
+session_kernel[vm1]	= $BLOBFILE
+session_disk[vm1]	= $DISK
 session_cpu_max[vm1]	= 150
 workspace_session[2]	= vm1
 EOF
@@ -267,6 +281,17 @@ else
 	fail "vm session did not launch"
 fi
 
+# The launcher's record: the kernel it opened, at its length and with
+# sha256sum's digest, and the disk by name.  The VMM held the bytes it
+# mapped to that digest, or the launch above would have failed.
+if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
+    grep -q "session vm1: disk $DISK " "$LOG"; then
+	pass "the launcher's record names the kernel with sha256sum's digest and the disk (none)"
+else
+	grep -E 'session vm1: (kernel|initrd|disk)' "$LOG" | sed 's/^/    /'
+	fail "the launcher's record is wrong or missing (none)"
+fi
+
 # The compositor's own handshake answered by the guest agent, and the
 # agent's serial line lands in the shared log (the VMM inherits the
 # compositor's stdout/stderr).
@@ -313,7 +338,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root" 16
+	skip_note "no passwordless sudo; privsep leg needs root" 17
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -356,6 +381,15 @@ else
 		echo "    waited $((_i / 10)).$((_i % 10))s; sudo job alive: $(kill -0 "$WM_ROOT" 2>/dev/null && echo yes || echo no); log: $(wc -c < "$LOG" 2>/dev/null || echo missing) bytes"
 		tail -6 "$LOG" | sed 's/^/    /'
 		fail "vm session did not launch through the monitor"
+	fi
+	# The monitor's record, made as the compositor's user: the same
+	# kernel at the same length and digest, and the disk by name.
+	if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
+	    grep -q "session vm1: disk $DISK " "$LOG"; then
+		pass "the monitor's record names the kernel with sha256sum's digest and the disk (privsep)"
+	else
+		grep -E 'session vm1: (kernel|initrd|disk)' "$LOG" | sed 's/^/    /'
+		fail "the monitor's record is wrong or missing (privsep)"
 	fi
 	# The monitor nulls session stdout for daemons, but hands its
 	# saved original to kind=vm children — the guest console is

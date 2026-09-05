@@ -355,6 +355,42 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 		}
 	}
 
+	/*
+	 * A VM's files: absolute, no traversal, and only a VM names
+	 * them.  What they are is found when the monitor opens them,
+	 * as the compositor's user.
+	 */
+	{
+		const struct {
+			const char	*what;
+			const char	*path;
+		} vmf[3] = {
+			{ "kernel_path", cfg->kernel_path },
+			{ "initrd_path", cfg->initrd_path },
+			{ "disk_path", cfg->disk_path },
+		};
+
+		for (i = 0; i < 3; i++) {
+			if (vmf[i].path == NULL)
+				continue;
+			if (cfg->kind != SESSION_KIND_VM) {
+				(void)snprintf(errbuf, errlen,
+				    "%s is for vm sessions", vmf[i].what);
+				return (-1);
+			}
+			if (vmf[i].path[0] != '/') {
+				(void)snprintf(errbuf, errlen,
+				    "%s must be absolute", vmf[i].what);
+				return (-1);
+			}
+			if (path_has_dotdot(vmf[i].path)) {
+				(void)snprintf(errbuf, errlen,
+				    "%s contains '..'", vmf[i].what);
+				return (-1);
+			}
+		}
+	}
+
 	/* Mount paths: absolute, no traversal. */
 	for (i = 0; i < cfg->nmounts; i++) {
 		if (cfg->mounts[i].src != NULL &&
@@ -643,6 +679,20 @@ handle_create(int ctl_fd)
 		name_copy[0] = '\0';
 
 	/*
+	 * A VM's files are opened here, by the monitor, as the
+	 * compositor's user (run_uid was forced above), hashed and
+	 * recorded, and reach the VMM as descriptors with the digests
+	 * it must find.
+	 */
+	if (cfg.kind == SESSION_KIND_VM &&
+	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+
+	/*
 	 * Block SIGCHLD during session_launch().  session_launch()
 	 * double-forks internally and waitpids the intermediate child.
 	 * Our SIGCHLD handler must not reap it first.
@@ -659,6 +709,8 @@ handle_create(int ctl_fd)
 		monitor_stdout_null();
 
 	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+	/* The child has them, or nobody does. */
+	session_vm_files_close(&cfg);
 
 	if (child_pid < 0) {
 		send_error(ctl_fd, "session_launch failed");

@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		2	/* v2: kind, cg_cpu_max */
+#define HELPER_VERSION		3	/* v3: a VM's kernel, initramfs, disk */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -66,12 +66,13 @@
  *
  * Fixed-size header followed by nstrings NUL-terminated strings
  * in a fixed order:
- *   name, rootfs, daemon_path,
+ *   name, rootfs, daemon_path, kernel_path, initrd_path, disk_path,
  *   mount[0].src, mount[0].dst, ..., mount[N-1].src, mount[N-1].dst,
  *   envp[0], ..., envp[N-1],
  *   argv[0], ..., argv[N-1]
  *
- * Total string count: 3 + (2 * nmounts) + nenvp + nargv
+ * Total string count: 6 + (2 * nmounts) + nenvp + nargv.  A VM's
+ * three paths are empty strings when the config names none.
  */
 struct helper_req {
 	uint32_t	magic;		/* HELPER_MAGIC_REQ */

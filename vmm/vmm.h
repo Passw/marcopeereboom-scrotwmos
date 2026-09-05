@@ -173,12 +173,14 @@ int	arch_vm_init(struct vm *vm);
  * by name: the fds are the launcher's (-k, -i) or, for the blob,
  * main()'s one open after verification.  Each file's length and
  * sha256 are said once it has passed every check, and the kernel's
- * digest must equal expect (64 hex digits from the signed index, or
- * NULL for a kernel taken as it is) or nothing boots.  Returns 0, or
- * -1 with the reason said.
+ * digest must equal expect and the initrd's rd_expect (64 hex digits
+ * each: the signed index's for the blob, the launcher's for files it
+ * opened and hashed, or NULL for a file taken as it is) or nothing
+ * boots.  Returns 0, or -1 with the reason said.
  */
 int	arch_load_kernel(struct vm *vm, int kernel, int initrd,
-	    const char *cmdline, unsigned devs, const char *expect);
+	    const char *cmdline, unsigned devs, const char *expect,
+	    const char *rd_expect);
 int	arch_vcpu_init(struct vm *vm);
 /*
  * Returns 0 = handled, -1 = fatal.  A guest that ends itself does so

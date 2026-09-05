@@ -168,6 +168,9 @@ session_cfg_cleanup(struct swm_screen *s)
 		free(ss->autostart);
 		free(ss->rootfs);
 		free(ss->daemon_path);
+		free(ss->kernel);
+		free(ss->initrd);
+		free(ss->disk);
 		for (i = 0; i < ss->nmounts; i++) {
 			free(ss->mounts[i].src);
 			free(ss->mounts[i].dst);

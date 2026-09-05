@@ -74,7 +74,7 @@ test_bus_mode_minimal(void)
 	    "serialize failed");
 	ASSERT(hdr.magic == HELPER_MAGIC_REQ, "bad magic");
 	ASSERT(hdr.version == HELPER_VERSION, "bad version");
-	ASSERT(hdr.nstrings == 3, "expected 3 strings for bus mode");
+	ASSERT(hdr.nstrings == 6, "expected 6 strings for bus mode");
 	ASSERT(hdr.nargv == 0, "bus mode should have nargv=0");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -137,7 +137,7 @@ test_full_config(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 3 + 4 + 2, "expected 9 strings");
+	ASSERT(hdr.nstrings == 6 + 4 + 2, "expected 12 strings");
 	ASSERT(hdr.nmounts == 2, "nmounts");
 	ASSERT(hdr.nenvp == 2, "nenvp");
 
@@ -200,7 +200,7 @@ test_custom_mode(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nargv == 3, "expected 3 argv entries");
-	ASSERT(hdr.nstrings == 3 + 3, "expected 6 strings");
+	ASSERT(hdr.nstrings == 6 + 3, "expected 9 strings");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -235,7 +235,8 @@ test_empty_strings(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.str_total == 3, "3 empty strings = 3 NUL bytes");
+	/* Three named empty, and a VM's three paths unnamed: six NULs. */
+	ASSERT(hdr.str_total == 6, "6 empty strings = 6 NUL bytes");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -312,7 +313,7 @@ test_max_mounts(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nmounts == SESSION_MOUNTS_MAX, "nmounts");
-	ASSERT(hdr.nstrings == 3 + 2 * SESSION_MOUNTS_MAX,
+	ASSERT(hdr.nstrings == 6 + 2 * SESSION_MOUNTS_MAX,
 	    "string count");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -350,6 +351,56 @@ test_bad_magic(void)
 	PASS("test_bad_magic");
 }
 
+/* --- a VM's files cross as paths; none is NULL --------------------------- */
+
+static void
+test_vm_files(void)
+{
+	struct session_config	in, out;
+	struct helper_req	hdr;
+	uint8_t			*strtab;
+	size_t			 strtab_len;
+	char			 errbuf[256];
+
+	memset(&in, 0, sizeof(in));
+	in.name = "vm";
+	in.rootfs = "/";
+	in.daemon_path = "/usr/bin/swm-vmm";
+	in.kind = SESSION_KIND_VM;
+	in.kernel_path = "/boot/vmlinuz";
+	in.initrd_path = "/var/lib/swm/guest.cpio";
+	in.disk_path = "/home/u/vm.img";
+	in.kernel_fd = 7;		/* the launcher's; must not cross */
+	in.kernel_hash[0] = 'a';
+
+	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
+	    "serialize failed");
+	ASSERT(hdr.nstrings == 6, "expected 6 strings");
+	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
+	ASSERT_STR(out.kernel_path, "/boot/vmlinuz", "kernel_path mismatch");
+	ASSERT_STR(out.initrd_path, "/var/lib/swm/guest.cpio",
+	    "initrd_path mismatch");
+	ASSERT_STR(out.disk_path, "/home/u/vm.img", "disk_path mismatch");
+	ASSERT(out.kernel_fd == 0 && out.kernel_hash[0] == '\0',
+	    "descriptors and digests are the launcher's, not the wire's");
+	free(strtab);
+
+	/* Named none: NULL on the far side, not an empty string. */
+	in.kernel_path = NULL;
+	in.initrd_path = NULL;
+	in.disk_path = NULL;
+	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
+	    "serialize (no files) failed");
+	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
+	ASSERT(out.kernel_path == NULL && out.initrd_path == NULL &&
+	    out.disk_path == NULL, "absent paths must deserialize as NULL");
+	free(strtab);
+
+	PASS("test_vm_files");
+}
+
 /* --- bad version rejected ------------------------------------------------ */
 
 static void
@@ -369,27 +420,30 @@ test_bad_version(void)
 	    "bad version should fail");
 
 	/*
-	 * OLDER versions fail too, and for the RIGHT reason: an
-	 * otherwise-valid serialized request with only the version
-	 * rewritten to 1 must die at the version gate — a zeroed
-	 * header dies at nstrings first and proves nothing about
-	 * the check being != instead of >.
+	 * OLDER versions fail too, every one of them, and for the
+	 * RIGHT reason: an otherwise-valid serialized request with
+	 * only the version rewritten must die at the version gate — a
+	 * zeroed header dies at nstrings first and proves nothing
+	 * about the check being != instead of >.
 	 */
 	{
 		struct session_config	 in;
 		uint8_t			*strtab;
 		size_t			 strtab_len;
+		uint32_t		 v;
 
 		memset(&in, 0, sizeof(in));
-		in.name = "v1";
+		in.name = "old";
 		in.rootfs = "/r";
 		in.daemon_path = "/d";
 		ASSERT(helper_req_serialize(&in, &hdr, &strtab,
-		    &strtab_len) == 0, "serialize for v1 test");
-		hdr.version = 1;
-		ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
-		    &cfg, errbuf, sizeof(errbuf)) == -1,
-		    "version 1 must be rejected, not grandfathered");
+		    &strtab_len) == 0, "serialize for the old-version test");
+		for (v = 1; v < HELPER_VERSION; v++) {
+			hdr.version = v;
+			ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+			    &cfg, errbuf, sizeof(errbuf)) == -1,
+			    "an older version must be rejected, not grandfathered");
+		}
 		free(strtab);
 	}
 
@@ -469,7 +523,7 @@ test_nmounts_overflow(void)
 	hdr.magic = HELPER_MAGIC_REQ;
 	hdr.version = HELPER_VERSION;
 	hdr.nmounts = SESSION_MOUNTS_MAX + 1;
-	hdr.nstrings = 3 + 2 * (SESSION_MOUNTS_MAX + 1);
+	hdr.nstrings = 6 + 2 * (SESSION_MOUNTS_MAX + 1);
 	hdr.str_total = 0;
 
 	ASSERT(helper_req_deserialize(&hdr, &dummy, 0,
@@ -496,6 +550,7 @@ main(void)
 	test_bad_version();
 	test_truncated_strtab();
 	test_nstrings_mismatch();
+	test_vm_files();
 	test_nmounts_overflow();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);

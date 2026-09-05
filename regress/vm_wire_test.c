@@ -28,6 +28,12 @@
  *   vm_wire_test -s -k      the same, but kill -9 the VMM after the
  *                           handshake: the bus must read EOF, nothing
  *                           else.  Death is contained, not fatal.
+ *   vm_wire_test -s -K kernel [-I initrd]
+ *                           the same under a kernel file and its
+ *                           initramfs, which the none driver opens
+ *                           and hashes as the launcher of a VM
+ *                           session does; its record lands on stderr
+ *                           and the VMM holds the bytes to it.
  *
  * Exit 0 is the verdict.  The VMM inherits our stdout, so its serial
  * console lands in whatever log the harness gave us.
@@ -194,7 +200,7 @@ run_socket(const char *path)
  * SHUTDOWN over the bus, destroy (TERM, deadline, KILL), EOF.
  */
 static int
-run_session(int kill9)
+run_session(int kill9, const char *kpath, const char *ipath)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
@@ -211,6 +217,9 @@ run_session(int kill9)
 	cfg.rootfs = "/";
 	cfg.daemon_path = vmm;
 	cfg.net = SESSION_NET_HOST;
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = kpath;
+	cfg.initrd_path = ipath;
 	if (d->init() != 0)
 		errx(1, "driver init failed");
 	pid = d->create(&cfg);
@@ -281,7 +290,8 @@ run_session(int kill9)
 int
 main(int argc, char **argv)
 {
-	int	ch, spawn = 0, kill9 = 0;
+	const char	*kpath = NULL, *ipath = NULL;
+	int		 ch, spawn = 0, kill9 = 0;
 
 	/*
 	 * The VMM can die between our handshake and our next send;
@@ -291,23 +301,32 @@ main(int argc, char **argv)
 	 */
 	(void)signal(SIGPIPE, SIG_IGN);
 
-	while ((ch = getopt(argc, argv, "sk")) != -1) {
+	while ((ch = getopt(argc, argv, "I:K:ks")) != -1) {
 		switch (ch) {
-		case 's':
-			spawn = 1;
+		case 'I':
+			ipath = optarg;
+			break;
+		case 'K':
+			kpath = optarg;
 			break;
 		case 'k':
 			kill9 = 1;
 			break;
+		case 's':
+			spawn = 1;
+			break;
 		default:
-			errx(1, "usage: vm_wire_test <socket> | -s [-k]");
+			errx(1, "usage: vm_wire_test <socket> | "
+			    "-s [-k] [-K kernel [-I initrd]]");
 		}
 	}
 	argc -= optind;
 	argv += optind;
+	if (ipath != NULL && kpath == NULL)
+		errx(1, "-I needs -K: an initramfs rides on a kernel");
 	if (spawn && argc == 0)
-		return (run_session(kill9));
-	if (!spawn && !kill9 && argc == 1)
+		return (run_session(kill9, kpath, ipath));
+	if (!spawn && !kill9 && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
-	errx(1, "usage: vm_wire_test <socket> | -s [-k]");
+	errx(1, "usage: vm_wire_test <socket> | -s [-k] [-K kernel [-I initrd]]");
 }

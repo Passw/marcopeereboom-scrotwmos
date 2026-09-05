@@ -129,6 +129,37 @@ main(void)
 	    "two mebibytes and 33 bytes: the length keeps its high bytes");
 	free(big);
 
+	/*
+	 * In pieces: the same bytes fed in pieces of every size that
+	 * straddles a block digest as one buffer does.  The launcher
+	 * hashes the files it opens this way.
+	 */
+	{
+		static const size_t	 piece[] = { 1, 63, 64, 65, 100, 4096 };
+		static uint8_t		 v[10000];
+		struct sha256_ctx	 c;
+		uint8_t			 d[SHA256_LEN], one[SHA256_LEN];
+		size_t			 k, off, n;
+		int			 same = 1;
+
+		for (k = 0; k < sizeof(v); k++)
+			v[k] = (uint8_t)(k * 7 + 3);
+		sha256(v, sizeof(v), one);
+		for (k = 0; k < sizeof(piece) / sizeof(piece[0]) && same; k++) {
+			sha256_init(&c);
+			for (off = 0; off < sizeof(v); off += n) {
+				n = piece[k];
+				if (n > sizeof(v) - off)
+					n = sizeof(v) - off;
+				sha256_update(&c, v + off, n);
+			}
+			sha256_final(&c, d);
+			same = memcmp(d, one, SHA256_LEN) == 0;
+		}
+		CHECK(same, "in pieces of 1, 63, 64, 65, 100 and 4096 bytes, "
+		    "the digest is the one-shot's");
+	}
+
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);
 }

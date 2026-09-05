@@ -17,6 +17,8 @@
 #define _GNU_SOURCE	/* unshare(2), sethostname(2), pipe2(2) */
 
 #include "lib/libsession/session.h"
+#include "lib/libsession/seccomp.h"
+#include "lib/libdigest/sha256.h"
 
 #include <err.h>
 #include <errno.h>
@@ -34,7 +36,6 @@
 #include <linux/capability.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
-#include "lib/libsession/seccomp.h"
 #include <net/if.h>
 #include <sched.h>
 #include <sys/ioctl.h>
@@ -45,6 +46,8 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
+
+_Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 
 /* Prefix for host-side paths accessed before umount of old root. */
 #define OLD_ROOT		"/.old_root"
@@ -590,6 +593,15 @@ static const int seccomp_relay[] = {
  *   prctl: blanket allow — dangerous ops require capabilities
  *     that are already dropped.
  */
+/*
+ * The app filter also sits under the VMM's own (vmm/seccomp_vmm.c),
+ * which the monitor installs on a VM child before exec.  Filters
+ * intersect and the harsher action wins: a syscall the VMM needs
+ * that is missing here would be answered by this filter's EPERM
+ * before the VMM's could allow it — the swallow the VMM's filter
+ * exists to avoid — so this list must stay a SUPERSET of vmm_rules.
+ * (A stray syscall's KILL is never lowered; KILL outranks all.)
+ */
 static const int seccomp_app[] = {
 	/* Memory management. */
 	SYS_brk, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_mremap,
@@ -883,12 +895,85 @@ validate_session_name(const char *name)
 	if (name[0] == '.')
 		return (-1);
 
-	/* Reject slashes — name must be a single path component. */
+	/*
+	 * Reject slashes (name must be a single path component) and
+	 * control characters: a name reaches the launcher's record on a
+	 * shared stream, so a line break would forge a record line — the
+	 * same discipline vm_path_check applies to paths.  This runs on
+	 * the launch path (container and privsep), where the wire's
+	 * validate_name is also ahead of it; both refuse control
+	 * characters so neither leans on the other.  The none driver
+	 * validates no name: it runs in the compositor's own process,
+	 * with no trust boundary to forge a line across.
+	 */
 	for (p = name; *p != '\0'; p++) {
-		if (*p == '/')
+		if (*p == '/' || (unsigned char)*p < 0x20 || *p == 0x7f)
 			return (-1);
 	}
 
+	return (0);
+}
+
+/*
+ * One of a VM's paths: absent, or absolute, bounded, and free of
+ * control characters — the launcher says the path in its record, so
+ * a path may not carry a line break that would write the record's
+ * next line.  High bytes (0x80-0xFF) pass: a UTF-8 path is
+ * legitimate and cannot forge a line.
+ */
+static int
+vm_path_check(const char *what, const char *path, char *errbuf, size_t errlen)
+{
+	const char	*p;
+
+	if (path == NULL)
+		return (0);
+	if (path[0] != '/') {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "%s path must be absolute", what);
+		return (-1);
+	}
+	if (strlen(path) >= SESSION_PATH_MAX) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "%s path too long", what);
+		return (-1);
+	}
+	for (p = path; *p != '\0'; p++) {
+		if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "%s path has control characters", what);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * A VM's files, as named: only a VM has them, an initramfs rides on
+ * a kernel, and each path passes vm_path_check.  The one check both
+ * the validator and the opener make, so a launcher that never
+ * validates refuses the same configs.
+ */
+static int
+vm_files_check(const struct session_config *cfg, char *errbuf, size_t errlen)
+{
+	if (cfg->kind != SESSION_KIND_VM && (cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "only a vm session takes a kernel, initramfs or disk");
+		return (-1);
+	}
+	if (cfg->initrd_path != NULL && cfg->kernel_path == NULL) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "an initramfs needs a kernel");
+		return (-1);
+	}
+	if (vm_path_check("kernel", cfg->kernel_path, errbuf, errlen) != 0 ||
+	    vm_path_check("initrd", cfg->initrd_path, errbuf, errlen) != 0 ||
+	    vm_path_check("disk", cfg->disk_path, errbuf, errlen) != 0)
+		return (-1);
 	return (0);
 }
 
@@ -1052,6 +1137,10 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	/* A VM's files, as named; whether they open is found at launch. */
+	if (vm_files_check(cfg, errbuf, errlen) != 0)
+		return (-1);
+
 	/* Cgroup resource limits validation. */
 
 	if (cfg->cg_cpu_max > SESSION_CPU_MAX_PCT) {
@@ -1078,6 +1167,302 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	return (validate_mounts(cfg, errbuf, errlen));
+}
+
+/*
+ * The identity a VM's files are opened as.  A launcher that is root
+ * opening what an unprivileged compositor named would open anything
+ * on the host for a process that runs as the compositor's user; so
+ * for the opens it becomes that user, the way the session will be —
+ * its uid and gid, no supplementary groups — and the kernel judges
+ * each path as it would for the session itself.  A launcher that is
+ * not root, or a session with no identity change, opens as it is.
+ * OpenSSH's temporarily_use_uid, in the small: root's real uid lets
+ * the effective one back.
+ */
+struct as_session {
+	int	 switched;
+	int	 ngroups;
+	gid_t	*groups;	/* the launcher's own, to give back */
+};
+
+static int
+as_session_begin(const struct session_config *cfg, struct as_session *as)
+{
+	int	n;
+
+	as->switched = 0;
+	as->groups = NULL;
+	if (cfg->run_uid == 0 || geteuid() != 0)
+		return (0);
+	n = getgroups(0, NULL);
+	if (n < 0)
+		return (-1);
+	as->groups = calloc((size_t)n + 1, sizeof(gid_t));
+	if (as->groups == NULL)
+		return (-1);
+	as->ngroups = getgroups(n + 1, as->groups);
+	if (as->ngroups < 0)
+		return (-1);
+	if (setgroups(0, NULL) != 0)
+		return (-1);
+	as->switched = 1;
+	if (setegid(cfg->run_gid) != 0 || seteuid(cfg->run_uid) != 0)
+		return (-1);
+	return (0);
+}
+
+/* Back to root, or die: a launcher left as the user launches nothing. */
+static void
+as_session_end(struct as_session *as)
+{
+	if (as->switched) {
+		if (seteuid(0) != 0 || setegid(0) != 0 ||
+		    setgroups((size_t)as->ngroups, as->groups) != 0)
+			err(1, "session: cannot take the launcher's identity back");
+		as->switched = 0;
+	}
+	free(as->groups);
+	as->groups = NULL;
+}
+
+/*
+ * One of the files: a regular file, opened with the flags given, and
+ * when hash is not NULL read through — pread, so the offset stays at
+ * zero for the VMM — and digested.  The path is the compositor's
+ * word and the launcher may be root, so the open never waits (a fifo
+ * with no writer would park the monitor for good, and a compromised
+ * compositor can name one) and what is hashed is bounded both before
+ * the read (the fstat) and during it (the loop), since the file can
+ * grow after the stat.  *len is the bytes read, or the size of a
+ * file not hashed.  Returns the descriptor, or -1 with errbuf filled.
+ */
+static int
+vm_file_open(const char *what, const char *path, int flags, char *hash,
+    off_t *len, char *errbuf, size_t errlen)
+{
+	struct sha256_ctx	 c;
+	struct stat		 st;
+	uint8_t			 buf[16384], d[SHA256_LEN];
+	ssize_t			 n;
+	int			 fd, fl;
+
+	fd = open(path, flags | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+	if (fd < 0) {
+		snprintf(errbuf, errlen, "%s %s: %s", what, path,
+		    strerror(errno));
+		return (-1);
+	}
+	/* Stdio closed would make a guest file fd 0: never an option. */
+	if (fd < 3) {
+		snprintf(errbuf, errlen, "%s %s: stdio is not open", what,
+		    path);
+		(void)close(fd);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0) {
+		snprintf(errbuf, errlen, "%s %s: fstat: %s", what, path,
+		    strerror(errno));
+		(void)close(fd);
+		return (-1);
+	}
+	if (!S_ISREG(st.st_mode)) {
+		snprintf(errbuf, errlen, "%s %s: not a regular file", what,
+		    path);
+		(void)close(fd);
+		return (-1);
+	}
+	if (hash != NULL && st.st_size > (off_t)SESSION_VM_FILE_MAX) {
+		snprintf(errbuf, errlen,
+		    "%s %s: %lld bytes, more than the guest's RAM", what, path,
+		    (long long)st.st_size);
+		(void)close(fd);
+		return (-1);
+	}
+	/* A regular file: the descriptor the VMM gets is a plain one. */
+	fl = fcntl(fd, F_GETFL);
+	if (fl == -1 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
+		snprintf(errbuf, errlen, "%s %s: fcntl: %s", what, path,
+		    strerror(errno));
+		(void)close(fd);
+		return (-1);
+	}
+	*len = 0;
+	if (hash == NULL) {
+		*len = st.st_size;
+		return (fd);
+	}
+	sha256_init(&c);
+	for (;;) {
+		n = pread(fd, buf, sizeof(buf), *len);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0) {
+			snprintf(errbuf, errlen, "%s %s: read: %s", what, path,
+			    strerror(errno));
+			(void)close(fd);
+			return (-1);
+		}
+		if (n == 0)
+			break;
+		sha256_update(&c, buf, (size_t)n);
+		*len += n;
+		/*
+		 * The fstat cap is a snapshot; a compositor can name a
+		 * file it grows after the stat, so the read is bounded
+		 * too — the single-threaded root monitor must not be made
+		 * to hash without end.
+		 */
+		if (*len > (off_t)SESSION_VM_FILE_MAX) {
+			snprintf(errbuf, errlen,
+			    "%s %s: grew past %llu bytes while reading", what,
+			    path, (unsigned long long)SESSION_VM_FILE_MAX);
+			(void)close(fd);
+			return (-1);
+		}
+	}
+	sha256_final(&c, d);
+	sha256_tohex(d, hash);
+	return (fd);
+}
+
+int
+session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
+{
+	struct as_session	 as;
+	const char		*name;
+	off_t			 len;
+	int			 rv;
+
+	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
+	if (vm_files_check(cfg, errbuf, errlen) != 0)
+		return (-1);
+	if (cfg->kernel_path == NULL && cfg->disk_path == NULL)
+		return (0);
+	name = cfg->name != NULL ? cfg->name : "-";
+	if (as_session_begin(cfg, &as) != 0) {
+		snprintf(errbuf, errlen, "cannot open the vm's files as uid %u: %s",
+		    (unsigned)cfg->run_uid, strerror(errno));
+		as_session_end(&as);
+		return (-1);
+	}
+	rv = -1;
+	if (cfg->kernel_path != NULL) {
+		cfg->kernel_fd = vm_file_open("kernel", cfg->kernel_path,
+		    O_RDONLY, cfg->kernel_hash, &len, errbuf, errlen);
+		if (cfg->kernel_fd < 0)
+			goto out;
+		warnx("session %s: kernel %s %lld bytes sha256=%s", name,
+		    cfg->kernel_path, (long long)len, cfg->kernel_hash);
+	}
+	if (cfg->initrd_path != NULL) {
+		cfg->initrd_fd = vm_file_open("initrd", cfg->initrd_path,
+		    O_RDONLY, cfg->initrd_hash, &len, errbuf, errlen);
+		if (cfg->initrd_fd < 0)
+			goto out;
+		warnx("session %s: initrd %s %lld bytes sha256=%s", name,
+		    cfg->initrd_path, (long long)len, cfg->initrd_hash);
+	}
+	if (cfg->disk_path != NULL) {
+		cfg->disk_fd = vm_file_open("disk", cfg->disk_path, O_RDWR,
+		    NULL, &len, errbuf, errlen);
+		if (cfg->disk_fd < 0)
+			goto out;
+		warnx("session %s: disk %s %lld bytes", name, cfg->disk_path,
+		    (long long)len);
+	}
+	rv = 0;
+out:
+	as_session_end(&as);
+	if (rv != 0)
+		session_vm_files_close(cfg);
+	return (rv);
+}
+
+void
+session_vm_files_close(struct session_config *cfg)
+{
+	if (cfg->kernel_fd > 0)
+		(void)close(cfg->kernel_fd);
+	if (cfg->initrd_fd > 0)
+		(void)close(cfg->initrd_fd);
+	if (cfg->disk_fd > 0)
+		(void)close(cfg->disk_fd);
+	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
+}
+
+int
+session_bus_fds(const struct session_config *cfg, int *keep)
+{
+	int	n = 0;
+
+	keep[n++] = cfg->bus_fd;
+	if (cfg->kernel_fd > 0)
+		keep[n++] = cfg->kernel_fd;
+	if (cfg->initrd_fd > 0)
+		keep[n++] = cfg->initrd_fd;
+	if (cfg->disk_fd > 0)
+		keep[n++] = cfg->disk_fd;
+	return (n);
+}
+
+/* A descriptor's number, into buf: the pointer, or NULL if it will not fit. */
+static char *
+argnum(int fd, char *buf, size_t len, size_t *off)
+{
+	char	*p;
+	int	 n;
+
+	if (*off >= len)
+		return (NULL);
+	p = buf + *off;
+	n = snprintf(p, len - *off, "%d", fd);
+	if (n < 0 || (size_t)n >= len - *off)
+		return (NULL);
+	*off += (size_t)n + 1;
+	return (p);
+}
+
+/*
+ * At most fourteen: the program, the bus, a kernel and an initramfs
+ * each with its digest, a disk, and the end.
+ */
+_Static_assert(SESSION_ARGV_MAX >= 14, "the bus argv fits");
+
+int
+session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
+    size_t len)
+{
+	size_t	off = 0;
+	int	ac = 0;
+
+	argv[ac++] = (char *)cfg->daemon_path;
+	argv[ac++] = (char *)"-f";
+	if ((argv[ac++] = argnum(cfg->bus_fd, buf, len, &off)) == NULL)
+		return (-1);
+	if (cfg->kernel_fd > 0) {
+		argv[ac++] = (char *)"-k";
+		if ((argv[ac++] = argnum(cfg->kernel_fd, buf, len, &off)) ==
+		    NULL)
+			return (-1);
+		argv[ac++] = (char *)"-K";
+		argv[ac++] = (char *)cfg->kernel_hash;
+	}
+	if (cfg->initrd_fd > 0) {
+		argv[ac++] = (char *)"-i";
+		if ((argv[ac++] = argnum(cfg->initrd_fd, buf, len, &off)) ==
+		    NULL)
+			return (-1);
+		argv[ac++] = (char *)"-I";
+		argv[ac++] = (char *)cfg->initrd_hash;
+	}
+	if (cfg->disk_fd > 0) {
+		argv[ac++] = (char *)"-b";
+		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	argv[ac] = NULL;
+	return (0);
 }
 
 /* Exit code for "killed by signal N" per POSIX convention. */
@@ -1195,7 +1580,7 @@ relay_and_exit(pid_t child, const sigset_t *oldmask)
 	/* NOTREACHED */
 }
 
-/* Forward declaration; defined after close_fds_above(). */
+/* Forward declaration; defined after close_all_but(). */
 static void __attribute__((__noreturn__))
 child_exec(const struct session_config *cfg, pid_t launcher);
 
@@ -1302,26 +1687,60 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 }
 
 /*
- * Close all file descriptors above start_fd.
- * Uses close_range(2) (Linux 5.9+) with sysconf fallback.
+ * Close the descriptors lo..hi, hi of -1 meaning every one above lo.
+ * close_range(2) (Linux 5.9+) with the sysconf walk as the fallback.
  */
 static void
-close_fds_above(int start_fd)
+close_span(int lo, int hi)
 {
 	int	fd, max_fd;
 
+	if (hi >= 0 && lo > hi)
+		return;
 #ifdef SYS_close_range
-	if (syscall(SYS_close_range, (unsigned int)(start_fd + 1),
-	    ~0U, 0) == 0)
+	if (syscall(SYS_close_range, (unsigned int)lo,
+	    hi < 0 ? ~0U : (unsigned int)hi, 0) == 0)
 		return;
 #endif
-
-	/* Fallback for older kernels. */
 	max_fd = (int)sysconf(_SC_OPEN_MAX);
 	if (max_fd < 0)
 		max_fd = 1024;
-	for (fd = start_fd + 1; fd < max_fd; fd++)
+	if (hi < 0 || hi >= max_fd)
+		hi = max_fd - 1;
+	for (fd = lo; fd <= hi; fd++)
 		(void)close(fd);
+}
+
+/*
+ * Close every descriptor above stderr but the ones kept, and clear
+ * close-on-exec on those: what the exec'd program inherits is
+ * exactly the kept set — the bus, and for a VM the files the
+ * launcher opened for it — and none of the launcher's own (DRM, GPU,
+ * Wayland, the other sessions' ends).  keep is sorted in place;
+ * duplicates and stdio in it are ignored.
+ */
+static void
+close_all_but(int *keep, int n)
+{
+	int	i, j, t, lo, flags;
+
+	for (i = 1; i < n; i++)
+		for (j = i; j > 0 && keep[j - 1] > keep[j]; j--) {
+			t = keep[j];
+			keep[j] = keep[j - 1];
+			keep[j - 1] = t;
+		}
+	lo = STDERR_FILENO + 1;
+	for (i = 0; i < n; i++) {
+		if (keep[i] < lo)
+			continue;
+		close_span(lo, keep[i] - 1);
+		flags = fcntl(keep[i], F_GETFD);
+		if (flags != -1)
+			(void)fcntl(keep[i], F_SETFD, flags & ~FD_CLOEXEC);
+		lo = keep[i] + 1;
+	}
+	close_span(lo, -1);
 }
 
 /*
@@ -1616,11 +2035,10 @@ static void __attribute__((__noreturn__))
 child_exec(const struct session_config *cfg, pid_t launcher)
 {
 	char		*full_envp[SESSION_ENV_MAX + 4];
-	char		*bus_argv[4];
+	char		*bus_argv[SESSION_ARGV_MAX];
+	char		 argbuf[SESSION_ARGBUF_MAX];
 	sigset_t	 empty;
-	int		 bus_fd, fd, flags, i, ei;
-	char		 fdarg[] = "-f";
-	char		 fdstr[16];
+	int		 keep[SESSION_KEEP_MAX], i, ei;
 	char		 pathenv[] = "PATH=/usr/bin:/bin:/usr/local/bin";
 	char		 xdgenv[] = "XDG_RUNTIME_DIR=/tmp";
 
@@ -1699,7 +2117,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		 * Custom exec mode.  Close all fds above stderr;
 		 * the bus fd is not passed to custom-mode targets.
 		 */
-		close_fds_above(STDERR_FILENO);
+		close_all_but(NULL, 0);
 
 		/* Reset signal mask before exec. */
 		sigemptyset(&empty);
@@ -1727,35 +2145,20 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	}
 
 	/*
-	 * Bus mode: close all fds except the bus fd.
-	 * Compositor fds (DRM, GPU, Wayland) must not leak
-	 * into the namespace.
+	 * Bus mode: what the program inherits is the bus and, for a
+	 * VM, the files the launcher opened for it — nothing else.
+	 * The compositor's descriptors (DRM, GPU, Wayland, the other
+	 * sessions' ends) must not leak into the session.
 	 */
-	bus_fd = cfg->bus_fd;
-	for (fd = 3; fd < bus_fd; fd++)
-		(void)close(fd);
-	close_fds_above(bus_fd);
-
-	/*
-	 * Clear CLOEXEC on bus_fd so it survives execve.
-	 * The socketpair was created with SOCK_CLOEXEC.
-	 */
-	flags = fcntl(bus_fd, F_GETFD);
-	if (flags != -1)
-		(void)fcntl(bus_fd, F_SETFD, flags & ~FD_CLOEXEC);
+	close_all_but(keep, session_bus_fds(cfg, keep));
 
 	/* Reset signal mask before exec. */
 	sigemptyset(&empty);
 	(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
-	/* Bus mode: daemon_path -f <bus_fd>. */
-	if (snprintf_safe(fdstr, sizeof(fdstr), "%d", bus_fd) != 0)
+	/* Bus mode: daemon_path -f <bus_fd>, and a VM's files. */
+	if (session_bus_argv(cfg, bus_argv, argbuf, sizeof(argbuf)) != 0)
 		_exit(SESSION_EXIT_FDSETUP);
-
-	bus_argv[0] = (char *)cfg->daemon_path;
-	bus_argv[1] = fdarg;
-	bus_argv[2] = fdstr;
-	bus_argv[3] = NULL;
 
 	/*
 	 * Build envp: PATH and XDG_RUNTIME_DIR first, then caller's
@@ -1887,7 +2290,7 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		 * change uid/gid to match the grandchild so signal
 		 * delivery works without CAP_KILL.
 		 */
-		close_fds_above(STDERR_FILENO);
+		close_all_but(NULL, 0);
 		if (chdir("/") != 0)
 			_exit(SESSION_EXIT_CHDIR);
 		if (cfg->run_uid != 0) {
@@ -1942,13 +2345,13 @@ child_setup(const struct session_config *cfg, int sync_fd)
 
 	/*
 	 * Close all inherited fds except the bus fd.  Move the bus
-	 * fd to fd 3 (lowest slot above stderr) so close_fds_above
-	 * can wipe everything else.  This prevents compositor fds
-	 * (DRM, GPU, Wayland) from leaking into the namespace while
-	 * keeping the bus channel alive for child_exec().
+	 * fd to fd 3 (lowest slot above stderr) and keep only that.
+	 * This prevents compositor fds (DRM, GPU, Wayland) from
+	 * leaking into the namespace while keeping the bus channel
+	 * alive for child_exec().
 	 */
 	{
-		int	bfd = cfg->bus_fd;
+		int	bfd = cfg->bus_fd, keep = 3;
 
 		if (bfd != 3) {
 			if (dup2(bfd, 3) < 0)
@@ -1957,8 +2360,8 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		}
 		/* Safe: we own this memory post-fork, const is advisory. */
 		((struct session_config *)cfg)->bus_fd = 3;
+		close_all_but(&keep, 1);
 	}
-	close_fds_above(3);
 	(void)sigprocmask(SIG_SETMASK, &old, NULL);
 
 	if (setup_rootfs(cfg) != 0)

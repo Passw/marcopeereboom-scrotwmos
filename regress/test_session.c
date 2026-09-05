@@ -24,10 +24,13 @@
 #define _GNU_SOURCE	/* unshare(2) */
 
 #include "lib/libsession/session.h"
+#include "lib/libdigest/sha256.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -94,6 +97,319 @@ default_config(struct session_config *cfg)
 }
 
 /* --- Validation tests (unprivileged) --- */
+
+/* --- A VM's files: the paths as named, the opens as made --- */
+
+/* Count our open descriptors: a failed open must leave none behind. */
+static int
+open_fds(void)
+{
+	DIR		*d;
+	struct dirent	*e;
+	int		 n = 0;
+
+	d = opendir("/proc/self/fd");
+	if (d == NULL)
+		return (-1);
+	while ((e = readdir(d)) != NULL)
+		if (e->d_name[0] != '.')
+			n++;
+	closedir(d);
+	return (n - 1);		/* the directory's own */
+}
+
+static void
+test_validate_vm_paths(void)
+{
+	static const struct {
+		int		 kind;
+		const char	*kernel, *initrd, *disk;
+		const char	*want;		/* NULL: valid */
+		const char	*what;
+	} cases[] = {
+		{ SESSION_KIND_VM, "/boot/vmlinuz", "/var/rd.cpio", "/vm.img",
+		    NULL, "a vm with three absolute paths is valid" },
+		{ SESSION_KIND_VM, NULL, NULL, NULL,
+		    NULL, "a vm naming no files is valid" },
+		{ SESSION_KIND_DAEMON, "/boot/vmlinuz", NULL, NULL,
+		    "only a vm session", "a daemon naming a kernel is refused" },
+		{ SESSION_KIND_DAEMON, NULL, NULL, "/vm.img",
+		    "only a vm session", "a daemon naming a disk is refused" },
+		{ SESSION_KIND_VM, NULL, "/var/rd.cpio", NULL,
+		    "needs a kernel", "an initramfs without a kernel is refused" },
+		{ SESSION_KIND_VM, "boot/vmlinuz", NULL, NULL,
+		    "must be absolute", "a relative kernel path is refused" },
+		{ SESSION_KIND_VM, "/boot/vmlinuz", NULL, "vm.img",
+		    "must be absolute", "a relative disk path is refused" },
+		{ SESSION_KIND_VM, "/boot/vm\nlinuz", NULL, NULL,
+		    "control characters",
+		    "a kernel path with a line break is refused" },
+		{ SESSION_KIND_VM, NULL, NULL, "/vm\x7f.img",
+		    "control characters", "a disk path with DEL is refused" },
+	};
+	struct session_config	cfg;
+	char			errbuf[256], longpath[SESSION_PATH_MAX + 8];
+	size_t			i;
+	int			rv;
+
+	tests_run++;
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		default_config(&cfg);
+		cfg.rootfs = "/";
+		cfg.kind = cases[i].kind;
+		cfg.kernel_path = cases[i].kernel;
+		cfg.initrd_path = cases[i].initrd;
+		cfg.disk_path = cases[i].disk;
+		errbuf[0] = '\0';
+		rv = session_config_validate(&cfg, errbuf, sizeof(errbuf));
+		if (cases[i].want == NULL) {
+			if (rv != 0) {
+				printf("  %s: %s\n", cases[i].what, errbuf);
+				FAIL(cases[i].what);
+			}
+		} else if (rv != -1 || strstr(errbuf, cases[i].want) == NULL) {
+			printf("  %s: rv %d, \"%s\"\n", cases[i].what, rv, errbuf);
+			FAIL(cases[i].what);
+		}
+	}
+	/* Bounded: a path of SESSION_PATH_MAX is one byte too many. */
+	memset(longpath, 'a', sizeof(longpath) - 1);
+	longpath[0] = '/';
+	longpath[SESSION_PATH_MAX] = '\0';
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = longpath;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "too long") != NULL,
+	    "a kernel path of SESSION_PATH_MAX is refused");
+	tests_passed++;
+	printf("PASS: validate: a vm's paths as named\n");
+}
+
+static void
+test_vm_files_open(void)
+{
+	struct session_config	cfg;
+	char			dir[] = "/tmp/vmfiles-XXXXXX";
+	char			kernel[PATH_MAX], disk[PATH_MAX], fifo[PATH_MAX];
+	char			big[PATH_MAX], errbuf[256], hex[SHA256_HEX];
+	static const char	bytes[] = "not a kernel, but 30 bytes\n\n\n";
+	int			fd, before;
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL) {
+		printf("  mkdtemp: %s\n", strerror(errno));
+		FAIL("vm files: mkdtemp");
+	}
+	snprintf(kernel, sizeof(kernel), "%s/kernel", dir);
+	snprintf(disk, sizeof(disk), "%s/disk", dir);
+	snprintf(fifo, sizeof(fifo), "%s/fifo", dir);
+	snprintf(big, sizeof(big), "%s/big", dir);
+	fd = open(kernel, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, bytes, sizeof(bytes) - 1) !=
+	    (ssize_t)(sizeof(bytes) - 1) || close(fd) != 0)
+		FAIL("vm files: cannot write the kernel file");
+	fd = open(disk, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || ftruncate(fd, 4096) != 0 || close(fd) != 0)
+		FAIL("vm files: cannot make the disk file");
+	if (mkfifo(fifo, 0644) != 0)
+		FAIL("vm files: mkfifo");
+	fd = open(big, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || ftruncate(fd, (off_t)SESSION_VM_FILE_MAX + 1) != 0 ||
+	    close(fd) != 0)
+		FAIL("vm files: cannot make the sparse file");
+	sha256_hex(bytes, sizeof(bytes) - 1, hex);
+
+	/* The good case: both open, the kernel hashed, the offset at 0. */
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = kernel;
+	cfg.disk_path = disk;
+	before = open_fds();
+	errbuf[0] = '\0';
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+	ASSERT(cfg.kernel_fd > 2 && cfg.disk_fd > 2 && cfg.initrd_fd == 0,
+	    "vm files: the kernel and disk are open, no initramfs");
+	ASSERT(strcmp(cfg.kernel_hash, hex) == 0,
+	    "vm files: the kernel's digest is sha256 of its bytes");
+	ASSERT(lseek(cfg.kernel_fd, 0, SEEK_CUR) == 0,
+	    "vm files: the kernel is hashed by pread, its offset stays 0");
+	ASSERT((fcntl(cfg.kernel_fd, F_GETFD) & FD_CLOEXEC) != 0 &&
+	    (fcntl(cfg.kernel_fd, F_GETFL) & O_NONBLOCK) == 0,
+	    "vm files: close-on-exec, and plain once checked");
+	ASSERT((fcntl(cfg.disk_fd, F_GETFL) & O_ACCMODE) == O_RDWR,
+	    "vm files: the disk is open read-write");
+	session_vm_files_close(&cfg);
+	ASSERT(cfg.kernel_fd == 0 && cfg.disk_fd == 0 && open_fds() == before,
+	    "vm files: close leaves nothing open");
+
+	/* Every refusal, and nothing left open after each. */
+	cfg.kernel_path = fifo;
+	cfg.disk_path = NULL;
+	alarm(10);	/* a fifo with no writer must not be waited on */
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "not a regular file") != NULL && open_fds() == before,
+	    "vm files: a fifo is refused at once, not waited on");
+	alarm(0);
+	cfg.kernel_path = dir;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "not a regular file") != NULL && open_fds() == before,
+	    "vm files: a directory is refused");
+	cfg.kernel_path = "/nonexistent/kernel";
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "No such file") != NULL && open_fds() == before,
+	    "vm files: a missing kernel is refused with the reason");
+	cfg.kernel_path = big;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "more than the guest's RAM") != NULL &&
+	    open_fds() == before,
+	    "vm files: a kernel larger than the guest's RAM is refused before "
+	    "it is read");
+	cfg.kernel_path = kernel;
+	cfg.disk_path = "/nonexistent/disk";
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    open_fds() == before,
+	    "vm files: a missing disk closes the kernel already opened");
+	cfg.kernel_path = NULL;
+	cfg.disk_path = NULL;
+	cfg.initrd_path = kernel;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "needs a kernel") != NULL,
+	    "vm files: an initramfs without a kernel is refused by the opener");
+	cfg.initrd_path = NULL;
+	cfg.kernel_path = kernel;
+	cfg.kind = SESSION_KIND_DAEMON;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "only a vm session") != NULL && open_fds() == before,
+	    "vm files: the opener refuses a daemon's kernel, as the validator "
+	    "does");
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = "kernel";
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "must be absolute") != NULL,
+	    "vm files: the opener refuses a relative path, as the validator "
+	    "does");
+
+	unlink(kernel);
+	unlink(disk);
+	unlink(fifo);
+	unlink(big);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: vm files: the opens as made\n");
+}
+
+static void
+test_bus_argv(void)
+{
+	struct session_config	cfg;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			small[4];
+	int			keep[SESSION_KEEP_MAX];
+
+	tests_run++;
+	default_config(&cfg);
+	cfg.daemon_path = "/usr/bin/swm-vmm";
+	cfg.bus_fd = 5;
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_fd = 7;
+	cfg.initrd_fd = 8;
+	cfg.disk_fd = 9;
+	memset(cfg.kernel_hash, 'a', 64);
+	memset(cfg.initrd_hash, 'b', 64);
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "bus argv: a vm with every file fits");
+	ASSERT(strcmp(argv[0], "/usr/bin/swm-vmm") == 0 &&
+	    strcmp(argv[1], "-f") == 0 && strcmp(argv[2], "5") == 0 &&
+	    strcmp(argv[3], "-k") == 0 && strcmp(argv[4], "7") == 0 &&
+	    strcmp(argv[5], "-K") == 0 && argv[6] == cfg.kernel_hash &&
+	    strcmp(argv[7], "-i") == 0 && strcmp(argv[8], "8") == 0 &&
+	    strcmp(argv[9], "-I") == 0 && argv[10] == cfg.initrd_hash &&
+	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
+	    argv[13] == NULL,
+	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D");
+	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
+	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
+	    "bus fds: the bus and the three files, in that order");
+	cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd = 0;
+	cfg.kind = SESSION_KIND_DAEMON;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[1], "-f") == 0 && strcmp(argv[2], "5") == 0 &&
+	    argv[3] == NULL && session_bus_fds(&cfg, keep) == 1,
+	    "bus argv: a daemon gets -f alone, and keeps the bus alone");
+	cfg.bus_fd = 12345678;
+	ASSERT(session_bus_argv(&cfg, argv, small, sizeof(small)) == -1,
+	    "bus argv: a number that does not fit is refused, not cut");
+	tests_passed++;
+	printf("PASS: bus argv and the kept descriptors\n");
+}
+
+/*
+ * The opens are made as the session's user: a launcher that is root
+ * must not open for a session what the session could not open for
+ * itself.  Root only, and the case check-root exists for.
+ */
+static void
+test_vm_files_as_user(void)
+{
+	struct session_config	cfg;
+	struct passwd		*pw;
+	char			dir[] = "/tmp/vmuser-XXXXXX";
+	char			secret[PATH_MAX], open_[PATH_MAX], errbuf[256];
+	gid_t			groups[64];
+	int			fd, ng;
+
+	tests_run++;
+	if (geteuid() != 0)
+		SKIP("not root");
+	pw = getpwnam("nobody");
+	if (pw == NULL || pw->pw_uid == 0)
+		SKIP("no nobody user");
+	if (mkdtemp(dir) == NULL)
+		FAIL("as user: mkdtemp");
+	if (chmod(dir, 0755) != 0)
+		FAIL("as user: chmod");
+	snprintf(secret, sizeof(secret), "%s/secret", dir);
+	snprintf(open_, sizeof(open_), "%s/open", dir);
+	fd = open(secret, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0 || write(fd, "x\n", 2) != 2 || close(fd) != 0)
+		FAIL("as user: cannot write the root-only file");
+	fd = open(open_, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, "y\n", 2) != 2 || close(fd) != 0)
+		FAIL("as user: cannot write the readable file");
+	ng = getgroups(64, groups);
+
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_VM;
+	cfg.run_uid = pw->pw_uid;
+	cfg.run_gid = pw->pw_gid;
+	cfg.kernel_path = secret;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "Permission denied") != NULL,
+	    "as user: root refuses to open for the session a file only root "
+	    "can read");
+	ASSERT(geteuid() == 0 && getegid() == 0 && getgroups(64, groups) == ng,
+	    "as user: the launcher is root again, its groups given back");
+	cfg.kernel_path = open_;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "as user: a file the session's user can read opens");
+	session_vm_files_close(&cfg);
+	cfg.kernel_path = secret;
+	cfg.run_uid = 0;
+	cfg.run_gid = 0;
+	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "as user: with no identity change the launcher opens as itself");
+	session_vm_files_close(&cfg);
+	unlink(secret);
+	unlink(open_);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: vm files: opened as the session's user\n");
+}
 
 static void
 test_validate_null_config(void)
@@ -2006,6 +2322,10 @@ main(int argc, char *argv[])
 	test_launch_no_rootfs();
 	test_launch_invalid_config();
 	test_validate_kind();
+	test_validate_vm_paths();
+	test_vm_files_open();
+	test_bus_argv();
+	test_vm_files_as_user();
 	test_kill_nonexistent();
 	test_kill_exited_child();
 	test_kill_bad_pid();

@@ -356,6 +356,14 @@ struct swm_session {
 	char			*autostart;
 	char			*rootfs;
 	char			*daemon_path;
+	/*
+	 * A VM's files, by path: a kernel and initramfs to boot in
+	 * place of the signed blob, and the disk the guest roots on.
+	 * The launcher opens them; the VMM sees descriptors.
+	 */
+	char			*kernel;
+	char			*initrd;
+	char			*disk;
 	struct swm_session_mount mounts[SWM_SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	char			*envp[SWM_SESSION_ENV_MAX];
@@ -389,7 +397,10 @@ enum {
 	SWM_S_SESSION_SWAP_MAX,
 	SWM_S_SESSION_PIDS_MAX,
 	SWM_S_SESSION_CPU_WEIGHT,
-	SWM_S_SESSION_CPU_MAX
+	SWM_S_SESSION_CPU_MAX,
+	SWM_S_SESSION_KERNEL,
+	SWM_S_SESSION_INITRD,
+	SWM_S_SESSION_DISK
 };
 
 /* --- Spawn --------------------------------------------------------------- */

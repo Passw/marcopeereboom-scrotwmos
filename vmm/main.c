@@ -41,12 +41,16 @@
  * -k boots the kernel open on a descriptor as it is — the host's own
  * vmlinuz, trusted as the host is, with -i the initramfs that carries
  * our agent and the host's modules — in place of the verified blob.
- * Once a file has passed every check the loader says its length and
- * sha256 on stderr; with the exit code, that is the record of what
- * booted.  Either way the guest finds its devices through the ACPI
- * tables we write.
+ * A launcher that opened and hashed those files itself says what it
+ * expects with -K and -I, 64 hex digits each, and a file that reads
+ * otherwise boots nothing: the refusal the blob gets against its
+ * signed index.  Once a file has passed every check the loader says
+ * its length and sha256 on stderr; with the exit code, that is the
+ * record of what booted.  Either way the guest finds its devices
+ * through the ACPI tables we write.
  *
- * usage: swm-vmm [-d blobdir] [-F flavor] [-k fd [-i fd]]
+ * usage: swm-vmm [-d blobdir] [-F flavor]
+ *                [-k fd [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-f fd] [-b fd]
  */
 
@@ -94,6 +98,17 @@ parse_num(const char *s, int min, const char *what)
 		errx(VMM_EXIT_FAILURE, "-%s %s: not a number in [%d, %d]",
 		    what, s, min, INT_MAX);
 	return ((int)v);
+}
+
+/* Sixty-four hex digits or die: a digest option is a promise, not a hint. */
+static const char *
+parse_hex(const char *s, const char *what)
+{
+	if (strlen(s) != SHA256_HEX - 1 ||
+	    strspn(s, "0123456789abcdef") != SHA256_HEX - 1)
+		errx(VMM_EXIT_FAILURE, "-%s: not a sha256 in 64 hex digits",
+		    what);
+	return (s);
 }
 
 static void
@@ -449,6 +464,7 @@ main(int argc, char **argv)
 	struct fdopt		 fds[4];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
+	const char		*kexp = NULL, *iexp = NULL;
 	unsigned		 devs;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, as_is;
@@ -473,7 +489,7 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:i:k:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:t:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -487,8 +503,14 @@ main(int argc, char **argv)
 		case 'f':
 			bus = parse_num(optarg, 0, "f");
 			break;
+		case 'I':
+			iexp = parse_hex(optarg, "I");
+			break;
 		case 'i':
 			initrd = parse_num(optarg, 0, "i");
+			break;
+		case 'K':
+			kexp = parse_hex(optarg, "K");
 			break;
 		case 'k':
 			kernel = parse_num(optarg, 0, "k");
@@ -498,8 +520,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
-			    " [-F flavor] [-k fd [-i fd]] [-t seconds] [-f fd]"
-			    " [-b fd]");
+			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
+			    " [-t seconds] [-f fd] [-b fd]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -509,6 +531,13 @@ main(int argc, char **argv)
 	if (initrd >= 0 && kernel < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-i needs -k: the blob carries its own initramfs");
+	/* A digest is a promise about a file the launcher opened. */
+	if (kexp != NULL && kernel < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-K needs -k: the blob's digest is the index's");
+	if (iexp != NULL && initrd < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-I needs -i: there is no initramfs to hold it to");
 	if (flavor == NULL)
 		flavor = "guest-std";
 	as_is = kernel >= 0;
@@ -531,7 +560,7 @@ main(int argc, char **argv)
 	 * verified; then opened once for the loader, which takes only
 	 * descriptors and holds the bytes against the index's digest.
 	 */
-	expect = NULL;
+	expect = kexp;
 	if (kernel < 0) {
 		repo_root(root, sizeof(root));
 		find_blob(root, dopt, flavor, blob, sizeof(blob), hash,
@@ -578,7 +607,8 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_CONSOLE;
 	if (disk >= 0)
 		devs |= ACPI_DEV_DISK;
-	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect) != 0)
+	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
+	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");
 	/* Loaded: nothing needs the files again, so nothing holds them. */
 	(void)close(kernel);
@@ -604,8 +634,10 @@ main(int argc, char **argv)
 		(void)alarm((unsigned)tmo);
 
 	if (as_is)
-		warnx("booting kernel fd %d%s (as it is)", kernel,
-		    initrd >= 0 ? " with an initrd" : "");
+		warnx("booting kernel fd %d%s (%s)", kernel,
+		    initrd >= 0 ? " with an initrd" : "",
+		    kexp != NULL ? "held to the launcher's digest" :
+		    "as it is");
 	else
 		warnx("booting %s", blob);
 	/*

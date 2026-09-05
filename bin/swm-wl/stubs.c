@@ -1057,6 +1057,18 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			free(ss->daemon_path);
 			ss->daemon_path = expand_tilde(value);
 			break;
+		case SWM_S_SESSION_KERNEL:
+			free(ss->kernel);
+			ss->kernel = expand_tilde(value);
+			break;
+		case SWM_S_SESSION_INITRD:
+			free(ss->initrd);
+			ss->initrd = expand_tilde(value);
+			break;
+		case SWM_S_SESSION_DISK:
+			free(ss->disk);
+			ss->disk = expand_tilde(value);
+			break;
 		case SWM_S_SESSION_GPU:
 			ss->gpu = (atoi(value) != 0);
 			break;
