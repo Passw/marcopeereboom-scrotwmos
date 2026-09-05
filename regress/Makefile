@@ -381,10 +381,14 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 		$(B)/wl_test_client
 	@echo ""
 
-# VM sessions — needs /dev/kvm, swm-vmm, signed blobs, and swm-wl;
-# the privsep leg additionally wants passwordless sudo.  Skips
-# honestly where any of that is missing.
+# VM sessions — needs /dev/kvm, swm-vmm, signed blobs, swm-wl,
+# mkfs.xfs and fallocate; the privsep leg and the volume tool
+# additionally want passwordless sudo.  Skips honestly where any of
+# that is missing.
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
+	@echo "=== Running volume tool tests ==="
+	@sh test_mkvolume.sh
+	@echo ""
 	@echo "=== Running VM session tests ==="
 	@sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""

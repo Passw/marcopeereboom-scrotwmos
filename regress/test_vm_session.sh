@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Leg 1 (driver none) makes 15 asserts, leg 2 (privsep) 19.
-PLAN=34
+# Leg 1 (driver none) makes 16 asserts, leg 2 (privsep) 20.
+PLAN=36
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -83,15 +83,30 @@ WORKDIR=$(mktemp -d /tmp/swm-vm.XXXXXX)
 LOG="$WORKDIR/wm.log"
 SERIAL="$WORKDIR/serial.log"
 # The VM's disk: a file the launcher opens read-write and names in
-# its record, an XFS the guest makes its root.  Sparse: mkfs.xfs
-# wants 300M and the guest touches a page.  Both legs boot it, so the
-# count leg 2 reads is the one leg 1 wrote.
+# its record, an XFS the guest makes its root.  Made by the volume
+# tool from a fake rootfs whose os-release the agent names, when sudo
+# lets the tool mount; otherwise an empty XFS, and the userland
+# asserts are announced as skipped.  Sparse either way: XFS wants
+# 300M and the guest touches a page.  Both legs boot it, so the count
+# leg 2 reads is the one leg 1 wrote.
 DISK="$WORKDIR/disk.img"
-truncate -s 512M "$DISK"
-mkfs.xfs -q "$DISK" > "$WORKDIR/mkfs.log" 2>&1 || {
-	sed 's/^/    /' "$WORKDIR/mkfs.log"
-	exit 1
-}
+VOLUME_OK=0
+if sudo -n true 2> /dev/null; then
+	mkdir -p "$WORKDIR/rootfs/etc"
+	printf 'NAME="Fake"\nID=fake\n' > "$WORKDIR/rootfs/etc/os-release"
+	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$WORKDIR/rootfs" "$DISK" 512M \
+	    > "$WORKDIR/mkvolume.log" 2>&1 || {
+		sed 's/^/    /' "$WORKDIR/mkvolume.log"
+		exit 1
+	}
+	VOLUME_OK=1
+else
+	truncate -s 512M "$DISK"
+	mkfs.xfs -q "$DISK" > "$WORKDIR/mkfs.log" 2>&1 || {
+		sed 's/^/    /' "$WORKDIR/mkfs.log"
+		exit 1
+	}
+fi
 
 cleanup() {
 	if [ -n "$WM_PID" ]; then
@@ -329,6 +344,15 @@ else
 	grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
 	fail "the boot count on the disk is not one (none)"
 fi
+# The userland the volume tool copied in, named from its os-release.
+if [ "$VOLUME_OK" -ne 1 ]; then
+	skip_note "no passwordless sudo; the volume tool mounts" 1
+elif grep -q '^guest-std userland fake' "$SERIAL"; then
+	pass "the guest names the userland the volume tool copied in (none)"
+else
+	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
+	fail "the guest did not name the userland (none)"
+fi
 
 vm_pixels none
 
@@ -360,7 +384,7 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root" 19
+	skip_note "no passwordless sudo; privsep leg needs root" 20
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -443,6 +467,12 @@ else
 	else
 		grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
 		fail "the boot count on the disk is not two (privsep)"
+	fi
+	if grep -q '^guest-std userland fake' "$SERIAL"; then
+		pass "the guest names the userland the volume tool copied in (privsep)"
+	else
+		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
+		fail "the guest did not name the userland (privsep)"
 	fi
 	if sudo -n test -d /sys/fs/cgroup/scrotwm/vm1; then
 		pass "vm session has its cgroup"
