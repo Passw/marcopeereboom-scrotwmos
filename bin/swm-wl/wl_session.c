@@ -28,6 +28,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/driver.h"
+#include "lib/libsession/session_uid.h"
 #include "lib/libsession/privsep.h"
 
 #include <err.h>
@@ -1250,6 +1251,15 @@ bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 
 	if (bs == NULL || kb == NULL || kb->keymap == NULL)
 		return;
+	/*
+	 * The map rides as a descriptor, and a VM's wire carries bytes:
+	 * the VMM relays them with read(2), and the kernel drops what
+	 * rode beside them.  Sent, it would reach the guest as a header
+	 * with nothing attached; not sent, the guest's own default map
+	 * stands until the keymap travels in-band.
+	 */
+	if (bs->cfg.kind == SESSION_KIND_VM)
+		return;
 	if (kb->keymap == bs->sent_keymap)
 		return;
 	if (kb->keymap_fd < 0 || kb->keymap_size == 0 ||
@@ -1428,9 +1438,10 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 
 /*
  * Default spawn target: the first configured bus session whose daemon
- * is a Wayland server for session apps — a container's or a none
- * session's, never a VM's, whose guest runs nothing a spawn could
- * reach.  Spawns on unassigned workspaces go through it.  Returns
+ * is a Wayland server on the host's kernel — a container's or a none
+ * session's, never a VM's: a VM owns its workspaces explicitly, and a
+ * spawn on an unassigned workspace must not cross into a guest by
+ * default.  Spawns on unassigned workspaces go through it.  Returns
  * NULL if there is none.
  */
 struct bus_session *
@@ -1950,7 +1961,21 @@ bus_session_pid_reaped(pid_t pid, int status)
 		if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
 			const char	*es;
 
-			es = session_exit_str(WEXITSTATUS(status));
+			/*
+			 * A VM has two code spaces and needs both: the
+			 * VMM's own ends (a hostile guest, a crashed one,
+			 * one that asked to reboot — which is what a guest
+			 * whose compositor died does), and, when the launch
+			 * died before the VMM ever ran, the launcher's —
+			 * which are the codes that say the isolation itself
+			 * was never set up, and are the last thing that
+			 * should print as a bare number.
+			 */
+			es = NULL;
+			if (bs->cfg.kind == SESSION_KIND_VM)
+				es = vmm_exit_str(WEXITSTATUS(status));
+			if (es == NULL)
+				es = session_exit_str(WEXITSTATUS(status));
 			warnx("session %s: pid %d exited %d%s%s",
 			    bs->name, (int)pid, WEXITSTATUS(status),
 			    es != NULL ? ": " : "",
@@ -1974,6 +1999,56 @@ bus_session_pid_reaped(pid_t pid, int status)
  * Silent fallback to no isolation is a false sense of security —
  * the user thinks they are protected when they are not.
  */
+/*
+ * A VM's guest runs its userland as a fold of the session's name
+ * (session_uid).  Two names that fold alike would be one identity in
+ * two guests, and later one owner on shared storage.  A config error,
+ * deterministic under a rename, and fatal like the others — and
+ * checked here, from the config path, before the backend exists and
+ * before the display socket is bound, so refusing one never takes a
+ * started compositor down with it.
+ */
+void
+session_bus_check_folds(void)
+{
+	extern struct swm_ctx	*ctx;
+	struct swm_session	*ss, *os;
+	int			 i, j;
+
+	if (ctx == NULL)
+		return;
+	for (i = 0; i < ctx->num_screens; i++) {
+		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
+			if (ss->isolation != SWM_SESSION_VM || !ss->defined)
+				continue;
+			for (j = 0; j < ctx->num_screens; j++)
+				TAILQ_FOREACH(os, &ctx->screens[j].sessions,
+				    entry) {
+					if (os->isolation != SWM_SESSION_VM ||
+					    !os->defined)
+						continue;
+					if (session_uid(os->name) !=
+					    session_uid(ss->name))
+						continue;
+					/*
+					 * The same name is the same session
+					 * — the config makes one of these
+					 * per screen — not a collision; the
+					 * order only decides which of a real
+					 * pair is named first.
+					 */
+					if (strcmp(os->name, ss->name) <= 0)
+						continue;
+					errx(1, "session %s: its name folds "
+					    "to uid %u, as session %s's does; "
+					    "rename one", ss->name,
+					    (unsigned)session_uid(ss->name),
+					    os->name);
+				}
+		}
+	}
+}
+
 void
 session_bus_launch_configured(void)
 {
@@ -1983,6 +2058,41 @@ session_bus_launch_configured(void)
 
 	if (ctx == NULL)
 		return;
+
+	for (i = 0; i < ctx->num_screens; i++) {
+		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
+			struct swm_session	*os;
+			int			 j;
+
+			if (ss->isolation != SWM_SESSION_VM || !ss->defined)
+				continue;
+			for (j = 0; j < ctx->num_screens; j++)
+				TAILQ_FOREACH(os, &ctx->screens[j].sessions,
+				    entry) {
+					if (os == ss ||
+					    os->isolation != SWM_SESSION_VM ||
+					    !os->defined)
+						continue;
+					if (session_uid(os->name) !=
+					    session_uid(ss->name))
+						continue;
+					/*
+					 * The same name is the same session
+					 * — the config makes one of these
+					 * per screen — not a collision; the
+					 * order only decides which of a real
+					 * pair is named first.
+					 */
+					if (strcmp(os->name, ss->name) <= 0)
+						continue;
+					errx(1, "session %s: its name folds "
+					    "to uid %u, as session %s's does; "
+					    "rename one", ss->name,
+					    (unsigned)session_uid(ss->name),
+					    os->name);
+				}
+		}
+	}
 
 	for (i = 0; i < ctx->num_screens; i++) {
 		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {

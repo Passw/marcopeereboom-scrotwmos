@@ -338,6 +338,11 @@ void	session_bus_init(struct wl_display *);
 void	bus_session_pid_reaped(pid_t, int);
 void	session_bus_output_size_changed(void);
 void	session_bus_launch_configured(void);
+/*
+ * Refuse, at config time, two VM sessions whose names fold to one
+ * uid.  Called before the backend and the display socket exist.
+ */
+void	session_bus_check_folds(void);
 void	session_bus_cleanup(void);
 int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);

@@ -2272,6 +2272,13 @@ action_ws(int idx)
 	s->r->ws_prior = old_ws;
 	s->r->ws = ws;
 	ws->r = s->r;
+	/*
+	 * Say it: a switch is the thing a spawn's destination depends
+	 * on, and without a line to wait for, anything driving this
+	 * from outside can only sleep and hope — and a lost race sends
+	 * a guest's program to the host.
+	 */
+	warnx("workspace %d shown", ws->idx + 1);
 
 	do_stack();
 
@@ -3377,16 +3384,6 @@ action_spawn_custom(const char *name)
 		}
 	} else {
 		bs = bus_session_default();
-	}
-	/*
-	 * A VM's guest runs nothing yet (it has no userland to
-	 * run): a spawn routed to it has nowhere to go, and must not
-	 * fall through to the host either.  Refused by name, and said.
-	 */
-	if (bs != NULL && bus_session_is_vm(bs)) {
-		warnx("spawn_custom: session %s is a VM; its guest runs "
-		    "nothing yet", bus_session_name(bs));
-		return;
 	}
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
@@ -8656,6 +8653,16 @@ main(int argc, char **argv)
 
 	/* Load config file (overrides defaults above). */
 	load_config();
+
+	/*
+	 * Config errors are fatal, and this one is checked here rather
+	 * than at launch: two VM names that fold to one uid must stop
+	 * the compositor before it has a backend or a display socket to
+	 * leave behind.  A reload does not re-check — refusing then
+	 * would take a running session's compositor down, which is the
+	 * thing this placement avoids.
+	 */
+	session_bus_check_folds();
 
 	/*
 	 * Initialize bar font and compute bar_height from font metrics.
