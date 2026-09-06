@@ -116,8 +116,8 @@ SEAT_LIBS != pkg-config --libs libseat 2>/dev/null || echo -lseat
 $(B)/test_seat_live: test_seat_live.c | $(B)
 	$(CC) $(CFLAGS) $(SEAT_CFLAGS) $(LDFLAGS) -o $@ test_seat_live.c $(SEAT_LIBS)
 
-$(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fb_cmdline.c ../kernel/fb_cmdline.c
+$(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession/session_uid.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession/session_uid.c
 
 $(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_count.c ../kernel/count.c
@@ -324,6 +324,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running initramfs builder tests ==="
 	@sh test_mkguestrd.sh
 	@echo ""
+	@echo "=== Running build tool tests ==="
+	@sh test_build.sh
+	@echo ""
 	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
 	@echo ""
 
@@ -385,12 +388,14 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 # mkfs.xfs and fallocate; the privsep leg and the volume tool
 # additionally want passwordless sudo.  Skips honestly where any of
 # that is missing.
+# The rootfs the VM's volume is made from: the one check-container uses.
+ROOTFS ?= $(HOME)/scrotwmos-root
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
 	@echo "=== Running VM session tests ==="
-	@sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 
 # Namespace security tests — require CAP_SYS_ADMIN.

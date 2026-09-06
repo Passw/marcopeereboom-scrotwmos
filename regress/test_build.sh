@@ -1,0 +1,176 @@
+#!/bin/sh
+# The two build tools' own properties, which nothing else can see.
+#
+# A signed blob is only worth its digest if identical inputs give
+# identical bytes and the config it was built with is the config the
+# fragment asked for.  Both were untrue and neither was visible: the
+# kernel stamped a clock and a link counter into every build, the
+# initramfs list was rewritten on every run so the cpio and vmlinux
+# were rebuilt out of unchanged inputs, and two hardening lines in
+# the fragment were silently ignored by kconfig while the commit
+# message said they were on.  The agent had its own: the split that
+# makes the stripped agent and its symbols was keyed on whether the
+# link's bytes changed, so a rebuild that reproduced the same bytes
+# skipped the split and left no agent at all.
+#
+# These cases hold the fixes.  The kernel ones reuse the tree that is
+# already built -- they measure `make kernel` on it, they do not
+# build one from scratch.
+#
+# usage: sh test_build.sh
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+KDIR="$ROOT/kernel"
+OUT="$ROOT/build/kernel"
+AOUT="$ROOT/build/agent"
+
+. "$ROOT/regress/tally.sh"
+PLAN=7
+
+ARCH=$(uname -m)
+[ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
+BLOB="$OUT/Image-guest-std-7.2.2"
+[ -f "$BLOB" ] || skip "no blob at $BLOB (build: make kernel)"
+[ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/swmbuild.XXXXXX")
+FRAG="$KDIR/guest-std.fragment"
+cp -p "$FRAG" "$WORK/fragment.orig"
+cleanup() {
+	# Always put the fragment back, mtime and all: a test must not
+	# leave the tree holding a config nobody asked for, nor make the
+	# stale-artifact guards in the other suites fire because this one
+	# touched a source they watch.
+	[ -f "$WORK/fragment.orig" ] && cp -p "$WORK/fragment.orig" "$FRAG"
+	# This suite remakes the agent on purpose, which leaves it newer
+	# than the blob that carries it — exactly what those guards are
+	# for.  Put the artifacts back in order before anything else
+	# reads them; with the agent unchanged this is a no-op build.
+	(cd "$ROOT" && make kernel) > "$WORK/settle.log" 2>&1 ||
+	    cat "$WORK/settle.log" >&2
+	rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+# ── The blob is a function of its inputs ────────────────────────────
+
+# Nothing changed, so nothing may change: the initramfs list and the
+# local fragment are prerequisites of the cpio, and rewriting either
+# on every run rebuilt the cpio, relinked vmlinux and made a new blob
+# and a new signature out of the same sources.
+_d1=$(sha256sum "$BLOB" | cut -d' ' -f1)
+if (cd "$ROOT" && make kernel) > "$WORK/again.log" 2>&1; then
+	_d2=$(sha256sum "$BLOB" | cut -d' ' -f1)
+	if [ "$_d1" = "$_d2" ]; then
+		pass "a second make kernel leaves the blob byte-identical"
+	else
+		echo "    $_d1 -> $_d2" | sed 's/^/    /'
+		fail "make kernel rebuilt the blob from unchanged inputs"
+	fi
+else
+	tail -3 "$WORK/again.log" | sed 's/^/    /'
+	fail "the second make kernel failed"
+fi
+
+# And when a relink really is forced, the bytes still land the same:
+# without KBUILD_BUILD_TIMESTAMP and KBUILD_BUILD_VERSION the kernel
+# stamps the wall clock and an incrementing link counter into
+# UTS_VERSION, so no two builds of one commit ever agree.
+touch "$OUT/linux-7.2.2/init/version.c" 2>/dev/null
+if (cd "$ROOT" && make kernel) > "$WORK/relink1.log" 2>&1; then
+	_d3=$(sha256sum "$BLOB" | cut -d' ' -f1)
+	touch "$OUT/linux-7.2.2/init/version.c"
+	if (cd "$ROOT" && make kernel) > "$WORK/relink2.log" 2>&1; then
+		_d4=$(sha256sum "$BLOB" | cut -d' ' -f1)
+		if [ "$_d3" = "$_d4" ]; then
+			pass "two forced relinks of one tree give the same blob"
+		else
+			echo "    $_d3 -> $_d4" | sed 's/^/    /'
+			fail "the blob carries a clock or a link counter"
+		fi
+	else
+		tail -3 "$WORK/relink2.log" | sed 's/^/    /'
+		fail "the second forced relink failed"
+	fi
+else
+	tail -3 "$WORK/relink1.log" | sed 's/^/    /'
+	fail "the first forced relink failed"
+fi
+
+# ── The config is the config the fragment asked for ─────────────────
+
+# merge_config.sh -m returns before its own "did it take" pass and
+# olddefconfig drops a symbol with no prompt or an unmet dependency
+# without a word, so a hardening line can be ignored while the commit
+# message says it is on.  Two lines were.  A line that does not take
+# must now stop the build.
+# MUTEX_SPIN_ON_OWNER has no prompt and is forced on by what selects
+# it, so kconfig ignores the line entirely -- the same shape as the
+# two real ones, without turning anything off.
+printf '%s\n' '# CONFIG_MUTEX_SPIN_ON_OWNER is not set' >> "$FRAG"
+if (cd "$ROOT" && make kernel) > "$WORK/drift.log" 2>&1; then
+	fail "a fragment line that did not take still built a blob"
+elif grep -q "'# CONFIG_MUTEX_SPIN_ON_OWNER is not set' did not take" "$WORK/drift.log"; then
+	pass "a fragment line that kconfig ignores stops the build, by name"
+else
+	tail -3 "$WORK/drift.log" | sed 's/^/    /'
+	fail "the build failed for some other reason"
+fi
+cp -p "$WORK/fragment.orig" "$FRAG"
+
+# An absent symbol is as off as one written off: kconfig writes no
+# line at all for a symbol whose dependencies are unmet, and the
+# check must not read that as drift.
+printf '%s\n' '# CONFIG_SUNRPC_DEBUG is not set' >> "$FRAG"
+if (cd "$ROOT" && make kernel) > "$WORK/absent.log" 2>&1; then
+	pass "a symbol absent from .config satisfies 'is not set'"
+else
+	grep 'did not take' "$WORK/absent.log" | sed 's/^/    /'
+	fail "an absent symbol was read as drift"
+fi
+cp -p "$WORK/fragment.orig" "$FRAG"
+
+# The two the fragment names that kconfig used to ignore: io_uring had
+# no prompt without EXPERT, and debugfs was selected back in by the
+# block tracer.  Read them off the config the blob was built with.
+_cfg="$OUT/linux-7.2.2/.config"
+if ! grep -q '^CONFIG_IO_URING=y' "$_cfg" && ! grep -q '^CONFIG_DEBUG_FS=y' "$_cfg"; then
+	pass "io_uring and debugfs are off in the config the blob was built with"
+else
+	grep -E '^CONFIG_(IO_URING|DEBUG_FS)=y' "$_cfg" | sed 's/^/    /'
+	fail "a hardening line the fragment states is not in the config"
+fi
+
+# ── The agent survives its own split ────────────────────────────────
+
+# The split was keyed on whether the link's bytes changed against a
+# record of the last link.  This toolchain is byte-deterministic, so a
+# rebuild reproduces the same bytes: with the products gone -- which
+# is what the stale wipe does -- the split was skipped and the run
+# ended 0 with no agent at all.  The products are the thing to judge.
+rm -f "$AOUT/scrotwmd" "$AOUT/scrotwmd.debug"
+if (cd "$ROOT" && make agent) > "$WORK/agent.log" 2>&1; then
+	if [ -s "$AOUT/scrotwmd" ] && [ -s "$AOUT/scrotwmd.debug" ]; then
+		pass "make agent remakes the agent when only the products are gone"
+	else
+		tail -3 "$WORK/agent.log" | sed 's/^/    /'
+		fail "make agent reported success and left no agent"
+	fi
+else
+	tail -3 "$WORK/agent.log" | sed 's/^/    /'
+	fail "make agent failed"
+fi
+
+# The stripped agent must be newer than the link it came from, or the
+# stale guard in check-kernel reads it as older than its sources and
+# skips for good after the rebuild it asked for.
+if [ ! "$AOUT/scrotwmd.full" -nt "$AOUT/scrotwmd" ]; then
+	pass "the stripped agent is no older than the link it came from"
+else
+	ls -l --time-style=+%T "$AOUT/scrotwmd.full" "$AOUT/scrotwmd" | sed 's/^/    /'
+	fail "the agent is older than its own link"
+fi
+
+tally_done

@@ -24,3 +24,73 @@ CONFIG_HW_RANDOM_VIRTIO=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
+
+# The guest kernel is the boundary between the userland and PID 1's
+# root, and guest root is the direct line to the VMM's device parsers.
+# The machine is COM1, two virtio-mmio devices and one reserved
+# window, so the defconfig's desktop drivers are builtin code with no
+# device behind it and go.
+#
+# Two things this fragment does not close, said so they are not
+# mistaken for closed: the volume is XFS the guest's own userland can
+# corrupt, and PID 1 hands it to the in-kernel XFS parser as root on
+# the next boot; and the guest's compositor, which holds the wire and
+# parses the userland's Wayland traffic, runs under no seccomp filter.
+# No EFI (the
+# machine has none, and with EFI a reboot never reaches the reset
+# register); no user namespaces, kexec, hibernation, kcore, debugfs,
+# port I/O, 32-bit emulation, io_uring, binfmt_misc, BPF and
+# TIOCSTI; the kernel log is root's; the heap and copies are hardened.
+# PCI stays, and not for a device: with CONFIG_PCI off, ACPICA cannot
+# initialise its address-space regions, so the table load itself fails
+# ("AE_BAD_PARAMETER, During Region initialization" then "Unable to
+# load the System Description Tables").  No ACPI means no S5, so
+# nothing registers a power-off handler and reboot(RB_POWER_OFF) ends
+# as "Power off not available: System halted instead" -- the guest
+# hangs to the VMM's deadline.  Measured, not reasoned: the hello boot
+# in check-kernel is the case that fails if this is tried again.
+# EXPERT gives the prompts several of these symbols only have under
+# it; without it kconfig ignores the line and takes the default.
+CONFIG_EXPERT=y
+# CONFIG_EFI is not set
+# CONFIG_USER_NS is not set
+# CONFIG_KEXEC is not set
+# CONFIG_KEXEC_FILE is not set
+# CONFIG_HIBERNATION is not set
+# CONFIG_DEBUG_FS is not set
+# ... which BLK_DEV_IO_TRACE selects, so it goes too.
+# CONFIG_BLK_DEV_IO_TRACE is not set
+# CONFIG_PROC_KCORE is not set
+# CONFIG_DEVPORT is not set
+# CONFIG_IA32_EMULATION is not set
+# CONFIG_IO_URING is not set
+# CONFIG_BINFMT_MISC is not set
+# CONFIG_BPF_SYSCALL is not set
+# No device behind any of these on this machine.
+# CONFIG_DRM is not set
+# CONFIG_AGP is not set
+# CONFIG_SOUND is not set
+# CONFIG_ETHERNET is not set
+# CONFIG_ATA is not set
+# CONFIG_SCSI is not set
+# CONFIG_USB_SUPPORT is not set
+# CONFIG_CARDBUS is not set
+# CONFIG_YENTA is not set
+# CONFIG_INPUT_MOUSEDEV is not set
+# CONFIG_INPUT_JOYDEV is not set
+# CONFIG_VGA_CONSOLE is not set
+# CONFIG_FB is not set
+# CONFIG_LEGACY_TIOCSTI is not set
+# fb_open maps the window through /dev/mem and rests on these three:
+# the node exists, RAM is refused, and a busy region is refused.  They
+# come from the x86 defconfig today; pinned so they cannot leave
+# quietly and open RAM to the guest's userland.
+CONFIG_DEVMEM=y
+CONFIG_STRICT_DEVMEM=y
+CONFIG_IO_STRICT_DEVMEM=y
+CONFIG_SECURITY_DMESG_RESTRICT=y
+CONFIG_HARDENED_USERCOPY=y
+CONFIG_FORTIFY_SOURCE=y
+CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
+CONFIG_SLAB_FREELIST_HARDENED=y
+CONFIG_SLAB_FREELIST_RANDOM=y
