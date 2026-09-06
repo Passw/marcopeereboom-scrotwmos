@@ -11,6 +11,9 @@ set -e
 SWM_BIN="${SWM_BIN:-$HOME/scrotwmos/build/bin/swm-wl/swm-wl}"
 SWM_CONF="${SWM_CONF:-${1:-$HOME/swm-console.conf}}"
 SWM_LOG="${SWM_LOG:-$HOME/swm-console.log}"
+# The guests' serial consoles ride the compositor's stdout; kept
+# apart from the log, whose lines are the launcher's record.
+SWM_SERIAL="${SWM_SERIAL:-$HOME/swm-serial.log}"
 
 die() {
 	echo "start-swm: $1" >&2
@@ -61,6 +64,14 @@ unset LD_PRELOAD
 SWM_VT="${SWM_VT:-${swm_tty#/dev/tty}}"
 export SWM_VT
 
+# The logs are made here, by the user, before any privilege: root then
+# writes into files the user owns and can read, and never creates or
+# chowns a path the user named — a root-side create-and-chown on a
+# caller-controlled path is a privilege escalation under a restricted
+# sudoers grant.  On the re-exec'd root pass they already exist.
+[ -e "$SWM_LOG" ] || : > "$SWM_LOG"
+[ -e "$SWM_SERIAL" ] || : > "$SWM_SERIAL"
+
 # Container and VM sessions are built by the privsep monitor, which
 # needs the privileges it then drops: namespaces, mounts, cgroups,
 # /dev/kvm.  Re-exec under sudo rather than let the driver fall back
@@ -73,18 +84,14 @@ if [ "$(id -u)" -ne 0 ] && grep -qE \
 	echo "start-swm: isolated sessions need the monitor; re-exec as root"
 	exec sudo HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
 	    SWM_BIN="$SWM_BIN" SWM_CONF="$SWM_CONF" SWM_LOG="$SWM_LOG" \
+	    SWM_SERIAL="$SWM_SERIAL" \
 	    SWM_VT="$SWM_VT" SWM_REEXEC=1 "$0"
-fi
-
-# The log must stay writable by the user who will read it: root runs
-# the compositor, so create it first and hand tee an existing file.
-[ -e "$SWM_LOG" ] || : > "$SWM_LOG"
-if [ -n "${SUDO_UID:-}" ]; then
-	chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$SWM_LOG" || true
 fi
 
 # Errors go to the screen AND the log: hiding stderr in a file makes
 # a compositor that refused to start look like a script that did
-# nothing at all.
+# nothing at all.  The guests' serial output (stdout) goes to its own
+# file: a guest's bytes must not land in the record's stream or on
+# the operator's terminal.
 # WLR_BACKENDS unset on purpose: wlroots picks DRM on a TTY.
-"$SWM_BIN" -f "$SWM_CONF" 2>&1 | tee "$SWM_LOG"
+"$SWM_BIN" -f "$SWM_CONF" 2>&1 > "$SWM_SERIAL" | tee "$SWM_LOG"
