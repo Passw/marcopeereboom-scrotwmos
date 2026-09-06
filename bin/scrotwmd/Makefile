@@ -44,18 +44,91 @@ all: $(PROG)
 $(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
-$(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
+# The init role (guest.c) and the guest's own parsers, compiled from
+# where their host tests find them: the command line and the boot
+# count the guest reads, the modules list, os-release, and the fold
+# of a session's name into its uid.
+GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
+	../../kernel/modules.c ../../kernel/osrelease.c \
+	../../lib/libsession/session_uid.c
+OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o)))
+
+$(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
 $(B)/main.o: main.c $(PROTO_HDR) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
 
--include $(B)/main.d
+$(B)/guest.o: guest.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
+
+$(B)/%.o: ../../kernel/%.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/%.o: ../../lib/libsession/%.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(OBJS:.o=.d)
 
 $(B):
 	mkdir -p $@
 
-clean:
-	rm -f $(B)/main.o $(B)/main.d $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
+# --- the guest agent: the same sources, linked static -----------------------
+#
+# scripts/mkagent.sh builds the wlroots stack as static archives into
+# AGENT_PREFIX and then asks for this target.  The prefix's pkgconfig
+# comes first so its archives shadow the host's shared libraries; the
+# host contributes only libffi, expat and libc, found where its own
+# pkg-config looks.  The archives are prerequisites, so a rebuilt
+# prefix relinks the agent; so is this file, since its flags are the
+# agent's.  The link keeps its symbols in build/agent/scrotwmd, which
+# mkagent.sh splits into a stripped agent and its .debug beside it.
+# The one link warning glibc issues (getpwuid, the container path's
+# HOME fallback) is cosmetic: the guest never reaches that call.
 
-.PHONY: all clean
+AGENT_PREFIX ?= $(BUILDDIR)/agent/prefix
+A = $(BUILDDIR)/agent
+HOST_PC_PATH = $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
+AGENT_PKG = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(AGENT_PREFIX)/lib/pkgconfig:$(AGENT_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
+AGENT_LIBS = wlroots-0.20 xkbcommon wayland-server
+AGENT_CFLAGS = $(filter-out -I$(B) $(shell pkg-config --cflags $(AGENT_LIBS) 2>/dev/null),$(CFLAGS)) \
+	-I$(A)/obj $(shell $(AGENT_PKG) --static --cflags $(AGENT_LIBS))
+AGENT_LDLIBS = -lbus -lcompat $(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) -lm -lrt -pthread
+AGENT_ARCHIVES = $(addprefix $(AGENT_PREFIX)/lib/, libwlroots-0.20.a libwayland-server.a libwayland-client.a libpixman-1.a libxkbcommon.a libdrm.a)
+AGENT_OBJS = $(A)/obj/main.o $(A)/obj/guest.o \
+	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o)))
+AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
+AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
+
+static: $(A)/scrotwmd.full
+
+$(A)/scrotwmd.full: $(AGENT_OBJS) $(AGENT_ARCHIVES) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
+	$(CC) -static -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -o $@ $(AGENT_OBJS) $(AGENT_LDLIBS)
+
+$(AGENT_OBJS): Makefile
+
+$(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
+	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@
+
+$(A)/obj/%.o: %.c $(AGENT_PROTO_HDR) | $(A)/obj
+	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(A)/obj/%.o: ../../kernel/%.c | $(A)/obj
+	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+
+$(A)/obj/%.o: ../../lib/libsession/%.c | $(A)/obj
+	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(AGENT_OBJS:.o=.d)
+
+$(A)/obj:
+	mkdir -p $@
+
+# The agent's own objects and binaries go; the prefix, the sources
+# and the pinned tarballs under build/agent are mkagent.sh's, rebuilt
+# only when a pin changes, and stay.
+clean:
+	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
+	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug
+
+.PHONY: all clean static

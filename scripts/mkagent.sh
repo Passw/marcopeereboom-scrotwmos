@@ -1,0 +1,259 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# mkagent.sh -- build the guest agent: scrotwmd, static.
+#
+# The agent is the host's compositor, carried into every guest by the
+# initramfs, so bus versions never skew.  Nothing packages a static
+# wlroots stack, so this builds one from sources pinned by version and
+# digest in bin/scrotwmd/upstream -- wayland, pixman, libdrm,
+# xkbcommon and wlroots, each trimmed to what a headless, pixman-only
+# compositor needs -- into build/agent/prefix, then links scrotwmd
+# against those archives alone (bin/scrotwmd/Makefile, target static).
+# The result is build/agent/scrotwmd, one stripped file with no
+# interpreter, which mkkernel.sh and mkguestrd.sh install as /init,
+# and build/agent/scrotwmd.debug, its symbols, tied to it by build id.
+#
+# Trust: the digest in bin/scrotwmd/upstream is the whole of it.  A
+# tarball that verifies is built with its own meson files, as a build
+# is; whoever edits a pin line vouches for what that tarball does on
+# their machine.  Downloads are https only, redirects included.
+#
+# One stack: the first pin or option that changed since the last build
+# empties the prefix and rebuilds all of them, in the order the pin
+# file lists them, so nothing links against a neighbour built from an
+# older pin.  The stamp holds the pin line, the options, the common
+# meson arguments and this script's own digest.
+#
+# Usage:
+#     ./mkagent.sh
+#
+# Environment:
+#     BUILDDIR  the build tree (default: <repo>/build)
+#
+
+set -e
+umask 022
+
+die() {
+	echo "mkagent: $*" >&2
+	exit 1
+}
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD="${BUILDDIR:-$ROOT/build}"
+case "$BUILD" in /*) ;; *) BUILD="$ROOT/$BUILD" ;; esac
+OUT="$BUILD/agent"
+DL="$OUT/dl"
+SRC="$OUT/src"
+PREFIX="$OUT/prefix"
+PINS="$ROOT/bin/scrotwmd/upstream"
+SELF="$ROOT/scripts/mkagent.sh"
+
+# --- the tools, and the versions upstream's build files demand ----------
+
+need() {
+	command -v "$1" >/dev/null 2>&1 || die "$1 not found: a build dependency"
+}
+for _t in meson ninja bison pkg-config python3 curl tar xz gzip sha256sum \
+    readelf objcopy; do
+	need "$_t"
+done
+
+# "a.b.c" >= "x.y.z", numerically, field by field; a field's trailing
+# letters (1.4rc1, 1.9.0.dev) do not count.
+version_ge() {
+	_have="$1"; _want="$2"
+	while [ -n "$_want" ]; do
+		_h="${_have%%.*}"; _w="${_want%%.*}"
+		_h="${_h%%[!0-9]*}"; _w="${_w%%[!0-9]*}"
+		[ -n "$_h" ] || _h=0
+		[ -n "$_w" ] || _w=0
+		[ "$_h" -gt "$_w" ] && return 0
+		[ "$_h" -lt "$_w" ] && return 1
+		case "$_have" in *.*) _have="${_have#*.}" ;; *) _have="" ;; esac
+		case "$_want" in *.*) _want="${_want#*.}" ;; *) _want="" ;; esac
+	done
+	return 0
+}
+
+_v="$(meson --version)"
+version_ge "$_v" 1.4 || die "meson $_v is older than the 1.4 upstream needs"
+_v="$(bison --version | sed -n '1s/.* //p')"
+version_ge "$_v" 3.6 || die "bison $_v is older than the 3.6 xkbcommon needs"
+
+# The prefix first, so a dependency built here shadows the host's;
+# the host supplies only wayland-protocols, libffi and expat, from
+# wherever its own pkg-config looks.
+HOST_PC_PATH="$(pkg-config --variable=pc_path pkg-config 2>/dev/null)"
+export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig:$HOST_PC_PATH"
+unset PKG_CONFIG_PATH
+
+pkg-config --atleast-version=1.47 wayland-protocols ||
+	die "wayland-protocols 1.47 or newer is needed (host package)"
+
+# --- the pins -------------------------------------------------------------
+
+[ -r "$PINS" ] || die "cannot read $PINS"
+mkdir -p "$DL" "$SRC" "$PREFIX"
+
+# Options per dependency: everything a headless, pixman-only, static
+# compositor does not need is off.  wayland builds its own scanner,
+# into the prefix, so the host's version does not matter.
+options() {
+	case "$1" in
+	wayland)
+		echo "-Dscanner=true -Dlibraries=true -Dtests=false" \
+		    "-Ddocumentation=false -Ddtd_validation=false" ;;
+	pixman)
+		echo "-Dtests=disabled -Ddemos=disabled -Dgtk=disabled" \
+		    "-Dlibpng=disabled -Dopenmp=disabled" ;;
+	libdrm)
+		echo "-Dintel=disabled -Dradeon=disabled -Damdgpu=disabled" \
+		    "-Dnouveau=disabled -Dvmwgfx=disabled -Domap=disabled" \
+		    "-Dexynos=disabled -Dfreedreno=disabled -Dtegra=disabled" \
+		    "-Dvc4=disabled -Detnaviv=disabled -Dcairo-tests=disabled" \
+		    "-Dman-pages=disabled -Dvalgrind=disabled -Dtests=false" \
+		    "-Dudev=false" ;;
+	libxkbcommon)
+		echo "-Denable-tools=false -Denable-x11=false" \
+		    "-Denable-wayland=false -Denable-docs=false" \
+		    "-Denable-xkbregistry=false -Denable-bash-completion=false" \
+		    "-Dxkb-config-root=/usr/share/X11/xkb" \
+		    "-Dx-locale-root=/usr/share/X11/locale" ;;
+	wlroots)
+		echo "-Dbackends=[] -Drenderers=[] -Dallocators=[]" \
+		    "-Dsession=disabled -Dxwayland=disabled" \
+		    "-Dxcb-errors=disabled -Dcolor-management=disabled" \
+		    "-Dlibliftoff=disabled -Dexamples=false" ;;
+	*)
+		die "no options for $1" ;;
+	esac
+}
+
+COMMON="--prefix=$PREFIX --libdir=lib --default-library=static --buildtype=release --wrap-mode=nofallback -Dwerror=false"
+SELFSUM="$(sha256sum "$SELF" | cut -d' ' -f1)"
+
+# --- fetch, pin-verified; then decide what is stale -----------------------
+
+stale=0
+while read -r NAME VER SHA URL; do
+	[ -n "$NAME" ] || continue
+	case "$NAME" in \#*) continue ;; esac
+	[ -n "$VER" ] && [ -n "$SHA" ] && [ -n "$URL" ] ||
+		die "$PINS: malformed line for $NAME"
+	case "$URL" in https://*) ;; *) die "$NAME: not an https URL" ;; esac
+
+	TARBALL="$DL/$(basename "$URL")"
+	if [ ! -f "$TARBALL" ]; then
+		echo "mkagent: fetching $NAME-$VER"
+		curl -fsSL --proto '=https' --proto-redir '=https' \
+		    -o "$TARBALL.tmp" "$URL" || die "cannot fetch $URL"
+		mv "$TARBALL.tmp" "$TARBALL"
+	fi
+	GOT=$(sha256sum "$TARBALL" | cut -d' ' -f1)
+	[ "$GOT" = "$SHA" ] || die "$(basename "$TARBALL") hash mismatch: $GOT"
+
+	STAMP="$OUT/$NAME.stamp"
+	WANT="$VER $SHA $(options "$NAME") $COMMON $SELFSUM"
+	if [ "$stale" -eq 0 ] &&
+	    { [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$WANT" ]; }; then
+		stale=1
+	fi
+done < "$PINS"
+
+# --- build: every dependency, whenever any pin is stale ---------------------
+
+if [ "$stale" -eq 1 ]; then
+	echo "mkagent: a pin or an option changed: rebuilding the stack"
+	rm -rf "$PREFIX" "$SRC" "$OUT/obj" "$OUT/scrotwmd" \
+	    "$OUT/scrotwmd.full" "$OUT/scrotwmd.debug"
+	rm -f "$OUT"/*.stamp
+	mkdir -p "$PREFIX" "$SRC"
+fi
+
+while read -r NAME VER SHA URL; do
+	[ -n "$NAME" ] || continue
+	case "$NAME" in \#*) continue ;; esac
+	STAMP="$OUT/$NAME.stamp"
+	WANT="$VER $SHA $(options "$NAME") $COMMON $SELFSUM"
+	[ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$WANT" ] && continue
+
+	TARBALL="$DL/$(basename "$URL")"
+	# One top-level directory per archive, whatever it is called
+	# (a GitHub tag archive names it after the tag).
+	SRCDIR="$SRC/$NAME-$VER"
+	rm -rf "$SRC/$NAME-"* "$SRC/.extract"
+	mkdir -p "$SRC/.extract"
+	tar -C "$SRC/.extract" -xf "$TARBALL"
+	_top="$(ls -1 "$SRC/.extract" | head -1)"
+	[ -n "$_top" ] && [ "$(ls -1 "$SRC/.extract" | wc -l)" -eq 1 ] ||
+		die "$(basename "$TARBALL") does not unpack to one directory"
+	mv "$SRC/.extract/$_top" "$SRCDIR"
+	rmdir "$SRC/.extract"
+
+	echo "mkagent: building $NAME-$VER"
+	# shellcheck disable=SC2086
+	meson setup "$SRCDIR/build-static" "$SRCDIR" $COMMON \
+	    $(options "$NAME") > "$OUT/$NAME.setup.log" 2>&1 ||
+		die "meson setup $NAME failed: see $OUT/$NAME.setup.log"
+	ninja -C "$SRCDIR/build-static" install > "$OUT/$NAME.build.log" 2>&1 ||
+		die "build of $NAME failed: see $OUT/$NAME.build.log"
+	echo "$WANT" > "$STAMP"
+done < "$PINS"
+
+[ -x "$PREFIX/bin/wayland-scanner" ] || die "no wayland-scanner in the prefix"
+
+# --- the agent -------------------------------------------------------------
+
+echo "mkagent: linking scrotwmd, static"
+make -C "$ROOT/bin/scrotwmd" static BUILDDIR="$BUILD" \
+    AGENT_PREFIX="$PREFIX" > "$OUT/link.log" 2>&1 ||
+	{ cat "$OUT/link.log" >&2; die "static link failed"; }
+# A new warning from the linker is a new NSS or dlopen pull-in; the
+# one known (getpwuid, the container path's HOME fallback) is not.
+if grep -i 'warning' "$OUT/link.log" | grep -v getpwuid | grep -q .; then
+	grep -i 'warning' "$OUT/link.log" | grep -v getpwuid >&2
+	# Drop the link: the next run must relink and warn again, or the
+	# second run reads "Nothing to be done" and ships the binary this
+	# one refused.
+	rm -f "$OUT/scrotwmd.full"
+	die "the static link warns about something new"
+fi
+
+FULL="$OUT/scrotwmd.full"
+AGENT="$OUT/scrotwmd"
+[ -x "$FULL" ] || die "no $FULL after the link"
+if readelf -l "$FULL" | grep -q INTERP; then
+	die "$FULL wants an interpreter: it is not static"
+fi
+# Strip the product, keep the symbols: a guest oops names an address,
+# and the .debug beside the agent resolves it.  Judged on the products
+# themselves, never on a record of the last link: this toolchain is
+# byte-deterministic, so a full rebuild reproduces the same .full, and
+# a guard that compares only those bytes would skip the split with the
+# products missing (the stale wipe removes them) and leave no agent at
+# all, or leave one older than the sources the stale guard checks it
+# against.
+if [ ! -f "$AGENT" ] || [ ! -f "$AGENT.debug" ] || [ "$FULL" -nt "$AGENT" ]; then
+	objcopy --only-keep-debug "$FULL" "$AGENT.debug.tmp"
+	objcopy --strip-all "$FULL" "$AGENT.tmp"
+	mv "$AGENT.debug.tmp" "$AGENT.debug"
+	mv "$AGENT.tmp" "$AGENT"
+fi
+[ -s "$AGENT" ] && [ -s "$AGENT.debug" ] ||
+	die "the agent or its symbols did not survive the split"
+echo "mkagent: $AGENT, $(wc -c < "$AGENT") bytes, static; symbols in $AGENT.debug"

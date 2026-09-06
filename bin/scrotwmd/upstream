@@ -1,0 +1,5 @@
+wayland 1.26.0 64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3 https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz
+pixman 0.46.4 d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c https://www.cairographics.org/releases/pixman-0.46.4.tar.gz
+libdrm 2.4.134 ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95 https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz
+libxkbcommon 1.13.2 acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528 https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.2.tar.gz
+wlroots 0.20.2 80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733 https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz

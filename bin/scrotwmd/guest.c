@@ -1,0 +1,1314 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * guest-std init: scrotwmd as a VM guest's PID 1, under our blob or
+ * the host's kernel.
+ *
+ * Root does the little that needs root, and forks: it says hello on
+ * the serial console; inserts the modules the initramfs brought, if
+ * any (modules_load); makes /dev/vda the root when the VMM attached a
+ * disk, and bumps the boot count it holds (root_switch); deletes the
+ * initramfs it came from (initramfs_delete); mounts what a userland
+ * needs to run (runtime_mounts) and makes the session's user its
+ * runtime directory and its home (user_places).  The child execs
+ * this same program as the guest's compositor, with the environment
+ * the host's launcher would have given a daemon and its output on a
+ * pipe: still root, it maps the pixel window named on the command
+ * line (fb_open), opens the wire on the first vport it finds
+ * (open_wire), drops to the user the launcher named on the same
+ * command line — never root, never the volume's word — and returns
+ * into main() to be the compositor scrotwmd already is, holding the
+ * wire and the window that PID 1 never had.  PID 1 keeps the console:
+ * it relays the compositor's lines under a prefix nothing else can
+ * write, says the child's identity from the kernel's own record of
+ * it, waits for that child alone, and ends the guest — exit 0 is the
+ * power-off, anything else a reboot, which the VMM tells apart.
+ */
+
+#include "bin/scrotwmd/guest.h"
+
+#include "kernel/count.h"
+#include "kernel/fb_cmdline.h"
+#include "kernel/modules.h"
+#include "kernel/osrelease.h"
+#include "lib/libsession/session_uid.h"
+#include "lib/libcompat/strl.h"
+
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+
+#include <linux/capability.h>
+#include <linux/module.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define VPORT_TRIES	50	/* x TICK_MS */
+
+#define DISK_DEV	"/dev/vda"
+#define DISK_MNT	"/mnt"
+#define DISK_COUNT	"/swm-boot"	/* on the root, once the disk is it */
+#define ROOT_OSRELEASE	"/etc/os-release"
+#define DISK_TRIES	50	/* x 100ms */
+
+#define MODULES_LIST	"/modules.list"
+#define MODULES_KERNEL	"/modules.kernel"
+#define MODULES_BUF	4096
+#define MODULE_PASSES	4
+
+/* A bound of our own on the command line, above any arch's. */
+#define CMDLINE_MAX	4096
+
+/* The identity a guest with no user named runs its userland as. */
+#define NOBODY_NAME	"nobody"
+#define NOBODY_ID	65534U
+
+/* What the launcher's child_exec gives a daemon; the same here. */
+#define GUEST_PATH	"/usr/bin:/bin:/usr/local/bin"
+#define GUEST_SHELL	"/bin/sh"
+
+/* The compositor's option, in the argv PID 1 execs it with. */
+#define GUEST_ARGV0	"scrotwmd"
+#define GUEST_OPTION	"-g"
+
+/* The sweep before the root goes read-only: how long the SIGTERM gets. */
+#define SWEEP_MS	2000
+
+/*
+ * The compositor's console lines come through PID 1, under a prefix
+ * PID 1 never writes for itself, at most this many bytes a boot.
+ *
+ * The number matters, and it is smaller than the host's: the VMM cuts
+ * the whole serial at SERIAL_BUDGET (vmm/arch_x86_64.c) and drops
+ * every byte after it, PID 1's included.  A relay budget above that
+ * one would never bind — the userland would spend the host's cap
+ * first and take PID 1's verdict down with it, which is the one line
+ * the host must have.  So PID 1 stops relaying well before, and what
+ * is left over is the witness's.
+ */
+#define LOG_PREFIX	"[compositor] "
+#define LOG_LINE_MAX	1024
+#define LOG_BUDGET	(256UL * 1024)
+
+/*
+ * How long the child has to drop its privileges, from the fork.  It
+ * opens the window and scans for its port first, so the deadline must
+ * outlast that scan or PID 1 kills a compositor that is merely early.
+ */
+#define TICK_MS		100
+#define DROP_TIMEOUT_MS	(4 * VPORT_TRIES * TICK_MS)
+
+struct guest_user {
+	char		name[SESSION_USER_MAX + 1];
+	uint32_t	uid, gid;
+	char		home[sizeof("/home/") + SESSION_USER_MAX];
+	char		rundir[sizeof("/run/user/") + 10];
+};
+
+void
+guest_say(const char *s)
+{
+	(void)write(STDOUT_FILENO, s, strlen(s));
+}
+
+static void
+say_err(const char *what, int e)
+{
+	char	tail[32];
+
+	(void)snprintf(tail, sizeof(tail), " errno=%d\n", e);
+	guest_say(what);
+	guest_say(tail);
+}
+
+/*
+ * A small whole file into buf as a string, its final newline dropped;
+ * empty when it is not there.
+ */
+static void
+read_line(const char *file, char *buf, size_t len)
+{
+	ssize_t	nr;
+	int	fd;
+
+	buf[0] = '\0';
+	fd = open(file, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	nr = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (nr < 0)
+		nr = 0;
+	buf[nr] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+}
+
+/*
+ * The modules the initramfs brought, when it brought any: a host
+ * kernel is modular, and our devices are files under /lib/modules
+ * until they are inserted.  The list is in load order, but a module
+ * refused for a symbol it needs is tried again once the rest are in,
+ * so the order need only be roughly right.  The archive was built for
+ * one kernel version and says which; a different kernel running is
+ * said before the first insert, since every one will fail on its
+ * version magic.  Our own blob has every driver built in and no list,
+ * and nothing happens.
+ */
+static void
+modules_load(void)
+{
+	static char	buf[MODULES_BUF];
+	struct utsname	u;
+	char		*path[MODULES_MAX], magic[4], kver[80], line[200];
+	ssize_t		 nr;
+	int		 err[MODULES_MAX];
+	int		 fd, n, i, pass, pending, loaded, e, flags, over;
+
+	fd = open(MODULES_LIST, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	nr = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (nr < 0)
+		nr = 0;
+	buf[nr] = '\0';
+	if (nr == (ssize_t)sizeof(buf) - 1)
+		guest_say("guest-std modules list longer than its buffer\n");
+
+	memset(&u, 0, sizeof(u));
+	(void)uname(&u);
+	read_line(MODULES_KERNEL, kver, sizeof(kver));
+	if (strcmp(kver, u.release) != 0) {
+		(void)snprintf(line, sizeof(line),
+		    "guest-std kernel skew: initramfs for %s, running %s\n",
+		    kver, u.release);
+		guest_say(line);
+	}
+
+	/* A list that exists is always answered, even an empty one. */
+	memset(err, 0, sizeof(err));
+	n = modules_parse(buf, path, MODULES_MAX, &over);
+	if (over > 0) {
+		(void)snprintf(line, sizeof(line),
+		    "guest-std modules list has %d more than I insert\n", over);
+		guest_say(line);
+	}
+
+	loaded = 0;
+	for (pass = 0; pass < MODULE_PASSES; pass++) {
+		pending = 0;
+		for (i = 0; i < n; i++) {
+			if (path[i] == NULL)
+				continue;
+			fd = open(path[i], O_RDONLY | O_CLOEXEC);
+			if (fd < 0) {
+				say_err(path[i], errno);
+				path[i] = NULL;
+				continue;
+			}
+			/*
+			 * A plain ELF is inserted as it is, and mkguestrd
+			 * packs nothing else; anything else is handed to
+			 * the kernel to unpack, if it speaks the format.
+			 */
+			e = 0;
+			flags = MODULE_INIT_COMPRESSED_FILE;
+			if (read(fd, magic, sizeof(magic)) ==
+			    (ssize_t)sizeof(magic) &&
+			    memcmp(magic, "\177ELF", sizeof(magic)) == 0)
+				flags = 0;
+			if (syscall(SYS_finit_module, fd, "", flags) != 0 &&
+			    errno != EEXIST)
+				e = errno;
+			(void)close(fd);
+			if (e == 0) {
+				path[i] = NULL;
+				loaded++;
+			} else {
+				err[i] = e;	/* the last reason, said */
+				pending++;
+			}
+		}
+		if (pending == 0)
+			break;
+	}
+	for (i = 0; i < n; i++)
+		if (path[i] != NULL)
+			say_err(path[i], err[i]);
+	(void)snprintf(line, sizeof(line),
+	    "guest-std modules %d loaded for %s\n", loaded, u.release);
+	guest_say(line);
+}
+
+/*
+ * The root: the disk the VMM attached, when it did.  Mounted — nodev,
+ * nosuid: it carries the userland, and nothing on it is ever setuid
+ * or a device node — then made the root the way switch_root does it:
+ * /dev and /proc moved onto it, the mount moved onto /, a chroot into
+ * it.  We stay PID 1; our pages and descriptors survive.  Then the
+ * boot count the root holds (count.c: a file the guest owns, believed
+ * only when it is a plain file holding a number) is read, written
+ * back one higher and said — the proof that what one boot wrote the
+ * next boot reads — and the userland's name, when the root carries
+ * an os-release.  Returns 1 switched; 0 when there is no disk, or one
+ * that will not mount, said and served on from the initramfs; -1 for
+ * a namespace half-switched — one move done, the next refused —
+ * which is not served on.
+ */
+static int
+root_switch(void)
+{
+	char		buf[OSRELEASE_ID_MAX + 32], id[OSRELEASE_ID_MAX + 1];
+	struct stat	st;
+	unsigned long	n;
+	int		i;
+
+	for (i = 0; i < DISK_TRIES; i++) {
+		if (access(DISK_DEV, F_OK) == 0)
+			break;
+		(void)poll(NULL, 0, 100);
+	}
+	if (i == DISK_TRIES) {
+		guest_say("guest-std no disk\n");
+		return (0);
+	}
+	(void)mkdir(DISK_MNT, 0755);
+	if (mount(DISK_DEV, DISK_MNT, "xfs", MS_NODEV | MS_NOSUID, NULL) != 0) {
+		say_err("guest-std disk mount failed", errno);
+		return (0);
+	}
+	/*
+	 * Where the moves land, on the volume; already there is fine,
+	 * as long as it is a directory: a link there would send the
+	 * moves where the disk's author pointed, and PID 1 places its
+	 * devtmpfs where it chooses.
+	 */
+	if ((mkdir(DISK_MNT "/dev", 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(DISK_MNT "/proc", 0555) != 0 && errno != EEXIST) ||
+	    lstat(DISK_MNT "/dev", &st) != 0 || !S_ISDIR(st.st_mode) ||
+	    lstat(DISK_MNT "/proc", &st) != 0 || !S_ISDIR(st.st_mode)) {
+		say_err("guest-std root: no /dev or /proc directory on the disk",
+		    errno);
+		(void)umount(DISK_MNT);
+		return (0);
+	}
+	/* Nothing has moved yet: refused here, the initramfs serves on. */
+	if (mount("/dev", DISK_MNT "/dev", NULL, MS_MOVE, NULL) != 0) {
+		say_err("guest-std root: /dev would not move", errno);
+		(void)umount(DISK_MNT);
+		return (0);
+	}
+	/* From here a refusal leaves a namespace nobody should serve on. */
+	if (mount("/proc", DISK_MNT "/proc", NULL, MS_MOVE, NULL) != 0) {
+		say_err("guest-std root: /proc would not move", errno);
+		return (-1);
+	}
+	if (chdir(DISK_MNT) != 0 ||
+	    mount(".", "/", NULL, MS_MOVE, NULL) != 0 ||
+	    chroot(".") != 0 || chdir("/") != 0) {
+		say_err("guest-std root: the switch failed", errno);
+		return (-1);
+	}
+	guest_say("guest-std root on " DISK_DEV "\n");
+
+	n = count_read(DISK_COUNT) + 1;
+	if (count_write(DISK_COUNT, n) != 0) {
+		say_err("guest-std disk write failed", errno);
+	} else {
+		(void)snprintf(buf, sizeof(buf), "guest-std disk boot %lu\n", n);
+		guest_say(buf);
+	}
+	if (osrelease_id(ROOT_OSRELEASE, id, sizeof(id)) == 0) {
+		(void)snprintf(buf, sizeof(buf), "guest-std userland %s\n", id);
+		guest_say(buf);
+	}
+	return (1);
+}
+
+/*
+ * The initramfs, deleted through the descriptor we kept on its root
+ * before the switch, the way switch_root does: every entry unlinked,
+ * directories after their contents, never crossing to another device
+ * — after the moves there is none under it, but the rule costs
+ * nothing.  What this buys is hygiene, not memory: the old root is
+ * unreachable to the unprivileged compositor and the files unpacked
+ * into it — the modules above all — are freed, while our own text
+ * stays resident for the life of the guest, as any running program's
+ * does (the archive itself the kernel freed after unpacking it).
+ * Counts what it unlinked; returns 0 when every unlink succeeded.
+ */
+static int
+delete_tree(int dfd, dev_t dev, unsigned long *gone)
+{
+	DIR		*d;
+	struct dirent	*e;
+	struct stat	 st;
+	int		 sub, rv = 0;
+
+	d = fdopendir(dfd);
+	if (d == NULL) {
+		(void)close(dfd);
+		return (-1);
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+			continue;
+		if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+			rv = -1;
+			continue;
+		}
+		if (st.st_dev != dev)
+			continue;
+		if (S_ISDIR(st.st_mode)) {
+			sub = openat(dirfd(d), e->d_name,
+			    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (sub < 0 || delete_tree(sub, dev, gone) != 0)
+				rv = -1;
+			if (unlinkat(dirfd(d), e->d_name, AT_REMOVEDIR) != 0)
+				rv = -1;
+			else
+				(*gone)++;
+		} else if (unlinkat(dirfd(d), e->d_name, 0) != 0)
+			rv = -1;
+		else
+			(*gone)++;
+	}
+	(void)closedir(d);
+	return (rv);
+}
+
+static void
+initramfs_delete(int oldroot)
+{
+	struct stat	st;
+	char		line[80];
+	unsigned long	gone = 0;
+	int		fd;
+
+	if (fstat(oldroot, &st) != 0) {
+		say_err("guest-std initramfs: cannot stat the old root", errno);
+		return;
+	}
+	fd = openat(oldroot, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) {
+		say_err("guest-std initramfs: cannot reopen the old root", errno);
+		return;
+	}
+	if (delete_tree(fd, st.st_dev, &gone) == 0)
+		(void)snprintf(line, sizeof(line),
+		    "guest-std initramfs deleted: %lu entries\n", gone);
+	else
+		(void)snprintf(line, sizeof(line),
+		    "guest-std initramfs not wholly deleted: %lu entries\n",
+		    gone);
+	guest_say(line);
+}
+
+/*
+ * The command line, read once: the one input the guest gets that did
+ * not come from us, parsed by kernel/fb_cmdline.c, which a test can
+ * hand hostile strings without booting anything.
+ */
+static void
+cmdline_read(char *buf, size_t len)
+{
+	ssize_t	n;
+	int	fd;
+
+	buf[0] = '\0';
+	fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	n = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (n < 0)
+		n = 0;
+	buf[n] = '\0';
+}
+
+/*
+ * The identity the userland runs as: the launcher's word, on the
+ * command line, a fold of the session's name it made (session_uid),
+ * parsed bounded, zero and the folds' range enforced.  Never the
+ * volume's passwd: the volume is the userland's and would name what
+ * it liked.  No user named — a VMM started by hand — is nobody, said;
+ * never root.
+ */
+static void
+user_parse(const char *cmdline, struct guest_user *u, int say)
+{
+	if (user_cmdline_parse(cmdline, u->name, sizeof(u->name), &u->uid,
+	    &u->gid) == 0)
+		return;
+	(void)strlcpy(u->name, NOBODY_NAME, sizeof(u->name));
+	u->uid = u->gid = NOBODY_ID;
+	/* Said once, by PID 1; the compositor parses the same line quietly. */
+	if (say)
+		guest_say("guest-std no user named: userland runs as nobody\n");
+}
+
+/*
+ * Map the pixel window.  The VMM put a shared region in our physical
+ * address space and told us where on the command line; the host maps
+ * the same pages, so what the compositor writes there is what it
+ * composites.  We never see the descriptor and do not need it — an
+ * address is the whole of our side.  STRICT_DEVMEM lets /dev/mem
+ * reach reserved regions and not RAM, which is exactly the distinction
+ * the VMM drew in e820 — so this succeeds for the window and would
+ * fail for guest memory.
+ *
+ * What the mapping's caching is, the guest kernel decides: a KVM
+ * guest forces its own MTRR view with everything below 4 GiB and
+ * above RAM uncached, and O_SYNC would only add a second reason for
+ * the same.  The VMM keeps the window above 4 GiB, where the default
+ * type is write-back, so a frame copied here sixty times a second is
+ * a copy into ordinary memory on both sides.
+ */
+static void
+fb_open(const char *cmdline, struct guest_wire *gw)
+{
+	uint64_t	base, size;
+	void		*p;
+	int		fd;
+
+	gw->fb = NULL;
+	gw->fb_size = 0;
+	if (fb_cmdline_parse(cmdline, &base, &size) != 0)
+		return;
+
+	fd = open("/dev/mem", O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		guest_say("no /dev/mem\n");
+		return;
+	}
+	p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    fd, (off_t)base);
+	(void)close(fd);
+	if (p == MAP_FAILED) {
+		guest_say("pixel window unmapped\n");
+		return;
+	}
+	gw->fb = p;
+	gw->fb_size = size;
+	guest_say("pixel window ready\n");
+}
+
+/*
+ * The wire port: the first vport the guest has.  Its name encodes the
+ * virtio device index and the port number, and both vary by machine —
+ * 0p0 under swm-vmm, 1p1 under qemu-aarch64's virt, port 0 being
+ * reserved for consoles there — so scan, never guess.
+ */
+static int
+open_wire(void)
+{
+	char		 path[280];
+	DIR		*d;
+	struct dirent	*e;
+	int		 fd, n;
+
+	fd = -1;
+	d = opendir("/dev");
+	if (d == NULL)
+		return (-1);
+	while (fd < 0 && (e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, "vport", 5) != 0)
+			continue;
+		n = snprintf(path, sizeof(path), "/dev/%s", e->d_name);
+		if (n < 0 || n >= (int)sizeof(path))
+			continue;
+		fd = open(path, O_RDWR | O_CLOEXEC);
+	}
+	(void)closedir(d);
+	return (fd);
+}
+
+/* Say what the guest actually has; grep-able evidence. */
+static void
+wire_report(void)
+{
+	DIR		*d;
+	struct dirent	*e;
+
+	guest_say("no wire port; /dev has:");
+	d = opendir("/dev");
+	if (d != NULL) {
+		while ((e = readdir(d)) != NULL) {
+			if (strncmp(e->d_name, "vport", 5) == 0 ||
+			    strncmp(e->d_name, "hvc", 3) == 0 ||
+			    strncmp(e->d_name, "virtio", 6) == 0) {
+				guest_say(" ");
+				guest_say(e->d_name);
+			}
+		}
+		(void)closedir(d);
+	}
+	guest_say("\n");
+}
+
+/*
+ * Our open(2) told the host we are listening; wait for its side of the
+ * handshake — the port reads EOF until the host says it is connected.
+ * Bounded: the compositor's handshake then copes either way.
+ */
+static void
+wire_wait(int fd)
+{
+	struct pollfd	pfd;
+	int		i;
+
+	for (i = 0; i < VPORT_TRIES; i++) {
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 100) >= 0 && (pfd.revents & POLLHUP) == 0)
+			break;
+		/* HUP is answered at once, not after the timeout: pace it. */
+		(void)poll(NULL, 0, 100);
+	}
+}
+
+/*
+ * What a userland needs mounted, on the volume or on the initramfs
+ * alike: /run for the compositor's socket, /tmp, a devpts for the
+ * terminals a program opens, /dev/shm for the buffers a client shares.
+ * Each mount point is made where it should be and judged before it
+ * is mounted on: a link the volume planted there would take the
+ * tmpfs wherever it pointed, and PID 1 places its mounts where it
+ * chooses — the rule root_switch holds for /dev and /proc.  Returns
+ * 0, or -1 with the reason said.
+ */
+static int
+mount_one(const char *what, const char *where, const char *fs,
+    unsigned long flags, const char *data, mode_t dirmode)
+{
+	struct stat	st;
+
+	if (mkdir(where, dirmode) != 0 && errno != EEXIST) {
+		say_err(where, errno);
+		return (-1);
+	}
+	if (lstat(where, &st) != 0 || !S_ISDIR(st.st_mode)) {
+		guest_say("guest-std not a directory, not mounted on: ");
+		guest_say(where);
+		guest_say("\n");
+		return (-1);
+	}
+	if (mount(what, where, fs, flags, data) != 0) {
+		say_err(where, errno);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The two on the volume are the userland's ground: without them there
+ * is nothing to run a compositor on, so a refusal ends the guest.  The
+ * two under /dev are on PID 1's own devtmpfs; a refusal there is said
+ * and what needs them says its own piece.
+ */
+static int
+runtime_mounts(void)
+{
+	if (mount_one("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=0755", 0755) != 0 ||
+	    mount_one("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=1777", 01777) != 0)
+		return (-1);
+	(void)mount_one("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC,
+	    "mode=0620,ptmxmode=0666", 0755);
+	(void)mount_one("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=1777", 01777);
+	return (0);
+}
+
+/*
+ * The user's places.  The runtime directory is ours to make, on the
+ * tmpfs just mounted, and made through a descriptor on it so no name
+ * on the volume is ever followed there.  The home is on the volume,
+ * which is the userland's and not trusted: /home is opened without
+ * following a link, the directory is made and judged by name relative
+ * to it and never followed either, and a link or a file where the
+ * home should be sends the user to /tmp, said.  Only a directory made
+ * here is given to the user; one the volume already had keeps its
+ * owner.
+ */
+static void
+user_places(struct guest_user *u)
+{
+	struct stat	st, root;
+	char		id[16];
+	int		fd, ufd, made;
+
+	(void)snprintf(u->rundir, sizeof(u->rundir), "/run/user/%u", u->uid);
+	(void)snprintf(id, sizeof(id), "%u", u->uid);
+	fd = open("/run", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0 || fstat(fd, &st) != 0 || stat("/", &root) != 0 ||
+	    st.st_dev == root.st_dev) {
+		guest_say("guest-std runtime directory: /run is not our "
+		    "tmpfs\n");
+		if (fd >= 0)
+			(void)close(fd);
+	} else {
+		/*
+		 * Made and then opened, never reopened by name: the
+		 * descriptor is what the id is made and given away
+		 * under, so no name on the way is resolved twice.
+		 */
+		ufd = -1;
+		if (mkdirat(fd, "user", 0755) != 0 && errno != EEXIST)
+			say_err("guest-std runtime directory: /run/user", errno);
+		else
+			ufd = openat(fd, "user", O_RDONLY | O_DIRECTORY |
+			    O_NOFOLLOW | O_CLOEXEC);
+		(void)close(fd);
+		if (ufd < 0)
+			say_err("guest-std runtime directory: /run/user", errno);
+		else {
+			if ((mkdirat(ufd, id, 0700) != 0 && errno != EEXIST) ||
+			    fchownat(ufd, id, (uid_t)u->uid, (gid_t)u->gid,
+			    AT_SYMLINK_NOFOLLOW) != 0)
+				say_err("guest-std runtime directory", errno);
+			(void)close(ufd);
+		}
+	}
+
+	(void)strlcpy(u->home, "/tmp", sizeof(u->home));
+	fd = open("/home", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0 && errno == ENOENT && mkdir("/home", 0755) == 0)
+		fd = open("/home", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+	if (fd < 0) {
+		say_err("guest-std no /home directory; home is /tmp", errno);
+		return;
+	}
+	made = mkdirat(fd, u->name, 0700) == 0;
+	if (!made && errno != EEXIST) {
+		say_err("guest-std home not made; home is /tmp", errno);
+		(void)close(fd);
+		return;
+	}
+	if (fstatat(fd, u->name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    !S_ISDIR(st.st_mode)) {
+		guest_say("guest-std the home on the volume is not a "
+		    "directory; home is /tmp\n");
+		(void)close(fd);
+		return;
+	}
+	if (made && fchownat(fd, u->name, (uid_t)u->uid, (gid_t)u->gid,
+	    AT_SYMLINK_NOFOLLOW) != 0)
+		say_err("guest-std home not given to its user", errno);
+	(void)close(fd);
+	(void)snprintf(u->home, sizeof(u->home), "/home/%s", u->name);
+}
+
+/*
+ * The end: what is written is written, the root is left clean, then
+ * the host's ACPI sleep, or its reset register.  A root that is the
+ * disk cannot be unmounted by the process living on it, so it is
+ * remounted read-only, which quiesces the filesystem and closes its
+ * log: the next boot mounts it clean instead of recovering it.  On
+ * the initramfs it is a no-op.
+ */
+static void __attribute__((__noreturn__))
+guest_halt(int cmd)
+{
+	sync();
+	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NODEV |
+	    MS_NOSUID, NULL) != 0)
+		say_err("guest-std root remount read-only failed", errno);
+	(void)reboot(cmd);
+	for (;;)
+		pause();
+}
+
+/*
+ * PID 1's own report, from proc, the honest maximum: nothing on the
+ * host can look inside the guest, and a process can at least say what
+ * it holds.  Every descriptor is listed — the console's three and the
+ * compositor's log pipe are what it should be — and any mapping of
+ * /dev/mem is named; the suites want the line that says exactly that.
+ */
+static void
+init_report(void)
+{
+	char		 line[512], item[16], maps[512];
+	DIR		*d;
+	struct dirent	*e;
+	FILE		*f;
+	int		 fds[32], n = 0, i, j, t, mine, window = 0;
+
+	d = opendir("/proc/self/fd");
+	mine = d != NULL ? dirfd(d) : -1;
+	if (d != NULL) {
+		while ((e = readdir(d)) != NULL) {
+			if (e->d_name[0] < '0' || e->d_name[0] > '9')
+				continue;
+			t = (int)strtoul(e->d_name, NULL, 10);
+			if (t == mine)
+				continue;
+			if (n < (int)(sizeof(fds) / sizeof(fds[0])))
+				fds[n++] = t;
+		}
+		(void)closedir(d);
+	}
+	for (i = 1; i < n; i++) {
+		for (j = i; j > 0 && fds[j - 1] > fds[j]; j--) {
+			t = fds[j];
+			fds[j] = fds[j - 1];
+			fds[j - 1] = t;
+		}
+	}
+	f = fopen("/proc/self/maps", "r");
+	if (f != NULL) {
+		while (fgets(maps, sizeof(maps), f) != NULL)
+			if (strstr(maps, "/dev/mem") != NULL)
+				window = 1;
+		(void)fclose(f);
+	}
+	(void)strlcpy(line, "guest-std init holds fds", sizeof(line));
+	for (i = 0; i < n; i++) {
+		(void)snprintf(item, sizeof(item), " %d", fds[i]);
+		(void)strlcat(line, item, sizeof(line));
+	}
+	if (strlcat(line, window ? " and a window\n" : " and no window\n",
+	    sizeof(line)) >= sizeof(line))
+		(void)strlcpy(line, "guest-std init holds more fds than fit "
+		    "on a line\n", sizeof(line));
+	guest_say(line);
+}
+
+/*
+ * The child's identity, from the kernel: /proc/<pid>/status, not the
+ * child's own word — which is the point, so it reads everything the
+ * drop was supposed to do, not only the uid.  The groups it says it
+ * cleared and the capabilities setuid was supposed to take are read
+ * back here; a compositor holding either is not the unprivileged
+ * thing this guest promised, whatever its uid says.
+ *
+ * Returns 1 once the whole drop is seen — the line is said — or once
+ * the child turned out to be someone else, which ends it; 0 while the
+ * drop is not yet whole: still root, caught mid-drop, or no status to
+ * read.
+ */
+/*
+ * The one thing about the compositor's descriptors that is worth
+ * saying, from the kernel's record and not the compositor's word:
+ * whether it still holds /dev/mem.  It opens that as root to map the
+ * window and must close it immediately — the mapping is what it
+ * needs, and a live descriptor to physical memory in the process
+ * that also parses the userland's Wayland traffic is the one leak
+ * that would matter.  Everything else it holds is its own: an
+ * epoll, its signalfds, its socket, the fonts and keymaps it reads
+ * off the volume, and how many there are depends only on when this
+ * sample lands.
+ */
+static void
+holdings_report(pid_t child)
+{
+	char		 path[64], link[128], out[96];
+	struct dirent	*e;
+	DIR		*d;
+	ssize_t		 n;
+	int		 dfd, mem = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/fd", (int)child);
+	d = opendir(path);
+	if (d == NULL) {
+		say_err("guest-std compositor holdings unreadable", errno);
+		return;
+	}
+	dfd = dirfd(d);
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] < '0' || e->d_name[0] > '9')
+			continue;
+		n = readlinkat(dfd, e->d_name, link, sizeof(link) - 1);
+		if (n < 0)
+			continue;
+		link[n] = '\0';
+		if (strcmp(link, "/dev/mem") == 0)
+			mem = 1;
+	}
+	(void)closedir(d);
+	(void)snprintf(out, sizeof(out), "guest-std compositor holds %s\n",
+	    mem ? "/dev/mem" : "no /dev/mem");
+	guest_say(out);
+}
+
+static int
+identity_report(pid_t child, const struct guest_user *u)
+{
+	FILE		*f;
+	char		path[64], line[256], out[224], groups[128];
+	unsigned long long capeff = 1, capprm = 1, capinh = 1;
+	unsigned	uid[4], gid[4];
+	int		got_uid = 0, got_gid = 0, nnp = -1;
+
+	groups[0] = '\0';
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)child);
+	f = fopen(path, "r");
+	if (f == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "Uid:\t%u\t%u\t%u\t%u", &uid[0], &uid[1],
+		    &uid[2], &uid[3]) == 4)
+			got_uid = 1;
+		else if (sscanf(line, "Gid:\t%u\t%u\t%u\t%u", &gid[0], &gid[1],
+		    &gid[2], &gid[3]) == 4)
+			got_gid = 1;
+		else if (strncmp(line, "Groups:", 7) == 0) {
+			(void)strlcpy(groups, line + 7, sizeof(groups));
+			groups[strcspn(groups, "\n")] = '\0';
+		} else if (sscanf(line, "CapEff:\t%llx", &capeff) == 1)
+			;
+		else if (sscanf(line, "CapPrm:\t%llx", &capprm) == 1)
+			;
+		else if (sscanf(line, "CapInh:\t%llx", &capinh) == 1)
+			;
+		else
+			(void)sscanf(line, "NoNewPrivs:\t%d", &nnp);
+	}
+	(void)fclose(f);
+	if (!got_uid || !got_gid)
+		return (0);
+	/*
+	 * Still settling: root before the drop, and the drop's own steps
+	 * are not atomic — the uid changes, then the groups, then no new
+	 * privileges — so a sample caught mid-drop is not a verdict.  Wait
+	 * for all of it: every id the session's and no-new-privileges set.
+	 * The whole thing is bounded by the caller's deadline, which ends
+	 * a compositor that never gets there.
+	 */
+	if (uid[0] == 0 && uid[1] == 0 && uid[2] == 0 && uid[3] == 0)
+		return (0);
+	if (groups[strspn(groups, " \t")] != '\0' || capeff != 0 ||
+	    capprm != 0 || capinh != 0) {
+		(void)snprintf(out, sizeof(out), "guest-std compositor keeps "
+		    "groups '%s' caps %llx/%llx/%llx: ended\n", groups, capeff,
+		    capprm, capinh);
+		guest_say(out);
+		(void)kill(child, SIGKILL);
+		return (1);
+	}
+	if (uid[0] != u->uid || uid[1] != u->uid || uid[2] != u->uid ||
+	    uid[3] != u->uid || gid[0] != u->gid || gid[1] != u->gid ||
+	    gid[2] != u->gid || gid[3] != u->gid || nnp != 1) {
+		/* A uid that is neither root nor the session's is a real
+		 * wrong, not a mid-drop sample: end it.  Otherwise wait. */
+		if ((uid[0] != 0 && uid[0] != u->uid) ||
+		    (gid[0] != 0 && gid[0] != u->gid)) {
+			(void)snprintf(out, sizeof(out), "guest-std compositor "
+			    "is uid %u gid %u, not %s's %u: ended\n", uid[0],
+			    gid[0], u->name, u->uid);
+			guest_say(out);
+			(void)kill(child, SIGKILL);
+			return (1);
+		}
+		return (0);
+	}
+	(void)snprintf(out, sizeof(out),
+	    "guest-std compositor %s uid %u gid %u nnp 1\n", u->name, u->uid,
+	    u->gid);
+	guest_say(out);
+	holdings_report(child);
+	return (1);
+}
+
+/*
+ * One relayed line, under the prefix, within the budget.  Prefix,
+ * line and newline go out as one write: the kernel prints to this
+ * same console, and three writes let a printk land between the
+ * prefix and the words it vouches for.  A carriage return would do
+ * the same to a terminal by hand, so the line is copied with those
+ * dropped — the VMM lets '\r' through and the prefix is what it
+ * would overwrite.
+ *
+ * The budget is spent when the next line would not fit, not when it
+ * would overflow: at equality the notice itself must still fit, or
+ * the relay goes silent with nothing said about why.
+ */
+#define LOG_LINE_COST(len)	((len) + sizeof(LOG_PREFIX) - 1 + 1)
+
+static void
+relay_line(const char *line, size_t len, unsigned long *budget)
+{
+	char	out[sizeof(LOG_PREFIX) + LOG_LINE_MAX];
+	size_t	i, n;
+
+	if (*budget == 0)
+		return;
+	if (LOG_LINE_COST(len) >= *budget) {
+		*budget = 0;
+		guest_say("guest-std compositor log budget spent; "
+		    "the rest is dropped\n");
+		return;
+	}
+	*budget -= LOG_LINE_COST(len);
+	memcpy(out, LOG_PREFIX, sizeof(LOG_PREFIX) - 1);
+	n = sizeof(LOG_PREFIX) - 1;
+	for (i = 0; i < len && n < sizeof(out) - 1; i++)
+		out[n++] = line[i] == '\r' ? ' ' : line[i];
+	out[n++] = '\n';
+	(void)write(STDOUT_FILENO, out, n);
+}
+
+static void
+relay_lines(char *buf, size_t *have, unsigned long *budget)
+{
+	char	*nl, *p;
+	size_t	 len;
+
+	p = buf;
+	while ((nl = memchr(p, '\n', *have - (size_t)(p - buf))) != NULL) {
+		relay_line(p, (size_t)(nl - p), budget);
+		p = nl + 1;
+	}
+	len = *have - (size_t)(p - buf);
+	if (len == LOG_LINE_MAX) {
+		/* A line longer than the buffer: relayed as it stands. */
+		relay_line(p, len, budget);
+		len = 0;
+	}
+	memmove(buf, p, len);
+	*have = len;
+}
+
+static long
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
+}
+
+/*
+ * Root PID 1, after the fork: the console is its alone.  It relays the
+ * compositor's lines under the prefix, says the child's identity once
+ * the kernel shows the drop — or ends a child that has not dropped in
+ * time, or dropped to someone else — waits for the pipe to close and
+ * the child to be gone, sweeps what it left (a program still writing
+ * would refuse the read-only remount), and ends the guest.  Exit 0 is
+ * the guest's power-off, the way SHUTDOWN always ended it; anything
+ * else is a reboot, exit 4 at the VMM: a userland that died is not a
+ * guest that chose to end, and the serial carries the status.
+ */
+/*
+ * What is left of the guest once its compositor is gone: everything
+ * else swept, the root left clean, and the end the compositor's
+ * status asks for — exit 0 is the power-off, anything else a reboot,
+ * which the VMM tells apart.
+ */
+static void __attribute__((__noreturn__))
+guest_end(int status)
+{
+	char	line[96];
+	pid_t	p;
+	int	st, i;
+
+	(void)kill(-1, SIGTERM);
+	for (i = 0; i < SWEEP_MS / TICK_MS; i++) {
+		p = waitpid(-1, &st, WNOHANG);
+		if (p < 0 && errno == ECHILD)
+			break;
+		(void)poll(NULL, 0, TICK_MS);
+	}
+	(void)kill(-1, SIGKILL);
+	while (waitpid(-1, &st, 0) > 0 || errno == EINTR)
+		;
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		guest_halt(RB_POWER_OFF);
+	if (WIFEXITED(status))
+		(void)snprintf(line, sizeof(line),
+		    "guest-std compositor ended: status %d\n",
+		    WEXITSTATUS(status));
+	else if (WIFSIGNALED(status))
+		(void)snprintf(line, sizeof(line),
+		    "guest-std compositor ended: signal %d\n",
+		    WTERMSIG(status));
+	else
+		(void)strlcpy(line, "guest-std compositor ended: unreaped\n",
+		    sizeof(line));
+	guest_say(line);
+	guest_halt(RB_AUTOBOOT);
+}
+
+static void __attribute__((__noreturn__))
+guest_serve(pid_t child, int logfd, const struct guest_user *u)
+{
+	struct pollfd	pfd;
+	static char	buf[LOG_LINE_MAX];
+	unsigned long	budget = LOG_BUDGET;
+	size_t		have = 0;
+	ssize_t		r;
+	long		born;
+	pid_t		p;
+	int		status = -1, st, seen = 0, eof = 0, reaped = 0;
+
+	init_report();
+	(void)fcntl(logfd, F_SETFL, O_NONBLOCK);
+	born = now_ms();
+	while (!eof) {
+		if (!seen) {
+			seen = identity_report(child, u);
+			if (!seen && now_ms() - born > DROP_TIMEOUT_MS) {
+				guest_say("guest-std compositor did not drop "
+				    "its privileges in time: ended\n");
+				(void)kill(child, SIGKILL);
+				seen = 1;
+			}
+		}
+		pfd.fd = logfd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, TICK_MS) <= 0) {
+			/*
+			 * The pipe closing is the usual end, but it is
+			 * the child's death that matters: anything it
+			 * left holding fd 1 or 2 would keep this loop
+			 * running over a compositor that is already
+			 * gone, and no deadline stands behind it.
+			 */
+			if (!reaped && waitpid(child, &st, WNOHANG) == child) {
+				status = st;
+				reaped = 1;
+				eof = 1;
+			}
+			continue;
+		}
+		r = read(logfd, buf + have, sizeof(buf) - have);
+		if (r > 0) {
+			have += (size_t)r;
+			relay_lines(buf, &have, &budget);
+		} else if (r == 0 || (errno != EAGAIN && errno != EINTR)) {
+			eof = 1;
+		}
+	}
+	if (have > 0)
+		relay_line(buf, have, &budget);
+	(void)close(logfd);
+
+	for (; !reaped; ) {
+		p = waitpid(child, &st, 0);
+		if (p == child) {
+			status = st;
+			break;
+		}
+		if (p < 0 && errno == ECHILD)
+			break;
+	}
+
+	guest_end(status);
+}
+
+/*
+ * The child, between the fork and the exec: its output on the pipe
+ * PID 1 relays, nothing on its stdin, and this same program run
+ * again as the compositor with the environment the host's launcher
+ * would have given a daemon — the one place the guest's environment
+ * is made, at an exec, as child_exec makes a daemon's.  /proc/self/exe
+ * is the agent's own inode, which the deleted initramfs no longer
+ * names and which is exec'd all the same.
+ */
+static void __attribute__((__noreturn__))
+child_exec(const struct guest_user *u, int logfd)
+{
+	char		 path[sizeof("PATH=") + sizeof(GUEST_PATH)];
+	char		 rundir[sizeof("XDG_RUNTIME_DIR=") + sizeof(u->rundir)];
+	char		 home[sizeof("HOME=") + sizeof(u->home)];
+	char		 user[sizeof("USER=") + sizeof(u->name)];
+	char		 shell[sizeof("SHELL=") + sizeof(GUEST_SHELL)];
+	char		 argv0[] = GUEST_ARGV0, option[] = GUEST_OPTION;
+	char *const	 argv[] = { argv0, option, NULL };
+	char *const	 envp[] = { path, rundir, home, user, shell, NULL };
+	int		 nullfd;
+
+	(void)snprintf(path, sizeof(path), "PATH=%s", GUEST_PATH);
+	(void)snprintf(rundir, sizeof(rundir), "XDG_RUNTIME_DIR=%s",
+	    u->rundir);
+	(void)snprintf(home, sizeof(home), "HOME=%s", u->home);
+	(void)snprintf(user, sizeof(user), "USER=%s", u->name);
+	(void)snprintf(shell, sizeof(shell), "SHELL=%s", GUEST_SHELL);
+
+	nullfd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) != STDIN_FILENO ||
+	    dup2(logfd, STDOUT_FILENO) != STDOUT_FILENO ||
+	    dup2(logfd, STDERR_FILENO) != STDERR_FILENO) {
+		/* Still on the console here: fd 1 is PID 1's. */
+		say_err("guest-std compositor stdio", errno);
+		_exit(1);
+	}
+	(void)close(nullfd);
+	(void)close(logfd);
+	(void)execve("/proc/self/exe", argv, envp);
+	/* Down the pipe now, and PID 1 relays it. */
+	say_err("guest-std compositor exec", errno);
+	_exit(1);
+}
+
+void
+guest_init(void)
+{
+	static char		cmdline[CMDLINE_MAX];
+	struct guest_user	u;
+	pid_t			pid;
+	int			oldroot, switched, logp[2];
+
+	guest_say("guest-std hello\n");
+
+	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+
+	/*
+	 * Needs devtmpfs for /dev/vda and /dev/mem, procfs for the
+	 * cmdline; modules first, since under a host kernel /dev/vda
+	 * exists only once they are in.  The root switch moves both
+	 * along; the window and the wire are opened on the moved ones.
+	 * A namespace half-switched is not served on.
+	 */
+	(void)mount("proc", "/proc", "proc", 0, NULL);
+	modules_load();
+	cmdline_read(cmdline, sizeof(cmdline));
+	memset(&u, 0, sizeof(u));
+	user_parse(cmdline, &u, 1);
+
+	oldroot = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	switched = root_switch();
+	if (switched < 0)
+		guest_halt(RB_POWER_OFF);
+	if (switched > 0 && oldroot >= 0)
+		initramfs_delete(oldroot);
+	if (oldroot >= 0)
+		(void)close(oldroot);
+
+	if (runtime_mounts() != 0)
+		guest_halt(RB_POWER_OFF);
+	user_places(&u);
+
+	if (pipe2(logp, O_CLOEXEC) != 0) {
+		say_err("guest-std log pipe", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	pid = fork();
+	if (pid < 0) {
+		say_err("guest-std fork", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if (pid == 0) {
+		(void)close(logp[0]);
+		child_exec(&u, logp[1]);
+		/* NOTREACHED */
+	}
+	(void)close(logp[1]);
+	guest_serve(pid, logp[0], &u);
+}
+
+/*
+ * The compositor's side, in the exec'd child, still root: everything
+ * the compositor holds is opened here, and the privilege that opened
+ * it dropped before main() gets it back.  The mapping survives the
+ * drop; the descriptors are the process's; nothing below can be
+ * reopened by name once the identity is the user's, which is the
+ * point.  Only PID 1 starts a compositor this way.
+ */
+void
+guest_compositor(struct guest_wire *gw)
+{
+	static char		cmdline[CMDLINE_MAX];
+	struct guest_user	u;
+	int			fd, i;
+
+	memset(gw, 0, sizeof(*gw));
+	gw->fd = -1;
+	if (getppid() != 1 || getuid() != 0) {
+		guest_say("-g is the guest's: its init starts the compositor\n");
+		_exit(1);
+	}
+	cmdline_read(cmdline, sizeof(cmdline));
+	memset(&u, 0, sizeof(u));
+	user_parse(cmdline, &u, 0);
+
+	fb_open(cmdline, gw);
+
+	fd = -1;
+	for (i = 0; i < VPORT_TRIES; i++) {
+		fd = open_wire();
+		if (fd >= 0)
+			break;
+		(void)poll(NULL, 0, 100);
+	}
+	if (fd < 0) {
+		/* No bus: nothing to serve, and PID 1 powers off. */
+		wire_report();
+		_exit(0);
+	}
+
+	/* Orphans of what the compositor runs come to it, not to PID 1. */
+	if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)
+		say_err("subreaper", errno);
+
+	/*
+	 * The drop, then no way back: no new privileges however the
+	 * volume's files are marked, and not dumpable, so nothing at the
+	 * same uid can read this process's memory or descriptors — the
+	 * kernel does that on a uid change already; said here so it
+	 * stays true whatever a distro kernel or a later change does.
+	 */
+	if (setgroups(0, NULL) != 0 || setgid((gid_t)u.gid) != 0 ||
+	    setuid((uid_t)u.uid) != 0 ||
+	    getuid() != (uid_t)u.uid || geteuid() != (uid_t)u.uid ||
+	    getgid() != (gid_t)u.gid) {
+		say_err("the identity drop failed", errno);
+		_exit(1);
+	}
+	/*
+	 * setuid empties the effective, permitted and inheritable sets
+	 * and leaves the bounding set as it was: nothing can use it
+	 * with no new privileges set, but the compositor should not be
+	 * carrying the shape of a privilege it can never hold.
+	 */
+	for (i = 0; i <= CAP_LAST_CAP; i++)
+		(void)prctl(PR_CAPBSET_DROP, i, 0, 0, 0);
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+		say_err("no_new_privs", errno);
+		_exit(1);
+	}
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+		say_err("not dumpable", errno);
+		_exit(1);
+	}
+
+	wire_wait(fd);
+	guest_say("wire ready\n");
+	gw->fd = fd;
+}

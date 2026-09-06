@@ -64,14 +64,20 @@ check-seat: swm-wl libsession libcompat
 check-root: libswm libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-root
 
-kernel:
+# The guest agent: scrotwmd, static, on a wlroots stack built from
+# pinned sources (bin/scrotwmd/upstream).  The blob and mkguestrd's
+# initramfs carry it as /init.
+agent: libbus libcompat
+	BUILDDIR=$(BUILDDIR) sh scripts/mkagent.sh
+
+kernel: agent
 	sh scripts/mkkernel.sh
 
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 check-vm: swm-wl libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS)
 
 check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
@@ -85,4 +91,4 @@ check-all: all vmm test check-x11 check-x11-e2e check-root check-ns check-seat c
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
 
-.PHONY: kernel vmm check-kernel check-vm check-all check-seat check-root all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: agent kernel vmm check-kernel check-vm check-all check-seat check-root all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

@@ -84,13 +84,30 @@ fi
 
 # --- smoke initramfs -------------------------------------------------------
 
-cc -static -Wall -Wextra -Werror -I"$ROOT" -o "$OUT/init" "$KDIR/init.c" "$KDIR/fb_cmdline.c" "$KDIR/count.c" "$KDIR/modules.c" "$KDIR/osrelease.c" "$ROOT/lib/libbus/bus_msg.c"
-cat > "$OUT/initramfs.list" <<EOF
+# The agent is scrotwmd, static, as make agent left it: the same
+# compositor a container runs, with the init role a guest's PID 1
+# needs (bin/scrotwmd/guest.c).
+AGENT="$ROOT/build/agent/scrotwmd"
+[ -x "$AGENT" ] || die "no agent at $AGENT (build with: make agent)"
+if readelf -l "$AGENT" | grep -q INTERP; then
+	die "$AGENT is not static"
+fi
+# Copied only when it changed, mtime kept: an unchanged agent is an
+# unchanged initramfs, and the kernel's build sees nothing to redo.
+cmp -s "$AGENT" "$OUT/init" || cp -p "$AGENT" "$OUT/init"
+# Written through a temp and moved only when it changed, like the
+# agent above: the kernel names this file as a prerequisite of
+# initramfs_data.cpio, so rewriting it every run rebuilds the cpio,
+# relinks vmlinux and makes a new blob out of identical inputs.
+cat > "$OUT/initramfs.list.tmp" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 dir /proc 0755 0 0
 file /init $OUT/init 0755 0 0
 EOF
+cmp -s "$OUT/initramfs.list.tmp" "$OUT/initramfs.list" 2>/dev/null &&
+    rm -f "$OUT/initramfs.list.tmp" ||
+    mv "$OUT/initramfs.list.tmp" "$OUT/initramfs.list"
 
 # --- configure -------------------------------------------------------------
 
@@ -105,15 +122,63 @@ if [ ! -f "$BASE" ]; then
 fi
 cp "$BASE" .config
 
-cat > "$OUT/local.fragment" <<EOF
+cat > "$OUT/local.fragment.tmp" <<EOF
 CONFIG_INITRAMFS_SOURCE="$OUT/initramfs.list"
 EOF
+cmp -s "$OUT/local.fragment.tmp" "$OUT/local.fragment" 2>/dev/null &&
+    rm -f "$OUT/local.fragment.tmp" ||
+    mv "$OUT/local.fragment.tmp" "$OUT/local.fragment"
 
 ./scripts/kconfig/merge_config.sh -m .config \
     "$KDIR/$FLAVOR.fragment" "$OUT/local.fragment" >/dev/null
 make ARCH="$KARCH" olddefconfig >/dev/null
 
+# A fragment line that did not take is a hardening claim that is not
+# true.  merge_config.sh -m returns before its own check, and
+# olddefconfig silently drops a symbol with no prompt or an unmet
+# dependency and re-enables anything another symbol selects.  So read
+# the result back: every line the fragment states must be in .config
+# exactly as stated, or nothing is built.
+_drift=0
+while IFS= read -r _line; do
+	case "$_line" in
+	'')
+		continue ;;
+	'#'*' is not set')
+		# Off is either the literal line or no line at all: kconfig
+		# writes nothing for a symbol whose dependencies are unmet,
+		# and an absent symbol is as off as one written off.
+		_sym=${_line#\# }
+		_sym=${_sym% is not set}
+		grep -q "^$_sym=" .config || continue ;;
+	'#'*)
+		continue ;;
+	*)
+		grep -qxF -- "$_line" .config && continue ;;
+	esac
+	echo "mkkernel: $FLAVOR.fragment: '$_line' did not take" >&2
+	_drift=1
+done < "$KDIR/$FLAVOR.fragment"
+[ "$_drift" -eq 0 ] || die "the kernel config does not match the fragment"
+
 # --- build -----------------------------------------------------------------
+
+# The blob is signed and its digest is the index's, so identical
+# inputs must give identical bytes: without these the kernel stamps a
+# build number, a date, a user and a host into UTS_VERSION and every
+# run produces a different blob and a different signature.
+# A fixed stamp, not the commit's date: the blob must be a function of
+# its sources, and a date read from HEAD makes two builds of the same
+# tree differ the moment anything is committed.  What identifies a
+# blob is its digest in the signed index, not a date inside it.
+KBUILD_BUILD_TIMESTAMP="Thu, 1 Jan 1970 00:00:00 +0000"
+KBUILD_BUILD_USER=swm
+KBUILD_BUILD_HOST=scrotwmos
+# The link counter in .version is the other clock: it increments on
+# every vmlinux link and lands in UTS_VERSION as "#N".
+KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_USER KBUILD_BUILD_HOST
+export KBUILD_BUILD_VERSION
 
 echo "mkkernel: building $FLAVOR $VER ($ARCH, $(nproc) jobs)"
 make ARCH="$KARCH" -j"$(nproc)" "$KIMAGE" >"$OUT/build.log" 2>&1 || {

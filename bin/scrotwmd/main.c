@@ -34,6 +34,7 @@
  * is exported as WAYLAND_DISPLAY.
  */
 
+#include "bin/scrotwmd/guest.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -43,6 +44,7 @@
 #include <limits.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,7 +88,6 @@
 #define DEFAULT_SOCK_PATH	"/tmp/scrotwmd.sock"
 #define DEFAULT_WIDTH		1920
 #define DEFAULT_HEIGHT		1080
-#define SHM_REGION_SIZE		(64ULL * 1024 * 1024)	/* 64 MiB */
 
 /* --- per-surface state --------------------------------------------------- */
 
@@ -245,10 +246,43 @@ now_msec(void)
 
 /* --- SHM management ------------------------------------------------------ */
 
+/*
+ * The init role.  As a VM guest's PID 1 this program mounts, switches
+ * root and forks (guest.c); the child comes back into main() with the
+ * wire and the pixel window already in hand and is the compositor from
+ * there on — no memfd of its own, no SHM_CREATE (the VMM announced the
+ * window before the guest existed), the bus a byte stream libbus
+ * speaks as it does a socket.
+ */
+static int	guest;
+
+/*
+ * wlroots colors its lines for a tty.  The guest's stderr is a pipe
+ * to its PID 1, which relays each line to the serial console under
+ * its own prefix, and the VMM drops escapes off that console anyway:
+ * plain lines instead.
+ */
+static void
+guest_log(enum wlr_log_importance importance, const char *fmt, va_list args)
+{
+	static const char *const names[] = {
+		"SILENT", "ERROR", "INFO", "DEBUG"
+	};
+
+	/* The default sink applies the verbosity; ours must too. */
+	if (importance > wlr_log_get_verbosity())
+		return;
+	if (importance < 0 || importance >= WLR_LOG_IMPORTANCE_LAST)
+		importance = WLR_ERROR;
+	fprintf(stderr, "[%s] ", names[importance]);
+	vfprintf(stderr, fmt, args);
+	fputc('\n', stderr);
+}
+
 static int
 shm_setup(void)
 {
-	shm_size = SHM_REGION_SIZE;
+	shm_size = BUS_SHM_REGION_SIZE;
 	shm_memfd = memfd_create("scrotwmd-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (shm_memfd < 0)
 		return (-1);
@@ -1087,12 +1121,31 @@ new_layer_surface_handler(struct wl_listener *listener, void *data)
 static void
 bus_handle_key(struct bus_msg *msg)
 {
+	static int	said;
+
+	/*
+	 * Once, the first time: the host forwards keycodes and no
+	 * keymap, so what a client makes of them is the guest's own
+	 * business and cannot be asserted from outside — but that a
+	 * keycode arrived at all can be, and without this line nothing
+	 * proves the input path reaches the guest.
+	 */
+	if (!said) {
+		said = 1;
+		wlr_log(WLR_INFO, "first key from the host: keycode %u",
+		    (unsigned)msg->u.key.keycode);
+	}
+
 	struct wlr_keyboard_modifiers	 mods;
 	uint32_t			 keycode, state;
 
 	keycode = (uint32_t)msg->u.key.keycode;
 	state = (msg->u.key.state == BUS_KEY_PRESSED) ?
 	    WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED;
+
+	/* No keymap, no key: nothing could interpret it. */
+	if (bus_keyboard.xkb_state == NULL)
+		return;
 
 	/*
 	 * Update the xkb state machine so modifier keys (Ctrl, Shift,
@@ -1167,7 +1220,8 @@ bus_handle_enter(struct bus_msg *msg)
 	 * permanently stuck modifier.  Fresh state on every ENTER
 	 * guarantees no stale keys bleed across focus changes.
 	 */
-	fresh = xkb_state_new(bus_keyboard.keymap);
+	fresh = bus_keyboard.keymap != NULL ?
+	    xkb_state_new(bus_keyboard.keymap) : NULL;
 	if (fresh != NULL) {
 		xkb_state_unref(bus_keyboard.xkb_state);
 		bus_keyboard.xkb_state = fresh;
@@ -1671,9 +1725,13 @@ spawn_build_envp(char **out, int max, const char *token)
 
 	/*
 	 * HOME and USER: add from getpwuid if not in environ.
-	 * The user can override via session_env in the config.
+	 * The user can override via session_env in the config.  Never
+	 * in a guest: its identity came from PID 1, on the exec, and
+	 * a passwd lookup there would read the volume's passwd — the
+	 * one file the guest must never take its identity from — and
+	 * load its NSS into the process that holds the wire.
 	 */
-	if (!have_home || !have_user) {
+	if (!guest && (!have_home || !have_user)) {
 		pw = getpwuid(getuid());
 		if (pw != NULL) {
 			if (!have_home && pw->pw_dir != NULL) {
@@ -1778,7 +1836,12 @@ bus_handle_spawn(struct bus_msg *msg)
 		sigemptyset(&set);
 		(void)sigprocmask(SIG_SETMASK, &set, NULL);
 
-		/* Redirect stdout+stderr to log pipe if available. */
+		/*
+		 * stdout and stderr go to the log pipe, or to nothing:
+		 * never to ours, which in a guest is the serial console
+		 * the suites read as a witness and in a container the
+		 * launcher's log.
+		 */
 		if (logpipe[1] >= 0) {
 			(void)close(logpipe[0]);
 			/* Clear O_NONBLOCK — child expects blocking I/O. */
@@ -1787,6 +1850,14 @@ bus_handle_spawn(struct bus_msg *msg)
 			(void)dup2(logpipe[1], STDOUT_FILENO);
 			(void)dup2(logpipe[1], STDERR_FILENO);
 			(void)close(logpipe[1]);
+		} else {
+			int	nullfd;
+
+			nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+			if (nullfd < 0 ||
+			    dup2(nullfd, STDOUT_FILENO) != STDOUT_FILENO ||
+			    dup2(nullfd, STDERR_FILENO) != STDERR_FILENO)
+				_exit(1);
 		}
 
 		closefrom(STDERR_FILENO + 1);
@@ -1875,6 +1946,8 @@ static void
 bus_handle_shutdown(void)
 {
 	wlr_log(WLR_INFO, "bus shutdown received");
+	if (guest)
+		guest_say("shutdown\n");
 	wl_display_terminate(wl_dpy);
 }
 
@@ -2097,9 +2170,13 @@ frame_readback(struct wlr_output_state *state)
 		    state->buffer->width, state->buffer->height, stride,
 		    w, h);
 	} else if (out_stride * h > shm_size) {
-		wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) exceeds "
-		    "shm region (%llu bytes)",
-		    w, h, out_stride * h, (unsigned long long)shm_size);
+		static int	said;
+
+		if (!said)
+			wlr_log(WLR_ERROR, "frame %ux%u (%zu bytes) exceeds "
+			    "shm region (%llu bytes): frames go nowhere",
+			    w, h, out_stride * h, (unsigned long long)shm_size);
+		said = 1;
 	} else {
 		if (stride == out_stride) {
 			memcpy(shm_base, buf_data, out_stride * h);
@@ -2249,15 +2326,25 @@ setup_bus_keyboard(void)
 		wlr_log(WLR_ERROR, "xkb_context_new failed");
 		return (-1);
 	}
+	/*
+	 * No default keymap is not fatal: a guest booted from the
+	 * initramfs alone has no xkb data, and must still answer the
+	 * bus.  A keyboard with no keymap tells its clients so
+	 * (WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP) and keys are dropped
+	 * until one exists — a container's arrives from the host over
+	 * the bus; a VM's in-band keymap is still to come.
+	 */
 	keymap = xkb_keymap_new_from_names(xkb_ctx, NULL,
 	    XKB_KEYMAP_COMPILE_NO_FLAGS);
 	if (keymap == NULL) {
-		wlr_log(WLR_ERROR, "xkb_keymap_new_from_names failed");
-		xkb_context_unref(xkb_ctx);
-		return (-1);
+		wlr_log(WLR_ERROR, "no default keymap: keys are dropped "
+		    "until one arrives");
+	} else {
+		if (!wlr_keyboard_set_keymap(&bus_keyboard, keymap))
+			wlr_log(WLR_ERROR, "the default keymap could not be "
+			    "set: keys are dropped until one arrives");
+		xkb_keymap_unref(keymap);
 	}
-	wlr_keyboard_set_keymap(&bus_keyboard, keymap);
-	xkb_keymap_unref(keymap);
 	xkb_context_unref(xkb_ctx);
 
 	wlr_keyboard_set_repeat_info(&bus_keyboard, 25, 600);
@@ -2409,7 +2496,7 @@ listen_unix(const char *path)
 static void __attribute__((__noreturn__))
 usage(void)
 {
-	fprintf(stderr, "usage: scrotwmd [-f fd | -s socket_path]\n");
+	fprintf(stderr, "usage: scrotwmd [-f fd | -s socket_path | -g]\n");
 	exit(1);
 }
 
@@ -2426,11 +2513,24 @@ main(int argc, char *argv[])
 	/* One write(2) per log line; see bin/swm-wl/main.c for why. */
 	(void)setvbuf(stderr, NULL, _IOLBF, 0);
 
-	wlr_log_init(WLR_INFO, NULL);
-	wl_list_init(&surfaces);
+	/*
+	 * The kernel runs the initramfs's /init as PID 1 with no
+	 * arguments, and no launcher starts a daemon that way (a
+	 * container's scrotwmd is the reaper's child, and every
+	 * launcher passes -f): both halves are the discriminator, and
+	 * the argument count is the cheap half to be wrong about —
+	 * this path mounts, switches root onto a disk and deletes the
+	 * tree it came from before getopt is ever reached.  It never
+	 * returns: it execs this program again as the compositor, -g.
+	 */
+	if (getpid() == 1 && argc == 1)
+		guest_init();
 
-	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
+	while ((ch = getopt(argc, argv, "f:gs:")) != -1) {
 		switch (ch) {
+		case 'g':
+			guest = 1;
+			break;
 		case 'f':
 			errno = 0;
 			lval = strtol(optarg, &endptr, 10);
@@ -2446,6 +2546,23 @@ main(int argc, char *argv[])
 		default:
 			usage();
 		}
+	}
+
+	wlr_log_init(WLR_INFO, guest ? guest_log : NULL);
+	wl_list_init(&surfaces);
+
+	/*
+	 * The guest's compositor, exec'd by its PID 1 and still root:
+	 * the window and the wire are opened and the privilege dropped
+	 * before anything below runs.
+	 */
+	if (guest) {
+		struct guest_wire	gw;
+
+		guest_compositor(&gw);
+		preconn_fd = gw.fd;
+		shm_base = gw.fb;
+		shm_size = (size_t)gw.fb_size;
 	}
 
 	/* Ignore SIGPIPE before any write(). */
@@ -2485,14 +2602,29 @@ main(int argc, char *argv[])
 	wlr_log(WLR_INFO, "bus handshake ok (peer v%llu.%llu)",
 	    (unsigned long long)bus.peer_major,
 	    (unsigned long long)bus.peer_minor);
+	if (guest)
+		guest_say("wire ok\n");
 
-	/* Shared memory region. */
-	if (shm_setup() != 0)
-		errx(1, "shm setup failed");
-	if (send_shm_create() != 0)
-		errx(1, "send SHM_CREATE failed");
-	wlr_log(WLR_INFO, "shm region created (%llu bytes, memfd %d)",
-	    (unsigned long long)shm_size, shm_memfd);
+	/*
+	 * Shared memory region: ours, announced, for a daemon; for a
+	 * guest, the VMM's pixel window, mapped by the init role and
+	 * announced by the VMM before the guest existed — nothing to
+	 * make and nothing to send, and no descriptor could cross the
+	 * wire anyway.
+	 */
+	if (!guest) {
+		if (shm_setup() != 0)
+			errx(1, "shm setup failed");
+		if (send_shm_create() != 0)
+			errx(1, "send SHM_CREATE failed");
+		wlr_log(WLR_INFO, "shm region created (%llu bytes, memfd %d)",
+		    (unsigned long long)shm_size, shm_memfd);
+	} else if (shm_base != NULL) {
+		wlr_log(WLR_INFO, "drawing into the VMM's window (%llu bytes)",
+		    (unsigned long long)shm_size);
+	} else {
+		wlr_log(WLR_ERROR, "no pixel window: frames go nowhere");
+	}
 
 	/* Switch bus to nonblocking for event loop integration. */
 	if (bus_conn_set_nonblock(&bus) != 0)
