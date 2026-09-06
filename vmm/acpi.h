@@ -61,4 +61,13 @@
 size_t	acpi_build(uint8_t *buf, size_t len, uint64_t base,
 	    unsigned devs);
 
+
+/*
+ * Where x86 keeps its APICs: the MADT publishes both, and they are
+ * the first things above the pixel window, which vmm.h keeps below
+ * them.
+ */
+#define LAPIC_ADDR	0xfee00000U
+#define IOAPIC_ADDR	0xfec00000U
+
 #endif

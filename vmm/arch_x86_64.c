@@ -531,6 +531,40 @@ setup_cpuid(struct vm *vm)
 	return (0);
 }
 
+/*
+ * The guest's own memory types.  KVM starts a vcpu with the MTRRs
+ * zeroed, which a Linux guest reads as "MTRRs present but disabled"
+ * and answers with uncacheable for every range; its /dev/mem mapping
+ * of our window is then UC_MINUS whatever flags opened it and
+ * wherever the window sits.  On Intel that costs nothing today — VMX
+ * sets IPAT and the hardware ignores the guest's type — but on AMD
+ * there is no IPAT and the guest's word is final, so a frame copy
+ * would run at uncached speed.  Say write-back by default, once, and
+ * the guest's view matches the host's on both.
+ */
+#define MSR_MTRRdefType		0x000002ffU
+#define MTRR_DEF_ENABLE		0x00000800U	/* E: the MTRRs are in use */
+#define MTRR_TYPE_WB		0x06U
+
+static int
+setup_mtrr(struct vm *vm)
+{
+	struct {
+		struct kvm_msrs		hdr;
+		struct kvm_msr_entry	e[1];
+	} msrs;
+
+	memset(&msrs, 0, sizeof(msrs));
+	msrs.hdr.nmsrs = 1;
+	msrs.e[0].index = MSR_MTRRdefType;
+	msrs.e[0].data = MTRR_DEF_ENABLE | MTRR_TYPE_WB;
+	if (ioctl(vm->vcpu_fd, KVM_SET_MSRS, &msrs) != 1) {
+		warn("KVM_SET_MSRS: the guest's default memory type");
+		return (-1);
+	}
+	return (0);
+}
+
 int
 arch_vcpu_init(struct vm *vm)
 {
@@ -538,6 +572,8 @@ arch_vcpu_init(struct vm *vm)
 	struct kvm_regs		regs;
 
 	if (setup_cpuid(vm) != 0)
+		return (-1);
+	if (setup_mtrr(vm) != 0)
 		return (-1);
 
 	if (ioctl(vm->vcpu_fd, KVM_GET_SREGS, &sregs) != 0) {
@@ -592,6 +628,35 @@ com1_tx_irq(struct vm *vm)
 	(void)ioctl(vm->vm_fd, KVM_IRQ_LINE, &irq);
 }
 
+/*
+ * The serial's budget: what a guest says is written to our stdout —
+ * a log on disk, or the operator's terminal — and a userland that
+ * writes without end must not fill either.  Past the budget the
+ * bytes are dropped, said once on stderr; the limit is the host's,
+ * where a limit on a guest belongs.  A mebibyte is fifty boots'
+ * worth of a guest's own lines and a second of a guest that floods.
+ */
+#define SERIAL_BUDGET	(1UL * 1024 * 1024)
+
+static void
+serial_put(int c)
+{
+	static unsigned long	written;
+	static int		spent;
+
+	if (spent)
+		return;
+	if (written >= SERIAL_BUDGET) {
+		spent = 1;
+		fflush(stdout);
+		warnx("serial budget of %lu bytes spent; the rest is dropped",
+		    SERIAL_BUDGET);
+		return;
+	}
+	written++;
+	(void)fputc(c, stdout);
+}
+
 static void
 io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 {
@@ -601,15 +666,21 @@ io_out(struct vm *vm, uint16_t port, const uint8_t *data, uint32_t size)
 		/*
 		 * The guest's console byte, to whatever our stdout is: a
 		 * log, or under the launcher script a terminal.  Printable
-		 * ASCII and the common whitespace pass; control bytes,
-		 * escapes and the 0x80-0xFF range (so any UTF-8 multibyte
-		 * too) do not, so a hostile guest cannot drive the
-		 * operator's terminal through its own console.  Unbuffered:
-		 * one write.
+		 * ASCII, newline and tab pass; control bytes, escapes and
+		 * the 0x80-0xFF range (so any UTF-8 multibyte too) do not,
+		 * so a hostile guest cannot drive the operator's terminal
+		 * through its own console.
+		 *
+		 * Carriage return does not pass either, and that is not
+		 * cosmetic: it returns the cursor to column 0, which is
+		 * where PID 1's "[compositor] " prefix sits, so a guest
+		 * that emitted one could overwrite the prefix and print as
+		 * the witness.  Linux's console emits CRLF and every reader
+		 * here strips it, so nothing is lost.  Unbuffered: one write.
 		 */
 		if ((data[0] >= 0x20 && data[0] < 0x7f) || data[0] == '\n' ||
-		    data[0] == '\r' || data[0] == '\t')
-			(void)fputc(data[0], stdout);
+		    data[0] == '\t')
+			serial_put(data[0]);
 		if (com1_ier & 0x02)
 			com1_tx_irq(vm);
 		break;

@@ -19,6 +19,10 @@
 
 #include <linux/kvm.h>
 
+#include "lib/libbus/bus_msg.h"
+#include "vmm/acpi.h"
+#include "vmm/vmm_exit.h"
+
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -78,17 +82,13 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
 extern int vmm_halt;
 
 /*
- * swm-vmm's exit codes, which vm_run() returns (or -1 for a failure
- * of the VMM itself): the peer gone, the guest powered off and a
- * signal are all clean; a hostile guest, a crashed guest and a guest
- * that asked to reboot are told apart from a clean end and from each
- * other — what a rebooting guest gets is the launcher's decision.
+ * The codes vm_run() returns (or -1 for a failure of the VMM itself):
+ * the peer gone, the guest powered off and a signal are all clean; a
+ * hostile guest, a crashed guest and a guest that asked to reboot are
+ * told apart from a clean end and from each other — what a rebooting
+ * guest gets is the launcher's decision.  Defined in vmm_exit.h,
+ * which the host includes too.
  */
-#define VMM_EXIT_CLEAN		0
-#define VMM_EXIT_FAILURE	1
-#define VMM_EXIT_HOSTILE	2
-#define VMM_EXIT_CRASH		3	/* triple fault or emulation error */
-#define VMM_EXIT_REBOOT		4	/* the FADT's reset register written */
 
 void	vm_halt(struct vm *vm, int why);
 /* The code a run ends with: a hostile verdict outranks the given one. */
@@ -108,13 +108,21 @@ int	vm_stopping(void);
  * window is shared, it holds nothing but pixels, and the guest can
  * write nowhere else that the host will read.
  *
- * Sized for the largest output we claim to drive: 2560x1600 at four
- * bytes a pixel is 16,384,000, so sixteen mebibytes covers it with
- * room to spare.  It is a memfd, so the pages only exist once the
- * guest touches them.
+ * Its size is the bus's one region size (BUS_SHM_REGION_SIZE): the
+ * guest's compositor ships one composited frame into it exactly as
+ * a container's daemon ships one into its memfd, so the window must
+ * hold what that compositor was built to draw.  It is a memfd, so
+ * the pages only exist once the guest touches them.
+ *
+ * It sits above 4 GiB, which is a layout choice and nothing more: it
+ * keeps the window clear of the APICs and of anything a guest expects
+ * to find in the hole under 4 GiB.  What makes the guest's mapping
+ * write-back is not the address — with the MTRRs left at zero a Linux
+ * guest answers uncacheable for every range, at any address — but the
+ * default memory type the VMM sets on the vcpu (setup_mtrr in
+ * arch_x86_64.c).
  */
-#define VMM_FB_BASE	0xe0000000ULL
-#define VMM_FB_SIZE	(16ULL << 20)
+#define VMM_FB_BASE	0x100000000ULL
 
 /*
  * There is exactly one region and the VMM is the only thing that
@@ -160,6 +168,10 @@ _Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= VBLK_MMIO_BASE,
     "the console window overlaps the disk's");
 _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VMM_FB_BASE,
     "the disk window overlaps the framebuffer");
+_Static_assert(VMM_FB_BASE >= (1ULL << 32),
+    "the framebuffer belongs above 4 GiB, clear of the hole");
+_Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
+    "the framebuffer wraps the address space");
 
 /* kvm.c — arch-independent KVM plumbing. */
 int	vm_create(struct vm *vm, size_t ram_size);

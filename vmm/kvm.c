@@ -167,7 +167,7 @@ vm_fb(struct vm *vm)
 		warn("memfd_create fb");
 		return (-1);
 	}
-	if (ftruncate(vm->fb_fd, (off_t)VMM_FB_SIZE) != 0) {
+	if (ftruncate(vm->fb_fd, (off_t)BUS_SHM_REGION_SIZE) != 0) {
 		warn("ftruncate fb");
 		goto fail;
 	}
@@ -176,7 +176,7 @@ vm_fb(struct vm *vm)
 		goto fail;
 	}
 
-	vm->fb = mmap(NULL, VMM_FB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+	vm->fb = mmap(NULL, BUS_SHM_REGION_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
 	    vm->fb_fd, 0);
 	if (vm->fb == MAP_FAILED) {
 		warn("mmap fb");
@@ -184,20 +184,20 @@ vm_fb(struct vm *vm)
 	}
 	if (fcntl(vm->fb_fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE) != 0) {
 		warn("seal fb against writes");
-		(void)munmap(vm->fb, VMM_FB_SIZE);
+		(void)munmap(vm->fb, BUS_SHM_REGION_SIZE);
 		vm->fb = MAP_FAILED;
 		goto fail;
 	}
-	vm->fb_size = VMM_FB_SIZE;
+	vm->fb_size = BUS_SHM_REGION_SIZE;
 
 	memset(&region, 0, sizeof(region));
 	region.slot = 1;
 	region.guest_phys_addr = VMM_FB_BASE;
-	region.memory_size = VMM_FB_SIZE;
+	region.memory_size = BUS_SHM_REGION_SIZE;
 	region.userspace_addr = (uintptr_t)vm->fb;
 	if (ioctl(vm->vm_fd, KVM_SET_USER_MEMORY_REGION, &region) != 0) {
 		warn("KVM_SET_USER_MEMORY_REGION fb");
-		(void)munmap(vm->fb, VMM_FB_SIZE);
+		(void)munmap(vm->fb, BUS_SHM_REGION_SIZE);
 		vm->fb = MAP_FAILED;
 		vm->fb_size = 0;
 		goto fail;

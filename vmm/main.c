@@ -62,6 +62,8 @@
 #include "lib/libdigest/sha256.h"
 
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/session_uid.h"
+#include "kernel/fb_cmdline.h"
 
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -431,10 +433,39 @@ fb_announce(int bus, struct vm *vm)
  * finds them through the ACPI tables, which a distro kernel can read
  * and a virtio_mmio.device= token it cannot.
  */
+/*
+ * The guest's user, as the launcher folded it: name:uid:gid, held to
+ * exactly the grammar the guest's own parser accepts, so nothing is
+ * forwarded that the guest will refuse at boot with the VMM's fd
+ * table already open.  The parser ends its token at a space, as it
+ * must on a command line; here the whole argument must be the token,
+ * and what goes on the guest's line is written back from the parsed
+ * fields, never the argument itself.
+ */
+struct guest_user {
+	char		name[SESSION_USER_MAX + 1];
+	uint32_t	uid, gid;
+};
+
 static void
-build_cmdline(char *buf, size_t len, int fb)
+parse_user(const char *s, const char *what, struct guest_user *u)
+{
+	char	line[sizeof("swm_user=") + SESSION_USER_MAX + 32];
+
+	if (strpbrk(s, " \t\r\n") != NULL ||
+	    snprintf(line, sizeof(line), "swm_user=%s", s) >=
+	    (int)sizeof(line) ||
+	    user_cmdline_parse(line, u->name, sizeof(u->name), &u->uid,
+	    &u->gid) != 0)
+		errx(VMM_EXIT_FAILURE, "-%s: not name:uid:gid within the "
+		    "session folds' range", what);
+}
+
+static void
+build_cmdline(char *buf, size_t len, int fb, const struct guest_user *user)
 {
 	char	fbarg[64];
+	char	usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
 	int	n;
 
 	/*
@@ -447,23 +478,40 @@ build_cmdline(char *buf, size_t len, int fb)
 	 */
 	fbarg[0] = '\0';
 	if (fb && snprintf(fbarg, sizeof(fbarg), " swm_fb=%lluK@0x%llx",
-	    (unsigned long long)(VMM_FB_SIZE >> 10),
+	    (unsigned long long)(BUS_SHM_REGION_SIZE >> 10),
 	    (unsigned long long)VMM_FB_BASE) >= (int)sizeof(fbarg))
 		errx(VMM_EXIT_FAILURE, "fb cmdline too long");
 
 	/*
+	 * reboot=acpi: a Linux guest reboots through the FADT's reset
+	 * register only when told to.  Left to itself, a kernel built
+	 * with EFI support takes a hardware-reduced FADT as a sign of
+	 * EFI firmware and goes to the EFI runtime, which is not there,
+	 * then to the BIOS reset vector, which is zeroes here — a spin
+	 * until the deadline, or a triple fault, never our register.
+	 * The token makes the register the way, and a reboot exit 4.
+	 *
 	 * panic=-1: a kernel that panics restarts at once instead of
-	 * looping until the -t deadline reads as a clean stop.  Once the
-	 * guest's reboot subsystem is up it restarts the ACPI way (the
-	 * Linux default for a HW_REDUCED_ACPI machine with a reset
-	 * register), which reaches our reset register and is exit 4, the
-	 * same distinct end a deliberate reboot gets; a panic before that
-	 * subsystem is up, or a guest that restarts by a method we do not
-	 * answer, ends at the deadline or a triple fault instead.  The
+	 * looping until the -t deadline reads as a clean stop; once its
+	 * reboot subsystem is up the restart is the register, exit 4,
+	 * the same distinct end a deliberate reboot gets; a panic before
+	 * that ends at the deadline or a triple fault instead.  The
 	 * reset-register-to-exit-4 contract itself is proven by the
-	 * skeleton leg in test_kernel.
+	 * skeleton leg in test_kernel, and a Linux guest's by the window
+	 * test, whose compositor is made to die.
 	 */
-	n = snprintf(buf, len, "console=ttyS0 panic=-1%s", fbarg);
+	/*
+	 * The user the guest's userland runs as, said by the launcher
+	 * that folded the session's name into it; a guest that hears
+	 * none runs its userland as nobody, never root.
+	 */
+	usrarg[0] = '\0';
+	if (user != NULL && snprintf(usrarg, sizeof(usrarg),
+	    " swm_user=%s:%u:%u", user->name, (unsigned)user->uid,
+	    (unsigned)user->gid) >= (int)sizeof(usrarg))
+		errx(VMM_EXIT_FAILURE, "user cmdline too long");
+	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s",
+	    fbarg, usrarg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -478,6 +526,7 @@ main(int argc, char **argv)
 	struct fdopt		 fds[4];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
+	struct guest_user	 guser, *user = NULL;
 	const char		*kexp = NULL, *iexp = NULL;
 	unsigned		 devs;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
@@ -508,7 +557,7 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -537,10 +586,14 @@ main(int argc, char **argv)
 		case 't':
 			tmo = parse_num(optarg, 0, "t");
 			break;
+		case 'u':
+			parse_user(optarg, "u", &guser);
+			user = &guser;
+			break;
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
-			    " [-t seconds] [-f fd] [-b fd]");
+			    " [-t seconds] [-f fd] [-b fd] [-u name:uid:gid]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -618,7 +671,7 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), fb);
+	build_cmdline(cmdline, sizeof(cmdline), fb, user);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;
