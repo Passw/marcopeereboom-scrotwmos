@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Leg 1 (driver none) makes 19 asserts, leg 2 (privsep) 23.
-PLAN=42
+# Two fold checks, then leg 1 (driver none) 25, leg 2 (privsep) 29.
+PLAN=56
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -33,17 +33,22 @@ wait_log() {
 	return 1
 }
 
+set -u
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VMM="$ROOT/build/vmm/swm-vmm"
 PPM_REGION="$ROOT/build/regress/ppm_region"
 GRIM="$(command -v grim 2>/dev/null || true)"
 SHOTS="$ROOT/regress/screenshots"
 
-# The guest paints exactly one color (kernel/init.c, fb_draw), so the
-# screen assert looks for that color and not for "something that is
-# not black": a guest that drew nothing and one that drew the wrong
-# thing must not look alike from here.  R c0, G 80, B 40.
-VM_FB_COLOUR=c08040
+# foot's background inside the guest, a color the e2e can look for:
+# a window that drew nothing and one that drew the wrong thing must
+# not look alike from here.
+VM_FOOT_COLOUR=001122
+# A second VM session whose name folds to vm1's uid (session_uid: the
+# same FNV-1a fold; found by trying names).  The compositor must
+# refuse it by name before it is launched, and say so.
+VM_TWIN=04xf
 VM_OUT_W=1280
 VM_OUT_H=720
 # The tile one window gets: the output inside the focus border.
@@ -67,15 +72,42 @@ BLOB_SUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
 BLOB_LEN=$(wc -c < "$BLOBFILE" | tr -d ' ')
 command -v mkfs.xfs > /dev/null 2>&1 || skip "no mkfs.xfs (the guest's root needs a filesystem)"
 command -v fallocate > /dev/null 2>&1 || skip "no fallocate (the volume tool allocates)"
+# The volume is made from a real rootfs — the one check-container
+# already asks for — with the terminal the guest runs and the xkb data
+# its compositor compiles a keymap from; the tool that fills it needs
+# root, so the whole suite does now.
+sudo -n true 2> /dev/null || skip "no passwordless sudo (the volume tool mounts)"
+ROOTFS="${ROOTFS:-$HOME/scrotwmos-root}"
+[ -x "$ROOTFS/usr/bin/foot" ] || skip "no rootfs with foot at $ROOTFS (scripts/mkrootfs.sh)"
+[ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS (xkeyboard-config)"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
+AGENT_SRCS="$ROOT/scripts/mkagent.sh $ROOT/bin/scrotwmd/* \
+    $ROOT/lib/libbus/* $ROOT/lib/libcompat/* \
+    $ROOT/lib/libsession/session_uid.c $ROOT/lib/libsession/session_uid.h \
+    $ROOT/kernel/fb_cmdline.c $ROOT/kernel/fb_cmdline.h \
+    $ROOT/kernel/count.c $ROOT/kernel/count.h \
+    $ROOT/kernel/modules.c $ROOT/kernel/modules.h \
+    $ROOT/kernel/osrelease.c $ROOT/kernel/osrelease.h"
+for _src in $AGENT_SRCS; do
+	[ -f "$_src" ] || continue
+	if [ "$_src" -nt "$ROOT/build/agent/scrotwmd" ]; then
+		skip "the agent is older than $_src (make agent)"
+	fi
+done
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
-    "$ROOT/scripts/mkkernel.sh"; do
+    "$ROOT/scripts/mkkernel.sh" $AGENT_SRCS; do
 	[ -f "$_src" ] || continue
 	if [ "$_src" -nt "$ROOT/build/kernel/index" ]; then
 		skip "kernel artifacts older than $_src (make kernel)"
 	fi
 done
+# And the blob must carry the agent that is on disk: a rebuilt agent
+# that never reached the blob boots a previous-era guest, and every
+# assert about the guest then fails for the wrong reason.
+if [ "$ROOT/build/agent/scrotwmd" -nt "$ROOT/build/kernel/index" ]; then
+	skip "the blob is older than the agent (make kernel)"
+fi
 [ -x "$SWM_WL" ] || skip "no swm-wl"
 
 # AF_UNIX sun_path is 108 bytes; keep runtime dirs short.
@@ -88,6 +120,7 @@ SERIAL="$WORKDIR/serial.log"
 WM_PID=""
 WM_ROOT=""
 SUDO_RAN=""
+VOLDIR=""
 cleanup() {
 	if [ -n "$WM_PID" ]; then
 		kill "$WM_PID" 2>/dev/null || true
@@ -114,6 +147,9 @@ cleanup() {
 		kill -9 "$WM_ROOT" 2>/dev/null || true
 		wait "$WM_ROOT" 2>/dev/null || true
 	fi
+	if [ -n "$VOLDIR" ]; then
+		rm -rf "$VOLDIR"	# ours: the dir and the volume
+	fi
 	if [ -n "$SUDO_RAN" ]; then
 		sudo -n rm -rf "$WORKDIR" 2>/dev/null || rm -rf "$WORKDIR"
 		sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
@@ -125,30 +161,23 @@ trap cleanup EXIT INT TERM HUP
 
 # The VM's disk: a file the launcher opens read-write and names in
 # its record, an XFS the guest makes its root.  Made by the volume
-# tool from a fake rootfs whose os-release the agent names, when sudo
-# lets the tool mount; otherwise an empty XFS, and the userland
-# asserts are announced as skipped.  The tool allocates its volume
-# in full (512M; XFS wants 300M at least); the
-# fallback is sparse.  Both legs boot it, so the count leg 2 reads is
-# the one leg 1 wrote.
-DISK="$WORKDIR/disk.img"
-VOLUME_OK=0
-if sudo -n true 2> /dev/null; then
-	mkdir -p "$WORKDIR/rootfs/etc"
-	printf 'NAME="Fake"\nID=fake\n' > "$WORKDIR/rootfs/etc/os-release"
-	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$WORKDIR/rootfs" "$DISK" 512M \
-	    > "$WORKDIR/mkvolume.log" 2>&1 || {
-		sed 's/^/    /' "$WORKDIR/mkvolume.log"
-		exit 1
-	}
-	VOLUME_OK=1
-else
-	truncate -s 512M "$DISK"
-	mkfs.xfs -q "$DISK" > "$WORKDIR/mkfs.log" 2>&1 || {
-		sed 's/^/    /' "$WORKDIR/mkfs.log"
-		exit 1
-	}
-fi
+# tool from the real rootfs, whose os-release the guest names and
+# whose foot it runs.  The tool allocates its volume in full, as the
+# design has it, and a rootfs of a couple of gigabytes wants four;
+# that lives on a real disk under build/, not on the tmpfs WORKDIR is
+# on (the sockets stay there: sun_path is short).  Both legs boot it,
+# so the count leg 2 reads is the one leg 1 wrote.
+mkdir -p "$ROOT/build/regress"
+# A run killed outright leaves its four gigabytes behind; sweep them.
+rm -rf "$ROOT"/build/regress/swm-vm.*
+VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vm.XXXXXX")
+DISK="$VOLDIR/disk.img"
+SUDO_RAN=1
+sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
+    > "$WORKDIR/mkvolume.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/mkvolume.log"
+	exit 1
+}
 
 
 # The VM owns workspace 2, not the one focused at startup: its window
@@ -170,59 +199,40 @@ session_cpu_max[vm1]	= 150
 workspace_session[2]	= vm1
 program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
+program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOUR'
+bind[gterm]		= MOD+Shift+f
 EOF
 
-# The guest draws, the compositor maps what it drew, and the pixels
-# reach the screen; then a spawn on the VM's workspace is refused.
-# Separate asserts because each fails in a different place, and a
-# single "pixels arrived" would not say which.  $1 names the leg.
+# The guest's compositor answers the bus, and what it puts on screen
+# is its clients'.  The spawn key on the host's workspace runs on the
+# host and nothing reaches the guest; on the VM's workspace it runs
+# foot inside the guest — as the session's user, by the kernel's own
+# account of the program; a client of the guest's own compositor,
+# whose tile the host lays out, whose pixels the host composites,
+# whose keys cross the wire without a keymap and reach the shell,
+# whose window hides with its workspace — and a spawn there touches
+# nothing on the host.  Separate asserts because each fails in a
+# different place.  $1 names the leg.
 vm_pixels() {
-	if wait_log 'guest-std drew a surface' "$SERIAL" 600; then
-		pass "guest drew into its window ($1)"
-	else
-		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
-		fail "guest never drew ($1)"
-		fail "compositor mapped the guest surface ($1): not reached"
-		fail "the guest surface is on the VM's workspace ($1): not reached"
-		fail "the guest surface stays off screen ($1): not reached"
-		fail "the guest followed its tile ($1): not reached"
-		fail "the guest's pixels are on screen ($1): not reached"
-		fail "the focus border shows on all four sides ($1): not reached"
-		fail "the spawn key on the host's workspace runs on the host ($1): not reached"
-		fail "a spawn into the VM is refused ($1): not reached"
-		return
-	fi
-	if wait_log 'session vm1: surface 1 created' "$LOG" 100; then
-		pass "compositor mapped the guest surface ($1)"
-	else
-		grep 'session vm1' "$LOG" | tail -4 | sed 's/^/    /'
-		fail "compositor did not map the guest surface ($1)"
-		fail "the guest surface is on the VM's workspace ($1): not reached"
-		fail "the guest surface stays off screen ($1): not reached"
-		fail "the guest followed its tile ($1): not reached"
-		fail "the guest's pixels are on screen ($1): not reached"
-		fail "the focus border shows on all four sides ($1): not reached"
-		fail "the spawn key on the host's workspace runs on the host ($1): not reached"
-		fail "a spawn into the VM is refused ($1): not reached"
-		return
-	fi
-	# Unhinted, the surface lands on the workspace the config bound to
-	# the VM, not on the host's workspace that was focused.
-	if grep -q 'session vm1: surface 1 created .* on ws 2$' "$LOG"; then
-		pass "the guest surface is on the VM's workspace ($1)"
-	else
-		grep 'surface 1 created' "$LOG" | sed 's/^/    /'
-		fail "the guest surface landed on the wrong workspace ($1)"
-	fi
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ]; then
-		skip_note "grim/wtype/ppm_region missing; the hidden surface, tile, pixels, border and spawns not asserted ($1)" 6
+		skip_note "grim/wtype/ppm_region missing; the spawns, identity, tile, pixels, border, keys and hiding not asserted ($1)" 13
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	# Nothing mapped, nothing shipped: the guest has had OUTPUT_SIZE
+	# for seconds and its compositor has sent no frame, because it has
+	# no client to draw.  Host-side, so no serial line can fake it.
+	if ! grep -q 'session vm1: first frame' "$LOG"; then
+		pass "the guest's compositor ships no frame before a client maps ($1)"
+	else
+		grep 'first frame' "$LOG" | sed 's/^/    /'
+		fail "the guest's compositor shipped a frame with no client ($1)"
+	fi
 	# Workspace 1, the host's, has no session: the spawn key runs its
 	# program on the host, and does not go to the VM just because the
 	# VM is the only session configured.  The program touches a file;
-	# a new mtime is the proof.
+	# a new mtime is the proof, and the guest's serial, where its
+	# compositor logs every spawn it is handed, must show none.
 	_m0=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
@@ -234,56 +244,84 @@ vm_pixels() {
 	done
 	if [ -e "$WORKDIR/spawned" ] && \
 	    [ "$(stat -c %y "$WORKDIR/spawned")" != "$_m0" ] && \
-	    ! grep -q 'is a VM; its guest runs nothing yet' "$LOG"; then
+	    ! grep -q 'spawn: ' "$SERIAL"; then
 		pass "the spawn key on the host's workspace runs on the host ($1)"
 	else
-		grep -i 'spawn' "$LOG" | tail -3 | sed 's/^/    /'
+		grep -i 'spawn' "$LOG" "$SERIAL" | tail -3 | sed 's/^/    /'
 		fail "the spawn key on the host's workspace went to the VM, or nowhere ($1)"
 	fi
 	_m1=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
-	# Workspace 1, the host's, is still on screen and the VM's window
-	# is not: none of the guest's color anywhere in a capture taken
-	# now.  Two frames' grace for the surface to have been drawn at
-	# all, then the capture must stay clean.
-	sleep 1
-	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-	    "$GRIM" -t ppm "$WORKDIR/shot1.ppm" 2>>"$LOG" || true
-	# ppm_region answers 1 when the color's share is outside the
-	# band: below one percent here.  0 is the guest on screen; 2 is
-	# no capture at all.  Both fail.
-	"$PPM_REGION" -c "$VM_FB_COLOUR" "$WORKDIR/shot1.ppm" \
-	    0 0 $VM_OUT_W $VM_OUT_H 1 100 > "$WORKDIR/shot1.txt" 2>&1
-	if [ $? -eq 1 ]; then
-		pass "the guest surface stays off screen while its workspace is ($1)"
-	else
-		sed 's/^/    /' "$WORKDIR/shot1.txt" 2>/dev/null
-		fail "the guest surface was drawn over the host's workspace ($1)"
-	fi
-	# Switch to the VM's workspace: the compositor lays the window out
-	# in its tile, one window inside the focus border, and the guest
-	# must repaint at that size and say so.
+	# The VM's workspace: the spawn key goes to the VM's session, and
+	# the guest's compositor logs the command it was handed and runs
+	# it from the volume.
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
-	if wait_log "guest-std resized to $VM_TILE_W""x$VM_TILE_H" "$SERIAL" 300; then
-		pass "the guest followed its tile ($1)"
+	# Wait for the switch, never sleep through it: the spawn below
+	# goes wherever the focused workspace is, and losing this race
+	# runs the guest's program on the host.
+	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k f -m shift -m logo 2>>"$LOG" || true
+	if wait_log "spawn: .*foot" "$SERIAL" 300; then
+		pass "the spawn key on the VM's workspace reaches the guest, which runs foot ($1)"
 	else
-		grep 'guest-std' "$SERIAL" | tail -3 | sed 's/^/    /'
-		fail "the guest did not repaint at the tile's size ($1)"
+		grep -i 'spawn' "$LOG" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "the spawn never reached the guest ($1)"
 	fi
-	# Inside the border, the guest's color nearly everywhere; on all
-	# four edges, the focus border's color and nothing of the guest's.
-	# Retried: damage lands on the next frame, and a capture can
-	# arrive a frame early.
+	# The outer sh says its own uid and gid — both the session's —
+	# before it becomes foot: a program that is not the compositor,
+	# reporting the kernel's answer, relayed through the compositor's
+	# log under PID 1's prefix.  No-new-privileges is the compositor's,
+	# asserted at boot and inherited across the fork and exec.
+	if wait_log "swmid=$_uid:$_uid" "$SERIAL" 300; then
+		pass "the guest's programs run as the session's user ($1)"
+	else
+		grep -E "swmid=|\] $_uid" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "the guest's programs do not run as the session's user ($1)"
+	fi
+	# foot's window, created inside the guest, reaches the host as a
+	# surface of the VM's session, on the VM's workspace.
+	if wait_log 'session vm1: surface 1 created' "$LOG" 300 && \
+	    grep -q 'session vm1: surface 1 created .* on ws 2$' "$LOG"; then
+		pass "foot's window reached the host, on the VM's workspace ($1)"
+	else
+		grep -E 'session vm1: surface|\[ERROR\]' "$LOG" "$SERIAL" | tail -6 | sed 's/^/    /'
+		fail "foot's window never reached the host, or landed elsewhere ($1)"
+	fi
+	# The guest's compositor ships one frame the size of the output,
+	# which the host slices per tile; and foot committed a buffer of
+	# the tile's size, which is the guest's compositor having laid it
+	# out where the host said.
+	if wait_log "session vm1: first frame ${VM_OUT_W}x${VM_OUT_H} stride=$((VM_OUT_W * 4))" "$LOG" 100; then
+		pass "the guest's compositor ships its frame at the output's size ($1)"
+	else
+		grep 'first frame' "$LOG" | sed 's/^/    /'
+		fail "no frame of the output's size from the guest ($1)"
+	fi
+	# foot rounds its window down to whole character cells, so its
+	# committed size is a little under the tile; what proves the host's
+	# tile reached the guest's compositor is the configured size on the
+	# commit, and the pixel fill above proves foot took it.
+	if wait_log "surface 1 committed [0-9]*x[0-9]* (configured ${VM_TILE_W}x${VM_TILE_H})" "$SERIAL" 100; then
+		pass "the guest laid foot out in the tile the host gave it ($1)"
+	else
+		grep 'committed\|configure' "$SERIAL" | tail -3 | sed 's/^/    /'
+		fail "the guest did not lay foot out in its tile ($1)"
+	fi
+	# Inside the border, foot's background nearly everywhere (its
+	# prompt is the rest); on all four edges, the focus border's
+	# color.  Retried: foot draws once its font is found, and a
+	# capture can arrive a frame early.
 	_ok=0
 	_border=0
 	_i=0
 	while [ $_i -lt 30 ]; do
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$GRIM" -t ppm "$WORKDIR/shot.ppm" 2>>"$LOG" || true
-		if "$PPM_REGION" -c "$VM_FB_COLOUR" "$WORKDIR/shot.ppm" \
+		if "$PPM_REGION" -c "$VM_FOOT_COLOUR" "$WORKDIR/shot.ppm" \
 		    $((VM_BORDER + 2)) $((VM_BORDER + 2)) \
 		    $((VM_OUT_W - VM_BORDER - 2)) $((VM_OUT_H - VM_BORDER - 2)) \
-		    95 > "$WORKDIR/shot.txt" 2>&1; then
+		    90 > "$WORKDIR/shot.txt" 2>&1; then
 			_ok=1
 			if "$PPM_REGION" -c ff0000 "$WORKDIR/shot.ppm" \
 			    0 0 $VM_OUT_W $VM_BORDER 95 >> "$WORKDIR/shot.txt" 2>&1 && \
@@ -304,12 +342,12 @@ vm_pixels() {
 	done
 	mkdir -p "$SHOTS"
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-	    "$GRIM" -t png "$SHOTS/vm_pixels_$1.png" 2>>"$LOG" || true
+	    "$GRIM" -t png "$SHOTS/vm_foot_$1.png" 2>>"$LOG" || true
 	if [ "$_ok" -eq 1 ]; then
-		pass "the guest's pixels are on screen ($1)"
+		pass "foot's pixels, drawn in the guest, are on the host's screen ($1)"
 	else
 		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
-		fail "the guest's pixels did not reach the screen ($1)"
+		fail "foot's pixels did not reach the screen ($1)"
 	fi
 	if [ "$_border" -eq 1 ]; then
 		pass "the focus border shows on all four sides ($1)"
@@ -317,22 +355,134 @@ vm_pixels() {
 		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
 		fail "the focus border is missing on a side ($1)"
 	fi
-	# On the VM's workspace the spawn key goes to the VM's session,
-	# whose guest runs nothing yet: refused by name, and not run on
-	# the host either — the file's mtime stays what the host's
-	# workspace left it.
+	# A key typed into foot crosses the bus as a key alone: the
+	# host's keymap rides as a descriptor, which the VM's wire cannot
+	# carry, so the host does not send it there, and the guest never
+	# has to refuse a map that arrived with nothing attached.  The
+	# refusal, were it to come, is the compositor's ERROR line.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" x 2>>"$LOG" || true
+	sleep 1
+	# Two halves of one fact: the keycode crosses, and no keymap does.
+	# What the guest's client makes of the keycode is the guest's own
+	# — its layout, not the host's — so that is not asserted here.
+	if wait_log 'first key from the host: keycode' "$SERIAL" 100; then
+		pass "a keycode typed on the host reaches the guest's compositor ($1)"
+	else
+		grep -i 'key' "$SERIAL" | tail -3 | sed 's/^/    /'
+		fail "no keycode reached the guest ($1)"
+	fi
+	if ! grep -q '^\[compositor\] \[ERROR\] \[[^]]*\] KEYMAP' "$SERIAL"; then
+		pass "no keymap is sent down a wire that cannot carry it ($1)"
+	else
+		grep 'KEYMAP' "$SERIAL" | tail -2 | sed 's/^/    /'
+		fail "a keymap was sent to the VM, or the guest refused one ($1)"
+	fi
+	# Back on the host's workspace, foot's window is hidden with the
+	# VM's: none of its color anywhere in a capture, within a few
+	# frames.  ppm_region answers 1 when the color's share is outside
+	# the band, below one percent here; 0 is foot still on screen.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 1 -m logo 2>>"$LOG" || true
+	wait_log 'workspace 1 shown' "$LOG" 100 || true
+	_hidden=0
+	_i=0
+	while [ $_i -lt 10 ]; do
+		sleep 0.5
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$GRIM" -t ppm "$WORKDIR/shot1.ppm" 2>>"$LOG" || true
+		"$PPM_REGION" -c "$VM_FOOT_COLOUR" "$WORKDIR/shot1.ppm" \
+		    0 0 $VM_OUT_W $VM_OUT_H 1 100 > "$WORKDIR/shot1.txt" 2>&1
+		[ $? -eq 1 ] && _hidden=1 && break
+		_i=$((_i + 1))
+	done
+	if [ "$_hidden" -eq 1 ]; then
+		pass "foot's window hides with the VM's workspace ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/shot1.txt" 2>/dev/null
+		fail "foot's window stayed on screen over the host's workspace ($1)"
+	fi
+	# The host's spawn key, on the VM's workspace, runs its touch in
+	# the guest — the guest has no $WORKDIR, so the host's own file
+	# keeps the mtime the host's spawn left it.  Back to ws 2 first:
+	# the hide test above left the focus on ws 1.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	wait_log 'workspace 2 shown' "$LOG" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
-	if wait_log 'spawn_custom: session vm1 is a VM; its guest runs nothing yet' "$LOG" 50 && \
+	if wait_log "spawn: .*touch" "$SERIAL" 100 && sleep 1 && \
 	    [ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" = "$_m1" ]; then
-		pass "a spawn into the VM is refused, and not run on the host ($1)"
+		pass "a spawn into the VM runs there and touches nothing on the host ($1)"
 	else
-		grep -i 'spawn' "$LOG" | tail -3 | sed 's/^/    /'
-		fail "a spawn into the VM was not refused, or ran on the host ($1)"
+		grep -i 'spawn' "$SERIAL" | tail -3 | sed 's/^/    /'
+		fail "the spawn into the VM never ran there, or ran on the host ($1)"
 	fi
 }
 
 unset LD_PRELOAD
+
+# ── A colliding config is refused before anything launches ──────────
+# Two VM sessions whose names fold to one uid (session_uid) are one
+# identity in two guests: a config error, and fatal, caught before a
+# session launches so a running compositor never comes down with it.
+echo "--- collision: two VM names that fold alike ---"
+CDIR=$(mktemp -d "$WORKDIR/coll.XXXXXX")
+cat > "$CDIR/swm.conf" <<EOF
+bar_enabled		= 0
+session_isolation[vm1]	= vm
+session_daemon[vm1]	= $VMM
+session_kernel[vm1]	= $BLOBFILE
+session_disk[vm1]	= $DISK
+session_isolation[$VM_TWIN]	= vm
+session_daemon[$VM_TWIN]	= $VMM
+session_kernel[$VM_TWIN]	= $BLOBFILE
+session_disk[$VM_TWIN]	= $DISK
+workspace_session[2]	= vm1
+workspace_session[3]	= $VM_TWIN
+EOF
+env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$CDIR" \
+    "$SWM_WL" -f "$CDIR/swm.conf" > "$CDIR/out.log" 2>&1
+_crc=$?
+if [ "$_crc" -ne 0 ] && \
+    grep -q "its name folds to uid .*, as session .*'s does; rename one" "$CDIR/out.log" && \
+    ! grep -q 'session vm1: launched' "$CDIR/out.log" && \
+    ! grep -q 'Running on Wayland display' "$CDIR/out.log" && \
+    [ -z "$(ls -A "$CDIR" 2>/dev/null | grep '^wayland-')" ]; then
+	pass "two VM names that fold to one uid refuse the compositor before it has a socket"
+else
+	echo "    exit=$_crc"
+	grep -iE 'folds|launched|isolation' "$CDIR/out.log" | sed 's/^/    /'
+	fail "a colliding config did not refuse to start"
+fi
+# The control: two VM names that fold apart must not be refused.
+# Without this a pre-pass that refused any two VM sessions at all
+# would pass every case above.
+# Two VM sessions that fold apart, and no daemon for them: the
+# compositor must refuse them for the daemon they lack, never for a
+# fold — and refusing at all is what lets this case end, since a
+# config it accepts would leave it in its event loop for good.
+cat > "$CDIR/ok.conf" <<EOF
+bar_enabled		= 0
+session_isolation[vm1]	= vm
+session_kernel[vm1]	= $BLOBFILE
+session_isolation[vm2]	= vm
+session_kernel[vm2]	= $BLOBFILE
+workspace_session[2]	= vm1
+workspace_session[3]	= vm2
+EOF
+timeout 60 env WLR_BACKENDS=headless WLR_RENDERER=pixman \
+    XDG_RUNTIME_DIR="$CDIR" \
+    "$SWM_WL" -f "$CDIR/ok.conf" > "$CDIR/ok.log" 2>&1
+if [ -s "$CDIR/ok.log" ] && grep -q 'requires session_daemon' "$CDIR/ok.log" &&
+    ! grep -q "its name folds to uid" "$CDIR/ok.log"; then
+	pass "two VM names that fold apart are not refused"
+else
+	grep 'folds to uid' "$CDIR/ok.log" | sed 's/^/    /'
+	fail "the fold check refuses names that do not collide"
+fi
+
+rm -rf "$CDIR"
 
 # ── Leg 1: unprivileged, driver none ────────────────────────────────
 
@@ -356,12 +506,18 @@ fi
 # sha256sum's digest, and the disk by name; and the VMM's own word
 # that it was held to that digest, or the launch above would have
 # failed.
+# The user the guest runs as is in the record too — the session's
+# name folded into a uid — and the VMM's command line carries the
+# same number to the guest.
+_uid=$(sed -n 's/.*session vm1: user vm1 uid \([0-9][0-9]*\)$/\1/p' "$LOG" | head -1)
 if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
     grep -q "session vm1: disk $DISK " "$LOG" && \
-    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG"; then
-	pass "the launcher's record names the kernel with sha256sum's digest and the disk (none)"
+    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG" && \
+    [ -n "$_uid" ] && [ "$_uid" -ge 524288 ] && \
+    grep -q "^swm-vmm: cmdline: .* swm_user=vm1:$_uid:$_uid\$" "$LOG"; then
+	pass "the launcher's record names the kernel with sha256sum's digest, the disk and the user (none)"
 else
-	grep -E 'session vm1: (kernel|initrd|disk)' "$LOG" | sed 's/^/    /'
+	grep -E 'session vm1: (kernel|initrd|disk|user)|swm-vmm: cmdline' "$LOG" | sed 's/^/    /'
 	fail "the launcher's record is wrong or missing (none)"
 fi
 
@@ -374,17 +530,35 @@ else
 	tail -8 "$LOG" | sed 's/^/    /'
 	fail "no handshake from the guest agent"
 fi
-if wait_log 'guest-std wire ok' "$SERIAL" 100; then
-	pass "agent reports the wire on serial"
+if wait_log '\[compositor\] wire ok' "$SERIAL" 100; then
+	pass "the compositor reports the wire on serial, relayed by PID 1"
 else
 	tail -5 "$SERIAL" 2>/dev/null | sed 's/^/    /'
-	fail "agent never reported the wire"
+	fail "the compositor never reported the wire"
+fi
+# The answer came from the guest's compositor, and PID 1 says from the
+# kernel's record of that child — not the child's word — that it is
+# the user the launcher folded the session's name into, with no new
+# privileges; and from its own proc that it holds the console, the
+# compositor's log pipe, and nothing else — no wire, no window.
+if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1" "$SERIAL"; then
+	pass "the guest's compositor runs as the session's user, by the kernel's record (none)"
+else
+	grep 'guest-std compositor' "$SERIAL" | sed 's/^/    /'
+	fail "the guest's compositor is not the session's user (none)"
+fi
+if grep -q '^guest-std init holds fds 0 1 2 3 and no window' "$SERIAL"; then
+	pass "the guest's PID 1 holds its console and the log pipe, no wire, no window (none)"
+else
+	grep 'guest-std init holds' "$SERIAL" | sed 's/^/    /'
+	fail "the guest's PID 1 holds more than its console and the log pipe (none)"
 fi
 
 # The guest's root is the disk: it says so before the wire, and the
 # count it wrote there is the first.
-if grep -q '^guest-std root on /dev/vda' "$SERIAL"; then
-	pass "guest switched root onto the disk (none)"
+if grep -q '^guest-std root on /dev/vda' "$SERIAL" && \
+    grep -qE '^guest-std initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
+	pass "guest switched root onto the disk and deleted the initramfs (none)"
 else
 	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
 	fail "guest did not switch root onto the disk (none)"
@@ -396,9 +570,7 @@ else
 	fail "the boot count on the disk is not one (none)"
 fi
 # The userland the volume tool copied in, named from its os-release.
-if [ "$VOLUME_OK" -ne 1 ]; then
-	skip_note "no passwordless sudo; the volume tool mounts" 1
-elif grep -qE '^guest-std userland fake($|[^a-z0-9._-])' "$SERIAL"; then
+if grep -qE '^guest-std userland void($|[^a-z0-9._-])' "$SERIAL"; then
 	pass "the guest names the userland the volume tool copied in (none)"
 else
 	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -469,7 +641,11 @@ WM_PID=""
 echo "--- leg 2: privsep monitor (root) ---"
 
 if ! sudo -n true 2>/dev/null; then
-	skip_note "no passwordless sudo; privsep leg needs root" 23
+	# Unreachable: the suite skipped at the top without sudo.  Kept
+	# as a failure, not a skip standing in for the leg's asserts —
+	# reaching it means that gate stopped working, and the count
+	# tally will say so too.
+	fail "the suite's own sudo gate let the privsep leg be skipped"
 else
 	SUDO_RAN=1
 	LOG="$WORKDIR/wm-priv.log"
@@ -484,7 +660,9 @@ else
 	# handshake.  Measured on the test box with caches dropped —
 	# which is the fresh-boot case, since it makes the compositor,
 	# wlroots, the VMM and the fifteen-megabyte image all cold at
-	# once — a privsep VM takes 65s to report launched.  Anything
+	# once — a privsep VM took 65s to report launched on a cold box;
+	# the volume's size is not in it, the launcher opens the disk and
+	# hashes only the kernel and the initramfs.  Anything
 	# near that fails the launch assert on a fresh boot while every
 	# later assert, each with its own window, still passes: the
 	# session was fine, the clock was not.  120s is roughly double
@@ -524,12 +702,15 @@ else
 	fi
 	# The monitor's record, made as the compositor's user: the same
 	# kernel at the same length and digest, and the disk by name.
+	_uid=$(sed -n 's/.*session vm1: user vm1 uid \([0-9][0-9]*\)$/\1/p' "$LOG" | head -1)
 	if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
 	    grep -q "session vm1: disk $DISK " "$LOG" && \
-	    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG"; then
-		pass "the monitor's record names the kernel with sha256sum's digest and the disk (privsep)"
+	    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG" && \
+	    [ -n "$_uid" ] && [ "$_uid" -ge 524288 ] && \
+	    grep -q "^swm-vmm: cmdline: .* swm_user=vm1:$_uid:$_uid\$" "$LOG"; then
+		pass "the monitor's record names the kernel with sha256sum's digest, the disk and the user (privsep)"
 	else
-		grep -E 'session vm1: (kernel|initrd|disk)' "$LOG" | sed 's/^/    /'
+		grep -E 'session vm1: (kernel|initrd|disk|user)|swm-vmm: cmdline' "$LOG" | sed 's/^/    /'
 		fail "the monitor's record is wrong or missing (privsep)"
 	fi
 	# The monitor nulls session stdout for daemons, but hands its
@@ -543,16 +724,29 @@ else
 		tail -6 "$LOG" | sed 's/^/    /'
 		fail "no agent handshake under the monitor"
 	fi
-	if wait_log 'guest-std wire ok' "$SERIAL" 100; then
+	if wait_log '\[compositor\] wire ok' "$SERIAL" 100; then
 		pass "guest serial reaches the log under the monitor"
 	else
 		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 		fail "guest serial lost under the monitor"
 	fi
+	if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1" "$SERIAL"; then
+		pass "the guest's compositor runs as the session's user, by the kernel's record (privsep)"
+	else
+		grep 'guest-std compositor' "$SERIAL" | sed 's/^/    /'
+		fail "the guest's compositor is not the session's user (privsep)"
+	fi
+	if grep -q '^guest-std init holds fds 0 1 2 3 and no window' "$SERIAL"; then
+		pass "the guest's PID 1 holds its console and the log pipe, no wire, no window (privsep)"
+	else
+		grep 'guest-std init holds' "$SERIAL" | sed 's/^/    /'
+		fail "the guest's PID 1 holds more than its console and the log pipe (privsep)"
+	fi
 	# The same disk, opened by the monitor as the user: the guest
 	# roots on it and reads the count leg 1 wrote.
-	if grep -q '^guest-std root on /dev/vda' "$SERIAL"; then
-		pass "guest switched root onto the disk (privsep)"
+	if grep -q '^guest-std root on /dev/vda' "$SERIAL" && \
+	    grep -qE '^guest-std initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
+		pass "guest switched root onto the disk and deleted the initramfs (privsep)"
 	else
 		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
 		fail "guest did not switch root onto the disk (privsep)"
@@ -563,7 +757,7 @@ else
 		grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
 		fail "the boot count on the disk is not two (privsep)"
 	fi
-	if grep -qE '^guest-std userland fake($|[^a-z0-9._-])' "$SERIAL"; then
+	if grep -qE '^guest-std userland void($|[^a-z0-9._-])' "$SERIAL"; then
 		pass "the guest names the userland the volume tool copied in (privsep)"
 	else
 		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -635,19 +829,26 @@ else
 	# must refuse to move its devtmpfs through it and NOT root on the
 	# disk.  Booted straight through swm-vmm (no compositor needed);
 	# reverting the lstat S_ISDIR guard makes mkdir's EEXIST accept the
-	# symlink and the boot proceeds to root on vda.
+	# symlink and the boot proceeds to root on vda.  The volume is made
+	# by mkfs.xfs from a protofile, as the user, root touching nothing:
+	# a suite that proves root acts on no name it does not own must
+	# not have root act on names in a user's directory to prove it.
 	BADVOL="$WORKDIR/baddev.img"
-	BADMNT=$(mktemp -d "$WORKDIR/badmnt.XXXXXX")
-	# Every setup step checked: a bare volume (mount or link failed)
-	# would make the guest root on it and the correct guard read as a
-	# failure.
-	if sudo -n truncate -s 512M "$BADVOL" && \
-	    sudo -n mkfs.xfs -q "$BADVOL" > "$WORKDIR/badmkfs.log" 2>&1 && \
-	    sudo -n mount -o loop "$BADVOL" "$BADMNT" 2>> "$WORKDIR/badmkfs.log" && \
-	    sudo -n ln -s proc "$BADMNT/dev" 2>> "$WORKDIR/badmkfs.log" && \
-	    sudo -n umount "$BADMNT" 2>> "$WORKDIR/badmkfs.log" && \
-	    rmdir "$BADMNT" && \
-	    sudo -n chown "$(id -u):$(id -g)" "$BADVOL"; then
+	cat > "$WORKDIR/baddev.proto" <<EOF
+dummy
+0 0
+d--755 0 0
+dev l--777 0 0 /proc
+proc d--555 0 0
+\$
+etc d--755 0 0
+os-release ---644 0 0 $WORKDIR/baddev.osrelease
+\$
+\$
+EOF
+	printf 'NAME="Bad"\nID=bad\n' > "$WORKDIR/baddev.osrelease"
+	if truncate -s 512M "$BADVOL" && \
+	    mkfs.xfs -q -p "$WORKDIR/baddev.proto" "$BADVOL" > "$WORKDIR/badmkfs.log" 2>&1; then
 		timeout 60 "$VMM" -d "$ROOT/build/kernel" -t 25 -b 9 \
 		    9<> "$BADVOL" < /dev/null > "$WORKDIR/vmm-baddev.log" 2>&1
 		tr -d '\r' < "$WORKDIR/vmm-baddev.log" > "$WORKDIR/vmm-baddev.txt"

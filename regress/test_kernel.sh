@@ -49,13 +49,36 @@ esac
 # switches refresh source mtimes, so after a checkout this demands a
 # rebuild even when content matches — that is the cheap side of the
 # trade.
+# The agent is scrotwmd (bin/scrotwmd) on libbus and libcompat,
+# linked static by scripts/mkagent.sh against the stack pinned in
+# bin/scrotwmd/upstream: any of those edited is a blob to rebuild too.
+# Two artifacts, two source lists.  The agent is built from its own
+# sources; the kernel's config and fragment are not among them, so
+# they must not be read as making it stale.  The blob is built from
+# everything, the agent included, so it is stale when either is.
+AGENT_SRCS="$ROOT/scripts/mkagent.sh $ROOT/bin/scrotwmd/* \
+    $ROOT/lib/libbus/* $ROOT/lib/libcompat/* \
+    $ROOT/lib/libsession/session_uid.c $ROOT/lib/libsession/session_uid.h \
+    $ROOT/kernel/fb_cmdline.c $ROOT/kernel/fb_cmdline.h \
+    $ROOT/kernel/count.c $ROOT/kernel/count.h \
+    $ROOT/kernel/modules.c $ROOT/kernel/modules.h \
+    $ROOT/kernel/osrelease.c $ROOT/kernel/osrelease.h"
+for _src in $AGENT_SRCS; do
+	[ -f "$_src" ] || continue
+	if [ "$_src" -nt "$ROOT/build/agent/scrotwmd" ]; then
+		skip "the agent is older than $_src (rebuild: make agent)"
+	fi
+done
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
-    "$ROOT/scripts/mkkernel.sh"; do
+    "$ROOT/scripts/mkkernel.sh" $AGENT_SRCS; do
 	[ -f "$_src" ] || continue
 	if [ "$_src" -nt "$OUT/index" ]; then
 		skip "kernel artifacts older than $_src (rebuild: make kernel)"
 	fi
 done
+if [ "$ROOT/build/agent/scrotwmd" -nt "$OUT/index" ]; then
+	skip "kernel artifacts older than the agent (rebuild: make kernel)"
+fi
 
 # qemu is the oracle only where our own loader cannot run: the TCG
 # boot smoke everywhere, the wire over qemu on a box with no KVM or no
@@ -65,9 +88,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and forty-six over swm-vmm; the qemu wire
-# leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((51 + (1 - VMM_OK) * 3))
+# Five artifact asserts and fifty over swm-vmm; the qemu wire leg
+# (three) only stands in where swm-vmm cannot run.
+PLAN=$((55 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -192,7 +215,7 @@ else
 	    > "$WORK/wire.out" 2>&1 &
 	WTPID=$!
 
-	if wait_log 'guest-std wire ready' "$WORK/wire-serial.log" 2400; then
+	if wait_log '\[compositor\] wire ready' "$WORK/wire-serial.log" 2400; then
 		pass "wire: guest found the port and listens"
 	else
 		fail "guest never reported wire ready"
@@ -206,7 +229,7 @@ else
 		fail "wire echo failed"
 	fi
 
-	if wait_log 'guest-std wire ok' "$WORK/wire-serial.log" 50; then
+	if wait_log '\[compositor\] wire ok' "$WORK/wire-serial.log" 50; then
 		pass "wire: guest reports handshake on serial"
 	else
 		fail "guest never reported wire ok"
@@ -220,21 +243,36 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 46
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 50
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
 	# which the VMM takes as a clean end.  The guest's serial is the
 	# VMM's stdout and the VMM's own words are its stderr: kept apart,
 	# so nothing the guest prints can pass for the VMM's record.
+	# No -u: the guest says it runs its userland as nobody, from
+	# PID 1 — never root, never a user of the volume's choosing.
 	if timeout 60 "$VMM" -d "$OUT" -t 20 > "$WORK/vmm.out" \
 	    2> "$WORK/vmm.err" && \
 	    grep -q 'guest-std hello' "$WORK/vmm.out" && \
+	    grep -q '^guest-std no user named: userland runs as nobody' "$WORK/vmm.out" && \
 	    grep -q 'guest powered off' "$WORK/vmm.err"; then
-		pass "swm-vmm boots the signed blob to hello; the guest powers off through ACPI"
+		pass "swm-vmm boots the signed blob to hello, a nobody's userland; the guest powers off through ACPI"
 	else
 		tail -n 4 "$WORK/vmm.out" "$WORK/vmm.err" | sed 's/^/    /'
 		fail "swm-vmm boot failed, or the guest could not power off"
+	fi
+
+	# The guest's own memory types: KVM zeroes the MTRRs, which Linux
+	# reads as "disabled by BIOS" and answers uncacheable for every
+	# range — the window included, at any address.  The VMM sets a
+	# write-back default, and the kernel says so on the way up.
+	if grep -q 'MTRR map:' "$WORK/vmm.out" &&
+	    ! grep -q 'MTRRs disabled' "$WORK/vmm.out"; then
+		pass "the guest is given a write-back default memory type"
+	else
+		grep -i mtrr "$WORK/vmm.out" | sed 's/^/    /'
+		fail "the guest's MTRRs are disabled: its window maps uncached"
 	fi
 	# A kernel that finds its tables or its CPUID at odds with itself
 	# says "Firmware Bug"; ours must give it no cause.
@@ -346,7 +384,7 @@ else
 	FBTEST="$ROOT/build/regress/test_vmm_fb"
 	if [ ! -x "$FBTEST" ]; then
 		skip_note "test_vmm_fb not built" 1
-	elif "$FBTEST" "$VMM" "$OUT" > "$WORK/fb.log" 2>&1; then
+	elif timeout 180 "$FBTEST" "$VMM" "$OUT" > "$WORK/fb.log" 2>&1; then
 		pass "the pixel window reaches the compositor read-only"
 	else
 		sed 's/^/    /' "$WORK/fb.log" | tail -8
@@ -439,6 +477,30 @@ else
 	else
 		tail -2 "$WORK/vmm-Kshort.log" | sed 's/^/    /'
 		fail "swm-vmm refused the short digest for the wrong reason"
+	fi
+	# The guest's user is the launcher's word, held to the grammar
+	# the guest itself accepts: an id of zero is never a user, and
+	# is refused before anything is opened.
+	if timeout 30 "$VMM" -k 8 -u 'root:0:0' -t 1 8< "$OUT/$BLOB" < /dev/null \
+	    > "$WORK/vmm-u.log" 2>&1; then
+		fail "swm-vmm accepted -u with uid 0"
+	elif grep -q '^swm-vmm: -u: not name:uid:gid' "$WORK/vmm-u.log"; then
+		pass "swm-vmm refuses -u with uid 0"
+	else
+		tail -2 "$WORK/vmm-u.log" | sed 's/^/    /'
+		fail "swm-vmm refused -u for the wrong reason"
+	fi
+	# The guest's parser ends its token at a space, as a command line
+	# needs; the VMM's argument must be the token and nothing after
+	# it, or whoever passes -u could append kernel parameters.
+	if timeout 30 "$VMM" -k 8 -u 'vm1:524288:524288 panic=0' -t 1 \
+	    8< "$OUT/$BLOB" < /dev/null > "$WORK/vmm-u2.log" 2>&1; then
+		fail "swm-vmm accepted -u with a second token behind it"
+	elif grep -q '^swm-vmm: -u: not name:uid:gid' "$WORK/vmm-u2.log"; then
+		pass "swm-vmm refuses -u with anything behind the token"
+	else
+		tail -2 "$WORK/vmm-u2.log" | sed 's/^/    /'
+		fail "swm-vmm refused the trailing token for the wrong reason"
 	fi
 	timeout 30 "$VMM" -k 8 -K "$_zero" -t 5 8< "$OUT/$BLOB" < /dev/null \
 	    > "$WORK/vmm-Kbad.log" 2>&1
@@ -620,13 +682,39 @@ else
 		fail "a rebooting guest was not reported as exit 4"
 	fi
 	if grep -q 'Q!' "$WORK/vmm-reboot.log" && \
-	    ! LC_ALL=C grep -q "$(printf '\033')" "$WORK/vmm-reboot.log"; then
-		pass "the guest's serial passes text and drops control bytes"
+	    ! LC_ALL=C grep -q "$(printf '\033')" "$WORK/vmm-reboot.log" && \
+	    ! LC_ALL=C grep -q "$(printf '\r')" "$WORK/vmm-reboot.log"; then
+		pass "the guest's serial passes text and drops control bytes, carriage return included"
 	else
 		LC_ALL=C od -c "$WORK/vmm-reboot.log" | head -3 | sed 's/^/    /'
 		fail "the guest's serial passed an escape, or dropped the text"
 	fi
 	rm -f "$WORK/reboot.img"
+
+	# A guest that never stops talking: the same skeleton, its payload
+	# an endless loop of one byte to COM1.  The VMM's stdout is a log
+	# or the operator's terminal, and a userland cannot be allowed to
+	# fill either: past the budget the bytes are dropped and the VMM
+	# says so once on stderr, then the deadline ends the guest.
+	_skeleton "$WORK/flood.img"
+	# mov dx,0x3f8; mov al,'A'; 1: out dx,al; jmp 1b
+	_put 1024 '\146\272\370\003\260\101\356\353\375'
+	timeout 60 "$VMM" -k 8 -t 8 8< "$WORK/flood.img" < /dev/null \
+	    > "$WORK/vmm-flood.out" 2> "$WORK/vmm-flood.err"
+	RC=$?
+	_bytes=$(wc -c < "$WORK/vmm-flood.out" | tr -d ' ')
+	_said=$(grep -c 'serial budget of .* spent' "$WORK/vmm-flood.err")
+	# Exactly the budget: the counter stops on the first byte at or
+	# over it and nothing else in the VMM writes stdout, so a loose
+	# window here would let an off-by-one or a broken counter through.
+	if [ "$RC" -eq 0 ] && [ "$_said" -eq 1 ] && [ "$_bytes" -eq 1048576 ]; then
+		pass "a guest that floods its serial is cut at exactly the budget, said once"
+	else
+		echo "    exit=$RC bytes=$_bytes said=$_said"
+		tail -3 "$WORK/vmm-flood.err" | sed 's/^/    /'
+		fail "a flooding guest was not cut at the serial budget"
+	fi
+	rm -f "$WORK/flood.img"
 
 	# ── the host's own kernel ────────────────────────────────────────
 	#
@@ -650,7 +738,7 @@ else
 	fi
 	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || [ "$_tools" -ne 1 ]; then
 		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 8
-	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$HOSTK" "$OUT/init" \
+	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$HOSTK" "$ROOT/build/agent/scrotwmd" \
 	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
 		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
 		fail "mkguestrd could not build the host kernel's initramfs"
@@ -726,6 +814,7 @@ else
 		fi
 		for _n in 1 2; do
 			if grep -q '^guest-std root on /dev/vda$' "$WORK/vmm-host$_n.txt" && \
+			    grep -q '^guest-std initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-host$_n.txt" && \
 			    grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'virtio_blk virtio[0-9]*: \[vda\]' "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-host$_n.txt"; then
@@ -748,9 +837,17 @@ else
 			    > "$WORK/wire-host.out" 2> "$WORK/wire-host.err"
 			RC=$?
 			tr -d '\r' < "$WORK/wire-host.out" > "$WORK/wire-host.txt"
+			# The answer came from the guest's compositor, relayed by
+			# its PID 1 under the prefix, and PID 1 says from the
+			# kernel's record that the compositor is the user the
+			# launcher folded the session's name into — the number
+			# the launcher printed, no other.
+			_wuid=$(sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' "$WORK/wire-host.txt" | head -1)
 			if [ "$RC" -eq 0 ] && grep -q 'WIRE PONG-OK' "$WORK/wire-host.txt" && \
-			    grep -q '^guest-std wire ok$' "$WORK/wire-host.txt"; then
-				pass "host kernel: the wire answers through the none driver, kernel and initramfs as descriptors"
+			    grep -q '^\[compositor\] wire ok$' "$WORK/wire-host.txt" && \
+			    [ -n "$_wuid" ] && \
+			    grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1\$" "$WORK/wire-host.txt"; then
+				pass "host kernel: the wire answers through the none driver, kernel and initramfs as descriptors, from the session's user"
 			else
 				echo "    exit=$RC"
 				grep -hE 'WIRE|guest-std|swm-vmm|session' "$WORK/wire-host.txt" \
@@ -793,6 +890,7 @@ else
 			# read-write is recovered, not mounted clean.
 			tr -d '\r' < "$WORK/vmm-disk$_n.log" > "$WORK/vmm-disk$_n.txt"
 			if grep -q '^guest-std root on /dev/vda$' "$WORK/vmm-disk$_n.txt" && \
+			    grep -q '^guest-std initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-disk$_n.txt" && \
 			    grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-disk$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-disk$_n.txt"; then
 				pass "boot $_n: the guest rooted on /dev/vda, mounted clean, counted $_n"
@@ -867,12 +965,18 @@ else
 			grep -E 'DSDT|command line' "$WORK/vmm-wire.log" | sed 's/^/    /'
 			fail "the guest never saw our DSDT, or a device token is back"
 		fi
-		if grep -q 'guest-std wire ok' "$WORK/vmm-wire.log"; then
-			pass "swm-vmm session: guest reports handshake on serial"
+		_wuid=$(tr -d '\r' < "$WORK/vmm-wire.log" | sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' | head -1)
+		tr -d '\r' < "$WORK/vmm-wire.log" > "$WORK/vmm-wire.txt"
+		if grep -q '^\[compositor\] wire ok$' "$WORK/vmm-wire.txt" && \
+		    [ -n "$_wuid" ] && \
+		    grep -q '^guest-std compositor holds no /dev/mem$' "$WORK/vmm-wire.txt" && \
+		    grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1$" "$WORK/vmm-wire.txt"; then
+			pass "swm-vmm session: guest reports handshake on serial, from the session's user, holding no /dev/mem"
 		else
-			fail "swm-vmm guest never reported wire ok"
+			grep 'guest-std\|WIRE UID' "$WORK/vmm-wire.log" | tail -4 | sed 's/^/    /'
+			fail "swm-vmm guest never reported wire ok, or not as the session's user"
 		fi
-		if grep -q 'guest-std shutdown' "$WORK/vmm-wire.log"; then
+		if grep -q '\[compositor\] shutdown' "$WORK/vmm-wire.log"; then
 			pass "swm-vmm session: SHUTDOWN over the bus powers the guest off"
 		else
 			fail "guest did not act on SHUTDOWN"
