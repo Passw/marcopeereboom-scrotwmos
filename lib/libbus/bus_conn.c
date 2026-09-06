@@ -23,6 +23,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 
 /* Timeout for poll() when EAGAIN on a nonblocking write (ms). */
@@ -63,23 +64,29 @@ readn(int fd, void *buf, size_t len)
  * when the socket buffer is momentarily full.
  */
 static int
-writen(int fd, const void *buf, size_t len)
+writen(const struct bus_conn *conn, const void *buf, size_t len)
 {
 	const uint8_t	*p;
 	struct pollfd	 pfd;
 	size_t		 left;
 	ssize_t		 n;
+	int		 fd;
 
+	fd = conn->fd;
 	p = buf;
 	left = len;
 	while (left > 0) {
 		/*
-		 * send, not write: every bus fd is a socket, and
-		 * MSG_NOSIGNAL turns a dead peer into EPIPE instead
-		 * of SIGPIPE — no caller should have to remember a
-		 * process-wide disposition to survive a hangup.
+		 * send, not write, on a socket: MSG_NOSIGNAL turns a
+		 * dead peer into EPIPE instead of SIGPIPE — no caller
+		 * should have to remember a process-wide disposition
+		 * to survive a hangup.  A byte stream has no such
+		 * flag; its owner arranges for SIGPIPE itself.
 		 */
-		n = send(fd, p, left, MSG_NOSIGNAL);
+		if (conn->stream)
+			n = write(fd, p, left);
+		else
+			n = send(fd, p, left, MSG_NOSIGNAL);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
@@ -108,6 +115,8 @@ writen(int fd, const void *buf, size_t len)
 void
 bus_conn_init(struct bus_conn *conn, int fd, int role)
 {
+	struct stat	st;
+
 	memset(conn, 0, sizeof(*conn));
 	conn->fd = fd;
 	conn->recv_fd = -1;
@@ -119,6 +128,14 @@ bus_conn_init(struct bus_conn *conn, int fd, int role)
 	if (role != BUS_ROLE_COMPOSITOR && role != BUS_ROLE_SESSION)
 		abort();
 	conn->role = role;
+
+	/*
+	 * A socket carries descriptors and takes MSG_NOSIGNAL; a
+	 * byte stream (a guest's virtio-console port) does neither.
+	 * Judged once, here: an fd that cannot be judged is treated
+	 * as a socket, and fails as one the first time it is used.
+	 */
+	conn->stream = fstat(fd, &st) == 0 && !S_ISSOCK(st.st_mode);
 }
 
 int
@@ -154,17 +171,22 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 	 * One gathered send: it avoids the partial-header-then-fail
 	 * desync that two separate writes create, and MSG_NOSIGNAL
 	 * keeps a dead peer an EPIPE, never a SIGPIPE.  Fall back to
-	 * writen for the remainder if needed.
+	 * writen for the remainder if needed.  A byte stream gathers
+	 * with writev, which has no flag to give.
 	 *
 	 * Handle EAGAIN on nonblocking fds by polling for writability.
 	 */
 	for (;;) {
 		struct msghdr	mh;
 
-		memset(&mh, 0, sizeof(mh));
-		mh.msg_iov = iov;
-		mh.msg_iovlen = iovcnt;
-		n = sendmsg(conn->fd, &mh, MSG_NOSIGNAL);
+		if (conn->stream) {
+			n = writev(conn->fd, iov, iovcnt);
+		} else {
+			memset(&mh, 0, sizeof(mh));
+			mh.msg_iov = iov;
+			mh.msg_iovlen = iovcnt;
+			n = sendmsg(conn->fd, &mh, MSG_NOSIGNAL);
+		}
 		if (n >= 0)
 			break;
 		if (errno == EINTR)
@@ -195,7 +217,7 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 		 * the payload.  Otherwise, finish the header first.
 		 */
 		if (off < sizeof(hdr)) {
-			if (writen(conn->fd, (const uint8_t *)&hdr + off,
+			if (writen(conn, (const uint8_t *)&hdr + off,
 			    sizeof(hdr) - off) != 0)
 				return (-1);
 			off = sizeof(hdr);
@@ -204,7 +226,7 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 			size_t	payload_off;
 
 			payload_off = off - sizeof(hdr);
-			if (writen(conn->fd,
+			if (writen(conn,
 			    (const uint8_t *)&msg->u + payload_off,
 			    (size_t)hdr.len - payload_off) != 0)
 				return (-1);
@@ -408,6 +430,16 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
 		return (-1);
 
+	/* No descriptor to pass: this is a plain send. */
+	if (fd < 0)
+		return (bus_conn_send(conn, msg));
+
+	/* A byte stream carries bytes; the descriptor cannot cross. */
+	if (conn->stream) {
+		errno = ENOTSOCK;
+		return (-1);
+	}
+
 	hdr = msg->hdr;
 	hdr.seq = conn->send_seq++;
 
@@ -427,16 +459,14 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 	mh.msg_iov = iov;
 	mh.msg_iovlen = iovcnt;
 
-	if (fd >= 0) {
-		memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-		cp = &cmsg_buf.align;
-		cp->cmsg_level = SOL_SOCKET;
-		cp->cmsg_type = SCM_RIGHTS;
-		cp->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(cp), &fd, sizeof(int));
-		mh.msg_control = cmsg_buf.buf;
-		mh.msg_controllen = CMSG_SPACE(sizeof(int));
-	}
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	cp = &cmsg_buf.align;
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = CMSG_SPACE(sizeof(int));
 
 	for (;;) {
 		n = sendmsg(conn->fd, &mh, MSG_NOSIGNAL);
@@ -464,7 +494,7 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 
 		off = (size_t)n;
 		if (off < sizeof(hdr)) {
-			if (writen(conn->fd, (const uint8_t *)&hdr + off,
+			if (writen(conn, (const uint8_t *)&hdr + off,
 			    sizeof(hdr) - off) != 0)
 				return (-1);
 			off = sizeof(hdr);
@@ -473,7 +503,7 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 			size_t	poff;
 
 			poff = off - sizeof(hdr);
-			if (writen(conn->fd,
+			if (writen(conn,
 			    (const uint8_t *)&msg->u + poff,
 			    (size_t)hdr.len - poff) != 0)
 				return (-1);
@@ -501,7 +531,8 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	/*
 	 * Read header via recvmsg to extract any SCM_RIGHTS fd.
 	 * Limit to sizeof(bus_hdr) so we don't consume payload
-	 * bytes from the next message on the stream.
+	 * bytes from the next message on the stream.  A byte stream
+	 * is read plainly: nothing rides beside its bytes.
 	 */
 	iov.iov_base = &msg->hdr;
 	iov.iov_len = sizeof(msg->hdr);
@@ -512,7 +543,10 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	mh.msg_control = cmsg_buf.buf;
 	mh.msg_controllen = sizeof(cmsg_buf.buf);
 
-	n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
+	if (conn->stream)
+		n = read(conn->fd, &msg->hdr, sizeof(msg->hdr));
+	else
+		n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
 	if (n <= 0) {
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
 			return (1);
@@ -523,11 +557,11 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	 * If the kernel truncated ancillary data, extra fds were
 	 * received but not delivered to us — they leak.  Reject.
 	 */
-	if (mh.msg_flags & MSG_CTRUNC)
+	if (!conn->stream && (mh.msg_flags & MSG_CTRUNC))
 		return (-1);
 
 	/* Extract fd immediately — must close on any failure. */
-	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
+	for (cp = conn->stream ? NULL : CMSG_FIRSTHDR(&mh); cp != NULL;
 	    cp = CMSG_NXTHDR(&mh, cp)) {
 		if (cp->cmsg_level == SOL_SOCKET &&
 		    cp->cmsg_type == SCM_RIGHTS) {
@@ -640,7 +674,8 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 	 * Phase 1: accumulate header bytes.  Use recvmsg so an
 	 * SCM_RIGHTS fd sent with the message (keymap fd) is captured
 	 * instead of being silently closed by the kernel; the fd
-	 * arrives with the first byte of the message.
+	 * arrives with the first byte of the message.  A byte stream
+	 * is read plainly: nothing rides beside its bytes.
 	 */
 	if (!conn->recv_have_hdr) {
 		struct msghdr	 mh;
@@ -661,7 +696,10 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 		mh.msg_control = cmsg.buf;
 		mh.msg_controllen = sizeof(cmsg.buf);
 
-		n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
+		if (conn->stream)
+			n = read(conn->fd, buf + conn->recv_off, need);
+		else
+			n = recvmsg(conn->fd, &mh, MSG_CMSG_CLOEXEC);
 		if (n < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return (1);
@@ -673,11 +711,11 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 			return (-1);	/* EOF */
 
 		/* Truncated control data — matches bus_conn_recv_fd. */
-		if (mh.msg_flags & MSG_CTRUNC)
+		if (!conn->stream && (mh.msg_flags & MSG_CTRUNC))
 			return (-1);
 
-		for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
-		    cp = CMSG_NXTHDR(&mh, cp)) {
+		for (cp = conn->stream ? NULL : CMSG_FIRSTHDR(&mh);
+		    cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
 			if (cp->cmsg_level == SOL_SOCKET &&
 			    cp->cmsg_type == SCM_RIGHTS) {
 				int	nfd;

@@ -25,7 +25,10 @@
  * scrotwm (PID 1), scrotwmd, and scrotwmctl all link.
  *
  * The fd is caller-owned.  bus_conn does not open, close, or
- * manage sockets — it operates on whatever fd you give it.
+ * manage sockets — it operates on whatever fd you give it.  It may
+ * be a socket, or a byte stream such as a VM guest's virtio-console
+ * port; the two differ only in what can ride beside the bytes (see
+ * the stream flag below).
  */
 
 #include "lib/libbus/bus_msg.h"
@@ -55,6 +58,15 @@ struct bus_conn {
 	int		handshake_done;
 	int		recv_started;	/* set after first recv */
 	int		role;		/* BUS_ROLE_* */
+
+	/*
+	 * The fd is not a socket (judged once, at init, by fstat).  No
+	 * ancillary data travels on such a stream: sends use write(2)
+	 * and writev(2), so a dead peer is the caller's SIGPIPE to
+	 * arrange for; receives use read(2) and capture no descriptor;
+	 * bus_conn_send_fd fails with ENOTSOCK.
+	 */
+	int		stream;
 
 	/*
 	 * Nonblocking recv state.  Used only by bus_conn_recv_nb().

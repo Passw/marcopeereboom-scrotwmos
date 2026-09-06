@@ -27,10 +27,14 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
+#include <poll.h>
+#include <pty.h>
+#include <termios.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
@@ -1146,6 +1150,232 @@ test_nb_set_nonblock_bad_fd(void)
 	    "nb: set_nonblock on fd -1 returns -1");
 }
 
+/* --- the bus over a byte stream ------------------------------------------ */
+
+/* The case a blocking call is inside, for the alarm to name. */
+static const char	*running = "(before the first case)";
+
+static void
+on_alarm(int sig)
+{
+	(void)sig;
+	(void)write(STDERR_FILENO, "  FAIL: hung in: ", 17);
+	(void)write(STDERR_FILENO, running, strlen(running));
+	(void)write(STDERR_FILENO, "\n", 1);
+	_exit(1);
+}
+
+/*
+ * A pty pair in raw mode is the nearest thing a host has to a guest's
+ * virtio-console port: a character device, no ancillary data, no
+ * MSG_NOSIGNAL.  The session role serves on the slave in a child, the
+ * compositor role drives the master, and every path the guest's
+ * compositor will use — the blocking handshake, send, recv, ping —
+ * must work byte for byte as it does on a socket.
+ */
+static int
+pty_raw_pair(int *mfd, int *sfd)
+{
+	struct termios	tio;
+
+	if (openpty(mfd, sfd, NULL, NULL, NULL) != 0)
+		return (-1);
+	/* Raw: the line discipline must not touch a single byte. */
+	if (tcgetattr(*sfd, &tio) != 0) {
+		close(*mfd);
+		close(*sfd);
+		return (-1);
+	}
+	cfmakeraw(&tio);
+	if (tcsetattr(*sfd, TCSANOW, &tio) != 0) {
+		close(*mfd);
+		close(*sfd);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * A pty is asynchronous: bytes written to one end reach the other
+ * when the line discipline's work runs.  Wait for them, bounded, as
+ * the compositor's event loop would.
+ */
+static int
+pty_readable(int fd)
+{
+	struct pollfd	pfd;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	return (poll(&pfd, 1, 2000) == 1);
+}
+
+static void
+test_stream_pty(void)
+{
+	running = "stream over a pty";
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	pid_t		pid;
+	int		mfd, sfd, sv[2], pv[2], status;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+		CHECK(0, "stream: socketpair");
+		return;
+	}
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	CHECK(conn.stream == 0, "stream: a socket is not a stream");
+	close(sv[0]);
+	close(sv[1]);
+
+	if (pty_raw_pair(&mfd, &sfd) != 0) {
+		CHECK(0, "stream: openpty");
+		return;
+	}
+	pid = fork();
+	if (pid < 0) {
+		CHECK(0, "stream: fork");
+		close(mfd);
+		close(sfd);
+		return;
+	}
+	if (pid == 0) {
+		close(mfd);
+		server_loop(sfd);
+		/* NOTREACHED */
+	}
+	close(sfd);
+
+	bus_conn_init(&conn, mfd, BUS_ROLE_COMPOSITOR);
+	CHECK(conn.stream == 1, "stream: a pty is judged a stream");
+	if (bus_conn_handshake_client(&conn) != 0) {
+		/*
+		 * Nothing below can be waited for: the server never saw
+		 * a HELLO and would hold every read forever.  The cases
+		 * it would have run are failures, not silence.
+		 */
+		CHECK(0, "stream: handshake over a byte stream");
+		CHECK(0, "stream: SURFACE_CREATE arrives intact");
+		CHECK(0, "stream: the lifecycle arrives in order");
+		CHECK(0, "stream: ping/pong");
+		CHECK(0, "stream: SURFACE_CLOSE answered by SURFACE_DESTROY");
+		CHECK(0, "stream: send_fd is refused with ENOTSOCK");
+		CHECK(0, "stream: send_fd without a descriptor is a send");
+		CHECK(0, "stream: server exited cleanly");
+		kill(pid, SIGKILL);
+		close(mfd);
+		waitpid(pid, &status, 0);
+		return;
+	}
+	CHECK(1, "stream: handshake over a byte stream");
+	CHECK(bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_CREATE &&
+	    msg.u.surface_create.surface_id == 42,
+	    "stream: SURFACE_CREATE arrives intact");
+	CHECK(bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_DAMAGE &&
+	    bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_RESIZE &&
+	    bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
+	    "stream: the lifecycle arrives in order");
+	CHECK(bus_conn_ping(&conn) == 0, "stream: ping/pong");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
+	msg.hdr.len = sizeof(msg.u.surface_close);
+	msg.u.surface_close.surface_id = 7;
+	CHECK(bus_conn_send(&conn, &msg) == 0 &&
+	    bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_SURFACE_DESTROY &&
+	    msg.u.surface_destroy.surface_id == 7,
+	    "stream: SURFACE_CLOSE answered by SURFACE_DESTROY");
+
+	/* A descriptor cannot cross a byte stream, and is refused. */
+	if (pipe(pv) == 0) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_KEYMAP;
+		msg.hdr.len = sizeof(msg.u.keymap);
+		msg.u.keymap.size = 1;
+		errno = 0;
+		CHECK(bus_conn_send_fd(&conn, &msg, pv[0]) == -1 &&
+		    errno == ENOTSOCK,
+		    "stream: send_fd is refused with ENOTSOCK");
+		close(pv[0]);
+		close(pv[1]);
+	} else
+		CHECK(0, "stream: pipe");
+
+	/* Without a descriptor, send_fd is a plain send. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
+	msg.hdr.len = sizeof(msg.u.surface_configure);
+	msg.u.surface_configure.surface_id = 7;
+	CHECK(bus_conn_send_fd(&conn, &msg, -1) == 0 &&
+	    bus_conn_recv(&conn, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_PONG,
+	    "stream: send_fd without a descriptor is a send");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	if (bus_conn_send(&conn, &msg) != 0)
+		kill(pid, SIGKILL);	/* a server never told never leaves */
+	close(mfd);
+	waitpid(pid, &status, 0);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "stream: server exited cleanly");
+}
+
+/*
+ * The nonblocking receive over a byte stream: the fd-capturing header
+ * phase reads plainly, a split message reassembles, a closed slave is
+ * an end of stream, and recv_fd delivers no descriptor.
+ */
+static void
+test_stream_nb(void)
+{
+	running = "nonblocking stream over a pty";
+	struct bus_conn	conn;
+	struct bus_msg	msg, out;
+	int		mfd, sfd, fd;
+	size_t		half;
+
+	if (pty_raw_pair(&mfd, &sfd) != 0) {
+		CHECK(0, "stream nb: openpty");
+		return;
+	}
+	bus_conn_init(&conn, mfd, BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+
+	raw_send_msg(sfd, BUS_MSG_SHM_DESTROY, 0);
+	fd = 12345;
+	CHECK(bus_conn_recv_fd(&conn, &out, &fd) == 0 &&
+	    out.hdr.type == BUS_MSG_SHM_DESTROY && fd == -1,
+	    "stream nb: recv_fd delivers the message and no descriptor");
+
+	bus_conn_set_nonblock(&conn);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PING;
+	msg.hdr.seq = 1;
+	msg.hdr.len = 0;
+	half = sizeof(msg.hdr) / 2;
+	CHECK(write(sfd, &msg, half) == (ssize_t)half && pty_readable(mfd) &&
+	    bus_conn_recv_nb(&conn, &out) == 1,
+	    "stream nb: half a header is incomplete");
+	CHECK(write(sfd, (const uint8_t *)&msg + half,
+	    sizeof(msg.hdr) - half) == (ssize_t)(sizeof(msg.hdr) - half) &&
+	    pty_readable(mfd) &&
+	    bus_conn_recv_nb(&conn, &out) == 0 &&
+	    out.hdr.type == BUS_MSG_PING,
+	    "stream nb: the rest completes the PING");
+
+	close(sfd);
+	CHECK(pty_readable(mfd) && bus_conn_recv_nb(&conn, &out) == -1,
+	    "stream nb: a closed stream returns -1");
+	close(mfd);
+}
+
 int
 main(void)
 {
@@ -1155,6 +1385,16 @@ main(void)
 	int		status;
 
 	fprintf(stderr, "--- test_bus_conn ---\n");
+	/*
+	 * A peer that answers nothing must fail the run, not hang it —
+	 * and must say which case it hung in, or the failure is a bare
+	 * signal death that names nothing.
+	 */
+	if (signal(SIGALRM, on_alarm) == SIG_ERR) {
+		perror("signal");
+		return (1);
+	}
+	alarm(60);
 
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
 		perror("socketpair");
@@ -1234,6 +1474,13 @@ main(void)
 	test_recv_fd_no_fd();
 	test_recv_fd_direction_closes_fd();
 	test_shm_direction();
+
+	/*
+	 * The bus over a byte stream: a pty, the host's nearest thing
+	 * to a guest's virtio-console port.
+	 */
+	test_stream_pty();
+	test_stream_nb();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
