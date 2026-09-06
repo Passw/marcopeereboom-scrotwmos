@@ -24,6 +24,7 @@
 #define _GNU_SOURCE	/* unshare(2) */
 
 #include "lib/libsession/session.h"
+#include "lib/libsession/session_uid.h"
 #include "lib/libdigest/sha256.h"
 
 #include <dirent.h>
@@ -329,8 +330,9 @@ test_bus_argv(void)
 	    strcmp(argv[7], "-i") == 0 && strcmp(argv[8], "8") == 0 &&
 	    strcmp(argv[9], "-I") == 0 && argv[10] == cfg.initrd_hash &&
 	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
-	    argv[13] == NULL,
-	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D");
+	    strcmp(argv[13], "-u") == 0 &&
+	    strcmp(argv[14], "test:553445:553445") == 0 && argv[15] == NULL,
+	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D -u name:uid:gid");
 	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
 	    "bus fds: the bus and the three files, in that order");
@@ -343,8 +345,56 @@ test_bus_argv(void)
 	cfg.bus_fd = 12345678;
 	ASSERT(session_bus_argv(&cfg, argv, small, sizeof(small)) == -1,
 	    "bus argv: a number that does not fit is refused, not cut");
+	cfg.bus_fd = 5;
+	cfg.kind = SESSION_KIND_VM;
+	ASSERT(session_bus_argv(&cfg, argv, small, sizeof(small)) == -1,
+	    "bus argv: a user that does not fit is refused, not cut");
 	tests_passed++;
 	printf("PASS: bus argv and the kept descriptors\n");
+}
+
+/*
+ * The identity a session's userland runs as is a fold of its name:
+ * deterministic, in range, never zero, and pinned — the files a
+ * guest owns keep their owner across every boot only while the
+ * vector below holds, so a change to the fold is a change to every
+ * volume's ownership and must be made on purpose.
+ */
+static void
+test_session_uid(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+
+	tests_run++;
+	ASSERT(session_uid("vm1") == session_uid("vm1"),
+	    "session uid: the same name folds to the same number");
+	ASSERT(session_uid("vm1") != session_uid("vm2"),
+	    "session uid: different names fold apart");
+	ASSERT(session_uid("vm1") >= SESSION_UID_BASE &&
+	    session_uid("vm1") < SESSION_UID_BASE + SESSION_UID_RANGE &&
+	    session_uid("") >= SESSION_UID_BASE,
+	    "session uid: in range, never zero, even for an empty name");
+	ASSERT(session_uid("vm1") == 824231 && session_uid("test") == 553445,
+	    "session uid: the pinned vectors hold");
+	ASSERT(session_user_ok("vm1") && session_user_ok("a.b_c-9") &&
+	    session_user_ok("A") &&
+	    session_user_ok("abcdefghijklmnopqrstuvwxyz012345"),
+	    "session user: fit names pass");
+	ASSERT(!session_user_ok(NULL) && !session_user_ok("") &&
+	    !session_user_ok("-x") && !session_user_ok(".x") &&
+	    !session_user_ok("..") && !session_user_ok("a/b") &&
+	    !session_user_ok("a b") && !session_user_ok("a\tb") &&
+	    !session_user_ok("abcdefghijklmnopqrstuvwxyz0123456"),
+	    "session user: unfit names are refused");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.name = "vm 1";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "home directory") != NULL,
+	    "validate: a vm whose name cannot be a user is refused");
+	tests_passed++;
+	printf("PASS: session uid: the fold of the name\n");
 }
 
 /*
@@ -2325,6 +2375,7 @@ main(int argc, char *argv[])
 	test_validate_vm_paths();
 	test_vm_files_open();
 	test_bus_argv();
+	test_session_uid();
 	test_vm_files_as_user();
 	test_kill_nonexistent();
 	test_kill_exited_child();

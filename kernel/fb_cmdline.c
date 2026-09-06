@@ -17,33 +17,108 @@
 #include "kernel/fb_cmdline.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+/*
+ * A parameter, not a substring.  strstr alone would accept
+ * "notswm_fb=" and "init=/bin/shswm_fb=" — the token has to begin
+ * the line or follow a space to be the token we mean.  Returns the
+ * first byte after key, or NULL.
+ */
+static const char *
+cmdline_token(const char *line, const char *key)
+{
+	const char	*p;
+
+	for (p = line;; p++) {
+		p = strstr(p, key);
+		if (p == NULL)
+			return (NULL);
+		if (p == line || p[-1] == ' ')
+			return (p + strlen(key));
+	}
+}
+
+/*
+ * A decimal id at *pp: digits only (strtoul would take a sign and
+ * leading space), and within the folds' range — never zero, never
+ * the volume's own users, never (uid_t)-1.  On success *pp is the
+ * first byte after the digits.
+ */
+static int
+cmdline_id(const char **pp, uint32_t *id)
+{
+	const char	*p = *pp;
+	char		*end;
+	unsigned long	 v;
+
+	if (*p < '0' || *p > '9')
+		return (-1);
+	errno = 0;
+	v = strtoul(p, &end, 10);
+	if (errno != 0 || end == p || v < SESSION_UID_BASE ||
+	    v >= SESSION_UID_BASE + SESSION_UID_RANGE)
+		return (-1);
+	*id = (uint32_t)v;
+	*pp = end;
+	return (0);
+}
+
+int
+user_cmdline_parse(const char *line, char *name, size_t namelen,
+    uint32_t *uid, uint32_t *gid)
+{
+	const char	*p, *colon;
+	char		 tmp[SESSION_USER_MAX + 1];
+	uint32_t	 u, g;
+	size_t		 n;
+
+	if (line == NULL || name == NULL || namelen < sizeof(tmp))
+		return (-1);
+	p = cmdline_token(line, "swm_user=");
+	if (p == NULL)
+		return (-1);
+	colon = strchr(p, ':');
+	if (colon == NULL)
+		return (-1);
+	n = (size_t)(colon - p);
+	if (n == 0 || n > SESSION_USER_MAX)
+		return (-1);
+	memcpy(tmp, p, n);
+	tmp[n] = '\0';
+	if (!session_user_ok(tmp))
+		return (-1);
+	p = colon + 1;
+	if (cmdline_id(&p, &u) != 0 || *p != ':')
+		return (-1);
+	p++;
+	if (cmdline_id(&p, &g) != 0)
+		return (-1);
+	/* One token: anything but a separator after it is a malformed line. */
+	if (*p != '\0' && *p != ' ' && *p != '\n')
+		return (-1);
+
+	memcpy(name, tmp, n + 1);
+	*uid = u;
+	*gid = g;
+	return (0);
+}
+
 int
 fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size)
 {
-	const char	*buf = line, *p;
+	const char	*p;
 	char		*end;
 	unsigned long	 kib, addr;
 
 	if (line == NULL)
 		return (-1);
-
-	/*
-	 * A parameter, not a substring.  strstr alone would accept
-	 * "notswm_fb=" and "init=/bin/shswm_fb=" — the token has to
-	 * begin the line or follow a space to be the token we mean.
-	 */
-	for (p = buf;; p++) {
-		p = strstr(p, "swm_fb=");
-		if (p == NULL)
-			return (-1);
-		if (p == buf || p[-1] == ' ')
-			break;
-	}
-	p += strlen("swm_fb=");
+	p = cmdline_token(line, "swm_fb=");
+	if (p == NULL)
+		return (-1);
 
 	errno = 0;
 	kib = strtoul(p, &end, 10);

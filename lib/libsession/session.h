@@ -72,8 +72,8 @@
  */
 #define SESSION_VM_FILE_MAX	(512ULL << 20)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	14
-#define SESSION_ARGBUF_MAX	64
+#define SESSION_ARGV_MAX	16
+#define SESSION_ARGBUF_MAX	128
 /* The descriptors the exec'd program keeps: the bus and a VM's files. */
 #define SESSION_KEEP_MAX	4
 
@@ -103,6 +103,8 @@
 #define SESSION_EXIT_EXEC	127	/* execve(2) failed */
 
 const char	*session_exit_str(int code);
+/* swm-vmm's own ends, for a VM session's record; NULL if not one. */
+const char	*vmm_exit_str(int code);
 
 struct session_mount {
 	const char	*src;		/* host path (caller expands ~) */

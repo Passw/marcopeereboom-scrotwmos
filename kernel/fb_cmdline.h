@@ -17,6 +17,10 @@
 #ifndef KERNEL_FB_CMDLINE_H
 #define KERNEL_FB_CMDLINE_H
 
+#include "lib/libbus/bus_msg.h"
+#include "lib/libsession/session_uid.h"
+
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -30,7 +34,24 @@
  */
 int	fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size);
 
-/* The largest window we will believe in. */
-#define FB_MAX_KIB	(64UL * 1024UL)
+/*
+ * Parses swm_user=<name>:<uid>:<gid> — the identity the guest's
+ * userland runs as, said by the launcher that folded the session's
+ * name into it (session_uid).  The name must pass session_user_ok,
+ * the ids are plain decimal within the folds' range — so neither is
+ * zero (root is never what PID 1 runs), nor a user the volume's own
+ * passwd could know, nor the "no user" value (uid_t)-1.  Returns 0 and
+ * fills name (at least SESSION_USER_MAX + 1 bytes), uid and gid, or
+ * -1 and touches nothing.
+ */
+int	user_cmdline_parse(const char *line, char *name, size_t namelen,
+	    uint32_t *uid, uint32_t *gid);
+
+/*
+ * The largest window we will believe in: exactly the region the
+ * compositor draws into, so the VMM's announcement and this bound
+ * can never drift apart.
+ */
+#define FB_MAX_KIB	(BUS_SHM_REGION_SIZE / 1024)
 
 #endif /* KERNEL_FB_CMDLINE_H */

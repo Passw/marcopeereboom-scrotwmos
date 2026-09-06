@@ -17,6 +17,8 @@
 #define _GNU_SOURCE	/* unshare(2), sethostname(2), pipe2(2) */
 
 #include "lib/libsession/session.h"
+#include "vmm/vmm_exit.h"
+#include "lib/libsession/session_uid.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libdigest/sha256.h"
 
@@ -61,6 +63,22 @@ _Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 
 /* Buffer size for cgroup value strings (uint64_t max is 20 digits). */
 #define CGROUP_VALUE_MAX	32
+
+/*
+ * swm-vmm's exit codes, named for the host's record.  The numbers are
+ * the VMM's header's, not retyped here, so the two cannot drift.
+ */
+const char *
+vmm_exit_str(int code)
+{
+	switch (code) {
+	case VMM_EXIT_FAILURE:	return ("the VMM failed");
+	case VMM_EXIT_HOSTILE:	return ("the guest lied to a device: hostile");
+	case VMM_EXIT_CRASH:	return ("the guest crashed");
+	case VMM_EXIT_REBOOT:	return ("the guest asked to reboot");
+	default:		return (NULL);
+	}
+}
 
 const char *
 session_exit_str(int code)
@@ -970,6 +988,19 @@ vm_files_check(const struct session_config *cfg, char *errbuf, size_t errlen)
 			snprintf(errbuf, errlen, "an initramfs needs a kernel");
 		return (-1);
 	}
+	/*
+	 * A VM's name is also its guest's user and home directory
+	 * (session_uid): held to what a user name and one path
+	 * component can be, on both launch paths, like the paths.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && !session_user_ok(cfg->name)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "a vm session's name must fit "
+			    "a user and a home directory: 1-%d of "
+			    "[A-Za-z0-9._-], not starting with - or .",
+			    SESSION_USER_MAX);
+		return (-1);
+	}
 	if (vm_path_check("kernel", cfg->kernel_path, errbuf, errlen) != 0 ||
 	    vm_path_check("initrd", cfg->initrd_path, errbuf, errlen) != 0 ||
 	    vm_path_check("disk", cfg->disk_path, errbuf, errlen) != 0)
@@ -1337,9 +1368,18 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
 	if (vm_files_check(cfg, errbuf, errlen) != 0)
 		return (-1);
+	name = cfg->name != NULL ? cfg->name : "-";
+	/*
+	 * The identity the guest's userland will run as, recorded
+	 * beside the files: a fold of the name, so it is the same
+	 * number every boot, and the same number the host will run
+	 * the session at once per-session uids exist.
+	 */
+	if (cfg->kind == SESSION_KIND_VM)
+		warnx("session %s: user %s uid %u", name, name,
+		    (unsigned)session_uid(name));
 	if (cfg->kernel_path == NULL && cfg->disk_path == NULL)
 		return (0);
-	name = cfg->name != NULL ? cfg->name : "-";
 	if (as_session_begin(cfg, &as) != 0) {
 		snprintf(errbuf, errlen, "cannot open the vm's files as uid %u: %s",
 		    (unsigned)cfg->run_uid, strerror(errno));
@@ -1406,28 +1446,42 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 	return (n);
 }
 
-/* A descriptor's number, into buf: the pointer, or NULL if it will not fit. */
+/*
+ * One argument, formatted into buf after the ones before it; the
+ * pointer to it, or NULL when it does not fit.
+ */
 static char *
-argnum(int fd, char *buf, size_t len, size_t *off)
+__attribute__((__format__(__printf__, 4, 5)))
+argfmt(char *buf, size_t len, size_t *off, const char *fmt, ...)
 {
+	va_list	 ap;
 	char	*p;
 	int	 n;
 
 	if (*off >= len)
 		return (NULL);
 	p = buf + *off;
-	n = snprintf(p, len - *off, "%d", fd);
+	va_start(ap, fmt);
+	n = vsnprintf(p, len - *off, fmt, ap);
+	va_end(ap);
 	if (n < 0 || (size_t)n >= len - *off)
 		return (NULL);
 	*off += (size_t)n + 1;
 	return (p);
 }
 
+/* A descriptor's number, into buf. */
+static char *
+argnum(int fd, char *buf, size_t len, size_t *off)
+{
+	return (argfmt(buf, len, off, "%d", fd));
+}
+
 /*
- * At most fourteen: the program, the bus, a kernel and an initramfs
- * each with its digest, a disk, and the end.
+ * At most sixteen: the program, the bus, a kernel and an initramfs
+ * each with its digest, a disk, a VM's user, and the end.
  */
-_Static_assert(SESSION_ARGV_MAX >= 14, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 16, "the bus argv fits");
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -1459,6 +1513,17 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->disk_fd > 0) {
 		argv[ac++] = (char *)"-b";
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	/*
+	 * A VM's user: the session's name folded into its uid, gid
+	 * the same, which the VMM forwards to the guest verbatim.
+	 */
+	if (cfg->kind == SESSION_KIND_VM) {
+		argv[ac++] = (char *)"-u";
+		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
+		    cfg->name, (unsigned)session_uid(cfg->name),
+		    (unsigned)session_uid(cfg->name))) == NULL)
 			return (-1);
 	}
 	argv[ac] = NULL;

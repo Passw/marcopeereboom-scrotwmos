@@ -46,6 +46,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/driver.h"
+#include "lib/libsession/session_uid.h"
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -230,6 +231,8 @@ run_session(int kill9, int hold, const char *kpath, const char *ipath)
 	if (pid <= 0)
 		err(1, "create failed");
 	printf("WIRE SESSION pid %d bus fd %d\n", (int)pid, cfg.bus_fd);
+	/* The fold the launcher handed the VMM: what the guest must be. */
+	printf("WIRE UID %u\n", (unsigned)session_uid(cfg.name));
 	(void)fflush(stdout);
 
 	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);
