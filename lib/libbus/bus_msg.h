@@ -405,6 +405,18 @@ _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
 
 #define BUS_SHM_MAX_SIZE	(256ULL * 1024 * 1024)	/* 256 MiB per region */
 
+/*
+ * The one region size a session draws into — a daemon's memfd and a
+ * VM's pixel window alike, one composited output frame at offset 0.
+ * 4096x2160 at four bytes a pixel is 35,389,440, so sixty-four
+ * mebibytes covers the largest output we claim with room to spare.
+ * One number on both sides, so a guest's window is never smaller
+ * than the frame its compositor was built to ship.
+ */
+#define BUS_SHM_REGION_SIZE	(64ULL * 1024 * 1024)
+_Static_assert(BUS_SHM_REGION_SIZE <= BUS_SHM_MAX_SIZE,
+    "the region outgrows what SHM_CREATE may announce");
+
 /* --- Validation ---------------------------------------------------------- */
 
 /*
