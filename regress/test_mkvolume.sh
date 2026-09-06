@@ -28,8 +28,18 @@ if ! sudo -n true 2> /dev/null; then
 fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume.XXXXXX")
+# The pid of a backgrounded tool, so an interrupt does not leave a
+# root-owned mkvolume running with nobody left to wait for it.
+MKPID=""
+
 MNT=""
 cleanup() {
+	# A backgrounded mkvolume runs as root: the caller cannot signal
+	# it, so ask root to, and never leave one behind.
+	if [ -n "$MKPID" ]; then
+		sudo -n kill "$MKPID" 2> /dev/null || true
+		wait "$MKPID" 2> /dev/null || true
+	fi
 	if [ -n "$MNT" ]; then
 		sudo -n umount "$MNT" 2> /dev/null || true
 		rmdir "$MNT" 2> /dev/null || true
@@ -173,10 +183,23 @@ fi
 mkdir -p "$WORK/good/etc" "$WORK/evil/etc"
 printf 'NAME="Good"\nID=good\n' > "$WORK/good/etc/os-release"
 printf 'NAME="Evil"\nID=evil\n' > "$WORK/evil/etc/os-release"
+# The window to swap in has to exist to be aimed at.  An empty tree is
+# copied faster than anything can observe, so the tree is given enough
+# entries that the copy takes long enough to catch the tool inside it
+# — the honest way to widen a race, rather than interposing a tool of
+# our own in root's PATH, which is the thing this suite exists to
+# forbid.
+mkdir -p "$WORK/good/many"
+_n=0
+while [ $_n -lt 4000 ]; do
+	printf 'x' > "$WORK/good/many/f$_n"
+	_n=$((_n + 1))
+done
 ln -s "$WORK/good" "$WORK/rootfs-link"
 RVOL="$WORK/raced.img"
 sudo -n sh "$MK" "$WORK/rootfs-link" "$RVOL" 512M > "$WORK/mkrace.log" 2>&1 &
 _mkpid=$!
+MKPID=$_mkpid
 # Swap ONLY once the tool has said it is building — it prints that
 # after both descriptors are open — so the swap always lands after the
 # open, and the correct tool always copies good.  The swap is never
@@ -193,27 +216,28 @@ while [ $_i -lt 400 ]; do
 		_swapped=1
 		break
 	fi
-	# sudo juggles its real uid while it starts, and the user's kill -0
-	# on it reads EPERM as "dead" for that instant: recheck before
-	# giving up, or the swap is never placed and the case cannot pass.
-	if ! kill -0 "$_mkpid" 2>/dev/null; then
-		sleep 0.3
-		kill -0 "$_mkpid" 2>/dev/null || break
-	fi
 	sleep 0.05
 	_i=$((_i + 1))
 done
+# The swap must land while the tool is still working, or the case
+# proves nothing: a tool that had already finished copies the right
+# tree whether it copies by descriptor or by name.  The tool says
+# when it is done, so a finished tool makes this inconclusive — and
+# inconclusive fails here, it never passes.
+_raced=0
+grep -q '^mkvolume: .*) from ' "$WORK/mkrace.log" 2>/dev/null || _raced=1
 wait "$_mkpid"
 _rc=$?
+MKPID=
 RMNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
-if [ "$_swapped" -eq 1 ] && [ "$_rc" -eq 0 ] && \
+if [ "$_swapped" -eq 1 ] && [ "$_raced" -eq 1 ] && [ "$_rc" -eq 0 ] && \
     sudo -n mount -o ro,loop "$RVOL" "$RMNT" 2>/dev/null && \
     [ "$(sudo -n sh -c "sed -n s/^ID=//p '$RMNT/etc/os-release'")" = "good" ]; then
 	pass "a rootfs symlink swapped after open still copies the opened rootfs"
 else
-	echo "    rc=$_rc swapped=$_swapped id=$(sudo -n cat "$RMNT/etc/os-release" 2>/dev/null | tr -d '\n')"
+	echo "    rc=$_rc swapped=$_swapped raced=$_raced id=$(sudo -n cat "$RMNT/etc/os-release" 2>/dev/null | tr -d '\n')"
 	sed 's/^/    /' "$WORK/mkrace.log"
-	fail "the post-open rootfs swap changed what was copied"
+	fail "the swap changed what was copied, or the tool had already finished"
 fi
 sudo -n umount "$RMNT" 2>/dev/null; rmdir "$RMNT"
 
@@ -241,6 +265,7 @@ sudo -n rmdir "$WORK/rootdir"
 mkdir -p "$WORK/out" "$WORK/elsewhere"
 sudo -n sh "$MK" "$WORK/rootfs" "$WORK/out/v10.img" 512M > "$WORK/mk12.log" 2>&1 &
 _mkpid=$!
+MKPID=$_mkpid
 _swapped=0
 _i=0
 while [ $_i -lt 400 ]; do
@@ -249,24 +274,25 @@ while [ $_i -lt 400 ]; do
 		_swapped=1
 		break
 	fi
-	# sudo juggles its real uid while it starts, and the user's kill -0
-	# on it reads EPERM as "dead" for that instant: recheck before
-	# giving up, or the swap is never placed and the case cannot pass.
-	if ! kill -0 "$_mkpid" 2>/dev/null; then
-		sleep 0.3
-		kill -0 "$_mkpid" 2>/dev/null || break
-	fi
 	sleep 0.05
 	_i=$((_i + 1))
 done
+# The swap must land while the tool is still working, or the case
+# proves nothing: a tool that had already finished copies the right
+# tree whether it copies by descriptor or by name.  The tool says
+# when it is done, so a finished tool makes this inconclusive — and
+# inconclusive fails here, it never passes.
+_raced=0
+grep -q '^mkvolume: .*) from ' "$WORK/mk12.log" 2>/dev/null || _raced=1
 wait "$_mkpid"
 _rc=$?
-if [ "$_swapped" -eq 1 ] && [ "$_rc" -eq 0 ] && \
+MKPID=
+if [ "$_swapped" -eq 1 ] && [ "$_raced" -eq 1 ] && [ "$_rc" -eq 0 ] && \
     [ -f "$WORK/out.real/v10.img" ] && [ ! -e "$WORK/elsewhere/v10.img" ] && \
     [ -z "$(ls -A "$WORK/out.real" | grep -v '^v10.img$')" ]; then
 	pass "an output directory swapped after open still receives the volume, not the swap target"
 else
-	echo "    rc=$_rc swapped=$_swapped real=$(ls -A "$WORK/out.real" 2>/dev/null | tr '\n' ' ') elsewhere=$(ls -A "$WORK/elsewhere" 2>/dev/null | tr '\n' ' ')"
+	echo "    rc=$_rc swapped=$_swapped raced=$_raced real=$(ls -A "$WORK/out.real" 2>/dev/null | tr '\n' ' ') elsewhere=$(ls -A "$WORK/elsewhere" 2>/dev/null | tr '\n' ' ')"
 	sed 's/^/    /' "$WORK/mk12.log"
 	fail "the output-directory swap moved the volume, or left work behind"
 fi
