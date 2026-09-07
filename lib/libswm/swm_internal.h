@@ -717,6 +717,7 @@ int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *);
 
 /* layout.c */
 struct swm_region *get_region(struct swm_screen *, int);
+void	kill_refs_region(struct swm_region *);
 int	get_region_index(struct swm_region *);
 void	update_gravity(struct swm_win *);
 int	count_win(struct swm_workspace *, int);

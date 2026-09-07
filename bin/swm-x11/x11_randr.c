@@ -34,7 +34,6 @@
  * - get_screen_count()         number of X screens (xcb_setup_roots_length)
  * - get_screen()               xcb_screen_t for a given screen index
  * - find_screen()               swm_screen owning a given root window
- * - kill_refs_region()          clear dangling refs to a destroyed region
  * - get_randr_rotation_label()  RandR rotation -> human string (debug only)
  * - new_region()                create/reuse a region from geometry
  * - scan_randr()                enumerate CRTCs, create/reuse regions
@@ -185,22 +184,6 @@ find_screen(xcb_window_t id)
 }
 
 /* --- Region lifecycle -------------------------------------------------- */
-
-void
-kill_refs_region(struct swm_region *r)
-{
-	struct swm_workspace	*ws;
-
-	if (r == NULL)
-		return;
-
-	if (r->s->r_focus == r)
-		r->s->r_focus = NULL;
-
-	RB_FOREACH(ws, swm_workspace_tree, &r->s->workspaces)
-		if (ws->old_r == r)
-			ws->old_r = NULL;
-}
 
 static const char *
 get_randr_rotation_label(int rot)

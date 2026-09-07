@@ -6339,9 +6339,8 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 				continue;
 			if (r2->ws != NULL)
 				r2->ws->r = NULL;
-			if (s->r_focus == r2)
-				s->r_focus = NULL;
 			TAILQ_REMOVE(&s->rl, r2, entry);
+			kill_refs_region(r2);
 			free(r2);
 		}
 	}
@@ -6360,13 +6359,19 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	ws = r->ws;
 
 	/*
-	 * Move the focus off this region before migration, so there is
-	 * always a monitor to migrate to.  The monitor being unplugged
-	 * may be the focused one; the root region is not a candidate,
-	 * having no output behind it.  NULL when it was the last
-	 * monitor, which the migration below reads as nowhere to go.
+	 * Put the focus on a monitor that still exists, before
+	 * migration, so there is somewhere to migrate to.  The test is
+	 * "have we no focused region", not "was it this one": the
+	 * carved-region loop above clears the focus when it frees the
+	 * region holding it, and that can happen with other monitors
+	 * still connected.  A NULL focused region stops every action
+	 * and drops every window that maps afterwards, so leaving one
+	 * behind wedges a compositor that still has a screen.  NULL
+	 * only when this was the last monitor, which the migration
+	 * below reads as nowhere to go.  The root region is never a
+	 * candidate: it is not in the list, having no output.
 	 */
-	if (s->r_focus == r) {
+	if (s->r_focus == NULL || s->r_focus == r) {
 		s->r_focus = TAILQ_FIRST(&s->rl);
 		if (s->r_focus == r)
 			s->r_focus = TAILQ_NEXT(r, entry);
@@ -6419,6 +6424,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 
 	/* Remove region from the region list and free it. */
 	TAILQ_REMOVE(&s->rl, r, entry);
+	kill_refs_region(r);
 	free(wlo->region);
 	wlo->region = NULL;
 

@@ -585,7 +585,6 @@ void		 clear_stack(struct swm_screen *);
 int		 get_screen_count(void);
 xcb_screen_t	*get_screen(int);
 struct swm_screen *find_screen(xcb_window_t);
-void		 kill_refs_region(struct swm_region *);
 void		 new_region(struct swm_screen *, int16_t, int16_t, uint16_t,
 		     uint16_t, uint16_t);
 void		 scan_randr(struct swm_screen *);

@@ -115,6 +115,32 @@ get_region_index(struct swm_region *r)
 	return (rg_root(r) ? 0 : -1);
 }
 
+/*
+ * A region is about to be freed.  Two libswm fields can still be
+ * pointing at it: the screen's focused region, and the last region a
+ * workspace was laid out on, which swm_stack() below writes on every
+ * pass.  get_boundary() reads old_r for a workspace that is on no
+ * screen, which is exactly the state an unplugged monitor leaves
+ * behind, so a stale one is read, not merely held.  The whole
+ * workspace tree, because workspace -1 is in it and an index loop
+ * from 0 is not.
+ */
+void
+kill_refs_region(struct swm_region *r)
+{
+	struct swm_workspace	*ws;
+
+	if (r == NULL)
+		return;
+
+	if (r->s->r_focus == r)
+		r->s->r_focus = NULL;
+
+	RB_FOREACH(ws, swm_workspace_tree, &r->s->workspaces)
+		if (ws->old_r == r)
+			ws->old_r = NULL;
+}
+
 static struct swm_region *
 region_under(struct swm_screen *s, int x, int y)
 {
