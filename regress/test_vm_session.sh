@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Two fold checks, then leg 1 (driver none) 25, leg 2 (privsep) 29.
-PLAN=56
+# Two fold checks, then leg 1 (driver none) 31, leg 2 (privsep) 35.
+PLAN=68
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -45,6 +45,15 @@ SHOTS="$ROOT/regress/screenshots"
 # a window that drew nothing and one that drew the wrong thing must
 # not look alike from here.
 VM_FOOT_COLOUR=001122
+# A real toolkit application from the volume, on a workspace of its
+# own: a terminal proves the wire and the tile, but not that a guest
+# can run a program with a menu bar, a toolbar and widgets drawn by a
+# toolkit that speaks Wayland itself.  gvim is the light one the
+# rootfs carries; the case skips rather than fails without it.
+# name:workspace, one per application; the command and the key live in
+# the config below.  Each gets a workspace of its own so its tile is
+# the whole of one, and each is captured for review.
+VM_APPS="gvim:3 galculator:4 mousepad:5"
 # A second VM session whose name folds to vm1's uid (session_uid: the
 # same FNV-1a fold; found by trying names).  The compositor must
 # refuse it by name before it is launched, and say so.
@@ -197,10 +206,19 @@ session_kernel[vm1]	= $BLOBFILE
 session_disk[vm1]	= $DISK
 session_cpu_max[vm1]	= 150
 workspace_session[2]	= vm1
+workspace_session[3]	= vm1
+workspace_session[4]	= vm1
+workspace_session[5]	= vm1
 program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
 program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOUR'
 bind[gterm]		= MOD+Shift+f
+program[gvim]		= gvim -f --clean
+bind[gvim]		= MOD+Shift+g
+program[galculator]	= galculator
+bind[galculator]	= MOD+Shift+c
+program[mousepad]	= mousepad
+bind[mousepad]		= MOD+Shift+m
 EOF
 
 # The guest's compositor answers the bus, and what it puts on screen
@@ -422,6 +440,79 @@ vm_pixels() {
 
 unset LD_PRELOAD
 
+# A real application from the volume, on a workspace of its own:
+# spawned by the host's key, drawn by the guest's compositor, tiled
+# and composited by the host.  A terminal is one surface of flat
+# color; this is a toolkit drawing its own chrome, and the check is
+# that the tile is not blank — a guest that maps a window and paints
+# nothing passes every assert above and fails here.  $1 names the leg.
+vm_app() {
+	_leg="$1"
+	_missing=0
+	for _spec in $VM_APPS; do
+		_bin=$(echo "$_spec" | cut -d: -f1)
+		[ -x "$ROOTFS/usr/bin/$_bin" ] || _missing=1
+	done
+	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ] ||
+	    [ "$_missing" -eq 1 ]; then
+		skip_note "grim/wtype/ppm_region or an application missing; the toolkit applications not asserted ($_leg)" 6
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	for _spec in $VM_APPS; do
+		_bin=$(echo "$_spec" | cut -d: -f1)
+		_ws=$(echo "$_spec" | cut -d: -f2)
+		case "$_bin" in
+		gvim)		_key=g ;;
+		galculator)	_key=c ;;
+		mousepad)	_key=m ;;
+		*)		_key=g ;;
+		esac
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$WTYPE" -M logo -k "$_ws" -m logo 2>>"$LOG" || true
+		wait_log "workspace $_ws shown" "$LOG" 100 || true
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$WTYPE" -M logo -M shift -k "$_key" -m shift -m logo \
+		    2>>"$LOG" || true
+		if wait_log "spawn: .*$_bin" "$SERIAL" 300 &&
+		    wait_log "session vm1: surface .* on ws $_ws\$" "$LOG" 600; then
+			pass "$_bin runs from the volume and reaches the host on ws $_ws ($_leg)"
+		else
+			grep -iE "spawn|surface" "$SERIAL" "$LOG" | tail -4 |
+			    sed 's/^/    /'
+			fail "$_bin never reached the host ($_leg)"
+			continue
+		fi
+		# Drawn, not merely mapped: a guest that maps a window and
+		# paints nothing passes every assert above and fails here.
+		_drawn=0
+		_i=0
+		while [ $_i -lt 30 ]; do
+			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+			    "$GRIM" -t ppm "$WORKDIR/app.ppm" 2>>"$LOG" || true
+			if "$PPM_REGION" "$WORKDIR/app.ppm" \
+			    $((VM_BORDER + 8)) $((VM_BORDER + 8)) \
+			    $((VM_OUT_W - VM_BORDER - 8)) \
+			    $((VM_OUT_H - VM_BORDER - 8)) \
+			    40 100 > "$WORKDIR/app.txt" 2>&1; then
+				_drawn=1
+				break
+			fi
+			_i=$((_i + 1))
+			sleep 1
+		done
+		mkdir -p "$SHOTS"
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$GRIM" -t png "$SHOTS/vm_${_bin}_$_leg.png" 2>>"$LOG" || true
+		if [ "$_drawn" -eq 1 ]; then
+			pass "$_bin drew its window in the guest, on the host's screen ($_leg)"
+		else
+			sed 's/^/    /' "$WORKDIR/app.txt" 2>/dev/null
+			fail "$_bin mapped but painted nothing ($_leg)"
+		fi
+	done
+}
+
 # ── A colliding config is refused before anything launches ──────────
 # Two VM sessions whose names fold to one uid (session_uid) are one
 # identity in two guests: a config error, and fatal, caught before a
@@ -578,6 +669,7 @@ else
 fi
 
 vm_pixels none
+vm_app none
 
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 if [ -z "$VM_PID" ]; then
@@ -778,6 +870,7 @@ else
 	fi
 
 	vm_pixels privsep
+	vm_app privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	# kind=vm crossed the wire, structurally: the session pid IS
