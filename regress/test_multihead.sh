@@ -308,8 +308,8 @@ else
 	fail "the focused window did not cross to $AWAY_OUT"
 fi
 
-# The discriminator.  A window moved leaves its neighbour where it
-# was, and the neighbour spreads to fill the monitor.  A workspace
+# The discriminator.  A window moved leaves its neighbor where it
+# was, and the neighbor spreads to fill the monitor.  A workspace
 # swapped takes both windows with it and leaves bare glass.
 if _await "$HOME_OUT" "$A_COLOR" "$ALONE_PCT" &&
     _await_gone "$HOME_OUT" "$B_COLOR"; then

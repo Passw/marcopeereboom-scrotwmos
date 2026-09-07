@@ -375,6 +375,12 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 		$(B)/x11_test_client \
 		$(B)/ppm_region
 	@echo ""
+	@echo "=== Running swm-x11 two-region tests ==="
+	@sh test_x11_regions.sh \
+		$(BUILDDIR)/bin/swm-x11/swm-x11 \
+		$(B)/x11_test_client \
+		$(B)/ppm_region
+	@echo ""
 
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless

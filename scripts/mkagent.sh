@@ -34,7 +34,7 @@
 #
 # One stack: the first pin or option that changed since the last build
 # empties the prefix and rebuilds all of them, in the order the pin
-# file lists them, so nothing links against a neighbour built from an
+# file lists them, so nothing links against a neighbor built from an
 # older pin.  The stamp holds the pin line, the options, the common
 # meson arguments and this script's own digest.
 #

@@ -641,7 +641,7 @@ test_io(void)
 	st = submit(VIRTIO_BLK_T_OUT, 10, 1, 2 * VBLK_SECTOR, 0, &len);
 	CHECK(st == VIRTIO_BLK_S_OK && len == 1 && file_is(10, 0x5c) &&
 	    file_is(11, 0x5c) && file_is(9, 9) && file_is(12, 12),
-	    "OUT: two sectors land in the file, neighbours untouched");
+	    "OUT: two sectors land in the file, neighbors untouched");
 
 	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
 	CHECK(st == VIRTIO_BLK_S_OK && len == 1 && syncs == 2,
