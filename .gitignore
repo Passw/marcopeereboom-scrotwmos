@@ -2,3 +2,6 @@ build/
 *.swp
 bin/swm-web/www/vendor/
 regress/screenshots/
+core
+core.*
+*.core
