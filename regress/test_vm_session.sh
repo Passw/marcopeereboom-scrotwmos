@@ -20,7 +20,7 @@
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
-PLAN=93
+PLAN=99
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -182,7 +182,13 @@ mkdir -p "$ROOT/build/regress"
 rm -rf "$ROOT"/build/regress/swm-vm.*
 VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vm.XXXXXX")
 DISK="$VOLDIR/disk.img"
+DISK2="$VOLDIR/disk2.img"
 SUDO_RAN=1
+sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK2" 4G \
+    > "$WORKDIR/mkvolume2.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/mkvolume2.log"
+	skip "the volume tool failed for the second VM"
+}
 sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
     > "$WORKDIR/mkvolume.log" 2>&1 || {
 	sed 's/^/    /' "$WORKDIR/mkvolume.log"
@@ -206,6 +212,12 @@ session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
 session_disk[vm1]	= $DISK
 session_cpu_max[vm1]	= 150
+session_isolation[vm2]	= vm
+session_daemon[vm2]	= $VMM
+session_kernel[vm2]	= $BLOBFILE
+session_disk[vm2]	= $DISK2
+session_cpu_max[vm2]	= 150
+workspace_session[6]	= vm2
 workspace_session[2]	= vm1
 workspace_session[3]	= vm1
 workspace_session[4]	= vm1
@@ -225,6 +237,7 @@ bind[mousepad]		= MOD+Shift+m
 bind[swap_main]		= MOD+Return
 bind[mvws_1]		= MOD+Shift+1
 bind[mvws_3]		= MOD+Shift+3
+bind[ws_6]		= MOD+6
 EOF
 
 # The guest's compositor answers the bus, and what it puts on screen
@@ -662,6 +675,83 @@ vm_menu() {
 	fi
 }
 
+#
+# Two VMs, two workspaces.
+#
+# Nothing in the launch path is VM-specific — every session goes
+# through session_bus_launch and the disk, the kernel and the uid are
+# all per-session config — so this asks whether that is true rather
+# than assuming it.  Two guests, each with its own volume, its own
+# fold of its own name, and a workspace of its own: what the key
+# reaches is decided by which workspace is showing, and one guest
+# must not hear the other's.
+#
+vm_two() {
+	if [ -z "$WTYPE" ]; then
+		skip_note "wtype missing; the second VM not asserted ($1)" 3
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+
+	# Both booted, and each is its own user: the fold is of the name,
+	# so two names give two numbers and neither guest is the other.
+	_u1=$(sed -n 's/^swm-wl: session vm1: user vm1 uid \([0-9]*\)$/\1/p' \
+	    "$LOG" | head -1)
+	_u2=$(sed -n 's/^swm-wl: session vm2: user vm2 uid \([0-9]*\)$/\1/p' \
+	    "$LOG" | head -1)
+	if [ -n "$_u1" ] && [ -n "$_u2" ] && [ "$_u1" != "$_u2" ] &&
+	    grep -q "^guest-std compositor vm1 uid $_u1 gid $_u1 nnp 1 bnd 0" \
+	    "$SERIAL" &&
+	    grep -q "^guest-std compositor vm2 uid $_u2 gid $_u2 nnp 1 bnd 0" \
+	    "$SERIAL"; then
+		pass "two guests boot, each as its own user ($1)"
+	else
+		echo "    vm1 uid=$_u1 vm2 uid=$_u2"
+		grep "guest-std compositor" "$SERIAL" | tail -3 | sed 's/^/    /'
+		fail "the two guests did not both boot as themselves ($1)"
+	fi
+
+	# A spawn goes to the guest whose workspace is showing, and to
+	# that one only.  Each guest's compositor logs every spawn it is
+	# handed, and both log to the same serial, so a spawn the other
+	# guest heard would be in it.
+	# One line per spawn, not three: the compositor says it was
+	# handed the command, says the pid it forked, and the child's
+	# own exec line comes back up the log pipe with the command in
+	# its prefix.  Only the middle one is once per spawn.
+	_n1=$(nlog "spawn: child pid [0-9]*: .*wmenu-run" "$SERIAL")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
+	if ! wait_log "workspace 6 shown" "$LOG" 100; then
+		fail "the compositor never showed the second VM's workspace ($1)"
+		fail "a spawn reaches one guest and not the other ($1)"
+		return
+	fi
+	pass "the compositor shows the second VM's workspace ($1)"
+
+	_o2=$(nlog "session vm2: surface .* created (overlay" "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
+	_i=0
+	_got=0
+	while [ $_i -lt 300 ]; do
+		[ "$(nlog "session vm2: surface .* created (overlay" \
+		    "$LOG")" -gt "$_o2" ] && _got=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	# One more launcher on the serial, not two: the guest that was
+	# not showing was not asked.
+	_n2=$(nlog "spawn: child pid [0-9]*: .*wmenu-run" "$SERIAL")
+	if [ "$_got" -eq 1 ] && [ "$_n2" -eq $((_n1 + 1)) ]; then
+		pass "a spawn reaches the guest whose workspace is showing, and no other ($1)"
+	else
+		echo "    overlay from vm2: $_got; launchers on the serial: $_n1 -> $_n2"
+		grep "session vm2: surface" "$LOG" | tail -3 | sed 's/^/    /'
+		fail "the spawn missed the second guest, or both guests heard it ($1)"
+	fi
+}
+
 vm_tiles() {
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ] ||
 	    [ "$vm_apps_missing" -eq 1 ]; then
@@ -944,6 +1034,7 @@ vm_pixels none
 vm_app none
 vm_tiles none
 vm_menu none
+vm_two none
 
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 if [ -z "$VM_PID" ]; then
@@ -1179,6 +1270,7 @@ else
 	vm_app privsep
 	vm_tiles privsep
 	vm_menu privsep
+	vm_two privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	# kind=vm crossed the wire, structurally: the session pid IS
