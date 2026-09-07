@@ -2373,6 +2373,15 @@ action_mvws(int idx)
 		if (win_related(tw, w))
 			move_win_to_ws(s, tw, ws);
 
+	/*
+	 * Say it, for the same reason a workspace switch says it: a move
+	 * between workspaces has no other observable, and anything
+	 * driving one from outside would otherwise have to sleep and
+	 * guess whether the window arrived.
+	 */
+	warnx("window moved from workspace %d to workspace %d",
+	    ows->idx + 1, ws->idx + 1);
+
 	/* Re-focus and retile. */
 	if (nfw != NULL && nfw != w && nfw->ws == ows)
 		focus_view(WL_WIN(nfw));

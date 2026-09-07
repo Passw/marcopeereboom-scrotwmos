@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=49
+PLAN=55
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 
@@ -173,6 +173,9 @@ program[mpad]		= mousepad
 bind[mpad]		= MOD+Shift+n
 bind[ws_3]		= MOD+3
 bind[ws_4]		= MOD+4
+bind[swap_main]		= MOD+Return
+bind[mvws_4]		= MOD+Shift+4
+bind[mvws_6]		= MOD+Shift+6
 bind[ws_5]		= MOD+5
 session_isolation[vault]	= container
 session_rootfs[vault]	= $ROOTFS
@@ -488,6 +491,84 @@ for _spec in galculator:3:k mousepad:4:n; do
 		fail "$_bin renders (it never reached the host)"
 	fi
 done
+
+# ── Test 5d: the host moves the container's tiles ───────────────────
+#
+# A container's window is the host's to lay out, and where it may go
+# is the host's rule, not the container's.  Workspaces 3 and 4 are
+# both the default session's, so a window moves freely between them;
+# workspace 6 belongs to another session, and the same key must be
+# refused there.
+
+echo ""
+echo "--- test 5d: tiles move between workspaces, and only where allowed ---"
+
+if [ ! -x "$ROOTFS/usr/bin/galculator" ] || [ ! -x "$ROOTFS/usr/bin/mousepad" ]; then
+	skip_note "galculator or mousepad not in rootfs" 6
+else
+	key 3 alt
+	wait_marker "workspace 3 shown" "the compositor shows ws 3 to move from" 100 || true
+	key 4 alt shift
+	wait_marker "window moved from workspace 3 to workspace 4" \
+	    "a window moves between two workspaces of one session" 200 || true
+
+	# It left: the workspace it came from is bare.
+	key 3 alt
+	sleep 2
+	# Bare is the absence of rendered content: ppm_region answers 0
+	# when the non-black share is inside the band and 1 when it is
+	# outside, and a minimum of zero is not a band it accepts, so
+	# ask for 1..100 and take the 1.
+	capture_ppm
+	"$PPM_REGION" "$WORKDIR/shot.ppm" 100 100 2400 1500 1 100 \
+	    > "$WORKDIR/shot.txt" 2>&1
+	if [ $? -eq 1 ]; then
+		pass "the window left the workspace it was moved from"
+	else
+		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+		fail "the window is still on the workspace it left"
+	fi
+
+	# It arrived and the two share the workspace, one tile each half.
+	key 4 alt
+	sleep 2
+	capture_ppm
+	cp "$WORKDIR/shot.ppm" "$WORKDIR/before.ppm" 2>/dev/null || true
+	if "$PPM_REGION" "$WORKDIR/shot.ppm" 100 100 1200 1500 40 100 \
+	    > "$WORKDIR/shot.txt" 2>&1 &&
+	    "$PPM_REGION" "$WORKDIR/shot.ppm" 1400 100 2400 1500 40 100 \
+	    >> "$WORKDIR/shot.txt" 2>&1; then
+		pass "the window arrived, tiled beside the one already there"
+	else
+		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+		fail "the window did not arrive where it was sent"
+	fi
+	capture_png ct_06_tiled
+
+	# Swapping the master reorders them: the screen is not what it
+	# was.  Which half is which is the tiling's business; that it
+	# changed at all is what the key promises.
+	key Return alt
+	sleep 2
+	capture_ppm
+	if ! cmp -s "$WORKDIR/before.ppm" "$WORKDIR/shot.ppm"; then
+		pass "swapping the master reorders the tiles"
+	else
+		fail "the master swap changed nothing on screen"
+	fi
+	capture_png ct_07_swapped
+
+	# And the move it may not make: workspace 6 is another session's.
+	key 6 alt shift
+	sleep 2
+	if grep -q 'mvws: cannot move across sessions' "$LOG" &&
+	    ! grep -q 'window moved from workspace 4 to workspace 6' "$LOG"; then
+		pass "a window may not be moved to another session's workspace"
+	else
+		grep -i 'mvws\|moved from' "$LOG" | tail -3 | sed 's/^/    /'
+		fail "a window escaped to another session's workspace"
+	fi
+fi
 
 # ── Test 5b: wl_testapp inside the container ────────────────────────
 #

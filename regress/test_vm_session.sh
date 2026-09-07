@@ -19,8 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Two fold checks, then leg 1 (driver none) 31, leg 2 (privsep) 35.
-PLAN=68
+# Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
+PLAN=78
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -219,6 +219,9 @@ program[galculator]	= galculator
 bind[galculator]	= MOD+Shift+c
 program[mousepad]	= mousepad
 bind[mousepad]		= MOD+Shift+m
+bind[swap_main]		= MOD+Return
+bind[mvws_1]		= MOD+Shift+1
+bind[mvws_3]		= MOD+Shift+3
 EOF
 
 # The guest's compositor answers the bus, and what it puts on screen
@@ -513,6 +516,127 @@ vm_app() {
 	done
 }
 
+# Tiles the host moves: a guest's window is the host's to lay out, and
+# the host's rules about where it may go are the host's alone — the
+# guest is never asked.  foot joins gvim on one workspace so there are
+# two tiles to reorder, the master swaps, and then the window is sent
+# where it may go and refused where it may not.  $1 names the leg.
+vm_tiles() {
+	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ] ||
+	    [ ! -x "$ROOTFS/usr/bin/gvim" ]; then
+		skip_note "grim/wtype/ppm_region or gvim missing; the tile moves not asserted ($1)" 5
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	_k() {
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$WTYPE" "$@" 2>>"$LOG" || true
+	}
+	_half() {
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$GRIM" -t ppm "$WORKDIR/tile.ppm" 2>>"$LOG" || true
+		"$PPM_REGION" -c "$2" "$WORKDIR/tile.ppm" "$3" 40 "$4" \
+		    $((VM_OUT_H - 40)) "$5" 100 > "$WORKDIR/tile.txt" 2>&1
+	}
+
+	# foot is on the VM's first workspace; send it to gvim's.  Both
+	# belong to the same session, so this one is allowed.
+	_k -M logo -k 2 -m logo
+	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	_k -M logo -M shift -k 3 -m shift -m logo
+	if wait_log 'window moved from workspace 2 to workspace 3' "$LOG" 100; then
+		pass "a window moves between two workspaces of the same session ($1)"
+	else
+		grep -i 'mvws\|moved from' "$LOG" | tail -3 | sed 's/^/    /'
+		fail "the window did not move between the session's workspaces ($1)"
+		return
+	fi
+
+	# It left: the workspace it came from has none of its color.
+	# ppm_region answers 0 when the share is inside the band and 1
+	# when it is outside, so absence is the 1 — and 2, which is a
+	# capture that failed, is neither and must not read as absence.
+	_k -M logo -k 2 -m logo
+	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	_left=0
+	_i=0
+	while [ $_i -lt 20 ]; do
+		_half left "$VM_FOOT_COLOUR" 0 "$VM_OUT_W" 1
+		if [ $? -eq 1 ]; then
+			_left=1
+			break
+		fi
+		sleep 0.5
+		_i=$((_i + 1))
+	done
+	if [ "$_left" -eq 1 ]; then
+		pass "the window left the workspace it was moved from ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/tile.txt" 2>/dev/null
+		fail "the window is still on the workspace it left ($1)"
+	fi
+
+	# It arrived, beside gvim, and the two are tiled side by side:
+	# one half carries foot's color and the other does not.
+	_k -M logo -k 3 -m logo
+	wait_log 'workspace 3 shown' "$LOG" 100 || true
+	_arrived=0
+	_i=0
+	while [ $_i -lt 20 ]; do
+		if _half right "$VM_FOOT_COLOUR" $((VM_OUT_W / 2)) \
+		    "$VM_OUT_W" 60; then
+			_arrived=1
+			break
+		fi
+		sleep 0.5
+		_i=$((_i + 1))
+	done
+	mkdir -p "$SHOTS"
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$GRIM" -t png "$SHOTS/vm_tiled_$1.png" 2>>"$LOG" || true
+	if [ "$_arrived" -eq 1 ]; then
+		pass "the window arrived, tiled beside the one already there ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/tile.txt" 2>/dev/null
+		fail "the window did not arrive where it was sent ($1)"
+	fi
+
+	# Swap the master: the two tiles change places, so the half that
+	# carried foot's color is the other one.
+	_k -M logo -k Return -m logo
+	_swapped=0
+	_i=0
+	while [ $_i -lt 20 ]; do
+		if _half left "$VM_FOOT_COLOUR" 0 $((VM_OUT_W / 2)) 60; then
+			_swapped=1
+			break
+		fi
+		sleep 0.5
+		_i=$((_i + 1))
+	done
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$GRIM" -t png "$SHOTS/vm_swapped_$1.png" 2>>"$LOG" || true
+	if [ "$_swapped" -eq 1 ]; then
+		pass "swapping the master moves the tile to the other half ($1)"
+	else
+		sed 's/^/    /' "$WORKDIR/tile.txt" 2>/dev/null
+		fail "the master swap did not move the tile ($1)"
+	fi
+
+	# And the one it may not make: workspace 1 is the host's, not the
+	# VM's, so the guest's window may not go there.  The host refuses
+	# it by name and the window stays where it was.
+	_k -M logo -M shift -k 1 -m shift -m logo
+	sleep 1
+	if grep -q "mvws: cannot move across sessions (vm1 -> default)" "$LOG" &&
+	    ! grep -q 'window moved from workspace 3 to workspace 1' "$LOG"; then
+		pass "a guest's window may not be moved to the host's workspace ($1)"
+	else
+		grep -i 'mvws\|moved from' "$LOG" | tail -3 | sed 's/^/    /'
+		fail "a guest's window escaped to a workspace of another session ($1)"
+	fi
+}
+
 # ── A colliding config is refused before anything launches ──────────
 # Two VM sessions whose names fold to one uid (session_uid) are one
 # identity in two guests: a config error, and fatal, caught before a
@@ -670,6 +794,7 @@ fi
 
 vm_pixels none
 vm_app none
+vm_tiles none
 
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 if [ -z "$VM_PID" ]; then
@@ -871,6 +996,7 @@ else
 
 	vm_pixels privsep
 	vm_app privsep
+	vm_tiles privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	# kind=vm crossed the wire, structurally: the session pid IS
