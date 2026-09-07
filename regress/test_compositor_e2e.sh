@@ -24,7 +24,7 @@ SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 
-PLAN=39
+PLAN=40
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -556,6 +556,48 @@ fi
 # ── Test 10: surface cleanup on client exit ──────────────────────────
 
 echo ""
+echo "--- test 9b: an overlay is focused but is on no workspace ---"
+
+# A session's overlay is a dock: it takes the keyboard focus so that
+# keystrokes route to it over the bus, and it belongs to no workspace,
+# because a dock is on none.  Every action that moves a window then
+# reads a workspace that is not there.  The guest or container chooses
+# when to open one, so this is a client deciding when the compositor
+# dies — and with it every other session on the machine.
+env -u DISPLAY WAYLAND_DISPLAY="$SWD_SOCKET" XDG_RUNTIME_DIR="$WORKDIR" \
+    "$TEST_CLIENT" -l -d 8000 > "$WORKDIR/overlay.log" 2>&1 &
+OVL=$!
+_i=0
+_made=0
+while [ $_i -lt 50 ]; do
+	grep -q 'surface .* created (overlay' "$WORKDIR/wm.log" 2> /dev/null &&
+	    _made=1 && break
+	sleep 0.2
+	_i=$((_i + 1))
+done
+if [ "$_made" -eq 1 ]; then
+	# Every action that reads the focused window's place:
+	# mvws_2, swap_main, swap_next, float_toggle, iconify, raise.
+	key 2 alt shift
+	key Return alt
+	key j alt shift
+	key t alt
+	key w alt
+	key r alt
+	sleep 1
+	if kill -0 "$WM_PID" 2> /dev/null; then
+		pass "the window actions leave an overlay alone"
+	else
+		tail -5 "$WORKDIR/wm.log" | sed 's/^/    /'
+		fail "the compositor died acting on an overlay"
+	fi
+else
+	tail -3 "$WORKDIR/overlay.log" 2> /dev/null | sed 's/^/    /'
+	fail "the overlay surface was never created"
+fi
+kill "$OVL" 2> /dev/null || true
+wait "$OVL" 2> /dev/null || true
+
 echo "--- test 10: surface cleanup on client exit ---"
 
 # Earlier windows may already have logged destroys — count, then

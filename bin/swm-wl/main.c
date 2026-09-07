@@ -1080,13 +1080,20 @@ focus_view(struct wl_win *ww)
 	/*
 	 * Track the focused region (spectrwm: set_region) so
 	 * ws_focused()/bar_focus_state() follow focus across regions.
-	 * All wayland regions are real — no root-region guard needed.
+	 * Two things here are not monitors and must never become the
+	 * focused region: a dock, which has no workspace at all, and
+	 * the screen's root region, which has one but no output —
+	 * swm-x11's set_region refuses the second for the same reason.
+	 * A root region in s->r_focus is not in s->rl either, so the
+	 * region-cycling actions would walk a list link that was never
+	 * linked.
 	 */
-	if (ww->w.ws->r != NULL)
+	if (ww->w.ws != NULL && ww->w.ws->r != NULL && !rg_root(ww->w.ws->r))
 		s->r_focus = ww->w.ws->r;
 
 	/* Raise the focused window's whole group, layers respected. */
-	restack_ws(s, ww->w.ws->r);
+	if (ww->w.ws != NULL)
+		restack_ws(s, ww->w.ws->r);
 
 	if (wl_win_is_bus(ww)) {
 		/* Bus surface: send ENTER, clear local keyboard focus. */
@@ -1697,6 +1704,28 @@ action_focus_main(void)
 	do_stack();
 }
 
+/*
+ * The focused window an action may act on, or NULL.
+ *
+ * A session's overlay is a dock: handle_surface_create puts it in the
+ * managed list and in s->focus so keystrokes route to it over the bus,
+ * and deliberately gives it no workspace, because a dock is on none.
+ * So s->focus alone does not mean "a window I can move, stack or
+ * re-parent" — reading its workspace is reading NULL, and the guest
+ * that opened the overlay chooses when.  An action that touches a
+ * window's place asks here; key routing goes on using s->focus, which
+ * is what it is for.
+ */
+static struct swm_win *
+focused_win(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->focus == NULL || s->focus->ws == NULL)
+		return (NULL);
+	return (s->focus);
+}
+
 static void
 action_swap_main(void)
 {
@@ -1704,7 +1733,8 @@ action_swap_main(void)
 	struct swm_workspace	*ws;
 	struct swm_win		*sw, *w, *pw;
 
-	if (s->focus == NULL || s->r_focus == NULL || s->r_focus->ws == NULL)
+	if (focused_win() == NULL || s->r_focus == NULL ||
+	    s->r_focus->ws == NULL)
 		return;
 
 	/* A free window has no place in the stack to swap into. */
@@ -1756,7 +1786,7 @@ action_swap_next(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*sw, *w;
 
-	if (s->focus == NULL || s->focus->ws == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	if (FULLSCREEN(s->focus))
@@ -1787,7 +1817,7 @@ action_swap_prev(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*sw, *w;
 
-	if (s->focus == NULL || s->focus->ws == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	if (FULLSCREEN(s->focus))
@@ -2102,7 +2132,7 @@ action_move_step(int dx, int dy)
 	struct wl_win		*ww;
 	int			step;
 
-	if (s->focus == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	w = s->focus;
@@ -2136,7 +2166,7 @@ action_resize_step(int dw, int dh)
 	struct wl_win		*ww;
 	int			nw, nh, step;
 
-	if (s->focus == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	w = s->focus;
@@ -2350,7 +2380,7 @@ action_mvws(int idx)
 	struct swm_workspace	*ws, *ows;
 	struct swm_win		*w, *nfw, *tw, *tmp;
 
-	if (s->focus == NULL || s->r_focus == NULL)
+	if (focused_win() == NULL || s->r_focus == NULL)
 		return;
 
 	ws = get_workspace(s, idx);
@@ -2570,7 +2600,7 @@ action_float_toggle(void)
 	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	w = s->focus;
@@ -2821,7 +2851,7 @@ action_iconify(void)
 	struct swm_win		*w, *next;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	w = s->focus;
@@ -2987,7 +3017,8 @@ action_raise(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->focus == NULL || s->r_focus == NULL || s->r_focus->ws == NULL)
+	if (focused_win() == NULL || s->r_focus == NULL ||
+	    s->r_focus->ws == NULL)
 		return;
 
 	w = s->focus;
@@ -3008,7 +3039,7 @@ action_below_toggle(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->focus == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	w = s->focus;
@@ -3060,7 +3091,7 @@ action_focus_urgent(void)
 		return;
 
 	cws = s->r_focus->ws;
-	ws = s->focus ? s->focus->ws : cws;
+	ws = (focused_win() != NULL) ? s->focus->ws : cws;
 	d = cws ? cws->idx : ws->idx;
 
 	/*
@@ -3126,7 +3157,7 @@ action_focus_free(void)
 		/* On a tiled window; jump to the root workspace's. */
 		w = get_focus_magic(get_ws_focus(s->r->ws));
 		if (w == NULL)
-			w = s->focus;
+			w = focused_win();
 	}
 
 	if (w == NULL || w == s->focus)
@@ -3144,7 +3175,7 @@ action_free_toggle(void)
 	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL)
+	if (focused_win() == NULL)
 		return;
 
 	w = s->focus;
