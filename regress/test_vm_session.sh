@@ -497,12 +497,15 @@ vm_app() {
 		# there to begin with.
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$GRIM" -t ppm "$WORKDIR/app.ppm" 2>> "$LOG" || true
+		# Blank is ppm_region answering "outside the band", which
+		# is exit 1: a minimum of zero is not a band it accepts,
+		# and exit 2 is an error, which must not read as blank.
 		"$PPM_REGION" "$WORKDIR/app.ppm" \
 		    $((VM_BORDER + 8)) $((VM_BORDER + 8)) \
 		    $((VM_OUT_W - VM_BORDER - 8)) \
 		    $((VM_OUT_H - VM_BORDER - 8)) \
-		    0 5 > /dev/null 2>&1
-		_blank=$?
+		    5 100 > /dev/null 2>&1
+		[ $? -eq 1 ] && _blank=0 || _blank=1
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$WTYPE" -M logo -M shift -k "$_key" -m shift -m logo \
 		    2>>"$LOG" || true
