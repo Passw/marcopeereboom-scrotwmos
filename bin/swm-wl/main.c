@@ -185,6 +185,7 @@ static bool		 resize_centered;	/* resize from center */
 
 /* Listeners for server-level events. */
 static struct wl_listener new_output_listener;
+static struct wl_listener output_layout_change_listener;
 
 /*
  * Set once the teardown in main() begins.  The scene graph is
@@ -193,7 +194,6 @@ static struct wl_listener new_output_listener;
  * or asks the scene what is under the pointer would be walking a tree
  * that is already gone.
  */
-static int shutting_down;
 static struct wl_listener new_input_listener;
 static struct wl_listener new_virtual_keyboard_listener;
 static struct wl_listener new_toplevel_listener;
@@ -6297,6 +6297,100 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	wlr_scene_output_send_frame_done(scene_output, &now);
 }
 
+
+
+/*
+ * Every region's geometry, worked out from the layout as it is now.
+ *
+ * wlroots repacks auto-laid-out outputs whenever one is added,
+ * removed or changes mode, and says so on output_layout's change
+ * signal — after the repack, which is the part that matters.  A
+ * destroy handler runs before it: wlr_output_finish emits the
+ * output's destroy signal first and only then finishes its addons,
+ * and the layout is hooked on as an addon, so an unplug seen from
+ * there still has the dying output in the layout and every box is
+ * one screen stale.  This runs on the change signal instead, and it
+ * is the only place that computes a region's geometry after the
+ * first, so a manual split is worked out from its spec rather than
+ * flattened to the full output box.
+ */
+static void
+regions_reflow(void)
+{
+	struct swm_screen		*s = &wscr.base;
+	struct swm_region		*r;
+	struct wl_region		*wr;
+	const struct region_spec	*specs;
+	struct wlr_box			 box;
+	int				 w, h, nspecs;
+
+	TAILQ_FOREACH(r, &s->rl, entry) {
+		wr = WL_REGION(r);
+		if (wr->output == NULL)
+			continue;
+		wlr_output_effective_resolution(wr->output, &w, &h);
+		wlr_output_layout_get_box(output_layout, wr->output, &box);
+		X(r) = box.x;
+		Y(r) = box.y;
+		WIDTH(r) = (uint32_t)w;
+		HEIGHT(r) = (uint32_t)h;
+
+		nspecs = region_specs_for_screen(wr->seq, &specs);
+		if (wr->spec >= 0 && wr->spec < nspecs &&
+		    specs[wr->spec].w <= (uint32_t)w &&
+		    specs[wr->spec].h <= (uint32_t)h) {
+			X(r) = box.x + (int)specs[wr->spec].x;
+			Y(r) = box.y + (int)specs[wr->spec].y;
+			WIDTH(r) = specs[wr->spec].w;
+			HEIGHT(r) = specs[wr->spec].h;
+		}
+		r->g_usable = r->g;
+	}
+}
+
+/*
+ * Take every output down before the scene goes.
+ *
+ * main() destroys the scene graph and then the backend, and
+ * destroying the backend hands each output a destroy event: the
+ * handler below would then restack, ask the scene what is under the
+ * pointer, and disable scene nodes the scene destroy has already
+ * freed.  Guarding the calls one at a time leaves the next one to be
+ * written unguarded — wlr_output_finish asserts the destroy listener
+ * list is empty for the same reason.  Remove the listeners instead,
+ * and the backend has nothing to notify.
+ */
+static void
+output_cleanup(void)
+{
+	struct wl_output	*wlo, *tmp;
+
+	wl_list_for_each_safe(wlo, tmp, &outputs, link) {
+		wl_list_remove(&wlo->link);
+		wl_list_remove(&wlo->frame.link);
+		wl_list_remove(&wlo->request_state.link);
+		wl_list_remove(&wlo->destroy.link);
+		if (wlo->region != NULL) {
+			TAILQ_REMOVE(&wscr.base.rl, &wlo->region->base, entry);
+			kill_refs_region(&wlo->region->base);
+			free(wlo->region);
+		}
+		free(wlo);
+	}
+}
+
+static void
+output_layout_change_handler(struct wl_listener *listener, void *data)
+{
+	(void)listener;
+	(void)data;
+
+	regions_reflow();
+	layer_arrange_all();
+	do_stack();
+	update_output_config();
+}
+
 static void
 output_request_state_handler(struct wl_listener *listener, void *data)
 {
@@ -6304,39 +6398,12 @@ output_request_state_handler(struct wl_listener *listener, void *data)
 	struct wlr_output_event_request_state	*event = data;
 
 	wlo = wl_container_of(listener, wlo, request_state);
-	if (!wlr_output_commit_state(wlo->wlr_output, event->state))
-		return;
-
 	/*
-	 * Update ALL region geometries; layout recalculates positions
-	 * for auto-laid-out outputs when any output changes mode.
+	 * A mode change repacks the layout, and the layout says so on
+	 * its change signal once it has: output_layout_change_handler
+	 * does the geometry.
 	 */
-	{
-		struct wl_output	*iter;
-		struct swm_region	*ir;
-		struct wlr_box		 ibox;
-		int			 iw, ih;
-
-		wl_list_for_each(iter, &outputs, link) {
-			if (iter->region == NULL)
-				continue;
-			ir = &iter->region->base;
-			wlr_output_effective_resolution(iter->wlr_output,
-			    &iw, &ih);
-			wlr_output_layout_get_box(output_layout,
-			    iter->wlr_output, &ibox);
-			X(ir) = ibox.x;
-			Y(ir) = ibox.y;
-			WIDTH(ir) = (uint32_t)iw;
-			HEIGHT(ir) = (uint32_t)ih;
-			ir->g_usable = ir->g;
-		}
-		/* Let layer shell recalculate exclusive zones. */
-		layer_arrange_all();
-		do_stack();
-	}
-
-	update_output_config();
+	(void)wlr_output_commit_state(wlo->wlr_output, event->state);
 }
 
 static void
@@ -6466,47 +6533,6 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlo->destroy.link);
 	free(wlo);
 
-	/*
-	 * Refresh remaining regions: the layout manager repositions
-	 * auto-laid-out outputs when one is removed.
-	 */
-	{
-		struct wl_output	*iter;
-		struct swm_region	*ir;
-		struct wlr_box		 ibox;
-		int			 iw, ih;
-
-		wl_list_for_each(iter, &outputs, link) {
-			if (iter->region == NULL)
-				continue;
-			ir = &iter->region->base;
-			wlr_output_effective_resolution(iter->wlr_output,
-			    &iw, &ih);
-			wlr_output_layout_get_box(output_layout,
-			    iter->wlr_output, &ibox);
-			X(ir) = ibox.x;
-			Y(ir) = ibox.y;
-			WIDTH(ir) = (uint32_t)iw;
-			HEIGHT(ir) = (uint32_t)ih;
-			ir->g_usable = ir->g;
-		}
-		if (!shutting_down)
-			layer_arrange_all();
-	}
-
-	/*
-	 * Restack what is left — but never once the scene is gone.  On
-	 * the way out main() destroys the scene first and the backend
-	 * after, and the backend's destroy is what brings us here: with
-	 * one output there is no region left and this was skipped by
-	 * accident, with two the survivor kept it going and the restack
-	 * walked freed memory.
-	 */
-	if (!shutting_down && s->r_focus != NULL)
-		do_stack();
-
-	if (!shutting_down)
-		update_output_config();
 }
 
 static void
@@ -6652,6 +6678,8 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	r = &wr->base;
 	wr->output = output;
+	wr->seq = my_seq;
+	wr->spec = -1;
 
 	/* Region geometry from layout position and effective resolution. */
 	wlr_output_effective_resolution(output, &w, &h);
@@ -6669,6 +6697,7 @@ new_output_handler(struct wl_listener *listener, void *data)
 	nspecs = region_specs_for_screen(my_seq, &specs);
 	if (nspecs > 0 && specs[0].w <= (uint32_t)w &&
 	    specs[0].h <= (uint32_t)h) {
+		wr->spec = 0;
 		X(r) = box.x + (int)specs[0].x;
 		Y(r) = box.y + (int)specs[0].y;
 		WIDTH(r) = specs[0].w;
@@ -6750,6 +6779,8 @@ new_output_handler(struct wl_listener *listener, void *data)
 			err(1, "calloc region");
 		r2 = &xr->base;
 		xr->output = output;
+		xr->seq = my_seq;
+		xr->spec = i;
 		X(r2) = box.x + (int)specs[i].x;
 		Y(r2) = box.y + (int)specs[i].y;
 		WIDTH(r2) = specs[i].w;
@@ -8763,6 +8794,14 @@ main(int argc, char **argv)
 	new_output_listener.notify = new_output_handler;
 	wl_signal_add(&backend->events.new_output, &new_output_listener);
 
+	/*
+	 * The layout tells us when it has repacked; that is the only
+	 * moment every output's box is settled.
+	 */
+	output_layout_change_listener.notify = output_layout_change_handler;
+	wl_signal_add(&output_layout->events.change,
+	    &output_layout_change_listener);
+
 	/* Input listener. */
 	new_input_listener.notify = new_input_handler;
 	wl_signal_add(&backend->events.new_input, &new_input_listener);
@@ -8901,6 +8940,7 @@ main(int argc, char **argv)
 		active_input_method = NULL;
 	}
 	wl_list_remove(&new_output_listener.link);
+	wl_list_remove(&output_layout_change_listener.link);
 	wl_list_remove(&new_input_listener.link);
 	wl_list_remove(&cursor_motion_listener.link);
 	wl_list_remove(&cursor_motion_abs_listener.link);
@@ -8920,7 +8960,7 @@ main(int argc, char **argv)
 	xwayland_cleanup();
 	layer_cleanup();
 	bar_cleanup();
-	shutting_down = 1;
+	output_cleanup();
 	wlr_scene_node_destroy(&scene->tree.node);
 	wlr_xcursor_manager_destroy(cursor_mgr);
 	wlr_cursor_destroy(cursor);

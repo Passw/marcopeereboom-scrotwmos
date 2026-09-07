@@ -158,6 +158,16 @@ struct wl_screen {
 struct wl_region {
 	struct swm_region	base;		/* MUST be first */
 	struct wlr_output	*output;
+	/*
+	 * Where this region came from, so it can be worked out again
+	 * when the layout moves: which output in arrival order, and
+	 * which of that output's region= specs carved it (-1 for the
+	 * automatic one covering the whole output).  Without these the
+	 * only thing a refresh can do is overwrite every region with
+	 * its output's full box, which is what a manual split loses.
+	 */
+	int			 seq;
+	int			 spec;
 };
 
 struct wl_output {
