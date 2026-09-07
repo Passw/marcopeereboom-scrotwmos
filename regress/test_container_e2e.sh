@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=43
+PLAN=49
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 
@@ -167,6 +167,12 @@ program[rotest]		= sh -c 'touch /home/user/.swmct-ro-canary 2>/dev/null && echo 
 bind[rotest]		= MOD+Shift+m
 program[tapp]		= $TESTAPP_BIN -t tapp -c 336699 -e 'transient 300x200 stripes'
 bind[tapp]		= MOD+Shift+a
+program[gcalc]		= galculator
+bind[gcalc]		= MOD+Shift+k
+program[mpad]		= mousepad
+bind[mpad]		= MOD+Shift+n
+bind[ws_3]		= MOD+3
+bind[ws_4]		= MOD+4
 bind[ws_5]		= MOD+5
 session_isolation[vault]	= container
 session_rootfs[vault]	= $ROOTFS
@@ -328,6 +334,24 @@ shot() {
 	fi
 }
 
+# Poll the log for a marker; spawns land asynchronously.
+wait_marker() {
+	_re="$1"
+	_name="$2"
+	_lim="${3:-100}"
+	_j=0
+	while [ $_j -lt "$_lim" ]; do
+		if grep -q "$_re" "$LOG" 2>/dev/null; then
+			pass "$_name"
+			return 0
+		fi
+		sleep 0.1
+		_j=$((_j + 1))
+	done
+	fail "$_name (no '$_re' in log)"
+	return 1
+}
+
 nmapped() {
 	_c=$(grep -cE 'surface [0-9]+ mapped [0-9]+x' "$LOG" 2>/dev/null || true)
 	[ -n "$_c" ] || _c=0
@@ -430,6 +454,40 @@ else
 		fail "chromium did not map within 60s"
 	fi
 fi
+
+# ── Test 5c: two more toolkit applications, each on its own workspace ─
+#
+# gvim, firefox and chromium share the first workspace and are
+# measured where the tiling puts them.  These two get a workspace each
+# so the layout above is left alone, and so each is judged on a tile
+# that is the whole of one: a window that maps and paints nothing
+# passes every mapped assert and fails the region.
+
+echo ""
+echo "--- test 5c: galculator and mousepad render in container ---"
+
+for _spec in galculator:3:k mousepad:4:n; do
+	_bin=$(echo "$_spec" | cut -d: -f1)
+	_ws=$(echo "$_spec" | cut -d: -f2)
+	_key=$(echo "$_spec" | cut -d: -f3)
+	if [ ! -x "$ROOTFS/usr/bin/$_bin" ]; then
+		skip_note "$_bin not in rootfs" 3
+		continue
+	fi
+	# wait_marker records its own result, so the switch is an assert
+	# like the rest: a spawn goes wherever the focused workspace is,
+	# and a switch that did not happen sends it somewhere else.
+	key "$_ws" alt
+	wait_marker "workspace $_ws shown" \
+	    "the compositor shows ws $_ws for $_bin" 100 || true
+	key "$_key" alt shift
+	if wait_marker "session test: surface .* on ws $_ws\$" \
+	    "$_bin reaches the host on ws $_ws" 600; then
+		shot "ct_05_$_bin" 200 200 2300 1400
+	else
+		fail "$_bin renders (it never reached the host)"
+	fi
+done
 
 # ── Test 5b: wl_testapp inside the container ────────────────────────
 #
@@ -563,22 +621,6 @@ fi
 echo ""
 echo "--- test 7b: session shape truth ---"
 
-# Poll the log for a marker; spawns land asynchronously.
-wait_marker() {
-	_re="$1"
-	_name="$2"
-	_j=0
-	while [ $_j -lt 100 ]; do
-		if grep -q "$_re" "$LOG" 2>/dev/null; then
-			pass "$_name"
-			return 0
-		fi
-		sleep 0.1
-		_j=$((_j + 1))
-	done
-	fail "$_name (no '$_re' in log)"
-	return 1
-}
 
 # Park focus on a known workspace: the default-route probes must not
 # inherit whatever workspace the previous block ended on.
