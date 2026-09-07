@@ -40,7 +40,7 @@ FOCUS_COLOR=00ff00		# color_focus: what a tiled window gets
 FREE_COLOR=ff00ff		# color_focus_free: what it must not get
 APP_COLOR=3366cc
 
-PLAN=2
+PLAN=3
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/winfree.XXXXXX")
@@ -66,20 +66,22 @@ echo "=== free-window predicate ==="
 # The four edges of the one tiled window, each of which must be the
 # focus color.  A single strip could be a stray; four cannot.
 _border_is() {
-	_c="$1"
-	"$PPM" -c "$_c" "$WORK/shot.ppm" 0 0 $OUT_W $BORDER 95 \
+	_shot="$1"
+	_c="$2"
+	"$PPM" -c "$_c" "$_shot" 0 0 $OUT_W $BORDER 95 \
 	    > "$WORK/border.txt" 2>&1 &&
-	"$PPM" -c "$_c" "$WORK/shot.ppm" 0 $((OUT_H - BORDER)) \
+	"$PPM" -c "$_c" "$_shot" 0 $((OUT_H - BORDER)) \
 	    $OUT_W $OUT_H 95 >> "$WORK/border.txt" 2>&1 &&
-	"$PPM" -c "$_c" "$WORK/shot.ppm" 0 0 $BORDER $OUT_H 95 \
+	"$PPM" -c "$_c" "$_shot" 0 0 $BORDER $OUT_H 95 \
 	    >> "$WORK/border.txt" 2>&1 &&
-	"$PPM" -c "$_c" "$WORK/shot.ppm" $((OUT_W - BORDER)) 0 \
+	"$PPM" -c "$_c" "$_shot" $((OUT_W - BORDER)) 0 \
 	    $OUT_W $OUT_H 95 >> "$WORK/border.txt" 2>&1
 }
+# <backend> <shot>: the border of the one tiled window.
 _verdict() {
-	if _border_is "$FOCUS_COLOR"; then
+	if _border_is "$2" "$FOCUS_COLOR"; then
 		pass "$1 paints a focused tiled window with color_focus"
-	elif _border_is "$FREE_COLOR"; then
+	elif _border_is "$2" "$FREE_COLOR"; then
 		fail "$1 paints it with color_focus_free: it thinks the window is free"
 	else
 		sed 's/^/    /' "$WORK/border.txt" 2> /dev/null
@@ -95,9 +97,10 @@ color_focus_free	= rgb:ff/00/ff"
 
 # ── swm-wl, headless ────────────────────────────────────────────────
 GRIM="$(command -v grim 2> /dev/null || true)"
+WTYPE="$(command -v wtype 2> /dev/null || true)"
 if [ ! -x "$SWM_WL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$PPM" ] ||
-    [ -z "$GRIM" ]; then
-	skip_note "swm-wl, wl_testapp, ppm_region or grim missing" 1
+    [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
+	skip_note "swm-wl, wl_testapp, ppm_region, grim or wtype missing" 2
 else
 	cat > "$WORK/wl.conf" <<EOF
 $CONF
@@ -120,7 +123,7 @@ EOF
 	done
 	if [ -z "$SOCK" ]; then
 		tail -3 "$WORK/wl.log" | sed 's/^/    /'
-		skip_note "swm-wl did not start" 1
+		skip_note "swm-wl did not start" 2
 	else
 		# Wait for the client's own pixels, then read the frame
 		# around them.
@@ -128,8 +131,8 @@ EOF
 		while [ $_i -lt 40 ]; do
 			env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
 			    XDG_RUNTIME_DIR="$WORK" "$GRIM" -t ppm \
-			    "$WORK/shot.ppm" 2>> "$WORK/wl.log" || true
-			"$PPM" -c "$APP_COLOR" "$WORK/shot.ppm" \
+			    "$WORK/wl.ppm" 2>> "$WORK/wl.log" || true
+			"$PPM" -c "$APP_COLOR" "$WORK/wl.ppm" \
 			    $((BORDER + 2)) $((BORDER + 2)) \
 			    $((OUT_W - BORDER - 2)) $((OUT_H - BORDER - 2)) \
 			    90 > /dev/null 2>&1 && break
@@ -139,7 +142,32 @@ EOF
 		env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
 		    XDG_RUNTIME_DIR="$WORK" "$GRIM" -t png \
 		    "$SHOTS/winfree_wl.png" 2>> "$WORK/wl.log" || true
-		_verdict swm-wl
+		_verdict swm-wl "$WORK/wl.ppm"
+
+		# And the other answer: free_toggle puts the window on
+		# the root workspace, where win_free() is true.  A
+		# predicate that can only ever say "no" is as wrong as
+		# one that can only say "yes".
+		env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
+		    XDG_RUNTIME_DIR="$WORK" "$WTYPE" -M logo -M shift \
+		    -k grave -m shift -m logo 2>> "$WORK/wl.log" || true
+		_j=0
+		_free=0
+		while [ $_j -lt 30 ]; do
+			env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
+			    XDG_RUNTIME_DIR="$WORK" "$GRIM" -t ppm \
+			    "$WORK/wl.ppm" 2>> "$WORK/wl.log" || true
+			_border_is "$WORK/wl.ppm" "$FREE_COLOR" && _free=1 &&
+			    break
+			sleep 0.5
+			_j=$((_j + 1))
+		done
+		if [ "$_free" -eq 1 ]; then
+			pass "swm-wl paints a freed window with color_focus_free"
+		else
+			sed 's/^/    /' "$WORK/border.txt" 2> /dev/null
+			fail "swm-wl did not paint the freed window as free"
+		fi
 	fi
 	kill "$WM_PID" 2> /dev/null
 	wait "$WM_PID" 2> /dev/null
@@ -183,8 +211,8 @@ CLIENT_PID=$!
 _i=0
 while [ $_i -lt 40 ]; do
 	env -u WAYLAND_DISPLAY DISPLAY="$DPY" import -depth 8 -window root \
-	    "$WORK/shot.ppm" 2>> "$WORK/import.err" || true
-	"$PPM" -c "$APP_COLOR" "$WORK/shot.ppm" \
+	    "$WORK/x11.ppm" 2>> "$WORK/import.err" || true
+	"$PPM" -c "$APP_COLOR" "$WORK/x11.ppm" \
 	    $((BORDER + 2)) $((BORDER + 2)) \
 	    $((OUT_W - BORDER - 2)) $((OUT_H - BORDER - 2)) \
 	    90 > /dev/null 2>&1 && break
@@ -193,6 +221,6 @@ while [ $_i -lt 40 ]; do
 done
 env -u WAYLAND_DISPLAY DISPLAY="$DPY" import -depth 8 -window root \
     "$SHOTS/winfree_x11.png" 2>> "$WORK/import.err" || true
-_verdict swm-x11
+_verdict swm-x11 "$WORK/x11.ppm"
 
 tally_done

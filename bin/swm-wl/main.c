@@ -1345,6 +1345,31 @@ do_stack(void)
 		restack_ws(s, r);
 	}
 
+	/*
+	 * And the root region, which is not in the list: a free window
+	 * lives on its workspace, and nothing else would ever place it
+	 * or enable its node.  spectrwm's stack(s->r) alongside
+	 * stack(r), for the same reason.
+	 */
+	if (s->r != NULL && s->r->ws != NULL &&
+	    !TAILQ_EMPTY(&s->r->ws->winlist)) {
+		swm_stack(ctx, s->r);
+		TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
+			struct wl_win	*ww = WL_WIN(w);
+
+			if (ww->scene_tree == NULL)
+				continue;
+			wlr_scene_node_set_enabled(&ww->scene_tree->node,
+			    !HIDDEN(w));
+			if (HIDDEN(w))
+				continue;
+			wlr_scene_node_set_position(&ww->scene_tree->node,
+			    w->g.x, w->g.y);
+			border_update(ww, w == s->focus);
+		}
+		restack_ws(s, s->r);
+	}
+
 	bar_update();
 	recheck_pointer_focus();
 }
@@ -2962,8 +2987,8 @@ action_uniconify(void)
 				fprintf(f, "%s.%lu\n",
 				    w->win_name ? w->win_name : "(untitled)",
 				    w->handle);
-		/* Then free wins (visible on current region). */
-		TAILQ_FOREACH(w, &s->r_focus->ws->winlist, entry)
+		/* Then free wins, which live on the root workspace. */
+		TAILQ_FOREACH(w, &s->r->ws->winlist, entry)
 			if (HIDDEN(w) && w->ws != r->ws)
 				fprintf(f, "%s.%lu\n",
 				    w->win_name ? w->win_name : "(untitled)",
@@ -3182,15 +3207,23 @@ action_free_toggle(void)
 	ww = WL_WIN(w);
 
 	/*
-	 * Full free semantics require root-region workspace migration
-	 * (not yet done).  For now, toggle the ABOVE flag as an approximation
-	 * with proper guards and geometry handling.
+	 * A free window is one on the screen's root workspace: off
+	 * every monitor's workspace, laid out floating, and what
+	 * win_free() has always meant.  spectrwm's free_toggle moves
+	 * the window between r->ws and s->r->ws; this does the same
+	 * now that swm-wl has a root region to move it to.  The ABOVE
+	 * flag rides along because a free window floats.
 	 */
 	swm_apply_unfocus(w->ws, w);
 
 	if (ABOVE(w)) {
 		w->ewmh_flags &= ~SWM_F_ABOVE;
+		if (win_free(w) && s->r_focus != NULL &&
+		    s->r_focus->ws != NULL)
+			move_win_to_ws(s, w, s->r_focus->ws);
 	} else {
+		if (!win_free(w))
+			move_win_to_ws(s, w, s->r->ws);
 		/* Save float geometry before going free. */
 		if (win_floating(w) && !FULLSCREEN(w) && !MAXIMIZED(w)) {
 			w->g_float = w->g;
@@ -3426,8 +3459,21 @@ action_spawn_custom(const char *name)
 	 * session assignment keeps the single-session behavior: the
 	 * first configured daemon.
 	 */
+	/*
+	 * No focused region is not "no session": it is "I do not know
+	 * where this goes", and there is no screen to put a window on
+	 * either.  Falling through would ask bus_session_default,
+	 * which never answers with a VM, and then fork on the host —
+	 * a vaulted program running outside its vault because a
+	 * monitor was unplugged.  Keyboard input still arrives with no
+	 * output, so the binding is live in that window.
+	 */
 	sr = wscr.base.r_focus;
-	if (sr != NULL && sr->ws != NULL && sr->ws->session != NULL) {
+	if (sr == NULL || sr->ws == NULL) {
+		warnx("spawn_custom: no focused region; refusing the spawn");
+		return;
+	}
+	if (sr->ws->session != NULL) {
 		struct swm_session	*cs = sr->ws->session;
 
 		/*
@@ -6297,8 +6343,6 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	wlr_scene_output_send_frame_done(scene_output, &now);
 }
 
-
-
 /*
  * Every region's geometry, worked out from the layout as it is now.
  *
@@ -6532,7 +6576,6 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlo->request_state.link);
 	wl_list_remove(&wlo->destroy.link);
 	free(wlo);
-
 }
 
 static void
@@ -7608,8 +7651,7 @@ kill_refs(struct swm_win *target)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
-	extern int		 workspace_limit;
-	int			 i;
+	struct swm_workspace	*ws;
 
 	TAILQ_FOREACH(w, &s->managed, manage_entry) {
 		if (w->parent == target)
@@ -7620,13 +7662,15 @@ kill_refs(struct swm_win *target)
 			w->focus_redirect = NULL;
 	}
 
-	/* Clear per-workspace pointers that reference the target. */
-	for (i = 0; i < workspace_limit; i++) {
-		struct swm_workspace	*ws;
-
-		ws = get_workspace(s, i);
-		if (ws == NULL)
-			continue;
+	/*
+	 * Clear per-workspace pointers that reference the target.  The
+	 * tree, not an index range: the root workspace is -1 and a
+	 * free window lives on it, so a range from 0 would leave a
+	 * freed window in its focus.  get_workspace also creates the
+	 * workspaces it does not find, which is a second reason not to
+	 * walk it with one.
+	 */
+	RB_FOREACH(ws, swm_workspace_tree, &s->workspaces) {
 		if (ws->focus == target)
 			ws->focus = NULL;
 		if (ws->focus_raise == target)
