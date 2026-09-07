@@ -185,6 +185,15 @@ static bool		 resize_centered;	/* resize from center */
 
 /* Listeners for server-level events. */
 static struct wl_listener new_output_listener;
+
+/*
+ * Set once the teardown in main() begins.  The scene graph is
+ * destroyed before the backend is, and destroying the backend hands
+ * every output a destroy event — so a handler that lays windows out
+ * or asks the scene what is under the pointer would be walking a tree
+ * that is already gone.
+ */
+static int shutting_down;
 static struct wl_listener new_input_listener;
 static struct wl_listener new_virtual_keyboard_listener;
 static struct wl_listener new_toplevel_listener;
@@ -6417,14 +6426,23 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 			HEIGHT(ir) = (uint32_t)ih;
 			ir->g_usable = ir->g;
 		}
-		layer_arrange_all();
+		if (!shutting_down)
+			layer_arrange_all();
 	}
 
-	/* Restack remaining regions. */
-	if (s->r != NULL)
+	/*
+	 * Restack what is left — but never once the scene is gone.  On
+	 * the way out main() destroys the scene first and the backend
+	 * after, and the backend's destroy is what brings us here: with
+	 * one output there is no region left and this was skipped by
+	 * accident, with two the survivor kept it going and the restack
+	 * walked freed memory.
+	 */
+	if (!shutting_down && s->r != NULL)
 		do_stack();
 
-	update_output_config();
+	if (!shutting_down)
+		update_output_config();
 }
 
 static void
@@ -8807,6 +8825,7 @@ main(int argc, char **argv)
 	xwayland_cleanup();
 	layer_cleanup();
 	bar_cleanup();
+	shutting_down = 1;
 	wlr_scene_node_destroy(&scene->tree.node);
 	wlr_xcursor_manager_destroy(cursor_mgr);
 	wlr_cursor_destroy(cursor);

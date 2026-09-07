@@ -44,7 +44,7 @@ SHOTS="$ROOT/regress/screenshots"
 # foot's background inside the guest, a color the e2e can look for:
 # a window that drew nothing and one that drew the wrong thing must
 # not look alike from here.
-VM_FOOT_COLOUR=001122
+VM_FOOT_COLOR=001122
 # A real toolkit application from the volume, on a workspace of its
 # own: a terminal proves the wire and the tile, but not that a guest
 # can run a program with a menu bar, a toolbar and widgets drawn by a
@@ -211,7 +211,7 @@ workspace_session[4]	= vm1
 workspace_session[5]	= vm1
 program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
-program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOUR'
+program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOR'
 bind[gterm]		= MOD+Shift+f
 program[gvim]		= gvim -f --clean
 bind[gvim]		= MOD+Shift+g
@@ -339,7 +339,7 @@ vm_pixels() {
 	while [ $_i -lt 30 ]; do
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$GRIM" -t ppm "$WORKDIR/shot.ppm" 2>>"$LOG" || true
-		if "$PPM_REGION" -c "$VM_FOOT_COLOUR" "$WORKDIR/shot.ppm" \
+		if "$PPM_REGION" -c "$VM_FOOT_COLOR" "$WORKDIR/shot.ppm" \
 		    $((VM_BORDER + 2)) $((VM_BORDER + 2)) \
 		    $((VM_OUT_W - VM_BORDER - 2)) $((VM_OUT_H - VM_BORDER - 2)) \
 		    90 > "$WORKDIR/shot.txt" 2>&1; then
@@ -412,7 +412,7 @@ vm_pixels() {
 		sleep 0.5
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$GRIM" -t ppm "$WORKDIR/shot1.ppm" 2>>"$LOG" || true
-		"$PPM_REGION" -c "$VM_FOOT_COLOUR" "$WORKDIR/shot1.ppm" \
+		"$PPM_REGION" -c "$VM_FOOT_COLOR" "$WORKDIR/shot1.ppm" \
 		    0 0 $VM_OUT_W $VM_OUT_H 1 100 > "$WORKDIR/shot1.txt" 2>&1
 		[ $? -eq 1 ] && _hidden=1 && break
 		_i=$((_i + 1))
@@ -561,7 +561,7 @@ vm_tiles() {
 	_left=0
 	_i=0
 	while [ $_i -lt 20 ]; do
-		_half left "$VM_FOOT_COLOUR" 0 "$VM_OUT_W" 1
+		_half left "$VM_FOOT_COLOR" 0 "$VM_OUT_W" 1
 		if [ $? -eq 1 ]; then
 			_left=1
 			break
@@ -583,7 +583,7 @@ vm_tiles() {
 	_arrived=0
 	_i=0
 	while [ $_i -lt 20 ]; do
-		if _half right "$VM_FOOT_COLOUR" $((VM_OUT_W / 2)) \
+		if _half right "$VM_FOOT_COLOR" $((VM_OUT_W / 2)) \
 		    "$VM_OUT_W" 60; then
 			_arrived=1
 			break
@@ -607,7 +607,7 @@ vm_tiles() {
 	_swapped=0
 	_i=0
 	while [ $_i -lt 20 ]; do
-		if _half left "$VM_FOOT_COLOUR" 0 $((VM_OUT_W / 2)) 60; then
+		if _half left "$VM_FOOT_COLOR" 0 $((VM_OUT_W / 2)) 60; then
 			_swapped=1
 			break
 		fi

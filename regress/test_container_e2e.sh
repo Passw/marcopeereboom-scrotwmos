@@ -23,7 +23,11 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=55
+PLAN=57
+# foot's background for the tile moves: the other foot in this suite is
+# pure black, and black is what ppm_region reads as an empty region, so
+# the one whose position must be measured gets a color of its own.
+CT_TILE_COLOR=001122
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 
@@ -173,6 +177,8 @@ program[mpad]		= mousepad
 bind[mpad]		= MOD+Shift+n
 bind[ws_3]		= MOD+3
 bind[ws_4]		= MOD+4
+program[ftile]		= foot -o colors.background=$CT_TILE_COLOR loksh
+bind[ftile]		= MOD+Shift+t
 bind[swap_main]		= MOD+Return
 bind[mvws_4]		= MOD+Shift+4
 bind[mvws_6]		= MOD+Shift+6
@@ -495,79 +501,146 @@ done
 # ── Test 5d: the host moves the container's tiles ───────────────────
 #
 # A container's window is the host's to lay out, and where it may go
-# is the host's rule, not the container's.  Workspaces 3 and 4 are
-# both the default session's, so a window moves freely between them;
-# workspace 6 belongs to another session, and the same key must be
-# refused there.
+# is the host's rule, not the container's.  Two windows that can be
+# told apart on sight share a workspace — gvim's white against a
+# foot given a color of its own — so the master swap and the move
+# are read off the pixels rather than inferred from the screen having
+# changed somehow.  Workspaces 2 and 3 are both the default session's,
+# so a window moves freely between them; workspace 6 belongs to
+# another session, and the same key must be refused there.
 
 echo ""
 echo "--- test 5d: tiles move between workspaces, and only where allowed ---"
 
-if [ ! -x "$ROOTFS/usr/bin/galculator" ] || [ ! -x "$ROOTFS/usr/bin/mousepad" ]; then
-	skip_note "galculator or mousepad not in rootfs" 6
+# <name> <color> <x1> <x2> <minpct>: is that color that much of the
+# half?  Answers ppm_region's own exit status, which is 0 inside the
+# band and 1 outside, so absence is the 1 and an error is neither.
+ct_half() {
+	capture_ppm
+	"$PPM_REGION" -c "$2" "$WORKDIR/shot.ppm" "$3" 60 "$4" 1500 \
+	    "$5" "${6:-100}" > "$WORKDIR/shot.txt" 2>&1
+}
+
+# The destination needs a window already on it for the arrival to be
+# tiled against, which is the one test 5c left on workspace 3.
+if [ ! -x "$ROOTFS/usr/bin/galculator" ]; then
+	skip_note "galculator not in rootfs; nothing for the moved tile to join" 8
 else
-	key 3 alt
-	wait_marker "workspace 3 shown" "the compositor shows ws 3 to move from" 100 || true
-	key 4 alt shift
-	wait_marker "window moved from workspace 3 to workspace 4" \
-	    "a window moves between two workspaces of one session" 200 || true
 
-	# It left: the workspace it came from is bare.
-	key 3 alt
-	sleep 2
-	# Bare is the absence of rendered content: ppm_region answers 0
-	# when the non-black share is inside the band and 1 when it is
-	# outside, and a minimum of zero is not a band it accepts, so
-	# ask for 1..100 and take the 1.
-	capture_ppm
-	"$PPM_REGION" "$WORKDIR/shot.ppm" 100 100 2400 1500 1 100 \
-	    > "$WORKDIR/shot.txt" 2>&1
+# The window that moves is the focused one, and focus follows whatever
+# mapped last — so the window to move is alone on its workspace, where
+# focus cannot be anywhere else.  Spawning a pair and moving one of
+# them races the toolkits: gvim can finish mapping after foot and take
+# the focus with it, and the move then takes the wrong window.
+key 2 alt
+wait_marker "workspace 2 shown" "the compositor shows ws 2 for the tile moves" 100 || true
+key t alt shift
+_up=0
+_i=0
+while [ $_i -lt 60 ]; do
+	if ct_half all "$CT_TILE_COLOR" 60 2500 40; then
+		_up=1
+		break
+	fi
+	sleep 1
+	_i=$((_i + 1))
+done
+capture_png ct_06_alone
+if [ "$_up" -eq 1 ]; then
+	pass "a window of its own on the workspace it will be moved from"
+else
+	sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+	fail "the window to move never appeared"
+fi
+
+# Workspace 3 is the same session's, so this one is allowed, and the
+# window it joins there gives it something to be tiled against.
+key 3 alt shift
+wait_marker "window moved from workspace 2 to workspace 3" \
+    "a window moves between two workspaces of one session" 200 || true
+
+# It left: nothing of its color remains where it was.  The threshold
+# separates a tile from a few stray pixels, not from nothing at all.
+_left=0
+_i=0
+while [ $_i -lt 30 ]; do
+	ct_half gone "$CT_TILE_COLOR" 60 2500 10
 	if [ $? -eq 1 ]; then
-		pass "the window left the workspace it was moved from"
-	else
-		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
-		fail "the window is still on the workspace it left"
+		_left=1
+		break
 	fi
+	sleep 1
+	_i=$((_i + 1))
+done
+capture_png ct_07_after_move
+if [ "$_left" -eq 1 ]; then
+	pass "the window left the workspace it was moved from"
+else
+	sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+	fail "the window is still on the workspace it left"
+fi
 
-	# It arrived and the two share the workspace, one tile each half.
-	key 4 alt
-	sleep 2
-	capture_ppm
-	cp "$WORKDIR/shot.ppm" "$WORKDIR/before.ppm" 2>/dev/null || true
-	if "$PPM_REGION" "$WORKDIR/shot.ppm" 100 100 1200 1500 40 100 \
-	    > "$WORKDIR/shot.txt" 2>&1 &&
-	    "$PPM_REGION" "$WORKDIR/shot.ppm" 1400 100 2400 1500 40 100 \
-	    >> "$WORKDIR/shot.txt" 2>&1; then
-		pass "the window arrived, tiled beside the one already there"
-	else
-		sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
-		fail "the window did not arrive where it was sent"
+# It arrived, tiled beside the window already there: its color is a
+# share of the workspace it was sent to, and not the whole of it —
+# about half, which is what a tile beside one other window is.
+key 3 alt
+wait_marker "workspace 3 shown" "the compositor shows the workspace it was sent to" 100 || true
+_arrived=0
+_i=0
+while [ $_i -lt 30 ]; do
+	if ct_half there "$CT_TILE_COLOR" 60 2500 20 80; then
+		_arrived=1
+		break
 	fi
-	capture_png ct_06_tiled
+	sleep 1
+	_i=$((_i + 1))
+done
+capture_png ct_08_arrived
+if [ "$_arrived" -eq 1 ]; then
+	pass "the window arrived, tiled beside the one already there"
+else
+	sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+	fail "the window did not arrive where it was sent"
+fi
 
-	# Swapping the master reorders them: the screen is not what it
-	# was.  Which half is which is the tiling's business; that it
-	# changed at all is what the key promises.
-	key Return alt
-	sleep 2
-	capture_ppm
-	if ! cmp -s "$WORKDIR/before.ppm" "$WORKDIR/shot.ppm"; then
-		pass "swapping the master reorders the tiles"
+# Which half it landed in is the tiling's business; that the swap puts
+# it in the other one is the key's promise.  So read the half it is in
+# first, then require the other after.
+_wasleft=0
+ct_half where "$CT_TILE_COLOR" 60 1200 40 && _wasleft=1
+key Return alt
+_swapped=0
+_i=0
+while [ $_i -lt 30 ]; do
+	if [ "$_wasleft" -eq 1 ]; then
+		ct_half after "$CT_TILE_COLOR" 1400 2500 40 && _swapped=1
 	else
-		fail "the master swap changed nothing on screen"
+		ct_half after "$CT_TILE_COLOR" 60 1200 40 && _swapped=1
 	fi
-	capture_png ct_07_swapped
+	[ "$_swapped" -eq 1 ] && break
+	sleep 1
+	_i=$((_i + 1))
+done
+capture_png ct_09_swapped
+if [ "$_swapped" -eq 1 ]; then
+	pass "swapping the master moves the tile to the other half"
+else
+	echo "    it was on the $([ "$_wasleft" -eq 1 ] && echo left || echo right)" 
+	sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
+	fail "the master swap did not move the tile"
+fi
 
-	# And the move it may not make: workspace 6 is another session's.
-	key 6 alt shift
-	sleep 2
-	if grep -q 'mvws: cannot move across sessions' "$LOG" &&
-	    ! grep -q 'window moved from workspace 4 to workspace 6' "$LOG"; then
-		pass "a window may not be moved to another session's workspace"
-	else
-		grep -i 'mvws\|moved from' "$LOG" | tail -3 | sed 's/^/    /'
-		fail "a window escaped to another session's workspace"
-	fi
+# And the move it may not make: workspace 6 is another session's.
+key 6 alt shift
+sleep 2
+if grep -q 'mvws: cannot move across sessions' "$LOG" &&
+    ! grep -q 'window moved from workspace 3 to workspace 6' "$LOG"; then
+	pass "a window may not be moved to another session's workspace"
+else
+	grep -i 'mvws\|moved from' "$LOG" | tail -3 | sed 's/^/    /'
+	fail "a window escaped to another session's workspace"
+fi
+
 fi
 
 # ── Test 5b: wl_testapp inside the container ────────────────────────
