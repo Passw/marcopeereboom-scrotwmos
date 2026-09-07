@@ -16,19 +16,40 @@
 # The headless backend makes a second output on request, so none of
 # this needs hardware.
 #
-# Not covered yet: moving a window from one monitor to the other.
-# That needs a client rendering on a named output, which this suite
-# cannot yet drive.
+# The second half moves a window from one monitor to the other and
+# reads the answer off each monitor separately, which grim will do by
+# name.  It found a second fault: the key that says move this window
+# to that monitor swapped the two monitors' workspaces instead, which
+# is a different thing that happens to look the same when one window
+# is alone on its workspace.  So the test uses two, each painting a
+# flat color of its own, and asks what stayed as well as what left.
+# Two wl_testapps and not two terminals: a terminal brings fonts, a
+# shell and a startup time to a test whose whole question is which
+# screen a surface is on.
 #
-# usage: sh test_multihead.sh <swm-wl>
+# usage: sh test_multihead.sh <swm-wl> [wl_testapp]
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWM_WL="${1:-$ROOT/build/bin/swm-wl/swm-wl}"
+TESTAPP="${2:-$ROOT/build/regress/wl_testapp}"
+PPM_REGION="$ROOT/build/regress/ppm_region"
+SHOTS="$ROOT/regress/screenshots"
+
+OUT_W=800
+OUT_H=600
+# Two clients, told apart by the color they paint, because that is
+# the only way to see which of them moved.
+A_COLOR=3366cc
+B_COLOR=cc6633
+ALONE_PCT=90			# a window with the monitor to itself
+SHARE_PCT=35			# one of two tiled side by side
+SHARE_MAX=65
+GONE_PCT=5			# not on this monitor at all
 
 . "$ROOT/regress/tally.sh"
-PLAN=4
+PLAN=10
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 
@@ -46,8 +67,17 @@ trap cleanup EXIT INT TERM
 cat > "$WORK/swm.conf" <<EOF
 bar_enabled		= 0
 modkey			= Mod4
-wayland_output_width	= 800
-wayland_output_height	= 600
+border_width		= 1
+wayland_output_width	= $OUT_W
+wayland_output_height	= $OUT_H
+program[a]		= $TESTAPP -t mh-a -c $A_COLOR -p solid -d 120000
+program[b]		= $TESTAPP -t mh-b -c $B_COLOR -p solid -d 120000
+bind[a]			= MOD+Shift+Return
+bind[b]			= MOD+Shift+b
+bind[rg_1]		= MOD+q
+bind[rg_2]		= MOD+w
+bind[mvrg_1]		= MOD+Shift+q
+bind[mvrg_2]		= MOD+Shift+w
 EOF
 
 # <outputs>: start with that many, wait for the display, end it, and
@@ -106,6 +136,200 @@ if [ "$(grep -c 'output HEADLESS-[0-9]*: .* phys ' "$WORK/wm2.log")" -eq 2 ]; th
 else
 	grep -i 'output HEADLESS' "$WORK/wm2.log" | sed 's/^/    /'
 	fail "the second monitor was never configured"
+fi
+
+# ── A window moves from one monitor to the other ────────────────────
+#
+# Everything above ends the compositor to read its exit status.  This
+# half needs one running, so it starts a last one and keeps it.
+#
+# Which output wlroots hands over first is the headless backend's
+# business, and regions are numbered in arrival order, so the suite
+# does not assert that region 1 is HEADLESS-1.  It asserts the part
+# that is swm-wl's: a window lands on exactly one monitor, the key
+# named for the other one moves it and nothing else there, and the
+# opposite key brings it back.
+#
+# Two clients, not one, and each painting its own color.  With a
+# single window on a workspace, moving the window and moving the
+# whole workspace put the same pixels on the same glass, so one
+# window cannot tell the two apart — and swm-wl did the second while
+# the key said the first.  With two, it is plain: send one across and
+# the other must stay, keeping the monitor it is on.
+
+if [ ! -x "$TESTAPP" ] || [ ! -x "$PPM_REGION" ]; then
+	skip_note "wl_testapp or ppm_region not built" 6
+	tally_done
+fi
+GRIM="$(command -v grim 2> /dev/null || true)"
+WTYPE="$(command -v wtype 2> /dev/null || true)"
+if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
+	skip_note "grim or wtype not installed" 6
+	tally_done
+fi
+
+WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    WLR_HEADLESS_OUTPUTS=2 XDG_RUNTIME_DIR="$WORK" \
+    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/move.log" 2>&1 &
+WM_PID=$!
+SOCK=""
+_i=0
+while [ $_i -lt 100 ]; do
+	SOCK=$(sed -n 's/.*Running on Wayland display //p' "$WORK/move.log" \
+	    2> /dev/null | tr -d '\n')
+	[ -n "$SOCK" ] && break
+	sleep 0.1
+	_i=$((_i + 1))
+done
+if [ -z "$SOCK" ]; then
+	tail -3 "$WORK/move.log" | sed 's/^/    /'
+	skip_note "the compositor did not start" 6
+	tally_done
+fi
+
+# DISPLAY is unset for every client: the host may run an X server of its
+# own, and a tool that finds one talks to it instead of to the
+# compositor under test.
+_k() {
+	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
+	    "$WTYPE" "$@" 2>> "$WORK/move.log" || true
+}
+# <output> <color> <minpct> [maxpct]: how much of that monitor is
+# that client?  Answers 0 inside the band, 1 outside it, 2 if the
+# shot never came — a grim that failed must not read as bare glass.
+_share() {
+	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
+	    "$GRIM" -o "$1" -t ppm "$WORK/$1.ppm" 2>> "$WORK/move.log" ||
+	    return 2
+	"$PPM_REGION" -c "$2" "$WORK/$1.ppm" 4 4 \
+	    $((OUT_W - 4)) $((OUT_H - 4)) "$3" "${4:-100}" \
+	    > "$WORK/region.txt" 2>&1
+}
+_shot() {
+	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
+	    "$GRIM" -o "$1" -t png "$SHOTS/$2.png" 2>> "$WORK/move.log" ||
+	    true
+}
+# The same arguments, waited for.  Pixels arrive a frame or two after
+# the key, and a client has to be told its size before it can paint.
+_await() {
+	_j=0
+	while [ $_j -lt 40 ]; do
+		_share "$@" && return 0
+		sleep 0.5
+		_j=$((_j + 1))
+	done
+	return 1
+}
+# <output> <color>: wait until that client is gone from that monitor.
+_await_gone() {
+	_j=0
+	while [ $_j -lt 40 ]; do
+		_share "$1" "$2" "$GONE_PCT"
+		[ $? -eq 1 ] && return 0
+		sleep 0.5
+		_j=$((_j + 1))
+	done
+	return 1
+}
+_why() {
+	sed 's/^/    /' "$WORK/region.txt" 2> /dev/null
+}
+
+mkdir -p "$SHOTS"
+
+# Focus the first region and open the first window on it.
+_k -M logo -k q -m logo
+sleep 1
+_k -M logo -M shift -k Return -m shift -m logo
+
+HOME_OUT=""
+AWAY_OUT=""
+_i=0
+while [ $_i -lt 40 ]; do
+	if _share HEADLESS-1 "$A_COLOR" "$ALONE_PCT"; then
+		HOME_OUT=HEADLESS-1
+		AWAY_OUT=HEADLESS-2
+		break
+	fi
+	if _share HEADLESS-2 "$A_COLOR" "$ALONE_PCT"; then
+		HOME_OUT=HEADLESS-2
+		AWAY_OUT=HEADLESS-1
+		break
+	fi
+	sleep 0.5
+	_i=$((_i + 1))
+done
+
+if [ -z "$HOME_OUT" ]; then
+	_why
+	fail "no monitor ever showed the first window"
+	fail "the other monitor is not a copy of it (no window)"
+	fail "a second window shares that monitor (no window)"
+	fail "the key sends the focused window across (no window)"
+	fail "the window left behind keeps its monitor (no window)"
+	fail "the opposite key brings it back (no window)"
+	tally_done
+fi
+pass "a window opens on the monitor that has the focus ($HOME_OUT)"
+
+# Two monitors are two regions, not one screen shown twice.
+_share "$AWAY_OUT" "$A_COLOR" "$GONE_PCT"
+if [ $? -eq 1 ]; then
+	pass "the other monitor is not a copy of it"
+else
+	_why
+	fail "the window is on both monitors at once"
+fi
+
+# A second window on the same workspace: the layout gives each of
+# them half the monitor, and the newer one takes the focus.
+_k -M logo -M shift -k b -m shift -m logo
+if _await "$HOME_OUT" "$B_COLOR" "$SHARE_PCT" "$SHARE_MAX" &&
+    _await "$HOME_OUT" "$A_COLOR" "$SHARE_PCT" "$SHARE_MAX"; then
+	pass "a second window shares that monitor with the first"
+	_shot "$HOME_OUT" mh_01_two_windows
+else
+	_why
+	fail "the two windows never tiled together on $HOME_OUT"
+fi
+
+# Send the focused one across.  The binding is named for the region,
+# and a region is a monitor.
+_k -M logo -M shift -k w -m shift -m logo
+if _await "$AWAY_OUT" "$B_COLOR" "$ALONE_PCT"; then
+	pass "the key for the other monitor sends the focused window there"
+	_shot "$AWAY_OUT" mh_02_moved
+else
+	_why
+	fail "the focused window did not cross to $AWAY_OUT"
+fi
+
+# The discriminator.  A window moved leaves its neighbour where it
+# was, and the neighbour spreads to fill the monitor.  A workspace
+# swapped takes both windows with it and leaves bare glass.
+if _await "$HOME_OUT" "$A_COLOR" "$ALONE_PCT" &&
+    _await_gone "$HOME_OUT" "$B_COLOR"; then
+	pass "the window left behind keeps its monitor"
+	_shot "$HOME_OUT" mh_03_left_behind
+else
+	_why
+	fail "$HOME_OUT did not keep the window that stayed"
+fi
+
+# And back.  The focus stayed on the monitor the window left, so the
+# way home is to look at the window first, which is what a person
+# does and what makes the pair of keys reversible.
+_k -M logo -k w -m logo
+sleep 1
+_k -M logo -M shift -k q -m shift -m logo
+if _await "$HOME_OUT" "$B_COLOR" "$SHARE_PCT" "$SHARE_MAX" &&
+    _await_gone "$AWAY_OUT" "$B_COLOR"; then
+	pass "the opposite key brings it back"
+	_shot "$HOME_OUT" mh_04_returned
+else
+	_why
+	fail "the window did not come back to $HOME_OUT"
 fi
 
 tally_done

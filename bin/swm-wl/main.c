@@ -3630,8 +3630,19 @@ action_mvrg_n(int n)
 	if (r == NULL || r->ws == NULL || r == s->r)
 		return;
 
-	/* Workspace swap between current region and target region. */
-	action_ws(r->ws->idx);
+	/*
+	 * Send the focused window to that monitor: that is what the
+	 * binding is named for, and what swm-x11 does with the same
+	 * key (send_to_rg calls transfer_win(win, r->ws)).  This
+	 * swapped the two regions' workspaces instead.  With one
+	 * monitor a second region is rare and the difference hardly
+	 * arises; with two it is the whole behavior.  A swap takes
+	 * every window on the workspace across rather than the one
+	 * that was focused, and carries the workspace itself to the
+	 * other monitor, so the desktop the user was looking at
+	 * leaves the screen it belonged to.
+	 */
+	action_mvws(r->ws->idx);
 }
 
 /*

@@ -356,7 +356,7 @@ check-e2e: $(E2E_TESTS)
 check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
-	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
 	@echo ""
 	@echo "=== Running compositor e2e tests ==="
 	@sh test_compositor_e2e.sh \
