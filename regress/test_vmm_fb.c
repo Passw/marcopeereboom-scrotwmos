@@ -31,6 +31,10 @@
  * ends the VMM — not the deadline, which exits 0 too.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* F_SETPIPE_SZ */
+#endif
+
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "vmm/vmm_exit.h"
@@ -184,11 +188,21 @@ main(int argc, char **argv)
 		perror("socketpair");
 		return (2);
 	}
-	/* The VMM's stderr, its record and its verdict, read at the end. */
+	/*
+	 * The VMM's stderr, its record and its verdict, read at the
+	 * end.  A pipe holds 64 KiB by default and the VMM's serial
+	 * budget is a megabyte, so a guest that talks more than the
+	 * pipe holds blocks the VMM in write(2) — where it stops
+	 * serving the bus, and the exchange below blocks forever
+	 * against a peer that is waiting on this test to read.  Ask
+	 * for room for the whole budget; a kernel that refuses leaves
+	 * the default, which is what this was.
+	 */
 	if (pipe(ep) != 0) {
 		perror("pipe");
 		return (2);
 	}
+	(void)fcntl(ep[0], F_SETPIPE_SZ, 1024 * 1024);
 
 	pid = start_vmm(vmm, argc >= 3 ? argv[2] : NULL, sv, ep);
 	if (pid < 0)

@@ -61,12 +61,14 @@ get_boundary(struct swm_win *win)
 
 
 /*
- * A monitor by its number, and a monitor's number.  Regions are
- * numbered from 1 in the order they were added, and 0 is the
- * screen's root region: swm-x11 keeps one covering the whole X
- * screen, outside the list, and swm-wl has none.  The pair is the
- * bindings' arithmetic (rg_1 is the first monitor) and the bar's
- * +R, so it belongs here rather than in either backend.
+ * A monitor by its number, and a monitor's number.  Monitors are
+ * numbered from 1 in the order they were added.  0 is the screen's
+ * root region, which both backends keep outside the list: it covers
+ * the whole screen, holds workspace -1, and is no monitor — so it
+ * has a number to be reported by but cannot be asked for by one.  A
+ * caller that wants it writes s->r.  The pair is the bindings'
+ * arithmetic (rg_1 is the first monitor) and the bar's +R, so it
+ * belongs here rather than in either backend.
  */
 struct swm_region *
 get_region(struct swm_screen *s, int index)
@@ -74,10 +76,8 @@ get_region(struct swm_screen *s, int index)
 	struct swm_region	*r;
 	int			 i;
 
-	if (s == NULL)
+	if (s == NULL || index <= 0)
 		return (NULL);
-	if (index <= 0)
-		return (s->r);
 
 	i = 1;
 	TAILQ_FOREACH(r, &s->rl, entry) {
@@ -91,9 +91,9 @@ get_region(struct swm_screen *s, int index)
 
 /*
  * Membership in the list is the question, not whether r is s->r.
- * swm-wl points s->r at the region with the focus, so asking
- * rg_root() answered 0 for whichever monitor the user was on and
- * left every monitor reporting the same number.
+ * Asking rg_root() first answered 0 for whichever monitor had the
+ * focus on any backend that pointed s->r at it, which swm-wl did,
+ * and left every monitor reporting the same number.
  */
 int
 get_region_index(struct swm_region *r)

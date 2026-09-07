@@ -1155,6 +1155,17 @@ test_nb_set_nonblock_bad_fd(void)
 /* The case a blocking call is inside, for the alarm to name. */
 static const char	*running = "(before the first case)";
 
+/*
+ * Name the case and give it its own deadline.  A case that finishes
+ * leaves the deadline armed for the next one, which re-arms it.
+ */
+static void
+begin_case(const char *what)
+{
+	running = what;
+	alarm(20);
+}
+
 static void
 on_alarm(int sig)
 {
@@ -1213,7 +1224,7 @@ pty_readable(int fd)
 static void
 test_stream_pty(void)
 {
-	running = "stream over a pty";
+	begin_case("stream over a pty");
 	struct bus_conn	conn;
 	struct bus_msg	msg;
 	pid_t		pid;
@@ -1335,7 +1346,7 @@ test_stream_pty(void)
 static void
 test_stream_nb(void)
 {
-	running = "nonblocking stream over a pty";
+	begin_case("nonblocking stream over a pty");
 	struct bus_conn	conn;
 	struct bus_msg	msg, out;
 	int		mfd, sfd, fd;
@@ -1394,7 +1405,15 @@ main(void)
 		perror("signal");
 		return (1);
 	}
-	alarm(60);
+	/*
+	 * Per case, not one budget for the binary.  A single alarm has
+	 * to be sized for the whole run on the slowest box it will
+	 * ever meet, and anything less means the cases at the end are
+	 * charged for the time the ones before them took: under load
+	 * the last case reports a hang it did not have.  Each case
+	 * re-arms and names itself.
+	 */
+	begin_case("the socketpair cases");
 
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
 		perror("socketpair");

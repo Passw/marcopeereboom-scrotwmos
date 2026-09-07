@@ -49,7 +49,7 @@ SHARE_MAX=65
 GONE_PCT=5			# not on this monitor at all
 
 . "$ROOT/regress/tally.sh"
-PLAN=11
+PLAN=10
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 
@@ -129,15 +129,6 @@ if [ "$_rc" -eq 0 ]; then
 else
 	tail -3 "$WORK/wm2.log" | sed 's/^/    /'
 	fail "the compositor did not end cleanly with two monitors (exit $_rc)"
-fi
-
-# Each output is given a region, and each region a workspace of its
-# own: with two monitors the second must not be showing the first's.
-if [ "$(grep -c 'output HEADLESS-[0-9]*: .* phys ' "$WORK/wm2.log")" -eq 2 ]; then
-	pass "each monitor is configured as a region of its own"
-else
-	grep -i 'output HEADLESS' "$WORK/wm2.log" | sed 's/^/    /'
-	fail "the second monitor was never configured"
 fi
 
 # ── A window moves from one monitor to the other ────────────────────

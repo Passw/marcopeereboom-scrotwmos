@@ -487,12 +487,15 @@ user_parse(const char *cmdline, struct guest_user *u, int say)
  * the VMM drew in e820 — so this succeeds for the window and would
  * fail for guest memory.
  *
- * What the mapping's caching is, the guest kernel decides: a KVM
- * guest forces its own MTRR view with everything below 4 GiB and
- * above RAM uncached, and O_SYNC would only add a second reason for
- * the same.  The VMM keeps the window above 4 GiB, where the default
- * type is write-back, so a frame copied here sixty times a second is
- * a copy into ordinary memory on both sides.
+ * What the mapping's caching is, the guest kernel decides, and the
+ * address has nothing to do with it: with the MTRRs left at zero a
+ * KVM guest answers uncachable for every range, wherever the window
+ * sits.  What makes it write-back is the default memory type the VMM
+ * sets on the vcpu (setup_mtrr in vmm/arch_x86_64.c), which is why
+ * CONFIG_MTRR is pinned in the guest's fragment.  O_SYNC is left off
+ * because it would ask for uncached outright (x86 maps /dev/mem
+ * UC_MINUS under O_DSYNC) and a frame copied here sixty times a
+ * second would crawl.
  */
 static void
 fb_open(const char *cmdline, struct guest_wire *gw)
@@ -952,8 +955,9 @@ identity_report(pid_t child, const struct guest_user *u)
  * same console, and three writes let a printk land between the
  * prefix and the words it vouches for.  A carriage return would do
  * the same to a terminal by hand, so the line is copied with those
- * dropped — the VMM lets '\r' through and the prefix is what it
- * would overwrite.
+ * dropped.  The VMM's serial filter drops them too; this is the
+ * second of the two, on the side that knows the prefix is what a
+ * carriage return would overwrite.
  *
  * The budget is spent when the next line would not fit, not when it
  * would overflow: at equality the notice itself must still fit, or

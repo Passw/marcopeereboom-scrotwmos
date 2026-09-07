@@ -2059,41 +2059,14 @@ session_bus_launch_configured(void)
 	if (ctx == NULL)
 		return;
 
-	for (i = 0; i < ctx->num_screens; i++) {
-		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
-			struct swm_session	*os;
-			int			 j;
-
-			if (ss->isolation != SWM_SESSION_VM || !ss->defined)
-				continue;
-			for (j = 0; j < ctx->num_screens; j++)
-				TAILQ_FOREACH(os, &ctx->screens[j].sessions,
-				    entry) {
-					if (os == ss ||
-					    os->isolation != SWM_SESSION_VM ||
-					    !os->defined)
-						continue;
-					if (session_uid(os->name) !=
-					    session_uid(ss->name))
-						continue;
-					/*
-					 * The same name is the same session
-					 * — the config makes one of these
-					 * per screen — not a collision; the
-					 * order only decides which of a real
-					 * pair is named first.
-					 */
-					if (strcmp(os->name, ss->name) <= 0)
-						continue;
-					errx(1, "session %s: its name folds "
-					    "to uid %u, as session %s's does; "
-					    "rename one", ss->name,
-					    (unsigned)session_uid(ss->name),
-					    os->name);
-				}
-		}
-	}
-
+	/*
+	 * The fold refusal is session_bus_check_folds', run from
+	 * main() before the display socket exists.  Nothing re-parses
+	 * the config between there and here, and a reload cannot reach
+	 * this function, so a second copy of it here could never fire
+	 * — and two copies of a refusal is how one of them stops being
+	 * maintained.
+	 */
 	for (i = 0; i < ctx->num_screens; i++) {
 		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
 			/*

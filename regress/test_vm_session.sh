@@ -20,7 +20,7 @@
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
-PLAN=79
+PLAN=85
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -450,16 +450,26 @@ unset LD_PRELOAD
 # color; this is a toolkit drawing its own chrome, and the check is
 # that the tile is not blank — a guest that maps a window and paints
 # nothing passes every assert above and fails here.  $1 names the leg.
+#
+# Whether the toolkit applications can be driven at all.  vm_tiles
+# moves the window vm_app spawns, so the two must answer the same
+# question: guarding one on all three applications and the other on
+# gvim alone let vm_tiles run with only foot on the workspace, where
+# one window fills the output and "arrived tiled beside the one
+# already there" and "the master swapped" are both true of the same
+# unchanged pixels.
+#
+vm_apps_missing=0
+for _spec in $VM_APPS; do
+	[ -x "$ROOTFS/usr/bin/$(echo "$_spec" | cut -d: -f1)" ] ||
+	    vm_apps_missing=1
+done
+
 vm_app() {
 	_leg="$1"
-	_missing=0
-	for _spec in $VM_APPS; do
-		_bin=$(echo "$_spec" | cut -d: -f1)
-		[ -x "$ROOTFS/usr/bin/$_bin" ] || _missing=1
-	done
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ] ||
-	    [ "$_missing" -eq 1 ]; then
-		skip_note "grim/wtype/ppm_region or an application missing; the toolkit applications not asserted ($_leg)" 6
+	    [ "$vm_apps_missing" -eq 1 ]; then
+		skip_note "grim/wtype/ppm_region or an application missing; the toolkit applications not asserted ($_leg)" 9
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -474,7 +484,25 @@ vm_app() {
 		esac
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$WTYPE" -M logo -k "$_ws" -m logo 2>>"$LOG" || true
-		wait_log "workspace $_ws shown" "$LOG" 100 || true
+		if ! wait_log "workspace $_ws shown" "$LOG" 100; then
+			fail "the compositor never showed ws $_ws for $_bin ($_leg)"
+			fail "$_bin never reached the host ($_leg)"
+			fail "$_bin painted nothing ($_leg)"
+			continue
+		fi
+		pass "the compositor shows ws $_ws for $_bin ($_leg)"
+		# What the tile looked like before the spawn.  The band
+		# below has no color in it, so "not black" is a
+		# statement about this application only if nothing was
+		# there to begin with.
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$GRIM" -t ppm "$WORKDIR/app.ppm" 2>> "$LOG" || true
+		"$PPM_REGION" "$WORKDIR/app.ppm" \
+		    $((VM_BORDER + 8)) $((VM_BORDER + 8)) \
+		    $((VM_OUT_W - VM_BORDER - 8)) \
+		    $((VM_OUT_H - VM_BORDER - 8)) \
+		    0 5 > /dev/null 2>&1
+		_blank=$?
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$WTYPE" -M logo -M shift -k "$_key" -m shift -m logo \
 		    2>>"$LOG" || true
@@ -485,6 +513,7 @@ vm_app() {
 			grep -iE "spawn|surface" "$SERIAL" "$LOG" | tail -4 |
 			    sed 's/^/    /'
 			fail "$_bin never reached the host ($_leg)"
+			fail "$_bin painted nothing ($_leg)"
 			continue
 		fi
 		# Drawn, not merely mapped: a guest that maps a window and
@@ -508,11 +537,12 @@ vm_app() {
 		mkdir -p "$SHOTS"
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$GRIM" -t png "$SHOTS/vm_${_bin}_$_leg.png" 2>>"$LOG" || true
-		if [ "$_drawn" -eq 1 ]; then
+		if [ "$_drawn" -eq 1 ] && [ "$_blank" -eq 0 ]; then
 			pass "$_bin drew its window in the guest, on the host's screen ($_leg)"
 		else
+			echo "    ws was blank before the spawn: $_blank (0 = yes)"
 			sed 's/^/    /' "$WORKDIR/app.txt" 2>/dev/null
-			fail "$_bin mapped but painted nothing ($_leg)"
+			fail "$_bin painted nothing, or its workspace was not empty first ($_leg)"
 		fi
 	done
 }
@@ -524,8 +554,8 @@ vm_app() {
 # where it may go and refused where it may not.  $1 names the leg.
 vm_tiles() {
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ] ||
-	    [ ! -x "$ROOTFS/usr/bin/gvim" ]; then
-		skip_note "grim/wtype/ppm_region or gvim missing; the tile moves not asserted ($1)" 5
+	    [ "$vm_apps_missing" -eq 1 ]; then
+		skip_note "grim/wtype/ppm_region or an application missing; the tile moves not asserted ($1)" 5
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -535,7 +565,7 @@ vm_tiles() {
 	}
 	_half() {
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-		    "$GRIM" -t ppm "$WORKDIR/tile.ppm" 2>>"$LOG" || true
+		    "$GRIM" -t ppm "$WORKDIR/tile.ppm" 2>> "$LOG" || return 2
 		"$PPM_REGION" -c "$2" "$WORKDIR/tile.ppm" "$3" 40 "$4" \
 		    $((VM_OUT_H - 40)) "$5" 100 > "$WORKDIR/tile.txt" 2>&1
 	}
@@ -550,6 +580,13 @@ vm_tiles() {
 	else
 		grep -i 'mvws\|moved from' "$LOG" | tail -3 | sed 's/^/    /'
 		fail "the window did not move between the session's workspaces ($1)"
+		# Every assert this function still owes, so a real
+		# failure is reported as itself and not as a plan that
+		# did not add up.
+		fail "the window left the workspace it was moved from ($1)"
+		fail "the window arrived, tiled beside the one already there ($1)"
+		fail "swapping the master moves the tile to the other half ($1)"
+		fail "a guest's window may not be moved to the host's workspace ($1)"
 		return
 	fi
 

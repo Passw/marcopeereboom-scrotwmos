@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=57
+PLAN=59
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -297,9 +297,14 @@ key() {
 		_release="-m $_m $_release"
 	done
 	# shellcheck disable=SC2086 — deliberate word splitting.
+	# A dropped key is a setup failure, not an assert: fail() counts
+	# against a plan that has no slot for it, and an unbudgeted
+	# count cancels against a deficit elsewhere and destroys the
+	# reconciliation in both directions.  Say it and let the assert
+	# that depended on the key fail on its own.
 	sudo env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$WL_SOCKET" \
-	    "$WTYPE" $_press -P "$_k" -p "$_k" $_release || \
-	    fail "wtype dropped key $_k"
+	    "$WTYPE" $_press -P "$_k" -p "$_k" $_release ||
+	    echo "    wtype dropped key $_k" >&2
 }
 
 capture_ppm() {
@@ -361,17 +366,52 @@ wait_marker() {
 	return 1
 }
 
+#
+# How many surfaces have ever mapped.  Pooled over the whole log and
+# never decreasing: every session writes here, both surface kinds
+# count, and a closed window's line stays.  So it is only usable as a
+# baseline to compare against — "one more than before this key" — and
+# never as "the Nth application has appeared", which it was.  Even
+# then a dialog of the application before can satisfy it, which is
+# why the two that could not be told apart on the glass each got a
+# workspace of their own below.
+#
 nmapped() {
 	_c=$(grep -cE 'surface [0-9]+ mapped [0-9]+x' "$LOG" 2>/dev/null || true)
 	[ -n "$_c" ] || _c=0
 	echo "$_c"
 }
 
-# wait_mapped <count> <timeout-tenths>
-wait_mapped() {
+# How many times a pattern has appeared so far.
+nmark() {
+	_c=$(grep -cE "$1" "$LOG" 2>/dev/null || true)
+	[ -n "$_c" ] || _c=0
+	echo "$_c"
+}
+
+# wait_mark_after <re> <what> <timeout-tenths> <baseline>: like
+# wait_marker, but satisfied only by a line written after the
+# baseline was taken.  A workspace reused by a second application
+# already has the first one's line in the log.
+wait_mark_after() {
+	_i=0
+	while [ $_i -lt "$3" ]; do
+		if [ "$(nmark "$1")" -gt "$4" ]; then
+			pass "$2"
+			return 0
+		fi
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	fail "$2 (no new '$1' in log)"
+	return 1
+}
+
+# wait_new_surface <baseline> <timeout-tenths>
+wait_new_surface() {
 	_i=0
 	while [ $_i -lt "$2" ]; do
-		[ "$(nmapped)" -ge "$1" ] && return 0
+		[ "$(nmapped)" -gt "$1" ] && return 0
 		sleep 0.1
 		_i=$((_i + 1))
 	done
@@ -400,8 +440,9 @@ fi
 echo ""
 echo "--- test 2: gvim renders in container ---"
 
+_base=$(nmapped)
 key g alt shift
-if wait_mapped 1 300; then
+if wait_new_surface "$_base" 300; then
 	pass "gvim mapped"
 	# Fullscreen tile below the bar; gvim's edit area is white.
 	shot ct_01_gvim 200 200 2300 1400
@@ -414,8 +455,9 @@ fi
 echo ""
 echo "--- test 3: foot renders in container ---"
 
+_base=$(nmapped)
 key Return alt shift
-if wait_mapped 2 300; then
+if wait_new_surface "$_base" 300; then
 	pass "foot mapped"
 	# gvim master left, foot right half.  Prompt in foot's top
 	# rows, 1-30% band (text on black; region was gvim-white
@@ -434,16 +476,28 @@ echo ""
 echo "--- test 4: firefox renders in container ---"
 
 if ! { [ -x "$ROOTFS/usr/bin/firefox" ] || [ -L "$ROOTFS/usr/bin/firefox" ]; }; then
-	skip_note "firefox not in rootfs" 2
+	skip_note "firefox not in rootfs" 3
 else
+	# A workspace of its own, so what is measured is one
+	# application's whole tile and not a corner of somebody else's.
+	# Workspaces 6 to 10 belong to other sessions, so 5 is the one
+	# free workspace and both of these take it in turn — which is
+	# why the wait is for a line written after the key, not for one
+	# anywhere in the log.
+	key 5 alt
+	wait_marker "workspace 5 shown" \
+	    "the compositor shows ws 5 for firefox" 100 || true
+	_base=$(nmark "session test: surface .* on ws 5\$")
 	key b alt shift
 	# Firefox cold start in a container takes tens of seconds.
-	if wait_mapped 3 600; then
-		pass "firefox mapped"
-		shot ct_03_firefox 1350 200 2500 1400
+	if wait_mark_after "session test: surface .* on ws 5\$" \
+	    "firefox reaches the host on ws 5" 600 "$_base"; then
+		shot ct_03_firefox 200 200 2300 1400
 	else
-		fail "firefox did not map within 60s"
+		fail "firefox renders (it never reached the host)"
 	fi
+	key x alt
+	sleep 2
 fi
 
 # ── Test 5: chromium with wayland ozone + writable profile ─────────
@@ -452,16 +506,21 @@ echo ""
 echo "--- test 5: chromium renders in container ---"
 
 if [ ! -x "$ROOTFS/usr/bin/chromium" ]; then
-	skip_note "chromium not in rootfs" 2
+	skip_note "chromium not in rootfs" 3
 else
+	key 5 alt
+	wait_marker "workspace 5 shown" \
+	    "the compositor shows ws 5 for chromium" 100 || true
+	_base=$(nmark "session test: surface .* on ws 5\$")
 	key c alt shift
-	if wait_mapped 4 600; then
-		pass "chromium mapped"
-		# Bottom-right quarter after it stacks under firefox.
-		shot ct_04_chromium 1350 900 2500 1500
+	if wait_mark_after "session test: surface .* on ws 5\$" \
+	    "chromium reaches the host on ws 5" 600 "$_base"; then
+		shot ct_04_chromium 200 200 2300 1400
 	else
-		fail "chromium did not map within 60s"
+		fail "chromium renders (it never reached the host)"
 	fi
+	key x alt
+	sleep 2
 fi
 
 # ── Test 5c: two more toolkit applications, each on its own workspace ─
@@ -867,10 +926,30 @@ if [ "$UBU_GATE" = 1 ]; then
 	if [ ! -x "$LAUNCH_APP" ]; then
 		skip_note "test_launch_app not built" 1
 	else
-		# Empty workspace, then pixels: bus-surface log lines do
-		# not exist for direct clients, so mapping is proven by
-		# the region no longer being black.
-		key 4 alt
+		# A direct client writes no bus-surface line, so the
+		# only proof it mapped is the region ceasing to be
+		# black.  That needs the region to be black first, and
+		# it needs a workspace nothing else has used: ws 4 is
+		# mousepad's from test 5c, so the check passed there
+		# before this test had done anything.  Workspace 5 was
+		# freed again by test 4 and 5 closing what they opened.
+		key 5 alt
+		# Clear whatever the blocks above left here, then prove
+		# it is clear.  Bounded: a window that will not close is
+		# a failure of this test, not a loop.
+		_ubu_ready=0
+		_j=0
+		while [ $_j -lt 6 ]; do
+			capture_ppm
+			if "$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
+			    200 200 2300 1400 99 > /dev/null 2>&1; then
+				_ubu_ready=1
+				break
+			fi
+			key x alt
+			sleep 1
+			_j=$((_j + 1))
+		done
 		sudo -n env XDG_RUNTIME_DIR="$WORKDIR" \
 		    WAYLAND_DISPLAY="$WL_SOCKET" \
 		    "$LAUNCH_APP" --rootfs "$UBU_ROOT" /usr/bin/foot \
@@ -880,19 +959,26 @@ if [ "$UBU_GATE" = 1 ]; then
 		_ubu_ok=0
 		while [ $_j -lt 15 ]; do
 			capture_ppm
-			if ! "$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
-			    200 200 2300 1400 99 >/dev/null 2>&1; then
+			# Exactly 1: ppm_region answers 0 inside the
+			# band, 1 outside it and 2 for any error, and
+			# a capture that failed must not read as a
+			# screen with something on it.
+			"$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
+			    200 200 2300 1400 99 > /dev/null 2>&1
+			if [ $? -eq 1 ]; then
 				_ubu_ok=1
 				break
 			fi
 			sleep 1
 			_j=$((_j + 1))
 		done
+		[ "$_ubu_ready" -eq 1 ] || _ubu_ok=0
 		if [ "$_ubu_ok" = 1 ]; then
 			pass "ubuntu root: foot renders via session machinery"
 		else
+			echo "    workspace was empty first: $_ubu_ready"
 			sed 's/^/    /' "$WORKDIR/ubu.log" | tail -6
-			fail "ubuntu root: foot never rendered"
+			fail "ubuntu root: foot never rendered, or the workspace was not empty to begin with"
 		fi
 		shot ct_06_ubuntu_foot
 		sudo -n kill "$UBU_PID" 2>/dev/null || true

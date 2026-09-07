@@ -553,13 +553,26 @@ setup_mtrr(struct vm *vm)
 		struct kvm_msrs		hdr;
 		struct kvm_msr_entry	e[1];
 	} msrs;
+	int				rv;
 
 	memset(&msrs, 0, sizeof(msrs));
 	msrs.hdr.nmsrs = 1;
 	msrs.e[0].index = MSR_MTRRdefType;
 	msrs.e[0].data = MTRR_DEF_ENABLE | MTRR_TYPE_WB;
-	if (ioctl(vm->vcpu_fd, KVM_SET_MSRS, &msrs) != 1) {
+	/*
+	 * KVM_SET_MSRS answers with the number it set, so there are
+	 * three outcomes and not two: 1 is done, a negative is the
+	 * ioctl failing and sets errno, and 0 is the MSR refused with
+	 * errno untouched.  Reporting that last one with warn(3)
+	 * prints whatever errno happened to hold.
+	 */
+	rv = ioctl(vm->vcpu_fd, KVM_SET_MSRS, &msrs);
+	if (rv < 0) {
 		warn("KVM_SET_MSRS: the guest's default memory type");
+		return (-1);
+	}
+	if (rv != 1) {
+		warnx("KVM_SET_MSRS: MTRRdefType refused by kvm");
 		return (-1);
 	}
 	return (0);
