@@ -20,7 +20,7 @@
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
-PLAN=85
+PLAN=93
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -214,6 +214,8 @@ program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
 program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOR'
 bind[gterm]		= MOD+Shift+f
+program[nomenu]		= swm-no-such-launcher
+bind[nomenu]		= MOD+Shift+p
 program[gvim]		= gvim -f --clean
 bind[gvim]		= MOD+Shift+g
 program[galculator]	= galculator
@@ -555,6 +557,111 @@ vm_app() {
 # guest is never asked.  foot joins gvim on one workspace so there are
 # two tiles to reorder, the master swaps, and then the window is sent
 # where it may go and refused where it may not.  $1 names the leg.
+# How many times a pattern has appeared in a file so far.  grep -c
+# prints 0 and exits 1 when it matches nothing, so the status is
+# swallowed on its own line: "|| echo 0" after it appends a second
+# line and the count stops being a number a test can compare.
+nlog() {
+	_c=$(grep -c "$1" "$2" 2> /dev/null || true)
+	[ -n "$_c" ] || _c=0
+	echo "$_c"
+}
+
+#
+# The launcher is the guest's.
+#
+# MOD+p is a spawn binding like every other one — BINDKEYSPAWN in
+# keybind.c, FN_SPAWN_CUSTOM, action_spawn_custom — so on a VM's
+# workspace it takes the session route and the guest's compositor
+# execs it.  What runs there reads the guest's PATH in its own
+# process, which is the list; nothing about the host's installed
+# software can reach it and nothing has to cross the wire to say so.
+# That is the whole of the decision, and it is what these asserts
+# hold: where the launcher runs, not what a launcher lists, which is
+# wmenu's business and PATH's.
+#
+# The list itself is not read here.  Selecting an entry means typing
+# one, and what the guest makes of a keycode is the guest's own until
+# the keymap goes in band.
+#
+vm_menu() {
+	if [ -z "$WTYPE" ]; then
+		skip_note "wtype missing; the guest's launcher not asserted ($1)" 4
+		return
+	fi
+	if [ ! -x "$ROOTFS/usr/bin/wmenu-run" ]; then
+		skip_note "no wmenu-run in the rootfs; the guest's launcher not asserted ($1)" 4
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+
+	# The VM's workspace, and a sentinel for the host: the program
+	# bound on workspace 1 touches a file, so an unchanged mtime is
+	# the proof that nothing ran here instead.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
+	if ! wait_log "workspace 2 shown" "$LOG" 100; then
+		fail "the compositor never showed the VM's workspace ($1)"
+		fail "the guest execs the launcher ($1)"
+		fail "the launcher's window reaches the host ($1)"
+		fail "a launcher that is not installed says so ($1)"
+		return
+	fi
+	pass "the compositor shows the VM's workspace for the launcher ($1)"
+
+	_m=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
+	_surf=$(nlog "session vm1: surface .* created (overlay" "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
+
+	# The guest's own compositor says what it was handed and what it
+	# ran, on the serial, under PID 1's prefix.
+	if wait_log "spawn: .*wmenu-run" "$SERIAL" 300 &&
+	    [ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" = "$_m" ]; then
+		pass "the guest execs the launcher, and the host runs nothing ($1)"
+	else
+		grep -iE "spawn" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "the launcher did not run in the guest, or the host ran it ($1)"
+	fi
+
+	# A launcher is a layer-shell client, so what arrives is an
+	# overlay: focused, so the keys reach it, and on no workspace,
+	# because a dock is on none.  That is the surface kind a session
+	# can hand the compositor to read a workspace that is not there,
+	# and the guest's own menu is what produces one.
+	_i=0
+	_got=0
+	while [ $_i -lt 300 ]; do
+		[ "$(nlog "session vm1: surface .* created (overlay" \
+		    "$LOG")" -gt "$_surf" ] && _got=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if [ "$_got" -eq 1 ]; then
+		pass "the launcher's overlay reaches the host from the guest ($1)"
+	else
+		grep -E "session vm1: surface|exited with status" "$LOG" |
+		    tail -4 | sed 's/^/    /'
+		grep -iE "wmenu|spawn: child exec|exited with status" "$SERIAL" |
+		    tail -4 | sed 's/^/    /'
+		fail "the launcher drew nothing the host received ($1)"
+	fi
+
+	# A guest without a launcher is not silent.  sh says the command
+	# was not found and the compositor's reaper says the status, both
+	# relayed under the guest's prefix.
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k p -m shift -m logo 2>> "$LOG" || true
+	if wait_log "swm-no-such-launcher" "$SERIAL" 300 &&
+	    wait_log "exited with status 127" "$SERIAL" 100; then
+		pass "a launcher that is not installed says so, and says 127 ($1)"
+	else
+		grep -iE "no-such-launcher|status 127" "$SERIAL" | tail -3 |
+		    sed 's/^/    /'
+		fail "a missing launcher failed silently ($1)"
+	fi
+}
+
 vm_tiles() {
 	if [ -z "$GRIM" ] || [ -z "$WTYPE" ] || [ ! -x "$PPM_REGION" ] ||
 	    [ "$vm_apps_missing" -eq 1 ]; then
@@ -836,6 +943,7 @@ fi
 vm_pixels none
 vm_app none
 vm_tiles none
+vm_menu none
 
 VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 if [ -z "$VM_PID" ]; then
@@ -897,16 +1005,15 @@ else
 	_kept=0
 	wait_log 'keeping the running config' "$LOG" 50 && _kept=1
 	_m3=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
-	_before=$(grep -c 'refusing host-side spawn' "$LOG" 2> /dev/null || echo 0)
+	_before=$(nlog 'refusing host-side spawn' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>> "$LOG" ||
 	    true
 	_i=0
 	_refused=0
 	while [ $_i -lt 50 ]; do
-		[ "$(grep -c 'refusing host-side spawn' "$LOG" \
-		    2> /dev/null || echo 0)" -gt "$_before" ] && _refused=1 &&
-		    break
+		[ "$(nlog 'refusing host-side spawn' "$LOG")" -gt \
+		    "$_before" ] && _refused=1 && break
 		sleep 0.2
 		_i=$((_i + 1))
 	done
@@ -1071,6 +1178,7 @@ else
 	vm_pixels privsep
 	vm_app privsep
 	vm_tiles privsep
+	vm_menu privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	# kind=vm crossed the wire, structurally: the session pid IS
