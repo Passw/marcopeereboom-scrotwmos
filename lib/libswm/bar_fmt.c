@@ -69,34 +69,6 @@ extern char		*workspace_mark_active_suffix;
 extern char		*workspace_mark_empty;
 extern char		*workspace_mark_empty_suffix;
 
-/* --- Region index -------------------------------------------------------- */
-
-int
-get_region_index(struct swm_region *r)
-{
-	struct swm_region	*rr;
-	int			 ridx;
-
-	if (r == NULL)
-		return (-1);
-
-	if (rg_root(r))
-		return (0);
-
-	/* Dynamic regions begin at 1. */
-	ridx = 1;
-	TAILQ_FOREACH(rr, &r->s->rl, entry) {
-		if (rr == r)
-			break;
-		ridx++;
-	}
-
-	if (rr == NULL)
-		return (-1);
-
-	return (ridx);
-}
-
 /* --- Version toggle ------------------------------------------------------ */
 
 /*

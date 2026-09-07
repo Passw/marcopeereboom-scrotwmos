@@ -510,7 +510,6 @@ void		 focus_follow(struct swm_screen *, struct swm_region *,
 		     struct swm_win *);
 int		 apply_unfocus(struct swm_workspace *, struct swm_win *);
 struct swm_region *get_current_region(struct swm_screen *);
-struct swm_region *get_region(struct swm_screen *, int);
 struct swm_win	*get_main_window(struct swm_workspace *);
 struct swm_win	*get_pointer_win(struct swm_screen *);
 bool		 follow_pointer(struct swm_screen *, unsigned int);

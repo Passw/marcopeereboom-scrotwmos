@@ -49,7 +49,7 @@ SHARE_MAX=65
 GONE_PCT=5			# not on this monitor at all
 
 . "$ROOT/regress/tally.sh"
-PLAN=10
+PLAN=11
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 
@@ -74,6 +74,8 @@ program[a]		= $TESTAPP -t mh-a -c $A_COLOR -p solid -d 120000
 program[b]		= $TESTAPP -t mh-b -c $B_COLOR -p solid -d 120000
 bind[a]			= MOD+Shift+Return
 bind[b]			= MOD+Shift+b
+program[idx]		= sh -c 'echo "\$0" >> $WORK/idx.txt' \$region_index
+bind[idx]		= MOD+i
 bind[rg_1]		= MOD+q
 bind[rg_2]		= MOD+w
 bind[mvrg_1]		= MOD+Shift+q
@@ -158,13 +160,13 @@ fi
 # the other must stay, keeping the monitor it is on.
 
 if [ ! -x "$TESTAPP" ] || [ ! -x "$PPM_REGION" ]; then
-	skip_note "wl_testapp or ppm_region not built" 6
+	skip_note "wl_testapp or ppm_region not built" 7
 	tally_done
 fi
 GRIM="$(command -v grim 2> /dev/null || true)"
 WTYPE="$(command -v wtype 2> /dev/null || true)"
 if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
-	skip_note "grim or wtype not installed" 6
+	skip_note "grim or wtype not installed" 7
 	tally_done
 fi
 
@@ -183,7 +185,7 @@ while [ $_i -lt 100 ]; do
 done
 if [ -z "$SOCK" ]; then
 	tail -3 "$WORK/move.log" | sed 's/^/    /'
-	skip_note "the compositor did not start" 6
+	skip_note "the compositor did not start" 7
 	tally_done
 fi
 
@@ -269,6 +271,7 @@ if [ -z "$HOME_OUT" ]; then
 	fail "the key sends the focused window across (no window)"
 	fail "the window left behind keeps its monitor (no window)"
 	fail "the opposite key brings it back (no window)"
+	fail "each monitor answers with its own number (no window)"
 	tally_done
 fi
 pass "a window opens on the monitor that has the focus ($HOME_OUT)"
@@ -330,6 +333,28 @@ if _await "$HOME_OUT" "$B_COLOR" "$SHARE_PCT" "$SHARE_MAX" &&
 else
 	_why
 	fail "the window did not come back to $HOME_OUT"
+fi
+
+# The number a monitor answers with.  $region_index is get_region_index
+# in libswm, and it used to ask whether the region was the screen's
+# root.  swm-wl points that at whichever region has the focus, so
+# every monitor called itself 0 and the bar's +R could not tell them
+# apart.  Membership in the region list is the question, and the
+# answer is the same arithmetic the rg_N bindings use.
+_k -M logo -k q -m logo
+sleep 1
+_k -M logo -k i -m logo
+sleep 1
+_k -M logo -k w -m logo
+sleep 1
+_k -M logo -k i -m logo
+sleep 2
+if [ "$(tr -d '\n' < "$WORK/idx.txt" 2> /dev/null)" = "12" ]; then
+	pass "each monitor answers with its own number"
+else
+	echo "    region_index said: $(tr '\n' ' ' < "$WORK/idx.txt" \
+	    2> /dev/null), want 1 then 2"
+	fail "the monitors did not number themselves"
 fi
 
 tally_done

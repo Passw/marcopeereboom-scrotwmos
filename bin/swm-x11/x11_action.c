@@ -245,24 +245,6 @@ enum {
 /*                       EXTRACTED HELPER FUNCTIONS                       */
 /* ====================================================================== */
 
-struct swm_region *
-get_region(struct swm_screen *s, int index)
-{
-	struct swm_region	*r;
-	int			 i;
-
-	DNPRINTF(SWM_D_FOCUS, "id: %d\n", index);
-
-	if (index == 0)
-		return (s->r);
-
-	r = TAILQ_FIRST(&s->rl);
-	for (i = 0; r && i < index - 1; ++i)
-		r = TAILQ_NEXT(r, entry);
-
-	return (r);
-}
-
 const char *
 get_wm_state_label(uint32_t state)
 {

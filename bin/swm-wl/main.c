@@ -3599,17 +3599,11 @@ action_rg_prev(void)
 static void
 action_rg_n(int n)
 {
-	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	int			 i = 0;
 
-	TAILQ_FOREACH(r, &s->rl, entry) {
-		if (i == n) {
-			focus_region(r);
-			return;
-		}
-		i++;
-	}
+	r = get_region(&wscr.base, n);
+	if (r != NULL)
+		focus_region(r);
 }
 
 static void
@@ -3617,16 +3611,11 @@ action_mvrg_n(int n)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
-	int			 i = 0;
 
 	if (s->focus == NULL)
 		return;
 
-	TAILQ_FOREACH(r, &s->rl, entry) {
-		if (i == n)
-			break;
-		i++;
-	}
+	r = get_region(s, n);
 	if (r == NULL || r->ws == NULL || r == s->r)
 		return;
 
@@ -4329,8 +4318,8 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_SCREEN_NEXT:		action_rg_next(); break;
 	case FN_RG_PREV:
 	case FN_SCREEN_PREV:		action_rg_prev(); break;
-	case FN_RG_N:			action_rg_n(bp->num - 1); break;
-	case FN_MVRG_N:			action_mvrg_n(bp->num - 1); break;
+	case FN_RG_N:			action_rg_n(bp->num); break;
+	case FN_MVRG_N:			action_mvrg_n(bp->num); break;
 	case KF_MVRG_NEXT:
 	case FN_RG_MOVE_NEXT:		action_rg_move_next(); break;
 	case KF_MVRG_PREV:

@@ -716,6 +716,8 @@ struct swm_win	*get_main_window(struct swm_workspace *);
 int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *);
 
 /* layout.c */
+struct swm_region *get_region(struct swm_screen *, int);
+int	get_region_index(struct swm_region *);
 void	update_gravity(struct swm_win *);
 int	count_win(struct swm_workspace *, int);
 void	swm_stack(struct swm_ctx *, struct swm_region *);
@@ -806,7 +808,6 @@ int		 setconfspawnflags(uint8_t, const char *, const char *, int,
 		    char **);
 
 /* bar_fmt.c */
-int		 get_region_index(struct swm_region *);
 void		 bar_window_state(char *, size_t, struct swm_win *);
 void		 bar_workspace_indicator(char *, size_t, struct swm_region *);
 void		 bar_urgent(struct swm_screen *, char *, size_t);
