@@ -19,7 +19,8 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
+# 3 before either leg — the fold collision, session_env, and the
+# control — then leg 1 (driver none) 48 and leg 2 (privsep) 51.
 PLAN=102
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
@@ -54,6 +55,11 @@ VM_FOOT_COLOR=001122
 # the config below.  Each gets a workspace of its own so its tile is
 # the whole of one, and each is captured for review.
 VM_APPS="gvim:3 galculator:4 mousepad:5"
+# The locale the volumes are told to carry.  Not the host's: the test
+# would then compare the host to itself, and on a box where LANG is
+# unset it could not tell the guest reading its volume from a default
+# compiled into the agent.
+VM_LANG=xx_YY.UTF-8
 # A second VM session whose name folds to vm1's uid (session_uid: the
 # same FNV-1a fold; found by trying names).  The compositor must
 # refuse it by name before it is launched, and say so.
@@ -162,6 +168,13 @@ cleanup() {
 	fi
 	if [ -n "$SUDO_RAN" ]; then
 		sudo -n rm -rf "$WORKDIR" 2>/dev/null || rm -rf "$WORKDIR"
+		# The children first: rmdir is not recursive, and with
+		# two VMs there are two of them.  A leftover child left
+		# the parent behind for the next run to trip over.
+		for _cg in /sys/fs/cgroup/scrotwm/*; do
+			[ -d "$_cg" ] || continue
+			sudo -n rmdir "$_cg" 2> /dev/null || true
+		done
 		sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 	else
 		rm -rf "$WORKDIR"
@@ -184,12 +197,14 @@ VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vm.XXXXXX")
 DISK="$VOLDIR/disk.img"
 DISK2="$VOLDIR/disk2.img"
 SUDO_RAN=1
-sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK2" 4G \
+sudo -n env VOLUME_LANG="$VM_LANG" sh "$ROOT/scripts/mkvolume.sh" \
+    "$ROOTFS" "$DISK2" 4G \
     > "$WORKDIR/mkvolume2.log" 2>&1 || {
 	sed 's/^/    /' "$WORKDIR/mkvolume2.log"
-	skip "the volume tool failed for the second VM"
+	exit 1
 }
-sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
+sudo -n env VOLUME_LANG="$VM_LANG" sh "$ROOT/scripts/mkvolume.sh" \
+    "$ROOTFS" "$DISK" 4G \
     > "$WORKDIR/mkvolume.log" 2>&1 || {
 	sed 's/^/    /' "$WORKDIR/mkvolume.log"
 	exit 1
@@ -476,6 +491,8 @@ unset LD_PRELOAD
 # already there" and "the master swapped" are both true of the same
 # unchanged pixels.
 #
+vm_menu_missing=0
+[ -x "$ROOTFS/usr/bin/wmenu-run" ] || vm_menu_missing=1
 vm_apps_missing=0
 for _spec in $VM_APPS; do
 	[ -x "$ROOTFS/usr/bin/$(echo "$_spec" | cut -d: -f1)" ] ||
@@ -604,7 +621,7 @@ vm_menu() {
 		skip_note "wtype missing; the guest's launcher not asserted ($1)" 5
 		return
 	fi
-	if [ ! -x "$ROOTFS/usr/bin/wmenu-run" ]; then
+	if [ "$vm_menu_missing" -eq 1 ]; then
 		skip_note "no wmenu-run in the rootfs; the guest's launcher not asserted ($1)" 5
 		return
 	fi
@@ -667,12 +684,12 @@ vm_menu() {
 	# takes no session_env — the key would reach the VMM on the
 	# host's side and never the userland — so LANG comes from the
 	# volume's own /etc/locale.conf, read in the guest.
-	# What the volume tool wrote when it made the disk: the host's
-	# LANG, which is the default a guest on this desktop gets.
-	_lang="${LANG:-C.UTF-8}"
+	# What the volume tool was told to write, which nothing else on
+	# the box produces.
+	_lang="$VM_LANG"
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k l -m shift -m logo 2>> "$LOG" || true
-	if [ -n "$_lang" ] && wait_log "swmlang=$_lang" "$SERIAL" 300; then
+	if wait_log "swmlang=$_lang" "$SERIAL" 300; then
 		pass "a guest's program runs with the locale its volume names ($1)"
 	else
 		echo "    the volume was given LANG=$_lang"
@@ -683,10 +700,19 @@ vm_menu() {
 	# A guest without a launcher is not silent.  sh says the command
 	# was not found and the compositor's reaper says the status, both
 	# relayed under the guest's prefix.
+	_127=$(nlog "exited with status 127" "$SERIAL")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k p -m shift -m logo 2>> "$LOG" || true
-	if wait_log "swm-no-such-launcher" "$SERIAL" 300 &&
-	    wait_log "exited with status 127" "$SERIAL" 100; then
+	_i=0
+	_gone=0
+	while [ $_i -lt 300 ]; do
+		[ "$(nlog "exited with status 127" "$SERIAL")" -gt "$_127" ] &&
+		    _gone=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if [ "$_gone" -eq 1 ] &&
+	    wait_log "swm-no-such-launcher" "$SERIAL" 100; then
 		pass "a launcher that is not installed says so, and says 127 ($1)"
 	else
 		grep -iE "no-such-launcher|status 127" "$SERIAL" | tail -3 |
@@ -707,8 +733,12 @@ vm_menu() {
 # must not hear the other's.
 #
 vm_two() {
-	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the second VM not asserted ($1)" 3
+	# vm_two drives the launcher too, so it must answer the same
+	# question vm_menu does: guarding one on the launcher and the
+	# other on wtype alone made a missing package a hard failure
+	# here and an honest skip there.
+	if [ -z "$WTYPE" ] || [ "$vm_menu_missing" -eq 1 ]; then
+		skip_note "wtype or wmenu-run missing; the second VM not asserted ($1)" 3
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -1173,7 +1203,17 @@ else
 	sed -i 's/^session_isolation\[vm1\].*/session_isolation[vm1]\t= vm/' "$WORKDIR/swm.conf"
 fi
 
-kill "$WM_PID" 2>/dev/null || true
+# Bounded, like the one in cleanup: a compositor that does not go on
+# TERM would otherwise hang the run here, between the legs, with two
+# guests still to drain and nothing on the screen to say why.
+kill "$WM_PID" 2> /dev/null || true
+_i=0
+while [ $_i -lt 50 ]; do
+	kill -0 "$WM_PID" 2> /dev/null || break
+	sleep 0.1
+	_i=$((_i + 1))
+done
+kill -9 "$WM_PID" 2> /dev/null || true
 wait "$WM_PID" 2>/dev/null || true
 WM_PID=""
 
