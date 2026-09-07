@@ -170,7 +170,7 @@ term_spawn(const char *shell)
 	if (s->r_focus && s->r_focus->ws)
 		ws = s->r_focus->ws;
 	else
-		ws = s->r->ws;
+		ws = s->r_focus->ws;
 	win->ws = ws;
 
 	/* Insert into managed list. */

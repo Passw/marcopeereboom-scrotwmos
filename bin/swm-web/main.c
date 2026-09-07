@@ -130,10 +130,10 @@ do_stack(void)
 	struct web_win	*ww;
 	int		 cols, rows;
 
-	swm_stack(ctx, wscr.base.r);
+	swm_stack(ctx, wscr.base.r_focus);
 
 	/* Resize PTYs to match computed geometry. */
-	TAILQ_FOREACH(w, &wscr.base.r->ws->winlist, entry) {
+	TAILQ_FOREACH(w, &wscr.base.r_focus->ws->winlist, entry) {
 		if (HIDDEN(w))
 			continue;
 		ww = WEB_WIN(w);
@@ -200,7 +200,7 @@ send_layout(void)
 		return;
 	p += n; rem -= n;
 
-	TAILQ_FOREACH(w, &wscr.base.r->ws->winlist, entry) {
+	TAILQ_FOREACH(w, &wscr.base.r_focus->ws->winlist, entry) {
 		ww = WEB_WIN(w);
 		if (HIDDEN(w))
 			continue;
@@ -352,16 +352,16 @@ send_bar(void)
 
 	extern bool	bar_enabled;
 
-	if (wscr.base.r == NULL || ctrl_wsi == NULL)
+	if (wscr.base.r_focus == NULL || ctrl_wsi == NULL)
 		return;
 
 	if (!bar_enabled)
 		return;
 
 	/* Refresh the stacker string. */
-	if (wscr.base.r->ws && wscr.base.r->ws->cur_layout &&
-	    wscr.base.r->ws->cur_layout->l_string)
-		wscr.base.r->ws->cur_layout->l_string(wscr.base.r->ws);
+	if (wscr.base.r_focus->ws && wscr.base.r_focus->ws->cur_layout &&
+	    wscr.base.r_focus->ws->cur_layout->l_string)
+		wscr.base.r_focus->ws->cur_layout->l_string(wscr.base.r_focus->ws);
 
 	/*
 	 * Same chain as bar_draw() in x11_bar.c:
@@ -370,12 +370,12 @@ send_bar(void)
 	 * 3. bar_replace: expand +L, +S, +W etc.
 	 */
 	bar_fmt_expand(fmtexp, sizeof(fmtexp));
-	bar_fmt(fmtexp, fmtnew, wscr.base.r, sizeof(fmtnew));
+	bar_fmt(fmtexp, fmtnew, wscr.base.r_focus, sizeof(fmtnew));
 	bar[0] = '\0';
-	bar_replace(fmtnew, bar, wscr.base.r, sizeof(bar));
+	bar_replace(fmtnew, bar, wscr.base.r_focus, sizeof(bar));
 
 	/* Current workspace index. */
-	ws_idx = wscr.base.r->ws ? wscr.base.r->ws->idx : 0;
+	ws_idx = wscr.base.r_focus->ws ? wscr.base.r_focus->ws->idx : 0;
 
 	/* Escape the bar text for JSON. */
 	{
@@ -1621,7 +1621,7 @@ static void
 action_switch_ws(int ws_idx)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r = s->r;
+	struct swm_region	*r = s->r_focus;
 	struct swm_workspace	*ws, *old_ws;
 	struct swm_win		*w;
 
@@ -1712,10 +1712,10 @@ action_focus_main(void)
 	struct swm_workspace	*ws;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 
 	/* Find the master window via libswm helper. */
 	w = get_main_window(ws);
@@ -1800,7 +1800,7 @@ action_cycle_layout(void)
 	struct swm_workspace		*ws;
 	int				 i;
 
-	ws = wscr.base.r->ws;
+	ws = wscr.base.r_focus->ws;
 	if (ws == NULL)
 		return;
 
@@ -1884,7 +1884,7 @@ action_swap_main(void)
 static void
 action_master_grow(void)
 {
-	struct swm_workspace	*ws = wscr.base.r->ws;
+	struct swm_workspace	*ws = wscr.base.r_focus->ws;
 
 	if (ws && ws->cur_layout && ws->cur_layout->l_config)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_MASTERGROW);
@@ -1894,7 +1894,7 @@ action_master_grow(void)
 static void
 action_master_shrink(void)
 {
-	struct swm_workspace	*ws = wscr.base.r->ws;
+	struct swm_workspace	*ws = wscr.base.r_focus->ws;
 
 	if (ws && ws->cur_layout && ws->cur_layout->l_config)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_MASTERSHRINK);
@@ -1904,7 +1904,7 @@ action_master_shrink(void)
 static void
 action_master_add(void)
 {
-	struct swm_workspace	*ws = wscr.base.r->ws;
+	struct swm_workspace	*ws = wscr.base.r_focus->ws;
 
 	if (ws && ws->cur_layout && ws->cur_layout->l_config)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_MASTERADD);
@@ -1914,7 +1914,7 @@ action_master_add(void)
 static void
 action_master_del(void)
 {
-	struct swm_workspace	*ws = wscr.base.r->ws;
+	struct swm_workspace	*ws = wscr.base.r_focus->ws;
 
 	if (ws && ws->cur_layout && ws->cur_layout->l_config)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_MASTERDEL);
@@ -1925,7 +1925,7 @@ static void
 action_layout_vertical(void)
 {
 	extern struct swm_layout	layouts[];
-	struct swm_workspace		*ws = wscr.base.r->ws;
+	struct swm_workspace		*ws = wscr.base.r_focus->ws;
 
 	if (ws == NULL)
 		return;
@@ -1938,7 +1938,7 @@ static void
 action_layout_horizontal(void)
 {
 	extern struct swm_layout	layouts[];
-	struct swm_workspace		*ws = wscr.base.r->ws;
+	struct swm_workspace		*ws = wscr.base.r_focus->ws;
 
 	if (ws == NULL)
 		return;
@@ -2049,7 +2049,7 @@ static void
 action_ws_next(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r = s->r;
+	struct swm_region	*r = s->r_focus;
 	struct swm_workspace	*nws;
 	int			 idx, start;
 
@@ -2081,7 +2081,7 @@ static void
 action_ws_prev(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r = s->r;
+	struct swm_region	*r = s->r_focus;
 	struct swm_workspace	*nws;
 	int			 idx, start;
 
@@ -2111,7 +2111,7 @@ action_ws_prev(void)
 static void
 action_ws_prior(void)
 {
-	struct swm_region	*r = wscr.base.r;
+	struct swm_region	*r = wscr.base.r_focus;
 
 	if (r == NULL || r->ws_prior == NULL)
 		return;
@@ -2263,10 +2263,10 @@ action_uniconify(void)
 	int			 rem = sizeof(buf);
 	int			 n, first = 1;
 
-	if (wscr.base.r == NULL)
+	if (wscr.base.r_focus == NULL)
 		return;
 
-	ws = wscr.base.r->ws;
+	ws = wscr.base.r_focus->ws;
 
 	n = snprintf(p, rem, "{\"type\":\"uniconify_list\",\"windows\":[");
 	if (n >= rem)
@@ -2369,7 +2369,7 @@ handle_control_msg(const char *msg, size_t len)
 			struct swm_screen	*s = &wscr.base;
 
 			fw = find_web_win(focus_id);
-			if (fw != NULL && fw->w.ws == s->r->ws &&
+			if (fw != NULL && fw->w.ws == s->r_focus->ws &&
 			    !HIDDEN(&fw->w) && s->focus != &fw->w) {
 				set_focus(s, &fw->w);
 				set_ws_focus(fw->w.ws, &fw->w);
@@ -2453,9 +2453,9 @@ handle_control_msg(const char *msg, size_t len)
 		if (w > 0 && w <= 32767 && h > 0 && h <= 32767) {
 			screen_w = w;
 			screen_h = h;
-			WIDTH(wscr.base.r) = w;
-			HEIGHT(wscr.base.r) = h;
-			wscr.base.r->g_usable = wscr.base.r->g;
+			WIDTH(wscr.base.r_focus) = w;
+			HEIGHT(wscr.base.r_focus) = h;
+			wscr.base.r_focus->g_usable = wscr.base.r_focus->g;
 			layout_dirty = 1;
 		}
 	}
@@ -2845,7 +2845,7 @@ static void
 setup_screen(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r;
+	struct swm_region	*r, *rr;
 
 	s->idx = 0;
 
@@ -2878,7 +2878,30 @@ setup_screen(void)
 		r->ws->cur_layout = &layouts[SWM_V_STACK];
 	}
 
-	s->r = r;
+	/*
+	 * The screen's root region, the shape swm-x11 and swm-wl both
+	 * have.  libswm asks about it by name — win_free() is "on the
+	 * root workspace" — so pointing s->r at the one live region
+	 * made every window on the workspace being shown report free,
+	 * and put that region at index 1 rather than 0 in
+	 * get_region_index.  It is not in s->rl: it is no monitor.
+	 */
+	if ((rr = calloc(1, sizeof(struct web_region))) == NULL)
+		err(1, "setup_screen: calloc root region");
+	s->r = rr;
+	s->r->s = s;
+	X(s->r) = 0;
+	Y(s->r) = 0;
+	WIDTH(s->r) = screen_w;
+	HEIGHT(s->r) = screen_h;
+	s->r->g_usable = s->r->g;
+	s->r->ws = get_workspace(s, -1);
+	s->r->ws->r = s->r;
+	{
+		extern struct swm_layout	layouts[];
+		s->r->ws->cur_layout = &layouts[SWM_FLOATING_STACK];
+	}
+
 	s->r_focus = r;
 	s->focus = NULL;
 	s->managed_count = 0;
