@@ -20,7 +20,7 @@
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
-PLAN=78
+PLAN=79
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -756,7 +756,7 @@ fi
 # the user the launcher folded the session's name into, with no new
 # privileges; and from its own proc that it holds the console, the
 # compositor's log pipe, and nothing else — no wire, no window.
-if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1" "$SERIAL"; then
+if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1 bnd 0" "$SERIAL"; then
 	pass "the guest's compositor runs as the session's user, by the kernel's record (none)"
 else
 	grep 'guest-std compositor' "$SERIAL" | sed 's/^/    /'
@@ -824,7 +824,7 @@ fi
 # is asserted, so a dropped SIGHUP cannot pass as a reload.  The
 # focused workspace is still the VM's from the pixel leg.
 if [ -z "$WTYPE" ]; then
-	skip_note "wtype missing; the reload flip not asserted" 1
+	skip_note "wtype missing; the reload cases not asserted" 2
 else
 	sed -i 's/^session_isolation\[vm1\].*/session_isolation[vm1]\t= none/' "$WORKDIR/swm.conf"
 	kill -HUP "$WM_PID" 2>/dev/null || true
@@ -844,6 +844,39 @@ else
 		echo "    reloaded=$_reloaded"
 		grep -iE 'spawn|reload' "$LOG" | tail -4 | sed 's/^/    /'
 		fail "after the reload the dead VM's workspace spawned on the host, or the reload was not seen"
+	fi
+	# And a reload that cannot read its file changes nothing.  The
+	# tear-down comes before the re-parse, so a config that has been
+	# renamed, or whose directory went away, used to leave every
+	# workspace with no session on it — and a workspace with no
+	# session sends the spawn to the host, which is the one thing a
+	# VM's workspace must never do.
+	mv "$WORKDIR/swm.conf" "$WORKDIR/swm.conf.away"
+	kill -HUP "$WM_PID" 2> /dev/null || true
+	_kept=0
+	wait_log 'keeping the running config' "$LOG" 50 && _kept=1
+	_m3=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
+	_before=$(grep -c 'refusing host-side spawn' "$LOG" 2> /dev/null || echo 0)
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>> "$LOG" ||
+	    true
+	_i=0
+	_refused=0
+	while [ $_i -lt 50 ]; do
+		[ "$(grep -c 'refusing host-side spawn' "$LOG" \
+		    2> /dev/null || echo 0)" -gt "$_before" ] && _refused=1 &&
+		    break
+		sleep 0.2
+		_i=$((_i + 1))
+	done
+	mv "$WORKDIR/swm.conf.away" "$WORKDIR/swm.conf"
+	if [ "$_kept" -eq 1 ] && [ "$_refused" -eq 1 ] && \
+	    [ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" = "$_m3" ]; then
+		pass "a reload that cannot read its config keeps the workspace's session"
+	else
+		echo "    kept=$_kept refused=$_refused"
+		grep -iE 'spawn|reload|keeping' "$LOG" | tail -4 | sed 's/^/    /'
+		fail "an unreadable config un-owned the workspace, or the spawn reached the host"
 	fi
 	# Leg 2 boots the same config: put the VM back.
 	sed -i 's/^session_isolation\[vm1\].*/session_isolation[vm1]\t= vm/' "$WORKDIR/swm.conf"
@@ -947,7 +980,7 @@ else
 		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 		fail "guest serial lost under the monitor"
 	fi
-	if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1" "$SERIAL"; then
+	if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1 bnd 0" "$SERIAL"; then
 		pass "the guest's compositor runs as the session's user, by the kernel's record (privsep)"
 	else
 		grep 'guest-std compositor' "$SERIAL" | sed 's/^/    /'

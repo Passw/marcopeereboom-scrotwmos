@@ -869,8 +869,8 @@ static int
 identity_report(pid_t child, const struct guest_user *u)
 {
 	FILE		*f;
-	char		path[64], line[256], out[224], groups[128];
-	unsigned long long capeff = 1, capprm = 1, capinh = 1;
+	char		path[64], line[256], out[288], groups[128];
+	unsigned long long capeff = 1, capprm = 1, capinh = 1, capbnd = 1;
 	unsigned	uid[4], gid[4];
 	int		got_uid = 0, got_gid = 0, nnp = -1;
 
@@ -895,6 +895,8 @@ identity_report(pid_t child, const struct guest_user *u)
 			;
 		else if (sscanf(line, "CapInh:\t%llx", &capinh) == 1)
 			;
+		else if (sscanf(line, "CapBnd:\t%llx", &capbnd) == 1)
+			;
 		else
 			(void)sscanf(line, "NoNewPrivs:\t%d", &nnp);
 	}
@@ -912,10 +914,10 @@ identity_report(pid_t child, const struct guest_user *u)
 	if (uid[0] == 0 && uid[1] == 0 && uid[2] == 0 && uid[3] == 0)
 		return (0);
 	if (groups[strspn(groups, " \t")] != '\0' || capeff != 0 ||
-	    capprm != 0 || capinh != 0) {
+	    capprm != 0 || capinh != 0 || capbnd != 0) {
 		(void)snprintf(out, sizeof(out), "guest-std compositor keeps "
-		    "groups '%s' caps %llx/%llx/%llx: ended\n", groups, capeff,
-		    capprm, capinh);
+		    "groups '%s' caps %llx/%llx/%llx/%llx: ended\n", groups,
+		    capeff, capprm, capinh, capbnd);
 		guest_say(out);
 		(void)kill(child, SIGKILL);
 		return (1);
@@ -937,8 +939,8 @@ identity_report(pid_t child, const struct guest_user *u)
 		return (0);
 	}
 	(void)snprintf(out, sizeof(out),
-	    "guest-std compositor %s uid %u gid %u nnp 1\n", u->name, u->uid,
-	    u->gid);
+	    "guest-std compositor %s uid %u gid %u nnp 1 bnd 0\n", u->name,
+	    u->uid, u->gid);
 	guest_say(out);
 	holdings_report(child);
 	return (1);
@@ -1284,6 +1286,30 @@ guest_compositor(struct guest_wire *gw)
 	 * kernel does that on a uid change already; said here so it
 	 * stays true whatever a distro kernel or a later change does.
 	 */
+	/*
+	 * The bounding set first, while this is still root.
+	 * PR_CAPBSET_DROP wants CAP_SETPCAP in the effective set and
+	 * setuid empties that, so after the identity change every one
+	 * of these returns EPERM and the set stays whole.  Taking a
+	 * capability out of the bounding set does not take it out of
+	 * the effective one, so the loop passes CAP_SETPCAP and the
+	 * identity change below still has CAP_SETUID and CAP_SETGID.
+	 * A kernel with fewer capabilities than we were built against
+	 * answers EINVAL past its last one; anything else is a drop
+	 * that did not happen, and this process must not continue as
+	 * though it had.
+	 */
+	for (i = 0; i <= CAP_LAST_CAP; i++)
+		if (prctl(PR_CAPBSET_DROP, i, 0, 0, 0) != 0 &&
+		    errno != EINVAL) {
+			say_err("capability bounding set", errno);
+			_exit(1);
+		}
+	/*
+	 * setuid empties the effective, permitted and inheritable sets;
+	 * the bounding set above is the fourth, and the only one that
+	 * had to be dealt with before this line.
+	 */
 	if (setgroups(0, NULL) != 0 || setgid((gid_t)u.gid) != 0 ||
 	    setuid((uid_t)u.uid) != 0 ||
 	    getuid() != (uid_t)u.uid || geteuid() != (uid_t)u.uid ||
@@ -1291,14 +1317,6 @@ guest_compositor(struct guest_wire *gw)
 		say_err("the identity drop failed", errno);
 		_exit(1);
 	}
-	/*
-	 * setuid empties the effective, permitted and inheritable sets
-	 * and leaves the bounding set as it was: nothing can use it
-	 * with no new privileges set, but the compositor should not be
-	 * carrying the shape of a privilege it can never hold.
-	 */
-	for (i = 0; i <= CAP_LAST_CAP; i++)
-		(void)prctl(PR_CAPBSET_DROP, i, 0, 0, 0);
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
 		say_err("no_new_privs", errno);
 		_exit(1);

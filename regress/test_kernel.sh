@@ -846,7 +846,7 @@ else
 			if [ "$RC" -eq 0 ] && grep -q 'WIRE PONG-OK' "$WORK/wire-host.txt" && \
 			    grep -q '^\[compositor\] wire ok$' "$WORK/wire-host.txt" && \
 			    [ -n "$_wuid" ] && \
-			    grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1" "$WORK/wire-host.txt"; then
+			    grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/wire-host.txt"; then
 				pass "host kernel: the wire answers through the none driver, kernel and initramfs as descriptors, from the session's user"
 			else
 				echo "    exit=$RC"
@@ -974,7 +974,7 @@ else
 		# and a printk can land between the words and the newline.
 		# Column 0 is the anchor that matters — it is what a
 		# relayed line, which always carries a prefix, cannot have.
-		grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1" "$WORK/vmm-wire.txt"; then
+		grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/vmm-wire.txt"; then
 			pass "swm-vmm session: guest reports handshake on serial, from the session's user, holding no /dev/mem"
 		else
 			grep 'guest-std\|WIRE UID' "$WORK/vmm-wire.log" | tail -4 | sed 's/^/    /'
