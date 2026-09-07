@@ -3438,7 +3438,7 @@ test_hidden_surface(void)
  * chromium — the heaviest real-world client, and the one that starts
  * fast enough to belong in a gate that runs on every change; firefox
  * does the same work here and takes long enough that the ladder feels
- * it.  Where a browser's own behaviour is the subject rather than the
+ * it.  Where a browser's own behavior is the subject rather than the
  * spawn path, the container suite runs both for real.  Config and
  * cache go to a fresh directory so this never touches the profile of
  * a browser the user has open.  Configured at (0, 29) to simulate a
@@ -3460,6 +3460,36 @@ test_spawn_chromium(void)
 	    0, 29, 1920, 1051, BROWSER_TIMEOUT_MS);
 }
 
+/*
+ * The gate's own rule, as tally.sh states it: with FAIL_ON_SKIP set
+ * to 1, an announced skip is the failure.
+ */
+static int
+fail_on_skip(void)
+{
+	const char	*v = getenv("FAIL_ON_SKIP");
+
+	return (v != NULL && strcmp(v, "1") == 0);
+}
+
+/*
+ * A skip that skips everything.  tally.sh's skip() ends the run here
+ * rather than reconciling — "nothing ran, so there is nothing to
+ * reconcile" — and under FAIL_ON_SKIP a suite that did not run at
+ * all is the failure.  These two returned 0, so a ladder gating on
+ * this binary read twenty-two cases that never executed as a clean
+ * run.
+ */
+static int
+skip_all(const char *why)
+{
+	fprintf(stderr, "SKIP all: %s\n", why);
+	if (fail_on_skip())
+		fprintf(stderr,
+		    "FAIL_ON_SKIP: this suite did not run at all\n");
+	return (fail_on_skip());
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 int
@@ -3467,16 +3497,12 @@ main(void)
 {
 	/* Find binaries. */
 	scrotwmd_path = find_binary("scrotwmd");
-	if (scrotwmd_path == NULL) {
-		fprintf(stderr, "SKIP all: scrotwmd not found\n");
-		return (0);
-	}
+	if (scrotwmd_path == NULL)
+		return (skip_all("scrotwmd not found"));
 
 	client_path = find_test_binary("wl_test_client");
-	if (client_path == NULL) {
-		fprintf(stderr, "SKIP all: wl_test_client not found\n");
-		return (0);
-	}
+	if (client_path == NULL)
+		return (skip_all("wl_test_client not found"));
 
 	/*
 	 * Screenshot output directory: screenshots/ in the cwd
@@ -3533,8 +3559,7 @@ main(void)
 	 */
 	if (fail_count > 0)
 		return (1);
-	if (skip_count > 0 && getenv("FAIL_ON_SKIP") != NULL &&
-	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0) {
+	if (skip_count > 0 && fail_on_skip()) {
 		printf("FAIL_ON_SKIP: %d case(s) did not run; "
 		    "that is the failure\n", skip_count);
 		return (1);
