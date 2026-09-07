@@ -42,7 +42,7 @@ CONFIG_DEVTMPFS_MOUNT=y
 # port I/O, 32-bit emulation, io_uring, binfmt_misc, BPF and
 # TIOCSTI; the kernel log is root's; the heap and copies are hardened.
 # PCI stays, and not for a device: with CONFIG_PCI off, ACPICA cannot
-# initialise its address-space regions, so the table load itself fails
+# initialize its address-space regions, so the table load itself fails
 # ("AE_BAD_PARAMETER, During Region initialization" then "Unable to
 # load the System Description Tables").  No ACPI means no S5, so
 # nothing registers a power-off handler and reboot(RB_POWER_OFF) ends

@@ -159,7 +159,7 @@ COMMON="--prefix=$PREFIX --libdir=lib --default-library=static --buildtype=relea
 opts_for() {
 	OPTS=$(options "$1") || die "no options for $1"
 }
-# The script's behaviour, not its prose: a comment must not cost a
+# The script's behavior, not its prose: a comment must not cost a
 # rebuild of wayland, pixman, libdrm, xkbcommon and wlroots.
 SELFSUM="$(sed '/^[[:space:]]*#/d' "$SELF" | sha256sum | cut -d' ' -f1)"
 

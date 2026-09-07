@@ -33,6 +33,7 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWM_WL="${1:-$ROOT/build/bin/swm-wl/swm-wl}"
+case "$SWM_WL" in /*) ;; *) SWM_WL="$PWD/$SWM_WL" ;; esac
 TESTAPP="${2:-$ROOT/build/regress/wl_testapp}"
 PPM_REGION="$ROOT/build/regress/ppm_region"
 SHOTS="$ROOT/regress/screenshots"
@@ -86,9 +87,10 @@ EOF
 # answer with the exit status.  A compositor that crashed on the way
 # out says 139 here, which is the whole point.
 run_with() {
-	WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	( cd "$WORK" && WLR_BACKENDS=headless \
+	    WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	    WLR_HEADLESS_OUTPUTS="$1" XDG_RUNTIME_DIR="$WORK" \
-	    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/wm$1.log" 2>&1 &
+	    exec "$SWM_WL" -f "$WORK/swm.conf" ) > "$WORK/wm$1.log" 2>&1 &
 	WM_PID=$!
 	_i=0
 	while [ $_i -lt 100 ]; do
@@ -161,9 +163,9 @@ if [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
 	tally_done
 fi
 
-WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+( cd "$WORK" && WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
     WLR_HEADLESS_OUTPUTS=2 XDG_RUNTIME_DIR="$WORK" \
-    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/move.log" 2>&1 &
+    exec "$SWM_WL" -f "$WORK/swm.conf" ) > "$WORK/move.log" 2>&1 &
 WM_PID=$!
 SOCK=""
 _i=0

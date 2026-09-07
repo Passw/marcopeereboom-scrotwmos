@@ -3120,7 +3120,7 @@ main(int argc, char **argv)
 	 * Disable per-workspace bar reservation for all workspaces.
 	 * The browser CSS already positions the terminal container below
 	 * the status bar, so swm_stack() must not subtract bar_height
-	 * again.  Must happen after setup_screen() which reinitialises
+	 * again.  Must happen after setup_screen() which reinitializes
 	 * the workspace tree.
 	 */
 	{

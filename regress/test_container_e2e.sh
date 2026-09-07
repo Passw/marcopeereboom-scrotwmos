@@ -684,7 +684,7 @@ capture_png ct_09_swapped
 if [ "$_swapped" -eq 1 ]; then
 	pass "swapping the master moves the tile to the other half"
 else
-	echo "    it was on the $([ "$_wasleft" -eq 1 ] && echo left || echo right)" 
+	echo "    it was on the $([ "$_wasleft" -eq 1 ] && echo left || echo right)"
 	sed 's/^/    /' "$WORKDIR/shot.txt" 2>/dev/null
 	fail "the master swap did not move the tile"
 fi
