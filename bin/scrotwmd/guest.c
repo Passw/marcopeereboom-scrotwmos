@@ -1045,9 +1045,26 @@ guest_end(int status)
 			break;
 		(void)poll(NULL, 0, TICK_MS);
 	}
+	/*
+	 * The drain is bounded like every other wait in this file.  A
+	 * task in uninterruptible sleep does not leave on SIGKILL
+	 * until its I/O returns, and the device it is waiting on may
+	 * be one the VMM has already wedged — so an unbounded drain
+	 * here is PID 1 never reaching the sync and the read-only
+	 * remount below, and the next boot handing a dirty log to the
+	 * in-kernel filesystem as root.  A task that will not die is
+	 * still not dead when the deadline passes; the difference is
+	 * that the volume is clean.
+	 */
 	(void)kill(-1, SIGKILL);
-	while (waitpid(-1, &st, 0) > 0 || errno == EINTR)
-		;
+	for (i = 0; i < SWEEP_MS / TICK_MS; i++) {
+		p = waitpid(-1, &st, WNOHANG);
+		if (p < 0 && errno == ECHILD)
+			break;
+		if (p > 0)
+			continue;
+		(void)poll(NULL, 0, TICK_MS);
+	}
 
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
 		guest_halt(RB_POWER_OFF);
