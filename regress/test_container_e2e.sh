@@ -183,6 +183,13 @@ bind[swap_main]		= MOD+Return
 bind[mvws_4]		= MOD+Shift+4
 bind[mvws_6]		= MOD+Shift+6
 bind[ws_5]		= MOD+5
+#
+# One workspace past every session's, for the block that needs a
+# screen nothing else has drawn on.  Workspaces 6 to 10 belong to
+# other sessions and 1 to 5 have all been used by the time it runs.
+#
+workspace_limit		= 11
+bind[ws_11]		= MOD+Shift+u
 session_isolation[vault]	= container
 session_rootfs[vault]	= $ROOTFS
 session_daemon[vault]	= $SCROTWMD
@@ -933,10 +940,13 @@ if [ "$UBU_GATE" = 1 ]; then
 		# mousepad's from test 5c, so the check passed there
 		# before this test had done anything.  Workspace 5 was
 		# freed again by test 4 and 5 closing what they opened.
-		key 5 alt
-		# Clear whatever the blocks above left here, then prove
-		# it is clear.  Bounded: a window that will not close is
-		# a failure of this test, not a loop.
+		key u alt shift
+		# Workspace 11, which nothing above has drawn on: a
+		# direct client writes no bus-surface line, so the only
+		# proof it mapped is the region ceasing to be black, and
+		# that says nothing unless it was black first.  Every
+		# lower workspace is either another session's or has a
+		# window from an earlier block still on it.
 		_ubu_ready=0
 		_j=0
 		while [ $_j -lt 6 ]; do
