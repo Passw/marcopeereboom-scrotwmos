@@ -1707,13 +1707,6 @@ int
 conf_load(const char *filename)
 {
 	FILE		*config;
-	char		*line = NULL, *cp, *optsub, *optval;
-	size_t		 linesize = 0;
-	ssize_t		 linelen;
-	int		 lineno = 0;
-	int		 i, wordlen, optidx;
-	char		*emsg = NULL;
-	uint8_t		 asop;
 
 	DNPRINTF(SWM_D_CONF, "file: %s\n", filename);
 
@@ -1721,6 +1714,26 @@ conf_load(const char *filename)
 		warnx("conf_load: fopen: %s", filename);
 		return (1);
 	}
+	return (conf_load_fp(config, filename));
+}
+
+/*
+ * The parse itself, on a file the caller opened; it is closed here
+ * either way.  A reload tears the running configuration down before
+ * it re-reads, so the caller has to know the file is readable before
+ * it starts, and opening it first is the only way to know that
+ * without racing the answer against another process.
+ */
+int
+conf_load_fp(FILE *config, const char *filename)
+{
+	char		*line = NULL, *cp, *optsub, *optval;
+	size_t		 linesize = 0;
+	ssize_t		 linelen;
+	int		 lineno = 0;
+	int		 i, wordlen, optidx;
+	char		*emsg = NULL;
+	uint8_t		 asop;
 
 	while ((linelen = getline(&line, &linesize, config)) != -1) {
 		lineno++;

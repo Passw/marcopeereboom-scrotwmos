@@ -3218,25 +3218,49 @@ action_version(void)
 	do_stack();
 }
 
-static void load_config(void);		/* forward decl */
+static char *config_path(void);		/* forward decl */
+static void load_config(FILE *);	/* forward decl */
 static void setup_spawn_wayland(void);	/* forward decl */
 
 static void
 action_reload(void)
 {
-	static bool	reloading;
+	static bool	 reloading;
+	FILE		*fp = NULL;
+	char		*cfile;
 
 	if (session_locked())
 		return;
 	if (reloading)
 		return;
+
+	/*
+	 * Open the config before anything is torn down.  A reload that
+	 * cannot read its file must change nothing: swm_reload_config
+	 * clears every workspace's session assignment on its way to a
+	 * fresh parse, and a workspace that has lost the session it
+	 * belongs to sends the next spawn to the host instead of into
+	 * the VM whose windows are on it.
+	 */
+	cfile = config_path();
+	if (cfile != NULL) {
+		fp = fopen(cfile, "r");
+		if (fp == NULL) {
+			warnx("reload: %s: %s; keeping the running config",
+			    cfile, strerror(errno));
+			free(cfile);
+			return;
+		}
+		free(cfile);
+	}
+
 	reloading = true;
 
 	warnx("reloading config");
 	bar_extra_stop();
 	swm_reload_config(ctx, NULL);
 	setup_spawn_wayland();
-	load_config();
+	load_config(fp);
 	bar_font_setup();
 	bar_extra_setup();
 	do_stack();
@@ -8096,37 +8120,50 @@ setup_spawn_wayland(void)
 	setconfspawnflags(SWM_ASOP_BASIC, "initscr", "optional", 0, NULL);
 }
 
+/*
+ * The one config file this session reads: the -f override, or
+ * whatever scan_config finds (it prefers ~/.scrotwmos.conf and falls
+ * back to /etc/scrotwmos.conf).  NULL when there is none.  Caller
+ * frees.
+ *
+ * Do NOT chain a spectrwm config on top: its X11 program[] entries
+ * (xterm, dmenu, xautolock) would clobber the Wayland defaults (foot,
+ * wmenu) set in main().  One file, one set of overrides on top of the
+ * compiled-in defaults.
+ */
+static char *
+config_path(void)
+{
+	char	*cfile;
+
+	if (conf_file == NULL)
+		return (scan_config());
+	cfile = strdup(conf_file);
+	if (cfile == NULL)
+		err(1, "config_path: strdup");
+	return (cfile);
+}
+
+/*
+ * Parse the config.  primary is the file config_path() named, already
+ * open — a reload opens it before it tears anything down — or NULL to
+ * open it here, which is what a first load does.
+ */
 static void
-load_config(void)
+load_config(FILE *primary)
 {
 	char		*cfile;
 
-	/* Use -f override — load only that file. */
-	if (conf_file != NULL) {
-		cfile = strdup(conf_file);
-		if (cfile == NULL)
-			err(1, "load_config: strdup");
-		warnx("loading config: %s", cfile);
-		conf_load(cfile);
-		free(cfile);
-		return;
-	}
-
-	/*
-	 * Load one config file.  scan_config() prefers
-	 * ~/.scrotwmos.conf, falls back to /etc/scrotwmos.conf.
-	 *
-	 * Do NOT chain a spectrwm config on top: its X11 program[]
-	 * entries (xterm, dmenu, xautolock) would clobber the
-	 * Wayland defaults (foot, wmenu) set in main().  One file,
-	 * one set of overrides on top of the compiled-in defaults.
-	 */
-	cfile = scan_config();
+	cfile = config_path();
 	if (cfile != NULL) {
 		warnx("loading config: %s", cfile);
-		conf_load(cfile);
+		if (primary != NULL)
+			conf_load_fp(primary, cfile);
+		else
+			conf_load(cfile);
 		free(cfile);
-	}
+	} else if (primary != NULL)
+		(void)fclose(primary);
 
 	/*
 	 * Load Wayland-specific overlay config if it exists.
@@ -8700,7 +8737,7 @@ main(int argc, char **argv)
 	setup_spawn_wayland();
 
 	/* Load config file (overrides defaults above). */
-	load_config();
+	load_config(NULL);
 
 	/*
 	 * Config errors are fatal, and this one is checked here rather
