@@ -92,6 +92,7 @@ ROOTFS="${ROOTFS:-$HOME/scrotwmos-root}"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).
 AGENT_SRCS="$ROOT/scripts/mkagent.sh $ROOT/bin/scrotwmd/* \
+    $ROOT/bin/swm-wl/wlr-layer-shell-unstable-v1.xml \
     $ROOT/lib/libbus/* $ROOT/lib/libcompat/* \
     $ROOT/lib/libsession/session_uid.c $ROOT/lib/libsession/session_uid.h \
     $ROOT/kernel/fb_cmdline.c $ROOT/kernel/fb_cmdline.h \

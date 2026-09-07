@@ -31,20 +31,26 @@ PLAN=7
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
-BLOB="$OUT/Image-guest-std-7.2.2"
+# The version comes from the index, not from a literal typed here:
+# a kernel bump would otherwise leave every path below pointing at a
+# tree that is not there, and a touch of a missing file is silent.
+_ver=$(awk '$1 == "guest-std" { print $2 }' "$OUT/index" 2> /dev/null)
+[ -n "$_ver" ] || skip "no guest-std entry in $OUT/index (build: make kernel)"
+BLOB="$OUT/Image-guest-std-$_ver"
+SRCDIR="$OUT/linux-$_ver"
 [ -f "$BLOB" ] || skip "no blob at $BLOB (build: make kernel)"
 [ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/swmbuild.XXXXXX")
-FRAG="$KDIR/guest-std.fragment"
+# A copy of our own, pointed at with KERNEL_FRAGMENT.  Editing the
+# tree's fragment races another run and outlives a killed one.
+FRAG="$WORK/guest-std.fragment"
+cp -p "$KDIR/guest-std.fragment" "$FRAG"
 cp -p "$FRAG" "$WORK/fragment.orig"
+export KERNEL_FRAGMENT="$FRAG"
 cleanup() {
-	# Always put the fragment back, mtime and all: a test must not
-	# leave the tree holding a config nobody asked for, nor make the
-	# stale-artifact guards in the other suites fire because this one
-	# touched a source they watch.
-	[ -f "$WORK/fragment.orig" ] && cp -p "$WORK/fragment.orig" "$FRAG"
-	# This suite remakes the agent on purpose, which leaves it newer
+	# The fragment this suite edits is its own copy, so the tree
+	# needs nothing put back.  This suite remakes the agent on purpose, which leaves it newer
 	# than the blob that carries it — exactly what those guards are
 	# for.  Put the artifacts back in order before anything else
 	# reads them; with the agent unchanged this is a no-op build.
@@ -78,11 +84,14 @@ fi
 # without KBUILD_BUILD_TIMESTAMP and KBUILD_BUILD_VERSION the kernel
 # stamps the wall clock and an incrementing link counter into
 # UTS_VERSION, so no two builds of one commit ever agree.
-touch "$OUT/linux-7.2.2/init/version.c" 2>/dev/null
-if (cd "$ROOT" && make kernel) > "$WORK/relink1.log" 2>&1; then
+_touched=0
+touch "$SRCDIR/init/version.c" 2> /dev/null && _touched=1
+if [ "$_touched" -eq 1 ] &&
+    (cd "$ROOT" && make kernel) > "$WORK/relink1.log" 2>&1; then
 	_d3=$(sha256sum "$BLOB" | cut -d' ' -f1)
-	touch "$OUT/linux-7.2.2/init/version.c"
-	if (cd "$ROOT" && make kernel) > "$WORK/relink2.log" 2>&1; then
+	touch "$SRCDIR/init/version.c" 2> /dev/null || _touched=0
+	if [ "$_touched" -eq 1 ] &&
+	    (cd "$ROOT" && make kernel) > "$WORK/relink2.log" 2>&1; then
 		_d4=$(sha256sum "$BLOB" | cut -d' ' -f1)
 		if [ "$_d3" = "$_d4" ]; then
 			pass "two forced relinks of one tree give the same blob"
@@ -135,12 +144,17 @@ cp -p "$WORK/fragment.orig" "$FRAG"
 # The two the fragment names that kconfig used to ignore: io_uring had
 # no prompt without EXPERT, and debugfs was selected back in by the
 # block tracer.  Read them off the config the blob was built with.
-_cfg="$OUT/linux-7.2.2/.config"
-if ! grep -q '^CONFIG_IO_URING=y' "$_cfg" && ! grep -q '^CONFIG_DEBUG_FS=y' "$_cfg"; then
+# The positive first: two greps that find nothing are also two greps
+# on a file that is not there, and "off" must not mean "unreadable".
+_cfg="$SRCDIR/.config"
+if grep -q '^CONFIG_' "$_cfg" 2> /dev/null &&
+    ! grep -q '^CONFIG_IO_URING=y' "$_cfg" &&
+    ! grep -q '^CONFIG_DEBUG_FS=y' "$_cfg"; then
 	pass "io_uring and debugfs are off in the config the blob was built with"
 else
-	grep -E '^CONFIG_(IO_URING|DEBUG_FS)=y' "$_cfg" | sed 's/^/    /'
-	fail "a hardening line the fragment states is not in the config"
+	grep -E '^CONFIG_(IO_URING|DEBUG_FS)=y' "$_cfg" 2> /dev/null |
+	    sed 's/^/    /'
+	fail "a hardening line the fragment states is not in the config, or the config is unreadable"
 fi
 
 # ── The agent survives its own split ────────────────────────────────

@@ -133,6 +133,7 @@ options() {
 		    "-Denable-wayland=false -Denable-docs=false" \
 		    "-Denable-xkbregistry=false -Denable-bash-completion=false" \
 		    "-Dxkb-config-root=/usr/share/X11/xkb" \
+		    "-Dxkb-config-extra-path=/etc/xkb" \
 		    "-Dx-locale-root=/usr/share/X11/locale" ;;
 	wlroots)
 		echo "-Dbackends=[] -Drenderers=[] -Dallocators=[]" \
@@ -145,7 +146,22 @@ options() {
 }
 
 COMMON="--prefix=$PREFIX --libdir=lib --default-library=static --buildtype=release --wrap-mode=nofallback -Dwerror=false"
-SELFSUM="$(sha256sum "$SELF" | cut -d' ' -f1)"
+
+#
+# options() dies for a name it does not know, but a die inside $( )
+# ends the subshell and nothing more: the caller went on with an
+# empty option string, configured the dependency with COMMON alone —
+# for wlroots that is every backend and every renderer — and wrote a
+# stamp holding the empty string, so the wrong build was cached and
+# no later run disagreed with it.  Read the status where it can be
+# read.
+#
+opts_for() {
+	OPTS=$(options "$1") || die "no options for $1"
+}
+# The script's behaviour, not its prose: a comment must not cost a
+# rebuild of wayland, pixman, libdrm, xkbcommon and wlroots.
+SELFSUM="$(sed '/^[[:space:]]*#/d' "$SELF" | sha256sum | cut -d' ' -f1)"
 
 # --- fetch, pin-verified; then decide what is stale -----------------------
 
@@ -168,7 +184,8 @@ while read -r NAME VER SHA URL; do
 	[ "$GOT" = "$SHA" ] || die "$(basename "$TARBALL") hash mismatch: $GOT"
 
 	STAMP="$OUT/$NAME.stamp"
-	WANT="$VER $SHA $(options "$NAME") $COMMON $SELFSUM"
+	opts_for "$NAME"
+	WANT="$VER $SHA $OPTS $COMMON $SELFSUM"
 	if [ "$stale" -eq 0 ] &&
 	    { [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$WANT" ]; }; then
 		stale=1
@@ -189,7 +206,8 @@ while read -r NAME VER SHA URL; do
 	[ -n "$NAME" ] || continue
 	case "$NAME" in \#*) continue ;; esac
 	STAMP="$OUT/$NAME.stamp"
-	WANT="$VER $SHA $(options "$NAME") $COMMON $SELFSUM"
+	opts_for "$NAME"
+	WANT="$VER $SHA $OPTS $COMMON $SELFSUM"
 	[ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$WANT" ] && continue
 
 	TARBALL="$DL/$(basename "$URL")"
@@ -208,7 +226,7 @@ while read -r NAME VER SHA URL; do
 	echo "mkagent: building $NAME-$VER"
 	# shellcheck disable=SC2086
 	meson setup "$SRCDIR/build-static" "$SRCDIR" $COMMON \
-	    $(options "$NAME") > "$OUT/$NAME.setup.log" 2>&1 ||
+	    $OPTS > "$OUT/$NAME.setup.log" 2>&1 ||
 		die "meson setup $NAME failed: see $OUT/$NAME.setup.log"
 	ninja -C "$SRCDIR/build-static" install > "$OUT/$NAME.build.log" 2>&1 ||
 		die "build of $NAME failed: see $OUT/$NAME.build.log"

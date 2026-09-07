@@ -46,7 +46,7 @@ check-wl: swm-wl
 check-e2e: libbus libcompat scrotwmd
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-e2e
 
-check-compositor-e2e: swm-wl scrotwmd libcompat
+check-compositor-e2e: swm-wl swm-x11 scrotwmd libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-compositor-e2e
 
 check-x11-e2e: swm-x11
@@ -90,5 +90,13 @@ check-all: all vmm test check-x11 check-x11-e2e check-root check-ns check-seat c
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
+
+#
+# The order in check-all is load-bearing: check-seat stops the system
+# seat manager, check-vm and check-container share one rootfs and both
+# take sudo, and the X and Wayland suites fight over displays.  Running
+# them at once produces failures that cost an afternoon to disbelieve.
+#
+.NOTPARALLEL:
 
 .PHONY: agent kernel vmm check-kernel check-vm check-all check-seat check-root all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

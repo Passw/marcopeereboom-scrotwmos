@@ -47,8 +47,17 @@ while getopts f: ch; do
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD="${BUILDDIR:-$ROOT/build}"
+case "$BUILD" in /*) ;; *) BUILD="$ROOT/$BUILD" ;; esac
 KDIR="$ROOT/kernel"
-OUT="$ROOT/build/kernel"
+#
+# The fragment to build against.  KERNEL_FRAGMENT points it elsewhere
+# so a suite can check drift against a copy of its own instead of
+# editing the one in the tree, which two runs at once would race and
+# a killed run would leave behind.
+#
+FRAGMENT="${KERNEL_FRAGMENT:-$KDIR/$FLAVOR.fragment}"
+OUT="$BUILD/kernel"
 KEYDIR="${SCROTWMOS_KEYDIR:-$HOME/.scrotwmos/signify}"
 ARCH="$(uname -m)"
 
@@ -58,7 +67,7 @@ x86_64)		KARCH=x86_64; KIMAGE=bzImage ;;
 *)		die "unsupported arch: $ARCH" ;;
 esac
 
-[ -f "$KDIR/$FLAVOR.fragment" ] || die "no fragment for flavor $FLAVOR"
+[ -f "$FRAGMENT" ] || die "no fragment at $FRAGMENT"
 read -r VER SHA < "$KDIR/upstream" || die "cannot read kernel/upstream"
 [ -n "$VER" ] && [ -n "$SHA" ] || die "kernel/upstream malformed"
 
@@ -87,7 +96,7 @@ fi
 # The agent is scrotwmd, static, as make agent left it: the same
 # compositor a container runs, with the init role a guest's PID 1
 # needs (bin/scrotwmd/guest.c).
-AGENT="$ROOT/build/agent/scrotwmd"
+AGENT="$BUILD/agent/scrotwmd"
 [ -x "$AGENT" ] || die "no agent at $AGENT (build with: make agent)"
 if readelf -l "$AGENT" | grep -q INTERP; then
 	die "$AGENT is not static"
@@ -130,7 +139,7 @@ cmp -s "$OUT/local.fragment.tmp" "$OUT/local.fragment" 2>/dev/null &&
     mv "$OUT/local.fragment.tmp" "$OUT/local.fragment"
 
 ./scripts/kconfig/merge_config.sh -m .config \
-    "$KDIR/$FLAVOR.fragment" "$OUT/local.fragment" >/dev/null
+    "$FRAGMENT" "$OUT/local.fragment" >/dev/null
 make ARCH="$KARCH" olddefconfig >/dev/null
 
 # A fragment line that did not take is a hardening claim that is not
@@ -139,26 +148,49 @@ make ARCH="$KARCH" olddefconfig >/dev/null
 # dependency and re-enables anything another symbol selects.  So read
 # the result back: every line the fragment states must be in .config
 # exactly as stated, or nothing is built.
+#
+# A line meant as a directive is checked or the build stops; it is
+# never skipped.  kconfig writes exactly two shapes, and a line that
+# begins like either and is not one is a typo that would otherwise
+# pass vacuously: "#CONFIG_X is not set" with no space builds the
+# pattern "^#CONFIG_X=", which matches nothing, and a trailing space
+# or a carriage return sends the line to the comment arm.  Both leave
+# the symbol at its defconfig value while the fragment claims
+# otherwise, which is the failure this loop was written to end.  A
+# comment may name a symbol; it may not begin with one.
+#
+# Read through tr, so a CRLF fragment is checked rather than skipped,
+# and with a newline appended, so a last line without one is not
+# dropped by read.
+#
+{ cat "$FRAGMENT"; echo; } | tr -d '\r' > "$OUT/fragment.check"
 _drift=0
 while IFS= read -r _line; do
 	case "$_line" in
 	'')
 		continue ;;
-	'#'*' is not set')
+	'# CONFIG_'*' is not set')
 		# Off is either the literal line or no line at all: kconfig
 		# writes nothing for a symbol whose dependencies are unmet,
 		# and an absent symbol is as off as one written off.
 		_sym=${_line#\# }
 		_sym=${_sym% is not set}
 		grep -q "^$_sym=" .config || continue ;;
+	'CONFIG_'*=*)
+		grep -qxF -- "$_line" .config && continue ;;
+	'#CONFIG_'* | '# CONFIG_'*)
+		# Meant as a directive and not written as one: the
+		# space is missing, or something trails "is not set".
+		die "$FLAVOR.fragment: malformed line: $_line" ;;
 	'#'*)
 		continue ;;
 	*)
-		grep -qxF -- "$_line" .config && continue ;;
+		die "$FLAVOR.fragment: malformed line: $_line" ;;
 	esac
 	echo "mkkernel: $FLAVOR.fragment: '$_line' did not take" >&2
 	_drift=1
-done < "$KDIR/$FLAVOR.fragment"
+done < "$OUT/fragment.check"
+rm -f "$OUT/fragment.check"
 [ "$_drift" -eq 0 ] || die "the kernel config does not match the fragment"
 
 # --- build -----------------------------------------------------------------

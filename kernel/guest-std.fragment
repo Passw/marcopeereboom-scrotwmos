@@ -85,6 +85,13 @@ CONFIG_EXPERT=y
 # the node exists, RAM is refused, and a busy region is refused.  They
 # come from the x86 defconfig today; pinned so they cannot leave
 # quietly and open RAM to the guest's userland.
+# setup_mtrr in the VMM writes MSR_MTRRdefType so the guest maps the
+# pixel window write-back.  With CONFIG_MTRR=n the kernel compiles a
+# stub that answers uncachable for every range and never reads the
+# MSR, and the frame copy crawls on both vendors.  It is def_bool y
+# but prompted under EXPERT, which this fragment turns on, so it is
+# pinned like the /dev/mem trio below rather than left to a default.
+CONFIG_MTRR=y
 CONFIG_DEVMEM=y
 CONFIG_STRICT_DEVMEM=y
 CONFIG_IO_STRICT_DEVMEM=y
