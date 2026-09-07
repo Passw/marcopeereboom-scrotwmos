@@ -120,6 +120,17 @@ fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size)
 	if (p == NULL)
 		return (-1);
 
+	/*
+	 * Digits only, both here and for the address below.  strtoul
+	 * takes a sign and leading space, and it takes them silently:
+	 * "-1000" in hex is 0xfffffffffffff000, which is page-aligned
+	 * and non-zero, so every check after it passes and the guest
+	 * maps at an offset the kernel reads as negative.  cmdline_id
+	 * has said this since it was written; this parser is the other
+	 * half of the same untrusted line.
+	 */
+	if (*p < '0' || *p > '9')
+		return (-1);
 	errno = 0;
 	kib = strtoul(p, &end, 10);
 	if (errno != 0 || end == p || *end != 'K' || kib == 0)
@@ -136,12 +147,18 @@ fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size)
 		return (-1);
 
 	p = end + 4;
+	if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') ||
+	    (*p >= 'A' && *p <= 'F')))
+		return (-1);
 	errno = 0;
 	addr = strtoul(p, &end, 16);
 	if (errno != 0 || end == p || addr == 0)
 		return (-1);
 	/* mmap of an unaligned offset fails; say why here instead. */
 	if (addr % (unsigned long)getpagesize() != 0)
+		return (-1);
+	/* The window must be an address range, not a wrap. */
+	if (addr > UINT64_MAX - (unsigned long long)kib * 1024)
 		return (-1);
 	/* One token: anything but a separator after it is a malformed line. */
 	if (*end != '\0' && *end != ' ' && *end != '\n')

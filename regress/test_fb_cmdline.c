@@ -68,6 +68,12 @@ main(void)
 	    { "swm_fb=18014398509481984K@0x1000",
 	      "a size chosen to overflow the multiply" },
 	    { "swm_fb=16K@0x1000junk",		"trailing junk on the token" },
+	    { "swm_fb=16K@0x-1000",		"a signed address" },
+	    { "swm_fb=16K@0x+1000",		"an address with a plus" },
+	    { "swm_fb=16K@0x 1000",		"an address behind a space" },
+	    { "swm_fb=-16K@0x1000",		"a signed size" },
+	    { "swm_fb=+16K@0x1000",		"a size with a plus" },
+	    { "swm_fb= 16K@0x1000",		"a size behind a space" },
 	};
 	static const struct {
 		const char	*line;
