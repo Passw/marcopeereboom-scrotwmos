@@ -446,7 +446,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 
-	if (s->r == NULL || s->r->ws == NULL) {
+	if (s->r_focus == NULL || s->r_focus->ws == NULL) {
 		warnx("session %s: no active output for surface", bs->name);
 		return;
 	}
@@ -485,7 +485,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		if (ws == NULL)
 			ws = ws_owned_by(s, bs);
 		if (ws == NULL) {
-			pr = (s->r_focus != NULL) ? s->r_focus : s->r;
+			pr = s->r_focus;
 			if (pr != NULL && ws_accepts_session(pr->ws, bs))
 				ws = pr->ws;
 		}
@@ -569,8 +569,8 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		ww->w.can_delete = false;
 
 		/* Use host screen width, keep client's height. */
-		if (s->r != NULL)
-			ww->w.g.w = s->r->g.w;
+		if (s->r_focus != NULL)
+			ww->w.g.w = s->r_focus->g.w;
 
 		ww->scene_tree = wlr_scene_tree_create(
 		    layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY]);
@@ -1490,7 +1490,7 @@ ws_owned_by(struct swm_screen *s, struct bus_session *bs)
 	struct swm_workspace	*cand;
 	int			 wi;
 
-	pr = (s->r_focus != NULL) ? s->r_focus : s->r;
+	pr = s->r_focus;
 	if (pr != NULL && ws_owned_by_session(pr->ws, bs))
 		return (pr->ws);
 	for (wi = 0; wi < workspace_limit; wi++) {

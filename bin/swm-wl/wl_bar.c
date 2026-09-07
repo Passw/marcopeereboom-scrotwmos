@@ -1566,7 +1566,7 @@ bar_toggle_ws(void)
 	extern bool		bar_enabled;
 	struct swm_region	*r;
 
-	r = wscr.base.r_focus != NULL ? wscr.base.r_focus : wscr.base.r;
+	r = wscr.base.r_focus;
 	if (r == NULL || r->ws == NULL)
 		return;
 

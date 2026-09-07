@@ -1591,9 +1591,9 @@ action_focus_next(void)
 	cur = s->focus;
 	if (cur == NULL) {
 		/* No focus; try to find something. */
-		if (s->r == NULL || s->r->ws == NULL)
+		if (s->r_focus == NULL || s->r_focus->ws == NULL)
 			return;
-		ws = s->r->ws;
+		ws = s->r_focus->ws;
 		w = TAILQ_FIRST(&ws->winlist);
 		while (w != NULL && HIDDEN(w))
 			w = TAILQ_NEXT(w, entry);
@@ -1639,9 +1639,9 @@ action_focus_prev(void)
 
 	cur = s->focus;
 	if (cur == NULL) {
-		if (s->r == NULL || s->r->ws == NULL)
+		if (s->r_focus == NULL || s->r_focus->ws == NULL)
 			return;
-		ws = s->r->ws;
+		ws = s->r_focus->ws;
 		w = TAILQ_LAST(&ws->winlist, swm_win_list);
 		while (w != NULL && HIDDEN(w))
 			w = TAILQ_PREV(w, swm_win_list, entry);
@@ -1683,16 +1683,16 @@ action_focus_main(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL || s->focus == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL || s->focus == NULL)
 		return;
 
-	w = get_main_window(s->r->ws);
+	w = get_main_window(s->r_focus->ws);
 	if (w == s->focus)
-		w = get_ws_focus_prev(s->r->ws);
+		w = get_ws_focus_prev(s->r_focus->ws);
 	if (w == NULL || w == s->focus)
 		return;
 
-	swm_apply_unfocus(s->r->ws, NULL);
+	swm_apply_unfocus(s->r_focus->ws, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -1704,18 +1704,14 @@ action_swap_main(void)
 	struct swm_workspace	*ws;
 	struct swm_win		*sw, *w, *pw;
 
-	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
+	if (s->focus == NULL || s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	/*
-	 * win_free() is unusable until root-region split lands because
-	 * s->r doubles as the focused region, making every focused
-	 * window appear "free."  Guard only on FULLSCREEN.
-	 */
-	if (FULLSCREEN(s->focus))
+	/* A free window has no place in the stack to swap into. */
+	if (win_free(s->focus) || FULLSCREEN(s->focus))
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 	if (ws_maxstack(ws))
 		return;
 
@@ -1872,10 +1868,10 @@ action_cycle_layout(void)
 	struct swm_layout		*new_layout = NULL;
 	int				 i;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 	for (i = 0; i < layout_order_count; i++) {
 		if (ws->cur_layout == layout_order[i]) {
 			new_layout = layout_order[(i + 1) %
@@ -1895,9 +1891,9 @@ action_layout_vertical(void)
 	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
-	switch_layout(s->r->ws, &layouts[SWM_V_STACK]);
+	switch_layout(s->r_focus->ws, &layouts[SWM_V_STACK]);
 }
 
 static void
@@ -1906,9 +1902,9 @@ action_layout_horizontal(void)
 	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
-	switch_layout(s->r->ws, &layouts[SWM_H_STACK]);
+	switch_layout(s->r_focus->ws, &layouts[SWM_H_STACK]);
 }
 
 static void	stack_config_action(int);
@@ -1943,9 +1939,9 @@ action_layout_max(void)
 	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
-	switch_layout(s->r->ws, &layouts[SWM_MAX_STACK]);
+	switch_layout(s->r_focus->ws, &layouts[SWM_MAX_STACK]);
 }
 
 static void
@@ -1954,9 +1950,9 @@ action_layout_floating(void)
 	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
-	switch_layout(s->r->ws, &layouts[SWM_FLOATING_STACK]);
+	switch_layout(s->r_focus->ws, &layouts[SWM_FLOATING_STACK]);
 }
 
 static void
@@ -1965,10 +1961,10 @@ action_prior_layout(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 	if (ws->prev_layout == NULL)
 		return;
 
@@ -1989,10 +1985,10 @@ stack_config_action(int arg_id)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 	if (ws->cur_layout == NULL || ws->cur_layout->l_config == NULL)
 		return;
 
@@ -2196,20 +2192,20 @@ action_ws(int idx)
 	struct swm_region	*other_r;
 	struct swm_win		*w;
 
-	if (s->r == NULL)
+	if (s->r_focus == NULL)
 		return;
 
 	ws = get_workspace(s, idx);
-	if (ws == NULL || ws == s->r->ws)
+	if (ws == NULL || ws == s->r_focus->ws)
 		return;	/* already on this workspace */
 
-	old_ws = s->r->ws;
+	old_ws = s->r_focus->ws;
 
 	/*
 	 * workspace_clamp: if the target workspace is visible on another
 	 * region, just warp focus there instead of swapping.
 	 */
-	if (workspace_clamp && ws->r != NULL && ws->r != s->r) {
+	if (workspace_clamp && ws->r != NULL && ws->r != s->r_focus) {
 		/* Warp focus to the other region's workspace. */
 		w = get_focus_magic(get_ws_focus(ws));
 		if (w != NULL)
@@ -2223,7 +2219,7 @@ action_ws(int idx)
 	 * If target workspace is on another region, swap workspaces
 	 * between the two regions (standard multi-monitor behavior).
 	 */
-	if (ws->r != NULL && ws->r != s->r) {
+	if (ws->r != NULL && ws->r != s->r_focus) {
 		other_r = ws->r;
 
 		swm_apply_unfocus(ws, NULL);
@@ -2243,9 +2239,9 @@ action_ws(int idx)
 		}
 
 		/* Swap. */
-		s->r->ws_prior = old_ws;
-		s->r->ws = ws;
-		ws->r = s->r;
+		s->r_focus->ws_prior = old_ws;
+		s->r_focus->ws = ws;
+		ws->r = s->r_focus;
 		other_r->ws = old_ws;
 		old_ws->r = other_r;
 
@@ -2278,9 +2274,9 @@ action_ws(int idx)
 	old_ws->r = NULL;
 
 	/* Switch. */
-	s->r->ws_prior = old_ws;
-	s->r->ws = ws;
-	ws->r = s->r;
+	s->r_focus->ws_prior = old_ws;
+	s->r_focus->ws = ws;
+	ws->r = s->r_focus;
 	/*
 	 * Say it: a switch is the thing a spawn's destination depends
 	 * on, and without a line to wait for, anything driving this
@@ -2354,11 +2350,11 @@ action_mvws(int idx)
 	struct swm_workspace	*ws, *ows;
 	struct swm_win		*w, *nfw, *tw, *tmp;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (s->focus == NULL || s->r_focus == NULL)
 		return;
 
 	ws = get_workspace(s, idx);
-	if (ws == NULL || ws == s->r->ws)
+	if (ws == NULL || ws == s->r_focus->ws)
 		return;
 
 	w = s->focus;
@@ -2396,9 +2392,9 @@ action_mvws(int idx)
 		focus_view(WL_WIN(nfw));
 	else {
 		s->focus = NULL;
-		if (s->r->ws != NULL) {
-			s->r->ws->focus = NULL;
-			s->r->ws->focus_raise = NULL;
+		if (s->r_focus->ws != NULL) {
+			s->r_focus->ws->focus = NULL;
+			s->r_focus->ws->focus_raise = NULL;
 		}
 		deactivate_constraint();
 		deactivate_kb_shortcuts_inhibitor();
@@ -2430,10 +2426,10 @@ cyclews(int id)
 	int			cur, i;
 	bool			allowempty = false, mv = false;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	cur = s->r->ws->idx;
+	cur = s->r_focus->ws->idx;
 
 	for (i = 0; i < workspace_limit; i++) {
 		switch (id) {
@@ -2472,7 +2468,7 @@ cyclews(int id)
 		break;
 	}
 
-	if (nws == NULL || nws == s->r->ws)
+	if (nws == NULL || nws == s->r_focus->ws)
 		return;
 
 	if (mv && s->focus != NULL)
@@ -2497,9 +2493,9 @@ action_ws_prior(void)
 {
 	struct swm_screen	*s = &wscr.base;
 
-	if (s->r == NULL || s->r->ws_prior == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws_prior == NULL)
 		return;
-	action_ws(s->r->ws_prior->idx);
+	action_ws(s->r_focus->ws_prior->idx);
 }
 
 static void
@@ -2534,7 +2530,7 @@ action_ws_empty(void)
 	struct swm_workspace	*ws;
 	int			i;
 
-	if (s->r == NULL)
+	if (s->r_focus == NULL)
 		return;
 
 	for (i = 0; i < workspace_limit; i++) {
@@ -2554,7 +2550,7 @@ action_ws_empty_move(void)
 	struct swm_workspace	*ws;
 	int			i;
 
-	if (s->focus == NULL || s->r == NULL)
+	if (s->focus == NULL || s->r_focus == NULL)
 		return;
 
 	for (i = 0; i < workspace_limit; i++) {
@@ -2651,7 +2647,7 @@ win_fullscreen_toggle(struct swm_win *w)
 		return;
 
 	ww = WL_WIN(w);
-	r = (w->ws != NULL && w->ws->r != NULL) ? w->ws->r : s->r;
+	r = (w->ws != NULL && w->ws->r != NULL) ? w->ws->r : s->r_focus;
 	if (r == NULL)
 		return;
 
@@ -2757,7 +2753,7 @@ win_maximize_toggle(struct swm_win *w)
 		return;
 
 	ww = WL_WIN(w);
-	r = (w->ws != NULL && w->ws->r != NULL) ? w->ws->r : s->r;
+	r = (w->ws != NULL && w->ws->r != NULL) ? w->ws->r : s->r_focus;
 	if (r == NULL)
 		return;
 
@@ -2904,7 +2900,7 @@ action_uniconify(void)
 	FILE			*f;
 	int			 count = 0;
 
-	r = s->r;
+	r = s->r_focus;
 	if (r == NULL || r->ws == NULL)
 		return;
 
@@ -2937,7 +2933,7 @@ action_uniconify(void)
 				    w->win_name ? w->win_name : "(untitled)",
 				    w->handle);
 		/* Then free wins (visible on current region). */
-		TAILQ_FOREACH(w, &s->r->ws->winlist, entry)
+		TAILQ_FOREACH(w, &s->r_focus->ws->winlist, entry)
 			if (HIDDEN(w) && w->ws != r->ws)
 				fprintf(f, "%s.%lu\n",
 				    w->win_name ? w->win_name : "(untitled)",
@@ -2969,18 +2965,18 @@ action_focus_prior(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	w = get_ws_focus_prev(s->r->ws);
+	w = get_ws_focus_prev(s->r_focus->ws);
 	if (w == NULL && s->focus == NULL) {
 		/* No prior and no current; try any visible window. */
-		w = get_focus_magic(get_ws_focus(s->r->ws));
+		w = get_focus_magic(get_ws_focus(s->r_focus->ws));
 	}
 	if (w == NULL || w == s->focus)
 		return;
 
-	swm_apply_unfocus(s->r->ws, NULL);
+	swm_apply_unfocus(s->r_focus->ws, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -2991,7 +2987,7 @@ action_raise(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->focus == NULL || s->r == NULL || s->r->ws == NULL)
+	if (s->focus == NULL || s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
 	w = s->focus;
@@ -3031,10 +3027,10 @@ action_center_layout(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 	if (ws->cur_layout == NULL || ws->cur_layout->l_config == NULL)
 		return;
 
@@ -3060,10 +3056,10 @@ action_focus_urgent(void)
 	struct swm_win		*head, *winfocus = NULL;
 	int			 i, d;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	cws = s->r->ws;
+	cws = s->r_focus->ws;
 	ws = s->focus ? s->focus->ws : cws;
 	d = cws ? cws->idx : ws->idx;
 
@@ -3117,21 +3113,17 @@ action_focus_free(void)
 	struct swm_workspace	*ws;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 
-	/*
-	 * Toggle between free and tiled focus.
-	 * Full free-window semantics require the root-region split
-	 * (not yet done); for now, toggle within the current workspace.
-	 */
+	/* Toggle between the free window and the tiled one. */
 	if (s->focus != NULL && win_free(s->focus)) {
-		/* On a free window; jump to tiled focus. */
+		/* On a free window; jump to the monitor's tiled focus. */
 		w = get_focus_magic(get_ws_focus(ws));
 	} else {
-		/* On a tiled window; jump to free window focus. */
+		/* On a tiled window; jump to the root workspace's. */
 		w = get_focus_magic(get_ws_focus(s->r->ws));
 		if (w == NULL)
 			w = s->focus;
@@ -3189,10 +3181,10 @@ action_raise_toggle(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 
 	/* Spectrwm bails if the focused window is maximized. */
 	if (ws->focus != NULL && MAXIMIZED(ws->focus))
@@ -3208,11 +3200,11 @@ action_uniconify_quick(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
 	TAILQ_FOREACH(w, &s->iconified, iconify_entry)
-		if (win_free(w) || w->ws == s->r->ws)
+		if (win_free(w) || w->ws == s->r_focus->ws)
 			break;
 
 	if (w != NULL)
@@ -3276,7 +3268,7 @@ spawn_expand(struct spawn_prog *prog, char ***ret_args)
 	int			 i, c;
 	char			*ap, **real_args;
 
-	r = s->r;
+	r = s->r_focus;
 
 	if ((real_args = calloc(prog->argc + 1, sizeof(*real_args))) == NULL)
 		err(1, "spawn_expand: calloc");
@@ -3379,7 +3371,7 @@ action_spawn_custom(const char *name)
 	 * session assignment keeps the single-session behavior: the
 	 * first configured daemon.
 	 */
-	sr = (wscr.base.r_focus != NULL) ? wscr.base.r_focus : wscr.base.r;
+	sr = wscr.base.r_focus;
 	if (sr != NULL && sr->ws != NULL && sr->ws->session != NULL) {
 		struct swm_session	*cs = sr->ws->session;
 
@@ -3480,8 +3472,8 @@ toolong:
 	 * only exports the string.
 	 */
 	tokbuf[0] = '\0';
-	if (wscr.base.r != NULL && wscr.base.r->ws != NULL)
-		(void)spawn_ws_token(wscr.base.r->ws->idx, tokbuf,
+	if (wscr.base.r_focus != NULL && wscr.base.r_focus->ws != NULL)
+		(void)spawn_ws_token(wscr.base.r_focus->ws->idx, tokbuf,
 		    sizeof(tokbuf));
 
 	if ((pid = fork()) == 0) {
@@ -3501,9 +3493,9 @@ toolong:
 		closefrom(STDERR_FILENO + 1);
 
 		/* Set _SWM_WS so spawned apps land on the current ws. */
-		if (s->r != NULL && s->r->ws != NULL) {
+		if (s->r_focus != NULL && s->r_focus->ws != NULL) {
 			snprintf(wsbuf, sizeof(wsbuf), "%d",
-			    s->r->ws->idx);
+			    s->r_focus->ws->idx);
 			setenv("_SWM_WS", wsbuf, 1);
 		}
 
@@ -3550,8 +3542,7 @@ focus_region(struct swm_region *rr)
 	if (rr == NULL || rr->ws == NULL)
 		return;
 
-	s->r = rr;
-	/* Empty region: no focus_view runs, track the region here. */
+	/* Empty region: no focus_view runs, so track it here. */
 	s->r_focus = rr;
 
 	w = get_focus_magic(get_ws_focus(rr->ws));
@@ -3566,13 +3557,13 @@ action_rg_next(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 
-	if (s->r == NULL)
+	if (s->r_focus == NULL)
 		return;
 
-	r = TAILQ_NEXT(s->r, entry);
+	r = TAILQ_NEXT(s->r_focus, entry);
 	if (r == NULL)
 		r = TAILQ_FIRST(&s->rl);
-	if (r == NULL || r == s->r)
+	if (r == NULL || r == s->r_focus)
 		return;
 
 	focus_region(r);
@@ -3584,13 +3575,13 @@ action_rg_prev(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 
-	if (s->r == NULL)
+	if (s->r_focus == NULL)
 		return;
 
-	r = TAILQ_PREV(s->r, swm_region_list, entry);
+	r = TAILQ_PREV(s->r_focus, swm_region_list, entry);
 	if (r == NULL)
 		r = TAILQ_LAST(&s->rl, swm_region_list);
-	if (r == NULL || r == s->r)
+	if (r == NULL || r == s->r_focus)
 		return;
 
 	focus_region(r);
@@ -3616,7 +3607,7 @@ action_mvrg_n(int n)
 		return;
 
 	r = get_region(s, n);
-	if (r == NULL || r->ws == NULL || r == s->r)
+	if (r == NULL || r->ws == NULL || r == s->r_focus)
 		return;
 
 	/*
@@ -3645,13 +3636,13 @@ action_rg_move_next(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 
-	if (s->r == NULL)
+	if (s->r_focus == NULL)
 		return;
 
-	r = TAILQ_NEXT(s->r, entry);
+	r = TAILQ_NEXT(s->r_focus, entry);
 	if (r == NULL)
 		r = TAILQ_FIRST(&s->rl);
-	if (r == NULL || r == s->r || r->ws == NULL)
+	if (r == NULL || r == s->r_focus || r->ws == NULL)
 		return;
 
 	/* Workspace swap. */
@@ -3664,13 +3655,13 @@ action_rg_move_prev(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 
-	if (s->r == NULL)
+	if (s->r_focus == NULL)
 		return;
 
-	r = TAILQ_PREV(s->r, swm_region_list, entry);
+	r = TAILQ_PREV(s->r_focus, swm_region_list, entry);
 	if (r == NULL)
 		r = TAILQ_LAST(&s->rl, swm_region_list);
-	if (r == NULL || r == s->r || r->ws == NULL)
+	if (r == NULL || r == s->r_focus || r->ws == NULL)
 		return;
 
 	action_ws(r->ws->idx);
@@ -3683,11 +3674,11 @@ action_dumpwins(void)
 	struct swm_win		*w;
 	int			 i = 0;
 
-	if (s->r == NULL || s->r->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
-	warnx("=== dumpwins: ws %d ===", s->r->ws->idx);
-	TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
+	warnx("=== dumpwins: ws %d ===", s->r_focus->ws->idx);
+	TAILQ_FOREACH(w, &s->r_focus->ws->winlist, entry) {
 		struct wl_win	*ww = WL_WIN(w);
 		warnx("[%d] handle=%lu name='%s' class='%s' "
 		    "g=%dx%d+%d+%d flags=0x%x%s%s%s",
@@ -3804,7 +3795,7 @@ search_do_name_workspace(const char *name)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 
-	r = s->r;
+	r = s->r_focus;
 	if (r == NULL || r->ws == NULL)
 		return;
 
@@ -3835,8 +3826,8 @@ search_do_search_win(const char *resp)
 		if (HIDDEN(w))
 			continue;
 		if (idx == target) {
-			if (w->ws != NULL && s->r != NULL &&
-			    w->ws != s->r->ws)
+			if (w->ws != NULL && s->r_focus != NULL &&
+			    w->ws != s->r_focus->ws)
 				action_ws(w->ws->idx);
 			focus_view(WL_WIN(w));
 			do_stack();
@@ -6056,6 +6047,21 @@ update_output_config(void)
 	struct wl_output			*wlo;
 	struct wlr_box				 box;
 
+	/*
+	 * The root region covers every monitor at once: libswm falls
+	 * back to its geometry for a window whose workspace is not on
+	 * a screen (get_boundary).  wlroots already keeps the layout's
+	 * extents, so ask it for them instead of adding outputs up.
+	 */
+	if (wscr.base.r != NULL) {
+		wlr_output_layout_get_box(output_layout, NULL, &box);
+		X(wscr.base.r) = box.x;
+		Y(wscr.base.r) = box.y;
+		WIDTH(wscr.base.r) = (uint32_t)box.width;
+		HEIGHT(wscr.base.r) = (uint32_t)box.height;
+		wscr.base.r->g_usable = wscr.base.r->g;
+	}
+
 	/* Sessions mirror the screen size on every output change. */
 	session_bus_output_size_changed();
 
@@ -6309,8 +6315,6 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 				continue;
 			if (r2->ws != NULL)
 				r2->ws->r = NULL;
-			if (s->r == r2)
-				s->r = NULL;
 			if (s->r_focus == r2)
 				s->r_focus = NULL;
 			TAILQ_REMOVE(&s->rl, r2, entry);
@@ -6332,18 +6336,17 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	ws = r->ws;
 
 	/*
-	 * Promote s->r first, before migration, so we always have a
-	 * valid target region.  This fixes the case where the primary
-	 * output is destroyed — previously, the migration block was
-	 * skipped and windows were orphaned.
+	 * Move the focus off this region before migration, so there is
+	 * always a monitor to migrate to.  The monitor being unplugged
+	 * may be the focused one; the root region is not a candidate,
+	 * having no output behind it.  NULL when it was the last
+	 * monitor, which the migration below reads as nowhere to go.
 	 */
-	if (s->r == r) {
-		s->r = TAILQ_FIRST(&s->rl);
-		if (s->r == r)
-			s->r = TAILQ_NEXT(r, entry);
+	if (s->r_focus == r) {
+		s->r_focus = TAILQ_FIRST(&s->rl);
+		if (s->r_focus == r)
+			s->r_focus = TAILQ_NEXT(r, entry);
 	}
-	if (s->r_focus == r)
-		s->r_focus = s->r;
 
 	/*
 	 * Clear focus if focused window was on the destroyed region's
@@ -6373,8 +6376,8 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	 * Migrate windows from this region's workspace to the primary
 	 * region's workspace so they are not orphaned.
 	 */
-	if (s->r != NULL && ws != NULL && s->r->ws != NULL) {
-		primary_ws = s->r->ws;
+	if (s->r_focus != NULL && ws != NULL && s->r_focus->ws != NULL) {
+		primary_ws = s->r_focus->ws;
 		for (w = TAILQ_FIRST(&ws->winlist); w != NULL; w = nxt) {
 			nxt = TAILQ_NEXT(w, entry);
 			TAILQ_REMOVE(&ws->winlist, w, entry);
@@ -6438,7 +6441,7 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	 * accident, with two the survivor kept it going and the restack
 	 * walked freed memory.
 	 */
-	if (!shutting_down && s->r != NULL)
+	if (!shutting_down && s->r_focus != NULL)
 		do_stack();
 
 	if (!shutting_down)
@@ -6657,11 +6660,9 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	TAILQ_INSERT_TAIL(&s->rl, r, entry);
 
-	/* First output becomes the primary region. */
-	if (s->r == NULL) {
-		s->r = r;
+	/* The first monitor takes the focus. */
+	if (s->r_focus == NULL)
 		s->r_focus = r;
-	}
 
 	wlo->region = wr;
 	wl_list_insert(outputs.prev, &wlo->link);
@@ -6973,12 +6974,12 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, map);
 
-	if (s->r == NULL || s->r->ws == NULL) {
+	if (s->r_focus == NULL || s->r_focus->ws == NULL) {
 		warnx("toplevel mapped with no active output; ignoring");
 		return;
 	}
 
-	ws = s->r->ws;
+	ws = s->r_focus->ws;
 	ww->w.ws = ws;
 	ww->w.s = s;
 	ww->w.mapped = true;
@@ -7738,10 +7739,10 @@ popup_unconstrain(struct wlr_xdg_popup *popup)
 		ly = 0;
 	}
 
-	if (wscr.base.r != NULL) {
+	if (wscr.base.r_focus != NULL) {
 		struct wl_region *wr;
 
-		wr = WL_REGION(wscr.base.r);
+		wr = WL_REGION(wscr.base.r_focus);
 		wlr_output_effective_resolution(wr->output, &ow, &oh);
 	} else {
 		ow = 1920;
@@ -8011,7 +8012,9 @@ xdg_new_toplevel_decoration_handler(struct wl_listener *listener, void *data)
 static void
 setup_screen(void)
 {
-	struct swm_screen	*s = &wscr.base;
+	extern struct swm_layout	 layouts[];
+	struct swm_screen		*s = &wscr.base;
+	struct wl_region		*wr;
 
 	s->idx = 0;
 
@@ -8024,7 +8027,25 @@ setup_screen(void)
 	TAILQ_INIT(&s->managed);
 	session_cfg_init(s);
 
-	s->r = NULL;
+	/*
+	 * The screen's root region.  libswm asks about it by name —
+	 * win_free() is "on the root workspace", and rg_root() and
+	 * ws_root() likewise — so it has to exist and has to be
+	 * something other than the region with the focus.  swm-x11
+	 * keeps one over the whole X screen; this one covers the
+	 * output layout, which update_output_config() keeps current as
+	 * monitors come and go.  It is not in s->rl: it is no monitor,
+	 * and get_region() numbers only monitors.
+	 */
+	if ((wr = calloc(1, sizeof(*wr))) == NULL)
+		err(1, "calloc root region");
+	s->r = &wr->base;
+	s->r->s = s;
+	s->r->ws = get_workspace(s, -1);
+	s->r->ws->r = s->r;
+	s->r->ws->cur_layout = &layouts[SWM_FLOATING_STACK];
+	s->r->g_usable = s->r->g;
+
 	s->r_focus = NULL;
 	s->focus = NULL;
 	s->managed_count = 0;
