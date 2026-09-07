@@ -86,7 +86,7 @@ check-kernel: libbus libsession libcompat
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-x11 check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e
+check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh

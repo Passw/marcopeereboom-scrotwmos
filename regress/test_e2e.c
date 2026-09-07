@@ -63,6 +63,7 @@
 /* --- test harness -------------------------------------------------------- */
 
 static int	pass_count;
+static int	skip_count;
 static int	fail_count;
 
 /*
@@ -2339,7 +2340,7 @@ save_screenshot_ppm(const char *path, const uint8_t *argb,
  * catch it.
  */
 #define APP_TIMEOUT_MS		15000
-#define FIREFOX_TIMEOUT_MS	30000
+#define BROWSER_TIMEOUT_MS	30000
 static const char	*screenshot_dir;
 
 /*
@@ -2670,6 +2671,7 @@ test_spawn_foot(void)
 {
 	if (access("/usr/bin/foot", X_OK) != 0) {
 		printf("  SKIP  spawn_foot (not installed)\n");
+		skip_count++;
 		return;
 	}
 	spawn_app_and_verify("spawn_foot",
@@ -2689,6 +2691,7 @@ test_spawn_gvim(void)
 {
 	if (access("/usr/bin/gvim", X_OK) != 0) {
 		printf("  SKIP  spawn_gvim (not installed)\n");
+		skip_count++;
 		return;
 	}
 	spawn_app_and_verify("spawn_gvim",
@@ -3425,29 +3428,36 @@ test_hidden_surface(void)
  * This is the full proof: SURFACE_CREATE + FRAME_DAMAGE + non-zero
  * pixel data in the shared memory region + saved screenshot.
  *
- * Firefox is the primary target for container sessions.  It requires:
+ * A browser is the heaviest thing a session runs, and it wants:
  *   - WAYLAND_DISPLAY and XDG_RUNTIME_DIR (spawn_build_envp provides)
  *   - xdg_shell, xdg_activation_v1, and various Wayland protocols
- *   - Enough startup time (Firefox is slow — use generous timeout)
+ *   - enough startup time, which is why the timeout is its own
  */
 
 /*
- * Firefox — heaviest real-world test.  Fresh profile to avoid lock
- * conflict with the user's running Firefox.  Configure at (0, 29)
- * to simulate bar offset.
+ * chromium — the heaviest real-world client, and the one that starts
+ * fast enough to belong in a gate that runs on every change; firefox
+ * does the same work here and takes long enough that the ladder feels
+ * it.  Where a browser's own behaviour is the subject rather than the
+ * spawn path, the container suite runs both for real.  Config and
+ * cache go to a fresh directory so this never touches the profile of
+ * a browser the user has open.  Configured at (0, 29) to simulate a
+ * bar offset.
  */
 static void
-test_spawn_firefox(void)
+test_spawn_chromium(void)
 {
-	if (access("/usr/bin/firefox", X_OK) != 0) {
-		printf("  SKIP  spawn_firefox (not installed)\n");
+	if (access("/usr/bin/chromium", X_OK) != 0) {
+		printf("  SKIP  spawn_chromium (not installed)\n");
+		skip_count++;
 		return;
 	}
-	spawn_app_and_verify("spawn_firefox",
+	spawn_app_and_verify("spawn_chromium",
 	    "p=$(mktemp -d); "
-	    "firefox --no-remote --profile \"$p\" "
-	    "about:blank; rm -rf \"$p\"",
-	    0, 29, 1920, 1051, FIREFOX_TIMEOUT_MS);
+	    "XDG_CONFIG_HOME=\"$p/cfg\" XDG_CACHE_HOME=\"$p/cache\" "
+	    "chromium --ozone-platform=wayland --no-sandbox --disable-gpu "
+	    "--no-first-run about:blank; rm -rf \"$p\"",
+	    0, 29, 1920, 1051, BROWSER_TIMEOUT_MS);
 }
 
 /* --- main ---------------------------------------------------------------- */
@@ -3510,9 +3520,24 @@ main(void)
 	test_close_clears_frame();
 	test_spawn_gvim();
 	test_spawn_foot();
-	test_spawn_firefox();
+	test_spawn_chromium();
 
-	printf("\n%d passed, %d failed\n", pass_count, fail_count);
+	printf("\n%d passed, %d failed, %d skipped\n", pass_count,
+	    fail_count, skip_count);
 
-	return (fail_count > 0 ? 1 : 0);
+	/*
+	 * The same contract tally.sh gives every shell suite: an
+	 * announced skip is lost coverage, and under FAIL_ON_SKIP it
+	 * is the failure.  Without this a missing application reads as
+	 * a clean run to the ladder that gates on it.
+	 */
+	if (fail_count > 0)
+		return (1);
+	if (skip_count > 0 && getenv("FAIL_ON_SKIP") != NULL &&
+	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0) {
+		printf("FAIL_ON_SKIP: %d case(s) did not run; "
+		    "that is the failure\n", skip_count);
+		return (1);
+	}
+	return (0);
 }
