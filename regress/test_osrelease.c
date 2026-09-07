@@ -196,6 +196,56 @@ main(void)
 		unlink(path);
 	}
 
+	/*
+	 * The same reader serves the guest's locale.conf, which is the
+	 * same format read off the same untrusted disk.  Any key, and
+	 * the two shapes a hand-rolled parser gets wrong.
+	 */
+	{
+		char	v[65];
+
+		put(path, "LC_ALL=C\nLANG=en_US.UTF-8\n");
+		check(conf_value(path, "LANG=", v, sizeof(v)) == 0 &&
+		    strcmp(v, "en_US.UTF-8") == 0,
+		    "a locale name, with its case and its territory");
+		check(conf_value(path, "LC_ALL=", v, sizeof(v)) == 0 &&
+		    strcmp(v, "C") == 0, "any key, not just ID");
+		unlink(path);
+
+		/*
+		 * A line longer than a reader's buffer must not be cut
+		 * into pieces each taken as a line of its own: one that
+		 * visibly sets LC_ALL would then set LANG.
+		 */
+		{
+			FILE	*f = fopen(path, "w");
+			int	 k;
+
+			if (f == NULL)
+				err(1, "fopen");
+			fputs("LC_ALL=", f);
+			for (k = 0; k < 400; k++)
+				fputc('A', f);
+			fputs("LANG=smuggled\n", f);
+			fclose(f);
+		}
+		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		    "a long line is one line, and cannot smuggle a key");
+		unlink(path);
+
+		/* A fifo is not a file, and is not waited on. */
+		if (mkfifo(path, 0644) != 0)
+			err(1, "mkfifo");
+		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		    "a fifo where the locale should be does not block");
+		unlink(path);
+
+		put(path, "LANG=en_US.UTF-8; rm -rf /\n");
+		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		    "a locale that is not a name is nothing");
+		unlink(path);
+	}
+
 	rmdir(dir);
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);

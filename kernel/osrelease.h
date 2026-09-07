@@ -36,6 +36,17 @@
  * anything but a name.  Never blocks: a fifo at the path is not a
  * file and is not waited on.
  */
+/*
+ * One KEY= value from a file of that shape, into out of len bytes, or
+ * -1 when there is none: the file is absent, not a regular file once
+ * opened, its first matching line holds anything outside
+ * [A-Za-z0-9._@-], or the value does not fit.  Never blocks: a fifo
+ * at the path is not a file and is not waited on.  key carries its
+ * own '=' ("ID=", "LANG=").  A value too long is refused, never
+ * truncated — a caller must not act on half of what a file said.
+ */
+int	conf_value(const char *path, const char *key, char *out, size_t len);
+
 int	osrelease_id(const char *path, char *id, size_t len);
 
 #endif

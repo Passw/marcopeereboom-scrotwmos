@@ -125,6 +125,13 @@
  * opens the window and scans for its port first, so the deadline must
  * outlast that scan or PID 1 kills a compositor that is merely early.
  */
+/*
+ * The longest locale name a volume may ask for.  A name, not a
+ * sentence: glibc's longest is well under this, and a file that
+ * offers more is refused rather than cut down.
+ */
+#define LOCALE_MAX	64
+
 #define TICK_MS		100
 #define DROP_TIMEOUT_MS	(4 * VPORT_TRIES * TICK_MS)
 
@@ -1172,10 +1179,12 @@ child_exec(const struct guest_user *u, int logfd)
 	char		 home[sizeof("HOME=") + sizeof(u->home)];
 	char		 user[sizeof("USER=") + sizeof(u->name)];
 	char		 shell[sizeof("SHELL=") + sizeof(GUEST_SHELL)];
+	char		 lang[sizeof("LANG=") + LOCALE_MAX];
+	char		 locale[LOCALE_MAX + 1];
 	char		 argv0[] = GUEST_ARGV0, option[] = GUEST_OPTION;
 	char *const	 argv[] = { argv0, option, NULL };
-	char *const	 envp[] = { path, rundir, home, user, shell, NULL };
-	int		 nullfd;
+	char		*envp[7];
+	int		 nullfd, ei;
 
 	(void)snprintf(path, sizeof(path), "PATH=%s", GUEST_PATH);
 	(void)snprintf(rundir, sizeof(rundir), "XDG_RUNTIME_DIR=%s",
@@ -1183,6 +1192,35 @@ child_exec(const struct guest_user *u, int logfd)
 	(void)snprintf(home, sizeof(home), "HOME=%s", u->home);
 	(void)snprintf(user, sizeof(user), "USER=%s", u->name);
 	(void)snprintf(shell, sizeof(shell), "SHELL=%s", GUEST_SHELL);
+	/*
+	 * The locale the volume asks for.  A VM takes no session_env —
+	 * that key reaches a session's daemon, and a VM's daemon is the
+	 * VMM on the host's side — so what a guest's programs run with
+	 * comes from the guest: the volume tool writes locale.conf when
+	 * it makes the disk, and this reads it.
+	 *
+	 * Through the reader that already knows this file's shape and
+	 * this disk's manners: os-release and locale.conf are one
+	 * format, and conf_value opens without waiting on a fifo, takes
+	 * only a regular file, splits on newlines rather than on a
+	 * buffer's end, and refuses a value it cannot hold instead of
+	 * cutting one down.  This runs as root, before the drop, on a
+	 * file the session's own userland wrote.
+	 */
+	lang[0] = '\0';
+	if (conf_value("/etc/locale.conf", "LANG=", locale,
+	    sizeof(locale)) == 0)
+		(void)snprintf(lang, sizeof(lang), "LANG=%s", locale);
+
+	ei = 0;
+	envp[ei++] = path;
+	envp[ei++] = rundir;
+	envp[ei++] = home;
+	envp[ei++] = user;
+	envp[ei++] = shell;
+	if (lang[0] != '\0')
+		envp[ei++] = lang;
+	envp[ei] = NULL;
 
 	nullfd = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) != STDIN_FILENO ||

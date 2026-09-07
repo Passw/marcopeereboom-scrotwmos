@@ -2078,6 +2078,27 @@ session_bus_launch_configured(void)
 			if (!ss->defined)
 				errx(1, "workspace_session names "
 				    "undefined session '%s'", ss->name);
+			/*
+			 * A VM takes no session_env.  The key fills a
+			 * session's daemon's environment, and a VM's
+			 * daemon is the VMM on this side of the
+			 * boundary, so the guest's userland would never
+			 * see it: a key that silently does nothing.  A
+			 * guest's programs run with what its own volume
+			 * names, which the volume tool writes when it
+			 * makes the disk.
+			 *
+			 * Here, with the other per-session config
+			 * refusals, and not in session_config_validate:
+			 * that validator is written for a session with
+			 * a root of its own and the none driver does
+			 * not call it, so a rule left there would hold
+			 * for two drivers of three.
+			 */
+			if (ss->isolation == SWM_SESSION_VM && ss->nenvp > 0)
+				errx(1, "session %s: vm sessions take no "
+				    "session_env: a guest's environment "
+				    "comes from its own volume", ss->name);
 			if ((ss->cg_mem_max != 0 || ss->cg_mem_high != 0 ||
 			    ss->cg_swap_max != 0 || ss->cg_pids_max != 0 ||
 			    ss->cg_cpu_weight != 0 ||

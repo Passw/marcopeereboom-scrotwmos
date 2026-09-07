@@ -20,7 +20,7 @@
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # Two fold checks, then leg 1 (driver none) 36, leg 2 (privsep) 40.
-PLAN=99
+PLAN=102
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -226,6 +226,8 @@ program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
 program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOR'
 bind[gterm]		= MOD+Shift+f
+program[genv]		= sh -c 'echo swmlang=\$LANG'
+bind[genv]		= MOD+Shift+l
 program[nomenu]		= swm-no-such-launcher
 bind[nomenu]		= MOD+Shift+p
 program[gvim]		= gvim -f --clean
@@ -599,11 +601,11 @@ nlog() {
 #
 vm_menu() {
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the guest's launcher not asserted ($1)" 4
+		skip_note "wtype missing; the guest's launcher not asserted ($1)" 5
 		return
 	fi
 	if [ ! -x "$ROOTFS/usr/bin/wmenu-run" ]; then
-		skip_note "no wmenu-run in the rootfs; the guest's launcher not asserted ($1)" 4
+		skip_note "no wmenu-run in the rootfs; the guest's launcher not asserted ($1)" 5
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -617,6 +619,7 @@ vm_menu() {
 		fail "the compositor never showed the VM's workspace ($1)"
 		fail "the guest execs the launcher ($1)"
 		fail "the launcher's window reaches the host ($1)"
+		fail "a guest's program runs with the volume's locale ($1)"
 		fail "a launcher that is not installed says so ($1)"
 		return
 	fi
@@ -658,6 +661,23 @@ vm_menu() {
 		grep -iE "wmenu|spawn: child exec|exited with status" "$SERIAL" |
 		    tail -4 | sed 's/^/    /'
 		fail "the launcher drew nothing the host received ($1)"
+	fi
+
+	# The guest's programs run with the guest's environment.  A VM
+	# takes no session_env — the key would reach the VMM on the
+	# host's side and never the userland — so LANG comes from the
+	# volume's own /etc/locale.conf, read in the guest.
+	# What the volume tool wrote when it made the disk: the host's
+	# LANG, which is the default a guest on this desktop gets.
+	_lang="${LANG:-C.UTF-8}"
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k l -m shift -m logo 2>> "$LOG" || true
+	if [ -n "$_lang" ] && wait_log "swmlang=$_lang" "$SERIAL" 300; then
+		pass "a guest's program runs with the locale its volume names ($1)"
+	else
+		echo "    the volume was given LANG=$_lang"
+		grep -i "swmlang" "$SERIAL" | tail -3 | sed 's/^/    /'
+		fail "the guest did not give its programs the volume's locale ($1)"
 	fi
 
 	# A guest without a launcher is not silent.  sh says the command
@@ -894,7 +914,7 @@ session_disk[$VM_TWIN]	= $DISK
 workspace_session[2]	= vm1
 workspace_session[3]	= $VM_TWIN
 EOF
-env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$CDIR" \
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$CDIR" \
     "$SWM_WL" -f "$CDIR/swm.conf" > "$CDIR/out.log" 2>&1
 _crc=$?
 if [ "$_crc" -ne 0 ] && \
@@ -908,6 +928,38 @@ else
 	grep -iE 'folds|launched|isolation' "$CDIR/out.log" | sed 's/^/    /'
 	fail "a colliding config did not refuse to start"
 fi
+# A VM takes no session_env.  It would reach the VMM on the host's
+# side of the boundary and never the guest's userland, so a key that
+# silently did nothing is refused by name instead.
+EDIR=$(mktemp -d "$WORKDIR/env.XXXXXX")
+cat > "$EDIR/swm.conf" <<EOF
+bar_enabled		= 0
+session_isolation[vm1]	= vm
+session_daemon[vm1]	= $VMM
+session_kernel[vm1]	= $BLOBFILE
+session_disk[vm1]	= $DISK
+session_env[vm1]	= LANG=en_US.UTF-8
+workspace_session[2]	= vm1
+EOF
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$EDIR" \
+    "$SWM_WL" -f "$EDIR/swm.conf" > "$EDIR/out.log" 2>&1
+_erc=$?
+# Refused in the config walk that launches the sessions, with the
+# other per-session refusals — after the socket, as every other fatal
+# per-session config error is, and fail-closed: the compositor ends
+# rather than running on with the session missing.  Refused once: the
+# validator in libsession cannot hold this rule, because the driver a
+# VM uses when the monitor is not running does not call it.
+if [ "$_erc" -ne 0 ] &&
+    grep -q "vm sessions take no session_env" "$EDIR/out.log" &&
+    ! grep -q 'session vm1: launched' "$EDIR/out.log"; then
+	pass "a VM session with session_env is refused, and nothing launches"
+else
+	echo "    exit=$_erc"
+	grep -iE 'session_env|launched' "$EDIR/out.log" | sed 's/^/    /'
+	fail "session_env on a VM was accepted, or the VM launched anyway"
+fi
+
 # The control: two VM names that fold apart must not be refused.
 # Without this a pre-pass that refused any two VM sessions at all
 # would pass every case above.

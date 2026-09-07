@@ -33,19 +33,33 @@ id_char(char c)
 	    c == '.' || c == '_' || c == '-');
 }
 
+/*
+ * What a value may hold: an os-release ID's characters, and the two
+ * a locale name adds — an upper-case territory and the @ of a
+ * modifier.  Each caller narrows this to its own set afterwards; the
+ * point of the shared one is that nothing outside it is copied out
+ * of a file the guest wrote.
+ */
+static int
+value_char(char c)
+{
+	return (id_char(c) || (c >= 'A' && c <= 'Z') || c == '@');
+}
+
 int
-osrelease_id(const char *path, char *id, size_t len)
+conf_value(const char *path, const char *key, char *out, size_t len)
 {
 	static char	 buf[OSRELEASE_MAX];
 	struct stat	 st;
 	const char	*line, *nl, *end, *v;
-	size_t		 got, i, vlen;
+	size_t		 got, i, vlen, keylen;
 	ssize_t		 n;
 	int		 fd;
 
-	if (len == 0)
+	if (len == 0 || key == NULL)
 		return (-1);
-	id[0] = '\0';
+	out[0] = '\0';
+	keylen = strlen(key);
 	/*
 	 * Links are followed: os-release(5) puts the file under /usr/lib
 	 * and links /etc to it, and Void does.  A hostile disk could
@@ -92,23 +106,46 @@ osrelease_id(const char *path, char *id, size_t len)
 			return (-1);
 		end = nl != NULL ? nl : buf + got;
 		nl = nl != NULL ? nl + 1 : buf + got;
-		if ((size_t)(end - line) < 3 || memcmp(line, "ID=", 3) != 0)
+		if ((size_t)(end - line) < keylen ||
+		    memcmp(line, key, keylen) != 0)
 			continue;
-		v = line + 3;
+		v = line + keylen;
 		vlen = (size_t)(end - v);
 		if (vlen >= 2 && (v[0] == '"' || v[0] == '\'') &&
 		    v[vlen - 1] == v[0]) {
 			v++;
 			vlen -= 2;
 		}
-		if (vlen < 1 || vlen > OSRELEASE_ID_MAX || vlen >= len)
+		if (vlen < 1 || vlen >= len)
 			return (-1);
 		for (i = 0; i < vlen; i++)
-			if (!id_char(v[i]))
+			if (!value_char(v[i]))
 				return (-1);
-		memcpy(id, v, vlen);
-		id[vlen] = '\0';
+		memcpy(out, v, vlen);
+		out[vlen] = '\0';
 		return (0);
 	}
 	return (-1);
+}
+
+/*
+ * The userland's ID, which is one key of that file read under the
+ * stricter of the two charsets: an ID is lower case, and a value
+ * that is not is not an ID.
+ */
+int
+osrelease_id(const char *path, char *id, size_t len)
+{
+	size_t	i;
+
+	if (len > OSRELEASE_ID_MAX + 1)
+		len = OSRELEASE_ID_MAX + 1;
+	if (conf_value(path, "ID=", id, len) != 0)
+		return (-1);
+	for (i = 0; id[i] != '\0'; i++)
+		if (!id_char(id[i])) {
+			id[0] = '\0';
+			return (-1);
+		}
+	return (0);
 }

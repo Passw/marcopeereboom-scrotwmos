@@ -17,13 +17,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/scripts/mkvolume.sh"
 
 . "$ROOT/regress/tally.sh"
-PLAN=13
+PLAN=16
 
 for _t in mkfs.xfs fallocate; do
 	command -v "$_t" > /dev/null 2>&1 || skip "$_t not installed"
 done
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no passwordless sudo; the volume tool mounts" 13
+	skip_note "no passwordless sudo; the volume tool mounts" 16
 	tally_done
 fi
 
@@ -51,6 +51,9 @@ trap 'exit 1' INT TERM HUP
 
 mkdir -p "$WORK/rootfs/etc" "$WORK/rootfs/bin" "$WORK/bare"
 printf 'NAME="Fake"\nID=fake\n' > "$WORK/rootfs/etc/os-release"
+# A locale of its own, so a volume that carries the asked-for one
+# proves the tool both wrote it and overwrote what the rootfs had.
+printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
 printf '#!/bin/sh\n' > "$WORK/rootfs/bin/sh"
 chmod 0755 "$WORK/rootfs/bin/sh"
 
@@ -90,6 +93,80 @@ else
 	fail "the volume tool could not make a volume from a rootfs"
 fi
 
+# The locale a guest's programs run with is written here, because
+# there is no path for it later: a VM takes no session_env, so the
+# guest reads /etc/locale.conf from its own volume.  The host's LANG
+# is the default and VOLUME_LANG overrides it; the rootfs made above
+# carries none, so what is in the volume can only have come from the
+# tool.
+VOL3="$WORK/vol-lang.img"
+if sudo -n env VOLUME_LANG=xx_YY.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL3" \
+    512M > "$WORK/mk-lang.log" 2>&1; then
+	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+	if sudo -n mount -o ro,loop "$VOL3" "$MNT" 2> "$WORK/mount-lang.log" &&
+	    [ "$(sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null)" = \
+	      "LANG=xx_YY.UTF-8" ]; then
+		pass "the volume carries the locale it was told to"
+	else
+		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null |
+		    sed 's/^/    /'
+		fail "the volume does not carry the locale"
+	fi
+	sudo -n umount "$MNT" 2> /dev/null
+	rmdir "$MNT"
+	MNT=""
+else
+	sed 's/^/    /' "$WORK/mk-lang.log"
+	fail "the volume tool refused a locale"
+fi
+
+# A locale name is a name: anything else is refused with the other
+# arguments, before a volume is allocated, formatted, mounted and
+# filled to hold it — which is also why nothing is left mounted when
+# it is refused.
+VOL4="$WORK/vol-badlang.img"
+if sudo -n env VOLUME_LANG='en_US.UTF-8; rm -rf /' sh "$MK" "$WORK/rootfs" \
+    "$VOL4" 512M > "$WORK/mk-badlang.log" 2>&1; then
+	fail "the volume tool took a locale that is not a locale name"
+else
+	if refused "$WORK/mk-badlang.log" 'not a locale name' "$VOL4"; then
+		pass "a locale that is not a locale name is refused"
+	else
+		sed 's/^/    /' "$WORK/mk-badlang.log"
+		fail "a bad locale was refused for the wrong reason"
+	fi
+fi
+
+# A rootfs that points its locale at somewhere else does not send
+# root there.  The tool writes into a tree its own tar just laid
+# down, and the rootfs chose what is in it: a plain redirect follows
+# a link and writes outside the volume, and the os-release gate does
+# not catch it because that test follows the same link.
+VOL5="$WORK/vol-link.img"
+CANARY="$WORK/canary"
+ln -sf "$CANARY" "$WORK/rootfs/etc/locale.conf"
+if sudo -n env VOLUME_LANG=xx_YY.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL5" \
+    512M > "$WORK/mk-link.log" 2>&1; then
+	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+	sudo -n mount -o ro,loop "$VOL5" "$MNT" 2> "$WORK/mount-link.log"
+	if [ ! -e "$CANARY" ] && [ ! -L "$CANARY" ] &&
+	    [ "$(sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null)" = \
+	      "LANG=xx_YY.UTF-8" ]; then
+		pass "a locale the rootfs pointed elsewhere does not escape the volume"
+	else
+		ls -la "$CANARY" 2>&1 | sed 's/^/    /'
+		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null | sed 's/^/    /'
+		fail "root wrote through the rootfs's link, or the volume has no locale"
+	fi
+	sudo -n umount "$MNT" 2> /dev/null
+	rmdir "$MNT"
+	MNT=""
+else
+	sed 's/^/    /' "$WORK/mk-link.log"
+	fail "the volume tool refused a rootfs whose locale is a link"
+fi
+printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
+
 # An existing volume is refused, and not a byte of it changes.
 _before=$(sha256sum "$VOL" | cut -d' ' -f1)
 if sudo -n sh "$MK" "$WORK/rootfs" "$VOL" 512M > "$WORK/mk2.log" 2>&1; then
@@ -106,14 +183,14 @@ fi
 # A link at the name — dangling, so -e would not see it — is refused,
 # and stays a link: nothing is placed through it.
 ln -s "$WORK/nowhere" "$WORK/link.img"
-if sudo -n sh "$MK" "$WORK/rootfs" "$WORK/link.img" 512M > "$WORK/mk3.log" 2>&1; then
+if sudo -n sh "$MK" "$WORK/rootfs" "$WORK/link.img" 512M > "$WORK/mk-lang.log" 2>&1; then
 	fail "a volume was placed through a link"
-elif grep -q 'exists: a volume is made once' "$WORK/mk3.log" && \
+elif grep -q 'exists: a volume is made once' "$WORK/mk-lang.log" && \
     [ -L "$WORK/link.img" ] && [ ! -e "$WORK/nowhere" ] && \
     [ "$(leftovers)" -eq 0 ]; then
 	pass "a link at the volume's name is refused, and not followed"
 else
-	sed 's/^/    /' "$WORK/mk3.log"
+	sed 's/^/    /' "$WORK/mk-lang.log"
 	fail "the link at the name was not refused, or was followed"
 fi
 rm -f "$WORK/link.img"
@@ -122,12 +199,12 @@ rm -f "$WORK/link.img"
 # by name and by a link, a missing output directory, and a size XFS
 # will not take: refused, and the directory holds nothing but the
 # volume.
-if sudo -n sh "$MK" "$WORK/nowhere" "$WORK/v2.img" 512M > "$WORK/mk4.log" 2>&1; then
+if sudo -n sh "$MK" "$WORK/nowhere" "$WORK/v2.img" 512M > "$WORK/mk-badlang.log" 2>&1; then
 	fail "a missing rootfs made a volume"
-elif refused "$WORK/mk4.log" "$WORK/nowhere: not a directory" "$WORK/v2.img"; then
+elif refused "$WORK/mk-badlang.log" "$WORK/nowhere: not a directory" "$WORK/v2.img"; then
 	pass "a missing rootfs is refused, nothing left behind"
 else
-	sed 's/^/    /' "$WORK/mk4.log"
+	sed 's/^/    /' "$WORK/mk-badlang.log"
 	ls -A "$WORK" | sed 's/^/    /'
 	fail "the missing rootfs was refused for the wrong reason, or left something"
 fi

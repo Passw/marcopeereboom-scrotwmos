@@ -70,6 +70,25 @@ for _t in fallocate mkfs.xfs; do
 	command -v "$_t" > /dev/null 2>&1 || die "$_t not installed"
 done
 
+#
+# The locale the guest's programs will run with.  A VM takes no
+# session_env — that key reaches a session's daemon, and a VM's daemon
+# is the VMM on this side of the boundary — so the guest reads
+# /etc/locale.conf from its own volume and this is where the volume
+# gets one.  The host's LANG is the default, so a guest on this
+# desktop reads the way the desktop does; VOLUME_LANG overrides it,
+# and sudo drops it unless it is passed with env(1).
+#
+# Judged here, with the other arguments: it is known before anything
+# is allocated, and a name that is not a locale name should not cost
+# a fallocate, an mkfs and a full copy to reject.
+#
+LOCALE="${VOLUME_LANG:-${LANG:-C.UTF-8}}"
+case "$LOCALE" in
+*[!A-Za-z0-9._@-]*)
+	die "not a locale name: $LOCALE" ;;
+esac
+
 # Both directories are pinned by an open descriptor and judged on that
 # descriptor, never on the name again: root works in directories the
 # caller owns, and a name the caller can swap for a symlink between a
@@ -141,6 +160,33 @@ MOUNTED=1
     ( cd mnt && tar -xpf - --xattrs --xattrs-include='*' ) ||
     die "cannot copy $ROOTFS into the volume"
 [ "$(cat tarrc 2> /dev/null)" = "0" ] || die "cannot read all of $ROOTFS"
+
+#
+# The volume's locale, written whatever the rootfs carried, so it is
+# the one asked for rather than whatever the rootfs was built with.
+#
+# The tarball just extracted here came from a rootfs we do not
+# control, and it decides what "etc" and "locale.conf" are.  A plain
+# redirect follows a link the rootfs planted and lets root write
+# outside the volume — and the gate above does not catch it, because
+# "test -f $ROOTFS/etc/os-release" follows the same link and passes
+# on the host's own file when etc points at /etc.
+#
+# Judged by name rather than through a descriptor, which is the one
+# place in this tool that is sound: this mount is ours, nothing else
+# has it, and what is under it was written by our own tar a moment
+# ago — there is no second party to swap a name between the check and
+# the use.  The link itself is unlinked rather than followed, which
+# is what rm(1) does and what a redirect does not.
+#
+[ ! -L mnt/etc ] && [ -d mnt/etc ] ||
+    die "the rootfs's etc is not a directory"
+[ ! -L mnt/etc/locale.conf ] || rm -f mnt/etc/locale.conf ||
+    die "cannot replace the volume's locale"
+printf 'LANG=%s\n' "$LOCALE" > mnt/etc/locale.conf ||
+    die "cannot write the volume's locale"
+echo "mkvolume: locale $LOCALE" >&2
+
 umount mnt || die "cannot unmount the volume"
 MOUNTED=""
 

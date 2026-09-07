@@ -60,6 +60,19 @@ none_create(struct session_config *cfg)
 	pid_t	 pid;
 	int	 sv[2], keep[SESSION_KEEP_MAX], nkeep, flags, i;
 
+	/*
+	 * This driver validates nothing, and cannot use
+	 * session_config_validate as it stands: that function is
+	 * written for a session with a root of its own and demands a
+	 * rootfs, which a session with no isolation does not have.  So
+	 * a rule added there is enforced on the container driver and
+	 * the monitor and not here.  Naming the missing fact — whether
+	 * the session is isolated at all — is what would let one
+	 * validator serve all three; until then a rule that must hold
+	 * for every driver goes in the compositor's config walk, where
+	 * session_env's does.
+	 */
+
 	if (cfg->daemon_path == NULL || cfg->daemon_path[0] == '\0') {
 		errno = EINVAL;
 		return (-1);

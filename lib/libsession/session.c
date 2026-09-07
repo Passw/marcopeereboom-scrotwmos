@@ -1168,6 +1168,7 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+
 	/* A VM's files, as named; whether they open is found at launch. */
 	if (vm_files_check(cfg, errbuf, errlen) != 0)
 		return (-1);
