@@ -1191,6 +1191,14 @@ bus_session_gone(struct bus_session *bs, const char *why)
 }
 
 /*
+ * How many messages one session may have served in a single wakeup
+ * before the loop hands the thread back.  Large enough that a frame
+ * and its damage never wait for the next turn, small enough that a
+ * session sending without pause cannot hold the compositor.
+ */
+#define BUS_SESSION_BURST	64
+
+/*
  * Called by wl_event_loop when the bus fd is readable.
  */
 static int
@@ -1198,7 +1206,7 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 {
 	struct bus_session	*bs = data;
 	struct bus_msg		 msg;
-	int			 rv, shm_fd;
+	int			 rv, shm_fd, i;
 
 	(void)fd;
 
@@ -1215,7 +1223,18 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	 * recv_nb also captures an SCM_RIGHTS fd, so SHM_CREATE needs
 	 * nothing special: take it, and close it on any other message.
 	 */
-	for (;;) {
+	/*
+	 * Bounded, because the session is on the other end of it.  A
+	 * guest's cost per message is one write of a header; ours is
+	 * the work the message asks for, a frame's pixel copy included,
+	 * so a guest that never stops sending wins this race by a wide
+	 * margin and the loop never returns — and this is the
+	 * compositor's only thread, so every other session's input and
+	 * drawing stop with it.  The event source is level-triggered,
+	 * so what is left re-fires and every session gets a turn; a cap
+	 * costs nothing but the fairness it buys.
+	 */
+	for (i = 0; i < BUS_SESSION_BURST; i++) {
 		rv = bus_conn_recv_nb(&bs->conn, &msg);
 		if (rv == 1)
 			break;	/* would block */
