@@ -2199,7 +2199,8 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
 			if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
 				continue;
-			if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=", 17) == 0)
+			if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
+		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
 				continue;
 			full_envp[ei++] = (char *)cfg->envp[i];
 		}
@@ -2238,7 +2239,8 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
 		if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
 			continue;
-		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=", 17) == 0)
+		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
+		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
 			continue;
 		full_envp[ei++] = (char *)cfg->envp[i];
 	}
