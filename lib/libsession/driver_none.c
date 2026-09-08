@@ -31,9 +31,12 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+
+extern char **environ;
 
 #define KILL_TIMEOUT_MS		5000
 #define KILL_POLL_STEP_MS	100
@@ -57,23 +60,20 @@ none_create(struct session_config *cfg)
 	char	*argv[SESSION_ARGV_MAX];
 	char	 argbuf[SESSION_ARGBUF_MAX];
 	char	 errbuf[256];
+	char	**envp;
 	pid_t	 pid;
 	int	 sv[2], keep[SESSION_KEEP_MAX], nkeep, flags, i;
+	int	 nenv, ei;
 
 	/*
-	 * This driver validates nothing, and cannot use
-	 * session_config_validate as it stands: that function is
-	 * written for a session with a root of its own and demands a
-	 * rootfs, which a session with no isolation does not have.  So
-	 * a rule added there is enforced on the container driver and
-	 * the monitor and not here.  Naming the missing fact — whether
-	 * the session is isolated at all — is what would let one
-	 * validator serve all three; until then a rule that must hold
-	 * for every driver goes in the compositor's config walk, where
-	 * session_env's does.
+	 * The same validator the other two drivers reach, so a rule
+	 * written once holds for all three.  A session with no
+	 * isolation runs on the host's root, and session_bus_launch
+	 * hands it "/" for the rootfs the contract asks for.
 	 */
-
-	if (cfg->daemon_path == NULL || cfg->daemon_path[0] == '\0') {
+	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("session %s: %s",
+		    cfg->name != NULL ? cfg->name : "-", errbuf);
 		errno = EINVAL;
 		return (-1);
 	}
@@ -84,7 +84,33 @@ none_create(struct session_config *cfg)
 		return (-1);
 	}
 
+	/*
+	 * The environment, built before the fork because the child may
+	 * not allocate: what this process has, with the keys the config
+	 * named in front of it.  getenv(3) answers with the first
+	 * match, so a session_env key wins over the same name in the
+	 * compositor's own environment.
+	 *
+	 * Inheriting is this driver's contract — no isolation is no
+	 * isolation — but inheriting and then dropping session_env was
+	 * a key that silently did nothing, which is the same defect a
+	 * VM's session_env is refused for.  Now every driver either
+	 * honours the key or refuses it.
+	 */
+	for (nenv = 0; environ[nenv] != NULL; nenv++)
+		;
+	envp = calloc((size_t)cfg->nenvp + (size_t)nenv + 1, sizeof(*envp));
+	if (envp == NULL)
+		return (-1);
+	ei = 0;
+	for (i = 0; i < cfg->nenvp; i++)
+		envp[ei++] = (char *)cfg->envp[i];
+	for (i = 0; i < nenv; i++)
+		envp[ei++] = environ[i];
+	envp[ei] = NULL;
+
 	if (session_vm_files_open(cfg, errbuf, sizeof(errbuf)) != 0) {
+		free(envp);
 		warnx("session %s: %s",
 		    cfg->name != NULL ? cfg->name : "-", errbuf);
 		errno = EINVAL;
@@ -93,6 +119,7 @@ none_create(struct session_config *cfg)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
 		session_vm_files_close(cfg);
+		free(envp);
 		return (-1);
 	}
 
@@ -101,6 +128,7 @@ none_create(struct session_config *cfg)
 		(void)close(sv[0]);
 		(void)close(sv[1]);
 		session_vm_files_close(cfg);
+		free(envp);
 		return (-1);
 	}
 
@@ -112,7 +140,7 @@ none_create(struct session_config *cfg)
 		/*
 		 * What the child hands on — the bus and a VM's files —
 		 * is close-on-exec until here.  No isolation: nothing
-		 * else is closed, and envp is inherited unscrubbed.
+		 * else is closed.
 		 */
 		nkeep = session_bus_fds(cfg, keep);
 		for (i = 0; i < nkeep; i++) {
@@ -123,13 +151,14 @@ none_create(struct session_config *cfg)
 		}
 		if (session_bus_argv(cfg, argv, argbuf, sizeof(argbuf)) != 0)
 			_exit(SESSION_EXIT_FDSETUP);
-		execv(cfg->daemon_path, argv);
+		execve(cfg->daemon_path, argv, envp);
 		_exit(SESSION_EXIT_EXEC);
 	}
 
 	/* Parent: close daemon's end and the files; keep compositor's end. */
 	(void)close(sv[1]);
 	session_vm_files_close(cfg);
+	free(envp);
 	cfg->bus_fd = sv[0];
 
 	return (pid);

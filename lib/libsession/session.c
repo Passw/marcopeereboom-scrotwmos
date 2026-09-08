@@ -1048,15 +1048,21 @@ session_config_validate(const struct session_config *cfg,
 	 * for potential future use but not validated.
 	 */
 
-	if (cfg->argv != NULL) {
+	/*
+	 * The environment, whether or not the caller named an argv: a
+	 * bus session takes no argv and still carries session_env, so
+	 * gating these on argv left the one kind that always uses the
+	 * bus with no bound on nenvp at all.
+	 */
+	if (cfg->nenvp < 0 || cfg->nenvp > SESSION_ENV_MAX) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "nenvp out of range: %d", cfg->nenvp);
+		return (-1);
+	}
+	{
 		int	ei;
 
-		if (cfg->nenvp < 0 || cfg->nenvp > SESSION_ENV_MAX) {
-			if (errbuf != NULL)
-				snprintf(errbuf, errlen,
-				    "nenvp out of range: %d", cfg->nenvp);
-			return (-1);
-		}
 		for (ei = 0; ei < cfg->nenvp; ei++) {
 			if (cfg->envp[ei] == NULL) {
 				if (errbuf != NULL)
@@ -1113,6 +1119,23 @@ session_config_validate(const struct session_config *cfg,
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "vm sessions take no argv");
+		return (-1);
+	}
+
+	/*
+	 * And no session_env, for the same reason one step further on:
+	 * the key fills the environment of a session's daemon, and a
+	 * VM's daemon is the VMM on this side of the boundary, so the
+	 * guest's userland never sees it.  A guest's programs run with
+	 * what its own volume names.  Here rather than in a caller,
+	 * because every driver reaches this function and a rule only
+	 * one of them enforces is not a rule.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->nenvp > 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "vm sessions take no session_env: a guest's "
+			    "environment comes from its own volume");
 		return (-1);
 	}
 
@@ -2147,7 +2170,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 			if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
 				continue;
 			if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
-		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
+			    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
 				continue;
 			full_envp[ei++] = (char *)cfg->envp[i];
 		}

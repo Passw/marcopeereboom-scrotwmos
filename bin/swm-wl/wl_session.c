@@ -1773,13 +1773,17 @@ session_bus_launch(struct swm_session *ss)
 	memset(&bs->cfg, 0, sizeof(bs->cfg));
 	bs->cfg.name = bs->name;
 	/*
-	 * A VM session has no rootfs — the guest brings its own — but
-	 * the config contract demands one, so "/" stands in when the
-	 * config names none.  Daemon sessions keep the hard
-	 * requirement: a container without a rootfs is an error, not
-	 * a default.
+	 * A VM session has no rootfs — the guest brings its own — and
+	 * a session with no isolation has none either, it runs on the
+	 * host's.  The config contract demands one, so "/" stands in
+	 * for both when the config names none: it is what they
+	 * actually run on, and the validator already knows "/" is the
+	 * root itself and does not probe it for a /bin.  Container
+	 * sessions keep the hard requirement: a container without a
+	 * rootfs is an error, not a default.
 	 */
-	if (ss->isolation == SWM_SESSION_VM && ss->rootfs == NULL)
+	if ((ss->isolation == SWM_SESSION_VM ||
+	    ss->isolation == SWM_SESSION_NONE) && ss->rootfs == NULL)
 		bs->cfg.rootfs = "/";
 	else
 		bs->cfg.rootfs = ss->rootfs;
@@ -2097,27 +2101,6 @@ session_bus_launch_configured(void)
 			if (!ss->defined)
 				errx(1, "workspace_session names "
 				    "undefined session '%s'", ss->name);
-			/*
-			 * A VM takes no session_env.  The key fills a
-			 * session's daemon's environment, and a VM's
-			 * daemon is the VMM on this side of the
-			 * boundary, so the guest's userland would never
-			 * see it: a key that silently does nothing.  A
-			 * guest's programs run with what its own volume
-			 * names, which the volume tool writes when it
-			 * makes the disk.
-			 *
-			 * Here, with the other per-session config
-			 * refusals, and not in session_config_validate:
-			 * that validator is written for a session with
-			 * a root of its own and the none driver does
-			 * not call it, so a rule left there would hold
-			 * for two drivers of three.
-			 */
-			if (ss->isolation == SWM_SESSION_VM && ss->nenvp > 0)
-				errx(1, "session %s: vm sessions take no "
-				    "session_env: a guest's environment "
-				    "comes from its own volume", ss->name);
 			if ((ss->cg_mem_max != 0 || ss->cg_mem_high != 0 ||
 			    ss->cg_swap_max != 0 || ss->cg_pids_max != 0 ||
 			    ss->cg_cpu_weight != 0 ||
