@@ -536,16 +536,23 @@ main(int argc, char **argv)
 	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
 	 * streams are set up so stdio never lazily allocates a buffer
 	 * after the seccomp filter is up — the allocation fstats and
-	 * ioctls the descriptor, which the filter refuses.  stderr gets
-	 * an explicit buffer here (line-buffered, so a warnx is one
-	 * write); stdout, the guest's serial, is unbuffered, one byte a
-	 * port write anyway.  Neither then touches the descriptor's
+	 * ioctls the descriptor, which the filter refuses.  Both get an
+	 * explicit buffer here and neither touches the descriptor's
 	 * buffering again once the guest runs.
+	 *
+	 * The guest's serial is line-buffered for the same reason
+	 * stderr is, and it is not optional: a port write is one byte,
+	 * so an unbuffered stdout is one write(2) per character, and
+	 * when two VMMs share this descriptor — which they do whenever
+	 * a compositor runs more than one VM session — their guests'
+	 * lines interleave a byte at a time.  Anything reading that
+	 * stream for a line then reads neither guest's.  A newline is
+	 * the unit a reader wants, so it is the unit written.
 	 */
-	static char		logbuf[BUFSIZ];
+	static char		logbuf[BUFSIZ], serialbuf[BUFSIZ];
 
 	(void)setvbuf(stderr, logbuf, _IOLBF, sizeof(logbuf));
-	(void)setvbuf(stdout, NULL, _IONBF, 0);
+	(void)setvbuf(stdout, serialbuf, _IOLBF, sizeof(serialbuf));
 	/*
 	 * The guest's serial console rides our stdout, and the verifier
 	 * reads the index from a pipe we write.  A reader that went away
