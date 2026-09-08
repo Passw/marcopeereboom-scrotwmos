@@ -45,6 +45,7 @@
 #include "kernel/fb_cmdline.h"
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
+#include "lib/libsession/session_caps.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libcompat/strl.h"
 
@@ -54,10 +55,10 @@
 #include <sys/syscall.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 
-#include <linux/capability.h>
 #include <linux/module.h>
 
 #include <dirent.h>
@@ -117,6 +118,7 @@
  * is left over is the witness's.
  */
 #define LOG_PREFIX	"[compositor] "
+#define LOG_PREFIX_MAX	(sizeof("[compositor ") + SESSION_USER_MAX + 2)
 #define LOG_LINE_MAX	1024
 #define LOG_BUDGET	(256UL * 1024)
 
@@ -125,13 +127,6 @@
  * opens the window and scans for its port first, so the deadline must
  * outlast that scan or PID 1 kills a compositor that is merely early.
  */
-/*
- * The longest locale name a volume may ask for.  A name, not a
- * sentence: glibc's longest is well under this, and a file that
- * offers more is refused rather than cut down.
- */
-#define LOCALE_MAX	64
-
 #define TICK_MS		100
 #define DROP_TIMEOUT_MS	(4 * VPORT_TRIES * TICK_MS)
 
@@ -142,20 +137,97 @@ struct guest_user {
 	char		rundir[sizeof("/run/user/") + 10];
 };
 
+/*
+ * What every line this process writes begins with.  The name is
+ * added as soon as the cmdline has been read, because from then on
+ * more than one guest can be writing to the same descriptor — the
+ * VMMs of two VM sessions share the compositor's stdout — and a line
+ * that does not say whose it is cannot be read as either's.  Lines
+ * from before that point are the ones no name exists for yet.
+ *
+ * It is also the reason guest_say() takes a whole line: the prefix
+ * and the line leave in one write(2), so nothing can land between
+ * them.
+ */
+#define GUEST_TAG	"guest-std "
+
+static char	guest_tag[sizeof(GUEST_TAG) + SESSION_USER_MAX + 1] =
+		    GUEST_TAG;
+static size_t	guest_tag_len = sizeof(GUEST_TAG) - 1;
+
+static void
+guest_tag_set(const char *name)
+{
+	int	n;
+
+	n = snprintf(guest_tag, sizeof(guest_tag), GUEST_TAG "%s ", name);
+	if (n < 0 || (size_t)n >= sizeof(guest_tag)) {
+		/* Cannot happen: name is bounded by SESSION_USER_MAX. */
+		(void)snprintf(guest_tag, sizeof(guest_tag), GUEST_TAG);
+		n = (int)sizeof(GUEST_TAG) - 1;
+	}
+	guest_tag_len = (size_t)n;
+}
+
+/*
+ * What a relayed compositor line begins with.  It names the session
+ * for the same reason guest_say's tag does: two guests write to one
+ * descriptor, and a line that does not say whose it is is no
+ * evidence about either.
+ */
+static char	log_prefix[LOG_PREFIX_MAX] = LOG_PREFIX;
+static size_t	log_prefix_len = sizeof(LOG_PREFIX) - 1;
+
+static void
+log_prefix_set(const char *name)
+{
+	int	n;
+
+	n = snprintf(log_prefix, sizeof(log_prefix), "[compositor %s] ",
+	    name);
+	if (n < 0 || (size_t)n >= sizeof(log_prefix)) {
+		(void)snprintf(log_prefix, sizeof(log_prefix), LOG_PREFIX);
+		n = (int)sizeof(LOG_PREFIX) - 1;
+	}
+	log_prefix_len = (size_t)n;
+}
+
 void
 guest_say(const char *s)
 {
-	(void)write(STDOUT_FILENO, s, strlen(s));
+	static int	tagged = -1;
+	struct iovec	iov[2];
+	int		n = 0;
+
+	/*
+	 * Only PID 1 names itself.  Both roles say things through
+	 * here, but PID 1 writes to the console the VMM relays and the
+	 * compositor writes to a pipe PID 1 reads — and PID 1 puts its
+	 * own prefix on every line that comes up it, so a tag here as
+	 * well would name the line twice.  Read once: the compositor is
+	 * reached through execve, so a flag set before the fork would
+	 * not survive to it, and its pid would.
+	 */
+	if (tagged < 0)
+		tagged = getpid() == 1;
+	if (tagged) {
+		iov[n].iov_base = guest_tag;
+		iov[n].iov_len = guest_tag_len;
+		n++;
+	}
+	iov[n].iov_base = (void *)(uintptr_t)s;
+	iov[n].iov_len = strlen(s);
+	n++;
+	(void)writev(STDOUT_FILENO, iov, n);
 }
 
 static void
 say_err(const char *what, int e)
 {
-	char	tail[32];
+	char	line[LOG_LINE_MAX];
 
-	(void)snprintf(tail, sizeof(tail), " errno=%d\n", e);
-	guest_say(what);
-	guest_say(tail);
+	(void)snprintf(line, sizeof(line), "%s errno=%d\n", what, e);
+	guest_say(line);
 }
 
 /*
@@ -210,14 +282,14 @@ modules_load(void)
 		nr = 0;
 	buf[nr] = '\0';
 	if (nr == (ssize_t)sizeof(buf) - 1)
-		guest_say("guest-std modules list longer than its buffer\n");
+		guest_say("modules list longer than its buffer\n");
 
 	memset(&u, 0, sizeof(u));
 	(void)uname(&u);
 	read_line(MODULES_KERNEL, kver, sizeof(kver));
 	if (strcmp(kver, u.release) != 0) {
 		(void)snprintf(line, sizeof(line),
-		    "guest-std kernel skew: initramfs for %s, running %s\n",
+		    "kernel skew: initramfs for %s, running %s\n",
 		    kver, u.release);
 		guest_say(line);
 	}
@@ -227,7 +299,7 @@ modules_load(void)
 	n = modules_parse(buf, path, MODULES_MAX, &over);
 	if (over > 0) {
 		(void)snprintf(line, sizeof(line),
-		    "guest-std modules list has %d more than I insert\n", over);
+		    "modules list has %d more than I insert\n", over);
 		guest_say(line);
 	}
 
@@ -273,7 +345,7 @@ modules_load(void)
 		if (path[i] != NULL)
 			say_err(path[i], err[i]);
 	(void)snprintf(line, sizeof(line),
-	    "guest-std modules %d loaded for %s\n", loaded, u.release);
+	    "modules %d loaded for %s\n", loaded, u.release);
 	guest_say(line);
 }
 
@@ -306,12 +378,12 @@ root_switch(void)
 		(void)poll(NULL, 0, 100);
 	}
 	if (i == DISK_TRIES) {
-		guest_say("guest-std no disk\n");
+		guest_say("no disk\n");
 		return (0);
 	}
 	(void)mkdir(DISK_MNT, 0755);
 	if (mount(DISK_DEV, DISK_MNT, "xfs", MS_NODEV | MS_NOSUID, NULL) != 0) {
-		say_err("guest-std disk mount failed", errno);
+		say_err("disk mount failed", errno);
 		return (0);
 	}
 	/*
@@ -324,39 +396,39 @@ root_switch(void)
 	    (mkdir(DISK_MNT "/proc", 0555) != 0 && errno != EEXIST) ||
 	    lstat(DISK_MNT "/dev", &st) != 0 || !S_ISDIR(st.st_mode) ||
 	    lstat(DISK_MNT "/proc", &st) != 0 || !S_ISDIR(st.st_mode)) {
-		say_err("guest-std root: no /dev or /proc directory on the disk",
+		say_err("root: no /dev or /proc directory on the disk",
 		    errno);
 		(void)umount(DISK_MNT);
 		return (0);
 	}
 	/* Nothing has moved yet: refused here, the initramfs serves on. */
 	if (mount("/dev", DISK_MNT "/dev", NULL, MS_MOVE, NULL) != 0) {
-		say_err("guest-std root: /dev would not move", errno);
+		say_err("root: /dev would not move", errno);
 		(void)umount(DISK_MNT);
 		return (0);
 	}
 	/* From here a refusal leaves a namespace nobody should serve on. */
 	if (mount("/proc", DISK_MNT "/proc", NULL, MS_MOVE, NULL) != 0) {
-		say_err("guest-std root: /proc would not move", errno);
+		say_err("root: /proc would not move", errno);
 		return (-1);
 	}
 	if (chdir(DISK_MNT) != 0 ||
 	    mount(".", "/", NULL, MS_MOVE, NULL) != 0 ||
 	    chroot(".") != 0 || chdir("/") != 0) {
-		say_err("guest-std root: the switch failed", errno);
+		say_err("root: the switch failed", errno);
 		return (-1);
 	}
-	guest_say("guest-std root on " DISK_DEV "\n");
+	guest_say("root on " DISK_DEV "\n");
 
 	n = count_read(DISK_COUNT) + 1;
 	if (count_write(DISK_COUNT, n) != 0) {
-		say_err("guest-std disk write failed", errno);
+		say_err("disk write failed", errno);
 	} else {
-		(void)snprintf(buf, sizeof(buf), "guest-std disk boot %lu\n", n);
+		(void)snprintf(buf, sizeof(buf), "disk boot %lu\n", n);
 		guest_say(buf);
 	}
 	if (osrelease_id(ROOT_OSRELEASE, id, sizeof(id)) == 0) {
-		(void)snprintf(buf, sizeof(buf), "guest-std userland %s\n", id);
+		(void)snprintf(buf, sizeof(buf), "userland %s\n", id);
 		guest_say(buf);
 	}
 	return (1);
@@ -423,20 +495,20 @@ initramfs_delete(int oldroot)
 	int		fd;
 
 	if (fstat(oldroot, &st) != 0) {
-		say_err("guest-std initramfs: cannot stat the old root", errno);
+		say_err("initramfs: cannot stat the old root", errno);
 		return;
 	}
 	fd = openat(oldroot, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
-		say_err("guest-std initramfs: cannot reopen the old root", errno);
+		say_err("initramfs: cannot reopen the old root", errno);
 		return;
 	}
 	if (delete_tree(fd, st.st_dev, &gone) == 0)
 		(void)snprintf(line, sizeof(line),
-		    "guest-std initramfs deleted: %lu entries\n", gone);
+		    "initramfs deleted: %lu entries\n", gone);
 	else
 		(void)snprintf(line, sizeof(line),
-		    "guest-std initramfs not wholly deleted: %lu entries\n",
+		    "initramfs not wholly deleted: %lu entries\n",
 		    gone);
 	guest_say(line);
 }
@@ -475,13 +547,24 @@ static void
 user_parse(const char *cmdline, struct guest_user *u, int say)
 {
 	if (user_cmdline_parse(cmdline, u->name, sizeof(u->name), &u->uid,
-	    &u->gid) == 0)
-		return;
-	(void)strlcpy(u->name, NOBODY_NAME, sizeof(u->name));
-	u->uid = u->gid = NOBODY_ID;
-	/* Said once, by PID 1; the compositor parses the same line quietly. */
-	if (say)
-		guest_say("guest-std no user named: userland runs as nobody\n");
+	    &u->gid) != 0) {
+		(void)strlcpy(u->name, NOBODY_NAME, sizeof(u->name));
+		u->uid = u->gid = NOBODY_ID;
+		/*
+		 * Said once, by PID 1; the compositor parses the same
+		 * line quietly.
+		 */
+		if (say)
+			guest_say("no user named: userland runs as "
+			    "nobody\n");
+	}
+	/*
+	 * From here every line this guest writes says which guest it
+	 * is.  Both roles do it: PID 1 and the compositor parse the
+	 * same cmdline and write to the same descriptor.
+	 */
+	guest_tag_set(u->name);
+	log_prefix_set(u->name);
 }
 
 /*
@@ -570,20 +653,31 @@ wire_report(void)
 	DIR		*d;
 	struct dirent	*e;
 
-	guest_say("no wire port; /dev has:");
+	char	line[LOG_LINE_MAX];
+	size_t	n;
+
+	n = (size_t)snprintf(line, sizeof(line), "no wire port; /dev has:");
 	d = opendir("/dev");
 	if (d != NULL) {
 		while ((e = readdir(d)) != NULL) {
-			if (strncmp(e->d_name, "vport", 5) == 0 ||
-			    strncmp(e->d_name, "hvc", 3) == 0 ||
-			    strncmp(e->d_name, "virtio", 6) == 0) {
-				guest_say(" ");
-				guest_say(e->d_name);
-			}
+			if (strncmp(e->d_name, "vport", 5) != 0 &&
+			    strncmp(e->d_name, "hvc", 3) != 0 &&
+			    strncmp(e->d_name, "virtio", 6) != 0)
+				continue;
+			if (n >= sizeof(line) - 2)
+				break;
+			n += (size_t)snprintf(line + n, sizeof(line) - n,
+			    " %s", e->d_name);
+			if (n >= sizeof(line))
+				n = sizeof(line) - 1;
 		}
 		(void)closedir(d);
 	}
-	guest_say("\n");
+	if (n < sizeof(line) - 1) {
+		line[n++] = '\n';
+		line[n] = '\0';
+	}
+	guest_say(line);
 }
 
 /*
@@ -629,9 +723,11 @@ mount_one(const char *what, const char *where, const char *fs,
 		return (-1);
 	}
 	if (lstat(where, &st) != 0 || !S_ISDIR(st.st_mode)) {
-		guest_say("guest-std not a directory, not mounted on: ");
-		guest_say(where);
-		guest_say("\n");
+		char	line[LOG_LINE_MAX];
+
+		(void)snprintf(line, sizeof(line),
+		    "not a directory, not mounted on: %s\n", where);
+		guest_say(line);
 		return (-1);
 	}
 	if (mount(what, where, fs, flags, data) != 0) {
@@ -685,7 +781,7 @@ user_places(struct guest_user *u)
 	fd = open("/run", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0 || fstat(fd, &st) != 0 || stat("/", &root) != 0 ||
 	    st.st_dev == root.st_dev) {
-		guest_say("guest-std runtime directory: /run is not our "
+		guest_say("runtime directory: /run is not our "
 		    "tmpfs\n");
 		if (fd >= 0)
 			(void)close(fd);
@@ -697,18 +793,18 @@ user_places(struct guest_user *u)
 		 */
 		ufd = -1;
 		if (mkdirat(fd, "user", 0755) != 0 && errno != EEXIST)
-			say_err("guest-std runtime directory: /run/user", errno);
+			say_err("runtime directory: /run/user", errno);
 		else
 			ufd = openat(fd, "user", O_RDONLY | O_DIRECTORY |
 			    O_NOFOLLOW | O_CLOEXEC);
 		(void)close(fd);
 		if (ufd < 0)
-			say_err("guest-std runtime directory: /run/user", errno);
+			say_err("runtime directory: /run/user", errno);
 		else {
 			if ((mkdirat(ufd, id, 0700) != 0 && errno != EEXIST) ||
 			    fchownat(ufd, id, (uid_t)u->uid, (gid_t)u->gid,
 			    AT_SYMLINK_NOFOLLOW) != 0)
-				say_err("guest-std runtime directory", errno);
+				say_err("runtime directory", errno);
 			(void)close(ufd);
 		}
 	}
@@ -719,25 +815,25 @@ user_places(struct guest_user *u)
 		fd = open("/home", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 		    O_CLOEXEC);
 	if (fd < 0) {
-		say_err("guest-std no /home directory; home is /tmp", errno);
+		say_err("no /home directory; home is /tmp", errno);
 		return;
 	}
 	made = mkdirat(fd, u->name, 0700) == 0;
 	if (!made && errno != EEXIST) {
-		say_err("guest-std home not made; home is /tmp", errno);
+		say_err("home not made; home is /tmp", errno);
 		(void)close(fd);
 		return;
 	}
 	if (fstatat(fd, u->name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
 	    !S_ISDIR(st.st_mode)) {
-		guest_say("guest-std the home on the volume is not a "
+		guest_say("the home on the volume is not a "
 		    "directory; home is /tmp\n");
 		(void)close(fd);
 		return;
 	}
 	if (made && fchownat(fd, u->name, (uid_t)u->uid, (gid_t)u->gid,
 	    AT_SYMLINK_NOFOLLOW) != 0)
-		say_err("guest-std home not given to its user", errno);
+		say_err("home not given to its user", errno);
 	(void)close(fd);
 	(void)snprintf(u->home, sizeof(u->home), "/home/%s", u->name);
 }
@@ -756,7 +852,7 @@ guest_halt(int cmd)
 	sync();
 	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NODEV |
 	    MS_NOSUID, NULL) != 0)
-		say_err("guest-std root remount read-only failed", errno);
+		say_err("root remount read-only failed", errno);
 	(void)reboot(cmd);
 	for (;;)
 		pause();
@@ -806,14 +902,14 @@ init_report(void)
 				window = 1;
 		(void)fclose(f);
 	}
-	(void)strlcpy(line, "guest-std init holds fds", sizeof(line));
+	(void)strlcpy(line, "init holds fds", sizeof(line));
 	for (i = 0; i < n; i++) {
 		(void)snprintf(item, sizeof(item), " %d", fds[i]);
 		(void)strlcat(line, item, sizeof(line));
 	}
 	if (strlcat(line, window ? " and a window\n" : " and no window\n",
 	    sizeof(line)) >= sizeof(line))
-		(void)strlcpy(line, "guest-std init holds more fds than fit "
+		(void)strlcpy(line, "init holds more fds than fit "
 		    "on a line\n", sizeof(line));
 	guest_say(line);
 }
@@ -855,7 +951,7 @@ holdings_report(pid_t child)
 	(void)snprintf(path, sizeof(path), "/proc/%d/fd", (int)child);
 	d = opendir(path);
 	if (d == NULL) {
-		say_err("guest-std compositor holdings unreadable", errno);
+		say_err("compositor holdings unreadable", errno);
 		return;
 	}
 	dfd = dirfd(d);
@@ -870,7 +966,7 @@ holdings_report(pid_t child)
 			mem = 1;
 	}
 	(void)closedir(d);
-	(void)snprintf(out, sizeof(out), "guest-std compositor holds %s\n",
+	(void)snprintf(out, sizeof(out), "compositor holds %s\n",
 	    mem ? "/dev/mem" : "no /dev/mem");
 	guest_say(out);
 }
@@ -925,7 +1021,7 @@ identity_report(pid_t child, const struct guest_user *u)
 		return (0);
 	if (groups[strspn(groups, " \t")] != '\0' || capeff != 0 ||
 	    capprm != 0 || capinh != 0 || capbnd != 0) {
-		(void)snprintf(out, sizeof(out), "guest-std compositor keeps "
+		(void)snprintf(out, sizeof(out), "compositor keeps "
 		    "groups '%s' caps %llx/%llx/%llx/%llx: ended\n", groups,
 		    capeff, capprm, capinh, capbnd);
 		guest_say(out);
@@ -939,7 +1035,7 @@ identity_report(pid_t child, const struct guest_user *u)
 		 * wrong, not a mid-drop sample: end it.  Otherwise wait. */
 		if ((uid[0] != 0 && uid[0] != u->uid) ||
 		    (gid[0] != 0 && gid[0] != u->gid)) {
-			(void)snprintf(out, sizeof(out), "guest-std compositor "
+			(void)snprintf(out, sizeof(out), "compositor "
 			    "is uid %u gid %u, not %s's %u: ended\n", uid[0],
 			    gid[0], u->name, u->uid);
 			guest_say(out);
@@ -948,9 +1044,9 @@ identity_report(pid_t child, const struct guest_user *u)
 		}
 		return (0);
 	}
+	/* The tag already says whose guest this is. */
 	(void)snprintf(out, sizeof(out),
-	    "guest-std compositor %s uid %u gid %u nnp 1 bnd 0\n", u->name,
-	    u->uid, u->gid);
+	    "compositor uid %u gid %u nnp 1 bnd 0\n", u->uid, u->gid);
 	guest_say(out);
 	holdings_report(child);
 	return (1);
@@ -970,25 +1066,25 @@ identity_report(pid_t child, const struct guest_user *u)
  * would overflow: at equality the notice itself must still fit, or
  * the relay goes silent with nothing said about why.
  */
-#define LOG_LINE_COST(len)	((len) + sizeof(LOG_PREFIX) - 1 + 1)
+#define LOG_LINE_COST(len)	((len) + log_prefix_len + 1)
 
 static void
 relay_line(const char *line, size_t len, unsigned long *budget)
 {
-	char	out[sizeof(LOG_PREFIX) + LOG_LINE_MAX];
+	char	out[LOG_PREFIX_MAX + LOG_LINE_MAX];
 	size_t	i, n;
 
 	if (*budget == 0)
 		return;
 	if (LOG_LINE_COST(len) >= *budget) {
 		*budget = 0;
-		guest_say("guest-std compositor log budget spent; "
+		guest_say("compositor log budget spent; "
 		    "the rest is dropped\n");
 		return;
 	}
 	*budget -= LOG_LINE_COST(len);
-	memcpy(out, LOG_PREFIX, sizeof(LOG_PREFIX) - 1);
-	n = sizeof(LOG_PREFIX) - 1;
+	memcpy(out, log_prefix, log_prefix_len);
+	n = log_prefix_len;
 	for (i = 0; i < len && n < sizeof(out) - 1; i++)
 		out[n++] = line[i] == '\r' ? ' ' : line[i];
 	out[n++] = '\n';
@@ -1081,14 +1177,14 @@ guest_end(int status)
 		guest_halt(RB_POWER_OFF);
 	if (WIFEXITED(status))
 		(void)snprintf(line, sizeof(line),
-		    "guest-std compositor ended: status %d\n",
+		    "compositor ended: status %d\n",
 		    WEXITSTATUS(status));
 	else if (WIFSIGNALED(status))
 		(void)snprintf(line, sizeof(line),
-		    "guest-std compositor ended: signal %d\n",
+		    "compositor ended: signal %d\n",
 		    WTERMSIG(status));
 	else
-		(void)strlcpy(line, "guest-std compositor ended: unreaped\n",
+		(void)strlcpy(line, "compositor ended: unreaped\n",
 		    sizeof(line));
 	guest_say(line);
 	guest_halt(RB_AUTOBOOT);
@@ -1113,7 +1209,7 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
 		if (!seen) {
 			seen = identity_report(child, u);
 			if (!seen && now_ms() - born > DROP_TIMEOUT_MS) {
-				guest_say("guest-std compositor did not drop "
+				guest_say("compositor did not drop "
 				    "its privileges in time: ended\n");
 				(void)kill(child, SIGKILL);
 				seen = 1;
@@ -1179,12 +1275,20 @@ child_exec(const struct guest_user *u, int logfd)
 	char		 home[sizeof("HOME=") + sizeof(u->home)];
 	char		 user[sizeof("USER=") + sizeof(u->name)];
 	char		 shell[sizeof("SHELL=") + sizeof(GUEST_SHELL)];
-	char		 lang[sizeof("LANG=") + LOCALE_MAX];
-	char		 locale[LOCALE_MAX + 1];
+	char		 lang[sizeof("LANG=") + CONF_LOCALE_MAX];
+	char		 locale[CONF_LOCALE_MAX + 1];
 	char		 argv0[] = GUEST_ARGV0, option[] = GUEST_OPTION;
 	char *const	 argv[] = { argv0, option, NULL };
-	char		*envp[7];
-	int		 nullfd, ei;
+	/*
+	 * Sized by its own initializer, with one spare slot for the
+	 * optional LANG: a hand-counted bound and a hand-incremented
+	 * index would let the next variable anyone adds run off the end
+	 * of a stack array, as root, one syscall from execve, with
+	 * nothing to warn about it.
+	 */
+	char		*envp[] = { path, rundir, home, user, shell,
+			     NULL, NULL };
+	int		 nullfd;
 
 	(void)snprintf(path, sizeof(path), "PATH=%s", GUEST_PATH);
 	(void)snprintf(rundir, sizeof(rundir), "XDG_RUNTIME_DIR=%s",
@@ -1212,29 +1316,22 @@ child_exec(const struct guest_user *u, int logfd)
 	    sizeof(locale)) == 0)
 		(void)snprintf(lang, sizeof(lang), "LANG=%s", locale);
 
-	ei = 0;
-	envp[ei++] = path;
-	envp[ei++] = rundir;
-	envp[ei++] = home;
-	envp[ei++] = user;
-	envp[ei++] = shell;
 	if (lang[0] != '\0')
-		envp[ei++] = lang;
-	envp[ei] = NULL;
+		envp[sizeof(envp) / sizeof(envp[0]) - 2] = lang;
 
 	nullfd = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) != STDIN_FILENO ||
 	    dup2(logfd, STDOUT_FILENO) != STDOUT_FILENO ||
 	    dup2(logfd, STDERR_FILENO) != STDERR_FILENO) {
 		/* Still on the console here: fd 1 is PID 1's. */
-		say_err("guest-std compositor stdio", errno);
+		say_err("compositor stdio", errno);
 		_exit(1);
 	}
 	(void)close(nullfd);
 	(void)close(logfd);
 	(void)execve("/proc/self/exe", argv, envp);
 	/* Down the pipe now, and PID 1 relays it. */
-	say_err("guest-std compositor exec", errno);
+	say_err("compositor exec", errno);
 	_exit(1);
 }
 
@@ -1246,7 +1343,7 @@ guest_init(void)
 	pid_t			pid;
 	int			oldroot, switched, logp[2];
 
-	guest_say("guest-std hello\n");
+	guest_say("hello\n");
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 
@@ -1277,12 +1374,12 @@ guest_init(void)
 	user_places(&u);
 
 	if (pipe2(logp, O_CLOEXEC) != 0) {
-		say_err("guest-std log pipe", errno);
+		say_err("log pipe", errno);
 		guest_halt(RB_POWER_OFF);
 	}
 	pid = fork();
 	if (pid < 0) {
-		say_err("guest-std fork", errno);
+		say_err("fork", errno);
 		guest_halt(RB_POWER_OFF);
 	}
 	if (pid == 0) {
@@ -1346,29 +1443,17 @@ guest_compositor(struct guest_wire *gw)
 	 * stays true whatever a distro kernel or a later change does.
 	 */
 	/*
-	 * The bounding set first, while this is still root.
-	 * PR_CAPBSET_DROP wants CAP_SETPCAP in the effective set and
-	 * setuid empties that, so after the identity change every one
-	 * of these returns EPERM and the set stays whole.  Taking a
-	 * capability out of the bounding set does not take it out of
-	 * the effective one, so the loop passes CAP_SETPCAP and the
-	 * identity change below still has CAP_SETUID and CAP_SETGID.
-	 * A kernel with fewer capabilities than we were built against
-	 * answers EINVAL past its last one; anything else is a drop
-	 * that did not happen, and this process must not continue as
-	 * though it had.
+	 * The same two phases the host's launcher runs around its own
+	 * identity change, and for the same reasons: the halves have to
+	 * straddle the setuid, and one implementation is the only way
+	 * the reasoning in session_caps.h can be true of both.  Phase 1
+	 * takes no_new_privs, the ambient set and the bounding set while
+	 * this is still root.
 	 */
-	for (i = 0; i <= CAP_LAST_CAP; i++)
-		if (prctl(PR_CAPBSET_DROP, i, 0, 0, 0) != 0 &&
-		    errno != EINVAL) {
-			say_err("capability bounding set", errno);
-			_exit(1);
-		}
-	/*
-	 * setuid empties the effective, permitted and inheritable sets;
-	 * the bounding set above is the fourth, and the only one that
-	 * had to be dealt with before this line.
-	 */
+	if (session_caps_drop_phase1() != 0) {
+		say_err("capability bounding set", errno);
+		_exit(1);
+	}
 	if (setgroups(0, NULL) != 0 || setgid((gid_t)u.gid) != 0 ||
 	    setuid((uid_t)u.uid) != 0 ||
 	    getuid() != (uid_t)u.uid || geteuid() != (uid_t)u.uid ||
@@ -1376,8 +1461,13 @@ guest_compositor(struct guest_wire *gw)
 		say_err("the identity drop failed", errno);
 		_exit(1);
 	}
-	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-		say_err("no_new_privs", errno);
+	/*
+	 * And phase 2 after it: setuid emptied the permitted, effective
+	 * and ambient sets, and this is what empties the inheritable
+	 * one, which setuid does not touch.
+	 */
+	if (session_caps_drop_phase2() != 0) {
+		say_err("capability sets", errno);
 		_exit(1);
 	}
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {

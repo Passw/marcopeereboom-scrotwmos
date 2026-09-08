@@ -216,7 +216,7 @@ else
 	    > "$WORK/wire.out" 2>&1 &
 	WTPID=$!
 
-	if wait_log '\[compositor\] wire ready' "$WORK/wire-serial.log" 2400; then
+	if wait_log '\[compositor nobody\] wire ready' "$WORK/wire-serial.log" 2400; then
 		pass "wire: guest found the port and listens"
 	else
 		fail "guest never reported wire ready"
@@ -230,7 +230,7 @@ else
 		fail "wire echo failed"
 	fi
 
-	if wait_log '\[compositor\] wire ok' "$WORK/wire-serial.log" 50; then
+	if wait_log '\[compositor nobody\] wire ok' "$WORK/wire-serial.log" 50; then
 		pass "wire: guest reports handshake on serial"
 	else
 		fail "guest never reported wire ok"
@@ -814,9 +814,9 @@ else
 			fail "host kernel: not every module loaded, or a skew was reported"
 		fi
 		for _n in 1 2; do
-			if grep -q '^guest-std root on /dev/vda$' "$WORK/vmm-host$_n.txt" && \
-			    grep -q '^guest-std initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-host$_n.txt" && \
-			    grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
+			if grep -q '^guest-std nobody root on /dev/vda$' "$WORK/vmm-host$_n.txt" && \
+			    grep -q '^guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-host$_n.txt" && \
+			    grep -q "^guest-std nobody disk boot $_n\$" "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'virtio_blk virtio[0-9]*: \[vda\]' "$WORK/vmm-host$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-host$_n.txt"; then
 				pass "host kernel boot $_n: vda by the host's virtio_blk, XFS the root, counted $_n"
@@ -845,9 +845,9 @@ else
 			# the launcher printed, no other.
 			_wuid=$(sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' "$WORK/wire-host.txt" | head -1)
 			if [ "$RC" -eq 0 ] && grep -q 'WIRE PONG-OK' "$WORK/wire-host.txt" && \
-			    grep -q '^\[compositor\] wire ok$' "$WORK/wire-host.txt" && \
+			    grep -q '^\[compositor wire\] wire ok$' "$WORK/wire-host.txt" && \
 			    [ -n "$_wuid" ] && \
-			    grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/wire-host.txt"; then
+			    grep -q "^guest-std wire compositor uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/wire-host.txt"; then
 				pass "host kernel: the wire answers through the none driver, kernel and initramfs as descriptors, from the session's user"
 			else
 				echo "    exit=$RC"
@@ -890,9 +890,9 @@ else
 			# left clean by the boot before: a root powered off
 			# read-write is recovered, not mounted clean.
 			tr -d '\r' < "$WORK/vmm-disk$_n.log" > "$WORK/vmm-disk$_n.txt"
-			if grep -q '^guest-std root on /dev/vda$' "$WORK/vmm-disk$_n.txt" && \
-			    grep -q '^guest-std initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-disk$_n.txt" && \
-			    grep -q "^guest-std disk boot $_n\$" "$WORK/vmm-disk$_n.txt" && \
+			if grep -q '^guest-std nobody root on /dev/vda$' "$WORK/vmm-disk$_n.txt" && \
+			    grep -q '^guest-std nobody initramfs deleted: [1-9][0-9]* entries$' "$WORK/vmm-disk$_n.txt" && \
+			    grep -q "^guest-std nobody disk boot $_n\$" "$WORK/vmm-disk$_n.txt" && \
 			    grep -q 'XFS (vda): Ending clean mount' "$WORK/vmm-disk$_n.txt"; then
 				pass "boot $_n: the guest rooted on /dev/vda, mounted clean, counted $_n"
 			else
@@ -968,20 +968,20 @@ else
 		fi
 		_wuid=$(tr -d '\r' < "$WORK/vmm-wire.log" | sed -n 's/^WIRE UID \([0-9][0-9]*\)$/\1/p' | head -1)
 		tr -d '\r' < "$WORK/vmm-wire.log" > "$WORK/vmm-wire.txt"
-		if grep -q '^\[compositor\] wire ok$' "$WORK/vmm-wire.txt" && \
+		if grep -q '^\[compositor wire\] wire ok$' "$WORK/vmm-wire.txt" && \
 		    [ -n "$_wuid" ] && \
-		    grep -q '^guest-std compositor holds no /dev/mem$' "$WORK/vmm-wire.txt" && \
+		    grep -q '^guest-std wire compositor holds no /dev/mem$' "$WORK/vmm-wire.txt" && \
 		    # No trailing anchor: PID 1 and the kernel share this console,
 		# and a printk can land between the words and the newline.
 		# Column 0 is the anchor that matters — it is what a
 		# relayed line, which always carries a prefix, cannot have.
-		grep -q "^guest-std compositor wire uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/vmm-wire.txt"; then
+		grep -q "^guest-std wire compositor uid $_wuid gid $_wuid nnp 1 bnd 0" "$WORK/vmm-wire.txt"; then
 			pass "swm-vmm session: guest reports handshake on serial, from the session's user, holding no /dev/mem"
 		else
 			grep 'guest-std\|WIRE UID' "$WORK/vmm-wire.log" | tail -4 | sed 's/^/    /'
 			fail "swm-vmm guest never reported wire ok, or not as the session's user"
 		fi
-		if grep -q '\[compositor\] shutdown' "$WORK/vmm-wire.log"; then
+		if grep -q '\[compositor wire\] shutdown' "$WORK/vmm-wire.log"; then
 			pass "swm-vmm session: SHUTDOWN over the bus powers the guest off"
 		else
 			fail "guest did not act on SHUTDOWN"

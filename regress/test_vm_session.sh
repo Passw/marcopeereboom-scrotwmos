@@ -426,7 +426,7 @@ vm_pixels() {
 		grep -i 'key' "$SERIAL" | tail -3 | sed 's/^/    /'
 		fail "no keycode reached the guest ($1)"
 	fi
-	if ! grep -q '^\[compositor\] \[ERROR\] \[[^]]*\] KEYMAP' "$SERIAL"; then
+	if ! grep -q '^\[compositor [a-z0-9_.-]*\] \[ERROR\] \[[^]]*\] KEYMAP' "$SERIAL"; then
 		pass "no keymap is sent down a wire that cannot carry it ($1)"
 	else
 		grep 'KEYMAP' "$SERIAL" | tail -2 | sed 's/^/    /'
@@ -750,9 +750,9 @@ vm_two() {
 	_u2=$(sed -n 's/^swm-wl: session vm2: user vm2 uid \([0-9]*\)$/\1/p' \
 	    "$LOG" | head -1)
 	if [ -n "$_u1" ] && [ -n "$_u2" ] && [ "$_u1" != "$_u2" ] &&
-	    grep -q "^guest-std compositor vm1 uid $_u1 gid $_u1 nnp 1 bnd 0" \
+	    grep -q "^guest-std vm1 compositor uid $_u1 gid $_u1 nnp 1 bnd 0" \
 	    "$SERIAL" &&
-	    grep -q "^guest-std compositor vm2 uid $_u2 gid $_u2 nnp 1 bnd 0" \
+	    grep -q "^guest-std vm2 compositor uid $_u2 gid $_u2 nnp 1 bnd 0" \
 	    "$SERIAL"; then
 		pass "two guests boot, each as its own user ($1)"
 	else
@@ -1065,7 +1065,7 @@ else
 	tail -8 "$LOG" | sed 's/^/    /'
 	fail "no handshake from the guest agent"
 fi
-if wait_log '\[compositor\] wire ok' "$SERIAL" 100; then
+if wait_log '\[compositor vm1\] wire ok' "$SERIAL" 100; then
 	pass "the compositor reports the wire on serial, relayed by PID 1"
 else
 	tail -5 "$SERIAL" 2>/dev/null | sed 's/^/    /'
@@ -1076,13 +1076,13 @@ fi
 # the user the launcher folded the session's name into, with no new
 # privileges; and from its own proc that it holds the console, the
 # compositor's log pipe, and nothing else — no wire, no window.
-if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1 bnd 0" "$SERIAL"; then
+if grep -q "^guest-std vm1 compositor uid $_uid gid $_uid nnp 1 bnd 0" "$SERIAL"; then
 	pass "the guest's compositor runs as the session's user, by the kernel's record (none)"
 else
 	grep 'guest-std compositor' "$SERIAL" | sed 's/^/    /'
 	fail "the guest's compositor is not the session's user (none)"
 fi
-if grep -q '^guest-std init holds fds 0 1 2 3 and no window' "$SERIAL"; then
+if grep -q '^guest-std vm1 init holds fds 0 1 2 3 and no window' "$SERIAL"; then
 	pass "the guest's PID 1 holds its console and the log pipe, no wire, no window (none)"
 else
 	grep 'guest-std init holds' "$SERIAL" | sed 's/^/    /'
@@ -1091,21 +1091,21 @@ fi
 
 # The guest's root is the disk: it says so before the wire, and the
 # count it wrote there is the first.
-if grep -q '^guest-std root on /dev/vda' "$SERIAL" && \
-    grep -qE '^guest-std initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
+if grep -q '^guest-std vm1 root on /dev/vda' "$SERIAL" && \
+    grep -qE '^guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
 	pass "guest switched root onto the disk and deleted the initramfs (none)"
 else
 	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
 	fail "guest did not switch root onto the disk (none)"
 fi
-if grep -qE '^guest-std disk boot 1($|[^0-9])' "$SERIAL"; then
+if grep -qE '^guest-std vm1 disk boot 1($|[^0-9])' "$SERIAL"; then
 	pass "the first boot counted one on the disk (none)"
 else
 	grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
 	fail "the boot count on the disk is not one (none)"
 fi
 # The userland the volume tool copied in, named from its os-release.
-if grep -qE '^guest-std userland void($|[^a-z0-9._-])' "$SERIAL"; then
+if grep -qE '^guest-std vm1 userland void($|[^a-z0-9._-])' "$SERIAL"; then
 	pass "the guest names the userland the volume tool copied in (none)"
 else
 	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -1305,19 +1305,19 @@ else
 		tail -6 "$LOG" | sed 's/^/    /'
 		fail "no agent handshake under the monitor"
 	fi
-	if wait_log '\[compositor\] wire ok' "$SERIAL" 100; then
+	if wait_log '\[compositor vm1\] wire ok' "$SERIAL" 100; then
 		pass "guest serial reaches the log under the monitor"
 	else
 		tail -4 "$SERIAL" 2>/dev/null | sed 's/^/    /'
 		fail "guest serial lost under the monitor"
 	fi
-	if grep -q "^guest-std compositor vm1 uid $_uid gid $_uid nnp 1 bnd 0" "$SERIAL"; then
+	if grep -q "^guest-std vm1 compositor uid $_uid gid $_uid nnp 1 bnd 0" "$SERIAL"; then
 		pass "the guest's compositor runs as the session's user, by the kernel's record (privsep)"
 	else
 		grep 'guest-std compositor' "$SERIAL" | sed 's/^/    /'
 		fail "the guest's compositor is not the session's user (privsep)"
 	fi
-	if grep -q '^guest-std init holds fds 0 1 2 3 and no window' "$SERIAL"; then
+	if grep -q '^guest-std vm1 init holds fds 0 1 2 3 and no window' "$SERIAL"; then
 		pass "the guest's PID 1 holds its console and the log pipe, no wire, no window (privsep)"
 	else
 		grep 'guest-std init holds' "$SERIAL" | sed 's/^/    /'
@@ -1325,20 +1325,20 @@ else
 	fi
 	# The same disk, opened by the monitor as the user: the guest
 	# roots on it and reads the count leg 1 wrote.
-	if grep -q '^guest-std root on /dev/vda' "$SERIAL" && \
-	    grep -qE '^guest-std initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
+	if grep -q '^guest-std vm1 root on /dev/vda' "$SERIAL" && \
+	    grep -qE '^guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
 		pass "guest switched root onto the disk and deleted the initramfs (privsep)"
 	else
 		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
 		fail "guest did not switch root onto the disk (privsep)"
 	fi
-	if grep -qE '^guest-std disk boot 2($|[^0-9])' "$SERIAL"; then
+	if grep -qE '^guest-std vm1 disk boot 2($|[^0-9])' "$SERIAL"; then
 		pass "the second boot read leg 1's count and wrote two (privsep)"
 	else
 		grep 'guest-std disk' "$SERIAL" | sed 's/^/    /'
 		fail "the boot count on the disk is not two (privsep)"
 	fi
-	if grep -qE '^guest-std userland void($|[^a-z0-9._-])' "$SERIAL"; then
+	if grep -qE '^guest-std vm1 userland void($|[^a-z0-9._-])' "$SERIAL"; then
 		pass "the guest names the userland the volume tool copied in (privsep)"
 	else
 		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -1437,9 +1437,9 @@ EOF
 		timeout 60 "$VMM" -d "$ROOT/build/kernel" -t 25 -b 9 \
 		    9<> "$BADVOL" < /dev/null > "$WORKDIR/vmm-baddev.log" 2>&1
 		tr -d '\r' < "$WORKDIR/vmm-baddev.log" > "$WORKDIR/vmm-baddev.txt"
-		if grep -q 'guest-std root: no /dev or /proc directory on the disk' \
+		if grep -q '^guest-std nobody root: no /dev or /proc directory on the disk' \
 		    "$WORKDIR/vmm-baddev.txt" && \
-		    ! grep -q '^guest-std root on /dev/vda' "$WORKDIR/vmm-baddev.txt"; then
+		    ! grep -q '^guest-std nobody root on /dev/vda' "$WORKDIR/vmm-baddev.txt"; then
 			pass "a disk with /dev as a symlink is refused; the guest does not root on it"
 		else
 			grep 'guest-std' "$WORKDIR/vmm-baddev.txt" | tail -5 | sed 's/^/    /'
