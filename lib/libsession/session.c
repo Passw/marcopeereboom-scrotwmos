@@ -18,6 +18,7 @@
 
 #include "lib/libsession/session.h"
 #include "vmm/vmm_exit.h"
+#include "lib/libsession/session_caps.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libdigest/sha256.h"
@@ -494,69 +495,16 @@ mount_dst_reserved(const char *dst)
 }
 
 /*
- * Two-phase cap drop for identity change.
- *
- * Phase 1: NO_NEW_PRIVS, clear ambient, drop bounding set.
- * After this, setuid/setgid is still possible (CAP_SETUID and
- * CAP_SETGID are in the effective set, which hasn't been zeroed).
- *
- * Phase 2: zero effective/permitted/inheritable via capset.
- * After setuid from root to non-root, the kernel auto-clears
- * the effective and permitted sets but NOT the inheritable set.
- * The explicit capset zeroes all three as defense in depth.
- */
-static int
-drop_caps_phase1(void)
-{
-	int	cap;
-
-	/* Prevent privilege escalation across execve. */
-	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
-		return (-1);
-
-	/* Clear ambient capabilities (survive execve). */
-	(void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
-
-	/*
-	 * Drop every capability from the bounding set.
-	 * Must happen before capset zeroes CAP_SETPCAP.
-	 * Two u32 words = 64 bits; ignore EINVAL for caps
-	 * the running kernel does not support.
-	 */
-	for (cap = 0; cap <= 63; cap++)
-		(void)prctl(PR_CAPBSET_DROP, (unsigned long)cap, 0, 0, 0);
-
-	return (0);
-}
-
-static int
-drop_caps_phase2(void)
-{
-	struct __user_cap_header_struct	hdr;
-	struct __user_cap_data_struct	data[2];
-
-	/* Clear effective, permitted, and inheritable sets. */
-	memset(&hdr, 0, sizeof(hdr));
-	memset(data, 0, sizeof(data));
-	hdr.version = _LINUX_CAPABILITY_VERSION_3;
-	hdr.pid = 0;	/* this process */
-	if (syscall(SYS_capset, &hdr, data) != 0)
-		return (-1);
-
-	return (0);
-}
-
-/*
- * Drop all capabilities.  Combines phase 1 (bounding set) and
- * phase 2 (effective/permitted/inheritable) in one call.
- * Used when no identity change is needed between phases.
+ * Drop all capabilities: both phases, for a child that changes no
+ * identity between them.  The phases themselves are shared with the
+ * guest's PID 1 — see lib/libsession/session_caps.h.
  */
 static int
 drop_caps(void)
 {
-	if (drop_caps_phase1() != 0)
+	if (session_caps_drop_phase1() != 0)
 		return (-1);
-	return (drop_caps_phase2());
+	return (session_caps_drop_phase2());
 }
 
 /*
@@ -1168,7 +1116,6 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
-
 	/* A VM's files, as named; whether they open is found at launch. */
 	if (vm_files_check(cfg, errbuf, errlen) != 0)
 		return (-1);
@@ -1707,13 +1654,13 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	 * clear it.  Before seccomp, which forbids prctl.
 	 */
 	if (cfg->run_uid != 0) {
-		if (drop_caps_phase1() != 0)
+		if (session_caps_drop_phase1() != 0)
 			_exit(SESSION_EXIT_CAPS);
 		if (setgroups(0, NULL) != 0 ||
 		    setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
-		if (drop_caps_phase2() != 0)
+		if (session_caps_drop_phase2() != 0)
 			_exit(SESSION_EXIT_CAPS);
 	} else {
 		if (drop_caps() != 0)
@@ -2121,7 +2068,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 * set.  The explicit capset in phase 2 zeroes all three.
 	 */
 	if (cfg->run_uid != 0) {
-		if (drop_caps_phase1() != 0)
+		if (session_caps_drop_phase1() != 0)
 			_exit(SESSION_EXIT_CAPS);
 		/*
 		 * A VM session IS the kvm consumer: /dev/kvm is
@@ -2150,7 +2097,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		if (setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
-		if (drop_caps_phase2() != 0)
+		if (session_caps_drop_phase2() != 0)
 			_exit(SESSION_EXIT_CAPS);
 	} else {
 		if (drop_caps() != 0)
@@ -2362,13 +2309,13 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		if (chdir("/") != 0)
 			_exit(SESSION_EXIT_CHDIR);
 		if (cfg->run_uid != 0) {
-			if (drop_caps_phase1() != 0)
+			if (session_caps_drop_phase1() != 0)
 				_exit(SESSION_EXIT_CAPS);
 			if (setgroups(0, NULL) != 0 ||
 			    setgid(cfg->run_gid) != 0 ||
 			    setuid(cfg->run_uid) != 0)
 				_exit(SESSION_EXIT_SETID);
-			if (drop_caps_phase2() != 0)
+			if (session_caps_drop_phase2() != 0)
 				_exit(SESSION_EXIT_CAPS);
 		} else {
 			if (drop_caps() != 0)

@@ -1,0 +1,50 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_CAPS_H_
+#define _SESSION_CAPS_H_
+
+/*
+ * Dropping capabilities around an identity change, in the two halves
+ * the order demands.  Both the host's session launcher and the guest's
+ * PID 1 do exactly this, so both call these: one implementation, one
+ * order, one set of comments that can be checked against the kernel.
+ *
+ * Phase 1 runs while the process is still root: NO_NEW_PRIVS, the
+ * ambient set, then the bounding set — PR_CAPBSET_DROP needs
+ * CAP_SETPCAP in the effective set, and setuid takes that away, so
+ * after the identity change every drop returns EPERM and the set
+ * stays whole.  Taking a capability out of the bounding set leaves
+ * the effective set alone, so the setgroups/setgid/setuid between the
+ * phases still has CAP_SETUID and CAP_SETGID.
+ *
+ * Phase 2 runs after it: setuid from root clears the permitted,
+ * effective and ambient sets, but NOT the inheritable one, so the
+ * explicit capset is what actually empties that fourth set.
+ *
+ * The bounding-set loop runs to 63, the width of the two capability
+ * words, not to CAP_LAST_CAP: that is what the headers this was
+ * compiled against knew, and a kernel newer than them would keep
+ * everything above it.  A kernel that knows fewer answers EINVAL past
+ * its own last one, which is not a failure; anything else is a drop
+ * that did not happen, and the caller must not go on as though it had.
+ *
+ * Both return 0, or -1 with errno set.
+ */
+int	session_caps_drop_phase1(void);
+int	session_caps_drop_phase2(void);
+
+#endif
