@@ -17,13 +17,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/scripts/mkvolume.sh"
 
 . "$ROOT/regress/tally.sh"
-PLAN=16
+PLAN=21
 
 for _t in mkfs.xfs fallocate; do
 	command -v "$_t" > /dev/null 2>&1 || skip "$_t not installed"
 done
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no passwordless sudo; the volume tool mounts" 16
+	skip_note "no passwordless sudo; the volume tool mounts" 21
 	tally_done
 fi
 
@@ -56,6 +56,27 @@ printf 'NAME="Fake"\nID=fake\n' > "$WORK/rootfs/etc/os-release"
 printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
 printf '#!/bin/sh\n' > "$WORK/rootfs/bin/sh"
 chmod 0755 "$WORK/rootfs/bin/sh"
+
+# Wait for the backgrounded tool, bounded.  A plain wait(1) has no
+# deadline, and the one thing this tool can do that no other case
+# covers is wedge — on a loop device that will not give, or on a
+# name that blocks an open — so the suite that tests for that must
+# not be able to hang on it.  Returns the tool's status, or 124 the
+# way timeout(1) does when it had to end it.
+mkwait() {
+	_i=0
+	while [ "$_i" -lt 3000 ]; do
+		kill -0 "$1" 2> /dev/null || break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if kill -0 "$1" 2> /dev/null; then
+		sudo -n kill -9 "$1" 2> /dev/null || true
+		wait "$1" 2> /dev/null
+		return 124
+	fi
+	wait "$1" 2> /dev/null
+}
 
 # Nothing of the tool's is left in the output's directory.
 leftovers() {
@@ -148,8 +169,11 @@ ln -sf "$CANARY" "$WORK/rootfs/etc/locale.conf"
 if sudo -n env VOLUME_LANG=xx_YY.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL5" \
     512M > "$WORK/mk-link.log" 2>&1; then
 	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
-	sudo -n mount -o ro,loop "$VOL5" "$MNT" 2> "$WORK/mount-link.log"
-	if [ ! -e "$CANARY" ] && [ ! -L "$CANARY" ] &&
+	# The mount decides too: a mount that failed leaves the cat
+	# empty, and reporting that as "root wrote through the link"
+	# sends whoever reads it hunting an escape that did not happen.
+	if sudo -n mount -o ro,loop "$VOL5" "$MNT" 2> "$WORK/mount-link.log" &&
+	    [ ! -e "$CANARY" ] && [ ! -L "$CANARY" ] &&
 	    [ "$(sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null)" = \
 	      "LANG=xx_YY.UTF-8" ]; then
 		pass "a locale the rootfs pointed elsewhere does not escape the volume"
@@ -165,7 +189,129 @@ else
 	sed 's/^/    /' "$WORK/mk-link.log"
 	fail "the volume tool refused a rootfs whose locale is a link"
 fi
+# Unlinked first: the name is still the symlink this case planted, so
+# a plain redirect would follow it and write the canary — the suite
+# doing what it just condemned, and leaving the fixture a link for
+# every case after it.
+rm -f "$WORK/rootfs/etc/locale.conf"
 printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
+
+# A rootfs whose locale is a fifo does not stop the tool, and does not
+# stop it for hours.  The guard this replaced tested for a symlink and
+# let every other kind of file through to a plain redirect, and a
+# redirect onto a fifo with no reader blocks forever — as root, with
+# the volume still mounted and the trap not yet reached.  Backgrounded
+# with a deadline, because a suite that asserts against a hang must
+# not be the thing that hangs.
+VOL6="$WORK/vol-fifo.img"
+rm -f "$WORK/rootfs/etc/locale.conf"
+mkfifo "$WORK/rootfs/etc/locale.conf"
+sudo -n env VOLUME_LANG=xx_YY.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL6" \
+    512M > "$WORK/mk-fifo.log" 2>&1 &
+MKPID=$!
+_i=0
+while [ $_i -lt 600 ]; do
+	kill -0 "$MKPID" 2> /dev/null || break
+	sleep 0.1
+	_i=$((_i + 1))
+done
+if kill -0 "$MKPID" 2> /dev/null; then
+	sudo -n kill -9 "$MKPID" 2> /dev/null || true
+	wait "$MKPID" 2> /dev/null || true
+	MKPID=""
+	fail "the volume tool hung on a rootfs whose locale is a fifo"
+else
+	wait "$MKPID" 2> /dev/null
+	_frc=$?
+	MKPID=""
+	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+	if [ "$_frc" -eq 0 ] &&
+	    sudo -n mount -o ro,loop "$VOL6" "$MNT" 2> "$WORK/mount-fifo.log" &&
+	    [ "$(sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null)" = \
+	      "LANG=xx_YY.UTF-8" ]; then
+		pass "a fifo where the locale goes is replaced, not written through"
+	else
+		echo "    exit=$_frc"
+		sed 's/^/    /' "$WORK/mk-fifo.log"
+		fail "the fifo was not replaced by a plain locale file"
+	fi
+	sudo -n umount "$MNT" 2> /dev/null
+	rmdir "$MNT"
+	MNT=""
+fi
+rm -f "$WORK/rootfs/etc/locale.conf"
+printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
+
+# A rootfs whose etc is a link is refused.  The os-release gate cannot
+# catch this one: "test -f $ROOTFS/etc/os-release" follows the same
+# link and passes on the host's own file when etc points at /etc.
+mkdir -p "$WORK/linketc/real"
+printf 'NAME="Fake"\nID=fake\n' > "$WORK/linketc/real/os-release"
+ln -s real "$WORK/linketc/etc"
+VOL7="$WORK/vol-linketc.img"
+if sudo -n sh "$MK" "$WORK/linketc" "$VOL7" 512M \
+    > "$WORK/mk-linketc.log" 2>&1; then
+	fail "a rootfs whose etc is a link made a volume"
+elif refused "$WORK/mk-linketc.log" "etc is not a directory" "$VOL7"; then
+	pass "a rootfs whose etc is a link is refused, nothing left behind"
+else
+	sed 's/^/    /' "$WORK/mk-linketc.log"
+	fail "the etc-is-a-link guard did not fire"
+fi
+
+# A locale name longer than the reader will take is refused here, not
+# after a fallocate, an mkfs, a mount and a full copy.  conf_value
+# refuses a value it cannot hold rather than shortening one, so a name
+# this gate let through would build a volume whose guest boots with no
+# LANG at all and nothing said on either side.
+VOL8="$WORK/vol-longlang.img"
+_long=$(awk 'BEGIN { s = ""; while (length(s) < 65) s = s "a"; print s }')
+if sudo -n env VOLUME_LANG="$_long" sh "$MK" "$WORK/rootfs" "$VOL8" 512M \
+    > "$WORK/mk-longlang.log" 2>&1; then
+	fail "the volume tool took a locale name longer than the guest will read"
+elif refused "$WORK/mk-longlang.log" 'not a locale name' "$VOL8"; then
+	pass "a locale name too long for the reader is refused before anything is built"
+else
+	sed 's/^/    /' "$WORK/mk-longlang.log"
+	fail "the long locale name was refused for the wrong reason, or left something"
+fi
+
+# And the number this gate uses is the reader's.  Two languages state
+# it, so a test says they still agree: the writer's rule has to be the
+# reader's rule or a volume can carry a locale no guest will read.
+_wr=$(sed -n 's/^LOCALE_MAX=\([0-9][0-9]*\)$/\1/p' "$MK" | head -1)
+_rd=$(sed -n 's/^#define[ \t]*CONF_LOCALE_MAX[ \t]*\([0-9][0-9]*\).*$/\1/p' \
+    "$ROOT/kernel/osrelease.h" | head -1)
+if [ -n "$_wr" ] && [ -n "$_rd" ] && [ "$_wr" = "$_rd" ]; then
+	pass "the volume tool's locale limit is the guest reader's ($_wr)"
+else
+	echo "    mkvolume.sh says '$_wr', kernel/osrelease.h says '$_rd'"
+	fail "the writer's locale limit and the reader's disagree"
+fi
+
+# With no VOLUME_LANG the volume gets C.UTF-8, not whatever the
+# operator's shell happens to be set to: the host's language, region
+# and encoding are not a property of the guest, and a volume built
+# here should read the same as one built anywhere.
+VOL9="$WORK/vol-deflang.img"
+if sudo -n env LANG=qq_QQ.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL9" 512M \
+    > "$WORK/mk-deflang.log" 2>&1; then
+	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+	if sudo -n mount -o ro,loop "$VOL9" "$MNT" 2> "$WORK/mount-def.log" &&
+	    [ "$(sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null)" = \
+	      "LANG=C.UTF-8" ]; then
+		pass "with no VOLUME_LANG the volume gets C.UTF-8, not the host's"
+	else
+		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null | sed 's/^/    /'
+		fail "the volume took the host's locale"
+	fi
+	sudo -n umount "$MNT" 2> /dev/null
+	rmdir "$MNT"
+	MNT=""
+else
+	sed 's/^/    /' "$WORK/mk-deflang.log"
+	fail "the volume tool refused to build with the default locale"
+fi
 
 # An existing volume is refused, and not a byte of it changes.
 _before=$(sha256sum "$VOL" | cut -d' ' -f1)
@@ -183,14 +329,14 @@ fi
 # A link at the name — dangling, so -e would not see it — is refused,
 # and stays a link: nothing is placed through it.
 ln -s "$WORK/nowhere" "$WORK/link.img"
-if sudo -n sh "$MK" "$WORK/rootfs" "$WORK/link.img" 512M > "$WORK/mk-lang.log" 2>&1; then
+if sudo -n sh "$MK" "$WORK/rootfs" "$WORK/link.img" 512M > "$WORK/mk-atname.log" 2>&1; then
 	fail "a volume was placed through a link"
-elif grep -q 'exists: a volume is made once' "$WORK/mk-lang.log" && \
+elif grep -q 'exists: a volume is made once' "$WORK/mk-atname.log" && \
     [ -L "$WORK/link.img" ] && [ ! -e "$WORK/nowhere" ] && \
     [ "$(leftovers)" -eq 0 ]; then
 	pass "a link at the volume's name is refused, and not followed"
 else
-	sed 's/^/    /' "$WORK/mk-lang.log"
+	sed 's/^/    /' "$WORK/mk-atname.log"
 	fail "the link at the name was not refused, or was followed"
 fi
 rm -f "$WORK/link.img"
@@ -199,12 +345,12 @@ rm -f "$WORK/link.img"
 # by name and by a link, a missing output directory, and a size XFS
 # will not take: refused, and the directory holds nothing but the
 # volume.
-if sudo -n sh "$MK" "$WORK/nowhere" "$WORK/v2.img" 512M > "$WORK/mk-badlang.log" 2>&1; then
+if sudo -n sh "$MK" "$WORK/nowhere" "$WORK/v2.img" 512M > "$WORK/mk-norootfs.log" 2>&1; then
 	fail "a missing rootfs made a volume"
-elif refused "$WORK/mk-badlang.log" "$WORK/nowhere: not a directory" "$WORK/v2.img"; then
+elif refused "$WORK/mk-norootfs.log" "$WORK/nowhere: not a directory" "$WORK/v2.img"; then
 	pass "a missing rootfs is refused, nothing left behind"
 else
-	sed 's/^/    /' "$WORK/mk-badlang.log"
+	sed 's/^/    /' "$WORK/mk-norootfs.log"
 	ls -A "$WORK" | sed 's/^/    /'
 	fail "the missing rootfs was refused for the wrong reason, or left something"
 fi
@@ -303,7 +449,7 @@ done
 # inconclusive fails here, it never passes.
 _raced=0
 grep -q '^mkvolume: .*) from ' "$WORK/mkrace.log" 2>/dev/null || _raced=1
-wait "$_mkpid"
+mkwait "$_mkpid"
 _rc=$?
 MKPID=
 RMNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
@@ -361,7 +507,7 @@ done
 # inconclusive fails here, it never passes.
 _raced=0
 grep -q '^mkvolume: .*) from ' "$WORK/mk12.log" 2>/dev/null || _raced=1
-wait "$_mkpid"
+mkwait "$_mkpid"
 _rc=$?
 MKPID=
 if [ "$_swapped" -eq 1 ] && [ "$_raced" -eq 1 ] && [ "$_rc" -eq 0 ] && \
