@@ -27,6 +27,9 @@
 #include "kernel/osrelease.h"
 
 #include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <fcntl.h>
 
 #include <err.h>
 #include <limits.h>
@@ -117,6 +120,16 @@ main(void)
 		{ "ID=Bad!\nID=good\n", NULL,
 		    "the first ID line decides, a good second one does not" },
 		{ "ID=\"void\" \n", NULL, "trailing space is nothing" },
+		/*
+		 * The two shapes the shared charset admits and an ID's
+		 * does not.  Without them osrelease_id's narrowing loop
+		 * could be deleted whole and every case here would
+		 * still pass: "ID=Fo o" is refused by the space, in
+		 * conf_value, and never reaches the loop at all.
+		 */
+		{ "ID=VOID\n", NULL, "an upper-case ID is not an ID" },
+		{ "ID=en@euro\n", NULL, "a locale modifier is not an ID" },
+		{ "ID=vOid\n", NULL, "one upper-case letter is enough" },
 	};
 	char	dir[] = "/tmp/osrelease-XXXXXX";
 	char	path[PATH_MAX], other[PATH_MAX];
@@ -224,13 +237,48 @@ main(void)
 			if (f == NULL)
 				err(1, "fopen");
 			fputs("LC_ALL=", f);
-			for (k = 0; k < 400; k++)
+			/*
+			 * Long enough to cross the reader's own cap.  A
+			 * few hundred bytes proved nothing: the reader
+			 * slurps the whole file and splits it on
+			 * newlines, so any buffer bigger than the line
+			 * passes — a reintroduced fgets with a 1 KiB
+			 * buffer among them.  The property is that a
+			 * line running past the cap is refused, and only
+			 * a line that runs past the cap can test it.
+			 */
+			for (k = 0; k < 70000; k++)
 				fputc('A', f);
 			fputs("LANG=smuggled\n", f);
 			fclose(f);
 		}
 		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "a long line is one line, and cannot smuggle a key");
+		unlink(path);
+
+		/*
+		 * And a line the cap cuts is not read as the part that
+		 * fit.  Filler to byte 65530, then "LANG=en\n": the
+		 * buffer ends inside it, holding "LANG=e".  Without the
+		 * refusal that reads as the locale "e" — a value the
+		 * file never contained, taken from a line nobody
+		 * finished reading.  The os-release half of this file
+		 * checks the same boundary for ID=.
+		 */
+		{
+			FILE	*f = fopen(path, "w");
+			size_t	 n;
+
+			if (f == NULL)
+				err(1, "fopen");
+			for (n = 0; n < 65530; n += 2)
+				fputs("x\n", f);
+			fputs("LANG=en\n", f);
+			if (fclose(f) != 0)
+				err(1, "write %s", path);
+		}
+		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		    "a locale line the cap cuts is nothing, not its first half");
 		unlink(path);
 
 		/* A fifo is not a file, and is not waited on. */
@@ -244,6 +292,94 @@ main(void)
 		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "a locale that is not a name is nothing");
 		unlink(path);
+
+		/*
+		 * The buffer the guest actually passes is
+		 * CONF_LOCALE_MAX + 1, and the contract is that a
+		 * value too long is refused, never shortened.  Both
+		 * sides of that boundary, because "refused" and
+		 * "truncated to the same length" are indistinguishable
+		 * one byte in.
+		 */
+		{
+			char	line[CONF_LOCALE_MAX + 32];
+			int	 k;
+
+			memcpy(line, "LANG=", 5);
+			for (k = 0; k < CONF_LOCALE_MAX; k++)
+				line[5 + k] = 'a';
+			line[5 + CONF_LOCALE_MAX] = '\n';
+			line[6 + CONF_LOCALE_MAX] = '\0';
+			put(path, line);
+			check(conf_value(path, "LANG=", v, sizeof(v)) == 0 &&
+			    strlen(v) == CONF_LOCALE_MAX,
+			    "a locale of exactly the longest length is read");
+			line[5 + CONF_LOCALE_MAX] = 'a';
+			line[6 + CONF_LOCALE_MAX] = '\n';
+			line[7 + CONF_LOCALE_MAX] = '\0';
+			put(path, line);
+			check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+			    "one character longer is refused, not shortened");
+			unlink(path);
+		}
+
+		/*
+		 * The branch a volume built before there was a locale
+		 * to write takes on every boot: no file at all, and the
+		 * caller runs with no LANG rather than with something
+		 * made up.
+		 */
+		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		    "no locale file at all is nothing, not a default");
+
+		/*
+		 * And a device is not a file.  A fifo the never-waiting
+		 * open already handles; a device it does not — opening
+		 * one runs that driver, and on a guest's own disk the
+		 * name can be a link into /dev.  Nothing may be opened
+		 * for reading until it is known to be a regular file.
+		 */
+		check(conf_value("/dev/zero", "LANG=", v, sizeof(v)) == -1,
+		    "a device where the locale should be is nothing");
+		check(conf_value("/dev/null", "LANG=", v, sizeof(v)) == -1,
+		    "an empty device is nothing either");
+
+		/*
+		 * And nothing is opened before that is known.  Refusing
+		 * the contents is not the same as never opening: an
+		 * open runs the driver's own open, and a guest's disk
+		 * can name a device through a link, so the open itself
+		 * is the thing with the consequence.
+		 *
+		 * A fifo is the one shape where "was it opened?" can be
+		 * seen from outside: a writer blocks in open(2) until a
+		 * reader arrives, and an O_RDONLY|O_NONBLOCK open —
+		 * which is what this reader used to do — is a reader
+		 * and releases it.  Resolving the name with O_PATH is
+		 * not.  So a writer still blocked afterwards is the
+		 * proof that nothing was opened.
+		 */
+		{
+			pid_t	p;
+			int	st;
+
+			if (mkfifo(path, 0644) != 0)
+				err(1, "mkfifo");
+			p = fork();
+			if (p < 0)
+				err(1, "fork");
+			if (p == 0) {
+				_exit(open(path, O_WRONLY) >= 0 ? 0 : 1);
+			}
+			usleep(200000);	/* let it reach the open */
+			(void)conf_value(path, "LANG=", v, sizeof(v));
+			usleep(200000);	/* and let it return if it did */
+			check(waitpid(p, &st, WNOHANG) == 0,
+			    "the name is resolved without opening it");
+			(void)kill(p, SIGKILL);
+			(void)waitpid(p, &st, 0);
+			unlink(path);
+		}
 	}
 
 	rmdir(dir);
