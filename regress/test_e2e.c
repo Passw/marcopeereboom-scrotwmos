@@ -3552,10 +3552,17 @@ main(void)
 	    fail_count, skip_count);
 
 	/*
-	 * The same contract tally.sh gives every shell suite: an
+	 * Half of the contract tally.sh gives every shell suite: an
 	 * announced skip is lost coverage, and under FAIL_ON_SKIP it
 	 * is the failure.  Without this a missing application reads as
 	 * a clean run to the ladder that gates on it.
+	 *
+	 * The other half is the plan — tally.sh refuses a run where
+	 * PASS + FAIL + SKIPPED does not equal PLAN, which is what
+	 * catches a suite that returned early and never reached the
+	 * rest of its cases.  This suite has no plan and does not
+	 * reconcile, so the failure mode a C suite of hand-called
+	 * cases is most exposed to is the one still uncovered here.
 	 */
 	if (fail_count > 0)
 		return (1);

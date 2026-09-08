@@ -20,8 +20,12 @@
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # 3 before either leg — the fold collision, session_env, and the
-# control — then leg 1 (driver none) 48 and leg 2 (privsep) 51.
-PLAN=102
+# control that says the fold check does not refuse names that differ
+# — then leg 1 (driver none) 49 and leg 2 (privsep) 52.  Each leg is
+# its own body plus the five per-leg cases: vm_pixels 13, vm_app 9
+# (three applications, three asserts each), vm_menu 5, vm_two 4,
+# vm_tiles 5.
+PLAN=105
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -32,6 +36,54 @@ wait_log() {
 		_n=$((_n + 1))
 	done
 	return 1
+}
+
+# Wait for a line that was not there before.  wait_log asks whether a
+# thing has ever been said, and the log is cumulative: the second case
+# to wait for "workspace 2 shown" is answered by the first case's line,
+# minutes earlier, and waits for nothing.  An assert that cannot fail
+# is not an assert.  So take the count first and wait for it to grow.
+# $1 pattern, $2 file, $3 the count before, $4 tenths of a second.
+wait_more() {
+	_n=0
+	while [ "$_n" -lt "$4" ]; do
+		[ "$(nlog "$1" "$2")" -gt "$3" ] && return 0
+		sleep 0.1
+		_n=$((_n + 1))
+	done
+	return 1
+}
+
+# Has this pid exited?  A child that has exited and has not been
+# reaped is a zombie, and "kill -0" succeeds on a zombie under ksh and
+# loksh; dash reaps it first and answers no.  A poll built on kill -0
+# therefore cannot tell "it went on TERM" from "it will never go",
+# which is the only thing the poll is for.  The kernel's own state
+# field is the same answer in every shell.  comm can hold spaces and
+# parentheses, so the state is read after the last ')'.
+exited() {
+	_s=$(sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f1)
+	case "$_s" in
+	"" | Z)	return 0 ;;
+	esac
+	return 1
+}
+
+# TERM, a bounded wait for it to go, then KILL, then reap.  $2 is the
+# deadline in tenths of a second.  One copy: cleanup ends two pids and
+# each leg ends more, and a loop this delicate written out four times
+# is four chances to write it differently.
+kill_bounded() {
+	[ -n "$1" ] || return 0
+	kill "$1" 2> /dev/null || true
+	_i=0
+	while [ "$_i" -lt "$2" ]; do
+		exited "$1" && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	kill -9 "$1" 2> /dev/null || true
+	wait "$1" 2> /dev/null || true
 }
 
 set -u
@@ -138,31 +190,11 @@ WM_ROOT=""
 SUDO_RAN=""
 VOLDIR=""
 cleanup() {
-	if [ -n "$WM_PID" ]; then
-		kill "$WM_PID" 2>/dev/null || true
-		_i=0
-		while [ $_i -lt 50 ]; do
-			kill -0 "$WM_PID" 2>/dev/null || break
-			sleep 0.1
-			_i=$((_i + 1))
-		done
-		kill -9 "$WM_PID" 2>/dev/null || true
-		wait "$WM_PID" 2>/dev/null || true
-	fi
+	kill_bounded "$WM_PID" 50
 	# Interrupt during leg 2: the sudo job pid is recorded in
 	# WM_ROOT; sudo forwards TERM to the root compositor.  Never
 	# leave a root wlroots behind.
-	if [ -n "$WM_ROOT" ]; then
-		kill "$WM_ROOT" 2>/dev/null || true
-		_i=0
-		while [ $_i -lt 50 ]; do
-			kill -0 "$WM_ROOT" 2>/dev/null || break
-			sleep 0.1
-			_i=$((_i + 1))
-		done
-		kill -9 "$WM_ROOT" 2>/dev/null || true
-		wait "$WM_ROOT" 2>/dev/null || true
-	fi
+	kill_bounded "$WM_ROOT" 50
 	if [ -n "$VOLDIR" ]; then
 		rm -rf "$VOLDIR"	# ours: the dir and the volume
 	fi
@@ -243,6 +275,7 @@ program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.bac
 bind[gterm]		= MOD+Shift+f
 program[genv]		= sh -c 'echo swmlang=\$LANG'
 bind[genv]		= MOD+Shift+l
+program[menu]		= sh -c 'touch $WORKDIR/menuspawn; exec wmenu-run'
 program[nomenu]		= swm-no-such-launcher
 bind[nomenu]		= MOD+Shift+p
 program[gvim]		= gvim -f --clean
@@ -308,12 +341,14 @@ vm_pixels() {
 	# The VM's workspace: the spawn key goes to the VM's session, and
 	# the guest's compositor logs the command it was handed and runs
 	# it from the volume.
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
 	# Wait for the switch, never sleep through it: the spawn below
 	# goes wherever the focused workspace is, and losing this race
-	# runs the guest's program on the host.
-	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	# runs the guest's program on the host.  For a line that was not
+	# already there — this workspace has been shown before.
+	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k f -m shift -m logo 2>>"$LOG" || true
 	if wait_log "spawn: .*foot" "$SERIAL" 300; then
@@ -436,9 +471,10 @@ vm_pixels() {
 	# VM's: none of its color anywhere in a capture, within a few
 	# frames.  ppm_region answers 1 when the color's share is outside
 	# the band, below one percent here; 0 is foot still on screen.
+	_wsn=$(nlog 'workspace 1 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 1 -m logo 2>>"$LOG" || true
-	wait_log 'workspace 1 shown' "$LOG" 100 || true
+	wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100 || true
 	_hidden=0
 	_i=0
 	while [ $_i -lt 10 ]; do
@@ -460,9 +496,10 @@ vm_pixels() {
 	# the guest — the guest has no $WORKDIR, so the host's own file
 	# keeps the mtime the host's spawn left it.  Back to ws 2 first:
 	# the hide test above left the focus on ws 1.
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
-	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
 	if wait_log "spawn: .*touch" "$SERIAL" 100 && sleep 1 && \
@@ -516,9 +553,10 @@ vm_app() {
 		mousepad)	_key=m ;;
 		*)		_key=g ;;
 		esac
+		_wsn=$(nlog "workspace $_ws shown" "$LOG")
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$WTYPE" -M logo -k "$_ws" -m logo 2>>"$LOG" || true
-		if ! wait_log "workspace $_ws shown" "$LOG" 100; then
+		if ! wait_more "workspace $_ws shown" "$LOG" "$_wsn" 100; then
 			fail "the compositor never showed ws $_ws for $_bin ($_leg)"
 			fail "$_bin never reached the host ($_leg)"
 			fail "$_bin painted nothing ($_leg)"
@@ -630,9 +668,10 @@ vm_menu() {
 	# The VM's workspace, and a sentinel for the host: the program
 	# bound on workspace 1 touches a file, so an unchanged mtime is
 	# the proof that nothing ran here instead.
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
-	if ! wait_log "workspace 2 shown" "$LOG" 100; then
+	if ! wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100; then
 		fail "the compositor never showed the VM's workspace ($1)"
 		fail "the guest execs the launcher ($1)"
 		fail "the launcher's window reaches the host ($1)"
@@ -642,18 +681,27 @@ vm_menu() {
 	fi
 	pass "the compositor shows the VM's workspace for the launcher ($1)"
 
-	_m=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
+	rm -f "$WORKDIR/menuspawn"
 	_surf=$(nlog "session vm1: surface .* created (overlay" "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
 
 	# The guest's own compositor says what it was handed and what it
 	# ran, on the serial, under PID 1's prefix.
+	#
+	# And the host ran nothing: the sentinel is in the command this
+	# key is bound to, not in another key's.  $WORKDIR exists only
+	# on the host, so the touch is a no-op in the guest and the
+	# file's absence is the proof.  Checked against the file the
+	# key under test would create, because a sentinel some other
+	# binding writes is not evidence about this one.
 	if wait_log "spawn: .*wmenu-run" "$SERIAL" 300 &&
-	    [ "$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)" = "$_m" ]; then
+	    [ ! -e "$WORKDIR/menuspawn" ]; then
 		pass "the guest execs the launcher, and the host runs nothing ($1)"
 	else
 		grep -iE "spawn" "$SERIAL" | tail -4 | sed 's/^/    /'
+		[ -e "$WORKDIR/menuspawn" ] &&
+		    echo "    the host ran the launcher: $WORKDIR/menuspawn exists"
 		fail "the launcher did not run in the guest, or the host ran it ($1)"
 	fi
 
@@ -738,10 +786,27 @@ vm_two() {
 	# other on wtype alone made a missing package a hard failure
 	# here and an honest skip there.
 	if [ -z "$WTYPE" ] || [ "$vm_menu_missing" -eq 1 ]; then
-		skip_note "wtype or wmenu-run missing; the second VM not asserted ($1)" 3
+		skip_note "wtype or wmenu-run missing; the second VM not asserted ($1)" 4
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+
+	# Wait for the second guest before reading a byte about it.  The
+	# suite waits on vm1's launch and handshake and never on vm2's;
+	# what stood in for it was the minutes the earlier cases spend,
+	# which is not a wait, and the first case to run faster than a
+	# boot would read an empty log and blame the compositor.
+	if ! wait_log 'session vm2: launched (pid' "$LOG" 1200 ||
+	    ! wait_log 'session vm2: handshake ok' "$LOG" 300; then
+		grep 'session vm2' "$LOG" | tail -4 | sed 's/^/    /'
+		fail "the second VM never launched or never handshook ($1)"
+		fail "each guest is its own user ($1)"
+		fail "the compositor shows the second VM's workspace ($1)"
+		fail "a spawn reaches one guest and not the other ($1)"
+		fail "an overlay from a guest not on screen is refused ($1)"
+		return
+	fi
+	pass "the second VM launched and handshook ($1)"
 
 	# Both booted, and each is its own user: the fold is of the name,
 	# so two names give two numbers and neither guest is the other.
@@ -770,9 +835,10 @@ vm_two() {
 	# own exec line comes back up the log pipe with the command in
 	# its prefix.  Only the middle one is once per spawn.
 	_n1=$(nlog "spawn: child pid [0-9]*: .*wmenu-run" "$SERIAL")
+	_wsn=$(nlog 'workspace 6 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
-	if ! wait_log "workspace 6 shown" "$LOG" 100; then
+	if ! wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100; then
 		fail "the compositor never showed the second VM's workspace ($1)"
 		fail "a spawn reaches one guest and not the other ($1)"
 		return
@@ -822,8 +888,9 @@ vm_tiles() {
 
 	# foot is on the VM's first workspace; send it to gvim's.  Both
 	# belong to the same session, so this one is allowed.
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	_k -M logo -k 2 -m logo
-	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
 	_k -M logo -M shift -k 3 -m shift -m logo
 	if wait_log 'window moved from workspace 2 to workspace 3' "$LOG" 100; then
 		pass "a window moves between two workspaces of the same session ($1)"
@@ -844,8 +911,9 @@ vm_tiles() {
 	# ppm_region answers 0 when the share is inside the band and 1
 	# when it is outside, so absence is the 1 — and 2, which is a
 	# capture that failed, is neither and must not read as absence.
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	_k -M logo -k 2 -m logo
-	wait_log 'workspace 2 shown' "$LOG" 100 || true
+	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
 	_left=0
 	_i=0
 	while [ $_i -lt 20 ]; do
@@ -866,8 +934,9 @@ vm_tiles() {
 
 	# It arrived, beside gvim, and the two are tiled side by side:
 	# one half carries foot's color and the other does not.
+	_wsn=$(nlog 'workspace 3 shown' "$LOG")
 	_k -M logo -k 3 -m logo
-	wait_log 'workspace 3 shown' "$LOG" 100 || true
+	wait_more 'workspace 3 shown' "$LOG" "$_wsn" 100 || true
 	_arrived=0
 	_i=0
 	while [ $_i -lt 20 ]; do
@@ -947,7 +1016,11 @@ EOF
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$CDIR" \
     "$SWM_WL" -f "$CDIR/swm.conf" > "$CDIR/out.log" 2>&1
 _crc=$?
-if [ "$_crc" -ne 0 ] && \
+# errx(1), not merely non-zero: timeout(1) exits 124 when it kills a
+# process, and 124 is non-zero, so "-ne 0" would let a compositor that
+# printed the refusal and then failed to exit pass a case whose whole
+# property is that it exits.
+if [ "$_crc" -eq 1 ] && \
     grep -q "its name folds to uid .*, as session .*'s does; rename one" "$CDIR/out.log" && \
     ! grep -q 'session vm1: launched' "$CDIR/out.log" && \
     ! grep -q 'Running on Wayland display' "$CDIR/out.log" && \
@@ -974,13 +1047,14 @@ EOF
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$EDIR" \
     "$SWM_WL" -f "$EDIR/swm.conf" > "$EDIR/out.log" 2>&1
 _erc=$?
-# Refused in the config walk that launches the sessions, with the
-# other per-session refusals — after the socket, as every other fatal
-# per-session config error is, and fail-closed: the compositor ends
-# rather than running on with the session missing.  Refused once: the
-# validator in libsession cannot hold this rule, because the driver a
-# VM uses when the monitor is not running does not call it.
-if [ "$_erc" -ne 0 ] &&
+# Refused by session_config_validate, which every driver reaches, so
+# the rule holds wherever a session is launched from and not only
+# where this compositor happens to walk its config.  The launch then
+# fails, and an isolated session that fails to launch is a dead stop:
+# errx(1), fail-closed, rather than running on with the "isolated"
+# session silently missing.  The exit code is asserted exactly,
+# because timeout(1) exits 124 and 124 is also non-zero.
+if [ "$_erc" -eq 1 ] &&
     grep -q "vm sessions take no session_env" "$EDIR/out.log" &&
     ! grep -q 'session vm1: launched' "$EDIR/out.log"; then
 	pass "a VM session with session_env is refused, and nothing launches"
@@ -1154,8 +1228,10 @@ else
 	wait_log 'SIGHUP received, reloading config' "$LOG" 50 && _reloaded=1
 	_m2=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
 	if [ "$_reloaded" -eq 1 ] && \
@@ -1206,16 +1282,38 @@ fi
 # Bounded, like the one in cleanup: a compositor that does not go on
 # TERM would otherwise hang the run here, between the legs, with two
 # guests still to drain and nothing on the screen to say why.
-kill "$WM_PID" 2> /dev/null || true
+kill_bounded "$WM_PID" 50
+WM_PID=""
+
+# And every VMM this leg started, by the pid the launcher printed.
+# Leg 2 boots the same two disk images: a VMM this leg orphaned still
+# holds one open read-write, and two VMMs on one XFS is a corruption
+# the next leg would report as a wrong boot count.  The house rule is
+# to record every pid started and sweep before the phase ends, and
+# "the compositor was asked to go" is not the same as "its children
+# are gone".
+for _vp in $(sed -n 's/^.*session vm[12]: launched (pid \([0-9][0-9]*\).*$/\1/p' \
+    "$LOG"); do
+	exited "$_vp" && continue
+	kill -9 "$_vp" 2> /dev/null || true
+done
 _i=0
 while [ $_i -lt 50 ]; do
-	kill -0 "$WM_PID" 2> /dev/null || break
+	_left=0
+	for _vp in $(sed -n 's/^.*session vm[12]: launched (pid \([0-9][0-9]*\).*$/\1/p' \
+	    "$LOG"); do
+		exited "$_vp" || _left=$((_left + 1))
+	done
+	[ "$_left" -eq 0 ] && break
 	sleep 0.1
 	_i=$((_i + 1))
 done
-kill -9 "$WM_PID" 2> /dev/null || true
-wait "$WM_PID" 2>/dev/null || true
-WM_PID=""
+if [ "$_left" -eq 0 ]; then
+	pass "leg 1 left no VMM behind for leg 2 to share a disk with"
+else
+	sed -n 's/^.*\(session vm[12]: launched (pid [0-9]*\).*$/    \1)/p' "$LOG"
+	fail "leg 1 orphaned $_left VMM(s); leg 2 would boot their disks"
+fi
 
 # ── Leg 2: privsep monitor, kind=vm on the CREATE wire ─────────────
 
