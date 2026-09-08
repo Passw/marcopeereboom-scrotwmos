@@ -694,6 +694,8 @@ else
 	    wait_for_log "$WORKDIR/wm.log" "session test: destroying" 40; then
 		pass "killed session torn down without a stall"
 	else
+		grep 'session test' "$WORKDIR/wm.log" | tail -5 |
+		    sed 's/^/    /'
 		fail "killed session teardown missing or stalled"
 	fi
 	if grep -q 'session test: destroy failed' "$WORKDIR/wm.log"; then

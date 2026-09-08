@@ -411,6 +411,19 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 		    (unsigned long long)ww->bus_surface_id);
 }
 
+/*
+ * Why a session ended, from the readiness mask.  A peer that closed
+ * or broke raises a hangup or an error; a peer still connected and
+ * sending bytes that cannot parse raises neither, and that is a
+ * desync rather than a departure.
+ */
+static const char *
+gone_why(uint32_t mask)
+{
+	return ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) ?
+	    "bus hangup/error" : "bus recv error");
+}
+
 static void
 handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 {
@@ -1210,9 +1223,6 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 
 	(void)fd;
 
-	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
-		return (bus_session_gone(bs, "bus hangup/error"));
-
 	/*
 	 * The fd is nonblocking and a stream owes us a frame in as
 	 * many pieces as it likes; a VM's frame routinely lands as
@@ -1238,8 +1248,18 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 		rv = bus_conn_recv_nb(&bs->conn, &msg);
 		if (rv == 1)
 			break;	/* would block */
+		/*
+		 * The reader gives EOF and a broken stream the same
+		 * answer, but they are not the same fault and the mask
+		 * says which: a peer that is gone raises a hangup or an
+		 * error, and a peer still connected and writing bytes
+		 * that cannot parse raises neither.  Both end the
+		 * session; each says so as itself, because "it went
+		 * away" and "it lost the stream" send whoever reads the
+		 * log looking in different places.
+		 */
 		if (rv != 0)
-			return (bus_session_gone(bs, "bus recv error"));
+			return (bus_session_gone(bs, gone_why(mask)));
 		shm_fd = bus_conn_take_fd(&bs->conn);
 		if (msg.hdr.type == BUS_MSG_SHM_CREATE) {
 			handle_shm_create(bs, &msg, shm_fd);
@@ -1249,6 +1269,14 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 			close(shm_fd);
 		bus_session_handle_msg(bs, &msg);
 	}
+
+	/*
+	 * The peer is gone and there is nothing left to read from it.
+	 * A hangup or an error is level-triggered, so returning here
+	 * would only be woken again to learn the same thing.
+	 */
+	if (rv == 1 && (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+		return (bus_session_gone(bs, gone_why(mask)));
 
 	return (0);
 }
