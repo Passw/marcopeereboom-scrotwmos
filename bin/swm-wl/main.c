@@ -4191,6 +4191,15 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		closefrom(STDERR_FILENO + 1);
 
 		execvp(real_args[0], real_args);
+		/*
+		 * Said, the way spawn_custom says it.  A search that
+		 * cannot start its launcher blanked the bar and then
+		 * did nothing at all: no window, no message, and a bar
+		 * that stays empty until the next layout pass.  There
+		 * is no way to tell that from a keybinding that never
+		 * fired, which is the one question anyone asks here.
+		 */
+		warn("search: exec '%s'", real_args[0]);
 		_exit(1);
 	}
 
