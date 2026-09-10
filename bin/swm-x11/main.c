@@ -658,16 +658,16 @@ main(int argc, char *argv[])
 	 * session that was working a moment ago.  So a restart comes
 	 * up on what parsed and says why.
 	 *
-	 * Either variable answers "this is a re-exec".  SWM_STARTED is
-	 * set below on the first start and inherited; a restart of day
-	 * deliberately unsets it to get the start-of-day spawns again,
-	 * and sets SWM_RESTART in its place.  Asking only the first
-	 * would have left restart_of_day bricking the session it had
-	 * already unmapped, which is the whole defect one line up.
+	 * SWM_RESTART answers it, and only it.  restart() sets it for
+	 * both flavours and it is unset a few lines below, before any
+	 * child could inherit it.  SWM_STARTED is not the question: it
+	 * is exported to everything the session ever spawns, so a
+	 * compositor a user starts from a terminal inside that session
+	 * would read its own cold start as a restart and skip the
+	 * refusal entirely.
 	 */
 	if (conf_file && conf_load(conf_file) != 0) {
-		if (getenv("SWM_STARTED") == NULL &&
-		    getenv("SWM_RESTART") == NULL)
+		if (getenv("SWM_RESTART") == NULL)
 			errx(1, "refusing to start on a configuration that "
 			    "did not parse");
 		warnx("the configuration did not parse; restarting on the "
@@ -3096,10 +3096,20 @@ restart(struct swm_screen *s, union swm_arg *a, int n)
 	shutdown_cleanup();
 	swm_shutdown(ctx);
 
-	if (a && a->id == SWM_ARG_ID_RESTARTOFDAY) {
+	/*
+	 * SWM_RESTART marks the re-exec, whichever flavour: it is unset
+	 * again as soon as the configuration has been read, so it never
+	 * reaches a child.  SWM_STARTED does reach every child, which
+	 * is what it is for, and that makes it useless as a "did I just
+	 * re-exec" marker -- a compositor started from a terminal
+	 * inside a running session inherits it and would read its own
+	 * cold start as a restart.  Only restart-of-day clears
+	 * SWM_STARTED, because that is how the start-of-day spawns run
+	 * again.
+	 */
+	setenv("SWM_RESTART", "YES", 1);
+	if (a && a->id == SWM_ARG_ID_RESTARTOFDAY)
 		unsetenv("SWM_STARTED");
-		setenv("SWM_RESTART", "YES", 1);
-	}
 
 	execvp(start_argv[0], start_argv);
 	warn("restart: execvp failed");
@@ -3160,6 +3170,7 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 	struct swm_region	*r;
 	struct stat		 sb;
 	FILE			*fp = NULL;
+	bool			 had_conf;
 	int			 i;
 
 	(void)s;
@@ -3168,6 +3179,8 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 
 	DNPRINTF(SWM_D_CONF, "previous conf_file: %s\n",
 	    conf_file ? conf_file : "(null)");
+
+	had_conf = (conf_file != NULL);
 
 	if (conf_file == NULL || !conf_file_user || (conf_file_user &&
 	    (stat(conf_file, &sb) == -1 || !S_ISREG(sb.st_mode)))) {
@@ -3190,10 +3203,22 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 	if (conf_file != NULL) {
 		fp = fopen(conf_file, "r");
 		if (fp == NULL) {
-			warn("reload: %s; keeping the running config",
-			    conf_file);
+			warnx("reload: %s: %s; keeping the running config",
+			    conf_file, strerror(errno));
 			return;
 		}
+	} else if (had_conf) {
+		/*
+		 * There was one and now there is not.  A file that
+		 * cannot be read keeps the running configuration; a
+		 * file that has been deleted must too, or the reload
+		 * that was meant to pick up an edit silently replaces
+		 * every binding, quirk, color and spawn with the
+		 * compiled-in defaults and says nothing at all.
+		 */
+		warnx("reload: the configuration is gone; keeping the "
+		    "running config");
+		return;
 	}
 
 	/* Cleanup what will be restored to default. */
