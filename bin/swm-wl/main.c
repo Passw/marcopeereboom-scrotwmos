@@ -1052,7 +1052,19 @@ unfocus_current(void)
 	deactivate_constraint();
 	deactivate_kb_shortcuts_inhibitor();
 	relay_handle_focus_change(NULL);
-	wlr_seat_keyboard_notify_clear_focus(seat);
+	/*
+	 * Everything above is this compositor's own bookkeeping and is
+	 * always right.  The seat is not ours while the screen is
+	 * locked: the lock surface holds the keyboard, nothing re-arms
+	 * it once it is taken away, and every key after that is
+	 * dropped.  A window dying behind the lock -- any client
+	 * exiting, any guest surface going away -- would otherwise
+	 * leave the passphrase untypable.  Refusing to hand the seat on
+	 * and taking it away are the same mistake with the sign
+	 * flipped.
+	 */
+	if (!session_locked())
+		wlr_seat_keyboard_notify_clear_focus(seat);
 }
 
 /*
@@ -1085,6 +1097,18 @@ focus_view(struct wl_win *ww)
 	 * callers because every one of them is the same mistake.
 	 */
 	if (session_locked())
+		return (false);
+
+	/*
+	 * A window that says it takes no keyboard does not get the
+	 * seat, whichever way focus arrived -- the pointer crossing it,
+	 * a click, focus cycling, or being the last one left when its
+	 * neighbour closed.  Asking only at map left every one of those
+	 * open, so a guest's wallpaper still took the keys.  win_noinput
+	 * is libswm's own predicate over the same field swm-x11 fills
+	 * from ICCCM WM_HINTS.input.
+	 */
+	if (win_noinput(&ww->w))
 		return (false);
 
 	/*
@@ -2152,20 +2176,23 @@ action_stack_balance(void)
 static void
 action_close_win(void)
 {
-	struct swm_win		*w;
+	struct swm_screen	*s = &wscr.base;
 	struct wl_win		*ww;
 
 	/*
-	 * Through focused_win(), like every other action that touches
-	 * a window.  These two read s->focus directly and so were the
-	 * two a guest's dock could still be pointed at: closing your
-	 * terminal took down the panel that had mapped over it.
+	 * s->focus, not focused_win().  focused_win() refuses a dock
+	 * because the layouts must not move one; closing and killing
+	 * are not layout, they are the user acting on what has the
+	 * keyboard.  Routing them through it made a guest's menu
+	 * unclosable and its full-screen overlay unkillable -- and kill
+	 * is the one binding that must not depend on the goodwill of
+	 * what it is killing.  Nothing focus-less reaches here: a
+	 * surface that takes no keyboard cannot be s->focus at all.
 	 */
-	w = focused_win();
-	if (w == NULL)
+	if (s->focus == NULL)
 		return;
 
-	ww = WL_WIN(w);
+	ww = WL_WIN(s->focus);
 
 	if (wl_win_is_bus(ww)) {
 		bus_session_send_close(ww->bus_session,
@@ -2187,14 +2214,13 @@ action_close_win(void)
 static void
 action_kill_win(void)
 {
-	struct swm_win		*w;
+	struct swm_screen	*s = &wscr.base;
 	struct wl_win		*ww;
 
-	w = focused_win();
-	if (w == NULL)
+	if (s->focus == NULL)
 		return;
 
-	ww = WL_WIN(w);
+	ww = WL_WIN(s->focus);
 
 	/*
 	 * Bus windows: ask the session to close, then take the surface
@@ -6126,7 +6152,27 @@ new_keyboard(struct wlr_input_device *device)
 	 * send it now.  This happens in headless mode when a virtual
 	 * keyboard connects after the first window opened.
 	 */
-	if (wscr.base.focus != NULL) {
+	/*
+	 * A keyboard arriving is not a focus change and does not pass
+	 * through focus_view, so the refusal there does not reach here.
+	 *
+	 * While locked the seat belongs to the lock surface, never to
+	 * s->focus -- that still names the window which had it before
+	 * the screen locked, and handing the keyboard back to that is
+	 * the leak the lock exists to prevent.  It is also the only
+	 * chance the lock surface gets: it asks for the keyboard when
+	 * it maps, and a compositor with no keyboard yet has nothing to
+	 * give it.  A headless one never does until a virtual keyboard
+	 * connects, which is to say until someone tries to type the
+	 * passphrase.
+	 */
+	if (session_locked()) {
+		struct wlr_surface	*ls = lock_focus_surface();
+
+		if (ls != NULL)
+			wlr_seat_keyboard_notify_enter(seat, ls,
+			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+	} else if (wscr.base.focus != NULL) {
 		struct wl_win		*fw = WL_WIN(wscr.base.focus);
 		struct wlr_surface	*focused_surface;
 

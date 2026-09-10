@@ -23,8 +23,9 @@ set -e
 SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
+LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 
-PLAN=47
+PLAN=49
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -738,6 +739,141 @@ fi
 kill "$BWM" 2> /dev/null || true
 wait "$BWM" 2> /dev/null || true
 rm -rf "$CWORK2"
+
+# ── Test 9f: the lock screen keeps the keyboard ─────────────────────
+#
+# A window dying behind a lock screen must not move the seat.  Handing
+# it to the window behind the lock types the passphrase into an
+# application; handing it to nobody leaves the lock screen untypable
+# and the user shut out of their own machine.  Both were reachable
+# from any client exiting on a timer, and neither is visible in a log:
+# the only witness is the lock client, which is told by the seat.
+echo ""
+echo "--- test 9f: a client dying behind the lock does not move the seat ---"
+
+LWORK=$(mktemp -d /tmp/swmlock.XXXXXX)
+cat > "$LWORK/swm.conf" <<EOF
+modkey			= Mod1
+bar_enabled		= 0
+EOF
+WLR_BACKENDS=headless \
+WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+XDG_RUNTIME_DIR="$LWORK" \
+"$SWM_WL" -f "$LWORK/swm.conf" > "$LWORK/wm.log" 2>&1 &
+LWM=$!
+
+_i=0
+LSOCK=""
+while [ $_i -lt 100 ]; do
+	LSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$LWORK/wm.log" | head -1)
+	[ -n "$LSOCK" ] && [ -S "$LWORK/$LSOCK" ] && break
+	LSOCK=""
+	sleep 0.1
+	_i=$((_i + 1))
+done
+
+LVICTIM=""
+LLOCK=""
+if [ -z "$LSOCK" ]; then
+	tail -5 "$LWORK/wm.log" | sed 's/^/    /'
+	fail "the lock-test compositor did not start"
+	fail "the lock screen keeps the keyboard when a client dies"
+else
+	# A window to kill later, focused before the lock goes up.
+	env -u DISPLAY WAYLAND_DISPLAY="$LSOCK" XDG_RUNTIME_DIR="$LWORK" \
+	    "$TEST_CLIENT" -t victim -d 20000 > /dev/null 2>&1 &
+	LVICTIM=$!
+	sleep 2
+
+	env -u DISPLAY WAYLAND_DISPLAY="$LSOCK" XDG_RUNTIME_DIR="$LWORK" \
+	    "$LOCK_CLIENT" -d 15000 > "$LWORK/lock.log" 2>&1 &
+	LLOCK=$!
+
+	_i=0
+	_locked=0
+	while [ $_i -lt 100 ]; do
+		grep -q '^LOCKED' "$LWORK/lock.log" 2> /dev/null &&
+		    _locked=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	if [ "$_locked" -eq 1 ]; then
+		pass "the session locks"
+	else
+		tail -5 "$LWORK/lock.log" 2> /dev/null | sed 's/^/    /'
+		fail "the session never locked"
+	fi
+
+	# Can the passphrase still be typed once a window behind the
+	# lock has died?  Counting what the seat told the lock client is
+	# not enough, and neither is typing afterwards: a headless
+	# compositor has no keyboard until wtype connects one, so a
+	# keyboard that arrives after the death repairs the very thing
+	# under test.  The keyboard has to be there first and stay.
+	#
+	# One wtype spans the kill: it types, sleeps with the virtual
+	# keyboard still connected, and types again.  The first key
+	# proves the lock screen had the keyboard; the second proves it
+	# still does.
+	if [ -z "$WTYPE" ]; then
+		kill "$LVICTIM" 2> /dev/null || true
+		wait "$LVICTIM" 2> /dev/null || true
+		LVICTIM=""
+		skip_note "wtype missing; the passphrase is not asserted" 1
+	else
+		env -u DISPLAY WAYLAND_DISPLAY="$LSOCK" \
+		    XDG_RUNTIME_DIR="$LWORK" "$WTYPE" \
+		    -k a -s 6000 -k b 2>> "$LWORK/wm.log" &
+		LTYPE=$!
+
+		_i=0
+		while [ $_i -lt 60 ]; do
+			[ "$(grep -c '^KEY ' "$LWORK/lock.log" \
+			    2> /dev/null || echo 0)" -ge 1 ] && break
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		_first=$(grep -c '^KEY ' "$LWORK/lock.log" 2> /dev/null || true)
+		[ -n "$_first" ] || _first=0
+
+		kill "$LVICTIM" 2> /dev/null || true
+		wait "$LVICTIM" 2> /dev/null || true
+		LVICTIM=""
+
+		# More than were there before the kill, not "some": a
+		# press and its release are two, so any fixed floor is
+		# met by the first key and asks nothing about the
+		# second.
+		_i=0
+		while [ $_i -lt 120 ]; do
+			[ "$(grep -c '^KEY ' "$LWORK/lock.log" \
+			    2> /dev/null || echo 0)" -gt "$_first" ] && break
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		_second=$(grep -c '^KEY ' "$LWORK/lock.log" 2> /dev/null || true)
+		[ -n "$_second" ] || _second=0
+		wait "$LTYPE" 2> /dev/null || true
+
+		if [ "$_locked" -eq 1 ] && [ "$_first" -ge 1 ] &&
+		    [ "$_second" -gt "$_first" ]; then
+			pass "the lock screen still takes keys after a client dies"
+		else
+			echo "    locked=$_locked keys before=$_first after=$_second"
+			sed 's/^/    /' "$LWORK/lock.log" 2> /dev/null | tail -6
+			fail "the lock screen still takes keys after a client dies"
+		fi
+	fi
+fi
+[ -n "$LVICTIM" ] && { kill "$LVICTIM" 2> /dev/null || true
+    wait "$LVICTIM" 2> /dev/null || true; }
+[ -n "$LLOCK" ] && { kill "$LLOCK" 2> /dev/null || true
+    wait "$LLOCK" 2> /dev/null || true; }
+kill "$LWM" 2> /dev/null || true
+wait "$LWM" 2> /dev/null || true
+rm -rf "$LWORK"
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────
 #

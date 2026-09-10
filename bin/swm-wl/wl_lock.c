@@ -297,6 +297,34 @@ lock_surface_map_handler(struct wl_listener *listener, void *data)
 		    kb->keycodes, kb->num_keycodes, &kb->modifiers);
 }
 
+/*
+ * A surface for the keyboard to go to while the screen is locked, or
+ * NULL when nothing is locked or nothing has mapped yet.
+ *
+ * The lock surface takes the keyboard when it maps, but only if a
+ * keyboard exists at that moment -- and one need not.  A headless
+ * compositor has none until a virtual keyboard connects, and a real
+ * one can be locked before a hotplugged keyboard arrives.  Whoever
+ * finds a keyboard later has to know where it belongs, and while the
+ * screen is locked that is here and nowhere else.
+ */
+struct wlr_surface *
+lock_focus_surface(void)
+{
+	struct lock_output	*lo;
+
+	if (!locked)
+		return (NULL);
+
+	wl_list_for_each(lo, &lock_outputs, link)
+		if (lo->lock_surface != NULL &&
+		    lo->lock_surface->surface != NULL &&
+		    lo->lock_surface->surface->mapped)
+			return (lo->lock_surface->surface);
+
+	return (NULL);
+}
+
 static void
 lock_surface_destroy_handler(struct wl_listener *listener, void *data)
 {

@@ -299,6 +299,8 @@ void	lock_setup(struct wl_display *);
 void	lock_cleanup(void);
 void	lock_new_output(struct wlr_output *);
 bool	session_locked(void);
+/* Where the keyboard belongs while locked; NULL if not locked. */
+struct wlr_surface	*lock_focus_surface(void);
 
 /* --- wl_bar.c ------------------------------------------------------------ */
 

@@ -219,6 +219,17 @@ LAYER_PROTO_XML = ../bin/swm-wl/wlr-layer-shell-unstable-v1.xml
 ACTIVATION_PROTO_XML = $(WP_DIR)/staging/xdg-activation/xdg-activation-v1.xml
 DECORATION_PROTO_XML = $(WP_DIR)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
 
+LOCK_PROTO_XML = $(WP_DIR)/staging/ext-session-lock/ext-session-lock-v1.xml
+
+$(B)/ext-session-lock-v1-client.h: $(LOCK_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
+
+$(B)/ext-session-lock-v1-protocol.c: $(LOCK_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
+
+$(B)/wl_lock_client: wl_lock_client.c $(B)/ext-session-lock-v1-client.h     $(B)/ext-session-lock-v1-protocol.c | $(B)
+	$(CC) $(CFLAGS) -I$(B) -o $@ wl_lock_client.c 		$(B)/ext-session-lock-v1-protocol.c -lwayland-client
+
 $(B)/wlr-layer-shell-unstable-v1-client.h: $(LAYER_PROTO_XML) | $(B)
 	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
 
@@ -353,7 +364,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
 	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
