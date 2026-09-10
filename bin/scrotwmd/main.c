@@ -1421,6 +1421,18 @@ bus_handle_configure(struct bus_msg *msg)
 
 	if (ss->type == SWD_SURFACE_LAYER) {
 		wlr_layer_surface_v1_configure(ss->layer_surface, w, h);
+		/*
+		 * Placed like every other surface, and for the same
+		 * reason: the host reads this frame back at the
+		 * coordinates it sent, so a node left at the output
+		 * origin while the host looks at the region origin
+		 * hands it whatever else was drawn there.  A region
+		 * anywhere but (0,0) is where that shows.
+		 */
+		if (ss->scene_tree != NULL)
+			wlr_scene_node_set_position(&ss->scene_tree->node,
+			    (int)msg->u.surface_configure.x,
+			    (int)msg->u.surface_configure.y);
 		return;
 	}
 
