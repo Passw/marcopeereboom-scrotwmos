@@ -594,9 +594,21 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	 * OVERLAY are above the bar where a menu has to be.
 	 */
 	ww->w.ws = ws;
-	ww->w.accepts_focus = true;
-	ww->w.can_delete = true;
+	/*
+	 * The client's own answer, off the wire.  This is the field
+	 * X11 fills from ICCCM WM_HINTS.input and XWayland from its
+	 * input model; a bus surface is no different, and asserting
+	 * "yes" here handed a guest's wallpaper the user's keyboard
+	 * the moment it mapped.
+	 */
+	ww->w.accepts_focus = (ww->bus_flags & BUS_CREATE_KEYBOARD) != 0;
 	if (ww->bus_flags & BUS_CREATE_LAYER) {
+		/*
+		 * zwlr_layer_shell_v1 has no close request, so there is
+		 * nothing to ask.  A dock is not closed by the window
+		 * actions; the client that opened it takes it down.
+		 */
+		ww->w.can_delete = false;
 		unsigned int	layer = BUS_CREATE_LAYER_OF(ww->bus_flags);
 
 		switch (layer) {
@@ -629,6 +641,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		ww->scene_tree = wlr_scene_tree_create(layer_trees[layer]);
 	} else {
 		ww->w.type = SWM_WT_NORMAL;
+		ww->w.can_delete = true;
 		ww->w.g_float = ww->w.g;
 		ww->w.g_floatref_root = true;
 
@@ -703,7 +716,12 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	do_stack();
 	send_surface_configure(bs, ww);
 
-	if (!session_locked() && win_focus_on_map(&ww->w))
+	/*
+	 * accepts_focus first, the way the XWayland map path asks it:
+	 * a surface that said it takes no keyboard does not get the
+	 * seat for having appeared.
+	 */
+	if (ww->w.accepts_focus && win_focus_on_map(&ww->w))
 		focus_view(ww);
 
 	/* SWM_Q_ICONIFY: minimize on map. */

@@ -173,7 +173,8 @@ bus_msg_validate_surface_create(const struct bus_surface_create *sc)
 		return (-1);
 	if (sc->format != BUS_FMT_ARGB8888 && sc->format != BUS_FMT_XRGB8888)
 		return (-1);
-	if (sc->flags & ~(BUS_CREATE_LAYER | BUS_CREATE_LAYER_MASK))
+	if (sc->flags & ~(BUS_CREATE_LAYER | BUS_CREATE_LAYER_MASK |
+	    BUS_CREATE_KEYBOARD))
 		return (-1);
 	/* Layer bits without the flag name a layer nothing asked for. */
 	if (!(sc->flags & BUS_CREATE_LAYER) &&

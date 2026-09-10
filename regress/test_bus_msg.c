@@ -632,8 +632,22 @@ test_validate_surface_create(void)
 	CHECK(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create one layer bit without the flag");
 
-	/* Nothing above the layer field is defined. */
-	sc.flags = BUS_CREATE_LAYER | (1ULL << 3);
+	/*
+	 * Whether the surface takes the keyboard is the client's own
+	 * answer, and it is legal with or without a layer: an xdg
+	 * toplevel always says yes, a wallpaper says no.
+	 */
+	sc.flags = BUS_CREATE_KEYBOARD;
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create keyboard on a toplevel");
+	sc.flags = BUS_CREATE_LAYER_SET(3) | BUS_CREATE_KEYBOARD;
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create keyboard on a layer surface");
+	CHECK(BUS_CREATE_LAYER_OF(sc.flags) == 3,
+	    "the keyboard bit does not disturb the layer");
+
+	/* Nothing above the keyboard bit is defined. */
+	sc.flags = BUS_CREATE_LAYER | (1ULL << 4);
 	CHECK(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create undefined flag bit");
 	sc.flags = 1ULL << 63;

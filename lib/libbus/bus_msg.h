@@ -30,8 +30,8 @@
 #include <stdint.h>
 
 /* Protocol version.  Bump major on breaking changes. */
-#define BUS_VERSION_MAJOR	1
-#define BUS_VERSION_MINOR	1
+#define BUS_VERSION_MAJOR	2
+#define BUS_VERSION_MINOR	0
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -132,7 +132,19 @@
 #define BUS_CREATE_LAYER_OF(f)	\
 	((unsigned)(((f) & BUS_CREATE_LAYER_MASK) >> BUS_CREATE_LAYER_SHIFT))
 #define BUS_CREATE_LAYER_SET(l)	\
-	(BUS_CREATE_LAYER | ((uint64_t)(l) << BUS_CREATE_LAYER_SHIFT))
+	(BUS_CREATE_LAYER | (((uint64_t)(l) & 3) << BUS_CREATE_LAYER_SHIFT))
+
+/*
+ * Whether the surface takes keyboard input, which is the client's own
+ * answer and not the compositor's guess.  An xdg toplevel always does;
+ * a layer surface says so with keyboard_interactive, and a wallpaper
+ * says no.  It lands in swm_win.accepts_focus, the field that already
+ * carries exactly this for X11 (ICCCM WM_HINTS.input) and for
+ * XWayland, and the map path consults it the way those do.  Without it
+ * the host asserted "yes" for every guest surface, so a guest's
+ * wallpaper took the user's keyboard by appearing.
+ */
+#define BUS_CREATE_KEYBOARD	(1ULL << 3)
 
 /* --- Key/pointer state --------------------------------------------------- */
 

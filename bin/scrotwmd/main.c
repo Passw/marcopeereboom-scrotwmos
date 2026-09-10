@@ -372,10 +372,21 @@ send_surface_create(struct swd_surface *ss)
 	 * A layer surface goes up with the layer it committed: this
 	 * runs from map, so current is settled.  The host places it by
 	 * that and nothing else.
+	 *
+	 * Whether it takes the keyboard is the client's answer too, and
+	 * the protocol has a word for it.  NONE means never, and a
+	 * wallpaper means it — so the host is told, rather than left to
+	 * assume every surface here wants the seat.  An xdg toplevel
+	 * has no such refusal to make: it always takes input.
 	 */
-	if (ss->type == SWD_SURFACE_LAYER)
-		msg.u.surface_create.flags =
+	if (ss->type == SWD_SURFACE_LAYER) {
+		msg.u.surface_create.flags |=
 		    BUS_CREATE_LAYER_SET(ss->layer_surface->current.layer);
+		if (ss->layer_surface->current.keyboard_interactive !=
+		    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE)
+			msg.u.surface_create.flags |= BUS_CREATE_KEYBOARD;
+	} else
+		msg.u.surface_create.flags |= BUS_CREATE_KEYBOARD;
 
 	wlr_log(WLR_DEBUG, "bus tx SURFACE_CREATE id=%llu %ux%u flags=0x%llx",
 	    (unsigned long long)ss->surface_id,
