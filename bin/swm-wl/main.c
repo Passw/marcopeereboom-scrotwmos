@@ -1028,10 +1028,18 @@ unfocus_win(struct wl_win *prev)
 /*
  * The seat goes nowhere.  Every path that takes focus off a window
  * without handing it to another one ends here.  Six of them used to
- * write out their own version, each forgetting something different,
- * and what all six forgot was the session: a guest was never told its
- * surface had lost the keyboard, so it kept a focused caret blinking
- * for keys the host had stopped sending it.
+ * write out their own version, each forgetting something different:
+ * the border left warm, the foreign-toplevel handle left activated,
+ * the workspace still naming a window that had gone.
+ *
+ * The session is told through unfocus_win(), and only while the
+ * window is still mapped.  That is the whole of it and not a
+ * shortcoming: the paths that unmap first are the ones where the
+ * surface is going away, and there the guest either asked for it or
+ * has been sent a close.  A LEAVE for a surface that no longer
+ * exists tells nobody anything.  Where it matters is a window that
+ * stays — a workspace switch, an iconify, a move, a monitor going
+ * away — and there mapped is still true.
  */
 void
 unfocus_current(void)
@@ -1066,6 +1074,17 @@ focus_view(struct wl_win *ww)
 	struct wlr_surface	*surface;
 
 	if (ww == NULL)
+		return (false);
+
+	/*
+	 * Nothing takes the seat while the session is locked.  The lock
+	 * surface holds it alone, and a window that is destroyed behind
+	 * the lock screen would otherwise hand it on — a guest's
+	 * surface going away is enough, and the passphrase would be
+	 * typed into whatever came next.  Said here rather than at the
+	 * callers because every one of them is the same mistake.
+	 */
+	if (session_locked())
 		return (false);
 
 	/*
@@ -1132,8 +1151,8 @@ focus_view(struct wl_win *ww)
 	 * Track the focused region (spectrwm: set_region) so
 	 * ws_focused()/bar_focus_state() follow focus across regions.
 	 * Two things here are not monitors and must never become the
-	 * focused region: a dock, which has no workspace at all, and
-	 * the screen's root region, which has one but no output —
+	 * focused region: a window on no workspace, and the screen's
+	 * root region, which has one but no output —
 	 * swm-x11's set_region refuses the second for the same reason.
 	 * A root region in s->r_focus is not in s->rl either, so the
 	 * region-cycling actions would walk a list link that was never
@@ -1687,7 +1706,7 @@ action_focus_next(void)
 		return;
 	}
 
-	/* Overlay windows have no workspace; focus cycling is a no-op. */
+	/* A window on no workspace has nothing to cycle within. */
 	ws = cur->ws;
 	if (ws == NULL)
 		return;
@@ -1735,7 +1754,7 @@ action_focus_prev(void)
 		return;
 	}
 
-	/* Overlay windows have no workspace; focus cycling is a no-op. */
+	/* A window on no workspace has nothing to cycle within. */
 	ws = cur->ws;
 	if (ws == NULL)
 		return;
@@ -2133,13 +2152,20 @@ action_stack_balance(void)
 static void
 action_close_win(void)
 {
-	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL)
+	/*
+	 * Through focused_win(), like every other action that touches
+	 * a window.  These two read s->focus directly and so were the
+	 * two a guest's dock could still be pointed at: closing your
+	 * terminal took down the panel that had mapped over it.
+	 */
+	w = focused_win();
+	if (w == NULL)
 		return;
 
-	ww = WL_WIN(s->focus);
+	ww = WL_WIN(w);
 
 	if (wl_win_is_bus(ww)) {
 		bus_session_send_close(ww->bus_session,
@@ -2161,13 +2187,14 @@ action_close_win(void)
 static void
 action_kill_win(void)
 {
-	struct swm_screen	*s = &wscr.base;
+	struct swm_win		*w;
 	struct wl_win		*ww;
 
-	if (s->focus == NULL)
+	w = focused_win();
+	if (w == NULL)
 		return;
 
-	ww = WL_WIN(s->focus);
+	ww = WL_WIN(w);
 
 	/*
 	 * Bus windows: ask the session to close, then take the surface
