@@ -643,13 +643,36 @@ main(int argc, char *argv[])
 	 * take, so nothing starts on half a configuration.  The parse
 	 * stops at that line and says which it was.  A file that is
 	 * simply absent is not an error and never gets here --
-	 * scan_config returns NULL for one -- but a file named with -f
+	 * scan_config returns NULL for one -- but a file named with -c
 	 * and not there does, and that is the operator naming something
 	 * that is not, which is the same mistake.
+	 *
+	 * On a restart it is not the same rule, because it is not the
+	 * same act.  MOD+q is restart, and restart() has already
+	 * unmapped every managed window before it re-execs; refusing
+	 * here would leave a live X session with no window manager, no
+	 * binding to start one, and every client unmapped -- and from
+	 * an .xinitrc that runs the WM as the session leader, the
+	 * server exits with us and takes the user's work.  Refusing a
+	 * cold start costs a start.  Refusing a restart destroys a
+	 * session that was working a moment ago.  So a restart comes
+	 * up on what parsed and says why.
+	 *
+	 * Either variable answers "this is a re-exec".  SWM_STARTED is
+	 * set below on the first start and inherited; a restart of day
+	 * deliberately unsets it to get the start-of-day spawns again,
+	 * and sets SWM_RESTART in its place.  Asking only the first
+	 * would have left restart_of_day bricking the session it had
+	 * already unmapped, which is the whole defect one line up.
 	 */
-	if (conf_file && conf_load(conf_file) != 0)
-		errx(1, "refusing to start on a configuration that did not "
-		    "parse");
+	if (conf_file && conf_load(conf_file) != 0) {
+		if (getenv("SWM_STARTED") == NULL &&
+		    getenv("SWM_RESTART") == NULL)
+			errx(1, "refusing to start on a configuration that "
+			    "did not parse");
+		warnx("the configuration did not parse; restarting on the "
+		    "defaults and what parsed before the bad line");
+	}
 
 	setup_marks();
 	setup_fonts();
@@ -3136,6 +3159,7 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 {
 	struct swm_region	*r;
 	struct stat		 sb;
+	FILE			*fp = NULL;
 	int			 i;
 
 	(void)s;
@@ -3150,6 +3174,26 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 		free(conf_file);
 		conf_file_user = false;
 		conf_file = scan_config();
+	}
+
+	/*
+	 * Open it before anything is torn down, the way the Wayland
+	 * backend does.  A reload that cannot read its file must change
+	 * nothing: everything below this point clears the bindings, the
+	 * quirks, the spawns and the colors, and a file that turns out
+	 * to be unreadable after that leaves the user on compiled-in
+	 * defaults with no way back but a restart.  stat() above is not
+	 * the same question -- it answers "is there a regular file",
+	 * not "may I read it", and it is skipped entirely for a config
+	 * the scan found rather than the operator named.
+	 */
+	if (conf_file != NULL) {
+		fp = fopen(conf_file, "r");
+		if (fp == NULL) {
+			warn("reload: %s; keeping the running config",
+			    conf_file);
+			return;
+		}
 	}
 
 	/* Cleanup what will be restored to default. */
@@ -3185,9 +3229,16 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 		setup_colors(&screens[i].base);
 	setup_spawn();
 
-	/* Reload config file. */
-	if (conf_file)
-		conf_load(conf_file);
+	/*
+	 * The parse stops at the first line it cannot take, so what
+	 * follows that line is not applied.  Say so: everything after
+	 * it is gone until the file is fixed, and the only other
+	 * evidence is one warning on a stderr that goes to
+	 * ~/.xsession-errors.
+	 */
+	if (fp != NULL && conf_load_fp(fp, conf_file) != 0)
+		warnx("reload: the configuration did not parse; the lines "
+		    "before the one named above were applied");
 
 	setup_marks();
 	setup_fonts();
