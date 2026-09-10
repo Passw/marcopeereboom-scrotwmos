@@ -21,11 +21,11 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 
 # 3 before either leg — the fold collision, session_env, and the
 # control that says the fold check does not refuse names that differ
-# — then leg 1 (driver none) 49 and leg 2 (privsep) 52.  Each leg is
+# — then leg 1 (driver none) 54 and leg 2 (privsep) 56.  Each leg is
 # its own body plus the five per-leg cases: vm_pixels 13, vm_app 9
-# (three applications, three asserts each), vm_menu 5, vm_two 4,
+# (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.
-PLAN=105
+PLAN=115
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -276,6 +276,8 @@ bind[gterm]		= MOD+Shift+f
 program[genv]		= sh -c 'echo swmlang=\$LANG'
 bind[genv]		= MOD+Shift+l
 program[menu]		= sh -c 'touch $WORKDIR/menuspawn; exec wmenu-run'
+program[latemenu]	= sh -c 'sleep 8; exec wmenu-run'
+bind[latemenu]		= MOD+Shift+o
 program[nomenu]		= swm-no-such-launcher
 bind[nomenu]		= MOD+Shift+p
 program[gvim]		= gvim -f --clean
@@ -638,6 +640,37 @@ nlog() {
 }
 
 #
+# The id of the newest layer surface a session created.  Counting
+# lines answers "did something happen"; the seat questions below need
+# "did it happen to this surface", and the id is how the compositor
+# names one.  Empty when the session has made none.
+#
+last_layer_id() {
+	sed -n "s/.*session $1: surface \([0-9][0-9]*\) created (layer .*/\1/p" \
+	    "$2" | tail -1
+}
+
+#
+# Wait until session $1 has created more layer surfaces than $3, then
+# echo the newest one's id.  Empty, and nonzero, if none arrived
+# within $4 tenths of a second.
+#
+wait_layer_id() {
+	_wi=0
+	while [ "$_wi" -lt "$4" ]; do
+		if [ "$(nlog "session $1: surface .* created (layer" "$2")" \
+		    -gt "$3" ]; then
+			last_layer_id "$1" "$2"
+			return 0
+		fi
+		sleep 0.1
+		_wi=$((_wi + 1))
+	done
+	echo ""
+	return 1
+}
+
+#
 # The launcher is the guest's.
 #
 # MOD+p is a spawn binding like every other one — BINDKEYSPAWN in
@@ -656,11 +689,11 @@ nlog() {
 #
 vm_menu() {
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the guest's launcher not asserted ($1)" 5
+		skip_note "wtype missing; the guest's launcher not asserted ($1)" 6
 		return
 	fi
 	if [ "$vm_menu_missing" -eq 1 ]; then
-		skip_note "no wmenu-run in the rootfs; the guest's launcher not asserted ($1)" 5
+		skip_note "no wmenu-run in the rootfs; the guest's launcher not asserted ($1)" 6
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -682,7 +715,7 @@ vm_menu() {
 	pass "the compositor shows the VM's workspace for the launcher ($1)"
 
 	rm -f "$WORKDIR/menuspawn"
-	_surf=$(nlog "session vm1: surface .* created (overlay" "$LOG")
+	_surf=$(nlog "session vm1: surface .* created (layer" "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
 
@@ -706,14 +739,14 @@ vm_menu() {
 	fi
 
 	# A launcher is a layer-shell client, so what arrives is an
-	# overlay: focused, so the keys reach it, and on no workspace,
-	# because a dock is on none.  That is the surface kind a session
+	# overlay: focused, so the keys reach it, and on the session's
+	# own workspace, because a dock is a window.  That is the surface kind a session
 	# can hand the compositor to read a workspace that is not there,
 	# and the guest's own menu is what produces one.
 	_i=0
 	_got=0
 	while [ $_i -lt 300 ]; do
-		[ "$(nlog "session vm1: surface .* created (overlay" \
+		[ "$(nlog "session vm1: surface .* created (layer" \
 		    "$LOG")" -gt "$_surf" ] && _got=1 && break
 		sleep 0.1
 		_i=$((_i + 1))
@@ -727,6 +760,37 @@ vm_menu() {
 		    tail -4 | sed 's/^/    /'
 		fail "the launcher drew nothing the host received ($1)"
 	fi
+
+	# The launcher is a window on the workspace it was opened on, so
+	# it hides when that workspace leaves and comes back with it —
+	# the same as the terminal beside it, because it is the same
+	# code.  vm1 runs on four workspaces, and this is deliberately
+	# the pair that tests it: 2 and 3 both name vm1, so the guest is
+	# still running and still rendering either way, and the launcher
+	# still goes with workspace 2, because it belongs to a workspace
+	# and not to the guest.
+	#
+	# BUS_STATE_HIDDEN is 0x08 and the guest's own compositor logs
+	# the configure it receives, so the serial says whether the host
+	# hid it — the guest's word for what the host did to it.
+	_hid=$(nlog "configure .* states=0x[0-9a-f]*[89a-f]$" "$SERIAL")
+	_wsn=$(nlog 'workspace 3 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 3 -m logo 2>> "$LOG" || true
+	if ! wait_more 'workspace 3 shown' "$LOG" "$_wsn" 100; then
+		fail "the compositor never showed the VM's other workspace ($1)"
+	elif wait_more "configure .* states=0x[0-9a-f]*[89a-f]$" "$SERIAL" \
+	    "$_hid" 100; then
+		pass "the launcher hides with the workspace it was opened on ($1)"
+	else
+		grep -E "configure .* states=" "$SERIAL" | tail -3 |
+		    sed 's/^/    /'
+		fail "the launcher stayed up after its workspace left ($1)"
+	fi
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
+	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
 
 	# The guest's programs run with the guest's environment.  A VM
 	# takes no session_env — the key would reach the VMM on the
@@ -786,7 +850,7 @@ vm_two() {
 	# other on wtype alone made a missing package a hard failure
 	# here and an honest skip there.
 	if [ -z "$WTYPE" ] || [ "$vm_menu_missing" -eq 1 ]; then
-		skip_note "wtype or wmenu-run missing; the second VM not asserted ($1)" 4
+		skip_note "wtype or wmenu-run missing; the second VM not asserted ($1)" 8
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -841,17 +905,18 @@ vm_two() {
 	if ! wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100; then
 		fail "the compositor never showed the second VM's workspace ($1)"
 		fail "a spawn reaches one guest and not the other ($1)"
+		fail "an overlay from a guest not on screen is refused ($1)"
 		return
 	fi
 	pass "the compositor shows the second VM's workspace ($1)"
 
-	_o2=$(nlog "session vm2: surface .* created (overlay" "$LOG")
+	_o2=$(nlog "session vm2: surface .* created (layer" "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
 	_i=0
 	_got=0
 	while [ $_i -lt 300 ]; do
-		[ "$(nlog "session vm2: surface .* created (overlay" \
+		[ "$(nlog "session vm2: surface .* created (layer" \
 		    "$LOG")" -gt "$_o2" ] && _got=1 && break
 		sleep 0.1
 		_i=$((_i + 1))
@@ -865,6 +930,136 @@ vm_two() {
 		echo "    overlay from vm2: $_got; launchers on the serial: $_n1 -> $_n2"
 		grep "session vm2: surface" "$LOG" | tail -3 | sed 's/^/    /'
 		fail "the spawn missed the second guest, or both guests heard it ($1)"
+	fi
+
+	# An overlay from the guest the user is not looking at does not
+	# reach the user.  A dock is a window and goes where the
+	# session's windows go — its own workspace — so one raised while
+	# that workspace is off screen is created there, hidden, and
+	# takes no seat.  A guest need not be compromised to raise one:
+	# any layer-shell client in its rootfs does it by starting, and a
+	# launcher is one.
+	#
+	# Started on vm2's workspace with a delay, so the surface is
+	# created after the user has looked away — which is the shape of
+	# the thing, and the only way to ask a guest for a surface at a
+	# moment its workspace is not showing.
+	_ov=$(nlog "session vm2: surface .* created (layer" "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k o -m shift -m logo 2>> "$LOG" || true
+	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
+	if ! wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100; then
+		fail "the compositor never returned to the first VM's workspace ($1)"
+		return
+	fi
+	# By id, not by count.  The question is what became of the
+	# surface this raised; a count answers it only for as long as no
+	# earlier case in the run leaves one of its own behind.
+	_oid=$(wait_layer_id vm2 "$LOG" "$_ov" 250)
+	sleep 1
+	if [ -n "$_oid" ] &&
+	    grep -q "session vm2: surface $_oid created (layer .*not on screen" \
+	    "$LOG" &&
+	    ! grep -q "session vm2: surface $_oid has the seat" "$LOG"; then
+		pass "an overlay from the guest that is not on screen takes no seat ($1)"
+	else
+		echo "    the new vm2 layer surface: '${_oid:-none}'"
+		grep -E "session vm2: surface .*(created \(layer|the seat)" \
+		    "$LOG" | tail -4 | sed 's/^/    /'
+		fail "a guest not on screen took the seat ($1)"
+	fi
+
+	# The same, with the user on a workspace no session owns.  This
+	# is the case that matters most and the one the check above
+	# cannot reach: the user's own windows live on unassigned
+	# workspaces — workspace 1 is where a session starts — and a
+	# rule that asked "does the workspace on screen accept this
+	# session" answered yes for every one of them, an unassigned
+	# workspace accepting everybody by construction.  A dock goes
+	# where its session's windows go, so vm2's lands on vm2's
+	# workspace whatever is on screen, and takes no seat while that
+	# workspace is off it.
+	_ov=$(nlog "session vm2: surface .* created (layer" "$LOG")
+	_wsn=$(nlog 'workspace 6 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
+	wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100 || true
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k o -m shift -m logo 2>> "$LOG" || true
+	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 1 -m logo 2>> "$LOG" || true
+	if ! wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100; then
+		fail "the compositor never showed the host's own workspace ($1)"
+		fail "a guest takes no seat while the user is on a workspace no session owns ($1)"
+		fail "an overlay on its own workspace leaves with it ($1)"
+		return
+	fi
+	pass "the compositor shows a workspace no session owns ($1)"
+	_oid=$(wait_layer_id vm2 "$LOG" "$_ov" 250)
+	sleep 1
+	if [ -n "$_oid" ] &&
+	    grep -q "session vm2: surface $_oid created (layer .*on ws 6, not on screen" \
+	    "$LOG" &&
+	    ! grep -q "session vm2: surface $_oid has the seat" "$LOG"; then
+		pass "a guest takes no seat while the user is on a workspace no session owns ($1)"
+	else
+		echo "    the new vm2 layer surface: '${_oid:-none}'"
+		grep -E "session vm2: surface .*(created \(layer|the seat)" \
+		    "$LOG" | tail -4 | sed 's/^/    /'
+		fail "a guest put an overlay on the user's own workspace, or took the seat ($1)"
+	fi
+
+	# And an overlay does not outlive the workspace it is on.  It is
+	# in the winlist, so the workspace switch hides it with
+	# everything else on that workspace — no separate sweep, no
+	# second rule that could disagree with the first.  Before it was
+	# a window it was in no list, so nothing could take it down, and
+	# it stayed topmost over every other workspace for the life of
+	# the compositor, reading the pointer over whatever came next.
+	_wsn=$(nlog 'workspace 6 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
+	if ! wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100; then
+		fail "an overlay on its own workspace leaves with it ($1)"
+		return
+	fi
+	_ov=$(nlog "session vm2: surface .* created (layer" "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
+	_oid=$(wait_layer_id vm2 "$LOG" "$_ov" 300)
+	# Its workspace is the one on screen, so it holds the seat.
+	# That is the state this case needs before it can ask what
+	# happens when the workspace leaves.
+	_i=0
+	_had=0
+	while [ $_i -lt 100 ]; do
+		[ -n "$_oid" ] &&
+		    grep -q "session vm2: surface $_oid has the seat" "$LOG" &&
+		    _had=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 1 -m logo 2>> "$LOG" || true
+	wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100 || true
+	sleep 1
+	# The overlay went with workspace 6, and was told so.  This
+	# reads that surface losing the seat, not a count of somebody
+	# else's staying still: a guest whose workspace left and was
+	# never told keeps a focused caret blinking for keys that have
+	# stopped coming.
+	if [ "$_had" -eq 1 ] &&
+	    grep -q "session vm2: surface $_oid gave up the seat" "$LOG"; then
+		pass "an overlay on its own workspace leaves with it ($1)"
+	else
+		echo "    the vm2 layer surface: '${_oid:-none}'; took the seat=$_had"
+		grep -E "session vm2: surface .*(created \(layer|the seat)" \
+		    "$LOG" | tail -5 | sed 's/^/    /'
+		fail "an overlay stayed up over another workspace ($1)"
 	fi
 }
 

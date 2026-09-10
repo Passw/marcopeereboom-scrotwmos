@@ -352,7 +352,7 @@ test_msg_union(void)
 	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
 	    "msg union validates");
 
-	/* SURFACE_CREATE with overlay flag. */
+	/* SURFACE_CREATE with a layer surface's flags. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
 	msg.hdr.len = sizeof(msg.u.surface_create);
@@ -361,12 +361,12 @@ test_msg_union(void)
 	msg.u.surface_create.width = 1920;
 	msg.u.surface_create.height = 28;
 	msg.u.surface_create.format = BUS_FMT_ARGB8888;
-	msg.u.surface_create.flags = BUS_CREATE_OVERLAY;
+	msg.u.surface_create.flags = BUS_CREATE_LAYER_SET(2);
 
-	CHECK(msg.u.surface_create.flags == BUS_CREATE_OVERLAY,
-	    "msg union overlay flag preserved");
+	CHECK(BUS_CREATE_LAYER_OF(msg.u.surface_create.flags) == 2,
+	    "msg union layer preserved");
 	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
-	    "msg union overlay validates");
+	    "msg union layer surface validates");
 
 	/* SURFACE_CLOSE round-trip. */
 	memset(&msg, 0, sizeof(msg));
@@ -603,19 +603,42 @@ test_validate_surface_create(void)
 	CHECK(bus_msg_validate_surface_create(NULL) == -1,
 	    "validate_surface_create NULL");
 
-	/* Overlay flag accepted. */
+	/* Every layer a layer surface may name is accepted, and kept. */
 	sc.surface_id = 1;
 	sc.width = 1920;
 	sc.height = 28;
 	sc.format = BUS_FMT_ARGB8888;
-	sc.flags = BUS_CREATE_OVERLAY;
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
-	    "validate_surface_create overlay flag");
+	for (unsigned int l = 0; l < 4; l++) {
+		sc.flags = BUS_CREATE_LAYER_SET(l);
+		CHECK(bus_msg_validate_surface_create(&sc) == 0,
+		    "validate_surface_create layer accepted");
+		CHECK(BUS_CREATE_LAYER_OF(sc.flags) == l,
+		    "validate_surface_create layer round-trips");
+	}
 
 	/* No flags (regular surface). */
 	sc.flags = 0;
 	CHECK(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create no flags");
+
+	/*
+	 * Layer bits with no layer surface name a layer nothing asked
+	 * for; the compositor would index a scene tree off them.
+	 */
+	sc.flags = BUS_CREATE_LAYER_MASK;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create layer bits without the flag");
+	sc.flags = 1ULL << BUS_CREATE_LAYER_SHIFT;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create one layer bit without the flag");
+
+	/* Nothing above the layer field is defined. */
+	sc.flags = BUS_CREATE_LAYER | (1ULL << 3);
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create undefined flag bit");
+	sc.flags = 1ULL << 63;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create high flag bit");
 }
 
 static void

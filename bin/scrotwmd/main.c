@@ -368,8 +368,14 @@ send_surface_create(struct swd_surface *ss)
 		}
 	}
 
+	/*
+	 * A layer surface goes up with the layer it committed: this
+	 * runs from map, so current is settled.  The host places it by
+	 * that and nothing else.
+	 */
 	if (ss->type == SWD_SURFACE_LAYER)
-		msg.u.surface_create.flags |= BUS_CREATE_OVERLAY;
+		msg.u.surface_create.flags =
+		    BUS_CREATE_LAYER_SET(ss->layer_surface->current.layer);
 
 	wlr_log(WLR_DEBUG, "bus tx SURFACE_CREATE id=%llu %ux%u flags=0x%llx",
 	    (unsigned long long)ss->surface_id,
@@ -1368,6 +1374,21 @@ bus_handle_configure(struct bus_msg *msg)
 		return;
 
 	/*
+	 * Said before it is acted on, and before the early return the
+	 * hidden case takes: a configure that hides a surface is a
+	 * configure this compositor obeyed, and one it obeyed without
+	 * saying so was a thing the host did to a guest that the guest
+	 * left no record of.
+	 */
+	wlr_log(WLR_INFO, "surface %llu configure %d,%d %ux%u states=0x%llx",
+	    (unsigned long long)ss->surface_id,
+	    (int)msg->u.surface_configure.x,
+	    (int)msg->u.surface_configure.y,
+	    (uint32_t)msg->u.surface_configure.width,
+	    (uint32_t)msg->u.surface_configure.height,
+	    (unsigned long long)msg->u.surface_configure.states);
+
+	/*
 	 * Hidden surfaces are on an invisible workspace.  Hide
 	 * the scene node so the composited frame excludes them.
 	 */
@@ -1388,12 +1409,6 @@ bus_handle_configure(struct bus_msg *msg)
 	/* Re-show in case it was previously hidden. */
 	if (ss->scene_tree != NULL)
 		wlr_scene_node_set_enabled(&ss->scene_tree->node, true);
-
-	wlr_log(WLR_INFO, "surface %llu configure %d,%d %ux%u states=0x%llx",
-	    (unsigned long long)ss->surface_id,
-	    (int)msg->u.surface_configure.x,
-	    (int)msg->u.surface_configure.y, w, h,
-	    (unsigned long long)msg->u.surface_configure.states);
 
 	/*
 	 * Grow the headless output to fit the surface at its tiled

@@ -24,7 +24,7 @@ SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 
-PLAN=40
+PLAN=43
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -553,24 +553,208 @@ else
 	fi
 fi
 
+# ── Test 9c: an overlay lands on its session's workspace, not on the
+#            one you are looking at ─────────────────────────────────
+#
+# A dock is a window, so it goes where the session's windows go: the
+# workspace the config bound the session to.  If you are looking at a
+# different one, it is created there, hidden, and does not take the
+# seat — because a window on a workspace no region shows is not on
+# screen, and the seat belongs to what is.  That is the whole of the
+# rule that used to be a separate predicate, a separate sweep and a
+# separate refusal.
+#
+# Its own compositor, because this needs a session the config binds to
+# a workspace and a focus that is somewhere else, and the suite's main
+# instance binds none.
+echo ""
+echo "--- test 9c: an overlay lands on its session's workspace ---"
+
+CWORK2=$(mktemp -d /tmp/swmbound.XXXXXX)
+cat > "$CWORK2/swm.conf" <<EOF
+bar_enabled		= 0
+session_isolation[bound]	= none
+session_daemon[bound]	= $SCROTWMD
+workspace_session[2]	= bound
+EOF
+WLR_BACKENDS=headless \
+WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+XDG_RUNTIME_DIR="$CWORK2" \
+"$SWM_WL" -f "$CWORK2/swm.conf" > "$CWORK2/wm.log" 2>&1 &
+BWM=$!
+
+_i=0
+BSOCK=""
+while [ $_i -lt 100 ]; do
+	BSOCK=$(sed -n 's/.*wayland socket: //p' "$CWORK2/wm.log" | head -1)
+	[ -n "$BSOCK" ] && [ -S "$CWORK2/$BSOCK" ] && break
+	BSOCK=""
+	sleep 0.1
+	_i=$((_i + 1))
+done
+
+BOVL=""
+if [ -z "$BSOCK" ]; then
+	tail -5 "$CWORK2/wm.log" | sed 's/^/    /'
+	fail "the bound-session compositor did not start"
+	fail "the overlay does not take the seat from the workspace on screen"
+else
+	# Focus is workspace 1, which names nobody; the session is bound
+	# to workspace 2, which is not on screen.
+	env -u DISPLAY WAYLAND_DISPLAY="$BSOCK" XDG_RUNTIME_DIR="$CWORK2" \
+	    "$TEST_CLIENT" -l 3 -d 8000 > "$CWORK2/overlay.log" 2>&1 &
+	BOVL=$!
+	_i=0
+	_made=0
+	while [ $_i -lt 100 ]; do
+		grep -q 'created (layer' "$CWORK2/wm.log" 2> /dev/null &&
+		    _made=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if [ "$_made" -eq 1 ] &&
+	    grep -q 'created (layer .*) on ws 2, not on screen' \
+	    "$CWORK2/wm.log"; then
+		pass "an overlay lands on its session's workspace, hidden when that workspace is not on screen"
+	else
+		grep -E 'overlay|surface' "$CWORK2/wm.log" | tail -4 |
+		    sed 's/^/    /'
+		fail "the overlay landed on the workspace on screen, or was not created"
+	fi
+	# And it did not take the keyboard.  The compositor says so when
+	# a session gains the seat, so this reads the moment itself
+	# rather than a proxy for it: the workspace is not on screen, so
+	# no surface on it may be focused, so no session was told it has
+	# the seat.
+	sleep 1
+	if [ "$_made" -eq 1 ] &&
+	    ! grep -q 'has the seat' "$CWORK2/wm.log"; then
+		pass "the overlay does not take the seat from the workspace on screen"
+	else
+		grep -E 'workspace|overlay' "$CWORK2/wm.log" | tail -4 |
+		    sed 's/^/    /'
+		fail "an off-screen session's overlay moved the seat"
+	fi
+fi
+[ -n "$BOVL" ] && { kill "$BOVL" 2> /dev/null || true; wait "$BOVL" 2> /dev/null || true; }
+kill "$BWM" 2> /dev/null || true
+wait "$BWM" 2> /dev/null || true
+rm -rf "$CWORK2"
+
+# ── Test 9e: a session's menu renders where a menu has to ───────────
+#
+# A layer surface says which zwlr_layer_shell_v1 layer it wants, and
+# the compositor parents a session's into the scene tree that layer
+# names — the same tree a native layer surface of that layer gets.
+# OVERLAY is above the bar.  A menu drawn under the bar is a menu you
+# cannot read, and no log line says so: only the pixels do.  So the
+# bar is on here, and the strip this reads is inside both.
+echo ""
+echo "--- test 9e: a session's OVERLAY layer renders above the bar ---"
+
+if [ -z "$GRIM" ]; then
+	skip_note "no pixel capture available" 1
+else
+	OWORK=$(mktemp -d /tmp/swmovl.XXXXXX)
+	cat > "$OWORK/swm.conf" <<EOF
+bar_enabled		= 1
+bar_font		= Terminus (TTF):pixelsize=22:antialias=false
+session_isolation[ovl]	= none
+session_daemon[ovl]	= $SCROTWMD
+workspace_session[1]	= ovl
+EOF
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$OWORK" \
+	"$SWM_WL" -f "$OWORK/swm.conf" > "$OWORK/wm.log" 2>&1 &
+	OWM=$!
+
+	_i=0
+	OSOCK=""
+	OHOST=""
+	while [ $_i -lt 100 ]; do
+		OSOCK=$(sed -n 's/.*wayland socket: //p' "$OWORK/wm.log" |
+		    head -1)
+		OHOST=$(sed -n \
+		    's/.*Running on Wayland display \(.*\)$/\1/p' \
+		    "$OWORK/wm.log" | head -1)
+		[ -n "$OSOCK" ] && [ -n "$OHOST" ] &&
+		    [ -S "$OWORK/$OSOCK" ] && break
+		OSOCK=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
+	OOVL=""
+	if [ -z "$OSOCK" ] || [ -z "$OHOST" ]; then
+		tail -5 "$OWORK/wm.log" | sed 's/^/    /'
+		fail "the overlay-over-bar compositor did not start"
+	else
+		# Magenta: nothing the bar draws is close to it.
+		env -u DISPLAY WAYLAND_DISPLAY="$OSOCK" \
+		    XDG_RUNTIME_DIR="$OWORK" \
+		    "$TEST_CLIENT" -l 3 -c ff00ff -d 8000 \
+		    > "$OWORK/overlay.log" 2>&1 &
+		OOVL=$!
+		_i=0
+		_made=0
+		while [ $_i -lt 100 ]; do
+			grep -q 'created (layer .*) on ws 1' \
+			    "$OWORK/wm.log" 2> /dev/null && _made=1 && break
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		sleep 1
+
+		env -u DISPLAY WAYLAND_DISPLAY="$OHOST" \
+		    XDG_RUNTIME_DIR="$OWORK" \
+		    "$GRIM" -t ppm "$OWORK/shot.ppm" \
+		    2>> "$OWORK/wm.log" || true
+		env -u DISPLAY WAYLAND_DISPLAY="$OHOST" \
+		    XDG_RUNTIME_DIR="$OWORK" \
+		    "$GRIM" -t png "$SHOTS/e2e_9e_overlay_over_bar.png" \
+		    2>> "$OWORK/wm.log" || true
+
+		# Rows 4..20: inside the bar and inside the 28px
+		# overlay both.  The overlay owns them or it is under
+		# the bar.
+		if [ "$_made" -eq 1 ] && [ -s "$OWORK/shot.ppm" ] &&
+		    "$PPM_REGION" -c ff00ff "$OWORK/shot.ppm" \
+		    4 4 1900 20 90 100 > "$OWORK/ovl.txt" 2>&1; then
+			pass "a session's OVERLAY layer surface covers the bar"
+		else
+			cat "$OWORK/ovl.txt" 2> /dev/null | sed 's/^/    /'
+			grep -E 'created \(layer|session' "$OWORK/wm.log" |
+			    tail -4 | sed 's/^/    /'
+			fail "the session's overlay did not render above the bar"
+		fi
+	fi
+	[ -n "$OOVL" ] && { kill "$OOVL" 2> /dev/null || true
+	    wait "$OOVL" 2> /dev/null || true; }
+	kill "$OWM" 2> /dev/null || true
+	wait "$OWM" 2> /dev/null || true
+	rm -rf "$OWORK"
+fi
+
 # ── Test 10: surface cleanup on client exit ──────────────────────────
 
 echo ""
-echo "--- test 9b: an overlay is focused but is on no workspace ---"
+echo "--- test 9b: the window actions leave a dock alone ---"
 
-# A session's overlay is a dock: it takes the keyboard focus so that
-# keystrokes route to it over the bus, and it belongs to no workspace,
-# because a dock is on none.  Every action that moves a window then
-# reads a workspace that is not there.  The guest or container chooses
-# when to open one, so this is a client deciding when the compositor
-# dies — and with it every other session on the machine.
+# A session's overlay is a dock, and a dock is a window: on a
+# workspace, in the winlist, in the focus list, like every other one.
+# It takes the keyboard so keystrokes route to it over the bus, and the
+# actions that move a window must leave it where it is — libswm's
+# layouts skip a dock, and the actions ask libswm.  The guest chooses
+# when to open one, so this is a client deciding what the compositor
+# does next, and it must not be able to decide that it dies.
 env -u DISPLAY WAYLAND_DISPLAY="$SWD_SOCKET" XDG_RUNTIME_DIR="$WORKDIR" \
-    "$TEST_CLIENT" -l -d 8000 > "$WORKDIR/overlay.log" 2>&1 &
+    "$TEST_CLIENT" -l 3 -d 8000 > "$WORKDIR/overlay.log" 2>&1 &
 OVL=$!
 _i=0
 _made=0
 while [ $_i -lt 50 ]; do
-	grep -q 'surface .* created (overlay' "$WORKDIR/wm.log" 2> /dev/null &&
+	grep -q 'surface .* created (layer' "$WORKDIR/wm.log" 2> /dev/null &&
 	    _made=1 && break
 	sleep 0.2
 	_i=$((_i + 1))

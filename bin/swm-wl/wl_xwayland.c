@@ -562,16 +562,14 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	/* Focus the next window if this was focused. */
 	if (s->focus == &ww->w) {
 		next = get_focus_other(&ww->w);
-		if (next != NULL)
-			focus_view(WL_WIN(next));
-		else {
-			s->focus = NULL;
+		/*
+		 * The window is about to be freed, so the seat must
+		 * leave it whether or not the next one can take it.
+		 */
+		if (next == NULL || !focus_view(WL_WIN(next))) {
 			ww->w.ws->focus = NULL;
 			ww->w.ws->focus_raise = NULL;
-			deactivate_constraint();
-			deactivate_kb_shortcuts_inhibitor();
-			relay_handle_focus_change(NULL);
-			wlr_seat_keyboard_notify_clear_focus(seat);
+			unfocus_current();
 		}
 	}
 
@@ -614,16 +612,15 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 			struct swm_win	*next;
 
 			next = get_focus_other(&ww->w);
-			if (next != NULL)
-				focus_view(WL_WIN(next));
-			else {
-				s->focus = NULL;
+			/*
+			 * The window is about to be freed, so the seat
+			 * must leave it whether or not the next one can
+			 * take it.
+			 */
+			if (next == NULL || !focus_view(WL_WIN(next))) {
 				ww->w.ws->focus = NULL;
 				ww->w.ws->focus_raise = NULL;
-				deactivate_constraint();
-				deactivate_kb_shortcuts_inhibitor();
-				relay_handle_focus_change(NULL);
-				wlr_seat_keyboard_notify_clear_focus(seat);
+				unfocus_current();
 			}
 		}
 		if (HIDDEN(&ww->w))
@@ -848,15 +845,8 @@ xw_request_minimize_handler(struct wl_listener *listener, void *data)
 
 		if (s->focus == &ww->w) {
 			next = get_focus_other(&ww->w);
-			if (next != NULL)
-				focus_view(WL_WIN(next));
-			else {
-				s->focus = NULL;
-				deactivate_constraint();
-				deactivate_kb_shortcuts_inhibitor();
-				relay_handle_focus_change(NULL);
-				wlr_seat_keyboard_notify_clear_focus(seat);
-			}
+			if (next == NULL || !focus_view(WL_WIN(next)))
+				unfocus_current();
 		}
 	} else if (!ev->minimize && HIDDEN(&ww->w)) {
 		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
@@ -945,15 +935,8 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 
 		if (s->focus == &ww->w) {
 			next = get_focus_other(&ww->w);
-			if (next != NULL)
-				focus_view(WL_WIN(next));
-			else {
-				s->focus = NULL;
-				deactivate_constraint();
-				deactivate_kb_shortcuts_inhibitor();
-				relay_handle_focus_change(NULL);
-				wlr_seat_keyboard_notify_clear_focus(seat);
-			}
+			if (next == NULL || !focus_view(WL_WIN(next)))
+				unfocus_current();
 		}
 
 		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);

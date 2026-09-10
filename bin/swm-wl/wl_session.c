@@ -55,6 +55,13 @@
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		5000	/* SIGTERM → SIGKILL grace */
 #define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
+/*
+ * How many messages one session may have served in a single wakeup
+ * before the loop hands the thread back.  Large enough that a frame
+ * and its damage never wait for the next turn, small enough that a
+ * session sending without pause cannot hold the compositor.
+ */
+#define BUS_SESSION_BURST		64
 
 /* --- bus pixel buffer ---------------------------------------------------- */
 
@@ -125,7 +132,9 @@ bus_pbuf_create(void *data, uint32_t width, uint32_t height, uint32_t format,
 
 /* --- bus session state --------------------------------------------------- */
 
-static struct swm_workspace *ws_owned_by(struct swm_screen *,
+static bool		 ws_runs_session(struct swm_workspace *,
+			    struct bus_session *);
+static struct swm_workspace *ws_running_session(struct swm_screen *,
 		    struct bus_session *);
 static bool	ws_accepts_session(struct swm_workspace *,
 		    struct bus_session *);
@@ -443,11 +452,10 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 
-	/* Reject overlays while session is locked — no surface may
-	 * render above the lock screen. */
-	if ((msg->u.surface_create.flags & BUS_CREATE_OVERLAY) &&
+	/* No layer surface may render above the lock screen. */
+	if ((msg->u.surface_create.flags & BUS_CREATE_LAYER) &&
 	    session_locked()) {
-		warnx("session %s: rejecting overlay during lock",
+		warnx("session %s: rejecting layer surface during lock",
 		    bs->name);
 		return;
 	}
@@ -485,7 +493,17 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		uint64_t		 hint;
 		int			 wi;
 
-		hint = msg->u.surface_create.ws_hint;
+		/*
+		 * The hint is a spawn's: scrotwmd sets it from the
+		 * activation token that traveled with a SPAWN, and only
+		 * before the surface maps.  A layer surface has no
+		 * spawn behind it — a client inside the guest opens one
+		 * when it likes — so a hint on one is the guest naming
+		 * a workspace rather than reporting where it was sent.
+		 * It goes where the session's windows go.
+		 */
+		hint = (msg->u.surface_create.flags & BUS_CREATE_LAYER) ?
+		    0 : msg->u.surface_create.ws_hint;
 		if (hint > 0 && hint <= (uint64_t)workspace_limit) {
 			cand = get_workspace(s, (int)hint - 1);
 			if (ws_accepts_session(cand, bs))
@@ -496,7 +514,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 				    (int)hint);
 		}
 		if (ws == NULL)
-			ws = ws_owned_by(s, bs);
+			ws = ws_running_session(s, bs);
 		if (ws == NULL) {
 			pr = s->r_focus;
 			if (pr != NULL && ws_accepts_session(pr->ws, bs))
@@ -513,6 +531,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		    bs->name);
 		return;
 	}
+
 
 	/* Validate dimensions before truncating to uint32_t/int. */
 	w64 = msg->u.surface_create.width;
@@ -558,40 +577,58 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	}
 
 	/*
-	 * Overlay surfaces (wmenu, screen lockers) render above the bar
-	 * in the overlay layer.  Not tiled, no border.
-	 * Regular surfaces go through normal tiling.
+	 * A layer surface is a dock, and a dock is a window: on a
+	 * workspace, in the winlist, in the focus list, like every other
+	 * one.  The layouts skip it because it does not tile,
+	 * load_float_geom follows it to a new region, and it is
+	 * unbordered because libswm makes a dock unbordered.  None of
+	 * that is written here, and none of it is written twice.
 	 *
-	 * Overlays are NOT in any workspace — ws stays NULL.
-	 * Normal surfaces get the current workspace.
+	 * Which dock it is comes from the layer its client asked for,
+	 * and that one value settles both halves together: the scene
+	 * tree it is parented into, the very tree a native layer surface
+	 * of that layer gets (wl_layer.c), and the stacking state
+	 * win_layer() reads back off the window.  They agree because
+	 * they are one decision — BACKGROUND is a desktop below
+	 * everything, BOTTOM sits under the tiled windows, and TOP and
+	 * OVERLAY are above the bar where a menu has to be.
 	 */
-	if (ww->bus_flags & BUS_CREATE_OVERLAY) {
-		/* Reject overlays while session is locked. */
-		if (session_locked()) {
-			warnx("session %s: overlay rejected — session locked",
-			    bs->name);
-			free(ww->w.class_name);
-			free(ww->w.instance_name);
-			free(ww->w.win_name);
-			free(ww);
-			return;
+	ww->w.ws = ws;
+	ww->w.accepts_focus = true;
+	ww->w.can_delete = true;
+	if (ww->bus_flags & BUS_CREATE_LAYER) {
+		unsigned int	layer = BUS_CREATE_LAYER_OF(ww->bus_flags);
+
+		switch (layer) {
+		case ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND:
+			ww->w.type = SWM_WT_DESKTOP;
+			break;
+		case ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM:
+			ww->w.type = SWM_WT_DOCK;
+			ww->w.ewmh_flags |= SWM_F_BELOW;
+			break;
+		default:
+			ww->w.type = SWM_WT_DOCK;
+			break;
 		}
+		/*
+		 * The region's width, the client's height, at the
+		 * region's origin — recorded as the float geometry so
+		 * the common reflow carries it to whatever region shows
+		 * the workspace next.
+		 */
+		if (ws->r != NULL) {
+			ww->w.g.x = ws->r->g.x;
+			ww->w.g.y = ws->r->g.y;
+			ww->w.g.w = ws->r->g.w;
+		}
+		ww->w.g_float = ww->w.g;
+		ww->w.g_floatref = (ws->r != NULL) ? ws->r->g : ww->w.g;
+		ww->w.g_floatref_root = false;
 
-		ww->w.type = SWM_WT_DOCK;
-		ww->w.accepts_focus = true;
-		ww->w.can_delete = false;
-
-		/* Use host screen width, keep client's height. */
-		if (s->r_focus != NULL)
-			ww->w.g.w = s->r_focus->g.w;
-
-		ww->scene_tree = wlr_scene_tree_create(
-		    layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY]);
+		ww->scene_tree = wlr_scene_tree_create(layer_trees[layer]);
 	} else {
-		ww->w.ws = ws;
 		ww->w.type = SWM_WT_NORMAL;
-		ww->w.accepts_focus = true;
-		ww->w.can_delete = true;
 		ww->w.g_float = ww->w.g;
 		ww->w.g_floatref_root = true;
 
@@ -618,88 +655,60 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 
-	if (ww->bus_flags & BUS_CREATE_OVERLAY) {
-		/* Only in managed list — not tiled, no border. */
-		TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
-		s->managed_count++;
-		bs->surface_count++;
+	win_apply_quirks(&ww->w);
+	ww->w.main = &ww->w;
 
-		warnx("session %s: surface %llu created (overlay %ux%u)",
-		    bs->name,
-		    (unsigned long long)ww->bus_surface_id,
-		    ww->bus_fb_w, ww->bus_fb_h);
+	/*
+	 * Transient parent: link to the parent bus window so the engine
+	 * floats the dialog (win_transient) at its natural size, exactly
+	 * like native toplevels.  Never for a layer surface: its layer
+	 * decided its tree, and win_layer() gives a transient its main's
+	 * layer, so a parent named here would move a dock out from under
+	 * both and leave it wherever the main went.  The guest's daemon
+	 * sends none; a peer that is not it does not get to.
+	 */
+	if (msg->u.surface_create.parent_id != 0 &&
+	    !(ww->bus_flags & BUS_CREATE_LAYER)) {
+		struct wl_win	*pw;
 
-		do_stack();
-		send_surface_configure(bs, ww);
-
-		/*
-		 * Set as focused so keystrokes route through the bus.
-		 * Can't use focus_view — overlay isn't in focus list.
-		 * Send LEAVE to the previous bus surface so it can
-		 * release modifiers and reset its keyboard state.
-		 * For non-bus surfaces, clear local keyboard focus so
-		 * the Wayland client receives wl_keyboard.leave.
-		 */
-		if (!session_locked()) {
-			struct wl_win	*prev;
-
-			prev = WL_WIN(s->focus);
-			if (prev != NULL && wl_win_is_bus(prev))
-				bus_session_send_leave(prev->bus_session,
-				    prev->bus_surface_id);
-			s->focus = &ww->w;
-			bus_session_send_enter(bs, ww->bus_surface_id);
-			wlr_seat_keyboard_notify_clear_focus(seat);
+		pw = bus_surface_find(bs, msg->u.surface_create.parent_id);
+		if (pw != NULL) {
+			ww->w.parent = &pw->w;
+			ww->w.main = pw->w.main != NULL ? pw->w.main : &pw->w;
 		}
-	} else {
-		win_apply_quirks(&ww->w);
-		ww->w.main = &ww->w;
-
-		/*
-		 * Transient parent: link to the parent bus window so
-		 * the engine floats the dialog (win_transient) at its
-		 * natural size, exactly like native toplevels.
-		 */
-		if (msg->u.surface_create.parent_id != 0) {
-			struct wl_win	*pw;
-
-			pw = bus_surface_find(bs,
-			    msg->u.surface_create.parent_id);
-			if (pw != NULL) {
-				ww->w.parent = &pw->w;
-				ww->w.main = pw->w.main != NULL ?
-				    pw->w.main : &pw->w;
-			}
-		}
-
-		bus_surface_insert(s, ws, ww);
-		bs->surface_count++;
-		border_create(ww);
-		/*
-		 * A workspace on no region is not on screen.  do_stack()
-		 * lays out only the workspaces regions show, so a surface
-		 * left enabled here would be drawn over whatever workspace
-		 * is current until its own has been shown and left.  Hide
-		 * it, as a window moved to an unseen workspace is hidden.
-		 */
-		if (ws->r == NULL)
-			wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
-
-		warnx("session %s: surface %llu created (%ux%u) on ws %d",
-		    bs->name,
-		    (unsigned long long)ww->bus_surface_id,
-		    ww->bus_fb_w, ww->bus_fb_h, ws->idx + 1);
-
-		do_stack();
-		send_surface_configure(bs, ww);
-
-		if (!session_locked() && win_focus_on_map(&ww->w))
-			focus_view(ww);
-
-		/* SWM_Q_ICONIFY: minimize on map. */
-		if (ww->w.quirks & SWM_Q_ICONIFY)
-			request_win_state(ww, WIN_REQ_MINIMIZE, true);
 	}
+
+	bus_surface_insert(s, ws, ww);
+	bs->surface_count++;
+	/* libswm draws no border on a dock; asking for one is harmless. */
+	border_create(ww);
+	/*
+	 * A workspace on no region is not on screen.  do_stack() lays out
+	 * only the workspaces regions show, so a surface left enabled
+	 * here would be drawn over whatever workspace is current until
+	 * its own has been shown and left.  Hide it, as a window moved to
+	 * an unseen workspace is hidden.  A layer surface is hidden by
+	 * the same line for the same reason: its session is not on
+	 * screen.
+	 */
+	if (ws->r == NULL)
+		wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
+
+	warnx("session %s: surface %llu created (%s%ux%u) on ws %d%s",
+	    bs->name, (unsigned long long)ww->bus_surface_id,
+	    (ww->bus_flags & BUS_CREATE_LAYER) ? "layer " : "",
+	    ww->bus_fb_w, ww->bus_fb_h, ws->idx + 1,
+	    ws->r == NULL ? ", not on screen" : "");
+
+	do_stack();
+	send_surface_configure(bs, ww);
+
+	if (!session_locked() && win_focus_on_map(&ww->w))
+		focus_view(ww);
+
+	/* SWM_Q_ICONIFY: minimize on map. */
+	if (ww->w.quirks & SWM_Q_ICONIFY)
+		request_win_state(ww, WIN_REQ_MINIMIZE, true);
 }
 
 static void
@@ -1005,14 +1014,35 @@ handle_surface_resize(struct bus_session *bs, struct bus_msg *msg)
 static void
 handle_surface_destroy(struct bus_session *bs, struct bus_msg *msg)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*next;
-	struct wl_win		*ww;
-	int			 i;
+	struct wl_win	*ww;
 
 	ww = bus_surface_find(bs, msg->u.surface_destroy.surface_id);
 	if (ww == NULL)
 		return;
+	bus_surface_teardown(ww);
+}
+
+/*
+ * Take one bus surface down.  Reached from the wire through
+ * handle_surface_destroy, and directly by anything on this side that
+ * already holds the window — the kill binding, a session going away.
+ * Splitting the lookup from the work is what lets those callers avoid
+ * fabricating a message to reach code they own: a wire handler's job
+ * is to decide whether an untrusted message names something real, and
+ * routing internal control flow back through it is how that stops
+ * being true.
+ */
+void
+bus_surface_teardown(struct wl_win *ww)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct bus_session	*bs;
+	struct swm_win		*next;
+	int			 i;
+
+	if (ww == NULL || ww->bus_session == NULL)
+		return;
+	bs = ww->bus_session;
 
 	warnx("session %s: surface %llu destroyed",
 	    bs->name,
@@ -1045,45 +1075,26 @@ handle_surface_destroy(struct bus_session *bs, struct bus_msg *msg)
 
 	/* Focus next window if this was focused. */
 	if (s->focus == &ww->w) {
-		if (ww->bus_flags & BUS_CREATE_OVERLAY) {
-			/*
-			 * Overlay bypassed focus_view when taking focus;
-			 * the focus list still has the pre-overlay order.
-			 * Restore focus to the first mapped window in fl.
-			 */
-			next = NULL;
-			TAILQ_FOREACH(next, &s->fl, focus_entry)
-				if (next->mapped)
-					break;
-		} else {
-			next = get_focus_other(&ww->w);
-		}
-		if (next != NULL) {
-			focus_view(WL_WIN(next));
-		} else {
-			s->focus = NULL;
+		next = get_focus_other(&ww->w);
+		/*
+		 * The window is about to be freed, so the seat must
+		 * leave it whether or not the next one can take it.
+		 */
+		if (next == NULL || !focus_view(WL_WIN(next))) {
 			if (ww->w.ws != NULL) {
 				ww->w.ws->focus = NULL;
 				ww->w.ws->focus_raise = NULL;
 			}
-			deactivate_constraint();
-			deactivate_kb_shortcuts_inhibitor();
-			wlr_seat_keyboard_notify_clear_focus(seat);
+			unfocus_current();
 		}
 	}
 
-	if (ww->bus_flags & BUS_CREATE_OVERLAY) {
-		/* Overlay surfaces are only in managed list. */
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
-	} else {
-		if (ww->w.ws != NULL)
-			TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
-	}
+	if (ww->w.ws != NULL)
+		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
+	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
+	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
+	s->managed_count--;
 	bs->surface_count--;
 
 	free(ww->w.win_name);
@@ -1151,7 +1162,6 @@ bus_session_destroy_surfaces(struct bus_session *bs)
 {
 	struct swm_win	*w;
 	struct wl_win	*ww;
-	struct bus_msg	 fake;
 
 	for (;;) {
 		ww = NULL;
@@ -1164,10 +1174,7 @@ bus_session_destroy_surfaces(struct bus_session *bs)
 		if (ww == NULL)
 			break;
 
-		memset(&fake, 0, sizeof(fake));
-		fake.hdr.type = BUS_MSG_SURFACE_DESTROY;
-		fake.u.surface_destroy.surface_id = ww->bus_surface_id;
-		handle_surface_destroy(bs, &fake);
+		bus_surface_teardown(ww);
 	}
 }
 
@@ -1202,14 +1209,6 @@ bus_session_gone(struct bus_session *bs, const char *why)
 	}
 	return (0);
 }
-
-/*
- * How many messages one session may have served in a single wakeup
- * before the loop hands the thread back.  Large enough that a frame
- * and its damage never wait for the next turn, small enough that a
- * session sending without pause cannot hold the compositor.
- */
-#define BUS_SESSION_BURST	64
 
 /*
  * Called by wl_event_loop when the bus fd is readable.
@@ -1399,8 +1398,14 @@ bus_session_send_enter(struct bus_session *bs, uint64_t surface_id)
 	msg.hdr.len = sizeof(msg.u.enter_leave);
 	msg.u.enter_leave.surface_id = surface_id;
 
-	wlr_log(WLR_DEBUG, "bus tx ENTER session=%s surface=%llu",
-	    bs->name, (unsigned long long)surface_id);
+	/*
+	 * Said, not logged at DEBUG: this is the moment a session gains
+	 * the seat, which is the one thing a session must not be able to
+	 * take unasked.  A rule about it that nothing outside can observe
+	 * is a rule nothing can hold.
+	 */
+	warnx("session %s: surface %llu has the seat", bs->name,
+	    (unsigned long long)surface_id);
 
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
@@ -1419,8 +1424,13 @@ bus_session_send_leave(struct bus_session *bs, uint64_t surface_id)
 	msg.hdr.len = sizeof(msg.u.enter_leave);
 	msg.u.enter_leave.surface_id = surface_id;
 
-	wlr_log(WLR_DEBUG, "bus tx LEAVE session=%s surface=%llu",
-	    bs->name, (unsigned long long)surface_id);
+	/*
+	 * Said for the same reason the enter is: the two are one fact,
+	 * and a seat that can be seen arriving and not leaving is a seat
+	 * nothing outside can hold anyone to.
+	 */
+	warnx("session %s: surface %llu gave up the seat", bs->name,
+	    (unsigned long long)surface_id);
 
 	rv = bus_conn_send(&bs->conn, &msg);
 	if (rv != 0)
@@ -1516,21 +1526,29 @@ ws_accepts_session(struct swm_workspace *ws, struct bus_session *bs)
 	return (bus_session_for_name(ws->session->name) == bs);
 }
 
-/* The workspace the config bound to this session. */
+/*
+ * Does this workspace run this session?  The config names a session
+ * on a workspace — workspace_session[N] = name — so the workspace is
+ * what holds the pointer, and more than one may hold the same one.
+ * A session is not "on" a workspace and does not have one.
+ */
 static bool
-ws_owned_by_session(struct swm_workspace *ws, struct bus_session *bs)
+ws_runs_session(struct swm_workspace *ws, struct bus_session *bs)
 {
 	return (ws != NULL && ws->session != NULL &&
 	    bus_session_for_name(ws->session->name) == bs);
 }
 
 /*
- * The session's own workspace, when the config gave it one: the
- * focused one if it is the session's, else the first that is.  NULL
- * for a session bound to none.
+ * A workspace that runs this session, for a surface to land on: the
+ * focused one if it runs the session, else the first that does.  NULL
+ * when no workspace names it.  One of possibly several — which is
+ * what a surface needs, and not what anything asking where a session
+ * lives should be built on, because that question has no single
+ * answer.
  */
 static struct swm_workspace *
-ws_owned_by(struct swm_screen *s, struct bus_session *bs)
+ws_running_session(struct swm_screen *s, struct bus_session *bs)
 {
 	extern int		 workspace_limit;
 	struct swm_region	*pr;
@@ -1538,11 +1556,11 @@ ws_owned_by(struct swm_screen *s, struct bus_session *bs)
 	int			 wi;
 
 	pr = s->r_focus;
-	if (pr != NULL && ws_owned_by_session(pr->ws, bs))
+	if (pr != NULL && ws_runs_session(pr->ws, bs))
 		return (pr->ws);
 	for (wi = 0; wi < workspace_limit; wi++) {
 		cand = get_workspace(s, wi);
-		if (ws_owned_by_session(cand, bs))
+		if (ws_runs_session(cand, bs))
 			return (cand);
 	}
 	return (NULL);

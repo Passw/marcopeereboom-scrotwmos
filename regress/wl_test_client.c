@@ -80,6 +80,8 @@ static bool			 configured;
 static bool			 closed;
 static bool			 has_focus;
 static bool			 layer_mode;
+/* Which zwlr_layer_shell_v1 layer -l asks for. */
+static uint32_t			 layer_want = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
 static bool			 activation_mode;
 static bool			 activation_token_received;
 static bool			 fullscreen_mode;
@@ -571,7 +573,7 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "aCFlc:t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "aCFl:c:t:d:")) != -1) {
 		switch (ch) {
 		case 'a':
 			activation_mode = true;
@@ -584,6 +586,12 @@ main(int argc, char **argv)
 			break;
 		case 'l':
 			layer_mode = true;
+			layer_want = (uint32_t)strtoul(optarg, NULL, 10);
+			if (layer_want > ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY) {
+				fprintf(stderr, "layer %s is not one of "
+				    "0..3\n", optarg);
+				return (1);
+			}
 			break;
 		case 'c':
 			fill_color = 0xff000000 |
@@ -597,7 +605,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-a] [-C] [-F] [-l]"
+			    "usage: wl_test_client [-a] [-C] [-F] [-l layer]"
 			    " [-c RRGGBB] [-t title] [-d ms]\n");
 			return (1);
 		}
@@ -641,7 +649,7 @@ main(int argc, char **argv)
 	if (layer_mode) {
 		layer_surface = zwlr_layer_shell_v1_get_layer_surface(
 		    layer_shell, surface, NULL,
-		    ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "wl_test_layer");
+		    layer_want, "wl_test_layer");
 		zwlr_layer_surface_v1_set_size(layer_surface, 0, 28);
 		zwlr_layer_surface_v1_set_anchor(layer_surface,
 		    ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |

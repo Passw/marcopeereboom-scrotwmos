@@ -36,6 +36,8 @@
 
 #include "wl.h"
 
+#include "lib/libbus/bus_msg.h"
+
 #include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +46,21 @@
 /* --- Layer scene trees (one per layer, created by main.c) ---------------- */
 
 struct wlr_scene_tree	*layer_trees[4];
+
+/*
+ * A session's surfaces arrive over the bus, which carries the layer as
+ * a number and cannot include this header.  The two enumerations are
+ * the same one, so index layer_trees[] with either.
+ */
+_Static_assert(BUS_CREATE_LAYER_OF(
+    BUS_CREATE_LAYER_SET(ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND)) == 0 &&
+    BUS_CREATE_LAYER_OF(
+    BUS_CREATE_LAYER_SET(ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM)) == 1 &&
+    BUS_CREATE_LAYER_OF(
+    BUS_CREATE_LAYER_SET(ZWLR_LAYER_SHELL_V1_LAYER_TOP)) == 2 &&
+    BUS_CREATE_LAYER_OF(
+    BUS_CREATE_LAYER_SET(ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY)) == 3,
+    "the bus layer numbers are the layer-shell protocol's own");
 
 /* --- Layer shell global -------------------------------------------------- */
 

@@ -1933,11 +1933,11 @@ test_configure_zero_dimensions(void)
 }
 
 /*
- * Overlay surface — layer surface with BUS_CREATE_OVERLAY flag.
+ * Overlay surface — a layer surface on the OVERLAY layer.
  *
- * Launch wl_test_client in layer mode (-l), verify SURFACE_CREATE
- * arrives with BUS_CREATE_OVERLAY set, verify no SURFACE_CONFIGURE
- * is sent back (layer surfaces are self-sizing), verify pixel data.
+ * Launch wl_test_client in layer mode, verify SURFACE_CREATE arrives
+ * naming that layer, verify no SURFACE_CONFIGURE is sent back (layer
+ * surfaces are self-sizing), verify pixel data.
  */
 static void
 test_overlay_surface(void)
@@ -1992,13 +1992,13 @@ test_overlay_surface(void)
 		setenv("WAYLAND_DISPLAY", "wayland-0", 1);
 		unsetenv("LD_PRELOAD");
 		execl(client_path, client_path,
-		    "-l", "-d", "30000", (char *)NULL);
+		    "-l", "3", "-d", "30000", (char *)NULL);
 		_exit(127);
 	}
 	(void)close(pipefd[1]);
 
 	/*
-	 * Receive SURFACE_CREATE — must have BUS_CREATE_OVERLAY flag.
+	 * Receive SURFACE_CREATE — must name the OVERLAY layer.
 	 * Also wait for FRAME_DAMAGE to confirm the frame was composited.
 	 */
 	got_create = 0;
@@ -2018,8 +2018,11 @@ test_overlay_surface(void)
 			    (unsigned long long)msg.u.surface_create.width,
 			    (unsigned long long)msg.u.surface_create.height,
 			    (unsigned long long)msg.u.surface_create.flags);
-			ASSERT(msg.u.surface_create.flags & BUS_CREATE_OVERLAY,
-			    "BUS_CREATE_OVERLAY flag set");
+			ASSERT(msg.u.surface_create.flags & BUS_CREATE_LAYER,
+			    "BUS_CREATE_LAYER flag set");
+			ASSERT(BUS_CREATE_LAYER_OF(
+			    msg.u.surface_create.flags) == 3,
+			    "SURFACE_CREATE names the OVERLAY layer");
 			got_create = 1;
 			break;
 		case BUS_MSG_FRAME_DAMAGE:
@@ -2132,7 +2135,7 @@ test_overlay_surface(void)
 			setenv("WAYLAND_DISPLAY", "wayland-0", 1);
 			unsetenv("LD_PRELOAD");
 			execl(client_path, client_path,
-			    "-l", "-d", "30000", (char *)NULL);
+			    "-l", "3", "-d", "30000", (char *)NULL);
 			_exit(127);
 		}
 		(void)close(pipefd2[1]);
@@ -2186,6 +2189,104 @@ test_overlay_surface(void)
 	cleanup_tmpdir();
 
 	PASS("overlay_surface");
+}
+
+/*
+ * Every layer travels.  The compositor parents a session's layer
+ * surface into the scene tree that layer names, so a daemon that sent
+ * one constant would put a guest's menu under the bar and its
+ * wallpaper over the windows — and a test that only ever asked for
+ * OVERLAY would pass either way.  Ask for all four.
+ */
+static void
+test_layer_surface_layers(void)
+{
+	struct bus_msg	msg;
+	pid_t		layer_pid;
+	unsigned int	want;
+	int		rv, got_create, i, flags;
+	char		arg[2];
+
+	rv = setup_tmpdir();
+	ASSERT(rv == 0, "setup tmpdir");
+
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
+
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = bus_conn_handshake_client(&bus);
+	ASSERT(rv == 0, "handshake");
+
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT(rv == 0, "recv SHM_CREATE");
+	ASSERT(shm_fd >= 0, "memfd");
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+
+	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
+	ASSERT(rv == 0, "wayland socket");
+
+	/* BACKGROUND, BOTTOM, TOP, OVERLAY — the protocol's own order. */
+	for (want = 0; want <= 3; want++) {
+		arg[0] = (char)('0' + want);
+		arg[1] = '\0';
+
+		layer_pid = fork();
+		ASSERT(layer_pid >= 0, "fork layer client");
+		if (layer_pid == 0) {
+			setenv("XDG_RUNTIME_DIR", tmpdir, 1);
+			setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+			unsetenv("LD_PRELOAD");
+			execl(client_path, client_path,
+			    "-l", arg, "-d", "3000", (char *)NULL);
+			_exit(127);
+		}
+
+		got_create = 0;
+		for (i = 0; i < 30 && !got_create; i++) {
+			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+			if (rv != 0)
+				break;
+			if (msg.hdr.type != BUS_MSG_SURFACE_CREATE)
+				continue;
+			got_create = 1;
+			ASSERT(msg.u.surface_create.flags & BUS_CREATE_LAYER,
+			    "layer surface says so");
+			ASSERT(BUS_CREATE_LAYER_OF(
+			    msg.u.surface_create.flags) == want,
+			    "SURFACE_CREATE names the layer asked for");
+			ASSERT(msg.u.surface_create.parent_id == 0,
+			    "a layer surface carries no transient parent");
+		}
+		ASSERT(got_create, "SURFACE_CREATE for the layer client");
+
+		(void)kill(layer_pid, SIGTERM);
+		(void)waitpid(layer_pid, NULL, 0);
+		for (i = 0; i < 10; i++)
+			if (recv_timeout(&bus, &msg, 500) != 0)
+				break;
+	}
+
+	ASSERT(waitpid(scrotwmd_pid, NULL, WNOHANG) == 0,
+	    "scrotwmd alive after every layer");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("layer_surface_layers");
 }
 
 /*
@@ -3538,6 +3639,7 @@ main(void)
 	test_close_nonexistent_surface();
 	test_configure_zero_dimensions();
 	test_overlay_surface();
+	test_layer_surface_layers();
 	test_xdg_activation();
 	test_configure_offset_resize();
 	test_hidden_surface();

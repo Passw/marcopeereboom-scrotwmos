@@ -998,10 +998,67 @@ check_constraint(struct wlr_surface *surface)
 }
 
 /*
- * Focus a window: update libswm state, tell the XDG toplevel it is
- * activated, route keyboard to its surface.
+ * Take the seat off one window: tell it, cool its border, and let go
+ * of what the seat had latched to it.  Both halves of a focus change
+ * go through here — focus_view() when the seat moves to another
+ * window, unfocus_current() when it moves to none.
+ */
+static void
+unfocus_win(struct wl_win *prev)
+{
+	if (prev->w.mapped) {
+		if (wl_win_is_bus(prev))
+			bus_session_send_leave(prev->bus_session,
+			    prev->bus_surface_id);
+		else if (prev->is_xwayland)
+			wlr_xwayland_surface_activate(prev->xwayland_surface,
+			    false);
+		else if (prev->toplevel != NULL &&
+		    prev->toplevel->base != NULL &&
+		    prev->toplevel->base->initialized)
+			wlr_xdg_toplevel_set_activated(prev->toplevel, false);
+	}
+	if (prev->ftl_handle != NULL)
+		wlr_foreign_toplevel_handle_v1_set_activated(prev->ftl_handle,
+		    false);
+	if (prev->scene_tree != NULL)
+		border_update(prev, false);
+}
+
+/*
+ * The seat goes nowhere.  Every path that takes focus off a window
+ * without handing it to another one ends here.  Six of them used to
+ * write out their own version, each forgetting something different,
+ * and what all six forgot was the session: a guest was never told its
+ * surface had lost the keyboard, so it kept a focused caret blinking
+ * for keys the host had stopped sending it.
  */
 void
+unfocus_current(void)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	if (s->focus != NULL)
+		unfocus_win(WL_WIN(s->focus));
+	set_focus(s, NULL);
+	deactivate_constraint();
+	deactivate_kb_shortcuts_inhibitor();
+	relay_handle_focus_change(NULL);
+	wlr_seat_keyboard_notify_clear_focus(seat);
+}
+
+/*
+ * Focus a window: update libswm state, tell the XDG toplevel it is
+ * activated, route keyboard to its surface.
+ *
+ * Returns true when the seat moved.  It refuses a window that cannot
+ * hold the seat — none given, no surface yet, or a workspace no region
+ * shows — and a caller that is about to destroy the window it is
+ * moving focus off must answer that refusal with unfocus_current().
+ * Leaving the compositor pointing at a window it is about to free is
+ * the one thing this must never do quietly.
+ */
+bool
 focus_view(struct wl_win *ww)
 {
 	struct swm_screen	*s = &wscr.base;
@@ -1009,7 +1066,20 @@ focus_view(struct wl_win *ww)
 	struct wlr_surface	*surface;
 
 	if (ww == NULL)
-		return;
+		return (false);
+
+	/*
+	 * A window on a workspace no region shows is not on screen, and
+	 * the seat belongs to what is.  Focusing one would send the
+	 * keyboard somewhere the user cannot see — which is what a
+	 * surface arriving on an unseen workspace would otherwise do,
+	 * every time, whoever sent it.  spectrwm asks the same question
+	 * in focus_follow (win->ws->r != r); it belongs to focus itself,
+	 * because every caller either has just put the workspace on a
+	 * region or is making a mistake.
+	 */
+	if (ww->w.ws != NULL && ww->w.ws->r == NULL)
+		return (false);
 
 	/*
 	 * Focus redirect: if focusing a non-transient (main) window that
@@ -1034,33 +1104,14 @@ focus_view(struct wl_win *ww)
 
 	surface = wl_win_surface(ww);
 	if (surface == NULL && !wl_win_is_bus(ww))
-		return;
+		return (false);
 
-	/* Deactivate previous and update its border. */
-	if (s->focus != NULL && s->focus != &ww->w) {
-		struct wl_win	*prev = WL_WIN(s->focus);
-		if (prev->w.mapped) {
-			if (wl_win_is_bus(prev)) {
-				bus_session_send_leave(prev->bus_session,
-				    prev->bus_surface_id);
-			} else if (prev->is_xwayland)
-				wlr_xwayland_surface_activate(
-				    prev->xwayland_surface, false);
-			else if (prev->toplevel != NULL &&
-			    prev->toplevel->base != NULL &&
-			    prev->toplevel->base->initialized)
-				wlr_xdg_toplevel_set_activated(prev->toplevel,
-				    false);
-		}
-		if (prev->ftl_handle != NULL)
-			wlr_foreign_toplevel_handle_v1_set_activated(
-			    prev->ftl_handle, false);
-		if (prev->scene_tree != NULL)
-			border_update(prev, false);
-	}
+	if (s->focus != NULL && s->focus != &ww->w)
+		unfocus_win(WL_WIN(s->focus));
 
-	/* Every window reaching focus_view has a workspace: overlays
-	 * and OR windows are routed elsewhere and never enter s->fl. */
+	/* Every window reaching here has a workspace: the refusal
+	 * above turned back anything whose workspace shows nowhere,
+	 * and an OR window never enters s->fl at all. */
 	set_focus(s, &ww->w);
 	set_ws_focus(ww->w.ws, &ww->w);
 
@@ -1165,6 +1216,8 @@ focus_view(struct wl_win *ww)
 	 * new surface receives pointer_enter and can set a cursor image.
 	 */
 	recheck_pointer_focus();
+
+	return (true);
 }
 
 /*
@@ -1732,21 +1785,22 @@ action_focus_main(void)
 /*
  * The focused window an action may act on, or NULL.
  *
- * A session's overlay is a dock: handle_surface_create puts it in the
- * managed list and in s->focus so keystrokes route to it over the bus,
- * and deliberately gives it no workspace, because a dock is on none.
- * So s->focus alone does not mean "a window I can move, stack or
- * re-parent" — reading its workspace is reading NULL, and the guest
- * that opened the overlay chooses when.  An action that touches a
- * window's place asks here; key routing goes on using s->focus, which
- * is what it is for.
+ * A session's layer surface is a dock, and a dock is on a workspace
+ * like every other window — so the workspace is not what tells the two
+ * apart.  The layer is: the layouts skip a dock and a desktop, and an
+ * action that moves, stacks or re-parents a window skips them for the
+ * same reason.  A guest chooses when one of its own opens, so an
+ * action that did not ask here would be a client deciding what the
+ * compositor does next.  Key routing goes on using s->focus, which is
+ * what it is for.
  */
 static struct swm_win *
 focused_win(void)
 {
 	struct swm_screen	*s = &wscr.base;
 
-	if (s->focus == NULL || s->focus->ws == NULL)
+	if (s->focus == NULL || s->focus->ws == NULL ||
+	    WINDOCK(s->focus) || WINDESKTOP(s->focus))
 		return (NULL);
 	return (s->focus);
 }
@@ -2116,13 +2170,16 @@ action_kill_win(void)
 	ww = WL_WIN(s->focus);
 
 	/*
-	 * Bus windows: send close to session daemon, which will
-	 * tear down the client.  Same as close for now; a future
-	 * BUS_MSG_SURFACE_KILL can add forced termination.
+	 * Bus windows: ask the session to close, then take the surface
+	 * down here whatever it answers.  close is a request, and a
+	 * session that declines one would otherwise own a window the
+	 * user cannot be rid of — kill is the binding that must not
+	 * depend on the goodwill of what it is killing.
 	 */
 	if (wl_win_is_bus(ww)) {
 		bus_session_send_close(ww->bus_session,
 		    ww->bus_surface_id);
+		bus_surface_teardown(ww);
 		return;
 	}
 
@@ -2161,7 +2218,7 @@ action_move_step(int dx, int dy)
 		return;
 
 	w = s->focus;
-	if (!ABOVE(w) || FULLSCREEN(w) || WINDOCK(w))
+	if (!ABOVE(w) || FULLSCREEN(w))
 		return;
 
 	ww = WL_WIN(w);
@@ -2195,7 +2252,7 @@ action_resize_step(int dw, int dh)
 		return;
 
 	w = s->focus;
-	if (!ABOVE(w) || FULLSCREEN(w) || WINDOCK(w))
+	if (!ABOVE(w) || FULLSCREEN(w))
 		return;
 
 	ww = WL_WIN(w);
@@ -2304,15 +2361,8 @@ action_ws(int idx)
 
 		/* MRU focus restoration. */
 		w = get_focus_magic(get_ws_focus(ws));
-		if (w != NULL)
-			focus_view(WL_WIN(w));
-		else {
-			s->focus = NULL;
-			deactivate_constraint();
-			deactivate_kb_shortcuts_inhibitor();
-			relay_handle_focus_change(NULL);
-			wlr_seat_keyboard_notify_clear_focus(seat);
-		}
+		if (w == NULL || !focus_view(WL_WIN(w)))
+			unfocus_current();
 		return;
 	}
 
@@ -2344,32 +2394,8 @@ action_ws(int idx)
 
 	/* MRU focus restoration. */
 	w = get_focus_magic(get_ws_focus(ws));
-	if (w != NULL) {
-		focus_view(WL_WIN(w));
-	} else {
-		/* Deactivate old focused toplevel before clearing. */
-		if (s->focus != NULL) {
-			struct wl_win	*prev = WL_WIN(s->focus);
-
-			if (prev->w.mapped) {
-				if (prev->is_xwayland)
-					wlr_xwayland_surface_activate(
-					    prev->xwayland_surface, false);
-				else if (prev->toplevel != NULL &&
-				    prev->toplevel->base != NULL &&
-				    prev->toplevel->base->initialized)
-					wlr_xdg_toplevel_set_activated(
-					    prev->toplevel, false);
-			}
-			if (prev->scene_tree != NULL)
-				border_update(prev, false);
-		}
-		s->focus = NULL;
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
-	}
+	if (w == NULL || !focus_view(WL_WIN(w)))
+		unfocus_current();
 }
 
 /*
@@ -2443,18 +2469,13 @@ action_mvws(int idx)
 	    ows->idx + 1, ws->idx + 1);
 
 	/* Re-focus and retile. */
-	if (nfw != NULL && nfw != w && nfw->ws == ows)
-		focus_view(WL_WIN(nfw));
-	else {
-		s->focus = NULL;
+	if (nfw == NULL || nfw == w || nfw->ws != ows ||
+	    !focus_view(WL_WIN(nfw))) {
 		if (s->r_focus->ws != NULL) {
 			s->r_focus->ws->focus = NULL;
 			s->r_focus->ws->focus_raise = NULL;
 		}
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
+		unfocus_current();
 	}
 
 	do_stack();
@@ -2897,15 +2918,9 @@ action_iconify(void)
 		w->ws->focus_raise = NULL;
 
 	next = get_focus_other(w);
-	if (next != NULL)
-		focus_view(WL_WIN(next));
-	else {
-		s->focus = NULL;
+	if (next == NULL || !focus_view(WL_WIN(next))) {
 		w->ws->focus = NULL;
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
+		unfocus_current();
 	}
 
 	do_stack();
@@ -6523,25 +6538,8 @@ output_destroy_handler(struct wl_listener *listener, void *data)
 	 * Clear focus if focused window was on the destroyed region's
 	 * workspace.  Must happen BEFORE migration changes w->ws.
 	 */
-	if (s->focus != NULL && s->focus->ws == ws) {
-		struct wl_win	*prev = WL_WIN(s->focus);
-
-		if (prev->w.mapped) {
-			if (prev->is_xwayland)
-				wlr_xwayland_surface_activate(
-				    prev->xwayland_surface, false);
-			else if (prev->toplevel != NULL &&
-			    prev->toplevel->base != NULL &&
-			    prev->toplevel->base->initialized)
-				wlr_xdg_toplevel_set_activated(
-				    prev->toplevel, false);
-		}
-		s->focus = NULL;
-		deactivate_constraint();
-		deactivate_kb_shortcuts_inhibitor();
-		relay_handle_focus_change(NULL);
-		wlr_seat_keyboard_notify_clear_focus(seat);
-	}
+	if (s->focus != NULL && s->focus->ws == ws)
+		unfocus_current();
 
 	/*
 	 * Migrate windows from this region's workspace to the primary
@@ -6988,16 +6986,10 @@ request_win_state(struct wl_win *ww, enum win_req which, bool value)
 
 			if (s->focus == &ww->w) {
 				next = get_focus_other(&ww->w);
-				if (next != NULL)
-					focus_view(WL_WIN(next));
-				else {
-					s->focus = NULL;
+				if (next == NULL ||
+				    !focus_view(WL_WIN(next))) {
 					ww->w.ws->focus = NULL;
-					deactivate_constraint();
-					deactivate_kb_shortcuts_inhibitor();
-					relay_handle_focus_change(NULL);
-					wlr_seat_keyboard_notify_clear_focus(
-					    seat);
+					unfocus_current();
 				}
 			}
 			do_stack();
@@ -7353,16 +7345,14 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	/* Focus the next window if this was focused. */
 	if (s->focus == &ww->w) {
 		next = get_focus_other(&ww->w);
-		if (next != NULL)
-			focus_view(WL_WIN(next));
-		else {
-			s->focus = NULL;
+		/*
+		 * The window is about to be freed, so the seat must
+		 * leave it whether or not the next one can take it.
+		 */
+		if (next == NULL || !focus_view(WL_WIN(next))) {
 			ww->w.ws->focus = NULL;
 			ww->w.ws->focus_raise = NULL;
-			deactivate_constraint();
-			deactivate_kb_shortcuts_inhibitor();
-			relay_handle_focus_change(NULL);
-			wlr_seat_keyboard_notify_clear_focus(seat);
+			unfocus_current();
 		}
 	}
 
@@ -7446,16 +7436,10 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 			struct swm_win	*next;
 
 			next = get_focus_other(&ww->w);
-			if (next != NULL)
-				focus_view(WL_WIN(next));
-			else {
-				s->focus = NULL;
+			if (next == NULL || !focus_view(WL_WIN(next))) {
 				ww->w.ws->focus = NULL;
 				ww->w.ws->focus_raise = NULL;
-				deactivate_constraint();
-				deactivate_kb_shortcuts_inhibitor();
-				relay_handle_focus_change(NULL);
-				wlr_seat_keyboard_notify_clear_focus(seat);
+				unfocus_current();
 			}
 		}
 		if (HIDDEN(&ww->w))

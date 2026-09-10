@@ -261,7 +261,9 @@ struct border_rgb {
 extern struct border_rgb	border_colors[SWM_BC_MAX];
 
 void	do_stack(void);
-void	focus_view(struct wl_win *);
+bool	focus_view(struct wl_win *);
+/* The seat goes nowhere: the one path off a window to no window. */
+void	unfocus_current(void);
 void	recheck_pointer_focus(void);
 void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
@@ -357,6 +359,7 @@ void	session_bus_cleanup(void);
 int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);
 void	send_surface_configure(struct bus_session *, struct wl_win *);
+void	bus_surface_teardown(struct wl_win *);
 void	bus_session_send_keymap(struct bus_session *,
 	    struct wlr_keyboard *);
 int	bus_session_send_key(struct bus_session *, uint64_t surface_id,

@@ -31,7 +31,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	1
-#define BUS_VERSION_MINOR	0
+#define BUS_VERSION_MINOR	1
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -115,7 +115,24 @@
 
 /* --- Surface create flags ------------------------------------------------ */
 
-#define BUS_CREATE_OVERLAY	(1ULL << 0)	/* render above bar, no tiling */
+/*
+ * A layer surface carries the zwlr_layer_shell_v1 layer its client
+ * asked for, in the two bits above the flag.  The layer is what the
+ * surface is, not a hint: the compositor parents it into the same
+ * scene tree a native layer surface of that layer would get, so a
+ * flag on its own would leave it guessing — which is how a menu ended
+ * up under the bar and a panel above a fullscreen window.  The four
+ * values are the protocol's own, BACKGROUND through OVERLAY; the
+ * compositor asserts that against the wlr header, where both are in
+ * scope.
+ */
+#define BUS_CREATE_LAYER	(1ULL << 0)	/* a zwlr_layer_shell_v1 surface */
+#define BUS_CREATE_LAYER_SHIFT	1
+#define BUS_CREATE_LAYER_MASK	(3ULL << BUS_CREATE_LAYER_SHIFT)
+#define BUS_CREATE_LAYER_OF(f)	\
+	((unsigned)(((f) & BUS_CREATE_LAYER_MASK) >> BUS_CREATE_LAYER_SHIFT))
+#define BUS_CREATE_LAYER_SET(l)	\
+	(BUS_CREATE_LAYER | ((uint64_t)(l) << BUS_CREATE_LAYER_SHIFT))
 
 /* --- Key/pointer state --------------------------------------------------- */
 
