@@ -215,6 +215,28 @@ set -C
 printf 'LANG=%s\n' "$LOCALE" > mnt/etc/locale.conf ||
     die "cannot write the volume's locale"
 set +C
+
+#
+# And an identity of its own.  A machine-id in the rootfs would be
+# copied into every volume made from it, so every guest would claim to
+# be the same machine — dbus, and anything that keys off it, would see
+# one host wearing many faces.  It is a per-installation fact, like the
+# locale, so it is made here, where the installation is: sixteen bytes
+# of the kernel's randomness, which is what the format is.
+#
+# /var/lib/dbus/machine-id is a link to this in the rootfs, so writing
+# the one name is enough — and it is unlinked first for the reason
+# every other write here is.
+#
+_mid=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n') ||
+    die "cannot read randomness for the volume's machine-id"
+[ "${#_mid}" -eq 32 ] || die "short read making the volume's machine-id"
+rm -f mnt/etc/machine-id || die "cannot replace the volume's machine-id"
+set -C
+printf '%s\n' "$_mid" > mnt/etc/machine-id ||
+    die "cannot write the volume's machine-id"
+set +C
+echo "mkvolume: machine-id $_mid" >&2
 echo "mkvolume: locale $LOCALE" >&2
 
 umount mnt || die "cannot unmount the volume"

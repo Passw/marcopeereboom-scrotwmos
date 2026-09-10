@@ -17,13 +17,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/scripts/mkvolume.sh"
 
 . "$ROOT/regress/tally.sh"
-PLAN=21
+PLAN=23
 
 for _t in mkfs.xfs fallocate; do
 	command -v "$_t" > /dev/null 2>&1 || skip "$_t not installed"
 done
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no passwordless sudo; the volume tool mounts" 21
+	skip_note "no passwordless sudo; the volume tool mounts" 23
 	tally_done
 fi
 
@@ -241,6 +241,58 @@ else
 fi
 rm -f "$WORK/rootfs/etc/locale.conf"
 printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
+
+# Each volume is its own machine.  A machine-id lives in the rootfs, so
+# every volume made from one would otherwise carry the same identity
+# and every guest would claim to be the same machine.  Made here, like
+# the locale, because it is a fact about this installation and not
+# about the tree it was copied from.
+VOLM="$WORK/vol-mid.img"
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$WORK/rootfs/etc/machine-id"
+if sudo -n sh "$MK" "$WORK/rootfs" "$VOLM" 512M > "$WORK/mk-mid.log" 2>&1; then
+	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+	if sudo -n mount -o ro,loop "$VOLM" "$MNT" 2> "$WORK/mount-mid.log"; then
+		_mid=$(sudo -n cat "$MNT/etc/machine-id" 2> /dev/null)
+	else
+		_mid=""
+	fi
+	if [ -n "$_mid" ] &&
+	    [ "$_mid" != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] &&
+	    [ "${#_mid}" -eq 32 ] &&
+	    [ -z "$(printf '%s' "$_mid" | tr -d '0-9a-f')" ]; then
+		pass "the volume gets a machine-id of its own, not the rootfs's"
+	else
+		echo "    rootfs said aaaa..., volume says '$_mid'"
+		fail "the volume carries the rootfs's machine-id, or none"
+	fi
+	sudo -n umount "$MNT" 2> /dev/null
+	rmdir "$MNT"
+	MNT=""
+	# And a second volume is a second machine.
+	VOLM2="$WORK/vol-mid2.img"
+	if sudo -n sh "$MK" "$WORK/rootfs" "$VOLM2" 512M \
+	    > "$WORK/mk-mid2.log" 2>&1; then
+		MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+		if sudo -n mount -o ro,loop "$VOLM2" "$MNT" \
+		    2> "$WORK/mount-mid2.log" &&
+		    [ "$(sudo -n cat "$MNT/etc/machine-id" 2> /dev/null)" \
+		      != "$_mid" ]; then
+			pass "two volumes are two machines"
+		else
+			fail "two volumes share one machine-id"
+		fi
+		sudo -n umount "$MNT" 2> /dev/null
+		rmdir "$MNT"
+		MNT=""
+	else
+		sed 's/^/    /' "$WORK/mk-mid2.log"
+		fail "the second volume was refused"
+	fi
+else
+	sed 's/^/    /' "$WORK/mk-mid.log"
+	fail "the volume tool refused a rootfs carrying a machine-id"
+fi
+rm -f "$WORK/rootfs/etc/machine-id"
 
 # A rootfs whose etc is a link is refused.  The os-release gate cannot
 # catch this one: "test -f $ROOTFS/etc/os-release" follows the same
