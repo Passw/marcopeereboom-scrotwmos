@@ -601,15 +601,13 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	 * "yes" here handed a guest's wallpaper the user's keyboard
 	 * the moment it mapped.
 	 */
-	ww->w.accepts_focus = (ww->bus_flags & BUS_CREATE_KEYBOARD) != 0;
+	ww->w.accepts_focus =
+	    BUS_CREATE_KBD_OF(ww->bus_flags) != BUS_CREATE_KBD_NONE;
+	ww->w.can_delete = true;
 	if (ww->bus_flags & BUS_CREATE_LAYER) {
-		/*
-		 * zwlr_layer_shell_v1 has no close request, so there is
-		 * nothing to ask.  A dock is not closed by the window
-		 * actions; the client that opened it takes it down.
-		 */
-		ww->w.can_delete = false;
-		unsigned int	layer = BUS_CREATE_LAYER_OF(ww->bus_flags);
+		unsigned int	layer;
+
+		layer = BUS_CREATE_LAYER_OF(ww->bus_flags);
 
 		switch (layer) {
 		case ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND:
@@ -641,7 +639,6 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		ww->scene_tree = wlr_scene_tree_create(layer_trees[layer]);
 	} else {
 		ww->w.type = SWM_WT_NORMAL;
-		ww->w.can_delete = true;
 		ww->w.g_float = ww->w.g;
 		ww->w.g_floatref_root = true;
 
@@ -717,11 +714,14 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	send_surface_configure(bs, ww);
 
 	/*
-	 * accepts_focus first, the way the XWayland map path asks it:
-	 * a surface that said it takes no keyboard does not get the
-	 * seat for having appeared.
+	 * Only EXCLUSIVE takes the seat by appearing, which is what the
+	 * native layer path grants and nothing more: ON_DEMAND waits to
+	 * be clicked, and focus_view refuses NONE outright.  A guest
+	 * panel must not steal the keyboard where the identical native
+	 * one would not.
 	 */
-	if (ww->w.accepts_focus && win_focus_on_map(&ww->w))
+	if (BUS_CREATE_KBD_OF(ww->bus_flags) == BUS_CREATE_KBD_EXCLUSIVE &&
+	    win_focus_on_map(&ww->w))
 		focus_view(ww);
 
 	/* SWM_Q_ICONIFY: minimize on map. */

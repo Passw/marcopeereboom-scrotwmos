@@ -382,11 +382,12 @@ send_surface_create(struct swd_surface *ss)
 	if (ss->type == SWD_SURFACE_LAYER) {
 		msg.u.surface_create.flags |=
 		    BUS_CREATE_LAYER_SET(ss->layer_surface->current.layer);
-		if (ss->layer_surface->current.keyboard_interactive !=
-		    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE)
-			msg.u.surface_create.flags |= BUS_CREATE_KEYBOARD;
-	} else
-		msg.u.surface_create.flags |= BUS_CREATE_KEYBOARD;
+		msg.u.surface_create.flags |= BUS_CREATE_KBD_SET(
+		    ss->layer_surface->current.keyboard_interactive);
+	} else {
+		msg.u.surface_create.flags |=
+		    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_EXCLUSIVE);
+	}
 
 	wlr_log(WLR_DEBUG, "bus tx SURFACE_CREATE id=%llu %ux%u flags=0x%llx",
 	    (unsigned long long)ss->surface_id,
@@ -833,19 +834,18 @@ toplevel_handle_map(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * Layer surfaces with exclusive keyboard interactivity (wmenu,
-	 * screen lockers) must receive keyboard focus immediately on map.
-	 * Without this, wmenu never sees key events.
+	 * The seat in here follows the host's ENTER and LEAVE and
+	 * nothing else.  This used to hand an exclusive layer surface
+	 * the keyboard on map, which is the host's decision to make:
+	 * the interactivity now travels with SURFACE_CREATE and the
+	 * host answers with an ENTER when it agrees.  Taking it locally
+	 * meant a guest surface the host had refused -- on a workspace
+	 * no region shows, say -- still held this seat, so every key
+	 * the host went on forwarding for the surface the user could
+	 * see was delivered to the one they could not.  It also skipped
+	 * the xkb state reset that bus_handle_enter does, leaving
+	 * modifiers latched from the surface before it.
 	 */
-	if (ss->type == SWD_SURFACE_LAYER &&
-	    ss->layer_surface->current.keyboard_interactive ==
-	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
-		struct wlr_keyboard_modifiers	mods;
-
-		memset(&mods, 0, sizeof(mods));
-		wlr_seat_keyboard_notify_enter(seat, surface,
-		    NULL, 0, &mods);
-	}
 }
 
 static void

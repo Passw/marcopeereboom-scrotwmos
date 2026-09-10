@@ -637,17 +637,42 @@ test_validate_surface_create(void)
 	 * answer, and it is legal with or without a layer: an xdg
 	 * toplevel always says yes, a wallpaper says no.
 	 */
-	sc.flags = BUS_CREATE_KEYBOARD;
+	sc.flags = BUS_CREATE_KBD_SET(BUS_CREATE_KBD_EXCLUSIVE);
 	CHECK(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create keyboard on a toplevel");
-	sc.flags = BUS_CREATE_LAYER_SET(3) | BUS_CREATE_KEYBOARD;
+	sc.flags = BUS_CREATE_LAYER_SET(3) |
+	    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_EXCLUSIVE);
 	CHECK(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create keyboard on a layer surface");
 	CHECK(BUS_CREATE_LAYER_OF(sc.flags) == 3,
-	    "the keyboard bit does not disturb the layer");
+	    "the keyboard field does not disturb the layer");
+	CHECK(BUS_CREATE_KBD_OF(sc.flags) == BUS_CREATE_KBD_EXCLUSIVE,
+	    "the layer does not disturb the keyboard field");
 
-	/* Nothing above the keyboard bit is defined. */
-	sc.flags = BUS_CREATE_LAYER | (1ULL << 4);
+	/*
+	 * The wallpaper: a layer surface that takes no keyboard at all.
+	 * This is the whole subject and it must validate clean, or the
+	 * one surface the rule exists for never reaches the host.
+	 */
+	sc.flags = BUS_CREATE_LAYER_SET(0) |
+	    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_NONE);
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create a layer surface that takes no keyboard");
+	CHECK(BUS_CREATE_KBD_OF(sc.flags) == BUS_CREATE_KBD_NONE,
+	    "a surface that takes no keyboard says so");
+
+	sc.flags = BUS_CREATE_LAYER_SET(2) |
+	    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_ONDEMAND);
+	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	    "validate_surface_create on-demand keyboard");
+
+	/* Three interactivity values are defined; the fourth is not. */
+	sc.flags = BUS_CREATE_LAYER | BUS_CREATE_KBD_MASK;
+	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	    "validate_surface_create undefined interactivity");
+
+	/* Nothing above the keyboard field is defined. */
+	sc.flags = BUS_CREATE_LAYER | (1ULL << 5);
 	CHECK(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create undefined flag bit");
 	sc.flags = 1ULL << 63;

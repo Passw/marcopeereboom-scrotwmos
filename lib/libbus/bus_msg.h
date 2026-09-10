@@ -132,19 +132,32 @@
 #define BUS_CREATE_LAYER_OF(f)	\
 	((unsigned)(((f) & BUS_CREATE_LAYER_MASK) >> BUS_CREATE_LAYER_SHIFT))
 #define BUS_CREATE_LAYER_SET(l)	\
-	(BUS_CREATE_LAYER | (((uint64_t)(l) & 3) << BUS_CREATE_LAYER_SHIFT))
+	(BUS_CREATE_LAYER | ((((uint64_t)(l)) << BUS_CREATE_LAYER_SHIFT) & \
+	BUS_CREATE_LAYER_MASK))
 
 /*
- * Whether the surface takes keyboard input, which is the client's own
- * answer and not the compositor's guess.  An xdg toplevel always does;
- * a layer surface says so with keyboard_interactive, and a wallpaper
- * says no.  It lands in swm_win.accepts_focus, the field that already
- * carries exactly this for X11 (ICCCM WM_HINTS.input) and for
- * XWayland, and the map path consults it the way those do.  Without it
- * the host asserted "yes" for every guest surface, so a guest's
- * wallpaper took the user's keyboard by appearing.
+ * How the surface takes keyboard input, which is the client's own
+ * answer and not the compositor's guess.  The three values are
+ * zwlr_layer_surface_v1's own: NONE never takes the keyboard,
+ * EXCLUSIVE takes it on map, ON_DEMAND takes it when clicked.  An xdg
+ * toplevel has no such refusal to make and always says EXCLUSIVE.
+ *
+ * NONE lands in swm_win.accepts_focus as false -- the field that
+ * already carries exactly this for X11 (ICCCM WM_HINTS.input) and for
+ * XWayland -- and libswm's win_noinput() reads it, so every path into
+ * focus answers the same way.  A boolean was not enough: it made
+ * ON_DEMAND behave as EXCLUSIVE, and a guest panel would steal the
+ * seat on map where the identical native one waits to be clicked.
  */
-#define BUS_CREATE_KEYBOARD	(1ULL << 3)
+#define BUS_CREATE_KBD_SHIFT	3
+#define BUS_CREATE_KBD_MASK	(3ULL << BUS_CREATE_KBD_SHIFT)
+#define BUS_CREATE_KBD_NONE	0
+#define BUS_CREATE_KBD_EXCLUSIVE 1
+#define BUS_CREATE_KBD_ONDEMAND	2
+#define BUS_CREATE_KBD_OF(f)	\
+	((unsigned)(((f) & BUS_CREATE_KBD_MASK) >> BUS_CREATE_KBD_SHIFT))
+#define BUS_CREATE_KBD_SET(k)	\
+	((((uint64_t)(k)) << BUS_CREATE_KBD_SHIFT) & BUS_CREATE_KBD_MASK)
 
 /* --- Key/pointer state --------------------------------------------------- */
 

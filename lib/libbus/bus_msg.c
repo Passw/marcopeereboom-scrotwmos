@@ -174,7 +174,10 @@ bus_msg_validate_surface_create(const struct bus_surface_create *sc)
 	if (sc->format != BUS_FMT_ARGB8888 && sc->format != BUS_FMT_XRGB8888)
 		return (-1);
 	if (sc->flags & ~(BUS_CREATE_LAYER | BUS_CREATE_LAYER_MASK |
-	    BUS_CREATE_KEYBOARD))
+	    BUS_CREATE_KBD_MASK))
+		return (-1);
+	/* Three interactivity values are defined; the fourth is not. */
+	if (BUS_CREATE_KBD_OF(sc->flags) > BUS_CREATE_KBD_ONDEMAND)
 		return (-1);
 	/* Layer bits without the flag name a layer nothing asked for. */
 	if (!(sc->flags & BUS_CREATE_LAYER) &&
