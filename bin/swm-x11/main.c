@@ -637,8 +637,19 @@ main(int argc, char *argv[])
 	/* Load config file. */
 	if (conf_file == NULL)
 		conf_file = scan_config();
-	if (conf_file)
-		conf_load(conf_file);
+	/*
+	 * The same rule the Wayland backend starts under: a line that
+	 * did not parse is a rule the operator wrote and this did not
+	 * take, so nothing starts on half a configuration.  The parse
+	 * stops at that line and says which it was.  A file that is
+	 * simply absent is not an error and never gets here --
+	 * scan_config returns NULL for one -- but a file named with -f
+	 * and not there does, and that is the operator naming something
+	 * that is not, which is the same mistake.
+	 */
+	if (conf_file && conf_load(conf_file) != 0)
+		errx(1, "refusing to start on a configuration that did not "
+		    "parse");
 
 	setup_marks();
 	setup_fonts();

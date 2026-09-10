@@ -874,6 +874,7 @@ extern const int			configopt_count;
 
 int		conf_load(const char *);
 int		conf_load_fp(FILE *, const char *);
+
 char		*scan_config(void);
 
 /*

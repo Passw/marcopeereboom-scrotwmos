@@ -36,6 +36,8 @@
  * dispatch table compiles.
  */
 
+#include <stdarg.h>
+
 #include "lib/libswm/swm_internal.h"
 
 #include <ctype.h>	/* isspace */
@@ -1710,6 +1712,14 @@ conf_load(const char *filename)
 
 	DNPRINTF(SWM_D_CONF, "file: %s\n", filename);
 
+	/*
+	 * 1 for a file that could not be opened, -1 for one that opened
+	 * and did not parse.  They are different facts and are kept
+	 * apart for callers that need them apart; a backend, which only
+	 * ever passes a path it was given or found, has no use for the
+	 * difference and refuses to start on either.  A configuration
+	 * that is simply absent never reaches here.
+	 */
 	if ((config = fopen(filename, "r")) == NULL) {
 		warnx("conf_load: fopen: %s", filename);
 		return (1);
@@ -1779,7 +1789,7 @@ conf_load_fp(FILE *config, const char *filename)
 		wordlen = strcspn(cp, SWM_CONF_WHITESPACE "=+-[");
 		if (wordlen == 0) {
 			warnx("%s: line %d: syntax error", filename, lineno);
-			continue;
+			goto bad;
 		}
 
 		/* Look up the option before we clobber the string. */
@@ -1794,9 +1804,9 @@ conf_load_fp(FILE *config, const char *filename)
 		}
 		if (optidx == -1) {
 			cp[wordlen] = '\0';
-			warnx("%s: line %d: unknown option: %s",
-			    filename, lineno, cp);
-			continue;
+			warnx("%s: line %d: unknown option: %s", filename,
+			    lineno, cp);
+			goto bad;
 		}
 		cp += wordlen;
 		cp += strspn(cp, SWM_CONF_WHITESPACE);
@@ -1816,7 +1826,7 @@ conf_load_fp(FILE *config, const char *filename)
 			if (count > 0) {
 				warnx("%s: line %d: unterminated selector",
 				    filename, lineno);
-				continue;
+				goto bad;
 			}
 			*ce = '\0';
 			optsub = cp;
@@ -1836,7 +1846,7 @@ conf_load_fp(FILE *config, const char *filename)
 			cp++;
 		} else {
 			warnx("%s: line %d: expected '='", filename, lineno);
-			continue;
+			goto bad;
 		}
 
 		/* Get option value, trim trailing whitespace. */
@@ -1854,16 +1864,29 @@ conf_load_fp(FILE *config, const char *filename)
 		if (configopt[optidx].func &&
 		    configopt[optidx].func(asop, optsub,
 		    optval, configopt[optidx].flags, &emsg)) {
-			warnx("%s: line %d: %s: %s",
-			    filename, lineno, configopt[optidx].name,
-			    emsg ? emsg : "error");
+			warnx("%s: line %d: %s: %s", filename, lineno,
+			    configopt[optidx].name, emsg ? emsg : "error");
 			free(emsg);
+			goto bad;
 		}
 	}
 
 	free(line);
 	fclose(config);
 	return (0);
+bad:
+	/*
+	 * The first bad line ends the parse.  A configuration is not a
+	 * program being compiled, so there is no value in gathering the
+	 * rest of the errors: the operator fixes the line the message
+	 * names and runs it again.  Whatever this parse had already
+	 * applied stays applied — the caller refuses to start on the
+	 * non-zero return, and nothing that refuses to start needs a
+	 * half-applied configuration cleaned up.
+	 */
+	free(line);
+	fclose(config);
+	return (-1);
 }
 
 /*

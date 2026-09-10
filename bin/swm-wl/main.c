@@ -3298,7 +3298,7 @@ action_version(void)
 }
 
 static char *config_path(void);		/* forward decl */
-static void load_config(FILE *);	/* forward decl */
+static int load_config(FILE *);	/* forward decl */
 static void setup_spawn_wayland(void);	/* forward decl */
 
 static void
@@ -3339,7 +3339,9 @@ action_reload(void)
 	bar_extra_stop();
 	swm_reload_config(ctx, NULL);
 	setup_spawn_wayland();
-	load_config(fp);
+	if (load_config(fp) != 0)
+		warnx("reload: the configuration did not parse; the lines "
+		    "before the one named above were applied");
 	bar_font_setup();
 	bar_extra_setup();
 	do_stack();
@@ -8245,18 +8247,36 @@ config_path(void)
  * open — a reload opens it before it tears anything down — or NULL to
  * open it here, which is what a first load does.
  */
-static void
+static int
 load_config(FILE *primary)
 {
 	char		*cfile;
 
+	int	rv = 0;
+
+	/*
+	 * A configuration is the base file and its overlay together: a
+	 * line the overlay got wrong is a line this configuration got
+	 * wrong, so either failing fails the whole.
+	 */
 	cfile = config_path();
 	if (cfile != NULL) {
 		warnx("loading config: %s", cfile);
 		if (primary != NULL)
-			conf_load_fp(primary, cfile);
-		else
-			conf_load(cfile);
+			rv = conf_load_fp(primary, cfile);
+		else if (conf_load(cfile) != 0) {
+			/*
+			 * Not only the parse: conf_load answers 1 for a
+			 * file it could not open, and the only paths
+			 * that reach here are one the operator named
+			 * and one the scan found.  Either way the file
+			 * is meant to be there, and it is not.  A
+			 * configuration that is simply absent never
+			 * gets this far -- config_path returns NULL for
+			 * it and defaults are right.
+			 */
+			rv = -1;
+		}
 		free(cfile);
 	} else if (primary != NULL)
 		(void)fclose(primary);
@@ -8278,11 +8298,14 @@ load_config(FILE *primary)
 				err(1, "load_config: asprintf");
 			if (stat(wlconf, &sb) == 0) {
 				warnx("loading wayland config: %s", wlconf);
-				conf_load(wlconf);
+				if (conf_load(wlconf) != 0)
+					rv = -1;
 			}
 			free(wlconf);
 		}
 	}
+
+	return (rv);
 }
 
 /* --- Main ---------------------------------------------------------------- */
@@ -8841,7 +8864,19 @@ main(int argc, char **argv)
 	setup_spawn_wayland();
 
 	/* Load config file (overrides defaults above). */
-	load_config(NULL);
+	/*
+	 * A line that did not parse is not a line that was ignored: it
+	 * is a rule the operator wrote and the compositor did not take,
+	 * and the ones that matter here assign a workspace to a session.
+	 * Half a configuration puts a vaulted workspace back on the
+	 * host without saying so, so nothing starts until the file is
+	 * whole.  Said with the first error, because that is the one to
+	 * go and fix; the rest are usually its consequences and all of
+	 * them were printed as they were found.
+	 */
+	if (load_config(NULL) != 0)
+		errx(1, "refusing to start on a configuration that did not "
+		    "parse");
 
 	/*
 	 * Config errors are fatal, and this one is checked here rather

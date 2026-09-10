@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* --- Minimal test framework ----------------------------------------------- */
 
@@ -278,6 +279,148 @@ TEST(reload_restores_default_quirks)
 		after++;
 
 	ASSERT_EQ(before, after);
+	swm_shutdown(c);
+}
+
+/* --- Config parse errors --------------------------------------------------- */
+
+/*
+ * A configuration that did not parse must be distinguishable from one
+ * that did, and from one that is not there at all: the compositor
+ * refuses to start on the first, starts on defaults for the last.  The
+ * parse stops at the first bad line — this is a configuration, not a
+ * program being compiled, and the operator fixes the line the message
+ * names and runs it again.
+ */
+static char *
+conf_tmp(char *path, size_t len, const char *body)
+{
+	int	 fd;
+	FILE	*f;
+
+	(void)snprintf(path, len, "/tmp/swmconf.XXXXXX");
+	fd = mkstemp(path);
+	if (fd < 0)
+		err(1, "mkstemp");
+	f = fdopen(fd, "w");
+	if (f == NULL)
+		err(1, "fdopen");
+	fputs(body, f);
+	if (fclose(f) != 0)
+		err(1, "write %s", path);
+	return (path);
+}
+
+static int
+conf_parse(const char *body)
+{
+	char	 path[64];
+	FILE	*f;
+	int	 rv;
+
+	conf_tmp(path, sizeof(path), body);
+	f = fopen(path, "r");
+	if (f == NULL)
+		err(1, "fopen %s", path);
+	rv = conf_load_fp(f, path);	/* closes f */
+	unlink(path);
+	return (rv);
+}
+
+TEST(conf_clean_file_parses)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(conf_parse("bar_enabled = 0\nborder_width = 2\n"), 0);
+	swm_shutdown(c);
+}
+
+TEST(conf_unknown_option_stops_the_parse)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(conf_parse("bogus_key = 1\n"), -1);
+	swm_shutdown(c);
+}
+
+TEST(conf_missing_equals_stops_the_parse)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(conf_parse("bar_enabled 0\n"), -1);
+	swm_shutdown(c);
+}
+
+TEST(conf_unterminated_selector_stops_the_parse)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(conf_parse("program[term = foot\n"), -1);
+	swm_shutdown(c);
+}
+
+TEST(conf_leading_equals_stops_the_parse)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	/* The empty-first-token branch: a line with no option name. */
+	ASSERT_EQ(conf_parse("= 1\n"), -1);
+	swm_shutdown(c);
+}
+
+TEST(conf_refused_value_stops_the_parse)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	/*
+	 * A known option whose handler refuses the value.  Not every
+	 * handler can: the numeric ones clamp through conf_atoi and
+	 * never fail, so this uses one that reports — focus_mode takes
+	 * a name from a fixed set.
+	 */
+	ASSERT_EQ(conf_parse("focus_mode = sideways\n"), -1);
+	swm_shutdown(c);
+}
+
+TEST(conf_stops_at_the_first_bad_line)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	extern int	border_width;
+
+	/*
+	 * What "stops" means, observed rather than asserted about a
+	 * return value: a good line after a bad one does not take
+	 * effect, because the parse never reached it.
+	 */
+	border_width = 7;
+	ASSERT_EQ(conf_parse("bogus_key = 1\nborder_width = 3\n"), -1);
+	ASSERT_EQ(border_width, 7);
+
+	/* And the same line on its own does take effect. */
+	ASSERT_EQ(conf_parse("border_width = 3\n"), 0);
+	ASSERT_EQ(border_width, 3);
+	swm_shutdown(c);
+}
+
+TEST(conf_blank_and_comment_lines_are_not_errors)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(conf_parse("\n# a comment\n\n   \nbar_enabled = 0\n"), 0);
+	swm_shutdown(c);
+}
+
+TEST(conf_absent_file_is_not_a_broken_file)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	/*
+	 * 1 for could not open, -1 for opened and did not parse.  A
+	 * missing configuration is not a broken one — the defaults are
+	 * correct — and only the second stops a start.
+	 */
+	ASSERT_EQ(conf_load("/nonexistent/swm/conf"), 1);
 	swm_shutdown(c);
 }
 
@@ -2030,6 +2173,17 @@ main(void)
 	printf("\nswm_reload_config:\n");
 	run_reload_clears_and_reinstalls_defaults();
 	run_reload_restores_default_quirks();
+
+	printf("\nConfig parse errors:\n");
+	run_conf_clean_file_parses();
+	run_conf_unknown_option_stops_the_parse();
+	run_conf_missing_equals_stops_the_parse();
+	run_conf_unterminated_selector_stops_the_parse();
+	run_conf_leading_equals_stops_the_parse();
+	run_conf_refused_value_stops_the_parse();
+	run_conf_stops_at_the_first_bad_line();
+	run_conf_blank_and_comment_lines_are_not_errors();
+	run_conf_absent_file_is_not_a_broken_file();
 
 	printf("\nWindow predicates:\n");
 	run_win_floating_default_is_false();

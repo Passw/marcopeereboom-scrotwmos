@@ -24,7 +24,7 @@ SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 
-PLAN=43
+PLAN=47
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -552,6 +552,104 @@ else
 		fail "compositor crashed during window management"
 	fi
 fi
+
+# ── Test 9d: a configuration that did not parse does not start ──────
+#
+# A line the parser could not take is a rule the operator wrote and the
+# compositor did not apply, and the ones that matter assign a workspace
+# to a session — so half a configuration puts a vaulted workspace back
+# on the host with nothing said.  Nothing starts on one.  A file that
+# is merely absent is a different thing: the defaults are correct and
+# the compositor comes up.
+echo ""
+echo "--- test 9d: a broken config refuses to start ---"
+
+CWORK=$(mktemp -d /tmp/swmconf.XXXXXX)
+printf 'bar_enabled\t= 0\nbogus_key\t= 1\n' > "$CWORK/bad.conf"
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/bad.conf" \
+    > "$CWORK/bad.log" 2>&1 && _brc=0 || _brc=$?
+# errx(1), asserted exactly: timeout(1) exits 124 when it has to kill a
+# process, and 124 is also non-zero, so "-ne 0" would pass a compositor
+# that printed the refusal and then hung.
+if [ "$_brc" -eq 1 ] &&
+    grep -q 'line 2: unknown option: bogus_key' "$CWORK/bad.log" &&
+    grep -q 'refusing to start' "$CWORK/bad.log" &&
+    ! grep -q 'Running on Wayland display' "$CWORK/bad.log" &&
+    [ -z "$(ls -A "$CWORK" 2> /dev/null | grep '^wayland-')" ]; then
+	pass "a config with a line that did not parse refuses to start"
+else
+	echo "    exit=$_brc"
+	sed 's/^/    /' "$CWORK/bad.log" | tail -5
+	fail "a broken config started anyway, or failed for the wrong reason"
+fi
+
+# The parse stops at the first bad line: the second one is never
+# reached, so it is never named.  Asserted by its absence, because
+# "stopped" is only observable as the thing that did not happen.
+printf 'first_bogus\t= 1\nbar_enabled\t= 0\nsecond_bogus\t= 2\n' \
+    > "$CWORK/two.conf"
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/two.conf" \
+    > "$CWORK/two.log" 2>&1 && _trc=0 || _trc=$?
+if [ "$_trc" -eq 1 ] &&
+    grep -q 'line 1: unknown option: first_bogus' "$CWORK/two.log" &&
+    ! grep -q 'second_bogus' "$CWORK/two.log"; then
+	pass "the parse stops at the first bad line and never reaches the second"
+else
+	echo "    exit=$_trc"
+	sed 's/^/    /' "$CWORK/two.log" | tail -4
+	fail "the parse ran past the first bad line, or did not exit 1"
+fi
+
+# A configuration that is merely absent is not a broken one: with no
+# -f and nothing where scan_config looks, the defaults are right and
+# the compositor comes up.  HOME is an empty directory of our own;
+# /etc/scrotwmos.conf is the other place it looks, and a box that has
+# one would make this case about that file instead, so skip there.
+if [ -e /etc/scrotwmos.conf ]; then
+	skip_note "this box has /etc/scrotwmos.conf; the absent-config case cannot be posed" 1
+else
+	mkdir -p "$CWORK/home"
+	timeout 10 env WLR_BACKENDS=headless \
+	    WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	    XDG_RUNTIME_DIR="$CWORK" HOME="$CWORK/home" "$SWM_WL" \
+	    > "$CWORK/miss.log" 2>&1 &
+	CMISS=$!
+	_i=0
+	_up=0
+	while [ $_i -lt 100 ]; do
+		grep -q 'Running on Wayland display' "$CWORK/miss.log" \
+		    2> /dev/null && _up=1 && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if [ "$_up" -eq 1 ]; then
+		pass "a config that is merely absent still starts on defaults"
+	else
+		sed 's/^/    /' "$CWORK/miss.log" | tail -4
+		fail "an absent config was treated as a broken one"
+	fi
+	kill "$CMISS" 2> /dev/null || true
+	wait "$CMISS" 2> /dev/null || true
+fi
+
+# Naming one that is not there is a different thing: the operator said
+# where the configuration is and it is not there, which is the same
+# mistake as a line that did not parse.  Nothing starts on it.
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nosuch.conf" \
+    > "$CWORK/named.log" 2>&1 && _nrc=0 || _nrc=$?
+if [ "$_nrc" -eq 1 ] &&
+    grep -q 'refusing to start' "$CWORK/named.log" &&
+    ! grep -q 'Running on Wayland display' "$CWORK/named.log"; then
+	pass "a config named with -f and not there refuses to start"
+else
+	echo "    exit=$_nrc"
+	sed 's/^/    /' "$CWORK/named.log" | tail -4
+	fail "a config named with -f and missing started on defaults"
+fi
+rm -rf "$CWORK"
 
 # ── Test 9c: an overlay lands on its session's workspace, not on the
 #            one you are looking at ─────────────────────────────────
