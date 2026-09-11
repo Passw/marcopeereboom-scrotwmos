@@ -1095,6 +1095,60 @@ unfocus_current(void)
 }
 
 /*
+ * A mapped EXCLUSIVE-keyboard layer surface owns the seat.  This is the
+ * bus half of what wl_layer.c does for a native one with a real grab: a
+ * guest launcher (wmenu) is a bus layer surface, and it asked for the
+ * keyboard alone.  A guest sends its keyboard through the focus model
+ * rather than a wlr grab, so without this it is an ordinary focus that
+ * the next one steals — a workspace switch, the pointer crossing a
+ * tiled window — leaving the launcher on screen with the keys going to
+ * whatever took the seat.  Only a bus layer surface: a native one holds
+ * its own grab and is never in this focus list.
+ */
+static bool
+win_kbd_exclusive(struct swm_win *w)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct wl_win		*ww;
+
+	if (w == NULL || !w->mapped || HIDDEN(w))
+		return (false);
+	/*
+	 * Only on the region the user is looking at.  A launcher on a
+	 * workspace that is hidden, or shown on another monitor, does not
+	 * hold the seat: that would refuse focus to the workspace they
+	 * switched to (a guest that never unmaps would trap the keyboard),
+	 * or capture the seat from a background monitor while they type on
+	 * the front one.  Leaving the workspace is always the way out, and
+	 * a guest is never stickier than the focused region it is on.
+	 */
+	if (w->ws == NULL || w->ws->r == NULL || w->ws->r != s->r_focus)
+		return (false);
+	ww = WL_WIN(w);
+	return (wl_win_is_bus(ww) && (ww->bus_flags & BUS_CREATE_LAYER) &&
+	    BUS_CREATE_KBD_OF(ww->bus_flags) == BUS_CREATE_KBD_EXCLUSIVE);
+}
+
+/*
+ * What should hold the seat when a workspace is shown: its EXCLUSIVE
+ * layer surface if one is mapped, otherwise the window focus last left.
+ * Without this the show restores the tiled MRU and the launcher, still
+ * mapped, never gets the keys back.
+ */
+static struct swm_win *
+ws_focus_target(struct swm_workspace *ws)
+{
+	struct swm_win	*w;
+
+	if (ws == NULL)
+		return (NULL);
+	TAILQ_FOREACH(w, &ws->winlist, entry)
+		if (win_kbd_exclusive(w))
+			return (w);
+	return (get_focus_magic(get_ws_focus(ws)));
+}
+
+/*
  * Focus a window: update libswm state, tell the XDG toplevel it is
  * activated, route keyboard to its surface.
  *
@@ -1124,6 +1178,18 @@ focus_view(struct wl_win *ww)
 	 * callers because every one of them is the same mistake.
 	 */
 	if (session_locked())
+		return (false);
+
+	/*
+	 * A mapped EXCLUSIVE layer surface keeps the seat until it
+	 * unmaps.  Anything tiled asking for it -- the pointer crossing
+	 * one, a workspace switch restoring the MRU -- is turned back, so
+	 * a guest launcher is not left on screen with the keys elsewhere.
+	 * The surface being torn down cleared its own mapped first
+	 * (bus_surface_teardown), so its own close still refocuses.
+	 */
+	if (s->focus != NULL && s->focus != &ww->w &&
+	    win_kbd_exclusive(s->focus) && !win_kbd_exclusive(&ww->w))
 		return (false);
 
 	/*
@@ -2399,9 +2465,9 @@ action_ws(int idx)
 	 */
 	if (workspace_clamp && ws->r != NULL && ws->r != s->r_focus) {
 		/* Warp focus to the other region's workspace. */
-		w = get_focus_magic(get_ws_focus(ws));
-		if (w != NULL)
-			focus_view(WL_WIN(w));
+		w = ws_focus_target(ws);
+		if (w == NULL || !focus_view(WL_WIN(w)))
+			unfocus_current();
 		return;
 	}
 
@@ -2439,8 +2505,8 @@ action_ws(int idx)
 
 		do_stack();
 
-		/* MRU focus restoration. */
-		w = get_focus_magic(get_ws_focus(ws));
+		/* MRU focus restoration; a launcher on the workspace wins. */
+		w = ws_focus_target(ws);
 		if (w == NULL || !focus_view(WL_WIN(w)))
 			unfocus_current();
 		return;
@@ -2472,8 +2538,8 @@ action_ws(int idx)
 
 	do_stack();
 
-	/* MRU focus restoration. */
-	w = get_focus_magic(get_ws_focus(ws));
+	/* MRU focus restoration; a launcher on the workspace wins. */
+	w = ws_focus_target(ws);
 	if (w == NULL || !focus_view(WL_WIN(w)))
 		unfocus_current();
 }
