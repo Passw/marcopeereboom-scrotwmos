@@ -3527,7 +3527,7 @@ static void
 action_spawn_custom(const char *name)
 {
 	struct spawn_prog	*sp;
-	struct bus_session	*bs;
+	struct bus_session	*bs = NULL;
 	struct swm_region	*sr;
 	char			**real_args;
 	char			 tokbuf[128];
@@ -3553,17 +3553,15 @@ action_spawn_custom(const char *name)
 	 * isolation none included; only true daemonless stubs spawn
 	 * host-side.  A workspace assigned to an isolated session
 	 * whose daemon is gone fails closed.  A workspace with no
-	 * session assignment keeps the single-session behavior: the
-	 * first configured daemon.
+	 * session runs on the host: it is the host workspace, and its
+	 * spawn is a native fork+exec, not the first session that
+	 * happens to be configured.
 	 */
 	/*
-	 * No focused region is not "no session": it is "I do not know
-	 * where this goes", and there is no screen to put a window on
-	 * either.  Falling through would ask bus_session_default,
-	 * which never answers with a VM, and then fork on the host —
-	 * a vaulted program running outside its vault because a
-	 * monitor was unplugged.  Keyboard input still arrives with no
-	 * output, so the binding is live in that window.
+	 * No focused region means no screen to put a window on, and no
+	 * way to know which workspace the spawn belongs to.  Refuse it:
+	 * keyboard input still arrives with no output, so the binding
+	 * is live even when nothing is shown.
 	 */
 	sr = wscr.base.r_focus;
 	if (sr == NULL || sr->ws == NULL) {
@@ -3590,9 +3588,8 @@ action_spawn_custom(const char *name)
 			    cs->name);
 			return;
 		}
-	} else {
-		bs = bus_session_default();
 	}
+	/* No session on this workspace: bs stays NULL, fork on the host. */
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
 		int	len, off;

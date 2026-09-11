@@ -374,7 +374,6 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t orientation, uint64_t source, uint64_t delta,
 	    uint64_t delta_discrete);
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
-struct bus_session *bus_session_default(void);
 struct bus_session *bus_session_for_name(const char *name);
 /* What a session is, for the spawn path that must not enter a VM. */
 int	bus_session_is_vm(const struct bus_session *);

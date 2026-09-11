@@ -1512,25 +1512,6 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 /* --- spawn routing ------------------------------------------------------- */
 
 /*
- * Default spawn target: the first configured bus session whose daemon
- * is a Wayland server on the host's kernel — a container's or a none
- * session's, never a VM's: a VM owns its workspaces explicitly, and a
- * spawn on an unassigned workspace must not cross into a guest by
- * default.  Spawns on unassigned workspaces go through it.  Returns
- * NULL if there is none.
- */
-struct bus_session *
-bus_session_default(void)
-{
-	struct bus_session	*bs;
-
-	wl_list_for_each(bs, &bus_sessions, link)
-		if (bs->cfg.kind != SESSION_KIND_VM)
-			return (bs);
-	return (NULL);
-}
-
-/*
  * A bus surface may only land on a workspace its own session owns or
  * on an unassigned one.
  */
