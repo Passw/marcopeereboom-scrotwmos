@@ -269,6 +269,7 @@ struct bus_surface_request {
 #define BUS_STATE_MAXIMIZED	0x02
 #define BUS_STATE_ACTIVATED	0x04
 #define BUS_STATE_HIDDEN	0x08	/* surface on invisible workspace */
+#define BUS_STATE_TILED		0x10	/* tiled: honour the size, all edges */
 
 struct bus_surface_configure {
 	uint64_t	surface_id;

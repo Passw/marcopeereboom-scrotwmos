@@ -408,6 +408,19 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 		msg.u.surface_configure.states |= BUS_STATE_FULLSCREEN;
 	if (MAXIMIZED(&ww->w))
 		msg.u.surface_configure.states |= BUS_STATE_MAXIMIZED;
+	/*
+	 * Tiled unless floating, the same test the native path uses to
+	 * call wlr_xdg_toplevel_set_tiled (main.c).  A client that only
+	 * honours a configure's size when a state says the size is
+	 * imposed -- Firefox is one -- keeps its own preferred size
+	 * otherwise, and lands smaller than its tile with dead space
+	 * around it.  foot honours any size, which is why it did not show
+	 * this.  Not while fullscreen: that state owns the sizing, the
+	 * way the native path leaves a fullscreen window out of its
+	 * set_tiled block.
+	 */
+	if (!win_floating(&ww->w) && !FULLSCREEN(&ww->w))
+		msg.u.surface_configure.states |= BUS_STATE_TILED;
 	if (ww->w.s != NULL && ww->w.s->focus == &ww->w)
 		msg.u.surface_configure.states |= BUS_STATE_ACTIVATED;
 	/* Scene tree disabled → surface on invisible workspace. */

@@ -1465,6 +1465,16 @@ bus_handle_configure(struct bus_msg *msg)
 	    (msg->u.surface_configure.states & BUS_STATE_FULLSCREEN) != 0);
 	wlr_xdg_toplevel_set_maximized(ss->toplevel,
 	    (msg->u.surface_configure.states & BUS_STATE_MAXIMIZED) != 0);
+	/*
+	 * Tiled: tell the client the size is imposed on every edge, the
+	 * same set_tiled the host gives a native tiled toplevel.  Without
+	 * it a client that treats an untiled configure as a hint (Firefox)
+	 * keeps its preferred size and leaves dead space in the tile.
+	 */
+	wlr_xdg_toplevel_set_tiled(ss->toplevel,
+	    (msg->u.surface_configure.states & BUS_STATE_TILED) ?
+	    (WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT) :
+	    0);
 	wlr_xdg_toplevel_set_activated(ss->toplevel,
 	    (msg->u.surface_configure.states & BUS_STATE_ACTIVATED) != 0);
 
