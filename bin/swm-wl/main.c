@@ -743,18 +743,21 @@ border_update(struct wl_win *ww, bool focused)
 	c = border_get_color(w, focused);
 
 	/*
-	 * Per-session focus color: if this window's workspace has a
-	 * session with a custom color, override the global focus color.
-	 * Unfocused and urgent colors are always global.
+	 * Per-session color: a window whose workspace runs a session
+	 * with a color set carries it on its border, so which session
+	 * owns the workspace is visible at a glance and not only on the
+	 * one focused window.  Focused full, unfocused dimmed so focus
+	 * still reads.  Urgent keeps the global color: a demand for
+	 * attention must never be masked by the session hue.
 	 */
-	if (focused && w->ws != NULL && w->ws->session != NULL &&
+	if (!win_urgent(w) && w->ws != NULL && w->ws->session != NULL &&
 	    w->ws->session->color != 0) {
-		uint32_t	argb;
+		uint32_t	argb = w->ws->session->color;
+		float		k = focused ? 1.0f : 0.5f;
 
-		argb = w->ws->session->color;
-		sc.r = (float)((argb >> 16) & 0xff) / 255.0f;
-		sc.g = (float)((argb >> 8) & 0xff) / 255.0f;
-		sc.b = (float)(argb & 0xff) / 255.0f;
+		sc.r = (float)((argb >> 16) & 0xff) / 255.0f * k;
+		sc.g = (float)((argb >> 8) & 0xff) / 255.0f * k;
+		sc.b = (float)(argb & 0xff) / 255.0f * k;
 		c = &sc;
 	}
 
