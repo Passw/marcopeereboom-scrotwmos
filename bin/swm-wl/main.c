@@ -400,6 +400,29 @@ static int			 bar_extra_fd = -1;
 static struct wl_event_source	*bar_extra_source;
 
 /*
+ * The names of the two display sockets this compositor owns: its
+ * Wayland socket, and its XWayland's DISPLAY.  Both are chosen at
+ * runtime and known only here, so a child that wants to reach either
+ * has to be told.  They are the compositor's outputs, not the
+ * operator's environment -- so they go into each spawned child's env
+ * at fork, and the compositor's own env is never touched.
+ */
+static const char	*wl_socket_name;
+
+/*
+ * Hand a child the display sockets, in the child, after the last fork.
+ * Called between closefrom() and exec in every spawn path.
+ */
+static void
+spawn_export_display(void)
+{
+	if (wl_socket_name != NULL)
+		setenv("WAYLAND_DISPLAY", wl_socket_name, 1);
+	if (xwayland != NULL && xwayland->display_name != NULL)
+		setenv("DISPLAY", xwayland->display_name, 1);
+}
+
+/*
  * Tear down the pipe event source, fd, and pid after the bar-extra script
  * exits or the pipe errors out.  Shared by bar_extra_read() and
  * bar_extra_stop() to avoid three copies of the same cleanup.
@@ -535,6 +558,7 @@ bar_extra_setup(void)
 
 		closefrom(STDERR_FILENO + 1);
 
+		spawn_export_display();
 		execl("/bin/sh", "sh", "-c", bar_argv[0], (char *)NULL);
 		_exit(1);
 	}
@@ -3679,6 +3703,7 @@ toolong:
 		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
 			warn("spawn_custom: SIGPIPE");
 
+		spawn_export_display();
 		execvp(real_args[0], real_args);
 		warn("spawn_custom: exec '%s'", real_args[0]);
 		_exit(1);
@@ -4245,6 +4270,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 
 		closefrom(STDERR_FILENO + 1);
 
+		spawn_export_display();
 		execvp(real_args[0], real_args);
 		/*
 		 * Said, the way spawn_custom says it.  A search that
@@ -9164,20 +9190,10 @@ main(int argc, char **argv)
 	xwayland_setup(wl_dpy, compositor);
 
 	/*
-	 * Set DISPLAY to the XWayland display immediately.  wlr_xwayland_create
-	 * allocates the X11 sockets and display name even in lazy mode (before
-	 * the X server process actually starts).  Without this, spawned X11
-	 * clients (e.g. xterm) would inherit the stale DISPLAY=:0 from the
-	 * host session and connect there instead of to our XWayland.
-	 *
-	 * When XWayland is lazy, the first client connecting to this display
-	 * triggers the X server to start; the ready handler re-confirms the
-	 * setenv as belt-and-suspenders.
+	 * DISPLAY is not set here.  It is the compositor's XWayland
+	 * output, handed to each spawned child by spawn_export_display(),
+	 * never written into the compositor's own env.
 	 */
-	if (xwayland != NULL && xwayland->display_name != NULL)
-		setenv("DISPLAY", xwayland->display_name, true);
-	else
-		unsetenv("DISPLAY");
 
 	/* Layer shell. */
 	layer_setup(wl_dpy);
@@ -9265,6 +9281,8 @@ main(int argc, char **argv)
 		    "(path too long for a unix socket?)",
 		    getenv("XDG_RUNTIME_DIR"));
 	}
+	/* Children are told this; the compositor's own env is not. */
+	wl_socket_name = socket;
 
 	if (!wlr_backend_start(backend)) {
 		restore_console();
@@ -9291,7 +9309,11 @@ main(int argc, char **argv)
 		    mod_key == SWM_MOD_4 ? "Super" : "other");
 	}
 
-	setenv("WAYLAND_DISPLAY", socket, true);
+	/*
+	 * WAYLAND_DISPLAY is not written into the compositor's env.
+	 * spawn_export_display() hands it to each child; a guest session
+	 * reaches the bus by fd and never needs it.
+	 */
 	setenv("SWM_STARTED", "YES", true);
 
 	/* Launch configured bus sessions (after config + backend start). */

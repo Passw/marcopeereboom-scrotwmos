@@ -190,9 +190,11 @@ xwayland_ready_handler(struct wl_listener *listener, void *data)
 
 	wlr_xwayland_set_seat(xwayland, seat);
 
-	if (setenv("DISPLAY", xwayland->display_name, true) == -1)
-		warn("setenv DISPLAY");
-
+	/*
+	 * DISPLAY is not set here.  It is handed to each spawned child by
+	 * spawn_export_display(), never written into the compositor's own
+	 * env.
+	 */
 	warnx("XWayland ready on %s", xwayland->display_name);
 
 	/* XWayland is accepting connections; run queued autorun commands. */
