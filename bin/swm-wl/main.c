@@ -39,9 +39,11 @@
 
 #include "lib/libsession/privsep.h"
 
+#include <ctype.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8413,6 +8415,224 @@ load_config(FILE *primary)
 	return (rv);
 }
 
+
+/*
+ * Why the backend could not start, in the user's terms.
+ *
+ * wlroots says "Failed to start a DRM session" for three different
+ * things -- not on a virtual console, no seat manager, or a seat
+ * manager that refused this login -- and none of them is something
+ * the compositor may fix for you: it sets no environment and joins no
+ * groups.  What it can do is look at the same facts libseat looked
+ * at and say which one it was, and what you type next.  Every one of
+ * these has cost someone a day when all they had was the assertion.
+ */
+static void
+explain_backend_failure(void)
+{
+	struct group	*gr;
+	const char	*tty, *sock;
+	struct stat	 sb;
+
+	if (getenv("WLR_BACKENDS") != NULL)
+		return;
+	if (getenv("DISPLAY") != NULL || getenv("WAYLAND_DISPLAY") != NULL) {
+		warnx("  running nested inside another display server; "
+		    "start from a virtual console for the real thing");
+		return;
+	}
+
+	tty = ttyname(STDIN_FILENO);
+	if (tty == NULL || strncmp(tty, "/dev/tty", 8) != 0 ||
+	    !isdigit((unsigned char)tty[8])) {
+		warnx("  not on a virtual console (stdin is %s): a DRM "
+		    "session needs one; switch to a VT and start there",
+		    tty != NULL ? tty : "not a tty");
+		return;
+	}
+
+	sock = getenv("SEATD_SOCK");
+	if (sock == NULL || *sock == '\0')
+		sock = "/run/seatd.sock";
+	if (stat(sock, &sb) == 0) {
+		if (access(sock, R_OK | W_OK) == 0)
+			return;
+		gr = getgrgid(sb.st_gid);
+		warnx("  the seat manager at %s is running but this login "
+		    "may not use it: add yourself to the group '%s' and log "
+		    "in again (a group added to a running login does not "
+		    "count)", sock,
+		    gr != NULL ? gr->gr_name : "that owns the socket");
+		return;
+	}
+
+	warnx("  no seat manager: nothing can hand an unprivileged "
+	    "compositor the display and input devices.  Start a seat "
+	    "manager (seatd) and join its group, or log in through logind");
+}
+
+/*
+ * A startup that fails after the DRM backend took the console leaves
+ * the VT in graphics mode, and every message printed on the way out
+ * lands on a screen that never came back to text -- the error the user
+ * needs is the one they cannot read.
+ *
+ * The VT belongs to the session, not the backend: it is
+ * libseat_session_finish(), reached only through wlr_session_destroy(),
+ * that hands the console back to text.  Destroying the backend drops
+ * DRM master and nothing more, which is the mistake this used to make.
+ * So restore the session.  The listeners come off first because
+ * destroying the session cascades into the backend's own finish, which
+ * asserts on an attached new_input or new_output listener -- the same
+ * assertion, reached the other way.
+ *
+ * backend_listeners_live gates the removal so an early failure, before
+ * the listeners go on, does not remove a link that was never added.
+ * session is NULL for a nested or headless backend, which has no VT to
+ * give back, so this is a no-op there.  startup_incomplete clears once
+ * the run loop is entered, so a clean run's own teardown stays the only
+ * thing that destroys the session.
+ */
+static int	startup_incomplete;
+static int	backend_listeners_live;
+
+/*
+ * Give the console back.  Idempotent: session is cleared, so an
+ * explicit restore before a message and the atexit backstop do not
+ * both destroy it.
+ */
+static void
+restore_console(void)
+{
+	if (session == NULL)
+		return;
+	if (backend_listeners_live) {
+		wl_list_remove(&new_output_listener.link);
+		wl_list_remove(&new_input_listener.link);
+		backend_listeners_live = 0;
+	}
+	wlr_session_destroy(session);
+	session = NULL;
+	backend = NULL;	/* the cascade above destroyed it */
+}
+
+static void
+restore_console_atexit(void)
+{
+	if (startup_incomplete)
+		restore_console();
+}
+
+/*
+ * Where runtime diagnostics go once the console is graphical: SWM_LOG,
+ * or a file in the runtime dir.  Returns buf, or NULL if the path did
+ * not fit.
+ */
+static const char *
+diag_log_path(char *buf, size_t len)
+{
+	const char	*env, *rd;
+	int		 n;
+
+	env = getenv("SWM_LOG");
+	if (env != NULL && *env != '\0')
+		return (env);
+	rd = getenv("XDG_RUNTIME_DIR");
+	if (rd == NULL || *rd == '\0')
+		return (NULL);
+	n = snprintf(buf, len, "%s/swm-wl.log", rd);
+	if (n < 0 || (size_t)n >= len)
+		return (NULL);
+	return (buf);
+}
+
+/*
+ * The one check that does not need a backend and is certain: the
+ * runtime dir, which libwayland's socket requires and nothing sets on
+ * a box without logind.  It fails here, in text mode, before
+ * wlr_backend_autocreate touches the console, and says what to type.
+ * It sets nothing -- the environment is the user's.
+ *
+ * The seat and the VT are not checked here.  Whether a DRM session can
+ * run is libseat's answer, not a guess from an fd or a socket's mode,
+ * and a guess that errx'd turned a diagnostic into a refusal of
+ * working setups.  autocreate asks the real question; if it says no,
+ * explain_backend_failure() reads the reasons afterwards -- on the
+ * console, which wlroots has by then put back to text.
+ *
+ * A console session is announced, not redirected: once graphical, the
+ * compositor's and its apps' diagnostics cannot be shown on the
+ * screen, so they will go to a file -- named here while the console is
+ * still text.  The redirect itself waits until the backend has
+ * actually started, so a failure before that still prints where it can
+ * be read.
+ */
+static void
+preflight(void)
+{
+	const char	*rd, *logpath;
+	struct stat	 sb;
+	char		 buf[PATH_MAX];
+
+	rd = getenv("XDG_RUNTIME_DIR");
+	if (rd == NULL || *rd == '\0')
+		errx(1, "XDG_RUNTIME_DIR is unset.  Nothing sets it on a "
+		    "box without logind; from your shell:\n"
+		    "  export XDG_RUNTIME_DIR=/tmp/run-%u\n"
+		    "  mkdir -p -m 0700 \"$XDG_RUNTIME_DIR\"\n"
+		    "(pam_rundir does this at login, if you would rather)",
+		    (unsigned)getuid());
+	if (stat(rd, &sb) != 0 || !S_ISDIR(sb.st_mode))
+		errx(1, "XDG_RUNTIME_DIR=%s is not a directory that exists; "
+		    "mkdir -p -m 0700 it, as yourself", rd);
+	if (access(rd, W_OK) != 0)
+		errx(1, "XDG_RUNTIME_DIR=%s is not writable by uid %u; it "
+		    "must be a directory you own", rd, (unsigned)getuid());
+
+	/*
+	 * Nested or headless keeps its stderr on a terminal the user can
+	 * read; only a real console session hides it.  Tell that user,
+	 * once, where it will go.
+	 */
+	if (getenv("WLR_BACKENDS") != NULL || getenv("DISPLAY") != NULL ||
+	    getenv("WAYLAND_DISPLAY") != NULL || !isatty(STDERR_FILENO))
+		return;
+	logpath = diag_log_path(buf, sizeof(buf));
+	if (logpath != NULL)
+		warnx("on a console: once graphical, diagnostics go to %s "
+		    "(set SWM_LOG to change)", logpath);
+}
+
+/*
+ * Send this process's and its children's diagnostics to the log, now
+ * that the console is graphical and can no longer show them.  Only
+ * when a real session took the console (session != NULL) and the
+ * operator did not redirect stderr themselves.  Children inherit the
+ * fds, so their output lands there too.
+ */
+static void
+capture_diagnostics(void)
+{
+	const char	*logpath;
+	int		 fd;
+	char		 buf[PATH_MAX];
+
+	if (session == NULL || !isatty(STDERR_FILENO))
+		return;
+	logpath = diag_log_path(buf, sizeof(buf));
+	if (logpath == NULL)
+		return;
+	fd = open(logpath, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0) {
+		warn("diagnostics stay on this console: %s", logpath);
+		return;
+	}
+	(void)dup2(fd, STDOUT_FILENO);
+	(void)dup2(fd, STDERR_FILENO);
+	if (fd > STDERR_FILENO)
+		(void)close(fd);
+}
+
 /* --- Main ---------------------------------------------------------------- */
 
 int
@@ -8553,11 +8773,33 @@ main(int argc, char **argv)
 	if (getenv("DISPLAY") != NULL)
 		unsetenv("WAYLAND_DISPLAY");
 
+	/*
+	 * The ordinary reasons a start fails -- no runtime dir, no seat,
+	 * not on a console -- are found here, in text mode, before the
+	 * backend takes the screen.  Nothing graphical happens until
+	 * this passes.
+	 */
+	preflight();
+
 	/* wlroots backend — auto-detects DRM or nested. */
 	backend = wlr_backend_autocreate(wl_display_get_event_loop(wl_dpy),
 	    &session);
-	if (backend == NULL)
-		errx(1, "wlr_backend_autocreate failed");
+	if (backend == NULL) {
+		warnx("no backend could be started");
+		explain_backend_failure();
+		exit(1);
+	}
+	/*
+	 * From here to the run loop, any exit must put the console back
+	 * the way it found it before it prints, or the message lands on
+	 * a screen still in graphics mode and is eaten.  The fatal
+	 * checks below call restore_console() first; this atexit is the
+	 * backstop for the ones that just errx (the internal
+	 * "cannot happen" failures).
+	 */
+	startup_incomplete = 1;
+	if (atexit(restore_console_atexit) != 0)
+		warn("atexit");
 
 	/* Renderer and allocator. */
 	renderer = wlr_renderer_autocreate(backend);
@@ -8961,6 +9203,7 @@ main(int argc, char **argv)
 	/* Input listener. */
 	new_input_listener.notify = new_input_handler;
 	wl_signal_add(&backend->events.new_input, &new_input_listener);
+	backend_listeners_live = 1;
 
 	/* Set up libswm screen. */
 	setup_screen();
@@ -8979,9 +9222,17 @@ main(int argc, char **argv)
 	 * go and fix; the rest are usually its consequences and all of
 	 * them were printed as they were found.
 	 */
-	if (load_config(NULL) != 0)
+	if (load_config(NULL) != 0) {
+		/*
+		 * The one ordinary failure that cannot be a preflight
+		 * check: the config needs the screen, which needs the
+		 * backend.  So give the console back before saying so,
+		 * or the message is eaten in graphics mode.
+		 */
+		restore_console();
 		errx(1, "refusing to start on a configuration that did not "
 		    "parse");
+	}
 
 	/*
 	 * Config errors are fatal, and this one is checked here rather
@@ -9000,25 +9251,32 @@ main(int argc, char **argv)
 	bar_font_setup();
 
 	/*
-	 * Add a Wayland socket.  Print the error before tearing down —
-	 * wlr_backend_destroy() can assert with listeners still attached,
-	 * aborting before errx() ever prints.
+	 * The socket comes after the config refusal, so a configuration
+	 * that does not parse opens none.  preflight() already proved
+	 * XDG_RUNTIME_DIR is a writable directory, so a failure here is
+	 * the exceptional one -- the path is too long for a sun_path --
+	 * not the everyday unset variable.  Restore the console before
+	 * saying so.
 	 */
 	socket = wl_display_add_socket_auto(wl_dpy);
 	if (socket == NULL) {
-		warnx("wl_display_add_socket_auto failed "
-		    "(XDG_RUNTIME_DIR unset, or socket path too long?)");
-		wlr_backend_destroy(backend);
-		exit(1);
+		restore_console();
+		errx(1, "could not create a socket in XDG_RUNTIME_DIR=%s "
+		    "(path too long for a unix socket?)",
+		    getenv("XDG_RUNTIME_DIR"));
 	}
 
-	/* Start the backend. */
 	if (!wlr_backend_start(backend)) {
-		warnx("wlr_backend_start failed");
-		wlr_backend_destroy(backend);
-		wl_display_destroy(wl_dpy);
-		exit(1);
+		restore_console();
+		errx(1, "the backend could not be started");
 	}
+
+	/*
+	 * The console is graphical now and holds; anything printed from
+	 * here cannot be shown on it.  Send diagnostics to the file the
+	 * preflight named, before the first frame or the first spawn.
+	 */
+	capture_diagnostics();
 
 	/* Set initial cursor image now that outputs are configured. */
 	wlr_cursor_set_xcursor(cursor, cursor_mgr, "default");
@@ -9049,6 +9307,12 @@ main(int argc, char **argv)
 		wl_event_source_timer_update(bar_timer, 1000);
 	else
 		warnx("bar timer creation failed");
+
+	/*
+	 * Startup is done: the session belongs to the run loop and its
+	 * teardown now, not to the failure handler.
+	 */
+	startup_incomplete = 0;
 
 	/* Main event loop. */
 	wl_display_run(wl_dpy);
@@ -9107,6 +9371,7 @@ main(int argc, char **argv)
 		wl_list_remove(&im_destroy_listener.link);
 		active_input_method = NULL;
 	}
+	backend_listeners_live = 0;
 	wl_list_remove(&new_output_listener.link);
 	wl_list_remove(&output_layout_change_listener.link);
 	wl_list_remove(&new_input_listener.link);
