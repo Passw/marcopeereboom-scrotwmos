@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Protocol version.  Bump major on breaking changes. */
-#define BUS_VERSION_MAJOR	2
+#define BUS_VERSION_MAJOR	3
 #define BUS_VERSION_MINOR	0
 
 /* --- Message types ------------------------------------------------------- */
@@ -80,12 +80,17 @@
 #define BUS_MSG_SCROLL		0x0204
 
 /*
- * Compositor ships its active xkb keymap to the session as an
- * SCM_RIGHTS memfd (wayland-style), so the session's virtual
- * keyboard resolves the forwarded keycodes with the same map the
- * host used.  Without this, any host keymap that differs from the
- * session's built-in default (virtual keyboards, non-us layouts)
- * delivers wrong keysyms to session clients.
+ * Compositor ships its active xkb keymap to the session so the
+ * session's virtual keyboard resolves the forwarded keycodes with the
+ * same map the host used.  Without this, any host keymap that differs
+ * from the session's built-in default (virtual keyboards, non-us
+ * layouts) delivers wrong keysyms to session clients.
+ *
+ * The keymap text is the message payload (wayland-style: the bytes
+ * include the terminating NUL), carried in-band and not as a
+ * descriptor: a container's socketpair could pass an fd, but a VM's
+ * bus is virtio-console, a plain byte stream that drops whatever rides
+ * beside the bytes.  In-band, the same message reaches both.
  */
 #define BUS_MSG_KEYMAP		0x0205
 
@@ -336,9 +341,13 @@ struct bus_scroll {
 };
 
 /*
- * BUS_MSG_KEYMAP — xkb keymap size; the keymap text arrives as an
- * SCM_RIGHTS memfd on the same message.  size includes the
- * terminating NUL, wayland-style.
+ * BUS_MSG_KEYMAP — the keymap text is the message payload; hdr.len is
+ * its length in bytes (size includes the terminating NUL, wayland-
+ * style).  The payload is variable and large — a real keymap is tens
+ * of kilobytes — so it does not ride in the bus_msg union like the
+ * fixed payloads do: bus_conn carries it out-of-line into a heap
+ * buffer bounded by BUS_KEYMAP_MAX.  This struct is the length the
+ * sender validates before it puts the bytes on the wire.
  */
 #define BUS_KEYMAP_MAX	(1024 * 1024)
 struct bus_keymap {

@@ -138,33 +138,35 @@ bus_conn_init(struct bus_conn *conn, int fd, int role)
 	conn->stream = fstat(fd, &st) == 0 && !S_ISSOCK(st.st_mode);
 }
 
-int
-bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
+/*
+ * Send a header and its payload as one gathered write.  hdr->len names
+ * the payload length; the sequence number is stamped here.  payload may
+ * point anywhere (the bus_msg union or a caller-owned buffer such as a
+ * keymap), so this is the one path both fixed and out-of-line payloads
+ * take.  Returns 0 on success, -1 on error.
+ */
+static int
+conn_send_gather(struct bus_conn *conn, struct bus_hdr *hdr,
+    const void *payload)
 {
-	struct bus_hdr	hdr;
 	struct iovec	iov[2];
 	ssize_t		total, n;
 	int		iovcnt;
 
-	/* Validate before sending — defense in depth. */
-	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
-		return (-1);
+	/* Stamp sequence number on the caller's header copy. */
+	hdr->seq = conn->send_seq++;
 
-	/* Copy header and stamp sequence number on the copy. */
-	hdr = msg->hdr;
-	hdr.seq = conn->send_seq++;
-
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
+	iov[0].iov_base = hdr;
+	iov[0].iov_len = sizeof(*hdr);
 	iovcnt = 1;
-	total = (ssize_t)sizeof(hdr);
+	total = (ssize_t)sizeof(*hdr);
 
-	if (hdr.len > 0) {
+	if (hdr->len > 0) {
 		/* POSIX iov_base is void*, not const void*; cast is safe. */
-		iov[1].iov_base = (void *)&msg->u;
-		iov[1].iov_len = (size_t)hdr.len;
+		iov[1].iov_base = (void *)payload;
+		iov[1].iov_len = (size_t)hdr->len;
 		iovcnt = 2;
-		total += (ssize_t)hdr.len;
+		total += (ssize_t)hdr->len;
 	}
 
 	/*
@@ -216,24 +218,53 @@ bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
 		 * and payload.  If the header is fully written, finish
 		 * the payload.  Otherwise, finish the header first.
 		 */
-		if (off < sizeof(hdr)) {
-			if (writen(conn, (const uint8_t *)&hdr + off,
-			    sizeof(hdr) - off) != 0)
+		if (off < sizeof(*hdr)) {
+			if (writen(conn, (const uint8_t *)hdr + off,
+			    sizeof(*hdr) - off) != 0)
 				return (-1);
-			off = sizeof(hdr);
+			off = sizeof(*hdr);
 		}
-		if (hdr.len > 0) {
+		if (hdr->len > 0) {
 			size_t	payload_off;
 
-			payload_off = off - sizeof(hdr);
+			payload_off = off - sizeof(*hdr);
 			if (writen(conn,
-			    (const uint8_t *)&msg->u + payload_off,
-			    (size_t)hdr.len - payload_off) != 0)
+			    (const uint8_t *)payload + payload_off,
+			    (size_t)hdr->len - payload_off) != 0)
 				return (-1);
 		}
 	}
 
 	return (0);
+}
+
+int
+bus_conn_send(struct bus_conn *conn, const struct bus_msg *msg)
+{
+	struct bus_hdr	hdr;
+
+	/* Validate before sending — defense in depth. */
+	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
+		return (-1);
+
+	hdr = msg->hdr;
+	return (conn_send_gather(conn, &hdr, &msg->u));
+}
+
+int
+bus_conn_send_keymap(struct bus_conn *conn, const char *keymap, size_t size)
+{
+	struct bus_keymap	km;
+	struct bus_hdr		hdr;
+
+	km.size = size;
+	if (keymap == NULL || bus_msg_validate_keymap(&km) != 0)
+		return (-1);
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_KEYMAP;
+	hdr.len = size;
+	return (conn_send_gather(conn, &hdr, keymap));
 }
 
 int
@@ -644,6 +675,18 @@ bus_conn_set_nonblock(struct bus_conn *conn)
 }
 
 /*
+ * Drop a pending in-band keymap.  free(NULL) is a no-op, so this is
+ * safe on any message, keymap or not.
+ */
+static void
+keymap_reset(struct bus_conn *conn)
+{
+	free(conn->recv_keymap);
+	conn->recv_keymap = NULL;
+	conn->recv_keymap_len = 0;
+}
+
+/*
  * Nonblocking receive.  Accumulates partial reads across calls.
  *
  * State machine:
@@ -672,9 +715,9 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 
 	/*
 	 * Phase 1: accumulate header bytes.  Use recvmsg so an
-	 * SCM_RIGHTS fd sent with the message (keymap fd) is captured
-	 * instead of being silently closed by the kernel; the fd
-	 * arrives with the first byte of the message.  A byte stream
+	 * SCM_RIGHTS fd sent with the message (an SHM_CREATE memfd) is
+	 * captured instead of being silently closed by the kernel; the
+	 * fd arrives with the first byte of the message.  A byte stream
 	 * is read plainly: nothing rides beside its bytes.
 	 */
 	if (!conn->recv_have_hdr) {
@@ -734,8 +777,43 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 		if (conn->recv_off < sizeof(struct bus_hdr))
 			return (1);	/* still need more header bytes */
 
-		/* Header complete — validate. */
-		if (bus_msg_validate(hdr, BUS_MAX_PAYLOAD) != 0) {
+		/*
+		 * Header complete — validate.  KEYMAP is the one
+		 * variable-length message: its payload is the keymap
+		 * text, too large for the union, so the exact-length
+		 * rule does not apply and it is bounded by its own
+		 * maximum and read out-of-line into a heap buffer.
+		 */
+		if (hdr->type == BUS_MSG_KEYMAP) {
+			/*
+			 * A keymap only ever travels to a session
+			 * (BUS_DIR_TO_SESSION).  Refuse it on a
+			 * compositor-role connection here, before the
+			 * allocation, so a session peer cannot make this
+			 * side churn up to BUS_KEYMAP_MAX per message it
+			 * was never allowed to send.  The completion path
+			 * enforces the same direction rule for every other
+			 * message, but for the keymap that check would come
+			 * after the buffer was already taken and read.
+			 */
+			if (conn->role == BUS_ROLE_COMPOSITOR) {
+				conn->recv_off = 0;
+				return (-1);
+			}
+			if (hdr->len < 1 || hdr->len > BUS_KEYMAP_MAX) {
+				conn->recv_off = 0;
+				return (-1);
+			}
+			/* A prior keymap the caller never took is forfeit. */
+			free(conn->recv_keymap);
+			conn->recv_keymap = malloc((size_t)hdr->len);
+			if (conn->recv_keymap == NULL) {
+				conn->recv_keymap_len = 0;
+				conn->recv_off = 0;
+				return (-1);
+			}
+			conn->recv_keymap_len = (size_t)hdr->len;
+		} else if (bus_msg_validate(hdr, BUS_MAX_PAYLOAD) != 0) {
 			conn->recv_off = 0;
 			return (-1);
 		}
@@ -748,31 +826,52 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 	}
 
 	/*
-	 * Phase 2: accumulate payload bytes.
+	 * Phase 2: accumulate payload bytes.  A keymap lands in its own
+	 * heap buffer at the payload offset; every other payload lands
+	 * in the union right after the header.
 	 */
-	need = sizeof(struct bus_hdr) + (size_t)hdr->len - conn->recv_off;
-	if (need > 0) {
-		n = read(conn->fd, buf + conn->recv_off, need);
-		if (n < 0) {
-			if (errno == EAGAIN || errno == EWOULDBLOCK)
-				return (1);
-			if (errno == EINTR)
-				return (1);
-			return (-1);
-		}
-		if (n == 0)
-			return (-1);	/* EOF mid-payload */
+	{
+		uint8_t	*dst;
 
-		conn->recv_off += (size_t)n;
-		if (conn->recv_off < sizeof(struct bus_hdr) + (size_t)hdr->len)
-			return (1);	/* still need more payload bytes */
+		if (hdr->type == BUS_MSG_KEYMAP)
+			dst = (uint8_t *)conn->recv_keymap +
+			    (conn->recv_off - sizeof(struct bus_hdr));
+		else
+			dst = buf + conn->recv_off;
+
+		need = sizeof(struct bus_hdr) + (size_t)hdr->len -
+		    conn->recv_off;
+		if (need > 0) {
+			n = read(conn->fd, dst, need);
+			if (n < 0) {
+				if (errno == EAGAIN || errno == EWOULDBLOCK)
+					return (1);
+				if (errno == EINTR)
+					return (1);
+				keymap_reset(conn);
+				return (-1);
+			}
+			if (n == 0) {
+				keymap_reset(conn);
+				return (-1);	/* EOF mid-payload */
+			}
+
+			conn->recv_off += (size_t)n;
+			if (conn->recv_off <
+			    sizeof(struct bus_hdr) + (size_t)hdr->len)
+				return (1);	/* more payload bytes */
+		}
 	}
 
 complete:
-	/* Copy assembled message to output. */
+	/*
+	 * Copy assembled message to output.  A keymap's text stays in
+	 * conn->recv_keymap for the caller to take; only fixed payloads
+	 * are copied into the union.
+	 */
 	memset(msg, 0, sizeof(*msg));
 	msg->hdr = *hdr;
-	if (hdr->len > 0)
+	if (hdr->type != BUS_MSG_KEYMAP && hdr->len > 0)
 		memcpy(&msg->u, buf + sizeof(struct bus_hdr),
 		    (size_t)hdr->len);
 
@@ -782,7 +881,8 @@ complete:
 
 	/*
 	 * Apply the same post-read checks as bus_conn_recv():
-	 * direction enforcement, HELLO replay, sequence ordering.
+	 * direction enforcement, HELLO replay, sequence ordering.  A
+	 * keymap rejected here must not leak its heap buffer.
 	 */
 	{
 		int	dir;
@@ -790,23 +890,27 @@ complete:
 		dir = bus_msg_direction(msg->hdr.type);
 		if (conn->role == BUS_ROLE_COMPOSITOR &&
 		    !(dir & BUS_DIR_TO_COMPOSITOR))
-			return (-1);
+			goto reject;
 		if (conn->role == BUS_ROLE_SESSION &&
 		    !(dir & BUS_DIR_TO_SESSION))
-			return (-1);
+			goto reject;
 	}
 
 	if (conn->handshake_done &&
 	    (msg->hdr.type == BUS_MSG_HELLO ||
 	     msg->hdr.type == BUS_MSG_HELLO_ACK))
-		return (-1);
+		goto reject;
 
 	if (conn->recv_started && msg->hdr.seq != conn->recv_seq + 1)
-		return (-1);
+		goto reject;
 
 	conn->recv_seq = msg->hdr.seq;
 	conn->recv_started = 1;
 	return (0);
+
+reject:
+	keymap_reset(conn);
+	return (-1);
 }
 
 int
@@ -817,4 +921,17 @@ bus_conn_take_fd(struct bus_conn *conn)
 	fd = conn->recv_fd;
 	conn->recv_fd = -1;
 	return (fd);
+}
+
+char *
+bus_conn_take_keymap(struct bus_conn *conn, size_t *len)
+{
+	char	*keymap;
+
+	keymap = conn->recv_keymap;
+	if (len != NULL)
+		*len = conn->recv_keymap_len;
+	conn->recv_keymap = NULL;
+	conn->recv_keymap_len = 0;
+	return (keymap);
 }

@@ -831,6 +831,9 @@ test_validate_keymap(void)
 	km.size = 0;
 	CHECK(bus_msg_validate_keymap(&km) == -1, "validate_keymap zero");
 
+	km.size = BUS_KEYMAP_MAX;
+	CHECK(bus_msg_validate_keymap(&km) == 0, "validate_keymap at max");
+
 	km.size = BUS_KEYMAP_MAX + 1;
 	CHECK(bus_msg_validate_keymap(&km) == -1,
 	    "validate_keymap oversized");

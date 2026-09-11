@@ -90,6 +90,15 @@ struct bus_conn {
 	int		recv_fd;	/* SCM_RIGHTS fd from the current
 					 * message, -1 if none; taken via
 					 * bus_conn_take_fd() */
+
+	/*
+	 * A KEYMAP payload is variable-length and too large for the
+	 * bus_msg union, so bus_conn_recv_nb() accumulates it here
+	 * instead.  NULL when none is pending; taken and freed by the
+	 * caller via bus_conn_take_keymap().
+	 */
+	char		*recv_keymap;
+	size_t		 recv_keymap_len;
 };
 
 /*
@@ -179,6 +188,24 @@ int		bus_conn_recv_fd(struct bus_conn *conn,
  * next fd-bearing message arrives.
  */
 int		bus_conn_take_fd(struct bus_conn *conn);
+
+/*
+ * Send a KEYMAP message carrying the keymap text in-band.  size is the
+ * byte count (include the terminating NUL, wayland-style) and must be
+ * 1..BUS_KEYMAP_MAX.  Works on a socket and on a byte stream alike:
+ * nothing rides beside the bytes.  Returns 0 on success, -1 on error.
+ */
+int		bus_conn_send_keymap(struct bus_conn *conn,
+		    const char *keymap, size_t size);
+
+/*
+ * Take ownership of the in-band keymap text captured with the KEYMAP
+ * message just returned by bus_conn_recv_nb().  Returns the buffer
+ * (caller free()s) and stores its length in *len, or NULL (and *len 0)
+ * if the message carried none.  An untaken keymap is freed when the
+ * next keymap arrives.
+ */
+char		*bus_conn_take_keymap(struct bus_conn *conn, size_t *len);
 
 /*
  * Nonblocking receive.  Call when poll/epoll says the fd is readable.

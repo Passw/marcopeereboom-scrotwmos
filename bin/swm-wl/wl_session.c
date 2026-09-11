@@ -1314,41 +1314,29 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 /* --- input forwarding ---------------------------------------------------- */
 
 /*
- * Ship the active xkb keymap to the session when it changed, as an
- * SCM_RIGHTS memfd (wayland-style: size includes the NUL).  The
- * session applies it to its virtual keyboard so forwarded keycodes
- * resolve to the same keysyms the host would produce — without this,
- * a virtual keyboard's synthetic map or a non-us layout delivers
- * wrong keys to session clients.
+ * Ship the active xkb keymap to the session when it changed.  The text
+ * travels in-band as the KEYMAP message payload (wayland-style: size
+ * includes the NUL), not as a descriptor, so a VM guest whose bus is a
+ * plain byte stream gets it too.  The session applies it to its
+ * virtual keyboard so forwarded keycodes resolve to the same keysyms
+ * the host would produce — without this, a virtual keyboard's
+ * synthetic map or a non-us layout delivers wrong keys to session
+ * clients.  wlroots caches the text in kb->keymap_string, so nothing
+ * is allocated or freed here.
  */
 void
 bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 {
-	struct bus_msg	msg;
-
 	if (bs == NULL || kb == NULL || kb->keymap == NULL)
-		return;
-	/*
-	 * The map rides as a descriptor, and a VM's wire carries bytes:
-	 * the VMM relays them with read(2), and the kernel drops what
-	 * rode beside them.  Sent, it would reach the guest as a header
-	 * with nothing attached; not sent, the guest's own default map
-	 * stands until the keymap travels in-band.
-	 */
-	if (bs->cfg.kind == SESSION_KIND_VM)
 		return;
 	if (kb->keymap == bs->sent_keymap)
 		return;
-	if (kb->keymap_fd < 0 || kb->keymap_size == 0 ||
+	if (kb->keymap_string == NULL || kb->keymap_size == 0 ||
 	    kb->keymap_size > BUS_KEYMAP_MAX)
 		return;
 
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_KEYMAP;
-	msg.hdr.len = sizeof(msg.u.keymap);
-	msg.u.keymap.size = kb->keymap_size;
-
-	if (bus_conn_send_fd(&bs->conn, &msg, kb->keymap_fd) != 0) {
+	if (bus_conn_send_keymap(&bs->conn, kb->keymap_string,
+	    kb->keymap_size) != 0) {
 		warnx("session %s: send_keymap failed", bs->name);
 		return;
 	}

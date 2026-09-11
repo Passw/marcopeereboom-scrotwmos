@@ -762,6 +762,189 @@ test_nb_eof(void)
 }
 
 /*
+ * The keymap travels in-band: the compositor sends the text with
+ * bus_conn_send_keymap(), and the session reads it out of the KEYMAP
+ * message with bus_conn_take_keymap() — no descriptor crosses.  The
+ * bytes must arrive intact and be handed over exactly once.
+ */
+static void
+test_nb_keymap_inband(void)
+{
+	struct bus_conn	sender, receiver;
+	struct bus_msg	out;
+	char		*got;
+	size_t		 got_len;
+	static const char km[] =
+	    "xkb_keymap { the whole map rides in the payload };";
+	int		 sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&sender, sv[0], BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&receiver, sv[1], BUS_ROLE_SESSION);
+	sender.handshake_done = 1;
+	receiver.handshake_done = 1;
+	bus_conn_set_nonblock(&receiver);
+
+	CHECK(bus_conn_send_keymap(&sender, km, sizeof(km)) == 0,
+	    "keymap: send in-band");
+	CHECK(bus_conn_recv_nb(&receiver, &out) == 0,
+	    "keymap: recv_nb returns the message");
+	CHECK(out.hdr.type == BUS_MSG_KEYMAP,
+	    "keymap: type is KEYMAP");
+
+	got = bus_conn_take_keymap(&receiver, &got_len);
+	CHECK(got != NULL && got_len == sizeof(km) &&
+	    memcmp(got, km, sizeof(km)) == 0,
+	    "keymap: bytes round-trip intact");
+	free(got);
+
+	/* Handed over exactly once. */
+	got = bus_conn_take_keymap(&receiver, &got_len);
+	CHECK(got == NULL && got_len == 0,
+	    "keymap: nothing left to take");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * A keymap split across two writes must reassemble in the heap buffer:
+ * the payload does not ride in the union, so its accumulation is its
+ * own path.
+ */
+static void
+test_nb_keymap_partial(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	struct bus_hdr	hdr;
+	char		*got;
+	size_t		 got_len, total, split;
+	static const char km[] = "xkb_keymap { split across two writes };";
+	int		 sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_SESSION);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_KEYMAP;
+	hdr.len = sizeof(km);
+	hdr.seq = 0;
+
+	/* Header + half the keymap, then recv_nb must want more. */
+	split = (size_t)hdr.len / 2;
+	CHECK(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+	    write(sv[1], km, split) == (ssize_t)split,
+	    "keymap: wrote header + half the text");
+	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	    "keymap: partial text returns 1");
+
+	total = sizeof(km);
+	CHECK(write(sv[1], km + split, total - split) ==
+	    (ssize_t)(total - split),
+	    "keymap: wrote the rest of the text");
+	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	    "keymap: completed text returns 0");
+
+	got = bus_conn_take_keymap(&conn, &got_len);
+	CHECK(got != NULL && got_len == sizeof(km) &&
+	    memcmp(got, km, sizeof(km)) == 0,
+	    "keymap: split text reassembles intact");
+	free(got);
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * A keymap only ever travels to a session.  A compositor-role
+ * connection rejects an inbound KEYMAP at the header, before it
+ * allocates for the payload, so a session peer cannot make it churn up
+ * to BUS_KEYMAP_MAX on a message it was never allowed to send.
+ */
+static void
+test_nb_keymap_rejected_at_compositor(void)
+{
+	struct bus_conn	conn;
+	struct bus_msg	out;
+	struct bus_hdr	hdr;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_KEYMAP;
+	hdr.len = BUS_KEYMAP_MAX;	/* a large would-be allocation */
+	hdr.seq = 0;
+
+	CHECK(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr),
+	    "keymap: wrote a KEYMAP header at a compositor conn");
+	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	    "keymap: compositor conn rejects an inbound keymap");
+	CHECK(conn.recv_keymap == NULL,
+	    "keymap: rejected keymap allocated no buffer");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * The sender refuses a keymap outside 1..BUS_KEYMAP_MAX, and the
+ * receiver rejects an over-limit KEYMAP header before it allocates.
+ */
+static void
+test_nb_keymap_limits(void)
+{
+	struct bus_conn	conn, sender;
+	struct bus_msg	out;
+	struct bus_hdr	hdr;
+	char		one = 'x';
+	int		sv[2], p[2];
+
+	/* Sender bounds: NULL text, zero size, over the maximum. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0)
+		return;
+	bus_conn_init(&sender, p[0], BUS_ROLE_COMPOSITOR);
+	sender.handshake_done = 1;
+	CHECK(bus_conn_send_keymap(&sender, NULL, 1) == -1,
+	    "keymap: send rejects NULL text");
+	CHECK(bus_conn_send_keymap(&sender, &one, 0) == -1,
+	    "keymap: send rejects zero size");
+	CHECK(bus_conn_send_keymap(&sender, &one,
+	    (size_t)BUS_KEYMAP_MAX + 1) == -1,
+	    "keymap: send rejects over-limit size");
+	close(p[0]);
+	close(p[1]);
+
+	/* Receiver bounds: an over-limit KEYMAP header is rejected. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&conn, sv[0], BUS_ROLE_SESSION);
+	conn.handshake_done = 1;
+	bus_conn_set_nonblock(&conn);
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_KEYMAP;
+	hdr.len = (uint64_t)BUS_KEYMAP_MAX + 1;
+	hdr.seq = 0;
+	CHECK(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr),
+	    "keymap: wrote over-limit header");
+	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	    "keymap: recv_nb rejects over-limit header");
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
  * Write two messages back-to-back.  recv_nb returns each one, then
  * returns 1 when drained.
  */
@@ -1305,9 +1488,10 @@ test_stream_pty(void)
 	/* A descriptor cannot cross a byte stream, and is refused. */
 	if (pipe(pv) == 0) {
 		memset(&msg, 0, sizeof(msg));
-		msg.hdr.type = BUS_MSG_KEYMAP;
-		msg.hdr.len = sizeof(msg.u.keymap);
-		msg.u.keymap.size = 1;
+		msg.hdr.type = BUS_MSG_SHM_CREATE;
+		msg.hdr.len = sizeof(msg.u.shm_create);
+		msg.u.shm_create.shm_id = 1;
+		msg.u.shm_create.size = 4096;
 		errno = 0;
 		CHECK(bus_conn_send_fd(&conn, &msg, pv[0]) == -1 &&
 		    errno == ENOTSOCK,
@@ -1476,6 +1660,10 @@ main(void)
 	test_nb_complete_message();
 	test_nb_partial_header();
 	test_nb_partial_payload();
+	test_nb_keymap_inband();
+	test_nb_keymap_partial();
+	test_nb_keymap_rejected_at_compositor();
+	test_nb_keymap_limits();
 	test_nb_eof();
 	test_nb_multiple_messages();
 	test_nb_direction_enforcement();

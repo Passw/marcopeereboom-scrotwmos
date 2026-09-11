@@ -2000,52 +2000,23 @@ bus_handle_shutdown(void)
 }
 
 /*
- * KEYMAP: the compositor's active xkb keymap, delivered as an
- * SCM_RIGHTS memfd.  Apply it to the bus keyboard so forwarded
- * keycodes resolve to the keysyms the host produced — the built-in
- * default only matches when the host also runs it.
+ * KEYMAP: the compositor's active xkb keymap, delivered in-band as the
+ * message payload (no descriptor).  Apply it to the bus keyboard so
+ * forwarded keycodes resolve to the keysyms the host produced — the
+ * built-in default only matches when the host also runs it.
  */
 static void
-bus_handle_keymap(struct bus_msg *msg)
+bus_handle_keymap(void)
 {
 	struct xkb_context	*ctx;
 	struct xkb_keymap	*keymap;
 	char			*str;
 	size_t			 size;
-	int			 fd;
 
-	fd = bus_conn_take_fd(&bus);
-	if (bus_msg_validate_keymap(&msg->u.keymap) != 0) {
-		wlr_log(WLR_ERROR, "KEYMAP: invalid payload");
-		if (fd >= 0)
-			close(fd);
-		return;
-	}
-	if (fd < 0) {
-		wlr_log(WLR_ERROR, "KEYMAP: no fd attached");
-		return;
-	}
-	size = (size_t)msg->u.keymap.size;
-
-	/*
-	 * The claimed size travels separately from the fd; a shorter
-	 * backing file would SIGBUS the strnlen walk below.
-	 */
-	{
-		struct stat	st;
-
-		if (fstat(fd, &st) != 0 || st.st_size < (off_t)size) {
-			wlr_log(WLR_ERROR,
-			    "KEYMAP: fd smaller than claimed size");
-			close(fd);
-			return;
-		}
-	}
-
-	str = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-	close(fd);
-	if (str == MAP_FAILED) {
-		wlr_log(WLR_ERROR, "KEYMAP: mmap: %s", strerror(errno));
+	str = bus_conn_take_keymap(&bus, &size);
+	if (str == NULL || size == 0) {
+		wlr_log(WLR_ERROR, "KEYMAP: no keymap bytes");
+		free(str);
 		return;
 	}
 
@@ -2053,7 +2024,7 @@ bus_handle_keymap(struct bus_msg *msg)
 	keymap = (ctx != NULL) ? xkb_keymap_new_from_buffer(ctx, str,
 	    strnlen(str, size), XKB_KEYMAP_FORMAT_TEXT_V1,
 	    XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
-	munmap(str, size);
+	free(str);
 	if (keymap == NULL) {
 		wlr_log(WLR_ERROR, "KEYMAP: compile failed");
 		if (ctx != NULL)
@@ -2107,7 +2078,7 @@ bus_handle_msg(struct bus_msg *msg)
 		bus_handle_output_size(msg);
 		break;
 	case BUS_MSG_KEYMAP:
-		bus_handle_keymap(msg);
+		bus_handle_keymap();
 		break;
 	case BUS_MSG_SURFACE_CLOSE:
 		bus_handle_close(msg);
