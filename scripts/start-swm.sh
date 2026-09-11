@@ -88,6 +88,25 @@ if [ "$(id -u)" -ne 0 ] && grep -qE \
 	    SWM_VT="$SWM_VT" SWM_REEXEC=1 "$0"
 fi
 
+# The compositor drops privilege back to the invoking user, but the
+# sudo re-exec above hands the root pass root's USER and SHELL, and the
+# compositor keeps whatever it was launched with.  A host program it
+# then spawns would run with USER=root and SHELL=/bin/sh, and foot would
+# open the wrong shell.  Establish the invoking user's identity here, in
+# the launcher, the way a login or .xinitrc does -- never in the
+# compositor.  Read it from the passwd file so SHELL is the login shell
+# whatever this script was run from; SUDO_UID names the invoking user on
+# the root pass, id -u on the first.  HOME is already carried across the
+# re-exec above and privsep guards it, so it is left alone.
+swm_uid="${SUDO_UID:-$(id -u)}"
+swm_ent=$(getent passwd "$swm_uid" 2>/dev/null || true)
+if [ -n "$swm_ent" ]; then
+	USER=$(echo "$swm_ent" | cut -d: -f1)
+	swm_shell=$(echo "$swm_ent" | cut -d: -f7)
+	[ -n "$USER" ] && export USER LOGNAME="$USER"
+	[ -n "$swm_shell" ] && export SHELL="$swm_shell"
+fi
+
 # Errors go to the screen AND the log: hiding stderr in a file makes
 # a compositor that refused to start look like a script that did
 # nothing at all.  The guests' serial output (stdout) goes to its own
