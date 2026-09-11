@@ -43,6 +43,7 @@
 #include <time.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1290,6 +1291,16 @@ privsep_init(void)
 		 * Never returns.
 		 */
 		(void)close(sv[0]);
+		/*
+		 * Die when the launcher dies.  The monitor is root and
+		 * holds the sessions; orphaned, it would keep them and
+		 * the compositor child alive with no one to reach them.
+		 * SIGTERM so monitor_loop's handler tears the sessions
+		 * down; the compositor child, which arms its own
+		 * PR_SET_PDEATHSIG, follows when this exits.
+		 */
+		if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0)
+			warn("privsep: PR_SET_PDEATHSIG");
 		monitor_loop(sv[1], pid, seat_fd);
 		/* NOTREACHED */
 		_exit(0);

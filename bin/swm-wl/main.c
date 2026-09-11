@@ -49,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 
 #ifndef SWM_NAME
@@ -8774,6 +8775,27 @@ main(int argc, char **argv)
 	    wl_display_get_event_loop(wl_dpy), SIGHUP, sighup_handler, NULL);
 	if (sighup_source == NULL)
 		errx(1, "failed to install SIGHUP handler");
+
+	/*
+	 * Die when whatever launched us dies.  A compositor whose
+	 * launcher is gone -- the script exited, the VT login ended, a
+	 * test harness that forgot to kill it -- must not linger: it
+	 * keeps the DRM master or a wayland-N socket, and the next start
+	 * ends up fighting a corpse for the screen.  SIGTERM, not
+	 * SIGKILL, so the handler above runs the clean shutdown and
+	 * takes the app children down with it.  Set after the handler is
+	 * installed, so the signal is caught, not defaulted.  Cleared
+	 * across fork, so a spawned app never inherits it.  In the
+	 * privsep case this is the compositor child; the root monitor
+	 * arms its own in privsep.c.
+	 */
+	if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0)
+		warn("PR_SET_PDEATHSIG");
+	if (getppid() == 1) {
+		/* The launcher already died in the gap above. */
+		warnx("launcher gone; exiting");
+		exit(0);
+	}
 
 	/*
 	 * Privsep monitor watchdog: if the root monitor dies, its
