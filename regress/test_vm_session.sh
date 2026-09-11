@@ -269,6 +269,9 @@ workspace_session[2]	= vm1
 workspace_session[3]	= vm1
 workspace_session[4]	= vm1
 workspace_session[5]	= vm1
+# ws 1 names nobody and is where the host-side term spawns; the
+# default says so.  Unnamed with none set spawns nothing.
+session_default		= host
 program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
 program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOR'

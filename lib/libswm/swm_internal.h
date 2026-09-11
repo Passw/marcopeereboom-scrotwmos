@@ -332,6 +332,13 @@ enum {
 #define SWM_SESSION_NET_HOST		3
 
 #define SWM_SESSION_NAME_MAX	64
+
+/*
+ * The reserved session name meaning "the host": a workspace or the
+ * session_default that names it spawns on the host, no daemon, no
+ * isolation.  A user cannot name a real session this.
+ */
+#define SWM_SESSION_HOST_NAME	"host"
 #define SWM_SESSION_MOUNTS_MAX	32
 #define SWM_SESSION_ENV_MAX	32
 
@@ -348,6 +355,9 @@ struct swm_session {
 	char			 name[SWM_SESSION_NAME_MAX];
 	int			 defined;	/* set by session_*, not by
 						   workspace_session */
+	int			 host;		/* the reserved "host" session:
+						   spawns here fork on the host,
+						   no daemon, no isolation */
 	int			 isolation;	/* SWM_SESSION_* */
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
 	int			 clipboard;	/* SWM_CLIP_* */
@@ -634,6 +644,10 @@ struct swm_screen {
 	int			managed_count;
 	struct swm_win_list	iconified;
 	struct swm_session_list	sessions;	/* configured sessions */
+	struct swm_session	*session_default; /* routes a workspace with no
+						   workspace_session; NULL means
+						   an unnamed workspace spawns
+						   nothing */
 };
 
 /* --- Context ------------------------------------------------------------- */
@@ -906,6 +920,9 @@ struct swm_session	*session_find_or_create(struct swm_screen *,
 			    const char *, char **);
 int			 setconfwssession(uint8_t, const char *, const char *,
 			    int, char **);
+int			 setconfsessiondefault(uint8_t, const char *,
+			    const char *, int, char **);
+struct swm_session	*ws_spawn_session(struct swm_workspace *);
 void			 session_cfg_init(struct swm_screen *);
 void			 session_cfg_cleanup(struct swm_screen *);
 void			 session_cfg_reload_reset(struct swm_screen *);

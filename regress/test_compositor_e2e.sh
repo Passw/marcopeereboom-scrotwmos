@@ -25,7 +25,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 
-PLAN=49
+PLAN=51
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -209,6 +209,10 @@ wayland_output_width	= 2560
 wayland_output_height	= 1600
 session_isolation[test]	= none
 session_daemon[test]	= $SCROTWMD
+# The workspaces here carry no workspace_session; the default routes
+# their spawns into this session.  Without it an unnamed workspace
+# spawns nothing (fail closed).
+session_default		= test
 session_isolation[junk]	= none
 session_daemon[junk]	= $GARBAGE
 session_isolation[linger]	= none
@@ -601,6 +605,65 @@ else
 	echo "    exit=$_trc"
 	sed 's/^/    /' "$CWORK/two.log" | tail -4
 	fail "the parse ran past the first bad line, or did not exit 1"
+fi
+
+# The host is a routing target, not a session.  A session_* key on the
+# reserved name would try to make it one; it is refused at parse, before
+# any socket exists, and the compositor does not start.
+printf 'bar_enabled\t= 0\nsession_isolation[host]\t= container\n' \
+    > "$CWORK/host.conf"
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/host.conf" \
+    > "$CWORK/host.log" 2>&1 && _hrc=0 || _hrc=$?
+if [ "$_hrc" -eq 1 ] &&
+    grep -q "reserved for the host" "$CWORK/host.log" &&
+    ! grep -q 'Running on Wayland display' "$CWORK/host.log"; then
+	pass "a session_* key on the reserved host name refuses to start"
+else
+	echo "    exit=$_hrc"
+	sed 's/^/    /' "$CWORK/host.log" | tail -4
+	fail "session_*[host] was accepted, or failed for the wrong reason"
+fi
+
+# No session and no session_default: the spawn is refused and said,
+# and nothing runs.  Fail closed -- never a guess between
+# the host and a jail.  A live compositor, since routing happens at the
+# keybind, not at parse.
+if [ -z "$WTYPE" ]; then
+	skip_note "wtype not found (missing-default refusal needs a keystroke)" 1
+else
+	printf 'bar_enabled\t= 0\nprogram[term]\t= %s -t nodefault -d 60000\n' \
+	    "$TEST_CLIENT" > "$CWORK/nd.conf"
+	env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nd.conf" \
+	    > "$CWORK/nd.log" 2>&1 &
+	_ndpid=$!
+	_ndsock=""
+	_i=0
+	while [ $_i -lt 100 ]; do
+		_ndsock=$(sed -n 's/.*Running on Wayland display //p' \
+		    "$CWORK/nd.log" 2> /dev/null | tr -d '\n')
+		[ -n "$_ndsock" ] && [ -S "$CWORK/$_ndsock" ] && break
+		_ndsock=""
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if [ -n "$_ndsock" ]; then
+		env -u DISPLAY WAYLAND_DISPLAY="$_ndsock" XDG_RUNTIME_DIR="$CWORK" \
+		    "$WTYPE" -M alt -M shift -k Return -m shift -m alt \
+		    2>> "$CWORK/nd.log" || true
+	fi
+	if [ -n "$_ndsock" ] &&
+	    wait_for_log "$CWORK/nd.log" \
+	    'has no session and no session_default; refusing the spawn' 50 &&
+	    ! pgrep -f "wl_test_client -t nodefault" > /dev/null; then
+		pass "a spawn with no session and no default is refused, and nothing runs"
+	else
+		sed 's/^/    /' "$CWORK/nd.log" | grep -v '^    >' | tail -5
+		fail "a spawn with no session and no default ran, or was not refused"
+	fi
+	kill -TERM "$_ndpid" 2> /dev/null
+	wait "$_ndpid" 2> /dev/null
 fi
 
 # A configuration that is merely absent is not a broken one: with no

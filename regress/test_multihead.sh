@@ -71,6 +71,9 @@ modkey			= Mod4
 border_width		= 1
 wayland_output_width	= $OUT_W
 wayland_output_height	= $OUT_H
+# No sessions here: a host-only test.  The default must still be said
+# -- an unnamed workspace with none spawns nothing.
+session_default		= host
 program[a]		= $TESTAPP -t mh-a -c $A_COLOR -p solid -d 120000
 program[b]		= $TESTAPP -t mh-b -c $B_COLOR -p solid -d 120000
 bind[a]			= MOD+Shift+Return
@@ -120,7 +123,7 @@ fi
 
 run_with 2
 _rc=$?
-if [ "$(grep -c 'output HEADLESS-[0-9]*: mode' "$WORK/wm2.log")" -eq 2 ]; then
+if [ "$(grep -cE 'output HEADLESS-[0-9]+:.*mode' "$WORK/wm2.log")" -eq 2 ]; then
 	pass "both monitors come up"
 else
 	grep -i output "$WORK/wm2.log" | sed 's/^/    /'

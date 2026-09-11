@@ -87,6 +87,14 @@ session_find_or_create(struct swm_screen *s, const char *name, char **emsg)
 	ss->isolation = SWM_SESSION_NONE;
 	ss->clipboard = SWM_CLIP_DENY;
 	ss->net = SWM_SESSION_NET_NONE;
+	/*
+	 * "host" is reserved: a workspace or the default that names it
+	 * spawns on the host, with no daemon and no isolation.  Marked
+	 * here so every path that resolves the name -- workspace_session
+	 * and session_default alike -- sees the same host.
+	 */
+	if (strcasecmp(name, SWM_SESSION_HOST_NAME) == 0)
+		ss->host = 1;
 
 	TAILQ_INSERT_TAIL(&s->sessions, ss, entry);
 	return (ss);
@@ -149,6 +157,67 @@ setconfwssession(uint8_t asop, const char *selector, const char *value,
 	return (0);
 }
 
+/*
+ * session_default = session_name
+ *
+ * The session a workspace with no workspace_session routes its spawns
+ * through -- host, a container, or a vm.  With none set, an unnamed
+ * workspace spawns nothing: the routing refuses rather than guess.  The
+ * name resolves like workspace_session's, "host" included.
+ */
+int
+setconfsessiondefault(uint8_t asop, const char *selector, const char *value,
+    int flags, char **emsg)
+{
+	struct swm_session	*ss;
+	int			 i;
+
+	(void)flags;
+
+	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
+		return (1);
+
+	if (selector != NULL && selector[0] != '\0') {
+		ALLOCSTR(emsg, "session_default takes no [selector]");
+		return (1);
+	}
+
+	if (value == NULL || value[0] == '\0') {
+		ALLOCSTR(emsg, "missing session name");
+		return (1);
+	}
+
+	if (ctx == NULL)
+		return (0);
+
+	for (i = 0; i < ctx->num_screens; i++) {
+		ss = session_find_or_create(&ctx->screens[i], value, emsg);
+		if (ss == NULL)
+			return (1);
+		ctx->screens[i].session_default = ss;
+	}
+
+	return (0);
+}
+
+/*
+ * The session a spawn on this workspace routes through: the workspace's
+ * own if it names one, otherwise the screen's session_default (host, a
+ * container, or a vm).  NULL means neither is set -- the caller must
+ * refuse the spawn, never guess.  Whether the result forks on the host
+ * is the caller's read of ss->host; this only resolves which session.
+ */
+struct swm_session *
+ws_spawn_session(struct swm_workspace *ws)
+{
+	if (ws == NULL)
+		return (NULL);
+	if (ws->session != NULL)
+		return (ws->session);
+	/* The workspace knows its screen; a caller cannot pair them wrong. */
+	return (ws->s->session_default);
+}
+
 /* --- init / cleanup ----------------------------------------------------- */
 
 void
@@ -179,6 +248,8 @@ session_cfg_cleanup(struct swm_screen *s)
 			free(ss->envp[i]);
 		free(ss);
 	}
+	/* The default pointed into the list just freed. */
+	s->session_default = NULL;
 }
 
 /*
@@ -201,6 +272,8 @@ session_cfg_reload_reset(struct swm_screen *s)
 		ss->nmounts = 0;
 		ss->nenvp = 0;
 	}
+	/* The re-parse restores it; a reload that drops it clears it. */
+	s->session_default = NULL;
 	/*
 	 * workspace_lookup, not get_workspace: the getter creates
 	 * workspaces on demand, and a reload would materialize all

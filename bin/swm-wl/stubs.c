@@ -970,6 +970,16 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		ALLOCSTR(emsg, "session option requires [name] selector");
 		return (1);
 	}
+	/*
+	 * The host is a routing target, not a session: it has no daemon,
+	 * no isolation, no caps.  A session_* key on the reserved name
+	 * would try to make it one, so it is refused where the name is.
+	 */
+	if (strcasecmp(selector, SWM_SESSION_HOST_NAME) == 0) {
+		ALLOCSTR(emsg, "'%s' is reserved for the host and takes "
+		    "no session options", SWM_SESSION_HOST_NAME);
+		return (1);
+	}
 
 	if (value == NULL || value[0] == '\0') {
 		ALLOCSTR(emsg, "missing value");

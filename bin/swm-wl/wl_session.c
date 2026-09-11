@@ -136,8 +136,6 @@ static bool		 ws_runs_session(struct swm_workspace *,
 			    struct bus_session *);
 static struct swm_workspace *ws_running_session(struct swm_screen *,
 		    struct bus_session *);
-static bool	ws_accepts_session(struct swm_workspace *,
-		    struct bus_session *);
 
 struct bus_session {
 	char			 name[BUS_SESSION_NAME_MAX];
@@ -1516,13 +1514,22 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
  * A bus surface may only land on a workspace its own session owns or
  * on an unassigned one.
  */
-static bool
+bool
 ws_accepts_session(struct swm_workspace *ws, struct bus_session *bs)
 {
 	if (ws == NULL)
 		return (false);
 	if (ws->session == NULL)
 		return (true);
+	/*
+	 * A native window (no bus session) belongs on the host: an
+	 * unnamed workspace or one named host.  Not "wherever no daemon
+	 * runs" -- a vault whose daemon died, or a typo'd name, still owns
+	 * its workspace, and a host window parked there would read as the
+	 * vault's.
+	 */
+	if (bs == NULL)
+		return (ws->session->host != 0);
 	return (bus_session_for_name(ws->session->name) == bs);
 }
 
@@ -2139,14 +2146,23 @@ session_bus_launch_configured(void)
 	for (i = 0; i < ctx->num_screens; i++) {
 		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
 			/*
+			 * The reserved host session is a marker for the
+			 * spawn router, not a session to launch: nothing
+			 * defines it and nothing should.  It is the one
+			 * undefined name that is not a typo.
+			 */
+			if (ss->host)
+				continue;
+			/*
 			 * A session that exists only because
 			 * workspace_session named it is a typo, not a
 			 * session.  Fail at config time — at spawn
-			 * time the stub would fail open to the host.
+			 * time the stub would fail closed and say so, but
+			 * the operator should hear it before that.
 			 */
 			if (!ss->defined)
-				errx(1, "workspace_session names "
-				    "undefined session '%s'", ss->name);
+				errx(1, "workspace_session or session_default "
+				    "names undefined session '%s'", ss->name);
 			if ((ss->cg_mem_max != 0 || ss->cg_mem_high != 0 ||
 			    ss->cg_swap_max != 0 || ss->cg_pids_max != 0 ||
 			    ss->cg_cpu_weight != 0 ||

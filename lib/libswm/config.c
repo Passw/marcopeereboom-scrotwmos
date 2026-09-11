@@ -1629,6 +1629,7 @@ struct config_option configopt[] = {
 	{ "session_cpu_max",			setconfsession,		SWM_S_SESSION_CPU_MAX },
 	{ "session_cpu_weight",			setconfsession,		SWM_S_SESSION_CPU_WEIGHT },
 	{ "session_daemon",			setconfsession,		SWM_S_SESSION_DAEMON },
+	{ "session_default",			setconfsessiondefault,	0 },
 	{ "session_disk",			setconfsession,		SWM_S_SESSION_DISK },
 	{ "session_env",			setconfsession,		SWM_S_SESSION_ENV },
 	{ "session_gpu",			setconfsession,		SWM_S_SESSION_GPU },

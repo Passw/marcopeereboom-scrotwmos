@@ -2039,6 +2039,136 @@ TEST(session_cfg_init_cleanup_lifecycle)
 	session_cfg_cleanup(&test_screen);
 }
 
+TEST(session_host_name_marked)
+{
+	struct swm_session	*ss;
+	char			*emsg = NULL;
+
+	init_test_env();
+	/* The reserved name is marked host, case-insensitively. */
+	ss = session_find_or_create(&test_screen, "host", &emsg);
+	ASSERT(ss != NULL);
+	ASSERT_EQ(ss->host, 1);
+	ASSERT(session_find_or_create(&test_screen, "HOST", &emsg) == ss);
+	/* A normal session is not host. */
+	ss = session_find_or_create(&test_screen, "work", &emsg);
+	ASSERT(ss != NULL);
+	ASSERT_EQ(ss->host, 0);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(ws_spawn_session_uses_workspace)
+{
+	struct swm_session	*c;
+	char			*emsg = NULL;
+
+	init_test_env();
+	c = session_find_or_create(&test_screen, "work", &emsg);
+	test_ws.session = c;
+	ASSERT(ws_spawn_session(&test_ws) == c);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(ws_spawn_session_falls_to_default)
+{
+	struct swm_session	*c;
+	char			*emsg = NULL;
+
+	init_test_env();
+	c = session_find_or_create(&test_screen, "work", &emsg);
+	test_ws.session = NULL;			/* unnamed workspace */
+	test_screen.session_default = c;	/* takes the default */
+	ASSERT(ws_spawn_session(&test_ws) == c);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(ws_spawn_session_none_without_default)
+{
+	init_test_env();
+	test_ws.session = NULL;
+	test_screen.session_default = NULL;
+	/* No workspace session and no default: nothing to route to. */
+	ASSERT(ws_spawn_session(&test_ws) == NULL);
+	/* A NULL workspace is safe too. */
+	ASSERT(ws_spawn_session(NULL) == NULL);
+}
+
+TEST(session_default_cleared_on_cleanup)
+{
+	struct swm_session	*c;
+	char			*emsg = NULL;
+
+	init_test_env();
+	c = session_find_or_create(&test_screen, "work", &emsg);
+	test_screen.session_default = c;
+	session_cfg_cleanup(&test_screen);
+	/* The default pointed into the freed list. */
+	ASSERT(test_screen.session_default == NULL);
+}
+
+TEST(session_default_cleared_on_reload_reset)
+{
+	struct swm_session	*c;
+	char			*emsg = NULL;
+
+	init_test_env();
+	c = session_find_or_create(&test_screen, "work", &emsg);
+	test_screen.session_default = c;
+	test_ws.session = c;
+	session_cfg_reload_reset(&test_screen);
+	/*
+	 * A reload starts from nothing named: the re-parse restores the
+	 * default, and one that drops it must leave it gone.  The sessions
+	 * themselves survive (a launched daemon still references them).
+	 */
+	ASSERT(test_screen.session_default == NULL);
+	ASSERT(session_lookup(&test_screen, "work") == c);
+	session_cfg_cleanup(&test_screen);
+}
+
+TEST(setconfsessiondefault_selector_rejected)
+{
+	char	*emsg = NULL;
+	int	 rv;
+
+	rv = setconfsessiondefault(SWM_ASOP_BASIC, "1", "work", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(setconfsessiondefault_missing_value)
+{
+	char	*emsg = NULL;
+	int	 rv;
+
+	rv = setconfsessiondefault(SWM_ASOP_BASIC, NULL, NULL, 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+	emsg = NULL;
+
+	rv = setconfsessiondefault(SWM_ASOP_BASIC, NULL, "", 0, &emsg);
+	ASSERT_EQ(rv, 1);
+	ASSERT(emsg != NULL);
+	free(emsg);
+}
+
+TEST(setconfsessiondefault_null_ctx_succeeds)
+{
+	extern struct swm_ctx	*ctx;
+	struct swm_ctx		*saved_ctx;
+	char			*emsg = NULL;
+	int			 rv;
+
+	saved_ctx = ctx;
+	ctx = NULL;
+	rv = setconfsessiondefault(SWM_ASOP_BASIC, NULL, "work", 0, &emsg);
+	ctx = saved_ctx;
+	ASSERT_EQ(rv, 0);
+	ASSERT(emsg == NULL);
+}
+
 TEST(setconfwssession_missing_selector)
 {
 	char	*emsg = NULL;
@@ -2348,6 +2478,15 @@ main(void)
 	run_session_find_or_create_null_name();
 	run_session_find_or_create_long_name();
 	run_session_cfg_init_cleanup_lifecycle();
+	run_session_host_name_marked();
+	run_ws_spawn_session_uses_workspace();
+	run_ws_spawn_session_falls_to_default();
+	run_ws_spawn_session_none_without_default();
+	run_session_default_cleared_on_cleanup();
+	run_session_default_cleared_on_reload_reset();
+	run_setconfsessiondefault_selector_rejected();
+	run_setconfsessiondefault_missing_value();
+	run_setconfsessiondefault_null_ctx_succeeds();
 	run_setconfwssession_missing_selector();
 	run_setconfwssession_empty_selector();
 	run_setconfwssession_invalid_workspace();

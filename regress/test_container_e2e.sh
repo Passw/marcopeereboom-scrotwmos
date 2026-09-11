@@ -160,6 +160,11 @@ session_env[test]	= LANG=en_US.UTF-8
 session_env[test]	= XKB_DEFAULT_LAYOUT=us
 session_env[test]	= XDG_RUNTIME_DIR=/tmp
 session_env[test]	= MOZ_ENABLE_WAYLAND=1
+# ws 1-5 carry no workspace_session of their own; the default routes
+# their spawns into this container, the way an operator who runs one
+# session names it once instead of per workspace.  Without it, an
+# unnamed workspace would spawn nothing (fail closed).
+session_default		= test
 program[term]		= foot -o colors.background=000000 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
 program[gvspawn]	= gvim -f --clean
 bind[gvspawn]		= MOD+Shift+g

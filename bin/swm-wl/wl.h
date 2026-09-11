@@ -375,6 +375,13 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t delta_discrete);
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
 struct bus_session *bus_session_for_name(const char *name);
+/*
+ * May a window of this session (NULL: a native, host window) sit on
+ * this workspace?  Its own session's, or an unnamed one, for a bus
+ * window; an unnamed or host-named one, for a native window.  Asked of
+ * a new surface and of a move alike.
+ */
+bool	ws_accepts_session(struct swm_workspace *, struct bus_session *);
 /* What a session is, for the spawn path that must not enter a VM. */
 int	bus_session_is_vm(const struct bus_session *);
 const char *bus_session_name(const struct bus_session *);

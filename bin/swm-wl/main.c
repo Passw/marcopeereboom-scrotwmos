@@ -2590,8 +2590,17 @@ action_mvws(int idx)
 	w = s->focus;
 	ows = w->ws;
 
-	/* Reject cross-session moves. */
-	if (ows->session != ws->session) {
+	/*
+	 * A guest's window stays on its session's workspaces: the move
+	 * is allowed only between workspaces of one label, its own.  A
+	 * host window goes wherever the host owns -- an unnamed
+	 * workspace or one named host -- which comparing labels got
+	 * wrong: a workspace named host and an unnamed one under a host
+	 * default are the same place, and the move between them was
+	 * refused.
+	 */
+	if (wl_win_is_bus(WL_WIN(w)) ? ows->session != ws->session :
+	    !ws_accepts_session(ws, NULL)) {
 		warnx("mvws: cannot move across sessions (%s -> %s)",
 		    ows->session ? ows->session->name : "default",
 		    ws->session ? ws->session->name : "default");
@@ -3488,9 +3497,23 @@ action_reload(void)
 	bar_extra_stop();
 	swm_reload_config(ctx, NULL);
 	setup_spawn_wayland();
-	if (load_config(fp) != 0)
+	if (load_config(fp) != 0) {
+		int	i;
+
 		warnx("reload: the configuration did not parse; the lines "
 		    "before the one named above were applied");
+		/*
+		 * A half-applied reload must not route anything by a
+		 * default it re-read before the bad line: the workspaces
+		 * named after that line are still unnamed, and with the
+		 * default standing their next spawn would go wherever it
+		 * points -- the host, from what the user still sees as a
+		 * vault.  Drop the default; an unnamed workspace refuses
+		 * until a reload that parses restores it.
+		 */
+		for (i = 0; i < ctx->num_screens; i++)
+			ctx->screens[i].session_default = NULL;
+	}
 	bar_font_setup();
 	bar_extra_setup();
 	do_stack();
@@ -3598,6 +3621,7 @@ action_spawn_custom(const char *name)
 	struct spawn_prog	*sp;
 	struct bus_session	*bs = NULL;
 	struct swm_region	*sr;
+	struct swm_session	*cs;
 	char			**real_args;
 	char			 tokbuf[128];
 	int			 argc, i;
@@ -3613,52 +3637,57 @@ action_spawn_custom(const char *name)
 	    name, sp->argv[0]);
 
 	/*
-	 * Route the spawn through the FOCUSED workspace's session
-	 * daemon — the daemon is the Wayland server for session
-	 * apps; a host-side fork+exec would bypass it.  The focused
-	 * region, not the root region: on multihead they differ, and
-	 * routing off the wrong output would put a vaulted app on
-	 * the host.  A session's daemon is used whenever it exists,
-	 * isolation none included; only true daemonless stubs spawn
-	 * host-side.  A workspace assigned to an isolated session
-	 * whose daemon is gone fails closed.  A workspace with no
-	 * session runs on the host: it is the host workspace, and its
-	 * spawn is a native fork+exec, not the first session that
-	 * happens to be configured.
+	 * Route the spawn through the FOCUSED workspace's session — the
+	 * daemon is the Wayland server for session apps, and a host-side
+	 * fork would bypass it.  The focused region, not the root: on
+	 * multihead they differ, and routing off the wrong output would
+	 * put a vaulted app on the host.
+	 *
+	 * Which session: the workspace's own; or, when it names none, the
+	 * configured session_default (host, a container, or a vm).  With
+	 * neither, the spawn is refused -- an unnamed workspace with no
+	 * default spawns nothing rather than guess between the host and a
+	 * jail.  "host" is a real session that forks on the host.  A real
+	 * session's daemon is used whenever it exists, isolation none
+	 * included; an isolated session whose daemon is gone, or an
+	 * undefined stub (a workspace_session typo), fails closed.  The
+	 * surface lands on the focused workspace either way: an unnamed
+	 * workspace accepts any session's surface, and the spawn carries
+	 * the focused ws as its hint.
 	 */
 	/*
 	 * No focused region means no screen to put a window on, and no
-	 * way to know which workspace the spawn belongs to.  Refuse it:
-	 * keyboard input still arrives with no output, so the binding
-	 * is live even when nothing is shown.
+	 * way to know which workspace the spawn belongs to.  Refuse it.
 	 */
 	sr = wscr.base.r_focus;
 	if (sr == NULL || sr->ws == NULL) {
 		warnx("spawn_custom: no focused region; refusing the spawn");
 		return;
 	}
-	if (sr->ws->session != NULL) {
-		struct swm_session	*cs = sr->ws->session;
-
+	cs = ws_spawn_session(sr->ws);
+	if (cs == NULL) {
+		warnx("spawn_custom: workspace %d has no session and no "
+		    "session_default; refusing the spawn", sr->ws->idx + 1);
+		return;
+	}
+	if (!cs->host) {
 		/*
-		 * Refuse undefined stubs too: config reload can mint
-		 * one (workspace_session typo) after the startup errx
-		 * already ran — without this, the typo fails open to
-		 * the host.  A session that had a daemon configured is
-		 * not a daemonless stub either: its daemon gone — dead,
-		 * or the session flipped to none by a reload while it
-		 * was — must not fall through to the host.
+		 * Refuse undefined stubs too: config reload can mint one
+		 * (workspace_session typo) after the startup errx already
+		 * ran.  A session that had a daemon configured is not a
+		 * daemonless stub either: its daemon gone -- dead, or the
+		 * session flipped to none by a reload while it was -- must
+		 * not fall through to the host.
 		 */
 		bs = bus_session_for_name(cs->name);
 		if (bs == NULL && (cs->daemon_path != NULL ||
 		    cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
-			warnx("spawn_custom: session %s has no "
-			    "daemon; refusing host-side spawn",
-			    cs->name);
+			warnx("spawn_custom: session %s has no daemon; "
+			    "refusing host-side spawn", cs->name);
 			return;
 		}
 	}
-	/* No session on this workspace: bs stays NULL, fork on the host. */
+	/* host session, or a daemonless stub: bs stays NULL, fork on host. */
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
 		int	len, off;
