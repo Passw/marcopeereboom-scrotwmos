@@ -6711,18 +6711,34 @@ new_output_handler(struct wl_listener *listener, void *data)
 				break;
 			}
 		}
-		if (mode == NULL) {
+		if (mode == NULL && wl_list_empty(&output->modes)) {
 			/*
-			 * No matching fixed mode — use a custom mode.
-			 * Virtual outputs (headless, nested Wayland/X11)
-			 * have no mode list; DRM outputs that lack the
-			 * requested resolution can still try it.
+			 * No mode list at all: a virtual output (headless,
+			 * nested Wayland/X11).  A custom mode is the only
+			 * kind it has, so honour the requested size.
 			 */
-			warnx("output %s: mode %dx%d not in mode list, "
-			    "setting custom mode", output->name,
-			    wayland_output_width, wayland_output_height);
+			warnx("output %s: virtual output, custom mode %dx%d",
+			    output->name, wayland_output_width,
+			    wayland_output_height);
 			wlr_output_state_set_custom_mode(&state,
 			    wayland_output_width, wayland_output_height, 0);
+		} else if (mode == NULL) {
+			/*
+			 * A physical output that does not list this size.
+			 * Forcing it as a custom mode is how the screen
+			 * went black: a DRM driver accepts a mode the panel
+			 * cannot scan out, the commit succeeds, and nothing
+			 * is displayed -- and the message saying why is on
+			 * that black screen.  Fall back to what the display
+			 * says it can do, and say so.
+			 */
+			mode = wlr_output_preferred_mode(output);
+			warnx("output %s: %dx%d is not a mode this display "
+			    "offers; using its preferred %dx%d instead",
+			    output->name, wayland_output_width,
+			    wayland_output_height,
+			    mode != NULL ? mode->width : 0,
+			    mode != NULL ? mode->height : 0);
 		}
 	}
 	if (mode == NULL &&
@@ -6743,7 +6759,8 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	warnx("output %s: %dx%d phys %dx%dmm scale %.1f (config %.1f)",
 	    output->name,
-	    mode ? mode->width : 0, mode ? mode->height : 0,
+	    mode ? mode->width : wayland_output_width,
+	    mode ? mode->height : wayland_output_height,
 	    output->phys_width, output->phys_height, oscale,
 	    wayland_scale);
 
@@ -8368,13 +8385,19 @@ load_config(FILE *primary)
 	 * ~/.scrotwmos-wayland.conf overrides the base config for
 	 * Wayland-only settings (scale, DPI env vars via autorun,
 	 * font adjustments, etc.) without affecting X11.
+	 *
+	 * Only when the config was found on the default path.  -f names
+	 * exactly one file to use, and an overlay pulled in behind it is
+	 * a surprise: it is what put the operator's 2560x1600 onto every
+	 * test's headless output, and loaded the same file twice when -f
+	 * happened to name the overlay itself.
 	 */
 	{
 		struct stat	 sb;
 		char		*home, *wlconf;
 
 		home = getenv("HOME");
-		if (home != NULL) {
+		if (conf_file == NULL && home != NULL) {
 			if (asprintf(&wlconf, "%s/.scrotwmos-wayland.conf",
 			    home) == -1)
 				err(1, "load_config: asprintf");
