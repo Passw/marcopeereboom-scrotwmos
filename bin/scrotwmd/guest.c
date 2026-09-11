@@ -96,7 +96,13 @@
 
 /* What the launcher's child_exec gives a daemon; the same here. */
 #define GUEST_PATH	"/usr/bin:/bin:/usr/local/bin"
-#define GUEST_SHELL	"/bin/sh"
+/*
+ * loksh, so the guest's login shell reads the ksh .profile the volume
+ * carries -- the same shell the container gets by config.  The disk
+ * provides it; deriving the shell from the guest's own passwd is the
+ * identity work still to do.
+ */
+#define GUEST_SHELL	"/bin/loksh"
 
 /* The compositor's option, in the argv PID 1 execs it with. */
 #define GUEST_ARGV0	"scrotwmd"
