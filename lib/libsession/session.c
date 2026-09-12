@@ -986,6 +986,66 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	/*
+	 * The share is opt-in.  When on, it names one directory to bind at
+	 * /share and one group that owns it.  Only a container takes it
+	 * (XXX a vm is to get it through virtio-fs); the dir
+	 * is absolute and bounded; the group clears the same floor as a
+	 * session_uid so it cannot be a system group.  The monitor opens
+	 * and validates the dir itself (owner, mode, setgid) at launch --
+	 * a stat here would be a TOCTOU against the compositor's word.
+	 */
+	if (cfg->share) {
+		if (cfg->kind != SESSION_KIND_CONTAINER) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "the share is only for a container session");
+			return (-1);
+		}
+		if (cfg->share_dir == NULL || cfg->share_dir[0] != '/') {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "the share needs share_dir, an absolute "
+				    "path");
+			return (-1);
+		}
+		if (strlen(cfg->share_dir) >= SESSION_PATH_MAX) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "share_dir is longer than %d",
+				    SESSION_PATH_MAX);
+			return (-1);
+		}
+		if (cfg->share_gid < SESSION_UID_FLOOR) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "share_gid %u is below the floor %u",
+				    (unsigned)cfg->share_gid, SESSION_UID_FLOOR);
+			return (-1);
+		}
+		if (cfg->share_gid >= (gid_t)-1) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "share_gid %u is the no-group id",
+				    (unsigned)cfg->share_gid);
+			return (-1);
+		}
+		/*
+		 * The sharers' group must be a bare number that names no
+		 * real host group -- the same gate session_uid_ok puts on
+		 * the uid.  The floor is a denylist, not proof the gid is
+		 * synthetic: LDAP/AD RID maps land above it, and setgroups
+		 * would then give the session that real group's files.
+		 */
+		if (getgrgid((gid_t)cfg->share_gid) != NULL) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "share_gid %u is a real group",
+				    (unsigned)cfg->share_gid);
+			return (-1);
+		}
+	}
+
 	if (cfg->seccomp < SESSION_SECCOMP_NONE ||
 	    cfg->seccomp > SESSION_SECCOMP_BASIC) {
 		if (errbuf != NULL)
@@ -1288,6 +1348,96 @@ session_vm_files_close(struct session_config *cfg)
 	if (cfg->disk_fd > 0)
 		(void)close(cfg->disk_fd);
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
+}
+
+/*
+ * Open and validate the share directory, as the monitor, before any
+ * fork.  O_PATH gets a handle without content access.  The container
+ * later binds the share by path but pins this fd and refuses unless
+ * the bound inode is this one, so the exact inode validated here is
+ * the one mounted (see setup_rootfs_inner).  The gate: a directory,
+ * setgid (so new files inherit the group), group == share_gid, and
+ * owned by root (so no session can chmod or chgrp it).  The checks run
+ * specific-first so each refusal is its own; owner is last.  Records
+ * the fd in cfg->share_fd.
+ */
+int
+session_share_open(struct session_config *cfg, char *errbuf, size_t errlen)
+{
+	struct stat	st;
+	int		fd;
+
+	/*
+	 * O_PATH: a handle to the inode without content access, kept so
+	 * the child can pin and inode-compare the bound /share against
+	 * it.  O_DIRECTORY rejects a non-directory (a symlinked final
+	 * component too, since O_NOFOLLOW yields a symlink fd that
+	 * O_DIRECTORY then refuses).
+	 */
+	fd = open(cfg->share_dir, O_PATH | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC | O_NOCTTY);
+	if (fd < 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "cannot open share_dir %s: %s",
+			    cfg->share_dir, strerror(errno));
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "cannot stat share_dir: %s", strerror(errno));
+		(void)close(fd);
+		return (-1);
+	}
+	if (!S_ISDIR(st.st_mode)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "share_dir is not a directory");
+		(void)close(fd);
+		return (-1);
+	}
+	if (!(st.st_mode & S_ISGID)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "share_dir is not setgid (chmod g+s it)");
+		(void)close(fd);
+		return (-1);
+	}
+	if (st.st_gid != cfg->share_gid) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "share_dir group is %u, not share_gid %u",
+			    (unsigned)st.st_gid, (unsigned)cfg->share_gid);
+		(void)close(fd);
+		return (-1);
+	}
+	if (st.st_uid != 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "share_dir is owned by %u, not root",
+			    (unsigned)st.st_uid);
+		(void)close(fd);
+		return (-1);
+	}
+	cfg->share_fd = fd;
+	return (0);
+}
+
+void
+session_share_close(struct session_config *cfg)
+{
+	if (cfg->share_fd > 0)
+		(void)close(cfg->share_fd);
+	cfg->share_fd = 0;
+}
+
+int
+session_same_inode(int fd, const char *path)
+{
+	struct stat	fst, pst;
+
+	if (fstat(fd, &fst) != 0 || stat(path, &pst) != 0)
+		return (-1);
+	return (fst.st_dev == pst.st_dev && fst.st_ino == pst.st_ino);
 }
 
 int
@@ -1787,6 +1937,10 @@ remount_recursive_ro(const struct session_config *cfg)
 		if (strncmp(mpoints[j], "/dev/dri/", 9) == 0)
 			continue;
 
+		/* Skip the share bind: it is writable by design. */
+		if (cfg->share && strcmp(mpoints[j], "/share") == 0)
+			continue;
+
 		/* Skip user-specified writable mounts. */
 		for (i = 0; i < (size_t)cfg->nmounts; i++) {
 			if (cfg->mounts[i].flags == SESSION_MOUNT_RW &&
@@ -1881,6 +2035,70 @@ setup_rootfs_inner(const struct session_config *cfg)
 	/* User bind mounts. */
 	if (setup_mounts(cfg->mounts, cfg->nmounts) != 0)
 		return (-1);
+
+	/*
+	 * The share, bound from the monitor's validated dirfd -- not by
+	 * re-walking share_dir, so the inode mounted is the exact one the
+	 * monitor checked.  Two calls: bind, then remount to add
+	 * nosuid,nodev (they do not take on the initial bind).  It stays
+	 * rw; remount_recursive_ro skips it.
+	 */
+	if (cfg->share) {
+		char	src[SESSION_PATH_MAX + sizeof(OLD_ROOT)];
+		int	same;
+
+		/*
+		 * The share was asked for; a missing dirfd is a launch
+		 * failure, not a silent skip.  The monitor sets it, so
+		 * this never fires -- but a share that vanishes must fail
+		 * closed, never come up with no /share.
+		 */
+		if (cfg->share_fd <= 0) {
+			warnx("share: no dirfd for a share session");
+			return (-1);
+		}
+
+		/*
+		 * The host is still reachable at OLD_ROOT (detached just
+		 * below), so bind share_dir from there, the way the render
+		 * nodes are.  A path bind after pivot_root works where a
+		 * /proc/self/fd or open_tree bind of the dirfd returns
+		 * EINVAL.  Confinement is not lost: the monitor pinned and
+		 * validated the exact inode in cfg->share_fd, and we refuse
+		 * unless the inode the bind landed on IS that inode -- so a
+		 * rename racing between the monitor's check and this bind
+		 * cannot substitute another directory.
+		 */
+		if (mkdir("/share", 0755) != 0 && errno != EEXIST) {
+			warn("share: mkdir /share");
+			return (-1);
+		}
+		if (snprintf_safe(src, sizeof(src), "%s%s", OLD_ROOT,
+		    cfg->share_dir) != 0)
+			return (-1);
+		if (mount(src, "/share", NULL, MS_BIND, NULL) != 0) {
+			warn("share: bind %s -> /share", src);
+			return (-1);
+		}
+		same = session_same_inode(cfg->share_fd, "/share");
+		if (same != 1) {
+			if (same < 0)
+				warn("share: inode check on /share");
+			else
+				warnx("share: /share is not the validated "
+				    "directory");
+			return (-1);
+		}
+		/* Add nosuid,nodev; it stays rw (remount_recursive_ro skips). */
+		if (mount(NULL, "/share", NULL,
+		    MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV, NULL) != 0) {
+			warn("share: remount /share nosuid,nodev");
+			return (-1);
+		}
+		/* The dirfd has done its job.  (const is advisory post-fork.) */
+		(void)close(cfg->share_fd);
+		((struct session_config *)cfg)->share_fd = 0;
+	}
 
 	/* Detach old root now that all bind mounts are done. */
 	if (umount2(OLD_ROOT, MNT_DETACH) != 0)
@@ -2060,6 +2278,17 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 			} else if (setgroups(0, NULL) != 0) {
 				_exit(SESSION_EXIT_SETID);
 			}
+		} else if (cfg->share && cfg->share_gid != 0) {
+			/*
+			 * A sharing container keeps exactly the sharers'
+			 * group, so the setgid /share dir and umask 002
+			 * (below) make its files group-writable to the
+			 * other sessions.  Nothing else.
+			 */
+			gid_t	sg = cfg->share_gid;
+
+			if (setgroups(1, &sg) != 0)
+				_exit(SESSION_EXIT_SETID);
 		} else if (setgroups(0, NULL) != 0) {
 			_exit(SESSION_EXIT_SETID);
 		}
@@ -2072,6 +2301,15 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		if (drop_caps() != 0)
 			_exit(SESSION_EXIT_CAPS);
 	}
+
+	/*
+	 * A sharing session writes group-writable files, so the setgid
+	 * /share dir and the shared group actually let another session
+	 * read and write them.  umask 002 keeps the group-write bit; the
+	 * default 022 would strip it.  It carries across the execve.
+	 */
+	if (cfg->share)
+		(void)umask(0002);
 
 	/*
 	 * A VM session has no PID-1 reaper above it, so the VMM
@@ -2307,16 +2545,32 @@ child_setup(const struct session_config *cfg, int sync_fd)
 	 * alive for child_exec().
 	 */
 	{
-		int	bfd = cfg->bus_fd, keep = 3;
+		int	bfd = cfg->bus_fd, keep[2], nkeep = 1;
 
+		/*
+		 * The share dirfd, opened by the monitor, must survive this
+		 * sweep to reach the bind in setup_rootfs_inner.  Move it
+		 * clear of the bus's slot (3) first, then keep it.
+		 */
+		if (cfg->share && cfg->share_fd > 0) {
+			int	nfd = fcntl(cfg->share_fd, F_DUPFD_CLOEXEC, 4);
+
+			if (nfd < 0)
+				_exit(SESSION_EXIT_FDSETUP);
+			(void)close(cfg->share_fd);
+			/* Safe: we own this memory post-fork, const is advisory. */
+			((struct session_config *)cfg)->share_fd = nfd;
+		}
 		if (bfd != 3) {
 			if (dup2(bfd, 3) < 0)
 				_exit(SESSION_EXIT_FDSETUP);
 			(void)close(bfd);
 		}
-		/* Safe: we own this memory post-fork, const is advisory. */
 		((struct session_config *)cfg)->bus_fd = 3;
-		close_all_but(&keep, 1);
+		keep[0] = 3;
+		if (cfg->share && cfg->share_fd > 0)
+			keep[nkeep++] = cfg->share_fd;
+		close_all_but(keep, nkeep);
 	}
 	(void)sigprocmask(SIG_SETMASK, &old, NULL);
 

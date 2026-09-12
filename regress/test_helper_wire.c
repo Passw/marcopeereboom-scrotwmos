@@ -74,7 +74,7 @@ test_bus_mode_minimal(void)
 	    "serialize failed");
 	ASSERT(hdr.magic == HELPER_MAGIC_REQ, "bad magic");
 	ASSERT(hdr.version == HELPER_VERSION, "bad version");
-	ASSERT(hdr.nstrings == 6, "expected 6 strings for bus mode");
+	ASSERT(hdr.nstrings == 7, "expected 7 strings for bus mode");
 	ASSERT(hdr.nargv == 0, "bus mode should have nargv=0");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -114,6 +114,9 @@ test_full_config(void)
 	in.run_uid = 65001;
 	in.run_gid = 65001;
 	in.session_uid = 500123;
+	in.share = 1;
+	in.share_gid = 500500;
+	in.share_dir = "/srv/scrotwmos/share";
 	in.cg_mem_max = 2ULL * 1024 * 1024 * 1024;	/* 2 GiB */
 	in.cg_mem_high = 1536ULL * 1024 * 1024;	/* 1.5 GiB */
 	in.cg_swap_max = 512ULL * 1024 * 1024;
@@ -138,7 +141,7 @@ test_full_config(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 6 + 4 + 2, "expected 12 strings");
+	ASSERT(hdr.nstrings == 7 + 4 + 2, "expected 13 strings");
 	ASSERT(hdr.nmounts == 2, "nmounts");
 	ASSERT(hdr.nenvp == 2, "nenvp");
 
@@ -154,6 +157,9 @@ test_full_config(void)
 	ASSERT(out.run_uid == 65001, "run_uid");
 	ASSERT(out.run_gid == 65001, "run_gid");
 	ASSERT(out.session_uid == 500123, "session_uid");
+	ASSERT(out.share == 1, "share");
+	ASSERT(out.share_gid == 500500, "share_gid");
+	ASSERT_STR(out.share_dir, "/srv/scrotwmos/share", "share_dir");
 	ASSERT(out.cg_mem_max == 2ULL * 1024 * 1024 * 1024, "cg_mem_max");
 	ASSERT(out.cg_mem_high == 1536ULL * 1024 * 1024, "cg_mem_high");
 	ASSERT(out.cg_swap_max == 512ULL * 1024 * 1024, "cg_swap_max");
@@ -202,7 +208,7 @@ test_custom_mode(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nargv == 3, "expected 3 argv entries");
-	ASSERT(hdr.nstrings == 6 + 3, "expected 9 strings");
+	ASSERT(hdr.nstrings == 7 + 3, "expected 10 strings");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -237,8 +243,9 @@ test_empty_strings(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	/* Three named empty, and a VM's three paths unnamed: six NULs. */
-	ASSERT(hdr.str_total == 6, "6 empty strings = 6 NUL bytes");
+	/* Three named empty, a VM's three paths and share_dir unnamed:
+	 * seven NULs. */
+	ASSERT(hdr.str_total == 7, "7 empty strings = 7 NUL bytes");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -246,6 +253,9 @@ test_empty_strings(void)
 	ASSERT_STR(out.name, "", "name");
 	ASSERT_STR(out.rootfs, "", "rootfs");
 	ASSERT_STR(out.daemon_path, "", "daemon_path");
+	/* Share off: the flag is 0 and the empty share_dir comes back NULL. */
+	ASSERT(out.share == 0, "share off round-trips as 0");
+	ASSERT(out.share_dir == NULL, "an empty share_dir comes back NULL");
 
 	free(strtab);
 	PASS("test_empty_strings");
@@ -315,7 +325,7 @@ test_max_mounts(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nmounts == SESSION_MOUNTS_MAX, "nmounts");
-	ASSERT(hdr.nstrings == 6 + 2 * SESSION_MOUNTS_MAX,
+	ASSERT(hdr.nstrings == 7 + 2 * SESSION_MOUNTS_MAX,
 	    "string count");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -377,7 +387,7 @@ test_vm_files(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 6, "expected 6 strings");
+	ASSERT(hdr.nstrings == 7, "expected 7 strings");
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
 	ASSERT_STR(out.kernel_path, "/boot/vmlinuz", "kernel_path mismatch");

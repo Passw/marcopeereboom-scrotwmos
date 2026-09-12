@@ -46,6 +46,30 @@
 #include <sys/wait.h>
 #include "lib/libcompat/strl.h"
 
+/*
+ * A getgrgid interposer, so the "names a real group" refusals
+ * (session_uid_ok and the share_gid gate) are deterministic instead of
+ * gated on whatever groups the build box happens to have.  The link
+ * resolves libsession's getgrgid to this: it names one group, at
+ * TEST_REAL_GID; every other gid returns NULL, so the rest of the
+ * validation behaves exactly as against a clean host.
+ */
+#define TEST_REAL_GID	500999U
+struct group *
+getgrgid(gid_t gid)
+{
+	static struct group	g;
+	static char		nm[] = "swm-test-grp";
+
+	if (gid != (gid_t)TEST_REAL_GID)
+		return (NULL);
+	g.gr_name = nm;
+	g.gr_passwd = nm;
+	g.gr_gid = gid;
+	g.gr_mem = NULL;
+	return (&g);
+}
+
 static int	tests_run;
 static int	tests_passed;
 static int	tests_skipped;
@@ -552,33 +576,181 @@ test_session_uid(void)
 		/*
 		 * run_gid becomes this number too, so a uid that names a
 		 * real group is refused even when no user owns it.
+		 * Deterministic via the getgrgid interposer at TEST_REAL_GID
+		 * (no passwd entry there, so the group check is what fires).
 		 */
-		{
-			struct group	*gr;
-			uid_t		 grp = 0;
-
-			setgrent();
-			while ((gr = getgrent()) != NULL)
-				if (gr->gr_gid >= SESSION_UID_FLOOR &&
-				    gr->gr_gid < (uid_t)-1 &&
-				    getpwuid(gr->gr_gid) == NULL) {
-					grp = gr->gr_gid;
-					break;
-				}
-			endgrent();
-			if (grp != 0)
-				ASSERT(session_uid_ok(grp,
-				    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
-				    sizeof(errbuf)) == -1 &&
-				    strstr(errbuf, "real group") != NULL,
-				    "uid_ok: a real group's number is refused");
-			else
-				printf("  (no group at/above the floor; "
-				    "real-group refusal not exercised here)\n");
-		}
+		ASSERT(session_uid_ok(TEST_REAL_GID, SESSION_KIND_CONTAINER,
+		    NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "real group") != NULL,
+		    "uid_ok: a uid that names a real group is refused");
 	}
 	tests_passed++;
 	printf("PASS: session uid: explicit, floored, and the authority\n");
+}
+
+static void
+test_share(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+	char			dir[] = "/tmp/swmshare.XXXXXX";
+	struct stat		st;
+
+	tests_run++;
+
+	/* validate: the share is container-only for now. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.share = 1;
+	cfg.share_dir = "/srv/share";
+	cfg.share_gid = SESSION_UID_FLOOR;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "container") != NULL,
+	    "validate: the share is refused on a daemon");
+
+	/* validate: share_dir must be absolute. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.share = 1;
+	cfg.share_dir = "relative/share";
+	cfg.share_gid = SESSION_UID_FLOOR;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "absolute") != NULL,
+	    "validate: a relative share_dir is refused");
+
+	/* validate: share_gid clears the floor. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.share = 1;
+	cfg.share_dir = "/srv/share";
+	cfg.share_gid = SESSION_UID_FLOOR - 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "below the floor") != NULL,
+	    "validate: a share_gid below the floor is refused");
+
+	/* validate: share_gid must stay below (gid_t)-1. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.share = 1;
+	cfg.share_dir = "/srv/share";
+	cfg.share_gid = (gid_t)-1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "no-group") != NULL,
+	    "validate: a share_gid of (gid_t)-1 is refused");
+
+	/* validate: a NULL share_dir is refused (not dereferenced). */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.share = 1;
+	cfg.share_dir = NULL;
+	cfg.share_gid = SESSION_UID_FLOOR;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "absolute") != NULL,
+	    "validate: a NULL share_dir is refused");
+
+	/* validate: an over-long share_dir is refused. */
+	{
+		char	longp[SESSION_PATH_MAX + 8];
+
+		longp[0] = '/';
+		memset(longp + 1, 'a', sizeof(longp) - 2);
+		longp[sizeof(longp) - 1] = '\0';
+		default_config(&cfg);
+		cfg.kind = SESSION_KIND_CONTAINER;
+		cfg.share = 1;
+		cfg.share_dir = longp;
+		cfg.share_gid = SESSION_UID_FLOOR;
+		ASSERT(session_config_validate(&cfg, errbuf,
+		    sizeof(errbuf)) == -1 && strstr(errbuf, "longer") != NULL,
+		    "validate: an over-long share_dir is refused");
+	}
+
+	/*
+	 * validate: a share_gid that names a real host group is refused.
+	 * Deterministic via the getgrgid interposer at TEST_REAL_GID.
+	 */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.share = 1;
+	cfg.share_dir = "/srv/share";
+	cfg.share_gid = TEST_REAL_GID;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "real group") != NULL,
+	    "validate: a share_gid naming a real group is refused");
+
+	/* validate: a valid container share passes. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.share = 1;
+	cfg.share_dir = "/srv/share";
+	cfg.share_gid = SESSION_UID_FLOOR;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "validate: a valid container share passes");
+
+	/*
+	 * session_share_open is the monitor's gate.  The accept path needs
+	 * a root-owned dir (the container e2e covers it); here, unprivileged,
+	 * drive the refusals on a dir we own.
+	 */
+	if (mkdtemp(dir) == NULL) {
+		printf("  (mkdtemp failed; share_open refusals not tested)\n");
+	} else {
+		default_config(&cfg);
+		cfg.share = 1;
+		cfg.share_dir = dir;
+
+		/* No setgid bit: refused. */
+		(void)chmod(dir, 0775);
+		cfg.share_gid = SESSION_UID_FLOOR;
+		ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "setgid") != NULL,
+		    "share_open: a dir without setgid is refused");
+
+		/* Setgid, but its group is not share_gid: refused. */
+		(void)chmod(dir, 02775);
+		(void)stat(dir, &st);
+		cfg.share_gid = (gid_t)st.st_gid + 1;
+		ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "share_gid") != NULL,
+		    "share_open: a wrong group is refused");
+
+		/* Right group, but owned by us, not root: refused. */
+		if (geteuid() != 0) {
+			cfg.share_gid = (gid_t)st.st_gid;
+			ASSERT(session_share_open(&cfg, errbuf,
+			    sizeof(errbuf)) == -1 &&
+			    strstr(errbuf, "root") != NULL,
+			    "share_open: a non-root owner is refused");
+		} else {
+			printf("  (running as root; non-root-owner refusal "
+			    "not exercised here)\n");
+		}
+
+		/* A share_dir that cannot be opened is refused. */
+		cfg.share_dir = "/nonexistent/swmshare/xyzzy";
+		cfg.share_gid = SESSION_UID_FLOOR;
+		ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "cannot open") != NULL,
+		    "share_open: a share_dir that will not open is refused");
+
+		/* The inode guard: the fd's dir matches itself, not another. */
+		{
+			int	dfd = open(dir, O_RDONLY | O_DIRECTORY);
+
+			if (dfd >= 0) {
+				ASSERT(session_same_inode(dfd, dir) == 1,
+				    "same_inode: the fd's own dir matches");
+				ASSERT(session_same_inode(dfd, "/tmp") == 0,
+				    "same_inode: a different dir does not match");
+				(void)close(dfd);
+			}
+		}
+
+		(void)rmdir(dir);
+	}
+
+	tests_passed++;
+	printf("PASS: share: validated, and the monitor's gate\n");
 }
 
 /*
@@ -2561,6 +2733,7 @@ main(int argc, char *argv[])
 	test_bus_argv();
 	test_flip_helpers();
 	test_session_uid();
+	test_share();
 	test_vm_files_as_user();
 	test_kill_nonexistent();
 	test_kill_exited_child();

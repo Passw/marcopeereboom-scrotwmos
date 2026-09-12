@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=63
+PLAN=69
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -112,6 +112,16 @@ chmod 777 "$WORKDIR/vaultdata" "$WORKDIR/shared_rw"
 echo seed > "$WORKDIR/shared_ro/seed"
 chmod 644 "$WORKDIR/shared_ro/seed"
 
+# The one shared dir the /share mechanism binds.  Provisioned the way
+# the monitor demands it: owned by root, group == share_gid (500500,
+# numeric -- no named group needed), setgid so members' new files
+# inherit the group.  The sessions run as their own uid and share
+# through this group.
+SHARE_DIR="$WORKDIR/share"
+mkdir -p "$SHARE_DIR"
+sudo chown 0:500500 "$SHARE_DIR"
+sudo chmod 2775 "$SHARE_DIR"
+
 # Each container runs as its own session_uid, so it needs a home it
 # owns -- not the user's home, which is the host's and is 0700 anyway.
 # Provision one per session, owned by the uid, the way a VM's volume
@@ -169,6 +179,11 @@ cat > "$WORKDIR/swm.conf" <<EOF
 bar_font		= Terminus (TTF):pixelsize=22:antialias=false
 wayland_output_width	= 2560
 wayland_output_height	= 1600
+# The one shared dir and its group.  The monitor opens share_dir,
+# checks it is root-owned, setgid, group == share_gid, then binds it
+# at /share for each session_share session (see the provisioning above).
+share_dir		= $WORKDIR/share
+share_gid		= 500500
 session_isolation[test]	= container
 session_uid[test]	= 500001
 session_rootfs[test]	= $ROOTFS
@@ -260,6 +275,7 @@ session_mount[sha]	= $WORKDIR/shared_ro /shro ro
 session_mount[sha]	= $WORKDIR/shared_rw /shrw rw
 session_mount[sha]	= $WORKDIR/home/sha /home/sha rw
 session_env[sha]	= HOME=/home/sha
+session_share[sha]	= 1
 session_isolation[shb]	= container
 session_uid[shb]	= 500005
 session_rootfs[shb]	= $ROOTFS
@@ -270,6 +286,7 @@ session_mount[shb]	= $WORKDIR/shared_ro /shro ro
 session_mount[shb]	= $WORKDIR/shared_rw /shrw rw
 session_mount[shb]	= $WORKDIR/home/shb /home/shb rw
 session_env[shb]	= HOME=/home/shb
+session_share[shb]	= 1
 session_isolation[agentc]	= container
 session_uid[agentc]	= 500006
 session_rootfs[agentc]	= $ROOTFS
@@ -310,6 +327,15 @@ program[sharo]		= sh -c 'cat /shro/seed >/dev/null && echo SHA-RO-READ-OK; touch
 bind[sharo]		= MOD+F8
 program[shbr]		= sh -c 'cat /shrw/from_a >/dev/null 2>&1 && echo SHB-SEES-A || echo SHB-BLIND'
 bind[shbr]		= MOD+F9
+# The /share mechanism (setgid group), distinct from the /shrw bind above.
+program[shawr]		= sh -c 'echo hi > /share/from_sha && echo SHARE-A-WROTE || echo SHARE-A-FAIL'
+bind[shawr]		= MOD+Shift+d
+program[shbrd]		= sh -c 'cat /share/from_sha >/dev/null 2>&1 && echo SHARE-B-READ || echo SHARE-B-NOREAD'
+bind[shbrd]		= MOD+Shift+e
+program[shoff]		= sh -c '[ -w /share ] && echo SHARE-OFF-BAD || echo SHARE-OFF-OK'
+bind[shoff]		= MOD+Shift+f
+program[shflags]	= sh -c 'l=\$(grep " /share " /proc/self/mountinfo); echo "\$l" | grep -q nosuid && echo "\$l" | grep -q nodev && echo SHARE-FLAGS-OK || echo SHARE-FLAGS-BAD'
+bind[shflags]		= MOD+Shift+h
 program[ndns]		= /probe/netprobe hostnet dns $NT_HOST
 bind[ndns]		= MOD+F10
 program[ntcp]		= /probe/netprobe hosttcp tcp $NT_IP $NT_PORT
@@ -976,6 +1002,39 @@ fi
 key 9 alt
 key F9 alt
 wait_marker "] SHB-SEES-A$" "shared rw: session B sees A's write"
+
+# ── The /share mechanism: one setgid group, two distinct uids ───────
+# sha (500004) and shb (500005) run as their own uids but share the
+# 500500 group.  A file sha writes into /share is owned by sha's uid
+# and the share group, group-writable, so shb reads (and could write)
+# it.  A session without session_share has no writable /share.
+key 8 alt
+key d alt shift
+wait_marker "] SHARE-A-WROTE$" "share: session A writes to /share"
+key h alt shift
+wait_marker "] SHARE-FLAGS-OK$" "share: /share is mounted nosuid,nodev"
+_owner=$(stat -c '%u:%g' "$SHARE_DIR/from_sha" 2>/dev/null)
+if [ "$_owner" = "500004:500500" ]; then
+	pass "share: A's file is owned by its uid and the share gid"
+else
+	echo "    owner is '$_owner', want 500004:500500"
+	fail "share: A's file has the wrong owner or group"
+fi
+_mode=$(stat -c '%a' "$SHARE_DIR/from_sha" 2>/dev/null)
+case "$_mode" in
+	?[67]?)	pass "share: A's file is group-writable (mode $_mode)" ;;
+	*)	echo "    mode is '$_mode'"
+		fail "share: A's file is not group-writable" ;;
+esac
+key 9 alt
+key e alt shift
+wait_marker "] SHARE-B-READ$" "share: session B reads A's file through /share"
+key 6 alt
+key f alt shift
+wait_marker "] SHARE-OFF-OK$" "share: a session without session_share has no writable /share"
+if grep -q "] SHARE-OFF-BAD$" "$LOG"; then
+	fail "share: a share-off session could write /share"
+fi
 
 # agent caps: cgroup files carry the configured limits.
 _pm=$(sudo -n cat /sys/fs/cgroup/scrotwm/agentc/pids.max 2>/dev/null)

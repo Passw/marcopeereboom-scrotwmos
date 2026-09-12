@@ -1083,6 +1083,9 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		case SWM_S_SESSION_GPU:
 			ss->gpu = (atoi(value) != 0);
 			break;
+		case SWM_S_SESSION_SHARE:
+			ss->share = (atoi(value) != 0);
+			break;
 		case SWM_S_SESSION_ENV:
 			if (ss->nenvp >= SWM_SESSION_ENV_MAX) {
 				ALLOCSTR(emsg,

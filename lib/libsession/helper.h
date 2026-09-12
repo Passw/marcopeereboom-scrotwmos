@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		4	/* v4: session_uid, said not folded */
+#define HELPER_VERSION		5	/* v5: the share (share_dir, gid) */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -67,12 +67,14 @@
  * Fixed-size header followed by nstrings NUL-terminated strings
  * in a fixed order:
  *   name, rootfs, daemon_path, kernel_path, initrd_path, disk_path,
+ *   share_dir,
  *   mount[0].src, mount[0].dst, ..., mount[N-1].src, mount[N-1].dst,
  *   envp[0], ..., envp[N-1],
  *   argv[0], ..., argv[N-1]
  *
- * Total string count: 6 + (2 * nmounts) + nenvp + nargv.  A VM's
- * three paths are empty strings when the config names none.
+ * Total string count: 7 + (2 * nmounts) + nenvp + nargv.  A VM's
+ * three paths, and share_dir, are empty strings when the config names
+ * none.
  */
 struct helper_req {
 	uint32_t	magic;		/* HELPER_MAGIC_REQ */
@@ -86,6 +88,8 @@ struct helper_req {
 	uint32_t	run_uid;
 	uint32_t	run_gid;
 	uint32_t	session_uid;	/* the session's own uid, validated */
+	uint32_t	share;		/* opt-in: bind share_dir at /share */
+	uint32_t	share_gid;	/* the sharers' group */
 	uint64_t	cg_mem_max;
 	uint64_t	cg_mem_high;
 	uint64_t	cg_swap_max;

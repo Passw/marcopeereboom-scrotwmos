@@ -370,6 +370,7 @@ struct swm_session {
 	int			 clipboard;	/* SWM_CLIP_* */
 	int			 net;		/* SWM_SESSION_NET_* */
 	int			 gpu;		/* bind-mount render nodes */
+	int			 share;		/* bind the shared dir at /share */
 	char			*autostart;
 	char			*rootfs;
 	char			*daemon_path;
@@ -418,7 +419,8 @@ enum {
 	SWM_S_SESSION_KERNEL,
 	SWM_S_SESSION_INITRD,
 	SWM_S_SESSION_DISK,
-	SWM_S_SESSION_UID
+	SWM_S_SESSION_UID,
+	SWM_S_SESSION_SHARE
 };
 
 /* --- Spawn --------------------------------------------------------------- */

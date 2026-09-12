@@ -85,6 +85,7 @@ double		dialog_ratio = 0.6;
 bool		click_to_raise = true;
 uint32_t	workspace_indicator = SWM_WSI_DEFAULT;
 int		workspace_limit = 10;
+gid_t		share_gid = 0;		/* the sharers' group; 0 = unset */
 bool		workspace_autorotate = false;
 bool		workspace_clamp = false;
 
@@ -128,6 +129,7 @@ int		wayland_clipboard_sync = 0;
 /* --- String config globals (all start NULL, set by config parser) --------- */
 
 char		*bar_format = NULL;
+char		*share_dir = NULL;	/* the shared dir; NULL = unset */
 char		*bar_fonts = NULL;
 char		*bar_fontname_pua = NULL;
 char		*clock_format = NULL;

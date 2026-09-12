@@ -728,6 +728,21 @@ handle_create(int ctl_fd)
 	}
 
 	/*
+	 * The share is opened and validated here, by the monitor, not the
+	 * untrusted compositor.  The fd pins the validated inode; the
+	 * container binds by path and refuses unless the bound inode is
+	 * this one, so a rename cannot swap the directory under it.
+	 */
+	if (cfg.share &&
+	    session_share_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		session_vm_files_close(&cfg);
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+
+	/*
 	 * Block SIGCHLD during session_launch().  session_launch()
 	 * double-forks internally and waitpids the intermediate child.
 	 * Our SIGCHLD handler must not reap it first.
@@ -746,6 +761,7 @@ handle_create(int ctl_fd)
 	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
 	/* The child has them, or nobody does. */
 	session_vm_files_close(&cfg);
+	session_share_close(&cfg);
 
 	if (child_pid < 0) {
 		send_error(ctl_fd, "session_launch failed");

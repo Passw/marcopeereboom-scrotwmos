@@ -1889,6 +1889,22 @@ session_bus_launch(struct swm_session *ss)
 	bs->cfg.session_uid = ss->uid;
 
 	/*
+	 * The share: opt-in per session, one shared dir host-wide.  Only
+	 * a container carries it here, for a clear compositor-side message.
+	 * The monitor opens share_dir, validates it, and re-decides.  The
+	 * dir and the sharers' group are globals, not per-session.
+	 */
+	{
+		extern char	*share_dir;
+		extern gid_t	 share_gid;
+
+		bs->cfg.share = ss->share &&
+		    ss->isolation == SWM_SESSION_CONTAINER;
+		bs->cfg.share_dir = bs->cfg.share ? share_dir : NULL;
+		bs->cfg.share_gid = bs->cfg.share ? share_gid : 0;
+	}
+
+	/*
 	 * Copy mounts, translating the flag constants.  SWM_MOUNT_*
 	 * (libswm) and SESSION_MOUNT_* (session lib) have SWAPPED
 	 * numeric values — copying raw inverts the mount policy:

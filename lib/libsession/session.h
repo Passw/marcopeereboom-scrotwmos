@@ -190,6 +190,20 @@ struct session_config {
 	uid_t			 session_uid;
 
 	/*
+	 * The share: one opt-in shared directory, bound at /share.  The
+	 * monitor opens share_dir O_PATH, validates it (owner, mode,
+	 * setgid), and records the fd in share_fd; the container binds the
+	 * share by path but refuses unless the bound inode is that fd's,
+	 * so a rename cannot substitute another dir.  share_gid is the
+	 * sharers' group, added to the session's supplementary groups so
+	 * the setgid dir lets two session_uids share.
+	 */
+	int			 share;		/* opt-in: bind /share */
+	const char		*share_dir;	/* host path; monitor opens it */
+	gid_t			 share_gid;	/* the sharers' group */
+	int			 share_fd;	/* monitor-opened dirfd; 0 none */
+
+	/*
 	 * Cgroup resource limits (cgroup v2).  Applied from the parent
 	 * side before the child enters namespaces.  Zero means no limit
 	 * (uses the controller's default).
@@ -259,6 +273,23 @@ void	child_build_envp(const struct session_config *cfg, char **full_envp,
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);
+
+/*
+ * Open and validate share_dir as the monitor (O_PATH, a directory,
+ * setgid, group == share_gid, owned by root); record the fd in
+ * cfg->share_fd.  Returns 0, or -1 with errbuf filled.
+ */
+int	session_share_open(struct session_config *cfg, char *errbuf,
+	    size_t errlen);
+void	session_share_close(struct session_config *cfg);
+
+/*
+ * Is the directory at `path` the same inode (st_dev + st_ino) as the
+ * one `fd` pins?  The share bind uses it to refuse a directory a
+ * rename swapped in after the monitor validated the fd.  Returns 1 if
+ * same, 0 if different, -1 on error.
+ */
+int	session_same_inode(int fd, const char *path);
 
 /*
  * The descriptors the exec'd program inherits, into keep of

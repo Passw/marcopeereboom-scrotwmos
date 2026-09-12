@@ -136,6 +136,8 @@ extern bool		workspace_autorotate;
 extern bool		workspace_clamp;
 extern int		workspace_limit;
 extern uint32_t		workspace_indicator;
+extern char		*share_dir;
+extern gid_t		share_gid;
 
 extern char		*focus_mark_none;
 extern char		*focus_mark_normal;
@@ -713,6 +715,8 @@ enum {
 	SWM_S_MOVE_STEP,
 	SWM_S_REGION_PADDING,
 	SWM_S_RESIZE_STEP,
+	SWM_S_SHARE_DIR,
+	SWM_S_SHARE_GID,
 	SWM_S_SNAP_RANGE,
 	SWM_S_SPAWN_ORDER,
 	SWM_S_SPAWN_TERM,
@@ -1015,6 +1019,27 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		resize_step = conf_atoi(value, 0);
 		if (resize_step < 1)
 			resize_step = 1;
+		break;
+	case SWM_S_SHARE_DIR:
+		/*
+		 * The one shared dir.  ~ is expanded; the monitor opens
+		 * and validates it (owner, mode, setgid) at launch.
+		 */
+		free(share_dir);
+		share_dir = expand_tilde(value);
+		break;
+	case SWM_S_SHARE_GID:
+		/*
+		 * The sharers' group.  The floor and the real-group
+		 * check are enforced in session_config_validate; here
+		 * only a number is required.
+		 */
+		share_gid = (gid_t)conf_atoi(value, 0);
+		if (share_gid == 0) {
+			ALLOCSTR(emsg, "share_gid: not a group number: %s",
+			    value);
+			return (1);
+		}
 		break;
 	case SWM_S_SNAP_RANGE:
 		snap_range = conf_atoi(value, 0);
@@ -1642,8 +1667,11 @@ struct config_option configopt[] = {
 	{ "session_net",			setconfsession,		SWM_S_SESSION_NET },
 	{ "session_pids_max",			setconfsession,		SWM_S_SESSION_PIDS_MAX },
 	{ "session_rootfs",			setconfsession,		SWM_S_SESSION_ROOTFS },
+	{ "session_share",			setconfsession,		SWM_S_SESSION_SHARE },
 	{ "session_swap_max",			setconfsession,		SWM_S_SESSION_SWAP_MAX },
 	{ "session_uid",			setconfsession,		SWM_S_SESSION_UID },
+	{ "share_dir",				setconfvalue,		SWM_S_SHARE_DIR },
+	{ "share_gid",				setconfvalue,		SWM_S_SHARE_GID },
 	{ "snap_range",				setconfvalue,		SWM_S_SNAP_RANGE },
 	{ "spawn_flags",			setconfspawnflags,	0 },
 	{ "spawn_position",			setconfvalue,		SWM_S_SPAWN_ORDER },
