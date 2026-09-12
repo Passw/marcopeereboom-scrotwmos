@@ -397,6 +397,7 @@ struct swm_session {
 	int			 nmounts;
 	char			*envp[SWM_SESSION_ENV_MAX];
 	int			 nenvp;
+	uint64_t		 vm_ram;	/* session_ram bytes; 0 = VMM default */
 	/* Cgroup v2 resource caps; 0 = controller default (no limit). */
 	uint64_t		 cg_mem_max;	/* memory.max bytes */
 	uint64_t		 cg_mem_high;	/* memory.high bytes */
@@ -433,7 +434,8 @@ enum {
 	SWM_S_SESSION_UID,
 	SWM_S_SESSION_SHARE,
 	SWM_S_SESSION_CLASS,
-	SWM_S_SESSION_RESUME
+	SWM_S_SESSION_RESUME,
+	SWM_S_SESSION_RAM
 };
 
 /* --- Spawn --------------------------------------------------------------- */

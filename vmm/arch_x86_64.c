@@ -217,20 +217,28 @@ unpack_end(const uint8_t *img)
 }
 
 /*
- * The initrd goes to the top of RAM: page-aligned, above everything
+ * The initrd goes as high as it may: page-aligned, above everything
  * the kernel unpacks into and above the image as loaded, below where
- * the kernel says an initrd may end.  Returns its address, 0 when it
- * does not fit.
+ * the kernel says an initrd may end.  The top is the smaller of RAM and
+ * the kernel's initrd_addr_max: a stock bzImage caps that at 2 GiB-1,
+ * so with RAM now gigabytes the placement must come down to the cap and
+ * use the low RAM below it, not sit at the top of RAM and be refused.
+ * Returns its address, 0 when it does not fit.
  */
 static uint64_t
 place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
     size_t rd_len)
 {
-	uint64_t	gpa, need;
+	uint64_t	gpa, need, top;
 
 	if (rd_len == 0 || rd_len >= vm->ram_size)
 		return (0);
-	gpa = (vm->ram_size - rd_len) & GPA_PAGE_MASK;
+	top = vm->ram_size;
+	if ((uint64_t)rd32(img, SH_INITRD_MAX) + 1 < top)
+		top = (uint64_t)rd32(img, SH_INITRD_MAX) + 1;
+	if (rd_len > top)
+		return (0);
+	gpa = (top - rd_len) & GPA_PAGE_MASK;
 	need = unpack_end(img);
 	if (need < KERNEL_GPA + plen)
 		need = KERNEL_GPA + plen;

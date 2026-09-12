@@ -79,14 +79,23 @@
 #define SESSION_ENV_MAX		32
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
 /*
- * The most a kernel or initramfs may be: the guest's RAM, which is
- * the VMM's own ceiling on what it will load (VMM_RAM_SIZE).  Held
- * before the launcher reads a byte, so a compositor cannot have it
+ * The most a kernel or initramfs may be.  Its own cap, no longer tied
+ * to the guest's RAM: RAM is now per-session (session_ram) and can be
+ * gigabytes, but a kernel or initramfs the launcher must read and hash
+ * before the guest exists has no honest reason to be even this large.
+ * Held before the launcher reads a byte, so a compositor cannot have it
  * hash a file the size of a disk.
  */
 #define SESSION_VM_FILE_MAX	(512ULL << 20)
+/*
+ * The guest RAM a VM gets when session_ram names none: the VMM's own
+ * default.  MUST equal vmm/vmm.h VMM_RAM_SIZE -- the launcher validates
+ * against this, the VMM applies that, and they must agree.  (No shared
+ * header ties them yet.)
+ */
+#define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	18
+#define SESSION_ARGV_MAX	20
 #define SESSION_ARGBUF_MAX	128
 /* The descriptors the exec'd program keeps: the bus, a VM's files, a share. */
 #define SESSION_KEEP_MAX	5
@@ -213,6 +222,9 @@ struct session_config {
 	const char		*share_dir;	/* host path; monitor opens it */
 	gid_t			 share_gid;	/* the sharers' group */
 	int			 share_fd;	/* monitor-opened dirfd; 0 none */
+
+	/* Guest RAM in bytes for a VM; 0 = the VMM's compile-time default. */
+	uint64_t		 vm_ram;
 
 	/*
 	 * Cgroup resource limits (cgroup v2).  Applied from the parent

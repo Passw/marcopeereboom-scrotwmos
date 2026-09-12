@@ -1884,6 +1884,7 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.kind = SESSION_KIND_CONTAINER;
 	else
 		bs->cfg.kind = SESSION_KIND_DAEMON;
+	bs->cfg.vm_ram = ss->vm_ram;
 	bs->cfg.cg_mem_max = ss->cg_mem_max;
 	bs->cfg.cg_mem_high = ss->cg_mem_high;
 	bs->cfg.cg_swap_max = ss->cg_swap_max;
@@ -2218,6 +2219,9 @@ session_bus_launch_configured(void)
 			    ss->isolation == SWM_SESSION_NONE)
 				warnx("session %s: resource caps have no "
 				    "effect without isolation", ss->name);
+			if (ss->vm_ram != 0 && ss->isolation != SWM_SESSION_VM)
+				warnx("session %s: session_ram has no effect on "
+				    "a non-vm session", ss->name);
 			if (ss->daemon_path == NULL ||
 			    ss->daemon_path[0] == '\0') {
 				if (ss->isolation == SWM_SESSION_CONTAINER ||

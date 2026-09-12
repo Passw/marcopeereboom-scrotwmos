@@ -1133,6 +1133,14 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			if (parse_session_mount(ss, value, emsg))
 				return (1);
 			break;
+		case SWM_S_SESSION_RAM:
+			if (parse_size(value, &ss->vm_ram)) {
+				ALLOCSTR(emsg,
+				    "invalid session_ram: %s (bytes or K/M/G)",
+				    value);
+				return (1);
+			}
+			break;
 		case SWM_S_SESSION_MEM_MAX:
 			if (parse_size(value, &ss->cg_mem_max)) {
 				ALLOCSTR(emsg,

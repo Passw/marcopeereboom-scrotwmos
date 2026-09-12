@@ -292,9 +292,9 @@ test_vm_files_open(void)
 	    "vm files: a missing kernel is refused with the reason");
 	cfg.kernel_path = big;
 	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "more than the guest's RAM") != NULL &&
+	    strstr(errbuf, "more than") != NULL &&
 	    open_fds() == before,
-	    "vm files: a kernel larger than the guest's RAM is refused before "
+	    "vm files: a kernel larger than the file cap is refused before "
 	    "it is read");
 	cfg.kernel_path = kernel;
 	cfg.disk_path = "/nonexistent/disk";
@@ -890,6 +890,90 @@ test_template(void)
 	(void)unlink(path);
 	tests_passed++;
 	printf("PASS: template one-writer lock\n");
+}
+
+/*
+ * Per-session guest RAM: session_ram becomes the VMM's -m; none means
+ * the VMM's own default; and a value above cg_mem_max is refused, since
+ * the guest faulting it in would OOM-kill the capped VMM.
+ */
+static void
+test_vm_ram(void)
+{
+	struct session_config	cfg;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			errbuf[256];
+	int			i, saw_m;
+
+	tests_run++;
+
+	default_config(&cfg);
+	cfg.daemon_path = "/usr/bin/swm-vmm";
+	cfg.bus_fd = 5;
+	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = 500042;
+	cfg.vm_ram = 3ULL << 30;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "vm_ram: a vm with ram builds an argv");
+	saw_m = 0;
+	for (i = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-m") == 0 && argv[i + 1] != NULL &&
+		    strcmp(argv[i + 1], "3221225472") == 0)
+			saw_m = 1;
+	ASSERT(saw_m, "vm_ram: -m carries the byte count");
+
+	cfg.vm_ram = 0;			/* none: the VMM takes its default */
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "vm_ram: a vm without ram builds an argv");
+	saw_m = 0;
+	for (i = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-m") == 0)
+			saw_m = 1;
+	ASSERT(!saw_m, "vm_ram: no -m when the session names none");
+
+	/* A non-vm with ram set (a misconfig) emits no -m either. */
+	default_config(&cfg);
+	cfg.daemon_path = "/usr/bin/swm-vmm";
+	cfg.bus_fd = 5;
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.vm_ram = 3ULL << 30;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
+	    "vm_ram: a non-vm builds an argv");
+	saw_m = 0;
+	for (i = 0; argv[i] != NULL; i++)
+		if (strcmp(argv[i], "-m") == 0)
+			saw_m = 1;
+	ASSERT(!saw_m, "vm_ram: no -m on a non-vm even with ram set");
+
+	/* Above cg_mem_max is a refused contradiction; within it validates. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = 500042;
+	cfg.vm_ram = 3ULL << 30;
+	cfg.cg_mem_max = 1ULL << 30;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "cg_mem_max") != NULL,
+	    "vm_ram: ram above cg_mem_max is refused");
+	cfg.vm_ram = 1ULL << 30;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "vm_ram: ram within cg_mem_max validates");
+
+	/* The blind spot: no session_ram means the default RAM, which a low
+	 * cg_mem_max still contradicts. */
+	cfg.vm_ram = 0;			/* effective RAM = the VMM default (3 GiB) */
+	cfg.cg_mem_max = 1ULL << 30;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "cg_mem_max") != NULL,
+	    "vm_ram: the default RAM above cg_mem_max is refused");
+
+	/* session_ram with no cap validates (the relation needs a cap). */
+	cfg.vm_ram = 3ULL << 30;
+	cfg.cg_mem_max = 0;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "vm_ram: ram with no cg_mem_max validates");
+
+	tests_passed++;
+	printf("PASS: vm_ram argv and the cg_mem_max relation\n");
 }
 
 /*
@@ -2874,6 +2958,7 @@ main(int argc, char *argv[])
 	test_session_uid();
 	test_share();
 	test_template();
+	test_vm_ram();
 	test_vm_files_as_user();
 	test_kill_nonexistent();
 	test_kill_exited_child();

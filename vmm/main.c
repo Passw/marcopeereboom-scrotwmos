@@ -53,7 +53,8 @@
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-f fd] [-b fd]
+ *                [-t seconds] [-f fd] [-b fd] [-s fd] [-m bytes]
+ *                [-u name:uid:gid]
  */
 
 #include "vmm/vmm.h"
@@ -68,6 +69,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+#include <ctype.h>
 #include <err.h>
 #include <sys/stat.h>
 
@@ -102,6 +104,23 @@ parse_num(const char *s, int min, const char *what)
 		errx(VMM_EXIT_FAILURE, "-%s %s: not a number in [%d, %d]",
 		    what, s, min, INT_MAX);
 	return ((int)v);
+}
+
+/* A byte count for -m: plain decimal, no unit (the launcher expands K/M/G). */
+static uint64_t
+parse_bytes(const char *s, const char *what)
+{
+	char		*end;
+	uint64_t	 v;
+
+	/* Digits only: strtoull negates a leading '-' to a huge value. */
+	if (!isdigit((unsigned char)s[0]))
+		errx(VMM_EXIT_FAILURE, "-%s %s: not a byte count", what, s);
+	errno = 0;
+	v = strtoull(s, &end, 10);
+	if (errno != 0 || end == s || *end != '\0')
+		errx(VMM_EXIT_FAILURE, "-%s %s: not a byte count", what, s);
+	return (v);
 }
 
 /* Sixty-four hex digits or die: a digest option is a promise, not a hint. */
@@ -537,6 +556,7 @@ main(int argc, char **argv)
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
 	const char		*kexp = NULL, *iexp = NULL;
+	uint64_t		 ram = VMM_RAM_SIZE;
 	unsigned		 devs;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
@@ -573,10 +593,13 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:s:t:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:m:s:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
+			break;
+		case 'm':
+			ram = parse_bytes(optarg, "m");
 			break;
 		case 's':
 			share = parse_num(optarg, 0, "s");
@@ -612,7 +635,7 @@ main(int argc, char **argv)
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
-			    " [-t seconds] [-f fd] [-b fd] [-s fd]"
+			    " [-t seconds] [-f fd] [-b fd] [-s fd] [-m bytes]"
 			    " [-u name:uid:gid]");
 		}
 	}
@@ -664,7 +687,7 @@ main(int argc, char **argv)
 			err(VMM_EXIT_FAILURE, "open %s", blob);
 		expect = hash;
 	}
-	if (vm_create(&vm, VMM_RAM_SIZE) != 0)
+	if (vm_create(&vm, ram) != 0)
 		errx(VMM_EXIT_FAILURE, "vm setup failed");
 
 	/* A disk that is not a disk is refused before the guest exists. */

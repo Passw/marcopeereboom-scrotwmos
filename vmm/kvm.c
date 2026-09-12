@@ -117,6 +117,18 @@ vm_ram(struct vm *vm, size_t ram_size)
 {
 	struct kvm_userspace_memory_region	region;
 
+	/*
+	 * Bound the launcher's number to the address-space layout: RAM must
+	 * end at or below the first device window (VCON_MMIO_BASE) or it
+	 * buries the console, and clear the floor or no kernel loads.  A
+	 * broken guest is refused here rather than produced.
+	 */
+	if (ram_size < VMM_RAM_MIN || ram_size > VCON_MMIO_BASE) {
+		warnx("guest ram %zu is outside [%llu, %llu]", ram_size,
+		    (unsigned long long)VMM_RAM_MIN,
+		    (unsigned long long)VCON_MMIO_BASE);
+		return (-1);
+	}
 	vm->ram_size = ram_size;
 	vm->ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE,
 	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);

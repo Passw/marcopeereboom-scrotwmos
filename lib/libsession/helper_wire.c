@@ -174,6 +174,7 @@ helper_req_serialize(const struct session_config *cfg,
 	hdr->kind = (uint32_t)cfg->kind;
 	hdr->sclass = (uint32_t)cfg->sclass;
 	hdr->resume = (uint32_t)cfg->resume;
+	hdr->vm_ram = cfg->vm_ram;
 
 	for (i = 0; i < cfg->nmounts; i++)
 		hdr->mount_flags[i] = (uint32_t)cfg->mounts[i].flags;
@@ -292,6 +293,7 @@ helper_req_deserialize(const struct helper_req *hdr,
 	cfg->kind = (int)hdr->kind;
 	cfg->sclass = (int)hdr->sclass;
 	cfg->resume = (int)hdr->resume;
+	cfg->vm_ram = hdr->vm_ram;
 
 	/* Unpack strings in fixed order. */
 	off = 0;

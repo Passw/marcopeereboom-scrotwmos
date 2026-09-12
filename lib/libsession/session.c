@@ -1155,6 +1155,27 @@ session_config_validate(const struct session_config *cfg,
 			    "cg_mem_high exceeds cg_mem_max");
 		return (-1);
 	}
+	/*
+	 * A guest that faults in its whole RAM puts that many bytes of RSS
+	 * on the VMM process, which the cgroup caps.  Guest RAM above
+	 * cg_mem_max is a contradiction: the host OOM-kills the VMM and the
+	 * guest dies.  Compare the EFFECTIVE RAM, which is session_ram or,
+	 * when unset, the VMM's default -- a cap below the default with no
+	 * session_ram is the same self-OOM and the likelier misconfig.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->cg_mem_max != 0) {
+		uint64_t	eff = cfg->vm_ram != 0 ? cfg->vm_ram :
+		    SESSION_VM_RAM_DEFAULT;
+
+		if (eff > cfg->cg_mem_max) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "guest RAM %llu exceeds "
+				    "cg_mem_max %llu: the guest would OOM-kill "
+				    "the VMM", (unsigned long long)eff,
+				    (unsigned long long)cfg->cg_mem_max);
+			return (-1);
+		}
+	}
 
 	return (validate_mounts(cfg, errbuf, errlen));
 }
@@ -1263,9 +1284,9 @@ vm_file_open(const char *what, const char *path, int flags, char *hash,
 		return (-1);
 	}
 	if (hash != NULL && st.st_size > (off_t)SESSION_VM_FILE_MAX) {
-		snprintf(errbuf, errlen,
-		    "%s %s: %lld bytes, more than the guest's RAM", what, path,
-		    (long long)st.st_size);
+		snprintf(errbuf, errlen, "%s %s: %lld bytes, more than %llu",
+		    what, path, (long long)st.st_size,
+		    (unsigned long long)SESSION_VM_FILE_MAX);
 		(void)close(fd);
 		return (-1);
 	}
@@ -1635,10 +1656,11 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most eighteen: the program, the bus, a kernel and an initramfs
- * each with its digest, a disk, a share dirfd, a VM's user, and the end.
+ * At most twenty: the program, the bus, a kernel and an initramfs each
+ * with its digest, a disk, a share dirfd, a VM's RAM, a VM's user, and
+ * the end.
  */
-_Static_assert(SESSION_ARGV_MAX >= 18, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 20, "the bus argv fits");
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -1676,6 +1698,13 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->share && cfg->share_fd > 0) {
 		argv[ac++] = (char *)"-s";
 		if ((argv[ac++] = argnum(cfg->share_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	/* Guest RAM, when the session names it; else the VMM's default. */
+	if (cfg->kind == SESSION_KIND_VM && cfg->vm_ram != 0) {
+		argv[ac++] = (char *)"-m";
+		if ((argv[ac++] = argfmt(buf, len, &off, "%llu",
+		    (unsigned long long)cfg->vm_ram)) == NULL)
 			return (-1);
 	}
 	/*

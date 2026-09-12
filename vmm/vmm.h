@@ -28,7 +28,22 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define VMM_RAM_SIZE	(512ULL << 20)
+/*
+ * The default guest RAM when the launcher names none (session_ram).  It
+ * is a declaration, not a reservation: guest RAM is MAP_NORESERVE, so
+ * the number costs nothing until the guest faults a page.  A configured
+ * session_ram overrides it (main.c -m); vm_ram (kvm.c) bounds any value
+ * to the address-space layout at runtime.
+ */
+#define VMM_RAM_SIZE	(3ULL << 30)
+/*
+ * The floor a configured session_ram must clear: below it no kernel
+ * loads (it lands at KERNEL_GPA and needs room above).  The ceiling is
+ * VCON_MMIO_BASE -- RAM must end at or below the first device window --
+ * checked at runtime in vm_ram (kvm.c) against whatever -m delivered.
+ */
+#define VMM_RAM_MIN	(16ULL << 20)
+_Static_assert(VMM_RAM_MIN <= VMM_RAM_SIZE, "the default RAM is below the floor");
 #define VMM_MMIO_DATA_MAX	sizeof(((struct kvm_run *)0)->mmio.data)
 
 /*
