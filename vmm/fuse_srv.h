@@ -1,0 +1,80 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _FUSE_SRV_H_
+#define _FUSE_SRV_H_
+
+/*
+ * The share's FUSE server, transport-agnostic.
+ *
+ * One function turns one FUSE request into one FUSE reply, rooted on a
+ * directory fd.  The VMM's virtio-fs transport will gather a request off
+ * the virtqueue and call it (a later slice); the host test harness
+ * builds a request in memory and calls it.  Same parser, so the
+ * untrusted-input surface -- everything the guest sends -- is exercised
+ * without a VM.
+ *
+ * The guest is not trusted.  Every path step is a single component
+ * through openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+ * RESOLVE_NO_MAGICLINKS) from a fd the server holds, so nothing the
+ * guest names can escape the share root: no "..", no absolute path, and
+ * no symlink at all -- RESOLVE_NO_SYMLINKS refuses every symlink, in or
+ * out.  A device, fifo or socket node is not a symlink, so it can be
+ * named, but it is never reopened for I/O.  Every length in a request is
+ * bounded against what was actually delivered before it is trusted.  An
+ * opcode the server does not implement is answered ENOSYS, never
+ * guessed.  Live inodes and open handles are each capped, so a guest
+ * that never forgets what it looked up cannot exhaust the server.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct vfs_server;
+
+/*
+ * Create a server rooted at root_fd (a directory fd the caller owns;
+ * the server dup's what it needs and never closes root_fd).  Returns
+ * NULL on allocation failure.
+ */
+struct vfs_server	*vfs_server_new(int root_fd);
+void			 vfs_server_free(struct vfs_server *s);
+
+/*
+ * Lower the live-inode and open-handle ceilings from their defaults
+ * (VFS_MAX_INODES / VFS_MAX_HANDLES).  A 0 leaves that ceiling as it
+ * is.  The transport calls this to fit the caps to the RLIMIT_NOFILE it
+ * has provisioned; nothing may raise a ceiling above the built-in
+ * default.
+ */
+void			 vfs_server_set_limits(struct vfs_server *s,
+			    size_t max_inodes, size_t max_handles);
+
+/*
+ * Serve one request.  in/inlen is the request as delivered (a
+ * fuse_in_header followed by the op body); out is a buffer of outcap
+ * bytes for the reply (a fuse_out_header followed by the op reply).
+ *
+ * Returns 0 with *outlen set to the reply length -- an op-level error
+ * is a normal reply carrying fuse_out_header.error, so 0 is the usual
+ * return even on EACCES/ENOENT/etc.  Returns -1 when the request is so
+ * malformed that no reply can be framed (too short for a header, or a
+ * reply that will not fit outcap); the transport then drops it.
+ */
+int	vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
+	    void *out, size_t outcap, size_t *outlen);
+
+#endif /* _FUSE_SRV_H_ */

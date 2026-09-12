@@ -1,0 +1,1389 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The share's FUSE server.  See fuse_srv.h for the contract and the
+ * threat model.  In short: the guest is not trusted; every path step is
+ * one component through openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+ * RESOLVE_NO_MAGICLINKS) from a fd the server holds, every length is
+ * bounded before use, and an unknown opcode is ENOSYS.
+ */
+
+#define _GNU_SOURCE
+
+#include "vmm/fuse_srv.h"
+
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <linux/fuse.h>
+
+/* open_how / RESOLVE_* live in linux/openat2.h; guard for older trees. */
+#if defined(__has_include)
+#  if __has_include(<linux/openat2.h>)
+#    include <linux/openat2.h>
+#  endif
+#endif
+#ifndef RESOLVE_BENEATH
+#define RESOLVE_BENEATH		0x08
+#endif
+#ifndef RESOLVE_NO_SYMLINKS
+#define RESOLVE_NO_SYMLINKS	0x04
+#endif
+#ifndef RESOLVE_NO_MAGICLINKS
+#define RESOLVE_NO_MAGICLINKS	0x02
+#endif
+#ifndef __NR_openat2
+#define __NR_openat2		437
+#endif
+
+/*
+ * open_how may be absent on old headers; define our own with the same
+ * layout (the kernel checks the size we pass).
+ */
+struct fuse_open_how {
+	uint64_t	flags;
+	uint64_t	mode;
+	uint64_t	resolve;
+};
+
+#define FUSE_MAX_WRITE		(1U << 20)	/* 1 MiB, matches init_out */
+#define FUSE_NAME_MAX		255
+#define VFS_OFFSET_MAX		0x7fffffffffffffffLL	/* a lock to EOF */
+
+/*
+ * A hostile guest can LOOKUP or OPEN without ever sending FORGET or
+ * RELEASE.  Each live inode holds one O_PATH fd and each open handle
+ * one fd, so an unbounded guest would exhaust the server's file
+ * descriptors and heap and, because an O_PATH fd pins an unlinked
+ * inode's blocks, the share's disk.  Cap both tables; past the cap a
+ * new inode is ENFILE and a new handle EMFILE.  The transport must
+ * provision RLIMIT_NOFILE for at least VFS_MAX_INODES + VFS_MAX_HANDLES
+ * plus its own descriptors.
+ */
+#define VFS_MAX_INODES		8192
+#define VFS_MAX_HANDLES		4096
+
+/* One live inode: an O_PATH handle plus the identity the kernel refs. */
+struct vino {
+	int		fd;		/* O_PATH; -1 = free slot */
+	uint64_t	nlookup;	/* kernel lookup count */
+	dev_t		dev;
+	ino_t		ino;
+};
+
+/* One open handle returned by OPEN/OPENDIR. */
+struct vh {
+	int		fd;		/* -1 = free slot */
+	int		is_dir;
+	DIR	       *dir;		/* for OPENDIR readdir state */
+};
+
+struct vfs_server {
+	int		root_fd;
+	struct vino	*ino;		/* nodeid n is ino[n-1] */
+	size_t		nino;		/* slots initialised (the high water) */
+	size_t		ino_cap;	/* slots allocated */
+	struct vh	*fh;		/* handle h is fh[h-1] */
+	size_t		nfh;		/* slots initialised */
+	size_t		fh_cap;		/* slots allocated */
+	size_t		max_ino;	/* live-inode ceiling */
+	size_t		max_fh;		/* open-handle ceiling */
+	int		init_done;
+	uint32_t	minor;
+};
+
+static int
+sys_openat2(int dfd, const char *path, struct fuse_open_how *how)
+{
+	return ((int)syscall(__NR_openat2, dfd, path, how, sizeof(*how)));
+}
+
+/* --- inode table -------------------------------------------------------- */
+
+static struct vino *
+ino_at(struct vfs_server *s, uint64_t nodeid)
+{
+	if (nodeid == 0 || nodeid > s->nino)
+		return (NULL);
+	if (s->ino[nodeid - 1].fd < 0)
+		return (NULL);
+	return (&s->ino[nodeid - 1]);
+}
+
+/*
+ * Return the nodeid for (dev,ino), reusing a live one or interning a
+ * new slot that takes ownership of fd (O_PATH).  On failure closes fd,
+ * sets errno (ENFILE at the cap, ENOMEM on allocation failure), and
+ * returns 0.
+ */
+static uint64_t
+ino_intern(struct vfs_server *s, dev_t dev, ino_t ino, int fd)
+{
+	struct vino	*n;
+	size_t		 i, slot = s->nino;
+
+	for (i = 0; i < s->nino; i++) {
+		if (s->ino[i].fd < 0) {
+			if (slot == s->nino)
+				slot = i;	/* remember a free slot */
+			continue;
+		}
+		if (s->ino[i].dev == dev && s->ino[i].ino == ino) {
+			s->ino[i].nlookup++;
+			(void)close(fd);	/* already interned */
+			return ((uint64_t)i + 1);
+		}
+	}
+	if (slot == s->nino) {			/* need a fresh slot */
+		if (s->nino >= s->max_ino) {
+			(void)close(fd);
+			errno = ENFILE;
+			return (0);
+		}
+		if (s->nino == s->ino_cap) {	/* grow geometrically */
+			size_t	ncap = s->ino_cap ? s->ino_cap * 2 : 8;
+
+			if (ncap > s->max_ino)
+				ncap = s->max_ino;
+			n = realloc(s->ino, ncap * sizeof(*n));
+			if (n == NULL) {
+				(void)close(fd);
+				errno = ENOMEM;
+				return (0);
+			}
+			s->ino = n;
+			s->ino_cap = ncap;
+		}
+		slot = s->nino++;
+	}
+	s->ino[slot].fd = fd;
+	s->ino[slot].nlookup = 1;
+	s->ino[slot].dev = dev;
+	s->ino[slot].ino = ino;
+	return ((uint64_t)slot + 1);
+}
+
+static void
+ino_forget(struct vfs_server *s, uint64_t nodeid, uint64_t n)
+{
+	struct vino	*v = ino_at(s, nodeid);
+
+	if (v == NULL || nodeid == 1)		/* never forget the root */
+		return;
+	if (n >= v->nlookup) {
+		(void)close(v->fd);
+		v->fd = -1;
+	} else
+		v->nlookup -= n;
+}
+
+/* --- handle table ------------------------------------------------------- */
+
+/*
+ * Allocate a handle owning fd.  On failure sets errno (EMFILE at the
+ * cap, ENOMEM on allocation failure) and returns 0; the caller still
+ * owns fd.
+ */
+static uint64_t
+fh_alloc(struct vfs_server *s, int fd, int is_dir, DIR *dir)
+{
+	struct vh	*h;
+	size_t		 i;
+
+	for (i = 0; i < s->nfh; i++)
+		if (s->fh[i].fd < 0)
+			break;
+	if (i == s->nfh) {			/* no free slot */
+		if (s->nfh >= s->max_fh) {
+			errno = EMFILE;
+			return (0);
+		}
+		if (s->nfh == s->fh_cap) {	/* grow geometrically */
+			size_t	ncap = s->fh_cap ? s->fh_cap * 2 : 8;
+
+			if (ncap > s->max_fh)
+				ncap = s->max_fh;
+			h = realloc(s->fh, ncap * sizeof(*h));
+			if (h == NULL) {
+				errno = ENOMEM;
+				return (0);
+			}
+			s->fh = h;
+			s->fh_cap = ncap;
+		}
+		s->nfh++;
+	}
+	s->fh[i].fd = fd;
+	s->fh[i].is_dir = is_dir;
+	s->fh[i].dir = dir;
+	return ((uint64_t)i + 1);
+}
+
+static struct vh *
+fh_at(struct vfs_server *s, uint64_t fh)
+{
+	if (fh == 0 || fh > s->nfh || s->fh[fh - 1].fd < 0)
+		return (NULL);
+	return (&s->fh[fh - 1]);
+}
+
+static void
+fh_free(struct vfs_server *s, uint64_t fh)
+{
+	struct vh	*h = fh_at(s, fh);
+
+	if (h == NULL)
+		return;
+	if (h->dir != NULL)
+		(void)closedir(h->dir);		/* closes h->fd too */
+	else
+		(void)close(h->fd);
+	h->fd = -1;
+	h->dir = NULL;
+}
+
+/* --- helpers ------------------------------------------------------------ */
+
+struct vfs_server *
+vfs_server_new(int root_fd)
+{
+	struct vfs_server	*s;
+	struct stat		 st;
+	int			 fd;
+
+	if (fstat(root_fd, &st) != 0)
+		return (NULL);
+	s = calloc(1, sizeof(*s));
+	if (s == NULL)
+		return (NULL);
+	s->root_fd = root_fd;
+	/* A private O_PATH handle for the root, nodeid 1. */
+	fd = openat(root_fd, ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0) {
+		free(s);
+		return (NULL);
+	}
+	s->ino = calloc(1, sizeof(*s->ino));
+	if (s->ino == NULL) {
+		(void)close(fd);
+		free(s);
+		return (NULL);
+	}
+	s->nino = 1;
+	s->ino_cap = 1;
+	s->max_ino = VFS_MAX_INODES;
+	s->max_fh = VFS_MAX_HANDLES;
+	s->ino[0].fd = fd;
+	s->ino[0].nlookup = 1;
+	s->ino[0].dev = st.st_dev;
+	s->ino[0].ino = st.st_ino;
+	return (s);
+}
+
+void
+vfs_server_free(struct vfs_server *s)
+{
+	size_t	i;
+
+	if (s == NULL)
+		return;
+	for (i = 0; i < s->nino; i++)
+		if (s->ino[i].fd >= 0)
+			(void)close(s->ino[i].fd);
+	for (i = 0; i < s->nfh; i++)
+		if (s->fh[i].fd >= 0) {
+			if (s->fh[i].dir != NULL)
+				(void)closedir(s->fh[i].dir);
+			else
+				(void)close(s->fh[i].fd);
+		}
+	free(s->ino);
+	free(s->fh);
+	free(s);
+}
+
+void
+vfs_server_set_limits(struct vfs_server *s, size_t max_inodes,
+    size_t max_handles)
+{
+	if (max_inodes != 0)
+		s->max_ino = max_inodes < VFS_MAX_INODES ?
+		    max_inodes : VFS_MAX_INODES;
+	if (max_handles != 0)
+		s->max_fh = max_handles < VFS_MAX_HANDLES ?
+		    max_handles : VFS_MAX_HANDLES;
+}
+
+/*
+ * A name from the guest must be exactly one path component: non-empty,
+ * NUL-terminated at namelen-1, no embedded NUL, no '/', and not "." or
+ * "..".  openat2 with RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS then cannot
+ * leave the root even if this let something through.
+ */
+static int
+name_ok(const char *name, size_t avail)
+{
+	size_t	len;
+
+	if (avail == 0)
+		return (0);
+	len = strnlen(name, avail);
+	if (len == 0 || len == avail)		/* empty, or not terminated */
+		return (0);
+	if (len > FUSE_NAME_MAX)
+		return (0);
+	if (strchr(name, '/') != NULL)
+		return (0);
+	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+		return (0);
+	return (1);
+}
+
+/* openat2 a single component under a parent O_PATH dir fd, confined. */
+static int
+child_open(int parent_fd, const char *name, uint64_t oflags, uint64_t mode)
+{
+	struct fuse_open_how	how;
+
+	memset(&how, 0, sizeof(how));
+	/*
+	 * openat2 is strict: with O_PATH only CLOEXEC/DIRECTORY/NOFOLLOW
+	 * are allowed, so no O_NOCTTY here.  RESOLVE_NO_SYMLINKS already
+	 * refuses a symlink anywhere in the (single-component) resolve.
+	 */
+	how.flags = oflags | O_CLOEXEC;
+	how.mode = mode;
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+	    RESOLVE_NO_MAGICLINKS;
+	return (sys_openat2(parent_fd, name, &how));
+}
+
+/* Fill a fuse_attr from a fd (AT_EMPTY_PATH stats the fd itself). */
+static int
+attr_from_fd(int fd, struct fuse_attr *a)
+{
+	struct stat	st;
+
+	if (fstatat(fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0)
+		return (-errno);
+	memset(a, 0, sizeof(*a));
+	a->ino = st.st_ino;
+	a->size = (uint64_t)st.st_size;
+	a->blocks = (uint64_t)st.st_blocks;
+	a->atime = (uint64_t)st.st_atim.tv_sec;
+	a->mtime = (uint64_t)st.st_mtim.tv_sec;
+	a->ctime = (uint64_t)st.st_ctim.tv_sec;
+	a->atimensec = (uint32_t)st.st_atim.tv_nsec;
+	a->mtimensec = (uint32_t)st.st_mtim.tv_nsec;
+	a->ctimensec = (uint32_t)st.st_ctim.tv_nsec;
+	a->mode = st.st_mode;
+	a->nlink = (uint32_t)st.st_nlink;
+	a->uid = st.st_uid;
+	a->gid = st.st_gid;
+	a->rdev = (uint32_t)st.st_rdev;
+	a->blksize = (uint32_t)st.st_blksize;
+	return (0);
+}
+
+/*
+ * Reopen the pinned inode for I/O through /proc/self/fd.  The O_PATH fd
+ * names the exact inode openat2 validated, so this re-resolution reaches
+ * that inode and no other; /proc/self/fd/<n> is itself a magic symlink,
+ * so it must be followed (no O_NOFOLLOW).
+ *
+ * Only a regular file may be reopened.  RESOLVE_NO_SYMLINKS stops a
+ * symlink but not a device, fifo or socket node -- such a node is not a
+ * symlink, so LOOKUP interns it happily.  Reopening it O_RDWR would hand
+ * the guest live host I/O on the backing device, an escape past the file
+ * tree.  Refuse anything but S_ISREG with EACCES; directories go through
+ * the OPENDIR path, never here.  Returns the new fd, or -errno.
+ */
+static int
+reg_reopen(int path_fd, int flags)
+{
+	struct stat	st;
+	int		fd;
+	char		proc[64];
+
+	if (fstatat(path_fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0)
+		return (-errno);
+	if (!S_ISREG(st.st_mode))
+		return (-EACCES);
+	(void)snprintf(proc, sizeof(proc), "/proc/self/fd/%d", path_fd);
+	fd = open(proc, flags | O_CLOEXEC | O_NOCTTY);
+	if (fd < 0)
+		return (-errno);
+	return (fd);
+}
+
+/* --- reply framing ------------------------------------------------------ */
+
+struct reply {
+	uint8_t	*buf;
+	size_t	 cap;
+	size_t	 len;		/* set on return */
+	int	 framed;	/* 1 = a reply fits, 0 = could not frame */
+};
+
+static void
+reply_error(struct reply *r, uint64_t unique, int err)
+{
+	struct fuse_out_header	h;
+
+	if (r->cap < sizeof(h)) {
+		r->framed = 0;
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.len = (uint32_t)sizeof(h);
+	h.error = -err;			/* FUSE wants the negative errno */
+	h.unique = unique;
+	memcpy(r->buf, &h, sizeof(h));
+	r->len = sizeof(h);
+	r->framed = 1;
+}
+
+static void
+reply_ok(struct reply *r, uint64_t unique, const void *body, size_t blen)
+{
+	struct fuse_out_header	h;
+
+	if (r->cap < sizeof(h) + blen) {
+		reply_error(r, unique, EOVERFLOW);
+		return;
+	}
+	memset(&h, 0, sizeof(h));
+	h.len = (uint32_t)(sizeof(h) + blen);
+	h.error = 0;
+	h.unique = unique;
+	memcpy(r->buf, &h, sizeof(h));
+	if (blen > 0)
+		memcpy(r->buf + sizeof(h), body, blen);
+	r->len = sizeof(h) + blen;
+	r->framed = 1;
+}
+
+/* --- op handlers -------------------------------------------------------- */
+
+/*
+ * Each handler gets the server, the request header, the op body (bounded
+ * to blen), and the reply.  It calls reply_ok/reply_error exactly once.
+ */
+
+static void
+op_init(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_init_in	*in = body;
+	struct fuse_init_out		 out;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	if (in->major < 7) {
+		reply_error(r, h->unique, EPROTO);
+		return;
+	}
+	s->minor = in->minor < FUSE_KERNEL_MINOR_VERSION ?
+	    in->minor : FUSE_KERNEL_MINOR_VERSION;
+	memset(&out, 0, sizeof(out));
+	out.major = FUSE_KERNEL_VERSION;
+	out.minor = FUSE_KERNEL_MINOR_VERSION;
+	out.max_readahead = in->max_readahead;
+	out.max_write = FUSE_MAX_WRITE;
+	out.time_gran = 1;
+	out.max_background = 16;
+	out.congestion_threshold = 12;
+	s->init_done = 1;
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	struct vino		*p = ino_at(s, h->nodeid);
+	struct fuse_entry_out	 out;
+	struct stat		 st;
+	uint64_t		 nid;
+	int			 fd, rc;
+
+	if (p == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (!name_ok(body, blen)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	fd = child_open(p->fd, body, O_PATH, 0);
+	if (fd < 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	if (fstatat(fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) {
+		reply_error(r, h->unique, errno);
+		(void)close(fd);
+		return;
+	}
+	nid = ino_intern(s, st.st_dev, st.st_ino, fd);
+	if (nid == 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	out.nodeid = nid;
+	rc = attr_from_fd(ino_at(s, nid)->fd, &out.attr);
+	if (rc != 0) {
+		ino_forget(s, nid, 1);
+		reply_error(r, h->unique, -rc);
+		return;
+	}
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_forget(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_forget_in	*in = body;
+
+	if (blen >= sizeof(*in))
+		ino_forget(s, h->nodeid, in->nlookup);
+	r->framed = 0;			/* FORGET has no reply */
+}
+
+static void
+op_getattr(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	struct vino		*v = ino_at(s, h->nodeid);
+	struct fuse_attr_out	 out;
+	int			 rc;
+
+	(void)body;
+	(void)blen;
+	if (v == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	rc = attr_from_fd(v->fd, &out.attr);
+	if (rc != 0) {
+		reply_error(r, h->unique, -rc);
+		return;
+	}
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+/*
+ * READLINK is unreachable while LOOKUP uses RESOLVE_NO_SYMLINKS: a
+ * symlink is refused at LOOKUP, so no nodeid can ever name one and this
+ * handler never runs on a symlink.  It is kept for a future mode that
+ * permits symlinks inside the share; until then it is dead by design.
+ */
+static void
+op_readlink(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	struct vino	*v = ino_at(s, h->nodeid);
+	char		 buf[4096];
+	ssize_t		 n;
+
+	(void)body;
+	(void)blen;
+	if (v == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	n = readlinkat(v->fd, "", buf, sizeof(buf));
+	if (n < 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	reply_ok(r, h->unique, buf, (size_t)n);
+}
+
+static void
+op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_mkdir_in	*in = body;
+	struct vino			*p = ino_at(s, h->nodeid);
+	struct fuse_entry_out		 out;
+	struct stat			 st;
+	const char			*name;
+	uint64_t			 nid;
+	int				 fd, rc;
+
+	if (p == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (blen <= sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	name = (const char *)body + sizeof(*in);
+	if (!name_ok(name, blen - sizeof(*in))) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	if (mkdirat(p->fd, name, in->mode & ~in->umask) != 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	fd = child_open(p->fd, name, O_PATH | O_DIRECTORY, 0);
+	if (fd < 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	if (fstatat(fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) {
+		reply_error(r, h->unique, errno);
+		(void)close(fd);
+		return;
+	}
+	nid = ino_intern(s, st.st_dev, st.st_ino, fd);
+	if (nid == 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	out.nodeid = nid;
+	rc = attr_from_fd(ino_at(s, nid)->fd, &out.attr);
+	if (rc != 0) {
+		ino_forget(s, nid, 1);
+		reply_error(r, h->unique, -rc);
+		return;
+	}
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_unlink_rmdir(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r, int is_rmdir)
+{
+	struct vino	*p = ino_at(s, h->nodeid);
+
+	if (p == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (!name_ok(body, blen)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	if (unlinkat(p->fd, body, is_rmdir ? AT_REMOVEDIR : 0) != 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	reply_error(r, h->unique, 0);	/* success, no body */
+}
+
+static void
+op_rename(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r, int with_flags)
+{
+	struct vino	*p = ino_at(s, h->nodeid);
+	struct vino	*np;
+	const char	*oldn, *newn;
+	uint64_t	 newdir;
+	unsigned int	 flags = 0;
+	size_t		 off, rest;
+
+	if (p == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (with_flags) {
+		const struct fuse_rename2_in	*in = body;
+
+		if (blen <= sizeof(*in)) {
+			reply_error(r, h->unique, EINVAL);
+			return;
+		}
+		newdir = in->newdir;
+		flags = in->flags;
+		off = sizeof(*in);
+	} else {
+		const struct fuse_rename_in	*in = body;
+
+		if (blen <= sizeof(*in)) {
+			reply_error(r, h->unique, EINVAL);
+			return;
+		}
+		newdir = in->newdir;
+		off = sizeof(*in);
+	}
+	oldn = (const char *)body + off;
+	rest = blen - off;
+	{
+		size_t	oldlen = strnlen(oldn, rest);
+
+		if (oldlen == rest) {		/* not terminated */
+			reply_error(r, h->unique, EINVAL);
+			return;
+		}
+		newn = oldn + oldlen + 1;
+		rest -= oldlen + 1;
+	}
+	if (!name_ok(oldn, strlen(oldn) + 1) || !name_ok(newn, rest)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	np = ino_at(s, newdir);
+	if (np == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (syscall(SYS_renameat2, p->fd, oldn, np->fd, newn, flags) != 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	reply_error(r, h->unique, 0);
+}
+
+static void
+op_open(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r, int is_dir)
+{
+	const struct fuse_open_in	*in = body;
+	struct vino			*v = ino_at(s, h->nodeid);
+	struct fuse_open_out		 out;
+	DIR				*dir = NULL;
+	uint64_t			 fh;
+	int				 fd, acc, e;
+
+	if (v == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	/*
+	 * Reopen the pinned inode for I/O.  Only the access mode and a safe
+	 * set of flags are honoured; creation/mode bits are ignored here.
+	 */
+	if (is_dir) {
+		fd = openat(v->fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (fd < 0) {
+			reply_error(r, h->unique, errno);
+			return;
+		}
+		dir = fdopendir(fd);
+		if (dir == NULL) {
+			reply_error(r, h->unique, errno);
+			(void)close(fd);
+			return;
+		}
+	} else {
+		acc = in->flags & O_ACCMODE;
+		fd = reg_reopen(v->fd, acc | (in->flags & (O_APPEND | O_TRUNC)));
+		if (fd < 0) {
+			reply_error(r, h->unique, -fd);
+			return;
+		}
+	}
+	fh = fh_alloc(s, fd, is_dir, dir);
+	if (fh == 0) {
+		e = errno;
+		if (dir != NULL)
+			(void)closedir(dir);
+		else
+			(void)close(fd);
+		reply_error(r, h->unique, e);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	out.fh = fh;
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_create(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_create_in	*in = body;
+	struct vino			*p = ino_at(s, h->nodeid);
+	struct { struct fuse_entry_out e; struct fuse_open_out o; } out;
+	struct stat			 st;
+	const char			*name;
+	uint64_t			 nid, fh;
+	int				 fd, pathfd, rc;
+
+	if (p == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (blen <= sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	name = (const char *)body + sizeof(*in);
+	if (!name_ok(name, blen - sizeof(*in))) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	/*
+	 * Create the file exclusively, so a success means we made a fresh
+	 * regular file.  If it already exists and the guest did not demand
+	 * exclusivity, reopen it through the same S_ISREG gate as op_open
+	 * (reg_reopen): CREATE must never reopen a device, fifo or socket
+	 * node for i/o, and must never block opening a fifo.
+	 */
+	fd = child_open(p->fd, name, (in->flags & O_ACCMODE) | O_CREAT |
+	    O_EXCL | (in->flags & (O_TRUNC | O_APPEND)), in->mode & ~in->umask);
+	if (fd >= 0) {
+		pathfd = child_open(p->fd, name, O_PATH, 0);
+		if (pathfd < 0) {
+			reply_error(r, h->unique, errno);
+			(void)close(fd);
+			return;
+		}
+	} else if (errno == EEXIST && !(in->flags & O_EXCL)) {
+		pathfd = child_open(p->fd, name, O_PATH, 0);
+		if (pathfd < 0) {
+			reply_error(r, h->unique, errno);
+			return;
+		}
+		fd = reg_reopen(pathfd, (in->flags & O_ACCMODE) |
+		    (in->flags & (O_TRUNC | O_APPEND)));
+		if (fd < 0) {
+			reply_error(r, h->unique, -fd);
+			(void)close(pathfd);
+			return;
+		}
+	} else {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	if (fstatat(pathfd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)
+	    != 0) {
+		reply_error(r, h->unique, errno);
+		(void)close(fd);
+		(void)close(pathfd);
+		return;
+	}
+	nid = ino_intern(s, st.st_dev, st.st_ino, pathfd);
+	if (nid == 0) {
+		reply_error(r, h->unique, errno);
+		(void)close(fd);
+		return;
+	}
+	fh = fh_alloc(s, fd, 0, NULL);
+	if (fh == 0) {
+		int	e = errno;
+
+		(void)close(fd);
+		ino_forget(s, nid, 1);		/* roll back the intern */
+		reply_error(r, h->unique, e);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	out.e.nodeid = nid;
+	rc = attr_from_fd(ino_at(s, nid)->fd, &out.e.attr);
+	if (rc != 0) {
+		fh_free(s, fh);
+		ino_forget(s, nid, 1);
+		reply_error(r, h->unique, -rc);
+		return;
+	}
+	out.o.fh = fh;
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_read(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_read_in	*in = body;
+	struct vh			*hd;
+	ssize_t				 n;
+	uint32_t			 size;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	hd = fh_at(s, in->fh);
+	if (hd == NULL) {
+		reply_error(r, h->unique, EBADF);
+		return;
+	}
+	size = in->size;
+	if (size > FUSE_MAX_WRITE)
+		size = FUSE_MAX_WRITE;
+	if (r->cap < sizeof(struct fuse_out_header) + size) {
+		/* Bound the read to what the reply buffer can hold. */
+		if (r->cap <= sizeof(struct fuse_out_header)) {
+			reply_error(r, h->unique, EOVERFLOW);
+			return;
+		}
+		size = (uint32_t)(r->cap - sizeof(struct fuse_out_header));
+	}
+	n = pread(hd->fd, r->buf + sizeof(struct fuse_out_header), size,
+	    (off_t)in->offset);
+	if (n < 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	{
+		struct fuse_out_header	oh;		/* header framed by hand */
+
+		memset(&oh, 0, sizeof(oh));
+		oh.len = (uint32_t)(sizeof(oh) + (size_t)n);
+		oh.error = 0;
+		oh.unique = h->unique;
+		memcpy(r->buf, &oh, sizeof(oh));
+		r->len = sizeof(oh) + (size_t)n;
+		r->framed = 1;
+	}
+}
+
+static void
+op_write(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_write_in	*in = body;
+	struct fuse_write_out		 out;
+	struct vh			*hd;
+	const uint8_t			*data;
+	ssize_t				 n;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	hd = fh_at(s, in->fh);
+	if (hd == NULL) {
+		reply_error(r, h->unique, EBADF);
+		return;
+	}
+	if (blen - sizeof(*in) < in->size) {	/* body must carry the data */
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	data = (const uint8_t *)body + sizeof(*in);
+	n = pwrite(hd->fd, data, in->size, (off_t)in->offset);
+	if (n < 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	out.size = (uint32_t)n;
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_release(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_release_in	*in = body;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	fh_free(s, in->fh);
+	reply_error(r, h->unique, 0);
+}
+
+static void
+op_fsync(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_fsync_in	*in = body;
+	struct vh			*hd;
+	int				 rc;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	hd = fh_at(s, in->fh);
+	if (hd == NULL) {
+		reply_error(r, h->unique, EBADF);
+		return;
+	}
+	rc = (in->fsync_flags & 1) ? fdatasync(hd->fd) : fsync(hd->fd);
+	reply_error(r, h->unique, rc != 0 ? errno : 0);
+}
+
+static void
+op_flush(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_flush_in	*in = body;
+
+	if (blen < sizeof(*in) || fh_at(s, in->fh) == NULL) {
+		reply_error(r, h->unique, blen < sizeof(*in) ? EINVAL : EBADF);
+		return;
+	}
+	reply_error(r, h->unique, 0);
+}
+
+static void
+op_readdir(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_read_in	*in = body;
+	struct vh			*hd;
+	struct dirent			*de;
+	uint8_t				*p;
+	size_t				 room, used = 0, size;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	hd = fh_at(s, in->fh);
+	if (hd == NULL || hd->dir == NULL) {
+		reply_error(r, h->unique, EBADF);
+		return;
+	}
+	size = in->size;
+	if (size > FUSE_MAX_WRITE)
+		size = FUSE_MAX_WRITE;
+	if (r->cap < sizeof(struct fuse_out_header)) {
+		reply_error(r, h->unique, EOVERFLOW);
+		return;
+	}
+	room = r->cap - sizeof(struct fuse_out_header);
+	if (room > size)
+		room = size;
+	p = r->buf + sizeof(struct fuse_out_header);
+
+	if (in->offset == 0)
+		rewinddir(hd->dir);
+	for (;;) {
+		struct fuse_dirent	dh;
+		size_t			nl, rec;
+		long			off;
+
+		errno = 0;
+		off = telldir(hd->dir);		/* cursor before this entry */
+		de = readdir(hd->dir);
+		if (de == NULL)
+			break;
+		nl = strlen(de->d_name);
+		rec = FUSE_DIRENT_ALIGN(sizeof(dh) + nl);
+		if (used + rec > room) {
+			/* No room; undo the read so the next call resends it. */
+			seekdir(hd->dir, off);
+			break;
+		}
+		memset(&dh, 0, sizeof(dh));
+		dh.ino = de->d_ino;
+		dh.off = (uint64_t)telldir(hd->dir);
+		dh.namelen = (uint32_t)nl;
+		dh.type = de->d_type;
+		memcpy(p + used, &dh, sizeof(dh));
+		memcpy(p + used + sizeof(dh), de->d_name, nl);
+		if (rec > sizeof(dh) + nl)
+			memset(p + used + sizeof(dh) + nl, 0,
+			    rec - (sizeof(dh) + nl));
+		used += rec;
+	}
+	{
+		struct fuse_out_header	oh;		/* header framed by hand */
+
+		memset(&oh, 0, sizeof(oh));
+		oh.len = (uint32_t)(sizeof(oh) + used);
+		oh.error = 0;
+		oh.unique = h->unique;
+		memcpy(r->buf, &oh, sizeof(oh));
+		r->len = sizeof(oh) + used;
+		r->framed = 1;
+	}
+}
+
+static void
+op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	const struct fuse_setattr_in	*in = body;
+	struct vino			*v = ino_at(s, h->nodeid);
+	struct fuse_attr_out		 out;
+	int				 wfd = -1, rc;
+
+	if (v == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return;
+	}
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	/*
+	 * A real (non-O_PATH) fd is needed to change size or times; O_PATH
+	 * cannot ftruncate or futimens.  reg_reopen refuses anything but a
+	 * regular file, so a device node can never be reopened for I/O here.
+	 * ftruncate needs a writable fd; futimens does not (the owner may
+	 * set times on a read-only file), so open O_RDONLY unless a size
+	 * change is asked, or a times-only change on an owned unwritable
+	 * file would fail EACCES that the kernel would not raise.
+	 */
+	if (in->valid & (FATTR_SIZE | FATTR_ATIME | FATTR_MTIME)) {
+		int	rf = (in->valid & FATTR_SIZE) ? O_RDWR : O_RDONLY;
+
+		wfd = reg_reopen(v->fd, rf);
+		if (wfd < 0) {
+			reply_error(r, h->unique, -wfd);
+			return;
+		}
+	}
+	/*
+	 * chmod goes through the O_PATH fd with AT_EMPTY_PATH.  This needs
+	 * Linux with /proc (the glibc emulation) or fchmodat2(2); the VMM
+	 * always has both.  It changes metadata only, so a non-regular node
+	 * is harmless here.
+	 */
+	if ((in->valid & FATTR_MODE) &&
+	    fchmodat(v->fd, "", in->mode & 07777, AT_EMPTY_PATH) != 0) {
+		reply_error(r, h->unique, errno);
+		if (wfd >= 0)
+			(void)close(wfd);
+		return;
+	}
+	if ((in->valid & (FATTR_UID | FATTR_GID)) &&
+	    fchownat(v->fd, "",
+	    (in->valid & FATTR_UID) ? (uid_t)in->uid : (uid_t)-1,
+	    (in->valid & FATTR_GID) ? (gid_t)in->gid : (gid_t)-1,
+	    AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) {
+		reply_error(r, h->unique, errno);
+		if (wfd >= 0)
+			(void)close(wfd);
+		return;
+	}
+	if ((in->valid & FATTR_SIZE) && ftruncate(wfd, (off_t)in->size) != 0) {
+		reply_error(r, h->unique, errno);
+		(void)close(wfd);
+		return;
+	}
+	if (in->valid & (FATTR_ATIME | FATTR_MTIME)) {
+		struct timespec	ts[2];
+
+		ts[0].tv_sec = 0;
+		ts[0].tv_nsec = UTIME_OMIT;	/* atime: leave alone */
+		ts[1].tv_sec = 0;
+		ts[1].tv_nsec = UTIME_OMIT;	/* mtime: leave alone */
+		if (in->valid & FATTR_ATIME) {
+			if (in->valid & FATTR_ATIME_NOW)
+				ts[0].tv_nsec = UTIME_NOW;
+			else {
+				ts[0].tv_sec = (time_t)in->atime;
+				ts[0].tv_nsec = (long)in->atimensec;
+			}
+		}
+		if (in->valid & FATTR_MTIME) {
+			if (in->valid & FATTR_MTIME_NOW)
+				ts[1].tv_nsec = UTIME_NOW;
+			else {
+				ts[1].tv_sec = (time_t)in->mtime;
+				ts[1].tv_nsec = (long)in->mtimensec;
+			}
+		}
+		if (futimens(wfd, ts) != 0) {
+			reply_error(r, h->unique, errno);
+			(void)close(wfd);
+			return;
+		}
+	}
+	if (wfd >= 0)
+		(void)close(wfd);
+	memset(&out, 0, sizeof(out));
+	rc = attr_from_fd(v->fd, &out.attr);
+	if (rc != 0) {
+		reply_error(r, h->unique, -rc);
+		return;
+	}
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_statfs(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	struct vino		*v = ino_at(s, h->nodeid);
+	struct fuse_statfs_out	 out;
+	struct statfs		 sf;
+
+	(void)body;
+	(void)blen;
+	if (v == NULL)
+		v = ino_at(s, 1);
+	if (v == NULL || fstatfs(v->fd, &sf) != 0) {
+		reply_error(r, h->unique, errno);
+		return;
+	}
+	memset(&out, 0, sizeof(out));
+	out.st.blocks = sf.f_blocks;
+	out.st.bfree = sf.f_bfree;
+	out.st.bavail = sf.f_bavail;
+	out.st.files = sf.f_files;
+	out.st.ffree = sf.f_ffree;
+	out.st.bsize = (uint32_t)sf.f_bsize;
+	out.st.namelen = (uint32_t)sf.f_namelen;
+	out.st.frsize = (uint32_t)sf.f_frsize;
+	reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_lock(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r, int getlk, int wait)
+{
+	const struct fuse_lk_in	*in = body;
+	struct fuse_lk_out	 out;
+	struct vh		*hd;
+	struct flock		 fl;
+	int			 rc;
+
+	if (blen < sizeof(*in)) {
+		reply_error(r, h->unique, EINVAL);
+		return;
+	}
+	hd = fh_at(s, in->fh);
+	if (hd == NULL) {
+		reply_error(r, h->unique, EBADF);
+		return;
+	}
+	/* flock(2)-style whole-file locks. */
+	if (in->lk_flags & FUSE_LK_FLOCK) {
+		int	op;
+
+		if (getlk) {			/* FUSE never sends GETLK+FLOCK */
+			reply_error(r, h->unique, EINVAL);
+			return;
+		}
+		switch (in->lk.type) {
+		case F_RDLCK:	op = LOCK_SH; break;
+		case F_WRLCK:	op = LOCK_EX; break;
+		default:	op = LOCK_UN; break;
+		}
+		if (!wait)
+			op |= LOCK_NB;
+		rc = flock(hd->fd, op);
+		reply_error(r, h->unique, rc != 0 ? errno : 0);
+		return;
+	}
+	/* POSIX byte-range locks, as owner-agnostic OFD locks. */
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = (short)in->lk.type;
+	fl.l_whence = SEEK_SET;
+	fl.l_start = (off_t)in->lk.start;
+	fl.l_len = (in->lk.end == (uint64_t)VFS_OFFSET_MAX) ? 0 :
+	    (off_t)(in->lk.end - in->lk.start + 1);
+	if (getlk) {
+		if (fcntl(hd->fd, F_OFD_GETLK, &fl) != 0) {
+			reply_error(r, h->unique, errno);
+			return;
+		}
+		memset(&out, 0, sizeof(out));
+		out.lk.type = (uint32_t)fl.l_type;
+		if (fl.l_type != F_UNLCK) {
+			out.lk.start = (uint64_t)fl.l_start;
+			out.lk.end = fl.l_len == 0 ? (uint64_t)VFS_OFFSET_MAX :
+			    (uint64_t)(fl.l_start + fl.l_len - 1);
+			out.lk.pid = (uint32_t)fl.l_pid;
+		}
+		reply_ok(r, h->unique, &out, sizeof(out));
+		return;
+	}
+	rc = fcntl(hd->fd, wait ? F_OFD_SETLKW : F_OFD_SETLK, &fl);
+	reply_error(r, h->unique, rc != 0 ? errno : 0);
+}
+
+/* --- dispatch ----------------------------------------------------------- */
+
+int
+vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
+    void *out, size_t outcap, size_t *outlen)
+{
+	const struct fuse_in_header	*h;
+	const void			*body;
+	size_t				 blen;
+	struct reply			 r;
+
+	if (inlen < sizeof(*h))
+		return (-1);			/* no header, cannot reply */
+	h = in;
+	if (h->len < sizeof(*h) || h->len > inlen)
+		return (-1);			/* length lies */
+	body = (const uint8_t *)in + sizeof(*h);
+	blen = h->len - sizeof(*h);
+
+	r.buf = out;
+	r.cap = outcap;
+	r.len = 0;
+	r.framed = 0;
+
+	/* INIT must come first; before it, only INIT is honoured. */
+	if (!s->init_done && h->opcode != FUSE_INIT) {
+		reply_error(&r, h->unique, EPROTO);
+		goto done;
+	}
+
+	switch (h->opcode) {
+	case FUSE_INIT:		op_init(s, h, body, blen, &r); break;
+	case FUSE_LOOKUP:	op_lookup(s, h, body, blen, &r); break;
+	case FUSE_FORGET:	op_forget(s, h, body, blen, &r); break;
+	case FUSE_GETATTR:	op_getattr(s, h, body, blen, &r); break;
+	case FUSE_SETATTR:	op_setattr(s, h, body, blen, &r); break;
+	case FUSE_READLINK:	op_readlink(s, h, body, blen, &r); break;
+	case FUSE_MKDIR:	op_mkdir(s, h, body, blen, &r); break;
+	case FUSE_UNLINK:	op_unlink_rmdir(s, h, body, blen, &r, 0); break;
+	case FUSE_RMDIR:	op_unlink_rmdir(s, h, body, blen, &r, 1); break;
+	case FUSE_RENAME:	op_rename(s, h, body, blen, &r, 0); break;
+	case FUSE_RENAME2:	op_rename(s, h, body, blen, &r, 1); break;
+	case FUSE_OPEN:		op_open(s, h, body, blen, &r, 0); break;
+	case FUSE_OPENDIR:	op_open(s, h, body, blen, &r, 1); break;
+	case FUSE_CREATE:	op_create(s, h, body, blen, &r); break;
+	case FUSE_READ:		op_read(s, h, body, blen, &r); break;
+	case FUSE_WRITE:	op_write(s, h, body, blen, &r); break;
+	case FUSE_RELEASE:	op_release(s, h, body, blen, &r); break;
+	case FUSE_RELEASEDIR:	op_release(s, h, body, blen, &r); break;
+	case FUSE_READDIR:	op_readdir(s, h, body, blen, &r); break;
+	case FUSE_FSYNC:	op_fsync(s, h, body, blen, &r); break;
+	case FUSE_FSYNCDIR:	op_fsync(s, h, body, blen, &r); break;
+	case FUSE_FLUSH:	op_flush(s, h, body, blen, &r); break;
+	case FUSE_STATFS:	op_statfs(s, h, body, blen, &r); break;
+	case FUSE_GETLK:	op_lock(s, h, body, blen, &r, 1, 0); break;
+	case FUSE_SETLK:	op_lock(s, h, body, blen, &r, 0, 0); break;
+	case FUSE_SETLKW:	op_lock(s, h, body, blen, &r, 0, 1); break;
+	default:		reply_error(&r, h->unique, ENOSYS); break;
+	}
+
+done:
+	if (!r.framed)
+		return (-1);
+	*outlen = r.len;
+	return (0);
+}
