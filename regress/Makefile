@@ -337,6 +337,7 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running build tool tests ==="
 	@sh test_build.sh
+	@sh test_mkrootfs.sh
 	@echo ""
 	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
 	@echo ""

@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=62
+PLAN=63
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -129,11 +129,18 @@ done
 # the host cannot, in-session success is unprovable and those two
 # asserts skip honestly.  FAIL-expected probes keep a documentation
 # address (TEST-NET-1) when resolution fails.
-# Ubuntu-root smoke: gated on a prebuilt ubuntu flavor rootfs.
+# Foreign-root smoke: gated on prebuilt ubuntu and fedora flavor
+# rootfs trees.  BYOL is the host itself; these prove an app from
+# another distro's tree runs under the same session machinery.
 UBU_ROOT="${ROOTFS_UBUNTU:-${HOME}/scrotwmos-root-ubuntu}"
 UBU_GATE=0
 if [ -d "$UBU_ROOT/usr/bin" ] && [ -x "$UBU_ROOT/usr/bin/foot" ]; then
 	UBU_GATE=1
+fi
+FED_ROOT="${ROOTFS_FEDORA:-${HOME}/scrotwmos-root-fedora}"
+FED_GATE=0
+if [ -d "$FED_ROOT/usr/bin" ] && [ -x "$FED_ROOT/usr/bin/foot" ]; then
+	FED_GATE=1
 fi
 
 NETPROBE_TARGET="${NETPROBE_TARGET:-example.com:443}"
@@ -215,12 +222,15 @@ bind[mvws_4]		= MOD+Shift+4
 bind[mvws_6]		= MOD+Shift+6
 bind[ws_5]		= MOD+5
 #
-# One workspace past every session's, for the block that needs a
-# screen nothing else has drawn on.  Workspaces 6 to 10 belong to
-# other sessions and 1 to 5 have all been used by the time it runs.
+# Two workspaces past every session's, one per foreign-root flavor, so
+# each flavor smoke gets a screen nothing else has drawn on and needs
+# nothing from the other.  Workspaces 6 to 10 belong to other sessions
+# and 1 to 5 have all been used by the time these run: ws 11 is
+# ubuntu's, ws 12 is fedora's.
 #
-workspace_limit		= 11
+workspace_limit		= 12
 bind[ws_11]		= MOD+Shift+u
+bind[ws_12]		= MOD+Shift+i
 session_isolation[vault]	= container
 session_uid[vault]	= 500002
 session_rootfs[vault]	= $ROOTFS
@@ -981,85 +991,95 @@ else
 	fail "agent caps: memory.max is '$_mm', want 268435456"
 fi
 
-# ── Test 7c: ubuntu root flavor smoke (gated) ───────────────────────────────
+# ── Test 7c: foreign-root flavor smoke (gated) ──────────────────────────────
 #
-# Same-install across distros: an app from an ubuntu tree runs under
-# the session machinery on the host kernel, displaying on this
+# Same-install across distros (BYOL): an app from another distro's
+# tree runs under the session machinery on the host kernel, on this
 # compositor.  test_launch_app builds the namespace jail directly —
 # scrotwmd itself cannot run inside a foreign root yet (it needs its
-# wlroots library closure).
+# wlroots library closure; the self-contained daemon is later work).
+#
+# Each flavor gets its own workspace (arg 3: the MOD+Shift+<key> that
+# selects it), self-sufficient cradle to grave -- it never depends on
+# another flavor's teardown to hand it an empty screen.  A direct
+# client writes no bus-surface line, so the only proof it mapped is the
+# region ceasing to be black.  That says nothing unless it was black
+# first.  So each run waits for black, then for non-black.
 
-if [ "$UBU_GATE" = 1 ]; then
+flavor_smoke() {
+	_fname=$1
+	_froot=$2
+	_fkey=$3
+
 	echo ""
-	echo "--- test 7c: ubuntu root smoke ---"
+	echo "--- test 7c: $_fname root smoke ---"
 	LAUNCH_APP="$(dirname "$TEST_CLIENT")/test_launch_app"
 	if [ ! -x "$LAUNCH_APP" ]; then
 		skip_note "test_launch_app not built" 1
-	else
-		# A direct client writes no bus-surface line, so the
-		# only proof it mapped is the region ceasing to be
-		# black.  That needs the region to be black first, and
-		# it needs a workspace nothing else has used: ws 4 is
-		# mousepad's from test 5c, so the check passed there
-		# before this test had done anything.  Workspace 5 was
-		# freed again by test 4 and 5 closing what they opened.
-		key u alt shift
-		# Workspace 11, which nothing above has drawn on: a
-		# direct client writes no bus-surface line, so the only
-		# proof it mapped is the region ceasing to be black, and
-		# that says nothing unless it was black first.  Every
-		# lower workspace is either another session's or has a
-		# window from an earlier block still on it.
-		_ubu_ready=0
-		_j=0
-		while [ $_j -lt 6 ]; do
-			capture_ppm
-			if "$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
-			    200 200 2300 1400 99 > /dev/null 2>&1; then
-				_ubu_ready=1
-				break
-			fi
-			key x alt
-			sleep 1
-			_j=$((_j + 1))
-		done
-		sudo -n env XDG_RUNTIME_DIR="$WORKDIR" \
-		    WAYLAND_DISPLAY="$WL_SOCKET" \
-		    "$LAUNCH_APP" --rootfs "$UBU_ROOT" /usr/bin/foot \
-		    > "$WORKDIR/ubu.log" 2>&1 &
-		UBU_PID=$!
-		_j=0
-		_ubu_ok=0
-		while [ $_j -lt 15 ]; do
-			capture_ppm
-			# Exactly 1: ppm_region answers 0 inside the
-			# band, 1 outside it and 2 for any error, and
-			# a capture that failed must not read as a
-			# screen with something on it.
-			"$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
-			    200 200 2300 1400 99 > /dev/null 2>&1
-			if [ $? -eq 1 ]; then
-				_ubu_ok=1
-				break
-			fi
-			sleep 1
-			_j=$((_j + 1))
-		done
-		[ "$_ubu_ready" -eq 1 ] || _ubu_ok=0
-		if [ "$_ubu_ok" = 1 ]; then
-			pass "ubuntu root: foot renders via session machinery"
-		else
-			echo "    workspace was empty first: $_ubu_ready"
-			sed 's/^/    /' "$WORKDIR/ubu.log" | tail -6
-			fail "ubuntu root: foot never rendered, or the workspace was not empty to begin with"
-		fi
-		shot ct_06_ubuntu_foot
-		sudo -n kill "$UBU_PID" 2>/dev/null || true
-		wait "$UBU_PID" 2>/dev/null || true
+		return
 	fi
+
+	key "$_fkey" alt shift		# this flavor's own workspace
+	_ready=0
+	_j=0
+	while [ $_j -lt 6 ]; do
+		capture_ppm
+		if "$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
+		    200 200 2300 1400 99 > /dev/null 2>&1; then
+			_ready=1
+			break
+		fi
+		key x alt
+		sleep 1
+		_j=$((_j + 1))
+	done
+
+	sudo -n env XDG_RUNTIME_DIR="$WORKDIR" \
+	    WAYLAND_DISPLAY="$WL_SOCKET" \
+	    "$LAUNCH_APP" --rootfs "$_froot" /usr/bin/foot \
+	    > "$WORKDIR/$_fname.log" 2>&1 &
+	_fpid=$!
+	_j=0
+	_ok=0
+	while [ $_j -lt 15 ]; do
+		capture_ppm
+		# Exactly 1: ppm_region answers 0 inside the band, 1
+		# outside it and 2 for any error, and a capture that
+		# failed must not read as a screen with something on it.
+		"$PPM_REGION" -c 000000 "$WORKDIR/shot.ppm" \
+		    200 200 2300 1400 99 > /dev/null 2>&1
+		if [ $? -eq 1 ]; then
+			_ok=1
+			break
+		fi
+		sleep 1
+		_j=$((_j + 1))
+	done
+	[ "$_ready" -eq 1 ] || _ok=0
+	if [ "$_ok" = 1 ]; then
+		pass "$_fname root: foot renders via session machinery"
+	else
+		echo "    workspace was empty first: $_ready"
+		sed 's/^/    /' "$WORKDIR/$_fname.log" | tail -6
+		fail "$_fname root: foot never rendered, or the workspace was not empty to begin with"
+	fi
+	shot "ct_06_${_fname}_foot"
+	sudo -n kill "$_fpid" 2>/dev/null || true
+	wait "$_fpid" 2>/dev/null || true
+}
+
+if [ "$UBU_GATE" = 1 ]; then
+	flavor_smoke ubuntu "$UBU_ROOT" u
 else
 	echo ""
 	skip_note "no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)" 1
+fi
+
+if [ "$FED_GATE" = 1 ]; then
+	flavor_smoke fedora "$FED_ROOT" i
+else
+	echo ""
+	skip_note "no fedora rootfs at $FED_ROOT (build: sudo ./scripts/mkrootfs.sh -f fedora $FED_ROOT foot)" 1
 fi
 
 # ── Test 7d: a session's death is contained ────────────────────────────────

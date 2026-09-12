@@ -31,10 +31,17 @@
 #     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/base
 #     sudo ./mkrootfs.sh /var/lib/scrotwmos/rootfs/browser firefox mesa-dri
 #     sudo ./mkrootfs.sh -f ubuntu ~/scrotwmos-root-ubuntu foot
+#     sudo ./mkrootfs.sh -f fedora ~/scrotwmos-root-fedora foot
 #
 # Environment (ubuntu flavor):
 #     UBUNTU_RELEASE  release name (default: noble)
 #     UBUNTU_MIRROR   archive mirror (default: https, arch-dependent)
+#
+# Environment (fedora flavor):
+#     FEDORA_REGISTRY registry base (default: https://registry.fedoraproject.org)
+#     FEDORA_IMAGE    image name (default: fedora)
+#     FEDORA_TAG      tag or sha256: digest (default: latest)
+#     FEDORA_ARCH     platform arch (default: amd64)
 #
 
 set -e
@@ -81,7 +88,11 @@ EXTRA_PKGS="$*"
 [ -n "$TARGET" ] || usage
 TARGET=$(realpath -m -- "$TARGET") || die "cannot canonicalize $TARGET"
 
-[ "$(id -u)" -ne 0 ] && die "must be root"
+# The root check is skipped when a test only sources the script for its
+# functions (it never touches a real tree); a real build still needs root.
+if [ -z "${MKROOTFS_SOURCE_ONLY:-}" ] && [ "$(id -u)" -ne 0 ]; then
+	die "must be root"
+fi
 
 # Reject system directories.
 case "$TARGET" in
@@ -95,7 +106,17 @@ esac
 # ^C), remove the partial rootfs so the next run starts clean.
 #
 FRESH=0
+FEDORA_TMP=
 cleanup() {
+	# Unmount any chroot binds first: a fedora build mounts /proc and
+	# a tmpfs /dev into the tree, and rm must never descend through a
+	# mount.  (/dev is a private tmpfs, not the host's, but unmount
+	# regardless.)
+	umount -R "$TARGET/proc" 2>/dev/null || true
+	umount -R "$TARGET/dev" 2>/dev/null || true
+	# The fedora pull's scratch dir lives outside $TARGET; reclaim it
+	# here so a mid-pull die does not strand a partial layer in /tmp.
+	[ -n "$FEDORA_TMP" ] && rm -rf "$FEDORA_TMP"
 	if [ "$FRESH" -eq 1 ]; then
 		echo "mkrootfs: bootstrap failed, removing partial $TARGET" >&2
 		rm -rf "${TARGET:?}"
@@ -198,7 +219,220 @@ ubuntu_extra() {
 }
 
 fedora_check() {
-	die "fedora flavor not implemented (no dnf in Void repos; rinse is the candidate)"
+	command -v curl >/dev/null 2>&1 || die "curl not found"
+	command -v tar >/dev/null 2>&1 || die "tar not found"
+	command -v sha256sum >/dev/null 2>&1 || die "sha256sum not found"
+	# The Fedora container base carries its own dnf; Void has none.
+	# We pull the base's rootfs layer from the registry with curl (no
+	# podman/skopeo here), then run that dnf in a chroot for the extras.
+	# FEDORA_REGISTRY may be overridden, but only to a registry that
+	# serves manifests and blobs anonymously -- there is no
+	# bearer-token flow.  Pin FEDORA_TAG to a "sha256:..." digest for a
+	# fixed base; a bare tag like "latest" moves under you.
+	FEDORA_REGISTRY="${FEDORA_REGISTRY:-https://registry.fedoraproject.org}"
+	FEDORA_IMAGE="${FEDORA_IMAGE:-fedora}"
+	FEDORA_TAG="${FEDORA_TAG:-latest}"
+	FEDORA_ARCH="${FEDORA_ARCH:-amd64}"
+	FEDORA_ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+}
+
+# Pick $FEDORA_ARCH's manifest digest out of a multi-arch index file.
+# NOTE: pairs a digest with its arch by "}"-delimited record, which
+# holds only because registry.fedoraproject.org emits "digest" before
+# the entry's trailing "platform" object.  It tracks that registry, not
+# the OCI grammar at large.
+fedora_arch_manifest() {
+	awk 'BEGIN{RS="}"} /"digest"/ && /'"$FEDORA_ARCH"'/ \
+	    {for(i=1;i<=NF;i++) if($i ~ /sha256:/){gsub(/[",]/,"",$i);print $i}}' \
+	    "$1" | head -1
+}
+
+# The layer digests from a single-arch manifest file.  The config blob
+# is excluded (it is outside "layers":[...]); a plain layer object holds
+# no ']', so the first ']' ends the array.  A foreign layer carrying a
+# "urls":[...] would need real parsing.
+fedora_layer_digests() {
+	awk -v RS='' '{ i=index($0,"\"layers\":["); if(i){ \
+	    s=substr($0,i+10); j=index(s,"]"); print substr(s,1,j-1) } }' \
+	    "$1" | grep -o 'sha256:[0-9a-f]\{64\}'
+}
+
+# 0 if file $1's sha256 equals the "sha256:..." digest $2, else 1.
+blob_matches() {
+	_want=${2#sha256:}
+	_got=$(sha256sum "$1" | cut -d' ' -f1)
+	[ "$_got" = "$_want" ]
+}
+
+# The kernel filesystems a chroot dnf needs, and their teardown.  /dev
+# is a fresh tmpfs holding only the nodes dnf and rpm scriptlets use --
+# never a bind of the host's /dev, which would hand a downloaded
+# distro's scriptlets, running as real root, the host's disks and
+# memory.  /sys is not mounted; no package here needs it.  proc is made
+# rslave like the session mounts so a fresh mount cannot propagate into
+# a later namespace.  resolv.conf is written (symlink-safe) here because
+# dnf needs DNS before the generic writer runs.
+fedora_chroot_prep() {
+	cp --remove-destination /etc/resolv.conf \
+	    "$TARGET/etc/resolv.conf" || die "fedora: cannot write resolv.conf"
+	mount -t proc proc "$TARGET/proc" || die "fedora: cannot mount /proc"
+	mount --make-rslave "$TARGET/proc" 2>/dev/null || true
+	mount -t tmpfs tmpfs "$TARGET/dev" || die "fedora: cannot mount /dev"
+	mknod -m 666 "$TARGET/dev/null"    c 1 3 || die "fedora: mknod null"
+	mknod -m 666 "$TARGET/dev/zero"    c 1 5 || die "fedora: mknod zero"
+	mknod -m 666 "$TARGET/dev/full"    c 1 7 || die "fedora: mknod full"
+	mknod -m 666 "$TARGET/dev/random"  c 1 8 || die "fedora: mknod random"
+	mknod -m 666 "$TARGET/dev/urandom" c 1 9 || die "fedora: mknod urandom"
+	mknod -m 666 "$TARGET/dev/tty"     c 5 0 || die "fedora: mknod tty"
+}
+
+fedora_chroot_done() {
+	umount -R "$TARGET/proc" 2>/dev/null || true
+	umount -R "$TARGET/dev" 2>/dev/null || true
+}
+
+fedora_fresh() {
+	FEDORA_TMP=$(mktemp -d)	# reclaimed by the EXIT trap on any die
+	_base="$FEDORA_REGISTRY/v2/$FEDORA_IMAGE"
+
+	# The base is pulled over TLS and each layer is checked against the
+	# digest its manifest names -- but the manifest itself is not
+	# signature-verified.  The trust root is the registry, as with the
+	# ubuntu path's unverified Release.  Said plainly, not hidden.
+	echo "mkrootfs: WARNING: fedora base '$FEDORA_IMAGE:$FEDORA_TAG'" \
+	    "is NOT signature-verified (registry TLS + layer digest only)" >&2
+
+	# The multi-arch index, then this arch's own manifest.  --proto-redir
+	# keeps a 302 from downgrading an unverified fetch to plain http.
+	curl -fsSL --proto-redir =https -m 60 -H "Accept: $FEDORA_ACCEPT" \
+	    "$_base/manifests/$FEDORA_TAG" -o "$FEDORA_TMP/index.json" \
+	    || die "fedora: cannot fetch manifest index"
+	_md=$(fedora_arch_manifest "$FEDORA_TMP/index.json")
+	[ -n "$_md" ] || die "fedora: no $FEDORA_ARCH manifest in the index"
+	curl -fsSL --proto-redir =https -m 60 -H "Accept: $FEDORA_ACCEPT" \
+	    "$_base/manifests/$_md" -o "$FEDORA_TMP/manifest.json" \
+	    || die "fedora: cannot fetch the $FEDORA_ARCH manifest"
+
+	_layers=$(fedora_layer_digests "$FEDORA_TMP/manifest.json")
+	[ -n "$_layers" ] || die "fedora: no layers in the manifest"
+	for _l in $_layers; do
+		curl -fsSL --proto-redir =https -m 300 "$_base/blobs/$_l" \
+		    -o "$FEDORA_TMP/layer.tgz" \
+		    || die "fedora: cannot fetch layer $_l"
+		# Content-addressed: the blob must be the one the manifest
+		# names.  (Integrity of the download, not authenticity of the
+		# manifest -- see the warning above.)
+		blob_matches "$FEDORA_TMP/layer.tgz" "$_l" || \
+		    die "fedora: layer digest mismatch for $_l"
+		# --xattrs-exclude drops security.capability: file caps from
+		# an unverified image must not be materialized as real root.
+		tar -C "$TARGET" -xpf "$FEDORA_TMP/layer.tgz" --numeric-owner \
+		    --xattrs --xattrs-exclude='security.capability' \
+		    --exclude=dev/\* \
+		    || die "fedora: cannot extract layer $_l"
+	done
+	rm -rf "$FEDORA_TMP"
+	FEDORA_TMP=
+}
+
+fedora_update() {
+	fedora_chroot_prep
+	if ! chroot "$TARGET" dnf -y --setopt=install_weak_deps=False upgrade
+	then
+		fedora_chroot_done
+		die "fedora: dnf upgrade failed"
+	fi
+	fedora_chroot_done
+}
+
+fedora_extra() {
+	fedora_chroot_prep
+	# shellcheck disable=SC2086
+	if ! chroot "$TARGET" dnf -y --setopt=install_weak_deps=False \
+	    install $EXTRA_PKGS
+	then
+		fedora_chroot_done
+		die "fedora: dnf install failed"
+	fi
+	fedora_chroot_done
+}
+
+# The base /etc a session needs, written into $TARGET.  Every write is
+# symlink-safe: a fedora tree ships /etc files as symlinks to absolute
+# paths (nsswitch.conf -> /etc/authselect/...), and a plain write would
+# follow the link and land in the HOST's /etc.  So each writer unlinks
+# its target first (passwd/group/shadow via a .new file and mv, the
+# rest via rm -f or cp --remove-destination).  A session runs as its
+# own session_uid (>= 500000), absent from this passwd on purpose:
+# getpwuid() returns NULL and apps fall back; only root and nobody are
+# named.  Stale ws* pool entries from an older tree are stripped.
+write_base_config() {
+	echo "mkrootfs: ensuring base passwd/group (root, nobody)"
+
+	if [ -f "$TARGET/etc/passwd" ]; then
+		awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/passwd" \
+		    > "$TARGET/etc/passwd.new"
+	else
+		cat > "$TARGET/etc/passwd.new" <<'EOF'
+root:x:0:0:root:/root:/bin/sh
+nobody:x:65534:65534:nobody:/var/empty:/sbin/nologin
+EOF
+	fi
+
+	if [ -f "$TARGET/etc/group" ]; then
+		awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/group" \
+		    > "$TARGET/etc/group.new"
+	else
+		cat > "$TARGET/etc/group.new" <<'EOF'
+root:x:0:
+nobody:x:65534:
+EOF
+	fi
+
+	if [ -f "$TARGET/etc/shadow" ]; then
+		awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/shadow" \
+		    > "$TARGET/etc/shadow.new"
+	else
+		cat > "$TARGET/etc/shadow.new" <<'EOF'
+root:!:1:::::
+nobody:!:1:::::
+EOF
+	fi
+
+	mv "$TARGET/etc/passwd.new" "$TARGET/etc/passwd"
+	mv "$TARGET/etc/group.new" "$TARGET/etc/group"
+	mv "$TARGET/etc/shadow.new" "$TARGET/etc/shadow"
+	chmod 644 "$TARGET/etc/passwd" "$TARGET/etc/group"
+	chmod 600 "$TARGET/etc/shadow"
+
+	if [ -f /etc/resolv.conf ]; then
+		cp --remove-destination /etc/resolv.conf \
+		    "$TARGET/etc/resolv.conf"
+		echo "mkrootfs: copied /etc/resolv.conf"
+	fi
+
+	# glibc's getpwuid/getgrnam fall back to NIS/LDAP without this and
+	# hang or fail inside the namespace.
+	rm -f "$TARGET/etc/nsswitch.conf"
+	cat > "$TARGET/etc/nsswitch.conf" <<'EOF'
+passwd:  files
+group:   files
+shadow:  files
+hosts:   files dns
+EOF
+
+	# session_launch() sets the hostname in the UTS namespace; this
+	# file is for programs that read it at startup.
+	rm -f "$TARGET/etc/hostname"
+	echo "scrotwmos" > "$TARGET/etc/hostname"
+
+	# Without this, localhost does not resolve in a net=loopback
+	# session (no DNS there to fall back to).
+	rm -f "$TARGET/etc/hosts"
+	cat > "$TARGET/etc/hosts" <<'EOF'
+127.0.0.1	localhost
+::1		localhost
+EOF
 }
 
 case "$FLAVOR" in
@@ -206,6 +440,13 @@ void)	CACHE_DIR="var/cache/xbps" ;;
 ubuntu)	CACHE_DIR="var/cache/apt" ;;
 fedora)	CACHE_DIR="var/cache/dnf" ;;
 esac
+
+# A test sources this script for its functions (fedora_arch_manifest,
+# fedora_layer_digests, blob_matches, write_base_config) and stops here,
+# before any build side effect.
+if [ -n "${MKROOTFS_SOURCE_ONLY:-}" ]; then
+	return 0 2>/dev/null || exit 0
+fi
 
 "${FLAVOR}_check"
 
@@ -241,93 +482,9 @@ else
 	fi
 fi
 
-# --- minimal identity files ------------------------------------------------
-#
-# Ensure the base passwd/group/shadow exist.  A session runs as its
-# own session_uid (>= 500000), which has no entry here on purpose:
-# getpwuid() returns NULL, apps fall back, and the session's identity
-# is the number, not a name in a shared rootfs.  Only root and nobody
-# are named.  Any leftover ws* pool entries from an older rootfs are
-# stripped -- that pool is gone.
+# --- base /etc: identity, DNS, nsswitch, hostname, hosts -------------------
 
-echo "mkrootfs: ensuring base passwd/group (root, nobody)"
-
-# Keep package-created users on update; start fresh otherwise.  Strip
-# any stale ws* pool entries by name.
-if [ -f "$TARGET/etc/passwd" ]; then
-	awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/passwd" \
-	    > "$TARGET/etc/passwd.new"
-else
-	cat > "$TARGET/etc/passwd.new" <<'EOF'
-root:x:0:0:root:/root:/bin/sh
-nobody:x:65534:65534:nobody:/var/empty:/sbin/nologin
-EOF
-fi
-
-if [ -f "$TARGET/etc/group" ]; then
-	awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/group" \
-	    > "$TARGET/etc/group.new"
-else
-	cat > "$TARGET/etc/group.new" <<'EOF'
-root:x:0:
-nobody:x:65534:
-EOF
-fi
-
-if [ -f "$TARGET/etc/shadow" ]; then
-	awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/shadow" \
-	    > "$TARGET/etc/shadow.new"
-else
-	cat > "$TARGET/etc/shadow.new" <<'EOF'
-root:!:1:::::
-nobody:!:1:::::
-EOF
-fi
-
-mv "$TARGET/etc/passwd.new" "$TARGET/etc/passwd"
-mv "$TARGET/etc/group.new" "$TARGET/etc/group"
-mv "$TARGET/etc/shadow.new" "$TARGET/etc/shadow"
-chmod 644 "$TARGET/etc/passwd" "$TARGET/etc/group"
-chmod 600 "$TARGET/etc/shadow"
-
-# --- DNS resolution --------------------------------------------------------
-
-if [ -f /etc/resolv.conf ]; then
-	cp /etc/resolv.conf "$TARGET/etc/resolv.conf"
-	echo "mkrootfs: copied /etc/resolv.conf"
-fi
-
-# --- /etc/nsswitch.conf ----------------------------------------------------
-#
-# Without this, glibc's getpwuid/getgrnam fall back to NIS/LDAP lookups
-# that hang or fail inside the namespace.
-#
-
-cat > "$TARGET/etc/nsswitch.conf" <<'EOF'
-passwd:  files
-group:   files
-shadow:  files
-hosts:   files dns
-EOF
-
-# --- /etc/hostname ---------------------------------------------------------
-#
-# session_launch() sets the hostname via sethostname(2) inside the UTS
-# namespace.  This file is for programs that read it at startup.
-#
-
-echo "scrotwmos" > "$TARGET/etc/hostname"
-
-# --- /etc/hosts ------------------------------------------------------------
-#
-# nsswitch says "hosts: files dns"; without this file, localhost does
-# not resolve in a net=loopback session (no DNS there to fall back to).
-#
-
-cat > "$TARGET/etc/hosts" <<'EOF'
-127.0.0.1	localhost
-::1		localhost
-EOF
+write_base_config
 
 # --- cleanup ---------------------------------------------------------------
 
