@@ -1643,6 +1643,7 @@ struct config_option configopt[] = {
 	{ "session_pids_max",			setconfsession,		SWM_S_SESSION_PIDS_MAX },
 	{ "session_rootfs",			setconfsession,		SWM_S_SESSION_ROOTFS },
 	{ "session_swap_max",			setconfsession,		SWM_S_SESSION_SWAP_MAX },
+	{ "session_uid",			setconfsession,		SWM_S_SESSION_UID },
 	{ "snap_range",				setconfvalue,		SWM_S_SNAP_RANGE },
 	{ "spawn_flags",			setconfspawnflags,	0 },
 	{ "spawn_position",			setconfvalue,		SWM_S_SPAWN_ORDER },

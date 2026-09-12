@@ -542,12 +542,11 @@ cmdline_read(char *buf, size_t len)
 }
 
 /*
- * The identity the userland runs as: the launcher's word, on the
- * command line, a fold of the session's name it made (session_uid),
- * parsed bounded, zero and the folds' range enforced.  Never the
- * volume's passwd: the volume is the userland's and would name what
- * it liked.  No user named — a VMM started by hand — is nobody, said;
- * never root.
+ * The identity the userland runs as: the session_uid the launcher was
+ * given, on the command line, parsed bounded, the floor enforced and
+ * (uid_t)-1 refused.  Never the volume's passwd: the volume is the
+ * userland's and would name what it liked.  No user named — a VMM
+ * started by hand — is nobody, said; never root.
  */
 static void
 user_parse(const char *cmdline, struct guest_user *u, int say)

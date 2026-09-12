@@ -92,8 +92,8 @@ main(void)
 	    { "swm_user=vm1:4294967295:1000",	"the no-user uid" },
 	    { "swm_user=vm1:99999999999:1000",	"a uid past 32 bits" },
 	    { "swm_user=vm1:1000:1000",		"a uid the volume's passwd could know" },
-	    { "swm_user=vm1:524287:524288",	"a uid one below the folds" },
-	    { "swm_user=vm1:524288:1048576",	"a gid one past the folds" },
+	    { "swm_user=vm1:499999:500000",	"a uid one below the floor" },
+	    { "swm_user=vm1:500000:4294967295",	"a gid of the no-user id" },
 	    { "swm_user=vm1:824231:824231x",	"trailing junk on the gid" },
 	    { "swm_user=vm1:824231:824231:1",	"a fourth field" },
 	    { "swm_user=:1000:1000",		"an empty name" },
@@ -144,7 +144,7 @@ main(void)
 	    &base, &size) == 0 && size == 4096,
 	    "a parameter that is not last still parses");
 
-	/* The user token: the launcher's fold of the session's name. */
+	/* The user token: the session_uid the launcher was given. */
 	ok = 1;
 	for (i = 0; i < sizeof(bad_user) / sizeof(bad_user[0]); i++) {
 		uid = gid = 0;
@@ -165,11 +165,11 @@ main(void)
 	    "the user token alone is accepted");
 
 	uid = gid = 0;
-	check(user_cmdline_parse("swm_user=a.b_c-9:524288:1048575 console=ttyS0",
+	check(user_cmdline_parse("swm_user=a.b_c-9:500000:4294967294 console=ttyS0",
 	    user, sizeof(user), &uid, &gid) == 0 &&
-	    strcmp(user, "a.b_c-9") == 0 && uid == SESSION_UID_BASE &&
-	    gid == SESSION_UID_BASE + SESSION_UID_RANGE - 1,
-	    "every allowed character, the folds' first and last id");
+	    strcmp(user, "a.b_c-9") == 0 && uid == SESSION_UID_FLOOR &&
+	    gid == 0xFFFFFFFEUL,
+	    "every allowed character, the floor and the highest valid id");
 
 	/* The guest's real input: /proc/cmdline ends in a newline. */
 	base = size = 0;

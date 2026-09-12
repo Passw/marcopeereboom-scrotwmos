@@ -9375,7 +9375,7 @@ main(int argc, char **argv)
 	 * would take a running session's compositor down, which is the
 	 * thing this placement avoids.
 	 */
-	session_bus_check_folds();
+	session_bus_check_uids();
 
 	/*
 	 * Initialize bar font and compute bar_height from font metrics.

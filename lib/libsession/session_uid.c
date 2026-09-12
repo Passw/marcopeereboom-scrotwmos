@@ -19,19 +19,6 @@
 #include <stdint.h>
 #include <string.h>
 
-uid_t
-session_uid(const char *name)
-{
-	const unsigned char	*p;
-	uint32_t		 h = 2166136261U;	/* FNV-1a offset basis */
-
-	for (p = (const unsigned char *)name; *p != '\0'; p++) {
-		h ^= *p;
-		h *= 16777619U;				/* FNV prime */
-	}
-	return ((uid_t)(SESSION_UID_BASE + h % SESSION_UID_RANGE));
-}
-
 int
 session_user_ok(const char *name)
 {

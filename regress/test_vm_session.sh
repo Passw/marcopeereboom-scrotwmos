@@ -19,13 +19,14 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# 3 before either leg — the fold collision, session_env, and the
-# control that says the fold check does not refuse names that differ
+# 5 before either leg — the session_uid collision, the missing
+# session_uid, the below-floor session_uid, session_env, and the
+# control that says the uid check does not refuse distinct uids
 # — then leg 1 (driver none) 54 and leg 2 (privsep) 56.  Each leg is
 # its own body plus the five per-leg cases: vm_pixels 13, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.
-PLAN=115
+PLAN=117
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -112,10 +113,10 @@ VM_APPS="gvim:3 galculator:4 mousepad:5"
 # unset it could not tell the guest reading its volume from a default
 # compiled into the agent.
 VM_LANG=xx_YY.UTF-8
-# A second VM session whose name folds to vm1's uid (session_uid: the
-# same FNV-1a fold; found by trying names).  The compositor must
-# refuse it by name before it is launched, and say so.
-VM_TWIN=04xf
+# A second VM session given vm1's session_uid on purpose: one uid for
+# two sessions is one session reading the other's files.  The
+# compositor must refuse it by name before it is launched, and say so.
+VM_TWIN=vmdup
 VM_OUT_W=1280
 VM_OUT_H=720
 # The tile one window gets: the output inside the focus border.
@@ -259,11 +260,13 @@ session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
 session_disk[vm1]	= $DISK
 session_cpu_max[vm1]	= 150
+session_uid[vm1]	= 500001
 session_isolation[vm2]	= vm
 session_daemon[vm2]	= $VMM
 session_kernel[vm2]	= $BLOBFILE
 session_disk[vm2]	= $DISK2
 session_cpu_max[vm2]	= 150
+session_uid[vm2]	= 500002
 workspace_session[6]	= vm2
 workspace_session[2]	= vm1
 workspace_session[3]	= vm1
@@ -875,13 +878,14 @@ vm_two() {
 	fi
 	pass "the second VM launched and handshook ($1)"
 
-	# Both booted, and each is its own user: the fold is of the name,
-	# so two names give two numbers and neither guest is the other.
+	# Both booted, and each is its own user: the session_uid is said
+	# in the config, so each guest is exactly the number it was given
+	# (vm1=500001, vm2=500002) and neither guest is the other.
 	_u1=$(sed -n 's/^swm-wl: session vm1: user vm1 uid \([0-9]*\)$/\1/p' \
 	    "$LOG" | head -1)
 	_u2=$(sed -n 's/^swm-wl: session vm2: user vm2 uid \([0-9]*\)$/\1/p' \
 	    "$LOG" | head -1)
-	if [ -n "$_u1" ] && [ -n "$_u2" ] && [ "$_u1" != "$_u2" ] &&
+	if [ "$_u1" = 500001 ] && [ "$_u2" = 500002 ] &&
 	    grep -q "^guest-std vm1 compositor uid $_u1 gid $_u1 nnp 1 bnd 0" \
 	    "$SERIAL" &&
 	    grep -q "^guest-std vm2 compositor uid $_u2 gid $_u2 nnp 1 bnd 0" \
@@ -1196,7 +1200,7 @@ vm_tiles() {
 # Two VM sessions whose names fold to one uid (session_uid) are one
 # identity in two guests: a config error, and fatal, caught before a
 # session launches so a running compositor never comes down with it.
-echo "--- collision: two VM names that fold alike ---"
+echo "--- collision: two VM sessions given one session_uid ---"
 CDIR=$(mktemp -d "$WORKDIR/coll.XXXXXX")
 cat > "$CDIR/swm.conf" <<EOF
 bar_enabled		= 0
@@ -1204,10 +1208,12 @@ session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
 session_disk[vm1]	= $DISK
+session_uid[vm1]	= 500001
 session_isolation[$VM_TWIN]	= vm
 session_daemon[$VM_TWIN]	= $VMM
 session_kernel[$VM_TWIN]	= $BLOBFILE
 session_disk[$VM_TWIN]	= $DISK
+session_uid[$VM_TWIN]	= 500001
 workspace_session[2]	= vm1
 workspace_session[3]	= $VM_TWIN
 EOF
@@ -1219,16 +1225,72 @@ _crc=$?
 # printed the refusal and then failed to exit pass a case whose whole
 # property is that it exits.
 if [ "$_crc" -eq 1 ] && \
-    grep -q "its name folds to uid .*, as session .*'s does; rename one" "$CDIR/out.log" && \
+    grep -q "share session_uid .*; give each its own" "$CDIR/out.log" && \
     ! grep -q 'session vm1: launched' "$CDIR/out.log" && \
     ! grep -q 'Running on Wayland display' "$CDIR/out.log" && \
     [ -z "$(ls -A "$CDIR" 2>/dev/null | grep '^wayland-')" ]; then
-	pass "two VM names that fold to one uid refuse the compositor before it has a socket"
+	pass "two VM sessions on one session_uid refuse the compositor before it has a socket"
 else
 	echo "    exit=$_crc"
-	grep -iE 'folds|launched|isolation' "$CDIR/out.log" | sed 's/^/    /'
+	grep -iE 'session_uid|launched|isolation' "$CDIR/out.log" | sed 's/^/    /'
 	fail "a colliding config did not refuse to start"
 fi
+# An isolated session with no session_uid is refused before anything
+# launches.  The compositor's check runs at startup, before the display
+# socket exists, so refusing one never takes a started compositor down.
+NDIR=$(mktemp -d "$WORKDIR/nouid.XXXXXX")
+cat > "$NDIR/swm.conf" <<EOF
+bar_enabled		= 0
+session_isolation[vm1]	= vm
+session_daemon[vm1]	= $VMM
+session_kernel[vm1]	= $BLOBFILE
+session_disk[vm1]	= $DISK
+workspace_session[2]	= vm1
+EOF
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$NDIR" \
+    "$SWM_WL" -f "$NDIR/swm.conf" > "$NDIR/out.log" 2>&1
+_nrc=$?
+if [ "$_nrc" -eq 1 ] && \
+    grep -q "session vm1: session_uid is required for an isolated session" \
+    "$NDIR/out.log" && \
+    ! grep -q 'session vm1: launched' "$NDIR/out.log" && \
+    [ -z "$(ls -A "$NDIR" 2>/dev/null | grep '^wayland-')" ]; then
+	pass "an isolated session with no session_uid refuses before it has a socket"
+else
+	echo "    exit=$_nrc"
+	grep -iE 'session_uid|launched' "$NDIR/out.log" | sed 's/^/    /'
+	fail "a VM with no session_uid did not refuse to start"
+fi
+rm -rf "$NDIR"
+
+# A session_uid below the floor is refused at parse time, by name, and
+# the config does not start.  The floor keeps a session off a system
+# account's number; (uid_t)-1, the ceiling, is refused the same way.
+FDIR=$(mktemp -d "$WORKDIR/floor.XXXXXX")
+cat > "$FDIR/swm.conf" <<EOF
+bar_enabled		= 0
+session_isolation[vm1]	= vm
+session_daemon[vm1]	= $VMM
+session_kernel[vm1]	= $BLOBFILE
+session_disk[vm1]	= $DISK
+session_uid[vm1]	= 499999
+workspace_session[2]	= vm1
+EOF
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$FDIR" \
+    "$SWM_WL" -f "$FDIR/swm.conf" > "$FDIR/out.log" 2>&1
+_frc=$?
+if [ "$_frc" -eq 1 ] && \
+    grep -q "invalid session_uid: 499999" "$FDIR/out.log" && \
+    ! grep -q 'session vm1: launched' "$FDIR/out.log" && \
+    [ -z "$(ls -A "$FDIR" 2>/dev/null | grep '^wayland-')" ]; then
+	pass "a session_uid below the floor is refused at parse time, nothing launches"
+else
+	echo "    exit=$_frc"
+	grep -iE 'session_uid|launched' "$FDIR/out.log" | sed 's/^/    /'
+	fail "a below-floor session_uid was accepted, or the config started"
+fi
+rm -rf "$FDIR"
+
 # A VM takes no session_env.  It would reach the VMM on the host's
 # side of the boundary and never the guest's userland, so a key that
 # silently did nothing is refused by name instead.
@@ -1240,6 +1302,7 @@ session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
 session_disk[vm1]	= $DISK
 session_env[vm1]	= LANG=en_US.UTF-8
+session_uid[vm1]	= 500001
 workspace_session[2]	= vm1
 EOF
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$EDIR" \
@@ -1273,8 +1336,10 @@ cat > "$CDIR/ok.conf" <<EOF
 bar_enabled		= 0
 session_isolation[vm1]	= vm
 session_kernel[vm1]	= $BLOBFILE
+session_uid[vm1]	= 500001
 session_isolation[vm2]	= vm
 session_kernel[vm2]	= $BLOBFILE
+session_uid[vm2]	= 500002
 workspace_session[2]	= vm1
 workspace_session[3]	= vm2
 EOF
@@ -1282,11 +1347,11 @@ timeout 60 env WLR_BACKENDS=headless WLR_RENDERER=pixman \
     XDG_RUNTIME_DIR="$CDIR" \
     "$SWM_WL" -f "$CDIR/ok.conf" > "$CDIR/ok.log" 2>&1
 if [ -s "$CDIR/ok.log" ] && grep -q 'requires session_daemon' "$CDIR/ok.log" &&
-    ! grep -q "its name folds to uid" "$CDIR/ok.log"; then
-	pass "two VM names that fold apart are not refused"
+    ! grep -q "share session_uid" "$CDIR/ok.log"; then
+	pass "two VM sessions with distinct uids are not refused for the uid"
 else
-	grep 'folds to uid' "$CDIR/ok.log" | sed 's/^/    /'
-	fail "the fold check refuses names that do not collide"
+	grep 'share session_uid' "$CDIR/ok.log" | sed 's/^/    /'
+	fail "the uid check refuses sessions that do not collide"
 fi
 
 rm -rf "$CDIR"
@@ -1313,14 +1378,14 @@ fi
 # sha256sum's digest, and the disk by name; and the VMM's own word
 # that it was held to that digest, or the launch above would have
 # failed.
-# The user the guest runs as is in the record too — the session's
-# name folded into a uid — and the VMM's command line carries the
-# same number to the guest.
+# The user the guest runs as is in the record too — the session_uid
+# said in the config (vm1=500001) — and the VMM's command line carries
+# the same number to the guest.
 _uid=$(sed -n 's/.*session vm1: user vm1 uid \([0-9][0-9]*\)$/\1/p' "$LOG" | head -1)
 if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
     grep -q "session vm1: disk $DISK " "$LOG" && \
     grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG" && \
-    [ -n "$_uid" ] && [ "$_uid" -ge 524288 ] && \
+    [ "$_uid" = 500001 ] && \
     grep -q "^swm-vmm: cmdline: .* swm_user=vm1:$_uid:$_uid\$" "$LOG"; then
 	pass "the launcher's record names the kernel with sha256sum's digest, the disk and the user (none)"
 else
@@ -1583,7 +1648,7 @@ else
 	if grep -q "session vm1: kernel $BLOBFILE $BLOB_LEN bytes sha256=$BLOB_SUM\$" "$LOG" && \
 	    grep -q "session vm1: disk $DISK " "$LOG" && \
 	    grep -q "booting kernel fd [0-9]* (held to the launcher's digest)" "$LOG" && \
-	    [ -n "$_uid" ] && [ "$_uid" -ge 524288 ] && \
+	    [ "$_uid" = 500001 ] && \
 	    grep -q "^swm-vmm: cmdline: .* swm_user=vm1:$_uid:$_uid\$" "$LOG"; then
 		pass "the monitor's record names the kernel with sha256sum's digest, the disk and the user (privsep)"
 	else

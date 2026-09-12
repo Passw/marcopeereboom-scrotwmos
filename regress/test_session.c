@@ -94,6 +94,7 @@ default_config(struct session_config *cfg)
 	cfg->gpu = 0;
 	cfg->net = SESSION_NET_NONE;
 	cfg->nmounts = 0;
+	cfg->session_uid = SESSION_UID_FLOOR;	/* a valid, said identity */
 	/* No mounts — memset zeroed the array. */
 }
 
@@ -316,6 +317,7 @@ test_bus_argv(void)
 	cfg.daemon_path = "/usr/bin/swm-vmm";
 	cfg.bus_fd = 5;
 	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = 500042;
 	cfg.kernel_fd = 7;
 	cfg.initrd_fd = 8;
 	cfg.disk_fd = 9;
@@ -331,7 +333,7 @@ test_bus_argv(void)
 	    strcmp(argv[9], "-I") == 0 && argv[10] == cfg.initrd_hash &&
 	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
 	    strcmp(argv[13], "-u") == 0 &&
-	    strcmp(argv[14], "test:553445:553445") == 0 && argv[15] == NULL,
+	    strcmp(argv[14], "test:500042:500042") == 0 && argv[15] == NULL,
 	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D -u name:uid:gid");
 	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
@@ -354,11 +356,11 @@ test_bus_argv(void)
 }
 
 /*
- * The identity a session's userland runs as is a fold of its name:
- * deterministic, in range, never zero, and pinned — the files a
- * guest owns keep their owner across every boot only while the
- * vector below holds, so a change to the fold is a change to every
- * volume's ownership and must be made on purpose.
+ * The identity a session's userland runs as is said in the config,
+ * not derived: a number at or above the floor, unique among sessions,
+ * validated where the session is launched.  The name it can also be a
+ * user under is what this holds; the number's floor and refusals are
+ * proven through the validator.
  */
 static void
 test_session_uid(void)
@@ -367,16 +369,6 @@ test_session_uid(void)
 	char			errbuf[256];
 
 	tests_run++;
-	ASSERT(session_uid("vm1") == session_uid("vm1"),
-	    "session uid: the same name folds to the same number");
-	ASSERT(session_uid("vm1") != session_uid("vm2"),
-	    "session uid: different names fold apart");
-	ASSERT(session_uid("vm1") >= SESSION_UID_BASE &&
-	    session_uid("vm1") < SESSION_UID_BASE + SESSION_UID_RANGE &&
-	    session_uid("") >= SESSION_UID_BASE,
-	    "session uid: in range, never zero, even for an empty name");
-	ASSERT(session_uid("vm1") == 824231 && session_uid("test") == 553445,
-	    "session uid: the pinned vectors hold");
 	ASSERT(session_user_ok("vm1") && session_user_ok("a.b_c-9") &&
 	    session_user_ok("A") &&
 	    session_user_ok("abcdefghijklmnopqrstuvwxyz012345"),
@@ -387,14 +379,124 @@ test_session_uid(void)
 	    !session_user_ok("a b") && !session_user_ok("a\tb") &&
 	    !session_user_ok("abcdefghijklmnopqrstuvwxyz0123456"),
 	    "session user: unfit names are refused");
+
+	/* A vm has no other identity: it needs a session_uid. */
 	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = 0;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_uid") != NULL,
+	    "validate: a vm with no session_uid is refused");
+
+	/* A container is isolated too: it also needs one. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.session_uid = 0;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_uid") != NULL,
+	    "validate: a container with no session_uid is refused");
+
+	/* A plain daemon is not isolated: no session_uid is fine. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.session_uid = 0;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "validate: a plain daemon needs no session_uid");
+
+	/* Any session_uid given must clear the floor. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.session_uid = SESSION_UID_FLOOR - 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "below the floor") != NULL,
+	    "validate: a session_uid below the floor is refused");
+
+	/* And stay below (uid_t)-1, the no-user id every reader refuses. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.session_uid = (uid_t)-1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "no-user id") != NULL,
+	    "validate: session_uid (uid_t)-1 is refused");
+
+	/* A vm whose name cannot be a user is still refused. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = SESSION_UID_FLOOR;
 	cfg.name = "vm 1";
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "home directory") != NULL,
 	    "validate: a vm whose name cannot be a user is refused");
+
+	/*
+	 * session_uid_ok is the monitor's authority.  A config file
+	 * cannot reach these refusals -- the compositor refuses a bad
+	 * uid first -- so they are driven here directly.
+	 */
+	{
+		uid_t		taken[2] = { SESSION_UID_FLOOR + 1, 0 };
+		struct passwd	*pw;
+		uid_t		real = 0;
+
+		/* Isolated with none: refused; a plain daemon: fine. */
+		ASSERT(session_uid_ok(0, SESSION_KIND_VM, NULL, 0,
+		    errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "required") != NULL,
+		    "uid_ok: a vm with no uid is refused");
+		ASSERT(session_uid_ok(0, SESSION_KIND_CONTAINER, NULL, 0,
+		    errbuf, sizeof(errbuf)) == -1,
+		    "uid_ok: a container with no uid is refused");
+		ASSERT(session_uid_ok(0, SESSION_KIND_DAEMON, NULL, 0,
+		    errbuf, sizeof(errbuf)) == 0,
+		    "uid_ok: a plain daemon with no uid is fine");
+
+		/* Floor and ceiling, at the authority. */
+		ASSERT(session_uid_ok(SESSION_UID_FLOOR - 1,
+		    SESSION_KIND_DAEMON, NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "below the floor") != NULL,
+		    "uid_ok: below the floor is refused");
+		ASSERT(session_uid_ok((uid_t)-1, SESSION_KIND_DAEMON, NULL, 0,
+		    errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "no-user id") != NULL,
+		    "uid_ok: (uid_t)-1 is refused");
+
+		/* A clean floor uid, absent from the live table, is admitted. */
+		ASSERT(session_uid_ok(SESSION_UID_FLOOR, SESSION_KIND_CONTAINER,
+		    taken, 1, errbuf, sizeof(errbuf)) == 0,
+		    "uid_ok: a fresh floor uid is admitted");
+
+		/* One a live session already holds is refused. */
+		ASSERT(session_uid_ok(SESSION_UID_FLOOR + 1,
+		    SESSION_KIND_CONTAINER, taken, 1, errbuf,
+		    sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "already in use") != NULL,
+		    "uid_ok: a uid a live session holds is refused");
+
+		/*
+		 * A uid a real passwd entry owns is refused.  Real users
+		 * sit below the floor, so this fires only where a site put
+		 * a passwd entry at or above it; drive it there if one
+		 * exists, and note it where the box has none.
+		 */
+		setpwent();
+		while ((pw = getpwent()) != NULL)
+			if (pw->pw_uid >= SESSION_UID_FLOOR &&
+			    pw->pw_uid < (uid_t)-1) {
+				real = pw->pw_uid;
+				break;
+			}
+		endpwent();
+		if (real != 0)
+			ASSERT(session_uid_ok(real, SESSION_KIND_CONTAINER,
+			    NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
+			    strstr(errbuf, "real user") != NULL,
+			    "uid_ok: a real user's number is refused");
+		else
+			printf("  (no passwd entry at/above the floor; "
+			    "real-user refusal not exercised here)\n");
+	}
 	tests_passed++;
-	printf("PASS: session uid: the fold of the name\n");
+	printf("PASS: session uid: explicit, floored, and the authority\n");
 }
 
 /*

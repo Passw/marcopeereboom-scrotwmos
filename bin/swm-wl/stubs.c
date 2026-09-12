@@ -25,6 +25,7 @@
  */
 
 #include "wl.h"
+#include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
 
 #include <ctype.h>
 #include <errno.h>
@@ -1195,6 +1196,32 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				return (1);
 			}
 			ss->cg_cpu_max = (uint32_t)v;
+			break;
+		}
+		case SWM_S_SESSION_UID: {
+			char		*end;
+			unsigned long	 v;
+
+			/*
+			 * The identity configured for this session, said
+			 * not derived; the run_uid flip that makes a
+			 * container run as it lands with the share.  Floor
+			 * and ceiling here -- (uid_t)-1 is the no-user id
+			 * every downstream reader refuses; the monitor
+			 * re-checks it authoritatively (unique, absent from
+			 * passwd).
+			 */
+			errno = 0;
+			v = strtoul(value, &end, 10);
+			if (!isdigit((unsigned char)value[0]) ||
+			    errno != 0 || end == value || *end != '\0' ||
+			    v < SESSION_UID_FLOOR || v >= UINT32_MAX) {
+				ALLOCSTR(emsg, "invalid session_uid: %s "
+				    "(a number from %u to %u)", value,
+				    SESSION_UID_FLOOR, (unsigned)(UINT32_MAX - 1));
+				return (1);
+			}
+			ss->uid = (uint32_t)v;
 			break;
 		}
 		default:

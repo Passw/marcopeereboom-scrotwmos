@@ -494,7 +494,7 @@ else
 	# The guest's parser ends its token at a space, as a command line
 	# needs; the VMM's argument must be the token and nothing after
 	# it, or whoever passes -u could append kernel parameters.
-	if timeout 30 "$VMM" -k 8 -u 'vm1:524288:524288 panic=0' -t 1 \
+	if timeout 30 "$VMM" -k 8 -u 'vm1:500001:500001 panic=0' -t 1 \
 	    8< "$OUT/$BLOB" < /dev/null > "$WORK/vmm-u2.log" 2>&1; then
 		fail "swm-vmm accepted -u with a second token behind it"
 	elif grep -q '^swm-vmm: -u: not name:uid:gid' "$WORK/vmm-u2.log"; then

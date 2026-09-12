@@ -223,6 +223,7 @@ run_session(int kill9, int hold, const char *kpath, const char *ipath)
 	cfg.daemon_path = vmm;
 	cfg.net = SESSION_NET_HOST;
 	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = SESSION_UID_FLOOR;	/* said, not folded */
 	cfg.kernel_path = kpath;
 	cfg.initrd_path = ipath;
 	if (d->init() != 0)
@@ -231,8 +232,8 @@ run_session(int kill9, int hold, const char *kpath, const char *ipath)
 	if (pid <= 0)
 		err(1, "create failed");
 	printf("WIRE SESSION pid %d bus fd %d\n", (int)pid, cfg.bus_fd);
-	/* The fold the launcher handed the VMM: what the guest must be. */
-	printf("WIRE UID %u\n", (unsigned)session_uid(cfg.name));
+	/* The uid the launcher handed the VMM: what the guest must be. */
+	printf("WIRE UID %u\n", (unsigned)cfg.session_uid);
 	(void)fflush(stdout);
 
 	bus_conn_init(&conn, cfg.bus_fd, BUS_ROLE_COMPOSITOR);

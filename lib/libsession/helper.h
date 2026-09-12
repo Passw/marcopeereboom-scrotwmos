@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		3	/* v3: a VM's kernel, initramfs, disk */
+#define HELPER_VERSION		4	/* v4: session_uid, said not folded */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -85,6 +85,7 @@ struct helper_req {
 	uint32_t	nargv;		/* 0 = bus mode */
 	uint32_t	run_uid;
 	uint32_t	run_gid;
+	uint32_t	session_uid;	/* the session's own uid, validated */
 	uint64_t	cg_mem_max;
 	uint64_t	cg_mem_high;
 	uint64_t	cg_swap_max;

@@ -36,11 +36,11 @@ int	fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size);
 
 /*
  * Parses swm_user=<name>:<uid>:<gid> — the identity the guest's
- * userland runs as, said by the launcher that folded the session's
- * name into it (session_uid).  The name must pass session_user_ok,
- * the ids are plain decimal within the folds' range — so neither is
- * zero (root is never what PID 1 runs), nor a user the volume's own
- * passwd could know, nor the "no user" value (uid_t)-1.  Returns 0 and
+ * userland runs as, the session_uid the launcher was given.  The name
+ * must pass session_user_ok, the ids are plain decimal at or above
+ * SESSION_UID_FLOOR — so neither is zero (root is never what PID 1
+ * runs), nor below the floor, nor the "no user" value (uid_t)-1.
+ * Returns 0 and
  * fills name (at least SESSION_USER_MAX + 1 bytes), uid and gid, or
  * -1 and touches nothing.
  */

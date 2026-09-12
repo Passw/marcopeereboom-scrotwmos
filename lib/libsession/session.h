@@ -46,13 +46,18 @@
 #define SESSION_SECCOMP_BASIC	1	/* role-based allowlists */
 
 /*
- * What the session runs.  A daemon gets the namespace jail (unshare,
- * pivot_root, PID 1 reaper).  A VM is one host process whose isolation
- * IS the VM: no namespaces, no reaper — identity, cgroup, fd hygiene,
- * parent-death signal, exec swm-vmm -f <fd>.
+ * What the session runs.  A daemon and a container both get the
+ * namespace jail (unshare, pivot_root, PID 1 reaper); a container is
+ * the isolated one, so the monitor requires it a session_uid, where a
+ * plain daemon may run without one.  A VM is one host process whose
+ * isolation IS the VM: no namespaces, no reaper — identity, cgroup, fd
+ * hygiene, parent-death signal, exec swm-vmm -f <fd>.  The kind is what
+ * lets the monitor tell an isolated session from a bare one, so it
+ * crosses the wire; every non-VM branch treats a container as a daemon.
  */
 #define SESSION_KIND_DAEMON	0
 #define SESSION_KIND_VM		1
+#define SESSION_KIND_CONTAINER	2
 
 /* Mount flags.  0 is invalid (catches uninitialized). */
 #define SESSION_MOUNT_RW	1
@@ -175,6 +180,14 @@ struct session_config {
 	gid_t			 run_gid;	/* required when run_uid != 0 */
 
 	/*
+	 * The session's own uid (session_uid): the identity its userland
+	 * runs as inside a guest, and -- once the run_uid flip lands with
+	 * the share -- on the host too.  Distinct from run_uid, which the
+	 * monitor still forces to the compositor's.  0 = unset.
+	 */
+	uid_t			 session_uid;
+
+	/*
 	 * Cgroup resource limits (cgroup v2).  Applied from the parent
 	 * side before the child enters namespaces.  Zero means no limit
 	 * (uses the controller's default).
@@ -195,6 +208,18 @@ struct session_config {
  */
 int	session_config_validate(const struct session_config *cfg,
 	    char *errbuf, size_t errlen);
+
+/*
+ * The monitor's session_uid authority, in one place so the test can
+ * reach it -- a config file cannot, because the compositor refuses a
+ * bad uid before the monitor is asked.  Refuses: a container or vm
+ * with none; any value below the floor or at/above (uid_t)-1; a real
+ * user's number; a uid a live session already holds.  taken[] names
+ * the uids of the ntaken sessions already up.  Returns 0 to admit, -1
+ * to refuse with a message in errbuf (if non-NULL).
+ */
+int	session_uid_ok(uid_t uid, int kind, const uid_t *taken,
+	    size_t ntaken, char *errbuf, size_t errlen);
 
 /*
  * Open a VM's files from the paths the config names.  The paths are

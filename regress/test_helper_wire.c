@@ -113,6 +113,7 @@ test_full_config(void)
 	in.seccomp = SESSION_SECCOMP_BASIC;
 	in.run_uid = 65001;
 	in.run_gid = 65001;
+	in.session_uid = 500123;
 	in.cg_mem_max = 2ULL * 1024 * 1024 * 1024;	/* 2 GiB */
 	in.cg_mem_high = 1536ULL * 1024 * 1024;	/* 1.5 GiB */
 	in.cg_swap_max = 512ULL * 1024 * 1024;
@@ -152,6 +153,7 @@ test_full_config(void)
 	ASSERT(out.seccomp == SESSION_SECCOMP_BASIC, "seccomp");
 	ASSERT(out.run_uid == 65001, "run_uid");
 	ASSERT(out.run_gid == 65001, "run_gid");
+	ASSERT(out.session_uid == 500123, "session_uid");
 	ASSERT(out.cg_mem_max == 2ULL * 1024 * 1024 * 1024, "cg_mem_max");
 	ASSERT(out.cg_mem_high == 1536ULL * 1024 * 1024, "cg_mem_high");
 	ASSERT(out.cg_swap_max == 512ULL * 1024 * 1024, "cg_swap_max");

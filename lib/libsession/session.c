@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -743,6 +744,51 @@ vm_files_check(const struct session_config *cfg, char *errbuf, size_t errlen)
 }
 
 int
+session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
+    char *errbuf, size_t errlen)
+{
+	size_t	i;
+
+	if ((kind == SESSION_KIND_VM || kind == SESSION_KIND_CONTAINER) &&
+	    uid == 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "session_uid is required "
+			    "for an isolated session");
+		return (-1);
+	}
+	if (uid == 0)			/* a plain daemon may run without one */
+		return (0);
+	if (uid < SESSION_UID_FLOOR) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %u is below the floor %u",
+			    (unsigned)uid, SESSION_UID_FLOOR);
+		return (-1);
+	}
+	if (uid >= (uid_t)-1) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %u is the no-user id", (unsigned)uid);
+		return (-1);
+	}
+	if (getpwuid(uid) != NULL) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %u is a real user", (unsigned)uid);
+		return (-1);
+	}
+	for (i = 0; i < ntaken; i++)
+		if (taken[i] == uid) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "session_uid %u is already in use",
+				    (unsigned)uid);
+			return (-1);
+		}
+	return (0);
+}
+
+int
 session_config_validate(const struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
@@ -884,6 +930,36 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	/*
+	 * session_uid, said not folded.  An isolated session -- a
+	 * container or a vm -- needs one, and any value given must clear
+	 * the floor and stay below (uid_t)-1.  The monitor re-checks it
+	 * authoritatively (unique, not in passwd) in session_uid_ok.
+	 */
+	if ((cfg->kind == SESSION_KIND_VM ||
+	    cfg->kind == SESSION_KIND_CONTAINER) &&
+	    cfg->session_uid < SESSION_UID_FLOOR) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "an isolated session needs session_uid at or "
+			    "above %u", SESSION_UID_FLOOR);
+		return (-1);
+	}
+	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %u is below the floor %u",
+			    (unsigned)cfg->session_uid, SESSION_UID_FLOOR);
+		return (-1);
+	}
+	if (cfg->session_uid >= (uid_t)-1) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %u is the no-user id",
+			    (unsigned)cfg->session_uid);
+		return (-1);
+	}
+
 	if (cfg->seccomp < SESSION_SECCOMP_NONE ||
 	    cfg->seccomp > SESSION_SECCOMP_BASIC) {
 		if (errbuf != NULL)
@@ -893,7 +969,8 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	if (cfg->kind != SESSION_KIND_DAEMON &&
-	    cfg->kind != SESSION_KIND_VM) {
+	    cfg->kind != SESSION_KIND_VM &&
+	    cfg->kind != SESSION_KIND_CONTAINER) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "invalid session kind: %d", cfg->kind);
@@ -1128,13 +1205,12 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	name = cfg->name != NULL ? cfg->name : "-";
 	/*
 	 * The identity the guest's userland will run as, recorded
-	 * beside the files: a fold of the name, so it is the same
-	 * number every boot, and the same number the host will run
-	 * the session at once per-session uids exist.
+	 * beside the files: the session's own uid, said in the config,
+	 * the same number every boot.
 	 */
 	if (cfg->kind == SESSION_KIND_VM)
 		warnx("session %s: user %s uid %u", name, name,
-		    (unsigned)session_uid(name));
+		    (unsigned)cfg->session_uid);
 	if (cfg->kernel_path == NULL && cfg->disk_path == NULL)
 		return (0);
 	if (as_session_begin(cfg, &as) != 0) {
@@ -1273,14 +1349,14 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			return (-1);
 	}
 	/*
-	 * A VM's user: the session's name folded into its uid, gid
-	 * the same, which the VMM forwards to the guest verbatim.
+	 * A VM's user: the session's own uid, gid the same, which the
+	 * VMM forwards to the guest verbatim.
 	 */
 	if (cfg->kind == SESSION_KIND_VM) {
 		argv[ac++] = (char *)"-u";
 		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
-		    cfg->name, (unsigned)session_uid(cfg->name),
-		    (unsigned)session_uid(cfg->name))) == NULL)
+		    cfg->name, (unsigned)cfg->session_uid,
+		    (unsigned)cfg->session_uid)) == NULL)
 			return (-1);
 	}
 	argv[ac] = NULL;

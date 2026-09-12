@@ -358,6 +358,13 @@ struct swm_session {
 	int			 host;		/* the reserved "host" session:
 						   spawns here fork on the host,
 						   no daemon, no isolation */
+	uint32_t		 uid;		/* session_uid: the identity
+						   configured for the session
+						   (a vm's guest runs as it now;
+						   a container's flip lands with
+						   the share); 0 = unset
+						   (refused for a container or
+						   a vm) */
 	int			 isolation;	/* SWM_SESSION_* */
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
 	int			 clipboard;	/* SWM_CLIP_* */
@@ -410,7 +417,8 @@ enum {
 	SWM_S_SESSION_CPU_MAX,
 	SWM_S_SESSION_KERNEL,
 	SWM_S_SESSION_INITRD,
-	SWM_S_SESSION_DISK
+	SWM_S_SESSION_DISK,
+	SWM_S_SESSION_UID
 };
 
 /* --- Spawn --------------------------------------------------------------- */

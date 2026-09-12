@@ -64,6 +64,7 @@
 struct monitor_session {
 	char	name[SESSION_NAME_MAX];
 	pid_t	child_pid;
+	uid_t	uid;		/* session_uid, for the uniqueness check */
 	int	active;
 };
 
@@ -661,6 +662,33 @@ handle_create(int ctl_fd)
 		}
 	}
 
+	/*
+	 * session_uid, validated by the monitor because the compositor
+	 * is untrusted.  session_uid_ok holds the whole policy: a
+	 * container or vm needs one, it clears the floor and stays below
+	 * (uid_t)-1, it is not a real user's number, and no live session
+	 * already holds it -- one uid for two sessions is one session
+	 * reading the other's files.  This is the authority, unique among
+	 * this monitor's sessions; the compositor checks the same for a
+	 * clearer message.  (Two monitors do not yet share a uid space --
+	 * the share is where that matters.)
+	 */
+	{
+		uid_t	taken[MONITOR_MAX_SESSIONS];
+		size_t	ntaken = 0;
+
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+			if (msessions[i].active)
+				taken[ntaken++] = msessions[i].uid;
+		if (session_uid_ok(cfg.session_uid, cfg.kind, taken, ntaken,
+		    errbuf, sizeof(errbuf)) != 0) {
+			send_error(ctl_fd, errbuf);
+			free((void *)cfg.argv);
+			free(strtab);
+			return (0);
+		}
+	}
+
 	/* Find a slot. */
 	ms = monitor_alloc_session();
 	if (ms == NULL) {
@@ -727,6 +755,7 @@ handle_create(int ctl_fd)
 	/* Record session in monitor table. */
 	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
 	ms->child_pid = child_pid;
+	ms->uid = cfg.session_uid;
 	ms->active = 1;
 
 	/* Send success response with bus_fd via SCM_RIGHTS. */

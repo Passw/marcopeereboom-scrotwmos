@@ -44,8 +44,8 @@ cmdline_token(const char *line, const char *key)
 
 /*
  * A decimal id at *pp: digits only (strtoul would take a sign and
- * leading space), and within the folds' range — never zero, never
- * the volume's own users, never (uid_t)-1.  On success *pp is the
+ * leading space), and at or above SESSION_UID_FLOOR — so never zero,
+ * never below the floor, never (uid_t)-1.  On success *pp is the
  * first byte after the digits.
  */
 static int
@@ -59,8 +59,8 @@ cmdline_id(const char **pp, uint32_t *id)
 		return (-1);
 	errno = 0;
 	v = strtoul(p, &end, 10);
-	if (errno != 0 || end == p || v < SESSION_UID_BASE ||
-	    v >= SESSION_UID_BASE + SESSION_UID_RANGE)
+	if (errno != 0 || end == p || v < SESSION_UID_FLOOR ||
+	    v >= 0xFFFFFFFFUL)		/* below the floor, or (uid_t)-1 */
 		return (-1);
 	*id = (uint32_t)v;
 	*pp = end;

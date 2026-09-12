@@ -20,25 +20,22 @@
 #include <sys/types.h>
 
 /*
- * The identity a session's userland runs as — inside its VM today,
- * and on the host once the monitor hands out per-session uids: a
- * fold of the session's name, so one name is one number wherever it
- * is asked for, with no passwd to agree on and no state to lose.
+ * The identity configured for a session -- a vm's guest runs as it
+ * now; a container's run_uid flip lands with the share.  It is set in
+ * the config -- session_uid[name] = N -- not derived: a fold of the
+ * name would put two names on one number and give one session
+ * another's files, which is the boundary this exists to hold.  The
+ * operator says the number; the monitor validates it in session_uid_ok
+ * (floor, unique among sessions, absent from passwd) and refuses to
+ * start on any failure.
  *
- * FNV-1a over the name, folded into a range above every conventional
- * uid — system users, human users, the ws pool a rootfs carries at
- * 65000, nobody — and never zero by construction.  Two names that
- * fold alike are refused where sessions are launched, and a rename
- * ends the collision.  The fold is a promise: the files a guest
- * owns on its volume keep their owner across every boot, which is
- * what the pinned vector in test_session holds.
- *
- * Shared by the launcher (the uid it records and hands the VMM), the
- * VMM (which validates what it forwards) and the guest (which reads
- * it off its command line), all from this one file: no two grammars.
+ * The floor is chosen to be readable and to collide with nothing:
+ * above human users (UID_MAX 60000), above the default subuid ranges
+ * (100000..199999), a round 500000 -- so 500001, 500002 read as what
+ * they are.  The guest reads its number off the command line and
+ * gates it on the same floor.
  */
-#define SESSION_UID_BASE	0x80000U	/* 524288 .. */
-#define SESSION_UID_RANGE	0x80000U	/* .. 1048575 */
+#define SESSION_UID_FLOOR	500000U
 
 /*
  * A session name that can also be a user name and a home directory:
@@ -48,7 +45,6 @@
  */
 #define SESSION_USER_MAX	32
 
-uid_t	session_uid(const char *name);
 int	session_user_ok(const char *name);
 
 #endif /* _SESSION_UID_H_ */

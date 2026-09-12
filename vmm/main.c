@@ -434,8 +434,8 @@ fb_announce(int bus, struct vm *vm)
  * and a virtio_mmio.device= token it cannot.
  */
 /*
- * The guest's user, as the launcher folded it: name:uid:gid, held to
- * exactly the grammar the guest's own parser accepts, so nothing is
+ * The guest's user, as the launcher was given it: name:uid:gid, held
+ * to exactly the grammar the guest's own parser accepts, so nothing is
  * forwarded that the guest will refuse at boot with the VMM's fd
  * table already open.  The parser ends its token at a space, as it
  * must on a command line; here the whole argument must be the token,
@@ -457,8 +457,8 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 	    (int)sizeof(line) ||
 	    user_cmdline_parse(line, u->name, sizeof(u->name), &u->uid,
 	    &u->gid) != 0)
-		errx(VMM_EXIT_FAILURE, "-%s: not name:uid:gid within the "
-		    "session folds' range", what);
+		errx(VMM_EXIT_FAILURE, "-%s: not name:uid:gid with uid/gid "
+		    "at or above the session floor", what);
 }
 
 static void
@@ -501,9 +501,9 @@ build_cmdline(char *buf, size_t len, int fb, const struct guest_user *user)
 	 * test, whose compositor is made to die.
 	 */
 	/*
-	 * The user the guest's userland runs as, said by the launcher
-	 * that folded the session's name into it; a guest that hears
-	 * none runs its userland as nobody, never root.
+	 * The user the guest's userland runs as, the session_uid the
+	 * launcher was given; a guest that hears none runs its userland
+	 * as nobody, never root.
 	 */
 	usrarg[0] = '\0';
 	if (user != NULL && snprintf(usrarg, sizeof(usrarg),

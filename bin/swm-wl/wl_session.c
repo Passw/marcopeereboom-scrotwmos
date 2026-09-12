@@ -1862,14 +1862,31 @@ session_bus_launch(struct swm_session *ss)
 		break;
 	}
 	bs->cfg.gpu = ss->gpu;
-	bs->cfg.kind = (ss->isolation == SWM_SESSION_VM) ?
-	    SESSION_KIND_VM : SESSION_KIND_DAEMON;
+	/*
+	 * The kind carries the isolation across the wire so the monitor,
+	 * not just the compositor, can tell a container from a bare
+	 * daemon and hold it to a session_uid.  A none-isolation session
+	 * is the plain daemon.
+	 */
+	if (ss->isolation == SWM_SESSION_VM)
+		bs->cfg.kind = SESSION_KIND_VM;
+	else if (ss->isolation == SWM_SESSION_CONTAINER)
+		bs->cfg.kind = SESSION_KIND_CONTAINER;
+	else
+		bs->cfg.kind = SESSION_KIND_DAEMON;
 	bs->cfg.cg_mem_max = ss->cg_mem_max;
 	bs->cfg.cg_mem_high = ss->cg_mem_high;
 	bs->cfg.cg_swap_max = ss->cg_swap_max;
 	bs->cfg.cg_pids_max = ss->cg_pids_max;
 	bs->cfg.cg_cpu_weight = ss->cg_cpu_weight;
 	bs->cfg.cg_cpu_max = ss->cg_cpu_max;
+	/*
+	 * The session's own uid, distinct from run_uid: today the monitor
+	 * still forces run_uid to the compositor's, and this is only the
+	 * number the VMM forwards to the guest.  The run_uid flip that
+	 * makes a container run as this number comes with the share.
+	 */
+	bs->cfg.session_uid = ss->uid;
 
 	/*
 	 * Copy mounts, translating the flag constants.  SWM_MOUNT_*
@@ -2076,16 +2093,16 @@ bus_session_pid_reaped(pid_t pid, int status)
  * the user thinks they are protected when they are not.
  */
 /*
- * A VM's guest runs its userland as a fold of the session's name
- * (session_uid).  Two names that fold alike would be one identity in
- * two guests, and later one owner on shared storage.  A config error,
- * deterministic under a rename, and fatal like the others — and
- * checked here, from the config path, before the backend exists and
- * before the display socket is bound, so refusing one never takes a
- * started compositor down with it.
+ * An isolated session -- a container or a vm -- runs its userland as
+ * the session_uid said in the config.  It needs one, and two of them
+ * on the same one would be one identity in two sessions, and later one
+ * owner on shared storage.  A config error, and fatal like the others
+ * -- and checked here, from the config path, before the backend exists
+ * and before the display socket is bound, so refusing one never takes
+ * a started compositor down with it.
  */
 void
-session_bus_check_folds(void)
+session_bus_check_uids(void)
 {
 	extern struct swm_ctx	*ctx;
 	struct swm_session	*ss, *os;
@@ -2095,31 +2112,34 @@ session_bus_check_folds(void)
 		return;
 	for (i = 0; i < ctx->num_screens; i++) {
 		TAILQ_FOREACH(ss, &ctx->screens[i].sessions, entry) {
-			if (ss->isolation != SWM_SESSION_VM || !ss->defined)
+			if (!ss->defined || ss->host)
 				continue;
+			if (ss->isolation != SWM_SESSION_CONTAINER &&
+			    ss->isolation != SWM_SESSION_VM)
+				continue;
+			if (ss->uid == 0)
+				errx(1, "session %s: session_uid is required "
+				    "for an isolated session", ss->name);
 			for (j = 0; j < ctx->num_screens; j++)
 				TAILQ_FOREACH(os, &ctx->screens[j].sessions,
 				    entry) {
-					if (os->isolation != SWM_SESSION_VM ||
-					    !os->defined)
-						continue;
-					if (session_uid(os->name) !=
-					    session_uid(ss->name))
+					if (!os->defined || os->host ||
+					    os->uid != ss->uid)
 						continue;
 					/*
 					 * The same name is the same session
-					 * — the config makes one of these
-					 * per screen — not a collision; the
-					 * order only decides which of a real
-					 * pair is named first.
+					 * across screens, not a pair; only a
+					 * different name on the same uid is a
+					 * collision, and the order names one.
+					 * One uid for two sessions is one
+					 * session reading the other's files.
 					 */
 					if (strcmp(os->name, ss->name) <= 0)
 						continue;
-					errx(1, "session %s: its name folds "
-					    "to uid %u, as session %s's does; "
-					    "rename one", ss->name,
-					    (unsigned)session_uid(ss->name),
-					    os->name);
+					errx(1, "session %s and session %s "
+					    "share session_uid %u; give each "
+					    "its own", ss->name, os->name,
+					    (unsigned)ss->uid);
 				}
 		}
 	}
@@ -2136,7 +2156,7 @@ session_bus_launch_configured(void)
 		return;
 
 	/*
-	 * The fold refusal is session_bus_check_folds', run from
+	 * The session_uid refusal is session_bus_check_uids', run from
 	 * main() before the display socket exists.  Nothing re-parses
 	 * the config between there and here, and a reload cannot reach
 	 * this function, so a second copy of it here could never fire

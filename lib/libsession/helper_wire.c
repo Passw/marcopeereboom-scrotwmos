@@ -160,6 +160,7 @@ helper_req_serialize(const struct session_config *cfg,
 	hdr->nargv = (uint32_t)nargv;
 	hdr->run_uid = (uint32_t)cfg->run_uid;
 	hdr->run_gid = (uint32_t)cfg->run_gid;
+	hdr->session_uid = (uint32_t)cfg->session_uid;
 	hdr->cg_mem_max = cfg->cg_mem_max;
 	hdr->cg_mem_high = cfg->cg_mem_high;
 	hdr->cg_swap_max = cfg->cg_swap_max;
@@ -273,6 +274,7 @@ helper_req_deserialize(const struct helper_req *hdr,
 	cfg->nenvp = (int)hdr->nenvp;
 	cfg->run_uid = (uid_t)hdr->run_uid;
 	cfg->run_gid = (gid_t)hdr->run_gid;
+	cfg->session_uid = (uid_t)hdr->session_uid;
 	cfg->cg_mem_max = hdr->cg_mem_max;
 	cfg->cg_mem_high = hdr->cg_mem_high;
 	cfg->cg_swap_max = hdr->cg_swap_max;
