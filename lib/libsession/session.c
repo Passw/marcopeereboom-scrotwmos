@@ -805,13 +805,15 @@ int
 session_runs_as_own_uid(int kind, uid_t session_uid)
 {
 	/*
-	 * A container runs as its own session_uid; that is the flip.  A
-	 * plain daemon runs as the compositor.  A vm's host-side VMM runs
-	 * as the compositor too: its flip needs its volume
-	 * being owned by the session_uid.  The vm's guest already runs as
-	 * the session_uid, on its -u line.
+	 * A container and a vm's host-side VMM each run as their own
+	 * session_uid; that is the flip.  A vm can flip because everything
+	 * it touches -- the disk, kernel, initrd and bus -- arrives as an
+	 * already-open fd, and /dev/kvm stays reachable through the kvm
+	 * group it keeps across the identity change (child_exec).  A plain
+	 * daemon runs as the compositor.
 	 */
-	return (kind == SESSION_KIND_CONTAINER && session_uid != 0);
+	return ((kind == SESSION_KIND_CONTAINER || kind == SESSION_KIND_VM) &&
+	    session_uid != 0);
 }
 
 int
@@ -988,18 +990,20 @@ session_config_validate(const struct session_config *cfg,
 
 	/*
 	 * The share is opt-in.  When on, it names one directory to bind at
-	 * /share and one group that owns it.  Only a container takes it
-	 * (XXX a vm is to get it through virtio-fs); the dir
-	 * is absolute and bounded; the group clears the same floor as a
-	 * session_uid so it cannot be a system group.  The monitor opens
-	 * and validates the dir itself (owner, mode, setgid) at launch --
-	 * a stat here would be a TOCTOU against the compositor's word.
+	 * /share (a container) or serve over virtio-fs (a vm) and one group
+	 * that owns it.  A daemon has no share; the dir is absolute and
+	 * bounded; the group clears the same floor as a session_uid so it
+	 * cannot be a system group.  The monitor opens and validates the dir
+	 * itself (owner, mode, setgid) at launch -- a stat here would be a
+	 * TOCTOU against the compositor's word.
 	 */
 	if (cfg->share) {
-		if (cfg->kind != SESSION_KIND_CONTAINER) {
+		if (cfg->kind != SESSION_KIND_CONTAINER &&
+		    cfg->kind != SESSION_KIND_VM) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
-				    "the share is only for a container session");
+				    "the share is only for a container or vm "
+				    "session");
 			return (-1);
 		}
 		if (cfg->share_dir == NULL || cfg->share_dir[0] != '/') {
@@ -1452,6 +1456,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->initrd_fd;
 	if (cfg->disk_fd > 0)
 		keep[n++] = cfg->disk_fd;
+	if (cfg->share && cfg->share_fd > 0)
+		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	return (n);
 }
 
@@ -1487,10 +1493,10 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most sixteen: the program, the bus, a kernel and an initramfs
- * each with its digest, a disk, a VM's user, and the end.
+ * At most eighteen: the program, the bus, a kernel and an initramfs
+ * each with its digest, a disk, a share dirfd, a VM's user, and the end.
  */
-_Static_assert(SESSION_ARGV_MAX >= 16, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 18, "the bus argv fits");
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -1522,6 +1528,12 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->disk_fd > 0) {
 		argv[ac++] = (char *)"-b";
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	/* The pinned share dirfd the VMM roots its FUSE server on. */
+	if (cfg->share && cfg->share_fd > 0) {
+		argv[ac++] = (char *)"-s";
+		if ((argv[ac++] = argnum(cfg->share_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}
 	/*
@@ -2261,23 +2273,26 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		 * A VM session IS the kvm consumer: /dev/kvm is
 		 * group-gated on sane hosts, and clearing every
 		 * supplementary group strips the one this kind
-		 * exists to use.  Keep exactly kvm, nothing else;
-		 * daemons keep the empty set.  No kvm group on the
-		 * host degrades to the empty set and the VMM fails
-		 * closed at open(2), with the honest errno.
+		 * exists to use.  Keep exactly kvm -- and, when the VM
+		 * shares, the sharers' group too, so its files in the
+		 * share are group-writable to the peers (as a
+		 * container's are).  Nothing else; daemons keep the
+		 * empty set.  No kvm group on the host degrades to
+		 * whatever remains, and the VMM fails closed at
+		 * open(2) with the honest errno.
 		 */
 		if (cfg->kind == SESSION_KIND_VM) {
 			struct group	*gr;
-			gid_t		 kg;
+			gid_t		 gids[2];
+			int		 n = 0;
 
 			gr = getgrnam("kvm");
-			if (gr != NULL) {
-				kg = gr->gr_gid;
-				if (setgroups(1, &kg) != 0)
-					_exit(SESSION_EXIT_SETID);
-			} else if (setgroups(0, NULL) != 0) {
+			if (gr != NULL)
+				gids[n++] = gr->gr_gid;
+			if (cfg->share && cfg->share_gid != 0)
+				gids[n++] = cfg->share_gid;
+			if (setgroups((size_t)n, gids) != 0)
 				_exit(SESSION_EXIT_SETID);
-			}
 		} else if (cfg->share && cfg->share_gid != 0) {
 			/*
 			 * A sharing container keeps exactly the sharers'

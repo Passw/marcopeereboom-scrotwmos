@@ -43,6 +43,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * A hostile guest can LOOKUP or OPEN without ever sending FORGET or
+ * RELEASE.  Each live inode holds one O_PATH fd and each open handle
+ * one fd, so an unbounded guest would exhaust the server's descriptors
+ * and heap and, because an O_PATH fd pins an unlinked inode's blocks,
+ * the share's disk.  Both tables are capped; past the cap a new inode
+ * is ENFILE and a new handle EMFILE.  The transport must provision
+ * RLIMIT_NOFILE for VFS_MAX_INODES + VFS_MAX_HANDLES plus its own
+ * descriptors, or clamp the caps to what it has (vfs_server_set_limits).
+ */
+#define VFS_MAX_INODES		8192
+#define VFS_MAX_HANDLES		4096
+
 struct vfs_server;
 
 /*

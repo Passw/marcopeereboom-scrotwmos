@@ -1881,25 +1881,27 @@ session_bus_launch(struct swm_session *ss)
 	bs->cfg.cg_cpu_weight = ss->cg_cpu_weight;
 	bs->cfg.cg_cpu_max = ss->cg_cpu_max;
 	/*
-	 * The session's own uid, distinct from run_uid: today the monitor
-	 * still forces run_uid to the compositor's, and this is only the
-	 * number the VMM forwards to the guest.  The run_uid flip that
-	 * makes a container run as this number comes with the share.
+	 * The session's own uid.  The monitor is the authority: it decides
+	 * run_uid (a container and a vm now run as this number, the flip)
+	 * and validates it.  For a vm it is also the number the VMM forwards
+	 * to the guest.
 	 */
 	bs->cfg.session_uid = ss->uid;
 
 	/*
-	 * The share: opt-in per session, one shared dir host-wide.  Only
-	 * a container carries it here, for a clear compositor-side message.
-	 * The monitor opens share_dir, validates it, and re-decides.  The
-	 * dir and the sharers' group are globals, not per-session.
+	 * The share: opt-in per session, one shared dir host-wide.  A
+	 * container (bound at /share) or a vm (served over virtio-fs)
+	 * carries it here, for a clear compositor-side message.  The
+	 * monitor opens share_dir, validates it, and re-decides.  The dir
+	 * and the sharers' group are globals, not per-session.
 	 */
 	{
 		extern char	*share_dir;
 		extern gid_t	 share_gid;
 
 		bs->cfg.share = ss->share &&
-		    ss->isolation == SWM_SESSION_CONTAINER;
+		    (ss->isolation == SWM_SESSION_CONTAINER ||
+		    ss->isolation == SWM_SESSION_VM);
 		bs->cfg.share_dir = bs->cfg.share ? share_dir : NULL;
 		bs->cfg.share_gid = bs->cfg.share ? share_gid : 0;
 	}

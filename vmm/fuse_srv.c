@@ -75,18 +75,7 @@ struct fuse_open_how {
 #define FUSE_NAME_MAX		255
 #define VFS_OFFSET_MAX		0x7fffffffffffffffLL	/* a lock to EOF */
 
-/*
- * A hostile guest can LOOKUP or OPEN without ever sending FORGET or
- * RELEASE.  Each live inode holds one O_PATH fd and each open handle
- * one fd, so an unbounded guest would exhaust the server's file
- * descriptors and heap and, because an O_PATH fd pins an unlinked
- * inode's blocks, the share's disk.  Cap both tables; past the cap a
- * new inode is ENFILE and a new handle EMFILE.  The transport must
- * provision RLIMIT_NOFILE for at least VFS_MAX_INODES + VFS_MAX_HANDLES
- * plus its own descriptors.
- */
-#define VFS_MAX_INODES		8192
-#define VFS_MAX_HANDLES		4096
+/* The table ceilings (VFS_MAX_INODES / VFS_MAX_HANDLES) live in the header. */
 
 /* One live inode: an O_PATH handle plus the identity the kernel refs. */
 struct vino {
@@ -514,7 +503,7 @@ op_init(struct vfs_server *s, const struct fuse_in_header *h,
 	    in->minor : FUSE_KERNEL_MINOR_VERSION;
 	memset(&out, 0, sizeof(out));
 	out.major = FUSE_KERNEL_VERSION;
-	out.minor = FUSE_KERNEL_MINOR_VERSION;
+	out.minor = s->minor;		/* the negotiated minimum, not ours */
 	out.max_readahead = in->max_readahead;
 	out.max_write = FUSE_MAX_WRITE;
 	out.time_gran = 1;
@@ -603,31 +592,26 @@ op_getattr(struct vfs_server *s, const struct fuse_in_header *h,
 }
 
 /*
- * READLINK is unreachable while LOOKUP uses RESOLVE_NO_SYMLINKS: a
- * symlink is refused at LOOKUP, so no nodeid can ever name one and this
- * handler never runs on a symlink.  It is kept for a future mode that
- * permits symlinks inside the share; until then it is dead by design.
+ * READLINK is dead by design: LOOKUP uses RESOLVE_NO_SYMLINKS, so no
+ * nodeid can ever name a symlink, and readlinkat on anything else is
+ * EINVAL.  But the guest is untrusted and can send FUSE_READLINK on any
+ * live nodeid, so this must NOT issue the syscall -- readlinkat is kept
+ * out of the VMM's seccomp filter, and reaching it would be a SIGSYS
+ * kill.  Answer EINVAL without touching the kernel.  A future mode that
+ * permits symlinks would add the real readlinkat and the filter rule.
  */
 static void
 op_readlink(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r)
 {
 	struct vino	*v = ino_at(s, h->nodeid);
-	char		 buf[4096];
-	ssize_t		 n;
 
 	(void)body;
 	(void)blen;
-	if (v == NULL) {
+	if (v == NULL)
 		reply_error(r, h->unique, ENOENT);
-		return;
-	}
-	n = readlinkat(v->fd, "", buf, sizeof(buf));
-	if (n < 0) {
-		reply_error(r, h->unique, errno);
-		return;
-	}
-	reply_ok(r, h->unique, buf, (size_t)n);
+	else
+		reply_error(r, h->unique, EINVAL);	/* never a symlink */
 }
 
 static void
@@ -1321,6 +1305,33 @@ op_lock(struct vfs_server *s, const struct fuse_in_header *h,
 	reply_error(r, h->unique, rc != 0 ? errno : 0);
 }
 
+/*
+ * DESTROY ends the session: release every handle and every inode but
+ * the root.  A guest that unmounts and remounts the share in one VMM
+ * INITs fresh and must not inherit the prior session's nodeids, which
+ * would otherwise leak toward the cap.  The root (nodeid 1) stays, so a
+ * following INIT has its anchor.
+ */
+static void
+op_destroy(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	size_t	i;
+
+	(void)body;
+	(void)blen;
+	for (i = 0; i < s->nfh; i++)
+		if (s->fh[i].fd >= 0)
+			fh_free(s, (uint64_t)i + 1);
+	for (i = 1; i < s->nino; i++)		/* slot 0 is the root, kept */
+		if (s->ino[i].fd >= 0) {
+			(void)close(s->ino[i].fd);
+			s->ino[i].fd = -1;
+			s->ino[i].nlookup = 0;
+		}
+	reply_ok(r, h->unique, NULL, 0);
+}
+
 /* --- dispatch ----------------------------------------------------------- */
 
 int
@@ -1378,6 +1389,7 @@ vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
 	case FUSE_GETLK:	op_lock(s, h, body, blen, &r, 1, 0); break;
 	case FUSE_SETLK:	op_lock(s, h, body, blen, &r, 0, 0); break;
 	case FUSE_SETLKW:	op_lock(s, h, body, blen, &r, 0, 1); break;
+	case FUSE_DESTROY:	op_destroy(s, h, body, blen, &r); break;
 	default:		reply_error(&r, h->unique, ENOSYS); break;
 	}
 

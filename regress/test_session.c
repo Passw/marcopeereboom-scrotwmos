@@ -340,13 +340,15 @@ test_flip_helpers(void)
 
 	tests_run++;
 
-	/* The run_uid flip decision: a container yes, everything else no. */
+	/* The run_uid flip decision: a container and a vm yes, a daemon no. */
 	ASSERT(session_runs_as_own_uid(SESSION_KIND_CONTAINER, 500001),
 	    "flip: a container with a uid runs as its own");
 	ASSERT(!session_runs_as_own_uid(SESSION_KIND_CONTAINER, 0),
 	    "flip: a container with no uid does not");
-	ASSERT(!session_runs_as_own_uid(SESSION_KIND_VM, 500001),
-	    "flip: a vm's host side runs as the compositor");
+	ASSERT(session_runs_as_own_uid(SESSION_KIND_VM, 500001),
+	    "flip: a vm's host side runs as its own uid");
+	ASSERT(!session_runs_as_own_uid(SESSION_KIND_VM, 0),
+	    "flip: a vm with no uid does not");
 	ASSERT(!session_runs_as_own_uid(SESSION_KIND_DAEMON, 500001),
 	    "flip: a plain daemon runs as the compositor");
 
@@ -416,6 +418,24 @@ test_bus_argv(void)
 	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
 	    "bus fds: the bus and the three files, in that order");
+
+	/* A sharing vm gets -s <dirfd> before -u, and keeps that fd. */
+	cfg.share = 1;
+	cfg.share_dir = "/srv/share";
+	cfg.share_gid = 500500;
+	cfg.share_fd = 11;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
+	    strcmp(argv[13], "-s") == 0 && strcmp(argv[14], "11") == 0 &&
+	    strcmp(argv[15], "-u") == 0 &&
+	    strcmp(argv[16], "test:500042:500042") == 0 && argv[17] == NULL,
+	    "bus argv: a sharing vm adds -s <dirfd> before -u");
+	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[3] == 9 &&
+	    keep[4] == 11,
+	    "bus fds: a sharing vm also keeps the share dirfd, last");
+	cfg.share = 0;
+	cfg.share_fd = 0;
+
 	cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd = 0;
 	cfg.kind = SESSION_KIND_DAEMON;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&

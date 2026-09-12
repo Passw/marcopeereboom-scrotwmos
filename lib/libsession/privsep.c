@@ -714,9 +714,9 @@ handle_create(int ctl_fd)
 		name_copy[0] = '\0';
 
 	/*
-	 * A VM's files are opened here, by the monitor, as the
-	 * compositor's user (run_uid was forced above), hashed and
-	 * recorded, and reach the VMM as descriptors with the digests
+	 * A VM's files are opened here, by the monitor, as the session's
+	 * own uid (run_uid is the session_uid after the flip above), hashed
+	 * and recorded, and reach the VMM as descriptors with the digests
 	 * it must find.
 	 */
 	if (cfg.kind == SESSION_KIND_VM &&

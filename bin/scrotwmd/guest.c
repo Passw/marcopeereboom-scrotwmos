@@ -764,6 +764,25 @@ runtime_mounts(void)
 }
 
 /*
+ * The shared directory, when the machine has one.  The host serves it
+ * over virtio-fs under the tag "share"; the guest mounts it only when
+ * the command line says the device is there, so a VM without a share
+ * attempts nothing and a real mount failure of a share that should be
+ * present is said, not mistaken for its absence.  nosuid,nodev like the
+ * container's bind; a peer group owns the files, so it stays writable.
+ */
+static void
+share_mount(const char *cmdline)
+{
+	if (!share_cmdline_present(cmdline))
+		return;
+	if (mount_one("share", "/share", "virtiofs", MS_NOSUID | MS_NODEV,
+	    NULL, 0755) != 0)
+		guest_say("share: the machine has one but /share did not "
+		    "mount\n");
+}
+
+/*
  * The user's places.  The runtime directory is ours to make, on the
  * tmpfs just mounted, and made through a descriptor on it so no name
  * on the volume is ever followed there.  The home is on the volume,
@@ -1376,6 +1395,7 @@ guest_init(void)
 
 	if (runtime_mounts() != 0)
 		guest_halt(RB_POWER_OFF);
+	share_mount(cmdline);
 	user_places(&u);
 
 	if (pipe2(logp, O_CLOEXEC) != 0) {

@@ -202,6 +202,19 @@ main(void)
 	check(do_lookup(s, 1, "nope", NULL) == -ENOENT,
 	    "LOOKUP of a missing name is ENOENT");
 
+	/*
+	 * READLINK on a live nodeid is EINVAL and issues no syscall: no
+	 * nodeid can be a symlink (RESOLVE_NO_SYMLINKS), and readlinkat is
+	 * kept out of the VMM's seccomp filter, so a hostile guest sending
+	 * FUSE_READLINK must be answered, not let reach the kernel.
+	 */
+	rl = mkreq(FUSE_READLINK, 1, NULL, 0);
+	check(serve(s, rl, NULL, NULL) == -EINVAL,
+	    "READLINK on the root is EINVAL, never a syscall");
+	rl = mkreq(FUSE_READLINK, 999, NULL, 0);
+	check(serve(s, rl, NULL, NULL) == -ENOENT,
+	    "READLINK on a bad nodeid is ENOENT");
+
 	/* --- the refusals: a name must be one safe component --- */
 	check(do_lookup(s, 1, "..", NULL) == -EINVAL,
 	    "LOOKUP of .. is refused");

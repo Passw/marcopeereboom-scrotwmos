@@ -201,6 +201,18 @@ main(void)
 	    &base, &size) == 0 && base == 0xe0000000ULL,
 	    "it is found among other parameters");
 
+	/* The share token: present only when the machine has one. */
+	check(share_cmdline_present("console=ttyS0 swm_share=1") == 1 &&
+	    share_cmdline_present("console=ttyS0 swm_share=1\n") == 1 &&
+	    share_cmdline_present("swm_share=1 swm_user=vm1:500000:500000") == 1,
+	    "swm_share=1 is seen, whole, wherever it sits");
+	check(share_cmdline_present("console=ttyS0 panic=-1") == 0 &&
+	    share_cmdline_present("swm_share=0") == 0 &&
+	    share_cmdline_present("swm_share=12") == 0 &&
+	    share_cmdline_present("noswm_share=1") == 0 &&
+	    share_cmdline_present(NULL) == 0,
+	    "a missing, off, malformed or glued share token is not seen");
+
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
 }

@@ -168,3 +168,22 @@ fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size)
 	*size = (uint64_t)kib * 1024;
 	return (0);
 }
+
+/*
+ * Whether the machine was told it has a share: the token "swm_share=1",
+ * whole, at the line start or after a space.  1 present, 0 absent.  The
+ * guest mounts the virtio-fs tag only when this says so, so a share
+ * that should mount and does not is a loud failure, not silence.
+ */
+int
+share_cmdline_present(const char *line)
+{
+	const char	*p;
+
+	if (line == NULL)
+		return (0);
+	p = cmdline_token(line, "swm_share=");
+	if (p == NULL)
+		return (0);
+	return (p[0] == '1' && (p[1] == '\0' || p[1] == ' ' || p[1] == '\n'));
+}

@@ -54,6 +54,8 @@ _Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the console window");
 _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the disk window");
+_Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the share window");
 
 /* Table header (5.2.6): signature, length, revision, checksum, ids. */
 #define HDR_LEN		36
@@ -450,6 +452,9 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs)
 	if (devs & ACPI_DEV_DISK)
 		device(&a, 1, (uint32_t)VBLK_MMIO_BASE,
 		    (uint32_t)VBLK_MMIO_SIZE, VBLK_IRQ);
+	if (devs & ACPI_DEV_FS)
+		device(&a, 2, (uint32_t)VFS_MMIO_BASE,
+		    (uint32_t)VFS_MMIO_SIZE, VFS_IRQ);
 	close_pkg(&a, pkg);
 	/* Past the buffer means the device set outgrew the block. */
 	if (a.overflow)

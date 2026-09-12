@@ -14,6 +14,18 @@ CONFIG_VIRTIO_MMIO=y
 CONFIG_VIRTIO_CONSOLE=y
 CONFIG_VIRTIO_BLK=y
 
+# The shared directory the host serves over virtio-fs: FUSE in the
+# kernel and the virtio-fs transport, built in like the other devices.
+# The host end is a confined FUSE server (vmm/fuse_srv.c); this is the
+# guest driver that mounts the tag.
+CONFIG_FUSE_FS=y
+CONFIG_VIRTIO_FS=y
+
+# 9p was the other shared-fs transport; virtio-fs won, so the guest
+# carries no 9p driver or filesystem -- one fewer guest-to-host parser.
+# CONFIG_NET_9P is not set
+# CONFIG_9P_FS is not set
+
 # Volumes the host formats are XFS (the mkfs-here rule); the guest
 # needs the driver to mount /dev/vda.  ext4 stays in the base config
 # only to read a disk someone else formatted.

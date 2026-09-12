@@ -28,6 +28,15 @@
 #endif
 
 /*
+ * fchmodat2(2) is kernel 6.6; the build header may predate it while a
+ * VM child's VMM (which this filter must be a superset of) uses it.
+ * Define the x86_64 number when missing so the superset holds there.
+ */
+#if !defined(SYS_fchmodat2) && (defined(__x86_64__) || defined(__aarch64__))
+#define SYS_fchmodat2	452	/* the shared number on both arches */
+#endif
+
+/*
  * App allowlist: full Wayland + GPU + browser syscall set.
  * Notably absent: mount, ptrace, io_uring_*, bpf, perf_event_open,
  * kexec_load, add_key, keyctl, personality, pivot_root, unshare,
@@ -77,12 +86,15 @@ static const int seccomp_app[] = {
 	SYS_preadv, SYS_pwritev, SYS_preadv2, SYS_pwritev2,
 
 	/* File operations. */
-	SYS_openat, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx,
-	SYS_fcntl, SYS_dup, SYS_dup3,
+	SYS_openat, SYS_openat2, SYS_close, SYS_fstat, SYS_newfstatat,
+	SYS_statx, SYS_fcntl, SYS_dup, SYS_dup3,
 	SYS_getdents64, SYS_readlinkat, SYS_statfs, SYS_fstatfs,
 	SYS_ftruncate, SYS_fallocate, SYS_faccessat, SYS_faccessat2,
 	SYS_unlinkat, SYS_mkdirat, SYS_renameat2, SYS_renameat,
-	SYS_fchmod, SYS_fchmodat, SYS_flock, SYS_getcwd,
+	SYS_fchmod, SYS_fchmodat, SYS_fchownat, SYS_flock, SYS_getcwd,
+#ifdef SYS_fchmodat2
+	SYS_fchmodat2,		/* the VMM's FUSE share uses it on 6.6+ */
+#endif
 	SYS_chdir, SYS_fchdir, SYS_utimensat, SYS_fadvise64,
 	SYS_close_range, SYS_copy_file_range, SYS_splice,
 	SYS_inotify_init1, SYS_inotify_add_watch, SYS_inotify_rm_watch,

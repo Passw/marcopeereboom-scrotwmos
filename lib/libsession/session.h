@@ -77,10 +77,10 @@
  */
 #define SESSION_VM_FILE_MAX	(512ULL << 20)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	16
+#define SESSION_ARGV_MAX	18
 #define SESSION_ARGBUF_MAX	128
-/* The descriptors the exec'd program keeps: the bus and a VM's files. */
-#define SESSION_KEEP_MAX	4
+/* The descriptors the exec'd program keeps: the bus, a VM's files, a share. */
+#define SESSION_KEEP_MAX	5
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"

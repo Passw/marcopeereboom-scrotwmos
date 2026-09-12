@@ -48,6 +48,13 @@ int	user_cmdline_parse(const char *line, char *name, size_t namelen,
 	    uint32_t *uid, uint32_t *gid);
 
 /*
+ * Whether the machine has a share: the token swm_share=1.  Returns 1
+ * when present and whole, 0 otherwise.  The guest mounts the virtio-fs
+ * share only when this is set.
+ */
+int	share_cmdline_present(const char *line);
+
+/*
  * The largest window we will believe in: exactly the region the
  * compositor draws into, so the VMM's announcement and this bound
  * can never drift apart.

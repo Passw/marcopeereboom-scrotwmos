@@ -68,6 +68,15 @@
 #endif
 
 /*
+ * fchmodat2(2) is kernel 6.6; glibc's fchmodat(AT_EMPTY_PATH) uses it
+ * where present.  The build header may predate it while the runtime
+ * kernel has it, so define the x86_64 number when it is missing.
+ */
+#if !defined(SYS_fchmodat2) && (defined(__x86_64__) || defined(__aarch64__))
+#define SYS_fchmodat2	452	/* the shared number on both arches */
+#endif
+
+/*
  * Every syscall here must also be in lib/libsession's seccomp_app: a
  * monitor-launched VM runs under that filter too (installed before
  * exec), filters intersect and the harsher action wins, so a needed
@@ -95,6 +104,40 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_preadv),
 	SECCOMP_ALLOW(SYS_pwritev),
 	SECCOMP_ALLOW(SYS_fdatasync),
+	/*
+	 * The share: the confined FUSE server (fuse_srv.c) serving the
+	 * guest's file operations.  Every path is one component through
+	 * openat2(RESOLVE_BENEATH), so these reach only beneath the share
+	 * dirfd; the server runs as the session_uid with no caps.  The
+	 * table growth and fdopendir allocate, so brk is here (mmap is not:
+	 * malloc is pinned to the heap in viofs_start).  The census that
+	 * built this list ran on glibc >= 2.33, where fstat is newfstatat;
+	 * an older glibc would emit SYS_fstat and be killed -- fine while
+	 * the VMM stays x86_64 on a current glibc.
+	 */
+	SECCOMP_ALLOW(SYS_openat2),		/* the confined component open */
+	SECCOMP_ALLOW(SYS_openat),		/* the dir reopen, /proc/self/fd */
+	SECCOMP_ALLOW(SYS_newfstatat),		/* attr, and the type gate */
+	SECCOMP_ALLOW(SYS_mkdirat),
+	SECCOMP_ALLOW(SYS_unlinkat),
+	SECCOMP_ALLOW(SYS_renameat2),
+	SECCOMP_ALLOW(SYS_fchownat),
+	SECCOMP_ALLOW(SYS_fchmodat),	/* the /proc/self/fd fallback, < 6.6 */
+	SECCOMP_ALLOW(SYS_fchmod),	/* if that glibc fchmods the fd instead */
+#ifdef SYS_fchmodat2
+	SECCOMP_ALLOW(SYS_fchmodat2),		/* what glibc uses on 6.6+ */
+#endif
+	SECCOMP_ALLOW(SYS_getdents64),		/* readdir */
+	SECCOMP_ALLOW(SYS_lseek),		/* seekdir/rewinddir */
+	SECCOMP_ALLOW(SYS_pread64),		/* READ */
+	SECCOMP_ALLOW(SYS_pwrite64),		/* WRITE */
+	SECCOMP_ALLOW(SYS_ftruncate),		/* SETATTR size */
+	SECCOMP_ALLOW(SYS_fsync),		/* FSYNC (fdatasync above) */
+	SECCOMP_ALLOW(SYS_utimensat),		/* SETATTR times */
+	SECCOMP_ALLOW(SYS_flock),		/* SETLK with FUSE_LK_FLOCK */
+	SECCOMP_ALLOW(SYS_fcntl),		/* the OFD byte-range locks */
+	SECCOMP_ALLOW(SYS_fstatfs),		/* STATFS */
+	SECCOMP_ALLOW(SYS_brk),			/* the tables and fdopendir */
 	/*
 	 * Threads and signals: the mutex, the kick and the deadline.
 	 * pthread_kill is tgkill of getpid, and raise in a signal handler

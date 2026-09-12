@@ -56,6 +56,7 @@
 #define VMMIO_VERSION	2
 #define VMMIO_ID_BLOCK	2
 #define VMMIO_ID_CONSOLE	3
+#define VMMIO_ID_FS	26	/* virtio-fs (shared filesystem) */
 
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
 
@@ -127,6 +128,17 @@ struct virtio_blk_req {
 #define VIRTIO_BLK_S_OK		0
 #define VIRTIO_BLK_S_IOERR	1
 #define VIRTIO_BLK_S_UNSUPP	2
+
+/*
+ * virtio-fs device class (spec 5.11): the config space is the mount
+ * tag, a fixed 36-byte UTF-8 field NUL-padded, then the request-queue
+ * count.  The device offers no feature bits of its own; only the
+ * VERSION_1 high-word bit.  Queue 0 is hiprio (FORGET/INTERRUPT), the
+ * rest are request queues; we model exactly one request queue.
+ */
+#define VFS_CFG_TAG		0	/* char tag[36], from R_CONFIG */
+#define VFS_CFG_TAG_LEN		36
+#define VFS_CFG_NUM_QUEUES	36	/* u32 num_request_queues */
 
 /*
  * Split ring layout (spec 2.7.6, 2.7.8) as byte offsets from each

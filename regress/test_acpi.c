@@ -177,6 +177,17 @@ static const uint8_t disk_dev[] = {
 	0x89, 0x06, 0x00, 0x01, 0x01, 0x06, 0x00, 0x00, 0x00,
 	0x79, 0x00,
 };
+/* uid 2, the window at 0xd0002000, irq 7 — the virtio-fs share. */
+static const uint8_t share_dev[] = {
+	0x5b, 0x82, 0x3b, 'V', 'R', '0', '2',
+	0x08, '_', 'H', 'I', 'D', 0x0d, 'L', 'N', 'R', 'O', '0', '0', '0', '5',
+	0x00,
+	0x08, '_', 'U', 'I', 'D', 0x0a, 0x02,
+	0x08, '_', 'C', 'R', 'S', 0x11, 0x1a, 0x0a, 0x17,
+	0x86, 0x09, 0x00, 0x01, 0x00, 0x20, 0x00, 0xd0, 0x00, 0x10, 0x00, 0x00,
+	0x89, 0x06, 0x00, 0x01, 0x01, 0x07, 0x00, 0x00, 0x00,
+	0x79, 0x00,
+};
 
 /* A generic address: byte-wide, in I/O port space, at the port. */
 static int
@@ -279,6 +290,30 @@ main(void)
 	    "DSDT: the console device, byte for byte");
 	CHECK(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev), disk_dev,
 	    sizeof(disk_dev)) == 0, "DSDT: the disk device, byte for byte");
+
+	/* CONSOLE, DISK and the share: the third device joins the body. */
+	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
+	    ACPI_DEV_FS);
+	dsdt = chain(buf, NULL, NULL);
+	CHECK(used > 0 && dsdt != NULL, "three devices: built, the chain lands");
+	if (dsdt == NULL) {
+		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
+		    tests);
+		return (1);
+	}
+	aml = dsdt + 36;
+	aml_len = rd32(dsdt, 4) - 36;
+	/* ScopeOp PkgLength 236 = 175 + the share device, encoded 0x4c 0x0e. */
+	CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+	    sizeof(console_dev) + sizeof(disk_dev) + sizeof(share_dev) &&
+	    aml[scope] == 0x10 && aml[scope + 1] == 0x4c &&
+	    aml[scope + 2] == 0x0e,
+	    "DSDT: Scope(\\_SB) with a two-byte PkgLength of 236");
+	aml += scope + 8;
+	CHECK(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
+	    sizeof(disk_dev), share_dev, sizeof(share_dev)) == 0 &&
+	    sums_to_zero(dsdt, rd32(dsdt, 4)),
+	    "DSDT: the share device, byte for byte, checksum");
 
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK);
 	dsdt = chain(buf, NULL, NULL);

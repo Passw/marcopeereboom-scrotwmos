@@ -35,6 +35,7 @@
 /* Which devices the DSDT declares. */
 #define ACPI_DEV_CONSOLE	1
 #define ACPI_DEV_DISK		2
+#define ACPI_DEV_FS		4
 
 /*
  * The sleep control and status registers the FADT names: one byte

@@ -462,11 +462,13 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 }
 
 static void
-build_cmdline(char *buf, size_t len, int fb, const struct guest_user *user)
+build_cmdline(char *buf, size_t len, int fb, int share,
+    const struct guest_user *user)
 {
-	char	fbarg[64];
-	char	usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
-	int	n;
+	char		fbarg[64];
+	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
+	const char	*sharearg;
+	int		n;
 
 	/*
 	 * The pixel window is the one thing that stays on the command
@@ -510,8 +512,15 @@ build_cmdline(char *buf, size_t len, int fb, const struct guest_user *user)
 	    " swm_user=%s:%u:%u", user->name, (unsigned)user->uid,
 	    (unsigned)user->gid) >= (int)sizeof(usrarg))
 		errx(VMM_EXIT_FAILURE, "user cmdline too long");
-	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s",
-	    fbarg, usrarg);
+	/*
+	 * The share, when the machine has one: the guest mounts the
+	 * virtio-fs tag only where it is told the device exists, so a VM
+	 * without a share attempts no mount and a real mount failure is
+	 * loud rather than mistaken for "no share".
+	 */
+	sharearg = share >= 0 ? " swm_share=1" : "";
+	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s",
+	    fbarg, usrarg, sharearg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -523,14 +532,14 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[4];
+	struct fdopt		 fds[5];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
 	const char		*kexp = NULL, *iexp = NULL;
 	unsigned		 devs;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
-	int			 kernel = -1, initrd = -1, as_is;
+	int			 kernel = -1, initrd = -1, share = -1, as_is;
 
 	/*
 	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
@@ -564,10 +573,13 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:t:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:s:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
+			break;
+		case 's':
+			share = parse_num(optarg, 0, "s");
 			break;
 		case 'd':
 			dopt = optarg;
@@ -600,7 +612,8 @@ main(int argc, char **argv)
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
-			    " [-t seconds] [-f fd] [-b fd] [-u name:uid:gid]");
+			    " [-t seconds] [-f fd] [-b fd] [-s fd]"
+			    " [-u name:uid:gid]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -631,6 +644,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], kernel, "k", 1);
 	if (initrd >= 0)
 		fd_option(&fds[nfd++], initrd, "i", 1);
+	if (share >= 0)
+		fd_option(&fds[nfd++], share, "s", 0);
 	fd_distinct(fds, nfd);
 
 	/*
@@ -656,6 +671,10 @@ main(int argc, char **argv)
 	if (disk >= 0 && vblk_start(&vm, disk) != 0)
 		errx(VMM_EXIT_FAILURE, "disk setup failed");
 
+	/* A share that is not a directory is refused the same way. */
+	if (share >= 0 && viofs_start(&vm, share) != 0)
+		errx(VMM_EXIT_FAILURE, "share setup failed");
+
 	/*
 	 * The pixel window is only worth having when somebody is
 	 * listening: without a bus there is nobody to hand the
@@ -678,7 +697,7 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), fb, user);
+	build_cmdline(cmdline, sizeof(cmdline), fb, share, user);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;
@@ -686,6 +705,8 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_CONSOLE;
 	if (disk >= 0)
 		devs |= ACPI_DEV_DISK;
+	if (share >= 0)
+		devs |= ACPI_DEV_FS;
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");
@@ -728,6 +749,7 @@ main(int argc, char **argv)
 	rv = vm_run(&vm);
 	vcon_stop();
 	vblk_stop();
+	viofs_stop();
 	/* The device threads are joined: the verdict is complete. */
 	if (rv >= 0)
 		rv = vm_verdict(rv);

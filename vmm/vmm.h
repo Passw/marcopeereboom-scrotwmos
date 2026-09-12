@@ -159,6 +159,18 @@ int	vm_stopping(void);
 #define VBLK_SECTOR	512
 
 /*
+ * virtio-mmio shared-filesystem device (virtio-fs): the page after the
+ * disk's, the next free line (4 COM1, 5 console, 6 disk).  The guest
+ * mounts one tag; the host serves it with the confined FUSE server
+ * (vmm/fuse_srv.c) rooted on the monitor-passed share dirfd.  Two
+ * queues, hiprio then request, as the class requires.
+ */
+#define VFS_MMIO_BASE	0xd0002000ULL
+#define VFS_MMIO_SIZE	0x1000ULL
+#define VFS_IRQ		7
+#define VFS_QUEUE_MAX	128
+
+/*
  * A memslot wins over an MMIO exit without a word: RAM that grew over
  * a device window would bury the device, and the fb slot over one
  * likewise.  The layout is a fact the compiler keeps.
@@ -166,8 +178,10 @@ int	vm_stopping(void);
 _Static_assert(VMM_RAM_SIZE <= VCON_MMIO_BASE, "RAM overlaps the console");
 _Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= VBLK_MMIO_BASE,
     "the console window overlaps the disk's");
-_Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VMM_FB_BASE,
-    "the disk window overlaps the framebuffer");
+_Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VFS_MMIO_BASE,
+    "the disk window overlaps the share's");
+_Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= VMM_FB_BASE,
+    "the share window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
@@ -226,6 +240,14 @@ int	vblk_check_fd(int fd);
 int	vblk_start(struct vm *vm, int fd);
 void	vblk_stop(void);
 int	vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
+	    int is_write);
+
+/* virtio_fs.c — the share; root_fd is the monitor's validated dirfd. */
+/* Refuses a share fd that is not a directory. */
+int	viofs_check_fd(int fd);
+int	viofs_start(struct vm *vm, int root_fd);
+void	viofs_stop(void);
+int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 #endif
