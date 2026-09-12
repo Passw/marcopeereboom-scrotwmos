@@ -29,6 +29,7 @@
  */
 
 #include "lib/libsession/seccomp.h"
+#include "lib/libsession/seccomp_app.h"
 
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
@@ -115,6 +116,31 @@ probe_list(int out)
 	_exit(0);
 }
 
+/*
+ * The shared app allowlist, armed through seccomp_app_install() — the
+ * one lib/libsession and the guest's compositor both call.  It denies
+ * with EPERM, so a listed syscall goes through and an unlisted one
+ * (mount, never in a graphical userland's list) comes back EPERM,
+ * proving the process is filtered and the deny action is the guest's.
+ */
+static void
+probe_app(int out)
+{
+	char	r[4];
+	int	n = 0;
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_app_install() != 0)
+		_exit(2);
+	/* Allowed: getpid is in the list. */
+	r[n++] = (syscall(SYS_getpid) > 0) ? '1' : '0';
+	/* Denied with EPERM, not killed: mount is never in the list. */
+	r[n++] = (syscall(SYS_mount, "none", "/", "tmpfs", 0UL, NULL) == -1 &&
+	    errno == EPERM) ? '1' : '0';
+	(void)write(out, r, (size_t)n);
+	_exit(0);
+}
+
 /* Run a child, collect its bytes; "" when it did not report. */
 static const char *
 run(void (*fn)(int), char *buf, size_t len)
@@ -166,6 +192,12 @@ main(void)
 	r = run(probe_list, buf, sizeof(buf));
 	CHECK(strlen(r) == 2 && r[0] == '1' && r[1] == '1',
 	    "the plain-list wrapper builds the same filter");
+
+	r = run(probe_app, buf, sizeof(buf));
+	CHECK(strlen(r) == 2 && r[0] == '1',
+	    "seccomp_app_install lets a listed syscall through");
+	CHECK(strlen(r) == 2 && r[1] == '1',
+	    "seccomp_app_install denies an unlisted syscall with EPERM");
 
 	/* Refused before anything is installed: this process stays free. */
 	for (i = 0; i < SECCOMP_MAX_RULES + 1; i++) {

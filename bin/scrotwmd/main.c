@@ -37,6 +37,7 @@
 #include "bin/scrotwmd/guest.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/seccomp_app.h"
 
 #include <err.h>
 #include <errno.h>
@@ -2790,6 +2791,23 @@ main(int argc, char *argv[])
 		errx(1, "wl_display_add_socket_auto failed");
 	wayland_socket_name = wl_socket;
 	wlr_log(WLR_INFO, "wayland socket: %s", wayland_socket_name);
+
+	/*
+	 * Last: the syscall filter, in the guest only.  It goes here
+	 * because everything the compositor opens is now open — the
+	 * framebuffer mapped and the wire connected (guest_compositor),
+	 * the backend started, the headless output added, the keymap
+	 * loaded (setup_bus_keyboard), the Wayland socket bound — and
+	 * the event loop below has not yet dispatched the first client
+	 * or bus message, the untrusted input this guards.  One filter,
+	 * inherited across the fork+execve of every spawned client
+	 * (foot, firefox, wmenu), so the list is the app superset in
+	 * lib/libsession/seccomp_app.c.  NO_NEW_PRIVS is already set by
+	 * the identity drop in guest_compositor(); the container's
+	 * compositor is filtered by the host launcher, not here.
+	 */
+	if (guest && seccomp_app_install() != 0)
+		err(1, "seccomp");
 
 	/*
 	 * Enter event loop.  Wayland client events and bus messages

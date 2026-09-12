@@ -138,8 +138,8 @@ $(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acp
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
 
-$(B)/test_seccomp: test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seccomp.c ../lib/libsession/seccomp.c
+$(B)/test_seccomp: test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h ../lib/libsession/seccomp_app.c ../lib/libsession/seccomp_app.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_seccomp.c ../lib/libsession/seccomp.c ../lib/libsession/seccomp_app.c
 
 $(B)/test_vmm_fb: test_vmm_fb.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_fb.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)

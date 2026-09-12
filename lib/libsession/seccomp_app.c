@@ -1,0 +1,269 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include "lib/libsession/seccomp.h"
+#include "lib/libsession/seccomp_app.h"
+
+#include <linux/seccomp.h>
+#include <sys/syscall.h>
+
+#include <errno.h>
+
+/* Guard for older kernel headers. */
+#ifndef SECCOMP_RET_ERRNO
+#define SECCOMP_RET_ERRNO	0x00050000U
+#endif
+
+/*
+ * App allowlist: full Wayland + GPU + browser syscall set.
+ * Notably absent: mount, ptrace, io_uring_*, bpf, perf_event_open,
+ * kexec_load, add_key, keyctl, personality, pivot_root, unshare,
+ * setns, settimeofday, reboot.  Blocked calls return EPERM so
+ * applications that probe for newer syscalls fall back gracefully.
+ *
+ * Accepted risks (documented, not bugs):
+ *   clone/clone3: allow CLONE_NEWUSER (browsers need it for their
+ *     own sandbox).  Mitigated by host sysctl and cap drop.
+ *   ioctl: blanket allow — argument filtering impractical given
+ *     DRM/tty/socket diversity.  Render nodes limit DRM surface.
+ *   prctl: blanket allow — dangerous ops require capabilities
+ *     that are already dropped.
+ *
+ * On the host this filter also sits under the VMM's own (vmm/
+ * seccomp_vmm.c), which the monitor installs on a VM child before
+ * exec.  Filters intersect and the harsher action wins: a syscall the
+ * VMM needs that is missing here would be answered by this filter's
+ * EPERM before the VMM's could allow it — the swallow the VMM's filter
+ * exists to avoid — so this list must stay a SUPERSET of vmm_rules.
+ * (A stray syscall's KILL is never lowered; KILL outranks all.)
+ *
+ * In the guest the same one filter, inherited across fork and execve,
+ * covers the compositor (bin/scrotwmd) and every client it spawns
+ * (foot, firefox, wmenu): the compositor's own use — epoll/eventfd/
+ * signalfd for wl_event_loop, socket recvmsg/sendmsg for the wire and
+ * Wayland clients, mmap/memfd_create for pixman and wl_shm buffers,
+ * openat/read for xkb keymaps and clients' fonts, fork/execve/wait4
+ * for spawn, clock/futex/getrandom — is a strict subset of what its
+ * clients need, so this superset covers it.
+ */
+static const int seccomp_app[] = {
+	/* Memory management. */
+	SYS_brk, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_mremap,
+	SYS_madvise, SYS_mlock, SYS_mlock2, SYS_munlock,
+	SYS_memfd_create, SYS_msync,
+
+	/* File I/O. */
+	SYS_read, SYS_write, SYS_readv, SYS_writev,
+	SYS_pread64, SYS_pwrite64, SYS_lseek, SYS_sendfile,
+	/*
+	 * Vectored positional I/O: what the VMM's disk does (vmm/
+	 * virtio_blk.c, preadv/pwritev per request) and what any
+	 * program may do; the app filter refused it with EPERM until
+	 * a privsep VM's first disk request found it missing.
+	 */
+	SYS_preadv, SYS_pwritev, SYS_preadv2, SYS_pwritev2,
+
+	/* File operations. */
+	SYS_openat, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx,
+	SYS_fcntl, SYS_dup, SYS_dup3,
+	SYS_getdents64, SYS_readlinkat, SYS_statfs, SYS_fstatfs,
+	SYS_ftruncate, SYS_fallocate, SYS_faccessat, SYS_faccessat2,
+	SYS_unlinkat, SYS_mkdirat, SYS_renameat2, SYS_renameat,
+	SYS_fchmod, SYS_fchmodat, SYS_flock, SYS_getcwd,
+	SYS_chdir, SYS_fchdir, SYS_utimensat, SYS_fadvise64,
+	SYS_close_range, SYS_copy_file_range, SYS_splice,
+	SYS_inotify_init1, SYS_inotify_add_watch, SYS_inotify_rm_watch,
+
+	/* Sockets.  accept exists beside accept4 on BOTH arches and
+	 * glibc's accept() uses it directly — netprobe proved it. */
+	SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept4,
+	SYS_accept, SYS_sendmsg, SYS_recvmsg, SYS_sendto, SYS_recvfrom,
+	SYS_sendmmsg, SYS_recvmmsg,
+	SYS_getsockname, SYS_getpeername,
+	SYS_getsockopt, SYS_setsockopt, SYS_shutdown, SYS_socketpair,
+
+	/* Event polling. */
+	SYS_ppoll, SYS_epoll_create1, SYS_epoll_ctl,
+	SYS_epoll_pwait, SYS_pselect6,
+
+	/* Signals.  sigsuspend is how shells wait for job control;
+	 * a terminal whose shell cannot wait is a dead terminal. */
+	SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
+	SYS_sigaltstack, SYS_kill, SYS_tgkill,
+	SYS_rt_sigsuspend, SYS_rt_sigtimedwait, SYS_rt_sigpending,
+	SYS_signalfd4,		/* wl_event_loop_add_signal — every
+				 * wayland daemon dies at startup
+				 * without it */
+
+	/* Process management. */
+	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4,
+	SYS_exit, SYS_exit_group,
+	SYS_getpid, SYS_getppid, SYS_gettid,
+	SYS_getuid, SYS_getgid, SYS_geteuid, SYS_getegid,
+	SYS_set_tid_address, SYS_set_robust_list,
+	SYS_sched_getaffinity, SYS_sched_yield,
+	SYS_setsid, SYS_setpgid, SYS_getpgid,
+
+	/* Time.  The POSIX timer family is how vim (E1286, seen) and
+	 * every glib main loop arm timeouts; setitimer is the classic
+	 * form the same programs fall back to. */
+	SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep,
+	SYS_nanosleep, SYS_gettimeofday,
+	SYS_timer_create, SYS_timer_settime, SYS_timer_gettime,
+	SYS_timer_getoverrun, SYS_timer_delete,
+	SYS_setitimer, SYS_getitimer,
+
+	/* Durability and links — editors fsync, sqlite (browsers)
+	 * fsyncs constantly, profile locks are symlinks. */
+	SYS_fsync, SYS_fdatasync, SYS_syncfs, SYS_sync_file_range,
+	SYS_symlinkat, SYS_linkat,
+
+	/*
+	 * Identity syscalls.  With every capability dropped and
+	 * NO_NEW_PRIVS set, the kernel lets these only shed within the
+	 * session uid — they cannot escalate — and browsers' sandbox
+	 * helpers (chromium's zygote) die at startup without them.
+	 * Docker's default profile draws the same line.
+	 */
+	SYS_capget, SYS_capset,
+	SYS_setuid, SYS_setgid, SYS_setreuid, SYS_setregid,
+	SYS_setresuid, SYS_setresgid, SYS_setgroups,
+	SYS_setfsuid, SYS_setfsgid,
+
+	/* Read-only identity and metadata queries.  getgroups is the
+	 * one loksh dies without — a terminal whose shell is loksh
+	 * comes up black. */
+	SYS_getresuid, SYS_getresgid, SYS_getgroups,
+	SYS_getxattr, SYS_lgetxattr, SYS_fgetxattr,
+	SYS_listxattr, SYS_llistxattr, SYS_flistxattr,
+	SYS_membarrier,
+
+	/* IPC primitives. */
+	SYS_pipe2, SYS_eventfd2,
+	SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime,
+
+	/* Miscellaneous. */
+	SYS_ioctl, SYS_prctl, SYS_futex, SYS_getrandom,
+	SYS_uname, SYS_sysinfo, SYS_umask,
+	SYS_getrlimit, SYS_prlimit64, SYS_getrusage,
+	SYS_setpriority, SYS_getpriority,
+	SYS_rseq, SYS_restart_syscall,
+	SYS_seccomp,		/* browsers use seccomp(2) with TSYNC */
+
+	/*
+	 * Legacy aliases that exist only on some architectures —
+	 * x86_64 glibc still emits these where aarch64 glibc has only
+	 * the modern form.  arch_prctl is the hard one: the dynamic
+	 * linker sets up TLS with it, so without it every exec'd
+	 * binary on x86_64 dies before main().
+	 */
+#ifdef SYS_arch_prctl
+	SYS_arch_prctl,
+#endif
+#ifdef SYS_open
+	SYS_open,
+#endif
+#ifdef SYS_access
+	SYS_access,
+#endif
+#ifdef SYS_stat
+	SYS_stat,
+#endif
+#ifdef SYS_lstat
+	SYS_lstat,
+#endif
+#ifdef SYS_readlink
+	SYS_readlink,
+#endif
+#ifdef SYS_mkdir
+	SYS_mkdir,
+#endif
+#ifdef SYS_unlink
+	SYS_unlink,
+#endif
+#ifdef SYS_rename
+	SYS_rename,
+#endif
+#ifdef SYS_chmod
+	SYS_chmod,
+#endif
+#ifdef SYS_dup2
+	SYS_dup2,
+#endif
+#ifdef SYS_pipe
+	SYS_pipe,
+#endif
+#ifdef SYS_poll
+	SYS_poll,
+#endif
+#ifdef SYS_select
+	SYS_select,
+#endif
+#ifdef SYS_epoll_wait
+	SYS_epoll_wait,
+#endif
+#ifdef SYS_epoll_create
+	SYS_epoll_create,
+#endif
+#ifdef SYS_signalfd
+	SYS_signalfd,
+#endif
+#ifdef SYS_eventfd
+	SYS_eventfd,
+#endif
+#ifdef SYS_inotify_init
+	SYS_inotify_init,
+#endif
+#ifdef SYS_getdents
+	SYS_getdents,
+#endif
+#ifdef SYS_getpgrp
+	SYS_getpgrp,
+#endif
+#ifdef SYS_alarm
+	SYS_alarm,
+#endif
+#ifdef SYS_symlink
+	SYS_symlink,
+#endif
+#ifdef SYS_link
+	SYS_link,
+#endif
+#ifdef SYS_time
+	SYS_time,
+#endif
+#ifdef SYS_vfork
+	/*
+	 * Raw vfork exists on x86_64 and Void's toolchain emits it
+	 * (signify's chain under the VMM: "Cannot fork", EPERM from
+	 * this filter, one strace line to find it).  A vfork child
+	 * shares nothing an allowed clone+execve doesn't.
+	 */
+	SYS_vfork,
+#endif
+};
+
+#define NSECCOMP_APP	(int)(sizeof(seccomp_app) / sizeof(seccomp_app[0]))
+
+_Static_assert(sizeof(seccomp_app) / sizeof(seccomp_app[0])
+    <= SECCOMP_MAX_RULES, "seccomp_app exceeds SECCOMP_MAX_RULES");
+
+int
+seccomp_app_install(void)
+{
+	return (seccomp_install(seccomp_app, NSECCOMP_APP,
+	    SECCOMP_RET_ERRNO | EPERM));
+}
