@@ -181,9 +181,11 @@ struct session_config {
 
 	/*
 	 * The session's own uid (session_uid): the identity its userland
-	 * runs as inside a guest, and -- once the run_uid flip lands with
-	 * the share -- on the host too.  Distinct from run_uid, which the
-	 * monitor still forces to the compositor's.  0 = unset.
+	 * runs as.  A container runs as it on the host now (run_uid ==
+	 * session_uid); a vm's guest runs as it inside, while the vm's
+	 * host-side VMM still runs as the compositor until the volume is
+	 * owned by it.  The monitor derives run_uid from it
+	 * (session_runs_as_own_uid).  0 = unset.
 	 */
 	uid_t			 session_uid;
 
@@ -220,6 +222,21 @@ int	session_config_validate(const struct session_config *cfg,
  */
 int	session_uid_ok(uid_t uid, int kind, const uid_t *taken,
 	    size_t ntaken, char *errbuf, size_t errlen);
+
+/*
+ * Does this session run as its own session_uid?  True for a container
+ * with a session_uid; false for a plain daemon and (for now) a vm,
+ * which run as the compositor.  The monitor derives run_uid from this.
+ */
+int	session_runs_as_own_uid(int kind, uid_t session_uid);
+
+/*
+ * Build a child's environment (PATH + XDG_RUNTIME_DIR, deduped, then
+ * the caller's).  Exposed for the unit test; full_envp must hold
+ * SESSION_ENV_MAX + 3 entries.
+ */
+void	child_build_envp(const struct session_config *cfg, char **full_envp,
+	    char *pathenv, char *xdgenv);
 
 /*
  * Open a VM's files from the paths the config names.  The paths are

@@ -621,13 +621,19 @@ handle_create(int ctl_fd)
 	}
 
 	/*
-	 * Force run_uid/run_gid to the compositor's real identity.
-	 * The unprivileged compositor must not choose what uid runs
-	 * inside the container — that would let a compromised
-	 * compositor escalate to arbitrary users.
+	 * Identity is the monitor's to set, never the compositor's.  An
+	 * unprivileged compositor that chose the uid could escalate to
+	 * any user.  A container runs as its own session_uid: its own
+	 * identity, owning its own files.  session_run_uid decides;
+	 * session_uid_ok validates the number below, before any fork.
 	 */
-	cfg.run_uid = monitor_compositor_uid;
-	cfg.run_gid = monitor_compositor_gid;
+	if (session_runs_as_own_uid(cfg.kind, cfg.session_uid)) {
+		cfg.run_uid = cfg.session_uid;
+		cfg.run_gid = cfg.session_uid;
+	} else {
+		cfg.run_uid = monitor_compositor_uid;
+		cfg.run_gid = monitor_compositor_gid;
+	}
 
 	/*
 	 * Force seccomp on, same shape as the uid force: the filter

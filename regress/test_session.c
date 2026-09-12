@@ -30,6 +30,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <pwd.h>
 #include <poll.h>
@@ -305,6 +306,59 @@ test_vm_files_open(void)
 }
 
 static void
+test_flip_helpers(void)
+{
+	struct session_config	cfg;
+	char			*envp[SESSION_ENV_MAX + 3];
+	char			 path[] = "PATH=/p";
+	char			 xdg[] = "XDG_RUNTIME_DIR=/owned";
+	int			 i, npath, nxdg;
+
+	tests_run++;
+
+	/* The run_uid flip decision: a container yes, everything else no. */
+	ASSERT(session_runs_as_own_uid(SESSION_KIND_CONTAINER, 500001),
+	    "flip: a container with a uid runs as its own");
+	ASSERT(!session_runs_as_own_uid(SESSION_KIND_CONTAINER, 0),
+	    "flip: a container with no uid does not");
+	ASSERT(!session_runs_as_own_uid(SESSION_KIND_VM, 500001),
+	    "flip: a vm's host side runs as the compositor");
+	ASSERT(!session_runs_as_own_uid(SESSION_KIND_DAEMON, 500001),
+	    "flip: a plain daemon runs as the compositor");
+
+	/* No caller XDG: the owned default is used, PATH is ours. */
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.envp[0] = "FOO=bar";
+	cfg.nenvp = 1;
+	child_build_envp(&cfg, envp, path, xdg);
+	ASSERT(strcmp(envp[0], "PATH=/p") == 0 &&
+	    strcmp(envp[1], "XDG_RUNTIME_DIR=/owned") == 0 &&
+	    strcmp(envp[2], "FOO=bar") == 0 && envp[3] == NULL,
+	    "envp: the owned XDG is used when the caller sets none");
+
+	/* Caller XDG wins; caller PATH is dropped; no duplicate of either. */
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.envp[0] = "PATH=/caller";
+	cfg.envp[1] = "XDG_RUNTIME_DIR=/caller";
+	cfg.envp[2] = "BAZ=1";
+	cfg.nenvp = 3;
+	child_build_envp(&cfg, envp, path, xdg);
+	npath = nxdg = 0;
+	for (i = 0; envp[i] != NULL; i++) {
+		if (strncmp(envp[i], "PATH=", 5) == 0)
+			npath++;
+		if (strncmp(envp[i], "XDG_RUNTIME_DIR=", 16) == 0)
+			nxdg++;
+	}
+	ASSERT(npath == 1 && nxdg == 1 && strcmp(envp[0], "PATH=/p") == 0 &&
+	    strcmp(envp[1], "XDG_RUNTIME_DIR=/caller") == 0,
+	    "envp: caller XDG wins, exactly one PATH and one XDG");
+
+	tests_passed++;
+	printf("PASS: run_uid flip helpers\n");
+}
+
+static void
 test_bus_argv(void)
 {
 	struct session_config	cfg;
@@ -494,6 +548,34 @@ test_session_uid(void)
 		else
 			printf("  (no passwd entry at/above the floor; "
 			    "real-user refusal not exercised here)\n");
+
+		/*
+		 * run_gid becomes this number too, so a uid that names a
+		 * real group is refused even when no user owns it.
+		 */
+		{
+			struct group	*gr;
+			uid_t		 grp = 0;
+
+			setgrent();
+			while ((gr = getgrent()) != NULL)
+				if (gr->gr_gid >= SESSION_UID_FLOOR &&
+				    gr->gr_gid < (uid_t)-1 &&
+				    getpwuid(gr->gr_gid) == NULL) {
+					grp = gr->gr_gid;
+					break;
+				}
+			endgrent();
+			if (grp != 0)
+				ASSERT(session_uid_ok(grp,
+				    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+				    sizeof(errbuf)) == -1 &&
+				    strstr(errbuf, "real group") != NULL,
+				    "uid_ok: a real group's number is refused");
+			else
+				printf("  (no group at/above the floor; "
+				    "real-group refusal not exercised here)\n");
+		}
 	}
 	tests_passed++;
 	printf("PASS: session uid: explicit, floored, and the authority\n");
@@ -2477,6 +2559,7 @@ main(int argc, char *argv[])
 	test_validate_vm_paths();
 	test_vm_files_open();
 	test_bus_argv();
+	test_flip_helpers();
 	test_session_uid();
 	test_vm_files_as_user();
 	test_kill_nonexistent();

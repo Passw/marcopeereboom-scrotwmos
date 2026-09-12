@@ -89,16 +89,6 @@ case "$TARGET" in
 	die "refusing to use '$TARGET' as rootfs (system directory)" ;;
 esac
 
-# --- UID/GID range for session workspaces ----------------------------------
-#
-# scrotwmos assigns one UID per workspace from this pool.  The rootfs
-# needs passwd/group entries so programs that call getpwuid() don't get
-# NULL (most handle it, but some don't).
-#
-UID_BASE=65000
-UID_COUNT=100
-GID_BASE=65000
-
 # --- partial failure cleanup -----------------------------------------------
 #
 # On a fresh install, if the bootstrap fails partway (network, disk,
@@ -253,19 +243,17 @@ fi
 
 # --- minimal identity files ------------------------------------------------
 #
-# Create passwd/group/shadow entries for the session UID pool.  Programs
-# like foot, firefox, and dbus-daemon call getpwuid() and behave better
-# when they get a real entry.
-#
-# Preserve system users (UID < UID_BASE) created by packages (dbus,
-# polkit, seatd, etc.).  Only regenerate the ws* workspace pool.
-#
+# Ensure the base passwd/group/shadow exist.  A session runs as its
+# own session_uid (>= 500000), which has no entry here on purpose:
+# getpwuid() returns NULL, apps fall back, and the session's identity
+# is the number, not a name in a shared rootfs.  Only root and nobody
+# are named.  Any leftover ws* pool entries from an older rootfs are
+# stripped -- that pool is gone.
 
-echo "mkrootfs: creating passwd/group for UID pool $UID_BASE-$((UID_BASE + UID_COUNT - 1))"
+echo "mkrootfs: ensuring base passwd/group (root, nobody)"
 
-# Keep package-created users on update; start fresh otherwise.
-# Filter by name (strip ws* entries we regenerate), not by UID --
-# nobody has UID 65534 which overlaps the ws* range.
+# Keep package-created users on update; start fresh otherwise.  Strip
+# any stale ws* pool entries by name.
 if [ -f "$TARGET/etc/passwd" ]; then
 	awk -F: '$1 !~ /^ws[0-9]+$/' "$TARGET/etc/passwd" \
 	    > "$TARGET/etc/passwd.new"
@@ -295,19 +283,6 @@ root:!:1:::::
 nobody:!:1:::::
 EOF
 fi
-
-# Add session workspace entries.
-i=0
-while [ $i -lt $UID_COUNT ]; do
-	uid=$((UID_BASE + i))
-	gid=$((GID_BASE + i))
-	name="ws${i}"
-	echo "${name}:x:${uid}:${gid}:workspace ${i}:/tmp:/sbin/nologin" \
-	    >> "$TARGET/etc/passwd.new"
-	echo "${name}:x:${gid}:" >> "$TARGET/etc/group.new"
-	echo "${name}:!:1:::::" >> "$TARGET/etc/shadow.new"
-	i=$((i + 1))
-done
 
 mv "$TARGET/etc/passwd.new" "$TARGET/etc/passwd"
 mv "$TARGET/etc/group.new" "$TARGET/etc/group"
@@ -384,8 +359,8 @@ vwarn() {
 [ -f "$TARGET/etc/nsswitch.conf" ] || vfail "no /etc/nsswitch.conf"
 [ -f "$TARGET/etc/hosts" ] || \
     vfail "no /etc/hosts (localhost dead in loopback sessions)"
-grep -q '^ws0:' "$TARGET/etc/passwd" 2>/dev/null || \
-    vfail "workspace uid pool missing from /etc/passwd"
+grep -q '^root:' "$TARGET/etc/passwd" 2>/dev/null || \
+    vfail "no root entry in /etc/passwd"
 [ -e "$TARGET/bin/sh" ] || [ -e "$TARGET/usr/bin/sh" ] || \
     vfail "no /bin/sh in rootfs"
 if [ -z "$(ls "$TARGET/etc/ssl/certs" 2>/dev/null | head -1)" ]; then

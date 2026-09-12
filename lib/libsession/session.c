@@ -56,6 +56,7 @@ _Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 
 /* Prefix for host-side paths accessed before umount of old root. */
 #define OLD_ROOT		"/.old_root"
+#define SESSION_XDG_DIR		"/tmp/xdg"	/* owned runtime dir */
 
 /* DRI render node minor number range (Linux). */
 #define RENDER_MINOR_MIN	128
@@ -777,6 +778,18 @@ session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
 			    "session_uid %u is a real user", (unsigned)uid);
 		return (-1);
 	}
+	/*
+	 * run_gid is set to this number too, so it must not name a real
+	 * group either -- a uid that clears passwd can still collide with
+	 * a host group (LDAP/AD RID maps land above the floor), and a
+	 * setgid into it would reach that group's files.
+	 */
+	if (getgrgid((gid_t)uid) != NULL) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %u is a real group", (unsigned)uid);
+		return (-1);
+	}
 	for (i = 0; i < ntaken; i++)
 		if (taken[i] == uid) {
 			if (errbuf != NULL)
@@ -786,6 +799,19 @@ session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
 			return (-1);
 		}
 	return (0);
+}
+
+int
+session_runs_as_own_uid(int kind, uid_t session_uid)
+{
+	/*
+	 * A container runs as its own session_uid; that is the flip.  A
+	 * plain daemon runs as the compositor.  A vm's host-side VMM runs
+	 * as the compositor too: its flip needs its volume
+	 * being owned by the session_uid.  The vm's guest already runs as
+	 * the session_uid, on its -u line.
+	 */
+	return (kind == SESSION_KIND_CONTAINER && session_uid != 0);
 }
 
 int
@@ -1827,6 +1853,21 @@ setup_rootfs_inner(const struct session_config *cfg)
 	    MS_NOSUID | MS_NODEV, "size=512m") != 0)
 		return (-1);
 
+	/*
+	 * A runtime dir the session owns.  A session that runs as its
+	 * own uid (a container) has no passwd home, and the sticky,
+	 * world-writable /tmp is not the private 0700 dir Wayland wants
+	 * for XDG_RUNTIME_DIR.  Make one it owns; child_exec points the
+	 * environment at it.  Skipped when run_uid is 0 (no id change --
+	 * the session stays the launcher, and /tmp stands in).
+	 */
+	if (cfg->run_uid != 0) {
+		if (mkdir(SESSION_XDG_DIR, 0700) != 0 && errno != EEXIST)
+			return (-1);
+		if (chown(SESSION_XDG_DIR, cfg->run_uid, cfg->run_gid) != 0)
+			return (-1);
+	}
+
 	/* Set up /dev with static nodes. */
 	if (setup_dev() != 0)
 		return (-1);
@@ -1923,8 +1964,43 @@ setup_rootfs(const struct session_config *cfg)
 }
 
 /*
- * Harden and exec the target.  Called in the grandchild after
- * rootfs setup.  Never returns.
+ * Build the child's environment: exactly one PATH and one
+ * XDG_RUNTIME_DIR first, then the caller's other vars.  No duplicate
+ * key -- off glibc a repeated key resolves to any match.  The caller's
+ * own XDG_RUNTIME_DIR wins if it set one (test_launch_app points it at
+ * where the host's Wayland socket is reachable); otherwise the owned
+ * default.  full_envp must hold SESSION_ENV_MAX + 3 (PATH, XDG, NULL,
+ * on top of the caller entries less its own PATH/XDG).
+ */
+void
+child_build_envp(const struct session_config *cfg, char **full_envp,
+    char *pathenv, char *xdgenv)
+{
+	char	*caller_xdg = NULL;
+	int	 i, ei = 0;
+
+	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
+		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
+		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0) {
+			caller_xdg = (char *)cfg->envp[i];
+			break;
+		}
+	}
+	full_envp[ei++] = pathenv;
+	full_envp[ei++] = (caller_xdg != NULL) ? caller_xdg : xdgenv;
+	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
+		if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
+			continue;
+		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
+		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
+			continue;
+		full_envp[ei++] = (char *)cfg->envp[i];
+	}
+	full_envp[ei] = NULL;
+}
+
+/*
+ * Harden and exec the target.
  *
  * Bus mode (argv == NULL): exec daemon_path with "-f <bus_fd>".
  * Custom mode (argv != NULL): exec daemon_path with caller's argv/envp.
@@ -1936,9 +2012,17 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	char		*bus_argv[SESSION_ARGV_MAX];
 	char		 argbuf[SESSION_ARGBUF_MAX];
 	sigset_t	 empty;
-	int		 keep[SESSION_KEEP_MAX], i, ei;
+	int		 keep[SESSION_KEEP_MAX];
 	char		 pathenv[] = "PATH=/usr/bin:/bin:/usr/local/bin";
-	char		 xdgenv[] = "XDG_RUNTIME_DIR=/tmp";
+	char		 xdgenv_owned[] = "XDG_RUNTIME_DIR=" SESSION_XDG_DIR;
+	char		 xdgenv_tmp[] = "XDG_RUNTIME_DIR=/tmp";
+	/*
+	 * The owned dir exists only on the rootfs path, where
+	 * setup_rootfs_inner made it; a VM runs in the host namespace
+	 * and keeps /tmp.
+	 */
+	char		*xdgenv = (cfg->run_uid != 0 &&
+	    cfg->kind != SESSION_KIND_VM) ? xdgenv_owned : xdgenv_tmp;
 
 	/*
 	 * Drop capabilities and optionally change identity.
@@ -2020,22 +2104,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		sigemptyset(&empty);
 		(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
-		/* Build envp: PATH + XDG_RUNTIME_DIR, then caller's.
-		 * Skip caller duplicates of PATH/XDG_RUNTIME_DIR to
-		 * avoid ambiguity on non-glibc (POSIX allows any match
-		 * for duplicate keys). */
-		ei = 0;
-		full_envp[ei++] = pathenv;
-		full_envp[ei++] = xdgenv;
-		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
-			if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
-				continue;
-			if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
-			    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
-				continue;
-			full_envp[ei++] = (char *)cfg->envp[i];
-		}
-		full_envp[ei] = NULL;
+		child_build_envp(cfg, full_envp, pathenv, xdgenv);
 
 		execve(cfg->daemon_path, (char *const *)cfg->argv,
 		    full_envp);
@@ -2059,23 +2128,11 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		_exit(SESSION_EXIT_FDSETUP);
 
 	/*
-	 * Build envp: PATH and XDG_RUNTIME_DIR first, then caller's
-	 * env vars.  The session daemon needs XDG_RUNTIME_DIR to create
-	 * its Wayland socket — inside the container, /tmp is a fresh
-	 * tmpfs and is the natural location.
+	 * The session daemon needs XDG_RUNTIME_DIR to create its Wayland
+	 * socket — the owned /tmp/xdg for a session that runs as its own
+	 * uid, or the caller's if it named one.
 	 */
-	ei = 0;
-	full_envp[ei++] = pathenv;
-	full_envp[ei++] = xdgenv;
-	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
-		if (strncmp(cfg->envp[i], "PATH=", 5) == 0)
-			continue;
-		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
-		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
-			continue;
-		full_envp[ei++] = (char *)cfg->envp[i];
-	}
-	full_envp[ei] = NULL;
+	child_build_envp(cfg, full_envp, pathenv, xdgenv);
 
 	execve(cfg->daemon_path, bus_argv, full_envp);
 	_exit(SESSION_EXIT_EXEC);

@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=59
+PLAN=62
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -95,18 +95,34 @@ rm -f "$SHOTS"/ct_*.png
 
 # ── Session shape fixtures ──────────────────────────────────────────
 #
-# The shape sessions run as ws-pool uids; the probe and data dirs
-# must be traversable and (where the shape says so) writable by them.
+# The shape sessions run as their own session_uid (500001+); the probe
+# and data dirs must be traversable and (where the shape says so)
+# writable by them.
 mkdir -p "$WORKDIR/probe" "$WORKDIR/vaultdata" \
     "$WORKDIR/shared_ro" "$WORKDIR/shared_rw"
 cp "$NETPROBE_BIN" "$WORKDIR/probe/netprobe"
 cp "$(dirname "$NETPROBE_BIN")/secprobe" "$WORKDIR/probe/secprobe"
-chmod 755 "$WORKDIR/probe/secprobe"
+# wl_testapp is a host binary under the user's home (0700, the session uid
+# cannot traverse it); stage it where /probe reaches it, like netprobe.
+cp "$TESTAPP_BIN" "$WORKDIR/probe/wl_testapp"
+chmod 755 "$WORKDIR/probe/secprobe" "$WORKDIR/probe/wl_testapp"
 chmod 755 "$WORKDIR" "$WORKDIR/probe" "$WORKDIR/probe/netprobe" \
     "$WORKDIR/shared_ro"
 chmod 777 "$WORKDIR/vaultdata" "$WORKDIR/shared_rw"
 echo seed > "$WORKDIR/shared_ro/seed"
 chmod 644 "$WORKDIR/shared_ro/seed"
+
+# Each container runs as its own session_uid, so it needs a home it
+# owns -- not the user's home, which is the host's and is 0700 anyway.
+# Provision one per session, owned by the uid, the way a VM's volume
+# is provisioned owned.
+mkdir -p "$WORKDIR/home"
+_i=1
+for _s in test vault lo sha shb agentc; do
+	mkdir -p "$WORKDIR/home/$_s"
+	sudo chown "$((500000 + _i)):$((500000 + _i))" "$WORKDIR/home/$_s"
+	_i=$((_i + 1))
+done
 
 # Network target for the host-net truth tests: LAN service, no
 # internet dependency.  Gate on the host itself reaching it — when
@@ -152,14 +168,23 @@ session_rootfs[test]	= $ROOTFS
 session_daemon[test]	= $SCROTWMD
 session_net[test]	= host
 session_gpu[test]	= 1
-session_mount[test]	= /home/user /home/user ro
-session_env[test]	= HOME=/home/user
-session_env[test]	= USER=marco
+# The session daemon lives under the user's home (0700); reach it through
+# a mount whose intermediate dirs the monitor creates fresh (0755),
+# not through the user's home, which the session uid cannot traverse.
+session_mount[test]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+# A home the session owns (see the provisioning above), not the host's.
+session_mount[test]	= $WORKDIR/home/test /home/test rw
+# A read-only mount for the mount-policy probe below.
+session_mount[test]	= $WORKDIR/shared_ro /ro ro
+# The host test binaries (wl_testapp, netprobe) staged where the uid
+# can reach them, not by their home path.
+session_mount[test]	= $WORKDIR/probe /probe ro
+session_env[test]	= HOME=/home/test
+session_env[test]	= USER=test
 session_env[test]	= SHELL=/bin/loksh
 session_env[test]	= TERM=xterm-256color
 session_env[test]	= LANG=en_US.UTF-8
 session_env[test]	= XKB_DEFAULT_LAYOUT=us
-session_env[test]	= XDG_RUNTIME_DIR=/tmp
 session_env[test]	= MOZ_ENABLE_WAYLAND=1
 # ws 1-5 carry no workspace_session of their own; the default routes
 # their spawns into this container, the way an operator who runs one
@@ -173,9 +198,9 @@ program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\
 bind[ffspawn]		= MOD+Shift+b
 program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --no-sandbox --disable-gpu
 bind[crspawn]		= MOD+Shift+c
-program[rotest]		= sh -c 'touch /home/user/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
+program[rotest]		= sh -c 'touch /ro/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
 bind[rotest]		= MOD+Shift+m
-program[tapp]		= $TESTAPP_BIN -t tapp -c 336699 -e 'transient 300x200 stripes'
+program[tapp]		= /probe/wl_testapp -t tapp -c 336699 -e 'transient 300x200 stripes'
 bind[tapp]		= MOD+Shift+a
 program[gcalc]		= galculator
 bind[gcalc]		= MOD+Shift+k
@@ -204,6 +229,8 @@ session_net[vault]	= none
 session_mount[vault]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
 session_mount[vault]	= $WORKDIR/probe /probe ro
 session_mount[vault]	= $WORKDIR/vaultdata /data rw
+session_mount[vault]	= $WORKDIR/home/vault /home/vault rw
+session_env[vault]	= HOME=/home/vault
 session_isolation[lo]	= container
 session_uid[lo]		= 500003
 session_rootfs[lo]	= $ROOTFS
@@ -211,6 +238,8 @@ session_daemon[lo]	= $SCROTWMD
 session_net[lo]		= loopback
 session_mount[lo]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
 session_mount[lo]	= $WORKDIR/probe /probe ro
+session_mount[lo]	= $WORKDIR/home/lo /home/lo rw
+session_env[lo]		= HOME=/home/lo
 session_isolation[sha]	= container
 session_uid[sha]	= 500004
 session_rootfs[sha]	= $ROOTFS
@@ -219,6 +248,8 @@ session_net[sha]	= none
 session_mount[sha]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
 session_mount[sha]	= $WORKDIR/shared_ro /shro ro
 session_mount[sha]	= $WORKDIR/shared_rw /shrw rw
+session_mount[sha]	= $WORKDIR/home/sha /home/sha rw
+session_env[sha]	= HOME=/home/sha
 session_isolation[shb]	= container
 session_uid[shb]	= 500005
 session_rootfs[shb]	= $ROOTFS
@@ -227,12 +258,16 @@ session_net[shb]	= none
 session_mount[shb]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
 session_mount[shb]	= $WORKDIR/shared_ro /shro ro
 session_mount[shb]	= $WORKDIR/shared_rw /shrw rw
+session_mount[shb]	= $WORKDIR/home/shb /home/shb rw
+session_env[shb]	= HOME=/home/shb
 session_isolation[agentc]	= container
 session_uid[agentc]	= 500006
 session_rootfs[agentc]	= $ROOTFS
 session_daemon[agentc]	= $SCROTWMD
 session_net[agentc]	= none
 session_mount[agentc]	= $SCROTWMD_DIR $SCROTWMD_DIR ro
+session_mount[agentc]	= $WORKDIR/home/agentc /home/agentc rw
+session_env[agentc]	= HOME=/home/agentc
 session_pids_max[agentc]	= 64
 session_mem_max[agentc]	= 256M
 workspace_session[6]	= vault
@@ -265,11 +300,11 @@ program[sharo]		= sh -c 'cat /shro/seed >/dev/null && echo SHA-RO-READ-OK; touch
 bind[sharo]		= MOD+F8
 program[shbr]		= sh -c 'cat /shrw/from_a >/dev/null 2>&1 && echo SHB-SEES-A || echo SHB-BLIND'
 bind[shbr]		= MOD+F9
-program[ndns]		= $NETPROBE_BIN hostnet dns $NT_HOST
+program[ndns]		= /probe/netprobe hostnet dns $NT_HOST
 bind[ndns]		= MOD+F10
-program[ntcp]		= $NETPROBE_BIN hosttcp tcp $NT_IP $NT_PORT
+program[ntcp]		= /probe/netprobe hosttcp tcp $NT_IP $NT_PORT
 bind[ntcp]		= MOD+F11
-program[emnt]		= $NETPROBE_BIN eph mounts
+program[emnt]		= /probe/netprobe eph mounts
 bind[emnt]		= MOD+F12
 EOF
 
@@ -790,7 +825,7 @@ fi
 
 # ── Test 6: mount policy — ro means ro ──────────────────────────────
 #
-# The config mounts /home/user read-only.  A session-spawned write
+# The config mounts a dir read-only at /ro.  A session-spawned write
 # there must FAIL, and /tmp (container tmpfs) must be writable.  The
 # SWM_MOUNT_*/SESSION_MOUNT_* constants have swapped values; copying
 # the flag untranslated silently inverted every mount's policy.
@@ -810,7 +845,6 @@ if grep -q '] MOUNT-POLICY-RO$' "$LOG"; then
 	pass "read-only mount enforced"
 elif grep -q '] MOUNT-POLICY-RW$' "$LOG"; then
 	fail "ro mount is WRITABLE (mount policy inverted)"
-	rm -f /home/user/.swmct-ro-canary
 else
 	fail "mount policy probe did not run"
 fi
@@ -886,6 +920,15 @@ if [ -s "$WORKDIR/vaultdata/canary" ]; then
 else
 	fail "vault: canary missing on host side"
 fi
+# The flip's whole point: a file the container writes is owned by the
+# session_uid on the host, not the compositor's uid.
+_owner=$(stat -c '%u:%g' "$WORKDIR/vaultdata/canary" 2>/dev/null)
+if [ "$_owner" = "500002:500002" ]; then
+	pass "run_uid flip: the container owns the file it wrote (500002:500002)"
+else
+	echo "    canary owner is '$_owner', want 500002:500002"
+	fail "run_uid flip: the file the container wrote is not owned by it"
+fi
 # The seccomp filter is installed, not just claimed: a syscall off
 # the allowlist must come back EPERM inside the session.
 key p alt shift
@@ -893,6 +936,15 @@ wait_marker "] SECPROBE-DENIED$" "seccomp: off-allowlist syscall EPERM in-sessio
 if grep -q "] SECPROBE-OPEN" "$LOG"; then
 	fail "seccomp: filter not installed (probe ran open)"
 fi
+# The run_uid flip took effect: vault (session_uid 500002) runs as
+# 500002, its own identity, not the compositor's.  This is the proof
+# the container owns what it creates; without the flip it read the
+# operator's uid here.
+wait_marker "] SECPROBE-UID 500002 500002$" \
+    "run_uid flip: the container runs as its session_uid"
+# The runtime dir is the session's own: owned by it, private 0700.
+wait_marker "] SECPROBE-XDG 500002 500002 700$" \
+    "run_uid flip: XDG_RUNTIME_DIR is owned by the session, mode 0700"
 
 # loopback: lo round-trips, external is dead.
 key 7 alt
