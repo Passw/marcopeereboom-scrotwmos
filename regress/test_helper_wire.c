@@ -124,6 +124,8 @@ test_full_config(void)
 	in.cg_cpu_weight = 100;
 	in.cg_cpu_max = 150;
 	in.kind = SESSION_KIND_VM;
+	in.sclass = SESSION_CLASS_TEMPLATE;
+	in.resume = 1;
 
 	/* Mounts. */
 	in.mounts[0].src = "/home/user/code";
@@ -167,6 +169,8 @@ test_full_config(void)
 	ASSERT(out.cg_cpu_weight == 100, "cg_cpu_weight");
 	ASSERT(out.cg_cpu_max == 150, "cg_cpu_max");
 	ASSERT(out.kind == SESSION_KIND_VM, "kind");
+	ASSERT(out.sclass == SESSION_CLASS_TEMPLATE, "sclass");
+	ASSERT(out.resume == 1, "resume");
 
 	ASSERT(out.nmounts == 2, "nmounts");
 	ASSERT_STR(out.mounts[0].src, "/home/user/code", "mount[0].src");

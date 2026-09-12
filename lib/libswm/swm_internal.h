@@ -321,6 +321,15 @@ enum {
 #define SWM_SESSION_CONTAINER	1
 #define SWM_SESSION_VM		2
 
+/*
+ * Session class (the tier).  Default is an ordinary session with a
+ * private disk; a template updates a shared image under the monitor's
+ * one-writer lock.  The other tiers named in doc/arch.html (pet,
+ * disposable, native) are not implemented yet and are refused.
+ */
+#define SWM_SESSION_CLASS_NONE		0
+#define SWM_SESSION_CLASS_TEMPLATE	1
+
 /* Session clipboard policy. */
 #define SWM_CLIP_ALLOW		0
 #define SWM_CLIP_DENY		1
@@ -371,6 +380,8 @@ struct swm_session {
 	int			 net;		/* SWM_SESSION_NET_* */
 	int			 gpu;		/* bind-mount render nodes */
 	int			 share;		/* bind the shared dir at /share */
+	int			 sclass;	/* SWM_SESSION_CLASS_* */
+	int			 resume;	/* clear a crash-dirty template */
 	char			*autostart;
 	char			*rootfs;
 	char			*daemon_path;
@@ -420,7 +431,9 @@ enum {
 	SWM_S_SESSION_INITRD,
 	SWM_S_SESSION_DISK,
 	SWM_S_SESSION_UID,
-	SWM_S_SESSION_SHARE
+	SWM_S_SESSION_SHARE,
+	SWM_S_SESSION_CLASS,
+	SWM_S_SESSION_RESUME
 };
 
 /* --- Spawn --------------------------------------------------------------- */

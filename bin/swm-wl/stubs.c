@@ -1086,6 +1086,22 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		case SWM_S_SESSION_SHARE:
 			ss->share = (atoi(value) != 0);
 			break;
+		case SWM_S_SESSION_CLASS:
+			if (strcasecmp(value, "none") == 0)
+				ss->sclass = SWM_SESSION_CLASS_NONE;
+			else if (strcasecmp(value, "template") == 0)
+				ss->sclass = SWM_SESSION_CLASS_TEMPLATE;
+			else {
+				ALLOCSTR(emsg,
+				    "invalid class: %s (none|template; "
+				    "pet, disposable, native not yet)",
+				    value);
+				return (1);
+			}
+			break;
+		case SWM_S_SESSION_RESUME:
+			ss->resume = (atoi(value) != 0);
+			break;
 		case SWM_S_SESSION_ENV:
 			if (ss->nenvp >= SWM_SESSION_ENV_MAX) {
 				ALLOCSTR(emsg,

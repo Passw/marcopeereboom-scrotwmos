@@ -59,6 +59,15 @@
 #define SESSION_KIND_VM		1
 #define SESSION_KIND_CONTAINER	2
 
+/*
+ * Session class (the tier).  Default is an ordinary session; a template
+ * updates a shared disk image under the monitor's one-writer lock and a
+ * crash-dirty marker.  Crosses the wire so the monitor, the authority,
+ * decides.  The other tiers (pet, disposable, native) are not built yet.
+ */
+#define SESSION_CLASS_NONE	0
+#define SESSION_CLASS_TEMPLATE	1
+
 /* Mount flags.  0 is invalid (catches uninitialized). */
 #define SESSION_MOUNT_RW	1
 #define SESSION_MOUNT_RO	2
@@ -142,6 +151,8 @@ struct session_config {
 	int			 net;		/* SESSION_NET_* */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */
+	int			 sclass;	/* SESSION_CLASS_* */
+	int			 resume;	/* clear a crash-dirty template */
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	int			 bus_fd;	/* set by session_launch */
@@ -282,6 +293,19 @@ void	session_vm_files_close(struct session_config *cfg);
 int	session_share_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_share_close(struct session_config *cfg);
+
+/*
+ * A template's one-writer lock, held by the monitor.  _lock reopens the
+ * validated disk_fd (so the lock lands on the exact inode the VMM
+ * writes, not a fresh path open), takes an exclusive flock on it and
+ * marks it dirty; it refuses a second session updating that same image
+ * and a crash-dirty image (unless cfg->resume).  On success *lock_fd
+ * carries the flock for the session's life.  _unlock, at session end,
+ * clears the mark on a clean exit and closes the fd.
+ */
+int	session_template_lock(const struct session_config *cfg, int *lock_fd,
+	    char *errbuf, size_t errlen);
+void	session_template_unlock(int lock_fd, int clean);
 
 /*
  * Is the directory at `path` the same inode (st_dev + st_ino) as the

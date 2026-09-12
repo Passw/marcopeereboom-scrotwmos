@@ -1846,6 +1846,16 @@ session_bus_launch(struct swm_session *ss)
 	bs->cfg.initrd_path = ss->initrd;
 	bs->cfg.disk_path = ss->disk;
 	/*
+	 * The class, translated explicitly like net and kind: a template
+	 * updates its disk under the monitor's one-writer lock; resume
+	 * clears a crash-dirty marker.  Unknown values fail closed.
+	 */
+	if (ss->sclass == SWM_SESSION_CLASS_TEMPLATE)
+		bs->cfg.sclass = SESSION_CLASS_TEMPLATE;
+	else
+		bs->cfg.sclass = SESSION_CLASS_NONE;
+	bs->cfg.resume = ss->resume;
+	/*
 	 * Translate net constants explicitly.  SWM_SESSION_NET_* and
 	 * SESSION_NET_* agree numerically today, but so did the mount
 	 * flags until they didn't.  Unknown values fail closed.

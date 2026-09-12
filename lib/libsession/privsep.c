@@ -66,6 +66,7 @@ struct monitor_session {
 	pid_t	child_pid;
 	uid_t	uid;		/* session_uid, for the uniqueness check */
 	int	active;
+	int	lock_fd;	/* a template's one-writer flock; -1 = none */
 };
 
 int				privsep_monitor_fd = -1;
@@ -515,6 +516,16 @@ reap_sessions(void)
 					    msessions[i].name,
 					    WTERMSIG(status));
 				}
+				/*
+				 * A template's one-writer lock and its dirty
+				 * mark: a clean exit (exit 0) clears the mark,
+				 * any other end leaves it so the next start
+				 * refuses until resumed.  Closing the fd
+				 * releases the flock.
+				 */
+				session_template_unlock(msessions[i].lock_fd,
+				    WIFEXITED(status) && WEXITSTATUS(status) == 0);
+				msessions[i].lock_fd = -1;
 				(void)session_cleanup(msessions[i].name);
 				msessions[i].active = 0;
 				break;
@@ -532,6 +543,10 @@ kill_all_sessions(void)
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (msessions[i].active) {
 			(void)session_kill(msessions[i].child_pid, 5000);
+			/* The compositor died: a template update is interrupted,
+			 * so it stays dirty (not a clean exit). */
+			session_template_unlock(msessions[i].lock_fd, 0);
+			msessions[i].lock_fd = -1;
 			(void)session_cleanup(msessions[i].name);
 			msessions[i].active = 0;
 		}
@@ -564,7 +579,7 @@ handle_create(int ctl_fd)
 	char			 name_copy[SESSION_NAME_MAX];
 	sigset_t		 mask, omask;
 	pid_t			 child_pid;
-	int			 bus_fd, i;
+	int			 bus_fd, i, lock_fd = -1;
 
 	/* Read request header. */
 	if (readn(ctl_fd, &hdr, sizeof(hdr)) != 0) {
@@ -743,6 +758,26 @@ handle_create(int ctl_fd)
 	}
 
 	/*
+	 * A template's one-writer lock, taken by the monitor before the
+	 * launch so a second session updating the same image, or a
+	 * crash-dirty image, is refused at the monitor without starting a
+	 * guest.  The flock keys on the image inode, not the session name
+	 * (duplicate names are refused separately above), so two different
+	 * names pointing at one image serialize.  The flock is held for the
+	 * session's life (in ms->lock_fd); a dirty mark on the image
+	 * outlives a crash.
+	 */
+	if (cfg.sclass == SESSION_CLASS_TEMPLATE &&
+	    session_template_lock(&cfg, &lock_fd, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		session_vm_files_close(&cfg);
+		session_share_close(&cfg);
+		free((void *)cfg.argv);
+		free(strtab);
+		return (0);
+	}
+
+	/*
 	 * Block SIGCHLD during session_launch().  session_launch()
 	 * double-forks internally and waitpids the intermediate child.
 	 * Our SIGCHLD handler must not reap it first.
@@ -765,6 +800,13 @@ handle_create(int ctl_fd)
 
 	if (child_pid < 0) {
 		send_error(ctl_fd, "session_launch failed");
+		/*
+		 * Fail safe: leave the template dirty.  The mark was set, and
+		 * a resume may have carried a genuinely dirty image past the
+		 * refusal; nothing repaired it, so the monitor cannot vouch it
+		 * clean.  A transient launch failure then needs resume again.
+		 */
+		session_template_unlock(lock_fd, 0);
 		/* Clean up partially-created cgroup. */
 		(void)session_cleanup(name_copy);
 		free((void *)cfg.argv);
@@ -778,6 +820,7 @@ handle_create(int ctl_fd)
 	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
+	ms->lock_fd = lock_fd;		/* -1 unless a template */
 	ms->active = 1;
 
 	/* Send success response with bus_fd via SCM_RIGHTS. */
@@ -789,6 +832,9 @@ handle_create(int ctl_fd)
 
 	if (send_resp(ctl_fd, &resp, bus_fd) != 0) {
 		(void)session_kill(child_pid, 5000);
+		/* Killed mid-update: leave the template dirty. */
+		session_template_unlock(ms->lock_fd, 0);
+		ms->lock_fd = -1;
 		(void)session_cleanup(name_copy);
 		ms->active = 0;
 	}
@@ -867,6 +913,14 @@ handle_destroy(int ctl_fd)
 		timeout = MONITOR_TIMEOUT_MAX_MS;
 
 	(void)session_kill(ms->child_pid, timeout);
+	/*
+	 * session_kill reaps the child itself, so reap_sessions never sees
+	 * it -- release the template lock here or the flock leaks for the
+	 * monitor's life and the image can never be updated again.  A
+	 * forced destroy is an interrupted update, so leave it dirty.
+	 */
+	session_template_unlock(ms->lock_fd, 0);
+	ms->lock_fd = -1;
 	(void)session_cleanup(ms->name);
 	ms->active = 0;
 

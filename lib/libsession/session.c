@@ -43,6 +43,7 @@
 #include <linux/seccomp.h>
 #include <net/if.h>
 #include <sched.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -51,6 +52,7 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 
 _Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 
@@ -1050,6 +1052,39 @@ session_config_validate(const struct session_config *cfg,
 		}
 	}
 
+	/*
+	 * A template updates a shared disk image under the monitor's
+	 * one-writer lock, so it is a vm (an image is a vm's disk) and it
+	 * names that image with session_disk.  resume, which clears a
+	 * crash-dirty template, means nothing without one.
+	 */
+	if (cfg->sclass == SESSION_CLASS_TEMPLATE) {
+		if (cfg->kind != SESSION_KIND_VM) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "the template class is only for a vm session");
+			return (-1);
+		}
+		if (cfg->disk_path == NULL) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "a template needs session_disk, the image "
+				    "it updates");
+			return (-1);
+		}
+	} else if (cfg->sclass != SESSION_CLASS_NONE) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "unsupported session class %d",
+			    cfg->sclass);
+		return (-1);
+	}
+	if (cfg->resume && cfg->sclass != SESSION_CLASS_TEMPLATE) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_resume needs the template class");
+		return (-1);
+	}
+
 	if (cfg->seccomp < SESSION_SECCOMP_NONE ||
 	    cfg->seccomp > SESSION_SECCOMP_BASIC) {
 		if (errbuf != NULL)
@@ -1432,6 +1467,113 @@ session_share_close(struct session_config *cfg)
 	if (cfg->share_fd > 0)
 		(void)close(cfg->share_fd);
 	cfg->share_fd = 0;
+}
+
+/*
+ * The xattr on the template image that marks an update in progress.  It
+ * is set while the update session runs and cleared on a clean exit, so
+ * a value that survives is a crashed update, and the image may be
+ * inconsistent.  On the store (XFS) user xattrs are always available;
+ * where they are not, the mark degrades to absent (a warning), and only
+ * the flock's one-writer guarantee remains.
+ */
+#define SESSION_TEMPLATE_XATTR	"user.swm_template_dirty"
+
+/*
+ * Take a template's one-writer lock and mark its image dirty for the
+ * update.  An exclusive flock refuses a second concurrent updater (by
+ * name, at the monitor, before any guest starts).  A dirty mark left by
+ * an earlier crash refuses the start unless cfg->resume acknowledges it.
+ * On success *lock_fd holds the flock for the session's life; the caller
+ * passes it to session_template_unlock at the end.
+ */
+int
+session_template_lock(const struct session_config *cfg, int *lock_fd,
+    char *errbuf, size_t errlen)
+{
+	struct as_session	 as;
+	int			 fd, rv = -1;
+	char			 proc[64];
+
+	*lock_fd = -1;
+	if (cfg->disk_fd <= 0) {	/* validate + vm_files_open guarantee it */
+		snprintf(errbuf, errlen, "template %s: no image to lock",
+		    cfg->name);
+		return (-1);
+	}
+	/*
+	 * Lock the very inode the VMM will write, not a fresh open of the
+	 * compositor's path: reopen the already-validated disk_fd through
+	 * /proc/self/fd, so the flock and the dirty mark provably land on
+	 * that inode with no path for the compositor to race.  It is a new
+	 * open file description, so the monitor holds this flock alone and
+	 * closing it does not disturb the VMM's own lock on disk_fd.  The
+	 * reopen is as the session's own uid, never the root monitor.
+	 */
+	if (as_session_begin(cfg, &as) != 0) {
+		snprintf(errbuf, errlen, "template %s: cannot drop to uid %u: %s",
+		    cfg->name, (unsigned)cfg->run_uid, strerror(errno));
+		as_session_end(&as);
+		return (-1);
+	}
+	(void)snprintf(proc, sizeof(proc), "/proc/self/fd/%d", cfg->disk_fd);
+	fd = open(proc, O_RDWR | O_CLOEXEC | O_NOCTTY);	/* a magic link: follow it */
+	if (fd < 0) {
+		snprintf(errbuf, errlen, "template %s: cannot reopen the image: %s",
+		    cfg->name, strerror(errno));
+		goto out;
+	}
+	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		snprintf(errbuf, errlen,
+		    "template %s: the image is in use by another update",
+		    cfg->name);
+		(void)close(fd);
+		goto out;
+	}
+	/*
+	 * Existence, not value: a size query (NULL, 0) so any set marker,
+	 * whatever its bytes, reads as dirty.
+	 */
+	if (fgetxattr(fd, SESSION_TEMPLATE_XATTR, NULL, 0) >= 0 &&
+	    !cfg->resume) {
+		snprintf(errbuf, errlen, "template %s: dirty from an "
+		    "interrupted update; set session_resume to clear",
+		    cfg->name);
+		(void)close(fd);
+		goto out;
+	}
+	if (fsetxattr(fd, SESSION_TEMPLATE_XATTR, "1", 1, 0) != 0) {
+		if (errno != ENOTSUP) {
+			snprintf(errbuf, errlen,
+			    "template %s: cannot mark the image dirty: %s",
+			    cfg->name, strerror(errno));
+			(void)close(fd);
+			goto out;
+		}
+		warnx("template %s: the image has no xattrs; crash detection "
+		    "is off, the one-writer lock still holds", cfg->name);
+	}
+	*lock_fd = fd;
+	rv = 0;
+out:
+	as_session_end(&as);
+	return (rv);
+}
+
+/*
+ * Release a template's lock at the end of its session.  A clean exit
+ * clears the dirty mark so the next start is allowed; any other end
+ * leaves it, so the next start refuses until resumed.  Closing the fd
+ * releases the flock.
+ */
+void
+session_template_unlock(int lock_fd, int clean)
+{
+	if (lock_fd < 0)
+		return;
+	if (clean)
+		(void)fremovexattr(lock_fd, SESSION_TEMPLATE_XATTR);
+	(void)close(lock_fd);
 }
 
 int

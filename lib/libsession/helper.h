@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		5	/* v5: the share (share_dir, gid) */
+#define HELPER_VERSION		6	/* v6: session class + resume (template) */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -97,6 +97,8 @@ struct helper_req {
 	uint32_t	cg_cpu_weight;
 	uint32_t	cg_cpu_max;	/* percent of one CPU; 0 = none */
 	uint32_t	kind;		/* SESSION_KIND_* */
+	uint32_t	sclass;		/* SESSION_CLASS_* */
+	uint32_t	resume;		/* clear a crash-dirty template */
 	uint32_t	mount_flags[SESSION_MOUNTS_MAX];
 	uint32_t	nstrings;	/* expected string count */
 	uint32_t	str_total;	/* total bytes of string data */

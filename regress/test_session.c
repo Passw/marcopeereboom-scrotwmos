@@ -30,6 +30,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/xattr.h>
 #include <grp.h>
 #include <limits.h>
 #include <pwd.h>
@@ -771,6 +772,124 @@ test_share(void)
 
 	tests_passed++;
 	printf("PASS: share: validated, and the monitor's gate\n");
+}
+
+/*
+ * The template class: validate refuses it off a vm or without an image;
+ * the one-writer lock refuses a second concurrent updater; and, where
+ * the filesystem carries user xattrs, a crash-dirty image is refused
+ * until resume clears it.  The image lives in the cwd, not /tmp, because
+ * user xattrs need a real filesystem (as test_vblk does for O_DIRECT).
+ */
+static void
+test_template(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+	char			cwd[2048];
+	char			path[4096];
+	char			pv = '1';
+	int			fd, lk = -1, lk2 = -1, xattr_ok;
+
+	tests_run++;
+
+	/* A container cannot be a template — and refused for THAT reason. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.sclass = SESSION_CLASS_TEMPLATE;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "vm session") != NULL,
+	    "template: refused on a container, because it is not a vm");
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.sclass = SESSION_CLASS_TEMPLATE;
+	cfg.disk_path = NULL;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_disk") != NULL,
+	    "template: refused without a disk image");
+
+	/* An unsupported class value is refused, not treated as none. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.sclass = SESSION_CLASS_TEMPLATE + 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "unsupported") != NULL,
+	    "template: an unsupported class value is refused");
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.resume = 1;			/* resume, but no template class */
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "resume: refused without the template class");
+
+	/* An absolute path (vm_path_check demands it) on the cwd's real fs. */
+	ASSERT(getcwd(cwd, sizeof(cwd)) != NULL, "template: getcwd");
+	(void)snprintf(path, sizeof(path), "%s/swm-tmpl-XXXXXX", cwd);
+	fd = mkstemp(path);
+	ASSERT(fd >= 0, "template: a scratch image is made");
+	/* Does this fs carry user xattrs?  Decides whether crash detection
+	 * (the dirty mark) can be tested here, or only the flock. */
+	xattr_ok = fsetxattr(fd, "user.swm_probe", &pv, 1, 0) == 0;
+	if (xattr_ok)
+		(void)fremovexattr(fd, "user.swm_probe");
+	(void)close(fd);
+
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.sclass = SESSION_CLASS_TEMPLATE;
+	cfg.disk_path = path;
+	cfg.resume = 0;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "template: a vm with an image validates");
+
+	/* The lock reopens disk_fd, so open the image as the VMM would. */
+	ASSERT((cfg.disk_fd = open(path, O_RDWR | O_CLOEXEC)) >= 0,
+	    "template: the image opens for the lock");
+
+	/* No image fd to lock is refused, said. */
+	{
+		struct session_config	nofd = cfg;
+
+		nofd.disk_fd = 0;
+		ASSERT(session_template_lock(&nofd, &lk2, errbuf,
+		    sizeof(errbuf)) == -1 && strstr(errbuf, "no image") != NULL,
+		    "template: a lock with no image fd is refused");
+	}
+
+	/* One writer: a second lock on the same image is refused. */
+	ASSERT(session_template_lock(&cfg, &lk, errbuf, sizeof(errbuf)) == 0 &&
+	    lk >= 0, "template: the first updater takes the lock");
+	ASSERT(session_template_lock(&cfg, &lk2, errbuf, sizeof(errbuf)) == -1 &&
+	    lk2 == -1, "template: a second updater is refused");
+
+	/* A clean exit clears the mark; the next start is allowed. */
+	session_template_unlock(lk, 1);
+	ASSERT(session_template_lock(&cfg, &lk, errbuf, sizeof(errbuf)) == 0,
+	    "template: a clean image locks again");
+
+	/* A crash (unclean exit) leaves the mark. */
+	session_template_unlock(lk, 0);
+	if (xattr_ok) {
+		ASSERT(session_template_lock(&cfg, &lk, errbuf,
+		    sizeof(errbuf)) == -1,
+		    "template: a crash-dirty image is refused");
+		cfg.resume = 1;
+		ASSERT(session_template_lock(&cfg, &lk, errbuf,
+		    sizeof(errbuf)) == 0,
+		    "template: resume clears a crash-dirty image");
+		session_template_unlock(lk, 1);
+	} else {
+		ASSERT(session_template_lock(&cfg, &lk, errbuf,
+		    sizeof(errbuf)) == 0,
+		    "template: locks where the fs carries no xattrs");
+		session_template_unlock(lk, 1);
+	}
+
+	(void)close(cfg.disk_fd);
+	(void)unlink(path);
+	tests_passed++;
+	printf("PASS: template one-writer lock\n");
 }
 
 /*
@@ -2754,6 +2873,7 @@ main(int argc, char *argv[])
 	test_flip_helpers();
 	test_session_uid();
 	test_share();
+	test_template();
 	test_vm_files_as_user();
 	test_kill_nonexistent();
 	test_kill_exited_child();
