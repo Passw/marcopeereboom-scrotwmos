@@ -23,21 +23,22 @@
  */
 
 #include <sys/types.h>
-#include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "kernel_blob.h"
 #include "../libdigest/sha256.h"
+#include "../libsignify/verify.h"
 
 /*
  * The index, read once into memory.  The verifier checks the signature
- * over exactly these bytes, fed to it on its stdin, and the entry is
+ * over exactly these bytes, handed to it in memory, and the entry is
  * then parsed from the same bytes, so what was verified is what is
  * parsed, whatever happens to the file afterwards.  An index is a few
  * lines; a file larger than INDEX_MAX is not one.
@@ -78,74 +79,37 @@ read_index(const char *path, char *buf, size_t len, char *errbuf,
 }
 
 /*
- * The signature check, by the tree's verifier script: the tree's
- * pubkey, signify over the index, and the index's digest of the blob by
- * path, the operator's check.  The index it checks arrives on its
- * stdin, from the buffer we hold.  /bin/sh by path: nothing PATH finds
- * is exec'd.  The caller ignores SIGPIPE, so a verifier that closes its
- * stdin early fails the write with EPIPE rather than a signal.
+ * The signature check, in process: the tree's pubkey (kernel/keys) and
+ * the index's detached signify signature (index.sig in the blob dir),
+ * Ed25519 over exactly the index bytes we hold -- no fork, no /bin/sh,
+ * no verifier script on the boot path.  The blob's own digest is not
+ * checked here: index_blob returns the digest from these verified bytes
+ * and the loader holds the bytes it maps against it (arch_load_kernel,
+ * by descriptor), which is where a swapped blob is caught.  scripts/
+ * kernel-verify.sh remains the operator's standalone check of a blob
+ * directory.  The pubkey is trusted transitively: the launcher reaches
+ * this only for a tree session_launcher_tree_root vouched for (root
+ * owned, its marker not writable by others), so keys/ inside it inherits
+ * that trust -- do not move keys/ to a less protected directory.
  */
 static int
 verify_blob(const char *root, const char *flavor, const char *dir,
     const char *index, size_t len, char *errbuf, size_t errlen)
 {
-	char	script[PATH_MAX];
-	ssize_t	n;
-	size_t	sent;
-	pid_t	pid;
-	int	status, p[2];
+	char	pub[PATH_MAX], sig[PATH_MAX], why[256];
 
-	if (snprintf(script, sizeof(script),
-	    "%s/scripts/kernel-verify.sh", root) >= (int)sizeof(script)) {
-		snprintf(errbuf, errlen, "repo path too long");
+	if (snprintf(pub, sizeof(pub), "%s/kernel/keys/kernel.pub", root) >=
+	    (int)sizeof(pub) ||
+	    snprintf(sig, sizeof(sig), "%s/index.sig", dir) >= (int)sizeof(sig)) {
+		snprintf(errbuf, errlen, "blob key or signature path too long");
 		return (-1);
 	}
-	if (pipe(p) != 0) {
-		snprintf(errbuf, errlen, "pipe: %s", strerror(errno));
+	if (signify_verify(pub, sig, (const uint8_t *)index, len,
+	    why, sizeof(why)) != 0) {
+		snprintf(errbuf, errlen, "%s: %s, refusing to boot", flavor, why);
 		return (-1);
 	}
-	pid = fork();
-	if (pid < 0) {
-		snprintf(errbuf, errlen, "fork: %s", strerror(errno));
-		(void)close(p[0]);
-		(void)close(p[1]);
-		return (-1);
-	}
-	if (pid == 0) {
-		if (dup2(p[0], 0) < 0)
-			_exit(127);
-		(void)close(p[0]);
-		(void)close(p[1]);
-		execl("/bin/sh", "sh", script, flavor, dir, "-", (char *)NULL);
-		_exit(127);
-	}
-	(void)close(p[0]);
-	for (sent = 0; sent < len; sent += (size_t)n) {
-		n = write(p[1], index + sent, len - sent);
-		if (n < 0 && errno == EINTR) {
-			n = 0;
-			continue;
-		}
-		if (n <= 0)
-			break;
-	}
-	(void)close(p[1]);
-	/*
-	 * The monitor's SIGCHLD handler carries no SA_RESTART, so a child
-	 * dying elsewhere can interrupt this wait; retry rather than report
-	 * a good blob as a failed verification.
-	 */
-	while (waitpid(pid, &status, 0) < 0) {
-		if (errno == EINTR)
-			continue;
-		snprintf(errbuf, errlen, "waitpid: %s", strerror(errno));
-		return (-1);
-	}
-	if (sent == len && WIFEXITED(status) && WEXITSTATUS(status) == 0)
-		return (0);
-	snprintf(errbuf, errlen, "%s: verification FAILED, refusing to boot",
-	    flavor);
-	return (-1);
+	return (0);
 }
 
 /*

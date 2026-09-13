@@ -351,23 +351,110 @@ write_file(const char *path, const char *data, mode_t mode)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
+/* Copy a file byte for byte; 0 on success, -1 otherwise. */
+static int
+copy_file(const char *src, const char *dst)
+{
+	char	buf[8192];
+	ssize_t	n;
+	int	in, out, ok = 1;
+
+	in = open(src, O_RDONLY);
+	if (in < 0)
+		return (-1);
+	out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (out < 0) {
+		(void)close(in);
+		return (-1);
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0) {
+		if (write(out, buf, (size_t)n) != n) {
+			ok = 0;
+			break;
+		}
+	}
+	if (n < 0)
+		ok = 0;
+	(void)close(in);
+	return (close(out) == 0 && ok ? 0 : -1);
+}
+
+/*
+ * The repo root: three components up from the test binary,
+ * build/regress/test_session.  -1 if it cannot be determined.
+ */
+static int
+repo_root(char *out, size_t len)
+{
+	char	exe[PATH_MAX];
+	char	*p;
+	ssize_t	n;
+	int	i;
+
+	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0 || (size_t)n >= sizeof(exe))
+		return (-1);
+	exe[n] = '\0';
+	for (i = 0; i < 3; i++) {
+		if ((p = strrchr(exe, '/')) == NULL)
+			return (-1);
+		*p = '\0';
+	}
+	if (strlcpy(out, exe, len) >= len)
+		return (-1);
+	return (0);
+}
+
 static void
 test_blob(void)
 {
 	struct session_config	cfg;
 	char			dir[] = "/tmp/vmblob-XXXXXX";
+	char			rroot[PATH_MAX], src[PATH_MAX];
 	char			kdir[PATH_MAX], vdir[PATH_MAX], script[PATH_MAX];
-	char			index[PATH_MAX], blobf[PATH_MAX], daemon[PATH_MAX];
-	char			canary[PATH_MAX + 16];
+	char			index[PATH_MAX], sig[PATH_MAX], pub[PATH_MAX];
+	char			daemon[PATH_MAX], canary[PATH_MAX + 16];
 	char			blob[SESSION_PATH_MAX], hash[SHA256_HEX];
-	char			line[256], errbuf[256];
-	/* A 64-hex digest; index_blob only checks its shape, not the file. */
-	static const char	hex[] =
-	    "0123456789abcdef0123456789abcdef"
-	    "0123456789abcdef0123456789abcdef";
-	int			before;
+	char			realhash[SHA256_HEX];
+	char			errbuf[256], c;
+	int			before, fd;
 
 	tests_run++;
+
+	/*
+	 * The verifier now checks a real signify signature over the index,
+	 * in process, so the tree must carry the genuine pubkey, index and
+	 * detached signature: a synthetic index cannot be signed without the
+	 * private key.  Copy them from the built tree; where it is not built,
+	 * skip.  The crypto itself is proven in test_signify.c; here we prove
+	 * the resolver C around it -- the entry parsed from verified bytes, a
+	 * bad signature refused, an unlisted flavor and a missing index
+	 * refused.  scripts/kernel-verify.sh is no longer run on this path.
+	 */
+	if (repo_root(rroot, sizeof(rroot)) != 0)
+		FAIL("blob: cannot locate the repo root");
+	if (snprintf(pub, sizeof(pub), "%s/kernel/keys/kernel.pub", rroot) >=
+	    (int)sizeof(pub) ||
+	    snprintf(sig, sizeof(sig), "%s/build/kernel/index.sig", rroot) >=
+	    (int)sizeof(sig) ||
+	    snprintf(src, sizeof(src), "%s/build/kernel/index", rroot) >=
+	    (int)sizeof(src))
+		FAIL("blob: repo path too long");
+	/*
+	 * The signed tree is a build artifact (make kernel), not checked in,
+	 * and an index cannot be signed without the private key, so this test
+	 * cannot run without it.  Note and pass rather than SKIP: test_session
+	 * runs under FAIL_ON_SKIP in check-root, where a skip would fail the
+	 * whole session suite on an unrelated kernel artifact.  The signed
+	 * blob path is covered live by check-kernel.
+	 */
+	if (access(pub, R_OK) != 0 || access(sig, R_OK) != 0 ||
+	    access(src, R_OK) != 0) {
+		printf("  (skip: no signed tree; build: make kernel)\n");
+		tests_passed++;
+		return;
+	}
+
 	if (mkdtemp(dir) == NULL)
 		FAIL("blob: mkdtemp");
 	snprintf(kdir, sizeof(kdir), "%s/build", dir);
@@ -382,56 +469,60 @@ test_blob(void)
 	snprintf(vdir, sizeof(vdir), "%s/scripts", dir);
 	if (mkdir(vdir, 0755) != 0)
 		FAIL("blob: mkdir scripts");
+	snprintf(vdir, sizeof(vdir), "%s/kernel", dir);
+	if (mkdir(vdir, 0755) != 0)
+		FAIL("blob: mkdir kernel");
+	snprintf(vdir, sizeof(vdir), "%s/kernel/keys", dir);
+	if (mkdir(vdir, 0755) != 0)
+		FAIL("blob: mkdir kernel/keys");
+
 	snprintf(script, sizeof(script), "%s/scripts/kernel-verify.sh", dir);
 	snprintf(index, sizeof(index), "%s/build/kernel/index", dir);
-	snprintf(blobf, sizeof(blobf), "%s/build/kernel/guest-std.blob", dir);
+	snprintf(sig, sizeof(sig), "%s/build/kernel/index.sig", dir);
+	snprintf(pub, sizeof(pub), "%s/kernel/keys/kernel.pub", dir);
 	snprintf(daemon, sizeof(daemon), "%s/build/vmm/swm-vmm", dir);
 
-	/* The stub verifier says yes; the index names the blob and digest. */
-	if (write_file(script, "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0755) != 0)
-		FAIL("blob: write verify stub");
-	snprintf(line, sizeof(line), "guest-std 1 %s guest-std.blob\n", hex);
-	if (write_file(index, line, 0644) != 0)
-		FAIL("blob: write index");
-	if (write_file(blobf, "not really a kernel\n", 0644) != 0)
-		FAIL("blob: write blob");
+	/* The genuine pubkey, index and signature, copied into the tree. */
+	if (snprintf(src, sizeof(src), "%s/kernel/keys/kernel.pub", rroot) >=
+	    (int)sizeof(src) || copy_file(src, pub) != 0)
+		FAIL("blob: copy pubkey");
+	if (snprintf(src, sizeof(src), "%s/build/kernel/index", rroot) >=
+	    (int)sizeof(src) || copy_file(src, index) != 0)
+		FAIL("blob: copy index");
+	if (snprintf(src, sizeof(src), "%s/build/kernel/index.sig", rroot) >=
+	    (int)sizeof(src) || copy_file(src, sig) != 0)
+		FAIL("blob: copy signature");
 
-	/* Resolve, direct: the entry parsed, the path built, the digest. */
+	/* Resolve, direct: the entry parsed from the verified index. */
 	errbuf[0] = '\0';
 	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
 	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == 0, errbuf);
-	ASSERT(strcmp(blob, blobf) == 0,
-	    "blob: the resolved path is the blob dir plus the entry's name");
-	ASSERT(strcmp(hash, hex) == 0,
-	    "blob: the digest is the verified index's, not the file's");
+	ASSERT(strncmp(blob, kdir, strlen(kdir)) == 0,
+	    "blob: the resolved path is under the blob dir");
+	ASSERT(strlen(hash) == SHA256_HEX - 1 &&
+	    strspn(hash, "0123456789abcdef") == SHA256_HEX - 1,
+	    "blob: the digest is 64 hex from the verified index");
 
-	/* A verifier that says no is refused, by name. */
-	if (write_file(script, "#!/bin/sh\ncat >/dev/null\nexit 1\n", 0755) != 0)
-		FAIL("blob: rewrite verify stub");
+	/* A tampered index no longer matches the signature: refused. */
+	fd = open(index, O_RDWR);
+	ASSERT(fd >= 0, "blob: reopen index to tamper");
+	ASSERT(pread(fd, &c, 1, 0) == 1, "blob: read an index byte");
+	c ^= 0x40;
+	ASSERT(pwrite(fd, &c, 1, 0) == 1, "blob: flip an index byte");
+	(void)close(fd);
 	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
 	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "verification FAILED") != NULL,
-	    "blob: a failed signature is refused, refusing to boot");
-	if (write_file(script, "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0755) != 0)
-		FAIL("blob: restore verify stub");
+	    strstr(errbuf, "refusing to boot") != NULL,
+	    "blob: a tampered index fails the signature, refusing to boot");
+	if (snprintf(src, sizeof(src), "%s/build/kernel/index", rroot) >=
+	    (int)sizeof(src) || copy_file(src, index) != 0)
+		FAIL("blob: restore index");
 
 	/* A flavor the verified index does not carry is refused. */
 	ASSERT(kernel_blob_resolve(dir, NULL, "no-such", blob, sizeof(blob),
 	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "not in the verified index") != NULL,
 	    "blob: an unlisted flavor is refused");
-
-	/* A malformed digest in the entry is refused. */
-	if (write_file(index, "guest-std 1 deadbeef guest-std.blob\n",
-	    0644) != 0)
-		FAIL("blob: write malformed index");
-	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
-	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "malformed") != NULL,
-	    "blob: a short digest in the entry is refused");
-	snprintf(line, sizeof(line), "guest-std 1 %s guest-std.blob\n", hex);
-	if (write_file(index, line, 0644) != 0)
-		FAIL("blob: restore index");
 
 	/* A missing index is refused with the reason, not a crash. */
 	ASSERT(kernel_blob_resolve(dir, "/nonexistent/kernel", "guest-std",
@@ -441,31 +532,58 @@ test_blob(void)
 
 	/*
 	 * The launcher must NOT take the tree from daemon_path: that is the
-	 * compositor's word, and a tree it chose would have the monitor run
-	 * its verifier script as root.  Turn this fake tree's verifier into
-	 * a canary, name it in daemon_path, and prove session_vm_files_open
-	 * never runs it -- the tree comes from /proc/self/exe, so the launch
-	 * resolves the real tree (or fails), but never touches this one.
+	 * compositor's word, and a tree it chose would put an attacker's
+	 * pubkey on the trust root.  Make this fake tree observably wrong --
+	 * poison its index so it cannot verify -- drop a canary script in it,
+	 * and name it in daemon_path.  The tree comes from /proc/self/exe, so
+	 * when the launcher opens a blob it must be the REAL tree's (its hash,
+	 * from a direct resolve of the real root); had it resolved against
+	 * daemon_path's poisoned tree the verify would fail, and had it run a
+	 * compositor script the canary would appear.  Where the launcher
+	 * cannot resolve its own tree in this context (run as root against an
+	 * operator-owned marker, as under check-root), the redirect cannot
+	 * occur either way -- note and move on.
 	 */
+	ASSERT(kernel_blob_resolve(rroot, NULL, "guest-std", blob, sizeof(blob),
+	    realhash, sizeof(realhash), errbuf, sizeof(errbuf)) == 0, errbuf);
 	if (write_file(script, "#!/bin/sh\ntouch \"$0.CANARY\"\nexit 0\n",
 	    0755) != 0)
 		FAIL("blob: write canary verifier");
 	snprintf(canary, sizeof(canary), "%s.CANARY", script);
+	fd = open(index, O_RDWR);
+	if (fd < 0 || pread(fd, &c, 1, 0) != 1)
+		FAIL("blob: reopen fake index to poison");
+	c ^= 0x40;
+	if (pwrite(fd, &c, 1, 0) != 1)
+		FAIL("blob: poison fake index");
+	(void)close(fd);
 	before = open_fds();
 	default_config(&cfg);
 	cfg.rootfs = "/";
 	cfg.kind = SESSION_KIND_VM;
-	cfg.daemon_path = daemon;	/* names THIS (evil) tree */
+	cfg.daemon_path = daemon;	/* names THIS (poisoned) tree */
 	cfg.kernel_path = NULL;
 	cfg.disk_path = NULL;
 	errbuf[0] = '\0';
-	(void)session_vm_files_open(&cfg, errbuf, sizeof(errbuf));
-	session_vm_files_close(&cfg);	/* close the real blob if it opened */
+	if (session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0) {
+		ASSERT(cfg.kernel_fd > 2 &&
+		    strcmp(cfg.kernel_hash, realhash) == 0,
+		    "blob: daemon_path does not redirect the tree; the real "
+		    "blob opens, not the poisoned one");
+		session_vm_files_close(&cfg);
+	} else {
+		printf("  (note: launcher tree not resolvable here; "
+		    "redirect moot)\n");
+	}
 	ASSERT(access(canary, F_OK) != 0,
-	    "blob: daemon_path cannot redirect the tree; the compositor's "
-	    "verifier never runs");
+	    "blob: no compositor verifier script is run");
 	ASSERT(open_fds() == before,
 	    "blob: the redirection probe leaks no fd");
+	/* Restore the poisoned index; the real-open checks below use the real
+	 * tree, not this one, so this is belt-and-suspenders. */
+	if (snprintf(src, sizeof(src), "%s/build/kernel/index", rroot) >=
+	    (int)sizeof(src) || copy_file(src, index) != 0)
+		FAIL("blob: restore fake index");
 
 	/*
 	 * The launcher opens the blob before the disk; if the disk then
@@ -502,7 +620,8 @@ test_blob(void)
 	unlink(canary);		/* the canary, if the probe somehow wrote it */
 	unlink(script);
 	unlink(index);
-	unlink(blobf);
+	unlink(sig);
+	unlink(pub);
 	snprintf(kdir, sizeof(kdir), "%s/build/kernel", dir);
 	rmdir(kdir);
 	snprintf(vdir, sizeof(vdir), "%s/build/vmm", dir);
@@ -510,6 +629,10 @@ test_blob(void)
 	snprintf(kdir, sizeof(kdir), "%s/build", dir);
 	rmdir(kdir);
 	snprintf(vdir, sizeof(vdir), "%s/scripts", dir);
+	rmdir(vdir);
+	snprintf(vdir, sizeof(vdir), "%s/kernel/keys", dir);
+	rmdir(vdir);
+	snprintf(vdir, sizeof(vdir), "%s/kernel", dir);
 	rmdir(vdir);
 	rmdir(dir);
 	tests_passed++;

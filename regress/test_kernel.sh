@@ -89,10 +89,11 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Four always-run artifact asserts and fifty over swm-vmm; the qemu boot
-# leg (hello plus the W^X verdict, two) needs qemu; the qemu wire leg
-# (three) only stands in where swm-vmm cannot run.
-PLAN=$((56 + (1 - VMM_OK) * 3))
+# Five always-run artifact asserts (the fifth is the in-process signify
+# verifier) and fifty over swm-vmm; the qemu boot leg (hello plus the W^X
+# verdict, two) needs qemu; the qemu wire leg (three) only stands in
+# where swm-vmm cannot run.
+PLAN=$((57 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -190,6 +191,22 @@ if sh "$VERIFY" guest-nonexistent "$OUT" >/dev/null 2>&1; then
 	fail "unknown flavor VERIFIED"
 else
 	pass "flavor missing from index refused"
+fi
+
+# ── positive+negative: the in-process verifier (the boot path) ───────
+# scripts/kernel-verify.sh above is the operator's check; this is the C
+# the VMM actually boots on -- signify Ed25519 over the index, no fork.
+# It needs its own binary, which check-kernel builds via kvm-tests; run
+# standalone without it, note the gap rather than miscount.
+if [ -x "$ROOT/build/regress/test_signify" ]; then
+	if "$ROOT/build/regress/test_signify" "$ROOT" >/dev/null 2>&1; then
+		pass "in-process signify verifies the index and refuses tampering"
+	else
+		"$ROOT/build/regress/test_signify" "$ROOT" 2>&1 | sed 's/^/    /'
+		fail "in-process signify verification is broken"
+	fi
+else
+	skip_note "test_signify not built (make check-kernel builds it)" 1
 fi
 
 # ── bus wire over virtio-console ────────────────────────────────────

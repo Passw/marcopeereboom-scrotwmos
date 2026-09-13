@@ -1,0 +1,24 @@
+OpenBSD signify verify-only crypto, vendored verbatim.
+source: https://github.com/openbsd/src
+commit: 525dbfdd772076bd36ab7d4c1878fb33b6067b64
+paths:  usr.bin/signify/{crypto_api,fe25519,sc25519,ge25519*,mod_ge25519,mod_ed25519},
+        include/sha2.h, lib/libc/hash/sha512.c
+built:  sha512.c with -DSHA512_SMALL (self-contained C, no arch asm);
+        -DVERIFYONLY drops the sign/keypair code (and its arc4random_buf).
+        compat.h supplies the DEF_WEAK/MAKE_CLONE/__bounded__ shims and
+        declares timingsafe_bcmp (defined in lib/libcompat); the files
+        themselves are kept byte-identical to upstream.
+
+sha256 (verbatim upstream bytes):
+  f81e22cceb1a3fdf15e8a7bc5a02da4d75923f2a92d0536b7eb97d80b700d2e5  crypto_api.h
+  f1ce86f6193f647f65dcc68318914328b0d0359aef2c29d3dcf5ff2898f33ecc  crypto_api.c
+  43869a3fdd3299e193639f103e4f7760cd4504215380e9d7f33a9bfb6eb2f3de  fe25519.h
+  1d0fc7e55507501567cd9d8ab25ea13ef6349ee3725f736c8c248ef0d6713631  fe25519.c
+  bb2bbe86e518dd5dad041200c241f5bbc05d6ae07d54a229751937a589a02621  sc25519.h
+  3af39cde6303430573466535b81d7636006e534195861e115080a59b86789c66  sc25519.c
+  7b6efe6d3c2c6f7c8a1ec413d624d3a13f3c5868a1a837bc7316b174213e705e  ge25519.h
+  4fe8ff0f00a1a1c1503310b2b6a7750488984164b2bd6c35f5036e68a2e1aae0  ge25519_base.data
+  fd0765ac2cc6ca07f495ec707d438b49037e55927e96436e5f77f36736f02691  mod_ge25519.c
+  c8d67af049dcb201532c52b31df616b7e6108ed39f88085020ebca7cc3ba0334  mod_ed25519.c
+  324c06731fe0298976604a6f6ef2c178d4041fc75cac915ae348b6a967183cc6  sha2.h
+  c73896b7561d581078b8fddae7d9bea78685f8bfdab2dd7b6147394793f141e4  sha512.c

@@ -113,8 +113,16 @@ $(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acp
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
 		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
+# The in-process signify verifier over the real signed index; links the
+# vendored crypto in via libsession, so it needs no vmm backend and runs
+# wherever the blob is built.  test_kernel.sh drives it.
+$(B)/test_signify: test_signify.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_signify.c \
+	    -L$(BUILDDIR)/lib/libsession -lsession \
+	    -L$(BUILDDIR)/lib/libcompat -lcompat
+
 # What check-kernel needs beyond the libraries; empty where there is no backend.
-kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
+kvm-tests: $(B)/vm_wire_test $(B)/test_signify $(KVM_TESTS)
 
 $(B)/test_isolation: test_isolation.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_isolation.c -L$(BUILDDIR)/lib/libbus -lbus -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -478,7 +486,7 @@ check-ns: $(NS_TESTS)
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
-		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test \
+		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region \

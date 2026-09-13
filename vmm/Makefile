@@ -58,6 +58,20 @@ OBJS += $(B)/fb_cmdline.o $(B)/session_uid.o
 # The signed-blob resolver, shared with the launcher so both verify the
 # same way; the VMM uses it only when run standalone (no monitor -k).
 OBJS += $(B)/kernel_blob.o
+# The in-process signify verifier the resolver calls: our glue (verify.c,
+# our warnings) over the vendored OpenBSD ed25519 + sha512 (compiled
+# verbatim, upstream's warnings; see lib/libsignify/VENDOR), plus
+# timingsafe_bcmp from libcompat since the VMM links no archive.  sha512.c
+# is -DSHA512_SMALL; compat.h supplies the macros it and sha2.h use.
+SIGDIR = ../lib/libsignify
+SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
+OBJS += $(B)/verify.o $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
+OBJS += $(B)/timingsafe.o
+# -DVERIFYONLY drops the vendored sign/keypair code (and its arc4random_buf
+# dependency) at the preprocessor: the VMM links no archive and does not
+# gc-sections, so without this it would carry dead signing code.
+SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
+    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
 PROG = $(B)/swm-vmm
 
 ifeq ($(ARCH),x86_64)
@@ -83,6 +97,15 @@ $(B)/session_uid.o: ../lib/libsession/session_uid.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/verify.o: $(SIGDIR)/verify.c | $(B)
+	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
+
+$(B)/sig_%.o: $(SIGDIR)/%.c | $(B)
+	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # The census flag is not a file dependency make can see on its own; a

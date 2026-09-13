@@ -28,7 +28,7 @@ CFLAGS += -I../..
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libcompat
 
-SRCS = strl.c
+SRCS = strl.c timingsafe.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libcompat.a
 
