@@ -96,7 +96,7 @@
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	20
+#define SESSION_ARGV_MAX	24
 #define SESSION_ARGBUF_MAX	128
 /* The descriptors the exec'd program keeps: the bus, a VM's files, a share. */
 #define SESSION_KEEP_MAX	5

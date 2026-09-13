@@ -1789,11 +1789,11 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most twenty: the program, the bus, a kernel and an initramfs each
- * with its digest, a disk, a share dirfd, a VM's RAM, a VM's user, and
- * the end.
+ * At most twenty-two: the program, the bus, a kernel and an initramfs
+ * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
+ * group (-s -g), a VM's RAM (-m), a VM's user (-u), and the NULL end.
  */
-_Static_assert(SESSION_ARGV_MAX >= 20, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 22, "the bus argv fits");
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -1827,10 +1827,17 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}
-	/* The pinned share dirfd the VMM roots its FUSE server on. */
+	/*
+	 * The pinned share dirfd the VMM roots its FUSE server on, and the
+	 * shared group the guest joins so the setgid share is writable.
+	 */
 	if (cfg->share && cfg->share_fd > 0) {
 		argv[ac++] = (char *)"-s";
 		if ((argv[ac++] = argnum(cfg->share_fd, buf, len, &off)) == NULL)
+			return (-1);
+		argv[ac++] = (char *)"-g";
+		if ((argv[ac++] = argfmt(buf, len, &off, "%u",
+		    (unsigned)cfg->share_gid)) == NULL)
 			return (-1);
 	}
 	/* Guest RAM, when the session names it; else the VMM's default. */

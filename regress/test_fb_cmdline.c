@@ -201,17 +201,62 @@ main(void)
 	    &base, &size) == 0 && base == 0xe0000000ULL,
 	    "it is found among other parameters");
 
-	/* The share token: present only when the machine has one. */
-	check(share_cmdline_present("console=ttyS0 swm_share=1") == 1 &&
-	    share_cmdline_present("console=ttyS0 swm_share=1\n") == 1 &&
-	    share_cmdline_present("swm_share=1 swm_user=vm1:500000:500000") == 1,
-	    "swm_share=1 is seen, whole, wherever it sits");
-	check(share_cmdline_present("console=ttyS0 panic=-1") == 0 &&
-	    share_cmdline_present("swm_share=0") == 0 &&
-	    share_cmdline_present("swm_share=12") == 0 &&
-	    share_cmdline_present("noswm_share=1") == 0 &&
+	/* The share token now carries the group id the guest joins. */
+	check(share_cmdline_gid("console=ttyS0 swm_share=500500") == 500500 &&
+	    share_cmdline_gid("console=ttyS0 swm_share=500500\n") == 500500 &&
+	    share_cmdline_gid("swm_share=500500 swm_user=vm1:500000:500000")
+	    == 500500,
+	    "swm_share=<gid> yields the gid, whole, wherever it sits");
+	check(share_cmdline_present("console=ttyS0 swm_share=500500") == 1 &&
+	    share_cmdline_present("swm_share=500001 swm_user=vm1:500000:500000")
+	    == 1,
+	    "a valid share group means the machine has a share");
+	/*
+	 * Below the floor, zero, negative, glued, empty, behind a space, out
+	 * of range or absent: no group, so no share.  The floor gate is
+	 * share_cmdline_gid's own (cmdline_id, >= SESSION_UID_FLOOR); the
+	 * launcher additionally refuses a gid that names a real host group.
+	 */
+	check(share_cmdline_gid("console=ttyS0 panic=-1") == 0 &&
+	    share_cmdline_gid("swm_share=0") == 0 &&
+	    share_cmdline_gid("swm_share=1") == 0 &&
+	    share_cmdline_gid("swm_share=12") == 0 &&
+	    share_cmdline_gid("swm_share=-5") == 0 &&
+	    share_cmdline_gid("swm_share=") == 0 &&
+	    share_cmdline_gid("swm_share= 500500") == 0 &&
+	    share_cmdline_gid("swm_share=500500x") == 0 &&
+	    share_cmdline_gid("noswm_share=500500") == 0 &&
+	    share_cmdline_gid("swm_share=4294967295") == 0 &&
+	    share_cmdline_gid(NULL) == 0,
+	    "a below-floor, off, malformed, empty, spaced or absent token "
+	    "is no share");
+	check(share_cmdline_present("swm_share=1") == 0 &&
+	    share_cmdline_present("console=ttyS0 panic=-1") == 0 &&
 	    share_cmdline_present(NULL) == 0,
-	    "a missing, off, malformed or glued share token is not seen");
+	    "no valid group means no share");
+
+	/*
+	 * The dropped-process group check the guest's PID 1 enforces: with a
+	 * share, exactly share_gid; without one, no supplementary group.  The
+	 * field is the /proc/<pid>/status "Groups:" text, tab-led and with
+	 * the kernel's trailing space.  This is the branch a live VM caught
+	 * by hand (a false-positive SIGKILL); pinned here.
+	 */
+	/* The field has its newline stripped by the caller, so none here. */
+	check(groups_field_ok("\t", 0) == 1 &&
+	    groups_field_ok("", 0) == 1 &&
+	    groups_field_ok("\t500500 ", 500500) == 1 &&
+	    groups_field_ok("500500", 500500) == 1,
+	    "the allowed group set passes: none without a share, share_gid with");
+	check(groups_field_ok("\t500500 ", 0) == 0 &&
+	    groups_field_ok("\t", 500500) == 0 &&
+	    groups_field_ok("\t500500 500501 ", 500500) == 0 &&
+	    groups_field_ok("\t500501 500500 ", 500500) == 0 &&
+	    groups_field_ok("\t500500x ", 500500) == 0 &&
+	    groups_field_ok("\tabc ", 500500) == 0 &&
+	    groups_field_ok(NULL, 500500) == 0,
+	    "a stray group, a wrong group, an extra group or junk is a "
+	    "botched drop");
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

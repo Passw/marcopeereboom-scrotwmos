@@ -639,7 +639,10 @@ op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
 		reply_error(r, h->unique, EINVAL);
 		return;
 	}
-	if (mkdirat(p->fd, name, in->mode & ~in->umask) != 0) {
+	/* 0777, not 07777: a guest may not request setuid/setgid/sticky on
+	 * the share.  A subdir of the setgid share still inherits the group
+	 * (and the setgid bit) from its parent -- the kernel adds that. */
+	if (mkdirat(p->fd, name, (in->mode & 0777) & ~in->umask) != 0) {
 		reply_error(r, h->unique, errno);
 		return;
 	}
@@ -843,8 +846,16 @@ op_create(struct vfs_server *s, const struct fuse_in_header *h,
 	 * (reg_reopen): CREATE must never reopen a device, fifo or socket
 	 * node for i/o, and must never block opening a fifo.
 	 */
+	/*
+	 * The guest's create mode carries the file-type bits (S_IFREG|0644),
+	 * which openat2 refuses above 07777 with EINVAL.  Keep only the low
+	 * nine permission bits: a guest-served data share has no use for
+	 * setuid/setgid/sticky, and a setuid file the guest plants here would
+	 * be a cross-session identity trap if any mount ever forgot nosuid.
+	 */
 	fd = child_open(p->fd, name, (in->flags & O_ACCMODE) | O_CREAT |
-	    O_EXCL | (in->flags & (O_TRUNC | O_APPEND)), in->mode & ~in->umask);
+	    O_EXCL | (in->flags & (O_TRUNC | O_APPEND)),
+	    (in->mode & 0777) & ~in->umask);
 	if (fd >= 0) {
 		pathfd = child_open(p->fd, name, O_PATH, 0);
 		if (pathfd < 0) {
@@ -1148,15 +1159,27 @@ op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
 	 * chmod goes through the O_PATH fd with AT_EMPTY_PATH.  This needs
 	 * Linux with /proc (the glibc emulation) or fchmodat2(2); the VMM
 	 * always has both.  It changes metadata only, so a non-regular node
-	 * is harmless here.
+	 * is harmless here.  0777, not 07777: the guest may not set the
+	 * setuid/setgid/sticky bits on a share file, on create or after.
 	 */
 	if ((in->valid & FATTR_MODE) &&
-	    fchmodat(v->fd, "", in->mode & 07777, AT_EMPTY_PATH) != 0) {
+	    fchmodat(v->fd, "", in->mode & 0777, AT_EMPTY_PATH) != 0) {
 		reply_error(r, h->unique, errno);
 		if (wfd >= 0)
 			(void)close(wfd);
 		return;
 	}
+	/*
+	 * chown/chgrp runs as the VMM (non-root, no CAP_CHOWN): a uid change
+	 * to another owner fails EPERM, so a guest can neither give a file
+	 * away nor steal one.  A gid change is bounded to the groups the VMM
+	 * holds (its own, kvm, share_gid); a guest can therefore chgrp its
+	 * own share file to kvm or its own gid -- bounded, not an escape (a
+	 * peer must already hold share_gid to reach the file at all), but a
+	 * deviation from "share files stay share_gid".  Tightening FATTR_GID
+	 * to exactly share_gid needs the FUSE server to be told share_gid,
+	 * which it is not yet.
+	 */
 	if ((in->valid & (FATTR_UID | FATTR_GID)) &&
 	    fchownat(v->fd, "",
 	    (in->valid & FATTR_UID) ? (uid_t)in->uid : (uid_t)-1,

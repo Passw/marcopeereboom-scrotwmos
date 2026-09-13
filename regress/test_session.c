@@ -832,7 +832,7 @@ test_bus_argv(void)
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
 	    "bus fds: the bus and the three files, in that order");
 
-	/* A sharing vm gets -s <dirfd> before -u, and keeps that fd. */
+	/* A sharing vm gets -s <dirfd> -g <gid> before -u, and keeps the fd. */
 	cfg.share = 1;
 	cfg.share_dir = "/srv/share";
 	cfg.share_gid = 500500;
@@ -840,9 +840,10 @@ test_bus_argv(void)
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
 	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
 	    strcmp(argv[13], "-s") == 0 && strcmp(argv[14], "11") == 0 &&
-	    strcmp(argv[15], "-u") == 0 &&
-	    strcmp(argv[16], "test:500042:500042") == 0 && argv[17] == NULL,
-	    "bus argv: a sharing vm adds -s <dirfd> before -u");
+	    strcmp(argv[15], "-g") == 0 && strcmp(argv[16], "500500") == 0 &&
+	    strcmp(argv[17], "-u") == 0 &&
+	    strcmp(argv[18], "test:500042:500042") == 0 && argv[19] == NULL,
+	    "bus argv: a sharing vm adds -s <dirfd> -g <gid> before -u");
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[3] == 9 &&
 	    keep[4] == 11,
 	    "bus fds: a sharing vm also keeps the share dirfd, last");

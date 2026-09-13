@@ -339,12 +339,12 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 }
 
 static void
-build_cmdline(char *buf, size_t len, int fb, int share,
+build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const struct guest_user *user)
 {
 	char		fbarg[64];
 	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
-	const char	*sharearg;
+	char		sharearg[sizeof(" swm_share=") + 16];
 	int		n;
 
 	/*
@@ -390,12 +390,17 @@ build_cmdline(char *buf, size_t len, int fb, int share,
 	    (unsigned)user->gid) >= (int)sizeof(usrarg))
 		errx(VMM_EXIT_FAILURE, "user cmdline too long");
 	/*
-	 * The share, when the machine has one: the guest mounts the
-	 * virtio-fs tag only where it is told the device exists, so a VM
-	 * without a share attempts no mount and a real mount failure is
-	 * loud rather than mistaken for "no share".
+	 * The share, when the machine has one: swm_share=<gid> names the
+	 * shared group the guest adds to the user, so the setgid share
+	 * directory is writable.  The guest mounts the virtio-fs tag only
+	 * where it is told the device exists, so a VM without a share
+	 * attempts no mount and a real mount failure is loud rather than
+	 * mistaken for "no share".
 	 */
-	sharearg = share >= 0 ? " swm_share=1" : "";
+	sharearg[0] = '\0';
+	if (share >= 0 && snprintf(sharearg, sizeof(sharearg), " swm_share=%u",
+	    share_gid) >= (int)sizeof(sharearg))
+		errx(VMM_EXIT_FAILURE, "share cmdline too long");
 	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s",
 	    fbarg, usrarg, sharearg);
 	if (n < 0 || n >= (int)len)
@@ -415,7 +420,7 @@ main(int argc, char **argv)
 	struct guest_user	 guser, *user = NULL;
 	const char		*kexp = NULL, *iexp = NULL;
 	uint64_t		 ram = VMM_RAM_SIZE;
-	unsigned		 devs;
+	unsigned		 devs, share_gid = 0;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 
@@ -451,7 +456,7 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:I:i:K:k:m:s:t:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:g:I:i:K:k:m:s:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -461,6 +466,9 @@ main(int argc, char **argv)
 			break;
 		case 's':
 			share = parse_num(optarg, 0, "s");
+			break;
+		case 'g':
+			share_gid = (unsigned)parse_num(optarg, 0, "g");
 			break;
 		case 'd':
 			dopt = optarg;
@@ -493,8 +501,8 @@ main(int argc, char **argv)
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
-			    " [-t seconds] [-f fd] [-b fd] [-s fd] [-m bytes]"
-			    " [-u name:uid:gid]");
+			    " [-t seconds] [-f fd] [-b fd] [-s fd -g gid]"
+			    " [-m bytes] [-u name:uid:gid]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -511,6 +519,10 @@ main(int argc, char **argv)
 	if (iexp != NULL && initrd < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-I needs -i: there is no initramfs to hold it to");
+	/* A share and its group go together: the guest joins the group. */
+	if ((share >= 0) != (share_gid != 0))
+		errx(VMM_EXIT_FAILURE,
+		    "-s and -g go together: a share names the group to join");
 	if (flavor == NULL)
 		flavor = "guest-std";
 	as_is = kernel >= 0;
@@ -592,7 +604,7 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), fb, share, user);
+	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;

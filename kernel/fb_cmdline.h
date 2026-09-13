@@ -48,11 +48,26 @@ int	user_cmdline_parse(const char *line, char *name, size_t namelen,
 	    uint32_t *uid, uint32_t *gid);
 
 /*
- * Whether the machine has a share: the token swm_share=1.  Returns 1
- * when present and whole, 0 otherwise.  The guest mounts the virtio-fs
- * share only when this is set.
+ * The share group the machine is told to join: the token
+ * swm_share=<gid> (a decimal id at or above the floor).  Returns the
+ * gid, or 0 when absent or malformed.  The guest adds it to the user so
+ * the setgid shared directory is writable.
+ */
+uint32_t	share_cmdline_gid(const char *line);
+
+/*
+ * Whether the machine has a share (a valid swm_share=<gid> token).  The
+ * guest mounts the virtio-fs share only when this is set.
  */
 int	share_cmdline_present(const char *line);
+
+/*
+ * Whether a dropped process's /proc/<pid>/status "Groups:" field (the
+ * text after the label) is exactly the group set the guest may keep:
+ * with a share, only share_gid; without one (share_gid 0), none.
+ * Returns 1 if so, 0 for a botched drop.
+ */
+int	groups_field_ok(const char *field, uint32_t share_gid);
 
 /*
  * The largest window we will believe in: exactly the region the

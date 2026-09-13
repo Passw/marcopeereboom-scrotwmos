@@ -263,6 +263,58 @@ main(void)
 	check(err == 0 && f != 0 && fh != 0,
 	    "CREATE makes a file and returns a nodeid and handle");
 
+	/*
+	 * A real guest's kernel sends the whole st_mode.  Two things must be
+	 * stripped: the file-type bits (S_IFREG), or openat2 EINVALs every
+	 * create; and the setuid/setgid/sticky bits, which a data share must
+	 * never carry -- a guest-planted setuid file would be a cross-session
+	 * trap.  Send S_IFREG | S_ISUID | 0644 and require a plain 0644 file:
+	 * err==0 pins the type-bit strip (else EINVAL), &07000==0 pins the
+	 * special-bit strip (else the setuid survives to 0777 vs 07777).
+	 */
+	ci = (void *)buf;
+	memset(ci, 0, sizeof(*ci));
+	ci->flags = O_WRONLY | O_CREAT | O_TRUNC;
+	ci->mode = 0104644;			/* S_IFREG | S_ISUID | 0644 */
+	memcpy(buf + sizeof(*ci), "typed", 6);
+	rl = mkreq(FUSE_CREATE, 1, buf, sizeof(*ci) + 6);
+	err = serve(s, rl, &b, &bl);
+	eo = b;
+	oo = (void *)((uint8_t *)b + sizeof(*eo));
+	check(err == 0 && eo->nodeid != 0 && (eo->attr.mode & 07000) == 0 &&
+	    (eo->attr.mode & 0777) == 0644,
+	    "CREATE strips the type and setuid/setgid/sticky bits from the mode");
+	/* Release its handle so the handle-cap test below counts from clean. */
+	if (err == 0) {
+		struct fuse_release_in	rli2;
+
+		memset(&rli2, 0, sizeof(rli2));
+		rli2.fh = oo->fh;
+		rl = mkreq(FUSE_RELEASE, eo->nodeid, &rli2, sizeof(rli2));
+		(void)serve(s, rl, NULL, NULL);
+	}
+
+	/*
+	 * MKDIR: mkdirat ignores the type bits on its own, so those cannot be
+	 * what this pins -- the high mode bits can.  Send the sticky bit, not
+	 * setgid: the kernel drops S_ISGID from a mkdir mode when the parent
+	 * is not itself setgid (so a setgid input would read back clean here
+	 * whether or not the server masked it), but it honours S_ISVTX, so a
+	 * 07777 mask would leave it set.  Require a plain 0755 dir: &07000==0
+	 * fails if the mask is 07777.  The server strips all three high bits;
+	 * sticky is simply the one this filesystem lets the test observe.
+	 */
+	mi = (void *)buf;
+	memset(mi, 0, sizeof(*mi));
+	mi->mode = 0041755;			/* S_IFDIR | S_ISVTX | 0755 */
+	memcpy(buf + sizeof(*mi), "typedir", 8);
+	rl = mkreq(FUSE_MKDIR, 1, buf, sizeof(*mi) + 8);
+	err = serve(s, rl, &b, &bl);
+	eo = b;
+	check(err == 0 && eo->nodeid != 0 && S_ISDIR(eo->attr.mode) &&
+	    (eo->attr.mode & 07000) == 0 && (eo->attr.mode & 0777) == 0755,
+	    "MKDIR strips the setuid/setgid/sticky bits from the mode");
+
 	wi = (void *)buf;
 	memset(wi, 0, sizeof(*wi));
 	wi->fh = fh;
@@ -886,6 +938,24 @@ main(void)
 		check(err == 0 && ao->attr.mtime == 777000000,
 		    "a read-only owned file still accepts a time change");
 
+		/*
+		 * A chmod that asks for setuid/setgid/sticky is honoured only
+		 * for the permission bits.  A guest that could set setuid on a
+		 * file the host owns would have a cross-session identity trap;
+		 * the server masks to 0777, and the reply must prove the high
+		 * bits never landed.
+		 */
+		sa = (void *)buf;
+		memset(sa, 0, sizeof(*sa));
+		sa->valid = FATTR_MODE;
+		sa->mode = 0104755;		/* S_IFREG | S_ISUID | 0755 */
+		rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
+		err = serve(s, rl, &b, &bl);
+		ao = b;
+		check(err == 0 && (ao->attr.mode & 07000) == 0 &&
+		    (ao->attr.mode & 0777) == 0755,
+		    "SETATTR chmod strips setuid/setgid/sticky, keeps perms");
+
 		memset(&rr, 0, sizeof(rr));
 		rr.fh = tfh;
 		rl = mkreq(FUSE_RELEASE, tf, &rr, sizeof(rr));
@@ -1350,6 +1420,8 @@ main(void)
 	}
 
 	vfs_server_free(s);
+	(void)unlinkat(rootfd, "typed", 0);
+	(void)unlinkat(rootfd, "typedir", AT_REMOVEDIR);
 	(void)close(rootfd);
 	(void)unlinkat(AT_FDCWD, root, AT_REMOVEDIR);
 

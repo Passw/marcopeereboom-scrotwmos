@@ -139,6 +139,7 @@
 struct guest_user {
 	char		name[SESSION_USER_MAX + 1];
 	uint32_t	uid, gid;
+	uint32_t	share_gid;	/* the shared group to join, 0 = none */
 	char		home[sizeof("/home/") + SESSION_USER_MAX];
 	char		rundir[sizeof("/run/user/") + 10];
 };
@@ -551,6 +552,7 @@ cmdline_read(char *buf, size_t len)
 static void
 user_parse(const char *cmdline, struct guest_user *u, int say)
 {
+	u->share_gid = share_cmdline_gid(cmdline);
 	if (user_cmdline_parse(cmdline, u->name, sizeof(u->name), &u->uid,
 	    &u->gid) != 0) {
 		(void)strlcpy(u->name, NOBODY_NAME, sizeof(u->name));
@@ -1043,11 +1045,18 @@ identity_report(pid_t child, const struct guest_user *u)
 	 */
 	if (uid[0] == 0 && uid[1] == 0 && uid[2] == 0 && uid[3] == 0)
 		return (0);
-	if (groups[strspn(groups, " \t")] != '\0' || capeff != 0 ||
+	/*
+	 * The drop clears every supplementary group -- except the shared
+	 * group the guest keeps when the machine has a share, so the setgid
+	 * /share directory is writable.  With a share, the one allowed group
+	 * is share_gid; without one, none.  Any other group, or any leftover
+	 * capability, is a botched drop.
+	 */
+	if (!groups_field_ok(groups, u->share_gid) || capeff != 0 ||
 	    capprm != 0 || capinh != 0 || capbnd != 0) {
 		(void)snprintf(out, sizeof(out), "compositor keeps "
-		    "groups '%s' caps %llx/%llx/%llx/%llx: ended\n", groups,
-		    capeff, capprm, capinh, capbnd);
+		    "groups '%s' caps %llx/%llx/%llx/%llx: ended\n",
+		    groups, capeff, capprm, capinh, capbnd);
 		guest_say(out);
 		(void)kill(child, SIGKILL);
 		return (1);
@@ -1479,8 +1488,23 @@ guest_compositor(struct guest_wire *gw)
 		say_err("capability bounding set", errno);
 		_exit(1);
 	}
-	if (setgroups(0, NULL) != 0 || setgid((gid_t)u.gid) != 0 ||
-	    setuid((uid_t)u.uid) != 0 ||
+	/*
+	 * The one supplementary group the guest keeps: the shared group,
+	 * when the machine has a share, so the setgid /share directory the
+	 * host serves is writable.  Without a share, none -- as before.
+	 */
+	if (u.share_gid != 0) {
+		gid_t	sg = (gid_t)u.share_gid;
+
+		if (setgroups(1, &sg) != 0) {
+			say_err("the identity drop failed", errno);
+			_exit(1);
+		}
+	} else if (setgroups(0, NULL) != 0) {
+		say_err("the identity drop failed", errno);
+		_exit(1);
+	}
+	if (setgid((gid_t)u.gid) != 0 || setuid((uid_t)u.uid) != 0 ||
 	    getuid() != (uid_t)u.uid || geteuid() != (uid_t)u.uid ||
 	    getgid() != (gid_t)u.gid) {
 		say_err("the identity drop failed", errno);

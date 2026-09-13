@@ -170,20 +170,63 @@ fb_cmdline_parse(const char *line, uint64_t *base, uint64_t *size)
 }
 
 /*
- * Whether the machine was told it has a share: the token "swm_share=1",
- * whole, at the line start or after a space.  1 present, 0 absent.  The
- * guest mounts the virtio-fs tag only when this says so, so a share
- * that should mount and does not is a loud failure, not silence.
+ * The share group the machine was told to join: the token
+ * "swm_share=<gid>", a decimal group id at or above the floor, whole,
+ * at the line start or after a space.  The host serves the share over a
+ * setgid directory owned by this group, so the guest adds it to the
+ * user and the shared directory is writable.  Returns the gid, or 0
+ * when the token is absent or malformed.
  */
-int
-share_cmdline_present(const char *line)
+uint32_t
+share_cmdline_gid(const char *line)
 {
 	const char	*p;
+	uint32_t	 g;
 
 	if (line == NULL)
 		return (0);
 	p = cmdline_token(line, "swm_share=");
-	if (p == NULL)
+	if (p == NULL || cmdline_id(&p, &g) != 0)
 		return (0);
-	return (p[0] == '1' && (p[1] == '\0' || p[1] == ' ' || p[1] == '\n'));
+	/* One token: anything but a separator after it is malformed. */
+	if (*p != '\0' && *p != ' ' && *p != '\n')
+		return (0);
+	return (g);
+}
+
+/*
+ * Whether the machine was told it has a share.  The guest mounts the
+ * virtio-fs tag only when this says so, so a share that should mount and
+ * does not is a loud failure, not silence.
+ */
+int
+share_cmdline_present(const char *line)
+{
+	return (share_cmdline_gid(line) != 0);
+}
+
+/*
+ * Whether a dropped process's supplementary group set is exactly what
+ * the guest is allowed to keep.  `field` is the text after "Groups:" in
+ * /proc/<pid>/status -- a space/tab separated list, the trailing space
+ * the kernel emits included.  With a share, the one allowed group is
+ * share_gid and no other; without a share (share_gid 0), none at all.
+ * Returns 1 when the set is exactly that, 0 otherwise -- a botched drop
+ * the guest's PID 1 turns into a SIGKILL.  Its own function so the one
+ * branch a live VM had to catch by hand is unit-testable.
+ */
+int
+groups_field_ok(const char *field, uint32_t share_gid)
+{
+	const char	*g;
+	char		*end;
+	unsigned long	 v;
+
+	if (field == NULL)
+		return (0);
+	g = field + strspn(field, " \t");
+	if (share_gid == 0)
+		return (*g == '\0');
+	v = strtoul(g, &end, 10);
+	return (end != g && v == share_gid && end[strspn(end, " \t")] == '\0');
 }
