@@ -8638,11 +8638,60 @@ restore_console(void)
 	backend = NULL;	/* the cascade above destroyed it */
 }
 
+static const char	*diag_log_path(char *buf, size_t len);
+
+/*
+ * A startup that failed after the console went graphical wrote its
+ * reason to the log, not the screen: capture_diagnostics() had already
+ * sent stderr there, and the operator is left at a restored but silent
+ * console.  Put the reason back in front of them.  /dev/tty is the
+ * controlling terminal, text again once restore_console() has run, and
+ * it is reached whether stderr was the console or a pipe to tee(1), so
+ * this works under start-swm.sh too.  Best-effort: any step that cannot
+ * be done is simply skipped.
+ */
+static void
+report_startup_failure_to_tty(void)
+{
+	char		 buf[PATH_MAX], tail[8192];
+	const char	*logpath;
+	off_t		 end;
+	ssize_t		 n;
+	int		 tty, lf;
+
+	tty = open("/dev/tty", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+	if (tty < 0)
+		return;
+	logpath = diag_log_path(buf, sizeof(buf));
+	if (logpath == NULL) {
+		(void)dprintf(tty, "\nswm-wl: startup failed before the run "
+		    "loop.\n");
+		(void)close(tty);
+		return;
+	}
+	(void)dprintf(tty, "\nswm-wl: startup failed before the run loop; the "
+	    "reason is in %s:\n\n", logpath);
+	lf = open(logpath, O_RDONLY | O_CLOEXEC);
+	if (lf >= 0) {
+		end = lseek(lf, 0, SEEK_END);
+		if (end > (off_t)sizeof(tail))
+			(void)lseek(lf, end - (off_t)sizeof(tail), SEEK_SET);
+		else
+			(void)lseek(lf, 0, SEEK_SET);
+		while ((n = read(lf, tail, sizeof(tail))) > 0)
+			(void)write(tty, tail, (size_t)n);
+		(void)close(lf);
+	}
+	(void)close(tty);
+}
+
 static void
 restore_console_atexit(void)
 {
-	if (startup_incomplete)
-		restore_console();
+	if (!startup_incomplete)
+		return;
+	restore_console();
+	report_startup_failure_to_tty();
 }
 
 /*
