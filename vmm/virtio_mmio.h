@@ -56,6 +56,7 @@
 #define VMMIO_VERSION	2
 #define VMMIO_ID_BLOCK	2
 #define VMMIO_ID_CONSOLE	3
+#define VMMIO_ID_BALLOON	5	/* virtio-balloon (memory balloon) */
 #define VMMIO_ID_FS	26	/* virtio-fs (shared filesystem) */
 
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
@@ -128,6 +129,21 @@ struct virtio_blk_req {
 #define VIRTIO_BLK_S_OK		0
 #define VIRTIO_BLK_S_IOERR	1
 #define VIRTIO_BLK_S_UNSUPP	2
+
+/*
+ * virtio-balloon device class (spec 5.5): we offer only free page
+ * reporting -- the guest hands back pages it is not using and the host
+ * discards them, with no host-driven inflate/deflate (that is the
+ * forced cap we deliberately do not want).  With only PAGE_REPORTING
+ * negotiated the Linux driver still creates the inflate and deflate
+ * queues, so there are three: inflate 0, deflate 1, reporting 2; only
+ * the reporting queue ever carries work, since num_pages is zero.  The
+ * config space is num_pages then actual, each a u32; the driver reads
+ * num_pages (the balloon target, always 0 here) and writes actual.
+ */
+#define VBAL_F_PAGE_REPORTING	(1U << 5)	/* feature bit 5, low word */
+#define VBAL_CFG_NUM_PAGES	0	/* u32 target, from R_CONFIG */
+#define VBAL_CFG_ACTUAL		4	/* u32 the driver writes back */
 
 /*
  * virtio-fs device class (spec 5.11): the config space is the mount

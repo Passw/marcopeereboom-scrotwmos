@@ -53,7 +53,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers.  They run on every arch, including the
 # ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -99,6 +99,9 @@ $(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/virtqueue.c ../vmm/vm
 
 $(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+
+$(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
 
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
@@ -320,6 +323,7 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running virtio block device tests ==="
 	@$(B)/test_vblk
+	@$(B)/test_vballoon
 	@$(B)/test_vfs_fuse
 	@$(B)/test_virtio_fs
 	@echo ""

@@ -186,6 +186,20 @@ int	vm_stopping(void);
 #define VFS_QUEUE_MAX	128
 
 /*
+ * virtio-mmio memory balloon: the page after the share's, the next free
+ * line (4 COM1, 5 console, 6 disk, 7 share).  It offers only free page
+ * reporting -- the guest hands back pages it is not using and the host
+ * discards them with madvise(MADV_DONTNEED) -- so it is always present,
+ * needs no fd and no config, and costs nothing until a guest reports.
+ * Three queues by the driver's reckoning (inflate, deflate, reporting);
+ * only the reporting queue does work.
+ */
+#define VBAL_MMIO_BASE	0xd0003000ULL
+#define VBAL_MMIO_SIZE	0x1000ULL
+#define VBAL_IRQ	8
+#define VBAL_QUEUE_MAX	128	/* >= 32: the driver refuses a smaller reporting vq */
+
+/*
  * A memslot wins over an MMIO exit without a word: RAM that grew over
  * a device window would bury the device, and the fb slot over one
  * likewise.  The layout is a fact the compiler keeps.
@@ -195,8 +209,10 @@ _Static_assert(VCON_MMIO_BASE + VCON_MMIO_SIZE <= VBLK_MMIO_BASE,
     "the console window overlaps the disk's");
 _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VFS_MMIO_BASE,
     "the disk window overlaps the share's");
-_Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= VMM_FB_BASE,
-    "the share window overlaps the framebuffer");
+_Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= VBAL_MMIO_BASE,
+    "the share window overlaps the balloon's");
+_Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= VMM_FB_BASE,
+    "the balloon window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
@@ -263,6 +279,17 @@ int	viofs_check_fd(int fd);
 int	viofs_start(struct vm *vm, int root_fd);
 void	viofs_stop(void);
 int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
+	    int is_write);
+
+/*
+ * virtio_balloon.c — free page reporting; always present, no fd.  The
+ * guest reports free ranges and the host discards them (madvise); a
+ * reported range is bounded within guest RAM by the ring walk before a
+ * page is touched.
+ */
+int	vbal_start(struct vm *vm);
+void	vbal_stop(void);
+int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 #endif

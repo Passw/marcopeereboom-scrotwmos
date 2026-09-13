@@ -56,6 +56,8 @@ _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the disk window");
 _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the share window");
+_Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the balloon window");
 
 /* Table header (5.2.6): signature, length, revision, checksum, ids. */
 #define HDR_LEN		36
@@ -455,6 +457,9 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs)
 	if (devs & ACPI_DEV_FS)
 		device(&a, 2, (uint32_t)VFS_MMIO_BASE,
 		    (uint32_t)VFS_MMIO_SIZE, VFS_IRQ);
+	if (devs & ACPI_DEV_BALLOON)
+		device(&a, 3, (uint32_t)VBAL_MMIO_BASE,
+		    (uint32_t)VBAL_MMIO_SIZE, VBAL_IRQ);
 	close_pkg(&a, pkg);
 	/* Past the buffer means the device set outgrew the block. */
 	if (a.overflow)

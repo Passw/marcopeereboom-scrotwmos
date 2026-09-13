@@ -14,6 +14,16 @@ CONFIG_VIRTIO_MMIO=y
 CONFIG_VIRTIO_CONSOLE=y
 CONFIG_VIRTIO_BLK=y
 
+# The memory balloon, for free page reporting only: a guest declared
+# generously hands back RAM it is not using, and the host discards it, so
+# the VMM's RSS follows what the guest actually uses.  PAGE_REPORTING is
+# the guest side of vmm/virtio_balloon.c; BALLOON_COMPACTION is a hidden
+# symbol VIRTIO_BALLOON selects, so it is not named here (mkkernel.sh
+# fails a fragment line kconfig does not write back).  CONFIG_MIGRATION
+# is already on in the base config.
+CONFIG_VIRTIO_BALLOON=y
+CONFIG_PAGE_REPORTING=y
+
 # The shared directory the host serves over virtio-fs: FUSE in the
 # kernel and the virtio-fs transport, built in like the other devices.
 # The host end is a confined FUSE server (vmm/fuse_srv.c); this is the

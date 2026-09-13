@@ -27,7 +27,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=7
+PLAN=8
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -155,6 +155,16 @@ else
 	grep -E '^CONFIG_(IO_URING|DEBUG_FS)=y' "$_cfg" 2> /dev/null |
 	    sed 's/^/    /'
 	fail "a hardening line the fragment states is not in the config, or the config is unreadable"
+fi
+
+# The balloon's two lines: the guest side of free page reporting.
+# If a rebuild dropped them the device would sit unbound and the VMM's
+# RSS would ratchet again, silently -- so pin them present here.
+if grep -q '^CONFIG_VIRTIO_BALLOON=y' "$_cfg" 2> /dev/null &&
+    grep -q '^CONFIG_PAGE_REPORTING=y' "$_cfg"; then
+	pass "the balloon and free page reporting are on in the built config"
+else
+	fail "the fragment's balloon lines are not in the config the blob was built with"
 fi
 
 # ── The agent survives its own split ────────────────────────────────

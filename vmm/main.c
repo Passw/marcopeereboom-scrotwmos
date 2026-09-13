@@ -563,6 +563,14 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "share setup failed");
 
 	/*
+	 * The balloon is always on: free page reporting needs no fd and no
+	 * config, and lets a cooperative guest hand back RAM it is not
+	 * using.  It costs nothing until the guest reports a page.
+	 */
+	if (vbal_start(&vm) != 0)
+		errx(VMM_EXIT_FAILURE, "balloon setup failed");
+
+	/*
 	 * The pixel window is only worth having when somebody is
 	 * listening: without a bus there is nobody to hand the
 	 * descriptor to, and a guest drawing into memory no one reads
@@ -594,6 +602,7 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_DISK;
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
+	devs |= ACPI_DEV_BALLOON;	/* always present */
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");
@@ -637,6 +646,7 @@ main(int argc, char **argv)
 	vcon_stop();
 	vblk_stop();
 	viofs_stop();
+	vbal_stop();
 	/* The device threads are joined: the verdict is complete. */
 	if (rv >= 0)
 		rv = vm_verdict(rv);
