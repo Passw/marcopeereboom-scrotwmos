@@ -559,8 +559,14 @@ else
 		tail -n 4 "$WORK/vmm-kblob.out" "$WORK/vmm-kblob.err" | sed 's/^/    /'
 		fail "swm-vmm -k did not boot the tampered blob from its descriptor, or misrecorded it"
 	fi
-	truncate -s 512M "$WORK/hole.img"
-	if timeout 30 "$VMM" -k 8 -i 7 -t 1 8< "$OUT/$BLOB" 7< "$WORK/hole.img" \
+	# "The size of RAM": an initrd as large as the guest's RAM leaves no
+	# room above the kernel and is refused by its size before a byte is
+	# read.  RAM is pinned with -m (raw bytes) so the case does not drift
+	# with the default -- at the 3 GiB default this would be a 3 GiB test
+	# file; 128 MiB is above the floor, the kernel fits, a 128 MiB initrd
+	# cannot.
+	truncate -s 128M "$WORK/hole.img"
+	if timeout 30 "$VMM" -k 8 -i 7 -m 134217728 -t 1 8< "$OUT/$BLOB" 7< "$WORK/hole.img" \
 	    < /dev/null > "$WORK/vmm-kbig.log" 2>&1; then
 		fail "swm-vmm accepted an initrd the size of the guest's RAM"
 	elif grep -q 'initrd: [0-9]* bytes, wanted' "$WORK/vmm-kbig.log" && \

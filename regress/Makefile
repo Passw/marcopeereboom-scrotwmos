@@ -109,9 +109,9 @@ $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 $(B)/test_virtio_fs: test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
 # What check-kernel needs beyond the libraries; empty where there is no backend.
 kvm-tests: $(B)/vm_wire_test $(KVM_TESTS)
@@ -140,9 +140,9 @@ $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
