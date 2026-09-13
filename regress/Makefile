@@ -438,6 +438,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo "=== Running VM session tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
+	@echo "=== Running VM share tests ==="
+	@ROOTFS=$(ROOTFS) sh test_vm_share.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
 
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
