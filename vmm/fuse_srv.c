@@ -103,6 +103,7 @@ struct vfs_server {
 	size_t		fh_cap;		/* slots allocated */
 	size_t		max_ino;	/* live-inode ceiling */
 	size_t		max_fh;		/* open-handle ceiling */
+	uint32_t	share_gid;	/* the share's group; 0 = not told */
 	int		init_done;
 	uint32_t	minor;
 	/*
@@ -337,6 +338,12 @@ vfs_server_set_limits(struct vfs_server *s, size_t max_inodes,
 		    max_handles : VFS_MAX_HANDLES;
 }
 
+void
+vfs_server_set_share_gid(struct vfs_server *s, uint32_t share_gid)
+{
+	s->share_gid = share_gid;
+}
+
 /*
  * A name from the guest must be exactly one path component: non-empty,
  * NUL-terminated at namelen-1, no embedded NUL, no '/', and not "." or
@@ -499,10 +506,12 @@ reply_ok(struct reply *r, uint64_t unique, const void *body, size_t blen)
  * wrong (EACCES), a read-only mount (EROFS), a full or over-quota
  * backing store (ENOSPC, EDQUOT), a rename that would cross the share
  * boundary (EXDEV), or a guest that has hit a server ceiling (ENFILE,
- * EMFILE).  EPERM is deliberately absent: its commonest source here is
- * a guest chown/chmod reaching past an owner it does not have -- the
- * DAC model working as designed, not a misconfiguration -- so logging
- * it would report routine `cp -p`/`tar -p` as denials.  The ordinary
+ * EMFILE).  EPERM is deliberately absent: its sources here are a guest
+ * chown/chmod reaching past an owner it does not have, and the server's
+ * own refusal of a chgrp off share_gid (op_setattr) -- guest overreach
+ * either way, the DAC model and the share invariant working as designed,
+ * not a misconfiguration -- so logging it would report routine
+ * `cp -p`/`tar -p` as denials.  The ordinary
  * results a working share returns all day (ENOENT, EEXIST, ENOTEMPTY)
  * and the protocol errors a malformed request earns (EINVAL, EPROTO,
  * ENOSYS, EOVERFLOW) are not here either: logging any of them would
@@ -1280,6 +1289,30 @@ op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
 		return;
 	}
 	/*
+	 * A guest may not chgrp a share file off the share group.  The server
+	 * holds share_gid only as a supplementary group, so the kernel would
+	 * let it chgrp to kvm or its own gid and orphan the file out of the
+	 * share; refuse any FATTR_GID but share_gid, and do it here -- before
+	 * the reopen and the chmod below -- so a refused SETATTR mutates
+	 * nothing.  EPERM is the kernel's own chgrp refusal, indistinguishable
+	 * to the guest, and it is guest overreach rather than an
+	 * operator-fixable state, so it is kept out of the operator log
+	 * (deny_class).  This bounds the chgrp vector only: a guest can still
+	 * chmod the setgid bit off a directory it owns and create files there
+	 * under its private run_gid -- self-scoped, since no peer session
+	 * holds run_gid.  Untold (share_gid 0, only a test -- the transport
+	 * never binds a share to gid 0), the kernel's bound is the only one.
+	 * FATTR_UID is left to the kernel: non-root without CAP_CHOWN a uid
+	 * change to another owner is EPERM, so a guest can neither give a file
+	 * away nor steal one -- an invariant the VMM's privilege drop holds,
+	 * not this file.
+	 */
+	if ((in->valid & FATTR_GID) && s->share_gid != 0 &&
+	    in->gid != s->share_gid) {
+		reply_error(r, h->unique, EPERM);
+		return;
+	}
+	/*
 	 * A real (non-O_PATH) fd is needed to change size or times; O_PATH
 	 * cannot ftruncate or futimens.  reg_reopen refuses anything but a
 	 * regular file, so a device node can never be reopened for I/O here.
@@ -1312,15 +1345,10 @@ op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
 		return;
 	}
 	/*
-	 * chown/chgrp runs as the VMM (non-root, no CAP_CHOWN): a uid change
-	 * to another owner fails EPERM, so a guest can neither give a file
-	 * away nor steal one.  A gid change is bounded to the groups the VMM
-	 * holds (its own, kvm, share_gid); a guest can therefore chgrp its
-	 * own share file to kvm or its own gid -- bounded, not an escape (a
-	 * peer must already hold share_gid to reach the file at all), but a
-	 * deviation from "share files stay share_gid".  Tightening FATTR_GID
-	 * to exactly share_gid needs the FUSE server to be told share_gid,
-	 * which it is not yet.
+	 * A gid change has been bounded to share_gid above; a uid change is
+	 * left to the kernel (EPERM without CAP_CHOWN).  The gid the guest may
+	 * ask for is therefore only share_gid, which the VMM holds, so this
+	 * fchownat succeeds.
 	 */
 	if ((in->valid & (FATTR_UID | FATTR_GID)) &&
 	    fchownat(v->fd, "",

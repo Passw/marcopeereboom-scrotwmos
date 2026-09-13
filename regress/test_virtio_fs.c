@@ -810,7 +810,7 @@ main(void)
 
 	fprintf(stderr, "--- test_virtio_fs ---\n");
 	test_fd();
-	CHECK(viofs_start(&vm, rootfd) == 0, "start: the device takes the dir");
+	CHECK(viofs_start(&vm, rootfd, 0) == 0, "start: the device takes the dir");
 	test_probe();
 	test_roundtrip();
 	test_framing();

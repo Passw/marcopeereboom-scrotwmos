@@ -41,6 +41,10 @@
 
 #include <linux/fuse.h>
 
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE	(1 << 0)
+#endif
+
 static int	tests, failures;
 
 static void
@@ -133,6 +137,37 @@ do_lookup(struct vfs_server *s, uint64_t parent, const char *name,
 		*nid = e->nodeid;
 	}
 	return (err);
+}
+
+/* Create a regular file under the root and release its handle, leaving it. */
+static void
+mk_reg(struct vfs_server *s, const char *name)
+{
+	unsigned char		body[sizeof(struct fuse_create_in) + 64];
+	struct fuse_create_in	*ci = (void *)body;
+	struct fuse_entry_out	*eo;
+	struct fuse_release_in	 rr;
+	void			*b;
+	size_t			 nl = strlen(name) + 1;
+
+	if (nl > 64) {
+		check(0, "mk_reg: name too long (test bug)");
+		return;
+	}
+	memset(ci, 0, sizeof(*ci));
+	ci->flags = O_RDWR;
+	ci->mode = 0644;
+	memcpy(body + sizeof(*ci), name, nl);
+	if (serve(s, mkreq(FUSE_CREATE, 1, body, sizeof(*ci) + nl), &b,
+	    NULL) != 0) {
+		check(0, "mk_reg: CREATE failed (test setup)");
+		return;
+	}
+	eo = b;
+	memset(&rr, 0, sizeof(rr));
+	rr.fh = ((struct fuse_open_out *)((uint8_t *)b + sizeof(*eo)))->fh;
+	(void)serve(s, mkreq(FUSE_RELEASE, eo->nodeid, &rr, sizeof(rr)), NULL,
+	    NULL);
 }
 
 int
@@ -1417,6 +1452,245 @@ main(void)
 			(void)unlinkat(AT_FDCWD, r2, AT_REMOVEDIR);
 		} else
 			printf("  (could not set up inode-cap server; skipped)\n");
+	}
+
+	/*
+	 * --- F3: the negative / escape matrix ---
+	 * On a fresh server, so the handle-cap section above (which leaves s's
+	 * table full) cannot starve these CREATEs and the order does not
+	 * matter.
+	 */
+	{
+		struct vfs_server	*sn = vfs_server_new(rootfd);
+		struct fuse_init_in	 ni;
+
+		if (sn == NULL)
+			check(0, "F3: could not make a server");
+		else {
+		memset(&ni, 0, sizeof(ni));
+		ni.major = 7;
+		ni.minor = 31;
+		(void)serve(sn, mkreq(FUSE_INIT, 0, &ni, sizeof(ni)), NULL, NULL);
+
+		/*
+		 * A guest cannot create a device node: MKNOD is simply not
+		 * served, so it falls to the ENOSYS default like any unhandled
+		 * opcode.  This is a tripwire -- it fails the day someone wires
+		 * an op_mknod in -- not a proof of a refusal path, so it claims
+		 * only what it shows.
+		 */
+		{
+			struct fuse_mknod_in	*mk = (void *)buf;
+			size_t			 o;
+
+			memset(mk, 0, sizeof(*mk));
+			mk->mode = S_IFCHR | 0666;
+			mk->rdev = 0;			/* would-be /dev/null (1,3) */
+			o = sizeof(*mk);
+			memcpy(buf + o, "nod", 4);
+			o += 4;
+			rl = mkreq(FUSE_MKNOD, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -ENOSYS,
+			    "MKNOD is not served (no device-node op): falls to "
+			    "ENOSYS");
+		}
+
+		/* MKDIR over an existing name is EEXIST, not a silent success. */
+		{
+			struct fuse_mkdir_in	*mi3 = (void *)buf;
+			size_t			 o;
+
+			memset(mi3, 0, sizeof(*mi3));
+			mi3->mode = 0755;
+			o = sizeof(*mi3);
+			memcpy(buf + o, "e3dir", 6);
+			o += 6;
+			rl = mkreq(FUSE_MKDIR, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == 0, "MKDIR e3dir");
+			rl = mkreq(FUSE_MKDIR, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -EEXIST,
+			    "MKDIR over an existing name is EEXIST");
+		}
+
+		/* RMDIR of a non-empty directory is ENOTEMPTY. */
+		{
+			struct fuse_create_in	*ci3 = (void *)buf;
+			struct fuse_release_in	 rr;
+			uint64_t		 dnode = 0, cfh = 0;
+			void			*b3;
+
+			if (do_lookup(sn, 1, "e3dir", &dnode) == 0 &&
+			    dnode != 0) {
+				memset(ci3, 0, sizeof(*ci3));
+				ci3->flags = O_RDWR;
+				ci3->mode = 0644;
+				memcpy(buf + sizeof(*ci3), "kid", 4);
+				rl = mkreq(FUSE_CREATE, dnode, buf,
+				    sizeof(*ci3) + 4);
+				if (serve(sn, rl, &b3, NULL) == 0)
+					cfh = ((struct fuse_open_out *)
+					    ((uint8_t *)b3 +
+					    sizeof(struct fuse_entry_out)))->fh;
+				rl = mkreq(FUSE_RMDIR, 1, "e3dir", 6);
+				check(serve(sn, rl, NULL, NULL) == -ENOTEMPTY,
+				    "RMDIR of a non-empty directory is "
+				    "ENOTEMPTY");
+				memset(&rr, 0, sizeof(rr));
+				rr.fh = cfh;
+				rl = mkreq(FUSE_RELEASE, dnode, &rr, sizeof(rr));
+				(void)serve(sn, rl, NULL, NULL);
+				rl = mkreq(FUSE_UNLINK, dnode, "kid", 4);
+				(void)serve(sn, rl, NULL, NULL);
+			}
+			rl = mkreq(FUSE_RMDIR, 1, "e3dir", 6);
+			(void)serve(sn, rl, NULL, NULL);
+		}
+
+		/* RENAME may not name .., . or a path with / on either side. */
+		{
+			struct fuse_rename2_in	*r2;
+			size_t			 o;
+
+			/* Two real files: r3 (source) and r3b (target). */
+			mk_reg(sn, "r3");
+			mk_reg(sn, "r3b");
+
+			r2 = (void *)buf;
+			memset(r2, 0, sizeof(*r2));
+			r2->newdir = 1;
+			o = sizeof(*r2);
+			memcpy(buf + o, "..", 3);		/* oldname */
+			o += 3;
+			memcpy(buf + o, "ok", 3);		/* newname */
+			o += 3;
+			rl = mkreq(FUSE_RENAME2, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			    "RENAME with .. as the old name is refused EINVAL");
+
+			r2 = (void *)buf;
+			memset(r2, 0, sizeof(*r2));
+			r2->newdir = 1;
+			o = sizeof(*r2);
+			memcpy(buf + o, ".", 2);			/* oldname . */
+			o += 2;
+			memcpy(buf + o, "ok", 3);
+			o += 3;
+			rl = mkreq(FUSE_RENAME2, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			    "RENAME with . as the old name is refused EINVAL");
+
+			r2 = (void *)buf;
+			memset(r2, 0, sizeof(*r2));
+			r2->newdir = 1;
+			o = sizeof(*r2);
+			memcpy(buf + o, "r3", 3);		/* oldname (exists) */
+			o += 3;
+			memcpy(buf + o, "..", 3);		/* newname .. */
+			o += 3;
+			rl = mkreq(FUSE_RENAME2, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			    "RENAME to .. as the new name is refused EINVAL");
+
+			r2 = (void *)buf;
+			memset(r2, 0, sizeof(*r2));
+			r2->newdir = 1;
+			o = sizeof(*r2);
+			memcpy(buf + o, "r3", 3);		/* oldname (exists) */
+			o += 3;
+			memcpy(buf + o, "a/b", 4);		/* newname w/ slash */
+			o += 4;
+			rl = mkreq(FUSE_RENAME2, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			    "RENAME to a name with a slash is refused EINVAL");
+
+			/* RENAME_NOREPLACE onto an existing name is EEXIST. */
+			r2 = (void *)buf;
+			memset(r2, 0, sizeof(*r2));
+			r2->newdir = 1;
+			r2->flags = RENAME_NOREPLACE;
+			o = sizeof(*r2);
+			memcpy(buf + o, "r3", 3);
+			o += 3;
+			memcpy(buf + o, "r3b", 4);
+			o += 4;
+			rl = mkreq(FUSE_RENAME2, 1, buf, o);
+			check(serve(sn, rl, NULL, NULL) == -EEXIST,
+			    "RENAME_NOREPLACE onto an existing name is EEXIST");
+
+			(void)serve(sn, mkreq(FUSE_UNLINK, 1, "r3", 3), NULL,
+			    NULL);
+			(void)serve(sn, mkreq(FUSE_UNLINK, 1, "r3b", 4), NULL,
+			    NULL);
+		}
+
+		vfs_server_free(sn);
+		}
+	}
+
+	/* SETATTR chgrp is bounded to share_gid once the server is told it. */
+	{
+		struct vfs_server	*tg = vfs_server_new(rootfd);
+		struct fuse_init_in	 gii;
+		struct fuse_create_in	*gci = (void *)buf;
+		struct fuse_setattr_in	*sa;
+		struct fuse_release_in	 rr;
+		void			*b3;
+		uint64_t		 gf = 0, gfh = 0;
+
+		if (tg != NULL) {
+			memset(&gii, 0, sizeof(gii));
+			gii.major = 7;
+			gii.minor = 31;
+			(void)serve(tg, mkreq(FUSE_INIT, 0, &gii, sizeof(gii)),
+			    NULL, NULL);
+
+			memset(gci, 0, sizeof(*gci));
+			gci->flags = O_RDWR;
+			gci->mode = 0644;
+			memcpy(buf + sizeof(*gci), "g3", 3);
+			if (serve(tg, mkreq(FUSE_CREATE, 1, buf, sizeof(*gci) + 3),
+			    &b3, NULL) == 0) {
+				gf = ((struct fuse_entry_out *)b3)->nodeid;
+				gfh = ((struct fuse_open_out *)((uint8_t *)b3 +
+				    sizeof(struct fuse_entry_out)))->fh;
+			}
+
+			/*
+			 * share_gid is our own gid, which the kernel will let a
+			 * non-root chgrp set: a chgrp to it is allowed.
+			 */
+			vfs_server_set_share_gid(tg, (uint32_t)getgid());
+			sa = (void *)buf;
+			memset(sa, 0, sizeof(*sa));
+			sa->valid = FATTR_GID;
+			sa->gid = (uint32_t)getgid();
+			rl = mkreq(FUSE_SETATTR, gf, buf, sizeof(*sa));
+			check(serve(tg, rl, NULL, NULL) == 0,
+			    "SETATTR chgrp to share_gid is allowed");
+
+			/*
+			 * Now make share_gid a group we are NOT: a chgrp to our
+			 * own gid is one the kernel WOULD allow, so the EPERM can
+			 * only be the server's own refusal, not the kernel's --
+			 * the check is what is under test, isolated.
+			 */
+			vfs_server_set_share_gid(tg, (uint32_t)getgid() + 1000000u);
+			sa = (void *)buf;
+			memset(sa, 0, sizeof(*sa));
+			sa->valid = FATTR_GID;
+			sa->gid = (uint32_t)getgid();		/* kernel would allow */
+			rl = mkreq(FUSE_SETATTR, gf, buf, sizeof(*sa));
+			check(serve(tg, rl, NULL, NULL) == -EPERM,
+			    "SETATTR chgrp off share_gid is refused by the server");
+
+			memset(&rr, 0, sizeof(rr));
+			rr.fh = gfh;
+			(void)serve(tg, mkreq(FUSE_RELEASE, gf, &rr, sizeof(rr)),
+			    NULL, NULL);
+			(void)serve(tg, mkreq(FUSE_UNLINK, 1, "g3", 3), NULL,
+			    NULL);
+			vfs_server_free(tg);
+		}
 	}
 
 	/* --- the operator's denial log (vfs_deny_note) --- */

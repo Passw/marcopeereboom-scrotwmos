@@ -276,7 +276,7 @@ int	vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 /* virtio_fs.c — the share; root_fd is the monitor's validated dirfd. */
 /* Refuses a share fd that is not a directory. */
 int	viofs_check_fd(int fd);
-int	viofs_start(struct vm *vm, int root_fd);
+int	viofs_start(struct vm *vm, int root_fd, uint32_t share_gid);
 void	viofs_stop(void);
 int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

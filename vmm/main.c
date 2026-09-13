@@ -420,7 +420,8 @@ main(int argc, char **argv)
 	struct guest_user	 guser, *user = NULL;
 	const char		*kexp = NULL, *iexp = NULL;
 	uint64_t		 ram = VMM_RAM_SIZE;
-	unsigned		 devs, share_gid = 0;
+	unsigned		 devs;
+	uint32_t		 share_gid = 0;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 
@@ -468,7 +469,7 @@ main(int argc, char **argv)
 			share = parse_num(optarg, 0, "s");
 			break;
 		case 'g':
-			share_gid = (unsigned)parse_num(optarg, 0, "g");
+			share_gid = (uint32_t)parse_num(optarg, 0, "g");
 			break;
 		case 'd':
 			dopt = optarg;
@@ -571,7 +572,7 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "disk setup failed");
 
 	/* A share that is not a directory is refused the same way. */
-	if (share >= 0 && viofs_start(&vm, share) != 0)
+	if (share >= 0 && viofs_start(&vm, share, share_gid) != 0)
 		errx(VMM_EXIT_FAILURE, "share setup failed");
 
 	/*

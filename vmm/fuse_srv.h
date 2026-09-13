@@ -77,6 +77,19 @@ void			 vfs_server_set_limits(struct vfs_server *s,
 			    size_t max_inodes, size_t max_handles);
 
 /*
+ * Tell the server the share's group.  With it set, a guest chgrp
+ * (SETATTR FATTR_GID) to any group but this one is refused EPERM: it
+ * closes the chgrp vector for orphaning a file out of the share group,
+ * which the kernel alone would allow to any group the VMM holds (kvm,
+ * its own).  The kernel bounds a uid change and a chgrp to a group the
+ * VMM does not hold.  Left unset (0) only the kernel's bound applies;
+ * the transport binds a share above the session floor, never gid 0, so
+ * 0 is unambiguously "not told".
+ */
+void			 vfs_server_set_share_gid(struct vfs_server *s,
+			    uint32_t share_gid);
+
+/*
  * Serve one request.  in/inlen is the request as delivered (a
  * fuse_in_header followed by the op body); out is a buffer of outcap
  * bytes for the reply (a fuse_out_header followed by the op reply).
