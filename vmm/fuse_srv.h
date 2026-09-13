@@ -90,4 +90,22 @@ void			 vfs_server_set_limits(struct vfs_server *s,
 int	vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
 	    void *out, size_t outcap, size_t *outlen);
 
+/* A denial line and a little room to grow; strerror and two ids are short. */
+#define VFS_DENY_LINE_MAX	160
+
+/*
+ * Note one just-sent reply for the operator's denial log.  Returns 1 and
+ * fills line (a message, no newline) when the operator should see it now;
+ * 0, leaving line empty, when err is not an operator-actionable class
+ * (only a wrong group/mode/mount, no space, or a hit ceiling qualifies --
+ * ENOENT/EEXIST/EINVAL and the like are ordinary and stay silent), or
+ * when a line was already emitted within the rate window (the denial is
+ * folded into a count the next emitted line carries).  now_s is a
+ * monotonic clock in seconds.  Its own function, and the rate state its
+ * only caller-visible effect, so the whole policy is unit-testable
+ * without a clock or a captured stderr.
+ */
+int	vfs_deny_note(struct vfs_server *s, uint32_t opcode, uint32_t uid,
+	    uint32_t gid, int err, double now_s, char *line, size_t linelen);
+
 #endif /* _FUSE_SRV_H_ */

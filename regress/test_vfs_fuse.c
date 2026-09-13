@@ -1419,6 +1419,297 @@ main(void)
 			printf("  (could not set up inode-cap server; skipped)\n");
 	}
 
+	/* --- the operator's denial log (vfs_deny_note) --- */
+	{
+		char	line[VFS_DENY_LINE_MAX];
+
+		/* Every actionable errno emits, each with its own cause text. */
+		{
+			static const struct { int e; const char *cause; } act[] = {
+				{ EACCES, "permission denied" },
+				{ EROFS,  "read-only" },
+				{ ENOSPC, "backing store is full" },
+				{ EDQUOT, "disk quota" },
+				{ EXDEV,  "cross the share boundary" },
+				{ ENFILE, "live-inode ceiling" },
+				{ EMFILE, "open-handle ceiling" },
+			};
+			struct vfs_server	*ta = vfs_server_new(rootfd);
+			size_t			 i;
+			int			 ok = 1;
+
+			if (ta == NULL)
+				check(0, "deny-log: could not make a server");
+			else {
+				for (i = 0; i < sizeof(act) / sizeof(act[0]); i++) {
+					/* Each well past the window, so each emits. */
+					double	now = 100.0 + (double)i * 4.0;
+
+					if (vfs_deny_note(ta, FUSE_CREATE, 1, 1,
+					    act[i].e, now, line, sizeof(line)) != 1 ||
+					    strstr(line, act[i].cause) == NULL)
+						ok = 0;
+				}
+				check(ok, "deny-log: every actionable errno emits, "
+				    "each with its own cause");
+				vfs_server_free(ta);
+			}
+		}
+
+		/* No non-actionable errno is logged -- EPERM among them. */
+		{
+			static const int non[] = { ENOENT, EEXIST, ENOTEMPTY,
+			    EINVAL, EPERM, EPROTO, ENOSYS, EOVERFLOW };
+			struct vfs_server	*tn = vfs_server_new(rootfd);
+			size_t			 i;
+			int			 ok = 1;
+
+			if (tn != NULL) {
+				for (i = 0; i < sizeof(non) / sizeof(non[0]); i++) {
+					line[0] = 'x';
+					if (vfs_deny_note(tn, FUSE_CREATE, 1, 1,
+					    non[i], 100.0, line, sizeof(line)) != 0 ||
+					    line[0] != '\0')
+						ok = 0;
+				}
+				check(ok, "deny-log: no non-actionable errno is "
+				    "logged (EPERM included)");
+				vfs_server_free(tn);
+			}
+		}
+
+		/* op_name maps the aliases and the unknown default. */
+		{
+			struct vfs_server	*to = vfs_server_new(rootfd);
+			int			 ok = 1;
+
+			if (to != NULL) {
+				if (vfs_deny_note(to, FUSE_WRITE, 1, 1, EACCES,
+				    100.0, line, sizeof(line)) != 1 ||
+				    strstr(line, "write denied") == NULL)
+					ok = 0;
+				if (vfs_deny_note(to, FUSE_RENAME2, 1, 1, EACCES,
+				    104.0, line, sizeof(line)) != 1 ||
+				    strstr(line, "rename denied") == NULL)
+					ok = 0;
+				if (vfs_deny_note(to, FUSE_SETLKW, 1, 1, EACCES,
+				    108.0, line, sizeof(line)) != 1 ||
+				    strstr(line, "setlk denied") == NULL)
+					ok = 0;
+				if (vfs_deny_note(to, 4242u, 1, 1, EACCES,
+				    112.0, line, sizeof(line)) != 1 ||
+				    strstr(line, "op denied") == NULL)
+					ok = 0;
+				check(ok, "deny-log: op_name maps write, the rename2/"
+				    "setlkw aliases, and the unknown default");
+				vfs_server_free(to);
+			}
+		}
+
+		/* The first line's exact text: op, labelled guest ids, cause. */
+		{
+			struct vfs_server	*te = vfs_server_new(rootfd);
+
+			if (te != NULL) {
+				check(vfs_deny_note(te, FUSE_CREATE, 500002, 500500,
+				    EACCES, 100.0, line, sizeof(line)) == 1 &&
+				    strcmp(line, "share: create denied for guest "
+				    "uid=500002 gid=500500: permission denied "
+				    "(check share_gid and the setgid share dir)")
+				    == 0,
+				    "deny-log: the first EACCES line is exact");
+
+				/* Two folded inside the window, then the count emits. */
+				check(vfs_deny_note(te, FUSE_WRITE, 1, 1, EACCES,
+				    100.5, line, sizeof(line)) == 0 &&
+				    vfs_deny_note(te, FUSE_WRITE, 1, 1, EROFS,
+				    101.0, line, sizeof(line)) == 0,
+				    "deny-log: denials inside the window fold");
+				check(vfs_deny_note(te, FUSE_MKDIR, 500002, 500500,
+				    EROFS, 103.0, line, sizeof(line)) == 1 &&
+				    strcmp(line, "share: mkdir denied for guest "
+				    "uid=500002 gid=500500: the share is mounted "
+				    "read-only (+2 more)") == 0,
+				    "deny-log: the line after the window carries the "
+				    "fold count");
+				vfs_server_free(te);
+			}
+		}
+
+		/* The window edge is inclusive: exactly a window later emits. */
+		{
+			struct vfs_server	*tw = vfs_server_new(rootfd);
+
+			if (tw != NULL) {
+				check(vfs_deny_note(tw, FUSE_WRITE, 1, 1, EACCES,
+				    50.0, line, sizeof(line)) == 1,
+				    "deny-log: the first denial on a fresh server "
+				    "emits");
+				check(vfs_deny_note(tw, FUSE_WRITE, 1, 1, EACCES,
+				    51.9, line, sizeof(line)) == 0,
+				    "deny-log: 0.1s before the edge still folds");
+				check(vfs_deny_note(tw, FUSE_WRITE, 1, 1, EACCES,
+				    52.0, line, sizeof(line)) == 1,
+				    "deny-log: exactly a window later emits (>=, not "
+				    ">)");
+				vfs_server_free(tw);
+			}
+		}
+
+		/* A non-advancing clock emits, never wedges the log shut. */
+		{
+			struct vfs_server	*tb = vfs_server_new(rootfd);
+
+			if (tb != NULL) {
+				check(vfs_deny_note(tb, FUSE_WRITE, 1, 1, EACCES,
+				    100.0, line, sizeof(line)) == 1,
+				    "deny-log: a fresh denial emits");
+				check(vfs_deny_note(tb, FUSE_WRITE, 1, 1, EACCES,
+				    50.0, line, sizeof(line)) == 1,
+				    "deny-log: a backward clock emits, not folds");
+				vfs_server_free(tb);
+			}
+		}
+
+		/*
+		 * The first denial emits under a window's worth of uptime: a
+		 * fresh server has never emitted, so the window test is not what
+		 * lets the first line out.
+		 */
+		{
+			struct vfs_server	*tf = vfs_server_new(rootfd);
+
+			if (tf != NULL) {
+				check(vfs_deny_note(tf, FUSE_WRITE, 1, 1, EACCES,
+				    1.0, line, sizeof(line)) == 1,
+				    "deny-log: the first line emits under a window of "
+				    "uptime");
+				vfs_server_free(tf);
+			}
+		}
+
+		/* A non-actionable denial inside the window folds nothing. */
+		{
+			struct vfs_server	*tc = vfs_server_new(rootfd);
+
+			if (tc != NULL) {
+				(void)vfs_deny_note(tc, FUSE_WRITE, 1, 1, EACCES,
+				    100.0, line, sizeof(line));	/* emit, fold=0 */
+				(void)vfs_deny_note(tc, FUSE_LOOKUP, 1, 1, ENOENT,
+				    100.5, line, sizeof(line));	/* silent, no fold */
+				(void)vfs_deny_note(tc, FUSE_WRITE, 1, 1, EACCES,
+				    100.6, line, sizeof(line));	/* folds: count 1 */
+				check(vfs_deny_note(tc, FUSE_MKDIR, 1, 1, EACCES,
+				    103.0, line, sizeof(line)) == 1 &&
+				    strstr(line, "(+1 more)") != NULL,
+				    "deny-log: an ordinary miss inside the window is "
+				    "not counted");
+				vfs_server_free(tc);
+			}
+		}
+
+		/* No buffer, no note -- and no state touched. */
+		{
+			struct vfs_server	*tz = vfs_server_new(rootfd);
+
+			if (tz != NULL) {
+				(void)vfs_deny_note(tz, FUSE_WRITE, 1, 1, EACCES,
+				    100.0, line, sizeof(line));	/* emit, fold=0 */
+				check(vfs_deny_note(tz, FUSE_CREATE, 1, 1, EACCES,
+				    100.5, NULL, 0) == 0,
+				    "deny-log: a null line buffer notes nothing");
+				check(vfs_deny_note(tz, FUSE_MKDIR, 1, 1, EACCES,
+				    103.0, line, sizeof(line)) == 1 &&
+				    strstr(line, "more") == NULL,
+				    "deny-log: the null call folded nothing");
+				vfs_server_free(tz);
+			}
+		}
+	}
+
+	/*
+	 * Wiring: a real denial through vfs_serve reaches the operator's
+	 * stderr, and an ordinary miss on the same captured path does not.
+	 * DAC is what makes the create fail, so root -- which bypasses it --
+	 * cannot run this; say so rather than skip in silence.
+	 */
+	if (getuid() == 0)
+		check(1, "deny-log wiring: skipped (running as root, DAC bypassed)");
+	else {
+		char	rw[] = "/tmp/swm-vfsdeny.XXXXXX";
+		char	*rwd = mkdtemp(rw);
+
+		if (rwd == NULL)
+			check(0, "deny-log wiring: mkdtemp failed");
+		else {
+			int			 rwfd = open(rwd,
+			    O_RDONLY | O_DIRECTORY);
+			struct vfs_server	*tw = (rwfd >= 0) ?
+			    vfs_server_new(rwfd) : NULL;
+
+			if (tw == NULL)
+				check(0, "deny-log wiring: could not make a server");
+			else {
+				struct fuse_init_in	wii;
+				struct fuse_create_in	*cc = (void *)buf;
+				char			cap[1024];
+				FILE			*tmp = tmpfile();
+				int			saved = dup(2);
+				size_t			n = 0;
+
+				memset(&wii, 0, sizeof(wii));
+				wii.major = 7;
+				wii.minor = 31;
+				rl = mkreq(FUSE_INIT, 0, &wii, sizeof(wii));
+				(void)serve(tw, rl, NULL, NULL);
+
+				/* Read-only so the create is denied EACCES. */
+				(void)fchmod(rwfd, 0555);
+				if (tmp != NULL)
+					(void)dup2(fileno(tmp), 2);
+
+				/*
+				 * Under capture and on a still-fresh server: the miss
+				 * comes first, so if a lookup ENOENT were actionable it
+				 * would emit here (deny_seen is 0, nothing to fold) --
+				 * its absence below is genuine, not suppression.
+				 */
+				rl = mkreq(FUSE_LOOKUP, 1, "none", 5);
+				(void)serve(tw, rl, NULL, NULL);
+
+				memset(cc, 0, sizeof(*cc));
+				cc->flags = O_RDWR;
+				cc->mode = 0644;
+				memcpy(buf + sizeof(*cc), "x", 2);
+				rl = mkreq(FUSE_CREATE, 1, buf, sizeof(*cc) + 2);
+				check(serve(tw, rl, NULL, NULL) == -EACCES,
+				    "deny-log wiring: a create in a ro share is EACCES");
+
+				fflush(stderr);
+				if (saved >= 0)
+					(void)dup2(saved, 2);
+				if (saved >= 0)
+					(void)close(saved);
+				if (tmp != NULL) {
+					rewind(tmp);
+					n = fread(cap, 1, sizeof(cap) - 1, tmp);
+					(void)fclose(tmp);
+				}
+				cap[n] = '\0';
+				check(strstr(cap, "share: create denied") != NULL,
+				    "deny-log wiring: the EACCES reached stderr");
+				check(strstr(cap, "lookup") == NULL,
+				    "deny-log wiring: the ordinary miss did not");
+
+				(void)fchmod(rwfd, 0755);
+				vfs_server_free(tw);
+			}
+			if (rwfd >= 0)
+				(void)close(rwfd);
+			(void)unlinkat(AT_FDCWD, rwd, AT_REMOVEDIR);
+		}
+	}
+
 	vfs_server_free(s);
 	(void)unlinkat(rootfd, "typed", 0);
 	(void)unlinkat(rootfd, "typedir", AT_REMOVEDIR);

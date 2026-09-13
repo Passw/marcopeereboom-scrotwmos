@@ -32,6 +32,7 @@
 #include <sys/vfs.h>
 
 #include <dirent.h>
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -104,6 +105,14 @@ struct vfs_server {
 	size_t		max_fh;		/* open-handle ceiling */
 	int		init_done;
 	uint32_t	minor;
+	/*
+	 * The operator's denial log, rate-limited (vfs_deny_note).  A
+	 * guest that cannot write the share retries in a tight loop, so
+	 * one line per window carries a count of what it stood in for.
+	 */
+	double		deny_last;	/* monotonic seconds of the last line */
+	unsigned	deny_folded;	/* denials folded since that line */
+	int		deny_seen;	/* a line has been emitted at all */
 };
 
 static int
@@ -436,6 +445,7 @@ struct reply {
 	uint8_t	*buf;
 	size_t	 cap;
 	size_t	 len;		/* set on return */
+	int	 err;		/* the errno just replied, 0 on success */
 	int	 framed;	/* 1 = a reply fits, 0 = could not frame */
 };
 
@@ -454,6 +464,7 @@ reply_error(struct reply *r, uint64_t unique, int err)
 	h.unique = unique;
 	memcpy(r->buf, &h, sizeof(h));
 	r->len = sizeof(h);
+	r->err = err;
 	r->framed = 1;
 }
 
@@ -474,7 +485,136 @@ reply_ok(struct reply *r, uint64_t unique, const void *body, size_t blen)
 	if (blen > 0)
 		memcpy(r->buf + sizeof(h), body, blen);
 	r->len = sizeof(h) + blen;
+	r->err = 0;
 	r->framed = 1;
+}
+
+/* --- the operator's denial log ------------------------------------------ */
+
+/* One operator line per this many seconds; the rest are folded into a count. */
+#define VFS_DENY_WINDOW_S	2.0
+
+/*
+ * The errnos an operator can act on: a share whose group or mode is
+ * wrong (EACCES), a read-only mount (EROFS), a full or over-quota
+ * backing store (ENOSPC, EDQUOT), a rename that would cross the share
+ * boundary (EXDEV), or a guest that has hit a server ceiling (ENFILE,
+ * EMFILE).  EPERM is deliberately absent: its commonest source here is
+ * a guest chown/chmod reaching past an owner it does not have -- the
+ * DAC model working as designed, not a misconfiguration -- so logging
+ * it would report routine `cp -p`/`tar -p` as denials.  The ordinary
+ * results a working share returns all day (ENOENT, EEXIST, ENOTEMPTY)
+ * and the protocol errors a malformed request earns (EINVAL, EPROTO,
+ * ENOSYS, EOVERFLOW) are not here either: logging any of them would
+ * bury the one line that matters in noise.
+ */
+static int
+deny_class(int err)
+{
+	switch (err) {
+	case EACCES:
+	case EROFS:
+	case ENOSPC:
+	case EDQUOT:
+	case EXDEV:
+	case ENFILE:	/* the live-inode ceiling */
+	case EMFILE:	/* the open-handle ceiling */
+		return (1);
+	default:
+		return (0);
+	}
+}
+
+/*
+ * The cause in words the operator reads, as a fixed literal per errno.
+ * Never strerror(3): this runs after the VMM's seccomp filter is
+ * installed, and strerror routes an unknown-locale message through
+ * gettext, which mmap(2)s a catalog -- a syscall the filter does not
+ * allow, so a single denial under a translated LANG would SIGKILL the
+ * VMM.  A closed table has one syscall footprint (the warnx write) and
+ * one wording on every operator's box.
+ */
+static const char *
+deny_cause(int err)
+{
+	switch (err) {
+	case EACCES:	return ("permission denied (check share_gid and the "
+			    "setgid share dir)");
+	case EROFS:	return ("the share is mounted read-only");
+	case ENOSPC:	return ("the share's backing store is full");
+	case EDQUOT:	return ("the share is over its disk quota");
+	case EXDEV:	return ("a rename may not cross the share boundary");
+	case ENFILE:	return ("the server's live-inode ceiling is reached");
+	case EMFILE:	return ("the server's open-handle ceiling is reached");
+	default:	return ("denied");
+	}
+}
+
+/* The op an operator would recognise, not the wire constant. */
+static const char *
+op_name(uint32_t opcode)
+{
+	switch (opcode) {
+	case FUSE_LOOKUP:	return ("lookup");
+	case FUSE_GETATTR:	return ("getattr");
+	case FUSE_SETATTR:	return ("setattr");
+	case FUSE_READLINK:	return ("readlink");
+	case FUSE_MKDIR:	return ("mkdir");
+	case FUSE_UNLINK:	return ("unlink");
+	case FUSE_RMDIR:	return ("rmdir");
+	case FUSE_RENAME:	return ("rename");
+	case FUSE_RENAME2:	return ("rename");
+	case FUSE_OPEN:		return ("open");
+	case FUSE_OPENDIR:	return ("opendir");
+	case FUSE_CREATE:	return ("create");
+	case FUSE_READ:		return ("read");
+	case FUSE_WRITE:	return ("write");
+	case FUSE_READDIR:	return ("readdir");
+	case FUSE_FSYNC:	return ("fsync");
+	case FUSE_FSYNCDIR:	return ("fsyncdir");
+	case FUSE_FLUSH:	return ("flush");
+	case FUSE_STATFS:	return ("statfs");
+	case FUSE_GETLK:	return ("getlk");
+	case FUSE_SETLK:	return ("setlk");
+	case FUSE_SETLKW:	return ("setlk");
+	default:		return ("op");
+	}
+}
+
+int
+vfs_deny_note(struct vfs_server *s, uint32_t opcode, uint32_t uid,
+    uint32_t gid, int err, double now_s, char *line, size_t linelen)
+{
+	char	tail[24] = "";
+
+	if (line == NULL || linelen == 0)
+		return (0);
+	line[0] = '\0';
+	if (!deny_class(err))
+		return (0);
+	/*
+	 * One line per window.  A denial inside it is folded into a count the
+	 * next emitted line carries, so a retry storm cannot flood the
+	 * operator's log yet none of it is lost to silence.  Fold only while
+	 * the clock has advanced: a monotonic read that failed (now_s left
+	 * 0.0) or somehow went backwards must not wedge the log shut, so a
+	 * non-advancing clock emits rather than swallows.
+	 */
+	if (s->deny_seen && now_s >= s->deny_last &&
+	    now_s - s->deny_last < VFS_DENY_WINDOW_S) {
+		s->deny_folded++;
+		return (0);
+	}
+	if (s->deny_folded > 0)
+		(void)snprintf(tail, sizeof(tail), " (+%u more)", s->deny_folded);
+	(void)snprintf(line, linelen,
+	    "share: %s denied for guest uid=%u gid=%u: %s%s",
+	    op_name(opcode), (unsigned)uid, (unsigned)gid, deny_cause(err),
+	    tail);
+	s->deny_folded = 0;
+	s->deny_last = now_s;
+	s->deny_seen = 1;
+	return (1);
 }
 
 /* --- op handlers -------------------------------------------------------- */
@@ -959,6 +1099,7 @@ op_read(struct vfs_server *s, const struct fuse_in_header *h,
 		oh.unique = h->unique;
 		memcpy(r->buf, &oh, sizeof(oh));
 		r->len = sizeof(oh) + (size_t)n;
+		r->err = 0;		/* a hand-framed success keeps the invariant */
 		r->framed = 1;
 	}
 }
@@ -1116,6 +1257,7 @@ op_readdir(struct vfs_server *s, const struct fuse_in_header *h,
 		oh.unique = h->unique;
 		memcpy(r->buf, &oh, sizeof(oh));
 		r->len = sizeof(oh) + used;
+		r->err = 0;		/* a hand-framed success keeps the invariant */
 		r->framed = 1;
 	}
 }
@@ -1377,6 +1519,7 @@ vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
 	r.buf = out;
 	r.cap = outcap;
 	r.len = 0;
+	r.err = 0;
 	r.framed = 0;
 
 	/* INIT must come first; before it, only INIT is honoured. */
@@ -1419,6 +1562,23 @@ vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
 done:
 	if (!r.framed)
 		return (-1);
+	/*
+	 * A framed reply that carries an operator-actionable errno gets one
+	 * rate-limited line on the VMM's stderr, where every other VMM
+	 * diagnostic already goes, so "the guest cannot write /share" has a
+	 * cause the operator can see and fix.
+	 */
+	if (r.err != 0) {
+		char		line[VFS_DENY_LINE_MAX];
+		struct timespec	ts;
+		double		now = 0.0;
+
+		if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+			now = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+		if (vfs_deny_note(s, h->opcode, h->uid, h->gid, r.err, now,
+		    line, sizeof(line)))
+			warnx("%s", line);
+	}
 	*outlen = r.len;
 	return (0);
 }
