@@ -89,10 +89,11 @@ VMM="$ROOT/build/vmm/swm-vmm"
 HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
-# Five artifact asserts and fifty over swm-vmm; the qemu wire leg
+# Four always-run artifact asserts and fifty over swm-vmm; the qemu boot
+# leg (hello plus the W^X verdict, two) needs qemu; the qemu wire leg
 # (three) only stands in where swm-vmm cannot run.
-PLAN=$((55 + (1 - VMM_OK) * 3))
-[ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 1
+PLAN=$((56 + (1 - VMM_OK) * 3))
+[ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
 # stdin comes from /dev/null: -nographic qemu muxes its monitor on
@@ -158,6 +159,18 @@ if [ -n "$QEMU" ]; then
 	else
 		tail -10 "$WORK/serial.log" | sed 's/^/    /'
 		fail "no hello from guest (TCG boot)"
+	fi
+	# W^X is required.  DEBUG_WX (pinned on in the fragment) audits the
+	# kernel page tables at boot and prints the verdict; assert it is
+	# clean, so a config change that maps a page writable and executable
+	# in the static kernel -- dropping the STRICT_KERNEL_RWX enforcer
+	# included -- is caught here.  It passes today; it is a standing guard
+	# on the requirement, not proof of any one option.
+	if grep -q 'Checked W+X mappings: passed' "$WORK/serial.log"; then
+		pass "guest kernel is W^X clean at boot (DEBUG_WX verdict)"
+	else
+		grep -a 'W+X' "$WORK/serial.log" | sed 's/^/    /'
+		fail "guest kernel maps writable-executable pages, or DEBUG_WX did not run"
 	fi
 fi
 

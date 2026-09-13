@@ -123,3 +123,28 @@ CONFIG_FORTIFY_SOURCE=y
 CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
 CONFIG_SLAB_FREELIST_HARDENED=y
 CONFIG_SLAB_FREELIST_RANDOM=y
+
+# W^X is required: no kernel page is writable and executable at once.
+# STRICT_KERNEL_RWX enforces it (text read-only and executable, rodata
+# read-only and non-executable); DEBUG_WX only verifies it, auditing the
+# page tables once at boot and printing a verdict (no runtime cost).  Pin
+# both, so neither is left to the base config: if the enforcer ever drifts
+# off, the auditor's boot verdict goes dirty and regress/test_kernel.sh
+# fails.  The audit is a boot-time snapshot -- it catches a static kernel
+# mapped W+X, not a page a future runtime allocator makes after boot;
+# there is no such allocator left here (modules, BPF JIT, kprobes and
+# ftrace are all off).
+CONFIG_STRICT_KERNEL_RWX=y
+CONFIG_DEBUG_WX=y
+
+# No in-guest tracing or probing.  The guest runs one job for a short
+# life and never traces or probes itself, so kprobes -- with OPTPROBES a
+# runtime allocator of executable trampolines and a live kernel-patching
+# primitive -- and the ftrace hooking framework have nothing behind them.
+# They are exploitation primitives useful to an attacker turning a
+# kernel-memory bug into code execution; remove them, at no functional
+# loss.  Off, like the desktop drivers above with no device behind them.
+# mkkernel.sh fails a fragment line kconfig does not write back, so a
+# selector reintroducing either is caught by name at build time.
+# CONFIG_KPROBES is not set
+# CONFIG_FTRACE is not set

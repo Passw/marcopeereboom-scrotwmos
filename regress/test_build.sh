@@ -27,7 +27,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=8
+PLAN=10
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -165,6 +165,33 @@ if grep -q '^CONFIG_VIRTIO_BALLOON=y' "$_cfg" 2> /dev/null &&
 	pass "the balloon and free page reporting are on in the built config"
 else
 	fail "the fragment's balloon lines are not in the config the blob was built with"
+fi
+
+# W^X is required, so the auditor that checks it must be compiled in: the
+# fragment pins CONFIG_DEBUG_WX=y, and test_kernel.sh asserts the boot
+# verdict is clean.  If the auditor is not in the config that runtime
+# check is vacuous, so pin its presence here.  The '^CONFIG_' positive
+# also proves the config is readable, so a missing symbol below is "off",
+# not "unreadable".
+if grep -q '^CONFIG_' "$_cfg" 2> /dev/null &&
+    grep -q '^CONFIG_DEBUG_WX=y' "$_cfg"; then
+	pass "the W^X auditor (DEBUG_WX) is in the config the blob was built with"
+else
+	fail "DEBUG_WX is not in the built config; the boot W^X check is vacuous"
+fi
+
+# kprobes (with OPTPROBES) and ftrace are a runtime executable-trampoline
+# allocator and a kernel hooking framework -- attack surface with no use
+# in a short-lived single-job guest.  The fragment turns them off; pin
+# them off in the config the blob was built with, so a selector cannot
+# bring either back unnoticed.
+if grep -q '^CONFIG_' "$_cfg" 2> /dev/null &&
+    ! grep -q '^CONFIG_KPROBES=y' "$_cfg" &&
+    ! grep -q '^CONFIG_FTRACE=y' "$_cfg"; then
+	pass "kprobes and ftrace are compiled out of the built config"
+else
+	grep -E '^CONFIG_(KPROBES|FTRACE)=y' "$_cfg" 2> /dev/null | sed 's/^/    /'
+	fail "a kprobes/ftrace attack-surface symbol is on in the built config"
 fi
 
 # ── The agent survives its own split ────────────────────────────────
