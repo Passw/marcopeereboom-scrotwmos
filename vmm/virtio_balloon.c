@@ -74,6 +74,8 @@ _Static_assert(VMM_NVCPU == 1,
 static struct {
 	int		enabled;
 	int		refused;	/* the first madvise failure was logged */
+	uint64_t	reclaimed;	/* lifetime bytes madvise'd away */
+	uint64_t	logged;		/* reclaimed at the last log line */
 
 	uint32_t	status;
 	uint32_t	dev_feat_sel;
@@ -160,10 +162,27 @@ report_drain(struct vm *vm)
 			 * to the same page, so a tail cannot leave the mapping.
 			 */
 			if (madvise(vba.segs[i].p, vba.segs[i].len,
-			    MADV_DONTNEED) != 0 && !vba.refused) {
-				vba.refused = 1;
-				warnx("virtio-balloon: madvise(DONTNEED) of a "
-				    "reported range failed: %s", strerror(errno));
+			    MADV_DONTNEED) != 0) {
+				if (!vba.refused) {
+					vba.refused = 1;
+					warnx("virtio-balloon: madvise(DONTNEED) "
+					    "of a reported range failed: %s",
+					    strerror(errno));
+				}
+				continue;
+			}
+			/*
+			 * A running total of what the guest has handed back,
+			 * logged once per 64 MiB crossed so an operator (and the
+			 * live test) can see reporting actually reclaim, not just
+			 * infer it from an RSS that host pressure could also move.
+			 * Rare by construction: one line per 64 MiB, not per range.
+			 */
+			vba.reclaimed += vba.segs[i].len;
+			if ((vba.reclaimed >> 26) != (vba.logged >> 26)) {
+				vba.logged = vba.reclaimed;
+				warnx("virtio-balloon: reclaimed %llu KiB total",
+				    (unsigned long long)(vba.reclaimed / 1024));
 			}
 		}
 		rv = vq_used(vm, q, head, 0);
