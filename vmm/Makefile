@@ -55,6 +55,9 @@ OBJS += $(B)/seccomp.o
 # The guest's command-line grammar and the session uid fold: the VMM
 # forwards a user only in the exact form the guest will accept.
 OBJS += $(B)/fb_cmdline.o $(B)/session_uid.o
+# The signed-blob resolver, shared with the launcher so both verify the
+# same way; the VMM uses it only when run standalone (no monitor -k).
+OBJS += $(B)/kernel_blob.o
 PROG = $(B)/swm-vmm
 
 ifeq ($(ARCH),x86_64)
@@ -77,6 +80,9 @@ $(B)/fb_cmdline.o: ../kernel/fb_cmdline.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/session_uid.o: ../lib/libsession/session_uid.c | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # The census flag is not a file dependency make can see on its own; a

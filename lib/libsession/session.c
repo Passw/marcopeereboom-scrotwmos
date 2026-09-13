@@ -22,6 +22,7 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
+#include "lib/libsession/kernel_blob.h"
 #include "lib/libdigest/sha256.h"
 
 #include <err.h>
@@ -1337,6 +1338,121 @@ vm_file_open(const char *what, const char *path, int flags, char *hash,
 	return (fd);
 }
 
+/*
+ * The tree root, from the launcher's own binary at exepath (the caller
+ * passes readlink("/proc/self/exe")) -- never from daemon_path.
+ * daemon_path is the compositor's word: deriving the root from it would
+ * let a compromised compositor point the launcher at a tree it wrote,
+ * whose verifier script the monitor then runs as root.
+ *
+ * Walk up from the binary until a directory holds the verifier script;
+ * that is the tree.  A candidate is trusted only if the script is a
+ * regular file (lstat, so a planted symlink does not qualify), is not
+ * group- or world-writable, and is owned by root or by whoever owns the
+ * launcher binary -- the operator.  A marker that fails is stepped over,
+ * not accepted, so a marker planted by another uid in a writable
+ * ancestor cannot preempt the real, operator-owned tree.  In a real
+ * install the tree is root-owned and the compositor cannot reach it;
+ * the ownership gate is what makes that a check, not an assumption.
+ */
+int
+session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
+    char *errbuf, size_t errlen)
+{
+	struct stat	 st;
+	char		 buf[SESSION_PATH_MAX], probe[SESSION_PATH_MAX];
+	uid_t		 owner;
+	char		*p;
+
+	if (strlcpy(buf, exepath, sizeof(buf)) >= sizeof(buf)) {
+		snprintf(errbuf, errlen, "launcher path too long");
+		return (-1);
+	}
+	if (stat(buf, &st) != 0) {
+		snprintf(errbuf, errlen, "cannot stat the launcher binary: %s",
+		    strerror(errno));
+		return (-1);
+	}
+	owner = st.st_uid;	/* the operator: whoever owns the binary */
+	for (;;) {
+		p = strrchr(buf, '/');
+		if (p == NULL || p == buf) {
+			snprintf(errbuf, errlen, "no trusted tree above the "
+			    "launcher binary");
+			return (-1);
+		}
+		*p = '\0';
+		if (snprintf(probe, sizeof(probe), "%s/scripts/kernel-verify.sh",
+		    buf) >= (int)sizeof(probe))
+			continue;
+		if (lstat(probe, &st) != 0 || !S_ISREG(st.st_mode))
+			continue;
+		if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+			continue;	/* others could swap the verifier */
+		if (st.st_uid != 0 && st.st_uid != owner)
+			continue;	/* not the operator's -- an impostor */
+		if (strlcpy(root, buf, rootlen) >= rootlen) {
+			snprintf(errbuf, errlen, "tree path too long");
+			return (-1);
+		}
+		return (0);
+	}
+}
+
+/*
+ * The signed blob, when the config names no explicit kernel: resolved
+ * from the tree and opened by the launcher, not the session uid.  The
+ * blob's name is the verified index's, not a path the compositor names,
+ * so a compositor cannot point the launcher's reach at a file it chose;
+ * and the tree the index lives in is the launcher's own, found from
+ * /proc/self/exe (session_launcher_tree_root), never from daemon_path.
+ * The session uid cannot reach the tree at all, so opening the blob here
+ * -- before the flip -- is what lets a flipped VM boot.
+ */
+static int
+session_blob_open(struct session_config *cfg, const char *name, char *errbuf,
+    size_t errlen)
+{
+	struct stat	 st;
+	char		 exe[SESSION_PATH_MAX];
+	char		 root[SESSION_PATH_MAX], blob[SESSION_PATH_MAX];
+	ssize_t		 n;
+	int		 fd;
+
+	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0 || (size_t)n >= sizeof(exe) - 1) {
+		snprintf(errbuf, errlen, "cannot resolve the launcher's path");
+		return (-1);
+	}
+	exe[n] = '\0';
+	if (session_launcher_tree_root(exe, root, sizeof(root), errbuf,
+	    errlen) != 0)
+		return (-1);
+	if (kernel_blob_resolve(root, NULL, "guest-std", blob, sizeof(blob),
+	    cfg->kernel_hash, sizeof(cfg->kernel_hash), errbuf, errlen) != 0)
+		return (-1);
+	fd = open(blob, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+	if (fd < 0) {
+		snprintf(errbuf, errlen, "kernel %s: %s", blob, strerror(errno));
+		return (-1);
+	}
+	/* Stdio closed would make the blob fd 0: never an option. */
+	if (fd < 3) {
+		snprintf(errbuf, errlen, "kernel %s: stdio is not open", blob);
+		(void)close(fd);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		snprintf(errbuf, errlen, "kernel %s: not a regular file", blob);
+		(void)close(fd);
+		return (-1);
+	}
+	cfg->kernel_fd = fd;
+	warnx("session %s: kernel %s %lld bytes sha256=%s (signed blob)",
+	    name, blob, (long long)st.st_size, cfg->kernel_hash);
+	return (0);
+}
+
 int
 session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
@@ -1357,12 +1473,24 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	if (cfg->kind == SESSION_KIND_VM)
 		warnx("session %s: user %s uid %u", name, name,
 		    (unsigned)cfg->session_uid);
+	/*
+	 * The signed blob, when the config names no explicit kernel:
+	 * opened by the launcher, before the flip, because the session
+	 * uid cannot reach the tree.  It arrives at the VMM as -k/-K like
+	 * any kernel, which is why a flipped VM boots at all.
+	 */
+	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
+		if (session_blob_open(cfg, name, errbuf, errlen) != 0)
+			return (-1);
+	}
 	if (cfg->kernel_path == NULL && cfg->disk_path == NULL)
 		return (0);
 	if (as_session_begin(cfg, &as) != 0) {
 		snprintf(errbuf, errlen, "cannot open the vm's files as uid %u: %s",
 		    (unsigned)cfg->run_uid, strerror(errno));
 		as_session_end(&as);
+		/* The signed blob fd is already open above; do not leak it. */
+		session_vm_files_close(cfg);
 		return (-1);
 	}
 	rv = -1;
@@ -1495,18 +1623,23 @@ session_share_close(struct session_config *cfg)
  * is set while the update session runs and cleared on a clean exit, so
  * a value that survives is a crashed update, and the image may be
  * inconsistent.  On the store (XFS) user xattrs are always available;
- * where they are not, the mark degrades to absent (a warning), and only
- * the flock's one-writer guarantee remains.
+ * where they are not, the mark degrades to absent (a warning): crash
+ * detection is lost, but the writers are still serialized -- the monitor
+ * flock, and under it the VMM's own write lease on the image.
  */
 #define SESSION_TEMPLATE_XATTR	"user.swm_template_dirty"
 
 /*
- * Take a template's one-writer lock and mark its image dirty for the
- * update.  An exclusive flock refuses a second concurrent updater (by
- * name, at the monitor, before any guest starts).  A dirty mark left by
- * an earlier crash refuses the start unless cfg->resume acknowledges it.
- * On success *lock_fd holds the flock for the session's life; the caller
- * passes it to session_template_unlock at the end.
+ * Take a template's monitor lock and mark its image dirty for the
+ * update.  This is not the one-writer authority: two VMMs writing one
+ * image are serialized by the VMM's own F_OFD_SETLK write lease on the
+ * disk fd (vmm/virtio_blk.c vblk_start).  The flock here is the earlier,
+ * clearer refusal -- a second updater of the same image inode is turned
+ * away at the monitor, before any guest starts, across monitor processes
+ * too -- and the anchor for the dirty mark: a mark left by an earlier
+ * crash refuses the start unless cfg->resume acknowledges it.  On success
+ * *lock_fd holds the flock for the session's life; the caller passes it
+ * to session_template_unlock at the end.
  */
 int
 session_template_lock(const struct session_config *cfg, int *lock_fd,
@@ -1572,7 +1705,7 @@ session_template_lock(const struct session_config *cfg, int *lock_fd,
 			goto out;
 		}
 		warnx("template %s: the image has no xattrs; crash detection "
-		    "is off, the one-writer lock still holds", cfg->name);
+		    "is off, the writers are still serialized", cfg->name);
 	}
 	*lock_fd = fd;
 	rv = 0;
@@ -2401,6 +2534,53 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 }
 
 /*
+ * exec the session daemon from a descriptor we opened and checked, not
+ * by path.  A VM's daemon runs on the host filesystem with no nosuid
+ * mount under it (unlike a container's pivoted, nosuid rootfs), so a
+ * compositor that named a setuid-root binary as daemon_path would regain
+ * root across the identity flip.  Refuse any setuid/setgid bit and any
+ * final symlink (O_NOFOLLOW), then execve the path.  (fexecve of the
+ * checked fd would close the check-to-exec window, but the kernel
+ * refuses execveat(AT_EMPTY_PATH) with EPERM on the nosuid mount a
+ * container pivots onto; the window is a fixed path in the child, and
+ * on that nosuid mount setuid is stripped regardless.)  Returns only on
+ * failure; the caller _exit()s.
+ */
+int
+session_exec_ok(const char *path)
+{
+	struct stat	st;
+	int		fd;
+
+	/*
+	 * O_PATH is enough to stat the target without reading it, and
+	 * O_NOFOLLOW refuses a symlinked daemon_path outright (a symlink is
+	 * not S_ISREG).  fexecve of this fd would be TOCTOU-free, but the
+	 * kernel refuses execveat(AT_EMPTY_PATH) with EPERM on the nosuid
+	 * mount a container pivots onto, so the caller execve()s the path
+	 * after this check instead.
+	 */
+	fd = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return (-1);
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    (st.st_mode & (S_ISUID | S_ISGID)) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+static void
+exec_daemon_checked(const char *path, char *const argv[], char *const envp[])
+{
+	if (session_exec_ok(path) != 0)
+		return;
+	(void)execve(path, argv, envp);
+}
+
+/*
  * Harden and exec the target.
  *
  * Bus mode (argv == NULL): exec daemon_path with "-f <bus_fd>".
@@ -2558,7 +2738,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 */
 	child_build_envp(cfg, full_envp, pathenv, xdgenv);
 
-	execve(cfg->daemon_path, bus_argv, full_envp);
+	exec_daemon_checked(cfg->daemon_path, bus_argv, full_envp);
 	_exit(SESSION_EXIT_EXEC);
 }
 

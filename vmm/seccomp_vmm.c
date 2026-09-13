@@ -67,14 +67,7 @@
 #define SECCOMP_RET_KILL_PROCESS	0x80000000U
 #endif
 
-/*
- * fchmodat2(2) is kernel 6.6; glibc's fchmodat(AT_EMPTY_PATH) uses it
- * where present.  The build header may predate it while the runtime
- * kernel has it, so define the x86_64 number when it is missing.
- */
-#if !defined(SYS_fchmodat2) && (defined(__x86_64__) || defined(__aarch64__))
-#define SYS_fchmodat2	452	/* the shared number on both arches */
-#endif
+/* SYS_fchmodat2's fallback number lives in seccomp.h, shared. */
 
 /*
  * Every syscall here must also be in lib/libsession's seccomp_app: a

@@ -28,6 +28,18 @@
 #define _SESSION_SECCOMP_H_
 
 #include <stdint.h>
+#include <sys/syscall.h>
+
+/*
+ * fchmodat2(2) is kernel 6.6; a build header may predate it while the
+ * running kernel has it, and glibc's fchmodat(AT_EMPTY_PATH) uses it.
+ * The number is shared on x86_64 and aarch64.  Defined once here, where
+ * both the app filter (seccomp_app.c) and the VMM filter (seccomp_vmm.c)
+ * see it, so the two agree and the superset rule holds.
+ */
+#if !defined(SYS_fchmodat2) && (defined(__x86_64__) || defined(__aarch64__))
+#define SYS_fchmodat2	452	/* the shared number on both arches */
+#endif
 
 /*
  * The most rules a filter takes.  The program is bounded by it; the

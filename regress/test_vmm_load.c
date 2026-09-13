@@ -572,10 +572,39 @@ main(void)
 	CHECK(says(line),
 	    "load: the record names the initrd's length and digest");
 
+	/*
+	 * A kernel that caps initrd_addr_max below the top of RAM: the
+	 * initrd comes down to the cap, not to the top of RAM, and is taken
+	 * there.  This is the placement a stock bzImage forces once RAM is
+	 * gigabytes -- it caps the address at 2 GiB-1, so the initrd must
+	 * use the low RAM below the cap rather than sit at the top and be
+	 * refused.
+	 */
 	good(img);
 	wr32(img, SH_INITRD_MAX, (uint32_t)(RAM_SIZE / 2));
-	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1,
-	    "load: an initrd above where the kernel allows is refused");
+	CHECK(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
+	    rd32(bp, SH_RAMDISK) ==
+	    (((RAM_SIZE / 2) + 1 - 4096) & GPA_PAGE_MASK) &&
+	    (uint64_t)rd32(bp, SH_RAMDISK) + 4096 - 1 <= RAM_SIZE / 2,
+	    "load: an initrd is clamped down to initrd_addr_max, not the top "
+	    "of RAM, and taken there");
+	/*
+	 * The collision boundary, bracketed.  A cap so low the clamped
+	 * placement cannot clear the kernel's unpack area is refused -- and
+	 * refused for THAT reason, not some earlier bound, so a regression
+	 * that refused too early cannot pass here.  A cap just above the
+	 * kernel's end takes the initrd, clamped down to sit under the cap.
+	 */
+	good(img);
+	wr32(img, SH_INITRD_MAX, (uint32_t)(4 << 20));
+	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1 && says("does not fit"),
+	    "load: an initrd_addr_max below the kernel's own end is refused");
+	good(img);
+	wr32(img, SH_INITRD_MAX, (uint32_t)(12 << 20));
+	CHECK(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
+	    rd32(bp, SH_RAMDISK) == (((12U << 20) + 1 - 4096) & GPA_PAGE_MASK),
+	    "load: a cap just above the kernel's end takes the initrd, clamped "
+	    "down to it");
 
 	/*
 	 * The unpack area is measured from the run address.  Not

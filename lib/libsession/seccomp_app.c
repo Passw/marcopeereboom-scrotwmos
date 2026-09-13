@@ -27,14 +27,7 @@
 #define SECCOMP_RET_ERRNO	0x00050000U
 #endif
 
-/*
- * fchmodat2(2) is kernel 6.6; the build header may predate it while a
- * VM child's VMM (which this filter must be a superset of) uses it.
- * Define the x86_64 number when missing so the superset holds there.
- */
-#if !defined(SYS_fchmodat2) && (defined(__x86_64__) || defined(__aarch64__))
-#define SYS_fchmodat2	452	/* the shared number on both arches */
-#endif
+/* SYS_fchmodat2's fallback number lives in seccomp.h, shared. */
 
 /*
  * App allowlist: full Wayland + GPU + browser syscall set.

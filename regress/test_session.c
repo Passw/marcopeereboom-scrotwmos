@@ -25,6 +25,7 @@
 
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
+#include "lib/libsession/kernel_blob.h"
 #include "lib/libdigest/sha256.h"
 
 #include <dirent.h>
@@ -328,6 +329,417 @@ test_vm_files_open(void)
 	rmdir(dir);
 	tests_passed++;
 	printf("PASS: vm files: the opens as made\n");
+}
+
+/*
+ * The signed blob: resolution (shared with the standalone VMM) and the
+ * launcher opening it when the config names no explicit kernel.  A stub
+ * kernel-verify.sh stands in for signify -- the real chain is tested
+ * by test_kernel.sh; here we prove the C around it: the index
+ * is parsed, a verifier that says no is refused, and the launcher opens
+ * the named blob and records the index's digest.
+ */
+static int
+write_file(const char *path, const char *data, mode_t mode)
+{
+	int	fd, ok;
+
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+	if (fd < 0)
+		return (-1);
+	ok = write(fd, data, strlen(data)) == (ssize_t)strlen(data);
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+static void
+test_blob(void)
+{
+	struct session_config	cfg;
+	char			dir[] = "/tmp/vmblob-XXXXXX";
+	char			kdir[PATH_MAX], vdir[PATH_MAX], script[PATH_MAX];
+	char			index[PATH_MAX], blobf[PATH_MAX], daemon[PATH_MAX];
+	char			canary[PATH_MAX + 16];
+	char			blob[SESSION_PATH_MAX], hash[SHA256_HEX];
+	char			line[256], errbuf[256];
+	/* A 64-hex digest; index_blob only checks its shape, not the file. */
+	static const char	hex[] =
+	    "0123456789abcdef0123456789abcdef"
+	    "0123456789abcdef0123456789abcdef";
+	int			before;
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL)
+		FAIL("blob: mkdtemp");
+	snprintf(kdir, sizeof(kdir), "%s/build", dir);
+	if (mkdir(kdir, 0755) != 0)
+		FAIL("blob: mkdir build");
+	snprintf(kdir, sizeof(kdir), "%s/build/kernel", dir);
+	if (mkdir(kdir, 0755) != 0)
+		FAIL("blob: mkdir build/kernel");
+	snprintf(vdir, sizeof(vdir), "%s/build/vmm", dir);
+	if (mkdir(vdir, 0755) != 0)
+		FAIL("blob: mkdir build/vmm");
+	snprintf(vdir, sizeof(vdir), "%s/scripts", dir);
+	if (mkdir(vdir, 0755) != 0)
+		FAIL("blob: mkdir scripts");
+	snprintf(script, sizeof(script), "%s/scripts/kernel-verify.sh", dir);
+	snprintf(index, sizeof(index), "%s/build/kernel/index", dir);
+	snprintf(blobf, sizeof(blobf), "%s/build/kernel/guest-std.blob", dir);
+	snprintf(daemon, sizeof(daemon), "%s/build/vmm/swm-vmm", dir);
+
+	/* The stub verifier says yes; the index names the blob and digest. */
+	if (write_file(script, "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0755) != 0)
+		FAIL("blob: write verify stub");
+	snprintf(line, sizeof(line), "guest-std 1 %s guest-std.blob\n", hex);
+	if (write_file(index, line, 0644) != 0)
+		FAIL("blob: write index");
+	if (write_file(blobf, "not really a kernel\n", 0644) != 0)
+		FAIL("blob: write blob");
+
+	/* Resolve, direct: the entry parsed, the path built, the digest. */
+	errbuf[0] = '\0';
+	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
+	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == 0, errbuf);
+	ASSERT(strcmp(blob, blobf) == 0,
+	    "blob: the resolved path is the blob dir plus the entry's name");
+	ASSERT(strcmp(hash, hex) == 0,
+	    "blob: the digest is the verified index's, not the file's");
+
+	/* A verifier that says no is refused, by name. */
+	if (write_file(script, "#!/bin/sh\ncat >/dev/null\nexit 1\n", 0755) != 0)
+		FAIL("blob: rewrite verify stub");
+	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
+	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "verification FAILED") != NULL,
+	    "blob: a failed signature is refused, refusing to boot");
+	if (write_file(script, "#!/bin/sh\ncat >/dev/null\nexit 0\n", 0755) != 0)
+		FAIL("blob: restore verify stub");
+
+	/* A flavor the verified index does not carry is refused. */
+	ASSERT(kernel_blob_resolve(dir, NULL, "no-such", blob, sizeof(blob),
+	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "not in the verified index") != NULL,
+	    "blob: an unlisted flavor is refused");
+
+	/* A malformed digest in the entry is refused. */
+	if (write_file(index, "guest-std 1 deadbeef guest-std.blob\n",
+	    0644) != 0)
+		FAIL("blob: write malformed index");
+	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
+	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "malformed") != NULL,
+	    "blob: a short digest in the entry is refused");
+	snprintf(line, sizeof(line), "guest-std 1 %s guest-std.blob\n", hex);
+	if (write_file(index, line, 0644) != 0)
+		FAIL("blob: restore index");
+
+	/* A missing index is refused with the reason, not a crash. */
+	ASSERT(kernel_blob_resolve(dir, "/nonexistent/kernel", "guest-std",
+	    blob, sizeof(blob), hash, sizeof(hash), errbuf,
+	    sizeof(errbuf)) == -1 && strstr(errbuf, "No such file") != NULL,
+	    "blob: a missing index is refused with the reason");
+
+	/*
+	 * The launcher must NOT take the tree from daemon_path: that is the
+	 * compositor's word, and a tree it chose would have the monitor run
+	 * its verifier script as root.  Turn this fake tree's verifier into
+	 * a canary, name it in daemon_path, and prove session_vm_files_open
+	 * never runs it -- the tree comes from /proc/self/exe, so the launch
+	 * resolves the real tree (or fails), but never touches this one.
+	 */
+	if (write_file(script, "#!/bin/sh\ntouch \"$0.CANARY\"\nexit 0\n",
+	    0755) != 0)
+		FAIL("blob: write canary verifier");
+	snprintf(canary, sizeof(canary), "%s.CANARY", script);
+	before = open_fds();
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_VM;
+	cfg.daemon_path = daemon;	/* names THIS (evil) tree */
+	cfg.kernel_path = NULL;
+	cfg.disk_path = NULL;
+	errbuf[0] = '\0';
+	(void)session_vm_files_open(&cfg, errbuf, sizeof(errbuf));
+	session_vm_files_close(&cfg);	/* close the real blob if it opened */
+	ASSERT(access(canary, F_OK) != 0,
+	    "blob: daemon_path cannot redirect the tree; the compositor's "
+	    "verifier never runs");
+	ASSERT(open_fds() == before,
+	    "blob: the redirection probe leaks no fd");
+
+	/*
+	 * The launcher opens the blob before the disk; if the disk then
+	 * fails, the blob fd must not leak (session_vm_files_open's goto
+	 * unwind closes it).  This needs the real signed tree resolved from
+	 * /proc/self/exe; where it is absent (no `make kernel`), skip.
+	 */
+	default_config(&cfg);
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_VM;
+	cfg.kernel_path = NULL;
+	cfg.disk_path = NULL;
+	before = open_fds();
+	if (session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0) {
+		ASSERT(cfg.kernel_fd > 2 && cfg.initrd_fd == 0 &&
+		    cfg.disk_fd == 0,
+		    "blob: the launcher opens the real blob, no initrd, no disk");
+		ASSERT((fcntl(cfg.kernel_fd, F_GETFD) & FD_CLOEXEC) != 0,
+		    "blob: the blob fd is close-on-exec");
+		session_vm_files_close(&cfg);
+		ASSERT(cfg.kernel_fd == 0 && open_fds() == before,
+		    "blob: blob-only close leaves nothing open");
+		cfg.kernel_path = NULL;
+		cfg.disk_path = "/nonexistent/disk";
+		ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    cfg.kernel_fd == 0 && cfg.disk_fd == 0 &&
+		    open_fds() == before,
+		    "blob: a disk that fails after the blob leaks no fd");
+	} else {
+		printf("  (skip: no signed blob in the tree; build: make "
+		    "kernel)\n");
+	}
+
+	unlink(canary);		/* the canary, if the probe somehow wrote it */
+	unlink(script);
+	unlink(index);
+	unlink(blobf);
+	snprintf(kdir, sizeof(kdir), "%s/build/kernel", dir);
+	rmdir(kdir);
+	snprintf(vdir, sizeof(vdir), "%s/build/vmm", dir);
+	rmdir(vdir);
+	snprintf(kdir, sizeof(kdir), "%s/build", dir);
+	rmdir(kdir);
+	snprintf(vdir, sizeof(vdir), "%s/scripts", dir);
+	rmdir(vdir);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: blob: resolved, verified, opened by the launcher\n");
+}
+
+/*
+ * The trusted-tree walk (session_launcher_tree_root): it must find the
+ * deepest ancestor of the launcher binary whose verifier is a trusted
+ * regular file, step over an impostor that is world-writable or a
+ * symlink, and refuse when none qualifies.  This is the hardening for
+ * the RCE: the tree can never be a directory an attacker planted a
+ * marker in.  The owner gate (root or the binary's owner) needs a
+ * second uid, so it is not tested here; we drive the walk with a
+ * fake binary path in a temp tree, all one uid, and exercise the rest.
+ */
+static void
+mk(const char *path)
+{
+	if (mkdir(path, 0755) != 0 && errno != EEXIST)
+		FAIL("tree: mkdir");
+}
+
+static void
+test_launcher_tree(void)
+{
+	char	dir[] = "/tmp/swmtree-XXXXXX";
+	char	exe[PATH_MAX], marker[PATH_MAX], deep[PATH_MAX], target[PATH_MAX];
+	char	root[SESSION_PATH_MAX], errbuf[256];
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL)
+		FAIL("tree: mkdtemp");
+	/* dir/scripts/kernel-verify.sh (good), dir/sub/bin/exe (the binary). */
+	snprintf(target, sizeof(target), "%s/scripts", dir);	mk(target);
+	snprintf(target, sizeof(target), "%s/sub", dir);	mk(target);
+	snprintf(target, sizeof(target), "%s/sub/bin", dir);	mk(target);
+	snprintf(target, sizeof(target), "%s/sub/scripts", dir); mk(target);
+	snprintf(exe, sizeof(exe), "%s/sub/bin/exe", dir);
+	if (write_file(exe, "#!/bin/sh\n", 0755) != 0)
+		FAIL("tree: write exe");
+	snprintf(marker, sizeof(marker), "%s/scripts/kernel-verify.sh", dir);
+	snprintf(deep, sizeof(deep), "%s/sub/scripts/kernel-verify.sh", dir);
+	if (write_file(marker, "x\n", 0755) != 0)
+		FAIL("tree: write marker");
+
+	/* Deepest ancestor wins: sub/scripts is closer to the binary. */
+	if (write_file(deep, "x\n", 0755) != 0)
+		FAIL("tree: write deep marker");
+	snprintf(target, sizeof(target), "%s/sub", dir);
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
+	    sizeof(errbuf)) == 0 && strcmp(root, target) == 0,
+	    "tree: the deepest ancestor with a trusted verifier wins");
+
+	/* A world-writable marker is an impostor: stepped over. */
+	if (chmod(deep, 0757) != 0)		/* group/other writable */
+		FAIL("tree: chmod deep");
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
+	    sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
+	    "tree: a world-writable verifier is skipped, the clean one wins");
+
+	/* A symlinked marker is an impostor too (lstat, not stat). */
+	if (unlink(deep) != 0 || symlink(marker, deep) != 0)
+		FAIL("tree: symlink deep");
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
+	    sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
+	    "tree: a symlinked verifier is skipped, the clean one wins");
+
+	/* No trusted verifier anywhere above: refused, not a wild pick. */
+	unlink(deep);
+	unlink(marker);
+	errbuf[0] = '\0';
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
+	    sizeof(errbuf)) == -1 && strstr(errbuf, "no trusted tree") != NULL,
+	    "tree: with no trusted verifier above the binary, it is refused");
+
+	unlink(exe);
+	snprintf(target, sizeof(target), "%s/sub/bin", dir);
+	rmdir(target);
+	snprintf(target, sizeof(target), "%s/sub/scripts", dir);
+	rmdir(target);
+	snprintf(target, sizeof(target), "%s/sub", dir);
+	rmdir(target);
+	snprintf(target, sizeof(target), "%s/scripts", dir);
+	rmdir(target);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: tree: the trusted-tree walk skips impostors\n");
+}
+
+/*
+ * The exec gate (session_exec_ok): a session daemon must be a plain
+ * regular file with no setuid/setgid bit, reached with no final-symlink
+ * follow.  A compositor that named a setuid-root binary as daemon_path
+ * would regain root across the flip; this refuses it.  Testable as one
+ * uid: the owner may set the setuid bit on its own file.
+ */
+static void
+test_exec_open(void)
+{
+	char	dir[] = "/tmp/swmexec-XXXXXX";
+	char	plain[PATH_MAX], suid[PATH_MAX], link[PATH_MAX], sub[PATH_MAX];
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL)
+		FAIL("exec: mkdtemp");
+	snprintf(plain, sizeof(plain), "%s/plain", dir);
+	snprintf(suid, sizeof(suid), "%s/suid", dir);
+	snprintf(link, sizeof(link), "%s/link", dir);
+	snprintf(sub, sizeof(sub), "%s/sub", dir);
+	if (write_file(plain, "#!/bin/sh\n", 0755) != 0 ||
+	    write_file(suid, "#!/bin/sh\n", 0755) != 0)
+		FAIL("exec: write files");
+
+	/* A plain regular executable is accepted. */
+	ASSERT(session_exec_ok(plain) == 0, "exec: a plain regular file is ok");
+
+	/* A setuid file is refused -- the whole point. */
+	if (chmod(suid, 04755) != 0)
+		FAIL("exec: chmod setuid");
+	ASSERT(session_exec_ok(suid) == -1,
+	    "exec: a setuid daemon_path is refused");
+
+	/* A symlink to a good file is refused (O_NOFOLLOW). */
+	if (symlink(plain, link) != 0)
+		FAIL("exec: symlink");
+	ASSERT(session_exec_ok(link) == -1,
+	    "exec: a symlinked daemon_path is refused");
+
+	/* A directory and a missing path are refused. */
+	if (mkdir(sub, 0755) != 0)
+		FAIL("exec: mkdir");
+	ASSERT(session_exec_ok(sub) == -1, "exec: a directory is refused");
+	ASSERT(session_exec_ok("/nonexistent/daemon") == -1,
+	    "exec: a missing daemon_path is refused");
+
+	unlink(plain);
+	unlink(suid);
+	unlink(link);
+	rmdir(sub);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: exec: the daemon exec gate refuses setuid and symlinks\n");
+}
+
+/*
+ * The share gate (session_share_open): the monitor opens share_dir as
+ * root, so it must refuse anything a session could have made -- a
+ * directory it owns, or one whose group it could chgrp -- and follow no
+ * final symlink.  The canary is the last case: a session's own setgid
+ * dir with the right group is still refused because it is not root's.
+ * The happy path (a root-owned dir) needs root, so it is not tested
+ * here; every refusal here is one uid.
+ */
+static void
+test_share_open(void)
+{
+	struct session_config	cfg;
+	struct stat		st;
+	char			dir[] = "/tmp/swmshare-XXXXXX";
+	char			sub[PATH_MAX], link[PATH_MAX], file[PATH_MAX];
+	char			errbuf[256];
+	gid_t			dgid;
+	int			before;
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL)
+		FAIL("share: mkdtemp");
+	if (stat(dir, &st) != 0)
+		FAIL("share: stat");
+	dgid = st.st_gid;		/* the gid a session's dir would carry */
+	before = open_fds();
+
+	default_config(&cfg);
+	cfg.share_dir = dir;
+
+	/* Not setgid: refused before anything else about it matters. */
+	if (chmod(dir, 0755) != 0)
+		FAIL("share: chmod 0755");
+	cfg.share_gid = dgid;
+	ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "not setgid") != NULL && open_fds() == before,
+	    "share: a non-setgid dir is refused");
+
+	/* Setgid but the wrong group: refused as not share_gid. */
+	if (chmod(dir, 02755) != 0)
+		FAIL("share: chmod setgid");
+	cfg.share_gid = dgid + 1;		/* deliberately not the dir's */
+	ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "not share_gid") != NULL && open_fds() == before,
+	    "share: a setgid dir with the wrong group is refused");
+
+	/*
+	 * The canary: setgid AND the right group, but owned by the session
+	 * user, not root.  A session must not pass its own directory off as
+	 * the shared one -- ownership is what makes the share the monitor's.
+	 */
+	cfg.share_gid = dgid;
+	ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "not root") != NULL && open_fds() == before,
+	    "share: a non-root-owned dir is refused, even with the right group");
+
+	/* A symlinked share_dir is refused (O_NOFOLLOW | O_DIRECTORY). */
+	snprintf(sub, sizeof(sub), "%s/real", dir);
+	if (mkdir(sub, 02755) != 0)
+		FAIL("share: mkdir real");
+	snprintf(link, sizeof(link), "%s/link", dir);
+	if (symlink(sub, link) != 0)
+		FAIL("share: symlink");
+	cfg.share_dir = link;
+	ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "cannot open") != NULL && open_fds() == before,
+	    "share: a symlinked share_dir is refused");
+
+	/* A non-directory is refused (O_DIRECTORY). */
+	snprintf(file, sizeof(file), "%s/file", dir);
+	if (write_file(file, "x\n", 0644) != 0)
+		FAIL("share: write file");
+	cfg.share_dir = file;
+	ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    open_fds() == before,
+	    "share: a non-directory share_dir is refused");
+
+	unlink(link);
+	unlink(file);
+	rmdir(sub);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: share: the share_dir gate refuses non-root, wrong-group, "
+	    "symlink\n");
 }
 
 static void
@@ -2959,6 +3371,10 @@ main(int argc, char *argv[])
 	test_share();
 	test_template();
 	test_vm_ram();
+	test_blob();
+	test_launcher_tree();
+	test_exec_open();
+	test_share_open();
 	test_vm_files_as_user();
 	test_kill_nonexistent();
 	test_kill_exited_child();

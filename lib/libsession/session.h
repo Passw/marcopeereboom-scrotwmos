@@ -90,8 +90,9 @@
 /*
  * The guest RAM a VM gets when session_ram names none: the VMM's own
  * default.  MUST equal vmm/vmm.h VMM_RAM_SIZE -- the launcher validates
- * against this, the VMM applies that, and they must agree.  (No shared
- * header ties them yet.)
+ * against this, the VMM applies that, and they must agree.  A
+ * _Static_assert in vmm/main.c, where both headers are in scope, fails
+ * the build if they ever drift.
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
@@ -296,6 +297,27 @@ void	child_build_envp(const struct session_config *cfg, char **full_envp,
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);
+
+/*
+ * The trusted tree root, walked up from the launcher binary at exepath
+ * (the caller passes readlink("/proc/self/exe")): the first ancestor
+ * whose scripts/kernel-verify.sh is a regular file, not group/world
+ * writable, owned by root or by the binary's owner.  Never derived from
+ * compositor input.  Exposed for the regression tests.  Returns 0 with
+ * root filled, or -1 with errbuf filled.
+ */
+int	session_launcher_tree_root(const char *exepath, char *root,
+	    size_t rootlen, char *errbuf, size_t errlen);
+
+/*
+ * Whether the session daemon at path is safe to exec: 0 if it is a
+ * regular file with no setuid/setgid bit, -1 otherwise (a symlink is
+ * refused too, via O_NOFOLLOW).  A VM's daemon runs on the host fs with
+ * no nosuid mount under it, so a setuid-root daemon_path would regain
+ * root across the flip; this is the gate.  The caller execve()s the
+ * path when this returns 0.  Exposed for tests.
+ */
+int	session_exec_ok(const char *path);
 
 /*
  * Open and validate share_dir as the monitor (O_PATH, a directory,

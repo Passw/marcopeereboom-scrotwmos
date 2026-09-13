@@ -66,7 +66,7 @@ struct monitor_session {
 	pid_t	child_pid;
 	uid_t	uid;		/* session_uid, for the uniqueness check */
 	int	active;
-	int	lock_fd;	/* a template's one-writer flock; -1 = none */
+	int	lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 };
 
 int				privsep_monitor_fd = -1;
@@ -517,11 +517,13 @@ reap_sessions(void)
 					    WTERMSIG(status));
 				}
 				/*
-				 * A template's one-writer lock and its dirty
+				 * A template's monitor lock and its dirty
 				 * mark: a clean exit (exit 0) clears the mark,
 				 * any other end leaves it so the next start
 				 * refuses until resumed.  Closing the fd
-				 * releases the flock.
+				 * releases the flock (the one-writer serialization
+				 * is the VMM's own write lease, released when the
+				 * guest dies).
 				 */
 				session_template_unlock(msessions[i].lock_fd,
 				    WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -627,12 +629,19 @@ handle_create(int ctl_fd)
 	 * Errors are application-level — stream stays synced.
 	 */
 
-	/* Deserialize. */
+	/*
+	 * Deserialize.  From here every application-level failure unwinds
+	 * through the ladder at the end of the function: out_free releases
+	 * the argv array and the string table, out_files also closes a VM's
+	 * files, out_share also closes the share -- each rung falling into
+	 * the next, in the reverse of the order they were acquired.
+	 * helper_req_deserialize memset the config, so cfg.argv is NULL or a
+	 * valid array on every path from here, and out_free frees it safely.
+	 */
 	if (helper_req_deserialize(&hdr, strtab, hdr.str_total,
 	    &cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		free(strtab);
-		return (0);
+		goto out_free;
 	}
 
 	/*
@@ -661,15 +670,11 @@ handle_create(int ctl_fd)
 	/* Validate (monitor is root — paranoid about all input). */
 	if (helper_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		free((void *)cfg.argv);
-		free(strtab);
-		return (0);
+		goto out_free;
 	}
 	if (session_config_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		free((void *)cfg.argv);
-		free(strtab);
-		return (0);
+		goto out_free;
 	}
 
 	/* Reject duplicate session names. */
@@ -677,9 +682,7 @@ handle_create(int ctl_fd)
 		if (msessions[i].active && cfg.name != NULL &&
 		    strcmp(msessions[i].name, cfg.name) == 0) {
 			send_error(ctl_fd, "duplicate session name");
-			free((void *)cfg.argv);
-			free(strtab);
-			return (0);
+			goto out_free;
 		}
 	}
 
@@ -704,9 +707,7 @@ handle_create(int ctl_fd)
 		if (session_uid_ok(cfg.session_uid, cfg.kind, taken, ntaken,
 		    errbuf, sizeof(errbuf)) != 0) {
 			send_error(ctl_fd, errbuf);
-			free((void *)cfg.argv);
-			free(strtab);
-			return (0);
+			goto out_free;
 		}
 	}
 
@@ -714,9 +715,7 @@ handle_create(int ctl_fd)
 	ms = monitor_alloc_session();
 	if (ms == NULL) {
 		send_error(ctl_fd, "max sessions reached");
-		free((void *)cfg.argv);
-		free(strtab);
-		return (0);
+		goto out_free;
 	}
 
 	/*
@@ -732,14 +731,14 @@ handle_create(int ctl_fd)
 	 * A VM's files are opened here, by the monitor, as the session's
 	 * own uid (run_uid is the session_uid after the flip above), hashed
 	 * and recorded, and reach the VMM as descriptors with the digests
-	 * it must find.
+	 * it must find.  The signed blob is the exception: the session uid
+	 * cannot reach the tree, so the monitor opens it as itself (the
+	 * launcher) and verifies it against the tree's signature.
 	 */
 	if (cfg.kind == SESSION_KIND_VM &&
 	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		free((void *)cfg.argv);
-		free(strtab);
-		return (0);
+		goto out_free;
 	}
 
 	/*
@@ -751,30 +750,25 @@ handle_create(int ctl_fd)
 	if (cfg.share &&
 	    session_share_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		session_vm_files_close(&cfg);
-		free((void *)cfg.argv);
-		free(strtab);
-		return (0);
+		goto out_files;
 	}
 
 	/*
-	 * A template's one-writer lock, taken by the monitor before the
-	 * launch so a second session updating the same image, or a
-	 * crash-dirty image, is refused at the monitor without starting a
-	 * guest.  The flock keys on the image inode, not the session name
-	 * (duplicate names are refused separately above), so two different
-	 * names pointing at one image serialize.  The flock is held for the
-	 * session's life (in ms->lock_fd); a dirty mark on the image
-	 * outlives a crash.
+	 * A template's monitor lock, taken before the launch so a second
+	 * session updating the same image, or a crash-dirty image, is
+	 * refused at the monitor without starting a guest.  This is the
+	 * earlier, clearer refusal, not the one-writer authority: the VMM's
+	 * own F_OFD_SETLK write lease on the disk serializes writers even
+	 * when two guests reach the same image another way.  The flock keys
+	 * on the image inode, not the session name (duplicate names are
+	 * refused separately above), so two different names pointing at one
+	 * image are turned away here.  It is held for the session's life (in
+	 * ms->lock_fd); a dirty mark on the image outlives a crash.
 	 */
 	if (cfg.sclass == SESSION_CLASS_TEMPLATE &&
 	    session_template_lock(&cfg, &lock_fd, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		session_vm_files_close(&cfg);
-		session_share_close(&cfg);
-		free((void *)cfg.argv);
-		free(strtab);
-		return (0);
+		goto out_share;
 	}
 
 	/*
@@ -841,6 +835,22 @@ handle_create(int ctl_fd)
 
 	/* Monitor doesn't need the bus fd — compositor owns it now. */
 	(void)close(bus_fd);
+	free((void *)cfg.argv);
+	free(strtab);
+	return (0);
+
+	/*
+	 * The pre-launch unwind, reached only by goto.  The template lock is
+	 * the last thing taken before the launch, so no pre-launch failure
+	 * ever holds it; its cleanup lives on the post-launch paths above.
+	 */
+out_share:
+	session_share_close(&cfg);
+	/* FALLTHROUGH */
+out_files:
+	session_vm_files_close(&cfg);
+	/* FALLTHROUGH */
+out_free:
 	free((void *)cfg.argv);
 	free(strtab);
 	return (0);
