@@ -120,6 +120,86 @@ table_present(void)
 	return (found);
 }
 
+/*
+ * Count the rules in table ip swm-nat chain `chain` by dumping them:
+ * a GETRULE dump returns one NEWRULE message per rule, then NLMSG_DONE.
+ * -1 on any error.
+ */
+static int
+rule_count(const char *chain)
+{
+	uint8_t		buf[8192];
+	struct nlmsghdr	*nlh;
+	struct nfgenmsg	*nfg;
+	struct nlattr	*a;
+	struct pollfd	 pfd;
+	const char	*table = "swm-nat";
+	size_t		 off, tlen, clen;
+	ssize_t		 n;
+	int		 fd, len, count = 0, done = 0;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+	if (fd == -1)
+		return (-1);
+
+	memset(buf, 0, sizeof(buf));
+	nlh = (struct nlmsghdr *)buf;
+	nlh->nlmsg_type = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETRULE;
+	nlh->nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+	nlh->nlmsg_seq = 1;
+	off = NLMSG_HDRLEN;
+	nfg = (struct nfgenmsg *)(buf + off);
+	nfg->nfgen_family = NFPROTO_IPV4;
+	nfg->version = NFNETLINK_V0;
+	off += NLMSG_ALIGN(sizeof(*nfg));
+	a = (struct nlattr *)(buf + off);
+	tlen = strlen(table) + 1;
+	a->nla_type = NFTA_RULE_TABLE;
+	a->nla_len = (uint16_t)(NLA_HDRLEN + tlen);
+	memcpy(buf + off + NLA_HDRLEN, table, tlen);
+	off += NLA_ALIGN(NLA_HDRLEN + tlen);
+	a = (struct nlattr *)(buf + off);
+	clen = strlen(chain) + 1;
+	a->nla_type = NFTA_RULE_CHAIN;
+	a->nla_len = (uint16_t)(NLA_HDRLEN + clen);
+	memcpy(buf + off + NLA_HDRLEN, chain, clen);
+	off += NLA_ALIGN(NLA_HDRLEN + clen);
+	nlh->nlmsg_len = (uint32_t)off;
+
+	if (send(fd, buf, off, 0) != (ssize_t)off) {
+		(void)close(fd);
+		return (-1);
+	}
+	while (!done) {
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 5000) <= 0 ||
+		    (n = recv(fd, buf, sizeof(buf), 0)) <= 0) {
+			count = -1;
+			break;
+		}
+		len = (int)n;
+		for (nlh = (struct nlmsghdr *)buf; NLMSG_OK(nlh, len);
+		    nlh = NLMSG_NEXT(nlh, len)) {
+			if (nlh->nlmsg_type == NLMSG_DONE) {
+				done = 1;
+				break;
+			}
+			if (nlh->nlmsg_type == NLMSG_ERROR) {
+				count = -1;
+				done = 1;
+				break;
+			}
+			if (nlh->nlmsg_type ==
+			    ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE))
+				count++;
+		}
+	}
+	(void)close(fd);
+	return (count);
+}
+
 int
 main(void)
 {
@@ -138,8 +218,16 @@ main(void)
 	CHECK(!table_present(), "ensure: the table does not exist beforehand");
 	CHECK(net_nat_ensure() == 0, "ensure: the ruleset is committed");
 	CHECK(table_present(), "ensure: the table is present afterwards");
+	CHECK(rule_count("postrouting") == 1,
+	    "ensure: one masquerade rule in postrouting");
+	CHECK(rule_count("input") == 1,
+	    "ensure: the input chain drops guest -> host");
+	CHECK(rule_count("forward") == 6,
+	    "ensure: six isolation drops in the forward chain");
 	CHECK(net_nat_ensure() == 0, "ensure: a second call is idempotent");
-	CHECK(table_present(), "ensure: the table is still the one table");
+	CHECK(rule_count("postrouting") == 1 && rule_count("input") == 1 &&
+	    rule_count("forward") == 6,
+	    "ensure: idempotent -- still one masq, one input, six forward");
 
 done:
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);

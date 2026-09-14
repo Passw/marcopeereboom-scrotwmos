@@ -135,6 +135,38 @@ if_is_up(const char *name)
 	return (up);
 }
 
+/* The first byte of a per-interface sysctl leaf, or 0 on failure. */
+static char
+if_sysctl(const char *dir, const char *name, const char *leaf)
+{
+	char	path[160], c = 0;
+	int	fd, r;
+
+	r = snprintf(path, sizeof(path), "/proc/sys/net/%s/conf/%s/%s",
+	    dir, name, leaf);
+	if (r < 0 || (size_t)r >= sizeof(path))
+		return (0);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd == -1)
+		return (0);
+	if (read(fd, &c, 1) != 1)
+		c = 0;
+	(void)close(fd);
+	return (c);
+}
+
+static char
+if_rpfilter(const char *name)
+{
+	return (if_sysctl("ipv4", name, "rp_filter"));
+}
+
+static char
+if_disable_ipv6(const char *name)
+{
+	return (if_sysctl("ipv6", name, "disable_ipv6"));
+}
+
 static int
 forward_reads_one(void)
 {
@@ -183,6 +215,10 @@ test_privileged(void)
 	CHECK(if_addr(nt.ifname) == nt.host_addr,
 	    "open: the host end carries its /30 address");
 	CHECK(if_is_up(nt.ifname), "open: the host end is up");
+	CHECK(if_rpfilter(nt.ifname) == '1',
+	    "open: strict rp_filter is set on the tap (anti-spoof)");
+	CHECK(if_disable_ipv6(nt.ifname) != '0',
+	    "open: IPv6 is disabled on the tap (no unfiltered v6 path)");
 
 	CHECK(net_tap_forward_on() == 0 && forward_reads_one(),
 	    "forward: ip_forward is enabled");

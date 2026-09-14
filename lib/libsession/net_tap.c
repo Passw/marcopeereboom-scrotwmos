@@ -24,6 +24,7 @@
 
 #include <linux/if_tun.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -76,6 +77,27 @@ tap_addr(struct ifreq *ifr, const char *name, uint32_t addr)
 	sin->sin_addr.s_addr = htonl(addr);
 }
 
+/* Write "1\n" to a per-interface sysctl.  `absent_ok` tolerates ENOENT. */
+static int
+net_tap_sysctl1(const char *dir, const char *ifname, const char *leaf,
+    int absent_ok)
+{
+	char	path[160];
+	int	fd, r;
+	ssize_t	n;
+
+	r = snprintf(path, sizeof(path), "/proc/sys/net/%s/conf/%s/%s",
+	    dir, ifname, leaf);
+	if (r < 0 || (size_t)r >= sizeof(path))
+		return (-1);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd == -1)
+		return (absent_ok && errno == ENOENT ? 0 : -1);
+	n = write(fd, "1\n", 2);
+	(void)close(fd);
+	return (n == 2 ? 0 : -1);
+}
+
 int
 net_tap_open(struct net_tap *nt)
 {
@@ -106,6 +128,16 @@ net_tap_open(struct net_tap *nt)
 	if (ioctl(s, SIOCSIFFLAGS, &ifr) == -1)
 		goto fail_s;
 	(void)close(s);
+	/*
+	 * Strict reverse-path filtering on the tap is defense in depth (the
+	 * enforced anti-spoof is an nftables rule in net_nat, which does not
+	 * depend on the host's global rp_filter mode).  Disable IPv6 on the
+	 * tap: guests are IPv4-only, routed and NAT'd, so a v6 path would be
+	 * an unfiltered way to the host and other guests.
+	 */
+	if (net_tap_sysctl1("ipv4", nt->ifname, "rp_filter", 0) != 0 ||
+	    net_tap_sysctl1("ipv6", nt->ifname, "disable_ipv6", 1) != 0)
+		goto fail;
 	nt->fd = fd;
 	return (0);
 fail_s:
