@@ -15,19 +15,22 @@
  */
 
 /*
- * net_nat -- source NAT for the guests, written straight to the kernel
- * over nfnetlink (no nft(8) fork).  Every guest tap is a /30 inside the
- * shared-address block 100.64.0.0/10 (see net_tap.h), so one masquerade
- * rule for that whole block covers every guest at once: there is no
- * per-guest rule to add or reap.
+ * net_nat -- NAT and isolation for the guests, written straight to the
+ * kernel over nfnetlink (no nft(8) fork).  Every guest tap is a /30
+ * inside the shared-address block 100.64.0.0/10 (see net_tap.h), and all
+ * rules key on the ingress tap name (prefix "swmt"), not the source
+ * address, so they are block-level -- one set covers every guest, none
+ * per-guest -- and a guest cannot dodge them by spoofing.
  *
- * net_nat_ensure() puts, in one transaction, a dedicated ip table
- * (swm-nat) with a postrouting nat chain and exactly that one rule --
- * source 100.64.0.0/10, masquerade.  It flushes the chain first, so it
- * is idempotent: a second call, or one per guest launch, always leaves
- * the same single rule.  The table is our own, separate from anything
- * the host runs, and the monitor calls this in the host network
- * namespace while still privileged, before it forks the VMM.
+ * net_nat_ensure() puts, in one idempotent transaction, a dedicated ip
+ * table (swm-nat) with three base chains: postrouting nat masquerades the
+ * guest block; an input filter drops guest -> any host service; a forward
+ * filter drops a spoofed source, guest -> guest, and guest -> any local
+ * net (RFC 1918 + 169.254/16), while everything else from a tap falls
+ * through and is masqueraded.  Each chain is flushed then rebuilt, so a
+ * call per guest launch always leaves the same rules.  The table is our
+ * own; the monitor calls this in the host network namespace while still
+ * privileged, before it forks the VMM.
  *
  * Needs CAP_NET_ADMIN.
  */
@@ -36,10 +39,9 @@
 #define _NET_NAT_H_
 
 /*
- * Ensure the swm-nat table, its postrouting chain, and the masquerade
- * rule for 100.64.0.0/10 all exist.  Idempotent.  0 on success, -1 on
- * any failure (the kernel refused a message, or the socket could not be
- * spoken to).
+ * Ensure the swm-nat table and its masquerade + isolation ruleset exist.
+ * Idempotent.  0 on success, -1 on any failure (the kernel refused a
+ * message, or the socket could not be spoken to).
  */
 int	net_nat_ensure(void);
 

@@ -24,6 +24,7 @@
 #define _GNU_SOURCE	/* unshare(2) */
 
 #include "lib/libsession/session.h"
+#include "lib/libsession/net_tap.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libdigest/sha256.h"
@@ -973,6 +974,20 @@ test_bus_argv(void)
 	cfg.share = 0;
 	cfg.share_fd = 0;
 
+	/* A nat vm gets -n <tapfd> -N <ip=> before -u, and keeps the tap fd. */
+	cfg.net_fd = 13;
+	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
+	    sizeof(cfg.net_ip));
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-n") == 0 && strcmp(argv[14], "13") == 0 &&
+	    strcmp(argv[15], "-N") == 0 && argv[16] == cfg.net_ip &&
+	    strcmp(argv[17], "-u") == 0 && argv[19] == NULL,
+	    "bus argv: a nat vm adds -n <tapfd> -N <ip=> before -u");
+	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[4] == 13,
+	    "bus fds: a nat vm keeps the tap fd, last");
+	cfg.net_fd = 0;
+	cfg.net_ip[0] = '\0';
+
 	cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd = 0;
 	cfg.kind = SESSION_KIND_DAEMON;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
@@ -1053,6 +1068,24 @@ test_session_uid(void)
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "no-user id") != NULL,
 	    "validate: session_uid (uid_t)-1 is refused");
+
+	/* net nat is a VM's guest network; a process session cannot ask it. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.net = SESSION_NET_NAT;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "nat is only valid for a VM") != NULL,
+	    "validate: net nat is refused for a non-VM session");
+
+	/* A session_uid past the /30 index space cannot be a nat guest. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.net = SESSION_NET_NAT;
+	cfg.name = "vm";
+	cfg.session_uid = NET_TAP_MAX_INDEX;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "too large for nat") != NULL,
+	    "validate: a session_uid too large for nat is refused by name");
 
 	/* A vm whose name cannot be a user is still refused. */
 	default_config(&cfg);

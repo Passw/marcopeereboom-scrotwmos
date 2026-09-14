@@ -754,6 +754,16 @@ handle_create(int ctl_fd)
 	}
 
 	/*
+	 * A nat VM's tap and its routing/NAT: built here, by the monitor, in
+	 * the host netns while still privileged.  The tap fd is inherited by
+	 * the launch and handed to the VMM; the VMM keeps its own empty netns.
+	 */
+	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		goto out_share;
+	}
+
+	/*
 	 * A template's monitor lock, taken before the launch so a second
 	 * session updating the same image, or a crash-dirty image, is
 	 * refused at the monitor without starting a guest.  This is the
@@ -768,7 +778,7 @@ handle_create(int ctl_fd)
 	if (cfg.sclass == SESSION_CLASS_TEMPLATE &&
 	    session_template_lock(&cfg, &lock_fd, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
-		goto out_share;
+		goto out_net;
 	}
 
 	/*
@@ -791,6 +801,7 @@ handle_create(int ctl_fd)
 	/* The child has them, or nobody does. */
 	session_vm_files_close(&cfg);
 	session_share_close(&cfg);
+	session_net_close(&cfg);
 
 	if (child_pid < 0) {
 		send_error(ctl_fd, "session_launch failed");
@@ -844,6 +855,9 @@ handle_create(int ctl_fd)
 	 * the last thing taken before the launch, so no pre-launch failure
 	 * ever holds it; its cleanup lives on the post-launch paths above.
 	 */
+out_net:
+	session_net_close(&cfg);
+	/* FALLTHROUGH */
 out_share:
 	session_share_close(&cfg);
 	/* FALLTHROUGH */

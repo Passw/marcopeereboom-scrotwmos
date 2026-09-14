@@ -340,11 +340,12 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
-    const struct guest_user *user)
+    const struct guest_user *user, const char *ipcfg)
 {
 	char		fbarg[64];
 	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
 	char		sharearg[sizeof(" swm_share=") + 16];
+	char		iparg[80];
 	int		n;
 
 	/*
@@ -401,8 +402,17 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	if (share >= 0 && snprintf(sharearg, sizeof(sharearg), " swm_share=%u",
 	    share_gid) >= (int)sizeof(sharearg))
 		errx(VMM_EXIT_FAILURE, "share cmdline too long");
-	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s",
-	    fbarg, usrarg, sharearg);
+	/*
+	 * A nat guest's static network, pre-formatted by the launcher as the
+	 * kernel's ip= value (client::gw:netmask::eth0:off).  The kernel's
+	 * IP autoconfig brings eth0 up at boot -- no guest userland needed.
+	 */
+	iparg[0] = '\0';
+	if (ipcfg != NULL && ipcfg[0] != '\0' &&
+	    snprintf(iparg, sizeof(iparg), " ip=%s", ipcfg) >= (int)sizeof(iparg))
+		errx(VMM_EXIT_FAILURE, "ip cmdline too long");
+	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s",
+	    fbarg, usrarg, sharearg, iparg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -425,6 +435,7 @@ main(int argc, char **argv)
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 net = -1;
+	const char		*netip = NULL;
 
 	/*
 	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
@@ -458,7 +469,7 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:g:I:i:K:k:m:n:s:t:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:g:I:i:K:k:m:N:n:s:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -468,6 +479,9 @@ main(int argc, char **argv)
 			break;
 		case 'n':
 			net = parse_num(optarg, 0, "n");
+			break;
+		case 'N':
+			netip = optarg;		/* the kernel ip= value */
 			break;
 		case 's':
 			share = parse_num(optarg, 0, "s");
@@ -507,7 +521,7 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-f fd] [-b fd] [-s fd -g gid]"
-			    " [-n fd] [-m bytes] [-u name:uid:gid]");
+			    " [-n fd [-N ip]] [-m bytes] [-u name:uid:gid]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -619,7 +633,7 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user);
+	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user, netip);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;

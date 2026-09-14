@@ -40,6 +40,7 @@
 #define SESSION_NET_NONE	1	/* new net namespace, no connectivity */
 #define SESSION_NET_LOOPBACK	2	/* loopback only */
 #define SESSION_NET_HOST	3	/* share host network (no CLONE_NEWNET) */
+#define SESSION_NET_NAT		4	/* routed tap, isolated + NAT'd (VM) */
 
 /* Seccomp-BPF syscall filter policy.  0 = no filtering. */
 #define SESSION_SECCOMP_NONE	0	/* no seccomp filter */
@@ -96,10 +97,10 @@
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
-#define SESSION_ARGV_MAX	24
+#define SESSION_ARGV_MAX	26
 #define SESSION_ARGBUF_MAX	128
-/* The descriptors the exec'd program keeps: the bus, a VM's files, a share. */
-#define SESSION_KEEP_MAX	5
+/* Descriptors the exec'd program keeps: the bus, a VM's files, a share, a tap. */
+#define SESSION_KEEP_MAX	6
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
@@ -159,6 +160,8 @@ struct session_config {
 	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
+	int			 net_fd;	/* nat mode: host tap (session_net_open) */
+	char			 net_ip[64];	/* nat mode: the guest's kernel ip= value */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */
 	int			 sclass;	/* SESSION_CLASS_* */
@@ -297,6 +300,18 @@ void	child_build_envp(const struct session_config *cfg, char **full_envp,
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);
+
+/*
+ * Bring up a nat VM's network as the monitor, in the host netns, before
+ * the launch fork: a routed tap on a per-guest /30, IP forwarding, and
+ * the masquerade + isolation ruleset.  The tap fd lands in cfg->net_fd
+ * and is inherited by the VMM (passed as -n).  A no-op unless the config
+ * is a VM with net == SESSION_NET_NAT.  Needs CAP_NET_ADMIN; 0 on
+ * success (or nothing to do), -1 with errbuf filled.
+ */
+int	session_net_open(struct session_config *cfg, char *errbuf,
+	    size_t errlen);
+void	session_net_close(struct session_config *cfg);
 
 /*
  * The trusted tree root, walked up from the launcher binary at exepath

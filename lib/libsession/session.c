@@ -23,6 +23,8 @@
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
 #include "lib/libsession/kernel_blob.h"
+#include "lib/libsession/net_tap.h"
+#include "lib/libsession/net_nat.h"
 #include "lib/libdigest/sha256.h"
 
 #include <err.h>
@@ -936,10 +938,31 @@ session_config_validate(const struct session_config *cfg,
 		}
 	}
 
-	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_HOST) {
+	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_NAT) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "invalid net policy: %d",
 			    cfg->net);
+		return (-1);
+	}
+	/* A routed, NAT'd tap is a VM's guest network; it means nothing for a
+	 * process session, whose isolation is namespaces, not a virtio NIC. */
+	if (cfg->net == SESSION_NET_NAT && cfg->kind != SESSION_KIND_VM) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "net nat is only valid for a VM session");
+		return (-1);
+	}
+	/*
+	 * The guest's /30 is indexed by session_uid, so the uid must fit the
+	 * index space -- caught here with a clear message rather than as a
+	 * cryptic tap failure at launch.
+	 */
+	if (cfg->net == SESSION_NET_NAT &&
+	    (unsigned long)cfg->session_uid >= NET_TAP_MAX_INDEX) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "session_uid %lu is too large for nat networking",
+			    (unsigned long)cfg->session_uid);
 		return (-1);
 	}
 
@@ -1538,6 +1561,63 @@ session_vm_files_close(struct session_config *cfg)
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
 }
 
+int
+session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
+{
+	struct net_tap	nt;
+
+	cfg->net_fd = 0;
+	cfg->net_ip[0] = '\0';
+	if (cfg->kind != SESSION_KIND_VM || cfg->net != SESSION_NET_NAT)
+		return (0);
+	/*
+	 * The guest's /30 is indexed by its session uid, unique among live
+	 * guests, so each launch is independent -- no shared allocator.
+	 */
+	if (net_tap_plan(cfg->session_uid, &nt) != 0) {
+		snprintf(errbuf, errlen, "net: no address slot for uid %u",
+		    (unsigned)cfg->session_uid);
+		return (-1);
+	}
+	if (net_tap_open(&nt) != 0) {
+		snprintf(errbuf, errlen, "net: cannot bring up tap %s: %s",
+		    nt.ifname, strerror(errno));
+		return (-1);
+	}
+	if (net_tap_forward_on() != 0 || net_nat_ensure() != 0) {
+		net_tap_close(&nt);
+		snprintf(errbuf, errlen, "net: cannot set up routing and NAT");
+		return (-1);
+	}
+	cfg->net_fd = nt.fd;
+	/*
+	 * The guest's static network as the kernel's ip= value:
+	 * client::gw:netmask:::off -- an empty device field lets the kernel's
+	 * IP autoconfig apply it to the guest's one NIC at boot.
+	 */
+	(void)snprintf(cfg->net_ip, sizeof(cfg->net_ip),
+	    "%u.%u.%u.%u::%u.%u.%u.%u:%u.%u.%u.%u:::off",
+	    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
+	    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff,
+	    (nt.host_addr >> 24) & 0xff, (nt.host_addr >> 16) & 0xff,
+	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff,
+	    (nt.netmask >> 24) & 0xff, (nt.netmask >> 16) & 0xff,
+	    (nt.netmask >> 8) & 0xff, nt.netmask & 0xff);
+	warnx("session %s: net tap %s up, guest %u.%u.%u.%u routed, masqueraded",
+	    cfg->name != NULL ? cfg->name : "-", nt.ifname,
+	    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
+	    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
+	return (0);
+}
+
+void
+session_net_close(struct session_config *cfg)
+{
+	if (cfg->net_fd > 0)
+		(void)close(cfg->net_fd);
+	cfg->net_fd = 0;
+}
+
 /*
  * Open and validate the share directory, as the monitor, before any
  * fork.  O_PATH gets a handle without content access.  The container
@@ -1754,6 +1834,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->disk_fd;
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
+	if (cfg->net_fd > 0)
+		keep[n++] = cfg->net_fd;	/* nat mode: the host tap */
 	return (n);
 }
 
@@ -1789,11 +1871,12 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 }
 
 /*
- * At most twenty-two: the program, the bus, a kernel and an initramfs
+ * At most twenty-six: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
- * group (-s -g), a VM's RAM (-m), a VM's user (-u), and the NULL end.
+ * group (-s -g), a tap and its ip= (-n -N), a VM's RAM (-m), a VM's user
+ * (-u), and the NULL end.
  */
-_Static_assert(SESSION_ARGV_MAX >= 22, "the bus argv fits");
+_Static_assert(SESSION_ARGV_MAX >= 26, "the bus argv fits");
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -1839,6 +1922,17 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argfmt(buf, len, &off, "%u",
 		    (unsigned)cfg->share_gid)) == NULL)
 			return (-1);
+	}
+	/* The routed tap, for a nat guest (session_net_open opened it), and
+	 * the guest's static ip= so the kernel brings its NIC up at boot. */
+	if (cfg->net_fd > 0) {
+		argv[ac++] = (char *)"-n";
+		if ((argv[ac++] = argnum(cfg->net_fd, buf, len, &off)) == NULL)
+			return (-1);
+		if (cfg->net_ip[0] != '\0') {
+			argv[ac++] = (char *)"-N";
+			argv[ac++] = (char *)cfg->net_ip;
+		}
 	}
 	/* Guest RAM, when the session names it; else the VMM's default. */
 	if (cfg->kind == SESSION_KIND_VM && cfg->vm_ram != 0) {

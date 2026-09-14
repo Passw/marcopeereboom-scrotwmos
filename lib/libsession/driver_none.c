@@ -117,6 +117,23 @@ none_create(struct session_config *cfg)
 		return (-1);
 	}
 
+	/*
+	 * nat networking is not this driver's to give.  It requires the
+	 * guest's own empty netns (which the none driver never unshares) plus
+	 * the monitor's privileged host-netns tap and NAT setup.  Refuse it
+	 * here rather than half-provide it -- even as root, this driver would
+	 * mutate the host's forwarding/nftables and run the VMM in the host
+	 * netns with no containment.  nat wants the privsep monitor.
+	 */
+	if (cfg->net == SESSION_NET_NAT) {
+		session_vm_files_close(cfg);
+		free(envp);
+		warnx("session %s: net nat needs the privsep monitor",
+		    cfg->name != NULL ? cfg->name : "-");
+		errno = EINVAL;
+		return (-1);
+	}
+
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
 		session_vm_files_close(cfg);
 		free(envp);
