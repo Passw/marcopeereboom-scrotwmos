@@ -39,7 +39,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap
 SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
 
@@ -90,6 +90,9 @@ $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCO
 
 $(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+$(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_tap.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
@@ -323,6 +326,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running helper wire tests ==="
 	@$(B)/test_helper_wire
 	@echo ""
+	@echo "=== Running net tap tests (address plan; live tap needs root) ==="
+	@$(B)/test_net_tap
+	@echo ""
 	@echo "=== Running scrotwmd allocator tests ==="
 	@$(B)/test_shm_alloc
 	@echo ""
@@ -468,6 +474,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 check-root: $(SESSION_TESTS)
 	@echo "=== Running session unit tests as root ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
+	@echo ""
+	@echo "=== Running net tap tests as root (the live tap) ==="
+	@sudo -n $(B)/test_net_tap
 	@echo ""
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
