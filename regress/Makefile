@@ -53,7 +53,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers.  They run on every arch, including the
 # ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -103,15 +103,18 @@ $(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h 
 $(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
 
+$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c
+
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
 
 $(B)/test_virtio_fs: test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
 # The in-process signify verifier over the real signed index; links the
 # vendored crypto in via libsession, so it needs no vmm backend and runs
@@ -148,9 +151,9 @@ $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
@@ -332,6 +335,7 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running virtio block device tests ==="
 	@$(B)/test_vblk
 	@$(B)/test_vballoon
+	@$(B)/test_vnet
 	@$(B)/test_vfs_fuse
 	@$(B)/test_virtio_fs
 	@echo ""

@@ -414,7 +414,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[5];
+	struct fdopt		 fds[6];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -424,6 +424,7 @@ main(int argc, char **argv)
 	uint32_t		 share_gid = 0;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
+	int			 net = -1;
 
 	/*
 	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
@@ -457,13 +458,16 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:g:I:i:K:k:m:s:t:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "b:d:F:f:g:I:i:K:k:m:n:s:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
 			break;
 		case 'm':
 			ram = parse_bytes(optarg, "m");
+			break;
+		case 'n':
+			net = parse_num(optarg, 0, "n");
 			break;
 		case 's':
 			share = parse_num(optarg, 0, "s");
@@ -503,7 +507,7 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-f fd] [-b fd] [-s fd -g gid]"
-			    " [-m bytes] [-u name:uid:gid]");
+			    " [-n fd] [-m bytes] [-u name:uid:gid]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -540,6 +544,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], initrd, "i", 1);
 	if (share >= 0)
 		fd_option(&fds[nfd++], share, "s", 0);
+	if (net >= 0)
+		fd_option(&fds[nfd++], net, "n", 0);
 	fd_distinct(fds, nfd);
 
 	/*
@@ -584,6 +590,14 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "balloon setup failed");
 
 	/*
+	 * A tap the launcher opened and routed before it dropped
+	 * privilege: refused now if it is not one, before the guest
+	 * exists.  Without it the guest has no network device at all.
+	 */
+	if (net >= 0 && vnet_start(&vm, net) != 0)
+		errx(VMM_EXIT_FAILURE, "net setup failed");
+
+	/*
 	 * The pixel window is only worth having when somebody is
 	 * listening: without a bus there is nobody to hand the
 	 * descriptor to, and a guest drawing into memory no one reads
@@ -616,6 +630,8 @@ main(int argc, char **argv)
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
 	devs |= ACPI_DEV_BALLOON;	/* always present */
+	if (net >= 0)
+		devs |= ACPI_DEV_NET;
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");
@@ -660,6 +676,7 @@ main(int argc, char **argv)
 	vblk_stop();
 	viofs_stop();
 	vbal_stop();
+	vnet_stop();
 	/* The device threads are joined: the verdict is complete. */
 	if (rv >= 0)
 		rv = vm_verdict(rv);

@@ -200,6 +200,20 @@ int	vm_stopping(void);
 #define VBAL_QUEUE_MAX	128	/* >= 32: the driver refuses a smaller reporting vq */
 
 /*
+ * virtio-mmio network device: the page after the balloon's, the next
+ * free line (4 COM1, 5 console, 6 disk, 7 share, 8 balloon).  The guest
+ * gets one interface; the host end shuttles opaque ethernet frames
+ * between the guest ring and a tap fd the monitor opened and passed
+ * to it.  Two queues, receive then transmit.
+ * Present only when a session asks for the network.
+ */
+#define VNET_MMIO_BASE	0xd0004000ULL
+#define VNET_MMIO_SIZE	0x1000ULL
+#define VNET_IRQ	9
+#define VNET_QUEUE_MAX	256
+#define VNET_FRAME_MAX	1526		/* >= 1518 (1500 MTU + 14 ethernet + 4 VLAN) */
+
+/*
  * A memslot wins over an MMIO exit without a word: RAM that grew over
  * a device window would bury the device, and the fb slot over one
  * likewise.  The layout is a fact the compiler keeps.
@@ -211,8 +225,10 @@ _Static_assert(VBLK_MMIO_BASE + VBLK_MMIO_SIZE <= VFS_MMIO_BASE,
     "the disk window overlaps the share's");
 _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= VBAL_MMIO_BASE,
     "the share window overlaps the balloon's");
-_Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= VMM_FB_BASE,
-    "the balloon window overlaps the framebuffer");
+_Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= VNET_MMIO_BASE,
+    "the balloon window overlaps the net device");
+_Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VMM_FB_BASE,
+    "the net window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
@@ -290,6 +306,19 @@ int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 int	vbal_start(struct vm *vm);
 void	vbal_stop(void);
 int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
+	    int is_write);
+
+/*
+ * virtio_net.c — the network device; fd is the launcher's tap, opened,
+ * addressed, and routed before privilege drop.  We shuttle opaque
+ * Ethernet frames across it and the host kernel does L3/L4/NAT.  A dead
+ * tap is a pulled cable, not the guest's end.
+ */
+/* Refuses a tap fd that is not a character device or a socket. */
+int	vnet_check_fd(int fd);
+int	vnet_start(struct vm *vm, int fd);
+void	vnet_stop(void);
+int	vnet_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 #endif

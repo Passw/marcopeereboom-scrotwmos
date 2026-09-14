@@ -54,6 +54,7 @@
 
 #define VMMIO_MAGIC	0x74726976
 #define VMMIO_VERSION	2
+#define VMMIO_ID_NET	1	/* virtio-net (network) */
 #define VMMIO_ID_BLOCK	2
 #define VMMIO_ID_CONSOLE	3
 #define VMMIO_ID_BALLOON	5	/* virtio-balloon (memory balloon) */
@@ -155,6 +156,23 @@ struct virtio_blk_req {
 #define VFS_CFG_TAG		0	/* char tag[36], from R_CONFIG */
 #define VFS_CFG_TAG_LEN		36
 #define VFS_CFG_NUM_QUEUES	36	/* u32 num_request_queues */
+
+/*
+ * virtio-net device class (spec 5.1): queue 0 is receive, queue 1 is
+ * transmit.  We offer one feature of our own, MAC (the config mac[6] is
+ * valid), plus the VERSION_1 high-word bit -- no checksum offload, no
+ * GSO, no control queue, no mergeable rx buffers.  Under VERSION_1 every
+ * packet on both queues is prefixed by a 12-byte virtio_net_hdr; with no
+ * offloads its only live field is num_buffers, which is 1.
+ */
+#define VNET_F_MAC		(1U << 5)	/* config mac[6] is valid */
+#define VNET_RXQ		0		/* receiveq, host to guest */
+#define VNET_TXQ		1		/* transmitq, guest to host */
+#define VNET_NQUEUES		2
+#define VNET_HDR_LEN		12		/* virtio_net_hdr, VERSION_1 */
+#define VNET_HDR_NUM_BUFFERS	10		/* u16 num_buffers, in the hdr */
+#define VNET_CFG_MAC		0		/* u8 mac[6], from R_CONFIG */
+#define VNET_CFG_MAC_LEN	6
 
 /*
  * Split ring layout (spec 2.7.6, 2.7.8) as byte offsets from each
