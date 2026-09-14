@@ -2,7 +2,7 @@ BUILDDIR := $(CURDIR)/build
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
-all: libcompat libswm libbus libsession swm-x11 swm-wl swm-web scrotwmd scrotwmctl
+all: libcompat libswm libbus libsession swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool
 
 libcompat:
 	cd lib/libcompat && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -30,6 +30,11 @@ scrotwmd: libbus libcompat
 
 scrotwmctl: libbus libcompat
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
+
+# Host tooling: swmtool survey maps hardware to achievable isolation.
+# Self-contained (libc only), so it depends on no library here.
+swmtool:
+	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 clean:
 	rm -rf $(BUILDDIR)
@@ -99,4 +104,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: agent kernel vmm check-kernel check-vm check-all check-seat check-root all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: agent kernel vmm check-kernel check-vm check-all check-seat check-root all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
