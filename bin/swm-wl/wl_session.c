@@ -2188,6 +2188,43 @@ session_bus_check_uids(void)
 	}
 }
 
+/*
+ * A config that comes up but can never spawn is worse than one that
+ * refuses to start: the operator gets a live desktop where every launch
+ * is silently refused by the fail-closed spawn router.  If a screen has
+ * no session_default and no workspace names a session, nothing on it can
+ * spawn -- terminate now with a config error rather than come up broken.
+ * Run from main() before the display comes up, beside the other startup
+ * config checks.
+ */
+void
+session_bus_check_spawnable(void)
+{
+	extern struct swm_ctx	*ctx;
+	struct swm_workspace	*ws;
+	int			 i, j;
+
+	if (ctx == NULL)
+		return;
+
+	for (i = 0; i < ctx->num_screens; i++) {
+		struct swm_screen	*s = &ctx->screens[i];
+		int			 routable;
+
+		routable = (s->session_default != NULL);
+		for (j = 0; !routable && j < SWM_WS_MAX; j++) {
+			ws = workspace_lookup(s, j);
+			if (ws != NULL && ws->session != NULL)
+				routable = 1;
+		}
+		if (!routable)
+			errx(1, "config error: no session_default and no "
+			    "workspace names a session -- nothing can spawn. "
+			    "Add 'session_default = host' (or a "
+			    "workspace_session[N]) to the config.");
+	}
+}
+
 void
 session_bus_launch_configured(void)
 {

@@ -9425,6 +9425,7 @@ main(int argc, char **argv)
 	 * thing this placement avoids.
 	 */
 	session_bus_check_uids();
+	session_bus_check_spawnable();
 
 	/*
 	 * Initialize bar font and compute bar_height from font metrics.

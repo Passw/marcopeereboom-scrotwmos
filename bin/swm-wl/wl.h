@@ -358,6 +358,7 @@ void	session_bus_launch_configured(void);
  * before the backend and the display socket exist.
  */
 void	session_bus_check_uids(void);
+void	session_bus_check_spawnable(void);
 void	session_bus_cleanup(void);
 int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);
