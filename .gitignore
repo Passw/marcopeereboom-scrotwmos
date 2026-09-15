@@ -5,3 +5,6 @@ regress/screenshots/
 core
 core.*
 *.core
+*.ppm
+*.log
+screen*.png
