@@ -239,6 +239,23 @@ set +C
 echo "mkvolume: machine-id $_mid" >&2
 echo "mkvolume: locale $LOCALE" >&2
 
+#
+# A resolver the guest can actually reach.  A VM is a nat guest, and
+# net_nat's forward filter drops guest -> every RFC1918 net; the host's
+# own resolv.conf names a LAN nameserver, which is therefore unreachable
+# from inside the guest.  Write a public resolver, which routes out
+# through the NAT like any other public address.  Override with GUEST_DNS.
+# Same unlink-first-then-O_EXCL pattern as the writes above: the rootfs's
+# resolv.conf may be a symlink it planted.
+#
+_dns="${GUEST_DNS:-1.1.1.1}"
+rm -f mnt/etc/resolv.conf || die "cannot replace the volume's resolv.conf"
+set -C
+printf 'nameserver %s\n' "$_dns" > mnt/etc/resolv.conf ||
+    die "cannot write the volume's resolv.conf"
+set +C
+echo "mkvolume: dns $_dns" >&2
+
 umount mnt || die "cannot unmount the volume"
 MOUNTED=""
 
