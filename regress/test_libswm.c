@@ -1960,7 +1960,6 @@ TEST(session_find_or_create_new)
 	ASSERT_EQ(ss->isolation, SWM_SESSION_NONE);
 	ASSERT_EQ(ss->clipboard, SWM_CLIP_DENY);
 	ASSERT_EQ(ss->net, SWM_SESSION_NET_NONE);
-	ASSERT(ss->autostart == NULL);
 	ASSERT(ss->rootfs == NULL);
 	ASSERT(ss->daemon_path == NULL);
 	ASSERT_EQ(ss->nmounts, 0);
@@ -2028,7 +2027,6 @@ TEST(session_cfg_init_cleanup_lifecycle)
 	/* Create a session with allocated fields. */
 	ss = session_find_or_create(&test_screen, "lifecycle", &emsg);
 	ASSERT(ss != NULL);
-	ss->autostart = strdup("foot");
 	ss->rootfs = strdup("/var/rootfs");
 	ss->daemon_path = strdup("/usr/bin/scrotwmd");
 	/* Cleanup must free all without crashing. */

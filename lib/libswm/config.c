@@ -1648,7 +1648,6 @@ struct config_option configopt[] = {
 	{ "resize_step",			setconfvalue,		SWM_S_RESIZE_STEP },
 	{ "screenshot_app",			NULL,			0 },
 	{ "screenshot_enabled",			NULL,			0 },
-	{ "session_autostart",			setconfsession,		SWM_S_SESSION_AUTOSTART },
 	{ "session_class",			setconfsession,		SWM_S_SESSION_CLASS },
 	{ "session_clipboard",			setconfsession,		SWM_S_SESSION_CLIPBOARD },
 	{ "session_color",			setconfsession,		SWM_S_SESSION_COLOR },

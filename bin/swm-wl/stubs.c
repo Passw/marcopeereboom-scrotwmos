@@ -1056,12 +1056,6 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				return (1);
 			}
 			break;
-		case SWM_S_SESSION_AUTOSTART:
-			free(ss->autostart);
-			ss->autostart = strdup(value);
-			if (ss->autostart == NULL)
-				err(1, "setconfsession: strdup autostart");
-			break;
 		case SWM_S_SESSION_ROOTFS:
 			free(ss->rootfs);
 			ss->rootfs = expand_tilde(value);

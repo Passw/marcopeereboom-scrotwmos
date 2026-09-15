@@ -383,7 +383,6 @@ struct swm_session {
 	int			 share;		/* bind the shared dir at /share */
 	int			 sclass;	/* SWM_SESSION_CLASS_* */
 	int			 resume;	/* clear a crash-dirty template */
-	char			*autostart;
 	char			*rootfs;
 	char			*daemon_path;
 	/*
@@ -417,7 +416,6 @@ enum {
 	SWM_S_SESSION_COLOR,
 	SWM_S_SESSION_CLIPBOARD,
 	SWM_S_SESSION_NET,
-	SWM_S_SESSION_AUTOSTART,
 	SWM_S_SESSION_ROOTFS,
 	SWM_S_SESSION_DAEMON,
 	SWM_S_SESSION_ENV,
