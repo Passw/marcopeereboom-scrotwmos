@@ -180,6 +180,20 @@ void_extra() {
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y $EXTRA_PKGS
 }
 
+void_session() {
+	# The essentials a scrotwmos session rootfs needs to be usable: the
+	# shell the config names (/bin/loksh), a terminal (foot), the menu
+	# (wmenu, what MOD+p spawns), dbus, and readable fonts.  Forgotten
+	# one at a time, these are the difference between a rootfs that runs
+	# and one that bombs on first keypress.  wlroots0.20 is here because
+	# a container session runs the dynamically-linked scrotwmd that the
+	# config bind-mounts; a rootfs that used the static agent instead
+	# (build/agent/scrotwmd) would not need it.
+	# shellcheck disable=SC2086
+	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
+	    loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf
+}
+
 void_locale() {
 	# base-container carries glibc-locales but generates only C.UTF-8
 	# until a locale is enabled in /etc/default/libc-locales; then
@@ -252,6 +266,15 @@ ubuntu_locale() {
 	    apt-get -y install locales
 	echo "$LOCALE $LOCALE_CHARSET" > "$TARGET/etc/locale.gen"
 	chroot "$TARGET" locale-gen
+}
+
+ubuntu_session() {
+	# foot + fonts + dbus.  wmenu and loksh are not packaged for ubuntu,
+	# so the menu and the shell for an ubuntu guest are the operator's
+	# to supply (the ubuntu session config uses /bin/bash).  Best-effort.
+	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
+	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus || \
+	    echo "mkrootfs: warn: some ubuntu session essentials missing"
 }
 
 fedora_check() {
@@ -408,6 +431,52 @@ fedora_locale() {
 	fedora_chroot_done
 }
 
+fedora_session() {
+	# foot + fonts + dbus.  wmenu/loksh are not in fedora's repos, so a
+	# fedora guest's menu/shell are the operator's to supply (the fedora
+	# session config uses /bin/bash).  Best-effort.
+	fedora_chroot_prep
+	chroot "$TARGET" dnf -y --setopt=install_weak_deps=False install \
+	    foot terminus-fonts dejavu-sans-mono-fonts dbus || \
+	    echo "mkrootfs: warn: some fedora session essentials missing"
+	fedora_chroot_done
+}
+
+# --- session desktop setup (flavor-agnostic) -------------------------------
+#
+# Everything a session rootfs needs that is not a package: bitmap fonts
+# enabled (Terminus is a bitmap font; the default reject rule makes a
+# terminal fall back to a proportional font), a rebuilt font cache, and
+# a default foot config so a guest terminal is readable instead of
+# foot's 8pt built-in.  An operator ~/.config/foot/foot.ini overrides it.
+#
+session_desktop_setup() {
+	_cd="$TARGET/etc/fonts/conf.d"
+	if [ -d "$TARGET/usr/share/fontconfig/conf.avail" ] && [ -d "$_cd" ]; then
+		rm -f "$_cd/70-no-bitmaps.conf" \
+		    "$_cd/70-no-bitmaps-and-emoji.conf" \
+		    "$_cd/70-no-bitmaps-except-emoji.conf"
+		ln -sf ../../../usr/share/fontconfig/conf.avail/70-yes-bitmaps.conf \
+		    "$_cd/70-yes-bitmaps.conf"
+	fi
+	if [ -x "$TARGET/usr/bin/fc-cache" ]; then
+		chroot "$TARGET" fc-cache -f >/dev/null 2>&1 || true
+	fi
+	if [ -e "$TARGET/usr/bin/foot" ]; then
+		mkdir -p "$TARGET/etc/xdg/foot"
+		cat > "$TARGET/etc/xdg/foot/foot.ini" <<'FOOT'
+# scrotwmos default guest terminal look.
+# Override per-user in ~/.config/foot/foot.ini.
+[main]
+font=Terminus:style=Bold:pixelsize=18
+login-shell=yes
+
+[scrollback]
+lines=10000
+FOOT
+	fi
+}
+
 # The base /etc a session needs, written into $TARGET.  Every write is
 # symlink-safe: a fedora tree ships /etc files as symlinks to absolute
 # paths (nsswitch.conf -> /etc/authselect/...), and a plain write would
@@ -544,6 +613,16 @@ else
 	fi
 fi
 
+# --- session essentials ----------------------------------------------------
+#
+# The terminal, menu, shell, and fonts a scrotwmos session needs to be
+# usable.  Not optional extras: a rootfs without them bombs on the first
+# MOD+p or MOD+Shift+Return.  Installed for every build, not left to the
+# caller to remember.
+#
+echo "mkrootfs: installing session essentials"
+"${FLAVOR}_session"
+
 # --- locale ----------------------------------------------------------------
 #
 # After the packages are in (ubuntu/fedora pull a package for it) and
@@ -552,6 +631,15 @@ fi
 #
 echo "mkrootfs: generating locale $LOCALE"
 "${FLAVOR}_locale"
+
+# --- session desktop setup (fonts, foot config) ----------------------------
+#
+# Bitmap fonts enabled + cache rebuilt + a default foot config, so a
+# guest terminal renders in Terminus instead of falling back to a
+# proportional font at 8pt.  Needs the fonts installed above.
+#
+echo "mkrootfs: session desktop setup (fonts, foot)"
+session_desktop_setup
 
 # --- base /etc: identity, DNS, nsswitch, hostname, hosts -------------------
 
