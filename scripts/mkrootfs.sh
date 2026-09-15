@@ -81,6 +81,16 @@ TARGET="$1"
 shift
 EXTRA_PKGS="$*"
 
+# The locale to generate in the tree.  A base install ships only C/POSIX
+# (or C.UTF-8), so an app run with LANG=en_US.UTF-8 -- what the session
+# configs set -- warns "cannot change locale" until the locale is built
+# here.  Overridable, but en_US.UTF-8 is what the session_env defaults
+# name.  LOCALE is "language_TERRITORY.CODESET"; LOCALE_CHARSET is the
+# codeset again, the form glibc's libc-locales and Debian's locale.gen
+# both want on their generation line.
+LOCALE="${LOCALE:-en_US.UTF-8}"
+LOCALE_CHARSET="${LOCALE_CHARSET:-UTF-8}"
+
 # Canonicalize: realpath collapses trailing slashes, "..", "//", and
 # symlinks, so "/etc/", "//etc", and "/tmp/../etc" cannot walk past
 # the blacklist.  Reject empty (an empty TARGET would turn the update
@@ -170,6 +180,23 @@ void_extra() {
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y $EXTRA_PKGS
 }
 
+void_locale() {
+	# base-container carries glibc-locales but generates only C.UTF-8
+	# until a locale is enabled in /etc/default/libc-locales; then
+	# xbps-reconfigure (cross-root with -r) builds the archive.  The
+	# line is "en_US.UTF-8 UTF-8": enable it if listed-and-commented,
+	# else append it.
+	_line="$LOCALE $LOCALE_CHARSET"
+	_cfg="$TARGET/etc/default/libc-locales"
+	if [ -f "$_cfg" ] && grep -q "^#*$_line" "$_cfg"; then
+		sed -i "s/^#*$_line.*/$_line/" "$_cfg"
+	elif ! grep -qs "^$_line" "$_cfg"; then
+		echo "$_line" >> "$_cfg"
+	fi
+	# shellcheck disable=SC2086
+	xbps-reconfigure -r "$TARGET" -f glibc-locales
+}
+
 ubuntu_check() {
 	if ! command -v debootstrap >/dev/null 2>&1; then
 		die "debootstrap not found (xbps-install debootstrap)"
@@ -216,6 +243,15 @@ ubuntu_extra() {
 	# shellcheck disable=SC2086
 	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
 	    apt-get -y install $EXTRA_PKGS
+}
+
+ubuntu_locale() {
+	# minbase has no locales package; install it, then locale-gen the
+	# one line.  locale.gen wants "en_US.UTF-8 UTF-8" too.
+	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
+	    apt-get -y install locales
+	echo "$LOCALE $LOCALE_CHARSET" > "$TARGET/etc/locale.gen"
+	chroot "$TARGET" locale-gen
 }
 
 fedora_check() {
@@ -357,6 +393,21 @@ fedora_extra() {
 	fedora_chroot_done
 }
 
+fedora_locale() {
+	# The Fedora container base ships glibc-minimal-langpack (C/POSIX
+	# only); the per-language langpack carries the UTF-8 locales.
+	# "en_US.UTF-8" -> the "en" langpack.
+	fedora_chroot_prep
+	_lang=$(echo "$LOCALE" | sed 's/_.*//')
+	if ! chroot "$TARGET" dnf -y --setopt=install_weak_deps=False \
+	    install "glibc-langpack-$_lang"
+	then
+		fedora_chroot_done
+		die "fedora: cannot install glibc-langpack-$_lang"
+	fi
+	fedora_chroot_done
+}
+
 # The base /etc a session needs, written into $TARGET.  Every write is
 # symlink-safe: a fedora tree ships /etc files as symlinks to absolute
 # paths (nsswitch.conf -> /etc/authselect/...), and a plain write would
@@ -433,6 +484,17 @@ EOF
 127.0.0.1	localhost
 ::1		localhost
 EOF
+
+	# System default locale, for the VM tier (a disk built from this
+	# tree boots its own init, which reads this) and any container app
+	# that consults it directly.  Containers usually get LANG from
+	# session_env; this is the fallback.  LC_COLLATE=C keeps sorts in
+	# byte order (faster, and what scripts expect).
+	rm -f "$TARGET/etc/locale.conf"
+	cat > "$TARGET/etc/locale.conf" <<EOF
+LANG=$LOCALE
+LC_COLLATE=C
+EOF
 }
 
 case "$FLAVOR" in
@@ -482,6 +544,15 @@ else
 	fi
 fi
 
+# --- locale ----------------------------------------------------------------
+#
+# After the packages are in (ubuntu/fedora pull a package for it) and
+# before verify.  Without this a session run with LANG set warns
+# "cannot change locale" on every app start.
+#
+echo "mkrootfs: generating locale $LOCALE"
+"${FLAVOR}_locale"
+
 # --- base /etc: identity, DNS, nsswitch, hostname, hosts -------------------
 
 write_base_config
@@ -525,6 +596,14 @@ if [ -z "$(ls "$TARGET/etc/ssl/certs" 2>/dev/null | head -1)" ]; then
 fi
 [ -d "$TARGET/usr/share/fonts" ] || [ -d "$TARGET/usr/share/fontconfig" ] || \
     vwarn "no fonts (GUI apps render tofu; install a font package)"
+# The locale must have been generated; apps warn "cannot change locale"
+# otherwise.  locale -a prints it normalized (en_US.utf8), so compare
+# with punctuation and case stripped.
+_want=$(echo "$LOCALE" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')
+if ! chroot "$TARGET" locale -a 2>/dev/null | \
+    tr 'A-Z' 'a-z' | tr -cd 'a-z0-9\n' | grep -qx "$_want"; then
+	vfail "locale $LOCALE not generated (apps warn 'cannot change locale')"
+fi
 
 [ "$VERIFY_FAILED" -eq 0 ] || die "verification failed"
 
