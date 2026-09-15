@@ -895,9 +895,20 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		gw = ww->w.g.w;
 		gh = ww->w.g.h;
 
+		/*
+		 * Window geometry outside this frame's bounds — a
+		 * transient during a workspace switch or a guest frame
+		 * that changed size (e.g. under the balloon). Keep the
+		 * last good buffer rather than blanking to NULL: a NULL
+		 * shows black and, since an idle guest sends no further
+		 * frame, stays black until the next damage. Skipping
+		 * holds the last frame until an in-bounds one replaces it.
+		 */
 		if (gx < 0 || gy < 0 || gw <= 0 || gh <= 0 ||
 		    gx + gw > (int)fw || gy + gh > (int)fh) {
-			wlr_scene_buffer_set_buffer(ww->bus_scene_buf, NULL);
+			wlr_log(WLR_DEBUG, "session %s: surface %ux%u+%d+%d "
+			    "outside frame %ux%u; keeping last buffer",
+			    bs->name, gw, gh, gx, gy, fw, fh);
 			continue;
 		}
 
