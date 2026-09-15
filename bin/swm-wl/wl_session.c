@@ -2252,18 +2252,21 @@ session_bus_launch_configured(void)
 
 			/*
 			 * An isolated session that fails to launch is
-			 * a dead stop, vm included: running on with
-			 * the "isolated" session silently missing is
-			 * the false security this function forbids.
+			 * skipped, not fatal.  It must never run on the
+			 * host un-isolated -- but it does not: a
+			 * workspace whose session has no running daemon
+			 * fails closed in ws_spawn_session (the spawn is
+			 * refused, never sent to the host).  So the safe
+			 * response to one bad session is to leave its
+			 * workspace empty and keep the dom0 and every
+			 * other session up; killing the whole compositor
+			 * takes the good sessions down with the bad one.
 			 */
 			if (session_bus_launch(ss) != 0) {
-				if (ss->isolation == SWM_SESSION_CONTAINER ||
-				    ss->isolation == SWM_SESSION_VM)
-					errx(1, "session %s: launch failed"
-					    " — refusing to start without"
-					    " isolation", ss->name);
-				warnx("session %s: launch failed",
+				warnx("session %s: launch failed — skipping; "
+				    "its workspace will refuse spawns",
 				    ss->name);
+				continue;
 			}
 		}
 	}
