@@ -35,6 +35,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <linux/capability.h>
 
 static int	bus_fd;
@@ -397,6 +399,71 @@ check_pid_namespace(void)
 	}
 }
 
+/*
+ * A browser's own sandbox (chromium's zygote, firefox's content
+ * process) creates a nested user namespace inside the container and
+ * then chroots the renderer into an empty directory.  Both steps are
+ * probed at startup; the browser runs UNSANDBOXED, or refuses to
+ * start, when either fails.  The seccomp app filter has to allow
+ * unshare (it once blocked it while allowing the clone form of the
+ * same thing, so the probe got EPERM and the sandbox was dropped) and
+ * chroot (firefox printed "Sandbox: chroot: EPERM" and chromium's
+ * ChrootToSafeEmptyDir trapped without it).  chroot(2) needs
+ * CAP_SYS_CHROOT, which the process holds only inside the userns it
+ * just made -- so the two must be tested together, in that order,
+ * exactly as a browser does.  Do it in a child so the verifier's own
+ * namespaces and root are untouched; the child's exit status is 0 on
+ * success or the failing step's errno, negated for chroot to tell the
+ * two apart.  A seccomp EPERM here is the regression this guards.
+ */
+static void
+check_nested_userns(void)
+{
+	pid_t	pid;
+	int	status;
+
+	pid = fork();
+	if (pid < 0) {
+		fail("nested_userns", "fork failed");
+		return;
+	}
+	if (pid == 0) {
+		/*
+		 * Exit status is 8 bits, and namespace/chroot errnos are all
+		 * small, so encode the failing step by base: bare errno for
+		 * unshare, 100+errno for chroot.
+		 */
+		if (unshare(CLONE_NEWUSER) != 0)
+			_exit(errno);
+		/* Root of a fresh userns: chroot to cwd exercises the call. */
+		if (chroot(".") != 0)
+			_exit(100 + errno);
+		_exit(0);
+	}
+	if (waitpid(pid, &status, 0) < 0) {
+		fail("nested_userns", "waitpid failed");
+		return;
+	}
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+		pass("nested_userns");
+	} else if (WIFEXITED(status) && WEXITSTATUS(status) >= 100) {
+		char	detail[64];
+
+		snprintf(detail, sizeof(detail), "chroot: %s",
+		    strerror(WEXITSTATUS(status) - 100));
+		fail("nested_userns", detail);
+	} else if (WIFEXITED(status)) {
+		char	detail[64];
+
+		snprintf(detail, sizeof(detail),
+		    "unshare(CLONE_NEWUSER): %s",
+		    strerror(WEXITSTATUS(status)));
+		fail("nested_userns", detail);
+	} else {
+		fail("nested_userns", "child killed by signal");
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                                */
 /* ------------------------------------------------------------------ */
@@ -437,6 +504,7 @@ main(int argc, char *argv[])
 	check_dev_noexec();
 	check_mount_flags();
 	check_pid_namespace();
+	check_nested_userns();
 
 	/* Write summary. */
 	{

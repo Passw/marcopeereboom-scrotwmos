@@ -60,7 +60,7 @@ CONFIG_DEVTMPFS_MOUNT=y
 # parses the userland's Wayland traffic, runs under no seccomp filter.
 # No EFI (the
 # machine has none, and with EFI a reboot never reaches the reset
-# register); no user namespaces, kexec, hibernation, kcore, debugfs,
+# register); no kexec, hibernation, kcore, debugfs,
 # port I/O, 32-bit emulation, io_uring, binfmt_misc, BPF and
 # TIOCSTI; the kernel log is root's; the heap and copies are hardened.
 # PCI stays, and not for a device: with CONFIG_PCI off, ACPICA cannot
@@ -75,7 +75,20 @@ CONFIG_DEVTMPFS_MOUNT=y
 # it; without it kconfig ignores the line and takes the default.
 CONFIG_EXPERT=y
 # CONFIG_EFI is not set
-# CONFIG_USER_NS is not set
+# User namespaces are ON, against the grain of the rest of this list.
+# A browser's own sandbox (chromium's zygote, firefox's content
+# processes) and every Electron app, Flatpak/bwrap program and
+# rootless container build a nested user namespace and probe for it
+# with unshare(CLONE_NEWUSER); they run UNSANDBOXED, or refuse to
+# start, when it is missing.  The alternative was a per-app --no-sandbox
+# blocklist in the guest userland that does not scale and is exactly
+# the runtime breakage this guest is meant to avoid.  The cost is the
+# namespace kernel code a guest-userland attacker can now reach; the
+# containment is unchanged -- an escape lands on the VM boundary, which
+# is this tier's real jail, not the guest kernel.  This is the highest-
+# value surface a browser session has: it keeps a renderer RCE from
+# owning the session's own data even inside the VM.
+CONFIG_USER_NS=y
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set
 # CONFIG_HIBERNATION is not set

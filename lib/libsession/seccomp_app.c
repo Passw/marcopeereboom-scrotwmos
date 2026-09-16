@@ -32,13 +32,24 @@
 /*
  * App allowlist: full Wayland + GPU + browser syscall set.
  * Notably absent: mount, ptrace, io_uring_*, bpf, perf_event_open,
- * kexec_load, add_key, keyctl, personality, pivot_root, unshare,
- * setns, settimeofday, reboot.  Blocked calls return EPERM so
+ * kexec_load, add_key, keyctl, personality, pivot_root,
+ * settimeofday, reboot.  Blocked calls return EPERM so
  * applications that probe for newer syscalls fall back gracefully.
  *
  * Accepted risks (documented, not bugs):
- *   clone/clone3: allow CLONE_NEWUSER (browsers need it for their
- *     own sandbox).  Mitigated by host sysctl and cap drop.
+ *   clone/clone3/unshare/setns: allow CLONE_NEWUSER and the nested
+ *     namespaces a browser layers on top of it (chromium's zygote,
+ *     firefox's content sandbox).  A browser tests userns support by
+ *     probing unshare(CLONE_NEWPID|CLONE_NEWUSER) at startup and
+ *     turns its sandbox OFF when the probe returns EPERM, so blocking
+ *     unshare while allowing the clone form -- the same nested userns
+ *     by a different door -- left the browsers running UNSANDBOXED.
+ *     A nested userns grants caps only inside itself, over resources
+ *     the process already owns; it cannot touch the host or leave the
+ *     outer pid/mount/net/ipc/cgroup namespaces.  setns only enters a
+ *     namespace the caller has an fd and permission for -- its own.
+ *     Mitigated by host sysctl, the cap drop, and NO_NEW_PRIVS; this
+ *     is the line Docker/Flatpak/bwrap draw for the same programs.
  *   ioctl: blanket allow — argument filtering impractical given
  *     DRM/tty/socket diversity.  Render nodes limit DRM surface.
  *   prctl: blanket allow — dangerous ops require capabilities
@@ -88,6 +99,16 @@ static const int seccomp_app[] = {
 #ifdef SYS_fchmodat2
 	SYS_fchmodat2,		/* the VMM's FUSE share uses it on 6.6+ */
 #endif
+	/*
+	 * chroot: a browser's namespace sandbox drops its renderer into an
+	 * empty chroot (chromium's ChrootToSafeEmptyDir, firefox's content
+	 * sandbox -- "Sandbox: chroot: EPERM" is firefox refusing to start
+	 * without it).  chroot(2) needs CAP_SYS_CHROOT, which the process
+	 * holds only inside the nested user namespace it just made, over
+	 * its own mount namespace; it cannot chroot the host or the
+	 * container's own root.
+	 */
+	SYS_chroot,
 	SYS_chdir, SYS_fchdir, SYS_utimensat, SYS_fadvise64,
 	SYS_close_range, SYS_copy_file_range, SYS_splice,
 	SYS_inotify_init1, SYS_inotify_add_watch, SYS_inotify_rm_watch,
@@ -115,6 +136,15 @@ static const int seccomp_app[] = {
 
 	/* Process management. */
 	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4,
+	/*
+	 * Namespace calls for a browser's own sandbox layered inside the
+	 * container: unshare(CLONE_NEWUSER|CLONE_NEWPID|...) is the probe
+	 * chromium/firefox run at startup, and setns re-enters the
+	 * namespaces the zygote created.  A nested userns grants caps only
+	 * within itself; it cannot escape the outer namespaces or reach
+	 * the host.  See the block comment above.
+	 */
+	SYS_unshare, SYS_setns,
 	SYS_exit, SYS_exit_group,
 	SYS_getpid, SYS_getppid, SYS_gettid,
 	SYS_getuid, SYS_getgid, SYS_geteuid, SYS_getegid,
