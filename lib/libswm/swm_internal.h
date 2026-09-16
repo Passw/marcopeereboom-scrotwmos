@@ -951,6 +951,18 @@ void			 session_cfg_init(struct swm_screen *);
 void			 session_cfg_cleanup(struct swm_screen *);
 void			 session_cfg_reload_reset(struct swm_screen *);
 
+/*
+ * Clip a window rect (*x,*y,*w,*h) to the [0,fw)x[0,fh) frame bounds,
+ * in place.  Returns 1 if a non-empty overlap remains (the rect now
+ * describes it), 0 if the rect lies entirely outside the frame.  Used
+ * to slice a session's composited frame into per-window buffers: show
+ * the part that fits rather than skip the whole window when geometry
+ * and frame size disagree (e.g. a workspace/output/bar change the guest
+ * has not repainted for yet).
+ */
+int			 swm_frame_clip(int *x, int *y, int *w, int *h,
+			    int fw, int fh);
+
 /* layout.c stacker functions — used as function pointers in layouts[]. */
 void		fancy_stacker(struct swm_workspace *);
 void		plain_stacker(struct swm_workspace *);

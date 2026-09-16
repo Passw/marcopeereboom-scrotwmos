@@ -896,19 +896,21 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		gh = ww->w.g.h;
 
 		/*
-		 * Window geometry outside this frame's bounds — a
-		 * transient during a workspace switch or a guest frame
-		 * that changed size (e.g. under the balloon). Keep the
-		 * last good buffer rather than blanking to NULL: a NULL
-		 * shows black and, since an idle guest sends no further
-		 * frame, stays black until the next damage. Skipping
-		 * holds the last frame until an in-bounds one replaces it.
+		 * The window's tiled rect can fall partly or wholly
+		 * outside this frame when the layout, output, or bar
+		 * changed and the guest has not repainted at the new
+		 * size yet (a workspace switch, a different-sized output,
+		 * a balloon resize).  Clip to the overlap and show that,
+		 * rather than skip the whole window: skipping keeps a
+		 * stale/NULL buffer, and an idle guest sends no further
+		 * frame, so the window stays black.  A clip shows the
+		 * part that fits now; the next full frame replaces it.
+		 * No overlap at all -> keep the last buffer.
 		 */
-		if (gx < 0 || gy < 0 || gw <= 0 || gh <= 0 ||
-		    gx + gw > (int)fw || gy + gh > (int)fh) {
-			wlr_log(WLR_DEBUG, "session %s: surface %ux%u+%d+%d "
-			    "outside frame %ux%u; keeping last buffer",
-			    bs->name, gw, gh, gx, gy, fw, fh);
+		if (!swm_frame_clip(&gx, &gy, &gw, &gh, (int)fw, (int)fh)) {
+			wlr_log(WLR_DEBUG, "session %s: surface fully outside "
+			    "frame %ux%u; keeping last buffer",
+			    bs->name, fw, fh);
 			continue;
 		}
 

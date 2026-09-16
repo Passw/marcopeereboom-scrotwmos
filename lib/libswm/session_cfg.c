@@ -218,6 +218,40 @@ ws_spawn_session(struct swm_workspace *ws)
 	return (ws->s->session_default);
 }
 
+/*
+ * Clip a window rect to the frame bounds, in place.  Returns 1 if a
+ * non-empty overlap remains, 0 if the rect is wholly outside.  The
+ * frame is a session's whole composited screen; a window's tiled rect
+ * can fall partly (or wholly) outside it when the layout, output, or
+ * bar changed and the guest has not yet repainted at the new size.
+ * Showing the overlap beats skipping the window to black.
+ */
+int
+swm_frame_clip(int *x, int *y, int *w, int *h, int fw, int fh)
+{
+	int	x0, y0, x1, y1;
+
+	if (fw <= 0 || fh <= 0 || *w <= 0 || *h <= 0)
+		return (0);
+
+	x0 = *x < 0 ? 0 : *x;
+	y0 = *y < 0 ? 0 : *y;
+	x1 = *x + *w;
+	y1 = *y + *h;
+	if (x1 > fw)
+		x1 = fw;
+	if (y1 > fh)
+		y1 = fh;
+	if (x1 <= x0 || y1 <= y0)
+		return (0);	/* no overlap */
+
+	*x = x0;
+	*y = y0;
+	*w = x1 - x0;
+	*h = y1 - y0;
+	return (1);
+}
+
 /* --- init / cleanup ----------------------------------------------------- */
 
 void

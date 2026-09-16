@@ -2152,6 +2152,40 @@ TEST(setconfsessiondefault_missing_value)
 	free(emsg);
 }
 
+TEST(swm_frame_clip_geometry)
+{
+	int	x, y, w, h;
+
+	/* Fully inside: unchanged, overlap = 1. */
+	x = 10; y = 20; w = 100; h = 50;
+	ASSERT_EQ(swm_frame_clip(&x, &y, &w, &h, 1280, 800), 1);
+	ASSERT_EQ(x, 10); ASSERT_EQ(y, 20); ASSERT_EQ(w, 100); ASSERT_EQ(h, 50);
+
+	/* Overruns right/bottom: clamped to the frame, still shown. */
+	x = 1000; y = 700; w = 400; h = 400;
+	ASSERT_EQ(swm_frame_clip(&x, &y, &w, &h, 1280, 800), 1);
+	ASSERT_EQ(x, 1000); ASSERT_EQ(y, 700);
+	ASSERT_EQ(w, 280); ASSERT_EQ(h, 100);
+
+	/* Negative origin: clamped to 0, width/height reduced. */
+	x = -30; y = -10; w = 100; h = 100;
+	ASSERT_EQ(swm_frame_clip(&x, &y, &w, &h, 1280, 800), 1);
+	ASSERT_EQ(x, 0); ASSERT_EQ(y, 0); ASSERT_EQ(w, 70); ASSERT_EQ(h, 90);
+
+	/* A tall window on a shorter (clamped) frame: the black case. */
+	x = 0; y = 24; w = 1280; h = 776;
+	ASSERT_EQ(swm_frame_clip(&x, &y, &w, &h, 1280, 720), 1);
+	ASSERT_EQ(x, 0); ASSERT_EQ(y, 24); ASSERT_EQ(w, 1280); ASSERT_EQ(h, 696);
+
+	/* Fully outside (past the right edge): no overlap. */
+	x = 1280; y = 0; w = 100; h = 100;
+	ASSERT_EQ(swm_frame_clip(&x, &y, &w, &h, 1280, 800), 0);
+
+	/* Degenerate/empty rect: no overlap. */
+	x = 0; y = 0; w = 0; h = 100;
+	ASSERT_EQ(swm_frame_clip(&x, &y, &w, &h, 1280, 800), 0);
+}
+
 TEST(setconfsessiondefault_null_ctx_succeeds)
 {
 	extern struct swm_ctx	*ctx;
@@ -2482,6 +2516,7 @@ main(void)
 	run_ws_spawn_session_none_without_default();
 	run_session_default_cleared_on_cleanup();
 	run_session_default_cleared_on_reload_reset();
+	run_swm_frame_clip_geometry();
 	run_setconfsessiondefault_selector_rejected();
 	run_setconfsessiondefault_missing_value();
 	run_setconfsessiondefault_null_ctx_succeeds();

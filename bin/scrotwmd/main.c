@@ -1372,7 +1372,19 @@ bus_handle_output_size(struct bus_msg *msg)
 	w = (int)msg->u.output_size.width;
 	h = (int)msg->u.output_size.height;
 
-	(void)headless_output_set(w, h);
+	if (headless_output_set(w, h) != 0)
+		return;
+
+	/*
+	 * A resize alone does not repaint: the frame cycle only
+	 * self-sustains while already rendering, so an idle guest would
+	 * keep sending frames at the old size (or none), and the
+	 * compositor slicing them at the new geometry would show black.
+	 * Force a full repaint so a fresh frame at the new size goes
+	 * out.
+	 */
+	if (headless_output != NULL && has_mapped_surfaces())
+		wlr_output_schedule_frame(headless_output);
 }
 
 static void
