@@ -415,6 +415,10 @@ check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_test_client $(B)/ppm_region $(
 	@echo "=== Running two-monitor tests ==="
 	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
 	@echo ""
+	@echo "=== Running two-monitor launcher tests ==="
+	@sh test_multihead_menu.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+		$(B)/wl_test_client $(B)/ppm_region
+	@echo ""
 	@echo "=== Running free-window predicate tests ==="
 	@sh test_win_free.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \

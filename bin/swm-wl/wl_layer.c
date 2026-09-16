@@ -104,14 +104,19 @@ static void	layer_arrange(struct wlr_output *);
 /* --- Helpers ------------------------------------------------------------- */
 
 /*
- * Find the first wl_output in the output list.  Used when a layer surface
- * has no output assigned (client passed NULL).
+ * The output a layer surface with no output assigned (client passed
+ * NULL) should land on: the focused region's output, so a launcher
+ * (wmenu on MOD+p) opened from screen 2 appears on screen 2, not on
+ * screen 1.  Falls back to the first output when there is no focus yet.
  */
 static struct wlr_output *
 first_output(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
+
+	if (s->r_focus != NULL && WL_REGION(s->r_focus)->output != NULL)
+		return (WL_REGION(s->r_focus)->output);
 
 	r = TAILQ_FIRST(&s->rl);
 	if (r == NULL)
@@ -132,22 +137,37 @@ static void
 layer_arrange(struct wlr_output *output)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r;
-	struct wl_region	*wr;
+	struct swm_region	*r, *wr_iter;
 	struct wlr_box		 full_area;
 	struct wlr_box		 usable_area;
 	struct layer_surface	*ls;
-	int			 ow, oh;
 	int			 layer;
 
 	if (output == NULL)
 		return;
 
-	wlr_output_effective_resolution(output, &ow, &oh);
-	full_area.x = 0;
-	full_area.y = 0;
-	full_area.width = ow;
-	full_area.height = oh;
+	/*
+	 * Find the region backing this output; its g is the output's box
+	 * in LAYOUT (global scene) coordinates, reliably set at region
+	 * creation.  Layer-surface scene nodes are positioned in global
+	 * coordinates, so a surface on a second output at layout x=1920
+	 * must be configured against a box at x=1920 -- against (0,0) it
+	 * renders at the layout origin and straddles the two screens.
+	 */
+	r = NULL;
+	TAILQ_FOREACH(wr_iter, &s->rl, entry) {
+		if (WL_REGION(wr_iter)->output == output) {
+			r = wr_iter;
+			break;
+		}
+	}
+	if (r == NULL)
+		return;
+
+	full_area.x = r->g.x;
+	full_area.y = r->g.y;
+	full_area.width = (int)r->g.w;
+	full_area.height = (int)r->g.h;
 	usable_area = full_area;
 
 	/*
@@ -171,30 +191,14 @@ layer_arrange(struct wlr_output *output)
 	}
 
 	/*
-	 * Apply the usable area to the region associated with this output.
-	 * Find the region by matching the output pointer.
+	 * usable_area is already in global coordinates (full_area came from
+	 * the region's global geometry).  Clamp width/height to 0 before
+	 * casting: exclusive zones can make the usable area negative.
 	 */
-	TAILQ_FOREACH(r, &s->rl, entry) {
-		wr = WL_REGION(r);
-		if (wr->output != output)
-			continue;
-
-		/*
-		 * The usable_area is in output-local coordinates.
-		 * Translate to global coordinates using the region's
-		 * base geometry origin.
-		 *
-		 * Clamp width/height to 0 before casting to uint32_t:
-		 * exclusive zones can make the usable area negative.
-		 */
-		r->g_usable.x = r->g.x + usable_area.x;
-		r->g_usable.y = r->g.y + usable_area.y;
-		r->g_usable.w = usable_area.width > 0 ?
-		    (uint32_t)usable_area.width : 0;
-		r->g_usable.h = usable_area.height > 0 ?
-		    (uint32_t)usable_area.height : 0;
-		break;
-	}
+	r->g_usable.x = usable_area.x;
+	r->g_usable.y = usable_area.y;
+	r->g_usable.w = usable_area.width > 0 ? (uint32_t)usable_area.width : 0;
+	r->g_usable.h = usable_area.height > 0 ? (uint32_t)usable_area.height : 0;
 }
 
 /* --- Event handlers ------------------------------------------------------ */
