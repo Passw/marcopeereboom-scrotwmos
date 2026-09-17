@@ -188,10 +188,15 @@ void_session() {
 	# and one that bombs on first keypress.  wlroots0.20 is here because
 	# a container session runs the dynamically-linked scrotwmd that the
 	# config bind-mounts; a rootfs that used the static agent instead
-	# (build/agent/scrotwmd) would not need it.
+	# (build/agent/scrotwmd) would not need it.  xorg-server-xwayland is
+	# the X server the session's own scrotwmd starts for X11 clients:
+	# chromium and other apps default to X11 and expect a $DISPLAY, so
+	# without it they die with "Missing X server".  Wayland stays the
+	# native path; this is the pinch X11 falls back to.
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
-	    loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf
+	    loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf \
+	    xorg-server-xwayland xwayland-satellite
 }
 
 void_locale() {

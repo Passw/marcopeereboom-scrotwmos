@@ -81,6 +81,7 @@
 #include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/types/wlr_viewporter.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -200,6 +201,18 @@ static int				 mapped_count;
 
 /* Wayland socket name — set at startup, used by spawn handler. */
 static const char			*wayland_socket_name;
+
+/*
+ * The session's X server.  scrotwmd does not implement an X window
+ * manager; xwayland-satellite is one that presents X11 windows to us as
+ * ordinary wayland toplevels, so X11 apps (chromium, which defaults to
+ * X11) just work.  Started at bring-up like the host starts Xwayland,
+ * and its DISPLAY handed to each spawned child (spawn_build_envp) the
+ * same way -- never inherited, so a foreign DISPLAY cannot leak in.
+ * Empty display means none is running and X11 apps fail closed.
+ */
+static pid_t				 xwl_pid = -1;
+static char				 xwl_display[16];
 
 /*
  * Spawned child tracking.
@@ -1750,9 +1763,10 @@ static const char *env_allowlist[] = {
 	"LC_",		/* LC_ALL, LC_CTYPE, etc. */
 	"TERM=",
 	/*
-	 * DISPLAY is deliberately NOT passed.  scrotwmd has no
-	 * XWayland; a leaked host DISPLAY makes X11-capable clients
-	 * (chromium) open on the host X server, escaping the session.
+	 * DISPLAY is not inherited here.  Like the host compositor, this
+	 * one hands each child the address of its OWN X server (see
+	 * spawn_build_envp / xwl_display), so a stale or foreign DISPLAY
+	 * cannot leak in from the environment.
 	 */
 	"DBUS_SESSION_BUS_ADDRESS=",
 	/* GPU debug/override (safe — control output, not loading). */
@@ -1813,6 +1827,20 @@ spawn_build_envp(char **out, int max, const char *token)
 		return (0);
 	}
 	ei++;
+
+	/*
+	 * DISPLAY: the session's own X server, when one is running.  Set
+	 * here, never inherited (it is not on the env allowlist), so a
+	 * child reaches this session's Xwayland and only this one.
+	 */
+	if (xwl_display[0] != '\0' && ei < max - 4) {
+		char	dbuf[sizeof("DISPLAY=") + sizeof(xwl_display)];
+
+		snprintf(dbuf, sizeof(dbuf), "DISPLAY=%s", xwl_display);
+		out[ei] = strdup(dbuf);
+		if (out[ei] != NULL)
+			ei++;
+	}
 
 	/*
 	 * Copy allowlisted variables from scrotwmd's environ.
@@ -2603,6 +2631,69 @@ usage(void)
 	exit(1);
 }
 
+#define XWL_SATELLITE	"/usr/bin/xwayland-satellite"
+
+/*
+ * Start the session's X server, if the image ships one.  Deterministic
+ * display per session (from the session uid, avoiding the host's :0)
+ * because a net=host session shares the host's abstract-socket
+ * namespace and :0 is the host compositor's.  A rootfs without
+ * xwayland-satellite runs wayland-only; X11 apps then fail closed.
+ * Called after the seccomp filter is armed so the child inherits it.
+ */
+static void
+xwl_start(void)
+{
+	char	disparg[16];
+	int	n;
+	pid_t	p;
+
+	if (access(XWL_SATELLITE, X_OK) != 0)
+		return;
+
+	/* :0 is the host's; derive a per-session number that is not it. */
+	n = (int)(getuid() % 1000);
+	if (n == 0)
+		n = 1;
+	(void)snprintf(xwl_display, sizeof(xwl_display), ":%d", n);
+	(void)snprintf(disparg, sizeof(disparg), ":%d", n);
+
+	/* Xwayland needs this present to make its socket. */
+	(void)mkdir("/tmp/.X11-unix", 01777);
+	(void)chmod("/tmp/.X11-unix", 01777);
+
+	p = fork();
+	if (p < 0) {
+		xwl_display[0] = '\0';
+		return;
+	}
+	if (p == 0) {
+		/*
+		 * It talks to us as a wayland client; hand it our socket and
+		 * nothing that would send it to another compositor.  -ac: no
+		 * X access control -- the server serves only this isolated
+		 * session.
+		 */
+		setenv("WAYLAND_DISPLAY", wayland_socket_name, 1);
+		unsetenv("DISPLAY");
+		execl(XWL_SATELLITE, "xwayland-satellite", disparg, "-ac",
+		    (char *)NULL);
+		_exit(127);
+	}
+	xwl_pid = p;
+	wlr_log(WLR_INFO, "xwayland-satellite started on %s (pid %d)",
+	    xwl_display, (int)p);
+}
+
+static void
+xwl_stop(void)
+{
+	if (xwl_pid > 0) {
+		(void)kill(xwl_pid, SIGTERM);
+		xwl_pid = -1;
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2780,6 +2871,13 @@ main(int argc, char *argv[])
 	wlr_compositor_create(wl_dpy, 6, wl_renderer);
 	wlr_subcompositor_create(wl_dpy);
 	wlr_data_device_manager_create(wl_dpy);
+	/*
+	 * wp_viewporter: a standard protocol the scene graph already
+	 * honours.  xwayland-satellite -- the guest's X11 path -- requires
+	 * it and aborts without it, and X11 apps (chromium) fall back to
+	 * X11 and expect a server, so this is what lets that server exist.
+	 */
+	wlr_viewporter_create(wl_dpy);
 
 	/* Scene graph — needed for frame-done callbacks. */
 	scene = wlr_scene_create();
@@ -2893,11 +2991,19 @@ main(int argc, char *argv[])
 		err(1, "seccomp");
 
 	/*
+	 * The session's X server, after the filter so it inherits it.  It
+	 * connects once the loop below starts dispatching.
+	 */
+	xwl_start();
+
+	/*
 	 * Enter event loop.  Wayland client events and bus messages
 	 * are both dispatched through wl_display_run().
 	 */
 	wlr_log(WLR_INFO, "entering event loop");
 	wl_display_run(wl_dpy);
+
+	xwl_stop();
 
 	/*
 	 * Cleanup — reverse order.
