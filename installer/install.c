@@ -32,7 +32,8 @@ static void
 install_usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool install [--dry-run] [--force] <answer-file>\n");
+	    "usage: swmtool install [--dry-run] [--force] "
+	    "[--allow-real-disk] <answer-file>\n");
 }
 
 int
@@ -42,13 +43,15 @@ cmd_install(int argc, char **argv)
 	struct plan		 plan;
 	const char		*bits, *target;
 	char			*disk;
-	int			 dry = 0, force = 0, i = 1;
+	int			 dry = 0, force = 0, allow_real = 0, i = 1;
 
 	for (; i < argc; i++) {
 		if (strcmp(argv[i], "--dry-run") == 0)
 			dry = 1;
 		else if (strcmp(argv[i], "--force") == 0)
 			force = 1;
+		else if (strcmp(argv[i], "--allow-real-disk") == 0)
+			allow_real = 1;
 		else
 			break;
 	}
@@ -85,6 +88,22 @@ cmd_install(int argc, char **argv)
 
 	if (dry) {
 		plan_render(&plan, stdout);
+	} else if (!allow_real && !disk_is_loop(disk)) {
+		/*
+		 * Death-proofing: the executor partitions and formats.  By
+		 * default it will only do that to a loop device -- a file
+		 * standing in for a disk -- so a rule that resolved to a real
+		 * disk cannot destroy it by accident.  A real install opts in
+		 * with --allow-real-disk, deliberately.
+		 */
+		warnx("refusing to install to %s: it is not a loop device.",
+		    disk);
+		warnx("test against a file (losetup -fP), or pass "
+		    "--allow-real-disk to install to a real disk on purpose.");
+		plan_free(&plan);
+		free(disk);
+		answer_free(&ans);
+		return (1);
 	} else if (geteuid() != 0) {
 		/* The plan partitions and formats a disk; that needs root. */
 		warnx("install must run as root (it partitions %s)", disk);

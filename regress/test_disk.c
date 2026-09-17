@@ -207,6 +207,14 @@ main(void)
 		    "an explicit path is taken even when mounted");
 	}
 
+	/* --- the loop-device guard predicate --- */
+	check(disk_is_loop("/dev/loop0"), "/dev/loop0 is a loop device");
+	check(disk_is_loop("/dev/loop12"), "/dev/loop12 is a loop device");
+	check(!disk_is_loop("/dev/nvme1n1"), "a real NVMe is not a loop");
+	check(!disk_is_loop("/dev/sda"), "a real SATA disk is not a loop");
+	check(!disk_is_loop("/dev/loopcontrol"),
+	    "/dev/loop with no digit is not a loop device");
+
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
 }

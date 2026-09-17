@@ -158,6 +158,14 @@ int	block_scan(const char *sysroot, struct blockdev *out, size_t max);
 char	*disk_resolve(const char *rule, int force, const char *sysroot,
 	    const char *mounts);
 
+/*
+ * True if path is a loop device (/dev/loopN) -- a file standing in for a
+ * disk.  The executor installs only to one of these unless a real disk
+ * is explicitly allowed, so a rule can never destroy a physical disk by
+ * accident.
+ */
+int	disk_is_loop(const char *path);
+
 /* Where the target is assembled, and the provisioning script. */
 #define INSTALL_TARGET		"/mnt"
 #define INSTALL_BITS_DEFAULT	"installer/bits.sh"

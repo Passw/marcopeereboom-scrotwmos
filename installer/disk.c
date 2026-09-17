@@ -189,6 +189,18 @@ disk_mounted(const char *name, const char *mounts)
 	return (mounted);
 }
 
+int
+disk_is_loop(const char *path)
+{
+	const char	*p = "/dev/loop";
+	size_t		 n = strlen(p);
+
+	if (strncmp(path, p, n) != 0)
+		return (0);
+	/* /dev/loop must be followed by a digit: loop0, loop12, ... */
+	return (path[n] >= '0' && path[n] <= '9');
+}
+
 char *
 disk_resolve(const char *rule, int force, const char *sysroot,
     const char *mounts)
