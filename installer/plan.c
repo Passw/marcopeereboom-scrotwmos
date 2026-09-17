@@ -252,10 +252,12 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 	/*
 	 * Provision scrotwmos with the one bits script, told the user and
-	 * the keyboard through the environment it already reads.
+	 * the keyboard through the environment it already reads.  Run it
+	 * through sh rather than exec'ing it, so it does not depend on an
+	 * execute bit that a copy or an install may not carry.
 	 */
 	step_cmd(p, "provision scrotwmos (bits.sh)", NULL,
-	    "env", envuser, envkbd, bits_path, target, (char *)NULL);
+	    "env", envuser, envkbd, "sh", bits_path, target, (char *)NULL);
 
 	step_cmd(p, "unmount the target", NULL,
 	    "umount", "-R", target, (char *)NULL);

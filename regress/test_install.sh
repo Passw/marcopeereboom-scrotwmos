@@ -41,7 +41,7 @@ KBD=us
 HOSTNAME=installbox
 
 . "$ROOT/regress/tally.sh"
-PLAN=12
+PLAN=13
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$ROOT/build/bin/swm-wl/swm-wl" ] || skip "no built swm-wl (make)"
@@ -96,7 +96,7 @@ if sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
 else
 	sed 's/^/    /' "$LOG" | tail -40
 	fail "swmtool install failed"
-	skip_note "install did not complete; skipping the on-disk checks" 11
+	skip_note "install did not complete; skipping the on-disk checks" 12
 	tally_done
 fi
 
