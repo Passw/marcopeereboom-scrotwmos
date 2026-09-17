@@ -35,10 +35,10 @@
 #define CONFLEX_WS	" \t\n"
 
 int
-conf_lex(FILE *fp, const char *filename, conf_lex_cb cb, void *arg)
+conf_lex(FILE *fp, const char *filename, conf_lex_known known,
+    conf_lex_apply apply, void *arg)
 {
-	char		*line = NULL, *cp, *optsub, *optval, *emsg;
-	char		 namebuf[256];
+	char		*line = NULL, *cp, *optsub, *optval, *emsg, *name;
 	size_t		 linesize = 0;
 	ssize_t		 linelen;
 	int		 lineno = 0;
@@ -91,18 +91,29 @@ conf_lex(FILE *fp, const char *filename, conf_lex_cb cb, void *arg)
 			warnx("%s: line %d: syntax error", filename, lineno);
 			goto bad;
 		}
-		if (wordlen >= (int)sizeof(namebuf)) {
-			warnx("%s: line %d: syntax error", filename, lineno);
+		/*
+		 * Copy the name out (any length -- no cap, as the old parser
+		 * had none) before the rest of the line is chopped: the byte
+		 * after it may be an operator or '[' with no space.
+		 */
+		if ((name = strndup(cp, wordlen)) == NULL)
+			err(1, "conf_lex: strndup");
+		cp += wordlen;
+
+		/*
+		 * Resolve the name now, before the grammar is parsed, exactly
+		 * where the old single-function parser looked it up.  An
+		 * unknown name is reported as such and stops the line, ahead
+		 * of any selector or operator complaint.
+		 */
+		emsg = NULL;
+		if (known(name, arg, &emsg)) {
+			warnx("%s: line %d: %s", filename, lineno,
+			    emsg ? emsg : "error");
+			free(emsg);
+			free(name);
 			goto bad;
 		}
-		/*
-		 * Copy the name out before the rest of the line is chopped:
-		 * the byte after it may be an operator or '[' with no space,
-		 * so we cannot terminate it in place without losing that.
-		 */
-		memcpy(namebuf, cp, wordlen);
-		namebuf[wordlen] = '\0';
-		cp += wordlen;
 		cp += strspn(cp, CONFLEX_WS);
 
 		/* Get [selector] if any. */
@@ -120,6 +131,7 @@ conf_lex(FILE *fp, const char *filename, conf_lex_cb cb, void *arg)
 			if (count > 0) {
 				warnx("%s: line %d: unterminated selector",
 				    filename, lineno);
+				free(name);
 				goto bad;
 			}
 			*ce = '\0';
@@ -140,27 +152,30 @@ conf_lex(FILE *fp, const char *filename, conf_lex_cb cb, void *arg)
 			cp++;
 		} else {
 			warnx("%s: line %d: expected '='", filename, lineno);
+			free(name);
 			goto bad;
 		}
 
 		/* Get option value, trim trailing whitespace. */
 		cp += strspn(cp, CONFLEX_WS);
 		optval = cp;
-		{
+		if (*optval != '\0') {
 			char *ce = optval + strlen(optval) - 1;
 			while (ce > optval && isspace((unsigned char)*ce))
 				--ce;
 			*(ce + 1) = '\0';
 		}
 
-		/* Hand the parsed line to the caller for its meaning. */
+		/* Hand the fully parsed line to the caller for its meaning. */
 		emsg = NULL;
-		if (cb(namebuf, optsub, asop, optval, arg, &emsg)) {
+		if (apply(name, optsub, asop, optval, arg, &emsg)) {
 			warnx("%s: line %d: %s", filename, lineno,
 			    emsg ? emsg : "error");
 			free(emsg);
+			free(name);
 			goto bad;
 		}
+		free(name);
 	}
 
 	free(line);

@@ -1761,11 +1761,45 @@ conf_load(const char *filename)
 }
 
 /*
- * The schema half of the parse: give one lexed option line its meaning
- * by finding it in configopt[] and calling the backend handler.  The
- * lexer (conf_lex) owns the grammar and the line-by-line error
- * reporting; this owns what an option is and does.  Messages are built
- * to read exactly as they did when the two halves were one function.
+ * Find an option by name (case-insensitive, as the old parser matched).
+ * Returns its index or -1.
+ */
+static int
+conf_find(const char *name)
+{
+	int	i;
+
+	for (i = 0; i < configopt_count; i++) {
+		if (strcasecmp(configopt[i].name, name) == 0)
+			return (i);
+	}
+	return (-1);
+}
+
+/*
+ * The name half of the schema, called by conf_lex the moment the name is
+ * read -- before the selector or operator -- exactly where the old
+ * single-function parser looked the option up.  An unknown name reports
+ * "unknown option: NAME" and stops the line ahead of any grammar error,
+ * byte-for-byte as before.
+ */
+static int
+conf_known(const char *name, void *arg, char **emsg)
+{
+	(void)arg;
+
+	if (conf_find(name) == -1) {
+		if (asprintf(emsg, "unknown option: %s", name) == -1)
+			*emsg = NULL;
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The apply half of the schema: the name is already known, so give the
+ * fully parsed line its meaning through the backend handler.  Messages
+ * read exactly as they did when the parser was one function.
  */
 static int
 conf_apply(const char *name, const char *selector, enum conf_asop op,
@@ -1777,11 +1811,9 @@ conf_apply(const char *name, const char *selector, enum conf_asop op,
 
 	(void)arg;
 
-	for (i = 0; i < configopt_count; i++) {
-		if (strcasecmp(configopt[i].name, name) == 0)
-			break;
-	}
-	if (i == configopt_count) {
+	i = conf_find(name);
+	if (i == -1) {
+		/* known() already vetted the name; be defensive anyway. */
 		if (asprintf(emsg, "unknown option: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
@@ -1824,7 +1856,7 @@ conf_apply(const char *name, const char *selector, enum conf_asop op,
 int
 conf_load_fp(FILE *config, const char *filename)
 {
-	return (conf_lex(config, filename, conf_apply, NULL));
+	return (conf_lex(config, filename, conf_known, conf_apply, NULL));
 }
 
 /*

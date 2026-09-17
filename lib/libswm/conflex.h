@@ -46,21 +46,35 @@ enum conf_asop {
 };
 
 /*
- * Called once per option line.  name and value are NUL-terminated and
- * whitespace-trimmed; selector is the text between [ and ] or NULL when
- * the line has none.  Return 0 to accept the line, non-zero to stop the
- * parse.  On a non-zero return set *emsg to the reason -- the lexer
- * prints it and frees it -- or leave it NULL for a bare "error".
+ * Called with the option name as soon as it is read, before the selector
+ * and operator are parsed -- the point at which the old single-function
+ * parser looked the name up.  Return 0 if the name is one the schema
+ * knows (parsing continues), non-zero to stop the parse there; on a
+ * non-zero return set *emsg to the reason (the lexer prints and frees
+ * it).  Keeping this check here, ahead of the grammar checks, is what
+ * makes an unknown name report "unknown option" rather than a downstream
+ * syntax error -- byte-for-byte as before the lexer was split out.
  */
-typedef int (*conf_lex_cb)(const char *name, const char *selector,
+typedef int (*conf_lex_known)(const char *name, void *arg, char **emsg);
+
+/*
+ * Called once per option line after the whole line has parsed, only for
+ * names the known callback accepted.  name and value are NUL-terminated
+ * and whitespace-trimmed; selector is the text between [ and ] or NULL
+ * when the line has none.  Return 0 to accept, non-zero to stop; set
+ * *emsg on a non-zero return, or leave it NULL for a bare "error".
+ */
+typedef int (*conf_lex_apply)(const char *name, const char *selector,
     enum conf_asop op, const char *value, void *arg, char **emsg);
 
 /*
- * Lex fp to end of file or the first error, calling cb once per option
- * line.  filename names the file in any message.  fp is closed here
- * either way.  Returns 0 on a clean parse, -1 on the first lex error or
- * the first non-zero return from cb.
+ * Lex fp to end of file or the first error.  For each option line it
+ * calls known(name) as soon as the name is read, then -- if accepted --
+ * apply() once the line has fully parsed.  filename names the file in any
+ * message.  fp is closed here either way.  Returns 0 on a clean parse,
+ * -1 on the first lex error or the first non-zero callback.
  */
-int	conf_lex(FILE *fp, const char *filename, conf_lex_cb cb, void *arg);
+int	conf_lex(FILE *fp, const char *filename, conf_lex_known known,
+	    conf_lex_apply apply, void *arg);
 
 #endif /* SWM_CONFLEX_H */

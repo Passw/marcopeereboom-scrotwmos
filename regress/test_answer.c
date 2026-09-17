@@ -124,7 +124,7 @@ main(void)
 	/* An explicit repo is kept, not overridden by the default. */
 	check(parse(
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
-	    "user = u\npassword_hash = x\ntimezone = UTC\n"
+	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n"
 	    "repo = /mnt/mirror/current\n", &ans) == 0 &&
 	    streq(ans.repo, "/mnt/mirror/current"),
 	    "an explicit repo is kept");
@@ -137,7 +137,7 @@ main(void)
 	/* A missing required key is refused. */
 	check(parse(
 	    "keyboard = us\ndisk = largest-nvme\n"
-	    "user = u\npassword_hash = x\ntimezone = UTC\n", &ans) == -1,
+	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
 	    "a missing required key (hostname) is refused");
 	answer_free(&ans);
 
@@ -151,14 +151,14 @@ main(void)
 	/* An unknown key is refused. */
 	check(parse(
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = x\ntimezone = UTC\nnonsense = 1\n", &ans) == -1,
+	    "password_hash = $6$abc$def\ntimezone = UTC\nnonsense = 1\n", &ans) == -1,
 	    "an unknown key is refused");
 	answer_free(&ans);
 
 	/* A duplicate key is refused. */
 	check(parse(
 	    "keyboard = us\nkeyboard = de\ndisk = largest-nvme\n"
-	    "hostname = h\nuser = u\npassword_hash = x\ntimezone = UTC\n",
+	    "hostname = h\nuser = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "a duplicate key is refused");
 	answer_free(&ans);
@@ -166,20 +166,78 @@ main(void)
 	/* The flat grammar allows no selector. */
 	check(parse(
 	    "keyboard = us\ndisk[nvme] = largest\nhostname = h\nuser = u\n"
-	    "password_hash = x\ntimezone = UTC\n", &ans) == -1,
+	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
 	    "a [selector] is refused");
 	answer_free(&ans);
 
 	/* The flat grammar allows only '='. */
 	check(parse(
 	    "keyboard = us\ndisk += largest\nhostname = h\nuser = u\n"
-	    "password_hash = x\ntimezone = UTC\n", &ans) == -1,
+	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
 	    "a += operator is refused");
 	answer_free(&ans);
 
 	/* A file that cannot be opened is a failure, not a crash. */
 	check(answer_parse("/nonexistent/answer/file", &ans) == -1,
 	    "an absent answer file is a failure");
+	answer_free(&ans);
+
+	/* --- value validation: the wall in front of the root commands --- */
+
+	/* An empty required value is refused (would be useradd "" etc.). */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname =\n"
+	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
+	    &ans) == -1,
+	    "an empty required value is refused");
+	answer_free(&ans);
+
+	/* A real crypt hash carries '=' (yescrypt/rounds); it survives whole. */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$rounds=4096$salt$0123456789abcdef\n"
+	    "timezone = UTC\n", &ans) == 0 &&
+	    streq(ans.password_hash, "$6$rounds=4096$salt$0123456789abcdef"),
+	    "a hash containing '=' is preserved whole");
+	answer_free(&ans);
+
+	/* Shell metacharacters in keyboard are refused (the RCE vector). */
+	check(parse(
+	    "keyboard = us; rm -rf /\ndisk = largest-nvme\nhostname = h\n"
+	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
+	    &ans) == -1,
+	    "a keyboard value with shell metacharacters is refused");
+	answer_free(&ans);
+
+	/* A user value that could inject a flag is refused. */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
+	    "user = -oPasswordAuthentication\npassword_hash = $6$abc$def\n"
+	    "timezone = UTC\n", &ans) == -1,
+	    "a user value starting with '-' is refused");
+	answer_free(&ans);
+
+	/* A timezone traversal is refused. */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = ../../etc/shadow\n",
+	    &ans) == -1,
+	    "a timezone with '..' is refused");
+	answer_free(&ans);
+
+	/* A disk that is neither a rule nor a /dev path is refused. */
+	check(parse(
+	    "keyboard = us\ndisk = whatever\nhostname = h\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
+	    "a disk that is neither a rule nor a /dev path is refused");
+	answer_free(&ans);
+
+	/* A repo with shell metacharacters is refused. */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = UTC\n"
+	    "repo = http://evil/`reboot`\n", &ans) == -1,
+	    "a repo with shell metacharacters is refused");
 	answer_free(&ans);
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

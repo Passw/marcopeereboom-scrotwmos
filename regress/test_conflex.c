@@ -100,19 +100,36 @@ free_recs(void)
 	nrec = 0;
 }
 
-static int
-record_cb(const char *name, const char *selector, enum conf_asop op,
-    const char *value, void *arg, char **emsg)
-{
-	struct rec	*r;
+static int	known_calls;	/* how many times known was consulted */
 
+/*
+ * known: consulted the moment the name is read.  Rejects reject_name --
+ * so a rejection here proves the name check runs before the grammar
+ * checks, the ordering the split had to preserve.
+ */
+static int
+known_cb(const char *name, void *arg, char **emsg)
+{
 	(void)arg;
 
+	known_calls++;
 	if (reject_name != NULL && strcmp(name, reject_name) == 0) {
 		if (asprintf(emsg, "refused: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
 	}
+	return (0);
+}
+
+static int
+apply_cb(const char *name, const char *selector, enum conf_asop op,
+    const char *value, void *arg, char **emsg)
+{
+	struct rec	*r;
+
+	(void)arg;
+	(void)emsg;
+
 	if (nrec >= MAXREC)
 		errx(1, "too many records");
 	r = &recs[nrec++];
@@ -133,6 +150,7 @@ run(const char *body)
 
 	free_recs();
 	reject_name = NULL;
+	known_calls = 0;
 
 	fd = mkstemp(path);
 	if (fd < 0)
@@ -146,7 +164,54 @@ run(const char *body)
 	f = fopen(path, "r");
 	if (f == NULL)
 		err(1, "fopen %s", path);
-	rv = conf_lex(f, path, record_cb, NULL);
+	rv = conf_lex(f, path, known_cb, apply_cb, NULL);
+	unlink(path);
+	return (rv);
+}
+
+/*
+ * Like run(), but captures stderr into buf so a test can prove which
+ * message fired (the ordering proof needs the exact diagnostic).
+ */
+static int
+run_capture(const char *body, char *buf, size_t bufsz)
+{
+	char	 path[] = "/tmp/conflexcap.XXXXXX";
+	int	 fd, rv, saved;
+	FILE	*f, *cap;
+	long	 n;
+
+	free_recs();
+	known_calls = 0;
+
+	fd = mkstemp(path);
+	if (fd < 0)
+		err(1, "mkstemp");
+	f = fdopen(fd, "w");
+	if (f == NULL || fputs(body, f) == EOF || fclose(f) != 0)
+		err(1, "write %s", path);
+
+	cap = tmpfile();
+	if (cap == NULL)
+		err(1, "tmpfile");
+	fflush(stderr);
+	saved = dup(STDERR_FILENO);
+	if (saved < 0 || dup2(fileno(cap), STDERR_FILENO) < 0)
+		err(1, "dup2");
+
+	f = fopen(path, "r");
+	if (f == NULL)
+		err(1, "fopen %s", path);
+	rv = conf_lex(f, path, known_cb, apply_cb, NULL);
+
+	fflush(stderr);
+	(void)dup2(saved, STDERR_FILENO);
+	(void)close(saved);
+
+	rewind(cap);
+	n = (long)fread(buf, 1, bufsz - 1, cap);
+	buf[n < 0 ? 0 : n] = '\0';
+	(void)fclose(cap);
 	unlink(path);
 	return (rv);
 }
@@ -239,36 +304,58 @@ main(void)
 	check(run("k[s = v\n") == -1 && nrec == 0,
 	    "an unterminated selector is a lex error");
 
-	/* --- the callback's refusal is what stops the parse --- */
+	/* An empty value is the empty string, not undefined behavior. */
+	check(run("k =\n") == 0 && nrec == 1 &&
+	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, ""),
+	    "an empty value is accepted as the empty string");
 
-	reject_name = "reject";
+	/* A name longer than any option is delivered whole -- no cap. */
 	{
-		char	 path[] = "/tmp/conflex.XXXXXX";
-		int	 fd, rv;
-		FILE	*f;
+		char	line[400], expect[360];
 
-		free_recs();
-		fd = mkstemp(path);
-		if (fd < 0)
-			err(1, "mkstemp");
-		f = fdopen(fd, "w");
-		if (f == NULL)
-			err(1, "fdopen");
-		if (fputs("accept = 1\nreject = 2\nnever = 3\n", f) == EOF ||
-		    fclose(f) != 0)
-			err(1, "write %s", path);
-		f = fopen(path, "r");
-		if (f == NULL)
-			err(1, "fopen %s", path);
-		rv = conf_lex(f, path, record_cb, NULL);
-		unlink(path);
+		memset(expect, 'x', 300);
+		expect[300] = '\0';
+		(void)snprintf(line, sizeof(line), "%s = v\n", expect);
+		check(run(line) == 0 && nrec == 1 &&
+		    rec_is(0, expect, NULL, CONF_ASOP_BASIC, "v"),
+		    "a 300-char name is delivered whole (no length cap)");
+	}
 
-		check(rv == -1, "a callback refusal fails the parse");
+	/* --- the known callback's refusal, and that it runs first --- */
+	{
+		char	errbuf[256];
+		int	rv;
+
+		reject_name = "reject";
+		rv = run_capture("accept = 1\nreject = 2\nnever = 3\n",
+		    errbuf, sizeof(errbuf));
+		check(rv == -1, "a known refusal fails the parse");
 		check(nrec == 1 && rec_is(0, "accept", NULL, CONF_ASOP_BASIC,
 		    "1"), "the line before the refusal took, the one after "
 		    "never ran");
+		check(strstr(errbuf, "refused: reject") != NULL,
+		    "the refusal message is the one reported");
+
+		/*
+		 * The ordering the split had to preserve: a line that is BOTH
+		 * an unknown name and grammatically malformed must report the
+		 * name rejection, not the downstream grammar error.
+		 */
+		reject_name = "reject";
+		rv = run_capture("reject value-without-equals\n",
+		    errbuf, sizeof(errbuf));
+		check(rv == -1 && strstr(errbuf, "refused: reject") != NULL &&
+		    strstr(errbuf, "expected '='") == NULL,
+		    "an unknown name is reported before the '=' grammar error");
+
+		reject_name = "reject";
+		rv = run_capture("reject[unterminated\n",
+		    errbuf, sizeof(errbuf));
+		check(rv == -1 && strstr(errbuf, "refused: reject") != NULL &&
+		    strstr(errbuf, "unterminated selector") == NULL,
+		    "an unknown name is reported before the selector error");
+		reject_name = NULL;
 	}
-	reject_name = NULL;
 
 	free_recs();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

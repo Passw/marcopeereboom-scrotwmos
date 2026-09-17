@@ -134,7 +134,7 @@ answer_from(const char *body)
 
 static const char *good =
 	"keyboard = us\n"
-	"disk = ignored-here\n"
+	"disk = largest-nvme\n"		/* plan_compute takes the disk arg */
 	"hostname = echo\n"
 	"user = marco\n"
 	"password_hash = $6$abc$def\n"

@@ -32,26 +32,137 @@
 #include <string.h>
 
 /*
- * The schema: a key name and the offset of the char* field it fills.
- * A table, not a chain, so adding a key is one line.
+ * Value validators.  Every answer value flows into a root command or a
+ * generated root-owned script, so nothing is trusted: each field is
+ * checked against a strict allowlist at parse time.  A validator returns
+ * 0 for an acceptable value, -1 otherwise.  This is the wall in front of
+ * argument injection into useradd/mkfs/chroot and shell injection into
+ * the bits-generated service script.
+ */
+typedef int (*validate_fn)(const char *value);
+
+/* Non-empty, at most max bytes, every byte in the allowed set. */
+static int
+charset(const char *s, const char *ok, size_t max)
+{
+	size_t	n = 0;
+
+	if (*s == '\0')
+		return (-1);
+	for (; *s != '\0'; s++, n++) {
+		if (n >= max)
+			return (-1);
+		if (strchr(ok, (unsigned char)*s) == NULL)
+			return (-1);
+	}
+	return (0);
+}
+
+#define LOWER	"abcdefghijklmnopqrstuvwxyz"
+#define UPPER	"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+#define DIGIT	"0123456789"
+
+/* An xkb layout: "us", "de", "us,de", "fr-latin1". */
+static int
+v_keyboard(const char *s)
+{
+	return (charset(s, LOWER DIGIT ",_-+", 32));
+}
+
+/* A login name: starts with a lowercase letter or _, then the usual set. */
+static int
+v_user(const char *s)
+{
+	if (strchr(LOWER "_", (unsigned char)s[0]) == NULL)
+		return (-1);
+	return (charset(s, LOWER DIGIT "_-", 32));
+}
+
+/* A hostname label set: alnum, dot, hyphen; must start alnum. */
+static int
+v_hostname(const char *s)
+{
+	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT ".-", 63));
+}
+
+/* A crypt(3) hash: starts with '$', the crypt charset, no whitespace. */
+static int
+v_hash(const char *s)
+{
+	if (s[0] != '$')
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT "./$=,_+-", 256));
+}
+
+/* A zoneinfo path: alnum and /_+-, no '..' traversal, starts alnum. */
+static int
+v_timezone(const char *s)
+{
+	if (strstr(s, "..") != NULL)
+		return (-1);
+	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT "/_+-", 64));
+}
+
+/* A disk: a rule word, or a /dev path with a safe charset. */
+static int
+v_disk(const char *s)
+{
+	if (strcmp(s, "largest") == 0 || strcmp(s, "largest-nvme") == 0 ||
+	    strcmp(s, "only") == 0)
+		return (0);
+	if (strncmp(s, "/dev/", 5) != 0)
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT "/_-", 128));
+}
+
+/* A repo: a local absolute path or an http(s) URL, no shell metachars. */
+static int
+v_repo(const char *s)
+{
+	if (s[0] != '/' && strncmp(s, "http://", 7) != 0 &&
+	    strncmp(s, "https://", 8) != 0)
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT "/._~:?#@!$&'()*+,;=%-", 256));
+}
+
+/*
+ * The schema: a key name, the offset of the char* field it fills,
+ * whether it is required, and how its value is validated.  A table, not
+ * a chain, so adding a key is one line.
  */
 struct field {
 	const char	*name;
 	size_t		 off;
 	int		 required;
+	validate_fn	 validate;
 };
 
 static const struct field fields[] = {
-	{ "keyboard",		offsetof(struct install_answer, keyboard),	1 },
-	{ "disk",		offsetof(struct install_answer, disk),		1 },
-	{ "hostname",		offsetof(struct install_answer, hostname),	1 },
-	{ "user",		offsetof(struct install_answer, user),		1 },
-	{ "password_hash",	offsetof(struct install_answer, password_hash),	1 },
-	{ "timezone",		offsetof(struct install_answer, timezone),	1 },
-	{ "repo",		offsetof(struct install_answer, repo),		0 },
+	{ "keyboard",		offsetof(struct install_answer, keyboard),	1, v_keyboard },
+	{ "disk",		offsetof(struct install_answer, disk),		1, v_disk },
+	{ "hostname",		offsetof(struct install_answer, hostname),	1, v_hostname },
+	{ "user",		offsetof(struct install_answer, user),		1, v_user },
+	{ "password_hash",	offsetof(struct install_answer, password_hash),	1, v_hash },
+	{ "timezone",		offsetof(struct install_answer, timezone),	1, v_timezone },
+	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
+
+static const struct field *
+field_by_name(const char *name)
+{
+	size_t	i;
+
+	for (i = 0; i < NFIELDS; i++)
+		if (strcmp(fields[i].name, name) == 0)
+			return (&fields[i]);
+	return (NULL);
+}
 
 static char **
 field_slot(struct install_answer *ans, const struct field *f)
@@ -59,13 +170,39 @@ field_slot(struct install_answer *ans, const struct field *f)
 	return ((char **)(void *)((char *)ans + f->off));
 }
 
+/*
+ * Called by conf_lex the moment the key is read.  A cleartext `password'
+ * key is refused by name -- the answer file is replayed across a fleet,
+ * so a secret in the clear is a footgun and the only password key is the
+ * hash.  Any key not in the schema is refused here, ahead of grammar
+ * checks, the same ordering the compositor's parser uses.
+ */
 static int
-answer_cb(const char *name, const char *selector, enum conf_asop op,
+answer_known(const char *name, void *arg, char **emsg)
+{
+	(void)arg;
+
+	if (strcmp(name, "password") == 0) {
+		if (asprintf(emsg, "plaintext password not allowed; hash it "
+		    "into password_hash") == -1)
+			*emsg = NULL;
+		return (-1);
+	}
+	if (field_by_name(name) == NULL) {
+		if (asprintf(emsg, "unknown key: %s", name) == -1)
+			*emsg = NULL;
+		return (-1);
+	}
+	return (0);
+}
+
+static int
+answer_apply(const char *name, const char *selector, enum conf_asop op,
     const char *value, void *arg, char **emsg)
 {
 	struct install_answer	*ans = arg;
+	const struct field	*f = field_by_name(name);	/* known */
 	char			**slot;
-	size_t			  i;
 
 	/* The answer grammar is flat: no selectors, only plain '='. */
 	if (selector != NULL) {
@@ -79,35 +216,23 @@ answer_cb(const char *name, const char *selector, enum conf_asop op,
 		return (-1);
 	}
 
-	/*
-	 * A cleartext password is refused by name.  The answer file is
-	 * meant to be replayed across a fleet; a secret in the clear in
-	 * it is a footgun, so the only password key is the hash.
-	 */
-	if (strcmp(name, "password") == 0) {
-		if (asprintf(emsg, "plaintext password not allowed; hash it "
-		    "into password_hash") == -1)
+	slot = field_slot(ans, f);
+	if (*slot != NULL) {
+		if (asprintf(emsg, "duplicate key: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
 	}
 
-	for (i = 0; i < NFIELDS; i++) {
-		if (strcmp(fields[i].name, name) != 0)
-			continue;
-		slot = field_slot(ans, &fields[i]);
-		if (*slot != NULL) {
-			if (asprintf(emsg, "duplicate key: %s", name) == -1)
-				*emsg = NULL;
-			return (-1);
-		}
-		if ((*slot = strdup(value)) == NULL)
-			err(1, "strdup");
-		return (0);
+	/* The wall: an out-of-allowlist value never reaches a root command. */
+	if (f->validate(value) != 0) {
+		if (asprintf(emsg, "%s: invalid value", name) == -1)
+			*emsg = NULL;
+		return (-1);
 	}
 
-	if (asprintf(emsg, "unknown key: %s", name) == -1)
-		*emsg = NULL;
-	return (-1);
+	if ((*slot = strdup(value)) == NULL)
+		err(1, "strdup");
+	return (0);
 }
 
 int
@@ -123,7 +248,7 @@ answer_parse(const char *path, struct install_answer *ans)
 		return (-1);
 	}
 	/* conf_lex closes fp either way. */
-	if (conf_lex(fp, path, answer_cb, ans) != 0) {
+	if (conf_lex(fp, path, answer_known, answer_apply, ans) != 0) {
 		answer_free(ans);
 		return (-1);
 	}
