@@ -31,10 +31,14 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/* The only PATH the root exec steps are allowed to resolve tools from. */
+#define EXEC_PATH	"/usr/sbin:/usr/bin:/sbin:/bin"
 
 /* Write the whole buffer to fd, retrying short and interrupted writes. */
 static int
@@ -149,6 +153,21 @@ int
 plan_execute(const struct plan *p)
 {
 	size_t	i;
+
+	/*
+	 * A child that exits before draining the sfdisk pipe would raise
+	 * SIGPIPE in the parent; ignore it so the write fails with EPIPE
+	 * and the step is reported, rather than the installer vanishing
+	 * mid-partition.
+	 */
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	/*
+	 * Resolve the tools these steps exec from a fixed system PATH, not
+	 * whatever hostile PATH was inherited -- every one runs as root.
+	 */
+	if (setenv("PATH", EXEC_PATH, 1) != 0)
+		warn("setenv PATH");
 
 	for (i = 0; i < p->n; i++) {
 		const struct step	*s = &p->step[i];

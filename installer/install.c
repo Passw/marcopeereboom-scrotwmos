@@ -23,6 +23,8 @@
 
 #include "installer/install.h"
 
+#include <sys/stat.h>
+
 #include <err.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,14 +73,21 @@ cmd_install(int argc, char **argv)
 		return (1);
 	}
 
-	bits = getenv("SWM_BITS");
-	if (bits == NULL)
-		bits = INSTALL_BITS_DEFAULT;
-
-	/* The mountpoint the target is assembled under; a test overrides it. */
-	target = getenv("SWM_TARGET");
-	if (target == NULL)
-		target = INSTALL_TARGET;
+	/*
+	 * SWM_BITS / SWM_TARGET are test hooks and only honoured when the
+	 * disk is a loop device (the test path).  A real-disk install runs
+	 * as root and must not let an inherited environment redirect
+	 * provisioning to an attacker's script or aim it at a live target,
+	 * so it uses the trusted defaults regardless of the environment.
+	 */
+	bits = INSTALL_BITS_DEFAULT;
+	target = INSTALL_TARGET;
+	if (disk_is_loop(disk)) {
+		if (getenv("SWM_BITS") != NULL)
+			bits = getenv("SWM_BITS");
+		if (getenv("SWM_TARGET") != NULL)
+			target = getenv("SWM_TARGET");
+	}
 
 	if (plan_compute(&ans, disk, target, bits, &plan) != 0) {
 		free(disk);
@@ -107,6 +116,13 @@ cmd_install(int argc, char **argv)
 	} else if (geteuid() != 0) {
 		/* The plan partitions and formats a disk; that needs root. */
 		warnx("install must run as root (it partitions %s)", disk);
+		plan_free(&plan);
+		free(disk);
+		answer_free(&ans);
+		return (1);
+	} else if (!disk_is_block(disk)) {
+		/* Verify the target is really a block device, not a name. */
+		warnx("refusing to install to %s: not a block device", disk);
 		plan_free(&plan);
 		free(disk);
 		answer_free(&ans);

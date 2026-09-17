@@ -166,6 +166,9 @@ char	*disk_resolve(const char *rule, int force, const char *sysroot,
  */
 int	disk_is_loop(const char *path);
 
+/* True if path is a block device (stat + S_ISBLK): a real install target. */
+int	disk_is_block(const char *path);
+
 /* Where the target is assembled, and the provisioning script. */
 #define INSTALL_TARGET		"/mnt"
 #define INSTALL_BITS_DEFAULT	"installer/bits.sh"

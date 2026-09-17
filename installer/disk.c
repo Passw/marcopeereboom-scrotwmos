@@ -253,6 +253,14 @@ disk_blank(const char *name, const char *sysroot, const char *mounts,
 }
 
 int
+disk_is_block(const char *path)
+{
+	struct stat	st;
+
+	return (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+}
+
+int
 disk_is_loop(const char *path)
 {
 	const char	*p = "/dev/loop";

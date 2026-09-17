@@ -48,6 +48,13 @@ PREFIX=/usr/lib/scrotwmos
 
 die() { echo "bits: $1" >&2; exit 1; }
 
+# Single-quote a value for safe literal inclusion in a generated shell
+# script: every ' becomes '\'' so the value cannot break out of its
+# quotes and run as a command.  bits.sh is also a standalone BYOL entry
+# point (SWM_USER/SWM_KEYBOARD from the environment), so it must be safe
+# on its own, not only when swmtool has already validated the values.
+sqesc() { printf "%s" "$1" | sed "s/'/'\\\\''/g"; }
+
 [ "$(id -u)" -eq 0 ] || die "run as root (installs packages, writes $ROOT)"
 [ -x "$SRC/build/bin/swm-wl/swm-wl" ] || \
     die "no built compositor in $SRC (run make && make vmm && make kernel)"
@@ -157,13 +164,14 @@ fi
 echo "bits: installing the swm-wl service"
 svdir="$ROOT/etc/sv/swm-wl"
 install -d -m 0755 "$svdir"
-# First heredoc expands $USER_NAME at install time; the second is literal
-# (runtime shell).
-cat > "$svdir/run" <<EOF
-#!/bin/sh
-SWM_DOM0_USER=$USER_NAME
-SWM_KEYBOARD=$KEYBOARD
-EOF
+# The values are written single-quoted (and quote-escaped), so a hostile
+# user or keyboard string is an inert literal, never a command; the rest
+# of the script is a literal heredoc.
+{
+	printf '#!/bin/sh\n'
+	printf "SWM_DOM0_USER='%s'\n" "$(sqesc "$USER_NAME")"
+	printf "SWM_KEYBOARD='%s'\n" "$(sqesc "$KEYBOARD")"
+} > "$svdir/run"
 cat >> "$svdir/run" <<'EOF'
 exec 2>&1
 export PATH=/usr/local/bin:/usr/bin:/bin
