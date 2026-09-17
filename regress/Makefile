@@ -487,6 +487,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo "=== Running VM balloon tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_balloon.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
+	@echo "=== Running VM sandbox (browser) tests ==="
+	@ROOTFS=$(ROOTFS) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
 
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs

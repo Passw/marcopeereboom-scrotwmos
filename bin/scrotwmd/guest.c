@@ -425,6 +425,20 @@ root_switch(void)
 		say_err("root: the switch failed", errno);
 		return (-1);
 	}
+	/*
+	 * Make the mount tree recursively private, the way any init does.
+	 * A guest app that builds its own sandbox -- a browser's zygote --
+	 * unshares a user and mount namespace and then makes "/" private
+	 * inside it; the kernel refuses that ("cannot change root
+	 * filesystem propagation") when "/" is still the shared mount PID 1
+	 * inherited, and the zygote dies ("Zygote process exited
+	 * prematurely").  Doing it once here, before any app runs, is what
+	 * lets the nested namespace succeed.  Non-fatal: a guest with no
+	 * such app still boots.
+	 */
+	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+		say_err("root: make-private failed (nested sandboxes may fail)",
+		    errno);
 	guest_say("root on " DISK_DEV "\n");
 
 	n = count_read(DISK_COUNT) + 1;
