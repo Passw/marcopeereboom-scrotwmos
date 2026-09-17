@@ -194,17 +194,32 @@ main(void)
 	check(resolves_to("largest", 1, "/dev/vdb"),
 	    "--force takes the disk with partitions anyway");
 
-	/* --- blank check: mounted --- */
+	/* --- blank check: mounted, and the explicit-path guard (HIGH-3) --- */
 	{
-		/* nvme0n1 mounted; it is the smaller, so target it by nvme. */
 		(void)snprintf(mpath, sizeof(mpath), "%s/mounts", sysroot);
 		put(mpath, "/dev/nvme0n1p1 / xfs rw 0 0\n");
 		check(resolves_to("largest-nvme", 0, NULL),
 		    "a disk with a mounted filesystem is refused by a rule");
 		check(resolves_to("largest-nvme", 1, "/dev/nvme0n1"),
 		    "--force takes the mounted disk anyway");
+		/* An explicit path gets the same blank check now. */
+		check(resolves_to("/dev/nvme0n1", 0, NULL),
+		    "an explicit mounted path is refused (blank check applies)");
+		check(resolves_to("/dev/nvme0n1", 1, "/dev/nvme0n1"),
+		    "--force takes the explicit mounted path");
+	}
+
+	/* --- mount prefix collision: nvme0n1 vs nvme0n10p1 --- */
+	{
+		/* A different disk's partition is mounted; ours is not. */
+		put(mpath, "/dev/nvme0n10p1 / xfs rw 0 0\n");
 		check(resolves_to("/dev/nvme0n1", 0, "/dev/nvme0n1"),
-		    "an explicit path is taken even when mounted");
+		    "nvme0n1 is not seen as mounted by nvme0n10p1 (no collision)");
+		/* sda vs sda1 boundary: a true partition still counts. */
+		put(mpath, "/dev/nvme0n1p1 / xfs rw 0 0\n");
+		check(resolves_to("/dev/nvme0n1", 0, NULL),
+		    "nvme0n1 IS seen as mounted by its own partition nvme0n1p1");
+		put(mpath, "");			/* clear for later cases */
 	}
 
 	/* --- the loop-device guard predicate --- */
@@ -214,6 +229,45 @@ main(void)
 	check(!disk_is_loop("/dev/sda"), "a real SATA disk is not a loop");
 	check(!disk_is_loop("/dev/loopcontrol"),
 	    "/dev/loop with no digit is not a loop device");
+
+	/* --- tie-break and empty scan, in a fresh fixture --- */
+	{
+		char	 tb[] = "/tmp/tieblk.XXXXXX";
+		char	 empty[] = "/tmp/emptyblk.XXXXXX";
+		char	 em[80], cmd[400], *save, *got;
+
+		if (mkdtemp(tb) == NULL)
+			err(1, "mkdtemp");
+		(void)snprintf(em, sizeof(em), "%s/mounts", tb);
+		put(em, "");
+
+		/* Two same-size disks; the lexicographically smaller wins. */
+		save = strdup(sysroot);		/* mkdev writes under sysroot */
+		if (save == NULL)
+			err(1, "strdup");
+		(void)snprintf(sysroot, sizeof(sysroot), "%s", tb);
+		mkdev("sdz", "1000000", "0", NULL);
+		mkdev("sdb", "1000000", "0", NULL);
+		(void)snprintf(sysroot, sizeof(sysroot), "%s", save);
+		free(save);
+
+		got = disk_resolve("largest", 0, tb, em);
+		check(got != NULL && strcmp(got, "/dev/sdb") == 0,
+		    "a size tie breaks to the smaller name (sdb < sdz)");
+		free(got);
+
+		/* An empty /sys/block resolves no disk for a rule. */
+		if (mkdtemp(empty) == NULL)
+			err(1, "mkdtemp");
+		(void)snprintf(em, sizeof(em), "%s/mounts", empty);
+		put(em, "");
+		check(disk_resolve("largest", 0, empty, em) == NULL,
+		    "an empty /sys/block resolves no disk");
+
+		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' '%s' '%s'",
+		    tb, empty, sysroot);
+		(void)system(cmd);
+	}
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

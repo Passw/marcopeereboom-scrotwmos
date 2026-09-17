@@ -167,26 +167,89 @@ pick_largest(struct blockdev *devs, int n, int nvme_only)
 }
 
 /* True if the whole disk or any of its partitions is in the mounts file. */
+/*
+ * Does the device path dev name a whole disk `name' or one of its
+ * partitions?  A partition carries a 'p' before its number only when the
+ * disk name ends in a digit (nvme0n1p1, mmcblk0p1) and not otherwise
+ * (sda1) -- the same rule part_name uses.  Getting this right is what
+ * stops /dev/nvme0n10p1 from matching the different disk nvme0n1.
+ */
+static int
+dev_belongs(const char *dev, const char *name)
+{
+	size_t	nl = strlen(name);
+	int	digit_tail;
+
+	if (strncmp(dev, "/dev/", 5) != 0)
+		return (0);
+	dev += 5;
+	if (strncmp(dev, name, nl) != 0)
+		return (0);
+	dev += nl;
+	if (*dev == '\0')
+		return (1);			/* the whole disk */
+	digit_tail = nl > 0 && name[nl - 1] >= '0' && name[nl - 1] <= '9';
+	if (digit_tail) {
+		if (*dev != 'p')
+			return (0);
+		dev++;
+	}
+	if (*dev == '\0')			/* trailing 'p' with no number */
+		return (0);
+	for (; *dev != '\0'; dev++)
+		if (*dev < '0' || *dev > '9')
+			return (0);
+	return (1);
+}
+
 static int
 disk_mounted(const char *name, const char *mounts)
 {
 	FILE	*f;
 	char	 line[1024];
-	char	 pfx[80];
 	int	 mounted = 0;
 
-	if (snprintf(pfx, sizeof(pfx), "/dev/%s", name) >= (int)sizeof(pfx))
-		return (0);
 	if ((f = fopen(mounts, "r")) == NULL)
 		return (0);
 	while (fgets(line, sizeof(line), f) != NULL) {
-		if (strncmp(line, pfx, strlen(pfx)) == 0) {
+		char	*sp = strchr(line, ' ');
+
+		if (sp != NULL)
+			*sp = '\0';		/* first field is the device */
+		if (dev_belongs(line, name)) {
 			mounted = 1;
 			break;
 		}
 	}
 	(void)fclose(f);
 	return (mounted);
+}
+
+/*
+ * A disk is safe for a rule (or an explicit path) to select only if it
+ * is blank -- no partition table children in sysfs and nothing of it
+ * mounted.  On refusal it names why.  --force bypasses the caller.
+ */
+static int
+disk_blank(const char *name, const char *sysroot, const char *mounts,
+    const char **why)
+{
+	char	devdir[512];
+
+	if (snprintf(devdir, sizeof(devdir), "%s/%s", sysroot, name) >=
+	    (int)sizeof(devdir)) {
+		*why = "name too long";
+		return (0);
+	}
+	if (has_partitions(devdir, name)) {
+		*why = "it has partitions";
+		return (0);
+	}
+	if (disk_mounted(name, mounts)) {
+		*why = "it has a mounted filesystem";
+		return (0);
+	}
+	return (1);
 }
 
 int
@@ -207,6 +270,7 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 {
 	struct blockdev	 devs[64];
 	struct blockdev	*pick = NULL;
+	const char	*name, *why;
 	char		 path[80];
 	int		 n;
 
@@ -215,9 +279,20 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 	if (mounts == NULL)
 		mounts = "/proc/mounts";
 
-	/* An explicit device is the operator's deliberate choice. */
-	if (strncmp(rule, "/dev/", 5) == 0)
+	/*
+	 * An explicit device is the operator's choice of *which* disk, but
+	 * not a licence to reformat a disk that holds data: the same blank
+	 * check a rule gets applies here too, --force to override.
+	 */
+	if (strncmp(rule, "/dev/", 5) == 0) {
+		name = rule + 5;
+		if (!force && !disk_blank(name, sysroot, mounts, &why)) {
+			warnx("disk %s is not blank (%s); --force to use it",
+			    rule, why);
+			return (NULL);
+		}
 		return (xstrdup(rule));
+	}
 
 	if ((n = block_scan(sysroot, devs, 64)) < 0)
 		return (NULL);
@@ -243,17 +318,10 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 		return (NULL);
 	}
 
-	if (!force) {
-		if (pick->has_parts) {
-			warnx("disk /dev/%s is not blank (it has "
-			    "partitions); --force to use it", pick->name);
-			return (NULL);
-		}
-		if (disk_mounted(pick->name, mounts)) {
-			warnx("disk /dev/%s has a mounted filesystem; "
-			    "--force to use it", pick->name);
-			return (NULL);
-		}
+	if (!force && !disk_blank(pick->name, sysroot, mounts, &why)) {
+		warnx("disk /dev/%s is not blank (%s); --force to use it",
+		    pick->name, why);
+		return (NULL);
 	}
 
 	if (snprintf(path, sizeof(path), "/dev/%s", pick->name) >=
