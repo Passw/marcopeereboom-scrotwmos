@@ -109,6 +109,16 @@ int	plan_compute(const struct install_answer *ans, const char *disk,
 /* Print the plan, one step per line, the way --dry-run shows it. */
 void	plan_render(const struct plan *plan, FILE *out);
 
+/*
+ * Run the plan, step by step, stopping at the first failure.  A command
+ * step forks and execs its argv (no shell, so nothing to quote), fed its
+ * input on stdin; a write step writes its file.  Returns 0 when every
+ * step succeeded, -1 at the first that did not (named on stderr).  This
+ * is the destructive half -- it partitions and formats the disk -- so
+ * the caller runs it only deliberately and as root.
+ */
+int	plan_execute(const struct plan *plan);
+
 /* Free every step and zero the plan. */
 void	plan_free(struct plan *plan);
 

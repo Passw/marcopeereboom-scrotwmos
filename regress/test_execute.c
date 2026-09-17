@@ -1,0 +1,213 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_execute — the plan executor's mechanics, with no disk in it.
+ * Hand-built plans exercise the four things the executor must get right:
+ * a write step lands the file with its mode, a command step's exit
+ * status is honoured, a failing step stops the run so nothing after it
+ * runs, and a command is fed its input on stdin.  The commands here are
+ * /bin/sh one-liners -- test scaffolding, not the product, which never
+ * shells out.  The run sits under a watchdog.
+ */
+
+#include "installer/install.h"
+
+#include <sys/stat.h>
+
+#include <err.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define WATCHDOG_S	20
+
+static int	failures;
+static int	tests;
+
+static void
+check(int cond, const char *what)
+{
+	tests++;
+	if (cond)
+		printf("  PASS: %s\n", what);
+	else {
+		printf("  FAIL: %s\n", what);
+		failures++;
+	}
+}
+
+static void
+fatal_handler(int sig)
+{
+	(void)signal(sig, SIG_DFL);
+	(void)raise(sig);
+}
+
+static char *
+xstrdup(const char *s)
+{
+	char	*p = strdup(s);
+
+	if (p == NULL)
+		err(1, "strdup");
+	return (p);
+}
+
+/* Append a command step (a NULL-terminated argv) to p. */
+static void
+add_cmd(struct plan *p, const char *desc, const char *input, ...)
+{
+	struct step	*s;
+	va_list		 ap;
+	size_t		 argc = 0, i;
+	const char	*a;
+
+	p->step = realloc(p->step, (p->n + 1) * sizeof(*p->step));
+	if (p->step == NULL)
+		err(1, "realloc");
+	s = &p->step[p->n++];
+	memset(s, 0, sizeof(*s));
+
+	va_start(ap, input);
+	while ((a = va_arg(ap, const char *)) != NULL)
+		argc++;
+	va_end(ap);
+
+	s->kind = STEP_CMD;
+	s->desc = xstrdup(desc);
+	s->input = input != NULL ? xstrdup(input) : NULL;
+	s->argv = calloc(argc + 1, sizeof(*s->argv));
+	if (s->argv == NULL)
+		err(1, "calloc");
+	va_start(ap, input);
+	for (i = 0; i < argc; i++)
+		s->argv[i] = xstrdup(va_arg(ap, const char *));
+	va_end(ap);
+}
+
+static void
+add_write(struct plan *p, const char *desc, const char *path,
+    const char *content, unsigned int mode)
+{
+	struct step	*s;
+
+	p->step = realloc(p->step, (p->n + 1) * sizeof(*p->step));
+	if (p->step == NULL)
+		err(1, "realloc");
+	s = &p->step[p->n++];
+	memset(s, 0, sizeof(*s));
+	s->kind = STEP_WRITE;
+	s->desc = xstrdup(desc);
+	s->path = xstrdup(path);
+	s->content = xstrdup(content);
+	s->mode = mode;
+}
+
+static int
+file_is(const char *path, const char *want)
+{
+	char	buf[256];
+	FILE	*f;
+	size_t	n;
+
+	if ((f = fopen(path, "r")) == NULL)
+		return (0);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	(void)fclose(f);
+	buf[n] = '\0';
+	return (strcmp(buf, want) == 0);
+}
+
+int
+main(void)
+{
+	struct sigaction	sa;
+	struct plan		p;
+	char			dir[] = "/tmp/exec.XXXXXX";
+	char			fpath[64], marker[64], sink[64];
+	struct stat		st;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = fatal_handler;
+	(void)sigaction(SIGSEGV, &sa, NULL);
+	(void)sigaction(SIGABRT, &sa, NULL);
+	(void)alarm(WATCHDOG_S);
+
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	(void)snprintf(fpath, sizeof(fpath), "%s/hello", dir);
+	(void)snprintf(marker, sizeof(marker), "%s/marker", dir);
+	(void)snprintf(sink, sizeof(sink), "%s/sink", dir);
+
+	/* A write step lands the file with its content and mode. */
+	memset(&p, 0, sizeof(p));
+	add_write(&p, "write hello", fpath, "hi there\n", 0640);
+	check(plan_execute(&p) == 0, "a plan of one write succeeds");
+	check(file_is(fpath, "hi there\n"), "the file has the content");
+	check(stat(fpath, &st) == 0 && (st.st_mode & 07777) == 0640,
+	    "the file has the requested mode");
+	plan_free(&p);
+
+	/* A successful command runs; the whole plan succeeds. */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "true", NULL, "true", (char *)NULL);
+	check(plan_execute(&p) == 0, "a plan of one succeeding command succeeds");
+	plan_free(&p);
+
+	/*
+	 * A failing step stops the run: the step after it, which would
+	 * create a marker, never runs.
+	 */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "fail", NULL, "sh", "-c", "exit 3", (char *)NULL);
+	add_cmd(&p, "would mark", NULL, "touch", marker, (char *)NULL);
+	check(plan_execute(&p) == -1, "a failing step fails the plan");
+	check(stat(marker, &st) != 0,
+	    "the step after the failure did not run");
+	plan_free(&p);
+
+	/* A command is fed its input on stdin. */
+	memset(&p, 0, sizeof(p));
+	{
+		char	cmd[128];
+
+		(void)snprintf(cmd, sizeof(cmd), "cat > %s", sink);
+		add_cmd(&p, "consume stdin", "piped payload\n",
+		    "sh", "-c", cmd, (char *)NULL);
+	}
+	check(plan_execute(&p) == 0, "a command fed stdin succeeds");
+	check(file_is(sink, "piped payload\n"),
+	    "the command received its stdin");
+	plan_free(&p);
+
+	/* A missing program is a failure, not a crash. */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "no such program", NULL,
+	    "swmtool-no-such-binary-xyz", (char *)NULL);
+	check(plan_execute(&p) == -1, "a missing program fails the plan");
+	plan_free(&p);
+
+	(void)unlink(fpath);
+	(void)unlink(sink);
+	(void)rmdir(dir);
+
+	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures > 0 ? 1 : 0);
+}

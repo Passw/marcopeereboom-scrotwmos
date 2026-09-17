@@ -26,6 +26,7 @@
 #include <err.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void
 install_usage(void)
@@ -79,10 +80,14 @@ cmd_install(int argc, char **argv)
 
 	if (dry) {
 		plan_render(&plan, stdout);
-	} else {
-		/* plan_execute is not written; refuse loudly. */
-		warnx("running the plan is not implemented yet; "
-		    "use --dry-run to see it");
+	} else if (geteuid() != 0) {
+		/* The plan partitions and formats a disk; that needs root. */
+		warnx("install must run as root (it partitions %s)", disk);
+		plan_free(&plan);
+		free(disk);
+		answer_free(&ans);
+		return (1);
+	} else if (plan_execute(&plan) != 0) {
 		plan_free(&plan);
 		free(disk);
 		answer_free(&ans);

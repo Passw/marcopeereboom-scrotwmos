@@ -1,0 +1,166 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The executor: run the plan the pure half computed.  Each command is
+ * fork+exec of an argv, never a shell line, so there is no quoting to
+ * get wrong and nothing the answer file can inject; the one step that
+ * needs input (sfdisk's layout) is fed it on a pipe.  The first failure
+ * stops the run -- a half-built disk is re-run from the top on a blank
+ * one, not repaired in place.
+ */
+
+#include "installer/install.h"
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* Write the whole buffer to fd, retrying short and interrupted writes. */
+static int
+write_all(int fd, const char *buf, size_t len)
+{
+	size_t	off = 0;
+
+	while (off < len) {
+		ssize_t	w = write(fd, buf + off, len - off);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		off += (size_t)w;
+	}
+	return (0);
+}
+
+static int
+run_cmd(const struct step *s)
+{
+	int	pfd[2] = { -1, -1 };
+	pid_t	pid;
+	int	status, rc = -1;
+
+	if (s->input != NULL && pipe(pfd) != 0) {
+		warn("pipe");
+		return (-1);
+	}
+
+	pid = fork();
+	if (pid < 0) {
+		warn("fork");
+		if (s->input != NULL) {
+			(void)close(pfd[0]);
+			(void)close(pfd[1]);
+		}
+		return (-1);
+	}
+	if (pid == 0) {
+		/* Child: stdin is the pipe if there is input, else nothing. */
+		if (s->input != NULL) {
+			if (dup2(pfd[0], STDIN_FILENO) < 0)
+				_exit(126);
+			(void)close(pfd[0]);
+			(void)close(pfd[1]);
+		} else {
+			int	nul = open("/dev/null", O_RDONLY);
+
+			if (nul >= 0) {
+				(void)dup2(nul, STDIN_FILENO);
+				(void)close(nul);
+			}
+		}
+		execvp(s->argv[0], s->argv);
+		warn("exec %s", s->argv[0]);
+		_exit(127);
+	}
+
+	/* Parent: feed input, then reap. */
+	if (s->input != NULL) {
+		(void)close(pfd[0]);
+		if (write_all(pfd[1], s->input, strlen(s->input)) != 0)
+			warn("write to %s", s->argv[0]);
+		(void)close(pfd[1]);
+	}
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR) {
+			warn("waitpid %s", s->argv[0]);
+			return (-1);
+		}
+	}
+	if (WIFEXITED(status)) {
+		if (WEXITSTATUS(status) == 0)
+			rc = 0;
+		else
+			warnx("%s exited %d", s->argv[0], WEXITSTATUS(status));
+	} else if (WIFSIGNALED(status)) {
+		warnx("%s killed by signal %d", s->argv[0], WTERMSIG(status));
+	}
+	return (rc);
+}
+
+static int
+write_file(const struct step *s)
+{
+	int	fd;
+
+	fd = open(s->path, O_WRONLY | O_CREAT | O_TRUNC, s->mode);
+	if (fd < 0) {
+		warn("open %s", s->path);
+		return (-1);
+	}
+	if (write_all(fd, s->content, strlen(s->content)) != 0) {
+		warn("write %s", s->path);
+		(void)close(fd);
+		return (-1);
+	}
+	/* O_CREAT honours the umask; force the intended mode. */
+	if (fchmod(fd, s->mode) != 0)
+		warn("chmod %s", s->path);
+	if (close(fd) != 0) {
+		warn("close %s", s->path);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+plan_execute(const struct plan *p)
+{
+	size_t	i;
+
+	for (i = 0; i < p->n; i++) {
+		const struct step	*s = &p->step[i];
+		int			 rc;
+
+		fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
+		rc = s->kind == STEP_CMD ? run_cmd(s) : write_file(s);
+		if (rc != 0) {
+			warnx("install stopped at step %zu: %s", i + 1,
+			    s->desc);
+			return (-1);
+		}
+	}
+	return (0);
+}
