@@ -666,7 +666,15 @@ validate_session_name(const char *name)
 	 * with no trust boundary to forge a line across.
 	 */
 	for (p = name; *p != '\0'; p++) {
-		if (*p == '/' || (unsigned char)*p < 0x20 || *p == 0x7f)
+		/*
+		 * '/' and control characters forge a path or a record line.
+		 * ':' forges a field: the name is written into /etc/passwd
+		 * and /etc/group (session_user_ensure), where a colon shifts
+		 * the following fields -- "foo:x:0:0::/" would map a login to
+		 * uid 0.  Refuse it with the same discipline.
+		 */
+		if (*p == '/' || *p == ':' ||
+		    (unsigned char)*p < 0x20 || *p == 0x7f)
 			return (-1);
 	}
 
@@ -2242,6 +2250,7 @@ close_all_but(int *keep, int n)
 static const char *rw_exempt[] = {
 	"/proc",
 	"/tmp",
+	"/run",		/* the D-Bus system bus binds its socket here */
 	"/dev",
 	"/dev/pts",
 	"/dev/shm",
@@ -2422,6 +2431,17 @@ setup_rootfs_inner(const struct session_config *cfg)
 		return (-1);
 	if (mount("tmpfs", "/tmp", "tmpfs",
 	    MS_NOSUID | MS_NODEV, "size=512m") != 0)
+		return (-1);
+
+	/*
+	 * /run, writable, for the session's D-Bus system bus socket
+	 * (/run/dbus/system_bus_socket).  The rootfs is remounted read-only
+	 * below, so without a tmpfs here the bus has nowhere to bind.
+	 */
+	if (mkdir("/run", 0755) != 0 && errno != EEXIST)
+		return (-1);
+	if (mount("tmpfs", "/run", "tmpfs",
+	    MS_NOSUID | MS_NODEV, "mode=0755,size=16m") != 0)
 		return (-1);
 
 	/*
@@ -3043,6 +3063,11 @@ child_setup(const struct session_config *cfg, int sync_fd)
 
 	if (setup_rootfs(cfg) != 0)
 		_exit(SESSION_EXIT_ROOTFS);
+
+	/* Root, rootfs mounted, before the reaper drops privilege: give the
+	 * session uid a passwd record, then bring the system bus up. */
+	session_user_ensure(cfg->run_uid, cfg->run_gid, cfg->name);
+	session_dbus_system_start();
 
 	reaper_exec(cfg, &old);
 	/* NOTREACHED */

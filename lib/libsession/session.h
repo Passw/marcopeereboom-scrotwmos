@@ -342,6 +342,8 @@ int	session_exec_ok(const char *path);
 int	session_share_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_share_close(struct session_config *cfg);
+void	session_dbus_system_start(void);
+void	session_user_ensure(uid_t uid, gid_t gid, const char *name);
 
 /*
  * A template's one-writer lock, held by the monitor.  _lock reopens the

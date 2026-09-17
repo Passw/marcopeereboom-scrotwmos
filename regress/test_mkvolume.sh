@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/scripts/mkvolume.sh"
 
 . "$ROOT/regress/tally.sh"
-PLAN=25
+PLAN=26
 
 for _t in mkfs.xfs fallocate; do
 	command -v "$_t" > /dev/null 2>&1 || skip "$_t not installed"
@@ -434,6 +434,25 @@ else
 	fail "the rebuild over a directory was refused wrong, or built something"
 fi
 rmdir "$WORK/adir.img"
+
+# A rebuild at a name that is a symlink to a directory replaces the LINK,
+# not a file inside the pointed-to directory: mv -fT, not mv -f.  A plain
+# mv -f would follow the link and drop the volume inside, root writing
+# outside the caller's tree.  Assert the volume lands at the name and the
+# pointed-to directory stays empty.
+mkdir "$WORK/elsewhere-rb"
+ln -s "$WORK/elsewhere-rb" "$WORK/link-rb.img"
+if sudo -n env MKVOLUME_REBUILD=1 sh "$MK" "$WORK/rootfs" "$WORK/link-rb.img" \
+    512M > "$WORK/mk-rblink.log" 2>&1 && \
+    [ -f "$WORK/link-rb.img" ] && [ ! -L "$WORK/link-rb.img" ] && \
+    [ -z "$(ls -A "$WORK/elsewhere-rb")" ] && [ "$(leftovers)" -eq 0 ]; then
+	pass "a rebuild over a symlink replaces the link, not a file inside it"
+else
+	sed 's/^/    /' "$WORK/mk-rblink.log"
+	ls -A "$WORK/elsewhere-rb" | sed 's/^/    elsewhere: /'
+	fail "the rebuild followed the symlink or left something behind"
+fi
+rm -f "$WORK/link-rb.img"; rmdir "$WORK/elsewhere-rb" 2>/dev/null || true
 
 # A missing rootfs, a directory that is not a rootfs, the host's root
 # by name and by a link, a missing output directory, and a size XFS

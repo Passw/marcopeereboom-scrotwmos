@@ -83,8 +83,11 @@ cleanup() {
 		done
 		sudo -n kill -9 "$WM_PID" 2>/dev/null || true
 	fi
-	sudo -n rmdir /sys/fs/cgroup/scrotwm/* 2>/dev/null || true
-	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+	# Only this suite's own session cgroup -- never the /scrotwm/* glob,
+	# which is what reaches a live session (cgroup_guard has proven none
+	# is here, but the scoped teardown is the discipline the sibling
+	# suites keep).
+	sudo -n rmdir /sys/fs/cgroup/scrotwm/vm 2>/dev/null || true
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }

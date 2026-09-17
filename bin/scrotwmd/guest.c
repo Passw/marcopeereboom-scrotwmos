@@ -45,6 +45,7 @@
 #include "kernel/fb_cmdline.h"
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
+#include "lib/libsession/session.h"
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libcompat/strl.h"
@@ -1399,12 +1400,17 @@ child_exec(const struct guest_user *u, int logfd)
  * kernel's fs.nr_open, so clamp to it.  Non-fatal: a guest that could
  * not raise a limit still runs, just closer to the floor.
  */
+/* What an init would grant: a browser's many-tab fd fan-out, and room
+ * for its process-per-tab, both far above PID 1's inherited floor. */
+#define GUEST_NOFILE_MAX	1048576UL	/* clamped to fs.nr_open */
+#define GUEST_NPROC_MAX		65536
+
 static void
 guest_raise_limits(void)
 {
 	struct rlimit	rl;
 	FILE		*f;
-	unsigned long	want = 1048576, nr_open;
+	unsigned long	want = GUEST_NOFILE_MAX, nr_open;
 
 	f = fopen("/proc/sys/fs/nr_open", "re");
 	if (f != NULL) {
@@ -1412,13 +1418,13 @@ guest_raise_limits(void)
 			want = nr_open;
 		(void)fclose(f);
 	}
-	rl.rlim_cur = (rlim_t)want;
-	rl.rlim_max = (rlim_t)want;
+	rl.rlim_cur = want;
+	rl.rlim_max = want;
 	if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
 		say_err("setrlimit NOFILE", errno);
 
-	rl.rlim_cur = 65536;
-	rl.rlim_max = 65536;
+	rl.rlim_cur = GUEST_NPROC_MAX;
+	rl.rlim_max = GUEST_NPROC_MAX;
 	if (setrlimit(RLIMIT_NPROC, &rl) != 0)
 		say_err("setrlimit NPROC", errno);
 }
@@ -1499,6 +1505,12 @@ guest_init(void)
 	/* Lift the fd/process ceilings before the compositor and its apps
 	 * are forked, so they inherit an init's headroom, not PID 1's floor. */
 	guest_raise_limits();
+
+	/* Give the session uid a passwd record, then a D-Bus system bus for
+	 * the guest's programs -- as root PID 1 before the compositor is
+	 * forked; /run is the tmpfs runtime_mounts made. */
+	session_user_ensure(u.uid, u.gid, u.name);
+	session_dbus_system_start();
 
 	if (pipe2(logp, O_CLOEXEC) != 0) {
 		say_err("log pipe", errno);

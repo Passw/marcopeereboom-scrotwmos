@@ -771,6 +771,7 @@ else
 		    vwarn "declared app missing: $_app"
 	done
 	ls "$TARGET"/usr/lib/*/dri/*_dri.so "$TARGET"/usr/lib/dri/*_dri.so \
+	    "$TARGET"/usr/lib64/dri/*_dri.so \
 	    >/dev/null 2>&1 || vwarn "no DRI driver found (browsers' GL may fail)"
 fi
 

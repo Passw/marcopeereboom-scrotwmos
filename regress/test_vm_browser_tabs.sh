@@ -254,7 +254,7 @@ fi
 #    or fake a real crash.  On a hit the run's guest limits and the last
 #    occupancy poll are printed too -- they name which ceiling was hit.
 _crash=$(grep -aE "Received signal [0-9]|SIGSEGV|SIGABRT|SIGTRAP|SIGBUS|SIGSYS|:FATAL:|Check failed|Too many open files|EMFILE|GPU process exited|GpuProcessHost|vkCreateInstance|Aw, ?Snap|RENDER_PROCESS_GONE|Out of memory|oom-kill|Killed process" "$LOG" 2>/dev/null | \
-    grep -avE "dbus|gcm|GCM|UPower|NameHasOwner|OOM score|README" | head -12)
+    grep -avE "dbus/(bus|object_proxy|property)\.cc|gcm/engine|freedesktop\.(DBus|UPower)|OOM score of renderer|Could not create README" | head -12)
 if [ -z "$_crash" ]; then
 	pass "no renderer or GPU process died under $TABS real tabs"
 else

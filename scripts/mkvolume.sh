@@ -291,9 +291,13 @@ chmod 0600 vol
 # name point at since.  A fresh build links in, atomic, EEXIST on
 # anything at the name.  A rebuild renames over, atomic, replacing
 # whatever non-directory is there — the old volume unlinked whole, never
-# read — so the recipe lands the same file every run.
+# read.  The rename MUST be mv -fT (--no-target-directory): plain mv -f
+# stat's the destination following symlinks, and a caller-planted
+# link-to-directory would send the volume INSIDE that directory (root
+# writing outside the caller's tree); -T is straight rename(2) — it
+# replaces the link itself and refuses a real directory with EISDIR.
 if [ -n "$REBUILD" ]; then
-	mv -f vol ../"$_base" || die "$VOL: cannot replace the volume"
+	mv -fT vol ../"$_base" || die "$VOL: cannot replace the volume"
 else
 	ln vol ../"$_base" || die "$VOL: cannot place the volume; is something there now?"
 fi
