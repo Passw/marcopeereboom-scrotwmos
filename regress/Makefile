@@ -490,6 +490,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo "=== Running VM sandbox (browser) tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
+	@echo "=== Running VM limits tests ==="
+	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
 	@echo "=== Running VM browser tab tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""

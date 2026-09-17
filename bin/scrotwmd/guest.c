@@ -54,6 +54,7 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/reboot.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -1382,6 +1383,46 @@ child_exec(const struct guest_user *u, int logfd)
 	_exit(1);
 }
 
+/*
+ * Raise the file-descriptor and process ceilings the way an init system
+ * would.  A normal Linux userland has systemd/PAM lift RLIMIT_NOFILE off
+ * the kernel's stingy 1024 soft / 4096 hard default and RLIMIT_NPROC off
+ * its small init default; here the compositor IS PID 1, so nothing does,
+ * and every descendant -- a browser and its one-process-per-tab
+ * renderers -- inherits those floors.  A browser holds tens of thousands
+ * of descriptors across many tabs and forks a process per tab; at 4096
+ * fds it dies with EMFILE and at the NPROC cap its renderers fail to
+ * fork, both only under load and both invisible to the sandbox.  Raise
+ * them here, as root PID 1 before the fork, so the compositor and every
+ * child inherit the headroom; the later uid drop keeps the pair, since
+ * rlimits survive setuid.  NOFILE's hard limit may not exceed the
+ * kernel's fs.nr_open, so clamp to it.  Non-fatal: a guest that could
+ * not raise a limit still runs, just closer to the floor.
+ */
+static void
+guest_raise_limits(void)
+{
+	struct rlimit	rl;
+	FILE		*f;
+	unsigned long	want = 1048576, nr_open;
+
+	f = fopen("/proc/sys/fs/nr_open", "re");
+	if (f != NULL) {
+		if (fscanf(f, "%lu", &nr_open) == 1 && nr_open < want)
+			want = nr_open;
+		(void)fclose(f);
+	}
+	rl.rlim_cur = (rlim_t)want;
+	rl.rlim_max = (rlim_t)want;
+	if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+		say_err("setrlimit NOFILE", errno);
+
+	rl.rlim_cur = 65536;
+	rl.rlim_max = 65536;
+	if (setrlimit(RLIMIT_NPROC, &rl) != 0)
+		say_err("setrlimit NPROC", errno);
+}
+
 void
 guest_init(void)
 {
@@ -1420,6 +1461,10 @@ guest_init(void)
 		guest_halt(RB_POWER_OFF);
 	share_mount(cmdline);
 	user_places(&u);
+
+	/* Lift the fd/process ceilings before the compositor and its apps
+	 * are forked, so they inherit an init's headroom, not PID 1's floor. */
+	guest_raise_limits();
 
 	if (pipe2(logp, O_CLOEXEC) != 0) {
 		say_err("log pipe", errno);
