@@ -259,6 +259,17 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "provision scrotwmos (bits.sh)", NULL,
 	    "env", envuser, envkbd, "sh", bits_path, target, (char *)NULL);
 
+	/*
+	 * Record exactly which packages this install resolved to, so the
+	 * tree it produced is auditable and replayable -- the base repo
+	 * floats, so the answer file alone does not pin the output.  The
+	 * manifest lands in the config dir bits.sh just created.
+	 */
+	step_cmd(p, "record the package manifest", NULL,
+	    "chroot", target, "xbps-query", "-l", (char *)NULL);
+	p->step[p->n - 1].outpath =
+	    xasprintf("%s/etc/scrotwmos/install-manifest.txt", target);
+
 	step_cmd(p, "unmount the target", NULL,
 	    "umount", "-R", target, (char *)NULL);
 
@@ -289,6 +300,8 @@ plan_render(const struct plan *p, FILE *out)
 			fprintf(out, "      $");
 			for (j = 0; s->argv[j] != NULL; j++)
 				fprintf(out, " %s", s->argv[j]);
+			if (s->outpath != NULL)
+				fprintf(out, " > %s", s->outpath);
 			fprintf(out, "\n");
 			if (s->input != NULL)
 				fprintf(out, "      (stdin: %zu bytes)\n",
@@ -310,6 +323,7 @@ plan_free(struct plan *p)
 
 		free(s->desc);
 		free(s->input);
+		free(s->outpath);
 		free(s->path);
 		free(s->content);
 		if (s->argv != NULL) {

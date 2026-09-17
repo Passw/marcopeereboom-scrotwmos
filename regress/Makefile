@@ -90,7 +90,7 @@ $(B)/test_answer: test_answer.c ../installer/answer.c ../lib/libswm/conflex.c ..
 
 # The install plan, a pure function of answer + disk: computed and
 # checked with no disk touched.  Links plan.c + answer.c + conflex.c.
-$(B)/test_plan: test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h | $(B)
+$(B)/test_plan: test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h ../lib/libswm/conflex.h | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c
 
 # Disk selection against a fixture /sys/block.  Links disk.c alone.
@@ -358,6 +358,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running install plan-executor tests ==="
 	@$(B)/test_execute
+	@echo ""
+	@echo "=== Running install guard test (through the binary) ==="
+	@sh test_install_guard.sh
 	@echo ""
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg

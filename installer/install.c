@@ -26,9 +26,39 @@
 #include <sys/stat.h>
 
 #include <err.h>
+#include <libgen.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/*
+ * Locate bits.sh relative to the running binary, so a real install does
+ * not depend on being run from the repo root.  Tries the build-tree
+ * layout (<repo>/build/installer/swmtool -> <repo>/installer/bits.sh)
+ * and an installed sibling, else the cwd-relative default.
+ */
+static const char *
+resolve_bits(void)
+{
+	static char	buf[PATH_MAX];
+	char		exe[PATH_MAX], *dir;
+	ssize_t		n;
+
+	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0)
+		return (INSTALL_BITS_DEFAULT);
+	exe[n] = '\0';
+	dir = dirname(exe);
+
+	if (snprintf(buf, sizeof(buf), "%s/../../installer/bits.sh", dir) <
+	    (int)sizeof(buf) && access(buf, R_OK) == 0)
+		return (buf);
+	if (snprintf(buf, sizeof(buf), "%s/bits.sh", dir) <
+	    (int)sizeof(buf) && access(buf, R_OK) == 0)
+		return (buf);
+	return (INSTALL_BITS_DEFAULT);
+}
 
 static void
 install_usage(void)
@@ -80,7 +110,7 @@ cmd_install(int argc, char **argv)
 	 * provisioning to an attacker's script or aim it at a live target,
 	 * so it uses the trusted defaults regardless of the environment.
 	 */
-	bits = INSTALL_BITS_DEFAULT;
+	bits = resolve_bits();
 	target = INSTALL_TARGET;
 	if (disk_is_loop(disk)) {
 		if (getenv("SWM_BITS") != NULL)

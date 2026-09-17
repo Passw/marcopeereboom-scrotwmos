@@ -156,13 +156,25 @@ main(void)
 	(void)snprintf(marker, sizeof(marker), "%s/marker", dir);
 	(void)snprintf(sink, sizeof(sink), "%s/sink", dir);
 
-	/* A write step lands the file with its content and mode. */
+	/*
+	 * A write step lands the file with its content and mode.  Use 0666:
+	 * a normal umask (022) strips it from open(O_CREAT), so reaching it
+	 * proves the executor's fchmod ran, not the umask default.
+	 */
+	(void)umask(022);
 	memset(&p, 0, sizeof(p));
-	add_write(&p, "write hello", fpath, "hi there\n", 0640);
+	add_write(&p, "write hello", fpath, "hi there\n", 0666);
 	check(plan_execute(&p) == 0, "a plan of one write succeeds");
 	check(file_is(fpath, "hi there\n"), "the file has the content");
-	check(stat(fpath, &st) == 0 && (st.st_mode & 07777) == 0640,
-	    "the file has the requested mode");
+	check(stat(fpath, &st) == 0 && (st.st_mode & 07777) == 0666,
+	    "the file is forced to its mode past the umask");
+	plan_free(&p);
+
+	/* A write to an unopenable path fails the plan, not silently. */
+	memset(&p, 0, sizeof(p));
+	add_write(&p, "write into a missing dir",
+	    "/proc/does/not/exist/file", "x\n", 0644);
+	check(plan_execute(&p) == -1, "an unwritable path fails the plan");
 	plan_free(&p);
 
 	/* A successful command runs; the whole plan succeeds. */

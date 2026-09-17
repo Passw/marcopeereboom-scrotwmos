@@ -41,7 +41,7 @@ KBD=us
 HOSTNAME=installbox
 
 . "$ROOT/regress/tally.sh"
-PLAN=13
+PLAN=14
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$ROOT/build/bin/swm-wl/swm-wl" ] || skip "no built swm-wl (make)"
@@ -65,9 +65,19 @@ mkdir -p "$TARGET" "$CHECK"
 
 cleanup() {
 	# Unmount anything we or the installer left mounted, innermost first.
+	# The plan rbinds host /dev, /proc, /sys under $TARGET; if those are
+	# still mounted, rm -rf would recurse into them and delete real
+	# device nodes.  So refuse to rm while anything under $WORK is still
+	# a mountpoint -- leak the temp dir loudly instead of eating /dev.
 	sudo -n umount -R "$CHECK" 2>/dev/null || true
 	sudo -n umount -R "$TARGET" 2>/dev/null || true
 	[ -n "$LOOP" ] && sudo -n losetup -d "$LOOP" 2>/dev/null || true
+	if grep -q " $WORK" /proc/mounts 2>/dev/null; then
+		echo "test_install: WARNING: mounts remain under $WORK;" \
+		    "refusing to rm -rf. Clean up by hand." >&2
+		grep " $WORK" /proc/mounts >&2 || true
+		return
+	fi
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM HUP
@@ -96,7 +106,7 @@ if sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
 else
 	sed 's/^/    /' "$LOG" | tail -40
 	fail "swmtool install failed"
-	skip_note "install did not complete; skipping the on-disk checks" 12
+	skip_note "install did not complete; skipping the on-disk checks" 13
 	tally_done
 fi
 
@@ -156,9 +166,13 @@ sudo -n test -f "$CHECK/etc/sv/swm-wl/run" \
 	|| fail "the swm-wl service is missing"
 
 sudo -n grep -q "XKB_DEFAULT_LAYOUT" "$CHECK/etc/sv/swm-wl/run" 2>/dev/null \
-	&& sudo -n grep -q "SWM_KEYBOARD=$KBD" "$CHECK/etc/sv/swm-wl/run" \
+	&& sudo -n grep -q "SWM_KEYBOARD='$KBD'" "$CHECK/etc/sv/swm-wl/run" \
 	    2>/dev/null \
 	&& pass "the keyboard rides onto the compositor's launch env" \
 	|| fail "the keyboard did not reach the service"
+
+sudo -n test -s "$CHECK/etc/scrotwmos/install-manifest.txt" \
+	&& pass "the package manifest was recorded (reproducibility)" \
+	|| fail "no package manifest recorded"
 
 tally_done

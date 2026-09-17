@@ -95,6 +95,17 @@ run_cmd(const struct step *s)
 				(void)close(nul);
 			}
 		}
+		/* Capture stdout to a file when the step asks for it. */
+		if (s->outpath != NULL) {
+			int	out = open(s->outpath,
+			    O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+			if (out < 0)
+				_exit(126);
+			if (dup2(out, STDOUT_FILENO) < 0)
+				_exit(126);
+			(void)close(out);
+		}
 		execvp(s->argv[0], s->argv);
 		warn("exec %s", s->argv[0]);
 		_exit(127);

@@ -36,7 +36,7 @@ SRCS = swmtool.c install.c answer.c plan.c disk.c execute.c ../lib/libswm/confle
 
 all: $(PROG)
 
-$(PROG): $(SRCS) install.h | $(B)
+$(PROG): $(SRCS) install.h ../lib/libswm/conflex.h | $(B)
 	$(CC) $(CFLAGS) -o $@ $(SRCS)
 
 $(B):

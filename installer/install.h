@@ -82,6 +82,7 @@ struct step {
 	char		 *desc;		/* one-line label for the dry run */
 	char		**argv;		/* STEP_CMD: NULL-terminated	  */
 	char		 *input;	/* STEP_CMD: stdin data, or NULL	  */
+	char		 *outpath;	/* STEP_CMD: capture stdout here	  */
 	char		 *path;		/* STEP_WRITE: destination	  */
 	char		 *content;	/* STEP_WRITE: bytes		  */
 	unsigned int	  mode;		/* STEP_WRITE: file mode	  */
@@ -100,8 +101,9 @@ struct plan {
 /*
  * Build the ordered plan for ans onto a blank disk (a /dev path),
  * assembled under the mountpoint target, provisioning scrotwmos with
- * the bits script at bits_path.  plan is zeroed first.  Returns 0, or
- * -1 with plan cleaned up on failure.
+ * the bits script at bits_path.  plan is zeroed first.  Returns 0; the
+ * only failure is allocation, on which it calls err(3) and exits (the
+ * int return is kept for callers and a future fallible variant).
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *bits_path, struct plan *plan);

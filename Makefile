@@ -39,7 +39,7 @@ swmtool:
 clean:
 	rm -rf $(BUILDDIR)
 
-test: libswm libbus libsession libcompat
+test: libswm libbus libsession libcompat swmtool
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
 
 check-x11: swm-x11 libcompat

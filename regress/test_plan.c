@@ -252,6 +252,47 @@ main(void)
 	    "partition < mkfs < base < grub < user < bits < umount");
 	check(i_umount == (int)p.n - 1, "the unmount is the last step");
 
+	/*
+	 * Mount ordering: the base must never be laid into an unmounted
+	 * target (which would install onto the live filesystem and leave
+	 * the disk empty).  The root is formatted, then mounted, then the
+	 * base installed; the ESP mountpoint is made and mounted first too.
+	 */
+	{
+		int	i_mroot = -1, i_mesp = -1, i_mkefi = -1;
+		size_t	k;
+
+		for (k = 0; k < p.n; k++) {
+			struct step	*st = &p.step[k];
+
+			if (st->kind != STEP_CMD)
+				continue;
+			if (strcmp(st->argv[0], "mount") == 0 &&
+			    cmd_has(st, "/dev/vda2") && cmd_has(st, "/mnt"))
+				i_mroot = (int)k;
+			else if (strcmp(st->argv[0], "mount") == 0 &&
+			    cmd_has(st, "/dev/vda1"))
+				i_mesp = (int)k;
+			else if (strcmp(st->argv[0], "mkdir") == 0 &&
+			    cmd_has(st, "/mnt/boot/efi"))
+				i_mkefi = (int)k;
+		}
+		check(i_mroot >= 0 && i_mkroot < i_mroot && i_mroot < i_xbps,
+		    "root is formatted, then mounted, then the base installed");
+		check(i_mesp >= 0 && i_mkefi >= 0 && i_mkefi < i_mesp &&
+		    i_mesp < i_xbps,
+		    "the ESP is made and mounted before the base install");
+	}
+
+	/* The resolved package manifest is captured (reproducibility). */
+	{
+		int	im = find_chroot(&p, "xbps-query");
+
+		check(im >= 0 && p.step[im].outpath != NULL &&
+		    strstr(p.step[im].outpath, "install-manifest") != NULL,
+		    "the resolved package manifest is captured to a file");
+	}
+
 	plan_free(&p);
 	answer_free(ans);
 
