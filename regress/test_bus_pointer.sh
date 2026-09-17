@@ -53,6 +53,7 @@ PLAN=4
 [ -x "$TESTCLIENT" ] || skip "no wl_test_client at $TESTCLIENT"
 [ -d "$ROOTFS" ] || skip "no rootfs at $ROOTFS"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
+cgroup_guard
 GRIM="$(command -v grim 2>/dev/null || true)"
 WTYPE="$(command -v wtype 2>/dev/null || true)"
 WLRCTL="$(command -v wlrctl 2>/dev/null || true)"

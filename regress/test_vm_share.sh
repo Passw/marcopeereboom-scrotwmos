@@ -102,6 +102,7 @@ echo "=== VM share tests ==="
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
 [ -x "$SWM_WL" ] || skip "no swm-wl"
 sudo -n true 2>/dev/null || skip "no passwordless sudo (privsep + share setup)"
+cgroup_guard
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS"
 getent group "$SHGID" >/dev/null 2>&1 && skip "gid $SHGID is a real host group"
 

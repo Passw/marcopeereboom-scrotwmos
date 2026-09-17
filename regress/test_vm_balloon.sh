@@ -117,6 +117,7 @@ echo "=== VM balloon tests ==="
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
 [ -x "$SWM_WL" ] || skip "no swm-wl"
 sudo -n true 2>/dev/null || skip "no passwordless sudo (privsep)"
+cgroup_guard
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS"
 
 BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index" \

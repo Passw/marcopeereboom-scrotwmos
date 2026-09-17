@@ -67,6 +67,33 @@ skip() {
 	exit 0
 }
 
+# A live session owns /sys/fs/cgroup/scrotwm and its named session
+# cgroups (work, vm, ...).  A test that boots its own compositor places
+# sessions in the SAME tree and its cleanup removes cgroups there -- so
+# run one on a box where a live compositor is up and the test's cleanup
+# tears down the live session's cgroups with it.  Refuse: if any session
+# cgroup under the root holds a process, a live session is up and this
+# test must not touch the tree.  Every suite that boots a compositor or
+# writes the cgroup hierarchy calls this right after its root check,
+# before it starts anything.  It skips (does not fail): a dev box with a
+# live desktop is simply not where these run -- the test box is.
+cgroup_guard() {
+	_root=/sys/fs/cgroup/scrotwm
+	[ -d "$_root" ] || return 0
+	for _cg in "$_root"/*/; do
+		[ -d "$_cg" ] || continue
+		# cgroup.procs is root-owned 0700; a session cgroup that still
+		# holds a process is a live session.  These suites hold
+		# passwordless sudo (checked just above this call), so read it
+		# as root -- an unprivileged cat returns empty and would miss a
+		# live session, which is the failure this guard exists to stop.
+		if [ -n "$(sudo -n cat "$_cg/cgroup.procs" 2>/dev/null)" ]; then
+			skip "a live session owns $_root ($_cg); refusing to run a cgroup/VM test beside it"
+		fi
+	done
+	return 0
+}
+
 tally_done() {
 	_ran=$((PASS + FAIL + SKIPPED))
 	echo ""

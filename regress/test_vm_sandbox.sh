@@ -53,6 +53,7 @@ PLAN=3
 [ -x "$ROOTFS$CHROMIUM" ] || skip "rootfs has no chromium to test the sandbox with"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
+cgroup_guard
 command -v mkfs.xfs > /dev/null 2>&1 || skip "no mkfs.xfs"
 [ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
 BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")

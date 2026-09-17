@@ -145,6 +145,7 @@ command -v fallocate > /dev/null 2>&1 || skip "no fallocate (the volume tool all
 # its compositor compiles a keymap from; the tool that fills it needs
 # root, so the whole suite does now.
 sudo -n true 2> /dev/null || skip "no passwordless sudo (the volume tool mounts)"
+cgroup_guard
 ROOTFS="${ROOTFS:-$HOME/scrotwmos-root}"
 [ -x "$ROOTFS/usr/bin/foot" ] || skip "no rootfs with foot at $ROOTFS (scripts/mkrootfs.sh)"
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS (xkeyboard-config)"

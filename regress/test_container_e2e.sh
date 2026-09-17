@@ -68,6 +68,7 @@ fail() {
 # ── Prerequisites — skip cleanly, this is a privileged test ────────
 
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
+cgroup_guard
 [ -d "$ROOTFS/usr/bin" ] || skip "no rootfs at $ROOTFS"
 GRIM="$(command -v grim 2>/dev/null || true)"
 WTYPE="$(command -v wtype 2>/dev/null || true)"
