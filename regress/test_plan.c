@@ -194,6 +194,10 @@ main(void)
 	check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot], "/dev/vda2") &&
 	    cmd_has(&p.step[i_mkroot], INSTALL_LABEL_ROOT),
 	    "the root is xfs, on vda2, labelled void-root");
+	/* The xfs must stay GRUB-readable: no exchrange/parent/nrext64. */
+	check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot], "exchange=0,nrext64=0")
+	    && cmd_has(&p.step[i_mkroot], "parent=0"),
+	    "the root xfs disables the incompat features GRUB cannot read");
 
 	/* --- the base install --- */
 	i_xbps = find_cmd(&p, "xbps-install");

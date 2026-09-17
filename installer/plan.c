@@ -161,8 +161,20 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "format the ESP (vfat)", NULL,
 	    "mkfs.vfat", "-F", "32", "-n", INSTALL_LABEL_ESP, esp,
 	    (char *)NULL);
-	step_cmd(p, "format the root (xfs)", NULL,
-	    "mkfs.xfs", "-q", "-f", "-L", INSTALL_LABEL_ROOT, root,
+	/*
+	 * GRUB reads /boot from this root, so the xfs must use only
+	 * features GRUB understands.  mkfs.xfs turns on newer incompat
+	 * superblock features by default (exchange-range, parent
+	 * pointers, 64-bit extent counters); GRUB 2.12 rejects an xfs
+	 * that carries them with "unsupported incompatible features" and
+	 * grub-install fails with "unknown filesystem".  Turn those three
+	 * off; what remains (ftype, sparse inodes, bigtime, and the
+	 * read-only-compat finobt/rmapbt/reflink) GRUB reads.  This is the
+	 * same fs GRUB will read from inside the LUKS root later.
+	 */
+	step_cmd(p, "format the root (xfs, GRUB-readable feature set)", NULL,
+	    "mkfs.xfs", "-q", "-f", "-i", "exchange=0,nrext64=0",
+	    "-n", "parent=0", "-L", INSTALL_LABEL_ROOT, root,
 	    (char *)NULL);
 
 	step_cmd(p, "mount the root", NULL,
