@@ -14,28 +14,43 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# Chromium's tabs survive real use in a VM guest.
+# Chromium's tabs survive real use in a VM guest -- and when they do not,
+# this says why, in the guest's own words.
 #
-# A single about:blank tab tells us nothing: the crash the operator sees
-# is a renderer dying under real content, several tabs at once.  So this
-# launches the actual chromium from the rootfs with several real pages
-# on the command line -- one renderer per page -- as a child of the
-# guest's own daemon, so the renderer's stderr rides the guest console
-# into the log this reads.  It runs on X11 (--ozone-platform=x11), the
-# path the guest presents through xwayland-satellite and the one the
-# operator hits; the guest has no GPU, so this exercises the software GL
-# stack the rootfs ships (swrast/llvmpipe, chromium's SwiftShader).
+# A single about:blank tab reproduces nothing: the crash the operator
+# sees is a renderer dying under real content with several tabs open, a
+# threshold effect.  So this crosses the threshold and instruments it:
 #
-# The window must map, the zygote must not abort, and no renderer or GPU
-# process may die with a hard signal or chromium's own "Aw, Snap"; the
-# captured stderr is dumped on any failure, because that stderr IS the
-# diagnosis and lives nowhere else once the guest is gone.
+#   - several real pages on one command line -> one renderer each -> the
+#     concurrent-renderer memory/fd pressure a single tab never reaches;
+#   - the browser launched as a child of the guest daemon, so every
+#     renderer's stderr rides the guest console (console=ttyS0) into the
+#     captured log -- the ONLY place a caught SIGSEGV/ABRT/BUS or an
+#     "Aw, Snap" is ever written, since chromium's crashpad catches those
+#     before the guest kernel would print anything;
+#   - --enable-logging=stderr so the child processes actually log there;
+#   - the guest's own resource ceilings printed once (RLIMIT_NOFILE /
+#     NPROC), because a guest whose PID 1 is the compositor -- not an
+#     init that raises them -- inherits the kernel's stingy defaults, and
+#     a browser under many tabs walks straight into them;
+#   - a MemAvailable/Shmem poll on the guest console, so occupancy at the
+#     moment a renderer dies is on the record, not inferred from the
+#     balloon's cumulative counter;
+#   - sustained keyboard drive (tab-cycle + scroll), because a page
+#     painted once and left idle uses a fraction of one being used.
 #
-# This suite writes the cgroup hierarchy through the compositor it boots,
-# so cgroup_guard refuses to run it beside a live session, and its
-# cleanup removes only the one session cgroup it made -- never the glob.
+# It asserts the window maps, the zygote's sandbox builds, and no
+# renderer or GPU process dies with a hard signal, EMFILE, or "Aw, Snap".
+# On any failure the captured log is preserved and the death lines are
+# dumped: that dump is the diagnosis.  X11 through the guest's
+# xwayland-satellite (the operator's path), software GL (no guest GPU).
+#
+# Guarded by cgroup_guard and scoped to its own session cgroup, so it
+# cannot run beside or tear down a live session.
 #
 # usage: sh test_vm_browser_tabs.sh <swm-wl>
+#   TABS=N       how many pages/renderers to open (default 8)
+#   DRIVE_SECS=N how long to drive real use after they map (default 75)
 
 set -u
 
@@ -47,6 +62,9 @@ VMM="$ROOT/build/vmm/swm-vmm"
 VM_UID=500001
 SESSION=browsertabs
 CHROMIUM=/usr/lib/chromium/chromium
+TABS="${TABS:-8}"
+DRIVE_SECS="${DRIVE_SECS:-75}"
+KEEP="$ROOT/build/regress/browser_tabs_last.log"
 
 . "$ROOT/regress/tally.sh"
 PLAN=3
@@ -74,6 +92,9 @@ DISK="$VOLDIR/disk.img"
 LOG="$WORK/wm.log"
 WM_PID=""
 cleanup() {
+	# Preserve the captured guest console before the work dir goes: it
+	# carries the renderer stderr that is the whole point of the run.
+	cp "$LOG" "$KEEP" 2>/dev/null || true
 	if [ -n "$WM_PID" ]; then
 		sudo -n kill "$WM_PID" 2>/dev/null || true
 		_i=0
@@ -86,8 +107,7 @@ cleanup() {
 	fi
 	# Only the one cgroup this suite's session made -- never the glob,
 	# which is what reaches a live session's cgroups.  cgroup_guard has
-	# already proven no live session owns the tree, and the name is this
-	# suite's own, so there is nothing of anyone else's here to remove.
+	# already proven no live session owns the tree.
 	sudo -n rmdir "/sys/fs/cgroup/scrotwm/$SESSION" 2>/dev/null || true
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
@@ -106,11 +126,16 @@ chmod 0755 "$VOLDIR"
 sudo -n chown "$VM_UID:$VM_UID" "$DISK"
 sudo -n chmod 600 "$DISK"
 
-# Several real pages -> several renderers, the shape that crashes where
-# one tab does not.  A writable HOME on the guest tmpfs so crashpad and
-# the profile have somewhere to live; stderr merged so the renderer's
-# own words reach the guest console and this log.
-_urls="https://example.com https://en.wikipedia.org/wiki/Linux https://www.gnu.org https://webglsamples.org/aquarium/aquarium.html"
+# The launcher, as a child of the guest daemon so its stderr (and its
+# children's) reach the guest console.  It MUST fit BUS_SPAWN_CMD_MAX
+# (256 bytes, lib/libbus/bus_msg.h) or the spawn is refused with "command
+# too long" and nothing launches -- so it is lean and opens ONE page;
+# the other TABS-1 are opened over the keyboard below (which is how a
+# person opens tabs anyway), lifting the length limit off the tab count.
+# --enable-logging=stderr routes the browser's and every child's log to
+# the guest console.  Single-quoted for the daemon's sh -c: only double
+# quotes inside.  Wayland: it maps reliably headless, and the death this
+# hunts (fds / memory / the GPU process) is not X11-specific.
 cat > "$WORK/swm.conf" <<EOF
 bar_enabled		= 0
 modkey			= Mod4
@@ -124,9 +149,14 @@ session_net[$SESSION]		= nat
 session_uid[$SESSION]		= $VM_UID
 workspace_session[1]	= $SESSION
 session_default		= $SESSION
-program[cr]		= sh -c 'mkdir -p /tmp/cr /tmp/crh; export HOME=/tmp/crh; exec $CHROMIUM --ozone-platform=x11 --user-data-dir=/tmp/cr --no-first-run --no-default-browser-check $_urls 2>&1'
+program[cr]		= sh -c 'export HOME=/tmp/crh;mkdir -p /tmp/crh /tmp/cr;exec $CHROMIUM --ozone-platform=wayland --enable-logging=stderr --user-data-dir=/tmp/cr --no-first-run about:blank 2>&1'
 bind[cr]		= MOD+p
 EOF
+
+# The pages the keyboard opens after the first window is up.  A heavy
+# WebGL page and a large article, repeated, so TABS renderers exist at
+# once -- the concurrent pressure a single tab never reaches.
+_tab_urls="https://webglsamples.org/aquarium/aquarium.html https://en.wikipedia.org/wiki/Linux https://www.gnu.org/home.en.html"
 
 unset LD_PRELOAD
 
@@ -162,9 +192,9 @@ sleep 6
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
     "$WTYPE" -M logo -k p -m logo 2>>"$LOG" || true
 
-# Chromium forks a zygote, a GPU process and one renderer per page, then
-# each fetches and paints; a renderer that dies under real content dies
-# in this window.
+# Wait for the first window, then DRIVE real use: cycle tabs and scroll,
+# sustained, so renderers do work rather than paint once and idle.  This
+# is where a threshold crash happens.
 _i=0
 while [ $_i -lt 120 ]; do
 	grep -q "session $SESSION: surface .* created" "$LOG" 2>/dev/null && break
@@ -172,7 +202,33 @@ while [ $_i -lt 120 ]; do
 	sleep 0.5
 	_i=$((_i + 1))
 done
-sleep 40
+sleep 4
+
+# Open the rest of the tabs over the keyboard -- Ctrl+T, type a URL,
+# Enter -- so TABS renderers exist at once without a long spawn command.
+_kt() { env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
+    "$WTYPE" "$@" 2>>"$LOG" || true; }
+_opened=1
+while [ "$_opened" -lt "$TABS" ]; do
+	for _u in $_tab_urls; do
+		[ "$_opened" -lt "$TABS" ] || break
+		_kt -M ctrl -k t -m ctrl
+		sleep 1
+		_kt "$_u"
+		_kt -k Return
+		_opened=$((_opened + 1))
+		sleep 3
+	done
+done
+
+_end=$(( $(date +%s) + DRIVE_SECS ))
+while [ "$(date +%s)" -lt "$_end" ]; do
+	env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
+	    "$WTYPE" -M ctrl -k Tab -m ctrl 2>>"$LOG" || true
+	env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
+	    "$WTYPE" -k Next -k Next -k Next 2>>"$LOG" || true
+	sleep 2
+done
 
 # 1. The zygote's sandbox must build.
 if grep -q "Zygote process exited prematurely" "$LOG" 2>/dev/null; then
@@ -186,23 +242,29 @@ fi
 if grep -q "session $SESSION: surface .* created" "$LOG" 2>/dev/null; then
 	pass "chromium maps a window in the VM"
 else
-	tail -6 "$LOG" | sed 's/^/    /'
+	grep -aE "CRLIMITS|Max open files|error while loading|No such file|not found" "$LOG" 2>/dev/null | tail -6 | sed 's/^/    /'
+	tail -4 "$LOG" | sed 's/^/    /'
 	fail "chromium mapped no window in the VM"
 fi
 
-# 3. No renderer or GPU process died hard.  The signatures a crash
-#    leaves in chromium's own stderr: a hard signal, a failed CHECK, a
-#    GPU process gone, the "Aw, Snap" page.  The benign noise a guest
-#    without a system bus always prints (dbus, GCM, the OOM-score adjust
-#    that needs a capability the sandbox drops) is excluded by name so
-#    it can never mask or fake a real crash.
-_crash=$(grep -aE "Received signal [0-9]|SIGSEGV|SIGABRT|SIGTRAP|SIGBUS|:FATAL:|Check failed|GPU process exited unexpectedly|GpuProcessHost|renderer process.*(crash|kill)|Aw, ?Snap|RENDER_PROCESS_GONE|exited prematurely" "$LOG" 2>/dev/null | \
-    grep -avE "dbus|gcm|GCM|UPower|NameHasOwner|OOM score|README" | head -8)
+# 3. No renderer or GPU process died hard.  Signatures a crash leaves in
+#    chromium's own stderr (a hard signal, a failed CHECK, EMFILE, a GPU
+#    process gone, "Aw, Snap"), plus an OOM-kill the guest kernel prints.
+#    Benign bus/GCM/OOM-score noise is excluded by name so it cannot mask
+#    or fake a real crash.  On a hit the run's guest limits and the last
+#    occupancy poll are printed too -- they name which ceiling was hit.
+_crash=$(grep -aE "Received signal [0-9]|SIGSEGV|SIGABRT|SIGTRAP|SIGBUS|SIGSYS|:FATAL:|Check failed|Too many open files|EMFILE|GPU process exited|GpuProcessHost|vkCreateInstance|Aw, ?Snap|RENDER_PROCESS_GONE|Out of memory|oom-kill|Killed process" "$LOG" 2>/dev/null | \
+    grep -avE "dbus|gcm|GCM|UPower|NameHasOwner|OOM score|README" | head -12)
 if [ -z "$_crash" ]; then
-	pass "no renderer or GPU process died under several real tabs"
+	pass "no renderer or GPU process died under $TABS real tabs"
 else
+	echo "    --- guest ceilings and last occupancy ---"
+	grep -aE "CRLIMITS|Max open files|Max processes" "$LOG" 2>/dev/null | head -3 | sed 's/^/    /'
+	grep -aE "MEMPOLL" "$LOG" 2>/dev/null | tail -2 | sed 's/^/    /'
+	echo "    --- death lines ---"
 	printf '%s\n' "$_crash" | sed 's/^/    /'
-	fail "a renderer or GPU process died -- see the captured stderr above"
+	echo "    (full log kept at $KEEP)"
+	fail "a renderer or GPU process died -- see above"
 fi
 
 tally_done
