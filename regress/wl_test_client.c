@@ -88,6 +88,7 @@ static bool			 fullscreen_mode;
 static bool			 dialog_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
+static int			 geom_inset;
 static uint32_t			 fill_color = 0xff003366;
 
 /* --- SHM buffer ---------------------------------------------------------- */
@@ -292,6 +293,17 @@ xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
 	if (buffer != NULL) {
 		wl_surface_attach(surface, buffer, 0, 0);
 		wl_surface_damage_buffer(surface, 0, 0, w, h);
+		/*
+		 * -g N insets the xdg window geometry by N on every side,
+		 * the way a CSD client (firefox) excludes its shadow: the
+		 * buffer is w x h but the logical window is the inner rect.
+		 * The compositor tiles and slices by that inner rect, so this
+		 * exercises the geometry-offset path a solid SSD window does
+		 * not.
+		 */
+		if (geom_inset > 0 && w > 2 * geom_inset && h > 2 * geom_inset)
+			xdg_surface_set_window_geometry(xdg_surf, geom_inset,
+			    geom_inset, w - 2 * geom_inset, h - 2 * geom_inset);
 		wl_surface_commit(surface);
 
 		if (!configured) {
@@ -460,6 +472,112 @@ static const struct wl_keyboard_listener kbd_listener = {
 	.repeat_info = kbd_repeat_info,
 };
 
+/* --- Pointer listener ---------------------------------------------------- */
+/*
+ * Reports pointer events with surface-local coordinates, so a test can
+ * inject a click at a known screen position and assert where the client
+ * received it — the coordinate transform from the host cursor through
+ * the bus to a guest surface, which nothing else observes.
+ */
+static struct wl_pointer	*pointer;
+
+static void
+ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
+    struct wl_surface *surf, wl_fixed_t sx, wl_fixed_t sy)
+{
+	(void)data; (void)p; (void)serial; (void)surf;
+	printf("PTR enter %d %d\n", wl_fixed_to_int(sx), wl_fixed_to_int(sy));
+	fflush(stdout);
+}
+
+static void
+ptr_leave(void *data, struct wl_pointer *p, uint32_t serial,
+    struct wl_surface *surf)
+{
+	(void)data; (void)p; (void)serial; (void)surf;
+	printf("PTR leave\n");
+	fflush(stdout);
+}
+
+static void
+ptr_motion(void *data, struct wl_pointer *p, uint32_t time,
+    wl_fixed_t sx, wl_fixed_t sy)
+{
+	(void)data; (void)p; (void)time;
+	printf("PTR motion %d %d\n", wl_fixed_to_int(sx), wl_fixed_to_int(sy));
+	fflush(stdout);
+}
+
+static void
+ptr_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
+    uint32_t button, uint32_t state)
+{
+	(void)data; (void)p; (void)serial; (void)time;
+	printf("PTR button %u %s\n", button,
+	    state == WL_POINTER_BUTTON_STATE_PRESSED ? "pressed" : "released");
+	fflush(stdout);
+}
+
+static void
+ptr_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis,
+    wl_fixed_t value)
+{
+	(void)data; (void)p; (void)time; (void)axis; (void)value;
+}
+
+static void
+ptr_frame(void *data, struct wl_pointer *p)
+{
+	(void)data; (void)p;
+}
+
+static void
+ptr_axis_source(void *data, struct wl_pointer *p, uint32_t src)
+{
+	(void)data; (void)p; (void)src;
+}
+
+static void
+ptr_axis_stop(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis)
+{
+	(void)data; (void)p; (void)time; (void)axis;
+}
+
+static void
+ptr_axis_discrete(void *data, struct wl_pointer *p, uint32_t axis,
+    int32_t discrete)
+{
+	(void)data; (void)p; (void)axis; (void)discrete;
+}
+
+static void
+ptr_axis_value120(void *data, struct wl_pointer *p, uint32_t axis,
+    int32_t value120)
+{
+	(void)data; (void)p; (void)axis; (void)value120;
+}
+
+static void
+ptr_axis_relative_direction(void *data, struct wl_pointer *p, uint32_t axis,
+    uint32_t direction)
+{
+	(void)data; (void)p; (void)axis; (void)direction;
+}
+
+static const struct wl_pointer_listener ptr_listener = {
+	.enter = ptr_enter,
+	.leave = ptr_leave,
+	.motion = ptr_motion,
+	.button = ptr_button,
+	.axis = ptr_axis,
+	.frame = ptr_frame,
+	.axis_source = ptr_axis_source,
+	.axis_stop = ptr_axis_stop,
+	.axis_discrete = ptr_axis_discrete,
+	.axis_value120 = ptr_axis_value120,
+	.axis_relative_direction = ptr_axis_relative_direction,
+};
+
 /* --- Seat listener ------------------------------------------------------- */
 
 static void
@@ -470,6 +588,10 @@ seat_capabilities(void *data, struct wl_seat *s, uint32_t caps)
 	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard == NULL) {
 		keyboard = wl_seat_get_keyboard(s);
 		wl_keyboard_add_listener(keyboard, &kbd_listener, NULL);
+	}
+	if ((caps & WL_SEAT_CAPABILITY_POINTER) && pointer == NULL) {
+		pointer = wl_seat_get_pointer(s);
+		wl_pointer_add_listener(pointer, &ptr_listener, NULL);
 	}
 }
 
@@ -573,7 +695,7 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "aCFl:c:t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "aCFl:c:t:d:g:")) != -1) {
 		switch (ch) {
 		case 'a':
 			activation_mode = true;
@@ -603,10 +725,13 @@ main(int argc, char **argv)
 		case 'd':
 			duration_ms = atoi(optarg);
 			break;
+		case 'g':
+			geom_inset = atoi(optarg);
+			break;
 		default:
 			fprintf(stderr,
 			    "usage: wl_test_client [-a] [-C] [-F] [-l layer]"
-			    " [-c RRGGBB] [-t title] [-d ms]\n");
+			    " [-c RRGGBB] [-t title] [-d ms] [-g inset]\n");
 			return (1);
 		}
 	}

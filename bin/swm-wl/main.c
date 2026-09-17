@@ -198,6 +198,7 @@ static struct wl_listener output_layout_change_listener;
  * that is already gone.
  */
 static struct wl_listener new_input_listener;
+static struct wl_listener new_virtual_pointer_listener;
 static struct wl_listener new_virtual_keyboard_listener;
 static struct wl_listener new_toplevel_listener;
 static struct wl_listener new_popup_listener;
@@ -6357,6 +6358,23 @@ new_virtual_keyboard_handler(struct wl_listener *listener, void *data)
 	new_keyboard(&vkb->keyboard.base);
 }
 
+/*
+ * Virtual pointers (from wlrctl, remote desktop, accessibility tools)
+ * arrive through zwlr_virtual_pointer_manager_v1, NOT the backend's
+ * new_input signal.  Attach the pointer to the cursor like a physical
+ * one so its motion, buttons and axis reach the seat.
+ */
+static void
+new_virtual_pointer_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_virtual_pointer_v1_new_pointer_event	*event = data;
+
+	(void)listener;
+	wlr_cursor_attach_input_device(cursor, &event->new_pointer->pointer.base);
+	wlr_seat_set_capabilities(seat,
+	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+}
+
 /* --- Output management (wlr-output-management-unstable-v1) --------------- */
 
 /*
@@ -9196,8 +9214,25 @@ main(int argc, char **argv)
 		warnx("wlr_content_type_manager_v1_create failed");
 	if (wlr_pointer_gestures_v1_create(wl_dpy) == NULL)
 		warnx("wlr_pointer_gestures_v1_create failed");
-	if (wlr_virtual_pointer_manager_v1_create(wl_dpy) == NULL)
-		warnx("wlr_virtual_pointer_manager_v1_create failed");
+	{
+		struct wlr_virtual_pointer_manager_v1	*vptr_mgr;
+
+		/*
+		 * Init the link first so the teardown remove is safe even
+		 * when the manager fails to create and the signal is never
+		 * joined: wl_list_remove on a zeroed link dereferences NULL.
+		 */
+		wl_list_init(&new_virtual_pointer_listener.link);
+		vptr_mgr = wlr_virtual_pointer_manager_v1_create(wl_dpy);
+		if (vptr_mgr == NULL)
+			warnx("wlr_virtual_pointer_manager_v1_create failed");
+		else {
+			new_virtual_pointer_listener.notify =
+			    new_virtual_pointer_handler;
+			wl_signal_add(&vptr_mgr->events.new_virtual_pointer,
+			    &new_virtual_pointer_listener);
+		}
+	}
 	if (wlr_xdg_system_bell_v1_create(wl_dpy, 1) == NULL)
 		warnx("wlr_xdg_system_bell_v1_create failed");
 
@@ -9564,6 +9599,13 @@ main(int argc, char **argv)
 	wl_list_remove(&new_output_listener.link);
 	wl_list_remove(&output_layout_change_listener.link);
 	wl_list_remove(&new_input_listener.link);
+	/*
+	 * The virtual-pointer manager asserts its new_virtual_pointer
+	 * signal has no listeners when the display tears it down; drop ours
+	 * before wl_display_destroy.  Safe when the manager never came up:
+	 * the link was wl_list_init'd at setup.
+	 */
+	wl_list_remove(&new_virtual_pointer_listener.link);
 	wl_list_remove(&cursor_motion_listener.link);
 	wl_list_remove(&cursor_motion_abs_listener.link);
 	wl_list_remove(&cursor_button_listener.link);

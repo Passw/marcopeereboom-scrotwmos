@@ -159,6 +159,12 @@ static struct wlr_renderer		*wl_renderer;
 static struct wlr_allocator		*wl_allocator;
 static struct wlr_scene			*scene;
 static struct wlr_scene_tree		*surface_tree;
+/*
+ * The surface the host's pointer is over: set on ENTER, so a motion or
+ * button — which the host sends without a surface id — knows which
+ * window its coordinates belong to.
+ */
+static struct swd_surface		*ptr_ss;
 static struct wlr_scene_output_layout	*scene_layout;
 static struct wlr_output_layout		*output_layout;
 static struct wlr_xdg_shell		*xdg_shell;
@@ -858,6 +864,10 @@ toplevel_handle_unmap(struct wl_listener *listener, void *data)
 	ss->mapped = 0;
 	mapped_count--;
 
+	/* Do not leave the pointer pointing at a surface that is going away. */
+	if (ptr_ss == ss)
+		ptr_ss = NULL;
+
 	if (ss->scene_tree != NULL) {
 		wlr_scene_node_destroy(&ss->scene_tree->node);
 		ss->scene_tree = NULL;
@@ -1188,6 +1198,65 @@ bus_handle_key(struct bus_msg *msg)
 	wlr_seat_keyboard_notify_key(seat, now_msec(), keycode, state);
 }
 
+/*
+ * Deliver a host pointer position to the client under it, at correct
+ * surface-local coordinates.
+ *
+ * The host sends coordinates relative to the window it tiled: the xdg
+ * WINDOW GEOMETRY, whose top-left is where the surface's scene tree
+ * sits (wlr_scene_xdg_surface_create puts the node at the geometry
+ * origin, not the buffer origin).  wlr_seat_pointer_notify_motion,
+ * though, wants SURFACE-local coordinates -- the buffer's own frame --
+ * and the two differ by the geometry offset a CSD client (firefox,
+ * GTK) leaves for its shadow.  Handing the geometry-local pair straight
+ * to notify_motion put every click that offset too high; on firefox,
+ * about a title-bar's worth.
+ *
+ * So map the geometry-local point back into the scene and hit-test it,
+ * exactly as the host's own compositor does with a real pointer: the
+ * node's layout position plus the incoming offset is the scene point,
+ * wlr_scene_node_at finds the surface there (subsurface included) and
+ * returns the coordinates in that surface's own frame, which is what
+ * the seat wants.  One path for every guest surface, CSD or not.
+ */
+static void
+pointer_deliver(double gx, double gy, int has_button, uint32_t button,
+    uint32_t state)
+{
+	struct wlr_scene_node		*node;
+	struct wlr_scene_buffer		*sbuf;
+	struct wlr_scene_surface	*ssurf;
+	int				 nx, ny;
+	double				 sx, sy;
+
+	if (ptr_ss == NULL || ptr_ss->scene_tree == NULL)
+		return;
+	if (!wlr_scene_node_coords(&ptr_ss->scene_tree->node, &nx, &ny))
+		return;
+
+	node = wlr_scene_node_at(&scene->tree.node,
+	    (double)nx + gx, (double)ny + gy, &sx, &sy);
+	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
+		wlr_seat_pointer_notify_clear_focus(seat);
+		wlr_seat_pointer_notify_frame(seat);
+		return;
+	}
+	sbuf = wlr_scene_buffer_from_node(node);
+	ssurf = wlr_scene_surface_try_from_buffer(sbuf);
+	if (ssurf == NULL) {
+		wlr_seat_pointer_notify_clear_focus(seat);
+		wlr_seat_pointer_notify_frame(seat);
+		return;
+	}
+
+	/* notify_enter is idempotent: it re-enters only on a surface change. */
+	wlr_seat_pointer_notify_enter(seat, ssurf->surface, sx, sy);
+	wlr_seat_pointer_notify_motion(seat, now_msec(), sx, sy);
+	if (has_button)
+		wlr_seat_pointer_notify_button(seat, now_msec(), button, state);
+	wlr_seat_pointer_notify_frame(seat);
+}
+
 static void
 bus_handle_pointer(struct bus_msg *msg)
 {
@@ -1196,19 +1265,14 @@ bus_handle_pointer(struct bus_msg *msg)
 	button = (uint32_t)msg->u.pointer.button;
 
 	if (button == 0) {
-		wlr_seat_pointer_notify_motion(seat, now_msec(),
-		    (double)msg->u.pointer.x, (double)msg->u.pointer.y);
-		wlr_seat_pointer_notify_frame(seat);
+		pointer_deliver((double)msg->u.pointer.x,
+		    (double)msg->u.pointer.y, 0, 0, 0);
 	} else {
-		/* Button event at position. */
 		state = (msg->u.pointer.state == BUS_BTN_PRESSED) ?
 		    WL_POINTER_BUTTON_STATE_PRESSED :
 		    WL_POINTER_BUTTON_STATE_RELEASED;
-		wlr_seat_pointer_notify_motion(seat, now_msec(),
-		    (double)msg->u.pointer.x, (double)msg->u.pointer.y);
-		wlr_seat_pointer_notify_button(seat, now_msec(),
-		    button, state);
-		wlr_seat_pointer_notify_frame(seat);
+		pointer_deliver((double)msg->u.pointer.x,
+		    (double)msg->u.pointer.y, 1, button, state);
 	}
 }
 
@@ -1248,15 +1312,22 @@ bus_handle_enter(struct bus_msg *msg)
 	memset(&mods, 0, sizeof(mods));
 	wlr_seat_keyboard_notify_enter(seat, surface, NULL, 0, &mods);
 
-	/* Pointer focus (center of surface). */
-	wlr_seat_pointer_notify_enter(seat, surface,
-	    (double)ss->width / 2.0, (double)ss->height / 2.0);
-	wlr_seat_pointer_notify_frame(seat);
+	/*
+	 * The window the host's pointer coordinates now belong to.  Pointer
+	 * focus itself is set by the first motion/button through
+	 * pointer_deliver(), which hit-tests the scene for the real surface
+	 * (this window or a subsurface) at correct surface-local
+	 * coordinates -- a fixed center would be both the wrong surface and
+	 * the wrong offset for a CSD client.
+	 */
+	ptr_ss = ss;
 }
 
 static void
 bus_handle_leave(struct bus_msg *msg)
 {
+	(void)msg;
+	ptr_ss = NULL;
 	wlr_seat_keyboard_notify_clear_focus(seat);
 	wlr_seat_pointer_notify_clear_focus(seat);
 	wlr_seat_pointer_notify_frame(seat);

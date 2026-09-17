@@ -461,6 +461,12 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
 	@echo ""
+	@echo "=== Running guest pointer-coordinate tests ==="
+	@sh test_bus_pointer.sh \
+		$(BUILDDIR)/bin/swm-wl/swm-wl \
+		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
+		$(B)/wl_test_client
+	@echo ""
 
 # VM sessions — needs /dev/kvm, swm-vmm, signed blobs, swm-wl,
 # mkfs.xfs and fallocate; the privsep leg and the volume tool
