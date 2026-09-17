@@ -46,7 +46,7 @@
  * jumps inside never reach past their own clause, so the bound is
  * ours to choose, not BPF's.
  */
-#define SECCOMP_MAX_RULES	224
+#define SECCOMP_MAX_RULES	256
 
 /* A rule: the syscall, and which argument must equal which value. */
 #define SECCOMP_ARG_ANY		(-1)

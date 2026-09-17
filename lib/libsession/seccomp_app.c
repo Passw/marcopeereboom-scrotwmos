@@ -76,7 +76,18 @@ static const int seccomp_app[] = {
 	/* Memory management. */
 	SYS_brk, SYS_mmap, SYS_munmap, SYS_mprotect, SYS_mremap,
 	SYS_madvise, SYS_mlock, SYS_mlock2, SYS_munlock,
-	SYS_memfd_create, SYS_msync,
+	SYS_memfd_create, SYS_msync, SYS_mincore,
+	/*
+	 * Memory protection keys.  Chromium's allocator (PartitionAlloc's
+	 * pkey pool) and V8 tag pages with an MPK -- pkey_alloc +
+	 * pkey_mprotect, released with pkey_free.  Blocked, a renderer
+	 * aborts on a release CHECK the instant its sandbox is up, with no
+	 * message: the silent tab crash both a container and a VM session
+	 * hit.  mincore (above) is chromium's MemoryInfra residency probe.
+	 */
+#ifdef SYS_pkey_alloc
+	SYS_pkey_alloc, SYS_pkey_mprotect, SYS_pkey_free,
+#endif
 
 	/* File I/O. */
 	SYS_read, SYS_write, SYS_readv, SYS_writev,
@@ -130,12 +141,14 @@ static const int seccomp_app[] = {
 	SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
 	SYS_sigaltstack, SYS_kill, SYS_tgkill,
 	SYS_rt_sigsuspend, SYS_rt_sigtimedwait, SYS_rt_sigpending,
+	SYS_rt_tgsigqueueinfo,	/* chromium requeues a signal to a thread
+				 * in its own group from its crash handler */
 	SYS_signalfd4,		/* wl_event_loop_add_signal — every
 				 * wayland daemon dies at startup
 				 * without it */
 
 	/* Process management. */
-	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4,
+	SYS_clone, SYS_clone3, SYS_execve, SYS_wait4, SYS_waitid,
 	/*
 	 * Namespace calls for a browser's own sandbox layered inside the
 	 * container: unshare(CLONE_NEWUSER|CLONE_NEWPID|...) is the probe
@@ -149,7 +162,7 @@ static const int seccomp_app[] = {
 	SYS_getpid, SYS_getppid, SYS_gettid,
 	SYS_getuid, SYS_getgid, SYS_geteuid, SYS_getegid,
 	SYS_set_tid_address, SYS_set_robust_list,
-	SYS_sched_getaffinity, SYS_sched_yield,
+	SYS_sched_getaffinity, SYS_sched_setaffinity, SYS_sched_yield,
 	/*
 	 * The scheduler family pthread scheduling rests on.  A browser's
 	 * thread pool calls pthread_getschedparam (sched_getparam +
@@ -204,6 +217,14 @@ static const int seccomp_app[] = {
 	/* IPC primitives. */
 	SYS_pipe2, SYS_eventfd2,
 	SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime,
+	/*
+	 * System V shared memory.  Xwayland and chromium's Viz compositor
+	 * move pixmaps through MIT-SHM, which is SysV shm: shmget to make a
+	 * segment, shmat/shmdt to map and unmap it, shmctl to mark it
+	 * removed.  Blocked, an X11 client's shared-memory image path fails
+	 * and the renderer that drew into it aborts -- a silent tab crash.
+	 */
+	SYS_shmget, SYS_shmat, SYS_shmdt, SYS_shmctl,
 
 	/* Miscellaneous. */
 	SYS_ioctl, SYS_prctl, SYS_futex, SYS_getrandom,
@@ -212,6 +233,16 @@ static const int seccomp_app[] = {
 	SYS_setpriority, SYS_getpriority,
 	SYS_rseq, SYS_restart_syscall,
 	SYS_seccomp,		/* browsers use seccomp(2) with TSYNC */
+	/*
+	 * Landlock.  Recent chromium adds a Landlock filesystem sandbox on
+	 * top of the namespace one, building a ruleset (create), populating
+	 * it (add_rule) and applying it to itself (restrict_self).  Guarded:
+	 * the numbers are new (5.13+) and absent from older headers.
+	 */
+#ifdef SYS_landlock_create_ruleset
+	SYS_landlock_create_ruleset, SYS_landlock_add_rule,
+	SYS_landlock_restrict_self,
+#endif
 
 	/*
 	 * Legacy aliases that exist only on some architectures —
@@ -249,6 +280,12 @@ static const int seccomp_app[] = {
 #endif
 #ifdef SYS_chmod
 	SYS_chmod,
+#endif
+#ifdef SYS_creat
+	SYS_creat,		/* chromium creates some files with creat(2) */
+#endif
+#ifdef SYS_fchown
+	SYS_fchown,		/* Xwayland fchowns its listening sockets */
 #endif
 #ifdef SYS_dup2
 	SYS_dup2,
@@ -311,9 +348,34 @@ static const int seccomp_app[] = {
 _Static_assert(sizeof(seccomp_app) / sizeof(seccomp_app[0])
     <= SECCOMP_MAX_RULES, "seccomp_app exceeds SECCOMP_MAX_RULES");
 
+#ifndef SECCOMP_RET_LOG
+#define SECCOMP_RET_LOG		0x7ffc0000U
+#endif
+
+/*
+ * The action a syscall outside the allowlist gets.  Strict by default:
+ * EPERM, the errno a probing program expects (a browser turns its
+ * sandbox off, not crashes, when a probe returns EPERM).
+ *
+ * Build with -DSECCOMP_APP_DEBUG_LOG and it becomes SECCOMP_RET_LOG
+ * instead: every non-allowlisted syscall is ALLOWED through and recorded
+ * in the audit log (dmesg with no auditd; enable with
+ * `sysctl -w kernel.seccomp.actions_logged=log`).  That is how this
+ * allowlist is grown -- a new app that dies under the filter runs under
+ * a debug build, and its audit lines name the syscalls to add here.  It
+ * is a diagnostic, not a shipping mode: LOG allows everything, so the
+ * filter enforces nothing.  It found pkey_alloc/pkey_mprotect (the
+ * silent browser-tab crash); it will be needed again.
+ */
+#ifdef SECCOMP_APP_DEBUG_LOG
+#define SECCOMP_APP_DEFAULT	SECCOMP_RET_LOG
+#else
+#define SECCOMP_APP_DEFAULT	(SECCOMP_RET_ERRNO | EPERM)
+#endif
+
 int
 seccomp_app_install(void)
 {
 	return (seccomp_install(seccomp_app, NSECCOMP_APP,
-	    SECCOMP_RET_ERRNO | EPERM));
+	    SECCOMP_APP_DEFAULT));
 }

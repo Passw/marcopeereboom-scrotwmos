@@ -1423,6 +1423,25 @@ guest_raise_limits(void)
 		say_err("setrlimit NPROC", errno);
 }
 
+/*
+ * Enable seccomp audit logging in the guest so a program that trips the
+ * app filter under a -DSECCOMP_APP_DEBUG_LOG build leaves an audit trail
+ * on the console (the guest kernel has CONFIG_AUDIT).  Harmless in a
+ * strict build: SECCOMP_RET_ERRNO does not log regardless.  Needs /proc.
+ */
+static void
+guest_seccomp_log_on(void)
+{
+	int	fd;
+
+	fd = open("/proc/sys/kernel/seccomp/actions_logged",
+	    O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	(void)write(fd, "log\n", 4);
+	(void)close(fd);
+}
+
 void
 guest_init(void)
 {
@@ -1443,6 +1462,7 @@ guest_init(void)
 	 * A namespace half-switched is not served on.
 	 */
 	(void)mount("proc", "/proc", "proc", 0, NULL);
+	guest_seccomp_log_on();
 	modules_load();
 	cmdline_read(cmdline, sizeof(cmdline));
 	memset(&u, 0, sizeof(u));
