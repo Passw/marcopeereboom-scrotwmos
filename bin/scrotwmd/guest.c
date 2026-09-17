@@ -1424,22 +1424,36 @@ guest_raise_limits(void)
 }
 
 /*
- * Enable seccomp audit logging in the guest so a program that trips the
- * app filter under a -DSECCOMP_APP_DEBUG_LOG build leaves an audit trail
- * on the console (the guest kernel has CONFIG_AUDIT).  Harmless in a
- * strict build: SECCOMP_RET_ERRNO does not log regardless.  Needs /proc.
+ * Write a short string to a /proc/sys knob; missing knob is ignored.
  */
 static void
-guest_seccomp_log_on(void)
+guest_sysctl(const char *path, const char *val)
 {
 	int	fd;
 
-	fd = open("/proc/sys/kernel/seccomp/actions_logged",
-	    O_WRONLY | O_CLOEXEC);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
 	if (fd < 0)
 		return;
-	(void)write(fd, "log\n", 4);
+	(void)write(fd, val, strlen(val));
 	(void)close(fd);
+}
+
+/*
+ * Kernel trace knobs for diagnosing a guest program that dies where a
+ * container one does not.  Seccomp audit logging turns a
+ * -DSECCOMP_APP_DEBUG_LOG build's allowed-but-recorded syscalls into an
+ * audit trail on the console (the guest kernel has CONFIG_AUDIT);
+ * harmless strict, where SECCOMP_RET_ERRNO does not log.  Fatal-signal
+ * printing makes a process that dies by an uncaught signal name its
+ * faulting address and mapping on the console -- how a SIGBUS from a
+ * short mmap or a full tmpfs is told from a plain crash.  Both are
+ * near-silent in normal use and need /proc.
+ */
+static void
+guest_debug_knobs(void)
+{
+	guest_sysctl("/proc/sys/kernel/seccomp/actions_logged", "log\n");
+	guest_sysctl("/proc/sys/kernel/print-fatal-signals", "1\n");
 }
 
 void
@@ -1462,7 +1476,7 @@ guest_init(void)
 	 * A namespace half-switched is not served on.
 	 */
 	(void)mount("proc", "/proc", "proc", 0, NULL);
-	guest_seccomp_log_on();
+	guest_debug_knobs();
 	modules_load();
 	cmdline_read(cmdline, sizeof(cmdline));
 	memset(&u, 0, sizeof(u));

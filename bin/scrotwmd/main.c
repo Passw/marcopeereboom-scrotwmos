@@ -2525,10 +2525,34 @@ sigchld_handler(int signum, void *data)
 				    "child %d (%s) exited normally",
 				    (int)pid, name);
 		} else if (WIFSIGNALED(status)) {
+			long	avail = -1, shmem = -1, swapf = -1;
+			FILE	*mf;
+
+			/*
+			 * A child killed by SIGBUS (7) usually means a page of
+			 * a memfd/tmpfs mapping could not be backed -- memory
+			 * pressure with no swap.  Snapshot the guest's memory
+			 * so the log tells pressure from a plain crash.
+			 */
+			mf = fopen("/proc/meminfo", "re");
+			if (mf != NULL) {
+				char	line[128];
+
+				while (fgets(line, sizeof(line), mf) != NULL) {
+					(void)sscanf(line,
+					    "MemAvailable: %ld", &avail);
+					(void)sscanf(line, "Shmem: %ld", &shmem);
+					(void)sscanf(line,
+					    "SwapFree: %ld", &swapf);
+				}
+				(void)fclose(mf);
+			}
 			wlr_log(WLR_ERROR,
-			    "child %d (%s) killed by signal %d%s",
+			    "child %d (%s) killed by signal %d%s "
+			    "(MemAvailable %ld kB, Shmem %ld kB, SwapFree %ld kB)",
 			    (int)pid, name, WTERMSIG(status),
-			    WCOREDUMP(status) ? " (core dumped)" : "");
+			    WCOREDUMP(status) ? " (core dumped)" : "",
+			    avail, shmem, swapf);
 		}
 
 		/*
