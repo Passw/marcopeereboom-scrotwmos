@@ -199,6 +199,22 @@ void_session() {
 	    xorg-server-xwayland xwayland-satellite
 }
 
+void_apps() {
+	# The workstation apps a scrotwmos session is FOR, declared here so a
+	# rebuild reproduces them.  They used to arrive only as an operator's
+	# EXTRA_PKGS argument or a later hand xbps-install, neither of which
+	# the repo captured -- so `mkrootfs.sh <target>` with no extra args
+	# produced a rootfs with no browser at all.  The filesystem is a
+	# schema; this is its table of apps.  mesa-dri is not optional: with
+	# no DRI driver the browsers fall to a software GL that cannot come up
+	# and their tabs die -- it (and mesa-libgallium/libgbm under it) is
+	# what makes chromium and firefox actually render.  ca-certificates so
+	# TLS works.  golang is deliberately not here.
+	# shellcheck disable=SC2086
+	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
+	    chromium firefox gvim tmux mesa-dri ca-certificates
+}
+
 void_locale() {
 	# base-container carries glibc-locales but generates only C.UTF-8
 	# until a locale is enabled in /etc/default/libc-locales; then
@@ -280,6 +296,22 @@ ubuntu_session() {
 	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
 	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus || \
 	    echo "mkrootfs: warn: some ubuntu session essentials missing"
+}
+
+ubuntu_apps() {
+	# The declared workstation apps for ubuntu.  gvim -> vim-gtk3, and the
+	# software-GL runtime the browsers need.  KNOWN HOLE: on recent ubuntu
+	# the chromium-browser and firefox apt packages are snap-transitional
+	# stubs that pull snapd and do not run in a namespaced session; a
+	# reproducible browser on ubuntu is not solved here.  Best-effort, and
+	# the browsers are attempted separately so their failure does not take
+	# the editor/multiplexer/GL down with them.
+	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive apt-get -y install \
+	    vim-gtk3 tmux libgl1-mesa-dri libglx-mesa0 libgbm1 ca-certificates || \
+	    echo "mkrootfs: warn: some ubuntu apps missing"
+	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive apt-get -y install \
+	    chromium-browser firefox || \
+	    echo "mkrootfs: warn: ubuntu browsers unavailable (snap stubs?)"
 }
 
 fedora_check() {
@@ -444,6 +476,17 @@ fedora_session() {
 	chroot "$TARGET" dnf -y --setopt=install_weak_deps=False install \
 	    foot terminus-fonts dejavu-sans-mono-fonts dbus || \
 	    echo "mkrootfs: warn: some fedora session essentials missing"
+	fedora_chroot_done
+}
+
+fedora_apps() {
+	# The declared workstation apps for fedora.  gvim -> vim-X11, plus the
+	# software-GL runtime the browsers need.  Best-effort.  golang omitted.
+	fedora_chroot_prep
+	chroot "$TARGET" dnf -y --setopt=install_weak_deps=False install \
+	    chromium firefox vim-X11 tmux mesa-dri-drivers mesa-libgbm \
+	    ca-certificates || \
+	    echo "mkrootfs: warn: some fedora apps missing"
 	fedora_chroot_done
 }
 
@@ -628,6 +671,17 @@ fi
 echo "mkrootfs: installing session essentials"
 "${FLAVOR}_session"
 
+# --- workstation apps ------------------------------------------------------
+#
+# The apps the session is for (browsers, editor, multiplexer) and the
+# software-GL runtime they need, DECLARED per flavor so a rebuild
+# reproduces them.  Installed every build, fresh or update, so a re-run
+# converges an old tree to the declared set instead of leaving it as some
+# operator once hand-shaped it.
+#
+echo "mkrootfs: installing workstation apps"
+"${FLAVOR}_apps"
+
 # --- locale ----------------------------------------------------------------
 #
 # After the packages are in (ubuntu/fedora pull a package for it) and
@@ -696,6 +750,28 @@ _want=$(echo "$LOCALE" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')
 if ! chroot "$TARGET" locale -a 2>/dev/null | \
     tr 'A-Z' 'a-z' | tr -cd 'a-z0-9\n' | grep -qx "$_want"; then
 	vfail "locale $LOCALE not generated (apps warn 'cannot change locale')"
+fi
+
+# The declared apps must actually be present, and a DRI driver with them,
+# or a rebuild silently drops the schema again.  Void is the flavor built
+# reproducibly, so its set is a hard failure; ubuntu/fedora browsers vary
+# by packaging (snap stubs, repo state) so their absence is a warning.
+_apps_void="chromium firefox gvim tmux"
+if [ "$FLAVOR" = "void" ]; then
+	for _app in $_apps_void; do
+		[ -e "$TARGET/usr/bin/$_app" ] || \
+		    vfail "declared app missing: $_app (mkrootfs ${FLAVOR}_apps)"
+	done
+	if ! ls "$TARGET"/usr/lib/dri/*_dri.so >/dev/null 2>&1; then
+		vfail "no DRI driver in usr/lib/dri (browsers' software GL will fail)"
+	fi
+else
+	for _app in tmux; do
+		[ -e "$TARGET/usr/bin/$_app" ] || \
+		    vwarn "declared app missing: $_app"
+	done
+	ls "$TARGET"/usr/lib/*/dri/*_dri.so "$TARGET"/usr/lib/dri/*_dri.so \
+	    >/dev/null 2>&1 || vwarn "no DRI driver found (browsers' GL may fail)"
 fi
 
 [ "$VERIFY_FAILED" -eq 0 ] || die "verification failed"
