@@ -39,6 +39,7 @@
 #include <stdarg.h>
 
 #include "lib/libswm/swm_internal.h"
+#include "lib/libswm/conflex.h"
 
 #include <ctype.h>	/* isspace */
 #include <math.h>	/* isnan, strtof */
@@ -1760,165 +1761,70 @@ conf_load(const char *filename)
 }
 
 /*
+ * The schema half of the parse: give one lexed option line its meaning
+ * by finding it in configopt[] and calling the backend handler.  The
+ * lexer (conf_lex) owns the grammar and the line-by-line error
+ * reporting; this owns what an option is and does.  Messages are built
+ * to read exactly as they did when the two halves were one function.
+ */
+static int
+conf_apply(const char *name, const char *selector, enum conf_asop op,
+    const char *value, void *arg, char **emsg)
+{
+	uint8_t	 asop;
+	char	*ferr = NULL;
+	int	 i;
+
+	(void)arg;
+
+	for (i = 0; i < configopt_count; i++) {
+		if (strcasecmp(configopt[i].name, name) == 0)
+			break;
+	}
+	if (i == configopt_count) {
+		if (asprintf(emsg, "unknown option: %s", name) == -1)
+			*emsg = NULL;
+		return (-1);
+	}
+
+	switch (op) {
+	case CONF_ASOP_ADD:
+		asop = SWM_ASOP_ADD;
+		break;
+	case CONF_ASOP_SUBTRACT:
+		asop = SWM_ASOP_SUBTRACT;
+		break;
+	default:
+		asop = SWM_ASOP_BASIC;
+		break;
+	}
+
+	/* Selector passed through as the handler's second argument. */
+	if (configopt[i].func == NULL)
+		return (0);
+	if (configopt[i].func(asop, selector, value, configopt[i].flags,
+	    &ferr)) {
+		if (asprintf(emsg, "%s: %s", configopt[i].name,
+		    ferr ? ferr : "error") == -1)
+			*emsg = NULL;
+		free(ferr);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * The parse itself, on a file the caller opened; it is closed here
  * either way.  A reload tears the running configuration down before
  * it re-reads, so the caller has to know the file is readable before
  * it starts, and opening it first is the only way to know that
- * without racing the answer against another process.
+ * without racing the answer against another process.  The grammar
+ * lives in conf_lex; conf_apply gives each line its meaning.
  */
 int
 conf_load_fp(FILE *config, const char *filename)
 {
-	char		*line = NULL, *cp, *optsub, *optval;
-	size_t		 linesize = 0;
-	ssize_t		 linelen;
-	int		 lineno = 0;
-	int		 i, wordlen, optidx;
-	char		*emsg = NULL;
-	uint8_t		 asop;
-
-	while ((linelen = getline(&line, &linesize, config)) != -1) {
-		lineno++;
-
-		/* Strip trailing newline. */
-		if (linelen > 0 && line[linelen - 1] == '\n')
-			line[--linelen] = '\0';
-
-		/* Handle line continuation. */
-		while (linelen > 0 && line[linelen - 1] == '\\') {
-			char	*more = NULL;
-			size_t	 moresize = 0;
-			ssize_t	 morelen;
-
-			line[--linelen] = '\0';
-			morelen = getline(&more, &moresize, config);
-			if (morelen <= 0) {
-				free(more);
-				break;
-			}
-			lineno++;
-			/* Append to line. */
-			if ((size_t)(linelen + morelen + 1) > linesize) {
-				linesize = linelen + morelen + 1;
-				line = realloc(line, linesize);
-				if (line == NULL)
-					err(1, "conf_load: realloc");
-			}
-			memcpy(line + linelen, more, morelen + 1);
-			linelen += morelen;
-			free(more);
-			if (line[linelen - 1] == '\n')
-				line[--linelen] = '\0';
-		}
-
-		/* Skip blank lines and comments. */
-		cp = line;
-		cp += strspn(cp, SWM_CONF_WHITESPACE);
-		if (*cp == '\0' || *cp == '#')
-			continue;
-
-		/* Get option name (stop at '[' for selector). */
-		wordlen = strcspn(cp, SWM_CONF_WHITESPACE "=+-[");
-		if (wordlen == 0) {
-			warnx("%s: line %d: syntax error", filename, lineno);
-			goto bad;
-		}
-
-		/* Look up the option before we clobber the string. */
-		optidx = -1;
-		for (i = 0; i < configopt_count; i++) {
-			if (strncasecmp(configopt[i].name, cp,
-			    wordlen) == 0 &&
-			    (int)strlen(configopt[i].name) == wordlen) {
-				optidx = i;
-				break;
-			}
-		}
-		if (optidx == -1) {
-			cp[wordlen] = '\0';
-			warnx("%s: line %d: unknown option: %s", filename,
-			    lineno, cp);
-			goto bad;
-		}
-		cp += wordlen;
-		cp += strspn(cp, SWM_CONF_WHITESPACE);
-
-		/* Get [selector] if any. */
-		optsub = NULL;
-		if (*cp == '[') {
-			char	*ce;
-			int	 count = 1;
-
-			for (ce = ++cp; *ce != '\0'; ++ce) {
-				if (*ce == ']' && *(ce - 1) != '\\') {
-					--count;
-					break;
-				}
-			}
-			if (count > 0) {
-				warnx("%s: line %d: unterminated selector",
-				    filename, lineno);
-				goto bad;
-			}
-			*ce = '\0';
-			optsub = cp;
-			cp = ce + 1;
-		}
-		cp += strspn(cp, SWM_CONF_WHITESPACE);
-
-		/* Parse assignment operator. */
-		if (*cp == '+' && *(cp + 1) == '=') {
-			asop = SWM_ASOP_ADD;
-			cp += 2;
-		} else if (*cp == '-' && *(cp + 1) == '=') {
-			asop = SWM_ASOP_SUBTRACT;
-			cp += 2;
-		} else if (*cp == '=') {
-			asop = SWM_ASOP_BASIC;
-			cp++;
-		} else {
-			warnx("%s: line %d: expected '='", filename, lineno);
-			goto bad;
-		}
-
-		/* Get option value, trim trailing whitespace. */
-		cp += strspn(cp, SWM_CONF_WHITESPACE);
-		optval = cp;
-		{
-			char *ce = optval + strlen(optval) - 1;
-			while (ce > optval && isspace((unsigned char)*ce))
-				--ce;
-			*(ce + 1) = '\0';
-		}
-
-		/* Dispatch — pass selector (optsub) as second arg. */
-		emsg = NULL;
-		if (configopt[optidx].func &&
-		    configopt[optidx].func(asop, optsub,
-		    optval, configopt[optidx].flags, &emsg)) {
-			warnx("%s: line %d: %s: %s", filename, lineno,
-			    configopt[optidx].name, emsg ? emsg : "error");
-			free(emsg);
-			goto bad;
-		}
-	}
-
-	free(line);
-	fclose(config);
-	return (0);
-bad:
-	/*
-	 * The first bad line ends the parse.  A configuration is not a
-	 * program being compiled, so there is no value in gathering the
-	 * rest of the errors: the operator fixes the line the message
-	 * names and runs it again.  Whatever this parse had already
-	 * applied stays applied — the caller refuses to start on the
-	 * non-zero return, and nothing that refuses to start needs a
-	 * half-applied configuration cleaned up.
-	 */
-	free(line);
-	fclose(config);
-	return (-1);
+	return (conf_lex(config, filename, conf_apply, NULL));
 }
 
 /*

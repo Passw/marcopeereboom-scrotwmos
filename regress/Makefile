@@ -37,7 +37,7 @@ LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
 LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm
+TESTS = $(B)/test_libswm $(B)/test_conflex
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat
 # Helpers the root-only dataplane isolation test drives.
@@ -77,6 +77,11 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 # these two include; see lib/libswm/Makefile.
 $(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT)
+
+# The config-idiom lexer, linked against conflex.c alone — no libswm, no
+# compositor.  The short link line is the standing proof of the split.
+$(B)/test_conflex: test_conflex.c ../lib/libswm/conflex.c ../lib/libswm/conflex.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_conflex.c ../lib/libswm/conflex.c
 
 $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -319,6 +324,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
+	@echo ""
+	@echo "=== Running conflex (config lexer) unit tests ==="
+	@$(B)/test_conflex
 	@echo ""
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg
