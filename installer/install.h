@@ -17,6 +17,9 @@
 #ifndef SWMTOOL_INSTALL_H
 #define SWMTOOL_INSTALL_H
 
+#include <stddef.h>	/* size_t */
+#include <stdio.h>	/* FILE */
+
 /*
  * swmtool install -- the disk half of a Void install, packaged as
  * stage 2 of a Void-based install.  It partitions a blank disk,
@@ -58,5 +61,72 @@ int	answer_parse(const char *path, struct install_answer *ans);
 
 /* Free every field of ans and zero it. */
 void	answer_free(struct install_answer *ans);
+
+/*
+ * The plan.  An answer plus a resolved disk computes to an ordered list
+ * of steps; computing is pure, so the whole of it is checked without
+ * touching a disk.  A step either runs a command (fork/exec of argv,
+ * optionally fed input on stdin) or writes a file -- nothing runs
+ * through a shell, so there is no quoting to get wrong.  The disk is
+ * partitioned and its filesystems labelled, and fstab and the
+ * bootloader reference those labels, so the plan carries no value that
+ * only exists once a command has run.
+ */
+enum step_kind {
+	STEP_CMD,	/* fork/exec argv, feeding it input on stdin */
+	STEP_WRITE	/* write content to path with mode */
+};
+
+struct step {
+	enum step_kind	  kind;
+	char		 *desc;		/* one-line label for the dry run */
+	char		**argv;		/* STEP_CMD: NULL-terminated	  */
+	char		 *input;	/* STEP_CMD: stdin data, or NULL	  */
+	char		 *path;		/* STEP_WRITE: destination	  */
+	char		 *content;	/* STEP_WRITE: bytes		  */
+	unsigned int	  mode;		/* STEP_WRITE: file mode	  */
+};
+
+struct plan {
+	struct step	*step;
+	size_t		 n;
+	size_t		 cap;
+};
+
+/* The filesystem labels the plan assigns and then refers to. */
+#define INSTALL_LABEL_ESP	"ESP"
+#define INSTALL_LABEL_ROOT	"void-root"
+
+/*
+ * Build the ordered plan for ans onto a blank disk (a /dev path),
+ * assembled under the mountpoint target, provisioning scrotwmos with
+ * the bits script at bits_path.  plan is zeroed first.  Returns 0, or
+ * -1 with plan cleaned up on failure.
+ */
+int	plan_compute(const struct install_answer *ans, const char *disk,
+	    const char *target, const char *bits_path, struct plan *plan);
+
+/* Print the plan, one step per line, the way --dry-run shows it. */
+void	plan_render(const struct plan *plan, FILE *out);
+
+/* Free every step and zero the plan. */
+void	plan_free(struct plan *plan);
+
+/*
+ * The name of partition n on disk, e.g. /dev/sda -> /dev/sda2 but
+ * /dev/nvme0n1 -> /dev/nvme0n1p2.  Caller frees.
+ */
+char	*part_name(const char *disk, int n);
+
+/* Where the target is assembled, and the provisioning script. */
+#define INSTALL_TARGET		"/mnt"
+#define INSTALL_BITS_DEFAULT	"installer/bits.sh"
+
+/*
+ * The `swmtool install' subcommand.  argv[0] is "install".  Parses
+ * [--dry-run] <answer-file>, resolves the disk, computes the plan, and
+ * either prints it (--dry-run) or runs it.  Returns a process exit code.
+ */
+int	cmd_install(int argc, char **argv);
 
 #endif /* SWMTOOL_INSTALL_H */

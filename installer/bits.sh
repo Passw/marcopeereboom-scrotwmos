@@ -30,12 +30,15 @@
 # usage: sudo sh bits.sh [ROOT]        (ROOT defaults to /)
 #   env: SCROTWMOS_SRC  the built source tree (default: this repo)
 #        SWM_USER       the dom0 user to auto-launch as (default: void)
+#        SWM_KEYBOARD   the compositor's xkb layout (default: unset,
+#                       so libxkbcommon's own default)
 
 set -eu
 
 ROOT="${1:-/}"
 SRC="${SCROTWMOS_SRC:-$(cd "$(dirname "$0")/.." && pwd)}"
 USER_NAME="${SWM_USER:-void}"
+KEYBOARD="${SWM_KEYBOARD:-}"
 
 # Where the launcher's tree lives on the target.  swm-wl resolves it by
 # walking /proc/self/exe upward for a root-owned scripts/kernel-verify.sh
@@ -123,13 +126,11 @@ ln -sf "$PREFIX/build/installer/swmtool" "$ROOT/usr/local/bin/swmtool"
 # enabled here; the wiring is env vars on the launch below.
 echo "bits: seat = root privsep monitor (no seatd, no elogind)"
 
-# /dev/kvm for the VM tier: the compositor (dropped to $USER_NAME) execs
-# swm-vmm, which needs it.  Group access, not a world-writable node.
-if [ "$ROOT" = "/" ]; then
-	getent group kvm >/dev/null 2>&1 || groupadd -r kvm 2>/dev/null || true
-	usermod -aG kvm "$USER_NAME" 2>/dev/null || \
-	    echo "bits: (could not add $USER_NAME to kvm; by hand for VM sessions)"
-fi
+# The login user and its kvm group (for the VM tier's swm-vmm) are the
+# installer's to create, in the target it built, before this runs -- not
+# provisioning's.  A BYOL stage-1 root brings its own user; either way,
+# bits does not touch accounts.  The service run script below only sets
+# the group's access on /dev/kvm at boot.
 
 # ── the launcher and a default config ───────────────────────────────
 # start-swm.sh is the interactive/bare launcher (it re-execs under sudo
@@ -161,6 +162,7 @@ install -d -m 0755 "$svdir"
 cat > "$svdir/run" <<EOF
 #!/bin/sh
 SWM_DOM0_USER=$USER_NAME
+SWM_KEYBOARD=$KEYBOARD
 EOF
 cat >> "$svdir/run" <<'EOF'
 exec 2>&1
@@ -180,6 +182,11 @@ U=$(id -u "$SWM_DOM0_USER" 2>/dev/null)
 G=$(id -g "$SWM_DOM0_USER" 2>/dev/null)
 export SUDO_UID="$U" SUDO_GID="$G"
 export HOME="/home/$SWM_DOM0_USER" USER="$SWM_DOM0_USER" LOGNAME="$SWM_DOM0_USER"
+
+# The compositor's keyboard layout, if the install named one.  Set on
+# the launch environment, not from compositor code -- the operator owns
+# their env; libxkbcommon reads XKB_DEFAULT_LAYOUT.
+[ -n "$SWM_KEYBOARD" ] && export XKB_DEFAULT_LAYOUT="$SWM_KEYBOARD"
 
 # No logind, so nothing makes /run/user/$U; any short user-owned dir works.
 export XDG_RUNTIME_DIR=/run/swm

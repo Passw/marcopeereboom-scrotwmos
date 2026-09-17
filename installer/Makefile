@@ -22,15 +22,22 @@ CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
+# Repo-root includes ("installer/install.h", "lib/libswm/conflex.h") and
+# getline(3)/asprintf(3) under _GNU_SOURCE, as libswm builds them.
+CFLAGS += -I.. -D_GNU_SOURCE
 
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/installer
 PROG = $(B)/swmtool
 
+# swmtool stays standalone: survey plus the install engine and the shared
+# config lexer, no libswm archive, no compositor.
+SRCS = swmtool.c install.c answer.c plan.c ../lib/libswm/conflex.c
+
 all: $(PROG)
 
-$(PROG): swmtool.c | $(B)
-	$(CC) $(CFLAGS) -o $@ swmtool.c
+$(PROG): $(SRCS) install.h | $(B)
+	$(CC) $(CFLAGS) -o $@ $(SRCS)
 
 $(B):
 	mkdir -p $@

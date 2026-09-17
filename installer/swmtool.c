@@ -43,6 +43,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "installer/install.h"
+
 #define MAXDEV		256
 #define MAXGRP		256
 #define PATH		1024
@@ -691,7 +693,9 @@ cmd_survey(void)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: swmtool survey [--json]\n");
+	fprintf(stderr,
+	    "usage: swmtool survey [--json]\n"
+	    "       swmtool install [--dry-run] <answer-file>\n");
 }
 
 int
@@ -703,16 +707,24 @@ main(int argc, char **argv)
 		usage();
 		return (2);
 	}
-	for (i = 2; i < argc; i++) {
-		if (strcmp(argv[i], "--json") == 0)
-			want_json = 1;
-		else {
-			usage();
-			return (2);
+
+	/*
+	 * Dispatch on the subcommand first; each command owns the rest of
+	 * its argv, so a positional command sits beside an optioned one.
+	 */
+	if (strcmp(argv[1], "survey") == 0) {
+		for (i = 2; i < argc; i++) {
+			if (strcmp(argv[i], "--json") == 0)
+				want_json = 1;
+			else {
+				usage();
+				return (2);
+			}
 		}
-	}
-	if (strcmp(argv[1], "survey") == 0)
 		return (cmd_survey());
+	}
+	if (strcmp(argv[1], "install") == 0)
+		return (cmd_install(argc - 1, argv + 1));
 
 	usage();
 	return (2);

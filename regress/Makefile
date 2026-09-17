@@ -37,7 +37,7 @@ LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
 LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer
+TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat
 # Helpers the root-only dataplane isolation test drives.
@@ -87,6 +87,11 @@ $(B)/test_conflex: test_conflex.c ../lib/libswm/conflex.c ../lib/libswm/conflex.
 # no compositor, no libswm archive.
 $(B)/test_answer: test_answer.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h ../lib/libswm/conflex.h | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_answer.c ../installer/answer.c ../lib/libswm/conflex.c
+
+# The install plan, a pure function of answer + disk: computed and
+# checked with no disk touched.  Links plan.c + answer.c + conflex.c.
+$(B)/test_plan: test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../installer/install.h | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c
 
 $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -335,6 +340,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running install answer-file parser tests ==="
 	@$(B)/test_answer
+	@echo ""
+	@echo "=== Running install plan tests ==="
+	@$(B)/test_plan
 	@echo ""
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg
