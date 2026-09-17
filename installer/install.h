@@ -118,6 +118,36 @@ void	plan_free(struct plan *plan);
  */
 char	*part_name(const char *disk, int n);
 
+/*
+ * Disk selection.  The answer's disk field is either an explicit /dev
+ * path -- the operator's deliberate choice, taken as-is -- or a rule
+ * resolved against the block devices the machine actually has.
+ */
+struct blockdev {
+	char			name[64];	/* "nvme0n1", "sda"	*/
+	unsigned long long	size;		/* bytes		*/
+	int			is_nvme;
+	int			has_parts;	/* has partition children */
+};
+
+/*
+ * Scan sysroot (a /sys/block-shaped tree) into out, up to max entries,
+ * skipping virtual and removable devices.  Returns the count, or -1.
+ * sysroot is a parameter so a fixture can stand in for /sys/block.
+ */
+int	block_scan(const char *sysroot, struct blockdev *out, size_t max);
+
+/*
+ * Resolve rule to a /dev path.  rule is a /dev path (returned as-is) or
+ * one of "largest", "largest-nvme", "only".  A rule that lands on a disk
+ * that is not blank -- it has partitions or a mounted filesystem -- is
+ * refused unless force is set.  sysroot and mounts default to
+ * /sys/block and /proc/mounts when NULL (parameters for the tests).
+ * Returns a malloc'd /dev path, or NULL with a reason on stderr.
+ */
+char	*disk_resolve(const char *rule, int force, const char *sysroot,
+	    const char *mounts);
+
 /* Where the target is assembled, and the provisioning script. */
 #define INSTALL_TARGET		"/mnt"
 #define INSTALL_BITS_DEFAULT	"installer/bits.sh"

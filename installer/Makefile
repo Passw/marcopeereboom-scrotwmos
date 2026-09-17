@@ -32,7 +32,7 @@ PROG = $(B)/swmtool
 
 # swmtool stays standalone: survey plus the install engine and the shared
 # config lexer, no libswm archive, no compositor.
-SRCS = swmtool.c install.c answer.c plan.c ../lib/libswm/conflex.c
+SRCS = swmtool.c install.c answer.c plan.c disk.c ../lib/libswm/conflex.c
 
 all: $(PROG)
 

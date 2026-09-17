@@ -31,28 +31,7 @@ static void
 install_usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool install [--dry-run] <answer-file>\n");
-}
-
-/*
- * Turn the answer's disk field into a /dev path.  A rule such as
- * "largest-nvme" is not resolved against the survey yet; only an
- * explicit /dev path is accepted, so the
- * plan and the dry run can be exercised end to end.
- */
-static char *
-resolve_disk(const char *rule)
-{
-	char	*disk;
-
-	if (strncmp(rule, "/dev/", 5) == 0) {
-		if ((disk = strdup(rule)) == NULL)
-			err(1, "strdup");
-		return (disk);
-	}
-	warnx("disk rule '%s' is not resolvable yet; name a /dev path",
-	    rule);
-	return (NULL);
+	    "usage: swmtool install [--dry-run] [--force] <answer-file>\n");
 }
 
 int
@@ -62,11 +41,15 @@ cmd_install(int argc, char **argv)
 	struct plan		 plan;
 	const char		*bits;
 	char			*disk;
-	int			 dry = 0, i = 1;
+	int			 dry = 0, force = 0, i = 1;
 
-	if (i < argc && strcmp(argv[i], "--dry-run") == 0) {
-		dry = 1;
-		i++;
+	for (; i < argc; i++) {
+		if (strcmp(argv[i], "--dry-run") == 0)
+			dry = 1;
+		else if (strcmp(argv[i], "--force") == 0)
+			force = 1;
+		else
+			break;
 	}
 	if (argc - i != 1) {
 		install_usage();
@@ -75,7 +58,11 @@ cmd_install(int argc, char **argv)
 	if (answer_parse(argv[i], &ans) != 0)
 		return (1);
 
-	if ((disk = resolve_disk(ans.disk)) == NULL) {
+	/*
+	 * Resolve the disk against the real /sys/block.  --force lifts the
+	 * refusal to select a rule's disk that already holds data.
+	 */
+	if ((disk = disk_resolve(ans.disk, force, NULL, NULL)) == NULL) {
 		answer_free(&ans);
 		return (1);
 	}
