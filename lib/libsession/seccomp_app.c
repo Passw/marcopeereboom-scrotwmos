@@ -150,6 +150,21 @@ static const int seccomp_app[] = {
 	SYS_getuid, SYS_getgid, SYS_geteuid, SYS_getegid,
 	SYS_set_tid_address, SYS_set_robust_list,
 	SYS_sched_getaffinity, SYS_sched_yield,
+	/*
+	 * The scheduler family pthread scheduling rests on.  A browser's
+	 * thread pool calls pthread_getschedparam (sched_getparam +
+	 * sched_getscheduler) and pthread_setschedparam (sched_setscheduler
+	 * / sched_setparam, bounds-checked with sched_get_priority_min/max);
+	 * without them each call returns EPERM and the renderer spins
+	 * logging "pthread_getschedparam failed" until its threads are
+	 * useless.  These only reorder the process's OWN threads within the
+	 * cpu the cgroup already caps; they cannot touch another session.
+	 * getattr/setattr are the newer combined form glibc may use.
+	 */
+	SYS_sched_getparam, SYS_sched_getscheduler,
+	SYS_sched_setscheduler, SYS_sched_setparam,
+	SYS_sched_get_priority_min, SYS_sched_get_priority_max,
+	SYS_sched_getattr, SYS_sched_setattr,
 	SYS_setsid, SYS_setpgid, SYS_getpgid,
 
 	/* Time.  The POSIX timer family is how vim (E1286, seen) and
