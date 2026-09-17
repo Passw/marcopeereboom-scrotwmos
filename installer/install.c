@@ -40,7 +40,7 @@ cmd_install(int argc, char **argv)
 {
 	struct install_answer	 ans;
 	struct plan		 plan;
-	const char		*bits;
+	const char		*bits, *target;
 	char			*disk;
 	int			 dry = 0, force = 0, i = 1;
 
@@ -72,7 +72,12 @@ cmd_install(int argc, char **argv)
 	if (bits == NULL)
 		bits = INSTALL_BITS_DEFAULT;
 
-	if (plan_compute(&ans, disk, INSTALL_TARGET, bits, &plan) != 0) {
+	/* The mountpoint the target is assembled under; a test overrides it. */
+	target = getenv("SWM_TARGET");
+	if (target == NULL)
+		target = INSTALL_TARGET;
+
+	if (plan_compute(&ans, disk, target, bits, &plan) != 0) {
 		free(disk);
 		answer_free(&ans);
 		return (1);

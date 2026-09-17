@@ -536,6 +536,14 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 
+# swmtool install, end to end against a loop-mounted image.  Needs root,
+# the Void install tools and a reachable xbps repo; it skips cleanly when
+# any is absent, so it is safe to leave in the ladder on a plain box but
+# only really runs on the test box.
+check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo "=== Running swmtool install integration test ==="
+	@sh test_install.sh
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
