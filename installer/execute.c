@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The only PATH the root exec steps are allowed to resolve tools from. */
@@ -182,10 +183,30 @@ plan_execute(const struct plan *p)
 
 	for (i = 0; i < p->n; i++) {
 		const struct step	*s = &p->step[i];
-		int			 rc;
+		int			 rc, try;
 
 		fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
-		rc = s->kind == STEP_CMD ? run_cmd(s) : write_file(s);
+		if (s->kind != STEP_CMD) {
+			rc = write_file(s);
+		} else {
+			/*
+			 * Retry a command that opts in: unmounting a tree the
+			 * previous chroot step just left can hit a transient
+			 * EBUSY while the kernel finishes releasing it.  A few
+			 * short waits, not a lazy unmount that would leave the
+			 * loop device busy for the caller.
+			 */
+			for (try = 0; ; try++) {
+				rc = run_cmd(s);
+				if (rc == 0 || try >= s->retries)
+					break;
+				{
+					struct timespec ts = { 0, 300000000 };
+
+					(void)nanosleep(&ts, NULL);
+				}
+			}
+		}
 		if (rc != 0) {
 			warnx("install stopped at step %zu: %s", i + 1,
 			    s->desc);

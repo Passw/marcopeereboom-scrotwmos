@@ -270,8 +270,14 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	p->step[p->n - 1].outpath =
 	    xasprintf("%s/etc/scrotwmos/install-manifest.txt", target);
 
+	/*
+	 * The last chroot step (the manifest) may still be releasing the
+	 * tree when this runs; retry the unmount a few times against that
+	 * transient EBUSY rather than fail the whole install.
+	 */
 	step_cmd(p, "unmount the target", NULL,
 	    "umount", "-R", target, (char *)NULL);
+	p->step[p->n - 1].retries = 10;
 
 	free(esp);
 	free(root);

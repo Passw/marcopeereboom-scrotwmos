@@ -88,7 +88,7 @@ check-kernel: libbus libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
 	cd regress && sh test_kernel.sh
 
-check-install: swmtool swm-wl
+check-install: swmtool swm-wl vmm kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-install
 
 # The whole ladder in one word: build everything, then every suite

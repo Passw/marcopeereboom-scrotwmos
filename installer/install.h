@@ -86,6 +86,7 @@ struct step {
 	char		 *path;		/* STEP_WRITE: destination	  */
 	char		 *content;	/* STEP_WRITE: bytes		  */
 	unsigned int	  mode;		/* STEP_WRITE: file mode	  */
+	int		  retries;	/* STEP_CMD: extra tries on failure */
 };
 
 struct plan {

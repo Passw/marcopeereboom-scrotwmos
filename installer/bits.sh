@@ -56,10 +56,18 @@ die() { echo "bits: $1" >&2; exit 1; }
 sqesc() { printf "%s" "$1" | sed "s/'/'\\\\''/g"; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root (installs packages, writes $ROOT)"
-[ -x "$SRC/build/bin/swm-wl/swm-wl" ] || \
-    die "no built compositor in $SRC (run make && make vmm && make kernel)"
 [ -f "$SRC/build/kernel/index" ] || \
     die "no signed guest blob in $SRC (run make kernel)"
+
+# Preflight every artifact the tree tar will pull: a missing one must be
+# a clear message here, not a tar error swallowed by the pipe below.
+for _a in build/bin/swm-wl/swm-wl build/bin/swm-x11/swm-x11 \
+    build/bin/swm-web/swm-web build/bin/scrotwmd/scrotwmd \
+    build/bin/scrotwmctl/scrotwmctl build/installer/swmtool \
+    build/vmm/swm-vmm; do
+	[ -e "$SRC/$_a" ] || \
+	    die "missing $_a (run make && make vmm && make kernel)"
+done
 
 # ── runtime dependencies (minimal, justified, one at a time) ────────
 # A goal of the dom0 is a small dependency set, so this is NOT a bulk

@@ -216,6 +216,14 @@ main(void)
 	check(plan_execute(&p) == -1, "a missing program fails the plan");
 	plan_free(&p);
 
+	/* A retried command that never succeeds still fails, bounded. */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "always fails", NULL, "false", (char *)NULL);
+	p.step[0].retries = 2;
+	check(plan_execute(&p) == -1,
+	    "a retried command that never succeeds still fails (bounded)");
+	plan_free(&p);
+
 	(void)unlink(fpath);
 	(void)unlink(sink);
 	(void)rmdir(dir);
