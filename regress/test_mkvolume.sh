@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/scripts/mkvolume.sh"
 
 . "$ROOT/regress/tally.sh"
-PLAN=23
+PLAN=25
 
 for _t in mkfs.xfs fallocate; do
 	command -v "$_t" > /dev/null 2>&1 || skip "$_t not installed"
@@ -392,6 +392,48 @@ else
 	fail "the link at the name was not refused, or was followed"
 fi
 rm -f "$WORK/link.img"
+
+# MKVOLUME_REBUILD lifts the made-once refusal: an existing volume is
+# built fresh and replaced atomically, the new content landing and the
+# file staying the invoking user's.  The volume above carries C.UTF-8;
+# a rebuild with a different locale proves the file was actually
+# replaced, not left as it was.
+if sudo -n env MKVOLUME_REBUILD=1 VOLUME_LANG=rb_RB.UTF-8 sh "$MK" \
+    "$WORK/rootfs" "$VOL" 512M > "$WORK/mk-rebuild.log" 2>&1 && \
+    [ "$(stat -c %U "$VOL")" = "$(id -un)" ] && \
+    [ "$(stat -c %a "$VOL")" = "600" ] && [ "$(leftovers)" -eq 0 ]; then
+	MNT=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume-mnt.XXXXXX")
+	if sudo -n mount -o ro,loop "$VOL" "$MNT" 2> "$WORK/mount-rb.log" && \
+	    [ "$(sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null)" = \
+	      "LANG=rb_RB.UTF-8" ]; then
+		pass "MKVOLUME_REBUILD replaces a volume, new content and still the user's"
+	else
+		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null | sed 's/^/    /'
+		fail "the rebuilt volume kept the old content"
+	fi
+	sudo -n umount "$MNT" 2> /dev/null
+	rmdir "$MNT"
+	MNT=""
+else
+	sed 's/^/    /' "$WORK/mk-rebuild.log"
+	fail "MKVOLUME_REBUILD did not replace the existing volume"
+fi
+
+# Even a rebuild will not rename a volume over a directory: a file
+# cannot replace one, and the refusal is by name before anything is
+# built, so nothing is left behind.
+mkdir "$WORK/adir.img"
+if sudo -n env MKVOLUME_REBUILD=1 sh "$MK" "$WORK/rootfs" "$WORK/adir.img" \
+    512M > "$WORK/mk-rbdir.log" 2>&1; then
+	fail "a rebuild replaced a directory with a volume"
+elif grep -q 'is a directory, not a volume' "$WORK/mk-rbdir.log" && \
+    [ -d "$WORK/adir.img" ] && [ "$(leftovers)" -eq 0 ]; then
+	pass "a rebuild refuses a directory at the name, nothing built"
+else
+	sed 's/^/    /' "$WORK/mk-rbdir.log"
+	fail "the rebuild over a directory was refused wrong, or built something"
+fi
+rmdir "$WORK/adir.img"
 
 # A missing rootfs, a directory that is not a rootfs, the host's root
 # by name and by a link, a missing output directory, and a size XFS

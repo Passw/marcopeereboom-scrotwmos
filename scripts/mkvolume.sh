@@ -29,6 +29,15 @@
 # left behind only whole: the work happens on a name mktemp made
 # beside the output, and the rename is the last step.
 #
+# MKVOLUME_REBUILD lifts the refusal, not the invariant: this tool is
+# the recipe a VM is installed from, and a recipe must run again and
+# land the same volume.  The rebuild builds a fresh volume whole in the
+# work directory exactly as always — the file at the name is never
+# opened, never mounted, never read — and the last step replaces it
+# atomically instead of refusing.  So the operator's reproducible
+# install clobbers by intent, while the default still stops an accident
+# from re-populating a volume a guest is living on.
+#
 # Root works in directories the caller owns, and a name the caller can
 # swap for a link between a check and its use is a name root must not
 # trust: so the rootfs and the output directory are each opened once,
@@ -46,6 +55,8 @@
 #
 # size as fallocate(1) takes it: 4G, 512M; XFS wants 300M at least.
 # SUDO_UID and SUDO_GID, when sudo set them, own the volume.
+# MKVOLUME_REBUILD, set, replaces an existing volume atomically instead
+# of refusing it; sudo drops it unless it is passed with env(1).
 
 set -eu
 LC_ALL=C
@@ -90,6 +101,7 @@ done
 # through would build a volume the guest then boots with no LANG at
 # all.  regress/test_mkvolume.sh asserts the two numbers still agree.
 #
+REBUILD="${MKVOLUME_REBUILD:-}"
 LOCALE_MAX=64
 LOCALE="${VOLUME_LANG:-C.UTF-8}"
 case "$LOCALE" in
@@ -126,8 +138,18 @@ cd /proc/self/fd/8 || die "cannot enter $_dir"
 if [ -n "${SUDO_UID:-}" ] && [ "$(stat -c %u .)" != "$SUDO_UID" ]; then
 	die "$_dir: not owned by the invoking user; a volume goes in the user's own directory"
 fi
-[ ! -e "$_base" ] && [ ! -L "$_base" ] ||
-    die "$VOL exists: a volume is made once, never re-populated"
+# Made once, unless the operator asked to build the recipe again.  On a
+# rebuild anything at the name may be replaced except a directory, which
+# a file cannot be renamed over: the fresh volume is still built whole
+# below and the name is judged only at the final atomic rename, never
+# opened here.  A symlink is not followed — a real directory is -d and
+# not -L, a link to one is both, and the rename replaces the link.
+if [ -z "$REBUILD" ]; then
+	[ ! -e "$_base" ] && [ ! -L "$_base" ] ||
+	    die "$VOL exists: a volume is made once, never re-populated (MKVOLUME_REBUILD=1 to replace)"
+elif [ -d "$_base" ] && [ ! -L "$_base" ]; then
+	die "$VOL is a directory, not a volume to replace"
+fi
 
 # Said once both are pinned and before the volume is built: an
 # operator's progress line, and the point past which no name the
@@ -264,8 +286,15 @@ if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
 	chown "$SUDO_UID:$SUDO_GID" vol
 fi
 chmod 0600 vol
-# link(2) into the parent through "..": walked from this directory's
-# inode to the directory we opened and judged, whatever the caller has
-# made its name point at since; atomic, EEXIST on anything at the name.
-ln vol ../"$_base" || die "$VOL: cannot place the volume; is something there now?"
+# Into the parent through "..": walked from this directory's inode to
+# the directory we opened and judged, whatever the caller has made its
+# name point at since.  A fresh build links in, atomic, EEXIST on
+# anything at the name.  A rebuild renames over, atomic, replacing
+# whatever non-directory is there — the old volume unlinked whole, never
+# read — so the recipe lands the same file every run.
+if [ -n "$REBUILD" ]; then
+	mv -f vol ../"$_base" || die "$VOL: cannot replace the volume"
+else
+	ln vol ../"$_base" || die "$VOL: cannot place the volume; is something there now?"
+fi
 echo "mkvolume: $VOL ($SIZE) from $ROOTFS"
