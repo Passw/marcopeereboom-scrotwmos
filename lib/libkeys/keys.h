@@ -1,0 +1,173 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef LIBKEYS_KEYS_H
+#define LIBKEYS_KEYS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * keys.wrap -- the boot-crypto key hierarchy, on OpenBSD crypto.
+ *
+ * A container is a bag of independent keyslots.  Each slot wraps a
+ * 32-byte master under a credential (username + password) via
+ * bcrypt_pbkdf -> a key-encrypting key -> ChaCha20-Poly1305 authenticated
+ * encryption of the master.  Any slot whose credential matches unwraps
+ * the master it holds.  Because different slots may wrap different
+ * masters, one container can carry several worlds at once: the credential
+ * you type selects which master comes back.
+ *
+ * Deniability here is PLAUSIBLE, not cryptographic.  No slot is labelled
+ * a decoy -- a duress world is just another password slot -- so the
+ * operator's story ("these are worlds a, b, c and rescue") holds up: an
+ * examiner can see how many slots are live and which are password vs
+ * recovery, but nothing marks one world as fake.  This is deliberately
+ * NOT VeraCrypt-grade hiding (which would need a format that reveals
+ * neither the count nor the types, and constant-work unlock); true hidden
+ * deniability, if wanted, lives at the data layer.
+ *
+ * The container is bound to the blob it unlocks by a public id: the id is
+ * associated data in every slot's AEAD, so a slot lifted into a container
+ * with a different id -- a swapped or renamed keys.wrap -- fails to
+ * unwrap.  The canonical on-disk filename is a hash of that id, so the
+ * pairing is checkable before a credential is even tried.
+ *
+ * A password change re-wraps the master (keys_rewrap) -- the master, and
+ * therefore the data it protects, is never re-encrypted.  This is the
+ * OpenBSD/LUKS key hierarchy.  Every heap/stack buffer holding key
+ * material is wiped (explicit_bzero) as soon as it is done with, and no
+ * key material is routed through the vendored chacha's unwiped block tmp
+ * (see aead.c).  The one residual is that chacha computes an output block
+ * into local scalars it does not clear; those are register-resident, and
+ * clearing them would mean editing the byte-identical vendored source.
+ *
+ * The container METADATA (version, nslots, id, and each slot's
+ * type/rounds/salt/nonce) is not itself authenticated: the AEAD stops a
+ * forged master, but an attacker who can write the file can still strip a
+ * slot or roll back to an older copy.  Rollback and tamper-evidence are
+ * the boot stub's job -- a monotonic counter in TPM NV and the measured
+ * boot chain -- not this container's.
+ */
+
+#define KEYS_MASTER_LEN		32
+#define KEYS_SALT_LEN		16
+#define KEYS_NONCE_LEN		8	/* CHACHA_NONCELEN */
+#define KEYS_TAG_LEN		16	/* POLY1305_TAGLEN */
+#define KEYS_KEK_LEN		32
+#define KEYS_ID_LEN		32	/* public container id (AEAD aad)	*/
+#define KEYS_MAX_SLOTS		8
+#define KEYS_DEFAULT_ROUNDS	16	/* bcrypt_pbkdf rounds			*/
+#define KEYS_MIN_ROUNDS		8	/* floor; refuse weaker			*/
+#define KEYS_MAX_ROUNDS		64	/* ceiling; refuse a from-disk DoS	*/
+
+#define KEYS_VERSION		2	/* 2: added the blob-binding id field */
+#define KEYS_MAGIC		"SWMKEYS"	/* 8 bytes incl. NUL */
+
+/*
+ * Slot kinds.  Password and recovery worlds are openly distinguishable --
+ * plausible deniability, not hidden-volume deniability (see above).
+ */
+enum keys_slot_type {
+	KEYS_SLOT_UNUSED	= 0,
+	KEYS_SLOT_PASSWORD	= 1,	/* a username+password world	*/
+	KEYS_SLOT_RECOVERY	= 2,	/* a recovery credential	*/
+	KEYS_SLOT_TPM		= 3	/* reserved: TPM-sealed (later)	*/
+};
+
+struct keys_slot {
+	uint8_t		type;
+	uint32_t	rounds;
+	uint8_t		salt[KEYS_SALT_LEN];
+	uint8_t		nonce[KEYS_NONCE_LEN];
+	uint8_t		wrapped[KEYS_MASTER_LEN];
+	uint8_t		tag[KEYS_TAG_LEN];
+};
+
+struct keys_wrap {
+	uint32_t		version;
+	uint32_t		nslots;
+	uint8_t			id[KEYS_ID_LEN];	/* blob-binding id */
+	struct keys_slot	slot[KEYS_MAX_SLOTS];
+};
+
+/* On-disk serialized size of a container. */
+#define KEYS_WRAP_WIRE_LEN \
+	(8 + 4 + 4 + KEYS_ID_LEN + KEYS_MAX_SLOTS * (1 + 4 + KEYS_SALT_LEN + \
+	 KEYS_NONCE_LEN + KEYS_MASTER_LEN + KEYS_TAG_LEN))
+
+/* Fill buf with len cryptographically random bytes.  0 ok, -1 fail. */
+int	keys_random(void *buf, size_t len);
+
+/* Zero a container to an empty, versioned state (id all-zero: unbound). */
+void	keys_init(struct keys_wrap *kw);
+
+/*
+ * Set the container's blob-binding id (copied).  Bind it before adding
+ * slots: the id is associated data in every slot's AEAD, so slots added
+ * under one id will not unwrap under another.  idlen must be KEYS_ID_LEN.
+ * Returns 0, or -1 on a bad length.
+ */
+int	keys_set_id(struct keys_wrap *kw, const uint8_t *id, size_t idlen);
+
+/* Generate a fresh random master.  0 ok, -1 fail. */
+int	keys_gen_master(uint8_t master[KEYS_MASTER_LEN]);
+
+/*
+ * Add a slot that wraps master under (user, pass).  rounds 0 uses the
+ * default; a non-zero rounds is clamped to [KEYS_MIN_ROUNDS,
+ * KEYS_MAX_ROUNDS].  Returns the new slot index, or -1 (no free slot /
+ * RNG / crypto failure).  user may be "" but not NULL.
+ */
+int	keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
+	    const uint8_t master[KEYS_MASTER_LEN], const char *user,
+	    const char *pass, uint32_t rounds);
+
+/*
+ * Try every slot against (user, pass); on the first whose authentication
+ * tag verifies, write that slot's master to master_out and return the
+ * slot index.  master_out is zeroed on entry, so a failed unwrap (return
+ * -1: wrong credential, wrong container id, or tamper) leaves it all-zero,
+ * never a stale secret -- a caller that ignores the return does not act on
+ * another world's master.  Constant-work across slots is not promised
+ * (plausible, not hidden, deniability); the AEAD tag is the authentication.
+ */
+int	keys_unwrap(const struct keys_wrap *kw, const char *user,
+	    const char *pass, uint8_t master_out[KEYS_MASTER_LEN]);
+
+/*
+ * Re-wrap slot with the same master under a new credential (a password
+ * change): the master is unchanged, so no data is re-encrypted.  Atomic --
+ * the existing slot is preserved and only replaced once the new wrap
+ * succeeds, so a failed change never destroys a working keyslot.  Returns
+ * 0, or -1 on a bad index / RNG / crypto failure.
+ */
+int	keys_rewrap(struct keys_wrap *kw, unsigned int slot,
+	    const uint8_t master[KEYS_MASTER_LEN], const char *user,
+	    const char *pass, uint32_t rounds);
+
+/*
+ * Serialize kw to buf (little-endian, fixed layout).  Returns the number
+ * of bytes written (KEYS_WRAP_WIRE_LEN), or 0 if buflen is too small.
+ */
+size_t	keys_serialize(const struct keys_wrap *kw, uint8_t *buf,
+	    size_t buflen);
+
+/* Parse a serialized container.  0 ok, -1 on a bad magic/version/size. */
+int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
+	    size_t buflen);
+
+#endif /* LIBKEYS_KEYS_H */

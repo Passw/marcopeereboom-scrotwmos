@@ -2,7 +2,7 @@ BUILDDIR := $(CURDIR)/build
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
-all: libcompat libswm libbus libsession swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool
+all: libcompat libswm libbus libsession libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool
 
 libcompat:
 	cd lib/libcompat && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -15,6 +15,9 @@ libbus:
 
 libsession:
 	cd lib/libsession && $(MAKE) BUILDDIR=$(BUILDDIR)
+
+libkeys:
+	cd lib/libkeys && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 swm-x11: libswm libcompat
 	cd bin/swm-x11 && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -39,7 +42,7 @@ swmtool:
 clean:
 	rm -rf $(BUILDDIR)
 
-test: libswm libbus libsession libcompat swmtool
+test: libswm libbus libsession libcompat libkeys swmtool
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
 
 check-x11: swm-x11 libcompat
@@ -110,4 +113,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: agent kernel vmm check-kernel check-vm check-install check-boot check-all check-seat check-root all libcompat libswm libbus libsession swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: agent kernel vmm check-kernel check-vm check-install check-boot check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

@@ -35,9 +35,10 @@ LIBSWM = $(BUILDDIR)/lib/libswm/libswm.a
 LIBBUS = $(BUILDDIR)/lib/libbus/libbus.a
 LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
 LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
+LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute
+TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat
 # Helpers the root-only dataplane isolation test drives.
@@ -101,6 +102,10 @@ $(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h | $(B)
 # disk.  Links execute.c (and plan.c for plan_free).
 $(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../installer/install.h | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c
+
+# The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
+$(B)/test_keys: test_keys.c $(LIBKEYS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_keys.c $(LIBKEYS)
 
 $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_msg.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -361,6 +366,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running install guard test (through the binary) ==="
 	@sh test_install_guard.sh
+	@echo ""
+	@echo "=== Running keys.wrap boot-crypto tests ==="
+	@$(B)/test_keys
 	@echo ""
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg
