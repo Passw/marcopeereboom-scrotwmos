@@ -57,9 +57,9 @@ cgroup_guard
 GRIM="$(command -v grim 2>/dev/null || true)"
 WTYPE="$(command -v wtype 2>/dev/null || true)"
 WLRCTL="$(command -v wlrctl 2>/dev/null || true)"
-PY="$(command -v python3 2>/dev/null || true)"
-[ -n "$GRIM" ] && [ -n "$WTYPE" ] && [ -n "$WLRCTL" ] && [ -n "$PY" ] ||
-    skip "grim, wtype, wlrctl or python3 not installed"
+PPMREGION="$ROOT/build/regress/ppm_region"
+[ -n "$GRIM" ] && [ -n "$WTYPE" ] && [ -n "$WLRCTL" ] && [ -x "$PPMREGION" ] ||
+    skip "grim, wtype, wlrctl or ppm_region not available"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/busptr.XXXXXX")
 HOMEDIR="$WORK/home"
@@ -150,28 +150,7 @@ EOF
 	sleep 3
 	env_run "$GRIM" -o HEADLESS-1 -t ppm "$WORK/s.ppm"
 	sudo -n chown "$(id -un)" "$WORK/s.ppm" 2>/dev/null || true
-	set -- $("$PY" - "$WORK/s.ppm" "$_color" <<'PY'
-import sys
-path, hexc = sys.argv[1], sys.argv[2]
-R, G, B = int(hexc[0:2], 16), int(hexc[2:4], 16), int(hexc[4:6], 16)
-f = open(path, 'rb')
-if f.readline().strip() != b'P6':
-    print(-1, -1); sys.exit(0)
-l = f.readline()
-while l.startswith(b'#'):
-    l = f.readline()
-w, h = map(int, l.split())
-f.readline()
-d = f.read()
-for y in range(h):
-    row = y * w
-    for x in range(w):
-        i = (row + x) * 3
-        if abs(d[i]-R) < 24 and abs(d[i+1]-G) < 24 and abs(d[i+2]-B) < 24:
-            print(x, y); sys.exit(0)
-print(-1, -1)
-PY
-)
+	set -- $("$PPMREGION" -f -c "$_color" "$WORK/s.ppm")
 	_ox="$1"; _oy="$2"
 	if [ "$_ox" -lt 0 ]; then
 		kill_wm

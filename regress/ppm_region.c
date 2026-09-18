@@ -32,7 +32,14 @@
  * color (±16 per channel) instead of non-black ones — used to tell
  * differently colored windows apart in stacking tests.
  *
+ * With -f (find; requires -c) it does not measure a region: it scans the
+ * whole image for the first pixel matching the color and prints "x y"
+ * (or "-1 -1" if none), always exiting 0 — used to locate a colored
+ * window on screen (replaces an inline PPM parser a test used to shell
+ * out to).
+ *
  * usage: ppm_region [-c RRGGBB] file.ppm x0 y0 x1 y1 [minpct [maxpct]]
+ *        ppm_region -f -c RRGGBB file.ppm
  */
 
 #include <stdio.h>
@@ -49,10 +56,12 @@ main(int argc, char *argv[])
 	long		 nonblack, total, want;
 	double		 minpct, maxpct, pct;
 	int		 w, h, maxval, x0, y0, x1, y1, x, y, ch, use_color;
+	int		 use_find;
 	uint8_t		 cr = 0, cg = 0, cb = 0;
 
 	use_color = 0;
-	while ((ch = getopt(argc, argv, "c:")) != -1) {
+	use_find = 0;
+	while ((ch = getopt(argc, argv, "c:f")) != -1) {
 		switch (ch) {
 		case 'c':
 			want = strtol(optarg, NULL, 16);
@@ -61,6 +70,9 @@ main(int argc, char *argv[])
 			cb = want & 0xff;
 			use_color = 1;
 			break;
+		case 'f':
+			use_find = 1;
+			break;
 		default:
 			return (2);
 		}
@@ -68,18 +80,28 @@ main(int argc, char *argv[])
 	argc -= optind - 1;
 	argv += optind - 1;
 
-	if (argc < 6 || argc > 8) {
-		fprintf(stderr,
-		    "usage: ppm_region [-c RRGGBB] file.ppm x0 y0 x1 y1 "
-		    "[minpct [maxpct]]\n");
-		return (2);
-	}
-	minpct = (argc >= 7) ? atof(argv[6]) : 50.0;
-	maxpct = (argc == 8) ? atof(argv[7]) : 100.0;
-	if (minpct <= 0.0 || minpct > 100.0 || maxpct < minpct ||
-	    maxpct > 100.0) {
-		fprintf(stderr, "invalid minpct/maxpct\n");
-		return (2);
+	if (use_find) {
+		if (!use_color || argc != 2) {
+			fprintf(stderr,
+			    "usage: ppm_region -f -c RRGGBB file.ppm\n");
+			return (2);
+		}
+		minpct = 0.0;
+		maxpct = 0.0;
+	} else {
+		if (argc < 6 || argc > 8) {
+			fprintf(stderr,
+			    "usage: ppm_region [-c RRGGBB] file.ppm x0 y0 x1 y1 "
+			    "[minpct [maxpct]]\n");
+			return (2);
+		}
+		minpct = (argc >= 7) ? atof(argv[6]) : 50.0;
+		maxpct = (argc == 8) ? atof(argv[7]) : 100.0;
+		if (minpct <= 0.0 || minpct > 100.0 || maxpct < minpct ||
+		    maxpct > 100.0) {
+			fprintf(stderr, "invalid minpct/maxpct\n");
+			return (2);
+		}
 	}
 
 	f = fopen(argv[1], "rb");
@@ -111,6 +133,31 @@ main(int argc, char *argv[])
 		return (2);
 	}
 	fclose(f);
+
+	/*
+	 * Find mode: scan the whole image for the first color match, print
+	 * its coordinates (or -1 -1), and exit 0.  Same ±16 tolerance as the
+	 * region color match.
+	 */
+	if (use_find) {
+		for (y = 0; y < h; y++) {
+			for (x = 0; x < w; x++) {
+				const uint8_t	*p =
+				    rgb + ((size_t)y * w + x) * 3;
+
+				if (abs(p[0] - cr) <= 16 &&
+				    abs(p[1] - cg) <= 16 &&
+				    abs(p[2] - cb) <= 16) {
+					printf("%d %d\n", x, y);
+					free(rgb);
+					return (0);
+				}
+			}
+		}
+		printf("-1 -1\n");
+		free(rgb);
+		return (0);
+	}
 
 	x0 = atoi(argv[2]);
 	y0 = atoi(argv[3]);
