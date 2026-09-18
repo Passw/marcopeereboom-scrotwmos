@@ -293,8 +293,41 @@ main(void)
 		    "the resolved package manifest is captured to a file");
 	}
 
+	/* A controlled /etc/default/grub; no serial without the answer key. */
+	{
+		int	ig = find_write(&p, "/etc/default/grub");
+
+		check(ig >= 0 &&
+		    strstr(p.step[ig].content, "GRUB_DISTRIBUTOR=\"scrotwmos\"")
+		    && strstr(p.step[ig].content, "console=ttyS") == NULL,
+		    "a controlled /etc/default/grub, no serial by default");
+		/* It must precede grub-mkconfig so it is picked up. */
+		check(ig < find_chroot(&p, "grub-mkconfig"),
+		    "/etc/default/grub is written before grub-mkconfig");
+	}
+
 	plan_free(&p);
-	answer_free(ans);
+	answer_free(ans);	/* answer_from reuses one static; free before reuse */
+
+	/* With serial_console set, the console rides onto the kernel cmdline. */
+	{
+		struct install_answer	*ans2 = answer_from(
+		    "keyboard = us\ndisk = largest\nhostname = h\nuser = u\n"
+		    "password_hash = $6$a$b\ntimezone = UTC\n"
+		    "serial_console = ttyS0,115200\n");
+		struct plan		 sp;
+		int			 ig;
+
+		check(plan_compute(ans2, "/dev/vda", "/mnt", "b", &sp) == 0,
+		    "plan_compute succeeds with a serial console");
+		ig = find_write(&sp, "/etc/default/grub");
+		check(ig >= 0 &&
+		    strstr(sp.step[ig].content, "console=ttyS0,115200") &&
+		    strstr(sp.step[ig].content, "GRUB_SERIAL_COMMAND"),
+		    "serial_console adds console=ttyS0 and a GRUB serial command");
+		plan_free(&sp);
+		answer_free(ans2);
+	}
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

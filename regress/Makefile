@@ -547,6 +547,12 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running swmtool install integration test ==="
 	@sh test_install.sh
 
+# Boots the installed image under qemu/OVMF and reads the serial console.
+# Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
+check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
+	@sh test_boot.sh
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.

@@ -46,6 +46,7 @@ struct install_answer {
 	char	*password_hash;	/* crypt(3) hash for that account	*/
 	char	*timezone;	/* e.g. "UTC", "America/Chicago"	*/
 	char	*repo;		/* xbps repo URL or local path		*/
+	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/
 };
 
 /* The default repo when the answer file names none. */

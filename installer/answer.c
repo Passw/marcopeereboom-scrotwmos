@@ -129,6 +129,15 @@ v_repo(const char *s)
 	return (charset(s, LOWER UPPER DIGIT "/._~:?#@!$&'()*+,;=%-", 256));
 }
 
+/* A serial console: a tty device with an optional speed, e.g. ttyS0,115200. */
+static int
+v_serial(const char *s)
+{
+	if (strncmp(s, "tty", 3) != 0)
+		return (-1);
+	return (charset(s, LOWER UPPER DIGIT ",", 32));
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -149,6 +158,7 @@ static const struct field fields[] = {
 	{ "password_hash",	offsetof(struct install_answer, password_hash),	1, v_hash },
 	{ "timezone",		offsetof(struct install_answer, timezone),	1, v_timezone },
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
+	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
@@ -282,5 +292,6 @@ answer_free(struct install_answer *ans)
 	free(ans->password_hash);
 	free(ans->timezone);
 	free(ans->repo);
+	free(ans->serial_console);
 	memset(ans, 0, sizeof(*ans));
 }
