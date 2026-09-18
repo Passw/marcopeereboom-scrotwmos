@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=5
+PLAN=9
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -78,5 +78,42 @@ fi
 "$SWMTOOL" install > /dev/null 2>&1
 [ $? -eq 2 ] && pass "no answer file is a usage error (exit 2)" \
 	|| fail "missing answer file was not a usage error"
+
+# 5: encrypt = yes with no passphrase is refused (before any disk work).
+cat > "$WORK/enc" <<'EOF'
+keyboard = us
+disk = /dev/swmtool-guard-not-a-real-disk
+hostname = guardbox
+user = guard
+password_hash = $6$abc$0123456789
+timezone = UTC
+encrypt = yes
+EOF
+out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install "$WORK/enc" 2>&1)
+echo "$out" | grep -q "no passphrase supplied" \
+	&& pass "encrypt with an empty passphrase is refused" \
+	|| fail "empty passphrase not refused" "$out"
+
+# 6: a too-short passphrase is refused.
+out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install "$WORK/enc" 2>&1)
+echo "$out" | grep -q "too short" \
+	&& pass "a too-short passphrase is refused" \
+	|| fail "short passphrase not refused" "$out"
+
+# 7: a newline-only passphrase file is refused (not a zero-length key).
+printf '\n' > "$WORK/pp"
+out=$("$SWMTOOL" install --passphrase-file "$WORK/pp" "$WORK/enc" 2>&1)
+echo "$out" | grep -q "no passphrase supplied" \
+	&& pass "a blank passphrase file is refused" \
+	|| fail "blank passphrase file not refused" "$out"
+
+# 8: the dry run of an encrypted install leaks NO secret (passphrase or hash).
+out=$(SWM_LUKS_PASSPHRASE=correcthorsebattery "$SWMTOOL" install --dry-run \
+	"$WORK/enc" 2>&1)
+if echo "$out" | grep -qE 'correcthorsebattery|0123456789'; then
+	fail "the dry run leaked a secret" "$out"
+else
+	pass "the dry run of an encrypted install leaks no secret"
+fi
 
 tally_done

@@ -25,6 +25,7 @@
 
 #include "installer/install.h"
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -211,7 +212,10 @@ plan_execute(struct plan *p)
 			 * command has consumed it -- wipe it now, not later.
 			 */
 			if (s->secret && s->input != NULL) {
-				explicit_bzero(s->input, strlen(s->input));
+				size_t	n = strlen(s->input);
+
+				(void)munlock(s->input, n + 1);
+				explicit_bzero(s->input, n);
 				free(s->input);
 				s->input = NULL;
 			}

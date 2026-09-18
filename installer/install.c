@@ -204,6 +204,15 @@ cmd_install(int argc, char **argv)
 		install_usage();
 		return (2);
 	}
+
+	/*
+	 * Never dump core: the password hash is in memory on EVERY install
+	 * (encrypted or not), so this must be unconditional and before the
+	 * answer -- with its hash -- is parsed.  It also makes the process's
+	 * /proc entries root-only, closing the environ window for the passphrase.
+	 */
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+
 	if (answer_parse(argv[i], &ans) != 0)
 		return (1);
 
@@ -243,8 +252,6 @@ cmd_install(int argc, char **argv)
 		if ((passphrase = strdup("<passphrase>")) == NULL)
 			err(1, "strdup");
 	} else if (encrypt) {
-		/* Never dump core with the key in the image. */
-		(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 		passphrase = read_passphrase(passfile);
 		(void)unsetenv("SWM_LUKS_PASSPHRASE");	/* even on the file path */
 		if (passphrase == NULL) {
@@ -272,11 +279,16 @@ cmd_install(int argc, char **argv)
 	have_plan = 1;
 
 	/*
-	 * plan_compute has copied the passphrase into the steps that need it;
-	 * this copy is done, so wipe it now -- not at cleanup.  The step
-	 * copies are wiped by plan_execute the instant each is consumed.
+	 * plan_compute has copied every secret it needs into the steps, so the
+	 * originals are done -- wipe them now, not at cleanup.  The step copies
+	 * are wiped by plan_execute the instant each is consumed.
 	 */
 	wipe_free(&passphrase);
+	if (ans.password_hash != NULL) {
+		explicit_bzero(ans.password_hash, strlen(ans.password_hash));
+		free(ans.password_hash);
+		ans.password_hash = NULL;
+	}
 
 	if (dry) {
 		plan_render(&plan, stdout);

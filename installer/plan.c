@@ -26,6 +26,8 @@
 
 #include "installer/install.h"
 
+#include <sys/mman.h>
+
 #include <ctype.h>
 #include <err.h>
 #include <stdarg.h>
@@ -120,6 +122,22 @@ step_write(struct plan *p, const char *desc, char *path, char *content,
 	s->mode = mode;
 }
 
+/*
+ * Mark the last-added step as carrying a secret on its stdin: its stored
+ * copy is wiped at point-of-use (plan_execute) with a plan_free backstop,
+ * and it is mlock'd here so it cannot page to swap during the -- possibly
+ * long -- window before it is consumed.
+ */
+static void
+step_mark_secret(struct plan *p)
+{
+	struct step	*s = &p->step[p->n - 1];
+
+	s->secret = 1;
+	if (s->input != NULL)
+		(void)mlock(s->input, strlen(s->input) + 1);	/* best effort */
+}
+
 char *
 part_name(const char *disk, int n)
 {
@@ -207,11 +225,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "--pbkdf", "pbkdf2", "--iter-time", "5000",
 		    "--cipher", "aes-xts-plain64", "--key-size", "512",
 		    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
-		p->step[p->n - 1].secret = 1;
+		step_mark_secret(p);
 		step_cmd(p, "open the encrypted root", passphrase,
 		    "cryptsetup", "open", "--type", "luks2", root, mapname,
 		    (char *)NULL);
-		p->step[p->n - 1].secret = 1;
+		step_mark_secret(p);
 	}
 	/*
 	 * GRUB reads /boot from this root, so the xfs must use only
@@ -372,7 +390,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 		step_cmd(p, "set the login password (hash, off argv)", creds,
 		    "chroot", target, "chpasswd", "--encrypted", (char *)NULL);
-		p->step[p->n - 1].secret = 1;
+		step_mark_secret(p);
 		explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
 		free(creds);
 	}
@@ -445,8 +463,8 @@ plan_render(const struct plan *p, FILE *out)
 				fprintf(out, " > %s", s->outpath);
 			fprintf(out, "\n");
 			if (s->input != NULL)
-				fprintf(out, "      (stdin: %zu bytes)\n",
-				    strlen(s->input));
+				fprintf(out, "      (stdin: %s)\n",
+				    s->secret ? "secret" : "data");
 		} else {
 			fprintf(out, "      > %s (mode %04o, %zu bytes)\n",
 			    s->path, s->mode, strlen(s->content));
@@ -469,8 +487,12 @@ plan_free(struct plan *p)
 		 * dry run) so a passphrase copy is never freed in the clear.
 		 */
 		if (s->input != NULL) {
-			if (s->secret)
-				explicit_bzero(s->input, strlen(s->input));
+			if (s->secret) {
+				size_t	n = strlen(s->input);
+
+				(void)munlock(s->input, n + 1);
+				explicit_bzero(s->input, n);
+			}
 			free(s->input);
 		}
 		free(s->outpath);

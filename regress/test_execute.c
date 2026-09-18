@@ -224,6 +224,48 @@ main(void)
 	    "a retried command that never succeeds still fails (bounded)");
 	plan_free(&p);
 
+	/*
+	 * A secret step's input is wiped at point of use: after the command
+	 * has consumed it, plan_execute clears and frees it (input == NULL),
+	 * so the passphrase does not outlive its single use.
+	 */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "consume a secret", "s3kr1t", "cat", (char *)NULL);
+	p.step[0].secret = 1;
+	check(plan_execute(&p) == 0 && p.step[0].input == NULL,
+	    "a secret step's input is wiped and freed at point of use");
+	plan_free(&p);
+
+	/* A secret step is wiped even when the command FAILS. */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "secret to a failing command", "s3kr1t", "false",
+	    (char *)NULL);
+	p.step[0].secret = 1;
+	check(plan_execute(&p) == -1 && p.step[0].input == NULL,
+	    "a secret is wiped even when its step fails");
+	plan_free(&p);
+
+	/* A non-secret step's input is NOT nulled by execute (contrast). */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "non-secret stdin", "plain", "cat", (char *)NULL);
+	check(plan_execute(&p) == 0 && p.step[0].input != NULL,
+	    "a non-secret step's input is left for plan_free");
+	plan_free(&p);
+
+	/*
+	 * An ignore_fail step whose command fails does NOT fail the plan, and
+	 * a following step still runs.
+	 */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "best-effort failure", NULL, "false", (char *)NULL);
+	p.step[0].ignore_fail = 1;
+	add_cmd(&p, "runs anyway", NULL, "touch", marker, (char *)NULL);
+	(void)unlink(marker);
+	check(plan_execute(&p) == 0 && stat(marker, &st) == 0,
+	    "an ignore_fail step's failure is non-fatal and the plan continues");
+	(void)unlink(marker);
+	plan_free(&p);
+
 	(void)unlink(fpath);
 	(void)unlink(sink);
 	(void)rmdir(dir);
