@@ -420,6 +420,23 @@ main(void)
 		    strstr(ep.step[i_grub2].content, uuid),
 		    "grub enables cryptodisk and passes rd.luks.uuid");
 
+		/* cryptsetup must be installed into the target, or dracut omits
+		 * the crypt module and the encrypted root cannot unlock at boot. */
+		{
+			size_t	k;
+			int	i_cs = -1;
+
+			for (k = 0; k < ep.n; k++)
+				if (ep.step[k].kind == STEP_CMD &&
+				    strcmp(ep.step[k].argv[0], "xbps-install") == 0 &&
+				    cmd_has(&ep.step[k], "cryptsetup")) {
+					i_cs = (int)k;
+					break;
+				}
+			check(i_cs >= 0 && i_cs < i_grub2,
+			    "cryptsetup is installed into the target before initramfs");
+		}
+
 		i_ct = find_write(&ep, "/etc/crypttab");
 		check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
 		    strstr(ep.step[i_ct].content, "swmroot"),

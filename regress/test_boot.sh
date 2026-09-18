@@ -14,17 +14,19 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The installed disk actually boots.  swmtool install writes a file
-# standing in for a disk, with serial_console set in the answer, and this
-# boots that image under qemu/OVMF and reads the serial line: firmware ->
-# our removable GRUB -> the Void kernel -> our provisioned userspace,
-# hostname and all.  It is the runtime proof the on-disk artifacts the
-# integration test checks are not just correct-looking but bootable.
+# The installed disk actually boots -- two legs sharing one machinery:
+#   plaintext: swmtool install writes a file standing in for a disk, and
+#     we boot it under qemu/OVMF and read the serial line: firmware -> our
+#     removable GRUB -> the Void kernel -> our provisioned userspace.
+#   encrypted: the same, with encrypt = yes, and we type the LUKS
+#     passphrase at both boot prompts (GRUB cryptomount, then dracut) over
+#     the serial console via the qemu_unlock C driver, proving the encrypted
+#     image really unlocks and boots -- not just that the on-disk artifacts
+#     look right.
 #
-# The serial console is a real dom0 feature (serial_console in the
-# answer), so nothing is tampered with after the install.  swm-wl itself
-# does not composite headless (no VT/DRM to observe here); that is proven
-# on real glass, not in this test.
+# serial_console is a real dom0 feature, so nothing is tampered with after
+# the install.  swm-wl itself does not composite headless (no VT/DRM to
+# observe here); that is proven on real glass, not in this test.
 #
 # Test box only: root, the Void toolchain, a repo, /dev/kvm and the edk2
 # firmware -- each a clean skip when absent.
@@ -36,12 +38,14 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 BITS="$ROOT/installer/bits.sh"
+DRIVER="$ROOT/build/regress/qemu_unlock"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
-BOOT_SECS="${BOOT_SECS:-75}"
+BOOT_SECS="${BOOT_SECS:-90}"
+CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
-PLAN=4
+PLAN=7
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$ROOT/build/bin/swm-wl/swm-wl" ] || skip "no built swm-wl (make)"
@@ -50,87 +54,161 @@ PLAN=4
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
+[ -x "$DRIVER" ] || skip "no qemu_unlock driver (make -C regress)"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
-for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install chroot; do
+for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install chroot \
+    cryptsetup; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
 sudo -n xbps-install -S -n > /dev/null 2>&1 || skip "no reachable xbps repo"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot.XXXXXX")
-IMG="$WORK/dom0.img"
-TARGET="$WORK/target"
-VARS="$WORK/vars.fd"
-SERIAL="$WORK/serial.log"
 LOOP=""
 QPID=""
-mkdir -p "$TARGET"
 
 cleanup() {
 	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
-	sudo -n umount -R "$TARGET" 2>/dev/null || true
+	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
+	# A crypt install that died mid-way can leave the mapper open, holding
+	# the loop device; close it (deterministic name) before detaching.
+	[ -e /dev/mapper/swmroot ] && \
+	    sudo -n cryptsetup close swmroot 2>/dev/null || true
 	[ -n "$LOOP" ] && sudo -n losetup -d "$LOOP" 2>/dev/null || true
+	# The install rbinds host /dev,/proc,/sys under a target; never rm
+	# while a mount remains, or rm -rf would recurse into real /dev.
 	if grep -q " $WORK" /proc/mounts 2>/dev/null; then
 		echo "test_boot: WARNING: mounts remain under $WORK; not rm'ing" >&2
+		grep " $WORK" /proc/mounts >&2 || true
 		return
 	fi
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM HUP
 
-truncate -s 8G "$IMG"
-LOOP=$(sudo -n losetup -fP --show "$IMG") || { skip_note "losetup" "$PLAN"; tally_done; }
+# build_image <tag> <img> <hostname> <encrypt:yes|no> -- writes an answer,
+# installs onto a fresh loop-backed image, detaches the loop.  Returns 0 on
+# a completed install.  The passphrase (encrypted case) is passed by env,
+# never on argv.
+build_image() {
+	_tag=$1; _img=$2; _host=$3; _enc=$4
+	_target="$WORK/target-$_tag"
+	_ans="$WORK/answer-$_tag"
+	_ilog="$WORK/install-$_tag.log"
+	mkdir -p "$_target"
 
-cat > "$WORK/answer" <<EOF
-keyboard = us
-disk = $LOOP
-hostname = qbootbox
-user = marco
-password_hash = \$6\$rounds=4096\$abcd\$0123456789
-timezone = UTC
-serial_console = ttyS0,115200
-EOF
+	truncate -s 8G "$_img"
+	LOOP=$(sudo -n losetup -fP --show "$_img") || return 1
 
-# Install (the real destructive path, onto the loop-backed file).
-if sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" SCROTWMOS_SRC="$ROOT" \
-    "$SWMTOOL" install "$WORK/answer" > "$WORK/install.log" 2>&1; then
-	pass "swmtool install produced the image"
+	{
+		printf 'keyboard = us\n'
+		printf 'disk = %s\n' "$LOOP"
+		printf 'hostname = %s\n' "$_host"
+		printf 'user = marco\n'
+		printf 'password_hash = $6$rounds=4096$abcd$0123456789\n'
+		printf 'timezone = UTC\n'
+		printf 'serial_console = ttyS0,115200\n'
+		[ "$_enc" = yes ] && printf 'encrypt = yes\n'
+	} > "$_ans"
+
+	if [ "$_enc" = yes ]; then
+		_penv="SWM_LUKS_PASSPHRASE=$CRYPT_PASS"
+	else
+		_penv="SWM_IGNORED=1"
+	fi
+	if sudo -n env "$_penv" SWM_TARGET="$_target" SWM_BITS="$BITS" \
+	    SCROTWMOS_SRC="$ROOT" "$SWMTOOL" install "$_ans" \
+	    > "$_ilog" 2>&1; then
+		_rc=0
+	else
+		sed 's/^/    /' "$_ilog" | tail -30
+		_rc=1
+	fi
+	sudo -n losetup -d "$LOOP" 2>/dev/null || true
+	LOOP=""
+	return $_rc
+}
+
+# ---- leg 1: plaintext ----
+PIMG="$WORK/plain.img"
+if build_image plain "$PIMG" qbootbox no; then
+	pass "plaintext: swmtool install produced the image"
 else
-	sed 's/^/    /' "$WORK/install.log" | tail -30
-	fail "swmtool install failed"
-	skip_note "no image to boot" 3
+	fail "plaintext: swmtool install failed"
+	skip_note "no plaintext image to boot" 2
+	PLAINSKIP=1
+fi
+
+if [ "${PLAINSKIP:-0}" != 1 ]; then
+	PVARS="$WORK/plain-vars.fd"; PSER="$WORK/plain-serial.log"
+	cp "$OVMF_VARS" "$PVARS"
+	timeout "$BOOT_SECS" qemu-system-x86_64 -M q35 -cpu host -m 2048 \
+	    -enable-kvm \
+	    -drive if=pflash,unit=0,format=raw,readonly=on,file="$OVMF" \
+	    -drive if=pflash,unit=1,format=raw,file="$PVARS" \
+	    -drive file="$PIMG",format=raw,if=virtio \
+	    -device virtio-gpu -display none \
+	    -serial file:"$PSER" -no-reboot < /dev/null > "$WORK/pq.log" 2>&1 &
+	QPID=$!
+	wait "$QPID" 2>/dev/null || true
+	QPID=""
+	# Key off guest-controlled markers, not a firmware debug print that a
+	# release OVMF may omit: "Welcome to Void" proves GRUB -> kernel ->
+	# runit; the hostname proves it was OUR install.
+	grep -aq 'Welcome to Void' "$PSER" 2>/dev/null \
+		&& pass "plaintext: GRUB -> Void kernel -> userspace" \
+		|| { sed 's/^/    /' "$PSER" 2>/dev/null | tail -20; \
+		     fail "plaintext: did not reach Void userspace"; }
+	grep -aq "hostname to 'qbootbox'" "$PSER" 2>/dev/null \
+		&& pass "plaintext: booted OUR install (hostname from the answer)" \
+		|| fail "plaintext: did not apply our hostname"
+fi
+
+# ---- leg 2: encrypted (unlock at GRUB + dracut over serial) ----
+CBOOT=$((BOOT_SECS + 60))	# encrypted boot: two pbkdf2 unlocks, slower
+EIMG="$WORK/crypt.img"
+if build_image crypt "$EIMG" qcryptbox yes; then
+	pass "encrypted: swmtool install produced the LUKS image"
+else
+	fail "encrypted: swmtool install failed"
+	skip_note "no encrypted image to boot" 3
 	tally_done
 fi
-sudo -n losetup -d "$LOOP" 2>/dev/null || true
-LOOP=""
 
-# Boot it: OVMF (split pflash; x86_64 shares the i386 vars template),
-# virtio disk, virtio-gpu, headless, serial to a file.  The dom0 does not
-# power off on its own, so qemu runs until the timeout; we read what the
-# boot wrote in that window.
-cp "$OVMF_VARS" "$VARS"
-timeout "$BOOT_SECS" qemu-system-x86_64 -M q35 -cpu host -m 2048 \
-    -enable-kvm \
-    -drive if=pflash,unit=0,format=raw,readonly=on,file="$OVMF" \
-    -drive if=pflash,unit=1,format=raw,file="$VARS" \
-    -drive file="$IMG",format=raw,if=virtio \
-    -device virtio-gpu -display none \
-    -serial file:"$SERIAL" -no-reboot < /dev/null > "$WORK/qemu.log" 2>&1 &
-QPID=$!
-wait "$QPID" 2>/dev/null || true
-QPID=""
+# Positive: the CORRECT passphrase unlocks (GRUB + dracut) and boots.
+EVARS="$WORK/crypt-vars.fd"; ELOG="$WORK/crypt-boot.log"
+cp "$OVMF_VARS" "$EVARS"
+SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
+    --img "$EIMG" --ovmf "$OVMF" --vars "$EVARS" \
+    --expect "hostname to 'qcryptbox'" --timeout "$CBOOT" \
+    > "$ELOG" 2>"$WORK/crypt-driver.log"
+ERC=$?
 
-# Read the serial line for the boot chain.
-grep -aq 'BdsDxe: starting' "$SERIAL" 2>/dev/null \
-	&& pass "OVMF started the removable boot entry (our GRUB)" \
-	|| { sed 's/^/    /' "$SERIAL" 2>/dev/null | tail -20; \
-	     fail "firmware did not start our boot entry"; }
+grep -aiq 'passphrase' "$ELOG" 2>/dev/null \
+	&& pass "encrypted: the boot prompted for a passphrase (LUKS is live)" \
+	|| { sed 's/^/    /' "$ELOG" 2>/dev/null | tail -20; \
+	     fail "encrypted: no passphrase prompt seen (was it encrypted?)"; }
 
-grep -aq 'Welcome to Void' "$SERIAL" 2>/dev/null \
-	&& pass "the Void kernel booted to userspace (runit)" \
-	|| fail "did not reach Void userspace"
+[ $ERC -eq 0 ] \
+	&& pass "encrypted: the correct passphrase unlocked and booted us" \
+	|| { sed 's/^/    /' "$WORK/crypt-driver.log" 2>/dev/null | tail -5; \
+	     fail "encrypted: did not unlock+reach userspace (rc=$ERC)"; }
 
-grep -aq "hostname to 'qbootbox'" "$SERIAL" 2>/dev/null \
-	&& pass "it booted OUR install (hostname from the answer file)" \
-	|| fail "did not apply the answer's hostname"
+# Negative control: a WRONG passphrase must NOT unlock -- this is what
+# proves the key is actually required (that the FDE is doing its job),
+# not merely that an encrypted image can boot.  Fresh firmware vars.
+# A shorter window is enough: GRUB's cryptomount prompt comes early, and a
+# wrong key never gets past it, so we only need time to confirm no boot.
+NEG_SECS=60
+NVARS="$WORK/crypt-neg-vars.fd"; NLOG="$WORK/crypt-neg.log"
+cp "$OVMF_VARS" "$NVARS"
+SWM_TEST_PASS="wrong $CRYPT_PASS wrong" timeout $((NEG_SECS + 60)) \
+    "$DRIVER" --img "$EIMG" --ovmf "$OVMF" --vars "$NVARS" \
+    --expect "hostname to 'qcryptbox'" --timeout "$NEG_SECS" \
+    > "$NLOG" 2>"$WORK/crypt-neg-driver.log"
+NRC=$?
+[ $NRC -ne 0 ] \
+	&& pass "encrypted: a WRONG passphrase does NOT unlock (key required)" \
+	|| { sed 's/^/    /' "$NLOG" 2>/dev/null | tail -20; \
+	     fail "encrypted: a wrong passphrase booted -- FDE not enforcing!"; }
 
 tally_done

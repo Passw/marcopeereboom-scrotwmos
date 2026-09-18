@@ -267,6 +267,19 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
 	    "base-system", "grub-x86_64-efi", (char *)NULL);
 
+	/*
+	 * When encrypting, cryptsetup must be in the TARGET, not just on the
+	 * installer host: dracut's crypt module is omitted unless the
+	 * cryptsetup binary is present, and without it the initramfs cannot
+	 * unlock the root at boot (it drops to an emergency shell).
+	 * base-system does not include it, so install it before the initramfs
+	 * is (re)generated.
+	 */
+	if (encrypt)
+		step_cmd(p, "install cryptsetup into the target (dracut needs it)",
+		    NULL, "xbps-install", "-y", "-r", target, "-R", ans->repo,
+		    "cryptsetup", (char *)NULL);
+
 	/* The chroot needs the kernel interfaces bound in. */
 	step_cmd(p, "bind /dev into the target", NULL,
 	    "mount", "--rbind", "/dev", devdir, (char *)NULL);

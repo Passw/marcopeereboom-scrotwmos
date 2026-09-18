@@ -557,7 +557,14 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
-check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
+# The serial driver for the encrypted boot leg: a small C expect-alike
+# that types the LUKS passphrase at the GRUB/dracut prompts.  C, so the
+# regress tree needs no interpreter.
+$(B)/qemu_unlock: qemu_unlock.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_unlock.c
+
+check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl \
+    $(B)/qemu_unlock
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@sh test_boot.sh
 
