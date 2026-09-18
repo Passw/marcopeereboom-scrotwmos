@@ -39,6 +39,11 @@ scrotwmctl: libbus libcompat
 swmtool:
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR)
 
+# The M6 appliance EFI boot stub: freestanding, its own build (no library
+# here, no libc), a PE32+ EFI application.
+stub:
+	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR)
+
 clean:
 	rm -rf $(BUILDDIR)
 
@@ -97,10 +102,13 @@ check-install: swmtool swm-wl vmm kernel
 check-boot: swmtool swm-wl vmm kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-boot
 
+check-stub: stub
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub
+
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e check-install check-boot
+check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e check-install check-boot check-stub
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
@@ -113,4 +121,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: agent kernel vmm check-kernel check-vm check-install check-boot check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: agent kernel vmm stub check-kernel check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

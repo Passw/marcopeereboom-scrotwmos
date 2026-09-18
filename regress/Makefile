@@ -568,6 +568,12 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl \
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@sh test_boot.sh
 
+# Boots the EFI stub under qemu/OVMF and reads the serial console.
+# Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
+check-stub: $(BUILDDIR)/swmstub/swmstub.efi
+	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
+	@sh test_stub.sh
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
