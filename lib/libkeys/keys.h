@@ -31,14 +31,24 @@
  * masters, one container can carry several worlds at once: the credential
  * you type selects which master comes back.
  *
- * Deniability here is PLAUSIBLE, not cryptographic.  No slot is labelled
- * a decoy -- a duress world is just another password slot -- so the
- * operator's story ("these are worlds a, b, c and rescue") holds up: an
- * examiner can see how many slots are live and which are password vs
- * recovery, but nothing marks one world as fake.  This is deliberately
- * NOT VeraCrypt-grade hiding (which would need a format that reveals
- * neither the count nor the types, and constant-work unlock); true hidden
- * deniability, if wanted, lives at the data layer.
+ * The username is the world-selector.  There is no menu and no
+ * enumeration: the operator types a username and password from memory,
+ * and which username they type silently picks the world -- "marco" one
+ * world, "marcob" another, "rescue" the rescue world, "decoy" a
+ * decoy.  bcrypt_pbkdf binds the username into the key, so the match is
+ * the credential; nothing in the prompt or the format names the worlds.
+ *
+ * Deniability here is PLAUSIBLE, not cryptographic.  Every credential
+ * world is the SAME slot type -- a rescue or duress world is just another
+ * username+password world, indistinguishable in the format -- so an
+ * examiner can count the live slots but cannot tell which world is which,
+ * and none is marked fake.  This is deliberately NOT VeraCrypt-grade
+ * hiding (which would also hide the count, and need constant-work
+ * unlock); true hidden deniability, if wanted, lives at the data layer.
+ * Which boot image a world loads is not in this container
+ * either: the stub derives that world's boot-blob filename from its
+ * master (a hash of a master-derived value), so no cleartext map links a
+ * slot to an image.
  *
  * The container is bound to the blob it unlocks by a public id: the id is
  * associated data in every slot's AEAD, so a slot lifted into a container
@@ -78,13 +88,16 @@
 #define KEYS_MAGIC		"SWMKEYS"	/* 8 bytes incl. NUL */
 
 /*
- * Slot kinds.  Password and recovery worlds are openly distinguishable --
- * plausible deniability, not hidden-volume deniability (see above).
+ * Slot kinds.  Every credential world is one type (PASSWORD): a rescue or
+ * decoy world is just a username+password world, so slots are uniform and
+ * reveal nothing.  TPM stays distinct only because it is a different
+ * unlock path (auto, not a typed credential), not a different kind of
+ * world.  Value 2 was RECOVERY, now folded into PASSWORD and left
+ * reserved so an old container carrying it is refused.
  */
 enum keys_slot_type {
 	KEYS_SLOT_UNUSED	= 0,
 	KEYS_SLOT_PASSWORD	= 1,	/* a username+password world	*/
-	KEYS_SLOT_RECOVERY	= 2,	/* a recovery credential	*/
 	KEYS_SLOT_TPM		= 3	/* reserved: TPM-sealed (later)	*/
 };
 

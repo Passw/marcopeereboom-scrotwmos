@@ -69,7 +69,7 @@ static int
 type_known(uint8_t t)
 {
 	return (t == KEYS_SLOT_UNUSED || t == KEYS_SLOT_PASSWORD ||
-	    t == KEYS_SLOT_RECOVERY || t == KEYS_SLOT_TPM);
+	    t == KEYS_SLOT_TPM);
 }
 
 /* True if the container id is the all-zero (unset) sentinel. */

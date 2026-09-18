@@ -250,12 +250,14 @@ main(void)
 	check(keys_unwrap(&kw, "eve", "correct horse", out) == -1,
 	    "the username is bound: right password, wrong user is refused");
 
-	/* --- a recovery world recovers the same master (slot 1) --- */
-	check(keys_slot_add(&kw, KEYS_SLOT_RECOVERY, master, "recovery",
-	    "0000-1111-2222", R) == 1, "a recovery slot is added at index 1");
-	check(keys_unwrap(&kw, "recovery", "0000-1111-2222", out) == 1 &&
+	/* --- a rescue credential is just another username on the same master
+	 *     (the family model: marco, marcob, rescue all reach M_real, so
+	 *     rescue can open every world-slot to migrate a->b) --- */
+	check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "rescue",
+	    "0000-1111-2222", R) == 1, "a rescue credential is added at index 1");
+	check(keys_unwrap(&kw, "rescue", "0000-1111-2222", out) == 1 &&
 	    eq(out, master, KEYS_MASTER_LEN),
-	    "the recovery credential unwraps the same master (slot 1)");
+	    "the rescue credential unwraps the same real-world master (slot 1)");
 
 	/* --- password change: re-wrap, same master, old credential dies --- */
 	check(keys_rewrap(&kw, 0, master, "marco", "new passphrase", R) == 0,
