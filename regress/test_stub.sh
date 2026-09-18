@@ -14,14 +14,16 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The EFI boot stub loads and runs under real firmware.
+# The M6 EFI boot stub loads under real firmware and drives its console.
 #
 # We build swmstub.efi (freestanding gcc -> ld i386pep -> PE32+ EFI app,
 # no gnu-efi), drop it on a FAT ESP at the removable path
-# EFI/BOOT/BOOTX64.EFI, boot it under qemu/OVMF, and read the serial
-# console: firmware -> our stub -> its banner.  OVMF mirrors ConOut to
-# serial, so no disk, no root, and no kvm are needed -- this is a pure
-# firmware+application boot, safe on any box with qemu + edk2.
+# EFI/BOOT/BOOTX64.EFI, boot it under qemu/OVMF, and let qemu_console type
+# a username then a password at the stub's prompts over the serial console
+# (OVMF mirrors ConIn/ConOut to serial).  We assert the stub read both
+# lines, echoed the (non-secret) username, and did NOT echo the password.
+# No disk, no root, no kvm -- a pure firmware+application boot, safe on any
+# box with qemu + edk2.
 #
 # usage: sh test_stub.sh
 
@@ -29,15 +31,18 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STUB="$ROOT/build/swmstub/swmstub.efi"
+DRIVER="$ROOT/build/regress/qemu_console"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
-BOOT_SECS="${BOOT_SECS:-30}"
-BANNER='swmstub: scrotwmos boot stub'
+BOOT_SECS="${BOOT_SECS:-40}"
+TEST_USER=marco
+TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 
 . "$ROOT/regress/tally.sh"
-PLAN=1
+PLAN=3
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
+[ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
 
@@ -51,25 +56,37 @@ mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$OVMF_VARS" "$WORK/vars.fd"
 
-# Optional kvm acceleration if this box has it; TCG otherwise (the stub
-# is tiny, so plain emulation reaches the banner in seconds).
-ACCEL=""
-[ -e /dev/kvm ] && ACCEL="-enable-kvm -cpu host"
-
+# Drive the dialogue: type the username at "username: ", the password
+# (out of band, never on argv) at "password: ", and succeed on the stub's
+# capture marker.  --no-kvm keeps it runnable on any box.
 SER="$WORK/serial.log"
-# shellcheck disable=SC2086
-timeout "$BOOT_SECS" qemu-system-x86_64 -M q35 -m 256 $ACCEL \
-    -drive if=pflash,unit=0,format=raw,readonly=on,file="$OVMF" \
-    -drive if=pflash,unit=1,format=raw,file="$WORK/vars.fd" \
-    -drive file=fat:rw:"$WORK/esp",format=raw,if=virtio \
-    -display none -serial file:"$SER" -no-reboot \
-    < /dev/null > "$WORK/qemu.log" 2>&1 || true
+KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
+SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM \
+    --expect "username: " --send "$TEST_USER" \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "credentials captured" --timeout "$BOOT_SECS" \
+    > "$SER" 2>"$WORK/driver.log"
+RC=$?
 
-if grep -aq "$BANNER" "$SER" 2>/dev/null; then
-	pass "swmstub: OVMF loaded and ran the EFI stub"
+if [ $RC -eq 0 ]; then
+	pass "swmstub: read the username and password off the console"
 else
 	sed 's/^/    /' "$SER" 2>/dev/null | tail -20
-	fail "swmstub: did not reach the stub banner on serial"
+	sed 's/^/    /' "$WORK/driver.log" 2>/dev/null | tail -3
+	fail "swmstub: did not capture credentials (rc=$RC)"
+fi
+
+# The username is not secret and the stub echoes it -- proves input got in.
+grep -aq "user='$TEST_USER'" "$SER" 2>/dev/null \
+	&& pass "swmstub: echoed the username it received" \
+	|| fail "swmstub: did not echo the username (input not received?)"
+
+# The password must NOT appear anywhere -- no-echo, no leak to the log.
+if grep -aqF "$TEST_PASS" "$SER" 2>/dev/null; then
+	fail "swmstub: the password was echoed to the console -- LEAK"
+else
+	pass "swmstub: the password was never echoed (no leak)"
 fi
 
 tally_done

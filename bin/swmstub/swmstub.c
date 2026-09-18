@@ -22,31 +22,153 @@
  * authenticate-and-decrypt it, and chainload it -- with no filesystem
  * code of its own (it reads files off the ESP FAT through the firmware).
  *
- * It builds freestanding with the tree's
- * own gcc, links to a PE32+ EFI application via ld -m i386pep, and boots
- * under OVMF -- proving the toolchain end to end before the crypto and
- * console/file plumbing land on top.
+ * The credential prompt: username (echoed) and password
+ * (no echo, the OpenBSD getpass idiom), read off the firmware console.
+ * Pre-ExitBootServices there is no mlock, no dumpable flag, no process
+ * teardown to lean on, so the whole secret discipline reduces to one
+ * rule: the password lives in a single buffer and is wiped the instant
+ * we are done with it.  The crypto that consumes it lands in a later
+ * slice; here we prove capture and the wipe.
+ *
+ * One residual we cannot close and do not pretend to: the firmware's own
+ * console input implementation buffered every keystroke in its memory,
+ * which the stub cannot reach or wipe before ExitBootServices.  That is
+ * an accepted boundary of a pre-boot credential prompt, not a leak this
+ * code can fix.
+ *
+ * Credentials are ASCII.  The stub and the installer must derive the
+ * same key bytes from the same typed password; non-ASCII input invites a
+ * Unicode-normalization mismatch (one glyph, two byte strings, no
+ * unlock), so the console accepts only printable ASCII and ignores the
+ * rest.
  */
 #include "efi.h"
 
-static const CHAR16 banner[] = u"swmstub: scrotwmos boot stub\r\n";
+#define USER_MAX	64
+#define PASS_MAX	128
+
+#define CHAR_CR		((CHAR16)0x000d)	/* Enter */
+#define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
+#define CHAR_DEL	((CHAR16)0x007f)	/* Delete (some terminals) */
 
 /* The firmware entry point; no C caller, so declare it to satisfy
  * -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
+static void
+puts16(EFI_SYSTEM_TABLE *st, const CHAR16 *s)
+{
+	st->ConOut->OutputString(st->ConOut, (CHAR16 *)s);
+}
+
+static void
+putc16(EFI_SYSTEM_TABLE *st, CHAR16 c)
+{
+	CHAR16	s[2];
+
+	s[0] = c;
+	s[1] = 0;
+	st->ConOut->OutputString(st->ConOut, s);
+}
+
+/* Echo a captured ASCII string back as UTF-16 (used for the non-secret
+ * username only). */
+static void
+puts_ascii(EFI_SYSTEM_TABLE *st, const char *s)
+{
+	while (*s != '\0')
+		putc16(st, (CHAR16)(unsigned char)*s++);
+}
+
+/*
+ * Read one line from the console into buf (NUL-terminated, at most
+ * cap-1 bytes).  Enter ends the line; Backspace erases; keys with no
+ * character (arrows, function keys) are ignored.  With echo, each
+ * character is shown; without it (a password), nothing is -- and qemu
+ * does not echo serial input either, so a no-echo line never reaches
+ * the log.  Returns the byte length.
+ */
+static UINTN
+read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
+{
+	EFI_INPUT_KEY	key;
+	EFI_STATUS	s;
+	UINTN		len = 0;
+
+	for (;;) {
+		s = st->ConIn->ReadKeyStroke(st->ConIn, &key);
+		if (s == EFI_NOT_READY) {
+			__asm__ volatile ("pause");
+			continue;
+		}
+		if (s != EFI_SUCCESS)
+			continue;
+		if (key.UnicodeChar == CHAR_CR)
+			break;
+		if (key.UnicodeChar == CHAR_BS || key.UnicodeChar == CHAR_DEL) {
+			if (len > 0) {
+				len--;
+				if (echo)
+					puts16(st, u"\b \b");
+			}
+			continue;
+		}
+		if (key.UnicodeChar == 0)
+			continue;		/* scancode-only key */
+		/*
+		 * Printable ASCII only (see the file header): reject control
+		 * characters and anything above 0x7e rather than mask a UTF-16
+		 * unit down to a wrong byte.  CR/BS/DEL were handled above.
+		 */
+		if (key.UnicodeChar < 0x20 || key.UnicodeChar > 0x7e)
+			continue;
+		if (len + 1 < cap) {
+			buf[len++] = (char)key.UnicodeChar;
+			if (echo)
+				putc16(st, key.UnicodeChar);
+		}
+		/* buffer full: drop extra characters silently */
+	}
+	buf[len] = '\0';
+	puts16(st, u"\r\n");
+	/*
+	 * key held one input character at a time; at loop exit it is CR, not
+	 * secret -- but wipe it so the single-buffer story stays provable and
+	 * survives a future change to the exit condition.
+	 */
+	explicit_bzero(&key, sizeof(key));
+	return len;
+}
+
 EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
+	char	user[USER_MAX];
+	char	pass[PASS_MAX];
+
 	(void)image;
 
-	st->ConOut->OutputString(st->ConOut, (CHAR16 *)banner);
+	puts16(st, u"swmstub: scrotwmos boot stub\r\n");
+
+	puts16(st, u"username: ");
+	(void)read_line(st, user, sizeof(user), 1);
+	puts16(st, u"password: ");
+	(void)read_line(st, pass, sizeof(pass), 0);
 
 	/*
-	 * Nothing to do yet.  Halt rather than return: returning to the
-	 * boot manager here would just drop to firmware, and a spinning
-	 * halt keeps the banner on screen and serial for the boot test.
+	 * Report capture without leaking: the username is not a secret, so
+	 * echo it back as proof the console read the line; the password is
+	 * never printed.  The crypto slice replaces this with the actual
+	 * unwrap.
 	 */
+	puts16(st, u"swmstub: user='");
+	puts_ascii(st, user);
+	puts16(st, u"'\r\n");
+	puts16(st, u"swmstub: credentials captured\r\n");
+
+	/* Done with the password: wipe it now, not "later." */
+	explicit_bzero(pass, sizeof(pass));
+
 	for (;;)
 		__asm__ volatile ("hlt");
 }

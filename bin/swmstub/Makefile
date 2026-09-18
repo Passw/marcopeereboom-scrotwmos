@@ -34,6 +34,9 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -std=c11 -O2 -g
 CFLAGS += -ffreestanding -fPIC -fshort-wchar -mno-red-zone
 CFLAGS += -fno-stack-protector -fno-stack-check
+# Keep gcc's loop-idiom pass from rewriting our own memset's byte loop
+# into a call to memset -- infinite recursion in a -nostdlib image.
+CFLAGS += -fno-tree-loop-distribute-patterns
 # Keep the toolchain from emitting sections that would otherwise ride
 # into the image (.comment, .eh_frame, .note.gnu.property) -- dead weight
 # in a to-be-signed/measured blob, and .comment also trips a "below image
@@ -49,8 +52,8 @@ BUILDDIR ?= ../../build
 B = $(BUILDDIR)/swmstub
 PROG = $(B)/swmstub.efi
 
-SRCS = swmstub.c
-OBJS = $(B)/swmstub.o
+SRCS = swmstub.c rt.c
+OBJS = $(B)/swmstub.o $(B)/rt.o
 HDRS = efi.h
 
 all: $(PROG)

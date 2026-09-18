@@ -38,7 +38,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 BITS="$ROOT/installer/bits.sh"
-DRIVER="$ROOT/build/regress/qemu_unlock"
+DRIVER="$ROOT/build/regress/qemu_console"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
 BOOT_SECS="${BOOT_SECS:-90}"
@@ -54,7 +54,7 @@ PLAN=7
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
-[ -x "$DRIVER" ] || skip "no qemu_unlock driver (make -C regress)"
+[ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
 for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install chroot \
     cryptsetup; do
@@ -179,7 +179,8 @@ EVARS="$WORK/crypt-vars.fd"; ELOG="$WORK/crypt-boot.log"
 cp "$OVMF_VARS" "$EVARS"
 SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
     --img "$EIMG" --ovmf "$OVMF" --vars "$EVARS" \
-    --expect "hostname to 'qcryptbox'" --timeout "$CBOOT" \
+    --expect "Enter passphrase for" --send-env SWM_TEST_PASS \
+    --done "hostname to 'qcryptbox'" --timeout "$CBOOT" \
     > "$ELOG" 2>"$WORK/crypt-driver.log"
 ERC=$?
 
@@ -203,7 +204,8 @@ NVARS="$WORK/crypt-neg-vars.fd"; NLOG="$WORK/crypt-neg.log"
 cp "$OVMF_VARS" "$NVARS"
 SWM_TEST_PASS="wrong $CRYPT_PASS wrong" timeout $((NEG_SECS + 60)) \
     "$DRIVER" --img "$EIMG" --ovmf "$OVMF" --vars "$NVARS" \
-    --expect "hostname to 'qcryptbox'" --timeout "$NEG_SECS" \
+    --expect "Enter passphrase for" --send-env SWM_TEST_PASS \
+    --done "hostname to 'qcryptbox'" --timeout "$NEG_SECS" \
     > "$NLOG" 2>"$WORK/crypt-neg-driver.log"
 NRC=$?
 [ $NRC -ne 0 ] \

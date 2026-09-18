@@ -27,6 +27,8 @@
 #ifndef SWMSTUB_EFI_H
 #define SWMSTUB_EFI_H
 
+#include <stddef.h>	/* size_t, from the freestanding header set */
+
 typedef unsigned char		UINT8;
 typedef unsigned short		UINT16;
 typedef unsigned int		UINT32;
@@ -48,6 +50,7 @@ typedef VOID		       *EFI_HANDLE;
 #define EFI_LOAD_ERROR		(EFI_ERROR_BIT | 1)
 #define EFI_INVALID_PARAMETER	(EFI_ERROR_BIT | 2)
 #define EFI_UNSUPPORTED		(EFI_ERROR_BIT | 3)
+#define EFI_NOT_READY		(EFI_ERROR_BIT | 6)
 #define EFI_NOT_FOUND		(EFI_ERROR_BIT | 14)
 
 /* SIMPLE_TEXT_OUTPUT: swmstub only needs OutputString for now. */
@@ -59,6 +62,23 @@ struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
 	EFI_STATUS (EFIAPI *OutputString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *,
 	    CHAR16 *);
 	/* remaining members unused; elided until needed */
+};
+
+/* SIMPLE_TEXT_INPUT: a keystroke is a scan code (function keys) plus a
+ * Unicode character (0 when the key has no character, e.g. an arrow). */
+typedef struct {
+	UINT16	ScanCode;
+	CHAR16	UnicodeChar;
+} EFI_INPUT_KEY;
+
+struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
+typedef struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
+struct _EFI_SIMPLE_TEXT_INPUT_PROTOCOL {
+	EFI_STATUS (EFIAPI *Reset)(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *, UINT8);
+	EFI_STATUS (EFIAPI *ReadKeyStroke)(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *,
+	    EFI_INPUT_KEY *);
+	VOID	   *WaitForKey;		/* EFI_EVENT; unused (we poll) */
 };
 
 typedef struct {
@@ -80,9 +100,17 @@ typedef struct {
 	CHAR16			       *FirmwareVendor;
 	UINT32				FirmwareRevision;
 	EFI_HANDLE			ConsoleInHandle;
-	VOID			       *ConIn;		/* typed later */
+	EFI_SIMPLE_TEXT_INPUT_PROTOCOL *ConIn;
 	EFI_HANDLE			ConsoleOutHandle;
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
 } EFI_SYSTEM_TABLE;
+
+/*
+ * Freestanding C runtime (rt.c): the libc symbols a -nostdlib image
+ * needs.  memset must keep the standard signature -- gcc emits calls to
+ * it by name even under -ffreestanding.
+ */
+void  *memset(void *, int, size_t);
+void   explicit_bzero(void *, size_t);
 
 #endif /* SWMSTUB_EFI_H */

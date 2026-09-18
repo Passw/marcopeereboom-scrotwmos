@@ -555,22 +555,24 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running swmtool install integration test ==="
 	@sh test_install.sh
 
+# The serial console driver: a small C expect-alike that watches the
+# guest serial and types a reply when a prompt appears.  Shared by the
+# encrypted-boot test (LUKS passphrase at GRUB/dracut) and the swmstub
+# test (username/password at the stub).  C, so the regress tree needs no
+# interpreter.
+$(B)/qemu_console: qemu_console.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c
+
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
-# The serial driver for the encrypted boot leg: a small C expect-alike
-# that types the LUKS passphrase at the GRUB/dracut prompts.  C, so the
-# regress tree needs no interpreter.
-$(B)/qemu_unlock: qemu_unlock.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_unlock.c
-
 check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl \
-    $(B)/qemu_unlock
+    $(B)/qemu_console
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@sh test_boot.sh
 
-# Boots the EFI stub under qemu/OVMF and reads the serial console.
+# Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
-check-stub: $(BUILDDIR)/swmstub/swmstub.efi
+check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console
 	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
 	@sh test_stub.sh
 

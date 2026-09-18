@@ -1,0 +1,421 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Drive a qemu/OVMF guest's serial console: watch what the guest prints
+ * and type a reply when a prompt appears, then succeed when a final
+ * marker shows up.  One small C expect-alike for the whole tree (C, not
+ * python: the regress tree is C + POSIX sh, no interpreter dep).
+ *
+ * Two callers today:
+ *   - the encrypted-boot test types the LUKS passphrase at the GRUB and
+ *     dracut prompts (--img the disk, one rule that fires on every
+ *     "Enter passphrase for");
+ *   - the swmstub test types a username then a password at the stub's
+ *     console prompts (--esp the ESP, one rule per prompt).
+ *
+ * A "rule" is --expect PAT followed by a reply (--send LITERAL or
+ * --send-env VAR for a secret, kept off argv).  Each rule fires on every
+ * fresh occurrence of its pattern, up to --max-answers total, and the
+ * reply is written with a trailing carriage return -- GRUB reads the
+ * serial raw and takes CR (not NL) as Enter, the kernel tty maps CR->NL,
+ * and the EFI console takes CR too.  Success is --done MARKER appearing.
+ *
+ * A settle delay separates a matched prompt from the reply: a reader
+ * (dracut, the EFI console) may print the prompt and only then switch
+ * the tty to raw/no-echo, and typing into that window races the switch.
+ *
+ * usage: qemu_console --ovmf F --vars F (--img F | --esp DIR)
+ *                     [--expect PAT (--send V | --send-env VAR)]...
+ *                     --done MARKER
+ *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
+ *                     [--max-answers N]
+ */
+
+#define _GNU_SOURCE
+#include <sys/select.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define READ_CHUNK	4096
+#define QARGV_MAX	40
+#define MAX_RULES	8
+
+struct rule {
+	const char	*pat;	/* prompt substring to wait for */
+	const char	*val;	/* literal reply, or NULL if from env */
+	const char	*env;	/* env var holding the reply, or NULL */
+	size_t		 from;	/* log bytes scanned so far, this rule */
+};
+
+/* Parse a strictly-positive integer argument, or die. */
+static int
+parse_pos(const char *s, const char *name)
+{
+	char	*end;
+	long	 v;
+
+	errno = 0;
+	v = strtol(s, &end, 10);
+	if (errno != 0 || end == s || *end != '\0' || v <= 0 || v > 100000)
+		errx(2, "%s: bad value '%s'", name, s);
+	return ((int)v);
+}
+
+/* Write the whole buffer, retrying short and interrupted writes. */
+static int
+write_all(int fd, const char *buf, size_t len)
+{
+	size_t	off = 0;
+
+	while (off < len) {
+		ssize_t	w = write(fd, buf + off, len - off);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		off += (size_t)w;
+	}
+	return (0);
+}
+
+static char	*logbuf;
+static size_t	 loglen, logcap;
+
+static void
+log_append(const char *buf, size_t n)
+{
+	if (loglen + n + 1 > logcap) {
+		size_t	 ncap = logcap ? logcap * 2 : 65536;
+		char	*np;
+
+		while (ncap < loglen + n + 1)
+			ncap *= 2;
+		if ((np = realloc(logbuf, ncap)) == NULL)
+			err(1, "realloc");
+		logbuf = np;
+		logcap = ncap;
+	}
+	memcpy(logbuf + loglen, buf, n);
+	loglen += n;
+	logbuf[loglen] = '\0';
+}
+
+static const char *
+arg_after(int argc, char **argv, int *i, const char *name)
+{
+	if (*i + 1 >= argc)
+		errx(2, "%s needs a value", name);
+	return (argv[++(*i)]);
+}
+
+/* Add a qemu argv entry, or die if the vector is full. */
+static void
+qadd(char **qargv, int *qn, char *s)
+{
+	if (*qn >= QARGV_MAX - 1)
+		errx(2, "qemu argv overflow");
+	qargv[(*qn)++] = s;
+}
+
+int
+main(int argc, char **argv)
+{
+	const char	*ovmf = NULL, *vars = NULL, *img = NULL, *esp = NULL;
+	const char	*done = NULL;
+	struct rule	 rules[MAX_RULES];
+	char		*qargv[QARGV_MAX];
+	static char	 code[512], varsarg[512], disk[512], memarg[32];
+	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
+	int		 no_kvm = 0, max_answers = 8;
+	int		 inpipe[2], outpipe[2];
+	int		 i, qn, answers = 0, rc = 1, child_exited = 0;
+	pid_t		 pid;
+	time_t		 deadline;
+	int		 status;
+
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--ovmf") == 0)
+			ovmf = arg_after(argc, argv, &i, "--ovmf");
+		else if (strcmp(argv[i], "--vars") == 0)
+			vars = arg_after(argc, argv, &i, "--vars");
+		else if (strcmp(argv[i], "--img") == 0)
+			img = arg_after(argc, argv, &i, "--img");
+		else if (strcmp(argv[i], "--esp") == 0)
+			esp = arg_after(argc, argv, &i, "--esp");
+		else if (strcmp(argv[i], "--done") == 0)
+			done = arg_after(argc, argv, &i, "--done");
+		else if (strcmp(argv[i], "--expect") == 0) {
+			if (nrules >= MAX_RULES)
+				errx(2, "too many rules (max %d)", MAX_RULES);
+			rules[nrules].pat = arg_after(argc, argv, &i,
+			    "--expect");
+			rules[nrules].val = NULL;
+			rules[nrules].env = NULL;
+			rules[nrules].from = 0;
+			/* the reply must immediately follow */
+			if (i + 1 < argc &&
+			    strcmp(argv[i + 1], "--send") == 0) {
+				i++;
+				rules[nrules].val = arg_after(argc, argv, &i,
+				    "--send");
+			} else if (i + 1 < argc &&
+			    strcmp(argv[i + 1], "--send-env") == 0) {
+				const char	*var;
+
+				i++;
+				var = arg_after(argc, argv, &i, "--send-env");
+				rules[nrules].env = var;
+				if (getenv(var) == NULL)
+					errx(2, "%s not set", var);
+			} else
+				errx(2, "--expect must be followed by --send "
+				    "or --send-env");
+			nrules++;
+		} else if (strcmp(argv[i], "--timeout") == 0)
+			timeout = parse_pos(arg_after(argc, argv, &i,
+			    "--timeout"), "--timeout");
+		else if (strcmp(argv[i], "--settle") == 0)
+			settle = parse_pos(arg_after(argc, argv, &i,
+			    "--settle"), "--settle");
+		else if (strcmp(argv[i], "--mem") == 0)
+			mem = parse_pos(arg_after(argc, argv, &i, "--mem"),
+			    "--mem");
+		else if (strcmp(argv[i], "--max-answers") == 0)
+			max_answers = parse_pos(arg_after(argc, argv, &i,
+			    "--max-answers"), "--max-answers");
+		else if (strcmp(argv[i], "--no-kvm") == 0)
+			no_kvm = 1;
+		else
+			errx(2, "unknown argument: %s", argv[i]);
+	}
+	if (ovmf == NULL || vars == NULL || done == NULL)
+		errx(2, "usage: qemu_console --ovmf F --vars F (--img F | "
+		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
+		    "--done MARKER [--timeout N] [--settle N] [--mem N] "
+		    "[--no-kvm] [--max-answers N]");
+	if ((img == NULL) == (esp == NULL))
+		errx(2, "exactly one of --img or --esp is required");
+	if (mem == 0)
+		mem = (img != NULL) ? 2048 : 256;
+
+	/* Build the qemu argv (split pflash; serial on our pipe pair). */
+	qn = 0;
+	qadd(qargv, &qn, (char *)"qemu-system-x86_64");
+	qadd(qargv, &qn, (char *)"-M");
+	qadd(qargv, &qn, (char *)"q35");
+	if (!no_kvm) {
+		qadd(qargv, &qn, (char *)"-enable-kvm");
+		qadd(qargv, &qn, (char *)"-cpu");
+		qadd(qargv, &qn, (char *)"host");
+	}
+	if (snprintf(memarg, sizeof(memarg), "%d", mem) >= (int)sizeof(memarg))
+		errx(2, "mem too long");
+	qadd(qargv, &qn, (char *)"-m");
+	qadd(qargv, &qn, memarg);
+	qadd(qargv, &qn, (char *)"-drive");
+	if (snprintf(code, sizeof(code),
+	    "if=pflash,unit=0,format=raw,readonly=on,file=%s", ovmf) >=
+	    (int)sizeof(code))
+		errx(2, "ovmf path too long");
+	qadd(qargv, &qn, code);
+	qadd(qargv, &qn, (char *)"-drive");
+	if (snprintf(varsarg, sizeof(varsarg),
+	    "if=pflash,unit=1,format=raw,file=%s", vars) >=
+	    (int)sizeof(varsarg))
+		errx(2, "vars path too long");
+	qadd(qargv, &qn, varsarg);
+	qadd(qargv, &qn, (char *)"-drive");
+	if (img != NULL) {
+		if (snprintf(disk, sizeof(disk),
+		    "file=%s,format=raw,if=virtio", img) >= (int)sizeof(disk))
+			errx(2, "img path too long");
+	} else {
+		if (snprintf(disk, sizeof(disk),
+		    "file=fat:rw:%s,format=raw,if=virtio", esp) >=
+		    (int)sizeof(disk))
+			errx(2, "esp path too long");
+	}
+	qadd(qargv, &qn, disk);
+	qadd(qargv, &qn, (char *)"-device");
+	qadd(qargv, &qn, (char *)"virtio-gpu");
+	qadd(qargv, &qn, (char *)"-display");
+	qadd(qargv, &qn, (char *)"none");
+	qadd(qargv, &qn, (char *)"-serial");
+	qadd(qargv, &qn, (char *)"stdio");
+	qadd(qargv, &qn, (char *)"-monitor");
+	qadd(qargv, &qn, (char *)"none");
+	qadd(qargv, &qn, (char *)"-no-reboot");
+	qargv[qn] = NULL;
+
+	if (pipe(inpipe) != 0 || pipe(outpipe) != 0)
+		err(1, "pipe");
+	if ((pid = fork()) < 0)
+		err(1, "fork");
+	if (pid == 0) {
+		int	nul = open("/dev/null", O_WRONLY);
+
+		if (dup2(inpipe[0], STDIN_FILENO) < 0 ||
+		    dup2(outpipe[1], STDOUT_FILENO) < 0)
+			_exit(127);
+		if (nul >= 0) {
+			(void)dup2(nul, STDERR_FILENO);
+			(void)close(nul);	/* don't leak it into qemu */
+		}
+		(void)close(inpipe[0]); (void)close(inpipe[1]);
+		(void)close(outpipe[0]); (void)close(outpipe[1]);
+		execvp(qargv[0], qargv);
+		_exit(127);
+	}
+	(void)close(inpipe[0]);
+	(void)close(outpipe[1]);
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	deadline = time(NULL) + timeout;
+	for (;;) {
+		fd_set		rfds;
+		struct timeval	tv = { 1, 0 };
+		char		buf[READ_CHUNK];
+		ssize_t		n;
+		int		sel, r;
+
+		if (time(NULL) >= deadline)
+			break;
+		FD_ZERO(&rfds);
+		FD_SET(outpipe[0], &rfds);
+		sel = select(outpipe[0] + 1, &rfds, NULL, NULL, &tv);
+		if (sel < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (sel > 0 && FD_ISSET(outpipe[0], &rfds)) {
+			n = read(outpipe[0], buf, sizeof(buf));
+			if (n <= 0)
+				break;
+			log_append(buf, (size_t)n);
+			if (strstr(logbuf, done) != NULL) {
+				rc = 0;
+				break;
+			}
+			/*
+			 * Fire each rule on every fresh occurrence of its
+			 * pattern, in log order, up to the global cap.  A rule
+			 * whose pattern recurs (GRUB then dracut, or a
+			 * wrong-key re-prompt) answers each time; a per-prompt
+			 * rule (the stub's username/password) answers once.
+			 * Rules scan independently, so keep patterns
+			 * non-overlapping: if one were a substring of another,
+			 * both would fire on the superset text.
+			 */
+			for (r = 0; r < nrules && answers < max_answers; r++) {
+				char		*hit;
+				const char	*reply;
+
+				/*
+				 * Case-insensitive: the same LUKS prompt is
+				 * "Enter passphrase for" from GRUB but
+				 * lowercase from dracut, and one rule must
+				 * catch both.
+				 */
+				while (answers < max_answers &&
+				    rules[r].from <= loglen &&
+				    (hit = strcasestr(logbuf + rules[r].from,
+				    rules[r].pat)) != NULL) {
+					rules[r].from = (size_t)(hit - logbuf) +
+					    strlen(rules[r].pat);
+					/* settle: raw-mode race */
+					{
+						struct timespec ts =
+						    { settle, 0 };
+						(void)nanosleep(&ts, NULL);
+					}
+					reply = rules[r].val != NULL ?
+					    rules[r].val : getenv(rules[r].env);
+					if (reply == NULL)
+						reply = "";
+					if (write_all(inpipe[1], reply,
+					    strlen(reply)) != 0 ||
+					    write_all(inpipe[1], "\r", 1) != 0)
+						break;
+					answers++;
+				}
+			}
+		}
+		if (waitpid(pid, &status, WNOHANG) == pid) {
+			/*
+			 * qemu exited; the marker was caught above if present.
+			 * This branch does not drain the pipe, so a guest that
+			 * exits exactly at its marker (still unread) could miss
+			 * it -- but both callers run past the marker (the boot
+			 * guest) or never exit (the stub halts), so success is
+			 * caught on the read path.  A caller whose guest exits
+			 * at its marker must drain here.
+			 */
+			pid = -1;
+			child_exited = 1;
+			if (logbuf != NULL && strstr(logbuf, done) != NULL)
+				rc = 0;
+			break;
+		}
+	}
+
+	if (pid > 0) {
+		(void)kill(pid, SIGTERM);
+		for (i = 0; i < 50; i++) {
+			if (waitpid(pid, &status, WNOHANG) == pid) {
+				pid = -1;
+				break;
+			}
+			{
+				struct timespec ts = { 0, 100000000 };
+				(void)nanosleep(&ts, NULL);
+			}
+		}
+		if (pid > 0) {
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, &status, 0);
+		}
+	}
+
+	if (logbuf != NULL && loglen > 0)
+		(void)fwrite(logbuf, 1, loglen, stdout);
+	(void)fflush(stdout);
+	fprintf(stderr, "\nqemu_console: %s (answered %d prompt(s))\n",
+	    rc == 0 ? "reached marker" : "did NOT reach marker", answers);
+	if (rc != 0 && child_exited) {
+		if (WIFEXITED(status))
+			fprintf(stderr, "qemu_console: qemu exited %d%s\n",
+			    WEXITSTATUS(status),
+			    WEXITSTATUS(status) == 127 ? " (exec failed)" : "");
+		else if (WIFSIGNALED(status))
+			fprintf(stderr, "qemu_console: killed by signal %d\n",
+			    WTERMSIG(status));
+	}
+	free(logbuf);
+	return (rc);
+}
