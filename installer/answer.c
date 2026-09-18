@@ -138,6 +138,13 @@ v_serial(const char *s)
 	return (charset(s, LOWER UPPER DIGIT ",", 32));
 }
 
+/* encrypt: strictly "yes" or "no". */
+static int
+v_yesno(const char *s)
+{
+	return (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0 ? 0 : -1);
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -159,6 +166,7 @@ static const struct field fields[] = {
 	{ "timezone",		offsetof(struct install_answer, timezone),	1, v_timezone },
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
+	{ "encrypt",		offsetof(struct install_answer, encrypt),	0, v_yesno },
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
@@ -289,9 +297,14 @@ answer_free(struct install_answer *ans)
 	free(ans->disk);
 	free(ans->hostname);
 	free(ans->user);
+	/* The password hash is a secret (offline-crackable): wipe, don't just
+	 * free.  It is also fed to chpasswd on stdin, never left in argv. */
+	if (ans->password_hash != NULL)
+		explicit_bzero(ans->password_hash, strlen(ans->password_hash));
 	free(ans->password_hash);
 	free(ans->timezone);
 	free(ans->repo);
 	free(ans->serial_console);
+	free(ans->encrypt);
 	memset(ans, 0, sizeof(*ans));
 }

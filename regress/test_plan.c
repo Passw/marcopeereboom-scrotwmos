@@ -173,7 +173,7 @@ main(void)
 
 	ans = answer_from(good);
 	check(plan_compute(ans, "/dev/vda", "/mnt", "installer/bits.sh",
-	    &p) == 0, "plan_compute succeeds");
+	    NULL, NULL, &p) == 0, "plan_compute succeeds");
 
 	/* --- partition --- */
 	i_part = find_cmd(&p, "sfdisk");
@@ -233,9 +233,18 @@ main(void)
 	check(i_user >= 0 && cmd_has(&p.step[i_user], "marco") &&
 	    cmd_has(&p.step[i_user], "kvm,wheel"),
 	    "the login user is created in kvm and wheel");
-	check(find_chroot(&p, "usermod") >= 0 &&
-	    cmd_has(&p.step[find_chroot(&p, "usermod")], "$6$abc$def"),
-	    "the password hash is set");
+	{
+		/* The hash is set via chpasswd on stdin, never in argv. */
+		int	ip = find_chroot(&p, "chpasswd");
+
+		check(ip >= 0 && cmd_has(&p.step[ip], "--encrypted") &&
+		    p.step[ip].input != NULL &&
+		    strstr(p.step[ip].input, "$6$abc$def") != NULL &&
+		    p.step[ip].secret == 1,
+		    "the password hash is set via chpasswd stdin (secret, off argv)");
+		check(!cmd_has(&p.step[ip], "$6$abc$def"),
+		    "the password hash is never in argv");
+	}
 
 	/* --- bits handoff carries user + keyboard --- */
 	i_bits = find_cmd(&p, "env");
@@ -318,8 +327,8 @@ main(void)
 		struct plan		 sp;
 		int			 ig;
 
-		check(plan_compute(ans2, "/dev/vda", "/mnt", "b", &sp) == 0,
-		    "plan_compute succeeds with a serial console");
+		check(plan_compute(ans2, "/dev/vda", "/mnt", "b", NULL, NULL,
+		    &sp) == 0, "plan_compute succeeds with a serial console");
 		ig = find_write(&sp, "/etc/default/grub");
 		check(ig >= 0 &&
 		    strstr(sp.step[ig].content, "console=ttyS0,115200") &&
@@ -327,6 +336,116 @@ main(void)
 		    "serial_console adds console=ttyS0 and a GRUB serial command");
 		plan_free(&sp);
 		answer_free(ans2);
+	}
+
+	/* --- encrypted: LUKS the root, and the plan reflects it end to end --- */
+	{
+		struct install_answer	*ans3 = answer_from(
+		    "keyboard = us\ndisk = largest\nhostname = h\nuser = u\n"
+		    "password_hash = $6$a$b\ntimezone = UTC\nencrypt = yes\n");
+		struct plan		 ep;
+		const char		*uuid = "abcd1234-0000-4000-8000-0123456789ab";
+		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_grub2;
+		int			 i_ct, i_close, i_umnt2;
+
+		check(plan_compute(ans3, "/dev/vda", "/mnt", "b", "s3kr1t",
+		    uuid, &ep) == 0, "plan_compute succeeds with encryption");
+
+		/* Find the luksFormat step by role (a teardown 'close' precedes it). */
+		i_fmt = -1;
+		{
+			size_t k;
+			for (k = 0; k < ep.n; k++)
+				if (ep.step[k].kind == STEP_CMD &&
+				    strcmp(ep.step[k].argv[0], "cryptsetup") == 0 &&
+				    cmd_has(&ep.step[k], "luksFormat")) {
+					i_fmt = (int)k;
+					break;
+				}
+		}
+		check(i_fmt >= 0 && cmd_has(&ep.step[i_fmt], "pbkdf2") &&
+		    cmd_has(&ep.step[i_fmt], uuid) &&
+		    cmd_has(&ep.step[i_fmt], "/dev/vda2") &&
+		    cmd_has(&ep.step[i_fmt], "aes-xts-plain64") &&
+		    ep.step[i_fmt].input != NULL &&
+		    strcmp(ep.step[i_fmt].input, "s3kr1t") == 0 &&
+		    ep.step[i_fmt].secret == 1,
+		    "root is luksFormat'd (pbkdf2, pinned uuid, cipher, secret stdin)");
+
+		/* An idempotent teardown 'close' precedes format for re-runs. */
+		check(find_cmd(&ep, "cryptsetup") < i_fmt &&
+		    ep.step[find_cmd(&ep, "cryptsetup")].ignore_fail == 1,
+		    "a stale-mapper teardown (ignore-fail) precedes luksFormat");
+
+		/* the passphrase must never appear in argv (only on stdin) */
+		check(!cmd_has(&ep.step[i_fmt], "s3kr1t"),
+		    "the passphrase is never in argv");
+
+		i_open = -1;
+		{
+			size_t k;
+			for (k = (size_t)i_fmt + 1; k < ep.n; k++)
+				if (ep.step[k].kind == STEP_CMD &&
+				    strcmp(ep.step[k].argv[0], "cryptsetup") == 0 &&
+				    cmd_has(&ep.step[k], "open")) {
+					i_open = (int)k;
+					break;
+				}
+		}
+		check(i_open >= 0 && cmd_has(&ep.step[i_open], "swmroot"),
+		    "the container is opened as the mapper");
+
+		i_mkroot2 = find_cmd(&ep, "mkfs.xfs");
+		check(i_mkroot2 >= 0 &&
+		    cmd_has(&ep.step[i_mkroot2], "/dev/mapper/swmroot"),
+		    "the xfs is made on the mapper, not the raw partition");
+
+		i_mount2 = -1;
+		{
+			size_t k;
+			for (k = 0; k < ep.n; k++)
+				if (ep.step[k].kind == STEP_CMD &&
+				    strcmp(ep.step[k].argv[0], "mount") == 0 &&
+				    cmd_has(&ep.step[k], "/dev/mapper/swmroot")) {
+					i_mount2 = (int)k;
+					break;
+				}
+		}
+		check(i_mount2 >= 0, "the mapper is mounted");
+
+		i_grub2 = find_write(&ep, "/etc/default/grub");
+		check(i_grub2 >= 0 &&
+		    strstr(ep.step[i_grub2].content, "GRUB_ENABLE_CRYPTODISK=y") &&
+		    strstr(ep.step[i_grub2].content, "rd.luks.uuid=") &&
+		    strstr(ep.step[i_grub2].content, uuid),
+		    "grub enables cryptodisk and passes rd.luks.uuid");
+
+		i_ct = find_write(&ep, "/etc/crypttab");
+		check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
+		    strstr(ep.step[i_ct].content, "swmroot"),
+		    "crypttab names the mapper by the pinned uuid");
+		check(find_write(&ep, "dracut.conf.d") >= 0,
+		    "a dracut drop-in forces the crypt module");
+
+		/* the mapper is closed after the final unmount (last close step) */
+		i_umnt2 = find_cmd(&ep, "umount");
+		i_close = -1;
+		{
+			size_t k;
+			for (k = 0; k < ep.n; k++)
+				if (ep.step[k].kind == STEP_CMD &&
+				    strcmp(ep.step[k].argv[0], "cryptsetup") == 0 &&
+				    cmd_has(&ep.step[k], "close"))
+					i_close = (int)k;	/* keep the last */
+		}
+		check(i_close >= 0 && i_close > i_umnt2,
+		    "the mapper is closed after the unmount");
+		/* order: format < open < mkfs < mount < grub */
+		check(i_fmt < i_open && i_open < i_mkroot2 &&
+		    i_mkroot2 < i_mount2, "encrypt steps are correctly ordered");
+
+		plan_free(&ep);
+		answer_free(ans3);
 	}
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

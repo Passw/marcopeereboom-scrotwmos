@@ -23,14 +23,34 @@
 
 #include "installer/install.h"
 
+#include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 
 #include <err.h>
 #include <libgen.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/* A LUKS passphrase shorter than this is refused (FDE leans on it). */
+#define INSTALL_PASSPHRASE_MIN	8
+
+/* Wipe a heap secret the instant it is done with, then free and NULL it. */
+static void
+wipe_free(char **sp)
+{
+	if (*sp != NULL) {
+		size_t	n = strlen(*sp);
+
+		(void)munlock(*sp, n + 1);	/* best effort; may not be locked */
+		explicit_bzero(*sp, n);
+		free(*sp);
+		*sp = NULL;
+	}
+}
 
 /*
  * Locate bits.sh relative to the running binary, so a real install does
@@ -64,8 +84,93 @@ static void
 install_usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool install [--dry-run] [--force] "
-	    "[--allow-real-disk] <answer-file>\n");
+	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
+	    "                       [--passphrase-file <file>] <answer-file>\n");
+}
+
+/*
+ * The LUKS passphrase is never in the answer file (a fleet artifact must
+ * carry no secret): it comes out of band, from --passphrase-file (first
+ * line) or the SWM_LUKS_PASSPHRASE environment.  Caller wipes and frees.
+ */
+static char *
+read_passphrase(const char *file)
+{
+	char	*p;
+	size_t	 n;
+
+	if (file == NULL) {
+		const char	*e = getenv("SWM_LUKS_PASSPHRASE");
+
+		if (e == NULL)
+			return (NULL);
+		p = strdup(e);
+		/*
+		 * Remove it from our environment the instant we have a copy:
+		 * every child we later fork -- including root-run, network-
+		 * fetched package scripts -- would otherwise inherit the disk
+		 * key in its environment.
+		 */
+		(void)unsetenv("SWM_LUKS_PASSPHRASE");
+		if (p == NULL)
+			return (NULL);
+	} else {
+		char	*line = NULL;
+		size_t	 cap = 0;
+		ssize_t	 r;
+		FILE	*f;
+
+		if ((f = fopen(file, "r")) == NULL) {
+			warn("open %s", file);
+			return (NULL);
+		}
+		r = getline(&line, &cap, f);
+		(void)fclose(f);
+		if (r < 0) {
+			free(line);
+			return (NULL);
+		}
+		p = line;
+	}
+	/*
+	 * One canonical form for both sources: strip trailing CR/LF (so a
+	 * CRLF file does not bake a stray byte into the keyslot that makes an
+	 * otherwise-correct passphrase fail to unlock at boot), keep the rest
+	 * verbatim.  An empty result is refused so the FDE is never keyed on
+	 * nothing.
+	 */
+	n = strlen(p);
+	while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r'))
+		p[--n] = '\0';
+	if (n == 0) {
+		wipe_free(&p);
+		return (NULL);
+	}
+	return (p);
+}
+
+/*
+ * A pinned random (v4) UUID for the LUKS container, so fstab, crypttab and
+ * the kernel cmdline can name it without depending on a value cryptsetup
+ * produced -- and so it can later be the keys.wrap binding id.  Caller frees.
+ */
+static char *
+gen_luks_uuid(void)
+{
+	uint8_t	b[16];
+	char	*u;
+
+	if (getentropy(b, sizeof(b)) != 0)
+		return (NULL);
+	b[6] = (uint8_t)((b[6] & 0x0f) | 0x40);		/* version 4 */
+	b[8] = (uint8_t)((b[8] & 0x3f) | 0x80);		/* variant 1 */
+	if (asprintf(&u,
+	    "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+	    "%02x%02x%02x%02x%02x%02x",
+	    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+	    b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]) == -1)
+		return (NULL);
+	return (u);
 }
 
 int
@@ -73,9 +178,11 @@ cmd_install(int argc, char **argv)
 {
 	struct install_answer	 ans;
 	struct plan		 plan;
-	const char		*bits, *target;
-	char			*disk;
+	const char		*bits, *target, *passfile = NULL;
+	char			*disk = NULL, *passphrase = NULL;
+	char			*luks_uuid = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, i = 1;
+	int			 encrypt, have_plan = 0, rc = 1;
 
 	for (; i < argc; i++) {
 		if (strcmp(argv[i], "--dry-run") == 0)
@@ -84,7 +191,13 @@ cmd_install(int argc, char **argv)
 			force = 1;
 		else if (strcmp(argv[i], "--allow-real-disk") == 0)
 			allow_real = 1;
-		else
+		else if (strcmp(argv[i], "--passphrase-file") == 0) {
+			if (i + 1 >= argc) {
+				install_usage();
+				return (2);
+			}
+			passfile = argv[++i];
+		} else
 			break;
 	}
 	if (argc - i != 1) {
@@ -98,10 +211,8 @@ cmd_install(int argc, char **argv)
 	 * Resolve the disk against the real /sys/block.  --force lifts the
 	 * refusal to select a rule's disk that already holds data.
 	 */
-	if ((disk = disk_resolve(ans.disk, force, NULL, NULL)) == NULL) {
-		answer_free(&ans);
-		return (1);
-	}
+	if ((disk = disk_resolve(ans.disk, force, NULL, NULL)) == NULL)
+		goto out;
 
 	/*
 	 * SWM_BITS / SWM_TARGET are test hooks and only honoured when the
@@ -119,14 +230,57 @@ cmd_install(int argc, char **argv)
 			target = getenv("SWM_TARGET");
 	}
 
-	if (plan_compute(&ans, disk, target, bits, &plan) != 0) {
-		free(disk);
-		answer_free(&ans);
-		return (1);
+	/*
+	 * Encryption inputs, when the answer asks for it: the passphrase from
+	 * out of band (never the answer file) and a pinned LUKS uuid.
+	 */
+	encrypt = ans.encrypt != NULL && strcmp(ans.encrypt, "yes") == 0;
+	if (encrypt && dry) {
+		/*
+		 * A dry run touches no disk and must not require the real
+		 * secret; a placeholder lets the plan render its crypt steps.
+		 */
+		if ((passphrase = strdup("<passphrase>")) == NULL)
+			err(1, "strdup");
+	} else if (encrypt) {
+		/* Never dump core with the key in the image. */
+		(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+		passphrase = read_passphrase(passfile);
+		(void)unsetenv("SWM_LUKS_PASSPHRASE");	/* even on the file path */
+		if (passphrase == NULL) {
+			warnx("encrypt = yes but no passphrase supplied "
+			    "(set SWM_LUKS_PASSPHRASE or --passphrase-file)");
+			goto out;
+		}
+		if (strlen(passphrase) < INSTALL_PASSPHRASE_MIN) {
+			warnx("passphrase too short (minimum %d characters)",
+			    INSTALL_PASSPHRASE_MIN);
+			goto out;
+		}
+		/* Keep it off swap for its brief life (best effort). */
+		if (mlock(passphrase, strlen(passphrase) + 1) != 0)
+			warn("mlock passphrase");
 	}
+	if (encrypt && (luks_uuid = gen_luks_uuid()) == NULL) {
+		warnx("could not generate a LUKS uuid");
+		goto out;
+	}
+
+	if (plan_compute(&ans, disk, target, bits, passphrase, luks_uuid,
+	    &plan) != 0)
+		goto out;
+	have_plan = 1;
+
+	/*
+	 * plan_compute has copied the passphrase into the steps that need it;
+	 * this copy is done, so wipe it now -- not at cleanup.  The step
+	 * copies are wiped by plan_execute the instant each is consumed.
+	 */
+	wipe_free(&passphrase);
 
 	if (dry) {
 		plan_render(&plan, stdout);
+		rc = 0;
 	} else if (!allow_real && !disk_is_loop(disk)) {
 		/*
 		 * Death-proofing: the executor partitions and formats.  By
@@ -139,33 +293,23 @@ cmd_install(int argc, char **argv)
 		    disk);
 		warnx("test against a file (losetup -fP), or pass "
 		    "--allow-real-disk to install to a real disk on purpose.");
-		plan_free(&plan);
-		free(disk);
-		answer_free(&ans);
-		return (1);
 	} else if (geteuid() != 0) {
 		/* The plan partitions and formats a disk; that needs root. */
 		warnx("install must run as root (it partitions %s)", disk);
-		plan_free(&plan);
-		free(disk);
-		answer_free(&ans);
-		return (1);
 	} else if (!disk_is_block(disk)) {
 		/* Verify the target is really a block device, not a name. */
 		warnx("refusing to install to %s: not a block device", disk);
-		plan_free(&plan);
-		free(disk);
-		answer_free(&ans);
-		return (1);
-	} else if (plan_execute(&plan) != 0) {
-		plan_free(&plan);
-		free(disk);
-		answer_free(&ans);
-		return (1);
+	} else if (plan_execute(&plan) == 0) {
+		rc = 0;
 	}
 
-	plan_free(&plan);
+out:
+	/* plan_free backstop-wipes any secret step input a dry/failed run left. */
+	if (have_plan)
+		plan_free(&plan);
 	free(disk);
+	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
+	free(luks_uuid);
 	answer_free(&ans);
-	return (0);
+	return (rc);
 }

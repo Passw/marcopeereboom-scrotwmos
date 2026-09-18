@@ -131,19 +131,32 @@ part_name(const char *disk, int n)
 
 int
 plan_compute(const struct install_answer *ans, const char *disk,
-    const char *target, const char *bits_path, struct plan *p)
+    const char *target, const char *bits_path, const char *passphrase,
+    const char *luks_uuid, struct plan *p)
 {
-	char	*esp = part_name(disk, 1);
-	char	*root = part_name(disk, 2);
-	char	*efidir = xasprintf("%s/boot/efi", target);
-	char	*keydir = xasprintf("%s/var/db/xbps/keys", target);
-	char	*devdir = xasprintf("%s/dev", target);
-	char	*procdir = xasprintf("%s/proc", target);
-	char	*sysdir = xasprintf("%s/sys", target);
-	char	*resolv = xasprintf("%s/etc/resolv.conf", target);
-	char	*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
-	char	*envuser = xasprintf("SWM_USER=%s", ans->user);
-	char	*envkbd = xasprintf("SWM_KEYBOARD=%s", ans->keyboard);
+	char		*esp = part_name(disk, 1);
+	char		*root = part_name(disk, 2);
+	char		*efidir = xasprintf("%s/boot/efi", target);
+	char		*keydir = xasprintf("%s/var/db/xbps/keys", target);
+	char		*devdir = xasprintf("%s/dev", target);
+	char		*procdir = xasprintf("%s/proc", target);
+	char		*sysdir = xasprintf("%s/sys", target);
+	char		*resolv = xasprintf("%s/etc/resolv.conf", target);
+	char		*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
+	char		*envuser = xasprintf("SWM_USER=%s", ans->user);
+	char		*envkbd = xasprintf("SWM_KEYBOARD=%s", ans->keyboard);
+	/*
+	 * Encryption (at-rest FDE): the root partition becomes a LUKS2
+	 * container, and everything downstream -- mkfs, mount, fstab, GRUB --
+	 * refers to the opened mapper, not the raw partition.  The ESP stays
+	 * plaintext (firmware must read it).  GRUB reads /boot from inside the
+	 * container via cryptomount; dracut unlocks it again for the kernel.
+	 * passphrase == NULL leaves everything plaintext.
+	 */
+	int		 encrypt = passphrase != NULL;
+	const char	*mapname = "swmroot";
+	char		*rootdev = encrypt ?
+	    xasprintf("/dev/mapper/%s", mapname) : xstrdup(root);
 
 	memset(p, 0, sizeof(*p));
 
@@ -161,6 +174,45 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "format the ESP (vfat)", NULL,
 	    "mkfs.vfat", "-F", "32", "-n", INSTALL_LABEL_ESP, esp,
 	    (char *)NULL);
+
+	/*
+	 * Encrypt the root partition, if asked.  LUKS2 with a pbkdf2 keyslot
+	 * (GRUB 2.12 cannot derive argon2), a pinned UUID so fstab/crypttab/
+	 * the kernel cmdline can name it without depending on a produced
+	 * value, and the passphrase fed on stdin (never argv, so it never
+	 * shows in the plan).  Then open it; the mapper is what gets a
+	 * filesystem.
+	 */
+	if (encrypt) {
+		/*
+		 * Tear down any mapper left open by a previous, half-finished
+		 * run so a re-run is idempotent; harmless (ignored) when none
+		 * is active.
+		 */
+		step_cmd(p, "close any stale mapper (idempotent)", NULL,
+		    "cryptsetup", "close", mapname, (char *)NULL);
+		p->step[p->n - 1].ignore_fail = 1;
+
+		/*
+		 * pbkdf2 (GRUB 2.12 cannot argon2); a pinned UUID; cipher and
+		 * key size pinned for auditability and to survive a defaults
+		 * change; a raised iter-time so a fast build box does not bake a
+		 * weak iteration count into the header.  The passphrase is on
+		 * stdin (never argv), and the step is marked secret so its
+		 * stored copy is wiped when the plan is freed.
+		 */
+		step_cmd(p, "encrypt the root (LUKS2, pbkdf2 for GRUB)",
+		    passphrase,
+		    "cryptsetup", "luksFormat", "--type", "luks2",
+		    "--pbkdf", "pbkdf2", "--iter-time", "5000",
+		    "--cipher", "aes-xts-plain64", "--key-size", "512",
+		    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
+		p->step[p->n - 1].secret = 1;
+		step_cmd(p, "open the encrypted root", passphrase,
+		    "cryptsetup", "open", "--type", "luks2", root, mapname,
+		    (char *)NULL);
+		p->step[p->n - 1].secret = 1;
+	}
 	/*
 	 * GRUB reads /boot from this root, so the xfs must use only
 	 * features GRUB understands.  mkfs.xfs turns on newer incompat
@@ -174,11 +226,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 */
 	step_cmd(p, "format the root (xfs, GRUB-readable feature set)", NULL,
 	    "mkfs.xfs", "-q", "-f", "-i", "exchange=0,nrext64=0",
-	    "-n", "parent=0", "-L", INSTALL_LABEL_ROOT, root,
+	    "-n", "parent=0", "-L", INSTALL_LABEL_ROOT, rootdev,
 	    (char *)NULL);
 
 	step_cmd(p, "mount the root", NULL,
-	    "mount", root, target, (char *)NULL);
+	    "mount", rootdev, target, (char *)NULL);
 	step_cmd(p, "make the ESP mountpoint", NULL,
 	    "mkdir", "-p", efidir, (char *)NULL);
 	step_cmd(p, "mount the ESP", NULL,
@@ -238,6 +290,16 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		char		*scmd = sc != NULL ? xstrdup(
 		    "GRUB_SERIAL_COMMAND=\"serial --unit=0 --speed=115200\"\n") :
 		    xstrdup("");
+		/*
+		 * When encrypting: GRUB must unlock the root to read /boot, so
+		 * enable cryptodisk (grub-install then embeds the cryptomount
+		 * preamble); and the kernel's dracut must re-unlock it, so name
+		 * the container by its pinned UUID on the cmdline.
+		 */
+		char		*cryptline = encrypt ?
+		    xstrdup("GRUB_ENABLE_CRYPTODISK=y\n") : xstrdup("");
+		char		*rdluks = encrypt ?
+		    xasprintf(" rd.luks.uuid=%s", luks_uuid) : xstrdup("");
 
 		step_write(p, "write /etc/default/grub",
 		    xasprintf("%s/etc/default/grub", target),
@@ -247,12 +309,31 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "GRUB_TIMEOUT=2\n"
 		    "GRUB_DISTRIBUTOR=\"scrotwmos\"\n"
 		    "GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=4%s\"\n"
-		    "GRUB_CMDLINE_LINUX=\"\"\n"
+		    "GRUB_CMDLINE_LINUX=\"%s\"\n"
 		    "GRUB_TERMINAL_INPUT=\"%s\"\n"
 		    "GRUB_TERMINAL_OUTPUT=\"%s\"\n"
-		    "%s", cons, term, term, scmd), 0644);
+		    "%s%s", cons, rdluks, term, term, cryptline, scmd), 0644);
 		free(cons);
 		free(scmd);
+		free(cryptline);
+		free(rdluks);
+	}
+
+	/*
+	 * The crypt plumbing the kernel side needs: crypttab names the mapper
+	 * by the pinned LUKS UUID, and a dracut drop-in forces the crypt
+	 * module into the initramfs (host-only detection in a chroot would see
+	 * the build host, not the target, so make it explicit).
+	 */
+	if (encrypt) {
+		step_write(p, "write /etc/crypttab",
+		    xasprintf("%s/etc/crypttab", target),
+		    xasprintf("# /etc/crypttab -- generated by swmtool install\n"
+		    "%s  UUID=%s  none  luks\n", mapname, luks_uuid), 0644);
+		step_write(p, "force the dracut crypt module",
+		    xasprintf("%s/etc/dracut.conf.d/10-swm-crypt.conf", target),
+		    xstrdup("# generated by swmtool install\n"
+		    "add_dracutmodules+=\" crypt dm rootfs-block \"\n"), 0644);
 	}
 
 	step_cmd(p, "install GRUB to the ESP", NULL,
@@ -278,9 +359,23 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "create the login user", NULL,
 	    "chroot", target, "useradd", "-m", "-G", "kvm,wheel",
 	    "-s", "/bin/sh", ans->user, (char *)NULL);
-	step_cmd(p, "set the login password (hash)", NULL,
-	    "chroot", target, "usermod", "-p", ans->password_hash,
-	    ans->user, (char *)NULL);
+	/*
+	 * Set the password from its crypt(3) hash via chpasswd on stdin, not
+	 * usermod -p on argv: a hash is a secret (offline-crackable), so it
+	 * must not sit in the process arguments (visible in ps and in the dry
+	 * run).  The step is marked secret so its stored copy is wiped the
+	 * instant chpasswd has consumed it.
+	 */
+	{
+		char	*creds = xasprintf("%s:%s\n", ans->user,
+		    ans->password_hash);
+
+		step_cmd(p, "set the login password (hash, off argv)", creds,
+		    "chroot", target, "chpasswd", "--encrypted", (char *)NULL);
+		p->step[p->n - 1].secret = 1;
+		explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
+		free(creds);
+	}
 
 	/*
 	 * Provision scrotwmos with the one bits script, told the user and
@@ -311,8 +406,16 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "umount", "-R", target, (char *)NULL);
 	p->step[p->n - 1].retries = 10;
 
+	/* Close the LUKS mapper so the loop/disk is free for the caller. */
+	if (encrypt) {
+		step_cmd(p, "close the encrypted root", NULL,
+		    "cryptsetup", "close", mapname, (char *)NULL);
+		p->step[p->n - 1].retries = 10;
+	}
+
 	free(esp);
 	free(root);
+	free(rootdev);
 	free(efidir);
 	free(keydir);
 	free(devdir);
@@ -360,7 +463,16 @@ plan_free(struct plan *p)
 		struct step	*s = &p->step[i];
 
 		free(s->desc);
-		free(s->input);
+		/*
+		 * A secret input is normally wiped the instant its step runs;
+		 * this is the backstop for a plan built but never executed (a
+		 * dry run) so a passphrase copy is never freed in the clear.
+		 */
+		if (s->input != NULL) {
+			if (s->secret)
+				explicit_bzero(s->input, strlen(s->input));
+			free(s->input);
+		}
 		free(s->outpath);
 		free(s->path);
 		free(s->content);

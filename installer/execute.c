@@ -162,7 +162,7 @@ write_file(const struct step *s)
 }
 
 int
-plan_execute(const struct plan *p)
+plan_execute(struct plan *p)
 {
 	size_t	i;
 
@@ -182,8 +182,8 @@ plan_execute(const struct plan *p)
 		warn("setenv PATH");
 
 	for (i = 0; i < p->n; i++) {
-		const struct step	*s = &p->step[i];
-		int			 rc, try;
+		struct step	*s = &p->step[i];
+		int		 rc, try;
 
 		fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
 		if (s->kind != STEP_CMD) {
@@ -206,6 +206,21 @@ plan_execute(const struct plan *p)
 					(void)nanosleep(&ts, NULL);
 				}
 			}
+			/*
+			 * The secret (a passphrase) is done the instant the
+			 * command has consumed it -- wipe it now, not later.
+			 */
+			if (s->secret && s->input != NULL) {
+				explicit_bzero(s->input, strlen(s->input));
+				free(s->input);
+				s->input = NULL;
+			}
+		}
+		if (rc != 0 && s->ignore_fail) {
+			/* Best-effort step (e.g. tearing down a stale mapper). */
+			fprintf(stderr, "      (non-fatal: step %zu failed, "
+			    "continuing)\n", i + 1);
+			continue;
 		}
 		if (rc != 0) {
 			warnx("install stopped at step %zu: %s", i + 1,

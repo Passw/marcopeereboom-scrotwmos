@@ -695,8 +695,8 @@ usage(void)
 {
 	fprintf(stderr,
 	    "usage: swmtool survey [--json]\n"
-	    "       swmtool install [--dry-run] [--force] "
-	    "[--allow-real-disk] <answer-file>\n");
+	    "       swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
+	    "                       [--passphrase-file <file>] <answer-file>\n");
 }
 
 int

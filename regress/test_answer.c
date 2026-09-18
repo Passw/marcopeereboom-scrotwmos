@@ -240,6 +240,19 @@ main(void)
 	    "a repo with shell metacharacters is refused");
 	answer_free(&ans);
 
+	/* encrypt accepts only yes/no. */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = yes\n",
+	    &ans) == 0 && streq(ans.encrypt, "yes"),
+	    "encrypt = yes is accepted");
+	answer_free(&ans);
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = maybe\n",
+	    &ans) == -1, "encrypt = maybe is refused");
+	answer_free(&ans);
+
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
 }

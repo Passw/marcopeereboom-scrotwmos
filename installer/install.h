@@ -47,6 +47,7 @@ struct install_answer {
 	char	*timezone;	/* e.g. "UTC", "America/Chicago"	*/
 	char	*repo;		/* xbps repo URL or local path		*/
 	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/
+	char	*encrypt;	/* "yes" to LUKS the root; unset = plaintext */
 };
 
 /* The default repo when the answer file names none. */
@@ -88,6 +89,8 @@ struct step {
 	char		 *content;	/* STEP_WRITE: bytes		  */
 	unsigned int	  mode;		/* STEP_WRITE: file mode	  */
 	int		  retries;	/* STEP_CMD: extra tries on failure */
+	int		  ignore_fail;	/* STEP_CMD: a non-zero exit is not fatal */
+	int		  secret;	/* input holds a secret: wipe on free */
 };
 
 struct plan {
@@ -108,7 +111,8 @@ struct plan {
  * int return is kept for callers and a future fallible variant).
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
-	    const char *target, const char *bits_path, struct plan *plan);
+	    const char *target, const char *bits_path, const char *passphrase,
+	    const char *luks_uuid, struct plan *plan);
 
 /* Print the plan, one step per line, the way --dry-run shows it. */
 void	plan_render(const struct plan *plan, FILE *out);
@@ -119,9 +123,11 @@ void	plan_render(const struct plan *plan, FILE *out);
  * input on stdin; a write step writes its file.  Returns 0 when every
  * step succeeded, -1 at the first that did not (named on stderr).  This
  * is the destructive half -- it partitions and formats the disk -- so
- * the caller runs it only deliberately and as root.
+ * the caller runs it only deliberately and as root.  It mutates the plan:
+ * a step marked `secret` has its input wiped the instant that step
+ * completes, so a passphrase never outlives its single use.
  */
-int	plan_execute(const struct plan *plan);
+int	plan_execute(struct plan *plan);
 
 /* Free every step and zero the plan. */
 void	plan_free(struct plan *plan);
