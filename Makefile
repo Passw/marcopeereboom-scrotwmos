@@ -41,8 +41,16 @@ swmtool:
 
 # The M6 appliance EFI boot stub: freestanding, its own build (no library
 # here, no libc), a PE32+ EFI application.
+# There is NO default release key.  A plain `make stub` names none, so the
+# stub does not compile (swmstub.c #errors: an unnamed key is a signing
+# backdoor) -- the default build cannot produce a bootable stub by accident.
+# A real release passes its own key here.  The RFC 8032 TEST key (secret is
+# public) is reachable ONLY through the test path (check-stub below) or by an
+# explicit RELEASE_KEY=test, which then complains at compile and warns on
+# every boot.
+RELEASE_KEY ?=
 stub:
-	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR)
+	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
 
 clean:
 	rm -rf $(BUILDDIR)
@@ -102,8 +110,9 @@ check-install: swmtool swm-wl vmm kernel
 check-boot: swmtool swm-wl vmm kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-boot
 
-check-stub: stub libkeys
-	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) payload
+check-stub: libkeys
+	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
+	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test payload
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub
 
 # The whole ladder in one word: build everything, then every suite

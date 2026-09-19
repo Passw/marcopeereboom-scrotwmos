@@ -58,23 +58,22 @@
  * key rides inside this stub -- which Secure Boot verifies -- so trusting it
  * follows from trusting the stub.
  *
- * FOR TESTING this default is the RFC 8032 test-1 public key, whose secret
- * is public: a production build MUST override SWMSTUB_RELEASE_PK with a real
- * release key (and keep its secret offline), or any image will verify.
- *
- * TODO(release gate): this
- * comment is not a control.  When a release build mode lands it MUST #error
- * unless SWMSTUB_RELEASE_PK is defined AND is not byte-equal to this test
- * key -- a release that forgets the flag would otherwise compile, boot, and
- * "verify" clean with a key whose secret is public, silently disabling the
- * one gate this code exists to create.
+ * There is DELIBERATELY no default.  A stub that verifies against an unnamed
+ * key is a signing backdoor: whoever holds that key's secret can boot
+ * anything.  So the key must be named at build time (SWMSTUB_RELEASE_PK) --
+ * the build wires it (RELEASE_KEY, see the Makefile), and a build that names
+ * none does not compile.  The dev/regress build passes the RFC 8032 test key
+ * (its secret is public) AND SWMSTUB_RELEASE_PK_IS_TEST, so such a stub says
+ * so on every boot and cannot be mistaken for a real one.
  */
 #ifndef SWMSTUB_RELEASE_PK
-#define SWMSTUB_RELEASE_PK {						\
-	0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,			\
-	0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,			\
-	0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,			\
-	0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a }
+#error "SWMSTUB_RELEASE_PK undefined: the build must name the release public key (RELEASE_KEY=test for dev/regress, a real key for a release).  No default -- an unnamed key is a signing backdoor."
+#endif
+#ifdef SWMSTUB_RELEASE_PK_IS_TEST
+/* A note, not a warning: -Werror would reject #warning and break the test
+ * build this is meant to succeed-but-complain on.  The default build cannot
+ * reach here at all -- only the test path defines the test key. */
+#pragma message "swmstub: building with the TEST release key -- dev/regress ONLY, never ship"
 #endif
 static const uint8_t release_pk[KEYS_SIGN_PK_LEN] = SWMSTUB_RELEASE_PK;
 
@@ -209,6 +208,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
 
 	puts16(st, u"swmstub: scrotwmos boot stub\r\n");
+#ifdef SWMSTUB_RELEASE_PK_IS_TEST
+	puts16(st, u"swmstub: WARNING -- TEST release key (public secret); "
+	    u"NOT for production\r\n");
+#endif
 
 	/*
 	 * Read the key container off the ESP through the firmware.  It holds

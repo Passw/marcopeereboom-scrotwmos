@@ -70,6 +70,20 @@ KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
 # lib/libkeys/keys.h via -I$(TOP); the compat shim is only needed by
 # libkeys' own and vendored sources.)
 STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
+
+# The release signing public key, baked into swmstub.o.  REQUIRED, no
+# default: an unnamed key would make the stub verify anything -- a signing
+# backdoor -- so swmstub.c #errors unless SWMSTUB_RELEASE_PK is defined.
+# RELEASE_KEY=test bakes the RFC 8032 test key (its secret is public, so the
+# image warns on every boot -- dev/regress only); a real release supplies its
+# own key, wired when the signing/ISO path lands.  Only swmstub.o needs it;
+# `make clean`/`payload` do not, so they build without a key.
+TEST_RELEASE_PK = {0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a}
+ifeq ($(RELEASE_KEY),test)
+RELEASE_DEF = -DSWMSTUB_RELEASE_PK='$(TEST_RELEASE_PK)' \
+	-DSWMSTUB_RELEASE_PK_IS_TEST
+endif
+
 # libkeys' own code: strict + keys includes.
 OWN_CFLAGS  = $(STRICT) $(EFI_BASE) $(KEYS_INC)
 # Vendored crypto (bcrypt_pbkdf, blowfish, TweetNaCl): warning-free
@@ -117,7 +131,7 @@ $(PAYLOAD): $(B)/chainload_test.o | $(B)
 
 # Our stub sources.
 $(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
-	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
+	$(CC) $(STUB_CFLAGS) $(RELEASE_DEF) -c swmstub.c -o $@
 $(B)/rt.o: rt.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c rt.c -o $@
 $(B)/esp.o: esp.c $(HDRS) | $(B)
