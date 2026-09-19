@@ -32,7 +32,11 @@
  * fresh occurrence of its pattern, up to --max-answers total, and the
  * reply is written with a trailing carriage return -- GRUB reads the
  * serial raw and takes CR (not NL) as Enter, the kernel tty maps CR->NL,
- * and the EFI console takes CR too.  Success is --done MARKER appearing.
+ * and the EFI console takes CR too.  Success is --done MARKER appearing
+ * (exit 0).  An optional --nogo MARKER is a negative test's expected
+ * failure line: seeing it exits 3 at once, so a negative leg need not wait
+ * out the timeout -- positive and negative tests stay fast enough to run
+ * every time.  A timeout with neither marker exits 1.
  *
  * A settle delay separates a matched prompt from the reply: a reader
  * (dracut, the EFI console) may print the prompt and only then switch
@@ -40,7 +44,7 @@
  *
  * usage: qemu_console --ovmf F --vars F (--img F | --esp DIR)
  *                     [--expect PAT (--send V | --send-env VAR)]...
- *                     --done MARKER
+ *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N]
  */
@@ -146,7 +150,7 @@ int
 main(int argc, char **argv)
 {
 	const char	*ovmf = NULL, *vars = NULL, *img = NULL, *esp = NULL;
-	const char	*done = NULL;
+	const char	*done = NULL, *nogo = NULL;
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
@@ -169,6 +173,8 @@ main(int argc, char **argv)
 			esp = arg_after(argc, argv, &i, "--esp");
 		else if (strcmp(argv[i], "--done") == 0)
 			done = arg_after(argc, argv, &i, "--done");
+		else if (strcmp(argv[i], "--nogo") == 0)
+			nogo = arg_after(argc, argv, &i, "--nogo");
 		else if (strcmp(argv[i], "--expect") == 0) {
 			if (nrules >= MAX_RULES)
 				errx(2, "too many rules (max %d)", MAX_RULES);
@@ -216,8 +222,8 @@ main(int argc, char **argv)
 	if (ovmf == NULL || vars == NULL || done == NULL)
 		errx(2, "usage: qemu_console --ovmf F --vars F (--img F | "
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
-		    "--done MARKER [--timeout N] [--settle N] [--mem N] "
-		    "[--no-kvm] [--max-answers N]");
+		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
+		    "[--mem N] [--no-kvm] [--max-answers N]");
 	if ((img == NULL) == (esp == NULL))
 		errx(2, "exactly one of --img or --esp is required");
 	if (mem == 0)
@@ -320,6 +326,17 @@ main(int argc, char **argv)
 			log_append(buf, (size_t)n);
 			if (strstr(logbuf, done) != NULL) {
 				rc = 0;
+				break;
+			}
+			/*
+			 * A negative test's expected failure marker: bail at
+			 * once (rc 3) instead of waiting out the timeout, so
+			 * positive and negative legs are both fast enough to run
+			 * every time.  Checked after done so a real success is
+			 * never masked.
+			 */
+			if (nogo != NULL && strstr(logbuf, nogo) != NULL) {
+				rc = 3;
 				break;
 			}
 			/*

@@ -49,7 +49,7 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=7
+PLAN=13
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
@@ -121,7 +121,8 @@ neg_leg() {
 	    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$_vars" $KVM \
 	    --expect "username: " --send "$_user" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
-	    --done "unlocked, world '$_user'" --timeout "$BOOT_SECS" \
+	    --done "unlocked, world '$_user'" --nogo "unlock failed" \
+	    --timeout "$BOOT_SECS" \
 	    > "$_log" 2>"$WORK/$_tag-drv.log"
 	_rc=$?
 	if [ $_rc -ne 0 ] && grep -aq 'unlock failed' "$_log" 2>/dev/null; then
@@ -145,5 +146,103 @@ fi
 # ---- negative 2: wrong username (the username selects the world) ----
 neg_leg baduser "$WRONG_USER" "$TEST_PASS" \
 	"an unknown username does NOT unlock (username selects the world)"
+
+# ---- negative 3: a valid credential but a badly-signed image does NOT boot ----
+# A fresh ESP whose blob decrypts (valid AEAD under the right master) but
+# carries a corrupted release signature: the correct credential unlocks and
+# decrypts, then the stub's Ed25519 check must refuse to chainload.  This
+# proves the release-signature gate is live end to end, not just in units.
+mkdir -p "$WORK/esp-bad/EFI/BOOT"
+cp "$STUB" "$WORK/esp-bad/EFI/BOOT/BOOTX64.EFI"
+MKKEYS_BADSIG=1 "$MKKEYS" "$WORK/esp-bad/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	"$PAYLOAD" || { fail "mkkeys (badsig) could not write the fixture"; tally_done; }
+cp "$OVMF_VARS" "$WORK/vars-badsig.fd"
+PBAD="$WORK/badsig.log"
+SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp-bad" --ovmf "$OVMF" --vars "$WORK/vars-badsig.fd" $KVM \
+    --expect "username: " --send "$TEST_USER" \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "chainload_test: payload OK" --nogo "boot image failed" \
+    --timeout "$BOOT_SECS" \
+    > "$PBAD" 2>"$WORK/badsig-drv.log"
+BRC=$?
+if [ $BRC -ne 0 ] && grep -aqF "unlocked, world '$TEST_USER'" "$PBAD" 2>/dev/null \
+    && grep -aqF "boot image failed" "$PBAD" 2>/dev/null \
+    && ! grep -aqF "chainload_test: payload OK" "$PBAD" 2>/dev/null; then
+	pass "swmstub: a badly-signed image unlocks but does NOT chainload (Ed25519 gating)"
+else
+	sed 's/^/    /' "$PBAD" 2>/dev/null | tail -20
+	fail "swmstub: badly-signed image was not refused (rc=$BRC)"
+fi
+
+# boot_fail <tag> <espdir> <nogo> <human>: boot espdir with the CORRECT
+# credential and assert the stub does NOT chainload -- the failure marker
+# appears and the payload marker does not.  --nogo bails at the marker, so
+# each of these boot-path failure legs is as fast as the positive one.
+boot_fail() {
+	_tag=$1; _esp=$2; _nogo=$3; _human=$4
+	_vars="$WORK/vars-$_tag.fd"; _log="$WORK/$_tag.log"
+	cp "$OVMF_VARS" "$_vars"
+	SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+	    --esp "$_esp" --ovmf "$OVMF" --vars "$_vars" $KVM \
+	    --expect "username: " --send "$TEST_USER" \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "chainload_test: payload OK" --nogo "$_nogo" \
+	    --timeout "$BOOT_SECS" \
+	    > "$_log" 2>"$WORK/$_tag-drv.log"
+	_rc=$?
+	if [ $_rc -ne 0 ] && grep -aqF "$_nogo" "$_log" 2>/dev/null \
+	    && ! grep -aqF "chainload_test: payload OK" "$_log" 2>/dev/null; then
+		pass "swmstub: $_human"
+	else
+		sed 's/^/    /' "$_log" 2>/dev/null | tail -20
+		fail "swmstub: $_human (rc=$_rc)"
+	fi
+}
+
+# ---- boot-path failure legs (every terminal path the stub can hit) ----
+
+# A missing keys.wrap: nothing to unlock, halt before prompting.
+mkdir -p "$WORK/esp-nokeys/EFI/BOOT"
+cp "$STUB" "$WORK/esp-nokeys/EFI/BOOT/BOOTX64.EFI"
+boot_fail nokeys "$WORK/esp-nokeys" "cannot read keys.wrap" \
+	"a missing keys.wrap halts cleanly"
+
+# A corrupt keys.wrap (magic byte clobbered): refused at deserialize.
+mkdir -p "$WORK/esp-badkeys/EFI/BOOT"
+cp "$STUB" "$WORK/esp-badkeys/EFI/BOOT/BOOTX64.EFI"
+"$MKKEYS" "$WORK/esp-badkeys/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	|| { fail "mkkeys (badkeys) fixture"; tally_done; }
+printf '\377' | dd of="$WORK/esp-badkeys/keys.wrap" bs=1 seek=0 count=1 \
+	conv=notrunc 2>/dev/null
+boot_fail badkeys "$WORK/esp-badkeys" "keys.wrap is corrupt" \
+	"a corrupt keys.wrap is refused"
+
+# A valid container but no boot blob at the derived name: unlock, then fail.
+mkdir -p "$WORK/esp-noblob/EFI/BOOT"
+cp "$STUB" "$WORK/esp-noblob/EFI/BOOT/BOOTX64.EFI"
+"$MKKEYS" "$WORK/esp-noblob/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	|| { fail "mkkeys (noblob) fixture"; tally_done; }
+boot_fail noblob "$WORK/esp-noblob" "cannot read boot image" \
+	"a missing boot image halts after unlock"
+
+# A tampered ciphertext byte: the AEAD tag fails at open (distinct from the
+# badsig leg's Ed25519 failure).
+mkdir -p "$WORK/esp-badct/EFI/BOOT"
+cp "$STUB" "$WORK/esp-badct/EFI/BOOT/BOOTX64.EFI"
+MKKEYS_BADCT=1 "$MKKEYS" "$WORK/esp-badct/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	"$PAYLOAD" || { fail "mkkeys (badct) fixture"; tally_done; }
+boot_fail badct "$WORK/esp-badct" "boot image failed" \
+	"a tampered boot image (AEAD) does NOT decrypt"
+
+# A non-PE image, correctly signed and sealed: passes the crypto, LoadImage
+# refuses it -- the last terminal path.
+mkdir -p "$WORK/esp-notpe/EFI/BOOT"
+cp "$STUB" "$WORK/esp-notpe/EFI/BOOT/BOOTX64.EFI"
+dd if=/dev/urandom of="$WORK/garbage.bin" bs=4096 count=1 2>/dev/null
+"$MKKEYS" "$WORK/esp-notpe/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	"$WORK/garbage.bin" || { fail "mkkeys (notpe) fixture"; tally_done; }
+boot_fail notpe "$WORK/esp-notpe" "LoadImage failed" \
+	"a non-PE image passes crypto but LoadImage refuses it"
 
 tally_done

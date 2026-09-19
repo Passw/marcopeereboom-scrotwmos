@@ -52,6 +52,32 @@
 #define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
 #define CHAR_DEL	((CHAR16)0x007f)	/* Delete (some terminals) */
 
+/*
+ * The release signing public key (Ed25519).  The boot image is signed
+ * offline with the matching secret; the stub trusts only this key, and the
+ * key rides inside this stub -- which Secure Boot verifies -- so trusting it
+ * follows from trusting the stub.
+ *
+ * FOR TESTING this default is the RFC 8032 test-1 public key, whose secret
+ * is public: a production build MUST override SWMSTUB_RELEASE_PK with a real
+ * release key (and keep its secret offline), or any image will verify.
+ *
+ * TODO(release gate): this
+ * comment is not a control.  When a release build mode lands it MUST #error
+ * unless SWMSTUB_RELEASE_PK is defined AND is not byte-equal to this test
+ * key -- a release that forgets the flag would otherwise compile, boot, and
+ * "verify" clean with a key whose secret is public, silently disabling the
+ * one gate this code exists to create.
+ */
+#ifndef SWMSTUB_RELEASE_PK
+#define SWMSTUB_RELEASE_PK {						\
+	0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,			\
+	0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,			\
+	0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,			\
+	0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a }
+#endif
+static const uint8_t release_pk[KEYS_SIGN_PK_LEN] = SWMSTUB_RELEASE_PK;
+
 /* The firmware entry point; no C caller, so declare it to satisfy
  * -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
@@ -173,7 +199,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	CHAR16		 bname16[KEYS_BLOB_NAME_LEN + 1];
 	void		*blob;
 	UINTN		 blob_len;
-	uint8_t		*image_pt;
+	uint8_t		*signed_pt;	/* [sig || image], inside blob */
+	size_t		 signed_len;
+	uint8_t		*image_pt;	/* verified image, own buffer */
 	size_t		 image_len;
 	EFI_HANDLE	 child;
 	UINTN		 k;
@@ -278,7 +306,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * is terminal and generic -- same "boot image failed" as a read error,
 	 * so the console reveals nothing about which world was tried.
 	 */
-	rc = keys_blob_open(master, bname, blob, blob_len, &image_pt, &image_len);
+	rc = keys_blob_open(master, bname, blob, blob_len, &signed_pt,
+	    &signed_len);
 	explicit_bzero(master, sizeof(master));
 	if (rc != 0) {
 		puts16(st, u"swmstub: boot image failed\r\n");
@@ -288,19 +317,48 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 
 	/*
+	 * Verify the release signature over the decrypted image (Ed25519, the
+	 * baked-in release_pk).  The decrypted plaintext is [sig || image]; NaCl
+	 * crypto_sign_open needs a separate scratch buffer of the full signed
+	 * length and writes the verified image there.  Only a genuine release
+	 * (signed with the offline secret) passes -- the AEAD alone would let a
+	 * master holder forge an image, this will not.  No secret is involved
+	 * here (public key, non-key image); failure is the same generic
+	 * "boot image failed".
+	 */
+	s = st->BootServices->AllocatePool(EfiLoaderData,
+	    signed_len == 0 ? 1 : signed_len, (void **)&image_pt);
+	if (s != EFI_SUCCESS) {
+		puts16(st, u"swmstub: boot image failed\r\n");
+		stack_wipe();
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+	if (keys_image_verify(release_pk, signed_pt, signed_len, image_pt,
+	    signed_len, &image_len) != 0) {
+		puts16(st, u"swmstub: boot image failed\r\n");
+		stack_wipe();
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+	/* The signed blob buffer is spent; the verified image is in image_pt. */
+	st->BootServices->FreePool(blob);
+
+	/*
 	 * SLICE 5 INVARIANT (the last secret-scrub before we hand off): the
 	 * master is wiped (its last use, keys_blob_open, has returned), and
 	 * stack_wipe() below scrubs the window the crypto ran on -- bcrypt's
 	 * SHA512(password) residue and the SHA-512/secretbox locals keys.c
 	 * could not clear -- so the memory the next stage inherits carries no
 	 * key material.  NOTHING that touches or re-derives a secret may run
-	 * after this stack_wipe(): LoadImage/StartImage below operate only on
-	 * the decrypted (non-key) boot image.
+	 * after this stack_wipe(): the verify above handled only public data,
+	 * and LoadImage/StartImage below operate only on the verified (non-key)
+	 * boot image.
 	 */
 	stack_wipe();
 
 	/*
-	 * Chainload: hand the decrypted boot image to the firmware from memory
+	 * Chainload: hand the verified boot image to the firmware from memory
 	 * (no device path needed -- SourceBuffer is the PE), then transfer
 	 * control.  A successful StartImage does not return; if either call
 	 * fails or the image returns, that is terminal and we halt (no secrets

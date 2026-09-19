@@ -254,6 +254,29 @@ keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 }
 
 int
+keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
+    const uint8_t *signed_img, size_t signed_len, uint8_t *out, size_t out_cap,
+    size_t *img_len_out)
+{
+	unsigned long long	mlen = 0;
+
+	*img_len_out = 0;
+	/*
+	 * NaCl's crypto_sign_open needs the whole signed length as scratch and
+	 * must not alias its input (it overwrites part of the copy before
+	 * reading the signature), so out is a separate signed_len buffer.  No
+	 * secret is involved: the public key and the image are not key material.
+	 */
+	if (signed_len < KEYS_SIG_LEN || out_cap < signed_len)
+		return (-1);
+	if (crypto_sign_open(out, &mlen, signed_img,
+	    (unsigned long long)signed_len, pubkey) != 0)
+		return (-1);
+	*img_len_out = (size_t)mlen;
+	return (0);
+}
+
+int
 keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
     uint8_t master_out[KEYS_MASTER_LEN])
 {

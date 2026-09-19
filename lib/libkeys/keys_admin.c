@@ -322,3 +322,18 @@ keys_blob_seal(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	free(work);
 	return (ok ? (size_t)(p - out) : 0);
 }
+
+size_t
+keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN], const uint8_t *image,
+    size_t imglen, uint8_t *out, size_t out_cap)
+{
+	unsigned long long	smlen = 0;
+
+	if (imglen > SIZE_MAX - KEYS_SIG_LEN ||
+	    out_cap < imglen + KEYS_SIG_LEN)
+		return (0);
+	/* crypto_sign writes [sig(64) || image]; smlen = imglen + 64. */
+	if (crypto_sign(out, &smlen, image, (unsigned long long)imglen, sk) != 0)
+		return (0);
+	return ((size_t)smlen);
+}

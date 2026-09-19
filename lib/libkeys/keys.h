@@ -255,4 +255,37 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
 	    const char *filename, uint8_t *blob, size_t bloblen,
 	    uint8_t **pt_out, size_t *ptlen_out);
 
+/*
+ * Release signature over the boot image (Ed25519, NaCl crypto_sign).  The
+ * AEAD binds the image to whoever holds the master; this binds it to the
+ * offline RELEASE key, so even a master holder cannot make the stub run an
+ * image the release did not sign.  The signature lives INSIDE the encrypted
+ * blob (so it is opaque without the master) as NaCl's attached form: the
+ * blob plaintext is keys_image_sign's output, [sig(64) || image], which
+ * keys_blob_seal then encrypts.  The stub trusts one baked-in public key.
+ */
+#define KEYS_SIGN_PK_LEN	32
+#define KEYS_SIGN_SK_LEN	64	/* seed(32) || public key(32) */
+#define KEYS_SIG_LEN		64
+
+/*
+ * Sign image under sk into out ([sig || image]); out_cap must be >=
+ * imglen + KEYS_SIG_LEN.  Returns the signed length, or 0 on failure.
+ * Write path (never in the signed stub).
+ */
+size_t	keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
+	    const uint8_t *image, size_t imglen, uint8_t *out, size_t out_cap);
+
+/*
+ * Verify a signed image (the decrypted blob plaintext, [sig || image])
+ * under pubkey and, only if the signature is good, write the image to out
+ * (out_cap must be >= signed_len -- NaCl's open needs the full length as
+ * scratch) and set *img_len_out.  out must NOT alias signed_img.  Returns
+ * 0, or -1 on a bad signature or a short buffer (out is not usable on
+ * failure).  Read path -- the stub links this.
+ */
+int	keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
+	    const uint8_t *signed_img, size_t signed_len,
+	    uint8_t *out, size_t out_cap, size_t *img_len_out);
+
 #endif /* LIBKEYS_KEYS_H */

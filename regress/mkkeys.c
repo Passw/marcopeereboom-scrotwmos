@@ -64,8 +64,28 @@ slurp(const char *path, size_t *len_out)
 }
 
 /*
- * Encrypt <payload> into a boot-blob envelope (keys_blob_seal -- exactly
- * what the stub opens) and write it to <dir-of-outfile>/<blobname>.
+ * TEST release signing key: RFC 8032 test 1, seed(32) || public key(32).
+ * Its public half matches swmstub's default SWMSTUB_RELEASE_PK, so the stub
+ * verifies what this signs.  TEST ONLY -- the secret is public; a real
+ * release holds its secret offline.
+ */
+static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
+	/* seed */
+	0x9d,0x61,0xb1,0x9d,0xef,0xfd,0x5a,0x60,
+	0xba,0x84,0x4a,0xf4,0x92,0xec,0x2c,0xc4,
+	0x44,0x49,0xc5,0x69,0x7b,0x32,0x69,0x19,
+	0x70,0x3b,0xac,0x03,0x1c,0xae,0x7f,0x60,
+	/* public key */
+	0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,
+	0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,
+	0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,
+	0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a
+};
+
+/*
+ * Sign <payload> with the release key, then encrypt the signed image into a
+ * boot-blob envelope (keys_image_sign -> keys_blob_seal -- exactly what the
+ * stub opens and verifies) and write it to <dir-of-outfile>/<blobname>.
  */
 static void
 write_blob(const char *outfile, const char *blobname,
@@ -74,8 +94,8 @@ write_blob(const char *outfile, const char *blobname,
 	char		 path[4096];
 	const char	*slash;
 	FILE		*out;
-	uint8_t		*pt, *env;
-	size_t		 ptlen, envcap, envlen;
+	uint8_t		*pt, *sig, *env;
+	size_t		 ptlen, siglen, envcap, envlen;
 	int		 len;
 
 	slash = strrchr(outfile, '/');
@@ -88,12 +108,38 @@ write_blob(const char *outfile, const char *blobname,
 		errx(1, "blob path too long");
 
 	pt = slurp(payload, &ptlen);
-	envcap = ptlen + KEYS_BLOB_OVERHEAD;
+	if ((sig = malloc(ptlen + KEYS_SIG_LEN)) == NULL)
+		err(1, "malloc");
+	siglen = keys_image_sign(release_sk, pt, ptlen, sig,
+	    ptlen + KEYS_SIG_LEN);
+	if (siglen == 0)
+		errx(1, "keys_image_sign");
+	/*
+	 * TEST-ONLY negative control: corrupt the signature so the blob still
+	 * decrypts (valid AEAD) but fails the stub's Ed25519 release check --
+	 * proving that gate is live end to end, not just in unit tests.
+	 */
+	if (getenv("MKKEYS_BADSIG") != NULL) {
+		sig[0] ^= 0x01;
+		printf("mkkeys: MKKEYS_BADSIG -- corrupting the release signature\n");
+	}
+
+	envcap = siglen + KEYS_BLOB_OVERHEAD;
 	if ((env = malloc(envcap)) == NULL)
 		err(1, "malloc");
-	envlen = keys_blob_seal(master, blobname, pt, ptlen, env, envcap);
+	envlen = keys_blob_seal(master, blobname, sig, siglen, env, envcap);
 	if (envlen == 0)
 		errx(1, "keys_blob_seal");
+	/*
+	 * TEST-ONLY negative control: corrupt a ciphertext byte so the blob
+	 * fails the AEAD tag at open -- the boot-time counterpart of the unit
+	 * tamper tests, distinct from MKKEYS_BADSIG (which passes the AEAD and
+	 * fails the Ed25519 check).
+	 */
+	if (getenv("MKKEYS_BADCT") != NULL) {
+		env[KEYS_BLOB_HDR_LEN] ^= 0x01;
+		printf("mkkeys: MKKEYS_BADCT -- corrupting a ciphertext byte\n");
+	}
 
 	if ((out = fopen(path, "wb")) == NULL)
 		err(1, "%s", path);
@@ -102,8 +148,9 @@ write_blob(const char *outfile, const char *blobname,
 	if (fclose(out) != 0)
 		err(1, "%s: close", path);
 	free(pt);
+	free(sig);
 	free(env);
-	printf("mkkeys: boot blob -> %s (%zu bytes, %zu plaintext)\n",
+	printf("mkkeys: boot blob -> %s (%zu bytes; %zu image + sig, sealed)\n",
 	    path, envlen, ptlen);
 }
 
