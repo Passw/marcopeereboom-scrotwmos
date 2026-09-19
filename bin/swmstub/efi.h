@@ -200,8 +200,24 @@ struct _EFI_FILE_PROTOCOL {
 	VOID	       *Delete;
 	EFI_STATUS (EFIAPI *Read)(EFI_FILE_PROTOCOL *This, UINTN *BufferSize,
 	    VOID *Buffer);
-	/* Write, GetPosition, SetPosition, GetInfo, SetInfo, Flush elided */
+	VOID	       *Write;
+	VOID	       *GetPosition;
+	VOID	       *SetPosition;
+	EFI_STATUS (EFIAPI *GetInfo)(EFI_FILE_PROTOCOL *This, EFI_GUID *InfoType,
+	    UINTN *BufferSize, VOID *Buffer);
+	/* SetInfo, Flush elided */
 };
+
+/*
+ * EFI_FILE_INFO (from GetInfo with EFI_FILE_INFO_ID): the stub needs only
+ * FileSize, to allocate the exact buffer for a file before reading it.  The
+ * time fields and the flexible FileName tail are elided past what we read.
+ */
+typedef struct {
+	UINT64	Size;
+	UINT64	FileSize;
+	/* PhysicalSize, times, Attribute, FileName[] follow; unused */
+} EFI_FILE_INFO;
 
 /* Simple-file-system protocol: hands out the volume root. */
 struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
@@ -231,6 +247,9 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, StartImage) == 208,
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24,
     "DeviceHandle offset");
 _Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");
+_Static_assert(offsetof(EFI_FILE_PROTOCOL, GetInfo) == 64,
+    "File GetInfo offset");
+_Static_assert(offsetof(EFI_FILE_INFO, FileSize) == 8, "FileSize offset");
 
 /*
  * Freestanding C runtime (rt.c): the libc symbols a -nostdlib image
@@ -257,12 +276,15 @@ void   arc4random_buf(void *, size_t);
 void   randombytes(unsigned char *, unsigned long long);
 
 /*
- * ESP file access (esp.c): read a whole small file from the volume the
- * stub was loaded from.  On EFI_SUCCESS the caller owns *buf_out and
- * frees it with st->BootServices->FreePool.
+ * ESP file access (esp.c): read a whole file (up to max bytes; a larger
+ * file is refused) from the volume the stub was loaded from.  On
+ * EFI_SUCCESS the caller owns *buf_out and frees it with
+ * st->BootServices->FreePool.
  */
+#define ESP_KEYS_MAX	(1U << 20)		/* keys.wrap: metadata, 1 MiB */
+#define ESP_BLOB_MAX	(512UL << 20)		/* boot image: up to 512 MiB */
 EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
-    const CHAR16 *name,
+    const CHAR16 *name, UINTN max,
     void **buf_out, UINTN *len_out);
 
 #endif /* SWMSTUB_EFI_H */

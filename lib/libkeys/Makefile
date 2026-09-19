@@ -40,7 +40,8 @@ $(LIB): $(OBJS)
 
 $(B)/keys.o: keys.c keys.h keys_internal.h aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys.c
-$(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h | $(B)
+$(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h \
+    VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c

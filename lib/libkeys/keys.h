@@ -210,4 +210,49 @@ int	keys_blob_key(const uint8_t master[KEYS_MASTER_LEN],
 	    const char *filename, const uint8_t *salt, size_t saltlen,
 	    uint8_t key_out[KEYS_KEK_LEN]);
 
+/*
+ * The boot-blob envelope: a world's whole encrypted boot image on the ESP.
+ * Length-prefixed, big-endian, deliberately minimal -- every field but the
+ * ciphertext is fixed-size, so one length (ptlen) is all that is on the
+ * wire:
+ *
+ *   [ver:1][salt:KEYS_SALT_LEN][nonce:KEYS_NONCE_LEN][ptlen:8 big-endian]
+ *   [ ciphertext : ptlen ][ tag : KEYS_TAG_LEN ]
+ *
+ * The AEAD is the NaCl secretbox (XSalsa20-Poly1305) over the whole image,
+ * run in constant memory.  The per-blob key is keys_blob_key(master,
+ * filename, salt), so the master, the filename, and the salt all bind into
+ * the key: a blob renamed, moved to another world, or whose
+ * salt/nonce/ptlen/ciphertext is tampered derives a different key or fails
+ * the Poly1305 tag and will not open.  Only ver sits outside the
+ * authentication; a wrong ver is refused before any crypto.  (A later slice
+ * appends a fixed-size Ed25519 signature after the tag.)
+ */
+#define KEYS_BLOB_VERSION	1
+#define KEYS_BLOB_HDR_LEN	(1 + KEYS_SALT_LEN + KEYS_NONCE_LEN + 8)
+#define KEYS_BLOB_OVERHEAD	(KEYS_BLOB_HDR_LEN + KEYS_TAG_LEN)
+
+/*
+ * Seal plaintext into a boot-blob envelope (write path).  Generates a fresh
+ * salt and nonce, derives the per-blob key from master+filename+salt, and
+ * writes the envelope to out (outcap must be >= ptlen + KEYS_BLOB_OVERHEAD).
+ * Returns the envelope length, or 0 on failure.
+ */
+size_t	keys_blob_seal(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *filename, const uint8_t *pt, size_t ptlen,
+	    uint8_t *out, size_t outcap);
+
+/*
+ * Open a boot-blob envelope IN PLACE (read path -- the stub links this).
+ * Parses the header, derives the key, and secretbox-opens the ciphertext
+ * inside the blob buffer.  On success *pt_out points at the decrypted image
+ * within blob and *ptlen_out is its length; the blob buffer must outlive
+ * that use.  Returns 0, or -1 on a bad version, a size mismatch, or a
+ * failed tag (wrong world/master, or tamper).  blob is rewritten in place
+ * regardless of the result -- treat it as consumed.
+ */
+int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *filename, uint8_t *blob, size_t bloblen,
+	    uint8_t **pt_out, size_t *ptlen_out);
+
 #endif /* LIBKEYS_KEYS_H */

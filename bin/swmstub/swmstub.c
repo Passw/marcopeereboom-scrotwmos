@@ -173,6 +173,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	CHAR16		 bname16[KEYS_BLOB_NAME_LEN + 1];
 	void		*blob;
 	UINTN		 blob_len;
+	uint8_t		*image_pt;
+	size_t		 image_len;
 	EFI_HANDLE	 child;
 	UINTN		 k;
 
@@ -186,7 +188,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * -- so no wipe is owed here; the unwrapped master in the crypto slice
 	 * will be.  Without it there is nothing to unlock, so a failure halts.
 	 */
-	s = esp_read(image, st, u"keys.wrap", &keys, &keys_len);
+	s = esp_read(image, st, u"keys.wrap", ESP_KEYS_MAX, &keys, &keys_len);
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"swmstub: cannot read keys.wrap\r\n");
 		for (;;)
@@ -243,26 +245,43 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * Derive this world's boot-blob filename from the master -- there is no
 	 * cleartext map on disk from a world to its image; the filename is a
 	 * hash of a master-derived value, public yet revealing nothing of the
-	 * master.  This is the master's ONLY use here, so it is wiped
-	 * the instant the name is derived (secrets die at last use).  The
-	 * filename is ASCII hex; widen it to the UTF-16 esp_read expects.
+	 * master.  The filename is ASCII hex; widen it to the UTF-16 esp_read
+	 * expects.  The master stays live -- keys_blob_open needs it again below
+	 * to derive the per-blob decryption key.
 	 */
 	keys_blob_name(master, bname);
-	explicit_bzero(master, sizeof(master));
 	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
 		bname16[k] = (CHAR16)(unsigned char)bname[k];
 	bname16[KEYS_BLOB_NAME_LEN] = 0;
 
 	/*
-	 * Read the boot blob off the ESP.  It carries no secret in the clear
-	 * (a plaintext boot image; XXX decrypt and
-	 * verifies it), so no wipe is owed on the buffer.  A failure here is
-	 * terminal -- but the crypto stack still holds bcrypt's residue, so
-	 * scrub it before halting.
+	 * Read the encrypted boot blob off the ESP (the whole image, up to
+	 * ESP_BLOB_MAX).  The ciphertext is no secret in the clear, so no wipe
+	 * is owed on the buffer.  A failure is terminal -- but the crypto stack
+	 * still holds bcrypt's residue and the master is still live, so wipe
+	 * both before halting.
 	 */
-	s = esp_read(image, st, bname16, &blob, &blob_len);
+	s = esp_read(image, st, bname16, ESP_BLOB_MAX, &blob, &blob_len);
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"swmstub: cannot read boot image\r\n");
+		explicit_bzero(master, sizeof(master));
+		stack_wipe();
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+
+	/*
+	 * Decrypt and authenticate the blob in place with the per-blob key
+	 * derived from the master (keys_blob_open -> keys_blob_key + NaCl
+	 * secretbox).  This is the master's last use, so wipe it the instant it
+	 * returns, on both paths.  A failed open (wrong world/master or tamper)
+	 * is terminal and generic -- same "boot image failed" as a read error,
+	 * so the console reveals nothing about which world was tried.
+	 */
+	rc = keys_blob_open(master, bname, blob, blob_len, &image_pt, &image_len);
+	explicit_bzero(master, sizeof(master));
+	if (rc != 0) {
+		puts16(st, u"swmstub: boot image failed\r\n");
 		stack_wipe();
 		for (;;)
 			__asm__ volatile ("hlt");
@@ -270,25 +289,25 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	/*
 	 * SLICE 5 INVARIANT (the last secret-scrub before we hand off): the
-	 * master is already wiped, and stack_wipe() below scrubs the window the
-	 * crypto ran on -- bcrypt's SHA512(password) residue and the SHA-512
-	 * locals keys_blob_name could not clear -- so the memory the next stage
-	 * inherits carries no key material.  NOTHING that touches a secret or
-	 * re-derives one may run after this stack_wipe(): LoadImage/StartImage
-	 * below operate only on the (non-secret) boot image.  When a later
-	 * change moves the master's last use past esp_read (keys_blob_key for
-	 * the AEAD), the master wipe moves down here too, still ahead of this.
+	 * master is wiped (its last use, keys_blob_open, has returned), and
+	 * stack_wipe() below scrubs the window the crypto ran on -- bcrypt's
+	 * SHA512(password) residue and the SHA-512/secretbox locals keys.c
+	 * could not clear -- so the memory the next stage inherits carries no
+	 * key material.  NOTHING that touches or re-derives a secret may run
+	 * after this stack_wipe(): LoadImage/StartImage below operate only on
+	 * the decrypted (non-key) boot image.
 	 */
 	stack_wipe();
 
 	/*
-	 * Chainload: hand the boot image to the firmware from memory (no device
-	 * path needed -- SourceBuffer is the PE), then transfer control.  A
-	 * successful StartImage does not return; if either call fails or the
-	 * image returns, that is terminal and we halt (no secrets remain).
+	 * Chainload: hand the decrypted boot image to the firmware from memory
+	 * (no device path needed -- SourceBuffer is the PE), then transfer
+	 * control.  A successful StartImage does not return; if either call
+	 * fails or the image returns, that is terminal and we halt (no secrets
+	 * remain).
 	 */
-	s = st->BootServices->LoadImage((UINT8)0, image, (VOID *)0, blob,
-	    blob_len, &child);
+	s = st->BootServices->LoadImage((UINT8)0, image, (VOID *)0, image_pt,
+	    image_len, &child);
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"swmstub: LoadImage failed\r\n");
 		for (;;)

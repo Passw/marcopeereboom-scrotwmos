@@ -41,18 +41,43 @@
 
 #include "lib/libkeys/keys.h"
 
-/* Copy <payload> to <dir-of-outfile>/<blobname>. */
+/* Read a whole file into a malloc'd buffer; caller frees. */
+static uint8_t *
+slurp(const char *path, size_t *len_out)
+{
+	FILE	*f;
+	uint8_t	*buf;
+	long	 sz;
+
+	if ((f = fopen(path, "rb")) == NULL)
+		err(1, "%s", path);
+	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) < 0 ||
+	    fseek(f, 0, SEEK_SET) != 0)
+		err(1, "%s: seek", path);
+	if ((buf = malloc(sz == 0 ? 1 : (size_t)sz)) == NULL)
+		err(1, "malloc");
+	if (fread(buf, 1, (size_t)sz, f) != (size_t)sz)
+		err(1, "%s: read", path);
+	(void)fclose(f);
+	*len_out = (size_t)sz;
+	return (buf);
+}
+
+/*
+ * Encrypt <payload> into a boot-blob envelope (keys_blob_seal -- exactly
+ * what the stub opens) and write it to <dir-of-outfile>/<blobname>.
+ */
 static void
-write_blob(const char *outfile, const char *blobname, const char *payload)
+write_blob(const char *outfile, const char *blobname,
+    const uint8_t master[KEYS_MASTER_LEN], const char *payload)
 {
 	char		 path[4096];
 	const char	*slash;
-	FILE		*in, *out;
-	size_t		 r;
-	char		 chunk[65536];
+	FILE		*out;
+	uint8_t		*pt, *env;
+	size_t		 ptlen, envcap, envlen;
 	int		 len;
 
-	/* Place the blob in the same directory as <outfile>. */
 	slash = strrchr(outfile, '/');
 	if (slash != NULL)
 		len = snprintf(path, sizeof(path), "%.*s/%s",
@@ -62,19 +87,24 @@ write_blob(const char *outfile, const char *blobname, const char *payload)
 	if (len < 0 || (size_t)len >= sizeof(path))
 		errx(1, "blob path too long");
 
-	if ((in = fopen(payload, "rb")) == NULL)
-		err(1, "%s", payload);
+	pt = slurp(payload, &ptlen);
+	envcap = ptlen + KEYS_BLOB_OVERHEAD;
+	if ((env = malloc(envcap)) == NULL)
+		err(1, "malloc");
+	envlen = keys_blob_seal(master, blobname, pt, ptlen, env, envcap);
+	if (envlen == 0)
+		errx(1, "keys_blob_seal");
+
 	if ((out = fopen(path, "wb")) == NULL)
 		err(1, "%s", path);
-	while ((r = fread(chunk, 1, sizeof(chunk), in)) > 0)
-		if (fwrite(chunk, 1, r, out) != r)
-			err(1, "%s: write", path);
-	if (ferror(in))
-		err(1, "%s: read", payload);
+	if (fwrite(env, 1, envlen, out) != envlen)
+		err(1, "%s: write", path);
 	if (fclose(out) != 0)
 		err(1, "%s: close", path);
-	(void)fclose(in);
-	printf("mkkeys: boot blob -> %s\n", path);
+	free(pt);
+	free(env);
+	printf("mkkeys: boot blob -> %s (%zu bytes, %zu plaintext)\n",
+	    path, envlen, ptlen);
 }
 
 int
@@ -102,12 +132,11 @@ main(int argc, char *argv[])
 	if (keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, argv[2], argv[3],
 	    0) < 0)
 		errx(1, "keys_slot_add");
-	/* Derive the blob filename from the master before wiping it. */
+	/* Derive the blob filename and seal the payload before wiping master. */
 	keys_blob_name(master, blobname);
-	explicit_bzero(master, sizeof(master));
-
 	if (argc == 5)
-		write_blob(argv[1], blobname, argv[4]);
+		write_blob(argv[1], blobname, master, argv[4]);
+	explicit_bzero(master, sizeof(master));
 
 	n = keys_serialize(&kw, buf, sizeof(buf));
 	if (n == 0)

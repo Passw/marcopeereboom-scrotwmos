@@ -28,8 +28,9 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
+#include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_secretbox */
 
-#include <stdlib.h>	/* abort */
+#include <stdlib.h>	/* abort, malloc, free */
 #include <string.h>
 #include <unistd.h>	/* getentropy */
 
@@ -43,6 +44,16 @@ store_le32(uint8_t out[4], uint32_t v)
 	out[1] = (uint8_t)(v >> 8);
 	out[2] = (uint8_t)(v >> 16);
 	out[3] = (uint8_t)(v >> 24);
+}
+
+/* The boot-blob envelope's one wire length is big-endian (see keys.h). */
+static void
+store_be64(uint8_t out[8], uint64_t v)
+{
+	int	i;
+
+	for (i = 0; i < 8; i++)
+		out[i] = (uint8_t)(v >> (8 * (7 - i)));
 }
 
 /* A non-zero rounds is clamped into the sane band; 0 means "default". */
@@ -252,4 +263,62 @@ keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 		p += KEYS_TAG_LEN;
 	}
 	return ((size_t)(p - buf));
+}
+
+size_t
+keys_blob_seal(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
+    const uint8_t *pt, size_t ptlen, uint8_t *out, size_t outcap)
+{
+	uint8_t		 key[KEYS_KEK_LEN];
+	uint8_t		 salt[KEYS_SALT_LEN];
+	uint8_t		 nonce[KEYS_NONCE_LEN];
+	uint8_t		*work;			/* [ZEROBYTES | plaintext] */
+	uint8_t		*p = out;
+	size_t		 zb = crypto_secretbox_ZEROBYTES;
+	size_t		 bzb = crypto_secretbox_BOXZEROBYTES;
+	int		 ok = 0;
+
+	if (ptlen > SIZE_MAX - KEYS_BLOB_OVERHEAD ||
+	    outcap < ptlen + KEYS_BLOB_OVERHEAD)
+		return (0);
+	if (ptlen > SIZE_MAX - zb)
+		return (0);
+	if (keys_random(salt, sizeof(salt)) != 0 ||
+	    keys_random(nonce, sizeof(nonce)) != 0)
+		return (0);
+	if (keys_blob_key(master, filename, salt, sizeof(salt), key) != 0)
+		return (0);
+
+	/*
+	 * NaCl secretbox convention: seal m = [zb zero bytes || plaintext],
+	 * which yields c = [bzb zero bytes | tag | ciphertext].  We build that
+	 * in a scratch buffer (write path -- host RAM), then lay the envelope
+	 * down as [ver|salt|nonce|be64 ptlen | ciphertext | tag].
+	 */
+	work = malloc(zb + ptlen);
+	if (work == NULL) {
+		explicit_bzero(key, sizeof(key));
+		return (0);
+	}
+	memset(work, 0, zb);
+	memcpy(work + zb, pt, ptlen);
+	if (crypto_secretbox(work, work, (unsigned long long)(zb + ptlen),
+	    nonce, key) == 0) {
+		*p++ = KEYS_BLOB_VERSION;
+		memcpy(p, salt, sizeof(salt));
+		p += sizeof(salt);
+		memcpy(p, nonce, sizeof(nonce));
+		p += sizeof(nonce);
+		store_be64(p, (uint64_t)ptlen);
+		p += 8;
+		memcpy(p, work + zb, ptlen);		/* ciphertext */
+		p += ptlen;
+		memcpy(p, work + bzb, KEYS_TAG_LEN);	/* tag */
+		p += KEYS_TAG_LEN;
+		ok = 1;
+	}
+	explicit_bzero(key, sizeof(key));
+	explicit_bzero(work, zb + ptlen);	/* held the plaintext copy */
+	free(work);
+	return (ok ? (size_t)(p - out) : 0);
 }

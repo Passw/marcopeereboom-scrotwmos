@@ -67,6 +67,18 @@ store_le64(uint8_t out[8], uint64_t v)
 		out[i] = (uint8_t)(v >> (8 * i));
 }
 
+/* The boot-blob envelope's one wire length is big-endian (see keys.h). */
+static uint64_t
+load_be64(const uint8_t in[8])
+{
+	uint64_t	v = 0;
+	int		i;
+
+	for (i = 0; i < 8; i++)
+		v = (v << 8) | in[i];
+	return (v);
+}
+
 static int
 type_known(uint8_t t)
 {
@@ -174,6 +186,70 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	memcpy(key_out, dg, KEYS_KEK_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
+	return (0);
+}
+
+int
+keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
+    uint8_t *blob, size_t bloblen, uint8_t **pt_out, size_t *ptlen_out)
+{
+	uint8_t		 key[KEYS_KEK_LEN];
+	uint8_t		 nonce[KEYS_NONCE_LEN];
+	const uint8_t	*salt;
+	uint8_t		*c;
+	uint64_t	 ptlen;
+	int		 rv;
+
+	/* ZEROBYTES(32)/BOXZEROBYTES(16): the NaCl secretbox padding. */
+	const size_t	 zb = crypto_secretbox_ZEROBYTES;
+	const size_t	 bzb = crypto_secretbox_BOXZEROBYTES;
+
+	*pt_out = NULL;
+	*ptlen_out = 0;
+
+	if (bloblen < KEYS_BLOB_OVERHEAD)
+		return (-1);
+	if (blob[0] != KEYS_BLOB_VERSION)
+		return (-1);
+	salt = blob + 1;
+	/*
+	 * Copy the nonce out: the NaCl prefix built below (blob + HDR - 32)
+	 * overlaps the nonce's header bytes, so zeroing that prefix would
+	 * destroy the nonce before crypto_secretbox_open reads it.  (salt is
+	 * consumed by keys_blob_key before the overwrite, so it needs no copy.)
+	 */
+	memcpy(nonce, blob + 1 + KEYS_SALT_LEN, KEYS_NONCE_LEN);
+	ptlen = load_be64(blob + 1 + KEYS_SALT_LEN + KEYS_NONCE_LEN);
+	/*
+	 * Exact-size check: the envelope is header + ptlen + tag, nothing more.
+	 * This also bounds ptlen (<= bloblen), so the in-place moves below stay
+	 * inside the buffer.
+	 */
+	if (ptlen > bloblen || bloblen - KEYS_BLOB_OVERHEAD != ptlen)
+		return (-1);
+	if (keys_blob_key(master, filename, salt, KEYS_SALT_LEN, key) != 0)
+		return (-1);
+
+	/*
+	 * Open in place with no second buffer.  crypto_secretbox_open wants
+	 * c = [16 ignored][16 tag][ciphertext] and writes the plaintext at
+	 * m+32.  We want that plaintext to land where the ciphertext already is
+	 * (blob + KEYS_BLOB_HDR_LEN), so we place the 32-byte NaCl prefix in the
+	 * header bytes immediately before it -- already parsed, free to reuse --
+	 * and move the tag (currently after the ciphertext) into the prefix's
+	 * tag slot.  KEYS_BLOB_HDR_LEN (49) >= 32, so the prefix fits; the tag's
+	 * source (after the ciphertext) never overlaps its destination.
+	 */
+	c = blob + KEYS_BLOB_HDR_LEN - zb;
+	memcpy(c + bzb, blob + KEYS_BLOB_HDR_LEN + ptlen, KEYS_TAG_LEN);
+	memset(c, 0, bzb);
+	rv = crypto_secretbox_open(c, c, (unsigned long long)(zb + ptlen),
+	    nonce, key);
+	explicit_bzero(key, sizeof(key));
+	if (rv != 0)
+		return (-1);
+	*pt_out = blob + KEYS_BLOB_HDR_LEN;	/* == c + zb */
+	*ptlen_out = (size_t)ptlen;
 	return (0);
 }
 

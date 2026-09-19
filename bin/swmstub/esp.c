@@ -21,15 +21,13 @@
  * carries a simple-file-system protocol whose volume root opens files by
  * name.  This is how keys.wrap and the per-world boot blob are fetched.
  *
- * esp_read reads a whole (small) file into a firmware-allocated buffer.
- * It is for metadata like keys.wrap; the caller frees the buffer with
- * bs->FreePool.  A file larger than ESP_READ_MAX is refused rather than
- * silently truncated -- the large boot blob gets its own size-aware
- * reader.
+ * esp_read reads a whole file into a firmware-allocated buffer.  The caller
+ * passes an explicit max and frees the buffer with bs->FreePool: keys.wrap
+ * is metadata (a tight cap), the per-world boot blob is the whole encrypted
+ * OS image (a large cap).  A file larger than max is refused rather than
+ * silently truncated.
  */
 #include "efi.h"
-
-#define ESP_READ_MAX	(1U << 20)	/* 1 MiB cap for metadata files */
 
 /* EFI_LOADED_IMAGE_PROTOCOL_GUID */
 static EFI_GUID li_guid = { 0x5b1b31a1, 0x9562, 0x11d2,
@@ -37,18 +35,24 @@ static EFI_GUID li_guid = { 0x5b1b31a1, 0x9562, 0x11d2,
 /* EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID */
 static EFI_GUID fs_guid = { 0x964e5b22, 0x6459, 0x11d2,
 	{ 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
+/* EFI_FILE_INFO_ID */
+static EFI_GUID fi_guid = { 0x09576e92, 0x6d3f, 0x11d2,
+	{ 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 
 EFI_STATUS
 esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const CHAR16 *name,
-    void **buf_out, UINTN *len_out)
+    UINTN max, void **buf_out, UINTN *len_out)
 {
 	EFI_BOOT_SERVICES		*bs = st->BootServices;
 	EFI_LOADED_IMAGE_PROTOCOL	*li;
 	EFI_SIMPLE_FILE_SYSTEM_PROTOCOL	*fs;
 	EFI_FILE_PROTOCOL		*root, *file;
+	/* 8-byte aligned: GetInfo writes an EFI_FILE_INFO (UINT64 fields) here. */
+	_Alignas(8) UINT8		 info[512];	/* EFI_FILE_INFO + name */
+	EFI_FILE_INFO			*fi = (EFI_FILE_INFO *)info;
 	UINT8				*buf;
 	EFI_STATUS			 s;
-	UINTN				 cap = ESP_READ_MAX + 1, total = 0;
+	UINTN				 infosz = sizeof(info), size, total = 0;
 
 	*buf_out = NULL;
 	*len_out = 0;
@@ -69,38 +73,47 @@ esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const CHAR16 *name,
 	if (s != EFI_SUCCESS)
 		return (s);
 
-	s = bs->AllocatePool(EfiLoaderData, cap, (void **)&buf);
+	/*
+	 * Ask the firmware for the file size and allocate exactly that -- a
+	 * boot image is tens to hundreds of MiB, so preallocating the cap would
+	 * be absurd (and fail on modest firmware).  Refuse a file larger than
+	 * max before allocating anything.
+	 */
+	s = file->GetInfo(file, &fi_guid, &infosz, info);
+	if (s != EFI_SUCCESS) {
+		file->Close(file);
+		return (s);
+	}
+	if (fi->FileSize > max) {
+		file->Close(file);
+		return (EFI_BUFFER_TOO_SMALL);
+	}
+	size = (UINTN)fi->FileSize;
+
+	s = bs->AllocatePool(EfiLoaderData, size == 0 ? 1 : size, (void **)&buf);
 	if (s != EFI_SUCCESS) {
 		file->Close(file);
 		return (s);
 	}
 
-	/*
-	 * Read to EOF.  cap is one byte past the limit, so filling it means
-	 * the file is larger than ESP_READ_MAX -- refuse rather than return a
-	 * truncated container.
-	 */
-	for (;;) {
-		UINTN	chunk = cap - total;
+	/* Read exactly size bytes; a short read (EOF early) is a truncated file. */
+	while (total < size) {
+		UINTN	chunk = size - total;
 
-		if (chunk == 0)
-			break;
 		s = file->Read(file, &chunk, buf + total);
 		if (s != EFI_SUCCESS) {
 			bs->FreePool(buf);
 			file->Close(file);
 			return (s);
 		}
-		if (chunk == 0)
-			break;			/* EOF */
+		if (chunk == 0) {		/* EOF before the declared size */
+			bs->FreePool(buf);
+			file->Close(file);
+			return (EFI_LOAD_ERROR);
+		}
 		total += chunk;
 	}
 	file->Close(file);
-
-	if (total > ESP_READ_MAX) {
-		bs->FreePool(buf);
-		return (EFI_BUFFER_TOO_SMALL);
-	}
 
 	*buf_out = buf;
 	*len_out = total;

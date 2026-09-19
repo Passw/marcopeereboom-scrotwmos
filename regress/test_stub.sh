@@ -24,8 +24,10 @@
 # unwraps the master with bcrypt_pbkdf + XSalsa20-Poly1305 (NaCl) in the
 # boot environment.  A correct credential unlocks, the stub derives this
 # world's boot-blob filename from the master, reads that blob off the ESP,
-# and chainloads it (LoadImage/StartImage) -- proven by a stand-in payload
-# that prints a marker.  A wrong credential does not unlock (the negative
+# decrypts and authenticates it (keys_blob_open -- NaCl secretbox over the
+# whole image), and chainloads it (LoadImage/StartImage) -- proven by a
+# stand-in payload that mkkeys sealed and the stub opens, which prints a
+# marker.  A wrong credential does not unlock (the negative
 # control that proves the crypto is really gating).  The password is never
 # echoed.  No disk, no root, no kvm.
 #
