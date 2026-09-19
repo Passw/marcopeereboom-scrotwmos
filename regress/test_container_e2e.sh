@@ -170,11 +170,13 @@ fi
 # Read-only /home is the deployment's isolation policy; browsers get
 # ephemeral profiles in the container tmpfs (a read-only \$HOME means
 # host profile locks and unwritable config dirs otherwise).  chromium
-# additionally needs its wayland ozone backend selected — there is no
-# X server inside a session — and --no-sandbox: its own sandbox wants
-# CLONE_NEWUSER and capset, which the session seccomp policy denies on
-# purpose (the container is the sandbox; same stance as Docker's
-# default profile).
+# runs WITH its own sandbox — the app seccomp filter allows the
+# namespace syscalls it needs (unshare(CLONE_NEWUSER)/setns/chroot; see
+# lib/libsession/seccomp_app.c), so --no-sandbox is neither
+# used nor wanted (the app's own sandbox is defense-in-depth inside the
+# container boundary and must actually come up).  This test selects the
+# wayland ozone backend explicitly; a bare chromium would fall back to
+# the session's Xwayland instead.
 
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_font		= Terminus (TTF):pixelsize=22:antialias=false
@@ -219,7 +221,7 @@ program[gvspawn]	= gvim -f --clean
 bind[gvspawn]		= MOD+Shift+g
 program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\$p" about:blank'
 bind[ffspawn]		= MOD+Shift+b
-program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --no-sandbox --disable-gpu
+program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --disable-gpu
 bind[crspawn]		= MOD+Shift+c
 program[rotest]		= sh -c 'touch /ro/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW'
 bind[rotest]		= MOD+Shift+m

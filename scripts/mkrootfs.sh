@@ -210,6 +210,33 @@ void_apps() {
 	# and their tabs die -- it (and mesa-libgallium/libgbm under it) is
 	# what makes chromium and firefox actually render.  ca-certificates so
 	# TLS works.  golang is deliberately not here.
+	#
+	# Chromium runs with NO flags -- `chromium` bare.  It defaults to X11
+	# and the session's own Xwayland (scrotwmd starts it; see the
+	# xorg-server-xwayland/xwayland-satellite install above) serves it.
+	# Native Wayland is OPTIONAL, carried in the session ENVIRONMENT, not
+	# on the command line: firefox via `session_env = MOZ_ENABLE_WAYLAND=1`,
+	# chromium via `session_env = CHROME_FLAGS=--ozone-platform=wayland`
+	# (Void's /usr/bin/chromium wrapper appends $CHROME_FLAGS).  The only
+	# hard requirement is a WRITABLE profile: HOME / XDG_CONFIG_HOME /
+	# XDG_CACHE_HOME on a session_mount rw, else host profile locks block
+	# startup.
+	#
+	# Chromium runs WITH its own sandbox -- do NOT pass --no-sandbox.
+	# The fix that makes the real sandbox come up
+	# lives in code, not here: chromium/firefox/Electron/Flatpak build a
+	# nested user namespace (unshare(CLONE_NEWUSER) -> setns -> chroot for
+	# the zygote's ChrootToSafeEmptyDir).  scrotwmos's app seccomp filter
+	# was denying exactly those, so the browser ran unsandboxed or refused
+	# to start (Sandbox: CanCreateUserNamespace() ... EPERM).  The fix
+	# ALLOWS the namespace syscalls so the browser's own sandbox works --
+	# lib/libsession/seccomp_app.c (SYS_unshare/setns, SYS_chroot, plus
+	# pkey_*, shm*, sched_set* found later) and kernel/guest-std.fragment
+	# CONFIG_USER_NS=y for the VM tier.  --no-sandbox was
+	# rejected: it does not scale to Electron/Flatpak, and the VM/container
+	# IS the boundary so the app's own sandbox is defense-in-depth that
+	# must actually run.  If a new app dies on a syscall, build
+	# swm-vmm/scrotwmd with -DSECCOMP_APP_DEBUG_LOG so it names it.
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
 	    chromium firefox gvim tmux mesa-dri ca-certificates

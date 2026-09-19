@@ -3556,7 +3556,7 @@ test_spawn_chromium(void)
 	spawn_app_and_verify("spawn_chromium",
 	    "p=$(mktemp -d); "
 	    "XDG_CONFIG_HOME=\"$p/cfg\" XDG_CACHE_HOME=\"$p/cache\" "
-	    "chromium --ozone-platform=wayland --no-sandbox --disable-gpu "
+	    "chromium --ozone-platform=wayland --disable-gpu "
 	    "--no-first-run about:blank; rm -rf \"$p\"",
 	    0, 29, 1920, 1051, BROWSER_TIMEOUT_MS);
 }

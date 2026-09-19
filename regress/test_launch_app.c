@@ -197,7 +197,15 @@ main(int argc, char *argv[])
 	cfg.envp[3] = "TERM=xterm-256color";
 	cfg.envp[4] = "XDG_SESSION_TYPE=wayland";
 	cfg.envp[5] = "LANG=C.UTF-8";
-	cfg.nenvp = 6;
+	/*
+	 * foot (and any terminal) execs a shell: $SHELL, else the run_uid's
+	 * passwd pw_shell.  In a foreign rootfs that uid maps to a service
+	 * account whose shell is /sbin/nologin -- which either does not
+	 * exist (fedora) or exits at once (ubuntu), so foot never renders.
+	 * The real sessions set SHELL via session_env; do the same here.
+	 */
+	cfg.envp[6] = "SHELL=/bin/sh";
+	cfg.nenvp = 7;
 
 	fprintf(stderr, "launching %s in namespace (rootfs=%s)...\n",
 	    argv[1], rootfs);
