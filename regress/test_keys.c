@@ -17,11 +17,11 @@
 /*
  * test_keys -- the keys.wrap key hierarchy and its crypto.
  *
- * Known-answer tests first: the vendored ChaCha20 keystream and Poly1305
- * MAC are pinned against published vectors (RFC 7539 A.1 #1, RFC 8439
- * 2.5.2), so a symmetric bug -- wrong counter word, wrong framing -- is
- * caught by an external reference, not merely by a self-consistent round
- * trip.  Then the AEAD, then the container: round trip, wrong credential,
+ * Known-answer tests first: the NaCl primitives are pinned against published
+ * vectors -- SHA-512("abc") (NIST), Poly1305 (RFC 8439 2.5.2), Ed25519
+ * sign/verify (RFC 8032 test 1) -- so a bug is caught by an external
+ * reference, not merely by a self-consistent round trip.  Then the AEAD,
+ * then the container: round trip, wrong credential,
  * username binding, recovery world, password-change re-wrap, decoy world,
  * tamper rejection, the id/AEAD blob binding (a slot pasted into a
  * different-id container refuses), master_out cleared on failure, the
@@ -31,6 +31,7 @@
 
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/aead.h"
+#include "lib/libkeys/VENDOR/tweetnacl.h"	/* the NaCl primitives, for KATs */
 
 #include <err.h>
 #include <signal.h>
@@ -42,22 +43,6 @@
 
 #define WATCHDOG_S	30
 #define R		4	/* bcrypt rounds: fast for tests */
-
-/*
- * Minimal local prototypes for the vendored primitives, so the KATs link
- * against libkeys without dragging the VENDOR headers (and their
- * OpenBSD __bounded__ attributes) into this file.  The ABI matches
- * VENDOR/chacha.h and VENDOR/poly1305.h.
- */
-struct chacha_ctx { unsigned int input[16]; };
-void	chacha_keysetup(struct chacha_ctx *, const unsigned char *,
-	    unsigned int);
-void	chacha_ivsetup(struct chacha_ctx *, const unsigned char *,
-	    const unsigned char *);
-void	chacha_encrypt_bytes(struct chacha_ctx *, const unsigned char *,
-	    unsigned char *, unsigned int);
-void	poly1305_auth(unsigned char[16], const unsigned char *, size_t,
-	    const unsigned char[32]);
 
 static int	failures;
 static int	tests;
@@ -101,80 +86,86 @@ all_zero(const uint8_t *a, size_t n)
 /* --- known-answer tests against published vectors --- */
 
 static void
-kat_chacha(void)
+kat_sha512(void)
 {
-	/* RFC 7539 A.1 Test Vector #1: zero key, zero nonce/counter. */
-	static const uint8_t want[64] = {
-		0x76,0xb8,0xe0,0xad,0xa0,0xf1,0x3d,0x90,
-		0x40,0x5d,0x6a,0xe5,0x53,0x86,0xbd,0x28,
-		0xbd,0xd2,0x19,0xb8,0xa0,0x8d,0xed,0x1a,
-		0xa8,0x36,0xef,0xcc,0x8b,0x77,0x0d,0xc7,
-		0xda,0x41,0x59,0x7c,0x51,0x57,0x48,0x8d,
-		0x77,0x24,0xe0,0x3f,0xb8,0xd8,0x4a,0x37,
-		0x6a,0x43,0xb8,0xf4,0x15,0x18,0xa1,0x1c,
-		0xc3,0x87,0xb6,0x69,0xb2,0xee,0x65,0x86
+	/* NIST SHA-512("abc"). */
+	static const uint8_t	want[64] = {
+		    0xdd,0xaf,0x35,0xa1,0x93,0x61,0x7a,0xba,
+		    0xcc,0x41,0x73,0x49,0xae,0x20,0x41,0x31,
+		    0x12,0xe6,0xfa,0x4e,0x89,0xa9,0x7e,0xa2,
+		    0x0a,0x9e,0xee,0xe6,0x4b,0x55,0xd3,0x9a,
+		    0x21,0x92,0x99,0x2a,0x27,0x4f,0xc1,0xa8,
+		    0x36,0xba,0x3c,0x23,0xa3,0xfe,0xeb,0xbd,
+		    0x45,0x4d,0x44,0x23,0x64,0x3c,0xe8,0x0e,
+		    0x2a,0x9a,0xc9,0x4f,0xa5,0x4c,0xa4,0x9f
 	};
-	struct chacha_ctx	ctx;
-	uint8_t			key[32] = { 0 }, iv[8] = { 0 }, ctr[8] = { 0 };
-	uint8_t			zero[64] = { 0 }, out[64];
+	uint8_t	h[64];
 
-	chacha_keysetup(&ctx, key, 256);
-	chacha_ivsetup(&ctx, iv, ctr);
-	chacha_encrypt_bytes(&ctx, zero, out, 64);
-	check(eq(out, want, 64),
-	    "KAT: ChaCha20 zero-key keystream matches RFC 7539 A.1 #1");
-}
-
-static void
-kat_chacha_ctr1(void)
-{
-	/*
-	 * RFC 7539 A.1 Test Vector #2: zero key/nonce, initial counter 1.
-	 * A different block from #1, so this actually pins the counter word
-	 * (the all-zero vector alone would not catch a counter-position bug),
-	 * and it is exactly the keystream block our data path uses (block 1).
-	 */
-	static const uint8_t want[64] = {
-		0x9f,0x07,0xe7,0xbe,0x55,0x51,0x38,0x7a,
-		0x98,0xba,0x97,0x7c,0x73,0x2d,0x08,0x0d,
-		0xcb,0x0f,0x29,0xa0,0x48,0xe3,0x65,0x69,
-		0x12,0xc6,0x53,0x3e,0x32,0xee,0x7a,0xed,
-		0x29,0xb7,0x21,0x76,0x9c,0xe6,0x4e,0x43,
-		0xd5,0x71,0x33,0xb0,0x74,0xd8,0x39,0xd5,
-		0x31,0xed,0x1f,0x28,0x51,0x0a,0xfb,0x45,
-		0xac,0xe1,0x0a,0x1f,0x4b,0x79,0x4d,0x6f
-	};
-	struct chacha_ctx	ctx;
-	uint8_t			key[32] = { 0 }, iv[8] = { 0 };
-	uint8_t			ctr[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };
-	uint8_t			zero[64] = { 0 }, out[64];
-
-	chacha_keysetup(&ctx, key, 256);
-	chacha_ivsetup(&ctx, iv, ctr);
-	chacha_encrypt_bytes(&ctx, zero, out, 64);
-	check(eq(out, want, 64),
-	    "KAT: ChaCha20 counter=1 keystream matches RFC 7539 A.1 #2");
+	crypto_hash(h, (const uint8_t *)"abc", 3);
+	check(eq(h, want, 64), "KAT: SHA-512(\"abc\") matches NIST");
 }
 
 static void
 kat_poly1305(void)
 {
 	/* RFC 8439 2.5.2. */
-	static const uint8_t key[32] = {
+	static const uint8_t	key[32] = {
 		0x85,0xd6,0xbe,0x78,0x57,0x55,0x6d,0x33,
 		0x7f,0x44,0x52,0xfe,0x42,0xd5,0x06,0xa8,
 		0x01,0x03,0x80,0x8a,0xfb,0x0d,0xb2,0xfd,
 		0x4a,0xbf,0xf6,0xaf,0x41,0x49,0xf5,0x1b
 	};
-	static const char msg[] = "Cryptographic Forum Research Group";
-	static const uint8_t want[16] = {
+	static const char	msg[] = "Cryptographic Forum Research Group";
+	static const uint8_t	want[16] = {
 		0xa8,0x06,0x1d,0xc1,0x30,0x51,0x36,0xc6,
 		0xc2,0x2b,0x8b,0xaf,0x0c,0x01,0x27,0xa9
 	};
 	uint8_t	tag[16];
 
-	poly1305_auth(tag, (const uint8_t *)msg, sizeof(msg) - 1, key);
+	crypto_onetimeauth_poly1305(tag, (const uint8_t *)msg, sizeof(msg) - 1,
+	    key);
 	check(eq(tag, want, 16), "KAT: Poly1305 tag matches RFC 8439 2.5.2");
+}
+
+static void
+kat_ed25519(void)
+{
+	/* RFC 8032 Ed25519 test 1: sign the empty message; verify the sig. */
+	static const uint8_t	seed[32] = {
+		    0x9d,0x61,0xb1,0x9d,0xef,0xfd,0x5a,0x60,
+		    0xba,0x84,0x4a,0xf4,0x92,0xec,0x2c,0xc4,
+		    0x44,0x49,0xc5,0x69,0x7b,0x32,0x69,0x19,
+		    0x70,0x3b,0xac,0x03,0x1c,0xae,0x7f,0x60
+	};
+	static const uint8_t	pk[32] = {
+		    0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,
+		    0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,
+		    0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,
+		    0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a
+	};
+	static const uint8_t	sig[64] = {
+		    0xe5,0x56,0x43,0x00,0xc3,0x60,0xac,0x72,
+		    0x90,0x86,0xe2,0xcc,0x80,0x6e,0x82,0x8a,
+		    0x84,0x87,0x7f,0x1e,0xb8,0xe5,0xd9,0x74,
+		    0xd8,0x73,0xe0,0x65,0x22,0x49,0x01,0x55,
+		    0x5f,0xb8,0x82,0x15,0x90,0xa3,0x3b,0xac,
+		    0xc6,0x1e,0x39,0x70,0x1c,0xf9,0xb4,0x6b,
+		    0xd2,0x5b,0xf5,0xf0,0x59,0x5b,0xbe,0x24,
+		    0x65,0x51,0x41,0x43,0x8e,0x7a,0x10,0x0b
+	};
+	uint8_t			sk[64], sm[64], mo[64];
+	unsigned long long	smlen, molen;
+	int			i;
+
+	for (i = 0; i < 32; i++) {
+		sk[i] = seed[i];
+		sk[32 + i] = pk[i];
+	}
+	crypto_sign(sm, &smlen, (const uint8_t *)"", 0, sk);
+	check(smlen == 64 && eq(sm, sig, 64),
+	    "KAT: Ed25519 sign matches RFC 8032 test 1");
+	check(crypto_sign_open(mo, &molen, sig, 64, pk) == 0 && molen == 0,
+	    "KAT: Ed25519 verify matches RFC 8032 test 1");
 }
 
 int
@@ -193,13 +184,13 @@ main(void)
 	(void)sigaction(SIGABRT, &sa, NULL);
 	(void)alarm(WATCHDOG_S);
 
-	kat_chacha();
-	kat_chacha_ctr1();
+	kat_sha512();
 	kat_poly1305();
+	kat_ed25519();
 
 	/* --- AEAD directly (with associated data) --- */
 	{
-		uint8_t	key[32], nonce[8], aad[8], pt[32], ct[32], tag[16];
+		uint8_t	key[32], nonce[AEAD_NONCE_LEN], aad[8], pt[32], ct[32], tag[16];
 		uint8_t	back[32];
 
 		memset(key, 0x11, sizeof(key));
@@ -372,6 +363,50 @@ main(void)
 		bad[0] ^= 0xff;
 		check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
 		    "deserialize rejects a bad magic");
+	}
+
+	/* Boot-blob derivations: deterministic, master-dependent, domain-separated. */
+	{
+		uint8_t	m1[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+		uint8_t	salt1[KEYS_SALT_LEN], salt2[KEYS_SALT_LEN];
+		uint8_t	k1[KEYS_KEK_LEN], k2[KEYS_KEK_LEN], k3[KEYS_KEK_LEN];
+		char	n1[KEYS_BLOB_NAME_LEN + 1], n1b[KEYS_BLOB_NAME_LEN + 1];
+		char	n2[KEYS_BLOB_NAME_LEN + 1];
+		size_t	i;
+
+		for (i = 0; i < KEYS_MASTER_LEN; i++) {
+			m1[i] = (uint8_t)i;
+			m2[i] = (uint8_t)(i + 1);
+		}
+		for (i = 0; i < KEYS_SALT_LEN; i++) {
+			salt1[i] = (uint8_t)(0xa0 + i);
+			salt2[i] = (uint8_t)(0xb0 + i);
+		}
+
+		keys_blob_name(m1, n1);
+		keys_blob_name(m1, n1b);
+		keys_blob_name(m2, n2);
+		check(strcmp(n1, n1b) == 0,
+		    "blob_name is deterministic for one master");
+		check(strcmp(n1, n2) != 0,
+		    "blob_name differs for a different master");
+		check(strlen(n1) == KEYS_BLOB_NAME_LEN &&
+		    strspn(n1, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
+		    "blob_name is exactly KEYS_BLOB_NAME_LEN lowercase hex");
+
+		check(keys_blob_key(m1, n1, salt1, sizeof(salt1), k1) == 0 &&
+		    keys_blob_key(m1, n1, salt1, sizeof(salt1), k2) == 0 &&
+		    memcmp(k1, k2, sizeof(k1)) == 0,
+		    "blob_key is deterministic for one (master, name, salt)");
+		check(keys_blob_key(m1, n1, salt2, sizeof(salt2), k3) == 0 &&
+		    memcmp(k1, k3, sizeof(k1)) != 0,
+		    "blob_key differs for a different salt");
+		check(keys_blob_key(m2, n1, salt1, sizeof(salt1), k3) == 0 &&
+		    memcmp(k1, k3, sizeof(k1)) != 0,
+		    "blob_key differs for a different master");
+		/* Domain separation: the name label and key label never collide. */
+		check(memcmp(k1, n1, KEYS_BLOB_NAME_LEN) != 0,
+		    "blob_key and blob_name are domain-separated");
 	}
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

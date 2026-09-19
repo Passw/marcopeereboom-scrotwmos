@@ -232,6 +232,7 @@ void   free(void *);
 void   stack_wipe(void);
 /* Present only to satisfy the linker (bcrypt's error path); unreached. */
 void   arc4random_buf(void *, size_t);
+void   randombytes(unsigned char *, unsigned long long);
 
 /*
  * ESP file access (esp.c): read a whole small file from the volume the

@@ -92,6 +92,25 @@ arc4random_buf(void *buf, size_t n)
 		__asm__ volatile ("hlt");
 }
 
+/*
+ * TweetNaCl's entropy hook.  We vendor tweetnacl.c byte-for-byte from DJB,
+ * which leaves randombytes to the application; the write path supplies a
+ * real getentropy-backed one (lib/libkeys/keys_admin.c).  The stub links
+ * only the read TU, so key generation is not present -- randombytes is
+ * referenced only by crypto_box_keypair / crypto_sign_keypair, which the
+ * unlock and verify paths never call.  Like arc4random_buf above, if it is
+ * ever reached at boot that is a bug or an attack, and halting is the safe
+ * answer, not fabricating entropy into a key buffer.
+ */
+void
+randombytes(unsigned char *buf, unsigned long long n)
+{
+	(void)buf;
+	(void)n;
+	for (;;)
+		__asm__ volatile ("hlt");
+}
+
 void *
 memset(void *b, int c, size_t n)
 {

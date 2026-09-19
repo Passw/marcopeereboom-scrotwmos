@@ -1,0 +1,29 @@
+tweetnacl.c and tweetnacl.h are vendored byte-for-byte from Daniel J.
+Bernstein's canonical TweetNaCl distribution, version 20140427:
+
+  https://tweetnacl.cr.yp.to/20140427/tweetnacl.c
+  https://tweetnacl.cr.yp.to/20140427/tweetnacl.h
+
+Verified 2026-09-19 against those canonical files (fetched from
+tweetnacl.cr.yp.to):
+
+  sha256(tweetnacl.c) =
+    02e65bc3013ff2168983365e55906bc783c4c7e0a60d8100f17bb303a17175c4
+  sha256(tweetnacl.h) =
+    43f29ad721d9927b747b0100ab4160c119e7bb180c7c98a66e4bf79d31244287
+
+Both files are IDENTICAL to DJB's canonical bytes (cmp / diff: no
+differences).  AUTHENTICITY VERIFIED.
+
+randombytes(): TweetNaCl deliberately leaves the entropy source to the
+application -- the canonical tweetnacl.c declares `extern void
+randombytes(u8 *, u64)` and does not define it.  We supply it OUTSIDE the
+vendored file, so tweetnacl.c stays pristine:
+  - write/provisioning path: lib/libkeys/keys_admin.c -- real, backed by
+    getentropy (referenced only by crypto_box_keypair / crypto_sign_keypair,
+    which we do not call; the master and salts come from keys_random);
+  - boot/read path (the signed stub): bin/swmstub/rt.c -- a halt-only stub,
+    because key generation and getentropy are never in the signed image.
+
+When updating: refetch from the URLs above, confirm the sha256 hashes
+match, and keep randombytes out of the vendored file.

@@ -29,8 +29,12 @@
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
 
+#include <stdlib.h>	/* abort */
 #include <string.h>
 #include <unistd.h>	/* getentropy */
+
+/* TweetNaCl's entropy hook; we supply it (see the definition below). */
+void	randombytes(unsigned char *, unsigned long long);
 
 static void
 store_le32(uint8_t out[4], uint32_t v)
@@ -80,6 +84,25 @@ keys_random(void *buf, size_t len)
 		len -= n;
 	}
 	return (0);
+}
+
+/*
+ * TweetNaCl's entropy hook.  We vendor tweetnacl.c byte-for-byte from DJB,
+ * which leaves randombytes for the application to supply; this is the write
+ * (provisioning) path, so it is the real one, backed by getentropy.  It is
+ * referenced only by crypto_box_keypair / crypto_sign_keypair, which we do
+ * not call (we generate the master and salts via keys_random above); it is
+ * defined here so the symbol resolves and so any future key generation gets
+ * real entropy.  A getentropy failure has no return channel, so we halt
+ * rather than hand back predictable "random" bytes.  The stub's read path
+ * links a halt-only version instead (bin/swmstub/rt.c) -- key creation, and
+ * getentropy, are never in the signed image.
+ */
+void
+randombytes(unsigned char *buf, unsigned long long len)
+{
+	if (keys_random(buf, (size_t)len) != 0)
+		abort();
 }
 
 void

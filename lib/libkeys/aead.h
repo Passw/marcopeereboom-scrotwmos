@@ -23,17 +23,22 @@
 /* Largest plaintext this AEAD wraps (a 32-byte master, with headroom). */
 #define AEAD_MAX_PT	256
 
+/* XSalsa20 nonce (NaCl secretbox); 24 bytes, so random nonces are safe. */
+#define AEAD_NONCE_LEN	24
+
 /*
- * ChaCha20-Poly1305 (the DJB 8-byte-nonce construction, OpenBSD's chacha
- * + poly1305): the Poly1305 one-time key is keystream block 0, the
- * plaintext is encrypted from block 1, and the tag authenticates the
- * associated data then the ciphertext with RFC-8439 length framing.  key
- * 32 bytes, nonce 8, tag 16.  aad/aadlen bind context (a container id) to
- * the ciphertext; pass NULL/0 for none.  ptlen and aadlen must each be
- * <= AEAD_MAX_PT.  Returns 0 on success, -1 if a length exceeds the cap
- * (no silent no-op: a boot-crypto primitive must report a refused seal).
+ * XSalsa20-Poly1305 AEAD, built on the NaCl primitives (crypto_stream_
+ * xsalsa20 + crypto_onetimeauth_poly1305, TweetNaCl): the Poly1305 one-time
+ * key is the first 32 bytes of the XSalsa20 keystream, the plaintext is
+ * encrypted from keystream byte 32 on (the secretbox layout), and the tag
+ * authenticates the associated data then the ciphertext with RFC-8439
+ * length framing.  key 32 bytes, nonce AEAD_NONCE_LEN (24), tag 16.
+ * aad/aadlen bind context (a container id) to the ciphertext; pass NULL/0
+ * for none.  ptlen and aadlen must each be <= AEAD_MAX_PT.  Returns 0 on
+ * success, -1 if a length exceeds the cap (no silent no-op: a boot-crypto
+ * primitive must report a refused seal).
  */
-int	aead_seal(const uint8_t key[32], const uint8_t nonce[8],
+int	aead_seal(const uint8_t key[32], const uint8_t nonce[AEAD_NONCE_LEN],
 	    const uint8_t *aad, size_t aadlen, const uint8_t *pt, size_t ptlen,
 	    uint8_t *ct, uint8_t tag[16]);
 
@@ -43,7 +48,7 @@ int	aead_seal(const uint8_t key[32], const uint8_t nonce[8],
  * authentication failure or an over-cap length (pt is not written on
  * failure).
  */
-int	aead_open(const uint8_t key[32], const uint8_t nonce[8],
+int	aead_open(const uint8_t key[32], const uint8_t nonce[AEAD_NONCE_LEN],
 	    const uint8_t *aad, size_t aadlen, const uint8_t *ct, size_t ctlen,
 	    const uint8_t tag[16], uint8_t *pt);
 

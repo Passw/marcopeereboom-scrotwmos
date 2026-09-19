@@ -1,13 +1,20 @@
-Borrowed crypto — with thanks to OpenBSD
-========================================
+Borrowed crypto — with thanks to OpenBSD and to Daniel J. Bernstein
+===================================================================
 
 libkeys' cryptographic primitives are not ours.  They are vendored,
-byte-for-byte, from the OpenBSD project, and the boot stub links the same
-code into its signed image.  We are deeply grateful to OpenBSD and to the
-individual developers named below: this is careful, conservative,
-audited, freestanding-clean C — exactly what you want holding your keys
-at boot — and being able to stand on it instead of rolling our own is a
-gift.  Every one of these files keeps its original copyright header and
+byte-for-byte, and the boot stub links the same code into its signed
+image.  Two upstreams:
+
+  - the password KDF (bcrypt_pbkdf + Blowfish) from the OpenBSD project;
+  - everything symmetric, hashing, and signing (XSalsa20-Poly1305,
+    SHA-512, Ed25519) from NaCl, in Daniel J. Bernstein's TweetNaCl.
+
+We are deeply grateful to OpenBSD and to the individual developers named
+below, and to Bernstein, Tanja Lange, Peter Schwabe and their
+co-authors: this is careful, conservative, audited, freestanding-clean C
+— exactly what you want holding your keys at boot — and being able to
+stand on it instead of rolling our own is a gift.  Every one of these
+files keeps its original copyright header and (for the OpenBSD files)
 $OpenBSD$ tag unchanged; this file reproduces the notices so they travel
 with the binary too (the Blowfish license, in particular, requires it).
 
@@ -21,7 +28,9 @@ bcrypt_pbkdf.c
     Copyright (c) 2013 Ted Unangst <tedu@openbsd.org>
     ISC license (see the file header).  The bcrypt_pbkdf KDF — the
     softraid/SSH-key lineage — that turns a username+password into a
-    key-encrypting key.
+    key-encrypting key.  It calls crypto_hash_sha512; we route that to
+    TweetNaCl's SHA-512 (a -D at compile time), so no separate SHA-512
+    implementation is vendored.
 
 blowfish.c, blf.h
     Copyright 1997 Niels Provos <provos@physnet.uni-hamburg.de>
@@ -30,28 +39,20 @@ blowfish.c, blf.h
     this copyright notice and the conditions in the file header; that is
     what this CREDITS file does for the signed stub.
 
-chacha.c, chacha.h
-    Written by D. J. Bernstein.  Public domain.  The ChaCha20 stream
-    cipher (OpenBSD's version).
+tweetnacl.c, tweetnacl.h
+    TweetNaCl, the compact NaCl implementation by Daniel J. Bernstein,
+    Bernard van Gastel, Wesley Janssen, Tanja Lange, Peter Schwabe and
+    Sjaak Smetsers.  Public domain.  This is where all of our symmetric
+    crypto, hashing and signatures come from:
+      - crypto_secretbox / crypto_stream_xsalsa20 + crypto_onetimeauth
+        (Poly1305) — the AEAD in aead.c;
+      - crypto_hash (SHA-512) — the boot-blob name/key derivations in
+        keys.c, and bcrypt's SHA-512 (aliased crypto_hash_sha512_tweet);
+      - crypto_sign / crypto_sign_open (Ed25519) — signed boot images.
+    See tweetnacl.PROVENANCE for the fetch source and integrity hash.
 
-poly1305.c, poly1305.h
-    Public-domain poly1305 from Andrew Moon
-    (poly1305-donna, https://github.com/floodyberry/poly1305-donna),
-    as carried by OpenBSD.  The Poly1305 one-time authenticator.
-
-Used from lib/libsignify (also vendored from OpenBSD)
------------------------------------------------------
-
-sha512.c
-    Copyright (c) 2023, 2026 Joel Sing <jsing@openbsd.org>
-    ISC license (see the file header).  SHA-512, used by bcrypt_pbkdf.
-
-crypto_api.c
-    Public domain.  Author: Ted Unangst <tedu@openbsd.org>.  The thin
-    crypto_hash_sha512 / crypto_verify_32 shim.
-
-Elsewhere in the tree, from the same source
--------------------------------------------
+Elsewhere in the tree, from OpenBSD
+-----------------------------------
 
 bin/swmstub/rt.c carries explicit_bzero, OpenBSD's public-domain
 implementation written by Matthew Dempsky
@@ -64,5 +65,9 @@ Our own code
 
 keys.c, keys_admin.c, aead.c, keys.h, aead.h, keys_internal.h and the
 shims (includes.h, ../libsignify/compat.h) are ours (ISC, Marco
-Peereboom).  aead.c composes ChaCha20 and Poly1305 into an AEAD; the
-primitives underneath are the OpenBSD code credited above.
+Peereboom).  aead.c composes TweetNaCl's XSalsa20 keystream and Poly1305
+one-time authenticator into an AEAD-with-AAD (the NaCl secretbox
+construction, extended with associated data); the boot-blob name/key
+derivations in keys.c are SHA-512 (crypto_hash) over the master and a
+domain-separating label.  The primitives underneath are the vendored
+code credited here.

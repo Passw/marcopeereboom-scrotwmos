@@ -21,13 +21,15 @@
 #include <stdint.h>
 
 /*
- * keys.wrap -- the boot-crypto key hierarchy, on OpenBSD crypto.
+ * keys.wrap -- the boot-crypto key hierarchy.  The password KDF is
+ * OpenBSD's bcrypt_pbkdf; the AEAD, hash and signatures are NaCl.
  *
  * A container is a bag of independent keyslots.  Each slot wraps a
  * 32-byte master under a credential (username + password) via
- * bcrypt_pbkdf -> a key-encrypting key -> ChaCha20-Poly1305 authenticated
- * encryption of the master.  Any slot whose credential matches unwraps
- * the master it holds.  Because different slots may wrap different
+ * bcrypt_pbkdf -> a key-encrypting key -> XSalsa20-Poly1305 (the NaCl
+ * secretbox construction) authenticated encryption of the master.  Any
+ * slot whose credential matches unwraps the master it holds.  Because
+ * different slots may wrap different
  * masters, one container can carry several worlds at once: the credential
  * you type selects which master comes back.
  *
@@ -59,11 +61,15 @@
  * A password change re-wraps the master (keys_rewrap) -- the master, and
  * therefore the data it protects, is never re-encrypted.  This is the
  * OpenBSD/LUKS key hierarchy.  Every heap/stack buffer holding key
- * material is wiped (explicit_bzero) as soon as it is done with, and no
- * key material is routed through the vendored chacha's unwiped block tmp
- * (see aead.c).  The one residual is that chacha computes an output block
- * into local scalars it does not clear; those are register-resident, and
- * clearing them would mean editing the byte-identical vendored source.
+ * material -- the KEK, the master, the XSalsa20 keystream and its Poly1305
+ * one-time key -- is wiped (explicit_bzero) as soon as it is done with
+ * (see aead.c).  The one residual is that the vendored NaCl primitives
+ * keep intermediate values in their own locals they do not clear -- in
+ * particular crypto_stream_salsa20_xor's 64-byte block buffer x[64], which
+ * holds a full keystream block (poly key plus data-encrypting bytes).
+ * Those are register/stack-resident, and clearing them would mean editing
+ * the byte-identical vendored source; a stack-scrub shim at the stub
+ * boundary is the place to address it if ever wanted.
  *
  * The container METADATA (version, nslots, id, and each slot's
  * type/rounds/salt/nonce) is not itself authenticated: the AEAD stops a
@@ -75,8 +81,8 @@
 
 #define KEYS_MASTER_LEN		32
 #define KEYS_SALT_LEN		16
-#define KEYS_NONCE_LEN		8	/* CHACHA_NONCELEN */
-#define KEYS_TAG_LEN		16	/* POLY1305_TAGLEN */
+#define KEYS_NONCE_LEN		24	/* XSalsa20 nonce (NaCl secretbox) */
+#define KEYS_TAG_LEN		16	/* Poly1305 tag */
 #define KEYS_KEK_LEN		32
 #define KEYS_ID_LEN		32	/* public container id (AEAD aad)	*/
 #define KEYS_MAX_SLOTS		8
@@ -84,7 +90,7 @@
 #define KEYS_MIN_ROUNDS		8	/* floor; refuse weaker			*/
 #define KEYS_MAX_ROUNDS		64	/* ceiling; refuse a from-disk DoS	*/
 
-#define KEYS_VERSION		2	/* 2: added the blob-binding id field */
+#define KEYS_VERSION		3	/* 3: NaCl AEAD + 24-byte XSalsa20 nonce */
 #define KEYS_MAGIC		"SWMKEYS"	/* 8 bytes incl. NUL */
 
 /*
@@ -182,5 +188,26 @@ size_t	keys_serialize(const struct keys_wrap *kw, uint8_t *buf,
 /* Parse a serialized container.  0 ok, -1 on a bad magic/version/size. */
 int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 	    size_t buflen);
+
+/*
+ * A world's boot blob: its filename and its per-blob AEAD key are both
+ * derived from that world's master, so the stub and the installer agree on
+ * them with no cleartext map on disk.  Both are SHA-512 over the master
+ * and a distinct fixed label (the master is a uniform 32-byte secret, so a
+ * hash suffices; the filename is public yet reveals nothing of the master,
+ * and the two labels domain-separate the name from the key).
+ */
+#define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
+
+/* Derive this world's boot-blob filename into out (KEYS_BLOB_NAME_LEN hex
+ * chars plus a NUL). */
+void	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN],
+	    char out[KEYS_BLOB_NAME_LEN + 1]);
+
+/* Derive the per-blob AEAD key from the master, the blob filename, and its
+ * per-write salt.  0 on success, -1 if the inputs do not fit. */
+int	keys_blob_key(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *filename, const uint8_t *salt, size_t saltlen,
+	    uint8_t key_out[KEYS_KEK_LEN]);
 
 #endif /* LIBKEYS_KEYS_H */

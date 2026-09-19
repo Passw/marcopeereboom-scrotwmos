@@ -25,7 +25,7 @@
  * never carries the write code in its signed image.
  *
  * bcrypt_pbkdf (OpenBSD) turns a username+password into a key-encrypting
- * key; ChaCha20-Poly1305 (see aead.c) unwraps the master under it, with
+ * key; XSalsa20-Poly1305 (see aead.c) unwraps the master under it, with
  * the container id as associated data so a slot cannot be moved to a
  * container with a different id.  A slot holds only the salt, nonce,
  * rounds, and the authenticated ciphertext -- never the master or the KEK.
@@ -35,8 +35,15 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
+#include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_hash (SHA-512) */
 
 #include <string.h>
+
+#define KEYS_HASH_LEN	64	/* crypto_hash (SHA-512) output */
+
+/* Distinct labels domain-separate the two master-derived values. */
+static const char blob_name_label[] = "swmstub-blob-name";
+static const char blob_key_label[] = "swmstub-blob-key";
 
 /* bcrypt_pbkdf has no upstream header in this vendoring; declare it. */
 int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
@@ -49,6 +56,15 @@ load_le32(const uint8_t in[4])
 {
 	return ((uint32_t)in[0] | ((uint32_t)in[1] << 8) |
 	    ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24));
+}
+
+static void
+store_le64(uint8_t out[8], uint64_t v)
+{
+	int	i;
+
+	for (i = 0; i < 8; i++)
+		out[i] = (uint8_t)(v >> (8 * i));
 }
 
 static int
@@ -100,6 +116,67 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	return (rv == 0 ? 0 : -1);
 }
 
+void
+keys_blob_name(const uint8_t master[KEYS_MASTER_LEN],
+    char out[KEYS_BLOB_NAME_LEN + 1])
+{
+	static const char	hex[] = "0123456789abcdef";
+	uint8_t			buf[KEYS_MASTER_LEN + sizeof(blob_name_label)];
+	uint8_t			dg[KEYS_HASH_LEN];
+	size_t			llen = sizeof(blob_name_label) - 1;
+	int			i;
+
+	/* name = SHA-512(master || label)[:8]; master is a uniform secret. */
+	memcpy(buf, master, KEYS_MASTER_LEN);
+	memcpy(buf + KEYS_MASTER_LEN, blob_name_label, llen);
+	crypto_hash(dg, buf, (unsigned long long)(KEYS_MASTER_LEN + llen));
+	for (i = 0; i < KEYS_BLOB_NAME_LEN / 2; i++) {
+		out[2 * i] = hex[dg[i] >> 4];
+		out[2 * i + 1] = hex[dg[i] & 0x0f];
+	}
+	out[KEYS_BLOB_NAME_LEN] = '\0';
+	explicit_bzero(buf, sizeof(buf));	/* held the master */
+	explicit_bzero(dg, sizeof(dg));		/* derived from the master */
+}
+
+int
+keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
+    const uint8_t *salt, size_t saltlen, uint8_t key_out[KEYS_KEK_LEN])
+{
+	uint8_t	buf[KEYS_MASTER_LEN + sizeof(blob_key_label) + 8 +
+		    KEYS_BLOB_NAME_LEN + KEYS_SALT_LEN];
+	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	llen = sizeof(blob_key_label) - 1;
+	size_t	flen = strlen(filename);
+	size_t	n = 0;
+
+	/*
+	 * key = SHA-512(master || label || le64(flen) || filename || salt).
+	 * The le64 length frames the variable-length filename so no two
+	 * distinct (filename, salt) pairs can share a hash input by shifting
+	 * the boundary between them.  Each field is bounded by sizeof(buf)
+	 * first, so the sum below cannot overflow size_t.
+	 */
+	if (flen > sizeof(buf) || saltlen > sizeof(buf) ||
+	    KEYS_MASTER_LEN + llen + 8 + flen + saltlen > sizeof(buf))
+		return (-1);
+	memcpy(buf + n, master, KEYS_MASTER_LEN);
+	n += KEYS_MASTER_LEN;
+	memcpy(buf + n, blob_key_label, llen);
+	n += llen;
+	store_le64(buf + n, (uint64_t)flen);
+	n += 8;
+	memcpy(buf + n, filename, flen);
+	n += flen;
+	memcpy(buf + n, salt, saltlen);
+	n += saltlen;
+	crypto_hash(dg, buf, (unsigned long long)n);
+	memcpy(key_out, dg, KEYS_KEK_LEN);
+	explicit_bzero(buf, sizeof(buf));	/* held the master */
+	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
+	return (0);
+}
+
 int
 keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
     uint8_t master_out[KEYS_MASTER_LEN])
@@ -128,8 +205,8 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 	 * tag, so a later non-matching slot never clobbers a found master, and
 	 * the first match wins.  (Residuals, plausible not hidden: the time
 	 * still scales with the live-slot count -- already visible on disk --
-	 * and a matching slot does one extra 32-byte ChaCha, negligible beside
-	 * bcrypt.)
+	 * and a matching slot does one extra 32-byte XSalsa20, negligible
+	 * beside bcrypt.)
 	 */
 	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++) {
 		const struct keys_slot	*s = &kw->slot[i];

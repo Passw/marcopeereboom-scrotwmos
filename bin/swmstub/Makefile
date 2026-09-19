@@ -23,17 +23,18 @@
 # fixups.  Hence no objcopy, no linker script, no self-relocation, no crt0,
 # no gnu-efi/EDK2 dependency.  (The whole tree builds -fPIC, so this holds.)
 #
-# libkeys (and the libsignify/libcompat pieces it uses) are recompiled
-# here with the same freestanding flags -- the tree's normal build uses
-# the red zone, which firmware interrupts would clobber under the crypto.
-# The stub links only libkeys' READ TU (keys.o: deserialize + unwrap), not
-# the write TU (keys_admin.o), so the provisioning code and its getentropy
-# dependency are simply not in the image -- not pruned by --gc-sections,
-# which is off (it breaks ld's i386pep cross-object resolution).  What
-# remains under the crypto is our own freestanding mem*/heap/explicit_bzero.
-# One write-only symbol does ride along: aead.c is not split, so its
-# aead_seal (used only when provisioning) sits unreferenced in the image --
-# a few hundred bytes of pure symmetric crypto, not worth its own TU.
+# libkeys and its vendored crypto (OpenBSD bcrypt_pbkdf + blowfish for the
+# password KDF, TweetNaCl for symmetric/hash/signature) are recompiled here
+# with the same freestanding flags -- the tree's normal build uses the red
+# zone, which firmware interrupts would clobber under the crypto.  The stub
+# links only libkeys' READ TU (keys.o: deserialize + unwrap), not the write
+# TU (keys_admin.o), so the provisioning code and its getentropy dependency
+# are simply not in the image -- not pruned by --gc-sections, which is off
+# (it breaks ld's i386pep cross-object resolution).  What remains under the
+# crypto is our own freestanding mem*/heap/explicit_bzero.  One write-only
+# symbol does ride along: aead.c is not split, so its aead_seal (used only
+# when provisioning) sits unreferenced in the image -- a few hundred bytes
+# of pure symmetric crypto, not worth its own TU.
 
 CC ?= cc
 LD ?= ld
@@ -71,8 +72,9 @@ KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
 STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
 # libkeys' own code: strict + keys includes.
 OWN_CFLAGS  = $(STRICT) $(EFI_BASE) $(KEYS_INC)
-# Vendored OpenBSD crypto + sha512: warning-free (byte-identical upstream).
-VEND_CFLAGS = -w $(EFI_BASE) $(KEYS_INC) -DSHA512_SMALL
+# Vendored crypto (bcrypt_pbkdf, blowfish, TweetNaCl): warning-free
+# (byte-identical upstream).
+VEND_CFLAGS = -w $(EFI_BASE) $(KEYS_INC)
 
 # EFI application subsystem (10), entry efi_main, base relocations on,
 # strip.  NOT --gc-sections: it breaks ld's i386pep cross-object symbol
@@ -92,8 +94,10 @@ HDRS = efi.h
 
 STUB_OBJS = $(B)/swmstub.o $(B)/rt.o $(B)/esp.o
 KEYS_OBJS = $(B)/keys.o $(B)/aead.o
-VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/chacha.o \
-	$(B)/poly1305.o $(B)/crypto_api.o $(B)/sha512.o $(B)/timingsafe.o
+# Symmetric/hash/signature are NaCl (TweetNaCl); only the password KDF stays
+# OpenBSD (bcrypt_pbkdf + blowfish -- NaCl has no bcrypt).  bcrypt's
+# crypto_hash_sha512 is routed to TweetNaCl's crypto_hash_sha512_tweet.
+VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
 OBJS = $(STUB_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 
 all: $(PROG)
@@ -115,21 +119,17 @@ $(B)/keys.o: $(TOP)/lib/libkeys/keys.c | $(B)
 $(B)/aead.o: $(TOP)/lib/libkeys/aead.c | $(B)
 	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/aead.c -o $@
 
-# Vendored OpenBSD crypto (+ the sha512 libsignify carries, + timingsafe).
+# Vendored crypto: OpenBSD bcrypt_pbkdf + blowfish (the password KDF) and
+# TweetNaCl (symmetric/hash/signature).  bcrypt calls crypto_hash_sha512;
+# route it to TweetNaCl's crypto_hash_sha512_tweet so no OpenBSD SHA-512
+# is needed.
 $(B)/bcrypt_pbkdf.o: $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c -o $@
+	$(CC) $(VEND_CFLAGS) -Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
+	    -c $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c -o $@
 $(B)/blowfish.o: $(TOP)/lib/libkeys/VENDOR/blowfish.c | $(B)
 	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/blowfish.c -o $@
-$(B)/chacha.o: $(TOP)/lib/libkeys/VENDOR/chacha.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/chacha.c -o $@
-$(B)/poly1305.o: $(TOP)/lib/libkeys/VENDOR/poly1305.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/poly1305.c -o $@
-$(B)/crypto_api.o: $(TOP)/lib/libsignify/crypto_api.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libsignify/crypto_api.c -o $@
-$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libsignify/sha512.c -o $@
-$(B)/timingsafe.o: $(TOP)/lib/libcompat/timingsafe.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libcompat/timingsafe.c -o $@
+$(B)/tweetnacl.o: $(TOP)/lib/libkeys/VENDOR/tweetnacl.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/tweetnacl.c -o $@
 
 $(B):
 	mkdir -p $@
