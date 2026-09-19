@@ -26,7 +26,7 @@ B = $(BUILDDIR)/lib/libkeys
 LIB = $(B)/libkeys.a
 
 # Our code + vendored OpenBSD (crypto) + the sha512 libsignify already carries.
-OWN_OBJS = $(B)/keys.o $(B)/aead.o
+OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/aead.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/chacha.o \
 	$(B)/poly1305.o $(B)/crypto_api.o $(B)/sha512.o $(B)/timingsafe.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
@@ -36,8 +36,10 @@ all: $(LIB)
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
-$(B)/keys.o: keys.c keys.h aead.h | $(B)
+$(B)/keys.o: keys.c keys.h keys_internal.h aead.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys.c
+$(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h | $(B)
+	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/aead.o: aead.c aead.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 

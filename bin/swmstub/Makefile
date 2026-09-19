@@ -26,9 +26,14 @@
 # libkeys (and the libsignify/libcompat pieces it uses) are recompiled
 # here with the same freestanding flags -- the tree's normal build uses
 # the red zone, which firmware interrupts would clobber under the crypto.
-# --gc-sections then drops everything the unwrap path does not reach (the
-# key-creation code and its getentropy/free dependencies), so the stub
-# links with only our own freestanding mem*/explicit_bzero underneath.
+# The stub links only libkeys' READ TU (keys.o: deserialize + unwrap), not
+# the write TU (keys_admin.o), so the provisioning code and its getentropy
+# dependency are simply not in the image -- not pruned by --gc-sections,
+# which is off (it breaks ld's i386pep cross-object resolution).  What
+# remains under the crypto is our own freestanding mem*/heap/explicit_bzero.
+# One write-only symbol does ride along: aead.c is not split, so its
+# aead_seal (used only when provisioning) sits unreferenced in the image --
+# a few hundred bytes of pure symmetric crypto, not worth its own TU.
 
 CC ?= cc
 LD ?= ld
@@ -37,15 +42,13 @@ TOP = ../..
 
 # Freestanding base, shared by our code and the vendored crypto: no red
 # zone (firmware/interrupts), 2-byte wchar (UTF-16), PIC (RIP-relative, no
-# absolute relocs), per-function/data sections so --gc-sections can prune,
-# no loop-idiom rewrite (our memset/memcpy must not become calls to
-# themselves), and none of the toolchain note/unwind/comment sections in a
-# to-be-signed image.
+# absolute relocs), no loop-idiom rewrite (our memset/memcpy must not
+# become calls to themselves), and none of the toolchain note/unwind/
+# comment sections in a to-be-signed image.
 EFI_BASE  = -std=c11 -O2 -g
 EFI_BASE += -ffreestanding -fPIC -fshort-wchar -mno-red-zone
 EFI_BASE += -fno-stack-protector -fno-stack-check
 EFI_BASE += -fno-tree-loop-distribute-patterns
-EFI_BASE += -ffunction-sections -fdata-sections
 EFI_BASE += -fno-ident -fno-asynchronous-unwind-tables -fcf-protection=none
 EFI_BASE += -Wa,-mx86-used-note=no
 
@@ -57,9 +60,8 @@ STRICT += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
 STRICT += -Wno-unused-parameter
 
 # libkeys include paths + the compat shim, as libkeys itself builds them.
-# _GNU_SOURCE is what glibc's headers need to declare explicit_bzero and
-# getentropy; the latter is on the key-creation path and --gc-sections
-# drops it, but the declaration must still be visible to compile.
+# _GNU_SOURCE is what glibc's string.h needs to declare explicit_bzero,
+# which the read TU and the vendored crypto call (rt.c provides it).
 KEYS_INC  = -I$(TOP) -I$(TOP)/lib/libkeys/VENDOR -I$(TOP)/lib/libsignify
 KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
 

@@ -230,9 +230,8 @@ void   free(void *);
 /* Zero the stack window the crypto ran on (bcrypt leaves key-equivalent
  * residue there); call after the unwrap, before any ExitBootServices. */
 void   stack_wipe(void);
-/* Present only to satisfy the linker; unreached on the unwrap path. */
+/* Present only to satisfy the linker (bcrypt's error path); unreached. */
 void   arc4random_buf(void *, size_t);
-int    getentropy(void *, size_t);
 
 /*
  * ESP file access (esp.c): read a whole small file from the volume the

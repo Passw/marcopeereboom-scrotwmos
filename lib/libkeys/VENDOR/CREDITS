@@ -1,0 +1,68 @@
+Borrowed crypto — with thanks to OpenBSD
+========================================
+
+libkeys' cryptographic primitives are not ours.  They are vendored,
+byte-for-byte, from the OpenBSD project, and the boot stub links the same
+code into its signed image.  We are deeply grateful to OpenBSD and to the
+individual developers named below: this is careful, conservative,
+audited, freestanding-clean C — exactly what you want holding your keys
+at boot — and being able to stand on it instead of rolling our own is a
+gift.  Every one of these files keeps its original copyright header and
+$OpenBSD$ tag unchanged; this file reproduces the notices so they travel
+with the binary too (the Blowfish license, in particular, requires it).
+
+Please keep the upstream headers intact when updating these files, and
+keep this file in step.
+
+Files and their authors
+-----------------------
+
+bcrypt_pbkdf.c
+    Copyright (c) 2013 Ted Unangst <tedu@openbsd.org>
+    ISC license (see the file header).  The bcrypt_pbkdf KDF — the
+    softraid/SSH-key lineage — that turns a username+password into a
+    key-encrypting key.
+
+blowfish.c, blf.h
+    Copyright 1997 Niels Provos <provos@physnet.uni-hamburg.de>
+    BSD (3-clause; see the file header).  The Blowfish cipher bcrypt is
+    built on.  Redistribution — including in binary form — must reproduce
+    this copyright notice and the conditions in the file header; that is
+    what this CREDITS file does for the signed stub.
+
+chacha.c, chacha.h
+    Written by D. J. Bernstein.  Public domain.  The ChaCha20 stream
+    cipher (OpenBSD's version).
+
+poly1305.c, poly1305.h
+    Public-domain poly1305 from Andrew Moon
+    (poly1305-donna, https://github.com/floodyberry/poly1305-donna),
+    as carried by OpenBSD.  The Poly1305 one-time authenticator.
+
+Used from lib/libsignify (also vendored from OpenBSD)
+-----------------------------------------------------
+
+sha512.c
+    Copyright (c) 2023, 2026 Joel Sing <jsing@openbsd.org>
+    ISC license (see the file header).  SHA-512, used by bcrypt_pbkdf.
+
+crypto_api.c
+    Public domain.  Author: Ted Unangst <tedu@openbsd.org>.  The thin
+    crypto_hash_sha512 / crypto_verify_32 shim.
+
+Elsewhere in the tree, from the same source
+-------------------------------------------
+
+bin/swmstub/rt.c carries explicit_bzero, OpenBSD's public-domain
+implementation written by Matthew Dempsky
+(lib/libc/string/explicit_bzero.c): memset followed by a call through a
+weak hook the compiler cannot prove is a no-op.  The attribution is in
+that file's comment.
+
+Our own code
+------------
+
+keys.c, keys_admin.c, aead.c, keys.h, aead.h, keys_internal.h and the
+shims (includes.h, ../libsignify/compat.h) are ours (ISC, Marco
+Peereboom).  aead.c composes ChaCha20 and Poly1305 into an AEAD; the
+primitives underneath are the OpenBSD code credited above.

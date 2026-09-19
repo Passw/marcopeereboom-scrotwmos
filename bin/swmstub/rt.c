@@ -75,25 +75,16 @@ free(void *p)
 }
 
 /*
- * These live only on code paths the boot stub never takes: getentropy on
- * key CREATION (install/update), arc4random_buf on bcrypt_pbkdf's
- * invalid-input error path.  The unwrap path reaches neither.  We are not
- * pruning unreached code (--gc-sections breaks i386pep's cross-object
- * resolution), so the symbols must exist -- but if either is ever reached
- * at boot, that is a bug or an attack, and halting is the safe answer, not
- * fabricating entropy.
+ * arc4random_buf is referenced only by bcrypt_pbkdf's invalid-input error
+ * path, which the unwrap path never reaches (keys_deserialize gates the
+ * rounds and the lengths are non-zero by construction).  The stub links
+ * only libkeys' read TU, so key-creation code -- and its getentropy -- is
+ * not present at all; this one symbol remains because bcrypt is shared.
+ * If it is ever reached at boot that is a bug or an attack, and halting is
+ * the safe answer, not fabricating entropy into a key buffer.
  */
 void
 arc4random_buf(void *buf, size_t n)
-{
-	(void)buf;
-	(void)n;
-	for (;;)
-		__asm__ volatile ("hlt");
-}
-
-int
-getentropy(void *buf, size_t n)
 {
 	(void)buf;
 	(void)n;

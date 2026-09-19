@@ -1,0 +1,33 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * libkeys internal (not public API): the one symbol shared between the
+ * read TU (keys.c: deserialize + unwrap) and the write TU (keys_admin.c:
+ * create + rewrap + serialize).  The split lets the boot stub link only
+ * the read TU -- it never provisions -- so the create/rewrap/serialize
+ * code and its getentropy dependency stay out of the signed image.
+ */
+#ifndef LIBKEYS_KEYS_INTERNAL_H
+#define LIBKEYS_KEYS_INTERNAL_H
+
+#include "lib/libkeys/keys.h"
+
+/* Derive the key-encrypting key for one slot's salt/rounds. */
+int	keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
+	    uint32_t rounds, uint8_t kek[KEYS_KEK_LEN]);
+
+#endif /* LIBKEYS_KEYS_INTERNAL_H */
