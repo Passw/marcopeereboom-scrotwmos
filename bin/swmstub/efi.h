@@ -50,8 +50,16 @@ typedef VOID		       *EFI_HANDLE;
 #define EFI_LOAD_ERROR		(EFI_ERROR_BIT | 1)
 #define EFI_INVALID_PARAMETER	(EFI_ERROR_BIT | 2)
 #define EFI_UNSUPPORTED		(EFI_ERROR_BIT | 3)
+#define EFI_BUFFER_TOO_SMALL	(EFI_ERROR_BIT | 5)
 #define EFI_NOT_READY		(EFI_ERROR_BIT | 6)
 #define EFI_NOT_FOUND		(EFI_ERROR_BIT | 14)
+
+typedef struct {
+	UINT32	Data1;
+	UINT16	Data2;
+	UINT16	Data3;
+	UINT8	Data4[8];
+} EFI_GUID;
 
 /* SIMPLE_TEXT_OUTPUT: swmstub only needs OutputString for now. */
 struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
@@ -90,10 +98,50 @@ typedef struct {
 } EFI_TABLE_HEADER;
 
 /*
- * System table.  Members up to ConOut are placed exactly per the spec
- * (the firmware writes them at these offsets); everything after ConOut
- * is not yet used and is omitted -- add fields here in order as the stub
- * needs them (ConfigurationTable, BootServices, RuntimeServices ...).
+ * Boot services: only the calls the stub uses get a real signature; the
+ * rest are VOID * placeholders that exist solely to place the used ones
+ * at their spec offsets (the firmware fills the whole table).  The
+ * _Static_asserts below are the safety net -- a wrong offset here is a
+ * firmware crash, not a warning, so we check the load-bearing ones at
+ * compile time.
+ */
+struct _EFI_BOOT_SERVICES;
+typedef struct _EFI_BOOT_SERVICES EFI_BOOT_SERVICES;
+
+typedef EFI_STATUS (EFIAPI *EFI_ALLOCATE_POOL)(int PoolType, UINTN Size,
+    VOID **Buffer);
+typedef EFI_STATUS (EFIAPI *EFI_FREE_POOL)(VOID *Buffer);
+typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(EFI_HANDLE Handle,
+    EFI_GUID *Protocol, VOID **Interface);
+
+#define EfiLoaderData	2	/* EFI_MEMORY_TYPE for AllocatePool */
+
+struct _EFI_BOOT_SERVICES {
+	EFI_TABLE_HEADER	Hdr;
+	VOID		       *RaiseTPL;
+	VOID		       *RestoreTPL;
+	VOID		       *AllocatePages;
+	VOID		       *FreePages;
+	VOID		       *GetMemoryMap;
+	EFI_ALLOCATE_POOL	AllocatePool;
+	EFI_FREE_POOL		FreePool;
+	VOID		       *CreateEvent;
+	VOID		       *SetTimer;
+	VOID		       *WaitForEvent;
+	VOID		       *SignalEvent;
+	VOID		       *CloseEvent;
+	VOID		       *CheckEvent;
+	VOID		       *InstallProtocolInterface;
+	VOID		       *ReinstallProtocolInterface;
+	VOID		       *UninstallProtocolInterface;
+	EFI_HANDLE_PROTOCOL	HandleProtocol;
+	/* remaining members elided; add in spec order as needed */
+};
+
+/*
+ * System table.  Members are placed exactly per the spec (the firmware
+ * writes them at these offsets); the tail past BootServices is not yet
+ * used and is omitted -- add fields here in order as the stub needs them.
  */
 typedef struct {
 	EFI_TABLE_HEADER		Hdr;
@@ -103,7 +151,64 @@ typedef struct {
 	EFI_SIMPLE_TEXT_INPUT_PROTOCOL *ConIn;
 	EFI_HANDLE			ConsoleOutHandle;
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
+	EFI_HANDLE			StandardErrorHandle;
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
+	VOID			       *RuntimeServices;
+	EFI_BOOT_SERVICES	       *BootServices;
+	/* NumberOfTableEntries, ConfigurationTable elided */
 } EFI_SYSTEM_TABLE;
+
+/*
+ * Loaded-image protocol: the stub asks it for the DeviceHandle it was
+ * loaded from, i.e. the ESP, so it can reach that volume's filesystem.
+ * Members past DeviceHandle are elided.
+ */
+typedef struct {
+	UINT32		Revision;
+	EFI_HANDLE	ParentHandle;
+	VOID	       *SystemTable;
+	EFI_HANDLE	DeviceHandle;
+} EFI_LOADED_IMAGE_PROTOCOL;
+
+/* File protocol: an open file (or a directory).  Delete/Write/positions/
+ * info/flush are placeholders to keep Read at its spec offset. */
+struct _EFI_FILE_PROTOCOL;
+typedef struct _EFI_FILE_PROTOCOL EFI_FILE_PROTOCOL;
+struct _EFI_FILE_PROTOCOL {
+	UINT64		Revision;
+	EFI_STATUS (EFIAPI *Open)(EFI_FILE_PROTOCOL *This,
+	    EFI_FILE_PROTOCOL **New, CHAR16 *Name, UINT64 Mode, UINT64 Attr);
+	EFI_STATUS (EFIAPI *Close)(EFI_FILE_PROTOCOL *This);
+	VOID	       *Delete;
+	EFI_STATUS (EFIAPI *Read)(EFI_FILE_PROTOCOL *This, UINTN *BufferSize,
+	    VOID *Buffer);
+	/* Write, GetPosition, SetPosition, GetInfo, SetInfo, Flush elided */
+};
+
+/* Simple-file-system protocol: hands out the volume root. */
+struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
+typedef struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
+struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
+	UINT64		Revision;
+	EFI_STATUS (EFIAPI *OpenVolume)(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *This,
+	    EFI_FILE_PROTOCOL **Root);
+};
+
+#define EFI_FILE_MODE_READ	0x0000000000000001ULL
+
+/* Load-bearing offsets: a mismatch is a crash, so fail the build instead. */
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, ConOut) == 64, "ConOut offset");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96,
+    "BootServices offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, AllocatePool) == 64,
+    "AllocatePool offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, FreePool) == 72, "FreePool offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, HandleProtocol) == 152,
+    "HandleProtocol offset");
+_Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24,
+    "DeviceHandle offset");
+_Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");
 
 /*
  * Freestanding C runtime (rt.c): the libc symbols a -nostdlib image
@@ -112,5 +217,14 @@ typedef struct {
  */
 void  *memset(void *, int, size_t);
 void   explicit_bzero(void *, size_t);
+
+/*
+ * ESP file access (esp.c): read a whole small file from the volume the
+ * stub was loaded from.  On EFI_SUCCESS the caller owns *buf_out and
+ * frees it with st->BootServices->FreePool.
+ */
+EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const CHAR16 *name,
+    void **buf_out, UINTN *len_out);
 
 #endif /* SWMSTUB_EFI_H */

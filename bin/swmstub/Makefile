@@ -52,8 +52,8 @@ BUILDDIR ?= ../../build
 B = $(BUILDDIR)/swmstub
 PROG = $(B)/swmstub.efi
 
-SRCS = swmstub.c rt.c
-OBJS = $(B)/swmstub.o $(B)/rt.o
+SRCS = swmstub.c rt.c esp.c
+OBJS = $(B)/swmstub.o $(B)/rt.o $(B)/esp.o
 HDRS = efi.h
 
 all: $(PROG)

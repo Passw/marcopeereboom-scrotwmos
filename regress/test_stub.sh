@@ -39,7 +39,8 @@ TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 
 . "$ROOT/regress/tally.sh"
-PLAN=3
+PLAN=4
+KEYS_BYTES=256		# size of the fake keys.wrap the stub must read back
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -55,6 +56,9 @@ trap cleanup EXIT INT TERM HUP
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$OVMF_VARS" "$WORK/vars.fd"
+# A stand-in key container at the ESP root; the stub reads it through the
+# firmware and must report its exact byte length.
+head -c "$KEYS_BYTES" /dev/urandom > "$WORK/esp/keys.wrap"
 
 # Drive the dialogue: type the username at "username: ", the password
 # (out of band, never on argv) at "password: ", and succeed on the stub's
@@ -68,6 +72,13 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
     --done "credentials captured" --timeout "$BOOT_SECS" \
     > "$SER" 2>"$WORK/driver.log"
 RC=$?
+
+# The stub reads keys.wrap off the ESP through the firmware and reports
+# its byte length -- proves the file protocols work, before the console.
+grep -aq "keys.wrap $KEYS_BYTES bytes" "$SER" 2>/dev/null \
+	&& pass "swmstub: read keys.wrap off the ESP ($KEYS_BYTES bytes)" \
+	|| { sed 's/^/    /' "$SER" 2>/dev/null | tail -20; \
+	     fail "swmstub: did not read keys.wrap at the right size"; }
 
 if [ $RC -eq 0 ]; then
 	pass "swmstub: read the username and password off the console"

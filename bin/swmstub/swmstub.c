@@ -80,6 +80,23 @@ puts_ascii(EFI_SYSTEM_TABLE *st, const char *s)
 		putc16(st, (CHAR16)(unsigned char)*s++);
 }
 
+/* Print an unsigned decimal. */
+static void
+puts_uint(EFI_SYSTEM_TABLE *st, UINTN v)
+{
+	char	buf[21];		/* 2^64 is 20 digits + NUL */
+	int	i = (int)sizeof(buf) - 1;
+
+	buf[i] = '\0';
+	if (v == 0)
+		buf[--i] = '0';
+	while (v > 0) {
+		buf[--i] = (char)('0' + (v % 10));
+		v /= 10;
+	}
+	puts_ascii(st, buf + i);
+}
+
 /*
  * Read one line from the console into buf (NUL-terminated, at most
  * cap-1 bytes).  Enter ends the line; Backspace erases; keys with no
@@ -143,12 +160,30 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
-	char	user[USER_MAX];
-	char	pass[PASS_MAX];
-
-	(void)image;
+	void		*keys;
+	char		 user[USER_MAX];
+	char		 pass[PASS_MAX];
+	UINTN		 keys_len;
+	EFI_STATUS	 s;
 
 	puts16(st, u"swmstub: scrotwmos boot stub\r\n");
+
+	/*
+	 * Read the key container off the ESP through the firmware.  It holds
+	 * only wrapped (ciphertext) key material -- not a secret in the clear
+	 * -- so no wipe is owed here; the unwrapped master in the crypto slice
+	 * will be.  Without it there is nothing to unlock, so a failure halts.
+	 */
+	s = esp_read(image, st, u"keys.wrap", &keys, &keys_len);
+	if (s != EFI_SUCCESS) {
+		puts16(st, u"swmstub: cannot read keys.wrap\r\n");
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+	puts16(st, u"swmstub: keys.wrap ");
+	puts_uint(st, keys_len);
+	puts16(st, u" bytes\r\n");
+	st->BootServices->FreePool(keys);
 
 	puts16(st, u"username: ");
 	(void)read_line(st, user, sizeof(user), 1);
