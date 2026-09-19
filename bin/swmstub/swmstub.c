@@ -169,6 +169,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	uint8_t		 master[KEYS_MASTER_LEN];
 	char		 user[USER_MAX];
 	char		 pass[PASS_MAX];
+	char		 bname[KEYS_BLOB_NAME_LEN + 1];
+	CHAR16		 bname16[KEYS_BLOB_NAME_LEN + 1];
+	void		*blob;
+	UINTN		 blob_len;
+	EFI_HANDLE	 child;
+	UINTN		 k;
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
 
@@ -228,31 +234,69 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			__asm__ volatile ("hlt");
 	}
 
-	/*
-	 * The master is live.  XXX derive this world's boot blob from it
-	 * and chainloads; here we prove the unlock, then wipe it -- the master
-	 * never outlives its use.  The username is not a secret.
-	 */
+	/* The master is live.  The username is not a secret. */
 	puts16(st, u"swmstub: unlocked, world '");
 	puts_ascii(st, user);
 	puts16(st, u"'\r\n");
-	explicit_bzero(master, sizeof(master));
 
 	/*
-	 * Scrub the crypto's stack window before we ever leave for another
-	 * stage: bcrypt left a password-equivalent (SHA512(password)) on it,
-	 * and ExitBootServices would hand that memory to the OS.
-	 *
-	 * INVARIANT: when the halt loop below becomes derive-blob ->
-	 * load -> ExitBootServices -> chainload, that master-consuming work
-	 * runs on this same stack region AFTER this point.  stack_wipe() and
-	 * the master wipe must then MOVE to immediately before
-	 * ExitBootServices -- no secret-touching code may run between the
-	 * final stack_wipe() and ExitBootServices, or the scrub stops
-	 * covering the memory the OS actually inherits.
+	 * Derive this world's boot-blob filename from the master -- there is no
+	 * cleartext map on disk from a world to its image; the filename is a
+	 * hash of a master-derived value, public yet revealing nothing of the
+	 * master.  This is the master's ONLY use here, so it is wiped
+	 * the instant the name is derived (secrets die at last use).  The
+	 * filename is ASCII hex; widen it to the UTF-16 esp_read expects.
+	 */
+	keys_blob_name(master, bname);
+	explicit_bzero(master, sizeof(master));
+	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
+		bname16[k] = (CHAR16)(unsigned char)bname[k];
+	bname16[KEYS_BLOB_NAME_LEN] = 0;
+
+	/*
+	 * Read the boot blob off the ESP.  It carries no secret in the clear
+	 * (a plaintext boot image; XXX decrypt and
+	 * verifies it), so no wipe is owed on the buffer.  A failure here is
+	 * terminal -- but the crypto stack still holds bcrypt's residue, so
+	 * scrub it before halting.
+	 */
+	s = esp_read(image, st, bname16, &blob, &blob_len);
+	if (s != EFI_SUCCESS) {
+		puts16(st, u"swmstub: cannot read boot image\r\n");
+		stack_wipe();
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+
+	/*
+	 * SLICE 5 INVARIANT (the last secret-scrub before we hand off): the
+	 * master is already wiped, and stack_wipe() below scrubs the window the
+	 * crypto ran on -- bcrypt's SHA512(password) residue and the SHA-512
+	 * locals keys_blob_name could not clear -- so the memory the next stage
+	 * inherits carries no key material.  NOTHING that touches a secret or
+	 * re-derives one may run after this stack_wipe(): LoadImage/StartImage
+	 * below operate only on the (non-secret) boot image.  When a later
+	 * change moves the master's last use past esp_read (keys_blob_key for
+	 * the AEAD), the master wipe moves down here too, still ahead of this.
 	 */
 	stack_wipe();
 
+	/*
+	 * Chainload: hand the boot image to the firmware from memory (no device
+	 * path needed -- SourceBuffer is the PE), then transfer control.  A
+	 * successful StartImage does not return; if either call fails or the
+	 * image returns, that is terminal and we halt (no secrets remain).
+	 */
+	s = st->BootServices->LoadImage((UINT8)0, image, (VOID *)0, blob,
+	    blob_len, &child);
+	if (s != EFI_SUCCESS) {
+		puts16(st, u"swmstub: LoadImage failed\r\n");
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
+	puts16(st, u"swmstub: boot image returned\r\n");
+	(void)s;
 	for (;;)
 		__asm__ volatile ("hlt");
 }

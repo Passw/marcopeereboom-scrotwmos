@@ -114,6 +114,17 @@ typedef EFI_STATUS (EFIAPI *EFI_FREE_POOL)(VOID *Buffer);
 typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(EFI_HANDLE Handle,
     EFI_GUID *Protocol, VOID **Interface);
 
+/*
+ * LoadImage from a memory buffer (SourceBuffer/SourceSize, DevicePath NULL):
+ * the firmware parses the PE we hand it, so the stub needs no device path.
+ * StartImage transfers control to it.  BootPolicy is a UEFI BOOLEAN (UINT8).
+ */
+typedef EFI_STATUS (EFIAPI *EFI_IMAGE_LOAD)(UINT8 BootPolicy,
+    EFI_HANDLE ParentImageHandle, VOID *DevicePath, VOID *SourceBuffer,
+    UINTN SourceSize, EFI_HANDLE *ImageHandle);
+typedef EFI_STATUS (EFIAPI *EFI_IMAGE_START)(EFI_HANDLE ImageHandle,
+    UINTN *ExitDataSize, CHAR16 **ExitData);
+
 #define EfiLoaderData	2	/* EFI_MEMORY_TYPE for AllocatePool */
 
 struct _EFI_BOOT_SERVICES {
@@ -135,6 +146,13 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *ReinstallProtocolInterface;
 	VOID		       *UninstallProtocolInterface;
 	EFI_HANDLE_PROTOCOL	HandleProtocol;
+	VOID		       *Reserved;
+	VOID		       *RegisterProtocolNotify;
+	VOID		       *LocateHandle;
+	VOID		       *LocateDevicePath;
+	VOID		       *InstallConfigurationTable;
+	EFI_IMAGE_LOAD		LoadImage;
+	EFI_IMAGE_START		StartImage;
 	/* remaining members elided; add in spec order as needed */
 };
 
@@ -206,6 +224,10 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, AllocatePool) == 64,
 _Static_assert(offsetof(EFI_BOOT_SERVICES, FreePool) == 72, "FreePool offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, HandleProtocol) == 152,
     "HandleProtocol offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, LoadImage) == 200,
+    "LoadImage offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, StartImage) == 208,
+    "StartImage offset");
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24,
     "DeviceHandle offset");
 _Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");

@@ -105,6 +105,16 @@ all: $(PROG)
 $(PROG): $(OBJS) | $(B)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
+# Chainload test payload: a standalone minimal EFI app the boot test loads
+# via the stub's LoadImage/StartImage.  NOT part of the signed stub, not in
+# `all`; built on demand by the regress target.
+PAYLOAD = $(B)/payload.efi
+payload: $(PAYLOAD)
+$(B)/chainload_test.o: chainload_test.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c chainload_test.c -o $@
+$(PAYLOAD): $(B)/chainload_test.o | $(B)
+	$(LD) $(LDFLAGS) $(B)/chainload_test.o -o $@
+
 # Our stub sources.
 $(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
@@ -135,6 +145,6 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(PROG)
+	rm -f $(OBJS) $(PROG) $(B)/chainload_test.o $(PAYLOAD)
 
-.PHONY: all clean
+.PHONY: all clean payload

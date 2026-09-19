@@ -21,10 +21,13 @@
 # mkkeys (one username+password slot, the same libkeys the stub unwraps
 # with), drop both on a FAT ESP at the removable path, boot under
 # qemu/OVMF, and drive the console: the stub reads keys.wrap, prompts, and
-# unwraps the master with bcrypt_pbkdf + ChaCha20-Poly1305 in the boot
-# environment.  A correct credential unlocks; a wrong one does not (the
-# negative control that proves the crypto is really gating).  The password
-# is never echoed.  No disk, no root, no kvm.
+# unwraps the master with bcrypt_pbkdf + XSalsa20-Poly1305 (NaCl) in the
+# boot environment.  A correct credential unlocks, the stub derives this
+# world's boot-blob filename from the master, reads that blob off the ESP,
+# and chainloads it (LoadImage/StartImage) -- proven by a stand-in payload
+# that prints a marker.  A wrong credential does not unlock (the negative
+# control that proves the crypto is really gating).  The password is never
+# echoed.  No disk, no root, no kvm.
 #
 # usage: sh test_stub.sh
 
@@ -32,6 +35,7 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STUB="$ROOT/build/swmstub/swmstub.efi"
+PAYLOAD="$ROOT/build/swmstub/payload.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
@@ -43,9 +47,10 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=6
+PLAN=7
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
+[ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
@@ -59,19 +64,25 @@ trap cleanup EXIT INT TERM HUP
 # real keys.wrap with one slot for TEST_USER/TEST_PASS.
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
-"$MKKEYS" "$WORK/esp/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+# mkkeys writes keys.wrap AND drops the payload at this world's derived
+# boot-blob filename (plaintext, this slice), so the stub finds the same
+# name it computes from the master.
+"$MKKEYS" "$WORK/esp/keys.wrap" "$TEST_USER" "$TEST_PASS" "$PAYLOAD" \
 	|| { fail "mkkeys could not write the keys.wrap fixture"; tally_done; }
 
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
 
-# ---- positive: the correct credential unlocks ----
+# ---- positive: the correct credential unlocks and chainloads ----
+# --done is the chainloaded payload's marker, so driver rc==0 means the
+# whole path ran: unlock -> derive blob name -> read blob -> LoadImage ->
+# StartImage -> the payload printed.
 cp "$OVMF_VARS" "$WORK/vars-ok.fd"
 POK="$WORK/ok.log"
 SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
     --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars-ok.fd" $KVM \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "unlocked, world '$TEST_USER'" --timeout "$BOOT_SECS" \
+    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
     > "$POK" 2>"$WORK/ok-drv.log"
 ORC=$?
 
@@ -80,11 +91,16 @@ grep -aq "keys.wrap " "$POK" 2>/dev/null \
 	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
 	     fail "swmstub: did not read keys.wrap"; }
 
-[ $ORC -eq 0 ] \
+grep -aqF "unlocked, world '$TEST_USER'" "$POK" 2>/dev/null \
 	&& pass "swmstub: the correct credential unlocked the master" \
 	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
+	     fail "swmstub: correct credential did not unlock"; }
+
+[ $ORC -eq 0 ] && grep -aqF "chainload_test: payload OK" "$POK" 2>/dev/null \
+	&& pass "swmstub: chainloaded the boot image (LoadImage/StartImage)" \
+	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
 	     sed 's/^/    /' "$WORK/ok-drv.log" 2>/dev/null | tail -3; \
-	     fail "swmstub: correct credential did not unlock (rc=$ORC)"; }
+	     fail "swmstub: did not chainload the boot image (rc=$ORC)"; }
 
 # The password must never appear on the console.
 if grep -aqF "$TEST_PASS" "$POK" 2>/dev/null; then
