@@ -17,57 +17,122 @@
 #
 # Freestanding EFI, built with the tree's own gcc and linked straight to a
 # PE32+ EFI application by ld's i386pep emulation (the OpenBSD efiboot
-# shape): -fPIC makes the code RIP-relative, ld emits the PE .reloc, and
-# the firmware relocates -- so no objcopy, no linker script, no
-# self-relocation, and no gnu-efi/EDK2 dependency.
+# shape): -fPIC makes the whole image position-independent -- RIP-relative
+# code, no absolute relocations in any loadable section -- so it carries no
+# .reloc and needs none; the firmware can load it at any base without
+# fixups.  Hence no objcopy, no linker script, no self-relocation, no crt0,
+# no gnu-efi/EDK2 dependency.  (The whole tree builds -fPIC, so this holds.)
+#
+# libkeys (and the libsignify/libcompat pieces it uses) are recompiled
+# here with the same freestanding flags -- the tree's normal build uses
+# the red zone, which firmware interrupts would clobber under the crypto.
+# --gc-sections then drops everything the unwrap path does not reach (the
+# key-creation code and its getentropy/free dependencies), so the stub
+# links with only our own freestanding mem*/explicit_bzero underneath.
 
 CC ?= cc
 LD ?= ld
 
-# Strict as the rest of the tree; the freestanding flags are what make a
-# hosted-libc-free EFI object: no red zone (firmware/interrupts), 2-byte
-# wchar (UTF-16 strings), PIC (RIP-relative, no absolute relocs).
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -std=c11 -O2 -g
-CFLAGS += -ffreestanding -fPIC -fshort-wchar -mno-red-zone
-CFLAGS += -fno-stack-protector -fno-stack-check
-# Keep gcc's loop-idiom pass from rewriting our own memset's byte loop
-# into a call to memset -- infinite recursion in a -nostdlib image.
-CFLAGS += -fno-tree-loop-distribute-patterns
-# Keep the toolchain from emitting sections that would otherwise ride
-# into the image (.comment, .eh_frame, .note.gnu.property) -- dead weight
-# in a to-be-signed/measured blob, and .comment also trips a "below image
-# base" ld warning that -Werror does not cover.  Suppress at the source
-# instead of stripping after, so there is nothing to strip.
-CFLAGS += -fno-ident -fno-asynchronous-unwind-tables -fcf-protection=none
-CFLAGS += -Wa,-mx86-used-note=no
+TOP = ../..
 
-# EFI application subsystem (10), entry efi_main, base relocations on.
-LDFLAGS += -m i386pep --subsystem=10 -e efi_main --dynamicbase -nostdlib -s
+# Freestanding base, shared by our code and the vendored crypto: no red
+# zone (firmware/interrupts), 2-byte wchar (UTF-16), PIC (RIP-relative, no
+# absolute relocs), per-function/data sections so --gc-sections can prune,
+# no loop-idiom rewrite (our memset/memcpy must not become calls to
+# themselves), and none of the toolchain note/unwind/comment sections in a
+# to-be-signed image.
+EFI_BASE  = -std=c11 -O2 -g
+EFI_BASE += -ffreestanding -fPIC -fshort-wchar -mno-red-zone
+EFI_BASE += -fno-stack-protector -fno-stack-check
+EFI_BASE += -fno-tree-loop-distribute-patterns
+EFI_BASE += -ffunction-sections -fdata-sections
+EFI_BASE += -fno-ident -fno-asynchronous-unwind-tables -fcf-protection=none
+EFI_BASE += -Wa,-mx86-used-note=no
+
+# Strict warning set for our own code (the stub and libkeys' own keys.c/
+# aead.c), same as the rest of the tree.
+STRICT  = -Wall -Wextra -Werror
+STRICT += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+STRICT += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
+STRICT += -Wno-unused-parameter
+
+# libkeys include paths + the compat shim, as libkeys itself builds them.
+# _GNU_SOURCE is what glibc's headers need to declare explicit_bzero and
+# getentropy; the latter is on the key-creation path and --gc-sections
+# drops it, but the declaration must still be visible to compile.
+KEYS_INC  = -I$(TOP) -I$(TOP)/lib/libkeys/VENDOR -I$(TOP)/lib/libsignify
+KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
+
+# Our stub code: strict warnings + freestanding.  (The stub includes
+# lib/libkeys/keys.h via -I$(TOP); the compat shim is only needed by
+# libkeys' own and vendored sources.)
+STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
+# libkeys' own code: strict + keys includes.
+OWN_CFLAGS  = $(STRICT) $(EFI_BASE) $(KEYS_INC)
+# Vendored OpenBSD crypto + sha512: warning-free (byte-identical upstream).
+VEND_CFLAGS = -w $(EFI_BASE) $(KEYS_INC) -DSHA512_SMALL
+
+# EFI application subsystem (10), entry efi_main, base relocations on,
+# strip.  NOT --gc-sections: it breaks ld's i386pep cross-object symbol
+# resolution (references to other objects come back "undefined"), so the
+# whole of libkeys links in and the creation-path symbols must exist.
+LDFLAGS += -m i386pep --subsystem=10 -e efi_main --dynamicbase
+LDFLAGS += -nostdlib -s
+# Reproducible: no PE TimeDateStamp (and the checksum that depends on it),
+# so a to-be-signed/measured artifact is bit-for-bit stable across builds.
+LDFLAGS += --no-insert-timestamp
 
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/swmstub
 PROG = $(B)/swmstub.efi
 
-SRCS = swmstub.c rt.c esp.c
-OBJS = $(B)/swmstub.o $(B)/rt.o $(B)/esp.o
 HDRS = efi.h
+
+STUB_OBJS = $(B)/swmstub.o $(B)/rt.o $(B)/esp.o
+KEYS_OBJS = $(B)/keys.o $(B)/aead.o
+VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/chacha.o \
+	$(B)/poly1305.o $(B)/crypto_api.o $(B)/sha512.o $(B)/timingsafe.o
+OBJS = $(STUB_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 
 all: $(PROG)
 
 $(PROG): $(OBJS) | $(B)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-$(B)/%.o: %.c $(HDRS) | $(B)
-	$(CC) $(CFLAGS) -c $< -o $@
+# Our stub sources.
+$(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
+$(B)/rt.o: rt.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c rt.c -o $@
+$(B)/esp.o: esp.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c esp.c -o $@
+
+# libkeys' own code.
+$(B)/keys.o: $(TOP)/lib/libkeys/keys.c | $(B)
+	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/keys.c -o $@
+$(B)/aead.o: $(TOP)/lib/libkeys/aead.c | $(B)
+	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/aead.c -o $@
+
+# Vendored OpenBSD crypto (+ the sha512 libsignify carries, + timingsafe).
+$(B)/bcrypt_pbkdf.o: $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c -o $@
+$(B)/blowfish.o: $(TOP)/lib/libkeys/VENDOR/blowfish.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/blowfish.c -o $@
+$(B)/chacha.o: $(TOP)/lib/libkeys/VENDOR/chacha.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/chacha.c -o $@
+$(B)/poly1305.o: $(TOP)/lib/libkeys/VENDOR/poly1305.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/poly1305.c -o $@
+$(B)/crypto_api.o: $(TOP)/lib/libsignify/crypto_api.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libsignify/crypto_api.c -o $@
+$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libsignify/sha512.c -o $@
+$(B)/timingsafe.o: $(TOP)/lib/libcompat/timingsafe.c | $(B)
+	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libcompat/timingsafe.c -o $@
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(PROG) $(OBJS)
+	rm -f $(OBJS) $(PROG)
 
 .PHONY: all clean

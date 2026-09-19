@@ -43,6 +43,7 @@
  * rest.
  */
 #include "efi.h"
+#include "lib/libkeys/keys.h"
 
 #define USER_MAX	64
 #define PASS_MAX	128
@@ -161,10 +162,15 @@ EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
 	void		*keys;
-	char		 user[USER_MAX];
-	char		 pass[PASS_MAX];
+	struct keys_wrap kw;
 	UINTN		 keys_len;
 	EFI_STATUS	 s;
+	int		 rc;
+	uint8_t		 master[KEYS_MASTER_LEN];
+	char		 user[USER_MAX];
+	char		 pass[PASS_MAX];
+
+	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
 
 	puts16(st, u"swmstub: scrotwmos boot stub\r\n");
 
@@ -183,6 +189,14 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	puts16(st, u"swmstub: keys.wrap ");
 	puts_uint(st, keys_len);
 	puts16(st, u" bytes\r\n");
+
+	/* Parse the container into kw, then release the raw buffer. */
+	if (keys_deserialize(&kw, keys, keys_len) != 0) {
+		st->BootServices->FreePool(keys);
+		puts16(st, u"swmstub: keys.wrap is corrupt\r\n");
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
 	st->BootServices->FreePool(keys);
 
 	puts16(st, u"username: ");
@@ -191,18 +205,53 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	(void)read_line(st, pass, sizeof(pass), 0);
 
 	/*
-	 * Report capture without leaking: the username is not a secret, so
-	 * echo it back as proof the console read the line; the password is
-	 * never printed.  The crypto slice replaces this with the actual
-	 * unwrap.
+	 * Unwrap the master with the typed credential.  The password goes
+	 * straight into keys_unwrap -- no intermediate copy (keys_unwrap wipes
+	 * the KEK it derives) -- and is wiped the instant unwrap returns,
+	 * whether it succeeded or not.  keys_unwrap returns the slot index on
+	 * success or -1; the username selects the world, so a wrong username
+	 * and a wrong password are the same "unlock failed", by design.
 	 */
-	puts16(st, u"swmstub: user='");
+	rc = keys_unwrap(&kw, user, pass, master);
+	explicit_bzero(pass, sizeof(pass));
+
+	if (rc < 0) {
+		puts16(st, u"swmstub: unlock failed\r\n");
+		/*
+		 * master is provably all-zero here (keys_unwrap zeroes it on
+		 * failure), but wipe it unconditionally so the invariant is
+		 * structural, not a property of code two libraries away.
+		 */
+		explicit_bzero(master, sizeof(master));
+		stack_wipe();
+		for (;;)
+			__asm__ volatile ("hlt");
+	}
+
+	/*
+	 * The master is live.  XXX derive this world's boot blob from it
+	 * and chainloads; here we prove the unlock, then wipe it -- the master
+	 * never outlives its use.  The username is not a secret.
+	 */
+	puts16(st, u"swmstub: unlocked, world '");
 	puts_ascii(st, user);
 	puts16(st, u"'\r\n");
-	puts16(st, u"swmstub: credentials captured\r\n");
+	explicit_bzero(master, sizeof(master));
 
-	/* Done with the password: wipe it now, not "later." */
-	explicit_bzero(pass, sizeof(pass));
+	/*
+	 * Scrub the crypto's stack window before we ever leave for another
+	 * stage: bcrypt left a password-equivalent (SHA512(password)) on it,
+	 * and ExitBootServices would hand that memory to the OS.
+	 *
+	 * INVARIANT: when the halt loop below becomes derive-blob ->
+	 * load -> ExitBootServices -> chainload, that master-consuming work
+	 * runs on this same stack region AFTER this point.  stack_wipe() and
+	 * the master wipe must then MOVE to immediately before
+	 * ExitBootServices -- no secret-touching code may run between the
+	 * final stack_wipe() and ExitBootServices, or the scrub stops
+	 * covering the memory the OS actually inherits.
+	 */
+	stack_wipe();
 
 	for (;;)
 		__asm__ volatile ("hlt");

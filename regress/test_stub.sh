@@ -14,16 +14,17 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The M6 EFI boot stub loads under real firmware and drives its console.
+# The M6 EFI boot stub unlocks a real keys.wrap under real firmware.
 #
-# We build swmstub.efi (freestanding gcc -> ld i386pep -> PE32+ EFI app,
-# no gnu-efi), drop it on a FAT ESP at the removable path
-# EFI/BOOT/BOOTX64.EFI, boot it under qemu/OVMF, and let qemu_console type
-# a username then a password at the stub's prompts over the serial console
-# (OVMF mirrors ConIn/ConOut to serial).  We assert the stub read both
-# lines, echoed the (non-secret) username, and did NOT echo the password.
-# No disk, no root, no kvm -- a pure firmware+application boot, safe on any
-# box with qemu + edk2.
+# We build swmstub.efi (freestanding gcc + freestanding libkeys -> ld
+# i386pep -> PE32+ EFI app, no gnu-efi), write a keys.wrap fixture with
+# mkkeys (one username+password slot, the same libkeys the stub unwraps
+# with), drop both on a FAT ESP at the removable path, boot under
+# qemu/OVMF, and drive the console: the stub reads keys.wrap, prompts, and
+# unwraps the master with bcrypt_pbkdf + ChaCha20-Poly1305 in the boot
+# environment.  A correct credential unlocks; a wrong one does not (the
+# negative control that proves the crypto is really gating).  The password
+# is never echoed.  No disk, no root, no kvm.
 #
 # usage: sh test_stub.sh
 
@@ -32,18 +33,21 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STUB="$ROOT/build/swmstub/swmstub.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
+MKKEYS="$ROOT/build/regress/mkkeys"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
-BOOT_SECS="${BOOT_SECS:-40}"
+BOOT_SECS="${BOOT_SECS:-75}"		# bcrypt + AEAD in the guest, TCG-slow
 TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
+WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
+WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=4
-KEYS_BYTES=256		# size of the fake keys.wrap the stub must read back
+PLAN=6
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
+[ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
 
@@ -51,53 +55,77 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/stub.XXXXXX")
 cleanup() { rm -rf "$WORK" 2>/dev/null; }
 trap cleanup EXIT INT TERM HUP
 
-# Removable-path ESP the firmware auto-boots, served by qemu's own FAT
-# emulation -- no image, no loop device, no privilege.
+# Removable-path ESP the firmware auto-boots (qemu's FAT emulation), plus a
+# real keys.wrap with one slot for TEST_USER/TEST_PASS.
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
-cp "$OVMF_VARS" "$WORK/vars.fd"
-# A stand-in key container at the ESP root; the stub reads it through the
-# firmware and must report its exact byte length.
-head -c "$KEYS_BYTES" /dev/urandom > "$WORK/esp/keys.wrap"
+"$MKKEYS" "$WORK/esp/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	|| { fail "mkkeys could not write the keys.wrap fixture"; tally_done; }
 
-# Drive the dialogue: type the username at "username: ", the password
-# (out of band, never on argv) at "password: ", and succeed on the stub's
-# capture marker.  --no-kvm keeps it runnable on any box.
-SER="$WORK/serial.log"
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
+
+# ---- positive: the correct credential unlocks ----
+cp "$OVMF_VARS" "$WORK/vars-ok.fd"
+POK="$WORK/ok.log"
 SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
-    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars-ok.fd" $KVM \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "credentials captured" --timeout "$BOOT_SECS" \
-    > "$SER" 2>"$WORK/driver.log"
-RC=$?
+    --done "unlocked, world '$TEST_USER'" --timeout "$BOOT_SECS" \
+    > "$POK" 2>"$WORK/ok-drv.log"
+ORC=$?
 
-# The stub reads keys.wrap off the ESP through the firmware and reports
-# its byte length -- proves the file protocols work, before the console.
-grep -aq "keys.wrap $KEYS_BYTES bytes" "$SER" 2>/dev/null \
-	&& pass "swmstub: read keys.wrap off the ESP ($KEYS_BYTES bytes)" \
-	|| { sed 's/^/    /' "$SER" 2>/dev/null | tail -20; \
-	     fail "swmstub: did not read keys.wrap at the right size"; }
+grep -aq "keys.wrap " "$POK" 2>/dev/null \
+	&& pass "swmstub: read the keys.wrap container off the ESP" \
+	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
+	     fail "swmstub: did not read keys.wrap"; }
 
-if [ $RC -eq 0 ]; then
-	pass "swmstub: read the username and password off the console"
-else
-	sed 's/^/    /' "$SER" 2>/dev/null | tail -20
-	sed 's/^/    /' "$WORK/driver.log" 2>/dev/null | tail -3
-	fail "swmstub: did not capture credentials (rc=$RC)"
-fi
+[ $ORC -eq 0 ] \
+	&& pass "swmstub: the correct credential unlocked the master" \
+	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
+	     sed 's/^/    /' "$WORK/ok-drv.log" 2>/dev/null | tail -3; \
+	     fail "swmstub: correct credential did not unlock (rc=$ORC)"; }
 
-# The username is not secret and the stub echoes it -- proves input got in.
-grep -aq "user='$TEST_USER'" "$SER" 2>/dev/null \
-	&& pass "swmstub: echoed the username it received" \
-	|| fail "swmstub: did not echo the username (input not received?)"
-
-# The password must NOT appear anywhere -- no-echo, no leak to the log.
-if grep -aqF "$TEST_PASS" "$SER" 2>/dev/null; then
+# The password must never appear on the console.
+if grep -aqF "$TEST_PASS" "$POK" 2>/dev/null; then
 	fail "swmstub: the password was echoed to the console -- LEAK"
 else
 	pass "swmstub: the password was never echoed (no leak)"
 fi
+
+# neg_leg <tag> <user> <passenv-value> <human>: boot with a bad credential,
+# assert it does NOT unlock (driver rc != 0 AND "unlock failed" printed).
+neg_leg() {
+	_tag=$1; _user=$2; _pass=$3; _human=$4
+	_vars="$WORK/vars-$_tag.fd"; _log="$WORK/$_tag.log"
+	cp "$OVMF_VARS" "$_vars"
+	SWM_TEST_PASS="$_pass" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+	    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$_vars" $KVM \
+	    --expect "username: " --send "$_user" \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "unlocked, world '$_user'" --timeout "$BOOT_SECS" \
+	    > "$_log" 2>"$WORK/$_tag-drv.log"
+	_rc=$?
+	if [ $_rc -ne 0 ] && grep -aq 'unlock failed' "$_log" 2>/dev/null; then
+		pass "swmstub: $_human"
+	else
+		sed 's/^/    /' "$_log" 2>/dev/null | tail -20
+		fail "swmstub: $_human -- it unlocked or did not report failure (rc=$_rc)"
+	fi
+	_LAST_LOG=$_log
+}
+
+# ---- negative 1: wrong password (disjoint, so we can also assert no-leak) ----
+neg_leg badpass "$TEST_USER" "$WRONG_PASS" \
+	"a wrong password does NOT unlock (crypto gating)"
+if grep -aqF "$WRONG_PASS" "$_LAST_LOG" 2>/dev/null; then
+	fail "swmstub: the wrong password was echoed on the failure path -- LEAK"
+else
+	pass "swmstub: the wrong password was not echoed either (no leak)"
+fi
+
+# ---- negative 2: wrong username (the username selects the world) ----
+neg_leg baduser "$WRONG_USER" "$TEST_PASS" \
+	"an unknown username does NOT unlock (username selects the world)"
 
 tally_done

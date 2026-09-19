@@ -226,6 +226,7 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
     uint8_t master_out[KEYS_MASTER_LEN])
 {
 	unsigned int	i;
+	int		found = -1;
 
 	/*
 	 * Zero the output first: a failed unwrap must leave no stale secret,
@@ -236,9 +237,25 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 
 	if (user == NULL || pass == NULL)
 		return (-1);
+	/*
+	 * Try every live slot, and -- deliberately -- do NOT stop at the
+	 * first match.  The username is not stored anywhere, so a wrong or
+	 * nonexistent username already runs the same per-slot bcrypt work as a
+	 * valid one; early-exiting on a match would additionally leak, through
+	 * boot time, which slot (which world) unlocked, or that none did.  So
+	 * the dominant cost -- one bcrypt_pbkdf per slot -- is spent for every
+	 * slot regardless of the credential, and the matched index is returned
+	 * only after the loop.  aead_open releases no plaintext on a failed
+	 * tag, so a later non-matching slot never clobbers a found master, and
+	 * the first match wins.  (Residuals, plausible not hidden: the time
+	 * still scales with the live-slot count -- already visible on disk --
+	 * and a matching slot does one extra 32-byte ChaCha, negligible beside
+	 * bcrypt.)
+	 */
 	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++) {
 		const struct keys_slot	*s = &kw->slot[i];
 		uint8_t			 kek[KEYS_KEK_LEN];
+		uint8_t			 scratch[KEYS_MASTER_LEN];
 		int			 ok;
 
 		if (s->type == KEYS_SLOT_UNUSED)
@@ -247,13 +264,23 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 			explicit_bzero(kek, sizeof(kek));
 			continue;
 		}
+		/*
+		 * Open into scratch, not master_out: were two slots to wrap the
+		 * same credential, letting a later match write master_out
+		 * directly would return the first index but the last match's
+		 * master.  So the first match -- index AND master -- wins, and a
+		 * later slot cannot overwrite it.
+		 */
 		ok = aead_open(kek, s->nonce, kw->id, KEYS_ID_LEN, s->wrapped,
-		    KEYS_MASTER_LEN, s->tag, master_out);
+		    KEYS_MASTER_LEN, s->tag, scratch);
 		explicit_bzero(kek, sizeof(kek));
-		if (ok == 0)
-			return ((int)i);
+		if (ok == 0 && found < 0) {
+			found = (int)i;
+			memcpy(master_out, scratch, KEYS_MASTER_LEN);
+		}
+		explicit_bzero(scratch, sizeof(scratch));
 	}
-	return (-1);
+	return (found);
 }
 
 int

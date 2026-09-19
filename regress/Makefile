@@ -570,9 +570,14 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl \
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@sh test_boot.sh
 
+# mkkeys writes a keys.wrap fixture with one username+password slot, using
+# the same libkeys the stub unwraps with -- the round-trip is the test.
+$(B)/mkkeys: mkkeys.c $(LIBKEYS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c $(LIBKEYS)
+
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
-check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console
+check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
 	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
 	@sh test_stub.sh
 

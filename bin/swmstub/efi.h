@@ -216,7 +216,23 @@ _Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");
  * it by name even under -ffreestanding.
  */
 void  *memset(void *, int, size_t);
+void  *memcpy(void *, const void *, size_t);
+void  *memmove(void *, const void *, size_t);
+int    memcmp(const void *, const void *, size_t);
+size_t strlen(const char *);
 void   explicit_bzero(void *, size_t);
+
+/* A firmware-pool heap for libkeys (bcrypt_pbkdf).  rt_init before use. */
+void   rt_init(EFI_BOOT_SERVICES *bs);
+void  *malloc(size_t);
+void  *calloc(size_t, size_t);
+void   free(void *);
+/* Zero the stack window the crypto ran on (bcrypt leaves key-equivalent
+ * residue there); call after the unwrap, before any ExitBootServices. */
+void   stack_wipe(void);
+/* Present only to satisfy the linker; unreached on the unwrap path. */
+void   arc4random_buf(void *, size_t);
+int    getentropy(void *, size_t);
 
 /*
  * ESP file access (esp.c): read a whole small file from the volume the

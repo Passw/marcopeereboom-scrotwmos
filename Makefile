@@ -102,7 +102,7 @@ check-install: swmtool swm-wl vmm kernel
 check-boot: swmtool swm-wl vmm kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-boot
 
-check-stub: stub
+check-stub: stub libkeys
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub
 
 # The whole ladder in one word: build everything, then every suite

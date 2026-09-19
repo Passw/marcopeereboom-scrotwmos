@@ -21,7 +21,85 @@
  * calls it explicitly, so we provide our own.  More of mem* arrives with
  * libkeys.
  */
+#include <stdint.h>	/* SIZE_MAX */
+
 #include "efi.h"
+
+/*
+ * A tiny heap over the firmware pool.  bcrypt_pbkdf (on the unwrap path)
+ * calloc()s a small salt buffer and frees it, so libkeys needs a real
+ * malloc/calloc/free even in the stub; back them with Boot Services.
+ * rt_init() must run before any allocation.
+ */
+static EFI_BOOT_SERVICES	*g_bs;
+
+void
+rt_init(EFI_BOOT_SERVICES *bs)
+{
+	g_bs = bs;
+}
+
+void *
+malloc(size_t n)
+{
+	void	*p;
+
+	if (g_bs == NULL)			/* rt_init not run: fail closed */
+		return (NULL);
+	if (n == 0)
+		n = 1;
+	if (g_bs->AllocatePool(EfiLoaderData, n, &p) != EFI_SUCCESS)
+		return (NULL);
+	return (p);
+}
+
+void *
+calloc(size_t nmemb, size_t size)
+{
+	void	*p;
+	size_t	 n;
+
+	if (size != 0 && nmemb > SIZE_MAX / size)
+		return (NULL);			/* overflow */
+	n = nmemb * size;
+	if ((p = malloc(n)) != NULL)
+		memset(p, 0, n);
+	return (p);
+}
+
+void
+free(void *p)
+{
+	if (p != NULL)
+		g_bs->FreePool(p);
+}
+
+/*
+ * These live only on code paths the boot stub never takes: getentropy on
+ * key CREATION (install/update), arc4random_buf on bcrypt_pbkdf's
+ * invalid-input error path.  The unwrap path reaches neither.  We are not
+ * pruning unreached code (--gc-sections breaks i386pep's cross-object
+ * resolution), so the symbols must exist -- but if either is ever reached
+ * at boot, that is a bug or an attack, and halting is the safe answer, not
+ * fabricating entropy.
+ */
+void
+arc4random_buf(void *buf, size_t n)
+{
+	(void)buf;
+	(void)n;
+	for (;;)
+		__asm__ volatile ("hlt");
+}
+
+int
+getentropy(void *buf, size_t n)
+{
+	(void)buf;
+	(void)n;
+	for (;;)
+		__asm__ volatile ("hlt");
+}
 
 void *
 memset(void *b, int c, size_t n)
@@ -31,6 +109,57 @@ memset(void *b, int c, size_t n)
 	while (n-- > 0)
 		*p++ = (unsigned char)c;
 	return (b);
+}
+
+void *
+memcpy(void *dst, const void *src, size_t n)
+{
+	unsigned char		*d = dst;
+	const unsigned char	*s = src;
+
+	while (n-- > 0)
+		*d++ = *s++;
+	return (dst);
+}
+
+void *
+memmove(void *dst, const void *src, size_t n)
+{
+	unsigned char		*d = dst;
+	const unsigned char	*s = src;
+
+	if (d < s) {
+		while (n-- > 0)
+			*d++ = *s++;
+	} else {
+		d += n;
+		s += n;
+		while (n-- > 0)
+			*--d = *--s;
+	}
+	return (dst);
+}
+
+int
+memcmp(const void *a, const void *b, size_t n)
+{
+	const unsigned char	*x = a, *y = b;
+
+	for (; n > 0; n--, x++, y++) {
+		if (*x != *y)
+			return ((int)*x - (int)*y);
+	}
+	return (0);
+}
+
+size_t
+strlen(const char *s)
+{
+	const char	*p = s;
+
+	while (*p != '\0')
+		p++;
+	return ((size_t)(p - s));
 }
 
 /*
@@ -57,4 +186,28 @@ explicit_bzero(void *buf, size_t len)
 {
 	memset(buf, 0, len);
 	__explicit_bzero_hook(buf, len);
+}
+
+/*
+ * Scrub the stack region the crypto ran on.  bcrypt_pbkdf (vendored,
+ * byte-identical to upstream) does not wipe its sha2pass/sha2salt locals,
+ * and sha2pass = SHA512(password) is password-equivalent (it is the
+ * Blowfish key).  Pre-ExitBootServices nothing reclaims stack memory, so
+ * that residue would otherwise survive into the memory a chainloaded OS
+ * inherits.  We cannot edit the vendored file, so after the unwrap we
+ * descend back into that stack window and zero it.  The span comfortably
+ * covers the unwrap's high-water mark (bcrypt_hash's ~4 KiB Blowfish
+ * state plus frames, ~6-8 KiB); the array lives below the caller's frame,
+ * so it overwrites the freed crypto frames, never live locals above it.
+ * Call after the last secret use and before any ExitBootServices.
+ */
+#define STACK_WIPE_SPAN (16 * 1024)
+
+void
+stack_wipe(void)
+{
+	unsigned char	buf[STACK_WIPE_SPAN];
+
+	/* explicit_bzero's hook keeps the compiler from eliding this. */
+	explicit_bzero(buf, sizeof(buf));
 }
