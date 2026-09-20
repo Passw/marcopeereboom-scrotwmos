@@ -50,7 +50,8 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 6144 -smp 4 \
     -drive file="$DISK",format=raw,if=virtio \
     -vga none -device virtio-gpu-pci \
     -device virtio-keyboard-pci -device virtio-tablet-pci \
-    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 \
+    -device virtio-net-pci,netdev=n0 \
     -serial file:"$SERIAL" -vnc 0.0.0.0:1 \
     -qmp unix:"$SOCK",server,nowait -name "scrotwmos-$MODE" &
 QPID=$!
@@ -84,10 +85,15 @@ _shot() { sleep "${2:-2}"; "$QMP" "$SOCK" shot "$OUT/$1.ppm"; }
 
 case "$MODE" in
 web)
-    # swm-web serves the session over http/ws; there is no local framebuffer
-    # to grab.  Capture the desktop the backend reports; browser verification
-    # (pointing chromium at the port) is a follow-up.
-    _shot 01-web 2
+    # swm-web serves the composited session over http/ws on :8080 (forwarded
+    # to host :18080).  There is no local framebuffer to grab, so render the
+    # page with a headless browser on the host.  --screenshot writes PNG.
+    sleep 4
+    chromium --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+        --window-size=1280,800 --virtual-time-budget=9000 \
+        --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || \
+      firefox --headless --screenshot "$OUT/01-web.png" --window-size=1280,800 \
+        http://localhost:18080/ >/dev/null 2>&1 || true
     ;;
 *)  # dom0, wl, x11: a terminal then gvim, firefox, chromium by bind
     _key meta_l shift ret;  _shot 01-term 4

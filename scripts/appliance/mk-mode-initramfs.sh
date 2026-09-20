@@ -98,8 +98,25 @@ CONF
   cp=$!; ( sleep 1; tail -f /run/swmx.log ) > /dev/ttyS0 2>&1 &
 elif [ "$mode" = "web" ]; then
   export HOME=/root USER=root LOGNAME=root
+  # Bring the NIC up so qemu hostfwd (host:18080 -> guest:8080) can reach the
+  # server: user-net gives the guest 10.0.2.15/24 via 10.0.2.2.
+  NIC=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -1)
+  ip link set "$NIC" up 2>/dev/null
+  ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
+  ip route add default via 10.0.2.2 2>/dev/null
+  echo "RUN: nic=$NIC $(ip -4 addr show "$NIC" 2>/dev/null | sed -n "s/.*inet //p" | head -1)" > /dev/ttyS0
+  cat > /etc/scrotwmos.conf <<CONF
+modkey			= Mod4
+bar_enabled		= 1
+bar_font		= Terminus:style=Bold:pixelsize=20
+program[term]		= foot
+bind[term]		= MOD+Shift+Return
+autorun			= ws[1]:foot
+CONF
+  # swm-web serves ./www relative to its cwd.
+  cd /usr/local/share/swm-web
   swm-web > /run/web.log 2>&1 &
-  cp=$!; ( sleep 1; tail -f /run/web.log ) > /dev/ttyS0 2>&1 &
+  cp=$!; ( sleep 1; tail -n +1 -f /run/web.log ) > /dev/ttyS0 2>&1 &
 else
   U=1000; G=1000
   install -d -m 0700 -o $U -g $G /run/swm

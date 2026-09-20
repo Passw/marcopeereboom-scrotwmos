@@ -52,12 +52,16 @@ mount -t xfs -o loop "$OUT_IMG" "$MNT"
 echo "mk-mode-guest: installing eudev + seat + X (offline, from the cache)"
 XBPS_ARCH=x86_64 xbps-install -r "$MNT" --repository="$CACHE" -c "$CACHE" -y \
     eudev seatd xterm xinit xorg-server xf86-video-fbdev xf86-input-libinput \
-    xcb-util xcb-util-keysyms xcb-util-wm
+    xcb-util xcb-util-keysyms xcb-util-wm \
+    libwebsockets libuv libev openssl libcap iproute2
 
 echo "mk-mode-guest: staging the backends"
 install -m 0755 "$BUILD/bin/swm-wl/dom0/swm-wl" "$MNT/usr/local/bin/swm-wl"
 install -m 0755 "$BUILD/bin/swm-x11/swm-x11"    "$MNT/usr/local/bin/swm-x11"
 install -m 0755 "$BUILD/bin/swm-web/swm-web"    "$MNT/usr/local/bin/swm-web"
+# swm-web's browser UI (index.html + the canvas/ws client)
+install -d "$MNT/usr/local/share/swm-web"
+cp -r "$REPO/bin/swm-web/www" "$MNT/usr/local/share/swm-web/www"
 
 echo "mk-mode-guest: the compositor's unprivileged user (uid 1000)"
 grep -q '^user:' "$MNT/etc/passwd" || \
