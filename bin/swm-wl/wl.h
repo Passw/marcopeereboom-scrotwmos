@@ -79,8 +79,35 @@
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
-#include <wlr/xwayland.h>
 #include <xkbcommon/xkbcommon.h>
+
+/*
+ * XWayland is cordoned: the only file that includes <wlr/xwayland.h> and
+ * touches wlr_xwayland_* / xcb is wl_xwayland.c (BYOL/naked build).  The
+ * dom0 build links wl_xwayland_stub.c instead and drops the X11 stack.
+ * Everything else uses the xwl_* ops declared below and these opaque
+ * forward declarations -- a wl_win carries the pointer, never derefs it.
+ */
+struct wlr_xwayland;
+struct wlr_xwayland_surface;
+
+struct wl_win;
+struct wlr_surface;
+/*
+ * The cordoned XWayland window ops.  Real bodies in wl_xwayland.c;
+ * no-op bodies in wl_xwayland_stub.c (dom0).  A caller guards each with
+ * ww->is_xwayland, which is never true in a dom0 build, so the stubs are
+ * unreached -- they exist only so the symbols resolve without the X11
+ * stack.  All take the window; none exposes an xwayland or xcb type.
+ */
+struct wlr_surface *xwl_surface(struct wl_win *);
+void	xwl_activate(struct wl_win *, int activated);
+void	xwl_configure(struct wl_win *, int x, int y, int w, int h);
+void	xwl_close(struct wl_win *);
+void	xwl_kill(struct wl_win *);
+void	xwl_set_fullscreen(struct wl_win *, int on);
+void	xwl_set_maximized(struct wl_win *, int on);
+const char *xwl_display_name(void);
 
 /* --- Backend structs (embed swm_* as first member) ----------------------- */
 
@@ -223,11 +250,8 @@ extern struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
 static inline struct wlr_surface *
 wl_win_surface(struct wl_win *ww)
 {
-	if (ww->is_xwayland) {
-		if (ww->xwayland_surface == NULL)
-			return (NULL);
-		return (ww->xwayland_surface->surface);
-	}
+	if (ww->is_xwayland)
+		return (xwl_surface(ww));	/* cordoned in wl_xwayland.c */
 	if (ww->toplevel == NULL || ww->toplevel->base == NULL)
 		return (NULL);
 	return (ww->toplevel->base->surface);

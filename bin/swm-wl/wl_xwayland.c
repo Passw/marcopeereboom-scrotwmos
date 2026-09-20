@@ -37,6 +37,11 @@
 
 #include "wl.h"
 
+/* wl.h no longer pulls the X11 stack in (it is cordoned here); this is
+ * the one file that includes it and defines the xwl_* ops. */
+#include <wlr/xwayland.h>
+#include <xcb/xcb.h>
+
 #include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1072,4 +1077,69 @@ xwayland_cleanup(void)
 		wlr_xwayland_destroy(xwayland);
 		xwayland = NULL;
 	}
+}
+
+/* --- The cordoned XWayland window ops -------------------------------------
+ *
+ * main.c calls these (guarded by ww->is_xwayland) instead of touching
+ * wlr_xwayland_* or xcb directly; wl_xwayland_stub.c provides no-op twins
+ * for the dom0 build, which links no X11.  Declarations in wl.h.
+ */
+struct wlr_surface *
+xwl_surface(struct wl_win *ww)
+{
+	if (ww->xwayland_surface == NULL)
+		return (NULL);
+	return (ww->xwayland_surface->surface);
+}
+
+void
+xwl_activate(struct wl_win *ww, int activated)
+{
+	wlr_xwayland_surface_activate(ww->xwayland_surface, activated != 0);
+}
+
+void
+xwl_configure(struct wl_win *ww, int x, int y, int w, int h)
+{
+	wlr_xwayland_surface_configure(ww->xwayland_surface, x, y, w, h);
+}
+
+void
+xwl_close(struct wl_win *ww)
+{
+	wlr_xwayland_surface_close(ww->xwayland_surface);
+}
+
+void
+xwl_kill(struct wl_win *ww)
+{
+	xcb_connection_t	*xcb_conn;
+
+	xcb_conn = wlr_xwayland_get_xwm_connection(xwayland);
+	if (xcb_conn != NULL) {
+		xcb_kill_client(xcb_conn, ww->xwayland_surface->window_id);
+		xcb_flush(xcb_conn);
+	}
+}
+
+void
+xwl_set_fullscreen(struct wl_win *ww, int on)
+{
+	wlr_xwayland_surface_set_fullscreen(ww->xwayland_surface, on != 0);
+}
+
+void
+xwl_set_maximized(struct wl_win *ww, int on)
+{
+	wlr_xwayland_surface_set_maximized(ww->xwayland_surface,
+	    on != 0, on != 0);
+}
+
+const char *
+xwl_display_name(void)
+{
+	if (xwayland == NULL)
+		return (NULL);
+	return (xwayland->display_name);
 }

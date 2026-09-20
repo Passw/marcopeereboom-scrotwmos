@@ -420,8 +420,12 @@ spawn_export_display(void)
 {
 	if (wl_socket_name != NULL)
 		setenv("WAYLAND_DISPLAY", wl_socket_name, 1);
-	if (xwayland != NULL && xwayland->display_name != NULL)
-		setenv("DISPLAY", xwayland->display_name, 1);
+	{
+		const char	*dn = xwl_display_name();
+
+		if (dn != NULL)
+			setenv("DISPLAY", dn, 1);
+	}
 }
 
 /*
@@ -1042,8 +1046,7 @@ unfocus_win(struct wl_win *prev)
 			bus_session_send_leave(prev->bus_session,
 			    prev->bus_surface_id);
 		else if (prev->is_xwayland)
-			wlr_xwayland_surface_activate(prev->xwayland_surface,
-			    false);
+			xwl_activate(prev, 0);
 		else if (prev->toplevel != NULL &&
 		    prev->toplevel->base != NULL &&
 		    prev->toplevel->base->initialized)
@@ -1293,7 +1296,7 @@ focus_view(struct wl_win *ww)
 		    ww->bus_surface_id);
 		wlr_seat_keyboard_notify_clear_focus(seat);
 	} else if (ww->is_xwayland)
-		wlr_xwayland_surface_activate(ww->xwayland_surface, true);
+		xwl_activate(ww, 1);
 	else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
 	    ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_activated(ww->toplevel, true);
@@ -1505,9 +1508,8 @@ do_stack(void)
 				send_surface_configure(ww->bus_session,
 				    ww);
 			} else if (ww->is_xwayland) {
-				wlr_xwayland_surface_configure(
-				    ww->xwayland_surface,
-				    w->g.x, w->g.y, w->g.w, w->g.h);
+				xwl_configure(ww, w->g.x, w->g.y,
+				    w->g.w, w->g.h);
 			} else if (ww->toplevel != NULL &&
 			    ww->toplevel->base != NULL &&
 			    ww->toplevel->base->initialized) {
@@ -1779,9 +1781,7 @@ process_resize(void)
 	if (wl_win_is_bus(grab_win)) {
 		send_surface_configure(grab_win->bus_session, grab_win);
 	} else if (grab_win->is_xwayland) {
-		wlr_xwayland_surface_configure(
-		    grab_win->xwayland_surface,
-		    w->g.x, w->g.y, w->g.w, w->g.h);
+		xwl_configure(grab_win, w->g.x, w->g.y, w->g.w, w->g.h);
 	} else if (grab_win->toplevel != NULL &&
 	    grab_win->toplevel->base != NULL &&
 	    grab_win->toplevel->base->initialized) {
@@ -2298,7 +2298,7 @@ action_close_win(void)
 	}
 
 	if (ww->is_xwayland)
-		wlr_xwayland_surface_close(ww->xwayland_surface);
+		xwl_close(ww);
 	else if (ww->toplevel != NULL)
 		wlr_xdg_toplevel_send_close(ww->toplevel);
 }
@@ -2334,14 +2334,7 @@ action_kill_win(void)
 	}
 
 	if (ww->is_xwayland) {
-		xcb_connection_t	*xcb_conn;
-
-		xcb_conn = wlr_xwayland_get_xwm_connection(xwayland);
-		if (xcb_conn != NULL) {
-			xcb_kill_client(xcb_conn,
-			    ww->xwayland_surface->window_id);
-			xcb_flush(xcb_conn);
-		}
+		xwl_kill(ww);
 	} else {
 		struct wl_client	*client;
 
@@ -2430,8 +2423,7 @@ action_resize_step(int dw, int dh)
 	if (wl_win_is_bus(ww)) {
 		send_surface_configure(ww->bus_session, ww);
 	} else if (ww->is_xwayland) {
-		wlr_xwayland_surface_configure(ww->xwayland_surface,
-		    w->g.x, w->g.y, w->g.w, w->g.h);
+		xwl_configure(ww, w->g.x, w->g.y, w->g.w, w->g.h);
 	} else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
 	    ww->toplevel->base->initialized) {
 		wlr_xdg_toplevel_set_size(ww->toplevel, w->g.w, w->g.h);
@@ -2896,8 +2888,7 @@ win_fullscreen_toggle(struct swm_win *w)
 		    ww->toplevel->base->initialized)
 			wlr_xdg_toplevel_set_fullscreen(ww->toplevel, false);
 		if (ww->is_xwayland)
-			wlr_xwayland_surface_set_fullscreen(
-			    ww->xwayland_surface, false);
+			xwl_set_fullscreen(ww, 0);
 		/* Move back to tile_tree (below bar). */
 		if (ww->scene_tree != NULL)
 			wlr_scene_node_reparent(&ww->scene_tree->node,
@@ -2909,11 +2900,8 @@ win_fullscreen_toggle(struct swm_win *w)
 		w->g_float = w->g;
 		w->g = r->g;
 		if (ww->is_xwayland) {
-			wlr_xwayland_surface_configure(
-			    ww->xwayland_surface,
-			    X(r), Y(r), WIDTH(r), HEIGHT(r));
-			wlr_xwayland_surface_set_fullscreen(
-			    ww->xwayland_surface, true);
+			xwl_configure(ww, X(r), Y(r), WIDTH(r), HEIGHT(r));
+			xwl_set_fullscreen(ww, 1);
 		} else if (wl_win_is_bus(ww)) {
 			send_surface_configure(ww->bus_session, ww);
 		} else if (ww->toplevel != NULL &&
@@ -2999,8 +2987,7 @@ win_maximize_toggle(struct swm_win *w)
 	if (MAXIMIZED(w)) {
 		w->ewmh_flags &= ~SWM_F_MAXIMIZED;
 		if (ww->is_xwayland)
-			wlr_xwayland_surface_set_maximized(
-			    ww->xwayland_surface, false, false);
+			xwl_set_maximized(ww, 0);
 		else if (ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
@@ -3011,11 +2998,8 @@ win_maximize_toggle(struct swm_win *w)
 		w->g_float = w->g;
 		w->g = r->g;
 		if (ww->is_xwayland) {
-			wlr_xwayland_surface_configure(
-			    ww->xwayland_surface,
-			    X(r), Y(r), WIDTH(r), HEIGHT(r));
-			wlr_xwayland_surface_set_maximized(
-			    ww->xwayland_surface, true, true);
+			xwl_configure(ww, X(r), Y(r), WIDTH(r), HEIGHT(r));
+			xwl_set_maximized(ww, 1);
 		} else if (wl_win_is_bus(ww)) {
 			send_surface_configure(ww->bus_session, ww);
 		} else if (ww->toplevel != NULL &&
@@ -7129,7 +7113,7 @@ ftl_handle_request_close(struct wl_listener *listener, void *data)
 		bus_session_send_close(ww->bus_session,
 		    ww->bus_surface_id);
 	else if (ww->is_xwayland)
-		wlr_xwayland_surface_close(ww->xwayland_surface);
+		xwl_close(ww);
 	else if (ww->toplevel != NULL)
 		wlr_xdg_toplevel_send_close(ww->toplevel);
 }
