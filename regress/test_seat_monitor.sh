@@ -69,8 +69,12 @@ pass "system seat manager is down for the duration"
 
 # A config with no sessions: this test is about the seat, and a
 # session would drag container plumbing into a seat question.
+# session_default = host names no session to launch -- it only satisfies
+# the spawn guard (a config that can route nothing refuses to start),
+# without adding isolation or a daemon.
 cat > "$WORKDIR/swm.conf" <<CONF
 bar_enabled		= 0
+session_default		= host
 CONF
 
 # ── The monitor comes up and creates the seat ───────────────────────

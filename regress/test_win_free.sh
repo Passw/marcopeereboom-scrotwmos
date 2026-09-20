@@ -104,6 +104,7 @@ if [ ! -x "$SWM_WL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$PPM" ] ||
 else
 	cat > "$WORK/wl.conf" <<EOF
 $CONF
+session_default		= host
 wayland_output_width	= $OUT_W
 wayland_output_height	= $OUT_H
 autorun			= ws[1]:$TESTAPP -t wf -c $APP_COLOR -p solid -d 60000

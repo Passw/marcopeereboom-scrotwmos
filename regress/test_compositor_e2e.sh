@@ -625,77 +625,53 @@ else
 	fail "session_*[host] was accepted, or failed for the wrong reason"
 fi
 
-# No session and no session_default: the spawn is refused and said,
-# and nothing runs.  Fail closed -- never a guess between
-# the host and a jail.  A live compositor, since routing happens at the
-# keybind, not at parse.
-if [ -z "$WTYPE" ]; then
-	skip_note "wtype not found (missing-default refusal needs a keystroke)" 1
+# No session and no session_default: a config that can route nothing
+# is refused before it starts.  Fail closed -- never a guess
+# between the host and a jail, and never a live compositor that can only
+# ever refuse.  The refusal is at parse, not at the keybind: nothing
+# routable at all is caught the moment the config is read.
+printf 'bar_enabled\t= 0\nprogram[term]\t= %s -t nodefault -d 60000\n' \
+    "$TEST_CLIENT" > "$CWORK/nd.conf"
+_ndrc=0
+env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nd.conf" \
+    > "$CWORK/nd.log" 2>&1 || _ndrc=$?
+if [ "$_ndrc" -ne 0 ] &&
+    grep -q 'no session_default and no workspace names a session' \
+    "$CWORK/nd.log" &&
+    ! pgrep -f "wl_test_client -t nodefault" > /dev/null; then
+	pass "a config that can route nothing is refused before it starts"
 else
-	printf 'bar_enabled\t= 0\nprogram[term]\t= %s -t nodefault -d 60000\n' \
-	    "$TEST_CLIENT" > "$CWORK/nd.conf"
-	env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
-	    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nd.conf" \
-	    > "$CWORK/nd.log" 2>&1 &
-	_ndpid=$!
-	_ndsock=""
-	_i=0
-	while [ $_i -lt 100 ]; do
-		_ndsock=$(sed -n 's/.*Running on Wayland display //p' \
-		    "$CWORK/nd.log" 2> /dev/null | tr -d '\n')
-		[ -n "$_ndsock" ] && [ -S "$CWORK/$_ndsock" ] && break
-		_ndsock=""
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	if [ -n "$_ndsock" ]; then
-		env -u DISPLAY WAYLAND_DISPLAY="$_ndsock" XDG_RUNTIME_DIR="$CWORK" \
-		    "$WTYPE" -M alt -M shift -k Return -m shift -m alt \
-		    2>> "$CWORK/nd.log" || true
-	fi
-	if [ -n "$_ndsock" ] &&
-	    wait_for_log "$CWORK/nd.log" \
-	    'has no session and no session_default; refusing the spawn' 50 &&
-	    ! pgrep -f "wl_test_client -t nodefault" > /dev/null; then
-		pass "a spawn with no session and no default is refused, and nothing runs"
-	else
-		sed 's/^/    /' "$CWORK/nd.log" | grep -v '^    >' | tail -5
-		fail "a spawn with no session and no default ran, or was not refused"
-	fi
-	kill -TERM "$_ndpid" 2> /dev/null
-	wait "$_ndpid" 2> /dev/null
+	sed 's/^/    /' "$CWORK/nd.log" | grep -v '^    >' | tail -5
+	fail "a config that can route nothing started, or was not refused (rc=$_ndrc)"
 fi
 
-# A configuration that is merely absent is not a broken one: with no
-# -f and nothing where scan_config looks, the defaults are right and
-# the compositor comes up.  HOME is an empty directory of our own;
-# /etc/scrotwmos.conf is the other place it looks, and a box that has
-# one would make this case about that file instead, so skip there.
+# A configuration that can spawn nothing does not come up, even when it
+# is merely absent: with no -f and nothing where scan_config looks, the
+# defaults name no session_default and no workspace_session, so the
+# spawn guard refuses to start rather than bring up a desktop where
+# every launch is silently refused (fail closed).  HOME is an
+# empty directory of our own; /etc/scrotwmos.conf is the other place it
+# looks, and a box that has one would make this case about that file
+# instead, so skip there.
 if [ -e /etc/scrotwmos.conf ]; then
 	skip_note "this box has /etc/scrotwmos.conf; the absent-config case cannot be posed" 1
 else
 	mkdir -p "$CWORK/home"
+	_mrc=0
 	timeout 10 env WLR_BACKENDS=headless \
 	    WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	    XDG_RUNTIME_DIR="$CWORK" HOME="$CWORK/home" "$SWM_WL" \
-	    > "$CWORK/miss.log" 2>&1 &
-	CMISS=$!
-	_i=0
-	_up=0
-	while [ $_i -lt 100 ]; do
-		grep -q 'Running on Wayland display' "$CWORK/miss.log" \
-		    2> /dev/null && _up=1 && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	if [ "$_up" -eq 1 ]; then
-		pass "a config that is merely absent still starts on defaults"
+	    > "$CWORK/miss.log" 2>&1 || _mrc=$?
+	if [ "$_mrc" -ne 0 ] &&
+	    grep -q 'no session_default and no workspace names a session' \
+	    "$CWORK/miss.log" &&
+	    ! grep -q 'Running on Wayland display' "$CWORK/miss.log"; then
+		pass "an absent config that can route nothing refuses to start"
 	else
 		sed 's/^/    /' "$CWORK/miss.log" | tail -4
-		fail "an absent config was treated as a broken one"
+		fail "an absent config came up but can spawn nothing (rc=$_mrc)"
 	fi
-	kill "$CMISS" 2> /dev/null || true
-	wait "$CMISS" 2> /dev/null || true
 fi
 
 # Naming one that is not there is a different thing: the operator said
@@ -818,6 +794,7 @@ LWORK=$(mktemp -d /tmp/swmlock.XXXXXX)
 cat > "$LWORK/swm.conf" <<EOF
 modkey			= Mod1
 bar_enabled		= 0
+session_default		= host
 EOF
 WLR_BACKENDS=headless \
 WLR_RENDERER="${WLR_RENDERER:-pixman}" \
@@ -1236,6 +1213,7 @@ else
 	cat > "$RWORK/swm.conf" <<EOF
 bar_enabled		= 1
 bar_font		= Terminus (TTF):pixelsize=22:antialias=false
+session_default		= host
 wayland_output_width	= 2560
 wayland_output_height	= 1600
 region			= screen[1]:1280x1600+0+0
@@ -1341,6 +1319,7 @@ else
 	TWORK=$(mktemp -d /tmp/swmtrans.XXXXXX)
 	cat > "$TWORK/swm.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 wayland_output_width	= 1280
 wayland_output_height	= 800
 bind[cycle_layout]	= MOD+space
@@ -1501,6 +1480,7 @@ else
 	AWORK=$(mktemp -d /tmp/swmtapp.XXXXXX)
 	cat > "$AWORK/swm.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 wayland_output_width	= 1280
 wayland_output_height	= 800
 EOF

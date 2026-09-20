@@ -34,16 +34,31 @@ PLAN=7
 W=$(mktemp -d /tmp/swmll.XXXXXX)
 SP=""
 CPID=""
+SUBTREE=""
+
+# Every pid under $1 (inclusive), leaf-first.  The compositor's privsep
+# monitor launches the session daemon (scrotwmd) in its own session, so
+# it is not strace's child and not in strace's process group -- neither a
+# single-pid kill of the compositor nor a group kill reaps it.  Captured
+# by pid while the tree is intact, then reaped in cleanup.
+descendants() {
+	_p="$1"
+	for _c in $(ps -o pid= --ppid "$_p" 2>/dev/null); do
+		descendants "$_c"
+	done
+	printf '%s ' "$_p"
+}
+
 cleanup() {
-	# Killing strace detaches it and leaves the compositor running.
-	# Its children are recorded pids, not names: take them first.
+	# strace still up (skip/early path): stop it, which flushes.
 	if [ -n "$SP" ]; then
-		for _c in $(ps -o pid= --ppid "$SP" 2>/dev/null); do
-			kill "$_c" 2>/dev/null
-		done
 		kill "$SP" 2>/dev/null
 		wait "$SP" 2>/dev/null
 	fi
+	# Reap the compositor's session subtree (scrotwmd et al.), captured
+	# by pid below.  SIGKILL: it re-parents to init on the compositor's
+	# exit, so there is nothing orderly left to ask.
+	[ -n "$SUBTREE" ] && kill -KILL $SUBTREE 2>/dev/null
 	rm -rf "$W"
 }
 trap cleanup EXIT INT TERM HUP
@@ -58,6 +73,7 @@ else
 bar_enabled		= 0
 session_isolation[t]	= none
 session_daemon[t]	= $SCROTWMD
+workspace_session[1]	= t
 EOF
 	WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$W" \
 	    "$STRACE" -ff -s 65536 -e trace=write -o "$W/st" \
@@ -81,6 +97,10 @@ EOF
 		fail "compositor never came up under strace"
 	else
 		pass "compositor came up under strace"
+		# Capture the session subtree while it is intact, then SIGTERM
+		# only the compositor: it exits, strace flushes its per-process
+		# trace files and exits.  cleanup reaps the captured subtree.
+		SUBTREE=$(descendants "$CPID")
 		kill "$CPID" 2>/dev/null
 		wait "$SP" 2>/dev/null
 		SP=""

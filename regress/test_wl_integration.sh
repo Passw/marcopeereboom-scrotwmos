@@ -62,6 +62,7 @@ start_compositor() {
 bar_enabled		= 0
 border_width		= 1
 workspace_limit		= 4
+session_default		= host
 EOF
 
 	unset LD_PRELOAD

@@ -35,6 +35,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWM_WL="${1:-$ROOT/build/bin/swm-wl/swm-wl}"
 case "$SWM_WL" in /*) ;; *) SWM_WL="$PWD/$SWM_WL" ;; esac
 TESTAPP="${2:-$ROOT/build/regress/wl_testapp}"
+case "$TESTAPP" in /*) ;; *) TESTAPP="$PWD/$TESTAPP" ;; esac
 PPM_REGION="$ROOT/build/regress/ppm_region"
 SHOTS="$ROOT/regress/screenshots"
 

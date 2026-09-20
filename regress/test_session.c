@@ -832,9 +832,15 @@ test_share_open(void)
 	 * the shared one -- ownership is what makes the share the monitor's.
 	 */
 	cfg.share_gid = dgid;
-	ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "not root") != NULL && open_fds() == before,
-	    "share: a non-root-owned dir is refused, even with the right group");
+	if (geteuid() != 0) {
+		ASSERT(session_share_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "not root") != NULL && open_fds() == before,
+		    "share: a non-root-owned dir is refused, even with the "
+		    "right group");
+	} else {
+		printf("  (running as root; non-root-owner refusal not "
+		    "exercised here)\n");
+	}
 
 	/* A symlinked share_dir is refused (O_NOFOLLOW | O_DIRECTORY). */
 	snprintf(sub, sizeof(sub), "%s/real", dir);
