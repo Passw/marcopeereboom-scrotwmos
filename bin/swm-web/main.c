@@ -2505,12 +2505,16 @@ callback_control(struct lws *wsi, enum lws_callback_reasons reason,
 		send_keybinds();
 		layout_dirty = 1;
 		/*
-		 * A fresh session is empty but for the splash; open a terminal
-		 * so the page is usable the moment a browser connects, the way
-		 * a web shell is expected to work.
+		 * A fresh session is empty but for the splash; open a few
+		 * terminals so the page is usable the moment a browser
+		 * connects and the tiling is visible straight away, the way a
+		 * web shell is expected to work.
 		 */
-		if (wscr.base.focus == NULL)
-			action_spawn_term();
+		if (wscr.base.focus == NULL) {
+			int i;
+			for (i = 0; i < 3; i++)
+				action_spawn_term();
+		}
 		break;
 
 	case LWS_CALLBACK_RECEIVE:

@@ -40,7 +40,7 @@ rm -f "$SOCK"
 NET="-netdev user,id=n0 -device virtio-net-pci,netdev=n0"
 case "$MODE" in
 dom0) INITRD=$DOM0_INITRD; DISK=$SESSION_IMG; APPEND=$CMDLINE_BASE ;;
-wl|x11) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
+wl|x11|byol) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
     APPEND="$CMDLINE_BASE swmmode=$MODE" ;;
 web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
     APPEND="$CMDLINE_BASE swmmode=$MODE"
@@ -98,10 +98,19 @@ _wait() { _t=0; while [ "$(_mapped)" -lt "$1" ] && [ "$_t" -lt "$2" ]; do
 case "$MODE" in
 web)
     # swm-web serves the composited session over http/ws on :8080 (forwarded
-    # to host :18080).  Render the live page with a headless browser.
-    sleep 4
-    chromium --headless=new --no-sandbox --hide-scrollbars \
-        --window-size=1280,800 --virtual-time-budget=9000 \
+    # to host :18080).  Render the live page with a headless browser.  Give it
+    # a private profile dir (a shared default profile deadlocks when a prior
+    # headless run left a lock) and a hard timeout so it can never hang the run.
+    # Let swm-web spawn its terminals and stream the first canvas frames
+    # (the page renders over a WebSocket, so give it real wall-clock time),
+    # then grab it.  Kill any leftover headless chromium first so the default
+    # profile it uses is not still locked from an earlier run (a fresh
+    # --user-data-dir instead triggers first-run and never captures); the
+    # hard timeout means the capture can never hang the run.
+    for _p in $(pgrep -f 'chromium.*--headless'); do kill -9 "$_p" 2>/dev/null; done
+    sleep 8
+    timeout 60 chromium --headless=new --no-sandbox --hide-scrollbars \
+        --window-size=1280,800 --virtual-time-budget=12000 \
         --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || true
     ;;
 *)  # dom0, wl, x11: a terminal, then gvim/firefox/chromium, one per workspace

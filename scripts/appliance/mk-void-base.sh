@@ -18,7 +18,11 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-OUT_IMG=${OUT_IMG:-$HOME/voidbase.img}
+# Under sudo, $HOME is root's; the image is used by the invoking user, so
+# default it into their home, not /root.
+_home=$HOME
+[ -n "${SUDO_USER:-}" ] && _home=$(eval echo "~$SUDO_USER")
+OUT_IMG=${OUT_IMG:-$_home/voidbase.img}
 SIZE=${SIZE:-5G}
 MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
 CACHE=${CACHE:-/var/cache/xbps}
@@ -49,9 +53,10 @@ echo "mk-void-base: installing base-system + desktop + apps (this downloads)"
 XBPS_ARCH=x86_64 xbps-install -y -S $REPOS -c "$CACHE" -r "$MNT" \
     base-system \
     eudev seatd \
-    xorg-server xorg-server-xwayland xterm xinit xf86-video-fbdev xf86-input-libinput \
+    xorg-server xorg-server-xwayland xauth xterm xinit xf86-video-fbdev xf86-input-libinput \
     xcb-util xcb-util-keysyms xcb-util-wm \
     wlroots mesa-dri libgbm \
+    libwebsockets libuv libev openssl libcap \
     foot gvim firefox chromium \
     dbus ca-certificates iproute2 \
     terminus-font freetype fontconfig \
@@ -67,6 +72,8 @@ install -m 0755 "$BUILD/bin/swm-wl/swm-wl"   "$MNT/usr/local/bin/swm-wl"
 install -m 0755 "$BUILD/bin/swm-x11/swm-x11" "$MNT/usr/local/bin/swm-x11"
 install -m 0755 "$BUILD/bin/swm-web/swm-web" "$MNT/usr/local/bin/swm-web"
 cp -r "$REPO/bin/swm-web/www" "$MNT/usr/local/share/swm-web/www"
+install -d "$MNT/opt/scrotwmd"
+install -m 0755 "$BUILD/agent/scrotwmd" "$MNT/opt/scrotwmd/scrotwmd"
 
 echo "mk-void-base: firefox policy (open one live page, no offline first-run tabs)"
 _pol='{ "policies": {
@@ -88,5 +95,9 @@ if ! grep -q '^swm:' "$MNT/etc/passwd"; then
     [ -f "$MNT/etc/shadow" ] && echo 'swm:!:20000:0:99999:7:::' >> "$MNT/etc/shadow"
 fi
 install -d -m 0755 -o 1000 -g 1000 "$MNT/home/swm"
+
+# The image is opened read-write by qemu as the invoking (non-root) user, so
+# hand it back to them rather than leaving it root-owned.
+[ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$OUT_IMG" 2>/dev/null || true
 
 echo "mk-void-base: done -> $OUT_IMG"

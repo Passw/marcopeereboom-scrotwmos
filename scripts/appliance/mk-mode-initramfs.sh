@@ -135,6 +135,59 @@ CONF
     env HOME=/home/swm USER=swm LOGNAME=swm XDG_RUNTIME_DIR=/run/user1000 \
     swm-web > /run/web.log 2>&1 &
   cp=$!; ( sleep 1; tail -n +1 -f /run/web.log ) > /dev/ttyS0 2>&1 &
+elif [ "$mode" = "byol" ]; then
+  # BYOL: the user brings up swm-wl on their own Void install with an isolated
+  # container session (the appliance model, user-launched, not baked into an
+  # image).  The container roots on this base and runs the static scrotwmd.
+  mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
+  install -d -m 0700 -o 1000 -g 1000 /run/swm
+  install -d -m 0755 -o 1000 -g 1000 /home/swm
+  install -d -m 0755 -o 500001 -g 500001 /srv/work
+  # The container must not pivot into the live host root (privsep refuses it).
+  # Give it its own rootfs: a bind of this base onto a subtree, which is the
+  # documented "host root as rootfs" pattern -- the session then uses the base
+  # apps but in its own mount/pid/user namespace with the session uid.  The
+  # container writable home lives under it.  (No apostrophes in this comment:
+  # the whole launcher is a single-quoted string and one would end it.)
+  install -d /srv/rootfs
+  mount --bind / /srv/rootfs 2>/dev/null
+  install -d -m 0755 -o 500001 -g 500001 /home/work
+  export SUDO_UID=1000 SUDO_GID=1000 HOME=/home/swm USER=swm LOGNAME=swm
+  export XDG_RUNTIME_DIR=/run/swm XDG_SEAT=seat0
+  export SEATD_SOCK=/run/scrotwmos/seat.sock LIBSEAT_BACKEND=seatd
+  export WLR_RENDERER=pixman WLR_DRM_NO_MODIFIERS=1
+  cat > /etc/byol.conf <<CONF
+modkey			= Mod4
+bar_enabled		= 1
+bar_font		= Terminus:style=Bold:pixelsize=20
+session_default		= host
+session_isolation[work]	= container
+session_rootfs[work]	= /srv/rootfs
+session_daemon[work]	= /opt/scrotwmd/scrotwmd
+session_net[work]	= host
+session_gpu[work]	= 1
+session_uid[work]	= 500001
+session_mount[work]	= /srv/work /home/work rw
+session_env[work]	= HOME=/home/work
+session_env[work]	= USER=work
+session_env[work]	= LANG=en_US.UTF-8
+session_env[work]	= XKB_DEFAULT_LAYOUT=us
+program[term]		= foot
+program[edit]		= gvim
+program[ff]		= firefox
+program[cr]		= chromium https://en.wikipedia.org/wiki/Main_Page
+bind[term]		= MOD+Shift+Return
+bind[edit]		= MOD+Shift+g
+bind[ff]		= MOD+Shift+f
+bind[cr]		= MOD+Shift+c
+workspace_session[1]	= work
+workspace_session[2]	= work
+workspace_session[3]	= work
+workspace_session[4]	= work
+workspace_session[5]	= work
+CONF
+  swm-wl -f /etc/byol.conf <>/dev/tty1 > /run/swm.log 2>&1 &
+  cp=$!; ( sleep 1; tail -n +1 -f /run/swm.log ) > /dev/ttyS0 2>&1 &
 else
   U=1000; G=1000
   install -d -m 0700 -o $U -g $G /run/swm

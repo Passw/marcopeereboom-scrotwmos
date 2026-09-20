@@ -41,6 +41,10 @@ modprobe virtio_gpu 2>/dev/null
 modprobe evdev      2>/dev/null
 modprobe virtio_blk 2>/dev/null
 modprobe xfs        2>/dev/null
+# virtio_net for the container's networking.  Load it (and its deps) here,
+# with the other virtio drivers, and report the result -- udev coldplug does
+# not always bind it, and a silent failure leaves the container offline.
+modprobe virtio_net 2>/tmp/vnet.err; echo "init: modprobe virtio_net rc=$? $(cat /tmp/vnet.err 2>/dev/null)" > /dev/ttyS0
 
 i=0; while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done
 echo "init: /dev/dri = $(ls /dev/dri 2>/dev/null || echo NONE)"
@@ -61,13 +65,31 @@ fi
 # 10.0.2.15/24 via 10.0.2.2, DNS at 10.0.2.3.
 modprobe virtio_net 2>/dev/null
 R=/home/user/scrotwmos-root
-NIC=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -1)
-chroot "$R" ip link set "$NIC" up 2>/dev/null
-chroot "$R" ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
-chroot "$R" ip route add default via 10.0.2.2 2>/dev/null
+# virtio_net registers its interface asynchronously.  Wait up to 30s for a
+# non-loopback NIC, then configure it.  Pure shell only -- this initramfs has
+# no grep/tr/basename, so a `ls | grep -v lo` pipeline silently yields nothing
+# and the container comes up offline.
+NIC=""
+i=0; while [ "$i" -lt 300 ]; do
+	for n in /sys/class/net/*; do
+		b=${n##*/}
+		[ "$b" = "*" ] && continue
+		[ "$b" = lo ] && continue
+		NIC=$b; break
+	done
+	[ -n "$NIC" ] && break
+	sleep 0.1; i=$((i+1))
+done
+echo "init: net NIC=$NIC" > /dev/ttyS0
+# ip(8) is staged into this initramfs (mk-dom0-initramfs stages it with its
+# libs); the container shares this net namespace (net=host), so configuring
+# it here gives the container its network.
+ip link set "$NIC" up 2>/dev/null
+ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
+ip route add default via 10.0.2.2 2>/dev/null
 printf 'nameserver 10.0.2.3\n' > "$R/etc/resolv.conf" 2>/dev/null
 printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf 2>/dev/null
-echo "init: net $NIC $(chroot "$R" ip -4 addr show "$NIC" 2>/dev/null | sed -n 's/.*inet //p' | head -1)" > /dev/ttyS0
+ip -4 addr show "$NIC" > /dev/ttyS0 2>&1
 
 # the container's writable home (session_mount /srv/work -> /home/work rw),
 # owned by the session uid

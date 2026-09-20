@@ -66,6 +66,18 @@ CONF
 echo "mk-dom0-initramfs: installing the dom0 init"
 install -m 0755 "$HERE/dom0-init" "$DOM0ROOT/init"
 
+# Stage ip(8) so the init can bring up the container's networking.  The dom0
+# root has no iproute2 (and neither does the session rootfs), so copy the host
+# ip and any of its shared libs the root does not already carry.
+echo "mk-dom0-initramfs: staging ip(8) + libs"
+_ip=$(command -v ip || echo /sbin/ip)
+install -m 0755 "$_ip" "$DOM0ROOT/usr/bin/ip"
+for _l in $(ldd "$_ip" 2>/dev/null | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p'); do
+	_b=${_l##*/}
+	[ -e "$DOM0ROOT/usr/lib/$_b" ] || [ -e "$DOM0ROOT/lib/$_b" ] || \
+	    install -m 0755 "$_l" "$DOM0ROOT/usr/lib/$_b"
+done
+
 echo "mk-dom0-initramfs: packing $OUT"
 ( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 ) > "$OUT"
 echo "mk-dom0-initramfs: done -> $OUT"
