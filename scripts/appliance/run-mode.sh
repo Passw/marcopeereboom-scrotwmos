@@ -29,6 +29,7 @@ DOM0_INITRD=${DOM0_INITRD:-$HOME/dom0.initramfs.gz}
 NAKED_INITRD=${NAKED_INITRD:-$HOME/naked.initramfs.gz}
 SESSION_IMG=${SESSION_IMG:-$HOME/session-work.img}   # dom0 container rootfs
 KABOODLE_IMG=${KABOODLE_IMG:-$HOME/kaboodle.img}     # naked-mode root
+BYOL_ROOTFS=${BYOL_ROOTFS:-$HOME/byol-rootfs.img}    # byol container rootfs (a real Void rootfs)
 SERIAL=/var/tmp/swmiso/run-$MODE.log
 SOCK=/var/tmp/swmiso/run-$MODE.sock
 CMDLINE_BASE="console=tty1 console=ttyS0,115200 rw ignore_loglevel"
@@ -38,9 +39,16 @@ mkdir -p "$OUT"
 rm -f "$SOCK"
 
 NET="-netdev user,id=n0 -device virtio-net-pci,netdev=n0"
+DISK2=""
 case "$MODE" in
 dom0) INITRD=$DOM0_INITRD; DISK=$SESSION_IMG; APPEND=$CMDLINE_BASE ;;
-wl|x11|byol) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
+byol) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
+    # byol boots the real base (vda) and gives its container its OWN rootfs
+    # image (vdb) -- a real Void rootfs with the full app set + scrotwmd, not
+    # a bind of the live base and not the minimal appliance session image.
+    DISK2=$BYOL_ROOTFS
+    APPEND="$CMDLINE_BASE swmmode=$MODE" ;;
+wl|x11) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
     APPEND="$CMDLINE_BASE swmmode=$MODE" ;;
 web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
     APPEND="$CMDLINE_BASE swmmode=$MODE"
@@ -56,6 +64,7 @@ echo "run-mode[$MODE]: booting"
 qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 \
     -kernel "$KERNEL" -initrd "$INITRD" -append "$APPEND" \
     -drive file="$DISK",format=raw,if=virtio \
+    ${DISK2:+-drive file="$DISK2",format=raw,if=virtio} \
     -vga none -device virtio-gpu-pci \
     -device virtio-keyboard-pci -device virtio-tablet-pci \
     $NET \
@@ -113,22 +122,26 @@ web)
         --window-size=1280,800 --virtual-time-budget=12000 \
         --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || true
     ;;
-*)  # dom0, wl, x11: a terminal, then gvim/firefox/chromium, one per workspace
+*)  # dom0, wl, x11, byol: a terminal, gvim, chromium, a tiled workspace, and
+    # firefox LAST.  firefox can pop a modal "already running" notice on its
+    # first-run self-restart (seen in the container modes); if it ran earlier it
+    # would grab input and break every capture after it, so it goes last.
     n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 4;  _shot 01-term
     _ws 2; n=$(_mapped); _key meta_l shift g; _wait $((n + 1)) 30 4; _shot 02-gvim
-    _ws 3; n=$(_mapped); _key meta_l shift f; _wait $((n + 1)) 50 14; _shot 03-firefox
     # chromium opens chrome://version; press Enter to accept its first-run
     # dialog (Accept is focused), then let the page actually render.
-    _ws 4; n=$(_mapped); _key meta_l shift c; _wait $((n + 1)) 50 4
-    _key ret; sleep 20; _shot 04-chromium
+    _ws 3; n=$(_mapped); _key meta_l shift c; _wait $((n + 1)) 50 4
+    _key ret; sleep 20; _shot 03-chromium
     # A fresh workspace with several apps at once, to show the tiling.
     # Terminals + editor (not a second browser, which would hit its profile
     # lock and pop an "already running" dialog).
-    _ws 5
+    _ws 4
     n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 2
     n=$(_mapped); _key meta_l shift g;   _wait $((n + 1)) 30 3
     n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 3
-    _shot 05-tiled
+    _shot 04-tiled
+    # firefox last: its first-run restart can pop a modal that grabs input.
+    _ws 5; n=$(_mapped); _key meta_l shift f; _wait $((n + 1)) 50 14; _shot 05-firefox
     ;;
 esac
 

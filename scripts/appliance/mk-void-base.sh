@@ -53,7 +53,7 @@ echo "mk-void-base: installing base-system + desktop + apps (this downloads)"
 XBPS_ARCH=x86_64 xbps-install -y -S $REPOS -c "$CACHE" -r "$MNT" \
     base-system \
     eudev seatd \
-    xorg-server xorg-server-xwayland xauth xterm xinit xf86-video-fbdev xf86-input-libinput \
+    xorg-server xorg-server-xwayland xwayland-satellite xauth xterm xinit xf86-video-fbdev xf86-input-libinput \
     xcb-util xcb-util-keysyms xcb-util-wm \
     wlroots mesa-dri libgbm \
     libwebsockets libuv libev openssl libcap \
@@ -71,6 +71,8 @@ install -d "$MNT/usr/local/bin" "$MNT/usr/local/share/swm-web" "$MNT/usr/local/s
 install -m 0755 "$BUILD/bin/swm-wl/swm-wl"   "$MNT/usr/local/bin/swm-wl"
 install -m 0755 "$BUILD/bin/swm-x11/swm-x11" "$MNT/usr/local/bin/swm-x11"
 install -m 0755 "$BUILD/bin/swm-web/swm-web" "$MNT/usr/local/bin/swm-web"
+# The web client needs its vendored xterm.js (gitignored) to render terminals.
+sh "$REPO/scripts/appliance/fetch-web-vendor.sh"
 cp -r "$REPO/bin/swm-web/www" "$MNT/usr/local/share/swm-web/www"
 install -d "$MNT/opt/scrotwmd"
 install -m 0755 "$BUILD/agent/scrotwmd" "$MNT/opt/scrotwmd/scrotwmd"

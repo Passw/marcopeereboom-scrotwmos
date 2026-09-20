@@ -137,21 +137,27 @@ CONF
   cp=$!; ( sleep 1; tail -n +1 -f /run/web.log ) > /dev/ttyS0 2>&1 &
 elif [ "$mode" = "byol" ]; then
   # BYOL: the user brings up swm-wl on their own Void install with an isolated
-  # container session (the appliance model, user-launched, not baked into an
-  # image).  The container roots on this base and runs the static scrotwmd.
+  # container session (the sessions model, user-launched, not baked into an
+  # appliance image).  The container gets its OWN rootfs image -- the same
+  # separate session rootfs the dom0 appliance uses (vdb here) -- not a bind of
+  # the live base, so it is a real isolated container, not a copy of the host.
   mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
   install -d -m 0700 -o 1000 -g 1000 /run/swm
   install -d -m 0755 -o 1000 -g 1000 /home/swm
-  install -d -m 0755 -o 500001 -g 500001 /srv/work
-  # The container must not pivot into the live host root (privsep refuses it).
-  # Give it its own rootfs: a bind of this base onto a subtree, which is the
-  # documented "host root as rootfs" pattern -- the session then uses the base
-  # apps but in its own mount/pid/user namespace with the session uid.  The
-  # container writable home lives under it.  (No apostrophes in this comment:
-  # the whole launcher is a single-quoted string and one would end it.)
+  # Fresh container home each boot on a tmpfs (like the dom0 appliance): the
+  # base disk persists, so a leftover browser profile/lock from an earlier run
+  # trips the firefox already-running dialog and the chromium restore bubble.
+  # (No apostrophes here -- the launcher is one single-quoted string.)
+  install -d -m 0755 /srv/work
+  mount -t tmpfs -o mode=0755,uid=500001,gid=500001 tmpfs /srv/work
   install -d /srv/rootfs
-  mount --bind / /srv/rootfs 2>/dev/null
-  install -d -m 0755 -o 500001 -g 500001 /home/work
+  modprobe virtio_blk 2>/dev/null; modprobe xfs 2>/dev/null
+  i=0; while [ ! -e /dev/vdb ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+  # -o nouuid: the container rootfs may be a copy of the base and share its
+  # XFS UUID, which xfs otherwise refuses to mount alongside the base.
+  mount -t xfs -o nouuid /dev/vdb /srv/rootfs 2>/dev/null && \
+    echo "RUN: container rootfs vdb mounted ($(ls /srv/rootfs/opt/scrotwmd 2>/dev/null))" > /dev/ttyS0 || \
+    echo "RUN: WARNING vdb mount failed" > /dev/ttyS0
   export SUDO_UID=1000 SUDO_GID=1000 HOME=/home/swm USER=swm LOGNAME=swm
   export XDG_RUNTIME_DIR=/run/swm XDG_SEAT=seat0
   export SEATD_SOCK=/run/scrotwmos/seat.sock LIBSEAT_BACKEND=seatd
@@ -170,8 +176,12 @@ session_uid[work]	= 500001
 session_mount[work]	= /srv/work /home/work rw
 session_env[work]	= HOME=/home/work
 session_env[work]	= USER=work
+session_env[work]	= SHELL=/bin/sh
+session_env[work]	= TERM=foot
 session_env[work]	= LANG=en_US.UTF-8
 session_env[work]	= XKB_DEFAULT_LAYOUT=us
+session_pids_max[work]	= 512
+session_mem_max[work]	= 4G
 program[term]		= foot
 program[edit]		= gvim
 program[ff]		= firefox
