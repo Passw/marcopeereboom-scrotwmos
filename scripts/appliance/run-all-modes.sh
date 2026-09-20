@@ -18,12 +18,17 @@ OUTDIR=${OUTDIR:-/var/tmp/swmiso/shots}
 MODES=${*:-dom0 wl x11 web}
 
 # One stale qemu holds VNC :1 and the disks; never leave one behind.
-sweep() { for p in $(pgrep -f qemu-system 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; }
+sweep() { for p in $(pgrep -f 'qemu-system-x86_64 -enable-kvm' 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; }
 
 if [ "${REBUILD:-0}" = "1" ]; then
-    echo "== rebuilding guest image + naked initramfs =="
-    sudo -n sh "$HERE/mk-mode-guest.sh"
-    sudo -n sh "$HERE/mk-mode-initramfs.sh"
+    echo "== rebuilding guest image + initramfs =="
+    H=$HOME
+    sudo -n env SRC_IMG="$H/session-work.img" OUT_IMG="$H/kaboodle.img" \
+        BUILD="$REPO/build" sh "$HERE/mk-mode-guest.sh"
+    sudo -n env DOM0ROOT="$H/dom0root" OUT="$H/naked.initramfs.gz" \
+        sh "$HERE/mk-mode-initramfs.sh"
+    sudo -n env DOM0ROOT="$H/dom0root" OUT="$H/dom0.initramfs.gz" \
+        sh "$HERE/mk-dom0-initramfs.sh"
 fi
 
 mkdir -p "$OUTDIR"

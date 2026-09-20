@@ -37,10 +37,15 @@ mkdir -p "$OUT"
 : > "$SERIAL"
 rm -f "$SOCK"
 
+NET="-netdev user,id=n0 -device virtio-net-pci,netdev=n0"
 case "$MODE" in
 dom0) INITRD=$DOM0_INITRD; DISK=$SESSION_IMG; APPEND=$CMDLINE_BASE ;;
-wl|x11|web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
+wl|x11) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
     APPEND="$CMDLINE_BASE swmmode=$MODE" ;;
+web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
+    APPEND="$CMDLINE_BASE swmmode=$MODE"
+    # only web needs the guest's http/ws port on the host
+    NET="-netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 -device virtio-net-pci,netdev=n0" ;;
 *) echo "run-mode: unknown mode $MODE" >&2; exit 2 ;;
 esac
 
@@ -50,8 +55,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 6144 -smp 4 \
     -drive file="$DISK",format=raw,if=virtio \
     -vga none -device virtio-gpu-pci \
     -device virtio-keyboard-pci -device virtio-tablet-pci \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 \
-    -device virtio-net-pci,netdev=n0 \
+    $NET \
     -serial file:"$SERIAL" -vnc 0.0.0.0:1 \
     -qmp unix:"$SOCK",server,nowait -name "scrotwmos-$MODE" &
 QPID=$!
@@ -61,7 +65,7 @@ trap 'kill $QPID 2>/dev/null; wait $QPID 2>/dev/null' EXIT INT TERM
 up=0
 i=0
 while [ $i -lt 60 ]; do
-    if grep -qaiE 'Running on Wayland|has the seat|XWayland ready|X0 sock=up|swm-web|session work: launched|new toplevel' \
+    if grep -qaiE 'Running on Wayland|has the seat|XWayland ready|Welcome to scrotwmos|swm-web|session work: launched|new toplevel' \
         "$SERIAL" 2>/dev/null && [ -S "$SOCK" ]; then up=1; break; fi
     if grep -qaiE 'could not be started|compositor exited|Failed to init' \
         "$SERIAL" 2>/dev/null; then break; fi
@@ -75,31 +79,36 @@ fi
 sleep 3
 "$QMP" "$SOCK" shot "$OUT/00-desktop.ppm"
 
-# Launch apps by GLOBAL keybind (focus-independent) so a newly-focused app
-# never eats the next command.  Binds: term=Mod+Shift+Return, edit(gvim)=
-# Mod+Shift+g, ff(firefox)=Mod+Shift+f, cr(chromium)=Mod+Shift+c.  The
-# program[] entries carry the env each app needs (see mk-mode-initramfs.sh
-# and the dom0 config).
+# One app per workspace so every screenshot shows exactly that app: switch
+# to a fresh workspace, spawn the app by global keybind (term=Mod+Shift+
+# Return, gvim=Mod+Shift+g, firefox=Mod+Shift+f, chromium=Mod+Shift+c), wait
+# until it actually renders (a new surface maps), then grab it.  Apps launch
+# plainly -- chromium falls back to XWayland where there is no native Wayland.
 _key()  { "$QMP" "$SOCK" key "$@"; }
-_shot() { sleep "${2:-2}"; "$QMP" "$SOCK" shot "$OUT/$1.ppm"; }
+_ws()   { "$QMP" "$SOCK" key meta_l "$1"; sleep 1; }
+_shot() { "$QMP" "$SOCK" shot "$OUT/$1.ppm"; }
+_mapped() { grep -acE 'mapped|managing|surface .* map' "$SERIAL" 2>/dev/null; }
+# wait until the mapped-surface count reaches $1, or $2 seconds pass
+_wait() { _t=0; while [ "$(_mapped)" -lt "$1" ] && [ "$_t" -lt "$2" ]; do
+            sleep 2; _t=$((_t + 2)); done; sleep "${3:-3}"; }
 
 case "$MODE" in
 web)
     # swm-web serves the composited session over http/ws on :8080 (forwarded
-    # to host :18080).  There is no local framebuffer to grab, so render the
-    # page with a headless browser on the host.  --screenshot writes PNG.
+    # to host :18080).  Render the live page with a headless browser.
     sleep 4
-    chromium --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+    chromium --headless=new --no-sandbox --hide-scrollbars \
         --window-size=1280,800 --virtual-time-budget=9000 \
-        --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || \
-      firefox --headless --screenshot "$OUT/01-web.png" --window-size=1280,800 \
-        http://localhost:18080/ >/dev/null 2>&1 || true
+        --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || true
     ;;
-*)  # dom0, wl, x11: a terminal then gvim, firefox, chromium by bind
-    _key meta_l shift ret;  _shot 01-term 4
-    _key meta_l shift g;    _shot 02-gvim 6
-    _key meta_l shift f;    _shot 03-firefox 12
-    _key meta_l shift c;    _shot 04-chromium 12
+*)  # dom0, wl, x11: a terminal, then gvim/firefox/chromium, one per workspace
+    n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 4;  _shot 01-term
+    _ws 2; n=$(_mapped); _key meta_l shift g; _wait $((n + 1)) 30 4; _shot 02-gvim
+    _ws 3; n=$(_mapped); _key meta_l shift f; _wait $((n + 1)) 50 6; _shot 03-firefox
+    # chromium opens chrome://version; press Enter to accept its first-run
+    # dialog (Accept is focused), then let the page actually render.
+    _ws 4; n=$(_mapped); _key meta_l shift c; _wait $((n + 1)) 50 4
+    _key ret; sleep 12; _shot 04-chromium
     ;;
 esac
 

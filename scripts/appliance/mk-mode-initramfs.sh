@@ -73,7 +73,6 @@ echo "RUN: dri=$(ls /dev/dri 2>/dev/null|tr "\n" " ") input=$(ls /dev/input 2>/d
 mode=$(sed -n "s/.*swmmode=\([a-z0-9]*\).*/\1/p" /proc/cmdline)
 echo "RUN: mode=$mode" > /dev/ttyS0
 if [ "$mode" = "x11" ]; then
-  export HOME=/root USER=root LOGNAME=root
   cat > /etc/scrotwmos.conf <<CONF
 modkey			= Mod4
 bar_enabled		= 1
@@ -81,25 +80,29 @@ bar_font		= Terminus:style=Bold:pixelsize=20
 program[term]		= xterm
 program[edit]		= gvim
 program[ff]		= firefox
-program[cr]		= chromium --no-sandbox
+program[cr]		= chromium chrome://version
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f
 bind[cr]		= MOD+Shift+c
 CONF
-  # Xorg on virtio-gpu via the modesetting driver; no VT switching on this
-  # serial-only guest.  Bring X up first, then swm-x11 as the WM on :0.
-  Xorg :0 -nolisten tcp -novtswitch -keeptty > /run/x.log 2>&1 &
-  xi=0; while [ ! -e /tmp/.X11-unix/X0 ] && [ "$xi" -lt 100 ]; do sleep 0.1; xi=$((xi+1)); done
-  echo "RUN: X0 sock=$( [ -e /tmp/.X11-unix/X0 ] && echo up || echo DOWN)" > /dev/ttyS0
-  tail -n 40 /run/x.log > /dev/ttyS0 2>&1
-  export DISPLAY=:0
-  /usr/local/bin/swm-x11 > /run/swmx.log 2>&1 &
-  cp=$!; ( sleep 1; tail -f /run/swmx.log ) > /dev/ttyS0 2>&1 &
+  # Run the X session as the unprivileged user (uid 1000), not root:
+  # chromium refuses to run as root, and a real X login is a user session
+  # anyway.  Xorg.wrap is setuid, so the user can start X; allow it off a
+  # console.  startx sets up the auth cookie so the session reaches :0.
+  mkdir -p /etc/X11
+  printf "allowed_users=anybody\nneeds_root_rights=yes\n" > /etc/X11/Xwrapper.config
+  install -d -m 0755 -o 1000 -g 1000 /home/swm
+  install -d -m 0700 -o 1000 -g 1000 /run/user1000
+  echo "RUN: startx as user swm (uid 1000)" > /dev/ttyS0
+  setpriv --reuid 1000 --regid 1000 --init-groups \
+    env HOME=/home/swm USER=swm LOGNAME=swm XDG_RUNTIME_DIR=/run/user1000 \
+    startx /usr/local/bin/swm-x11 -- :0 -nolisten tcp -novtswitch -keeptty \
+    > /run/x.log 2>&1 &
+  cp=$!; ( sleep 2; tail -n +1 -f /run/x.log ) > /dev/ttyS0 2>&1 &
 elif [ "$mode" = "web" ]; then
-  export HOME=/root USER=root LOGNAME=root
-  # Bring the NIC up so qemu hostfwd (host:18080 -> guest:8080) can reach the
-  # server: user-net gives the guest 10.0.2.15/24 via 10.0.2.2.
+  # Bring the NIC up (root) so qemu hostfwd (host:18080 -> guest:8080) reaches
+  # the server: user-net gives the guest 10.0.2.15/24 via 10.0.2.2.
   NIC=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -1)
   ip link set "$NIC" up 2>/dev/null
   ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
@@ -113,18 +116,22 @@ program[term]		= foot
 bind[term]		= MOD+Shift+Return
 autorun			= ws[1]:foot
 CONF
-  # swm-web serves ./www relative to its cwd.
+  install -d -m 0755 -o 1000 -g 1000 /home/swm
+  install -d -m 0700 -o 1000 -g 1000 /run/user1000
+  # swm-web serves ./www relative to its cwd; run it as the user swm, not root.
   cd /usr/local/share/swm-web
-  swm-web > /run/web.log 2>&1 &
+  setpriv --reuid 1000 --regid 1000 --init-groups \
+    env HOME=/home/swm USER=swm LOGNAME=swm XDG_RUNTIME_DIR=/run/user1000 \
+    swm-web > /run/web.log 2>&1 &
   cp=$!; ( sleep 1; tail -n +1 -f /run/web.log ) > /dev/ttyS0 2>&1 &
 else
   U=1000; G=1000
   install -d -m 0700 -o $U -g $G /run/swm
-  install -d -m 0755 -o $U -g $G /home/user
-  export SUDO_UID=$U SUDO_GID=$G HOME=/home/user USER=user LOGNAME=user
+  install -d -m 0755 -o $U -g $G /home/swm
+  export SUDO_UID=$U SUDO_GID=$G HOME=/home/swm USER=swm LOGNAME=swm
   export XDG_RUNTIME_DIR=/run/swm XDG_SEAT=seat0
   export SEATD_SOCK=/run/scrotwmos/seat.sock LIBSEAT_BACKEND=seatd
-  export LANG=en_US.UTF-8 XKB_DEFAULT_LAYOUT=us GDK_BACKEND=wayland
+  export LANG=en_US.UTF-8 XKB_DEFAULT_LAYOUT=us
   export WLR_RENDERER=pixman WLR_DRM_NO_MODIFIERS=1
   cat > /etc/naked-wl.conf <<CONF
 modkey			= Mod4
@@ -132,9 +139,9 @@ bar_enabled		= 1
 bar_font		= Terminus:style=Bold:pixelsize=20
 session_default		= host
 program[term]		= foot
-program[edit]		= env GDK_BACKEND=wayland gvim
-program[ff]		= env MOZ_ENABLE_WAYLAND=1 firefox
-program[cr]		= env chromium --ozone-platform=wayland --no-sandbox
+program[edit]		= gvim
+program[ff]		= firefox
+program[cr]		= chromium chrome://version
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f

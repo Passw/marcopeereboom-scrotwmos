@@ -63,10 +63,16 @@ install -m 0755 "$BUILD/bin/swm-web/swm-web"    "$MNT/usr/local/bin/swm-web"
 install -d "$MNT/usr/local/share/swm-web"
 cp -r "$REPO/bin/swm-web/www" "$MNT/usr/local/share/swm-web/www"
 
-echo "mk-mode-guest: the compositor's unprivileged user (uid 1000)"
-grep -q '^user:' "$MNT/etc/passwd" || \
-    echo 'user:x:1000:1000:scrotwmos:/home/user:/bin/sh' >> "$MNT/etc/passwd"
-grep -q '^user:' "$MNT/etc/group" || echo 'user:x:1000:' >> "$MNT/etc/group"
-install -d -m 0755 -o 1000 -g 1000 "$MNT/home/user"
+echo "mk-mode-guest: install the login user 'swm' (uid 1000)"
+# A real account: the naked sessions (Wayland, X, web) run as this user, not
+# root -- representative of a real login, and required by apps like Chromium
+# that refuse to run as root.
+grep -q '^swm:' "$MNT/etc/passwd" || \
+    echo 'swm:x:1000:1000:scrotwmos user:/home/swm:/bin/sh' >> "$MNT/etc/passwd"
+grep -q '^swm:' "$MNT/etc/group" || echo 'swm:x:1000:' >> "$MNT/etc/group"
+if [ -f "$MNT/etc/shadow" ] && ! grep -q '^swm:' "$MNT/etc/shadow"; then
+    echo 'swm:!:20000:0:99999:7:::' >> "$MNT/etc/shadow"   # locked password
+fi
+install -d -m 0755 -o 1000 -g 1000 "$MNT/home/swm"
 
 echo "mk-mode-guest: done -> $OUT_IMG"

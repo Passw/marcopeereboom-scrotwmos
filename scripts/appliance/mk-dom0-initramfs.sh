@@ -32,9 +32,9 @@ session_default		= host
 bar_enabled		= 1
 bar_font		= Terminus:style=Bold:pixelsize=20
 program[term]		= foot
-program[edit]		= env GDK_BACKEND=wayland gvim
-program[ff]		= env MOZ_ENABLE_WAYLAND=1 firefox
-program[cr]		= env chromium --ozone-platform=wayland --no-sandbox
+program[edit]		= gvim
+program[ff]		= firefox
+program[cr]		= chromium chrome://version
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f
@@ -57,6 +57,9 @@ session_mem_max[work]	= 4G
 session_uid[work]	= 500001
 session_color[work]	= #2e8bc0
 workspace_session[1]	= work
+workspace_session[2]	= work
+workspace_session[3]	= work
+workspace_session[4]	= work
 CONF
 
 echo "mk-dom0-initramfs: installing the dom0 init"
