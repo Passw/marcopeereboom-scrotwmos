@@ -109,6 +109,14 @@ web)
     # dialog (Accept is focused), then let the page actually render.
     _ws 4; n=$(_mapped); _key meta_l shift c; _wait $((n + 1)) 50 4
     _key ret; sleep 12; _shot 04-chromium
+    # A fresh workspace with several apps at once, to show the tiling.
+    # Terminals + editor (not a second browser, which would hit its profile
+    # lock and pop an "already running" dialog).
+    _ws 5
+    n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 2
+    n=$(_mapped); _key meta_l shift g;   _wait $((n + 1)) 30 3
+    n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 3
+    _shot 05-tiled
     ;;
 esac
 

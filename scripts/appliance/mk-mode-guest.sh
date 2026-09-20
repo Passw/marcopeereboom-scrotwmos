@@ -63,6 +63,54 @@ install -m 0755 "$BUILD/bin/swm-web/swm-web"    "$MNT/usr/local/bin/swm-web"
 install -d "$MNT/usr/local/share/swm-web"
 cp -r "$REPO/bin/swm-web/www" "$MNT/usr/local/share/swm-web/www"
 
+# A real, rendered "live" page for the browsers to open, since there is no
+# internet: styled HTML with a JavaScript clock that ticks, so the shot shows
+# the browser actually laying out and running a page.
+install -d "$MNT/usr/local/share/scrotwmos"
+cat > "$MNT/usr/local/share/scrotwmos/hello.html" <<'HTML'
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>scrotwmos</title><style>
+ html,body{height:100%;margin:0}
+ body{font-family:system-ui,sans-serif;color:#eaf6f8;
+   background:radial-gradient(120% 120% at 20% 10%,#0e7c8a 0%,#0b2530 55%,#08151b 100%);
+   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+ h1{font-size:12vw;margin:0;letter-spacing:-.03em;font-weight:800}
+ p{font-size:2.2vw;margin:0;color:#9fd6df}
+ #clock{font-family:ui-monospace,monospace;font-size:3.2vw;
+   background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);
+   padding:10px 22px;border-radius:12px}
+</style></head><body>
+ <h1>scrotwmos</h1>
+ <p>a live page &mdash; rendered and scripted by this browser</p>
+ <div id="clock">starting&hellip;</div>
+ <script>
+  function tick(){document.getElementById('clock').textContent=new Date().toString();}
+  tick();setInterval(tick,1000);
+ </script>
+</body></html>
+HTML
+
+# Firefox: open that page as the homepage, and suppress the first-run /
+# what's-new / data-notice tabs (they need the network and show "Problem
+# loading page" offline).  Distribution + /etc policy are the standard, distro
+# way to configure this.  Written to both locations Firefox looks in.
+if [ -d "$MNT/usr/lib/firefox" ]; then
+    _pol='{ "policies": {
+  "Homepage": { "URL": "file:///usr/local/share/scrotwmos/hello.html", "StartPage": "homepage", "Locked": true },
+  "OverrideFirstRunPage": "", "OverridePostUpdatePage": "",
+  "DisableProfileImport": true, "DontCheckDefaultBrowser": true,
+  "DisableTelemetry": true,
+  "UserMessaging": { "WhatsNew": false, "ExtensionRecommendations": false,
+    "SkipOnboarding": true },
+  "Preferences": {
+    "browser.startup.homepage_override.mstone": { "Value": "ignore", "Status": "locked" },
+    "datareporting.policy.dataSubmissionEnabled": { "Value": false, "Status": "locked" },
+    "trailhead.firstrun.didSeeAboutWelcome": { "Value": true, "Status": "locked" } } } }'
+    install -d "$MNT/usr/lib/firefox/distribution" "$MNT/etc/firefox/policies"
+    printf '%s\n' "$_pol" > "$MNT/usr/lib/firefox/distribution/policies.json"
+    printf '%s\n' "$_pol" > "$MNT/etc/firefox/policies/policies.json"
+fi
+
 echo "mk-mode-guest: install the login user 'swm' (uid 1000)"
 # A real account: the naked sessions (Wayland, X, web) run as this user, not
 # root -- representative of a real login, and required by apps like Chromium

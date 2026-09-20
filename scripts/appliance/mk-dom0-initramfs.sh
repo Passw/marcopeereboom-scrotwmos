@@ -34,7 +34,7 @@ bar_font		= Terminus:style=Bold:pixelsize=20
 program[term]		= foot
 program[edit]		= gvim
 program[ff]		= firefox
-program[cr]		= chromium chrome://version
+program[cr]		= chromium file:///usr/local/share/scrotwmos/hello.html
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f
@@ -60,6 +60,7 @@ workspace_session[1]	= work
 workspace_session[2]	= work
 workspace_session[3]	= work
 workspace_session[4]	= work
+workspace_session[5]	= work
 CONF
 
 echo "mk-dom0-initramfs: installing the dom0 init"

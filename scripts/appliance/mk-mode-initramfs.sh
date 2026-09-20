@@ -80,7 +80,7 @@ bar_font		= Terminus:style=Bold:pixelsize=20
 program[term]		= xterm
 program[edit]		= gvim
 program[ff]		= firefox
-program[cr]		= chromium chrome://version
+program[cr]		= chromium file:///usr/local/share/scrotwmos/hello.html
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f
@@ -141,7 +141,7 @@ session_default		= host
 program[term]		= foot
 program[edit]		= gvim
 program[ff]		= firefox
-program[cr]		= chromium chrome://version
+program[cr]		= chromium file:///usr/local/share/scrotwmos/hello.html
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f
