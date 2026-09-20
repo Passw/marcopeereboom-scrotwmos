@@ -39,6 +39,18 @@
 
 #include <stddef.h>
 
+/*
+ * sha2.h wraps its prototypes in __BEGIN_DECLS/__END_DECLS.  glibc supplies
+ * them via <sys/cdefs.h> (pulled in transitively); musl ships no <sys/cdefs.h>
+ * at all, so define the C no-op here when it is absent.  This is forced in
+ * first (-include), before any libc header, and matches glibc's own empty C
+ * definitions, so a later glibc redefinition is identical and harmless.
+ */
+#ifndef __BEGIN_DECLS
+#define __BEGIN_DECLS
+#define __END_DECLS
+#endif
+
 #define DEF_WEAK(x)
 #define MAKE_CLONE(a, b)
 #define __bounded__(...)

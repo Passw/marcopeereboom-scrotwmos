@@ -21,7 +21,9 @@
 
 #include "lib/libcompat/strl.h"
 
-#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 38)
+/* __GLIBC_PREREQ nested behind defined(__GLIBC__): see strl.h. */
+#if defined(__GLIBC__)
+#if !__GLIBC_PREREQ(2, 38)
 
 /*
  * Copy string src to buffer dst of size dsize.  At most dsize-1
@@ -88,4 +90,5 @@ strlcat(char *dst, const char *src, size_t dsize)
 	return (dlen + (src - osrc));	/* count does not include NUL */
 }
 
-#endif
+#endif	/* !__GLIBC_PREREQ(2, 38) */
+#endif	/* defined(__GLIBC__) */

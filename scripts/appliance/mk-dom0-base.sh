@@ -43,14 +43,22 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(eval echo "~$SUDO_USER")
-OUT=${OUT:-$_home/dom0base}
-BUILD=${BUILD:-$REPO/build}
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+# ARCH selects the libc: x86_64 = glibc, x86_64-musl = musl.  The libc package,
+# the mirror path and the swm-wl/libinput staged all follow from it.
+ARCH=${ARCH:-x86_64}
+case "$ARCH" in
+x86_64)		LIBC_PKG=glibc; _mdir=""; _obj=$REPO/build ;;
+x86_64-musl)	LIBC_PKG=musl;  _mdir="/musl"; _obj=$_home/musl-dev/muslbuild ;;
+*)		echo "mk-dom0-base: unknown ARCH $ARCH" >&2; exit 1 ;;
+esac
+OUT=${OUT:-$_home/dom0base-$ARCH}
+BUILD=${BUILD:-$_obj}
+MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current$_mdir}
 CACHE=${CACHE:-/var/cache/xbps}
 
 [ "$(id -u)" -eq 0 ] || { echo "mk-dom0-base: run as root" >&2; exit 1; }
-SWMWL=$BUILD/bin/swm-wl/dom0/swm-wl
-LIBINPUT=$(ls "$BUILD"/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | head -1)
+SWMWL=${SWMWL:-$BUILD/bin/swm-wl/dom0/swm-wl}
+LIBINPUT=${LIBINPUT:-$(ls "$BUILD"/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | head -1)}
 [ -x "$SWMWL" ]   || { echo "mk-dom0-base: no static swm-wl at $SWMWL -- build it: MKAGENT_FLAVOR=dom0 sh scripts/mkagent.sh && make -C bin/swm-wl static" >&2; exit 1; }
 [ -n "$LIBINPUT" ] || { echo "mk-dom0-base: no dom0 libinput under $BUILD/dom0/prefix/lib" >&2; exit 1; }
 
@@ -79,14 +87,14 @@ xbps-rindex -a "$CACHE"/*.xbps >/dev/null 2>&1 || true
 REPOS="--repository=$MIRROR --repository=$MIRROR/nonfree --repository=$CACHE"
 
 echo "mk-dom0-base: installing the thin dom0 closure (no wlroots/mesa/vulkan/lua/fontconfig)"
-XBPS_ARCH=x86_64 xbps-install -y -S $REPOS -c "$CACHE" -r "$OUT" \
-    base-files glibc eudev libffi bzip2 \
+XBPS_ARCH=$ARCH xbps-install -y -S $REPOS -c "$CACHE" -r "$OUT" \
+    base-files $LIBC_PKG eudev libffi bzip2 \
     xkeyboard-config terminus-font \
     linux
 
 echo "mk-dom0-base: run the triggers a foreign-root install skips"
 # ldconfig: without /etc/ld.so.cache every lib "cannot open shared object".
-XBPS_ARCH=x86_64 xbps-reconfigure -r "$OUT" -f glibc 2>/dev/null || true
+XBPS_ARCH=$ARCH xbps-reconfigure -r "$OUT" -f $LIBC_PKG 2>/dev/null || true
 chroot "$OUT" /usr/bin/ldconfig 2>/dev/null || ldconfig -r "$OUT" 2>/dev/null || true
 # depmod: modprobe needs modules.dep to load virtio_gpu (=m).
 _krel=$(ls "$OUT/usr/lib/modules" 2>/dev/null | head -1)
@@ -107,6 +115,6 @@ echo "mk-dom0-base: done -> $OUT"
 echo "=== size ==="
 du -sh "$OUT"
 echo "=== package count ==="
-XBPS_ARCH=x86_64 xbps-query -r "$OUT" -l 2>/dev/null | wc -l
+XBPS_ARCH=$ARCH xbps-query -r "$OUT" -l 2>/dev/null | wc -l
 echo "=== biggest pieces ==="
 du -sh "$OUT"/usr/lib/modules "$OUT"/usr/lib "$OUT"/usr/bin 2>/dev/null | sort -rh | head

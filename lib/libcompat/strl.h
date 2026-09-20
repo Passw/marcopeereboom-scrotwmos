@@ -26,9 +26,17 @@
 
 #include <string.h>
 
-#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 38)
+/*
+ * Only glibc older than 2.38 lacks strlcpy/strlcat.  __GLIBC_PREREQ must be
+ * guarded behind defined(__GLIBC__): on a non-glibc libc (musl, OpenBSD) it
+ * is undefined, and the preprocessor would choke on the "(2, 38)" it cannot
+ * parse.  Non-glibc libcs ship strlcpy/strlcat, so no declaration is needed.
+ */
+#if defined(__GLIBC__)
+#if !__GLIBC_PREREQ(2, 38)
 size_t	strlcpy(char *, const char *, size_t);
 size_t	strlcat(char *, const char *, size_t);
+#endif
 #endif
 
 #endif

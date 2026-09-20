@@ -33,12 +33,14 @@
 
 #include "lib/libswm/swm.h"
 
+#include <sys/types.h>	/* gid_t/uid_t/pid_t -- musl needs this explicitly */
 #include <err.h>
 #include <regex.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
+#include "lib/libcompat/closefrom.h"
 #include <time.h>
 
 /* BSD data structures. */
