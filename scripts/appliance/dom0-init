@@ -1,0 +1,82 @@
+#!/bin/sh
+# scrotwmos dom0 init: also brings up a container session on ws1.
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+# --- relocate off the initramfs -------------------------------------------
+# The container session pivot_root(2)s into its rootfs, and pivot_root
+# cannot leave the initial ramfs.  So on the first pass, copy this root
+# into a tmpfs and switch_root into it: now / is a real mount and the
+# container's pivot_root works (the same reason the live ISO switch_roots).
+if [ ! -e /.realroot ]; then
+	mount -t proc proc /proc 2>/dev/null
+	mkdir -p /newroot
+	mount -t tmpfs -o size=2G root /newroot
+	for d in boot etc home init lib lib32 lib64 media mnt opt root sbin srv usr var bin; do
+		[ -e "/$d" ] && cp -a "/$d" /newroot/ 2>/dev/null
+	done
+	mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp
+	: > /newroot/.realroot
+	umount /proc 2>/dev/null
+	exec switch_root /newroot /init
+fi
+# --------------------------------------------------------------------------
+
+mount -t proc     proc /proc
+mount -t sysfs    sys  /sys
+mount -t devtmpfs dev  /dev
+mount -t tmpfs    run  /run
+mount -t tmpfs    tmp  /tmp
+mkdir -p /dev/pts /dev/shm /run/scrotwmos
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs  shm    /dev/shm 2>/dev/null
+# cgroup v2 -- the container driver needs /sys/fs/cgroup (SESSION_CGROUP_ROOT)
+mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null && echo "init: cgroup2 mounted"
+
+echo "init: coldplug via udev"
+udevd --daemon
+udevadm trigger --action=add --type=subsystems
+udevadm trigger --action=add --type=devices
+udevadm settle || true
+modprobe virtio_gpu 2>/dev/null
+modprobe evdev      2>/dev/null
+modprobe virtio_blk 2>/dev/null
+modprobe xfs        2>/dev/null
+
+i=0; while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done
+echo "init: /dev/dri = $(ls /dev/dri 2>/dev/null || echo NONE)"
+
+# mount the session app rootfs (virtio-blk file disk) at the configured path
+mkdir -p /home/user/scrotwmos-root
+if mount -t xfs -L swm-work /home/user/scrotwmos-root 2>/dev/null \
+   || mount -t xfs /dev/vda /home/user/scrotwmos-root 2>/dev/null; then
+	echo "init: session rootfs mounted ($(ls /home/user/scrotwmos-root/opt/scrotwmd 2>/dev/null))"
+else
+	echo "init: WARNING session rootfs mount FAILED"
+fi
+
+# the container's writable home (session_mount /srv/work -> /home/work rw),
+# owned by the session uid
+install -d -m 0755 -o 500001 -g 500001 /srv/work
+
+U=1000; G=1000
+install -d -m 0700 -o $U -g $G /run/swm
+install -d -m 0700 -o $U -g $G /home/user
+
+export SUDO_UID=$U SUDO_GID=$G HOME=/home/user USER=marco LOGNAME=marco
+export XDG_RUNTIME_DIR=/run/swm
+export XDG_SEAT=seat0
+export SEATD_SOCK=/run/scrotwmos/seat.sock
+export LIBSEAT_BACKEND=seatd
+# No GL in the static dom0 compositor -- software (pixman) rendering, and
+# linear/dumb DRM buffers since there is no gbm allocator.
+export WLR_RENDERER=pixman
+export WLR_DRM_NO_MODIFIERS=1
+
+echo "init: launching swm-wl (dom0 compositor + container session)"
+setsid sh -c 'swm-wl -f /etc/scrotwmos/dom0.conf <>/dev/tty1 >/run/swm.log 2>&1' &
+swmpid=$!
+( sleep 1; tail -n +1 -f /run/swm.log ) >/dev/ttyS0 2>&1 &
+
+wait $swmpid
+echo "init: swm-wl exited $? -- holding (serial console)"
+exec sh

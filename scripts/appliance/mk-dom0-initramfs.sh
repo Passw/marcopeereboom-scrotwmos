@@ -1,0 +1,67 @@
+#!/bin/sh
+#
+# mk-dom0-initramfs.sh -- build the dom0 (appliance) initramfs.
+#
+# dom0 boots the static swm-wl as the compositor and brings up an isolated
+# `work` container on workspace 1 that carries the apps.  Two things this
+# bakes in that the POC needed (see the dom0-init):
+#   * WLR_RENDERER=pixman -- the static swm-wl has no GL.
+#   * switch_root off the initramfs into a tmpfs -- the container's
+#     pivot_root(2) cannot leave the initial ramfs.
+#
+# It writes the dom0 config (with keybinds for the whole app suite, launched
+# INTO the container with the env each app needs) and the dom0 init into the
+# initramfs tree, then packs it.  dom0root/init is left as the dom0 init so
+# mk-mode-initramfs.sh's backup/restore round-trips cleanly.
+#
+# usage: sudo sh mk-dom0-initramfs.sh
+# env:   DOM0ROOT (default ~/dom0root)  OUT (default ~/dom0.initramfs.gz)
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+DOM0ROOT=${DOM0ROOT:-$HOME/dom0root}
+OUT=${OUT:-$HOME/dom0.initramfs.gz}
+[ "$(id -u)" -eq 0 ] || { echo "mk-dom0-initramfs: run as root" >&2; exit 1; }
+[ -d "$DOM0ROOT" ] || { echo "mk-dom0-initramfs: no $DOM0ROOT" >&2; exit 1; }
+
+echo "mk-dom0-initramfs: writing dom0 config (app keybinds)"
+mkdir -p "$DOM0ROOT/etc/scrotwmos"
+cat > "$DOM0ROOT/etc/scrotwmos/dom0.conf" <<'CONF'
+modkey			= Mod4
+session_default		= host
+bar_enabled		= 1
+bar_font		= Terminus:style=Bold:pixelsize=20
+program[term]		= foot
+program[edit]		= env GDK_BACKEND=wayland gvim
+program[ff]		= env MOZ_ENABLE_WAYLAND=1 firefox
+program[cr]		= env chromium --ozone-platform=wayland --no-sandbox
+bind[term]		= MOD+Shift+Return
+bind[edit]		= MOD+Shift+g
+bind[ff]		= MOD+Shift+f
+bind[cr]		= MOD+Shift+c
+
+session_isolation[work]	= container
+session_rootfs[work]	= /home/user/scrotwmos-root
+session_daemon[work]	= /opt/scrotwmd/scrotwmd
+session_net[work]	= host
+session_gpu[work]	= 1
+session_mount[work]	= /srv/work /home/work rw
+session_env[work]	= HOME=/home/work
+session_env[work]	= USER=work
+session_env[work]	= SHELL=/bin/sh
+session_env[work]	= TERM=foot
+session_env[work]	= LANG=en_US.UTF-8
+session_env[work]	= XKB_DEFAULT_LAYOUT=us
+session_pids_max[work]	= 512
+session_mem_max[work]	= 4G
+session_uid[work]	= 500001
+session_color[work]	= #2e8bc0
+workspace_session[1]	= work
+CONF
+
+echo "mk-dom0-initramfs: installing the dom0 init"
+install -m 0755 "$HERE/dom0-init" "$DOM0ROOT/init"
+
+echo "mk-dom0-initramfs: packing $OUT"
+( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 ) > "$OUT"
+echo "mk-dom0-initramfs: done -> $OUT"
