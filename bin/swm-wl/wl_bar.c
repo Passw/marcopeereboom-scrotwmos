@@ -38,7 +38,6 @@
 #include <dirent.h>
 #include <limits.h>
 
-#include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
@@ -246,7 +245,6 @@ static struct wlr_scene_tree	*bar_root;
 static FT_Library		 ft_lib;
 static FT_Face			 ft_face;
 static bool			 ft_ready;
-static bool			 fc_inited;
 
 /* True while a menu (wmenu) is active; prevents bar_update from re-enabling. */
 static bool			 bar_blanked;
@@ -574,19 +572,24 @@ render_text_into(struct bar_pixbuf *pb, const char *text, int x_start,
 static int
 parse_pixelsize(const char *pattern)
 {
-	FcPattern	*pat;
-	double		 pxsz;
+	const char	*p;
+	long		 v;
 
-	pat = FcNameParse((const FcChar8 *)pattern);
-	if (pat == NULL)
+	/*
+	 * The tree's font idiom is "Family:...:pixelsize=N" or ":size=N"
+	 * (points, but the bar treats them as pixels here).  pixelsize wins;
+	 * parse it by hand -- no fontconfig on the dom0.
+	 */
+	if ((p = strstr(pattern, "pixelsize=")) != NULL)
+		p += sizeof("pixelsize=") - 1;
+	else if ((p = strstr(pattern, "size=")) != NULL)
+		p += sizeof("size=") - 1;
+	else
 		return (0);
 
-	pxsz = 0;
-	FcPatternGetDouble(pat, FC_PIXEL_SIZE, 0, &pxsz);
-	FcPatternDestroy(pat);
-
-	if (pxsz > 0 && pxsz <= INT_MAX)
-		return ((int)(pxsz + 0.5));
+	v = strtol(p, NULL, 10);
+	if (v > 0 && v <= INT_MAX)
+		return ((int)v);
 	return (0);
 }
 
@@ -710,81 +713,17 @@ isxlfd(const char *s)
 static bool
 try_load_font(const char *pattern, int pixel_size)
 {
-	FcPattern	*pat, *match;
-	FcResult	 result;
-	FcChar8		*font_file;
 	char		*bitmap_path;
 	bool		 loaded = false;
-	const char	*fc_pattern;
-	char		 stripped[512];
 
 	/*
-	 * Strip XLFD foundry prefix (e.g. "xos4 Terminus" -> "Terminus").
-	 * spectrwm's X11 bar uses Xft which handles XLFD foundry names,
-	 * but fontconfig's FcNameParse treats the whole string as the
-	 * family name and fails to match.  Detect this by checking if the
-	 * family portion (before the first ':') contains a space followed
-	 * by a word that fontconfig can match.
+	 * Freetype-only: the dom0 links no fontconfig.  fontconfig only
+	 * ever pulled freetype + expat (both dropped from the dom0 static
+	 * stack), so the bar finds its Terminus bitmap file directly via
+	 * find_bitmap_font() below -- the path fontconfig took only as a
+	 * fallback before.  The XLFD foundry strip ("xos4 Terminus" ->
+	 * "Terminus") is done in that block.
 	 */
-	fc_pattern = pattern;
-	{
-		const char	*colon, *space;
-		size_t		 fam_len;
-
-		colon = strchr(pattern, ':');
-		fam_len = colon ? (size_t)(colon - pattern) : strlen(pattern);
-		space = memchr(pattern, ' ', fam_len);
-		if (space != NULL) {
-			/* Skip the foundry prefix, keep the rest. */
-			space++;
-			while (*space == ' ')
-				space++;
-			if (*space != '\0' && *space != ':') {
-				snprintf(stripped, sizeof(stripped), "%s",
-				    space);
-				fc_pattern = stripped;
-			}
-		}
-	}
-
-	/* Try fontconfig first. */
-	if (fc_inited) {
-		pat = FcNameParse((const FcChar8 *)fc_pattern);
-		if (pat != NULL) {
-			FcConfigSubstitute(NULL, pat, FcMatchPattern);
-			FcDefaultSubstitute(pat);
-
-			match = FcFontMatch(NULL, pat, &result);
-			FcPatternDestroy(pat);
-
-			if (match != NULL) {
-				FcChar8	*matched_family;
-
-				if (FcPatternGetString(match, FC_FILE,
-				    0, &font_file) == FcResultMatch) {
-					if (FT_New_Face(ft_lib,
-					    (const char *)font_file, 0,
-					    &ft_face) == 0) {
-						loaded = true;
-						DNPRINTF(SWM_D_BAR,
-						    "fontconfig: %s\n",
-						    (const char *)font_file);
-					}
-				}
-				/* Save resolved family for Pango/wmenu. */
-				if (loaded && FcPatternGetString(match,
-				    FC_FAMILY, 0, &matched_family) ==
-				    FcResultMatch)
-					strlcpy(bar_font_family,
-					    (const char *)matched_family,
-					    sizeof(bar_font_family));
-				FcPatternDestroy(match);
-			}
-		}
-	}
-
-	if (loaded)
-		return (true);
 
 	/*
 	 * Fontconfig failed — try loading a bitmap font file directly,
@@ -807,6 +746,7 @@ try_load_font(const char *pattern, int pixel_size)
 		if (strncasecmp(fam, "xos4 ", 5) == 0)
 			fam += 5;
 
+		strlcpy(bar_font_family, fam, sizeof(bar_font_family));
 		bitmap_path = find_bitmap_font(fam,
 		    pixel_size > 0 ? pixel_size : 14);
 	}
@@ -851,9 +791,6 @@ bar_font_init(void)
 		warnx("bar: FreeType init failed");
 		return;
 	}
-
-	if (!fc_inited && FcInit())
-		fc_inited = true;
 
 	/*
 	 * Split the font list on commas (spectrwm convention: comma-separated

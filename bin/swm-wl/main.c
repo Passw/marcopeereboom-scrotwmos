@@ -32,7 +32,9 @@
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 
 #include <drm_fourcc.h>
-#include <gbm.h>
+#ifndef SWM_NO_GBM
+#include <gbm.h>		/* dom0 (pixman, no GL) builds with SWM_NO_GBM */
+#endif
 #include <xf86drm.h>
 
 #include <linux/input-event-codes.h>
@@ -350,6 +352,15 @@ sighup_handler(int signal, void *data)
  * which causes a fatal Wayland protocol error when a client submits
  * a dmabuf.
  */
+#ifdef SWM_NO_GBM
+/* dom0: pixman/software, no gbm -- no GPU dmabuf to probe. */
+static bool
+probe_dmabuf(int drm_fd)
+{
+	(void)drm_fd;
+	return (false);
+}
+#else
 static bool
 probe_dmabuf(int drm_fd)
 {
@@ -390,6 +401,7 @@ out:
 	close(probe_fd);
 	return (ok);
 }
+#endif	/* SWM_NO_GBM */
 
 /* --- Bar external script (bar_action) ------------------------------------ */
 

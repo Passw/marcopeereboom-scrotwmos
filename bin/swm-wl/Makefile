@@ -51,5 +51,50 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(DEPS) $(BIN) $(PROTO_HDR) $(B)/*.tmp
+	rm -rf $(D)
 
-.PHONY: all clean
+# --- the dom0 compositor: static, minimal wlroots --------------------------
+# scripts/mkagent.sh MKAGENT_FLAVOR=dom0 builds the static stack (drm+
+# libinput backends, pixman renderer, no gbm/mesa/EGL/vulkan/xwayland,
+# libseat client-only) into DOM0_PREFIX.  This target links swm-wl against
+# those archives with the XWayland stub (wl_xwayland_stub.c) and no
+# fontconfig/gbm/xcb -- SWM_NO_GBM guards the one gbm probe, wl_bar.c is
+# freetype-only, and main.c/wl.h are X11-free.  libinput and libudev stay
+# dynamic (the two necessary device libs; libseat/wlroots/etc are static).
+DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
+D =		$(BUILDDIR)/bin/swm-wl/dom0
+HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
+DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
+DOM0_LIBS =	wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 libdrm libinput
+DOM0_CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
+		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
+		-Wwrite-strings -Wno-unused-parameter -ffunction-sections \
+		-fdata-sections -g -fno-omit-frame-pointer -D_GNU_SOURCE \
+		-DWLR_USE_UNSTABLE -DSWM_NO_GBM -I$(B) \
+		$(shell $(DOM0_PKG) --cflags $(DOM0_LIBS))
+ifneq ("$(BUILDVERSION)", "")
+DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
+endif
+DOM0_SRCS =	main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c \
+		wl_xwayland_stub.c
+DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
+DOM0_LDLIBS =	-lswm -lbus -lsession -lcompat \
+		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) -lm
+
+static: $(D)/swm-wl
+
+$(D):
+	mkdir -p $@
+
+# Reuse the dynamic build's generated protocol headers (-I$(B)).
+$(DOM0_OBJS): $(PROTO_HDR)
+
+$(D)/%.o: %.c $(PROTO_HDR) | $(D)
+	$(CC) $(DOM0_CFLAGS) -c -o $@ $<
+
+$(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
+    $(BUILDDIR)/lib/libcompat/libcompat.a | $(D)
+	$(CC) $(LDFLAGS) -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS)
+
+.PHONY: all clean static
