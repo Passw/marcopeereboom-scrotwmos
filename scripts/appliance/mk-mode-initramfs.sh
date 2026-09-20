@@ -80,6 +80,9 @@ ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
 ip route add default via 10.0.2.2 2>/dev/null
 printf "nameserver 10.0.2.3\n" > /etc/resolv.conf
 echo "RUN: net $NIC $(ip -4 addr show "$NIC" 2>/dev/null | sed -n "s/.*inet //p" | head -1)" > /dev/ttyS0
+# Fresh browser profiles each boot (no -snapshot), so no "did not shut down
+# correctly" bubble and a clean first render.
+rm -rf /home/swm/.mozilla /home/swm/.config/chromium /home/swm/.cache 2>/dev/null
 if [ "$mode" = "x11" ]; then
   cat > /etc/scrotwmos.conf <<CONF
 modkey			= Mod4

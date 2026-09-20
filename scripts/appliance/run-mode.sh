@@ -50,10 +50,10 @@ web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
 esac
 
 echo "run-mode[$MODE]: booting"
-# -snapshot: disk writes go to a throwaway overlay, so every boot is pristine
-# (no leftover browser profiles / "didn't shut down correctly" bubbles) and
-# the image stays reproducible.
-qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -snapshot \
+# No -snapshot: its tmpfs overlay can exhaust host memory.  Disk writes
+# persist to the image instead; the launcher clears browser profiles at start
+# so shots stay clean, and mk-*-guest / mk-void-base re-provision for a reset.
+qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 \
     -kernel "$KERNEL" -initrd "$INITRD" -append "$APPEND" \
     -drive file="$DISK",format=raw,if=virtio \
     -vga none -device virtio-gpu-pci \
