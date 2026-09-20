@@ -56,11 +56,18 @@ die() {
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="${BUILDDIR:-$ROOT/build}"
 case "$BUILD" in /*) ;; *) BUILD="$ROOT/$BUILD" ;; esac
-OUT="$BUILD/agent"
-DL="$OUT/dl"
+# Flavor: the guest agent (headless, pixman) or the dom0 compositor
+# (drm+libinput, pixman) -- the same static-build engine, two pin sets
+# and two wlroots option sets.  MKAGENT_FLAVOR=dom0 selects the second.
+FLAVOR="${MKAGENT_FLAVOR:-agent}"
+case "$FLAVOR" in
+agent)	OUT="$BUILD/agent";	PINS="$ROOT/bin/scrotwmd/upstream" ;;
+dom0)	OUT="$BUILD/dom0";	PINS="$ROOT/bin/swm-wl/upstream" ;;
+*)	die "unknown flavor: $FLAVOR (agent|dom0)" ;;
+esac
+DL="$BUILD/agent/dl"		# one shared download cache for both flavors
 SRC="$OUT/src"
 PREFIX="$OUT/prefix"
-PINS="$ROOT/bin/scrotwmd/upstream"
 SELF="$ROOT/scripts/mkagent.sh"
 
 # --- the tools, and the versions upstream's build files demand ----------
@@ -136,10 +143,44 @@ options() {
 		    "-Dxkb-config-extra-path=/etc/xkb" \
 		    "-Dx-locale-root=/usr/share/X11/locale" ;;
 	wlroots)
-		echo "-Dbackends=[] -Drenderers=[] -Dallocators=[]" \
-		    "-Dsession=disabled -Dxwayland=disabled" \
-		    "-Dxcb-errors=disabled -Dcolor-management=disabled" \
-		    "-Dlibliftoff=disabled -Dexamples=false" ;;
+		if [ "$FLAVOR" = dom0 ]; then
+			# dom0: real hardware, software-rendered.  drm+libinput
+			# backends, pixman renderer (no gbm/mesa/EGL/vulkan --
+			# gbm is required only for gles2), session via libseat
+			# (client only; our monitor is the server), no xwayland.
+			echo "-Dbackends=drm,libinput -Drenderers=[]" \
+			    "-Dallocators=[] -Dsession=enabled -Dxwayland=disabled" \
+			    "-Dxcb-errors=disabled -Dcolor-management=disabled" \
+			    "-Dlibliftoff=disabled -Dexamples=false"
+		else
+			echo "-Dbackends=[] -Drenderers=[] -Dallocators=[]" \
+			    "-Dsession=disabled -Dxwayland=disabled" \
+			    "-Dxcb-errors=disabled -Dcolor-management=disabled" \
+			    "-Dlibliftoff=disabled -Dexamples=false"
+		fi ;;
+	freetype2|freetype)
+		# minimal: the bar reads Terminus (pcf/otb bitmap) natively;
+		# no harfbuzz/png/brotli/zlib/bzip2.
+		echo "-Dharfbuzz=disabled -Dpng=disabled -Dbrotli=disabled" \
+		    "-Dzlib=disabled -Dbzip2=disabled -Dtests=disabled" ;;
+	libevdev)
+		echo "-Dtests=disabled -Ddocumentation=disabled" ;;
+	libinput)
+		# no wacom (kills the glib pull), no gui/tests/docs; libudev
+		# is the host's (dynamic, eudev on the dom0).
+		echo "-Dlibwacom=false -Ddebug-gui=false -Dtests=false" \
+		    "-Ddocumentation=false" ;;
+	libseat)
+		# CLIENT library only: no seatd daemon, no builtin, no logind.
+		# wlroots links this; our privsep monitor is the seat server.
+		echo "-Dserver=disabled -Dlibseat-builtin=disabled" \
+		    "-Dlibseat-seatd=enabled -Dlibseat-logind=disabled" \
+		    "-Dexamples=disabled -Dman-pages=disabled" ;;
+	libdisplay-info)
+		echo "" ;;		# no options; hwdata optional
+	mtdev)
+		# autotools -- built by the autotools branch below, no meson.
+		echo "" ;;
 	*)
 		die "no options for $1" ;;
 	esac
@@ -224,16 +265,39 @@ while read -r NAME VER SHA URL; do
 	rmdir "$SRC/.extract"
 
 	echo "mkagent: building $NAME-$VER"
-	# shellcheck disable=SC2086
-	meson setup "$SRCDIR/build-static" "$SRCDIR" $COMMON \
-	    $OPTS > "$OUT/$NAME.setup.log" 2>&1 ||
-		die "meson setup $NAME failed: see $OUT/$NAME.setup.log"
-	ninja -C "$SRCDIR/build-static" install > "$OUT/$NAME.build.log" 2>&1 ||
-		die "build of $NAME failed: see $OUT/$NAME.build.log"
+	if [ -f "$SRCDIR/meson.build" ]; then
+		# shellcheck disable=SC2086
+		meson setup "$SRCDIR/build-static" "$SRCDIR" $COMMON \
+		    $OPTS > "$OUT/$NAME.setup.log" 2>&1 ||
+			die "meson setup $NAME failed: see $OUT/$NAME.setup.log"
+		ninja -C "$SRCDIR/build-static" install \
+		    > "$OUT/$NAME.build.log" 2>&1 ||
+			die "build of $NAME failed: see $OUT/$NAME.build.log"
+	elif [ -x "$SRCDIR/configure" ] || [ -f "$SRCDIR/autogen.sh" ]; then
+		# autotools (mtdev): static-only, into the prefix.  Its .pc
+		# lands where the later meson deps (libinput) look.
+		# shellcheck disable=SC2086
+		( cd "$SRCDIR" &&
+		  { [ -x ./configure ] || ./autogen.sh; } &&
+		  ./configure --prefix="$PREFIX" --libdir="$PREFIX/lib" \
+		      --enable-static --disable-shared $OPTS &&
+		  make && make install ) > "$OUT/$NAME.build.log" 2>&1 ||
+			die "autotools build of $NAME failed: see $OUT/$NAME.build.log"
+	else
+		die "$NAME: neither meson.build nor configure in the source"
+	fi
 	echo "$WANT" > "$STAMP"
 done < "$PINS"
 
 [ -x "$PREFIX/bin/wayland-scanner" ] || die "no wayland-scanner in the prefix"
+
+# The dom0 flavor builds only the static stack; swm-wl is linked against
+# it by its own Makefile.  Stop here.
+if [ "$FLAVOR" = dom0 ]; then
+	echo "mkagent: dom0 static stack built at $PREFIX"
+	echo "mkagent: next -- make -C bin/swm-wl static DOM0_PREFIX=$PREFIX"
+	exit 0
+fi
 
 # --- the agent -------------------------------------------------------------
 
