@@ -72,6 +72,14 @@ i=0; while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1));
 echo "RUN: dri=$(ls /dev/dri 2>/dev/null|tr "\n" " ") input=$(ls /dev/input 2>/dev/null|tr "\n" " ")" > /dev/ttyS0
 mode=$(sed -n "s/.*swmmode=\([a-z0-9]*\).*/\1/p" /proc/cmdline)
 echo "RUN: mode=$mode" > /dev/ttyS0
+# Networking so the browsers can load real web pages: qemu user-net gives
+# the guest 10.0.2.15/24 via 10.0.2.2, with DNS at 10.0.2.3.
+NIC=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -1)
+ip link set "$NIC" up 2>/dev/null
+ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
+ip route add default via 10.0.2.2 2>/dev/null
+printf "nameserver 10.0.2.3\n" > /etc/resolv.conf
+echo "RUN: net $NIC $(ip -4 addr show "$NIC" 2>/dev/null | sed -n "s/.*inet //p" | head -1)" > /dev/ttyS0
 if [ "$mode" = "x11" ]; then
   cat > /etc/scrotwmos.conf <<CONF
 modkey			= Mod4
@@ -80,7 +88,7 @@ bar_font		= Terminus:style=Bold:pixelsize=20
 program[term]		= xterm
 program[edit]		= gvim
 program[ff]		= firefox
-program[cr]		= chromium file:///usr/local/share/scrotwmos/hello.html
+program[cr]		= chromium https://en.wikipedia.org/wiki/Main_Page
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f
@@ -141,7 +149,7 @@ session_default		= host
 program[term]		= foot
 program[edit]		= gvim
 program[ff]		= firefox
-program[cr]		= chromium file:///usr/local/share/scrotwmos/hello.html
+program[cr]		= chromium https://en.wikipedia.org/wiki/Main_Page
 bind[term]		= MOD+Shift+Return
 bind[edit]		= MOD+Shift+g
 bind[ff]		= MOD+Shift+f

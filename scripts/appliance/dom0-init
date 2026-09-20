@@ -54,6 +54,21 @@ else
 	echo "init: WARNING session rootfs mount FAILED"
 fi
 
+# Networking so the container's browsers can load real web pages (net=host,
+# so the container shares this namespace).  The dom0 initramfs has no ip(8),
+# but the mounted session rootfs does -- chroot into it to run ip; the netns
+# is shared, so it configures this namespace's NIC.  qemu user-net gives
+# 10.0.2.15/24 via 10.0.2.2, DNS at 10.0.2.3.
+modprobe virtio_net 2>/dev/null
+R=/home/user/scrotwmos-root
+NIC=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -1)
+chroot "$R" ip link set "$NIC" up 2>/dev/null
+chroot "$R" ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
+chroot "$R" ip route add default via 10.0.2.2 2>/dev/null
+printf 'nameserver 10.0.2.3\n' > "$R/etc/resolv.conf" 2>/dev/null
+printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf 2>/dev/null
+echo "init: net $NIC $(chroot "$R" ip -4 addr show "$NIC" 2>/dev/null | sed -n 's/.*inet //p' | head -1)" > /dev/ttyS0
+
 # the container's writable home (session_mount /srv/work -> /home/work rw),
 # owned by the session uid
 install -d -m 0755 -o 500001 -g 500001 /srv/work

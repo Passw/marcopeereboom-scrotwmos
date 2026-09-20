@@ -96,7 +96,7 @@ HTML
 # way to configure this.  Written to both locations Firefox looks in.
 if [ -d "$MNT/usr/lib/firefox" ]; then
     _pol='{ "policies": {
-  "Homepage": { "URL": "file:///usr/local/share/scrotwmos/hello.html", "StartPage": "homepage", "Locked": true },
+  "Homepage": { "URL": "https://en.wikipedia.org/wiki/Main_Page", "StartPage": "homepage", "Locked": true },
   "OverrideFirstRunPage": "", "OverridePostUpdatePage": "",
   "DisableProfileImport": true, "DontCheckDefaultBrowser": true,
   "DisableTelemetry": true,

@@ -50,7 +50,10 @@ web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
 esac
 
 echo "run-mode[$MODE]: booting"
-qemu-system-x86_64 -enable-kvm -cpu host -m 6144 -smp 4 \
+# -snapshot: disk writes go to a throwaway overlay, so every boot is pristine
+# (no leftover browser profiles / "didn't shut down correctly" bubbles) and
+# the image stays reproducible.
+qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 -snapshot \
     -kernel "$KERNEL" -initrd "$INITRD" -append "$APPEND" \
     -drive file="$DISK",format=raw,if=virtio \
     -vga none -device virtio-gpu-pci \
@@ -104,11 +107,11 @@ web)
 *)  # dom0, wl, x11: a terminal, then gvim/firefox/chromium, one per workspace
     n=$(_mapped); _key meta_l shift ret; _wait $((n + 1)) 20 4;  _shot 01-term
     _ws 2; n=$(_mapped); _key meta_l shift g; _wait $((n + 1)) 30 4; _shot 02-gvim
-    _ws 3; n=$(_mapped); _key meta_l shift f; _wait $((n + 1)) 50 6; _shot 03-firefox
+    _ws 3; n=$(_mapped); _key meta_l shift f; _wait $((n + 1)) 50 14; _shot 03-firefox
     # chromium opens chrome://version; press Enter to accept its first-run
     # dialog (Accept is focused), then let the page actually render.
     _ws 4; n=$(_mapped); _key meta_l shift c; _wait $((n + 1)) 50 4
-    _key ret; sleep 12; _shot 04-chromium
+    _key ret; sleep 20; _shot 04-chromium
     # A fresh workspace with several apps at once, to show the tiling.
     # Terminals + editor (not a second browser, which would hit its profile
     # lock and pop an "already running" dialog).
