@@ -36,7 +36,7 @@ BD=/muslbuild				# BUILDDIR inside the chroot (= $MUSLROOT/muslbuild)
 
 [ "$(id -u)" -eq 0 ] || { echo "mk-musl-swmwl: run as root (bind mounts + chroot)" >&2; exit 1; }
 [ -x "$MUSLROOT/usr/bin/gcc" ] || { echo "mk-musl-swmwl: no musl toolchain at $MUSLROOT (see commit 8c3f1c6)" >&2; exit 1; }
-[ -d "$MUSLROOT$BD/dom0/prefix" ] || { echo "mk-musl-swmwl: no musl prefix at $MUSLROOT$BD/dom0/prefix -- build it: chroot $MUSLROOT, MKAGENT_FLAVOR=dom0 sh scripts/mkagent.sh BUILDDIR=$BD" >&2; exit 1; }
+[ -d "$MUSLROOT$BD/dom0/prefix" ] || { echo "mk-musl-swmwl: no musl prefix at $MUSLROOT$BD/dom0/prefix -- stand the root up first: sudo sh scripts/appliance/mk-musl-root.sh" >&2; exit 1; }
 
 # Bind the source + kernel fs into the chroot; unmount on any exit.  Arm the
 # trap BEFORE the first mount, and accumulate $mounted as we go, so a failure
@@ -57,6 +57,10 @@ for pair in "$REPO:/scrotwmos" "/dev:/dev" "/proc:/proc" "/sys:/sys"; do
 done
 
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
+# The musl dom0 is swm-wl only -- the same thin set mk-dom0-base.sh stages
+# (swm-wl + libinput), no wlroots/mesa and no other binaries.  swm-vmm, the
+# other swm-* and swmtool are NOT part of the desert dom0 and are not built
+# here; the compositor and the libs it links are the whole job.
 chroot "$MUSLROOT" /bin/sh -eu -c '
 	cd /scrotwmos
 	unset LD_PRELOAD
