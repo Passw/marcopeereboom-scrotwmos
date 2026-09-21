@@ -39,11 +39,16 @@
  * clear.
  */
 struct install_answer {
+	char	*base;		/* "dom0" (desert; default) or "byol"
+				   (Void base-system + a regular userland).
+				   dom0 lays only the appliance closure	*/
 	char	*keyboard;	/* xkb layout, e.g. "us"			*/
 	char	*disk;		/* a rule ("largest-nvme") or a /dev path*/
 	char	*hostname;
-	char	*user;		/* the dom0 login account		*/
-	char	*password_hash;	/* crypt(3) hash for that account	*/
+	char	*user;		/* byol: the login account.  dom0: unused --
+				   the boot username is the world selector,
+				   dom0 has no login user			*/
+	char	*password_hash;	/* crypt(3) hash for that account (byol)	*/
 	char	*timezone;	/* e.g. "UTC", "America/Chicago"	*/
 	char	*repo;		/* xbps repo URL or local path		*/
 	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/

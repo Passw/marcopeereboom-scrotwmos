@@ -164,7 +164,13 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	char		*bootx64 = xasprintf("%s/boot/efi/EFI/BOOT/BOOTX64.EFI",
 			    target);
 	char		*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
-	char		*envuser = xasprintf("SWM_USER=%s", ans->user);
+	/* dom0 = the desert (no base-system, no login user); byol = a
+	 * normal Void base.  bits.sh reads SWM_BASE to pick _swm vs a real
+	 * login user.  user is NULL on dom0, so guard the env string. */
+	char		*envbase = xasprintf("SWM_BASE=%s",
+			    ans->base != NULL ? ans->base : "dom0");
+	char		*envuser = xasprintf("SWM_USER=%s",
+			    ans->user != NULL ? ans->user : "");
 	char		*envkbd = xasprintf("SWM_KEYBOARD=%s", ans->keyboard);
 	char		*envrepo = xasprintf("SWM_REPO=%s", ans->repo);
 	char		*envsession = xasprintf("SWM_SESSION=%s",
@@ -180,6 +186,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * passphrase == NULL leaves everything plaintext.
 	 */
 	int		 encrypt = passphrase != NULL;
+	int		 dom0 = ans->base == NULL || strcmp(ans->base, "dom0") == 0;
 	const char	*mapname = "swmroot";
 	char		*rootdev = encrypt ?
 	    xasprintf("/dev/mapper/%s", mapname) : xstrdup(root);
@@ -324,10 +331,45 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * on linux-base -- omit it and the target gets no dracut, no initramfs,
 	 * and panics "unable to mount root fs" at boot.
 	 */
-	step_cmd(p, "install the base, the 7.2 kernel and GRUB", NULL,
-	    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
-	    "base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
-	    (char *)NULL);
+	/*
+	 * The base is a mode.  dom0 lays the DESERT: only the appliance
+	 * closure, never Void base-system (which drags in dhcpcd, sshd,
+	 * iptables, wpa_supplicant, lvm, acpid, nvi, man-pages, sudo -- a
+	 * whole userland the trusted base must not carry; see
+	 * doc/appliance-os.md and doc/open-questions.html).  The static
+	 * swm-wl links wlroots/pixman/freetype in, so no mesa/lua/fontconfig
+	 * either.  byol brings base-system for a normal user OS.  Both pin
+	 * linux7.2 + linux-base (dracut) by name, `linux`/LTS firewalled.
+	 */
+	if (dom0)
+		step_cmd(p, "install the dom0 desert, 7.2 kernel and GRUB", NULL,
+		    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
+		    /* the foundation, pinned explicitly so a trim can't strip it
+		     * (base-files pulls only xbps-triggers; glibc otherwise only
+		     * rides in transitively) */
+		    "glibc", "base-files", "runit-void", "eudev",
+		    /* swm-wl runtime (wlroots/pixman/freetype are static in it) */
+		    "libffi", "xkeyboard-config", "terminus-font",
+		    /* the install + boot + run script's own userland */
+		    "kbd", "xfsprogs", "dosfstools", "sed", "grep", "tar", "xbps",
+		    /* tzdata: the timezone step ln -sf's into /usr/share/zoneinfo;
+		     * nothing else pulls it, so without it /etc/localtime dangles
+		     * and every zone silently becomes UTC. */
+		    "tzdata",
+		    /* dracut (from linux-base, builds the initramfs) is a bash
+		     * script that shells out to find/xargs -- without bash and
+		     * findutils it fails and the kernel panics with no root fs.
+		     * coreutils/gzip/kmod/util-linux are its own deps; awk rides
+		     * in with runit-void.  Named here as a boot-critical guard. */
+		    "bash", "findutils", "coreutils", "gzip", "kmod", "util-linux",
+		    /* kernel + bootloader */
+		    "linux7.2", "linux-base", "grub-x86_64-efi",
+		    (char *)NULL);
+	else
+		step_cmd(p, "install the byol base, 7.2 kernel and GRUB", NULL,
+		    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
+		    "base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
+		    (char *)NULL);
 
 	/*
 	 * When encrypting, cryptsetup must be in the TARGET, not just on the
@@ -461,22 +503,27 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    (char *)NULL);
 
 	/*
-	 * Identity is the tool's, not the bits script's: create the kvm
-	 * group and the login user in the target, set the crypt(3) hash.
+	 * Identity, byol only.  A byol base is a normal OS with a login
+	 * account: create the kvm group and the login user, set the crypt(3)
+	 * hash.  dom0 has NO login user (the boot username is the world
+	 * selector) and no shadow in the desert, so there is no groupadd/
+	 * useradd to run in the target -- bits.sh writes the _swm system
+	 * account and the kvm group straight into /etc/passwd and /etc/group.
 	 */
-	step_cmd(p, "create the kvm group", NULL,
-	    "chroot", target, "groupadd", "-f", "kvm", (char *)NULL);
-	step_cmd(p, "create the login user", NULL,
-	    "chroot", target, "useradd", "-m", "-G", "kvm,wheel",
-	    "-s", "/bin/sh", ans->user, (char *)NULL);
-	/*
-	 * Set the password from its crypt(3) hash via chpasswd on stdin, not
-	 * usermod -p on argv: a hash is a secret (offline-crackable), so it
-	 * must not sit in the process arguments (visible in ps and in the dry
-	 * run).  The step is marked secret so its stored copy is wiped the
-	 * instant chpasswd has consumed it.
-	 */
-	{
+	if (!dom0) {
+		step_cmd(p, "create the kvm group", NULL,
+		    "chroot", target, "groupadd", "-f", "kvm", (char *)NULL);
+		step_cmd(p, "create the login user", NULL,
+		    "chroot", target, "useradd", "-m", "-G", "kvm,wheel",
+		    "-s", "/bin/sh", ans->user, (char *)NULL);
+		/*
+		 * Set the password from its crypt(3) hash via chpasswd on
+		 * stdin, not usermod -p on argv: a hash is a secret
+		 * (offline-crackable), so it must not sit in the process
+		 * arguments (visible in ps and in the dry run).  The step is
+		 * marked secret so its stored copy is wiped the instant
+		 * chpasswd has consumed it.
+		 */
 		char	*creds = xasprintf("%s:%s\n", ans->user,
 		    ans->password_hash);
 
@@ -494,7 +541,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * execute bit that a copy or an install may not carry.
 	 */
 	step_cmd(p, "provision scrotwmos (bits.sh)", NULL,
-	    "env", envuser, envkbd, envrepo, envsession, envgpu, "sh",
+	    "env", envbase, envuser, envkbd, envrepo, envsession, envgpu, "sh",
 	    bits_path, target, (char *)NULL);
 
 	/*
@@ -536,6 +583,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(xbpsd);
 	free(bootx64);
 	free(zone);
+	free(envbase);
 	free(envuser);
 	free(envkbd);
 	free(envrepo);

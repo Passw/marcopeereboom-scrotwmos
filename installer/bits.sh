@@ -37,7 +37,17 @@ set -eu
 
 ROOT="${1:-/}"
 SRC="${SCROTWMOS_SRC:-$(cd "$(dirname "$0")/.." && pwd)}"
-USER_NAME="${SWM_USER:-void}"
+# dom0 (the desert) has NO login user: the boot username is the world
+# selector, not a unix account, and the desert carries no shadow.  The
+# compositor still needs a non-root uid for privsep to drop to, so dom0 uses
+# a fixed nologin SYSTEM account, _swm, written straight into /etc/passwd
+# below.  byol is a normal OS: it uses the login user swmtool created.
+BASE="${SWM_BASE:-dom0}"
+if [ "$BASE" = dom0 ]; then
+	USER_NAME=_swm
+else
+	USER_NAME="${SWM_USER:-void}"
+fi
 KEYBOARD="${SWM_KEYBOARD:-}"
 # Which default session dom0.conf provides: "host" (bare compositor, a host
 # workspace) or "container" (a full-suite container session as the default).
@@ -296,6 +306,46 @@ bar_font		= Terminus:pixelsize=16
 CONF
 fi
 
+# ── dom0 identity: the _swm system account (no shadow, no login) ─────
+# privsep drops the compositor to a non-root uid.  On dom0 there is no
+# login user and no shadow(useradd), so write a fixed nologin system
+# account straight into the target's passwd/group.  The password field is
+# '*' (login-impossible without relying on shadow's absence) and the shell
+# is /bin/false (coreutils); the account never logs in, no getty/sshd/sudo.
+#
+# Guard by ID, not just name.  Appending a second entry that shares the
+# uid/gid would make getpwuid/getgrgid return whichever line comes first,
+# and privsep would drop the compositor to the wrong identity.  A name
+# clash is idempotent (already provisioned); an id clash under a different
+# name is fatal, loudly.
+#
+# We deliberately do NOT write a kvm group here.  kvm belongs to base-files,
+# created by its post-install trigger; a foreign-root install defers that
+# trigger past bits.sh, so writing our own kvm line raced it and shipped a
+# DUPLICATE kvm group -- orphaning _swm's membership.  Enrolling _swm in the
+# real kvm group for the VM tier is not done; it needs the trigger first.
+if [ "$BASE" = dom0 ]; then
+	_uid=989; _gid=989
+	if grep -q '^_swm:' "$ROOT/etc/passwd" 2>/dev/null; then
+		:					# already provisioned
+	elif grep -q "^[^:]*:[^:]*:$_uid:" "$ROOT/etc/passwd" 2>/dev/null; then
+		die "uid $_uid already taken in $ROOT/etc/passwd"
+	else
+		printf '_swm:*:%s:%s:scrotwm compositor:/home/_swm:/bin/false\n' \
+		    "$_uid" "$_gid" >> "$ROOT/etc/passwd"
+	fi
+	if grep -q '^_swm:' "$ROOT/etc/group" 2>/dev/null; then
+		:
+	elif grep -q "^[^:]*:[^:]*:$_gid:" "$ROOT/etc/group" 2>/dev/null; then
+		die "gid $_gid already taken in $ROOT/etc/group"
+	else
+		printf '_swm:x:%s:\n' "$_gid" >> "$ROOT/etc/group"
+	fi
+	install -d -m 0700 "$ROOT/home/_swm"
+	chown "$_uid:$_gid" "$ROOT/home/_swm"
+	echo "bits: dom0 identity = _swm (uid $_uid), nologin system account"
+fi
+
 # ── the swm-wl runit service (NO autologin, NO getty) ────────────────
 # The dom0 comes up as a system service, not a login.  runit runs it as
 # root at boot; it sets the identity the monitor drops the compositor to
@@ -384,13 +434,10 @@ for _svc in "$ROOT"/etc/runit/runsvdir/default/agetty-*; do
 	[ -L "$_svc" ] && rm -f "$_svc"
 done
 
-# Networking: the dom0 brings its NIC up with dhcpcd, so a container with
-# session_net=host (and thus the dom0's netns) reaches the outside.  dhcpcd
-# ships in base-system; just enable the service.
-if [ -d "$ROOT/etc/sv/dhcpcd" ]; then
-	ln -sf /etc/sv/dhcpcd "$ROOT/etc/runit/runsvdir/default/dhcpcd"
-	echo "bits: enabled dhcpcd (dom0 networking; containers share it via net=host)"
-fi
+# Networking: dom0 has NO net -- no dhcpcd, no daemon.  The network belongs
+# to the sessions (containers/rescue/VMs), not the trusted base.  Session
+# networking (its own netns, not the dom0's) is not handled; a container
+# has no outside reach.  Do NOT enable a network daemon on dom0.
 
 # Power: the physical power button is the operator's shutdown.  We do NOT run
 # acpid (or any other resident daemon) on dom0 -- dom0 stays a compositor and

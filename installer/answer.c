@@ -152,6 +152,13 @@ v_session(const char *s)
 	return (strcmp(s, "host") == 0 || strcmp(s, "container") == 0 ? 0 : -1);
 }
 
+/* base: "dom0" (the desert) or "byol" (Void base-system + a userland). */
+static int
+v_base(const char *s)
+{
+	return (strcmp(s, "dom0") == 0 || strcmp(s, "byol") == 0 ? 0 : -1);
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -165,11 +172,15 @@ struct field {
 };
 
 static const struct field fields[] = {
+	{ "base",		offsetof(struct install_answer, base),		0, v_base },
 	{ "keyboard",		offsetof(struct install_answer, keyboard),	1, v_keyboard },
 	{ "disk",		offsetof(struct install_answer, disk),		1, v_disk },
-	{ "hostname",		offsetof(struct install_answer, hostname),	1, v_hostname },
-	{ "user",		offsetof(struct install_answer, user),		1, v_user },
-	{ "password_hash",	offsetof(struct install_answer, password_hash),	1, v_hash },
+	/* hostname is advanced/defaulted; user+password_hash are byol-only
+	 * (dom0 has no login user).  Their conditional requirement is enforced
+	 * after the table walk, not here. */
+	{ "hostname",		offsetof(struct install_answer, hostname),	0, v_hostname },
+	{ "user",		offsetof(struct install_answer, user),		0, v_user },
+	{ "password_hash",	offsetof(struct install_answer, password_hash),	0, v_hash },
 	{ "timezone",		offsetof(struct install_answer, timezone),	1, v_timezone },
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
@@ -291,6 +302,28 @@ answer_parse(const char *path, struct install_answer *ans)
 		}
 	}
 
+	/* base defaults to the desert (dom0). */
+	if (ans->base == NULL &&
+	    (ans->base = strdup("dom0")) == NULL)
+		err(1, "strdup");
+
+	/*
+	 * byol is a normal OS: it needs a login account.  dom0 has none --
+	 * the boot username is the world selector, not a unix user -- so
+	 * user/password_hash are meaningless there and stay unset.
+	 */
+	if (strcmp(ans->base, "byol") == 0 &&
+	    (ans->user == NULL || ans->password_hash == NULL)) {
+		warnx("%s: base=byol requires user and password_hash", path);
+		answer_free(ans);
+		return (-1);
+	}
+
+	/* hostname is advanced; default it when unset. */
+	if (ans->hostname == NULL &&
+	    (ans->hostname = strdup("scrotwmos")) == NULL)
+		err(1, "strdup");
+
 	/* repo defaults to the public mirror when unset. */
 	if (ans->repo == NULL &&
 	    (ans->repo = strdup(INSTALL_REPO_DEFAULT)) == NULL)
@@ -302,6 +335,7 @@ answer_parse(const char *path, struct install_answer *ans)
 void
 answer_free(struct install_answer *ans)
 {
+	free(ans->base);
 	free(ans->keyboard);
 	free(ans->disk);
 	free(ans->hostname);

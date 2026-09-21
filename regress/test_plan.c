@@ -132,7 +132,10 @@ answer_from(const char *body)
 	return (&ans);
 }
 
+/* byol: the full base with a login user -- exercises base-system, useradd
+ * and chpasswd.  The dom0 desert is a separate case at the end. */
 static const char *good =
+	"base = byol\n"
 	"keyboard = us\n"
 	"disk = largest-nvme\n"		/* plan_compute takes the disk arg */
 	"hostname = echo\n"
@@ -317,6 +320,48 @@ main(void)
 
 	plan_free(&p);
 	answer_free(ans);	/* answer_from reuses one static; free before reuse */
+
+	/* --- dom0 (the desert): the default base, no base-system, no user --- */
+	{
+		struct install_answer	*da = answer_from(
+		    "base = dom0\nkeyboard = us\ndisk = largest\n"
+		    "timezone = UTC\n");
+		struct plan		 dp;
+		int			 dx, db;
+
+		check(plan_compute(da, "/dev/vda", "/mnt", "b", NULL, NULL,
+		    &dp) == 0, "dom0 plan_compute succeeds");
+		dx = find_cmd(&dp, "xbps-install");
+		check(dx >= 0 && cmd_has(&dp.step[dx], "base-files") &&
+		    cmd_has(&dp.step[dx], "runit-void") &&
+		    !cmd_has(&dp.step[dx], "base-system"),
+		    "dom0 lays the desert (base-files/runit-void), not base-system");
+		/* dracut (linux-base) shells out to bash + find/xargs to build
+		 * the initramfs; without them the kernel panics with no root fs.
+		 * kbd (openvt) launches the compositor's VT.  Guard the whole
+		 * dracut/boot toolset so a trim can't silently re-break boot. */
+		check(cmd_has(&dp.step[dx], "bash") &&
+		    cmd_has(&dp.step[dx], "findutils") &&
+		    cmd_has(&dp.step[dx], "kmod") &&
+		    cmd_has(&dp.step[dx], "kbd") &&
+		    cmd_has(&dp.step[dx], "linux-base") &&
+		    cmd_has(&dp.step[dx], "grub-x86_64-efi"),
+		    "dom0 carries the dracut/boot toolset (bash, findutils, kmod, kbd)");
+		/* glibc pins the foundation; tzdata backs the timezone symlink
+		 * step (without it /etc/localtime dangles and silently -> UTC).
+		 * Keep both pinned. */
+		check(cmd_has(&dp.step[dx], "glibc") &&
+		    cmd_has(&dp.step[dx], "tzdata"),
+		    "dom0 pins glibc and tzdata");
+		check(find_chroot(&dp, "useradd") < 0 &&
+		    find_chroot(&dp, "chpasswd") < 0,
+		    "dom0 creates no login user");
+		db = find_cmd(&dp, "env");
+		check(db >= 0 && cmd_has(&dp.step[db], "SWM_BASE=dom0"),
+		    "dom0 tells bits.sh SWM_BASE=dom0");
+		plan_free(&dp);
+		answer_free(da);
+	}
 
 	/* With serial_console set, the console rides onto the kernel cmdline. */
 	{

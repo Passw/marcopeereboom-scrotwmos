@@ -119,6 +119,37 @@ main(void)
 	/* The one optional key defaults to the public mirror. */
 	check(streq(ans.repo, INSTALL_REPO_DEFAULT),
 	    "an unset repo defaults to the public mirror");
+	/* base defaults to the desert; hostname is advanced/defaulted. */
+	check(streq(ans.base, "dom0"), "an unset base defaults to dom0");
+	answer_free(&ans);
+
+	/* dom0 (the default) needs no login user: user/password_hash absent
+	 * and hostname absent both parse, hostname defaulting. */
+	check(parse(
+	    "keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n", &ans) == 0 &&
+	    streq(ans.base, "dom0") && streq(ans.hostname, "scrotwmos") &&
+	    ans.user == NULL && ans.password_hash == NULL,
+	    "dom0 parses with no user/password and a defaulted hostname");
+	answer_free(&ans);
+
+	/* byol is a normal OS: it requires a login user + password_hash. */
+	check(parse(
+	    "base = byol\nkeyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
+	    &ans) == -1,
+	    "byol without user/password_hash is refused");
+	answer_free(&ans);
+	check(parse(
+	    "base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
+	    streq(ans.base, "byol"),
+	    "byol with user/password_hash parses");
+	answer_free(&ans);
+
+	/* An out-of-set base is refused. */
+	check(parse(
+	    "base = wat\nkeyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
+	    &ans) == -1,
+	    "an invalid base value is refused");
 	answer_free(&ans);
 
 	/* An explicit repo is kept, not overridden by the default. */
@@ -134,11 +165,11 @@ main(void)
 	check(ans.keyboard == NULL && ans.repo == NULL,
 	    "answer_free zeroes the struct");
 
-	/* A missing required key is refused. */
+	/* A missing required key is refused (timezone; hostname now defaults). */
 	check(parse(
 	    "keyboard = us\ndisk = largest-nvme\n"
-	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
-	    "a missing required key (hostname) is refused");
+	    "user = u\npassword_hash = $6$abc$def\n", &ans) == -1,
+	    "a missing required key (timezone) is refused");
 	answer_free(&ans);
 
 	/* A cleartext password is refused by name. */
