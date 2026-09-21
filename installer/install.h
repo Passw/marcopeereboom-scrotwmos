@@ -201,4 +201,7 @@ int	disk_is_block(const char *path);
  */
 int	cmd_install(int argc, char **argv);
 
+/* swmtool plan: interactively write an answer file. */
+int	cmd_plan(int argc, char **argv);
+
 #endif /* SWMTOOL_INSTALL_H */

@@ -695,6 +695,7 @@ usage(void)
 {
 	fprintf(stderr,
 	    "usage: swmtool survey [--json]\n"
+	    "       swmtool plan [-o <file>]\n"
 	    "       swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
 	    "                       [--passphrase-file <file>] <answer-file>\n");
 }
@@ -726,6 +727,8 @@ main(int argc, char **argv)
 	}
 	if (strcmp(argv[1], "install") == 0)
 		return (cmd_install(argc - 1, argv + 1));
+	if (strcmp(argv[1], "plan") == 0)
+		return (cmd_plan(argc - 1, argv + 1));
 
 	usage();
 	return (2);

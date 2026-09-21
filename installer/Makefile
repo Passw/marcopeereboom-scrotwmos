@@ -32,12 +32,16 @@ PROG = $(B)/swmtool
 
 # swmtool stays standalone: survey plus the install engine and the shared
 # config lexer, no libswm archive, no compositor.
-SRCS = swmtool.c install.c answer.c plan.c disk.c execute.c ../lib/libswm/conflex.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c ../lib/libswm/conflex.c
+
+# crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in
+# libc on musl (empty there).  swmtool is host/installer tooling (glibc).
+LDLIBS += -lcrypt
 
 all: $(PROG)
 
 $(PROG): $(SRCS) install.h ../lib/libswm/conflex.h | $(B)
-	$(CC) $(CFLAGS) -o $@ $(SRCS)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
 
 $(B):
 	mkdir -p $@

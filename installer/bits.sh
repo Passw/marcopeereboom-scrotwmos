@@ -137,34 +137,40 @@ echo "bits: installing the scrotwmos tree at $ROOT$PREFIX"
 dst="$ROOT$PREFIX"
 rm -rf "$dst"
 install -d -m 0755 "$dst"
-(cd "$SRC" && \
-    tar cf - \
-        build/bin/swm-wl/swm-wl \
-        build/bin/swm-wl/dom0/swm-wl \
-        build/bin/swm-x11/swm-x11 \
-        build/bin/swm-web/swm-web \
+# dom0 (the desert) carries ONLY what it runs: the static (musl) compositor,
+# scrotwmd (bind-mounted into the container), the tree-root marker
+# kernel-verify.sh, and the signed guest blob + pubkey swm-wl verifies.  The
+# other binaries -- the dynamic swm-wl, swm-x11/swm-web (other modes), swm-vmm
+# (VM tier), scrotwmctl, swmtool -- are glibc and belong to byol; on a musl
+# dom0 they could not even exec, so the dom0 never stages them.
+_files="build/bin/swm-wl/dom0/swm-wl \
         build/bin/scrotwmd/scrotwmd \
-        build/bin/scrotwmctl/scrotwmctl \
-        build/installer/swmtool \
-        build/vmm/swm-vmm \
         build/kernel/index build/kernel/index.sig \
         build/kernel/Image-guest-std-* \
         kernel/keys/kernel.pub \
-        scripts/kernel-verify.sh) | (cd "$dst" && tar xf -)
+        scripts/kernel-verify.sh"
+if [ "$BASE" != dom0 ]; then
+	_files="$_files build/bin/swm-wl/swm-wl build/bin/swm-x11/swm-x11 \
+        build/bin/swm-web/swm-web build/bin/scrotwmctl/scrotwmctl \
+        build/installer/swmtool build/vmm/swm-vmm"
+fi
+# shellcheck disable=SC2086  # $_files is a deliberate word/glob list for tar
+(cd "$SRC" && tar cf - $_files) | (cd "$dst" && tar xf -)
 chown -R 0:0 "$dst"
 chmod -R go-w "$dst"
 
 # Put the user-facing binaries on PATH by symlink; /proc/self/exe still
-# resolves through the link to the real tree path, so the walk holds.
+# resolves through the link to the real tree path, so the walk holds.  The
+# dom0 service runs the STATIC swm-wl (pixman, no wlroots/mesa); dom0 gets
+# only that.  byol also gets the other CLIs.
 install -d -m 0755 "$ROOT/usr/local/bin"
-for b in swm-x11 swm-web scrotwmctl; do
-	ln -sf "$PREFIX/build/bin/$b/$b" "$ROOT/usr/local/bin/$b"
-done
-ln -sf "$PREFIX/build/installer/swmtool" "$ROOT/usr/local/bin/swmtool"
-# The dom0 service runs the STATIC swm-wl (pixman, no wlroots/mesa) -- point
-# swm-wl at it, not the dynamic build that would need a wlroots the thin dom0
-# does not carry.
 ln -sf "$PREFIX/build/bin/swm-wl/dom0/swm-wl" "$ROOT/usr/local/bin/swm-wl"
+if [ "$BASE" != dom0 ]; then
+	for b in swm-x11 swm-web scrotwmctl; do
+		ln -sf "$PREFIX/build/bin/$b/$b" "$ROOT/usr/local/bin/$b"
+	done
+	ln -sf "$PREFIX/build/installer/swmtool" "$ROOT/usr/local/bin/swmtool"
+fi
 
 # Its one non-libc runtime dep the target does not already have: our no-wacom
 # libinput.so.10.  (libudev/libffi/libbz2 ride in with base-system.)
