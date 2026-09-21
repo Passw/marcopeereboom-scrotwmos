@@ -45,6 +45,16 @@ OUTKERNEL=${OUTKERNEL:-$_home/installer.vmlinuz}
 BUILD=${BUILD:-$REPO/build}
 MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
 CACHE=${CACHE:-/var/cache/xbps}
+# dom0 is a musl target (byol=glibc, dom0=musl).  TARGET_ARCH drives the
+# bundled repo and which swm-wl/libinput get staged.  The LIVE installer
+# itself stays glibc x86_64 -- it just runs xbps against a musl target.
+TARGET_ARCH=${TARGET_ARCH:-x86_64-musl}
+case "$TARGET_ARCH" in
+x86_64)		TGT_LIBC=glibc; TGT_MIRROR=$MIRROR; MUSLBUILD= ;;
+x86_64-musl)	TGT_LIBC=musl;  TGT_MIRROR=$MIRROR/musl
+		MUSLBUILD=$_home/musl-dev/muslbuild ;;
+*)		echo "mk-installer: unknown TARGET_ARCH $TARGET_ARCH" >&2; exit 1 ;;
+esac
 LIVE=$(mktemp -d /var/tmp/swm-installer.XXXXXX)	# /var/tmp: disk, not the small tmpfs /tmp
 _dry=						# the /repo-resolver root (made later); cleaned on exit too
 
@@ -145,6 +155,19 @@ _libinput=$(cd "$REPO" && ls build/dom0/prefix/lib/libinput.so.10.* 2>/dev/null 
     scripts/kernel-verify.sh \
     scripts/start-swm.sh \
 ) | tar -C "$_stage" -xf -
+# A musl target boots the MUSL swm-wl (ld-musl), not the glibc build above.
+# Overwrite the staged dom0 compositor + its libinput with the musl build so
+# bits.sh stages ld-musl binaries onto the musl dom0.  (The other staged
+# binaries are not run on the dom0 base; the compositor is what boots.)
+if [ -n "$MUSLBUILD" ]; then
+	_mwl=$MUSLBUILD/bin/swm-wl/dom0/swm-wl
+	_mli=$(ls "$MUSLBUILD"/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | head -1)
+	[ -x "$_mwl" ] || { echo "mk-installer: no musl swm-wl at $_mwl (rebuild it in ~/musl-dev)" >&2; exit 1; }
+	[ -n "$_mli" ] || { echo "mk-installer: no musl libinput under $MUSLBUILD/dom0/prefix/lib" >&2; exit 1; }
+	install -m 0755 "$_mwl" "$_stage/build/bin/swm-wl/dom0/swm-wl"
+	install -m 0755 "$_mli" "$_stage/build/dom0/prefix/lib/$(basename "$_mli")"
+	echo "mk-installer: staged the musl dom0 swm-wl ($(readelf -l "$_mwl" 2>/dev/null | grep -o 'ld-musl[^]]*'))"
+fi
 install -m 0755 "$REPO/scripts/appliance/installer-init" "$LIVE/init"
 # Bake a default plan into the initramfs at /plan.conf.  qemu passes the plan
 # via fw_cfg (preferred); a metal boot has no fw_cfg, so GRUB puts swmplan=
@@ -153,33 +176,39 @@ PLAN=${PLAN:-$REPO/scripts/appliance/plan-container.conf}
 install -m 0644 "$PLAN" "$LIVE/plan.conf"
 echo "mk-installer: baked plan $(basename "$PLAN") -> /plan.conf"
 
-echo "mk-installer: build the bundled target repo (base-system + grub + font + keymaps)"
+echo "mk-installer: build the bundled target repo ($TARGET_ARCH desert closure)"
 install -d "$LIVE/repo"
 # Download-only resolves the full closure into the repo dir; a throwaway root
-# holds the transaction db.  Then index it as a local repo.
+# holds the transaction db.  Then index it as a local repo.  The closure is
+# the TARGET's arch ($TARGET_ARCH) from the target mirror, not the host's.
 _dry=$(mktemp -d /var/tmp/swm-dry.XXXXXX)
 install -d "$_dry/var/db/xbps/keys"; cp /var/db/xbps/keys/*.plist "$_dry/var/db/xbps/keys/" 2>/dev/null || true
-# Same firewall on the closure the TARGET installs from: base-system depends on
-# `linux` -> firmware, so without this the bundled repo re-bundles the ~1.2G of
-# firmware the target will never use either.
 firmware_firewall "$_dry"
-# The bundled repo must carry the SAME kernel the target installs (7.2), not
-# base-system's LTS `linux` (linux6.18).  Ignore linux/linux6.18 in the closure
-# resolver and name linux7.2 explicitly, matching plan.c's target firewall +
-# explicit linux7.2 install -- so the offline target install resolves cleanly.
+# Kernel pinned to 7.2 (not the LTS `linux`/linux6.18), matching plan.c's
+# target firewall + explicit linux7.2, so the offline target install resolves.
 cat >> "$_dry/etc/xbps.d/00-appliance-lean.conf" <<'CONF'
 ignorepkg=linux
 ignorepkg=linux6.18
 CONF
-# libffi: the dom0 swm-wl's one runtime lib base-system does not pull (see
-# installer/bits.sh RUNDEPS).  cryptsetup: plan.c installs it INTO the target
-# for encrypt=yes (dracut's crypt module needs it in the target).  Bundle both
-# so the offline install can add them.
-XBPS_ARCH=x86_64 xbps-install -y -S $REPOS -c "$LIVE/repo" -r "$_dry" -D \
-    base-system linux7.2 linux-base grub-x86_64-efi terminus-font xkeyboard-config libffi cryptsetup
+# The exact desert plan.c installs (dom0), resolved from the target mirror at
+# the target arch, plus cryptsetup for the encrypt=yes path.  A superset would
+# also work, but resolving the precise desert keeps the bundle honest and lean.
+# No $CACHE here: it holds the host's glibc packages, all "unmatched arch"
+# under XBPS_ARCH=$TARGET_ARCH -- a dead repo that only reads as if it helps.
+TGT_REPOS="--repository=$TGT_MIRROR --repository=$TGT_MIRROR/nonfree"
+XBPS_ARCH=$TARGET_ARCH xbps-install -y -S $TGT_REPOS -c "$LIVE/repo" -r "$_dry" -D \
+    "$TGT_LIBC" base-files runit-void eudev libffi xkeyboard-config terminus-font \
+    coreutils kbd util-linux xfsprogs dosfstools sed grep tar gzip kmod xbps \
+    bash findutils tzdata linux7.2 linux-base grub-x86_64-efi cryptsetup
 rm -rf "$_dry"
-xbps-rindex -a "$LIVE"/repo/*.xbps
-echo "mk-installer: repo holds $(ls "$LIVE"/repo/*.xbps 2>/dev/null | wc -l) packages"
+# rindex MUST be told the target arch: on a glibc host it otherwise indexes
+# to x86_64-repodata and ignores every x86_64-musl package as "unmatched
+# arch", leaving the bundle with .xbps files but no musl index -- the target
+# install then finds nothing and fails at the base step.
+XBPS_ARCH=$TARGET_ARCH xbps-rindex -a "$LIVE"/repo/*.xbps
+[ -f "$LIVE/repo/$TARGET_ARCH-repodata" ] || \
+    { echo "mk-installer: $TARGET_ARCH-repodata not built -- rindex arch wrong" >&2; exit 1; }
+echo "mk-installer: repo holds $(ls "$LIVE"/repo/*.xbps 2>/dev/null | wc -l) packages ($TARGET_ARCH)"
 
 echo "mk-installer: packing $OUT"
 ( cd "$LIVE" && find . -print0 | cpio --null -o -H newc | gzip -1 ) > "$OUT"

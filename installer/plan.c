@@ -342,12 +342,21 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * linux7.2 + linux-base (dracut) by name, `linux`/LTS firewalled.
 	 */
 	if (dom0)
-		step_cmd(p, "install the dom0 desert, 7.2 kernel and GRUB", NULL,
+		/*
+		 * dom0 is musl (byol=glibc, dom0=musl): the libc
+		 * package is musl, and cmd_install sets XBPS_ARCH=x86_64-musl for
+		 * the whole run so this (non-chroot) install resolves the musl
+		 * repo/packages; the later chrooted xbps-reconfigure runs the
+		 * target's own musl xbps.  The compositor bits.sh stages is the
+		 * musl swm-wl (ld-musl), matching this libc.
+		 */
+		step_cmd(p, "install the dom0 desert (musl), 7.2 kernel and GRUB",
+		    NULL,
 		    "xbps-install", "-S", "-y", "-r", target, "-R", ans->repo,
 		    /* the foundation, pinned explicitly so a trim can't strip it
-		     * (base-files pulls only xbps-triggers; glibc otherwise only
+		     * (base-files pulls only xbps-triggers; musl otherwise only
 		     * rides in transitively) */
-		    "glibc", "base-files", "runit-void", "eudev",
+		    "musl", "base-files", "runit-void", "eudev",
 		    /* swm-wl runtime (wlroots/pixman/freetype are static in it) */
 		    "libffi", "xkeyboard-config", "terminus-font",
 		    /* the install + boot + run script's own userland */

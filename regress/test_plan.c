@@ -347,12 +347,14 @@ main(void)
 		    cmd_has(&dp.step[dx], "linux-base") &&
 		    cmd_has(&dp.step[dx], "grub-x86_64-efi"),
 		    "dom0 carries the dracut/boot toolset (bash, findutils, kmod, kbd)");
-		/* glibc pins the foundation; tzdata backs the timezone symlink
-		 * step (without it /etc/localtime dangles and silently -> UTC).
-		 * Keep both pinned. */
-		check(cmd_has(&dp.step[dx], "glibc") &&
+		/* dom0 is musl (byol=glibc); musl pins the foundation, tzdata
+		 * backs the timezone symlink step (without it /etc/localtime
+		 * dangles and silently -> UTC).  Both were holes found the hard
+		 * way; keep them pinned. */
+		check(cmd_has(&dp.step[dx], "musl") &&
+		    !cmd_has(&dp.step[dx], "glibc") &&
 		    cmd_has(&dp.step[dx], "tzdata"),
-		    "dom0 pins glibc and tzdata");
+		    "dom0 pins musl (not glibc) and tzdata");
 		check(find_chroot(&dp, "useradd") < 0 &&
 		    find_chroot(&dp, "chpasswd") < 0,
 		    "dom0 creates no login user");

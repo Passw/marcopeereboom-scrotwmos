@@ -217,6 +217,19 @@ cmd_install(int argc, char **argv)
 		return (1);
 
 	/*
+	 * dom0 is a musl target (byol=glibc, dom0=musl).  Set
+	 * XBPS_ARCH for the whole run so the non-chroot xbps-install steps
+	 * resolve the musl repo and packages.  It is inherited across chroot
+	 * into xbps-reconfigure too -- which is correct here only because the
+	 * target IS musl (same arch), not because chroot isolates it.  byol
+	 * never sets it, so its glibc install/reconfigure stay x86_64.
+	 */
+	if (ans.base == NULL || strcmp(ans.base, "dom0") == 0) {
+		if (setenv("XBPS_ARCH", "x86_64-musl", 1) != 0)
+			warn("setenv XBPS_ARCH");
+	}
+
+	/*
 	 * Resolve the disk against the real /sys/block.  --force lifts the
 	 * refusal to select a rule's disk that already holds data.
 	 */
