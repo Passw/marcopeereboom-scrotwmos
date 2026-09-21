@@ -50,6 +50,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
+#include "lib/libcompat/closefrom.h"	/* closefrom() shim on musl / glibc < 2.34 */
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>

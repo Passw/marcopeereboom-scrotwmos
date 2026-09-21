@@ -21,7 +21,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 # Under sudo, $HOME is root's; the image is used by the invoking user, so
 # default it into their home, not /root.
 _home=$HOME
-[ -n "${SUDO_USER:-}" ] && _home=$(eval echo "~$SUDO_USER")
+[ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 OUT_IMG=${OUT_IMG:-$_home/voidbase.img}
 SIZE=${SIZE:-5G}
 MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
@@ -72,7 +72,10 @@ install -m 0755 "$BUILD/bin/swm-wl/swm-wl"   "$MNT/usr/local/bin/swm-wl"
 install -m 0755 "$BUILD/bin/swm-x11/swm-x11" "$MNT/usr/local/bin/swm-x11"
 install -m 0755 "$BUILD/bin/swm-web/swm-web" "$MNT/usr/local/bin/swm-web"
 # The web client needs its vendored xterm.js (gitignored) to render terminals.
+# This runs as root; hand the fetched files back so the repo tree does not end
+# up with root-owned files under www/vendor.
 sh "$REPO/scripts/appliance/fetch-web-vendor.sh"
+[ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER" "$REPO/bin/swm-web/www/vendor" 2>/dev/null || true
 cp -r "$REPO/bin/swm-web/www" "$MNT/usr/local/share/swm-web/www"
 install -d "$MNT/opt/scrotwmd"
 install -m 0755 "$BUILD/agent/scrotwmd" "$MNT/opt/scrotwmd/scrotwmd"

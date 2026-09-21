@@ -42,7 +42,7 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-_home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(eval echo "~$SUDO_USER")
+_home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 # ARCH selects the libc: x86_64 = glibc, x86_64-musl = musl.  The libc package,
 # the mirror path and the swm-wl/libinput staged all follow from it.
 ARCH=${ARCH:-x86_64}

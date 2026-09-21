@@ -166,11 +166,10 @@ term_spawn(const char *shell)
 	win->g_floatref_root = true;
 	win->g_float_xy_valid = false;
 
-	/* Assign to focused workspace. */
-	if (s->r_focus && s->r_focus->ws)
-		ws = s->r_focus->ws;
-	else
-		ws = s->r_focus->ws;
+	/* Assign to focused workspace.  r_focus is set in setup_screen()
+	 * before the event loop and never cleared, so it is always valid
+	 * here -- the rest of this backend dereferences it unguarded too. */
+	ws = s->r_focus->ws;
 	win->ws = ws;
 
 	/* Insert into managed list. */

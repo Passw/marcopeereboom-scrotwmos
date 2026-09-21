@@ -234,5 +234,8 @@ BOOT
 chmod +x "$DOM0ROOT/init"
 
 echo "mk-mode-initramfs: packing $OUT"
-( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 ) > "$OUT"
+( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc | gzip -1 ) > "$OUT"
+# cpio errors are visible (no 2>/dev/null); verify the archive is non-empty
+# and a valid gzip, or a corrupt initramfs only shows up as a boot failure.
+gzip -t "$OUT" 2>/dev/null && [ -s "$OUT" ] || { echo "$(basename "$0"): $OUT is empty or not a valid gzip" >&2; exit 1; }
 echo "mk-mode-initramfs: done -> $OUT"

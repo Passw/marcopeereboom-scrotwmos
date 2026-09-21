@@ -50,10 +50,10 @@ i=0; while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1));
 echo "init: /dev/dri = $(ls /dev/dri 2>/dev/null || echo NONE)"
 
 # mount the session app rootfs (virtio-blk file disk) at the configured path
-mkdir -p /home/user/scrotwmos-root
-if mount -t xfs -L swm-work /home/user/scrotwmos-root 2>/dev/null \
-   || mount -t xfs /dev/vda /home/user/scrotwmos-root 2>/dev/null; then
-	echo "init: session rootfs mounted ($(ls /home/user/scrotwmos-root/opt/scrotwmd 2>/dev/null))"
+mkdir -p /srv/session-root
+if mount -t xfs -L swm-work /srv/session-root 2>/dev/null \
+   || mount -t xfs /dev/vda /srv/session-root 2>/dev/null; then
+	echo "init: session rootfs mounted ($(ls /srv/session-root/opt/scrotwmd 2>/dev/null))"
 else
 	echo "init: WARNING session rootfs mount FAILED"
 fi
@@ -64,7 +64,7 @@ fi
 # is shared, so it configures this namespace's NIC.  qemu user-net gives
 # 10.0.2.15/24 via 10.0.2.2, DNS at 10.0.2.3.
 modprobe virtio_net 2>/dev/null
-R=/home/user/scrotwmos-root
+R=/srv/session-root
 # virtio_net registers its interface asynchronously.  Wait up to 30s for a
 # non-loopback NIC, then configure it.  Pure shell only -- this initramfs has
 # no grep/tr/basename, so a `ls | grep -v lo` pipeline silently yields nothing

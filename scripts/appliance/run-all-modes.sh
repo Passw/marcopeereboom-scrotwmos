@@ -17,8 +17,10 @@ HERE=$(dirname "$0")
 OUTDIR=${OUTDIR:-/var/tmp/swmiso/shots}
 MODES=${*:-dom0 wl x11 web}
 
-# One stale qemu holds VNC :1 and the disks; never leave one behind.
-sweep() { for p in $(pgrep -f 'qemu-system-x86_64 -enable-kvm' 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; }
+# No process-name sweeps: run-mode.sh starts its own qemu and kills exactly
+# that PID on EXIT/INT/TERM (and flocks the disk), so it never leaves one
+# behind.  Killing by 'qemu-system' name would take out unrelated KVM guests
+# on the same host -- so kill only PIDs we started.
 
 if [ "${REBUILD:-0}" = "1" ]; then
     echo "== rebuilding guest image + initramfs =="
@@ -35,7 +37,7 @@ mkdir -p "$OUTDIR"
 echo "== running modes: $MODES =="
 rc=0
 for m in $MODES; do
-    sweep; sleep 2
+    sleep 2
     echo "---- mode: $m ----"
     if sh "$HERE/run-mode.sh" "$m" "$OUTDIR/$m"; then
         echo "  $m: OK"
@@ -44,7 +46,6 @@ for m in $MODES; do
         rc=1
     fi
 done
-sweep
 
 # PPM -> PNG for the gallery / easy viewing.
 if command -v magick >/dev/null 2>&1; then

@@ -41,7 +41,7 @@ bind[ff]		= MOD+Shift+f
 bind[cr]		= MOD+Shift+c
 
 session_isolation[work]	= container
-session_rootfs[work]	= /home/user/scrotwmos-root
+session_rootfs[work]	= /srv/session-root
 session_daemon[work]	= /opt/scrotwmd/scrotwmd
 session_net[work]	= host
 session_gpu[work]	= 1
@@ -79,5 +79,8 @@ for _l in $(ldd "$_ip" 2>/dev/null | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p'); do
 done
 
 echo "mk-dom0-initramfs: packing $OUT"
-( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 ) > "$OUT"
+( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc | gzip -1 ) > "$OUT"
+# cpio errors are visible (no 2>/dev/null); verify the archive is non-empty
+# and a valid gzip, or a corrupt initramfs only shows up as a boot failure.
+gzip -t "$OUT" 2>/dev/null && [ -s "$OUT" ] || { echo "$(basename "$0"): $OUT is empty or not a valid gzip" >&2; exit 1; }
 echo "mk-dom0-initramfs: done -> $OUT"

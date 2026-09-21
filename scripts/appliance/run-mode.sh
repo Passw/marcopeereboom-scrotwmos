@@ -22,7 +22,14 @@ set -u
 MODE=${1:?usage: run-mode.sh <dom0|wl|x11|web> [outdir]}
 OUT=${2:-/var/tmp/swmiso/shots/$MODE}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-QMP="$(dirname "$0")/qmp.py"
+# The QMP driver is a small C helper (the tree is C + POSIX sh, no Python);
+# build it on demand next to the other run artifacts.
+QMPSRC="$(dirname "$0")/qmp.c"
+QMP=/var/tmp/swmiso/qmp
+mkdir -p /var/tmp/swmiso
+if [ ! -x "$QMP" ] || [ "$QMPSRC" -nt "$QMP" ]; then
+    cc -Wall -Wextra -o "$QMP" "$QMPSRC" || { echo "run-mode: cannot build qmp" >&2; exit 1; }
+fi
 
 KERNEL=${KERNEL:-$HOME/dom0.vmlinuz}
 DOM0_INITRD=${DOM0_INITRD:-$HOME/dom0.initramfs.gz}
@@ -57,6 +64,17 @@ web) INITRD=$NAKED_INITRD; DISK=$KABOODLE_IMG
 *) echo "run-mode: unknown mode $MODE" >&2; exit 2 ;;
 esac
 
+# Serialize access to the disk image(s): two qemu opening the same raw image
+# read-write from two kernels corrupts its XFS.  Take a non-blocking lock and
+# fail loudly rather than silently corrupt (and never rely on a VNC-port clash
+# to serialize, which forbids intentional parallelism too).
+exec 9>"$DISK.lock"
+flock -n 9 || { echo "run-mode[$MODE]: $DISK is in use by another run" >&2; exit 1; }
+if [ -n "$DISK2" ]; then
+    exec 8>"$DISK2.lock"
+    flock -n 8 || { echo "run-mode[$MODE]: $DISK2 is in use by another run" >&2; exit 1; }
+fi
+
 echo "run-mode[$MODE]: booting"
 # No -snapshot: its tmpfs overlay can exhaust host memory.  Disk writes
 # persist to the image instead; the launcher clears browser profiles at start
@@ -68,7 +86,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 \
     -vga none -device virtio-gpu-pci \
     -device virtio-keyboard-pci -device virtio-tablet-pci \
     $NET \
-    -serial file:"$SERIAL" -vnc 0.0.0.0:1 \
+    -serial file:"$SERIAL" -vnc 127.0.0.1:1 \
     -qmp unix:"$SOCK",server,nowait -name "scrotwmos-$MODE" &
 QPID=$!
 trap 'kill $QPID 2>/dev/null; wait $QPID 2>/dev/null' EXIT INT TERM
@@ -107,20 +125,18 @@ _wait() { _t=0; while [ "$(_mapped)" -lt "$1" ] && [ "$_t" -lt "$2" ]; do
 case "$MODE" in
 web)
     # swm-web serves the composited session over http/ws on :8080 (forwarded
-    # to host :18080).  Render the live page with a headless browser.  Give it
-    # a private profile dir (a shared default profile deadlocks when a prior
-    # headless run left a lock) and a hard timeout so it can never hang the run.
-    # Let swm-web spawn its terminals and stream the first canvas frames
-    # (the page renders over a WebSocket, so give it real wall-clock time),
-    # then grab it.  Kill any leftover headless chromium first so the default
-    # profile it uses is not still locked from an earlier run (a fresh
-    # --user-data-dir instead triggers first-run and never captures); the
-    # hard timeout means the capture can never hang the run.
-    for _p in $(pgrep -f 'chromium.*--headless'); do kill -9 "$_p" 2>/dev/null; done
+    # to host :18080).  Render the live page with a headless browser.  A private
+    # per-run profile dir means no shared-default-profile lock to clean up (so
+    # no killing other chromiums by name), and a hard timeout means the capture
+    # can never hang the run.  Give the page real wall-clock time first: it
+    # renders its terminals over a WebSocket, not on the load event.
+    _prof=$(mktemp -d /tmp/webshot.XXXXXX)
     sleep 8
     timeout 60 chromium --headless=new --no-sandbox --hide-scrollbars \
+        --user-data-dir="$_prof" --no-first-run --no-default-browser-check \
         --window-size=1280,800 --virtual-time-budget=12000 \
         --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || true
+    rm -rf "$_prof"
     ;;
 *)  # dom0, wl, x11, byol: a terminal, gvim, chromium, a tiled workspace, and
     # firefox LAST.  firefox can pop a modal "already running" notice on its
