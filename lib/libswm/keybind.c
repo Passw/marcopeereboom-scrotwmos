@@ -87,6 +87,7 @@ struct swm_action	actions[FN_INVALID + 2] = {  /* +1 sentinel, +1 FN_INVALID */
 	[KF_MVRG_PREV]		= { "mvrg_prev",	0, {.id = -1} },
 	[FN_MVWS_N]		= { "mvws_%d",		0, {0} },
 	[FN_NAME_WORKSPACE]	= { "name_workspace",	0, {0} },
+	[FN_POWEROFF]		= { "poweroff",		0, {0} },
 	[FN_PRIOR_LAYOUT]	= { "prior_layout",	0, {.id = SWM_ARG_ID_PRIOR_LAYOUT} },
 	[FN_QUIT]		= { "quit",		0, {0} },
 	[FN_RAISE]		= { "raise",		0, {0} },
@@ -196,6 +197,7 @@ binding_action_is_structural(enum swm_actionid action)
 	case FN_WS_EMPTY_MOVE:
 	case FN_MVWS_N:
 	case FN_SPAWN_CUSTOM:
+	case FN_POWEROFF:
 	case FN_QUIT:
 	case FN_RESTART:
 	case FN_RESTART_OF_DAY:

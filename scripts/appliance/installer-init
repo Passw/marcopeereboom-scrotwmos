@@ -19,10 +19,12 @@ export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 LOG=/run/install.log
 
-# /init's stdout is already the kernel console (console=ttyS0 on the cmdline),
-# so a single echo reaches the serial; tee also appends it to the log.  Do NOT
-# also write /dev/ttyS0 directly -- that prints every line twice.
-say() { echo "installer: $*" | tee -a "$LOG"; }
+# Write progress to the serial (captured by the harness), the log, AND the
+# graphical VGA console /dev/tty0 -- so an operator watching a qemu window (or
+# a real monitor) sees the install, not just someone on the serial line.
+# /dev/tty0 is best-effort: absent/again a dummy when there is no VGA, so its
+# errors are dropped and serial stays the source of truth.
+say() { echo "installer: $*" | tee -a "$LOG" /dev/tty0 2>/dev/null > /dev/ttyS0; }
 
 # A failure never reboots.  It shouts and drops to a shell so the box is
 # diagnosable over serial, not a silent black screen that reboots forever.
@@ -82,7 +84,7 @@ export SCROTWMOS_SRC="$SRC"
 say "running: swmtool install --allow-real-disk $PLAN"
 # Capture swmtool's OWN exit, not tee's -- POSIX sh has no PIPESTATUS, so stash
 # it in a file inside the pipeline.  The reboot gate depends on this being right.
-{ "$SRC/build/installer/swmtool" install --allow-real-disk "$PLAN"; echo $? > /run/swmtool.rc; } 2>&1 | tee -a "$LOG"
+{ "$SRC/build/installer/swmtool" install --allow-real-disk "$PLAN"; echo $? > /run/swmtool.rc; } 2>&1 | tee -a "$LOG" /dev/tty0 2>/dev/null > /dev/ttyS0
 rc=$(cat /run/swmtool.rc 2>/dev/null || echo 1)
 [ "$rc" -eq 0 ] || die "swmtool install exited $rc"
 

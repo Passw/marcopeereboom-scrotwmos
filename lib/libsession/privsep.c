@@ -51,6 +51,7 @@
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
+#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
@@ -461,6 +462,35 @@ monitor_sigchld(int sig)
 static pid_t			monitor_child_pid = -1;
 
 /*
+ * Set when the compositor exits with PRIVSEP_EXIT_POWEROFF (dom0 power
+ * button).  Read on the monitor's exit path: after the sessions and
+ * seat are down, reboot(RB_POWER_OFF) instead of _exit(0).
+ */
+static int			monitor_poweroff;
+
+/* Record the compositor's exit status: note a poweroff request. */
+static void
+note_compositor_exit(int status)
+{
+	monitor_child_pid = -1;
+	if (WIFEXITED(status) && WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF)
+		monitor_poweroff = 1;
+}
+
+/*
+ * Power the machine off.  reboot(2) is Linux's single syscall for every
+ * machine-state change; RB_POWER_OFF is the one that removes power (vs.
+ * RB_AUTOBOOT to reboot).  Only returns on failure.
+ */
+static void
+power_off(void)
+{
+	sync();
+	(void)reboot(RB_POWER_OFF);
+	warn("power_off: reboot(RB_POWER_OFF)");
+}
+
+/*
  * The monitor's original stdout, saved before monitor_close_fds()
  * nulls fd 1: a VM's guest console rides its child's stdout and is
  * the only boot diagnostic a guest has, so kind=vm children get the
@@ -489,8 +519,10 @@ reap_sessions(void)
 		pid = waitpid(-1, &status, WNOHANG);
 		if (pid <= 0)
 			break;
-		if (pid == monitor_child_pid)
-			monitor_child_pid = -1;
+		if (pid == monitor_child_pid) {
+			note_compositor_exit(status);
+			continue;
+		}
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
@@ -1043,6 +1075,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	struct timespec		ts;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
+	int			child_gone;	/* broke on compositor EOF/HUP */
 
 	/* Close unnecessary fds inherited from before fork. */
 	monitor_close_fds(ctl_fd, seat_fd);
@@ -1083,6 +1116,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	monitor_child_pid = compositor_pid;
 	quit_forwarded = 0;
 	quit_deadline_ms = 0;
+	child_gone = 0;
 
 	for (;;) {
 		if (monitor_quit) {
@@ -1198,6 +1232,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 			/* Read command header. */
 			if (readn(ctl_fd, &cmd, sizeof(cmd)) != 0) {
 				/* EOF — compositor closed its end. */
+				child_gone = 1;
 				kill_all_sessions();
 				break;
 			}
@@ -1229,6 +1264,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 			}
 		} else if (pfd[0].revents & (POLLHUP | POLLERR)) {
 			/* Compositor died — kill all sessions and exit. */
+			child_gone = 1;
 			kill_all_sessions();
 			break;
 		}
@@ -1243,6 +1279,22 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		warnx("monitor: protocol error, killing all sessions");
 		kill_all_sessions();
 		break;
+	}
+
+	/*
+	 * If we broke on the compositor's EOF/HUP before reap_sessions()
+	 * saw it, reap it now so its poweroff request (if any) is recorded.
+	 * ONLY on those exits: EOF/HUP means it closed the socket, i.e. it
+	 * is exiting, so this blocking waitpid is bounded.  On the fatal
+	 * (protocol-error) exit the compositor may still be alive; blocking
+	 * on it here would hang the monitor and rob PR_SET_PDEATHSIG of the
+	 * chance to take the child down when we _exit.  So skip it there.
+	 */
+	if (child_gone && monitor_child_pid > 0) {
+		int	status;
+
+		if (waitpid(monitor_child_pid, &status, 0) == monitor_child_pid)
+			note_compositor_exit(status);
 	}
 
 	/*
@@ -1269,6 +1321,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	}
 
 	(void)close(ctl_fd);
+
+	/*
+	 * dom0 power button: the compositor asked for poweroff and we are
+	 * root.  Sessions and seat are down, so shut the box down.  Only
+	 * returns on failure, in which case we fall through to _exit and
+	 * runit respawns the compositor.
+	 */
+	if (monitor_poweroff)
+		power_off();
+
 	_exit(0);
 }
 

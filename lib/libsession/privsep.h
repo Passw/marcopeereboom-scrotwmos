@@ -39,6 +39,15 @@
 extern int	privsep_monitor_fd;
 
 /*
+ * Compositor exit status that asks the root monitor to power the box
+ * off (dom0 power button).  The compositor is unprivileged and never
+ * calls reboot(2) itself; it exits with this status, the monitor reaps
+ * it, tears the sessions and seat down, and calls reboot(RB_POWER_OFF).
+ * A value outside the 0/1/errx range so it can't be a normal exit.
+ */
+#define PRIVSEP_EXIT_POWEROFF	120
+
+/*
  * Allow rootfs="/" in the privsep monitor.  Normally rejected because
  * it exposes the host filesystem to the container (read-only, but still).
  * session_launch() handles it correctly (bind-mount staging, pivot_root,

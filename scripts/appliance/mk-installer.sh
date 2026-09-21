@@ -99,7 +99,7 @@ XBPS_ARCH=x86_64 xbps-install -y -S $REPOS -c "$CACHE" -r "$LIVE" \
     base-files coreutils bash tar sed \
     util-linux dosfstools xfsprogs cryptsetup \
     xbps eudev kmod \
-    linux
+    linux7.2
 
 # usrmerge symlinks + ldconfig/depmod triggers the foreign-root install skips.
 XBPS_ARCH=x86_64 xbps-reconfigure -r "$LIVE" -f base-files 2>/dev/null || true
@@ -146,6 +146,12 @@ _libinput=$(cd "$REPO" && ls build/dom0/prefix/lib/libinput.so.10.* 2>/dev/null 
     scripts/start-swm.sh \
 ) | tar -C "$_stage" -xf -
 install -m 0755 "$REPO/scripts/appliance/installer-init" "$LIVE/init"
+# Bake a default plan into the initramfs at /plan.conf.  qemu passes the plan
+# via fw_cfg (preferred); a metal boot has no fw_cfg, so GRUB puts swmplan=
+# /plan.conf on the cmdline and installer-init reads this baked copy.
+PLAN=${PLAN:-$REPO/scripts/appliance/plan-container.conf}
+install -m 0644 "$PLAN" "$LIVE/plan.conf"
+echo "mk-installer: baked plan $(basename "$PLAN") -> /plan.conf"
 
 echo "mk-installer: build the bundled target repo (base-system + grub + font + keymaps)"
 install -d "$LIVE/repo"
@@ -157,12 +163,20 @@ install -d "$_dry/var/db/xbps/keys"; cp /var/db/xbps/keys/*.plist "$_dry/var/db/
 # `linux` -> firmware, so without this the bundled repo re-bundles the ~1.2G of
 # firmware the target will never use either.
 firmware_firewall "$_dry"
+# The bundled repo must carry the SAME kernel the target installs (7.2), not
+# base-system's LTS `linux` (linux6.18).  Ignore linux/linux6.18 in the closure
+# resolver and name linux7.2 explicitly, matching plan.c's target firewall +
+# explicit linux7.2 install -- so the offline target install resolves cleanly.
+cat >> "$_dry/etc/xbps.d/00-appliance-lean.conf" <<'CONF'
+ignorepkg=linux
+ignorepkg=linux6.18
+CONF
 # libffi: the dom0 swm-wl's one runtime lib base-system does not pull (see
 # installer/bits.sh RUNDEPS).  cryptsetup: plan.c installs it INTO the target
 # for encrypt=yes (dracut's crypt module needs it in the target).  Bundle both
 # so the offline install can add them.
 XBPS_ARCH=x86_64 xbps-install -y -S $REPOS -c "$LIVE/repo" -r "$_dry" -D \
-    base-system grub-x86_64-efi terminus-font xkeyboard-config libffi cryptsetup
+    base-system linux7.2 linux-base grub-x86_64-efi terminus-font xkeyboard-config libffi cryptsetup
 rm -rf "$_dry"
 xbps-rindex -a "$LIVE"/repo/*.xbps
 echo "mk-installer: repo holds $(ls "$LIVE"/repo/*.xbps 2>/dev/null | wc -l) packages"

@@ -145,6 +145,13 @@ v_yesno(const char *s)
 	return (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0 ? 0 : -1);
 }
 
+/* session: which default session bits.sh generates -- "host" or "container". */
+static int
+v_session(const char *s)
+{
+	return (strcmp(s, "host") == 0 || strcmp(s, "container") == 0 ? 0 : -1);
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -167,6 +174,8 @@ static const struct field fields[] = {
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
 	{ "encrypt",		offsetof(struct install_answer, encrypt),	0, v_yesno },
+	{ "session",		offsetof(struct install_answer, session),	0, v_session },
+	{ "gpu",		offsetof(struct install_answer, gpu),		0, v_yesno },
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
@@ -306,5 +315,7 @@ answer_free(struct install_answer *ans)
 	free(ans->repo);
 	free(ans->serial_console);
 	free(ans->encrypt);
+	free(ans->session);
+	free(ans->gpu);
 	memset(ans, 0, sizeof(*ans));
 }

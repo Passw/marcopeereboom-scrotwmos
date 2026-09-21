@@ -249,6 +249,15 @@ static pid_t			 bar_extra_pid;
 
 static struct wl_event_source	*privsep_watch_source;
 
+#ifdef SWM_DOM0
+/* Set by action_poweroff(); main() exits PRIVSEP_EXIT_POWEROFF so the root
+ * monitor powers the box off (dom0 power button).  SWM_DOM0 is set ONLY by
+ * the dom0 appliance build, so this whole feature is absent from the naked
+ * and byol compositors -- the power button cannot act there, by compilation
+ * and not merely by config. */
+static int			poweroff_requested;
+#endif
+
 static void	restack_ws(struct swm_screen *, struct swm_region *);
 static void	win_group_reparent(struct swm_win *, struct wlr_scene_tree *);
 
@@ -2449,6 +2458,26 @@ action_quit(void)
 	wl_display_terminate(wl_dpy);
 }
 
+#ifdef SWM_DOM0
+/*
+ * Power off the machine (dom0 appliance only; SWM_DOM0).  Intercepted from
+ * XF86PowerOff, so the physical power button is the operator's shutdown on
+ * an appliance that runs no login, no getty, and — deliberately — no acpid
+ * or any other resident daemon: the compositor is already the seat server
+ * and already sees every input device, so the power key is just another key.
+ * We do not reboot(2) here: the compositor is unprivileged.  We terminate
+ * the loop so the normal teardown runs (which sends BUS_shutdown to the
+ * containers), then main() exits with PRIVSEP_EXIT_POWEROFF and the root
+ * monitor powers the box off.
+ */
+static void
+action_poweroff(void)
+{
+	poweroff_requested = 1;
+	wl_display_terminate(wl_dpy);
+}
+#endif
+
 static void
 action_ws(int idx)
 {
@@ -2573,9 +2602,24 @@ move_win_to_ws(struct swm_screen *s, struct swm_win *w,
 	TAILQ_INSERT_TAIL(&s->priority, w, priority_entry);
 
 	/* Hide if target ws is not visible. */
-	if (nws->r == NULL && WL_WIN(w)->scene_tree != NULL)
-		wlr_scene_node_set_enabled(&WL_WIN(w)->scene_tree->node,
-		    false);
+	if (nws->r == NULL) {
+		struct wl_win	*ww = WL_WIN(w);
+
+		if (ww->scene_tree != NULL)
+			wlr_scene_node_set_enabled(&ww->scene_tree->node,
+			    false);
+		/*
+		 * A container/bus surface shares the daemon's one composited
+		 * frame, so disabling the local scene node is not enough: tell
+		 * scrotwmd to exclude it (BUS_STATE_HIDDEN), exactly as
+		 * switch_workspace does on its hide loop.  Without this the
+		 * daemon keeps compositing the moved surface into the shared
+		 * frame at its old slot and its pixels linger on the source
+		 * workspace until the next switch runs that loop.
+		 */
+		if (wl_win_is_bus(ww))
+			send_surface_configure(ww->bus_session, ww);
+	}
 }
 
 static void
@@ -5283,6 +5327,35 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		key_set_pressed(event->keycode, true);
 		return;
 	}
+
+#ifdef SWM_DOM0
+	/*
+	 * Power button (dom0 appliance build only — SWM_DOM0): intercept
+	 * before the lock and shortcut-inhibitor guards, exactly like VT
+	 * switch above, so the operator's shutdown is ALWAYS available — a
+	 * locked screen or a fullscreen client that grabbed
+	 * keyboard-shortcuts-inhibit must not be able to suppress it.  This
+	 * whole block is absent from the naked and byol compositors, so the
+	 * power button cannot act there regardless of config.  Gated further
+	 * on the bind existing (only the dom0 config binds "poweroff" to
+	 * XF86PowerOff); !key_is_pressed keeps a held button from re-firing.
+	 */
+	if (nsyms == 1 &&
+	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+	    !key_is_pressed(event->keycode)) {
+		struct swm_binding	*bp;
+
+		bp = binding_lookup(mods, KEYBIND, (uint32_t)syms[0]);
+		if (bp == NULL)
+			bp = binding_lookup(SWM_MOD_ANY, KEYBIND,
+			    (uint32_t)syms[0]);
+		if (bp != NULL && bp->action == FN_POWEROFF) {
+			key_set_pressed(event->keycode, true);
+			action_poweroff();
+			return;
+		}
+	}
+#endif
 
 	/* Track releases before the lock guard — a key pressed before
 	 * lock and released during lock must clear the pressed table,
@@ -9629,6 +9702,18 @@ main(int argc, char **argv)
 	wlr_backend_destroy(backend);
 	wl_display_destroy(wl_dpy);
 	swm_shutdown(ctx);
+
+#ifdef SWM_DOM0
+	/*
+	 * dom0 power button (SWM_DOM0 build only): the interception asked
+	 * for an orderly shutdown.  We are the unprivileged compositor and
+	 * never power the box off ourselves -- we exit with
+	 * PRIVSEP_EXIT_POWEROFF and the root monitor (our parent) reaps that
+	 * status and calls reboot(2).  Absent entirely from naked/byol.
+	 */
+	if (poweroff_requested)
+		return (PRIVSEP_EXIT_POWEROFF);
+#endif
 
 	return (0);
 }

@@ -48,6 +48,12 @@ struct install_answer {
 	char	*repo;		/* xbps repo URL or local path		*/
 	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/
 	char	*encrypt;	/* "yes" to LUKS the root; unset = plaintext */
+	char	*session;	/* default session: "host" (bare) or "container";
+				   unset = host.  bits.sh generates dom0.conf	*/
+	char	*gpu;		/* "yes" to pass a render node to sessions;
+				   unset/"no" = software.  A container session
+				   with gpu=yes fails hard where no render node
+				   exists (e.g. qemu without virgl)		*/
 };
 
 /* The default repo when the answer file names none. */

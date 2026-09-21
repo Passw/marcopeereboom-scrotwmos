@@ -77,8 +77,12 @@ qmp_connect(const char *path)
 
 	nap(200);
 	drain(fd);				/* server greeting */
-	if (send(fd, "{\"execute\":\"qmp_capabilities\"}\n", 30, 0) < 0)
-		err(1, "send qmp_capabilities");
+	{
+		const char	*m = "{\"execute\":\"qmp_capabilities\"}\n";
+
+		if (send(fd, m, strlen(m), 0) < 0)
+			err(1, "send qmp_capabilities");
+	}
 	nap(200);
 	drain(fd);
 	return (fd);
@@ -188,7 +192,7 @@ main(int argc, char *argv[])
 	int		fd;
 
 	if (argc < 3)
-		errx(2, "usage: qmp <sock> key|type|term|shot [args]");
+		errx(2, "usage: qmp <sock> key|type|term|shot|powerdown [args]");
 	fd = qmp_connect(argv[1]);
 
 	if (strcmp(argv[2], "key") == 0) {
@@ -209,6 +213,14 @@ main(int argc, char *argv[])
 		if (argc < 4)
 			errx(2, "shot needs a path");
 		do_shot(fd, argv[3]);
+	} else if (strcmp(argv[2], "powerdown") == 0) {
+		/* ACPI power button: same as pressing it on the box. */
+		const char	*m = "{\"execute\":\"system_powerdown\"}\n";
+
+		if (send(fd, m, strlen(m), 0) < 0)
+			err(1, "send system_powerdown");
+		nap(500);
+		drain(fd);
 	} else {
 		errx(2, "unknown command: %s", argv[2]);
 	}

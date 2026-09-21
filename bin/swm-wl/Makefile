@@ -70,7 +70,7 @@ DOM0_CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
 		-Wwrite-strings -Wno-unused-parameter -ffunction-sections \
 		-fdata-sections -g -fno-omit-frame-pointer -D_GNU_SOURCE \
-		-DWLR_USE_UNSTABLE -DSWM_NO_GBM -I$(B) \
+		-DWLR_USE_UNSTABLE -DSWM_NO_GBM -DSWM_DOM0 -I$(B) \
 		$(shell $(DOM0_PKG) --cflags $(DOM0_LIBS))
 ifneq ("$(BUILDVERSION)", "")
 DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
