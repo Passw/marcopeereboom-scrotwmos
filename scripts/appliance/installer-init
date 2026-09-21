@@ -1,0 +1,96 @@
+#!/bin/sh
+# scrotwmos installer-init -- the live installer's /init.
+#
+# This is the unattended operational skin around `swmtool install`.  It runs
+# at ISO/initramfs boot, finds the plan (answer) file, runs the install, and
+# -- the whole point -- only reboots when the install actually succeeded.  A
+# failed install HALTS with a loud banner; it never reboots into a half-written,
+# bootable brick.  Built failure-path-first.
+#
+# The plan file is passed in, not baked.  Two sources, in order:
+#   1. qemu fw_cfg:  -fw_cfg name=opt/swmplan,file=plan.conf
+#                    -> /sys/firmware/qemu_fw_cfg/by_name/opt/swmplan/raw
+#   2. kernel cmdline:  swmplan=<path>   (a file already in this initramfs)
+# fw_cfg is preferred: no network, no DNS, no timeout -- deterministic.
+#
+# Everything it says goes to the serial console AND /run/install.log.
+set -u
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+LOG=/run/install.log
+
+# /init's stdout is already the kernel console (console=ttyS0 on the cmdline),
+# so a single echo reaches the serial; tee also appends it to the log.  Do NOT
+# also write /dev/ttyS0 directly -- that prints every line twice.
+say() { echo "installer: $*" | tee -a "$LOG"; }
+
+# A failure never reboots.  It shouts and drops to a shell so the box is
+# diagnosable over serial, not a silent black screen that reboots forever.
+die() {
+	say "############################################################"
+	say "INSTALL FAILED: $*"
+	say "NOT rebooting -- a half-install must never boot.  Log: $LOG"
+	say "############################################################"
+	# A rescue shell for serial diagnosis.  Loop it: if the operator exits
+	# the shell (or it hits EOF on the serial), respawning keeps PID 1 alive
+	# instead of dying into a kernel panic -- a halted installer must stay
+	# diagnosable, not panic-loop.
+	while :; do sh; done
+}
+
+mount -t proc     proc /proc 2>/dev/null
+mount -t sysfs    sys  /sys  2>/dev/null
+mount -t devtmpfs dev  /dev  2>/dev/null
+mount -t tmpfs    run  /run  2>/dev/null
+: > "$LOG"
+
+say "scrotwmos live installer"
+
+# Bring up the devices the install needs (virtio disk, etc.).
+udevd --daemon 2>/dev/null
+udevadm trigger --action=add --type=subsystems 2>/dev/null
+udevadm trigger --action=add --type=devices 2>/dev/null
+udevadm settle 2>/dev/null || true
+modprobe virtio_blk 2>/dev/null; modprobe xfs 2>/dev/null; modprobe vfat 2>/dev/null
+
+# --- find the plan -------------------------------------------------------
+PLAN=/run/swmplan.conf
+FWCFG=/sys/firmware/qemu_fw_cfg/by_name/opt/swmplan/raw
+if [ -r "$FWCFG" ]; then
+	cat "$FWCFG" > "$PLAN" || die "cannot read plan from fw_cfg"
+	say "plan: from fw_cfg ($(wc -c < "$PLAN") bytes)"
+else
+	# cmdline: swmplan=<path>.  Pure shell -- this initramfs has no grep.
+	_p=""
+	for tok in $(cat /proc/cmdline 2>/dev/null); do
+		case "$tok" in swmplan=*) _p=${tok#swmplan=} ;; esac
+	done
+	[ -n "$_p" ] || die "no plan: neither fw_cfg opt/swmplan nor swmplan= on the cmdline"
+	[ -r "$_p" ] || die "plan file not readable: $_p"
+	cp "$_p" "$PLAN" || die "cannot copy plan from $_p"
+	say "plan: from cmdline $_p ($(wc -c < "$PLAN") bytes)"
+fi
+
+# --- run the install -----------------------------------------------------
+# swmtool is the engine; it validates the plan and does the work.  Run it by its
+# real path so it finds installer/bits.sh (it resolves it relative to the
+# binary), and point bits.sh at the staged tree.  --allow-real-disk: a
+# file-backed virtio disk is not a loop device, and this is a dedicated
+# installer environment, so that is expected.  Tee everything to serial + log.
+SRC=/opt/scrotwmos/src
+export SCROTWMOS_SRC="$SRC"
+say "running: swmtool install --allow-real-disk $PLAN"
+# Capture swmtool's OWN exit, not tee's -- POSIX sh has no PIPESTATUS, so stash
+# it in a file inside the pipeline.  The reboot gate depends on this being right.
+{ "$SRC/build/installer/swmtool" install --allow-real-disk "$PLAN"; echo $? > /run/swmtool.rc; } 2>&1 | tee -a "$LOG"
+rc=$(cat /run/swmtool.rc 2>/dev/null || echo 1)
+[ "$rc" -eq 0 ] || die "swmtool install exited $rc"
+
+# --- success: flush, then reboot ----------------------------------------
+say "install OK; syncing"
+sync
+say "INSTALL COMPLETE -- rebooting into the installed disk"
+# Give the serial a moment to drain, then reboot.
+( sleep 2; reboot -f 2>/dev/null || echo b > /proc/sysrq-trigger ) &
+wait
+exec sh
