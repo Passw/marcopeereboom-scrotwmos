@@ -48,6 +48,7 @@
 #include <ctype.h>
 #include <err.h>
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
@@ -79,6 +80,10 @@ static const char	*buildstr = SWM_VERSION;
 #define KB_REPEAT_DELAY		600	/* milliseconds before repeat starts */
 #define DEFAULT_CURSOR_SIZE	24	/* default xcursor size in pixels */
 #define DEFAULT_ACCEL_SPEED	1.0	/* libinput pointer speed (-1.0..1.0) */
+#define HOTPLUG_QUIET_MS	3000	/* input must be quiet this long, then lock */
+#define INPUT_SETTLE_STEP_MS	100	/* coldplug settle poll interval */
+#define INPUT_SETTLE_QUIET_MS	400	/* input stable this long => enumerated */
+#define INPUT_SETTLE_MAX_MS	4000	/* hard cap on the settle wait */
 #define DMABUF_PROBE_SIZE	64	/* test buffer for dmabuf probe */
 #define LINUX_DMABUF_VERSION	4	/* linux-dmabuf protocol version */
 
@@ -89,6 +94,21 @@ struct wl_screen	 wscr;
 
 struct wl_display	*wl_dpy;
 struct wlr_backend	*backend;
+
+/*
+ * The boot coldplug window has closed (appliance only): from here on
+ * new_input_handler refuses input devices that appear at runtime unless
+ * allow_hotplug is set.  Stays 0 in every non-appliance build/run, so normal
+ * hotplug is unaffected.
+ *
+ * hotplug_timer is the quiet-countdown: each device that arrives during the
+ * window resets it, so the window stays open while boot devices are still
+ * enumerating and closes only once input goes quiet for one interval.  A
+ * device landing near a tick resets the clock instead of racing it -- there is
+ * no single tick to miss.
+ */
+static int			 hotplug_locked;
+static struct wl_event_source	*hotplug_timer;
 struct wlr_renderer	*renderer;
 struct wlr_allocator	*allocator;
 struct wlr_scene	*scene;
@@ -6399,12 +6419,105 @@ new_keyboard(struct wlr_input_device *device)
 	}
 }
 
+#ifdef SWM_DOM0
+/*
+ * Coldplug settle: wait for input devices to finish enumerating BEFORE the
+ * backend's one-shot scan.  USB HID probes asynchronously -- a keyboard can
+ * land a beat after PID 1 starts -- and the daemonless appliance has no
+ * reliable hotplug to pick up a device that appears after the scan (that same
+ * absence is what shuts the BadUSB vector).  So poll /sys/class/input until it
+ * has been stable briefly, bounded, then let wlr_backend_start scan.  This only
+ * orders the single coldplug scan; it is not hotplug and adds no runtime path.
+ */
+static void
+dom0_input_settle(void)
+{
+	int	last = -1, cur = 0, stable = 0, waited = 0;
+
+	for (;;) {
+		DIR		*d;
+		struct dirent	*e;
+
+		cur = 0;
+		if ((d = opendir("/sys/class/input")) != NULL) {
+			while ((e = readdir(d)) != NULL)
+				if (strncmp(e->d_name, "input", 5) == 0)
+					cur++;
+			(void)closedir(d);
+		}
+		stable = (cur == last) ? stable + INPUT_SETTLE_STEP_MS : 0;
+		last = cur;
+		if (cur > 0 && stable >= INPUT_SETTLE_QUIET_MS)
+			break;
+		if (waited >= INPUT_SETTLE_MAX_MS)
+			break;
+		{
+			struct timespec	ts = { 0, INPUT_SETTLE_STEP_MS * 1000000L };
+			(void)nanosleep(&ts, NULL);
+		}
+		waited += INPUT_SETTLE_STEP_MS;
+	}
+	warnx("input: coldplug settle: %d device(s), %dms", cur, waited);
+}
+
+/*
+ * Input has been quiet for HOTPLUG_QUIET_MS: boot enumeration has settled, so
+ * close the runtime-hotplug window.  From here new_input_handler refuses
+ * devices that appear later (unless allow_hotplug), shutting the BadUSB vector
+ * on the appliance.  Each boot device re-armed this timer, so this fires only
+ * after the last one -- there is no single tick to miss.
+ */
+static int
+hotplug_lock_cb(void *data)
+{
+	extern bool	allow_hotplug;
+
+	(void)data;
+	hotplug_locked = 1;
+	warnx("input: boot coldplug window closed; runtime hotplug %s",
+	    allow_hotplug ? "allowed (allow_hotplug=1)" : "refused (allow_hotplug=0)");
+	return (0);
+}
+#endif
+
 static void
 new_input_handler(struct wl_listener *listener, void *data)
 {
+	extern bool		 allow_hotplug;
 	struct wlr_input_device	*device = data;
 
 	(void)listener;
+
+	/* Log every input device libinput hands us -- the answer to "did the
+	 * compositor see my keyboard?" on real hardware (silence = libinput /
+	 * libudev-zero enumerated nothing). */
+	warnx("input: new %s '%s'",
+	    device->type == WLR_INPUT_DEVICE_KEYBOARD ? "keyboard" :
+	    device->type == WLR_INPUT_DEVICE_POINTER ? "pointer" :
+	    device->type == WLR_INPUT_DEVICE_TOUCH ? "touch" : "device",
+	    device->name != NULL ? device->name : "(unnamed)");
+
+	/*
+	 * Appliance hotplug lock: once the boot coldplug window has closed, a
+	 * device that appears at runtime is the BadUSB vector.  Refuse it --
+	 * do not wire it to the seat or cursor, so its events reach nothing --
+	 * unless the operator opted back in with allow_hotplug.  hotplug_locked
+	 * is only ever set on the PID-1 appliance, so a normal session is
+	 * unaffected.
+	 */
+	if (hotplug_locked && !allow_hotplug) {
+		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
+		    device->name != NULL ? device->name : "(unnamed)");
+		return;
+	}
+
+	/*
+	 * Still inside the boot window: this device is boot-present, so reset
+	 * the quiet-countdown -- the window closes only once no device has
+	 * arrived for HOTPLUG_QUIET_MS.  NULL (non-appliance) => no-op.
+	 */
+	if (hotplug_timer != NULL && !hotplug_locked)
+		wl_event_source_timer_update(hotplug_timer, HOTPLUG_QUIET_MS);
 
 	switch (device->type) {
 	case WLR_INPUT_DEVICE_KEYBOARD:
@@ -8997,6 +9110,50 @@ dom0_set_hostname(void)
 }
 
 /*
+ * Resolve LABEL=<name> to a block device by reading the XFS superblock label
+ * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
+ * hardware the disks are partitions with unpredictable names (never the qemu
+ * /dev/vdN).  Scan /sys/class/block, open each /dev node (devtmpfs made them),
+ * and match the XFS sb: magic "XFSB" at offset 0, sb_fname[12] at offset 108.
+ * Returns 0 and fills out on a match, -1 otherwise.
+ */
+static int
+xfs_label_dev(const char *label, char *out, size_t outlen)
+{
+	DIR		*d;
+	struct dirent	*e;
+	int		 found = 0;
+
+	if ((d = opendir("/sys/class/block")) == NULL)
+		return (-1);
+	while (!found && (e = readdir(d)) != NULL) {
+		char		dev[300];
+		uint8_t		sb[512];
+		char		fn[13];
+		int		fd;
+
+		if (e->d_name[0] == '.')
+			continue;
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", e->d_name);
+		if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		if (read(fd, sb, sizeof(sb)) == (ssize_t)sizeof(sb) &&
+		    sb[0] == 'X' && sb[1] == 'F' && sb[2] == 'S' &&
+		    sb[3] == 'B') {
+			memcpy(fn, sb + 108, 12);
+			fn[12] = '\0';
+			if (strncmp(fn, label, sizeof(fn)) == 0) {
+				(void)snprintf(out, outlen, "%s", dev);
+				found = 1;
+			}
+		}
+		(void)close(fd);
+	}
+	(void)closedir(d);
+	return (found ? 0 : -1);
+}
+
+/*
  * Mount the world's disks named in /etc/scrotwmos/dom0.fstab -- the container
  * rootfs at session_rootfs and the world's swmdata -- so the session driver
  * finds them mounted (it pivots into the rootfs; it does not mount the device).
@@ -9016,13 +9173,14 @@ static void
 dom0_mount_fstab(void)
 {
 	FILE	*ff = fopen("/etc/scrotwmos/dom0.fstab", "r");
-	char	 line[512], dev[256], mnt[256], fs[64], opt[32];
+	char	 line[512], dev[256], mnt[256], fs[64], opt[32], rdev[300];
 	char	*sl;
 
 	if (ff == NULL)
 		return;
 	while (fgets(line, sizeof(line), ff) != NULL) {
-		unsigned long	flags = MS_NOSUID | MS_NODEV;
+		unsigned long	 flags = MS_NOSUID | MS_NODEV;
+		const char	*src;
 
 		if (line[0] == '#' || line[0] == '\n')
 			continue;
@@ -9033,6 +9191,17 @@ dom0_mount_fstab(void)
 			flags |= MS_RDONLY;
 		if (strstr(opt, "noexec") != NULL)
 			flags |= MS_NOEXEC;
+		/* LABEL=<name>: resolve to the block device by XFS label (no udev,
+		 * and metal has no fixed /dev/vdN); else the field is the device. */
+		src = dev;
+		if (strncmp(dev, "LABEL=", 6) == 0) {
+			if (xfs_label_dev(dev + 6, rdev, sizeof(rdev)) != 0) {
+				warnx("dom0 init: no XFS disk labelled '%s' for %s",
+				    dev + 6, mnt);
+				continue;
+			}
+			src = rdev;
+		}
 		/* mountpoints are 2-level (/srv/foo); make both. */
 		sl = strrchr(mnt, '/');
 		if (sl != NULL && sl != mnt) {
@@ -9041,11 +9210,11 @@ dom0_mount_fstab(void)
 			*sl = '/';
 		}
 		(void)mkdir(mnt, 0755);
-		if (mount(dev, mnt, fs, flags, NULL) != 0)
-			warn("dom0 init: mount %s at %s", dev, mnt);
+		if (mount(src, mnt, fs, flags, NULL) != 0)
+			warn("dom0 init: mount %s (%s) at %s", dev, src, mnt);
 		else
-			warnx("dom0 init: mounted %s at %s (%s%s%s,nosuid,nodev)",
-			    dev, mnt, fs, (flags & MS_RDONLY) ? ",ro" : "",
+			warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev)",
+			    dev, src, mnt, fs, (flags & MS_RDONLY) ? ",ro" : "",
 			    (flags & MS_NOEXEC) ? ",noexec" : "");
 	}
 	(void)fclose(ff);
@@ -9120,12 +9289,54 @@ dom0_pid1_bringup(void)
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
 	(void)setenv("WLR_RENDERER", "pixman", 1);
 	(void)setenv("WLR_DRM_NO_MODIFIERS", "1", 1);
+	/* libinput's device-quirks data: the static build's compiled default
+	 * points at the build tree, absent on the appliance ("failed to find
+	 * data files").  The scrotwmos package ships the quirks here; point
+	 * libinput at them so real-hardware input is handled correctly. */
+	(void)setenv("LIBINPUT_QUIRKS_DIR", "/usr/share/libinput", 1);
 
 	/* As /init there is no -f, and the default scan finds ~/.scrotwmos.conf
 	 * or /etc/scrotwmos.conf, not the dom0 config.  Point at it explicitly
 	 * (the launcher passed -f /etc/scrotwmos/dom0.conf). */
 	if (conf_file == NULL)
 		conf_file = "/etc/scrotwmos/dom0.conf";
+}
+
+/*
+ * Read just allow_hotplug from the config, BEFORE privsep_init(), so the root
+ * monitor knows whether to run the uevent relay (only it has CAP_NET_ADMIN;
+ * the full config is parsed later, in the compositor child, after the fork).
+ * A deliberately tiny scan -- one key -- not a second parse of the whole file.
+ * Fail closed: any open/parse trouble leaves hotplug off.
+ */
+static int
+dom0_allow_hotplug_early(void)
+{
+	FILE	*fp;
+	char	 line[512];
+	int	 on = 0;
+
+	if (conf_file == NULL || (fp = fopen(conf_file, "r")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		char	*p = line, *eq, *v;
+
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p == '#' || strncmp(p, "allow_hotplug", 13) != 0)
+			continue;
+		p += 13;
+		if (*p != ' ' && *p != '\t' && *p != '=')
+			continue;		/* a longer key that starts alike */
+		if ((eq = strchr(p, '=')) == NULL)
+			continue;
+		v = eq + 1;
+		while (*v == ' ' || *v == '\t')
+			v++;
+		on = (atoi(v) != 0);		/* last assignment wins */
+	}
+	(void)fclose(fp);
+	return (on);
 }
 #endif /* SWM_DOM0 */
 
@@ -9202,8 +9413,12 @@ main(int argc, char **argv)
 	 * PID 1 -- a dev run of the dom0 build under a shell is not init.
 	 */
 	if (getpid() == 1) {
+		extern int	privsep_allow_hotplug;
+
 		swm_is_pid1 = 1;
 		dom0_pid1_bringup();
+		/* Tell the monitor (pre-fork) whether to relay hotplug uevents. */
+		privsep_allow_hotplug = dom0_allow_hotplug_early();
 	}
 #endif
 
@@ -9810,6 +10025,16 @@ main(int argc, char **argv)
 	/* Children are told this; the compositor's own env is not. */
 	wl_socket_name = socket;
 
+#ifdef SWM_DOM0
+	/*
+	 * Appliance: let boot-present input (USB HID especially) finish
+	 * enumerating before the coldplug scan below, so a USB-only keyboard is
+	 * not missed.  Only PID 1; a dev/x11 run scans immediately as before.
+	 */
+	if (swm_is_pid1)
+		dom0_input_settle();
+#endif
+
 	if (!wlr_backend_start(backend)) {
 		restore_console();
 		errx(1, "the backend could not be started");
@@ -9861,6 +10086,29 @@ main(int argc, char **argv)
 	 * teardown now, not to the failure handler.
 	 */
 	startup_incomplete = 0;
+
+#ifdef SWM_DOM0
+	/*
+	 * Appliance: close the USB hotplug vector.  Boot-present input can probe
+	 * a beat after PID 1 starts (USB HID especially), so keep a window open
+	 * that each arriving device re-arms (new_input_handler), and lock once
+	 * input has been quiet for HOTPLUG_QUIET_MS -- new_input_handler then
+	 * refuses later devices unless allow_hotplug.  Only the PID-1 appliance;
+	 * a dev/x11 run keeps normal hotplug.  Fail closed: if the timer cannot
+	 * be armed, lock now rather than leave the vector open.
+	 */
+	if (swm_is_pid1) {
+		hotplug_timer = wl_event_loop_add_timer(
+		    wl_display_get_event_loop(wl_dpy), hotplug_lock_cb, NULL);
+		if (hotplug_timer != NULL)
+			wl_event_source_timer_update(hotplug_timer,
+			    HOTPLUG_QUIET_MS);
+		else {
+			warnx("hotplug lock timer failed; locking immediately");
+			hotplug_locked = 1;
+		}
+	}
+#endif
 
 	/* Main event loop. */
 	wl_display_run(wl_dpy);

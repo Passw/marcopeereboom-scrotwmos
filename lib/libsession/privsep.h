@@ -63,6 +63,15 @@ extern int	privsep_allow_host_rootfs;
 #endif
 
 /*
+ * Runtime USB hotplug toggle (allow_hotplug in dom0.conf).  Default 0: the
+ * appliance honors only input present at power-on and the monitor runs no
+ * uevent relay, so a device inserted while running is never delivered (the
+ * BadUSB defense).  The compositor sets this from the config BEFORE
+ * privsep_init(); the monitor inherits it across the fork.  Fail closed.
+ */
+extern int	privsep_allow_hotplug;
+
+/*
  * Fork and set up privilege separation.
  *
  * If euid == 0:

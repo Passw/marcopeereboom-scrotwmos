@@ -54,6 +54,9 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <linux/netlink.h>
+#endif
 
 /* Maximum sessions the monitor tracks concurrently. */
 #define MONITOR_MAX_SESSIONS	32
@@ -74,6 +77,13 @@ int				privsep_monitor_fd = -1;
 #ifndef NDEBUG
 int				privsep_allow_host_rootfs;
 #endif
+/*
+ * Runtime USB hotplug, off by default (the appliance's BadUSB defense).  Set by
+ * the compositor from allow_hotplug in dom0.conf BEFORE privsep_init(), so the
+ * root monitor -- the only process with CAP_NET_ADMIN -- knows whether to run
+ * the uevent relay below.  Fail closed: anything but an explicit 1 leaves it 0.
+ */
+int				privsep_allow_hotplug;
 
 /*
  * Compositor identity — saved before fork, used by the monitor
@@ -1066,20 +1076,98 @@ monitor_stdout_null(void)
  */
 #define MONITOR_QUIT_DEADLINE_MS	10000
 
+/*
+ * Kernel uevent relay -- ONLY when privsep_allow_hotplug (allow_hotplug=1).
+ * The compositor's libinput links libudev-zero, whose hotplug monitor listens
+ * on netlink group 0x4, a group only a device manager rebroadcasts kernel
+ * uevents onto.  The daemonless appliance has none, so without this relay a
+ * device inserted while running is never delivered to the compositor -- which
+ * is exactly the default (allow_hotplug=0): the vector stays shut.  When an
+ * operator opts in, the root monitor (it has CAP_NET_ADMIN; the compositor
+ * child does not) binds the kernel group (1) and re-sends each event to 0x4.
+ */
+#ifdef __linux__
+static int
+uevent_relay_open(void)
+{
+	struct sockaddr_nl	sa;
+	int			fd;
+
+	if (!privsep_allow_hotplug)
+		return (-1);			/* default: no delivery path */
+	fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    NETLINK_KOBJECT_UEVENT);
+	if (fd < 0) {
+		warn("monitor: uevent relay socket");
+		return (-1);
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	sa.nl_groups = 1;			/* the kernel's uevent group */
+	if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		warn("monitor: uevent relay bind");
+		(void)close(fd);
+		return (-1);
+	}
+	warnx("monitor: uevent relay on (allow_hotplug=1)");
+	return (fd);
+}
+
+static void
+uevent_relay_pump(int fd)
+{
+	struct sockaddr_nl	dst;
+	char			buf[8192];
+	ssize_t			n;
+
+	memset(&dst, 0, sizeof(dst));
+	dst.nl_family = AF_NETLINK;
+	dst.nl_groups = 0x4;			/* libudev-zero's monitor group */
+	for (;;) {
+		struct iovec	iov;
+		struct msghdr	hdr;
+
+		n = recv(fd, buf, sizeof(buf), 0);
+		if (n <= 0)
+			break;			/* drained (EAGAIN) or error */
+		memset(&iov, 0, sizeof(iov));
+		iov.iov_base = buf;
+		iov.iov_len = (size_t)n;
+		memset(&hdr, 0, sizeof(hdr));
+		hdr.msg_name = &dst;
+		hdr.msg_namelen = sizeof(dst);
+		hdr.msg_iov = &iov;
+		hdr.msg_iovlen = 1;
+		(void)sendmsg(fd, &hdr, 0);	/* re-broadcast to group 0x4 */
+	}
+}
+#else
+static int	uevent_relay_open(void) { return (-1); }
+static void	uevent_relay_pump(int fd) { (void)fd; }
+#endif
+
 static void
 monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[3];
+	struct pollfd		pfd[4];
 	struct helper_cmd	cmd;
 	struct timespec		ts;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
 	int			child_gone;	/* broke on compositor EOF/HUP */
+	int			uevent_fd;	/* -1 unless allow_hotplug */
 
 	/* Close unnecessary fds inherited from before fork. */
 	monitor_close_fds(ctl_fd, seat_fd);
 	seat_client = -1;
+
+	/*
+	 * Kernel uevent relay, off unless the operator set allow_hotplug=1.  A
+	 * failure only loses hotplug (coldplug devices still work), so it is not
+	 * fatal to the monitor.
+	 */
+	uevent_fd = uevent_relay_open();
 
 	/*
 	 * Take the console, if the launcher told us there is one.
@@ -1163,8 +1251,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		pfd[2].fd = seat_client;
 		pfd[2].events = POLLIN;
 		pfd[2].revents = 0;
+		pfd[3].fd = uevent_fd;		/* -1 => poll ignores it */
+		pfd[3].events = POLLIN;
+		pfd[3].revents = 0;
 
-		nfds = poll(pfd, 3, 1000);	/* 1s timeout for SIGCHLD */
+		nfds = poll(pfd, 4, 1000);	/* 1s timeout for SIGCHLD */
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -1187,6 +1278,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 			monitor_vt_acquire = 0;
 			seat_vt_acquire(seat_client);
 		}
+
+		/* Re-broadcast kernel uevents to the compositor's hotplug
+		 * monitor (only armed when allow_hotplug=1). */
+		if (uevent_fd >= 0 && (pfd[3].revents & POLLIN))
+			uevent_relay_pump(uevent_fd);
 
 		/*
 		 * One client at a time: the compositor.  A second
@@ -1280,6 +1376,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		kill_all_sessions();
 		break;
 	}
+
+	if (uevent_fd >= 0)
+		(void)close(uevent_fd);
 
 	/*
 	 * If we broke on the compositor's EOF/HUP before reap_sessions()

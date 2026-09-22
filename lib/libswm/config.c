@@ -77,6 +77,7 @@ conf_atoi(const char *s, int dflt)
  * through.  For now they are extern to match spectrwm.
  */
 extern struct swm_ctx	*ctx;	/* for per-screen iteration */
+extern bool		allow_hotplug;
 extern char		*bar_argv[];
 extern bool		bar_action_expand;
 extern bool		bar_at_bottom;
@@ -674,6 +675,7 @@ layout_order_reset(void)
  * Local to config.c — only setconfvalue() and configopt[] use them.
  */
 enum {
+	SWM_S_ALLOW_HOTPLUG,
 	SWM_S_BAR_ACTION,
 	SWM_S_BAR_ACTION_EXPAND,
 	SWM_S_BAR_AT_BOTTOM,
@@ -780,6 +782,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		return (1);
 
 	switch (flags) {
+	case SWM_S_ALLOW_HOTPLUG:
+		allow_hotplug = (conf_atoi(value, 0) != 0);
+		break;
 	case SWM_S_BAR_ACTION:
 		free(bar_argv[0]);
 		bar_argv[0] = expand_tilde(value);
@@ -1570,6 +1575,7 @@ setconfenv(uint8_t asop, const char *selector, const char *value,
 /* --- Dispatch table ------------------------------------------------------ */
 
 struct config_option configopt[] = {
+	{ "allow_hotplug",			setconfvalue,		SWM_S_ALLOW_HOTPLUG },
 	{ "autorun",				setautorun,		0 },
 	{ "bar_action",				setconfvalue,		SWM_S_BAR_ACTION },
 	{ "bar_action_expand",			setconfvalue,		SWM_S_BAR_ACTION_EXPAND },

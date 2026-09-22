@@ -56,6 +56,15 @@ bool		disable_border_always = false;
 bool		disable_padding = false;
 bool		disable_padding_always = false;
 
+/*
+ * Accept input devices that appear after the boot coldplug window.  Default
+ * OFF (fail closed): on the appliance a USB device inserted while running is
+ * the BadUSB vector, so only devices present at power-on are honored.  An
+ * operator can set allow_hotplug = 1 in dom0.conf to opt back in.  Enforced
+ * only when swm-wl is PID 1 (the appliance); a normal session ignores it.
+ */
+bool		allow_hotplug = false;
+
 bool		bar_enabled = true;
 int		bar_height = 0;
 bool		bar_at_bottom = false;
@@ -207,6 +216,7 @@ setup_defaults(void)
 	disable_border_always = false;
 	disable_padding = false;
 	disable_padding_always = false;
+	allow_hotplug = false;
 	bar_enabled = true;
 	bar_height = 0;
 	bar_at_bottom = false;

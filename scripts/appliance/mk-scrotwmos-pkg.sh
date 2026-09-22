@@ -101,6 +101,17 @@ zstd -dcq "$_ter" | tar -C "$DEST" -xf - ./usr/share/fonts/terminus ||
 
 # The default dom0 config (session = host: the compositor comes up and renders
 # the bar).  A config file, so xbps preserves an operator's edits on update.
+# libinput device quirks: swm-wl links libinput, which loads per-device quirks
+# from LIBINPUT_QUIRKS_DIR (the dom0 PID-1 bringup sets it to /usr/share/libinput).
+# The static build's compiled default is the build tree (absent on the appliance
+# -> "failed to find data files"), so ship the quirks from the musl prefix or
+# real hardware input is mishandled.
+_liq="$MUSLBUILD/dom0/prefix/share/libinput"
+[ -d "$_liq" ] || { echo "mk-scrotwmos-pkg: no libinput quirks at $_liq" >&2; exit 1; }
+install -d -m 0755 "$DEST/usr/share/libinput"
+cp "$_liq"/*.quirks "$DEST/usr/share/libinput/" ||
+    { echo "mk-scrotwmos-pkg: no libinput quirks copied" >&2; exit 1; }
+
 install -d -m 0755 "$DEST/etc/scrotwmos"
 cat > "$DEST/etc/scrotwmos/dom0.conf" <<'CONF'
 # scrotwmos dom0 -- shipped by the scrotwmos package (session = host).
@@ -109,6 +120,10 @@ cat > "$DEST/etc/scrotwmos/dom0.conf" <<'CONF'
 modkey			= Mod1
 session_default		= host
 bar_font		= Terminus:pixelsize=16
+# allow_hotplug = 0 (default): the appliance honors only input present at
+# power-on; a device inserted while running is refused (the BadUSB vector).
+# Set to 1 to accept runtime hotplug (needs a uevent path; off by design).
+# allow_hotplug		= 0
 CONF
 
 install -d "$OUTREPO"

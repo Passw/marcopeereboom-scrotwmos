@@ -60,6 +60,7 @@ program[term]		= foot
 bind[term]		= MOD+Shift+Return
 program[edit]		= gvim
 bind[edit]		= MOD+Shift+g
+bind[poweroff]		= XF86PowerOff
 session_isolation[work]	= container
 session_rootfs[work]	= /srv/session-root
 session_daemon[work]	= /opt/scrotwmd/scrotwmd

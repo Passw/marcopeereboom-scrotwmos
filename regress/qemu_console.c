@@ -256,6 +256,57 @@ qmp_sendkey(const char *sock, const char *chord)
 	return (0);
 }
 
+/*
+ * Hot-add a USB keyboard to the xhci0 controller at runtime, over QMP -- the
+ * post-boot BadUSB insertion the appliance must reject.  Best-effort, mirrors
+ * qmp_sendkey's connect/negotiate.
+ */
+static int
+qmp_device_add(const char *sock)
+{
+	struct sockaddr_un	sa;
+	char			buf[512];
+	int			fd, i;
+	static const char	cmd[] = "{\"execute\":\"device_add\","
+	    "\"arguments\":{\"driver\":\"usb-kbd\",\"id\":\"hotkbd\","
+	    "\"bus\":\"xhci0.0\"}}\n";
+
+	if (strlen(sock) >= sizeof(sa.sun_path))
+		return (-1);
+	memset(&sa, 0, sizeof(sa));
+	sa.sun_family = AF_UNIX;
+	(void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+	fd = -1;
+	for (i = 0; i < 50; i++) {
+		fd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (fd < 0)
+			return (-1);
+		if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0)
+			break;
+		(void)close(fd);
+		fd = -1;
+		{ struct timespec ts = { 0, 100000000 }; (void)nanosleep(&ts, NULL); }
+	}
+	if (fd < 0)
+		return (-1);
+	(void)read(fd, buf, sizeof(buf));		/* greeting */
+	{
+		static const char cap[] = "{\"execute\":\"qmp_capabilities\"}\n";
+		(void)write(fd, cap, sizeof(cap) - 1);
+	}
+	(void)read(fd, buf, sizeof(buf));
+	if (write(fd, cmd, sizeof(cmd) - 1) < 0) { (void)close(fd); return (-1); }
+	{
+		ssize_t	rn = read(fd, buf, sizeof(buf) - 1);
+		if (rn > 0) {
+			buf[rn] = '\0';
+			fprintf(stderr, "qemu_console: device_add resp: %s", buf);
+		}
+	}
+	(void)close(fd);
+	return (0);
+}
+
 /* The qemu child's process group, so a signal to us tears the whole VM down
  * (the outer `timeout` sends SIGTERM to us, not to qemu -- without this qemu is
  * orphaned and runs on).  Set after fork; the child setpgid's itself. */
@@ -283,6 +334,7 @@ main(int argc, char **argv)
 	static char	 diskbuf[8][600];
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nkeys = 0;
+	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	pid_t		 pid;
@@ -308,6 +360,12 @@ main(int argc, char **argv)
 				errx(2, "too many --key (max 16)");
 			keys[nkeys++] = arg_after(argc, argv, &i, "--key");
 		}
+		else if (strcmp(argv[i], "--usb-kbd") == 0)
+			usb_kbd = 1;
+		else if (strcmp(argv[i], "--usb-hcd") == 0)
+			usb_hcd = 1;	/* xHCI at boot, no device (for hotplug) */
+		else if (strcmp(argv[i], "--hotplug-after-marker") == 0)
+			hotplug = 1;	/* device_add usb-kbd once the marker hits */
 		else if (strcmp(argv[i], "--done") == 0)
 			done = arg_after(argc, argv, &i, "--done");
 		else if (strcmp(argv[i], "--nogo") == 0)
@@ -430,16 +488,38 @@ main(int argc, char **argv)
 	qadd(qargv, &qn, (char *)"stdio");
 	qadd(qargv, &qn, (char *)"-monitor");
 	qadd(qargv, &qn, (char *)"none");
-	if (shot != NULL) {
-		/* A QMP socket so we can screendump the framebuffer once the
-		 * marker is reached (the guest has virtio-gpu above; -display
-		 * none does not stop a screendump). */
-		if (snprintf(qmpsock, sizeof(qmpsock), "%s.qmp", shot) >=
-		    (int)sizeof(qmpsock))
-			errx(2, "shot path too long");
+	if (usb_kbd) {
+		/* A USB HID keyboard on an xHCI controller, instead of the
+		 * q35 default PS/2 keyboard -- exercises the USB_HID ->
+		 * libudev-zero -> libinput path that real hardware uses. */
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"qemu-xhci");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"usb-kbd");
+	}
+	if (usb_hcd) {
+		/* An xHCI controller present at boot but NO device: the security
+		 * test hot-adds a usb-kbd onto it AFTER the compositor is up
+		 * (--hotplug-after-marker), to prove a post-boot USB insertion is
+		 * NOT accepted (the BadUSB vector must be closed). */
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhci0");
+	}
+	if (shot != NULL || nkeys > 0 || hotplug) {
+		/* A QMP socket so we can, once the marker is reached, screendump
+		 * the framebuffer (--shot), drive keys (--key), or hot-add a USB
+		 * device (--hotplug-after-marker).  Named off the shot path when
+		 * there is one, else a private temp path. */
+		int	r = shot != NULL ?
+		    snprintf(qmpsock, sizeof(qmpsock), "%s.qmp", shot) :
+		    snprintf(qmpsock, sizeof(qmpsock),
+		    "/tmp/qemu_console.%ld.qmp", (long)getpid());
+
+		if (r >= (int)sizeof(qmpsock))
+			errx(2, "qmp path too long");
 		if (snprintf(qmparg, sizeof(qmparg),
 		    "unix:%s,server,nowait", qmpsock) >= (int)sizeof(qmparg))
-			errx(2, "shot path too long");
+			errx(2, "qmp path too long");
 		qadd(qargv, &qn, (char *)"-qmp");
 		qadd(qargv, &qn, qmparg);
 	}
@@ -579,7 +659,7 @@ main(int argc, char **argv)
 	/* Marker reached: optionally drive key chords into the session (--key,
 	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
 	 * Best-effort -- neither ever fails the run. */
-	if (rc == 0 && pid > 0 && (shot != NULL || nkeys > 0)) {
+	if (rc == 0 && pid > 0 && (shot != NULL || nkeys > 0 || hotplug)) {
 		struct timespec	ts = { 3, 0 };
 
 		(void)nanosleep(&ts, NULL);	/* let the session come up */
@@ -588,6 +668,38 @@ main(int argc, char **argv)
 
 			(void)qmp_sendkey(qmpsock, keys[i]);
 			(void)nanosleep(&kd, NULL);   /* let the app spawn + render */
+		}
+		if (hotplug) {
+			/*
+			 * Post-boot USB insertion: wait out the appliance's boot
+			 * coldplug grace (HOTPLUG_GRACE_MS in swm-wl, 5s), then
+			 * hot-add a usb-kbd and drain serial ~6s.  A locked-down
+			 * appliance must NOT enumerate it (allow_hotplug=0); the
+			 * log dumped at exit is the verdict.
+			 */
+			const char	*ws = getenv("SWM_HP_WAIT");
+			struct timespec	gw = { ws != NULL ? atoi(ws) : 8, 0 };
+
+			if (gw.tv_sec > 0)
+				(void)nanosleep(&gw, NULL); /* past boot grace */
+			(void)qmp_device_add(qmpsock);
+			deadline = time(NULL) + 6;
+			while (pid > 0 && time(NULL) < deadline) {
+				fd_set		rfds;
+				struct timeval	tv = { 1, 0 };
+				char		hb[READ_CHUNK];
+				ssize_t		n;
+
+				FD_ZERO(&rfds);
+				FD_SET(outpipe[0], &rfds);
+				if (select(outpipe[0] + 1, &rfds, NULL, NULL,
+				    &tv) > 0 && FD_ISSET(outpipe[0], &rfds)) {
+					n = read(outpipe[0], hb, sizeof(hb));
+					if (n <= 0)
+						break;
+					log_append(hb, (size_t)n);
+				}
+			}
 		}
 		if (shot != NULL) {
 			struct timespec	st = { settle, 0 };
