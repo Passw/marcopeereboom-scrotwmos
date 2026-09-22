@@ -6313,17 +6313,37 @@ new_keyboard(struct wlr_input_device *device)
 	kb = wlr_keyboard_from_input_device(device);
 	wlkb->wlr_keyboard = kb;
 
-	/* Set up XKB keymap (default layout). */
+	/* Set up the XKB keymap.  Prefer a precompiled keymap: the dom0 UKI
+	 * ships only the layout chosen at install, compiled once into
+	 * /etc/scrotwmos/keymap.xkb, so no /usr/share/X11/xkb tree (~3MB) rides
+	 * in the image.  Where that file is absent (dev, byol -- the data tree
+	 * is present there) fall back to compiling from the RMLVO defaults. */
 	xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 	if (xkb_ctx == NULL) {
 		warnx("xkb_context_new failed");
 		free(wlkb);
 		return;
 	}
-	keymap = xkb_keymap_new_from_names(xkb_ctx, NULL,
-	    XKB_KEYMAP_COMPILE_NO_FLAGS);
+	keymap = NULL;
+	{
+		FILE	*kf;
+
+		kf = fopen("/etc/scrotwmos/keymap.xkb", "r");
+		if (kf != NULL) {
+			keymap = xkb_keymap_new_from_file(xkb_ctx, kf,
+			    XKB_KEYMAP_FORMAT_TEXT_V1,
+			    XKB_KEYMAP_COMPILE_NO_FLAGS);
+			(void)fclose(kf);
+			if (keymap == NULL)
+				warnx("precompiled keymap failed to load; "
+				    "falling back to xkb data");
+		}
+	}
+	if (keymap == NULL)
+		keymap = xkb_keymap_new_from_names(xkb_ctx, NULL,
+		    XKB_KEYMAP_COMPILE_NO_FLAGS);
 	if (keymap == NULL) {
-		warnx("xkb_keymap_new_from_names failed");
+		warnx("could not build an xkb keymap");
 		xkb_context_unref(xkb_ctx);
 		free(wlkb);
 		return;

@@ -95,10 +95,10 @@ fi
 
 if [ "$FLAVOR" = host ]; then
 	# dom0 OS-initramfs (initramfs-as-OS): the self-contained scrotwmos
-	# package -- the fully-static swm-wl + its xkb/font data, NO deps --
-	# extracted as the root.  swm-wl is /init (PID 1).  No root needed (the
-	# package has no triggers); the build user extracts it and the uid map
-	# below squashes the tree to 0 in the cpio.
+	# package -- the fully-static swm-wl + the bar font, NO deps -- extracted
+	# as the root.  swm-wl is /init (PID 1).  No root needed (the package has
+	# no triggers); the build user extracts it and the uid map below squashes
+	# the tree to 0 in the cpio.
 	PKG=$(ls "$BUILD"/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
 	[ -n "$PKG" ] || die "no scrotwmos package (sh scripts/appliance/mk-scrotwmos-pkg.sh)"
 	DOM0ROOT="$OUT/dom0root"
@@ -108,6 +108,23 @@ if [ "$FLAVOR" = host ]; then
 	zstd -dcq "$PKG" | tar -C "$DOM0ROOT" -xf - ./usr ./etc ||
 	    die "extracting $PKG failed"
 	[ -x "$DOM0ROOT/usr/local/bin/swm-wl" ] || die "$PKG had no swm-wl"
+
+	# The selected keyboard layout, compiled to a self-contained keymap that
+	# swm-wl loads at boot -- so NO /usr/share/X11/xkb tree (~3MB) ships in the
+	# image.  The installer passes the operator's choice (asked first); default
+	# us.  mkkeymap links the host's libxkbcommon + reads the host's xkb data.
+	_layout="${SWM_KEYMAP_LAYOUT:-us}"
+	_mkkm="$OUT/mkkeymap"
+	if [ ! -x "$_mkkm" ] || [ "$ROOT/regress/mkkeymap.c" -nt "$_mkkm" ]; then
+		# shellcheck disable=SC2046
+		cc -O2 -o "$_mkkm" "$ROOT/regress/mkkeymap.c" \
+		    $(pkg-config --cflags --libs xkbcommon) ||
+		    die "cannot build mkkeymap (host libxkbcommon needed)"
+	fi
+	install -d "$DOM0ROOT/etc/scrotwmos"
+	"$_mkkm" "$_layout" > "$DOM0ROOT/etc/scrotwmos/keymap.xkb" ||
+	    die "mkkeymap failed for layout '$_layout'"
+
 	# The identity privsep drops the compositor to, and the mount points
 	# swm-wl's PID-1 bringup mounts onto.  /init is the static compositor.
 	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > "$DOM0ROOT/etc/passwd"

@@ -68,13 +68,12 @@ install -D -m 0755 "$WL" "$DEST/usr/local/bin/swm-wl"
 # no debug info (the unstripped build stays in the musl root for debugging).
 strip --strip-all "$DEST/usr/local/bin/swm-wl"
 
-# Bundle the DATA swm-wl reads at runtime straight into our package, instead
-# of depending on xkeyboard-config + terminus-font -- those drag fontconfig,
-# the whole X11/xcb library zoo, xkbcomp and a loader, none of which the
-# fully-static compositor uses.  Download their .xbps (zstd+tar) and extract
-# only the files we need; no rundeps, so the package is self-contained and the
-# same shape drives updates.  (End goal: bake these into swm-wl as .h and drop
-# even this data.)
+# No xkb tree in the package: the dom0 UKI ships ONLY the layout chosen at
+# install, compiled once into /etc/scrotwmos/keymap.xkb (mkkernel -f host runs
+# mkkeymap), which swm-wl loads directly -- no /usr/share/X11/xkb at runtime.
+# So the package carries just the bar font, extracted straight from the
+# terminus-font .xbps (zstd+tar), no dependency on it.  (End goal: embed the
+# font in swm-wl too and the package is only the binary.)
 MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
 MMIRROR=$MIRROR/musl
 # Download-only into a PRIVATE fake-root, so xbps writes its repo metadata
@@ -83,26 +82,10 @@ MMIRROR=$MIRROR/musl
 install -d "$CACHE/var/db/xbps/keys"
 cp /var/db/xbps/keys/*.plist "$CACHE/var/db/xbps/keys/" 2>/dev/null || true
 XBPS_ARCH=$ARCH xbps-install -y -S -r "$CACHE" -c "$CACHE/pkgs" -D \
-    -R "$MMIRROR" -R "$MMIRROR/nonfree" xkeyboard-config terminus-font >/dev/null ||
-    { echo "mk-scrotwmos-pkg: could not fetch xkeyboard-config/terminus-font" >&2; exit 1; }
-_xkb=$(ls "$CACHE"/pkgs/xkeyboard-config-*.xbps 2>/dev/null | head -1)
+    -R "$MMIRROR" -R "$MMIRROR/nonfree" terminus-font >/dev/null ||
+    { echo "mk-scrotwmos-pkg: could not fetch terminus-font" >&2; exit 1; }
 _ter=$(ls "$CACHE"/pkgs/terminus-font-*.xbps 2>/dev/null | head -1)
-[ -n "$_xkb" ] && [ -n "$_ter" ] || { echo "mk-scrotwmos-pkg: data .xbps not in cache" >&2; exit 1; }
-# xkb keymap data (libxkbcommon compiles from it at runtime).  The data lives
-# at /usr/share/xkeyboard-config-N with /usr/share/X11/xkb a symlink to it, so
-# take the whole ./usr/share (both, version-agnostic) and prune docs.
-zstd -dcq "$_xkb" | tar -C "$DEST" -xf - ./usr/share ||
-    { echo "mk-scrotwmos-pkg: no xkb data in xkeyboard-config" >&2; exit 1; }
-# Keep only the keymap data.  Drop xkeyboard-config's UI translations
-# (usr/share/locale, ~7M of .mo for every language) and the rules *.xml/*.lst
-# layout DESCRIPTIONS (for GUI pickers) -- libxkbcommon compiles from the
-# rules/<name> files + symbols/keycodes/types/compat, none of that.
-rm -rf "$DEST/usr/share/licenses" "$DEST/usr/share/man" "$DEST/usr/share/doc" \
-    "$DEST/usr/share/locale" "$DEST/usr/share/pkgconfig"
-rm -f "$DEST"/usr/share/xkeyboard-config-*/rules/*.xml \
-    "$DEST"/usr/share/xkeyboard-config-*/rules/*.lst
-[ -e "$DEST/usr/share/X11/xkb/symbols/us" ] ||
-    { echo "mk-scrotwmos-pkg: xkb data did not resolve (symlink target missing)" >&2; exit 1; }
+[ -n "$_ter" ] || { echo "mk-scrotwmos-pkg: terminus-font .xbps not in cache" >&2; exit 1; }
 # One bar font: Terminus 16 (dom0.conf bar_font).
 zstd -dcq "$_ter" | tar -C "$DEST" -xf - ./usr/share/fonts/terminus/ter-u16n.otb ||
     { echo "mk-scrotwmos-pkg: no ter-u16n.otb in terminus-font" >&2; exit 1; }
