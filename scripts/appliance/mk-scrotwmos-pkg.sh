@@ -91,9 +91,13 @@ XBPS_ARCH=$ARCH xbps-install -y -S -r "$CACHE" -c "$CACHE/pkgs" -D \
     { echo "mk-scrotwmos-pkg: could not fetch terminus-font" >&2; exit 1; }
 _ter=$(ls "$CACHE"/pkgs/terminus-font-*.xbps 2>/dev/null | head -1)
 [ -n "$_ter" ] || { echo "mk-scrotwmos-pkg: terminus-font .xbps not in cache" >&2; exit 1; }
-# One bar font: Terminus 16 (dom0.conf bar_font).
-zstd -dcq "$_ter" | tar -C "$DEST" -xf - ./usr/share/fonts/terminus/ter-u16n.otb ||
-    { echo "mk-scrotwmos-pkg: no ter-u16n.otb in terminus-font" >&2; exit 1; }
+# All Terminus .otb (~720K, every size, normal+bold) so bar_font in dom0.conf
+# can pick any pixelsize without a rebuild.  freetype reads the .otb directly;
+# the pcf/psf variants (X11/misc, kbd/consolefonts) are not extracted.
+zstd -dcq "$_ter" | tar -C "$DEST" -xf - ./usr/share/fonts/terminus ||
+    { echo "mk-scrotwmos-pkg: no terminus fonts in terminus-font" >&2; exit 1; }
+[ -e "$DEST/usr/share/fonts/terminus/ter-u16n.otb" ] ||
+    { echo "mk-scrotwmos-pkg: terminus .otb missing after extract" >&2; exit 1; }
 
 # The default dom0 config (session = host: the compositor comes up and renders
 # the bar).  A config file, so xbps preserves an operator's edits on update.
