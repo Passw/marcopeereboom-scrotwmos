@@ -18,16 +18,18 @@
 # compositor payload, so every consumer pulls ONE pinned package.
 #
 # The dom0 is the fully-static musl swm-wl (no .so, no loader).  This packages
-# it + the default dom0 config, with the two DATA packages it reads at runtime
-# as dependencies (xkeyboard-config for the xkb keymaps, terminus-font for the
-# bar font).  xbps then resolves them for every path that installs the dom0:
-#   - the UKI initramfs-as-OS  (mkkernel -f host: xbps-install into a root)
+# it + the default dom0 config + the DATA it reads at runtime (xkb keymaps and
+# one bar font), extracted straight into the package -- NO dependencies.
+# Depending on xkeyboard-config/terminus-font would drag fontconfig, the whole
+# X11/xcb library zoo, xkbcomp and a loader (~38M), none of which the static
+# compositor uses; bundling only the data keeps the package (and the UKI it
+# feeds) lean.  One self-contained package drives every path:
+#   - the UKI initramfs-as-OS  (mkkernel -f host: extract the package)
 #   - the disk install         (plan.c / bits.sh: xbps-install)
 #   - updates                  (xbps-install -u scrotwmos)
 #
 # XXX bake the xkb keymap and
-# the font into swm-wl as .h so the package needs NO data dependencies and the
-# UKI is just the one binary.  For now the data rides in as those two deps.
+# the font into swm-wl as .h so the package is just the one binary.
 #
 # usage: sh scripts/appliance/mk-scrotwmos-pkg.sh
 #   env: MUSLBUILD  the musl build dir (default ~/musl-dev/muslbuild)
@@ -59,8 +61,44 @@ PKGVER="scrotwmos-${VER}_1"
 
 # Stage the package root.
 DEST=$(mktemp -d /var/tmp/scrotwmos-pkg.XXXXXX)
-trap 'rm -rf "$DEST"' EXIT INT TERM HUP
+CACHE=$(mktemp -d /var/tmp/scrotwmos-cache.XXXXXX)
+trap 'rm -rf "$DEST" "$CACHE"' EXIT INT TERM HUP
 install -D -m 0755 "$WL" "$DEST/usr/local/bin/swm-wl"
+# Strip: the dom0 binary is the TCB and the bulk of the image; it ships with
+# no debug info (the unstripped build stays in the musl root for debugging).
+strip --strip-all "$DEST/usr/local/bin/swm-wl"
+
+# Bundle the DATA swm-wl reads at runtime straight into our package, instead
+# of depending on xkeyboard-config + terminus-font -- those drag fontconfig,
+# the whole X11/xcb library zoo, xkbcomp and a loader, none of which the
+# fully-static compositor uses.  Download their .xbps (zstd+tar) and extract
+# only the files we need; no rundeps, so the package is self-contained and the
+# same shape drives updates.  (End goal: bake these into swm-wl as .h and drop
+# even this data.)
+MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+MMIRROR=$MIRROR/musl
+# Download-only into a PRIVATE fake-root, so xbps writes its repo metadata
+# under $CACHE (not root-owned /var/db/xbps) and uses only the musl repos we
+# name (not the host's glibc default repos).
+install -d "$CACHE/var/db/xbps/keys"
+cp /var/db/xbps/keys/*.plist "$CACHE/var/db/xbps/keys/" 2>/dev/null || true
+XBPS_ARCH=$ARCH xbps-install -y -S -r "$CACHE" -c "$CACHE/pkgs" -D \
+    -R "$MMIRROR" -R "$MMIRROR/nonfree" xkeyboard-config terminus-font >/dev/null ||
+    { echo "mk-scrotwmos-pkg: could not fetch xkeyboard-config/terminus-font" >&2; exit 1; }
+_xkb=$(ls "$CACHE"/pkgs/xkeyboard-config-*.xbps 2>/dev/null | head -1)
+_ter=$(ls "$CACHE"/pkgs/terminus-font-*.xbps 2>/dev/null | head -1)
+[ -n "$_xkb" ] && [ -n "$_ter" ] || { echo "mk-scrotwmos-pkg: data .xbps not in cache" >&2; exit 1; }
+# xkb keymap data (libxkbcommon compiles from it at runtime).  The data lives
+# at /usr/share/xkeyboard-config-N with /usr/share/X11/xkb a symlink to it, so
+# take the whole ./usr/share (both, version-agnostic) and prune docs.
+zstd -dcq "$_xkb" | tar -C "$DEST" -xf - ./usr/share ||
+    { echo "mk-scrotwmos-pkg: no xkb data in xkeyboard-config" >&2; exit 1; }
+rm -rf "$DEST/usr/share/licenses" "$DEST/usr/share/man" "$DEST/usr/share/doc"
+[ -e "$DEST/usr/share/X11/xkb/symbols/us" ] ||
+    { echo "mk-scrotwmos-pkg: xkb data did not resolve (symlink target missing)" >&2; exit 1; }
+# One bar font: Terminus 16 (dom0.conf bar_font).
+zstd -dcq "$_ter" | tar -C "$DEST" -xf - ./usr/share/fonts/terminus/ter-u16n.otb ||
+    { echo "mk-scrotwmos-pkg: no ter-u16n.otb in terminus-font" >&2; exit 1; }
 
 # The default dom0 config (session = host: the compositor comes up and renders
 # the bar).  A config file, so xbps preserves an operator's edits on update.
@@ -77,8 +115,7 @@ CONF
 install -d "$OUTREPO"
 ( cd "$DEST" && xbps-create -A "$ARCH" -n "$PKGVER" \
     -m "Marco Peereboom <marco@peereboom.us>" \
-    -s "scrotwmos dom0 compositor (fully-static swm-wl)" \
-    -D "xkeyboard-config terminus-font" \
+    -s "scrotwmos dom0 compositor (fully-static swm-wl, self-contained)" \
     -F "/etc/scrotwmos/dom0.conf" \
     . )
 mv "$DEST/${PKGVER}.${ARCH}.xbps" "$OUTREPO/"

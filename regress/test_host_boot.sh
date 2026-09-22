@@ -14,33 +14,23 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The appliance's OWN kernel boots through the EFI stub.
+# The dom0 appliance boots to its compositor through the EFI stub.
 #
-# test_stub.sh proves the stub's crypto and chainload with a tiny stand-in
-# payload; it never boots a kernel.  This proves the other half: the `host`
-# kernel flavor mkkernel.sh builds is a real EFISTUB PE, and swmstub decrypts,
-# authenticates and LoadImage/StartImages it into an actually-booting Linux.
+# test_stub.sh proves the stub's crypto/chainload with a stand-in payload; this
+# proves the whole appliance: the `host` UKI (the appliance's own kernel with
+# the dom0 initramfs-as-OS compiled in -- the fully-static swm-wl as PID 1, its
+# xkb/font data, no shell, no init) is a real EFISTUB PE, and swmstub decrypts,
+# authenticates and LoadImage/StartImages it into a running compositor.
 #
-# The boot image is the appliance's own kernel with its initramfs compiled in
-# (CONFIG_INITRAMFS_SOURCE) and CONFIG_EFI_STUB=y -- one signed PE.  We seal
-# that PE with mkkeys under one username+password slot (the same libkeys the
-# installer will use), lay it on a removable-path FAT ESP with swmstub.efi and
-# keys.wrap, boot under qemu/OVMF, drive the stub's console, and wait for the
-# kernel's own banner on the serial line.  The banner is proof the whole
-# boot path ran end to end: stub -> unlock -> derive blob name -> read blob ->
-# decrypt+authenticate -> LoadImage -> StartImage -> EFISTUB -> Linux -> the
-# compiled-in initramfs unpacked -> /init exec'd.
-#
-# The success marker is the smoke /init's OWN first line ("guest-std hello",
-# scrotwmd's guest_init at PID 1), NOT the kernel banner: the banner prints
-# before the initramfs is unpacked, so stopping there would still pass if
-# CONFIG_INITRAMFS_SOURCE were dropped or the cpio were empty -- exactly the
-# property that defines the host flavor.  Waiting for /init's line proves the
-# initramfs is real and ran.
-#
-# This is the boot MECHANICS with a smoke initramfs; a later test swaps the
-# initramfs for the real dom0 OS with no kernel-config change, and the marker
-# then advances from the smoke init to the compositor coming up.
+# We seal that PE with mkkeys under one username+password slot, lay it on a
+# removable-path FAT ESP with swmstub.efi + keys.wrap, boot under qemu/OVMF,
+# drive the stub's console, and wait for swm-wl's OWN bring-up line -- proof
+# the whole path ran: stub -> unlock -> decrypt+authenticate -> LoadImage ->
+# StartImage -> EFISTUB -> Linux -> initramfs -> swm-wl PID 1 -> its PID-1
+# bringup (mounts, seat env) -> privsep drop to _swm -> DRM+libinput backends
+# up (libudev-zero scanning /sys, the coldplug path) -> the
+# Wayland display is served.  Reaching that line means the fully-static dom0
+# came up on virtio-gpu + virtio-input, not just that the kernel booted.
 #
 # usage: sh test_host_boot.sh
 #   env: FLAVOR  kernel flavor to boot (default host)
@@ -116,10 +106,12 @@ KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
 
 cp "$OVMF_VARS" "$WORK/vars.fd"
 LOG="$WORK/boot.log"
-INIT_MARK="guest-std hello"		# the smoke /init's first line (scrotwmd)
-# --done is the smoke /init's OWN first line, not the kernel banner: reaching
-# it means the stub unlocked, decrypted, verified and StartImage'd a PE that is
-# a real Linux kernel WHOSE compiled-in initramfs unpacked and exec'd /init.
+# swm-wl serves its Wayland socket (main.c:9682).  On the dom0 the diagnostics
+# stay on the serial console (capture_diagnostics does not redirect for PID 1),
+# so this reaches serial -- proof the whole path ran: swm-wl booted as PID 1,
+# privsep-dropped to _swm, the DRM backend came up (libudev-zero scanning /sys
+# found the virtio-gpu), a wlr_output was modeset, and the display is served.
+INIT_MARK="Running on Wayland display"
 SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM \
     --expect "username: " --send "$TEST_USER" \
@@ -133,13 +125,14 @@ grep -aqF "unlocked, world '$TEST_USER'" "$LOG" 2>/dev/null \
 	|| { sed 's/^/    /' "$LOG" 2>/dev/null | tail -20; \
 	     fail "swmstub: correct credential did not unlock the host image"; }
 
-# The kernel banner alone would pass with a dropped/empty initramfs; the
-# /init line proves the whole PE booted and its initramfs actually ran.
+# The kernel banner alone would pass with a broken initramfs or a dead
+# backend; the Wayland-display line proves swm-wl booted as PID 1 AND brought
+# up DRM+libinput (libudev-zero over /sys) and served the display.
 [ $RC -eq 0 ] && grep -aqF "$INIT_MARK" "$LOG" 2>/dev/null \
-	&& pass "swmstub: chainloaded the host PE; kernel + initramfs /init ran (EFISTUB)" \
-	|| { sed 's/^/    /' "$LOG" 2>/dev/null | tail -25; \
+	&& pass "swmstub: booted the dom0 UKI to swm-wl serving Wayland (EFISTUB)" \
+	|| { sed 's/^/    /' "$LOG" 2>/dev/null | tail -30; \
 	     sed 's/^/    /' "$WORK/drv.log" 2>/dev/null | tail -3; \
-	     fail "swmstub: the host EFISTUB kernel/initramfs did not reach /init (rc=$RC)"; }
+	     fail "swmstub: the dom0 UKI did not reach a running compositor (rc=$RC)"; }
 
 # The password must never appear on the console, on any path.
 if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then

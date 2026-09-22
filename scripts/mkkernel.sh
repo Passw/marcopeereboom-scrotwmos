@@ -91,32 +91,63 @@ if [ ! -d "$SRC" ]; then
 	tar -C "$OUT" -xf "$TARBALL"
 fi
 
-# --- smoke initramfs -------------------------------------------------------
+# --- initramfs -------------------------------------------------------------
 
-# The agent is scrotwmd, static, as make agent left it: the same
-# compositor a container runs, with the init role a guest's PID 1
-# needs (bin/scrotwmd/guest.c).
-AGENT="$BUILD/agent/scrotwmd"
-[ -x "$AGENT" ] || die "no agent at $AGENT (build with: make agent)"
-if readelf -l "$AGENT" | grep -q INTERP; then
-	die "$AGENT is not static"
-fi
-# Copied only when it changed, mtime kept: an unchanged agent is an
-# unchanged initramfs, and the kernel's build sees nothing to redo.
-cmp -s "$AGENT" "$OUT/init" || cp -p "$AGENT" "$OUT/init"
-# Written through a temp and moved only when it changed, like the
-# agent above: the kernel names this file as a prerequisite of
-# initramfs_data.cpio, so rewriting it every run rebuilds the cpio,
-# relinks vmlinux and makes a new blob out of identical inputs.
-cat > "$OUT/initramfs.list.tmp" <<EOF
+if [ "$FLAVOR" = host ]; then
+	# dom0 OS-initramfs (initramfs-as-OS): the self-contained scrotwmos
+	# package -- the fully-static swm-wl + its xkb/font data, NO deps --
+	# extracted as the root.  swm-wl is /init (PID 1).  No root needed (the
+	# package has no triggers); the build user extracts it and the uid map
+	# below squashes the tree to 0 in the cpio.
+	PKG=$(ls "$BUILD"/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
+	[ -n "$PKG" ] || die "no scrotwmos package (sh scripts/appliance/mk-scrotwmos-pkg.sh)"
+	DOM0ROOT="$OUT/dom0root"
+	rm -rf "$DOM0ROOT"; mkdir -p "$DOM0ROOT"
+	# The .xbps is a zstd+tar archive; take only its file tree (./usr ./etc),
+	# not the xbps metadata plists.
+	zstd -dcq "$PKG" | tar -C "$DOM0ROOT" -xf - ./usr ./etc ||
+	    die "extracting $PKG failed"
+	[ -x "$DOM0ROOT/usr/local/bin/swm-wl" ] || die "$PKG had no swm-wl"
+	# The identity privsep drops the compositor to, and the mount points
+	# swm-wl's PID-1 bringup mounts onto.  /init is the static compositor.
+	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > "$DOM0ROOT/etc/passwd"
+	printf 'root:x:0:\n_swm:x:989:\n' > "$DOM0ROOT/etc/group"
+	install -d -m 0700 "$DOM0ROOT/home/_swm"
+	for _d in proc sys dev run tmp dev/pts dev/shm run/scrotwmos; do
+		install -d "$DOM0ROOT/$_d"
+	done
+	ln -sf usr/local/bin/swm-wl "$DOM0ROOT/init"
+	# A dir source cannot carry a device node; a supplementary cpio-spec adds
+	# the console the kernel opens for PID 1's stdio.
+	printf 'nod /dev/console 0600 0 0 c 5 1\n' > "$OUT/dom0.devnodes"
+	ISRC="$DOM0ROOT $OUT/dom0.devnodes"
+	IUID=$(id -u); IGID=$(id -g)	# extracted as the build user; mapped to 0
+else
+	# smoke initramfs: the static agent (scrotwmd) as /init.
+	AGENT="$BUILD/agent/scrotwmd"
+	[ -x "$AGENT" ] || die "no agent at $AGENT (build with: make agent)"
+	if readelf -l "$AGENT" | grep -q INTERP; then
+		die "$AGENT is not static"
+	fi
+	# Copied only when it changed, mtime kept: an unchanged agent is an
+	# unchanged initramfs, and the kernel's build sees nothing to redo.
+	cmp -s "$AGENT" "$OUT/init" || cp -p "$AGENT" "$OUT/init"
+	# Written through a temp and moved only when it changed, like the
+	# agent above: the kernel names this file as a prerequisite of
+	# initramfs_data.cpio, so rewriting it every run rebuilds the cpio,
+	# relinks vmlinux and makes a new blob out of identical inputs.
+	cat > "$OUT/initramfs.list.tmp" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 dir /proc 0755 0 0
 file /init $OUT/init 0755 0 0
 EOF
-cmp -s "$OUT/initramfs.list.tmp" "$OUT/initramfs.list" 2>/dev/null &&
-    rm -f "$OUT/initramfs.list.tmp" ||
-    mv "$OUT/initramfs.list.tmp" "$OUT/initramfs.list"
+	cmp -s "$OUT/initramfs.list.tmp" "$OUT/initramfs.list" 2>/dev/null &&
+	    rm -f "$OUT/initramfs.list.tmp" ||
+	    mv "$OUT/initramfs.list.tmp" "$OUT/initramfs.list"
+	ISRC="$OUT/initramfs.list"
+	IUID=0; IGID=0
+fi
 
 # --- configure -------------------------------------------------------------
 
@@ -132,7 +163,9 @@ fi
 cp "$BASE" .config
 
 cat > "$OUT/local.fragment.tmp" <<EOF
-CONFIG_INITRAMFS_SOURCE="$OUT/initramfs.list"
+CONFIG_INITRAMFS_SOURCE="$ISRC"
+CONFIG_INITRAMFS_ROOT_UID=$IUID
+CONFIG_INITRAMFS_ROOT_GID=$IGID
 EOF
 cmp -s "$OUT/local.fragment.tmp" "$OUT/local.fragment" 2>/dev/null &&
     rm -f "$OUT/local.fragment.tmp" ||

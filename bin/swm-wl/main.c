@@ -8498,6 +8498,12 @@ setup_screen(void)
 /* --- Config file --------------------------------------------------------- */
 
 static const char	*conf_file;
+#ifdef SWM_DOM0
+/* Set when swm-wl is the dom0 appliance PID 1: then the privsep monitor IS
+ * PID 1, so the compositor child's parent being PID 1 is the healthy state,
+ * not a dead launcher.  Guards the getppid()==1 "launcher gone" exit below. */
+static int		swm_is_pid1;
+#endif
 
 /*
  * Reset every config global to its compiled-in default.
@@ -8858,6 +8864,10 @@ preflight(void)
 	 * read; only a real console session hides it.  Tell that user,
 	 * once, where it will go.
 	 */
+#ifdef SWM_DOM0
+	if (swm_is_pid1)	/* dom0: diagnostics stay on serial, not a file */
+		return;
+#endif
 	if (getenv("WLR_BACKENDS") != NULL || getenv("DISPLAY") != NULL ||
 	    getenv("WAYLAND_DISPLAY") != NULL || !isatty(STDERR_FILENO))
 		return;
@@ -8881,6 +8891,17 @@ capture_diagnostics(void)
 	int		 fd;
 	char		 buf[PATH_MAX];
 
+#ifdef SWM_DOM0
+	/*
+	 * The dom0 appliance's stderr is the serial console (console=ttyS0),
+	 * NOT the graphical VT -- the compositor renders to DRM and never
+	 * touches the serial line.  Serial IS the appliance's captured
+	 * diagnostic channel, so keep everything on it; redirecting to
+	 * an ephemeral /run tmpfs would lose the log at reboot.
+	 */
+	if (swm_is_pid1)
+		return;
+#endif
 	if (session == NULL || !isatty(STDERR_FILENO))
 		return;
 	logpath = diag_log_path(buf, sizeof(buf));
@@ -9047,8 +9068,10 @@ main(int argc, char **argv)
 	 * monitor and the compositor child both see it.  Only when actually
 	 * PID 1 -- a dev run of the dom0 build under a shell is not init.
 	 */
-	if (getpid() == 1)
+	if (getpid() == 1) {
+		swm_is_pid1 = 1;
 		dom0_pid1_bringup();
+	}
 #endif
 
 	/*
@@ -9117,7 +9140,11 @@ main(int argc, char **argv)
 	 */
 	if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0)
 		warn("PR_SET_PDEATHSIG");
-	if (getppid() == 1) {
+	if (getppid() == 1
+#ifdef SWM_DOM0
+	    && !swm_is_pid1	/* dom0: the monitor IS PID 1; that is healthy */
+#endif
+	    ) {
 		/* The launcher already died in the gap above. */
 		warnx("launcher gone; exiting");
 		exit(0);
