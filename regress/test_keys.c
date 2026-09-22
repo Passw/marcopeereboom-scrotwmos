@@ -244,6 +244,151 @@ kat_secretbox(void)
 	    "KAT: NaCl secretbox_open matches djb vector");
 }
 
+/* --- two-key crypto core (keypair, config signing, data keys) --- */
+
+static void
+test_sign_keypair(void)
+{
+	static const uint8_t	msg[3] = { 'a', 'b', 'c' };
+	uint8_t			pk[KEYS_SIGN_PK_LEN];
+	uint8_t			sk[KEYS_SIGN_SK_LEN];
+	uint8_t			pk2[KEYS_SIGN_PK_LEN];
+	uint8_t			sk2[KEYS_SIGN_SK_LEN];
+	uint8_t			sm[sizeof(msg) + KEYS_SIG_LEN];
+	uint8_t			mo[sizeof(msg) + KEYS_SIG_LEN];
+	unsigned long long	smlen = 0, molen = 0;
+
+	check(keys_sign_keypair(pk, sk) == 0, "keypair: makes a pair");
+	check(keys_sign_keypair(pk2, sk2) == 0, "keypair: makes a second pair");
+	/* Two generations differ -- real entropy, not a fixed key. */
+	check(!eq(pk, pk2, KEYS_SIGN_PK_LEN) &&
+	    !eq(sk, sk2, KEYS_SIGN_SK_LEN), "keypair: pairs are distinct");
+	/* sk carries its own public half after the seed. */
+	check(eq(sk + (KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN), pk,
+	    KEYS_SIGN_PK_LEN), "keypair: sk embeds its pubkey");
+	/* The pair actually signs and verifies. */
+	crypto_sign(sm, &smlen, msg, sizeof(msg), sk);
+	check(crypto_sign_open(mo, &molen, sm, smlen, pk) == 0 &&
+	    molen == sizeof(msg) && eq(mo, msg, sizeof(msg)),
+	    "keypair: message verifies under its pk");
+	/* The other pair's pk must NOT verify it. */
+	check(crypto_sign_open(mo, &molen, sm, smlen, pk2) != 0,
+	    "keypair: a foreign pk is rejected");
+}
+
+/*
+ * Config is signed/verified with the generic image primitives under the
+ * ENDORSED key -- the same code path a boot image uses.  Both pre-crypto error
+ * returns (short sign buffer, short verify buffer) and every negative verify
+ * are exercised; a failed verify must clear the caller's length (olen == 0).
+ */
+static void
+test_config_sign(void)
+{
+	static const char	cfg[] = "modkey = Mod4\n";
+	const size_t		clen = sizeof(cfg) - 1;
+	uint8_t			pk[KEYS_SIGN_PK_LEN];
+	uint8_t			sk[KEYS_SIGN_SK_LEN];
+	uint8_t			pkx[KEYS_SIGN_PK_LEN];
+	uint8_t			skx[KEYS_SIGN_SK_LEN];
+	uint8_t			sig[sizeof(cfg) + KEYS_SIG_LEN];
+	uint8_t			out[sizeof(cfg) + KEYS_SIG_LEN];
+	size_t			slen, olen = 0;
+
+	check(keys_sign_keypair(pk, sk) == 0 &&
+	    keys_sign_keypair(pkx, skx) == 0, "config: two keypairs");
+	/* Sign path: an undersized out buffer is refused (returns 0). */
+	check(keys_image_sign(sk, (const uint8_t *)cfg, clen, sig,
+	    clen + KEYS_SIG_LEN - 1) == 0, "config: short sign buffer refused");
+	slen = keys_image_sign(sk, (const uint8_t *)cfg, clen, sig,
+	    sizeof(sig));
+	check(slen == clen + KEYS_SIG_LEN, "config: sign yields [sig||config]");
+	/* Good signature verifies and recovers the config exactly. */
+	check(keys_image_verify(pk, sig, slen, out, sizeof(out), &olen) == 0 &&
+	    olen == clen && eq(out, (const uint8_t *)cfg, clen),
+	    "config: endorsed pubkey recovers config");
+	/* Short output buffer: refused before crypto, length cleared. */
+	olen = 12345;
+	check(keys_image_verify(pk, sig, slen, out, slen - 1, &olen) == -1 &&
+	    olen == 0, "config: short verify buffer refused");
+	/* Wrong (non-endorsed) pubkey rejects it, no length leaks. */
+	olen = 12345;
+	check(keys_image_verify(pkx, sig, slen, out, sizeof(out),
+	    &olen) == -1 && olen == 0, "config: a foreign pubkey is rejected");
+	/* Tampered config body fails the signature. */
+	sig[KEYS_SIG_LEN + 1] ^= 0x01;
+	olen = 12345;
+	check(keys_image_verify(pk, sig, slen, out, sizeof(out), &olen) == -1 &&
+	    olen == 0, "config: a tampered body byte is rejected");
+	sig[KEYS_SIG_LEN + 1] ^= 0x01;			/* restore */
+	/* Tampered signature fails. */
+	sig[0] ^= 0x01;
+	olen = 12345;
+	check(keys_image_verify(pk, sig, slen, out, sizeof(out), &olen) == -1 &&
+	    olen == 0, "config: a tampered signature is rejected");
+	sig[0] ^= 0x01;
+	/* A truncated blob (below one signature) is refused, not read. */
+	olen = 12345;
+	check(keys_image_verify(pk, sig, KEYS_SIG_LEN - 1, out, sizeof(out),
+	    &olen) == -1 && olen == 0, "config: sub-signature length refused");
+}
+
+/*
+ * keys_data_key.  A pinned known-answer vector guards the derivation formula
+ * (label, le64 framing, full-digest length) -- determinism/distinctness alone
+ * would pass even if the formula silently changed, and this key must stay
+ * byte-stable forever or every session image becomes unopenable.
+ */
+static void
+test_data_key(void)
+{
+	static const uint8_t	kat[KEYS_DATA_KEY_LEN] = {   /* m=0x11*32,id=work */
+		    0x04,0xdd,0xd6,0xb8,0xf0,0x48,0x97,0x86,
+		    0x51,0x98,0x5c,0xcf,0xc4,0xff,0xd0,0x8a,
+		    0x10,0xd4,0x6f,0x70,0x4d,0x96,0xf8,0x4d,
+		    0x55,0xd6,0x6d,0x08,0xc8,0xe3,0x47,0xe2,
+		    0xde,0x38,0x4b,0x3d,0xf5,0x32,0xd8,0x51,
+		    0x13,0xb7,0x95,0x5e,0x2d,0x93,0x04,0xcb,
+		    0x33,0xe7,0xb8,0x51,0xef,0xfb,0x1d,0xe8,
+		    0xd2,0x60,0xc2,0x90,0x65,0xb6,0x93,0x6f
+	};
+	uint8_t	m1[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	uint8_t	a[KEYS_DATA_KEY_LEN], b[KEYS_DATA_KEY_LEN];
+	uint8_t	c[KEYS_DATA_KEY_LEN], d[KEYS_DATA_KEY_LEN];
+	uint8_t	blobk[KEYS_KEK_LEN];
+	char	maxid[KEYS_DATA_ID_MAX + 1];
+	char	longid[KEYS_DATA_ID_MAX + 2];
+
+	memset(m1, 0x11, sizeof(m1));
+	memset(m2, 0x22, sizeof(m2));
+
+	check(keys_data_key(m1, "work", a) == 0, "data_key: derives a key");
+	check(eq(a, kat, sizeof(a)), "data_key: matches the known-answer vector");
+	/* Deterministic: same master + id -> same key. */
+	check(keys_data_key(m1, "work", b) == 0 && eq(a, b, sizeof(a)),
+	    "data_key: same master+id is deterministic");
+	/* Different id -> different key (session isolation on one disk). */
+	check(keys_data_key(m1, "browser", c) == 0 && !eq(a, c, sizeof(a)),
+	    "data_key: a different id differs");
+	/* Different master (world) -> different key: this is the decoy wall. */
+	check(keys_data_key(m2, "work", d) == 0 && !eq(a, d, sizeof(a)),
+	    "data_key: a different world master differs");
+	/* Domain separation: never collides with the blob key (compare KEK-len). */
+	check(keys_blob_key(m1, "work", (const uint8_t *)"", 0, blobk) == 0 &&
+	    !eq(a, blobk, KEYS_KEK_LEN),
+	    "data_key: domain-separated from blob_key");
+	/* Boundary: exactly KEYS_DATA_ID_MAX must SUCCEED (guard is '>', not '>='). */
+	memset(maxid, 'x', KEYS_DATA_ID_MAX);
+	maxid[KEYS_DATA_ID_MAX] = '\0';
+	check(keys_data_key(m1, maxid, a) == 0, "data_key: max-length id accepted");
+	/* Over-long / empty / NULL ids are refused, not keyed. */
+	memset(longid, 'x', KEYS_DATA_ID_MAX + 1);
+	longid[KEYS_DATA_ID_MAX + 1] = '\0';
+	check(keys_data_key(m1, longid, a) == -1, "data_key: over-long id refused");
+	check(keys_data_key(m1, "", a) == -1, "data_key: empty id refused");
+	check(keys_data_key(m1, NULL, a) == -1, "data_key: NULL id refused");
+}
+
 int
 main(void)
 {
@@ -264,6 +409,11 @@ main(void)
 	kat_poly1305();
 	kat_ed25519();
 	kat_secretbox();
+
+	/* two-key crypto core */
+	test_sign_keypair();
+	test_config_sign();
+	test_data_key();
 
 	/* --- AEAD directly (with associated data) --- */
 	{

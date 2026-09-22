@@ -323,6 +323,18 @@ keys_blob_seal(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	return (ok ? (size_t)(p - out) : 0);
 }
 
+int
+keys_sign_keypair(uint8_t pk[KEYS_SIGN_PK_LEN], uint8_t sk[KEYS_SIGN_SK_LEN])
+{
+	/*
+	 * crypto_sign_keypair draws its seed from randombytes(), which this TU
+	 * backs with getentropy (see randombytes above) and which aborts rather
+	 * than return weak "randomness".  Provisioning path only -- the boot and
+	 * endorsed keys are both made here, never in the signed stub.
+	 */
+	return (crypto_sign_keypair(pk, sk) == 0 ? 0 : -1);
+}
+
 size_t
 keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN], const uint8_t *image,
     size_t imglen, uint8_t *out, size_t out_cap)

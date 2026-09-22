@@ -211,6 +211,33 @@ int	keys_blob_key(const uint8_t master[KEYS_MASTER_LEN],
 	    uint8_t key_out[KEYS_KEK_LEN]);
 
 /*
+ * Derive a world's per-image data key from the master and a stable image id
+ * (e.g. a session name).  This is the layer-2 key for a session's dm-crypt
+ * image on the FDE swmdata disk: unlocking the disk (layer 1) exposes the
+ * ciphertext, but only the world that derives this key can open its images, so
+ * a decoy that unlocked the disk still cannot read another world's sessions.
+ *
+ * Output is the FULL SHA-512 digest -- KEYS_DATA_KEY_LEN (64) bytes -- so it is
+ * strong enough to serve either consumer without silently degrading: a raw
+ * aes-256-xts key (needs 64 bytes) for plain dm-crypt (no on-disk header to
+ * leak -- the deniability-friendly path), OR a cryptsetup --key-file for a
+ * LUKS2 image.  It is NOT a password: it is high-entropy key material, so no
+ * salt here and no KDF is required on top (a LUKS consumer still gets LUKS's
+ * own volume-key indirection for free).  The plain-vs-LUKS choice is the
+ * consumer's; this only guarantees enough key material for both.
+ *
+ * SHA-512 over the master and a label distinct from the blob-name/blob-key
+ * labels, so the three master-derived values never collide.  `id` must be a
+ * NUL-terminated string with no embedded NULs ("a\0b" and "a" would key alike);
+ * it must be non-empty and no longer than KEYS_DATA_ID_MAX.  0 on success, -1
+ * on a NULL/empty/over-long id.
+ */
+#define KEYS_DATA_ID_MAX	128	/* longest image id (session name) */
+#define KEYS_DATA_KEY_LEN	64	/* full SHA-512: raw aes-256-xts or LUKS */
+int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
+	    uint8_t key_out[KEYS_DATA_KEY_LEN]);
+
+/*
  * The boot-blob envelope: a world's whole encrypted boot image on the ESP.
  * Length-prefixed, big-endian, deliberately minimal -- every field but the
  * ciphertext is fixed-size, so one length (ptlen) is all that is on the
@@ -267,6 +294,37 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
 #define KEYS_SIGN_PK_LEN	32
 #define KEYS_SIGN_SK_LEN	64	/* seed(32) || public key(32) */
 #define KEYS_SIG_LEN		64
+
+/*
+ * Generate an Ed25519 signing keypair (real entropy via getentropy).  Both
+ * signing keys the appliance uses are made with this:
+ *   - the BOOT key (the OS-roller's; signs UKIs; stashed offline), and
+ *   - the ENDORSED CONFIG key (signs dom0.conf; its public half is baked into
+ *     the boot-key-signed UKI, its private half lives only in rescue).
+ * Config is signed and verified with the SAME generic primitives as a boot
+ * image -- keys_image_sign / keys_image_verify below -- just under the endorsed
+ * key instead of the release key; no separate config-signing code exists.
+ *
+ * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the signed
+ * payload carries NO artifact-type tag, so the two roles are kept apart only by
+ * the keys themselves -- the release/boot key signs images and NOTHING else, the
+ * endorsed key signs config and NOTHING else, and the two keys are NEVER equal;
+ * each verifier pins exactly one public key and rejects the other's signature.
+ * Before either key is ever made to sign a second artifact type, add a
+ * fixed domain-tag prefix per type to the signed payload -- otherwise one
+ * artifact could be replayed where the other is expected.
+ *
+ * sk is seed(32)||pk(32); the seed IS the private key.  keys_sign_keypair
+ * cannot wipe sk (it is the caller's output buffer), so the CALLER must
+ * explicit_bzero(sk) at last use and keep it off argv/env/logs and out of any
+ * plaintext-on-disk path (the boot key is stashed offline; the endorsed key
+ * lives only in rescue).  Write/provisioning path only; never linked into the
+ * signed stub.  (tweetnacl's crypto_sign_keypair leaves its own expanded
+ * scalar on its stack unwiped -- vendored byte-for-byte, accepted on the
+ * provisioning host.)  0 on success, -1 on failure.
+ */
+int	keys_sign_keypair(uint8_t pk[KEYS_SIGN_PK_LEN],
+	    uint8_t sk[KEYS_SIGN_SK_LEN]);
 
 /*
  * Sign image under sk into out ([sig || image]); out_cap must be >=

@@ -41,9 +41,10 @@
 
 #define KEYS_HASH_LEN	64	/* crypto_hash (SHA-512) output */
 
-/* Distinct labels domain-separate the two master-derived values. */
+/* Distinct labels domain-separate the master-derived values. */
 static const char blob_name_label[] = "swmstub-blob-name";
 static const char blob_key_label[] = "swmstub-blob-key";
+static const char data_key_label[] = "swm-data-key";
 
 /* bcrypt_pbkdf has no upstream header in this vendoring; declare it. */
 int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
@@ -184,6 +185,54 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	n += saltlen;
 	crypto_hash(dg, buf, (unsigned long long)n);
 	memcpy(key_out, dg, KEYS_KEK_LEN);
+	explicit_bzero(buf, sizeof(buf));	/* held the master */
+	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
+	return (0);
+}
+
+int
+keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
+    uint8_t key_out[KEYS_DATA_KEY_LEN])
+{
+	uint8_t	buf[KEYS_MASTER_LEN + sizeof(data_key_label) + 8 +
+		    KEYS_DATA_ID_MAX];
+	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	llen = sizeof(data_key_label) - 1;
+	size_t	idlen;
+	size_t	n = 0;
+
+	/*
+	 * key = SHA-512(master || label || le64(idlen) || id) -- the FULL 64-byte
+	 * digest, so it is strong enough as a raw aes-256-xts key (plain dm-crypt)
+	 * or a LUKS key-file (see keys.h).  Mirrors keys_blob_key's framing (the
+	 * le64 length pins the boundary so no two ids can share an input) but has
+	 * no salt: this key is stable for the image's life and is high-entropy key
+	 * material, not a password.  The label differs from blob_name/blob_key so
+	 * the three master-derived values never alias.  A NULL/empty id is a caller
+	 * bug (a session with no name) and refused, not turned into a valid key.
+	 */
+	if (id == NULL)
+		return (-1);
+	idlen = strlen(id);
+	/*
+	 * idlen is bounded here to a small constant, so the sum below cannot wrap
+	 * and (unlike keys_blob_key, where flen/saltlen are bounded only by the
+	 * buffer) the second clause is defensive parity only -- kept so a future
+	 * change to KEYS_DATA_ID_MAX vs the buffer cannot silently overrun.
+	 */
+	if (idlen == 0 || idlen > KEYS_DATA_ID_MAX ||
+	    KEYS_MASTER_LEN + llen + 8 + idlen > sizeof(buf))
+		return (-1);
+	memcpy(buf + n, master, KEYS_MASTER_LEN);
+	n += KEYS_MASTER_LEN;
+	memcpy(buf + n, data_key_label, llen);
+	n += llen;
+	store_le64(buf + n, (uint64_t)idlen);
+	n += 8;
+	memcpy(buf + n, id, idlen);
+	n += idlen;
+	crypto_hash(dg, buf, (unsigned long long)n);
+	memcpy(key_out, dg, KEYS_DATA_KEY_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
 	return (0);
