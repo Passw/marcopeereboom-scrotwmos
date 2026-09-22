@@ -317,6 +317,12 @@ while read -r NAME VER SHA URL; do
 		  make install-static PREFIX="$PREFIX" LIBDIR="$PREFIX/lib" ) \
 		    > "$OUT/$NAME.build.log" 2>&1 ||
 			die "make build of $NAME failed: see $OUT/$NAME.build.log"
+		# Fail closed: the static lib + its .pc MUST be in the prefix,
+		# or the later meson deps silently fall back to a host libudev.
+		if [ "$NAME" = libudev-zero ]; then
+			[ -f "$PREFIX/lib/libudev.a" ] && [ -f "$PREFIX/lib/pkgconfig/libudev.pc" ] ||
+				die "libudev-zero: libudev.a or libudev.pc missing from the prefix after install-static"
+		fi
 	else
 		die "$NAME: no meson.build, configure or Makefile in the source"
 	fi

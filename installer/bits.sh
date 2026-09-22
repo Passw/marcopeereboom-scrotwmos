@@ -85,17 +85,19 @@ sqesc() { printf "%s" "$1" | sed "s/'/'\\\\''/g"; }
 
 # Preflight every artifact the tree tar will pull: a missing one must be
 # a clear message here, not a tar error swallowed by the pipe below.
-for _a in build/bin/swm-wl/swm-wl build/bin/swm-wl/dom0/swm-wl \
-    build/bin/swm-x11/swm-x11 \
-    build/bin/swm-web/swm-web build/bin/scrotwmd/scrotwmd \
-    build/bin/scrotwmctl/scrotwmctl build/installer/swmtool \
-    build/vmm/swm-vmm; do
+# dom0 (the desert) runs only the static swm-wl + scrotwmd; the session/byol
+# binaries are checked only when they are staged (BASE != dom0).
+for _a in build/bin/swm-wl/dom0/swm-wl build/bin/scrotwmd/scrotwmd; do
 	[ -e "$SRC/$_a" ] || \
-	    die "missing $_a (run make && make vmm && make kernel && make -C bin/swm-wl static)"
+	    die "missing $_a (make && make kernel && sudo sh scripts/appliance/mk-musl-swmwl.sh)"
 done
-# our no-wacom libinput the static dom0 swm-wl links against
-SWM_LIBINPUT=$(ls "$SRC"/build/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | head -1)
-[ -n "$SWM_LIBINPUT" ] || die "missing build/dom0/prefix/lib/libinput.so.10.* (MKAGENT_FLAVOR=dom0 mkagent.sh)"
+if [ "$BASE" != dom0 ]; then
+	for _a in build/bin/swm-wl/swm-wl build/bin/swm-x11/swm-x11 \
+	    build/bin/swm-web/swm-web build/bin/scrotwmctl/scrotwmctl \
+	    build/installer/swmtool build/vmm/swm-vmm; do
+		[ -e "$SRC/$_a" ] || die "missing $_a (run make && make vmm)"
+	done
+fi
 
 # ── runtime dependencies (minimal, justified, one at a time) ────────
 # A goal of the dom0 is a small dependency set, so this is NOT a bulk
@@ -105,17 +107,11 @@ SWM_LIBINPUT=$(ls "$SRC"/build/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | he
 # it, and prune anything that turns out unneeded.  Each entry says why.
 # (Grown from runs in a VM; start empty and add with care.)
 #
-# The static dom0 swm-wl statically links wlroots/pixman/freetype/xkbcommon,
-# so those are NOT here.  What it still needs at runtime (readelf -d on the
-# dom0 binary and our libinput): libffi, for libwayland-server's libffi-based
-# message dispatch -- linked even into a static build.  libbz2 and libudev
-# ride in with base-system + eudev; our libinput is staged as a file below;
-# everything else (xkbcommon, freetype, pixman, wlroots) is inside the binary.
-#   Without it the installed dom0's swm-wl exits at boot with
-#   "libffi.so.7: cannot open shared object file" until libffi was present).
-# Install from SWM_REPO so an offline install resolves it from the bundled
-# repo; base-system does not pull libffi on its own.
-RUNDEPS="libffi"
+# The fully-static dom0 swm-wl links EVERYTHING in (wlroots, pixman, freetype,
+# xkbcommon, libinput, libudev-zero, libffi): no .so, no loader.  So the dom0
+# desert needs NO runtime libs at all.  byol's dynamic swm-wl still needs
+# libffi (libwayland-server's message dispatch), so keep it there only.
+if [ "$BASE" = dom0 ]; then RUNDEPS=""; else RUNDEPS="libffi"; fi
 
 echo "bits: installing the proven-minimal runtime set"
 for pkg in $RUNDEPS; do
@@ -172,13 +168,9 @@ if [ "$BASE" != dom0 ]; then
 	ln -sf "$PREFIX/build/installer/swmtool" "$ROOT/usr/local/bin/swmtool"
 fi
 
-# Its one non-libc runtime dep the target does not already have: our no-wacom
-# libinput.so.10.  (libudev/libffi/libbz2 ride in with base-system.)
-_lib=$(basename "$SWM_LIBINPUT")
-install -m 0755 "$SWM_LIBINPUT" "$ROOT/usr/lib/$_lib"
-ln -sf "$_lib" "$ROOT/usr/lib/libinput.so.10"
-if [ "$ROOT" = "/" ]; then ldconfig 2>/dev/null || true
-else chroot "$ROOT" /usr/bin/ldconfig 2>/dev/null || ldconfig -r "$ROOT" 2>/dev/null || true; fi
+# No libinput.so, no ldconfig: the static dom0 swm-wl links libinput (and
+# libudev-zero) in.  byol's dynamic swm-wl uses the target's own libinput
+# package, not a staged one.
 
 # The graphical dom0's font and keymaps (the compositor layer, not the OS):
 # terminus is the bar font swm-wl reads through its static freetype;

@@ -47,7 +47,11 @@ BD=/muslbuild				# BUILDDIR inside the chroot (= $MUSLROOT/muslbuild)
 # proven root carries).  wlroots/pixman/freetype/xkbcommon/wayland/libinput
 # are built from source by mkagent into the prefix, so only their BUILD deps
 # and the compiler toolchain live in the root.
-PKGS="base-devel bash bison coreutils curl dash eudev eudev-libudev-devel \
+# No eudev/eudev-libudev-devel: libudev is libudev-zero, built static into the
+# prefix by mkagent.  Dropping the host libudev.pc means libinput/wlroots FAIL
+# LOUD if libudev-zero ever fails to install, instead of silently linking the
+# dynamic libudev and defeating the static TCB.
+PKGS="base-devel bash bison coreutils curl dash \
 expat-devel findutils grep gzip hwids libffi-devel meson ninja pkgconf \
 python3 sed tar wayland-protocols which xz"
 

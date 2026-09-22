@@ -357,8 +357,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		     * (base-files pulls only xbps-triggers; musl otherwise only
 		     * rides in transitively) */
 		    "musl", "base-files", "runit-void", "eudev",
-		    /* swm-wl runtime (wlroots/pixman/freetype are static in it) */
-		    "libffi", "xkeyboard-config", "terminus-font",
+		    /* swm-wl reads only these at runtime: xkb keymap data and the
+		     * bar font.  Everything else (wlroots/pixman/freetype/libinput/
+		     * libudev-zero/libffi) is linked into the fully-static binary. */
+		    "xkeyboard-config", "terminus-font",
 		    /* the install + boot + run script's own userland */
 		    "kbd", "xfsprogs", "dosfstools", "sed", "grep", "tar", "xbps",
 		    /* tzdata: the timezone step ln -sf's into /usr/share/zoneinfo;

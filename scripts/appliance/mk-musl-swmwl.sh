@@ -57,8 +57,8 @@ for pair in "$REPO:/scrotwmos" "/dev:/dev" "/proc:/proc" "/sys:/sys"; do
 done
 
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
-# The musl dom0 is swm-wl only -- the same thin set mk-dom0-base.sh stages
-# (swm-wl + libinput), no wlroots/mesa and no other binaries.  swm-vmm, the
+# The musl dom0 is swm-wl only -- one fully-static binary (libinput, libudev-
+# zero and wlroots linked in), no .so and no other binaries.  swm-vmm, the
 # other swm-* and swmtool are NOT part of the desert dom0 and are not built
 # here; the compositor and the libs it links are the whole job.
 # The dom0 objects and binary are removed first, so the link ALWAYS reruns.
@@ -84,6 +84,9 @@ chroot "$MUSLROOT" /bin/sh -eu -c '
 # initramfs cannot run (no loader, no .so on the desert).
 WL=$MUSLROOT$BD/bin/swm-wl/dom0/swm-wl
 [ -f "$WL" ] || { echo "mk-musl-swmwl: swm-wl did not build at $WL" >&2; exit 1; }
+# Read the ELF header first: if readelf cannot, a later `grep -c` of empty
+# output would print 0 and a corrupt binary would masquerade as fully static.
+readelf -h "$WL" >/dev/null 2>&1 || { echo "mk-musl-swmwl: $WL is not a readable ELF" >&2; exit 1; }
 ninterp=$(readelf -l "$WL" 2>/dev/null | grep -c INTERP || true)
 nneeded=$(readelf -d "$WL" 2>/dev/null | grep -c NEEDED || true)
 if [ "$ninterp" -ne 0 ] || [ "$nneeded" -ne 0 ]; then
@@ -92,4 +95,10 @@ if [ "$ninterp" -ne 0 ] || [ "$nneeded" -ne 0 ]; then
 	readelf -d "$WL" 2>/dev/null | grep NEEDED >&2 || true
 	exit 1
 fi
-echo "mk-musl-swmwl: done -> $WL (fully static: no interpreter, no DT_NEEDED)"
+# W^X: no segment may be writable AND executable (flags "RWE"), stack included.
+if readelf -lW "$WL" 2>/dev/null | grep -E 'LOAD|GNU_STACK' | grep -q 'RWE'; then
+	echo "mk-musl-swmwl: swm-wl has a W+X segment -- W^X violated:" >&2
+	readelf -lW "$WL" 2>/dev/null | grep -E 'LOAD|GNU_STACK' >&2
+	exit 1
+fi
+echo "mk-musl-swmwl: done -> $WL (fully static, W^X: no interpreter, no DT_NEEDED, no W+X segment)"

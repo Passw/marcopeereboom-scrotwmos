@@ -25,9 +25,10 @@
 # gate must run whenever the desert or the installer changes.
 #
 # Prereqs (build them first; this script only verifies):
-#   make && make vmm && make kernel && make -C bin/swm-wl static
-#   sudo sh scripts/appliance/mk-musl-swmwl.sh      # dom0 is musl
-#   sudo sh scripts/appliance/mk-installer.sh       # -> ~/installer.*
+#   make && make vmm && make kernel           # glibc bits + guest blob
+#   sudo sh scripts/appliance/mk-musl-root.sh  # musl prefix (libudev-zero)
+#   sudo sh scripts/appliance/mk-musl-swmwl.sh # fully-static musl dom0 swm-wl
+#   sudo sh scripts/appliance/mk-installer.sh  # -> ~/installer.*
 #
 # usage: sudo sh scripts/appliance/verify-dom0.sh
 #   env: KERNEL/INITRD  installer image (default ~/installer.vmlinuz[.gz])
@@ -145,6 +146,10 @@ if mount -o ro,nouuid "${LO}p2" "$M" 2>/dev/null; then
 		# /usr/local/bin/swm-wl is an ABSOLUTE symlink into the target's
 		# own tree; from the host mount it dangles, so resolve it under $M.
 		_wl=$(readlink "$M/usr/local/bin/swm-wl" 2>/dev/null)
+		# Guard existence first: readelf on a missing path prints nothing,
+		# grep -c yields 0, and a "count is 0" assert would then pass an
+		# ABSENT binary as "static".  Assert it is a real ELF, then check.
+		ck "swm-wl is present and ELF" yes "$([ -n "$_wl" ] && readelf -h "$M$_wl" >/dev/null 2>&1 && echo yes || echo no)"
 		# Fully static (no ELF interpreter, no DT_NEEDED): the dom0
 		# compositor is the TCB and links libudev-zero, not the dynamic
 		# libudev -- so it carries no loader and no .so (the

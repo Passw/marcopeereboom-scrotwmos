@@ -61,7 +61,13 @@ _dry=						# the /repo-resolver root (made later); cleaned on exit too
 [ "$(id -u)" -eq 0 ] || { echo "mk-installer: run as root" >&2; exit 1; }
 SWMTOOL=$BUILD/installer/swmtool
 [ -x "$SWMTOOL" ] || { echo "mk-installer: no swmtool at $SWMTOOL (make)" >&2; exit 1; }
-[ -x "$BUILD/bin/swm-wl/dom0/swm-wl" ] || { echo "mk-installer: no static swm-wl (make -C bin/swm-wl static)" >&2; exit 1; }
+# dom0 is musl: the compositor is the fully-static MUSL swm-wl (mk-musl-swmwl.sh),
+# not a glibc build.  Require that; a glibc/byol target uses the dynamic swm-wl.
+if [ -n "$MUSLBUILD" ]; then
+	[ -x "$MUSLBUILD/bin/swm-wl/dom0/swm-wl" ] || { echo "mk-installer: no musl static swm-wl at $MUSLBUILD/bin/swm-wl/dom0/swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)" >&2; exit 1; }
+else
+	[ -x "$BUILD/bin/swm-wl/swm-wl" ] || { echo "mk-installer: no swm-wl (make)" >&2; exit 1; }
+fi
 
 cleanup() { rm -rf "$LIVE" ${_dry:+"$_dry"}; }
 trap cleanup EXIT INT TERM
@@ -74,7 +80,7 @@ cp /var/db/xbps/keys/*.plist "$LIVE/var/db/xbps/keys/" 2>/dev/null || true
 # driver blobs (linux-firmware-network alone is 438M) that a qemu/virtio guest
 # and the thin appliance dom0 never touch.  The kernel package depends on the
 # firmware metapackage, so without this firewall the `linux` line below drags
-# it all in.  Same conf, same reason as mk-dom0-base.sh.  (A real-hardware
+# it all in.  (A real-hardware
 # image adds back only its own NIC/GPU firmware.)  This ignorepkg conf lives at
 # ROOT/etc/xbps.d and is read for every -r ROOT install below.
 firmware_firewall() {	# $1 = root to protect
@@ -133,15 +139,15 @@ install -d "$LIVE/opt/scrotwmos/src"
 #     <bin>/../../installer/bits.sh -- see installer/install.c:resolve_bits)
 #   - the fixed artifact list bits.sh itself tars into the target (binaries,
 #     the signed guest blob + sig + Image, the tree pubkey, kernel-verify.sh)
-#   - our no-wacom libinput the static dom0 swm-wl links against
+#   - the fully-static MUSL dom0 compositor (staged directly below)
 _stage=$LIVE/opt/scrotwmos/src
-# resolve the versioned libinput and Image so the glob is not left literal
-_libinput=$(cd "$REPO" && ls build/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | head -1)
-[ -n "$_libinput" ] || { echo "mk-installer: no build/dom0/prefix/lib/libinput.so.10.* (MKAGENT_FLAVOR=dom0 mkagent.sh)" >&2; exit 1; }
+# The session/byol binaries + kernel artifacts from the glibc build/ tree.
+# NO libinput.so and NO glibc dom0 swm-wl: the dom0 compositor is one
+# fully-static musl binary with libinput/libudev/libffi linked in, staged
+# straight from the musl build below.
 ( cd "$REPO" && tar cf - \
     installer/bits.sh \
     build/bin/swm-wl/swm-wl \
-    build/bin/swm-wl/dom0/swm-wl \
     build/bin/swm-x11/swm-x11 \
     build/bin/swm-web/swm-web \
     build/bin/scrotwmd/scrotwmd \
@@ -150,23 +156,26 @@ _libinput=$(cd "$REPO" && ls build/dom0/prefix/lib/libinput.so.10.* 2>/dev/null 
     build/vmm/swm-vmm \
     build/kernel/index build/kernel/index.sig \
     build/kernel/Image-guest-std-* \
-    build/dom0/prefix/lib/"$(basename "$_libinput")" \
     kernel/keys/kernel.pub \
     scripts/kernel-verify.sh \
     scripts/start-swm.sh \
 ) | tar -C "$_stage" -xf -
-# A musl target boots the MUSL swm-wl (ld-musl), not the glibc build above.
-# Overwrite the staged dom0 compositor + its libinput with the musl build so
-# bits.sh stages ld-musl binaries onto the musl dom0.  (The other staged
-# binaries are not run on the dom0 base; the compositor is what boots.)
+# The dom0 compositor: the fully-static MUSL swm-wl (no ld-musl, no .so).
+# Staged directly -- there is no glibc dom0 build any more -- and checked
+# static here so a dynamic binary never reaches the desert.
 if [ -n "$MUSLBUILD" ]; then
 	_mwl=$MUSLBUILD/bin/swm-wl/dom0/swm-wl
-	_mli=$(ls "$MUSLBUILD"/dom0/prefix/lib/libinput.so.10.* 2>/dev/null | head -1)
-	[ -x "$_mwl" ] || { echo "mk-installer: no musl swm-wl at $_mwl (rebuild it in ~/musl-dev)" >&2; exit 1; }
-	[ -n "$_mli" ] || { echo "mk-installer: no musl libinput under $MUSLBUILD/dom0/prefix/lib" >&2; exit 1; }
-	install -m 0755 "$_mwl" "$_stage/build/bin/swm-wl/dom0/swm-wl"
-	install -m 0755 "$_mli" "$_stage/build/dom0/prefix/lib/$(basename "$_mli")"
-	echo "mk-installer: staged the musl dom0 swm-wl ($(readelf -l "$_mwl" 2>/dev/null | grep -o 'ld-musl[^]]*'))"
+	[ -x "$_mwl" ] || { echo "mk-installer: no musl swm-wl at $_mwl (sudo sh scripts/appliance/mk-musl-swmwl.sh)" >&2; exit 1; }
+	_ni=$(readelf -l "$_mwl" 2>/dev/null | grep -c INTERP || true)
+	_nn=$(readelf -d "$_mwl" 2>/dev/null | grep -c NEEDED || true)
+	[ "$_ni" = 0 ] && [ "$_nn" = 0 ] || { echo "mk-installer: musl dom0 swm-wl is NOT fully static (INTERP=$_ni DT_NEEDED=$_nn)" >&2; exit 1; }
+	install -D -m 0755 "$_mwl" "$_stage/build/bin/swm-wl/dom0/swm-wl"
+	echo "mk-installer: staged the fully-static musl dom0 swm-wl"
+else
+	# glibc/byol target: no musl dom0; stage the glibc dom0 build if built.
+	[ -x "$BUILD/bin/swm-wl/dom0/swm-wl" ] &&
+	    install -D -m 0755 "$BUILD/bin/swm-wl/dom0/swm-wl" \
+	        "$_stage/build/bin/swm-wl/dom0/swm-wl"
 fi
 install -m 0755 "$REPO/scripts/appliance/installer-init" "$LIVE/init"
 # Bake a default plan into the initramfs at /plan.conf.  qemu passes the plan
@@ -197,7 +206,7 @@ CONF
 # under XBPS_ARCH=$TARGET_ARCH -- a dead repo that only reads as if it helps.
 TGT_REPOS="--repository=$TGT_MIRROR --repository=$TGT_MIRROR/nonfree"
 XBPS_ARCH=$TARGET_ARCH xbps-install -y -S $TGT_REPOS -c "$LIVE/repo" -r "$_dry" -D \
-    "$TGT_LIBC" base-files runit-void eudev libffi xkeyboard-config terminus-font \
+    "$TGT_LIBC" base-files runit-void eudev xkeyboard-config terminus-font \
     coreutils kbd util-linux xfsprogs dosfstools sed grep tar gzip kmod xbps \
     bash findutils tzdata linux7.2 linux-base grub-x86_64-efi cryptsetup
 rm -rf "$_dry"
