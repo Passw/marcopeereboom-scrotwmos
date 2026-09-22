@@ -31,6 +31,7 @@
 
 #include <sys/stat.h>		/* fchmod on the plan file */
 
+#include <dirent.h>		/* suggest zones in a region */
 #include <err.h>
 #include <signal.h>
 #include <stdio.h>
@@ -132,14 +133,29 @@ ask_disk(void)
 		printf("  %-12s %8.1f GiB%s%s\n", devs[i].name, gib,
 		    devs[i].is_nvme ? "  nvme" : "",
 		    devs[i].has_parts ? "  [has data]" : "");
-		if (big < 0 || devs[i].size > devs[big].size)
+		/*
+		 * The default must never preselect a disk that already holds
+		 * data -- one Enter would target it for a wipe.  Default to the
+		 * largest BLANK disk only; if every disk has data, offer no
+		 * default and make the operator type the name to be wiped.
+		 */
+		if (!devs[i].has_parts &&
+		    (big < 0 || devs[i].size > devs[big].size))
 			big = i;
 	}
+	if (big < 0)
+		printf("\nEvery disk has data -- there is no safe default. "
+		    "Type a disk name to WIPE it.\n");
 	for (;;) {
-		char	*pick = ask("\nTarget disk (name)", devs[big].name);
+		char	*pick = ask("\nTarget disk (name)",
+		    big >= 0 ? devs[big].name : NULL);
 
 		if (pick == NULL)
 			errx(1, "aborted");
+		if (*pick == '\0') {		/* empty with no default */
+			free(pick);
+			continue;
+		}
 		for (i = 0; i < n; i++)
 			if (strcmp(pick, devs[i].name) == 0) {
 				if (asprintf(&path, "/dev/%s", pick) < 0)
@@ -303,15 +319,49 @@ warn_deferred(const char *encrypt)
 	    "    DEFERRED -- expect clock drift.\n");
 }
 
+/*
+ * A rejected timezone that names a real region (the part before the last '/'):
+ * list that region's actual zones, so "US/CST" answers itself with US/Central,
+ * US/Eastern, ....  Best-effort; silent when it cannot help.
+ */
+static void
+suggest_timezones(const char *bad)
+{
+	char		 region[256], path[512];
+	const char	*slash;
+	DIR		*d;
+	struct dirent	*e;
+	int		 shown = 0;
+
+	slash = strrchr(bad, '/');
+	if (slash == NULL || (size_t)(slash - bad) >= sizeof(region))
+		return;
+	memcpy(region, bad, (size_t)(slash - bad));
+	region[slash - bad] = '\0';
+	if (snprintf(path, sizeof(path), "/usr/share/zoneinfo/%s", region) >=
+	    (int)sizeof(path) || (d = opendir(path)) == NULL)
+		return;
+	while ((e = readdir(d)) != NULL && shown < 24) {
+		/* skip '.'/'..' and the non-zone tab/zi files (they have a dot) */
+		if (e->d_name[0] == '.' || strchr(e->d_name, '.') != NULL)
+			continue;
+		printf("%s %s/%s", shown == 0 ? "  try:" : ",", region,
+		    e->d_name);
+		shown++;
+	}
+	if (shown > 0)
+		printf("\n");
+	(void)closedir(d);
+}
+
 int
 cmd_plan(int argc, char **argv)
 {
 	struct install_answer	 chk;
 	const char		*const bases[] = { "dom0", "byol", NULL };
 	const char		*const yesno[] = { "no", "yes", NULL };
-	const char		*const sessions[] = { "container", "host", NULL };
 	const char		*out = NULL;
-	char			*base, *kbd, *disk, *tz, *session, *gpu;
+	char			*base, *kbd, *disk, *tz;
 	char			*encrypt, *user = NULL, *pass = NULL, *host;
 	FILE			*f;
 	int			 i, dom0, rc = 0;
@@ -337,10 +387,24 @@ cmd_plan(int argc, char **argv)
 		pass = ask_password_hash();
 	}
 	host = ask("Hostname", "scrotwmos");
-	tz = ask("Timezone", "UTC");
-	session = ask_choice("Default session", sessions,
-	    dom0 ? "container" : "host");
-	gpu = ask_choice("Pass a GPU render node to sessions", yesno, "no");
+	for (;;) {			/* a real zone, not just a well-formed one */
+		tz = ask("Timezone", "UTC");
+		if (tz == NULL)
+			errx(1, "aborted");
+		if (answer_valid_timezone(tz))
+			break;
+		warnx("'%s' is not a real timezone "
+		    "(e.g. UTC, Europe/Amsterdam; see /usr/share/zoneinfo)", tz);
+		suggest_timezones(tz);
+		free(tz);
+	}
+	/*
+	 * Sessions -- containers/VMs, their GPU, net, mounts -- are NOT host
+	 * install settings; they are composed later, in a separate session
+	 * wizard that edits dom0.conf.  The install lays a plain host system;
+	 * `session`/`gpu` are deliberately absent here (bits.sh then defaults
+	 * to a bare host dom0.conf).
+	 */
 	encrypt = ask_choice("Encrypt the disk (LUKS)", yesno, "no");
 	if (strcmp(encrypt, "yes") == 0)
 		printf("\nNote: the LUKS passphrase is entered at install time "
@@ -368,8 +432,6 @@ cmd_plan(int argc, char **argv)
 	}
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
-	fprintf(f, "session        = %s\n", session);
-	fprintf(f, "gpu            = %s\n", gpu);
 	fprintf(f, "encrypt        = %s\n", encrypt);
 	if (f != stdout && fclose(f) != 0)
 		err(1, "write %s", out);
@@ -399,6 +461,6 @@ cmd_plan(int argc, char **argv)
  done:
 	if (pass != NULL) { explicit_bzero(pass, strlen(pass)); free(pass); }
 	free(base); free(kbd); free(disk); free(user); free(host);
-	free(tz); free(session); free(gpu); free(encrypt);
+	free(tz); free(encrypt);
 	return (rc);
 }

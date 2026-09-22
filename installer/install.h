@@ -204,4 +204,9 @@ int	cmd_install(int argc, char **argv);
 /* swmtool plan: interactively write an answer file. */
 int	cmd_plan(int argc, char **argv);
 
+/* True if s names a real timezone (format + an actual zoneinfo file when the
+ * tz database is present).  Lets cmd_plan re-prompt without duplicating the
+ * rule that answer_parse enforces. */
+int	answer_valid_timezone(const char *s);
+
 #endif /* SWMTOOL_INSTALL_H */

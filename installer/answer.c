@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /*
  * Value validators.  Every answer value flows into a root command or a
@@ -96,15 +97,43 @@ v_hash(const char *s)
 	return (charset(s, LOWER UPPER DIGIT "./$=,_+-", 256));
 }
 
-/* A zoneinfo path: alnum and /_+-, no '..' traversal, starts alnum. */
+/*
+ * A real timezone.  Format first: alnum and /_+-, no '..' traversal, starts
+ * alnum.  Then, when the tz database is present, the value must name an ACTUAL
+ * zone file under /usr/share/zoneinfo -- the install makes /etc/localtime point
+ * there, so a merely-well-formed name like "Foo/Bar" would give a dangling
+ * symlink and a wrong clock.  On a host with no tzdata the format check stands
+ * alone (the charset above already forbids '..' and shell metachars, so the
+ * stat path is safe to build).
+ */
 static int
 v_timezone(const char *s)
 {
+	struct stat	st;
+	char		path[512];
+
 	if (strstr(s, "..") != NULL)
 		return (-1);
 	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
 		return (-1);
-	return (charset(s, LOWER UPPER DIGIT "/_+-", 64));
+	if (charset(s, LOWER UPPER DIGIT "/_+-", 64) != 0)
+		return (-1);
+	if (stat("/usr/share/zoneinfo", &st) == 0 && S_ISDIR(st.st_mode)) {
+		if (snprintf(path, sizeof(path), "/usr/share/zoneinfo/%s", s) >=
+		    (int)sizeof(path))
+			return (-1);
+		if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+			return (-1);	/* not a real zone (or a directory) */
+	}
+	return (0);
+}
+
+/* Public wrapper so the interactive planner can re-prompt on a bad zone
+ * without duplicating the rule (one source of truth). */
+int
+answer_valid_timezone(const char *s)
+{
+	return (v_timezone(s) == 0);
 }
 
 /* A disk: a rule word, or a /dev path with a safe charset. */
