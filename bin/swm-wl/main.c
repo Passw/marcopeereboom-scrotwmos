@@ -9010,6 +9010,67 @@ dom0_pid1_bringup(void)
 	    errno != EBUSY)
 		warn("dom0 init: mount /sys/fs/cgroup");
 
+	/* Hostname from /etc/hostname, if present: PID 1 owns it, and it is the
+	 * per-world marker the sealed image carries (each world boots with its
+	 * own name).  Absent/empty file: leave the kernel default. */
+	{
+		FILE	*hf = fopen("/etc/hostname", "r");
+		char	 hn[256];
+
+		if (hf != NULL) {
+			if (fgets(hn, sizeof(hn), hf) != NULL) {
+				hn[strcspn(hn, "\r\n")] = '\0';
+				if (hn[0] != '\0' &&
+				    sethostname(hn, strlen(hn)) != 0)
+					warn("dom0 init: sethostname");
+			}
+			(void)fclose(hf);
+		}
+	}
+
+	/* World disks: mount whatever /etc/scrotwmos/dom0.fstab names -- the
+	 * container rootfs at session_rootfs and the world's swmdata -- so the
+	 * session driver finds them already mounted (it pivots into the rootfs;
+	 * it does not mount the block device).  This is config-driven and
+	 * replaces the demo shell-init's `mount -t xfs ...`; PID 1 owns mounts.
+	 * fstab-like, one per line:  <device> <mountpoint> <fstype> [ro|rw] */
+	{
+		FILE	*ff = fopen("/etc/scrotwmos/dom0.fstab", "r");
+		char	 line[512], dev[256], mnt[256], fs[64], opt[16];
+
+		if (ff != NULL) {
+			while (fgets(line, sizeof(line), ff) != NULL) {
+				unsigned long	flags = 0;
+
+				if (line[0] == '#' || line[0] == '\n')
+					continue;
+				opt[0] = '\0';
+				if (sscanf(line, "%255s %255s %63s %15s",
+				    dev, mnt, fs, opt) < 3)
+					continue;
+				if (strcmp(opt, "ro") == 0)
+					flags |= MS_RDONLY;
+				/* mountpoints are 2-level (/srv/foo); make both. */
+				{
+					char	*sl = strrchr(mnt, '/');
+					if (sl != NULL && sl != mnt) {
+						*sl = '\0';
+						(void)mkdir(mnt, 0755);
+						*sl = '/';
+					}
+				}
+				(void)mkdir(mnt, 0755);
+				if (mount(dev, mnt, fs, flags, NULL) != 0)
+					warn("dom0 init: mount %s at %s", dev, mnt);
+				else
+					warnx("dom0 init: mounted %s at %s (%s%s)",
+					    dev, mnt, fs,
+					    (flags & MS_RDONLY) ? ",ro" : "");
+			}
+			(void)fclose(ff);
+		}
+	}
+
 	/* The user the compositor child drops to; privsep refuses without it. */
 	pw = getpwnam("_swm");
 	if (pw == NULL) {

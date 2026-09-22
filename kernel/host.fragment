@@ -75,6 +75,29 @@ CONFIG_KVM=y
 CONFIG_KVM_INTEL=y
 CONFIG_KVM_AMD=y
 
+# Session tier: the dom0 runs each world's default session as a container or a
+# VM.  Containers (driver_container.c) need the cgroup memory + pids
+# controllers for session_mem_max/session_pids_max, and an overlay for the
+# read-only session rootfs.  The VM tier (swm-vmm) needs vhost-net for the
+# guest NIC and, for a routed/NAT'd guest network, a tap, a veth/bridge pair
+# and nftables NAT -- net_nat.c speaks the nftables netlink API directly (not
+# the iptables binary), so NF_TABLES + NAT, and ip_forward is a sysctl.
+CONFIG_MEMCG=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_OVERLAY_FS=y
+CONFIG_VHOST_NET=y
+CONFIG_TUN=y
+CONFIG_VETH=y
+CONFIG_BRIDGE=y
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_NETFILTER=y
+CONFIG_NETFILTER_ADVANCED=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_IPV4=y
+CONFIG_NF_NAT=y
+CONFIG_NFT_NAT=y
+
 # Filesystems the dom0 touches: XFS (swmdata data pool) and vfat (the ESP the
 # stub read the PE from; the running dom0 mounts it to update slots -- as plain
 # files on the vfat, NOT via EFI boot variables).
