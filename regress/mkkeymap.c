@@ -17,7 +17,7 @@
  *
  * The installer knows the keyboard layout the operator chose (asked first),
  * so the dom0 UKI ships ONLY that layout, compiled once here into a keymap
- * string swm-wl loads at boot (xkb_keymap_new_from_string).  The compiled
+ * file swm-wl loads at boot (xkb_keymap_new_from_file).  The compiled
  * keymap is a few tens of KB and needs no /usr/share/X11/xkb tree at runtime
  * -- that whole ~3MB data set stays on the build/install host, where this
  * runs against the host's libxkbcommon + xkeyboard-config.

@@ -40,7 +40,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 MUSLBUILD=${MUSLBUILD:-$_home/musl-dev/muslbuild}
-OUTREPO=${OUTREPO:-$REPO/build/pkg}
+OUTREPO=${OUTREPO:-${BUILDDIR:-$REPO/build}/pkg}	# match mkkernel's $BUILD/pkg
 ARCH=x86_64-musl
 
 command -v xbps-create >/dev/null 2>&1 || { echo "mk-scrotwmos-pkg: no xbps-create" >&2; exit 1; }
@@ -55,9 +55,14 @@ _nn=$(readelf -d "$WL" 2>/dev/null | grep -c NEEDED || true)
 [ "$_ni" = 0 ] && [ "$_nn" = 0 ] || { echo "mk-scrotwmos-pkg: swm-wl is NOT fully static (INTERP=$_ni DT_NEEDED=$_nn)" >&2; exit 1; }
 
 # Monotonic version from the commit count, so a newer build always wins an
-# xbps version compare (that is what makes `xbps-install -u` an update).
-VER=0.$(cd "$REPO" && git rev-list --count HEAD 2>/dev/null || echo 0)
-PKGVER="scrotwmos-${VER}_1"
+# xbps version compare (that is what makes `xbps-install -u` an update).  Fail
+# hard if git cannot answer (dubious-ownership under sudo, shallow clone, not a
+# repo): swallowing it would ship scrotwmos-0.0, which sorts LOWEST and can
+# never be updated over -- silently.
+_count=$(cd "$REPO" && git rev-list --count HEAD) ||
+    { echo "mk-scrotwmos-pkg: git rev-list failed -- cannot version the package" >&2; exit 1; }
+[ -n "$_count" ] || { echo "mk-scrotwmos-pkg: empty commit count" >&2; exit 1; }
+PKGVER="scrotwmos-0.${_count}_1"
 
 # Stage the package root.
 DEST=$(mktemp -d /var/tmp/scrotwmos-pkg.XXXXXX)

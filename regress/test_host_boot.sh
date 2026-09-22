@@ -51,7 +51,7 @@ TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 
 . "$ROOT/regress/tally.sh"
-PLAN=5
+PLAN=6
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -133,6 +133,16 @@ grep -aqF "unlocked, world '$TEST_USER'" "$LOG" 2>/dev/null \
 	|| { sed 's/^/    /' "$LOG" 2>/dev/null | tail -30; \
 	     sed 's/^/    /' "$WORK/drv.log" 2>/dev/null | tail -3; \
 	     fail "swmstub: the dom0 UKI did not reach a running compositor (rc=$RC)"; }
+
+# The keyboard must actually work, not just the display: swm-wl serves the
+# Wayland socket even if the keymap failed, so assert the keymap loaded (a
+# missing/corrupt keymap.xkb, or a lost fallback, is a silent no-input brick).
+if grep -aqE "could not build an xkb keymap|precompiled keymap failed to load" "$LOG" 2>/dev/null; then
+	sed 's/^/    /' "$LOG" 2>/dev/null | tail -15
+	fail "swm-wl: keymap did not load -- the keyboard would be dead"
+else
+	pass "swm-wl: the keymap loaded (keyboard live)"
+fi
 
 # The password must never appear on the console, on any path.
 if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then

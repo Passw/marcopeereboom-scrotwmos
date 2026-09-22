@@ -39,7 +39,11 @@ CONFIG_EFI_STUB=y
 # while kernel printk still reached ttyS0.  Serial is the appliance's
 # diagnostic channel, so PID 1's console must be ttyS0.
 CONFIG_CMDLINE_BOOL=y
-CONFIG_CMDLINE="console=tty0 console=ttyS0,115200"
+# panic=10: an appliance must recover, not wedge.  A kernel panic (incl. the
+# "Attempted to kill init" if PID 1 ever exits) reboots after 10s -- long
+# enough to capture the trace on serial, then auto-recover.  The compositor
+# monitor also reboots on an unexpected compositor exit (privsep.c).
+CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10"
 CONFIG_CMDLINE_OVERRIDE=y
 
 # virtio: boot + testable under qemu (block/console/net/rng), and the display

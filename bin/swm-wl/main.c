@@ -6305,6 +6305,7 @@ new_keyboard(struct wlr_input_device *device)
 	struct wlr_keyboard	*kb;
 	struct xkb_context	*xkb_ctx;
 	struct xkb_keymap	*keymap;
+	FILE			*kf;
 
 	wlkb = calloc(1, sizeof(*wlkb));
 	if (wlkb == NULL)
@@ -6325,19 +6326,14 @@ new_keyboard(struct wlr_input_device *device)
 		return;
 	}
 	keymap = NULL;
-	{
-		FILE	*kf;
-
-		kf = fopen("/etc/scrotwmos/keymap.xkb", "r");
-		if (kf != NULL) {
-			keymap = xkb_keymap_new_from_file(xkb_ctx, kf,
-			    XKB_KEYMAP_FORMAT_TEXT_V1,
-			    XKB_KEYMAP_COMPILE_NO_FLAGS);
-			(void)fclose(kf);
-			if (keymap == NULL)
-				warnx("precompiled keymap failed to load; "
-				    "falling back to xkb data");
-		}
+	kf = fopen("/etc/scrotwmos/keymap.xkb", "r");
+	if (kf != NULL) {
+		keymap = xkb_keymap_new_from_file(xkb_ctx, kf,
+		    XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+		(void)fclose(kf);
+		if (keymap == NULL)
+			warnx("precompiled keymap failed to load; "
+			    "falling back to xkb data");
 	}
 	if (keymap == NULL)
 		keymap = xkb_keymap_new_from_names(xkb_ctx, NULL,
@@ -8987,11 +8983,15 @@ dom0_pid1_bringup(void)
 		return;
 	}
 
-	/* The seat-socket dir and XDG_RUNTIME_DIR, owned by _swm, mode 0700. */
-	(void)mkdir(SEAT_SOCK_DIR, 0700);
-	(void)chown(SEAT_SOCK_DIR, pw->pw_uid, pw->pw_gid);
-	(void)mkdir("/run/swm", 0700);
-	(void)chown("/run/swm", pw->pw_uid, pw->pw_gid);
+	/* XDG_RUNTIME_DIR, owned by _swm 0700: the compositor child creates its
+	 * wayland socket here and nothing else re-chowns it, so warn on failure
+	 * (a root-owned /run/swm is a silent no-socket brick).  SEAT_SOCK_DIR is
+	 * created + chowned, checked, by the root seat server (seat.c) -- not
+	 * duplicated here. */
+	if (mkdir("/run/swm", 0700) != 0 && errno != EEXIST)
+		warn("dom0 init: mkdir /run/swm");
+	if (chown("/run/swm", pw->pw_uid, pw->pw_gid) != 0)
+		warn("dom0 init: chown /run/swm");
 
 	/* Runtime environment: privsep_init reads SUDO_UID/SUDO_GID; wlroots
 	 * reads WLR_*; libseat reads SEATD_SOCK/LIBSEAT_BACKEND. */

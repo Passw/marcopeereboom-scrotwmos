@@ -1325,11 +1325,22 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	/*
 	 * dom0 power button: the compositor asked for poweroff and we are
 	 * root.  Sessions and seat are down, so shut the box down.  Only
-	 * returns on failure, in which case we fall through to _exit and
-	 * runit respawns the compositor.
+	 * returns on failure, then falls through below.
 	 */
 	if (monitor_poweroff)
 		power_off();
+
+	/*
+	 * On the dom0 appliance the monitor IS PID 1 (swm-wl is /init) and
+	 * nothing supervises it -- there is no runit here.  An _exit(0) from
+	 * PID 1 panics the kernel ("Attempted to kill init"), and the signed
+	 * cmdline carries panic=... only as a backstop, so a wedged box helps
+	 * no one.  When we are PID 1, REBOOT on any unexpected compositor exit:
+	 * the appliance recovers by restarting rather than hanging.  reboot()
+	 * returns only on failure, then we fall through to _exit.
+	 */
+	if (getpid() == 1)
+		reboot(RB_AUTOBOOT);
 
 	_exit(0);
 }
