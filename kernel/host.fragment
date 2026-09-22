@@ -76,20 +76,18 @@ CONFIG_KVM_INTEL=y
 CONFIG_KVM_AMD=y
 
 # Session tier: the dom0 runs each world's default session as a container or a
-# VM.  Containers (driver_container.c) need the cgroup memory + pids
-# controllers for session_mem_max/session_pids_max, and an overlay for the
-# read-only session rootfs.  The VM tier (swm-vmm) needs vhost-net for the
-# guest NIC and, for a routed/NAT'd guest network, a tap, a veth/bridge pair
-# and nftables NAT -- net_nat.c speaks the nftables netlink API directly (not
-# the iptables binary), so NF_TABLES + NAT, and ip_forward is a sysctl.
+# VM.  Containers (driver_container.c) need the cgroup memory + pids controllers
+# for session_mem_max/session_pids_max.  The VM tier (swm-vmm) needs vhost-net
+# for the guest NIC and, for the guest's routed network, a point-to-point tap
+# (/30 per guest, host addr on the tap) + nftables masquerade -- net_nat.c
+# speaks the nftables netlink API directly and emits a "masq" expression, and
+# ip_forward is a sysctl.  (No veth/bridge/overlay: the datapath is a routed
+# tap, not a bridge, and there is no ro-rootfs overlay -- enable each with its
+# consumer, not ahead of it.)
 CONFIG_MEMCG=y
 CONFIG_CGROUP_PIDS=y
-CONFIG_OVERLAY_FS=y
 CONFIG_VHOST_NET=y
 CONFIG_TUN=y
-CONFIG_VETH=y
-CONFIG_BRIDGE=y
-CONFIG_IP_ADVANCED_ROUTER=y
 CONFIG_NETFILTER=y
 CONFIG_NETFILTER_ADVANCED=y
 CONFIG_NF_CONNTRACK=y
@@ -97,6 +95,19 @@ CONFIG_NF_TABLES=y
 CONFIG_NF_TABLES_IPV4=y
 CONFIG_NF_NAT=y
 CONFIG_NFT_NAT=y
+# The masquerade net_nat.c actually emits ("masq") is CONFIG_NFT_MASQ -- a
+# SEPARATE symbol from NFT_NAT since the nft_masq split.  Without it the
+# postrouting rule fails to load and every NAT (VM) session dies at launch.
+CONFIG_NFT_MASQ=y
+# Conntrack ALG helpers are ring-0 payload parsers (FTP PORT / IRC DCC /
+# SIP-SDP) with a long CVE history and no use to an IPv4 masquerade; the base
+# ships them =y, so pin them off the TCB (drift then catches a reintroduction).
+# CONFIG_NF_CONNTRACK_FTP is not set
+# CONFIG_NF_CONNTRACK_IRC is not set
+# CONFIG_NF_CONNTRACK_SIP is not set
+# CONFIG_NF_NAT_FTP is not set
+# CONFIG_NF_NAT_IRC is not set
+# CONFIG_NF_NAT_SIP is not set
 
 # Filesystems the dom0 touches: XFS (swmdata data pool) and vfat (the ESP the
 # stub read the PE from; the running dom0 mounts it to update slots -- as plain
@@ -159,3 +170,7 @@ CONFIG_SLAB_FREELIST_HARDENED=y
 CONFIG_SLAB_FREELIST_RANDOM=y
 CONFIG_STRICT_KERNEL_RWX=y
 CONFIG_DEBUG_WX=y
+# An oops in the TCB (now with a larger netfilter/conntrack parser reachable
+# from guest traffic) must reboot via panic=10, not limp on in a half-corrupt
+# PID-1 kernel with held locks -- convert oops to panic.
+CONFIG_PANIC_ON_OOPS=y

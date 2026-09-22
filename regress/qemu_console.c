@@ -67,7 +67,7 @@
 #include <unistd.h>
 
 #define READ_CHUNK	4096
-#define QARGV_MAX	40
+#define QARGV_MAX	48	/* 27 fixed (kvm+qmp) + 2*8 --disk + NULL */
 #define MAX_RULES	8
 
 struct rule {
@@ -196,19 +196,95 @@ qmp_screendump(const char *sock, const char *file)
 	return (0);
 }
 
+/*
+ * Send one key chord (space-separated qcodes, e.g. "meta_l shift ret") over
+ * QMP send-key -- to drive a keybind into the running session (spawn an app in
+ * the container).  Best-effort, mirrors qmp_screendump's connect.
+ */
+static int
+qmp_sendkey(const char *sock, const char *chord)
+{
+	struct sockaddr_un	sa;
+	char			cmd[1024], buf[512], tok[256];
+	const char		*p;
+	int			fd, i, first = 1, adv;
+	size_t			off;
+
+	if (strlen(sock) >= sizeof(sa.sun_path))
+		return (-1);
+	memset(&sa, 0, sizeof(sa));
+	sa.sun_family = AF_UNIX;
+	(void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+	fd = -1;
+	for (i = 0; i < 50; i++) {
+		fd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (fd < 0)
+			return (-1);
+		if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0)
+			break;
+		(void)close(fd);
+		fd = -1;
+		{ struct timespec ts = { 0, 100000000 }; (void)nanosleep(&ts, NULL); }
+	}
+	if (fd < 0)
+		return (-1);
+	(void)read(fd, buf, sizeof(buf));
+	{
+		static const char cap[] = "{\"execute\":\"qmp_capabilities\"}\n";
+		(void)write(fd, cap, sizeof(cap) - 1);
+	}
+	(void)read(fd, buf, sizeof(buf));
+	off = (size_t)snprintf(cmd, sizeof(cmd),
+	    "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[");
+	p = chord;
+	while (*p != '\0' && off < sizeof(cmd)) {
+		adv = 0;
+		if (sscanf(p, "%255s%n", tok, &adv) != 1 || adv == 0)
+			break;
+		p += adv;
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off,
+		    "%s{\"type\":\"qcode\",\"data\":\"%s\"}",
+		    first ? "" : ",", tok);
+		first = 0;
+	}
+	if (off < sizeof(cmd))
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, "]}}\n");
+	if (off >= sizeof(cmd)) { (void)close(fd); return (-1); }
+	if (write(fd, cmd, off) < 0) { (void)close(fd); return (-1); }
+	(void)read(fd, buf, sizeof(buf));
+	(void)close(fd);
+	return (0);
+}
+
+/* The qemu child's process group, so a signal to us tears the whole VM down
+ * (the outer `timeout` sends SIGTERM to us, not to qemu -- without this qemu is
+ * orphaned and runs on).  Set after fork; the child setpgid's itself. */
+static volatile sig_atomic_t	g_qemu_pgid = -1;
+
+static void
+teardown_and_exit(int sig)
+{
+	if (g_qemu_pgid > 0)
+		(void)kill(-g_qemu_pgid, SIGKILL);
+	_exit(128 + sig);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char	*ovmf = NULL, *vars = NULL, *img = NULL, *esp = NULL;
 	const char	*done = NULL, *nogo = NULL, *shot = NULL;
+	const char	*extradisks[8];
+	const char	*keys[16];
 	char		 qmpsock[PATH_MAX], qmparg[PATH_MAX + 32];
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
+	static char	 diskbuf[8][600];
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
-	int		 no_kvm = 0, max_answers = 8;
+	int		 no_kvm = 0, max_answers = 8, nextra = 0, nkeys = 0;
 	int		 inpipe[2], outpipe[2];
-	int		 i, qn, answers = 0, rc = 1, child_exited = 0;
+	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	pid_t		 pid;
 	time_t		 deadline;
 	int		 status;
@@ -222,6 +298,16 @@ main(int argc, char **argv)
 			img = arg_after(argc, argv, &i, "--img");
 		else if (strcmp(argv[i], "--esp") == 0)
 			esp = arg_after(argc, argv, &i, "--esp");
+		else if (strcmp(argv[i], "--disk") == 0) {
+			if (nextra >= 8)
+				errx(2, "too many --disk (max 8)");
+			extradisks[nextra++] = arg_after(argc, argv, &i, "--disk");
+		}
+		else if (strcmp(argv[i], "--key") == 0) {
+			if (nkeys >= 16)
+				errx(2, "too many --key (max 16)");
+			keys[nkeys++] = arg_after(argc, argv, &i, "--key");
+		}
 		else if (strcmp(argv[i], "--done") == 0)
 			done = arg_after(argc, argv, &i, "--done");
 		else if (strcmp(argv[i], "--nogo") == 0)
@@ -320,6 +406,17 @@ main(int argc, char **argv)
 			errx(2, "esp path too long");
 	}
 	qadd(qargv, &qn, disk);
+	/* Extra data disks (--disk): appended after the boot disk, so they
+	 * enumerate vdb, vdc, ... in the given order -- a world's container
+	 * rootfs and its swmdata, which the dom0's fstab mounts by device. */
+	for (d = 0; d < nextra; d++) {
+		if (snprintf(diskbuf[d], sizeof(diskbuf[d]),
+		    "file=%s,format=raw,if=virtio", extradisks[d]) >=
+		    (int)sizeof(diskbuf[d]))
+			errx(2, "disk path too long");
+		qadd(qargv, &qn, (char *)"-drive");
+		qadd(qargv, &qn, diskbuf[d]);
+	}
 	/* virtio-gpu the ONLY display: without -vga none qemu also has the
 	 * default std-VGA, OVMF draws its console there, and a screendump grabs
 	 * that (frozen at the stub) instead of the compositor on virtio-gpu. */
@@ -365,12 +462,19 @@ main(int argc, char **argv)
 		}
 		(void)close(inpipe[0]); (void)close(inpipe[1]);
 		(void)close(outpipe[0]); (void)close(outpipe[1]);
+		(void)setpgid(0, 0);	/* own group: killable as a unit */
 		execvp(qargv[0], qargv);
 		_exit(127);
 	}
 	(void)close(inpipe[0]);
 	(void)close(outpipe[1]);
 	(void)signal(SIGPIPE, SIG_IGN);
+	/* Tear qemu down if WE are signalled (the outer `timeout`/a HUP sends to
+	 * us, not to qemu): kill its process group so it never orphans. */
+	g_qemu_pgid = pid;
+	(void)signal(SIGINT, teardown_and_exit);
+	(void)signal(SIGTERM, teardown_and_exit);
+	(void)signal(SIGHUP, teardown_and_exit);
 
 	deadline = time(NULL) + timeout;
 	for (;;) {
@@ -472,15 +576,27 @@ main(int argc, char **argv)
 		}
 	}
 
-	/* Marker reached and a shot was asked for: grab the framebuffer while
-	 * qemu is still up.  Best-effort -- a failed shot never fails the run. */
-	if (rc == 0 && shot != NULL && pid > 0) {
+	/* Marker reached: optionally drive key chords into the session (--key,
+	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
+	 * Best-effort -- neither ever fails the run. */
+	if (rc == 0 && pid > 0 && (shot != NULL || nkeys > 0)) {
 		struct timespec	ts = { 3, 0 };
 
-		(void)nanosleep(&ts, NULL);	/* let the first frame paint */
-		if (qmp_screendump(qmpsock, shot) != 0)
-			fprintf(stderr, "qemu_console: screendump to %s failed\n",
-			    shot);
+		(void)nanosleep(&ts, NULL);	/* let the session come up */
+		for (i = 0; i < nkeys; i++) {
+			struct timespec	kd = { 3, 0 };
+
+			(void)qmp_sendkey(qmpsock, keys[i]);
+			(void)nanosleep(&kd, NULL);   /* let the app spawn + render */
+		}
+		if (shot != NULL) {
+			struct timespec	st = { settle, 0 };
+
+			(void)nanosleep(&st, NULL);	/* extra settle before the shot */
+			if (qmp_screendump(qmpsock, shot) != 0)
+				fprintf(stderr,
+				    "qemu_console: screendump to %s failed\n", shot);
+		}
 	}
 
 	if (pid > 0) {

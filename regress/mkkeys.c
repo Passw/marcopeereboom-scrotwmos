@@ -88,20 +88,17 @@ static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
  * stub opens and verifies) and write it to <dir-of-outfile>/<blobname>.
  */
 static void
-write_blob(const char *outfile, const char *blobname,
+write_blob(const char *dir, const char *blobname,
     const uint8_t master[KEYS_MASTER_LEN], const char *payload)
 {
 	char		 path[4096];
-	const char	*slash;
 	FILE		*out;
 	uint8_t		*pt, *sig, *env;
 	size_t		 ptlen, siglen, envcap, envlen;
 	int		 len;
 
-	slash = strrchr(outfile, '/');
-	if (slash != NULL)
-		len = snprintf(path, sizeof(path), "%.*s/%s",
-		    (int)(slash - outfile), outfile, blobname);
+	if (dir != NULL && dir[0] != '\0')
+		len = snprintf(path, sizeof(path), "%s/%s", dir, blobname);
 	else
 		len = snprintf(path, sizeof(path), "%s", blobname);
 	if (len < 0 || (size_t)len >= sizeof(path))
@@ -154,47 +151,135 @@ write_blob(const char *outfile, const char *blobname,
 	    path, envlen, ptlen);
 }
 
+/* Directory part of a path, into buf (empty string if none). */
+static void
+dir_of(const char *path, char *buf, size_t buflen)
+{
+	const char	*slash = strrchr(path, '/');
+
+	if (slash == NULL)
+		buf[0] = '\0';
+	else if ((size_t)(slash - path) >= buflen)
+		errx(1, "path too long");
+	else {
+		memcpy(buf, path, (size_t)(slash - path));
+		buf[slash - path] = '\0';
+	}
+}
+
+/*
+ * Add one world to the keystore: a fresh master, a password slot wrapping it
+ * under (user,pass), and -- if payload is non-NULL -- the world's sealed boot
+ * blob in blobdir, named by keys_blob_name(master).  Each world gets its OWN
+ * master, so its credential unwraps to its own blob (the A/B world-selector).
+ */
+static void
+add_world(struct keys_wrap *kw, const char *blobdir, const char *payload,
+    const char *user, const char *pass)
+{
+	uint8_t	master[KEYS_MASTER_LEN];
+	char	blobname[KEYS_BLOB_NAME_LEN + 1];
+
+	if (keys_gen_master(master) != 0)
+		errx(1, "keys_gen_master");
+	if (keys_slot_add(kw, KEYS_SLOT_PASSWORD, master, user, pass, 0) < 0)
+		errx(1, "keys_slot_add(%s)", user);
+	keys_blob_name(master, blobname);
+	if (payload != NULL)
+		write_blob(blobdir, blobname, master, payload);
+	explicit_bzero(master, sizeof(master));
+	printf("mkkeys: world '%s' -> blob %s\n", user, blobname);
+}
+
+/* Take a world's password from the environment (SWM_WPASS<n>, 1-based), so it
+ * is never on argv/ps; copy it out and unset it so it does not linger in the
+ * child environment the tool might exec. */
+static char *
+world_pass(int n)
+{
+	char	 var[32];
+	char	*v, *copy;
+
+	(void)snprintf(var, sizeof(var), "SWM_WPASS%d", n);
+	if ((v = getenv(var)) == NULL || v[0] == '\0')
+		errx(2, "%s must be set (the world %d password)", var, n);
+	if ((copy = strdup(v)) == NULL)
+		err(1, "strdup");
+	explicit_bzero(v, strlen(v));	/* scrub the env copy */
+	(void)unsetenv(var);
+	return (copy);
+}
+
+static void
+serialize_out(struct keys_wrap *kw, const char *outfile)
+{
+	FILE	*f;
+	uint8_t	 buf[KEYS_WRAP_WIRE_LEN];
+	size_t	 n;
+
+	n = keys_serialize(kw, buf, sizeof(buf));
+	if (n == 0)
+		errx(1, "keys_serialize");
+	if ((f = fopen(outfile, "wb")) == NULL)
+		err(1, "%s", outfile);
+	if (fwrite(buf, 1, n, f) != n)
+		err(1, "%s: write", outfile);
+	if (fclose(f) != 0)
+		err(1, "%s: close", outfile);
+}
+
 int
 main(int argc, char *argv[])
 {
-	FILE			*f;
 	struct keys_wrap	 kw;
-	size_t			 n;
 	uint8_t			 id[KEYS_ID_LEN];
-	uint8_t			 master[KEYS_MASTER_LEN];
-	uint8_t			 buf[KEYS_WRAP_WIRE_LEN];
-	char			 blobname[KEYS_BLOB_NAME_LEN + 1];
+	char			 dbuf[4096];
+	int			 i;
 
+	/*
+	 * Multi-world:
+	 *   mkkeys -m <keys.wrap> <blobdir> <user1> <payload1> [user2 payload2 ...]
+	 * Password for world <n> comes from env SWM_WPASS<n> (never argv).  Each
+	 * world has its OWN master and seals its OWN payload as a boot blob under
+	 * blobdir -- so per-world UKIs (distinct hostname/bar color) each boot only
+	 * under their credential.  The stub boots whichever world unlocks.
+	 */
+	if (argc >= 2 && strcmp(argv[1], "-m") == 0) {
+		int	w = 0;
+
+		if (argc < 6 || ((argc - 4) % 2) != 0)
+			errx(2, "usage: %s -m <keys.wrap> <blobdir> "
+			    "<user1> <payload1> [user2 payload2 ...]  "
+			    "(SWM_WPASS<n> = passwords)", argv[0]);
+		keys_init(&kw);
+		if (keys_random(id, sizeof(id)) != 0)
+			errx(1, "keys_random");
+		if (keys_set_id(&kw, id, sizeof(id)) != 0)
+			errx(1, "keys_set_id");
+		for (i = 4; i + 1 < argc; i += 2) {
+			char	*pass = world_pass(++w);
+			add_world(&kw, argv[3], argv[i + 1], argv[i], pass);
+			explicit_bzero(pass, strlen(pass));
+			free(pass);
+		}
+		serialize_out(&kw, argv[2]);
+		return (0);
+	}
+
+	/* Legacy single-world fixture: password on argv (TEST-ONLY). */
 	if (argc != 4 && argc != 5)
-		errx(2, "usage: %s <outfile> <username> <password> [payload]",
-		    argv[0]);
+		errx(2, "usage: %s <outfile> <username> <password> [payload]\n"
+		    "   or: %s -m <keys.wrap> <blobdir> <payload> <user...>",
+		    argv[0], argv[0]);
 
 	keys_init(&kw);
 	if (keys_random(id, sizeof(id)) != 0)
 		errx(1, "keys_random");
 	if (keys_set_id(&kw, id, sizeof(id)) != 0)
 		errx(1, "keys_set_id");
-	if (keys_gen_master(master) != 0)
-		errx(1, "keys_gen_master");
-	if (keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, argv[2], argv[3],
-	    0) < 0)
-		errx(1, "keys_slot_add");
-	/* Derive the blob filename and seal the payload before wiping master. */
-	keys_blob_name(master, blobname);
-	if (argc == 5)
-		write_blob(argv[1], blobname, master, argv[4]);
-	explicit_bzero(master, sizeof(master));
-
-	n = keys_serialize(&kw, buf, sizeof(buf));
-	if (n == 0)
-		errx(1, "keys_serialize");
-
-	if ((f = fopen(argv[1], "wb")) == NULL)
-		err(1, "%s", argv[1]);
-	if (fwrite(buf, 1, n, f) != n)
-		err(1, "%s: write", argv[1]);
-	if (fclose(f) != 0)
-		err(1, "%s: close", argv[1]);
+	dir_of(argv[1], dbuf, sizeof(dbuf));
+	add_world(&kw, dbuf, argc == 5 ? argv[4] : NULL, argv[2], argv[3]);
+	serialize_out(&kw, argv[1]);
 
 	return (0);
 }

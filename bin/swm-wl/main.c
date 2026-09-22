@@ -8975,6 +8975,82 @@ capture_diagnostics(void)
  * runs only when swm-wl is genuinely PID 1 (getpid() == 1), never on a nested
  * or dev run of the dom0 build.
  */
+/*
+ * Set the hostname from /etc/hostname (PID 1 owns it): it is the per-world
+ * marker the sealed image carries, so each world boots with its own name.
+ * Absent/empty file leaves the kernel default.
+ */
+static void
+dom0_set_hostname(void)
+{
+	FILE	*hf = fopen("/etc/hostname", "r");
+	char	 hn[256];
+
+	if (hf == NULL)
+		return;
+	if (fgets(hn, sizeof(hn), hf) != NULL) {
+		hn[strcspn(hn, "\r\n")] = '\0';
+		if (hn[0] != '\0' && sethostname(hn, strlen(hn)) != 0)
+			warn("dom0 init: sethostname");
+	}
+	(void)fclose(hf);
+}
+
+/*
+ * Mount the world's disks named in /etc/scrotwmos/dom0.fstab -- the container
+ * rootfs at session_rootfs and the world's swmdata -- so the session driver
+ * finds them mounted (it pivots into the rootfs; it does not mount the device).
+ * Config-driven, replacing the demo shell-init's `mount -t xfs ...`; PID 1 owns
+ * mounts.  fstab-like, one per line: <device> <mountpoint> <fstype> [opts].
+ * opts is a comma word from {ro, noexec} (rw/exec are the defaults for the
+ * rootfs).  MS_NOSUID|MS_NODEV are FORCED on every mount: these disks carry a
+ * world's data, and the root monitor + the _swm compositor share this mount
+ * namespace, so a setuid bit or device node on a data disk must never be live
+ * here.  The data disk (swmdata) also takes noexec.
+ *
+ * SECURITY: dom0.fstab MUST come only from the signed/measured UKI (mkkernel
+ * bakes it in).  This parser mounts arbitrary devices as root PID 1; reading it
+ * from any writable or unsigned location would be a mount-attacker-device hole.
+ */
+static void
+dom0_mount_fstab(void)
+{
+	FILE	*ff = fopen("/etc/scrotwmos/dom0.fstab", "r");
+	char	 line[512], dev[256], mnt[256], fs[64], opt[32];
+	char	*sl;
+
+	if (ff == NULL)
+		return;
+	while (fgets(line, sizeof(line), ff) != NULL) {
+		unsigned long	flags = MS_NOSUID | MS_NODEV;
+
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		opt[0] = '\0';
+		if (sscanf(line, "%255s %255s %63s %31s", dev, mnt, fs, opt) < 3)
+			continue;
+		if (strstr(opt, "ro") != NULL)
+			flags |= MS_RDONLY;
+		if (strstr(opt, "noexec") != NULL)
+			flags |= MS_NOEXEC;
+		/* mountpoints are 2-level (/srv/foo); make both. */
+		sl = strrchr(mnt, '/');
+		if (sl != NULL && sl != mnt) {
+			*sl = '\0';
+			(void)mkdir(mnt, 0755);
+			*sl = '/';
+		}
+		(void)mkdir(mnt, 0755);
+		if (mount(dev, mnt, fs, flags, NULL) != 0)
+			warn("dom0 init: mount %s at %s", dev, mnt);
+		else
+			warnx("dom0 init: mounted %s at %s (%s%s%s,nosuid,nodev)",
+			    dev, mnt, fs, (flags & MS_RDONLY) ? ",ro" : "",
+			    (flags & MS_NOEXEC) ? ",noexec" : "");
+	}
+	(void)fclose(ff);
+}
+
 static void
 dom0_pid1_bringup(void)
 {
@@ -9010,66 +9086,8 @@ dom0_pid1_bringup(void)
 	    errno != EBUSY)
 		warn("dom0 init: mount /sys/fs/cgroup");
 
-	/* Hostname from /etc/hostname, if present: PID 1 owns it, and it is the
-	 * per-world marker the sealed image carries (each world boots with its
-	 * own name).  Absent/empty file: leave the kernel default. */
-	{
-		FILE	*hf = fopen("/etc/hostname", "r");
-		char	 hn[256];
-
-		if (hf != NULL) {
-			if (fgets(hn, sizeof(hn), hf) != NULL) {
-				hn[strcspn(hn, "\r\n")] = '\0';
-				if (hn[0] != '\0' &&
-				    sethostname(hn, strlen(hn)) != 0)
-					warn("dom0 init: sethostname");
-			}
-			(void)fclose(hf);
-		}
-	}
-
-	/* World disks: mount whatever /etc/scrotwmos/dom0.fstab names -- the
-	 * container rootfs at session_rootfs and the world's swmdata -- so the
-	 * session driver finds them already mounted (it pivots into the rootfs;
-	 * it does not mount the block device).  This is config-driven and
-	 * replaces the demo shell-init's `mount -t xfs ...`; PID 1 owns mounts.
-	 * fstab-like, one per line:  <device> <mountpoint> <fstype> [ro|rw] */
-	{
-		FILE	*ff = fopen("/etc/scrotwmos/dom0.fstab", "r");
-		char	 line[512], dev[256], mnt[256], fs[64], opt[16];
-
-		if (ff != NULL) {
-			while (fgets(line, sizeof(line), ff) != NULL) {
-				unsigned long	flags = 0;
-
-				if (line[0] == '#' || line[0] == '\n')
-					continue;
-				opt[0] = '\0';
-				if (sscanf(line, "%255s %255s %63s %15s",
-				    dev, mnt, fs, opt) < 3)
-					continue;
-				if (strcmp(opt, "ro") == 0)
-					flags |= MS_RDONLY;
-				/* mountpoints are 2-level (/srv/foo); make both. */
-				{
-					char	*sl = strrchr(mnt, '/');
-					if (sl != NULL && sl != mnt) {
-						*sl = '\0';
-						(void)mkdir(mnt, 0755);
-						*sl = '/';
-					}
-				}
-				(void)mkdir(mnt, 0755);
-				if (mount(dev, mnt, fs, flags, NULL) != 0)
-					warn("dom0 init: mount %s at %s", dev, mnt);
-				else
-					warnx("dom0 init: mounted %s at %s (%s%s)",
-					    dev, mnt, fs,
-					    (flags & MS_RDONLY) ? ",ro" : "");
-			}
-			(void)fclose(ff);
-		}
-	}
+	dom0_set_hostname();
+	dom0_mount_fstab();
 
 	/* The user the compositor child drops to; privsep refuses without it. */
 	pw = getpwnam("_swm");
