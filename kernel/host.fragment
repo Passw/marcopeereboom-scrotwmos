@@ -1,0 +1,134 @@
+# host — the dom0 appliance kernel, kconfig fragment over config.base.<arch>.
+#
+# The dom0's OWN kernel (arch.html: the `host` flavor): monolithic
+# (CONFIG_MODULES=n, everything built in, no module-loading surface), the
+# initramfs compiled IN via CONFIG_INITRAMFS_SOURCE (mkkernel.sh), emitted as
+# ONE EFISTUB PE that swmstub decrypts, verifies and LoadImage/StartImages.
+# An x86 bzImage built with CONFIG_EFI_STUB is itself that bootable EFI PE.
+#
+# This is the WHOLE dom0 kernel config, done once: it boots the EFISTUB
+# + swmstub chainload with a smoke /init, and a swap of CONFIG_INITRAMFS_
+# SOURCE to the real dom0 OS (compositor as PID 1) is the only change.
+# It targets qemu/virtio first (the milestone's verify path); real-metal GPU/
+# NVMe/USB-input drivers are a later, additive edit -- not needed to boot the
+# stub->kernel->compositor chain under OVMF.
+
+# CONFIG_MODULES is not set
+
+# EFI + EFISTUB: the point of this flavor.  guest-std turns EFI off (guests
+# have no firmware); the dom0 boots under OVMF/UEFI via swmstub, so it is on.
+# Stated (not left to the base) so a base change trips the drift check.
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y
+
+# The signed cmdline, baked into the PE:
+# universal, safe-to-sign bits only (console).  Per-box bits are applied at
+# runtime by PID 1 / the compositor, never signed.
+#
+# OVERRIDE makes the baked-in line the ONLY cmdline: without it, EFISTUB
+# APPENDS the built-in to the PE's EFI LoadOptions, so anyone who can
+# LoadImage this PE with their own LoadOptions (an EFI shell, any loader
+# other than swmstub) injects init=/bin/sh and walks past PID 1.  The
+# design's "signed cmdline" is only tamper-proof with OVERRIDE=y --
+# LoadOptions are then dropped and the signed line is authoritative.
+#
+# ttyS0 is listed LAST on purpose: the kernel makes the last console= the
+# one /dev/console points at, and /dev/console is PID 1's stdin/out/err.
+# With fbcon/vgacon off (below), tty0 is a dead dummycon -- so if it were
+# last, everything PID 1 (and the compositor's stderr) prints would vanish
+# while kernel printk still reached ttyS0.  Serial is the appliance's
+# diagnostic channel, so PID 1's console must be ttyS0.
+CONFIG_CMDLINE_BOOL=y
+CONFIG_CMDLINE="console=tty0 console=ttyS0,115200"
+CONFIG_CMDLINE_OVERRIDE=y
+
+# virtio: boot + testable under qemu (block/console/net/rng), and the display
+# and input the compositor needs (virtio-gpu + virtio-input under OVMF).
+CONFIG_VIRTIO=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_NET=y
+CONFIG_HW_RANDOM_VIRTIO=y
+CONFIG_VIRTIO_INPUT=y
+
+# The display: swm-wl renders through DRM (pixman dumb buffers, no GL needed).
+# virtio-gpu is the qemu display; DRM_FBDEV_EMULATION off (no fbcon path).
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+# CONFIG_DRM_FBDEV_EMULATION is not set
+
+# Input: libinput reads evdev; the compositor needs keyboard + pointer.
+CONFIG_INPUT=y
+CONFIG_INPUT_EVDEV=y
+CONFIG_INPUT_KEYBOARD=y
+CONFIG_INPUT_MOUSE=y
+
+# KVM built in: the VM-tier (swm-vmm) the monitor launches on the dom0.
+CONFIG_VIRTUALIZATION=y
+CONFIG_KVM=y
+CONFIG_KVM_INTEL=y
+CONFIG_KVM_AMD=y
+
+# Filesystems the dom0 touches: XFS (swmdata data pool) and vfat (the ESP the
+# stub read the PE from; the running dom0 mounts it to update slots -- as plain
+# files on the vfat, NOT via EFI boot variables).
+CONFIG_XFS_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_FAT_FS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+
+# efivarfs: intentionally OFF.  The base ships it =m and CONFIG_MODULES=n
+# demotes it to nothing; stated here so that is explicit, not a silent drop.
+# Slot selection needs no EFI boot variables: swmstub derives this world's
+# boot-blob filename from the unlocked master and reads it off the ESP by
+# name (bin/swmstub), and the running dom0 rewrites slots as vfat files.  No
+# efibootmgr / BootNext / BootOrder is in any boot or update path.
+# CONFIG_EFIVAR_FS is not set
+
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+
+# EXPERT exposes the prompts several hardening + trim symbols only have there.
+CONFIG_EXPERT=y
+# User namespaces: browser/Electron/Flatpak/rootless sessions probe for
+# CLONE_NEWUSER and run unsandboxed or refuse without it (as guest-std).
+CONFIG_USER_NS=y
+
+# Attack-surface trims (carried from guest-std) -- each an exploitation
+# primitive or a driver with no device behind it on the dom0, removed at no
+# functional loss.  mkkernel.sh fails a fragment line kconfig does not write
+# back, so a selector reintroducing one is caught by name at build time.
+# CONFIG_KEXEC is not set
+# CONFIG_KEXEC_FILE is not set
+# CONFIG_HIBERNATION is not set
+# CONFIG_DEBUG_FS is not set
+# CONFIG_BLK_DEV_IO_TRACE is not set
+# CONFIG_PROC_KCORE is not set
+# CONFIG_DEVPORT is not set
+# CONFIG_IA32_EMULATION is not set
+# CONFIG_IO_URING is not set
+# CONFIG_BINFMT_MISC is not set
+# CONFIG_BPF_SYSCALL is not set
+# CONFIG_LEGACY_TIOCSTI is not set
+# CONFIG_KPROBES is not set
+# CONFIG_FTRACE is not set
+# CONFIG_SOUND is not set
+# CONFIG_CARDBUS is not set
+# CONFIG_YENTA is not set
+# No legacy VGA text console under pure UEFI + virtio-gpu: vgacon never binds
+# (the console falls to dummycon), so drop it as guest-std does.
+# CONFIG_VGA_CONSOLE is not set
+
+# Hardening, carried from guest-std.
+CONFIG_SECURITY_DMESG_RESTRICT=y
+CONFIG_HARDENED_USERCOPY=y
+CONFIG_FORTIFY_SOURCE=y
+CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
+CONFIG_SLAB_FREELIST_HARDENED=y
+CONFIG_SLAB_FREELIST_RANDOM=y
+CONFIG_STRICT_KERNEL_RWX=y
+CONFIG_DEBUG_WX=y

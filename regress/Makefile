@@ -581,6 +581,13 @@ check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
 	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
 	@sh test_stub.sh
 
+# Boots the real M6 `host` EFISTUB kernel through the stub under qemu/OVMF.
+# Skips cleanly when the host kernel is not built (check-kernel builds
+# guest-std; this needs `make kernel-host`).
+check-hostboot: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
+	@echo "=== Running host EFISTUB kernel boot test (qemu/OVMF) ==="
+	@sh test_host_boot.sh
+
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
@@ -632,4 +639,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: check-seat check-root all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm kvm-tests fuzz clean
+.PHONY: check-seat check-root all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean

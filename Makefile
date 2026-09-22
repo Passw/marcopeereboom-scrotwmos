@@ -94,6 +94,12 @@ agent: libbus libcompat
 kernel: agent
 	sh scripts/mkkernel.sh
 
+# The appliance kernel: the `host` flavor -- EFISTUB PE, CONFIG_MODULES=n,
+# initramfs compiled in -- that swmstub decrypts, verifies and chainloads.
+# Same builder as `kernel`, the flavor is the only delta (kernel/host.fragment).
+kernel-host: agent
+	sh scripts/mkkernel.sh -f host
+
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
@@ -115,10 +121,19 @@ check-stub: libkeys
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test payload
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub
 
+# The real host EFISTUB kernel boots through the stub (qemu/OVMF).
+# Mirrors check-stub: builds only the cheap test stub key here; the host kernel
+# is a precondition (make kernel-host), and the test skips cleanly when it is
+# absent -- so this never compiles a 14M kernel just to skip on a boxless
+# machine.  check-all builds kernel-host explicitly before this leg.
+check-hostboot: libkeys
+	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-hostboot
+
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e check-install check-boot check-stub
+check-all: all vmm test check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
@@ -131,4 +146,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: agent kernel vmm stub check-kernel check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: agent kernel kernel-host vmm stub check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
