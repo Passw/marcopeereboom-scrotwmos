@@ -40,6 +40,10 @@
 #include <linux/input-event-codes.h>
 
 #include "lib/libsession/privsep.h"
+#ifdef SWM_DOM0
+#include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
+#include <sys/mount.h>			/* Linux mount(2) for the PID 1 bringup */
+#endif
 
 #include <ctype.h>
 #include <err.h>
@@ -47,11 +51,13 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #ifndef SWM_NAME
@@ -8491,7 +8497,7 @@ setup_screen(void)
 
 /* --- Config file --------------------------------------------------------- */
 
-static char	*conf_file;
+static const char	*conf_file;
 
 /*
  * Reset every config global to its compiled-in default.
@@ -8891,6 +8897,84 @@ capture_diagnostics(void)
 		(void)close(fd);
 }
 
+#ifdef SWM_DOM0
+/*
+ * dom0 appliance PID 1 (initramfs-as-OS): swm-wl is /init.  Before privsep
+ * forks, do the bringup a launcher used to do -- mount the pseudo-filesystems
+ * the compositor and its seat need, make the runtime dirs owned by the
+ * compositor user, and set the runtime environment.  privsep_init() then
+ * reads SUDO_UID/SUDO_GID and drops the compositor CHILD to _swm, while the
+ * MONITOR parent stays root as PID 1 (it already reaps orphans via waitpid(-1)
+ * and powers the box off).  The mounts happen HERE, before the fork, so both
+ * halves see them.
+ *
+ * This is the one place swm-wl sets environment.  As PID 1 there is no user
+ * whose env it could clobber -- it IS init -- so the no-setenv-in-the-
+ * compositor rule (which is about a user's session) does not reach here.  It
+ * runs only when swm-wl is genuinely PID 1 (getpid() == 1), never on a nested
+ * or dev run of the dom0 build.
+ */
+static void
+dom0_pid1_bringup(void)
+{
+	struct passwd	*pw;
+	char		 buf[32];
+
+	/* Pseudo-filesystems.  The kernel may already have mounted devtmpfs on
+	 * /dev (CONFIG_DEVTMPFS_MOUNT), so EBUSY there is success. */
+	if (mount("proc", "/proc", "proc", 0, NULL) != 0)
+		warn("dom0 init: mount /proc");
+	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)
+		warn("dom0 init: mount /sys");
+	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY)
+		warn("dom0 init: mount /dev");
+	if (mount("tmpfs", "/run", "tmpfs", 0, "mode=0755") != 0)
+		warn("dom0 init: mount /run");
+	if (mount("tmpfs", "/tmp", "tmpfs", 0, NULL) != 0)
+		warn("dom0 init: mount /tmp");
+	(void)mkdir("/dev/pts", 0755);
+	if (mount("devpts", "/dev/pts", "devpts", 0, NULL) != 0)
+		warn("dom0 init: mount /dev/pts");
+	(void)mkdir("/dev/shm", 01777);
+	if (mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL) != 0)
+		warn("dom0 init: mount /dev/shm");
+
+	/* The user the compositor child drops to; privsep refuses without it. */
+	pw = getpwnam("_swm");
+	if (pw == NULL) {
+		warnx("dom0 init: no _swm user in /etc/passwd");
+		return;
+	}
+
+	/* The seat-socket dir and XDG_RUNTIME_DIR, owned by _swm, mode 0700. */
+	(void)mkdir(SEAT_SOCK_DIR, 0700);
+	(void)chown(SEAT_SOCK_DIR, pw->pw_uid, pw->pw_gid);
+	(void)mkdir("/run/swm", 0700);
+	(void)chown("/run/swm", pw->pw_uid, pw->pw_gid);
+
+	/* Runtime environment: privsep_init reads SUDO_UID/SUDO_GID; wlroots
+	 * reads WLR_*; libseat reads SEATD_SOCK/LIBSEAT_BACKEND. */
+	(void)snprintf(buf, sizeof(buf), "%u", (unsigned)pw->pw_uid);
+	(void)setenv("SUDO_UID", buf, 1);
+	(void)snprintf(buf, sizeof(buf), "%u", (unsigned)pw->pw_gid);
+	(void)setenv("SUDO_GID", buf, 1);
+	(void)setenv("HOME", pw->pw_dir, 1);
+	(void)setenv("USER", "_swm", 1);
+	(void)setenv("LOGNAME", "_swm", 1);
+	(void)setenv("XDG_RUNTIME_DIR", "/run/swm", 1);
+	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
+	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
+	(void)setenv("WLR_RENDERER", "pixman", 1);
+	(void)setenv("WLR_DRM_NO_MODIFIERS", "1", 1);
+
+	/* As /init there is no -f, and the default scan finds ~/.scrotwmos.conf
+	 * or /etc/scrotwmos.conf, not the dom0 config.  Point at it explicitly
+	 * (the launcher passed -f /etc/scrotwmos/dom0.conf). */
+	if (conf_file == NULL)
+		conf_file = "/etc/scrotwmos/dom0.conf";
+}
+#endif /* SWM_DOM0 */
+
 /* --- Main ---------------------------------------------------------------- */
 
 int
@@ -8955,6 +9039,17 @@ main(int argc, char **argv)
 			    " [-s startup_cmd]");
 		}
 	}
+
+#ifdef SWM_DOM0
+	/*
+	 * dom0 appliance: swm-wl is PID 1 (initramfs-as-OS).  Do the init
+	 * bringup (mounts, runtime dirs, env) before privsep forks, so the
+	 * monitor and the compositor child both see it.  Only when actually
+	 * PID 1 -- a dev run of the dom0 build under a shell is not init.
+	 */
+	if (getpid() == 1)
+		dom0_pid1_bringup();
+#endif
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.
