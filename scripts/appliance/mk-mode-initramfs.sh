@@ -112,29 +112,41 @@ CONF
     > /run/x.log 2>&1 &
   cp=$!; ( sleep 2; tail -n +1 -f /run/x.log ) > /dev/ttyS0 2>&1 &
 elif [ "$mode" = "web" ]; then
-  # Bring the NIC up (root) so qemu hostfwd (host:18080 -> guest:8080) reaches
-  # the server: user-net gives the guest 10.0.2.15/24 via 10.0.2.2.
-  NIC=$(ls /sys/class/net 2>/dev/null | grep -v lo | head -1)
-  ip link set "$NIC" up 2>/dev/null
-  ip addr add 10.0.2.15/24 dev "$NIC" 2>/dev/null
-  ip route add default via 10.0.2.2 2>/dev/null
-  echo "RUN: nic=$NIC $(ip -4 addr show "$NIC" 2>/dev/null | sed -n "s/.*inet //p" | head -1)" > /dev/ttyS0
-  cat > /etc/scrotwmos.conf <<CONF
+  # swm-web is the in-browser build of swm (the WM served to a browser).  The
+  # demo shows it in a REAL firefox running INSIDE the guest, in a swm-wl
+  # session -- so QMP grabs the guest framebuffer (firefox rendering the swm
+  # web UI: swm-web opens three terminals, terminal 0 runs a tiled tmux via
+  # ~swm/.profile).  No host browser; firefox reaches swm-web over loopback.
+  ip link set lo up 2>/dev/null
+  U=1000; G=1000
+  install -d -m 0755 -o $U -g $G /home/swm
+  install -d -m 0700 -o $U -g $G /run/user1000
+  install -d -m 0700 -o $U -g $G /run/swm
+  # 1) the server, as the user, from its www dir (serves :8080)
+  ( cd /usr/local/share/swm-web
+    setpriv --reuid $U --regid $G --init-groups \
+      env HOME=/home/swm USER=swm LOGNAME=swm XDG_RUNTIME_DIR=/run/user1000 \
+      swm-web > /run/web.log 2>&1 ) &
+  ( sleep 1; tail -n +1 -f /run/web.log ) > /dev/ttyS0 2>&1 &
+  # 2) a swm-wl compositor hosting firefox in kiosk mode at the server
+  export SUDO_UID=$U SUDO_GID=$G HOME=/home/swm USER=swm LOGNAME=swm
+  export XDG_RUNTIME_DIR=/run/swm XDG_SEAT=seat0
+  export SEATD_SOCK=/run/scrotwmos/seat.sock LIBSEAT_BACKEND=seatd
+  export LANG=en_US.UTF-8 XKB_DEFAULT_LAYOUT=us
+  export WLR_RENDERER=pixman WLR_DRM_NO_MODIFIERS=1 MOZ_ENABLE_WAYLAND=1
+  # firefox is spawned by the driver over a keybind (Mod+Shift+f) -- the same
+  # reliable path the wl/x11 modes use; program[] supports args (like the
+  # chromium example), so kiosk mode + the loopback URL go here.
+  cat > /etc/web-wl.conf <<CONF
 modkey			= Mod4
 bar_enabled		= 1
 bar_font		= Terminus:style=Bold:pixelsize=20
-program[term]		= foot
-bind[term]		= MOD+Shift+Return
-autorun			= ws[1]:foot
+session_default		= host
+program[ff]		= firefox --kiosk http://localhost:8080/
+bind[ff]		= MOD+Shift+f
 CONF
-  install -d -m 0755 -o 1000 -g 1000 /home/swm
-  install -d -m 0700 -o 1000 -g 1000 /run/user1000
-  # swm-web serves ./www relative to its cwd; run it as the user swm, not root.
-  cd /usr/local/share/swm-web
-  setpriv --reuid 1000 --regid 1000 --init-groups \
-    env HOME=/home/swm USER=swm LOGNAME=swm XDG_RUNTIME_DIR=/run/user1000 \
-    swm-web > /run/web.log 2>&1 &
-  cp=$!; ( sleep 1; tail -n +1 -f /run/web.log ) > /dev/ttyS0 2>&1 &
+  swm-wl -f /etc/web-wl.conf <>/dev/tty1 > /run/swm.log 2>&1 &
+  cp=$!; ( sleep 1; tail -f /run/swm.log ) > /dev/ttyS0 2>&1 &
 elif [ "$mode" = "byol" ]; then
   # BYOL: the user brings up swm-wl on their own Void install with an isolated
   # container session (the sessions model, user-launched, not baked into an
@@ -234,6 +246,15 @@ BOOT
 chmod +x "$DOM0ROOT/init"
 
 echo "mk-mode-initramfs: packing $OUT"
+# Kernel<->module skew guard: refuse to pack if this root's module tree does
+# not match the release of the kernel run-mode boots (stamped by mk-dom0-base).
+_kstamp="${KERNEL:-$HOME/dom0.vmlinuz}.krel"
+if [ -f "$_kstamp" ]; then
+	_krel=$(cat "$_kstamp")
+	[ -d "$DOM0ROOT/usr/lib/modules/$_krel" ] || \
+	    { echo "mk-mode-initramfs: $DOM0ROOT modules != kernel $_krel; rerun mk-dom0-base.sh" >&2; exit 1; }
+fi
+
 ( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc | gzip -1 ) > "$OUT"
 # cpio errors are visible (no 2>/dev/null); verify the archive is non-empty
 # and a valid gzip, or a corrupt initramfs only shows up as a boot failure.

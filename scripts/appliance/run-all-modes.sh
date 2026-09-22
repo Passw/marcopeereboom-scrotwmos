@@ -23,8 +23,14 @@ MODES=${*:-dom0 wl x11 web}
 # on the same host -- so kill only PIDs we started.
 
 if [ "${REBUILD:-0}" = "1" ]; then
-    echo "== rebuilding guest image + initramfs =="
+    echo "== rebuilding dom0 root + kernel + guest image + initramfs =="
     H=$HOME
+    # mk-dom0-base FIRST: it regenerates ~/dom0root (kernel modules) AND the
+    # shared ~/dom0.vmlinuz + its .krel stamp, so the initramfs builders below
+    # pack modules that match the kernel every mode boots.  Skipping it (as the
+    # old REBUILD did) rebuilds initramfs against a possibly-newer kernel -> the
+    # modprobe-xfs skew.  The two initramfs builders now assert the stamp.
+    sudo -n sh "$HERE/mk-dom0-base.sh"
     sudo -n env SRC_IMG="$H/session-work.img" OUT_IMG="$H/kaboodle.img" \
         BUILD="$REPO/build" sh "$HERE/mk-mode-guest.sh"
     sudo -n env DOM0ROOT="$H/dom0root" OUT="$H/naked.initramfs.gz" \

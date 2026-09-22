@@ -76,6 +76,17 @@ install -m 0755 "$HERE/dom0-init" "$DOM0ROOT/init"
 [ -x "$DOM0ROOT/usr/bin/ip" ] || [ -x "$DOM0ROOT/sbin/ip" ] || \
     { echo "mk-dom0-initramfs: no ip(8) in $DOM0ROOT -- rebuild it: sudo sh $HERE/mk-dom0-base.sh" >&2; exit 1; }
 
+# Kernel<->module skew guard: mk-dom0-base stamps the release of the kernel
+# run-mode boots ($KOUT.krel); refuse to pack an initramfs whose module tree
+# does not match it, or the guest boots that kernel with the wrong modules and
+# `modprobe xfs`/virtio silently fail.
+_kstamp="${KERNEL:-$_home/dom0.vmlinuz}.krel"
+if [ -f "$_kstamp" ]; then
+	_krel=$(cat "$_kstamp")
+	[ -d "$DOM0ROOT/usr/lib/modules/$_krel" ] || \
+	    { echo "mk-dom0-initramfs: $DOM0ROOT modules != kernel $_krel; rerun mk-dom0-base.sh so kernel+modules are one set" >&2; exit 1; }
+fi
+
 echo "mk-dom0-initramfs: packing $OUT"
 ( cd "$DOM0ROOT" && find . -print0 | cpio --null -o -H newc | gzip -1 ) > "$OUT"
 # cpio errors are visible (no 2>/dev/null); verify the archive is non-empty

@@ -53,7 +53,7 @@ echo "mk-mode-guest: installing eudev + seat + X (offline, from the cache)"
 XBPS_ARCH=x86_64 xbps-install -r "$MNT" --repository="$CACHE" -c "$CACHE" -y \
     eudev seatd xterm xinit xorg-server xf86-video-fbdev xf86-input-libinput \
     xcb-util xcb-util-keysyms xcb-util-wm \
-    libwebsockets libuv libev openssl libcap iproute2
+    libwebsockets libuv libev openssl libcap iproute2 tmux
 
 echo "mk-mode-guest: staging the backends"
 install -m 0755 "$BUILD/bin/swm-wl/dom0/swm-wl" "$MNT/usr/local/bin/swm-wl"
@@ -122,5 +122,23 @@ if [ -f "$MNT/etc/shadow" ] && ! grep -q '^swm:' "$MNT/etc/shadow"; then
     echo 'swm:!:20000:0:99999:7:::' >> "$MNT/etc/shadow"   # locked password
 fi
 install -d -m 0755 -o 1000 -g 1000 "$MNT/home/swm"
+
+# swm-web opens 3 login-shell terminals on connect (main.c: for i<3).  Each
+# sources this ~/.profile.  mkdir is atomic, so the three near-simultaneous
+# logins claim unique indices: terminal 0 runs a tiled tmux (three panes), the
+# other two stay plain shells -- so the web view shows tmux tiled alongside two
+# more terminals, tiled by swm-web.
+cat > "$MNT/home/swm/.profile" <<'PROFILE'
+if [ -z "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
+	# The first login creates a tiled tmux; the others see the server's
+	# session and stay plain shells.  tmux's own single-instance server does
+	# the "am I first" arbitration and self-cleans -- no /tmp counter to spin
+	# on a mkdir error or leak across the session respawn.
+	tmux has-session -t web 2>/dev/null ||
+	    exec tmux new-session -A -s web \; \
+	        split-window -h \; split-window -v \; select-layout tiled
+fi
+PROFILE
+chown 1000:1000 "$MNT/home/swm/.profile"
 
 echo "mk-mode-guest: done -> $OUT_IMG"

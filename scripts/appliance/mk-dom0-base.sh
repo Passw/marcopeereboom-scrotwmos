@@ -40,6 +40,8 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+# A blank _home would collapse OUT/KOUT to / and rm -rf a root path -- refuse.
+[ -n "$_home" ] || { echo "mk-dom0-base: cannot resolve home for ${SUDO_USER:-$USER}" >&2; exit 1; }
 ARCH=x86_64-musl
 OUT=${OUT:-$_home/dom0root}
 KOUT=${KOUT:-$_home/dom0.vmlinuz}
@@ -98,8 +100,13 @@ echo "mk-dom0-base: run the triggers a foreign-root install skips"
 # ldconfig: musl uses no ld.so.cache, but base-files ships the trigger; run it
 # harmlessly.  depmod: modprobe needs modules.dep to load virtio_net (=m).
 XBPS_ARCH=$ARCH xbps-reconfigure -r "$OUT" -f musl 2>/dev/null || true
-_krel=$(ls "$OUT/usr/lib/modules" 2>/dev/null | head -1)
-[ -n "$_krel" ] || { echo "mk-dom0-base: no kernel modules installed" >&2; exit 1; }
+# Exactly one module tree, or refuse -- a lexical head -1 could depmod (and
+# below, ship) the wrong release, the same stale-payload trap the package glob
+# guards against.  `linux` installs exactly one kernel into a fresh root.
+set -- "$OUT"/usr/lib/modules/*
+[ -d "$1" ] || { echo "mk-dom0-base: no kernel modules installed" >&2; exit 1; }
+[ "$#" -eq 1 ] || { echo "mk-dom0-base: $# module trees in $OUT/usr/lib/modules -- expected exactly one" >&2; exit 1; }
+_krel=${1##*/}
 chroot "$OUT" /usr/bin/depmod "$_krel" 2>/dev/null || depmod -b "$OUT" "$_krel" 2>/dev/null || true
 # depmod is a hard boot prerequisite (modprobe virtio_net needs modules.dep);
 # assert it was produced rather than trust the || true above.
@@ -129,11 +136,15 @@ if find "$OUT" -name 'ld-linux*.so*' -o -name 'libc.so.6' 2>/dev/null | grep -q 
 	exit 1
 fi
 
-# The kernel run-mode boots (-kernel).  Use the musl repo's kernel so it and
-# the modules in this root are one matched set.
-_kimg=$(ls "$OUT/boot/vmlinuz-$_krel" "$OUT"/boot/vmlinuz-* 2>/dev/null | head -1)
-[ -n "$_kimg" ] || { echo "mk-dom0-base: no kernel image in $OUT/boot" >&2; exit 1; }
+# The kernel run-mode boots (-kernel): the image for the EXACT release we
+# depmod'd, never a glob fallback that could copy a kernel != the module tree
+# in this root.  Stamp the release beside it ($KOUT.krel) so the initramfs
+# builders (mk-dom0-initramfs / mk-mode-initramfs) can assert the modules they
+# pack match this kernel -- closing the kernel<->module skew at build time.
+_kimg="$OUT/boot/vmlinuz-$_krel"
+[ -f "$_kimg" ] || { echo "mk-dom0-base: no kernel image $_kimg for the installed module tree" >&2; exit 1; }
 cp "$_kimg" "$KOUT"
+printf '%s\n' "$_krel" > "$KOUT.krel"
 
 [ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER" "$OUT" "$KOUT" 2>/dev/null || true
 

@@ -124,19 +124,10 @@ _wait() { _t=0; while [ "$(_mapped)" -lt "$1" ] && [ "$_t" -lt "$2" ]; do
 
 case "$MODE" in
 web)
-    # swm-web serves the composited session over http/ws on :8080 (forwarded
-    # to host :18080).  Render the live page with a headless browser.  A private
-    # per-run profile dir means no shared-default-profile lock to clean up (so
-    # no killing other chromiums by name), and a hard timeout means the capture
-    # can never hang the run.  Give the page real wall-clock time first: it
-    # renders its terminals over a WebSocket, not on the load event.
-    _prof=$(mktemp -d /tmp/webshot.XXXXXX)
-    sleep 8
-    timeout 60 chromium --headless=new --no-sandbox --hide-scrollbars \
-        --user-data-dir="$_prof" --no-first-run --no-default-browser-check \
-        --window-size=1280,800 --virtual-time-budget=12000 \
-        --screenshot="$OUT/01-web.png" http://localhost:18080/ >/dev/null 2>&1 || true
-    rm -rf "$_prof"
+    # swm-web runs INSIDE the guest; launch a real firefox (Mod+Shift+f, the
+    # same keybind path wl/x11 use) at the in-guest server over loopback, wait
+    # for it to map + render the page, then QMP-grab the guest framebuffer.
+    n=$(_mapped); _key meta_l shift f; _wait $((n + 1)) 60 25; _shot 01-web
     ;;
 *)  # dom0, wl, x11, byol: a terminal, gvim, chromium, a tiled workspace, and
     # firefox LAST.  firefox can pop a modal "already running" notice on its
