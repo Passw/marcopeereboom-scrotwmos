@@ -51,11 +51,14 @@
 
 #define _GNU_SOURCE
 #include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,11 +149,50 @@ qadd(char **qargv, int *qn, char *s)
 	qargv[(*qn)++] = s;
 }
 
+/*
+ * Grab the guest framebuffer over QMP into a PPM at `file`.  Connects the
+ * unix monitor at `sock`, negotiates, and issues screendump.  Best-effort:
+ * returns 0 on success, -1 otherwise (the caller only warns).
+ */
+static int
+qmp_screendump(const char *sock, const char *file)
+{
+	struct sockaddr_un	sa;
+	char			cmd[PATH_MAX + 64], buf[512];
+	int			fd, i;
+
+	if (strlen(sock) >= sizeof(sa.sun_path))
+		return (-1);
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0)
+		return (-1);
+	memset(&sa, 0, sizeof(sa));
+	sa.sun_family = AF_UNIX;
+	(void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+	for (i = 0; i < 50; i++) {			/* wait for the socket */
+		if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0)
+			break;
+		{ struct timespec ts = { 0, 100000000 }; (void)nanosleep(&ts, NULL); }
+	}
+	if (i == 50) { (void)close(fd); return (-1); }
+	(void)read(fd, buf, sizeof(buf));		/* the QMP greeting */
+	(void)write(fd, "{\"execute\":\"qmp_capabilities\"}\n", 30);
+	(void)read(fd, buf, sizeof(buf));
+	if (snprintf(cmd, sizeof(cmd),
+	    "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"%s\"}}\n",
+	    file) >= (int)sizeof(cmd)) { (void)close(fd); return (-1); }
+	if (write(fd, cmd, strlen(cmd)) < 0) { (void)close(fd); return (-1); }
+	(void)read(fd, buf, sizeof(buf));		/* let the write flush */
+	(void)close(fd);
+	return (0);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char	*ovmf = NULL, *vars = NULL, *img = NULL, *esp = NULL;
-	const char	*done = NULL, *nogo = NULL;
+	const char	*done = NULL, *nogo = NULL, *shot = NULL;
+	char		 qmpsock[PATH_MAX], qmparg[PATH_MAX + 32];
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
@@ -175,6 +217,8 @@ main(int argc, char **argv)
 			done = arg_after(argc, argv, &i, "--done");
 		else if (strcmp(argv[i], "--nogo") == 0)
 			nogo = arg_after(argc, argv, &i, "--nogo");
+		else if (strcmp(argv[i], "--shot") == 0)
+			shot = arg_after(argc, argv, &i, "--shot");
 		else if (strcmp(argv[i], "--expect") == 0) {
 			if (nrules >= MAX_RULES)
 				errx(2, "too many rules (max %d)", MAX_RULES);
@@ -267,6 +311,11 @@ main(int argc, char **argv)
 			errx(2, "esp path too long");
 	}
 	qadd(qargv, &qn, disk);
+	/* virtio-gpu the ONLY display: without -vga none qemu also has the
+	 * default std-VGA, OVMF draws its console there, and a screendump grabs
+	 * that (frozen at the stub) instead of the compositor on virtio-gpu. */
+	qadd(qargv, &qn, (char *)"-vga");
+	qadd(qargv, &qn, (char *)"none");
 	qadd(qargv, &qn, (char *)"-device");
 	qadd(qargv, &qn, (char *)"virtio-gpu");
 	qadd(qargv, &qn, (char *)"-display");
@@ -275,6 +324,19 @@ main(int argc, char **argv)
 	qadd(qargv, &qn, (char *)"stdio");
 	qadd(qargv, &qn, (char *)"-monitor");
 	qadd(qargv, &qn, (char *)"none");
+	if (shot != NULL) {
+		/* A QMP socket so we can screendump the framebuffer once the
+		 * marker is reached (the guest has virtio-gpu above; -display
+		 * none does not stop a screendump). */
+		if (snprintf(qmpsock, sizeof(qmpsock), "%s.qmp", shot) >=
+		    (int)sizeof(qmpsock))
+			errx(2, "shot path too long");
+		if (snprintf(qmparg, sizeof(qmparg),
+		    "unix:%s,server,nowait", qmpsock) >= (int)sizeof(qmparg))
+			errx(2, "shot path too long");
+		qadd(qargv, &qn, (char *)"-qmp");
+		qadd(qargv, &qn, qmparg);
+	}
 	qadd(qargv, &qn, (char *)"-no-reboot");
 	qargv[qn] = NULL;
 
@@ -399,6 +461,17 @@ main(int argc, char **argv)
 				rc = 0;
 			break;
 		}
+	}
+
+	/* Marker reached and a shot was asked for: grab the framebuffer while
+	 * qemu is still up.  Best-effort -- a failed shot never fails the run. */
+	if (rc == 0 && shot != NULL && pid > 0) {
+		struct timespec	ts = { 3, 0 };
+
+		(void)nanosleep(&ts, NULL);	/* let the first frame paint */
+		if (qmp_screendump(qmpsock, shot) != 0)
+			fprintf(stderr, "qemu_console: screendump to %s failed\n",
+			    shot);
 	}
 
 	if (pid > 0) {
