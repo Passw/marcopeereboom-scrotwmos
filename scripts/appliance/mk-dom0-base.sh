@@ -52,8 +52,14 @@ CACHE=${CACHE:-/var/cache/xbps-musl}
 # The compositor is the package -- refuse to build a root without it, and
 # refuse a glibc-linked payload (the package builder guarantees static musl,
 # but check here too: this root must contain no glibc at all).
-PKG=$(ls "$PKGREPO"/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
-[ -n "$PKG" ] || { echo "mk-dom0-base: no scrotwmos package in $PKGREPO (sh scripts/appliance/mk-scrotwmos-pkg.sh)" >&2; exit 1; }
+# Exactly one package, or refuse: a lexical `ls | head -1` sorts 0.559 before
+# 0.560 and would bake a STALE payload into the signed UKI while a newer one
+# sits beside it.  mk-scrotwmos-pkg rm's older versions, so >1 here means that
+# invariant broke -- fail rather than guess.
+set -- "$PKGREPO"/scrotwmos-*.x86_64-musl.xbps
+[ -e "$1" ] || { echo "mk-dom0-base: no scrotwmos package in $PKGREPO (sh scripts/appliance/mk-scrotwmos-pkg.sh)" >&2; exit 1; }
+[ "$#" -eq 1 ] || { echo "mk-dom0-base: $# scrotwmos packages in $PKGREPO -- expected exactly one; rebuild with mk-scrotwmos-pkg (it rm's old versions)" >&2; exit 1; }
+PKG=$1
 
 echo "mk-dom0-base: fresh musl target root -> $OUT"
 rm -rf "$OUT"; mkdir -p "$OUT" "$CACHE"
@@ -95,6 +101,10 @@ XBPS_ARCH=$ARCH xbps-reconfigure -r "$OUT" -f musl 2>/dev/null || true
 _krel=$(ls "$OUT/usr/lib/modules" 2>/dev/null | head -1)
 [ -n "$_krel" ] || { echo "mk-dom0-base: no kernel modules installed" >&2; exit 1; }
 chroot "$OUT" /usr/bin/depmod "$_krel" 2>/dev/null || depmod -b "$OUT" "$_krel" 2>/dev/null || true
+# depmod is a hard boot prerequisite (modprobe virtio_net needs modules.dep);
+# assert it was produced rather than trust the || true above.
+[ -s "$OUT/usr/lib/modules/$_krel/modules.dep" ] || \
+    { echo "mk-dom0-base: depmod produced no modules.dep for $_krel" >&2; exit 1; }
 
 # /bin/sh -> the shell dom0-init runs under (base-files may not symlink it).
 [ -e "$OUT/bin/sh" ] || ln -sf bash "$OUT/bin/sh"

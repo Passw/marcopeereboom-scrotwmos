@@ -89,7 +89,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4 \
     -serial file:"$SERIAL" -vnc 127.0.0.1:1 \
     -qmp unix:"$SOCK",server,nowait -name "scrotwmos-$MODE" &
 QPID=$!
-trap 'kill $QPID 2>/dev/null; wait $QPID 2>/dev/null' EXIT INT TERM
+trap 'kill $QPID 2>/dev/null; wait $QPID 2>/dev/null' EXIT INT TERM HUP
 
 # Wait for the compositor to come up (bar rendered / socket / seat).
 up=0

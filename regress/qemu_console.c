@@ -163,20 +163,29 @@ qmp_screendump(const char *sock, const char *file)
 
 	if (strlen(sock) >= sizeof(sa.sun_path))
 		return (-1);
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0)
-		return (-1);
 	memset(&sa, 0, sizeof(sa));
 	sa.sun_family = AF_UNIX;
 	(void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+	fd = -1;
 	for (i = 0; i < 50; i++) {			/* wait for the socket */
+		fd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (fd < 0)
+			return (-1);
 		if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0)
 			break;
+		/* a failed connect leaves a connection-mode fd unusable;
+		 * close and retry on a fresh socket, not the same one */
+		(void)close(fd);
+		fd = -1;
 		{ struct timespec ts = { 0, 100000000 }; (void)nanosleep(&ts, NULL); }
 	}
-	if (i == 50) { (void)close(fd); return (-1); }
+	if (fd < 0)
+		return (-1);
 	(void)read(fd, buf, sizeof(buf));		/* the QMP greeting */
-	(void)write(fd, "{\"execute\":\"qmp_capabilities\"}\n", 30);
+	{
+		static const char cap[] = "{\"execute\":\"qmp_capabilities\"}\n";
+		(void)write(fd, cap, sizeof(cap) - 1);
+	}
 	(void)read(fd, buf, sizeof(buf));
 	if (snprintf(cmd, sizeof(cmd),
 	    "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"%s\"}}\n",

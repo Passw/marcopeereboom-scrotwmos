@@ -6922,8 +6922,16 @@ new_output_handler(struct wl_listener *listener, void *data)
 		err(1, "calloc output");
 	wlo->wlr_output = output;
 
-	/* Initialize rendering for this output. */
-	wlr_output_init_render(output, allocator, renderer);
+	/* Initialize rendering for this output.  Returns false when the
+	 * allocator's buffer caps do not match the backend (e.g. a gbm/DMABUF
+	 * allocator handed to the pixman path) -- report that, not a bogus
+	 * "mode commit failed" later. */
+	if (!wlr_output_init_render(output, allocator, renderer)) {
+		warnx("output: renderer/allocator caps do not match backend "
+		    "for %s", output->name);
+		free(wlo);
+		return;
+	}
 
 	/* Set mode and scale. */
 	wlr_output_state_init(&state);
@@ -7041,9 +7049,25 @@ new_output_handler(struct wl_listener *listener, void *data)
 	wlo->destroy.notify = output_destroy_handler;
 	wl_signal_add(&output->events.destroy, &wlo->destroy);
 
-	/* Add to layout, create scene output. */
+	/* Add to layout, create scene output.  Both return NULL on allocation
+	 * failure; wlr_scene_output_layout_add_output() asserts non-NULL and
+	 * would abort (a reboot on the PID-1 appliance).  Drop this output
+	 * cleanly instead, unwiring the listeners wired just above. */
 	lo = wlr_output_layout_add_auto(output_layout, output);
 	sout = wlr_scene_output_create(scene, output);
+	if (lo == NULL || sout == NULL) {
+		warnx("output: layout/scene-output alloc failed for %s",
+		    output->name);
+		if (sout != NULL)
+			wlr_scene_output_destroy(sout);
+		if (lo != NULL)
+			wlr_output_layout_remove(output_layout, output);
+		wl_list_remove(&wlo->frame.link);
+		wl_list_remove(&wlo->request_state.link);
+		wl_list_remove(&wlo->destroy.link);
+		free(wlo);
+		return;
+	}
 	wlr_scene_output_layout_add_output(scene_layout, lo, sout);
 
 	/* Allocate a region for this output. */
@@ -8975,6 +8999,16 @@ dom0_pid1_bringup(void)
 	(void)mkdir("/dev/shm", 01777);
 	if (mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL) != 0)
 		warn("dom0 init: mount /dev/shm");
+	/* cgroup2: the container session driver (session.c cgroup_setup) puts
+	 * every session under SESSION_CGROUP_V2_ROOT.  Without this mount that
+	 * mkdir lands on read-only sysfs and every session dies
+	 * SESSION_EXIT_CGROUP -- the appliance boots to a live desktop where
+	 * nothing can launch.  The demo shell-init mounts it, so only this
+	 * PID-1 path (the real appliance) was missing it.  EBUSY is success. */
+	(void)mkdir("/sys/fs/cgroup", 0755);
+	if (mount("cgroup2", "/sys/fs/cgroup", "cgroup2", 0, NULL) != 0 &&
+	    errno != EBUSY)
+		warn("dom0 init: mount /sys/fs/cgroup");
 
 	/* The user the compositor child drops to; privsep refuses without it. */
 	pw = getpwnam("_swm");

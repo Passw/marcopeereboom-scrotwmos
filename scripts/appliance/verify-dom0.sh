@@ -77,7 +77,7 @@ cleanup() {
 	[ -n "$LO" ] && losetup -d "$LO" 2>/dev/null
 	return 0
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 say "phase 1: install ($ARCH dom0) from $INITRD"
 rm -f "$TGT"; fallocate -l 10G "$TGT"; : > "$P1"

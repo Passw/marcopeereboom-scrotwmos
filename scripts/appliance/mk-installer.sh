@@ -70,7 +70,7 @@ else
 fi
 
 cleanup() { rm -rf "$LIVE" ${_dry:+"$_dry"}; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 echo "mk-installer: live rootfs -> $LIVE"
 install -d "$LIVE/var/db/xbps/keys"
