@@ -113,6 +113,10 @@ Q=$!
 i=0; while [ $i -lt 90 ]; do grep -qa 'scrotwmos' "$P2" 2>/dev/null && [ -S "$SOCK" ] && break; grep -qaiE 'panic|No bootable' "$P2" && break; kill -0 $Q 2>/dev/null || break; sleep 2; i=$((i+1)); done
 sleep 18
 "$QMP" "$SOCK" key meta_l p 2>/dev/null; sleep 3; "$QMP" "$SOCK" type foot 2>/dev/null; sleep 1; "$QMP" "$SOCK" key ret 2>/dev/null; sleep 6
+# Screenshot the running MUSL dom0 + its container app off the framebuffer.
+SHOTDIR=${SHOTDIR:-/var/tmp/swmiso/shots/dom0-musl}; mkdir -p "$SHOTDIR"
+"$QMP" "$SOCK" shot "$SHOTDIR/dom0-musl.ppm" 2>/dev/null && say "screenshot -> $SHOTDIR/dom0-musl.ppm"
+command -v magick >/dev/null 2>&1 && magick "$SHOTDIR/dom0-musl.ppm" "$SHOTDIR/dom0-musl.png" 2>/dev/null || true
 say "pressing the ACPI power button"
 "$QMP" "$SOCK" powerdown 2>/dev/null
 poff=still-running; i=0
