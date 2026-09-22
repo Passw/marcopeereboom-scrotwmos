@@ -93,7 +93,14 @@ _ter=$(ls "$CACHE"/pkgs/terminus-font-*.xbps 2>/dev/null | head -1)
 # take the whole ./usr/share (both, version-agnostic) and prune docs.
 zstd -dcq "$_xkb" | tar -C "$DEST" -xf - ./usr/share ||
     { echo "mk-scrotwmos-pkg: no xkb data in xkeyboard-config" >&2; exit 1; }
-rm -rf "$DEST/usr/share/licenses" "$DEST/usr/share/man" "$DEST/usr/share/doc"
+# Keep only the keymap data.  Drop xkeyboard-config's UI translations
+# (usr/share/locale, ~7M of .mo for every language) and the rules *.xml/*.lst
+# layout DESCRIPTIONS (for GUI pickers) -- libxkbcommon compiles from the
+# rules/<name> files + symbols/keycodes/types/compat, none of that.
+rm -rf "$DEST/usr/share/licenses" "$DEST/usr/share/man" "$DEST/usr/share/doc" \
+    "$DEST/usr/share/locale" "$DEST/usr/share/pkgconfig"
+rm -f "$DEST"/usr/share/xkeyboard-config-*/rules/*.xml \
+    "$DEST"/usr/share/xkeyboard-config-*/rules/*.lst
 [ -e "$DEST/usr/share/X11/xkb/symbols/us" ] ||
     { echo "mk-scrotwmos-pkg: xkb data did not resolve (symlink target missing)" >&2; exit 1; }
 # One bar font: Terminus 16 (dom0.conf bar_font).
@@ -118,6 +125,10 @@ install -d "$OUTREPO"
     -s "scrotwmos dom0 compositor (fully-static swm-wl, self-contained)" \
     -F "/etc/scrotwmos/dom0.conf" \
     . )
+# One scrotwmos in the repo: drop older versions so consumers (mkkernel's
+# glob, xbps-install) never pick a stale one, then reindex.
+rm -f "$OUTREPO"/scrotwmos-*.xbps
 mv "$DEST/${PKGVER}.${ARCH}.xbps" "$OUTREPO/"
+XBPS_ARCH=$ARCH xbps-rindex -c "$OUTREPO"
 XBPS_ARCH=$ARCH xbps-rindex -a "$OUTREPO/${PKGVER}.${ARCH}.xbps"
 echo "mk-scrotwmos-pkg: built $OUTREPO/${PKGVER}.${ARCH}.xbps"

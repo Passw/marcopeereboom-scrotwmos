@@ -112,6 +112,13 @@ unset PKG_CONFIG_PATH
 pkg-config --atleast-version=1.47 wayland-protocols ||
 	die "wayland-protocols 1.47 or newer is needed (host package)"
 
+# Size: compile every dependency with per-function/per-data sections, so the
+# final swm-wl link (-Wl,--gc-sections) drops UNUSED FUNCTIONS across the whole
+# static stack (wlroots/pixman/freetype/xkbcommon/libinput/...), not just whole
+# unused objects.  meson picks these up at setup, autotools/make via CFLAGS.
+export CFLAGS="${CFLAGS:-} -ffunction-sections -fdata-sections"
+export CXXFLAGS="${CXXFLAGS:-} -ffunction-sections -fdata-sections"
+
 # --- the pins -------------------------------------------------------------
 
 [ -r "$PINS" ] || die "cannot read $PINS"
