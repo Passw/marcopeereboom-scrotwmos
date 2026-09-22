@@ -145,7 +145,12 @@ if mount -o ro,nouuid "${LO}p2" "$M" 2>/dev/null; then
 		# /usr/local/bin/swm-wl is an ABSOLUTE symlink into the target's
 		# own tree; from the host mount it dangles, so resolve it under $M.
 		_wl=$(readlink "$M/usr/local/bin/swm-wl" 2>/dev/null)
-		ck "swm-wl is ld-musl" ld-musl-x86_64.so.1 "$(readelf -l "$M$_wl" 2>/dev/null | grep -o 'ld-musl-x86_64.so.1' | head -1)"
+		# Fully static (no ELF interpreter, no DT_NEEDED): the dom0
+		# compositor is the TCB and links libudev-zero, not the dynamic
+		# libudev -- so it carries no loader and no .so (the
+		# Trust Model: "no dynamic linker").
+		ck "swm-wl has no ELF interpreter (static)" 0 "$(readelf -l "$M$_wl" 2>/dev/null | grep -c INTERP)"
+		ck "swm-wl has no shared-lib deps (static)" 0 "$(readelf -d "$M$_wl" 2>/dev/null | grep -c NEEDED)"
 	fi
 	umount "$M" 2>/dev/null
 else

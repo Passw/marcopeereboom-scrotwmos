@@ -61,16 +61,35 @@ done
 # (swm-wl + libinput), no wlroots/mesa and no other binaries.  swm-vmm, the
 # other swm-* and swmtool are NOT part of the desert dom0 and are not built
 # here; the compositor and the libs it links are the whole job.
+# The dom0 objects and binary are removed first, so the link ALWAYS reruns.
+# make keys the swm-wl binary off its .o and .a prerequisites, not off the
+# mkagent prefix it links against; when mkagent rebuilds that prefix (a new
+# pin, e.g. libudev-zero replacing the dynamic libudev), swm-wl's inputs look
+# unchanged and `make static` prints "Nothing to be done" -- leaving the old,
+# dynamically-linked binary in place.  A clean dom0 build closes that hole.
 chroot "$MUSLROOT" /bin/sh -eu -c '
 	cd /scrotwmos
 	unset LD_PRELOAD
 	for l in libcompat libswm libbus libsession; do
 		make -C lib/$l BUILDDIR='"$BD"'
 	done
+	rm -rf '"$BD"'/bin/swm-wl/dom0
 	make -C bin/swm-wl static BUILDDIR='"$BD"'
 '
 
+# The dom0 swm-wl is the initramfs-as-OS TCB: it must be FULLY static -- no
+# ELF interpreter and no DT_NEEDED (open-questions.html Trust Model: "no
+# dynamic linker").  Assert it here, in the build script, so a regression back
+# to a dynamic link fails the build rather than shipping a binary the
+# initramfs cannot run (no loader, no .so on the desert).
 WL=$MUSLROOT$BD/bin/swm-wl/dom0/swm-wl
-interp=$(readelf -l "$WL" 2>/dev/null | grep -o 'ld-musl[^]]*' | head -1)
-[ -n "$interp" ] || { echo "mk-musl-swmwl: built swm-wl is not musl-linked!" >&2; exit 1; }
-echo "mk-musl-swmwl: done -> $WL ($interp)"
+[ -f "$WL" ] || { echo "mk-musl-swmwl: swm-wl did not build at $WL" >&2; exit 1; }
+ninterp=$(readelf -l "$WL" 2>/dev/null | grep -c INTERP || true)
+nneeded=$(readelf -d "$WL" 2>/dev/null | grep -c NEEDED || true)
+if [ "$ninterp" -ne 0 ] || [ "$nneeded" -ne 0 ]; then
+	echo "mk-musl-swmwl: swm-wl is NOT fully static (INTERP=$ninterp, DT_NEEDED=$nneeded):" >&2
+	readelf -l "$WL" 2>/dev/null | grep INTERP >&2 || true
+	readelf -d "$WL" 2>/dev/null | grep NEEDED >&2 || true
+	exit 1
+fi
+echo "mk-musl-swmwl: done -> $WL (fully static: no interpreter, no DT_NEEDED)"

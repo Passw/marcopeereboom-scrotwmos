@@ -165,9 +165,18 @@ options() {
 		    "-Dzlib=disabled -Dbzip2=disabled -Dtests=disabled" ;;
 	libevdev)
 		echo "-Dtests=disabled -Ddocumentation=disabled" ;;
+	libudev-zero)
+		# A plain POSIX Makefile, no configure options -- the build
+		# branch below drives it (make install-static).  It provides the
+		# libudev API over sysfs, static and daemonless, so libinput and
+		# wlroots link libudev.a from the prefix and the dom0 needs no
+		# eudev, no libudev.so and no udevd (open-questions.html: "no
+		# udev ... the compositor scans sysfs").
+		echo "" ;;
 	libinput)
-		# no wacom (kills the glib pull), no gui/tests/docs; libudev
-		# is the host's (dynamic, eudev on the dom0).
+		# no wacom (kills the glib pull), no gui/tests/docs; libudev is
+		# libudev-zero from the prefix (static, built just above), so the
+		# dom0 swm-wl links no libudev.so and runs no udevd.
 		echo "-Dlibwacom=false -Ddebug-gui=false -Dtests=false" \
 		    "-Ddocumentation=false" ;;
 	libseat)
@@ -264,6 +273,21 @@ while read -r NAME VER SHA URL; do
 	mv "$SRC/.extract/$_top" "$SRCDIR"
 	rmdir "$SRC/.extract"
 
+	# libinput hardcodes shared_library('input', ...) in its meson.build,
+	# so --default-library=static is ignored and no libinput.a is ever
+	# produced -- the reason a static dom0 swm-wl could not link libinput.
+	# Rewrite it to library(), which then honours --default-library=static
+	# and emits libinput.a (version/soversion kwargs are ignored for a
+	# static lib).  Assert the pattern first: a libinput bump that moves it
+	# must fail loudly here, not silently ship a shared-only build that
+	# breaks the -static link downstream.
+	if [ "$NAME" = libinput ]; then
+		grep -q "shared_library('input'," "$SRCDIR/meson.build" ||
+			die "libinput: shared_library('input',) not found to patch (upstream changed?)"
+		sed -i "s/shared_library('input',/library('input',/" \
+		    "$SRCDIR/meson.build"
+	fi
+
 	echo "mkagent: building $NAME-$VER"
 	if [ -f "$SRCDIR/meson.build" ]; then
 		# shellcheck disable=SC2086
@@ -283,8 +307,18 @@ while read -r NAME VER SHA URL; do
 		      --enable-static --disable-shared $OPTS &&
 		  make && make install ) > "$OUT/$NAME.build.log" 2>&1 ||
 			die "autotools build of $NAME failed: see $OUT/$NAME.build.log"
+	elif [ -f "$SRCDIR/Makefile" ]; then
+		# plain POSIX Makefile (libudev-zero): install-static builds
+		# libudev.a and installs it + the header + libudev.pc into the
+		# prefix, where the later meson deps (libinput, wlroots) find it
+		# via pkg-config.  install-static, not install, so NO libudev.so
+		# is built or shipped -- static and daemonless is the point.
+		( cd "$SRCDIR" &&
+		  make install-static PREFIX="$PREFIX" LIBDIR="$PREFIX/lib" ) \
+		    > "$OUT/$NAME.build.log" 2>&1 ||
+			die "make build of $NAME failed: see $OUT/$NAME.build.log"
 	else
-		die "$NAME: neither meson.build nor configure in the source"
+		die "$NAME: no meson.build, configure or Makefile in the source"
 	fi
 	echo "$WANT" > "$STAMP"
 done < "$PINS"

@@ -59,8 +59,10 @@ clean:
 # libseat client-only) into DOM0_PREFIX.  This target links swm-wl against
 # those archives with the XWayland stub (wl_xwayland_stub.c) and no
 # fontconfig/gbm/xcb -- SWM_NO_GBM guards the one gbm probe, wl_bar.c is
-# freetype-only, and main.c/wl.h are X11-free.  libinput and libudev stay
-# dynamic (the two necessary device libs; libseat/wlroots/etc are static).
+# freetype-only, and main.c/wl.h are X11-free.  Fully static: libudev is
+# libudev-zero (static, daemonless, built into the prefix by mkagent), so
+# libinput/wlroots link libudev.a and the -static link below leaves NO
+# interpreter and NO DT_NEEDED -- one binary, the initramfs-as-OS TCB.
 DOM0_PREFIX ?=	$(BUILDDIR)/dom0/prefix
 D =		$(BUILDDIR)/bin/swm-wl/dom0
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
@@ -95,6 +97,6 @@ $(D)/%.o: %.c $(PROTO_HDR) | $(D)
 $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libcompat/libcompat.a | $(D)
-	$(CC) $(LDFLAGS) -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS)
+	$(CC) $(LDFLAGS) -static -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS)
 
 .PHONY: all clean static
