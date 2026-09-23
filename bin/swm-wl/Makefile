@@ -18,7 +18,7 @@ CFLAGS +=	-I$(B)
 LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LIBS	=	-lswm -lbus -lsession -lkeys -lcompat $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 
-SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c wl_xwayland.c dom0_unlock.c
+SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
 BIN	= $(B)/swm-wl
 
@@ -78,7 +78,7 @@ ifneq ("$(BUILDVERSION)", "")
 DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 DOM0_SRCS =	main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c \
-		wl_xwayland_stub.c dom0_unlock.c
+		wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
 DOM0_LDLIBS =	-lswm -lbus -lsession -lkeys -lcompat \
 		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) -lm

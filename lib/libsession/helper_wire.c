@@ -178,15 +178,6 @@ helper_req_serialize(const struct session_config *cfg,
 	hdr->resume = (uint32_t)cfg->resume;
 	hdr->vm_ram = cfg->vm_ram;
 
-	/*
-	 * The layer-2 image key travels in the fixed header, never the
-	 * string table (it is binary, not a C string).  The caller owns
-	 * *hdr and must explicit_bzero() it once the request is written.
-	 */
-	hdr->have_data_key = cfg->have_data_key ? 1 : 0;
-	if (cfg->have_data_key)
-		memcpy(hdr->data_key, cfg->data_key, SESSION_DATA_KEY_LEN);
-
 	for (i = 0; i < cfg->nmounts; i++)
 		hdr->mount_flags[i] = (uint32_t)cfg->mounts[i].flags;
 
@@ -307,15 +298,6 @@ helper_req_deserialize(const struct helper_req *hdr,
 	cfg->sclass = (int)hdr->sclass;
 	cfg->resume = (int)hdr->resume;
 	cfg->vm_ram = hdr->vm_ram;
-
-	/*
-	 * Layer-2 image key.  Copied out of the header into cfg; the
-	 * monitor uses it once for dmcrypt_open then explicit_bzero()s
-	 * both cfg->data_key and the received *hdr.
-	 */
-	cfg->have_data_key = (int)hdr->have_data_key;
-	if (cfg->have_data_key)
-		memcpy(cfg->data_key, hdr->data_key, SESSION_DATA_KEY_LEN);
 
 	/* Unpack strings in fixed order. */
 	off = 0;

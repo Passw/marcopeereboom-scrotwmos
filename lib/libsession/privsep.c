@@ -34,6 +34,8 @@
 #include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/monitor_keys.h"
+#include "lib/libkeys/keys.h"
 
 #include <err.h>
 #include <errno.h>
@@ -45,6 +47,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -447,19 +450,16 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 			return (-1);
 		}
 		/*
-		 * Fail closed: an image with no key cannot be decrypted, and the
-		 * consumer must NEVER fall back to a plaintext store.  Reject at
-		 * the gate rather than let a keyless image reach dmcrypt_open.
+		 * Fail closed: the monitor must hold the world master to derive
+		 * the image key.  A box that is not data-unlocked cannot open an
+		 * encrypted image and must NEVER fall back to a plaintext store,
+		 * so refuse at the gate rather than reach dmcrypt_open keyless.
 		 */
-		if (!cfg->have_data_key) {
+		if (!monitor_keys_have()) {
 			(void)snprintf(errbuf, errlen,
-			    "image requires a data key");
+			    "image needs the world master (not data-unlocked)");
 			return (-1);
 		}
-	} else if (cfg->have_data_key) {
-		/* A key with nothing to open is a compositor bug or an attack. */
-		(void)snprintf(errbuf, errlen, "data key without an image");
-		return (-1);
 	}
 
 	/*
@@ -809,16 +809,18 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
  * Stand up the layer-2 dm-crypt mapping for cfg->image and record it on the
  * monitor session (ms owns the handle for the session's life).  Fills
  * cfg->image_node with the mapper node path the launch path mounts (container)
- * or opens as the disk (VM).  cfg->data_key is the caller's; the caller wipes
- * it after this returns.  Returns 0, or -1 with errbuf filled and ms->have_dc
- * left 0 (nothing to release).
+ * or opens as the disk (VM).  The KEY never came over the wire: the monitor
+ * derives it here from its own held world master (monitor_keys_session_key =
+ * keys_data_key(master, session-name)), uses it, and wipes it.  Returns 0, or
+ * -1 with errbuf filled and ms->have_dc left 0 (nothing to release).
  */
 static int
 monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
 	char	node[SESSION_PATH_MAX];
-	int	ifd;
+	uint8_t	key[KEYS_DATA_KEY_LEN];
+	int	ifd, rv = -1;
 
 	/* The mapper-node directory: root-only, created on first use. */
 	if (mkdir(SEAT_SOCK_DIR, 0700) != 0 && errno != EEXIST) {
@@ -838,6 +840,18 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 	}
 
 	/*
+	 * Derive this session's layer-2 key from the monitor's held master --
+	 * once, here, wiped on every exit below.  helper_validate already
+	 * refused the image if the monitor holds no master, but check again:
+	 * this is the last gate before a keyless dmcrypt_open.
+	 */
+	if (monitor_keys_session_key(cfg->name, key, sizeof(key)) != 0) {
+		(void)snprintf(errbuf, errlen,
+		    "image %s: cannot derive the world key", cfg->name);
+		goto out;	/* key holds no secret on this path; uniform anyway */
+	}
+
+	/*
 	 * Open + map, with a short bounded retry.  A just-torn-down mapping of
 	 * the same image can briefly still hold the one-writer flock (the loop's
 	 * fput of the backing file can be deferred past dmcrypt_close), so a fast
@@ -851,16 +865,16 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 		for (tries = 0; ; tries++) {
 			ifd = monitor_open_image_fd(cfg->image, errbuf, errlen);
 			if (ifd < 0)
-				return (-1);	/* confinement/stat error: no retry */
+				goto out;	/* confinement/stat error: no retry */
 			/* dmcrypt_open owns ifd (closes it on failure too). */
-			if (dmcrypt_open(ifd, cfg->data_key, SESSION_DATA_KEY_LEN,
+			if (dmcrypt_open(ifd, key, sizeof(key),
 			    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &ms->dc) == 0)
 				break;
 			if (tries >= 4) {
 				(void)snprintf(errbuf, errlen,
 				    "image %s: cannot open the dm-crypt mapping",
 				    cfg->name);
-				return (-1);
+				goto out;
 			}
 			{
 				struct timespec	ts = { 0, 40000000 };	/* 40 ms */
@@ -874,9 +888,12 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 	    sizeof(cfg->image_node)) {
 		monitor_session_release_dc(ms);
 		(void)snprintf(errbuf, errlen, "image node path too long");
-		return (-1);
+		goto out;
 	}
-	return (0);
+	rv = 0;
+out:
+	explicit_bzero(key, sizeof(key));	/* the derived world key */
+	return (rv);
 }
 
 /*
@@ -903,17 +920,11 @@ handle_create(int ctl_fd)
 	pid_t			 child_pid;
 	int			 bus_fd, i, lock_fd = -1;
 
-	/*
-	 * Read request header.  It IS the image key (hdr.data_key), so every
-	 * fatal return from here to the post-deserialize wipe below goes through
-	 * fatal_wipe: it scrubs the key off the stack and frees strtab (NULL on
-	 * the pre-alloc rungs; free(NULL) is fine).  A truncated header may hold
-	 * a partial key; wipe it too.
-	 */
+	/* Read request header. */
 	strtab = NULL;
 	if (readn(ctl_fd, &hdr, sizeof(hdr)) != 0) {
 		warnx("monitor: failed to read CREATE header");
-		goto fatal_wipe;	/* stream dead */
+		return (-1);	/* stream dead */
 	}
 
 	/*
@@ -924,16 +935,16 @@ handle_create(int ctl_fd)
 	if (hdr.magic != HELPER_MAGIC_REQ) {
 		warnx("monitor: bad CREATE request magic: 0x%08x",
 		    hdr.magic);
-		goto fatal_wipe;
+		return (-1);
 	}
 	if (hdr.version != HELPER_VERSION) {
 		warnx("monitor: bad CREATE version: %u", hdr.version);
-		goto fatal_wipe;
+		return (-1);
 	}
 	if (hdr.str_total > HELPER_STR_MAX) {
 		warnx("monitor: CREATE string table too large: %u",
 		    hdr.str_total);
-		goto fatal_wipe;
+		return (-1);
 	}
 
 	/* Read string table — after this, the full message is consumed. */
@@ -941,11 +952,12 @@ handle_create(int ctl_fd)
 		strtab = malloc(hdr.str_total);
 		if (strtab == NULL) {
 			send_error(ctl_fd, "malloc failed");
-			goto fatal_wipe;	/* can't drain, fatal */
+			return (-1);	/* can't drain, fatal */
 		}
 		if (readn(ctl_fd, strtab, hdr.str_total) != 0) {
 			warnx("monitor: failed to read string table");
-			goto fatal_wipe;	/* stream dead */
+			free(strtab);
+			return (-1);	/* stream dead */
 		}
 	}
 
@@ -968,13 +980,6 @@ handle_create(int ctl_fd)
 
 		drv = helper_req_deserialize(&hdr, strtab, hdr.str_total,
 		    &cfg, errbuf, sizeof(errbuf));
-		/*
-		 * The image key was copied into cfg (or not); the wire header's
-		 * copy is done with either way -- wipe it now.  cfg->data_key is
-		 * wiped once the monitor has used it (after monitor_image_setup)
-		 * and, on every error funnel, at out_free.
-		 */
-		explicit_bzero(hdr.data_key, sizeof(hdr.data_key));
 		if (drv != 0) {
 			send_error(ctl_fd, errbuf);
 			goto out_free;
@@ -1067,18 +1072,16 @@ handle_create(int ctl_fd)
 	/*
 	 * The layer-2 encrypted image, if any: the monitor opens the dm-crypt
 	 * mapping HERE (root; ioctl-only) before the launch, so the container
-	 * can mount the decrypted node and the VM can open it as its disk.  The
-	 * mapping is recorded on ms and torn down unconditionally on session
-	 * exit (monitor_session_release_dc).  The key is used only here; it is
-	 * wiped from cfg immediately after, whether or not there was an image.
+	 * can mount the decrypted node and the VM can open it as its disk.  It
+	 * derives the key from its own held master (no key on the wire), uses it,
+	 * and wipes it inside monitor_image_setup.  The mapping is recorded on ms
+	 * and torn down unconditionally on session exit.
 	 */
 	if (cfg.image != NULL &&
 	    monitor_image_setup(ms, &cfg, errbuf, sizeof(errbuf)) != 0) {
-		explicit_bzero(cfg.data_key, sizeof(cfg.data_key));
 		send_error(ctl_fd, errbuf);
 		goto out_free;
 	}
-	explicit_bzero(cfg.data_key, sizeof(cfg.data_key));
 
 	/*
 	 * A VM's files are opened here, by the monitor, as the session's
@@ -1225,25 +1228,12 @@ out_free:
 	 * A dm-crypt mapping stood up before the failure must come down: the
 	 * session never launched, so nothing else will release it.  Safe when
 	 * ms is NULL (early failures) or has no mapping (have_dc gates it).
-	 * cfg->data_key was already wiped after monitor_image_setup on every
-	 * path that reaches here past it; wipe again to cover the paths before.
 	 */
-	explicit_bzero(cfg.data_key, sizeof(cfg.data_key));
 	if (ms != NULL)
 		monitor_session_release_dc(ms);
 	free((void *)cfg.argv);
 	free(strtab);
 	return (0);
-
-	/*
-	 * Fatal (stream-desync) exits from the header/string-table reads, before
-	 * the config exists.  The key still sits in hdr; scrub it before the
-	 * monitor unwinds.  Returns -1 so the dispatcher tears the monitor down.
-	 */
-fatal_wipe:
-	explicit_bzero(hdr.data_key, sizeof(hdr.data_key));
-	free(strtab);
-	return (-1);
 }
 
 /*
@@ -1757,6 +1747,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	(void)close(ctl_fd);
 
 	/*
+	 * Scrub the world master before the box goes down.  This is the real
+	 * exit tail -- monitor_loop never returns to its caller -- so the wipe
+	 * MUST be here to run on every path below: poweroff, PID-1 reboot, and
+	 * _exit.  On a warm reboot DRAM is not cleared by firmware, so leaving
+	 * the 32-byte master resident is a remanence hole; monitor_keys_clear
+	 * closes it.
+	 */
+	monitor_keys_clear();
+
+	/*
 	 * dom0 power button: the compositor asked for poweroff and we are
 	 * root.  Sessions and seat are down, so shut the box down.  Only
 	 * returns on failure, then falls through below.
@@ -1937,8 +1937,32 @@ privsep_init(void)
 		 */
 		if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0)
 			warn("privsep: PR_SET_PDEATHSIG");
+		/*
+		 * The monitor holds the world master for the box's life, so it
+		 * must never be core-dumpable or ptrace-able: it stays root (a
+		 * privdrop would clear dumpable for free, but the monitor never
+		 * drops), so set it explicitly.  PR_SET_DUMPABLE(0) also blocks
+		 * ptrace of the secret-holder.  Do this BEFORE reading the master.
+		 */
+		if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+			warn("privsep: PR_SET_DUMPABLE");
+		{
+			struct rlimit	rl = { 0, 0 };
+
+			if (setrlimit(RLIMIT_CORE, &rl) != 0)
+				warn("privsep: RLIMIT_CORE");
+		}
+		/*
+		 * M7 Design A: read the world master from the stub's boot handoff
+		 * HERE -- in the root monitor, AFTER the fork, so the compositor
+		 * child never inherits it -- and delete the handoff source.  A
+		 * missing handoff is not fatal (encrypted sessions then refuse);
+		 * the monitor holds the master for the box's life and derives each
+		 * session's image key itself.
+		 */
+		(void)monitor_keys_load();
 		monitor_loop(sv[1], pid, seat_fd);
-		/* NOTREACHED */
+		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);
 	}
 

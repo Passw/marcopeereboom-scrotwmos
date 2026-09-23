@@ -79,7 +79,6 @@
 #define SESSION_MOUNTS_MAX	32
 #define SESSION_ENV_MAX		32
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
-#define SESSION_DATA_KEY_LEN	64	/* keys_data_key: raw aes-256-xts key */
 /*
  * The one root-only directory encrypted session images live under.  The
  * monitor opens an image with openat2 RESOLVE_BENEATH under this dir, so a
@@ -182,15 +181,12 @@ struct session_config {
 	 */
 	const char		*image;		/* encrypted session image path */
 	/*
-	 * The per-session key for `image` (keys_data_key, raw aes-256-xts).  The
-	 * compositor derives it from the world master (post-boot unlock) and it
-	 * crosses the privsep wire in the request HEADER as raw bytes -- NOT the
-	 * string table, and never a path/log/argv.  The monitor uses it once for
-	 * dmcrypt_open, then both sides explicit_bzero their copy.  have_data_key
-	 * gates it: 0 => no key (a plaintext session; image must be NULL too).
+	 * The `image` key is NOT here and NEVER crosses the wire: the root
+	 * monitor holds the world master (monitor_keys.c, read from the boot
+	 * handoff) and derives keys_data_key(master, name) itself at image-open.
+	 * The compositor only names the image; no session key touches the
+	 * unprivileged process or the privsep socket.
 	 */
-	uint8_t			 data_key[SESSION_DATA_KEY_LEN];
-	int			 have_data_key;
 	/*
 	 * The dm-crypt block node the monitor mknod'd for `image`.  NOT a
 	 * wire field: the monitor fills it after it opens the mapping, and the

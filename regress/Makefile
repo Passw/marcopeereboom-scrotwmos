@@ -40,7 +40,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_dmcrypt
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_dmcrypt $(B)/test_monitor_keys
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 SCROTWMD_TESTS = $(B)/test_shm_alloc
@@ -142,6 +142,10 @@ $(B)/dmcrypt_luks_probe: dmcrypt_luks_probe.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # launch.  Used by verify-session-image-luks.sh to prove the whole chain.
 $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
+
+# The monitor's held-master module: links libsession + libkeys.
+$(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_monitor_keys.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
 $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)

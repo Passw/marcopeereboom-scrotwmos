@@ -157,6 +157,38 @@ struct _EFI_BOOT_SERVICES {
 };
 
 /*
+ * Runtime services: same treatment as boot services -- only SetVariable gets
+ * a real signature; the eight services before it in the spec are VOID *
+ * placeholders that exist solely to land SetVariable at its spec offset (the
+ * firmware fills the whole table).  SetVariable is the ninth service, so after
+ * the 24-byte table header come GetTime, SetTime, GetWakeupTime,
+ * SetWakeupTime, SetVirtualAddressMap, ConvertPointer, GetVariable,
+ * GetNextVariableName, then SetVariable -- eight pointers = 64 bytes, so
+ * SetVariable sits at offset 88 (the _Static_assert below is the safety net).
+ * The stub uses it once, to publish the boot handoff as a VOLATILE EFI
+ * variable (see keys.h KEYS_HANDOFF_EFI_*).
+ */
+struct _EFI_RUNTIME_SERVICES;
+typedef struct _EFI_RUNTIME_SERVICES EFI_RUNTIME_SERVICES;
+
+typedef EFI_STATUS (EFIAPI *EFI_SET_VARIABLE)(CHAR16 *VariableName,
+    EFI_GUID *VendorGuid, UINT32 Attributes, UINTN DataSize, VOID *Data);
+
+struct _EFI_RUNTIME_SERVICES {
+	EFI_TABLE_HEADER	Hdr;
+	VOID		       *GetTime;
+	VOID		       *SetTime;
+	VOID		       *GetWakeupTime;
+	VOID		       *SetWakeupTime;
+	VOID		       *SetVirtualAddressMap;
+	VOID		       *ConvertPointer;
+	VOID		       *GetVariable;
+	VOID		       *GetNextVariableName;
+	EFI_SET_VARIABLE	SetVariable;
+	/* remaining members elided; add in spec order as needed */
+};
+
+/*
  * System table.  Members are placed exactly per the spec (the firmware
  * writes them at these offsets); the tail past BootServices is not yet
  * used and is omitted -- add fields here in order as the stub needs them.
@@ -171,7 +203,7 @@ typedef struct {
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
 	EFI_HANDLE			StandardErrorHandle;
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *StdErr;
-	VOID			       *RuntimeServices;
+	EFI_RUNTIME_SERVICES	       *RuntimeServices;
 	EFI_BOOT_SERVICES	       *BootServices;
 	/* NumberOfTableEntries, ConfigurationTable elided */
 } EFI_SYSTEM_TABLE;
@@ -244,6 +276,10 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, LoadImage) == 200,
     "LoadImage offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, StartImage) == 208,
     "StartImage offset");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88,
+    "RuntimeServices offset");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, SetVariable) == 88,
+    "SetVariable offset");
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24,
     "DeviceHandle offset");
 _Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");

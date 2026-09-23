@@ -25,8 +25,6 @@
 
 #include "wl.h"
 
-#include "bin/swm-wl/dom0_unlock.h"
-#include "lib/libkeys/keys.h"		/* KEYS_DATA_KEY_LEN, for the assert below */
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/driver.h"
@@ -50,16 +48,6 @@
 #include <wlr/types/wlr_buffer.h>
 
 /* --- constants ----------------------------------------------------------- */
-
-/*
- * The wire field (session_config.data_key, SESSION_DATA_KEY_LEN) and the
- * derivation output (keys_data_key, KEYS_DATA_KEY_LEN) are two independently
- * #defined 64s in different headers.  If they ever diverge, dom0_session_key's
- * outlen check would silently fail and every encrypted session would refuse to
- * launch with no diagnostic -- catch it at compile time instead.
- */
-_Static_assert(SESSION_DATA_KEY_LEN == KEYS_DATA_KEY_LEN,
-    "session data_key size must equal keys_data_key output");
 
 #define BUS_BYTES_PER_PIXEL		4	/* ARGB8888 */
 #define BUS_SESSION_NAME_MAX		64
@@ -1770,12 +1758,6 @@ bus_session_destroy(struct bus_session *bs)
 
 	wl_list_remove(&bs->link);
 	session_count--;
-	/*
-	 * Belt and suspenders: the launch path already wipes the derived layer-2
-	 * key after create(), but never free() this heap struct with key bytes
-	 * live -- an early free (before create) must not leak them either.
-	 */
-	explicit_bzero(bs->cfg.data_key, sizeof(bs->cfg.data_key));
 	free(bs);
 }
 
@@ -1873,23 +1855,11 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.rootfs = ss->rootfs;
 	bs->cfg.image = ss->image;		/* encrypted image, if any */
 	/*
-	 * Layer-2 key for an encrypted image: derive it from the world master
-	 * the lock screen unlocked -- keys_data_key(master, session-name).  Set
-	 * only when BOTH an image and an unlocked master are present.  Otherwise
-	 * have_data_key stays 0 and the monitor refuses the image fail-closed:
-	 * a box that is not data-unlocked cannot launch an encrypted session,
-	 * and it never falls back to a plaintext store.  driver_privsep wipes
-	 * cfg.data_key from this struct the moment the request is on the wire.
+	 * The layer-2 key is NOT the compositor's business: the root monitor
+	 * holds the world master and derives keys_data_key(master, name) itself
+	 * when it opens the image, so no key crosses this wire.  The compositor
+	 * only names the image.
 	 */
-	if (bs->cfg.image != NULL && dom0_master_have()) {
-		if (dom0_session_key(bs->cfg.name, bs->cfg.data_key,
-		    sizeof(bs->cfg.data_key)) == 0)
-			bs->cfg.have_data_key = 1;
-		else
-			warnx("session %s: image key derivation failed; the "
-			    "monitor will refuse the encrypted image",
-			    bs->cfg.name);
-	}
 	bs->cfg.daemon_path = ss->daemon_path;
 	/* A VM's files, by path; the launcher opens them. */
 	bs->cfg.kernel_path = ss->kernel;
@@ -1994,15 +1964,6 @@ session_bus_launch(struct swm_session *ss)
 	warnx("session %s: launching (driver=%s)", ss->name, driver_name);
 
 	bs->pid = drv->create(&bs->cfg);
-	/*
-	 * The compositor derived the layer-2 key, so the compositor wipes it --
-	 * unconditionally, the moment create() returns, for every driver and
-	 * both outcomes.  The privsep driver also wipes its own on-wire copy;
-	 * this is the deriver owning its secret, so a non-privsep driver or an
-	 * early create() failure never leaves the key live in the (heap) config.
-	 */
-	explicit_bzero(bs->cfg.data_key, sizeof(bs->cfg.data_key));
-	bs->cfg.have_data_key = 0;
 	if (bs->pid <= 0) {
 		warnx("session %s: create failed", ss->name);
 		goto fail;
@@ -2114,8 +2075,6 @@ fail:
 		close(bs->bus_fd);
 	if (bs->pid > 0)
 		drv->destroy(bs->pid, ss->name, BUS_DESTROY_TIMEOUT_MS);
-	/* create() already wiped it on every reachable path; never free live. */
-	explicit_bzero(bs->cfg.data_key, sizeof(bs->cfg.data_key));
 	free(bs);
 	return (-1);
 }

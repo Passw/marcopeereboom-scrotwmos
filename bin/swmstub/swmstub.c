@@ -192,6 +192,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_STATUS	 s;
 	int		 rc;
 	uint8_t		 master[KEYS_MASTER_LEN];
+	uint8_t		 screen_hash[KEYS_SCREEN_HASH_LEN];
+	uint8_t		 hbuf[KEYS_HANDOFF_LEN];
+	EFI_GUID	 handoff_guid = { 0x53574d42, 0x484f, 0x4646,
+			    { 0x9a, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01 } };
 	char		 user[USER_MAX];
 	char		 pass[PASS_MAX];
 	char		 bname[KEYS_BLOB_NAME_LEN + 1];
@@ -252,6 +256,41 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * and a wrong password are the same "unlock failed", by design.
 	 */
 	rc = keys_unwrap(&kw, user, pass, master);
+
+	/*
+	 * Design A boot handoff: on a successful unwrap -- the one point
+	 * where the master and the typed password are both live -- travel the
+	 * master plus a screen-unlock hash forward to dom0 through a VOLATILE
+	 * EFI variable.  This is the deliberate exception to the
+	 * stub's "inherit no secret" rule: the OS reads the variable once and
+	 * deletes it.  The screen hash is a salted bcrypt of the password (the
+	 * salt derives from the master, so no RNG and no salt travels), so it
+	 * must be computed here, before pass is wiped below.  Every failure on
+	 * this path is non-fatal and never halts: the box still boots, only
+	 * without a data-unlock capability for the OS.  The variable MUST be
+	 * volatile (KEYS_HANDOFF_EFI_ATTR has no NON_VOLATILE bit) -- a
+	 * non-volatile write would burn the master into SPI flash.  The later
+	 * stack_wipe() still scrubs the stack copies before LoadImage.
+	 */
+	if (rc >= 0) {
+		if (keys_screen_hash(master, pass, screen_hash) != 0) {
+			puts16(st, u"swmstub: WARNING -- screen hash failed; "
+			    u"no data unlock\r\n");
+		} else if (keys_handoff_build(master, screen_hash, hbuf) != 0) {
+			puts16(st, u"swmstub: WARNING -- handoff build failed; "
+			    u"no data unlock\r\n");
+		} else {
+			s = st->RuntimeServices->SetVariable(
+			    (CHAR16 *)u"SwmHandoff", &handoff_guid,
+			    KEYS_HANDOFF_EFI_ATTR, KEYS_HANDOFF_LEN, hbuf);
+			if (s != EFI_SUCCESS)
+				puts16(st, u"swmstub: WARNING -- handoff "
+				    u"SetVariable failed; no data unlock\r\n");
+		}
+		explicit_bzero(hbuf, sizeof(hbuf));
+		explicit_bzero(screen_hash, sizeof(screen_hash));
+	}
+
 	explicit_bzero(pass, sizeof(pass));
 
 	if (rc < 0) {

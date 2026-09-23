@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		9	/* v9: encrypted-image key (data_key) */
+#define HELPER_VERSION		10	/* v10: image key off the wire (monitor-held) */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -101,8 +101,6 @@ struct helper_req {
 	uint32_t	resume;		/* clear a crash-dirty template */
 	uint64_t	vm_ram;		/* guest RAM bytes; 0 = VMM default */
 	uint32_t	mount_flags[SESSION_MOUNTS_MAX];
-	uint32_t	have_data_key;	/* 1 => data_key holds the image key */
-	uint8_t		data_key[SESSION_DATA_KEY_LEN];	/* keys_data_key (secret) */
 	uint32_t	nstrings;	/* expected string count */
 	uint32_t	str_total;	/* total bytes of string data */
 };
