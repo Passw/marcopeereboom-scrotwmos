@@ -15,10 +15,10 @@ endif
 BUILDDIR ?=	../../build
 B =		$(BUILDDIR)/bin/swm-wl
 CFLAGS +=	-I$(B)
-LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
-LIBS	=	-lswm -lbus -lsession -lcompat $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
+LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
+LIBS	=	-lswm -lbus -lsession -lkeys -lcompat $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 fontconfig gbm libdrm libinput) -lxcb -lm
 
-SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c wl_xwayland.c
+SRCS	= main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c wl_xwayland.c dom0_unlock.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
 BIN	= $(B)/swm-wl
 
@@ -34,7 +34,7 @@ $(B)/wlr-output-power-management-unstable-v1-protocol.h: \
     wlr-output-power-management-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
-$(BIN): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a
+$(BIN): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a $(BUILDDIR)/lib/libkeys/libkeys.a
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
 $(OBJS): $(PROTO_HDR)
@@ -78,9 +78,9 @@ ifneq ("$(BUILDVERSION)", "")
 DOM0_CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 DOM0_SRCS =	main.c stubs.c wl_bar.c wl_layer.c wl_lock.c wl_session.c \
-		wl_xwayland_stub.c
+		wl_xwayland_stub.c dom0_unlock.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
-DOM0_LDLIBS =	-lswm -lbus -lsession -lcompat \
+DOM0_LDLIBS =	-lswm -lbus -lsession -lkeys -lcompat \
 		$(shell $(DOM0_PKG) --static --libs $(DOM0_LIBS)) -lm
 
 static: $(D)/swm-wl
@@ -96,7 +96,7 @@ $(D)/%.o: %.c $(PROTO_HDR) | $(D)
 
 $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a | $(D)
+    $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(D)
 	$(CC) $(LDFLAGS) -static -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS)
 
 .PHONY: all clean static

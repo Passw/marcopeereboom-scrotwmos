@@ -31,6 +31,8 @@
 
 #include "lib/libkeys/keys.h"
 
+#include <sys/stat.h>
+
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,7 +58,7 @@ main(int argc, char **argv)
 		    KEYS_MASTER_LEN, argv[1]);
 		if (mfd >= 0)
 			(void)close(mfd);
-		return (2);
+		goto out;	/* a short read may have left key bytes in master */
 	}
 	(void)close(mfd);
 
@@ -68,6 +70,12 @@ main(int argc, char **argv)
 	ofd = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
 	if (ofd < 0) {
 		fprintf(stderr, "cannot create %s\n", argv[3]);
+		goto out;
+	}
+	/* 0600 only applies on creation; force it in case the file pre-existed. */
+	if (fchmod(ofd, 0600) != 0) {
+		fprintf(stderr, "cannot chmod %s\n", argv[3]);
+		(void)close(ofd);
 		goto out;
 	}
 	if (write(ofd, key, sizeof(key)) != (ssize_t)sizeof(key)) {

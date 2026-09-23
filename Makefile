@@ -25,7 +25,7 @@ swm-x11: libswm libcompat
 swm-web: libswm libcompat
 	cd bin/swm-web && $(MAKE) BUILDDIR=$(BUILDDIR)
 
-swm-wl: libswm libbus libsession libcompat
+swm-wl: libswm libbus libsession libkeys libcompat
 	cd bin/swm-wl && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 scrotwmd: libbus libcompat
