@@ -187,12 +187,34 @@ if [ "$rc" = 0 ] && ! grep -aq 'mounted LABEL=swmdata .*crypt' "$W/boot.log"; th
 	rc=5
 fi
 
-# The lock verdicts, in order: exactly one deny, then one grant.
-verdicts=$(grep -ao 'monitor: screen unlock [a-z]*' "$W/boot.log" |
-    sed 's/.* //' | tr '\n' ' ')
-if [ "$rc" = 0 ] && [ "$verdicts" != "denied granted " ]; then
+# The lock verdicts, in order: exactly one deny, then one grant.  Each is
+# the END of a serial line (anchored at $, after the CR is stripped); what
+# precedes it on that line may be other output interleaved into the console,
+# so only the suffix is matched.  A "(throttled)" or "(no screen verifier)"
+# deny is kept whole, so it can never pass as a plain one.
+verdicts=$(tr -d '\r' < "$W/boot.log" |
+    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
+    sed 's/.*monitor: screen unlock //' | tr '\n' ',')
+if [ "$rc" = 0 ] && [ "$verdicts" != "denied,granted," ]; then
 	echo "verify-world-encrypted[$USER_]: lock leg FAIL: verdicts '$verdicts'" \
-	    "(want 'denied granted')" >&2
+	    "(want 'denied,granted,')" >&2
+	rc=4
+fi
+# The screen must actually change: the desktop is not the lock cover, and
+# after the grant the desktop is back, not the cover.  cmp exits 1 when the
+# two differ, 0 when identical, 2 when a shot is missing: only 1 passes.
+shot_differs() {
+	cmp -s "$1" "$2"
+	[ $? -eq 1 ]
+}
+if [ "$rc" = 0 ] && ! shot_differs "$DESK" "$LOCKED"; then
+	echo "verify-world-encrypted[$USER_]: lock leg FAIL: the locked shot" \
+	    "is the desktop shot (or one is missing)" >&2
+	rc=4
+fi
+if [ "$rc" = 0 ] && ! shot_differs "$SHOT" "$LOCKED"; then
+	echo "verify-world-encrypted[$USER_]: lock leg FAIL: the final shot" \
+	    "is still the locked shot (or one is missing)" >&2
 	rc=4
 fi
 

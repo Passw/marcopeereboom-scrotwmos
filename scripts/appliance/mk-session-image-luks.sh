@@ -71,10 +71,13 @@ echo "mk-session-image-luks: $OUT ($SIZE), volume key = keys_data_key(master,$NA
 rm -f "$OUT"
 fallocate -l "$SIZE" "$OUT" 2>/dev/null || truncate -s "$SIZE" "$OUT"
 
-# Format EXACTLY as the dom0 opens it: aes-xts-plain64, 512-bit, data at 32768.
+# Format EXACTLY as the dom0 opens it: aes-xts-plain64, 512-bit, data at 32768,
+# 4096-byte sectors (dmcrypt.c hardcodes sector_size:4096; pin it here rather
+# than take a device-dependent cryptsetup default).
 cryptsetup luksFormat --type luks2 \
 	--cipher aes-xts-plain64 --key-size 512 \
 	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+	--sector-size 4096 \
 	--volume-key-file "$VKEY" \
 	--offset "$OFFSET_SECTORS" \
 	--batch-mode "$OUT" --key-file "$PASS"

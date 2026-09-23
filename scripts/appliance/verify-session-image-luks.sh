@@ -78,6 +78,7 @@ echo "=== luksFormat (type luks2, aes-xts-plain64, 512-bit, offset $OFFSET_SECTO
 cryptsetup luksFormat --type luks2 \
 	--cipher aes-xts-plain64 --key-size 512 \
 	--pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+	--sector-size 4096 \
 	--volume-key-file "$VKEY" \
 	--offset "$OFFSET_SECTORS" \
 	--batch-mode "$IMG" --key-file "$PASS"

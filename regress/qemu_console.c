@@ -342,14 +342,21 @@ teardown_and_exit(int sig)
 static void
 drain_serial(int fd, int secs)
 {
-	time_t	end = time(NULL) + secs;
+	struct timespec	now, end;
 
-	while (time(NULL) < end) {
+	if (clock_gettime(CLOCK_MONOTONIC, &end) != 0)
+		return;
+	end.tv_sec += secs;
+	for (;;) {
 		fd_set		rfds;
 		struct timeval	tv = { 1, 0 };
 		char		hb[READ_CHUNK];
 		ssize_t		n;
 
+		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+		    now.tv_sec > end.tv_sec || (now.tv_sec == end.tv_sec &&
+		    now.tv_nsec >= end.tv_nsec))
+			break;
 		FD_ZERO(&rfds);
 		FD_SET(fd, &rfds);
 		if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0 &&
@@ -360,6 +367,23 @@ drain_serial(int fd, int secs)
 			log_append(hb, (size_t)n);
 		}
 	}
+}
+
+/*
+ * What --type-env VAR will type must be set and [a-z0-9] only (each char is
+ * its own qcode).  Checked while parsing argv, before qemu is forked: an
+ * errx after the fork would orphan it.
+ */
+static void
+check_type_env(const char *var)
+{
+	const char	*v, *c;
+
+	if ((v = getenv(var)) == NULL)
+		errx(2, "%s not set", var);
+	for (c = v; *c != '\0'; c++)
+		if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')))
+			errx(2, "--type-env %s: [a-z0-9] only", var);
 }
 
 /*
@@ -383,14 +407,9 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 			    "failed\n", s->arg);
 		break;
 	case STEP_TYPE:
-		if ((v = getenv(s->arg)) == NULL) {
-			fprintf(stderr, "qemu_console: %s unset\n", s->arg);
+		/* Set and [a-z0-9] only: checked at parse, before the fork. */
+		if ((v = getenv(s->arg)) == NULL)
 			break;
-		}
-		for (c = v; *c != '\0'; c++)
-			if (!((*c >= 'a' && *c <= 'z') ||
-			    (*c >= '0' && *c <= '9')))
-				errx(2, "--type-env %s: [a-z0-9] only", s->arg);
 		for (c = v; *c != '\0'; c++) {
 			k[0] = *c;
 			k[1] = '\0';
@@ -445,10 +464,20 @@ main(int argc, char **argv)
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many --key/--keyshot/--type-env "
 				    "(max %d)", MAX_STEPS);
-			steps[nsteps].kind = strcmp(opt, "--key") == 0 ?
-			    STEP_KEY : strcmp(opt, "--keyshot") == 0 ?
-			    STEP_SHOT : STEP_TYPE;
-			steps[nsteps++].arg = arg_after(argc, argv, &i, opt);
+			if (strcmp(opt, "--key") == 0)
+				steps[nsteps].kind = STEP_KEY;
+			else if (strcmp(opt, "--keyshot") == 0)
+				steps[nsteps].kind = STEP_SHOT;
+			else
+				steps[nsteps].kind = STEP_TYPE;
+			steps[nsteps].arg = arg_after(argc, argv, &i, opt);
+			/*
+			 * Check what --type-env will type now, before qemu is
+			 * forked: an errx after the fork would orphan it.
+			 */
+			if (steps[nsteps].kind == STEP_TYPE)
+				check_type_env(steps[nsteps].arg);
+			nsteps++;
 		}
 		else if (strcmp(argv[i], "--usb-kbd") == 0)
 			usb_kbd = 1;
@@ -750,9 +779,7 @@ main(int argc, char **argv)
 	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
 	 * Best-effort -- neither ever fails the run. */
 	if (rc == 0 && pid > 0 && (shot != NULL || nsteps > 0 || hotplug)) {
-		struct timespec	ts = { 3, 0 };
-
-		(void)nanosleep(&ts, NULL);	/* let the session come up */
+		drain_serial(outpipe[0], 3);	/* let the session come up */
 		for (i = 0; i < nsteps; i++)
 			run_step(qmpsock, &steps[i], outpipe[0]);
 		if (hotplug) {
@@ -764,10 +791,10 @@ main(int argc, char **argv)
 			 * log dumped at exit is the verdict.
 			 */
 			const char	*ws = getenv("SWM_HP_WAIT");
-			struct timespec	gw = { ws != NULL ? atoi(ws) : 8, 0 };
+			int		 gw = ws != NULL ? atoi(ws) : 8;
 
-			if (gw.tv_sec > 0)
-				(void)nanosleep(&gw, NULL); /* past boot grace */
+			if (gw > 0)
+				drain_serial(outpipe[0], gw); /* boot grace */
 			(void)qmp_device_add(qmpsock);
 			drain_serial(outpipe[0], 6);
 		}
