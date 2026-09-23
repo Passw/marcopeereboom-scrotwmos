@@ -35,9 +35,11 @@
  */
 
 #include <err.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "lib/libkeys/keys.h"
 
@@ -175,7 +177,7 @@ dir_of(const char *path, char *buf, size_t buflen)
  */
 static void
 add_world(struct keys_wrap *kw, const char *blobdir, const char *payload,
-    const char *user, const char *pass)
+    const char *user, const char *pass, const char *masterout)
 {
 	uint8_t	master[KEYS_MASTER_LEN];
 	char	blobname[KEYS_BLOB_NAME_LEN + 1];
@@ -187,6 +189,25 @@ add_world(struct keys_wrap *kw, const char *blobdir, const char *payload,
 	keys_blob_name(master, blobname);
 	if (payload != NULL)
 		write_blob(blobdir, blobname, master, payload);
+	/*
+	 * TEST/PROVISIONING ONLY: dump this world's raw master to a file so a
+	 * qemu-demo harness can format the world's LUKS2 session image with the
+	 * SAME master (keys_data_key(master, name)) that keys.wrap wraps.  The
+	 * real installer holds the master in one process and never writes it;
+	 * this exists only so the offline demo can share it.  Gated on an
+	 * explicit env path, 0600, and loudly announced.
+	 */
+	if (masterout != NULL) {
+		int	fd = open(masterout,
+		    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+
+		if (fd < 0 ||
+		    write(fd, master, sizeof(master)) != (ssize_t)sizeof(master))
+			err(1, "mkkeys: dump master to %s", masterout);
+		(void)close(fd);
+		warnx("mkkeys: WROTE RAW MASTER for '%s' to %s (TEST ONLY)",
+		    user, masterout);
+	}
 	explicit_bzero(master, sizeof(master));
 	printf("mkkeys: world '%s' -> blob %s\n", user, blobname);
 }
@@ -258,7 +279,12 @@ main(int argc, char *argv[])
 			errx(1, "keys_set_id");
 		for (i = 4; i + 1 < argc; i += 2) {
 			char	*pass = world_pass(++w);
-			add_world(&kw, argv[3], argv[i + 1], argv[i], pass);
+			char	 mvar[32];
+
+			/* Optional TEST-only master dump: SWM_MASTER_OUT<n>. */
+			(void)snprintf(mvar, sizeof(mvar), "SWM_MASTER_OUT%d", w);
+			add_world(&kw, argv[3], argv[i + 1], argv[i], pass,
+			    getenv(mvar));
 			explicit_bzero(pass, strlen(pass));
 			free(pass);
 		}
@@ -278,7 +304,7 @@ main(int argc, char *argv[])
 	if (keys_set_id(&kw, id, sizeof(id)) != 0)
 		errx(1, "keys_set_id");
 	dir_of(argv[1], dbuf, sizeof(dbuf));
-	add_world(&kw, dbuf, argc == 5 ? argv[4] : NULL, argv[2], argv[3]);
+	add_world(&kw, dbuf, argc == 5 ? argv[4] : NULL, argv[2], argv[3], NULL);
 	serialize_out(&kw, argv[1]);
 
 	return (0);

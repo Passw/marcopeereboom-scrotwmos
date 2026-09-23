@@ -9232,6 +9232,17 @@ dom0_pid1_bringup(void)
 		warn("dom0 init: mount /proc");
 	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)
 		warn("dom0 init: mount /sys");
+	/*
+	 * efivarfs: the boot handoff (the world master + screen hash) rides a
+	 * volatile EFI variable the stub set; the root monitor reads it through
+	 * efivarfs then deletes it (monitor_keys.c).  Mount it read-write (delete
+	 * needs it); the mountpoint exists under the just-mounted sysfs when the
+	 * firmware is EFI.  Not fatal if absent (a non-EFI/dev boot just has no
+	 * handoff, and encrypted sessions then refuse fail-closed).
+	 */
+	if (mount("efivarfs", "/sys/firmware/efi/efivars", "efivarfs", 0,
+	    NULL) != 0 && errno != ENOENT && errno != EBUSY)
+		warn("dom0 init: mount efivarfs");
 	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY)
 		warn("dom0 init: mount /dev");
 	if (mount("tmpfs", "/run", "tmpfs", 0, "mode=0755") != 0)

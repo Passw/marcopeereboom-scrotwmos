@@ -57,4 +57,14 @@
 
 int	timingsafe_bcmp(const void *, const void *, size_t);
 
+/*
+ * arc4random_buf: bcrypt_pbkdf's invalid-input error path scrubs the key with
+ * it.  glibc (>=2.36) and newer musl declare it in <stdlib.h>; older musl (the
+ * dom0 root) does not, and a modern gcc makes the implicit declaration a hard
+ * error even under -w.  Declare it here (identical to libc's where present, so
+ * a later libc declaration is harmless); libkeys supplies a WEAK fallback
+ * definition for the libc that lacks the symbol (the stub supplies its own).
+ */
+void	arc4random_buf(void *, size_t);
+
 #endif /* SIGNIFY_COMPAT_H */

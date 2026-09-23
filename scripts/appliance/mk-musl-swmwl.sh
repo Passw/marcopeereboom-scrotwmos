@@ -70,7 +70,7 @@ done
 chroot "$MUSLROOT" /bin/sh -eu -c '
 	cd /scrotwmos
 	unset LD_PRELOAD
-	for l in libcompat libswm libbus libsession; do
+	for l in libcompat libswm libbus libsession libkeys; do
 		make -C lib/$l BUILDDIR='"$BD"'
 	done
 	rm -rf '"$BD"'/bin/swm-wl/dom0

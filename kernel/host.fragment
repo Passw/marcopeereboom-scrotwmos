@@ -137,13 +137,13 @@ CONFIG_FAT_FS=y
 CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 
-# efivarfs: intentionally OFF.  The base ships it =m and CONFIG_MODULES=n
-# demotes it to nothing; stated here so that is explicit, not a silent drop.
-# Slot selection needs no EFI boot variables: swmstub derives this world's
-# boot-blob filename from the unlocked master and reads it off the ESP by
-# name (bin/swmstub), and the running dom0 rewrites slots as vfat files.  No
-# efibootmgr / BootNext / BootOrder is in any boot or update path.
-# CONFIG_EFIVAR_FS is not set
+# efivarfs: ON, built-in (CONFIG_MODULES=n).  Slot selection still needs no EFI
+# boot variables -- no efibootmgr / BootNext / BootOrder in any boot or update
+# path -- but the boot handoff DOES: swmstub publishes the world
+# master + screen hash in ONE volatile EFI variable (SwmHandoff), and the root
+# monitor reads it here through efivarfs, then DELETES it (lib/libsession/
+# monitor_keys.c).  efivarfs is the only userspace path to an EFI variable.
+CONFIG_EFIVAR_FS=y
 
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_DEVTMPFS=y

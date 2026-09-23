@@ -1,0 +1,162 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# verify-world-encrypted.sh -- the END TO END demo: boot dom0 in qemu through
+# swmstub and prove a container launches from an ENCRYPTED session image.  The
+# WHOLE chain runs: swmstub prompts + unwraps the world master + emits the boot
+# handoff (volatile EFI var) -> dom0 monitor reads the handoff, derives
+# keys_data_key(master,"work"), opens /swmdata/images/work ioctl-only (dm-crypt,
+# LUKS2 at offset 32768) -> the container mounts the decrypted XFS and runs.
+#
+# The one master is SHARED: mkkeys wraps it into keys.wrap AND dumps it (TEST
+# env SWM_MASTER_OUT1) so this script can format the image with the matching
+# keys_data_key.  Root only (loop + cryptsetup + qemu).
+#
+# Run this as the NORMAL USER (like verify-world.sh) -- mkkernel signs with the
+# user's ~/.scrotwmos/signify keys, so it must NOT run as root.  The few steps
+# that need root (loop mount, cryptsetup, mounting the data disk) are sudo'd
+# individually; passwordless sudo is required.
+#
+# usage: sh verify-world-encrypted.sh <user> <pass> <hostname> <#color> <src-rootfs.img> [outdir]
+#   e.g. sh scripts/appliance/verify-world-encrypted.sh marco banana marco '#b02e8b' ~/session-work.img
+set -u
+
+USER_=${1:?user}; PASS=${2:?pass}; HOST=${3:?hostname}; COLOR=${4:?#color}
+SRCIMG=${5:?src-rootfs.img}
+OUTDIR=${6:-/var/tmp/swmiso/shots/worlds-enc}
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD=${BUILDDIR:-$REPO/build}
+OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
+OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
+STUB="$BUILD/swmstub/swmstub.efi"
+MKKEYS="$BUILD/regress/mkkeys"
+DRIVER="$BUILD/regress/qemu_console"
+export LD_PRELOAD=
+
+[ "$(id -u)" -ne 0 ] || { echo "verify-world-encrypted: run as the USER, not root (mkkernel signs with your keys); root steps are sudo'd" >&2; exit 1; }
+sudo -n true 2>/dev/null || { echo "verify-world-encrypted: passwordless sudo required" >&2; exit 1; }
+for f in "$STUB" "$MKKEYS" "$DRIVER" "$OVMF" "$OVMF_VARS" "$SRCIMG" \
+    "$BUILD/regress/keys_data_key_file"; do
+	[ -e "$f" ] || { echo "verify-world-encrypted: missing $f" >&2; exit 1; }
+done
+mkdir -p "$OUTDIR"
+
+W=$(mktemp -d /var/tmp/swm-world-enc.XXXXXX)
+SRCMNT="$W/src"; SWMMNT="$W/swm"; mkdir -p "$SRCMNT" "$SWMMNT"
+cleanup() {
+	sudo umount "$SRCMNT" 2>/dev/null || true
+	sudo umount "$SWMMNT" 2>/dev/null || true
+	command -v shred >/dev/null 2>&1 && shred -u "$W/master.bin" 2>/dev/null || true
+	rm -rf "$W" 2>/dev/null || sudo rm -rf "$W"	# work.luks is root-owned
+}
+trap cleanup EXIT INT TERM HUP
+
+# The world config: a container `work` whose rootfs is the ENCRYPTED image.
+# session_image is mutually exclusive with session_rootfs -- this is the only
+# line that differs from the plaintext verify-world.sh demo.
+cat > "$W/dom0.conf" <<CONF
+modkey			= Mod4
+session_default		= host
+bar_enabled		= 1
+bar_font		= Terminus:style=Bold:pixelsize=20
+bar_color		= $COLOR
+bar_format		= $HOST (encrypted)   %a %b %e  %H:%M %Z
+program[term]		= foot
+bind[term]		= MOD+Shift+Return
+bind[poweroff]		= XF86PowerOff
+session_isolation[work]	= container
+session_image[work]	= /swmdata/images/work
+session_daemon[work]	= /opt/scrotwmd/scrotwmd
+session_net[work]	= host
+session_gpu[work]	= 0
+session_env[work]	= HOME=/home/work
+session_env[work]	= USER=work
+session_env[work]	= TERM=foot
+session_pids_max[work]	= 512
+session_mem_max[work]	= 4G
+session_uid[work]	= 500001
+session_color[work]	= $COLOR
+workspace_session[1]	= work
+workspace_session[2]	= work
+CONF
+# One data disk (/dev/vdb) holds the image store, mounted at /swmdata so the
+# monitor finds /swmdata/images/work (SESSION_IMAGE_ROOT).
+printf '/dev/vdb /swmdata xfs rw\n' > "$W/dom0.fstab"
+
+echo "verify-world-encrypted[$USER_]: building sealed UKI (host=$HOST)"
+DOM0_CONF="$W/dom0.conf" DOM0_FSTAB="$W/dom0.fstab" DOM0_HOSTNAME="$HOST" \
+    sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null 2>&1 ||
+    { echo "verify-world-encrypted: mkkernel failed" >&2; exit 1; }
+UKI=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
+[ -n "$UKI" ] || { echo "verify-world-encrypted: no UKI" >&2; exit 1; }
+cp "$UKI" "$W/$USER_.pe"
+
+# keys.wrap + sealed UKI, and DUMP the world master (TEST only) so the image can
+# be formatted with the matching keys_data_key.
+mkdir -p "$W/esp/EFI/BOOT"
+cp "$STUB" "$W/esp/EFI/BOOT/BOOTX64.EFI"
+SWM_WPASS1="$PASS" SWM_MASTER_OUT1="$W/master.bin" \
+    "$MKKEYS" -m "$W/esp/keys.wrap" "$W/esp" "$USER_" "$W/$USER_.pe" ||
+    { echo "verify-world-encrypted: mkkeys failed" >&2; exit 1; }
+
+# Build the encrypted image from the source rootfs's contents (root steps).
+echo "verify-world-encrypted[$USER_]: formatting the encrypted work image"
+sudo mount -o ro "$SRCIMG" "$SRCMNT" ||
+    { echo "verify-world-encrypted: cannot mount $SRCIMG" >&2; exit 1; }
+sudo sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
+    "$W/master.bin" work "$SRCMNT" "$W/work.luks" ||
+    { echo "verify-world-encrypted: image build failed" >&2; exit 1; }
+sudo umount "$SRCMNT"
+shred -u "$W/master.bin" 2>/dev/null || rm -f "$W/master.bin"
+
+# Lay the image onto a fresh swmdata data disk at images/work (root-owned).
+LUKS_MIB=$(sudo du -sm "$W/work.luks" | cut -f1)
+SWM_MIB=$(( LUKS_MIB + 512 ))
+echo "verify-world-encrypted[$USER_]: swmdata disk ${SWM_MIB}M holding images/work"
+truncate -s "${SWM_MIB}M" "$W/swmdata.img"
+mkfs.xfs -q -L swmdata "$W/swmdata.img"
+sudo mount "$W/swmdata.img" "$SWMMNT"
+sudo mkdir -p "$SWMMNT/images"
+sudo cp "$W/work.luks" "$SWMMNT/images/work"
+sudo chown 0:0 "$SWMMNT/images/work"
+sudo chmod 0600 "$SWMMNT/images/work"
+sudo sync; sudo umount "$SWMMNT"
+# qemu (as the user) must be able to read/write the data disk it boots.
+sudo chown "$(id -u):$(id -g)" "$W/swmdata.img"
+
+cp "$OVMF_VARS" "$W/vars.fd"
+KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
+SHOT="$OUTDIR/$USER_.ppm"; rm -f "$SHOT"
+echo "verify-world-encrypted[$USER_]: booting; unlock -> handoff -> decrypt image -> container"
+SWM_TEST_PASS="$PASS" timeout 320 "$DRIVER" --esp "$W/esp" --ovmf "$OVMF" \
+    --vars "$W/vars.fd" $KVM --disk "$W/swmdata.img" \
+    --expect "username: " --send "$USER_" \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "work: launched" --nogo "launch failed" --timeout 260 --settle 6 \
+    --shot "$SHOT" > "$W/boot.log" 2>&1
+rc=$?
+
+if [ "$rc" = 0 ]; then
+	command -v magick >/dev/null 2>&1 && magick "$SHOT" "${SHOT%.ppm}.png" 2>/dev/null
+	echo "verify-world-encrypted[$USER_]: PASS -- container ran from an ENCRYPTED image"
+	echo "  shot ${SHOT%.ppm}.png"
+else
+	cp "$W/boot.log" "$OUTDIR/$USER_-boot.log" 2>/dev/null || true
+	echo "verify-world-encrypted[$USER_]: FAIL (rc=$rc); full boot log: $OUTDIR/$USER_-boot.log"
+	grep -aiE 'session|container|image|dmcrypt|monitor|handoff|cgroup|rootfs|EXIT_|launch|FAIL|error|panic|luks|crypt|swmdata|/swmdata|unlock|username|password' "$W/boot.log" | tail -40
+	exit 1
+fi
