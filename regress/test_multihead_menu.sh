@@ -156,7 +156,16 @@ _await() {
 	done
 	return 1
 }
-_why() { sed 's/^/    /' "$WORK/region.txt" 2> /dev/null; }
+# Why a band read failed: the pixels, and the compositor's log, which
+# also holds the launcher's stderr.  The work dir goes at exit, so a
+# failure that does not print the log leaves nothing to debug.  The
+# xkbcomp warnings that every virtual keyboard prints are left out.
+_why() {
+	sed 's/^/    /' "$WORK/region.txt" 2> /dev/null
+	echo "    --- compositor log (last 20 lines) ---"
+	grep -avE '^>|XKEYBOARD keymap|^Errors from xkbcomp' "$WORK/wm.log" \
+	    2> /dev/null | tail -20 | sed 's/^/    /'
+}
 # Close the launcher stand-in so the next scenario starts clean.
 _close_clients() {
 	_kill_spawned
