@@ -20,6 +20,9 @@
 # The dom0 is the fully-static musl swm-wl (no .so, no loader).  This packages
 # it + the default dom0 config + the DATA it reads at runtime (xkb keymaps and
 # one bar font), extracted straight into the package -- NO dependencies.
+# For a VM session it also carries the fully-static musl swm-vmm and the
+# signed guest-std kernel from `make kernel`, in the tree the launcher
+# verifies it in (usr/local/{scripts,kernel/keys,build/kernel}).
 # Depending on xkeyboard-config/terminus-font would drag fontconfig, the whole
 # X11/xcb library zoo, xkbcomp and a loader (~38M), none of which the static
 # compositor uses; bundling only the data keeps the package (and the UKI it
@@ -53,6 +56,27 @@ WL=$MUSLBUILD/bin/swm-wl/dom0/swm-wl
 _ni=$(readelf -l "$WL" 2>/dev/null | grep -c INTERP || true)
 _nn=$(readelf -d "$WL" 2>/dev/null | grep -c NEEDED || true)
 [ "$_ni" = 0 ] && [ "$_nn" = 0 ] || { echo "mk-scrotwmos-pkg: swm-wl is NOT fully static (INTERP=$_ni DT_NEEDED=$_nn)" >&2; exit 1; }
+# The VMM a VM session runs on (the decoy world's), built beside swm-wl by
+# mk-musl-swmwl.sh, and held to the same: fully static.
+VMM=$MUSLBUILD/vmm/swm-vmm
+[ -x "$VMM" ] || { echo "mk-scrotwmos-pkg: no musl swm-vmm at $VMM (sudo sh scripts/appliance/mk-musl-swmwl.sh)" >&2; exit 1; }
+_ni=$(readelf -l "$VMM" 2>/dev/null | grep -c INTERP || true)
+_nn=$(readelf -d "$VMM" 2>/dev/null | grep -c NEEDED || true)
+[ "$_ni" = 0 ] && [ "$_nn" = 0 ] || { echo "mk-scrotwmos-pkg: swm-vmm is NOT fully static (INTERP=$_ni DT_NEEDED=$_nn)" >&2; exit 1; }
+# And the kernel a VM session boots: the signed guest-std blob from
+# `make kernel`, with its signed index and the tree key.  A VM rooted on an
+# image takes no session_kernel (privsep.c refuses one): the launcher finds
+# the signed blob itself, walking up from its own binary to the first
+# directory holding scripts/kernel-verify.sh (session_launcher_tree_root),
+# and verifies it there in process -- signify over the index with
+# kernel/keys/kernel.pub, the blob against the index's digest (kernel_blob.c)
+# -- before it boots it.  So the package lays that tree out under
+# /usr/local, above /usr/local/bin/swm-wl.  kernel-verify.sh is the marker
+# the walk looks for; the dom0 has no shell to run it.
+KBUILD=${BUILDDIR:-$REPO/build}/kernel
+GUEST=$(awk '$1 == "guest-std" { print $4; exit }' "$KBUILD/index" 2>/dev/null)
+[ -n "$GUEST" ] && [ -f "$KBUILD/$GUEST" ] ||
+    { echo "mk-scrotwmos-pkg: no guest-std blob in $KBUILD (make kernel)" >&2; exit 1; }
 
 # Monotonic version from the commit count, so a newer build always wins an
 # xbps version compare (that is what makes `xbps-install -u` an update).  Fail
@@ -72,6 +96,20 @@ install -D -m 0755 "$WL" "$DEST/usr/local/bin/swm-wl"
 # Strip: the dom0 binary is the TCB and the bulk of the image; it ships with
 # no debug info (the unstripped build stays in the musl root for debugging).
 strip --strip-all "$DEST/usr/local/bin/swm-wl"
+install -D -m 0755 "$VMM" "$DEST/usr/local/bin/swm-vmm"
+strip --strip-all "$DEST/usr/local/bin/swm-vmm"
+# The signed-blob tree the launcher resolves (above).  Nothing in it is
+# writable by group or other, as the walk demands of its marker.  The
+# packed tree is then verified as the launcher will verify it: its own
+# key, its own index and signature, its own copy of the blob.
+_kt=$DEST/usr/local
+install -D -m 0644 "$REPO/scripts/kernel-verify.sh" "$_kt/scripts/kernel-verify.sh"
+install -D -m 0644 "$REPO/kernel/keys/kernel.pub" "$_kt/kernel/keys/kernel.pub"
+for _f in index index.sig "$GUEST"; do
+	install -D -m 0644 "$KBUILD/$_f" "$_kt/build/kernel/$_f"
+done
+sh "$_kt/scripts/kernel-verify.sh" guest-std "$_kt/build/kernel" >/dev/null ||
+    { echo "mk-scrotwmos-pkg: the packed guest-std tree does not verify" >&2; exit 1; }
 
 # No xkb tree in the package: the dom0 UKI ships ONLY the layout chosen at
 # install, compiled once into /etc/scrotwmos/keymap.xkb (mkkernel -f host runs
@@ -129,7 +167,7 @@ CONF
 install -d "$OUTREPO"
 ( cd "$DEST" && xbps-create -A "$ARCH" -n "$PKGVER" \
     -m "Marco Peereboom <marco@peereboom.us>" \
-    -s "scrotwmos dom0 compositor (fully-static swm-wl, self-contained)" \
+    -s "scrotwmos dom0 (fully-static swm-wl and swm-vmm, self-contained)" \
     -F "/etc/scrotwmos/dom0.conf" \
     . )
 # One scrotwmos in the repo: drop older versions so consumers (mkkernel's

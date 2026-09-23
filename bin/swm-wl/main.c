@@ -9157,6 +9157,7 @@ dom0_set_hostname(void)
 static void
 dom0_pid1_bringup(void)
 {
+	struct group	*gr;
 	struct passwd	*pw;
 	char		 buf[32];
 
@@ -9175,6 +9176,18 @@ dom0_pid1_bringup(void)
 	 */
 	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY)
 		warn("dom0 init: mount /dev");
+	/*
+	 * /dev/kvm: devtmpfs makes it root 0600, and no udev runs here to
+	 * give it to the kvm group.  A VM session's VMM runs as its own uid
+	 * and keeps exactly the kvm group (session.c child_exec), so do what
+	 * udev does: root:kvm 0660.  No kvm group, or no /dev/kvm (a CPU
+	 * without it), leaves the node as the kernel made it, and a VM
+	 * fails closed at open.
+	 */
+	if ((gr = getgrnam("kvm")) != NULL &&
+	    (chown("/dev/kvm", 0, gr->gr_gid) != 0 ||
+	    chmod("/dev/kvm", 0660) != 0) && errno != ENOENT)
+		warn("dom0 init: /dev/kvm");
 	if (mount("tmpfs", "/run", "tmpfs", 0, "mode=0755") != 0)
 		warn("dom0 init: mount /run");
 	if (mount("tmpfs", "/tmp", "tmpfs", 0, NULL) != 0)

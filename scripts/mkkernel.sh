@@ -111,8 +111,14 @@ if [ "$FLAVOR" = host ]; then
 	[ -n "$PKG" ] || die "no scrotwmos package (sh scripts/appliance/mk-scrotwmos-pkg.sh)"
 	# A package older than the compositor's sources would seal a stale dom0
 	# and a test would prove old code.  Refuse, and name the rebuild.
-	_stale=$(cd "$ROOT" && find bin/swm-wl lib -type f \( -name '*.[ch]' \
+	# The package carries swm-vmm and the guest-std blob too, so vmm/ and
+	# the blob count.  (Not the index: a host build rewrites it.)
+	_stale=$(cd "$ROOT" && find bin/swm-wl lib vmm -type f \( -name '*.[ch]' \
 	    -o -name Makefile \) -newer "$PKG" 2>/dev/null | head -1)
+	_gblob=$(awk '$1 == "guest-std" { print $4; exit }' "$OUT/index" \
+	    2>/dev/null)
+	[ -n "$_stale" ] || [ -z "$_gblob" ] || ! [ "$OUT/$_gblob" -nt "$PKG" ] ||
+	    _stale="$OUT/$_gblob"
 	[ -z "$_stale" ] || die "scrotwmos package is older than $_stale;" \
 	    "rebuild: sudo sh scripts/appliance/mk-musl-swmwl.sh &&" \
 	    "sh scripts/appliance/mk-scrotwmos-pkg.sh"
@@ -159,8 +165,10 @@ if [ "$FLAVOR" = host ]; then
 
 	# The identity privsep drops the compositor to, and the mount points
 	# swm-wl's PID-1 bringup mounts onto.  /init is the static compositor.
+	# kvm is the group PID 1 gives /dev/kvm, as udev would; a VM session's
+	# VMM runs as its own uid and keeps only that group.
 	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > "$DOM0ROOT/etc/passwd"
-	printf 'root:x:0:\n_swm:x:989:\n' > "$DOM0ROOT/etc/group"
+	printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n' > "$DOM0ROOT/etc/group"
 	install -d -m 0700 "$DOM0ROOT/home/_swm"
 	for _d in proc sys dev run tmp dev/pts dev/shm run/scrotwmos; do
 		install -d "$DOM0ROOT/$_d"
