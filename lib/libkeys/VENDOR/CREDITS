@@ -2,8 +2,8 @@ Borrowed crypto — with thanks to OpenBSD and to Daniel J. Bernstein
 ===================================================================
 
 libkeys' cryptographic primitives are not ours.  They are vendored,
-byte-for-byte, and the boot stub links the same code into its signed
-image.  Two upstreams:
+byte-for-byte except for the local modifications listed below, and the
+boot stub links the same code into its signed image.  Two upstreams:
 
   - the password KDF (bcrypt_pbkdf + Blowfish) from the OpenBSD project;
   - everything symmetric, hashing, and signing (XSalsa20-Poly1305,
@@ -31,6 +31,11 @@ bcrypt_pbkdf.c
     key-encrypting key.  It calls crypto_hash_sha512; we route that to
     TweetNaCl's SHA-512 (a -D at compile time), so no separate SHA-512
     implementation is vendored.
+    Local modification: bcrypt_pbkdf() also explicit_bzero()s sha2pass
+    and sha2salt before it returns.  sha2pass is an unsalted SHA-512 of
+    the password, so leaving it on the stack is a password-equivalent
+    remnant.  The change is three lines at the "zap" block, marked with
+    a "scrotwmos:" comment; the header and $OpenBSD$ tag are unchanged.
 
 blowfish.c, blf.h
     Copyright 1997 Niels Provos <provos@physnet.uni-hamburg.de>

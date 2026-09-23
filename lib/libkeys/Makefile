@@ -16,7 +16,8 @@ OWN_CFLAGS += -I../.. -IVENDOR -I../libsignify -D_GNU_SOURCE
 OWN_CFLAGS += -include ../libsignify/compat.h
 
 # Vendored crypto (OpenBSD bcrypt_pbkdf/blowfish + TweetNaCl): built
-# warning-free (third-party, byte-identical upstream).
+# warning-free (third-party, upstream but for the local modifications
+# VENDOR/CREDITS lists).
 VEND_CFLAGS = -w -ffunction-sections -fdata-sections -g \
 	-I../.. -IVENDOR -I../libsignify -D_GNU_SOURCE
 VEND_CFLAGS += -include ../libsignify/compat.h

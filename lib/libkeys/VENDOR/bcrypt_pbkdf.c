@@ -177,6 +177,9 @@ bcrypt_pbkdf(const char *pass, size_t passlen, const uint8_t *salt, size_t saltl
 	freezero(countsalt, saltlen + 4);
 	explicit_bzero(out, sizeof(out));
 	explicit_bzero(tmpout, sizeof(tmpout));
+	/* scrotwmos: also zap the password and salt digests (see CREDITS) */
+	explicit_bzero(sha2pass, sizeof(sha2pass));
+	explicit_bzero(sha2salt, sizeof(sha2salt));
 
 	return 0;
 
