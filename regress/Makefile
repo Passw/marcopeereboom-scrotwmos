@@ -25,6 +25,12 @@ CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I..
 LDFLAGS += -Wl,--gc-sections
 
+# The invoking desktop's spectrwm variables must not reach a test: with
+# SWM_STARTED set swm-wl skips every autorun, and LD_PRELOAD loads
+# libswmhack into what is under test (tally.sh drops them for a suite
+# run by hand).
+unexport SWM_STARTED SWM_RESTART LD_PRELOAD
+
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/regress
 

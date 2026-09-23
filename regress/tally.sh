@@ -26,6 +26,12 @@
 # announced skips reconcile against the plan too.  A run that reaches
 # more asserts than planned is a stale plan, and fails the same way.
 
+# A suite run from inside a desktop must not inherit it.  spectrwm
+# exports SWM_STARTED (swm-wl then skips every autorun, as a restarted
+# WM must) and LD_PRELOAD (its libswmhack); either silently changes
+# what the compositor under test does.  Drop them for every suite.
+unset SWM_STARTED SWM_RESTART LD_PRELOAD
+
 PASS=0
 FAIL=0
 SKIPPED=0
