@@ -6,6 +6,23 @@
 CONFIG_KVM_INTEL=y
 CONFIG_KVM_AMD=y
 
+# The IOMMU vendor drivers (the strict default domain is in host.fragment).
+# Intel VT-d is off at boot unless INTEL_IOMMU_DEFAULT_ON: dmar_disabled is
+# !IS_ENABLED(CONFIG_INTEL_IOMMU_DEFAULT_ON) (drivers/iommu/intel/iommu.c),
+# and the base has it off.  With it on, a DMAR table turns VT-d on with no
+# "intel_iommu=on" word.  AMD-Vi has no such switch: amd_iommu_disabled is
+# false unless "amd_iommu=off" (drivers/iommu/amd/init.c), so an IVRS table
+# is enough.  IRQ_REMAP is interrupt remapping on both: disable_irq_remap
+# is 0 unless "intremap=off" or "nointremap" (drivers/iommu/
+# irq_remapping.c).  A device that can DMA can also write an MSI; without
+# remapping it can inject any interrupt vector.  The base has
+# INTEL_IOMMU, AMD_IOMMU and IRQ_REMAP on already; they are stated here so
+# a base change that drops one trips the check.
+CONFIG_INTEL_IOMMU=y
+CONFIG_INTEL_IOMMU_DEFAULT_ON=y
+CONFIG_AMD_IOMMU=y
+CONFIG_IRQ_REMAP=y
+
 # Accelerated AES for the session-image FDE (dm-crypt aes-xts-plain64).
 # Without it dm-crypt gets the generic xts template over the "aes" cipher:
 # the AES library runs AES-NI one 16-byte block at a time

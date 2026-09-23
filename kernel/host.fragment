@@ -95,6 +95,27 @@ CONFIG_I2C_HID_ACPI=y
 CONFIG_HID_MULTITOUCH=y
 CONFIG_HID_ALPS=y
 
+# DMA isolation: every device DMA goes through the IOMMU, and an unmap
+# invalidates the IOTLB before it returns.  The signed cmdline cannot be
+# amended (CMDLINE_OVERRIDE, above, and no efivarfs), so the policy is set
+# here and not by an iommu.* word.  This fragment is read back after
+# olddefconfig; a cmdline word is not.
+#
+# Default domain: STRICT is the same as "iommu.passthrough=0 iommu.strict=1"
+# (drivers/iommu/Kconfig IOMMU_DEFAULT_DMA_STRICT).  The x86 base has LAZY,
+# the Kconfig default on X86 (drivers/iommu/Kconfig "default
+# IOMMU_DEFAULT_DMA_LAZY if X86").  LAZY uses a flush queue: an unmapped
+# page stays reachable by the device until a batched IOTLB flush.
+# iommu_dma_strict is read from this symbol (drivers/iommu/iommu.c
+# iommu_dma_strict), and iommu_subsys_init makes the default domain DMA_FQ
+# only when it is false.  PASSTHROUGH maps trusted devices 1:1 and gives
+# them all RAM.  Both are off.
+CONFIG_IOMMU_SUPPORT=y
+CONFIG_IOMMU_DEFAULT_DMA_STRICT=y
+# CONFIG_IOMMU_DEFAULT_DMA_LAZY is not set
+# CONFIG_IOMMU_DEFAULT_PASSTHROUGH is not set
+# The vendor drivers are per arch (host.fragment.<arch>).
+
 # KVM built in: the VM-tier (swm-vmm) the monitor launches on the dom0.
 # The CPU vendor backends are per arch (host.fragment.<arch>).
 CONFIG_VIRTUALIZATION=y

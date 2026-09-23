@@ -32,7 +32,11 @@
 #     guest-std blob the launcher verified, its guest answering the bus;
 #     foot + gvim spawn;
 #   the lock screen: lock, a wrong password is denied, the slot password
-#     is granted, and the screen changes each time (shots compared).
+#     is granted, and the screen changes each time (shots compared);
+#   the IOMMU: each boot runs behind an Intel vIOMMU (qemu_console
+#     --viommu), and the dom0 kernel shows VT-d on, the default domain
+#     translated and strict, interrupts remapped, no DMA fault
+#     (iommu_check.sh) -- with the decoy's VM running under it.
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
@@ -93,9 +97,10 @@ bar_rgb() {
 	    2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
-# handoff_why, ram_why: the boot handoff checks, shared with the host boot
-# test.
+# handoff_why, ram_why: the boot handoff checks, and iommu_why, the IOMMU
+# check, shared with the host boot test.
 . "$REPO/regress/handoff_check.sh"
+. "$REPO/regress/iommu_check.sh"
 
 # The ESP's small files -- keys.wrap and the sealed disk-key blobs, all
 # ciphertext -- copied out once for the RAM scan, which rebuilds the stub's
@@ -164,7 +169,7 @@ boot_world() {
 	eval "SWM_TEST_PASS=\$$_pv"
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
 	    timeout 420 "$DRIVER" --img "$IMG" --ovmf "$OVMF" \
-	    --vars "$W/vars.fd" $KVM --mem 3072 \
+	    --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" --timeout 300 \
@@ -177,6 +182,7 @@ boot_world() {
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
 	[ -n "$_why" ] || _why=$(handoff_why "$_log")
+	[ -n "$_why" ] || _why=$(iommu_why "$_log")
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
 	    _why="swmdata not opened FDE"
 	[ -n "$_why" ] || _why=$(iso_why "$_log" "$_ss" "$_iso")
@@ -221,7 +227,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss' as a $_iso, lock denied then granted${_pd:+, RAM holds no handoff copy}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss' as a $_iso, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

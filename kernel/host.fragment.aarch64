@@ -9,3 +9,23 @@
 # check.  It depends on KERNEL_MODE_NEON (def_bool y on arm64) and selects
 # SKCIPHER, LIB_AES and LIB_SHA256.
 CONFIG_CRYPTO_AES_ARM64_CE_BLK=y
+
+# The IOMMU drivers (the strict default domain is in host.fragment; STRICT
+# is already the arm64 Kconfig default, drivers/iommu/Kconfig).  An arm64
+# SMMU has no "on" switch: it translates once its driver probes, so the
+# drivers must be built in (CONFIG_MODULES=n).  ARM_SMMU_V3 is the SMMUv3
+# of servers and newer SoCs; ARM_SMMU is the SMMUv2 / MMU-500.  An SMMUv2
+# stream that no firmware table names is let through unless disable_bypass
+# (drivers/iommu/arm/arm-smmu/arm-smmu.c), which is
+# ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT.  An SMMUv3 aborts such a stream: its
+# stream table starts as abort STEs (arm_smmu_init_initial_stes,
+# drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c).  On an ACPI box the SMMU
+# and its stream IDs are found through the IORT table (ACPI_IORT).  MSI
+# isolation is the GICv3 ITS (ARM_GIC_V3_ITS): it tags each MSI with its
+# device ID.  The base has all of these on; they are stated so a base
+# change that drops one trips the check.
+CONFIG_ARM_SMMU_V3=y
+CONFIG_ARM_SMMU=y
+CONFIG_ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT=y
+CONFIG_ACPI_IORT=y
+CONFIG_ARM_GIC_V3_ITS=y

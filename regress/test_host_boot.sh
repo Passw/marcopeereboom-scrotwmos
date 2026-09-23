@@ -40,6 +40,11 @@
 # for the handoff's secrets: no payload, one master (the monitor's), and no
 # disk key (this boot maps no swmdata, and the monitor wiped its copy).
 #
+# The boot runs behind an Intel vIOMMU (qemu_console --viommu), and the
+# virtio disk and GPU map their DMA through it.  So we assert what the host
+# fragments set (iommu_check.sh): VT-d on with no cmdline word, the default
+# domain translated and strict, interrupts remapped, and no DMA fault.
+#
 # usage: sh test_host_boot.sh
 #   env: FLAVOR  kernel flavor to boot (default host)
 
@@ -61,7 +66,8 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
-PLAN=8
+. "$ROOT/regress/iommu_check.sh"
+PLAN=9
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -128,7 +134,7 @@ LOG="$WORK/boot.log"
 # found the virtio-gpu), a wlr_output was modeset, and the display is served.
 INIT_MARK="Running on Wayland display"
 SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
-    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM --viommu \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "$INIT_MARK" --timeout "$BOOT_SECS" --memdump "$RAM/ram.elf" \
@@ -158,6 +164,13 @@ if grep -aqE "could not build an xkb keymap|precompiled keymap failed to load" "
 else
 	pass "swm-wl: the keymap loaded (keyboard live)"
 fi
+
+# The IOMMU: on, translated and strict from the fragments, not a cmdline.
+WHY=$(iommu_why "$LOG")
+[ -z "$WHY" ] \
+	&& pass "the dom0 kernel runs VT-d strict, remapped, with no DMA fault" \
+	|| { grep -aE 'iommu:|DMAR' "$LOG" | head -20 | sed 's/^/    /'; \
+	     fail "the IOMMU: $WHY"; }
 
 # The handoff: served as the initrd, unpacked, freed, consumed by the monitor.
 WHY=$(handoff_why "$LOG")

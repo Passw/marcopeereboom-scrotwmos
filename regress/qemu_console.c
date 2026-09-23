@@ -46,9 +46,15 @@
  *                     [--expect PAT (--send V | --send-env VAR)]...
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
- *                     [--max-answers N]
+ *                     [--max-answers N] [--viommu]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --powerdown]...
+ *
+ * --viommu: an Intel vIOMMU (VT-d) with interrupt remapping, so the dom0's
+ * own IOMMU policy can be seen at work.  The virtio disks and GPU then
+ * negotiate VIRTIO_F_ACCESS_PLATFORM (iommu_platform=on): the guest maps
+ * their DMA through the IOMMU as it does a real device's.  Interrupt
+ * remapping needs the IOAPIC in qemu, so KVM runs kernel-irqchip=split.
  *
  * After the marker, the --key/--keyshot/--type-env/--memdump steps run in
  * argv order (a chord, a screendump, an env var typed then Enter, or a dump
@@ -80,7 +86,8 @@
 #include <unistd.h>
 
 #define READ_CHUNK	4096
-#define QARGV_MAX	48	/* 27 fixed (kvm+qmp) + 2*8 --disk + NULL */
+/* 27 fixed (kvm+qmp) + 6 usb + 8 viommu + 2*8 --disk + NULL */
+#define QARGV_MAX	58
 #define MAX_RULES	8
 #define MAX_STEPS	24
 
@@ -481,7 +488,7 @@ main(int argc, char **argv)
 	static char	 diskbuf[8][600];
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
-	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0;
+	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	pid_t		 pid;
@@ -587,6 +594,8 @@ main(int argc, char **argv)
 			    "--max-answers"), "--max-answers");
 		else if (strcmp(argv[i], "--no-kvm") == 0)
 			no_kvm = 1;
+		else if (strcmp(argv[i], "--viommu") == 0)
+			viommu = 1;
 		else
 			errx(2, "unknown argument: %s", argv[i]);
 	}
@@ -594,7 +603,7 @@ main(int argc, char **argv)
 		errx(2, "usage: qemu_console --ovmf F --vars F (--img F | "
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
 		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
-		    "[--mem N] [--no-kvm] [--max-answers N]");
+		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu]");
 	if ((img == NULL) == (esp == NULL))
 		errx(2, "exactly one of --img or --esp is required");
 	if (mem == 0)
@@ -604,11 +613,25 @@ main(int argc, char **argv)
 	qn = 0;
 	qadd(qargv, &qn, (char *)"qemu-system-x86_64");
 	qadd(qargv, &qn, (char *)"-M");
-	qadd(qargv, &qn, (char *)"q35");
+	qadd(qargv, &qn, viommu && !no_kvm ?
+	    (char *)"q35,kernel-irqchip=split" : (char *)"q35");
 	if (!no_kvm) {
 		qadd(qargv, &qn, (char *)"-enable-kvm");
 		qadd(qargv, &qn, (char *)"-cpu");
 		qadd(qargv, &qn, (char *)"host");
+	}
+	if (viommu) {
+		/* Ahead of every other PCI device, so each is behind it. */
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"intel-iommu,intremap=on");
+		/* An if=virtio disk is transitional, and a legacy virtio
+		 * device cannot offer ACCESS_PLATFORM: qemu refuses it. */
+		qadd(qargv, &qn, (char *)"-global");
+		qadd(qargv, &qn, (char *)"virtio-blk-pci.disable-legacy=on");
+		qadd(qargv, &qn, (char *)"-global");
+		qadd(qargv, &qn, (char *)"virtio-blk-pci.iommu_platform=on");
+		qadd(qargv, &qn, (char *)"-global");
+		qadd(qargv, &qn, (char *)"virtio-gpu-pci.iommu_platform=on");
 	}
 	if (snprintf(memarg, sizeof(memarg), "%d", mem) >= (int)sizeof(memarg))
 		errx(2, "mem too long");
