@@ -350,15 +350,27 @@ main(void)
 	 */
 	TEST("a block device maps directly (no dmcrypt loop)");
 	{
-		char	bdev[64];
+		char	bdev[64], node2[128];
 		int	lfd, bfd, ok = 0;
 
+		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
+		    (int)getpid());
 		lfd = test_loop_attach(img2, bdev, sizeof(bdev));
 		bfd = lfd >= 0 ? open(bdev, O_RDWR | O_CLOEXEC) : -1;
 		if (bfd >= 0 && dmcrypt_open(bfd, key_b, sizeof(key_b), 0, node,
 		    &dc) == 0) {
 			ok = dc.loop_nr == -1 && dc.loop_fd == -1 &&
 			    write_pattern(0x33) == 0;
+			/*
+			 * A second mapping of the live device still fails:
+			 * the lock is retried for udev's short hold, not
+			 * past a holder that keeps it.
+			 */
+			if (ok && dmcrypt_open(open(bdev, O_RDWR | O_CLOEXEC),
+			    key_b, sizeof(key_b), 0, node2, &dc2) == 0) {
+				(void)dmcrypt_close(&dc2);
+				ok = 0;
+			}
 			(void)dmcrypt_close(&dc);
 			if (ok && read_head(bdev, back) == 0 &&
 			    !all_val(back, 0x33) &&

@@ -45,6 +45,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>		/* nanosleep */
 #include <unistd.h>
 
 #include <linux/dm-ioctl.h>
@@ -352,6 +353,35 @@ image_probe(int ifd, uint64_t data_offset, dev_t *blkdev)
 	return (sectors);
 }
 
+/*
+ * The one-writer lock.  A block device is also locked by udev, shared
+ * and for as long as it handles an event on it (the kernel sends one on
+ * every close of a device written through, and on each map): udev's
+ * block device locking convention, where udev backs off from an
+ * exclusive holder and an exclusive taker rides out udev's hold.  So a
+ * block device that is busy is retried for a bounded time.  A real
+ * second mapping holds its lock for the mapping's life and still fails
+ * after it; a file is never locked by udev and fails at once.
+ */
+#define DMCRYPT_LOCK_TRIES	100		/* 10ms each: one second */
+
+static int
+image_lock(int fd)
+{
+	const struct timespec	 step = { 0, 10 * 1000 * 1000 };
+	struct stat		 st;
+	int			 i;
+
+	for (i = 0; ; i++) {
+		if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+			return (0);
+		if (errno != EWOULDBLOCK || i + 1 >= DMCRYPT_LOCK_TRIES ||
+		    fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode))
+			return (-1);
+		(void)nanosleep(&step, NULL);
+	}
+}
+
 int
 dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
     uint64_t data_offset, const char *node_path, struct dmcrypt *dc)
@@ -379,7 +409,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	 * also the loop's backing; we keep it open past loop_attach so the
 	 * flock lives -- the loop's own ref is separate.
 	 */
-	if (flock(ifd, LOCK_EX | LOCK_NB) != 0) {
+	if (image_lock(ifd) != 0) {
 		warn("dmcrypt: image is already mapped (flock)");
 		(void)close(ifd);
 		return (-1);
