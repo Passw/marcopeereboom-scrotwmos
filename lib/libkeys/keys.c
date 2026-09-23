@@ -427,7 +427,10 @@ keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 		return (-1);
 	p = cpio_entry(out, 1, 0100400, KEYS_HANDOFF_LEN, KEYS_HANDOFF_FILE,
 	    sizeof(KEYS_HANDOFF_FILE));
-	(void)keys_handoff_build(master, screen_hash, disk_key, p);
+	if (keys_handoff_build(master, screen_hash, disk_key, p) != 0) {
+		explicit_bzero(out, KEYS_HANDOFF_CPIO_LEN);
+		return (-1);
+	}
 	memset(p + KEYS_HANDOFF_LEN, 0,
 	    KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN) - KEYS_HANDOFF_LEN);
 	p += KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN);

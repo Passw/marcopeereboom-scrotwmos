@@ -332,8 +332,9 @@ int	keys_handoff_parse(const uint8_t *buf, size_t len,
  * keys_handoff_cpio lays the whole archive into out: the file entry, the
  * payload (keys_handoff_build, written in place, no other copy), and the
  * trailer, each padded to 4 bytes.  Freestanding: the stub links it.  0 on
- * success; -1 on a NULL argument, with out untouched.  out holds the
- * master: the caller wipes it at last use.
+ * success; -1 on a NULL argument (out untouched) or a failed payload
+ * build (out zeroed).  out holds the master: the caller wipes it at last
+ * use.
  */
 #define KEYS_HANDOFF_FILE	"swm-handoff"
 #define KEYS_HANDOFF_PATH	"/" KEYS_HANDOFF_FILE
