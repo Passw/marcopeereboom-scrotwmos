@@ -1,0 +1,37 @@
+Borrowed allocator -- with thanks to Doug Lea
+============================================
+
+The VMM's heap allocator is not ours.  It is Doug Lea's malloc,
+dlmalloc, vendored byte-for-byte.  We configure it from outside the
+file and never edit it.
+
+We are deeply grateful to Doug Lea.  dlmalloc has been the reference
+general-purpose allocator for more than thirty years.  glibc's malloc
+grew from it, and so did a long line of others.  It is careful,
+portable, single-file C, with every tuning choice written down next
+to its code.  Its sbrk-only mode is the reason the VMM can keep a
+filter that refuses mmap: being able to stand on it instead of
+writing our own allocator is a gift.
+
+Please keep the upstream header of the vendored file intact when
+updating it, and keep this file and dlmalloc.PROVENANCE in step.
+
+Files and their authors
+-----------------------
+
+malloc-2.8.6.c
+    Doug Lea <dl@cs.oswego.edu>, version 2.8.6, 29 August 2012.
+    Released to the public domain, as explained at
+    http://creativecommons.org/publicdomain/zero/1.0/ (CC0).
+    Source, date fetched and sha256: dlmalloc.PROVENANCE.
+    The file carries its own notes that credit the many people who
+    contributed to it over the years (its "History" section).
+    Local modifications: none.  The configuration is set by a
+    header of our own, force-included at compile time.
+
+The notice as it appears at the top of the file:
+
+    This is a version (aka dlmalloc) of malloc/free/realloc written by
+    Doug Lea and released to the public domain, as explained at
+    http://creativecommons.org/publicdomain/zero/1.0/ Send questions,
+    comments, complaints, performance data, etc to dl@cs.oswego.edu

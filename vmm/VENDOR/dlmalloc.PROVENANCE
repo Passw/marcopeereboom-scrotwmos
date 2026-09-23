@@ -1,0 +1,26 @@
+malloc-2.8.6.c is vendored byte-for-byte from Doug Lea's canonical
+dlmalloc distribution, version 2.8.6 (Wed Aug 29 06:57:58 2012, the
+last release):
+
+  https://gee.cs.oswego.edu/pub/misc/malloc-2.8.6.c
+
+Fetched once, 2026-09-23 18:12 UTC, over HTTPS (curl --proto '=https'
+--proto-redir '=https'):
+
+  sha256(malloc-2.8.6.c) =
+    103602c3fcbe200d5e257cdd7353d84bcc033d887bea3b245321319bf5401f47
+
+  size: 221456 bytes, 6280 lines, ASCII, LF line ends.
+
+TRUST ON FIRST USE.  No independent copy of 2.8.6 was on hand to
+compare against when it was fetched, so the hash above records what
+the author's server sent that day; it was not cross-checked.  HTTPS
+authenticated the host, not the bytes.  A later audit should compare
+this file against a second source of 2.8.6.
+
+The file is NOT edited.  Its configuration (brk only, no mmap, pthread
+locks, footers) is set from our side, by a header of our own that is
+force-included when the file is compiled.
+
+When updating: refetch from the URL above, record the new version,
+date and sha256 here, keep the file unedited, and keep CREDITS in step.
