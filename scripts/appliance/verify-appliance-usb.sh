@@ -27,7 +27,10 @@
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
 #     world's session image with keys_data_key(master, <session>) -- marco
 #     and marcob both open "ab", so they hold the same master;
-#   the container launches from the decrypted image; foot + gvim spawn;
+#   the session launches from the decrypted image -- a container, or for the
+#     decoy a VM whose disk is the mapped image, booted on the packaged
+#     guest-std blob the launcher verified, its guest answering the bus;
+#     foot + gvim spawn;
 #   the lock screen: lock, a wrong password is denied, the slot password
 #     is granted, and the screen changes each time (shots compared).
 # Then one negative boot: a world's username with another world's password
@@ -56,8 +59,8 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
-# username:session:bar color -- as mk-appliance-usb.sh bakes them.
-SLOTS="marco:ab:2e8bc0 marcob:ab:8b2e2e decoy:decoy:8b7d2e rescue:rescue:2e8b57"
+# username:session:bar color:isolation -- as mk-appliance-usb.sh bakes them.
+SLOTS="marco:ab:2e8bc0:container marcob:ab:8b2e2e:container decoy:decoy:8b7d2e:vm rescue:rescue:2e8b57:container"
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
@@ -111,12 +114,40 @@ chown -R "$3" "$2"
 EOS
 }
 
-# <user> <session> <bar rgb> <password-env> [powerdown]: boot, unlock,
-# launch, lock leg.  With powerdown, dump and scan all guest RAM after the
-# lock leg, then end with the power button instead of a kill, and prove
-# boot_log left the kernel log on swmdata.
+# <log> <session> <isolation>: why the session is not what its slot says,
+# or nothing.  A vm: the launcher gave the VMM the decrypted image as its
+# disk and the packaged guest-std blob it verified, the guest answered the
+# bus, and the guest rooted on that disk.  A container: none of those lines.
+iso_why() {
+	case $3 in
+	vm)
+		if ! grep -aq "session $2: disk (encrypted image) " "$1"; then
+			echo "vm $2: its disk is not the mapped image"
+		elif ! grep -aqE "session $2: kernel /usr/local/build/kernel/Image-guest-std-[^ ]+ [0-9]+ bytes sha256=[0-9a-f]{64} \(signed blob\)" "$1"; then
+			echo "vm $2: not the packaged, verified guest-std blob"
+		elif ! grep -aq "session $2: handshake ok" "$1"; then
+			echo "vm $2: the guest never answered the bus"
+		elif ! grep -aq "guest-std $2 root on /dev/vda" "$1"; then
+			echo "vm $2: the guest did not root on the image"
+		fi ;;
+	container)
+		grep -aq "session $2: disk (encrypted image) " "$1" &&
+		    echo "container $2: launched as a vm" ;;
+	*)
+		echo "isolation '$3'?" ;;
+	esac
+}
+
+# <user> <session> <bar rgb> <isolation> <password-env> [powerdown]: boot,
+# unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
+# after the lock leg, then end with the power button instead of a kill, and
+# prove boot_log left the kernel log on swmdata.  A vm session is done when
+# its guest answers the bus handshake, not when its VMM is forked, so the
+# keys reach a guest that is up.
 boot_world() {
-	_u=$1; _ss=$2; _rgb=$3; _pv=$4; _pd=${5:-}
+	_u=$1; _ss=$2; _rgb=$3; _iso=$4; _pv=$5; _pd=${6:-}
+	_done="session $_ss: launched"
+	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
 	_ram="$W/ram.elf"
 	rm -f "$_ram"
 	if [ -n "$_pd" ]; then
@@ -136,7 +167,7 @@ boot_world() {
 	    --vars "$W/vars.fd" $KVM --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
-	    --done "session $_ss: launched" --nogo "launch failed" --timeout 300 \
+	    --done "$_done" --nogo "launch failed" --timeout 300 \
 	    --settle 12 \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
@@ -148,6 +179,7 @@ boot_world() {
 	[ -n "$_why" ] || _why=$(handoff_why "$_log")
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
 	    _why="swmdata not opened FDE"
+	[ -n "$_why" ] || _why=$(iso_why "$_log" "$_ss" "$_iso")
 	[ -n "$_why" ] || [ "$(bar_rgb "$_desk")" = "$_rgb" ] ||
 	    _why="bar $(bar_rgb "$_desk"), not this UKI's $_rgb"
 	if [ -z "$_why" ]; then
@@ -189,15 +221,15 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss', lock denied then granted${_pd:+, RAM holds no handoff copy}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss' as a $_iso, lock denied then granted${_pd:+, RAM holds no handoff copy}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
 _n=1
 for _sl in $SLOTS; do
-	_r=${_sl#*:}
+	_r=${_sl#*:}; _ss=${_r%%:*}; _r=${_r#*:}
 	# The first slot ends with the power button: the boot_log proof.
-	boot_world "${_sl%%:*}" "${_r%%:*}" "${_sl##*:}" "SWM_WPASS$_n" \
+	boot_world "${_sl%%:*}" "$_ss" "${_r%%:*}" "${_r#*:}" "SWM_WPASS$_n" \
 	    "$([ "$_n" = 1 ] && echo powerdown)"
 	_n=$(( _n + 1 ))
 done

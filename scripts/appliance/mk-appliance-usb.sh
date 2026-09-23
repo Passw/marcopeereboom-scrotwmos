@@ -28,6 +28,9 @@
 # cannot open A/B's).  marco and marcob share the A/B master, so they
 # share the "ab" session image; the username only picks the UKI (its own
 # bar color and hostname).  rescue is a plain world until its tooling does.
+# ab and rescue run their session as a container; decoy runs its as a VM
+# (the musl swm-vmm and the signed guest-std kernel ride in every UKI, from
+# the scrotwmos package), rooted on its decrypted image.
 #
 # The per-slot UKI build (mkkernel) runs as the invoking user (signify keys);
 # sealing, the images and assembly run as root.  Run under sudo -E so
@@ -57,11 +60,12 @@ done
 RUNUSER=${SUDO_USER:-root}
 asuser() { if [ "$RUNUSER" != root ]; then sudo -u "$RUNUSER" "$@"; else "$@"; fi; }
 
-# The slots: username, bar color, and session (= world).  Consecutive slots
-# with one session are one world: one master, a UKI per slot.  Each
-# password comes from SWM_WPASS<n> (n = slot order), inherited from the env
-# (never on argv).
-SLOTS="marco:#2e8bc0:ab marcob:#8b2e2e:ab decoy:#8b7d2e:decoy rescue:#2e8b57:rescue"
+# The slots: username, bar color, session (= world), and how the session is
+# isolated.  Consecutive slots with one session are one world: one master, a
+# UKI per slot.  The decoy world is a VM (decoy:
+# VM default); the others are containers.  Each password comes from
+# SWM_WPASS<n> (n = slot order), inherited from the env (never on argv).
+SLOTS="marco:#2e8bc0:ab:container marcob:#8b2e2e:ab:container decoy:#8b7d2e:decoy:vm rescue:#2e8b57:rescue:container"
 _u=1
 for _w in $SLOTS; do
 	eval "_p=\${SWM_WPASS$_u:-}"
@@ -93,13 +97,17 @@ mkdir -p "$STAGE/EFI/BOOT"
 install -m 0644 "$STUB" "$STAGE/EFI/BOOT/BOOTX64.EFI"
 
 # ---- per-slot sealed UKIs (mkkernel as the user) -------------------------
-# Each world's container session is the world: its image is
-# /swmdata/images/<session> and its key keys_data_key(master, <session>).
-# The slots of one world share it; each slot's UKI has its own bar color
-# and hostname.  _pairs gathers the mkkeys world specs ("a,b" "pa,pb").
+# Each world's session is the world: its image is /swmdata/images/<session>
+# and its key keys_data_key(master, <session>).  A container mounts the
+# decrypted image as its root; a VM boots the signed guest-std kernel the
+# dom0 package carries, with the decrypted image as its virtio-blk root
+# disk.  The slots of one world share it; each slot's UKI has its own bar
+# color and hostname.  _pairs gathers the mkkeys world specs ("a,b"
+# "pa,pb").
 _pairs=""; _cur=""; _wu=""; _wp=""; _sessions=""
 for _w in $SLOTS; do
-	_user=${_w%%:*}; _rest=${_w#*:}; _color=${_rest%%:*}; _sess=${_rest#*:}
+	_user=${_w%%:*}; _rest=${_w#*:}; _color=${_rest%%:*}; _rest=${_rest#*:}
+	_sess=${_rest%%:*}; _iso=${_rest#*:}
 	cat > "$CONFDIR/$_user.conf" <<CONF
 modkey			= Mod4
 session_default		= host
@@ -117,8 +125,16 @@ bind[poweroff]		= XF86PowerOff
 # swmdata at poweroff (read-boot-log.sh).  Both code defaults are off.
 allow_hotplug		= 1
 boot_log		= 1
-session_isolation[$_sess]	= container
+session_isolation[$_sess]	= $_iso
 session_image[$_sess]	= /swmdata/images/$_sess
+session_uid[$_sess]	= 500001
+session_color[$_sess]	= $_color
+workspace_session[1]	= $_sess
+workspace_session[2]	= $_sess
+CONF
+	case $_iso in
+	container)
+		cat >> "$CONFDIR/$_user.conf" <<CONF
 session_daemon[$_sess]	= /opt/scrotwmd/scrotwmd
 session_net[$_sess]	= host
 session_gpu[$_sess]	= 0
@@ -127,11 +143,23 @@ session_env[$_sess]	= USER=work
 session_env[$_sess]	= TERM=foot
 session_pids_max[$_sess]	= 512
 session_mem_max[$_sess]	= 4G
-session_uid[$_sess]	= 500001
-session_color[$_sess]	= $_color
-workspace_session[1]	= $_sess
-workspace_session[2]	= $_sess
 CONF
+		;;
+	vm)
+		# No session_kernel: an image VM boots the signed guest-std blob,
+		# which the launcher finds and verifies itself in the tree the
+		# package lays out under /usr/local.  No session_env (a guest's
+		# environment is its own volume's) and no network: the decoy has
+		# no NIC.  1G of guest RAM inside the 3G the stick is tested with.
+		cat >> "$CONFDIR/$_user.conf" <<CONF
+session_daemon[$_sess]	= /usr/local/bin/swm-vmm
+session_ram[$_sess]	= 1G
+CONF
+		;;
+	*)
+		echo "mk-appliance-usb: slot '$_user': isolation '$_iso'?" >&2
+		exit 1 ;;
+	esac
 	# swmdata by its LUKS2 label (metal has no fixed /dev/vdN); the monitor
 	# opens it with the handed-off disk key.
 	printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > "$CONFDIR/$_user.fstab"
@@ -160,7 +188,8 @@ _pairs="$_pairs $_wu $_wp"
 _env="SWM_DISK_OUT=$KEYDIR/disk.key"
 _n=1
 for _w in $SLOTS; do
-	_env="$_env SWM_MASTER_OUT$_n=$KEYDIR/${_w##*:}.master"
+	_sess=${_w#*:*:}; _sess=${_sess%%:*}
+	_env="$_env SWM_MASTER_OUT$_n=$KEYDIR/$_sess.master"
 	_n=$(( _n + 1 ))
 done
 # shellcheck disable=SC2086
