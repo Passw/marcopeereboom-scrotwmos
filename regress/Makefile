@@ -119,8 +119,10 @@ $(B)/test_session: test_session.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_driver.c -L$(BUILDDIR)/lib/libsession -lsession -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+# Links libkeys too: privsep_screen_verify pulls in the monitor (privsep.o),
+# which holds the world master through libkeys.
+$(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_tap.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)

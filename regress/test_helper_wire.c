@@ -15,14 +15,22 @@
  */
 
 /*
- * test_helper_wire — round-trip tests for privsep helper wire format.
+ * test_helper_wire — round-trip tests for privsep helper wire format, and
+ * the compositor side of the SCREEN_VERIFY RPC against a forked fake
+ * monitor on a socketpair.
  */
 
 #include "lib/libsession/helper.h"
+#include "lib/libsession/privsep.h"
 
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int	pass_count;
 static int	fail_count;
@@ -583,6 +591,194 @@ test_nmounts_overflow(void)
 	PASS("test_nmounts_overflow");
 }
 
+/* --- screen-verify RPC, compositor side ----------------------------------- */
+
+/* What the fake monitor answers with. */
+enum fake_reply { FAKE_MATCH, FAKE_DENY, FAKE_BADMAGIC, FAKE_ERRLEN };
+
+/* Read exactly n bytes; 0, or -1 on EOF/error. */
+static int
+fake_readn(int fd, void *buf, size_t n)
+{
+	uint8_t	*p = buf;
+	ssize_t	 r;
+
+	while (n > 0) {
+		if ((r = read(fd, p, n)) <= 0) {
+			if (r < 0 && errno == EINTR)
+				continue;
+			return (-1);
+		}
+		p += r;
+		n -= (size_t)r;
+	}
+	return (0);
+}
+
+/*
+ * The fake monitor (a forked child): read one request off fd, check it is
+ * exactly a v-current SCREEN_VERIFY carrying want as a NUL-terminated,
+ * zero-padded password, and answer as told.  Exit 0 only if the request
+ * was right, so the parent checks the wire through the exit status.
+ */
+static void
+fake_monitor(int fd, const char *want, enum fake_reply how)
+{
+	struct helper_cmd		cmd;
+	struct helper_screen_verify	body;
+	struct helper_resp		resp;
+	size_t				i, n = strlen(want);
+	int				ok = 1;
+
+	if (fake_readn(fd, &cmd, sizeof(cmd)) != 0 ||
+	    fake_readn(fd, &body, sizeof(body)) != 0)
+		_exit(10);
+	if (cmd.magic != HELPER_MAGIC_REQ || cmd.version != HELPER_VERSION ||
+	    cmd.op != HELPER_OP_SCREEN_VERIFY || cmd.pad != 0)
+		ok = 0;
+	if (memcmp(body.pass, want, n) != 0 || body.pass[n] != '\0')
+		ok = 0;
+	for (i = n; i < sizeof(body.pass); i++)
+		if (body.pass[i] != '\0')
+			ok = 0;		/* no stale bytes on the wire */
+	explicit_bzero(&body, sizeof(body));
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = how == FAKE_DENY ? 1 : 0;
+	resp.pid = -1;
+	if (how == FAKE_BADMAGIC)
+		resp.magic = HELPER_MAGIC_REQ;
+	if (how == FAKE_ERRLEN)
+		resp.errlen = 5;
+	if (write(fd, &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+		_exit(11);
+	if (how == FAKE_ERRLEN)
+		(void)write(fd, "oops!", 5);
+	_exit(ok ? 0 : 12);
+}
+
+/*
+ * Run privsep_screen_verify(pass) against a fake monitor answering how.
+ * Returns its result; *wire_ok is 1 iff the monitor saw a correct request.
+ */
+static int
+verify_against(const char *pass, enum fake_reply how, int *wire_ok)
+{
+	int	sv[2], rv, status;
+	pid_t	pid;
+
+	*wire_ok = 0;
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return (-2);
+	if ((pid = fork()) < 0) {
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		return (-2);
+	}
+	if (pid == 0) {
+		(void)close(sv[0]);
+		fake_monitor(sv[1], pass, how);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	rv = privsep_screen_verify(pass);
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0)
+		if (errno != EINTR)
+			return (-2);
+	*wire_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	return (rv);
+}
+
+static void
+test_screen_verify_match(void)
+{
+	int	ok;
+
+	ASSERT(verify_against("hunter2", FAKE_MATCH, &ok) == 0,
+	    "a match verdict should return 0");
+	ASSERT(ok, "the request on the wire was malformed");
+	PASS("test_screen_verify_match");
+}
+
+static void
+test_screen_verify_deny(void)
+{
+	int	ok;
+
+	ASSERT(verify_against("hunter3", FAKE_DENY, &ok) == -1,
+	    "a deny verdict should return -1");
+	ASSERT(ok, "the request on the wire was malformed");
+	PASS("test_screen_verify_deny");
+}
+
+static void
+test_screen_verify_bad_magic(void)
+{
+	int	ok;
+
+	ASSERT(verify_against("hunter2", FAKE_BADMAGIC, &ok) == -1,
+	    "a bad response magic should return -1");
+	PASS("test_screen_verify_bad_magic");
+}
+
+static void
+test_screen_verify_errlen(void)
+{
+	int	ok;
+
+	ASSERT(verify_against("hunter2", FAKE_ERRLEN, &ok) == -1,
+	    "a response carrying error text should return -1");
+	PASS("test_screen_verify_errlen");
+}
+
+static void
+test_screen_verify_longest(void)
+{
+	char	pass[KEYS_SCREEN_PASS_MAX + 1];
+	int	ok;
+
+	memset(pass, 'x', KEYS_SCREEN_PASS_MAX);
+	pass[KEYS_SCREEN_PASS_MAX] = '\0';
+	ASSERT(verify_against(pass, FAKE_MATCH, &ok) == 0,
+	    "a KEYS_SCREEN_PASS_MAX password should be sent");
+	ASSERT(ok, "the longest password was not NUL-terminated on the wire");
+	PASS("test_screen_verify_longest");
+}
+
+static void
+test_screen_verify_overlong(void)
+{
+	char	pass[KEYS_SCREEN_PASS_MAX + 2], c;
+	int	sv[2], rv;
+	ssize_t	n;
+
+	memset(pass, 'x', KEYS_SCREEN_PASS_MAX + 1);
+	pass[KEYS_SCREEN_PASS_MAX + 1] = '\0';
+	ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+	privsep_monitor_fd = sv[0];
+	rv = privsep_screen_verify(pass);
+	privsep_monitor_fd = -1;
+	n = recv(sv[1], &c, 1, MSG_DONTWAIT);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	ASSERT(rv == -1, "an overlong password should return -1");
+	ASSERT(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK),
+	    "an overlong password must not write a byte");
+	PASS("test_screen_verify_overlong");
+}
+
+static void
+test_screen_verify_no_monitor(void)
+{
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_screen_verify("hunter2") == -1,
+	    "no monitor should fail closed");
+	PASS("test_screen_verify_no_monitor");
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 int
@@ -603,6 +799,13 @@ main(void)
 	test_nstrings_mismatch();
 	test_vm_files();
 	test_nmounts_overflow();
+	test_screen_verify_match();
+	test_screen_verify_deny();
+	test_screen_verify_bad_magic();
+	test_screen_verify_errlen();
+	test_screen_verify_longest();
+	test_screen_verify_overlong();
+	test_screen_verify_no_monitor();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);

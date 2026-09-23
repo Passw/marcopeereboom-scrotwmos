@@ -92,6 +92,18 @@ struct monitor_session {
 };
 
 int				privsep_monitor_fd = -1;
+
+/*
+ * The screen-unlock brute-force throttle.  It lives here, in the root
+ * monitor, because the compositor it defends against is the caller: a
+ * consecutive-deny count and the CLOCK_MONOTONIC time before which the
+ * next attempt is denied without running bcrypt (handle_screen_verify).
+ * The monitor loop is single-threaded, so it never sleeps to throttle.
+ */
+#define SCREEN_THROTTLE_FIRST_S	1	/* the window after the first deny */
+#define SCREEN_THROTTLE_MAX_S	60	/* doubling stops here */
+static unsigned int		screen_fails;
+static struct timespec		screen_notbefore;
 #ifndef NDEBUG
 int				privsep_allow_host_rootfs;
 #endif
@@ -296,32 +308,6 @@ path_has_dotdot(const char *path)
 }
 
 /*
- * Validate a name field for [a-zA-Z0-9_-] only.
- * Returns 0 if valid, -1 if invalid (errbuf filled).
- */
-static int
-validate_name(const char *name, const char *label,
-    char *errbuf, size_t errlen)
-{
-	const char	*p;
-
-	if (name == NULL)
-		return (0);
-
-	for (p = name; *p != '\0'; p++) {
-		if (!((*p >= 'a' && *p <= 'z') ||
-		    (*p >= 'A' && *p <= 'Z') ||
-		    (*p >= '0' && *p <= '9') ||
-		    *p == '_' || *p == '-')) {
-			(void)snprintf(errbuf, errlen,
-			    "%s contains invalid char: '%c'", label, *p);
-			return (-1);
-		}
-	}
-	return (0);
-}
-
-/*
  * Validate deserialized session_config.  The monitor runs as root —
  * it must not trust any input from the unprivileged compositor.
  */
@@ -330,13 +316,13 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	int	i;
 
-	/* Name: required, non-empty, [a-zA-Z0-9_-] only. */
-	if (cfg->name == NULL || cfg->name[0] == '\0') {
-		(void)snprintf(errbuf, errlen, "name is empty");
+	/* Name: the one session-name rule (session.h session_name_valid). */
+	if (!session_name_valid(cfg->name)) {
+		(void)snprintf(errbuf, errlen,
+		    "name must be 1-%d chars of [A-Za-z0-9_-]",
+		    SESSION_NAME_MAX - 1);
 		return (-1);
 	}
-	if (validate_name(cfg->name, "name", errbuf, errlen) != 0)
-		return (-1);
 
 	/* Rootfs: absolute, no traversal, not host root. */
 	if (cfg->rootfs != NULL && cfg->rootfs[0] != '\0') {
@@ -1330,12 +1316,14 @@ handle_destroy(int ctl_fd)
 	dreq.name[SESSION_NAME_MAX - 1] = '\0';
 
 	/*
-	 * Validate name chars — same rules as CREATE.
+	 * Validate the name — the same rule as CREATE.
 	 * A compromised compositor must not feed path separators
 	 * into session_cleanup() which operates on cgroup paths.
 	 */
-	if (validate_name(dreq.name, "destroy name",
-	    errbuf, sizeof(errbuf)) != 0) {
+	if (!session_name_valid(dreq.name)) {
+		(void)snprintf(errbuf, sizeof(errbuf),
+		    "destroy name must be 1-%d chars of [A-Za-z0-9_-]",
+		    SESSION_NAME_MAX - 1);
 		send_error(ctl_fd, errbuf);
 		return (0);	/* message fully read, stream synced */
 	}
@@ -1404,6 +1392,9 @@ handle_destroy(int ctl_fd)
  * salted-bcrypt screen hash -- answers match/deny.  The password is a secret:
  * it is wiped the instant the verdict is computed, before the reply is sent,
  * on every path.  The reply is a bare status, no error string, no fd.
+ * Consecutive denies open a growing window in which every attempt is
+ * denied unchecked (see screen_notbefore), so a compromised compositor
+ * cannot brute-force the password at bcrypt speed.
  *
  * Returns 0 on a handled request (stream stays synced), -1 only if the wire
  * is dead (caller tears the monitor down).
@@ -1413,7 +1404,10 @@ handle_screen_verify(int ctl_fd)
 {
 	struct helper_screen_verify	body;
 	struct helper_resp		resp;
-	int				match;
+	struct timespec			now, t;
+	int				match = 0, throttled, noverif = 0;
+	time_t				delay;
+	unsigned int			i;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
 		explicit_bzero(&body, sizeof(body));	/* partial password */
@@ -1423,10 +1417,55 @@ handle_screen_verify(int ctl_fd)
 
 	/* NUL-terminate defensively: an untrusted compositor fills this. */
 	body.pass[sizeof(body.pass) - 1] = '\0';
-	match = (monitor_keys_screen_verify(body.pass) == 0);
+
+	/*
+	 * Inside the window a deny opened, deny without running bcrypt.  A
+	 * clock that cannot be read fails closed the same way.
+	 */
+	throttled = clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+	    now.tv_sec < screen_notbefore.tv_sec ||
+	    (now.tv_sec == screen_notbefore.tv_sec &&
+	    now.tv_nsec < screen_notbefore.tv_nsec);
+	if (!throttled) {
+		if (!monitor_keys_have())
+			noverif = 1;	/* no handoff: nothing to verify */
+		else
+			match = (monitor_keys_screen_verify(body.pass) == 0);
+	}
 	explicit_bzero(&body, sizeof(body));	/* held the password */
+
+	/*
+	 * A deny that ran the check opens the next window: the first is
+	 * SCREEN_THROTTLE_FIRST_S, each consecutive deny doubles it up to
+	 * SCREEN_THROTTLE_MAX_S; a grant resets it.  A throttled deny does
+	 * not extend it.  The window starts when the verdict is known.
+	 */
+	if (!throttled) {
+		if (match) {
+			screen_fails = 0;
+			screen_notbefore.tv_sec = 0;
+			screen_notbefore.tv_nsec = 0;
+		} else {
+			if (screen_fails < UINT_MAX)
+				screen_fails++;
+			delay = SCREEN_THROTTLE_FIRST_S;
+			for (i = 1; i < screen_fails &&
+			    delay < SCREEN_THROTTLE_MAX_S; i++)
+				delay *= 2;
+			if (delay > SCREEN_THROTTLE_MAX_S)
+				delay = SCREEN_THROTTLE_MAX_S;
+			/* On a clock error keep the request's time. */
+			if (clock_gettime(CLOCK_MONOTONIC, &t) == 0)
+				now = t;
+			screen_notbefore.tv_sec = now.tv_sec + delay;
+			screen_notbefore.tv_nsec = now.tv_nsec;
+		}
+	}
+
 	/* The auth outcome only, as sshd logs one: never the attempt. */
-	warnx("monitor: screen unlock %s", match ? "granted" : "denied");
+	warnx("monitor: screen unlock %s%s", match ? "granted" : "denied",
+	    throttled ? " (throttled)" :
+	    noverif ? " (no screen verifier)" : "");
 
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;

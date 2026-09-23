@@ -406,10 +406,20 @@ privsep_screen_verify(const char *pass)
 	struct helper_cmd		cmd;
 	struct helper_screen_verify	body;
 	struct helper_resp		resp;
+	static int			warned_noverif;
 	int				bus_fd, rv = -1;
 
-	if (pass == NULL || privsep_monitor_fd < 0)
+	if (pass == NULL)
 		return (-1);
+	if (privsep_monitor_fd < 0) {
+		/* Fail closed, but say why once: no monitor, no verifier. */
+		if (!warned_noverif) {
+			warnx("driver-privsep: no screen verifier "
+			    "(no monitor)");
+			warned_noverif = 1;
+		}
+		return (-1);
+	}
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
@@ -440,6 +450,12 @@ privsep_screen_verify(const char *pass)
 		(void)close(bus_fd);
 	if (resp.magic != HELPER_MAGIC_RESP) {
 		warnx("driver-privsep: bad screen-verify response magic");
+		return (-1);
+	}
+	/* The reply carries no error text; any is a desynced stream. */
+	if (resp.errlen != 0) {
+		warnx("driver-privsep: screen-verify response has errlen %u",
+		    resp.errlen);
 		return (-1);
 	}
 

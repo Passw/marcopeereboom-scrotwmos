@@ -660,7 +660,7 @@ validate_session_name(const char *name)
 	 * shared stream, so a line break would forge a record line — the
 	 * same discipline vm_path_check applies to paths.  This runs on
 	 * the launch path (container and privsep), where the wire's
-	 * validate_name is also ahead of it; both refuse control
+	 * session_name_valid is also ahead of it; both refuse control
 	 * characters so neither leans on the other.  The none driver
 	 * validates no name: it runs in the compositor's own process,
 	 * with no trust boundary to forge a line across.

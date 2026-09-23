@@ -38,7 +38,10 @@
 #include "lib/libsession/privsep.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
+#include <sys/mman.h>
+
 #include <err.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -64,6 +67,7 @@ static bool				 locked;
 static bool			 dom0_active;	/* our native locker is up */
 static char			 dom0_pass[KEYS_SCREEN_PASS_MAX + 1];
 static size_t			 dom0_pass_len;	/* bytes held in dom0_pass */
+static bool			 dom0_pinned;	/* mlock/madvise done once */
 static int			 dom0_nchars;	/* codepoints, for the mask */
 static bool			 dom0_fail;	/* last attempt was denied */
 static bool			 dom0_cursor_on;	/* blink phase */
@@ -990,6 +994,34 @@ dom0_lock_activate(void)
 	/* Already locked -- by us or a third-party ext-session-lock client. */
 	if (locked)
 		return;
+
+	/*
+	 * Pin + no-dump the password buffer once, before it holds a byte (the
+	 * monitor_keys_ingest pattern).  Best effort, warn only: this is the
+	 * UI's typing buffer, wiped on every submit/clear, not a held key --
+	 * refusing to lock the screen over it would be the worse failure.
+	 */
+	if (!dom0_pinned) {
+		if (mlock(dom0_pass, sizeof(dom0_pass)) != 0)
+			warn("lock: mlock password buffer (may page to swap)");
+#ifdef MADV_DONTDUMP
+		{
+			/* madvise wants whole pages: cover the buffer's. */
+			long		pg = sysconf(_SC_PAGESIZE);
+			uintptr_t	a, e;
+
+			if (pg > 0) {
+				a = (uintptr_t)dom0_pass & ~((uintptr_t)pg - 1);
+				e = ((uintptr_t)dom0_pass + sizeof(dom0_pass) +
+				    (uintptr_t)pg - 1) & ~((uintptr_t)pg - 1);
+				if (madvise((void *)a, e - a,
+				    MADV_DONTDUMP) != 0)
+					warn("lock: madvise password buffer");
+			}
+		}
+#endif
+		dom0_pinned = true;
+	}
 
 	locked = true;
 	dom0_active = true;

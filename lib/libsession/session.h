@@ -34,6 +34,7 @@
  */
 
 #include <sys/types.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Network policy for a session.  0 is invalid (catches uninitialized). */
@@ -79,6 +80,33 @@
 #define SESSION_MOUNTS_MAX	32
 #define SESSION_ENV_MAX		32
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
+
+/*
+ * The one session-name rule: 1 to SESSION_NAME_MAX - 1 bytes of
+ * [A-Za-z0-9_-].  The root monitor enforces it on every request
+ * (privsep.c) and the installer provisions image names by it
+ * (installer/provision.c), because a name is a cgroup directory, an image
+ * file under SESSION_IMAGE_ROOT and the keys_data_key id at once.  No '.',
+ * '/', control or high byte, so no traversal and no dotfile.  Header-only
+ * so the installer shares it without linking libsession.  1 if valid.
+ */
+static inline int
+session_name_valid(const char *name)
+{
+	size_t	n;
+	char	c;
+
+	if (name == NULL)
+		return (0);
+	for (n = 0; (c = name[n]) != '\0'; n++) {
+		if (n >= SESSION_NAME_MAX - 1)
+			return (0);
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return (0);
+	}
+	return (n > 0);
+}
 /*
  * The one root-only directory encrypted session images live under.  The
  * monitor opens an image with openat2 RESOLVE_BENEATH under this dir, so a
