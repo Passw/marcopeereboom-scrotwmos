@@ -1,0 +1,64 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The two pieces of the brk heap that are ours (brk_malloc.h says
+ * why the heap exists): how it moves the break, and aligned_alloc,
+ * which dlmalloc 2.8.6 predates.  Without aligned_alloc here, a
+ * static musl link would pull musl's own, and with it musl's
+ * allocator, which maps memory.
+ */
+
+#include "vmm/brk_malloc.h"
+
+#include <sys/syscall.h>
+
+#include <stdlib.h>
+#include <unistd.h>
+
+void	*memalign(size_t, size_t);
+
+/*
+ * Move the break by inc and return where it was, or BRK_MFAIL.  The
+ * break is asked of the kernel every time, never cached: libc may
+ * move it too, and dlmalloc checks the answer to MORECORE(0) against
+ * the end of its top segment before it grows it in place or trims
+ * it.  dlmalloc calls this under its global lock.
+ */
+void *
+brk_morecore(intptr_t inc)
+{
+	uintptr_t	cur, want;
+
+	cur = (uintptr_t)syscall(SYS_brk, 0);
+	if (inc == 0)
+		return ((void *)cur);
+	if (inc > 0 && cur > UINTPTR_MAX - (uintptr_t)inc)
+		return (BRK_MFAIL);
+	if (inc < 0 && cur < (uintptr_t)0 - (uintptr_t)inc)
+		return (BRK_MFAIL);
+	want = cur + (uintptr_t)inc;
+	/* brk returns the new break, or the old one if it refused. */
+	if ((uintptr_t)syscall(SYS_brk, want) != want)
+		return (BRK_MFAIL);
+	return ((void *)cur);
+}
+
+void *
+aligned_alloc(size_t align, size_t size)
+{
+	return (memalign(align, size));
+}

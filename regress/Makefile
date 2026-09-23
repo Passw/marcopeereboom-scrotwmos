@@ -54,9 +54,9 @@ E2E_TESTS = $(B)/test_e2e
 # ACPI tables read back like a kernel, the digest against the FIPS
 # examples, the seccomp builder against a real filter, the
 # pixel-window hand-off, and the guest's cmdline, count and
-# module-list parsers.  They run on every arch, including the
-# ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease
+# module-list parsers, and the brk heap under the VMM's own
+# filter.  They run on every arch, including the ones with no VMM.
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -222,6 +222,24 @@ $(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
 
 $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_osrelease.c ../kernel/osrelease.c
+
+# The brk heap: dlmalloc compiled verbatim with our settings forced in
+# and upstream's warnings off (vmm/VENDOR), then the test, the glue,
+# the VMM's real filter and the FUSE server with our warnings.
+# test_vmm_brk_musl.sh builds the same thing static against musl.
+# -fno-builtin: this file IS malloc.  Without it, gcc -O2 turns
+# calloc's malloc-then-memset into a call to calloc, which here is
+# calloc itself, and every calloc loops forever.
+BRK_VCFLAGS = -I.. -include ../vmm/brk_malloc.h -fno-builtin -g -O2 -w
+BRK_SRCS = test_vmm_brk.c ../vmm/brk_malloc.c ../vmm/seccomp_vmm.c \
+    ../lib/libsession/seccomp.c ../vmm/fuse_srv.c
+
+$(B)/brk_dlmalloc.o: ../vmm/VENDOR/malloc-2.8.6.c ../vmm/brk_malloc.h | $(B)
+	$(CC) $(BRK_VCFLAGS) -c -o $@ ../vmm/VENDOR/malloc-2.8.6.c
+
+$(B)/test_vmm_brk: $(BRK_SRCS) $(B)/brk_dlmalloc.o ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) \
+	    $(B)/brk_dlmalloc.o
 
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
@@ -459,6 +477,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running seccomp builder tests ==="
 	@$(B)/test_seccomp
 	@echo ""
+	@echo "=== Running the brk heap under the VMM filter ==="
+	@$(B)/test_vmm_brk
+	@echo ""
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline
 	@echo ""
@@ -630,6 +651,12 @@ check-hostboot: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
 
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs
+# The brk heap on musl: test_vmm_brk static in the musl root (MUSLROOT,
+# default ~/musl-dev), run under the VMM filter.  The chroot needs root.
+check-musl-vmm:
+	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
+	    sh test_vmm_brk_musl.sh
+
 # ns_verifier must be installed in ROOTFS/bin/ns_verifier first.
 # The session unit tests hold cases that only execute with
 # CAP_SYS_ADMIN — cgroup limits, pdeathsig cascade, the VM pdeathsig
@@ -676,7 +703,7 @@ check-ns: $(NS_TESTS)
 
 clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
-		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify \
+		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify $(B)/brk_dlmalloc.o \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
@@ -685,4 +712,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: check-seat check-root all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean
+.PHONY: check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean
