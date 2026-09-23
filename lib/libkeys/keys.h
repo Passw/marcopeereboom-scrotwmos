@@ -263,6 +263,20 @@ int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
  */
 #define KEYS_SCREEN_HASH_LEN	32	/* bcrypt_pbkdf output; crypto_verify_32 */
 #define KEYS_SCREEN_PASS_MAX	256
+
+/*
+ * The longest world credential the boot stub can type: its console
+ * buffers hold this many printable-ASCII bytes plus a NUL
+ * (bin/swmstub/swmstub.c read_line).  The installer refuses a credential
+ * the stub cannot type (installer/provision.c), so no world is ever
+ * provisioned that cannot boot.  The stub hashes the same password for
+ * the lock screen, so the screen cap must hold every world password.
+ */
+#define KEYS_WORLD_USER_MAX	63
+#define KEYS_WORLD_PASS_MAX	128
+_Static_assert(KEYS_SCREEN_PASS_MAX >= KEYS_WORLD_PASS_MAX,
+    "the lock screen must accept every world password");
+
 int	keys_screen_hash(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 	    uint8_t out[KEYS_SCREEN_HASH_LEN]);
 int	keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,

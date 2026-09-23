@@ -45,8 +45,8 @@
 #include "efi.h"
 #include "lib/libkeys/keys.h"
 
-#define USER_MAX	64
-#define PASS_MAX	128
+#define USER_MAX	(KEYS_WORLD_USER_MAX + 1)	/* typed bytes + NUL */
+#define PASS_MAX	(KEYS_WORLD_PASS_MAX + 1)	/* typed bytes + NUL */
 
 #define CHAR_CR		((CHAR16)0x000d)	/* Enter */
 #define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
