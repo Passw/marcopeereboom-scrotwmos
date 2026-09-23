@@ -9317,9 +9317,16 @@ main(int argc, char **argv)
 	 * session daemon, XWayland, its xkbcomp) can land between a
 	 * message and its newline.  The harnesses grep lines out of
 	 * exactly that shared log.  Line-buffered, a line is one write,
-	 * and a write is atomic against other writers.
+	 * and a write is atomic against other writers -- and, under
+	 * boot_log, one /dev/kmsg record.  The buffer is ours: with a NULL
+	 * buffer glibc allocates one but musl (the dom0) leaves stderr
+	 * unbuffered, so every piece of a line was its own write.
 	 */
-	(void)setvbuf(stderr, NULL, _IOLBF, 0);
+	{
+		static char	errbuf[BUFSIZ];
+
+		(void)setvbuf(stderr, errbuf, _IOLBF, sizeof(errbuf));
+	}
 
 #ifndef NDEBUG
 	/*
