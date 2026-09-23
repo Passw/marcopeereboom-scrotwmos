@@ -32,6 +32,14 @@
 # Wayland display is served.  Reaching that line means the fully-static dom0
 # came up on virtio-gpu + virtio-input, not just that the kernel booted.
 #
+# The boot carries the real M7 handoff (mkkeys seals a disk key, so the stub
+# serves its appended initrd).  So we assert what verify-appliance-usb.sh
+# asserts of it (handoff_check.sh): the kernel took and freed the initrd and
+# the monitor consumed /swm-handoff with no other "monitor keys:" line.
+# Then a dump of all guest RAM, taken once the compositor is up, is scanned
+# for the handoff's secrets: no payload, one master (the monitor's), and no
+# disk key (this boot maps no swmdata, and the monitor wiped its copy).
+#
 # usage: sh test_host_boot.sh
 #   env: FLAVOR  kernel flavor to boot (default host)
 
@@ -41,6 +49,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STUB="$ROOT/build/swmstub/swmstub.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
+SCAN="$ROOT/build/regress/handoff_scan"
 OUT="$ROOT/build/kernel"
 FLAVOR="${FLAVOR:-host}"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
@@ -51,11 +60,13 @@ TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 
 . "$ROOT/regress/tally.sh"
-PLAN=6
+. "$ROOT/regress/handoff_check.sh"
+PLAN=8
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
+[ -x "$SCAN" ] || skip "no handoff_scan (make -C regress)"
 [ -f "$OUT/index" ] || skip "no kernel artifacts (build with: make kernel-host)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
@@ -91,7 +102,10 @@ fi
 
 # ── boot: seal the host PE and chainload it through the stub ─────────
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hostboot.XXXXXX")
-cleanup() { rm -rf "$WORK" 2>/dev/null; }
+# The RAM dump holds whatever the guest held (the master): on disk in
+# /var/tmp, not in a tmpfs /tmp, and deleted after the scan and on any exit.
+RAM=$(mktemp -d /var/tmp/hostboot-ram.XXXXXX)
+cleanup() { rm -rf "$WORK" "$RAM" 2>/dev/null; }
 trap cleanup EXIT INT TERM HUP
 
 mkdir -p "$WORK/esp/EFI/BOOT"
@@ -116,7 +130,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "$INIT_MARK" --timeout "$BOOT_SECS" \
+    --done "$INIT_MARK" --timeout "$BOOT_SECS" --memdump "$RAM/ram.elf" \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
 
@@ -143,6 +157,21 @@ if grep -aqE "could not build an xkb keymap|precompiled keymap failed to load" "
 else
 	pass "swm-wl: the keymap loaded (keyboard live)"
 fi
+
+# The handoff: served as the initrd, unpacked, freed, consumed by the monitor.
+WHY=$(handoff_why "$LOG")
+[ -z "$WHY" ] \
+	&& pass "the boot handoff initrd was unpacked, freed and consumed" \
+	|| { grep -a 'monitor keys:' "$LOG" | sed 's/^/    /'; \
+	     fail "the boot handoff: $WHY"; }
+
+# All guest RAM, once the compositor is up: no copy of the handoff survives
+# but the monitor's master, and no disk key (no swmdata is mapped here).
+WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
+    "$TEST_USER" 0)
+[ -z "$WHY" ] \
+	&& pass "guest RAM: no handoff copy, the monitor's master only" \
+	|| fail "guest RAM: $WHY"
 
 # The password must never appear on the console, on any path.
 if grep -aqF "$TEST_PASS" "$LOG" 2>/dev/null; then

@@ -35,8 +35,13 @@
 #
 # The first slot ends with the power button, and the boot log (boot_log = 1)
 # is read back off the image's swmdata (read-boot-log.sh, via sudo -n).
+# Before that, after the lock leg, all its guest RAM is dumped to /var/tmp
+# and scanned for the handoff's secrets (handoff_check.sh ram_why), then
+# the dump is deleted: no payload, one master, one disk key (dm-crypt's).
 #
-# Run as the USER; the image is the user's.  The log read-back needs sudo -n.
+# Run as the USER; the image is the user's.  The log read-back and the copy
+# of the ESP's keys.wrap and disk-key blobs (ciphertext, for the RAM scan)
+# need sudo -n.
 #
 # usage: sh verify-appliance-usb.sh [image] [outdir]
 #   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
@@ -50,12 +55,13 @@ OUTDIR=${2:-/var/tmp/swmiso/shots/usb-m7}
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
+SCAN="$BUILD/regress/handoff_scan"
 # username:session:bar color -- as mk-appliance-usb.sh bakes them.
 SLOTS="marco:ab:2e8bc0 marcob:ab:8b2e2e decoy:decoy:8b7d2e rescue:rescue:2e8b57"
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
-for f in "$IMG" "$DRIVER" "$OVMF" "$OVMF_VARS"; do
+for f in "$IMG" "$DRIVER" "$SCAN" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
 _n=1
@@ -84,43 +90,37 @@ bar_rgb() {
 	    2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
-# <boot log>: the boot handoff (an appended initrd).  The kernel got an
-# initrd (the stub's LoadFile2 is its only source: the signed cmdline has no
-# initrd=), unpacked it and freed its pages, with init_on_free on; then the
-# monitor consumed it: read, zeroed and unlinked /swm-handoff.  Any other
-# "monitor keys:" line is a failure to read, zero or unlink it.  (The EFI
-# stub's own "Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID" line is
-# efi_info, below its default loglevel, so it is not on the console.)
-# Prints why it failed, or nothing.
-handoff_why() {
-	_hl="$W/handoff.log"
-	_ok='monitor keys: boot handoff consumed$'
-	tr -d '\r' < "$1" > "$_hl"
-	if ! grep -aq 'RAMDISK: \[mem ' "$_hl" ||
-	    ! grep -aq 'Unpacking initramfs\.\.\.' "$_hl"; then
-		echo "the kernel got no handoff initrd"
-	elif grep -aqE 'Initramfs unpacking failed|Failed to load initrd' \
-	    "$_hl"; then
-		echo "the kernel failed the handoff initrd"
-	elif ! grep -aq 'Freeing initrd memory: ' "$_hl"; then
-		echo "the kernel did not free the initrd pages"
-	elif ! grep -aq 'mem auto-init: .*heap free:on' "$_hl"; then
-		echo "init_on_free is not on"
-	elif grep -a 'monitor keys:' "$_hl" | grep -avq "$_ok"; then
-		echo "handoff error: $(grep -a 'monitor keys:' "$_hl" |
-		    grep -av "$_ok" | head -1)"
-	elif ! grep -aq "$_ok" "$_hl"; then
-		echo "the monitor did not consume the handoff"
-	fi
+# handoff_why, ram_why: the boot handoff checks, shared with the host boot
+# test.
+. "$REPO/regress/handoff_check.sh"
+
+# The ESP's small files -- keys.wrap and the sealed disk-key blobs, all
+# ciphertext -- copied out once for the RAM scan, which rebuilds the stub's
+# handoff from them and a slot's credential.  The ESP is opened read-only.
+esp_small() {
+	mkdir -p "$W/esp"
+	sudo -n sh -eu -s -- "$IMG" "$W/esp" "$(id -u)" <<'EOS'
+L=$(losetup -f --show -r -P "$1")
+M=$(mktemp -d /var/tmp/swm-usb-espro.XXXXXX)
+trap 'umount "$M" 2>/dev/null; rmdir "$M"; losetup -d "$L"' EXIT
+n=0
+while [ ! -e "${L}p1" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+mount -o ro "${L}p1" "$M"
+find "$M" -maxdepth 1 -type f -size -8k -exec cp {} "$2"/ \;
+chown -R "$3" "$2"
+EOS
 }
 
 # <user> <session> <bar rgb> <password-env> [powerdown]: boot, unlock,
-# launch, lock leg.  With powerdown, end with the power button instead of a
-# kill, and prove boot_log left the kernel log on swmdata.
+# launch, lock leg.  With powerdown, dump and scan all guest RAM after the
+# lock leg, then end with the power button instead of a kill, and prove
+# boot_log left the kernel log on swmdata.
 boot_world() {
 	_u=$1; _ss=$2; _rgb=$3; _pv=$4; _pd=${5:-}
+	_ram="$W/ram.elf"
+	rm -f "$_ram"
 	if [ -n "$_pd" ]; then
-		_end="--keyshot $OUTDIR/$_u.ppm --powerdown"
+		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm --powerdown"
 	else
 		_end="--shot $OUTDIR/$_u.ppm"
 	fi
@@ -161,6 +161,12 @@ boot_world() {
 	[ -n "$_why" ] || shot_differs "$_shot" "$_lock" ||
 	    _why="still locked after the grant"
 	if [ -z "$_why" ] && [ -n "$_pd" ]; then
+		_why=$(SWM_WPASS="$SWM_TEST_PASS" ram_why "$SCAN" "$_ram" \
+		    "$W/esp" "$_u" 1 2>"$W/ram.out")
+		sed 's/^    //' "$W/ram.out"
+	fi
+	rm -f "$_ram"
+	if [ -z "$_why" ] && [ -n "$_pd" ]; then
 		rm -rf "$W/bootlog"
 		sudo -n env SWM_WPASS="$SWM_TEST_PASS" sh \
 		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
@@ -183,9 +189,10 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss', lock denied then granted"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss', lock denied then granted${_pd:+, RAM holds no handoff copy}"
 }
 
+esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
 _n=1
 for _sl in $SLOTS; do
 	_r=${_sl#*:}

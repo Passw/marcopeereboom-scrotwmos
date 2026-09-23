@@ -72,7 +72,7 @@ endif
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these two include; see lib/libswm/Makefile.
@@ -148,6 +148,11 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
 $(B)/keys_open_disk: keys_open_disk.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c $(LIBKEYS)
+
+# Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
+# boot test and verify-appliance-usb.sh).
+$(B)/handoff_scan: handoff_scan.c $(LIBKEYS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
 
 # The monitor's held-master module: links libsession + libkeys.
 $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
@@ -645,7 +650,8 @@ check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
 # Boots the real M6 `host` EFISTUB kernel through the stub under qemu/OVMF.
 # Skips cleanly when the host kernel is not built (check-kernel builds
 # guest-std; this needs `make kernel-host`).
-check-hostboot: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
+check-hostboot: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys \
+    $(B)/handoff_scan
 	@echo "=== Running host EFISTUB kernel boot test (qemu/OVMF) ==="
 	@sh test_host_boot.sh
 
@@ -710,6 +716,7 @@ clean:
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
+		$(B)/keys_open_disk $(B)/handoff_scan \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \

@@ -48,12 +48,18 @@
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
- *                      --powerdown]...
+ *                      --memdump F | --powerdown]...
  *
- * After the marker, the --key/--keyshot/--type-env steps run in argv order
- * (a chord, a screendump, or an env var typed then Enter), then --shot.  The
- * serial keeps draining into the log meanwhile, so a caller can grep the
- * dumped log for what the session printed in reply (e.g. a lock verdict).
+ * After the marker, the --key/--keyshot/--type-env/--memdump steps run in
+ * argv order (a chord, a screendump, an env var typed then Enter, or a dump
+ * of all guest RAM), then --shot.  The serial keeps draining into the log
+ * meanwhile, so a caller can grep the dumped log for what the session
+ * printed in reply (e.g. a lock verdict).
+ *
+ * --memdump F: QMP dump-guest-memory (paging off) to F, an ELF core of every
+ * byte of guest RAM, for a test to scan for secrets.  qemu stops the guest
+ * for the dump, writes F mode 0600, and resumes it.  F holds whatever the
+ * guest held: the caller deletes it after the scan.
  */
 
 #define _GNU_SOURCE
@@ -78,9 +84,9 @@
 #define MAX_RULES	8
 #define MAX_STEPS	24
 
-/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR, or
- * --powerdown. */
-enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_POWER };
+/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
+ * --memdump PATH, or --powerdown. */
+enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_DUMP, STEP_POWER };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -273,17 +279,23 @@ qmp_sendkey(const char *sock, const char *chord)
 }
 
 /*
- * Send one QMP command (a complete JSON line) and log the reply.  Used to
- * hot-add a USB keyboard (the post-boot BadUSB insertion the appliance must
- * reject) and to press the ACPI power button.  Best-effort, mirrors
+ * Send one QMP command (a complete JSON line), wait up to QMP_REPLY_SECS
+ * for its reply, and log it.  Events (a dump stops and resumes the guest:
+ * STOP, RESUME, DUMP_COMPLETED) may come first, so read until a "return" or
+ * an "error".  Used to hot-add a USB keyboard (the post-boot BadUSB
+ * insertion the appliance must reject), to press the ACPI power button and
+ * to dump guest RAM.  Returns 0 on a "return", -1 otherwise.  Mirrors
  * qmp_sendkey's connect/negotiate.
  */
+#define QMP_REPLY_SECS	600	/* a dump of GiBs of RAM takes a while */
 static int
 qmp_command(const char *sock, const char *cmd, const char *what)
 {
 	struct sockaddr_un	sa;
-	char			buf[512];
-	int			fd, i;
+	char			buf[4096];
+	size_t			have = 0;
+	time_t			end;
+	int			fd, i, rv = -1;
 
 	if (strlen(sock) >= sizeof(sa.sun_path))
 		return (-1);
@@ -310,15 +322,34 @@ qmp_command(const char *sock, const char *cmd, const char *what)
 	}
 	(void)read(fd, buf, sizeof(buf));
 	if (write(fd, cmd, strlen(cmd)) < 0) { (void)close(fd); return (-1); }
-	{
-		ssize_t	rn = read(fd, buf, sizeof(buf) - 1);
-		if (rn > 0) {
-			buf[rn] = '\0';
-			fprintf(stderr, "qemu_console: %s resp: %s", what, buf);
+	end = time(NULL) + QMP_REPLY_SECS;
+	while (time(NULL) < end) {
+		fd_set		rfds;
+		struct timeval	tv = { 1, 0 };
+		ssize_t		rn;
+
+		FD_ZERO(&rfds);
+		FD_SET(fd, &rfds);
+		if (select(fd + 1, &rfds, NULL, NULL, &tv) <= 0)
+			continue;
+		if (have == sizeof(buf) - 1)
+			have = 0;		/* only the reply matters */
+		if ((rn = read(fd, buf + have, sizeof(buf) - 1 - have)) <= 0)
+			break;
+		have += (size_t)rn;
+		buf[have] = '\0';
+		if (strstr(buf, "\"return\"") != NULL) {
+			rv = 0;
+			break;
 		}
+		if (strstr(buf, "\"error\"") != NULL)
+			break;
 	}
+	buf[have] = '\0';
+	fprintf(stderr, "qemu_console: %s resp: %s%s", what, buf,
+	    rv == 0 ? "" : " (no return)\n");
 	(void)close(fd);
-	return (0);
+	return (rv);
 }
 
 /* The qemu child's process group, so a signal to us tears the whole VM down
@@ -395,7 +426,7 @@ static void
 run_step(const char *qmpsock, const struct step *s, int serial_fd)
 {
 	const char	*v, *c;
-	char		 k[2];
+	char		 k[2], cmd[PATH_MAX + 128];
 
 	switch (s->kind) {
 	case STEP_KEY:
@@ -404,6 +435,15 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 	case STEP_SHOT:
 		if (qmp_screendump(qmpsock, s->arg) != 0)
 			fprintf(stderr, "qemu_console: screendump to %s "
+			    "failed\n", s->arg);
+		break;
+	case STEP_DUMP:
+		if (snprintf(cmd, sizeof(cmd), "{\"execute\":"
+		    "\"dump-guest-memory\",\"arguments\":{\"paging\":false,"
+		    "\"protocol\":\"file:%s\"}}\n", s->arg) >=
+		    (int)sizeof(cmd) ||
+		    qmp_command(qmpsock, cmd, "dump-guest-memory") != 0)
+			fprintf(stderr, "qemu_console: memdump to %s "
 			    "failed\n", s->arg);
 		break;
 	case STEP_POWER:
@@ -470,16 +510,19 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "--key") == 0 ||
 		    strcmp(argv[i], "--keyshot") == 0 ||
-		    strcmp(argv[i], "--type-env") == 0) {
+		    strcmp(argv[i], "--type-env") == 0 ||
+		    strcmp(argv[i], "--memdump") == 0) {
 			const char	*opt = argv[i];
 
 			if (nsteps >= MAX_STEPS)
-				errx(2, "too many --key/--keyshot/--type-env "
-				    "(max %d)", MAX_STEPS);
+				errx(2, "too many --key/--keyshot/--type-env/"
+				    "--memdump (max %d)", MAX_STEPS);
 			if (strcmp(opt, "--key") == 0)
 				steps[nsteps].kind = STEP_KEY;
 			else if (strcmp(opt, "--keyshot") == 0)
 				steps[nsteps].kind = STEP_SHOT;
+			else if (strcmp(opt, "--memdump") == 0)
+				steps[nsteps].kind = STEP_DUMP;
 			else
 				steps[nsteps].kind = STEP_TYPE;
 			steps[nsteps].arg = arg_after(argc, argv, &i, opt);
