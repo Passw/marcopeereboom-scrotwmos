@@ -278,7 +278,7 @@ workspace_session[5]	= vm1
 session_default		= host
 program[term]		= touch $WORKDIR/spawned
 bind[term]		= MOD+Shift+Return
-program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors.background=$VM_FOOT_COLOR'
+program[gterm]		= sh -c 'echo swmid=\$(id -u):\$(id -g); exec foot -o colors-dark.background=$VM_FOOT_COLOR'
 bind[gterm]		= MOD+Shift+f
 program[genv]		= sh -c 'echo swmlang=\$LANG'
 bind[genv]		= MOD+Shift+l
@@ -707,7 +707,14 @@ vm_menu() {
 
 	# The VM's workspace, and a sentinel for the host: the program
 	# bound on workspace 1 touches a file, so an unchanged mtime is
-	# the proof that nothing ran here instead.
+	# the proof that nothing ran here instead.  From workspace 1
+	# first: which one the case before left showing is that case's
+	# business (vm_pixels leaves 2, vm_tiles 3, and either may skip),
+	# and a switch to the workspace already shown says nothing.
+	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 1 -m logo 2>> "$LOG" || true
+	wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100 || true
 	_wsn=$(nlog 'workspace 2 shown' "$LOG")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
@@ -1316,17 +1323,19 @@ _erc=$?
 # Refused by session_config_validate, which every driver reaches, so
 # the rule holds wherever a session is launched from and not only
 # where this compositor happens to walk its config.  The launch then
-# fails, and an isolated session that fails to launch is a dead stop:
-# errx(1), fail-closed, rather than running on with the "isolated"
-# session silently missing.  The exit code is asserted exactly,
-# because timeout(1) exits 124 and 124 is also non-zero.
-if [ "$_erc" -eq 1 ] &&
+# fails, and a session that fails to launch is skipped, not fatal
+# (c5cf577): its workspace refuses spawns in ws_spawn_session, so it
+# never runs on the host, and the dom0 and every other session stay
+# up.  So the compositor is still running when timeout(1) ends it:
+# exit 124 exactly, the refusal by name, the skip, and no launch.
+if [ "$_erc" -eq 124 ] &&
     grep -q "vm sessions take no session_env" "$EDIR/out.log" &&
+    grep -q "session vm1: launch failed .* skipping" "$EDIR/out.log" &&
     ! grep -q 'session vm1: launched' "$EDIR/out.log"; then
-	pass "a VM session with session_env is refused, and nothing launches"
+	pass "a VM session with session_env is refused and skipped, nothing launches"
 else
 	echo "    exit=$_erc"
-	grep -iE 'session_env|launched' "$EDIR/out.log" | sed 's/^/    /'
+	grep -iE 'session_env|launch' "$EDIR/out.log" | sed 's/^/    /'
 	fail "session_env on a VM was accepted, or the VM launched anyway"
 fi
 
@@ -1596,6 +1605,17 @@ if ! sudo -n true 2>/dev/null; then
 	fail "the suite's own sudo gate let the privsep leg be skipped"
 else
 	SUDO_RAN=1
+	# Each disk becomes its session's.  A root launcher opens a VM's
+	# files as the session's uid (as_session_begin), so the kernel
+	# judges each path as it would for the session itself: leg 1's
+	# compositor was that user and opened them as marco, this leg's
+	# session is 500001 or 500002, and a disk the volume tool left
+	# 0600 to the invoking user is refused.  The volume directory is
+	# made passable, not readable: the session reaches its own disk
+	# by name and lists nothing.
+	chmod 0711 "$VOLDIR"
+	sudo -n chown 500001:500001 "$DISK"
+	sudo -n chown 500002:500002 "$DISK2"
 	LOG="$WORKDIR/wm-priv.log"
 	SERIAL="$WORKDIR/serial-priv.log"
 	sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
@@ -1645,7 +1665,11 @@ else
 		pass "monitor CREATE launched the vm session (privsep)"
 	else
 		echo "    waited $((_i / 10)).$((_i % 10))s; sudo job alive: $(kill -0 "$WM_ROOT" 2>/dev/null && echo yes || echo no); log: $(wc -c < "$LOG" 2>/dev/null || echo missing) bytes"
-		tail -6 "$LOG" | sed 's/^/    /'
+		# What the monitor and the session said, not the log's
+		# tail: the compositor goes on after a session fails, and
+		# its last lines are then XWayland's, not the reason.
+		grep -iE 'session|monitor|privsep' "$LOG" | tail -12 |
+		    sed 's/^/    /'
 		fail "vm session did not launch through the monitor"
 	fi
 	# The monitor's record, made as the compositor's user: the same

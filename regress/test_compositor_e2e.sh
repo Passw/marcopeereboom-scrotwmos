@@ -218,7 +218,7 @@ session_daemon[junk]	= $GARBAGE
 session_isolation[linger]	= none
 session_daemon[linger]	= $LINGER
 program[term]		= $TEST_CLIENT -t keystroke_spawn -d 60000
-program[footspawn]	= foot -o colors.background=001122 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
+program[footspawn]	= foot -o colors-dark.background=001122 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
 bind[footspawn]		= MOD+Shift+f
 autorun			= ws[4]:$TEST_CLIENT -t autorun_ws4 -d 120000
 EOF

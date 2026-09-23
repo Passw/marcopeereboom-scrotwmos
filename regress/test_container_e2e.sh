@@ -216,7 +216,7 @@ session_env[test]	= MOZ_ENABLE_WAYLAND=1
 # session names it once instead of per workspace.  Without it, an
 # unnamed workspace would spawn nothing (fail closed).
 session_default		= test
-program[term]		= foot -o colors.background=000000 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
+program[term]		= foot -o colors-dark.background=000000 loksh -c 'uname -a; id; echo scrotwmos-render-check; exec loksh'
 program[gvspawn]	= gvim -f --clean
 bind[gvspawn]		= MOD+Shift+g
 program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\$p" about:blank'
@@ -233,7 +233,7 @@ program[mpad]		= mousepad
 bind[mpad]		= MOD+Shift+n
 bind[ws_3]		= MOD+3
 bind[ws_4]		= MOD+4
-program[ftile]		= foot -o colors.background=$CT_TILE_COLOR loksh
+program[ftile]		= foot -o colors-dark.background=$CT_TILE_COLOR loksh
 bind[ftile]		= MOD+Shift+t
 bind[swap_main]		= MOD+Return
 bind[mvws_4]		= MOD+Shift+4
