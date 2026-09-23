@@ -1853,6 +1853,7 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.rootfs = "/";
 	else
 		bs->cfg.rootfs = ss->rootfs;
+	bs->cfg.image = ss->image;		/* encrypted image, if any */
 	bs->cfg.daemon_path = ss->daemon_path;
 	/* A VM's files, by path; the launcher opens them. */
 	bs->cfg.kernel_path = ss->kernel;

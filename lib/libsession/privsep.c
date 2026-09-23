@@ -370,6 +370,24 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 	}
 
 	/*
+	 * Encrypted session image: absolute, no traversal.  The
+	 * compositor is unprivileged and the monitor will open this path as
+	 * root, so it must be validated here like every other path.  Absolute
+	 * + no-'..' is the wire-level gate; the consumer (dmcrypt open) owes
+	 * the stronger confinement to a root-only image root (see session.h).
+	 */
+	if (cfg->image != NULL && cfg->image[0] != '\0') {
+		if (cfg->image[0] != '/') {
+			(void)snprintf(errbuf, errlen, "image must be absolute");
+			return (-1);
+		}
+		if (path_has_dotdot(cfg->image)) {
+			(void)snprintf(errbuf, errlen, "image contains '..'");
+			return (-1);
+		}
+	}
+
+	/*
 	 * A VM's files: absolute, no traversal, and only a VM names
 	 * them.  What they are is found when the monitor opens them,
 	 * as the compositor's user.

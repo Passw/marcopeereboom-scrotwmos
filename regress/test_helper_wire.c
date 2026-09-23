@@ -67,6 +67,7 @@ test_bus_mode_minimal(void)
 	memset(&in, 0, sizeof(in));
 	in.name = "test";
 	in.rootfs = "/var/rootfs/test";
+	in.image = "/srv/enc/test.img";
 	in.daemon_path = "/usr/bin/scrotwmd";
 	in.net = SESSION_NET_NONE;
 
@@ -74,7 +75,7 @@ test_bus_mode_minimal(void)
 	    "serialize failed");
 	ASSERT(hdr.magic == HELPER_MAGIC_REQ, "bad magic");
 	ASSERT(hdr.version == HELPER_VERSION, "bad version");
-	ASSERT(hdr.nstrings == 7, "expected 7 strings for bus mode");
+	ASSERT(hdr.nstrings == 8, "expected 8 strings for bus mode");
 	ASSERT(hdr.nargv == 0, "bus mode should have nargv=0");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -82,6 +83,7 @@ test_bus_mode_minimal(void)
 
 	ASSERT_STR(out.name, "test", "name mismatch");
 	ASSERT_STR(out.rootfs, "/var/rootfs/test", "rootfs mismatch");
+	ASSERT_STR(out.image, "/srv/enc/test.img", "image mismatch");
 	ASSERT_STR(out.daemon_path, "/usr/bin/scrotwmd", "daemon_path mismatch");
 	ASSERT(out.net == SESSION_NET_NONE, "net mismatch");
 	ASSERT(out.gpu == 0, "gpu should be 0");
@@ -144,7 +146,7 @@ test_full_config(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 7 + 4 + 2, "expected 13 strings");
+	ASSERT(hdr.nstrings == 8 + 4 + 2, "expected 14 strings");
 	ASSERT(hdr.nmounts == 2, "nmounts");
 	ASSERT(hdr.nenvp == 2, "nenvp");
 
@@ -153,6 +155,7 @@ test_full_config(void)
 
 	ASSERT_STR(out.name, "banking", "name");
 	ASSERT_STR(out.rootfs, "/var/scrotwm/rootfs/banking", "rootfs");
+	ASSERT(out.image == NULL, "image should be NULL when unset");
 	ASSERT_STR(out.daemon_path, "/usr/bin/scrotwmd", "daemon_path");
 	ASSERT(out.gpu == 1, "gpu");
 	ASSERT(out.net == SESSION_NET_LOOPBACK, "net");
@@ -214,7 +217,7 @@ test_custom_mode(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nargv == 3, "expected 3 argv entries");
-	ASSERT(hdr.nstrings == 7 + 3, "expected 10 strings");
+	ASSERT(hdr.nstrings == 8 + 3, "expected 11 strings");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -249,9 +252,9 @@ test_empty_strings(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	/* Three named empty, a VM's three paths and share_dir unnamed:
-	 * seven NULs. */
-	ASSERT(hdr.str_total == 7, "7 empty strings = 7 NUL bytes");
+	/* Three named empty, image, a VM's three paths and share_dir unnamed:
+	 * eight NULs. */
+	ASSERT(hdr.str_total == 8, "8 empty strings = 8 NUL bytes");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -331,7 +334,7 @@ test_max_mounts(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nmounts == SESSION_MOUNTS_MAX, "nmounts");
-	ASSERT(hdr.nstrings == 7 + 2 * SESSION_MOUNTS_MAX,
+	ASSERT(hdr.nstrings == 8 + 2 * SESSION_MOUNTS_MAX,
 	    "string count");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -393,7 +396,7 @@ test_vm_files(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 7, "expected 7 strings");
+	ASSERT(hdr.nstrings == 8, "expected 8 strings");
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
 	ASSERT_STR(out.kernel_path, "/boot/vmlinuz", "kernel_path mismatch");
@@ -541,7 +544,7 @@ test_nmounts_overflow(void)
 	hdr.magic = HELPER_MAGIC_REQ;
 	hdr.version = HELPER_VERSION;
 	hdr.nmounts = SESSION_MOUNTS_MAX + 1;
-	hdr.nstrings = 6 + 2 * (SESSION_MOUNTS_MAX + 1);
+	hdr.nstrings = 8 + 2 * (SESSION_MOUNTS_MAX + 1);
 	hdr.str_total = 0;
 
 	ASSERT(helper_req_deserialize(&hdr, &dummy, 0,

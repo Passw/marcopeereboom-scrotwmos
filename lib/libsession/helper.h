@@ -46,7 +46,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		7	/* v7: per-session guest RAM (vm_ram) */
+#define HELPER_VERSION		8	/* v8: encrypted session image (cfg->image) */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -66,13 +66,13 @@
  *
  * Fixed-size header followed by nstrings NUL-terminated strings
  * in a fixed order:
- *   name, rootfs, daemon_path, kernel_path, initrd_path, disk_path,
+ *   name, rootfs, image, daemon_path, kernel_path, initrd_path, disk_path,
  *   share_dir,
  *   mount[0].src, mount[0].dst, ..., mount[N-1].src, mount[N-1].dst,
  *   envp[0], ..., envp[N-1],
  *   argv[0], ..., argv[N-1]
  *
- * Total string count: 7 + (2 * nmounts) + nenvp + nargv.  A VM's
+ * Total string count: 8 + (2 * nmounts) + nenvp + nargv.  image, a VM's
  * three paths, and share_dir, are empty strings when the config names
  * none.
  */

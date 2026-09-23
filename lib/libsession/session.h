@@ -140,6 +140,36 @@ struct session_mount {
 struct session_config {
 	const char		*name;		/* "work", "banking", etc. */
 	const char		*rootfs;	/* path to rootfs directory */
+	/*
+	 * A per-world ENCRYPTED session image (M7 double-FDE).  When set, the
+	 * root monitor opens it as a dm-crypt device (lib/libsession/dmcrypt.c,
+	 * ioctl-only) and the container mounts / the VM boots from the resulting
+	 * block device -- instead of a plaintext rootfs directory.  The key is
+	 * NOT here and NEVER crosses the wire: the monitor supplies the per-world
+	 * key from libkeys (keys_data_key), so this struct carries only the path.
+	 *
+	 * CONSUMER CONTRACTS (for the code that opens the image; a
+	 * bare path here is validated absolute/no-'..' in helper_validate, no
+	 * more):
+	 *   - image != NULL => rootfs is IGNORED for the backing store, and an
+	 *     image-open failure is FATAL: the session must NOT fall back to
+	 *     mounting the plaintext rootfs (fail closed).  A config with both a
+	 *     real rootfs and an image is a validate-time error.
+	 *   - The path is compositor-chosen and untrusted: resolve it under a
+	 *     fixed root-only image directory (openat2 RESOLVE_BENEATH |
+	 *     RESOLVE_NO_SYMLINKS, or per-component O_NOFOLLOW under a pinned
+	 *     dirfd), fstat S_ISREG, and require root ownership -- O_NOFOLLOW on
+	 *     the final component alone is not enough.  Pair the path with the
+	 *     world's own key by verified session identity, never blindly.
+	 *   - The MONITOR owns the mapping: it must hold the live struct dmcrypt
+	 *     handle and dmcrypt_close it UNCONDITIONALLY on session exit (a
+	 *     crashed world must not strand a live decrypt a decoy/rescue boot
+	 *     could read).  session_cleanup(name) cannot do this by name alone;
+	 *     the handle is monitor state.
+	 *   - One writer per image: take a per-inode lock (mirror
+	 *     session_template_lock) so two sessions cannot map one backing file.
+	 */
+	const char		*image;		/* encrypted session image path */
 	const char		*socket_path;	/* unused in custom mode */
 	const char		*daemon_path;	/* binary to exec (inside rootfs) */
 	/*

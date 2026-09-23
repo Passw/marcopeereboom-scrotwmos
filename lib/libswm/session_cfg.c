@@ -269,6 +269,7 @@ session_cfg_cleanup(struct swm_screen *s)
 	while ((ss = TAILQ_FIRST(&s->sessions)) != NULL) {
 		TAILQ_REMOVE(&s->sessions, ss, entry);
 		free(ss->rootfs);
+		free(ss->image);
 		free(ss->daemon_path);
 		free(ss->kernel);
 		free(ss->initrd);

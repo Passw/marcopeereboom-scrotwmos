@@ -98,6 +98,7 @@ helper_req_serialize(const struct session_config *cfg,
 	bufsz = 0;
 	bufsz += (cfg->name ? strlen(cfg->name) : 0) + 1;
 	bufsz += (cfg->rootfs ? strlen(cfg->rootfs) : 0) + 1;
+	bufsz += (cfg->image ? strlen(cfg->image) : 0) + 1;
 	bufsz += (cfg->daemon_path ? strlen(cfg->daemon_path) : 0) + 1;
 	bufsz += (cfg->kernel_path ? strlen(cfg->kernel_path) : 0) + 1;
 	bufsz += (cfg->initrd_path ? strlen(cfg->initrd_path) : 0) + 1;
@@ -127,6 +128,7 @@ helper_req_serialize(const struct session_config *cfg,
 	off = 0;
 	if (strtab_append(buf, bufsz, &off, cfg->name) != 0 ||
 	    strtab_append(buf, bufsz, &off, cfg->rootfs) != 0 ||
+	    strtab_append(buf, bufsz, &off, cfg->image) != 0 ||
 	    strtab_append(buf, bufsz, &off, cfg->daemon_path) != 0 ||
 	    strtab_append(buf, bufsz, &off, cfg->kernel_path) != 0 ||
 	    strtab_append(buf, bufsz, &off, cfg->initrd_path) != 0 ||
@@ -179,7 +181,9 @@ helper_req_serialize(const struct session_config *cfg,
 	for (i = 0; i < cfg->nmounts; i++)
 		hdr->mount_flags[i] = (uint32_t)cfg->mounts[i].flags;
 
-	hdr->nstrings = 7 + (2 * (uint32_t)cfg->nmounts) +
+	/* 8 fixed strings: name, rootfs, image, daemon, kernel, initrd, disk,
+	 * share_dir -- then 2 per mount, 1 per env, and argv. */
+	hdr->nstrings = 8 + (2 * (uint32_t)cfg->nmounts) +
 	    (uint32_t)cfg->nenvp + (uint32_t)nargv;
 	hdr->str_total = (uint32_t)off;
 
@@ -253,7 +257,7 @@ helper_req_deserialize(const struct helper_req *hdr,
 	 * make this impossible today, but the cast makes the
 	 * arithmetic safe regardless of check ordering.
 	 */
-	expected = 7 + (2 * (uint64_t)hdr->nmounts) +
+	expected = 8 + (2 * (uint64_t)hdr->nmounts) +
 	    (uint64_t)hdr->nenvp + (uint64_t)hdr->nargv;
 	if (expected > UINT32_MAX || hdr->nstrings != (uint32_t)expected) {
 		if (errbuf != NULL)
@@ -307,6 +311,12 @@ helper_req_deserialize(const struct helper_req *hdr,
 	if (s == NULL)
 		goto trunc;
 	cfg->rootfs = s;
+
+	/* Optional encrypted image: empty on the wire => none. */
+	s = strtab_next(strtab, strtab_len, &off);
+	if (s == NULL)
+		goto trunc;
+	cfg->image = s[0] != '\0' ? s : NULL;
 
 	s = strtab_next(strtab, strtab_len, &off);
 	if (s == NULL)
