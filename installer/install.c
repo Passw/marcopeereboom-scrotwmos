@@ -328,6 +328,24 @@ cmd_install(int argc, char **argv)
 		rc = 0;
 	}
 
+	/*
+	 * TODO: once the plan lays the swmdata pool and mounts it, provision
+	 * the per-world encrypted session images here, after plan_execute
+	 * succeeds and before the target is unmounted.  This is deferred, not
+	 * wired: the current plan partitions only ESP + root, so there is no
+	 * SESSION_IMAGE_ROOT ("/swmdata/images") to hold images yet, and the
+	 * answer file carries no world (user/password/session list).  When those
+	 * exist, call (as root, plan-side):
+	 *
+	 *   provision_world(<esp>/keys.wrap, world_user, world_pass,
+	 *       <target>/swmdata/images, session_names, nsessions, 0);
+	 *
+	 * The world password is read out of band exactly like the LUKS
+	 * passphrase (read_passphrase / an fd), never the answer file, and
+	 * wiped after the call.  provision_world holds the one master and wipes
+	 * it; keys.wrap and every image key come from that same master.
+	 */
+
 out:
 	/* plan_free backstop-wipes any secret step input a dry/failed run left. */
 	if (have_plan)

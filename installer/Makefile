@@ -31,8 +31,14 @@ B = $(BUILDDIR)/installer
 PROG = $(B)/swmtool
 
 # swmtool stays standalone: survey plus the install engine and the shared
-# config lexer, no libswm archive, no compositor.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c ../lib/libswm/conflex.c
+# config lexer, no libswm archive, no compositor.  provision.c (M7 encrypted
+# session-image provisioning) links libkeys for the key hierarchy.
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c ../lib/libswm/conflex.c
+
+# libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
+# world master and image volume keys from.  Its own Makefile builds the
+# archive into the shared BUILDDIR.
+KEYSLIB = $(BUILDDIR)/lib/libkeys/libkeys.a
 
 # crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in
 # libc on musl (empty there).  swmtool is host/installer tooling (glibc).
@@ -40,8 +46,15 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) install.h ../lib/libswm/conflex.h | $(B)
-	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
+$(PROG): $(SRCS) install.h ../lib/libswm/conflex.h $(KEYSLIB) | $(B)
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
+
+# (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make
+# writes into the same tree after the cd, whether BUILDDIR is relative (a bare
+# `make -C installer`) or already absolute (the top-level build).
+$(KEYSLIB): force-libkeys
+	cd ../lib/libkeys && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR))
+force-libkeys:
 
 $(B):
 	mkdir -p $@
@@ -49,4 +62,4 @@ $(B):
 clean:
 	rm -f $(PROG)
 
-.PHONY: all clean
+.PHONY: all clean force-libkeys
