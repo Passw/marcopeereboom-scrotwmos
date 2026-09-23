@@ -77,9 +77,11 @@ static struct wl_event_source	*dom0_blink;	/* cursor-blink timer */
 #define DOM0_MASK_MAX		64		/* cap mask glyphs drawn */
 
 /* Amber-on-black, an old-timey console look. */
-#define DOM0_FG_ARGB		0xffffb000u
-#define DOM0_FG_FAIL_ARGB	0xffff3030u
+/* Green phosphor on black: an old terminal.  A deny is the bright green. */
+#define DOM0_FG_ARGB		0xff33ff33u
+#define DOM0_FG_FAIL_ARGB	0xffb0ffb0u
 #define DOM0_BG_ARGB		0xff000000u
+#define DOM0_CURSOR		"\xe2\x96\x88"	/* U+2588 full block */
 
 static struct wl_listener		 new_lock_listener;
 static struct wl_listener		 mgr_destroy_listener;
@@ -93,8 +95,8 @@ static struct wl_listener		 lock_destroy_listener;
  */
 enum {
 	DOM0_LINE_TITLE,		/* welcome / host banner */
+	DOM0_LINE_STATUS,		/* READY. or the failure */
 	DOM0_LINE_PASS,			/* the masked password + cursor */
-	DOM0_LINE_STATUS,		/* prompt or failure indicator */
 	DOM0_LINE_N
 };
 
@@ -781,8 +783,9 @@ dom0_hostname(void)
 /*
  * Compose one prompt line into buf and pick its color.  The password line
  * shows one '*' per typed character (never the characters), capped, with a
- * blinking underscore cursor; the status line turns red on a denied attempt.
- * A password is never spelled out here -- only its length, as the mask.
+ * blinking block cursor; the status line reads READY. and turns to a bright
+ * ?ACCESS DENIED on a denied attempt.  A password is never spelled out here
+ * -- only its length, as the mask.
  */
 static void
 dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
@@ -794,7 +797,7 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 		snprintf(buf, buflen, "* * *  %s  * * *", dom0_hostname());
 		break;
 	case DOM0_LINE_PASS: {
-		char	mask[DOM0_MASK_MAX + 2];
+		char	mask[DOM0_MASK_MAX + 1];
 		int	i, shown;
 
 		shown = dom0_nchars;
@@ -802,19 +805,19 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 			shown = DOM0_MASK_MAX;
 		for (i = 0; i < shown; i++)
 			mask[i] = '*';
-		/* Blinking cursor: glyph vs space keeps the width steady. */
-		mask[i++] = dom0_cursor_on ? '_' : ' ';
 		mask[i] = '\0';
-		snprintf(buf, buflen, "password: %s", mask);
+		/* Blinking cursor: block vs space keeps the width steady. */
+		snprintf(buf, buflen, "PASSWORD: %s%s", mask,
+		    dom0_cursor_on ? DOM0_CURSOR : " ");
 		break;
 	}
 	case DOM0_LINE_STATUS:
 	default:
 		if (dom0_fail) {
-			strlcpy(buf, "ACCESS DENIED", buflen);
+			strlcpy(buf, "?ACCESS DENIED", buflen);
 			*fg = DOM0_FG_FAIL_ARGB;
 		} else
-			strlcpy(buf, "enter passphrase to unlock", buflen);
+			strlcpy(buf, "READY.", buflen);
 		break;
 	}
 }
