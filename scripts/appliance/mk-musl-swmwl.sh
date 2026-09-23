@@ -74,7 +74,11 @@ chroot "$MUSLROOT" /bin/sh -eu -c '
 		make -C lib/$l BUILDDIR='"$BD"'
 	done
 	rm -rf '"$BD"'/bin/swm-wl/dom0
-	make -C bin/swm-wl static BUILDDIR='"$BD"'
+	# The chroot has no wayland-scanner on PATH; the mkagent prefix built
+	# one (mk-musl-root asserts it).  Without this a fresh checkout, whose
+	# protocol XML is newer than the shared generated header, cannot build.
+	make -C bin/swm-wl static BUILDDIR='"$BD"' \
+	    SCANNER='"$BD"'/dom0/prefix/bin/wayland-scanner
 '
 
 # The dom0 swm-wl is the initramfs-as-OS TCB: it must be FULLY static -- no
