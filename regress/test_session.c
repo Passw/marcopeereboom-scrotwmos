@@ -876,7 +876,7 @@ static void
 test_flip_helpers(void)
 {
 	struct session_config	cfg;
-	char			*envp[SESSION_ENV_MAX + 3];
+	char			*envp[SESSION_ENV_MAX + 4];
 	char			 path[] = "PATH=/p";
 	char			 xdg[] = "XDG_RUNTIME_DIR=/owned";
 	int			 i, npath, nxdg;
@@ -922,6 +922,36 @@ test_flip_helpers(void)
 	ASSERT(npath == 1 && nxdg == 1 && strcmp(envp[0], "PATH=/p") == 0 &&
 	    strcmp(envp[1], "XDG_RUNTIME_DIR=/caller") == 0,
 	    "envp: caller XDG wins, exactly one PATH and one XDG");
+
+	/* A container with no SHELL gets bash; a daemon gets no default. */
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.envp[0] = "FOO=bar";
+	cfg.nenvp = 1;
+	child_build_envp(&cfg, envp, path, xdg);
+	ASSERT(strcmp(envp[2], "FOO=bar") == 0 &&
+	    strcmp(envp[3], "SHELL=" SESSION_DEFAULT_SHELL) == 0 &&
+	    envp[4] == NULL,
+	    "envp: a container with no SHELL gets the default shell");
+
+	/* The config's SHELL wins, once. */
+	cfg.envp[1] = "SHELL=/bin/loksh";
+	cfg.nenvp = 2;
+	child_build_envp(&cfg, envp, path, xdg);
+	for (i = npath = 0; envp[i] != NULL; i++)
+		if (strncmp(envp[i], "SHELL=", 6) == 0)
+			npath++;
+	ASSERT(npath == 1 && strcmp(envp[3], "SHELL=/bin/loksh") == 0,
+	    "envp: the config's SHELL wins, and only once");
+
+	/* A full caller env still fits with the default added. */
+	for (i = 0; i < SESSION_ENV_MAX; i++)
+		cfg.envp[i] = "X=1";
+	cfg.nenvp = SESSION_ENV_MAX;
+	child_build_envp(&cfg, envp, path, xdg);
+	ASSERT(envp[SESSION_ENV_MAX + 2] != NULL &&
+	    envp[SESSION_ENV_MAX + 3] == NULL,
+	    "envp: a full env plus PATH, XDG and SHELL fits");
 
 	tests_passed++;
 	printf("PASS: run_uid flip helpers\n");

@@ -79,6 +79,8 @@
 #define SESSION_PATH_MAX	1024
 #define SESSION_MOUNTS_MAX	32
 #define SESSION_ENV_MAX		32
+/* A container's SHELL when its config sets none (child_build_envp). */
+#define SESSION_DEFAULT_SHELL	"/bin/bash"
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
 
 /*

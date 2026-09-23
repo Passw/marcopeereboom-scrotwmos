@@ -2729,22 +2729,26 @@ setup_rootfs(const struct session_config *cfg)
  * key -- off glibc a repeated key resolves to any match.  The caller's
  * own XDG_RUNTIME_DIR wins if it set one (test_launch_app points it at
  * where the host's Wayland socket is reachable); otherwise the owned
- * default.  full_envp must hold SESSION_ENV_MAX + 3 (PATH, XDG, NULL,
- * on top of the caller entries less its own PATH/XDG).
+ * default.  A container with no SHELL gets SESSION_DEFAULT_SHELL: its
+ * passwd record's shell is nologin (session_user_ensure), so a terminal
+ * started with no shell of its own would run nologin and close at once.
+ * full_envp must hold SESSION_ENV_MAX + 4 (PATH, XDG, SHELL, NULL, on
+ * top of the caller entries less its own PATH/XDG).
  */
 void
 child_build_envp(const struct session_config *cfg, char **full_envp,
     char *pathenv, char *xdgenv)
 {
-	char	*caller_xdg = NULL;
-	int	 i, ei = 0;
+	static char	 shellenv[] = "SHELL=" SESSION_DEFAULT_SHELL;
+	char		*caller_xdg = NULL;
+	int		 i, ei = 0, have_shell = 0;
 
 	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
-		if (strncmp(cfg->envp[i], "XDG_RUNTIME_DIR=",
-		    sizeof("XDG_RUNTIME_DIR=") - 1) == 0) {
+		if (caller_xdg == NULL && strncmp(cfg->envp[i],
+		    "XDG_RUNTIME_DIR=", sizeof("XDG_RUNTIME_DIR=") - 1) == 0)
 			caller_xdg = (char *)cfg->envp[i];
-			break;
-		}
+		if (strncmp(cfg->envp[i], "SHELL=", sizeof("SHELL=") - 1) == 0)
+			have_shell = 1;
 	}
 	full_envp[ei++] = pathenv;
 	full_envp[ei++] = (caller_xdg != NULL) ? caller_xdg : xdgenv;
@@ -2756,6 +2760,8 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 			continue;
 		full_envp[ei++] = (char *)cfg->envp[i];
 	}
+	if (cfg->kind == SESSION_KIND_CONTAINER && !have_shell)
+		full_envp[ei++] = shellenv;
 	full_envp[ei] = NULL;
 }
 
