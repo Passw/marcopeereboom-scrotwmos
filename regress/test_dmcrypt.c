@@ -377,7 +377,7 @@ main(void)
 		if (ok)
 			PASS();
 		else
-			FAILM("block device open, ciphertext or round trip failed");
+			FAILM("block device open, ciphertext or round trip");
 	}
 
 cleanup:

@@ -496,7 +496,8 @@ test_handoff(void)
 	check(keys_handoff_parse(NULL, sizeof(blob), mo, so, dko) == -1,
 	    "handoff: NULL buf refused");
 	check(keys_handoff_parse(blob, sizeof(blob), mo, so, NULL) == -1 &&
-	    eq(mo, zero, sizeof(mo)), "handoff: NULL disk out refused + zeroed");
+	    eq(mo, zero, sizeof(mo)),
+	    "handoff: NULL disk out refused + zeroed");
 	check(keys_handoff_build(master, screen, NULL, blob) == -1,
 	    "handoff: NULL disk key refused");
 	check(keys_handoff_build(master, screen, disk, NULL) == -1,
@@ -737,9 +738,10 @@ main(void)
 		check(strlen(n1) == KEYS_BLOB_NAME_LEN &&
 		    strspn(n1, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "blob_name is exactly KEYS_BLOB_NAME_LEN lowercase hex");
-		/* The disk blob: its own label, so unlinkable to the boot one. */
+		/* The disk blob's own label: unlinkable to the boot blob. */
 		keys_blob_name(m1, KEYS_BLOB_DISK, n1b);
-		check(strcmp(n1, n1b) != 0 && strlen(n1b) == KEYS_BLOB_NAME_LEN &&
+		check(strcmp(n1, n1b) != 0 &&
+		    strlen(n1b) == KEYS_BLOB_NAME_LEN &&
 		    strspn(n1b, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "disk blob_name is hex and differs from the boot name");
 		keys_blob_name(m2, KEYS_BLOB_DISK, n2);

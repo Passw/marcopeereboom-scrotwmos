@@ -201,7 +201,8 @@ handoff_emit(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN])
 {
 	EFI_GUID	 guid = { 0x53574d42, 0x484f, 0x4646,
-			    { 0x9a, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01 } };
+			    { 0x9a, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00,
+			    0x01 } };
 	uint8_t		 hbuf[KEYS_HANDOFF_LEN];
 	char		 dname[KEYS_BLOB_NAME_LEN + 1];
 	CHAR16		 dname16[KEYS_BLOB_NAME_LEN + 1];
@@ -321,11 +322,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * Design A boot handoff: on a successful unwrap -- the one point
 	 * where the master and the typed password are both live -- compute the
 	 * screen-unlock hash, a salted bcrypt of the password (the salt derives
-	 * from the master, so no RNG and no salt travels).  It must happen here,
-	 * before pass is wiped.  handoff_emit then travels master + hash + the
-	 * swmdata disk key to dom0 (see there).  Every failure on this path is
-	 * non-fatal and never halts: the box still boots, only without a
-	 * data-unlock capability for the OS.  The later stack_wipe() still
+	 * from the master, so no RNG and no salt travels).  It must happen
+	 * here, before pass is wiped.  handoff_emit then travels master, hash
+	 * and the swmdata disk key to dom0 (see there).  Every failure on this
+	 * path is non-fatal and never halts: the box still boots, only without
+	 * a data-unlock capability for the OS.  The later stack_wipe() still
 	 * scrubs the stack copies before LoadImage.
 	 */
 	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;

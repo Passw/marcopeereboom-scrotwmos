@@ -858,7 +858,8 @@ monitor_disks_open(void)
 		}
 		/* dmcrypt_open owns fd (closes it on failure too). */
 		if (dmcrypt_open(fd, key, sizeof(key),
-		    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &monitor_disks[n]) != 0) {
+		    DMCRYPT_LUKS2_OFFSET_SECTORS, node,
+		    &monitor_disks[n]) != 0) {
 			warnx("monitor: cannot open %s (%s)", e.dev, src);
 			continue;
 		}
