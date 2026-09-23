@@ -334,6 +334,33 @@ int	keys_handoff_parse(const uint8_t *buf, size_t len,
 #define KEYS_HANDOFF_EFI_ATTR	0x00000006U	/* BOOTSERVICE|RUNTIME, volatile */
 
 /*
+ * The handoff as an initrd: a one-file newc cpio the kernel unpacks into
+ * its rootfs, so the payload appears as /KEYS_HANDOFF_FILE: a regular file,
+ * mode 0400, uid 0, gid 0, exactly KEYS_HANDOFF_LEN bytes.  The name sits
+ * in the rootfs root, not under /run, /tmp, /dev, /proc or /sys, which PID
+ * 1 mounts over.
+ *
+ * keys_handoff_cpio lays the whole archive into out: the file entry, the
+ * payload (keys_handoff_build, written in place, no other copy), and the
+ * trailer, each padded to 4 bytes.  Freestanding: the stub links it.  0 on
+ * success; -1 on a NULL argument, with out untouched.  out holds the
+ * master: the caller wipes it at last use.
+ */
+#define KEYS_HANDOFF_FILE	"swm-handoff"
+#define KEYS_HANDOFF_PATH	"/" KEYS_HANDOFF_FILE
+#define KEYS_CPIO_HDR_LEN	110	/* "070701" + 13 fields of 8 hex */
+#define KEYS_CPIO_ALIGN(n)	(((n) + 3) & ~(size_t)3)
+#define KEYS_CPIO_TRAILER	"TRAILER!!!"
+#define KEYS_HANDOFF_CPIO_LEN \
+	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_HANDOFF_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
+int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
+	    const uint8_t disk_key[KEYS_DISK_KEY_LEN],
+	    uint8_t out[KEYS_HANDOFF_CPIO_LEN]);
+
+/*
  * The boot-blob envelope: a world's whole encrypted boot image on the ESP.
  * Length-prefixed, big-endian, deliberately minimal -- every field but the
  * ciphertext is fixed-size, so one length (ptlen) is all that is on the

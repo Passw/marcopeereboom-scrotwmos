@@ -364,6 +364,78 @@ keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
 	return (0);
 }
 
+/* One newc header field: v as 8 upper-case hex digits. */
+static uint8_t *
+cpio_hex8(uint8_t *p, uint32_t v)
+{
+	static const char	hex[] = "0123456789ABCDEF";
+	int			i;
+
+	for (i = 7; i >= 0; i--) {
+		p[i] = (uint8_t)hex[v & 0xf];
+		v >>= 4;
+	}
+	return (p + 8);
+}
+
+/*
+ * One newc entry header plus its NUL-terminated name, zero-padded to 4.
+ * Fields: ino, mode, uid, gid, nlink, mtime, filesize, devmajor, devminor,
+ * rdevmajor, rdevminor, namesize, check.  Returns the end of the padding.
+ */
+static uint8_t *
+cpio_entry(uint8_t *start, uint32_t ino, uint32_t mode, uint32_t filesize,
+    const char *name, size_t namesize)
+{
+	size_t	 len = KEYS_CPIO_HDR_LEN + namesize;
+	uint8_t	*p;
+
+	memset(start, 0, KEYS_CPIO_ALIGN(len));
+	memcpy(start, "070701", 6);
+	p = cpio_hex8(start + 6, ino);
+	p = cpio_hex8(p, mode);
+	p = cpio_hex8(p, 0);		/* uid */
+	p = cpio_hex8(p, 0);		/* gid */
+	p = cpio_hex8(p, 1);		/* nlink: 1, never a hard link */
+	p = cpio_hex8(p, 0);		/* mtime */
+	p = cpio_hex8(p, filesize);
+	p = cpio_hex8(p, 0);		/* devmajor */
+	p = cpio_hex8(p, 0);		/* devminor */
+	p = cpio_hex8(p, 0);		/* rdevmajor */
+	p = cpio_hex8(p, 0);		/* rdevminor */
+	p = cpio_hex8(p, (uint32_t)namesize);
+	p = cpio_hex8(p, 0);		/* check: none in 070701 */
+	memcpy(p, name, namesize);
+	return (start + KEYS_CPIO_ALIGN(len));
+}
+
+int
+keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
+    const uint8_t disk_key[KEYS_DISK_KEY_LEN],
+    uint8_t out[KEYS_HANDOFF_CPIO_LEN])
+{
+	uint8_t	*p;
+
+	/*
+	 * The Design A handoff as an initrd: one regular file, 0400 root, then
+	 * the trailer.  The payload is built in place, so the master exists
+	 * only in out.  The kernel unpacks it into the rootfs root.
+	 */
+	if (master == NULL || screen_hash == NULL || disk_key == NULL ||
+	    out == NULL)
+		return (-1);
+	p = cpio_entry(out, 1, 0100400, KEYS_HANDOFF_LEN, KEYS_HANDOFF_FILE,
+	    sizeof(KEYS_HANDOFF_FILE));
+	(void)keys_handoff_build(master, screen_hash, disk_key, p);
+	memset(p + KEYS_HANDOFF_LEN, 0,
+	    KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN) - KEYS_HANDOFF_LEN);
+	p += KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN);
+	(void)cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
+	    sizeof(KEYS_CPIO_TRAILER));
+	return (0);
+}
+
 int
 keys_handoff_parse(const uint8_t *buf, size_t len,
     uint8_t master_out[KEYS_MASTER_LEN],

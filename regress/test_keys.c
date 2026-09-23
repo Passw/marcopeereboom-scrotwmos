@@ -504,6 +504,128 @@ test_handoff(void)
 	    "handoff: NULL out refused");
 }
 
+/* One newc header field (8 hex digits at off) as a number, -1 if not hex. */
+static long
+cpio_field(const uint8_t *hdr, size_t off)
+{
+	long	v = 0;
+	size_t	i;
+
+	for (i = 0; i < 8; i++) {
+		int	c = hdr[off + i];
+
+		v <<= 4;
+		if (c >= '0' && c <= '9')
+			v |= c - '0';
+		else if (c >= 'A' && c <= 'F')
+			v |= c - 'A' + 10;
+		else
+			return (-1);
+	}
+	return (v);
+}
+
+/*
+ * keys_handoff_cpio: the handoff as an appended initrd.  The exact bytes
+ * are pinned: a newc file entry (0400 root, nlink 1), the payload, and the
+ * trailer, each 4-byte aligned.  The fields are then decoded one by one.
+ */
+static void
+test_handoff_cpio(void)
+{
+	/* The file entry: 110-byte header, "swm-handoff" + NUL, 2 pad. */
+	static const char	file_hdr[] = "070701"
+	    "00000001"	/* ino */
+	    "00008100"	/* mode: S_IFREG | 0400 */
+	    "00000000"	/* uid */
+	    "00000000"	/* gid */
+	    "00000001"	/* nlink */
+	    "00000000"	/* mtime */
+	    "00000088"	/* filesize: 136 */
+	    "00000000" "00000000" "00000000" "00000000"	/* devs */
+	    "0000000C"	/* namesize: 12 */
+	    "00000000"	/* check */
+	    "swm-handoff";
+	/* The trailer: 110-byte header, "TRAILER!!!" + NUL, 3 pad. */
+	static const char	trl_hdr[] = "070701"
+	    "00000000" "00000000" "00000000" "00000000"
+	    "00000001"	/* nlink */
+	    "00000000" "00000000"
+	    "00000000" "00000000" "00000000" "00000000"
+	    "0000000B"	/* namesize: 11 */
+	    "00000000"
+	    "TRAILER!!!";
+	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t	disk[KEYS_DISK_KEY_LEN], payload[KEYS_HANDOFF_LEN];
+	uint8_t	want[384], got[KEYS_HANDOFF_CPIO_LEN + 1];
+	uint8_t	mo[KEYS_MASTER_LEN], so[KEYS_SCREEN_HASH_LEN];
+	uint8_t	dko[KEYS_DISK_KEY_LEN];
+	size_t	i;
+
+	for (i = 0; i < sizeof(master); i++)
+		master[i] = (uint8_t)(0x10 + i);
+	memset(screen, 0x5c, sizeof(screen));
+	memset(disk, 0xd1, sizeof(disk));
+
+	check(KEYS_HANDOFF_CPIO_LEN == 384,
+	    "cpio: 124 (entry) + 136 (payload) + 124 (trailer) bytes");
+	check(KEYS_HANDOFF_CPIO_LEN % 4 == 0, "cpio: total is 4-aligned");
+	check(strcmp(KEYS_HANDOFF_PATH, "/swm-handoff") == 0,
+	    "cpio: the file lands at /swm-handoff");
+
+	memset(want, 0, sizeof(want));
+	memcpy(want, file_hdr, sizeof(file_hdr));	/* incl. name NUL */
+	check(sizeof(file_hdr) == 122, "cpio: entry header + name is 122");
+	check(keys_handoff_build(master, screen, disk, payload) == 0,
+	    "cpio: payload built");
+	memcpy(want + 124, payload, sizeof(payload));
+	memcpy(want + 260, trl_hdr, sizeof(trl_hdr));
+	check(sizeof(trl_hdr) == 121, "cpio: trailer header + name is 121");
+
+	memset(got, 0xee, sizeof(got));
+	check(keys_handoff_cpio(master, screen, disk, got) == 0,
+	    "cpio: built");
+	check(eq(got, want, sizeof(want)), "cpio: exact bytes");
+	check(got[KEYS_HANDOFF_CPIO_LEN] == 0xee,
+	    "cpio: writes no byte past KEYS_HANDOFF_CPIO_LEN");
+
+	/* Decode the file entry as the kernel does. */
+	check(memcmp(got, "070701", 6) == 0, "cpio: newc magic");
+	check(cpio_field(got, 6) == 1 && cpio_field(got, 30) == 0 &&
+	    cpio_field(got, 38) == 1,
+	    "cpio: ino 1, gid 0, nlink 1 (no hard-link merge)");
+	check(cpio_field(got, 14) == 0100400, "cpio: mode 0100400");
+	check(cpio_field(got, 22) == 0, "cpio: uid 0");
+	check(cpio_field(got, 54) == KEYS_HANDOFF_LEN,
+	    "cpio: filesize is the payload size");
+	check(cpio_field(got, 94) == (long)sizeof(KEYS_HANDOFF_FILE),
+	    "cpio: namesize counts the NUL");
+	check(got[121] == '\0' && got[122] == 0 && got[123] == 0,
+	    "cpio: name NUL + zero pad to 124");
+	check(keys_handoff_parse(got + 124, KEYS_HANDOFF_LEN, mo, so,
+	    dko) == 0 && eq(mo, master, sizeof(mo)) &&
+	    eq(so, screen, sizeof(so)) && eq(dko, disk, sizeof(dko)),
+	    "cpio: the file data parses back to the three secrets");
+	check(memcmp(got + 260, "070701", 6) == 0 &&
+	    cpio_field(got + 260, 54) == 0 &&
+	    memcmp(got + 260 + 110, "TRAILER!!!", 11) == 0,
+	    "cpio: trailer entry, empty, named TRAILER!!!");
+	check(got[381] == 0 && got[382] == 0 && got[383] == 0,
+	    "cpio: trailer zero-padded to the end");
+
+	/* NULL arguments: refused, out untouched. */
+	memset(got, 0xee, sizeof(got));
+	check(keys_handoff_cpio(NULL, screen, disk, got) == -1 &&
+	    keys_handoff_cpio(master, NULL, disk, got) == -1 &&
+	    keys_handoff_cpio(master, screen, NULL, got) == -1 &&
+	    keys_handoff_cpio(master, screen, disk, NULL) == -1 &&
+	    got[0] == 0xee && got[200] == 0xee,
+	    "cpio: NULL arguments refused, out untouched");
+	explicit_bzero(got, sizeof(got));
+	explicit_bzero(want, sizeof(want));
+	explicit_bzero(payload, sizeof(payload));
+}
+
 /*
  * D2 A/B slots: two usernames on ONE master.  The boot-blob name binds the
  * username, so marco (slot A) and marcob (slot B) find different boot
@@ -612,6 +734,7 @@ main(void)
 	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();
 	test_handoff();
+	test_handoff_cpio();
 	/* M7 D2: A/B slots on one master */
 	test_ab_slots();
 
