@@ -18,35 +18,23 @@
  * Monitor-held world master (M7 Design A).  See monitor_keys.h.  The master,
  * the screen hash and the disk key live in one struct on pages of their own
  * (mmap), mlock'd, MADV_DONTDUMP and MADV_WIPEONFORK, in the root monitor
- * only.  The stub publishes them in a VOLATILE EFI variable; this reads
- * it once (post-fork), then deletes the variable so nothing lingers in variable
- * storage.
+ * only.  The stub hands them to the kernel as an appended initrd; the kernel
+ * unpacks it to KEYS_HANDOFF_PATH in the rootfs.  This reads the file once
+ * (post-fork), then zeroes and unlinks it.
  */
 
 #include "lib/libsession/monitor_keys.h"
 
 #include "lib/libkeys/keys.h"
 
-#include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/mount.h>
+#include <sys/stat.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
-
-#ifdef __linux__
-#include <linux/fs.h>		/* FS_IOC_GETFLAGS/SETFLAGS, FS_IMMUTABLE_FL */
-#endif
-
-/* efivarfs: /sys/firmware/efi/efivars/<NAME>-<GUID>: a 4-byte attribute
- * prefix (u32) then the variable data. */
-#define EFIVARS_PATH	"/sys/firmware/efi/efivars/" \
-			KEYS_HANDOFF_EFI_NAME "-" KEYS_HANDOFF_EFI_GUID
-#define EFIVAR_ATTR_LEN	((size_t)sizeof(uint32_t))
-#define EFIVAR_MAX	(EFIVAR_ATTR_LEN + KEYS_HANDOFF_LEN)
 
 /*
  * The held secrets, on pages of their own: madvise and mlock work on whole
@@ -123,87 +111,87 @@ out:
 }
 
 /*
- * Clear the efivarfs immutable flag (the kernel sets FS_IMMUTABLE_FL on every
- * efivar file) so the variable can be unlinked.  Best-effort.
+ * Destroy the handoff file: overwrite its data with zeros, fsync, unlink.
+ * The rootfs is tmpfs/ramfs, so the write lands on the very page cache page
+ * that held the payload; the unlink then frees it (and init_on_free zeroes
+ * it again).  A file longer than a handoff is not one: its first
+ * KEYS_HANDOFF_LEN bytes are zeroed, and the unlink frees the rest.  Best
+ * effort: a failure is logged, never fatal.
  */
 static void
-efivar_make_mutable(int fd)
+handoff_destroy(const char *path, int fd, off_t size)
 {
-#if defined(__linux__) && defined(FS_IOC_GETFLAGS)
-	int	flags;
+	uint8_t	z[KEYS_HANDOFF_LEN];
+	size_t	len = sizeof(z);
 
-	if (ioctl(fd, FS_IOC_GETFLAGS, &flags) == 0) {
-		flags &= ~FS_IMMUTABLE_FL;
-		(void)ioctl(fd, FS_IOC_SETFLAGS, &flags);
-	}
-#else
-	(void)fd;
-#endif
+	if (size < (off_t)len)
+		len = (size_t)size;
+	memset(z, 0, sizeof(z));
+	if (pwrite(fd, z, len, 0) != (ssize_t)len)
+		warn("monitor keys: zero %s", path);
+	if (fsync(fd) != 0)
+		warn("monitor keys: fsync %s", path);
+	if (unlink(path) != 0)
+		warn("monitor keys: unlink %s", path);
 }
 
 int
-monitor_keys_load(void)
+monitor_keys_load(const char *path, uid_t owner)
 {
-	uint8_t	buf[EFIVAR_MAX + 1];
-	uint32_t attr;
-	ssize_t	 n;
-	int	 fd, rv = -1;
+	uint8_t		buf[KEYS_HANDOFF_LEN + 1];
+	struct stat	sb;
+	ssize_t		n;
+	int		fd, rv = -1;
 
-	fd = open(EFIVARS_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	/*
+	 * O_NOFOLLOW: a symlink at the handoff name is refused, never followed
+	 * (ELOOP), and neither it nor its target is touched.  O_RDWR: root
+	 * opens the 0400 file for the wipe below.  O_NONBLOCK: a special file
+	 * at the name cannot stall the open.
+	 */
+	fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0) {
 		if (errno != ENOENT)
-			warn("monitor keys: open %s", EFIVARS_PATH);
+			warn("monitor keys: open %s", path);
 		return (-1);	/* no handoff: boot on, encrypted sessions fail */
 	}
-	n = read(fd, buf, sizeof(buf));
-	if (n != (ssize_t)EFIVAR_MAX) {
-		warnx("monitor keys: handoff wrong size (%zd)", n);
-		goto out;
-	}
 	/*
-	 * The first EFIVAR_ATTR_LEN bytes are the EFI attributes.  Refuse
-	 * anything but the pinned VOLATILE value: a NON_VOLATILE handoff (bit
-	 * 0x1) would mean the stub wrote the master to SPI flash -- treat that
-	 * as hostile, do not trust it, and still delete it below.
+	 * Only the file the kernel unpacked from the stub's cpio is trusted: a
+	 * regular file with one link, owned by the monitor (root) and closed to
+	 * group and other.  A file of any other owner is not ours: refuse it
+	 * and leave it alone.  Every other refusal still destroys the file, as
+	 * it may hold key material.
 	 */
-	memcpy(&attr, buf, sizeof(attr));
-	if (attr != KEYS_HANDOFF_EFI_ATTR)
-		warnx("monitor keys: handoff attributes 0x%x not the expected "
-		    "volatile 0x%x -- refusing", attr, KEYS_HANDOFF_EFI_ATTR);
-	else if (monitor_keys_ingest(buf + EFIVAR_ATTR_LEN,
-	    (size_t)n - EFIVAR_ATTR_LEN) == 0)
+	if (fstat(fd, &sb) != 0) {
+		warn("monitor keys: fstat %s", path);
+		(void)close(fd);
+		return (-1);
+	}
+	if (!S_ISREG(sb.st_mode) || sb.st_uid != owner) {
+		warnx("monitor keys: %s is not a regular file owned by uid %u; "
+		    "refusing", path, (unsigned)owner);
+		(void)close(fd);
+		return (-1);
+	}
+	if (sb.st_nlink != 1 || (sb.st_mode & 077) != 0)
+		warnx("monitor keys: %s has links %u, mode %04o; refusing",
+		    path, (unsigned)sb.st_nlink,
+		    (unsigned)(sb.st_mode & 07777));
+	else if (sb.st_size != (off_t)KEYS_HANDOFF_LEN)
+		warnx("monitor keys: %s is %lld bytes, not %u; refusing", path,
+		    (long long)sb.st_size, (unsigned)KEYS_HANDOFF_LEN);
+	else if ((n = pread(fd, buf, sizeof(buf), 0)) !=
+	    (ssize_t)KEYS_HANDOFF_LEN)
+		warnx("monitor keys: %s: read %zd bytes; refusing", path, n);
+	else if (monitor_keys_ingest(buf, (size_t)n) != 0)
+		warnx("monitor keys: %s: bad handoff; refusing", path);
+	else
 		rv = 0;
-out:
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
-	/*
-	 * Destroy the variable so the master does not linger in variable storage.
-	 * Belt and suspenders, in order: (1) clear the immutable flag efivarfs
-	 * sets; (2) overwrite the payload with zeros (attr prefix + zero data) so
-	 * that even if the unlink fails, no master remains -- not merely a bzero
-	 * of our local copy; (3) unlink; (4) unmount efivarfs so no EFI variable
-	 * surface stays exposed for the box's life.  All best-effort; the dir was
-	 * already chmod'd 0700 at mount so an unprivileged reader is barred
-	 * regardless.
-	 */
-	efivar_make_mutable(fd);
+	handoff_destroy(path, fd, sb.st_size);
 	(void)close(fd);
-	{
-		int	wfd = open(EFIVARS_PATH, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-
-		if (wfd >= 0) {
-			uint8_t		z[EFIVAR_MAX];
-			uint32_t	a = KEYS_HANDOFF_EFI_ATTR;
-
-			memset(z, 0, sizeof(z));
-			memcpy(z, &a, sizeof(a));	/* valid attr prefix, zero data */
-			(void)write(wfd, z, sizeof(z));
-			efivar_make_mutable(wfd);	/* the write re-set immutable */
-			(void)close(wfd);
-		}
-	}
-	if (unlink(EFIVARS_PATH) != 0 && errno != ENOENT)
-		warn("monitor keys: unlink %s (master may linger)", EFIVARS_PATH);
-	(void)umount2("/sys/firmware/efi/efivars", MNT_DETACH);
+	if (rv == 0)
+		warnx("monitor keys: boot handoff consumed");
 	return (rv);
 }
 

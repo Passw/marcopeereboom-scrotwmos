@@ -17,7 +17,7 @@
 # verify-world-encrypted.sh -- the END TO END demo: boot dom0 in qemu through
 # swmstub and prove a container launches from an ENCRYPTED session image.  The
 # WHOLE chain runs: swmstub prompts + unwraps the world master + emits the boot
-# handoff (volatile EFI var) -> dom0 monitor reads the handoff, derives
+# handoff (appended initrd) -> dom0 monitor reads the handoff, derives
 # keys_data_key(master,"work"), opens /swmdata/images/work ioctl-only (dm-crypt,
 # LUKS2 at offset 32768) -> the container mounts the decrypted XFS and runs.
 #

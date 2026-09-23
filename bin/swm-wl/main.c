@@ -9167,29 +9167,12 @@ dom0_pid1_bringup(void)
 	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)
 		warn("dom0 init: mount /sys");
 	/*
-	 * efivarfs: the boot handoff (the world master + screen hash) rides a
-	 * volatile EFI variable the stub set; the root monitor reads it through
-	 * efivarfs then deletes it (monitor_keys.c).  Mount it read-write (delete
-	 * needs it); the mountpoint exists under the just-mounted sysfs when the
-	 * firmware is EFI.  Not fatal if absent (a non-EFI/dev boot just has no
-	 * handoff, and encrypted sessions then refuse fail-closed).
+	 * No efivarfs: the M7 boot handoff is not an EFI variable.  The kernel
+	 * unpacked it from the stub's appended initrd to KEYS_HANDOFF_PATH in
+	 * this rootfs, 0400 root, and the root monitor reads and destroys it
+	 * after the fork (monitor_keys.c).  It sits in the rootfs root, which
+	 * none of the mounts here covers.
 	 */
-	if (mount("efivarfs", "/sys/firmware/efi/efivars", "efivarfs",
-	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0 &&
-	    errno != ENOENT && errno != EBUSY)
-		warn("dom0 init: mount efivarfs");
-	/*
-	 * efivarfs files are 0644 -- world-readable -- so the handoff variable
-	 * holding the MASTER would be readable by the unprivileged compositor in
-	 * the window between here and the monitor's delete.  Strip search on the
-	 * directory (0700, root only) while we are still single-threaded PID 1:
-	 * once the compositor child drops to _swm, every open under it is EACCES,
-	 * so the master is unreachable by permission, not merely by our unlink
-	 * winning a race.  The root monitor keeps access to read + delete it.
-	 */
-	else if (chmod("/sys/firmware/efi/efivars", 0700) != 0 &&
-	    errno != ENOENT)
-		warn("dom0 init: chmod efivars 0700");
 	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY)
 		warn("dom0 init: mount /dev");
 	if (mount("tmpfs", "/run", "tmpfs", 0, "mode=0755") != 0)

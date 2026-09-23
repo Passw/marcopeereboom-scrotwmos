@@ -239,26 +239,93 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 }
 
 /*
- * Emit the Design A boot handoff: master + screen hash + the swmdata disk
- * key, in a VOLATILE EFI variable the dom0 monitor reads once and deletes.
- * This is the deliberate exception to the stub's "inherit no
- * secret" rule.  The disk key (the same in every world) is sealed per
+ * The Design A boot handoff: master + screen hash + the swmdata disk key,
+ * as a one-file cpio the kernel unpacks into its rootfs (keys.h
+ * KEYS_HANDOFF_FILE), where the dom0 monitor reads it once and destroys
+ * it.  This is the deliberate exception to the stub's "inherit
+ * no secret" rule.
+ *
+ * The channel is the Linux initrd protocol: LoadFile2 on a handle whose
+ * device path is the LINUX_EFI_INITRD_MEDIA vendor node.  The kernel's EFI
+ * stub calls it twice, for the size (NULL buffer) and then to fill its own
+ * pages.  The fill is the last use: the archive is wiped the moment it is
+ * copied, and a later call finds nothing.  Not an EFI variable: after
+ * ExitBootServices a volatile variable is read-only, so dom0 could not
+ * delete it, and it held the master until reset.
+ *
+ * The context lives in static storage: the firmware keeps the protocol
+ * pointers until the kernel calls ExitBootServices.  handoff_wipe runs on
+ * every path that halts, so a failed boot leaves no archive behind.
+ */
+static struct {
+	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* first: This is &handoff.lf2 */
+	int			live;
+	uint8_t			cpio[KEYS_HANDOFF_CPIO_LEN];
+} handoff;
+
+static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
+	{ { MEDIA_DEVICE_PATH, MEDIA_VENDOR_DP,
+	    { sizeof(VENDOR_DEVICE_PATH), 0 } },
+	    LINUX_EFI_INITRD_MEDIA_GUID },
+	{ END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE,
+	    { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
+};
+
+static void
+handoff_wipe(void)
+{
+	explicit_bzero(handoff.cpio, sizeof(handoff.cpio));
+	handoff.live = 0;
+}
+
+/* Halt for good.  No handoff outlives a boot that went nowhere. */
+static void __attribute__((noreturn))
+halt(void)
+{
+	handoff_wipe();
+	for (;;)
+		__asm__ volatile ("hlt");
+}
+
+static EFI_STATUS EFIAPI
+handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
+    UINT8 boot_policy, UINTN *size, VOID *buf)
+{
+	(void)fp;
+	if (this != &handoff.lf2 || size == NULL)
+		return (EFI_INVALID_PARAMETER);
+	if (boot_policy)			/* not in LoadFile2 */
+		return (EFI_UNSUPPORTED);
+	if (!handoff.live)
+		return (EFI_NOT_FOUND);		/* consumed or wiped */
+	if (buf == NULL || *size < sizeof(handoff.cpio)) {
+		*size = sizeof(handoff.cpio);
+		return (EFI_BUFFER_TOO_SMALL);
+	}
+	memcpy(buf, handoff.cpio, sizeof(handoff.cpio));
+	*size = sizeof(handoff.cpio);
+	handoff_wipe();			/* the kernel holds the only copy */
+	return (EFI_SUCCESS);
+}
+
+/*
+ * Build the archive and install the initrd device path and LoadFile2 on a
+ * new handle.  The disk key (the same in every world) is sealed per
  * world on the ESP under a master-derived name, so open this world's copy
  * first; no disk blob means no handoff (the world has no data to unlock).
- * The variable MUST be volatile (KEYS_HANDOFF_EFI_ATTR has no NON_VOLATILE
- * bit) -- a non-volatile write would burn the master into SPI flash.  Every
- * failure warns and returns; the caller boots on.  Every secret buffer is
- * wiped before return.
+ * Every failure warns and returns with the archive wiped; the caller boots
+ * on, and dom0 then keeps its data shut.  With no LoadFile2 installed the
+ * kernel boots with no initrd.  Every other secret buffer is wiped before
+ * return.
  */
 static void
-handoff_emit(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+handoff_install(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN])
 {
-	EFI_GUID	 guid = { 0x53574d42, 0x484f, 0x4646,
-			    { 0x9a, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00,
-			    0x01 } };
-	uint8_t		 hbuf[KEYS_HANDOFF_LEN];
+	EFI_GUID	 dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+	EFI_GUID	 lf2_guid = EFI_LOAD_FILE2_PROTOCOL_GUID;
+	EFI_HANDLE	 h = (EFI_HANDLE)0;
 	char		 dname[KEYS_BLOB_NAME_LEN + 1];
 	CHAR16		 dname16[KEYS_BLOB_NAME_LEN + 1];
 	void		*dblob;
@@ -285,21 +352,32 @@ handoff_emit(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	/* Opened in place: from here dblob holds the plaintext disk key. */
 	rc = keys_blob_open(master, dname, dblob, dblob_len, &disk_key,
 	    &disk_len);
-	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN) {
+	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN)
 		puts16(st, u"** DISK KEY FAILED -- NO DATA UNLOCK **\r\n");
-	} else if (keys_handoff_build(master, screen_hash, disk_key,
-	    hbuf) != 0) {
+	else if (keys_handoff_cpio(master, screen_hash, disk_key,
+	    handoff.cpio) != 0)
 		puts16(st, u"** HANDOFF FAILED -- NO DATA UNLOCK **\r\n");
-	} else {
-		s = st->RuntimeServices->SetVariable((CHAR16 *)u"SwmHandoff",
-		    &guid, KEYS_HANDOFF_EFI_ATTR, KEYS_HANDOFF_LEN, hbuf);
-		if (s != EFI_SUCCESS)
-			puts16(st, u"** HANDOFF SETVARIABLE FAILED -- "
-			    u"NO DATA UNLOCK **\r\n");
-	}
-	explicit_bzero(hbuf, sizeof(hbuf));
+	else
+		handoff.live = 1;
 	explicit_bzero(dblob, dblob_len);
 	st->BootServices->FreePool(dblob);
+	if (!handoff.live) {
+		handoff_wipe();
+		return;
+	}
+
+	handoff.lf2.LoadFile = handoff_load_file;
+	s = st->BootServices->InstallProtocolInterface(&h, &dp_guid,
+	    EFI_NATIVE_INTERFACE, (VOID *)&initrd_dp);
+	if (s == EFI_SUCCESS)
+		s = st->BootServices->InstallProtocolInterface(&h, &lf2_guid,
+		    EFI_NATIVE_INTERFACE, &handoff.lf2);
+	if (s != EFI_SUCCESS) {
+		/* A device path with no LoadFile2 is not found: no initrd. */
+		puts16(st, u"** HANDOFF INSTALL FAILED -- "
+		    u"NO DATA UNLOCK **\r\n");
+		handoff_wipe();
+	}
 }
 
 EFI_STATUS EFIAPI
@@ -340,16 +418,14 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"?FILE NOT FOUND  ERROR -- "
 		    u"cannot read keys.wrap\r\n");
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 
 	/* Parse the container into kw, then release the raw buffer. */
 	if (keys_deserialize(&kw, keys, keys_len) != 0) {
 		st->BootServices->FreePool(keys);
 		puts16(st, u"?BAD DATA  ERROR -- keys.wrap is corrupt\r\n");
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 	st->BootServices->FreePool(keys);
 
@@ -374,17 +450,18 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * where the master and the typed password are both live -- compute the
 	 * screen-unlock hash, a salted bcrypt of the password (the salt derives
 	 * from the master, so no RNG and no salt travels).  It must happen
-	 * here, before pass is wiped.  handoff_emit then travels master, hash
-	 * and the swmdata disk key to dom0 (see there).  Every failure on this
-	 * path is non-fatal and never halts: the box still boots, only without
-	 * a data-unlock capability for the OS.  The later stack_wipe() still
+	 * here, before pass is wiped.  handoff_install then builds the handoff
+	 * archive (master, hash and the swmdata disk key) and offers it to the
+	 * kernel as its initrd (see there).  Every failure on this path is
+	 * non-fatal and never halts: the box still boots, only without a
+	 * data-unlock capability for the OS.  The later stack_wipe() still
 	 * scrubs the stack copies before LoadImage.
 	 */
 	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;
 	explicit_bzero(pass, sizeof(pass));
 	if (rc >= 0) {
 		if (hashed)
-			handoff_emit(image, st, master, screen_hash);
+			handoff_install(image, st, master, screen_hash);
 		else
 			puts16(st, u"** SCREEN HASH FAILED -- "
 			    u"NO DATA UNLOCK **\r\n");
@@ -400,8 +477,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		 */
 		explicit_bzero(master, sizeof(master));
 		stack_wipe();
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 
 	/*
@@ -443,8 +519,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		    u"cannot read boot image\r\n");
 		explicit_bzero(master, sizeof(master));
 		stack_wipe();
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 
 	/*
@@ -461,8 +536,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (rc != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 
 	/*
@@ -480,15 +554,13 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 	if (keys_image_verify(release_pk, signed_pt, signed_len, image_pt,
 	    signed_len, &image_len) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 	/* The signed blob buffer is spent; the verified image is in image_pt. */
 	st->BootServices->FreePool(blob);
@@ -499,9 +571,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * stack_wipe() below scrubs the window the crypto ran on -- bcrypt's
 	 * SHA512(password) residue and the SHA-512/secretbox locals keys.c
 	 * could not clear -- so the memory the next stage inherits carries no
-	 * key material.  NOTHING that touches or re-derives a secret may run
-	 * after this stack_wipe(): the verify above handled only public data,
-	 * and LoadImage/StartImage below operate only on the verified (non-key)
+	 * key material but the one ratified exception, the handoff archive,
+	 * which handoff_load_file wipes once the kernel has copied it.
+	 * NOTHING that touches or re-derives a secret may run after this
+	 * stack_wipe(): the verify above handled only public data, and
+	 * LoadImage/StartImage below operate only on the verified (non-key)
 	 * boot image.
 	 */
 	stack_wipe();
@@ -509,20 +583,19 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	/*
 	 * Chainload: hand the verified boot image to the firmware from memory
 	 * (no device path needed -- SourceBuffer is the PE), then transfer
-	 * control.  A successful StartImage does not return; if either call
-	 * fails or the image returns, that is terminal and we halt (no secrets
-	 * remain).
+	 * control.  The kernel's EFI stub pulls the handoff through LoadFile2
+	 * inside StartImage.  A successful StartImage does not return; if
+	 * either call fails or the image returns, that is terminal and we halt
+	 * (halt wipes a handoff the image did not take).
 	 */
 	s = st->BootServices->LoadImage((UINT8)0, image, (VOID *)0, image_pt,
 	    image_len, &child);
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
-		for (;;)
-			__asm__ volatile ("hlt");
+		halt();
 	}
 	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
 	puts16(st, u"?BREAK  ERROR -- boot image returned\r\n");
 	(void)s;
-	for (;;)
-		__asm__ volatile ("hlt");
+	halt();
 }

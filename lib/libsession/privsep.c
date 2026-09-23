@@ -2178,12 +2178,19 @@ privsep_init(void)
 		/*
 		 * M7 Design A: read the world master from the stub's boot handoff
 		 * HERE -- in the root monitor, AFTER the fork, so the compositor
-		 * child never inherits it -- and delete the handoff source.  A
+		 * child never inherits it -- and destroy the handoff file.  A
 		 * missing handoff is not fatal (encrypted sessions then refuse);
 		 * the monitor holds the master for the box's life and derives each
 		 * session's image key itself.
+		 *
+		 * The child cannot read the file meanwhile.  The kernel made
+		 * it 0400 root.  Until its privdrop the child opens only the
+		 * passwd and group databases: getpwuid, initgroups, setgid,
+		 * setuid to a non-zero uid (privsep_init refuses uid 0),
+		 * which clears every capability, then a check that the drop
+		 * stuck.
 		 */
-		(void)monitor_keys_load();
+		(void)monitor_keys_load(KEYS_HANDOFF_PATH, 0);
 		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
 		monitor_loop(sv[1], pid, seat_fd);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */

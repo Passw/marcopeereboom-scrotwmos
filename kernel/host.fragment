@@ -152,14 +152,18 @@ CONFIG_FAT_FS=y
 CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 
-# efivarfs: ON, built-in (CONFIG_MODULES=n).  Slot selection still needs no EFI
-# boot variables -- no efibootmgr / BootNext / BootOrder in any boot or update
-# path -- but the boot handoff DOES: swmstub publishes the world
-# master + screen hash in ONE volatile EFI variable (SwmHandoff), and the root
-# monitor reads it here through efivarfs, then DELETES it (lib/libsession/
-# monitor_keys.c).  efivarfs is the only userspace path to an EFI variable.
-CONFIG_EFIVAR_FS=y
+# efivarfs: OFF.  Nothing in the dom0 reads or writes an EFI variable: slot
+# selection uses no EFI boot variables (no efibootmgr / BootNext / BootOrder),
+# and the M7 Design A boot handoff is an appended initrd, not a variable.  (A
+# volatile variable is read-only after ExitBootServices, so dom0 could not
+# delete it, and the master stayed in firmware memory until reset.)  The base
+# has it =m, which CONFIG_MODULES=n would turn into =y, so pin it off.
+# CONFIG_EFIVAR_FS is not set
 
+# The boot handoff channel: swmstub serves a one-file cpio through LoadFile2
+# on the LINUX_EFI_INITRD_MEDIA device path; the EFI stub loads it as the
+# initrd (needs EFI_STUB, above, and BLK_DEV_INITRD) and the kernel unpacks
+# it after the built-in initramfs, then poisons and frees the initrd pages.
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
@@ -200,6 +204,12 @@ CONFIG_SECURITY_DMESG_RESTRICT=y
 CONFIG_HARDENED_USERCOPY=y
 CONFIG_FORTIFY_SOURCE=y
 CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
+# Zero every page and slab object as it is freed.  The boot handoff leaves
+# key material in pages the dom0 frees: the unlinked /swm-handoff page cache
+# page, and whatever boot memory the firmware and the stub used, which the
+# kernel frees to the buddy allocator at boot.  init_on_free zeroes them all
+# at free time, so none holds a secret while it sits free.
+CONFIG_INIT_ON_FREE_DEFAULT_ON=y
 CONFIG_SLAB_FREELIST_HARDENED=y
 CONFIG_SLAB_FREELIST_RANDOM=y
 CONFIG_STRICT_KERNEL_RWX=y

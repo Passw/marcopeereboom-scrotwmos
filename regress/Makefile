@@ -428,6 +428,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
 	@$(B)/test_dmcrypt
 	@echo ""
+	@echo "=== Running monitor keys tests (held master, handoff file) ==="
+	@$(B)/test_monitor_keys
+	@echo ""
 	@echo "=== Running provision dataplane test (cryptsetup needs root) ==="
 	@$(B)/test_provision
 	@echo ""

@@ -132,6 +132,77 @@ typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(EFI_HANDLE Handle,
     EFI_GUID *Protocol, VOID **Interface);
 
 /*
+ * Device paths (UEFI spec 10.2): a chain of nodes, each a 4-byte header
+ * (type, subtype, little-endian length) and its data, ended by an END
+ * node.  The nodes are byte-packed; Length counts the header.
+ */
+typedef struct {
+	UINT8	Type;
+	UINT8	SubType;
+	UINT8	Length[2];
+} EFI_DEVICE_PATH_PROTOCOL;
+
+#define MEDIA_DEVICE_PATH		0x04
+#define MEDIA_VENDOR_DP			0x03
+#define END_DEVICE_PATH_TYPE		0x7f
+#define END_ENTIRE_DEVICE_PATH_SUBTYPE	0xff
+
+/* A vendor media node: the header, then the vendor GUID (unaligned). */
+typedef struct {
+	EFI_DEVICE_PATH_PROTOCOL	Header;
+	EFI_GUID			Guid;
+} __attribute__((packed)) VENDOR_DEVICE_PATH;
+
+/*
+ * The Linux initrd device path: one vendor media node carrying
+ * LINUX_EFI_INITRD_MEDIA_GUID, then END.  The kernel's EFI stub looks it
+ * up with LocateDevicePath and loads the initrd through the LoadFile2
+ * protocol on the same handle (drivers/firmware/efi/libstub/
+ * efi-stub-helper.c, efi_load_initrd_dev_path).
+ */
+typedef struct {
+	VENDOR_DEVICE_PATH		Vendor;
+	EFI_DEVICE_PATH_PROTOCOL	End;
+} __attribute__((packed)) EFI_INITRD_DEVICE_PATH;
+
+#define EFI_DEVICE_PATH_PROTOCOL_GUID \
+	{ 0x09576e91, 0x6d3f, 0x11d2, \
+	    { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
+#define EFI_LOAD_FILE2_PROTOCOL_GUID \
+	{ 0x4006c0c1, 0xfcb3, 0x403e, \
+	    { 0x99, 0x6d, 0x4a, 0x6c, 0x87, 0x24, 0xe0, 0x6d } }
+#define LINUX_EFI_INITRD_MEDIA_GUID \
+	{ 0x5568e427, 0x68fc, 0x4f3d, \
+	    { 0xac, 0x74, 0xca, 0x55, 0x52, 0x31, 0xcc, 0x68 } }
+
+/*
+ * LoadFile2 (UEFI spec 13.2): load the file behind FilePath into Buffer.
+ * A NULL Buffer, or a *BufferSize too small, is answered with
+ * EFI_BUFFER_TOO_SMALL and the needed size in *BufferSize.  BootPolicy is
+ * a UEFI BOOLEAN and must be FALSE for LoadFile2.
+ */
+struct _EFI_LOAD_FILE2_PROTOCOL;
+typedef struct _EFI_LOAD_FILE2_PROTOCOL EFI_LOAD_FILE2_PROTOCOL;
+struct _EFI_LOAD_FILE2_PROTOCOL {
+	EFI_STATUS (EFIAPI *LoadFile)(EFI_LOAD_FILE2_PROTOCOL *This,
+	    EFI_DEVICE_PATH_PROTOCOL *FilePath, UINT8 BootPolicy,
+	    UINTN *BufferSize, VOID *Buffer);
+};
+
+/*
+ * InstallProtocolInterface: attach Interface under Protocol to *Handle (a
+ * NULL *Handle makes a new handle).  InterfaceType is always
+ * EFI_NATIVE_INTERFACE.  LocateDevicePath: the handle whose device path
+ * best matches *DevicePath and that carries Protocol; *DevicePath is left
+ * at the unmatched rest.
+ */
+#define EFI_NATIVE_INTERFACE	0
+typedef EFI_STATUS (EFIAPI *EFI_INSTALL_PROTOCOL_INTERFACE)(EFI_HANDLE *Handle,
+    EFI_GUID *Protocol, int InterfaceType, VOID *Interface);
+typedef EFI_STATUS (EFIAPI *EFI_LOCATE_DEVICE_PATH)(EFI_GUID *Protocol,
+    EFI_DEVICE_PATH_PROTOCOL **DevicePath, EFI_HANDLE *Device);
+
+/*
  * LoadImage from a memory buffer (SourceBuffer/SourceSize, DevicePath NULL):
  * the firmware parses the PE we hand it, so the stub needs no device path.
  * StartImage transfers control to it.  BootPolicy is a UEFI BOOLEAN (UINT8).
@@ -161,14 +232,14 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *SignalEvent;
 	VOID		       *CloseEvent;
 	VOID		       *CheckEvent;
-	VOID		       *InstallProtocolInterface;
+	EFI_INSTALL_PROTOCOL_INTERFACE InstallProtocolInterface;
 	VOID		       *ReinstallProtocolInterface;
 	VOID		       *UninstallProtocolInterface;
 	EFI_HANDLE_PROTOCOL	HandleProtocol;
 	VOID		       *Reserved;
 	VOID		       *RegisterProtocolNotify;
 	VOID		       *LocateHandle;
-	VOID		       *LocateDevicePath;
+	EFI_LOCATE_DEVICE_PATH	LocateDevicePath;
 	VOID		       *InstallConfigurationTable;
 	EFI_IMAGE_LOAD		LoadImage;
 	EFI_IMAGE_START		StartImage;
@@ -181,22 +252,22 @@ struct _EFI_BOOT_SERVICES {
 };
 
 /*
- * Runtime services: same treatment as boot services -- only SetVariable gets
- * a real signature; the eight services before it in the spec are VOID *
- * placeholders that exist solely to land SetVariable at its spec offset (the
- * firmware fills the whole table).  SetVariable is the ninth service, so after
- * the 24-byte table header come GetTime, SetTime, GetWakeupTime,
- * SetWakeupTime, SetVirtualAddressMap, ConvertPointer, GetVariable,
- * GetNextVariableName, then SetVariable -- eight pointers = 64 bytes, so
- * SetVariable sits at offset 88 (the _Static_assert below is the safety net).
- * The stub uses it once, to publish the boot handoff as a VOLATILE EFI
- * variable (see keys.h KEYS_HANDOFF_EFI_*).
+ * Runtime services: same treatment as boot services -- only GetVariable gets
+ * a real signature; the six services before it in the spec are VOID *
+ * placeholders that exist solely to land GetVariable at its spec offset (the
+ * firmware fills the whole table).  After the 24-byte table header come
+ * GetTime, SetTime, GetWakeupTime, SetWakeupTime, SetVirtualAddressMap,
+ * ConvertPointer, then GetVariable -- six pointers = 48 bytes, so GetVariable
+ * sits at offset 72 (the _Static_assert below is the safety net).  The stub
+ * itself uses no variable service: the boot handoff is an appended initrd,
+ * not an EFI variable.  Only the chainload test payload calls GetVariable,
+ * to prove that no handoff variable exists.
  */
 struct _EFI_RUNTIME_SERVICES;
 typedef struct _EFI_RUNTIME_SERVICES EFI_RUNTIME_SERVICES;
 
-typedef EFI_STATUS (EFIAPI *EFI_SET_VARIABLE)(CHAR16 *VariableName,
-    EFI_GUID *VendorGuid, UINT32 Attributes, UINTN DataSize, VOID *Data);
+typedef EFI_STATUS (EFIAPI *EFI_GET_VARIABLE)(CHAR16 *VariableName,
+    EFI_GUID *VendorGuid, UINT32 *Attributes, UINTN *DataSize, VOID *Data);
 
 struct _EFI_RUNTIME_SERVICES {
 	EFI_TABLE_HEADER	Hdr;
@@ -206,9 +277,7 @@ struct _EFI_RUNTIME_SERVICES {
 	VOID		       *SetWakeupTime;
 	VOID		       *SetVirtualAddressMap;
 	VOID		       *ConvertPointer;
-	VOID		       *GetVariable;
-	VOID		       *GetNextVariableName;
-	EFI_SET_VARIABLE	SetVariable;
+	EFI_GET_VARIABLE	GetVariable;
 	/* remaining members elided; add in spec order as needed */
 };
 
@@ -311,8 +380,19 @@ _Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, EnableCursor) == 64,
     "EnableCursor offset");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88,
     "RuntimeServices offset");
-_Static_assert(offsetof(EFI_RUNTIME_SERVICES, SetVariable) == 88,
-    "SetVariable offset");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, GetVariable) == 72,
+    "GetVariable offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, InstallProtocolInterface) == 128,
+    "InstallProtocolInterface offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, LocateDevicePath) == 184,
+    "LocateDevicePath offset");
+_Static_assert(offsetof(EFI_LOAD_FILE2_PROTOCOL, LoadFile) == 0,
+    "LoadFile offset");
+_Static_assert(sizeof(EFI_DEVICE_PATH_PROTOCOL) == 4, "device path node");
+_Static_assert(offsetof(VENDOR_DEVICE_PATH, Guid) == 4, "vendor GUID offset");
+_Static_assert(sizeof(VENDOR_DEVICE_PATH) == 20, "vendor node size");
+_Static_assert(offsetof(EFI_INITRD_DEVICE_PATH, End) == 20, "END offset");
+_Static_assert(sizeof(EFI_INITRD_DEVICE_PATH) == 24, "initrd path size");
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24,
     "DeviceHandle offset");
 _Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");

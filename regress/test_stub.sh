@@ -27,7 +27,9 @@
 # decrypts and authenticates it (keys_blob_open -- NaCl secretbox over the
 # whole image), and chainloads it (LoadImage/StartImage) -- proven by a
 # stand-in payload that mkkeys sealed and the stub opens, which prints a
-# marker.  A wrong credential does not unlock (the negative
+# marker.  The payload also takes the boot handoff the way the kernel's
+# EFI stub does (LoadFile2 on the Linux initrd device path), once, and finds
+# no handoff EFI variable.  A wrong credential does not unlock (the negative
 # control that proves the crypto is really gating).  The password is never
 # echoed.  No disk, no root, no kvm.
 #
@@ -49,7 +51,7 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=13
+PLAN=15
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
@@ -104,6 +106,23 @@ grep -aqF "ACCESS GRANTED" "$POK" 2>/dev/null \
 	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
 	     sed 's/^/    /' "$WORK/ok-drv.log" 2>/dev/null | tail -3; \
 	     fail "swmstub: did not chainload the boot image (rc=$ORC)"; }
+
+# The boot handoff: the payload takes it as the kernel's EFI stub does
+# (LoadFile2 on the Linux initrd device path), checks the cpio, and a second
+# taker gets nothing -- the stub wiped its copy.  mkkeys laid the disk blob,
+# so a missing handoff is a failure, not a skip.
+grep -aqF "chainload_test: handoff initrd OK, served once" "$POK" 2>/dev/null \
+    && ! grep -aqF "NO DATA UNLOCK" "$POK" 2>/dev/null \
+	&& pass "swmstub: the handoff initrd is served once, then wiped" \
+	|| { grep -aE 'chainload_test: handoff|NO DATA UNLOCK' "$POK" | \
+	     sed 's/^/    /'; \
+	     fail "swmstub: the handoff initrd was not served once"; }
+
+# The handoff is no EFI variable: after ExitBootServices dom0 could not
+# delete one.
+grep -aqF "chainload_test: no handoff EFI variable" "$POK" 2>/dev/null \
+	&& pass "swmstub: no handoff EFI variable exists" \
+	|| fail "swmstub: a handoff EFI variable exists (or no check ran)"
 
 # The password must never appear on the console.
 if grep -aqF "$TEST_PASS" "$POK" 2>/dev/null; then

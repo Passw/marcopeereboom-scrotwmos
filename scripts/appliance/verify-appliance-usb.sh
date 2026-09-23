@@ -19,7 +19,9 @@
 # slot.  Each boot proves the whole chain for that slot:
 #   swmstub: username + password -> unwrap that world's master -> decrypt +
 #     verify the UKI named for that username -> open the world's sealed disk
-#     key -> the handoff;
+#     key -> the handoff, served to the kernel as an appended initrd; the
+#     kernel loads it, and the monitor consumes it with no read, zero or
+#     unlink failure;
 #   the UKI is the slot's own: its baked bar color is on the bar (so marco
 #     and marcob, one master, boot different UKIs);
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
@@ -82,6 +84,36 @@ bar_rgb() {
 	    2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
+# <boot log>: the boot handoff (an appended initrd).  The kernel got an
+# initrd (the stub's LoadFile2 is its only source: the signed cmdline has no
+# initrd=), unpacked it and freed its pages, with init_on_free on; then the
+# monitor consumed it: read, zeroed and unlinked /swm-handoff.  Any other
+# "monitor keys:" line is a failure to read, zero or unlink it.  (The EFI
+# stub's own "Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID" line is
+# efi_info, below its default loglevel, so it is not on the console.)
+# Prints why it failed, or nothing.
+handoff_why() {
+	_hl="$W/handoff.log"
+	_ok='monitor keys: boot handoff consumed$'
+	tr -d '\r' < "$1" > "$_hl"
+	if ! grep -aq 'RAMDISK: \[mem ' "$_hl" ||
+	    ! grep -aq 'Unpacking initramfs\.\.\.' "$_hl"; then
+		echo "the kernel got no handoff initrd"
+	elif grep -aqE 'Initramfs unpacking failed|Failed to load initrd' \
+	    "$_hl"; then
+		echo "the kernel failed the handoff initrd"
+	elif ! grep -aq 'Freeing initrd memory: ' "$_hl"; then
+		echo "the kernel did not free the initrd pages"
+	elif ! grep -aq 'mem auto-init: .*heap free:on' "$_hl"; then
+		echo "init_on_free is not on"
+	elif grep -a 'monitor keys:' "$_hl" | grep -avq "$_ok"; then
+		echo "handoff error: $(grep -a 'monitor keys:' "$_hl" |
+		    grep -av "$_ok" | head -1)"
+	elif ! grep -aq "$_ok" "$_hl"; then
+		echo "the monitor did not consume the handoff"
+	fi
+}
+
 # <user> <session> <bar rgb> <password-env> [powerdown]: boot, unlock,
 # launch, lock leg.  With powerdown, end with the power button instead of a
 # kill, and prove boot_log left the kernel log on swmdata.
@@ -113,6 +145,7 @@ boot_world() {
 	_rc=$?
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
+	[ -n "$_why" ] || _why=$(handoff_why "$_log")
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
 	    _why="swmdata not opened FDE"
 	[ -n "$_why" ] || [ "$(bar_rgb "$_desk")" = "$_rgb" ] ||
@@ -150,7 +183,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- its own UKI (bar #$_rgb), FDE swmdata + image '$_ss', lock denied then granted"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss', lock denied then granted"
 }
 
 _n=1

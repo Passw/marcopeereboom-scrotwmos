@@ -292,8 +292,8 @@ int	keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 
 /*
  * The stub->dom0 boot handoff (M7 Design A): the stub travels the world master
- * plus the screen hash through a root-only memory channel (EFI volatile
- * variable or reserved region), read once by early root dom0 and then wiped.
+ * plus the screen hash through a root-only channel (an appended initrd, see
+ * KEYS_HANDOFF_FILE below), read once by the root dom0 monitor and then wiped.
  * Explicit little-endian byte layout, not a struct cast:
  *   magic(4) || version(4) || master(32) || screen_hash(32) || disk_key(64);
  *   KEYS_HANDOFF_LEN.
@@ -316,29 +316,18 @@ int	keys_handoff_parse(const uint8_t *buf, size_t len,
 	    uint8_t disk_key_out[KEYS_DISK_KEY_LEN]);
 
 /*
- * The handoff CHANNEL (Design A): an EFI variable the stub SetVariable()s and
- * early root dom0 reads via efivarfs, then DELETES.  Shared contract so the
- * writer (swmstub) and reader (swm-wl) agree on identity and safety:
- *   - Name + vendor GUID below.  efivarfs exposes it at
- *     /sys/firmware/efi/efivars/<NAME>-<GUID>, where the file's first 4 bytes
- *     are the attributes and the rest is the KEYS_HANDOFF_LEN payload.
- *   - Attributes MUST be BOOTSERVICE_ACCESS | RUNTIME_ACCESS only -- VOLATILE
- *     (no NON_VOLATILE bit).  A NON_VOLATILE handoff would write the master to
- *     SPI flash permanently: catastrophic.  KEYS_HANDOFF_EFI_ATTR is the exact,
- *     only-acceptable value; the reader MUST refuse anything else.
- *   - The reader deletes the variable (zero-length write) after ingest; a bzero
- *     of the local copy is not enough (it lives in variable storage otherwise).
- */
-#define KEYS_HANDOFF_EFI_NAME	"SwmHandoff"
-#define KEYS_HANDOFF_EFI_GUID	"53574d42-484f-4646-9a5c-000000000001"
-#define KEYS_HANDOFF_EFI_ATTR	0x00000006U	/* BOOTSERVICE|RUNTIME, volatile */
-
-/*
- * The handoff as an initrd: a one-file newc cpio the kernel unpacks into
- * its rootfs, so the payload appears as /KEYS_HANDOFF_FILE: a regular file,
- * mode 0400, uid 0, gid 0, exactly KEYS_HANDOFF_LEN bytes.  The name sits
- * in the rootfs root, not under /run, /tmp, /dev, /proc or /sys, which PID
- * 1 mounts over.
+ * The handoff CHANNEL (Design A): an appended initrd.  The stub serves a
+ * one-file newc cpio to the kernel's EFI stub through the Linux initrd
+ * protocol (LoadFile2 on the LINUX_EFI_INITRD_MEDIA vendor device path).
+ * The kernel unpacks it into the rootfs after its built-in initramfs, so
+ * the payload appears as /KEYS_HANDOFF_FILE: a regular file, mode 0400,
+ * uid 0, gid 0, exactly KEYS_HANDOFF_LEN bytes.  The root monitor reads it,
+ * overwrites it with zeros and unlinks it.
+ *
+ * Not an EFI variable: after ExitBootServices a volatile variable is
+ * read-only, so dom0 could not delete it and the master stayed in firmware
+ * memory until reset.  The file sits in the rootfs root, not under /run,
+ * /tmp, /dev, /proc or /sys, which PID 1 mounts over.
  *
  * keys_handoff_cpio lays the whole archive into out: the file entry, the
  * payload (keys_handoff_build, written in place, no other copy), and the
