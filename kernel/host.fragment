@@ -58,6 +58,12 @@ CONFIG_CMDLINE_BOOL=y
 # kernel_init calls before it runs /init (init/main.c).
 CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1"
 CONFIG_CMDLINE_OVERRIDE=y
+# And no second channel for boot parameters.  Bootconfig reads kernel
+# parameters from the initrd (init/main.c), with BOOT_CONFIG_FORCE even
+# with no cmdline word, and the boot handoff is an initrd; a __setup word
+# such as intel_iommu=off would take effect that way.  Off in the base;
+# pinned here so the read-back refuses a base that turns it on.
+# CONFIG_BOOT_CONFIG is not set
 
 # virtio: boot + testable under qemu (block/console/net/rng), and the display
 # and input the compositor needs (virtio-gpu + virtio-input under OVMF).

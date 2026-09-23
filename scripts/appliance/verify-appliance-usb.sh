@@ -36,7 +36,9 @@
 #   the IOMMU: each boot runs behind an Intel vIOMMU (qemu_console
 #     --viommu), and the dom0 kernel shows VT-d on, the default domain
 #     translated and strict, interrupts remapped, no DMA fault
-#     (iommu_check.sh) -- with the decoy's VM running under it.
+#     (iommu_check.sh).  The decoy's VM emulates its devices in dom0
+#     userspace, so none of its DMA reaches the IOMMU; nothing is claimed
+#     for it.
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #

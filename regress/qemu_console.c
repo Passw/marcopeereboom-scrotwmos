@@ -624,8 +624,10 @@ main(int argc, char **argv)
 		/* Ahead of every other PCI device, so each is behind it. */
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"intel-iommu,intremap=on");
-		/* An if=virtio disk is transitional, and a legacy virtio
-		 * device cannot offer ACCESS_PLATFORM: qemu refuses it. */
+		/*
+		 * An if=virtio disk is transitional, and a legacy virtio
+		 * device cannot offer ACCESS_PLATFORM: qemu refuses it.
+		 */
 		qadd(qargv, &qn, (char *)"-global");
 		qadd(qargv, &qn, (char *)"virtio-blk-pci.disable-legacy=on");
 		qadd(qargv, &qn, (char *)"-global");

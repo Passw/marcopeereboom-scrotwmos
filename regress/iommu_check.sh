@@ -24,9 +24,11 @@
 # when an iommu.* word set them; the signed cmdline has none, so the line
 # must end at the policy.  Then VT-d came up with no intel_iommu=on
 # (intel_iommu_init's banner), interrupts are remapped, the devices are in
-# IOMMU groups, and no DMA or interrupt request faulted: the virtio disk and
-# GPU map through the IOMMU (iommu_platform=on), so the boot itself is the
-# strict domain at work.
+# IOMMU groups, and no DMA or interrupt request faulted.  What this proves
+# is the configured default: the policy line is printed at subsys_initcall,
+# before the vendor driver probes, so a per-device identity domain (a
+# firmware quirk) is not seen here, and a lazy domain boots the same way.
+# The "strict mode" line is what refuses LAZY.
 iommu_why() {
 	_il="$1.iommu"
 	tr -d '\r' < "$1" > "$_il"
