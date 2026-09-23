@@ -17,8 +17,6 @@
 #ifndef _LIBSESSION_MONITOR_KEYS_H_
 #define _LIBSESSION_MONITOR_KEYS_H_
 
-#include <sys/types.h>
-
 #include <stddef.h>
 #include <stdint.h>
 
@@ -38,15 +36,16 @@
 /*
  * Read + ingest the boot handoff file at path (KEYS_HANDOFF_PATH, which the
  * kernel unpacked from the stub's appended initrd; monitor, root, called once
- * post-fork), then overwrite it with zeros and unlink it.  The file must be a
- * regular file with one link, owned by uid owner (0 in the monitor; a test
- * passes its own uid), closed to group and other, and exactly
- * KEYS_HANDOFF_LEN bytes.  Returns 0 if a master is now held, -1 if the file
- * was absent, not a regular file, of another owner (left untouched) or
- * malformed (destroyed); no master is then held, and encrypted sessions fail
- * closed.  A missing handoff is not fatal to boot.
+ * post-fork, and only as PID 1), then overwrite it with zeros and unlink it.
+ * Only a regular file with one link, owned by the caller's uid (geteuid(): 0
+ * in the monitor), is touched; anything else is refused and left alone.  Such
+ * a file must also be closed to group and other and exactly KEYS_HANDOFF_LEN
+ * bytes of a valid handoff, or it is refused and destroyed.  Returns 0 if a
+ * master is now held, -1 otherwise (absent, left alone, or destroyed); no
+ * master is then held, and encrypted sessions fail closed.  A missing handoff
+ * is not fatal to boot.
  */
-int	monitor_keys_load(const char *path, uid_t owner);
+int	monitor_keys_load(const char *path);
 
 /* Ingest a raw KEYS_HANDOFF_LEN handoff blob directly (the read path's core;
  * also the unit-test entry).  Caller owns + wipes buf.  0 held, -1 malformed. */

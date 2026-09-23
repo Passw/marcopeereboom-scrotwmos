@@ -879,9 +879,16 @@ monitor_disks_open(void)
 	char			 src[300], node[SESSION_PATH_MAX], err[128];
 	int			 have, n = 0, fd;
 
-	if ((ff = fopen(DOM0_FSTAB_PATH, "r")) == NULL)
-		return;
+	/*
+	 * Take the key first: with no fstab, or no crypt line in it, it is
+	 * wiped all the same.  Else the monitor would hold it for the box's
+	 * life.
+	 */
 	have = monitor_keys_take_disk_key(key, sizeof(key)) == 0;
+	if ((ff = fopen(DOM0_FSTAB_PATH, "r")) == NULL) {
+		explicit_bzero(key, sizeof(key));
+		return;
+	}
 	while (dom0_fstab_next(ff, &e)) {
 		if (!e.crypt)
 			continue;
@@ -2189,8 +2196,13 @@ privsep_init(void)
 		 * setuid to a non-zero uid (privsep_init refuses uid 0),
 		 * which clears every capability, then a check that the drop
 		 * stuck.
+		 *
+		 * Only as PID 1, the dom0 appliance (as swm-wl gates its init
+		 * bringup): a dev run under a shell is not the boot, and a
+		 * /swm-handoff on that host is none of its business.
 		 */
-		(void)monitor_keys_load(KEYS_HANDOFF_PATH, 0);
+		if (getpid() == 1)
+			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
 		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
 		monitor_loop(sv[1], pid, seat_fd);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */

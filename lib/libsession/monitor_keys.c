@@ -115,7 +115,8 @@ out:
  * The rootfs is tmpfs/ramfs, so the write lands on the very page cache page
  * that held the payload; the unlink then frees it (and init_on_free zeroes
  * it again).  A file longer than a handoff is not one: its first
- * KEYS_HANDOFF_LEN bytes are zeroed, and the unlink frees the rest.  Best
+ * KEYS_HANDOFF_LEN bytes are zeroed, and the unlink frees the rest.  Only a
+ * file the monitor solely owns reaches here (see monitor_keys_load).  Best
  * effort: a failure is logged, never fatal.
  */
 static void
@@ -136,7 +137,7 @@ handoff_destroy(const char *path, int fd, off_t size)
 }
 
 int
-monitor_keys_load(const char *path, uid_t owner)
+monitor_keys_load(const char *path)
 {
 	uint8_t		buf[KEYS_HANDOFF_LEN + 1];
 	struct stat	sb;
@@ -146,8 +147,8 @@ monitor_keys_load(const char *path, uid_t owner)
 	/*
 	 * O_NOFOLLOW: a symlink at the handoff name is refused, never followed
 	 * (ELOOP), and neither it nor its target is touched.  O_RDWR: root
-	 * opens the 0400 file for the wipe below.  O_NONBLOCK: a special file
-	 * at the name cannot stall the open.
+	 * opens the 0400 file for the wipe below.  O_NONBLOCK: a device node
+	 * at the name (a tty waiting for carrier) cannot stall the open.
 	 */
 	fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0) {
@@ -155,27 +156,36 @@ monitor_keys_load(const char *path, uid_t owner)
 			warn("monitor keys: open %s", path);
 		return (-1);	/* no handoff: boot on, encrypted sessions fail */
 	}
-	/*
-	 * Only the file the kernel unpacked from the stub's cpio is trusted: a
-	 * regular file with one link, owned by the monitor (root) and closed to
-	 * group and other.  A file of any other owner is not ours: refuse it
-	 * and leave it alone.  Every other refusal still destroys the file, as
-	 * it may hold key material.
-	 */
 	if (fstat(fd, &sb) != 0) {
 		warn("monitor keys: fstat %s", path);
 		(void)close(fd);
 		return (-1);
 	}
-	if (!S_ISREG(sb.st_mode) || sb.st_uid != owner) {
-		warnx("monitor keys: %s is not a regular file owned by uid %u; "
-		    "refusing", path, (unsigned)owner);
+	/*
+	 * The monitor destroys only a file it solely owns: a regular file with
+	 * one link, owned by the monitor's uid (root).  Anything else is
+	 * refused and left alone: a special file, a file of another owner, or
+	 * one name of an inode that has another.  Zeroing such a file could
+	 * destroy data that is not the handoff.  (The signed cmdline makes /
+	 * 0755 and sets fs.protected_hardlinks, so only root can put a second
+	 * name on the kernel's file.)
+	 */
+	if (!S_ISREG(sb.st_mode) || sb.st_uid != geteuid() ||
+	    sb.st_nlink != 1) {
+		warnx("monitor keys: %s is not a regular file with one link "
+		    "owned by uid %u; refusing, left alone", path,
+		    (unsigned)geteuid());
 		(void)close(fd);
 		return (-1);
 	}
-	if (sb.st_nlink != 1 || (sb.st_mode & 077) != 0)
-		warnx("monitor keys: %s has links %u, mode %04o; refusing",
-		    path, (unsigned)sb.st_nlink,
+	/*
+	 * The monitor owns it alone.  The kernel's file is also closed to
+	 * group and other and exactly KEYS_HANDOFF_LEN bytes of a valid
+	 * handoff.  A file that fails any of these is refused, and destroyed
+	 * all the same: it may hold key material.
+	 */
+	if ((sb.st_mode & 077) != 0)
+		warnx("monitor keys: %s has mode %04o; refusing", path,
 		    (unsigned)(sb.st_mode & 07777));
 	else if (sb.st_size != (off_t)KEYS_HANDOFF_LEN)
 		warnx("monitor keys: %s is %lld bytes, not %u; refusing", path,

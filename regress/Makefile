@@ -682,6 +682,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO)
 	@echo "=== Running provision dataplane test as root (real LUKS2) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_provision
 	@echo ""
+	@echo "=== Running monitor_keys tests as root (a foreign owner) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
+	@echo ""
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
 

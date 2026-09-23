@@ -18,9 +18,10 @@
  * test_monitor_keys -- the monitor's held-master module (M7 Design A).  We
  * drive the ingest/derive/verify core with a hand-built handoff blob, confirm
  * it fails closed before ingest, then the handoff file read
- * (monitor_keys_load): good, missing, wrong size, bad payload, open mode,
- * wrong owner, hard link, symlink and non-regular files.  The qemu boot test
- * proves the kernel side: the stub's initrd unpacked to KEYS_HANDOFF_PATH.
+ * (monitor_keys_load): good and missing; wrong size, bad payload and open
+ * mode (refused, destroyed); wrong owner, hard link, symlink and non-regular
+ * files (refused, left alone).  The qemu boot tests prove the kernel side:
+ * the stub's initrd unpacked to KEYS_HANDOFF_PATH.
  */
 
 #include "lib/libsession/monitor_keys.h"
@@ -36,7 +37,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, passed;
+static int	tests, passed, skipped;
 
 static void
 check(int cond, const char *what)
@@ -48,6 +49,13 @@ check(int cond, const char *what)
 	} else {
 		printf("  FAIL: %s\n", what);
 	}
+}
+
+static void
+skip(const char *what)
+{
+	skipped++;
+	printf("  SKIP: %s\n", what);
 }
 
 static int
@@ -94,110 +102,169 @@ holds(const char *path, const uint8_t *buf, size_t len)
 
 /*
  * monitor_keys_load: the file the kernel unpacked from the stub's initrd.
- * The test owns its files, so it passes its own uid as the owner the
- * monitor passes as 0, and writes them 0600: an owner that is not root
- * cannot open a 0400 file read-write, and the monitor (root) can.  A
- * zeroed-then-unlinked file is watched through an fd opened before the
- * load: the data it reads is the inode's.
+ * The monitor trusts only a file of its own uid (geteuid(): root in the
+ * monitor, the test's uid here).  The files are written 0600: an owner that
+ * is not root cannot open a 0400 file read-write, and the monitor (root)
+ * can.  A zeroed-then-unlinked file is watched through an fd opened before
+ * the load: the data it reads is the inode's.  Every case shares one temp
+ * dir, which fx_done empties and removes whatever the cases left.
  */
-static void
-test_load_file(const uint8_t blob[KEYS_HANDOFF_LEN])
+struct fx {
+	char		 dir[40];
+	char		 path[64];
+	char		 other[64];
+	const uint8_t	*blob;
+	uint8_t		 zero[KEYS_HANDOFF_LEN];
+};
+
+static int
+fx_init(struct fx *f, const uint8_t *blob)
 {
-	char		dir[] = "/tmp/test_monitor_keys.XXXXXX";
-	char		path[64], other[64], big[KEYS_HANDOFF_LEN + 1];
-	uint8_t		in[KEYS_HANDOFF_LEN], zero[KEYS_HANDOFF_LEN];
-	uid_t		me = geteuid();
-	int		fd;
+	memset(f, 0, sizeof(*f));
+	(void)snprintf(f->dir, sizeof(f->dir),
+	    "/tmp/test_monitor_keys.XXXXXX");
+	if (mkdtemp(f->dir) == NULL)
+		return (0);
+	(void)snprintf(f->path, sizeof(f->path), "%s/swm-handoff", f->dir);
+	(void)snprintf(f->other, sizeof(f->other), "%s/other", f->dir);
+	f->blob = blob;
+	return (1);
+}
 
-	printf("--- handoff file ---\n");
-	memset(zero, 0, sizeof(zero));
-	if (mkdtemp(dir) == NULL) {
-		check(0, "mkdtemp");
-		return;
-	}
-	(void)umask(0);
-	(void)snprintf(path, sizeof(path), "%s/swm-handoff", dir);
-	(void)snprintf(other, sizeof(other), "%s/other", dir);
+static void
+fx_done(struct fx *f)
+{
+	(void)unlink(f->path);
+	(void)rmdir(f->path);
+	(void)unlink(f->other);
+	(void)rmdir(f->dir);
+}
 
-	/* Missing: no handoff, no master, nothing logged as an error. */
+/* Refused: the load fails and no master is held. */
+static int
+refused(const char *path)
+{
+	return (monitor_keys_load(path) == -1 && monitor_keys_have() == 0);
+}
+
+/* Missing, then good: ingested, the file zeroed (seen via fd), then gone. */
+static void
+load_good(struct fx *f)
+{
+	uint8_t	in[KEYS_HANDOFF_LEN];
+	int	fd;
+
 	monitor_keys_clear();
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0,
-	    "missing file: no handoff, no master");
+	check(refused(f->path), "missing file: no handoff, no master");
 
-	/* Good: ingested; the file is zeroed (seen via fd), then gone. */
-	check(put(path, blob, KEYS_HANDOFF_LEN, 0600), "write good file");
-	fd = open(path, O_RDONLY);
-	check(monitor_keys_load(path, me) == 0 && monitor_keys_have() == 1,
+	check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600), "write good file");
+	fd = open(f->path, O_RDONLY);
+	check(monitor_keys_load(f->path) == 0 && monitor_keys_have() == 1,
 	    "good file: master held");
 	check(fd >= 0 && pread(fd, in, sizeof(in), 0) == (ssize_t)sizeof(in) &&
-	    eq(in, zero, sizeof(in)), "good file: data overwritten with zeros");
+	    eq(in, f->zero, sizeof(in)),
+	    "good file: data overwritten with zeros");
 	if (fd >= 0)
 		(void)close(fd);
-	check(gone(path), "good file: unlinked");
+	check(gone(f->path), "good file: unlinked");
 	check(monitor_keys_screen_verify("hunter2") == 0,
 	    "good file: the held hash is the handoff's");
 	monitor_keys_clear();
-
-	/* Wrong size, short and long: refused, and destroyed all the same. */
-	check(put(path, blob, KEYS_HANDOFF_LEN - 1, 0600), "write short file");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    gone(path), "short file: refused, destroyed");
-	memset(big, 0x41, sizeof(big));
-	memcpy(big, blob, KEYS_HANDOFF_LEN);
-	check(put(path, (const uint8_t *)big, sizeof(big), 0600),
-	    "write long file");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    gone(path), "long file: refused, destroyed");
-
-	/* A malformed payload of the right size: refused, destroyed. */
-	memcpy(in, blob, sizeof(in));
-	in[0] ^= 0xff;
-	check(put(path, in, sizeof(in), 0600), "write bad-magic file");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    gone(path), "bad magic: refused, destroyed");
-
-	/* Open to group or other: not the kernel's 0400 file. */
-	check(put(path, blob, KEYS_HANDOFF_LEN, 0644), "write 0644 file");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    gone(path), "group/other-readable: refused, destroyed");
-
-	/* Wrong owner: refused and left alone (it is not ours). */
-	check(put(path, blob, KEYS_HANDOFF_LEN, 0600), "write file");
-	check(monitor_keys_load(path, me + 1) == -1 &&
-	    monitor_keys_have() == 0 && holds(path, blob, KEYS_HANDOFF_LEN),
-	    "wrong owner: refused, untouched");
-	(void)unlink(path);
-
-	/* A second link: refused, and the shared data is zeroed. */
-	check(put(path, blob, KEYS_HANDOFF_LEN, 0600) && link(path, other) == 0,
-	    "write hard-linked file");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    gone(path) && holds(other, zero, sizeof(zero)),
-	    "hard link: refused, data zeroed, name unlinked");
-	(void)unlink(other);
-
-	/* Symlink: never followed; neither link nor target touched. */
-	check(put(other, blob, KEYS_HANDOFF_LEN, 0400) &&
-	    symlink(other, path) == 0, "write symlink to a good file");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    !gone(path) && holds(other, blob, KEYS_HANDOFF_LEN),
-	    "symlink: refused, target untouched");
-	(void)unlink(path);
-	(void)unlink(other);
-
-	/* Not a regular file: refused, left alone. */
-	check(mkdir(path, 0700) == 0, "make a directory at the name");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    !gone(path), "directory: refused, untouched");
-	(void)rmdir(path);
-	check(mkfifo(path, 0600) == 0, "make a fifo at the name");
-	check(monitor_keys_load(path, me) == -1 && monitor_keys_have() == 0 &&
-	    !gone(path), "fifo: refused without blocking, untouched");
-	(void)unlink(path);
-
-	(void)rmdir(dir);
 	explicit_bzero(in, sizeof(in));
+}
+
+/* The monitor's own file, but not a handoff: refused, destroyed. */
+static void
+load_destroyed(struct fx *f)
+{
+	uint8_t	big[KEYS_HANDOFF_LEN + 1], in[KEYS_HANDOFF_LEN];
+
+	check(put(f->path, f->blob, KEYS_HANDOFF_LEN - 1, 0600),
+	    "write short file");
+	check(refused(f->path) && gone(f->path),
+	    "short file: refused, destroyed");
+
+	memset(big, 0x41, sizeof(big));
+	memcpy(big, f->blob, KEYS_HANDOFF_LEN);
+	check(put(f->path, big, sizeof(big), 0600), "write long file");
+	check(refused(f->path) && gone(f->path),
+	    "long file: refused, destroyed");
+
+	memcpy(in, f->blob, sizeof(in));
+	in[0] ^= 0xff;
+	check(put(f->path, in, sizeof(in), 0600), "write bad-magic file");
+	check(refused(f->path) && gone(f->path),
+	    "bad magic: refused, destroyed");
+
+	check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0644), "write 0644 file");
+	check(refused(f->path) && gone(f->path),
+	    "group/other-readable: refused, destroyed");
 	explicit_bzero(big, sizeof(big));
+	explicit_bzero(in, sizeof(in));
+}
+
+/*
+ * Not a file the monitor solely owns: refused, left alone.  Another
+ * owner's file needs root to make (chown); unprivileged, that case is a
+ * skip, and check-root runs it under FAIL_ON_SKIP.
+ */
+static void
+load_left_alone(struct fx *f)
+{
+	if (geteuid() != 0)
+		skip("wrong owner (needs root to chown)");
+	else {
+		check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
+		    chown(f->path, 1, 1) == 0, "write a file of uid 1");
+		check(refused(f->path) &&
+		    holds(f->path, f->blob, KEYS_HANDOFF_LEN),
+		    "wrong owner: refused, untouched");
+		(void)unlink(f->path);
+	}
+
+	check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
+	    link(f->path, f->other) == 0, "write hard-linked file");
+	check(refused(f->path) && holds(f->path, f->blob, KEYS_HANDOFF_LEN) &&
+	    holds(f->other, f->blob, KEYS_HANDOFF_LEN),
+	    "hard link: refused, both names untouched");
+	(void)unlink(f->path);
+	(void)unlink(f->other);
+
+	check(put(f->other, f->blob, KEYS_HANDOFF_LEN, 0400) &&
+	    symlink(f->other, f->path) == 0, "write symlink to a good file");
+	check(refused(f->path) && !gone(f->path) &&
+	    holds(f->other, f->blob, KEYS_HANDOFF_LEN),
+	    "symlink: refused, never followed, target untouched");
+	(void)unlink(f->path);
+	(void)unlink(f->other);
+
+	check(mkdir(f->path, 0700) == 0, "make a directory at the name");
+	check(refused(f->path) && !gone(f->path),
+	    "directory: refused, untouched");
+	(void)rmdir(f->path);
+
+	/* Linux opens a FIFO O_RDWR without blocking, O_NONBLOCK or not:
+	 * this proves the refusal, not the flag. */
+	check(mkfifo(f->path, 0600) == 0, "make a fifo at the name");
+	check(refused(f->path) && !gone(f->path), "fifo: refused, untouched");
+	(void)unlink(f->path);
+}
+
+static void
+test_load_file(const uint8_t blob[KEYS_HANDOFF_LEN])
+{
+	struct fx	f;
+
+	printf("--- handoff file ---\n");
+	(void)umask(0);
+	if (!fx_init(&f, blob)) {
+		check(0, "mkdtemp");
+		return;
+	}
+	load_good(&f);
+	load_destroyed(&f);
+	load_left_alone(&f);
+	fx_done(&f);
 }
 
 int
@@ -208,6 +275,7 @@ main(void)
 	uint8_t	zero[KEYS_DISK_KEY_LEN];
 	uint8_t	blob[KEYS_HANDOFF_LEN];
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
+	const char	*fos;
 
 	printf("=== monitor_keys ===\n");
 
@@ -296,7 +364,15 @@ main(void)
 
 	test_load_file(blob);
 
-	printf("\n%d tests, %d passed, %d failed\n", tests, passed,
-	    tests - passed);
-	return (tests == passed ? 0 : 1);
+	printf("\n%d tests, %d passed, %d failed, %d skipped\n", tests,
+	    passed, tests - passed, skipped);
+	if (tests != passed)
+		return (1);
+	/* check-root runs this as root: there a skip is the failure. */
+	fos = getenv("FAIL_ON_SKIP");
+	if (skipped > 0 && fos != NULL && strcmp(fos, "1") == 0) {
+		printf("FAIL_ON_SKIP: %d case(s) did not run\n", skipped);
+		return (1);
+	}
+	return (0);
 }
