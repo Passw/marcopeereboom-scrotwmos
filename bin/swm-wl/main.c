@@ -9261,17 +9261,19 @@ dom0_pid1_bringup(void)
 }
 
 /*
- * Read just allow_hotplug from the config, BEFORE privsep_init(), so the root
- * monitor knows whether to run the uevent relay (only it has CAP_NET_ADMIN;
- * the full config is parsed later, in the compositor child, after the fork).
- * A deliberately tiny scan -- one key -- not a second parse of the whole file.
- * Fail closed: any open/parse trouble leaves hotplug off.
+ * Read one boolean key from the config, BEFORE privsep_init(), for the root
+ * monitor: allow_hotplug (whether to run the uevent relay -- only it has
+ * CAP_NET_ADMIN) and boot_log.  The full config is parsed later, in the
+ * compositor child, after the fork.  A deliberately tiny scan -- one key --
+ * not a second parse of the whole file.  Fail closed: any open/parse trouble
+ * leaves the key off.
  */
 static int
-dom0_allow_hotplug_early(void)
+dom0_conf_early_bool(const char *key)
 {
 	FILE	*fp;
 	char	 line[512];
+	size_t	 klen = strlen(key);
 	int	 on = 0;
 
 	if (conf_file == NULL || (fp = fopen(conf_file, "r")) == NULL)
@@ -9281,9 +9283,9 @@ dom0_allow_hotplug_early(void)
 
 		while (*p == ' ' || *p == '\t')
 			p++;
-		if (*p == '#' || strncmp(p, "allow_hotplug", 13) != 0)
+		if (*p == '#' || strncmp(p, key, klen) != 0)
 			continue;
-		p += 13;
+		p += klen;
 		if (*p != ' ' && *p != '\t' && *p != '=')
 			continue;		/* a longer key that starts alike */
 		if ((eq = strchr(p, '=')) == NULL)
@@ -9372,11 +9374,34 @@ main(int argc, char **argv)
 	 */
 	if (getpid() == 1) {
 		extern int	privsep_allow_hotplug;
+		extern int	privsep_boot_log;
 
 		swm_is_pid1 = 1;
 		dom0_pid1_bringup();
 		/* Tell the monitor (pre-fork) whether to relay hotplug uevents. */
-		privsep_allow_hotplug = dom0_allow_hotplug_early();
+		privsep_allow_hotplug = dom0_conf_early_bool("allow_hotplug");
+		/*
+		 * boot_log (test images): every log line -- ours, the monitor's,
+		 * the compositor's, the sessions' -- goes into the kernel log,
+		 * which the monitor saves to swmdata at poweroff/reboot.  Lift the
+		 * /dev/kmsg rate limit first, or bursts of lines are dropped.
+		 */
+		privsep_boot_log = dom0_conf_early_bool("boot_log");
+		if (privsep_boot_log) {
+			int	kfd;
+
+			kfd = open("/proc/sys/kernel/printk_devkmsg",
+			    O_WRONLY | O_CLOEXEC);
+			if (kfd >= 0) {
+				(void)write(kfd, "on\n", 3);
+				(void)close(kfd);
+			}
+			if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0) {
+				(void)dup2(kfd, STDERR_FILENO);
+				if (kfd != STDERR_FILENO)
+					(void)close(kfd);
+			}
+		}
 	}
 #endif
 

@@ -65,6 +65,15 @@ bool		disable_padding_always = false;
  */
 bool		allow_hotplug = false;
 
+/*
+ * Save the kernel log (which the dom0's own log lines are sent into) to
+ * /swmdata/log at poweroff or reboot, for metal with no serial console.
+ * Default OFF: the log names sessions, and swmdata is readable by every
+ * world, so it is a test-image switch.  Read by PID 1 before the fork
+ * (dom0_conf_early_bool); the full parse only accepts the key.
+ */
+bool		boot_log = false;
+
 bool		bar_enabled = true;
 int		bar_height = 0;
 bool		bar_at_bottom = false;
@@ -217,6 +226,7 @@ setup_defaults(void)
 	disable_padding = false;
 	disable_padding_always = false;
 	allow_hotplug = false;
+	boot_log = false;
 	bar_enabled = true;
 	bar_height = 0;
 	bar_at_bottom = false;

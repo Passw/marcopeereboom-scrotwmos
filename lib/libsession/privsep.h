@@ -72,6 +72,13 @@ extern int	privsep_allow_host_rootfs;
 extern int	privsep_allow_hotplug;
 
 /*
+ * boot_log in dom0.conf (default 0): at poweroff/reboot the monitor saves the
+ * kernel log to /swmdata/log (metal has no serial console).  Set before
+ * privsep_init(), like privsep_allow_hotplug.
+ */
+extern int	privsep_boot_log;
+
+/*
  * Fork and set up privilege separation.
  *
  * If euid == 0:

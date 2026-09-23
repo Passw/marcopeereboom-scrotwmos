@@ -1,0 +1,77 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# read-boot-log.sh -- copy the boot logs (boot_log = 1) off a test stick or
+# image.  Opens its ESP read-only, recovers the swmdata disk key with a world's
+# credential the stub's way (keys_open_disk), opens swmdata read-only, and
+# copies /swmdata/log/* to <outdir>.  Everything is opened read-only and torn
+# down on exit; the key file is shredded.
+#
+# usage: sudo SWM_WPASS=<password> sh read-boot-log.sh <disk-or-image> <user> [outdir]
+#   e.g. sudo SWM_WPASS=banana sh scripts/appliance/read-boot-log.sh /dev/sdb marco
+set -eu
+umask 077
+
+DISK=${1:?disk or image}; USER_=${2:?username}
+OUTDIR=${3:-/var/tmp/swmiso/shots/boot-logs}
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD=${BUILDDIR:-$REPO/build}
+TOOL="$BUILD/regress/keys_open_disk"
+
+[ "$(id -u)" -eq 0 ] || { echo "read-boot-log: run as root" >&2; exit 1; }
+[ -x "$TOOL" ] || { echo "read-boot-log: no $TOOL (make -C regress)" >&2; exit 1; }
+[ -n "${SWM_WPASS:-}" ] || { echo "read-boot-log: SWM_WPASS not set" >&2; exit 1; }
+
+W=$(mktemp -d /var/tmp/swm-bootlog.XXXXXX)
+MAP="swm-bootlog-$$"
+LOOP=""
+cleanup() {
+	umount "$W/swm" 2>/dev/null || true
+	cryptsetup close "$MAP" 2>/dev/null || true
+	umount "$W/esp" 2>/dev/null || true
+	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
+	command -v shred >/dev/null 2>&1 && shred -u "$W/disk.key" 2>/dev/null || true
+	rm -rf "$W"
+}
+trap cleanup EXIT INT TERM HUP
+mkdir -p "$W/esp" "$W/swm"
+
+if [ -b "$DISK" ]; then
+	P1=$(lsblk -lnpo NAME "$DISK" | sed -n 2p)
+	P2=$(lsblk -lnpo NAME "$DISK" | sed -n 3p)
+else
+	LOOP=$(losetup -f --show -P -r "$DISK")
+	P1="${LOOP}p1"; P2="${LOOP}p2"
+	_n=0; while [ ! -e "$P2" ] && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$(( _n + 1 )); done
+fi
+[ -b "$P1" ] && [ -b "$P2" ] || { echo "read-boot-log: no p1/p2 on $DISK" >&2; exit 1; }
+
+mount -o ro "$P1" "$W/esp"
+"$TOOL" "$W/esp" "$USER_" "$W/disk.key"
+cryptsetup open --readonly --type luks2 --volume-key-file "$W/disk.key" \
+    "$P2" "$MAP"
+shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
+mount -o ro,norecovery "/dev/mapper/$MAP" "$W/swm"
+mkdir -p "$OUTDIR"
+if [ -d "$W/swm/log" ] && [ -n "$(ls -A "$W/swm/log")" ]; then
+	cp "$W/swm/log"/* "$OUTDIR"/
+	chown -R "${SUDO_USER:-root}" "$OUTDIR" 2>/dev/null || true
+	chmod 0644 "$OUTDIR"/* 2>/dev/null || true
+	echo "read-boot-log: copied to $OUTDIR:"
+	ls -la "$W/swm/log"
+else
+	echo "read-boot-log: no boot logs on swmdata (boot_log off, or no clean poweroff yet)"
+fi

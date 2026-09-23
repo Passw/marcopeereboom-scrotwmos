@@ -47,7 +47,8 @@
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N]
- *                     [--key CHORD | --keyshot F | --type-env VAR]...
+ *                     [--key CHORD | --keyshot F | --type-env VAR |
+ *                      --powerdown]...
  *
  * After the marker, the --key/--keyshot/--type-env steps run in argv order
  * (a chord, a screendump, or an env var typed then Enter), then --shot.  The
@@ -77,8 +78,9 @@
 #define MAX_RULES	8
 #define MAX_STEPS	24
 
-/* A post-marker step: --key CHORD, --keyshot PATH, or --type-env VAR. */
-enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE };
+/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR, or
+ * --powerdown. */
+enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_POWER };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -271,19 +273,17 @@ qmp_sendkey(const char *sock, const char *chord)
 }
 
 /*
- * Hot-add a USB keyboard to the xhci0 controller at runtime, over QMP -- the
- * post-boot BadUSB insertion the appliance must reject.  Best-effort, mirrors
+ * Send one QMP command (a complete JSON line) and log the reply.  Used to
+ * hot-add a USB keyboard (the post-boot BadUSB insertion the appliance must
+ * reject) and to press the ACPI power button.  Best-effort, mirrors
  * qmp_sendkey's connect/negotiate.
  */
 static int
-qmp_device_add(const char *sock)
+qmp_command(const char *sock, const char *cmd, const char *what)
 {
 	struct sockaddr_un	sa;
 	char			buf[512];
 	int			fd, i;
-	static const char	cmd[] = "{\"execute\":\"device_add\","
-	    "\"arguments\":{\"driver\":\"usb-kbd\",\"id\":\"hotkbd\","
-	    "\"bus\":\"xhci0.0\"}}\n";
 
 	if (strlen(sock) >= sizeof(sa.sun_path))
 		return (-1);
@@ -309,12 +309,12 @@ qmp_device_add(const char *sock)
 		(void)write(fd, cap, sizeof(cap) - 1);
 	}
 	(void)read(fd, buf, sizeof(buf));
-	if (write(fd, cmd, sizeof(cmd) - 1) < 0) { (void)close(fd); return (-1); }
+	if (write(fd, cmd, strlen(cmd)) < 0) { (void)close(fd); return (-1); }
 	{
 		ssize_t	rn = read(fd, buf, sizeof(buf) - 1);
 		if (rn > 0) {
 			buf[rn] = '\0';
-			fprintf(stderr, "qemu_console: device_add resp: %s", buf);
+			fprintf(stderr, "qemu_console: %s resp: %s", what, buf);
 		}
 	}
 	(void)close(fd);
@@ -406,6 +406,11 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 			fprintf(stderr, "qemu_console: screendump to %s "
 			    "failed\n", s->arg);
 		break;
+	case STEP_POWER:
+		/* The ACPI power button, as a finger on the key would press it. */
+		(void)qmp_command(qmpsock,
+		    "{\"execute\":\"system_powerdown\"}\n", "powerdown");
+		break;
 	case STEP_TYPE:
 		/* Set and [a-z0-9] only: checked at parse, before the fork. */
 		if ((v = getenv(s->arg)) == NULL)
@@ -455,6 +460,12 @@ main(int argc, char **argv)
 			if (nextra >= 8)
 				errx(2, "too many --disk (max 8)");
 			extradisks[nextra++] = arg_after(argc, argv, &i, "--disk");
+		}
+		else if (strcmp(argv[i], "--powerdown") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = STEP_POWER;
+			steps[nsteps++].arg = NULL;
 		}
 		else if (strcmp(argv[i], "--key") == 0 ||
 		    strcmp(argv[i], "--keyshot") == 0 ||
@@ -795,7 +806,10 @@ main(int argc, char **argv)
 
 			if (gw > 0)
 				drain_serial(outpipe[0], gw); /* boot grace */
-			(void)qmp_device_add(qmpsock);
+			(void)qmp_command(qmpsock, "{\"execute\":\"device_add\","
+			    "\"arguments\":{\"driver\":\"usb-kbd\","
+			    "\"id\":\"hotkbd\",\"bus\":\"xhci0.0\"}}\n",
+			    "device_add");
 			drain_serial(outpipe[0], 6);
 		}
 		if (shot != NULL) {

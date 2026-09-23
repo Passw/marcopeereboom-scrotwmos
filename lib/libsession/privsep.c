@@ -115,6 +115,9 @@ int				privsep_allow_host_rootfs;
  */
 int				privsep_allow_hotplug;
 
+/* boot_log in dom0.conf; see privsep.h.  Default 0. */
+int				privsep_boot_log;
+
 /*
  * Compositor identity — saved before fork, used by the monitor
  * to force run_uid/run_gid on CREATE requests.  A compromised
@@ -589,6 +592,49 @@ note_compositor_exit(int status)
 	monitor_child_pid = -1;
 	if (WIFEXITED(status) && WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF)
 		monitor_poweroff = 1;
+}
+
+/*
+ * boot_log: save the kernel log -- the dom0's own log lines go into it
+ * (PID 1 points stderr at /dev/kmsg) -- to a new file under /swmdata/log,
+ * so a metal box with no serial console leaves a record behind.  Runs at the
+ * monitor's exit tail, before poweroff or reboot, while swmdata is mounted.
+ * Best effort: a failure only loses the log.
+ */
+#define MONITOR_BOOT_LOG_DIR	"/swmdata/log"
+static void
+monitor_boot_log_save(void)
+{
+	char	path[64], rec[8192];
+	ssize_t	n;
+	int	kfd, lfd;
+
+	if (!privsep_boot_log)
+		return;
+	if (mkdir(MONITOR_BOOT_LOG_DIR, 0700) != 0 && errno != EEXIST)
+		return;
+	(void)snprintf(path, sizeof(path), "%s/boot-%lld.log",
+	    MONITOR_BOOT_LOG_DIR, (long long)time(NULL));
+	lfd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+	    0600);
+	if (lfd < 0)
+		return;
+	kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (kfd >= 0) {
+		/* One record per read; EPIPE means one was overwritten. */
+		for (;;) {
+			n = read(kfd, rec, sizeof(rec));
+			if (n < 0 && errno == EPIPE)
+				continue;
+			if (n <= 0)
+				break;
+			if (write(lfd, rec, (size_t)n) != n)
+				break;
+		}
+		(void)close(kfd);
+	}
+	(void)fsync(lfd);
+	(void)close(lfd);
 }
 
 /*
@@ -1910,6 +1956,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	 * closes it.
 	 */
 	monitor_keys_clear();
+
+	/* boot_log (test images): leave the kernel log on swmdata. */
+	monitor_boot_log_save();
 
 	/*
 	 * dom0 power button: the compositor asked for poweroff and we are

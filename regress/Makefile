@@ -72,7 +72,7 @@ endif
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these two include; see lib/libswm/Makefile.
@@ -144,6 +144,10 @@ $(B)/dmcrypt_luks_probe: dmcrypt_luks_probe.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # launch.  Used by verify-session-image-luks.sh to prove the whole chain.
 $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
+
+# Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
+$(B)/keys_open_disk: keys_open_disk.c $(LIBKEYS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c $(LIBKEYS)
 
 # The monitor's held-master module: links libsession + libkeys.
 $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
