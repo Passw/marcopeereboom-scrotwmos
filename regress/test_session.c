@@ -406,6 +406,23 @@ repo_root(char *out, size_t len)
 	return (0);
 }
 
+/* 1 if the index at path lists flavor (a "<flavor> " line), else 0. */
+static int
+index_has(const char *path, const char *flavor)
+{
+	FILE	*fp;
+	char	 line[512];
+	size_t	 fl = strlen(flavor);
+	int	 found = 0;
+
+	if ((fp = fopen(path, "r")) == NULL)
+		return (0);
+	while (!found && fgets(line, sizeof(line), fp) != NULL)
+		found = strncmp(line, flavor, fl) == 0 && line[fl] == ' ';
+	(void)fclose(fp);
+	return (found);
+}
+
 static void
 test_blob(void)
 {
@@ -447,11 +464,13 @@ test_blob(void)
 	 * cannot run without it.  Note and pass rather than SKIP: test_session
 	 * runs under FAIL_ON_SKIP in check-root, where a skip would fail the
 	 * whole session suite on an unrelated kernel artifact.  The signed
-	 * blob path is covered live by check-kernel.
+	 * blob path is covered live by check-kernel.  A signed tree from
+	 * `mkkernel -f host` alone (the appliance builders) lists only host,
+	 * not the guest-std this test resolves, so it is not built either.
 	 */
 	if (access(pub, R_OK) != 0 || access(sig, R_OK) != 0 ||
-	    access(src, R_OK) != 0) {
-		printf("  (skip: no signed tree; build: make kernel)\n");
+	    access(src, R_OK) != 0 || !index_has(src, "guest-std")) {
+		printf("  (skip: no signed guest-std tree; build: make kernel)\n");
 		tests_passed++;
 		return;
 	}
