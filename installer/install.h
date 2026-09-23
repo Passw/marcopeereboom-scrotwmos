@@ -34,7 +34,8 @@
 /*
  * The answer file: flat key = value, the config idiom (lib/libswm's
  * conf_lex), resolved against the survey.  Every field is required
- * except repo, which defaults to the public Void mirror.  The password
+ * except repo, which defaults to the public Void mirror for the base's
+ * libc (dom0 is musl, byol glibc).  The password
  * is a crypt(3) hash, never a cleartext word -- a cleartext `password'
  * key is refused by name so a fleet file cannot carry a secret in the
  * clear.
@@ -62,8 +63,14 @@ struct install_answer {
 				   exists (e.g. qemu without virgl)		*/
 };
 
-/* The default repo when the answer file names none. */
+/*
+ * The default repo when the answer file names none.  Void keeps its
+ * musl packages in a repository of their own under the mirror, so the
+ * default follows the base: a dom0 install runs with XBPS_ARCH set to
+ * x86_64-musl and finds no repodata for it at the glibc root.
+ */
 #define INSTALL_REPO_DEFAULT	"https://repo-default.voidlinux.org/current"
+#define INSTALL_REPO_DEFAULT_MUSL	INSTALL_REPO_DEFAULT "/musl"
 
 /*
  * Parse path into ans (zeroed first).  Returns 0 on a complete, valid

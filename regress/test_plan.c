@@ -355,6 +355,11 @@ main(void)
 		    !cmd_has(&dp.step[dx], "glibc") &&
 		    cmd_has(&dp.step[dx], "tzdata"),
 		    "dom0 pins musl (not glibc) and tzdata");
+		/* And fetches them from the musl repository: the glibc root
+		 * has no x86_64-musl repodata, so xbps finds nothing. */
+		check(cmd_has(&dp.step[dx], INSTALL_REPO_DEFAULT_MUSL) &&
+		    !cmd_has(&dp.step[dx], INSTALL_REPO_DEFAULT),
+		    "dom0 installs from the musl mirror by default");
 		check(find_chroot(&dp, "useradd") < 0 &&
 		    find_chroot(&dp, "chpasswd") < 0,
 		    "dom0 creates no login user");

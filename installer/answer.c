@@ -353,9 +353,10 @@ answer_parse(const char *path, struct install_answer *ans)
 	    (ans->hostname = strdup("scrotwmos")) == NULL)
 		err(1, "strdup");
 
-	/* repo defaults to the public mirror when unset. */
+	/* repo defaults to the public mirror for the base's libc. */
 	if (ans->repo == NULL &&
-	    (ans->repo = strdup(INSTALL_REPO_DEFAULT)) == NULL)
+	    (ans->repo = strdup(strcmp(ans->base, "dom0") == 0 ?
+	    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT)) == NULL)
 		err(1, "strdup");
 
 	return (0);

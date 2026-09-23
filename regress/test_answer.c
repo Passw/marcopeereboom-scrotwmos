@@ -116,9 +116,10 @@ main(void)
 	    streq(ans.password_hash, "$6$abc$def") &&
 	    streq(ans.timezone, "UTC"),
 	    "a complete answer parses field for field");
-	/* The one optional key defaults to the public mirror. */
-	check(streq(ans.repo, INSTALL_REPO_DEFAULT),
-	    "an unset repo defaults to the public mirror");
+	/* The one optional key defaults to the public mirror, the musl
+	 * one: an unset base is dom0, and dom0 is musl. */
+	check(streq(ans.repo, INSTALL_REPO_DEFAULT_MUSL),
+	    "an unset repo defaults to the public musl mirror for dom0");
 	/* base defaults to the desert; hostname is advanced/defaulted. */
 	check(streq(ans.base, "dom0"), "an unset base defaults to dom0");
 	answer_free(&ans);
@@ -130,6 +131,14 @@ main(void)
 	    streq(ans.base, "dom0") && streq(ans.hostname, "scrotwmos") &&
 	    ans.user == NULL && ans.password_hash == NULL,
 	    "dom0 parses with no user/password and a defaulted hostname");
+	answer_free(&ans);
+
+	/* byol is glibc: its unset repo is the mirror's root. */
+	check(parse(
+	    "base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n"
+	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
+	    streq(ans.repo, INSTALL_REPO_DEFAULT),
+	    "an unset repo defaults to the public glibc mirror for byol");
 	answer_free(&ans);
 
 	/* byol is a normal OS: it requires a login user + password_hash. */
