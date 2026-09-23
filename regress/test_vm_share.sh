@@ -31,6 +31,10 @@
 #       and "/share/.." never names the host's share (the server's own
 #       ".." refusal is a unit-suite concern; a cooperative guest cannot
 #       forge that lookup).
+#   F4  the guest lists the share: ls sends OPENDIR and READDIR, which the
+#       server answers with fdopendir, and the VMM lives on to answer the
+#       next probe.  fdopendir fstats the directory; a filter that lacks a
+#       call the host's libc makes there kills the VMM mid-listing.
 #
 # Privsep only -- the share is bound by the monitor and served by the
 # confined FUSE server in the VMM, neither of which the unprivileged
@@ -40,15 +44,16 @@
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
-# A1 launched, A2 no botched-drop SIGKILL, then eleven probe asserts:
+# A1 launched, A2 no botched-drop SIGKILL, then thirteen probe asserts:
 # A3 the mount is virtio-fs, A4 a host-seeded file reads back, A5 a file
 # and A6 a directory write through as session_uid:share_gid, A7 a write
 # the guest itself forbids is denied with nothing reaching the host, A8 a
 # write the guest cannot foresee (store full) fails and A9 is logged for
 # the operator, A10 a chgrp off share_gid is refused and A11 the group
 # holds, A12 a symlink into the share is refused, A13 a "/share/.." write
-# never lands on the host.
-PLAN=13
+# never lands on the host, A14 a listing of the share names what is in it,
+# A15 the session still answers after the listing.
+PLAN=15
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 wait_log() {
@@ -239,6 +244,10 @@ program[grp]	= sh -c 'if [ -f /share/wf ]; then chgrp \$(id -g) /share/wf 2>/dev
 bind[grp]	= MOD+Shift+g
 program[esc]	= sh -c 'if stat -f -c %T /share | grep -q fuseblk; then ln -s /etc/passwd /share/evil 2>/dev/null && echo ZL=ok || echo ZL=deny; else echo ZL=nomount; fi; touch /share/../esc 2>/dev/null; echo ZEEND'
 bind[esc]	= MOD+Shift+e
+program[lsd]	= sh -c 'ls -a /share > /tmp/zl 2>&1; echo ZD=\$?; grep -qx seed /tmp/zl && grep -qx wd /tmp/zl && echo ZDS=ok; echo ZDEND'
+bind[lsd]	= MOD+Shift+l
+program[alive]	= sh -c 'echo ZAL=up; echo ZALEND'
+bind[alive]	= MOD+Shift+a
 EOF
 
 sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
@@ -252,7 +261,7 @@ if wait_log 'session vm: launched (pid' "$LOG" 1200; then
 else
 	tail -6 "$LOG" | sed 's/^/    /'
 	fail "the vm session did not launch"
-	skip_note "no session, the share is not exercised" 12
+	skip_note "no session, the share is not exercised" 14
 	tally_done
 fi
 
@@ -267,13 +276,13 @@ else
 fi
 
 if [ -z "$WTYPE" ]; then
-	skip_note "wtype missing; the share probes not driven" 11
+	skip_note "wtype missing; the share probes not driven" 13
 	tally_done
 fi
 
 _sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 if [ -z "$_sock" ]; then
-	skip_note "no wayland socket parsed; the share probes not driven" 11
+	skip_note "no wayland socket parsed; the share probes not driven" 13
 	tally_done
 fi
 
@@ -392,6 +401,25 @@ if ! sudo -n test -e "$SHARE/../esc" && ! sudo -n test -e "/esc"; then
 	pass "a /share/.. write in the guest never reaches the host"
 else
 	fail "a /share/.. write reached the host"
+fi
+
+# --- F4: the guest lists the share.  OPENDIR is fdopendir in the server;
+# a VMM killed there leaves the listing unanswered and every probe after
+# it dead, so the session is asked once more after the listing. ---
+key l ZDEND || true
+if said 'ZD=0' && said 'ZDS=ok'; then
+	pass "a guest ls of the share names its seed file and its directory"
+else
+	grep -a '] ZD' "$SERIAL" | sed 's/^/    /'
+	grep -a 'session vm:' "$LOG" | tail -3 | sed 's/^/    /'
+	fail "a guest ls of the share did not list it"
+fi
+key a ZALEND || true
+if said 'ZAL=up'; then
+	pass "the session still answers after the listing"
+else
+	grep -a 'session vm:' "$LOG" | tail -3 | sed 's/^/    /'
+	fail "the session is gone after the listing"
 fi
 
 tally_done
