@@ -83,7 +83,8 @@ cleanup() {
 	fi
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # build_image <tag> <img> <hostname> <encrypt:yes|no> -- writes an answer,
 # installs onto a fresh loop-backed image, detaches the loop.  Returns 0 on

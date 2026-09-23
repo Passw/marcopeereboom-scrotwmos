@@ -52,7 +52,8 @@ cleanup() {
 	rm -rf "$WORKDIR"
 }
 
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # ── Helpers ──────────────────────────────────────────────────────────
 

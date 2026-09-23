@@ -214,7 +214,8 @@ cleanup() {
 		rm -rf "$WORKDIR"
 	fi
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # The VM's disk: a file the launcher opens read-write and names in
 # its record, an XFS the guest makes its root.  Made by the volume

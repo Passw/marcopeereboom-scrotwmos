@@ -106,7 +106,8 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/hostboot.XXXXXX")
 # /var/tmp, not in a tmpfs /tmp, and deleted after the scan and on any exit.
 RAM=$(mktemp -d /var/tmp/hostboot-ram.XXXXXX)
 cleanup() { rm -rf "$WORK" "$RAM" 2>/dev/null; }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"

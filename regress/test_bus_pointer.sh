@@ -89,7 +89,8 @@ cleanup() {
 	kill_wm
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 # probe_case <inset> <color> <tag>: launch one full-screen guest window
 # of that geometry inset, click OFF px inside its visible top-left, and

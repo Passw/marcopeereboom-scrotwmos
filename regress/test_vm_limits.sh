@@ -85,7 +85,8 @@ cleanup() {
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 if ! sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 2G \
     > "$WORK/vol.log" 2>&1; then

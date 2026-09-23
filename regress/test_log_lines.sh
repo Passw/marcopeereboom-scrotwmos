@@ -61,7 +61,8 @@ cleanup() {
 	[ -n "$SUBTREE" ] && kill -KILL $SUBTREE 2>/dev/null
 	rm -rf "$W"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 echo "=== log line atomicity ==="
 

@@ -55,7 +55,8 @@ cleanup() {
 	# dir would turn later unprivileged rmdir probes into EACCES.
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # Every failure carries the compositor's tail: it is the only witness.
 fail() {

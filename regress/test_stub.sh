@@ -65,7 +65,8 @@ command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/stub.XXXXXX")
 cleanup() { rm -rf "$WORK" 2>/dev/null; }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # Removable-path ESP the firmware auto-boots (qemu's FAT emulation), plus a
 # real keys.wrap with one slot for TEST_USER/TEST_PASS.

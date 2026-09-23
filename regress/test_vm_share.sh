@@ -157,7 +157,8 @@ cleanup() {
 	done
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # The share: a fresh directory on a 1 MiB tmpfs, made root-owned, setgid,
 # group-writable (the mode set AT MOUNT so no permissive window opens

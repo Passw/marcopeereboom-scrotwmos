@@ -148,7 +148,8 @@ cleanup() {
 	done
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # The guest's disk, given to the session uid (the monitor opens it as
 # that uid), its enclosing dir made traversable, and every ancestor

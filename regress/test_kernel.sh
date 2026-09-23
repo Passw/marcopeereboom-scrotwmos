@@ -129,7 +129,8 @@ cleanup() {
 	[ -n "$VPID" ] && kill "$VPID" 2>/dev/null
 	rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 echo "=== kernel artifact tests ==="
 

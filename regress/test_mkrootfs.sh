@@ -21,7 +21,8 @@ PLAN=9
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mkrootfs.XXXXXX")
 cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # Source mkrootfs for its functions only: MKROOTFS_SOURCE_ONLY stops it
 # before any build side effect, and it runs no root check in that mode.
@@ -29,7 +30,8 @@ set -- -f fedora "$WORK/fake"
 MKROOTFS_SOURCE_ONLY=1 . "$MK"
 # Sourcing set -e and installed mkrootfs's own EXIT trap; take ours back
 # and control our own assertions.
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 set +e
 
 # A 64-hex sha256 body, without relying on seq(1).

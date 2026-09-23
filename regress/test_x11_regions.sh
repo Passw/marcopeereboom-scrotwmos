@@ -69,7 +69,8 @@ cleanup() {
 	fi
 	rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 echo "=== swm-x11 two-region tests ==="
 

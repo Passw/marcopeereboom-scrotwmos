@@ -112,7 +112,8 @@ cleanup() {
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # The guest opens the disk as the dropped session user, so it must own
 # the file and be able to traverse the directory to it.

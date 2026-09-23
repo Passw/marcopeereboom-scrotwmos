@@ -33,7 +33,8 @@ PLAN=9
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/insguard.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 1' INT TERM HUP
 
 # A well-formed answer naming a real (non-loop) device that does not
 # exist on this box, so nothing can be harmed even if the guard failed.

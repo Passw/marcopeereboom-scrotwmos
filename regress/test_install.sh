@@ -80,7 +80,8 @@ cleanup() {
 	fi
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # An 8 GiB sparse image, on a partition-scanning loop device.
 truncate -s 8G "$IMG"

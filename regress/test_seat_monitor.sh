@@ -47,7 +47,8 @@ cleanup() {
 		sudo -n sv start seatd >/dev/null 2>&1 || true
 	fi
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 echo "=== seat monitor tests ==="
 

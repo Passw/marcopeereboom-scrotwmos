@@ -88,7 +88,8 @@ cleanup() {
 	fi
 	rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 cat > "$WORK/swm.conf" <<EOF
 bar_enabled		= 0

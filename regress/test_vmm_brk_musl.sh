@@ -56,7 +56,8 @@ cleanup() {
 		umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
 	done
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 for pair in "$REPO:/scrotwmos" "/dev:/dev" "/proc:/proc"; do
 	src=${pair%:*}
 	dst="$MUSLROOT${pair#*:}"

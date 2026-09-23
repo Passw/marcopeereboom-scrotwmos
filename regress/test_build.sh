@@ -58,7 +58,8 @@ cleanup() {
 	    cat "$WORK/settle.log" >&2
 	rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 # ── The blob is a function of its inputs ────────────────────────────
 

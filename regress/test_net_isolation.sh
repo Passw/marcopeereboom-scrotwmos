@@ -37,7 +37,8 @@ R=swmisoR$$; A=swmisoA$$; G=swmisoG$$; I=swmisoI$$
 cleanup() {
 	for n in $R $A $G $I; do ip netns del "$n" 2>/dev/null; done
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 for n in $R $A $G $I; do
 	ip netns add "$n" || skip "cannot create a network namespace"
