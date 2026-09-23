@@ -31,12 +31,19 @@
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD=${BUILD:-$REPO/build}
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 OUT=${1:-$_home/work.img}
 SIZE=${2:-4G}
 LABEL=${LABEL:-swm-work}
 
 [ "$(id -u)" -eq 0 ] || { echo "mk-session-volume: run as root" >&2; exit 1; }
+# The session daemon ships IN the volume: the swm-wl-only dom0 has no
+# scrotwmd to bind in.  The static agent needs nothing from the rootfs.
+AGENT="$BUILD/agent/scrotwmd"
+[ -x "$AGENT" ] || { echo "mk-session-volume: no agent at $AGENT (make agent)" >&2; exit 1; }
+readelf -l "$AGENT" | grep -q INTERP &&
+    { echo "mk-session-volume: $AGENT is not static" >&2; exit 1; }
 command -v xfs_admin >/dev/null 2>&1 || { echo "mk-session-volume: need xfs_admin (xfsprogs)" >&2; exit 1; }
 
 ROOTFS=$(mktemp -d /var/tmp/swm-sessroot.XXXXXX)
@@ -50,9 +57,9 @@ sh "$REPO/scripts/mkrootfs.sh" "$ROOTFS"
 # this rootfs READ-ONLY, and the session machinery's setup_mounts() mkdir's a
 # bind target only when it is absent -- which fails EROFS on a ro rootfs.  With
 # the targets already present, mkdirp returns EEXIST and the bind mounts over
-# them.  These must match the session_mount targets bits.sh generates for the
-# container: /opt/scrotwmd (scrotwmd bound in from the dom0) and /home/work
-# (the writable home bound from /srv/work).
+# them.  /home/work is the writable home bound from /srv/work; /opt/scrotwmd
+# holds the session daemon, installed below (a config may still bind its own
+# over it).
 # mktemp -d makes the rootfs root 0700; the container runs as its session_uid
 # (>=500000) and must TRAVERSE / to reach /usr/bin, so the root must be 0755 or
 # every exec is EACCES.  mkvolume copies these perms into the volume.
@@ -62,9 +69,12 @@ echo "mk-session-volume: pre-creating mountpoints (ro-rootfs needs them present)
 # On a read-only rootfs the session machinery cannot mkdir these at runtime:
 #   .old_root  pivot_root(2)'s put_old dir (setup_rootfs), created in the new
 #              root -- EROFS on a ro fs, the first thing that fails (exit 113);
-#   opt/scrotwmd, home/work  the bind-mount targets bits.sh's container config
-#              names.  base-container already carries /proc /sys /tmp /run /dev.
+#   home/work  the bind-mount target for the writable home.  base-container
+#              already carries /proc /sys /tmp /run /dev.
 mkdir -p "$ROOTFS/.old_root" "$ROOTFS/opt/scrotwmd" "$ROOTFS/home/work"
+
+echo "mk-session-volume: installing the session daemon (static agent)"
+install -m 0755 "$AGENT" "$ROOTFS/opt/scrotwmd/scrotwmd"
 
 echo "mk-session-volume: packing the rootfs into an XFS volume (mkvolume.sh) -> $OUT"
 # mkvolume refuses an existing volume; MKVOLUME_REBUILD lifts that for a rebuild.
