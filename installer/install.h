@@ -141,6 +141,17 @@ void	plan_render(const struct plan *plan, FILE *out);
  */
 int	plan_execute(struct plan *plan);
 
+/*
+ * Run one STEP_CMD step: fork, exec argv with envp, and reap.  argv[0] is
+ * resolved from INSTALL_EXEC_PATH, never from an inherited PATH.  The
+ * child's stdin is the step's input on a pipe (else /dev/null), its stdout
+ * goes to outpath when set, and every descriptor above stderr is closed
+ * before exec.  The caller ignores SIGPIPE (a child that exits before
+ * reading its input).  0 on a clean exit(0), -1 otherwise (on stderr).
+ */
+#define INSTALL_EXEC_PATH	"/usr/sbin:/usr/bin:/sbin:/bin"
+int	run_cmd(const struct step *s, char *const envp[]);
+
 /* Free every step and zero the plan. */
 void	plan_free(struct plan *plan);
 
@@ -222,12 +233,17 @@ int	answer_valid_timezone(const char *s);
  * formatted exactly as the daemonless dom0 opens it (LUKS2, aes-xts-plain64,
  * 512-bit key, data at 32768 512-byte sectors, 4096-byte sector) and left
  * with an empty xfs.  Fails closed: an existing wrap/image is never
- * clobbered, and any error removes everything this call created.
+ * clobbered, and any error removes everything this call created.  Refused
+ * before anything is made: a name that fails session_name_valid, a
+ * credential the boot stub cannot type (printable ASCII, user at most
+ * KEYS_WORLD_USER_MAX, pass 1 to KEYS_WORLD_PASS_MAX), or an image_dir that
+ * is not a root-owned directory only root can write.
  * image_bytes 0 means PROVISION_IMAGE_DEFAULT_BYTES.  Returns 0, -1 with a
  * reason on stderr.  Runs as root (it forks cryptsetup/mkfs.xfs).
  *
  * The key material never touches argv/env/logs: the master and the derived
- * keys live only in wiped buffers and shredded temp key-files.
+ * keys live only in wiped mlock'd buffers, a shredded temp key-file and a
+ * pipe.
  */
 #define PROVISION_IMAGE_DEFAULT_BYTES	(1ULL << 30)	/* 1 GiB, sparse */
 int	provision_world(const char *wrap_path, const char *user,

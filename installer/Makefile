@@ -32,8 +32,11 @@ PROG = $(B)/swmtool
 
 # swmtool stays standalone: survey plus the install engine and the shared
 # config lexer, no libswm archive, no compositor.  provision.c (M7 encrypted
-# session-image provisioning) links libkeys for the key hierarchy.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c ../lib/libswm/conflex.c
+# session-image provisioning) links libkeys for the key hierarchy and takes
+# the session-name rule header-only from lib/libsession/session.h.  The
+# closefrom shim is compiled in as source (empty where libc has closefrom)
+# rather than linking the libcompat archive.
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
@@ -46,7 +49,7 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) install.h ../lib/libswm/conflex.h $(KEYSLIB) | $(B)
+$(PROG): $(SRCS) install.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libsession/session.h ../lib/libkeys/keys.h $(KEYSLIB) | $(B)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
 # (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make

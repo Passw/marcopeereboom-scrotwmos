@@ -24,6 +24,7 @@
  */
 
 #include "installer/install.h"
+#include "lib/libcompat/closefrom.h"
 
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -32,15 +33,13 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-
-/* The only PATH the root exec steps are allowed to resolve tools from. */
-#define EXEC_PATH	"/usr/sbin:/usr/bin:/sbin:/bin"
 
 /* Write the whole buffer to fd, retrying short and interrupted writes. */
 static int
@@ -61,8 +60,37 @@ write_all(int fd, const char *buf, size_t len)
 	return (0);
 }
 
-static int
-run_cmd(const struct step *s)
+/*
+ * Child side: exec argv with envp, argv[0] resolved from INSTALL_EXEC_PATH
+ * and never from an inherited PATH (execvp(3) and execvpe(3) both search
+ * the caller's own PATH).  Returns only if every candidate failed.
+ */
+static void
+exec_fixed_path(char *const argv[], char *const envp[])
+{
+	char		 path[PATH_MAX];
+	const char	*d = INSTALL_EXEC_PATH;
+	size_t		 n;
+	int		 len;
+
+	if (strchr(argv[0], '/') != NULL) {
+		(void)execve(argv[0], argv, envp);
+		return;
+	}
+	while (*d != '\0') {
+		n = strcspn(d, ":");
+		len = snprintf(path, sizeof(path), "%.*s/%s", (int)n, d,
+		    argv[0]);
+		if (len > 0 && (size_t)len < sizeof(path))
+			(void)execve(path, argv, envp);
+		d += n;
+		if (*d == ':')
+			d++;
+	}
+}
+
+int
+run_cmd(const struct step *s, char *const envp[])
 {
 	int	pfd[2] = { -1, -1 };
 	pid_t	pid;
@@ -108,7 +136,9 @@ run_cmd(const struct step *s)
 				_exit(126);
 			(void)close(out);
 		}
-		execvp(s->argv[0], s->argv);
+		/* The tool inherits stdio only, never an installer fd. */
+		closefrom(STDERR_FILENO + 1);
+		exec_fixed_path(s->argv, envp);
 		warn("exec %s", s->argv[0]);
 		_exit(127);
 	}
@@ -176,11 +206,16 @@ plan_execute(struct plan *p)
 	(void)signal(SIGPIPE, SIG_IGN);
 
 	/*
-	 * Resolve the tools these steps exec from a fixed system PATH, not
-	 * whatever hostile PATH was inherited -- every one runs as root.
+	 * run_cmd resolves each tool from the fixed system PATH itself.  The
+	 * steps' own children (chroot's command, the bits script's tools)
+	 * resolve from the PATH they inherit, so set that one too -- every
+	 * one runs as root, so a hostile inherited PATH is fatal, not a
+	 * warning.
 	 */
-	if (setenv("PATH", EXEC_PATH, 1) != 0)
+	if (setenv("PATH", INSTALL_EXEC_PATH, 1) != 0) {
 		warn("setenv PATH");
+		return (-1);
+	}
 
 	for (i = 0; i < p->n; i++) {
 		struct step	*s = &p->step[i];
@@ -198,7 +233,7 @@ plan_execute(struct plan *p)
 			 * loop device busy for the caller.
 			 */
 			for (try = 0; ; try++) {
-				rc = run_cmd(s);
+				rc = run_cmd(s, environ);
 				if (rc == 0 || try >= s->retries)
 					break;
 				{

@@ -100,8 +100,8 @@ $(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h | $(B)
 
 # The plan executor's mechanics (write, exec, stop-on-fail, stdin), no
 # disk.  Links execute.c (and plan.c for plan_free).
-$(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../installer/install.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c
+$(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../installer/install.h $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c $(COMPAT)
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: test_keys.c $(LIBKEYS) | $(B)
@@ -150,9 +150,10 @@ $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_monitor_keys.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The install-time world provisioning, opened the dom0 way: links the
-# installer's provision.c with libkeys + libsession (dmcrypt).
-$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/install.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+# installer's provision.c (and execute.c, its run_cmd) with libkeys +
+# libsession (dmcrypt).
+$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/execute.c ../installer/install.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
 $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
