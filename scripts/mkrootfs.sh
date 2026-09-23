@@ -210,7 +210,10 @@ void_apps() {
 	# no DRI driver the browsers fall to a software GL that cannot come up
 	# and their tabs die -- it (and mesa-libgallium/libgbm under it) is
 	# what makes chromium and firefox actually render.  ca-certificates so
-	# TLS works.  golang is deliberately not here.
+	# TLS works.  galculator and mousepad are the two small GTK apps the
+	# container e2e suite renders (test_container_e2e.sh 5c and 5d); a
+	# rootfs without them skips those checks instead of running them.
+	# golang is deliberately not here.
 	#
 	# Chromium runs with NO flags -- `chromium` bare.  It defaults to X11
 	# and the session's own Xwayland (scrotwmd starts it; see the
@@ -240,7 +243,8 @@ void_apps() {
 	# swm-vmm/scrotwmd with -DSECCOMP_APP_DEBUG_LOG so it names it.
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
-	    chromium firefox gvim tmux mesa-dri ca-certificates
+	    chromium firefox gvim tmux mesa-dri ca-certificates \
+	    galculator mousepad
 }
 
 void_locale() {
