@@ -9240,9 +9240,22 @@ dom0_pid1_bringup(void)
 	 * firmware is EFI.  Not fatal if absent (a non-EFI/dev boot just has no
 	 * handoff, and encrypted sessions then refuse fail-closed).
 	 */
-	if (mount("efivarfs", "/sys/firmware/efi/efivars", "efivarfs", 0,
-	    NULL) != 0 && errno != ENOENT && errno != EBUSY)
+	if (mount("efivarfs", "/sys/firmware/efi/efivars", "efivarfs",
+	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0 &&
+	    errno != ENOENT && errno != EBUSY)
 		warn("dom0 init: mount efivarfs");
+	/*
+	 * efivarfs files are 0644 -- world-readable -- so the handoff variable
+	 * holding the MASTER would be readable by the unprivileged compositor in
+	 * the window between here and the monitor's delete.  Strip search on the
+	 * directory (0700, root only) while we are still single-threaded PID 1:
+	 * once the compositor child drops to _swm, every open under it is EACCES,
+	 * so the master is unreachable by permission, not merely by our unlink
+	 * winning a race.  The root monitor keeps access to read + delete it.
+	 */
+	else if (chmod("/sys/firmware/efi/efivars", 0700) != 0 &&
+	    errno != ENOENT)
+		warn("dom0 init: chmod efivars 0700");
 	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY)
 		warn("dom0 init: mount /dev");
 	if (mount("tmpfs", "/run", "tmpfs", 0, "mode=0755") != 0)

@@ -77,6 +77,8 @@ bar_color		= $COLOR
 bar_format		= $HOST (encrypted)   %a %b %e  %H:%M %Z
 program[term]		= foot
 bind[term]		= MOD+Shift+Return
+program[edit]		= gvim
+bind[edit]		= MOD+Shift+g
 bind[poweroff]		= XF86PowerOff
 session_isolation[work]	= container
 session_image[work]	= /swmdata/images/work
@@ -142,11 +144,15 @@ cp "$OVMF_VARS" "$W/vars.fd"
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
 SHOT="$OUTDIR/$USER_.ppm"; rm -f "$SHOT"
 echo "verify-world-encrypted[$USER_]: booting; unlock -> handoff -> decrypt image -> container"
-SWM_TEST_PASS="$PASS" timeout 320 "$DRIVER" --esp "$W/esp" --ovmf "$OVMF" \
+# After the container launches, switch to its workspace (Mod+1 -> work) and
+# spawn a terminal in it, so the screenshot shows the live ENCRYPTED desktop
+# (bar in the world color + a foot window) rather than an empty frame.
+SWM_TEST_PASS="$PASS" timeout 340 "$DRIVER" --esp "$W/esp" --ovmf "$OVMF" \
     --vars "$W/vars.fd" $KVM --disk "$W/swmdata.img" \
     --expect "username: " --send "$USER_" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "work: launched" --nogo "launch failed" --timeout 260 --settle 6 \
+    --done "work: launched" --nogo "launch failed" --timeout 260 --settle 12 \
+    --key "meta_l shift ret" --key "meta_l shift g" \
     --shot "$SHOT" > "$W/boot.log" 2>&1
 rc=$?
 

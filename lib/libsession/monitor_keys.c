@@ -28,6 +28,7 @@
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 
 #include <err.h>
 #include <errno.h>
@@ -141,17 +142,34 @@ monitor_keys_load(void)
 out:
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	/*
-	 * Delete the variable so the master does not linger in variable storage
-	 * (readable via efivarfs by any later root).  A bzero of our copy is not
-	 * enough: clear the immutable flag, then unlink.  (Not done: also
-	 * overwrite the variable payload with zeros before unlink so a failed
-	 * unlink still leaves no master; not done, to avoid an efivarfs-write
-	 * bug on this path; unlink is the primary delete and normally succeeds.)
+	 * Destroy the variable so the master does not linger in variable storage.
+	 * Belt and suspenders, in order: (1) clear the immutable flag efivarfs
+	 * sets; (2) overwrite the payload with zeros (attr prefix + zero data) so
+	 * that even if the unlink fails, no master remains -- not merely a bzero
+	 * of our local copy; (3) unlink; (4) unmount efivarfs so no EFI variable
+	 * surface stays exposed for the box's life.  All best-effort; the dir was
+	 * already chmod'd 0700 at mount so an unprivileged reader is barred
+	 * regardless.
 	 */
 	efivar_make_mutable(fd);
 	(void)close(fd);
+	{
+		int	wfd = open(EFIVARS_PATH, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+
+		if (wfd >= 0) {
+			uint8_t		z[EFIVAR_MAX];
+			uint32_t	a = KEYS_HANDOFF_EFI_ATTR;
+
+			memset(z, 0, sizeof(z));
+			memcpy(z, &a, sizeof(a));	/* valid attr prefix, zero data */
+			(void)write(wfd, z, sizeof(z));
+			efivar_make_mutable(wfd);	/* the write re-set immutable */
+			(void)close(wfd);
+		}
+	}
 	if (unlink(EFIVARS_PATH) != 0 && errno != ENOENT)
 		warn("monitor keys: unlink %s (master may linger)", EFIVARS_PATH);
+	(void)umount2("/sys/firmware/efi/efivars", MNT_DETACH);
 	return (rv);
 }
 

@@ -30,6 +30,7 @@
 #   <out.img>      the LUKS2 image file to create
 #   [size]         image size (default: source size + 512 MiB slack), e.g. 3G
 set -eu
+umask 077	# any key/passphrase spill (e.g. the keyslot pass below) stays 0600
 
 MASTERF=${1:?master-file}; NAME=${2:?name}; SRC=${3:?src-rootfs-dir}
 OUT=${4:?out.img}; SIZE=${5:-}
