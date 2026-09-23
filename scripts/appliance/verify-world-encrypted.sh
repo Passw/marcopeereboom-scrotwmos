@@ -90,6 +90,7 @@ session_net[work]	= host
 session_gpu[work]	= 0
 session_env[work]	= HOME=/home/work
 session_env[work]	= USER=work
+session_env[work]	= SHELL=/bin/loksh
 session_env[work]	= TERM=foot
 session_pids_max[work]	= 512
 session_mem_max[work]	= 4G
