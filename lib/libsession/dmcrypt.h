@@ -80,8 +80,10 @@ struct dmcrypt {
  * CALLER CONTRACTS (root only: CAP_SYS_ADMIN + /dev/loop-control +
  * /dev/mapper/control):
  *   - `ifd` must already be validated: a regular file (S_ISREG), root-owned,
- *     opened with no symlink in its resolution (openat2 RESOLVE_NO_SYMLINKS).
- *     dmcrypt_open re-fstats it for size but trusts the caller's policy checks.
+ *     opened with no symlink in its resolution (openat2 RESOLVE_NO_SYMLINKS);
+ *     or a block device (S_ISBLK, the layer-1 swmdata partition), which is
+ *     mapped directly with no loop.  dmcrypt_open re-fstats it for size but
+ *     trusts the caller's policy checks.
  *   - The MONITOR must own this: a mapping is host-global kernel state that
  *     outlives the session's namespaced children, so dmcrypt_close MUST run in
  *     a process that outlives the session (the privsep monitor, unconditionally

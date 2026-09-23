@@ -196,12 +196,23 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  * and a distinct fixed label (the master is a uniform 32-byte secret, so a
  * hash suffices; the filename is public yet reveals nothing of the master,
  * and the two labels domain-separate the name from the key).
+ *
+ * A world has two blobs, told apart by kind, each named under its own label:
+ *   KEYS_BLOB_BOOT  the sealed boot image (UKI), and
+ *   KEYS_BLOB_DISK  the sealed swmdata (layer-1) FDE volume key,
+ *                   KEYS_DISK_KEY_LEN bytes.  The disk key is the SAME in
+ *                   every world (any world opens the disk); each world seals
+ *                   its own copy under its own master.
+ * Distinct labels make the two names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
+#define KEYS_BLOB_BOOT		0
+#define KEYS_BLOB_DISK		1
+#define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 
-/* Derive this world's boot-blob filename into out (KEYS_BLOB_NAME_LEN hex
- * chars plus a NUL). */
-void	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN],
+/* Derive this world's blob filename of the given kind into out
+ * (KEYS_BLOB_NAME_LEN hex chars plus a NUL). */
+void	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	    char out[KEYS_BLOB_NAME_LEN + 1]);
 
 /* Derive the per-blob AEAD key from the master, the blob filename, and its
@@ -262,19 +273,25 @@ int	keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
  * plus the screen hash through a root-only memory channel (EFI volatile
  * variable or reserved region), read once by early root dom0 and then wiped.
  * Explicit little-endian byte layout, not a struct cast:
- *   magic(4) || version(4) || master(32) || screen_hash(32); KEYS_HANDOFF_LEN.
- * keys_handoff_parse zeroes master_out on any failure; the caller owns the
- * source buffer and must explicit_bzero it (it is secret) after parsing.
+ *   magic(4) || version(4) || master(32) || screen_hash(32) || disk_key(64);
+ *   KEYS_HANDOFF_LEN.
+ * disk_key is the shared swmdata (layer-1) FDE volume key, which the stub
+ * opened from this world's disk blob.  keys_handoff_parse zeroes every
+ * output on any failure; the caller owns the source buffer and must
+ * explicit_bzero it (it is secret) after parsing.
  */
 #define KEYS_HANDOFF_MAGIC	0x424d5753U	/* "SWMB" little-endian */
-#define KEYS_HANDOFF_VERSION	1U
-#define KEYS_HANDOFF_LEN	(8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN)
+#define KEYS_HANDOFF_VERSION	2U	/* v2: + the swmdata disk key */
+#define KEYS_HANDOFF_LEN	(8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN + \
+				    KEYS_DISK_KEY_LEN)
 int	keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
+	    const uint8_t disk_key[KEYS_DISK_KEY_LEN],
 	    uint8_t buf[KEYS_HANDOFF_LEN]);
 int	keys_handoff_parse(const uint8_t *buf, size_t len,
 	    uint8_t master_out[KEYS_MASTER_LEN],
-	    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN]);
+	    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN],
+	    uint8_t disk_key_out[KEYS_DISK_KEY_LEN]);
 
 /*
  * The handoff CHANNEL (Design A): an EFI variable the stub SetVariable()s and

@@ -51,6 +51,8 @@ int
 main(void)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t	disk[KEYS_DISK_KEY_LEN], dgot[KEYS_DISK_KEY_LEN];
+	uint8_t	zero[KEYS_DISK_KEY_LEN];
 	uint8_t	blob[KEYS_HANDOFF_LEN];
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 
@@ -60,7 +62,10 @@ main(void)
 	/* The screen hash the stub would travel: a real bcrypt over "hunter2". */
 	check(keys_screen_hash(master, "hunter2", screen) == 0,
 	    "build screen hash");
-	check(keys_handoff_build(master, screen, blob) == 0, "build handoff");
+	memset(disk, 0x5a, sizeof(disk));
+	memset(zero, 0, sizeof(zero));
+	check(keys_handoff_build(master, screen, disk, blob) == 0,
+	    "build handoff");
 
 	/* Fail closed before ingest. */
 	check(monitor_keys_have() == 0, "no master before ingest");
@@ -68,6 +73,8 @@ main(void)
 	    "session_key fails with no master");
 	check(monitor_keys_screen_verify("hunter2") == -1,
 	    "screen_verify fails with no master");
+	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1,
+	    "take_disk_key fails with no handoff");
 
 	/* Ingest the handoff. */
 	check(monitor_keys_ingest(blob, sizeof(blob)) == 0, "ingest handoff");
@@ -89,6 +96,17 @@ main(void)
 	    "screen_verify accepts the right password");
 	check(monitor_keys_screen_verify("hunter3") != 0,
 	    "screen_verify rejects a wrong password");
+
+	/* The disk key: handed out exactly once, then gone. */
+	check(monitor_keys_take_disk_key(dgot, sizeof(dgot) - 1) == -1,
+	    "take_disk_key refuses wrong outlen (and keeps the key)");
+	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == 0 &&
+	    eq(dgot, disk, sizeof(dgot)), "take_disk_key returns the disk key");
+	memset(dgot, 0, sizeof(dgot));
+	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1 &&
+	    eq(dgot, zero, sizeof(dgot)), "take_disk_key is one-shot");
+	check(monitor_keys_have() == 1,
+	    "taking the disk key keeps the master");
 
 	/* A malformed handoff is refused and leaves the current master intact. */
 	check(monitor_keys_ingest(blob, sizeof(blob) - 1) == -1,

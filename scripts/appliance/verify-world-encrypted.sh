@@ -23,7 +23,10 @@
 #
 # The one master is SHARED: mkkeys wraps it into keys.wrap AND dumps it (TEST
 # env SWM_MASTER_OUT1) so this script can format the image with the matching
-# keys_data_key.  Root only (loop + cryptsetup + qemu).
+# keys_data_key.  Layer 1 too: swmdata itself is LUKS2 under the shared disk
+# key, which mkkeys seals per world on the ESP and dumps (SWM_DISK_OUT);
+# the stub hands it to the monitor, which opens and mounts swmdata before it
+# serves a request.  Root only (loop + cryptsetup + qemu).  Runs on the box.
 #
 # Run this as the NORMAL USER (like verify-world.sh) -- mkkernel signs with the
 # user's ~/.scrotwmos/signify keys, so it must NOT run as root.  The few steps
@@ -60,7 +63,7 @@ SRCMNT="$W/src"; SWMMNT="$W/swm"; mkdir -p "$SRCMNT" "$SWMMNT"
 cleanup() {
 	sudo umount "$SRCMNT" 2>/dev/null || true
 	sudo umount "$SWMMNT" 2>/dev/null || true
-	command -v shred >/dev/null 2>&1 && shred -u "$W/master.bin" 2>/dev/null || true
+	command -v shred >/dev/null 2>&1 && shred -u "$W/master.bin" "$W/disk.key" 2>/dev/null || true
 	rm -rf "$W" 2>/dev/null || sudo rm -rf "$W"	# work.luks is root-owned
 }
 trap cleanup EXIT INT TERM HUP
@@ -95,9 +98,10 @@ session_color[work]	= $COLOR
 workspace_session[1]	= work
 workspace_session[2]	= work
 CONF
-# One data disk (/dev/vdb) holds the image store, mounted at /swmdata so the
-# monitor finds /swmdata/images/work (SESSION_IMAGE_ROOT).
-printf '/dev/vdb /swmdata xfs rw\n' > "$W/dom0.fstab"
+# One data disk holds the image store: the FDE swmdata, found by its LUKS2
+# label, opened by the monitor (crypt) and mounted at /swmdata so the monitor
+# finds /swmdata/images/work (SESSION_IMAGE_ROOT).
+printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > "$W/dom0.fstab"
 
 echo "verify-world-encrypted[$USER_]: building sealed UKI (host=$HOST)"
 DOM0_CONF="$W/dom0.conf" DOM0_FSTAB="$W/dom0.fstab" DOM0_HOSTNAME="$HOST" \
@@ -111,7 +115,7 @@ cp "$UKI" "$W/$USER_.pe"
 # be formatted with the matching keys_data_key.
 mkdir -p "$W/esp/EFI/BOOT"
 cp "$STUB" "$W/esp/EFI/BOOT/BOOTX64.EFI"
-SWM_WPASS1="$PASS" SWM_MASTER_OUT1="$W/master.bin" \
+SWM_WPASS1="$PASS" SWM_MASTER_OUT1="$W/master.bin" SWM_DISK_OUT="$W/disk.key" \
     "$MKKEYS" -m "$W/esp/keys.wrap" "$W/esp" "$USER_" "$W/$USER_.pe" ||
     { echo "verify-world-encrypted: mkkeys failed" >&2; exit 1; }
 
@@ -125,20 +129,27 @@ sudo sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
 sudo umount "$SRCMNT"
 shred -u "$W/master.bin" 2>/dev/null || rm -f "$W/master.bin"
 
-# Lay the image onto a fresh swmdata data disk at images/work (root-owned).
+# Lay the image onto a fresh FDE swmdata disk at images/work (root-owned):
+# LUKS2 under the disk key, XFS inside (mk-swmdata.sh, the dom0 layout).
 LUKS_MIB=$(sudo du -sm "$W/work.luks" | cut -f1)
 SWM_MIB=$(( LUKS_MIB + 512 ))
-echo "verify-world-encrypted[$USER_]: swmdata disk ${SWM_MIB}M holding images/work"
-truncate -s "${SWM_MIB}M" "$W/swmdata.img"
-mkfs.xfs -q -L swmdata "$W/swmdata.img"
-sudo mount "$W/swmdata.img" "$SWMMNT"
+echo "verify-world-encrypted[$USER_]: FDE swmdata disk ${SWM_MIB}M holding images/work"
 sudo mkdir -p "$SWMMNT/images"
 sudo cp "$W/work.luks" "$SWMMNT/images/work"
 sudo chown 0:0 "$SWMMNT/images/work"
 sudo chmod 0600 "$SWMMNT/images/work"
-sudo sync; sudo umount "$SWMMNT"
+sudo env MK_SWMDATA_KEY="$W/disk.key" MK_SWMDATA_POPULATE="$SWMMNT" \
+    MK_SWMDATA_REBUILD=1 sh "$REPO/scripts/appliance/mk-swmdata.sh" \
+    swmdata "$W/swmdata.img" "${SWM_MIB}M" ||
+    { echo "verify-world-encrypted: swmdata build failed" >&2; exit 1; }
+shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
 # qemu (as the user) must be able to read/write the data disk it boots.
 sudo chown "$(id -u):$(id -g)" "$W/swmdata.img"
+# Layer 1 is real: the data area on the raw disk is ciphertext, not XFS.
+_magic=$(dd if="$W/swmdata.img" bs=512 skip=32768 count=1 2>/dev/null |
+    head -c 4)
+[ "$_magic" != XFSB ] ||
+    { echo "verify-world-encrypted: swmdata is PLAINTEXT at the data offset" >&2; exit 1; }
 
 cp "$OVMF_VARS" "$W/vars.fd"
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
@@ -168,6 +179,13 @@ SWM_TEST_PASS="$PASS" SWM_TEST_WRONG="wrong${PASS}x" \
 rc=$?
 # Keep the log either way: a PASS still needs its evidence.
 cp "$W/boot.log" "$OUTDIR/$USER_-boot.log" 2>/dev/null || true
+
+# Layer 1: the monitor opened and mounted swmdata with the handed-off key.
+if [ "$rc" = 0 ] && ! grep -aq 'mounted LABEL=swmdata .*crypt' "$W/boot.log"; then
+	echo "verify-world-encrypted[$USER_]: layer-1 FAIL: swmdata not mounted" \
+	    "from the FDE disk" >&2
+	rc=5
+fi
 
 # The lock verdicts, in order: exactly one deny, then one grant.
 verdicts=$(grep -ao 'monitor: screen unlock [a-z]*' "$W/boot.log" |

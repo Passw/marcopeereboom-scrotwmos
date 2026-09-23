@@ -21,9 +21,20 @@
 # and the container binds it to /home/work.  This makes an empty XFS image with
 # a label so it can be found by label (and identified in the guest).
 #
+# Layer 1: with MK_SWMDATA_KEY=<file> (the 64-byte shared disk key,
+# e.g. mkkeys SWM_DISK_OUT) the disk is FDE instead: LUKS2 whose VOLUME key is
+# that key, laid EXACTLY as the dom0 monitor opens it ioctl-only (aes-xts-plain64,
+# 512-bit, data at 32768 sectors, 4096-byte sector), with the label on the LUKS2
+# header (the XFS inside is ciphertext until opened) and a plain XFS inside.
+# MK_SWMDATA_POPULATE=<dir> copies a tree onto the new filesystem (e.g. images/).
+# The FDE and populate paths need root (cryptsetup, mount).
+#
 # usage: sh scripts/appliance/mk-swmdata.sh <label> [out.img] [size]
 #   e.g. sh scripts/appliance/mk-swmdata.sh swmdata-ab ~/swmdata-ab.img 512M
+#        sudo MK_SWMDATA_KEY=disk.key MK_SWMDATA_POPULATE=tree \
+#            sh scripts/appliance/mk-swmdata.sh swmdata out.img 3G
 set -eu
+umask 077	# the keyslot passphrase spill below stays 0600
 
 LABEL=${1:?usage: mk-swmdata.sh <label> [out.img] [size]}
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
@@ -43,9 +54,53 @@ command -v mkfs.xfs >/dev/null 2>&1 || { echo "mk-swmdata: need mkfs.xfs" >&2; e
 [ -e "$OUT" ] && [ -z "${MK_SWMDATA_REBUILD:-}" ] && \
     { echo "mk-swmdata: $OUT exists; set MK_SWMDATA_REBUILD=1 to reformat (DESTROYS its data)" >&2; exit 1; }
 
+KEYF=${MK_SWMDATA_KEY:-}
+POP=${MK_SWMDATA_POPULATE:-}
+if [ -n "$KEYF$POP" ]; then
+	[ "$(id -u)" -eq 0 ] || { echo "mk-swmdata: FDE/populate needs root" >&2; exit 1; }
+fi
+if [ -n "$KEYF" ]; then
+	command -v cryptsetup >/dev/null 2>&1 || { echo "mk-swmdata: need cryptsetup" >&2; exit 1; }
+	[ "$(wc -c < "$KEYF")" = 64 ] || { echo "mk-swmdata: $KEYF must be 64 bytes" >&2; exit 1; }
+fi
+[ -z "$POP" ] || [ -d "$POP" ] || { echo "mk-swmdata: no dir $POP" >&2; exit 1; }
+
+WORK=$(mktemp -d /var/tmp/mk-swmdata.XXXXXX)
+MAP="swm-mkdata-$$"
+MNT="$WORK/mnt"; mkdir -p "$MNT"
+cleanup() {
+	umount "$MNT" 2>/dev/null || true
+	[ -z "$KEYF" ] || cryptsetup close "$MAP" 2>/dev/null || true
+	command -v shred >/dev/null 2>&1 && shred -u "$WORK/pass" 2>/dev/null || true
+	rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM HUP
+
 rm -f "$OUT"
 truncate -s "$SIZE" "$OUT"
+if [ -n "$KEYF" ]; then
+	# Keyslot 0 takes a random throwaway passphrase only so cryptsetup can
+	# open the disk here; the dom0 opens it with the volume key directly.
+	head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/pass"
+	cryptsetup luksFormat --type luks2 --label "$LABEL" \
+		--cipher aes-xts-plain64 --key-size 512 --sector-size 4096 \
+		--pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+		--volume-key-file "$KEYF" --offset 32768 \
+		--batch-mode "$OUT" --key-file "$WORK/pass"
+	cryptsetup open --type luks2 "$OUT" "$MAP" --key-file "$WORK/pass"
+	shred -u "$WORK/pass" 2>/dev/null || rm -f "$WORK/pass"
+	DEV="/dev/mapper/$MAP"
+else
+	DEV="$OUT"
+fi
 # mkfs.xfs on a regular file needs no root or loop device.
-mkfs.xfs -q -L "$LABEL" "$OUT" >/dev/null
+mkfs.xfs -q -L "$LABEL" "$DEV" >/dev/null
+if [ -n "$POP" ]; then
+	mount "$DEV" "$MNT"
+	cp -a "$POP"/. "$MNT"/
+	sync
+	umount "$MNT"
+fi
+[ -z "$KEYF" ] || cryptsetup close "$MAP"
 [ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$OUT" 2>/dev/null || true
-echo "mk-swmdata: $OUT ($SIZE, XFS, label=$LABEL)"
+echo "mk-swmdata: $OUT ($SIZE, ${KEYF:+LUKS2 FDE + }XFS, label=$LABEL)"

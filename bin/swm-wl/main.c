@@ -39,6 +39,7 @@
 
 #include <linux/input-event-codes.h>
 
+#include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/privsep.h"
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
@@ -9150,117 +9151,6 @@ dom0_set_hostname(void)
 	(void)fclose(hf);
 }
 
-/*
- * Resolve LABEL=<name> to a block device by reading the XFS superblock label
- * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
- * hardware the disks are partitions with unpredictable names (never the qemu
- * /dev/vdN).  Scan /sys/class/block, open each /dev node (devtmpfs made them),
- * and match the XFS sb: magic "XFSB" at offset 0, sb_fname[12] at offset 108.
- * Returns 0 and fills out on a match, -1 otherwise.
- */
-static int
-xfs_label_dev(const char *label, char *out, size_t outlen)
-{
-	DIR		*d;
-	struct dirent	*e;
-	int		 found = 0;
-
-	if ((d = opendir("/sys/class/block")) == NULL)
-		return (-1);
-	while (!found && (e = readdir(d)) != NULL) {
-		char		dev[300];
-		uint8_t		sb[512];
-		char		fn[13];
-		int		fd;
-
-		if (e->d_name[0] == '.')
-			continue;
-		(void)snprintf(dev, sizeof(dev), "/dev/%s", e->d_name);
-		if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
-			continue;
-		if (read(fd, sb, sizeof(sb)) == (ssize_t)sizeof(sb) &&
-		    sb[0] == 'X' && sb[1] == 'F' && sb[2] == 'S' &&
-		    sb[3] == 'B') {
-			memcpy(fn, sb + 108, 12);
-			fn[12] = '\0';
-			if (strncmp(fn, label, sizeof(fn)) == 0) {
-				(void)snprintf(out, outlen, "%s", dev);
-				found = 1;
-			}
-		}
-		(void)close(fd);
-	}
-	(void)closedir(d);
-	return (found ? 0 : -1);
-}
-
-/*
- * Mount the world's disks named in /etc/scrotwmos/dom0.fstab -- the container
- * rootfs at session_rootfs and the world's swmdata -- so the session driver
- * finds them mounted (it pivots into the rootfs; it does not mount the device).
- * Config-driven, replacing the demo shell-init's `mount -t xfs ...`; PID 1 owns
- * mounts.  fstab-like, one per line: <device> <mountpoint> <fstype> [opts].
- * opts is a comma word from {ro, noexec} (rw/exec are the defaults for the
- * rootfs).  MS_NOSUID|MS_NODEV are FORCED on every mount: these disks carry a
- * world's data, and the root monitor + the _swm compositor share this mount
- * namespace, so a setuid bit or device node on a data disk must never be live
- * here.  The data disk (swmdata) also takes noexec.
- *
- * SECURITY: dom0.fstab MUST come only from the signed/measured UKI (mkkernel
- * bakes it in).  This parser mounts arbitrary devices as root PID 1; reading it
- * from any writable or unsigned location would be a mount-attacker-device hole.
- */
-static void
-dom0_mount_fstab(void)
-{
-	FILE	*ff = fopen("/etc/scrotwmos/dom0.fstab", "r");
-	char	 line[512], dev[256], mnt[256], fs[64], opt[32], rdev[300];
-	char	*sl;
-
-	if (ff == NULL)
-		return;
-	while (fgets(line, sizeof(line), ff) != NULL) {
-		unsigned long	 flags = MS_NOSUID | MS_NODEV;
-		const char	*src;
-
-		if (line[0] == '#' || line[0] == '\n')
-			continue;
-		opt[0] = '\0';
-		if (sscanf(line, "%255s %255s %63s %31s", dev, mnt, fs, opt) < 3)
-			continue;
-		if (strstr(opt, "ro") != NULL)
-			flags |= MS_RDONLY;
-		if (strstr(opt, "noexec") != NULL)
-			flags |= MS_NOEXEC;
-		/* LABEL=<name>: resolve to the block device by XFS label (no udev,
-		 * and metal has no fixed /dev/vdN); else the field is the device. */
-		src = dev;
-		if (strncmp(dev, "LABEL=", 6) == 0) {
-			if (xfs_label_dev(dev + 6, rdev, sizeof(rdev)) != 0) {
-				warnx("dom0 init: no XFS disk labelled '%s' for %s",
-				    dev + 6, mnt);
-				continue;
-			}
-			src = rdev;
-		}
-		/* mountpoints are 2-level (/srv/foo); make both. */
-		sl = strrchr(mnt, '/');
-		if (sl != NULL && sl != mnt) {
-			*sl = '\0';
-			(void)mkdir(mnt, 0755);
-			*sl = '/';
-		}
-		(void)mkdir(mnt, 0755);
-		if (mount(src, mnt, fs, flags, NULL) != 0)
-			warn("dom0 init: mount %s (%s) at %s", dev, src, mnt);
-		else
-			warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev)",
-			    dev, src, mnt, fs, (flags & MS_RDONLY) ? ",ro" : "",
-			    (flags & MS_NOEXEC) ? ",noexec" : "");
-	}
-	(void)fclose(ff);
-}
-
 static void
 dom0_pid1_bringup(void)
 {
@@ -9321,7 +9211,7 @@ dom0_pid1_bringup(void)
 		warn("dom0 init: mount /sys/fs/cgroup");
 
 	dom0_set_hostname();
-	dom0_mount_fstab();
+	dom0_fstab_mount_plain();	/* crypt lines: the monitor, with the key */
 
 	/* The user the compositor child drops to; privsep refuses without it. */
 	pw = getpwnam("_swm");

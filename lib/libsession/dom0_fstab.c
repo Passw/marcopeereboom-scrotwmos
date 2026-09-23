@@ -1,0 +1,178 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * dom0.fstab: the world's disks.  See dom0_fstab.h.  Moved out of swm-wl's
+ * PID 1 so the root monitor can mount the crypt lines with the same parser.
+ *
+ * SECURITY: dom0.fstab MUST come only from the signed/measured UKI (mkkernel
+ * bakes it in).  This parser mounts arbitrary devices as root; reading it from
+ * any writable or unsigned location would be a mount-attacker-device hole.
+ * MS_NOSUID|MS_NODEV are FORCED on every mount: these disks carry a world's
+ * data, and the root monitor + the _swm compositor share this mount namespace,
+ * so a setuid bit or device node on a data disk must never be live here.
+ */
+
+#include "lib/libsession/dom0_fstab.h"
+
+#include <sys/mount.h>
+#include <sys/stat.h>
+
+#include <dirent.h>
+#include <err.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+/* XFS superblock: magic "XFSB" at 0, sb_fname[12] at 108. */
+#define XFS_LABEL_OFF	108
+#define XFS_LABEL_LEN	12
+/* LUKS2 binary header: magic "LUKS\xba\xbe" at 0, label[48] at 24. */
+#define LUKS_LABEL_OFF	24
+#define LUKS_LABEL_LEN	48
+
+int
+dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
+{
+	char	line[640], opt[32];
+
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		memset(e, 0, sizeof(*e));
+		opt[0] = '\0';
+		if (sscanf(line, "%255s %255s %63s %31s", e->dev, e->mnt,
+		    e->fs, opt) < 3)
+			continue;
+		e->flags = MS_NOSUID | MS_NODEV;
+		if (strstr(opt, "ro") != NULL)
+			e->flags |= MS_RDONLY;
+		if (strstr(opt, "noexec") != NULL)
+			e->flags |= MS_NOEXEC;
+		if (strstr(opt, "crypt") != NULL)
+			e->crypt = 1;
+		return (1);
+	}
+	return (0);
+}
+
+/*
+ * Resolve LABEL=<name> to a block device by reading the superblock label
+ * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
+ * hardware the disks are partitions with unpredictable names (never the qemu
+ * /dev/vdN).  Scan /sys/class/block and open each /dev node (devtmpfs made
+ * them).  A plain disk matches its XFS label; a crypt disk its LUKS2 label
+ * (the XFS inside is ciphertext until the monitor opens it).
+ */
+static int
+label_dev(const char *label, int crypt, char *out, size_t outlen)
+{
+	DIR		*d;
+	struct dirent	*e;
+	int		 found = 0;
+
+	if ((d = opendir("/sys/class/block")) == NULL)
+		return (-1);
+	while (!found && (e = readdir(d)) != NULL) {
+		char		dev[300];
+		uint8_t		sb[512];
+		char		fn[LUKS_LABEL_LEN + 1];
+		int		fd;
+
+		if (e->d_name[0] == '.')
+			continue;
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", e->d_name);
+		if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		if (read(fd, sb, sizeof(sb)) != (ssize_t)sizeof(sb)) {
+			(void)close(fd);
+			continue;
+		}
+		(void)close(fd);
+		fn[0] = '\0';
+		if (!crypt && memcmp(sb, "XFSB", 4) == 0) {
+			memcpy(fn, sb + XFS_LABEL_OFF, XFS_LABEL_LEN);
+			fn[XFS_LABEL_LEN] = '\0';
+		} else if (crypt && memcmp(sb, "LUKS\xba\xbe", 6) == 0) {
+			memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
+			fn[LUKS_LABEL_LEN] = '\0';
+		}
+		if (fn[0] != '\0' && strcmp(fn, label) == 0) {
+			(void)snprintf(out, outlen, "%s", dev);
+			found = 1;
+		}
+	}
+	(void)closedir(d);
+	return (found ? 0 : -1);
+}
+
+int
+dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
+{
+	if (strncmp(e->dev, "LABEL=", 6) != 0) {
+		(void)snprintf(out, outlen, "%s", e->dev);
+		return (0);
+	}
+	if (label_dev(e->dev + 6, e->crypt, out, outlen) != 0) {
+		warnx("dom0 init: no %s disk labelled '%s' for %s",
+		    e->crypt ? "LUKS2" : "XFS", e->dev + 6, e->mnt);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src)
+{
+	char	mnt[sizeof(e->mnt)], *sl;
+
+	/* mountpoints are 2-level (/srv/foo); make both. */
+	(void)snprintf(mnt, sizeof(mnt), "%s", e->mnt);
+	sl = strrchr(mnt, '/');
+	if (sl != NULL && sl != mnt) {
+		*sl = '\0';
+		(void)mkdir(mnt, 0755);
+		*sl = '/';
+	}
+	(void)mkdir(mnt, 0755);
+	if (mount(src, mnt, e->fs, e->flags, NULL) != 0) {
+		warn("dom0 init: mount %s (%s) at %s", e->dev, src, mnt);
+		return (-1);
+	}
+	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s%s,nosuid,nodev)",
+	    e->dev, src, mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
+	    (e->flags & MS_NOEXEC) ? ",noexec" : "", e->crypt ? ",crypt" : "");
+	return (0);
+}
+
+void
+dom0_fstab_mount_plain(void)
+{
+	struct dom0_fstab_ent	 e;
+	FILE			*ff = fopen(DOM0_FSTAB_PATH, "r");
+	char			 src[300];
+
+	if (ff == NULL)
+		return;
+	while (dom0_fstab_next(ff, &e)) {
+		if (e.crypt)
+			continue;	/* the monitor opens it with the key */
+		if (dom0_fstab_resolve(&e, src, sizeof(src)) == 0)
+			(void)dom0_fstab_mount_one(&e, src);
+	}
+	(void)fclose(ff);
+}

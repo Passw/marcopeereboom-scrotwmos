@@ -183,6 +183,68 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 	return len;
 }
 
+/*
+ * Emit the Design A boot handoff: master + screen hash + the swmdata disk
+ * key, in a VOLATILE EFI variable the dom0 monitor reads once and deletes.
+ * This is the deliberate exception to the stub's "inherit no
+ * secret" rule.  The disk key (the same in every world) is sealed per
+ * world on the ESP under a master-derived name, so open this world's copy
+ * first; no disk blob means no handoff (the world has no data to unlock).
+ * The variable MUST be volatile (KEYS_HANDOFF_EFI_ATTR has no NON_VOLATILE
+ * bit) -- a non-volatile write would burn the master into SPI flash.  Every
+ * failure warns and returns; the caller boots on.  Every secret buffer is
+ * wiped before return.
+ */
+static void
+handoff_emit(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN])
+{
+	EFI_GUID	 guid = { 0x53574d42, 0x484f, 0x4646,
+			    { 0x9a, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01 } };
+	uint8_t		 hbuf[KEYS_HANDOFF_LEN];
+	char		 dname[KEYS_BLOB_NAME_LEN + 1];
+	CHAR16		 dname16[KEYS_BLOB_NAME_LEN + 1];
+	void		*dblob;
+	UINTN		 dblob_len, k;
+	uint8_t		*disk_key;
+	size_t		 disk_len;
+	EFI_STATUS	 s;
+	int		 rc;
+
+	keys_blob_name(master, KEYS_BLOB_DISK, dname);
+	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
+		dname16[k] = (CHAR16)(unsigned char)dname[k];
+	dname16[KEYS_BLOB_NAME_LEN] = 0;
+	s = esp_read(image, st, dname16, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD,
+	    &dblob, &dblob_len);
+	if (s != EFI_SUCCESS) {
+		puts16(st, u"swmstub: WARNING -- no disk key; "
+		    u"no data unlock\r\n");
+		return;
+	}
+	/* Opened in place: from here dblob holds the plaintext disk key. */
+	rc = keys_blob_open(master, dname, dblob, dblob_len, &disk_key,
+	    &disk_len);
+	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN) {
+		puts16(st, u"swmstub: WARNING -- disk key failed; "
+		    u"no data unlock\r\n");
+	} else if (keys_handoff_build(master, screen_hash, disk_key,
+	    hbuf) != 0) {
+		puts16(st, u"swmstub: WARNING -- handoff build failed; "
+		    u"no data unlock\r\n");
+	} else {
+		s = st->RuntimeServices->SetVariable((CHAR16 *)u"SwmHandoff",
+		    &guid, KEYS_HANDOFF_EFI_ATTR, KEYS_HANDOFF_LEN, hbuf);
+		if (s != EFI_SUCCESS)
+			puts16(st, u"swmstub: WARNING -- handoff SetVariable "
+			    u"failed; no data unlock\r\n");
+	}
+	explicit_bzero(hbuf, sizeof(hbuf));
+	explicit_bzero(dblob, dblob_len);
+	st->BootServices->FreePool(dblob);
+}
+
 EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
@@ -193,9 +255,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	int		 rc;
 	uint8_t		 master[KEYS_MASTER_LEN];
 	uint8_t		 screen_hash[KEYS_SCREEN_HASH_LEN];
-	uint8_t		 hbuf[KEYS_HANDOFF_LEN];
-	EFI_GUID	 handoff_guid = { 0x53574d42, 0x484f, 0x4646,
-			    { 0x9a, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01 } };
+	int		 hashed;
 	char		 user[USER_MAX];
 	char		 pass[PASS_MAX];
 	char		 bname[KEYS_BLOB_NAME_LEN + 1];
@@ -259,39 +319,25 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	/*
 	 * Design A boot handoff: on a successful unwrap -- the one point
-	 * where the master and the typed password are both live -- travel the
-	 * master plus a screen-unlock hash forward to dom0 through a VOLATILE
-	 * EFI variable.  This is the deliberate exception to the
-	 * stub's "inherit no secret" rule: the OS reads the variable once and
-	 * deletes it.  The screen hash is a salted bcrypt of the password (the
-	 * salt derives from the master, so no RNG and no salt travels), so it
-	 * must be computed here, before pass is wiped below.  Every failure on
-	 * this path is non-fatal and never halts: the box still boots, only
-	 * without a data-unlock capability for the OS.  The variable MUST be
-	 * volatile (KEYS_HANDOFF_EFI_ATTR has no NON_VOLATILE bit) -- a
-	 * non-volatile write would burn the master into SPI flash.  The later
-	 * stack_wipe() still scrubs the stack copies before LoadImage.
+	 * where the master and the typed password are both live -- compute the
+	 * screen-unlock hash, a salted bcrypt of the password (the salt derives
+	 * from the master, so no RNG and no salt travels).  It must happen here,
+	 * before pass is wiped.  handoff_emit then travels master + hash + the
+	 * swmdata disk key to dom0 (see there).  Every failure on this path is
+	 * non-fatal and never halts: the box still boots, only without a
+	 * data-unlock capability for the OS.  The later stack_wipe() still
+	 * scrubs the stack copies before LoadImage.
 	 */
+	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;
+	explicit_bzero(pass, sizeof(pass));
 	if (rc >= 0) {
-		if (keys_screen_hash(master, pass, screen_hash) != 0) {
+		if (hashed)
+			handoff_emit(image, st, master, screen_hash);
+		else
 			puts16(st, u"swmstub: WARNING -- screen hash failed; "
 			    u"no data unlock\r\n");
-		} else if (keys_handoff_build(master, screen_hash, hbuf) != 0) {
-			puts16(st, u"swmstub: WARNING -- handoff build failed; "
-			    u"no data unlock\r\n");
-		} else {
-			s = st->RuntimeServices->SetVariable(
-			    (CHAR16 *)u"SwmHandoff", &handoff_guid,
-			    KEYS_HANDOFF_EFI_ATTR, KEYS_HANDOFF_LEN, hbuf);
-			if (s != EFI_SUCCESS)
-				puts16(st, u"swmstub: WARNING -- handoff "
-				    u"SetVariable failed; no data unlock\r\n");
-		}
-		explicit_bzero(hbuf, sizeof(hbuf));
 		explicit_bzero(screen_hash, sizeof(screen_hash));
 	}
-
-	explicit_bzero(pass, sizeof(pass));
 
 	if (rc < 0) {
 		puts16(st, u"swmstub: unlock failed\r\n");
@@ -319,7 +365,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * expects.  The master stays live -- keys_blob_open needs it again below
 	 * to derive the per-blob decryption key.
 	 */
-	keys_blob_name(master, bname);
+	keys_blob_name(master, KEYS_BLOB_BOOT, bname);
 	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
 		bname16[k] = (CHAR16)(unsigned char)bname[k];
 	bname16[KEYS_BLOB_NAME_LEN] = 0;

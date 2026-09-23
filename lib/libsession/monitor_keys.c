@@ -49,15 +49,18 @@
 
 static uint8_t	monitor_master[KEYS_MASTER_LEN];
 static uint8_t	monitor_screen[KEYS_SCREEN_HASH_LEN];
+static uint8_t	monitor_disk[KEYS_DISK_KEY_LEN];	/* until swmdata opens */
 static int	monitor_present;
+static int	monitor_disk_present;
 static int	monitor_pinned;		/* mlock succeeded (best-effort) */
 
 int
 monitor_keys_ingest(const uint8_t *buf, size_t len)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t	disk[KEYS_DISK_KEY_LEN];
 
-	if (keys_handoff_parse(buf, len, master, screen) != 0)
+	if (keys_handoff_parse(buf, len, master, screen, disk) != 0)
 		return (-1);
 
 	/*
@@ -68,7 +71,8 @@ monitor_keys_ingest(const uint8_t *buf, size_t len)
 	 */
 	if (!monitor_pinned) {
 		if (mlock(monitor_master, sizeof(monitor_master)) == 0 &&
-		    mlock(monitor_screen, sizeof(monitor_screen)) == 0)
+		    mlock(monitor_screen, sizeof(monitor_screen)) == 0 &&
+		    mlock(monitor_disk, sizeof(monitor_disk)) == 0)
 			monitor_pinned = 1;
 		else
 			warn("monitor keys: mlock (secrets may page to swap)");
@@ -77,14 +81,19 @@ monitor_keys_ingest(const uint8_t *buf, size_t len)
 		    MADV_DONTDUMP);
 		(void)madvise(monitor_screen, sizeof(monitor_screen),
 		    MADV_DONTDUMP);
+		(void)madvise(monitor_disk, sizeof(monitor_disk),
+		    MADV_DONTDUMP);
 #endif
 	}
 
 	memcpy(monitor_master, master, sizeof(monitor_master));
 	memcpy(monitor_screen, screen, sizeof(monitor_screen));
+	memcpy(monitor_disk, disk, sizeof(monitor_disk));
 	monitor_present = 1;
+	monitor_disk_present = 1;
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(screen, sizeof(screen));
+	explicit_bzero(disk, sizeof(disk));
 	return (0);
 }
 
@@ -195,10 +204,24 @@ monitor_keys_screen_verify(const char *pass)
 	return (keys_screen_verify(monitor_master, pass, monitor_screen));
 }
 
+int
+monitor_keys_take_disk_key(uint8_t *out, size_t outlen)
+{
+	if (!monitor_disk_present || out == NULL ||
+	    outlen != KEYS_DISK_KEY_LEN)
+		return (-1);
+	memcpy(out, monitor_disk, KEYS_DISK_KEY_LEN);
+	explicit_bzero(monitor_disk, sizeof(monitor_disk));
+	monitor_disk_present = 0;
+	return (0);
+}
+
 void
 monitor_keys_clear(void)
 {
 	explicit_bzero(monitor_master, sizeof(monitor_master));
 	explicit_bzero(monitor_screen, sizeof(monitor_screen));
+	explicit_bzero(monitor_disk, sizeof(monitor_disk));
 	monitor_present = 0;
+	monitor_disk_present = 0;
 }

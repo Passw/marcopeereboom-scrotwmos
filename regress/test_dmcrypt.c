@@ -22,7 +22,9 @@
  *   (2) reopening with the SAME key round-trips the pattern back,
  *   (3) reopening with a WRONG key yields garbage (not the pattern),
  *   (4) a data_offset>0 open of a non-LUKS image is refused,
- *   (5) the dm name is opaque ("swm-...") and unique per open.
+ *   (5) the dm name is opaque ("swm-...") and unique per open,
+ *   (6) a BLOCK DEVICE (the layer-1 swmdata shape) maps directly, with no
+ *       loop of dmcrypt's own, and round-trips through its own key.
  * All of it needs root + the kernel dm-crypt target, so `make check` (no root)
  * SKIPs; `make check-root` runs it for real under FAIL_ON_SKIP=1.  No cryptsetup
  * anywhere -- same ioctl path the dom0 uses.
@@ -30,7 +32,10 @@
 
 #include "lib/libsession/dmcrypt.h"
 
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+
+#include <linux/loop.h>
 
 #include <fcntl.h>
 #include <stdint.h>
@@ -140,6 +145,41 @@ read_head(const char *path, unsigned char *buf)
 	n = pread(fd, buf, PAT_LEN, 0);
 	(void)close(fd);
 	return (n == (ssize_t)PAT_LEN ? 0 : -1);
+}
+
+/*
+ * Attach path to a free loop device ourselves, standing in for a real disk
+ * partition: dmcrypt must then map this block device directly.  Returns the
+ * open O_RDWR loop fd (the caller detaches it) and its path in dev, or -1.
+ */
+static int
+test_loop_attach(const char *path, char *dev, size_t devlen)
+{
+	struct loop_config	lc;
+	int			cfd, nr, lfd, ffd;
+
+	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
+	(void)close(cfd);
+	if (nr < 0)
+		return (-1);
+	(void)snprintf(dev, devlen, "/dev/loop%d", nr);
+	if ((lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
+		(void)close(lfd);
+		return (-1);
+	}
+	memset(&lc, 0, sizeof(lc));
+	lc.fd = (unsigned int)ffd;
+	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
+		(void)close(ffd);
+		(void)close(lfd);
+		return (-1);
+	}
+	(void)close(ffd);
+	return (lfd);
 }
 
 static int
@@ -302,6 +342,43 @@ main(void)
 			FAILM("names collided or second open failed");
 	} else
 		FAILM("first open for the name test failed");
+
+	/*
+	 * Layer 1: swmdata is a partition, not a file.  Map a block device
+	 * (a loop we attach, standing in for the disk) and prove dmcrypt uses
+	 * it as-is -- no loop of its own -- and that it round-trips.
+	 */
+	TEST("a block device maps directly (no dmcrypt loop)");
+	{
+		char	bdev[64];
+		int	lfd, bfd, ok = 0;
+
+		lfd = test_loop_attach(img2, bdev, sizeof(bdev));
+		bfd = lfd >= 0 ? open(bdev, O_RDWR | O_CLOEXEC) : -1;
+		if (bfd >= 0 && dmcrypt_open(bfd, key_b, sizeof(key_b), 0, node,
+		    &dc) == 0) {
+			ok = dc.loop_nr == -1 && dc.loop_fd == -1 &&
+			    write_pattern(0x33) == 0;
+			(void)dmcrypt_close(&dc);
+			if (ok && read_head(bdev, back) == 0 &&
+			    !all_val(back, 0x33) &&
+			    dmcrypt_open(open(bdev, O_RDWR | O_CLOEXEC),
+			    key_b, sizeof(key_b), 0, node, &dc) == 0) {
+				ok = read_head(node, back) == 0 &&
+				    all_val(back, 0x33);
+				(void)dmcrypt_close(&dc);
+			} else
+				ok = 0;
+		}
+		if (lfd >= 0) {
+			(void)ioctl(lfd, LOOP_CLR_FD, 0);
+			(void)close(lfd);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("block device open, ciphertext or round trip failed");
+	}
 
 cleanup:
 	(void)unlink(img);

@@ -443,46 +443,63 @@ test_screen_hash(void)
 /*
  * keys_handoff_build / keys_handoff_parse (M7 Design A stub->dom0 handoff):
  * a built blob round-trips; a bad magic/version/length is refused and leaves
- * master_out zeroed.
+ * every output zeroed.
  */
 static void
 test_handoff(void)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t	disk[KEYS_DISK_KEY_LEN];
 	uint8_t	mo[KEYS_MASTER_LEN], so[KEYS_SCREEN_HASH_LEN];
+	uint8_t	dko[KEYS_DISK_KEY_LEN];
 	uint8_t	blob[KEYS_HANDOFF_LEN];
-	uint8_t	zero[KEYS_MASTER_LEN];
+	uint8_t	zero[KEYS_DISK_KEY_LEN];
 
 	memset(master, 0xab, sizeof(master));
 	memset(screen, 0xcd, sizeof(screen));
+	memset(disk, 0xef, sizeof(disk));
 	memset(zero, 0, sizeof(zero));
 
-	check(keys_handoff_build(master, screen, blob) == 0,
+	check(KEYS_HANDOFF_LEN == 8 + 32 + 32 + 64,
+	    "handoff: v2 is magic+version+master+hash+disk key");
+	check(keys_handoff_build(master, screen, disk, blob) == 0,
 	    "handoff: build");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so) == 0 &&
-	    eq(mo, master, sizeof(mo)) && eq(so, screen, sizeof(so)),
-	    "handoff: round-trips master + screen hash");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == 0 &&
+	    eq(mo, master, sizeof(mo)) && eq(so, screen, sizeof(so)) &&
+	    eq(dko, disk, sizeof(dko)),
+	    "handoff: round-trips master + screen hash + disk key");
 
-	/* Short/long length refused, master_out zeroed. */
-	check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so) == -1 &&
-	    eq(mo, zero, sizeof(mo)), "handoff: short blob refused + zeroed");
+	/* Short/long length refused, every output zeroed. */
+	check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so, dko) == -1 &&
+	    eq(mo, zero, sizeof(mo)) && eq(so, zero, sizeof(so)) &&
+	    eq(dko, zero, sizeof(dko)),
+	    "handoff: short blob refused + all zeroed");
 
 	/* Bad magic refused. */
 	blob[0] ^= 0xff;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so) == -1 &&
-	    eq(mo, zero, sizeof(mo)), "handoff: bad magic refused + zeroed");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == -1 &&
+	    eq(mo, zero, sizeof(mo)) && eq(dko, zero, sizeof(dko)),
+	    "handoff: bad magic refused + zeroed");
 	blob[0] ^= 0xff;
 
-	/* Bad version refused. */
+	/* Bad version refused -- a v1 (no disk key) handoff included. */
 	blob[4] ^= 0xff;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so) == -1,
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == -1,
 	    "handoff: bad version refused");
 	blob[4] ^= 0xff;
+	blob[4] = 1;
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == -1 &&
+	    eq(dko, zero, sizeof(dko)), "handoff: a v1 handoff is refused");
+	blob[4] = (uint8_t)KEYS_HANDOFF_VERSION;
 
 	/* NULL args refused. */
-	check(keys_handoff_parse(NULL, sizeof(blob), mo, so) == -1,
+	check(keys_handoff_parse(NULL, sizeof(blob), mo, so, dko) == -1,
 	    "handoff: NULL buf refused");
-	check(keys_handoff_build(master, screen, NULL) == -1,
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, NULL) == -1 &&
+	    eq(mo, zero, sizeof(mo)), "handoff: NULL disk out refused + zeroed");
+	check(keys_handoff_build(master, screen, NULL, blob) == -1,
+	    "handoff: NULL disk key refused");
+	check(keys_handoff_build(master, screen, disk, NULL) == -1,
 	    "handoff: NULL out refused");
 }
 
@@ -710,9 +727,9 @@ main(void)
 			salt2[i] = (uint8_t)(0xb0 + i);
 		}
 
-		keys_blob_name(m1, n1);
-		keys_blob_name(m1, n1b);
-		keys_blob_name(m2, n2);
+		keys_blob_name(m1, KEYS_BLOB_BOOT, n1);
+		keys_blob_name(m1, KEYS_BLOB_BOOT, n1b);
+		keys_blob_name(m2, KEYS_BLOB_BOOT, n2);
 		check(strcmp(n1, n1b) == 0,
 		    "blob_name is deterministic for one master");
 		check(strcmp(n1, n2) != 0,
@@ -720,6 +737,40 @@ main(void)
 		check(strlen(n1) == KEYS_BLOB_NAME_LEN &&
 		    strspn(n1, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "blob_name is exactly KEYS_BLOB_NAME_LEN lowercase hex");
+		/* The disk blob: its own label, so unlinkable to the boot one. */
+		keys_blob_name(m1, KEYS_BLOB_DISK, n1b);
+		check(strcmp(n1, n1b) != 0 && strlen(n1b) == KEYS_BLOB_NAME_LEN &&
+		    strspn(n1b, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
+		    "disk blob_name is hex and differs from the boot name");
+		keys_blob_name(m2, KEYS_BLOB_DISK, n2);
+		check(strcmp(n1b, n2) != 0,
+		    "disk blob_name differs for a different master");
+		{
+			/*
+			 * Pin the derivation (a KAT): name = hex(SHA-512(master
+			 * || label)[:8]).  A silent label change would strand
+			 * every installed world's blobs.
+			 */
+			uint8_t	in[KEYS_MASTER_LEN + 32], dg[64];
+			char	want[KEYS_BLOB_NAME_LEN + 1];
+			size_t	ll = strlen("swm-disk-blob-name"), j;
+
+			memcpy(in, m1, KEYS_MASTER_LEN);
+			memcpy(in + KEYS_MASTER_LEN, "swm-disk-blob-name", ll);
+			crypto_hash(dg, in, KEYS_MASTER_LEN + ll);
+			for (j = 0; j < KEYS_BLOB_NAME_LEN / 2; j++)
+				(void)snprintf(want + 2 * j, 3, "%02x", dg[j]);
+			check(strcmp(n1b, want) == 0,
+			    "disk blob_name = hex(SHA-512(master||label)[:8])");
+			memcpy(in + KEYS_MASTER_LEN, "swmstub-blob-name",
+			    strlen("swmstub-blob-name"));
+			crypto_hash(dg, in, KEYS_MASTER_LEN +
+			    strlen("swmstub-blob-name"));
+			for (j = 0; j < KEYS_BLOB_NAME_LEN / 2; j++)
+				(void)snprintf(want + 2 * j, 3, "%02x", dg[j]);
+			check(strcmp(n1, want) == 0,
+			    "boot blob_name is unchanged by the kind argument");
+		}
 
 		check(keys_blob_key(m1, n1, salt1, sizeof(salt1), k1) == 0 &&
 		    keys_blob_key(m1, n1, salt1, sizeof(salt1), k2) == 0 &&
@@ -752,7 +803,7 @@ main(void)
 		}
 		for (i = 0; i < sizeof(pt); i++)
 			pt[i] = (uint8_t)(i * 7 + 1);
-		keys_blob_name(m1, n1);
+		keys_blob_name(m1, KEYS_BLOB_BOOT, n1);
 
 		envlen = keys_blob_seal(m1, n1, pt, sizeof(pt), sealed,
 		    sizeof(sealed));

@@ -61,7 +61,16 @@ int	monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen);
  */
 int	monitor_keys_screen_verify(const char *pass);
 
-/* Wipe the held master + screen hash (monitor exit / relock). */
+/*
+ * Hand out the swmdata (layer-1) disk key ONCE: copy it into out
+ * (KEYS_DISK_KEY_LEN bytes) and wipe the held copy, so the disk key is
+ * resident only until the monitor has opened swmdata at boot.  0 on success,
+ * -1 if none is held (no handoff, or already taken) / bad args.  Caller
+ * wipes out at last use.
+ */
+int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
+
+/* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 
 #endif /* _LIBSESSION_MONITOR_KEYS_H_ */

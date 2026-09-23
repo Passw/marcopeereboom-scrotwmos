@@ -47,14 +47,16 @@
  * SHA-512(master || LABEL || le64(len) || data): the le64 frames the data, but
  * the label is NOT length-framed, so domain separation rests on these labels
  * being mutually NON-PREFIX (no label a prefix of another).  That holds today
- * (they diverge within the first few bytes; "swm-screen-salt" and "swm-data-key"
- * share only "swm-", neither a prefix of the other).  KEEP IT SO: never add a
- * label that is a prefix of an existing one -- a prefix would let attacker-
- * controlled data reconstruct the longer label's input stream and cross domains.
+ * (they diverge within the first few bytes; "swm-screen-salt", "swm-data-key"
+ * and "swm-disk-blob-name" share only "swm-" or "swm-d", none a prefix of
+ * another).  KEEP IT SO: never add a label that is a prefix of an existing
+ * one -- a prefix would let attacker-controlled data reconstruct the longer
+ * label's input stream and cross domains.
  * (screen_salt_label frames only the master, no attacker data, so it is doubly
  * safe, but the rule stands for the id/filename-framed labels above.)
  */
 static const char blob_name_label[] = "swmstub-blob-name";
+static const char disk_name_label[] = "swm-disk-blob-name";
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
 static const char screen_salt_label[] = "swm-screen-salt";
@@ -152,18 +154,23 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 }
 
 void
-keys_blob_name(const uint8_t master[KEYS_MASTER_LEN],
+keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
     char out[KEYS_BLOB_NAME_LEN + 1])
 {
 	static const char	hex[] = "0123456789abcdef";
-	uint8_t			buf[KEYS_MASTER_LEN + sizeof(blob_name_label)];
+	uint8_t			buf[KEYS_MASTER_LEN + sizeof(disk_name_label)];
 	uint8_t			dg[KEYS_HASH_LEN];
-	size_t			llen = sizeof(blob_name_label) - 1;
+	const char		*label;
+	size_t			llen;
 	int			i;
+
+	/* Any kind but DISK names the boot blob, as it always has. */
+	label = kind == KEYS_BLOB_DISK ? disk_name_label : blob_name_label;
+	llen = strlen(label);
 
 	/* name = SHA-512(master || label)[:8]; master is a uniform secret. */
 	memcpy(buf, master, KEYS_MASTER_LEN);
-	memcpy(buf + KEYS_MASTER_LEN, blob_name_label, llen);
+	memcpy(buf + KEYS_MASTER_LEN, label, llen);
 	crypto_hash(dg, buf, (unsigned long long)(KEYS_MASTER_LEN + llen));
 	for (i = 0; i < KEYS_BLOB_NAME_LEN / 2; i++) {
 		out[2 * i] = hex[dg[i] >> 4];
@@ -316,34 +323,43 @@ keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 int
 keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
+    const uint8_t disk_key[KEYS_DISK_KEY_LEN],
     uint8_t buf[KEYS_HANDOFF_LEN])
 {
-	if (master == NULL || screen_hash == NULL || buf == NULL)
+	if (master == NULL || screen_hash == NULL || disk_key == NULL ||
+	    buf == NULL)
 		return (-1);
 	store_le32(buf, KEYS_HANDOFF_MAGIC);
 	store_le32(buf + 4, KEYS_HANDOFF_VERSION);
 	memcpy(buf + 8, master, KEYS_MASTER_LEN);
 	memcpy(buf + 8 + KEYS_MASTER_LEN, screen_hash, KEYS_SCREEN_HASH_LEN);
+	memcpy(buf + 8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN, disk_key,
+	    KEYS_DISK_KEY_LEN);
 	return (0);
 }
 
 int
 keys_handoff_parse(const uint8_t *buf, size_t len,
     uint8_t master_out[KEYS_MASTER_LEN],
-    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN])
+    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN],
+    uint8_t disk_key_out[KEYS_DISK_KEY_LEN])
 {
 	/*
 	 * Parse the stub->dom0 boot handoff (Design A).  Explicit byte layout,
 	 * not a struct cast: magic(4 LE) || version(4 LE) || master(32) ||
-	 * screen_hash(32) == KEYS_HANDOFF_LEN.  The caller owns buf and wipes it
-	 * after this returns (it is the secret firmware region).  master_out is
-	 * zeroed on any failure so a partial parse never yields half a key.
+	 * screen_hash(32) || disk_key(64) == KEYS_HANDOFF_LEN.  The caller owns
+	 * buf and wipes it after this returns (it is the secret firmware
+	 * region).  Every output is zeroed on any failure so a partial parse
+	 * never yields half a key.
 	 */
 	if (master_out != NULL)
 		explicit_bzero(master_out, KEYS_MASTER_LEN);
 	if (screen_hash_out != NULL)
 		explicit_bzero(screen_hash_out, KEYS_SCREEN_HASH_LEN);
-	if (buf == NULL || master_out == NULL || screen_hash_out == NULL)
+	if (disk_key_out != NULL)
+		explicit_bzero(disk_key_out, KEYS_DISK_KEY_LEN);
+	if (buf == NULL || master_out == NULL || screen_hash_out == NULL ||
+	    disk_key_out == NULL)
 		return (-1);
 	if (len != KEYS_HANDOFF_LEN)
 		return (-1);
@@ -352,6 +368,8 @@ keys_handoff_parse(const uint8_t *buf, size_t len,
 		return (-1);
 	memcpy(master_out, buf + 8, KEYS_MASTER_LEN);
 	memcpy(screen_hash_out, buf + 8 + KEYS_MASTER_LEN, KEYS_SCREEN_HASH_LEN);
+	memcpy(disk_key_out, buf + 8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN,
+	    KEYS_DISK_KEY_LEN);
 	return (0);
 }
 

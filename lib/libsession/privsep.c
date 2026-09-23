@@ -34,6 +34,7 @@
 #include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libkeys/keys.h"
 
@@ -723,6 +724,23 @@ kill_all_sessions(void)
 /* Root-only directory for the dm-crypt mapper nodes (mode 0700). */
 #define MONITOR_IMAGE_NODE_DIR	SEAT_SOCK_DIR "/img"
 
+/* Make the mapper-node directory: root-only, created on first use. */
+static int
+monitor_node_dir(char *errbuf, size_t errlen)
+{
+	if (mkdir(SEAT_SOCK_DIR, 0700) != 0 && errno != EEXIST) {
+		(void)snprintf(errbuf, errlen, "image node dir %s: %s",
+		    SEAT_SOCK_DIR, strerror(errno));
+		return (-1);
+	}
+	if (mkdir(MONITOR_IMAGE_NODE_DIR, 0700) != 0 && errno != EEXIST) {
+		(void)snprintf(errbuf, errlen, "image node dir %s: %s",
+		    MONITOR_IMAGE_NODE_DIR, strerror(errno));
+		return (-1);
+	}
+	return (0);
+}
+
 /*
  * Open a session image for the monitor to map.  The path is the untrusted
  * compositor's word and the monitor opens it as root, so the resolution is
@@ -806,6 +824,69 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 }
 
 /*
+ * Layer 1: open and mount each crypt line of dom0.fstab -- the
+ * swmdata FDE -- with the shared disk key from the boot handoff, before the
+ * monitor serves a request (the session images live on it).  The key is
+ * taken once and wiped here, so it is resident only for this call.  With no
+ * key a crypt disk stays shut (fail closed) and image sessions then refuse.
+ * The mappings live for the box's life.  The node names start with '.',
+ * which no session name may (validate_name), so they cannot collide.
+ */
+#define MONITOR_DISKS_MAX	4
+static struct dmcrypt	monitor_disks[MONITOR_DISKS_MAX];
+
+static void
+monitor_disks_open(void)
+{
+	struct dom0_fstab_ent	 e;
+	FILE			*ff;
+	uint8_t			 key[KEYS_DISK_KEY_LEN];
+	char			 src[300], node[SESSION_PATH_MAX], err[128];
+	int			 have, n = 0, fd;
+
+	if ((ff = fopen(DOM0_FSTAB_PATH, "r")) == NULL)
+		return;
+	have = monitor_keys_take_disk_key(key, sizeof(key)) == 0;
+	while (dom0_fstab_next(ff, &e)) {
+		if (!e.crypt)
+			continue;
+		if (!have) {
+			warnx("monitor: no disk key: %s stays shut", e.mnt);
+			continue;
+		}
+		if (n >= MONITOR_DISKS_MAX) {
+			warnx("monitor: more than %d crypt disks", n);
+			break;
+		}
+		if (dom0_fstab_resolve(&e, src, sizeof(src)) != 0)
+			continue;
+		if (monitor_node_dir(err, sizeof(err)) != 0) {
+			warnx("monitor: %s", err);
+			break;
+		}
+		(void)snprintf(node, sizeof(node), "%s/.disk%d",
+		    MONITOR_IMAGE_NODE_DIR, n);
+		if ((fd = open(src, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0) {
+			warn("monitor: open %s", src);
+			continue;
+		}
+		/* dmcrypt_open owns fd (closes it on failure too). */
+		if (dmcrypt_open(fd, key, sizeof(key),
+		    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &monitor_disks[n]) != 0) {
+			warnx("monitor: cannot open %s (%s)", e.dev, src);
+			continue;
+		}
+		if (dom0_fstab_mount_one(&e, monitor_disks[n].node) != 0) {
+			(void)dmcrypt_close(&monitor_disks[n]);
+			continue;
+		}
+		n++;
+	}
+	explicit_bzero(key, sizeof(key));
+	(void)fclose(ff);
+}
+
+/*
  * Stand up the layer-2 dm-crypt mapping for cfg->image and record it on the
  * monitor session (ms owns the handle for the session's life).  Fills
  * cfg->image_node with the mapper node path the launch path mounts (container)
@@ -822,17 +903,8 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 	uint8_t	key[KEYS_DATA_KEY_LEN];
 	int	ifd, rv = -1;
 
-	/* The mapper-node directory: root-only, created on first use. */
-	if (mkdir(SEAT_SOCK_DIR, 0700) != 0 && errno != EEXIST) {
-		(void)snprintf(errbuf, errlen, "image node dir %s: %s",
-		    SEAT_SOCK_DIR, strerror(errno));
+	if (monitor_node_dir(errbuf, errlen) != 0)
 		return (-1);
-	}
-	if (mkdir(MONITOR_IMAGE_NODE_DIR, 0700) != 0 && errno != EEXIST) {
-		(void)snprintf(errbuf, errlen, "image node dir %s: %s",
-		    MONITOR_IMAGE_NODE_DIR, strerror(errno));
-		return (-1);
-	}
 	if (snprintf(node, sizeof(node), "%s/%s", MONITOR_IMAGE_NODE_DIR,
 	    cfg->name) >= (int)sizeof(node)) {
 		(void)snprintf(errbuf, errlen, "image node path too long");
@@ -2004,6 +2076,7 @@ privsep_init(void)
 		 * session's image key itself.
 		 */
 		(void)monitor_keys_load();
+		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
 		monitor_loop(sv[1], pid, seat_fd);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);

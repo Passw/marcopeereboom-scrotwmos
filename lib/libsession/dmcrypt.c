@@ -25,6 +25,9 @@
  * a LUKS2 image the data area is mapped past the header with the VOLUME key,
  * skipping the keyslot -- the keyslots (cryptsetup-created at install/rescue,
  * which do have tools) stay as the maintenance unlock path.
+ *
+ * The same open maps a BLOCK DEVICE (the layer-1 swmdata partition): the table
+ * then names the device itself (major:minor) and no loop is attached.
  */
 
 #include "lib/libsession/dmcrypt.h"
@@ -45,6 +48,7 @@
 #include <unistd.h>
 
 #include <linux/dm-ioctl.h>
+#include <linux/fs.h>		/* BLKGETSIZE64 */
 #include <linux/loop.h>
 
 #define DMCRYPT_SECTOR		512
@@ -291,19 +295,34 @@ dm_remove(int cfd, const char *name, uint32_t extra_flags)
  * Open image (already opened as ifd, once) and, for a LUKS image, validate its
  * magic and size against the pinned data offset -- all off the SAME fd, so a
  * swapped path cannot make the magic check validate one file while dm-crypt
- * maps another.  Returns the data-area length in sectors, or 0 on error.
+ * maps another.  A regular file is sized by st_size; a block device (*blkdev
+ * set to its st_rdev, else 0) by BLKGETSIZE64.  Returns the data-area length
+ * in sectors, or 0 on error.
  */
 static uint64_t
-image_probe(int ifd, uint64_t data_offset)
+image_probe(int ifd, uint64_t data_offset, dev_t *blkdev)
 {
 	struct stat	st;
-	uint64_t	sectors;
+	uint64_t	sectors, bytes;
 
-	if (fstat(ifd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		warnx("dmcrypt: image is not a regular file");
+	*blkdev = 0;
+	if (fstat(ifd, &st) != 0) {
+		warn("dmcrypt: fstat image");
 		return (0);
 	}
-	sectors = (uint64_t)st.st_size / DMCRYPT_SECTOR;
+	if (S_ISREG(st.st_mode))
+		bytes = (uint64_t)st.st_size;
+	else if (S_ISBLK(st.st_mode)) {
+		if (ioctl(ifd, BLKGETSIZE64, &bytes) != 0) {
+			warn("dmcrypt: BLKGETSIZE64");
+			return (0);
+		}
+		*blkdev = st.st_rdev;
+	} else {
+		warnx("dmcrypt: image is not a regular file or block device");
+		return (0);
+	}
+	sectors = bytes / DMCRYPT_SECTOR;
 	if (data_offset >= sectors) {
 		warnx("dmcrypt: image smaller than its data offset");
 		return (0);
@@ -339,6 +358,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 {
 	char		loopdev[DMCRYPT_DEVPATH_MAX];
 	uint64_t	sectors;
+	dev_t		blkdev;
 	int		cfd;
 
 	memset(dc, 0, sizeof(*dc));
@@ -364,7 +384,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)close(ifd);
 		return (-1);
 	}
-	sectors = image_probe(ifd, data_offset);
+	sectors = image_probe(ifd, data_offset, &blkdev);
 	if (sectors == 0) {
 		(void)close(ifd);
 		return (-1);
@@ -373,12 +393,19 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)close(ifd);
 		return (-1);
 	}
-	if (loop_attach(ifd, &dc->loop_nr, &dc->loop_fd) != 0) {
-		(void)close(ifd);
-		return (-1);
+	if (blkdev != 0) {
+		/* A block device is mapped directly: no loop. */
+		(void)snprintf(loopdev, sizeof(loopdev), "%u:%u",
+		    major(blkdev), minor(blkdev));
+	} else {
+		if (loop_attach(ifd, &dc->loop_nr, &dc->loop_fd) != 0) {
+			(void)close(ifd);
+			return (-1);
+		}
+		(void)snprintf(loopdev, sizeof(loopdev), "/dev/loop%d",
+		    dc->loop_nr);
 	}
 	dc->img_fd = ifd;			/* keep open: holds the flock */
-	(void)snprintf(loopdev, sizeof(loopdev), "/dev/loop%d", dc->loop_nr);
 
 	cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
 	if (cfd < 0) {
