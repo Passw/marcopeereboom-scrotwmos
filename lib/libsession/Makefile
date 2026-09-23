@@ -28,7 +28,7 @@ CFLAGS += -I../..
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libsession
 
-SRCS = session.c session_uid.c session_caps.c seccomp.c seccomp_app.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c
+SRCS = session.c session_uid.c session_caps.c seccomp.c seccomp_app.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c dmcrypt.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
 OBJS += $(B)/sha256.o

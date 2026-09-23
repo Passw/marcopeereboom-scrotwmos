@@ -40,7 +40,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_dmcrypt
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 SCROTWMD_TESTS = $(B)/test_shm_alloc
@@ -127,6 +127,9 @@ $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+$(B)/test_dmcrypt: test_dmcrypt.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
 $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -394,6 +397,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running net nat tests (live rule needs root) ==="
 	@$(B)/test_net_nat
 	@echo ""
+	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
+	@$(B)/test_dmcrypt
+	@echo ""
 	@echo "=== Running scrotwmd allocator tests ==="
 	@$(B)/test_shm_alloc
 	@echo ""
@@ -608,6 +614,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO)
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
 	@sudo -n sh test_net_isolation.sh $(B)
+	@echo ""
+	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 	@echo ""
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live

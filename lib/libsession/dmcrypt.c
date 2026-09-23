@@ -1,0 +1,417 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Plain/LUKS2 dm-crypt over a loop-backed image, via bare loop + device-mapper
+ * ioctls -- the layer-2 session-image encryption for the swm-wl-only dom0 with
+ * NO cryptsetup/libdevmapper ("no user space,
+ * ioctl only").  The dm-crypt table is "crypt aes-xts-plain64 <keyhex> 0
+ * <loopdev> <data_offset>"; the key (keys_data_key, 64 bytes = 512-bit XTS) is
+ * hex-formatted into that line only transiently and wiped, and the load/remove
+ * ioctls carry DM_SECURE_DATA_FLAG so the kernel scrubs its own copy too.  For
+ * a LUKS2 image the data area is mapped past the header with the VOLUME key,
+ * skipping the keyslot -- the keyslots (cryptsetup-created at install/rescue,
+ * which do have tools) stay as the maintenance unlock path.
+ */
+
+#include "lib/libsession/dmcrypt.h"
+
+#include <sys/ioctl.h>
+#include <sys/random.h>		/* getentropy */
+#include <sys/stat.h>
+#include <sys/sysmacros.h>	/* makedev */
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <linux/dm-ioctl.h>
+#include <linux/loop.h>
+
+#define DMCRYPT_SECTOR		512
+#define DMCRYPT_KEY_MAX		64	/* aes-256-xts: 512-bit		*/
+#define DMCRYPT_LOOP_MAJOR	7
+#define DMCRYPT_NAME_RND	8	/* random bytes in the dm name	*/
+#define DMCRYPT_DEVPATH_MAX	64	/* "/dev/loopN", "/dev/mapper/.."*/
+/* Fixed text of the crypt table around the key + loopdev: cipher, spaces,
+ * iv_offset, and a 20-digit device offset, with slack. */
+#define DMCRYPT_TABLE_FIXED	96
+
+/* The LUKS2/LUKS1 binary superblock magic at byte 0. */
+static const unsigned char luks_magic[6] = { 'L', 'U', 'K', 'S', 0xba, 0xbe };
+
+/* The kernel returns dm_ioctl.dev in new_encode_dev() form: minor low 8 bits,
+ * major bits 8..19, minor high bits from 12.  Decode both back out. */
+static unsigned int
+kdev_major(uint64_t v)
+{
+	return ((unsigned int)(v & 0xfff00) >> 8);
+}
+
+static unsigned int
+kdev_minor(uint64_t v)
+{
+	return ((unsigned int)(v & 0xff) | (unsigned int)((v >> 12) & 0xfff00));
+}
+
+/*
+ * A bare dm_ioctl header into a caller-zeroed buffer.  The version is pinned to
+ * {4,0,0}, not the build toolchain's DM_VERSION_MINOR: the kernel rejects only
+ * a caller minor GREATER than its own, so minor 0 is accepted by every dm and
+ * we never fail because the musl headers are newer than the appliance kernel.
+ * flags carries DM_SECURE_DATA_FLAG for the key-bearing ioctls.
+ */
+static void
+dm_hdr(struct dm_ioctl *di, uint32_t data_size, uint32_t flags,
+    const char *name)
+{
+	di->version[0] = 4;
+	di->version[1] = 0;
+	di->version[2] = 0;
+	di->data_size = data_size;
+	di->data_start = (uint32_t)sizeof(struct dm_ioctl);
+	di->flags = flags;
+	(void)snprintf(di->name, sizeof(di->name), "%s", name);
+}
+
+/* Fill dc->name with an OPAQUE random device name ("swm-<hex>").  Random so it
+ * never collides, and opaque so `dmsetup ls` (any root) learns nothing about
+ * which world is mounted. */
+static int
+dmcrypt_name(struct dmcrypt *dc)
+{
+	static const char	hex[] = "0123456789abcdef";
+	unsigned char		rnd[DMCRYPT_NAME_RND];
+	size_t			i;
+
+	if (getentropy(rnd, sizeof(rnd)) != 0) {
+		warn("dmcrypt: getentropy");
+		return (-1);
+	}
+	memcpy(dc->name, "swm-", 4);
+	for (i = 0; i < sizeof(rnd); i++) {
+		dc->name[4 + 2 * i] = hex[rnd[i] >> 4];
+		dc->name[4 + 2 * i + 1] = hex[rnd[i] & 0x0f];
+	}
+	dc->name[4 + 2 * sizeof(rnd)] = '\0';
+	return (0);
+}
+
+/* Attach an already-open image fd to a free loop device (single fd -- the
+ * caller opened and validated it, so there is no path to re-resolve).  Fills
+ * *nr and *fd; the caller keeps ownership of ifd. */
+static int
+loop_attach(int ifd, int *nr_out, int *fd_out)
+{
+	struct loop_config	lc;
+	char			path[DMCRYPT_DEVPATH_MAX];
+	int			cfd, lfd, nr;
+
+	cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
+	if (cfd < 0) {
+		warn("dmcrypt: open /dev/loop-control");
+		return (-1);
+	}
+	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
+	(void)close(cfd);
+	if (nr < 0) {
+		warn("dmcrypt: LOOP_CTL_GET_FREE");
+		return (-1);
+	}
+
+	(void)snprintf(path, sizeof(path), "/dev/loop%d", nr);
+	lfd = open(path, O_RDWR | O_CLOEXEC);
+	if (lfd < 0 && errno == ENOENT) {
+		/* Daemonless dom0: devtmpfs usually made it; mknod if not. */
+		if (mknod(path, S_IFBLK | 0600,
+		    makedev(DMCRYPT_LOOP_MAJOR, (unsigned int)nr)) == 0)
+			lfd = open(path, O_RDWR | O_CLOEXEC);
+	}
+	if (lfd < 0) {
+		warn("dmcrypt: open %s", path);
+		return (-1);
+	}
+
+	memset(&lc, 0, sizeof(lc));
+	lc.fd = (uint32_t)ifd;
+	/*
+	 * AUTOCLEAR only reaps the loop, and only while nothing else holds it.
+	 * Once the dm-crypt target below references the loop its holder count
+	 * stays > 0, so this does NOT reap a live mapping -- that is the
+	 * monitor's job via dmcrypt_close.  It is a backstop for the
+	 * narrow window where the loop is attached but the dm map not yet made.
+	 */
+	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR;
+	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
+		warn("dmcrypt: LOOP_CONFIGURE %s", path);
+		(void)close(lfd);
+		return (-1);
+	}
+	*nr_out = nr;
+	*fd_out = lfd;
+	return (0);
+}
+
+static int
+dm_create(int cfd, const char *name, dev_t *dev_out)
+{
+	struct dm_ioctl	di;
+
+	memset(&di, 0, sizeof(di));
+	dm_hdr(&di, (uint32_t)sizeof(di), 0, name);
+	if (ioctl(cfd, DM_DEV_CREATE, &di) != 0) {
+		warn("dmcrypt: DM_DEV_CREATE %s", name);
+		return (-1);
+	}
+	*dev_out = makedev(kdev_major(di.dev), kdev_minor(di.dev));
+	return (0);
+}
+
+static int
+dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
+    const char *loopdev, const uint8_t *key, size_t keylen)
+{
+	char			 keyhex[2 * DMCRYPT_KEY_MAX + 1];
+	char			 params[DMCRYPT_TABLE_FIXED + sizeof(keyhex)];
+	unsigned char		*buf;
+	struct dm_ioctl		*di;
+	struct dm_target_spec	*ts;
+	size_t			 i, plen, tsoff, poff, total;
+	int			 rc = -1;
+
+	if (keylen == 0 || keylen > DMCRYPT_KEY_MAX)
+		return (-1);
+	for (i = 0; i < keylen; i++)
+		(void)snprintf(keyhex + 2 * i, 3, "%02x", key[i]);
+	keyhex[2 * keylen] = '\0';
+	/*
+	 * crypt target: <cipher> <key> <iv_offset> <device> <start_sector>.
+	 * iv_offset is 0 (LUKS numbers the IV from the data start); the device
+	 * start sector is dev_off, past the LUKS2 header for a LUKS image (0 for
+	 * a plain whole-device image).
+	 */
+	plen = (size_t)snprintf(params, sizeof(params),
+	    "aes-xts-plain64 %s 0 %s %llu", keyhex, loopdev,
+	    (unsigned long long)dev_off);
+	explicit_bzero(keyhex, sizeof(keyhex));
+	if (plen >= sizeof(params)) {
+		explicit_bzero(params, sizeof(params));
+		return (-1);
+	}
+
+	tsoff = sizeof(struct dm_ioctl);
+	poff = tsoff + sizeof(struct dm_target_spec);
+	total = (poff + plen + 1 + 7) & ~(size_t)7;	/* 8-align the payload */
+	buf = calloc(1, total);
+	if (buf == NULL) {
+		explicit_bzero(params, sizeof(params));
+		return (-1);
+	}
+	di = (struct dm_ioctl *)buf;
+	dm_hdr(di, (uint32_t)total, DM_SECURE_DATA_FLAG, name);
+	di->target_count = 1;
+	ts = (struct dm_target_spec *)(buf + tsoff);
+	ts->sector_start = 0;
+	ts->length = sectors;
+	ts->next = (uint32_t)(total - tsoff);
+	(void)snprintf(ts->target_type, sizeof(ts->target_type), "%s", "crypt");
+	memcpy(buf + poff, params, plen);		/* calloc left the NUL */
+	explicit_bzero(params, sizeof(params));		/* held the key */
+
+	if (ioctl(cfd, DM_TABLE_LOAD, buf) == 0)
+		rc = 0;
+	else
+		warn("dmcrypt: DM_TABLE_LOAD %s", name);
+	explicit_bzero(buf, total);			/* the key copy */
+	free(buf);
+	return (rc);
+}
+
+static int
+dm_resume(int cfd, const char *name)
+{
+	struct dm_ioctl	di;
+
+	memset(&di, 0, sizeof(di));
+	dm_hdr(&di, (uint32_t)sizeof(di), 0, name);
+	if (ioctl(cfd, DM_DEV_SUSPEND, &di) != 0) {	/* no flag => resume */
+		warn("dmcrypt: DM_DEV_SUSPEND(resume) %s", name);
+		return (-1);
+	}
+	return (0);
+}
+
+static int
+dm_remove(int cfd, const char *name)
+{
+	struct dm_ioctl	di;
+
+	memset(&di, 0, sizeof(di));
+	dm_hdr(&di, (uint32_t)sizeof(di), DM_SECURE_DATA_FLAG, name);
+	if (ioctl(cfd, DM_DEV_REMOVE, &di) != 0) {
+		warn("dmcrypt: DM_DEV_REMOVE %s", name);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * Open image (already opened as ifd, once) and, for a LUKS image, validate its
+ * magic and size against the pinned data offset -- all off the SAME fd, so a
+ * swapped path cannot make the magic check validate one file while dm-crypt
+ * maps another.  Returns the data-area length in sectors, or 0 on error.
+ */
+static uint64_t
+image_probe(int ifd, uint64_t data_offset)
+{
+	struct stat	st;
+	uint64_t	sectors;
+
+	if (fstat(ifd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		warnx("dmcrypt: image is not a regular file");
+		return (0);
+	}
+	sectors = (uint64_t)st.st_size / DMCRYPT_SECTOR;
+	if (data_offset >= sectors) {
+		warnx("dmcrypt: image smaller than its data offset");
+		return (0);
+	}
+	if (data_offset > 0) {
+		unsigned char	hdr[sizeof(luks_magic)];
+
+		if (pread(ifd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) ||
+		    memcmp(hdr, luks_magic, sizeof(hdr)) != 0) {
+			warnx("dmcrypt: image is not a LUKS image");
+			return (0);
+		}
+	}
+	return (sectors - data_offset);			/* map only the data */
+}
+
+int
+dmcrypt_open(const char *image, const uint8_t *key, size_t keylen,
+    uint64_t data_offset, const char *node_path, struct dmcrypt *dc)
+{
+	char		loopdev[DMCRYPT_DEVPATH_MAX];
+	uint64_t	sectors;
+	int		ifd, cfd;
+
+	memset(dc, 0, sizeof(*dc));
+	dc->loop_fd = -1;
+	dc->loop_nr = -1;
+
+	if (strlen(node_path) >= sizeof(dc->node)) {
+		warnx("dmcrypt: node path too long");
+		return (-1);
+	}
+	/* Open the backing file EXACTLY ONCE (no re-resolution: TOCTOU-proof),
+	 * and refuse a symlinked final component. */
+	ifd = open(image, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+	if (ifd < 0) {
+		warn("dmcrypt: open %s", image);
+		return (-1);
+	}
+	sectors = image_probe(ifd, data_offset);
+	if (sectors == 0) {
+		(void)close(ifd);
+		return (-1);
+	}
+	if (dmcrypt_name(dc) != 0) {
+		(void)close(ifd);
+		return (-1);
+	}
+	if (loop_attach(ifd, &dc->loop_nr, &dc->loop_fd) != 0) {
+		(void)close(ifd);
+		return (-1);
+	}
+	(void)close(ifd);			/* the loop holds its own ref */
+	(void)snprintf(loopdev, sizeof(loopdev), "/dev/loop%d", dc->loop_nr);
+
+	cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
+	if (cfd < 0) {
+		warn("dmcrypt: open /dev/mapper/control");
+		goto fail_loop;
+	}
+	if (dm_create(cfd, dc->name, &dc->dev) != 0)
+		goto fail_cfd;
+	if (dm_load(cfd, dc->name, sectors, data_offset, loopdev, key,
+	    keylen) != 0)
+		goto fail_dm;
+	if (dm_resume(cfd, dc->name) != 0)
+		goto fail_dm;
+
+	(void)unlink(node_path);			/* a stale node, if any */
+	if (mknod(node_path, S_IFBLK | 0600, dc->dev) != 0) {
+		warn("dmcrypt: mknod %s", node_path);
+		goto fail_dm;
+	}
+	(void)snprintf(dc->node, sizeof(dc->node), "%s", node_path);
+	(void)close(cfd);
+	return (0);
+
+fail_dm:
+	(void)dm_remove(cfd, dc->name);
+fail_cfd:
+	(void)close(cfd);
+fail_loop:
+	if (dc->loop_fd >= 0) {
+		(void)ioctl(dc->loop_fd, LOOP_CLR_FD, 0);
+		(void)close(dc->loop_fd);
+	}
+	memset(dc, 0, sizeof(*dc));
+	dc->loop_fd = -1;
+	dc->loop_nr = -1;
+	return (-1);
+}
+
+int
+dmcrypt_close(struct dmcrypt *dc)
+{
+	int	cfd, rc = 0;
+
+	if (dc->node[0] != '\0') {
+		if (unlink(dc->node) != 0 && errno != ENOENT) {
+			warn("dmcrypt: unlink %s", dc->node);
+			rc = -1;
+		}
+		dc->node[0] = '\0';
+	}
+	if (dc->name[0] != '\0') {
+		cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
+		if (cfd < 0) {
+			warn("dmcrypt: open /dev/mapper/control (close)");
+			rc = -1;
+		} else {
+			if (dm_remove(cfd, dc->name) != 0)
+				rc = -1;
+			(void)close(cfd);
+		}
+		dc->name[0] = '\0';
+	}
+	if (dc->loop_fd >= 0) {
+		if (ioctl(dc->loop_fd, LOOP_CLR_FD, 0) != 0 && errno != ENXIO)
+			rc = -1;		/* AUTOCLEAR may have won the race */
+		(void)close(dc->loop_fd);
+		dc->loop_fd = -1;
+		dc->loop_nr = -1;
+	}
+	return (rc);
+}

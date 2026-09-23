@@ -1,0 +1,261 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Dataplane test for lib/libsession/dmcrypt.c -- the bare-ioctl dm-crypt
+ * opener (M7 layer-2 session images).  It does the real thing: a loop-backed
+ * scratch image, dmcrypt_open, write a pattern through the mapper, and prove
+ *   (1) the raw backing file is CIPHERTEXT (not the pattern),
+ *   (2) reopening with the SAME key round-trips the pattern back,
+ *   (3) reopening with a WRONG key yields garbage (not the pattern),
+ *   (4) a data_offset>0 open of a non-LUKS image is refused,
+ *   (5) the dm name is opaque ("swm-...") and unique per open.
+ * All of it needs root + the kernel dm-crypt target, so `make check` (no root)
+ * SKIPs; `make check-root` runs it for real under FAIL_ON_SKIP=1.  No cryptsetup
+ * anywhere -- same ioctl path the dom0 uses.
+ */
+
+#include "lib/libsession/dmcrypt.h"
+
+#include <sys/stat.h>
+
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	tests_run, tests_passed, tests_skipped;
+
+#define TEST(name)	do { printf("  %-52s ", name); tests_run++; } while (0)
+#define PASS()		do { tests_passed++; printf("PASS\n"); } while (0)
+#define FAILM(m)	do { printf("FAIL: %s\n", (m)); } while (0)
+#define SKIPM(m)	do { tests_skipped++; tests_run--; \
+			    printf("SKIP: %s\n", (m)); } while (0)
+
+#define IMG_SECTORS	8192			/* 4 MiB scratch image */
+#define IMG_BYTES	((size_t)IMG_SECTORS * 512)
+#define PAT_LEN		4096
+
+static char	dir[] = "/tmp/dmcrypt-test.XXXXXX";
+static char	img[128], node[128];
+
+/* Two distinct 64-byte aes-xts keys. */
+static uint8_t	key_a[64];
+static uint8_t	key_b[64];
+
+static int
+make_image(void)
+{
+	int	fd;
+
+	(void)snprintf(img, sizeof(img), "%s/img", dir);
+	/*
+	 * The dm block node must live on a dev-capable filesystem: a device
+	 * node on a `nodev` mount (as /tmp usually is) is refused with EACCES.
+	 * /dev is devtmpfs, so put it there -- the dom0 likewise mknods session
+	 * nodes on /dev or /run, never on a nodev scratch dir.
+	 */
+	(void)snprintf(node, sizeof(node), "/dev/dmcrypt-test-%d", (int)getpid());
+	fd = open(img, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return (-1);
+	if (ftruncate(fd, (off_t)IMG_BYTES) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/* Write PAT_LEN bytes of `val` at offset 0 through the mapper node. */
+static int
+write_pattern(unsigned char val)
+{
+	unsigned char	buf[PAT_LEN];
+	int		fd;
+	ssize_t		n;
+
+	memset(buf, val, sizeof(buf));
+	fd = open(node, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		perror("write_pattern: open node");
+		return (-1);
+	}
+	n = pwrite(fd, buf, sizeof(buf), 0);
+	if (n != (ssize_t)sizeof(buf))
+		perror("write_pattern: pwrite");
+	(void)fsync(fd);
+	(void)close(fd);
+	return (n == (ssize_t)sizeof(buf) ? 0 : -1);
+}
+
+/* Read PAT_LEN bytes at offset 0 from `path` into buf. */
+static int
+read_head(const char *path, unsigned char *buf)
+{
+	int	fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t	n;
+
+	if (fd < 0)
+		return (-1);
+	n = pread(fd, buf, PAT_LEN, 0);
+	(void)close(fd);
+	return (n == (ssize_t)PAT_LEN ? 0 : -1);
+}
+
+static int
+all_val(const unsigned char *buf, unsigned char val)
+{
+	int	i;
+
+	for (i = 0; i < PAT_LEN; i++)
+		if (buf[i] != val)
+			return (0);
+	return (1);
+}
+
+int
+main(void)
+{
+	struct dmcrypt	dc, dc2;
+	unsigned char	back[PAT_LEN];
+	const char	*strict;
+
+	memset(key_a, 0xa5, sizeof(key_a));
+	memset(key_b, 0x5a, sizeof(key_b));
+
+	printf("=== dmcrypt dataplane ===\n");
+
+	if (geteuid() != 0) {
+		TEST("dmcrypt dataplane");
+		SKIPM("needs root (CAP_SYS_ADMIN + /dev/mapper/control)");
+		goto done;
+	}
+	if (access("/dev/mapper/control", F_OK) != 0) {
+		TEST("dmcrypt dataplane");
+		SKIPM("no device-mapper on this kernel");
+		goto done;
+	}
+	if (mkdtemp(dir) == NULL) {
+		fprintf(stderr, "mkdtemp: %s\n", dir);
+		return (1);
+	}
+	if (make_image() != 0) {
+		fprintf(stderr, "cannot create scratch image\n");
+		return (1);
+	}
+
+	/* Probe: a plain open must work if the dm-crypt target exists. */
+	TEST("open a plain image (offset 0) with key A");
+	if (dmcrypt_open(img, key_a, sizeof(key_a), 0, node, &dc) != 0) {
+		SKIPM("kernel has no dm-crypt target (CONFIG_DM_CRYPT)");
+		goto cleanup;
+	}
+	PASS();
+
+	TEST("the mknod'd node exists and the name is opaque");
+	if (access(node, F_OK) == 0 && strncmp(dc.name, "swm-", 4) == 0)
+		PASS();
+	else
+		FAILM("missing node or non-opaque name");
+
+	TEST("write a pattern through the mapper");
+	if (write_pattern(0x11) == 0)
+		PASS();
+	else
+		FAILM("write through /dev/mapper node failed");
+
+	(void)dmcrypt_close(&dc);
+
+	TEST("the raw backing file is ciphertext, not the pattern");
+	if (read_head(img, back) == 0 && !all_val(back, 0x11))
+		PASS();
+	else
+		FAILM("plaintext leaked to the backing image");
+
+	TEST("reopen with the SAME key round-trips the pattern");
+	if (dmcrypt_open(img, key_a, sizeof(key_a), 0, node, &dc) != 0)
+		FAILM("reopen with key A failed");
+	else {
+		int	ok = read_head(node, back) == 0 && all_val(back, 0x11);
+
+		(void)dmcrypt_close(&dc);
+		if (ok)
+			PASS();
+		else
+			FAILM("pattern did not survive the round trip");
+	}
+
+	TEST("reopen with a WRONG key yields garbage, not the pattern");
+	if (dmcrypt_open(img, key_b, sizeof(key_b), 0, node, &dc) != 0)
+		FAILM("reopen with key B failed");
+	else {
+		int	garbage = read_head(node, back) == 0 &&
+			    !all_val(back, 0x11);
+
+		(void)dmcrypt_close(&dc);
+		if (garbage)
+			PASS();
+		else
+			FAILM("wrong key decrypted the pattern");
+	}
+
+	TEST("a LUKS-offset open of a non-LUKS image is refused");
+	if (dmcrypt_open(img, key_a, sizeof(key_a),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &dc) == -1)
+		PASS();
+	else {
+		(void)dmcrypt_close(&dc);
+		FAILM("mapped a non-LUKS image at a LUKS offset");
+	}
+
+	TEST("two opens get distinct opaque names (no collision)");
+	if (dmcrypt_open(img, key_a, sizeof(key_a), 0, node, &dc) == 0) {
+		char	node2[128];
+		int	ok2;
+
+		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
+		    (int)getpid());
+		ok2 = dmcrypt_open(img, key_a, sizeof(key_a), 0, node2, &dc2)
+		    == 0 && strcmp(dc.name, dc2.name) != 0;
+		if (ok2)
+			(void)dmcrypt_close(&dc2);
+		(void)dmcrypt_close(&dc);
+		if (ok2)
+			PASS();
+		else
+			FAILM("names collided or second open failed");
+	} else
+		FAILM("first open for the name test failed");
+
+cleanup:
+	(void)unlink(img);
+	(void)unlink(node);
+	(void)rmdir(dir);
+done:
+	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
+	    tests_run, tests_passed, tests_skipped, tests_run - tests_passed);
+	if (tests_run != tests_passed)
+		return (1);
+	strict = getenv("FAIL_ON_SKIP");
+	if (tests_skipped > 0 && strict != NULL && strcmp(strict, "1") == 0) {
+		printf("FAIL_ON_SKIP: %d case(s) did not run\n", tests_skipped);
+		return (1);
+	}
+	return (0);
+}

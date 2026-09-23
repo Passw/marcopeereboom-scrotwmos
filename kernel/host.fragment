@@ -109,6 +109,25 @@ CONFIG_NFT_MASQ=y
 # CONFIG_NF_NAT_IRC is not set
 # CONFIG_NF_NAT_SIP is not set
 
+# Session images (M7 double-FDE): each session's rootfs/disk is a per-world
+# PLAIN dm-crypt image file on the FDE swmdata.  The dom0 opens it with a bare
+# DM_DEV_CREATE/DM_TABLE_LOAD ioctl (crypt aes-xts-plain64, keys_data_key as the
+# raw 512-bit key) over a loop-backed file -- NO cryptsetup/libcryptsetup/
+# libdevmapper in the swm-wl-only dom0.  Needs the loop
+# driver, the device-mapper core + the crypt target, and xts(aes) (CRYPTO_XTS
+# selects the SKCIPHER + ECB it wraps; DM_CRYPT selects CBC/ESSIV itself).
+# These are generic, arch-agnostic symbols -- the only ones that can live in
+# this shared fragment.  NOTE: no hardware AES is enabled here, so aes-xts runs
+# on the generic table-driven AES on both arches: correct, but slower and with
+# a modest data-dependent cache-timing surface on the session-image FDE path.
+# Accelerated AES (CRYPTO_AES_NI_INTEL on x86_64, the ARMv8-CE AES on aarch64)
+# is arch-specific and not enabled: it needs a per-arch fragment/base edit.
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_BLK_DEV_DM=y
+CONFIG_DM_CRYPT=y
+CONFIG_CRYPTO_XTS=y
+CONFIG_CRYPTO_AES=y
+
 # Filesystems the dom0 touches: XFS (swmdata data pool) and vfat (the ESP the
 # stub read the PE from; the running dom0 mounts it to update slots -- as plain
 # files on the vfat, NOT via EFI boot variables).
