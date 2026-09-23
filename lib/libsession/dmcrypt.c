@@ -29,6 +29,7 @@
 
 #include "lib/libsession/dmcrypt.h"
 
+#include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
 #include <sys/random.h>		/* getentropy */
 #include <sys/stat.h>
@@ -47,13 +48,22 @@
 #include <linux/loop.h>
 
 #define DMCRYPT_SECTOR		512
+/*
+ * The dm-crypt encryption sector size.  cryptsetup's LUKS2 default is 4096
+ * bytes, and the dom0 opens LUKS2 images cryptsetup wrote, so the bare table
+ * MUST carry "sector_size:4096" or the aes-xts tweak numbering disagrees and
+ * the mapping decrypts to garbage.  Both sides are pinned to this.  A mapped
+ * length must be a whole number of these sectors (DMCRYPT_SECTOR_RATIO 512s).
+ */
+#define DMCRYPT_ENC_SECTOR	4096
+#define DMCRYPT_SECTOR_RATIO	(DMCRYPT_ENC_SECTOR / DMCRYPT_SECTOR)	/* 8 */
 #define DMCRYPT_KEY_MAX		64	/* aes-256-xts: 512-bit		*/
 #define DMCRYPT_LOOP_MAJOR	7
 #define DMCRYPT_NAME_RND	8	/* random bytes in the dm name	*/
 #define DMCRYPT_DEVPATH_MAX	64	/* "/dev/loopN", "/dev/mapper/.."*/
 /* Fixed text of the crypt table around the key + loopdev: cipher, spaces,
- * iv_offset, and a 20-digit device offset, with slack. */
-#define DMCRYPT_TABLE_FIXED	96
+ * iv_offset, a 20-digit device offset, and " 1 sector_size:4096", with slack. */
+#define DMCRYPT_TABLE_FIXED	128
 
 /* The LUKS2/LUKS1 binary superblock magic at byte 0. */
 static const unsigned char luks_magic[6] = { 'L', 'U', 'K', 'S', 0xba, 0xbe };
@@ -203,14 +213,17 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 		(void)snprintf(keyhex + 2 * i, 3, "%02x", key[i]);
 	keyhex[2 * keylen] = '\0';
 	/*
-	 * crypt target: <cipher> <key> <iv_offset> <device> <start_sector>.
-	 * iv_offset is 0 (LUKS numbers the IV from the data start); the device
-	 * start sector is dev_off, past the LUKS2 header for a LUKS image (0 for
-	 * a plain whole-device image).
+	 * crypt target: <cipher> <key> <iv_offset> <device> <start_sector>
+	 * <opt_count> <opt...>.  iv_offset is 0 (LUKS numbers the IV from the
+	 * data start); the device start sector is dev_off, past the LUKS2 header
+	 * for a LUKS image (0 for a plain whole-device image).  The one optional
+	 * arg pins the encryption sector to 4096 to match cryptsetup's LUKS2
+	 * default -- without it the aes-xts tweak is numbered per 512 bytes and
+	 * the mapping decrypts a cryptsetup-written image to garbage.
 	 */
 	plen = (size_t)snprintf(params, sizeof(params),
-	    "aes-xts-plain64 %s 0 %s %llu", keyhex, loopdev,
-	    (unsigned long long)dev_off);
+	    "aes-xts-plain64 %s 0 %s %llu 1 sector_size:%d", keyhex, loopdev,
+	    (unsigned long long)dev_off, DMCRYPT_ENC_SECTOR);
 	explicit_bzero(keyhex, sizeof(keyhex));
 	if (plen >= sizeof(params)) {
 		explicit_bzero(params, sizeof(params));
@@ -260,12 +273,13 @@ dm_resume(int cfd, const char *name)
 }
 
 static int
-dm_remove(int cfd, const char *name)
+dm_remove(int cfd, const char *name, uint32_t extra_flags)
 {
 	struct dm_ioctl	di;
 
 	memset(&di, 0, sizeof(di));
-	dm_hdr(&di, (uint32_t)sizeof(di), DM_SECURE_DATA_FLAG, name);
+	dm_hdr(&di, (uint32_t)sizeof(di), DM_SECURE_DATA_FLAG | extra_flags,
+	    name);
 	if (ioctl(cfd, DM_DEV_REMOVE, &di) != 0) {
 		warn("dmcrypt: DM_DEV_REMOVE %s", name);
 		return (-1);
@@ -303,30 +317,51 @@ image_probe(int ifd, uint64_t data_offset)
 			return (0);
 		}
 	}
-	return (sectors - data_offset);			/* map only the data */
+	sectors -= data_offset;				/* map only the data */
+	/*
+	 * The dm target length must be a whole number of 4096-byte encryption
+	 * sectors (DMCRYPT_ENC_SECTOR), or DM_TABLE_LOAD rejects it.  Round the
+	 * mapped area down; images are sized in MiB, so nothing is lost in
+	 * practice, and both the plain (offset 0) and LUKS (offset 32768) paths
+	 * stay aligned since data_offset is itself a multiple of the ratio.
+	 */
+	sectors -= sectors % DMCRYPT_SECTOR_RATIO;
+	if (sectors == 0) {
+		warnx("dmcrypt: image data area smaller than one 4096-byte sector");
+		return (0);
+	}
+	return (sectors);
 }
 
 int
-dmcrypt_open(const char *image, const uint8_t *key, size_t keylen,
+dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
     uint64_t data_offset, const char *node_path, struct dmcrypt *dc)
 {
 	char		loopdev[DMCRYPT_DEVPATH_MAX];
 	uint64_t	sectors;
-	int		ifd, cfd;
+	int		cfd;
 
 	memset(dc, 0, sizeof(*dc));
+	dc->img_fd = -1;
 	dc->loop_fd = -1;
 	dc->loop_nr = -1;
 
 	if (strlen(node_path) >= sizeof(dc->node)) {
 		warnx("dmcrypt: node path too long");
+		(void)close(ifd);
 		return (-1);
 	}
-	/* Open the backing file EXACTLY ONCE (no re-resolution: TOCTOU-proof),
-	 * and refuse a symlinked final component. */
-	ifd = open(image, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-	if (ifd < 0) {
-		warn("dmcrypt: open %s", image);
+	/*
+	 * One writer per image.  Take an exclusive flock on the caller's
+	 * validated fd and hold it (dc->img_fd) for the mapping's whole life:
+	 * a second dmcrypt_open of the same backing inode fails here rather
+	 * than standing up a second loop+crypt over the same bytes.  The fd is
+	 * also the loop's backing; we keep it open past loop_attach so the
+	 * flock lives -- the loop's own ref is separate.
+	 */
+	if (flock(ifd, LOCK_EX | LOCK_NB) != 0) {
+		warn("dmcrypt: image is already mapped (flock)");
+		(void)close(ifd);
 		return (-1);
 	}
 	sectors = image_probe(ifd, data_offset);
@@ -342,7 +377,7 @@ dmcrypt_open(const char *image, const uint8_t *key, size_t keylen,
 		(void)close(ifd);
 		return (-1);
 	}
-	(void)close(ifd);			/* the loop holds its own ref */
+	dc->img_fd = ifd;			/* keep open: holds the flock */
 	(void)snprintf(loopdev, sizeof(loopdev), "/dev/loop%d", dc->loop_nr);
 
 	cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
@@ -368,7 +403,8 @@ dmcrypt_open(const char *image, const uint8_t *key, size_t keylen,
 	return (0);
 
 fail_dm:
-	(void)dm_remove(cfd, dc->name);
+	/* Nothing has opened the device yet; an immediate remove is safe. */
+	(void)dm_remove(cfd, dc->name, 0);
 fail_cfd:
 	(void)close(cfd);
 fail_loop:
@@ -376,7 +412,10 @@ fail_loop:
 		(void)ioctl(dc->loop_fd, LOOP_CLR_FD, 0);
 		(void)close(dc->loop_fd);
 	}
+	if (dc->img_fd >= 0)		/* drops the flock */
+		(void)close(dc->img_fd);
 	memset(dc, 0, sizeof(*dc));
+	dc->img_fd = -1;
 	dc->loop_fd = -1;
 	dc->loop_nr = -1;
 	return (-1);
@@ -400,7 +439,15 @@ dmcrypt_close(struct dmcrypt *dc)
 			warn("dmcrypt: open /dev/mapper/control (close)");
 			rc = -1;
 		} else {
-			if (dm_remove(cfd, dc->name) != 0)
+			/*
+			 * DM_DEFERRED_REMOVE_FLAG: if the mapping is still open
+			 * (a container still tearing down its mount, a lingering
+			 * opener), the kernel removes it the instant the last
+			 * reference drops -- it CANNOT be stranded live for a
+			 * later decoy/rescue boot to read.  With no opener it
+			 * removes immediately, exactly as before.
+			 */
+			if (dm_remove(cfd, dc->name, DM_DEFERRED_REMOVE) != 0)
 				rc = -1;
 			(void)close(cfd);
 		}
@@ -412,6 +459,19 @@ dmcrypt_close(struct dmcrypt *dc)
 		(void)close(dc->loop_fd);
 		dc->loop_fd = -1;
 		dc->loop_nr = -1;
+	}
+	/*
+	 * The loop above took its own reference to the SAME open file
+	 * description (LOOP_CONFIGURE fget's it), so the one-writer flock is not
+	 * fully released until BOTH that ref (LOOP_CLR_FD, above) and img_fd are
+	 * closed -- and the loop's fput can be deferred, so the flock may linger
+	 * a moment past this close.  Order is right (loop first, then img_fd);
+	 * the caller must tolerate a brief EWOULDBLOCK when remapping the same
+	 * backing inode immediately (monitor_image_setup retries).
+	 */
+	if (dc->img_fd >= 0) {
+		(void)close(dc->img_fd);
+		dc->img_fd = -1;
 	}
 	return (rc);
 }

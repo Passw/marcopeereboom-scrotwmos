@@ -858,53 +858,63 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
-	if (cfg->rootfs == NULL || cfg->rootfs[0] == '\0') {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "rootfs is empty");
-		return (-1);
-	}
-
-	if (cfg->rootfs[0] != '/') {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "rootfs must be absolute");
-		return (-1);
-	}
-
-	if (strlen(cfg->rootfs) >= SESSION_PATH_MAX) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "rootfs path too long");
-		return (-1);
-	}
-
 	/*
-	 * Rootfs sanity check: if the directory exists and is not "/",
-	 * it should contain /bin or /usr/bin.  This catches wrong paths
-	 * and empty directories at config time.  Skip the check when the
-	 * directory doesn't exist yet -- it might be created between
-	 * validation and launch.
+	 * An encrypted session image IS the backing store: the root comes
+	 * from the decrypted block device, not a directory, so rootfs is ignored
+	 * and NOT required.  The wire-level coupling (image xor a real rootfs,
+	 * image requires a key) is enforced in helper_validate; here we simply
+	 * skip the rootfs demands when an image is named.
 	 */
-	if (strcmp(cfg->rootfs, "/") != 0) {
-		struct stat	st;
-		char		probe[SESSION_PATH_MAX];
-		int		have_bin;
+	if (cfg->image == NULL) {
+		if (cfg->rootfs == NULL || cfg->rootfs[0] == '\0') {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "rootfs is empty");
+			return (-1);
+		}
 
-		have_bin = 0;
-		if (lstat(cfg->rootfs, &st) == 0 && S_ISDIR(st.st_mode)) {
-			if (snprintf(probe, sizeof(probe), "%s/usr/bin",
-			    cfg->rootfs) < (int)sizeof(probe) &&
-			    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
-				have_bin = 1;
-			if (!have_bin &&
-			    snprintf(probe, sizeof(probe), "%s/bin",
-			    cfg->rootfs) < (int)sizeof(probe) &&
-			    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
-				have_bin = 1;
-			if (!have_bin) {
-				if (errbuf != NULL)
-					snprintf(errbuf, errlen,
-					    "rootfs %s: no /bin or /usr/bin",
-					    cfg->rootfs);
-				return (-1);
+		if (cfg->rootfs[0] != '/') {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "rootfs must be absolute");
+			return (-1);
+		}
+
+		if (strlen(cfg->rootfs) >= SESSION_PATH_MAX) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "rootfs path too long");
+			return (-1);
+		}
+
+		/*
+		 * Rootfs sanity check: if the directory exists and is not "/",
+		 * it should contain /bin or /usr/bin.  This catches wrong paths
+		 * and empty directories at config time.  Skip the check when the
+		 * directory doesn't exist yet -- it might be created between
+		 * validation and launch.
+		 */
+		if (strcmp(cfg->rootfs, "/") != 0) {
+			struct stat	st;
+			char		probe[SESSION_PATH_MAX];
+			int		have_bin;
+
+			have_bin = 0;
+			if (lstat(cfg->rootfs, &st) == 0 && S_ISDIR(st.st_mode)) {
+				if (snprintf(probe, sizeof(probe), "%s/usr/bin",
+				    cfg->rootfs) < (int)sizeof(probe) &&
+				    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
+					have_bin = 1;
+				if (!have_bin &&
+				    snprintf(probe, sizeof(probe), "%s/bin",
+				    cfg->rootfs) < (int)sizeof(probe) &&
+				    stat(probe, &st) == 0 && S_ISDIR(st.st_mode))
+					have_bin = 1;
+				if (!have_bin) {
+					if (errbuf != NULL)
+						snprintf(errbuf, errlen,
+						    "rootfs %s: no /bin or "
+						    "/usr/bin", cfg->rootfs);
+					return (-1);
+				}
 			}
 		}
 	}
@@ -1513,6 +1523,42 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
 		if (session_blob_open(cfg, name, errbuf, errlen) != 0)
 			return (-1);
+	}
+	/*
+	 * Image-backed VM: the disk is the layer-2 dm-crypt mapper node the
+	 * monitor already opened and mknod'd (root-owned 0600 block device).  It
+	 * is opened here BY THE MONITOR AS ROOT -- the session uid cannot touch a
+	 * root 0600 node, so this does not go through as_session like the
+	 * plaintext files below.  The VMM gets a block-device fd; virtio-blk
+	 * serves it exactly as it serves a regular-file disk.
+	 */
+	if (cfg->image != NULL) {
+		struct stat	st;
+		int		dfd;
+
+		if (cfg->image_node[0] == '\0') {
+			snprintf(errbuf, errlen, "vm image %s: no mapper node",
+			    name);
+			session_vm_files_close(cfg);
+			return (-1);
+		}
+		dfd = open(cfg->image_node, O_RDWR | O_CLOEXEC | O_NOCTTY);
+		if (dfd < 0) {
+			snprintf(errbuf, errlen, "vm image %s: %s",
+			    cfg->image_node, strerror(errno));
+			session_vm_files_close(cfg);
+			return (-1);
+		}
+		if (dfd < 3 || fstat(dfd, &st) != 0 || !S_ISBLK(st.st_mode)) {
+			snprintf(errbuf, errlen,
+			    "vm image %s: not a block device", cfg->image_node);
+			(void)close(dfd);
+			session_vm_files_close(cfg);
+			return (-1);
+		}
+		cfg->disk_fd = dfd;
+		warnx("session %s: disk (encrypted image) %s", name,
+		    cfg->image_node);
 	}
 	if (cfg->kernel_path == NULL && cfg->disk_path == NULL)
 		return (0);
@@ -2571,6 +2617,65 @@ setup_rootfs(const struct session_config *cfg)
 	 */
 	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
 		return (-1);
+
+	/*
+	 * Image-backed container (M7 double-FDE): the root is the decrypted
+	 * dm-crypt block device the monitor mapped, not a directory.  Mount its
+	 * filesystem onto a staging dir and pivot into it.  image != NULL means
+	 * the plaintext rootfs is IGNORED (session.h contract), which the
+	 * monitor's validation already guarantees (image and a real rootfs are
+	 * mutually exclusive).  The node is root-owned 0600 on the host and
+	 * still resolves here: this mount namespace is private but shares the
+	 * host's tree until the pivot below.
+	 */
+	if (cfg->image != NULL) {
+		/*
+		 * Fail closed: image presence makes the encrypted branch
+		 * mandatory.  An empty node here means the monitor did not stand
+		 * up the mapping -- refuse, never fall through to the plaintext
+		 * rootfs path below (session.h: no plaintext fallback).
+		 */
+		if (cfg->image_node[0] == '\0')
+			return (-1);
+		if (snprintf_safe(staging, sizeof(staging),
+		    "/tmp/.session_XXXXXX") != 0)
+			return (-1);
+		if (mkdtemp(staging) == NULL)
+			return (-1);
+		/*
+		 * The image filesystem is XFS (the installer/rescue mkfs.xfs it
+		 * inside the LUKS2 image; see [[xfs-over-ext]]).  MS_NODEV +
+		 * MS_NOSUID: unlike a supply-chain rootfs, this image is the
+		 * world's own WRITABLE store, so a compromised session could
+		 * plant a device node or a setuid-root binary in it for the next
+		 * boot -- bar both.  A container fabricates its own /dev after
+		 * the pivot regardless.
+		 */
+		/*
+		 * nouuid: per-world images are cloned from a golden template and
+		 * share its superblock UUID; XFS refuses a second mount of a
+		 * duplicate UUID, so two template-derived worlds could not run at
+		 * once without it.  The mount is namespaced and single-writer
+		 * (the dm-crypt flock), so skipping the UUID check is safe.
+		 */
+		if (mount(cfg->image_node, staging, "xfs",
+		    MS_NODEV | MS_NOSUID, "nouuid") != 0) {
+			(void)rmdir(staging);
+			return (-1);
+		}
+		if (chdir(staging) != 0)
+			return (-1);
+		if (snprintf_safe(oldroot, sizeof(oldroot), "%s/.old_root",
+		    staging) != 0)
+			return (-1);
+		if (mkdir(oldroot, 0700) != 0 && errno != EEXIST)
+			return (-1);
+		if (do_pivot_root(staging, oldroot) != 0)
+			return (-1);
+		if (chdir("/") != 0)
+			return (-1);
+		return (setup_rootfs_inner(cfg));
+	}
 
 	rootfs = cfg->rootfs;
 

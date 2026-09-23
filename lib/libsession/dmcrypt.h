@@ -31,6 +31,8 @@
  */
 struct dmcrypt {
 	char	name[128];	/* DM device name (DM_NAME_LEN)		*/
+	int	img_fd;		/* the backing image, held for the	*/
+				/* one-writer LOCK_EX flock's life; -1	*/
 	int	loop_fd;	/* held open for the mapping's life; -1	*/
 	int	loop_nr;	/* /dev/loop<nr>, -1 if none		*/
 	dev_t	dev;		/* the dm block device			*/
@@ -48,12 +50,23 @@ struct dmcrypt {
 #define DMCRYPT_LUKS2_OFFSET_SECTORS	(16 * 1024 * 1024 / 512)	/* 32768 */
 
 /*
- * Open `image` (a regular file, opened once with O_NOFOLLOW -- no path is
- * re-resolved, so a swap cannot make the checks and the mapping disagree) as a
- * dm-crypt device, and mknod its block node at `node_path` (the daemonless dom0
- * has no udev to create /dev/mapper/<name>).  The dm device name is generated
- * here -- random and opaque (dc->name), never caller-supplied -- so it cannot
- * collide and `dmsetup ls` leaks nothing about which world is mounted.
+ * Map the already-open image `ifd` as a dm-crypt device, and mknod its block
+ * node at `node_path` (the daemonless dom0 has no udev to create
+ * /dev/mapper/<name>).  `ifd` is the caller's O_RDWR descriptor for the backing
+ * file: passing the fd (not a path) is what makes this TOCTOU-proof -- the very
+ * inode the monitor validated (S_ISREG, root-owned, no-symlink openat2) is the
+ * one mapped; nothing re-resolves a path a swap could redirect.  dmcrypt_open
+ * TAKES OWNERSHIP of ifd on both success and failure: on success it is stored
+ * in dc->img_fd and closed by dmcrypt_close; on failure it is closed before
+ * return.  The dm device name is generated here -- random and opaque
+ * (dc->name), never caller-supplied -- so it cannot collide and `dmsetup ls`
+ * leaks nothing about which world is mounted.
+ *
+ * A LOCK_EX|LOCK_NB flock is taken on ifd and held (via dc->img_fd) for the
+ * mapping's whole life: this is the one-writer-per-image guard.  A second
+ * dmcrypt_open of the same backing inode -- two sessions naming one image --
+ * fails here instead of standing up a second loop+crypt over the same bytes and
+ * corrupting them.
  *
  * `key` is `keylen` raw bytes (64 for aes-256-xts); for a LUKS2 image it is the
  * VOLUME key.  `data_offset` is the device start sector of the plaintext data:
@@ -66,6 +79,9 @@ struct dmcrypt {
  *
  * CALLER CONTRACTS (root only: CAP_SYS_ADMIN + /dev/loop-control +
  * /dev/mapper/control):
+ *   - `ifd` must already be validated: a regular file (S_ISREG), root-owned,
+ *     opened with no symlink in its resolution (openat2 RESOLVE_NO_SYMLINKS).
+ *     dmcrypt_open re-fstats it for size but trusts the caller's policy checks.
  *   - The MONITOR must own this: a mapping is host-global kernel state that
  *     outlives the session's namespaced children, so dmcrypt_close MUST run in
  *     a process that outlives the session (the privsep monitor, unconditionally
@@ -73,9 +89,9 @@ struct dmcrypt {
  *     mapping a later decoy/rescue boot could read.  Do NOT call this from the
  *     container grandchild.
  *   - `key` is the caller's; wipe it (explicit_bzero) at last use.
- *   - `image` and `node_path` must live in root-only directories.
+ *   - `node_path` must live in a root-only directory.
  */
-int	dmcrypt_open(const char *image, const uint8_t *key, size_t keylen,
+int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	    uint64_t data_offset, const char *node_path, struct dmcrypt *dc);
 
 /*

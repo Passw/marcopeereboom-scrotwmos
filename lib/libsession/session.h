@@ -79,6 +79,17 @@
 #define SESSION_MOUNTS_MAX	32
 #define SESSION_ENV_MAX		32
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
+#define SESSION_DATA_KEY_LEN	64	/* keys_data_key: raw aes-256-xts key */
+/*
+ * The one root-only directory encrypted session images live under.  The
+ * monitor opens an image with openat2 RESOLVE_BENEATH under this dir, so a
+ * compromised compositor cannot name an arbitrary root-owned file and turn the
+ * VM-disk/dm-crypt path into an arbitrary-file read primitive.  CONTRACT for
+ * the swmdata unlock/installer: mount the per-appliance image store here (it is
+ * on the FDE swmdata pool; see doc/open-questions.html /pool).  Fail-closed: if
+ * this dir is absent, image sessions are refused.
+ */
+#define SESSION_IMAGE_ROOT	"/swmdata/images"
 /*
  * The most a kernel or initramfs may be.  Its own cap, no longer tied
  * to the guest's RAM: RAM is now per-session (session_ram) and can be
@@ -148,9 +159,9 @@ struct session_config {
 	 * NOT here and NEVER crosses the wire: the monitor supplies the per-world
 	 * key from libkeys (keys_data_key), so this struct carries only the path.
 	 *
-	 * CONSUMER CONTRACTS (for the code that opens the image; a
-	 * bare path here is validated absolute/no-'..' in helper_validate, no
-	 * more):
+	 * CONSUMER CONTRACTS (enforced by the monitor-open path; a bare path here
+	 * is validated absolute/no-'..' in helper_validate, then confined and
+	 * mapped by the monitor):
 	 *   - image != NULL => rootfs is IGNORED for the backing store, and an
 	 *     image-open failure is FATAL: the session must NOT fall back to
 	 *     mounting the plaintext rootfs (fail closed).  A config with both a
@@ -170,6 +181,23 @@ struct session_config {
 	 *     session_template_lock) so two sessions cannot map one backing file.
 	 */
 	const char		*image;		/* encrypted session image path */
+	/*
+	 * The per-session key for `image` (keys_data_key, raw aes-256-xts).  The
+	 * compositor derives it from the world master (post-boot unlock) and it
+	 * crosses the privsep wire in the request HEADER as raw bytes -- NOT the
+	 * string table, and never a path/log/argv.  The monitor uses it once for
+	 * dmcrypt_open, then both sides explicit_bzero their copy.  have_data_key
+	 * gates it: 0 => no key (a plaintext session; image must be NULL too).
+	 */
+	uint8_t			 data_key[SESSION_DATA_KEY_LEN];
+	int			 have_data_key;
+	/*
+	 * The dm-crypt block node the monitor mknod'd for `image`.  NOT a
+	 * wire field: the monitor fills it after it opens the mapping, and the
+	 * launch path (container mount / VM disk) reads it from the fork-copied
+	 * cfg.  Empty when there is no image.
+	 */
+	char			 image_node[SESSION_PATH_MAX];
 	const char		*socket_path;	/* unused in custom mode */
 	const char		*daemon_path;	/* binary to exec (inside rootfs) */
 	/*

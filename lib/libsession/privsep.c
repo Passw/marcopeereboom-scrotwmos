@@ -33,6 +33,7 @@
 #include "lib/libsession/helper.h"
 #include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/dmcrypt.h"
 
 #include <err.h>
 #include <errno.h>
@@ -53,9 +54,12 @@
 
 #include <sys/reboot.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #ifdef __linux__
 #include <linux/netlink.h>
+#include <linux/openat2.h>
 #endif
 
 /* Maximum sessions the monitor tracks concurrently. */
@@ -66,11 +70,21 @@
 
 /* Monitor-side session tracking. */
 struct monitor_session {
-	char	name[SESSION_NAME_MAX];
-	pid_t	child_pid;
-	uid_t	uid;		/* session_uid, for the uniqueness check */
-	int	active;
-	int	lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
+	char		name[SESSION_NAME_MAX];
+	pid_t		child_pid;
+	uid_t		uid;		/* session_uid, for the uniqueness check */
+	int		active;
+	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
+	/*
+	 * The layer-2 dm-crypt mapping for an encrypted session image.  The
+	 * MONITOR owns it: the mapping is host-global kernel state that outlives
+	 * the session's namespaced children, so it must be torn down here,
+	 * unconditionally, on session exit -- a crashed world must not strand a
+	 * live decrypted mapping a later decoy/rescue boot could read.
+	 * have_dc gates dc: dmcrypt_close on a zeroed handle would close fd 0.
+	 */
+	int		have_dc;
+	struct dmcrypt	dc;
 };
 
 int				privsep_monitor_fd = -1;
@@ -385,6 +399,67 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 			(void)snprintf(errbuf, errlen, "image contains '..'");
 			return (-1);
 		}
+		/*
+		 * An image IS the backing store -- only a container or a VM has
+		 * one, and it replaces the rootfs entirely.  A config that also
+		 * names a real rootfs (anything but the VM's "/" placeholder) is
+		 * ambiguous about where the root comes from; refuse it rather
+		 * than silently pick one (session.h: image != NULL => rootfs is
+		 * ignored, both-real is a validate-time error).
+		 */
+		if (cfg->kind != SESSION_KIND_CONTAINER &&
+		    cfg->kind != SESSION_KIND_VM) {
+			(void)snprintf(errbuf, errlen,
+			    "image is for container or vm sessions");
+			return (-1);
+		}
+		if (cfg->rootfs != NULL && cfg->rootfs[0] != '\0' &&
+		    strcmp(cfg->rootfs, "/") != 0) {
+			(void)snprintf(errbuf, errlen,
+			    "image and rootfs are mutually exclusive");
+			return (-1);
+		}
+		/*
+		 * The image IS the VM disk, so it also excludes disk_path (and
+		 * the VM's other files): if both were set, session_vm_files_open
+		 * would open the decrypted mapper node into disk_fd and then let
+		 * disk_path overwrite it -- leaking the root block-device fd and
+		 * booting the plaintext disk while the key was already spent.
+		 * Fail closed at the gate.
+		 */
+		if ((cfg->disk_path != NULL && cfg->disk_path[0] != '\0') ||
+		    (cfg->kernel_path != NULL && cfg->kernel_path[0] != '\0') ||
+		    (cfg->initrd_path != NULL && cfg->initrd_path[0] != '\0')) {
+			(void)snprintf(errbuf, errlen,
+			    "image excludes disk_path/kernel/initrd");
+			return (-1);
+		}
+		/*
+		 * A template's crash-dirty mark is an xattr on the disk inode; an
+		 * image's disk is an ephemeral mknod'd block node (no user.*
+		 * xattrs, mknod'd fresh every boot), so image + template is
+		 * incoherent -- refuse it rather than fail obscurely in
+		 * session_template_lock.
+		 */
+		if (cfg->sclass == SESSION_CLASS_TEMPLATE) {
+			(void)snprintf(errbuf, errlen,
+			    "image sessions cannot be templates");
+			return (-1);
+		}
+		/*
+		 * Fail closed: an image with no key cannot be decrypted, and the
+		 * consumer must NEVER fall back to a plaintext store.  Reject at
+		 * the gate rather than let a keyless image reach dmcrypt_open.
+		 */
+		if (!cfg->have_data_key) {
+			(void)snprintf(errbuf, errlen,
+			    "image requires a data key");
+			return (-1);
+		}
+	} else if (cfg->have_data_key) {
+		/* A key with nothing to open is a compositor bug or an attack. */
+		(void)snprintf(errbuf, errlen, "data key without an image");
+		return (-1);
 	}
 
 	/*
@@ -462,10 +537,34 @@ monitor_alloc_session(void)
 	int	i;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!msessions[i].active)
+		if (!msessions[i].active) {
+			/*
+			 * Belt and suspenders: every exit path already clears
+			 * have_dc/lock_fd, but zero the reused slot so a future
+			 * missed teardown can never present a stale live dc (or a
+			 * stale lock_fd) as a fresh session.
+			 */
+			memset(&msessions[i], 0, sizeof(msessions[i]));
+			msessions[i].lock_fd = -1;
 			return (&msessions[i]);
+		}
 	}
 	return (NULL);
+}
+
+/*
+ * Tear down a session's layer-2 dm-crypt mapping, if it has one.  Called
+ * from every session-exit path (reap, kill-all, DESTROY, and the create
+ * failure paths): the mapping is host-global kernel state, so it must come
+ * down unconditionally whenever the session it belongs to goes away.
+ */
+static void
+monitor_session_release_dc(struct monitor_session *ms)
+{
+	if (!ms->have_dc)
+		return;
+	(void)dmcrypt_close(&ms->dc);
+	ms->have_dc = 0;
 }
 
 static void
@@ -588,6 +687,7 @@ reap_sessions(void)
 				session_template_unlock(msessions[i].lock_fd,
 				    WIFEXITED(status) && WEXITSTATUS(status) == 0);
 				msessions[i].lock_fd = -1;
+				monitor_session_release_dc(&msessions[i]);
 				(void)session_cleanup(msessions[i].name);
 				msessions[i].active = 0;
 				break;
@@ -609,6 +709,7 @@ kill_all_sessions(void)
 			 * so it stays dirty (not a clean exit). */
 			session_template_unlock(msessions[i].lock_fd, 0);
 			msessions[i].lock_fd = -1;
+			monitor_session_release_dc(&msessions[i]);
 			(void)session_cleanup(msessions[i].name);
 			msessions[i].active = 0;
 		}
@@ -618,6 +719,165 @@ kill_all_sessions(void)
 /* ------------------------------------------------------------------ */
 /* Monitor request handlers                                           */
 /* ------------------------------------------------------------------ */
+
+/* Root-only directory for the dm-crypt mapper nodes (mode 0700). */
+#define MONITOR_IMAGE_NODE_DIR	SEAT_SOCK_DIR "/img"
+
+/*
+ * Open a session image for the monitor to map.  The path is the untrusted
+ * compositor's word and the monitor opens it as root, so the resolution is
+ * confined AND hardened: the image must live under SESSION_IMAGE_ROOT, and
+ * openat2 resolves it RESOLVE_BENEATH that directory (cannot escape it) with
+ * RESOLVE_NO_SYMLINKS (no symlink component anywhere -- no swap can point the
+ * open at another inode).  Without the confinement, a compromised compositor
+ * could name ANY root-owned file plus its own key and turn the VM-disk/dm-crypt
+ * path into an arbitrary-file read primitive (the guest reads a known transform
+ * of the file's bytes).  The result must also be a regular file owned by root.
+ * The fd, not the path, is then handed to dmcrypt_open, so the very inode
+ * validated here is the one mapped -- no TOCTOU window.
+ *
+ * Returns an owned fd, or -1 with errbuf filled.
+ */
+static int
+monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
+{
+	struct open_how	how;
+	struct stat	st;
+	const char	*rel;
+	size_t		 rootlen;
+	int		 dirfd, fd;
+
+	/*
+	 * Must be under the image store.  Strip the "root/" prefix to a path
+	 * relative to the store dirfd; RESOLVE_BENEATH then guarantees it cannot
+	 * climb back out even if the prefix check were somehow fooled (it is not:
+	 * helper_validate already barred '..', and RESOLVE_NO_SYMLINKS bars
+	 * symlink escapes).
+	 */
+	rootlen = strlen(SESSION_IMAGE_ROOT);
+	if (strncmp(image, SESSION_IMAGE_ROOT "/", rootlen + 1) != 0) {
+		(void)snprintf(errbuf, errlen,
+		    "image %s: outside the image store", image);
+		return (-1);
+	}
+	rel = image + rootlen + 1;
+
+	dirfd = open(SESSION_IMAGE_ROOT, O_DIRECTORY | O_PATH | O_CLOEXEC);
+	if (dirfd < 0) {
+		(void)snprintf(errbuf, errlen, "image store %s: %s",
+		    SESSION_IMAGE_ROOT, strerror(errno));
+		return (-1);
+	}
+	memset(&how, 0, sizeof(how));
+	how.flags = (uint64_t)(O_RDWR | O_CLOEXEC | O_NOCTTY);
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
+	fd = (int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
+	(void)close(dirfd);
+	if (fd < 0) {
+		(void)snprintf(errbuf, errlen, "image %s: open: %s", image,
+		    strerror(errno));
+		return (-1);
+	}
+	/* Stdio closed would make the image fd 0: never an option. */
+	if (fd < 3) {
+		(void)snprintf(errbuf, errlen, "image %s: stdio is not open",
+		    image);
+		(void)close(fd);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0) {
+		(void)snprintf(errbuf, errlen, "image %s: fstat: %s", image,
+		    strerror(errno));
+		(void)close(fd);
+		return (-1);
+	}
+	if (!S_ISREG(st.st_mode)) {
+		(void)snprintf(errbuf, errlen, "image %s: not a regular file",
+		    image);
+		(void)close(fd);
+		return (-1);
+	}
+	if (st.st_uid != 0) {
+		(void)snprintf(errbuf, errlen, "image %s: not root-owned", image);
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * Stand up the layer-2 dm-crypt mapping for cfg->image and record it on the
+ * monitor session (ms owns the handle for the session's life).  Fills
+ * cfg->image_node with the mapper node path the launch path mounts (container)
+ * or opens as the disk (VM).  cfg->data_key is the caller's; the caller wipes
+ * it after this returns.  Returns 0, or -1 with errbuf filled and ms->have_dc
+ * left 0 (nothing to release).
+ */
+static int
+monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
+    char *errbuf, size_t errlen)
+{
+	char	node[SESSION_PATH_MAX];
+	int	ifd;
+
+	/* The mapper-node directory: root-only, created on first use. */
+	if (mkdir(SEAT_SOCK_DIR, 0700) != 0 && errno != EEXIST) {
+		(void)snprintf(errbuf, errlen, "image node dir %s: %s",
+		    SEAT_SOCK_DIR, strerror(errno));
+		return (-1);
+	}
+	if (mkdir(MONITOR_IMAGE_NODE_DIR, 0700) != 0 && errno != EEXIST) {
+		(void)snprintf(errbuf, errlen, "image node dir %s: %s",
+		    MONITOR_IMAGE_NODE_DIR, strerror(errno));
+		return (-1);
+	}
+	if (snprintf(node, sizeof(node), "%s/%s", MONITOR_IMAGE_NODE_DIR,
+	    cfg->name) >= (int)sizeof(node)) {
+		(void)snprintf(errbuf, errlen, "image node path too long");
+		return (-1);
+	}
+
+	/*
+	 * Open + map, with a short bounded retry.  A just-torn-down mapping of
+	 * the same image can briefly still hold the one-writer flock (the loop's
+	 * fput of the backing file can be deferred past dmcrypt_close), so a fast
+	 * "destroy world X; recreate world X" would otherwise fail spuriously on
+	 * flock.  A handful of short waits covers that window; a genuinely bad
+	 * image just fails after them.
+	 */
+	{
+		int	tries;
+
+		for (tries = 0; ; tries++) {
+			ifd = monitor_open_image_fd(cfg->image, errbuf, errlen);
+			if (ifd < 0)
+				return (-1);	/* confinement/stat error: no retry */
+			/* dmcrypt_open owns ifd (closes it on failure too). */
+			if (dmcrypt_open(ifd, cfg->data_key, SESSION_DATA_KEY_LEN,
+			    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &ms->dc) == 0)
+				break;
+			if (tries >= 4) {
+				(void)snprintf(errbuf, errlen,
+				    "image %s: cannot open the dm-crypt mapping",
+				    cfg->name);
+				return (-1);
+			}
+			{
+				struct timespec	ts = { 0, 40000000 };	/* 40 ms */
+
+				(void)nanosleep(&ts, NULL);
+			}
+		}
+	}
+	ms->have_dc = 1;
+	if (strlcpy(cfg->image_node, ms->dc.node, sizeof(cfg->image_node)) >=
+	    sizeof(cfg->image_node)) {
+		monitor_session_release_dc(ms);
+		(void)snprintf(errbuf, errlen, "image node path too long");
+		return (-1);
+	}
+	return (0);
+}
 
 /*
  * Handle CREATE request.
@@ -635,7 +895,7 @@ handle_create(int ctl_fd)
 	struct helper_req	 hdr;
 	struct helper_resp	 resp;
 	struct session_config	 cfg;
-	struct monitor_session	*ms;
+	struct monitor_session	*ms = NULL;
 	uint8_t			*strtab;
 	char			 errbuf[256];
 	char			 name_copy[SESSION_NAME_MAX];
@@ -643,10 +903,17 @@ handle_create(int ctl_fd)
 	pid_t			 child_pid;
 	int			 bus_fd, i, lock_fd = -1;
 
-	/* Read request header. */
+	/*
+	 * Read request header.  It IS the image key (hdr.data_key), so every
+	 * fatal return from here to the post-deserialize wipe below goes through
+	 * fatal_wipe: it scrubs the key off the stack and frees strtab (NULL on
+	 * the pre-alloc rungs; free(NULL) is fine).  A truncated header may hold
+	 * a partial key; wipe it too.
+	 */
+	strtab = NULL;
 	if (readn(ctl_fd, &hdr, sizeof(hdr)) != 0) {
 		warnx("monitor: failed to read CREATE header");
-		return (-1);	/* stream dead */
+		goto fatal_wipe;	/* stream dead */
 	}
 
 	/*
@@ -657,30 +924,28 @@ handle_create(int ctl_fd)
 	if (hdr.magic != HELPER_MAGIC_REQ) {
 		warnx("monitor: bad CREATE request magic: 0x%08x",
 		    hdr.magic);
-		return (-1);
+		goto fatal_wipe;
 	}
 	if (hdr.version != HELPER_VERSION) {
 		warnx("monitor: bad CREATE version: %u", hdr.version);
-		return (-1);
+		goto fatal_wipe;
 	}
 	if (hdr.str_total > HELPER_STR_MAX) {
 		warnx("monitor: CREATE string table too large: %u",
 		    hdr.str_total);
-		return (-1);
+		goto fatal_wipe;
 	}
 
 	/* Read string table — after this, the full message is consumed. */
-	strtab = NULL;
 	if (hdr.str_total > 0) {
 		strtab = malloc(hdr.str_total);
 		if (strtab == NULL) {
 			send_error(ctl_fd, "malloc failed");
-			return (-1);	/* can't drain, fatal */
+			goto fatal_wipe;	/* can't drain, fatal */
 		}
 		if (readn(ctl_fd, strtab, hdr.str_total) != 0) {
 			warnx("monitor: failed to read string table");
-			free(strtab);
-			return (-1);	/* stream dead */
+			goto fatal_wipe;	/* stream dead */
 		}
 	}
 
@@ -698,10 +963,22 @@ handle_create(int ctl_fd)
 	 * helper_req_deserialize memset the config, so cfg.argv is NULL or a
 	 * valid array on every path from here, and out_free frees it safely.
 	 */
-	if (helper_req_deserialize(&hdr, strtab, hdr.str_total,
-	    &cfg, errbuf, sizeof(errbuf)) != 0) {
-		send_error(ctl_fd, errbuf);
-		goto out_free;
+	{
+		int	drv;
+
+		drv = helper_req_deserialize(&hdr, strtab, hdr.str_total,
+		    &cfg, errbuf, sizeof(errbuf));
+		/*
+		 * The image key was copied into cfg (or not); the wire header's
+		 * copy is done with either way -- wipe it now.  cfg->data_key is
+		 * wiped once the monitor has used it (after monitor_image_setup)
+		 * and, on every error funnel, at out_free.
+		 */
+		explicit_bzero(hdr.data_key, sizeof(hdr.data_key));
+		if (drv != 0) {
+			send_error(ctl_fd, errbuf);
+			goto out_free;
+		}
 	}
 
 	/*
@@ -788,6 +1065,22 @@ handle_create(int ctl_fd)
 		name_copy[0] = '\0';
 
 	/*
+	 * The layer-2 encrypted image, if any: the monitor opens the dm-crypt
+	 * mapping HERE (root; ioctl-only) before the launch, so the container
+	 * can mount the decrypted node and the VM can open it as its disk.  The
+	 * mapping is recorded on ms and torn down unconditionally on session
+	 * exit (monitor_session_release_dc).  The key is used only here; it is
+	 * wiped from cfg immediately after, whether or not there was an image.
+	 */
+	if (cfg.image != NULL &&
+	    monitor_image_setup(ms, &cfg, errbuf, sizeof(errbuf)) != 0) {
+		explicit_bzero(cfg.data_key, sizeof(cfg.data_key));
+		send_error(ctl_fd, errbuf);
+		goto out_free;
+	}
+	explicit_bzero(cfg.data_key, sizeof(cfg.data_key));
+
+	/*
 	 * A VM's files are opened here, by the monitor, as the session's
 	 * own uid (run_uid is the session_uid after the flip above), hashed
 	 * and recorded, and reach the VMM as descriptors with the digests
@@ -872,6 +1165,8 @@ handle_create(int ctl_fd)
 		 * clean.  A transient launch failure then needs resume again.
 		 */
 		session_template_unlock(lock_fd, 0);
+		/* The launch never happened: tear the image mapping back down. */
+		monitor_session_release_dc(ms);
 		/* Clean up partially-created cgroup. */
 		(void)session_cleanup(name_copy);
 		free((void *)cfg.argv);
@@ -900,6 +1195,7 @@ handle_create(int ctl_fd)
 		/* Killed mid-update: leave the template dirty. */
 		session_template_unlock(ms->lock_fd, 0);
 		ms->lock_fd = -1;
+		monitor_session_release_dc(ms);
 		(void)session_cleanup(name_copy);
 		ms->active = 0;
 	}
@@ -925,9 +1221,29 @@ out_files:
 	session_vm_files_close(&cfg);
 	/* FALLTHROUGH */
 out_free:
+	/*
+	 * A dm-crypt mapping stood up before the failure must come down: the
+	 * session never launched, so nothing else will release it.  Safe when
+	 * ms is NULL (early failures) or has no mapping (have_dc gates it).
+	 * cfg->data_key was already wiped after monitor_image_setup on every
+	 * path that reaches here past it; wipe again to cover the paths before.
+	 */
+	explicit_bzero(cfg.data_key, sizeof(cfg.data_key));
+	if (ms != NULL)
+		monitor_session_release_dc(ms);
 	free((void *)cfg.argv);
 	free(strtab);
 	return (0);
+
+	/*
+	 * Fatal (stream-desync) exits from the header/string-table reads, before
+	 * the config exists.  The key still sits in hdr; scrub it before the
+	 * monitor unwinds.  Returns -1 so the dispatcher tears the monitor down.
+	 */
+fatal_wipe:
+	explicit_bzero(hdr.data_key, sizeof(hdr.data_key));
+	free(strtab);
+	return (-1);
 }
 
 /*
@@ -1005,6 +1321,7 @@ handle_destroy(int ctl_fd)
 	 */
 	session_template_unlock(ms->lock_fd, 0);
 	ms->lock_fd = -1;
+	monitor_session_release_dc(ms);
 	(void)session_cleanup(ms->name);
 	ms->active = 0;
 

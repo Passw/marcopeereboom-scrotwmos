@@ -52,7 +52,22 @@ static int	tests_run, tests_passed, tests_skipped;
 #define PAT_LEN		4096
 
 static char	dir[] = "/tmp/dmcrypt-test.XXXXXX";
-static char	img[128], node[128];
+static char	img[128], img2[128], node[128];
+
+/*
+ * dmcrypt_open now takes an already-open, caller-validated O_RDWR fd (the
+ * monitor opens the image confined; passing the fd, not the path, is what
+ * makes the mapping TOCTOU-proof) and OWNS it thereafter.  Open one here.
+ */
+static int
+open_img_fd(const char *path)
+{
+	int	fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+
+	if (fd < 0)
+		perror("open image");
+	return (fd);
+}
 
 /* Two distinct 64-byte aes-xts keys. */
 static uint8_t	key_a[64];
@@ -71,7 +86,16 @@ make_image(void)
 	 * nodes on /dev or /run, never on a nodev scratch dir.
 	 */
 	(void)snprintf(node, sizeof(node), "/dev/dmcrypt-test-%d", (int)getpid());
+	(void)snprintf(img2, sizeof(img2), "%s/img2", dir);
 	fd = open(img, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return (-1);
+	if (ftruncate(fd, (off_t)IMG_BYTES) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	fd = open(img2, O_RDWR | O_CREAT | O_TRUNC, 0600);
 	if (fd < 0)
 		return (-1);
 	if (ftruncate(fd, (off_t)IMG_BYTES) != 0) {
@@ -162,7 +186,8 @@ main(void)
 
 	/* Probe: a plain open must work if the dm-crypt target exists. */
 	TEST("open a plain image (offset 0) with key A");
-	if (dmcrypt_open(img, key_a, sizeof(key_a), 0, node, &dc) != 0) {
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	    &dc) != 0) {
 		SKIPM("kernel has no dm-crypt target (CONFIG_DM_CRYPT)");
 		goto cleanup;
 	}
@@ -189,7 +214,8 @@ main(void)
 		FAILM("plaintext leaked to the backing image");
 
 	TEST("reopen with the SAME key round-trips the pattern");
-	if (dmcrypt_open(img, key_a, sizeof(key_a), 0, node, &dc) != 0)
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	    &dc) != 0)
 		FAILM("reopen with key A failed");
 	else {
 		int	ok = read_head(node, back) == 0 && all_val(back, 0x11);
@@ -202,7 +228,8 @@ main(void)
 	}
 
 	TEST("reopen with a WRONG key yields garbage, not the pattern");
-	if (dmcrypt_open(img, key_b, sizeof(key_b), 0, node, &dc) != 0)
+	if (dmcrypt_open(open_img_fd(img), key_b, sizeof(key_b), 0, node,
+	    &dc) != 0)
 		FAILM("reopen with key B failed");
 	else {
 		int	garbage = read_head(node, back) == 0 &&
@@ -216,7 +243,7 @@ main(void)
 	}
 
 	TEST("a LUKS-offset open of a non-LUKS image is refused");
-	if (dmcrypt_open(img, key_a, sizeof(key_a),
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a),
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &dc) == -1)
 		PASS();
 	else {
@@ -224,15 +251,48 @@ main(void)
 		FAILM("mapped a non-LUKS image at a LUKS offset");
 	}
 
-	TEST("two opens get distinct opaque names (no collision)");
-	if (dmcrypt_open(img, key_a, sizeof(key_a), 0, node, &dc) == 0) {
+	/*
+	 * One writer per image: a second open of the SAME backing inode, while
+	 * the first mapping is live, must be refused by the LOCK_EX flock -- two
+	 * loop+crypt stacks over one file would corrupt it.
+	 */
+	TEST("a second open of a live image is refused (one-writer flock)");
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	    &dc) != 0)
+		FAILM("first open for the lock test failed");
+	else {
+		char	node2[128];
+		int	blocked;
+
+		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
+		    (int)getpid());
+		/* Same image, different node: must fail on the flock. */
+		blocked = dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0,
+		    node2, &dc2) != 0;
+		if (!blocked)
+			(void)dmcrypt_close(&dc2);
+		(void)dmcrypt_close(&dc);
+		if (blocked)
+			PASS();
+		else
+			FAILM("a second mapping of one image was allowed");
+	}
+
+	/*
+	 * Distinct images get distinct opaque names -- the name is random, not
+	 * derived from the path, so `dmsetup ls` leaks nothing about which world
+	 * is mounted.
+	 */
+	TEST("two images get distinct opaque names (no collision)");
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	    &dc) == 0) {
 		char	node2[128];
 		int	ok2;
 
 		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
 		    (int)getpid());
-		ok2 = dmcrypt_open(img, key_a, sizeof(key_a), 0, node2, &dc2)
-		    == 0 && strcmp(dc.name, dc2.name) != 0;
+		ok2 = dmcrypt_open(open_img_fd(img2), key_a, sizeof(key_a), 0,
+		    node2, &dc2) == 0 && strcmp(dc.name, dc2.name) != 0;
 		if (ok2)
 			(void)dmcrypt_close(&dc2);
 		(void)dmcrypt_close(&dc);
@@ -245,6 +305,7 @@ main(void)
 
 cleanup:
 	(void)unlink(img);
+	(void)unlink(img2);
 	(void)unlink(node);
 	(void)rmdir(dir);
 done:

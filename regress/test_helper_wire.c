@@ -301,6 +301,79 @@ test_null_strings(void)
 	PASS("test_null_strings");
 }
 
+/* --- data_key (encrypted image key travels in the header) ---------------- */
+
+static void
+test_data_key(void)
+{
+	struct session_config	in, out;
+	struct helper_req	hdr;
+	uint8_t			*strtab;
+	size_t			 strtab_len;
+	char			 errbuf[256];
+	uint8_t			 key[SESSION_DATA_KEY_LEN];
+	size_t			 i;
+
+	for (i = 0; i < sizeof(key); i++)
+		key[i] = (uint8_t)(0xC0 + i);
+
+	memset(&in, 0, sizeof(in));
+	in.name = "vault";
+	in.image = "/srv/enc/vault.img";
+	in.kind = SESSION_KIND_CONTAINER;
+	in.have_data_key = 1;
+	memcpy(in.data_key, key, sizeof(key));
+
+	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
+	    "serialize failed");
+	/* The key rides the fixed header, not the string table. */
+	ASSERT(hdr.have_data_key == 1, "have_data_key not set in header");
+	ASSERT(memcmp(hdr.data_key, key, sizeof(key)) == 0,
+	    "data_key not in header");
+
+	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
+	ASSERT(out.have_data_key == 1, "have_data_key lost");
+	ASSERT(memcmp(out.data_key, key, sizeof(key)) == 0,
+	    "data_key roundtrip mismatch");
+
+	free(strtab);
+	PASS("test_data_key");
+}
+
+static void
+test_no_data_key(void)
+{
+	struct session_config	in, out;
+	struct helper_req	hdr;
+	uint8_t			*strtab;
+	size_t			 strtab_len;
+	char			 errbuf[256];
+	uint8_t			 zero[SESSION_DATA_KEY_LEN];
+
+	memset(zero, 0, sizeof(zero));
+
+	memset(&in, 0, sizeof(in));
+	in.name = "plain";
+	in.rootfs = "/var/rootfs/plain";
+	in.net = SESSION_NET_NONE;
+
+	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
+	    "serialize failed");
+	ASSERT(hdr.have_data_key == 0, "have_data_key should be 0");
+	ASSERT(memcmp(hdr.data_key, zero, sizeof(zero)) == 0,
+	    "data_key should be zero when unset");
+
+	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
+	ASSERT(out.have_data_key == 0, "have_data_key should stay 0");
+	ASSERT(memcmp(out.data_key, zero, sizeof(zero)) == 0,
+	    "data_key should stay zero");
+
+	free(strtab);
+	PASS("test_no_data_key");
+}
+
 /* --- max mounts ---------------------------------------------------------- */
 
 static void
@@ -566,6 +639,8 @@ main(void)
 	test_custom_mode();
 	test_empty_strings();
 	test_null_strings();
+	test_data_key();
+	test_no_data_key();
 	test_max_mounts();
 	test_bad_magic();
 	test_bad_version();

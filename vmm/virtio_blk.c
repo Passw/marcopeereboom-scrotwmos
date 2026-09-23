@@ -521,23 +521,28 @@ vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 }
 
 /*
- * The disk is a regular file, open read-write and plain — no
- * O_APPEND, which makes the kernel ignore every offset we pass, no
- * O_DIRECT, which makes every unaligned guest buffer an error, no
- * O_PATH, which is not open at all — of whole sectors and at least
- * one.  Refused before the guest
- * exists, like the bus fd; a path never reaches us, so this is the
- * only check there is.  *size is the file's, for the caller that
- * goes on to use it.
+ * The disk is a regular file OR a block device, open read-write and plain
+ * — no O_APPEND, which makes the kernel ignore every offset we pass, no
+ * O_DIRECT, which makes every unaligned guest buffer an error, no O_PATH,
+ * which is not open at all — of whole sectors and at least one.  A block
+ * device is the layer-2 dm-crypt mapper node an encrypted-image session
+ * boots from: the monitor opened it and handed us the descriptor, so
+ * a path never reaches us either way and this fd check is the only one
+ * there is.  A block device reports st_size 0, so its size comes from
+ * lseek(SEEK_END) — no ioctl, which the VMM's seccomp filter would refuse;
+ * the seek does not disturb the pread/pwrite the data path uses (they carry
+ * their own offsets).  *size is the disk's, for the caller.
  */
 static int
 disk_check(int fd, off_t *size)
 {
 	struct stat	st;
+	off_t		sz;
 	int		fl;
 
-	if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		warnx("disk fd %d is not a regular file", fd);
+	if (fd < 0 || fstat(fd, &st) != 0 ||
+	    (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))) {
+		warnx("disk fd %d is not a regular file or block device", fd);
 		return (-1);
 	}
 	fl = fcntl(fd, F_GETFL);
@@ -550,12 +555,21 @@ disk_check(int fd, off_t *size)
 		    fd);
 		return (-1);
 	}
-	if (st.st_size <= 0 || st.st_size % VBLK_SECTOR != 0) {
+	if (S_ISBLK(st.st_mode)) {
+		sz = lseek(fd, 0, SEEK_END);
+		if (sz < 0) {
+			warnx("disk fd %d: cannot size block device", fd);
+			return (-1);
+		}
+	} else {
+		sz = st.st_size;
+	}
+	if (sz <= 0 || sz % VBLK_SECTOR != 0) {
 		warnx("disk fd %d: %lld bytes is not whole sectors", fd,
-		    (long long)st.st_size);
+		    (long long)sz);
 		return (-1);
 	}
-	*size = st.st_size;
+	*size = sz;
 	return (0);
 }
 

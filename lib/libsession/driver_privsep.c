@@ -247,9 +247,24 @@ privsep_create(struct session_config *cfg)
 	    (strtab_len > 0 &&
 	     writen(privsep_monitor_fd, strtab, strtab_len) != 0)) {
 		warnx("driver-privsep: failed to send create request");
+		/*
+		 * hdr AND the caller's cfg both hold the image key; do not leave
+		 * either behind (session.h: both sides wipe their copy).
+		 */
+		explicit_bzero(&hdr, sizeof(hdr));
+		explicit_bzero(cfg->data_key, sizeof(cfg->data_key));
+		cfg->have_data_key = 0;
 		free(strtab);
 		return (-1);
 	}
+	/*
+	 * The request is sent; wipe our copy of the image key -- from the wire
+	 * header and from the caller's long-lived config, the moment it is on
+	 * the wire.  The monitor is the only place it lives from here.
+	 */
+	explicit_bzero(&hdr, sizeof(hdr));
+	explicit_bzero(cfg->data_key, sizeof(cfg->data_key));
+	cfg->have_data_key = 0;
 	free(strtab);
 
 	/* Receive response with bus_fd via SCM_RIGHTS. */

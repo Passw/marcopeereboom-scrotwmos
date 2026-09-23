@@ -72,7 +72,7 @@ endif
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO)
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these two include; see lib/libswm/Makefile.
@@ -130,6 +130,18 @@ $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 
 $(B)/test_dmcrypt: test_dmcrypt.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+# LUKS2 interop probe: opens a cryptsetup-formatted image the dom0 way (ioctl-
+# only, at the pinned offset with the volume key).  Driven by, and only useful
+# with, scripts/appliance/verify-session-image-luks.sh (needs cryptsetup+root).
+$(B)/dmcrypt_luks_probe: dmcrypt_luks_probe.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dmcrypt_luks_probe.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+# Derives keys_data_key(master, id) to a keyfile -- the production layer-2 key
+# the installer feeds cryptsetup --volume-key-file and the compositor derives at
+# launch.  Used by verify-session-image-luks.sh to prove the whole chain.
+$(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
 $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -642,7 +654,7 @@ clean:
 		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
-		$(B)/ppm_region \
+		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
