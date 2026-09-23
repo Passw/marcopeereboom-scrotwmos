@@ -637,7 +637,7 @@ $(B)/qemu_console: qemu_console.c | $(B)
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
-check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl \
+check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/qemu_console
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@sh test_boot.sh

@@ -113,7 +113,7 @@ check-kernel: libbus libsession libcompat
 check-install: swmtool swm-wl vmm kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-install
 
-check-boot: swmtool swm-wl vmm kernel
+check-boot: swmtool scrotwmd kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-boot
 
 check-stub: libkeys

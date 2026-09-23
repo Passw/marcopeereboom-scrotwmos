@@ -44,11 +44,8 @@ HOSTNAME=installbox
 PLAN=14
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-# The dom0 compositor is the fully-static musl swm-wl; there is no glibc
-# dom0 build.  bits.sh stages build/bin/swm-wl/dom0/swm-wl from
-# the tree, so put the musl one there, as mk-installer.sh stages it.
-MUSLWL="${MUSLBUILD:-$HOME/musl-dev/muslbuild}/bin/swm-wl/dom0/swm-wl"
-[ -x "$MUSLWL" ] ||
+. "$ROOT/regress/bits_src.sh"
+[ -x "$MUSL_DOM0_WL" ] ||
     skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
 [ -x "$ROOT/build/bin/scrotwmd/scrotwmd" ] || skip "no built scrotwmd (make)"
 # And byol's own glibc binaries, the ones bits.sh stages past the dom0 set.
@@ -58,8 +55,6 @@ for _b in bin/swm-wl/swm-wl bin/swm-x11/swm-x11 bin/swm-web/swm-web \
 done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
-install -D -m 0755 "$MUSLWL" "$ROOT/build/bin/swm-wl/dom0/swm-wl" ||
-    fail "cannot stage the musl dom0 swm-wl"
 for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install \
     grub-mkconfig chroot; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
@@ -77,6 +72,10 @@ LOOP=""
 mkdir -p "$TARGET" "$CHECK"
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# Unmount anything we or the installer left mounted, innermost first.
 	# The plan rbinds host /dev, /proc, /sys under $TARGET; if those are
 	# still mounted, rm -rf would recurse into them and delete real
@@ -95,6 +94,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+
+# bits.sh's inputs, staged here and never in the checkout's build/.  A
+# stage that fails stops the suite: an install from whatever is lying
+# around would prove the wrong binary.
+_why=$(bits_src_why "$WORK/src" byol)
+[ -z "$_why" ] || { fail "$_why"; exit 1; }
 
 # An 8 GiB sparse image, on a partition-scanning loop device.
 truncate -s 8G "$IMG"
@@ -118,7 +123,7 @@ timezone = UTC
 EOF
 
 if sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
-    SCROTWMOS_SRC="$ROOT" "$SWMTOOL" install "$WORK/answer" \
+    SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$WORK/answer" \
     > "$LOG" 2>&1; then
 	pass "swmtool install ran to completion"
 else

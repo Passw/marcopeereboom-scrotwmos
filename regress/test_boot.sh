@@ -48,18 +48,12 @@ CRYPT_PASS="correct horse battery staple"
 PLAN=7
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-# The dom0 compositor is the fully-static musl swm-wl; there is no glibc
-# dom0 build.  bits.sh stages build/bin/swm-wl/dom0/swm-wl from
-# the tree, so put the musl one there, as mk-installer.sh stages it.
-MUSLWL="${MUSLBUILD:-$HOME/musl-dev/muslbuild}/bin/swm-wl/dom0/swm-wl"
-[ -x "$MUSLWL" ] ||
+. "$ROOT/regress/bits_src.sh"
+[ -x "$MUSL_DOM0_WL" ] ||
     skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
 [ -x "$ROOT/build/bin/scrotwmd/scrotwmd" ] || skip "no built scrotwmd (make)"
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
-[ -x "$ROOT/build/vmm/swm-vmm" ] || skip "no swm-vmm (make vmm)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
-install -D -m 0755 "$MUSLWL" "$ROOT/build/bin/swm-wl/dom0/swm-wl" ||
-    fail "cannot stage the musl dom0 swm-wl"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -75,6 +69,10 @@ LOOP=""
 QPID=""
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
 	# A crypt install that died mid-way can leave the mapper open, holding
@@ -93,6 +91,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+
+# bits.sh's inputs, staged here and never in the checkout's build/.  A
+# stage that fails stops the suite: an install from whatever is lying
+# around would prove the wrong binary.
+_why=$(bits_src_why "$WORK/src" dom0)
+[ -z "$_why" ] || { fail "$_why"; exit 1; }
 
 # build_image <tag> <img> <hostname> <encrypt:yes|no> -- writes an answer,
 # installs onto a fresh loop-backed image, detaches the loop.  Returns 0 on
@@ -125,7 +129,7 @@ build_image() {
 		_penv="SWM_IGNORED=1"
 	fi
 	if sudo -n env "$_penv" SWM_TARGET="$_target" SWM_BITS="$BITS" \
-	    SCROTWMOS_SRC="$ROOT" "$SWMTOOL" install "$_ans" \
+	    SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$_ans" \
 	    > "$_ilog" 2>&1; then
 		_rc=0
 	else
