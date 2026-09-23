@@ -206,7 +206,9 @@ boot_world() {
 	rm -f "$_ram"
 	if [ -z "$_why" ] && [ -n "$_pd" ]; then
 		rm -rf "$W/bootlog"
-		sudo -n env SWM_WPASS="$SWM_TEST_PASS" sh \
+		# The password rides the environment through sudo, never
+		# its argv, where ps shows it.
+		SWM_WPASS="$SWM_TEST_PASS" sudo -n --preserve-env=SWM_WPASS sh \
 		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
 		    "$W/bootlog" > "$W/readlog.out" 2>&1
 		if ! cat "$W"/bootlog/boot-*.log 2>/dev/null |

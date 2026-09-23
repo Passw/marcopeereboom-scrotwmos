@@ -123,9 +123,20 @@ CONF
 		_pairs="$_pairs $_u $UKIDIR/$_u.pe"
 	done
 	# One keys.wrap (a slot per world) + each world's sealed blob, into STAGE.
+	# The passwords are inherited, never on argv (ps shows it): sudo
+	# keeps only the ones named.
+	_keep=; _i=0
+	for _u in $SWM_WORLDS; do
+		_i=$((_i + 1))
+		_keep="$_keep${_keep:+,}SWM_WPASS$_i"
+	done
 	# shellcheck disable=SC2086
-	asuser env $(_i=0; for _u in $SWM_WORLDS; do _i=$((_i+1)); eval "printf 'SWM_WPASS%s=%s ' $_i \"\$SWM_WPASS$_i\""; done) \
-	    "$MKKEYS" -m "$STAGE/keys.wrap" "$STAGE" $_pairs
+	if [ "$RUNUSER" != root ]; then
+		sudo -u "$RUNUSER" --preserve-env="$_keep" \
+		    "$MKKEYS" -m "$STAGE/keys.wrap" "$STAGE" $_pairs
+	else
+		"$MKKEYS" -m "$STAGE/keys.wrap" "$STAGE" $_pairs
+	fi
 fi
 
 # ---- size + assemble the GPT/ESP image (root) ----------------------------

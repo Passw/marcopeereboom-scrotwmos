@@ -20,8 +20,11 @@
 # copies /swmdata/log/* to <outdir>.  Everything is opened read-only and torn
 # down on exit; the key file is shredded.
 #
-# usage: sudo SWM_WPASS=<password> sh read-boot-log.sh <disk-or-image> <user> [outdir]
-#   e.g. sudo SWM_WPASS=banana sh scripts/appliance/read-boot-log.sh /dev/sdb marco
+# usage: SWM_WPASS=<password> sudo --preserve-env=SWM_WPASS \
+#            sh read-boot-log.sh <disk-or-image> <user> [outdir]
+#   The password is in the environment, never on sudo's argv (ps shows it).
+#   e.g. SWM_WPASS=banana sudo --preserve-env=SWM_WPASS \
+#            sh scripts/appliance/read-boot-log.sh /dev/sdb marco
 set -eu
 umask 077
 
