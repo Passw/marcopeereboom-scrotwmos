@@ -42,9 +42,22 @@
 #define KEYS_HASH_LEN	64	/* crypto_hash (SHA-512) output */
 
 /* Distinct labels domain-separate the master-derived values. */
+/*
+ * Master-derived-value domain labels.  Each master-keyed hash is
+ * SHA-512(master || LABEL || le64(len) || data): the le64 frames the data, but
+ * the label is NOT length-framed, so domain separation rests on these labels
+ * being mutually NON-PREFIX (no label a prefix of another).  That holds today
+ * (they diverge within the first few bytes; "swm-screen-salt" and "swm-data-key"
+ * share only "swm-", neither a prefix of the other).  KEEP IT SO: never add a
+ * label that is a prefix of an existing one -- a prefix would let attacker-
+ * controlled data reconstruct the longer label's input stream and cross domains.
+ * (screen_salt_label frames only the master, no attacker data, so it is doubly
+ * safe, but the rule stands for the id/filename-framed labels above.)
+ */
 static const char blob_name_label[] = "swmstub-blob-name";
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
+static const char screen_salt_label[] = "swm-screen-salt";
 
 /* bcrypt_pbkdf has no upstream header in this vendoring; declare it. */
 int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
@@ -57,6 +70,15 @@ load_le32(const uint8_t in[4])
 {
 	return ((uint32_t)in[0] | ((uint32_t)in[1] << 8) |
 	    ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24));
+}
+
+static void
+store_le32(uint8_t out[4], uint32_t v)
+{
+	out[0] = (uint8_t)v;
+	out[1] = (uint8_t)(v >> 8);
+	out[2] = (uint8_t)(v >> 16);
+	out[3] = (uint8_t)(v >> 24);
 }
 
 static void
@@ -235,6 +257,101 @@ keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 	memcpy(key_out, dg, KEYS_DATA_KEY_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
+	return (0);
+}
+
+int
+keys_screen_hash(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
+    uint8_t out[KEYS_SCREEN_HASH_LEN])
+{
+	uint8_t	sbuf[KEYS_MASTER_LEN + sizeof(screen_salt_label)];
+	uint8_t	dg[KEYS_HASH_LEN];
+	uint8_t	salt[KEYS_SALT_LEN];
+	size_t	llen = sizeof(screen_salt_label) - 1;
+	size_t	plen;
+	int	rv;
+
+	/*
+	 * The screen-unlock verifier (M7 Design A): a salted bcrypt password
+	 * hash, the same slow KDF as the slot KEK.  The salt is derived
+	 * deterministically from the master under a distinct label
+	 * (SHA-512(master || "swm-screen-salt")[:KEYS_SALT_LEN]) -- so no RNG is
+	 * needed (the stub has none), no salt travels (dom0 re-derives it from
+	 * the master it holds), and the salt is unique per world and shared with
+	 * no other domain.  bcrypt makes it slow, so the human password stays
+	 * hard to crack even if both this hash and the master were to leak.
+	 */
+	if (pass == NULL)
+		return (-1);
+	plen = strlen(pass);
+	if (plen == 0 || plen > KEYS_SCREEN_PASS_MAX)
+		return (-1);
+	memcpy(sbuf, master, KEYS_MASTER_LEN);
+	memcpy(sbuf + KEYS_MASTER_LEN, screen_salt_label, llen);
+	crypto_hash(dg, sbuf, (unsigned long long)(KEYS_MASTER_LEN + llen));
+	memcpy(salt, dg, KEYS_SALT_LEN);
+	rv = bcrypt_pbkdf(pass, plen, salt, KEYS_SALT_LEN, out,
+	    KEYS_SCREEN_HASH_LEN, KEYS_DEFAULT_ROUNDS);
+	explicit_bzero(sbuf, sizeof(sbuf));	/* held the master */
+	explicit_bzero(dg, sizeof(dg));
+	explicit_bzero(salt, sizeof(salt));
+	return (rv == 0 ? 0 : -1);
+}
+
+int
+keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
+    const uint8_t hash[KEYS_SCREEN_HASH_LEN])
+{
+	uint8_t	got[KEYS_SCREEN_HASH_LEN];
+	int	rv;
+
+	if (keys_screen_hash(master, pass, got) != 0)
+		return (-1);
+	/* crypto_verify_32: constant-time, 0 == equal. */
+	rv = crypto_verify_32(got, hash);
+	explicit_bzero(got, sizeof(got));
+	return (rv);
+}
+
+int
+keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
+    uint8_t buf[KEYS_HANDOFF_LEN])
+{
+	if (master == NULL || screen_hash == NULL || buf == NULL)
+		return (-1);
+	store_le32(buf, KEYS_HANDOFF_MAGIC);
+	store_le32(buf + 4, KEYS_HANDOFF_VERSION);
+	memcpy(buf + 8, master, KEYS_MASTER_LEN);
+	memcpy(buf + 8 + KEYS_MASTER_LEN, screen_hash, KEYS_SCREEN_HASH_LEN);
+	return (0);
+}
+
+int
+keys_handoff_parse(const uint8_t *buf, size_t len,
+    uint8_t master_out[KEYS_MASTER_LEN],
+    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN])
+{
+	/*
+	 * Parse the stub->dom0 boot handoff (Design A).  Explicit byte layout,
+	 * not a struct cast: magic(4 LE) || version(4 LE) || master(32) ||
+	 * screen_hash(32) == KEYS_HANDOFF_LEN.  The caller owns buf and wipes it
+	 * after this returns (it is the secret firmware region).  master_out is
+	 * zeroed on any failure so a partial parse never yields half a key.
+	 */
+	if (master_out != NULL)
+		explicit_bzero(master_out, KEYS_MASTER_LEN);
+	if (screen_hash_out != NULL)
+		explicit_bzero(screen_hash_out, KEYS_SCREEN_HASH_LEN);
+	if (buf == NULL || master_out == NULL || screen_hash_out == NULL)
+		return (-1);
+	if (len != KEYS_HANDOFF_LEN)
+		return (-1);
+	if (load_le32(buf) != KEYS_HANDOFF_MAGIC ||
+	    load_le32(buf + 4) != KEYS_HANDOFF_VERSION)
+		return (-1);
+	memcpy(master_out, buf + 8, KEYS_MASTER_LEN);
+	memcpy(screen_hash_out, buf + 8 + KEYS_MASTER_LEN, KEYS_SCREEN_HASH_LEN);
 	return (0);
 }
 

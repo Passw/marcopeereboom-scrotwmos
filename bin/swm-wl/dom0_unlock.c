@@ -15,11 +15,13 @@
  */
 
 /*
- * dom0 data unlock -- the compositor half of layer 2.  The world master
+ * dom0 data unlock -- the compositor half of the handoff.  The world master
  * (32 bytes) is the one long-lived secret the running compositor holds: the
- * lock screen unwraps keys.wrap into it, and per-session image keys are
- * derived from it on demand.  It lives in a single mlock'd static buffer so
- * it never pages to swap, and is wiped on relock/shutdown.
+ * stub travels it (plus a screen-unlock hash) through a root-only boot handoff,
+ * early root dom0 ingests it here, and per-session image keys are derived from
+ * it on demand.  The master and the screen hash live in mlock'd static buffers
+ * so they never page to swap, and are wiped on relock/shutdown (and by the
+ * monitor after the fork).
  */
 
 #include "bin/swm-wl/dom0_unlock.h"
@@ -32,48 +34,47 @@
 #include <string.h>
 
 static uint8_t	dom0_master[KEYS_MASTER_LEN];
+static uint8_t	dom0_screen[KEYS_SCREEN_HASH_LEN];
 static int	dom0_master_present;
 static int	dom0_master_pinned;	/* mlock succeeded (best-effort) */
 
 int
-dom0_unlock_master(const uint8_t *kw, size_t kwlen, const char *user,
-    const char *pass)
+dom0_handoff_ingest(const uint8_t *buf, size_t len)
 {
-	struct keys_wrap	w;
-	uint8_t			master[KEYS_MASTER_LEN];
-	int			slot;
+	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
 
-	if (kw == NULL || user == NULL || pass == NULL)
+	if (keys_handoff_parse(buf, len, master, screen) != 0)
 		return (-1);
-	if (keys_deserialize(&w, kw, kwlen) != 0) {
-		explicit_bzero(&w, sizeof(w));
-		return (-1);
-	}
-	slot = keys_unwrap(&w, user, pass, master);
-	explicit_bzero(&w, sizeof(w));
-	if (slot < 0) {
-		explicit_bzero(master, sizeof(master));
-		return (-1);
-	}
 
 	/*
-	 * Pin the master's page before it holds the secret, so it can never
-	 * reach swap.  The dom0 has no swap today, so a failure is not fatal --
-	 * but keep trying until it takes, and warn if it does not so the
-	 * no-swap assumption is observable (this file also builds into bare-wl
-	 * modes that may have swap).
+	 * Pin the secret pages before they hold the secret, so they can never
+	 * reach swap, and exclude them from core dumps (mlock does nothing about
+	 * a crash dump; the compositor is a large wlroots process).  mlock does
+	 * NOT survive fork(2), so this MUST run in the process that KEEPS the
+	 * master -- the compositor, after the privsep fork (see the header
+	 * contract) -- not in the monitor that wipes its copy.  The dom0 has no
+	 * swap today, so an mlock failure is not fatal; keep trying and warn so
+	 * the no-swap assumption is observable (this file also builds into
+	 * bare-wl modes that may have swap).
 	 */
 	if (!dom0_master_pinned) {
-		if (mlock(dom0_master, sizeof(dom0_master)) == 0)
+		if (mlock(dom0_master, sizeof(dom0_master)) == 0 &&
+		    mlock(dom0_screen, sizeof(dom0_screen)) == 0)
 			dom0_master_pinned = 1;
 		else
-			warn("dom0 unlock: mlock master (may page to swap)");
+			warn("dom0 unlock: mlock secrets (may page to swap)");
+#ifdef MADV_DONTDUMP
+		(void)madvise(dom0_master, sizeof(dom0_master), MADV_DONTDUMP);
+		(void)madvise(dom0_screen, sizeof(dom0_screen), MADV_DONTDUMP);
+#endif
 	}
 
 	memcpy(dom0_master, master, sizeof(dom0_master));
+	memcpy(dom0_screen, screen, sizeof(dom0_screen));
 	dom0_master_present = 1;
 	explicit_bzero(master, sizeof(master));
-	return (slot);
+	explicit_bzero(screen, sizeof(screen));
+	return (0);
 }
 
 int
@@ -91,9 +92,18 @@ dom0_session_key(const char *id, uint8_t *out, size_t outlen)
 	return (keys_data_key(dom0_master, id, out));
 }
 
+int
+dom0_screen_verify(const char *pass)
+{
+	if (!dom0_master_present)
+		return (-1);
+	return (keys_screen_verify(dom0_master, pass, dom0_screen));
+}
+
 void
 dom0_master_clear(void)
 {
 	explicit_bzero(dom0_master, sizeof(dom0_master));
+	explicit_bzero(dom0_screen, sizeof(dom0_screen));
 	dom0_master_present = 0;
 }

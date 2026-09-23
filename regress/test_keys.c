@@ -389,6 +389,103 @@ test_data_key(void)
 	check(keys_data_key(m1, NULL, a) == -1, "data_key: NULL id refused");
 }
 
+/*
+ * keys_screen_hash / keys_screen_verify (M7 Design A screen unlock): the hash
+ * must accept the right password, reject a wrong one, differ per-master and
+ * per-password, and never alias the data_key (domain separation).
+ */
+static void
+test_screen_hash(void)
+{
+	uint8_t	m1[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	uint8_t	h1[KEYS_SCREEN_HASH_LEN], h2[KEYS_SCREEN_HASH_LEN];
+	uint8_t	dk[KEYS_DATA_KEY_LEN];
+	char	longpass[KEYS_SCREEN_PASS_MAX + 2];
+
+	memset(m1, 0x11, sizeof(m1));
+	memset(m2, 0x22, sizeof(m2));
+
+	check(keys_screen_hash(m1, "correct horse", h1) == 0,
+	    "screen_hash: derives a hash");
+	check(keys_screen_verify(m1, "correct horse", h1) == 0,
+	    "screen_verify: right password matches");
+	check(keys_screen_verify(m1, "correct hors", h1) != 0,
+	    "screen_verify: wrong password (off by one) rejected");
+	check(keys_screen_verify(m1, "", h1) != 0,
+	    "screen_verify: empty password rejected");
+	check(keys_screen_verify(m2, "correct horse", h1) != 0,
+	    "screen_verify: right password, wrong master rejected");
+
+	/* Per-master and per-password separation. */
+	check(keys_screen_hash(m2, "correct horse", h2) == 0 &&
+	    !eq(h1, h2, sizeof(h1)), "screen_hash: differs per master");
+	check(keys_screen_hash(m1, "other", h2) == 0 && !eq(h1, h2, sizeof(h1)),
+	    "screen_hash: differs per password");
+
+	/* Domain separation: not the data_key's first 32 bytes for a like id. */
+	check(keys_data_key(m1, "correct horse", dk) == 0 &&
+	    !eq(h1, dk, KEYS_SCREEN_HASH_LEN),
+	    "screen_hash: domain-separated from data_key");
+
+	/* Bounds: exactly MAX succeeds, one over is refused; NULL refused. */
+	memset(longpass, 'x', KEYS_SCREEN_PASS_MAX);
+	longpass[KEYS_SCREEN_PASS_MAX] = '\0';
+	check(keys_screen_hash(m1, longpass, h1) == 0,
+	    "screen_hash: max-length password accepted");
+	memset(longpass, 'x', KEYS_SCREEN_PASS_MAX + 1);
+	longpass[KEYS_SCREEN_PASS_MAX + 1] = '\0';
+	check(keys_screen_hash(m1, longpass, h1) == -1,
+	    "screen_hash: over-long password refused");
+	check(keys_screen_hash(m1, NULL, h1) == -1,
+	    "screen_hash: NULL password refused");
+}
+
+/*
+ * keys_handoff_build / keys_handoff_parse (M7 Design A stub->dom0 handoff):
+ * a built blob round-trips; a bad magic/version/length is refused and leaves
+ * master_out zeroed.
+ */
+static void
+test_handoff(void)
+{
+	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t	mo[KEYS_MASTER_LEN], so[KEYS_SCREEN_HASH_LEN];
+	uint8_t	blob[KEYS_HANDOFF_LEN];
+	uint8_t	zero[KEYS_MASTER_LEN];
+
+	memset(master, 0xab, sizeof(master));
+	memset(screen, 0xcd, sizeof(screen));
+	memset(zero, 0, sizeof(zero));
+
+	check(keys_handoff_build(master, screen, blob) == 0,
+	    "handoff: build");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so) == 0 &&
+	    eq(mo, master, sizeof(mo)) && eq(so, screen, sizeof(so)),
+	    "handoff: round-trips master + screen hash");
+
+	/* Short/long length refused, master_out zeroed. */
+	check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so) == -1 &&
+	    eq(mo, zero, sizeof(mo)), "handoff: short blob refused + zeroed");
+
+	/* Bad magic refused. */
+	blob[0] ^= 0xff;
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so) == -1 &&
+	    eq(mo, zero, sizeof(mo)), "handoff: bad magic refused + zeroed");
+	blob[0] ^= 0xff;
+
+	/* Bad version refused. */
+	blob[4] ^= 0xff;
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so) == -1,
+	    "handoff: bad version refused");
+	blob[4] ^= 0xff;
+
+	/* NULL args refused. */
+	check(keys_handoff_parse(NULL, sizeof(blob), mo, so) == -1,
+	    "handoff: NULL buf refused");
+	check(keys_handoff_build(master, screen, NULL) == -1,
+	    "handoff: NULL out refused");
+}
+
 int
 main(void)
 {
@@ -414,6 +511,9 @@ main(void)
 	test_sign_keypair();
 	test_config_sign();
 	test_data_key();
+	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
+	test_screen_hash();
+	test_handoff();
 
 	/* --- AEAD directly (with associated data) --- */
 	{

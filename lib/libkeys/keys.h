@@ -238,6 +238,63 @@ int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 	    uint8_t key_out[KEYS_DATA_KEY_LEN]);
 
 /*
+ * Screen-unlock verifier (M7 Design A).  keys_screen_hash computes a 32-byte
+ * SALTED BCRYPT password hash the compositor stores so its lock screen can
+ * check a re-typed password WITHOUT keys.wrap and WITHOUT an ESP mount.  The
+ * salt is derived deterministically from the master under a distinct label
+ * (no RNG -- the stub has none -- and no salt travels; dom0 re-derives it), so
+ * it is unique per world and shared with no other domain.  bcrypt keeps it slow,
+ * so the human password stays hard to crack even if the hash and master both
+ * leak.  The stub computes it once with the master it unwrapped and travels it;
+ * dom0 re-derives on each unlock and compares.  keys_screen_verify returns 0
+ * iff the password matches (constant-time), -1 otherwise.  pass is
+ * NUL-terminated, non-empty, no longer than KEYS_SCREEN_PASS_MAX.
+ */
+#define KEYS_SCREEN_HASH_LEN	32	/* bcrypt_pbkdf output; crypto_verify_32 */
+#define KEYS_SCREEN_PASS_MAX	256
+int	keys_screen_hash(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
+	    uint8_t out[KEYS_SCREEN_HASH_LEN]);
+int	keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
+	    const uint8_t hash[KEYS_SCREEN_HASH_LEN]);
+
+/*
+ * The stub->dom0 boot handoff (M7 Design A): the stub travels the world master
+ * plus the screen hash through a root-only memory channel (EFI volatile
+ * variable or reserved region), read once by early root dom0 and then wiped.
+ * Explicit little-endian byte layout, not a struct cast:
+ *   magic(4) || version(4) || master(32) || screen_hash(32); KEYS_HANDOFF_LEN.
+ * keys_handoff_parse zeroes master_out on any failure; the caller owns the
+ * source buffer and must explicit_bzero it (it is secret) after parsing.
+ */
+#define KEYS_HANDOFF_MAGIC	0x424d5753U	/* "SWMB" little-endian */
+#define KEYS_HANDOFF_VERSION	1U
+#define KEYS_HANDOFF_LEN	(8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN)
+int	keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
+	    uint8_t buf[KEYS_HANDOFF_LEN]);
+int	keys_handoff_parse(const uint8_t *buf, size_t len,
+	    uint8_t master_out[KEYS_MASTER_LEN],
+	    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN]);
+
+/*
+ * The handoff CHANNEL (Design A): an EFI variable the stub SetVariable()s and
+ * early root dom0 reads via efivarfs, then DELETES.  Shared contract so the
+ * writer (swmstub) and reader (swm-wl) agree on identity and safety:
+ *   - Name + vendor GUID below.  efivarfs exposes it at
+ *     /sys/firmware/efi/efivars/<NAME>-<GUID>, where the file's first 4 bytes
+ *     are the attributes and the rest is the KEYS_HANDOFF_LEN payload.
+ *   - Attributes MUST be BOOTSERVICE_ACCESS | RUNTIME_ACCESS only -- VOLATILE
+ *     (no NON_VOLATILE bit).  A NON_VOLATILE handoff would write the master to
+ *     SPI flash permanently: catastrophic.  KEYS_HANDOFF_EFI_ATTR is the exact,
+ *     only-acceptable value; the reader MUST refuse anything else.
+ *   - The reader deletes the variable (zero-length write) after ingest; a bzero
+ *     of the local copy is not enough (it lives in variable storage otherwise).
+ */
+#define KEYS_HANDOFF_EFI_NAME	"SwmHandoff"
+#define KEYS_HANDOFF_EFI_GUID	"53574d42-484f-4646-9a5c-000000000001"
+#define KEYS_HANDOFF_EFI_ATTR	0x00000006U	/* BOOTSERVICE|RUNTIME, volatile */
+
+/*
  * The boot-blob envelope: a world's whole encrypted boot image on the ESP.
  * Length-prefixed, big-endian, deliberately minimal -- every field but the
  * ciphertext is fixed-size, so one length (ptlen) is all that is on the
