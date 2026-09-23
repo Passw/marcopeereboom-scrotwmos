@@ -81,6 +81,15 @@
 #define SESSION_ENV_MAX		32
 /* A container's SHELL when its config sets none (child_build_envp). */
 #define SESSION_DEFAULT_SHELL	"/bin/bash"
+/*
+ * A container's LANG when its config sets none (child_build_envp).
+ * C.UTF-8 is the one UTF-8 locale every rootfs has with nothing
+ * generated (glibc builds it in, musl has no other), and the one a VM
+ * volume gets when nothing asks for another (mkvolume.sh).
+ */
+#define SESSION_DEFAULT_LANG	"C.UTF-8"
+/* A child's envp: the caller's entries, PATH, XDG, SHELL, LANG, NULL. */
+#define SESSION_ENVP_MAX	(SESSION_ENV_MAX + 5)
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
 
 /*
@@ -358,7 +367,7 @@ int	session_runs_as_own_uid(int kind, uid_t session_uid);
 /*
  * Build a child's environment (PATH + XDG_RUNTIME_DIR, deduped, then
  * the caller's).  Exposed for the unit test; full_envp must hold
- * SESSION_ENV_MAX + 3 entries.
+ * SESSION_ENVP_MAX entries.
  */
 void	child_build_envp(const struct session_config *cfg, char **full_envp,
 	    char *pathenv, char *xdgenv);

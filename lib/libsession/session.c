@@ -2732,16 +2732,20 @@ setup_rootfs(const struct session_config *cfg)
  * default.  A container with no SHELL gets SESSION_DEFAULT_SHELL: its
  * passwd record's shell is nologin (session_user_ensure), so a terminal
  * started with no shell of its own would run nologin and close at once.
- * full_envp must hold SESSION_ENV_MAX + 4 (PATH, XDG, SHELL, NULL, on
- * top of the caller entries less its own PATH/XDG).
+ * A container with no LANG gets SESSION_DEFAULT_LANG: this envp is all
+ * of its environment, so with no LANG every program in it runs in the
+ * C locale, and foot says so on each start.  full_envp must hold
+ * SESSION_ENVP_MAX (PATH, XDG, SHELL, LANG, NULL, on top of the caller
+ * entries less its own PATH/XDG).
  */
 void
 child_build_envp(const struct session_config *cfg, char **full_envp,
     char *pathenv, char *xdgenv)
 {
 	static char	 shellenv[] = "SHELL=" SESSION_DEFAULT_SHELL;
+	static char	 langenv[] = "LANG=" SESSION_DEFAULT_LANG;
 	char		*caller_xdg = NULL;
-	int		 i, ei = 0, have_shell = 0;
+	int		 i, ei = 0, have_shell = 0, have_lang = 0;
 
 	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
 		if (caller_xdg == NULL && strncmp(cfg->envp[i],
@@ -2749,6 +2753,8 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 			caller_xdg = (char *)cfg->envp[i];
 		if (strncmp(cfg->envp[i], "SHELL=", sizeof("SHELL=") - 1) == 0)
 			have_shell = 1;
+		if (strncmp(cfg->envp[i], "LANG=", sizeof("LANG=") - 1) == 0)
+			have_lang = 1;
 	}
 	full_envp[ei++] = pathenv;
 	full_envp[ei++] = (caller_xdg != NULL) ? caller_xdg : xdgenv;
@@ -2762,6 +2768,8 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 	}
 	if (cfg->kind == SESSION_KIND_CONTAINER && !have_shell)
 		full_envp[ei++] = shellenv;
+	if (cfg->kind == SESSION_KIND_CONTAINER && !have_lang)
+		full_envp[ei++] = langenv;
 	full_envp[ei] = NULL;
 }
 
@@ -2821,7 +2829,7 @@ exec_daemon_checked(const char *path, char *const argv[], char *const envp[])
 static void __attribute__((__noreturn__))
 child_exec(const struct session_config *cfg, pid_t launcher)
 {
-	char		*full_envp[SESSION_ENV_MAX + 4];
+	char		*full_envp[SESSION_ENVP_MAX];
 	char		*bus_argv[SESSION_ARGV_MAX];
 	char		 argbuf[SESSION_ARGBUF_MAX];
 	sigset_t	 empty;
