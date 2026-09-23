@@ -1197,10 +1197,11 @@ vm_tiles() {
 
 	# And the one it may not make: workspace 1 is the host's, not the
 	# VM's, so the guest's window may not go there.  The host refuses
-	# it by name and the window stays where it was.
+	# it by name -- session_default's, host, which owns every unnamed
+	# workspace -- and the window stays where it was.
 	_k -M logo -M shift -k 1 -m shift -m logo
 	sleep 1
-	if grep -q "mvws: cannot move across sessions (vm1 -> default)" "$LOG" &&
+	if grep -q "mvws: cannot move across sessions (vm1 -> host)" "$LOG" &&
 	    ! grep -q 'window moved from workspace 3 to workspace 1' "$LOG"; then
 		pass "a guest's window may not be moved to the host's workspace ($1)"
 	else
