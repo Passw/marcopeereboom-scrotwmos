@@ -1,0 +1,142 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# verify-appliance-usb.sh -- boot the M7 appliance USB image (mk-appliance-
+# usb.sh) in qemu as ONE disk, exactly what gets dd'd to the stick, once per
+# world.  Each boot proves the whole chain for that world:
+#   swmstub: username + password -> unwrap that world's master -> decrypt +
+#     verify its UKI -> open its sealed disk key -> the handoff;
+#   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
+#     world's own session image with keys_data_key(master, <world>);
+#   the container launches from the decrypted image; foot + gvim spawn;
+#   the lock screen: lock, a wrong password is denied, the world password
+#     is granted, and the screen changes each time (shots compared).
+# Then one negative boot: a world's username with another world's password
+# must fail at the stub ("unlock failed").
+#
+# Run as the USER; the image is the user's.  No root needed.
+#
+# usage: sh verify-appliance-usb.sh [image] [outdir]
+#   env: SWM_WPASS1..4  the world passwords (marco marcob decoy rescue),
+#                       [a-z0-9] only (the lock leg types them)
+set -u
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD=${BUILDDIR:-$REPO/build}
+IMG=${1:-$BUILD/appliance-usb-m7.img}
+OUTDIR=${2:-/var/tmp/swmiso/shots/usb-m7}
+OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
+OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
+DRIVER="$BUILD/regress/qemu_console"
+WORLDS="marco marcob decoy rescue"
+export LD_PRELOAD=
+
+[ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
+for f in "$IMG" "$DRIVER" "$OVMF" "$OVMF_VARS"; do
+	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
+done
+_n=1
+for _u in $WORLDS; do
+	eval "_p=\${SWM_WPASS$_n:-}"
+	case $_p in
+	'' | *[!a-z0-9]*)
+		echo "verify-appliance-usb: SWM_WPASS$_n ($_u) unset or not [a-z0-9]" >&2
+		exit 1 ;;
+	esac
+	_n=$(( _n + 1 ))
+done
+mkdir -p "$OUTDIR"
+KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
+W=$(mktemp -d /var/tmp/swm-usb-verify.XXXXXX)
+trap 'rm -rf "$W"' EXIT INT TERM HUP
+
+fails=0
+shot_differs() { cmp -s "$1" "$2"; [ $? -eq 1 ]; }
+
+# <world> <password-env>: boot, unlock, launch, lock leg.
+boot_world() {
+	_u=$1; _pv=$2
+	_log="$OUTDIR/$_u-boot.log"
+	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
+	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
+	rm -f "$_desk" "$_lock" "$_deny" "$_shot"
+	cp "$OVMF_VARS" "$W/vars.fd"
+	echo "verify-appliance-usb[$_u]: booting"
+	eval "SWM_TEST_PASS=\$$_pv"
+	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
+	    timeout 420 "$DRIVER" --img "$IMG" --ovmf "$OVMF" \
+	    --vars "$W/vars.fd" $KVM --mem 3072 \
+	    --expect "username: " --send "$_u" \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "$_u: launched" --nogo "launch failed" --timeout 300 \
+	    --settle 12 \
+	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
+	    --key "meta_l shift delete" --keyshot "$_lock" \
+	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
+	    --type-env SWM_TEST_PASS \
+	    --shot "$_shot" > "$_log" 2>&1
+	_rc=$?
+	_why=""
+	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
+	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
+	    _why="swmdata not opened FDE"
+	if [ -z "$_why" ]; then
+		_v=$(tr -d '\r' < "$_log" |
+		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
+		    sed 's/.*monitor: screen unlock //' | tr '\n' ',')
+		[ "$_v" = "denied,granted," ] || _why="lock verdicts '$_v'"
+	fi
+	[ -n "$_why" ] || shot_differs "$_desk" "$_lock" ||
+	    _why="the locked shot is the desktop"
+	[ -n "$_why" ] || shot_differs "$_shot" "$_lock" ||
+	    _why="still locked after the grant"
+	if [ -n "$_why" ]; then
+		echo "verify-appliance-usb[$_u]: FAIL ($_why); log $_log"
+		fails=$(( fails + 1 ))
+		return
+	fi
+	if command -v magick >/dev/null 2>&1; then
+		for _s in "$_desk" "$_lock" "$_deny" "$_shot"; do
+			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
+		done
+	fi
+	echo "verify-appliance-usb[$_u]: PASS -- FDE swmdata + its encrypted image, lock denied then granted"
+}
+
+_n=1
+for _u in $WORLDS; do
+	boot_world "$_u" "SWM_WPASS$_n"
+	_n=$(( _n + 1 ))
+done
+
+# A world's name with another world's password: the stub refuses, generically.
+cp "$OVMF_VARS" "$W/vars.fd"
+echo "verify-appliance-usb[marco+decoy-pass]: booting (must be refused)"
+SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" \
+    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
+    --expect "username: " --send marco \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "unlock failed" --nogo "unlocked, world" --timeout 150 \
+    > "$OUTDIR/crossed-boot.log" 2>&1
+if [ $? = 0 ]; then
+	echo "verify-appliance-usb[crossed]: PASS -- marco + decoy's password refused at the stub"
+else
+	echo "verify-appliance-usb[crossed]: FAIL -- see $OUTDIR/crossed-boot.log"
+	fails=$(( fails + 1 ))
+fi
+
+[ "$fails" -eq 0 ] || { echo "verify-appliance-usb: $fails FAILED"; exit 1; }
+echo "verify-appliance-usb: ALL PASS; shots in $OUTDIR"

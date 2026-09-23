@@ -29,6 +29,9 @@
 # MK_SWMDATA_POPULATE=<dir> copies a tree onto the new filesystem (e.g. images/).
 # The FDE and populate paths need root (cryptsetup, mount).
 #
+# out may be a block device (a partition), written in place; size is then
+# the device's.
+#
 # usage: sh scripts/appliance/mk-swmdata.sh <label> [out.img] [size]
 #   e.g. sh scripts/appliance/mk-swmdata.sh swmdata-ab ~/swmdata-ab.img 512M
 #        sudo MK_SWMDATA_KEY=disk.key MK_SWMDATA_POPULATE=tree \
@@ -76,8 +79,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
-rm -f "$OUT"
-truncate -s "$SIZE" "$OUT"
+# OUT may be a block device (a partition of an image being assembled): it is
+# written in place, sized by the device, and never removed.  The -e refusal
+# above already demands MK_SWMDATA_REBUILD for it.
+if [ ! -b "$OUT" ]; then
+	rm -f "$OUT"
+	truncate -s "$SIZE" "$OUT"
+fi
 if [ -n "$KEYF" ]; then
 	# Keyslot 0 takes a random throwaway passphrase only so cryptsetup can
 	# open the disk here; the dom0 opens it with the volume key directly.
@@ -102,5 +110,5 @@ if [ -n "$POP" ]; then
 	umount "$MNT"
 fi
 [ -z "$KEYF" ] || cryptsetup close "$MAP"
-[ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$OUT" 2>/dev/null || true
+[ -b "$OUT" ] || { [ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$OUT" 2>/dev/null; } || true
 echo "mk-swmdata: $OUT ($SIZE, ${KEYF:+LUKS2 FDE + }XFS, label=$LABEL)"
