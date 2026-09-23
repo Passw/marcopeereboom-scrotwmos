@@ -16,3 +16,76 @@ CONFIG_KVM_AMD=y
 # template, so dm-crypt picks it.  It selects what it needs (SKCIPHER, AEAD,
 # LIB_AES, LIB_GF128MUL) and depends on nothing else.
 CONFIG_CRYPTO_AES_NI_INTEL=y
+
+# Laptop input, the controller half (the HID half is in host.fragment).
+# An x86 laptop's I2C touchpad or keyboard sits on a Synopsys DesignWare
+# I2C controller and signals through a GPIO interrupt (ACPI GpioInt).  With
+# no controller driver there is no I2C bus; with no GPIO driver
+# i2c-hid-acpi finds no IRQ and fails the probe.  Either way the device is
+# dead.
+#
+# The DesignWare I2C platform driver binds the controller: the Intel LPSS
+# children (below) and the AMD FCH controllers (AMDI0010/AMDI0019/
+# AMDI0510, ACPI).  I2C_DESIGNWARE_PCI is not here: its table is Medfield,
+# Merrifield, Baytrail, Haswell, Cherrytrail, Elkhart Lake PSE and AMD
+# Navi GPUs, not a Skylake-or-later or Ryzen laptop controller.
+CONFIG_I2C_DESIGNWARE_CORE=y
+CONFIG_I2C_DESIGNWARE_PLATFORM=y
+
+# Intel LPSS (Skylake and later): the I2C controllers are PCI functions of
+# the PCH/SoC (or, in ACPI mode, INT34xx devices).  intel-lpss maps them,
+# runs their clocks and creates the DesignWare platform device.  It selects
+# COMMON_CLK and MFD_CORE.  Its PCI table runs SPT, KBL, CNL, CML, ICL, TGL,
+# JSL, ADL, RPL, MTL, ARL, LNL and PTL; the ACPI one covers the firmware
+# that hides the PCI functions.  X86_INTEL_LPSS is the older ACPI LPSS
+# (Baytrail, Braswell, Haswell, Broadwell) and is not here.
+CONFIG_MFD_INTEL_LPSS_PCI=y
+CONFIG_MFD_INTEL_LPSS_ACPI=y
+
+# The GPIO interrupt: GPIOLIB (with ACPI it brings GPIO_ACPI, which maps a
+# GpioInt to an IRQ and runs the firmware's _AEI GPIO events) and a pin
+# controller for the chip.  PINCTRL is the menu the drivers live under.
+CONFIG_GPIOLIB=y
+# GPIOLIB brings the /dev/gpiochipN ioctl interface (GPIO_CDEV, default y):
+# userspace control of the SoC's pins, with no user on the dom0.  Off, as
+# the other trims in host.fragment.
+# CONFIG_GPIO_CDEV is not set
+CONFIG_PINCTRL=y
+# One Intel pin controller per laptop platform family (ACPI id in the
+# driver): Sunrisepoint = Skylake/Kaby Lake; Cannon Lake = Coffee Lake,
+# Whiskey Lake, Comet Lake; Ice Lake; Tiger Lake = Tiger Lake, Alder Lake
+# and Raptor Lake H/P/U; Alder Lake = Alder Lake N and the S/HX parts;
+# Jasper Lake; Meteor Lake = Meteor Lake, Arrow Lake H/U; Meteor Point =
+# Arrow Lake HX/S; the platform driver = Lunar Lake, Panther Lake, Nova
+# Lake.  Broxton (Apollo Lake), Gemini Lake and Lakefield are the Atom and
+# hybrid laptop SoCs of the same era.  The server PCH drivers (Cedar Fork,
+# Denverton, Emmitsburg, Lewisburg) and Elkhart Lake (embedded) are not
+# here.
+CONFIG_PINCTRL_SUNRISEPOINT=y
+CONFIG_PINCTRL_CANNONLAKE=y
+CONFIG_PINCTRL_ICELAKE=y
+CONFIG_PINCTRL_TIGERLAKE=y
+CONFIG_PINCTRL_ALDERLAKE=y
+CONFIG_PINCTRL_JASPERLAKE=y
+CONFIG_PINCTRL_METEORLAKE=y
+CONFIG_PINCTRL_METEORPOINT=y
+CONFIG_PINCTRL_INTEL_PLATFORM=y
+CONFIG_PINCTRL_BROXTON=y
+CONFIG_PINCTRL_GEMINILAKE=y
+CONFIG_PINCTRL_LAKEFIELD=y
+# The AMD pin controller (AMDI0030/AMDI0031): the GPIO interrupt of every
+# Ryzen laptop's I2C touchpad.
+CONFIG_PINCTRL_AMD=y
+
+# Intel THC (Lunar Lake and later): firmware can route the touch I2C bus
+# through the Touch Host Controller instead of LPSS.  The device is then a
+# THC PCI function, not a DesignWare bus, and only QuickI2C drives it.
+# QuickSPI (HID over SPI, touchscreens) is not here.
+CONFIG_INTEL_THC_HID=y
+CONFIG_INTEL_QUICKI2C=y
+
+# AMD MP2 (AMDI0011): the I2C controller inside the Sensor Fusion Hub, on
+# the Ryzen laptops that hang the touchpad or touchscreen off it.
+# AMD_SFH_HID (the sensors on the same hub: accelerometer, light, lid) is
+# not input and is not here.
+CONFIG_I2C_AMD_MP2=y
