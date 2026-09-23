@@ -65,9 +65,16 @@ trap cleanup EXIT INT TERM
 # Nothing changed, so nothing may change: the initramfs list and the
 # local fragment are prerequisites of the cpio, and rewriting either
 # on every run rebuilt the cpio, relinked vmlinux and made a new blob
-# and a new signature out of the same sources.
+# and a new signature out of the same sources.  The first make kernel
+# is the test's own: the blob on disk may predate a source change (a
+# relinked agent is a changed input), and that rebuild is correct.
+_first=0
+(cd "$ROOT" && make kernel) > "$WORK/first.log" 2>&1 || _first=1
 _d1=$(sha256sum "$BLOB" | cut -d' ' -f1)
-if (cd "$ROOT" && make kernel) > "$WORK/again.log" 2>&1; then
+if [ "$_first" -ne 0 ]; then
+	tail -3 "$WORK/first.log" | sed 's/^/    /'
+	fail "the first make kernel failed"
+elif (cd "$ROOT" && make kernel) > "$WORK/again.log" 2>&1; then
 	_d2=$(sha256sum "$BLOB" | cut -d' ' -f1)
 	if [ "$_d1" = "$_d2" ]; then
 		pass "a second make kernel leaves the blob byte-identical"
