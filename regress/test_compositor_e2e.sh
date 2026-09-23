@@ -25,7 +25,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 
-PLAN=51
+PLAN=54
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -625,11 +625,12 @@ else
 	fail "session_*[host] was accepted, or failed for the wrong reason"
 fi
 
-# No session and no session_default: a config that can route nothing
-# is refused before it starts.  Fail closed -- never a guess
-# between the host and a jail, and never a live compositor that can only
-# ever refuse.  The refusal is at parse, not at the keybind: nothing
-# routable at all is caught the moment the config is read.
+# No session_default: refused before it starts.  session_default is
+# REQUIRED -- it owns every workspace no workspace_session names -- so a
+# config without it has workspaces that belong to nobody.  Fail closed,
+# never a guess between the host and a jail, and never a live
+# compositor that can only ever refuse.  Caught the moment the config is
+# read, not at the keybind.
 printf 'bar_enabled\t= 0\nprogram[term]\t= %s -t nodefault -d 60000\n' \
     "$TEST_CLIENT" > "$CWORK/nd.conf"
 _ndrc=0
@@ -637,13 +638,29 @@ env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
     XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nd.conf" \
     > "$CWORK/nd.log" 2>&1 || _ndrc=$?
 if [ "$_ndrc" -ne 0 ] &&
-    grep -q 'no session_default and no workspace names a session' \
-    "$CWORK/nd.log" &&
+    grep -q 'config error: no session_default' "$CWORK/nd.log" &&
     ! pgrep -f "wl_test_client -t nodefault" > /dev/null; then
-	pass "a config that can route nothing is refused before it starts"
+	pass "a config with no session_default is refused before it starts"
 else
 	sed 's/^/    /' "$CWORK/nd.log" | grep -v '^    >' | tail -5
-	fail "a config that can route nothing started, or was not refused (rc=$_ndrc)"
+	fail "a config with no session_default started, or was not refused (rc=$_ndrc)"
+fi
+
+# Naming a session on a workspace is not enough: the other workspaces
+# still belong to nobody.  Before the rule, this config started.
+printf 'bar_enabled\t= 0\nsession_isolation[named]\t= none\nworkspace_session[2]\t= named\n' \
+    > "$CWORK/nd2.conf"
+_nd2rc=0
+timeout 10 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/nd2.conf" \
+    > "$CWORK/nd2.log" 2>&1 || _nd2rc=$?
+if [ "$_nd2rc" -ne 0 ] &&
+    grep -q 'config error: no session_default' "$CWORK/nd2.log" &&
+    ! grep -q 'Running on Wayland display' "$CWORK/nd2.log"; then
+	pass "a workspace_session without session_default is refused"
+else
+	sed 's/^/    /' "$CWORK/nd2.log" | tail -4
+	fail "a workspace_session without session_default started (rc=$_nd2rc)"
 fi
 
 # A configuration that can spawn nothing does not come up, even when it
@@ -664,8 +681,7 @@ else
 	    XDG_RUNTIME_DIR="$CWORK" HOME="$CWORK/home" "$SWM_WL" \
 	    > "$CWORK/miss.log" 2>&1 || _mrc=$?
 	if [ "$_mrc" -ne 0 ] &&
-	    grep -q 'no session_default and no workspace names a session' \
-	    "$CWORK/miss.log" &&
+	    grep -q 'config error: no session_default' "$CWORK/miss.log" &&
 	    ! grep -q 'Running on Wayland display' "$CWORK/miss.log"; then
 		pass "an absent config that can route nothing refuses to start"
 	else
@@ -691,93 +707,113 @@ else
 fi
 rm -rf "$CWORK"
 
-# ── Test 9c: an overlay lands on its session's workspace, not on the
-#            one you are looking at ─────────────────────────────────
+# ── Test 9c/9g: an overlay lands on the workspace its session owns ──
 #
-# A dock is a window, so it goes where the session's windows go: the
-# workspace the config bound the session to.  If you are looking at a
-# different one, it is created there, hidden, and does not take the
-# seat — because a window on a workspace no region shows is not on
-# screen, and the seat belongs to what is.  That is the whole of the
-# rule that used to be a separate predicate, a separate sweep and a
-# separate refusal.
+# A dock is a window, so it goes where the session's windows go: a
+# workspace that session owns -- one workspace_session names it on, or,
+# for session_default, every workspace no workspace_session names.  If
+# none of those is on screen, it is created there, hidden, and does not
+# take the seat -- a window on a workspace no region shows is not on
+# screen, and the seat belongs to what is.
 #
-# Its own compositor, because this needs a session the config binds to
-# a workspace and a focus that is somewhere else, and the suite's main
-# instance binds none.
-echo ""
-echo "--- test 9c: an overlay lands on its session's workspace ---"
+#   9c: session_default = host, `bound` on ws 2, focus on ws 1.  The
+#       overlay lands on ws 2, hidden, no seat.
+#   9g: session_default = bound, and `bound` on ws 2 too, focus on ws 1.
+#       Ws 1 is bound's by default, so the launcher the user asked for
+#       lands there, on screen, and takes the seat -- it used to be
+#       created hidden on ws 2 and never appear.
+#
+# Each its own compositor: this needs a session the config binds and a
+# focus that is somewhere else, and the suite's main instance binds none.
+# usage: overlay_case <label> <session_default> <want-ws> <on|off>
+overlay_case() {
+	_lbl=$1 _def=$2 _want=$3 _screen=$4
+	echo ""
+	echo "--- test $_lbl: an overlay lands on the workspace its session owns (default=$_def) ---"
+	CWORK2=$(mktemp -d /tmp/swmbound.XXXXXX)
+	printf '%s\n' "bar_enabled		= 0" \
+	    "session_isolation[bound]	= none" \
+	    "session_daemon[bound]	= $SCROTWMD" \
+	    "workspace_session[2]	= bound" \
+	    "session_default		= $_def" > "$CWORK2/swm.conf"
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$CWORK2" \
+	"$SWM_WL" -f "$CWORK2/swm.conf" > "$CWORK2/wm.log" 2>&1 &
+	BWM=$!
 
-CWORK2=$(mktemp -d /tmp/swmbound.XXXXXX)
-cat > "$CWORK2/swm.conf" <<EOF
-bar_enabled		= 0
-session_isolation[bound]	= none
-session_daemon[bound]	= $SCROTWMD
-workspace_session[2]	= bound
-EOF
-WLR_BACKENDS=headless \
-WLR_RENDERER="${WLR_RENDERER:-pixman}" \
-XDG_RUNTIME_DIR="$CWORK2" \
-"$SWM_WL" -f "$CWORK2/swm.conf" > "$CWORK2/wm.log" 2>&1 &
-BWM=$!
-
-_i=0
-BSOCK=""
-while [ $_i -lt 100 ]; do
-	BSOCK=$(sed -n 's/.*wayland socket: //p' "$CWORK2/wm.log" | head -1)
-	[ -n "$BSOCK" ] && [ -S "$CWORK2/$BSOCK" ] && break
-	BSOCK=""
-	sleep 0.1
-	_i=$((_i + 1))
-done
-
-BOVL=""
-if [ -z "$BSOCK" ]; then
-	tail -5 "$CWORK2/wm.log" | sed 's/^/    /'
-	fail "the bound-session compositor did not start"
-	fail "the overlay does not take the seat from the workspace on screen"
-else
-	# Focus is workspace 1, which names nobody; the session is bound
-	# to workspace 2, which is not on screen.
-	env -u DISPLAY WAYLAND_DISPLAY="$BSOCK" XDG_RUNTIME_DIR="$CWORK2" \
-	    "$TEST_CLIENT" -l 3 -d 8000 > "$CWORK2/overlay.log" 2>&1 &
-	BOVL=$!
 	_i=0
-	_made=0
+	BSOCK=""
 	while [ $_i -lt 100 ]; do
-		grep -q 'created (layer' "$CWORK2/wm.log" 2> /dev/null &&
-		    _made=1 && break
+		BSOCK=$(sed -n 's/.*wayland socket: //p' "$CWORK2/wm.log" |
+		    head -1)
+		[ -n "$BSOCK" ] && [ -S "$CWORK2/$BSOCK" ] && break
+		BSOCK=""
 		sleep 0.1
 		_i=$((_i + 1))
 	done
-	if [ "$_made" -eq 1 ] &&
-	    grep -q 'created (layer .*) on ws 2, not on screen' \
-	    "$CWORK2/wm.log"; then
-		pass "an overlay lands on its session's workspace, hidden when that workspace is not on screen"
+
+	BOVL=""
+	if [ -z "$BSOCK" ]; then
+		tail -5 "$CWORK2/wm.log" | sed 's/^/    /'
+		fail "$_lbl: the bound-session compositor did not start"
+		fail "$_lbl: the overlay's seat"
 	else
-		grep -E 'overlay|surface' "$CWORK2/wm.log" | tail -4 |
-		    sed 's/^/    /'
-		fail "the overlay landed on the workspace on screen, or was not created"
+		# Focus is workspace 1, which names no session.
+		env -u DISPLAY WAYLAND_DISPLAY="$BSOCK" \
+		    XDG_RUNTIME_DIR="$CWORK2" \
+		    "$TEST_CLIENT" -l 3 -d 8000 > "$CWORK2/overlay.log" 2>&1 &
+		BOVL=$!
+		_i=0
+		_made=0
+		while [ $_i -lt 100 ]; do
+			grep -q 'created (layer' "$CWORK2/wm.log" \
+			    2> /dev/null && _made=1 && break
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		if [ "$_screen" = off ]; then
+			_pat="created (layer .*) on ws $_want, not on screen"
+		else
+			_pat="created (layer .*) on ws $_want\$"
+		fi
+		if [ "$_made" -eq 1 ] && grep -q "$_pat" "$CWORK2/wm.log"; then
+			pass "$_lbl: the overlay lands on ws $_want ($_screen screen)"
+		else
+			grep -E 'overlay|surface' "$CWORK2/wm.log" | tail -4 |
+			    sed 's/^/    /'
+			fail "$_lbl: the overlay did not land on ws $_want ($_screen screen)"
+		fi
+		# The seat: read the moment itself -- the compositor says so
+		# when a session gains the seat.
+		sleep 1
+		if [ "$_screen" = off ]; then
+			if [ "$_made" -eq 1 ] &&
+			    ! grep -q 'has the seat' "$CWORK2/wm.log"; then
+				pass "$_lbl: a hidden overlay does not take the seat"
+			else
+				grep -E 'workspace|overlay' "$CWORK2/wm.log" |
+				    tail -4 | sed 's/^/    /'
+				fail "$_lbl: an off-screen session's overlay moved the seat"
+			fi
+		else
+			if [ "$_made" -eq 1 ] &&
+			    grep -q 'has the seat' "$CWORK2/wm.log"; then
+				pass "$_lbl: the launcher on screen takes the seat"
+			else
+				grep -E 'workspace|overlay|seat' "$CWORK2/wm.log" |
+				    tail -4 | sed 's/^/    /'
+				fail "$_lbl: the launcher on screen did not take the seat"
+			fi
+		fi
 	fi
-	# And it did not take the keyboard.  The compositor says so when
-	# a session gains the seat, so this reads the moment itself
-	# rather than a proxy for it: the workspace is not on screen, so
-	# no surface on it may be focused, so no session was told it has
-	# the seat.
-	sleep 1
-	if [ "$_made" -eq 1 ] &&
-	    ! grep -q 'has the seat' "$CWORK2/wm.log"; then
-		pass "the overlay does not take the seat from the workspace on screen"
-	else
-		grep -E 'workspace|overlay' "$CWORK2/wm.log" | tail -4 |
-		    sed 's/^/    /'
-		fail "an off-screen session's overlay moved the seat"
-	fi
-fi
-[ -n "$BOVL" ] && { kill "$BOVL" 2> /dev/null || true; wait "$BOVL" 2> /dev/null || true; }
-kill "$BWM" 2> /dev/null || true
-wait "$BWM" 2> /dev/null || true
-rm -rf "$CWORK2"
+	[ -n "$BOVL" ] && { kill "$BOVL" 2> /dev/null || true; wait "$BOVL" 2> /dev/null || true; }
+	kill "$BWM" 2> /dev/null || true
+	wait "$BWM" 2> /dev/null || true
+	rm -rf "$CWORK2"
+}
+overlay_case 9c host 2 off
+overlay_case 9g bound 1 on
 
 # ── Test 9f: the lock screen keeps the keyboard ─────────────────────
 #
@@ -932,6 +968,7 @@ else
 	OWORK=$(mktemp -d /tmp/swmovl.XXXXXX)
 	cat > "$OWORK/swm.conf" <<EOF
 bar_enabled		= 1
+session_default		= host
 bar_font		= Terminus (TTF):pixelsize=22:antialias=false
 session_isolation[ovl]	= none
 session_daemon[ovl]	= $SCROTWMD

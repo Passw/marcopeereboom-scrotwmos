@@ -74,6 +74,7 @@ bar_enabled		= 0
 session_isolation[t]	= none
 session_daemon[t]	= $SCROTWMD
 workspace_session[1]	= t
+session_default		= host
 EOF
 	WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$W" \
 	    "$STRACE" -ff -s 65536 -e trace=write -o "$W/st" \

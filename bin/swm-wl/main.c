@@ -803,9 +803,10 @@ border_update(struct wl_win *ww, bool focused)
 	 * still reads.  Urgent keeps the global color: a demand for
 	 * attention must never be masked by the session hue.
 	 */
-	if (!win_urgent(w) && w->ws != NULL && w->ws->session != NULL &&
-	    w->ws->session->color != 0) {
-		uint32_t	argb = w->ws->session->color;
+	if (!win_urgent(w) && w->ws != NULL &&
+	    ws_spawn_session(w->ws) != NULL &&
+	    ws_spawn_session(w->ws)->color != 0) {
+		uint32_t	argb = ws_spawn_session(w->ws)->color;
 		float		k = focused ? 1.0f : 0.5f;
 
 		sc.r = (float)((argb >> 16) & 0xff) / 255.0f * k;
@@ -2668,18 +2669,19 @@ action_mvws(int idx)
 
 	/*
 	 * A guest's window stays on its session's workspaces: the move
-	 * is allowed only between workspaces of one label, its own.  A
-	 * host window goes wherever the host owns -- an unnamed
-	 * workspace or one named host -- which comparing labels got
-	 * wrong: a workspace named host and an unnamed one under a host
-	 * default are the same place, and the move between them was
-	 * refused.
+	 * is allowed only between workspaces of one session, its own --
+	 * each workspace's own, or session_default's for an unnamed one.
+	 * A host window goes wherever the host owns.  Comparing the
+	 * workspace labels got this wrong: a workspace named host and an
+	 * unnamed one under a host default are the same place.
 	 */
-	if (wl_win_is_bus(WL_WIN(w)) ? ows->session != ws->session :
+	if (wl_win_is_bus(WL_WIN(w)) ?
+	    ws_spawn_session(ows) != ws_spawn_session(ws) :
 	    !ws_accepts_session(ws, NULL)) {
 		warnx("mvws: cannot move across sessions (%s -> %s)",
-		    ows->session ? ows->session->name : "default",
-		    ws->session ? ws->session->name : "default");
+		    ws_spawn_session(ows) ?
+		    ws_spawn_session(ows)->name : "none",
+		    ws_spawn_session(ws) ? ws_spawn_session(ws)->name : "none");
 		return;
 	}
 
@@ -3733,9 +3735,10 @@ action_spawn_custom(const char *name)
 	 * session's daemon is used whenever it exists, isolation none
 	 * included; an isolated session whose daemon is gone, or an
 	 * undefined stub (a workspace_session typo), fails closed.  The
-	 * surface lands on the focused workspace either way: an unnamed
-	 * workspace accepts any session's surface, and the spawn carries
-	 * the focused ws as its hint.
+	 * surface lands on the focused workspace: the session routed to is
+	 * the one that workspace belongs to (its own, or session_default
+	 * for an unnamed one), so it accepts the surface, and the spawn
+	 * carries the focused ws as its hint.
 	 */
 	/*
 	 * No focused region means no screen to put a window on, and no

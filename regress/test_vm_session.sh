@@ -1205,6 +1205,7 @@ echo "--- collision: two VM sessions given one session_uid ---"
 CDIR=$(mktemp -d "$WORKDIR/coll.XXXXXX")
 cat > "$CDIR/swm.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
@@ -1242,6 +1243,7 @@ fi
 NDIR=$(mktemp -d "$WORKDIR/nouid.XXXXXX")
 cat > "$NDIR/swm.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
@@ -1270,6 +1272,7 @@ rm -rf "$NDIR"
 FDIR=$(mktemp -d "$WORKDIR/floor.XXXXXX")
 cat > "$FDIR/swm.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
@@ -1298,6 +1301,7 @@ rm -rf "$FDIR"
 EDIR=$(mktemp -d "$WORKDIR/env.XXXXXX")
 cat > "$EDIR/swm.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 session_isolation[vm1]	= vm
 session_daemon[vm1]	= $VMM
 session_kernel[vm1]	= $BLOBFILE
@@ -1335,6 +1339,7 @@ fi
 # config it accepts would leave it in its event loop for good.
 cat > "$CDIR/ok.conf" <<EOF
 bar_enabled		= 0
+session_default		= host
 session_isolation[vm1]	= vm
 session_kernel[vm1]	= $BLOBFILE
 session_uid[vm1]	= 500001

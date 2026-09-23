@@ -1524,39 +1524,44 @@ bus_session_send_close(struct bus_session *bs, uint64_t surface_id)
 /* --- spawn routing ------------------------------------------------------- */
 
 /*
- * A bus surface may only land on a workspace its own session owns or
- * on an unassigned one.
+ * A bus surface may only land on a workspace its own session owns.  A
+ * workspace no workspace_session names belongs to session_default (which
+ * the config must set), so its owner is ws_spawn_session's answer: the
+ * one rule for where a spawn goes and where its surface may land.
  */
 bool
 ws_accepts_session(struct swm_workspace *ws, struct bus_session *bs)
 {
-	if (ws == NULL)
+	struct swm_session	*es;
+
+	if (ws == NULL || (es = ws_spawn_session(ws)) == NULL)
 		return (false);
-	if (ws->session == NULL)
-		return (true);
 	/*
-	 * A native window (no bus session) belongs on the host: an
-	 * unnamed workspace or one named host.  Not "wherever no daemon
+	 * A native window (no bus session) belongs on the host: a
+	 * workspace whose session is host.  Not "wherever no daemon
 	 * runs" -- a vault whose daemon died, or a typo'd name, still owns
 	 * its workspace, and a host window parked there would read as the
 	 * vault's.
 	 */
 	if (bs == NULL)
-		return (ws->session->host != 0);
-	return (bus_session_for_name(ws->session->name) == bs);
+		return (es->host != 0);
+	return (bus_session_for_name(es->name) == bs);
 }
 
 /*
  * Does this workspace run this session?  The config names a session
- * on a workspace — workspace_session[N] = name — so the workspace is
- * what holds the pointer, and more than one may hold the same one.
- * A session is not "on" a workspace and does not have one.
+ * on a workspace — workspace_session[N] = name, or session_default for
+ * every workspace it names no session for — so the workspace is what
+ * holds the pointer, and more than one may hold the same one.  A
+ * session is not "on" a workspace and does not have one.
  */
 static bool
 ws_runs_session(struct swm_workspace *ws, struct bus_session *bs)
 {
-	return (ws != NULL && ws->session != NULL &&
-	    bus_session_for_name(ws->session->name) == bs);
+	struct swm_session	*es;
+
+	return (ws != NULL && (es = ws_spawn_session(ws)) != NULL &&
+	    bus_session_for_name(es->name) == bs);
 }
 
 /*
@@ -2198,11 +2203,10 @@ session_bus_check_uids(void)
 }
 
 /*
- * A config that comes up but can never spawn is worse than one that
- * refuses to start: the operator gets a live desktop where every launch
- * is silently refused by the fail-closed spawn router.  If a screen has
- * no session_default and no workspace names a session, nothing on it can
- * spawn -- terminate now with a config error rather than come up broken.
+ * session_default is REQUIRED: it owns every workspace the config names
+ * no session for, so without it those workspaces belong to nobody -- a
+ * live desktop where launches are refused and surfaces have nowhere to
+ * land.  Terminate now with a config error rather than come up broken.
  * Run from main() before the display comes up, beside the other startup
  * config checks.
  */
@@ -2210,28 +2214,17 @@ void
 session_bus_check_spawnable(void)
 {
 	extern struct swm_ctx	*ctx;
-	struct swm_workspace	*ws;
-	int			 i, j;
+	int			 i;
 
 	if (ctx == NULL)
 		return;
 
-	for (i = 0; i < ctx->num_screens; i++) {
-		struct swm_screen	*s = &ctx->screens[i];
-		int			 routable;
-
-		routable = (s->session_default != NULL);
-		for (j = 0; !routable && j < SWM_WS_MAX; j++) {
-			ws = workspace_lookup(s, j);
-			if (ws != NULL && ws->session != NULL)
-				routable = 1;
-		}
-		if (!routable)
-			errx(1, "config error: no session_default and no "
-			    "workspace names a session -- nothing can spawn. "
-			    "Add 'session_default = host' (or a "
-			    "workspace_session[N]) to the config.");
-	}
+	for (i = 0; i < ctx->num_screens; i++)
+		if (ctx->screens[i].session_default == NULL)
+			errx(1, "config error: no session_default -- it owns "
+			    "every workspace no workspace_session names.  "
+			    "Add 'session_default = host' (or a session) to "
+			    "the config.");
 }
 
 void
