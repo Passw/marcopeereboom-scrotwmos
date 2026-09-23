@@ -101,6 +101,13 @@ if [ "$FLAVOR" = host ]; then
 	# the tree to 0 in the cpio.
 	PKG=$(ls "$BUILD"/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
 	[ -n "$PKG" ] || die "no scrotwmos package (sh scripts/appliance/mk-scrotwmos-pkg.sh)"
+	# A package older than the compositor's sources would seal a stale dom0
+	# and a test would prove old code.  Refuse, and name the rebuild.
+	_stale=$(cd "$ROOT" && find bin/swm-wl lib -type f \( -name '*.[ch]' \
+	    -o -name Makefile \) -newer "$PKG" 2>/dev/null | head -1)
+	[ -z "$_stale" ] || die "scrotwmos package is older than $_stale;" \
+	    "rebuild: sudo sh scripts/appliance/mk-musl-swmwl.sh &&" \
+	    "sh scripts/appliance/mk-scrotwmos-pkg.sh"
 	DOM0ROOT="$OUT/dom0root"
 	rm -rf "$DOM0ROOT"; mkdir -p "$DOM0ROOT"
 	# The .xbps is a zstd+tar archive; take only its file tree (./usr ./etc),

@@ -166,6 +166,8 @@ SWM_TEST_PASS="$PASS" SWM_TEST_WRONG="wrong${PASS}x" \
     --type-env SWM_TEST_PASS \
     --shot "$SHOT" > "$W/boot.log" 2>&1
 rc=$?
+# Keep the log either way: a PASS still needs its evidence.
+cp "$W/boot.log" "$OUTDIR/$USER_-boot.log" 2>/dev/null || true
 
 # The lock verdicts, in order: exactly one deny, then one grant.
 verdicts=$(grep -ao 'monitor: screen unlock [a-z]*' "$W/boot.log" |
@@ -185,8 +187,8 @@ if [ "$rc" = 0 ]; then
 	echo "verify-world-encrypted[$USER_]: PASS -- container ran from an ENCRYPTED image;" \
 	    "lock denied the wrong password and granted the world password"
 	echo "  shots ${DESK%.ppm}.png ${LOCKED%.ppm}.png ${DENIED%.ppm}.png ${SHOT%.ppm}.png"
+	echo "  log $OUTDIR/$USER_-boot.log"
 else
-	cp "$W/boot.log" "$OUTDIR/$USER_-boot.log" 2>/dev/null || true
 	echo "verify-world-encrypted[$USER_]: FAIL (rc=$rc); full boot log: $OUTDIR/$USER_-boot.log"
 	grep -aiE 'session|container|image|dmcrypt|monitor|handoff|cgroup|rootfs|EXIT_|launch|FAIL|error|panic|luks|crypt|swmdata|/swmdata|unlock|username|password' "$W/boot.log" | tail -40
 	exit 1

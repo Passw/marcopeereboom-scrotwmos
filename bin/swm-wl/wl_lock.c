@@ -39,7 +39,6 @@
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
 #include <err.h>
-#include <pwd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -90,7 +89,6 @@ static struct wl_listener		 lock_destroy_listener;
  */
 enum {
 	DOM0_LINE_TITLE,		/* welcome / host banner */
-	DOM0_LINE_USER,			/* the logged-in user */
 	DOM0_LINE_PASS,			/* the masked password + cursor */
 	DOM0_LINE_STATUS,		/* prompt or failure indicator */
 	DOM0_LINE_N
@@ -758,25 +756,11 @@ lock_new_output(struct wlr_output *output)
 /* --- Compositor-native locker (M7 Design A screensaver) ------------------ */
 
 /*
- * The logged-in user's name and the host name, shown on the prompt.  Both
- * are cached on first use; neither is a secret.
+ * The host name, shown on the prompt; cached on first use, not a secret.
+ * No user line: the compositor runs as the privsep user, and the world's
+ * username lives only in the stub, which never travels it (not needed after
+ * boot: the password alone unlocks the screen).
  */
-static const char *
-dom0_username(void)
-{
-	static char	name[64];
-	struct passwd	*pw;
-
-	if (name[0] != '\0')
-		return (name);
-	pw = getpwuid(getuid());
-	if (pw != NULL && pw->pw_name != NULL && pw->pw_name[0] != '\0')
-		strlcpy(name, pw->pw_name, sizeof(name));
-	else
-		strlcpy(name, "operator", sizeof(name));
-	return (name);
-}
-
 static const char *
 dom0_hostname(void)
 {
@@ -804,9 +788,6 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 	switch (idx) {
 	case DOM0_LINE_TITLE:
 		snprintf(buf, buflen, "* * *  %s  * * *", dom0_hostname());
-		break;
-	case DOM0_LINE_USER:
-		snprintf(buf, buflen, "user: %s", dom0_username());
 		break;
 	case DOM0_LINE_PASS: {
 		char	mask[DOM0_MASK_MAX + 2];
