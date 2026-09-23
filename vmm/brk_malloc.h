@@ -64,4 +64,18 @@ size_t	 malloc_footprint(void);
 size_t	 malloc_max_footprint(void);
 int	 malloc_trim(size_t);
 
+/*
+ * viofs_start pins glibc's malloc to brk with two mallopt calls.  On
+ * the brk heap that pin is the build itself: dlmalloc's mallopt takes
+ * the calls and ignores both parameters, since it never maps and has
+ * one heap.  The values are glibc's, for a libc (musl) that has none.
+ */
+int	 mallopt(int, int);
+#ifndef M_MMAP_MAX
+#define M_MMAP_MAX		(-4)
+#endif
+#ifndef M_ARENA_MAX
+#define M_ARENA_MAX		(-8)
+#endif
+
 #endif /* _BRK_MALLOC_H_ */

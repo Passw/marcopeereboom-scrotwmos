@@ -74,6 +74,22 @@ SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
     -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
 PROG = $(B)/swm-vmm
 
+# A musl build is the dom0's VMM: fully static, and on the brk heap.
+# musl's malloc maps memory, which the filter refuses, and has no
+# mallopt to stop it; the vendored dlmalloc (VENDOR/, brk_malloc.h)
+# replaces it by name.  virtio_fs.c's glibc mallopt pin compiles
+# against brk_malloc.h there and is a no-op.  A glibc build takes
+# none of this and is the same binary as before.
+MUSL := $(findstring musl,$(shell $(CC) -dumpmachine))
+ifneq ($(MUSL),)
+LDFLAGS += -static
+OBJS += $(B)/brk_malloc.o $(B)/brk_dlmalloc.o
+$(B)/virtio_fs.o: CFLAGS += -include brk_malloc.h
+endif
+# -fno-builtin: this file IS malloc; gcc -O2 would turn its calloc into
+# a call to calloc, that is, to itself.
+BRKVCFLAGS = -I.. -include brk_malloc.h -fno-builtin -g -O2 -w
+
 ifeq ($(ARCH),x86_64)
 all: $(PROG)
 else
@@ -107,6 +123,9 @@ $(B)/sig_%.o: $(SIGDIR)/%.c | $(B)
 
 $(B)/timingsafe.o: ../lib/libcompat/timingsafe.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h | $(B)
+	$(CC) $(BRKVCFLAGS) -c -o $@ VENDOR/malloc-2.8.6.c
 
 # The census flag is not a file dependency make can see on its own; a
 # stamp whose name encodes it makes a flip change a prerequisite.

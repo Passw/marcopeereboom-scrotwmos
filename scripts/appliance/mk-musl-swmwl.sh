@@ -14,15 +14,16 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# mk-musl-swmwl.sh -- rebuild the static dom0 swm-wl (and the libs it links)
-# against musl, inside the ~/musl-dev musl root, into ~/musl-dev/muslbuild.
+# mk-musl-swmwl.sh -- rebuild the static dom0 swm-wl (and the libs it links) and
+# the static dom0 swm-vmm against musl, inside the ~/musl-dev musl root, into
+# ~/musl-dev/muslbuild.
 #
 # dom0 is musl (byol=glibc, dom0=musl).  The musl compositor stack -- the
 # wlroots/pixman/freetype/xkbcommon/wayland prefix and our no-wacom libinput
 # -- is built once by mkagent inside the musl root; this
 # script refreshes only the parts that change with our source (libswm,
-# libsession, ... and the static swm-wl), so a source change is one command,
-# not a hand-run chroot dance.  The glibc build/ tree is untouched.
+# libsession, ... the static swm-wl and swm-vmm), so a source change is one
+# command, not a hand-run chroot dance.  The glibc build/ tree is untouched.
 #
 # usage: sudo sh scripts/appliance/mk-musl-swmwl.sh
 #   env: MUSLROOT   the musl chroot   (default ~/musl-dev)
@@ -57,16 +58,18 @@ for pair in "$REPO:/scrotwmos" "/dev:/dev" "/proc:/proc" "/sys:/sys"; do
 done
 
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
-# The musl dom0 is swm-wl only -- one fully-static binary (libinput, libudev-
-# zero and wlroots linked in), no .so and no other binaries.  swm-vmm, the
-# other swm-* and swmtool are NOT part of the desert dom0 and are not built
-# here; the compositor and the libs it links are the whole job.
-# The dom0 objects and binary are removed first, so the link ALWAYS reruns.
+# The musl dom0 runs two of our binaries, each fully static: swm-wl (libinput,
+# libudev-zero and wlroots linked in) and swm-vmm, the VMM a VM session runs
+# on (the decoy world).  The other swm-* and swmtool are NOT part of the
+# desert dom0 and are not built here.
+# The dom0 objects and binaries are removed first, so the link ALWAYS reruns.
 # make keys the swm-wl binary off its .o and .a prerequisites, not off the
 # mkagent prefix it links against; when mkagent rebuilds that prefix (a new
 # pin, e.g. libudev-zero replacing the dynamic libudev), swm-wl's inputs look
 # unchanged and `make static` prints "Nothing to be done" -- leaving the old,
 # dynamically-linked binary in place.  A clean dom0 build closes that hole.
+# swm-vmm links no library; it is rebuilt clean for the same reason, so a
+# stale glibc-era object can never ride into the musl link.
 chroot "$MUSLROOT" /bin/sh -eu -c '
 	cd /scrotwmos
 	unset LD_PRELOAD
@@ -79,30 +82,47 @@ chroot "$MUSLROOT" /bin/sh -eu -c '
 	# protocol XML is newer than the shared generated header, cannot build.
 	make -C bin/swm-wl static BUILDDIR='"$BD"' \
 	    SCANNER='"$BD"'/dom0/prefix/bin/wayland-scanner
+	make -C vmm clean BUILDDIR='"$BD"'
+	make -C vmm BUILDDIR='"$BD"'
 '
 
-# The dom0 swm-wl is the initramfs-as-OS TCB: it must be FULLY static -- no
-# ELF interpreter and no DT_NEEDED (open-questions.html Trust Model: "no
-# dynamic linker").  Assert it here, in the build script, so a regression back
-# to a dynamic link fails the build rather than shipping a binary the
-# initramfs cannot run (no loader, no .so on the desert).
+# A dom0 binary is the initramfs-as-OS TCB: it must be FULLY static -- no ELF
+# interpreter and no DT_NEEDED (open-questions.html Trust Model: "no dynamic
+# linker").  Assert it here, in the build script, so a regression back to a
+# dynamic link fails the build rather than shipping a binary the initramfs
+# cannot run (no loader, no .so on the desert).
+assert_dom0_bin() {	# <path> <name>
+	[ -f "$1" ] || { echo "mk-musl-swmwl: $2 did not build at $1" >&2; exit 1; }
+	# Read the ELF header first: if readelf cannot, a later `grep -c` of
+	# empty output would print 0 and a corrupt binary would masquerade as
+	# fully static.
+	readelf -h "$1" >/dev/null 2>&1 || { echo "mk-musl-swmwl: $1 is not a readable ELF" >&2; exit 1; }
+	ninterp=$(readelf -l "$1" 2>/dev/null | grep -c INTERP || true)
+	nneeded=$(readelf -d "$1" 2>/dev/null | grep -c NEEDED || true)
+	if [ "$ninterp" -ne 0 ] || [ "$nneeded" -ne 0 ]; then
+		echo "mk-musl-swmwl: $2 is NOT fully static (INTERP=$ninterp, DT_NEEDED=$nneeded):" >&2
+		readelf -l "$1" 2>/dev/null | grep INTERP >&2 || true
+		readelf -d "$1" 2>/dev/null | grep NEEDED >&2 || true
+		exit 1
+	fi
+	# W^X: no segment may be writable AND executable (flags "RWE"), stack
+	# included.
+	if readelf -lW "$1" 2>/dev/null | grep -E 'LOAD|GNU_STACK' | grep -q 'RWE'; then
+		echo "mk-musl-swmwl: $2 has a W+X segment -- W^X violated:" >&2
+		readelf -lW "$1" 2>/dev/null | grep -E 'LOAD|GNU_STACK' >&2
+		exit 1
+	fi
+}
 WL=$MUSLROOT$BD/bin/swm-wl/dom0/swm-wl
-[ -f "$WL" ] || { echo "mk-musl-swmwl: swm-wl did not build at $WL" >&2; exit 1; }
-# Read the ELF header first: if readelf cannot, a later `grep -c` of empty
-# output would print 0 and a corrupt binary would masquerade as fully static.
-readelf -h "$WL" >/dev/null 2>&1 || { echo "mk-musl-swmwl: $WL is not a readable ELF" >&2; exit 1; }
-ninterp=$(readelf -l "$WL" 2>/dev/null | grep -c INTERP || true)
-nneeded=$(readelf -d "$WL" 2>/dev/null | grep -c NEEDED || true)
-if [ "$ninterp" -ne 0 ] || [ "$nneeded" -ne 0 ]; then
-	echo "mk-musl-swmwl: swm-wl is NOT fully static (INTERP=$ninterp, DT_NEEDED=$nneeded):" >&2
-	readelf -l "$WL" 2>/dev/null | grep INTERP >&2 || true
-	readelf -d "$WL" 2>/dev/null | grep NEEDED >&2 || true
+VMM=$MUSLROOT$BD/vmm/swm-vmm
+assert_dom0_bin "$WL" swm-wl
+assert_dom0_bin "$VMM" swm-vmm
+# The VMM's filter kills it on mmap, so its heap must be the brk heap and
+# musl's own allocator (which maps) must not be in the binary at all.
+if nm "$VMM" 2>/dev/null | grep -qE ' (__libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context)$'; then
+	echo "mk-musl-swmwl: swm-vmm links musl's allocator; it would map memory under its filter" >&2
 	exit 1
 fi
-# W^X: no segment may be writable AND executable (flags "RWE"), stack included.
-if readelf -lW "$WL" 2>/dev/null | grep -E 'LOAD|GNU_STACK' | grep -q 'RWE'; then
-	echo "mk-musl-swmwl: swm-wl has a W+X segment -- W^X violated:" >&2
-	readelf -lW "$WL" 2>/dev/null | grep -E 'LOAD|GNU_STACK' >&2
-	exit 1
-fi
-echo "mk-musl-swmwl: done -> $WL (fully static, W^X: no interpreter, no DT_NEEDED, no W+X segment)"
+nm "$VMM" 2>/dev/null | grep -q ' T brk_morecore$' ||
+    { echo "mk-musl-swmwl: swm-vmm is not on the brk heap" >&2; exit 1; }
+echo "mk-musl-swmwl: done -> $WL, $VMM (fully static, W^X: no interpreter, no DT_NEEDED, no W+X segment; swm-vmm on the brk heap)"
