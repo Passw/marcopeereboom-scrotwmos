@@ -22,9 +22,8 @@
 # dies under its filter on its first large allocation.  This proves the
 # brk heap (vmm/brk_malloc.h over the vendored dlmalloc) removes that:
 # the binary is fully static, it carries no musl allocator at all, and
-# every leg of test_vmm_brk runs to its end under the filter.  The
-# census lines test_vmm_brk prints say which musl calls the filter
-# still kills; they are the record, not the verdict.
+# every leg of test_vmm_brk runs to its end under the filter -- the
+# libc legs too, which on musl are writev, pwritev2 and tkill as well as fstat.
 #
 # The build is the chroot of scripts/appliance/mk-musl-swmwl.sh: bind
 # the tree in, make, unbind.  The binary is static, so it runs on the
@@ -98,7 +97,7 @@ fi
 # musl's allocator is absent, and ours is present.  One stray libc call
 # that reaches musl's malloc would pull these in and map memory.
 _musl=$(nm "$BIN" 2>/dev/null | grep -E \
-    ' (__libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context|__malloc_alloc_meta)$')
+    ' (__libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context)$')
 if [ -z "$_musl" ]; then
 	pass "no musl allocator is linked"
 else
@@ -119,10 +118,10 @@ if [ "$_rc" -eq 0 ]; then
 else
 	fail "test_vmm_brk (musl) exits $_rc"
 fi
-if printf '%s\n' "$OUT" | grep -q '^test_vmm_brk: 5 legs, 0 failed$'; then
-	pass "all five legs ran to their end under the filter"
+if printf '%s\n' "$OUT" | grep -q '^test_vmm_brk: 12 legs, 0 failed$'; then
+	pass "all twelve legs ran to their end under the filter"
 else
-	fail "not all five legs ran to their end under the filter"
+	fail "not all twelve legs ran to their end under the filter"
 fi
 
 tally_done

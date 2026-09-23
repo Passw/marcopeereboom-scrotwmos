@@ -16,7 +16,7 @@
 
 /*
  * test_vmm_brk -- the brk heap (vmm/brk_malloc.h) under the VMM's
- * real seccomp filter (vmm/seccomp_vmm.c, unchanged).  That filter
+ * real seccomp filter (vmm/seccomp_vmm.c).  That filter
  * kills the process on mmap, so a leg that finishes proves its
  * allocations never mapped memory.
  *
@@ -24,7 +24,8 @@
  * does the work, and exits.  The parent never installs it, and reads
  * the verdict from the exit status.  A SIGSYS is the filter's kill.
  *
- *   control  mmap under the filter is killed: the fence is live.
+ *   control  mmap under the filter is killed: the fence is live; so
+ *	      is pwritev2 with a flag beyond RWF_NOAPPEND.
  *   churn    mixed sizes, frees, realloc growth, calloc, the aligned
  *	      calls, and large buffers far past any mmap threshold.
  *   threads  four threads churn at once: the locks wait on futex.
@@ -35,12 +36,16 @@
  *	      freed and refilled: the heap reuses what is freed and
  *	      plateaus, and malloc_trim gives the break back.
  *
- * The census lines after the legs are not pass or fail.  They report
- * which libc calls the filter kills on this libc, for the record.
+ *   libc     the calls the VMM's libc makes for it after setup, each
+ *	      in its own child: the vcpu kick (pthread_kill, tkill on
+ *	      musl), fstat of an open fd, a line through
+ *	      stdio (writev on musl), a FUSE OPENDIR (fdopendir fstats
+ *	      the directory), and a FUSE WRITE and READ of 128 KiB
+ *	      (pwritev2 on musl).  The filter must allow every one.
  *
  * Built twice: for glibc in `make check`, and static against musl by
- * test_vmm_brk_musl.sh.  After the filter, output goes through
- * write(2) only: musl's stdio writes with writev, which it refuses.
+ * test_vmm_brk_musl.sh.  Its own output goes through write(2), so a
+ * leg's verdict never rests on the stdio leg.
  */
 
 #define _GNU_SOURCE
@@ -51,6 +56,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #include <dirent.h>
@@ -245,6 +251,25 @@ leg_control(void)
 	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	(void)p;
 	say("    control: mmap returned; the filter did not kill it\n");
+	return (1);
+}
+
+static int	libc_fd = -1;
+
+/*
+ * pwritev2 is allowed with no flag or RWF_NOAPPEND only.  RWF_SYNC on
+ * any fd must be killed before the kernel looks at the fd.
+ */
+static int
+leg_control_rwf(void)
+{
+	struct iovec	v;
+	char		c = 'x';
+
+	v.iov_base = &c;
+	v.iov_len = 1;
+	(void)syscall(SYS_pwritev2, libc_fd, &v, 1, 0, 0, RWF_SYNC);
+	say("    control: pwritev2 RWF_SYNC returned; the filter let it by\n");
 	return (1);
 }
 
@@ -474,7 +499,7 @@ fuse_release(struct vfs_server *s, uint64_t nid, uint64_t fh)
  * The inode and handle tables grow by realloc, FORGET frees the
  * inodes, and the next round reuses the slots.  File data is not the
  * server's to allocate (it lies in guest memory in the VMM), so WRITE
- * and READ are census lines, not this leg.
+ * and READ are legs of their own, below.
  */
 static int
 leg_fuse(struct vfs_server *s)
@@ -660,7 +685,7 @@ leg_bound(void)
 	    "peak rounds 1-25 %zu KiB, 26-50 %zu KiB, now %zu KiB\n",
 	    live / 1024, lmax / 1024, fa / 1024, fb / 1024, flast / 1024);
 	check(fb <= fa + fa / 10 + MIB,
-	    "bound: fragmentation: the heap plateaus (26-50 within 10% of 1-25)");
+	    "bound: fragmentation: rounds 26-50 within 10% of rounds 1-25");
 	check(flast <= live + live / 2,
 	    "bound: fragmentation: the heap is at most 1.5x what is live");
 
@@ -680,27 +705,25 @@ leg_bound(void)
 	return (!ok || failures != 0);
 }
 
-/* --- the census: which libc calls this filter kills, on this libc --- */
-
-static int	census_fd = -1;
+/* --- libc calls the VMM makes after setup, each under the filter --- */
 
 static int
-census_fstat(void)
+libc_fstat(void)
 {
 	struct stat	st;
 
-	return (fstat(census_fd, &st) != 0);
+	return (fstat(libc_fd, &st) != 0);
 }
 
 static int
-census_stdio(void)
+libc_stdio(void)
 {
-	fprintf(stderr, "census: a line through stdio\n");
+	fprintf(stderr, "libc: a line through stdio\n");
 	return (0);
 }
 
 static int
-census_opendir(struct vfs_server *s)
+libc_opendir(struct vfs_server *s)
 {
 	struct fuse_open_in	oi;
 	void			*b;
@@ -713,9 +736,52 @@ census_opendir(struct vfs_server *s)
 
 static unsigned char	iobody[sizeof(struct fuse_write_in) + IOLEN];
 
+/*
+ * The kick: the VMM stops its vcpu thread with pthread_kill (kvm.c).
+ * The thread starts before the filter and waits in pause; the signal
+ * under the filter must reach it and wake it.
+ */
+static volatile sig_atomic_t	kicked;
+
+static void
+kick_handler(int sig)
+{
+	(void)sig;
+	kicked = 1;
+}
+
+static void *
+kick_main(void *arg)
+{
+	(void)arg;
+	while (!kicked)
+		(void)pause();
+	return (NULL);
+}
+
+static int
+kick_start(pthread_t *t)
+{
+	struct sigaction	sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = kick_handler;
+	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+		return (-1);
+	return (pthread_create(t, NULL, kick_main, NULL) != 0 ? -1 : 0);
+}
+
+static int
+libc_kick(pthread_t t)
+{
+	if (pthread_kill(t, SIGUSR1) != 0)
+		return (1);
+	return (pthread_join(t, NULL) != 0 || !kicked);
+}
+
 /* WRITE 128 KiB to a new file, or READ 128 KiB back from it. */
 static int
-census_io(struct vfs_server *s, int rd)
+libc_io(struct vfs_server *s, int rd)
 {
 	struct fuse_write_in	*wi = (void *)iobody;
 	struct fuse_read_in	 ri;
@@ -745,8 +811,8 @@ census_io(struct vfs_server *s, int rd)
  * Run fn in a child under the filter.  The child exits 0 on success;
  * the status is returned for the caller to read.
  */
-enum leg { L_CONTROL, L_CHURN, L_THREADS, L_FUSE, L_BOUND,
-    C_FSTAT, C_STDIO, C_OPENDIR, C_WRITE, C_READ };
+enum leg { L_CONTROL, L_CONTROL_RWF, L_CHURN, L_THREADS, L_FUSE, L_BOUND,
+    L_KICK, L_FSTAT, L_STDIO, L_OPENDIR, L_WRITE, L_READ };
 
 static int
 run(enum leg leg, int rootfd)
@@ -768,7 +834,9 @@ run(enum leg leg, int rootfd)
 	failures = 0;
 	if (leg == L_THREADS && threads_start(t) != 0)
 		_exit(2);
-	if ((leg == L_FUSE || leg >= C_OPENDIR) &&
+	if (leg == L_KICK && kick_start(&t[0]) != 0)
+		_exit(2);
+	if ((leg == L_FUSE || leg >= L_OPENDIR) &&
 	    (s = fuse_up(rootfd)) == NULL)
 		_exit(2);
 	if (vmm_seccomp_install() != 0)
@@ -776,6 +844,9 @@ run(enum leg leg, int rootfd)
 	switch (leg) {
 	case L_CONTROL:
 		rv = leg_control();
+		break;
+	case L_CONTROL_RWF:
+		rv = leg_control_rwf();
 		break;
 	case L_CHURN:
 		rv = leg_churn();
@@ -789,20 +860,23 @@ run(enum leg leg, int rootfd)
 	case L_BOUND:
 		rv = leg_bound();
 		break;
-	case C_FSTAT:
-		rv = census_fstat();
+	case L_KICK:
+		rv = libc_kick(t[0]);
 		break;
-	case C_STDIO:
-		rv = census_stdio();
+	case L_FSTAT:
+		rv = libc_fstat();
 		break;
-	case C_OPENDIR:
-		rv = census_opendir(s);
+	case L_STDIO:
+		rv = libc_stdio();
 		break;
-	case C_WRITE:
-		rv = census_io(s, 0);
+	case L_OPENDIR:
+		rv = libc_opendir(s);
 		break;
-	case C_READ:
-		rv = census_io(s, 1);
+	case L_WRITE:
+		rv = libc_io(s, 0);
+		break;
+	case L_READ:
+		rv = libc_io(s, 1);
 		break;
 	}
 	_exit(rv);
@@ -817,18 +891,6 @@ verdict(int st, const char *what)
 	else if (WIFEXITED(st) && WEXITSTATUS(st) != 0)
 		say("    %s: exit %d\n", what, WEXITSTATUS(st));
 	check(WIFEXITED(st) && WEXITSTATUS(st) == 0, what);
-}
-
-static void
-census(int st, const char *what)
-{
-	if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
-		say("  CENSUS: %s: allowed\n", what);
-	else if (WIFSIGNALED(st))
-		say("  CENSUS: %s: killed by signal %d%s\n", what,
-		    WTERMSIG(st), WTERMSIG(st) == SIGSYS ? " (SIGSYS)" : "");
-	else
-		say("  CENSUS: %s: exit %d\n", what, WEXITSTATUS(st));
 }
 
 /* Remove the share: flat, files only, as leg_fuse made it. */
@@ -868,23 +930,27 @@ main(void)
 		say("open %s failed\n", root);
 		return (1);
 	}
-	census_fd = rootfd;
+	libc_fd = rootfd;
 	req_uid = getuid();
 	req_gid = getgid();
 
 	st = run(L_CONTROL, rootfd);
 	check(WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS,
 	    "control: mmap under the VMM filter is killed by SIGSYS");
+	st = run(L_CONTROL_RWF, rootfd);
+	check(WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS,
+	    "control: pwritev2 with RWF_SYNC is killed by SIGSYS");
 	verdict(run(L_CHURN, rootfd), "churn leg ran to its end");
 	verdict(run(L_THREADS, rootfd), "threads leg ran to its end");
 	verdict(run(L_FUSE, rootfd), "fuse leg ran to its end");
 	verdict(run(L_BOUND, rootfd), "bound leg ran to its end");
 
-	census(run(C_FSTAT, rootfd), "fstat(fd)");
-	census(run(C_STDIO, rootfd), "fprintf(stderr)");
-	census(run(C_OPENDIR, rootfd), "FUSE OPENDIR (fdopendir)");
-	census(run(C_WRITE, rootfd), "FUSE WRITE 128 KiB (pwrite)");
-	census(run(C_READ, rootfd), "FUSE READ 128 KiB (pread)");
+	verdict(run(L_KICK, rootfd), "libc: pthread_kill of a waiting thread");
+	verdict(run(L_FSTAT, rootfd), "libc: fstat(fd)");
+	verdict(run(L_STDIO, rootfd), "libc: fprintf(stderr)");
+	verdict(run(L_OPENDIR, rootfd), "libc: FUSE OPENDIR (fdopendir)");
+	verdict(run(L_WRITE, rootfd), "libc: FUSE WRITE 128 KiB (pwrite)");
+	verdict(run(L_READ, rootfd), "libc: FUSE READ 128 KiB (pread)");
 
 	rmshare(root, rootfd);
 	(void)close(rootfd);

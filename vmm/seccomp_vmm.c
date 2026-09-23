@@ -56,6 +56,7 @@
 #include "vmm/vmm.h"
 #include "lib/libsession/seccomp.h"
 
+#include <linux/fs.h>
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
@@ -88,6 +89,12 @@ static const struct seccomp_rule vmm_rules[] = {
 	/* The console: its socket, the io thread's wake pipe, the serial. */
 	SECCOMP_ALLOW(SYS_read),
 	SECCOMP_ALLOW(SYS_write),
+	/*
+	 * The log: musl's stdio writes every line with writev, so a warnx
+	 * after setup is a writev on stderr.  Like write, it reaches only
+	 * a descriptor the VMM already holds.
+	 */
+	SECCOMP_ALLOW(SYS_writev),
 	SECCOMP_ALLOW(SYS_sendto),		/* send(2) is sendto on the wire */
 #ifdef SYS_poll
 	SECCOMP_ALLOW(SYS_poll),
@@ -103,14 +110,18 @@ static const struct seccomp_rule vmm_rules[] = {
 	 * openat2(RESOLVE_BENEATH), so these reach only beneath the share
 	 * dirfd; the server runs as the session_uid with no caps.  The
 	 * table growth and fdopendir allocate, so brk is here (mmap is not:
-	 * malloc is pinned to the heap in viofs_start).  The census that
-	 * built this list ran on glibc >= 2.33, where fstat is newfstatat;
-	 * an older glibc would emit SYS_fstat and be killed -- fine while
-	 * the VMM stays x86_64 on a current glibc.
+	 * malloc is pinned to the heap in viofs_start on glibc, and on musl
+	 * the heap is brk-only by build, vmm/brk_malloc.h).
 	 */
 	SECCOMP_ALLOW(SYS_openat2),		/* the confined component open */
 	SECCOMP_ALLOW(SYS_openat),		/* the dir reopen, /proc/self/fd */
 	SECCOMP_ALLOW(SYS_newfstatat),		/* attr, and the type gate */
+	/*
+	 * fstat of a descriptor already open: fdopendir (OPENDIR) checks
+	 * it is a directory with fstat, and glibc 2.41 and musl both make
+	 * that the fstat syscall, not newfstatat.  It names no path.
+	 */
+	SECCOMP_ALLOW(SYS_fstat),
 	SECCOMP_ALLOW(SYS_mkdirat),
 	SECCOMP_ALLOW(SYS_unlinkat),
 	SECCOMP_ALLOW(SYS_renameat2),
@@ -124,6 +135,15 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_lseek),		/* seekdir/rewinddir */
 	SECCOMP_ALLOW(SYS_pread64),		/* READ */
 	SECCOMP_ALLOW(SYS_pwrite64),		/* WRITE */
+	/*
+	 * WRITE on musl: its pwrite is pwritev2 with RWF_NOAPPEND, which
+	 * only says to write at the offset given even on an O_APPEND
+	 * file -- what pwrite means.  The flags word is held to exactly
+	 * that or none; every other flag (sync, nowait, append, atomic)
+	 * is refused.  An open descriptor, as pwrite64.
+	 */
+	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, 0),
+	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, RWF_NOAPPEND),
 	SECCOMP_ALLOW(SYS_ftruncate),		/* SETATTR size */
 	SECCOMP_ALLOW(SYS_fsync),		/* FSYNC (fdatasync above) */
 	SECCOMP_ALLOW(SYS_utimensat),		/* SETATTR times */
@@ -135,9 +155,13 @@ static const struct seccomp_rule vmm_rules[] = {
 	 * Threads and signals: the mutex, the kick and the deadline.
 	 * pthread_kill is tgkill of getpid, and raise in a signal handler
 	 * asks gettid; both showed in the census at every kicked end.
+	 * musl's pthread_kill and raise are tkill instead: the same signal
+	 * to one thread, without the group check tgkill adds, which an
+	 * escaped guest could pass anyway, so it reaches no more.
 	 */
 	SECCOMP_ALLOW(SYS_futex),
 	SECCOMP_ALLOW(SYS_tgkill),
+	SECCOMP_ALLOW(SYS_tkill),
 	SECCOMP_ALLOW(SYS_getpid),
 	SECCOMP_ALLOW(SYS_gettid),
 	/*

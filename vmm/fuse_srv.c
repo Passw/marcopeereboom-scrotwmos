@@ -440,7 +440,11 @@ reg_reopen(int path_fd, int flags)
 	if (!S_ISREG(st.st_mode))
 		return (-EACCES);
 	(void)snprintf(proc, sizeof(proc), "/proc/self/fd/%d", path_fd);
-	fd = open(proc, flags | O_CLOEXEC | O_NOCTTY);
+	/*
+	 * openat, said outright: the VMM's filter allows openat and not
+	 * open.  glibc's open() is openat already; musl's is open.
+	 */
+	fd = openat(AT_FDCWD, proc, flags | O_CLOEXEC | O_NOCTTY);
 	if (fd < 0)
 		return (-errno);
 	return (fd);
