@@ -38,6 +38,7 @@
  */
 
 #include "lib/libsession/session.h"
+#include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
 #include <stdint.h>
 
@@ -46,7 +47,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		10	/* v10: image key off the wire (monitor-held) */
+#define HELPER_VERSION		11	/* v11: screen-verify RPC (monitor-held hash) */
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1
@@ -54,6 +55,7 @@
 /* Operation codes for monitor requests. */
 #define HELPER_OP_CREATE	1
 #define HELPER_OP_DESTROY	2
+#define HELPER_OP_SCREEN_VERIFY	3
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -137,6 +139,20 @@ struct helper_destroy {
 	int32_t		pid;		/* session child PID to kill */
 	int32_t		timeout_ms;	/* kill timeout */
 	char		name[SESSION_NAME_MAX];	/* for cgroup cleanup */
+};
+
+/*
+ * Screen-verify request body (follows helper_cmd with op=SCREEN_VERIFY).
+ *
+ * The compositor holds no unlock secret (M7 Design A): the lock-screen
+ * password is shipped to the root monitor, which owns the salted-bcrypt
+ * screen hash and answers match/deny.  The password is a secret in transit
+ * -- both sides explicit_bzero every buffer that holds it, on every path.
+ * The reply is a plain helper_resp (status 0 = match, nonzero = deny), no
+ * error string and no fd.
+ */
+struct helper_screen_verify {
+	char		pass[KEYS_SCREEN_PASS_MAX + 1];	/* NUL-terminated */
 };
 
 /*

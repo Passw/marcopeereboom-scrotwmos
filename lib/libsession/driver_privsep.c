@@ -389,6 +389,64 @@ privsep_get_bus_fd(struct session_config *cfg)
 	return (cfg->bus_fd);
 }
 
+/* ------------------------------------------------------------------ */
+/* Screen-verify RPC (compositor → monitor)                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Ship the lock-screen password to the root monitor and return its
+ * verdict.  The compositor holds no unlock secret; the monitor owns the
+ * screen hash and answers 0 = match, nonzero = deny.  The password is a
+ * secret in transit: wipe every buffer that holds it before returning,
+ * on every path.
+ */
+int
+privsep_screen_verify(const char *pass)
+{
+	struct helper_cmd		cmd;
+	struct helper_screen_verify	body;
+	struct helper_resp		resp;
+	int				bus_fd, rv = -1;
+
+	if (pass == NULL || privsep_monitor_fd < 0)
+		return (-1);
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_SCREEN_VERIFY;
+
+	memset(&body, 0, sizeof(body));
+	if (strlcpy(body.pass, pass, sizeof(body.pass)) >= sizeof(body.pass)) {
+		/* Longer than the hash's input cap: it can never match. */
+		explicit_bzero(&body, sizeof(body));
+		return (-1);
+	}
+
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0) {
+		explicit_bzero(&body, sizeof(body));
+		warnx("driver-privsep: failed to send screen-verify request");
+		return (-1);
+	}
+	explicit_bzero(&body, sizeof(body));
+
+	/* Reply carries no fd and no error string, just the status. */
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd) != 0) {
+		warnx("driver-privsep: failed to receive screen-verify response");
+		return (-1);
+	}
+	if (bus_fd >= 0)
+		(void)close(bus_fd);
+	if (resp.magic != HELPER_MAGIC_RESP) {
+		warnx("driver-privsep: bad screen-verify response magic");
+		return (-1);
+	}
+
+	rv = (resp.status == 0) ? 0 : -1;
+	return (rv);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

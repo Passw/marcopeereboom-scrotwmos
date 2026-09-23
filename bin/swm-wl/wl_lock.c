@@ -35,9 +35,14 @@
 
 #include "wl.h"
 
+#include "lib/libsession/privsep.h"
+#include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
+
 #include <err.h>
+#include <pwd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* --- Module state -------------------------------------------------------- */
 
@@ -47,17 +52,57 @@ static struct wlr_session_lock_manager_v1 *lock_mgr;
 static struct wlr_session_lock_v1	*current_lock;
 static bool				 locked;
 
+/* --- Compositor-native locker (M7 Design A screensaver) state ------------ */
+
+/*
+ * The native locker shares the ext-session-lock machinery -- the `locked`
+ * flag, lock_tree, lock_hide_normal()/lock_show_normal(), the black-cover
+ * lock_outputs -- and adds only the prompt UI and password capture.  It runs
+ * with NO client: the compositor draws the prompt and captures keystrokes
+ * itself, then verifies the password through the root monitor.  The two lock
+ * kinds are mutually exclusive (both gated on `locked`).
+ */
+static bool			 dom0_active;	/* our native locker is up */
+static char			 dom0_pass[KEYS_SCREEN_PASS_MAX + 1];
+static size_t			 dom0_pass_len;	/* bytes held in dom0_pass */
+static int			 dom0_nchars;	/* codepoints, for the mask */
+static bool			 dom0_fail;	/* last attempt was denied */
+static bool			 dom0_cursor_on;	/* blink phase */
+static struct wl_event_source	*dom0_blink;	/* cursor-blink timer */
+
+#define DOM0_BLINK_MS		500		/* cursor blink half-period */
+#define DOM0_MASK_MAX		64		/* cap mask glyphs drawn */
+
+/* Amber-on-black, an old-timey console look. */
+#define DOM0_FG_ARGB		0xffffb000u
+#define DOM0_FG_FAIL_ARGB	0xffff3030u
+#define DOM0_BG_ARGB		0xff000000u
+
 static struct wl_listener		 new_lock_listener;
 static struct wl_listener		 mgr_destroy_listener;
 static struct wl_listener		 lock_unlock_listener;
 static struct wl_listener		 lock_new_surface_listener;
 static struct wl_listener		 lock_destroy_listener;
 
+/*
+ * The compositor-native locker's prompt lines, drawn as scene buffers over
+ * the black cover on each output.  One per line, top to bottom.
+ */
+enum {
+	DOM0_LINE_TITLE,		/* welcome / host banner */
+	DOM0_LINE_USER,			/* the logged-in user */
+	DOM0_LINE_PASS,			/* the masked password + cursor */
+	DOM0_LINE_STATUS,		/* prompt or failure indicator */
+	DOM0_LINE_N
+};
+
 struct lock_output {
 	struct wlr_output		*output;	/* output we cover */
 	struct wlr_session_lock_surface_v1 *lock_surface;
 	struct wlr_scene_tree		*scene_tree;
 	struct wlr_scene_rect		*fallback_rect;
+	/* Native-locker prompt lines (children of scene_tree; NULL if none). */
+	struct wlr_scene_buffer		*dom0_line[DOM0_LINE_N];
 	struct wl_listener		 surface_map;
 	struct wl_listener		 surface_destroy;
 	struct wl_listener		 output_destroy;
@@ -72,6 +117,8 @@ static const float			 black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 /* --- Forward declarations ------------------------------------------------ */
 
 static void	lock_output_destroy_handler(struct wl_listener *, void *);
+static void	dom0_lock_render_output(struct lock_output *);
+static void	dom0_lock_deactivate(void);
 
 /* --- Helpers ------------------------------------------------------------- */
 
@@ -555,8 +602,8 @@ new_lock_handler(struct wl_listener *listener, void *data)
 
 	(void)listener;
 
-	/* Reject if already locked. */
-	if (current_lock != NULL) {
+	/* Reject if already locked -- by another client or our own locker. */
+	if (current_lock != NULL || dom0_active) {
 		wlr_session_lock_v1_destroy(lock);
 		return;
 	}
@@ -636,6 +683,8 @@ lock_setup(struct wl_display *dpy)
 void
 lock_cleanup(void)
 {
+	dom0_lock_cleanup();
+
 	lock_outputs_destroy_all();
 
 	/* Remove per-lock listeners if a lock is active. */
@@ -663,7 +712,10 @@ lock_new_output(struct wlr_output *output)
 	int			 w, h;
 	struct wlr_box		 box;
 
-	if (!locked || current_lock == NULL)
+	if (!locked)
+		return;
+	/* One of the two lockers must own the screen. */
+	if (current_lock == NULL && !dom0_active)
 		return;
 
 	/* Already have a lock_output for this output. */
@@ -697,4 +749,366 @@ lock_new_output(struct wlr_output *output)
 	wl_signal_add(&output->events.destroy, &lo->output_destroy);
 
 	wl_list_insert(&lock_outputs, &lo->link);
+
+	/* Native locker: draw the prompt on the freshly covered output too. */
+	if (dom0_active)
+		dom0_lock_render_output(lo);
+}
+
+/* --- Compositor-native locker (M7 Design A screensaver) ------------------ */
+
+/*
+ * The logged-in user's name and the host name, shown on the prompt.  Both
+ * are cached on first use; neither is a secret.
+ */
+static const char *
+dom0_username(void)
+{
+	static char	name[64];
+	struct passwd	*pw;
+
+	if (name[0] != '\0')
+		return (name);
+	pw = getpwuid(getuid());
+	if (pw != NULL && pw->pw_name != NULL && pw->pw_name[0] != '\0')
+		strlcpy(name, pw->pw_name, sizeof(name));
+	else
+		strlcpy(name, "operator", sizeof(name));
+	return (name);
+}
+
+static const char *
+dom0_hostname(void)
+{
+	static char	host[256];
+
+	if (host[0] != '\0')
+		return (host);
+	if (gethostname(host, sizeof(host)) != 0 || host[0] == '\0')
+		strlcpy(host, "scrotwmos", sizeof(host));
+	host[sizeof(host) - 1] = '\0';
+	return (host);
+}
+
+/*
+ * Compose one prompt line into buf and pick its color.  The password line
+ * shows one '*' per typed character (never the characters), capped, with a
+ * blinking underscore cursor; the status line turns red on a denied attempt.
+ * A password is never spelled out here -- only its length, as the mask.
+ */
+static void
+dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
+{
+	*fg = DOM0_FG_ARGB;
+
+	switch (idx) {
+	case DOM0_LINE_TITLE:
+		snprintf(buf, buflen, "* * *  %s  * * *", dom0_hostname());
+		break;
+	case DOM0_LINE_USER:
+		snprintf(buf, buflen, "user: %s", dom0_username());
+		break;
+	case DOM0_LINE_PASS: {
+		char	mask[DOM0_MASK_MAX + 2];
+		int	i, shown;
+
+		shown = dom0_nchars;
+		if (shown > DOM0_MASK_MAX)
+			shown = DOM0_MASK_MAX;
+		for (i = 0; i < shown; i++)
+			mask[i] = '*';
+		/* Blinking cursor: toggle glyph vs space to keep width steady. */
+		mask[i++] = dom0_cursor_on ? '_' : ' ';
+		mask[i] = '\0';
+		snprintf(buf, buflen, "password: %s", mask);
+		break;
+	}
+	case DOM0_LINE_STATUS:
+	default:
+		if (dom0_fail) {
+			strlcpy(buf, "ACCESS DENIED", buflen);
+			*fg = DOM0_FG_FAIL_ARGB;
+		} else
+			strlcpy(buf, "enter passphrase to unlock", buflen);
+		break;
+	}
+}
+
+/*
+ * Render (or re-render) one prompt line over one output's black cover.  The
+ * line buffer spans the output width with the text centred; the node is
+ * created on first use and its buffer swapped thereafter.  A missing font
+ * leaves the black cover with no text, which still locks the screen.
+ */
+static void
+dom0_lock_render_line(struct lock_output *lo, int idx)
+{
+	char			 text[128];
+	struct wlr_buffer	*buf;
+	uint32_t		 fg;
+	int			 ow, oh, lh, gap, block_h, y0, y, tw, x;
+
+	if (lo->scene_tree == NULL || lo->output == NULL)
+		return;
+	if (!bar_font_ready())
+		return;
+
+	dom0_lock_line_text(idx, text, sizeof(text), &fg);
+
+	wlr_output_effective_resolution(lo->output, &ow, &oh);
+	lh = bar_font_height();
+	if (lh < 1)
+		lh = 16;
+	gap = lh;
+	block_h = DOM0_LINE_N * lh + (DOM0_LINE_N - 1) * gap;
+	y0 = (oh - block_h) / 2;
+	if (y0 < 0)
+		y0 = 0;
+	y = y0 + idx * (lh + gap);
+
+	tw = bar_text_width(text);
+	x = (ow - tw) / 2;
+	if (x < 0)
+		x = 0;
+
+	buf = bar_text_buffer(text, ow, lh, x, fg, DOM0_BG_ARGB);
+	if (buf == NULL)
+		return;
+
+	if (lo->dom0_line[idx] == NULL) {
+		lo->dom0_line[idx] = wlr_scene_buffer_create(lo->scene_tree, buf);
+		if (lo->dom0_line[idx] == NULL) {
+			wlr_buffer_drop(buf);
+			return;
+		}
+	} else
+		wlr_scene_buffer_set_buffer(lo->dom0_line[idx], buf);
+
+	wlr_scene_node_set_position(&lo->dom0_line[idx]->node, 0, y);
+
+	/* The scene node holds a lock; release our reference. */
+	wlr_buffer_drop(buf);
+}
+
+/* Render every prompt line on one output. */
+static void
+dom0_lock_render_output(struct lock_output *lo)
+{
+	int	i;
+
+	for (i = 0; i < DOM0_LINE_N; i++)
+		dom0_lock_render_line(lo, i);
+}
+
+/* Re-render every prompt line on every covered output. */
+static void
+dom0_lock_update(void)
+{
+	struct lock_output	*lo;
+
+	wl_list_for_each(lo, &lock_outputs, link)
+		dom0_lock_render_output(lo);
+}
+
+/* Re-render just one prompt line on every covered output (blink path). */
+static void
+dom0_lock_update_line(int idx)
+{
+	struct lock_output	*lo;
+
+	wl_list_for_each(lo, &lock_outputs, link)
+		dom0_lock_render_line(lo, idx);
+}
+
+/* Cursor blink: flip the phase and redraw only the password line. */
+static int
+dom0_blink_cb(void *data)
+{
+	(void)data;
+
+	if (!dom0_active)
+		return (0);
+	dom0_cursor_on = !dom0_cursor_on;
+	dom0_lock_update_line(DOM0_LINE_PASS);
+	if (dom0_blink != NULL)
+		wl_event_source_timer_update(dom0_blink, DOM0_BLINK_MS);
+	return (0);
+}
+
+/*
+ * Tear the native locker down after a correct password: destroy the covers
+ * (and their prompt lines), restore the normal scene, and hand focus back.
+ * Mirrors lock_unlock_handler for the ext-session-lock path.
+ */
+static void
+dom0_lock_deactivate(void)
+{
+	if (!dom0_active)
+		return;
+
+	if (dom0_blink != NULL)
+		wl_event_source_timer_update(dom0_blink, 0);	/* disarm */
+
+	dom0_active = false;
+	locked = false;
+	explicit_bzero(dom0_pass, sizeof(dom0_pass));
+	dom0_pass_len = 0;
+	dom0_nchars = 0;
+	dom0_fail = false;
+
+	lock_outputs_destroy_all();
+	lock_show_normal();
+
+	do_stack();
+	if (wscr.base.focus != NULL)
+		focus_view(WL_WIN(wscr.base.focus));
+}
+
+/*
+ * Submit the typed password to the root monitor.  The compositor holds no
+ * secret; privsep_screen_verify() ships the password and returns the monitor's
+ * verdict.  The password buffer is wiped the instant it is submitted, on both
+ * outcomes.  An empty entry is ignored.
+ */
+static void
+dom0_lock_submit(void)
+{
+	int	rv;
+
+	if (dom0_pass_len == 0)
+		return;
+
+	rv = privsep_screen_verify(dom0_pass);
+	explicit_bzero(dom0_pass, sizeof(dom0_pass));
+	dom0_pass_len = 0;
+	dom0_nchars = 0;
+
+	if (rv == 0) {
+		dom0_lock_deactivate();
+		return;
+	}
+
+	/* Denied: clear the field, flag the failure, stay locked. */
+	dom0_fail = true;
+	dom0_cursor_on = true;
+	dom0_lock_update();
+}
+
+int
+dom0_lock_active(void)
+{
+	return (dom0_active ? 1 : 0);
+}
+
+void
+dom0_lock_activate(void)
+{
+	struct wl_event_loop	*loop;
+
+	/* Already locked -- by us or a third-party ext-session-lock client. */
+	if (locked)
+		return;
+
+	locked = true;
+	dom0_active = true;
+	explicit_bzero(dom0_pass, sizeof(dom0_pass));
+	dom0_pass_len = 0;
+	dom0_nchars = 0;
+	dom0_fail = false;
+	dom0_cursor_on = true;
+
+	/* Hide the desktop + clear keyboard focus, then cover every output. */
+	lock_hide_normal();
+	lock_cover_all_outputs();
+	dom0_lock_update();
+
+	/* Cursor blink (best-effort; a static cursor is fine if it can't arm). */
+	if (dom0_blink == NULL && wl_dpy != NULL) {
+		loop = wl_display_get_event_loop(wl_dpy);
+		if (loop != NULL)
+			dom0_blink = wl_event_loop_add_timer(loop,
+			    dom0_blink_cb, NULL);
+	}
+	if (dom0_blink != NULL)
+		wl_event_source_timer_update(dom0_blink, DOM0_BLINK_MS);
+}
+
+/*
+ * Feed one key press to the locker: printable characters build the password,
+ * Backspace deletes one (UTF-8-aware), Escape clears it, Enter submits.  The
+ * caller (keyboard_handle_key) supplies the composed UTF-8 and the keysym; the
+ * password bytes never leave this file except via the monitor RPC.
+ */
+void
+dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
+{
+	unsigned char	c0;
+
+	if (!dom0_active)
+		return;
+
+	switch (keysym) {
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		dom0_lock_submit();
+		return;
+	case XKB_KEY_BackSpace:
+		if (dom0_pass_len > 0) {
+			/* Drop one whole UTF-8 codepoint, not one byte. */
+			while (dom0_pass_len > 0) {
+				dom0_pass_len--;
+				if (((unsigned char)dom0_pass[dom0_pass_len] &
+				    0xc0) != 0x80)
+					break;
+			}
+			dom0_pass[dom0_pass_len] = '\0';
+			if (dom0_nchars > 0)
+				dom0_nchars--;
+		}
+		dom0_fail = false;
+		dom0_lock_update();
+		return;
+	case XKB_KEY_Escape:
+		explicit_bzero(dom0_pass, sizeof(dom0_pass));
+		dom0_pass_len = 0;
+		dom0_nchars = 0;
+		dom0_fail = false;
+		dom0_lock_update();
+		return;
+	default:
+		break;
+	}
+
+	/* Append a printable character; skip control chars and DEL. */
+	if (utf8 == NULL || utf8_len == 0)
+		return;
+	c0 = (unsigned char)utf8[0];
+	if (c0 < 0x20 || c0 == 0x7f)
+		return;
+	if (dom0_pass_len + utf8_len > KEYS_SCREEN_PASS_MAX)
+		return;
+
+	memcpy(dom0_pass + dom0_pass_len, utf8, utf8_len);
+	dom0_pass_len += utf8_len;
+	dom0_pass[dom0_pass_len] = '\0';
+	dom0_nchars++;
+	dom0_fail = false;
+	dom0_lock_update();
+}
+
+/*
+ * Shutdown: stop the blink timer and wipe the password buffer.  Called from
+ * lock_cleanup().
+ */
+void
+dom0_lock_cleanup(void)
+{
+	if (dom0_blink != NULL) {
+		wl_event_source_remove(dom0_blink);
+		dom0_blink = NULL;
+	}
+	explicit_bzero(dom0_pass, sizeof(dom0_pass));
+	dom0_pass_len = 0;
+	dom0_nchars = 0;
+	dom0_active = false;
 }

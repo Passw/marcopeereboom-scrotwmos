@@ -326,10 +326,30 @@ bool	session_locked(void);
 /* Where the keyboard belongs while locked; NULL if not locked. */
 struct wlr_surface	*lock_focus_surface(void);
 
+/*
+ * Compositor-native lock screen (M7 Design A screensaver).  dom0_lock_activate
+ * raises our own full-screen locker (no external client); dom0_lock_active is
+ * true while it is up.  While active, keyboard_handle_key() feeds each press to
+ * dom0_lock_handle_key(), which builds the password and, on Enter, verifies it
+ * through the root monitor.  dom0_lock_cleanup stops the cursor-blink timer on
+ * shutdown.
+ */
+void	dom0_lock_activate(void);
+int	dom0_lock_active(void);
+void	dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8,
+	    size_t utf8_len);
+void	dom0_lock_cleanup(void);
+
 /* --- wl_bar.c ------------------------------------------------------------ */
 
 void	bar_setup(struct wlr_scene_tree *);
 void	bar_font_setup(void);
+/* Reusable FreeType text rendering (shared with the lock screen). */
+bool	bar_font_ready(void);
+int	bar_text_width(const char *);
+int	bar_font_height(void);
+struct wlr_buffer *bar_text_buffer(const char *text, int w, int h,
+	    int x_start, uint32_t fg_argb, uint32_t bg_argb);
 void	bar_update(void);
 void	bar_blank(void);
 void	bar_unblank(void);

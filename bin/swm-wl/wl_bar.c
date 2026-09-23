@@ -1078,6 +1078,82 @@ render_bar(int width, int height)
 	return (pb);
 }
 
+/* --- Reusable text rendering (shared with the lock screen) --------------- */
+
+/*
+ * True once a font face is loaded.  Callers that render their own text
+ * (the compositor-native lock screen) must check this first: with no font,
+ * bar_text_buffer() returns NULL and they fall back to a blank surface.
+ */
+bool
+bar_font_ready(void)
+{
+	return (ft_ready);
+}
+
+/* Pixel width of a UTF-8 string in the loaded font (0 if none). */
+int
+bar_text_width(const char *text)
+{
+	return (measure_text_width(text));
+}
+
+/* One line's height in pixels (font line advance), 0 if no font. */
+int
+bar_font_height(void)
+{
+	int	h;
+
+	if (!ft_ready)
+		return (0);
+	h = (int)(ft_face->size->metrics.height >> 6);
+	if (h < 1)
+		h = bar_font_pixel_size;
+	return (h);
+}
+
+/*
+ * Render one line of UTF-8 text -- fg on bg, both ARGB8888 -- into a fresh
+ * w*h pixel buffer, with the first glyph placed at x_start and the text
+ * vertically centred.  Returns a wlr_buffer whose single reference belongs
+ * to the caller (wrap it in a wlr_scene_buffer, then wlr_buffer_drop() the
+ * caller's reference), or NULL if no font is loaded.
+ *
+ * This reuses the bar's FreeType glyph pipeline verbatim by borrowing the
+ * bar_fg/bar_bg color globals for the duration, exactly as bar_update_one()
+ * does, so the lock screen never reimplements font handling.
+ */
+struct wlr_buffer *
+bar_text_buffer(const char *text, int w, int h, int x_start,
+    uint32_t fg_argb, uint32_t bg_argb)
+{
+	struct bar_pixbuf	*pb;
+	uint8_t			 sv_fg_r, sv_fg_g, sv_fg_b;
+	uint8_t			 sv_bg_r, sv_bg_g, sv_bg_b;
+
+	if (!ft_ready || w <= 0 || h <= 0)
+		return (NULL);
+
+	sv_fg_r = bar_fg_r; sv_fg_g = bar_fg_g; sv_fg_b = bar_fg_b;
+	sv_bg_r = bar_bg_r; sv_bg_g = bar_bg_g; sv_bg_b = bar_bg_b;
+
+	bar_fg_r = (uint8_t)((fg_argb >> 16) & 0xff);
+	bar_fg_g = (uint8_t)((fg_argb >> 8) & 0xff);
+	bar_fg_b = (uint8_t)(fg_argb & 0xff);
+	bar_bg_r = (uint8_t)((bg_argb >> 16) & 0xff);
+	bar_bg_g = (uint8_t)((bg_argb >> 8) & 0xff);
+	bar_bg_b = (uint8_t)(bg_argb & 0xff);
+
+	/* bar_pixbuf_create() pre-fills with BAR_BG_PIXEL == our bg. */
+	pb = bar_pixbuf_create(w, h);
+	render_text_into(pb, text, x_start, 0, w, w, h);
+
+	bar_fg_r = sv_fg_r; bar_fg_g = sv_fg_g; bar_fg_b = sv_fg_b;
+	bar_bg_r = sv_bg_r; bar_bg_g = sv_bg_g; bar_bg_b = sv_bg_b;
+
+	return (&pb->base);
+}
+
 /* --- Public API ---------------------------------------------------------- */
 
 /*

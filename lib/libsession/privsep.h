@@ -89,4 +89,14 @@ extern int	privsep_allow_hotplug;
  */
 int	privsep_init(void);
 
+/*
+ * Ask the root monitor to verify a lock-screen password against its held
+ * screen hash (M7 Design A).  The compositor holds no unlock secret, so the
+ * check is a monitor RPC.  Returns 0 iff the password matches, -1 otherwise
+ * (deny, no monitor, or wire error).  The password is a secret: this wipes
+ * every local buffer that held it before returning, on every path.  The
+ * caller must wipe its own copy.
+ */
+int	privsep_screen_verify(const char *pass);
+
 #endif /* _SESSION_PRIVSEP_H_ */

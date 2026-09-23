@@ -1326,6 +1326,42 @@ handle_destroy(int ctl_fd)
 	return (0);
 }
 
+/*
+ * SCREEN_VERIFY: the compositor holds no unlock secret (M7 Design A), so it
+ * ships the typed lock-screen password here and the monitor -- which owns the
+ * salted-bcrypt screen hash -- answers match/deny.  The password is a secret:
+ * it is wiped the instant the verdict is computed, before the reply is sent,
+ * on every path.  The reply is a bare status, no error string, no fd.
+ *
+ * Returns 0 on a handled request (stream stays synced), -1 only if the wire
+ * is dead (caller tears the monitor down).
+ */
+static int
+handle_screen_verify(int ctl_fd)
+{
+	struct helper_screen_verify	body;
+	struct helper_resp		resp;
+	int				match;
+
+	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		warnx("monitor: failed to read SCREEN_VERIFY body");
+		return (-1);	/* stream dead */
+	}
+
+	/* NUL-terminate defensively: an untrusted compositor fills this. */
+	body.pass[sizeof(body.pass) - 1] = '\0';
+	match = (monitor_keys_screen_verify(body.pass) == 0);
+	explicit_bzero(&body, sizeof(body));	/* held the password */
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = match ? 0 : 1;
+	resp.pid = -1;
+	resp.errlen = 0;
+	(void)send_resp(ctl_fd, &resp, -1);
+	return (0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Monitor main loop                                                  */
 /* ------------------------------------------------------------------ */
@@ -1677,6 +1713,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 				break;
 			case HELPER_OP_DESTROY:
 				if (handle_destroy(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_SCREEN_VERIFY:
+				if (handle_screen_verify(ctl_fd) != 0)
 					goto fatal;
 				break;
 			default:

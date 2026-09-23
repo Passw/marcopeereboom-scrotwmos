@@ -3694,6 +3694,20 @@ action_spawn_custom(const char *name)
 	int			 argc, i;
 	pid_t			 pid;
 
+#ifdef SWM_DOM0
+	/*
+	 * dom0 appliance: the "lock" action raises our compositor-native lock
+	 * screen (the screensaver), not an external locker.  This reuses the
+	 * stock lock keybind (MODSHIFT+Delete) and its "lock" spawn name --
+	 * there is no swaylock on the dom0 -- so the operator's usual keystroke
+	 * locks the screen against the monitor-held screen hash.
+	 */
+	if (name != NULL && strcmp(name, "lock") == 0) {
+		dom0_lock_activate();
+		return;
+	}
+#endif
+
 	sp = spawn_find(name);
 	if (sp == NULL) {
 		warnx("spawn_custom: '%s' not found", name);
@@ -5391,9 +5405,36 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		goto forward;
 	}
 
-	/* When locked, forward all input to the lock surface. */
-	if (session_locked())
+	/*
+	 * When locked, keystrokes belong to the locker.  Our compositor-native
+	 * locker (the screensaver) has no client, so it captures each initial
+	 * press itself to build the unlock password; a third-party
+	 * ext-session-lock client instead gets the keys forwarded to its
+	 * surface.  Releases were already handled and forwarded above, so this
+	 * only sees presses.
+	 */
+	if (session_locked()) {
+		if (dom0_lock_active()) {
+			if (!key_is_pressed(event->keycode)) {
+				char		 utf8[8];
+				xkb_keysym_t	 sym;
+				int		 n;
+
+				key_set_pressed(event->keycode, true);
+				sym = xkb_state_key_get_one_sym(kb->xkb_state,
+				    event->keycode + EVDEV_XKB_OFFSET);
+				n = xkb_state_key_get_utf8(kb->xkb_state,
+				    event->keycode + EVDEV_XKB_OFFSET,
+				    utf8, sizeof(utf8));
+				if (n < 0 || (size_t)n >= sizeof(utf8))
+					n = 0;	/* non-printable / oversized */
+				dom0_lock_handle_key(sym, utf8, (size_t)n);
+				explicit_bzero(utf8, sizeof(utf8));
+			}
+			return;
+		}
 		goto forward;
+	}
 
 	/* If shortcuts are inhibited for the focused surface, forward all keys. */
 	if (active_kb_shortcuts_inhibitor != NULL &&
