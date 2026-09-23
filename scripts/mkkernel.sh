@@ -317,7 +317,15 @@ make ARCH="$KARCH" -j"$(nproc)" "$KIMAGE" >"$OUT/build.log" 2>&1 || {
 }
 
 BLOB="Image-$FLAVOR-$VER"
-cp "arch/$KARCH/boot/$KIMAGE" "$OUT/$BLOB"
+# Only when the bytes change, as the init above: the build is
+# reproducible, and a blob rewritten with the same bytes is newer than
+# the package that carries it, which then reads as stale (above) after
+# every make kernel.
+_blob_new=0
+if ! cmp -s "arch/$KARCH/boot/$KIMAGE" "$OUT/$BLOB"; then
+	cp "arch/$KARCH/boot/$KIMAGE" "$OUT/$BLOB"
+	_blob_new=1
+fi
 
 # --- sign ------------------------------------------------------------------
 
@@ -333,19 +341,24 @@ elif ! cmp -s "$KEYDIR/kernel.pub" "$KDIR/keys/kernel.pub"; then
 	die "$KEYDIR/kernel.pub does not match tree key kernel/keys/kernel.pub"
 fi
 
-signify -S -s "$KEYDIR/kernel.sec" -m "$OUT/$BLOB" -x "$OUT/$BLOB.sig"
+[ "$_blob_new" = 0 ] && [ -f "$OUT/$BLOB.sig" ] ||
+    signify -S -s "$KEYDIR/kernel.sec" -m "$OUT/$BLOB" -x "$OUT/$BLOB.sig"
 
 # --- index: newest first, all history kept ---------------------------------
 
 BSHA=$(sha256sum "$OUT/$BLOB" | cut -d' ' -f1)
-touch "$OUT/index"
+[ -f "$OUT/index" ] || : > "$OUT/index"
 grep -v "^$FLAVOR $VER " "$OUT/index" > "$OUT/index.new" || true
 printf '%s %s %s %s\n' "$FLAVOR" "$VER" "$BSHA" "$BLOB" \
     > "$OUT/index.tmp"
 cat "$OUT/index.new" >> "$OUT/index.tmp"
-mv "$OUT/index.tmp" "$OUT/index"
 rm -f "$OUT/index.new"
-signify -S -s "$KEYDIR/kernel.sec" -m "$OUT/index" -x "$OUT/index.sig"
+if cmp -s "$OUT/index.tmp" "$OUT/index" && [ -f "$OUT/index.sig" ]; then
+	rm -f "$OUT/index.tmp"
+else
+	mv "$OUT/index.tmp" "$OUT/index"
+	signify -S -s "$KEYDIR/kernel.sec" -m "$OUT/index" -x "$OUT/index.sig"
+fi
 
 # --- verify what was just built --------------------------------------------
 
