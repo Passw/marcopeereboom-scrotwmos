@@ -1,0 +1,18 @@
+# host, x86_64 -- the per-arch half of host.fragment.  mkkernel.sh merges it
+# after the shared fragment and reads every line back, as it does the shared
+# one: a line that did not take stops the build.
+
+# The KVM vendor backends for the VM tier (CONFIG_KVM is in host.fragment).
+CONFIG_KVM_INTEL=y
+CONFIG_KVM_AMD=y
+
+# Accelerated AES for the session-image FDE (dm-crypt aes-xts-plain64).
+# Without it dm-crypt gets the generic xts template over the "aes" cipher:
+# the AES library runs AES-NI one 16-byte block at a time
+# (CRYPTO_LIB_AES_ARCH), with an FPU save and restore per block, and falls
+# back to the table-driven generic AES when the FPU is not usable.
+# AES_NI_INTEL registers the multi-block xts(aes) (AES-NI, and VAES with
+# AVX2/AVX-512 where the CPU has them) at a higher priority than the
+# template, so dm-crypt picks it.  It selects what it needs (SKCIPHER, AEAD,
+# LIB_AES, LIB_GF128MUL) and depends on nothing else.
+CONFIG_CRYPTO_AES_NI_INTEL=y

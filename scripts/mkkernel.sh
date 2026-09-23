@@ -68,6 +68,14 @@ x86_64)		KARCH=x86_64; KIMAGE=bzImage ;;
 esac
 
 [ -f "$FRAGMENT" ] || die "no fragment at $FRAGMENT"
+#
+# A symbol that exists on one arch only (a CPU's crypto or KVM backend)
+# goes in kernel/<flavor>.fragment.<arch>, the per-arch half of the
+# flavor.  It is merged after the shared fragment and read back by the
+# same check, so a line that did not take still stops the build.
+#
+ARCHFRAG="$KDIR/$FLAVOR.fragment.$ARCH"
+[ -f "$ARCHFRAG" ] || ARCHFRAG=
 read -r VER SHA < "$KDIR/upstream" || die "cannot read kernel/upstream"
 [ -n "$VER" ] && [ -n "$SHA" ] || die "kernel/upstream malformed"
 
@@ -213,7 +221,7 @@ cmp -s "$OUT/local.fragment.tmp" "$OUT/local.fragment" 2>/dev/null &&
     mv "$OUT/local.fragment.tmp" "$OUT/local.fragment"
 
 ./scripts/kconfig/merge_config.sh -m .config \
-    "$FRAGMENT" "$OUT/local.fragment" >/dev/null
+    "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} "$OUT/local.fragment" >/dev/null
 make ARCH="$KARCH" olddefconfig >/dev/null
 
 # A fragment line that did not take is a hardening claim that is not
@@ -237,34 +245,42 @@ make ARCH="$KARCH" olddefconfig >/dev/null
 # and with a newline appended, so a last line without one is not
 # dropped by read.
 #
-{ cat "$FRAGMENT"; echo; } | tr -d '\r' > "$OUT/fragment.check"
+# The per-arch fragment is checked the same way.  Its lines win the
+# merge, so one that contradicts the shared fragment leaves a shared
+# line that did not take, and the conflict stops the build by name.
+#
 _drift=0
-while IFS= read -r _line; do
-	case "$_line" in
-	'')
-		continue ;;
-	'# CONFIG_'*' is not set')
-		# Off is either the literal line or no line at all: kconfig
-		# writes nothing for a symbol whose dependencies are unmet,
-		# and an absent symbol is as off as one written off.
-		_sym=${_line#\# }
-		_sym=${_sym% is not set}
-		grep -q "^$_sym=" .config || continue ;;
-	'CONFIG_'*=*)
-		grep -qxF -- "$_line" .config && continue ;;
-	'#CONFIG_'* | '# CONFIG_'*)
-		# Meant as a directive and not written as one: the
-		# space is missing, or something trails "is not set".
-		die "$FLAVOR.fragment: malformed line: $_line" ;;
-	'#'*)
-		continue ;;
-	*)
-		die "$FLAVOR.fragment: malformed line: $_line" ;;
-	esac
-	echo "mkkernel: $FLAVOR.fragment: '$_line' did not take" >&2
-	_drift=1
-done < "$OUT/fragment.check"
-rm -f "$OUT/fragment.check"
+for _frag in "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"}; do
+	_fname=${_frag##*/}
+	{ cat "$_frag"; echo; } | tr -d '\r' > "$OUT/fragment.check"
+	while IFS= read -r _line; do
+		case "$_line" in
+		'')
+			continue ;;
+		'# CONFIG_'*' is not set')
+			# Off is either the literal line or no line at all:
+			# kconfig writes nothing for a symbol whose
+			# dependencies are unmet, and an absent symbol is as
+			# off as one written off.
+			_sym=${_line#\# }
+			_sym=${_sym% is not set}
+			grep -q "^$_sym=" .config || continue ;;
+		'CONFIG_'*=*)
+			grep -qxF -- "$_line" .config && continue ;;
+		'#CONFIG_'* | '# CONFIG_'*)
+			# Meant as a directive and not written as one: the
+			# space is missing, or something trails "is not set".
+			die "$_fname: malformed line: $_line" ;;
+		'#'*)
+			continue ;;
+		*)
+			die "$_fname: malformed line: $_line" ;;
+		esac
+		echo "mkkernel: $_fname: '$_line' did not take" >&2
+		_drift=1
+	done < "$OUT/fragment.check"
+	rm -f "$OUT/fragment.check"
+done
 [ "$_drift" -eq 0 ] || die "the kernel config does not match the fragment"
 
 # --- build -----------------------------------------------------------------

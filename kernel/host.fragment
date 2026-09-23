@@ -1,4 +1,6 @@
 # host — the dom0 appliance kernel, kconfig fragment over config.base.<arch>.
+# Symbols that exist on one arch only are in host.fragment.<arch>, which
+# mkkernel.sh merges after this one and checks the same way.
 #
 # The dom0's OWN kernel (arch.html: the `host` flavor): monolithic
 # (CONFIG_MODULES=n, everything built in, no module-loading surface), the
@@ -70,10 +72,9 @@ CONFIG_INPUT_KEYBOARD=y
 CONFIG_INPUT_MOUSE=y
 
 # KVM built in: the VM-tier (swm-vmm) the monitor launches on the dom0.
+# The CPU vendor backends are per arch (host.fragment.<arch>).
 CONFIG_VIRTUALIZATION=y
 CONFIG_KVM=y
-CONFIG_KVM_INTEL=y
-CONFIG_KVM_AMD=y
 
 # Session tier: the dom0 runs each world's default session as a container or a
 # VM.  Containers (driver_container.c) need the cgroup memory + pids controllers
@@ -116,12 +117,13 @@ CONFIG_NFT_MASQ=y
 # libdevmapper in the swm-wl-only dom0.  Needs the loop
 # driver, the device-mapper core + the crypt target, and xts(aes) (CRYPTO_XTS
 # selects the SKCIPHER + ECB it wraps; DM_CRYPT selects CBC/ESSIV itself).
-# These are generic, arch-agnostic symbols -- the only ones that can live in
-# this shared fragment.  NOTE: no hardware AES is enabled here, so aes-xts runs
-# on the generic table-driven AES on both arches: correct, but slower and with
-# a modest data-dependent cache-timing surface on the session-image FDE path.
-# Accelerated AES (CRYPTO_AES_NI_INTEL on x86_64, the ARMv8-CE AES on aarch64)
-# is arch-specific and not enabled: it needs a per-arch fragment/base edit.
+# These are the generic, arch-agnostic symbols: the xts template over the
+# "aes" cipher, the fallback that is always there.  The accelerated xts(aes)
+# that dm-crypt actually picks is arch-specific, so it is in the per-arch
+# half: CRYPTO_AES_NI_INTEL in host.fragment.x86_64 (AES-NI/VAES multi-block
+# XTS), CRYPTO_AES_ARM64_CE_BLK in host.fragment.aarch64 (ARMv8 Crypto
+# Extensions).  Each registers xts(aes) above the template's priority, runs in
+# constant time with no lookup tables, and is held by the fragment check.
 CONFIG_BLK_DEV_LOOP=y
 CONFIG_BLK_DEV_DM=y
 CONFIG_DM_CRYPT=y

@@ -1,0 +1,11 @@
+# host, aarch64 -- the per-arch half of host.fragment.  mkkernel.sh merges it
+# after the shared fragment and reads every line back, as it does the shared
+# one: a line that did not take stops the build.
+
+# Accelerated AES for the session-image FDE (dm-crypt aes-xts-plain64): the
+# ARMv8 Crypto Extensions xts(aes), registered above the generic xts
+# template, so dm-crypt picks it.  config.base.aarch64 (defconfig) has it on
+# already; it is stated here so a base change that drops it trips the
+# check.  It depends on KERNEL_MODE_NEON (def_bool y on arm64) and selects
+# SKCIPHER, LIB_AES and LIB_SHA256.
+CONFIG_CRYPTO_AES_ARM64_CE_BLK=y
