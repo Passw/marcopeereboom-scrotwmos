@@ -423,7 +423,8 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		(void)qmp_sendkey(qmpsock, "ret");
 		break;
 	}
-	drain_serial(serial_fd, 3);
+	/* A powerdown drains until qemu exits (EOF), or at most 20 s. */
+	drain_serial(serial_fd, s->kind == STEP_POWER ? 20 : 3);
 }
 
 int

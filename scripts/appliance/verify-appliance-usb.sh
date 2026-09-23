@@ -31,7 +31,10 @@
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
-# Run as the USER; the image is the user's.  No root needed.
+# The first slot ends with the power button, and the boot log (boot_log = 1)
+# is read back off the image's swmdata (read-boot-log.sh, via sudo -n).
+#
+# Run as the USER; the image is the user's.  The log read-back needs sudo -n.
 #
 # usage: sh verify-appliance-usb.sh [image] [outdir]
 #   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
@@ -79,9 +82,16 @@ bar_rgb() {
 	    2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
-# <user> <session> <bar rgb> <password-env>: boot, unlock, launch, lock leg.
+# <user> <session> <bar rgb> <password-env> [powerdown]: boot, unlock,
+# launch, lock leg.  With powerdown, end with the power button instead of a
+# kill, and prove boot_log left the kernel log on swmdata.
 boot_world() {
-	_u=$1; _ss=$2; _rgb=$3; _pv=$4
+	_u=$1; _ss=$2; _rgb=$3; _pv=$4; _pd=${5:-}
+	if [ -n "$_pd" ]; then
+		_end="--keyshot $OUTDIR/$_u.ppm --powerdown"
+	else
+		_end="--shot $OUTDIR/$_u.ppm"
+	fi
 	_log="$OUTDIR/$_u-boot.log"
 	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
 	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
@@ -99,8 +109,7 @@ boot_world() {
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
-	    --type-env SWM_TEST_PASS \
-	    --shot "$_shot" > "$_log" 2>&1
+	    --type-env SWM_TEST_PASS $_end > "$_log" 2>&1
 	_rc=$?
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
@@ -118,6 +127,19 @@ boot_world() {
 	    _why="the locked shot is the desktop"
 	[ -n "$_why" ] || shot_differs "$_shot" "$_lock" ||
 	    _why="still locked after the grant"
+	if [ -z "$_why" ] && [ -n "$_pd" ]; then
+		rm -rf "$W/bootlog"
+		sudo -n env SWM_WPASS="$SWM_TEST_PASS" sh \
+		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
+		    "$W/bootlog" > "$W/readlog.out" 2>&1
+		if ! cat "$W"/bootlog/boot-*.log 2>/dev/null |
+		    grep -aq "session $_ss: launched" ||
+		    ! cat "$W"/bootlog/boot-*.log | grep -aq "screen unlock granted"; then
+			_why="no boot log with the session and the lock on swmdata"
+		else
+			cp "$W"/bootlog/boot-*.log "$OUTDIR/"
+		fi
+	fi
 	if [ -n "$_why" ]; then
 		echo "verify-appliance-usb[$_u]: FAIL ($_why); log $_log"
 		fails=$(( fails + 1 ))
@@ -134,7 +156,9 @@ boot_world() {
 _n=1
 for _sl in $SLOTS; do
 	_r=${_sl#*:}
-	boot_world "${_sl%%:*}" "${_r%%:*}" "${_sl##*:}" "SWM_WPASS$_n"
+	# The first slot ends with the power button: the boot_log proof.
+	boot_world "${_sl%%:*}" "${_r%%:*}" "${_sl##*:}" "SWM_WPASS$_n" \
+	    "$([ "$_n" = 1 ] && echo powerdown)"
 	_n=$(( _n + 1 ))
 done
 

@@ -56,6 +56,7 @@
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
+#include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -866,6 +867,8 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
  */
 #define MONITOR_DISKS_MAX	4
 static struct dmcrypt	monitor_disks[MONITOR_DISKS_MAX];
+static char		monitor_disk_mnt[MONITOR_DISKS_MAX][256];
+static int		monitor_ndisks;
 
 static void
 monitor_disks_open(void)
@@ -913,7 +916,9 @@ monitor_disks_open(void)
 			(void)dmcrypt_close(&monitor_disks[n]);
 			continue;
 		}
-		n++;
+		(void)snprintf(monitor_disk_mnt[n], sizeof(monitor_disk_mnt[n]),
+		    "%s", e.mnt);
+		monitor_ndisks = ++n;
 	}
 	explicit_bzero(key, sizeof(key));
 	(void)fclose(ff);
@@ -1959,6 +1964,20 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 
 	/* boot_log (test images): leave the kernel log on swmdata. */
 	monitor_boot_log_save();
+
+	/*
+	 * The sessions are down: unmount the crypt disks cleanly and tear their
+	 * mappings down, so the filesystem is consistent at power-off (no log
+	 * replay needed) and no decrypted mapping outlives the monitor.
+	 */
+	sync();
+	while (monitor_ndisks > 0) {
+		monitor_ndisks--;
+		if (umount2(monitor_disk_mnt[monitor_ndisks], 0) != 0)
+			warn("monitor: umount %s",
+			    monitor_disk_mnt[monitor_ndisks]);
+		(void)dmcrypt_close(&monitor_disks[monitor_ndisks]);
+	}
 
 	/*
 	 * dom0 power button: the compositor asked for poweroff and we are
