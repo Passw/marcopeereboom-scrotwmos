@@ -238,12 +238,22 @@ layer_surface_commit(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * Rearrange on initial commit, reconfiguration, or any
-	 * commit for a mapped surface.  The wlr-layer-shell-v1
-	 * protocol allows clients to change exclusive zones,
-	 * anchors, and margins in any commit.
+	 * Rearrange on the initial commit, before the first configure is
+	 * acked, or when the commit changed the layer state: the
+	 * wlr-layer-shell-v1 protocol lets a client change its size,
+	 * anchors, margins or exclusive zone in any commit, and
+	 * current.committed says which it did.  Not on a commit that only
+	 * brought a new buffer: arranging sends a configure, and a client
+	 * that draws on each configure (wmenu does) answers it with
+	 * another commit, so a mapped surface configured on every commit
+	 * never stops.  With a client that keeps its old buffers, each
+	 * round holds one more descriptor in the compositor, until it
+	 * reaches its fd limit, refuses the next wl_shm pool and the
+	 * client dies of the protocol error.  Map and unmap arrange in
+	 * their own handlers.
 	 */
-	if (wlr_ls->initial_commit || !wlr_ls->configured || ls->mapped) {
+	if (wlr_ls->initial_commit || !wlr_ls->configured ||
+	    wlr_ls->current.committed != 0) {
 		layer_arrange(wlr_ls->output);
 		do_stack();
 	}
