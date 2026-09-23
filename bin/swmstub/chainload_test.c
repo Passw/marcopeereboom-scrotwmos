@@ -25,9 +25,12 @@
  * It also takes the boot handoff the way the kernel's EFI stub does
  * (efi_load_initrd_dev_path): LocateDevicePath on the Linux initrd device
  * path, LoadFile2 for the size, then to fill.  It checks the archive shape
- * and proves the stub gave it once: a third call finds nothing.  It checks
- * that no handoff EFI variable exists.  It prints verdicts only, never a
- * handoff byte, and wipes its copy.
+ * and proves the stub gave it once: a third call finds nothing.  It proves
+ * the stub kept no copy: it follows its own LoadedImage ParentHandle to the
+ * stub's loaded image and scans the stub's whole image (ImageBase,
+ * ImageSize: code, data, the static archive) for the handoff payload and
+ * for the master.  It checks that no handoff EFI variable exists.  It
+ * prints verdicts only, never a handoff byte, and wipes its copy.
  */
 #include "efi.h"
 #include "lib/libkeys/keys.h"
@@ -62,6 +65,45 @@ wipe(UINT8 *p, UINTN n)
 		*v++ = 0;
 }
 
+/* n bytes at needle occur somewhere in the len bytes at hay. */
+static int
+occurs(const UINT8 *hay, UINTN len, const UINT8 *needle, UINTN n)
+{
+	UINTN	i, j;
+
+	for (i = 0; i + n <= len; i++) {
+		for (j = 0; j < n && hay[i + j] == needle[j]; j++)
+			;
+		if (j == n)
+			return (1);
+	}
+	return (0);
+}
+
+/*
+ * The stub's image still holds the payload, or the master in it.  The
+ * stub is our parent: LoadImage named it ParentImageHandle.  -1 if its
+ * loaded image cannot be found (a failure too: nothing was scanned).
+ */
+static int
+stub_holds(EFI_SYSTEM_TABLE *st, EFI_HANDLE image, const UINT8 *payload)
+{
+	EFI_GUID			 li_guid =
+					    EFI_LOADED_IMAGE_PROTOCOL_GUID;
+	EFI_BOOT_SERVICES		*bs = st->BootServices;
+	EFI_LOADED_IMAGE_PROTOCOL	*me, *stub;
+	const UINT8			*base;
+
+	if (bs->HandleProtocol(image, &li_guid, (VOID **)&me) != EFI_SUCCESS ||
+	    me->ParentHandle == (EFI_HANDLE)0 ||
+	    bs->HandleProtocol(me->ParentHandle, &li_guid, (VOID **)&stub) !=
+	    EFI_SUCCESS || stub->ImageBase == (VOID *)0 || stub->ImageSize == 0)
+		return (-1);
+	base = stub->ImageBase;
+	return (occurs(base, stub->ImageSize, payload, KEYS_HANDOFF_LEN) ||
+	    occurs(base, stub->ImageSize, payload + 8, KEYS_MASTER_LEN));
+}
+
 /* The Linux initrd device path, as the kernel's EFI stub spells it. */
 static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
 	{ { MEDIA_DEVICE_PATH, MEDIA_VENDOR_DP,
@@ -93,7 +135,7 @@ archive_ok(const UINT8 *buf)
 
 /* Take the handoff as the kernel does.  Returns the verdict to print. */
 static const CHAR16 *
-take_handoff(EFI_SYSTEM_TABLE *st)
+take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
 	EFI_GUID			 lf2_guid =
 					    EFI_LOAD_FILE2_PROTOCOL_GUID;
@@ -103,7 +145,7 @@ take_handoff(EFI_SYSTEM_TABLE *st)
 	EFI_HANDLE			 h;
 	UINT8				*buf;
 	UINTN				 size = 0;
-	int				 ok;
+	int				 ok, held = -1;
 
 	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
 	if (bs->LocateDevicePath(&lf2_guid, &dp, &h) != EFI_SUCCESS)
@@ -118,15 +160,23 @@ take_handoff(EFI_SYSTEM_TABLE *st)
 		return (u"chainload_test: handoff FAIL AllocatePool\r\n");
 	ok = lf2->LoadFile(lf2, dp, 0, &size, buf) == EFI_SUCCESS &&
 	    size == KEYS_HANDOFF_CPIO_LEN && archive_ok(buf);
+	if (ok)
+		held = stub_holds(st, image, buf + KEYS_CPIO_ALIGN(
+		    KEYS_CPIO_HDR_LEN + sizeof(KEYS_HANDOFF_FILE)));
 	wipe(buf, KEYS_HANDOFF_CPIO_LEN);
 	bs->FreePool(buf);
 	if (!ok)
 		return (u"chainload_test: handoff FAIL fill or shape\r\n");
+	if (held < 0)
+		return (u"chainload_test: handoff FAIL no stub image\r\n");
+	if (held)
+		return (u"chainload_test: handoff FAIL copy in stub image\r\n");
 	/* A second taker gets nothing: the stub wiped its copy. */
 	size = 0;
 	if (lf2->LoadFile(lf2, dp, 0, &size, (VOID *)0) != EFI_NOT_FOUND)
 		return (u"chainload_test: handoff FAIL served twice\r\n");
-	return (u"chainload_test: handoff initrd OK, served once\r\n");
+	return (u"chainload_test: handoff initrd OK, served once, "
+	    u"no copy in the stub image\r\n");
 }
 
 EFI_STATUS EFIAPI
@@ -138,8 +188,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			    0x01 } };
 	UINTN		size = 0;
 
-	(void)image;
-	say(st, take_handoff(st));
+	say(st, take_handoff(image, st));
 	if (st->RuntimeServices->GetVariable((CHAR16 *)u"SwmHandoff",
 	    &var_guid, (UINT32 *)0, &size, (VOID *)0) == EFI_NOT_FOUND)
 		say(st, u"chainload_test: no handoff EFI variable\r\n");

@@ -53,6 +53,7 @@ typedef VOID		       *EFI_HANDLE;
 #define EFI_BUFFER_TOO_SMALL	(EFI_ERROR_BIT | 5)
 #define EFI_NOT_READY		(EFI_ERROR_BIT | 6)
 #define EFI_NOT_FOUND		(EFI_ERROR_BIT | 14)
+#define EFI_ALREADY_STARTED	(EFI_ERROR_BIT | 20)
 
 typedef struct {
 	UINT32	Data1;
@@ -190,15 +191,17 @@ struct _EFI_LOAD_FILE2_PROTOCOL {
 };
 
 /*
- * InstallProtocolInterface: attach Interface under Protocol to *Handle (a
- * NULL *Handle makes a new handle).  InterfaceType is always
- * EFI_NATIVE_INTERFACE.  LocateDevicePath: the handle whose device path
- * best matches *DevicePath and that carries Protocol; *DevicePath is left
- * at the unmatched rest.
+ * InstallMultipleProtocolInterfaces (UEFI spec 7.3): attach each (GUID,
+ * interface) pair of the NULL-ended list to *Handle (a NULL *Handle makes a
+ * new handle), all or none.  It refuses with EFI_ALREADY_STARTED when a
+ * device path in the list is already on some handle, so a second provider
+ * of one device path cannot be installed.  InstallProtocolInterface lacks
+ * that check.  LocateDevicePath: the handle whose device path best matches
+ * *DevicePath and that carries Protocol; *DevicePath is left at the
+ * unmatched rest.
  */
-#define EFI_NATIVE_INTERFACE	0
-typedef EFI_STATUS (EFIAPI *EFI_INSTALL_PROTOCOL_INTERFACE)(EFI_HANDLE *Handle,
-    EFI_GUID *Protocol, int InterfaceType, VOID *Interface);
+typedef EFI_STATUS (EFIAPI *EFI_INSTALL_MULTIPLE_PROTOCOL_INTERFACES)(
+    EFI_HANDLE *Handle, ...);
 typedef EFI_STATUS (EFIAPI *EFI_LOCATE_DEVICE_PATH)(EFI_GUID *Protocol,
     EFI_DEVICE_PATH_PROTOCOL **DevicePath, EFI_HANDLE *Device);
 
@@ -232,7 +235,7 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *SignalEvent;
 	VOID		       *CloseEvent;
 	VOID		       *CheckEvent;
-	EFI_INSTALL_PROTOCOL_INTERFACE InstallProtocolInterface;
+	VOID		       *InstallProtocolInterface;
 	VOID		       *ReinstallProtocolInterface;
 	VOID		       *UninstallProtocolInterface;
 	EFI_HANDLE_PROTOCOL	HandleProtocol;
@@ -248,6 +251,17 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *ExitBootServices;
 	VOID		       *GetNextMonotonicCount;
 	EFI_STALL		Stall;
+	VOID		       *SetWatchdogTimer;
+	VOID		       *ConnectController;
+	VOID		       *DisconnectController;
+	VOID		       *OpenProtocol;
+	VOID		       *CloseProtocol;
+	VOID		       *OpenProtocolInformation;
+	VOID		       *ProtocolsPerHandle;
+	VOID		       *LocateHandleBuffer;
+	VOID		       *LocateProtocol;
+	EFI_INSTALL_MULTIPLE_PROTOCOL_INTERFACES
+				InstallMultipleProtocolInterfaces;
 	/* remaining members elided; add in spec order as needed */
 };
 
@@ -304,13 +318,24 @@ typedef struct {
 /*
  * Loaded-image protocol: the stub asks it for the DeviceHandle it was
  * loaded from, i.e. the ESP, so it can reach that volume's filesystem.
- * Members past DeviceHandle are elided.
+ * The chainload test payload follows ParentHandle to the stub's own
+ * loaded image and reads its ImageBase and ImageSize.  Members past
+ * ImageSize are elided.
  */
+#define EFI_LOADED_IMAGE_PROTOCOL_GUID \
+	{ 0x5b1b31a1, 0x9562, 0x11d2, \
+	    { 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
 typedef struct {
 	UINT32		Revision;
 	EFI_HANDLE	ParentHandle;
 	VOID	       *SystemTable;
 	EFI_HANDLE	DeviceHandle;
+	VOID	       *FilePath;
+	VOID	       *Reserved;
+	UINT32		LoadOptionsSize;
+	VOID	       *LoadOptions;
+	VOID	       *ImageBase;
+	UINT64		ImageSize;
 } EFI_LOADED_IMAGE_PROTOCOL;
 
 /* File protocol: an open file (or a directory).  Delete/Write/positions/
@@ -382,6 +407,8 @@ _Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88,
     "RuntimeServices offset");
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, GetVariable) == 72,
     "GetVariable offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, InstallMultipleProtocolInterfaces)
+    == 328, "InstallMultipleProtocolInterfaces offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, InstallProtocolInterface) == 128,
     "InstallProtocolInterface offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, LocateDevicePath) == 184,
@@ -393,8 +420,14 @@ _Static_assert(offsetof(VENDOR_DEVICE_PATH, Guid) == 4, "vendor GUID offset");
 _Static_assert(sizeof(VENDOR_DEVICE_PATH) == 20, "vendor node size");
 _Static_assert(offsetof(EFI_INITRD_DEVICE_PATH, End) == 20, "END offset");
 _Static_assert(sizeof(EFI_INITRD_DEVICE_PATH) == 24, "initrd path size");
+_Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, ParentHandle) == 8,
+    "ParentHandle offset");
 _Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24,
     "DeviceHandle offset");
+_Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, ImageBase) == 64,
+    "ImageBase offset");
+_Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, ImageSize) == 72,
+    "ImageSize offset");
 _Static_assert(offsetof(EFI_FILE_PROTOCOL, Read) == 32, "File Read offset");
 _Static_assert(offsetof(EFI_FILE_PROTOCOL, GetInfo) == 64,
     "File GetInfo offset");

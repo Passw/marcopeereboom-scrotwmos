@@ -28,9 +28,10 @@
 # whole image), and chainloads it (LoadImage/StartImage) -- proven by a
 # stand-in payload that mkkeys sealed and the stub opens, which prints a
 # marker.  The payload also takes the boot handoff the way the kernel's
-# EFI stub does (LoadFile2 on the Linux initrd device path), once, and finds
-# no handoff EFI variable.  A wrong credential does not unlock (the negative
-# control that proves the crypto is really gating).  The password is never
+# EFI stub does (LoadFile2 on the Linux initrd device path), once, finds no
+# copy of it left in the stub's image, and finds no handoff EFI variable.
+# A wrong credential does not unlock (the negative control that proves the
+# crypto is really gating).  The password is never
 # echoed.  No disk, no root, no kvm.
 #
 # usage: sh test_stub.sh
@@ -40,6 +41,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STUB="$ROOT/build/swmstub/swmstub.efi"
 PAYLOAD="$ROOT/build/swmstub/payload.efi"
+ROGUE="$ROOT/build/swmstub/rogue_initrd.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
@@ -51,10 +53,11 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=15
+PLAN=17
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
+[ -f "$ROGUE" ] || skip "no rogue_initrd.efi (make -C bin/swmstub payload)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
@@ -109,11 +112,13 @@ grep -aqF "ACCESS GRANTED" "$POK" 2>/dev/null \
 
 # The boot handoff: the payload takes it as the kernel's EFI stub does
 # (LoadFile2 on the Linux initrd device path), checks the cpio, and a second
-# taker gets nothing -- the stub wiped its copy.  mkkeys laid the disk blob,
-# so a missing handoff is a failure, not a skip.
-grep -aqF "chainload_test: handoff initrd OK, served once" "$POK" 2>/dev/null \
-    && ! grep -aqF "NO DATA UNLOCK" "$POK" 2>/dev/null \
-	&& pass "swmstub: the handoff initrd is served once, then wiped" \
+# taker gets nothing.  Then it scans the stub's whole loaded image for the
+# payload and the master: none may be left -- the stub wiped its copy.
+# mkkeys laid the disk blob, so a missing handoff is a failure, not a skip.
+HO_OK="chainload_test: handoff initrd OK, served once, no copy in the stub"
+grep -aqF "$HO_OK image" "$POK" 2>/dev/null &&
+    ! grep -aqF "NO DATA UNLOCK" "$POK" 2>/dev/null \
+	&& pass "swmstub: the handoff is served once; no copy in the stub" \
 	|| { grep -aE 'chainload_test: handoff|NO DATA UNLOCK' "$POK" | \
 	     sed 's/^/    /'; \
 	     fail "swmstub: the handoff initrd was not served once"; }
@@ -254,6 +259,23 @@ MKKEYS_BADCT=1 "$MKKEYS" "$WORK/esp-badct/keys.wrap" "$TEST_USER" "$TEST_PASS" \
 	"$PAYLOAD" || { fail "mkkeys (badct) fixture"; tally_done; }
 boot_fail badct "$WORK/esp-badct" "boot image failed" \
 	"a tampered boot image (AEAD) does NOT decrypt"
+
+# A foreign initrd provider before the stub: rogue_initrd.efi boots first,
+# puts its own LoadFile2 on the Linux initrd device path, and starts the
+# stub.  The kernel would take the initrd from whichever handle it finds, so
+# the stub must be the only provider: it unlocks, then halts before
+# StartImage, and the payload never runs.
+mkdir -p "$WORK/esp-rogue/EFI/BOOT"
+cp "$ROGUE" "$WORK/esp-rogue/EFI/BOOT/BOOTX64.EFI"
+cp "$STUB" "$WORK/esp-rogue/swmstub.efi"
+"$MKKEYS" "$WORK/esp-rogue/keys.wrap" "$TEST_USER" "$TEST_PASS" "$PAYLOAD" \
+	|| { fail "mkkeys (rogue) fixture"; tally_done; }
+boot_fail rogue "$WORK/esp-rogue" "boot image failed" \
+	"a foreign initrd provider halts the stub"
+grep -aqF "rogue_initrd: initrd provider installed" "$WORK/rogue.log" &&
+    grep -aqF "ACCESS GRANTED" "$WORK/rogue.log" \
+	&& pass "swmstub: the halt came after the unlock, with the provider up" \
+	|| fail "swmstub: the rogue provider leg did not run as set up"
 
 # A non-PE image, correctly signed and sealed: passes the crypto, LoadImage
 # refuses it -- the last terminal path.

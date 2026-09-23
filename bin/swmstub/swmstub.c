@@ -253,12 +253,21 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
  * ExitBootServices a volatile variable is read-only, so dom0 could not
  * delete it, and it held the master until reset.
  *
+ * The kernel fails its own boot if the LoadFile2 it finds does not answer
+ * the size query (drivers/firmware/efi/libstub/efi-stub-helper.c,
+ * efi_load_initrd_dev_path and efi_load_initrd; x86-stub.c efi_stub_entry).
+ * So a second taker that got the archive first stops the boot, and a
+ * foreign provider on the device path would feed dom0 its own initrd.  The
+ * stub is therefore the only provider (handoff_offer), and it installs the
+ * protocol just before StartImage: the window between the install and the
+ * kernel's call holds nothing of the stub's but StartImage itself.
+ *
  * The context lives in static storage: the firmware keeps the protocol
  * pointers until the kernel calls ExitBootServices.  handoff_wipe runs on
  * every path that halts, so a failed boot leaves no archive behind.
  */
 static struct {
-	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* first: This is &handoff.lf2 */
+	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* the kernel calls it as This */
 	int			live;
 	uint8_t			cpio[KEYS_HANDOFF_CPIO_LEN];
 } handoff;
@@ -270,6 +279,9 @@ static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
 	{ END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE,
 	    { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
 };
+
+static EFI_GUID	dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+static EFI_GUID	lf2_guid = EFI_LOAD_FILE2_PROTOCOL_GUID;
 
 static void
 handoff_wipe(void)
@@ -309,23 +321,18 @@ handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
 }
 
 /*
- * Build the archive and install the initrd device path and LoadFile2 on a
- * new handle.  The disk key (the same in every world) is sealed per
- * world on the ESP under a master-derived name, so open this world's copy
- * first; no disk blob means no handoff (the world has no data to unlock).
- * Every failure warns and returns with the archive wiped; the caller boots
- * on, and dom0 then keeps its data shut.  With no LoadFile2 installed the
- * kernel boots with no initrd.  Every other secret buffer is wiped before
- * return.
+ * Build the archive.  The disk key (the same in every world) is sealed
+ * per world on the ESP under a master-derived name, so open this world's
+ * copy first; no disk blob means no handoff (the world has no data to
+ * unlock).  Every failure warns and returns with the archive wiped; the
+ * caller boots on, and dom0 then keeps its data shut.  Every other secret
+ * buffer is wiped before return.  handoff_offer serves the archive later.
  */
 static void
-handoff_install(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN])
 {
-	EFI_GUID	 dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
-	EFI_GUID	 lf2_guid = EFI_LOAD_FILE2_PROTOCOL_GUID;
-	EFI_HANDLE	 h = (EFI_HANDLE)0;
 	char		 dname[KEYS_BLOB_NAME_LEN + 1];
 	CHAR16		 dname16[KEYS_BLOB_NAME_LEN + 1];
 	void		*dblob;
@@ -361,22 +368,56 @@ handoff_install(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 		handoff.live = 1;
 	explicit_bzero(dblob, dblob_len);
 	st->BootServices->FreePool(dblob);
-	if (!handoff.live) {
+	if (!handoff.live)
 		handoff_wipe();
-		return;
-	}
+}
 
+/*
+ * The stub is the only initrd provider.  The kernel's EFI stub asks
+ * LocateDevicePath for LoadFile2 on the initrd device path and loads
+ * whatever handle it gets.  A provider already there (firmware, a driver,
+ * a loader before us) would feed dom0 an initrd of its own, or take the
+ * handoff: halt, with or without an archive to serve.  Then install the
+ * device path and LoadFile2 on a new handle with
+ * InstallMultipleProtocolInterfaces, which refuses a device path already
+ * on a handle, and check that the lookup the kernel makes finds ours.  A
+ * duplicate or a lookup that finds another handle halts too.  Any other
+ * install failure installs nothing: the kernel boots with no initrd, and
+ * dom0 keeps its data shut.  Called just before StartImage.
+ */
+static void
+handoff_offer(EFI_SYSTEM_TABLE *st)
+{
+	EFI_BOOT_SERVICES		*bs = st->BootServices;
+	EFI_DEVICE_PATH_PROTOCOL	*dp;
+	EFI_HANDLE			 h = (EFI_HANDLE)0, found;
+	EFI_STATUS			 s;
+
+	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
+	if (bs->LocateDevicePath(&lf2_guid, &dp, &found) != EFI_NOT_FOUND) {
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
+		halt();
+	}
+	if (!handoff.live)
+		return;
 	handoff.lf2.LoadFile = handoff_load_file;
-	s = st->BootServices->InstallProtocolInterface(&h, &dp_guid,
-	    EFI_NATIVE_INTERFACE, (VOID *)&initrd_dp);
-	if (s == EFI_SUCCESS)
-		s = st->BootServices->InstallProtocolInterface(&h, &lf2_guid,
-		    EFI_NATIVE_INTERFACE, &handoff.lf2);
+	s = bs->InstallMultipleProtocolInterfaces(&h, &dp_guid,
+	    (VOID *)&initrd_dp, &lf2_guid, &handoff.lf2, (VOID *)0);
+	if (s == EFI_ALREADY_STARTED) {
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
+		halt();
+	}
 	if (s != EFI_SUCCESS) {
-		/* A device path with no LoadFile2 is not found: no initrd. */
 		puts16(st, u"** HANDOFF INSTALL FAILED -- "
 		    u"NO DATA UNLOCK **\r\n");
 		handoff_wipe();
+		return;
+	}
+	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
+	if (bs->LocateDevicePath(&lf2_guid, &dp, &found) != EFI_SUCCESS ||
+	    found != h) {
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
+		halt();
 	}
 }
 
@@ -450,18 +491,19 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * where the master and the typed password are both live -- compute the
 	 * screen-unlock hash, a salted bcrypt of the password (the salt derives
 	 * from the master, so no RNG and no salt travels).  It must happen
-	 * here, before pass is wiped.  handoff_install then builds the handoff
-	 * archive (master, hash and the swmdata disk key) and offers it to the
-	 * kernel as its initrd (see there).  Every failure on this path is
-	 * non-fatal and never halts: the box still boots, only without a
-	 * data-unlock capability for the OS.  The later stack_wipe() still
-	 * scrubs the stack copies before LoadImage.
+	 * here, before pass is wiped.  handoff_build then builds the handoff
+	 * archive (master, hash and the swmdata disk key); handoff_offer
+	 * serves it to the kernel as its initrd just before StartImage.  A
+	 * failure to BUILD it is non-fatal: the box still boots, only without
+	 * a data-unlock capability for the OS.  Serving it can halt: see
+	 * handoff_offer.  The later stack_wipe() still scrubs the stack
+	 * copies before LoadImage.
 	 */
 	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;
 	explicit_bzero(pass, sizeof(pass));
 	if (rc >= 0) {
 		if (hashed)
-			handoff_install(image, st, master, screen_hash);
+			handoff_build(image, st, master, screen_hash);
 		else
 			puts16(st, u"** SCREEN HASH FAILED -- "
 			    u"NO DATA UNLOCK **\r\n");
@@ -573,6 +615,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * could not clear -- so the memory the next stage inherits carries no
 	 * key material but the one ratified exception, the handoff archive,
 	 * which handoff_load_file wipes once the kernel has copied it.
+	 * handoff_offer, after LoadImage, installs protocols only.
 	 * NOTHING that touches or re-derives a secret may run after this
 	 * stack_wipe(): the verify above handled only public data, and
 	 * LoadImage/StartImage below operate only on the verified (non-key)
@@ -582,11 +625,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	/*
 	 * Chainload: hand the verified boot image to the firmware from memory
-	 * (no device path needed -- SourceBuffer is the PE), then transfer
-	 * control.  The kernel's EFI stub pulls the handoff through LoadFile2
-	 * inside StartImage.  A successful StartImage does not return; if
-	 * either call fails or the image returns, that is terminal and we halt
-	 * (halt wipes a handoff the image did not take).
+	 * (no device path needed -- SourceBuffer is the PE), offer the
+	 * handoff, then transfer control.  The kernel's EFI stub pulls the
+	 * handoff through LoadFile2 inside StartImage.  A successful
+	 * StartImage does not return; if either call fails or the image
+	 * returns, that is terminal and we halt (halt wipes a handoff the
+	 * image did not take).
 	 */
 	s = st->BootServices->LoadImage((UINT8)0, image, (VOID *)0, image_pt,
 	    image_len, &child);
@@ -594,6 +638,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
 		halt();
 	}
+	handoff_offer(st);
 	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
 	puts16(st, u"?BREAK  ERROR -- boot image returned\r\n");
 	(void)s;
