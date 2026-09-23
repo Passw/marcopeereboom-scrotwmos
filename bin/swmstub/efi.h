@@ -61,7 +61,11 @@ typedef struct {
 	UINT8	Data4[8];
 } EFI_GUID;
 
-/* SIMPLE_TEXT_OUTPUT: swmstub only needs OutputString for now. */
+/*
+ * SIMPLE_TEXT_OUTPUT: text, color, clear and the cursor.  TestString,
+ * QueryMode, SetMode and SetCursorPosition are placeholders that keep the
+ * used members at their spec offsets.  Visible is a UEFI BOOLEAN (UINT8).
+ */
 struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
 typedef struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL;
@@ -69,8 +73,21 @@ struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
 	EFI_STATUS (EFIAPI *Reset)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *, UINT8);
 	EFI_STATUS (EFIAPI *OutputString)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *,
 	    CHAR16 *);
-	/* remaining members unused; elided until needed */
+	VOID	   *TestString;
+	VOID	   *QueryMode;
+	VOID	   *SetMode;
+	EFI_STATUS (EFIAPI *SetAttribute)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *,
+	    UINTN);
+	EFI_STATUS (EFIAPI *ClearScreen)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *);
+	VOID	   *SetCursorPosition;
+	EFI_STATUS (EFIAPI *EnableCursor)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *,
+	    UINT8);
+	/* Mode elided */
 };
+
+/* SetAttribute: a foreground color OR'd with a background color. */
+#define EFI_LIGHTGREEN		0x0a
+#define EFI_BACKGROUND_BLACK	0x00
 
 /* SIMPLE_TEXT_INPUT: a keystroke is a scan code (function keys) plus a
  * Unicode character (0 when the key has no character, e.g. an arrow). */
@@ -124,6 +141,8 @@ typedef EFI_STATUS (EFIAPI *EFI_IMAGE_LOAD)(UINT8 BootPolicy,
     UINTN SourceSize, EFI_HANDLE *ImageHandle);
 typedef EFI_STATUS (EFIAPI *EFI_IMAGE_START)(EFI_HANDLE ImageHandle,
     UINTN *ExitDataSize, CHAR16 **ExitData);
+/* Stall: busy-wait at least Microseconds. */
+typedef EFI_STATUS (EFIAPI *EFI_STALL)(UINTN Microseconds);
 
 #define EfiLoaderData	2	/* EFI_MEMORY_TYPE for AllocatePool */
 
@@ -153,6 +172,11 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *InstallConfigurationTable;
 	EFI_IMAGE_LOAD		LoadImage;
 	EFI_IMAGE_START		StartImage;
+	VOID		       *Exit;
+	VOID		       *UnloadImage;
+	VOID		       *ExitBootServices;
+	VOID		       *GetNextMonotonicCount;
+	EFI_STALL		Stall;
 	/* remaining members elided; add in spec order as needed */
 };
 
@@ -276,6 +300,15 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, LoadImage) == 200,
     "LoadImage offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, StartImage) == 208,
     "StartImage offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, Stall) == 248, "Stall offset");
+_Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, OutputString) == 8,
+    "OutputString offset");
+_Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, SetAttribute) == 40,
+    "SetAttribute offset");
+_Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, ClearScreen) == 48,
+    "ClearScreen offset");
+_Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, EnableCursor) == 64,
+    "EnableCursor offset");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88,
     "RuntimeServices offset");
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, SetVariable) == 88,

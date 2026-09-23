@@ -145,7 +145,7 @@ SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" \
     --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "unlock failed" --nogo "unlocked, world" --timeout 150 \
+    --done "unlock failed" --nogo "ACCESS GRANTED" --timeout 150 \
     > "$OUTDIR/crossed-boot.log" 2>&1
 if [ $? = 0 ]; then
 	echo "verify-appliance-usb[crossed]: PASS -- marco + decoy's password refused at the stub"

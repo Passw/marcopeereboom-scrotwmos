@@ -120,7 +120,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
 
-grep -aqF "unlocked, world '$TEST_USER'" "$LOG" 2>/dev/null \
+grep -aqF "ACCESS GRANTED" "$LOG" 2>/dev/null \
 	&& pass "swmstub: the correct credential unlocked the world master" \
 	|| { sed 's/^/    /' "$LOG" 2>/dev/null | tail -20; \
 	     fail "swmstub: correct credential did not unlock the host image"; }

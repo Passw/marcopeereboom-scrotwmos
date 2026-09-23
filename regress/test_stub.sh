@@ -88,12 +88,13 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
     > "$POK" 2>"$WORK/ok-drv.log"
 ORC=$?
 
-grep -aq "keys.wrap " "$POK" 2>/dev/null \
+# The stub prompts only after it has read and parsed keys.wrap.
+grep -aqi "username: " "$POK" 2>/dev/null \
 	&& pass "swmstub: read the keys.wrap container off the ESP" \
 	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
 	     fail "swmstub: did not read keys.wrap"; }
 
-grep -aqF "unlocked, world '$TEST_USER'" "$POK" 2>/dev/null \
+grep -aqF "ACCESS GRANTED" "$POK" 2>/dev/null \
 	&& pass "swmstub: the correct credential unlocked the master" \
 	|| { sed 's/^/    /' "$POK" 2>/dev/null | tail -20; \
 	     fail "swmstub: correct credential did not unlock"; }
@@ -121,7 +122,7 @@ neg_leg() {
 	    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$_vars" $KVM \
 	    --expect "username: " --send "$_user" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
-	    --done "unlocked, world '$_user'" --nogo "unlock failed" \
+	    --done "ACCESS GRANTED" --nogo "unlock failed" \
 	    --timeout "$BOOT_SECS" \
 	    > "$_log" 2>"$WORK/$_tag-drv.log"
 	_rc=$?
@@ -166,7 +167,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
     --timeout "$BOOT_SECS" \
     > "$PBAD" 2>"$WORK/badsig-drv.log"
 BRC=$?
-if [ $BRC -ne 0 ] && grep -aqF "unlocked, world '$TEST_USER'" "$PBAD" 2>/dev/null \
+if [ $BRC -ne 0 ] && grep -aqF "ACCESS GRANTED" "$PBAD" 2>/dev/null \
     && grep -aqF "boot image failed" "$PBAD" 2>/dev/null \
     && ! grep -aqF "chainload_test: payload OK" "$PBAD" 2>/dev/null; then
 	pass "swmstub: a badly-signed image unlocks but does NOT chainload (Ed25519 gating)"

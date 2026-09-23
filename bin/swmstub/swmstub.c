@@ -97,30 +97,69 @@ putc16(EFI_SYSTEM_TABLE *st, CHAR16 c)
 	st->ConOut->OutputString(st->ConOut, s);
 }
 
-/* Echo a captured ASCII string back as UTF-16 (used for the non-secret
- * username only). */
+/*
+ * The console look: green phosphor on black with a blinking cursor, the
+ * same machine as the compositor's lock screen (bin/swm-wl/wl_lock.c).
+ * ConOut reaches the screen and, on OVMF, the serial line too.  All of
+ * this is cosmetic: a firmware that does not support a call carries on
+ * without it, so no status is checked.
+ */
+#define TTY_ART_US	4000	/* teletype delay per banner character */
+#define TTY_TEXT_US	20000	/* teletype delay per text character */
+#define POLL_US		10000	/* key poll interval */
+#define BLINK_POLLS	50	/* polls per cursor phase: 500 ms */
+
+static const CHAR16 *const banner[] = {
+	u"          ####   ####  ####    ###   #####  #   #  #   #   ###"
+	    u"    ####",
+	u"         #      #      #   #  #   #    #    #   #  ## ##  #   #"
+	    u"  #",
+	u"          ###   #      ####   #   #    #    # # #  # # #  #   #"
+	    u"   ###",
+	u"             #  #      #  #   #   #    #    ## ##  #   #  #   #"
+	    u"      #",
+	u"         ####    ####  #   #   ###     #    #   #  #   #   ###"
+	    u"   ####",
+};
+
+/* Print s one character at a time, like a teletype; spaces are free. */
 static void
-puts_ascii(EFI_SYSTEM_TABLE *st, const char *s)
+teletype(EFI_SYSTEM_TABLE *st, const CHAR16 *s, UINTN us)
 {
-	while (*s != '\0')
-		putc16(st, (CHAR16)(unsigned char)*s++);
+	for (; *s != 0; s++) {
+		putc16(st, *s);
+		if (*s != u' ')
+			(void)st->BootServices->Stall(us);
+	}
 }
 
-/* Print an unsigned decimal. */
+/*
+ * Wipe the screen (the firmware logo with it) to green on black, then
+ * type the banner.  With READY. the effect takes about 1.2 seconds.
+ */
 static void
-puts_uint(EFI_SYSTEM_TABLE *st, UINTN v)
+welcome(EFI_SYSTEM_TABLE *st)
 {
-	char	buf[21];		/* 2^64 is 20 digits + NUL */
-	int	i = (int)sizeof(buf) - 1;
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL	*co = st->ConOut;
+	UINTN				 i;
 
-	buf[i] = '\0';
-	if (v == 0)
-		buf[--i] = '0';
-	while (v > 0) {
-		buf[--i] = (char)('0' + (v % 10));
-		v /= 10;
+	/* ClearScreen fills with the current background: color first. */
+	(void)co->SetAttribute(co, EFI_LIGHTGREEN | EFI_BACKGROUND_BLACK);
+	(void)co->ClearScreen(co);
+	(void)co->EnableCursor(co, 1);
+
+	puts16(st, u"\r\n\r\n");
+	for (i = 0; i < sizeof(banner) / sizeof(banner[0]); i++) {
+		teletype(st, banner[i], TTY_ART_US);
+		puts16(st, u"\r\n");
 	}
-	puts_ascii(st, buf + i);
+	puts16(st, u"\r\n\r\n");
+	teletype(st, u"                      * * *  WELCOME TO THE MACHINE"
+	    u"  * * *\r\n\r\n\r\n", TTY_TEXT_US);
+#ifdef SWMSTUB_RELEASE_PK_IS_TEST
+	puts16(st, u"                  ** TEST RELEASE KEY -- NOT FOR "
+	    u"PRODUCTION **\r\n\r\n");
+#endif
 }
 
 /*
@@ -130,22 +169,38 @@ puts_uint(EFI_SYSTEM_TABLE *st, UINTN v)
  * character is shown; without it (a password), nothing is -- and qemu
  * does not echo serial input either, so a no-echo line never reaches
  * the log.  Returns the byte length.
+ *
+ * While no key is waiting the firmware's cursor blinks: it is turned off
+ * and on every BLINK_POLLS polls.  A key shows it solid again.
  */
 static UINTN
 read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 {
-	EFI_INPUT_KEY	key;
-	EFI_STATUS	s;
-	UINTN		len = 0;
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL	*co = st->ConOut;
+	EFI_INPUT_KEY			 key;
+	EFI_STATUS			 s;
+	UINTN				 len = 0, polls = 0;
+	UINT8				 on = 1;
 
+	(void)co->EnableCursor(co, on);
 	for (;;) {
 		s = st->ConIn->ReadKeyStroke(st->ConIn, &key);
 		if (s == EFI_NOT_READY) {
-			__asm__ volatile ("pause");
+			(void)st->BootServices->Stall(POLL_US);
+			if (++polls == BLINK_POLLS) {
+				polls = 0;
+				on = !on;
+				(void)co->EnableCursor(co, on);
+			}
 			continue;
 		}
 		if (s != EFI_SUCCESS)
 			continue;
+		polls = 0;
+		if (!on) {
+			on = 1;
+			(void)co->EnableCursor(co, on);
+		}
 		if (key.UnicodeChar == CHAR_CR)
 			break;
 		if (key.UnicodeChar == CHAR_BS || key.UnicodeChar == CHAR_DEL) {
@@ -224,26 +279,23 @@ handoff_emit(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	s = esp_read(image, st, dname16, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD,
 	    &dblob, &dblob_len);
 	if (s != EFI_SUCCESS) {
-		puts16(st, u"swmstub: WARNING -- no disk key; "
-		    u"no data unlock\r\n");
+		puts16(st, u"** NO DISK KEY -- NO DATA UNLOCK **\r\n");
 		return;
 	}
 	/* Opened in place: from here dblob holds the plaintext disk key. */
 	rc = keys_blob_open(master, dname, dblob, dblob_len, &disk_key,
 	    &disk_len);
 	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN) {
-		puts16(st, u"swmstub: WARNING -- disk key failed; "
-		    u"no data unlock\r\n");
+		puts16(st, u"** DISK KEY FAILED -- NO DATA UNLOCK **\r\n");
 	} else if (keys_handoff_build(master, screen_hash, disk_key,
 	    hbuf) != 0) {
-		puts16(st, u"swmstub: WARNING -- handoff build failed; "
-		    u"no data unlock\r\n");
+		puts16(st, u"** HANDOFF FAILED -- NO DATA UNLOCK **\r\n");
 	} else {
 		s = st->RuntimeServices->SetVariable((CHAR16 *)u"SwmHandoff",
 		    &guid, KEYS_HANDOFF_EFI_ATTR, KEYS_HANDOFF_LEN, hbuf);
 		if (s != EFI_SUCCESS)
-			puts16(st, u"swmstub: WARNING -- handoff SetVariable "
-			    u"failed; no data unlock\r\n");
+			puts16(st, u"** HANDOFF SETVARIABLE FAILED -- "
+			    u"NO DATA UNLOCK **\r\n");
 	}
 	explicit_bzero(hbuf, sizeof(hbuf));
 	explicit_bzero(dblob, dblob_len);
@@ -276,11 +328,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
 
-	puts16(st, u"swmstub: scrotwmos boot stub\r\n");
-#ifdef SWMSTUB_RELEASE_PK_IS_TEST
-	puts16(st, u"swmstub: WARNING -- TEST release key (public secret); "
-	    u"NOT for production\r\n");
-#endif
+	welcome(st);	/* the TEST release key warning rides in here */
 
 	/*
 	 * Read the key container off the ESP through the firmware.  It holds
@@ -290,26 +338,25 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 */
 	s = esp_read(image, st, u"keys.wrap", ESP_KEYS_MAX, &keys, &keys_len);
 	if (s != EFI_SUCCESS) {
-		puts16(st, u"swmstub: cannot read keys.wrap\r\n");
+		puts16(st, u"?FILE NOT FOUND  ERROR -- "
+		    u"cannot read keys.wrap\r\n");
 		for (;;)
 			__asm__ volatile ("hlt");
 	}
-	puts16(st, u"swmstub: keys.wrap ");
-	puts_uint(st, keys_len);
-	puts16(st, u" bytes\r\n");
 
 	/* Parse the container into kw, then release the raw buffer. */
 	if (keys_deserialize(&kw, keys, keys_len) != 0) {
 		st->BootServices->FreePool(keys);
-		puts16(st, u"swmstub: keys.wrap is corrupt\r\n");
+		puts16(st, u"?BAD DATA  ERROR -- keys.wrap is corrupt\r\n");
 		for (;;)
 			__asm__ volatile ("hlt");
 	}
 	st->BootServices->FreePool(keys);
 
-	puts16(st, u"username: ");
+	teletype(st, u"READY.\r\n", TTY_TEXT_US);
+	puts16(st, u"USERNAME: ");
 	(void)read_line(st, user, sizeof(user), 1);
-	puts16(st, u"password: ");
+	puts16(st, u"PASSWORD: ");
 	(void)read_line(st, pass, sizeof(pass), 0);
 
 	/*
@@ -339,13 +386,13 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		if (hashed)
 			handoff_emit(image, st, master, screen_hash);
 		else
-			puts16(st, u"swmstub: WARNING -- screen hash failed; "
-			    u"no data unlock\r\n");
+			puts16(st, u"** SCREEN HASH FAILED -- "
+			    u"NO DATA UNLOCK **\r\n");
 		explicit_bzero(screen_hash, sizeof(screen_hash));
 	}
 
 	if (rc < 0) {
-		puts16(st, u"swmstub: unlock failed\r\n");
+		puts16(st, u"?ACCESS DENIED -- unlock failed\r\n");
 		/*
 		 * master is provably all-zero here (keys_unwrap zeroes it on
 		 * failure), but wipe it unconditionally so the invariant is
@@ -357,10 +404,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			__asm__ volatile ("hlt");
 	}
 
-	/* The master is live.  The username is not a secret. */
-	puts16(st, u"swmstub: unlocked, world '");
-	puts_ascii(st, user);
-	puts16(st, u"'\r\n");
+	/*
+	 * The master is live.  Say so without naming the world: the username
+	 * is the world selector, and the screen (or a serial log) must not
+	 * record which one was chosen.
+	 */
+	teletype(st, u"ACCESS GRANTED.\r\nLOADING\r\n", TTY_TEXT_US);
 
 	/*
 	 * Derive this slot's boot-blob filename from the master and the typed
@@ -390,7 +439,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * residue and the master is still live, so wipe both before halting.
 	 */
 	if (s != EFI_SUCCESS) {
-		puts16(st, u"swmstub: cannot read boot image\r\n");
+		puts16(st, u"?FILE NOT FOUND  ERROR -- "
+		    u"cannot read boot image\r\n");
 		explicit_bzero(master, sizeof(master));
 		stack_wipe();
 		for (;;)
@@ -409,7 +459,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    &signed_len);
 	explicit_bzero(master, sizeof(master));
 	if (rc != 0) {
-		puts16(st, u"swmstub: boot image failed\r\n");
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
 		for (;;)
 			__asm__ volatile ("hlt");
@@ -428,14 +478,14 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	s = st->BootServices->AllocatePool(EfiLoaderData,
 	    signed_len == 0 ? 1 : signed_len, (void **)&image_pt);
 	if (s != EFI_SUCCESS) {
-		puts16(st, u"swmstub: boot image failed\r\n");
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
 		for (;;)
 			__asm__ volatile ("hlt");
 	}
 	if (keys_image_verify(release_pk, signed_pt, signed_len, image_pt,
 	    signed_len, &image_len) != 0) {
-		puts16(st, u"swmstub: boot image failed\r\n");
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
 		for (;;)
 			__asm__ volatile ("hlt");
@@ -466,12 +516,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	s = st->BootServices->LoadImage((UINT8)0, image, (VOID *)0, image_pt,
 	    image_len, &child);
 	if (s != EFI_SUCCESS) {
-		puts16(st, u"swmstub: LoadImage failed\r\n");
+		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
 		for (;;)
 			__asm__ volatile ("hlt");
 	}
 	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
-	puts16(st, u"swmstub: boot image returned\r\n");
+	puts16(st, u"?BREAK  ERROR -- boot image returned\r\n");
 	(void)s;
 	for (;;)
 		__asm__ volatile ("hlt");
