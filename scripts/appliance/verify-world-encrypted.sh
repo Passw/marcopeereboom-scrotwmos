@@ -144,22 +144,47 @@ cp "$OVMF_VARS" "$W/vars.fd"
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
 SHOT="$OUTDIR/$USER_.ppm"; rm -f "$SHOT"
 echo "verify-world-encrypted[$USER_]: booting; unlock -> handoff -> decrypt image -> container"
-# After the container launches, switch to its workspace (Mod+1 -> work) and
-# spawn a terminal in it, so the screenshot shows the live ENCRYPTED desktop
-# (bar in the world color + a foot window) rather than an empty frame.
-SWM_TEST_PASS="$PASS" timeout 340 "$DRIVER" --esp "$W/esp" --ovmf "$OVMF" \
+# After the container launches, spawn foot + gvim in its workspace so the shot
+# shows the live ENCRYPTED desktop.  Then the LOCK leg: lock
+# (MODSHIFT+Delete), type a WRONG password (monitor must deny, screen stays
+# locked), then the world password (monitor must grant, desktop returns).
+# The monitor logs each verdict; the grep below checks deny-then-grant.
+case $PASS in *[!a-z0-9]*)
+	echo "verify-world-encrypted: the lock leg types [a-z0-9] only" >&2; exit 1;;
+esac
+DESK="$OUTDIR/$USER_-desktop.ppm"; LOCKED="$OUTDIR/$USER_-locked.ppm"
+DENIED="$OUTDIR/$USER_-denied.ppm"; rm -f "$DESK" "$LOCKED" "$DENIED"
+SWM_TEST_PASS="$PASS" SWM_TEST_WRONG="wrong${PASS}x" \
+    timeout 400 "$DRIVER" --esp "$W/esp" --ovmf "$OVMF" \
     --vars "$W/vars.fd" $KVM --disk "$W/swmdata.img" \
     --expect "username: " --send "$USER_" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "work: launched" --nogo "launch failed" --timeout 260 --settle 12 \
-    --key "meta_l shift ret" --key "meta_l shift g" \
+    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$DESK" \
+    --key "meta_l shift delete" --keyshot "$LOCKED" \
+    --type-env SWM_TEST_WRONG --keyshot "$DENIED" \
+    --type-env SWM_TEST_PASS \
     --shot "$SHOT" > "$W/boot.log" 2>&1
 rc=$?
 
+# The lock verdicts, in order: exactly one deny, then one grant.
+verdicts=$(grep -ao 'monitor: screen unlock [a-z]*' "$W/boot.log" |
+    sed 's/.* //' | tr '\n' ' ')
+if [ "$rc" = 0 ] && [ "$verdicts" != "denied granted " ]; then
+	echo "verify-world-encrypted[$USER_]: lock leg FAIL: verdicts '$verdicts'" \
+	    "(want 'denied granted')" >&2
+	rc=4
+fi
+
 if [ "$rc" = 0 ]; then
-	command -v magick >/dev/null 2>&1 && magick "$SHOT" "${SHOT%.ppm}.png" 2>/dev/null
-	echo "verify-world-encrypted[$USER_]: PASS -- container ran from an ENCRYPTED image"
-	echo "  shot ${SHOT%.ppm}.png"
+	if command -v magick >/dev/null 2>&1; then
+		for s in "$DESK" "$LOCKED" "$DENIED" "$SHOT"; do
+			magick "$s" "${s%.ppm}.png" 2>/dev/null
+		done
+	fi
+	echo "verify-world-encrypted[$USER_]: PASS -- container ran from an ENCRYPTED image;" \
+	    "lock denied the wrong password and granted the world password"
+	echo "  shots ${DESK%.ppm}.png ${LOCKED%.ppm}.png ${DENIED%.ppm}.png ${SHOT%.ppm}.png"
 else
 	cp "$W/boot.log" "$OUTDIR/$USER_-boot.log" 2>/dev/null || true
 	echo "verify-world-encrypted[$USER_]: FAIL (rc=$rc); full boot log: $OUTDIR/$USER_-boot.log"

@@ -1344,6 +1344,7 @@ handle_screen_verify(int ctl_fd)
 	int				match;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		explicit_bzero(&body, sizeof(body));	/* partial password */
 		warnx("monitor: failed to read SCREEN_VERIFY body");
 		return (-1);	/* stream dead */
 	}
@@ -1352,6 +1353,8 @@ handle_screen_verify(int ctl_fd)
 	body.pass[sizeof(body.pass) - 1] = '\0';
 	match = (monitor_keys_screen_verify(body.pass) == 0);
 	explicit_bzero(&body, sizeof(body));	/* held the password */
+	/* The auth outcome only, as sshd logs one: never the attempt. */
+	warnx("monitor: screen unlock %s", match ? "granted" : "denied");
 
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;

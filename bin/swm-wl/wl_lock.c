@@ -817,7 +817,7 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 			shown = DOM0_MASK_MAX;
 		for (i = 0; i < shown; i++)
 			mask[i] = '*';
-		/* Blinking cursor: toggle glyph vs space to keep width steady. */
+		/* Blinking cursor: glyph vs space keeps the width steady. */
 		mask[i++] = dom0_cursor_on ? '_' : ' ';
 		mask[i] = '\0';
 		snprintf(buf, buflen, "password: %s", mask);
@@ -876,7 +876,8 @@ dom0_lock_render_line(struct lock_output *lo, int idx)
 		return;
 
 	if (lo->dom0_line[idx] == NULL) {
-		lo->dom0_line[idx] = wlr_scene_buffer_create(lo->scene_tree, buf);
+		lo->dom0_line[idx] =
+		    wlr_scene_buffer_create(lo->scene_tree, buf);
 		if (lo->dom0_line[idx] == NULL) {
 			wlr_buffer_drop(buf);
 			return;
@@ -1022,7 +1023,7 @@ dom0_lock_activate(void)
 	lock_cover_all_outputs();
 	dom0_lock_update();
 
-	/* Cursor blink (best-effort; a static cursor is fine if it can't arm). */
+	/* Cursor blink, best effort: a static cursor is fine. */
 	if (dom0_blink == NULL && wl_dpy != NULL) {
 		loop = wl_display_get_event_loop(wl_dpy);
 		if (loop != NULL)
@@ -1061,7 +1062,9 @@ dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
 				    0xc0) != 0x80)
 					break;
 			}
-			dom0_pass[dom0_pass_len] = '\0';
+			/* Wipe the whole dropped codepoint. */
+			explicit_bzero(dom0_pass + dom0_pass_len,
+			    sizeof(dom0_pass) - dom0_pass_len);
 			if (dom0_nchars > 0)
 				dom0_nchars--;
 		}

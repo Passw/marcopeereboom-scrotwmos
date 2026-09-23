@@ -47,6 +47,12 @@
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N]
+ *                     [--key CHORD | --keyshot F | --type-env VAR]...
+ *
+ * After the marker, the --key/--keyshot/--type-env steps run in argv order
+ * (a chord, a screendump, or an env var typed then Enter), then --shot.  The
+ * serial keeps draining into the log meanwhile, so a caller can grep the
+ * dumped log for what the session printed in reply (e.g. a lock verdict).
  */
 
 #define _GNU_SOURCE
@@ -69,6 +75,14 @@
 #define READ_CHUNK	4096
 #define QARGV_MAX	48	/* 27 fixed (kvm+qmp) + 2*8 --disk + NULL */
 #define MAX_RULES	8
+#define MAX_STEPS	24
+
+/* A post-marker step: --key CHORD, --keyshot PATH, or --type-env VAR. */
+enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE };
+struct step {
+	enum step_kind	 kind;
+	const char	*arg;
+};
 
 struct rule {
 	const char	*pat;	/* prompt substring to wait for */
@@ -320,20 +334,88 @@ teardown_and_exit(int sig)
 	_exit(128 + sig);
 }
 
+/*
+ * Read the guest's serial into the log for secs seconds.  The post-marker
+ * phase (steps, hotplug, the settle before --shot) waits this way instead of
+ * sleeping, so what the guest prints meanwhile lands in the dumped log.
+ */
+static void
+drain_serial(int fd, int secs)
+{
+	time_t	end = time(NULL) + secs;
+
+	while (time(NULL) < end) {
+		fd_set		rfds;
+		struct timeval	tv = { 1, 0 };
+		char		hb[READ_CHUNK];
+		ssize_t		n;
+
+		FD_ZERO(&rfds);
+		FD_SET(fd, &rfds);
+		if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0 &&
+		    FD_ISSET(fd, &rfds)) {
+			n = read(fd, hb, sizeof(hb));
+			if (n <= 0)
+				break;
+			log_append(hb, (size_t)n);
+		}
+	}
+}
+
+/*
+ * One post-marker step, then 3s of serial drain so the session can react.
+ * --type-env types an env var's value (a secret kept off argv, like
+ * --send-env) then Enter; only [a-z0-9] are typed, each its own qcode.
+ */
+static void
+run_step(const char *qmpsock, const struct step *s, int serial_fd)
+{
+	const char	*v, *c;
+	char		 k[2];
+
+	switch (s->kind) {
+	case STEP_KEY:
+		(void)qmp_sendkey(qmpsock, s->arg);
+		break;
+	case STEP_SHOT:
+		if (qmp_screendump(qmpsock, s->arg) != 0)
+			fprintf(stderr, "qemu_console: screendump to %s "
+			    "failed\n", s->arg);
+		break;
+	case STEP_TYPE:
+		if ((v = getenv(s->arg)) == NULL) {
+			fprintf(stderr, "qemu_console: %s unset\n", s->arg);
+			break;
+		}
+		for (c = v; *c != '\0'; c++)
+			if (!((*c >= 'a' && *c <= 'z') ||
+			    (*c >= '0' && *c <= '9')))
+				errx(2, "--type-env %s: [a-z0-9] only", s->arg);
+		for (c = v; *c != '\0'; c++) {
+			k[0] = *c;
+			k[1] = '\0';
+			(void)qmp_sendkey(qmpsock, k);
+		}
+		(void)qmp_sendkey(qmpsock, "ret");
+		break;
+	}
+	drain_serial(serial_fd, 3);
+}
+
 int
 main(int argc, char **argv)
 {
 	const char	*ovmf = NULL, *vars = NULL, *img = NULL, *esp = NULL;
 	const char	*done = NULL, *nogo = NULL, *shot = NULL;
 	const char	*extradisks[8];
-	const char	*keys[16];
+	struct step	 steps[MAX_STEPS];
 	char		 qmpsock[PATH_MAX], qmparg[PATH_MAX + 32];
 	struct rule	 rules[MAX_RULES];
 	char		*qargv[QARGV_MAX];
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
 	static char	 diskbuf[8][600];
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
-	int		 no_kvm = 0, max_answers = 8, nextra = 0, nkeys = 0;
+	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
@@ -355,10 +437,18 @@ main(int argc, char **argv)
 				errx(2, "too many --disk (max 8)");
 			extradisks[nextra++] = arg_after(argc, argv, &i, "--disk");
 		}
-		else if (strcmp(argv[i], "--key") == 0) {
-			if (nkeys >= 16)
-				errx(2, "too many --key (max 16)");
-			keys[nkeys++] = arg_after(argc, argv, &i, "--key");
+		else if (strcmp(argv[i], "--key") == 0 ||
+		    strcmp(argv[i], "--keyshot") == 0 ||
+		    strcmp(argv[i], "--type-env") == 0) {
+			const char	*opt = argv[i];
+
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many --key/--keyshot/--type-env "
+				    "(max %d)", MAX_STEPS);
+			steps[nsteps].kind = strcmp(opt, "--key") == 0 ?
+			    STEP_KEY : strcmp(opt, "--keyshot") == 0 ?
+			    STEP_SHOT : STEP_TYPE;
+			steps[nsteps++].arg = arg_after(argc, argv, &i, opt);
 		}
 		else if (strcmp(argv[i], "--usb-kbd") == 0)
 			usb_kbd = 1;
@@ -505,7 +595,7 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhci0");
 	}
-	if (shot != NULL || nkeys > 0 || hotplug) {
+	if (shot != NULL || nsteps > 0 || hotplug) {
 		/* A QMP socket so we can, once the marker is reached, screendump
 		 * the framebuffer (--shot), drive keys (--key), or hot-add a USB
 		 * device (--hotplug-after-marker).  Named off the shot path when
@@ -659,16 +749,12 @@ main(int argc, char **argv)
 	/* Marker reached: optionally drive key chords into the session (--key,
 	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
 	 * Best-effort -- neither ever fails the run. */
-	if (rc == 0 && pid > 0 && (shot != NULL || nkeys > 0 || hotplug)) {
+	if (rc == 0 && pid > 0 && (shot != NULL || nsteps > 0 || hotplug)) {
 		struct timespec	ts = { 3, 0 };
 
 		(void)nanosleep(&ts, NULL);	/* let the session come up */
-		for (i = 0; i < nkeys; i++) {
-			struct timespec	kd = { 3, 0 };
-
-			(void)qmp_sendkey(qmpsock, keys[i]);
-			(void)nanosleep(&kd, NULL);   /* let the app spawn + render */
-		}
+		for (i = 0; i < nsteps; i++)
+			run_step(qmpsock, &steps[i], outpipe[0]);
 		if (hotplug) {
 			/*
 			 * Post-boot USB insertion: wait out the appliance's boot
@@ -683,28 +769,10 @@ main(int argc, char **argv)
 			if (gw.tv_sec > 0)
 				(void)nanosleep(&gw, NULL); /* past boot grace */
 			(void)qmp_device_add(qmpsock);
-			deadline = time(NULL) + 6;
-			while (pid > 0 && time(NULL) < deadline) {
-				fd_set		rfds;
-				struct timeval	tv = { 1, 0 };
-				char		hb[READ_CHUNK];
-				ssize_t		n;
-
-				FD_ZERO(&rfds);
-				FD_SET(outpipe[0], &rfds);
-				if (select(outpipe[0] + 1, &rfds, NULL, NULL,
-				    &tv) > 0 && FD_ISSET(outpipe[0], &rfds)) {
-					n = read(outpipe[0], hb, sizeof(hb));
-					if (n <= 0)
-						break;
-					log_append(hb, (size_t)n);
-				}
-			}
+			drain_serial(outpipe[0], 6);
 		}
 		if (shot != NULL) {
-			struct timespec	st = { settle, 0 };
-
-			(void)nanosleep(&st, NULL);	/* extra settle before the shot */
+			drain_serial(outpipe[0], settle); /* settle, then shot */
 			if (qmp_screendump(qmpsock, shot) != 0)
 				fprintf(stderr,
 				    "qemu_console: screendump to %s failed\n", shot);

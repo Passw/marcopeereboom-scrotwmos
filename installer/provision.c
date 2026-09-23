@@ -23,7 +23,7 @@
  * so the credential the operator types at boot and the volume key the dom0
  * derives at launch descend from the same master, with no master ever
  * written to disk in the clear.  The master lives only in this process's
- * (mlock'd) memory and is explicit_bzero'd before return.
+ * mlock'd memory and is explicit_bzero'd before return.
  *
  * The per-image on-disk recipe is the one the daemonless dom0 opens
  * ioctl-only (lib/libsession/dmcrypt.c): LUKS2, aes-xts-plain64, a 512-bit
@@ -44,8 +44,9 @@
 
 #include "installer/install.h"
 #include "lib/libkeys/keys.h"
-#include "lib/libsession/session.h"	/* SESSION_NAME_MAX, SESSION_IMAGE_ROOT */
+#include "lib/libsession/session.h"	/* SESSION_NAME_MAX */
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -144,45 +145,6 @@ hex_encode(const uint8_t *in, size_t n, char *out)
 	out[n * 2] = '\0';
 }
 
-/*
- * Write len secret bytes to a fresh 0600 temp file under /tmp (a tmpfs in
- * the install/rescue environment, so the key material never lands on the
- * target disk) and return its malloc'd path; NULL on failure.  The caller
- * shreds and unlinks it with shred_tmpfile the instant it is consumed.  A
- * fixed /tmp is used rather than $TMPDIR so an inherited environment cannot
- * redirect key material to an attacker's path.
- */
-static char *
-write_secret_tmpfile(const uint8_t *buf, size_t len)
-{
-	char	tmpl[] = "/tmp/.swmkeyXXXXXX";
-	char	*path;
-	int	fd;
-
-	if ((fd = mkstemp(tmpl)) < 0) {
-		warn("mkstemp");
-		return (NULL);
-	}
-	(void)fchmod(fd, 0600);		/* mkstemp is 0600 already; be explicit */
-	if (write_all(fd, buf, len) != 0) {
-		warn("write key-file");
-		(void)close(fd);
-		(void)unlink(tmpl);
-		return (NULL);
-	}
-	if (close(fd) != 0) {
-		warn("close key-file");
-		(void)unlink(tmpl);
-		return (NULL);
-	}
-	if ((path = strdup(tmpl)) == NULL) {
-		warn("strdup");
-		(void)unlink(tmpl);
-		return (NULL);
-	}
-	return (path);
-}
-
 /* Overwrite the temp key-file's len bytes, unlink it, and free the path. */
 static void
 shred_tmpfile(char *path, size_t len)
@@ -209,6 +171,47 @@ shred_tmpfile(char *path, size_t len)
 	free(path);
 }
 
+/*
+ * Write len secret bytes to a fresh 0600 temp file under /tmp (a tmpfs in
+ * the install/rescue environment, so the key material never lands on the
+ * target disk) and return its malloc'd path; NULL on failure.  The caller
+ * shreds and unlinks it with shred_tmpfile the instant it is consumed.  A
+ * fixed /tmp is used rather than $TMPDIR so an inherited environment cannot
+ * redirect key material to an attacker's path.
+ */
+static char *
+write_secret_tmpfile(const uint8_t *buf, size_t len)
+{
+	char	tmpl[] = "/tmp/.swmkeyXXXXXX";
+	char	*path;
+	int	fd;
+
+	if ((fd = mkstemp(tmpl)) < 0) {
+		warn("mkstemp");
+		return (NULL);
+	}
+	/* Own the path before a secret byte lands: every failure shreds. */
+	if ((path = strdup(tmpl)) == NULL) {
+		warn("strdup");
+		(void)close(fd);
+		(void)unlink(tmpl);	/* still empty */
+		return (NULL);
+	}
+	(void)fchmod(fd, 0600);	/* mkstemp is 0600 already; be explicit */
+	if (write_all(fd, buf, len) != 0) {
+		warn("write key-file");
+		(void)close(fd);
+		shred_tmpfile(path, len);
+		return (NULL);
+	}
+	if (close(fd) != 0) {
+		warn("close key-file");
+		shred_tmpfile(path, len);
+		return (NULL);
+	}
+	return (path);
+}
+
 /* Write buf to a new file at path (O_EXCL: never clobber).  0, or -1. */
 static int
 write_new_file(const char *path, const uint8_t *buf, size_t len, mode_t mode)
@@ -225,8 +228,12 @@ write_new_file(const char *path, const uint8_t *buf, size_t len, mode_t mode)
 		(void)unlink(path);
 		return (-1);
 	}
-	if (fsync(fd) != 0)
+	if (fsync(fd) != 0) {
 		warn("fsync %s", path);
+		(void)close(fd);
+		(void)unlink(path);
+		return (-1);
+	}
 	if (close(fd) != 0) {
 		warn("close %s", path);
 		(void)unlink(path);
@@ -306,6 +313,9 @@ format_image(const char *img, const uint8_t vkey[KEYS_DATA_KEY_LEN],
 	char	 pass_hex[sizeof(pass_raw) * 2 + 1];
 	int	 rc = -1, opened = 0;
 
+	if (mlock(pass_hex, sizeof(pass_hex)) != 0)
+		warn("mlock keyslot passphrase");
+
 	(void)snprintf(mapname, sizeof(mapname), "swmimg-%ld-%u",
 	    (long)getpid(), idx);
 	(void)snprintf(mapperpath, sizeof(mapperpath), "/dev/mapper/%s",
@@ -328,7 +338,7 @@ format_image(const char *img, const uint8_t vkey[KEYS_DATA_KEY_LEN],
 		const char *const av[] = {
 		    "cryptsetup", "luksFormat", "--type", "luks2",
 		    "--cipher", "aes-xts-plain64", "--key-size", "512",
-		    "--pbkdf", "pbkdf2",
+		    "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000",
 		    "--sector-size", PROVISION_LUKS_SECTOR,
 		    "--volume-key-file", vkeyfile,
 		    "--offset", PROVISION_LUKS_OFFSET,
@@ -362,6 +372,7 @@ out:
 		(void)run("close session image", av);	/* best effort */
 	}
 	explicit_bzero(pass_hex, sizeof(pass_hex));
+	(void)munlock(pass_hex, sizeof(pass_hex));
 	if (vkeyfile != NULL)
 		shred_tmpfile(vkeyfile, KEYS_DATA_KEY_LEN);
 	if (passfile != NULL)
@@ -386,6 +397,11 @@ provision_world(const char *wrap_path, const char *user, const char *pass,
 	memset(&kw, 0, sizeof(kw));
 	memset(master, 0, sizeof(master));
 	memset(vkey, 0, sizeof(vkey));
+	/* The master and its derivatives never page to swap. */
+	if (mlock(master, sizeof(master)) != 0 ||
+	    mlock(vkey, sizeof(vkey)) != 0 ||
+	    mlock(&kw, sizeof(kw)) != 0)
+		warn("mlock world master");
 
 	if (wrap_path == NULL || user == NULL || pass == NULL ||
 	    image_dir == NULL || (nsessions > 0 && sessions == NULL)) {
@@ -491,6 +507,9 @@ out:
 	explicit_bzero(vkey, sizeof(vkey));
 	explicit_bzero(wrapbuf, sizeof(wrapbuf));
 	explicit_bzero(id, sizeof(id));
-	explicit_bzero(&kw, sizeof(kw));	/* held wrapped master + salts */
+	explicit_bzero(&kw, sizeof(kw));	/* wrapped master + salts */
+	(void)munlock(master, sizeof(master));
+	(void)munlock(vkey, sizeof(vkey));
+	(void)munlock(&kw, sizeof(kw));
 	return (rc);
 }

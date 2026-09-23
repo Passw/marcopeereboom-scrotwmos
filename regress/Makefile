@@ -40,7 +40,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_dmcrypt $(B)/test_monitor_keys
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 SCROTWMD_TESTS = $(B)/test_shm_alloc
@@ -146,6 +146,11 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
 # The monitor's held-master module: links libsession + libkeys.
 $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_monitor_keys.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+
+# The install-time world provisioning, opened the dom0 way: links the
+# installer's provision.c with libkeys + libsession (dmcrypt).
+$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/install.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
 $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -416,6 +421,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
 	@$(B)/test_dmcrypt
 	@echo ""
+	@echo "=== Running provision dataplane test (cryptsetup needs root) ==="
+	@$(B)/test_provision
+	@echo ""
 	@echo "=== Running scrotwmd allocator tests ==="
 	@$(B)/test_shm_alloc
 	@echo ""
@@ -633,6 +641,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO)
 	@echo ""
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
+	@echo ""
+	@echo "=== Running provision dataplane test as root (real LUKS2) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_provision
 	@echo ""
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
