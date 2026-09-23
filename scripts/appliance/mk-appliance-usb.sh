@@ -17,22 +17,24 @@
 # mk-appliance-usb.sh -- the multi-world appliance USB image (metal-ready).
 #
 # A single GPT disk, dd-able to a USB stick and bootable by UEFI:
-#   p1  ESP (FAT)  swmstub as BOOTX64.EFI + keys.wrap (a slot per world) + each
-#                  world's sealed UKI + each world's sealed copy of the disk key
+#   p1  ESP (FAT)  swmstub as BOOTX64.EFI + keys.wrap (a slot per username) +
+#                  each slot's sealed UKI + each world's sealed copy of the
+#                  disk key
 #   p2  swmdata    LUKS2 FDE under the shared disk key, XFS inside:
-#                  images/<world> -- each world's session image, LUKS2 under
-#                  keys_data_key(that world's master, <world>)
-# Worlds: marco (A), marcob (B), decoy, rescue.  Each has its own master, so
-# each opens swmdata but only its own image (a decoy cannot open A's).  A and
-# B are separate worlds (XXX one A/B world: one master, the username
-# picks the boot slot); rescue is a plain world until its tooling does.
+#                  images/<session> -- each world's session image, LUKS2
+#                  under keys_data_key(that world's master, <session>)
+# Worlds: ab (slot A marco, slot B marcob), decoy, rescue.  Each world has
+# its own master, so each opens swmdata but only its own image (a decoy
+# cannot open A/B's).  marco and marcob share the A/B master, so they
+# share the "ab" session image; the username only picks the UKI (its own
+# bar color and hostname).  rescue is a plain world until its tooling does.
 #
-# The per-world UKI build (mkkernel) runs as the invoking user (signify keys);
+# The per-slot UKI build (mkkernel) runs as the invoking user (signify keys);
 # sealing, the images and assembly run as root.  Run under sudo -E so
 # SWM_WPASS* survive.
 #
 # usage: sudo -E sh scripts/appliance/mk-appliance-usb.sh
-#   env: SWM_WPASS1..4  world passwords (marco marcob decoy rescue), never argv
+#   env: SWM_WPASS1..4  slot passwords (marco marcob decoy rescue), never argv
 #        OUT     image path   (default: build/appliance-usb-m7.img)
 #        ROOTFS  source rootfs image (default: ~/session-work.img)
 set -eu
@@ -55,11 +57,13 @@ done
 RUNUSER=${SUDO_USER:-root}
 asuser() { if [ "$RUNUSER" != root ]; then sudo -u "$RUNUSER" "$@"; else "$@"; fi; }
 
-# The worlds: user and bar color.  Each password comes from SWM_WPASS<n>
-# (n = world order), inherited from the env (never on argv).
-WORLDS="marco:#2e8bc0 marcob:#8b2e2e decoy:#8b7d2e rescue:#2e8b57"
+# The slots: username, bar color, and session (= world).  Consecutive slots
+# with one session are one world: one master, a UKI per slot.  Each
+# password comes from SWM_WPASS<n> (n = slot order), inherited from the env
+# (never on argv).
+SLOTS="marco:#2e8bc0:ab marcob:#8b2e2e:ab decoy:#8b7d2e:decoy rescue:#2e8b57:rescue"
 _u=1
-for _w in $WORLDS; do
+for _w in $SLOTS; do
 	eval "_p=\${SWM_WPASS$_u:-}"
 	[ -n "$_p" ] || { echo "mk-appliance-usb: SWM_WPASS$_u (${_w%%:*}) not set" >&2; exit 1; }
 	_u=$(( _u + 1 ))
@@ -88,12 +92,14 @@ trap cleanup EXIT INT TERM HUP
 mkdir -p "$STAGE/EFI/BOOT"
 install -m 0644 "$STUB" "$STAGE/EFI/BOOT/BOOTX64.EFI"
 
-# ---- per-world sealed UKIs (mkkernel as the user) ------------------------
-# Each world's container session is named after the world: its image is
-# /swmdata/images/<world> and its key keys_data_key(master, <world>).
-_pairs=""
-for _w in $WORLDS; do
-	_user=${_w%%:*}; _color=${_w#*:}
+# ---- per-slot sealed UKIs (mkkernel as the user) -------------------------
+# Each world's container session is the world: its image is
+# /swmdata/images/<session> and its key keys_data_key(master, <session>).
+# The slots of one world share it; each slot's UKI has its own bar color
+# and hostname.  _pairs gathers the mkkeys world specs ("a,b" "pa,pb").
+_pairs=""; _cur=""; _wu=""; _wp=""; _sessions=""
+for _w in $SLOTS; do
+	_user=${_w%%:*}; _rest=${_w#*:}; _color=${_rest%%:*}; _sess=${_rest#*:}
 	cat > "$CONFDIR/$_user.conf" <<CONF
 modkey			= Mod4
 session_default		= host
@@ -107,44 +113,54 @@ program[edit]		= gvim
 bind[edit]		= MOD+Shift+g
 bind[poweroff]		= XF86PowerOff
 # TEST STICK: accept input devices that appear after boot while the metal
-# keyboard/touchpad bring-up is debugged.  The code default is off.
+# keyboard/touchpad bring-up is debugged, and leave the kernel log on
+# swmdata at poweroff (read-boot-log.sh).  Both code defaults are off.
 allow_hotplug		= 1
-session_isolation[$_user]	= container
-session_image[$_user]	= /swmdata/images/$_user
-session_daemon[$_user]	= /opt/scrotwmd/scrotwmd
-session_net[$_user]	= host
-session_gpu[$_user]	= 0
-session_env[$_user]	= HOME=/home/work
-session_env[$_user]	= USER=work
-session_env[$_user]	= TERM=foot
-session_pids_max[$_user]	= 512
-session_mem_max[$_user]	= 4G
-session_uid[$_user]	= 500001
-session_color[$_user]	= $_color
-workspace_session[1]	= $_user
-workspace_session[2]	= $_user
+boot_log		= 1
+session_isolation[$_sess]	= container
+session_image[$_sess]	= /swmdata/images/$_sess
+session_daemon[$_sess]	= /opt/scrotwmd/scrotwmd
+session_net[$_sess]	= host
+session_gpu[$_sess]	= 0
+session_env[$_sess]	= HOME=/home/work
+session_env[$_sess]	= USER=work
+session_env[$_sess]	= TERM=foot
+session_pids_max[$_sess]	= 512
+session_mem_max[$_sess]	= 4G
+session_uid[$_sess]	= 500001
+session_color[$_sess]	= $_color
+workspace_session[1]	= $_sess
+workspace_session[2]	= $_sess
 CONF
 	# swmdata by its LUKS2 label (metal has no fixed /dev/vdN); the monitor
 	# opens it with the handed-off disk key.
 	printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > "$CONFDIR/$_user.fstab"
 	[ "$RUNUSER" != root ] && chown "$RUNUSER" "$CONFDIR/$_user.conf" "$CONFDIR/$_user.fstab" 2>/dev/null || true
-	echo "mk-appliance-usb: building UKI for world '$_user' (bar $_color)"
+	echo "mk-appliance-usb: building UKI for '$_user' (world $_sess, bar $_color)"
 	asuser env DOM0_CONF="$CONFDIR/$_user.conf" DOM0_FSTAB="$CONFDIR/$_user.fstab" \
 	    DOM0_HOSTNAME="$_user" sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
 	_uki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
 	[ -n "$_uki" ] || { echo "mk-appliance-usb: no UKI for '$_user'" >&2; exit 1; }
 	cp "$_uki" "$UKIDIR/$_user.pe"
-	_pairs="$_pairs $_user $UKIDIR/$_user.pe"
+	if [ "$_sess" = "$_cur" ]; then
+		_wu="$_wu,$_user"; _wp="$_wp,$UKIDIR/$_user.pe"
+	else
+		[ -z "$_cur" ] || _pairs="$_pairs $_wu $_wp"
+		_cur=$_sess; _wu=$_user; _wp="$UKIDIR/$_user.pe"
+		_sessions="$_sessions $_sess"
+	fi
 done
+_pairs="$_pairs $_wu $_wp"
 
 # ---- seal every world into one keys.wrap + the ESP blobs -----------------
 # One disk key for the install, sealed into every world; each world's
 # master dumped (TEST/PROVISIONING only, root 0700 dir, shredded on exit) so
-# its session image can be keyed from it.
+# its session image can be keyed from it.  The slots of an A/B world dump
+# the same master to the same file.
 _env="SWM_DISK_OUT=$KEYDIR/disk.key"
 _n=1
-for _w in $WORLDS; do
-	_env="$_env SWM_MASTER_OUT$_n=$KEYDIR/${_w%%:*}.master"
+for _w in $SLOTS; do
+	_env="$_env SWM_MASTER_OUT$_n=$KEYDIR/${_w##*:}.master"
 	_n=$(( _n + 1 ))
 done
 # shellcheck disable=SC2086
@@ -154,11 +170,10 @@ env $_env "$MKKEYS" -m "$STAGE/keys.wrap" "$STAGE" $_pairs
 mount -o ro "$ROOTFS" "$SRCMNT"
 mkdir -p "$IMGDIR/images"
 chmod 0755 "$IMGDIR"
-for _w in $WORLDS; do
-	_user=${_w%%:*}
+for _s in $_sessions; do
 	sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
-	    "$KEYDIR/$_user.master" "$_user" "$SRCMNT" "$IMGDIR/images/$_user"
-	shred -u "$KEYDIR/$_user.master" 2>/dev/null || rm -f "$KEYDIR/$_user.master"
+	    "$KEYDIR/$_s.master" "$_s" "$SRCMNT" "$IMGDIR/images/$_s"
+	shred -u "$KEYDIR/$_s.master" 2>/dev/null || rm -f "$KEYDIR/$_s.master"
 done
 umount "$SRCMNT"
 
@@ -192,6 +207,6 @@ losetup -d "$LOOP"; LOOP=""
 [ "$RUNUSER" != root ] && chown "$RUNUSER" "$OUT" 2>/dev/null || true
 
 echo "mk-appliance-usb: done -> $OUT ($(du -h "$OUT" | cut -f1))"
-echo "  ESP: swmstub + keys.wrap + sealed UKIs + disk-key blobs for: $WORLDS"
+echo "  ESP: swmstub + keys.wrap + sealed UKIs + disk-key blobs for: $SLOTS"
 echo "  qemu-test it as ONE disk (verify-appliance-usb.sh), then dd to the USB"
 echo "  (verify the device first)."

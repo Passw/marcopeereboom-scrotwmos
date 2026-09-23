@@ -77,7 +77,10 @@ main(int argc, char *argv[])
 		warnx("unlock failed");
 		goto out;
 	}
-	keys_blob_name(master, KEYS_BLOB_DISK, name);
+	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0) {
+		warnx("disk key blob name");
+		goto out;
+	}
 	(void)snprintf(path, sizeof(path), "%s/%s", argv[1], name);
 	n = slurp(path, blob, sizeof(blob));
 	if (n <= 0 || keys_blob_open(master, name, blob, (size_t)n, &key,

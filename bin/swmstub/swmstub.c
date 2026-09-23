@@ -213,7 +213,11 @@ handoff_emit(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	EFI_STATUS	 s;
 	int		 rc;
 
-	keys_blob_name(master, KEYS_BLOB_DISK, dname);
+	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, dname) != 0) {
+		puts16(st, u"swmstub: WARNING -- no disk key; "
+		    u"no data unlock\r\n");
+		return;
+	}
 	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
 		dname16[k] = (CHAR16)(unsigned char)dname[k];
 	dname16[KEYS_BLOB_NAME_LEN] = 0;
@@ -359,26 +363,32 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	puts16(st, u"'\r\n");
 
 	/*
-	 * Derive this world's boot-blob filename from the master -- there is no
-	 * cleartext map on disk from a world to its image; the filename is a
-	 * hash of a master-derived value, public yet revealing nothing of the
-	 * master.  The filename is ASCII hex; widen it to the UTF-16 esp_read
-	 * expects.  The master stays live -- keys_blob_open needs it again below
-	 * to derive the per-blob decryption key.
+	 * Derive this slot's boot-blob filename from the master and the typed
+	 * username (marco -> slot A, marcob -> slot B of one master) --
+	 * there is no cleartext map on disk from a slot to its image; the
+	 * filename is a hash, public yet revealing nothing of the master.  The
+	 * filename is ASCII hex; widen it to the UTF-16 esp_read expects.  The
+	 * master stays live -- keys_blob_open needs it again below to derive
+	 * the per-blob decryption key.
 	 */
-	keys_blob_name(master, KEYS_BLOB_BOOT, bname);
-	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
-		bname16[k] = (CHAR16)(unsigned char)bname[k];
-	bname16[KEYS_BLOB_NAME_LEN] = 0;
+	s = EFI_INVALID_PARAMETER;
+	if (keys_blob_name(master, KEYS_BLOB_BOOT, user, bname) == 0) {
+		for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
+			bname16[k] = (CHAR16)(unsigned char)bname[k];
+		bname16[KEYS_BLOB_NAME_LEN] = 0;
 
+		/*
+		 * Read the encrypted boot blob off the ESP (the whole image,
+		 * up to ESP_BLOB_MAX).  The ciphertext is no secret in the
+		 * clear, so no wipe is owed on the buffer.
+		 */
+		s = esp_read(image, st, bname16, ESP_BLOB_MAX, &blob,
+		    &blob_len);
+	}
 	/*
-	 * Read the encrypted boot blob off the ESP (the whole image, up to
-	 * ESP_BLOB_MAX).  The ciphertext is no secret in the clear, so no wipe
-	 * is owed on the buffer.  A failure is terminal -- but the crypto stack
-	 * still holds bcrypt's residue and the master is still live, so wipe
-	 * both before halting.
+	 * A failure is terminal -- but the crypto stack still holds bcrypt's
+	 * residue and the master is still live, so wipe both before halting.
 	 */
-	s = esp_read(image, st, bname16, ESP_BLOB_MAX, &blob, &blob_len);
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"swmstub: cannot read boot image\r\n");
 		explicit_bzero(master, sizeof(master));

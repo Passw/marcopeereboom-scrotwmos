@@ -35,9 +35,9 @@
  *
  * The username is the world-selector.  There is no menu and no
  * enumeration: the operator types a username and password from memory,
- * and which username they type silently picks the world -- "marco" one
- * world, "marcob" another, "rescue" the rescue world, "decoy" a
- * decoy.  bcrypt_pbkdf binds the username into the key, so the match is
+ * and which username they type silently picks the world and slot --
+ * "marco" slot A and "marcob" slot B of one A/B world (one master, two boot
+ * images), "rescue" the rescue world, "decoy" a decoy.  bcrypt_pbkdf binds the username into the key, so the match is
  * the credential; nothing in the prompt or the format names the worlds.
  *
  * Deniability here is PLAUSIBLE, not cryptographic.  Every credential
@@ -48,9 +48,8 @@
  * hiding (which would also hide the count, and need constant-work
  * unlock); true hidden deniability, if wanted, lives at the data layer.
  * Which boot image a world loads is not in this container
- * either: the stub derives that world's boot-blob filename from its
- * master (a hash of a master-derived value), so no cleartext map links a
- * slot to an image.
+ * either: the stub derives the boot-blob filename from the master and the
+ * typed username (a hash), so no cleartext map links a slot to an image.
  *
  * The container is bound to the blob it unlocks by a public id: the id is
  * associated data in every slot's AEAD, so a slot lifted into a container
@@ -197,23 +196,32 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  * hash suffices; the filename is public yet reveals nothing of the master,
  * and the two labels domain-separate the name from the key).
  *
- * A world has two blobs, told apart by kind, each named under its own label:
- *   KEYS_BLOB_BOOT  the sealed boot image (UKI), and
+ * A world has two kinds of blob, each named under its own label:
+ *   KEYS_BLOB_BOOT  a sealed boot image (UKI), one per username.  D2: an A/B
+ *                   world has two usernames on one master (marco -> slot A,
+ *                   marcob -> slot B); the username is hashed into the name,
+ *                   so each slot finds its own image, and the per-blob key
+ *                   (which binds the name) differs too.
  *   KEYS_BLOB_DISK  the sealed swmdata (layer-1) FDE volume key,
- *                   KEYS_DISK_KEY_LEN bytes.  The disk key is the SAME in
- *                   every world (any world opens the disk); each world seals
- *                   its own copy under its own master.
- * Distinct labels make the two names of one world unlinkable on the ESP.
+ *                   KEYS_DISK_KEY_LEN bytes, one per master (A and B share
+ *                   it).  D1: the disk key is the SAME in every world (any
+ *                   world opens the disk); each world seals its own copy
+ *                   under its own master.
+ * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
 #define KEYS_BLOB_BOOT		0
 #define KEYS_BLOB_DISK		1
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 
-/* Derive this world's blob filename of the given kind into out
- * (KEYS_BLOB_NAME_LEN hex chars plus a NUL). */
-void	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
-	    char out[KEYS_BLOB_NAME_LEN + 1]);
+/*
+ * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
+ * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT (no
+ * longer than KEYS_WORLD_USER_MAX) and must be NULL for KEYS_BLOB_DISK.
+ * 0 on success; -1 on a bad kind or user, with out set to "".
+ */
+int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
+	    const char *user, char out[KEYS_BLOB_NAME_LEN + 1]);
 
 /* Derive the per-blob AEAD key from the master, the blob filename, and its
  * per-write salt.  0 on success, -1 if the inputs do not fit. */

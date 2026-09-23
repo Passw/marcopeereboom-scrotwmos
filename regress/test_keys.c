@@ -504,6 +504,86 @@ test_handoff(void)
 	    "handoff: NULL out refused");
 }
 
+/*
+ * D2 A/B slots: two usernames on ONE master.  The boot-blob name binds the
+ * username, so marco (slot A) and marcob (slot B) find different boot
+ * images; the disk blob and the session data key are per master, so both
+ * slots share them.  The KAT names were computed outside this code:
+ * sha512sum over 0x11*32 || label [|| le64(len) || user], first 8 bytes.
+ */
+static void
+test_ab_slots(void)
+{
+	struct keys_wrap	kw;
+	uint8_t			master[KEYS_MASTER_LEN], id[KEYS_ID_LEN];
+	uint8_t			ma[KEYS_MASTER_LEN], mb[KEYS_MASTER_LEN];
+	uint8_t			ka[KEYS_DATA_KEY_LEN], kb[KEYS_DATA_KEY_LEN];
+	char			na[KEYS_BLOB_NAME_LEN + 1];
+	char			nb[KEYS_BLOB_NAME_LEN + 1];
+	char			da[KEYS_BLOB_NAME_LEN + 1];
+	char			db[KEYS_BLOB_NAME_LEN + 1];
+	char			longu[KEYS_WORLD_USER_MAX + 2];
+
+	memset(master, 0x11, sizeof(master));
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, "marco", na) == 0 &&
+	    strcmp(na, "2139761e5c0ee7f4") == 0,
+	    "ab: boot name KAT (marco)");
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, "marcob", nb) == 0 &&
+	    strcmp(nb, "497ae0a413a57ecc") == 0,
+	    "ab: boot name KAT (marcob)");
+	check(keys_blob_name(master, KEYS_BLOB_DISK, NULL, da) == 0 &&
+	    strcmp(da, "7fd2f014aa2e6061") == 0,
+	    "ab: disk name KAT (no user)");
+
+	/* The argument contract: fail closed, out emptied. */
+	check(keys_blob_name(master, KEYS_BLOB_DISK, "marco", db) == -1 &&
+	    db[0] == '\0', "ab: a user on the disk name is refused");
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, NULL, db) == -1 &&
+	    db[0] == '\0', "ab: a NULL user on the boot name is refused");
+	check(keys_blob_name(master, 7, NULL, db) == -1 && db[0] == '\0',
+	    "ab: an unknown kind is refused");
+	memset(longu, 'u', KEYS_WORLD_USER_MAX);
+	longu[KEYS_WORLD_USER_MAX] = '\0';
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, longu, db) == 0,
+	    "ab: a KEYS_WORLD_USER_MAX username is named");
+	memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
+	longu[KEYS_WORLD_USER_MAX + 1] = '\0';
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, longu, db) == -1,
+	    "ab: an over-long username is refused");
+	/* The le64 frame: "" is a name of its own, not the unframed form. */
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, "", db) == 0 &&
+	    strcmp(db, na) != 0 && strcmp(db, da) != 0,
+	    "ab: the empty username has its own name");
+
+	/* End to end: one master, two slots, unwrapped by each username. */
+	keys_init(&kw);
+	memset(id, 0x5a, sizeof(id));
+	(void)keys_set_id(&kw, id, sizeof(id));
+	check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marco",
+	    "banana", R) == 0 &&
+	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marcob",
+	    "cherry", R) == 1, "ab: two slots wrap one master");
+	check(keys_unwrap(&kw, "marco", "banana", ma) == 0 &&
+	    keys_unwrap(&kw, "marcob", "cherry", mb) == 1 &&
+	    eq(ma, mb, sizeof(ma)), "ab: both usernames unwrap the same master");
+	check(keys_unwrap(&kw, "marco", "cherry", mb) == -1,
+	    "ab: slot A's name with slot B's password is refused");
+	(void)keys_unwrap(&kw, "marcob", "cherry", mb);
+	check(keys_blob_name(ma, KEYS_BLOB_BOOT, "marco", na) == 0 &&
+	    keys_blob_name(mb, KEYS_BLOB_BOOT, "marcob", nb) == 0 &&
+	    strcmp(na, nb) != 0, "ab: A and B find different boot blobs");
+	check(keys_blob_name(ma, KEYS_BLOB_DISK, NULL, da) == 0 &&
+	    keys_blob_name(mb, KEYS_BLOB_DISK, NULL, db) == 0 &&
+	    strcmp(da, db) == 0, "ab: A and B share one disk blob");
+	check(keys_data_key(ma, "ab", ka) == 0 &&
+	    keys_data_key(mb, "ab", kb) == 0 && eq(ka, kb, sizeof(ka)),
+	    "ab: A and B derive the same session data key");
+	explicit_bzero(ma, sizeof(ma));
+	explicit_bzero(mb, sizeof(mb));
+	explicit_bzero(ka, sizeof(ka));
+	explicit_bzero(kb, sizeof(kb));
+}
+
 int
 main(void)
 {
@@ -532,6 +612,8 @@ main(void)
 	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();
 	test_handoff();
+	/* M7 D2: A/B slots on one master */
+	test_ab_slots();
 
 	/* --- AEAD directly (with associated data) --- */
 	{
@@ -728,9 +810,9 @@ main(void)
 			salt2[i] = (uint8_t)(0xb0 + i);
 		}
 
-		keys_blob_name(m1, KEYS_BLOB_BOOT, n1);
-		keys_blob_name(m1, KEYS_BLOB_BOOT, n1b);
-		keys_blob_name(m2, KEYS_BLOB_BOOT, n2);
+		keys_blob_name(m1, KEYS_BLOB_BOOT, "marco", n1);
+		keys_blob_name(m1, KEYS_BLOB_BOOT, "marco", n1b);
+		keys_blob_name(m2, KEYS_BLOB_BOOT, "marco", n2);
 		check(strcmp(n1, n1b) == 0,
 		    "blob_name is deterministic for one master");
 		check(strcmp(n1, n2) != 0,
@@ -739,20 +821,22 @@ main(void)
 		    strspn(n1, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "blob_name is exactly KEYS_BLOB_NAME_LEN lowercase hex");
 		/* The disk blob's own label: unlinkable to the boot blob. */
-		keys_blob_name(m1, KEYS_BLOB_DISK, n1b);
+		keys_blob_name(m1, KEYS_BLOB_DISK, NULL, n1b);
 		check(strcmp(n1, n1b) != 0 &&
 		    strlen(n1b) == KEYS_BLOB_NAME_LEN &&
 		    strspn(n1b, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "disk blob_name is hex and differs from the boot name");
-		keys_blob_name(m2, KEYS_BLOB_DISK, n2);
+		keys_blob_name(m2, KEYS_BLOB_DISK, NULL, n2);
 		check(strcmp(n1b, n2) != 0,
 		    "disk blob_name differs for a different master");
 		{
 			/*
-			 * Pin the derivation (a KAT): name = hex(SHA-512(master
-			 * || label)[:8]).  A silent label change would strand
-			 * every installed world's blobs.
+			 * Pin the derivation (a KAT): disk name = hex(SHA-512(
+			 * master || label)[:8]); boot name = hex(SHA-512(master
+			 * || label || le64(ulen) || user)[:8]).  A silent label
+			 * change would strand every installed world's blobs.
 			 */
+			static const uint8_t	le5[8] = { 5, 0, 0, 0, 0, 0, 0, 0 };
 			uint8_t	in[KEYS_MASTER_LEN + 32], dg[64];
 			char	want[KEYS_BLOB_NAME_LEN + 1];
 			size_t	ll = strlen("swm-disk-blob-name"), j;
@@ -764,14 +848,15 @@ main(void)
 				(void)snprintf(want + 2 * j, 3, "%02x", dg[j]);
 			check(strcmp(n1b, want) == 0,
 			    "disk blob_name = hex(SHA-512(master||label)[:8])");
-			memcpy(in + KEYS_MASTER_LEN, "swmstub-blob-name",
-			    strlen("swmstub-blob-name"));
-			crypto_hash(dg, in, KEYS_MASTER_LEN +
-			    strlen("swmstub-blob-name"));
+			ll = strlen("swmstub-blob-name");
+			memcpy(in + KEYS_MASTER_LEN, "swmstub-blob-name", ll);
+			memcpy(in + KEYS_MASTER_LEN + ll, le5, sizeof(le5));
+			memcpy(in + KEYS_MASTER_LEN + ll + 8, "marco", 5);
+			crypto_hash(dg, in, KEYS_MASTER_LEN + ll + 8 + 5);
 			for (j = 0; j < KEYS_BLOB_NAME_LEN / 2; j++)
 				(void)snprintf(want + 2 * j, 3, "%02x", dg[j]);
-			check(strcmp(n1, want) == 0,
-			    "boot blob_name is unchanged by the kind argument");
+			check(strcmp(n1, want) == 0, "boot blob_name = hex(SHA-512("
+			    "master||label||le64(len)||user)[:8])");
 		}
 
 		check(keys_blob_key(m1, n1, salt1, sizeof(salt1), k1) == 0 &&
@@ -805,7 +890,7 @@ main(void)
 		}
 		for (i = 0; i < sizeof(pt); i++)
 			pt[i] = (uint8_t)(i * 7 + 1);
-		keys_blob_name(m1, KEYS_BLOB_BOOT, n1);
+		keys_blob_name(m1, KEYS_BLOB_BOOT, "marco", n1);
 
 		envlen = keys_blob_seal(m1, n1, pt, sizeof(pt), sealed,
 		    sizeof(sealed));

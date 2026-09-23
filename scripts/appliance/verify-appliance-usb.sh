@@ -16,13 +16,17 @@
 #
 # verify-appliance-usb.sh -- boot the M7 appliance USB image (mk-appliance-
 # usb.sh) in qemu as ONE disk, exactly what gets dd'd to the stick, once per
-# world.  Each boot proves the whole chain for that world:
+# slot.  Each boot proves the whole chain for that slot:
 #   swmstub: username + password -> unwrap that world's master -> decrypt +
-#     verify its UKI -> open its sealed disk key -> the handoff;
+#     verify the UKI named for that username -> open the world's sealed disk
+#     key -> the handoff;
+#   the UKI is the slot's own: its baked bar color is on the bar (so marco
+#     and marcob, one master, boot different UKIs);
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
-#     world's own session image with keys_data_key(master, <world>);
+#     world's session image with keys_data_key(master, <session>) -- marco
+#     and marcob both open "ab", so they hold the same master;
 #   the container launches from the decrypted image; foot + gvim spawn;
-#   the lock screen: lock, a wrong password is denied, the world password
+#   the lock screen: lock, a wrong password is denied, the slot password
 #     is granted, and the screen changes each time (shots compared).
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
@@ -30,7 +34,7 @@
 # Run as the USER; the image is the user's.  No root needed.
 #
 # usage: sh verify-appliance-usb.sh [image] [outdir]
-#   env: SWM_WPASS1..4  the world passwords (marco marcob decoy rescue),
+#   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
 #                       [a-z0-9] only (the lock leg types them)
 set -u
 
@@ -41,7 +45,8 @@ OUTDIR=${2:-/var/tmp/swmiso/shots/usb-m7}
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
-WORLDS="marco marcob decoy rescue"
+# username:session:bar color -- as mk-appliance-usb.sh bakes them.
+SLOTS="marco:ab:2e8bc0 marcob:ab:8b2e2e decoy:decoy:8b7d2e rescue:rescue:2e8b57"
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
@@ -49,7 +54,8 @@ for f in "$IMG" "$DRIVER" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
 _n=1
-for _u in $WORLDS; do
+for _s in $SLOTS; do
+	_u=${_s%%:*}
 	eval "_p=\${SWM_WPASS$_n:-}"
 	case $_p in
 	'' | *[!a-z0-9]*)
@@ -65,10 +71,17 @@ trap 'rm -rf "$W"' EXIT INT TERM HUP
 
 fails=0
 shot_differs() { cmp -s "$1" "$2"; [ $? -eq 1 ]; }
+# The RGB hex of pixel (1275, 8) of a P6 1280x800 shot: the bar, right of
+# its text, so the bar color the UKI's dom0.conf baked in.
+bar_rgb() {
+	[ "$(head -c 16 "$1")" = "$(printf 'P6\n1280 800\n255\n')" ] || return
+	dd if="$1" bs=1 skip=$(( 16 + (8 * 1280 + 1275) * 3 )) count=3 \
+	    2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
 
-# <world> <password-env>: boot, unlock, launch, lock leg.
+# <user> <session> <bar rgb> <password-env>: boot, unlock, launch, lock leg.
 boot_world() {
-	_u=$1; _pv=$2
+	_u=$1; _ss=$2; _rgb=$3; _pv=$4
 	_log="$OUTDIR/$_u-boot.log"
 	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
 	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
@@ -81,7 +94,7 @@ boot_world() {
 	    --vars "$W/vars.fd" $KVM --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
-	    --done "$_u: launched" --nogo "launch failed" --timeout 300 \
+	    --done "session $_ss: launched" --nogo "launch failed" --timeout 300 \
 	    --settle 12 \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
@@ -93,6 +106,8 @@ boot_world() {
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
 	    _why="swmdata not opened FDE"
+	[ -n "$_why" ] || [ "$(bar_rgb "$_desk")" = "$_rgb" ] ||
+	    _why="bar $(bar_rgb "$_desk"), not this UKI's $_rgb"
 	if [ -z "$_why" ]; then
 		_v=$(tr -d '\r' < "$_log" |
 		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
@@ -113,12 +128,13 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- FDE swmdata + its encrypted image, lock denied then granted"
+	echo "verify-appliance-usb[$_u]: PASS -- its own UKI (bar #$_rgb), FDE swmdata + image '$_ss', lock denied then granted"
 }
 
 _n=1
-for _u in $WORLDS; do
-	boot_world "$_u" "SWM_WPASS$_n"
+for _sl in $SLOTS; do
+	_r=${_sl#*:}
+	boot_world "${_sl%%:*}" "${_r%%:*}" "${_sl##*:}" "SWM_WPASS$_n"
 	_n=$(( _n + 1 ))
 done
 

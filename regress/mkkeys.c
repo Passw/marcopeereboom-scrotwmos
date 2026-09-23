@@ -29,9 +29,12 @@
  * usage: mkkeys <outfile> <username> <password> [payload]
  *
  * With [payload], mkkeys also derives this world's boot-blob filename from
- * the master (keys_blob_name -- exactly what the stub does) and writes the
- * payload bytes there, in the same directory as <outfile>.  This slice's
- * blob is plaintext (a stand-in boot image); XXX encrypt it.
+ * the master and the username (keys_blob_name -- exactly what the stub
+ * does) and seals the signed payload there, in the same directory as
+ * <outfile>, with the world's sealed disk-key blob beside it.
+ *
+ * The multi-world form (-m, see main) also takes an A/B world: one
+ * master, two usernames, a boot blob per username, one disk blob.
  */
 
 #include <err.h>
@@ -168,7 +171,8 @@ write_disk_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	size_t	 envlen;
 	int	 fd, len;
 
-	keys_blob_name(master, KEYS_BLOB_DISK, name);
+	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0)
+		errx(1, "keys_blob_name (disk)");
 	if (dir != NULL && dir[0] != '\0')
 		len = snprintf(path, sizeof(path), "%s/%s", dir, name);
 	else
@@ -203,51 +207,111 @@ dir_of(const char *path, char *buf, size_t buflen)
 }
 
 /*
- * Add one world to the keystore: a fresh master, a password slot wrapping it
- * under (user,pass), and -- if payload is non-NULL -- the world's sealed boot
- * blob and its sealed copy of the shared disk key in blobdir, each named from
- * the master.  Each world gets its OWN master, so its credential unwraps to
- * its own blobs (the A/B world-selector); every world's disk blob seals the
- * SAME disk key.
+ * One world: nslot usernames on one master -- 1 for a plain world, 2 for an
+ * A/B world (slot A, slot B).  Each slot has its own credential and, in
+ * the -m form, its own payload and SWM_MASTER_OUT<n> path.
+ */
+#define WORLD_SLOTS_MAX	2
+struct world {
+	int		 nslot;
+	char		*user[WORLD_SLOTS_MAX];
+	char		*payload[WORLD_SLOTS_MAX];	/* NULL: no blobs */
+	char		*pass[WORLD_SLOTS_MAX];
+	const char	*masterout[WORLD_SLOTS_MAX];	/* NULL: no dump */
+};
+
+/*
+ * Add one world to the keystore: a fresh master, a password slot per
+ * username wrapping it, and -- with payloads -- a sealed boot blob per
+ * username plus ONE sealed copy of the shared disk key, in blobdir.  The
+ * boot names come from the master and the username, so each slot unwraps
+ * to its own image; the disk name comes from the master alone, so the
+ * slots share it.  Each world gets its OWN master, so a credential unwraps
+ * only its world's blobs; every world's disk blob seals the SAME disk key
  */
 static void
-add_world(struct keys_wrap *kw, const char *blobdir, const char *payload,
-    const char *user, const char *pass, const char *masterout,
+add_world(struct keys_wrap *kw, const char *blobdir, const struct world *w,
     const uint8_t disk_key[KEYS_DISK_KEY_LEN])
 {
 	uint8_t	master[KEYS_MASTER_LEN];
 	char	blobname[KEYS_BLOB_NAME_LEN + 1];
+	int	i;
 
 	if (keys_gen_master(master) != 0)
 		errx(1, "keys_gen_master");
-	if (keys_slot_add(kw, KEYS_SLOT_PASSWORD, master, user, pass, 0) < 0)
-		errx(1, "keys_slot_add(%s)", user);
-	keys_blob_name(master, KEYS_BLOB_BOOT, blobname);
-	if (payload != NULL) {
-		write_blob(blobdir, blobname, master, payload);
-		write_disk_blob(blobdir, master, disk_key);
-	}
-	/*
-	 * TEST/PROVISIONING ONLY: dump this world's raw master to a file so a
-	 * qemu-demo harness can format the world's LUKS2 session image with the
-	 * SAME master (keys_data_key(master, name)) that keys.wrap wraps.  The
-	 * real installer holds the master in one process and never writes it;
-	 * this exists only so the offline demo can share it.  Gated on an
-	 * explicit env path, 0600, and loudly announced.
-	 */
-	if (masterout != NULL) {
-		int	fd = open(masterout,
-		    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	for (i = 0; i < w->nslot; i++) {
+		if (keys_slot_add(kw, KEYS_SLOT_PASSWORD, master, w->user[i],
+		    w->pass[i], 0) < 0)
+			errx(1, "keys_slot_add(%s)", w->user[i]);
+		if (keys_blob_name(master, KEYS_BLOB_BOOT, w->user[i],
+		    blobname) != 0)
+			errx(1, "keys_blob_name(%s)", w->user[i]);
+		if (w->payload[i] != NULL)
+			write_blob(blobdir, blobname, master, w->payload[i]);
+		/*
+		 * TEST/PROVISIONING ONLY: dump the world's raw master to a
+		 * file so a qemu-demo harness can format the world's LUKS2
+		 * session image with the SAME master (keys_data_key(master,
+		 * name)) that keys.wrap wraps.  The slots of an A/B world
+		 * dump the same master.  The real installer holds the master
+		 * in one process and never writes it; this exists only so the
+		 * offline demo can share it.  Gated on an explicit env path,
+		 * 0600, and loudly announced.
+		 */
+		if (w->masterout[i] != NULL) {
+			int	fd = open(w->masterout[i],
+			    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
 
-		if (fd < 0 ||
-		    write(fd, master, sizeof(master)) != (ssize_t)sizeof(master))
-			err(1, "mkkeys: dump master to %s", masterout);
-		(void)close(fd);
-		warnx("mkkeys: WROTE RAW MASTER for '%s' to %s (TEST ONLY)",
-		    user, masterout);
+			if (fd < 0 || write(fd, master, sizeof(master)) !=
+			    (ssize_t)sizeof(master))
+				err(1, "mkkeys: dump master to %s",
+				    w->masterout[i]);
+			(void)close(fd);
+			warnx("WROTE RAW MASTER for '%s' to %s (TEST ONLY)",
+			    w->user[i], w->masterout[i]);
+		}
+		printf("mkkeys: '%s' -> world '%s' slot %c, blob %s\n",
+		    w->user[i], w->user[0], 'A' + i, blobname);
 	}
+	if (w->payload[0] != NULL)
+		write_disk_blob(blobdir, master, disk_key);
 	explicit_bzero(master, sizeof(master));
-	printf("mkkeys: world '%s' -> blob %s\n", user, blobname);
+}
+
+/*
+ * Split a -m world spec into w: users "a" or "a,b" and payloads "pa" or
+ * "pa,pb", one payload per username.  The strings are strdup'd; the caller
+ * frees w->user[0] and w->payload[0] (the two copies).  A username may not
+ * repeat inside one world, or its second boot blob would overwrite the
+ * first.
+ */
+static void
+world_split(struct world *w, const char *users, const char *payloads)
+{
+	char	*u, *p, *us, *ps;
+	int	 i, j;
+
+	memset(w, 0, sizeof(*w));
+	if ((us = strdup(users)) == NULL || (ps = strdup(payloads)) == NULL)
+		err(1, "strdup");
+	u = us;
+	p = ps;
+	for (i = 0; u != NULL || p != NULL; i++) {
+		if (u == NULL || p == NULL)
+			errx(2, "world '%s': one payload per username", users);
+		if (i == WORLD_SLOTS_MAX)
+			errx(2, "world '%s': at most %d usernames (A/B)",
+			    users, WORLD_SLOTS_MAX);
+		w->user[i] = strsep(&u, ",");
+		w->payload[i] = strsep(&p, ",");
+		if (w->user[i][0] == '\0' || w->payload[i][0] == '\0')
+			errx(2, "world '%s': empty username or payload", users);
+		for (j = 0; j < i; j++)
+			if (strcmp(w->user[j], w->user[i]) == 0)
+				errx(2, "world '%s': username '%s' repeats",
+				    users, w->user[i]);
+	}
+	w->nslot = i;
 }
 
 /* Take a world's password from the environment (SWM_WPASS<n>, 1-based), so it
@@ -315,26 +379,32 @@ int
 main(int argc, char *argv[])
 {
 	struct keys_wrap	 kw;
+	struct world		 w;
 	uint8_t			 id[KEYS_ID_LEN];
 	uint8_t			 disk_key[KEYS_DISK_KEY_LEN];
 	char			 dbuf[4096];
-	int			 i;
+	int			 i, j;
 
 	/*
 	 * Multi-world:
-	 *   mkkeys -m <keys.wrap> <blobdir> <user1> <payload1> [user2 payload2 ...]
-	 * Password for world <n> comes from env SWM_WPASS<n> (never argv).  Each
-	 * world has its OWN master and seals its OWN payload as a boot blob under
-	 * blobdir -- so per-world UKIs (distinct hostname/bar color) each boot only
-	 * under their credential.  The stub boots whichever world unlocks.
+	 *   mkkeys -m <keys.wrap> <blobdir> <users1> <payloads1> [...]
+	 * <users> is one username, or "a,b" for an A/B world (D2: one master,
+	 * slot A and slot B); <payloads> gives one payload per username, the
+	 * same way.  The password for username <n> (counted across all worlds,
+	 * 1-based) comes from env SWM_WPASS<n> (never argv), and its optional
+	 * TEST-only master dump path from SWM_MASTER_OUT<n>.  Each world has its
+	 * OWN master and seals each payload as a boot blob under blobdir -- so
+	 * per-slot UKIs (distinct hostname/bar color) each boot only under their
+	 * credential.  The stub boots whichever slot unlocks.
 	 */
 	if (argc >= 2 && strcmp(argv[1], "-m") == 0) {
-		int	w = 0;
+		int	n = 0;
 
 		if (argc < 6 || ((argc - 4) % 2) != 0)
 			errx(2, "usage: %s -m <keys.wrap> <blobdir> "
-			    "<user1> <payload1> [user2 payload2 ...]  "
-			    "(SWM_WPASS<n> = passwords)", argv[0]);
+			    "<users1> <payloads1> [users2 payloads2 ...]  "
+			    "(users: a or a,b; SWM_WPASS<n> = passwords)",
+			    argv[0]);
 		keys_init(&kw);
 		if (keys_random(id, sizeof(id)) != 0)
 			errx(1, "keys_random");
@@ -342,15 +412,22 @@ main(int argc, char *argv[])
 			errx(1, "keys_set_id");
 		gen_disk_key(disk_key);
 		for (i = 4; i + 1 < argc; i += 2) {
-			char	*pass = world_pass(++w);
-			char	 mvar[32];
+			world_split(&w, argv[i], argv[i + 1]);
+			for (j = 0; j < w.nslot; j++) {
+				char	 mvar[32];
 
-			/* Optional TEST-only master dump: SWM_MASTER_OUT<n>. */
-			(void)snprintf(mvar, sizeof(mvar), "SWM_MASTER_OUT%d", w);
-			add_world(&kw, argv[3], argv[i + 1], argv[i], pass,
-			    getenv(mvar), disk_key);
-			explicit_bzero(pass, strlen(pass));
-			free(pass);
+				w.pass[j] = world_pass(++n);
+				(void)snprintf(mvar, sizeof(mvar),
+				    "SWM_MASTER_OUT%d", n);
+				w.masterout[j] = getenv(mvar);
+			}
+			add_world(&kw, argv[3], &w, disk_key);
+			for (j = 0; j < w.nslot; j++) {
+				explicit_bzero(w.pass[j], strlen(w.pass[j]));
+				free(w.pass[j]);
+			}
+			free(w.user[0]);
+			free(w.payload[0]);
 		}
 		explicit_bzero(disk_key, sizeof(disk_key));
 		serialize_out(&kw, argv[2]);
@@ -360,7 +437,7 @@ main(int argc, char *argv[])
 	/* Legacy single-world fixture: password on argv (TEST-ONLY). */
 	if (argc != 4 && argc != 5)
 		errx(2, "usage: %s <outfile> <username> <password> [payload]\n"
-		    "   or: %s -m <keys.wrap> <blobdir> <payload> <user...>",
+		    "   or: %s -m <keys.wrap> <blobdir> <users> <payloads> ...",
 		    argv[0], argv[0]);
 
 	keys_init(&kw);
@@ -370,8 +447,12 @@ main(int argc, char *argv[])
 		errx(1, "keys_set_id");
 	dir_of(argv[1], dbuf, sizeof(dbuf));
 	gen_disk_key(disk_key);
-	add_world(&kw, dbuf, argc == 5 ? argv[4] : NULL, argv[2], argv[3], NULL,
-	    disk_key);
+	memset(&w, 0, sizeof(w));
+	w.nslot = 1;
+	w.user[0] = argv[2];
+	w.pass[0] = argv[3];
+	w.payload[0] = argc == 5 ? argv[4] : NULL;
+	add_world(&kw, dbuf, &w, disk_key);
 	explicit_bzero(disk_key, sizeof(disk_key));
 	serialize_out(&kw, argv[1]);
 

@@ -52,8 +52,9 @@
  * another).  KEEP IT SO: never add a label that is a prefix of an existing
  * one -- a prefix would let attacker-controlled data reconstruct the longer
  * label's input stream and cross domains.
- * (screen_salt_label frames only the master, no attacker data, so it is doubly
- * safe, but the rule stands for the id/filename-framed labels above.)
+ * (screen_salt_label and disk_name_label frame only the master, no attacker
+ * data, so they are doubly safe, but the rule stands for the user-, id- and
+ * filename-framed labels: blob_name, data_key, blob_key.)
  */
 static const char blob_name_label[] = "swmstub-blob-name";
 static const char disk_name_label[] = "swm-disk-blob-name";
@@ -153,25 +154,49 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	return (rv == 0 ? 0 : -1);
 }
 
-void
+int
 keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
-    char out[KEYS_BLOB_NAME_LEN + 1])
+    const char *user, char out[KEYS_BLOB_NAME_LEN + 1])
 {
 	static const char	hex[] = "0123456789abcdef";
-	uint8_t			buf[KEYS_MASTER_LEN + sizeof(disk_name_label)];
+	uint8_t			buf[KEYS_MASTER_LEN + sizeof(blob_name_label) +
+				    8 + KEYS_WORLD_USER_MAX];
 	uint8_t			dg[KEYS_HASH_LEN];
-	const char		*label;
-	size_t			llen;
+	size_t			llen, ulen, n = 0;
 	int			i;
 
-	/* Any kind but DISK names the boot blob, as it always has. */
-	label = kind == KEYS_BLOB_DISK ? disk_name_label : blob_name_label;
-	llen = strlen(label);
-
-	/* name = SHA-512(master || label)[:8]; master is a uniform secret. */
-	memcpy(buf, master, KEYS_MASTER_LEN);
-	memcpy(buf + KEYS_MASTER_LEN, label, llen);
-	crypto_hash(dg, buf, (unsigned long long)(KEYS_MASTER_LEN + llen));
+	out[0] = '\0';
+	/*
+	 * disk: name = SHA-512(master || label)[:8] -- one per master, so
+	 * both slots of an A/B world share it.  boot: name = SHA-512(master ||
+	 * label || le64(ulen) || user)[:8] -- the typed username picks the
+	 * slot's image.  The le64 frames the user as in keys_blob_key.
+	 * The master is a uniform secret, so a hash suffices.
+	 */
+	if (kind == KEYS_BLOB_DISK) {
+		if (user != NULL)
+			return (-1);
+		llen = sizeof(disk_name_label) - 1;
+		memcpy(buf + n, master, KEYS_MASTER_LEN);
+		n += KEYS_MASTER_LEN;
+		memcpy(buf + n, disk_name_label, llen);
+		n += llen;
+	} else if (kind == KEYS_BLOB_BOOT) {
+		if (user == NULL || (ulen = strlen(user)) > KEYS_WORLD_USER_MAX)
+			return (-1);
+		llen = sizeof(blob_name_label) - 1;
+		memcpy(buf + n, master, KEYS_MASTER_LEN);
+		n += KEYS_MASTER_LEN;
+		memcpy(buf + n, blob_name_label, llen);
+		n += llen;
+		store_le64(buf + n, (uint64_t)ulen);
+		n += 8;
+		memcpy(buf + n, user, ulen);
+		n += ulen;
+	} else {
+		return (-1);
+	}
+	crypto_hash(dg, buf, (unsigned long long)n);
 	for (i = 0; i < KEYS_BLOB_NAME_LEN / 2; i++) {
 		out[2 * i] = hex[dg[i] >> 4];
 		out[2 * i + 1] = hex[dg[i] & 0x0f];
@@ -179,6 +204,7 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	out[KEYS_BLOB_NAME_LEN] = '\0';
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* derived from the master */
+	return (0);
 }
 
 int
