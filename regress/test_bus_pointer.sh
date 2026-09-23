@@ -42,6 +42,10 @@ SWM_WL="${1:-$ROOT/build/bin/swm-wl/swm-wl}"
 SCROTWMD="${2:-$ROOT/build/bin/scrotwmd/scrotwmd}"
 TESTCLIENT="${3:-$ROOT/build/regress/wl_test_client}"
 case "$SWM_WL" in /*) ;; *) SWM_WL="$PWD/$SWM_WL" ;; esac
+# scrotwmd's directory becomes a session_mount source, which the monitor
+# takes only absolute and with no "..": resolve both paths for real.
+SCROTWMD="$(cd "$(dirname "$SCROTWMD")" && pwd)/$(basename "$SCROTWMD")"
+TESTCLIENT="$(cd "$(dirname "$TESTCLIENT")" && pwd)/$(basename "$TESTCLIENT")"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
 OFF=5			# click this far inside the visible content

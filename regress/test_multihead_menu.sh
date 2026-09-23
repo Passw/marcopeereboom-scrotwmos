@@ -67,15 +67,25 @@ WTYPE="$(command -v wtype 2> /dev/null || true)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mhmenu.XXXXXX")
 WM_PID=""
+# The launchers are what our compositor spawned: its descendants, found
+# by the PID we started -- never by name, which would also kill every
+# other wl_test_client on the box (another suite's, or the shell that
+# ran this one).
+_kill_spawned() {
+	[ -n "$WM_PID" ] || return 0
+	for _c in $(pgrep -P "$WM_PID" 2> /dev/null); do
+		for _g in $(pgrep -P "$_c" 2> /dev/null); do
+			kill "$_g" 2> /dev/null || true
+		done
+		kill "$_c" 2> /dev/null || true
+	done
+}
 cleanup() {
+	_kill_spawned
 	if [ -n "$WM_PID" ]; then
 		kill "$WM_PID" 2> /dev/null || true
 		wait "$WM_PID" 2> /dev/null || true
 	fi
-	# Any launcher stand-ins left mapped: children of this run only.
-	for _p in $(pgrep -f "$TESTCLIENT" 2> /dev/null); do
-		kill "$_p" 2> /dev/null || true
-	done
 	rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
@@ -144,9 +154,7 @@ _await() {
 _why() { sed 's/^/    /' "$WORK/region.txt" 2> /dev/null; }
 # Close the launcher stand-in so the next scenario starts clean.
 _close_clients() {
-	for _p in $(pgrep -f "$TESTCLIENT" 2> /dev/null); do
-		kill "$_p" 2> /dev/null || true
-	done
+	_kill_spawned
 	sleep 1
 }
 
