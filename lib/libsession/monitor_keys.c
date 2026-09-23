@@ -15,9 +15,10 @@
  */
 
 /*
- * Monitor-held world master (M7 Design A).  See monitor_keys.h.  The master and
- * the screen hash live in mlock'd + MADV_DONTDUMP static buffers in the root
- * monitor only.  The stub publishes them in a VOLATILE EFI variable; this reads
+ * Monitor-held world master (M7 Design A).  See monitor_keys.h.  The master,
+ * the screen hash and the disk key live in one struct on pages of their own
+ * (mmap), mlock'd, MADV_DONTDUMP and MADV_WIPEONFORK, in the root monitor
+ * only.  The stub publishes them in a VOLATILE EFI variable; this reads
  * it once (post-fork), then deletes the variable so nothing lingers in variable
  * storage.
  */
@@ -47,54 +48,78 @@
 #define EFIVAR_ATTR_LEN	((size_t)sizeof(uint32_t))
 #define EFIVAR_MAX	(EFIVAR_ATTR_LEN + KEYS_HANDOFF_LEN)
 
-static uint8_t	monitor_master[KEYS_MASTER_LEN];
-static uint8_t	monitor_screen[KEYS_SCREEN_HASH_LEN];
-static uint8_t	monitor_disk[KEYS_DISK_KEY_LEN];	/* until swmdata opens */
-static int	monitor_present;
-static int	monitor_disk_present;
-static int	monitor_pinned;		/* mlock succeeded (best-effort) */
+/*
+ * The held secrets, on pages of their own: madvise and mlock work on whole
+ * pages, so static arrays (which share pages with other data and are not
+ * page-aligned) could not be advised at all -- MADV_DONTDUMP failed EINVAL.
+ */
+struct monitor_secrets {
+	uint8_t	master[KEYS_MASTER_LEN];
+	uint8_t	screen[KEYS_SCREEN_HASH_LEN];
+	uint8_t	disk[KEYS_DISK_KEY_LEN];	/* until swmdata opens */
+	/* In the wiped pages too: a forked child reads "none held". */
+	int	present;
+	int	disk_present;
+};
+static struct monitor_secrets	*ms;
+
+/*
+ * Map, pin and advise the secret pages once, before they hold a secret.  A
+ * failed map or mlock refuses to hold the master (fail closed: encrypted
+ * sessions then refuse).  MADV_WIPEONFORK: the monitor forks every session
+ * child, which must not inherit the master, even until its exec.
+ */
+static int
+secrets_map(void)
+{
+	if (ms != NULL)
+		return (0);
+	ms = mmap(NULL, sizeof(*ms), PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (ms == MAP_FAILED) {
+		ms = NULL;
+		warn("monitor keys: mmap");
+		return (-1);
+	}
+	if (mlock(ms, sizeof(*ms)) != 0) {
+		warn("monitor keys: mlock; not holding the master");
+		(void)munmap(ms, sizeof(*ms));
+		ms = NULL;
+		return (-1);
+	}
+#ifdef MADV_DONTDUMP
+	if (madvise(ms, sizeof(*ms), MADV_DONTDUMP) != 0)
+		warn("monitor keys: MADV_DONTDUMP");
+#endif
+#ifdef MADV_WIPEONFORK
+	if (madvise(ms, sizeof(*ms), MADV_WIPEONFORK) != 0)
+		warn("monitor keys: MADV_WIPEONFORK");
+#endif
+	return (0);
+}
 
 int
 monitor_keys_ingest(const uint8_t *buf, size_t len)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
 	uint8_t	disk[KEYS_DISK_KEY_LEN];
+	int	rv = -1;
 
 	if (keys_handoff_parse(buf, len, master, screen, disk) != 0)
-		return (-1);
-
-	/*
-	 * Pin + no-dump the secret pages before they hold the secret.  This runs
-	 * in the root monitor, which never forks the master to anyone (the read
-	 * happens post-fork), so unlike a compositor-held master there is no
-	 * mlock-not-inherited hazard here.
-	 */
-	if (!monitor_pinned) {
-		if (mlock(monitor_master, sizeof(monitor_master)) == 0 &&
-		    mlock(monitor_screen, sizeof(monitor_screen)) == 0 &&
-		    mlock(monitor_disk, sizeof(monitor_disk)) == 0)
-			monitor_pinned = 1;
-		else
-			warn("monitor keys: mlock (secrets may page to swap)");
-#ifdef MADV_DONTDUMP
-		(void)madvise(monitor_master, sizeof(monitor_master),
-		    MADV_DONTDUMP);
-		(void)madvise(monitor_screen, sizeof(monitor_screen),
-		    MADV_DONTDUMP);
-		(void)madvise(monitor_disk, sizeof(monitor_disk),
-		    MADV_DONTDUMP);
-#endif
-	}
-
-	memcpy(monitor_master, master, sizeof(monitor_master));
-	memcpy(monitor_screen, screen, sizeof(monitor_screen));
-	memcpy(monitor_disk, disk, sizeof(monitor_disk));
-	monitor_present = 1;
-	monitor_disk_present = 1;
+		goto out;
+	if (secrets_map() != 0)
+		goto out;
+	memcpy(ms->master, master, sizeof(ms->master));
+	memcpy(ms->screen, screen, sizeof(ms->screen));
+	memcpy(ms->disk, disk, sizeof(ms->disk));
+	ms->present = 1;
+	ms->disk_present = 1;
+	rv = 0;
+out:
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(screen, sizeof(screen));
 	explicit_bzero(disk, sizeof(disk));
-	return (0);
+	return (rv);
 }
 
 /*
@@ -185,43 +210,40 @@ out:
 int
 monitor_keys_have(void)
 {
-	return (monitor_present);
+	return (ms != NULL && ms->present);
 }
 
 int
 monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen)
 {
-	if (!monitor_present || out == NULL || outlen != KEYS_DATA_KEY_LEN)
+	if (!monitor_keys_have() || out == NULL || outlen != KEYS_DATA_KEY_LEN)
 		return (-1);
-	return (keys_data_key(monitor_master, id, out));
+	return (keys_data_key(ms->master, id, out));
 }
 
 int
 monitor_keys_screen_verify(const char *pass)
 {
-	if (!monitor_present)
+	if (!monitor_keys_have())
 		return (-1);
-	return (keys_screen_verify(monitor_master, pass, monitor_screen));
+	return (keys_screen_verify(ms->master, pass, ms->screen));
 }
 
 int
 monitor_keys_take_disk_key(uint8_t *out, size_t outlen)
 {
-	if (!monitor_disk_present || out == NULL ||
+	if (ms == NULL || !ms->disk_present || out == NULL ||
 	    outlen != KEYS_DISK_KEY_LEN)
 		return (-1);
-	memcpy(out, monitor_disk, KEYS_DISK_KEY_LEN);
-	explicit_bzero(monitor_disk, sizeof(monitor_disk));
-	monitor_disk_present = 0;
+	memcpy(out, ms->disk, KEYS_DISK_KEY_LEN);
+	explicit_bzero(ms->disk, sizeof(ms->disk));
+	ms->disk_present = 0;
 	return (0);
 }
 
 void
 monitor_keys_clear(void)
 {
-	explicit_bzero(monitor_master, sizeof(monitor_master));
-	explicit_bzero(monitor_screen, sizeof(monitor_screen));
-	explicit_bzero(monitor_disk, sizeof(monitor_disk));
-	monitor_present = 0;
-	monitor_disk_present = 0;
+	if (ms != NULL)
+		explicit_bzero(ms, sizeof(*ms));
 }

@@ -24,8 +24,11 @@
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libkeys/keys.h"
 
+#include <sys/wait.h>
+
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int	tests, passed;
 
@@ -107,6 +110,28 @@ main(void)
 	    eq(dgot, zero, sizeof(dgot)), "take_disk_key is one-shot");
 	check(monitor_keys_have() == 1,
 	    "taking the disk key keeps the master");
+
+	/*
+	 * MADV_WIPEONFORK: a forked child (every session the monitor starts)
+	 * must see no master at all -- not a zeroed one it would derive keys
+	 * from.
+	 */
+	{
+		pid_t	pid;
+		int	st;
+
+		fflush(stdout);
+		if ((pid = fork()) == 0)
+			_exit(monitor_keys_have() == 0 &&
+			    monitor_keys_session_key("work", got,
+			    sizeof(got)) == -1 &&
+			    monitor_keys_screen_verify("hunter2") == -1 ? 0 : 1);
+		check(pid > 0 && waitpid(pid, &st, 0) == pid &&
+		    WIFEXITED(st) && WEXITSTATUS(st) == 0,
+		    "a forked child holds no master (WIPEONFORK)");
+		check(monitor_keys_have() == 1,
+		    "the parent still holds the master after fork");
+	}
 
 	/* A malformed handoff is refused and leaves the current master intact. */
 	check(monitor_keys_ingest(blob, sizeof(blob) - 1) == -1,
