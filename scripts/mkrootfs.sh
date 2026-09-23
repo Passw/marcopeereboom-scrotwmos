@@ -181,11 +181,12 @@ void_extra() {
 }
 
 void_session() {
-	# The essentials a scrotwmos session rootfs needs to be usable: the
-	# shell the config names (/bin/loksh), a terminal (foot), the menu
-	# (wmenu, what MOD+p spawns), dbus, and readable fonts.  Forgotten
-	# one at a time, these are the difference between a rootfs that runs
-	# and one that bombs on first keypress.  wlroots0.20 is here because
+	# The essentials a scrotwmos session rootfs needs to be usable: bash,
+	# the shell a container gets when its config names none
+	# (SESSION_DEFAULT_SHELL), plus loksh for configs that name it; a
+	# terminal (foot), the menu (wmenu, what MOD+p spawns), dbus, and
+	# readable fonts.  Forgotten one at a time, these are the difference
+	# between a rootfs that runs and one that bombs on first keypress.  wlroots0.20 is here because
 	# a container session runs the dynamically-linked scrotwmd that the
 	# config bind-mounts; a rootfs that used the static agent instead
 	# (build/agent/scrotwmd) would not need it.  xorg-server-xwayland is
@@ -195,7 +196,7 @@ void_session() {
 	# native path; this is the pinch X11 falls back to.
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
-	    loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf \
+	    bash loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf \
 	    xorg-server-xwayland xwayland-satellite
 }
 
