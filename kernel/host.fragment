@@ -45,7 +45,18 @@ CONFIG_CMDLINE_BOOL=y
 # "Attempted to kill init" if PID 1 ever exits) reboots after 10s -- long
 # enough to capture the trace on serial, then auto-recover.  The compositor
 # monitor also reboots on an unexpected compositor exit (privsep.c).
-CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10"
+#
+# initramfs_options=mode=0755 and sysctl.fs.protected_hardlinks=1 guard the
+# boot handoff file (/swm-handoff, see BLK_DEV_INITRD below).  The rootfs is
+# tmpfs, and a tmpfs root is 01777 by default (mm/shmem.c
+# shmem_init_fs_context), with fs.protected_hardlinks 0 (fs/namei.c
+# sysctl_protected_hardlinks).  So any process could make a name in / or
+# hard-link a root file there.  initramfs_options= is the rootfs mount data
+# (fs/namespace.c initramfs_options_setup, init_mount_tree), and tmpfs and
+# ramfs both parse mode=.  A "sysctl." argument is written to /proc/sys by
+# do_sysctl_args (fs/proc/proc_sysctl.c process_sysctl_arg), which
+# kernel_init calls before it runs /init (init/main.c).
+CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1"
 CONFIG_CMDLINE_OVERRIDE=y
 
 # virtio: boot + testable under qemu (block/console/net/rng), and the display
@@ -160,6 +171,15 @@ CONFIG_NLS_ISO8859_1=y
 # has it =m, which CONFIG_MODULES=n would turn into =y, so pin it off.
 # CONFIG_EFIVAR_FS is not set
 
+# TCG reset attack mitigation (MOR).  The kernel's EFI stub sets the
+# MemoryOverwriteRequestControl variable on every boot where the firmware
+# has it (drivers/firmware/efi/libstub/tpm.c, called from x86-stub.c
+# efi_stub_entry).  After an unclean reset the firmware then clears RAM
+# before it boots anything, so a warm reset into another OS finds no
+# master.  The dom0 cannot clear the flag (no efivarfs, above), so every
+# reset clears RAM.  That is the price, and it is accepted.
+CONFIG_RESET_ATTACK_MITIGATION=y
+
 # The boot handoff channel: swmstub serves a one-file cpio through LoadFile2
 # on the LINUX_EFI_INITRD_MEDIA device path; the EFI stub loads it as the
 # initrd (needs EFI_STUB, above, and BLK_DEV_INITRD) and the kernel unpacks
@@ -185,6 +205,10 @@ CONFIG_USER_NS=y
 # CONFIG_BLK_DEV_IO_TRACE is not set
 # CONFIG_PROC_KCORE is not set
 # CONFIG_DEVPORT is not set
+# /dev/mem: no dom0 program opens it (the only user in the tree is the
+# guest agent, bin/scrotwmd/guest.c, on guest-std).  STRICT_DEVMEM (base)
+# already bars RAM; off, the whole raw physical-memory interface is gone.
+# CONFIG_DEVMEM is not set
 # CONFIG_IA32_EMULATION is not set
 # CONFIG_IO_URING is not set
 # CONFIG_BINFMT_MISC is not set
