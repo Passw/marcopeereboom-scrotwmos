@@ -48,10 +48,18 @@ CRYPT_PASS="correct horse battery staple"
 PLAN=7
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-[ -x "$ROOT/build/bin/swm-wl/swm-wl" ] || skip "no built swm-wl (make)"
+# The dom0 compositor is the fully-static musl swm-wl; there is no glibc
+# dom0 build.  bits.sh stages build/bin/swm-wl/dom0/swm-wl from
+# the tree, so put the musl one there, as mk-installer.sh stages it.
+MUSLWL="${MUSLBUILD:-$HOME/musl-dev/muslbuild}/bin/swm-wl/dom0/swm-wl"
+[ -x "$MUSLWL" ] ||
+    skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+[ -x "$ROOT/build/bin/scrotwmd/scrotwmd" ] || skip "no built scrotwmd (make)"
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 [ -x "$ROOT/build/vmm/swm-vmm" ] || skip "no swm-vmm (make vmm)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
+install -D -m 0755 "$MUSLWL" "$ROOT/build/bin/swm-wl/dom0/swm-wl" ||
+    fail "cannot stage the musl dom0 swm-wl"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"

@@ -44,9 +44,22 @@ HOSTNAME=installbox
 PLAN=14
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-[ -x "$ROOT/build/bin/swm-wl/swm-wl" ] || skip "no built swm-wl (make)"
+# The dom0 compositor is the fully-static musl swm-wl; there is no glibc
+# dom0 build.  bits.sh stages build/bin/swm-wl/dom0/swm-wl from
+# the tree, so put the musl one there, as mk-installer.sh stages it.
+MUSLWL="${MUSLBUILD:-$HOME/musl-dev/muslbuild}/bin/swm-wl/dom0/swm-wl"
+[ -x "$MUSLWL" ] ||
+    skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+[ -x "$ROOT/build/bin/scrotwmd/scrotwmd" ] || skip "no built scrotwmd (make)"
+# And byol's own glibc binaries, the ones bits.sh stages past the dom0 set.
+for _b in bin/swm-wl/swm-wl bin/swm-x11/swm-x11 bin/swm-web/swm-web \
+    bin/scrotwmctl/scrotwmctl installer/swmtool vmm/swm-vmm; do
+	[ -x "$ROOT/build/$_b" ] || skip "no built $_b (make && make vmm)"
+done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
+install -D -m 0755 "$MUSLWL" "$ROOT/build/bin/swm-wl/dom0/swm-wl" ||
+    fail "cannot stage the musl dom0 swm-wl"
 for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install \
     grub-mkconfig chroot; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
@@ -91,7 +104,11 @@ LOOP=$(sudo -n losetup -fP --show "$IMG") || {
 }
 
 # Build the answer file naming the loop device explicitly (it is blank).
+# byol by name: this proves the login user, its groups and the byol tree,
+# and an unset base is dom0, which has none of them.  The dom0
+# install is test_boot.sh's.
 cat > "$WORK/answer" <<EOF
+base = byol
 keyboard = $KBD
 disk = $LOOP
 hostname = $HOSTNAME
