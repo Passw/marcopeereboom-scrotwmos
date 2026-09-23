@@ -92,6 +92,10 @@ DISK="$VOLDIR/disk.img"
 LOG="$WORK/wm.log"
 WM_PID=""
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# Preserve the captured guest console before the work dir goes: it
 	# carries the renderer stderr that is the whole point of the run.
 	cp "$LOG" "$KEEP" 2>/dev/null || true

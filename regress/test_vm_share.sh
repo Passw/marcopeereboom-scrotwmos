@@ -139,7 +139,11 @@ VOLDIR=""
 SHARE=""
 MOUNTED=""
 cleanup() {
-	trap - EXIT INT TERM HUP
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
+	trap - EXIT
 	kill_bounded "$WM_ROOT" 50
 	if [ -n "$MOUNTED" ]; then
 		_i=0

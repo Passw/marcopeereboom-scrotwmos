@@ -86,11 +86,15 @@ kill_wm() {
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 }
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	kill_wm
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 
 # probe_case <inset> <color> <tag>: launch one full-screen guest window
 # of that geometry inset, click OFF px inside its visible top-left, and

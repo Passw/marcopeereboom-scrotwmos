@@ -52,12 +52,16 @@ echo "=== test_vmm_brk under musl ($MUSLROOT) ==="
 # trap is armed before the first mount, as in mk-musl-swmwl.sh.
 mounted=""
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	for m in $mounted; do
 		umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
 	done
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 for pair in "$REPO:/scrotwmos" "/dev:/dev" "/proc:/proc"; do
 	src=${pair%:*}
 	dst="$MUSLROOT${pair#*:}"

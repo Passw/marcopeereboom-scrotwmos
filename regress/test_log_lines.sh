@@ -50,6 +50,10 @@ descendants() {
 }
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# strace still up (skip/early path): stop it, which flushes.
 	if [ -n "$SP" ]; then
 		kill "$SP" 2>/dev/null

@@ -30,6 +30,10 @@ SEATD_WAS_UP=0
 WORKDIR=$(mktemp -d /tmp/swmseat.XXXXXX)
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	if [ -n "$WM_PID" ]; then
 		sudo -n kill "$WM_PID" 2>/dev/null || true
 		_i=0

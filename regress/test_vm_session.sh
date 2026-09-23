@@ -192,6 +192,10 @@ WM_ROOT=""
 SUDO_RAN=""
 VOLDIR=""
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	kill_bounded "$WM_PID" 50
 	# Interrupt during leg 2: the sudo job pid is recorded in
 	# WM_ROOT; sudo forwards TERM to the root compositor.  Never
@@ -1614,9 +1618,11 @@ else
 	# 0600 to the invoking user is refused.  The volume directory is
 	# made passable, not readable: the session reaches its own disk
 	# by name and lists nothing.
-	chmod 0711 "$VOLDIR"
-	sudo -n chown 500001:500001 "$DISK"
-	sudo -n chown 500002:500002 "$DISK2"
+	# The uids are the config's session_uid[vm1] and [vm2].
+	chmod 0711 "$VOLDIR" &&
+	    sudo -n chown 500001:500001 "$DISK" &&
+	    sudo -n chown 500002:500002 "$DISK2" ||
+	    echo "    cannot give the disks to their sessions; the launch will say so"
 	LOG="$WORKDIR/wm-priv.log"
 	SERIAL="$WORKDIR/serial-priv.log"
 	sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \

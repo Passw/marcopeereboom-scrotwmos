@@ -49,6 +49,10 @@ cp -p "$KDIR/guest-std.fragment" "$FRAG"
 cp -p "$FRAG" "$WORK/fragment.orig"
 export KERNEL_FRAGMENT="$FRAG"
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# The fragment this suite edits is its own copy, so the tree
 	# needs nothing put back.  This suite remakes the agent on purpose, which leaves it newer
 	# than the blob that carries it — exactly what those guards are
@@ -59,7 +63,7 @@ cleanup() {
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 
 # ── The blob is a function of its inputs ────────────────────────────
 

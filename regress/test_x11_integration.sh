@@ -29,6 +29,10 @@ CLIENT_PIDS=""
 TMPCONF=""
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# Kill clients first, then WM, then Xvfb. By PID only.
 	for pid in $CLIENT_PIDS; do
 		kill "$pid" 2>/dev/null || true

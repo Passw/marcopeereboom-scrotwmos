@@ -38,6 +38,10 @@ WORKDIR=$(mktemp -d)
 SHOTS="$(cd "$(dirname "$0")" && pwd)/screenshots"
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	if [ -n "$GVIM_PID" ]; then
 		kill "$GVIM_PID" 2>/dev/null || true
 		wait "$GVIM_PID" 2>/dev/null || true

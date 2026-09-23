@@ -139,7 +139,11 @@ SERIAL="$WORKDIR/serial.log"
 WM_ROOT=""
 VOLDIR=""
 cleanup() {
-	trap - EXIT INT TERM HUP
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
+	trap - EXIT
 	kill_bounded "$WM_ROOT" 50
 	[ -n "$VOLDIR" ] && rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORKDIR" 2>/dev/null || rm -rf "$WORKDIR"

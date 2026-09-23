@@ -34,6 +34,10 @@ MKPID=""
 
 MNT=""
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# A backgrounded mkvolume runs as root: the caller cannot signal
 	# it, so ask root to, and never leave one behind.
 	if [ -n "$MKPID" ]; then

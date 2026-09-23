@@ -35,10 +35,14 @@ command -v ping >/dev/null 2>&1 || skip "ping not installed"
 
 R=swmisoR$$; A=swmisoA$$; G=swmisoG$$; I=swmisoI$$
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	for n in $R $A $G $I; do ip netns del "$n" 2>/dev/null; done
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 
 for n in $R $A $G $I; do
 	ip netns add "$n" || skip "cannot create a network namespace"

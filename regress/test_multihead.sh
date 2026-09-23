@@ -58,6 +58,10 @@ PLAN=10
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/multihead.XXXXXX")
 WM_PID=""
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	if [ -n "$WM_PID" ]; then
 		kill "$WM_PID" 2> /dev/null || true
 		wait "$WM_PID" 2> /dev/null || true
@@ -65,7 +69,7 @@ cleanup() {
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 
 cat > "$WORK/swm.conf" <<EOF
 bar_enabled		= 0

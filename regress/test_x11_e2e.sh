@@ -33,6 +33,10 @@ CA=""
 CB=""
 
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	[ -n "$CA" ] && kill "$CA" 2>/dev/null
 	[ -n "$CB" ] && kill "$CB" 2>/dev/null
 	[ -n "$WM_PID" ] && kill "$WM_PID" 2>/dev/null

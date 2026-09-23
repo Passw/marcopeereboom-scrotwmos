@@ -171,6 +171,10 @@ WORK=$(mktemp -d .mkvolume.XXXXXX) || die "cannot make a directory beside $VOL"
 exec 9< "$WORK" || die "cannot open the work directory"
 MOUNTED=""
 cleanup() {
+	# A second signal ends what cleanup runs, never cleanup: the signal
+	# trap's exit would end the shell here.  Caught, not ignored, so the
+	# commands below still take a signal.
+	trap : INT TERM HUP
 	# Through the descriptors by the builtin, then relative.
 	if [ -n "$MOUNTED" ]; then
 		cd /proc/self/fd/9 || return
