@@ -380,8 +380,16 @@ fi
 if [ ! -f "$AGENT" ] || [ ! -f "$AGENT.debug" ] || [ "$FULL" -nt "$AGENT" ]; then
 	objcopy --only-keep-debug "$FULL" "$AGENT.debug.tmp"
 	objcopy --strip-all "$FULL" "$AGENT.tmp"
-	mv "$AGENT.debug.tmp" "$AGENT.debug"
-	mv "$AGENT.tmp" "$AGENT"
+	# Replaced only when the bytes change, like the kernel's blob: the
+	# suites judge the blob by the agent's age, and an agent rewritten
+	# with the same bytes reads as newer than a blob that carries it.
+	for _f in "$AGENT.debug" "$AGENT"; do
+		if cmp -s "$_f.tmp" "$_f"; then
+			rm -f "$_f.tmp"
+		else
+			mv "$_f.tmp" "$_f"
+		fi
+	done
 fi
 [ -s "$AGENT" ] && [ -s "$AGENT.debug" ] ||
 	die "the agent or its symbols did not survive the split"
