@@ -213,6 +213,8 @@ void_apps() {
 	# TLS works.  galculator and mousepad are the two small GTK apps the
 	# container e2e suite renders (test_container_e2e.sh 5c and 5d); a
 	# rootfs without them skips those checks instead of running them.
+	# iputils (ping), curl, vim and binutils make a shell in the session
+	# useful on its own: reach the network, fetch, edit, look at a binary.
 	# golang is deliberately not here.
 	#
 	# Chromium runs with NO flags -- `chromium` bare.  It defaults to X11
@@ -244,7 +246,8 @@ void_apps() {
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
 	    chromium firefox gvim tmux mesa-dri ca-certificates \
-	    galculator mousepad
+	    galculator mousepad \
+	    iputils curl vim binutils
 }
 
 void_locale() {
