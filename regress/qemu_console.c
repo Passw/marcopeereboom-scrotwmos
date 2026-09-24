@@ -46,7 +46,7 @@
  *                     [--expect PAT (--send V | --send-env VAR)]...
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
- *                     [--max-answers N] [--viommu] [--usb-disk]
+ *                     [--max-answers N] [--viommu] [--usb-disk] [--net]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --powerdown]...
  *
@@ -54,6 +54,11 @@
  * controller), not virtio, as the appliance's stick is on metal: the
  * kernel finds it only after USB enumeration and usb-storage's settle
  * delay, where a virtio disk is there at once.
+ *
+ * --net: a virtio NIC on qemu's user network, whose DHCP server hands out
+ * 10.0.2.15/24, router 10.0.2.2, name server 10.0.2.3.  A TCP connection to
+ * 10.0.2.100:80 gets one HTTP answer, "swm-net-ok": a session proves it
+ * reached the network without the host's.
  *
  * --viommu: an Intel vIOMMU (VT-d) with interrupt remapping, so the dom0's
  * own IOMMU policy can be seen at work.  The virtio disks and GPU then
@@ -91,8 +96,9 @@
 #include <unistd.h>
 
 #define READ_CHUNK	4096
-/* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk + 8 viommu + 2*8 --disk + NULL */
-#define QARGV_MAX	62
+/* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk + 12 viommu + 4 net + 2*8 --disk
+ * + NULL */
+#define QARGV_MAX	70
 #define MAX_RULES	8
 #define MAX_STEPS	24
 
@@ -494,7 +500,7 @@ main(int argc, char **argv)
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
-	int		 usb_disk = 0;
+	int		 usb_disk = 0, net = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	pid_t		 pid;
@@ -551,6 +557,8 @@ main(int argc, char **argv)
 			usb_kbd = 1;
 		else if (strcmp(argv[i], "--usb-disk") == 0)
 			usb_disk = 1;
+		else if (strcmp(argv[i], "--net") == 0)
+			net = 1;
 		else if (strcmp(argv[i], "--usb-hcd") == 0)
 			usb_hcd = 1;	/* xHCI at boot, no device (for hotplug) */
 		else if (strcmp(argv[i], "--hotplug-after-marker") == 0)
@@ -612,7 +620,7 @@ main(int argc, char **argv)
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
 		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
-		    "[--usb-disk]");
+		    "[--usb-disk] [--net]");
 	if ((img == NULL) == (esp == NULL))
 		errx(2, "exactly one of --img or --esp is required");
 	if (mem == 0)
@@ -643,6 +651,18 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"virtio-blk-pci.iommu_platform=on");
 		qadd(qargv, &qn, (char *)"-global");
 		qadd(qargv, &qn, (char *)"virtio-gpu-pci.iommu_platform=on");
+		qadd(qargv, &qn, (char *)"-global");
+		qadd(qargv, &qn, (char *)"virtio-net-pci.disable-legacy=on");
+		qadd(qargv, &qn, (char *)"-global");
+		qadd(qargv, &qn, (char *)"virtio-net-pci.iommu_platform=on");
+	}
+	if (net) {
+		/* guestfwd's cmd runs per connection, on the socket. */
+		qadd(qargv, &qn, (char *)"-netdev");
+		qadd(qargv, &qn, (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
+		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"virtio-net-pci,netdev=n0");
 	}
 	if (snprintf(memarg, sizeof(memarg), "%d", mem) >= (int)sizeof(memarg))
 		errx(2, "mem too long");

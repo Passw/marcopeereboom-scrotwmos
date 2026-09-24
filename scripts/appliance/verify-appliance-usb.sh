@@ -33,6 +33,10 @@
 #     ab.a, marcob ab.b, which the monitor's log names -- and the world's
 #     home with its own key: marco and marcob both open ab.home, so they
 #     hold one master's home key;
+#   the dom0's DHCP client takes qemu's user-network lease (qemu_console
+#     --net: 10.0.2.15/24, router 10.0.2.2), and on the first slot the
+#     session reads the dom0's resolver file and fetches qemu's 10.0.2.100
+#     (the MOD+Shift+F9 probe, read back off the home);
 #   the session launches from the decrypted image -- a container, or for the
 #     decoy a VM whose disk is the mapped image, booted on the packaged
 #     guest-std blob the launcher verified, its guest answering the bus;
@@ -195,6 +199,34 @@ decoy_ram_why() {
 	done
 }
 
+# <boot log>: the dom0's DHCP client bound qemu's user network (--net):
+# one engine started, the lease applied, and no engine died.  Why not.
+dhcp_why() {
+	tr -d '\r' < "$1" > "$W/dhcp.log"
+	grep -aqE 'monitor: dhcp: [a-z0-9]+ 10\.0\.2\.15/24, router 10\.0\.2\.2, 1 name server$' "$W/dhcp.log" ||
+	    { echo "the dom0 took no DHCP address"; return; }
+	[ "$(grep -acE 'monitor: dhcp: [a-z0-9]+$' "$W/dhcp.log")" = 1 ] ||
+	    { echo "the DHCP engine was started more than once"; return; }
+	! grep -aqE 'monitor: dhcp: .*(engine (exited|killed)|refused)' "$W/dhcp.log" ||
+	    echo "the DHCP engine died or was refused"
+}
+
+# <net probe> <mountinfo probe>: the session reads the dom0's resolver file
+# (the DHCP client's, bound read-only over the image's own), routes by the
+# lease's default route, and reached qemu's 10.0.2.100.  Why not.
+net_probe_why() {
+	[ -s "$1" ] || { echo "no network probe from the session"; return; }
+	grep -qx "# written by the dom0 DHCP client" "$1" &&
+	    grep -qx "nameserver 10.0.2.3" "$1" ||
+	    { echo "the session does not see the dom0's resolver file"; return; }
+	awk '$5 == "/etc/resolv.conf" { split($6, o, ","); if (o[1] == "ro") ok = 1 }
+	    END { exit !ok }' "$2" ||
+	    { echo "the resolver file is not bound read-only"; return; }
+	grep -qE '^[a-z0-9]+[[:space:]]+00000000[[:space:]]+0202000A[[:space:]]' "$1" ||
+	    { echo "no default route via 10.0.2.2 in the session"; return; }
+	grep -qx "swm-net-ok" "$1" || echo "the session did not reach the network"
+}
+
 # <mountinfo probe>: the root is read-only and takes no write; the home is
 # read-write, nosuid, nodev.  Why not, or nothing.
 probe_why() {
@@ -239,7 +271,7 @@ boot_world() {
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
-	    timeout 420 "$DRIVER" --img "$IMG" --usb-disk --ovmf "$OVMF" \
+	    timeout 420 "$DRIVER" --img "$IMG" --usb-disk --net --ovmf "$OVMF" \
 	    --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
@@ -247,6 +279,7 @@ boot_world() {
 	    --settle 12 \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -263,6 +296,7 @@ boot_world() {
 	[ -n "$_why" ] || [ "$_iso" = vm ] ||
 	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
+	[ -n "$_why" ] || _why=$(dhcp_why "$_log")
 	[ -n "$_why" ] || [ "$(bar_rgb "$_desk")" = "$_rgb" ] ||
 	    _why="bar $(bar_rgb "$_desk"), not this UKI's $_rgb"
 	if [ -z "$_why" ]; then
@@ -311,6 +345,9 @@ boot_world() {
 			_why="firefox left no profile in the world's own home"
 		elif _pw=$(probe_why "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
 			_why=$_pw
+		elif _pw=$(net_probe_why "$W/bootlog/net.probe" "$W/bootlog/mnt.probe") && [ -n "$_pw" ]; then
+			sed 's/^/    net: /' "$W/bootlog/net.probe" 2>/dev/null
+			_why=$_pw
 		else
 			cp "$W"/bootlog/boot-*.log "$OUTDIR/"
 		fi
@@ -325,7 +362,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + root '$_root' as a $_iso, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + root '$_root' as a $_iso, a DHCP address, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

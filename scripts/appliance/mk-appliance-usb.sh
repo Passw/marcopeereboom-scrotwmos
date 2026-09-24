@@ -144,9 +144,17 @@ bind[poweroff]		= XF86PowerOff
 allow_hotplug		= 1
 boot_log		= 1
 # TEST STICK: MOD+Shift+F9 records what the session sees mounted and whether
-# its root takes a write, into its home, for the stick proof to read back.
+# its root takes a write; MOD+Shift+F10 its resolver file, its routes, and
+# what it fetches from the proof's qemu (10.0.2.100, qemu_console --net).
+# Both into its home, for the stick proof to read back.  Two programs: a
+# spawn command is at most BUS_SPAWN_CMD_MAX bytes.
 program[probe]		= sh -c 'cat /proc/self/mountinfo > "\$HOME/mnt.probe"; if touch /.probe 2>/dev/null; then echo root-rw; else echo root-ro; fi >> "\$HOME/mnt.probe"'
 bind[probe]		= MOD+Shift+F9
+program[netprobe]	= sh -c '{ cat /etc/resolv.conf /proc/net/route; for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 3 http://10.0.2.100/ && break; sleep 1; done; } > "\$HOME/net.probe" 2>&1'
+bind[netprobe]		= MOD+Shift+F10
+# The dom0 takes a wired address itself (the monitor's DHCP client); the
+# container on the host network reads its resolver file through the bind.
+dhcp			= 1
 session_isolation[$_sess]	= $_iso
 session_image[$_sess]	= /swmdata/images/$_root
 session_uid[$_sess]	= 500001
@@ -173,6 +181,8 @@ CONF
 	fi
 	case $_iso in
 	container)
+		# The container shares the dom0's network (host) and reads the
+		# resolver file the dom0's DHCP client writes, bound read-only.
 		cat >> "$CONFDIR/$_user.conf" <<CONF
 session_daemon[$_sess]	= /opt/scrotwmd/scrotwmd
 session_net[$_sess]	= host
@@ -180,6 +190,7 @@ session_gpu[$_sess]	= 0
 session_env[$_sess]	= TERM=foot
 session_pids_max[$_sess]	= 512
 session_mem_max[$_sess]	= 4G
+session_mount[$_sess]	= /etc/resolv.conf /etc/resolv.conf ro
 CONF
 		# The world's home, read-write at /home/<session> inside the
 		# read-only root (the launcher's default HOME for a home).
