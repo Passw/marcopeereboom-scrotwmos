@@ -435,17 +435,21 @@ setconfregion(uint8_t asop, const char *selector, const char *value,
 }
 
 /*
- * setautorun: handle autorun config option.
- *
- * Forks and spawns a command on a specified workspace.
+ * Set at the start (main.c) and kept across restart(), which re-execs:
+ * only the environment crosses an exec.  A reload in place finds it
+ * set too.
  */
 int
 swm_started(void)
 {
-	/* The re-exec's marker: only the environment crosses an exec. */
 	return (getenv("SWM_STARTED") != NULL);
 }
 
+/*
+ * setautorun: handle autorun config option.
+ *
+ * Forks and spawns a command on a specified workspace.
+ */
 int
 setautorun(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
@@ -459,7 +463,7 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 	(void)selector;
 	(void)flags;
 
-	if (getenv("SWM_STARTED") || getenv("SWM_RESTART"))
+	if (swm_started() || getenv("SWM_RESTART"))
 		return (0);
 
 	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
@@ -549,7 +553,7 @@ setlayout(uint8_t asop, const char *selector, const char *value,
 	(void)selector;
 	(void)flags;
 
-	if (getenv("SWM_STARTED"))
+	if (swm_started())
 		return (0);
 
 	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))

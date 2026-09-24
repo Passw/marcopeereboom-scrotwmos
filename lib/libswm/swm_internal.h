@@ -946,8 +946,9 @@ int		setconfsession(uint8_t, const char *, const char *, int,
  * reload or a restart, and the keys that act once (autorun, layout,
  * workspace names) keep what is running.  Each backend answers the way
  * it restarts: swm-x11 re-execs, so only its environment crosses, and it
- * reads SWM_STARTED; swm-wl reloads in place and never re-execs, so it
- * keeps a flag and never writes its environment.
+ * reads the SWM_STARTED it set at its start (a reload in place finds it
+ * set too); swm-wl reloads in place and never re-execs, so it keeps a
+ * flag and never writes its environment.
  */
 int		swm_started(void);
 
