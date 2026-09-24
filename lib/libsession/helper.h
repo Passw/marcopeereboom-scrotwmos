@@ -47,7 +47,13 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 #define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		11	/* v11: screen-verify RPC (monitor-held hash) */
+#define HELPER_VERSION		12	/* v12: + the home image (session_home) */
+/*
+ * The CREATE request's fixed strings, in wire order: name, rootfs, image,
+ * home, daemon, kernel, initrd, disk, share_dir.  One count for the
+ * serializer and the deserializer, so the two cannot drift apart together.
+ */
+#define HELPER_FIXED_STRINGS	9
 
 /* Notification event types. */
 #define HELPER_CHILD_EXITED	1

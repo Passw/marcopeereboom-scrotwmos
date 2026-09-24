@@ -270,6 +270,7 @@ session_cfg_cleanup(struct swm_screen *s)
 		TAILQ_REMOVE(&s->sessions, ss, entry);
 		free(ss->rootfs);
 		free(ss->image);
+		free(ss->home);
 		free(ss->daemon_path);
 		free(ss->kernel);
 		free(ss->initrd);

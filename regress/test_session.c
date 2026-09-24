@@ -128,6 +128,54 @@ default_config(struct session_config *cfg)
 
 /* --- Validation tests (unprivileged) --- */
 
+/*
+ * A world's home: /home/<name> and nothing else, whatever HOME the
+ * (compositor's) environment says; only for a container rooted on an image;
+ * never the root image itself.
+ */
+static void
+test_validate_home(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256], hdir[SESSION_PATH_MAX];
+
+	TEST(validate_home);
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.name = "ab";
+	cfg.rootfs = NULL;
+	cfg.image = "/swmdata/images/ab.a";
+	cfg.home = "/swmdata/images/ab.home";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+	cfg.envp[0] = "HOME=/home/ab";
+	cfg.nenvp = 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "validate: HOME=/home/<name> with a home is fine");
+	cfg.envp[0] = "HOME=/etc";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "HOME=/home/ab") != NULL,
+	    "validate: a foreign HOME with a home is refused");
+	ASSERT(session_home_path(&cfg, hdir, sizeof(hdir)) == 0 &&
+	    strcmp(hdir, "/home/ab") == 0,
+	    "home path: /home/<name>, never the environment's HOME");
+	cfg.nenvp = 0;
+	cfg.home = cfg.image;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "validate: a home that is the root image is refused");
+	cfg.home = "/swmdata/images/ab.home";
+	cfg.image = NULL;
+	cfg.rootfs = "/tmp/scrotwm-test-rootfs";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "validate: a home without a root image is refused");
+	cfg.image = "/swmdata/images/ab.a";
+	cfg.rootfs = NULL;
+	cfg.kind = SESSION_KIND_VM;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "validate: a VM with a home is refused (its home is its image)");
+	PASS();
+}
+
 /* --- A VM's files: the paths as named, the opens as made --- */
 
 /* Count our open descriptors: a failed open must leave none behind. */
@@ -983,14 +1031,55 @@ test_flip_helpers(void)
 	ASSERT(npath == 1 && strcmp(envp[4], "LANG=en_US.UTF-8") == 0,
 	    "envp: the config's LANG wins, and only once");
 
-	/* A full caller env still fits with the default added. */
+	/* A container with a home and no HOME gets /home/<name>. */
+	cfg.name = "ab";
+	cfg.home = "/swmdata/images/ab.home";
+	cfg.envp[2] = "BAZ=1";
+	cfg.nenvp = 3;
+	child_build_envp(&cfg, envp, path, xdg);
+	for (i = npath = 0; envp[i] != NULL; i++)
+		if (strcmp(envp[i], "HOME=/home/ab") == 0)
+			npath++;
+	ASSERT(npath == 1, "envp: a home and no HOME gets HOME=/home/<name>");
+	for (i = npath = 0; envp[i] != NULL; i++)
+		if (strncmp(envp[i], "HOME=", 5) == 0)
+			npath++;
+	ASSERT(npath == 1, "envp: one HOME, no more");
+	/* The config's own HOME=/home/<name> is kept, once. */
+	cfg.envp[2] = "HOME=/home/ab";
+	child_build_envp(&cfg, envp, path, xdg);
+	for (i = npath = 0; envp[i] != NULL; i++)
+		if (strncmp(envp[i], "HOME=", 5) == 0)
+			npath++;
+	ASSERT(npath == 1 && strcmp(envp[4], "HOME=/home/ab") == 0,
+	    "envp: the config's HOME is kept, and only once");
+	/* A daemon with a home field gets no HOME made up. */
+	cfg.kind = SESSION_KIND_DAEMON;
+	cfg.envp[2] = "BAZ=1";
+	child_build_envp(&cfg, envp, path, xdg);
+	for (i = npath = 0; envp[i] != NULL; i++)
+		if (strncmp(envp[i], "HOME=", 5) == 0)
+			npath++;
+	ASSERT(npath == 0, "envp: only a container gets a home's HOME");
+	cfg.kind = SESSION_KIND_CONTAINER;
+	/* No home: no HOME is made up. */
+	cfg.home = NULL;
+	cfg.envp[2] = "BAZ=1";
+	child_build_envp(&cfg, envp, path, xdg);
+	for (i = npath = 0; envp[i] != NULL; i++)
+		if (strncmp(envp[i], "HOME=", 5) == 0)
+			npath++;
+	ASSERT(npath == 0, "envp: a session with no home gets no HOME");
+
+	/* A full caller env still fits with every default added. */
+	cfg.home = "/swmdata/images/ab.home";
 	for (i = 0; i < SESSION_ENV_MAX; i++)
 		cfg.envp[i] = "X=1";
 	cfg.nenvp = SESSION_ENV_MAX;
 	child_build_envp(&cfg, envp, path, xdg);
 	ASSERT(envp[SESSION_ENVP_MAX - 2] != NULL &&
 	    envp[SESSION_ENVP_MAX - 1] == NULL,
-	    "envp: a full env plus PATH, XDG, SHELL and LANG fits");
+	    "envp: a full env plus PATH, XDG, SHELL, LANG and HOME fits");
 
 	tests_passed++;
 	printf("PASS: run_uid flip helpers\n");
@@ -3546,6 +3635,7 @@ main(int argc, char *argv[])
 	test_validate_rootfs_nonexistent();
 	test_validate_rootfs_empty_dir();
 	test_validate_rootfs_valid();
+	test_validate_home();
 	test_validate_rootfs_not_a_directory();
 	test_validate_rootfs_relative();
 

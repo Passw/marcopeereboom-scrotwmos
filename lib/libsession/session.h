@@ -88,8 +88,8 @@
  * volume gets when nothing asks for another (mkvolume.sh).
  */
 #define SESSION_DEFAULT_LANG	"C.UTF-8"
-/* A child's envp: the caller's entries, PATH, XDG, SHELL, LANG, NULL. */
-#define SESSION_ENVP_MAX	(SESSION_ENV_MAX + 5)
+/* A child's envp: the caller's entries, PATH, XDG, SHELL, LANG, HOME, NULL. */
+#define SESSION_ENVP_MAX	(SESSION_ENV_MAX + 6)
 #define SESSION_HASH_MAX	65	/* sha256: 64 hex digits and a NUL */
 
 /*
@@ -222,7 +222,9 @@ struct session_config {
 	/*
 	 * The `image` key is NOT here and NEVER crosses the wire: the root
 	 * monitor holds the world master (monitor_keys.c, read from the boot
-	 * handoff) and derives keys_data_key(master, name) itself at image-open.
+	 * handoff) and derives keys_data_key(master, label) itself at image-open,
+	 * the label being the image's path in the store (the session name, for
+	 * an image named after its session).
 	 * The compositor only names the image; no session key touches the
 	 * unprivileged process or the privsep socket.
 	 */
@@ -233,6 +235,16 @@ struct session_config {
 	 * cfg.  Empty when there is no image.
 	 */
 	char			 image_node[SESSION_PATH_MAX];
+	/*
+	 * The world's home image (M7, /home sliced off): a second encrypted
+	 * image, mounted read-write at the session's HOME inside the
+	 * read-only root.  A container on an image only.  Its key is not the
+	 * root's: 64 random bytes sealed on the ESP under each world that may
+	 * open it (the A/B world and rescue), handed to the monitor in the
+	 * boot handoff.  home_node is its mapper node, filled like image_node.
+	 */
+	const char		*home;		/* the home image path */
+	char			 home_node[SESSION_PATH_MAX];
 	const char		*socket_path;	/* unused in custom mode */
 	const char		*daemon_path;	/* binary to exec (inside rootfs) */
 	/*
@@ -436,7 +448,16 @@ int	session_share_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_share_close(struct session_config *cfg);
 void	session_dbus_system_start(void);
-void	session_user_ensure(uid_t uid, gid_t gid, const char *name);
+void	session_user_ensure(uid_t uid, gid_t gid, const char *name,
+	    const char *home, const char *shell);
+/*
+ * Where a session's home is: its HOME, when its environment names one,
+ * else /home/<name>.  The home image mounts there, the read-only pass
+ * leaves it writable, and the passwd record names it.  0, or -1 if it
+ * does not fit out.
+ */
+int	session_home_path(const struct session_config *cfg, char *out,
+	    size_t outlen);
 
 /*
  * A template's one-writer lock, held by the monitor.  _lock reopens the

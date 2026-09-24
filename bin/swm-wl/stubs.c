@@ -1070,6 +1070,10 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			free(ss->image);
 			ss->image = expand_tilde(value);
 			break;
+		case SWM_S_SESSION_HOME:
+			free(ss->home);
+			ss->home = expand_tilde(value);
+			break;
 		case SWM_S_SESSION_DAEMON:
 			free(ss->daemon_path);
 			ss->daemon_path = expand_tilde(value);

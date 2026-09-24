@@ -83,7 +83,7 @@ test_bus_mode_minimal(void)
 	    "serialize failed");
 	ASSERT(hdr.magic == HELPER_MAGIC_REQ, "bad magic");
 	ASSERT(hdr.version == HELPER_VERSION, "bad version");
-	ASSERT(hdr.nstrings == 8, "expected 8 strings for bus mode");
+	ASSERT(hdr.nstrings == 9, "expected 9 strings for bus mode");
 	ASSERT(hdr.nargv == 0, "bus mode should have nargv=0");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -154,7 +154,7 @@ test_full_config(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 8 + 4 + 2, "expected 14 strings");
+	ASSERT(hdr.nstrings == 9 + 4 + 2, "expected 15 strings");
 	ASSERT(hdr.nmounts == 2, "nmounts");
 	ASSERT(hdr.nenvp == 2, "nenvp");
 
@@ -225,7 +225,7 @@ test_custom_mode(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nargv == 3, "expected 3 argv entries");
-	ASSERT(hdr.nstrings == 8 + 3, "expected 11 strings");
+	ASSERT(hdr.nstrings == 9 + 3, "expected 12 strings");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -260,9 +260,9 @@ test_empty_strings(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	/* Three named empty, image, a VM's three paths and share_dir unnamed:
-	 * eight NULs. */
-	ASSERT(hdr.str_total == 8, "8 empty strings = 8 NUL bytes");
+	/* Three named empty; image, home, a VM's three paths and share_dir
+	 * unnamed: nine NULs. */
+	ASSERT(hdr.str_total == 9, "9 empty strings = 9 NUL bytes");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
@@ -270,6 +270,8 @@ test_empty_strings(void)
 	ASSERT_STR(out.name, "", "name");
 	ASSERT_STR(out.rootfs, "", "rootfs");
 	ASSERT_STR(out.daemon_path, "", "daemon_path");
+	ASSERT(out.image == NULL && out.home == NULL,
+	    "no image, no home: both come back NULL");
 	/* Share off: the flag is 0 and the empty share_dir comes back NULL. */
 	ASSERT(out.share == 0, "share off round-trips as 0");
 	ASSERT(out.share_dir == NULL, "an empty share_dir comes back NULL");
@@ -304,6 +306,7 @@ test_null_strings(void)
 	ASSERT_STR(out.name, "", "NULL serialized as empty");
 	ASSERT_STR(out.rootfs, "", "NULL serialized as empty");
 	ASSERT_STR(out.daemon_path, "", "NULL serialized as empty");
+	ASSERT(out.home == NULL, "a NULL home comes back NULL");
 
 	free(strtab);
 	PASS("test_null_strings");
@@ -323,16 +326,33 @@ test_image_path(void)
 	size_t			 strtab_len;
 	char			 errbuf[256];
 
+	size_t			 i, nuls;
+
 	memset(&in, 0, sizeof(in));
 	in.name = "vault";
 	in.image = "/swmdata/images/vault";
+	in.home = "/swmdata/images/vault.home";
+	in.daemon_path = "/opt/scrotwmd/scrotwmd";
 	in.kind = SESSION_KIND_CONTAINER;
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
+	/*
+	 * The count, independent of the code that makes it: one NUL ends
+	 * every string in the table, so the NULs are the strings.
+	 */
+	for (i = nuls = 0; i < strtab_len; i++)
+		if (strtab[i] == '\0')
+			nuls++;
+	ASSERT(nuls == hdr.nstrings && hdr.nstrings == 9,
+	    "the table holds as many strings as the header says, 9");
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
+	/* Each back in its own field: order, not just presence. */
 	ASSERT_STR(out.image, "/swmdata/images/vault", "image path roundtrip");
+	ASSERT_STR(out.home, "/swmdata/images/vault.home", "home path roundtrip");
+	ASSERT_STR(out.daemon_path, "/opt/scrotwmd/scrotwmd",
+	    "the daemon after the home, in its own field");
 
 	free(strtab);
 	PASS("test_image_path");
@@ -371,7 +391,7 @@ test_max_mounts(void)
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
 	ASSERT(hdr.nmounts == SESSION_MOUNTS_MAX, "nmounts");
-	ASSERT(hdr.nstrings == 8 + 2 * SESSION_MOUNTS_MAX,
+	ASSERT(hdr.nstrings == 9 + 2 * SESSION_MOUNTS_MAX,
 	    "string count");
 
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
@@ -433,7 +453,7 @@ test_vm_files(void)
 
 	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
 	    "serialize failed");
-	ASSERT(hdr.nstrings == 8, "expected 8 strings");
+	ASSERT(hdr.nstrings == 9, "expected 9 strings");
 	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
 	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
 	ASSERT_STR(out.kernel_path, "/boot/vmlinuz", "kernel_path mismatch");

@@ -387,6 +387,7 @@ struct swm_session {
 	int			 resume;	/* clear a crash-dirty template */
 	char			*rootfs;
 	char			*image;		/* encrypted session image */
+	char			*home;		/* the world's home image */
 	char			*daemon_path;
 	/*
 	 * A VM's files, by path: a kernel and initramfs to boot in
@@ -421,6 +422,7 @@ enum {
 	SWM_S_SESSION_NET,
 	SWM_S_SESSION_ROOTFS,
 	SWM_S_SESSION_IMAGE,
+	SWM_S_SESSION_HOME,
 	SWM_S_SESSION_DAEMON,
 	SWM_S_SESSION_ENV,
 	SWM_S_SESSION_GPU,

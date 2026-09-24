@@ -90,6 +90,9 @@ struct monitor_session {
 	 */
 	int		have_dc;
 	struct dmcrypt	dc;
+	/* The world's home image, mapped the same way (session_home). */
+	int		have_dc_home;
+	struct dmcrypt	dc_home;
 };
 
 int				privsep_monitor_fd = -1;
@@ -312,6 +315,28 @@ path_has_dotdot(const char *path)
 }
 
 /*
+ * An image path in one spelling only: absolute, no empty, "." or ".."
+ * component, no trailing '/'.  The image's key label is its path in the
+ * store, so two spellings of one file would be two keys for it.
+ */
+static int
+image_path_canonical(const char *path)
+{
+	const char	*p;
+
+	if (path == NULL || path[0] != '/' || path_has_dotdot(path))
+		return (0);
+	for (p = path; *p != '\0'; p++) {
+		if (*p != '/')
+			continue;
+		if (p[1] == '\0' || p[1] == '/' ||
+		    (p[1] == '.' && (p[2] == '\0' || p[2] == '/')))
+			return (0);
+	}
+	return (1);
+}
+
+/*
  * Validate deserialized session_config.  The monitor runs as root —
  * it must not trust any input from the unprivileged compositor.
  */
@@ -378,6 +403,30 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 	}
 
 	/*
+	 * The world's home image: the same gate as the image below, and
+	 * only for a container rooted on an image -- the home is mounted into
+	 * that read-only root.  A VM's home lives inside its own image.
+	 */
+	if (cfg->home != NULL && cfg->home[0] != '\0') {
+		if (!image_path_canonical(cfg->home)) {
+			(void)snprintf(errbuf, errlen,
+			    "home must be one absolute canonical path");
+			return (-1);
+		}
+		if (cfg->image != NULL && strcmp(cfg->home, cfg->image) == 0) {
+			(void)snprintf(errbuf, errlen,
+			    "home is an image of its own, not the root's");
+			return (-1);
+		}
+		if (cfg->kind != SESSION_KIND_CONTAINER || cfg->image == NULL ||
+		    cfg->image[0] == '\0') {
+			(void)snprintf(errbuf, errlen,
+			    "home is for a container rooted on an image");
+			return (-1);
+		}
+	}
+
+	/*
 	 * Encrypted session image: absolute, no traversal.  The
 	 * compositor is unprivileged and the monitor will open this path as
 	 * root, so it must be validated here like every other path.  Absolute
@@ -387,6 +436,11 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 	if (cfg->image != NULL && cfg->image[0] != '\0') {
 		if (cfg->image[0] != '/') {
 			(void)snprintf(errbuf, errlen, "image must be absolute");
+			return (-1);
+		}
+		if (!image_path_canonical(cfg->image)) {
+			(void)snprintf(errbuf, errlen,
+			    "image must be one canonical path (its key label)");
 			return (-1);
 		}
 		if (path_has_dotdot(cfg->image)) {
@@ -552,6 +606,10 @@ monitor_alloc_session(void)
 static void
 monitor_session_release_dc(struct monitor_session *ms)
 {
+	if (ms->have_dc_home) {
+		(void)dmcrypt_close(&ms->dc_home);
+		ms->have_dc_home = 0;
+	}
 	if (!ms->have_dc)
 		return;
 	(void)dmcrypt_close(&ms->dc);
@@ -932,21 +990,63 @@ monitor_disks_open(void)
 }
 
 /*
+ * Open and map one encrypted image under the image store at node, into dc.
+ * A short bounded retry: a just-torn-down mapping of the same image can
+ * briefly still hold the one-writer flock (the loop's fput of the backing
+ * file can be deferred past dmcrypt_close), so a fast "destroy world X;
+ * recreate world X" would otherwise fail spuriously on flock.  A handful
+ * of short waits covers that window; a genuinely bad image just fails
+ * after them.  Returns 0, or -1 with errbuf filled and dc unused.
+ */
+static int
+monitor_image_map(const char *path, const uint8_t *key, size_t keylen,
+    const char *node, struct dmcrypt *dc, const char *what, char *errbuf,
+    size_t errlen)
+{
+	struct timespec	ts = { 0, 40000000 };	/* 40 ms */
+	int		ifd, tries;
+
+	for (tries = 0; ; tries++) {
+		ifd = monitor_open_image_fd(path, errbuf, errlen);
+		if (ifd < 0)
+			return (-1);	/* confinement/stat error: no retry */
+		/* dmcrypt_open owns ifd (closes it on failure too). */
+		if (dmcrypt_open(ifd, key, keylen, DMCRYPT_LUKS2_OFFSET_SECTORS,
+		    node, dc) == 0)
+			return (0);
+		if (tries >= 4) {
+			(void)snprintf(errbuf, errlen,
+			    "%s: cannot open the dm-crypt mapping", what);
+			return (-1);
+		}
+		(void)nanosleep(&ts, NULL);
+	}
+}
+
+/*
  * Stand up the layer-2 dm-crypt mapping for cfg->image and record it on the
  * monitor session (ms owns the handle for the session's life).  Fills
  * cfg->image_node with the mapper node path the launch path mounts (container)
  * or opens as the disk (VM).  The KEY never came over the wire: the monitor
- * derives it here from its own held world master (monitor_keys_session_key =
- * keys_data_key(master, session-name)), uses it, and wipes it.  Returns 0, or
- * -1 with errbuf filled and ms->have_dc left 0 (nothing to release).
+ * derives it here from its own held world master, uses it, and wipes it.
+ * Its label is the image's path in the store (monitor_keys_session_key =
+ * keys_data_key(master, label)): two images of one session -- the A/B
+ * slots' roots -- are keyed apart, and an image named for its session
+ * keeps the key it had when the label was the session name.  Then the
+ * world's home image, when the session names one, under the home key the
+ * handoff carried.  Returns 0, or -1 with errbuf filled and nothing left
+ * mapped.
  */
 static int
 monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
-	char	node[SESSION_PATH_MAX];
-	uint8_t	key[KEYS_DATA_KEY_LEN];
-	int	ifd, rv = -1;
+	char		 node[SESSION_PATH_MAX];
+	const char	*label;
+	uint8_t		 key[KEYS_DATA_KEY_LEN];
+	uint8_t		 hkey[KEYS_HOME_KEY_LEN];
+	size_t		 rootlen = sizeof(SESSION_IMAGE_ROOT) - 1;
+	int		 rv = -1;
 
 	if (monitor_node_dir(errbuf, errlen) != 0)
 		return (-1);
@@ -955,61 +1055,65 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 		(void)snprintf(errbuf, errlen, "image node path too long");
 		return (-1);
 	}
+	/* monitor_open_image_fd refuses a path outside the store. */
+	label = strncmp(cfg->image, SESSION_IMAGE_ROOT "/", rootlen + 1) == 0 ?
+	    cfg->image + rootlen + 1 : cfg->image;
 
 	/*
-	 * Derive this session's layer-2 key from the monitor's held master --
+	 * Derive this image's layer-2 key from the monitor's held master --
 	 * once, here, wiped on every exit below.  helper_validate already
 	 * refused the image if the monitor holds no master, but check again:
 	 * this is the last gate before a keyless dmcrypt_open.
 	 */
-	if (monitor_keys_session_key(cfg->name, key, sizeof(key)) != 0) {
+	if (monitor_keys_session_key(label, key, sizeof(key)) != 0) {
 		(void)snprintf(errbuf, errlen,
-		    "image %s: cannot derive the world key", cfg->name);
+		    "image %s: cannot derive the key for label '%s'", cfg->name,
+		    label);
 		goto out;	/* key holds no secret on this path; uniform anyway */
 	}
-
-	/*
-	 * Open + map, with a short bounded retry.  A just-torn-down mapping of
-	 * the same image can briefly still hold the one-writer flock (the loop's
-	 * fput of the backing file can be deferred past dmcrypt_close), so a fast
-	 * "destroy world X; recreate world X" would otherwise fail spuriously on
-	 * flock.  A handful of short waits covers that window; a genuinely bad
-	 * image just fails after them.
-	 */
-	{
-		int	tries;
-
-		for (tries = 0; ; tries++) {
-			ifd = monitor_open_image_fd(cfg->image, errbuf, errlen);
-			if (ifd < 0)
-				goto out;	/* confinement/stat error: no retry */
-			/* dmcrypt_open owns ifd (closes it on failure too). */
-			if (dmcrypt_open(ifd, key, sizeof(key),
-			    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &ms->dc) == 0)
-				break;
-			if (tries >= 4) {
-				(void)snprintf(errbuf, errlen,
-				    "image %s: cannot open the dm-crypt mapping",
-				    cfg->name);
-				goto out;
-			}
-			{
-				struct timespec	ts = { 0, 40000000 };	/* 40 ms */
-
-				(void)nanosleep(&ts, NULL);
-			}
-		}
-	}
+	if (monitor_image_map(cfg->image, key, sizeof(key), node, &ms->dc,
+	    cfg->name, errbuf, errlen) != 0)
+		goto out;
 	ms->have_dc = 1;
 	if (strlcpy(cfg->image_node, ms->dc.node, sizeof(cfg->image_node)) >=
 	    sizeof(cfg->image_node)) {
-		monitor_session_release_dc(ms);
 		(void)snprintf(errbuf, errlen, "image node path too long");
 		goto out;
 	}
+
+	if (cfg->home != NULL) {
+		if (monitor_keys_home_key(hkey, sizeof(hkey)) != 0) {
+			(void)snprintf(errbuf, errlen,
+			    "home %s: the boot handoff carried no home key",
+			    cfg->name);
+			goto out;
+		}
+		if (snprintf(node, sizeof(node), "%s/%s.home",
+		    MONITOR_IMAGE_NODE_DIR, cfg->name) >= (int)sizeof(node)) {
+			(void)snprintf(errbuf, errlen, "home node path too long");
+			goto out;
+		}
+		if (monitor_image_map(cfg->home, hkey, sizeof(hkey), node,
+		    &ms->dc_home, "home", errbuf, errlen) != 0)
+			goto out;
+		ms->have_dc_home = 1;
+		if (strlcpy(cfg->home_node, ms->dc_home.node,
+		    sizeof(cfg->home_node)) >= sizeof(cfg->home_node)) {
+			(void)snprintf(errbuf, errlen, "home node path too long");
+			goto out;
+		}
+	}
+	/* Which images, by label: not a secret, and what a proof checks. */
+	warnx("monitor: session %s: root image %s%s%s", cfg->name, label,
+	    cfg->home != NULL ? ", home " : "", cfg->home != NULL ?
+	    cfg->home + (strncmp(cfg->home, SESSION_IMAGE_ROOT "/",
+	    rootlen + 1) == 0 ? rootlen + 1 : 0) : "");
 	rv = 0;
 out:
+	if (rv != 0)
+		monitor_session_release_dc(ms);
 	explicit_bzero(key, sizeof(key));	/* the derived world key */
+	explicit_bzero(hkey, sizeof(hkey));	/* the world's home key */
 	return (rv);
 }
 

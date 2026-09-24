@@ -1509,7 +1509,7 @@ guest_init(void)
 	/* Give the session uid a passwd record, then a D-Bus system bus for
 	 * the guest's programs -- as root PID 1 before the compositor is
 	 * forked; /run is the tmpfs runtime_mounts made. */
-	session_user_ensure(u.uid, u.gid, u.name);
+	session_user_ensure(u.uid, u.gid, u.name, NULL, NULL);
 	session_dbus_system_start();
 
 	if (pipe2(logp, O_CLOEXEC) != 0) {

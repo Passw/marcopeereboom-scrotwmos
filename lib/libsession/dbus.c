@@ -27,6 +27,7 @@
 #include <err.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "lib/libsession/session.h"
@@ -84,19 +85,31 @@ overlay_append(const char *real, const char *tmp, const char *line)
  * container or VM runs its programs as a uid that is not in the rootfs
  * /etc/passwd, and dbus-daemon drops a client whose uid it cannot
  * resolve -- so a browser never reaches the system bus.  getpwuid across
- * the userland wants the same.  Best-effort; must run as root, after the
- * runtime mounts (/run is where the copies go), before the bus and apps.
+ * the userland wants the same.  home and shell make it a real user (a
+ * session with a home: its HOME and its shell); NULL keeps "/" and
+ * nologin, a uid that is only a name.  Best-effort; must run as root,
+ * after the runtime mounts (/run is where the copies go), before the bus
+ * and apps.
  */
 void
-session_user_ensure(uid_t uid, gid_t gid, const char *name)
+session_user_ensure(uid_t uid, gid_t gid, const char *name, const char *home,
+    const char *shell)
 {
-	char	line[256];
+	char	line[256 + 2 * SESSION_PATH_MAX];
 	int	r;
 
 	if (uid == 0 || name == NULL || name[0] == '\0')
 		return;
-	r = snprintf(line, sizeof(line), "%s:x:%u:%u:%s:/:/sbin/nologin\n",
-	    name, (unsigned)uid, (unsigned)gid, name);
+	/*
+	 * A colon or newline would shift the record's fields: then the uid is
+	 * only a name, as before -- the record itself must not go missing.
+	 */
+	if ((home != NULL && strpbrk(home, ":\n") != NULL) ||
+	    (shell != NULL && strpbrk(shell, ":\n") != NULL))
+		home = shell = NULL;
+	r = snprintf(line, sizeof(line), "%s:x:%u:%u:%s:%s:%s\n",
+	    name, (unsigned)uid, (unsigned)gid, name,
+	    home != NULL ? home : "/", shell != NULL ? shell : "/sbin/nologin");
 	if (r > 0 && (size_t)r < sizeof(line))
 		overlay_append("/etc/passwd", "/run/.passwd", line);
 	r = snprintf(line, sizeof(line), "%s:x:%u:\n", name, (unsigned)gid);

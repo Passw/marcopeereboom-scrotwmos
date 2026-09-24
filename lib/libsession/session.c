@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include <linux/capability.h>
+#include <linux/openat2.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
 #include <net/if.h>
@@ -1167,6 +1168,39 @@ session_config_validate(const struct session_config *cfg,
 			    "vm sessions take no session_env: a guest's "
 			    "environment comes from its own volume");
 		return (-1);
+	}
+
+	/*
+	 * A session with a home has its HOME fixed at /home/<name>, where the
+	 * home mounts (session_home_path): a config that names another is
+	 * refused rather than left pointing its programs at the read-only
+	 * root.
+	 */
+	if (cfg->home != NULL) {
+		char	hdir[SESSION_PATH_MAX];
+		int	i;
+
+		if (cfg->kind != SESSION_KIND_CONTAINER || cfg->image == NULL ||
+		    session_home_path(cfg, hdir, sizeof(hdir)) != 0) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "session_home is for "
+				    "a container rooted on an image");
+			return (-1);
+		}
+		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++)
+			if (strncmp(cfg->envp[i], "HOME=", 5) == 0 &&
+			    strcmp(cfg->envp[i] + 5, hdir) != 0) {
+				if (errbuf != NULL)
+					snprintf(errbuf, errlen, "a session "
+					    "with a home has HOME=%s", hdir);
+				return (-1);
+			}
+		if (cfg->image != NULL && strcmp(cfg->home, cfg->image) == 0) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "session_home is its own image, not the root's");
+			return (-1);
+		}
 	}
 
 	/* A VM's files, as named; whether they open is found at launch. */
@@ -2327,8 +2361,12 @@ remount_recursive_ro(const struct session_config *cfg)
 	char	*line, *end, *p, *mp;
 	size_t	 i;
 	ssize_t	 r;
-	int	 fd, j, n, total, skip;
+	int	 fd, j, n, total, skip, have_home;
 	char	 buf[MOUNTINFO_BUFSZ];
+	char	 home[SESSION_PATH_MAX];
+
+	have_home = cfg->home != NULL &&
+	    session_home_path(cfg, home, sizeof(home)) == 0;
 
 	fd = open("/proc/self/mountinfo", O_RDONLY);
 	if (fd < 0)
@@ -2411,6 +2449,11 @@ remount_recursive_ro(const struct session_config *cfg)
 
 		/* Skip the share bind: it is writable by design. */
 		if (cfg->share && strcmp(mpoints[j], "/share") == 0)
+			continue;
+
+		/* Skip the world's home: the one writable part of the root. */
+		if (cfg->home != NULL && have_home &&
+		    strcmp(mpoints[j], home) == 0)
 			continue;
 
 		/* Skip user-specified writable mounts. */
@@ -2604,6 +2647,44 @@ setup_rootfs_inner(const struct session_config *cfg)
 	return (0);
 }
 
+/*
+ * Mount the world's home (cfg->home_node) on /home/<name> in the staged
+ * root, read-write, nosuid, nodev.  The mount point is resolved beneath the
+ * staged root with no symlink anywhere and on the root image itself (openat2
+ * RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV), and the home is
+ * mounted onto that very directory
+ * through its /proc/self/fd link: a root image whose /home/<name> is a
+ * symlink cannot aim the mount elsewhere.  The mount point is the root
+ * image's own (nothing is written into the root here).  -1 on any failure:
+ * a home named and not mounted refuses the session.
+ */
+static int
+mount_home(const struct session_config *cfg, const char *staging)
+{
+	struct open_how	how;
+	char		hdir[SESSION_PATH_MAX], proc[64];
+	int		rfd, hfd, rv = -1;
+
+	if (cfg->home_node[0] == '\0' ||
+	    session_home_path(cfg, hdir, sizeof(hdir)) != 0)
+		return (-1);
+	if ((rfd = open(staging, O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	memset(&how, 0, sizeof(how));
+	how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV;
+	hfd = (int)syscall(SYS_openat2, rfd, hdir + 1, &how, sizeof(how));
+	(void)close(rfd);
+	if (hfd < 0)
+		return (-1);
+	(void)snprintf(proc, sizeof(proc), "/proc/self/fd/%d", hfd);
+	if (mount(cfg->home_node, proc, "xfs", MS_NODEV | MS_NOSUID,
+	    "nouuid") == 0)
+		rv = 0;
+	(void)close(hfd);
+	return (rv);
+}
+
 static int
 setup_rootfs(const struct session_config *cfg)
 {
@@ -2644,12 +2725,14 @@ setup_rootfs(const struct session_config *cfg)
 			return (-1);
 		/*
 		 * The image filesystem is XFS (the installer/rescue mkfs.xfs it
-		 * inside the LUKS2 image; see [[xfs-over-ext]]).  MS_NODEV +
-		 * MS_NOSUID: unlike a supply-chain rootfs, this image is the
-		 * world's own WRITABLE store, so a compromised session could
-		 * plant a device node or a setuid-root binary in it for the next
-		 * boot -- bar both.  A container fabricates its own /dev after
-		 * the pivot regardless.
+		 * inside the LUKS2 image; see [[xfs-over-ext]]).  Read-only
+		 * from the first mount: a root is updated out of band, and one
+		 * slot's root is the other's fallback, so nothing a session or
+		 * its launcher does may write it -- not even the mount points,
+		 * which the root image carries (.old_root, the binds, the
+		 * home's).  MS_NODEV + MS_NOSUID as well: an image a world has
+		 * held could carry a device node or a setuid-root binary.  A
+		 * container fabricates its own /dev after the pivot regardless.
 		 */
 		/*
 		 * nouuid: per-world images are cloned from a golden template and
@@ -2659,10 +2742,20 @@ setup_rootfs(const struct session_config *cfg)
 		 * (the dm-crypt flock), so skipping the UUID check is safe.
 		 */
 		if (mount(cfg->image_node, staging, "xfs",
-		    MS_NODEV | MS_NOSUID, "nouuid") != 0) {
+		    MS_RDONLY | MS_NODEV | MS_NOSUID, "nouuid") != 0) {
 			(void)rmdir(staging);
 			return (-1);
 		}
+		/*
+		 * The world's home, onto its mount point in the root (the
+		 * root image carries it: nothing is written into the root
+		 * here), so it moves with the tree at the pivot.  Read-write,
+		 * nosuid, nodev; the read-only pass leaves it be.  The same
+		 * fail-closed rule as the root: a home named and not mapped
+		 * refuses the session.
+		 */
+		if (cfg->home != NULL && mount_home(cfg, staging) != 0)
+			return (-1);
 		if (chdir(staging) != 0)
 			return (-1);
 		if (snprintf_safe(oldroot, sizeof(oldroot), "%s/.old_root",
@@ -2723,6 +2816,25 @@ setup_rootfs(const struct session_config *cfg)
 	return (setup_rootfs_inner(cfg));
 }
 
+int
+session_home_path(const struct session_config *cfg, char *out, size_t outlen)
+{
+	int	r;
+
+	/*
+	 * Never the environment's HOME: the compositor writes that, and
+	 * the launcher mounts the home as root, so a HOME of /etc would put
+	 * the session's writable home over the root's /etc before a root
+	 * process (dbus-daemon) runs from it.  The session name is checked
+	 * (session_name_valid: no '/', no '.'), so this is one component
+	 * under /home.
+	 */
+	if (cfg->name == NULL || cfg->name[0] == '\0')
+		return (-1);
+	r = snprintf(out, outlen, "/home/%s", cfg->name);
+	return (r < 0 || (size_t)r >= outlen ? -1 : 0);
+}
+
 /*
  * Build the child's environment: exactly one PATH and one
  * XDG_RUNTIME_DIR first, then the caller's other vars.  No duplicate
@@ -2734,9 +2846,10 @@ setup_rootfs(const struct session_config *cfg)
  * started with no shell of its own would run nologin and close at once.
  * A container with no LANG gets SESSION_DEFAULT_LANG: this envp is all
  * of its environment, so with no LANG every program in it runs in the
- * C locale, and foot says so on each start.  full_envp must hold
- * SESSION_ENVP_MAX (PATH, XDG, SHELL, LANG, NULL, on top of the caller
- * entries less its own PATH/XDG).
+ * C locale, and foot says so on each start.  A container with a home and
+ * no HOME gets the home's path (session_home_path), where it is mounted.
+ * full_envp must hold SESSION_ENVP_MAX (PATH, XDG, SHELL, LANG, HOME, NULL,
+ * on top of the caller entries less its own PATH/XDG).
  */
 void
 child_build_envp(const struct session_config *cfg, char **full_envp,
@@ -2744,8 +2857,9 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 {
 	static char	 shellenv[] = "SHELL=" SESSION_DEFAULT_SHELL;
 	static char	 langenv[] = "LANG=" SESSION_DEFAULT_LANG;
+	static char	 homeenv[sizeof("HOME=") + SESSION_PATH_MAX];
 	char		*caller_xdg = NULL;
-	int		 i, ei = 0, have_shell = 0, have_lang = 0;
+	int		 i, ei = 0, have_shell = 0, have_lang = 0, have_home = 0;
 
 	for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++) {
 		if (caller_xdg == NULL && strncmp(cfg->envp[i],
@@ -2755,6 +2869,8 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 			have_shell = 1;
 		if (strncmp(cfg->envp[i], "LANG=", sizeof("LANG=") - 1) == 0)
 			have_lang = 1;
+		if (strncmp(cfg->envp[i], "HOME=", sizeof("HOME=") - 1) == 0)
+			have_home = 1;
 	}
 	full_envp[ei++] = pathenv;
 	full_envp[ei++] = (caller_xdg != NULL) ? caller_xdg : xdgenv;
@@ -2770,6 +2886,13 @@ child_build_envp(const struct session_config *cfg, char **full_envp,
 		full_envp[ei++] = shellenv;
 	if (cfg->kind == SESSION_KIND_CONTAINER && !have_lang)
 		full_envp[ei++] = langenv;
+	if (cfg->kind == SESSION_KIND_CONTAINER && cfg->home != NULL &&
+	    !have_home) {
+		memcpy(homeenv, "HOME=", sizeof("HOME=") - 1);
+		if (session_home_path(cfg, homeenv + sizeof("HOME=") - 1,
+		    sizeof(homeenv) - (sizeof("HOME=") - 1)) == 0)
+			full_envp[ei++] = homeenv;
+	}
 	full_envp[ei] = NULL;
 }
 
@@ -3185,7 +3308,25 @@ child_setup(const struct session_config *cfg, int sync_fd)
 
 	/* Root, rootfs mounted, before the reaper drops privilege: give the
 	 * session uid a passwd record, then bring the system bus up. */
-	session_user_ensure(cfg->run_uid, cfg->run_gid, cfg->name);
+	{
+		char		 hdir[SESSION_PATH_MAX];
+		const char	*shell = SESSION_DEFAULT_SHELL;
+		int		 i;
+
+		/* The first SHELL=, the one the session's getenv sees. */
+		for (i = 0; i < cfg->nenvp && i < SESSION_ENV_MAX; i++)
+			if (strncmp(cfg->envp[i], "SHELL=", 6) == 0) {
+				shell = cfg->envp[i] + 6;
+				break;
+			}
+		if (cfg->kind == SESSION_KIND_CONTAINER && cfg->home != NULL &&
+		    session_home_path(cfg, hdir, sizeof(hdir)) == 0)
+			session_user_ensure(cfg->run_uid, cfg->run_gid,
+			    cfg->name, hdir, shell);
+		else
+			session_user_ensure(cfg->run_uid, cfg->run_gid,
+			    cfg->name, NULL, NULL);
+	}
 	session_dbus_system_start();
 
 	reaper_exec(cfg, &old);

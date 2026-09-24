@@ -1859,9 +1859,10 @@ session_bus_launch(struct swm_session *ss)
 	else
 		bs->cfg.rootfs = ss->rootfs;
 	bs->cfg.image = ss->image;		/* encrypted image, if any */
+	bs->cfg.home = ss->home;		/* its world's home image */
 	/*
 	 * The layer-2 key is NOT the compositor's business: the root monitor
-	 * holds the world master and derives keys_data_key(master, name) itself
+	 * holds the world master and derives keys_data_key(master, label) itself
 	 * when it opens the image, so no key crosses this wire.  The compositor
 	 * only names the image.
 	 */
