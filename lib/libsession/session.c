@@ -369,6 +369,16 @@ create_mountpoint(const char *src, const char *dst)
 	if (S_ISDIR(st.st_mode))
 		return (mkdirp(dst, 0755));
 
+	/*
+	 * A target the root already carries is the mount point: an image
+	 * root is read-only from its first mount, and opening its file for
+	 * writing would fail EROFS.  A type mismatch fails at the mount.  A
+	 * symlink there is refused: the bind would land on wherever it
+	 * points.
+	 */
+	if (lstat(dst, &st) == 0)
+		return (S_ISLNK(st.st_mode) ? -1 : 0);
+
 	/* Non-directory: create parent dirs, then touch a file. */
 	if (strlen(dst) >= sizeof(parent))
 		return (-1);
