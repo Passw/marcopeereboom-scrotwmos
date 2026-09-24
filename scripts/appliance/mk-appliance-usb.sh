@@ -152,6 +152,14 @@ program[probe]		= sh -c 'cat /proc/self/mountinfo > "\$HOME/mnt.probe"; if touch
 bind[probe]		= MOD+Shift+F9
 program[netprobe]	= sh -c '{ cat /etc/resolv.conf /proc/net/route; for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 3 http://10.0.2.100/ && break; sleep 1; done; } > "\$HOME/net.probe" 2>&1'
 bind[netprobe]		= MOD+Shift+F10
+# TEST STICK, the internet (verify-appliance-web.sh, a test of its own: it
+# needs the box online): MOD+Shift+F11 records a real name looked up
+# through the dom0's resolver file and the HTTP status of a real page over
+# TLS, into its home; MOD+Shift+F12 opens that page in firefox.
+program[webprobe]	= sh -c '{ getent hosts en.wikipedia.org; curl -sS -m 20 -o /dev/null -w "%{http_code}\\n" https://en.wikipedia.org/wiki/Main_Page; } > "\$HOME/web.probe" 2>&1'
+bind[webprobe]		= MOD+Shift+F11
+program[wiki]		= firefox https://en.wikipedia.org/wiki/Main_Page
+bind[wiki]		= MOD+Shift+F12
 # The dom0 takes a wired address itself (the monitor's DHCP client); the
 # container on the host network reads its resolver file through the bind.
 dhcp			= 1

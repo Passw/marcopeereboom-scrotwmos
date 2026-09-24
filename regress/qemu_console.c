@@ -48,7 +48,7 @@
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu] [--usb-disk] [--net]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
- *                      --memdump F | --powerdown]...
+ *                      --memdump F | --wait N | --powerdown]...
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
  * controller), not virtio, as the appliance's stick is on metal: the
@@ -66,9 +66,9 @@
  * their DMA through the IOMMU as it does a real device's.  Interrupt
  * remapping needs the IOAPIC in qemu, so KVM runs kernel-irqchip=split.
  *
- * After the marker, the --key/--keyshot/--type-env/--memdump steps run in
- * argv order (a chord, a screendump, an env var typed then Enter, or a dump
- * of all guest RAM), then --shot.  The serial keeps draining into the log
+ * After the marker, the --key/--keyshot/--type-env/--memdump/--wait steps run
+ * in argv order (a chord, a screendump, an env var typed then Enter, a dump
+ * of all guest RAM, or a wait), then --shot.  The serial keeps draining into the log
  * meanwhile, so a caller can grep the dumped log for what the session
  * printed in reply (e.g. a lock verdict).
  *
@@ -103,11 +103,13 @@
 #define MAX_STEPS	24
 
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
- * --memdump PATH, or --powerdown. */
-enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_DUMP, STEP_POWER };
+ * --memdump PATH, --wait SECONDS, or --powerdown. */
+enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_DUMP, STEP_POWER,
+    STEP_WAIT };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
+	int		 secs;		/* STEP_WAIT */
 };
 
 struct rule {
@@ -480,9 +482,15 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		}
 		(void)qmp_sendkey(qmpsock, "ret");
 		break;
+	case STEP_WAIT:
+		break;
 	}
-	/* A powerdown drains until qemu exits (EOF), or at most 20 s. */
-	drain_serial(serial_fd, s->kind == STEP_POWER ? 20 : 3);
+	/*
+	 * A powerdown drains until qemu exits (EOF), or at most 20 s; a wait
+	 * for as long as it says (a page loading, say).
+	 */
+	drain_serial(serial_fd, s->kind == STEP_POWER ? 20 :
+	    s->kind == STEP_WAIT ? s->secs : 3);
 }
 
 int
@@ -526,6 +534,14 @@ main(int argc, char **argv)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
 			steps[nsteps].kind = STEP_POWER;
 			steps[nsteps++].arg = NULL;
+		}
+		else if (strcmp(argv[i], "--wait") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = STEP_WAIT;
+			steps[nsteps].arg = NULL;
+			steps[nsteps++].secs = parse_pos(arg_after(argc, argv,
+			    &i, "--wait"), "--wait");
 		}
 		else if (strcmp(argv[i], "--key") == 0 ||
 		    strcmp(argv[i], "--keyshot") == 0 ||

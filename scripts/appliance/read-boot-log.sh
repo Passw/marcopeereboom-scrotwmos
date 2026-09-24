@@ -97,13 +97,14 @@ if [ -n "${READ_HOME:-}" ]; then
 	# session wrote (an application's profile lives in ~/.config/...).
 	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
 	    sort) > "$OUTDIR/home.ls"
-	# The stick's probe (MOD+Shift+F9), when it ran: mounts and network.
-	for _p in mnt.probe net.probe; do
+	# The stick's probes (MOD+Shift+F9, F10, F11), when they ran: mounts,
+	# the network, the internet.
+	for _p in mnt.probe net.probe web.probe; do
 		[ ! -f "$W/home/$_p" ] || cp "$W/home/$_p" "$OUTDIR/$_p"
 	done
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
-	    "$OUTDIR/net.probe" 2>/dev/null || true
+	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" 2>/dev/null || true
 	chmod 0644 "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" "$OUTDIR/net.probe" \
-	    2>/dev/null || true
+	    "$OUTDIR/web.probe" 2>/dev/null || true
 	echo "read-boot-log: the home ($READ_HOME) listed in $OUTDIR/home.ls"
 fi
