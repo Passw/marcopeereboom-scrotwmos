@@ -72,14 +72,15 @@ static int			 dom0_nchars;	/* codepoints, for the mask */
 static bool			 dom0_fail;	/* last attempt was denied */
 static bool			 dom0_cursor_on;	/* blink phase */
 static struct wl_event_source	*dom0_blink;	/* cursor-blink timer */
+static struct wl_event_source	*dom0_tty;	/* teletype timer */
 
 #define DOM0_BLINK_MS		500		/* cursor blink half-period */
+#define DOM0_TTY_MS		20		/* per character, as the stub */
+#define DOM0_PASS_LABEL		"PASSWORD: "
 #define DOM0_MASK_MAX		64		/* cap mask glyphs drawn */
 
-/* Amber-on-black, an old-timey console look. */
-/* Green phosphor on black: an old terminal.  A deny is the bright green. */
+/* Green phosphor on black: an old terminal, one green for every line. */
 #define DOM0_FG_ARGB		0xff33ff33u
-#define DOM0_FG_FAIL_ARGB	0xffb0ffb0u
 #define DOM0_BG_ARGB		0xff000000u
 #define DOM0_CURSOR		"\xe2\x96\x88"	/* U+2588 full block */
 
@@ -99,6 +100,14 @@ enum {
 	DOM0_LINE_PASS,			/* the masked password + cursor */
 	DOM0_LINE_N
 };
+
+/*
+ * Teletype, as the boot stub types its console (TTY_TEXT_US): a line is
+ * shown a character at a time, top to bottom, spaces costing no time.
+ * dom0_typed[i] is how many bytes of line i show.  The password line
+ * types its label only; what the user types shows at once.
+ */
+static size_t			 dom0_typed[DOM0_LINE_N];
 
 struct lock_output {
 	struct wlr_output		*output;	/* output we cover */
@@ -783,8 +792,8 @@ dom0_hostname(void)
 /*
  * Compose one prompt line into buf and pick its color.  The password line
  * shows one '*' per typed character (never the characters), capped, with a
- * blinking block cursor; the status line reads READY. and turns to a bright
- * ?ACCESS DENIED on a denied attempt.  A password is never spelled out here
+ * blinking block cursor; the status line reads READY. and turns to
+ * ?ACCESS DENIED on a denied attempt, in the same green.  A password is never spelled out here
  * -- only its length, as the mask.
  */
 static void
@@ -807,19 +816,103 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 			mask[i] = '*';
 		mask[i] = '\0';
 		/* Blinking cursor: block vs space keeps the width steady. */
-		snprintf(buf, buflen, "PASSWORD: %s%s", mask,
+		snprintf(buf, buflen, DOM0_PASS_LABEL "%s%s", mask,
 		    dom0_cursor_on ? DOM0_CURSOR : " ");
 		break;
 	}
 	case DOM0_LINE_STATUS:
 	default:
-		if (dom0_fail) {
+		if (dom0_fail)
 			strlcpy(buf, "?ACCESS DENIED", buflen);
-			*fg = DOM0_FG_FAIL_ARGB;
-		} else
+		else
 			strlcpy(buf, "READY.", buflen);
 		break;
 	}
+}
+
+/*
+ * How far the teletype types line idx: the whole title and status, the
+ * password line's label.  With buf, the text it types is left there.
+ */
+static size_t
+dom0_line_goal(int idx, char *buf, size_t buflen)
+{
+	char		 text[128];
+	uint32_t	 fg;
+
+	if (idx == DOM0_LINE_PASS) {
+		if (buf != NULL)
+			strlcpy(buf, DOM0_PASS_LABEL, buflen);
+		return (sizeof(DOM0_PASS_LABEL) - 1);
+	}
+	dom0_lock_line_text(idx, text, sizeof(text), &fg);
+	if (buf != NULL)
+		strlcpy(buf, text, buflen);
+	return (strlen(text));
+}
+
+static void	dom0_lock_update_line(int);
+
+/* Type the next character of the first line not yet typed out. */
+static int
+dom0_tty_cb(void *data)
+{
+	char	text[128];
+	size_t	goal, n;
+	int	i;
+
+	(void)data;
+	if (!dom0_active)
+		return (0);
+	for (i = 0; i < DOM0_LINE_N; i++) {
+		goal = dom0_line_goal(i, text, sizeof(text));
+		if (dom0_typed[i] < goal)
+			break;
+	}
+	if (i == DOM0_LINE_N)
+		return (0);
+	n = dom0_typed[i] + 1;
+	while (n < goal && ((unsigned char)text[n] & 0xc0) == 0x80)
+		n++;			/* a UTF-8 character goes whole */
+	while (n < goal && text[n] == ' ')
+		n++;			/* a space costs no time */
+	dom0_typed[i] = n;
+	dom0_lock_update_line(i);
+	if (dom0_tty != NULL)
+		wl_event_source_timer_update(dom0_tty, DOM0_TTY_MS);
+	return (0);
+}
+
+/* Start (or keep) typing; a static screen if the timer cannot be had. */
+static void
+dom0_tty_arm(void)
+{
+	struct wl_event_loop	*loop;
+	int			 i;
+
+	if (dom0_tty == NULL && wl_dpy != NULL) {
+		loop = wl_display_get_event_loop(wl_dpy);
+		if (loop != NULL)
+			dom0_tty = wl_event_loop_add_timer(loop, dom0_tty_cb,
+			    NULL);
+	}
+	if (dom0_tty == NULL) {
+		for (i = 0; i < DOM0_LINE_N; i++)
+			dom0_typed[i] = (size_t)-1;
+		return;
+	}
+	wl_event_source_timer_update(dom0_tty, DOM0_TTY_MS);
+}
+
+/* The status line changed: type it again. */
+static void
+dom0_status(bool fail)
+{
+	if (dom0_fail == fail)
+		return;
+	dom0_fail = fail;
+	dom0_typed[DOM0_LINE_STATUS] = 0;
+	dom0_tty_arm();
 }
 
 /*
@@ -842,6 +935,8 @@ dom0_lock_render_line(struct lock_output *lo, int idx)
 		return;
 
 	dom0_lock_line_text(idx, text, sizeof(text), &fg);
+	if (dom0_typed[idx] < dom0_line_goal(idx, NULL, 0))
+		text[dom0_typed[idx]] = '\0';
 
 	wlr_output_effective_resolution(lo->output, &ow, &oh);
 	lh = bar_font_height();
@@ -937,6 +1032,8 @@ dom0_lock_deactivate(void)
 
 	if (dom0_blink != NULL)
 		wl_event_source_timer_update(dom0_blink, 0);	/* disarm */
+	if (dom0_tty != NULL)
+		wl_event_source_timer_update(dom0_tty, 0);
 
 	dom0_active = false;
 	locked = false;
@@ -978,7 +1075,7 @@ dom0_lock_submit(void)
 	}
 
 	/* Denied: clear the field, flag the failure, stay locked. */
-	dom0_fail = true;
+	dom0_status(true);
 	dom0_cursor_on = true;
 	dom0_lock_update();
 }
@@ -1033,10 +1130,12 @@ dom0_lock_activate(void)
 	dom0_nchars = 0;
 	dom0_fail = false;
 	dom0_cursor_on = true;
+	memset(dom0_typed, 0, sizeof(dom0_typed));
 
 	/* Hide the desktop + clear keyboard focus, then cover every output. */
 	lock_hide_normal();
 	lock_cover_all_outputs();
+	dom0_tty_arm();
 	dom0_lock_update();
 
 	/* Cursor blink, best effort: a static cursor is fine. */
@@ -1084,14 +1183,14 @@ dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
 			if (dom0_nchars > 0)
 				dom0_nchars--;
 		}
-		dom0_fail = false;
+		dom0_status(false);
 		dom0_lock_update();
 		return;
 	case XKB_KEY_Escape:
 		explicit_bzero(dom0_pass, sizeof(dom0_pass));
 		dom0_pass_len = 0;
 		dom0_nchars = 0;
-		dom0_fail = false;
+		dom0_status(false);
 		dom0_lock_update();
 		return;
 	default:
@@ -1111,7 +1210,7 @@ dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
 	dom0_pass_len += utf8_len;
 	dom0_pass[dom0_pass_len] = '\0';
 	dom0_nchars++;
-	dom0_fail = false;
+	dom0_status(false);
 	dom0_lock_update();
 }
 
@@ -1125,6 +1224,10 @@ dom0_lock_cleanup(void)
 	if (dom0_blink != NULL) {
 		wl_event_source_remove(dom0_blink);
 		dom0_blink = NULL;
+	}
+	if (dom0_tty != NULL) {
+		wl_event_source_remove(dom0_tty);
+		dom0_tty = NULL;
 	}
 	explicit_bzero(dom0_pass, sizeof(dom0_pass));
 	dom0_pass_len = 0;
