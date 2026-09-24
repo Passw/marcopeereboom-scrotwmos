@@ -35,7 +35,7 @@
  * The answer file: flat key = value, the config idiom (lib/libswm's
  * conf_lex), resolved against the survey.  keyboard, disk and timezone
  * are required; the rest default (repo to the public Void mirror for the
- * base's libc -- dom0 is musl, byol glibc) or are the base's own: a
+ * libc of what the packages go into: install_musl) or are the base's own: a
  * byol login, a dom0's worlds (world[name] keys).  The password
  * is a crypt(3) hash, never a cleartext word -- a cleartext `password'
  * key is refused by name so a fleet file cannot carry a secret in the
@@ -109,13 +109,18 @@ int	answer_valid_world_name(const char *s);
 const char	*answer_pkgset(size_t i);
 
 /*
- * The default repo when the answer file names none.  Void keeps its
- * musl packages in a repository of their own under the mirror, so the
- * default follows the base: a dom0 install runs with XBPS_ARCH set to
- * x86_64-musl and finds no repodata for it at the glibc root.
+ * The libc of what an install's packages go into, the one rule: musl only
+ * for a dom0 with no worlds (the pre-appliance dom0 lays its own base
+ * from the mirror).  A dom0 with worlds is the appliance: its own image
+ * is ours, not a package install, and the package sets fill the worlds,
+ * which are glibc; a byol is glibc.  The repo default and XBPS_ARCH both
+ * follow it -- Void keeps its musl packages in a repository of their own
+ * under the mirror, and an x86_64-musl install finds no repodata at the
+ * glibc root.
  */
 #define INSTALL_REPO_DEFAULT	"https://repo-default.voidlinux.org/current"
 #define INSTALL_REPO_DEFAULT_MUSL	INSTALL_REPO_DEFAULT "/musl"
+int	install_musl(int dom0, size_t nworld);
 
 /*
  * Parse path into ans (zeroed first).  Returns 0 on a complete, valid
@@ -215,44 +220,61 @@ char	*part_name(const char *disk, int n);
 
 /*
  * Disk selection.  The answer's disk field is either an explicit /dev
- * path -- the operator's deliberate choice, taken as-is -- or a rule
- * resolved against the block devices the machine actually has.
+ * path -- the operator's choice of which disk -- or a rule resolved
+ * against the block devices the machine actually has.  Both scans (the
+ * resolve and the wizard's list) take up to INSTALL_DISKS_MAX.
  */
+#define INSTALL_DISKS_MAX	64
 struct blockdev {
 	char			name[64];	/* "nvme0n1", "sda"	*/
 	unsigned long long	size;		/* bytes		*/
 	int			is_nvme;
 	int			has_parts;	/* has partition children */
+	/* removable, or on a USB bus: listed, never a rule's pick */
+	int			removable;
+	char			model[48];	/* sysfs device/model, or "" */
 };
 
 /*
  * Scan sysroot (a /sys/block-shaped tree) into out, up to max entries,
- * skipping virtual and removable devices.  Returns the count, or -1.
+ * skipping virtual devices and empty slots, and flagging removable ones --
+ * the kernel's removable flag, or a USB bus (a rule never picks one; the
+ * operator can name one).  Returns the count, or -1.
  * sysroot is a parameter so a fixture can stand in for /sys/block.
  */
 int	block_scan(const char *sysroot, struct blockdev *out, size_t max);
 
 /*
- * Resolve rule to a /dev path.  rule is a /dev path (returned as-is) or
- * one of "largest", "largest-nvme", "only".  A rule that lands on a disk
- * that is not blank -- it has partitions or a mounted filesystem -- is
- * refused unless force is set.  sysroot and mounts default to
- * /sys/block and /proc/mounts when NULL (parameters for the tests).
+ * Resolve rule to a /dev path.  rule is a /dev path -- one of the scanned
+ * whole disks, or a loop device; never an alias, a partition or a mapper
+ * path -- or one of "largest", "largest-nvme", "only", which never pick a
+ * removable disk.  A disk in use (mounted, or another device built on it)
+ * is always refused; one with partitions unless force is set.  sysroot and
+ * mounts default to /sys/block and /proc/mounts when NULL (parameters for
+ * the tests).
  * Returns a malloc'd /dev path, or NULL with a reason on stderr.
  */
 char	*disk_resolve(const char *rule, int force, const char *sysroot,
 	    const char *mounts);
 
 /*
- * True if path is a loop device (/dev/loopN) -- a file standing in for a
- * disk.  The executor installs only to one of these unless a real disk
- * is explicitly allowed, so a rule can never destroy a physical disk by
- * accident.
+ * True if path is a loop device (/dev/loop and digits to the end, never a
+ * loop partition) -- a file standing in for a disk.  The executor installs
+ * only to one of these unless a real disk is explicitly allowed, so a
+ * rule can never destroy a physical disk by accident.
  */
 int	disk_is_loop(const char *path);
 
 /* True if path is a block device (stat + S_ISBLK): a real install target. */
 int	disk_is_block(const char *path);
+
+/*
+ * The kernel's word on a real disk: 0 if an exclusive open succeeds, -1
+ * (the reason on stderr) if anything holds the disk or a partition of it
+ * -- EBUSY -- or it cannot be opened.  The install gate asks it last,
+ * after the sysfs checks a dry run can see.
+ */
+int	disk_claim(const char *path);
 
 /* Where the target is assembled, and the provisioning script. */
 #define INSTALL_TARGET		"/mnt"

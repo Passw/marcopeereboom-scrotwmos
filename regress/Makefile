@@ -710,7 +710,10 @@ check-musl-vmm:
 # shape, envp delivery, seccomp launch.  `make check` runs the same
 # binary unprivileged and skips them, which is honest but proves
 # nothing about them.  Here they must run, and FAIL_ON_SKIP says so.
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP)
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk
+	@echo "=== Running disk selection tests as root (the kernel claim) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_disk
+	@echo ""
 	@echo "=== Running session unit tests as root ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo ""

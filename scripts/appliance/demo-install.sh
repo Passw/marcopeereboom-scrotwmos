@@ -106,7 +106,7 @@ else
 	# INSTALL so the installer copies the container rootfs onto the target
 	# (blkid -L swm-work).  On metal this volume is a USB partition instead.
 	# Attach the container source as USB storage (removable), NOT virtio: the
-	# installer's disk selection skips removable disks, so `disk = only` still
+	# installer's disk rules skip removable disks, so `disk = only` still
 	# resolves to the one target.  This mirrors metal, where the source is a
 	# partition on the (removable) install USB.  blkid -L swm-work finds it.
 	SRCVOL=""

@@ -115,6 +115,10 @@ test_worlds(void)
 	size_t			off = 0;
 	int			i;
 
+	check(parse(D W4, &ans) == 0 &&
+	    streq(ans.repo, INSTALL_REPO_DEFAULT),
+	    "worlds: the repo defaults to glibc (the worlds are glibc)");
+	answer_free(&ans);
 	check(parse(D W4, &ans) == 0 && ans.nworld == 3 &&
 	    streq(ans.world[0].name, "ab") && streq(ans.world[0].kind, "ab") &&
 	    streq(ans.world[0].users, "marco,marcob") &&
@@ -344,6 +348,12 @@ main(void)
 	/* base defaults to the desert; hostname is advanced/defaulted. */
 	check(streq(ans.base, "dom0"), "an unset base defaults to dom0");
 	answer_free(&ans);
+
+	/* The one libc rule: musl only for a dom0 with no worlds. */
+	check(install_musl(1, 0), "a dom0 with no worlds is musl");
+	check(!install_musl(1, 1) && !install_musl(1, 8),
+	    "a dom0 with worlds is glibc (the worlds' packages)");
+	check(!install_musl(0, 0), "a byol is glibc");
 
 	/* dom0 (the default) needs no login user: user/password_hash absent
 	 * and hostname absent both parse, hostname defaulting. */

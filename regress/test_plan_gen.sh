@@ -31,17 +31,26 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=18
+PLAN=26
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/plangen.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 trap 'exit 1' INT TERM HUP
-# One blank 64 GiB disk, sdz.
-mkdir -p "$W/sys/sdz"
+# One blank 64 GiB fixed disk, sdz, with its model.
+mkdir -p "$W/sys/sdz/device"
 echo 134217728 > "$W/sys/sdz/size"
 echo 0 > "$W/sys/sdz/removable"
+echo "Fixture Disk" > "$W/sys/sdz/device/model"
+# A smaller fixed disk that holds data (a partition), sdx.
+mkdir -p "$W/sys/sdx/sdx1"
+echo 67108864 > "$W/sys/sdx/size"
+echo 0 > "$W/sys/sdx/removable"
+# A USB stick, sdy, bigger than sdz: listed, never the default.
+mkdir -p "$W/sys/sdy"
+echo 268435456 > "$W/sys/sdy/size"
+echo 1 > "$W/sys/sdy/removable"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 wizard() {
@@ -99,6 +108,10 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     fail "dom0: the plan carries byol keys"
 [ "$(stat -c %a "$W/dom0.plan")" = 600 ] &&
     pass "dom0: the plan is 0600" || fail "dom0: the plan is not 0600"
+grep -q "sdy .*removable" "$W/dom0.out" &&
+    grep -qx "disk           = /dev/sdz" "$W/dom0.plan" &&
+    pass "dom0: a USB disk is listed, and the default stays the fixed disk" ||
+    fail "dom0: the USB disk is missing or became the default"
 if "$SWMTOOL" install --dry-run "$W/dom0.plan" > "$W/inst.out" 2>&1; then
 	fail "install took a plan with worlds it cannot lay down"
 else
@@ -136,6 +149,46 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
 
+# --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
+printf '%s\n' "" "" "" "" "" "" yes "" "" "" "" a b "" "" done \
+    > "$W/dom0r.in"
+wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
+[ "$_rc" = 0 ] &&
+    grep -qx "repo           = https://repo-default.voidlinux.org/current" \
+    "$W/dom0r.plan" &&
+    pass "dom0: the advanced repo defaults to the glibc mirror (worlds)" ||
+    { show "$W/dom0r.plan"; fail "dom0: the advanced repo default is wrong"; }
+
+# --- the disk list: each disk's model; a disk with data says --force ----
+grep -q "sdz .*Fixture Disk" "$W/byol.out" &&
+    pass "the wizard shows each disk's model" ||
+    { show "$W/byol.out"; fail "the model is not shown"; }
+sed '3s/^$/sdx/' "$W/byol.in" > "$W/sdx.in"
+wizard "$W/sdx.in" "$W/sdx.out" "$W/sdx.plan"
+[ "$_rc" = 0 ] && grep -q "sdx holds data: install wipes it only with --force" \
+    "$W/sdx.out" && grep -qx "disk           = /dev/sdx" "$W/sdx.plan" &&
+    pass "a disk with data, typed, is taken and says it needs --force" ||
+    { show "$W/sdx.out"; fail "the --force hint is missing"; }
+! grep -q "wipes it only with --force" "$W/byol.out" &&
+    pass "a blank disk carries no --force hint" ||
+    fail "a blank disk was given the --force hint"
+
+# --- end to end: a plan naming the USB disk, resolved by install ----------
+sed 's|^disk .*|disk           = /dev/sdy|' "$W/byol.plan" > "$W/usb.plan"
+"$SWMTOOL" install -S "$W/sys" --dry-run "$W/usb.plan" > "$W/usb.out" 2>&1 &&
+    grep -q "/dev/sdy" "$W/usb.out" &&
+    pass "install resolves a plan's USB disk (a dry run)" ||
+    { show "$W/usb.out"; fail "install did not resolve the USB disk"; }
+sed 's|^disk .*|disk           = /dev/sdy1|' "$W/byol.plan" > "$W/usbp.plan"
+if "$SWMTOOL" install -S "$W/sys" --dry-run "$W/usbp.plan" \
+    > "$W/usbp.out" 2>&1; then
+	fail "install took a partition of the USB disk"
+else
+	grep -q "not a whole disk" "$W/usbp.out" &&
+	    pass "install refuses a partition of the USB disk" ||
+	    { show "$W/usbp.out"; fail "refused for another reason"; }
+fi
+
 # --- an abort: out of answers mid-world; the old plan stays --------------
 echo "the old plan" > "$W/old.plan"
 printf '%s\n' "" "" "" "" "" "" "" "" a > "$W/short.in"
@@ -149,7 +202,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' "" "" "" "" "" "" "" "" a b "" "" done > "$W/std.in"
+printf '%s\n' "" "" sdy "" "" "" "" "" a b "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -158,6 +211,9 @@ sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
     grep -q '^world' &&
     pass "stdout: the plan comes whole, after every question" ||
     { show "$W/std.out"; fail "stdout: the plan is mixed with the questions"; }
+grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
+    pass "a USB disk typed by name is taken" ||
+    fail "a USB disk typed by name was not taken"
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {

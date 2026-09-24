@@ -41,7 +41,7 @@ KBD=us
 HOSTNAME=installbox
 
 . "$ROOT/regress/tally.sh"
-PLAN=14
+PLAN=15
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 . "$ROOT/regress/bits_src.sh"
@@ -121,6 +121,28 @@ user = $USER_NAME
 password_hash = \$6\$rounds=4096\$abcd\$0123456789
 timezone = UTC
 EOF
+
+# The kernel's word first: the loop held as active swap -- an exclusive
+# claim that neither the mounts file nor sysfs holders show -- is refused
+# at the gate, and nothing runs on it.
+_held=""
+if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
+    sudo -n swapon "$LOOP" 2>/dev/null; then
+	_held=1
+	sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
+	    SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$WORK/answer" \
+	    > "$WORK/held.log" 2>&1
+	_rc=$?
+	sudo -n swapoff "$LOOP" 2>/dev/null || true
+	sudo -n wipefs -a "$LOOP" > /dev/null 2>&1 || true
+	{ [ $_rc -ne 0 ] &&
+	    grep -q "in use (the kernel holds it)" "$WORK/held.log" &&
+	    ! grep -q "partition the disk" "$WORK/held.log"; } &&
+	    pass "a disk the kernel holds (swap on it) is refused, nothing run" ||
+	    { sed 's/^/    /' "$WORK/held.log" | tail -10
+	      fail "a held disk was not refused at the kernel's word"; }
+fi
+[ -n "$_held" ] || skip_note "mkswap/swapon on the loop failed" 1
 
 if sudo -n env SWM_TARGET="$TARGET" SWM_BITS="$BITS" \
     SCROTWMOS_SRC="$WORK/src" "$SWMTOOL" install "$WORK/answer" \

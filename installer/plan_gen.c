@@ -47,6 +47,9 @@
 #include <crypt.h>
 #endif
 
+/* The worlds a wizard's dom0 always has: ask_worlds asks an A/B first. */
+#define WIZARD_DOM0_WORLDS_MIN	1
+
 /* Read a line from stdin into a malloc'd string (newline stripped).  Returns
  * NULL on EOF.  On empty input returns a copy of def (which may be NULL). */
 static char *
@@ -120,7 +123,7 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 static char *
 ask_disk(const char *sysroot)
 {
-	struct blockdev	 devs[32];
+	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	int		 n, i, big = -1;
 	char		*path;
 
@@ -132,22 +135,28 @@ ask_disk(const char *sysroot)
 	for (i = 0; i < n; i++) {
 		double	gib = (double)devs[i].size / (1024.0 * 1024.0 * 1024.0);
 
-		printf("  %-12s %8.1f GiB%s%s\n", devs[i].name, gib,
+		/* The model tells the install stick from the target disk. */
+		printf("  %-12s %8.1f GiB%s%s%s%s%s\n", devs[i].name, gib,
 		    devs[i].is_nvme ? "  nvme" : "",
-		    devs[i].has_parts ? "  [has data]" : "");
+		    devs[i].removable ? "  removable" : "",
+		    devs[i].has_parts ? "  [has data]" : "",
+		    devs[i].model[0] != '\0' ? "  " : "", devs[i].model);
 		/*
 		 * The default must never preselect a disk that already holds
 		 * data -- one Enter would target it for a wipe.  Default to the
-		 * largest BLANK disk only; if every disk has data, offer no
-		 * default and make the operator type the name to be wiped.
+		 * largest BLANK fixed disk only; if every disk has data, offer
+		 * no default and make the operator type the name to be wiped.
+		 * A removable disk (a USB stick, perhaps the one this runs
+		 * from) is listed, and taken only when typed by name.
 		 */
-		if (!devs[i].has_parts &&
+		if (!devs[i].has_parts && !devs[i].removable &&
 		    (big < 0 || devs[i].size > devs[big].size))
 			big = i;
 	}
 	if (big < 0)
-		printf("\nEvery disk has data -- there is no safe default. "
-		    "Type a disk name to WIPE it.\n");
+		printf("\nNo fixed disk is blank -- there is no safe default "
+		    "(a removable disk is never one).  Type a disk name to WIPE "
+		    "it.\n");
 	for (;;) {
 		char	*pick = ask("\nTarget disk (name)",
 		    big >= 0 ? devs[big].name : NULL);
@@ -160,6 +169,10 @@ ask_disk(const char *sysroot)
 		}
 		for (i = 0; i < n; i++)
 			if (strcmp(pick, devs[i].name) == 0) {
+				/* Whichever disk: say so where it is picked. */
+				if (devs[i].has_parts)
+					printf("%s holds data: install wipes "
+					    "it only with --force.\n", pick);
 				if (asprintf(&path, "/dev/%s", pick) < 0)
 					err(1, "asprintf");
 				free(pick);
@@ -598,9 +611,17 @@ ask_advanced(FILE *f, int dom0)
 		    "(allow_hotplug)", yesno, "no");
 		fprintf(f, "allow_hotplug  = %s\n", s);
 		free(s);
-		s = ask_valid("Package repository", dom0 ?
-		    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT, "repo", 0,
-		    "an https URL or an absolute path");
+		/*
+		 * The mirror for the packages' libc (install_musl).  The
+		 * worlds are asked after this, and the wizard's dom0 has at
+		 * least WIZARD_DOM0_WORLDS_MIN (ask_worlds asks an A/B first).
+		 */
+		s = ask_valid(dom0 ? "Package repository (the worlds' "
+		    "packages)" : "Package repository",
+		    install_musl(dom0, dom0 ? WIZARD_DOM0_WORLDS_MIN : 0) ?
+		    INSTALL_REPO_DEFAULT_MUSL :
+		    INSTALL_REPO_DEFAULT,
+		    "repo", 0, "an https URL or an absolute path");
 		fprintf(f, "repo           = %s\n", s);
 		free(s);
 	}

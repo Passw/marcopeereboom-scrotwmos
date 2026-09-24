@@ -28,7 +28,7 @@
 #                    mk-installer at /plan.conf).
 #   p2  XFS (LABEL=swm-work)  the container source volume (= work.img).  The
 #                    installer copies it onto the target during install; the
-#                    whole USB is removable, so the installer's disk selection
+#                    whole USB is removable, so the installer's disk rules
 #                    skips it and installs to the machine's real disk.
 #
 # usage: sudo sh scripts/appliance/mk-usb.sh

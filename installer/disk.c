@@ -15,23 +15,33 @@
  */
 
 /*
- * Disk selection: turn the answer's disk field into a real /dev path.
- * An explicit path is the operator's call and is taken as-is.  A rule is
- * resolved against the block devices the machine has -- scanned from a
- * /sys/block-shaped tree, so a fixture stands in for the real one under
- * test -- and a rule never lands on a disk that already holds data
- * unless it is forced.
+ * Disk selection: turn the answer's disk field into a real /dev path.  A
+ * rule is resolved against the block devices the machine has -- scanned
+ * from a /sys/block-shaped tree, so a fixture stands in for the real one
+ * under test -- and never lands on a removable disk.  An explicit path
+ * names one of the scanned whole disks (or a loop device, the tests'
+ * target): an alias, a partition or a mapper path is refused, since the
+ * checks below see only whole-disk names.  Either way disk_state decides:
+ * a disk in use (mounted, or another device built on it) is never taken,
+ * and one that holds data (partitions) only when forced.  sysfs and the
+ * mounts file are what a dry run can see; the real install asks the
+ * kernel as well (disk_claim).
  */
 
 #include "installer/install.h"
 
 #include <sys/stat.h>
 
+#include <limits.h>
+
 #include <dirent.h>
 #include <err.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static char *
 xstrdup(const char *s)
@@ -77,15 +87,43 @@ read_ull(const char *dir, const char *leaf)
 	return (v);
 }
 
-/* A device has partitions if a child dir is named <dev> plus more. */
+/* Does dir/holders name another device (dm, md, bcache) built on it? */
 static int
-has_partitions(const char *devdir, const char *name)
+held(const char *dir)
+{
+	char		 path[PATH_MAX];
+	DIR		*d;
+	struct dirent	*e;
+	int		 found = 0;
+
+	if (snprintf(path, sizeof(path), "%s/holders", dir) >=
+	    (int)sizeof(path) || (d = opendir(path)) == NULL)
+		return (0);
+	while ((e = readdir(d)) != NULL)
+		if (e->d_name[0] != '.') {
+			found = 1;
+			break;
+		}
+	(void)closedir(d);
+	return (found);
+}
+
+/*
+ * A device has partitions if a child dir is named <dev> plus more.  With
+ * heldp, the walk goes on and says whether a partition has another device
+ * built on it.
+ */
+static int
+has_partitions(const char *devdir, const char *name, int *heldp)
 {
 	DIR		*d;
 	struct dirent	*e;
+	char		 pdir[PATH_MAX];
 	size_t		 nlen = strlen(name);
 	int		 found = 0;
 
+	if (heldp != NULL)
+		*heldp = 0;
 	if ((d = opendir(devdir)) == NULL)
 		return (0);
 	while ((e = readdir(d)) != NULL) {
@@ -95,10 +133,60 @@ has_partitions(const char *devdir, const char *name)
 			continue;
 		/* A partition child, e.g. sda1 or nvme0n1p1. */
 		found = 1;
-		break;
+		if (heldp == NULL)
+			break;
+		if (snprintf(pdir, sizeof(pdir), "%s/%s", devdir,
+		    e->d_name) >= (int)sizeof(pdir) || held(pdir)) {
+			*heldp = 1;
+			break;
+		}
 	}
 	(void)closedir(d);
 	return (found);
+}
+
+/*
+ * A small sysfs text file, its trailing space trimmed and anything but
+ * printable ASCII shown as '?'; "" if absent.
+ */
+static void
+read_str(const char *dir, const char *leaf, char *out, size_t cap)
+{
+	char	 path[PATH_MAX];
+	FILE	*f;
+	size_t	 n;
+
+	out[0] = '\0';
+	if (snprintf(path, sizeof(path), "%s/%s", dir, leaf) >=
+	    (int)sizeof(path) || (f = fopen(path, "r")) == NULL)
+		return;
+	if (fgets(out, (int)cap, f) == NULL)
+		out[0] = '\0';
+	(void)fclose(f);
+	for (n = strlen(out); n > 0 && (out[n - 1] == '\n' ||
+	    out[n - 1] == ' '); n--)
+		out[n - 1] = '\0';
+	/* A device names itself: no escape reaches the wizard's list. */
+	for (n = 0; out[n] != '\0'; n++)
+		if (out[n] < 0x20 || out[n] > 0x7e)
+			out[n] = '?';
+}
+
+/*
+ * On a USB bus: the sysfs entry of a real disk is a link into the device
+ * tree, and a USB disk's path runs through a "usbN" bus.  The kernel's
+ * removable flag alone misses the USB SSDs and disks that report 0.
+ */
+static int
+on_usb(const char *devdir)
+{
+	char	 link[PATH_MAX];
+	ssize_t	 n;
+
+	if ((n = readlink(devdir, link, sizeof(link) - 1)) < 0)
+		return (0);
+	link[n] = '\0';
+	return (strstr(link, "/usb") != NULL);
 }
 
 int
@@ -112,10 +200,12 @@ block_scan(const char *sysroot, struct blockdev *out, size_t max)
 		warn("open %s", sysroot);
 		return (-1);
 	}
-	while ((e = readdir(d)) != NULL && (size_t)n < max) {
-		char			devdir[512];
+	while ((e = readdir(d)) != NULL) {
+		char			devdir[PATH_MAX];
+		char			type[16];
 		struct blockdev		*b;
 		struct stat		 st;
+		unsigned long long	 size;
 
 		if (e->d_name[0] == '.')
 			continue;
@@ -127,27 +217,44 @@ block_scan(const char *sysroot, struct blockdev *out, size_t max)
 		/* Real /sys/block entries are directories (device symlinks). */
 		if (stat(devdir, &st) != 0 || !S_ISDIR(st.st_mode))
 			continue;
-		if (read_ull(devdir, "removable") == 1)
-			continue;
-
+		if ((size = read_ull(devdir, "size") * 512ULL) == 0 ||
+		    strlen(e->d_name) >= sizeof(out[0].name))
+			continue;	/* an empty card slot, an absurd name */
+		/* A disk: one past the cap is the one that says so. */
+		if ((size_t)n == max) {
+			warnx("%s: more than %zu disks; the rest are not "
+			    "seen", sysroot, max);
+			break;
+		}
 		b = &out[n++];
 		memset(b, 0, sizeof(*b));
-		if (snprintf(b->name, sizeof(b->name), "%s", e->d_name) >=
-		    (int)sizeof(b->name)) {
-			n--;			/* absurd name, skip it */
-			continue;
-		}
-		b->size = read_ull(devdir, "size") * 512ULL;
+		memcpy(b->name, e->d_name, strlen(e->d_name) + 1);
+		b->size = size;
 		b->is_nvme = strncmp(e->d_name, "nvme", 4) == 0;
-		b->has_parts = has_partitions(devdir, e->d_name);
+		b->has_parts = has_partitions(devdir, e->d_name, NULL);
+		read_str(devdir, "device/model", b->model, sizeof(b->model));
+		read_str(devdir, "device/type", type, sizeof(type));
+		/* An SD card in a native slot reports removable 0 too. */
+		b->removable = read_ull(devdir, "removable") == 1 ||
+		    on_usb(devdir) || strcmp(type, "SD") == 0;
 	}
 	(void)closedir(d);
 	return (n);
 }
 
 /*
- * The largest device, optionally restricted to NVMe.  Ties break on the
- * name so the choice is deterministic across a rescan.
+ * A disk a rule may land on: never a removable one (a rule must not land
+ * on the install stick), and an NVMe one when the rule asks for that.
+ */
+static int
+eligible(const struct blockdev *b, int nvme_only)
+{
+	return (!b->removable && (!nvme_only || b->is_nvme));
+}
+
+/*
+ * The largest eligible device.  Ties break on the name so the choice is
+ * deterministic across a rescan.
  */
 static struct blockdev *
 pick_largest(struct blockdev *devs, int n, int nvme_only)
@@ -156,7 +263,7 @@ pick_largest(struct blockdev *devs, int n, int nvme_only)
 	int		 i;
 
 	for (i = 0; i < n; i++) {
-		if (nvme_only && !devs[i].is_nvme)
+		if (!eligible(&devs[i], nvme_only))
 			continue;
 		if (best == NULL || devs[i].size > best->size ||
 		    (devs[i].size == best->size &&
@@ -166,7 +273,6 @@ pick_largest(struct blockdev *devs, int n, int nvme_only)
 	return (best);
 }
 
-/* True if the whole disk or any of its partitions is in the mounts file. */
 /*
  * Does the device path dev name a whole disk `name' or one of its
  * partitions?  A partition carries a 'p' before its number only when the
@@ -202,6 +308,7 @@ dev_belongs(const char *dev, const char *name)
 	return (1);
 }
 
+/* True if the whole disk or any of its partitions is in the mounts file. */
 static int
 disk_mounted(const char *name, const char *mounts)
 {
@@ -226,30 +333,64 @@ disk_mounted(const char *name, const char *mounts)
 }
 
 /*
- * A disk is safe for a rule (or an explicit path) to select only if it
- * is blank -- no partition table children in sysfs and nothing of it
- * mounted.  On refusal it names why.  --force bypasses the caller.
+ * What a disk is, as sysfs and the mounts file show it: DISK_BUSY when
+ * something of it is mounted or another device (a mapper, a RAID) is built
+ * on it or on a partition -- it may be what this runs from, and it is
+ * never overwritten, forced or not; DISK_DATA when it has partitions --
+ * taken only when forced; else DISK_BLANK.  On anything but blank it
+ * names why.
  */
-static int
-disk_blank(const char *name, const char *sysroot, const char *mounts,
+enum disk_kind { DISK_BLANK, DISK_DATA, DISK_BUSY };
+
+static enum disk_kind
+disk_state(const char *name, const char *sysroot, const char *mounts,
     const char **why)
 {
-	char	devdir[512];
+	char	devdir[PATH_MAX];
+	int	parts, held_part;
 
 	if (snprintf(devdir, sizeof(devdir), "%s/%s", sysroot, name) >=
 	    (int)sizeof(devdir)) {
 		*why = "name too long";
-		return (0);
-	}
-	if (has_partitions(devdir, name)) {
-		*why = "it has partitions";
-		return (0);
+		return (DISK_BUSY);
 	}
 	if (disk_mounted(name, mounts)) {
 		*why = "it has a mounted filesystem";
+		return (DISK_BUSY);
+	}
+	parts = has_partitions(devdir, name, &held_part);
+	if (held(devdir) || held_part) {
+		*why = "another device is built on it";
+		return (DISK_BUSY);
+	}
+	if (parts) {
+		*why = "it has partitions";
+		return (DISK_DATA);
+	}
+	return (DISK_BLANK);
+}
+
+/* Take the disk a rule or a path landed on, if disk_state lets it.  0: take. */
+static int
+disk_take(const char *path, const char *name, int force, const char *sysroot,
+    const char *mounts)
+{
+	const char	*why = NULL;
+
+	switch (disk_state(name, sysroot, mounts, &why)) {
+	case DISK_BUSY:
+		warnx("disk %s is in use (%s); it is never overwritten", path,
+		    why);
+		return (-1);
+	case DISK_DATA:
+		if (force)
+			return (0);
+		warnx("disk %s is not blank (%s); --force to use it", path,
+		    why);
+		return (-1);
+	default:
 		return (0);
 	}
-	return (1);
 }
 
 int
@@ -261,57 +402,95 @@ disk_is_block(const char *path)
 }
 
 int
+disk_claim(const char *path)
+{
+	int	fd;
+
+	/*
+	 * The kernel's own answer to "is it in use": an exclusive open fails
+	 * with EBUSY while anything holds the disk or one of its partitions
+	 * -- a mount by any name, swap, a mapper, a RAID or btrfs member, a
+	 * loop device on it.  sysfs and the mounts file miss some of those.
+	 */
+	if ((fd = open(path, O_RDONLY | O_EXCL | O_CLOEXEC)) < 0) {
+		if (errno == EBUSY)
+			warnx("disk %s is in use (the kernel holds it); it is "
+			    "never overwritten", path);
+		else
+			warn("disk %s", path);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+int
 disk_is_loop(const char *path)
 {
 	const char	*p = "/dev/loop";
 	size_t		 n = strlen(p);
 
-	if (strncmp(path, p, n) != 0)
+	if (strncmp(path, p, n) != 0 || path[n] == '\0')
 		return (0);
-	/* /dev/loop must be followed by a digit: loop0, loop12, ... */
-	return (path[n] >= '0' && path[n] <= '9');
+	/* /dev/loop and digits to the end: loop0, loop12; not loop0p1. */
+	for (path += n; *path != '\0'; path++)
+		if (*path < '0' || *path > '9')
+			return (0);
+	return (1);
 }
 
 char *
 disk_resolve(const char *rule, int force, const char *sysroot,
     const char *mounts)
 {
-	struct blockdev	 devs[64];
+	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	struct blockdev	*pick = NULL;
-	const char	*name, *why;
+	const char	*name;
 	char		 path[80];
-	int		 n;
+	int		 n, i, found;
 
 	if (sysroot == NULL)
 		sysroot = "/sys/block";
 	if (mounts == NULL)
 		mounts = "/proc/mounts";
 
+	if ((n = block_scan(sysroot, devs, INSTALL_DISKS_MAX)) < 0)
+		return (NULL);
+
 	/*
 	 * An explicit device is the operator's choice of *which* disk, but
-	 * not a licence to reformat a disk that holds data: the same blank
-	 * check a rule gets applies here too, --force to override.
+	 * not a licence to reformat one in use or one that holds data: the
+	 * checks a rule gets apply here too.  It must be a scanned whole disk
+	 * (or a loop device): the checks read sysfs by that name, so an alias
+	 * or a partition would pass them blind.
 	 */
 	if (strncmp(rule, "/dev/", 5) == 0) {
 		name = rule + 5;
-		if (!force && !disk_blank(name, sysroot, mounts, &why)) {
-			warnx("disk %s is not blank (%s); --force to use it",
-			    rule, why);
+		for (i = 0; i < n; i++)
+			if (strcmp(devs[i].name, name) == 0)
+				break;
+		if (i == n && !disk_is_loop(rule)) {
+			warnx("%s is not a whole disk this machine has (name "
+			    "the disk, e.g. /dev/sdb: not a partition, an "
+			    "alias or a mapper path)", rule);
 			return (NULL);
 		}
+		if (disk_take(rule, name, force, sysroot, mounts) != 0)
+			return (NULL);
 		return (xstrdup(rule));
 	}
 
-	if ((n = block_scan(sysroot, devs, 64)) < 0)
-		return (NULL);
-
 	if (strcmp(rule, "only") == 0) {
-		if (n != 1) {
+		for (i = 0, found = 0; i < n; i++)
+			if (eligible(&devs[i], 0)) {
+				pick = &devs[i];
+				found++;
+			}
+		if (found != 1) {
 			warnx("disk rule 'only': need exactly one eligible "
-			    "disk, found %d", n);
+			    "disk, found %d", found);
 			return (NULL);
 		}
-		pick = &devs[0];
 	} else if (strcmp(rule, "largest") == 0) {
 		pick = pick_largest(devs, n, 0);
 	} else if (strcmp(rule, "largest-nvme") == 0) {
@@ -325,15 +504,10 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 		warnx("disk rule '%s': no eligible disk", rule);
 		return (NULL);
 	}
-
-	if (!force && !disk_blank(pick->name, sysroot, mounts, &why)) {
-		warnx("disk /dev/%s is not blank (%s); --force to use it",
-		    pick->name, why);
-		return (NULL);
-	}
-
 	if (snprintf(path, sizeof(path), "/dev/%s", pick->name) >=
 	    (int)sizeof(path))
+		return (NULL);
+	if (disk_take(path, pick->name, force, sysroot, mounts) != 0)
 		return (NULL);
 	return (xstrdup(path));
 }

@@ -85,7 +85,9 @@ install_usage(void)
 {
 	fprintf(stderr,
 	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
-	    "                       [--passphrase-file <file>] <answer-file>\n");
+	    "                       [--passphrase-file <file>]\n"
+	    "                       [-S <block dir, a fixture: never runs>]\n"
+	    "                       <answer-file>\n");
 }
 
 /*
@@ -178,7 +180,7 @@ cmd_install(int argc, char **argv)
 {
 	struct install_answer	 ans;
 	struct plan		 plan;
-	const char		*bits, *target, *passfile = NULL;
+	const char		*bits, *target, *passfile = NULL, *sysroot = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, i = 1;
@@ -197,6 +199,13 @@ cmd_install(int argc, char **argv)
 				return (2);
 			}
 			passfile = argv[++i];
+		} else if (strcmp(argv[i], "-S") == 0) {
+			/* A fixture sysfs, for the tests: never executes. */
+			if (i + 1 >= argc) {
+				install_usage();
+				return (2);
+			}
+			sysroot = argv[++i];
 		} else
 			break;
 	}
@@ -232,23 +241,26 @@ cmd_install(int argc, char **argv)
 	}
 
 	/*
-	 * dom0 is a musl target (byol=glibc, dom0=musl).  Set
+	 * A musl install (install_musl: the dom0 with no worlds) sets
 	 * XBPS_ARCH for the whole run so the non-chroot xbps-install steps
 	 * resolve the musl repo and packages.  It is inherited across chroot
 	 * into xbps-reconfigure too -- which is correct here only because the
-	 * target IS musl (same arch), not because chroot isolates it.  byol
-	 * never sets it, so its glibc install/reconfigure stay x86_64.
+	 * target IS musl (same arch), not because chroot isolates it.  A glibc
+	 * install never sets it, so it stays x86_64.
 	 */
-	if (ans.base == NULL || strcmp(ans.base, "dom0") == 0) {
+	if (install_musl(ans.base == NULL || strcmp(ans.base, "dom0") == 0,
+	    ans.nworld)) {
 		if (setenv("XBPS_ARCH", "x86_64-musl", 1) != 0)
 			warn("setenv XBPS_ARCH");
 	}
 
 	/*
-	 * Resolve the disk against the real /sys/block.  --force lifts the
-	 * refusal to select a rule's disk that already holds data.
+	 * Resolve the disk against /sys/block, or the fixture -S names, whose
+	 * disks nothing mounts (so no mounts file).  --force lifts the
+	 * refusal to select a disk that already holds data.
 	 */
-	if ((disk = disk_resolve(ans.disk, force, NULL, NULL)) == NULL)
+	if ((disk = disk_resolve(ans.disk, force, sysroot,
+	    sysroot != NULL ? "/dev/null" : NULL)) == NULL)
 		goto out;
 
 	/*
@@ -333,12 +345,21 @@ cmd_install(int argc, char **argv)
 		    disk);
 		warnx("test against a file (losetup -fP), or pass "
 		    "--allow-real-disk to install to a real disk on purpose.");
+	} else if (sysroot != NULL) {
+		/*
+		 * The disk was chosen from a fixture: nothing may run on it.
+		 * Refused before the root check, so a test without root sees
+		 * it.
+		 */
+		warnx("-S names a test fixture: nothing is executed");
 	} else if (geteuid() != 0) {
 		/* The plan partitions and formats a disk; that needs root. */
 		warnx("install must run as root (it partitions %s)", disk);
 	} else if (!disk_is_block(disk)) {
 		/* Verify the target is really a block device, not a name. */
 		warnx("refusing to install to %s: not a block device", disk);
+	} else if (disk_claim(disk) != 0) {
+		/* The kernel holds it: in use in a way sysfs did not show. */
 	} else if (plan_execute(&plan) == 0) {
 		rc = 0;
 	}

@@ -786,11 +786,17 @@ answer_parse(const char *path, struct install_answer *ans)
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");
 
-	/* repo defaults to the public mirror for the base's libc. */
-	answer_default(&ans->repo, dom0 ? INSTALL_REPO_DEFAULT_MUSL :
-	    INSTALL_REPO_DEFAULT);
+	/* repo defaults to the mirror for the packages' libc. */
+	answer_default(&ans->repo, install_musl(dom0, ans->nworld) ?
+	    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT);
 
 	return (0);
+}
+
+int
+install_musl(int dom0, size_t nworld)
+{
+	return (dom0 && nworld == 0);
 }
 
 void

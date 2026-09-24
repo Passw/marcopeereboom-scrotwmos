@@ -28,12 +28,17 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=9
+PLAN=13
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/insguard.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
+# The disk the answer names lives only in a fixture sysfs (-S): install
+# scans it for the disk, and -S never executes a step.
+mkdir -p "$WORK/sys/swmtool-guard-not-a-real-disk"
+echo 134217728 > "$WORK/sys/swmtool-guard-not-a-real-disk/size"
+echo 0 > "$WORK/sys/swmtool-guard-not-a-real-disk/removable"
 trap 'exit 1' INT TERM HUP
 
 # A well-formed answer naming a real (non-loop) device that does not
@@ -48,7 +53,7 @@ timezone = UTC
 EOF
 
 # 1: a real-disk target is refused before anything happens.
-out=$("$SWMTOOL" install "$WORK/answer" 2>&1)
+out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/answer" 2>&1)
 rc=$?
 [ $rc -ne 0 ] && pass "install to a non-loop disk exits non-zero" \
 	|| fail "install to a non-loop disk did not fail" "$out"
@@ -58,27 +63,59 @@ echo "$out" | grep -q "not a loop device" \
 
 # 2: --dry-run resolves and prints the plan without the guard firing
 #    (it touches nothing, so a real-disk plan is fine to show).
-out=$("$SWMTOOL" install --dry-run "$WORK/answer" 2>&1)
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/answer" 2>&1)
 rc=$?
 { [ $rc -eq 0 ] && echo "$out" | grep -q "partition the disk"; } \
 	&& pass "--dry-run prints the plan for a real disk without executing" \
 	|| fail "--dry-run did not print the plan" "$out"
 
-# 3: --allow-real-disk clears the loop guard, then still requires root.
+# 3: --allow-real-disk clears the loop guard; a fixture disk (-S) is then
+#    refused before anything runs -- before the root check, so as any user.
+out=$("$SWMTOOL" install -S "$WORK/sys" --allow-real-disk "$WORK/answer" 2>&1)
+rc=$?
+{ [ $rc -ne 0 ] &&
+    echo "$out" | grep -q "names a test fixture: nothing is executed"; } \
+	&& pass "--allow-real-disk clears the loop guard; a fixture never runs" \
+	|| fail "a fixture disk was not refused before anything ran" "$out"
+
+# 3b: a loop device (the tests' target, taken by path, no fixture) reaches
+#     the root check: a non-root run stops there, before any step.
+sed 's|^disk = .*|disk = /dev/loop987|' "$WORK/answer" > "$WORK/loop"
 if [ "$(id -u)" -ne 0 ]; then
-	out=$("$SWMTOOL" install --allow-real-disk "$WORK/answer" 2>&1)
+	out=$("$SWMTOOL" install "$WORK/loop" 2>&1)
 	rc=$?
 	{ [ $rc -ne 0 ] && echo "$out" | grep -q "must run as root"; } \
-		&& pass "--allow-real-disk clears the loop guard, root still required" \
-		|| fail "--allow-real-disk path did not reach the root check" "$out"
+		&& pass "a loop target reaches the root check, and stops there" \
+		|| fail "a loop target did not stop at the root check" "$out"
 else
 	skip_note "running as root; cannot test the non-root root-gate" 1
 fi
+
+# 3c: a loop partition is no whole disk: refused at resolve, even forced.
+sed 's|^disk = .*|disk = /dev/loop987p1|' "$WORK/answer" > "$WORK/looppart"
+out=$("$SWMTOOL" install -S "$WORK/sys" --force --dry-run "$WORK/looppart" 2>&1)
+rc=$?
+{ [ $rc -ne 0 ] && echo "$out" | grep -q "not a whole disk"; } \
+	&& pass "a loop partition is refused, even forced" \
+	|| fail "a loop partition was taken" "$out"
+
+# 3d: an explicit path must be a scanned whole disk: one the fixture does
+#     not have is refused.
+sed 's|^disk = .*|disk = /dev/sdq|' "$WORK/answer" > "$WORK/nodisk"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/nodisk" 2>&1)
+rc=$?
+{ [ $rc -ne 0 ] &&
+    echo "$out" | grep -q "not a whole disk this machine has"; } \
+	&& pass "a disk the machine does not have is refused" \
+	|| fail "an unscanned disk was taken" "$out"
 
 # 4: a malformed invocation is a usage error, not a partial run.
 "$SWMTOOL" install > /dev/null 2>&1
 [ $? -eq 2 ] && pass "no answer file is a usage error (exit 2)" \
 	|| fail "missing answer file was not a usage error"
+"$SWMTOOL" install -S > /dev/null 2>&1
+[ $? -eq 2 ] && pass "-S with no directory is a usage error (exit 2)" \
+	|| fail "-S with no directory was not a usage error"
 
 # 5: encrypt = yes with no passphrase is refused (before any disk work).
 cat > "$WORK/enc" <<'EOF'
@@ -90,26 +127,26 @@ password_hash = $6$abc$0123456789
 timezone = UTC
 encrypt = yes
 EOF
-out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install "$WORK/enc" 2>&1)
+out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
 echo "$out" | grep -q "no passphrase supplied" \
 	&& pass "encrypt with an empty passphrase is refused" \
 	|| fail "empty passphrase not refused" "$out"
 
 # 6: a too-short passphrase is refused.
-out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install "$WORK/enc" 2>&1)
+out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
 echo "$out" | grep -q "too short" \
 	&& pass "a too-short passphrase is refused" \
 	|| fail "short passphrase not refused" "$out"
 
 # 7: a newline-only passphrase file is refused (not a zero-length key).
 printf '\n' > "$WORK/pp"
-out=$("$SWMTOOL" install --passphrase-file "$WORK/pp" "$WORK/enc" 2>&1)
+out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" "$WORK/enc" 2>&1)
 echo "$out" | grep -q "no passphrase supplied" \
 	&& pass "a blank passphrase file is refused" \
 	|| fail "blank passphrase file not refused" "$out"
 
 # 8: the dry run of an encrypted install leaks NO secret (passphrase or hash).
-out=$(SWM_LUKS_PASSPHRASE=correcthorsebattery "$SWMTOOL" install --dry-run \
+out=$(SWM_LUKS_PASSPHRASE=correcthorsebattery "$SWMTOOL" install -S "$WORK/sys" --dry-run \
 	"$WORK/enc" 2>&1)
 if echo "$out" | grep -qE 'correcthorsebattery|0123456789'; then
 	fail "the dry run leaked a secret" "$out"
