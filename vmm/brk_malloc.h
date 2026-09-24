@@ -40,8 +40,14 @@
  *	there, which anyone who knows when the VMM started can
  *	predict, and its /dev/urandom option falls back to time()
  *	without a word when the open fails.  In that file time() is
- *	brk_malloc_seed(), getrandom(2) or abort, and the build
+ *	brk_malloc_seed(), getentropy(3) or abort, and the build
  *	refuses an object that still calls time().
+ * INSECURE 0, PROCEED_ON_ERROR 0, ABORT_ON_ASSERT_FAILURE 1,
+ *	USE_DEV_RANDOM 0: the checks the footer backs (address, next,
+ *	in-use, the unlinks) stay on, corruption aborts instead of
+ *	carrying on, and the check value is never read from a file whose
+ *	open may fail back to time().  dlmalloc's defaults today; pinned
+ *	so nothing passed in turns them.
  */
 
 #ifndef _BRK_MALLOC_H_
@@ -58,6 +64,14 @@
 #define USE_LOCKS		1
 #define USE_SPIN_LOCKS		0
 #define FOOTERS			1
+#undef INSECURE
+#define INSECURE		0
+#undef PROCEED_ON_ERROR
+#define PROCEED_ON_ERROR	0
+#undef ABORT_ON_ASSERT_FAILURE
+#define ABORT_ON_ASSERT_FAILURE	1
+#undef USE_DEV_RANDOM
+#define USE_DEV_RANDOM		0
 #define NO_MALLOC_STATS		1
 #define DEFAULT_GRANULARITY	((size_t)64U * (size_t)1024U)
 

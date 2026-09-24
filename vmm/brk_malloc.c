@@ -24,10 +24,8 @@
 
 #include "vmm/brk_malloc.h"
 
-#include <sys/random.h>
 #include <sys/syscall.h>
 
-#include <errno.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -38,23 +36,20 @@ void	*memalign(size_t, size_t);
  * fallback: a heap whose check value can be guessed checks nothing, so
  * a VMM that cannot have one does not start.  Called once, by
  * dlmalloc's first initialization, which may come after the seccomp
- * filter is up (the filter allows getrandom).  abort, not err: the
- * heap is not ready and stdio may want it.
+ * filter is up (the filter allows getrandom, which getentropy is).
+ * write and abort, not err: the heap is not ready and stdio may want
+ * it.
  */
 size_t
 brk_malloc_seed(void)
 {
-	size_t	 seed, got = 0;
-	ssize_t	 n;
+	static const char	 msg[] =
+	    "swm-vmm: no entropy for the heap's check value\n";
+	size_t			 seed;
 
-	while (got < sizeof(seed)) {
-		n = getrandom((char *)&seed + got, sizeof(seed) - got, 0);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			abort();
-		}
-		got += (size_t)n;
+	if (getentropy(&seed, sizeof(seed)) != 0) {
+		(void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
+		abort();
 	}
 	return (seed);
 }

@@ -125,11 +125,12 @@ $(B)/timingsafe.o: ../lib/libcompat/timingsafe.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # The footer check value is ours, never time()'s (brk_malloc.h).
+NM ?= nm
 $(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h | $(B)
 	$(CC) $(BRKVCFLAGS) -c -o $@.tmp VENDOR/malloc-2.8.6.c
-	@if nm -u $@.tmp | grep -qw time; then \
+	@if $(NM) -u $@.tmp | grep -qw time; then \
 		echo "brk_dlmalloc.o calls time()" >&2; rm -f $@.tmp; exit 1; fi
-	@nm -u $@.tmp | grep -qw brk_malloc_seed || { \
+	@$(NM) -u $@.tmp | grep -qw brk_malloc_seed || { \
 		echo "brk_dlmalloc.o does not seed from brk_malloc_seed" >&2; \
 		rm -f $@.tmp; exit 1; }
 	mv $@.tmp $@
@@ -152,7 +153,7 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROG)
-	rm -f $(B)/.census.on $(B)/.census.off
+	rm -f $(B)/.census.on $(B)/.census.off $(B)/brk_dlmalloc.o.tmp
 	rm -f $(B)/sha256.o $(B)/sha256.d	# orphan from before the rename
 
 .PHONY: all clean
