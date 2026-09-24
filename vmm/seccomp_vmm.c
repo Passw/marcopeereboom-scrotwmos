@@ -152,6 +152,12 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_fstatfs),		/* STATFS */
 	SECCOMP_ALLOW(SYS_brk),			/* the tables and fdopendir */
 	/*
+	 * The heap's footer check value (vmm/brk_malloc.c): dlmalloc
+	 * seeds it at its first allocation, which may come after this
+	 * filter.  getrandom names no path and no descriptor.
+	 */
+	SECCOMP_ALLOW(SYS_getrandom),
+	/*
 	 * Threads and signals: the mutex, the kick and the deadline.
 	 * pthread_kill is tgkill of getpid, and raise in a signal handler
 	 * asks gettid; both showed in the census at every kicked end.

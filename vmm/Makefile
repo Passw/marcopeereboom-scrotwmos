@@ -88,7 +88,7 @@ $(B)/virtio_fs.o: CFLAGS += -include brk_malloc.h
 endif
 # -fno-builtin: this file IS malloc; gcc -O2 would turn its calloc into
 # a call to calloc, that is, to itself.
-BRKVCFLAGS = -I.. -include brk_malloc.h -fno-builtin -g -O2 -w
+BRKVCFLAGS = -I.. -include brk_malloc.h -DBRK_DLMALLOC_TU -fno-builtin -g -O2 -w
 
 ifeq ($(ARCH),x86_64)
 all: $(PROG)
@@ -124,8 +124,15 @@ $(B)/sig_%.o: $(SIGDIR)/%.c | $(B)
 $(B)/timingsafe.o: ../lib/libcompat/timingsafe.c | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
+# The footer check value is ours, never time()'s (brk_malloc.h).
 $(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h | $(B)
-	$(CC) $(BRKVCFLAGS) -c -o $@ VENDOR/malloc-2.8.6.c
+	$(CC) $(BRKVCFLAGS) -c -o $@.tmp VENDOR/malloc-2.8.6.c
+	@if nm -u $@.tmp | grep -qw time; then \
+		echo "brk_dlmalloc.o calls time()" >&2; rm -f $@.tmp; exit 1; fi
+	@nm -u $@.tmp | grep -qw brk_malloc_seed || { \
+		echo "brk_dlmalloc.o does not seed from brk_malloc_seed" >&2; \
+		rm -f $@.tmp; exit 1; }
+	mv $@.tmp $@
 
 # The census flag is not a file dependency make can see on its own; a
 # stamp whose name encodes it makes a flip change a prerequisite.

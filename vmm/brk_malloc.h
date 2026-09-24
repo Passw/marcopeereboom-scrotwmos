@@ -35,6 +35,13 @@
  *	stdio writes with writev, which the filter refuses.
  * DEFAULT_GRANULARITY 64 KiB: one brk per 64 KiB of growth, not
  *	one per page.
+ * time() is not dlmalloc's to call: the footer check value (the
+ *	magic FOOTERS xors into every chunk) is time(0) ^ 0x55555555
+ *	there, which anyone who knows when the VMM started can
+ *	predict, and its /dev/urandom option falls back to time()
+ *	without a word when the open fails.  In that file time() is
+ *	brk_malloc_seed(), getrandom(2) or abort, and the build
+ *	refuses an object that still calls time().
  */
 
 #ifndef _BRK_MALLOC_H_
@@ -58,6 +65,12 @@
 #define BRK_MFAIL		((void *)~(uintptr_t)0)
 
 void	*brk_morecore(intptr_t);
+size_t	 brk_malloc_seed(void);
+
+#ifdef BRK_DLMALLOC_TU
+#include <time.h>	/* its prototype first, then the name is ours */
+#define time(t)		brk_malloc_seed()
+#endif
 
 /* The allocator's own gauges, for the tests. */
 size_t	 malloc_footprint(void);

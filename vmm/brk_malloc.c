@@ -24,12 +24,40 @@
 
 #include "vmm/brk_malloc.h"
 
+#include <sys/random.h>
 #include <sys/syscall.h>
 
+#include <errno.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 void	*memalign(size_t, size_t);
+
+/*
+ * The heap's footer check value, from the kernel's generator.  No
+ * fallback: a heap whose check value can be guessed checks nothing, so
+ * a VMM that cannot have one does not start.  Called once, by
+ * dlmalloc's first initialization, which may come after the seccomp
+ * filter is up (the filter allows getrandom).  abort, not err: the
+ * heap is not ready and stdio may want it.
+ */
+size_t
+brk_malloc_seed(void)
+{
+	size_t	 seed, got = 0;
+	ssize_t	 n;
+
+	while (got < sizeof(seed)) {
+		n = getrandom((char *)&seed + got, sizeof(seed) - got, 0);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			abort();
+		}
+		got += (size_t)n;
+	}
+	return (seed);
+}
 
 /*
  * Move the break by inc and return where it was, or BRK_MFAIL.  The
