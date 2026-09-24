@@ -76,6 +76,12 @@ static struct wl_event_source	*dom0_tty;	/* teletype timer */
 
 #define DOM0_BLINK_MS		500		/* cursor blink half-period */
 #define DOM0_TTY_MS		20		/* per character, as the stub */
+/*
+ * The prompt is the bar's font drawn at this many pixels per pixel: the
+ * scene scales each line's buffer, nearest-neighbour, so a bitmap font
+ * stays sharp -- bigger than the bar, without a second face to load.
+ */
+#define DOM0_SCALE		2
 #define DOM0_PASS_LABEL		"PASSWORD: "
 #define DOM0_MASK_MAX		64		/* cap mask glyphs drawn */
 
@@ -924,10 +930,10 @@ dom0_status(bool fail)
 static void
 dom0_lock_render_line(struct lock_output *lo, int idx)
 {
-	char			 text[128];
+	char			 text[128], anchor[128];
 	struct wlr_buffer	*buf;
 	uint32_t		 fg;
-	int			 ow, oh, lh, gap, block_h, y0, y, tw, x;
+	int			 ow, oh, bw, lh, gap, block_h, y0, y, tw, x;
 
 	if (lo->scene_tree == NULL || lo->output == NULL)
 		return;
@@ -938,23 +944,36 @@ dom0_lock_render_line(struct lock_output *lo, int idx)
 	if (dom0_typed[idx] < dom0_line_goal(idx, NULL, 0))
 		text[dom0_typed[idx]] = '\0';
 
+	/*
+	 * Where the line starts is fixed, as on a teletype: the title and
+	 * status are placed by their whole text, so typing them out grows
+	 * them in place, and the password line by its empty field, so each
+	 * '*' lands to the right and nothing moves.
+	 */
+	if (idx == DOM0_LINE_PASS)
+		(void)snprintf(anchor, sizeof(anchor), "%s%s", DOM0_PASS_LABEL,
+		    DOM0_CURSOR);
+	else
+		(void)dom0_line_goal(idx, anchor, sizeof(anchor));
+
 	wlr_output_effective_resolution(lo->output, &ow, &oh);
+	bw = ow / DOM0_SCALE;		/* the line buffer, before scaling */
 	lh = bar_font_height();
 	if (lh < 1)
 		lh = 16;
 	gap = lh;
-	block_h = DOM0_LINE_N * lh + (DOM0_LINE_N - 1) * gap;
+	block_h = (DOM0_LINE_N * lh + (DOM0_LINE_N - 1) * gap) * DOM0_SCALE;
 	y0 = (oh - block_h) / 2;
 	if (y0 < 0)
 		y0 = 0;
-	y = y0 + idx * (lh + gap);
+	y = y0 + idx * (lh + gap) * DOM0_SCALE;
 
-	tw = bar_text_width(text);
-	x = (ow - tw) / 2;
+	tw = bar_text_width(anchor);
+	x = (bw - tw) / 2;
 	if (x < 0)
 		x = 0;
 
-	buf = bar_text_buffer(text, ow, lh, x, fg, DOM0_BG_ARGB);
+	buf = bar_text_buffer(text, bw, lh, x, fg, DOM0_BG_ARGB);
 	if (buf == NULL)
 		return;
 
@@ -965,8 +984,12 @@ dom0_lock_render_line(struct lock_output *lo, int idx)
 			wlr_buffer_drop(buf);
 			return;
 		}
+		wlr_scene_buffer_set_filter_mode(lo->dom0_line[idx],
+		    WLR_SCALE_FILTER_NEAREST);
 	} else
 		wlr_scene_buffer_set_buffer(lo->dom0_line[idx], buf);
+	wlr_scene_buffer_set_dest_size(lo->dom0_line[idx], bw * DOM0_SCALE,
+	    lh * DOM0_SCALE);
 
 	wlr_scene_node_set_position(&lo->dom0_line[idx]->node, 0, y);
 
