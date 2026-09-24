@@ -46,9 +46,14 @@
  *                     [--expect PAT (--send V | --send-env VAR)]...
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
- *                     [--max-answers N] [--viommu]
+ *                     [--max-answers N] [--viommu] [--usb-disk]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --powerdown]...
+ *
+ * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
+ * controller), not virtio, as the appliance's stick is on metal: the
+ * kernel finds it only after USB enumeration and usb-storage's settle
+ * delay, where a virtio disk is there at once.
  *
  * --viommu: an Intel vIOMMU (VT-d) with interrupt remapping, so the dom0's
  * own IOMMU policy can be seen at work.  The virtio disks and GPU then
@@ -86,8 +91,8 @@
 #include <unistd.h>
 
 #define READ_CHUNK	4096
-/* 27 fixed (kvm+qmp) + 6 usb + 8 viommu + 2*8 --disk + NULL */
-#define QARGV_MAX	58
+/* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk + 8 viommu + 2*8 --disk + NULL */
+#define QARGV_MAX	62
 #define MAX_RULES	8
 #define MAX_STEPS	24
 
@@ -489,6 +494,7 @@ main(int argc, char **argv)
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
+	int		 usb_disk = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	pid_t		 pid;
@@ -543,6 +549,8 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "--usb-kbd") == 0)
 			usb_kbd = 1;
+		else if (strcmp(argv[i], "--usb-disk") == 0)
+			usb_disk = 1;
 		else if (strcmp(argv[i], "--usb-hcd") == 0)
 			usb_hcd = 1;	/* xHCI at boot, no device (for hotplug) */
 		else if (strcmp(argv[i], "--hotplug-after-marker") == 0)
@@ -603,7 +611,8 @@ main(int argc, char **argv)
 		errx(2, "usage: qemu_console --ovmf F --vars F (--img F | "
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
 		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
-		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu]");
+		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
+		    "[--usb-disk]");
 	if ((img == NULL) == (esp == NULL))
 		errx(2, "exactly one of --img or --esp is required");
 	if (mem == 0)
@@ -654,6 +663,7 @@ main(int argc, char **argv)
 	qadd(qargv, &qn, (char *)"-drive");
 	if (img != NULL) {
 		if (snprintf(disk, sizeof(disk),
+		    usb_disk ? "file=%s,format=raw,if=none,id=stick" :
 		    "file=%s,format=raw,if=virtio", img) >= (int)sizeof(disk))
 			errx(2, "img path too long");
 	} else {
@@ -663,6 +673,13 @@ main(int argc, char **argv)
 			errx(2, "esp path too long");
 	}
 	qadd(qargv, &qn, disk);
+	if (usb_disk && img != NULL) {
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhcistick");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn,
+		    (char *)"usb-storage,bus=xhcistick.0,drive=stick,bootindex=0");
+	}
 	/* Extra data disks (--disk): appended after the boot disk, so they
 	 * enumerate vdb, vdc, ... in the given order -- a world's container
 	 * rootfs and its swmdata, which the dom0's fstab mounts by device. */

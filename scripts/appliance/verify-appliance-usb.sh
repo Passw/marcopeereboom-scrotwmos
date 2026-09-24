@@ -16,7 +16,11 @@
 #
 # verify-appliance-usb.sh -- boot the M7 appliance USB image (mk-appliance-
 # usb.sh) in qemu as ONE disk, exactly what gets dd'd to the stick, once per
-# slot.  Each boot proves the whole chain for that slot:
+# slot.  The disk is a USB stick on xHCI (qemu_console --usb-disk), not
+# virtio: on metal the kernel finds the stick only after USB enumeration and
+# usb-storage's settle, and a virtio disk, there at once, hid that the
+# dom0 looked for swmdata before it existed.  Each boot proves the whole
+# chain for that slot:
 #   swmstub: username + password -> unwrap that world's master -> decrypt +
 #     verify the UKI named for that username -> open the world's sealed disk
 #     key -> the handoff, served to the kernel as an appended initrd; the
@@ -170,7 +174,7 @@ boot_world() {
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
-	    timeout 420 "$DRIVER" --img "$IMG" --ovmf "$OVMF" \
+	    timeout 420 "$DRIVER" --img "$IMG" --usb-disk --ovmf "$OVMF" \
 	    --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
@@ -247,7 +251,7 @@ done
 # A world's name with another world's password: the stub refuses, generically.
 cp "$OVMF_VARS" "$W/vars.fd"
 echo "verify-appliance-usb[marco+decoy-pass]: booting (must be refused)"
-SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" \
+SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" --usb-disk \
     --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
