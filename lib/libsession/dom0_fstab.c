@@ -36,6 +36,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* XFS superblock: magic "XFSB" at 0, sb_fname[12] at 108. */
@@ -120,18 +121,41 @@ label_dev(const char *label, int crypt, char *out, size_t outlen)
 	return (found ? 0 : -1);
 }
 
+/*
+ * A disk may not be there yet when PID 1 and the monitor look: init
+ * runs while USB is still enumerating, and usb-storage waits a second
+ * before it scans a new disk (drivers/usb/storage delay_use).  A virtio
+ * disk under qemu is there at once, so only metal showed it: the stick's
+ * swmdata was never found, no session image opened and no workspace
+ * could spawn.  So a label is looked for again until it appears, for a
+ * bounded time -- the kernel's rootwait, with a cap, and the input
+ * coldplug settle's step (bin/swm-wl/main.c).
+ */
+#define DOM0_DISK_STEP_MS	100
+#define DOM0_DISK_WAIT_MS	15000
+
 int
 dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
 {
+	const struct timespec	 step = { 0, DOM0_DISK_STEP_MS * 1000000L };
+	int			 waited = 0;
+
 	if (strncmp(e->dev, "LABEL=", 6) != 0) {
 		(void)snprintf(out, outlen, "%s", e->dev);
 		return (0);
 	}
-	if (label_dev(e->dev + 6, e->crypt, out, outlen) != 0) {
-		warnx("dom0 init: no %s disk labelled '%s' for %s",
-		    e->crypt ? "LUKS2" : "XFS", e->dev + 6, e->mnt);
-		return (-1);
+	while (label_dev(e->dev + 6, e->crypt, out, outlen) != 0) {
+		if (waited >= DOM0_DISK_WAIT_MS) {
+			warnx("dom0 init: no %s disk labelled '%s' for %s "
+			    "after %dms", e->crypt ? "LUKS2" : "XFS",
+			    e->dev + 6, e->mnt, waited);
+			return (-1);
+		}
+		(void)nanosleep(&step, NULL);
+		waited += DOM0_DISK_STEP_MS;
 	}
+	if (waited > 0)
+		warnx("dom0 init: %s appeared after %dms", e->dev, waited);
 	return (0);
 }
 
