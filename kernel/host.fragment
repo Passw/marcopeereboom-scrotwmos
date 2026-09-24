@@ -151,6 +151,9 @@ CONFIG_NFT_NAT=y
 # SEPARATE symbol from NFT_NAT since the nft_masq split.  Without it the
 # postrouting rule fails to load and every NAT (VM) session dies at launch.
 CONFIG_NFT_MASQ=y
+# The "ct" expression: net_nat_uplink_close drops what opens a connection
+# in from the uplink (ct state new) and lets replies through.
+CONFIG_NFT_CT=y
 # Conntrack ALG helpers are ring-0 payload parsers (FTP PORT / IRC DCC /
 # SIP-SDP) with a long CVE history and no use to an IPv4 masquerade; the base
 # ships them =y, so pin them off the TCB (drift then catches a reintroduction).

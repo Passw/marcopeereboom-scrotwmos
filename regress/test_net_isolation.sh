@@ -21,12 +21,16 @@
 # host, and cannot spoof its source.  Guest-facing veths are named "swmt*"
 # so the interface-keyed rules match them exactly as they match real taps.
 #
+# Then the uplink closed as the dom0 closes it (net_nat_uplink_close): the
+# internet opens nothing into the router or through it to a guest, and the
+# router's and the guests' own connections still get their replies.
+#
 # Needs root (network namespaces), ip(8), and ping.  All work is in
 # throwaway netns removed on exit; the host is never touched.
 
 B="${1:-../build/regress}"
 . "$(dirname "$0")/tally.sh"
-PLAN=6
+PLAN=13
 
 command -v ip >/dev/null 2>&1 || skip "iproute2 (ip) not installed"
 command -v ping >/dev/null 2>&1 || skip "ping not installed"
@@ -116,6 +120,47 @@ if wait $rpid; then
 	fail "a spoofed-source datagram reached the internet"
 else
 	pass "a spoofed-source datagram is dropped"
+fi
+
+# --- the uplink closed (net_nat_uplink_close), as the dom0 closes it before
+# it takes an address.  The internet host routes the guest block via the
+# router, the way a LAN host could.
+ip -n $I route add 100.64.0.0/10 via 203.0.113.254
+if reach $I 203.0.113.254 && reach $I 100.64.0.2; then
+	pass "open uplink: the internet reaches the router and, routed, a guest"
+else
+	fail "open uplink: the baseline is wrong (the legs below prove nothing)"
+fi
+if ip netns exec $R "$B/net_apply" uplink; then
+	pass "the uplink closes"
+else
+	fail "net_nat_uplink_close failed to apply"
+fi
+if reach $I 203.0.113.254; then
+	fail "closed uplink: the internet opened a connection to the router"
+else
+	pass "closed uplink: the internet opens nothing to the router"
+fi
+if reach $R 203.0.113.1; then
+	pass "closed uplink: the router's own connection out gets its reply"
+else
+	fail "closed uplink: the router's reply was dropped"
+fi
+if reach $I 100.64.0.2; then
+	fail "closed uplink: the internet reached a guest through the router"
+else
+	pass "closed uplink: the internet reaches no guest through the router"
+fi
+if reach $A 203.0.113.1; then
+	pass "closed uplink: a guest still reaches the internet"
+else
+	fail "closed uplink: a guest lost the internet"
+fi
+# A guest launch re-runs net_nat_ensure, which flushes its own chains only.
+if ip netns exec $R "$B/net_apply" && ! reach $I 203.0.113.254; then
+	pass "closed uplink: re-applying the guest rules leaves it closed"
+else
+	fail "closed uplink: re-applying the guest rules opened it"
 fi
 
 tally_done

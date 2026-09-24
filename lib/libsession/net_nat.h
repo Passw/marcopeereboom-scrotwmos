@@ -45,4 +45,15 @@
  */
 int	net_nat_ensure(void);
 
+/*
+ * Close the uplink: in the same table, two chains of their own (so
+ * net_nat_ensure's flushes never touch them) drop every packet that is no
+ * reply (new, invalid, untracked) -- into this host from anything but
+ * loopback, and through it from anything but a guest tap.  Replies to
+ * connections this host or a guest opened still pass.  The dom0 calls it
+ * before it takes an address (net_dhcp).  Idempotent.  0 on success, -1
+ * on failure.
+ */
+int	net_nat_uplink_close(void);
+
 #endif

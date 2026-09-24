@@ -14,13 +14,20 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-/* Apply the guest NAT/isolation ruleset in the current netns, for the
- * dataplane test (test_net_isolation.sh). */
+/*
+ * Apply the guest NAT/isolation ruleset in the current netns, for the
+ * dataplane test (test_net_isolation.sh); with "uplink", close the uplink
+ * the way the dom0 does before it takes an address (net_nat_uplink_close).
+ */
 
 #include "lib/libsession/net_nat.h"
 
+#include <string.h>
+
 int
-main(void)
+main(int argc, char *argv[])
 {
-	return (net_nat_ensure() == 0 ? 0 : 1);
+	if (argc == 2 && strcmp(argv[1], "uplink") == 0)
+		return (net_nat_uplink_close() == 0 ? 0 : 1);
+	return (argc == 1 && net_nat_ensure() == 0 ? 0 : 1);
 }

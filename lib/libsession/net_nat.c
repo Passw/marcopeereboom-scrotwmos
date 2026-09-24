@@ -23,6 +23,7 @@
 #include <linux/netfilter.h>		/* NF_INET_POST_ROUTING, NFPROTO_IPV4 */
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
+#include <linux/netfilter/nf_conntrack_common.h>	/* NF_CT_STATE_BIT */
 
 #include <errno.h>
 #include <poll.h>
@@ -33,6 +34,8 @@
 #define NAT_CHAIN_POST	"postrouting"
 #define NAT_CHAIN_FWD	"forward"
 #define NAT_CHAIN_IN	"input"
+#define NAT_CHAIN_UPIN	"uplink-in"	/* net_nat_uplink_close */
+#define NAT_CHAIN_UPFWD	"uplink-fwd"
 #define NAT_TYPE_NAT	"nat"
 #define NAT_TYPE_FILTER	"filter"
 
@@ -216,9 +219,12 @@ expr_payload(struct nlbuf *b, uint32_t offset)
 	nl_nest_end(b, e);
 }
 
-/* bitwise: reg1 &= mask (mask already in packet byte order). */
+/*
+ * bitwise: reg1 &= mask.  The mask is laid out as the register holds the
+ * value: packet byte order for a payload load, host order for ct state.
+ */
 static void
-expr_bitwise(struct nlbuf *b, uint32_t mask_be)
+expr_bitwise(struct nlbuf *b, uint32_t mask)
 {
 	uint32_t	zero = 0;
 	size_t		e = expr_begin(b, "bitwise");
@@ -229,7 +235,7 @@ expr_bitwise(struct nlbuf *b, uint32_t mask_be)
 	nl_attr_be32(b, NFTA_BITWISE_DREG, NFT_REG_1);
 	nl_attr_be32(b, NFTA_BITWISE_LEN, 4);
 	m = nl_nest(b, NFTA_BITWISE_MASK);
-	nl_attr(b, NFTA_DATA_VALUE, &mask_be, sizeof(mask_be));
+	nl_attr(b, NFTA_DATA_VALUE, &mask, sizeof(mask));
 	nl_nest_end(b, m);
 	x = nl_nest(b, NFTA_BITWISE_XOR);
 	nl_attr(b, NFTA_DATA_VALUE, &zero, sizeof(zero));
@@ -281,15 +287,40 @@ expr_meta_iif(struct nlbuf *b)
 }
 
 /*
- * Match the input interface by name prefix: meta loads the full name
- * (NUL-padded) into reg1, and a cmp of only the prefix bytes compares
- * only those, so any interface whose name starts with `prefix` matches.
+ * Match the input interface by name: meta loads the full name (NUL-
+ * padded) into reg1, and a cmp of only the first `len` bytes compares only
+ * those.  So `len` = strlen matches a prefix, and strlen + 1 (the NUL too)
+ * matches the whole name.  `op` is EQ or NEQ.
  */
 static void
-match_iif(struct nlbuf *b, const char *prefix)
+match_iif(struct nlbuf *b, const char *name, uint16_t len, uint32_t op)
 {
 	expr_meta_iif(b);
-	expr_cmp(b, NFT_CMP_EQ, prefix, (uint16_t)strlen(prefix));
+	expr_cmp(b, op, name, len);
+}
+
+/*
+ * Match a packet that is no reply: ct loads the conntrack state bits into
+ * reg1 (host byte order, as the kernel keeps them), and any of NEW,
+ * INVALID or UNTRACKED set is a match.  What passes is ESTABLISHED or
+ * RELATED: replies, and the ICMP errors about a known flow (an ICMP
+ * redirect about an unknown one is INVALID, and dropped).
+ */
+static void
+match_ct_unsolicited(struct nlbuf *b)
+{
+	uint32_t	bits = NF_CT_STATE_BIT(IP_CT_NEW) |
+			    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT;
+	uint32_t	zero = 0;
+	size_t		e = expr_begin(b, "ct");
+	size_t		data = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr_be32(b, NFTA_CT_KEY, NFT_CT_STATE);
+	nl_attr_be32(b, NFTA_CT_DREG, NFT_REG_1);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+	expr_bitwise(b, bits);
+	expr_cmp(b, NFT_CMP_NEQ, &zero, sizeof(zero));
 }
 
 /* masq: source NAT to the outgoing interface's address. */
@@ -380,7 +411,7 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
 	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
 	if (iif != NULL)
-		match_iif(b, iif);
+		match_iif(b, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
 	if (smask != 0)
 		match_addr(b, 12, snet, smask, sop);	/* ip saddr */
 	if (dmask != 0)
@@ -393,21 +424,85 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	nl_msg_end(b);
 }
 
+/*
+ * Close the batch, send it, and collect the `want` acks: each acked
+ * message answers with an NLMSG_ERROR, zero an ack, negative a failure
+ * the whole transaction fails on.  The per-poll timeout and the read cap
+ * both keep it from blocking or spinning for ever, though the only peer is
+ * the kernel.  0 when every message was acked.
+ */
+static int
+nat_commit(struct nlbuf *b, uint32_t seq, int want)
+{
+	uint8_t		rbuf[4096];
+	int		fd, acked = 0, rv = -1, spins;
+
+	/* Batch end: commit the transaction. */
+	nl_msg(b, NFNL_MSG_BATCH_END, NLM_F_REQUEST, seq, AF_UNSPEC,
+	    NFNL_SUBSYS_NFTABLES);
+	nl_msg_end(b);
+
+	if (b->over)
+		return (-1);
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+	if (fd == -1)
+		return (-1);
+	if (send(fd, b->buf, b->len, 0) != (ssize_t)b->len)
+		goto out;
+
+	for (spins = 0; spins < NAT_ACK_READS; spins++) {
+		struct nlmsghdr	*nlh;
+		struct nlmsgerr	*nlerr;
+		struct pollfd	 pfd;
+		ssize_t		 n;
+		int		 len;
+
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 5000) <= 0)
+			goto out;
+		n = recv(fd, rbuf, sizeof(rbuf), 0);
+		if (n <= 0)
+			goto out;
+		len = (int)n;
+		for (nlh = (struct nlmsghdr *)rbuf; NLMSG_OK(nlh, len);
+		    nlh = NLMSG_NEXT(nlh, len)) {
+			if (nlh->nlmsg_type != NLMSG_ERROR)
+				continue;
+			nlerr = NLMSG_DATA(nlh);
+			if (nlerr->error != 0)
+				goto out;	/* kernel refused a message */
+			if (++acked >= want) {
+				rv = 0;
+				goto out;
+			}
+		}
+	}
+out:
+	(void)close(fd);
+	return (rv);
+}
+
+/* Batch begin: the transaction frame for the nftables subsystem. */
+static void
+nat_begin(struct nlbuf *b, uint32_t seq)
+{
+	memset(b, 0, sizeof(*b));
+	nl_msg(b, NFNL_MSG_BATCH_BEGIN, NLM_F_REQUEST, seq, AF_UNSPEC,
+	    NFNL_SUBSYS_NFTABLES);
+	nl_msg_end(b);
+}
+
 int
 net_nat_ensure(void)
 {
 	struct nlbuf	b;
 	uint32_t	seq = 1;
-	int		fd, acked = 0, want, rv = -1, spins;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
-	uint8_t		rbuf[4096];
 
-	memset(&b, 0, sizeof(b));
-
-	/* Batch begin: the transaction frame for the nftables subsystem. */
-	nl_msg(&b, NFNL_MSG_BATCH_BEGIN, NLM_F_REQUEST, seq++, AF_UNSPEC,
-	    NFNL_SUBSYS_NFTABLES);
-	nl_msg_end(&b);
+	nat_begin(&b, seq++);
 
 	/* The table, created if absent. */
 	nat_table(&b, req, seq++);
@@ -461,59 +556,65 @@ net_nat_ensure(void)
 	 * The acked messages: the table, three chains, three flushes, and
 	 * eight rules -- fifteen NLMSG_ERROR replies to collect.
 	 */
-	want = 15;
+	return (nat_commit(&b, seq, 15));
+}
 
-	/* Batch end: commit the transaction. */
-	nl_msg(&b, NFNL_MSG_BATCH_END, NLM_F_REQUEST, seq++, AF_UNSPEC,
-	    NFNL_SUBSYS_NFTABLES);
-	nl_msg_end(&b);
+/*
+ * A rule of the uplink chains: the ingress interface is NOT `iif` (its
+ * first `len` bytes), and the packet is no reply (it opens a connection,
+ * or conntrack cannot place it) -- drop it.
+ */
+static void
+uplink_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *iif, uint16_t len)
+{
+	size_t	exprs;
 
-	if (b.over)
-		return (-1);
+	nl_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
+	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
+	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
+	match_iif(b, iif, len, NFT_CMP_NEQ);
+	match_ct_unsolicited(b);
+	expr_drop(b);
+	nl_nest_end(b, exprs);
+	nl_msg_end(b);
+}
 
-	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
-	if (fd == -1)
-		return (-1);
-	if (send(fd, b.buf, b.len, 0) != (ssize_t)b.len)
-		goto out;
+int
+net_nat_uplink_close(void)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+
+	nat_begin(&b, seq++);
+	nat_table(&b, req, seq++);
 
 	/*
-	 * Each acked message answers with an NLMSG_ERROR: zero is an ack,
-	 * negative is a failure the whole ensure fails on.  Read until all
-	 * `want` ack or one fails; the per-poll timeout and the read cap both
-	 * keep it from blocking or spinning for ever, though the only peer is
-	 * the kernel.
+	 * Input: nothing but loopback opens a connection to this host.  A
+	 * reply to one the host opened is not new and comes in.  DHCP rides
+	 * a packet socket, ahead of this hook.  (A tap is dropped whole by
+	 * the input chain of net_nat_ensure.)  "lo" with its NUL: the name,
+	 * not a prefix.
 	 */
-	for (spins = 0; spins < NAT_ACK_READS; spins++) {
-		struct nlmsghdr	*nlh;
-		struct nlmsgerr	*nlerr;
-		struct pollfd	 pfd;
-		ssize_t		 n;
-		int		 len;
+	nat_chain(&b, req, seq++, NAT_CHAIN_UPIN, NAT_TYPE_FILTER,
+	    NF_INET_LOCAL_IN, FILTER_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_UPIN);
+	uplink_rule(&b, req, seq++, NAT_CHAIN_UPIN, "lo", sizeof("lo"));
 
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		if (poll(&pfd, 1, 5000) <= 0)
-			goto out;
-		n = recv(fd, rbuf, sizeof(rbuf), 0);
-		if (n <= 0)
-			goto out;
-		len = (int)n;
-		for (nlh = (struct nlmsghdr *)rbuf; NLMSG_OK(nlh, len);
-		    nlh = NLMSG_NEXT(nlh, len)) {
-			if (nlh->nlmsg_type != NLMSG_ERROR)
-				continue;
-			nlerr = NLMSG_DATA(nlh);
-			if (nlerr->error != 0)
-				goto out;	/* kernel refused a message */
-			if (++acked >= want) {
-				rv = 0;
-				goto out;
-			}
-		}
-	}
-out:
-	(void)close(fd);
-	return (rv);
+	/*
+	 * Forward: nothing but a guest tap opens a connection through this
+	 * host.  A LAN host routing the guest block via the dom0 reaches no
+	 * guest; replies to what the guests opened are not new.
+	 */
+	nat_chain(&b, req, seq++, NAT_CHAIN_UPFWD, NAT_TYPE_FILTER,
+	    NF_INET_FORWARD, FILTER_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_UPFWD);
+	uplink_rule(&b, req, seq++, NAT_CHAIN_UPFWD, TAP_PREFIX,
+	    (uint16_t)strlen(TAP_PREFIX));
+
+	/* The table, two chains, two flushes, two rules: seven acks. */
+	return (nat_commit(&b, seq, 7));
 }
