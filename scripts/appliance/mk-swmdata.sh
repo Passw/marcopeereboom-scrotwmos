@@ -105,7 +105,8 @@ fi
 mkfs.xfs -q -L "$LABEL" "$DEV" >/dev/null
 if [ -n "$POP" ]; then
 	mount "$DEV" "$MNT"
-	cp -a "$POP"/. "$MNT"/
+	# Thin images stay thin: their holes are not written out.
+	cp -a --sparse=always "$POP"/. "$MNT"/
 	sync
 	umount "$MNT"
 fi

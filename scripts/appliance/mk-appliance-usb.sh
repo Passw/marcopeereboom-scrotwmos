@@ -60,12 +60,24 @@ done
 RUNUSER=${SUDO_USER:-root}
 asuser() { if [ "$RUNUSER" != root ]; then sudo -u "$RUNUSER" "$@"; else "$@"; fi; }
 
-# The slots: username, bar color, session (= world), and how the session is
-# isolated.  Consecutive slots with one session are one world: one master, a
-# UKI per slot.  The decoy world is a VM (decoy:
-# VM default); the others are containers.  Each password comes from
-# SWM_WPASS<n> (n = slot order), inherited from the env (never on argv).
-SLOTS="marco:#2e8bc0:ab:container marcob:#8b2e2e:ab:container decoy:#8b7d2e:decoy:vm rescue:#2e8b57:rescue:container"
+# The slots: username, bar color, session (= world), how the session is
+# isolated, the slot's root image and the home image it mounts ("-": none).
+# Consecutive slots with one session are one world: one master, a UKI per
+# slot (D2).  /home is sliced off: slot A and slot B each boot their own
+# root image, so one is
+# the fallback while the other is updated, and both mount the world's one
+# home.  Rescue has a home of its own (it reaches the A/B home only when
+# prompted for the A/B credential).  The decoy world is a VM
+# (decoy: VM default), its home inside its image;
+# the others are containers.  Each world with a home has its own random home
+# key, sealed under its master only.  Each password comes from SWM_WPASS<n>
+# (n = slot order), inherited from the env (never on argv).
+SLOTS="marco:#2e8bc0:ab:container:ab.a:ab.home marcob:#8b2e2e:ab:container:ab.b:ab.home decoy:#8b7d2e:decoy:vm:decoy:- rescue:#2e8b57:rescue:container:rescue:rescue.home"
+# A home other than the main one is this big; the main home (the first) is
+# given the rest of swmdata's room (SWM_ROOM_MB), so nothing is promised that
+# is not there.  The installer gives it the rest of the drive.
+HOME_SMALL_MB=1024
+SWM_ROOM_MB=4096
 _u=1
 for _w in $SLOTS; do
 	eval "_p=\${SWM_WPASS$_u:-}"
@@ -97,17 +109,19 @@ mkdir -p "$STAGE/EFI/BOOT"
 install -m 0644 "$STUB" "$STAGE/EFI/BOOT/BOOTX64.EFI"
 
 # ---- per-slot sealed UKIs (mkkernel as the user) -------------------------
-# Each world's session is the world: its image is /swmdata/images/<session>
-# and its key keys_data_key(master, <session>).  A container mounts the
-# decrypted image as its root; a VM boots the signed guest-std kernel the
-# dom0 package carries, with the decrypted image as its virtio-blk root
-# disk.  The slots of one world share it; each slot's UKI has its own bar
+# Each slot boots its own root image, /swmdata/images/<root>, keyed
+# keys_data_key(master, <root>), and a world with a home mounts it at
+# /home/<session>.  A container mounts the decrypted root read-only; a VM
+# boots the signed guest-std kernel the dom0 package carries, with the
+# decrypted image as its virtio-blk root disk.  Each slot's UKI has its own bar
 # color and hostname.  _pairs gathers the mkkeys world specs ("a,b"
 # "pa,pb").
-_pairs=""; _cur=""; _wu=""; _wp=""; _sessions=""
+_pairs=""; _cur=""; _wu=""; _wp=""; _sessions=""; _roots=""; _homes=""
+_nworld=0; _homeenv=""
 for _w in $SLOTS; do
 	_user=${_w%%:*}; _rest=${_w#*:}; _color=${_rest%%:*}; _rest=${_rest#*:}
-	_sess=${_rest%%:*}; _iso=${_rest#*:}
+	_sess=${_rest%%:*}; _rest=${_rest#*:}; _iso=${_rest%%:*}
+	_rest=${_rest#*:}; _root=${_rest%%:*}; _home=${_rest#*:}
 	cat > "$CONFDIR/$_user.conf" <<CONF
 modkey			= Mod4
 session_default		= host
@@ -119,31 +133,59 @@ program[term]		= foot
 bind[term]		= MOD+Shift+Return
 program[edit]		= gvim
 bind[edit]		= MOD+Shift+g
+program[ff]		= firefox
+bind[ff]		= MOD+Shift+f
+program[cr]		= chromium
+bind[cr]		= MOD+Shift+c
 bind[poweroff]		= XF86PowerOff
 # TEST STICK: accept input devices that appear after boot while the metal
 # keyboard/touchpad bring-up is debugged, and leave the kernel log on
 # swmdata at poweroff (read-boot-log.sh).  Both code defaults are off.
 allow_hotplug		= 1
 boot_log		= 1
+# TEST STICK: MOD+Shift+F9 records what the session sees mounted and whether
+# its root takes a write, into its home, for the stick proof to read back.
+program[probe]		= sh -c 'cat /proc/self/mountinfo > "\$HOME/mnt.probe"; if touch /.probe 2>/dev/null; then echo root-rw; else echo root-ro; fi >> "\$HOME/mnt.probe"'
+bind[probe]		= MOD+Shift+F9
 session_isolation[$_sess]	= $_iso
-session_image[$_sess]	= /swmdata/images/$_sess
+session_image[$_sess]	= /swmdata/images/$_root
 session_uid[$_sess]	= 500001
 session_color[$_sess]	= $_color
 workspace_session[1]	= $_sess
 workspace_session[2]	= $_sess
 CONF
+	_roots="$_roots $_root:$_sess:$_home"
+	# A new world starts at a new session: its number, and its home.
+	if [ "$_sess" != "$_cur" ]; then
+		_nworld=$(( _nworld + 1 )); _whome=$_home
+		if [ "$_home" != - ]; then
+			[ "$_iso" = container ] || {
+				echo "mk-appliance-usb: slot '$_user': a" \
+				    "$_iso's home is inside its image" >&2
+				exit 1; }
+			_homes="$_homes $_home:$_nworld"
+			_homeenv="$_homeenv SWM_HOME_OUT$_nworld=$KEYDIR/$_home.key"
+		fi
+	elif [ "$_home" != "$_whome" ]; then
+		echo "mk-appliance-usb: slot '$_user': the slots of world" \
+		    "'$_sess' name different homes" >&2
+		exit 1
+	fi
 	case $_iso in
 	container)
 		cat >> "$CONFDIR/$_user.conf" <<CONF
 session_daemon[$_sess]	= /opt/scrotwmd/scrotwmd
 session_net[$_sess]	= host
 session_gpu[$_sess]	= 0
-session_env[$_sess]	= HOME=/home/work
-session_env[$_sess]	= USER=work
 session_env[$_sess]	= TERM=foot
 session_pids_max[$_sess]	= 512
 session_mem_max[$_sess]	= 4G
 CONF
+		# The world's home, read-write at /home/<session> inside the
+		# read-only root (the launcher's default HOME for a home).
+		[ "$_home" = - ] ||
+		    printf 'session_home[%s]\t= /swmdata/images/%s\n' \
+		    "$_sess" "$_home" >> "$CONFDIR/$_user.conf"
 		;;
 	vm)
 		# No session_kernel: an image VM boots the signed guest-std blob,
@@ -186,6 +228,9 @@ _pairs="$_pairs $_wu $_wp"
 # its session image can be keyed from it.  The slots of an A/B world dump
 # the same master to the same file.
 _env="SWM_DISK_OUT=$KEYDIR/disk.key"
+# Each world's home key: random, sealed under that world's master, dumped
+# (TEST/PROVISIONING only) for the home image's format.
+_env="$_env$_homeenv"
 _n=1
 for _w in $SLOTS; do
 	_sess=${_w#*:*:}; _sess=${_sess%%:*}
@@ -195,20 +240,56 @@ done
 # shellcheck disable=SC2086
 env $_env "$MKKEYS" -m "$STAGE/keys.wrap" "$STAGE" $_pairs
 
-# ---- each world's encrypted session image --------------------------------
+# ---- each slot's encrypted root image, and the world's home --------------
+# A root is keyed keys_data_key(master, <its name>), the name the monitor
+# derives from.  One with a home carries the home's mount point,
+# /home/<session>.  The home is keyed by the random home key and starts as
+# a copy of the rootfs's /etc/skel, owned by the session uid.
 mount -o ro "$ROOTFS" "$SRCMNT"
 mkdir -p "$IMGDIR/images"
 chmod 0755 "$IMGDIR"
+for _r in $_roots; do
+	_root=${_r%%:*}; _rest=${_r#*:}; _s=${_rest%%:*}; _home=${_rest#*:}
+	_mp=""; [ "$_home" = - ] || _mp="/home/$_s"
+	MKIMG_MOUNTPOINT="$_mp" sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
+	    "$KEYDIR/$_s.master" "$_root" "$SRCMNT" "$IMGDIR/images/$_root"
+done
 for _s in $_sessions; do
-	sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
-	    "$KEYDIR/$_s.master" "$_s" "$SRCMNT" "$IMGDIR/images/$_s"
 	shred -u "$KEYDIR/$_s.master" 2>/dev/null || rm -f "$KEYDIR/$_s.master"
 done
+_skel=$(mktemp -d /var/tmp/swm-usb-skel.XXXXXX)
+cp -a "$SRCMNT/etc/skel/." "$_skel/"
+_room=$SWM_ROOM_MB; _main=""
+for _h in $_homes; do
+	_hn=${_h%%:*}
+	if [ -z "$_main" ]; then
+		_main=$_hn
+		continue
+	fi
+	_room=$(( _room - HOME_SMALL_MB ))
+	MKIMG_VOLUME_KEY="$KEYDIR/$_hn.key" MKIMG_OWNER=500001:500001 \
+	    sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
+	    - "$_hn" "$_skel" "$IMGDIR/images/$_hn" "${HOME_SMALL_MB}M"
+	shred -u "$KEYDIR/$_hn.key" 2>/dev/null || rm -f "$KEYDIR/$_hn.key"
+done
+if [ -n "$_main" ]; then
+	# The main home: the room that is left, less what the filesystem keeps.
+	_room=$(( _room - 256 ))
+	[ "$_room" -gt 256 ] || { echo "mk-appliance-usb: no room for $_main" >&2
+		exit 1; }
+	MKIMG_VOLUME_KEY="$KEYDIR/$_main.key" MKIMG_OWNER=500001:500001 \
+	    sh "$REPO/scripts/appliance/mk-session-image-luks.sh" \
+	    - "$_main" "$_skel" "$IMGDIR/images/$_main" "${_room}M"
+	shred -u "$KEYDIR/$_main.key" 2>/dev/null || rm -f "$KEYDIR/$_main.key"
+fi
+rm -rf "$_skel"
 umount "$SRCMNT"
 
 # ---- size + assemble the GPT image --------------------------------------
 ESP_MB=$(( $(du -sm "$STAGE" | cut -f1) * 12 / 10 + 32 ))
-SWM_MB=$(( $(du -sm "$IMGDIR" | cut -f1) + 512 + 16 ))	# + LUKS2 header
+# What the thin images hold now, plus the room the homes were promised
+# (SWM_ROOM_MB), plus slack and the LUKS2 header.
+SWM_MB=$(( $(du -sm "$IMGDIR" | cut -f1) + SWM_ROOM_MB + 512 + 16 ))
 IMG_MB=$(( ESP_MB + SWM_MB + 8 ))
 echo "mk-appliance-usb: ESP ${ESP_MB} + swmdata ${SWM_MB} = ${IMG_MB} MiB"
 rm -f "$OUT"

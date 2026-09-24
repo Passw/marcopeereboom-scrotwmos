@@ -25,6 +25,9 @@
 #   The password is in the environment, never on sudo's argv (ps shows it).
 #   e.g. SWM_WPASS=banana sudo --preserve-env=SWM_WPASS \
 #            sh scripts/appliance/read-boot-log.sh /dev/sdb marco
+#   env: READ_HOME=<image>  also open swmdata's images/<image> (the world's
+#        home) read-only with the home key, and list the home into
+#        <outdir>/home.ls: what the session wrote there.
 set -eu
 umask 077
 
@@ -37,20 +40,27 @@ TOOL="$BUILD/regress/keys_open_disk"
 [ "$(id -u)" -eq 0 ] || { echo "read-boot-log: run as root" >&2; exit 1; }
 [ -x "$TOOL" ] || { echo "read-boot-log: no $TOOL (make -C regress)" >&2; exit 1; }
 [ -n "${SWM_WPASS:-}" ] || { echo "read-boot-log: SWM_WPASS not set" >&2; exit 1; }
+# A name, checked before any key is unsealed.
+case ${READ_HOME:-} in */*|..|.) echo "read-boot-log: READ_HOME is a name" >&2
+	exit 1 ;; esac
 
 W=$(mktemp -d /var/tmp/swm-bootlog.XXXXXX)
 MAP="swm-bootlog-$$"
+HMAP="swm-bootlog-home-$$"
 LOOP=""
 cleanup() {
+	umount "$W/home" 2>/dev/null || true
+	cryptsetup close "$HMAP" 2>/dev/null || true
 	umount "$W/swm" 2>/dev/null || true
 	cryptsetup close "$MAP" 2>/dev/null || true
 	umount "$W/esp" 2>/dev/null || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
-	command -v shred >/dev/null 2>&1 && shred -u "$W/disk.key" 2>/dev/null || true
+	command -v shred >/dev/null 2>&1 &&
+	    shred -u "$W/disk.key" "$W/home.key" 2>/dev/null || true
 	rm -rf "$W"
 }
 trap cleanup EXIT INT TERM HUP
-mkdir -p "$W/esp" "$W/swm"
+mkdir -p "$W/esp" "$W/swm" "$W/home"
 
 if [ -b "$DISK" ]; then
 	P1=$(lsblk -lnpo NAME "$DISK" | sed -n 2p)
@@ -63,7 +73,7 @@ fi
 [ -b "$P1" ] && [ -b "$P2" ] || { echo "read-boot-log: no p1/p2 on $DISK" >&2; exit 1; }
 
 mount -o ro "$P1" "$W/esp"
-"$TOOL" "$W/esp" "$USER_" "$W/disk.key"
+"$TOOL" "$W/esp" "$USER_" "$W/disk.key" ${READ_HOME:+"$W/home.key"}
 cryptsetup open --readonly --type luks2 --volume-key-file "$W/disk.key" \
     "$P2" "$MAP"
 shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
@@ -77,4 +87,20 @@ if [ -d "$W/swm/log" ] && [ -n "$(ls -A "$W/swm/log")" ]; then
 	ls -la "$W/swm/log"
 else
 	echo "read-boot-log: no boot logs on swmdata (boot_log off, or no clean poweroff yet)"
+fi
+if [ -n "${READ_HOME:-}" ]; then
+	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \
+	    "$W/swm/images/$READ_HOME" "$HMAP"
+	shred -u "$W/home.key" 2>/dev/null || rm -f "$W/home.key"
+	mount -o ro,norecovery,nouuid "/dev/mapper/$HMAP" "$W/home"
+	# Four levels down, owner and mode by number: enough to see what the
+	# session wrote (an application's profile lives in ~/.config/...).
+	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
+	    sort) > "$OUTDIR/home.ls"
+	# The stick's probe (MOD+Shift+F9), when it ran.
+	[ ! -f "$W/home/mnt.probe" ] || cp "$W/home/mnt.probe" "$OUTDIR/mnt.probe"
+	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
+	    2>/dev/null || true
+	chmod 0644 "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" 2>/dev/null || true
+	echo "read-boot-log: the home ($READ_HOME) listed in $OUTDIR/home.ls"
 fi

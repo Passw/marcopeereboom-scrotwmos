@@ -29,8 +29,10 @@
 #   the UKI is the slot's own: its baked bar color is on the bar (so marco
 #     and marcob, one master, boot different UKIs);
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
-#     world's session image with keys_data_key(master, <session>) -- marco
-#     and marcob both open "ab", so they hold the same master;
+#     slot's own root image with keys_data_key(master, <root>) -- marco
+#     ab.a, marcob ab.b, which the monitor's log names -- and the world's
+#     home with its own key: marco and marcob both open ab.home, so they
+#     hold one master's home key;
 #   the session launches from the decrypted image -- a container, or for the
 #     decoy a VM whose disk is the mapped image, booted on the packaged
 #     guest-std blob the launcher verified, its guest answering the bus;
@@ -69,12 +71,14 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
-# username:session:bar color:isolation -- as mk-appliance-usb.sh bakes them.
-SLOTS="marco:ab:2e8bc0:container marcob:ab:8b2e2e:container decoy:decoy:8b7d2e:vm rescue:rescue:2e8b57:container"
+# username:session:bar color:isolation:root image -- as mk-appliance-usb.sh
+# bakes them.
+SLOTS="marco:ab:2e8bc0:container:ab.a marcob:ab:8b2e2e:container:ab.b decoy:decoy:8b7d2e:vm:decoy rescue:rescue:2e8b57:container:rescue"
+OPEN="$BUILD/regress/keys_open_disk"
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
-for f in "$IMG" "$DRIVER" "$SCAN" "$OVMF" "$OVMF_VARS"; do
+for f in "$IMG" "$DRIVER" "$SCAN" "$OPEN" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
 _n=1
@@ -149,6 +153,64 @@ iso_why() {
 	esac
 }
 
+# Which world can unseal which home key, from the ESP alone: marco and marcob
+# the same one (one world), rescue its own, the decoy none.  Why not, or
+# nothing.  The keys are written to $W/k, compared, and removed.
+home_keys_why() {
+	rm -rf "$W/k"; mkdir -m 0700 "$W/k"
+	for _i in 1 2 3 4; do
+		eval "_p=\$SWM_WPASS$_i"
+		_u=$(echo "$SLOTS" | tr ' ' '\n' | sed -n "${_i}p")
+		_u=${_u%%:*}
+		SWM_WPASS="$_p" "$OPEN" "$W/esp" "$_u" "$W/k/$_u.disk" \
+		    "$W/k/$_u.home" > "$W/k/$_u.out" 2>&1 || true
+	done
+	if [ ! -s "$W/k/marco.home" ] || ! cmp -s "$W/k/marco.home" \
+	    "$W/k/marcob.home"; then
+		echo "marco and marcob do not unseal one home key"
+	elif [ ! -s "$W/k/rescue.home" ] ||
+	    cmp -s "$W/k/rescue.home" "$W/k/marco.home"; then
+		echo "rescue has no home key of its own, or holds ab's"
+	elif [ -e "$W/k/decoy.home" ]; then
+		echo "the decoy unsealed a home key"
+	fi
+	rm -rf "$W/k"
+}
+
+# <dump>: the decoy's RAM, scanned with the A/B credential: none of the A/B
+# world's secrets -- not its master, its screen hash or its home key -- and
+# the one disk key dm-crypt holds for swmdata (the same in every world).
+# Why not, or nothing.  The dump is deleted.
+decoy_ram_why() {
+	_c=$(SWM_WPASS="$SWM_WPASS1" "$SCAN" "$W/esp" marco "$1" 2>&1)
+	_rc=$?
+	rm -f "$1"
+	[ "$_rc" = 0 ] || { echo "handoff_scan failed: $(echo "$_c" | tail -1)"
+		return; }
+	echo "$_c" | sed 's/^/    decoy ram: /' >&2
+	for _w in "payload 0" "master 0" "master+screen 0" "screen 0" \
+	    "disk 1" "home 0" "disk+home 0"; do
+		echo "$_c" | grep -qx "$_w" ||
+		    { echo "the decoy's RAM: want '$_w'"; return; }
+	done
+}
+
+# <mountinfo probe>: the root is read-only and takes no write; the home is
+# read-write, nosuid, nodev.  Why not, or nothing.
+probe_why() {
+	[ -s "$1" ] || { echo "no mount probe from the session"; return; }
+	grep -qx root-rw "$1" && { echo "the session's root took a write"; return; }
+	grep -qx root-ro "$1" || { echo "the probe left no verdict on the root"; return; }
+	awk '$5 == "/" { split($6, o, ","); if (o[1] != "ro") bad = 1; seen = 1 }
+	    END { exit !(seen && !bad) }' "$1" ||
+	    { echo "the session's root is not mounted ro"; return; }
+	awk -v h="/home/$2" '$5 == h { n = split($6, o, ","); r = s = d = 0
+		for (i = 1; i <= n; i++) { if (o[i] == "rw") r = 1
+		    if (o[i] == "nosuid") s = 1; if (o[i] == "nodev") d = 1 }
+		ok = r && s && d } END { exit !ok }' "$1" ||
+	    echo "the home is not rw,nosuid,nodev at /home/$2"
+}
+
 # <user> <session> <bar rgb> <isolation> <password-env> [powerdown]: boot,
 # unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
 # after the lock leg, then end with the power button instead of a kill, and
@@ -156,13 +218,16 @@ iso_why() {
 # its guest answers the bus handshake, not when its VMM is forked, so the
 # keys reach a guest that is up.
 boot_world() {
-	_u=$1; _ss=$2; _rgb=$3; _iso=$4; _pv=$5; _pd=${6:-}
+	_u=$1; _ss=$2; _rgb=$3; _iso=$4; _root=$5; _pv=$6; _pd=${7:-}
 	_done="session $_ss: launched"
 	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
 	_ram="$W/ram.elf"
 	rm -f "$_ram"
 	if [ -n "$_pd" ]; then
 		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm --powerdown"
+	elif [ "$_iso" = vm ]; then
+		# The decoy's RAM too: scanned for the A/B world's secrets.
+		_end="--memdump $_ram --shot $OUTDIR/$_u.ppm"
 	else
 		_end="--shot $OUTDIR/$_u.ppm"
 	fi
@@ -180,6 +245,8 @@ boot_world() {
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" --timeout 300 \
 	    --settle 12 \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -192,6 +259,10 @@ boot_world() {
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
 	    _why="swmdata not opened FDE"
 	[ -n "$_why" ] || _why=$(iso_why "$_log" "$_ss" "$_iso")
+	# The slot's own root, by the label the monitor keyed it with.
+	[ -n "$_why" ] || [ "$_iso" = vm ] ||
+	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
+	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || [ "$(bar_rgb "$_desk")" = "$_rgb" ] ||
 	    _why="bar $(bar_rgb "$_desk"), not this UKI's $_rgb"
 	if [ -z "$_why" ]; then
@@ -204,9 +275,13 @@ boot_world() {
 	    _why="the locked shot is the desktop"
 	[ -n "$_why" ] || shot_differs "$_shot" "$_lock" ||
 	    _why="still locked after the grant"
+	if [ -z "$_why" ] && [ "$_iso" = vm ]; then
+		_why=$(decoy_ram_why "$_ram" 2>"$W/ram.out")
+		sed 's/^    //' "$W/ram.out"
+	fi
 	if [ -z "$_why" ] && [ -n "$_pd" ]; then
 		_why=$(SWM_WPASS="$SWM_TEST_PASS" ram_why "$SCAN" "$_ram" \
-		    "$W/esp" "$_u" 1 2>"$W/ram.out")
+		    "$W/esp" "$_u" 1 2 2>"$W/ram.out")
 		sed 's/^    //' "$W/ram.out"
 	fi
 	rm -f "$_ram"
@@ -214,13 +289,28 @@ boot_world() {
 		rm -rf "$W/bootlog"
 		# The password rides the environment through sudo, never
 		# its argv, where ps shows it.
-		SWM_WPASS="$SWM_TEST_PASS" sudo -n --preserve-env=SWM_WPASS sh \
+		SWM_WPASS="$SWM_TEST_PASS" READ_HOME=ab.home \
+		    sudo -n --preserve-env=SWM_WPASS,READ_HOME sh \
 		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
 		    "$W/bootlog" > "$W/readlog.out" 2>&1
-		if ! cat "$W"/bootlog/boot-*.log 2>/dev/null |
+		_rl=$?
+		if [ "$_rl" != 0 ]; then
+			sed 's/^/    readlog: /' "$W/readlog.out"
+			_why="read-boot-log failed (rc $_rl)"
+		elif ! cat "$W"/bootlog/boot-*.log 2>/dev/null |
 		    grep -aq "session $_ss: launched" ||
 		    ! cat "$W"/bootlog/boot-*.log | grep -aq "screen unlock granted"; then
 			_why="no boot log with the session and the lock on swmdata"
+		elif ! grep -Eq '^500001 500001 700 \.$' "$W/bootlog/home.ls" ||
+		    ! grep -Eq '^500001 500001 [0-7]+ \./(\.mozilla|\.config/mozilla)/firefox/profiles\.ini$' \
+		    "$W/bootlog/home.ls" 2>/dev/null; then
+			# firefox writes its profile into a home it can write:
+			# ~/.config/mozilla (XDG), or ~/.mozilla before it; the
+			# home is the session's own, 0700
+			sed 's/^/    home: /' "$W/bootlog/home.ls" 2>/dev/null
+			_why="firefox left no profile in the world's own home"
+		elif _pw=$(probe_why "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
+			_why=$_pw
 		else
 			cp "$W"/bootlog/boot-*.log "$OUTDIR/"
 		fi
@@ -235,15 +325,23 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + image '$_ss' as a $_iso, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + root '$_root' as a $_iso, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
+_why=$(home_keys_why)
+if [ -n "$_why" ]; then
+	echo "verify-appliance-usb[home keys]: FAIL ($_why)"
+	fails=$(( fails + 1 ))
+else
+	echo "verify-appliance-usb[home keys]: PASS -- marco and marcob one home key, rescue its own, the decoy none"
+fi
 _n=1
 for _sl in $SLOTS; do
-	_r=${_sl#*:}; _ss=${_r%%:*}; _r=${_r#*:}
+	_u=${_sl%%:*}; _r=${_sl#*:}; _ss=${_r%%:*}; _r=${_r#*:}
+	_rgb=${_r%%:*}; _r=${_r#*:}; _iso=${_r%%:*}; _root=${_r#*:}
 	# The first slot ends with the power button: the boot_log proof.
-	boot_world "${_sl%%:*}" "$_ss" "${_r%%:*}" "${_r#*:}" "SWM_WPASS$_n" \
+	boot_world "$_u" "$_ss" "$_rgb" "$_iso" "$_root" "SWM_WPASS$_n" \
 	    "$([ "$_n" = 1 ] && echo powerdown)"
 	_n=$(( _n + 1 ))
 done
