@@ -526,6 +526,9 @@ check-wl: $(B)/wl_test_client
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
+	@echo "=== Running dom0 autorun test (the musl dom0 swm-wl) ==="
+	@sh test_dom0_autorun.sh
+	@echo ""
 
 # End-to-end tests — bus pipe only, headless, no GPU required.
 check-e2e: $(E2E_TESTS)

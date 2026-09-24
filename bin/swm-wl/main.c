@@ -245,8 +245,8 @@ static struct wl_listener new_xdg_decoration_listener;
 static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
 
 static struct wl_event_source	*bar_timer;
-static int			 started;	/* the config has been applied */
 static struct wl_event_source	*sigchld_source;
+static bool			 started;	/* the config has been applied */
 static struct wl_event_source	*sigint_source;
 static struct wl_event_source	*sigterm_source;
 static struct wl_event_source	*sighup_source;
@@ -462,9 +462,10 @@ static const char	*wl_socket_name;
 
 /*
  * Hand a child the display sockets, in the child, after the last fork.
- * Called between closefrom() and exec in every spawn path.
+ * Called between closefrom() and exec in every spawn path, autorun's
+ * (stubs.c spawn) included.
  */
-static void
+void
 spawn_export_display(void)
 {
 	if (wl_socket_name != NULL)
@@ -10066,7 +10067,16 @@ main(int argc, char **argv)
 	 * own cold start as a reload and skipped autorun, layouts and
 	 * workspace names.
 	 */
-	started = 1;
+	started = true;
+
+	/*
+	 * Autorun waits for XWayland, so an X client in it finds its
+	 * display (xwayland_ready_handler).  With no XWayland to wait for
+	 * -- the dom0 build links none, and a create that failed leaves
+	 * none -- the queue runs now, or it never runs.
+	 */
+	if (xwayland == NULL)
+		run_deferred_autoruns();
 
 	/* Launch configured bus sessions (after config + backend start). */
 	session_bus_launch_configured();

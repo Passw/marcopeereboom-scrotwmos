@@ -284,6 +284,12 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
 		err(1, "could not reset SIGPIPE");
 
+	/*
+	 * The display sockets are the child's, not the compositor's env
+	 * as set below; without them an autorun client connects to whatever
+	 * wayland-0 is, the outer compositor when this one is nested.
+	 */
+	spawn_export_display();
 	execvp(argv[0], argv);
 
 	warn("spawn: execvp");
