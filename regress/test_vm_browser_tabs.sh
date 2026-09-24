@@ -113,6 +113,9 @@ cleanup() {
 	# which is what reaches a live session's cgroups.  cgroup_guard has
 	# already proven no live session owns the tree.
 	sudo -n rmdir "/sys/fs/cgroup/scrotwm/$SESSION" 2>/dev/null || true
+	# And the root the compositor made, when it is empty: rmdir of a
+	# cgroup that still has one does nothing.
+	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
