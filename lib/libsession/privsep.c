@@ -340,28 +340,6 @@ path_has_dotdot(const char *path)
 }
 
 /*
- * An image path in one spelling only: absolute, no empty, "." or ".."
- * component, no trailing '/'.  The image's key label is its path in the
- * store, so two spellings of one file would be two keys for it.
- */
-static int
-image_path_canonical(const char *path)
-{
-	const char	*p;
-
-	if (path == NULL || path[0] != '/' || path_has_dotdot(path))
-		return (0);
-	for (p = path; *p != '\0'; p++) {
-		if (*p != '/')
-			continue;
-		if (p[1] == '\0' || p[1] == '/' ||
-		    (p[1] == '.' && (p[2] == '\0' || p[2] == '/')))
-			return (0);
-	}
-	return (1);
-}
-
-/*
  * Validate deserialized session_config.  The monitor runs as root —
  * it must not trust any input from the unprivileged compositor.
  */
@@ -428,16 +406,13 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 	}
 
 	/*
-	 * The world's home image: the same gate as the image below, and
-	 * only for a container rooted on an image -- the home is mounted into
-	 * that read-only root.  A VM's home lives inside its own image.
+	 * The world's home image: only for a container rooted on an
+	 * image -- the home is mounted into that read-only root.  A VM's home
+	 * lives inside its own image.  Its path is the one image rule
+	 * (session_image_path_valid), which session_config_validate checks
+	 * right after this.
 	 */
 	if (cfg->home != NULL && cfg->home[0] != '\0') {
-		if (!image_path_canonical(cfg->home)) {
-			(void)snprintf(errbuf, errlen,
-			    "home must be one absolute canonical path");
-			return (-1);
-		}
 		if (cfg->image != NULL && strcmp(cfg->home, cfg->image) == 0) {
 			(void)snprintf(errbuf, errlen,
 			    "home is an image of its own, not the root's");
@@ -452,26 +427,13 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 	}
 
 	/*
-	 * Encrypted session image: absolute, no traversal.  The
-	 * compositor is unprivileged and the monitor will open this path as
-	 * root, so it must be validated here like every other path.  Absolute
-	 * + no-'..' is the wire-level gate; the consumer (dmcrypt open) owes
-	 * the stronger confinement to a root-only image root (see session.h).
+	 * Encrypted session image.  The compositor is unprivileged and
+	 * the monitor will open this path as root: its path is the one image
+	 * rule (session_image_path_valid, SESSION_IMAGE_ROOT "/" and a
+	 * label), which session_config_validate checks right after this; the
+	 * consumer (dmcrypt open) confines the open beneath the image root.
 	 */
 	if (cfg->image != NULL && cfg->image[0] != '\0') {
-		if (cfg->image[0] != '/') {
-			(void)snprintf(errbuf, errlen, "image must be absolute");
-			return (-1);
-		}
-		if (!image_path_canonical(cfg->image)) {
-			(void)snprintf(errbuf, errlen,
-			    "image must be one canonical path (its key label)");
-			return (-1);
-		}
-		if (path_has_dotdot(cfg->image)) {
-			(void)snprintf(errbuf, errlen, "image contains '..'");
-			return (-1);
-		}
 		/*
 		 * An image IS the backing store -- only a container or a VM has
 		 * one, and it replaces the rootfs entirely.  A config that also
@@ -1082,9 +1044,8 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 		(void)snprintf(errbuf, errlen, "image node path too long");
 		return (-1);
 	}
-	/* monitor_open_image_fd refuses a path outside the store. */
-	label = strncmp(cfg->image, SESSION_IMAGE_ROOT "/", rootlen + 1) == 0 ?
-	    cfg->image + rootlen + 1 : cfg->image;
+	/* session_config_validate held it to SESSION_IMAGE_ROOT "/" label. */
+	label = cfg->image + rootlen + 1;
 
 	/*
 	 * Derive this image's layer-2 key from the monitor's held master --

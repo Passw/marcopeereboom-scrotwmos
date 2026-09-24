@@ -129,8 +129,8 @@ ROGUE = $(B)/rogue_initrd.efi
 payload: $(PAYLOAD) $(ROGUE)
 $(B)/chainload_test.o: chainload_test.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c chainload_test.c -o $@
-$(PAYLOAD): $(B)/chainload_test.o | $(B)
-	$(LD) $(LDFLAGS) $(B)/chainload_test.o -o $@
+$(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o | $(B)
+	$(LD) $(LDFLAGS) $(B)/chainload_test.o $(B)/rt.o -o $@
 $(B)/rogue_initrd.o: rogue_initrd.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c rogue_initrd.c -o $@
 $(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o | $(B)

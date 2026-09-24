@@ -27,6 +27,10 @@
 #include "lib/libsession/monitor_keys.h"
 
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_LABEL_MAX */
+
+_Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
+    "an image label is a keys_data_key id");
 
 #include <sys/mman.h>
 #include <sys/stat.h>

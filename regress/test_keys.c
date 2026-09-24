@@ -575,15 +575,15 @@ test_handoff(void)
 	explicit_bzero(hko, sizeof(hko));
 }
 
-/* One newc header field (8 hex digits at off) as a number, -1 if not hex. */
 /* A little-endian 32-bit length frame, as keys_config_build writes it. */
 static size_t
-load_le32_t(const uint8_t *p)
+le32_at(const uint8_t *p)
 {
 	return ((size_t)p[0] | (size_t)p[1] << 8 | (size_t)p[2] << 16 |
 	    (size_t)p[3] << 24);
 }
 
+/* One newc header field (8 hex digits at off) as a number, -1 if not hex. */
 static long
 cpio_field(const uint8_t *hdr, size_t off)
 {
@@ -766,32 +766,32 @@ test_config(void)
 	}
 
 	/* The plaintext: exact bytes, and back. */
-	c.conf = (const uint8_t *)"a = 1\n";
-	c.conflen = 6;
-	c.fstab = (const uint8_t *)"x\n";
-	c.fstablen = 2;
-	c.host = (const uint8_t *)"w1";
-	c.hostlen = 2;
+	c.f[KEYS_CONFIG_CONF] = (const uint8_t *)"a = 1\n";
+	c.len[KEYS_CONFIG_CONF] = 6;
+	c.f[KEYS_CONFIG_FSTAB] = (const uint8_t *)"x\n";
+	c.len[KEYS_CONFIG_FSTAB] = 2;
+	c.f[KEYS_CONFIG_HOST] = (const uint8_t *)"w1";
+	c.len[KEYS_CONFIG_HOST] = 2;
 	memset(pt, 0xee, KEYS_CONFIG_MAX + 1);
 	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
 	check(n == sizeof(want_pt) && eq(pt, want_pt, n) && pt[n] == 0xee,
 	    "world config: plaintext exact bytes, none past the end");
 	check(keys_config_build(&c, pt, n - 1) == 0,
 	    "world config: a short out is refused");
-	check(keys_config_parse(pt, n, &back) == 0 && back.conflen == 6 &&
-	    eq(back.conf, c.conf, 6) && back.fstablen == 2 &&
-	    eq(back.fstab, c.fstab, 2) && back.hostlen == 2 &&
-	    eq(back.host, c.host, 2), "world config: parses back field by field");
+	check(keys_config_parse(pt, n, &back) == 0 && back.len[KEYS_CONFIG_CONF] == 6 &&
+	    eq(back.f[KEYS_CONFIG_CONF], c.f[KEYS_CONFIG_CONF], 6) && back.len[KEYS_CONFIG_FSTAB] == 2 &&
+	    eq(back.f[KEYS_CONFIG_FSTAB], c.f[KEYS_CONFIG_FSTAB], 2) && back.len[KEYS_CONFIG_HOST] == 2 &&
+	    eq(back.f[KEYS_CONFIG_HOST], c.f[KEYS_CONFIG_HOST], 2), "world config: parses back field by field");
 
 	/* The parser: every frame error refused, the fields emptied. */
-	check(keys_config_parse(pt, n - 1, &back) == -1 && back.conf == NULL &&
-	    back.hostlen == 0, "world config: a truncated plaintext is refused");
+	check(keys_config_parse(pt, n - 1, &back) == -1 && back.f[KEYS_CONFIG_CONF] == NULL &&
+	    back.len[KEYS_CONFIG_HOST] == 0, "world config: a truncated plaintext is refused");
 	pt[n] = 0;
 	check(keys_config_parse(pt, n + 1, &back) == -1,
 	    "world config: a trailing byte is refused");
-	for (off = 0; off < n; off += 4 + load_le32_t(pt + off)) {
+	for (off = 0; off < n; off += 4 + le32_at(pt + off)) {
 		(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
-		i = load_le32_t(pt + off);
+		i = le32_at(pt + off);
 		pt[off] = (uint8_t)(n - off - 4 + 1);
 		pt[off + 1] = pt[off + 2] = pt[off + 3] = 0;
 		check(keys_config_parse(pt, n, &back) == -1,
@@ -817,41 +817,101 @@ test_config(void)
 
 	/* The field rules, at build. */
 	back = c;
-	back.hostlen = 0;
+	back.len[KEYS_CONFIG_HOST] = 0;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an empty hostname is refused");
-	back.host = (const uint8_t *)"-w";
-	back.hostlen = 2;
+	back.f[KEYS_CONFIG_HOST] = (const uint8_t *)"-w";
+	back.len[KEYS_CONFIG_HOST] = 2;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a hostname starting '-' is refused");
-	back.host = (const uint8_t *)"w1\n";
-	back.hostlen = 3;
+	back.f[KEYS_CONFIG_HOST] = (const uint8_t *)"w1\n";
+	back.len[KEYS_CONFIG_HOST] = 3;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a newline in the hostname is refused");
 	memset(host, 'h', sizeof(host));
-	back.host = host;
-	back.hostlen = KEYS_CONFIG_HOST_MAX;
+	back.f[KEYS_CONFIG_HOST] = host;
+	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
 	    "world config: a KEYS_CONFIG_HOST_MAX hostname is taken");
-	back.hostlen = KEYS_CONFIG_HOST_MAX + 1;
+	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX + 1;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an over-long hostname is refused");
 	back = c;
 	memset(big, 'c', KEYS_CONFIG_CONF_MAX + 1);
-	back.conf = big;
-	back.conflen = KEYS_CONFIG_CONF_MAX + 1;
+	back.f[KEYS_CONFIG_CONF] = big;
+	back.len[KEYS_CONFIG_CONF] = KEYS_CONFIG_CONF_MAX + 1;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an over-long dom0.conf is refused");
-	back.conflen = 0;
+	back.len[KEYS_CONFIG_CONF] = 0;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an empty dom0.conf is refused");
 	back = c;
-	back.fstablen = 0;
+	back.len[KEYS_CONFIG_FSTAB] = 0;
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 4 * 3 + 6 + 2,
 	    "world config: an empty fstab is a field of its own");
 	check(keys_config_build(NULL, pt, KEYS_CONFIG_MAX) == 0 &&
 	    keys_config_build(&c, NULL, KEYS_CONFIG_MAX) == 0,
 	    "world config: NULL arguments refused");
+
+	/* The fstab: its own cap, and no NUL, like dom0.conf. */
+	back = c;
+	memset(big, 'f', KEYS_CONFIG_FSTAB_MAX + 1);
+	back.f[KEYS_CONFIG_FSTAB] = big;
+	back.len[KEYS_CONFIG_FSTAB] = KEYS_CONFIG_FSTAB_MAX;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
+	    "world config: a KEYS_CONFIG_FSTAB_MAX fstab is taken");
+	back.len[KEYS_CONFIG_FSTAB] = KEYS_CONFIG_FSTAB_MAX + 1;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: an over-long fstab is refused");
+	back.f[KEYS_CONFIG_FSTAB] = (const uint8_t *)"a\0b";
+	back.len[KEYS_CONFIG_FSTAB] = 3;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a NUL in the fstab is refused");
+	back = c;
+	back.f[KEYS_CONFIG_FSTAB] = NULL;
+	back.len[KEYS_CONFIG_FSTAB] = 2;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a field with a length and no bytes is refused");
+
+	/* The hostname: dotted labels, a '-' inside one, never at its edge. */
+	{
+		static const char *const good[] = { "ab.b-2.c", "x", "a-b" };
+		static const char *const bad[] = { "a.", ".a", "a..b", "a-", "a_b",
+		    "a.-b", "a-.b" };
+		size_t	g;
+
+		back = c;
+		for (g = 0, i = 1; g < sizeof(good) / sizeof(good[0]); g++) {
+			back.f[KEYS_CONFIG_HOST] = (const uint8_t *)good[g];
+			back.len[KEYS_CONFIG_HOST] = strlen(good[g]);
+			if (keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0)
+				i = 0;
+		}
+		check(i == 1, "world config: dotted and dashed hostnames are "
+		    "taken");
+		for (g = 0, i = 1; g < sizeof(bad) / sizeof(bad[0]); g++) {
+			back.f[KEYS_CONFIG_HOST] = (const uint8_t *)bad[g];
+			back.len[KEYS_CONFIG_HOST] = strlen(bad[g]);
+			if (keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0)
+				i = 0;
+		}
+		check(i == 1, "world config: an empty label or a '-' at a "
+		    "label's edge is refused");
+	}
+
+	/* The name takes a username as long as a slot's, no longer. */
+	{
+		char	longu[KEYS_WORLD_USER_MAX + 2];
+
+		memset(longu, 'u', KEYS_WORLD_USER_MAX);
+		longu[KEYS_WORLD_USER_MAX] = '\0';
+		check(keys_blob_name(master, KEYS_BLOB_CONFIG, longu, nb) == 0,
+		    "world config: a KEYS_WORLD_USER_MAX username is named");
+		memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
+		longu[KEYS_WORLD_USER_MAX + 1] = '\0';
+		check(keys_blob_name(master, KEYS_BLOB_CONFIG, longu, nb) ==
+		    -1, "world config: an over-long username is refused");
+	}
 
 	/* The archive: two directories, three fixed files, the trailer. */
 	memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
@@ -875,7 +935,7 @@ test_config(void)
 	    (const uint8_t *)conf_hdr, sizeof(conf_hdr)) &&
 	    arc[off + 134] == 0 && arc[off + 135] == 0,
 	    "world config cpio: the dom0.conf entry, exact bytes");
-	check(eq(arc + off + 136, c.conf, 6) && arc[off + 142] == 0 &&
+	check(eq(arc + off + 136, c.f[KEYS_CONFIG_CONF], 6) && arc[off + 142] == 0 &&
 	    arc[off + 143] == 0, "world config cpio: dom0.conf data, zero-padded");
 	off += 144;
 	check(memcmp(arc + off, "070701", 6) == 0 &&
@@ -884,14 +944,14 @@ test_config(void)
 	    cpio_field(arc + off, 54) == 2 &&
 	    strcmp((const char *)arc + off + 110,
 	    "etc/scrotwmos/dom0.fstab") == 0 &&
-	    eq(arc + off + 136, c.fstab, 2),
+	    eq(arc + off + 136, c.f[KEYS_CONFIG_FSTAB], 2),
 	    "world config cpio: the fstab entry, root 0644, its data");
 	off += 136 + 4;
 	check(memcmp(arc + off, "070701", 6) == 0 &&
 	    cpio_field(arc + off, 6) == 6 && cpio_field(arc + off, 14) ==
 	    0100644 && cpio_field(arc + off, 54) == 2 &&
 	    strcmp((const char *)arc + off + 110, "etc/hostname") == 0 &&
-	    eq(arc + off + 124, c.host, 2),
+	    eq(arc + off + 124, c.f[KEYS_CONFIG_HOST], 2),
 	    "world config cpio: the hostname entry, root 0644, its data");
 	off += 124 + 4;
 	check(off + 124 == len && memcmp(arc + off, "070701", 6) == 0 &&
@@ -899,7 +959,7 @@ test_config(void)
 	    strcmp((const char *)arc + off + 110, "TRAILER!!!") == 0,
 	    "world config cpio: the trailer ends it");
 	back = c;
-	back.hostlen = 0;
+	back.len[KEYS_CONFIG_HOST] = 0;
 	memset(arc, 0xee, 16);
 	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) == 0 &&
 	    arc[0] == 0xee, "world config cpio: a bad field refused, out untouched");
@@ -908,12 +968,12 @@ test_config(void)
 
 	/* The largest config fits KEYS_CONFIG_CPIO_MAX exactly. */
 	memset(big, 'c', KEYS_CONFIG_CONF_MAX);
-	back.conf = big;
-	back.conflen = KEYS_CONFIG_CONF_MAX;
-	back.fstab = big;
-	back.fstablen = KEYS_CONFIG_FSTAB_MAX;
-	back.host = host;
-	back.hostlen = KEYS_CONFIG_HOST_MAX;
+	back.f[KEYS_CONFIG_CONF] = big;
+	back.len[KEYS_CONFIG_CONF] = KEYS_CONFIG_CONF_MAX;
+	back.f[KEYS_CONFIG_FSTAB] = big;
+	back.len[KEYS_CONFIG_FSTAB] = KEYS_CONFIG_FSTAB_MAX;
+	back.f[KEYS_CONFIG_HOST] = host;
+	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX;
 	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) ==
 	    KEYS_CONFIG_CPIO_MAX, "world config cpio: the largest is CPIO_MAX");
 	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
@@ -926,7 +986,7 @@ test_config(void)
 	check(len == n + KEYS_BLOB_OVERHEAD, "world config: sealed");
 	check(keys_blob_open(master, na, env, len, &opened, &i) == 0 &&
 	    i == n && keys_config_parse(opened, i, &back) == 0 &&
-	    back.hostlen == 2 && eq(back.host, c.host, 2),
+	    back.len[KEYS_CONFIG_HOST] == 2 && eq(back.f[KEYS_CONFIG_HOST], c.f[KEYS_CONFIG_HOST], 2),
 	    "world config: opens and parses back");
 	len = keys_blob_seal(master, na, pt, n, env,
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);

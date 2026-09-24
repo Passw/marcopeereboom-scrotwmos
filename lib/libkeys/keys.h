@@ -209,10 +209,11 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   under its own master.
  *   KEYS_BLOB_HOME  the sealed key of a world's home image,
  *                   KEYS_HOME_KEY_LEN bytes, one per master.  Random, made
- *                   at provisioning, not derived: the A/B world seals it
- *                   under its master and the rescue world seals the same
- *                   key under its own, so rescue can open the A/B home and
- *                   a decoy (a VM, its home inside its image) never can.
+ *                   at provisioning, not derived, and sealed under that
+ *                   world's master only: rescue has a home of its own
+ *                   (it reaches the A/B home only when prompted for the
+ *                   A/B credential), and a decoy (a VM, its home inside
+ *                   its image) has none.
  *   KEYS_BLOB_CONFIG a world's config, one per username (like BOOT: the A
  *                   and B slots each have their own): its dom0.conf,
  *                   dom0.fstab and hostname, which one prebuilt image holds
@@ -300,6 +301,12 @@ int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
  */
 #define KEYS_WORLD_USER_MAX	63
 #define KEYS_WORLD_PASS_MAX	128
+/* A character the stub's console takes: printable ASCII, nothing else. */
+static inline int
+keys_typeable(int c)
+{
+	return (c >= 0x20 && c <= 0x7e);
+}
 _Static_assert(KEYS_SCREEN_PASS_MAX >= KEYS_WORLD_PASS_MAX,
     "the lock screen must accept every world password");
 
@@ -387,9 +394,10 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  * hostname.  The blob's plaintext is three fields, each le32(len) || bytes,
  * in that order, and nothing after them.  conf and fstab are text: no NUL,
  * and conf is not empty (every world names its session_default); the
- * hostname is [A-Za-z0-9.-], 1 to KEYS_CONFIG_HOST_MAX bytes, starting
- * alnum.  keys_config_build writes the plaintext (0 when a field does not
- * pass, or outcap is short); keys_config_parse checks it and points c at
+ * hostname is 1 to KEYS_CONFIG_HOST_MAX bytes of '.'-separated labels,
+ * each [A-Za-z0-9-] starting and ending alnum.  keys_config_build writes
+ * the plaintext (0 when a field does not pass, or outcap is short);
+ * keys_config_parse checks it and points c at
  * the fields inside pt (-1 on any deviation).
  *
  * keys_config_cpio lays the archive the stub serves before the handoff: the
@@ -425,13 +433,12 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_HOST_FILE)) + \
 	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_HOST_MAX) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
+/* The fields, in order: conf, fstab, hostname. */
+enum { KEYS_CONFIG_CONF, KEYS_CONFIG_FSTAB, KEYS_CONFIG_HOST,
+    KEYS_CONFIG_NFIELDS };
 struct keys_config {
-	const uint8_t	*conf;
-	size_t		 conflen;
-	const uint8_t	*fstab;
-	size_t		 fstablen;
-	const uint8_t	*host;
-	size_t		 hostlen;
+	const uint8_t	*f[KEYS_CONFIG_NFIELDS];
+	size_t		 len[KEYS_CONFIG_NFIELDS];
 };
 size_t	keys_config_build(const struct keys_config *c, uint8_t *out,
 	    size_t outcap);
@@ -460,6 +467,8 @@ size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
 #define KEYS_BLOB_VERSION	1
 #define KEYS_BLOB_HDR_LEN	(1 + KEYS_SALT_LEN + KEYS_NONCE_LEN + 8)
 #define KEYS_BLOB_OVERHEAD	(KEYS_BLOB_HDR_LEN + KEYS_TAG_LEN)
+/* The largest boot blob the stub reads: the signed image, sealed. */
+#define KEYS_BOOT_BLOB_MAX	(512UL << 20)
 
 /*
  * Seal plaintext into a boot-blob envelope (write path).  Generates a fresh

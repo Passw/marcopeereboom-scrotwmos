@@ -876,6 +876,21 @@ session_config_validate(const struct session_config *cfg,
 	 * image requires a key) is enforced in helper_validate; here we simply
 	 * skip the rootfs demands when an image is named.
 	 */
+	if (cfg->image != NULL && cfg->image[0] != '\0' &&
+	    !session_image_path_valid(cfg->image)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "session_image must be %s/<label>: "
+			    "[A-Za-z0-9._-] parts, none \".\" or \"..\"",
+			    SESSION_IMAGE_ROOT);
+		return (-1);
+	}
+	if (cfg->home != NULL && cfg->home[0] != '\0' &&
+	    !session_image_path_valid(cfg->home)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "session_home must be %s/<label>",
+			    SESSION_IMAGE_ROOT);
+		return (-1);
+	}
 	if (cfg->image == NULL) {
 		if (cfg->rootfs == NULL || cfg->rootfs[0] == '\0') {
 			if (errbuf != NULL)

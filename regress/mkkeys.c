@@ -14,36 +14,45 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+
 /*
- * mkkeys: write a keys.wrap container with one username+password slot,
- * for the swmstub boot test.  It uses the same libkeys the stub does, so
- * a container this writes is exactly what the freestanding stub reads and
- * unwraps -- the round-trip is the point.  (This is a test fixture, not
- * the installer; the real installer will lay keys.wrap for a fleet.)
+ * mkkeys: the test fixture's ESP.  It signs each boot payload with the TEST
+ * release key and hands the worlds to the installer's provisioner
+ * (installer/provision.c provision), so a fixture ESP is laid by exactly
+ * the code the installer runs: keys.wrap, and per slot the sealed boot
+ * image and world config, per world the sealed disk and home keys.  Then,
+ * TEST ONLY, it reads back what a harness needs the way the stub does --
+ * each world's master unwrapped from keys.wrap with its credential, the
+ * disk and home keys opened from their blobs -- to print what it wrote,
+ * dump the keys a harness asks for, and apply the negative controls.  So
+ * every dump is also a round trip.
  *
- * TEST-ONLY: the password is taken on argv, so it is visible in ps /
- * /proc/<pid>/cmdline while this runs.  Acceptable for a throwaway fixture;
- * the real installer must NOT inherit this -- it reads the password from a
- * no-echo prompt or an fd, never argv or the environment.
+ * TEST-ONLY: the legacy form takes the password on argv, so it is visible
+ * in ps while this runs.  The -m form takes passwords from the
+ * environment.  The installer never does either: it asks.
  *
- * usage: mkkeys <outfile> <username> <password> [payload]
+ * usage: mkkeys <dir>/keys.wrap <username> <password> <payload>
+ *        mkkeys -m <dir>/keys.wrap <dir> <users1> <payloads1> [...]
  *
- * With [payload], mkkeys also derives this world's boot-blob filename from
- * the master and the username (keys_blob_name -- exactly what the stub
- * does) and seals the signed payload there, in the same directory as
- * <outfile>, with the world's sealed disk-key blob beside it.
+ * <users> is one username, or "a,b" for an A/B world (D2: one master,
+ * slot A and slot B); <payloads> gives one payload per username the same
+ * way.  The password of username <n> (counted across all worlds, 1-based)
+ * is SWM_WPASS<n>.  Each username's world config is read from SWM_CONFDIR:
+ * <user>.conf, <user>.fstab, <user>.hostname (its one line, less the
+ * newline).
  *
- * Every username that gets a boot blob also gets its world config blob
- * (KEYS_BLOB_CONFIG): the dom0.conf, fstab and hostname the stub lays over
- * the image's defaults.  They come from SWM_CONFDIR: <user>.conf,
- * <user>.fstab and <user>.hostname.  The stub halts without one, so a
- * payload without SWM_CONFDIR is refused.
- *
- * The multi-world form (-m, see main) also takes an A/B world: one
- * master, two usernames, a boot blob per username, one disk blob.  A world
- * given SWM_HOME_OUT<n> also gets a random home-image key of its own, sealed
- * under its master (a home blob).
+ * TEST-ONLY dumps, each 0600 and announced: SWM_DISK_OUT the disk key,
+ * SWM_MASTER_OUT<n> username <n>'s world master (a harness formats images
+ * with it), SWM_HOME_OUT<w> world <w>'s home key -- set, it gives world
+ * <w> a home.  Negative controls, applied to the blobs after the install:
+ * MKKEYS_BADSIG (the boot image resealed with a flipped signature bit),
+ * MKKEYS_BADCT (a flipped boot-blob ciphertext byte), MKKEYS_BADCONFIG (the
+ * config resealed with a byte past its fields).
  */
+
+#include "installer/provision.h"
+
+#include <sys/stat.h>
 
 #include <err.h>
 #include <fcntl.h>
@@ -51,8 +60,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-#include "lib/libkeys/keys.h"
 
 /* Read a whole file into a malloc'd buffer; caller frees. */
 static uint8_t *
@@ -78,7 +85,7 @@ slurp(const char *path, size_t *len_out)
 
 /*
  * TEST release signing key: RFC 8032 test 1, seed(32) || public key(32).
- * Its public half matches swmstub's default SWMSTUB_RELEASE_PK, so the stub
+ * Its public half matches swmstub's test SWMSTUB_RELEASE_PK, so the stub
  * verifies what this signs.  TEST ONLY -- the secret is public; a real
  * release holds its secret offline.
  */
@@ -95,137 +102,41 @@ static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
 	0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a
 };
 
-/*
- * Sign <payload> with the release key, then encrypt the signed image into a
- * boot-blob envelope (keys_image_sign -> keys_blob_seal -- exactly what the
- * stub opens and verifies) and write it to <dir-of-outfile>/<blobname>.
- */
-static void
-write_blob(const char *dir, const char *blobname,
-    const uint8_t master[KEYS_MASTER_LEN], const char *payload)
+/* The payload at path, release-signed: [sig || image].  Caller frees. */
+static uint8_t *
+sign_payload(const char *path, size_t *len)
 {
-	char		 path[4096];
-	FILE		*out;
-	uint8_t		*pt, *sig, *env;
-	size_t		 ptlen, siglen, envcap, envlen;
-	int		 len;
+	uint8_t	*pt, *sig;
+	size_t	 ptlen, siglen;
 
-	if (dir != NULL && dir[0] != '\0')
-		len = snprintf(path, sizeof(path), "%s/%s", dir, blobname);
-	else
-		len = snprintf(path, sizeof(path), "%s", blobname);
-	if (len < 0 || (size_t)len >= sizeof(path))
-		errx(1, "blob path too long");
-
-	pt = slurp(payload, &ptlen);
+	pt = slurp(path, &ptlen);
 	if ((sig = malloc(ptlen + KEYS_SIG_LEN)) == NULL)
 		err(1, "malloc");
-	siglen = keys_image_sign(release_sk, pt, ptlen, sig,
-	    ptlen + KEYS_SIG_LEN);
-	if (siglen == 0)
+	if ((siglen = keys_image_sign(release_sk, pt, ptlen, sig,
+	    ptlen + KEYS_SIG_LEN)) == 0)
 		errx(1, "keys_image_sign");
-	/*
-	 * TEST-ONLY negative control: corrupt the signature so the blob still
-	 * decrypts (valid AEAD) but fails the stub's Ed25519 release check --
-	 * proving that gate is live end to end, not just in unit tests.
-	 */
-	if (getenv("MKKEYS_BADSIG") != NULL) {
-		sig[0] ^= 0x01;
-		printf("mkkeys: MKKEYS_BADSIG -- corrupting the release signature\n");
-	}
-
-	envcap = siglen + KEYS_BLOB_OVERHEAD;
-	if ((env = malloc(envcap)) == NULL)
-		err(1, "malloc");
-	envlen = keys_blob_seal(master, blobname, sig, siglen, env, envcap);
-	if (envlen == 0)
-		errx(1, "keys_blob_seal");
-	/*
-	 * TEST-ONLY negative control: corrupt a ciphertext byte so the blob
-	 * fails the AEAD tag at open -- the boot-time counterpart of the unit
-	 * tamper tests, distinct from MKKEYS_BADSIG (which passes the AEAD and
-	 * fails the Ed25519 check).
-	 */
-	if (getenv("MKKEYS_BADCT") != NULL) {
-		env[KEYS_BLOB_HDR_LEN] ^= 0x01;
-		printf("mkkeys: MKKEYS_BADCT -- corrupting a ciphertext byte\n");
-	}
-
-	if ((out = fopen(path, "wb")) == NULL)
-		err(1, "%s", path);
-	if (fwrite(env, 1, envlen, out) != envlen)
-		err(1, "%s: write", path);
-	if (fclose(out) != 0)
-		err(1, "%s: close", path);
 	free(pt);
-	free(sig);
-	free(env);
-	printf("mkkeys: boot blob -> %s (%zu bytes; %zu image + sig, sealed)\n",
-	    path, envlen, ptlen);
+	*len = siglen;
+	return (sig);
 }
 
-/*
- * Seal a 64-byte volume key under this world's master into its blob,
- * <dir>/<keys_blob_name(master, kind)> -- exactly what the stub opens for
- * the boot handoff: the shared swmdata disk key (KEYS_BLOB_DISK), or a
- * home image's key (KEYS_BLOB_HOME).  No release signature: a volume key
- * is per-install data, not a release artefact.
- */
+/* What mkkeys owns for one slot; the provisioner's views point into it. */
+struct owned {
+	uint8_t	*img;		/* the signed payload */
+	char	*pass;		/* a copy from SWM_WPASS<n>, or NULL */
+	uint8_t	*cfg[3];	/* dom0.conf, fstab, hostname */
+};
+
+/* The world config of user, from SWM_CONFDIR, into o, viewed by c. */
 static void
-write_key_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
-    int kind, const uint8_t key[KEYS_DISK_KEY_LEN])
+read_config(const char *user, struct keys_config *c, struct owned *o)
 {
-	const char	*what = kind == KEYS_BLOB_DISK ? "disk" : "home";
-	char		 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
-	uint8_t		 env[KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD];
-	size_t		 envlen;
-	int		 fd, len;
+	static const char *const	 ext[3] = { "conf", "fstab", "hostname" };
+	const char			*cdir = getenv("SWM_CONFDIR");
+	size_t				 fl[3];
+	char				 path[4096];
+	int				 i, len;
 
-	if (keys_blob_name(master, kind, NULL, name) != 0)
-		errx(1, "keys_blob_name (%s)", what);
-	if (dir != NULL && dir[0] != '\0')
-		len = snprintf(path, sizeof(path), "%s/%s", dir, name);
-	else
-		len = snprintf(path, sizeof(path), "%s", name);
-	if (len < 0 || (size_t)len >= sizeof(path))
-		errx(1, "%s blob path too long", what);
-	envlen = keys_blob_seal(master, name, key, KEYS_DISK_KEY_LEN, env,
-	    sizeof(env));
-	if (envlen == 0)
-		errx(1, "keys_blob_seal (%s key)", what);
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-	if (fd < 0 || write(fd, env, envlen) != (ssize_t)envlen)
-		err(1, "%s", path);
-	(void)close(fd);
-	explicit_bzero(env, sizeof(env));
-	printf("mkkeys: %s blob -> %s (%zu bytes, sealed)\n", what, path,
-	    envlen);
-}
-
-/*
- * Seal <user>'s world config from SWM_CONFDIR into its blob,
- * <dir>/<keys_blob_name(master, KEYS_BLOB_CONFIG, user)> -- exactly what
- * the stub opens and lays over the image.  keys_config_build checks each
- * field, so a config the stub would refuse is refused here.  The hostname
- * file's one line loses its newline.
- */
-static void
-write_config_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
-    const char *user)
-{
-	struct keys_config	 c;
-	const char		*cdir = getenv("SWM_CONFDIR");
-	char			 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
-	uint8_t			*f[3], *pt, *env;
-	size_t			 fl[3], ptlen, envlen;
-	static const char *const ext[3] = { "conf", "fstab", "hostname" };
-	int			 fd, i, len;
-
-	if (getenv("MKKEYS_NOCONFIG") != NULL) {
-		printf("mkkeys: MKKEYS_NOCONFIG -- no config blob for '%s'\n",
-		    user);
-		return;
-	}
 	if (cdir == NULL || cdir[0] == '\0')
 		errx(2, "SWM_CONFDIR must name the world configs (the stub "
 		    "halts without one)");
@@ -234,186 +145,200 @@ write_config_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 		    ext[i]);
 		if (len < 0 || (size_t)len >= sizeof(path))
 			errx(1, "config path too long");
-		f[i] = slurp(path, &fl[i]);
+		o->cfg[i] = slurp(path, &fl[i]);
 	}
-	if (fl[2] > 0 && f[2][fl[2] - 1] == '\n')
+	if (fl[2] > 0 && o->cfg[2][fl[2] - 1] == '\n')
 		fl[2]--;
-	c.conf = f[0];
-	c.conflen = fl[0];
-	c.fstab = f[1];
-	c.fstablen = fl[1];
-	c.host = f[2];
-	c.hostlen = fl[2];
-	/* One byte over, for MKKEYS_BADCONFIG below. */
-	if ((pt = malloc(KEYS_CONFIG_MAX + 1)) == NULL ||
-	    (env = malloc(KEYS_CONFIG_MAX + 1 + KEYS_BLOB_OVERHEAD)) == NULL)
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+		c->f[i] = o->cfg[i];
+		c->len[i] = fl[i];
+	}
+}
+
+/*
+ * A TEST-ONLY dump, announced: a regular file, never through a link, 0600
+ * whatever it was before.  A/B slots dump one master to one path, so an
+ * existing file is rewritten.
+ */
+static void
+dump(const char *path, const uint8_t *buf, size_t len, const char *what)
+{
+	struct stat	sb;
+	int		fd;
+
+	/* O_NONBLOCK: a FIFO at the path fails the S_ISREG check, not hangs. */
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK,
+	    0600);
+	if (fd < 0 || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    fchmod(fd, 0600) != 0 || write(fd, buf, len) != (ssize_t)len)
+		err(1, "mkkeys: dump %s to %s", what, path);
+	(void)close(fd);
+	warnx("WROTE RAW %s to %s (TEST ONLY)", what, path);
+}
+
+/* <dir>/<name> into path. */
+static void
+blob_path(const char *dir, const char *name, char *path, size_t cap)
+{
+	int	len = snprintf(path, cap, "%s/%s", dir, name);
+
+	if (len < 0 || (size_t)len >= cap)
+		errx(1, "blob path too long");
+}
+
+static off_t
+file_size(const char *path)
+{
+	struct stat	sb;
+
+	if (stat(path, &sb) != 0)
+		err(1, "%s", path);
+	return (sb.st_size);
+}
+
+/*
+ * The blob of kind (for user) under master, opened the stub's way; the
+ * plaintext is copied to a malloc'd *pt.  *path is its file.  Exits if it
+ * does not open: the install is broken.
+ */
+static void
+open_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const char *user, char *path, size_t pathcap, uint8_t **pt, size_t *len)
+{
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t	*blob, *in;
+	size_t	 blen;
+
+	if (keys_blob_name(master, kind, user, name) != 0)
+		errx(1, "keys_blob_name");
+	blob_path(dir, name, path, pathcap);
+	blob = slurp(path, &blen);
+	if (keys_blob_open(master, name, blob, blen, &in, len) != 0)
+		errx(1, "%s: does not open", path);
+	if ((*pt = malloc(*len == 0 ? 1 : *len)) == NULL)
 		err(1, "malloc");
-	if ((ptlen = keys_config_build(&c, pt, KEYS_CONFIG_MAX)) == 0)
-		errx(1, "%s/%s: a config the stub would refuse", cdir, user);
+	memcpy(*pt, in, *len);
+	explicit_bzero(blob, blen);
+	free(blob);
+}
+
+/* Reseal len bytes of pt as the blob of kind (for user): a control. */
+static void
+reseal(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const char *user, const uint8_t *pt, size_t len)
+{
+	char	 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	uint8_t	*env;
+	size_t	 cap = len + KEYS_BLOB_OVERHEAD, n;
+	int	 fd;
+
+	if (keys_blob_name(master, kind, user, name) != 0)
+		errx(1, "keys_blob_name");
+	blob_path(dir, name, path, sizeof(path));
+	if ((env = malloc(cap)) == NULL)
+		err(1, "malloc");
+	if ((n = keys_blob_seal(master, name, pt, len, env, cap)) == 0)
+		errx(1, "keys_blob_seal");
+	if ((fd = open(path, O_WRONLY | O_TRUNC | O_NOFOLLOW)) < 0 ||
+	    write(fd, env, n) != (ssize_t)n || close(fd) != 0)
+		err(1, "%s", path);
+	free(env);
+}
+
+/* A world's master, unwrapped from keys.wrap with a slot's credential. */
+static void
+unwrap_master(const char *dir, const char *user, const char *pass,
+    uint8_t master[KEYS_MASTER_LEN])
+{
+	struct keys_wrap	 kw;
+	char			 path[4096];
+	uint8_t			*buf;
+	size_t			 len;
+
+	blob_path(dir, PROVISION_WRAP_NAME, path, sizeof(path));
+	buf = slurp(path, &len);
+	if (keys_deserialize(&kw, buf, len) != 0 ||
+	    keys_unwrap(&kw, user, pass, master) < 0)
+		errx(1, "%s: does not unwrap for '%s'", path, user);
+	explicit_bzero(&kw, sizeof(kw));
+	free(buf);
+}
+
+/*
+ * After the install: name what the provisioner wrote, as the tests read
+ * it, and apply the negative controls to the slot's blobs.  master is its
+ * world's, read back.
+ */
+static void
+report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
+    const struct prov_slot *s, const char *world, size_t slot)
+{
+	char		 path[4096];
+	uint8_t		*pt;
+	size_t		 len;
+	int		 fd;
+
+	open_blob(dir, master, KEYS_BLOB_BOOT, s->user, path, sizeof(path),
+	    &pt, &len);
+	printf("mkkeys: boot blob -> %s (%lld bytes; %zu image + sig, "
+	    "sealed)\n", path, (long long)file_size(path), len - KEYS_SIG_LEN);
+	printf("mkkeys: '%s' -> world '%s' slot %c\n", s->user, world,
+	    (int)('A' + slot));
+	/* Negative control: it opens, the Ed25519 check fails. */
+	if (getenv("MKKEYS_BADSIG") != NULL) {
+		pt[0] ^= 0x01;
+		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
+		printf("mkkeys: MKKEYS_BADSIG -- corrupting the release "
+		    "signature\n");
+	}
+	free(pt);
+	/* Negative control: the boot blob fails the AEAD at open. */
+	if (getenv("MKKEYS_BADCT") != NULL) {
+		uint8_t	b;
+
+		if ((fd = open(path, O_RDWR)) < 0 ||
+		    pread(fd, &b, 1, KEYS_BLOB_HDR_LEN) != 1)
+			err(1, "%s", path);
+		b ^= 0x01;
+		if (pwrite(fd, &b, 1, KEYS_BLOB_HDR_LEN) != 1 || close(fd) != 0)
+			err(1, "%s", path);
+		printf("mkkeys: MKKEYS_BADCT -- corrupting a ciphertext "
+		    "byte\n");
+	}
+
+	open_blob(dir, master, KEYS_BLOB_CONFIG, s->user, path, sizeof(path),
+	    &pt, &len);
+	{
+		struct keys_config	c;
+
+		/* It opens under this slot's master, and parses. */
+		if (keys_config_parse(pt, len, &c) != 0)
+			errx(1, "%s: does not parse", path);
+	}
 	/*
-	 * TEST-ONLY negative control: one byte past the three fields, so the
-	 * blob opens (valid AEAD) but does not parse -- the stub's
-	 * keys_config_parse gate, end to end.
+	 * Negative control: the config resealed with one byte past its
+	 * fields -- it opens (valid AEAD) but does not parse.
 	 */
 	if (getenv("MKKEYS_BADCONFIG") != NULL) {
-		pt[ptlen++] = 0;
+		uint8_t	*bad;
+
+		if ((bad = malloc(len + 1)) == NULL)
+			err(1, "malloc");
+		memcpy(bad, pt, len);
+		bad[len] = 0;
+		reseal(dir, master, KEYS_BLOB_CONFIG, s->user, bad, len + 1);
+		free(bad);
 		printf("mkkeys: MKKEYS_BADCONFIG -- a byte past the fields\n");
 	}
-	if (keys_blob_name(master, KEYS_BLOB_CONFIG, user, name) != 0)
-		errx(1, "keys_blob_name (config, %s)", user);
-	if (dir != NULL && dir[0] != '\0')
-		len = snprintf(path, sizeof(path), "%s/%s", dir, name);
-	else
-		len = snprintf(path, sizeof(path), "%s", name);
-	if (len < 0 || (size_t)len >= sizeof(path))
-		errx(1, "config blob path too long");
-	envlen = keys_blob_seal(master, name, pt, ptlen, env,
-	    KEYS_CONFIG_MAX + 1 + KEYS_BLOB_OVERHEAD);
-	if (envlen == 0)
-		errx(1, "keys_blob_seal (config)");
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-	if (fd < 0 || write(fd, env, envlen) != (ssize_t)envlen)
-		err(1, "%s", path);
-	(void)close(fd);
-	for (i = 0; i < 3; i++)
-		free(f[i]);
 	free(pt);
-	free(env);
-	printf("mkkeys: config blob for '%s' -> %s (%zu bytes, sealed)\n",
-	    user, path, envlen);
-}
-
-/* Directory part of a path, into buf (empty string if none). */
-static void
-dir_of(const char *path, char *buf, size_t buflen)
-{
-	const char	*slash = strrchr(path, '/');
-
-	if (slash == NULL)
-		buf[0] = '\0';
-	else if ((size_t)(slash - path) >= buflen)
-		errx(1, "path too long");
-	else {
-		memcpy(buf, path, (size_t)(slash - path));
-		buf[slash - path] = '\0';
-	}
+	printf("mkkeys: config blob for '%s' -> %s (%lld bytes, sealed)\n",
+	    s->user, path, (long long)file_size(path));
 }
 
 /*
- * One world: nslot usernames on one master -- 1 for a plain world, 2 for an
- * A/B world (slot A, slot B).  Each slot has its own credential and, in
- * the -m form, its own payload and SWM_MASTER_OUT<n> path.
+ * Take a password from the environment (SWM_WPASS<n>, 1-based), so it is
+ * never on argv; copy it out and unset it so it does not linger.
  */
-#define WORLD_SLOTS_MAX	2
-struct world {
-	int		 nslot;
-	char		*user[WORLD_SLOTS_MAX];
-	char		*payload[WORLD_SLOTS_MAX];	/* NULL: no blobs */
-	char		*pass[WORLD_SLOTS_MAX];
-	const char	*masterout[WORLD_SLOTS_MAX];	/* NULL: no dump */
-};
-
-/*
- * Add one world to the keystore: a fresh master, a password slot per
- * username wrapping it, and -- with payloads -- a sealed boot blob per
- * username plus ONE sealed copy of the shared disk key, in blobdir.  The
- * boot names come from the master and the username, so each slot unwraps
- * to its own image; the disk name comes from the master alone, so the
- * slots share it.  Each world gets its OWN master, so a credential unwraps
- * only its world's blobs; every world's disk blob seals the SAME disk key
- */
-static void
-add_world(struct keys_wrap *kw, const char *blobdir, const struct world *w,
-    const uint8_t disk_key[KEYS_DISK_KEY_LEN], const uint8_t *home_key)
-{
-	uint8_t	master[KEYS_MASTER_LEN];
-	char	blobname[KEYS_BLOB_NAME_LEN + 1];
-	int	i;
-
-	if (keys_gen_master(master) != 0)
-		errx(1, "keys_gen_master");
-	for (i = 0; i < w->nslot; i++) {
-		if (keys_slot_add(kw, KEYS_SLOT_PASSWORD, master, w->user[i],
-		    w->pass[i], 0) < 0)
-			errx(1, "keys_slot_add(%s)", w->user[i]);
-		if (keys_blob_name(master, KEYS_BLOB_BOOT, w->user[i],
-		    blobname) != 0)
-			errx(1, "keys_blob_name(%s)", w->user[i]);
-		if (w->payload[i] != NULL) {
-			write_blob(blobdir, blobname, master, w->payload[i]);
-			write_config_blob(blobdir, master, w->user[i]);
-		}
-		/*
-		 * TEST/PROVISIONING ONLY: dump the world's raw master to a
-		 * file so a qemu-demo harness can format the world's LUKS2
-		 * session image with the SAME master (keys_data_key(master,
-		 * name)) that keys.wrap wraps.  The slots of an A/B world
-		 * dump the same master.  The real installer holds the master
-		 * in one process and never writes it; this exists only so the
-		 * offline demo can share it.  Gated on an explicit env path,
-		 * 0600, and loudly announced.
-		 */
-		if (w->masterout[i] != NULL) {
-			int	fd = open(w->masterout[i],
-			    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-
-			if (fd < 0 || write(fd, master, sizeof(master)) !=
-			    (ssize_t)sizeof(master))
-				err(1, "mkkeys: dump master to %s",
-				    w->masterout[i]);
-			(void)close(fd);
-			warnx("WROTE RAW MASTER for '%s' to %s (TEST ONLY)",
-			    w->user[i], w->masterout[i]);
-		}
-		printf("mkkeys: '%s' -> world '%s' slot %c, blob %s\n",
-		    w->user[i], w->user[0], 'A' + i, blobname);
-	}
-	if (w->payload[0] != NULL)
-		write_key_blob(blobdir, master, KEYS_BLOB_DISK, disk_key);
-	if (w->payload[0] != NULL && home_key != NULL)
-		write_key_blob(blobdir, master, KEYS_BLOB_HOME, home_key);
-	explicit_bzero(master, sizeof(master));
-}
-
-/*
- * Split a -m world spec into w: users "a" or "a,b" and payloads "pa" or
- * "pa,pb", one payload per username.  The strings are strdup'd; the caller
- * frees w->user[0] and w->payload[0] (the two copies).  A username may not
- * repeat inside one world, or its second boot blob would overwrite the
- * first.
- */
-static void
-world_split(struct world *w, const char *users, const char *payloads)
-{
-	char	*u, *p, *us, *ps;
-	int	 i, j;
-
-	memset(w, 0, sizeof(*w));
-	if ((us = strdup(users)) == NULL || (ps = strdup(payloads)) == NULL)
-		err(1, "strdup");
-	u = us;
-	p = ps;
-	for (i = 0; u != NULL || p != NULL; i++) {
-		if (u == NULL || p == NULL)
-			errx(2, "world '%s': one payload per username", users);
-		if (i == WORLD_SLOTS_MAX)
-			errx(2, "world '%s': at most %d usernames (A/B)",
-			    users, WORLD_SLOTS_MAX);
-		w->user[i] = strsep(&u, ",");
-		w->payload[i] = strsep(&p, ",");
-		if (w->user[i][0] == '\0' || w->payload[i][0] == '\0')
-			errx(2, "world '%s': empty username or payload", users);
-		for (j = 0; j < i; j++)
-			if (strcmp(w->user[j], w->user[i]) == 0)
-				errx(2, "world '%s': username '%s' repeats",
-				    users, w->user[i]);
-	}
-	w->nslot = i;
-}
-
-/* Take a world's password from the environment (SWM_WPASS<n>, 1-based), so it
- * is never on argv/ps; copy it out and unset it so it does not linger in the
- * child environment the tool might exec. */
 static char *
 world_pass(int n)
 {
@@ -422,7 +347,8 @@ world_pass(int n)
 
 	(void)snprintf(var, sizeof(var), "SWM_WPASS%d", n);
 	if ((v = getenv(var)) == NULL || v[0] == '\0')
-		errx(2, "%s must be set (the world %d password)", var, n);
+		errx(2, "%s must be set (the password of username %d)", var,
+		    n);
 	if ((copy = strdup(v)) == NULL)
 		err(1, "strdup");
 	explicit_bzero(v, strlen(v));	/* scrub the env copy */
@@ -430,178 +356,184 @@ world_pass(int n)
 	return (copy);
 }
 
-/*
- * The install's one swmdata disk key (shared by every world).  TEST ONLY:
- * with SWM_DISK_OUT set, dump it 0600 so a qemu harness can luksFormat the
- * swmdata disk with the same volume key the stub will hand to dom0 -- the
- * real installer formats swmdata in the process that holds the key.
- */
+/* The directory of path, which must be <dir>/keys.wrap. */
 static void
-gen_disk_key(uint8_t disk_key[KEYS_DISK_KEY_LEN])
+esp_of(const char *path, char *dir, size_t cap)
 {
-	const char	*out = getenv("SWM_DISK_OUT");
-	int		 fd;
+	const char	*slash = strrchr(path, '/');
 
-	if (keys_random(disk_key, KEYS_DISK_KEY_LEN) != 0)
-		errx(1, "keys_random (disk key)");
-	if (out == NULL)
-		return;
-	fd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-	if (fd < 0 || write(fd, disk_key, KEYS_DISK_KEY_LEN) !=
-	    (ssize_t)KEYS_DISK_KEY_LEN)
-		err(1, "mkkeys: dump disk key to %s", out);
-	(void)close(fd);
-	warnx("mkkeys: WROTE RAW DISK KEY to %s (TEST ONLY)", out);
+	if (strcmp(slash == NULL ? path : slash + 1,
+	    PROVISION_WRAP_NAME) != 0)
+		errx(2, "%s: the provisioner writes %s", path,
+		    PROVISION_WRAP_NAME);
+	if (slash == NULL)
+		(void)snprintf(dir, cap, ".");
+	else if ((size_t)(slash - path) >= cap)
+		errx(1, "path too long");
+	else {
+		memcpy(dir, path, (size_t)(slash - path));
+		dir[slash - path] = '\0';
+	}
 }
 
-/*
- * The volume keys this run holds, static so the exit hook wipes them on every
- * way out, err() and errx() included.
- */
-static uint8_t	disk_key[KEYS_DISK_KEY_LEN];
-static uint8_t	home_key[KEYS_HOME_KEY_LEN];
-
+/* One slot: its user, password, signed payload and config. */
 static void
-wipe_keys(void)
+fill_slot(struct prov_slot *s, struct owned *o, const char *user,
+    const char *payload, char *pass)
 {
-	explicit_bzero(disk_key, sizeof(disk_key));
-	explicit_bzero(home_key, sizeof(home_key));
-}
-
-/*
- * World nth's home-image key, when SWM_HOME_OUT<nth> names a path for it:
- * random, like the disk key, one per world, sealed under that world's master
- * only (a rescue world has a home of its own, and opens the A/B home only
- * when prompted for the A/B credential).  Dumped 0600 to that path for the
- * image's luksFormat (TEST ONLY).  Returns the key, or NULL when world nth
- * has no home.
- */
-static const uint8_t *
-world_home_key(int nth)
-{
-	char		 var[32];
-	const char	*out;
-	int		 fd;
-
-	(void)snprintf(var, sizeof(var), "SWM_HOME_OUT%d", nth);
-	if ((out = getenv(var)) == NULL || out[0] == '\0')
-		return (NULL);
-	if (keys_random(home_key, KEYS_HOME_KEY_LEN) != 0)
-		errx(1, "keys_random (home key)");
-	fd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-	if (fd < 0 || write(fd, home_key, KEYS_HOME_KEY_LEN) !=
-	    (ssize_t)KEYS_HOME_KEY_LEN)
-		err(1, "mkkeys: dump home key to %s", out);
-	(void)close(fd);
-	warnx("mkkeys: WROTE RAW HOME KEY for world %d to %s (TEST ONLY)",
-	    nth, out);
-	return (home_key);
-}
-
-static void
-serialize_out(struct keys_wrap *kw, const char *outfile)
-{
-	FILE	*f;
-	uint8_t	 buf[KEYS_WRAP_WIRE_LEN];
-	size_t	 n;
-
-	n = keys_serialize(kw, buf, sizeof(buf));
-	if (n == 0)
-		errx(1, "keys_serialize");
-	if ((f = fopen(outfile, "wb")) == NULL)
-		err(1, "%s", outfile);
-	if (fwrite(buf, 1, n, f) != n)
-		err(1, "%s: write", outfile);
-	if (fclose(f) != 0)
-		err(1, "%s: close", outfile);
+	s->user = user;
+	o->pass = pass;
+	s->pass = pass;
+	o->img = sign_payload(payload, &s->imagelen);
+	s->image = o->img;
+	read_config(user, &s->config, o);
 }
 
 int
 main(int argc, char *argv[])
 {
-	struct keys_wrap	 kw;
-	struct world		 w;
-	uint8_t			 id[KEYS_ID_LEN];
-	char			 dbuf[4096];
-	int			 i, j, nworld = 0;
+	struct prov_world	 worlds[PROV_WORLDS_MAX];
+	struct owned		 own[PROV_WORLDS_MAX][PROV_SLOTS_MAX];
+	struct prov_install	 in;
+	char			*names[PROV_WORLDS_MAX];
+	uint8_t			 master[KEYS_MASTER_LEN], *key;
+	char			 dir[4096], path[4096], *ps, *u, *p, var[32];
+	const char		*out;
+	size_t			 nworld = 0, w, i, len;
+	int			 n = 0, a;
+
+	memset(worlds, 0, sizeof(worlds));
+	memset(own, 0, sizeof(own));
+	memset(names, 0, sizeof(names));
+	if (argc >= 6 && strcmp(argv[1], "-m") == 0 && argc % 2 == 0) {
+		esp_of(argv[2], dir, sizeof(dir));
+		if (strcmp(dir, argv[3]) != 0)
+			errx(2, "keys.wrap goes in the blob dir %s", argv[3]);
+		for (a = 4; a + 1 < argc; a += 2) {
+			struct prov_world	*pw;
+
+			if (nworld == PROV_WORLDS_MAX)
+				errx(2, "at most %d worlds", PROV_WORLDS_MAX);
+			pw = &worlds[nworld];
+			/* The slots' usernames point into names[nworld]. */
+			if ((names[nworld] = strdup(argv[a])) == NULL ||
+			    (ps = strdup(argv[a + 1])) == NULL)
+				err(1, "strdup");
+			u = names[nworld];
+			p = ps;
+			while (u != NULL || p != NULL) {
+				const char	*user, *payload;
+
+				if (u == NULL || p == NULL)
+					errx(2, "world '%s': one payload per "
+					    "username", argv[a]);
+				if (pw->nslot == PROV_SLOTS_MAX)
+					errx(2, "world '%s': at most %d "
+					    "usernames (A/B)", argv[a],
+					    PROV_SLOTS_MAX);
+				user = strsep(&u, ",");
+				payload = strsep(&p, ",");
+				if (user[0] == '\0')
+					errx(2, "world '%s': an empty "
+					    "username", argv[a]);
+				fill_slot(&pw->slot[pw->nslot],
+				    &own[nworld][pw->nslot], user, payload,
+				    world_pass(++n));
+				pw->nslot++;
+			}
+			free(ps);
+			(void)snprintf(var, sizeof(var), "SWM_HOME_OUT%zu",
+			    nworld + 1);
+			out = getenv(var);
+			pw->home = out != NULL && out[0] != '\0';
+			nworld++;
+		}
+	} else if (argc == 5 && strcmp(argv[1], "-m") != 0) {
+		esp_of(argv[1], dir, sizeof(dir));
+		worlds[0].nslot = 1;
+		fill_slot(&worlds[0].slot[0], &own[0][0], argv[2], argv[4],
+		    NULL);
+		worlds[0].slot[0].pass = argv[3];
+		nworld = 1;
+	} else
+		errx(2, "usage: %s <dir>/keys.wrap <username> <password> "
+		    "<payload>\n   or: %s -m <dir>/keys.wrap <dir> <users> "
+		    "<payloads> ...", argv[0], argv[0]);
+
+	/* The one provisioner, trusting the test release key. */
+	memset(&in, 0, sizeof(in));
+	in.release_pk = release_sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN;
+	in.esp = dir;
+	in.worlds = worlds;
+	in.nworld = nworld;
+	if (provision(&in) != 0)
+		errx(1, "provision failed");
 
 	/*
-	 * Multi-world:
-	 *   mkkeys -m <keys.wrap> <blobdir> <users1> <payloads1> [...]
-	 * <users> is one username, or "a,b" for an A/B world (D2: one master,
-	 * slot A and slot B); <payloads> gives one payload per username, the
-	 * same way.  The password for username <n> (counted across all worlds,
-	 * 1-based) comes from env SWM_WPASS<n> (never argv), and its optional
-	 * TEST-only master dump path from SWM_MASTER_OUT<n>.  Each world has its
-	 * OWN master and seals each payload as a boot blob under blobdir -- so
-	 * per-slot UKIs (distinct hostname/bar color) each boot only under their
-	 * credential.  The stub boots whichever slot unlocks.  World <w>
-	 * (by position, 1-based) has a home when SWM_HOME_OUT<w> names the
-	 * TEST-only dump path of its home key.
+	 * TEST ONLY from here, read back the stub's way: each world's master
+	 * from keys.wrap with a slot's credential, the disk and home keys
+	 * from their blobs.  Then report, controls, dumps.
 	 */
-	if (argc >= 2 && strcmp(argv[1], "-m") == 0) {
-		int	n = 0;
+	n = 0;
+	for (w = 0; w < nworld; w++) {
+		unwrap_master(dir, worlds[w].slot[0].user,
+		    worlds[w].slot[0].pass, master);
+		for (i = 0; i < worlds[w].nslot; i++) {
+			uint8_t	slot[KEYS_MASTER_LEN];
 
-		if (argc < 6 || ((argc - 4) % 2) != 0)
-			errx(2, "usage: %s -m <keys.wrap> <blobdir> "
-			    "<users1> <payloads1> [users2 payloads2 ...]  "
-			    "(users: a or a,b; SWM_WPASS<n> = passwords)",
-			    argv[0]);
-		keys_init(&kw);
-		if (keys_random(id, sizeof(id)) != 0)
-			errx(1, "keys_random");
-		if (keys_set_id(&kw, id, sizeof(id)) != 0)
-			errx(1, "keys_set_id");
-		if (atexit(wipe_keys) != 0)
-			errx(1, "atexit");
-		gen_disk_key(disk_key);
-		for (i = 4; i + 1 < argc; i += 2) {
-			world_split(&w, argv[i], argv[i + 1]);
-			for (j = 0; j < w.nslot; j++) {
-				char	 mvar[32];
-
-				w.pass[j] = world_pass(++n);
-				(void)snprintf(mvar, sizeof(mvar),
-				    "SWM_MASTER_OUT%d", n);
-				w.masterout[j] = getenv(mvar);
-			}
-			nworld++;
-			add_world(&kw, argv[3], &w, disk_key,
-			    world_home_key(nworld));
-			explicit_bzero(home_key, sizeof(home_key));
-			for (j = 0; j < w.nslot; j++) {
-				explicit_bzero(w.pass[j], strlen(w.pass[j]));
-				free(w.pass[j]);
-			}
-			free(w.user[0]);
-			free(w.payload[0]);
+			/* Each slot unwraps with its own credential, to A's. */
+			unwrap_master(dir, worlds[w].slot[i].user,
+			    worlds[w].slot[i].pass, slot);
+			if (memcmp(slot, master, sizeof(slot)) != 0)
+				errx(1, "'%s' unwraps to another master",
+				    worlds[w].slot[i].user);
+			explicit_bzero(slot, sizeof(slot));
+			report_slot(dir, master, &worlds[w].slot[i],
+			    worlds[w].slot[0].user, i);
+			(void)snprintf(var, sizeof(var), "SWM_MASTER_OUT%d",
+			    ++n);
+			if ((out = getenv(var)) != NULL && out[0] != '\0')
+				dump(out, master, sizeof(master), "MASTER");
 		}
-		wipe_keys();
-		serialize_out(&kw, argv[2]);
-		return (0);
+		open_blob(dir, master, KEYS_BLOB_DISK, NULL, path,
+		    sizeof(path), &key, &len);
+		printf("mkkeys: disk blob -> %s (%lld bytes, sealed)\n", path,
+		    (long long)file_size(path));
+		if (w == 0 && (out = getenv("SWM_DISK_OUT")) != NULL &&
+		    out[0] != '\0')
+			dump(out, key, len, "DISK KEY");
+		explicit_bzero(key, len);
+		free(key);
+		if (worlds[w].home) {
+			open_blob(dir, master, KEYS_BLOB_HOME, NULL, path,
+			    sizeof(path), &key, &len);
+			printf("mkkeys: home blob -> %s (%lld bytes, sealed)\n",
+			    path, (long long)file_size(path));
+			(void)snprintf(var, sizeof(var), "SWM_HOME_OUT%zu",
+			    w + 1);
+			dump(getenv(var), key, len, "HOME KEY");
+			explicit_bzero(key, len);
+			free(key);
+		}
+		explicit_bzero(master, sizeof(master));
 	}
+	if (argc == 5)
+		explicit_bzero(argv[3], strlen(argv[3]));
 
-	/* Legacy single-world fixture: password on argv (TEST-ONLY). */
-	if (argc != 4 && argc != 5)
-		errx(2, "usage: %s <outfile> <username> <password> [payload]\n"
-		    "   or: %s -m <keys.wrap> <blobdir> <users> <payloads> ...",
-		    argv[0], argv[0]);
+	for (w = 0; w < nworld; w++) {
+		for (i = 0; i < worlds[w].nslot; i++) {
+			struct owned	*o = &own[w][i];
 
-	keys_init(&kw);
-	if (keys_random(id, sizeof(id)) != 0)
-		errx(1, "keys_random");
-	if (keys_set_id(&kw, id, sizeof(id)) != 0)
-		errx(1, "keys_set_id");
-	dir_of(argv[1], dbuf, sizeof(dbuf));
-	gen_disk_key(disk_key);
-	memset(&w, 0, sizeof(w));
-	w.nslot = 1;
-	w.user[0] = argv[2];
-	w.pass[0] = argv[3];
-	w.payload[0] = argc == 5 ? argv[4] : NULL;
-	add_world(&kw, dbuf, &w, disk_key, NULL);
-	explicit_bzero(disk_key, sizeof(disk_key));
-	serialize_out(&kw, argv[1]);
-
+			free(o->img);
+			free(o->cfg[0]);
+			free(o->cfg[1]);
+			free(o->cfg[2]);
+			if (o->pass != NULL) {
+				explicit_bzero(o->pass, strlen(o->pass));
+				free(o->pass);
+			}
+		}
+		free(names[w]);
+	}
 	return (0);
 }

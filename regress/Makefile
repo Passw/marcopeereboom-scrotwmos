@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -169,6 +169,10 @@ $(B)/keys_open_disk: keys_open_disk.c $(LIBKEYS) | $(B)
 $(B)/handoff_scan: handoff_scan.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
 
+# The dom0's path rules (fstab mount points, image labels): libsession.
+$(B)/test_dom0_paths: test_dom0_paths.c ../lib/libsession/session.h ../lib/libsession/dom0_fstab.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dom0_paths.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
 # The monitor's held-master module: links libsession + libkeys.
 $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_monitor_keys.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
@@ -176,7 +180,7 @@ $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT
 # The install-time world provisioning, opened the dom0 way: links the
 # installer's provision.c (and execute.c, its run_cmd) with libkeys +
 # libsession (dmcrypt).
-$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/execute.c ../installer/install.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
@@ -489,10 +493,13 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
 	@$(B)/test_dmcrypt
 	@echo ""
+	@echo "=== Running dom0 path rules (fstab mount points, image labels) ==="
+	@$(B)/test_dom0_paths
+	@echo ""
 	@echo "=== Running monitor keys tests (held master, handoff file) ==="
 	@$(B)/test_monitor_keys
 	@echo ""
-	@echo "=== Running provision dataplane test (cryptsetup needs root) ==="
+	@echo "=== Running the provisioner test (its image half needs root) ==="
 	@$(B)/test_provision
 	@echo ""
 	@echo "=== Running scrotwmd allocator tests ==="
@@ -677,10 +684,11 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@sh test_boot.sh
 
-# mkkeys writes a keys.wrap fixture with one username+password slot, using
-# the same libkeys the stub unwraps with -- the round-trip is the test.
-$(B)/mkkeys: mkkeys.c $(LIBKEYS) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c $(LIBKEYS)
+# mkkeys lays a test ESP through the installer's provisioner (provision.c)
+# and reads back what a harness needs the way the stub does: the stub
+# unwraps what the installer writes, and the round trip is the test.
+$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
 
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.

@@ -464,7 +464,6 @@ void   randombytes(unsigned char *, unsigned long long);
  * st->BootServices->FreePool.
  */
 #define ESP_KEYS_MAX	(1U << 20)		/* keys.wrap: metadata, 1 MiB */
-#define ESP_BLOB_MAX	(512UL << 20)		/* boot image: up to 512 MiB */
 EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const CHAR16 *name, UINTN max,
     void **buf_out, UINTN *len_out);

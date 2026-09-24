@@ -48,6 +48,33 @@
 #define LUKS_LABEL_OFF	24
 #define LUKS_LABEL_LEN	48
 
+/*
+ * Where a world's disk may be mounted: /swmdata, or one name under /srv
+ * ([A-Za-z0-9._-], not "." or "..").  The fstab comes from the world's
+ * sealed config, which the release signature no longer covers, so a line
+ * that names anywhere else -- /etc, /usr, a directory the monitor trusts
+ * -- is refused, never mounted.  1 if allowed.
+ */
+static int
+mnt_ok(const char *mnt)
+{
+	const char	*n;
+
+	if (strcmp(mnt, "/swmdata") == 0)
+		return (1);
+	if (strncmp(mnt, "/srv/", 5) != 0)
+		return (0);
+	n = mnt + 5;
+	if (*n == '\0' || strcmp(n, ".") == 0 || strcmp(n, "..") == 0)
+		return (0);
+	for (; *n != '\0'; n++)
+		if (!((*n >= 'a' && *n <= 'z') || (*n >= 'A' && *n <= 'Z') ||
+		    (*n >= '0' && *n <= '9') || *n == '.' || *n == '_' ||
+		    *n == '-'))
+			return (0);
+	return (1);
+}
+
 int
 dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 {
@@ -61,6 +88,11 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 		if (sscanf(line, "%255s %255s %63s %31s", e->dev, e->mnt,
 		    e->fs, opt) < 3)
 			continue;
+		if (!mnt_ok(e->mnt)) {
+			warnx("dom0 fstab: a disk may mount only at /swmdata "
+			    "or /srv/<name>; that line is not mounted");
+			continue;
+		}
 		e->flags = MS_NOSUID | MS_NODEV;
 		if (strstr(opt, "ro") != NULL)
 			e->flags |= MS_RDONLY;

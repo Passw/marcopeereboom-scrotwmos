@@ -32,7 +32,7 @@ MKKEYS="$ROOT/build/regress/mkkeys"
 OPEN="$ROOT/build/regress/keys_open_disk"
 
 . "$ROOT/regress/tally.sh"
-PLAN=5
+PLAN=7
 
 [ -x "$MKKEYS" ] && [ -x "$OPEN" ] ||
     skip "no mkkeys or keys_open_disk (make -C regress)"
@@ -53,6 +53,7 @@ done
 
 # World 1 is A/B, 2 the decoy, 3 rescue.  Homes for 1 and 3 only.
 if env SWM_CONFDIR="$WORK/conf" \
+    SWM_DISK_OUT="$WORK/disk.dump" \
     SWM_WPASS1=pa SWM_WPASS2=pb SWM_WPASS3=pd SWM_WPASS4=pr \
     SWM_HOME_OUT1="$WORK/ab.home.key" SWM_HOME_OUT3="$WORK/rescue.home.key" \
     "$MKKEYS" -m "$WORK/esp/keys.wrap" "$WORK/esp" \
@@ -63,6 +64,18 @@ else
 	sed 's/^/    /' "$WORK/mkkeys.out"
 	fail "mkkeys could not provision the worlds"
 	tally_done
+fi
+# mkkeys names a slot's config blob only after it opened and parsed it
+# with the master it unwrapped with that slot's own credential.
+_n=0
+for u in marco marcob decoy rescue; do
+	grep -q "^mkkeys: config blob for '$u' -> " "$WORK/mkkeys.out" &&
+	    _n=$((_n + 1))
+done
+if [ "$_n" -eq 4 ]; then
+	pass "each slot's config blob opens under its world's master"
+else
+	fail "a slot's config blob is missing or does not open"
 fi
 
 # <user> <password>: unseal that world's disk and home keys into $WORK/<user>.*
@@ -93,5 +106,10 @@ cmp -s "$WORK/marco.disk" "$WORK/decoy.disk" &&
     cmp -s "$WORK/marco.disk" "$WORK/rescue.disk" &&
     pass "every world unseals the one disk key (D1)" ||
     fail "the worlds do not share the disk key"
+
+# mkkeys' test dump is the key the stub's way opens: a round trip.
+cmp -s "$WORK/disk.dump" "$WORK/marco.disk" &&
+    pass "mkkeys dumps the disk key the worlds unseal" ||
+    fail "the dumped disk key is not the one the worlds unseal"
 
 tally_done

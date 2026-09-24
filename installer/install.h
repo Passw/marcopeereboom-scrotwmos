@@ -290,33 +290,4 @@ int	cmd_install(int argc, char **argv);
 /* swmtool plan: interactively write an answer file. */
 int	cmd_plan(int argc, char **argv);
 
-/*
- * Encrypted-session-image provisioning (installer/provision.c).
- *
- * In this ONE process, generate a world master, write keys.wrap wrapping it
- * under (user, pass) at wrap_path, then for each of the nsessions names
- * derive keys_data_key(master, name) and LUKS2-format an image at
- * <image_dir>/<name> with that key -- so the boot credential and every
- * image's volume key descend from the SAME master, and the master is never
- * written to disk in the clear (it is wiped before return).  The image is
- * formatted exactly as the daemonless dom0 opens it (LUKS2, aes-xts-plain64,
- * 512-bit key, data at 32768 512-byte sectors, 4096-byte sector) and left
- * with an empty xfs.  Fails closed: an existing wrap/image is never
- * clobbered, and any error removes everything this call created.  Refused
- * before anything is made: a name that fails session_name_valid, a
- * credential the boot stub cannot type (printable ASCII, user at most
- * KEYS_WORLD_USER_MAX, pass 1 to KEYS_WORLD_PASS_MAX), or an image_dir that
- * is not a root-owned directory only root can write.
- * image_bytes 0 means PROVISION_IMAGE_DEFAULT_BYTES.  Returns 0, -1 with a
- * reason on stderr.  Runs as root (it forks cryptsetup/mkfs.xfs).
- *
- * The key material never touches argv/env/logs: the master and the derived
- * keys live only in wiped mlock'd buffers, a shredded temp key-file and a
- * pipe.
- */
-#define PROVISION_IMAGE_DEFAULT_BYTES	(1ULL << 30)	/* 1 GiB, sparse */
-int	provision_world(const char *wrap_path, const char *user,
-	    const char *pass, const char *image_dir,
-	    const char *const *sessions, size_t nsessions, uint64_t image_bytes);
-
 #endif /* SWMTOOL_INSTALL_H */

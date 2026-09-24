@@ -47,26 +47,8 @@ say(EFI_SYSTEM_TABLE *st, const CHAR16 *s)
 	st->ConOut->OutputString(st->ConOut, (CHAR16 *)s);
 }
 
-/* No libc here: a byte compare and a wipe the compiler must keep. */
-static int
-same(const UINT8 *a, const char *b, UINTN n)
-{
-	UINTN	i;
-
-	for (i = 0; i < n; i++)
-		if (a[i] != (UINT8)b[i])
-			return (0);
-	return (1);
-}
-
-static void
-wipe(UINT8 *p, UINTN n)
-{
-	volatile UINT8	*v = p;
-
-	while (n-- > 0)
-		*v++ = 0;
-}
+/* The stub's runtime (rt.o) is linked in: memcmp, strlen, explicit_bzero. */
+#define same(a, b, n)	(memcmp((a), (b), (n)) == 0)
 
 /* n bytes at needle occur somewhere in the len bytes at hay. */
 static int
@@ -164,16 +146,6 @@ field(const UINT8 *h, UINTN off)
 	return (v);
 }
 
-static UINTN
-slen(const char *s)
-{
-	UINTN	n = 0;
-
-	while (s[n] != '\0')
-		n++;
-	return (n);
-}
-
 /* The world's hostname, from the config archive, for the verdict. */
 static CHAR16	cfg_host[KEYS_CONFIG_HOST_MAX + 1];
 
@@ -207,14 +179,14 @@ config_len(const UINT8 *buf, UINTN len)
 					    KEYS_CPIO_TRAILER };
 	static const long		 modes[6] = { 040755, 040755,
 					    0100644, 0100644, 0100644, 0 };
-	UINTN				 off = 0, i, k, nsz, fsz;
+	UINTN				 off = 0, i, k, nsz, fsz, hoff = 0, hlen = 0;
 	const UINT8			*h;
 
 	for (i = 0; i < 6; i++) {
 		if (len - off < KEYS_CPIO_HDR_LEN)
 			return (0);
 		h = buf + off;
-		nsz = slen(names[i]) + 1;
+		nsz = strlen(names[i]) + 1;
 		if (!same(h, "070701", 6) ||
 		    field(h, 6) != (i < 5 ? (long)(2 + i) : 0) ||
 		    field(h, 14) != modes[i] || field(h, 22) != 0 ||
@@ -237,12 +209,15 @@ config_len(const UINT8 *buf, UINTN len)
 		if (i == 4) {
 			if (fsz == 0 || fsz > KEYS_CONFIG_HOST_MAX)
 				return (0);
-			for (k = 0; k < fsz; k++)
-				cfg_host[k] = buf[off + k];
-			cfg_host[fsz] = 0;
+			hoff = off;
+			hlen = fsz;
 		}
 		off += KEYS_CPIO_ALIGN(fsz);
 	}
+	/* The hostname counts only once the whole archive, trailer and all, is. */
+	for (k = 0; k < hlen; k++)
+		cfg_host[k] = buf[hoff + k];
+	cfg_host[hlen] = 0;
 	return (off);
 }
 
@@ -291,7 +266,7 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		held = stub_holds(st, image, pl);
 		home_flag = (pl[KEYS_HANDOFF_OFF_FLAGS] & KEYS_HANDOFF_HOME) != 0;
 	}
-	wipe(buf, want);
+	explicit_bzero(buf, want);
 	bs->FreePool(buf);
 	if (!ok)
 		return (u"chainload_test: handoff FAIL fill or shape\r\n");

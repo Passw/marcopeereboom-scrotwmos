@@ -154,7 +154,7 @@ mkdir -p "$WORK/esp-home/EFI/BOOT"
 cp "$WORK/esp/EFI/BOOT/BOOTX64.EFI" "$WORK/esp-home/EFI/BOOT/"
 SWM_WPASS1="$TEST_PASS" SWM_HOME_OUT1="$WORK/home.key" "$MKKEYS" -m \
     "$WORK/esp-home/keys.wrap" "$WORK/esp-home" "$TEST_USER" "$PAYLOAD" \
-    > /dev/null 2>&1
+    > /dev/null 2>&1 || { fail "mkkeys (home) fixture"; tally_done; }
 rm -f "$WORK/home.key"
 cp "$OVMF_VARS" "$WORK/vars-home.fd"
 PHOME="$WORK/home.log"
@@ -285,7 +285,7 @@ boot_fail nokeys "$WORK/esp-nokeys" "cannot read keys.wrap" \
 mkdir -p "$WORK/esp-badkeys/EFI/BOOT"
 cp "$STUB" "$WORK/esp-badkeys/EFI/BOOT/BOOTX64.EFI"
 "$MKKEYS" "$WORK/esp-badkeys/keys.wrap" "$TEST_USER" "$TEST_PASS" \
-	|| { fail "mkkeys (badkeys) fixture"; tally_done; }
+	"$PAYLOAD" > /dev/null || { fail "mkkeys (badkeys) fixture"; tally_done; }
 printf '\377' | dd of="$WORK/esp-badkeys/keys.wrap" bs=1 seek=0 count=1 \
 	conv=notrunc 2>/dev/null
 boot_fail badkeys "$WORK/esp-badkeys" "keys.wrap is corrupt" \
@@ -302,35 +302,38 @@ _b=$(sed -n 's/^mkkeys: boot blob -> \(.*\) (.*/\1/p' "$WORK/noblob.mk")
 boot_fail noblob "$WORK/esp-noblob" "cannot read boot image" \
 	"a missing boot image halts after unlock"
 
-# cfg_fail <tag> <knob> <human>: a world whose config is missing (knob
-# MKKEYS_NOCONFIG), sealed but unparseable (MKKEYS_BADCONFIG), or tampered
-# (no knob: a ciphertext byte flipped after sealing).  Every world has a
-# config, so each is tamper or a broken install: the stub halts with the
-# text of any failure after the unlock, and before it says ACCESS GRANTED
-# -- that is how the leg knows the config, not the boot image, stopped it.
+# cfg_fail <tag> <how> <human>: a world whose config is missing (rm: the
+# blob mkkeys names is removed), sealed but unparseable (MKKEYS_BADCONFIG),
+# or tampered (flip: a ciphertext byte flipped after sealing, past the
+# 49-byte envelope header, KEYS_BLOB_HDR_LEN).  Every world has a config,
+# so each is tamper or a broken install: the stub halts with the text of
+# any failure after the unlock, and before it says ACCESS GRANTED -- that
+# is how the leg knows the config, not the boot image, stopped it.
 cfg_fail() {
-	_tag=$1; _knob=$2; _human=$3
+	_tag=$1; _how=$2; _human=$3
+	_knob=""; [ "$_how" = rm ] || [ "$_how" = flip ] || _knob=$_how
 	mkdir -p "$WORK/esp-$_tag/EFI/BOOT"
 	cp "$STUB" "$WORK/esp-$_tag/EFI/BOOT/BOOTX64.EFI"
 	env ${_knob:+$_knob=1} "$MKKEYS" "$WORK/esp-$_tag/keys.wrap" \
 	    "$TEST_USER" "$TEST_PASS" "$PAYLOAD" > "$WORK/$_tag.mk" ||
 	    { fail "mkkeys ($_tag) fixture"; tally_done; }
-	if [ -z "$_knob" ]; then
-		_c=$(sed -n "s/^mkkeys: config blob for '$TEST_USER' -> \(.*\) (.*/\1/p" \
-		    "$WORK/$_tag.mk")
-		[ -f "$_c" ] || { fail "mkkeys ($_tag): no config blob named"; tally_done; }
-		_o=$(od -An -tu1 -j 60 -N 1 "$_c" | tr -d ' ')
+	_c=$(sed -n "s/^mkkeys: config blob for '$TEST_USER' -> \(.*\) (.*/\1/p" \
+	    "$WORK/$_tag.mk")
+	[ -f "$_c" ] || { fail "mkkeys ($_tag): no config blob named"; tally_done; }
+	case $_how in
+	rm)	rm -f "$_c" ;;
+	flip)	_o=$(od -An -tu1 -j 60 -N 1 "$_c" | tr -d ' ')
 		printf "\\$(printf %03o $(( _o ^ 1 )))" |
-		    dd of="$_c" bs=1 seek=60 count=1 conv=notrunc 2>/dev/null
-	fi
+		    dd of="$_c" bs=1 seek=60 count=1 conv=notrunc 2>/dev/null ;;
+	esac
 	boot_fail "$_tag" "$WORK/esp-$_tag" "boot image failed" "$_human"
 	grep -aqF "ACCESS GRANTED" "$WORK/$_tag.log" 2>/dev/null \
 		&& fail "swmstub: $_tag halted after ACCESS GRANTED, not at the config" \
 		|| pass "swmstub: $_tag halted at the config, before ACCESS GRANTED"
 }
-cfg_fail nocfg MKKEYS_NOCONFIG "a missing world config halts after unlock"
+cfg_fail nocfg rm "a missing world config halts after unlock"
 cfg_fail parsecfg MKKEYS_BADCONFIG "a sealed but unparseable world config halts"
-cfg_fail badcfg "" "a tampered world config halts after unlock"
+cfg_fail badcfg flip "a tampered world config halts after unlock"
 
 # A world with no disk blob: no handoff to build, so the stub serves the
 # config alone, and boots on.

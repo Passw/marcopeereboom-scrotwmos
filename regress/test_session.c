@@ -148,6 +148,33 @@ test_validate_home(void)
 	cfg.home = "/swmdata/images/ab.home";
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
 	    errbuf);
+	/* The one image rule: SESSION_IMAGE_ROOT "/" and a label. */
+	{
+		static const char *const bad[] = { "/etc/shadow",
+		    "/swmdata/images", "/swmdata/images/", "/swmdata/images//a",
+		    "/swmdata/images/./a", "/swmdata/images/../x",
+		    "/swmdata/images/a b", "swmdata/images/a",
+		    "/swmdata/imagesx/a", "/swmdata/imagesXa" };
+		size_t	b;
+
+		for (b = 0; b < sizeof(bad) / sizeof(bad[0]); b++) {
+			cfg.image = bad[b];
+			ASSERT(session_config_validate(&cfg, errbuf,
+			    sizeof(errbuf)) == -1 &&
+			    strstr(errbuf, "session_image must be") != NULL,
+			    "validate: an image off the rule is refused");
+		}
+		cfg.image = "/swmdata/images/world/ab.a";
+		cfg.home = "/swmdata/images/world/ab.home";
+		ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) ==
+		    0, "validate: an image label with a directory is taken");
+		cfg.image = "/swmdata/images/ab.a";
+		cfg.home = "/tmp/ab.home";
+		ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) ==
+		    -1 && strstr(errbuf, "session_home must be") != NULL,
+		    "validate: a home off the rule is refused");
+		cfg.home = "/swmdata/images/ab.home";
+	}
 	cfg.envp[0] = "HOME=/home/ab";
 	cfg.nenvp = 1;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,

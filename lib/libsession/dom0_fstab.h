@@ -42,7 +42,10 @@ struct dom0_fstab_ent {
 	int		crypt;		/* opts had "crypt" */
 };
 
-/* Next non-comment line of f into *e.  1 read, 0 at end. */
+/*
+ * Next line of f into *e, skipping comments and any line whose mount point
+ * is not /swmdata or /srv/<name> (warned).  1 read, 0 at end.
+ */
 int	dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e);
 
 /* Resolve e->dev (path or LABEL=) to a device path in out.  0, or -1. */

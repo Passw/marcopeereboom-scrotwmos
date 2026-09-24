@@ -36,6 +36,7 @@
 #include <sys/types.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>	/* strlen */
 
 /* Network policy for a session.  0 is invalid (catches uninitialized). */
 #define SESSION_NET_NONE	1	/* new net namespace, no connectivity */
@@ -95,11 +96,10 @@
 /*
  * The one session-name rule: 1 to SESSION_NAME_MAX - 1 bytes of
  * [A-Za-z0-9_-].  The root monitor enforces it on every request
- * (privsep.c) and the installer provisions image names by it
- * (installer/provision.c), because a name is a cgroup directory, an image
- * file under SESSION_IMAGE_ROOT and the keys_data_key id at once.  No '.',
- * '/', control or high byte, so no traversal and no dotfile.  Header-only
- * so the installer shares it without linking libsession.  1 if valid.
+ * (privsep.c), because a name is a cgroup directory.  No '.', '/',
+ * control or high byte, so no traversal and no dotfile.  (An image is
+ * keyed by its own label, session_image_label_valid below, not by this
+ * name.)  1 if valid.
  */
 static inline int
 session_name_valid(const char *name)
@@ -128,6 +128,63 @@ session_name_valid(const char *name)
  * this dir is absent, image sessions are refused.
  */
 #define SESSION_IMAGE_ROOT	"/swmdata/images"
+/*
+ * An image's label: its path under SESSION_IMAGE_ROOT, the id the monitor
+ * keys it by (keys_data_key(master, label)).  The one rule, for the monitor
+ * that opens an image and the installer that makes it: 1 to
+ * SESSION_IMAGE_LABEL_MAX bytes of [A-Za-z0-9._-] and '/', relative, each
+ * '/'-separated part non-empty and neither "." nor "..", so
+ * SESSION_IMAGE_ROOT "/" label is one canonical path.  1 if valid.
+ */
+#define SESSION_IMAGE_LABEL_MAX	128	/* KEYS_DATA_ID_MAX: the key's id */
+static inline int
+session_image_label_part(const char *p, size_t len)
+{
+	return (len > 0 && !(len == 1 && p[0] == '.') &&
+	    !(len == 2 && p[0] == '.' && p[1] == '.'));
+}
+/* Each '/'-separated part of the relative path p: none empty, "." or "..". */
+static inline int
+session_path_parts_ok(const char *p)
+{
+	size_t	n, part = 0;
+
+	for (n = 0; p[n] != '\0'; n++) {
+		if (p[n] != '/')
+			continue;
+		if (!session_image_label_part(p + part, n - part))
+			return (0);
+		part = n + 1;
+	}
+	return (session_image_label_part(p + part, n - part));
+}
+static inline int
+session_image_label_valid(const char *label)
+{
+	const char	*p;
+
+	if (label == NULL || strlen(label) > SESSION_IMAGE_LABEL_MAX)
+		return (0);
+	for (p = label; *p != '\0'; p++)
+		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+		    (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' ||
+		    *p == '-' || *p == '/'))
+			return (0);
+	return (session_path_parts_ok(label));
+}
+/*
+ * An image's path, as a session names it (session_image, session_home):
+ * SESSION_IMAGE_ROOT "/" and a label by the rule above.  Checked by
+ * session_config_validate, which the monitor runs on every request.
+ */
+static inline int
+session_image_path_valid(const char *path)
+{
+	size_t	rl = sizeof(SESSION_IMAGE_ROOT) - 1;
+
+	return (path != NULL && strncmp(path, SESSION_IMAGE_ROOT "/", rl + 1) ==
+	    0 && session_image_label_valid(path + rl + 1));
+}
 /*
  * The most a kernel or initramfs may be.  Its own cap, no longer tied
  * to the guest's RAM: RAM is now per-session (session_ram) and can be

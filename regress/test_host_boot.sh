@@ -123,14 +123,16 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # The world has a home key too (SWM_HOME_OUT1), so the stub's home path, the
 # handoff's home field and the monitor's held copy all run; the raw dump the
 # fixture writes is deleted at once, nothing here opens a home.  The world's
-# config (SWM_CONFDIR) is the package's dom0.conf, a bare host session, and
-# an fstab with one probe line: a device that does not exist.  The image
-# has no fstab, so the dom0's failed mount of the probe proves the stub's
-# archive reached the rootfs PID 1 reads.  That its files replace the
-# image's is the stick proof's to show: each world's bar color.
+# config (SWM_CONFDIR) is the package's dom0.conf with allow_hotplug on --
+# the image's own has it off, so the dom0 logging it allowed proves the
+# world's dom0.conf replaced the image's -- and an fstab with one probe
+# line, a device that does not exist: the image has no fstab, so the
+# dom0's failed mount of the probe proves the served fstab is the one PID
+# 1 read.  (The hostname rides in the same archive; it is not logged, so
+# the world is not named on the console.)
 mkdir -p "$WORK/conf"
-printf 'modkey = Mod1\nsession_default = host\nbar_font = Terminus:pixelsize=16\n' \
-    > "$WORK/conf/$TEST_USER.conf"
+printf 'modkey = Mod1\nsession_default = host\nbar_font = %s\nallow_hotplug = 1\n' \
+    Terminus:pixelsize=16 > "$WORK/conf/$TEST_USER.conf"
 PROBE_DEV=/dev/swm-config-probe
 printf '%s /srv/probe xfs ro\n' "$PROBE_DEV" > "$WORK/conf/$TEST_USER.fstab"
 printf 'hostboot\n' > "$WORK/conf/$TEST_USER.hostname"
@@ -149,11 +151,16 @@ LOG="$WORK/boot.log"
 # privsep-dropped to _swm, the DRM backend came up (libudev-zero scanning /sys
 # found the virtio-gpu), a wlr_output was modeset, and the display is served.
 INIT_MARK="Running on Wayland display"
+# The dom0 closes its boot coldplug window a few seconds after the display
+# comes up, and says whether runtime hotplug is allowed: the test waits for
+# the whole of that line as the world's dom0.conf has it (the image's says
+# refused, and the boot times out).
+HOTPLUG_MARK="runtime hotplug allowed (allow_hotplug=1)"
 SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM --viommu \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "$INIT_MARK" --timeout "$BOOT_SECS" --memdump "$RAM/ram.elf" \
+    --done "$HOTPLUG_MARK" --timeout "$BOOT_SECS" --memdump "$RAM/ram.elf" \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
 
@@ -189,8 +196,9 @@ WHY=$(iommu_why "$LOG")
 	     fail "the IOMMU: $WHY"; }
 
 # The world's config: its fstab, not the image's, is the one PID 1 read.
-grep -aqF "dom0 init: mount $PROBE_DEV" "$LOG" 2>/dev/null \
-	&& pass "the world's sealed config replaced the image's defaults" \
+grep -aqF "dom0 init: mount $PROBE_DEV" "$LOG" 2>/dev/null &&
+    grep -aqF "runtime hotplug allowed (allow_hotplug=1)" "$LOG" 2>/dev/null \
+	&& pass "the world's dom0.conf and fstab replaced the image's" \
 	|| { grep -a 'dom0 init:' "$LOG" | head -10 | sed 's/^/    /'; \
 	     fail "the world's config did not reach the dom0"; }
 

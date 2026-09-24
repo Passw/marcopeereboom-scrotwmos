@@ -439,6 +439,14 @@ cpio_entry(uint8_t *start, uint32_t ino, uint32_t mode, uint32_t filesize,
 	return (start + KEYS_CPIO_ALIGN(len));
 }
 
+/* Zero the pad after len bytes of file data at p; the next entry. */
+static uint8_t *
+cpio_pad(uint8_t *p, size_t len)
+{
+	memset(p + len, 0, KEYS_CPIO_ALIGN(len) - len);
+	return (p + KEYS_CPIO_ALIGN(len));
+}
+
 int
 keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
@@ -462,74 +470,80 @@ keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 		explicit_bzero(out, KEYS_HANDOFF_CPIO_LEN);
 		return (-1);
 	}
-	memset(p + KEYS_HANDOFF_LEN, 0,
-	    KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN) - KEYS_HANDOFF_LEN);
-	p += KEYS_CPIO_ALIGN((size_t)KEYS_HANDOFF_LEN);
+	p = cpio_pad(p, KEYS_HANDOFF_LEN);
 	(void)cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));
 	return (0);
 }
 
 /*
- * One config field: text with no NUL (conf, fstab), or a hostname --
- * [A-Za-z0-9.-], starting alnum, at least one byte.  At most max bytes.
+ * A hostname: '.'-separated labels, each 1 or more of [A-Za-z0-9-],
+ * starting and ending alnum -- no empty label, no leading or trailing '-'
+ * or '.'.
  */
 static int
-config_field_ok(const uint8_t *s, size_t len, size_t max, int host)
+host_ok(const uint8_t *s, size_t len)
 {
-	size_t	i;
+	size_t	i, start = 0;
 	int	alnum;
 
-	if (len > max || (len > 0 && s == NULL) || (host && len == 0))
+	if (len == 0)
 		return (0);
-	for (i = 0; i < len; i++) {
-		if (!host) {
-			if (s[i] == '\0')
+	for (i = 0; i <= len; i++) {
+		if (i == len || s[i] == '.') {
+			if (i == start || s[start] == '-' || s[i - 1] == '-')
 				return (0);
+			start = i + 1;
 			continue;
 		}
 		alnum = (s[i] >= 'a' && s[i] <= 'z') ||
 		    (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9');
-		if (!alnum && (i == 0 || (s[i] != '.' && s[i] != '-')))
+		if (!alnum && s[i] != '-')
 			return (0);
 	}
 	return (1);
 }
 
+/* Each field within its cap; conf not empty, text with no NUL; the host. */
 static int
 config_ok(const struct keys_config *c)
 {
-	return (c != NULL &&
-	    c->conflen > 0 &&
-	    config_field_ok(c->conf, c->conflen, KEYS_CONFIG_CONF_MAX, 0) &&
-	    config_field_ok(c->fstab, c->fstablen, KEYS_CONFIG_FSTAB_MAX, 0) &&
-	    config_field_ok(c->host, c->hostlen, KEYS_CONFIG_HOST_MAX, 1));
+	static const size_t	max[KEYS_CONFIG_NFIELDS] = {
+		KEYS_CONFIG_CONF_MAX, KEYS_CONFIG_FSTAB_MAX,
+		KEYS_CONFIG_HOST_MAX };
+	size_t			j;
+	int			i;
+
+	if (c == NULL || c->len[KEYS_CONFIG_CONF] == 0)
+		return (0);
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+		if (c->len[i] > max[i] || (c->len[i] > 0 && c->f[i] == NULL))
+			return (0);
+		for (j = 0; j < c->len[i]; j++)
+			if (c->f[i][j] == '\0')
+				return (0);
+	}
+	return (host_ok(c->f[KEYS_CONFIG_HOST], c->len[KEYS_CONFIG_HOST]));
 }
 
 size_t
 keys_config_build(const struct keys_config *c, uint8_t *out, size_t outcap)
 {
-	const uint8_t	*f[3];
-	size_t		 fl[3], need, n = 0;
-	int		 i;
+	size_t	need = 0, n = 0;
+	int	i;
 
 	if (!config_ok(c) || out == NULL)
 		return (0);
-	f[0] = c->conf;
-	fl[0] = c->conflen;
-	f[1] = c->fstab;
-	fl[1] = c->fstablen;
-	f[2] = c->host;
-	fl[2] = c->hostlen;
-	need = 3 * 4 + fl[0] + fl[1] + fl[2];
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++)
+		need += 4 + c->len[i];
 	if (outcap < need)
 		return (0);
-	for (i = 0; i < 3; i++) {
-		store_le32(out + n, (uint32_t)fl[i]);
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+		store_le32(out + n, (uint32_t)c->len[i]);
 		n += 4;
-		if (fl[i] > 0)
-			memcpy(out + n, f[i], fl[i]);
-		n += fl[i];
+		if (c->len[i] > 0)
+			memcpy(out + n, c->f[i], c->len[i]);
+		n += c->len[i];
 	}
 	return (n);
 }
@@ -537,30 +551,23 @@ keys_config_build(const struct keys_config *c, uint8_t *out, size_t outcap)
 int
 keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c)
 {
-	const uint8_t	**f[3];
-	size_t		 *fl[3], n = 0, l;
-	int		  i;
+	size_t	n = 0, l;
+	int	i;
 
 	if (c == NULL)
 		return (-1);
 	memset(c, 0, sizeof(*c));
 	if (pt == NULL)
 		return (-1);
-	f[0] = &c->conf;
-	fl[0] = &c->conflen;
-	f[1] = &c->fstab;
-	fl[1] = &c->fstablen;
-	f[2] = &c->host;
-	fl[2] = &c->hostlen;
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
 		if (len - n < 4)
 			goto bad;
 		l = load_le32(pt + n);
 		n += 4;
 		if (l > len - n)
 			goto bad;
-		*f[i] = pt + n;
-		*fl[i] = l;
+		c->f[i] = pt + n;
+		c->len[i] = l;
 		n += l;
 	}
 	if (n != len || !config_ok(c))
@@ -576,27 +583,21 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 {
 	static const char *const	 dirs[2] = { KEYS_CONFIG_ETC_DIR,
 					    KEYS_CONFIG_CONF_DIR };
-	static const char *const	 names[3] = { KEYS_CONFIG_CONF_FILE,
+	static const char *const	 names[KEYS_CONFIG_NFIELDS] = {
+					    KEYS_CONFIG_CONF_FILE,
 					    KEYS_CONFIG_FSTAB_FILE,
 					    KEYS_CONFIG_HOST_FILE };
-	const uint8_t			*f[3];
-	size_t				 fl[3], need = 0;
+	size_t				 need = 0;
 	uint8_t				*p = out;
 	int				 i;
 
 	if (!config_ok(c) || out == NULL)
 		return (0);
-	f[0] = c->conf;
-	fl[0] = c->conflen;
-	f[1] = c->fstab;
-	fl[1] = c->fstablen;
-	f[2] = c->host;
-	fl[2] = c->hostlen;
 	for (i = 0; i < 2; i++)
 		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(dirs[i]) + 1);
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++)
 		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(names[i]) +
-		    1) + KEYS_CPIO_ALIGN(fl[i]);
+		    1) + KEYS_CPIO_ALIGN(c->len[i]);
 	need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER));
 	if (outcap < need)
 		return (0);
@@ -607,13 +608,12 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 	for (i = 0; i < 2; i++)
 		p = cpio_entry(p, (uint32_t)(2 + i), 040755, 0, dirs[i],
 		    strlen(dirs[i]) + 1);
-	for (i = 0; i < 3; i++) {
-		p = cpio_entry(p, (uint32_t)(4 + i), 0100644, (uint32_t)fl[i],
-		    names[i], strlen(names[i]) + 1);
-		if (fl[i] > 0)
-			memcpy(p, f[i], fl[i]);
-		memset(p + fl[i], 0, KEYS_CPIO_ALIGN(fl[i]) - fl[i]);
-		p += KEYS_CPIO_ALIGN(fl[i]);
+	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+		p = cpio_entry(p, (uint32_t)(4 + i), 0100644,
+		    (uint32_t)c->len[i], names[i], strlen(names[i]) + 1);
+		if (c->len[i] > 0)
+			memcpy(p, c->f[i], c->len[i]);
+		p = cpio_pad(p, c->len[i]);
 	}
 	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));

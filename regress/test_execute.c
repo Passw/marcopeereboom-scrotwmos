@@ -266,6 +266,50 @@ main(void)
 	(void)unlink(marker);
 	plan_free(&p);
 
+	/*
+	 * A tool runs with the default signal state, whatever the caller
+	 * holds: SIGINT blocked and SIGPIPE ignored here (as provision holds
+	 * them), and in the tool -- cat reading its own status -- neither.
+	 */
+	if (access("/proc/self/status", R_OK) != 0) {
+		printf("  SKIP: no /proc, no signal state to read\n");
+		goto sigdone;
+	}
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "read the tool's signal state", NULL, "cat",
+	    "/proc/self/status", (char *)NULL);
+	if ((p.step[0].outpath = strdup(sink)) == NULL)
+		err(1, "strdup");
+	{
+		sigset_t		 block, omask;
+		struct sigaction	 ign, opipe;
+		unsigned long long	 blk = ~0ULL, ignm = ~0ULL;
+		FILE			*f;
+		char			 line[256];
+
+		(void)sigemptyset(&block);
+		(void)sigaddset(&block, SIGINT);
+		(void)sigprocmask(SIG_BLOCK, &block, &omask);
+		memset(&ign, 0, sizeof(ign));
+		ign.sa_handler = SIG_IGN;
+		(void)sigaction(SIGPIPE, &ign, &opipe);
+		check(plan_execute(&p) == 0, "the tool ran");
+		(void)sigaction(SIGPIPE, &opipe, NULL);
+		(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+		if ((f = fopen(sink, "r")) != NULL) {
+			while (fgets(line, sizeof(line), f) != NULL) {
+				(void)sscanf(line, "SigBlk: %llx", &blk);
+				(void)sscanf(line, "SigIgn: %llx", &ignm);
+			}
+			(void)fclose(f);
+		}
+		check((blk & (1ULL << (SIGINT - 1))) == 0 &&
+		    (ignm & (1ULL << (SIGPIPE - 1))) == 0,
+		    "the tool runs with SIGINT unblocked and SIGPIPE default");
+	}
+	plan_free(&p);
+sigdone:
+
 	(void)unlink(fpath);
 	(void)unlink(sink);
 	(void)rmdir(dir);

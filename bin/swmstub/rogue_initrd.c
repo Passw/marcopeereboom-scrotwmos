@@ -24,6 +24,9 @@
  */
 #include "efi.h"
 
+/* The stub it loads is small; a cap of its own, not a boot blob's. */
+#define ROGUE_STUB_MAX	(4UL << 20)
+
 /* Firmware entry; no C caller, so declare it for -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
@@ -85,8 +88,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (bs->HandleProtocol(image, &li_guid, (VOID **)&li) != EFI_SUCCESS ||
 	    bs->HandleProtocol(li->DeviceHandle, &dp_guid, &esp_dp) !=
 	    EFI_SUCCESS ||
-	    esp_read(image, st, u"swmstub.efi", ESP_BLOB_MAX, &buf, &len) !=
-	    EFI_SUCCESS ||
+	    esp_read(image, st, u"swmstub.efi", ROGUE_STUB_MAX, &buf, &len) != EFI_SUCCESS ||
 	    bs->LoadImage(0, image, esp_dp, buf, len, &child) != EFI_SUCCESS) {
 		say(st, u"rogue_initrd: FAIL load the stub\r\n");
 		return (EFI_LOAD_ERROR);

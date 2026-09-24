@@ -138,6 +138,18 @@ run_cmd(const struct step *s, char *const envp[])
 		}
 		/* The tool inherits stdio only, never an installer fd. */
 		closefrom(STDERR_FILENO + 1);
+		/*
+		 * Nor the installer's signal state: a caller may hold
+		 * SIGINT/SIGTERM/SIGHUP and ignore SIGPIPE while it cleans
+		 * up (provision.c), and the tool must still die of them.
+		 */
+		{
+			sigset_t	none;
+
+			(void)sigemptyset(&none);
+			(void)sigprocmask(SIG_SETMASK, &none, NULL);
+			(void)signal(SIGPIPE, SIG_DFL);
+		}
 		exec_fixed_path(s->argv, envp);
 		warn("exec %s", s->argv[0]);
 		_exit(127);

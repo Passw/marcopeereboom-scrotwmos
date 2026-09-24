@@ -218,7 +218,7 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 		 * characters and anything above 0x7e rather than mask a UTF-16
 		 * unit down to a wrong byte.  CR/BS/DEL were handled above.
 		 */
-		if (key.UnicodeChar < 0x20 || key.UnicodeChar > 0x7e)
+		if (!keys_typeable(key.UnicodeChar))
 			continue;
 		if (len + 1 < cap) {
 			buf[len++] = (char)key.UnicodeChar;
@@ -328,38 +328,48 @@ handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
 }
 
 /*
- * The world's home key, sealed like the disk key when the world has a home
- * image (the A/B world, and rescue's copy of it).  A world with none (a
- * decoy VM, its home inside its image) has no home blob.  Any failure is
- * silent, the same as no blob: the screen must not say that this world
- * has a home, and dom0 refuses the session that needs one and logs it.
- * On success *blob is the opened blob (the key is in it, at *key) for the
- * caller to wipe and free; otherwise *blob and *key are NULL.
+ * A sealed blob off the ESP, the one reader: its name derived from the
+ * master (kind, and the username for a per-slot kind), widened to the
+ * UTF-16 esp_read takes, the file read -- at most cap bytes of plaintext
+ * plus the envelope -- and opened in place with the per-blob key.  0 with
+ * the plaintext at *pt, *len, inside *blob; -1 when the blob is not there;
+ * -2 when it does not open (wrong master, or tamper).  Either way a *blob
+ * that is not NULL is the caller's to blob_free.
  */
-static void
-home_open(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
-    const uint8_t master[KEYS_MASTER_LEN], void **blob, UINTN *blob_len,
-    uint8_t **key)
+static int
+blob_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const uint8_t master[KEYS_MASTER_LEN], int kind, const char *user,
+    size_t cap, void **blob, UINTN *blob_len, uint8_t **pt, size_t *len)
 {
 	char	name[KEYS_BLOB_NAME_LEN + 1];
 	CHAR16	name16[KEYS_BLOB_NAME_LEN + 1];
-	size_t	len;
 	UINTN	k;
 
 	*blob = NULL;
 	*blob_len = 0;
-	*key = NULL;
-	if (keys_blob_name(master, KEYS_BLOB_HOME, NULL, name) != 0)
-		return;
+	if (keys_blob_name(master, kind, user, name) != 0)
+		return (-1);
 	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
 		name16[k] = (CHAR16)(unsigned char)name[k];
 	name16[KEYS_BLOB_NAME_LEN] = 0;
-	if (esp_read(image, st, name16, KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD,
-	    blob, blob_len) != EFI_SUCCESS)
+	if (esp_read(image, st, name16, cap + KEYS_BLOB_OVERHEAD, blob,
+	    blob_len) != EFI_SUCCESS) {
+		*blob = NULL;
+		return (-1);
+	}
+	if (keys_blob_open(master, name, *blob, *blob_len, pt, len) != 0)
+		return (-2);
+	return (0);
+}
+
+/* Wipe and free what blob_read read: it may hold a plaintext secret. */
+static void
+blob_free(EFI_SYSTEM_TABLE *st, void *blob, UINTN blob_len)
+{
+	if (blob == NULL)
 		return;
-	if (keys_blob_open(master, name, *blob, *blob_len, key, &len) != 0 ||
-	    len != KEYS_HOME_KEY_LEN)
-		*key = NULL;
+	explicit_bzero(blob, blob_len);
+	st->BootServices->FreePool(blob);
 }
 
 /*
@@ -376,27 +386,17 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const uint8_t master[KEYS_MASTER_LEN], const char *user)
 {
 	struct keys_config	 c;
-	char			 name[KEYS_BLOB_NAME_LEN + 1];
-	CHAR16			 name16[KEYS_BLOB_NAME_LEN + 1];
 	void			*blob;
-	UINTN			 blob_len, k;
+	UINTN			 blob_len;
 	uint8_t			*pt;
 	size_t			 len;
 
-	if (keys_blob_name(master, KEYS_BLOB_CONFIG, user, name) != 0)
-		return (-1);
-	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
-		name16[k] = (CHAR16)(unsigned char)name[k];
-	name16[KEYS_BLOB_NAME_LEN] = 0;
-	if (esp_read(image, st, name16, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD,
-	    &blob, &blob_len) != EFI_SUCCESS)
-		return (-1);
-	if (keys_blob_open(master, name, blob, blob_len, &pt, &len) == 0 &&
+	if (blob_read(image, st, master, KEYS_BLOB_CONFIG, user,
+	    KEYS_CONFIG_MAX, &blob, &blob_len, &pt, &len) == 0 &&
 	    keys_config_parse(pt, len, &c) == 0)
 		handoff.len = keys_config_cpio(&c, handoff.buf,
 		    KEYS_CONFIG_CPIO_MAX);
-	explicit_bzero(blob, blob_len);
-	st->BootServices->FreePool(blob);
+	blob_free(st, blob, blob_len);
 	return (handoff.len > 0 ? 0 : -1);
 }
 
@@ -404,7 +404,7 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
  * Build the handoff, after the config.  The disk key (D1: the same in
  * every world) is sealed per world on the ESP under a master-derived name,
  * so open this world's copy first; no disk blob means no handoff (the
- * world has no data to unlock).  Then the home key (home_open).  Every
+ * world has no data to unlock).  Then the home key, if any.  Every
  * failure warns and returns with no handoff laid (the config alone is
  * served); the caller boots on, and dom0 then keeps its data shut.  Every
  * other secret buffer is wiped before return.  handoff_offer serves the
@@ -415,33 +415,28 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN])
 {
-	char		 dname[KEYS_BLOB_NAME_LEN + 1];
-	CHAR16		 dname16[KEYS_BLOB_NAME_LEN + 1];
 	void		*dblob, *hblob;
-	UINTN		 dblob_len, hblob_len, k;
+	UINTN		 dblob_len, hblob_len;
 	uint8_t		*disk_key, *home_key;
-	size_t		 disk_len;
-	EFI_STATUS	 s;
+	size_t		 disk_len, home_len = 0;
 	int		 rc;
 
-	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, dname) != 0) {
-		puts16(st, u"swmstub: WARNING -- no disk key; "
-		    u"no data unlock\r\n");
-		return;
-	}
-	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
-		dname16[k] = (CHAR16)(unsigned char)dname[k];
-	dname16[KEYS_BLOB_NAME_LEN] = 0;
-	s = esp_read(image, st, dname16, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD,
-	    &dblob, &dblob_len);
-	if (s != EFI_SUCCESS) {
+	rc = blob_read(image, st, master, KEYS_BLOB_DISK, NULL,
+	    KEYS_DISK_KEY_LEN, &dblob, &dblob_len, &disk_key, &disk_len);
+	if (rc == -1) {
 		puts16(st, u"** NO DISK KEY -- NO DATA UNLOCK **\r\n");
 		return;
 	}
-	home_open(image, st, master, &hblob, &hblob_len, &home_key);
-	/* Opened in place: from here dblob holds the plaintext disk key. */
-	rc = keys_blob_open(master, dname, dblob, dblob_len, &disk_key,
-	    &disk_len);
+	/*
+	 * The world's home key, when it has a home (the A/B world, rescue);
+	 * a decoy VM has none.  Its absence or failure is silent, the same
+	 * as none: the screen must not say that this world has a home, and
+	 * dom0 refuses the session that needs one and logs it.
+	 */
+	if (blob_read(image, st, master, KEYS_BLOB_HOME, NULL,
+	    KEYS_HOME_KEY_LEN, &hblob, &hblob_len, &home_key, &home_len) != 0 ||
+	    home_len != KEYS_HOME_KEY_LEN)
+		home_key = NULL;
 	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN)
 		puts16(st, u"** DISK KEY FAILED -- NO DATA UNLOCK **\r\n");
 	else if (keys_handoff_cpio(master, screen_hash, disk_key, home_key,
@@ -449,12 +444,8 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 		puts16(st, u"** HANDOFF FAILED -- NO DATA UNLOCK **\r\n");
 	else
 		handoff.len += KEYS_HANDOFF_CPIO_LEN;
-	explicit_bzero(dblob, dblob_len);
-	st->BootServices->FreePool(dblob);
-	if (hblob != NULL) {
-		explicit_bzero(hblob, hblob_len);
-		st->BootServices->FreePool(hblob);
-	}
+	blob_free(st, dblob, dblob_len);
+	blob_free(st, hblob, hblob_len);
 }
 
 /*
@@ -467,9 +458,9 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
  * InstallMultipleProtocolInterfaces, which refuses a device path already
  * on a handle, and check that the lookup the kernel makes finds ours.  A
  * duplicate or a lookup that finds another handle halts too.  So does any
- * other install failure, and an archive not live: the kernel would boot
- * with no initrd, so with no world config, and no world boots on the
- * image's defaults.  Called just before StartImage.
+ * other install failure: the kernel would boot with no initrd, so with no
+ * world config, and no world boots on the image's defaults.  Called just
+ * before StartImage, on the one path that reaches it: the archive is live.
  */
 static void
 handoff_offer(EFI_SYSTEM_TABLE *st)
@@ -481,10 +472,6 @@ handoff_offer(EFI_SYSTEM_TABLE *st)
 
 	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
 	if (bs->LocateDevicePath(&lf2_guid, &dp, &found) != EFI_NOT_FOUND) {
-		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
-		halt();
-	}
-	if (!handoff.live) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		halt();
 	}
@@ -516,8 +503,6 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	int		 hashed;
 	char		 user[USER_MAX];
 	char		 pass[PASS_MAX];
-	char		 bname[KEYS_BLOB_NAME_LEN + 1];
-	CHAR16		 bname16[KEYS_BLOB_NAME_LEN + 1];
 	void		*blob;
 	UINTN		 blob_len;
 	uint8_t		*signed_pt;	/* [sig || image], inside blob */
@@ -525,7 +510,6 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	uint8_t		*image_pt;	/* verified image, own buffer */
 	size_t		 image_len;
 	EFI_HANDLE	 child;
-	UINTN		 k;
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
 
@@ -584,27 +568,6 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 */
 	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;
 	explicit_bzero(pass, sizeof(pass));
-	/*
-	 * The world's config first (config_build).  Without it no world
-	 * boots: halt, with the text of any other failure after the unlock.
-	 */
-	if (rc >= 0 && config_build(image, st, master, user) != 0) {
-		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
-		explicit_bzero(master, sizeof(master));
-		explicit_bzero(screen_hash, sizeof(screen_hash));
-		stack_wipe();
-		halt();
-	}
-	if (rc >= 0) {
-		if (hashed)
-			handoff_build(image, st, master, screen_hash);
-		else
-			puts16(st, u"** SCREEN HASH FAILED -- "
-			    u"NO DATA UNLOCK **\r\n");
-		explicit_bzero(screen_hash, sizeof(screen_hash));
-		handoff.live = 1;	/* the config, and the handoff if built */
-	}
-
 	if (rc < 0) {
 		puts16(st, u"?ACCESS DENIED -- unlock failed\r\n");
 		/*
@@ -618,6 +581,24 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 
 	/*
+	 * The world's config first (config_build).  Without it no world
+	 * boots: halt, with the text of any other failure after the unlock.
+	 */
+	if (config_build(image, st, master, user) != 0) {
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
+		explicit_bzero(master, sizeof(master));
+		explicit_bzero(screen_hash, sizeof(screen_hash));
+		stack_wipe();
+		halt();
+	}
+	if (hashed)
+		handoff_build(image, st, master, screen_hash);
+	else
+		puts16(st, u"** SCREEN HASH FAILED -- NO DATA UNLOCK **\r\n");
+	explicit_bzero(screen_hash, sizeof(screen_hash));
+	handoff.live = 1;	/* the config, and the handoff if built */
+
+	/*
 	 * The master is live.  Say so without naming the world: the username
 	 * is the world selector, and the screen (or a serial log) must not
 	 * record which one was chosen.
@@ -625,51 +606,28 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	teletype(st, u"ACCESS GRANTED.\r\nLOADING\r\n", TTY_TEXT_US);
 
 	/*
-	 * Derive this slot's boot-blob filename from the master and the typed
-	 * username (marco -> slot A, marcob -> slot B of one master) --
-	 * there is no cleartext map on disk from a slot to its image; the
-	 * filename is a hash, public yet revealing nothing of the master.  The
-	 * filename is ASCII hex; widen it to the UTF-16 esp_read expects.  The
-	 * master stays live -- keys_blob_open needs it again below to derive
-	 * the per-blob decryption key.
+	 * This slot's boot blob: its filename derived from the master and the
+	 * typed username (D2: marco -> slot A, marcob -> slot B of one master)
+	 * -- there is no cleartext map on disk from a slot to its image; the
+	 * filename is a hash, public yet revealing nothing of the master.  It
+	 * is read whole (up to KEYS_BOOT_BLOB_MAX) and decrypted and
+	 * authenticated in place with the per-blob key derived from the master
+	 * (keys_blob_open -> keys_blob_key + NaCl secretbox).  This is the
+	 * master's last use, so it is wiped the instant blob_read returns, on
+	 * every path.  A failed open (wrong world/master or tamper) is terminal
+	 * and generic -- the same "boot image failed" -- so the console reveals
+	 * nothing about which world was tried.
 	 */
-	s = EFI_INVALID_PARAMETER;
-	if (keys_blob_name(master, KEYS_BLOB_BOOT, user, bname) == 0) {
-		for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
-			bname16[k] = (CHAR16)(unsigned char)bname[k];
-		bname16[KEYS_BLOB_NAME_LEN] = 0;
-
-		/*
-		 * Read the encrypted boot blob off the ESP (the whole image,
-		 * up to ESP_BLOB_MAX).  The ciphertext is no secret in the
-		 * clear, so no wipe is owed on the buffer.
-		 */
-		s = esp_read(image, st, bname16, ESP_BLOB_MAX, &blob,
-		    &blob_len);
-	}
-	/*
-	 * A failure is terminal -- but the crypto stack still holds bcrypt's
-	 * residue and the master is still live, so wipe both before halting.
-	 */
-	if (s != EFI_SUCCESS) {
+	rc = blob_read(image, st, master, KEYS_BLOB_BOOT, user,
+	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &blob, &blob_len,
+	    &signed_pt, &signed_len);
+	explicit_bzero(master, sizeof(master));
+	if (rc == -1) {
 		puts16(st, u"?FILE NOT FOUND  ERROR -- "
 		    u"cannot read boot image\r\n");
-		explicit_bzero(master, sizeof(master));
 		stack_wipe();
 		halt();
 	}
-
-	/*
-	 * Decrypt and authenticate the blob in place with the per-blob key
-	 * derived from the master (keys_blob_open -> keys_blob_key + NaCl
-	 * secretbox).  This is the master's last use, so wipe it the instant it
-	 * returns, on both paths.  A failed open (wrong world/master or tamper)
-	 * is terminal and generic -- same "boot image failed" as a read error,
-	 * so the console reveals nothing about which world was tried.
-	 */
-	rc = keys_blob_open(master, bname, blob, blob_len, &signed_pt,
-	    &signed_len);
-	explicit_bzero(master, sizeof(master));
 	if (rc != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
