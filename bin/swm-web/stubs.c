@@ -146,6 +146,12 @@ setconfregion(uint8_t asop, const char *selector, const char *value,
 }
 
 int
+swm_started(void)
+{
+	return (0);	/* the configuration is applied once */
+}
+
+int
 setautorun(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {

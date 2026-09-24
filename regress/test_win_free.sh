@@ -114,7 +114,12 @@ wayland_output_width	= $OUT_W
 wayland_output_height	= $OUT_H
 autorun			= ws[1]:$TESTAPP -t wf -c $APP_COLOR -p solid -d 60000
 EOF
-	WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	# Started as from a terminal inside a desktop, which exports
+	# SWM_STARTED to everything it spawns.  swm-wl never re-execs, so
+	# its own cold start must run autorun anyway: this window is the
+	# autorun, and the case fails if the marker is read.
+	SWM_STARTED=YES SWM_RESTART=YES \
+	    WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	    WLR_HEADLESS_OUTPUTS=1 XDG_RUNTIME_DIR="$WORK" \
 	    "$SWM_WL" -f "$WORK/wl.conf" > "$WORK/wl.log" 2>&1 &
 	WM_PID=$!

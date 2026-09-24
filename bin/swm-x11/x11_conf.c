@@ -440,6 +440,13 @@ setconfregion(uint8_t asop, const char *selector, const char *value,
  * Forks and spawns a command on a specified workspace.
  */
 int
+swm_started(void)
+{
+	/* The re-exec's marker: only the environment crosses an exec. */
+	return (getenv("SWM_STARTED") != NULL);
+}
+
+int
 setautorun(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {

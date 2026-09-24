@@ -132,7 +132,7 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 	(void)selector;
 	(void)flags;
 
-	if (getenv("SWM_STARTED") || getenv("SWM_RESTART"))
+	if (swm_started())
 		return (0);
 
 	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
@@ -377,7 +377,7 @@ setlayout(uint8_t asop, const char *selector, const char *value,
 	(void)selector;
 	(void)flags;
 
-	if (getenv("SWM_STARTED"))
+	if (swm_started())
 		return (0);
 
 	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))

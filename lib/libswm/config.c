@@ -1180,7 +1180,7 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 			return (1);
 		break;
 	case SWM_S_WORKSPACE_NAME:
-		if (getenv("SWM_STARTED") != NULL)
+		if (swm_started())
 			return (0);
 
 		n = 0;

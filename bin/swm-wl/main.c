@@ -245,6 +245,7 @@ static struct wl_listener new_xdg_decoration_listener;
 static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
 
 static struct wl_event_source	*bar_timer;
+static int			 started;	/* the config has been applied */
 static struct wl_event_source	*sigchld_source;
 static struct wl_event_source	*sigint_source;
 static struct wl_event_source	*sigterm_source;
@@ -3528,6 +3529,12 @@ action_version(void)
 static char *config_path(void);		/* forward decl */
 static int load_config(FILE *);	/* forward decl */
 static void setup_spawn_wayland(void);	/* forward decl */
+
+int
+swm_started(void)
+{
+	return (started);
+}
 
 static void
 action_reload(void)
@@ -10051,7 +10058,15 @@ main(int argc, char **argv)
 	 * spawn_export_display() hands it to each child; a guest session
 	 * reaches the bus by fd and never needs it.
 	 */
-	setenv("SWM_STARTED", "YES", true);
+	/*
+	 * From here a parse is a reload.  A flag, not SWM_STARTED in the
+	 * environment: this compositor reloads in place and never
+	 * re-execs, and an exported marker reached every child, so a
+	 * compositor started from a terminal inside a session read its
+	 * own cold start as a reload and skipped autorun, layouts and
+	 * workspace names.
+	 */
+	started = 1;
 
 	/* Launch configured bus sessions (after config + backend start). */
 	session_bus_launch_configured();

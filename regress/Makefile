@@ -26,9 +26,12 @@ CFLAGS += -I..
 LDFLAGS += -Wl,--gc-sections
 
 # The invoking desktop's spectrwm variables must not reach a test: with
-# SWM_STARTED set swm-wl skips every autorun, and LD_PRELOAD loads
+# SWM_STARTED set swm-x11 reads its start as a re-exec and skips every
+# autorun (its restart marker crosses the exec in the environment, so a
+# WM started inside a desktop inherits it), and LD_PRELOAD loads
 # libswmhack into what is under test (tally.sh drops them for a suite
-# run by hand).
+# run by hand).  swm-wl reads neither; test_win_free sets the marker to
+# prove it.
 unexport SWM_STARTED SWM_RESTART LD_PRELOAD
 
 BUILDDIR ?= ../build
