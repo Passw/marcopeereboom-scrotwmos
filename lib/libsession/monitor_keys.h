@@ -75,6 +75,14 @@ int	monitor_keys_screen_verify(const char *pass);
  */
 int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
 
+/*
+ * Copy the world's home-image key into out (KEYS_HOME_KEY_LEN bytes).  Held
+ * for the boot, like the master: a session that restarts opens its home
+ * again.  0 on success, -1 if the handoff carried none (a world with no
+ * home image) / bad args.  Caller wipes out at last use.
+ */
+int	monitor_keys_home_key(uint8_t *out, size_t outlen);
+
 /* Wipe every held secret (monitor exit / relock). */
 void	monitor_keys_clear(void);
 

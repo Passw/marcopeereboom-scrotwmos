@@ -16,7 +16,8 @@
 
 /*
  * Monitor-held world master (M7 Design A).  See monitor_keys.h.  The master,
- * the screen hash and the disk key live in one struct on pages of their own
+ * the screen hash, the disk key and the home key live in one struct on pages
+ * of their own
  * (mmap), mlock'd, MADV_DONTDUMP and MADV_WIPEONFORK, in the root monitor
  * only.  The stub hands them to the kernel as an appended initrd; the kernel
  * unpacks it to KEYS_HANDOFF_PATH in the rootfs.  This reads the file once
@@ -45,11 +46,20 @@ struct monitor_secrets {
 	uint8_t	master[KEYS_MASTER_LEN];
 	uint8_t	screen[KEYS_SCREEN_HASH_LEN];
 	uint8_t	disk[KEYS_DISK_KEY_LEN];	/* until swmdata opens */
+	uint8_t	home[KEYS_HOME_KEY_LEN];	/* the world's home image */
 	/* In the wiped pages too: a forked child reads "none held". */
 	int	present;
 	int	disk_present;
+	int	home_present;
 };
 static struct monitor_secrets	*ms;
+
+/* One mapping, one page: every secret and every flag is wiped on fork. */
+_Static_assert(sizeof(struct monitor_secrets) <= 4096,
+    "the monitor's secrets fit one page");
+#ifndef MADV_WIPEONFORK
+#error "MADV_WIPEONFORK is how a session child is kept from the keys"
+#endif
 
 /*
  * Map, pin and advise the secret pages once, before they hold a secret.  A
@@ -79,10 +89,17 @@ secrets_map(void)
 	if (madvise(ms, sizeof(*ms), MADV_DONTDUMP) != 0)
 		warn("monitor keys: MADV_DONTDUMP");
 #endif
-#ifdef MADV_WIPEONFORK
-	if (madvise(ms, sizeof(*ms), MADV_WIPEONFORK) != 0)
-		warn("monitor keys: MADV_WIPEONFORK");
-#endif
+	/*
+	 * Fail closed: a monitor that cannot keep the keys out of the session
+	 * children it forks holds none (encrypted sessions then refuse).
+	 */
+	if (madvise(ms, sizeof(*ms), MADV_WIPEONFORK) != 0) {
+		warn("monitor keys: MADV_WIPEONFORK; not holding the master");
+		(void)munlock(ms, sizeof(*ms));
+		(void)munmap(ms, sizeof(*ms));
+		ms = NULL;
+		return (-1);
+	}
 	return (0);
 }
 
@@ -90,23 +107,27 @@ int
 monitor_keys_ingest(const uint8_t *buf, size_t len)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
-	uint8_t	disk[KEYS_DISK_KEY_LEN];
-	int	rv = -1;
+	uint8_t	disk[KEYS_DISK_KEY_LEN], home[KEYS_HOME_KEY_LEN];
+	int	rv = -1, have_home;
 
-	if (keys_handoff_parse(buf, len, master, screen, disk) != 0)
+	if (keys_handoff_parse(buf, len, master, screen, disk, home,
+	    &have_home) != 0)
 		goto out;
 	if (secrets_map() != 0)
 		goto out;
 	memcpy(ms->master, master, sizeof(ms->master));
 	memcpy(ms->screen, screen, sizeof(ms->screen));
 	memcpy(ms->disk, disk, sizeof(ms->disk));
+	memcpy(ms->home, home, sizeof(ms->home));
 	ms->present = 1;
 	ms->disk_present = 1;
+	ms->home_present = have_home;
 	rv = 0;
 out:
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(screen, sizeof(screen));
 	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(home, sizeof(home));
 	return (rv);
 }
 
@@ -225,6 +246,16 @@ monitor_keys_screen_verify(const char *pass)
 	if (!monitor_keys_have())
 		return (-1);
 	return (keys_screen_verify(ms->master, pass, ms->screen));
+}
+
+int
+monitor_keys_home_key(uint8_t *out, size_t outlen)
+{
+	if (!monitor_keys_have() || !ms->home_present || out == NULL ||
+	    outlen != KEYS_HOME_KEY_LEN)
+		return (-1);
+	memcpy(out, ms->home, KEYS_HOME_KEY_LEN);
+	return (0);
 }
 
 int

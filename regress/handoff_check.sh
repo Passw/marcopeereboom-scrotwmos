@@ -49,10 +49,11 @@ handoff_why() {
 	rm -f "$_hl"
 }
 
-# ram_why <scan tool> <dump> <espdir> <user> <disk copies>: count the
-# handoff's secrets in a dump of all guest RAM (qemu_console --memdump),
-# then delete the dump.  The password is in SWM_WPASS.  The tool rebuilds
-# the stub's 136-byte payload from the ESP and the credential.  Asserted:
+# ram_why <scan tool> <dump> <espdir> <user> <disk copies> <home copies>:
+# count the handoff's secrets in a dump of all guest RAM (qemu_console
+# --memdump), then delete the dump.  The password is in SWM_WPASS.  The
+# tool rebuilds the stub's payload from the ESP and the credential.
+# Asserted:
 #   payload 0        no stage kept the handoff whole: not the stub's
 #                    archive, the kernel's initrd pages, the rootfs file,
 #                    nor the monitor's read buffer;
@@ -65,8 +66,14 @@ handoff_why() {
 #                    raw volume key in its crypt_config (drivers/md/
 #                    dm-crypt.c, cc->key), so 1 with swmdata open, 0 with
 #                    none.  The monitor's copy is gone.
+#   disk+home 0      the payload's tail is nowhere: no buffer holds the
+#                    disk key next to the home key;
+#   home <copies>    the monitor's own, held for the boot so a session
+#                    that restarts opens its home again, and dm-crypt's
+#                    while the home is mapped: 2 with a home open, 1 with
+#                    none mapped, "-" for a world that has no home blob.
 ram_why() {
-	_tool=$1; _dump=$2; _esp=$3; _user=$4; _disk=$5
+	_tool=$1; _dump=$2; _esp=$3; _user=$4; _disk=$5; _home=$6
 	if [ ! -s "$_dump" ]; then
 		echo "no RAM dump"
 		return
@@ -83,10 +90,13 @@ ram_why() {
 	_want="payload 0
 master+screen 1
 screen+disk 0
+disk+home 0
 master 1
 screen 1
-disk $_disk"
-	for _w in payload master+screen screen+disk master screen disk; do
+disk $_disk
+home $_home"
+	for _w in payload master+screen screen+disk disk+home master screen \
+	    disk home; do
 		_got=$(echo "$_c" | awk -v k="$_w" '$1 == k { print $2 }')
 		_exp=$(echo "$_want" | awk -v k="$_w" '$1 == k { print $2 }')
 		if [ "$_got" != "$_exp" ]; then

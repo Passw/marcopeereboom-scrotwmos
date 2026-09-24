@@ -34,7 +34,9 @@
  * <outfile>, with the world's sealed disk-key blob beside it.
  *
  * The multi-world form (-m, see main) also takes an A/B world: one
- * master, two usernames, a boot blob per username, one disk blob.
+ * master, two usernames, a boot blob per username, one disk blob.  A world
+ * given SWM_HOME_OUT<n> also gets a random home-image key of its own, sealed
+ * under its master (a home blob).
  */
 
 #include <err.h>
@@ -157,37 +159,41 @@ write_blob(const char *dir, const char *blobname,
 }
 
 /*
- * Seal the shared swmdata disk key under this world's master into its disk
- * blob, <dir>/<keys_blob_name(master, KEYS_BLOB_DISK)> -- exactly what the
- * stub opens for the boot handoff.  No release signature: the disk key
+ * Seal a 64-byte volume key under this world's master into its blob,
+ * <dir>/<keys_blob_name(master, kind)> -- exactly what the stub opens for
+ * the boot handoff: the shared swmdata disk key (KEYS_BLOB_DISK), or a
+ * home image's key (KEYS_BLOB_HOME).  No release signature: a volume key
  * is per-install data, not a release artefact.
  */
 static void
-write_disk_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
-    const uint8_t disk_key[KEYS_DISK_KEY_LEN])
+write_key_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
+    int kind, const uint8_t key[KEYS_DISK_KEY_LEN])
 {
-	char	 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
-	uint8_t	 env[KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD];
-	size_t	 envlen;
-	int	 fd, len;
+	const char	*what = kind == KEYS_BLOB_DISK ? "disk" : "home";
+	char		 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	uint8_t		 env[KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD];
+	size_t		 envlen;
+	int		 fd, len;
 
-	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0)
-		errx(1, "keys_blob_name (disk)");
+	if (keys_blob_name(master, kind, NULL, name) != 0)
+		errx(1, "keys_blob_name (%s)", what);
 	if (dir != NULL && dir[0] != '\0')
 		len = snprintf(path, sizeof(path), "%s/%s", dir, name);
 	else
 		len = snprintf(path, sizeof(path), "%s", name);
 	if (len < 0 || (size_t)len >= sizeof(path))
-		errx(1, "disk blob path too long");
-	envlen = keys_blob_seal(master, name, disk_key, KEYS_DISK_KEY_LEN, env,
+		errx(1, "%s blob path too long", what);
+	envlen = keys_blob_seal(master, name, key, KEYS_DISK_KEY_LEN, env,
 	    sizeof(env));
 	if (envlen == 0)
-		errx(1, "keys_blob_seal (disk key)");
+		errx(1, "keys_blob_seal (%s key)", what);
 	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
 	if (fd < 0 || write(fd, env, envlen) != (ssize_t)envlen)
 		err(1, "%s", path);
 	(void)close(fd);
-	printf("mkkeys: disk blob -> %s (%zu bytes, sealed)\n", path, envlen);
+	explicit_bzero(env, sizeof(env));
+	printf("mkkeys: %s blob -> %s (%zu bytes, sealed)\n", what, path,
+	    envlen);
 }
 
 /* Directory part of a path, into buf (empty string if none). */
@@ -231,7 +237,7 @@ struct world {
  */
 static void
 add_world(struct keys_wrap *kw, const char *blobdir, const struct world *w,
-    const uint8_t disk_key[KEYS_DISK_KEY_LEN])
+    const uint8_t disk_key[KEYS_DISK_KEY_LEN], const uint8_t *home_key)
 {
 	uint8_t	master[KEYS_MASTER_LEN];
 	char	blobname[KEYS_BLOB_NAME_LEN + 1];
@@ -274,7 +280,9 @@ add_world(struct keys_wrap *kw, const char *blobdir, const struct world *w,
 		    w->user[i], w->user[0], 'A' + i, blobname);
 	}
 	if (w->payload[0] != NULL)
-		write_disk_blob(blobdir, master, disk_key);
+		write_key_blob(blobdir, master, KEYS_BLOB_DISK, disk_key);
+	if (w->payload[0] != NULL && home_key != NULL)
+		write_key_blob(blobdir, master, KEYS_BLOB_HOME, home_key);
 	explicit_bzero(master, sizeof(master));
 }
 
@@ -357,6 +365,50 @@ gen_disk_key(uint8_t disk_key[KEYS_DISK_KEY_LEN])
 	warnx("mkkeys: WROTE RAW DISK KEY to %s (TEST ONLY)", out);
 }
 
+/*
+ * The volume keys this run holds, static so the exit hook wipes them on every
+ * way out, err() and errx() included.
+ */
+static uint8_t	disk_key[KEYS_DISK_KEY_LEN];
+static uint8_t	home_key[KEYS_HOME_KEY_LEN];
+
+static void
+wipe_keys(void)
+{
+	explicit_bzero(disk_key, sizeof(disk_key));
+	explicit_bzero(home_key, sizeof(home_key));
+}
+
+/*
+ * World nth's home-image key, when SWM_HOME_OUT<nth> names a path for it:
+ * random, like the disk key, one per world, sealed under that world's master
+ * only (a rescue world has a home of its own, and opens the A/B home only
+ * when prompted for the A/B credential).  Dumped 0600 to that path for the
+ * image's luksFormat (TEST ONLY).  Returns the key, or NULL when world nth
+ * has no home.
+ */
+static const uint8_t *
+world_home_key(int nth)
+{
+	char		 var[32];
+	const char	*out;
+	int		 fd;
+
+	(void)snprintf(var, sizeof(var), "SWM_HOME_OUT%d", nth);
+	if ((out = getenv(var)) == NULL || out[0] == '\0')
+		return (NULL);
+	if (keys_random(home_key, KEYS_HOME_KEY_LEN) != 0)
+		errx(1, "keys_random (home key)");
+	fd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0 || write(fd, home_key, KEYS_HOME_KEY_LEN) !=
+	    (ssize_t)KEYS_HOME_KEY_LEN)
+		err(1, "mkkeys: dump home key to %s", out);
+	(void)close(fd);
+	warnx("mkkeys: WROTE RAW HOME KEY for world %d to %s (TEST ONLY)",
+	    nth, out);
+	return (home_key);
+}
+
 static void
 serialize_out(struct keys_wrap *kw, const char *outfile)
 {
@@ -381,9 +433,8 @@ main(int argc, char *argv[])
 	struct keys_wrap	 kw;
 	struct world		 w;
 	uint8_t			 id[KEYS_ID_LEN];
-	uint8_t			 disk_key[KEYS_DISK_KEY_LEN];
 	char			 dbuf[4096];
-	int			 i, j;
+	int			 i, j, nworld = 0;
 
 	/*
 	 * Multi-world:
@@ -395,7 +446,9 @@ main(int argc, char *argv[])
 	 * TEST-only master dump path from SWM_MASTER_OUT<n>.  Each world has its
 	 * OWN master and seals each payload as a boot blob under blobdir -- so
 	 * per-slot UKIs (distinct hostname/bar color) each boot only under their
-	 * credential.  The stub boots whichever slot unlocks.
+	 * credential.  The stub boots whichever slot unlocks.  World <w>
+	 * (by position, 1-based) has a home when SWM_HOME_OUT<w> names the
+	 * TEST-only dump path of its home key.
 	 */
 	if (argc >= 2 && strcmp(argv[1], "-m") == 0) {
 		int	n = 0;
@@ -410,6 +463,8 @@ main(int argc, char *argv[])
 			errx(1, "keys_random");
 		if (keys_set_id(&kw, id, sizeof(id)) != 0)
 			errx(1, "keys_set_id");
+		if (atexit(wipe_keys) != 0)
+			errx(1, "atexit");
 		gen_disk_key(disk_key);
 		for (i = 4; i + 1 < argc; i += 2) {
 			world_split(&w, argv[i], argv[i + 1]);
@@ -421,7 +476,10 @@ main(int argc, char *argv[])
 				    "SWM_MASTER_OUT%d", n);
 				w.masterout[j] = getenv(mvar);
 			}
-			add_world(&kw, argv[3], &w, disk_key);
+			nworld++;
+			add_world(&kw, argv[3], &w, disk_key,
+			    world_home_key(nworld));
+			explicit_bzero(home_key, sizeof(home_key));
 			for (j = 0; j < w.nslot; j++) {
 				explicit_bzero(w.pass[j], strlen(w.pass[j]));
 				free(w.pass[j]);
@@ -429,7 +487,7 @@ main(int argc, char *argv[])
 			free(w.user[0]);
 			free(w.payload[0]);
 		}
-		explicit_bzero(disk_key, sizeof(disk_key));
+		wipe_keys();
 		serialize_out(&kw, argv[2]);
 		return (0);
 	}
@@ -452,7 +510,7 @@ main(int argc, char *argv[])
 	w.user[0] = argv[2];
 	w.pass[0] = argv[3];
 	w.payload[0] = argc == 5 ? argv[4] : NULL;
-	add_world(&kw, dbuf, &w, disk_key);
+	add_world(&kw, dbuf, &w, disk_key, NULL);
 	explicit_bzero(disk_key, sizeof(disk_key));
 	serialize_out(&kw, argv[1]);
 

@@ -81,9 +81,11 @@ occurs(const UINT8 *hay, UINTN len, const UINT8 *needle, UINTN n)
 }
 
 /*
- * The stub's image still holds the payload, or the master in it.  The
- * stub is our parent: LoadImage named it ParentImageHandle.  -1 if its
- * loaded image cannot be found (a failure too: nothing was scanned).
+ * The stub's image still holds the payload, or a secret in it: the master,
+ * the disk key, and the home key when the handoff carries one.  The keys
+ * are the archive's tail, what a short wipe would leave.  The stub is our
+ * parent: LoadImage named it ParentImageHandle.  -1 if its loaded image
+ * cannot be found (a failure too: nothing was scanned).
  */
 static int
 stub_holds(EFI_SYSTEM_TABLE *st, EFI_HANDLE image, const UINT8 *payload)
@@ -101,7 +103,13 @@ stub_holds(EFI_SYSTEM_TABLE *st, EFI_HANDLE image, const UINT8 *payload)
 		return (-1);
 	base = stub->ImageBase;
 	return (occurs(base, stub->ImageSize, payload, KEYS_HANDOFF_LEN) ||
-	    occurs(base, stub->ImageSize, payload + 8, KEYS_MASTER_LEN));
+	    occurs(base, stub->ImageSize, payload + KEYS_HANDOFF_OFF_MASTER,
+	    KEYS_MASTER_LEN) ||
+	    occurs(base, stub->ImageSize, payload + KEYS_HANDOFF_OFF_DISK,
+	    KEYS_DISK_KEY_LEN) ||
+	    ((payload[KEYS_HANDOFF_OFF_FLAGS] & KEYS_HANDOFF_HOME) != 0 &&
+	    occurs(base, stub->ImageSize, payload + KEYS_HANDOFF_OFF_HOME,
+	    KEYS_HOME_KEY_LEN)));
 }
 
 /* The Linux initrd device path, as the kernel's EFI stub spells it. */
@@ -133,6 +141,9 @@ archive_ok(const UINT8 *buf)
 	    sizeof(KEYS_CPIO_TRAILER)));
 }
 
+/* Did the handoff carry a home key (its flags word)?  -1: not read. */
+static int	home_flag = -1;
+
 /* Take the handoff as the kernel does.  Returns the verdict to print. */
 static const CHAR16 *
 take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -160,9 +171,13 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		return (u"chainload_test: handoff FAIL AllocatePool\r\n");
 	ok = lf2->LoadFile(lf2, dp, 0, &size, buf) == EFI_SUCCESS &&
 	    size == KEYS_HANDOFF_CPIO_LEN && archive_ok(buf);
-	if (ok)
-		held = stub_holds(st, image, buf + KEYS_CPIO_ALIGN(
-		    KEYS_CPIO_HDR_LEN + sizeof(KEYS_HANDOFF_FILE)));
+	if (ok) {
+		const UINT8	*pl = buf + KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
+				    sizeof(KEYS_HANDOFF_FILE));
+
+		held = stub_holds(st, image, pl);
+		home_flag = (pl[KEYS_HANDOFF_OFF_FLAGS] & KEYS_HANDOFF_HOME) != 0;
+	}
 	wipe(buf, KEYS_HANDOFF_CPIO_LEN);
 	bs->FreePool(buf);
 	if (!ok)
@@ -189,6 +204,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	UINTN		size = 0;
 
 	say(st, take_handoff(image, st));
+	if (home_flag == 1)
+		say(st, u"chainload_test: handoff home key: yes\r\n");
+	else if (home_flag == 0)
+		say(st, u"chainload_test: handoff home key: no\r\n");
 	if (st->RuntimeServices->GetVariable((CHAR16 *)u"SwmHandoff",
 	    &var_guid, (UINT32 *)0, &size, (VOID *)0) == EFI_NOT_FOUND)
 		say(st, u"chainload_test: no handoff EFI variable\r\n");

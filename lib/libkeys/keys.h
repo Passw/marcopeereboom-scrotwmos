@@ -207,17 +207,29 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   it).  D1: the disk key is the SAME in every world (any
  *                   world opens the disk); each world seals its own copy
  *                   under its own master.
+ *   KEYS_BLOB_HOME  the sealed key of a world's home image,
+ *                   KEYS_HOME_KEY_LEN bytes, one per master.  Random, made
+ *                   at provisioning, not derived: the A/B world seals it
+ *                   under its master and the rescue world seals the same
+ *                   key under its own, so rescue can open the A/B home and
+ *                   a decoy (a VM, its home inside its image) never can.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
 #define KEYS_BLOB_BOOT		0
 #define KEYS_BLOB_DISK		1
+#define KEYS_BLOB_HOME		2
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
+#define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
+/* The tools seal and open both keys through one buffer size. */
+_Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
+    "the disk and home keys are one size");
 
 /*
  * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
  * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT (no
- * longer than KEYS_WORLD_USER_MAX) and must be NULL for KEYS_BLOB_DISK.
+ * longer than KEYS_WORLD_USER_MAX) and must be NULL for KEYS_BLOB_DISK and
+ * KEYS_BLOB_HOME.
  * 0 on success; -1 on a bad kind or user, with out set to "".
  */
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
@@ -291,29 +303,43 @@ int	keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 	    const uint8_t hash[KEYS_SCREEN_HASH_LEN]);
 
 /*
- * The stub->dom0 boot handoff (M7 Design A): the stub travels the world master
- * plus the screen hash through a root-only channel (an appended initrd, see
+ * The stub->dom0 boot handoff (M7 Design A): the stub travels the world master,
+ * the screen hash, the disk key and the world's home key through a root-only
+ * channel (an appended initrd, see
  * KEYS_HANDOFF_FILE below), read once by the root dom0 monitor and then wiped.
  * Explicit little-endian byte layout, not a struct cast:
- *   magic(4) || version(4) || master(32) || screen_hash(32) || disk_key(64);
- *   KEYS_HANDOFF_LEN.
+ *   magic(4) || version(4) || flags(4) || master(32) || screen_hash(32) ||
+ *   disk_key(64) || home_key(64); KEYS_HANDOFF_LEN.
  * disk_key is the shared swmdata (layer-1) FDE volume key, which the stub
- * opened from this world's disk blob.  keys_handoff_parse zeroes every
- * output on any failure; the caller owns the source buffer and must
- * explicit_bzero it (it is secret) after parsing.
+ * opened from this world's disk blob (D1).  home_key is the key of the home
+ * image the world opens, from its home blob, when it has one: flags says so
+ * (KEYS_HANDOFF_HOME), and without it the field is zero: a clear flag
+ * over a field that is not all zero is refused, never ignored.
+ * The layout is fixed, so the handoff's length does not say which kind of
+ * world booted.  keys_handoff_parse zeroes every output on any failure; the
+ * caller owns the source buffer and must explicit_bzero it (it is secret)
+ * after parsing.
  */
 #define KEYS_HANDOFF_MAGIC	0x424d5753U	/* "SWMB" little-endian */
-#define KEYS_HANDOFF_VERSION	2U	/* v2: + the swmdata disk key */
-#define KEYS_HANDOFF_LEN	(8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN + \
-				    KEYS_DISK_KEY_LEN)
+#define KEYS_HANDOFF_VERSION	3U	/* v3: + flags and the home key */
+#define KEYS_HANDOFF_HOME	0x1U	/* flags: home_key is a key */
+#define KEYS_HANDOFF_OFF_FLAGS	8
+#define KEYS_HANDOFF_OFF_MASTER	(KEYS_HANDOFF_OFF_FLAGS + 4)
+#define KEYS_HANDOFF_OFF_SCREEN	(KEYS_HANDOFF_OFF_MASTER + KEYS_MASTER_LEN)
+#define KEYS_HANDOFF_OFF_DISK	(KEYS_HANDOFF_OFF_SCREEN + KEYS_SCREEN_HASH_LEN)
+#define KEYS_HANDOFF_OFF_HOME	(KEYS_HANDOFF_OFF_DISK + KEYS_DISK_KEY_LEN)
+#define KEYS_HANDOFF_LEN	(KEYS_HANDOFF_OFF_HOME + KEYS_HOME_KEY_LEN)
+/* home_key NULL: the world has no home image. */
 int	keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
 	    const uint8_t disk_key[KEYS_DISK_KEY_LEN],
-	    uint8_t buf[KEYS_HANDOFF_LEN]);
+	    const uint8_t *home_key, uint8_t buf[KEYS_HANDOFF_LEN]);
+/* *have_home says whether home_key_out holds a key (else it is zeroed). */
 int	keys_handoff_parse(const uint8_t *buf, size_t len,
 	    uint8_t master_out[KEYS_MASTER_LEN],
 	    uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN],
-	    uint8_t disk_key_out[KEYS_DISK_KEY_LEN]);
+	    uint8_t disk_key_out[KEYS_DISK_KEY_LEN],
+	    uint8_t home_key_out[KEYS_HOME_KEY_LEN], int *have_home);
 
 /*
  * The handoff CHANNEL (Design A): an appended initrd.  The stub serves a
@@ -348,7 +374,7 @@ int	keys_handoff_parse(const uint8_t *buf, size_t len,
 int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
 	    const uint8_t disk_key[KEYS_DISK_KEY_LEN],
-	    uint8_t out[KEYS_HANDOFF_CPIO_LEN]);
+	    const uint8_t *home_key, uint8_t out[KEYS_HANDOFF_CPIO_LEN]);
 
 /*
  * The boot-blob envelope: a world's whole encrypted boot image on the ESP.

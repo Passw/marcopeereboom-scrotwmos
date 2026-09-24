@@ -406,7 +406,7 @@ $(B)/ppm_region: ppm_region.c | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk
 	@sh test_tally.sh
 	@echo ""
 	@echo "=== Running libswm unit tests ==="
@@ -432,6 +432,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
+	@echo ""
+	@echo "=== Running home key provisioning tests ==="
+	@sh test_home_keys.sh
 	@echo ""
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg

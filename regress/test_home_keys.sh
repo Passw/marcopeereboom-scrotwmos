@@ -1,0 +1,89 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# test_home_keys.sh -- who can unseal which home key (/home sliced off).
+#
+# Four worlds provisioned as the stick is (mkkeys -m): A/B (marco, marcob)
+# and rescue each with a home of its own, the decoy with none.  Then each
+# credential is used the way the stub uses it (keys_open_disk): the A/B
+# slots unseal one home key, the one the A/B world was given; rescue unseals
+# its own, not the A/B one; the decoy unseals none.  Host only: no root, no
+# qemu, no disk.
+#
+# usage: test_home_keys.sh
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MKKEYS="$ROOT/build/regress/mkkeys"
+OPEN="$ROOT/build/regress/keys_open_disk"
+
+. "$ROOT/regress/tally.sh"
+PLAN=5
+
+[ -x "$MKKEYS" ] && [ -x "$OPEN" ] ||
+    skip "no mkkeys or keys_open_disk (make -C regress)"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/homekeys.XXXXXX")
+chmod 700 "$WORK"
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 1' INT TERM HUP
+mkdir "$WORK/esp"
+for p in a b d r; do echo "payload $p" > "$WORK/$p"; done
+
+# World 1 is A/B, 2 the decoy, 3 rescue.  Homes for 1 and 3 only.
+if env SWM_WPASS1=pa SWM_WPASS2=pb SWM_WPASS3=pd SWM_WPASS4=pr \
+    SWM_HOME_OUT1="$WORK/ab.home.key" SWM_HOME_OUT3="$WORK/rescue.home.key" \
+    "$MKKEYS" -m "$WORK/esp/keys.wrap" "$WORK/esp" \
+    marco,marcob "$WORK/a,$WORK/b" decoy "$WORK/d" rescue "$WORK/r" \
+    > "$WORK/mkkeys.out" 2>&1; then
+	pass "mkkeys provisions four worlds, two homes"
+else
+	sed 's/^/    /' "$WORK/mkkeys.out"
+	fail "mkkeys could not provision the worlds"
+	tally_done
+fi
+
+# <user> <password>: unseal that world's disk and home keys into $WORK/<user>.*
+unseal() {
+	SWM_WPASS="$2" "$OPEN" "$WORK/esp" "$1" "$WORK/$1.disk" \
+	    "$WORK/$1.home" > "$WORK/$1.out" 2>&1
+}
+
+unseal marco pa && unseal marcob pb &&
+    cmp -s "$WORK/marco.home" "$WORK/ab.home.key" &&
+    cmp -s "$WORK/marcob.home" "$WORK/ab.home.key" &&
+    pass "slot A and slot B unseal the A/B world's home key" ||
+    fail "the A/B slots do not both unseal the A/B home key"
+
+unseal rescue pr && cmp -s "$WORK/rescue.home" "$WORK/rescue.home.key" &&
+    ! cmp -s "$WORK/rescue.home" "$WORK/ab.home.key" &&
+    pass "rescue unseals its own home key, not the A/B one" ||
+    fail "rescue does not unseal its own home key, or holds the A/B one"
+
+if unseal decoy pd || [ -e "$WORK/decoy.home" ]; then
+	fail "the decoy unsealed a home key"
+else
+	pass "the decoy unseals no home key"
+fi
+
+# Every world opens swmdata (D1): the disk key is one.
+cmp -s "$WORK/marco.disk" "$WORK/decoy.disk" &&
+    cmp -s "$WORK/marco.disk" "$WORK/rescue.disk" &&
+    pass "every world unseals the one disk key (D1)" ||
+    fail "the worlds do not share the disk key"
+
+tally_done

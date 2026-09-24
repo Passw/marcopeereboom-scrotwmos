@@ -239,10 +239,10 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 }
 
 /*
- * The Design A boot handoff: master + screen hash + the swmdata disk key,
- * as a one-file cpio the kernel unpacks into its rootfs (keys.h
- * KEYS_HANDOFF_FILE), where the dom0 monitor reads it once and destroys
- * it.  This is the deliberate exception to the stub's "inherit
+ * The Design A boot handoff: master + screen hash + the swmdata disk key +
+ * the world's home key (when it has one), as a one-file cpio the kernel
+ * unpacks into its rootfs (keys.h KEYS_HANDOFF_FILE), where the dom0
+ * monitor reads it once and destroys it.  This is the deliberate, ratified exception to the stub's "inherit
  * no secret" rule.
  *
  * The channel is the Linux initrd protocol: LoadFile2 on a handle whose
@@ -321,12 +321,48 @@ handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
 }
 
 /*
+ * The world's home key, sealed like the disk key when the world has a home
+ * image (the A/B world, and rescue's copy of it).  A world with none (a
+ * decoy VM, its home inside its image) has no home blob.  Any failure is
+ * silent, the same as no blob: the screen must not say that this world
+ * has a home, and dom0 refuses the session that needs one and logs it.
+ * On success *blob is the opened blob (the key is in it, at *key) for the
+ * caller to wipe and free; otherwise *blob and *key are NULL.
+ */
+static void
+home_open(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const uint8_t master[KEYS_MASTER_LEN], void **blob, UINTN *blob_len,
+    uint8_t **key)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	CHAR16	name16[KEYS_BLOB_NAME_LEN + 1];
+	size_t	len;
+	UINTN	k;
+
+	*blob = NULL;
+	*blob_len = 0;
+	*key = NULL;
+	if (keys_blob_name(master, KEYS_BLOB_HOME, NULL, name) != 0)
+		return;
+	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
+		name16[k] = (CHAR16)(unsigned char)name[k];
+	name16[KEYS_BLOB_NAME_LEN] = 0;
+	if (esp_read(image, st, name16, KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD,
+	    blob, blob_len) != EFI_SUCCESS)
+		return;
+	if (keys_blob_open(master, name, *blob, *blob_len, key, &len) != 0 ||
+	    len != KEYS_HOME_KEY_LEN)
+		*key = NULL;
+}
+
+/*
  * Build the archive.  The disk key (the same in every world) is sealed
  * per world on the ESP under a master-derived name, so open this world's
  * copy first; no disk blob means no handoff (the world has no data to
- * unlock).  Every failure warns and returns with the archive wiped; the
- * caller boots on, and dom0 then keeps its data shut.  Every other secret
- * buffer is wiped before return.  handoff_offer serves the archive later.
+ * unlock).  Then the home key (home_open).  Every failure warns and
+ * returns with the archive wiped; the caller boots on, and dom0 then keeps
+ * its data shut.  Every other secret buffer is wiped before return.
+ * handoff_offer serves the archive later.
  */
 static void
 handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
@@ -335,9 +371,9 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 {
 	char		 dname[KEYS_BLOB_NAME_LEN + 1];
 	CHAR16		 dname16[KEYS_BLOB_NAME_LEN + 1];
-	void		*dblob;
-	UINTN		 dblob_len, k;
-	uint8_t		*disk_key;
+	void		*dblob, *hblob;
+	UINTN		 dblob_len, hblob_len, k;
+	uint8_t		*disk_key, *home_key;
 	size_t		 disk_len;
 	EFI_STATUS	 s;
 	int		 rc;
@@ -356,18 +392,23 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 		puts16(st, u"** NO DISK KEY -- NO DATA UNLOCK **\r\n");
 		return;
 	}
+	home_open(image, st, master, &hblob, &hblob_len, &home_key);
 	/* Opened in place: from here dblob holds the plaintext disk key. */
 	rc = keys_blob_open(master, dname, dblob, dblob_len, &disk_key,
 	    &disk_len);
 	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN)
 		puts16(st, u"** DISK KEY FAILED -- NO DATA UNLOCK **\r\n");
-	else if (keys_handoff_cpio(master, screen_hash, disk_key,
+	else if (keys_handoff_cpio(master, screen_hash, disk_key, home_key,
 	    handoff.cpio) != 0)
 		puts16(st, u"** HANDOFF FAILED -- NO DATA UNLOCK **\r\n");
 	else
 		handoff.live = 1;
 	explicit_bzero(dblob, dblob_len);
 	st->BootServices->FreePool(dblob);
+	if (hblob != NULL) {
+		explicit_bzero(hblob, hblob_len);
+		st->BootServices->FreePool(hblob);
+	}
 	if (!handoff.live)
 		handoff_wipe();
 }
@@ -492,8 +533,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * screen-unlock hash, a salted bcrypt of the password (the salt derives
 	 * from the master, so no RNG and no salt travels).  It must happen
 	 * here, before pass is wiped.  handoff_build then builds the handoff
-	 * archive (master, hash and the swmdata disk key); handoff_offer
-	 * serves it to the kernel as its initrd just before StartImage.  A
+	 * archive (master, hash, the swmdata disk key and the home key);
+	 * handoff_offer serves it to the kernel as its initrd just before
+	 * StartImage.  A
 	 * failure to BUILD it is non-fatal: the box still boots, only without
 	 * a data-unlock capability for the OS.  Serving it can halt: see
 	 * handoff_offer.  The later stack_wipe() still scrubs the stack

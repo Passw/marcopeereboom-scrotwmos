@@ -53,7 +53,7 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=17
+PLAN=19
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
@@ -123,6 +123,35 @@ grep -aqF "$HO_OK image" "$POK" 2>/dev/null &&
 	|| { grep -aE 'chainload_test: handoff|NO DATA UNLOCK' "$POK" | \
 	     sed 's/^/    /'; \
 	     fail "swmstub: the handoff initrd was not served once"; }
+
+# This world has no home blob: the handoff says so.
+grep -aqF "chainload_test: handoff home key: no" "$POK" 2>/dev/null \
+	&& pass "swmstub: a world with no home hands off no home key" \
+	|| fail "swmstub: a world with no home handed off a home key"
+
+# A world with a home (mkkeys -m, SWM_HOME_OUT1): the stub opens its home
+# blob and the handoff carries the key, still served once, still no copy
+# left in the stub.  The raw key the fixture dumps is removed at once.
+mkdir -p "$WORK/esp-home/EFI/BOOT"
+cp "$WORK/esp/EFI/BOOT/BOOTX64.EFI" "$WORK/esp-home/EFI/BOOT/"
+SWM_WPASS1="$TEST_PASS" SWM_HOME_OUT1="$WORK/home.key" "$MKKEYS" -m \
+    "$WORK/esp-home/keys.wrap" "$WORK/esp-home" "$TEST_USER" "$PAYLOAD" \
+    > /dev/null 2>&1
+rm -f "$WORK/home.key"
+cp "$OVMF_VARS" "$WORK/vars-home.fd"
+PHOME="$WORK/home.log"
+SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp-home" --ovmf "$OVMF" --vars "$WORK/vars-home.fd" $KVM \
+    --expect "username: " --send "$TEST_USER" \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
+    > "$PHOME" 2>/dev/null
+grep -aqF "chainload_test: handoff home key: yes" "$PHOME" 2>/dev/null &&
+    grep -aqF "$HO_OK image" "$PHOME" 2>/dev/null &&
+    ! grep -aqF "HOME KEY" "$PHOME" 2>/dev/null \
+	&& pass "swmstub: a world's home key rides the handoff, served once, no copy" \
+	|| { grep -aE 'chainload_test|HOME|UNLOCK' "$PHOME" | sed 's/^/    /'; \
+	     fail "swmstub: the home key did not ride the handoff"; }
 
 # The handoff is no EFI variable: after ExitBootServices dom0 could not
 # delete one.

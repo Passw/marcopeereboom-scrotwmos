@@ -58,6 +58,12 @@
  */
 static const char blob_name_label[] = "swmstub-blob-name";
 static const char disk_name_label[] = "swm-disk-blob-name";
+static const char home_name_label[] = "swm-home-blob-name";
+/* keys_blob_name sizes its buffer by blob_name_label: the others must fit. */
+_Static_assert(sizeof(disk_name_label) <= sizeof(blob_name_label) + 8 +
+    KEYS_WORLD_USER_MAX, "the disk label fits keys_blob_name's buffer");
+_Static_assert(sizeof(home_name_label) <= sizeof(blob_name_label) + 8 +
+    KEYS_WORLD_USER_MAX, "the home label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
 static const char screen_salt_label[] = "swm-screen-salt";
@@ -173,13 +179,19 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * slot's image.  The le64 frames the user as in keys_blob_key.
 	 * The master is a uniform secret, so a hash suffices.
 	 */
-	if (kind == KEYS_BLOB_DISK) {
+	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME) {
+		const char	*label;
+
+		if (kind == KEYS_BLOB_DISK)
+			label = disk_name_label;
+		else
+			label = home_name_label;
 		if (user != NULL)
 			return (-1);
-		llen = sizeof(disk_name_label) - 1;
+		llen = strlen(label);
 		memcpy(buf + n, master, KEYS_MASTER_LEN);
 		n += KEYS_MASTER_LEN;
-		memcpy(buf + n, disk_name_label, llen);
+		memcpy(buf + n, label, llen);
 		n += llen;
 	} else if (kind == KEYS_BLOB_BOOT) {
 		if (user == NULL || (ulen = strlen(user)) > KEYS_WORLD_USER_MAX)
@@ -350,17 +362,28 @@ int
 keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
     const uint8_t disk_key[KEYS_DISK_KEY_LEN],
-    uint8_t buf[KEYS_HANDOFF_LEN])
+    const uint8_t *home_key, uint8_t buf[KEYS_HANDOFF_LEN])
 {
+	uint8_t	*p;
+
 	if (master == NULL || screen_hash == NULL || disk_key == NULL ||
 	    buf == NULL)
 		return (-1);
 	store_le32(buf, KEYS_HANDOFF_MAGIC);
 	store_le32(buf + 4, KEYS_HANDOFF_VERSION);
-	memcpy(buf + 8, master, KEYS_MASTER_LEN);
-	memcpy(buf + 8 + KEYS_MASTER_LEN, screen_hash, KEYS_SCREEN_HASH_LEN);
-	memcpy(buf + 8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN, disk_key,
-	    KEYS_DISK_KEY_LEN);
+	store_le32(buf + KEYS_HANDOFF_OFF_FLAGS,
+	    home_key != NULL ? KEYS_HANDOFF_HOME : 0);
+	p = buf + KEYS_HANDOFF_OFF_MASTER;
+	memcpy(p, master, KEYS_MASTER_LEN);
+	p += KEYS_MASTER_LEN;
+	memcpy(p, screen_hash, KEYS_SCREEN_HASH_LEN);
+	p += KEYS_SCREEN_HASH_LEN;
+	memcpy(p, disk_key, KEYS_DISK_KEY_LEN);
+	p += KEYS_DISK_KEY_LEN;
+	if (home_key != NULL)
+		memcpy(p, home_key, KEYS_HOME_KEY_LEN);
+	else
+		memset(p, 0, KEYS_HOME_KEY_LEN);
 	return (0);
 }
 
@@ -413,7 +436,7 @@ int
 keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t screen_hash[KEYS_SCREEN_HASH_LEN],
     const uint8_t disk_key[KEYS_DISK_KEY_LEN],
-    uint8_t out[KEYS_HANDOFF_CPIO_LEN])
+    const uint8_t *home_key, uint8_t out[KEYS_HANDOFF_CPIO_LEN])
 {
 	uint8_t	*p;
 
@@ -427,7 +450,8 @@ keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 		return (-1);
 	p = cpio_entry(out, 1, 0100400, KEYS_HANDOFF_LEN, KEYS_HANDOFF_FILE,
 	    sizeof(KEYS_HANDOFF_FILE));
-	if (keys_handoff_build(master, screen_hash, disk_key, p) != 0) {
+	if (keys_handoff_build(master, screen_hash, disk_key, home_key,
+	    p) != 0) {
 		explicit_bzero(out, KEYS_HANDOFF_CPIO_LEN);
 		return (-1);
 	}
@@ -443,15 +467,20 @@ int
 keys_handoff_parse(const uint8_t *buf, size_t len,
     uint8_t master_out[KEYS_MASTER_LEN],
     uint8_t screen_hash_out[KEYS_SCREEN_HASH_LEN],
-    uint8_t disk_key_out[KEYS_DISK_KEY_LEN])
+    uint8_t disk_key_out[KEYS_DISK_KEY_LEN],
+    uint8_t home_key_out[KEYS_HOME_KEY_LEN], int *have_home)
 {
+	const uint8_t	*p;
+	uint32_t	 flags;
+
 	/*
 	 * Parse the stub->dom0 boot handoff (Design A).  Explicit byte layout,
-	 * not a struct cast: magic(4 LE) || version(4 LE) || master(32) ||
-	 * screen_hash(32) || disk_key(64) == KEYS_HANDOFF_LEN.  The caller owns
-	 * buf and wipes it after this returns (it is the secret firmware
-	 * region).  Every output is zeroed on any failure so a partial parse
-	 * never yields half a key.
+	 * not a struct cast: magic(4 LE) || version(4 LE) || flags(4 LE) ||
+	 * master(32) || screen_hash(32) || disk_key(64) || home_key(64) ==
+	 * KEYS_HANDOFF_LEN.  The caller owns buf and wipes it after this
+	 * returns (it is the secret firmware region).  Every output is zeroed
+	 * on any failure so a partial parse never yields half a key; a flag
+	 * this version does not know is a failure too.
 	 */
 	if (master_out != NULL)
 		explicit_bzero(master_out, KEYS_MASTER_LEN);
@@ -459,18 +488,41 @@ keys_handoff_parse(const uint8_t *buf, size_t len,
 		explicit_bzero(screen_hash_out, KEYS_SCREEN_HASH_LEN);
 	if (disk_key_out != NULL)
 		explicit_bzero(disk_key_out, KEYS_DISK_KEY_LEN);
+	if (home_key_out != NULL)
+		explicit_bzero(home_key_out, KEYS_HOME_KEY_LEN);
+	if (have_home != NULL)
+		*have_home = 0;
 	if (buf == NULL || master_out == NULL || screen_hash_out == NULL ||
-	    disk_key_out == NULL)
+	    disk_key_out == NULL || home_key_out == NULL || have_home == NULL)
 		return (-1);
 	if (len != KEYS_HANDOFF_LEN)
 		return (-1);
+	flags = load_le32(buf + KEYS_HANDOFF_OFF_FLAGS);
 	if (load_le32(buf) != KEYS_HANDOFF_MAGIC ||
-	    load_le32(buf + 4) != KEYS_HANDOFF_VERSION)
+	    load_le32(buf + 4) != KEYS_HANDOFF_VERSION ||
+	    (flags & ~KEYS_HANDOFF_HOME) != 0)
 		return (-1);
-	memcpy(master_out, buf + 8, KEYS_MASTER_LEN);
-	memcpy(screen_hash_out, buf + 8 + KEYS_MASTER_LEN, KEYS_SCREEN_HASH_LEN);
-	memcpy(disk_key_out, buf + 8 + KEYS_MASTER_LEN + KEYS_SCREEN_HASH_LEN,
-	    KEYS_DISK_KEY_LEN);
+	/* No home: the field must be zero, or a key rode in unflagged. */
+	if ((flags & KEYS_HANDOFF_HOME) == 0) {
+		uint8_t	any = 0;
+		size_t	i;
+
+		for (i = 0; i < KEYS_HOME_KEY_LEN; i++)
+			any |= buf[KEYS_HANDOFF_OFF_HOME + i];
+		if (any != 0)
+			return (-1);
+	}
+	p = buf + KEYS_HANDOFF_OFF_MASTER;
+	memcpy(master_out, p, KEYS_MASTER_LEN);
+	p += KEYS_MASTER_LEN;
+	memcpy(screen_hash_out, p, KEYS_SCREEN_HASH_LEN);
+	p += KEYS_SCREEN_HASH_LEN;
+	memcpy(disk_key_out, p, KEYS_DISK_KEY_LEN);
+	p += KEYS_DISK_KEY_LEN;
+	if (flags & KEYS_HANDOFF_HOME) {
+		memcpy(home_key_out, p, KEYS_HOME_KEY_LEN);
+		*have_home = 1;
+	}
 	return (0);
 }
 

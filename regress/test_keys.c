@@ -442,66 +442,137 @@ test_screen_hash(void)
 
 /*
  * keys_handoff_build / keys_handoff_parse (M7 Design A stub->dom0 handoff):
- * a built blob round-trips; a bad magic/version/length is refused and leaves
- * every output zeroed.
+ * a built blob round-trips, with a home key and without one; a bad
+ * magic/version/length/flag is refused and leaves every output zeroed.
  */
 static void
 test_handoff(void)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
-	uint8_t	disk[KEYS_DISK_KEY_LEN];
+	uint8_t	disk[KEYS_DISK_KEY_LEN], home[KEYS_HOME_KEY_LEN];
 	uint8_t	mo[KEYS_MASTER_LEN], so[KEYS_SCREEN_HASH_LEN];
-	uint8_t	dko[KEYS_DISK_KEY_LEN];
+	uint8_t	dko[KEYS_DISK_KEY_LEN], hko[KEYS_HOME_KEY_LEN];
 	uint8_t	blob[KEYS_HANDOFF_LEN];
-	uint8_t	zero[KEYS_DISK_KEY_LEN];
+	uint8_t	zero[KEYS_HOME_KEY_LEN];
+	int	hh;
 
 	memset(master, 0xab, sizeof(master));
 	memset(screen, 0xcd, sizeof(screen));
 	memset(disk, 0xef, sizeof(disk));
+	memset(home, 0x7a, sizeof(home));
 	memset(zero, 0, sizeof(zero));
 
-	check(KEYS_HANDOFF_LEN == 8 + 32 + 32 + 64,
-	    "handoff: v2 is magic+version+master+hash+disk key");
-	check(keys_handoff_build(master, screen, disk, blob) == 0,
-	    "handoff: build");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == 0 &&
-	    eq(mo, master, sizeof(mo)) && eq(so, screen, sizeof(so)) &&
-	    eq(dko, disk, sizeof(dko)),
-	    "handoff: round-trips master + screen hash + disk key");
+	check(KEYS_HANDOFF_LEN == 12 + 32 + 32 + 64 + 64,
+	    "handoff: v3 is magic+version+flags+master+hash+disk+home key");
+	check(keys_handoff_build(master, screen, disk, home, blob) == 0,
+	    "handoff: build with a home key");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    &hh) == 0 && hh == 1 && eq(mo, master, sizeof(mo)) &&
+	    eq(so, screen, sizeof(so)) && eq(dko, disk, sizeof(dko)) &&
+	    eq(hko, home, sizeof(hko)),
+	    "handoff: round-trips master + screen hash + disk + home key");
 
+	/* No home: the flag is clear, the field zero, the length the same. */
+	check(keys_handoff_build(master, screen, disk, NULL, blob) == 0,
+	    "handoff: build with no home key");
+	check(blob[8] == 0 && eq(blob + KEYS_HANDOFF_LEN - KEYS_HOME_KEY_LEN,
+	    zero, KEYS_HOME_KEY_LEN), "handoff: no home key is flag 0, zero");
+	memset(hko, 0x55, sizeof(hko));
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    &hh) == 0 && hh == 0 && eq(hko, zero, sizeof(hko)) &&
+	    eq(dko, disk, sizeof(dko)),
+	    "handoff: no home key parses to have_home 0, zeroed");
+
+	/*
+	 * The layout, independent of the code that makes it: the v3 bytes
+	 * written out by hand, then compared with what build makes and fed to
+	 * parse.  A layout build and parse both got wrong fails here.
+	 */
+	{
+		uint8_t	want[KEYS_HANDOFF_LEN];
+
+		memcpy(want, "SWMB", 4);			/* magic LE */
+		want[4] = 3; want[5] = 0; want[6] = 0; want[7] = 0;
+		want[8] = 1; want[9] = 0; want[10] = 0; want[11] = 0;
+		memset(want + 12, 0xab, 32);			/* master */
+		memset(want + 44, 0xcd, 32);			/* screen */
+		memset(want + 76, 0xef, 64);			/* disk */
+		memset(want + 140, 0x7a, 64);			/* home */
+		check(keys_handoff_build(master, screen, disk, home, blob) == 0 &&
+		    eq(blob, want, sizeof(want)),
+		    "handoff: the v3 bytes as written out by hand");
+		want[8] = 0;
+		memset(want + 140, 0, 64);
+		check(keys_handoff_build(master, screen, disk, NULL, blob) == 0 &&
+		    eq(blob, want, sizeof(want)),
+		    "handoff: no home is flags 0 and a zero field, by hand");
+		/* A flag in the word's top byte: refused, not read as byte 8. */
+		want[8] = 1;
+		memset(want + 140, 0x7a, 64);
+		want[11] = 0x80;
+		check(keys_handoff_parse(want, sizeof(want), mo, so, dko, hko,
+		    &hh) == -1 && hh == 0, "handoff: a flag in byte 11 is refused");
+		/* A clear flag over a key: refused, not silently dropped. */
+		want[11] = 0;
+		want[8] = 0;
+		check(keys_handoff_parse(want, sizeof(want), mo, so, dko, hko,
+		    &hh) == -1 && eq(hko, zero, sizeof(hko)),
+		    "handoff: an unflagged home key is refused");
+		explicit_bzero(want, sizeof(want));
+	}
+
+	check(keys_handoff_build(master, screen, disk, home, blob) == 0,
+	    "handoff: rebuild with a home key");
 	/* Short/long length refused, every output zeroed. */
-	check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so, dko) == -1 &&
-	    eq(mo, zero, sizeof(mo)) && eq(so, zero, sizeof(so)) &&
-	    eq(dko, zero, sizeof(dko)),
+	check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so, dko, hko,
+	    &hh) == -1 && hh == 0 && eq(mo, zero, sizeof(mo)) &&
+	    eq(so, zero, sizeof(so)) && eq(dko, zero, sizeof(dko)) &&
+	    eq(hko, zero, sizeof(hko)),
 	    "handoff: short blob refused + all zeroed");
 
 	/* Bad magic refused. */
 	blob[0] ^= 0xff;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == -1 &&
-	    eq(mo, zero, sizeof(mo)) && eq(dko, zero, sizeof(dko)),
-	    "handoff: bad magic refused + zeroed");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    &hh) == -1 && eq(mo, zero, sizeof(mo)) &&
+	    eq(hko, zero, sizeof(hko)), "handoff: bad magic refused + zeroed");
 	blob[0] ^= 0xff;
 
-	/* Bad version refused -- a v1 (no disk key) handoff included. */
+	/* Bad version refused -- a v2 (no flags, no home key) included. */
 	blob[4] ^= 0xff;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == -1,
-	    "handoff: bad version refused");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    &hh) == -1, "handoff: bad version refused");
 	blob[4] ^= 0xff;
-	blob[4] = 1;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko) == -1 &&
-	    eq(dko, zero, sizeof(dko)), "handoff: a v1 handoff is refused");
+	blob[4] = 2;
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    &hh) == -1 && eq(dko, zero, sizeof(dko)),
+	    "handoff: a v2 handoff is refused");
 	blob[4] = (uint8_t)KEYS_HANDOFF_VERSION;
 
+	/* A flag this version does not know is refused, not ignored. */
+	blob[8] |= 0x2;
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    &hh) == -1 && hh == 0 && eq(hko, zero, sizeof(hko)),
+	    "handoff: an unknown flag is refused + zeroed");
+	blob[8] &= ~0x2;
+
 	/* NULL args refused. */
-	check(keys_handoff_parse(NULL, sizeof(blob), mo, so, dko) == -1,
-	    "handoff: NULL buf refused");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, NULL) == -1 &&
-	    eq(mo, zero, sizeof(mo)),
-	    "handoff: NULL disk out refused + zeroed");
-	check(keys_handoff_build(master, screen, NULL, blob) == -1,
+	check(keys_handoff_parse(NULL, sizeof(blob), mo, so, dko, hko,
+	    &hh) == -1, "handoff: NULL buf refused");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, NULL, hko,
+	    &hh) == -1 && eq(mo, zero, sizeof(mo)) &&
+	    eq(hko, zero, sizeof(hko)), "handoff: NULL disk out refused + zeroed");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, NULL,
+	    &hh) == -1 && eq(dko, zero, sizeof(dko)),
+	    "handoff: NULL home out refused + zeroed");
+	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	    NULL) == -1 && eq(mo, zero, sizeof(mo)),
+	    "handoff: NULL have_home refused + zeroed");
+	check(keys_handoff_build(master, screen, NULL, home, blob) == -1,
 	    "handoff: NULL disk key refused");
-	check(keys_handoff_build(master, screen, disk, NULL) == -1,
+	check(keys_handoff_build(master, screen, disk, home, NULL) == -1,
 	    "handoff: NULL out refused");
+	explicit_bzero(blob, sizeof(blob));
+	explicit_bzero(hko, sizeof(hko));
 }
 
 /* One newc header field (8 hex digits at off) as a number, -1 if not hex. */
@@ -541,7 +612,7 @@ test_handoff_cpio(void)
 	    "00000000"	/* gid */
 	    "00000001"	/* nlink */
 	    "00000000"	/* mtime */
-	    "00000088"	/* filesize: 136 */
+	    "000000CC"	/* filesize: 204 */
 	    "00000000" "00000000" "00000000" "00000000"	/* devs */
 	    "0000000C"	/* namesize: 12 */
 	    "00000000"	/* check */
@@ -557,18 +628,21 @@ test_handoff_cpio(void)
 	    "TRAILER!!!";
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
 	uint8_t	disk[KEYS_DISK_KEY_LEN], payload[KEYS_HANDOFF_LEN];
-	uint8_t	want[384], got[KEYS_HANDOFF_CPIO_LEN + 1];
+	uint8_t	home[KEYS_HOME_KEY_LEN];
+	uint8_t	want[452], got[KEYS_HANDOFF_CPIO_LEN + 1];
 	uint8_t	mo[KEYS_MASTER_LEN], so[KEYS_SCREEN_HASH_LEN];
-	uint8_t	dko[KEYS_DISK_KEY_LEN];
+	uint8_t	dko[KEYS_DISK_KEY_LEN], hko[KEYS_HOME_KEY_LEN];
 	size_t	i;
+	int	hh;
 
 	for (i = 0; i < sizeof(master); i++)
 		master[i] = (uint8_t)(0x10 + i);
 	memset(screen, 0x5c, sizeof(screen));
 	memset(disk, 0xd1, sizeof(disk));
+	memset(home, 0x4e, sizeof(home));
 
-	check(KEYS_HANDOFF_CPIO_LEN == 384,
-	    "cpio: 124 (entry) + 136 (payload) + 124 (trailer) bytes");
+	check(KEYS_HANDOFF_CPIO_LEN == 452,
+	    "cpio: 124 (entry) + 204 (payload) + 124 (trailer) bytes");
 	check(KEYS_HANDOFF_CPIO_LEN % 4 == 0, "cpio: total is 4-aligned");
 	check(strcmp(KEYS_HANDOFF_PATH, "/swm-handoff") == 0,
 	    "cpio: the file lands at /swm-handoff");
@@ -576,14 +650,14 @@ test_handoff_cpio(void)
 	memset(want, 0, sizeof(want));
 	memcpy(want, file_hdr, sizeof(file_hdr));	/* incl. name NUL */
 	check(sizeof(file_hdr) == 122, "cpio: entry header + name is 122");
-	check(keys_handoff_build(master, screen, disk, payload) == 0,
+	check(keys_handoff_build(master, screen, disk, home, payload) == 0,
 	    "cpio: payload built");
 	memcpy(want + 124, payload, sizeof(payload));
-	memcpy(want + 260, trl_hdr, sizeof(trl_hdr));
+	memcpy(want + 328, trl_hdr, sizeof(trl_hdr));
 	check(sizeof(trl_hdr) == 121, "cpio: trailer header + name is 121");
 
 	memset(got, 0xee, sizeof(got));
-	check(keys_handoff_cpio(master, screen, disk, got) == 0,
+	check(keys_handoff_cpio(master, screen, disk, home, got) == 0,
 	    "cpio: built");
 	check(eq(got, want, sizeof(want)), "cpio: exact bytes");
 	check(got[KEYS_HANDOFF_CPIO_LEN] == 0xee,
@@ -603,27 +677,29 @@ test_handoff_cpio(void)
 	check(got[121] == '\0' && got[122] == 0 && got[123] == 0,
 	    "cpio: name NUL + zero pad to 124");
 	check(keys_handoff_parse(got + 124, KEYS_HANDOFF_LEN, mo, so,
-	    dko) == 0 && eq(mo, master, sizeof(mo)) &&
-	    eq(so, screen, sizeof(so)) && eq(dko, disk, sizeof(dko)),
-	    "cpio: the file data parses back to the three secrets");
-	check(memcmp(got + 260, "070701", 6) == 0 &&
-	    cpio_field(got + 260, 54) == 0 &&
-	    memcmp(got + 260 + 110, "TRAILER!!!", 11) == 0,
+	    dko, hko, &hh) == 0 && hh == 1 && eq(mo, master, sizeof(mo)) &&
+	    eq(so, screen, sizeof(so)) && eq(dko, disk, sizeof(dko)) &&
+	    eq(hko, home, sizeof(hko)),
+	    "cpio: the file data parses back to the four secrets");
+	check(memcmp(got + 328, "070701", 6) == 0 &&
+	    cpio_field(got + 328, 54) == 0 &&
+	    memcmp(got + 328 + 110, "TRAILER!!!", 11) == 0,
 	    "cpio: trailer entry, empty, named TRAILER!!!");
-	check(got[381] == 0 && got[382] == 0 && got[383] == 0,
+	check(got[449] == 0 && got[450] == 0 && got[451] == 0,
 	    "cpio: trailer zero-padded to the end");
 
 	/* NULL arguments: refused, out untouched. */
 	memset(got, 0xee, sizeof(got));
-	check(keys_handoff_cpio(NULL, screen, disk, got) == -1 &&
-	    keys_handoff_cpio(master, NULL, disk, got) == -1 &&
-	    keys_handoff_cpio(master, screen, NULL, got) == -1 &&
-	    keys_handoff_cpio(master, screen, disk, NULL) == -1 &&
+	check(keys_handoff_cpio(NULL, screen, disk, home, got) == -1 &&
+	    keys_handoff_cpio(master, NULL, disk, home, got) == -1 &&
+	    keys_handoff_cpio(master, screen, NULL, home, got) == -1 &&
+	    keys_handoff_cpio(master, screen, disk, home, NULL) == -1 &&
 	    got[0] == 0xee && got[200] == 0xee,
 	    "cpio: NULL arguments refused, out untouched");
 	explicit_bzero(got, sizeof(got));
 	explicit_bzero(want, sizeof(want));
 	explicit_bzero(payload, sizeof(payload));
+	explicit_bzero(hko, sizeof(hko));
 }
 
 /*
@@ -656,6 +732,12 @@ test_ab_slots(void)
 	check(keys_blob_name(master, KEYS_BLOB_DISK, NULL, da) == 0 &&
 	    strcmp(da, "7fd2f014aa2e6061") == 0,
 	    "ab: disk name KAT (no user)");
+	/* sha512sum of 32 x 0x11 then "swm-home-blob-name", first 8 bytes. */
+	check(keys_blob_name(master, KEYS_BLOB_HOME, NULL, db) == 0 &&
+	    strcmp(db, "5122c2c559130023") == 0 && strcmp(db, da) != 0,
+	    "ab: home name KAT (no user), not the disk name");
+	check(keys_blob_name(master, KEYS_BLOB_HOME, "marco", db) == -1 &&
+	    db[0] == '\0', "ab: a user on the home name is refused");
 
 	/* The argument contract: fail closed, out emptied. */
 	check(keys_blob_name(master, KEYS_BLOB_DISK, "marco", db) == -1 &&

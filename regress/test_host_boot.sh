@@ -120,8 +120,13 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # mkkeys writes keys.wrap AND seals the host kernel at this world's derived
 # boot-blob filename, so the stub finds the same name it computes from the
 # master -- the installer's provisioning path, exercised here as a fixture.
-"$MKKEYS" "$WORK/esp/keys.wrap" "$TEST_USER" "$TEST_PASS" "$BLOB" \
+# The world has a home key too (SWM_HOME_OUT1), so the stub's home path, the
+# handoff's home field and the monitor's held copy all run; the raw dump the
+# fixture writes is deleted at once, nothing here opens a home.
+SWM_WPASS1="$TEST_PASS" SWM_HOME_OUT1="$WORK/home.key" \
+    "$MKKEYS" -m "$WORK/esp/keys.wrap" "$WORK/esp" "$TEST_USER" "$BLOB" \
 	|| { fail "mkkeys could not seal the host kernel onto the ESP"; tally_done; }
+rm -f "$WORK/home.key"
 
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
 
@@ -180,9 +185,10 @@ WHY=$(handoff_why "$LOG")
 	     fail "the boot handoff: $WHY"; }
 
 # All guest RAM, once the compositor is up: no copy of the handoff survives
-# but the monitor's master, and no disk key (no swmdata is mapped here).
+# but the monitor's master and its held home key, and no disk key (no swmdata
+# is mapped here, and no home).
 WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
-    "$TEST_USER" 0)
+    "$TEST_USER" 0 1)
 [ -z "$WHY" ] \
 	&& pass "guest RAM: no handoff copy, the monitor's master only" \
 	|| fail "guest RAM: $WHY"

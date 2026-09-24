@@ -272,8 +272,9 @@ main(void)
 {
 	uint8_t	master[KEYS_MASTER_LEN], screen[KEYS_SCREEN_HASH_LEN];
 	uint8_t	disk[KEYS_DISK_KEY_LEN], dgot[KEYS_DISK_KEY_LEN];
+	uint8_t	home[KEYS_HOME_KEY_LEN], hgot[KEYS_HOME_KEY_LEN];
 	uint8_t	zero[KEYS_DISK_KEY_LEN];
-	uint8_t	blob[KEYS_HANDOFF_LEN];
+	uint8_t	blob[KEYS_HANDOFF_LEN], nohome[KEYS_HANDOFF_LEN];
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	const char	*fos;
 
@@ -284,9 +285,12 @@ main(void)
 	check(keys_screen_hash(master, "hunter2", screen) == 0,
 	    "build screen hash");
 	memset(disk, 0x5a, sizeof(disk));
+	memset(home, 0x6b, sizeof(home));
 	memset(zero, 0, sizeof(zero));
-	check(keys_handoff_build(master, screen, disk, blob) == 0,
+	check(keys_handoff_build(master, screen, disk, home, blob) == 0,
 	    "build handoff");
+	check(keys_handoff_build(master, screen, disk, NULL, nohome) == 0,
+	    "build a handoff with no home key");
 
 	/* Fail closed before ingest. */
 	check(monitor_keys_have() == 0, "no master before ingest");
@@ -296,6 +300,8 @@ main(void)
 	    "screen_verify fails with no master");
 	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1,
 	    "take_disk_key fails with no handoff");
+	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
+	    "home_key fails with no handoff");
 
 	/* Ingest the handoff. */
 	check(monitor_keys_ingest(blob, sizeof(blob)) == 0, "ingest handoff");
@@ -329,6 +335,17 @@ main(void)
 	check(monitor_keys_have() == 1,
 	    "taking the disk key keeps the master");
 
+	/* The home key: held for the boot, handed out as often as asked. */
+	check(monitor_keys_home_key(hgot, sizeof(hgot) - 1) == -1,
+	    "home_key refuses wrong outlen");
+	check(monitor_keys_home_key(hgot, sizeof(hgot)) == 0 &&
+	    eq(hgot, home, sizeof(hgot)), "home_key returns the home key");
+	memset(hgot, 0, sizeof(hgot));
+	check(monitor_keys_home_key(hgot, sizeof(hgot)) == 0 &&
+	    eq(hgot, home, sizeof(hgot)),
+	    "home_key is not one-shot: a restarted session opens it again");
+	explicit_bzero(hgot, sizeof(hgot));
+
 	/*
 	 * MADV_WIPEONFORK: a forked child (every session the monitor starts)
 	 * must see no master at all -- not a zeroed one it would derive keys
@@ -343,6 +360,7 @@ main(void)
 			_exit(monitor_keys_have() == 0 &&
 			    monitor_keys_session_key("work", got,
 			    sizeof(got)) == -1 &&
+			    monitor_keys_home_key(hgot, sizeof(hgot)) == -1 &&
 			    monitor_keys_screen_verify("hunter2") == -1 ? 0 : 1);
 		check(pid > 0 && waitpid(pid, &st, 0) == pid &&
 		    WIFEXITED(st) && WEXITSTATUS(st) == 0,
@@ -361,6 +379,16 @@ main(void)
 	check(monitor_keys_have() == 0, "cleared");
 	check(monitor_keys_session_key("work", got, sizeof(got)) == -1,
 	    "session_key fails after clear");
+	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
+	    "home_key fails after clear");
+
+	/* A world with no home image: the master, and no home key. */
+	check(monitor_keys_ingest(nohome, sizeof(nohome)) == 0 &&
+	    monitor_keys_have() == 1, "ingest a handoff with no home key");
+	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
+	    "home_key fails for a world with no home");
+	monitor_keys_clear();
+	explicit_bzero(nohome, sizeof(nohome));
 
 	test_load_file(blob);
 
