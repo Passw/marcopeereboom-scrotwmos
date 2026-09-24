@@ -213,7 +213,8 @@ dhcp_why() {
 
 # <net probe> <mountinfo probe>: the session reads the dom0's resolver file
 # (the DHCP client's, bound read-only over the image's own), routes by the
-# lease's default route, and reached qemu's 10.0.2.100.  Why not.
+# lease's default route, pings the gateway, and reached qemu's
+# 10.0.2.100.  Why not.
 net_probe_why() {
 	[ -s "$1" ] || { echo "no network probe from the session"; return; }
 	grep -qx "# written by the dom0 DHCP client" "$1" &&
@@ -224,6 +225,8 @@ net_probe_why() {
 	    { echo "the resolver file is not bound read-only"; return; }
 	grep -qE '^[a-z0-9]+[[:space:]]+00000000[[:space:]]+0202000A[[:space:]]' "$1" ||
 	    { echo "no default route via 10.0.2.2 in the session"; return; }
+	grep -q ' 1 received' "$1" ||
+	    { echo "the session cannot ping (no ICMP datagram socket)"; return; }
 	grep -qx "swm-net-ok" "$1" || echo "the session did not reach the network"
 }
 

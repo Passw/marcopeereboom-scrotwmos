@@ -450,6 +450,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running home key provisioning tests ==="
 	@sh test_home_keys.sh
 	@echo ""
+	@echo "=== Running ping range test (command line vs the uid floor) ==="
+	@sh test_ping_range.sh
+	@echo ""
 	@echo "=== Running bus_msg unit tests ==="
 	@$(B)/test_bus_msg
 	@echo ""

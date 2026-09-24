@@ -144,13 +144,15 @@ bind[poweroff]		= XF86PowerOff
 allow_hotplug		= 1
 boot_log		= 1
 # TEST STICK: MOD+Shift+F9 records what the session sees mounted and whether
-# its root takes a write; MOD+Shift+F10 its resolver file, its routes, and
-# what it fetches from the proof's qemu (10.0.2.100, qemu_console --net).
+# its root takes a write; MOD+Shift+F10 its resolver file, its routes, a
+# ping of the gateway (an ICMP datagram socket: ping_group_range, host
+# fragment), and what it fetches from the proof's qemu (10.0.2.100,
+# qemu_console --net).
 # Both into its home, for the stick proof to read back.  Two programs: a
 # spawn command is at most BUS_SPAWN_CMD_MAX bytes.
 program[probe]		= sh -c 'cat /proc/self/mountinfo > "\$HOME/mnt.probe"; if touch /.probe 2>/dev/null; then echo root-rw; else echo root-ro; fi >> "\$HOME/mnt.probe"'
 bind[probe]		= MOD+Shift+F9
-program[netprobe]	= sh -c '{ cat /etc/resolv.conf /proc/net/route; for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 3 http://10.0.2.100/ && break; sleep 1; done; } > "\$HOME/net.probe" 2>&1'
+program[netprobe]	= sh -c '{ cat /etc/resolv.conf /proc/net/route; ping -c1 -W3 10.0.2.2; for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -m 3 http://10.0.2.100/ && break; sleep 1; done; } > "\$HOME/net.probe" 2>&1'
 bind[netprobe]		= MOD+Shift+F10
 # TEST STICK, the internet (verify-appliance-web.sh, a test of its own: it
 # needs the box online): MOD+Shift+F11 records a real name looked up

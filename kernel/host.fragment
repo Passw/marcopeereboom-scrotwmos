@@ -56,7 +56,18 @@ CONFIG_CMDLINE_BOOL=y
 # ramfs both parse mode=.  A "sysctl." argument is written to /proc/sys by
 # do_sysctl_args (fs/proc/proc_sysctl.c process_sysctl_arg), which
 # kernel_init calls before it runs /init (init/main.c).
-CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1"
+#
+# sysctl.net.ipv4.ping_group_range: ping in a session.  A session runs with
+# no capabilities from a nosuid root (no file caps), so ping cannot open a
+# raw socket; it opens an ICMP datagram socket, which the kernel allows only
+# to a gid in this range (net/ipv4/ping.c ping_init_sock), "1 0" -- none --
+# by default.  The range is the session gids, SESSION_UID_FLOOR (500000)
+# to the kernel's top gid, as far as session_uid_ok takes a session_uid:
+# not root, not the compositor's _swm, not the DHCP engine (499999).
+# regress/test_ping_range.sh holds the floor here to session_uid.h.
+# init_net's value, the dom0's: the host-network sessions share it.  The
+# quotes keep the space inside one argument (lib/cmdline.c next_arg).
+CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1 sysctl.net.ipv4.ping_group_range=\"500000 4294967294\""
 CONFIG_CMDLINE_OVERRIDE=y
 # And no second channel for boot parameters.  Bootconfig reads kernel
 # parameters from the initrd (init/main.c), with BOOT_CONFIG_FORCE even

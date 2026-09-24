@@ -33,7 +33,10 @@
  * above human users (UID_MAX 60000), above the default subuid ranges
  * (100000..199999), a round 500000 -- so 500001, 500002 read as what
  * they are.  The guest reads its number off the command line and
- * gates it on the same floor.
+ * gates it on the same floor.  The signed host command line
+ * (kernel/host.fragment) grants ICMP datagram sockets -- ping -- to gids
+ * from this floor up, so a session can ping and nothing below it can;
+ * regress/test_ping_range.sh holds the two together.
  */
 #define SESSION_UID_FLOOR	500000U
 
