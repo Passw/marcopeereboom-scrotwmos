@@ -36,6 +36,8 @@
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/monitor_keys.h"
+#include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_nat.h"
 #include "lib/libkeys/keys.h"
 
 #include <err.h>
@@ -131,6 +133,29 @@ static uid_t			monitor_compositor_uid;
 static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
+
+/* dhcp in dom0.conf; see privsep.h.  Default 0. */
+int				privsep_dhcp;
+
+/*
+ * The dom0's DHCP engine (monitor_dhcp_tick).  File scope: reap_sessions
+ * reaps the engine too, and says how it ended.
+ */
+static struct net_dhcp		monitor_dhcp = { .fd = -1, .pid = -1 };
+static int			monitor_dhcp_on;	/* dhcp = 1, PID 1 */
+static int			monitor_dhcp_closed;	/* uplink closed */
+static int			monitor_dhcp_maxidx;	/* 0: any NIC */
+static unsigned int		monitor_dhcp_fails;	/* ends, no lease */
+static long long		monitor_dhcp_start_ms, monitor_dhcp_next_ms;
+
+static long long
+monitor_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
 
 /* ------------------------------------------------------------------ */
 /* I/O helpers (monitor side)                                         */
@@ -742,6 +767,8 @@ reap_sessions(void)
 			note_compositor_exit(status);
 			continue;
 		}
+		if (net_dhcp_reaped(&monitor_dhcp, pid, status))
+			continue;	/* its socket's hang-up stops it */
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
@@ -1784,13 +1811,81 @@ static int	uevent_relay_open(void) { return (-1); }
 static void	uevent_relay_pump(int fd) { (void)fd; }
 #endif
 
+/*
+ * The dom0's wired address (net_dhcp; only a SWM_DOM0_DHCP build has it,
+ * elsewhere it is stubs), when dom0.conf says dhcp = 1 and the monitor is
+ * PID 1.  With no engine running, try again: the NIC may enumerate late
+ * (USB) or come back after an unplug (with allow_hotplug on; off, a NIC
+ * plugged in again is a new one).  An engine that ends without a lease,
+ * or a start that fails on a NIC, doubles the wait, up to
+ * MONITOR_DHCP_BACKOFF_MS, so a rogue server cannot keep the monitor
+ * restarting it.  With allow_hotplug off, the NICs there
+ * MONITOR_DHCP_COLDPLUG_MS after the monitor's start are the only ones it
+ * takes, whether an engine runs then or not: every NIC plugged in later
+ * has a higher index (the BadUSB default the uevent relay keeps for
+ * input).  Before the first address, the uplink is closed to connections
+ * opened from outside (net_nat_uplink_close); if it cannot be, there is
+ * no address.
+ */
+#define MONITOR_DHCP_RETRY_MS		5000
+#define MONITOR_DHCP_BACKOFF_MS		60000
+#define MONITOR_DHCP_COLDPLUG_MS	15000
+
+/* Wait longer each time, up to MONITOR_DHCP_BACKOFF_MS. */
+static void
+monitor_dhcp_backoff(void)
+{
+	long long	wait;
+
+	if (monitor_dhcp_fails < 16)
+		monitor_dhcp_fails++;
+	wait = (long long)MONITOR_DHCP_RETRY_MS << monitor_dhcp_fails;
+	if (wait > MONITOR_DHCP_BACKOFF_MS)
+		wait = MONITOR_DHCP_BACKOFF_MS;
+	monitor_dhcp_next_ms = monitor_now_ms() + wait;
+}
+
+static void
+monitor_dhcp_tick(void)
+{
+	long long	now = monitor_now_ms();
+
+	if (!monitor_dhcp_on)
+		return;
+	if (!privsep_allow_hotplug && monitor_dhcp_maxidx == 0 &&
+	    now >= monitor_dhcp_start_ms + MONITOR_DHCP_COLDPLUG_MS)
+		monitor_dhcp_maxidx = net_dhcp_ifindex_max();
+	if (monitor_dhcp.fd >= 0 || now < monitor_dhcp_next_ms)
+		return;
+	monitor_dhcp_next_ms = now + MONITOR_DHCP_RETRY_MS;
+	if (!monitor_dhcp_closed) {
+		if (net_nat_uplink_close() != 0) {
+			warnx("monitor: dhcp: cannot close the uplink; no "
+			    "address");
+			monitor_dhcp_on = 0;
+			return;
+		}
+		monitor_dhcp_closed = 1;
+	}
+	/* No NIC to take (-2) is quiet; a failure on one backs off. */
+	if (net_dhcp_start(&monitor_dhcp, NULL, monitor_dhcp_maxidx) == -1)
+		monitor_dhcp_backoff();
+}
+
+/* The engine is done (it ended, or broke the protocol): stop it, wait. */
+static void
+monitor_dhcp_ended(void)
+{
+	net_dhcp_stop(&monitor_dhcp);
+	monitor_dhcp_backoff();
+}
+
 static void
 monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[4];
+	struct pollfd		pfd[5];
 	struct helper_cmd	cmd;
-	struct timespec		ts;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
 	int			child_gone;	/* broke on compositor EOF/HUP */
@@ -1806,6 +1901,20 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	 * fatal to the monitor.
 	 */
 	uevent_fd = uevent_relay_open();
+
+	/*
+	 * The wired address: only when dom0.conf asks (dhcp = 1), and only as
+	 * PID 1, the appliance -- a dev run's monitor must never take the
+	 * host's NIC or its resolver file.  The resolver file is written
+	 * empty before any session can bind it.
+	 */
+	monitor_dhcp_on = privsep_dhcp && getpid() == 1 &&
+	    net_dhcp_init(&monitor_dhcp, NET_DHCP_RESOLV) == 0;
+	if (privsep_dhcp && getpid() == 1 && !monitor_dhcp_on)
+		warnx("monitor: dhcp = 1, but no DHCP client in this build or "
+		    "no resolver file: no address");
+	monitor_dhcp_start_ms = monitor_now_ms();
+	monitor_dhcp_next_ms = monitor_dhcp_start_ms;
 
 	/*
 	 * Take the console, if the launcher told us there is one.
@@ -1846,9 +1955,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 
 	for (;;) {
 		if (monitor_quit) {
-			(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-			now_ms = (long long)ts.tv_sec * 1000 +
-			    ts.tv_nsec / 1000000;
+			now_ms = monitor_now_ms();
 			if (!quit_forwarded) {
 				quit_forwarded = 1;
 				quit_deadline_ms = now_ms +
@@ -1892,8 +1999,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		pfd[3].fd = uevent_fd;		/* -1 => poll ignores it */
 		pfd[3].events = POLLIN;
 		pfd[3].revents = 0;
+		monitor_dhcp_tick();
+		pfd[4].fd = monitor_dhcp.fd;	/* -1 => poll ignores it */
+		pfd[4].events = POLLIN;
+		pfd[4].revents = 0;
 
-		nfds = poll(pfd, 4, 1000);	/* 1s timeout for SIGCHLD */
+		nfds = poll(pfd, 5, 1000);	/* 1s timeout for SIGCHLD */
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -1921,6 +2032,14 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		 * monitor (only armed when allow_hotplug=1). */
 		if (uevent_fd >= 0 && (pfd[3].revents & POLLIN))
 			uevent_relay_pump(uevent_fd);
+
+		/* A lease from the DHCP engine, or its end. */
+		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {
+			if (net_dhcp_dispatch(&monitor_dhcp) != 0)
+				monitor_dhcp_ended();
+			else if (monitor_dhcp.bound)
+				monitor_dhcp_fails = 0;
+		}
 
 		/*
 		 * One client at a time: the compositor.  A second
@@ -2021,6 +2140,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 
 	if (uevent_fd >= 0)
 		(void)close(uevent_fd);
+	net_dhcp_stop(&monitor_dhcp);
 
 	/*
 	 * If we broke on the compositor's EOF/HUP before reap_sessions()

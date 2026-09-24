@@ -30,13 +30,6 @@
 #include <string.h>
 #include <unistd.h>
 
-/*
- * The shared-address block the guests carve /30s from: 100.64.0.0/10
- * (RFC 6598), chosen so a guest subnet never collides with the host's
- * own RFC 1918 LAN.
- */
-#define NET_TAP_BASE	0x64400000U	/* 100.64.0.0 */
-
 int
 net_tap_plan(uint32_t index, struct net_tap *nt)
 {
@@ -57,29 +50,29 @@ net_tap_plan(uint32_t index, struct net_tap *nt)
 	return (0);
 }
 
-/* Zero an ifreq and point it at the named interface. */
-static void
-tap_ifr(struct ifreq *ifr, const char *name)
+/* Zero an ifreq and point it at the named interface (net_tap.h). */
+void
+net_ifr(struct ifreq *ifr, const char *name)
 {
 	memset(ifr, 0, sizeof(*ifr));
 	(void)strlcpy(ifr->ifr_name, name, sizeof(ifr->ifr_name));
 }
 
-/* The same, then set an IPv4 address into the ifreq's address field. */
-static void
-tap_addr(struct ifreq *ifr, const char *name, uint32_t addr)
+/* The same, then set an IPv4 address (host order) into its address field. */
+void
+net_ifr_addr(struct ifreq *ifr, const char *name, uint32_t addr)
 {
 	struct sockaddr_in	*sin;
 
-	tap_ifr(ifr, name);
+	net_ifr(ifr, name);
 	sin = (struct sockaddr_in *)&ifr->ifr_addr;
 	sin->sin_family = AF_INET;
 	sin->sin_addr.s_addr = htonl(addr);
 }
 
-/* Write "1\n" to a per-interface sysctl.  `absent_ok` tolerates ENOENT. */
-static int
-net_tap_sysctl1(const char *dir, const char *ifname, const char *leaf,
+/* Write "1\n" to a per-interface sysctl (net_tap.h). */
+int
+net_if_sysctl1(const char *dir, const char *ifname, const char *leaf,
     int absent_ok)
 {
 	char	path[160];
@@ -107,7 +100,7 @@ net_tap_open(struct net_tap *nt)
 	fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
 	if (fd == -1)
 		return (-1);
-	tap_ifr(&ifr, nt->ifname);
+	net_ifr(&ifr, nt->ifname);
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
 	if (ioctl(fd, TUNSETIFF, &ifr) == -1)
 		goto fail;
@@ -115,13 +108,13 @@ net_tap_open(struct net_tap *nt)
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (s == -1)
 		goto fail;
-	tap_addr(&ifr, nt->ifname, nt->host_addr);
+	net_ifr_addr(&ifr, nt->ifname, nt->host_addr);
 	if (ioctl(s, SIOCSIFADDR, &ifr) == -1)
 		goto fail_s;
-	tap_addr(&ifr, nt->ifname, nt->netmask);
+	net_ifr_addr(&ifr, nt->ifname, nt->netmask);
 	if (ioctl(s, SIOCSIFNETMASK, &ifr) == -1)
 		goto fail_s;
-	tap_ifr(&ifr, nt->ifname);
+	net_ifr(&ifr, nt->ifname);
 	if (ioctl(s, SIOCGIFFLAGS, &ifr) == -1)
 		goto fail_s;
 	ifr.ifr_flags |= IFF_UP;
@@ -135,8 +128,8 @@ net_tap_open(struct net_tap *nt)
 	 * tap: guests are IPv4-only, routed and NAT'd, so a v6 path would be
 	 * an unfiltered way to the host and other guests.
 	 */
-	if (net_tap_sysctl1("ipv4", nt->ifname, "rp_filter", 0) != 0 ||
-	    net_tap_sysctl1("ipv6", nt->ifname, "disable_ipv6", 1) != 0)
+	if (net_if_sysctl1("ipv4", nt->ifname, "rp_filter", 0) != 0 ||
+	    net_if_sysctl1("ipv6", nt->ifname, "disable_ipv6", 1) != 0)
 		goto fail;
 	nt->fd = fd;
 	return (0);

@@ -79,6 +79,7 @@ conf_atoi(const char *s, int dflt)
 extern struct swm_ctx	*ctx;	/* for per-screen iteration */
 extern bool		allow_hotplug;
 extern bool		boot_log;
+extern bool		dom0_dhcp;
 extern char		*bar_argv[];
 extern bool		bar_action_expand;
 extern bool		bar_at_bottom;
@@ -678,6 +679,7 @@ layout_order_reset(void)
 enum {
 	SWM_S_ALLOW_HOTPLUG,
 	SWM_S_BOOT_LOG,
+	SWM_S_DHCP,
 	SWM_S_BAR_ACTION,
 	SWM_S_BAR_ACTION_EXPAND,
 	SWM_S_BAR_AT_BOTTOM,
@@ -789,6 +791,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		break;
 	case SWM_S_BOOT_LOG:
 		boot_log = (conf_atoi(value, 0) != 0);
+		break;
+	case SWM_S_DHCP:
+		dom0_dhcp = (conf_atoi(value, 0) != 0);
 		break;
 	case SWM_S_BAR_ACTION:
 		free(bar_argv[0]);
@@ -1582,6 +1587,7 @@ setconfenv(uint8_t asop, const char *selector, const char *value,
 struct config_option configopt[] = {
 	{ "allow_hotplug",			setconfvalue,		SWM_S_ALLOW_HOTPLUG },
 	{ "boot_log",				setconfvalue,		SWM_S_BOOT_LOG },
+	{ "dhcp",				setconfvalue,		SWM_S_DHCP },
 	{ "autorun",				setautorun,		0 },
 	{ "bar_action",				setconfvalue,		SWM_S_BAR_ACTION },
 	{ "bar_action_expand",			setconfvalue,		SWM_S_BAR_ACTION_EXPAND },

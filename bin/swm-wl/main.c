@@ -40,6 +40,7 @@
 #include <linux/input-event-codes.h>
 
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/privsep.h"
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
@@ -9267,7 +9268,7 @@ dom0_pid1_bringup(void)
 /*
  * Read one boolean key from the config, BEFORE privsep_init(), for the root
  * monitor: allow_hotplug (whether to run the uevent relay -- only it has
- * CAP_NET_ADMIN) and boot_log.  The full config is parsed later, in the
+ * CAP_NET_ADMIN), boot_log and dhcp.  The full config is parsed later, in the
  * compositor child, after the fork.  A deliberately tiny scan -- one key --
  * not a second parse of the whole file.  Fail closed: any open/parse trouble
  * leaves the key off.
@@ -9312,6 +9313,15 @@ main(int argc, char **argv)
 	struct wlr_compositor	*compositor;
 	const char		*socket;
 	int			 ch, drm_fd;
+
+#ifdef SWM_DOM0
+	/*
+	 * The monitor's DHCP engine is this binary exec'd again (net_dhcp.h):
+	 * a fresh image, none of the monitor's memory.  When argv names the
+	 * engine it runs and never returns; otherwise this returns at once.
+	 */
+	net_dhcp_engine_main(argc, argv);
+#endif
 
 	/*
 	 * One write(2) per log line.  Everything here logs through
@@ -9386,11 +9396,14 @@ main(int argc, char **argv)
 	if (getpid() == 1) {
 		extern int	privsep_allow_hotplug;
 		extern int	privsep_boot_log;
+		extern int	privsep_dhcp;
 
 		swm_is_pid1 = 1;
 		dom0_pid1_bringup();
 		/* Tell the monitor (pre-fork) whether to relay hotplug uevents. */
 		privsep_allow_hotplug = dom0_conf_early_bool("allow_hotplug");
+		/* And whether to take a wired address itself (net_dhcp). */
+		privsep_dhcp = dom0_conf_early_bool("dhcp");
 		/*
 		 * boot_log (test images): every log line -- ours, the monitor's,
 		 * the compositor's, the sessions' -- goes into the kernel log,

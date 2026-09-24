@@ -156,6 +156,10 @@ if [ "$FLAVOR" = host ]; then
 	fi
 	[ -n "${DOM0_HOSTNAME:-}" ] &&
 	    printf '%s\n' "$DOM0_HOSTNAME" > "$DOM0ROOT/etc/hostname"
+	# The resolver file, empty: the dom0's DHCP client (dhcp = 1) writes it
+	# in place, and a host-network container binds it read-only; with no
+	# DHCP it stays empty, and the bind still finds its source.
+	install -m 0644 /dev/null "$DOM0ROOT/etc/resolv.conf"
 	# The world's disk table (swm-wl PID-1 mounts it: container rootfs +
 	# swmdata).  fstab-like: <device> <mountpoint> <fstype> [ro|rw].
 	[ -n "${DOM0_FSTAB:-}" ] && {

@@ -49,9 +49,10 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision
+SESSION_TESTS = $(B)/test_session $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
+NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
 SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
 
@@ -139,6 +140,11 @@ $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
+# The dom0 DHCP client, built in: net_dhcp.c with SWM_DOM0_DHCP (the host
+# libsession has the stubs), net_tap and seccomp from libsession.
+$(B)/test_net_dhcp: test_net_dhcp.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ test_net_dhcp.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
 $(B)/test_dmcrypt: test_dmcrypt.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
@@ -179,6 +185,14 @@ $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 
 $(B)/net_udp: net_udp.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ net_udp.c
+
+# Helpers for the dom0 DHCP wire test (test_net_dhcp.sh, root): the
+# monitor side built in (SWM_DOM0_DHCP), and a scripted server.
+$(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ net_dhcp_run.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+$(B)/dhcp_serve: dhcp_serve.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
 
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
@@ -460,6 +474,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running net nat tests (live rule needs root) ==="
 	@$(B)/test_net_nat
 	@echo ""
+	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
+	@$(B)/test_net_dhcp
+	@echo ""
 	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
 	@$(B)/test_dmcrypt
 	@echo ""
@@ -684,7 +701,7 @@ check-musl-vmm:
 # shape, envp delivery, seccomp launch.  `make check` runs the same
 # binary unprivileged and skips them, which is honest but proves
 # nothing about them.  Here they must run, and FAIL_ON_SKIP says so.
-check-root: $(SESSION_TESTS) $(NET_ISO)
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP)
 	@echo "=== Running session unit tests as root ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo ""
@@ -696,6 +713,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO)
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
 	@sudo -n sh test_net_isolation.sh $(B)
+	@echo ""
+	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
+	@sudo -n env FAIL_ON_SKIP=1 sh test_net_dhcp.sh $(B)
 	@echo ""
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt

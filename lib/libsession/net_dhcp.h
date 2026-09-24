@@ -1,0 +1,194 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * net_dhcp -- the dom0's DHCPv4 client, in the dhcpleased shape.
+ *
+ * The root monitor picks the wired NIC, turns IPv6 off on it, brings it
+ * up, opens a raw packet socket bound to it and forks, and the child
+ * execs the binary again, with no environment, as the ENGINE
+ * (net_dhcp_engine_main): a fresh image, nothing of the monitor's memory.
+ * The engine drops to its own uid, enters an empty network namespace, and
+ * runs under a seccomp list of receive, send-with-no-address (so only on
+ * the bound NIC), poll, the clock and exit.  It speaks DHCP and parses
+ * every reply, and hands the monitor one fixed record per lease (struct
+ * net_dhcp_lease).  The monitor parses no packet: it checks the record
+ * and applies it with ioctls, the way net_tap addresses a tap, and writes
+ * the resolver file a container binds.
+ *
+ * Built only with SWM_DOM0_DHCP (the dom0 build's libsession).  Without
+ * it the entry points are stubs and there is no DHCP code in the binary.
+ */
+
+#ifndef _NET_DHCP_H_
+#define _NET_DHCP_H_
+
+#include <net/if.h>		/* IFNAMSIZ */
+#include <stdint.h>
+#include <sys/types.h>
+
+/* Where the dom0 monitor writes the resolver file. */
+#define NET_DHCP_RESOLV		"/etc/resolv.conf"
+
+/* argv[1] of a binary exec'd as the engine. */
+#define NET_DHCP_ENGINE_ARG	"--dhcp-engine"
+
+/* The name servers a lease carries at most. */
+#define NET_DHCP_DNS_MAX	3
+
+/*
+ * One record, engine to monitor.  Addresses are network byte order.
+ * BOUND carries a lease; LOST says the lease is gone (NAK or expiry).
+ */
+#define NET_DHCP_MAGIC		0x44484350U	/* "DHCP" */
+#define NET_DHCP_OP_BOUND	1U
+#define NET_DHCP_OP_LOST	2U
+struct net_dhcp_lease {
+	uint32_t	magic;
+	uint32_t	op;
+	uint32_t	addr;
+	uint32_t	mask;
+	uint32_t	router;		/* 0: no default route */
+	uint32_t	ndns;
+	uint32_t	dns[NET_DHCP_DNS_MAX];
+};
+
+/* The monitor's side of one engine. */
+struct net_dhcp {
+	int			fd;		/* engine socket; -1: none */
+	pid_t			pid;		/* the engine; -1: reaped */
+	char			ifname[IFNAMSIZ];
+	int			ifindex;
+	int			bound;		/* lease is applied */
+	struct net_dhcp_lease	lease;		/* the applied lease */
+	const char		*resolv;	/* resolver file path */
+};
+
+/*
+ * Called first thing in main() of a binary that runs net_dhcp_start: when
+ * argv says this is the engine, run it and never return; otherwise return
+ * at once.  Stub: returns.
+ */
+void	net_dhcp_engine_main(int argc, char *argv[]);
+
+/*
+ * Get ready and write an empty resolver file at `resolv`, so a session
+ * that binds it finds it before the first lease.  -1 when it cannot be
+ * written.  Stub: -1.
+ */
+int	net_dhcp_init(struct net_dhcp *nd, const char *resolv);
+
+/*
+ * Pick the NIC (`ifname`, or NULL for a wired physical one: with carrier
+ * first, then the lowest index), turn IPv6 off on it, bring it up and
+ * start the engine on it.  `max_ifindex` > 0 accepts only NICs whose index
+ * is at most that.  -2 when there is no NIC to take, -1 on a failure.
+ * Stub: -1.
+ */
+int	net_dhcp_start(struct net_dhcp *nd, const char *ifname,
+	    int max_ifindex);
+
+/*
+ * The highest interface index present now: every NIC that appears later
+ * gets a higher one.  0 on failure.  Stub: 0.
+ */
+int	net_dhcp_ifindex_max(void);
+
+/*
+ * Read one record from the engine, check it and apply it.  -1 when the
+ * engine is gone or broke the protocol: the caller stops it.  Stub: -1.
+ */
+int	net_dhcp_dispatch(struct net_dhcp *nd);
+
+/*
+ * A reaper saw `pid` exit: when it is this engine, log how and forget the
+ * pid, and return 1.  0 otherwise.  Stub: 0.
+ */
+int	net_dhcp_reaped(struct net_dhcp *nd, pid_t pid, int status);
+
+/*
+ * Close the engine's socket, kill and reap the engine, and remove the
+ * lease.  Stub: no-op.
+ */
+void	net_dhcp_stop(struct net_dhcp *nd);
+
+#ifdef SWM_DOM0_DHCP
+/*
+ * The engine's pieces, exposed for regress/test_net_dhcp.c.
+ */
+
+/* DHCP message types (option 53). */
+#define NET_DHCP_DISCOVER	1
+#define NET_DHCP_OFFER		2
+#define NET_DHCP_REQUEST	3
+#define NET_DHCP_ACK		5
+#define NET_DHCP_NAK		6
+
+/* A request the engine sends.  Addresses are network byte order. */
+struct net_dhcp_req {
+	int		type;		/* DISCOVER or REQUEST */
+	uint32_t	xid;
+	uint8_t		mac[6];
+	uint32_t	ciaddr;		/* renewing: the bound address */
+	uint32_t	reqip;		/* option 50; 0: none */
+	uint32_t	server;		/* option 54; 0: none */
+};
+
+/* A reply the engine parsed. */
+struct net_dhcp_reply {
+	int		type;		/* OFFER, ACK or NAK */
+	uint32_t	yiaddr;
+	uint32_t	server;		/* option 54 */
+	uint32_t	mask;		/* option 1; 0: absent */
+	uint32_t	router;		/* option 3, the first; 0: absent */
+	uint32_t	ndns;
+	uint32_t	dns[NET_DHCP_DNS_MAX];
+	uint32_t	lease;		/* option 51, seconds; 0: absent */
+	uint32_t	t1, t2;		/* options 58, 59; 0: absent */
+};
+
+/* The longest IP packet the engine builds or reads (IP + UDP + BOOTP). */
+#define NET_DHCP_PKT_MAX	1500
+
+/* Build the IPv4 + UDP + BOOTP bytes of `rq` into buf.  0 on overflow. */
+size_t	net_dhcp_build(uint8_t *buf, size_t len, const struct net_dhcp_req *rq);
+
+/*
+ * Parse one IPv4 packet as a reply to transaction `xid` for `mac`.  0 and
+ * `rp` filled when it is a well-formed OFFER, ACK or NAK; -1 otherwise.
+ * `csum_ready` 0 says the kernel has not filled the UDP checksum in yet
+ * (TP_STATUS_CSUMNOTREADY: a checksum-offloaded packet from this host, a
+ * veth or a virtio peer); the UDP checksum is then not checked.
+ */
+int	net_dhcp_parse(const uint8_t *pkt, size_t len, int csum_ready,
+	    uint32_t xid, const uint8_t mac[6], struct net_dhcp_reply *rp);
+
+/*
+ * The clocks of an ACK, in seconds: the lease clamped, then T1 and T2
+ * from the options when they fit inside it, else half and seven eighths.
+ */
+void	net_dhcp_timers(const struct net_dhcp_reply *rp, uint32_t *lease,
+	    uint32_t *t1, uint32_t *t2);
+
+/* The monitor's check of an engine record.  1: apply it; 0: refuse it. */
+int	net_dhcp_lease_valid(const struct net_dhcp_lease *l);
+
+/* Format the resolver file of a lease.  -1 when it does not fit. */
+int	net_dhcp_resolv_format(const struct net_dhcp_lease *l, char *buf,
+	    size_t len);
+#endif
+
+#endif

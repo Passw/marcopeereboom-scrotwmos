@@ -48,6 +48,14 @@ struct net_tap {
 	uint32_t	netmask;		/* 255.255.255.252 */
 };
 
+/*
+ * The shared-address block the guests carve /30s from: 100.64.0.0/10
+ * (RFC 6598), chosen so a guest subnet never collides with the host's
+ * own RFC 1918 LAN.  Host byte order.
+ */
+#define NET_TAP_BASE		0x64400000U	/* 100.64.0.0 */
+#define NET_TAP_BLOCK_MASK	0xFFC00000U	/* /10 */
+
 /* The most guests the block can address: 2^20 /30s in 100.64.0.0/10. */
 #define NET_TAP_MAX_INDEX	(1U << 20)
 
@@ -72,5 +80,21 @@ int	net_tap_forward_on(void);
 
 /* Close the tap, removing the interface.  Idempotent. */
 void	net_tap_close(struct net_tap *nt);
+
+/*
+ * An ifreq for the named interface, zeroed; the second form also sets
+ * an IPv4 address (host byte order) into its address field.  Shared
+ * with net_dhcp, which addresses the dom0's NIC the way a tap is.
+ */
+struct ifreq;
+void	net_ifr(struct ifreq *ifr, const char *name);
+void	net_ifr_addr(struct ifreq *ifr, const char *name, uint32_t addr);
+
+/*
+ * Write "1" to /proc/sys/net/<dir>/conf/<ifname>/<leaf>.  `absent_ok`
+ * tolerates a missing leaf (a kernel without IPv6).  -1 on failure.
+ */
+int	net_if_sysctl1(const char *dir, const char *ifname, const char *leaf,
+	    int absent_ok);
 
 #endif

@@ -25,10 +25,17 @@ CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I../..
 
+# The dom0 DHCP client (net_dhcp.c) is compiled in only with DOM0_DHCP=1,
+# which the dom0 build (scripts/appliance/mk-musl-swmwl.sh) sets.  Without
+# it net_dhcp.c is stubs: no DHCP code in the binary.
+ifeq ($(DOM0_DHCP),1)
+CFLAGS += -DSWM_DOM0_DHCP
+endif
+
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libsession
 
-SRCS = session.c session_uid.c session_caps.c seccomp.c seccomp_app.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c dmcrypt.c monitor_keys.c dom0_fstab.c
+SRCS = session.c session_uid.c session_caps.c seccomp.c seccomp_app.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c dmcrypt.c monitor_keys.c dom0_fstab.c net_dhcp.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
 OBJS += $(B)/sha256.o

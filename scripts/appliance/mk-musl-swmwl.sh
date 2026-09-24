@@ -28,12 +28,16 @@
 # usage: sudo sh scripts/appliance/mk-musl-swmwl.sh
 #   env: MUSLROOT   the musl chroot   (default ~/musl-dev)
 #        REPO       the source tree   (default: this checkout)
+#        DOM0_DHCP  1 (default): the dom0 DHCP client is built in
+#                   (lib/libsession/net_dhcp.c); 0: it is stubs
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 MUSLROOT=${MUSLROOT:-$_home/musl-dev}
 BD=/muslbuild				# BUILDDIR inside the chroot (= $MUSLROOT/muslbuild)
+DOM0_DHCP=${DOM0_DHCP:-1}
+case $DOM0_DHCP in 0|1) ;; *) echo "mk-musl-swmwl: DOM0_DHCP is 0 or 1" >&2; exit 1 ;; esac
 
 [ "$(id -u)" -eq 0 ] || { echo "mk-musl-swmwl: run as root (bind mounts + chroot)" >&2; exit 1; }
 [ -x "$MUSLROOT/usr/bin/gcc" ] || { echo "mk-musl-swmwl: no musl toolchain at $MUSLROOT (see commit 8c3f1c6)" >&2; exit 1; }
@@ -73,8 +77,11 @@ done
 chroot "$MUSLROOT" /bin/sh -eu -c '
 	cd /scrotwmos
 	unset LD_PRELOAD
+	# The knob picks what net_dhcp.o holds: rebuild it every time, so a
+	# change of DOM0_DHCP never links a stale one.
+	rm -f '"$BD"'/lib/libsession/net_dhcp.o
 	for l in libcompat libswm libbus libsession libkeys; do
-		make -C lib/$l BUILDDIR='"$BD"'
+		make -C lib/$l BUILDDIR='"$BD"' DOM0_DHCP='"$DOM0_DHCP"'
 	done
 	rm -rf '"$BD"'/bin/swm-wl/dom0
 	# The chroot has no wayland-scanner on PATH; the mkagent prefix built
@@ -117,6 +124,12 @@ WL=$MUSLROOT$BD/bin/swm-wl/dom0/swm-wl
 VMM=$MUSLROOT$BD/vmm/swm-vmm
 assert_dom0_bin "$WL" swm-wl
 assert_dom0_bin "$VMM" swm-vmm
+# The DHCP client is in swm-wl exactly when DOM0_DHCP says so (net_dhcp_parse
+# is extern only in a DHCP build).  nm must read the symbols at all, or an
+# absence would prove nothing.
+nm "$WL" 2>/dev/null | grep -q ' T main$' || { echo "mk-musl-swmwl: nm cannot read swm-wl's symbols" >&2; exit 1; }
+if nm "$WL" 2>/dev/null | grep -q ' T net_dhcp_parse$'; then _dhcp=1; else _dhcp=0; fi
+[ "$_dhcp" = "$DOM0_DHCP" ] || { echo "mk-musl-swmwl: swm-wl has the DHCP client: $_dhcp, DOM0_DHCP=$DOM0_DHCP" >&2; exit 1; }
 # The VMM's filter kills it on mmap, so its heap must be the brk heap and
 # musl's own allocator (which maps) must not be in the binary at all.
 if nm "$VMM" 2>/dev/null | grep -qE ' (__libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context)$'; then

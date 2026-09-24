@@ -79,6 +79,13 @@ extern int	privsep_allow_hotplug;
 extern int	privsep_boot_log;
 
 /*
+ * dhcp in dom0.conf (default 0): the root monitor takes a wired address
+ * itself (net_dhcp; only in a build with SWM_DOM0_DHCP, and only as PID 1).
+ * Set before privsep_init(), like privsep_allow_hotplug.  Fail closed.
+ */
+extern int	privsep_dhcp;
+
+/*
  * Fork and set up privilege separation.
  *
  * If euid == 0:
