@@ -96,7 +96,14 @@ else
 	[ -x "$SWMSTUB" ] || { echo "mk-appliance-iso: no swmstub at $SWMSTUB (make stub)" >&2; exit 1; }
 	[ -x "$MKKEYS" ]  || { echo "mk-appliance-iso: no mkkeys at $MKKEYS (make -C regress mkkeys)" >&2; exit 1; }
 	install -m 0644 "$SWMSTUB" "$STAGE/EFI/BOOT/BOOTX64.EFI"
-	# Per-world: a dom0.conf (hostname + bar color/name) -> a UKI -> a pair.
+	# One UKI; per world a config (dom0.conf with its bar color/name, no
+	# disks, its hostname) that mkkeys seals beside it (SWM_CONFDIR) and the
+	# stub serves over the image's defaults.
+	echo "mk-appliance-iso: building the UKI"
+	asuser sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
+	_wuki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
+	[ -n "$_wuki" ] || { echo "mk-appliance-iso: no UKI" >&2; exit 1; }
+	cp "$_wuki" "$UKIDIR/dom0.pe"
 	_pairs=""
 	_wi=0
 	for _u in $SWM_WORLDS; do
@@ -113,22 +120,21 @@ bar_font		= Terminus:style=Bold:pixelsize=20
 bar_color		= $_color
 bar_format		= $_u   %a %b %e  %H:%M %Z
 CONF
-		[ "$RUNUSER" != root ] && chown "$RUNUSER" "$CONFDIR/$_u.conf" 2>/dev/null || true
-		echo "mk-appliance-iso: building UKI for world '$_u' (host=$_u, bar $_color)"
-		asuser env DOM0_CONF="$CONFDIR/$_u.conf" DOM0_HOSTNAME="$_u" \
-		    sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
-		_wuki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
-		[ -n "$_wuki" ] || { echo "mk-appliance-iso: no UKI for '$_u'" >&2; exit 1; }
-		cp "$_wuki" "$UKIDIR/$_u.pe"
-		_pairs="$_pairs $_u $UKIDIR/$_u.pe"
+		: > "$CONFDIR/$_u.fstab"
+		printf '%s\n' "$_u" > "$CONFDIR/$_u.hostname"
+		[ "$RUNUSER" != root ] && chown "$RUNUSER" "$CONFDIR/$_u.conf" \
+		    "$CONFDIR/$_u.fstab" "$CONFDIR/$_u.hostname" 2>/dev/null || true
+		echo "mk-appliance-iso: world config for '$_u' (host=$_u, bar $_color)"
+		_pairs="$_pairs $_u $UKIDIR/dom0.pe"
 	done
 	# One keys.wrap (a slot per world) + each world's sealed blob, into STAGE.
 	# The passwords are inherited, never on argv (ps shows it): sudo
 	# keeps only the ones named.
-	_keep=; _i=0
+	_keep=SWM_CONFDIR; _i=0
+	export SWM_CONFDIR="$CONFDIR"
 	for _u in $SWM_WORLDS; do
 		_i=$((_i + 1))
-		_keep="$_keep${_keep:+,}SWM_WPASS$_i"
+		_keep="$_keep,SWM_WPASS$_i"
 	done
 	# shellcheck disable=SC2086
 	if [ "$RUNUSER" != root ]; then

@@ -71,7 +71,8 @@ trap cleanup EXIT INT TERM HUP
 # The world config: a container `work` whose rootfs is the ENCRYPTED image.
 # session_image is mutually exclusive with session_rootfs -- this is the only
 # line that differs from the plaintext verify-world.sh demo.
-cat > "$W/dom0.conf" <<CONF
+mkdir -p "$W/conf"
+cat > "$W/conf/$USER_.conf" <<CONF
 modkey			= Mod4
 session_default		= host
 bar_enabled		= 1
@@ -101,11 +102,13 @@ CONF
 # One data disk holds the image store: the FDE swmdata, found by its LUKS2
 # label, opened by the monitor (crypt) and mounted at /swmdata so the monitor
 # finds /swmdata/images/work (SESSION_IMAGE_ROOT).
-printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > "$W/dom0.fstab"
+printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > "$W/conf/$USER_.fstab"
+printf '%s\n' "$HOST" > "$W/conf/$USER_.hostname"
 
-echo "verify-world-encrypted[$USER_]: building sealed UKI (host=$HOST)"
-DOM0_CONF="$W/dom0.conf" DOM0_FSTAB="$W/dom0.fstab" DOM0_HOSTNAME="$HOST" \
-    sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null 2>&1 ||
+# The UKI is the one prebuilt image; the world config above rides beside it,
+# sealed (SWM_CONFDIR), and the stub serves it over the image's defaults.
+echo "verify-world-encrypted[$USER_]: building the UKI (world host=$HOST)"
+sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null 2>&1 ||
     { echo "verify-world-encrypted: mkkernel failed" >&2; exit 1; }
 UKI=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
 [ -n "$UKI" ] || { echo "verify-world-encrypted: no UKI" >&2; exit 1; }
@@ -115,7 +118,8 @@ cp "$UKI" "$W/$USER_.pe"
 # be formatted with the matching keys_data_key.
 mkdir -p "$W/esp/EFI/BOOT"
 cp "$STUB" "$W/esp/EFI/BOOT/BOOTX64.EFI"
-SWM_WPASS1="$PASS" SWM_MASTER_OUT1="$W/master.bin" SWM_DISK_OUT="$W/disk.key" \
+SWM_CONFDIR="$W/conf" SWM_WPASS1="$PASS" SWM_MASTER_OUT1="$W/master.bin" \
+    SWM_DISK_OUT="$W/disk.key" \
     "$MKKEYS" -m "$W/esp/keys.wrap" "$W/esp" "$USER_" "$W/$USER_.pe" ||
     { echo "verify-world-encrypted: mkkeys failed" >&2; exit 1; }
 

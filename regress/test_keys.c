@@ -576,6 +576,14 @@ test_handoff(void)
 }
 
 /* One newc header field (8 hex digits at off) as a number, -1 if not hex. */
+/* A little-endian 32-bit length frame, as keys_config_build writes it. */
+static size_t
+load_le32_t(const uint8_t *p)
+{
+	return ((size_t)p[0] | (size_t)p[1] << 8 | (size_t)p[2] << 16 |
+	    (size_t)p[3] << 24);
+}
+
 static long
 cpio_field(const uint8_t *hdr, size_t off)
 {
@@ -703,6 +711,240 @@ test_handoff_cpio(void)
 }
 
 /*
+ * A world's config (KEYS_BLOB_CONFIG): its name, per username like the boot
+ * blob; the plaintext codec, three le32-framed fields, each checked; and the
+ * archive the stub builds from it, three fixed files.  The name KATs were
+ * computed outside this code: sha512sum over 0x11*32 ||
+ * "swm-config-blob-name" || le64(len) || user, first 8 bytes.
+ */
+static void
+test_config(void)
+{
+	/* The dom0.conf entry: 110-byte header, its path + NUL, 2 pad. */
+	static const char	conf_hdr[] = "070701"
+	    "00000004"	/* ino */
+	    "000081A4"	/* mode: S_IFREG | 0644 */
+	    "00000000"	/* uid */
+	    "00000000"	/* gid */
+	    "00000001"	/* nlink */
+	    "00000000"	/* mtime */
+	    "00000006"	/* filesize: 6 */
+	    "00000000" "00000000" "00000000" "00000000"	/* devs */
+	    "00000018"	/* namesize: 24 */
+	    "00000000"	/* check */
+	    "etc/scrotwmos/dom0.conf";
+	static const uint8_t	want_pt[] = {
+		6, 0, 0, 0, 'a', ' ', '=', ' ', '1', '\n',
+		2, 0, 0, 0, 'x', '\n',
+		2, 0, 0, 0, 'w', '1'
+	};
+	struct keys_config	 c, back;
+	uint8_t			 master[KEYS_MASTER_LEN];
+	char			 na[KEYS_BLOB_NAME_LEN + 1];
+	char			 nb[KEYS_BLOB_NAME_LEN + 1];
+	char			 boot[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t			*pt, *big, *arc, *env, *opened;
+	uint8_t			 host[KEYS_CONFIG_HOST_MAX + 1];
+	size_t			 n, len, off, i;
+
+	memset(master, 0x11, sizeof(master));
+	check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marco", na) == 0 &&
+	    strcmp(na, "e327346d51bd2756") == 0, "world config: name KAT (marco)");
+	check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marcob", nb) == 0 &&
+	    strcmp(nb, "b52bec91a78136f8") == 0, "world config: name KAT (marcob)");
+	check(keys_blob_name(master, KEYS_BLOB_BOOT, "marco", boot) == 0 &&
+	    strcmp(boot, na) != 0, "world config: not the slot's boot name");
+	check(keys_blob_name(master, KEYS_BLOB_CONFIG, NULL, nb) == -1 &&
+	    nb[0] == '\0', "world config: a NULL user is refused");
+
+	if ((pt = malloc(KEYS_CONFIG_MAX + 1)) == NULL ||
+	    (big = calloc(1, KEYS_CONFIG_CONF_MAX + 1)) == NULL ||
+	    (arc = malloc(KEYS_CONFIG_CPIO_MAX + 1)) == NULL ||
+	    (env = malloc(KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD)) == NULL) {
+		check(0, "world config: malloc");
+		return;
+	}
+
+	/* The plaintext: exact bytes, and back. */
+	c.conf = (const uint8_t *)"a = 1\n";
+	c.conflen = 6;
+	c.fstab = (const uint8_t *)"x\n";
+	c.fstablen = 2;
+	c.host = (const uint8_t *)"w1";
+	c.hostlen = 2;
+	memset(pt, 0xee, KEYS_CONFIG_MAX + 1);
+	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
+	check(n == sizeof(want_pt) && eq(pt, want_pt, n) && pt[n] == 0xee,
+	    "world config: plaintext exact bytes, none past the end");
+	check(keys_config_build(&c, pt, n - 1) == 0,
+	    "world config: a short out is refused");
+	check(keys_config_parse(pt, n, &back) == 0 && back.conflen == 6 &&
+	    eq(back.conf, c.conf, 6) && back.fstablen == 2 &&
+	    eq(back.fstab, c.fstab, 2) && back.hostlen == 2 &&
+	    eq(back.host, c.host, 2), "world config: parses back field by field");
+
+	/* The parser: every frame error refused, the fields emptied. */
+	check(keys_config_parse(pt, n - 1, &back) == -1 && back.conf == NULL &&
+	    back.hostlen == 0, "world config: a truncated plaintext is refused");
+	pt[n] = 0;
+	check(keys_config_parse(pt, n + 1, &back) == -1,
+	    "world config: a trailing byte is refused");
+	for (off = 0; off < n; off += 4 + load_le32_t(pt + off)) {
+		(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
+		i = load_le32_t(pt + off);
+		pt[off] = (uint8_t)(n - off - 4 + 1);
+		pt[off + 1] = pt[off + 2] = pt[off + 3] = 0;
+		check(keys_config_parse(pt, n, &back) == -1,
+		    "world config: a field length one past the end is refused");
+		pt[off] = pt[off + 1] = pt[off + 2] = pt[off + 3] = 0xff;
+		check(keys_config_parse(pt, n, &back) == -1,
+		    "world config: a field length of 2^32-1 is refused");
+		pt[off] = (uint8_t)i;
+		pt[off + 1] = pt[off + 2] = pt[off + 3] = 0;
+	}
+	(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
+	pt[4] = '\0';
+	check(keys_config_parse(pt, n, &back) == -1,
+	    "world config: a NUL in dom0.conf is refused");
+	(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
+	pt[n - 1] = '/';
+	check(keys_config_parse(pt, n, &back) == -1,
+	    "world config: a '/' in the hostname is refused");
+	check(keys_config_parse(pt, 0, &back) == -1 &&
+	    keys_config_parse(NULL, n, &back) == -1 &&
+	    keys_config_parse(pt, n, NULL) == -1,
+	    "world config: empty and NULL input refused");
+
+	/* The field rules, at build. */
+	back = c;
+	back.hostlen = 0;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: an empty hostname is refused");
+	back.host = (const uint8_t *)"-w";
+	back.hostlen = 2;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a hostname starting '-' is refused");
+	back.host = (const uint8_t *)"w1\n";
+	back.hostlen = 3;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a newline in the hostname is refused");
+	memset(host, 'h', sizeof(host));
+	back.host = host;
+	back.hostlen = KEYS_CONFIG_HOST_MAX;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
+	    "world config: a KEYS_CONFIG_HOST_MAX hostname is taken");
+	back.hostlen = KEYS_CONFIG_HOST_MAX + 1;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: an over-long hostname is refused");
+	back = c;
+	memset(big, 'c', KEYS_CONFIG_CONF_MAX + 1);
+	back.conf = big;
+	back.conflen = KEYS_CONFIG_CONF_MAX + 1;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: an over-long dom0.conf is refused");
+	back.conflen = 0;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: an empty dom0.conf is refused");
+	back = c;
+	back.fstablen = 0;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 4 * 3 + 6 + 2,
+	    "world config: an empty fstab is a field of its own");
+	check(keys_config_build(NULL, pt, KEYS_CONFIG_MAX) == 0 &&
+	    keys_config_build(&c, NULL, KEYS_CONFIG_MAX) == 0,
+	    "world config: NULL arguments refused");
+
+	/* The archive: two directories, three fixed files, the trailer. */
+	memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
+	len = keys_config_cpio(&c, arc, KEYS_CONFIG_CPIO_MAX);
+	check(len == 116 + 124 + 136 + 8 + 136 + 4 + 124 + 4 + 124 &&
+	    len % 4 == 0, "world config cpio: 776 bytes, 4-aligned");
+	check(arc[len] == 0xee, "world config cpio: no byte past its length");
+	check(memcmp(arc, "070701", 6) == 0 && cpio_field(arc, 6) == 2 &&
+	    cpio_field(arc, 14) == 040755 && cpio_field(arc, 22) == 0 &&
+	    cpio_field(arc, 30) == 0 && cpio_field(arc, 54) == 0 &&
+	    strcmp((const char *)arc + 110, "etc") == 0,
+	    "world config cpio: etc, a root 0755 directory");
+	check(memcmp(arc + 116, "070701", 6) == 0 &&
+	    cpio_field(arc + 116, 6) == 3 &&
+	    cpio_field(arc + 116, 14) == 040755 &&
+	    cpio_field(arc + 116, 22) == 0 && cpio_field(arc + 116, 54) == 0 &&
+	    strcmp((const char *)arc + 116 + 110, "etc/scrotwmos") == 0,
+	    "world config cpio: etc/scrotwmos, a root 0755 directory");
+	off = 240;
+	check(sizeof(conf_hdr) == 134 && eq(arc + off,
+	    (const uint8_t *)conf_hdr, sizeof(conf_hdr)) &&
+	    arc[off + 134] == 0 && arc[off + 135] == 0,
+	    "world config cpio: the dom0.conf entry, exact bytes");
+	check(eq(arc + off + 136, c.conf, 6) && arc[off + 142] == 0 &&
+	    arc[off + 143] == 0, "world config cpio: dom0.conf data, zero-padded");
+	off += 144;
+	check(memcmp(arc + off, "070701", 6) == 0 &&
+	    cpio_field(arc + off, 6) == 5 && cpio_field(arc + off, 14) ==
+	    0100644 && cpio_field(arc + off, 22) == 0 &&
+	    cpio_field(arc + off, 54) == 2 &&
+	    strcmp((const char *)arc + off + 110,
+	    "etc/scrotwmos/dom0.fstab") == 0 &&
+	    eq(arc + off + 136, c.fstab, 2),
+	    "world config cpio: the fstab entry, root 0644, its data");
+	off += 136 + 4;
+	check(memcmp(arc + off, "070701", 6) == 0 &&
+	    cpio_field(arc + off, 6) == 6 && cpio_field(arc + off, 14) ==
+	    0100644 && cpio_field(arc + off, 54) == 2 &&
+	    strcmp((const char *)arc + off + 110, "etc/hostname") == 0 &&
+	    eq(arc + off + 124, c.host, 2),
+	    "world config cpio: the hostname entry, root 0644, its data");
+	off += 124 + 4;
+	check(off + 124 == len && memcmp(arc + off, "070701", 6) == 0 &&
+	    cpio_field(arc + off, 54) == 0 &&
+	    strcmp((const char *)arc + off + 110, "TRAILER!!!") == 0,
+	    "world config cpio: the trailer ends it");
+	back = c;
+	back.hostlen = 0;
+	memset(arc, 0xee, 16);
+	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) == 0 &&
+	    arc[0] == 0xee, "world config cpio: a bad field refused, out untouched");
+	check(keys_config_cpio(&c, arc, len - 1) == 0,
+	    "world config cpio: a short out is refused");
+
+	/* The largest config fits KEYS_CONFIG_CPIO_MAX exactly. */
+	memset(big, 'c', KEYS_CONFIG_CONF_MAX);
+	back.conf = big;
+	back.conflen = KEYS_CONFIG_CONF_MAX;
+	back.fstab = big;
+	back.fstablen = KEYS_CONFIG_FSTAB_MAX;
+	back.host = host;
+	back.hostlen = KEYS_CONFIG_HOST_MAX;
+	check(keys_config_cpio(&back, arc, KEYS_CONFIG_CPIO_MAX) ==
+	    KEYS_CONFIG_CPIO_MAX, "world config cpio: the largest is CPIO_MAX");
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
+	    KEYS_CONFIG_MAX, "world config: the largest is KEYS_CONFIG_MAX");
+
+	/* Sealed under its name, as mkkeys writes and the stub opens it. */
+	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
+	len = keys_blob_seal(master, na, pt, n, env,
+	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);
+	check(len == n + KEYS_BLOB_OVERHEAD, "world config: sealed");
+	check(keys_blob_open(master, na, env, len, &opened, &i) == 0 &&
+	    i == n && keys_config_parse(opened, i, &back) == 0 &&
+	    back.hostlen == 2 && eq(back.host, c.host, 2),
+	    "world config: opens and parses back");
+	len = keys_blob_seal(master, na, pt, n, env,
+	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);
+	check(keys_blob_open(master, boot, env, len, &opened, &i) != 0,
+	    "world config: does not open under the boot name");
+	len = keys_blob_seal(master, na, pt, n, env,
+	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);
+	check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marcob", nb) == 0 &&
+	    keys_blob_open(master, nb, env, len, &opened, &i) != 0,
+	    "world config: slot A's does not open as slot B's");
+
+	free(pt);
+	free(big);
+	free(arc);
+	free(env);
+}
+
+/*
  * D2 A/B slots: two usernames on ONE master.  The boot-blob name binds the
  * username, so marco (slot A) and marcob (slot B) find different boot
  * images; the disk blob and the session data key are per master, so both
@@ -819,6 +1061,8 @@ main(void)
 	test_handoff_cpio();
 	/* M7 D2: A/B slots on one master */
 	test_ab_slots();
+	/* The lay-down: a sealed config per world */
+	test_config();
 
 	/* --- AEAD directly (with associated data) --- */
 	{

@@ -49,7 +49,8 @@
  * being mutually NON-PREFIX (no label a prefix of another).  That holds today
  * (they diverge within the first few bytes; "swm-screen-salt", "swm-data-key"
  * and "swm-disk-blob-name" share only "swm-" or "swm-d", none a prefix of
- * another).  KEEP IT SO: never add a label that is a prefix of an existing
+ * another; "swm-config-blob-name" and "swm-home-blob-name" diverge after
+ * "swm-").  KEEP IT SO: never add a label that is a prefix of an existing
  * one -- a prefix would let attacker-controlled data reconstruct the longer
  * label's input stream and cross domains.
  * (screen_salt_label and disk_name_label frame only the master, no attacker
@@ -59,11 +60,13 @@
 static const char blob_name_label[] = "swmstub-blob-name";
 static const char disk_name_label[] = "swm-disk-blob-name";
 static const char home_name_label[] = "swm-home-blob-name";
-/* keys_blob_name sizes its buffer by blob_name_label: the others must fit. */
-_Static_assert(sizeof(disk_name_label) <= sizeof(blob_name_label) + 8 +
-    KEYS_WORLD_USER_MAX, "the disk label fits keys_blob_name's buffer");
-_Static_assert(sizeof(home_name_label) <= sizeof(blob_name_label) + 8 +
-    KEYS_WORLD_USER_MAX, "the home label fits keys_blob_name's buffer");
+static const char config_name_label[] = "swm-config-blob-name";
+/* keys_blob_name sizes its buffer by the longest name label. */
+#define NAME_LABEL_MAX	sizeof(config_name_label)
+_Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
+    sizeof(disk_name_label) <= NAME_LABEL_MAX &&
+    sizeof(home_name_label) <= NAME_LABEL_MAX,
+    "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
 static const char screen_salt_label[] = "swm-screen-salt";
@@ -165,8 +168,8 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
     const char *user, char out[KEYS_BLOB_NAME_LEN + 1])
 {
 	static const char	hex[] = "0123456789abcdef";
-	uint8_t			buf[KEYS_MASTER_LEN + sizeof(blob_name_label) +
-				    8 + KEYS_WORLD_USER_MAX];
+	uint8_t			buf[KEYS_MASTER_LEN + NAME_LABEL_MAX + 8 +
+				    KEYS_WORLD_USER_MAX];
 	uint8_t			dg[KEYS_HASH_LEN];
 	size_t			llen, ulen, n = 0;
 	int			i;
@@ -176,7 +179,8 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * disk: name = SHA-512(master || label)[:8] -- one per master, so
 	 * both slots of an A/B world share it.  boot: name = SHA-512(master ||
 	 * label || le64(ulen) || user)[:8] -- the typed username picks the
-	 * slot's image.  The le64 frames the user as in keys_blob_key.
+	 * slot's image (D2).  config: the same, under its own label -- each
+	 * slot has its own config.  The le64 frames the user as in keys_blob_key.
 	 * The master is a uniform secret, so a hash suffices.
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME) {
@@ -193,13 +197,16 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 		n += KEYS_MASTER_LEN;
 		memcpy(buf + n, label, llen);
 		n += llen;
-	} else if (kind == KEYS_BLOB_BOOT) {
+	} else if (kind == KEYS_BLOB_BOOT || kind == KEYS_BLOB_CONFIG) {
+		const char	*label = kind == KEYS_BLOB_BOOT ?
+				    blob_name_label : config_name_label;
+
 		if (user == NULL || (ulen = strlen(user)) > KEYS_WORLD_USER_MAX)
 			return (-1);
-		llen = sizeof(blob_name_label) - 1;
+		llen = strlen(label);
 		memcpy(buf + n, master, KEYS_MASTER_LEN);
 		n += KEYS_MASTER_LEN;
-		memcpy(buf + n, blob_name_label, llen);
+		memcpy(buf + n, label, llen);
 		n += llen;
 		store_le64(buf + n, (uint64_t)ulen);
 		n += 8;
@@ -461,6 +468,156 @@ keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	(void)cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));
 	return (0);
+}
+
+/*
+ * One config field: text with no NUL (conf, fstab), or a hostname --
+ * [A-Za-z0-9.-], starting alnum, at least one byte.  At most max bytes.
+ */
+static int
+config_field_ok(const uint8_t *s, size_t len, size_t max, int host)
+{
+	size_t	i;
+	int	alnum;
+
+	if (len > max || (len > 0 && s == NULL) || (host && len == 0))
+		return (0);
+	for (i = 0; i < len; i++) {
+		if (!host) {
+			if (s[i] == '\0')
+				return (0);
+			continue;
+		}
+		alnum = (s[i] >= 'a' && s[i] <= 'z') ||
+		    (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9');
+		if (!alnum && (i == 0 || (s[i] != '.' && s[i] != '-')))
+			return (0);
+	}
+	return (1);
+}
+
+static int
+config_ok(const struct keys_config *c)
+{
+	return (c != NULL &&
+	    c->conflen > 0 &&
+	    config_field_ok(c->conf, c->conflen, KEYS_CONFIG_CONF_MAX, 0) &&
+	    config_field_ok(c->fstab, c->fstablen, KEYS_CONFIG_FSTAB_MAX, 0) &&
+	    config_field_ok(c->host, c->hostlen, KEYS_CONFIG_HOST_MAX, 1));
+}
+
+size_t
+keys_config_build(const struct keys_config *c, uint8_t *out, size_t outcap)
+{
+	const uint8_t	*f[3];
+	size_t		 fl[3], need, n = 0;
+	int		 i;
+
+	if (!config_ok(c) || out == NULL)
+		return (0);
+	f[0] = c->conf;
+	fl[0] = c->conflen;
+	f[1] = c->fstab;
+	fl[1] = c->fstablen;
+	f[2] = c->host;
+	fl[2] = c->hostlen;
+	need = 3 * 4 + fl[0] + fl[1] + fl[2];
+	if (outcap < need)
+		return (0);
+	for (i = 0; i < 3; i++) {
+		store_le32(out + n, (uint32_t)fl[i]);
+		n += 4;
+		if (fl[i] > 0)
+			memcpy(out + n, f[i], fl[i]);
+		n += fl[i];
+	}
+	return (n);
+}
+
+int
+keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c)
+{
+	const uint8_t	**f[3];
+	size_t		 *fl[3], n = 0, l;
+	int		  i;
+
+	if (c == NULL)
+		return (-1);
+	memset(c, 0, sizeof(*c));
+	if (pt == NULL)
+		return (-1);
+	f[0] = &c->conf;
+	fl[0] = &c->conflen;
+	f[1] = &c->fstab;
+	fl[1] = &c->fstablen;
+	f[2] = &c->host;
+	fl[2] = &c->hostlen;
+	for (i = 0; i < 3; i++) {
+		if (len - n < 4)
+			goto bad;
+		l = load_le32(pt + n);
+		n += 4;
+		if (l > len - n)
+			goto bad;
+		*f[i] = pt + n;
+		*fl[i] = l;
+		n += l;
+	}
+	if (n != len || !config_ok(c))
+		goto bad;
+	return (0);
+bad:
+	memset(c, 0, sizeof(*c));
+	return (-1);
+}
+
+size_t
+keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
+{
+	static const char *const	 dirs[2] = { KEYS_CONFIG_ETC_DIR,
+					    KEYS_CONFIG_CONF_DIR };
+	static const char *const	 names[3] = { KEYS_CONFIG_CONF_FILE,
+					    KEYS_CONFIG_FSTAB_FILE,
+					    KEYS_CONFIG_HOST_FILE };
+	const uint8_t			*f[3];
+	size_t				 fl[3], need = 0;
+	uint8_t				*p = out;
+	int				 i;
+
+	if (!config_ok(c) || out == NULL)
+		return (0);
+	f[0] = c->conf;
+	fl[0] = c->conflen;
+	f[1] = c->fstab;
+	fl[1] = c->fstablen;
+	f[2] = c->host;
+	fl[2] = c->hostlen;
+	for (i = 0; i < 2; i++)
+		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(dirs[i]) + 1);
+	for (i = 0; i < 3; i++)
+		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(names[i]) +
+		    1) + KEYS_CPIO_ALIGN(fl[i]);
+	need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER));
+	if (outcap < need)
+		return (0);
+	/*
+	 * The two directories, root, 0755; then three regular files,
+	 * root-owned, 0644.  Never a stored archive.
+	 */
+	for (i = 0; i < 2; i++)
+		p = cpio_entry(p, (uint32_t)(2 + i), 040755, 0, dirs[i],
+		    strlen(dirs[i]) + 1);
+	for (i = 0; i < 3; i++) {
+		p = cpio_entry(p, (uint32_t)(4 + i), 0100644, (uint32_t)fl[i],
+		    names[i], strlen(names[i]) + 1);
+		if (fl[i] > 0)
+			memcpy(p, f[i], fl[i]);
+		memset(p + fl[i], 0, KEYS_CPIO_ALIGN(fl[i]) - fl[i]);
+		p += KEYS_CPIO_ALIGN(fl[i]);
+	}
+	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
+	    sizeof(KEYS_CPIO_TRAILER));
+	return ((size_t)(p - out));
 }
 
 int

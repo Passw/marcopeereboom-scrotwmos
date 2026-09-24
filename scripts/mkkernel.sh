@@ -146,26 +146,14 @@ if [ "$FLAVOR" = host ]; then
 	"$_mkkm" "$_layout" > "$DOM0ROOT/etc/scrotwmos/keymap.xkb" ||
 	    die "mkkeymap failed for layout '$_layout'"
 
-	# Per-world override (the ISO/installer supplies these so each sealed
-	# world boots visibly distinct): DOM0_CONF replaces the package's
-	# dom0.conf (bar color/format), DOM0_HOSTNAME sets /etc/hostname, which
-	# swm-wl's PID-1 bringup applies with sethostname(2).
-	if [ -n "${DOM0_CONF:-}" ]; then
-		[ -f "$DOM0_CONF" ] || die "DOM0_CONF=$DOM0_CONF not found"
-		install -m 0644 "$DOM0_CONF" "$DOM0ROOT/etc/scrotwmos/dom0.conf"
-	fi
-	[ -n "${DOM0_HOSTNAME:-}" ] &&
-	    printf '%s\n' "$DOM0_HOSTNAME" > "$DOM0ROOT/etc/hostname"
+	# No world is baked in: one image serves every world.  A world's
+	# dom0.conf, dom0.fstab and /etc/hostname come from its sealed config,
+	# which the stub serves as an initrd over these defaults
+	# (keys_config_cpio); the package's dom0.conf is the default.
 	# The resolver file, empty: the dom0's DHCP client (dhcp = 1) writes it
 	# in place, and a host-network container binds it read-only; with no
 	# DHCP it stays empty, and the bind still finds its source.
 	install -m 0644 /dev/null "$DOM0ROOT/etc/resolv.conf"
-	# The world's disk table (swm-wl PID-1 mounts it: container rootfs +
-	# swmdata).  fstab-like: <device> <mountpoint> <fstype> [ro|rw].
-	[ -n "${DOM0_FSTAB:-}" ] && {
-		[ -f "$DOM0_FSTAB" ] || die "DOM0_FSTAB=$DOM0_FSTAB not found"
-		install -m 0644 "$DOM0_FSTAB" "$DOM0ROOT/etc/scrotwmos/dom0.fstab"
-	}
 
 	# The identity privsep drops the compositor to, and the mount points
 	# swm-wl's PID-1 bringup mounts onto.  /init is the static compositor.

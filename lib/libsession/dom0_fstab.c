@@ -18,9 +18,11 @@
  * dom0.fstab: the world's disks.  See dom0_fstab.h.  Moved out of swm-wl's
  * PID 1 so the root monitor can mount the crypt lines with the same parser.
  *
- * SECURITY: dom0.fstab MUST come only from the signed/measured UKI (mkkernel
- * bakes it in).  This parser mounts arbitrary devices as root; reading it from
- * any writable or unsigned location would be a mount-attacker-device hole.
+ * SECURITY: dom0.fstab MUST come only from the boot: the world's config, which
+ * the stub opens from a blob sealed under the world master and serves as an
+ * initrd (keys_config_cpio).  This parser mounts arbitrary devices as root;
+ * reading it from any location writable without the master would be a
+ * mount-attacker-device hole.
  * MS_NOSUID|MS_NODEV are FORCED on every mount: these disks carry a world's
  * data, and the root monitor + the _swm compositor share this mount namespace,
  * so a setuid bit or device node on a data disk must never be live here.

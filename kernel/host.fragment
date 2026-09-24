@@ -221,11 +221,16 @@ CONFIG_NLS_ISO8859_1=y
 # reset clears RAM.  That is the price, and it is accepted.
 CONFIG_RESET_ATTACK_MITIGATION=y
 
-# The boot handoff channel: swmstub serves a one-file cpio through LoadFile2
-# on the LINUX_EFI_INITRD_MEDIA device path; the EFI stub loads it as the
-# initrd (needs EFI_STUB, above, and BLK_DEV_INITRD) and the kernel unpacks
-# it after the built-in initramfs, then poisons and frees the initrd pages.
+# The boot handoff channel: swmstub serves two cpio archives, the world's
+# config then the handoff, through LoadFile2 on the LINUX_EFI_INITRD_MEDIA
+# device path; the EFI stub loads them as the initrd (needs EFI_STUB, above,
+# and BLK_DEV_INITRD) and the kernel unpacks them after the built-in
+# initramfs, then poisons and frees the initrd pages.
 CONFIG_BLK_DEV_INITRD=y
+# The world config and the handoff arrive only as that initrd; a forced
+# initramfs source would drop both.  Unselectable on x86 today; pinned for
+# a port where CMDLINE_FORCE makes it selectable.
+# CONFIG_INITRAMFS_FORCE is not set
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 

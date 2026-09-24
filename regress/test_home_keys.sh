@@ -43,9 +43,17 @@ trap 'rm -rf "$WORK"' EXIT
 trap 'exit 1' INT TERM HUP
 mkdir "$WORK/esp"
 for p in a b d r; do echo "payload $p" > "$WORK/$p"; done
+# Each slot's world config, which mkkeys seals beside its boot blob.
+mkdir "$WORK/conf"
+for u in marco marcob decoy rescue; do
+	printf 'session_default = host\n' > "$WORK/conf/$u.conf"
+	: > "$WORK/conf/$u.fstab"
+	printf '%s\n' "$u" > "$WORK/conf/$u.hostname"
+done
 
 # World 1 is A/B, 2 the decoy, 3 rescue.  Homes for 1 and 3 only.
-if env SWM_WPASS1=pa SWM_WPASS2=pb SWM_WPASS3=pd SWM_WPASS4=pr \
+if env SWM_CONFDIR="$WORK/conf" \
+    SWM_WPASS1=pa SWM_WPASS2=pb SWM_WPASS3=pd SWM_WPASS4=pr \
     SWM_HOME_OUT1="$WORK/ab.home.key" SWM_HOME_OUT3="$WORK/rescue.home.key" \
     "$MKKEYS" -m "$WORK/esp/keys.wrap" "$WORK/esp" \
     marco,marcob "$WORK/a,$WORK/b" decoy "$WORK/d" rescue "$WORK/r" \

@@ -265,11 +265,17 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
  * The context lives in static storage: the firmware keeps the protocol
  * pointers until the kernel calls ExitBootServices.  handoff_wipe runs on
  * every path that halts, so a failed boot leaves no archive behind.
+ *
+ * The buffer is two archives back to back: the world's config
+ * (config_build: its dom0.conf, fstab and hostname, over the image's
+ * defaults) and then the handoff.  The kernel unpacks them in turn.
  */
 static struct {
 	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* the kernel calls it as This */
 	int			live;
-	uint8_t			cpio[KEYS_HANDOFF_CPIO_LEN];
+	size_t			len;	/* the bytes of buf in use */
+	uint8_t			buf[KEYS_CONFIG_CPIO_MAX +
+				    KEYS_HANDOFF_CPIO_LEN];
 } handoff;
 
 static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
@@ -286,7 +292,8 @@ static EFI_GUID	lf2_guid = EFI_LOAD_FILE2_PROTOCOL_GUID;
 static void
 handoff_wipe(void)
 {
-	explicit_bzero(handoff.cpio, sizeof(handoff.cpio));
+	explicit_bzero(handoff.buf, sizeof(handoff.buf));
+	handoff.len = 0;
 	handoff.live = 0;
 }
 
@@ -310,12 +317,12 @@ handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
 		return (EFI_UNSUPPORTED);
 	if (!handoff.live)
 		return (EFI_NOT_FOUND);		/* consumed or wiped */
-	if (buf == NULL || *size < sizeof(handoff.cpio)) {
-		*size = sizeof(handoff.cpio);
+	if (buf == NULL || *size < handoff.len) {
+		*size = handoff.len;
 		return (EFI_BUFFER_TOO_SMALL);
 	}
-	memcpy(buf, handoff.cpio, sizeof(handoff.cpio));
-	*size = sizeof(handoff.cpio);
+	memcpy(buf, handoff.buf, handoff.len);
+	*size = handoff.len;
 	handoff_wipe();			/* the kernel holds the only copy */
 	return (EFI_SUCCESS);
 }
@@ -356,13 +363,52 @@ home_open(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 }
 
 /*
- * Build the archive.  The disk key (the same in every world) is sealed
- * per world on the ESP under a master-derived name, so open this world's
- * copy first; no disk blob means no handoff (the world has no data to
- * unlock).  Then the home key (home_open).  Every failure warns and
- * returns with the archive wiped; the caller boots on, and dom0 then keeps
- * its data shut.  Every other secret buffer is wiped before return.
- * handoff_offer serves the archive later.
+ * The world's config: its sealed blob, named from the master and the
+ * username (each slot has its own), opened, checked field by field
+ * (keys_config_parse), and laid as the first archive -- three fixed files,
+ * never a stored archive.  Every world has one; with none, or one that
+ * does not open or parse, the ESP was tampered with or the install is
+ * broken, and the image's defaults are no world's settings: -1, and the
+ * caller halts.
+ */
+static int
+config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const uint8_t master[KEYS_MASTER_LEN], const char *user)
+{
+	struct keys_config	 c;
+	char			 name[KEYS_BLOB_NAME_LEN + 1];
+	CHAR16			 name16[KEYS_BLOB_NAME_LEN + 1];
+	void			*blob;
+	UINTN			 blob_len, k;
+	uint8_t			*pt;
+	size_t			 len;
+
+	if (keys_blob_name(master, KEYS_BLOB_CONFIG, user, name) != 0)
+		return (-1);
+	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
+		name16[k] = (CHAR16)(unsigned char)name[k];
+	name16[KEYS_BLOB_NAME_LEN] = 0;
+	if (esp_read(image, st, name16, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD,
+	    &blob, &blob_len) != EFI_SUCCESS)
+		return (-1);
+	if (keys_blob_open(master, name, blob, blob_len, &pt, &len) == 0 &&
+	    keys_config_parse(pt, len, &c) == 0)
+		handoff.len = keys_config_cpio(&c, handoff.buf,
+		    KEYS_CONFIG_CPIO_MAX);
+	explicit_bzero(blob, blob_len);
+	st->BootServices->FreePool(blob);
+	return (handoff.len > 0 ? 0 : -1);
+}
+
+/*
+ * Build the handoff, after the config.  The disk key (D1: the same in
+ * every world) is sealed per world on the ESP under a master-derived name,
+ * so open this world's copy first; no disk blob means no handoff (the
+ * world has no data to unlock).  Then the home key (home_open).  Every
+ * failure warns and returns with no handoff laid (the config alone is
+ * served); the caller boots on, and dom0 then keeps its data shut.  Every
+ * other secret buffer is wiped before return.  handoff_offer serves the
+ * archive later.
  */
 static void
 handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
@@ -399,18 +445,16 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	if (rc != 0 || disk_len != KEYS_DISK_KEY_LEN)
 		puts16(st, u"** DISK KEY FAILED -- NO DATA UNLOCK **\r\n");
 	else if (keys_handoff_cpio(master, screen_hash, disk_key, home_key,
-	    handoff.cpio) != 0)
+	    handoff.buf + handoff.len) != 0)
 		puts16(st, u"** HANDOFF FAILED -- NO DATA UNLOCK **\r\n");
 	else
-		handoff.live = 1;
+		handoff.len += KEYS_HANDOFF_CPIO_LEN;
 	explicit_bzero(dblob, dblob_len);
 	st->BootServices->FreePool(dblob);
 	if (hblob != NULL) {
 		explicit_bzero(hblob, hblob_len);
 		st->BootServices->FreePool(hblob);
 	}
-	if (!handoff.live)
-		handoff_wipe();
 }
 
 /*
@@ -422,9 +466,10 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
  * device path and LoadFile2 on a new handle with
  * InstallMultipleProtocolInterfaces, which refuses a device path already
  * on a handle, and check that the lookup the kernel makes finds ours.  A
- * duplicate or a lookup that finds another handle halts too.  Any other
- * install failure installs nothing: the kernel boots with no initrd, and
- * dom0 keeps its data shut.  Called just before StartImage.
+ * duplicate or a lookup that finds another handle halts too.  So does any
+ * other install failure, and an archive not live: the kernel would boot
+ * with no initrd, so with no world config, and no world boots on the
+ * image's defaults.  Called just before StartImage.
  */
 static void
 handoff_offer(EFI_SYSTEM_TABLE *st)
@@ -439,20 +484,16 @@ handoff_offer(EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		halt();
 	}
-	if (!handoff.live)
-		return;
-	handoff.lf2.LoadFile = handoff_load_file;
-	s = bs->InstallMultipleProtocolInterfaces(&h, &dp_guid,
-	    (VOID *)&initrd_dp, &lf2_guid, &handoff.lf2, (VOID *)0);
-	if (s == EFI_ALREADY_STARTED) {
+	if (!handoff.live) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		halt();
 	}
+	handoff.lf2.LoadFile = handoff_load_file;
+	s = bs->InstallMultipleProtocolInterfaces(&h, &dp_guid,
+	    (VOID *)&initrd_dp, &lf2_guid, &handoff.lf2, (VOID *)0);
 	if (s != EFI_SUCCESS) {
-		puts16(st, u"** HANDOFF INSTALL FAILED -- "
-		    u"NO DATA UNLOCK **\r\n");
-		handoff_wipe();
-		return;
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
+		halt();
 	}
 	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
 	if (bs->LocateDevicePath(&lf2_guid, &dp, &found) != EFI_SUCCESS ||
@@ -543,6 +584,17 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 */
 	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;
 	explicit_bzero(pass, sizeof(pass));
+	/*
+	 * The world's config first (config_build).  Without it no world
+	 * boots: halt, with the text of any other failure after the unlock.
+	 */
+	if (rc >= 0 && config_build(image, st, master, user) != 0) {
+		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
+		explicit_bzero(master, sizeof(master));
+		explicit_bzero(screen_hash, sizeof(screen_hash));
+		stack_wipe();
+		halt();
+	}
 	if (rc >= 0) {
 		if (hashed)
 			handoff_build(image, st, master, screen_hash);
@@ -550,6 +602,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			puts16(st, u"** SCREEN HASH FAILED -- "
 			    u"NO DATA UNLOCK **\r\n");
 		explicit_bzero(screen_hash, sizeof(screen_hash));
+		handoff.live = 1;	/* the config, and the handoff if built */
 	}
 
 	if (rc < 0) {

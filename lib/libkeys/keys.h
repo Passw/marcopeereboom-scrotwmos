@@ -213,12 +213,18 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   under its master and the rescue world seals the same
  *                   key under its own, so rescue can open the A/B home and
  *                   a decoy (a VM, its home inside its image) never can.
+ *   KEYS_BLOB_CONFIG a world's config, one per username (like BOOT: the A
+ *                   and B slots each have their own): its dom0.conf,
+ *                   dom0.fstab and hostname, which one prebuilt image holds
+ *                   only as defaults.  The stub opens it and serves it
+ *                   beside the handoff (keys_config_cpio).
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
 #define KEYS_BLOB_BOOT		0
 #define KEYS_BLOB_DISK		1
 #define KEYS_BLOB_HOME		2
+#define KEYS_BLOB_CONFIG	3
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 /* The tools seal and open both keys through one buffer size. */
@@ -227,9 +233,9 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
 
 /*
  * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
- * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT (no
- * longer than KEYS_WORLD_USER_MAX) and must be NULL for KEYS_BLOB_DISK and
- * KEYS_BLOB_HOME.
+ * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT and
+ * KEYS_BLOB_CONFIG (no longer than KEYS_WORLD_USER_MAX) and must be NULL
+ * for KEYS_BLOB_DISK and KEYS_BLOB_HOME.
  * 0 on success; -1 on a bad kind or user, with out set to "".
  */
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
@@ -377,6 +383,63 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t *home_key, uint8_t out[KEYS_HANDOFF_CPIO_LEN]);
 
 /*
+ * A world's config (KEYS_BLOB_CONFIG): its dom0.conf, dom0.fstab and
+ * hostname.  The blob's plaintext is three fields, each le32(len) || bytes,
+ * in that order, and nothing after them.  conf and fstab are text: no NUL,
+ * and conf is not empty (every world names its session_default); the
+ * hostname is [A-Za-z0-9.-], 1 to KEYS_CONFIG_HOST_MAX bytes, starting
+ * alnum.  keys_config_build writes the plaintext (0 when a field does not
+ * pass, or outcap is short); keys_config_parse checks it and points c at
+ * the fields inside pt (-1 on any deviation).
+ *
+ * keys_config_cpio lays the archive the stub serves before the handoff: the
+ * two directories the files live in (root, 0755, so the archive does not
+ * rest on the image to have made them), then three regular files,
+ * root-owned, 0644, at fixed names -- the stub never passes a stored
+ * archive through -- then the trailer.  The kernel chowns and chmods a directory entry
+ * even when it exists, so the archive, not the image, sets /etc and
+ * /etc/scrotwmos to root 0755 at every boot: keep the image in step.  Both
+ * must be real directories in the image (a symlink would be replaced by an
+ * empty directory).  The kernel
+ * unpacks it after the image's own initramfs, so the world's files replace
+ * the image's defaults.  Returns the archive's length, 0 on a bad field
+ * or a short outcap.  Freestanding: the stub links all three.
+ */
+#define KEYS_CONFIG_CONF_MAX	16384
+#define KEYS_CONFIG_FSTAB_MAX	4096
+#define KEYS_CONFIG_HOST_MAX	63
+#define KEYS_CONFIG_MAX		(3 * 4 + KEYS_CONFIG_CONF_MAX + \
+				 KEYS_CONFIG_FSTAB_MAX + KEYS_CONFIG_HOST_MAX)
+#define KEYS_CONFIG_CONF_FILE	"etc/scrotwmos/dom0.conf"
+#define KEYS_CONFIG_FSTAB_FILE	"etc/scrotwmos/dom0.fstab"
+#define KEYS_CONFIG_HOST_FILE	"etc/hostname"
+#define KEYS_CONFIG_ETC_DIR	"etc"
+#define KEYS_CONFIG_CONF_DIR	"etc/scrotwmos"
+#define KEYS_CONFIG_CPIO_MAX \
+	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_CONF_MAX) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_FSTAB_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_FSTAB_MAX) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_HOST_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_HOST_MAX) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
+struct keys_config {
+	const uint8_t	*conf;
+	size_t		 conflen;
+	const uint8_t	*fstab;
+	size_t		 fstablen;
+	const uint8_t	*host;
+	size_t		 hostlen;
+};
+size_t	keys_config_build(const struct keys_config *c, uint8_t *out,
+	    size_t outcap);
+int	keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c);
+size_t	keys_config_cpio(const struct keys_config *c, uint8_t *out,
+	    size_t outcap);
+
+/*
  * The boot-blob envelope: a world's whole encrypted boot image on the ESP.
  * Length-prefixed, big-endian, deliberately minimal -- every field but the
  * ciphertext is fixed-size, so one length (ptlen) is all that is on the
@@ -438,8 +501,10 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
  * Generate an Ed25519 signing keypair (real entropy via getentropy).  Both
  * signing keys the appliance uses are made with this:
  *   - the BOOT key (the OS-roller's; signs UKIs; stashed offline), and
- *   - the ENDORSED CONFIG key (signs dom0.conf; its public half is baked into
- *     the boot-key-signed UKI, its private half lives only in rescue).
+ *   - the ENDORSED CONFIG key (designed to sign dom0.conf, its public half in
+ *     the boot-key-signed UKI, its private half only in rescue).  Unused
+ *     today: a world's dom0.conf is its sealed config blob, covered by the
+ *     world master only (open-questions.html, "sealed, not signed").
  * Config is signed and verified with the SAME generic primitives as a boot
  * image -- keys_image_sign / keys_image_verify below -- just under the endorsed
  * key instead of the release key; no separate config-signing code exists.

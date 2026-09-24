@@ -46,7 +46,14 @@ W=$(mktemp -d /var/tmp/swm-shotuki.XXXXXX)
 trap 'rm -rf "$W"' EXIT INT TERM HUP
 mkdir -p "$OUT" "$W/esp/EFI/BOOT"
 cp "$STUB" "$W/esp/EFI/BOOT/BOOTX64.EFI"
-"$MKKEYS" "$W/esp/keys.wrap" "$USER_NAME" "$PASS" "$BLOB" >/dev/null ||
+# The world config the stub serves over the image: the package default.
+mkdir -p "$W/conf"
+printf 'modkey = Mod1\nsession_default = host\nbar_font = Terminus:pixelsize=16\n' \
+    > "$W/conf/$USER_NAME.conf"
+: > "$W/conf/$USER_NAME.fstab"
+printf 'dom0uki\n' > "$W/conf/$USER_NAME.hostname"
+SWM_CONFDIR="$W/conf" "$MKKEYS" "$W/esp/keys.wrap" "$USER_NAME" "$PASS" \
+    "$BLOB" >/dev/null ||
 	{ echo "shot-dom0-uki: mkkeys seal failed" >&2; exit 1; }
 cp "$OVMF_VARS" "$W/vars.fd"
 

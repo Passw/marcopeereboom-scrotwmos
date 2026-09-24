@@ -33,6 +33,12 @@
  * does) and seals the signed payload there, in the same directory as
  * <outfile>, with the world's sealed disk-key blob beside it.
  *
+ * Every username that gets a boot blob also gets its world config blob
+ * (KEYS_BLOB_CONFIG): the dom0.conf, fstab and hostname the stub lays over
+ * the image's defaults.  They come from SWM_CONFDIR: <user>.conf,
+ * <user>.fstab and <user>.hostname.  The stub halts without one, so a
+ * payload without SWM_CONFDIR is refused.
+ *
  * The multi-world form (-m, see main) also takes an A/B world: one
  * master, two usernames, a boot blob per username, one disk blob.  A world
  * given SWM_HOME_OUT<n> also gets a random home-image key of its own, sealed
@@ -196,6 +202,87 @@ write_key_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	    envlen);
 }
 
+/*
+ * Seal <user>'s world config from SWM_CONFDIR into its blob,
+ * <dir>/<keys_blob_name(master, KEYS_BLOB_CONFIG, user)> -- exactly what
+ * the stub opens and lays over the image.  keys_config_build checks each
+ * field, so a config the stub would refuse is refused here.  The hostname
+ * file's one line loses its newline.
+ */
+static void
+write_config_blob(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
+    const char *user)
+{
+	struct keys_config	 c;
+	const char		*cdir = getenv("SWM_CONFDIR");
+	char			 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	uint8_t			*f[3], *pt, *env;
+	size_t			 fl[3], ptlen, envlen;
+	static const char *const ext[3] = { "conf", "fstab", "hostname" };
+	int			 fd, i, len;
+
+	if (getenv("MKKEYS_NOCONFIG") != NULL) {
+		printf("mkkeys: MKKEYS_NOCONFIG -- no config blob for '%s'\n",
+		    user);
+		return;
+	}
+	if (cdir == NULL || cdir[0] == '\0')
+		errx(2, "SWM_CONFDIR must name the world configs (the stub "
+		    "halts without one)");
+	for (i = 0; i < 3; i++) {
+		len = snprintf(path, sizeof(path), "%s/%s.%s", cdir, user,
+		    ext[i]);
+		if (len < 0 || (size_t)len >= sizeof(path))
+			errx(1, "config path too long");
+		f[i] = slurp(path, &fl[i]);
+	}
+	if (fl[2] > 0 && f[2][fl[2] - 1] == '\n')
+		fl[2]--;
+	c.conf = f[0];
+	c.conflen = fl[0];
+	c.fstab = f[1];
+	c.fstablen = fl[1];
+	c.host = f[2];
+	c.hostlen = fl[2];
+	/* One byte over, for MKKEYS_BADCONFIG below. */
+	if ((pt = malloc(KEYS_CONFIG_MAX + 1)) == NULL ||
+	    (env = malloc(KEYS_CONFIG_MAX + 1 + KEYS_BLOB_OVERHEAD)) == NULL)
+		err(1, "malloc");
+	if ((ptlen = keys_config_build(&c, pt, KEYS_CONFIG_MAX)) == 0)
+		errx(1, "%s/%s: a config the stub would refuse", cdir, user);
+	/*
+	 * TEST-ONLY negative control: one byte past the three fields, so the
+	 * blob opens (valid AEAD) but does not parse -- the stub's
+	 * keys_config_parse gate, end to end.
+	 */
+	if (getenv("MKKEYS_BADCONFIG") != NULL) {
+		pt[ptlen++] = 0;
+		printf("mkkeys: MKKEYS_BADCONFIG -- a byte past the fields\n");
+	}
+	if (keys_blob_name(master, KEYS_BLOB_CONFIG, user, name) != 0)
+		errx(1, "keys_blob_name (config, %s)", user);
+	if (dir != NULL && dir[0] != '\0')
+		len = snprintf(path, sizeof(path), "%s/%s", dir, name);
+	else
+		len = snprintf(path, sizeof(path), "%s", name);
+	if (len < 0 || (size_t)len >= sizeof(path))
+		errx(1, "config blob path too long");
+	envlen = keys_blob_seal(master, name, pt, ptlen, env,
+	    KEYS_CONFIG_MAX + 1 + KEYS_BLOB_OVERHEAD);
+	if (envlen == 0)
+		errx(1, "keys_blob_seal (config)");
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0 || write(fd, env, envlen) != (ssize_t)envlen)
+		err(1, "%s", path);
+	(void)close(fd);
+	for (i = 0; i < 3; i++)
+		free(f[i]);
+	free(pt);
+	free(env);
+	printf("mkkeys: config blob for '%s' -> %s (%zu bytes, sealed)\n",
+	    user, path, envlen);
+}
+
 /* Directory part of a path, into buf (empty string if none). */
 static void
 dir_of(const char *path, char *buf, size_t buflen)
@@ -252,8 +339,10 @@ add_world(struct keys_wrap *kw, const char *blobdir, const struct world *w,
 		if (keys_blob_name(master, KEYS_BLOB_BOOT, w->user[i],
 		    blobname) != 0)
 			errx(1, "keys_blob_name(%s)", w->user[i]);
-		if (w->payload[i] != NULL)
+		if (w->payload[i] != NULL) {
 			write_blob(blobdir, blobname, master, w->payload[i]);
+			write_config_blob(blobdir, master, w->user[i]);
+		}
 		/*
 		 * TEST/PROVISIONING ONLY: dump the world's raw master to a
 		 * file so a qemu-demo harness can format the world's LUKS2

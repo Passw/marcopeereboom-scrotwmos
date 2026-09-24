@@ -20,10 +20,10 @@
 #include <stdio.h>
 
 /*
- * The dom0 world disks, from /etc/scrotwmos/dom0.fstab (baked into the signed
- * UKI).  One line per disk: <device> <mountpoint> <fstype> [opts], opts a
- * comma word from {ro, noexec, crypt}.  <device> is a path or LABEL=<name>
- * (an XFS or a LUKS2 label; the dom0 has no udev).
+ * The dom0 world disks, from /etc/scrotwmos/dom0.fstab (the world's sealed
+ * config, served by the stub).  One line per disk: <device> <mountpoint>
+ * <fstype> [opts], opts a comma word from {ro, noexec, crypt}.  <device> is
+ * a path or LABEL=<name> (an XFS or a LUKS2 label; the dom0 has no udev).
  *
  * Two passes, one parser:
  *   - PID 1, before the privsep fork, mounts the plain lines

@@ -67,7 +67,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=9
+PLAN=10
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -122,8 +122,19 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # master -- the installer's provisioning path, exercised here as a fixture.
 # The world has a home key too (SWM_HOME_OUT1), so the stub's home path, the
 # handoff's home field and the monitor's held copy all run; the raw dump the
-# fixture writes is deleted at once, nothing here opens a home.
-SWM_WPASS1="$TEST_PASS" SWM_HOME_OUT1="$WORK/home.key" \
+# fixture writes is deleted at once, nothing here opens a home.  The world's
+# config (SWM_CONFDIR) is the package's dom0.conf, a bare host session, and
+# an fstab with one probe line: a device that does not exist.  The image
+# has no fstab, so the dom0's failed mount of the probe proves the stub's
+# archive reached the rootfs PID 1 reads.  That its files replace the
+# image's is the stick proof's to show: each world's bar color.
+mkdir -p "$WORK/conf"
+printf 'modkey = Mod1\nsession_default = host\nbar_font = Terminus:pixelsize=16\n' \
+    > "$WORK/conf/$TEST_USER.conf"
+PROBE_DEV=/dev/swm-config-probe
+printf '%s /srv/probe xfs ro\n' "$PROBE_DEV" > "$WORK/conf/$TEST_USER.fstab"
+printf 'hostboot\n' > "$WORK/conf/$TEST_USER.hostname"
+SWM_CONFDIR="$WORK/conf" SWM_WPASS1="$TEST_PASS" SWM_HOME_OUT1="$WORK/home.key" \
     "$MKKEYS" -m "$WORK/esp/keys.wrap" "$WORK/esp" "$TEST_USER" "$BLOB" \
 	|| { fail "mkkeys could not seal the host kernel onto the ESP"; tally_done; }
 rm -f "$WORK/home.key"
@@ -176,6 +187,12 @@ WHY=$(iommu_why "$LOG")
 	&& pass "the dom0 kernel runs VT-d strict, remapped, with no DMA fault" \
 	|| { grep -aE 'iommu:|DMAR' "$LOG" | head -20 | sed 's/^/    /'; \
 	     fail "the IOMMU: $WHY"; }
+
+# The world's config: its fstab, not the image's, is the one PID 1 read.
+grep -aqF "dom0 init: mount $PROBE_DEV" "$LOG" 2>/dev/null \
+	&& pass "the world's sealed config replaced the image's defaults" \
+	|| { grep -a 'dom0 init:' "$LOG" | head -10 | sed 's/^/    /'; \
+	     fail "the world's config did not reach the dom0"; }
 
 # The handoff: served as the initrd, unpacked, freed, consumed by the monitor.
 WHY=$(handoff_why "$LOG")

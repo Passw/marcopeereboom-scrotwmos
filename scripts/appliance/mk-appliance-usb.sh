@@ -18,21 +18,22 @@
 #
 # A single GPT disk, dd-able to a USB stick and bootable by UEFI:
 #   p1  ESP (FAT)  swmstub as BOOTX64.EFI + keys.wrap (a slot per username) +
-#                  each slot's sealed UKI + each world's sealed copy of the
-#                  disk key
+#                  the one UKI, sealed per slot, + each slot's sealed world
+#                  config + each world's sealed copy of the disk key
 #   p2  swmdata    LUKS2 FDE under the shared disk key, XFS inside:
 #                  images/<session> -- each world's session image, LUKS2
 #                  under keys_data_key(that world's master, <session>)
 # Worlds: ab (slot A marco, slot B marcob), decoy, rescue.  Each world has
 # its own master, so each opens swmdata but only its own image (a decoy
 # cannot open A/B's).  marco and marcob share the A/B master, so they
-# share the "ab" session image; the username only picks the UKI (its own
-# bar color and hostname).  rescue is a plain world until its tooling does.
+# share the "ab" session image; the username only picks the world config
+# (its own bar color and hostname) and the root image.  rescue is a plain
+# world until its tooling does.
 # ab and rescue run their session as a container; decoy runs its as a VM
-# (the musl swm-vmm and the signed guest-std kernel ride in every UKI, from
+# (the musl swm-vmm and the signed guest-std kernel ride in the UKI, from
 # the scrotwmos package), rooted on its decrypted image.
 #
-# The per-slot UKI build (mkkernel) runs as the invoking user (signify keys);
+# The one UKI build (mkkernel) runs as the invoking user (signify keys);
 # sealing, the images and assembly run as root.  Run under sudo -E so
 # SWM_WPASS* survive.
 #
@@ -93,8 +94,8 @@ IMGDIR=$(mktemp -d /var/tmp/swm-usb-img.XXXXXX)
 SRCMNT=$(mktemp -d /var/tmp/swm-usb-src.XXXXXX)
 MNT=$(mktemp -d /var/tmp/swm-usb-mnt.XXXXXX)
 LOOP=""
-chmod 0755 "$UKIDIR" "$CONFDIR"		# the user writes the UKIs and reads the confs
-[ "$RUNUSER" != root ] && chown "$RUNUSER" "$UKIDIR" "$CONFDIR" 2>/dev/null || true
+chmod 0755 "$UKIDIR"		# the user writes the UKI
+[ "$RUNUSER" != root ] && chown "$RUNUSER" "$UKIDIR" 2>/dev/null || true
 cleanup() {
 	mountpoint -q "$MNT" 2>/dev/null && umount "$MNT" 2>/dev/null || true
 	mountpoint -q "$SRCMNT" 2>/dev/null && umount "$SRCMNT" 2>/dev/null || true
@@ -108,13 +109,22 @@ trap cleanup EXIT INT TERM HUP
 mkdir -p "$STAGE/EFI/BOOT"
 install -m 0644 "$STUB" "$STAGE/EFI/BOOT/BOOTX64.EFI"
 
-# ---- per-slot sealed UKIs (mkkernel as the user) -------------------------
+# ---- the UKI (mkkernel as the user), and each slot's world config ----------
+# One prebuilt image serves every slot.  What made a slot its own -- its
+# dom0.conf, fstab and hostname -- is its world config, which mkkeys seals
+# beside the image (SWM_CONFDIR) and the stub serves over the image's
+# defaults.
+echo "mk-appliance-usb: building the UKI"
+asuser sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
+_uki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
+[ -n "$_uki" ] || { echo "mk-appliance-usb: no UKI" >&2; exit 1; }
+cp "$_uki" "$UKIDIR/dom0.pe"
 # Each slot boots its own root image, /swmdata/images/<root>, keyed
 # keys_data_key(master, <root>), and a world with a home mounts it at
 # /home/<session>.  A container mounts the decrypted root read-only; a VM
 # boots the signed guest-std kernel the dom0 package carries, with the
-# decrypted image as its virtio-blk root disk.  Each slot's UKI has its own bar
-# color and hostname.  _pairs gathers the mkkeys world specs ("a,b"
+# decrypted image as its virtio-blk root disk.  Each slot's config has its own
+# bar color and hostname.  _pairs gathers the mkkeys world specs ("a,b"
 # "pa,pb").
 _pairs=""; _cur=""; _wu=""; _wp=""; _sessions=""; _roots=""; _homes=""
 _nworld=0; _homeenv=""
@@ -226,18 +236,13 @@ CONF
 	# swmdata by its LUKS2 label (metal has no fixed /dev/vdN); the monitor
 	# opens it with the handed-off disk key.
 	printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > "$CONFDIR/$_user.fstab"
-	[ "$RUNUSER" != root ] && chown "$RUNUSER" "$CONFDIR/$_user.conf" "$CONFDIR/$_user.fstab" 2>/dev/null || true
-	echo "mk-appliance-usb: building UKI for '$_user' (world $_sess, bar $_color)"
-	asuser env DOM0_CONF="$CONFDIR/$_user.conf" DOM0_FSTAB="$CONFDIR/$_user.fstab" \
-	    DOM0_HOSTNAME="$_user" sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null
-	_uki=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
-	[ -n "$_uki" ] || { echo "mk-appliance-usb: no UKI for '$_user'" >&2; exit 1; }
-	cp "$_uki" "$UKIDIR/$_user.pe"
+	printf '%s\n' "$_user" > "$CONFDIR/$_user.hostname"
+	echo "mk-appliance-usb: world config for '$_user' (world $_sess, bar $_color)"
 	if [ "$_sess" = "$_cur" ]; then
-		_wu="$_wu,$_user"; _wp="$_wp,$UKIDIR/$_user.pe"
+		_wu="$_wu,$_user"; _wp="$_wp,$UKIDIR/dom0.pe"
 	else
 		[ -z "$_cur" ] || _pairs="$_pairs $_wu $_wp"
-		_cur=$_sess; _wu=$_user; _wp="$UKIDIR/$_user.pe"
+		_cur=$_sess; _wu=$_user; _wp="$UKIDIR/dom0.pe"
 		_sessions="$_sessions $_sess"
 	fi
 done
@@ -248,7 +253,7 @@ _pairs="$_pairs $_wu $_wp"
 # master dumped (TEST/PROVISIONING only, root 0700 dir, shredded on exit) so
 # its session image can be keyed from it.  The slots of an A/B world dump
 # the same master to the same file.
-_env="SWM_DISK_OUT=$KEYDIR/disk.key"
+_env="SWM_CONFDIR=$CONFDIR SWM_DISK_OUT=$KEYDIR/disk.key"
 # Each world's home key: random, sealed under that world's master, dumped
 # (TEST/PROVISIONING only) for the home image's format.
 _env="$_env$_homeenv"
@@ -338,6 +343,7 @@ losetup -d "$LOOP"; LOOP=""
 [ "$RUNUSER" != root ] && chown "$RUNUSER" "$OUT" 2>/dev/null || true
 
 echo "mk-appliance-usb: done -> $OUT ($(du -h "$OUT" | cut -f1))"
-echo "  ESP: swmstub + keys.wrap + sealed UKIs + disk-key blobs for: $SLOTS"
+echo "  ESP: swmstub + keys.wrap + per slot the sealed UKI and world config"
+echo "       + disk-key blobs for: $SLOTS"
 echo "  qemu-test it as ONE disk (verify-appliance-usb.sh), then dd to the USB"
 echo "  (verify the device first)."

@@ -9143,8 +9143,8 @@ capture_diagnostics(void)
  * or dev run of the dom0 build.
  */
 /*
- * Set the hostname from /etc/hostname (PID 1 owns it): it is the per-world
- * marker the sealed image carries, so each world boots with its own name.
+ * Set the hostname from /etc/hostname (PID 1 owns it): the world's, from its
+ * sealed config the stub serves, so each world boots with its own name.
  * Absent/empty file leaves the kernel default.
  */
 static void

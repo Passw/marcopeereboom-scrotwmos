@@ -22,15 +22,18 @@
  * test greps for, then returns to the stub (a real OS image would call
  * ExitBootServices and never return).
  *
- * It also takes the boot handoff the way the kernel's EFI stub does
+ * It also takes the stub's initrd the way the kernel's EFI stub does
  * (efi_load_initrd_dev_path): LocateDevicePath on the Linux initrd device
- * path, LoadFile2 for the size, then to fill.  It checks the archive shape
- * and proves the stub gave it once: a third call finds nothing.  It proves
- * the stub kept no copy: it follows its own LoadedImage ParentHandle to the
- * stub's loaded image and scans the stub's whole image (ImageBase,
- * ImageSize: code, data, the static archive) for the handoff payload and
- * for the master.  It checks that no handoff EFI variable exists.  It
- * prints verdicts only, never a handoff byte, and wipes its copy.
+ * path, LoadFile2 for the size, then to fill.  The initrd is two archives:
+ * the world's config (two directories and three fixed files, root, then a
+ * trailer), whose hostname it prints for the test to match, and the
+ * handoff when the stub built one.  It checks both shapes and proves the
+ * stub gave it once: a third call finds nothing.  It proves the stub kept
+ * no copy: it follows its own LoadedImage ParentHandle to the stub's
+ * loaded image and scans the stub's whole image (ImageBase, ImageSize:
+ * code, data, the static archive) for the handoff payload and for the
+ * master.  It checks that no handoff EFI variable exists.  It prints
+ * verdicts only, never a handoff byte, and wipes its copy.
  */
 #include "efi.h"
 #include "lib/libkeys/keys.h"
@@ -141,10 +144,116 @@ archive_ok(const UINT8 *buf)
 	    sizeof(KEYS_CPIO_TRAILER)));
 }
 
+/* One newc header field: 8 hex digits at off.  -1 if not hex. */
+static long
+field(const UINT8 *h, UINTN off)
+{
+	long	v = 0;
+	UINTN	i;
+	UINT8	c;
+
+	for (i = 0; i < 8; i++) {
+		c = h[off + i];
+		if (c >= '0' && c <= '9')
+			v = v * 16 + (c - '0');
+		else if (c >= 'A' && c <= 'F')
+			v = v * 16 + (c - 'A' + 10);
+		else
+			return (-1);
+	}
+	return (v);
+}
+
+static UINTN
+slen(const char *s)
+{
+	UINTN	n = 0;
+
+	while (s[n] != '\0')
+		n++;
+	return (n);
+}
+
+/* The world's hostname, from the config archive, for the verdict. */
+static CHAR16	cfg_host[KEYS_CONFIG_HOST_MAX + 1];
+
+/* The bytes from a to b are all zero (the newc padding). */
+static int
+zeros(const UINT8 *a, const UINT8 *b)
+{
+	for (; a < b; a++)
+		if (*a != 0)
+			return (0);
+	return (1);
+}
+
+/*
+ * The config archive at the front of the len bytes at buf: etc and
+ * etc/scrotwmos, root 0755 directories, then dom0.conf, dom0.fstab and
+ * hostname, root 0644 regular files, then the trailer.  Every header field
+ * is checked (ino 2..6 in order, the trailer's 0; uid, gid, mtime, the
+ * devices and the check all 0; nlink 1), and every pad is zero.  The
+ * hostname lands in cfg_host.  Returns the archive's length, 0 if it is
+ * not that archive.
+ */
+static UINTN
+config_len(const UINT8 *buf, UINTN len)
+{
+	static const char *const	 names[6] = { KEYS_CONFIG_ETC_DIR,
+					    KEYS_CONFIG_CONF_DIR,
+					    KEYS_CONFIG_CONF_FILE,
+					    KEYS_CONFIG_FSTAB_FILE,
+					    KEYS_CONFIG_HOST_FILE,
+					    KEYS_CPIO_TRAILER };
+	static const long		 modes[6] = { 040755, 040755,
+					    0100644, 0100644, 0100644, 0 };
+	UINTN				 off = 0, i, k, nsz, fsz;
+	const UINT8			*h;
+
+	for (i = 0; i < 6; i++) {
+		if (len - off < KEYS_CPIO_HDR_LEN)
+			return (0);
+		h = buf + off;
+		nsz = slen(names[i]) + 1;
+		if (!same(h, "070701", 6) ||
+		    field(h, 6) != (i < 5 ? (long)(2 + i) : 0) ||
+		    field(h, 14) != modes[i] || field(h, 22) != 0 ||
+		    field(h, 30) != 0 || field(h, 38) != 1 ||
+		    field(h, 46) != 0 || field(h, 62) != 0 ||
+		    field(h, 70) != 0 || field(h, 78) != 0 ||
+		    field(h, 86) != 0 || field(h, 94) != (long)nsz ||
+		    field(h, 102) != 0 ||
+		    (fsz = (UINTN)field(h, 54)) > len ||
+		    ((i < 2 || i == 5) && fsz != 0) ||
+		    len - off < KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz) ||
+		    !same(h + KEYS_CPIO_HDR_LEN, names[i], nsz) ||
+		    !zeros(h + KEYS_CPIO_HDR_LEN + nsz,
+		    h + KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz)))
+			return (0);
+		off += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz);
+		if (len - off < KEYS_CPIO_ALIGN(fsz) ||
+		    !zeros(buf + off + fsz, buf + off + KEYS_CPIO_ALIGN(fsz)))
+			return (0);
+		if (i == 4) {
+			if (fsz == 0 || fsz > KEYS_CONFIG_HOST_MAX)
+				return (0);
+			for (k = 0; k < fsz; k++)
+				cfg_host[k] = buf[off + k];
+			cfg_host[fsz] = 0;
+		}
+		off += KEYS_CPIO_ALIGN(fsz);
+	}
+	return (off);
+}
+
 /* Did the handoff carry a home key (its flags word)?  -1: not read. */
 static int	home_flag = -1;
 
-/* Take the handoff as the kernel does.  Returns the verdict to print. */
+/*
+ * Take the initrd as the kernel does: the config archive, then the
+ * handoff archive, or the config alone when the stub built no handoff.
+ * Returns the verdict to print.
+ */
 static const CHAR16 *
 take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
@@ -155,8 +264,8 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_LOAD_FILE2_PROTOCOL		*lf2;
 	EFI_HANDLE			 h;
 	UINT8				*buf;
-	UINTN				 size = 0;
-	int				 ok, held = -1;
+	UINTN				 size = 0, want, cfg = 0;
+	int				 ok, held = 0;
 
 	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
 	if (bs->LocateDevicePath(&lf2_guid, &dp, &h) != EFI_SUCCESS)
@@ -164,21 +273,25 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (bs->HandleProtocol(h, &lf2_guid, (VOID **)&lf2) != EFI_SUCCESS)
 		return (u"chainload_test: handoff FAIL no LoadFile2\r\n");
 	if (lf2->LoadFile(lf2, dp, 0, &size, (VOID *)0) !=
-	    EFI_BUFFER_TOO_SMALL || size != KEYS_HANDOFF_CPIO_LEN)
+	    EFI_BUFFER_TOO_SMALL || size == 0 ||
+	    size > KEYS_CONFIG_CPIO_MAX + KEYS_HANDOFF_CPIO_LEN)
 		return (u"chainload_test: handoff FAIL size query\r\n");
+	want = size;
 	if (bs->AllocatePool(EfiLoaderData, size, (VOID **)&buf) !=
 	    EFI_SUCCESS)
 		return (u"chainload_test: handoff FAIL AllocatePool\r\n");
 	ok = lf2->LoadFile(lf2, dp, 0, &size, buf) == EFI_SUCCESS &&
-	    size == KEYS_HANDOFF_CPIO_LEN && archive_ok(buf);
-	if (ok) {
-		const UINT8	*pl = buf + KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
-				    sizeof(KEYS_HANDOFF_FILE));
+	    size == want && (cfg = config_len(buf, size)) != 0 &&
+	    (size == cfg || (size - cfg == KEYS_HANDOFF_CPIO_LEN &&
+	    archive_ok(buf + cfg)));
+	if (ok && size > cfg) {
+		const UINT8	*pl = buf + cfg + KEYS_CPIO_ALIGN(
+				    KEYS_CPIO_HDR_LEN + sizeof(KEYS_HANDOFF_FILE));
 
 		held = stub_holds(st, image, pl);
 		home_flag = (pl[KEYS_HANDOFF_OFF_FLAGS] & KEYS_HANDOFF_HOME) != 0;
 	}
-	wipe(buf, KEYS_HANDOFF_CPIO_LEN);
+	wipe(buf, want);
 	bs->FreePool(buf);
 	if (!ok)
 		return (u"chainload_test: handoff FAIL fill or shape\r\n");
@@ -190,6 +303,9 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	size = 0;
 	if (lf2->LoadFile(lf2, dp, 0, &size, (VOID *)0) != EFI_NOT_FOUND)
 		return (u"chainload_test: handoff FAIL served twice\r\n");
+	if (want == cfg)
+		return (u"chainload_test: config initrd OK, no handoff, "
+		    u"served once\r\n");
 	return (u"chainload_test: handoff initrd OK, served once, "
 	    u"no copy in the stub image\r\n");
 }
@@ -204,6 +320,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	UINTN		size = 0;
 
 	say(st, take_handoff(image, st));
+	if (cfg_host[0] != 0) {
+		say(st, u"chainload_test: config hostname ");
+		say(st, cfg_host);
+		say(st, u"\r\n");
+	}
 	if (home_flag == 1)
 		say(st, u"chainload_test: handoff home key: yes\r\n");
 	else if (home_flag == 0)

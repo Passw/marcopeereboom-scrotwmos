@@ -49,7 +49,8 @@ trap 'rm -rf "$W"' EXIT INT TERM HUP
 
 # Per-world dom0.conf: a container `work` session on ws1, the app suite by
 # keybind, and the world's distinct hostname + bar color.
-cat > "$W/dom0.conf" <<CONF
+mkdir -p "$W/conf"
+cat > "$W/conf/$USER_.conf" <<CONF
 modkey			= Mod4
 session_default		= host
 bar_enabled		= 1
@@ -79,11 +80,14 @@ workspace_session[2]	= work
 CONF
 # The rootfs is rw for now (the container creates its pivot dirs); ro + an
 # overlay is the hardening step (OVERLAY_FS is in the kernel for it).
-printf '/dev/vdb /srv/session-root xfs rw\n/dev/vdc /srv/work xfs rw,noexec\n' > "$W/dom0.fstab"
+printf '/dev/vdb /srv/session-root xfs rw\n/dev/vdc /srv/work xfs rw,noexec\n' \
+    > "$W/conf/$USER_.fstab"
+printf '%s\n' "$HOST" > "$W/conf/$USER_.hostname"
 
-echo "verify-world[$USER_]: building sealed UKI (host=$HOST, bar $COLOR)"
-DOM0_CONF="$W/dom0.conf" DOM0_FSTAB="$W/dom0.fstab" DOM0_HOSTNAME="$HOST" \
-    sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null 2>&1 ||
+# The one UKI; the world config above is sealed beside it (SWM_CONFDIR),
+# and the stub serves it over the image's defaults.
+echo "verify-world[$USER_]: building the UKI (world host=$HOST, bar $COLOR)"
+sh "$REPO/scripts/mkkernel.sh" -f host >/dev/null 2>&1 ||
     { echo "verify-world[$USER_]: mkkernel failed" >&2; exit 1; }
 UKI=$(ls "$BUILD"/kernel/Image-host-* 2>/dev/null | grep -v '\.sig$' | head -1)
 [ -n "$UKI" ] || { echo "verify-world[$USER_]: no UKI" >&2; exit 1; }
@@ -91,7 +95,8 @@ cp "$UKI" "$W/$USER_.pe"
 
 mkdir -p "$W/esp/EFI/BOOT"
 cp "$STUB" "$W/esp/EFI/BOOT/BOOTX64.EFI"
-SWM_WPASS1="$PASS" "$MKKEYS" -m "$W/esp/keys.wrap" "$W/esp" "$USER_" "$W/$USER_.pe" ||
+SWM_CONFDIR="$W/conf" SWM_WPASS1="$PASS" "$MKKEYS" -m "$W/esp/keys.wrap" \
+    "$W/esp" "$USER_" "$W/$USER_.pe" ||
     { echo "verify-world[$USER_]: mkkeys failed" >&2; exit 1; }
 
 cp "$OVMF_VARS" "$W/vars.fd"

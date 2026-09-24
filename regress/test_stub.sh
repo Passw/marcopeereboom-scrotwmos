@@ -27,9 +27,11 @@
 # decrypts and authenticates it (keys_blob_open -- NaCl secretbox over the
 # whole image), and chainloads it (LoadImage/StartImage) -- proven by a
 # stand-in payload that mkkeys sealed and the stub opens, which prints a
-# marker.  The payload also takes the boot handoff the way the kernel's
-# EFI stub does (LoadFile2 on the Linux initrd device path), once, finds no
-# copy of it left in the stub's image, and finds no handoff EFI variable.
+# marker.  The payload also takes the stub's initrd the way the kernel's
+# EFI stub does (LoadFile2 on the Linux initrd device path), once: the
+# world's sealed config (its hostname must match) and the boot handoff.  It
+# finds no copy left in the stub's image, and no handoff EFI variable.  A
+# missing or tampered config halts the stub.
 # A wrong credential does not unlock (the negative control that proves the
 # crypto is really gating).  The password is never
 # echoed.  No disk, no root, no kvm.
@@ -53,7 +55,7 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=27
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
@@ -67,6 +69,16 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/stub.XXXXXX")
 cleanup() { rm -rf "$WORK" 2>/dev/null; }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+
+# The world config mkkeys seals beside each boot blob (SWM_CONFDIR): the
+# stub serves it ahead of the handoff, and halts without it.
+TEST_HOST=stubworld-7
+mkdir -p "$WORK/conf"
+printf 'modkey = Mod4\n' > "$WORK/conf/$TEST_USER.conf"
+printf 'LABEL=swmdata /swmdata xfs rw,noexec,crypt\n' > \
+    "$WORK/conf/$TEST_USER.fstab"
+printf '%s\n' "$TEST_HOST" > "$WORK/conf/$TEST_USER.hostname"
+export SWM_CONFDIR="$WORK/conf"
 
 # Removable-path ESP the firmware auto-boots (qemu's FAT emulation), plus a
 # real keys.wrap with one slot for TEST_USER/TEST_PASS.
@@ -123,6 +135,12 @@ grep -aqF "$HO_OK image" "$POK" 2>/dev/null &&
 	|| { grep -aE 'chainload_test: handoff|NO DATA UNLOCK' "$POK" | \
 	     sed 's/^/    /'; \
 	     fail "swmstub: the handoff initrd was not served once"; }
+
+# The world's config came first, and it is this world's.
+tr -d '\r' < "$POK" | grep -aqx "chainload_test: config hostname $TEST_HOST" \
+	&& pass "swmstub: the world's sealed config is served ahead of the handoff" \
+	|| { grep -a 'chainload_test' "$POK" | sed 's/^/    /'; \
+	     fail "swmstub: the world's config was not served"; }
 
 # This world has no home blob: the handoff says so.
 grep -aqF "chainload_test: handoff home key: no" "$POK" 2>/dev/null \
@@ -273,13 +291,70 @@ printf '\377' | dd of="$WORK/esp-badkeys/keys.wrap" bs=1 seek=0 count=1 \
 boot_fail badkeys "$WORK/esp-badkeys" "keys.wrap is corrupt" \
 	"a corrupt keys.wrap is refused"
 
-# A valid container but no boot blob at the derived name: unlock, then fail.
+# A valid container and config but no boot blob at the derived name:
+# unlock, then fail.  mkkeys names each blob it writes.
 mkdir -p "$WORK/esp-noblob/EFI/BOOT"
 cp "$STUB" "$WORK/esp-noblob/EFI/BOOT/BOOTX64.EFI"
 "$MKKEYS" "$WORK/esp-noblob/keys.wrap" "$TEST_USER" "$TEST_PASS" \
-	|| { fail "mkkeys (noblob) fixture"; tally_done; }
+	"$PAYLOAD" > "$WORK/noblob.mk" || { fail "mkkeys (noblob) fixture"; tally_done; }
+_b=$(sed -n 's/^mkkeys: boot blob -> \(.*\) (.*/\1/p' "$WORK/noblob.mk")
+[ -f "$_b" ] && rm -f "$_b" || { fail "mkkeys (noblob): no boot blob named"; tally_done; }
 boot_fail noblob "$WORK/esp-noblob" "cannot read boot image" \
 	"a missing boot image halts after unlock"
+
+# cfg_fail <tag> <knob> <human>: a world whose config is missing (knob
+# MKKEYS_NOCONFIG), sealed but unparseable (MKKEYS_BADCONFIG), or tampered
+# (no knob: a ciphertext byte flipped after sealing).  Every world has a
+# config, so each is tamper or a broken install: the stub halts with the
+# text of any failure after the unlock, and before it says ACCESS GRANTED
+# -- that is how the leg knows the config, not the boot image, stopped it.
+cfg_fail() {
+	_tag=$1; _knob=$2; _human=$3
+	mkdir -p "$WORK/esp-$_tag/EFI/BOOT"
+	cp "$STUB" "$WORK/esp-$_tag/EFI/BOOT/BOOTX64.EFI"
+	env ${_knob:+$_knob=1} "$MKKEYS" "$WORK/esp-$_tag/keys.wrap" \
+	    "$TEST_USER" "$TEST_PASS" "$PAYLOAD" > "$WORK/$_tag.mk" ||
+	    { fail "mkkeys ($_tag) fixture"; tally_done; }
+	if [ -z "$_knob" ]; then
+		_c=$(sed -n "s/^mkkeys: config blob for '$TEST_USER' -> \(.*\) (.*/\1/p" \
+		    "$WORK/$_tag.mk")
+		[ -f "$_c" ] || { fail "mkkeys ($_tag): no config blob named"; tally_done; }
+		_o=$(od -An -tu1 -j 60 -N 1 "$_c" | tr -d ' ')
+		printf "\\$(printf %03o $(( _o ^ 1 )))" |
+		    dd of="$_c" bs=1 seek=60 count=1 conv=notrunc 2>/dev/null
+	fi
+	boot_fail "$_tag" "$WORK/esp-$_tag" "boot image failed" "$_human"
+	grep -aqF "ACCESS GRANTED" "$WORK/$_tag.log" 2>/dev/null \
+		&& fail "swmstub: $_tag halted after ACCESS GRANTED, not at the config" \
+		|| pass "swmstub: $_tag halted at the config, before ACCESS GRANTED"
+}
+cfg_fail nocfg MKKEYS_NOCONFIG "a missing world config halts after unlock"
+cfg_fail parsecfg MKKEYS_BADCONFIG "a sealed but unparseable world config halts"
+cfg_fail badcfg "" "a tampered world config halts after unlock"
+
+# A world with no disk blob: no handoff to build, so the stub serves the
+# config alone, and boots on.
+mkdir -p "$WORK/esp-nodisk/EFI/BOOT"
+cp "$STUB" "$WORK/esp-nodisk/EFI/BOOT/BOOTX64.EFI"
+"$MKKEYS" "$WORK/esp-nodisk/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	"$PAYLOAD" > "$WORK/nodisk.mk" || { fail "mkkeys (nodisk) fixture"; tally_done; }
+_d=$(sed -n 's/^mkkeys: disk blob -> \(.*\) (.*/\1/p' "$WORK/nodisk.mk")
+[ -f "$_d" ] && rm -f "$_d" || { fail "mkkeys (nodisk): no disk blob named"; tally_done; }
+cp "$OVMF_VARS" "$WORK/vars-nodisk.fd"
+SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp-nodisk" --ovmf "$OVMF" --vars "$WORK/vars-nodisk.fd" $KVM \
+    --expect "username: " --send "$TEST_USER" \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
+    > "$WORK/nodisk.log" 2>/dev/null
+tr -d '\r' < "$WORK/nodisk.log" > "$WORK/nodisk.txt"
+grep -aqF "chainload_test: config initrd OK, no handoff, served once" \
+    "$WORK/nodisk.txt" &&
+    grep -aqx "chainload_test: config hostname $TEST_HOST" "$WORK/nodisk.txt" &&
+    grep -aqF "NO DATA UNLOCK" "$WORK/nodisk.txt" \
+	&& pass "swmstub: no disk blob serves the world config alone, no handoff" \
+	|| { grep -aE 'chainload_test|UNLOCK' "$WORK/nodisk.txt" | sed 's/^/    /'; \
+	     fail "swmstub: no disk blob did not serve the config alone"; }
 
 # A tampered ciphertext byte: the AEAD tag fails at open (distinct from the
 # badsig leg's Ed25519 failure).

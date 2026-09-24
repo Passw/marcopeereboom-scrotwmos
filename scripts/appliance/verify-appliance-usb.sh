@@ -26,8 +26,9 @@
 #     key -> the handoff, served to the kernel as an appended initrd; the
 #     kernel loads it, and the monitor consumes it with no read, zero or
 #     unlink failure;
-#   the UKI is the slot's own: its baked bar color is on the bar (so marco
-#     and marcob, one master, boot different UKIs);
+#   the world config is the slot's own: the bar color of the config the
+#     stub opened and served over the one UKI is on the bar (so marco and
+#     marcob, one master, boot different configs);
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
 #     slot's own root image with keys_data_key(master, <root>) -- marco
 #     ab.a, marcob ab.b, which the monitor's log names -- and the world's
@@ -104,7 +105,7 @@ trap 'rm -rf "$W"' EXIT INT TERM HUP
 fails=0
 shot_differs() { cmp -s "$1" "$2"; [ $? -eq 1 ]; }
 # The RGB hex of pixel (1275, 8) of a P6 1280x800 shot: the bar, right of
-# its text, so the bar color the UKI's dom0.conf baked in.
+# its text, so the bar color of the dom0.conf the stub served.
 bar_rgb() {
 	[ "$(head -c 16 "$1")" = "$(printf 'P6\n1280 800\n255\n')" ] || return
 	dd if="$1" bs=1 skip=$(( 16 + (8 * 1280 + 1275) * 3 )) count=3 \
@@ -365,7 +366,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own UKI (bar #$_rgb), FDE swmdata + root '$_root' as a $_iso, a DHCP address, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config (bar #$_rgb), FDE swmdata + root '$_root' as a $_iso, a DHCP address, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
