@@ -106,3 +106,11 @@ CONFIG_INTEL_QUICKI2C=y
 # AMD_SFH_HID (the sensors on the same hub: accelerometer, light, lid) is
 # not input and is not here.
 CONFIG_I2C_AMD_MP2=y
+
+# CPU idle on Intel.  Without intel_idle the idle loop falls to acpi_idle,
+# which knows only the C-states the firmware's _CST lists; on the Dell
+# Precision 5490 (Meteor Lake) the package then stays out of its deep
+# states and the fan runs with nothing to do.  intel_idle knows the
+# states of each generation from its own tables (drivers/idle/intel_idle.c,
+# MTL included).
+CONFIG_INTEL_IDLE=y

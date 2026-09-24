@@ -269,3 +269,9 @@ CONFIG_DEBUG_WX=y
 # from guest traffic) must reboot via panic=10, not limp on in a half-corrupt
 # PID-1 kernel with held locks -- convert oops to panic.
 CONFIG_PANIC_ON_OOPS=y
+
+# USB Ethernet: Realtek RTL8152/8153/8156/8157 adapters (r8152), the common
+# dongle chips, such as a 0bda:8157 5G adapter, which the
+# driver claims (RTL_VER_16) and runs without its optional firmware.  It
+# gives the interface; an address is the dom0 network's business.
+CONFIG_USB_RTL8152=y
