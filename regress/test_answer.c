@@ -86,6 +86,227 @@ streq(const char *a, const char *b)
 	return (a != NULL && b != NULL && strcmp(a, b) == 0);
 }
 
+
+/* The dom0 part every world case shares. */
+#define D	"keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n"
+/* The stick's worlds: A/B, rescue, decoy. */
+#define W4	"world[ab] = ab\nworld_users[ab] = marco,marcob\n" \
+		"world_packages[ab] = shell,firefox,c-development\n" \
+		"world[rescue] = rescue\nworld_users[rescue] = rescue\n" \
+		"world[decoy] = decoy\nworld_users[decoy] = decoy\n"
+
+/* Does body parse (1) or not (0)?  The answer is freed. */
+static int
+parses(const char *body)
+{
+	struct install_answer	ans;
+	int			rv;
+
+	rv = parse(body, &ans);
+	answer_free(&ans);
+	return (rv == 0);
+}
+
+static void
+test_worlds(void)
+{
+	struct install_answer	ans;
+	char			many[2048];
+	size_t			off = 0;
+	int			i;
+
+	check(parse(D W4, &ans) == 0 && ans.nworld == 3 &&
+	    streq(ans.world[0].name, "ab") && streq(ans.world[0].kind, "ab") &&
+	    streq(ans.world[0].users, "marco,marcob") &&
+	    streq(ans.world[0].isolation, "container") &&
+	    streq(ans.world[0].packages, "shell,firefox,c-development") &&
+	    streq(ans.world[1].packages, "shell") &&
+	    streq(ans.world[2].isolation, "vm") &&
+	    streq(ans.network, "dhcp") && streq(ans.allow_hotplug, "no"),
+	    "worlds: A/B, rescue and decoy parse, with their defaults");
+	answer_free(&ans);
+	check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),
+	    "worlds: a world's keys come in any order");
+	check(!parses(D "world = ab\nworld_users = a,b\n"),
+	    "worlds: a world key with no name is refused");
+	check(!parses(D "world[Ab] = ab\nworld_users[Ab] = a,b\n") &&
+	    !parses(D "world[1x] = ab\nworld_users[1x] = a,b\n") &&
+	    !parses(D "world[abcdefghijklmnopq] = ab\n"
+	    "world_users[abcdefghijklmnopq] = a,b\n"),
+	    "worlds: a name not [a-z][a-z0-9-]{0,15} is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = marco\n"),
+	    "worlds: an A/B world with one user is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[r] = rescue\nworld_users[r] = c,d\n"),
+	    "worlds: a rescue world with two users is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[d] = decoy\nworld_users[d] = c\n"
+	    "world_isolation[d] = container\n"),
+	    "worlds: a decoy that is not a vm is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[r] = rescue\nworld_users[r] = a\n"),
+	    "worlds: one username in two worlds is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,a\n"),
+	    "worlds: one username in both slots is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[d] = decoy\nworld_users[d] = c\n"
+	    "world[e] = decoy\nworld_users[e] = e\n"),
+	    "worlds: two decoys are refused");
+	check(!parses(D "world[r] = rescue\nworld_users[r] = r\n"),
+	    "worlds: no A/B world is refused");
+	check(parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[cd] = ab\nworld_users[cd] = c,d\n"),
+	    "worlds: two A/B worlds are taken");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world_packages[ab] = shell,emacs\n"),
+	    "worlds: an unknown package set is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world_packages[ab] = shell,shell\n"),
+	    "worlds: a package set named twice is refused");
+	check(!parses(D "world_users[ab] = a,b\n"),
+	    "worlds: a world with no kind is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world_users[ab] = c,d\n"),
+	    "worlds: a world key given twice is refused");
+	off = (size_t)snprintf(many, sizeof(many), "%s", D);
+	for (i = 0; i < INSTALL_WORLDS_MAX + 1; i++)
+		off += (size_t)snprintf(many + off, sizeof(many) - off,
+		    "world[w%d] = ab\nworld_users[w%d] = a%d,b%d\n", i, i, i,
+		    i);
+	check(!parses(many), "worlds: more worlds than INSTALL_WORLDS_MAX "
+	    "are refused");
+
+	/* byol is one OS: no worlds; its own package sets. */
+#define B	"base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n" \
+		"password_hash = $6$abc$def\ntimezone = UTC\n"
+	check(!parses(B "world[ab] = ab\nworld_users[ab] = a,b\n"),
+	    "byol: a world is refused");
+	check(!parses(D "packages = shell\n"),
+	    "dom0: the flat packages key is refused (worlds have theirs)");
+	check(parse(B, &ans) == 0 && streq(ans.packages, "shell"),
+	    "byol: packages defaults to the shell set");
+	answer_free(&ans);
+	check(parse(B "packages = shell,go-development,office\n", &ans) == 0 &&
+	    streq(ans.packages, "shell,go-development,office"),
+	    "byol: package sets are taken");
+	answer_free(&ans);
+#undef B
+}
+
+static void
+test_network(void)
+{
+	struct install_answer	ans;
+
+#define S	"network = static\n"
+	check(parse(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 192.168.1.1,9.9.9.9\n", &ans) == 0 &&
+	    streq(ans.network, "static") &&
+	    streq(ans.address, "192.168.1.20/24") &&
+	    streq(ans.gateway, "192.168.1.1") &&
+	    streq(ans.dns, "192.168.1.1,9.9.9.9"),
+	    "network: a static address parses");
+	answer_free(&ans);
+	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"),
+	    "network: static with no dns is refused");
+	check(!parses(D "address = 192.168.1.20/24\n"),
+	    "network: an address with dhcp is refused");
+	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.2.1\n"
+	    "dns = 9.9.9.9\n"),
+	    "network: a gateway off the subnet is refused");
+	check(!parses(D S "address = 192.168.1.20/24\n"
+	    "gateway = 192.168.1.20\ndns = 9.9.9.9\n"),
+	    "network: the address as its own gateway is refused");
+	/* A /31 has no host that is neither its network nor its broadcast
+	 * address, so the host rule refuses it before the prefix bound can. */
+	check(!parses(D S "address = 192.168.1.20/31\ngateway = 192.168.1.21\n"
+	    "dns = 9.9.9.9\n"), "network: a /31 is refused");
+	check(!parses(D S "address = 192.168.1.0/24\ngateway = 192.168.1.1\n"
+	    "dns = 9.9.9.9\n"), "network: the network address is refused");
+	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4\n"),
+	    "network: four name servers are refused");
+	check(!parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 9.9.9.9;reboot\n") &&
+	    !parses(D S "address = 192.168.1.x/24\ngateway = 192.168.1.1\n"
+	    "dns = 9.9.9.9\n"),
+	    "network: an address that is not a dotted quad is refused");
+	check(!parses(D "network = wifi\n"), "network: only dhcp or static");
+	check(parse(D "allow_hotplug = yes\n", &ans) == 0 &&
+	    streq(ans.allow_hotplug, "yes"), "allow_hotplug = yes is taken");
+	answer_free(&ans);
+#undef S
+}
+
+
+/* The cases the first review's mutants lived through. */
+static void
+test_edges(void)
+{
+	char	many[2048];
+	size_t	off = 0;
+	int	i;
+
+	off = (size_t)snprintf(many, sizeof(many), "%s", D);
+	for (i = 0; i < INSTALL_WORLDS_MAX; i++)
+		off += (size_t)snprintf(many + off, sizeof(many) - off,
+		    "world[w%d] = ab\nworld_users[w%d] = a%d,b%d\n", i, i, i,
+		    i);
+	check(parses(many), "edges: exactly INSTALL_WORLDS_MAX worlds are "
+	    "taken");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[r] = rescue\nworld_users[r] = c\n"
+	    "world[s] = rescue\nworld_users[s] = d\n"),
+	    "edges: two rescue worlds are refused");
+	check(parses(D "world[ab] = ab\nworld_users[ab] = marco,marcob\n") &&
+	    parses(D "world[ab] = ab\nworld_users[ab] = marcob,marco\n") &&
+	    parses(D "world[ab] = ab\nworld_users[ab] = marco,x\n"
+	    "world[r] = rescue\nworld_users[r] = marcob\n"),
+	    "edges: usernames that share a prefix are two users, either order");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = root,b\n") &&
+	    !parses(D "world[ab] = ab\nworld_users[ab] = a,_swm\n") &&
+	    !parses(D "world[ab] = ab\nworld_users[ab] = nobody,b\n") &&
+	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
+	    "user = root\npassword_hash = $6$abc$def\ntimezone = UTC\n"),
+	    "edges: root, nobody and _names are no install's users");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "encrypt = no\n") &&
+	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\nuser = u\n") &&
+	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "session = container\n"),
+	    "edges: a dom0 with worlds takes no encrypt, user or session");
+#define S	"network = static\n"
+	check(!parses(D S "address = 192.168.1.20/24\n"
+	    "gateway = 192.168.1.255\ndns = 9.9.9.9\n") &&
+	    !parses(D S "address = 192.168.1.20/24\n"
+	    "gateway = 192.168.1.0\ndns = 9.9.9.9\n"),
+	    "edges: the subnet's broadcast or network address as gateway is "
+	    "refused");
+	check(!parses(D S "address = 192.168.1.255/24\ngateway = 192.168.1.1\n"
+	    "dns = 9.9.9.9\n"), "edges: the broadcast address is refused");
+	check(!parses(D S "address = 10.1.2.3/7\ngateway = 10.1.2.1\n"
+	    "dns = 9.9.9.9\n") && parses(D S "address = 10.1.2.3/8\n"
+	    "gateway = 10.1.2.1\ndns = 9.9.9.9\n") &&
+	    parses(D S "address = 10.1.2.1/30\ngateway = 10.1.2.2\n"
+	    "dns = 9.9.9.9\n"),
+	    "edges: /8 and /30 are taken, /7 is refused");
+	check(!parses(D S "address = 10.1.2.3/08\ngateway = 10.1.2.1\n"
+	    "dns = 9.9.9.9\n"), "edges: a prefix with a leading zero is "
+	    "refused");
+	check(!parses(D S "address = 127.0.0.5/8\ngateway = 127.0.0.1\n"
+	    "dns = 9.9.9.9\n") &&
+	    !parses(D S "address = 224.0.0.5/8\ngateway = 224.0.0.1\n"
+	    "dns = 9.9.9.9\n") &&
+	    !parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 0.0.0.0\n") &&
+	    !parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 255.255.255.255\n") &&
+	    !parses(D S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 127.0.0.53\n"),
+	    "edges: loopback, multicast, 0.0.0.0 and broadcast are no host");
+#undef S
+}
+
 static const char *good =
 	"# a fleet answer\n"
 	"keyboard = us\n"
@@ -292,6 +513,10 @@ main(void)
 	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = maybe\n",
 	    &ans) == -1, "encrypt = maybe is refused");
 	answer_free(&ans);
+
+	test_worlds();
+	test_network();
+	test_edges();
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);

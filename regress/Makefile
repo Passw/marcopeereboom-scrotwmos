@@ -444,6 +444,12 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running install guard test (through the binary) ==="
 	@sh test_install_guard.sh
 	@echo ""
+	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
+	@sh test_plan_gen.sh
+	@echo ""
+	@echo "=== Running package set test (C names vs pkgsets.sh) ==="
+	@sh test_pkgsets.sh
+	@echo ""
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
 	@echo ""

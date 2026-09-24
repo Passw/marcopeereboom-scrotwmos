@@ -25,8 +25,12 @@
 #include "installer/install.h"
 #include "lib/libswm/conflex.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
 #include <err.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,11 +74,16 @@ v_keyboard(const char *s)
 	return (charset(s, LOWER DIGIT ",_-+", 32));
 }
 
-/* A login name: starts with a lowercase letter or _, then the usual set. */
+/*
+ * A login name: a lowercase letter, then the usual set.  Not root, not
+ * nobody, and never a leading _ -- the system accounts' mark (the dom0
+ * compositor is _swm): an install never makes or names one.
+ */
 static int
 v_user(const char *s)
 {
-	if (strchr(LOWER "_", (unsigned char)s[0]) == NULL)
+	if (strchr(LOWER, (unsigned char)s[0]) == NULL ||
+	    strcmp(s, "root") == 0 || strcmp(s, "nobody") == 0)
 		return (-1);
 	return (charset(s, LOWER DIGIT "_-", 32));
 }
@@ -126,14 +135,6 @@ v_timezone(const char *s)
 			return (-1);	/* not a real zone (or a directory) */
 	}
 	return (0);
-}
-
-/* Public wrapper so the interactive planner can re-prompt on a bad zone
- * without duplicating the rule (one source of truth). */
-int
-answer_valid_timezone(const char *s)
-{
-	return (v_timezone(s) == 0);
 }
 
 /* A disk: a rule word, or a /dev path with a safe charset. */
@@ -188,6 +189,187 @@ v_base(const char *s)
 	return (strcmp(s, "dom0") == 0 || strcmp(s, "byol") == 0 ? 0 : -1);
 }
 
+/* At most this many items in a comma list; the longest list is six sets. */
+#define LIST_MAX	8
+
+/*
+ * Split buf (modified) at its commas into out[], at most max items.
+ * Returns the count, or -1 on an empty item or too many.
+ */
+static int
+list_split(char *buf, char **out, size_t max)
+{
+	char	*p, *q;
+	size_t	 n = 0;
+
+	for (p = buf; p != NULL; p = q) {
+		if ((q = strchr(p, ',')) != NULL)
+			*q++ = '\0';
+		if (*p == '\0' || n >= max)
+			return (-1);
+		out[n++] = p;
+	}
+	return ((int)n);
+}
+
+/*
+ * A comma list of at most max items, each passing item(), none twice.
+ */
+static int
+v_list(const char *s, size_t max, int (*item)(const char *))
+{
+	char	 buf[256], *it[LIST_MAX];
+	int	 n, i, j;
+
+	if (max > LIST_MAX ||
+	    (size_t)snprintf(buf, sizeof(buf), "%s", s) >= sizeof(buf) ||
+	    (n = list_split(buf, it, max)) < 0)
+		return (-1);
+	for (i = 0; i < n; i++) {
+		if (item(it[i]) != 0)
+			return (-1);
+		for (j = 0; j < i; j++)
+			if (strcmp(it[i], it[j]) == 0)
+				return (-1);
+	}
+	return (0);
+}
+
+/* network: "dhcp" or "static". */
+static int
+v_network(const char *s)
+{
+	return (strcmp(s, "dhcp") == 0 || strcmp(s, "static") == 0 ? 0 : -1);
+}
+
+/* A dotted-quad IPv4 address, digits and dots only, into *h (host order). */
+static int
+ipv4_parse(const char *s, uint32_t *h)
+{
+	struct in_addr	a;
+
+	if (charset(s, DIGIT ".", 15) != 0 || inet_pton(AF_INET, s, &a) != 1)
+		return (-1);
+	*h = ntohl(a.s_addr);
+	return (0);
+}
+
+/* A unicast host address: not 0/8, loopback, multicast or class E. */
+static int
+unicast(uint32_t h)
+{
+	return ((h >> 24) != 0 && (h >> 24) != 127 && (h >> 28) < 14);
+}
+
+/* An address a host on the network can be: gateway, name server. */
+static int
+v_host(const char *s)
+{
+	uint32_t	h;
+
+	return (ipv4_parse(s, &h) == 0 && unicast(h) ? 0 : -1);
+}
+
+/*
+ * a.b.c.d/n: a unicast address, n from 8 to 30 with no leading zero, the
+ * address a host in its subnet (not the network or broadcast address).
+ * *addr (host order) and *mask on success.
+ */
+static int
+cidr_parse(const char *s, uint32_t *addr, uint32_t *mask)
+{
+	char		 buf[32], *slash, *ep;
+	unsigned long	 n;
+
+	if ((size_t)snprintf(buf, sizeof(buf), "%s", s) >= sizeof(buf) ||
+	    (slash = strchr(buf, '/')) == NULL)
+		return (-1);
+	*slash++ = '\0';
+	if (ipv4_parse(buf, addr) != 0 || !unicast(*addr) ||
+	    charset(slash, DIGIT, 2) != 0 || slash[0] == '0')
+		return (-1);
+	n = strtoul(slash, &ep, 10);
+	if (*ep != '\0' || n < 8 || n > 30)
+		return (-1);
+	*mask = 0xffffffffU << (32 - n);
+	if ((*addr & ~*mask) == 0 || (*addr & ~*mask) == ~*mask)
+		return (-1);
+	return (0);
+}
+
+static int
+v_cidr(const char *s)
+{
+	uint32_t	a, m;
+
+	return (cidr_parse(s, &a, &m));
+}
+
+/* dns: one to three name servers. */
+static int
+v_dns(const char *s)
+{
+	return (v_list(s, 3, v_host));
+}
+
+/* A world's name: its images are named for it, so a short, plain word. */
+static int
+v_world_name(const char *s)
+{
+	if (strchr(LOWER, (unsigned char)s[0]) == NULL)
+		return (-1);
+	return (charset(s, LOWER DIGIT "-", 16));
+}
+
+/* A world's kind. */
+static int
+v_kind(const char *s)
+{
+	return (strcmp(s, "ab") == 0 || strcmp(s, "rescue") == 0 ||
+	    strcmp(s, "decoy") == 0 ? 0 : -1);
+}
+
+/* A world's usernames: one, or the A and B slots' two. */
+static int
+v_users(const char *s)
+{
+	return (v_list(s, 2, v_user));
+}
+
+/* A world's isolation. */
+static int
+v_isolation(const char *s)
+{
+	return (strcmp(s, "container") == 0 || strcmp(s, "vm") == 0 ? 0 : -1);
+}
+
+/* The package set names (installer/pkgsets.sh maps them to packages). */
+static const char *const	pkgsets[] = { INSTALL_PKGSETS };
+
+static int
+v_pkgset(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(pkgsets) / sizeof(pkgsets[0]); i++)
+		if (strcmp(s, pkgsets[i]) == 0)
+			return (0);
+	return (-1);
+}
+
+/* Package sets: a comma list of set names, each once. */
+static int
+v_pkgsets(const char *s)
+{
+	return (v_list(s, sizeof(pkgsets) / sizeof(pkgsets[0]), v_pkgset));
+}
+
+const char *
+answer_pkgset(size_t i)
+{
+	return (i < sizeof(pkgsets) / sizeof(pkgsets[0]) ? pkgsets[i] : NULL);
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -216,25 +398,78 @@ static const struct field fields[] = {
 	{ "encrypt",		offsetof(struct install_answer, encrypt),	0, v_yesno },
 	{ "session",		offsetof(struct install_answer, session),	0, v_session },
 	{ "gpu",		offsetof(struct install_answer, gpu),		0, v_yesno },
+	/* The network: dhcp, or static with the three below (checked after
+	 * the walk). */
+	{ "network",		offsetof(struct install_answer, network),	0, v_network },
+	{ "address",		offsetof(struct install_answer, address),	0, v_cidr },
+	{ "gateway",		offsetof(struct install_answer, gateway),	0, v_host },
+	{ "dns",		offsetof(struct install_answer, dns),		0, v_dns },
+	{ "allow_hotplug",	offsetof(struct install_answer, allow_hotplug),	0, v_yesno },
+	/* byol's package sets; a dom0 world names its own (world_packages). */
+	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
 
+/*
+ * The world keys: each takes the world's name as its selector, and fills
+ * a field of that world -- world[ab] = ab, world_users[ab] = marco,marcob.
+ * The keys of one world may come in any order; the world is made at its
+ * first key, and must have been given a kind by the end.
+ */
+static const struct field world_fields[] = {
+	{ "world",		offsetof(struct install_world, kind),		1, v_kind },
+	{ "world_users",	offsetof(struct install_world, users),		1, v_users },
+	{ "world_isolation",	offsetof(struct install_world, isolation),	0, v_isolation },
+	{ "world_packages",	offsetof(struct install_world, packages),	0, v_pkgsets },
+};
+
+#define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
+
 static const struct field *
-field_by_name(const char *name)
+field_in(const struct field *tab, size_t n, const char *name)
 {
 	size_t	i;
 
-	for (i = 0; i < NFIELDS; i++)
-		if (strcmp(fields[i].name, name) == 0)
-			return (&fields[i]);
+	for (i = 0; i < n; i++)
+		if (strcmp(tab[i].name, name) == 0)
+			return (&tab[i]);
 	return (NULL);
 }
 
 static char **
-field_slot(struct install_answer *ans, const struct field *f)
+field_slot(void *base, const struct field *f)
 {
-	return ((char **)(void *)((char *)ans + f->off));
+	return ((char **)(void *)((char *)base + f->off));
+}
+
+/* The world named `name`, made if absent.  NULL when there is no room. */
+static struct install_world *
+world_get(struct install_answer *ans, const char *name)
+{
+	struct install_world	*w;
+	size_t			 i;
+
+	for (i = 0; i < ans->nworld; i++)
+		if (strcmp(ans->world[i].name, name) == 0)
+			return (&ans->world[i]);
+	if (ans->nworld >= INSTALL_WORLDS_MAX)
+		return (NULL);
+	w = &ans->world[ans->nworld++];
+	if ((w->name = strdup(name)) == NULL)
+		err(1, "strdup");
+	return (w);
+}
+
+int
+answer_valid(const char *key, const char *value)
+{
+	const struct field	*f;
+
+	if ((f = field_in(fields, NFIELDS, key)) == NULL &&
+	    (f = field_in(world_fields, NWORLD_FIELDS, key)) == NULL)
+		return (0);
+	return (f->validate(value) == 0);
 }
 
 /*
@@ -255,7 +490,8 @@ answer_known(const char *name, void *arg, char **emsg)
 			*emsg = NULL;
 		return (-1);
 	}
-	if (field_by_name(name) == NULL) {
+	if (field_in(fields, NFIELDS, name) == NULL &&
+	    field_in(world_fields, NWORLD_FIELDS, name) == NULL) {
 		if (asprintf(emsg, "unknown key: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
@@ -268,24 +504,49 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
     const char *value, void *arg, char **emsg)
 {
 	struct install_answer	*ans = arg;
-	const struct field	*f = field_by_name(name);	/* known */
+	struct install_world	*w;
+	const struct field	*f;
 	char			**slot;
 
-	/* The answer grammar is flat: no selectors, only plain '='. */
-	if (selector != NULL) {
-		if (asprintf(emsg, "%s: no [selector] here", name) == -1)
-			*emsg = NULL;
-		return (-1);
-	}
 	if (op != CONF_ASOP_BASIC) {
 		if (asprintf(emsg, "%s: only '=' is allowed", name) == -1)
 			*emsg = NULL;
 		return (-1);
 	}
 
-	slot = field_slot(ans, f);
+	if ((f = field_in(fields, NFIELDS, name)) != NULL) {
+		/* A flat key: no selector. */
+		if (selector != NULL) {
+			if (asprintf(emsg, "%s: no [selector] here",
+			    name) == -1)
+				*emsg = NULL;
+			return (-1);
+		}
+		slot = field_slot(ans, f);
+	} else {
+		/* A world key: the selector is the world's name. */
+		/* known: answer_known passed it */
+		f = field_in(world_fields, NWORLD_FIELDS, name);
+		if (selector == NULL || v_world_name(selector) != 0) {
+			if (asprintf(emsg, "%s: needs a world name, "
+			    "%s[name]", name, name) == -1)
+				*emsg = NULL;
+			return (-1);
+		}
+		if ((w = world_get(ans, selector)) == NULL) {
+			if (asprintf(emsg, "more than %d worlds",
+			    INSTALL_WORLDS_MAX) == -1)
+				*emsg = NULL;
+			return (-1);
+		}
+		slot = field_slot(w, f);
+	}
+
 	if (*slot != NULL) {
-		if (asprintf(emsg, "duplicate key: %s", name) == -1)
+		if (asprintf(emsg, "duplicate key: %s%s%s%s", name,
+		    selector != NULL ? "[" : "",
+		    selector != NULL ? selector : "",
+		    selector != NULL ? "]" : "") == -1)
 			*emsg = NULL;
 		return (-1);
 	}
@@ -302,11 +563,154 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 	return (0);
 }
 
+/* Set *slot to def when it is unset. */
+static void
+answer_default(char **slot, const char *def)
+{
+	if (*slot == NULL && (*slot = strdup(def)) == NULL)
+		err(1, "strdup");
+}
+
+/* One world's shape: its kind and users, its isolation.  -1: why, printed. */
+static int
+world_shape(const char *path, struct install_world *w)
+{
+	char	buf[128], *u[2];
+	int	nu, decoy;
+	size_t	j;
+
+	for (j = 0; j < NWORLD_FIELDS; j++) {
+		if (world_fields[j].required &&
+		    *field_slot(w, &world_fields[j]) == NULL) {
+			warnx("%s: world %s: missing %s[%s]", path, w->name,
+			    world_fields[j].name, w->name);
+			return (-1);
+		}
+	}
+	decoy = strcmp(w->kind, "decoy") == 0;
+	/* v_users held it to two plain names: it fits. */
+	(void)snprintf(buf, sizeof(buf), "%s", w->users);
+	nu = list_split(buf, u, 2);
+	if (nu != (strcmp(w->kind, "ab") == 0 ? 2 : 1)) {
+		warnx("%s: world %s: an A/B world has two users, a %s world "
+		    "one", path, w->name, w->kind);
+		return (-1);
+	}
+	if (decoy && w->isolation != NULL && strcmp(w->isolation, "vm") != 0) {
+		warnx("%s: world %s: a decoy is always a vm", path, w->name);
+		return (-1);
+	}
+	answer_default(&w->isolation, decoy ? "vm" : "container");
+	answer_default(&w->packages, "shell");
+	return (0);
+}
+
+/*
+ * The worlds, whole: each world's shape; one A/B world at least, one
+ * rescue and one decoy at most; no username in two slots -- the username
+ * is what picks the world at the boot prompt.  -1 with the reason on
+ * stderr.
+ */
+static int
+answer_worlds(const char *path, struct install_answer *ans)
+{
+	char	 buf[INSTALL_WORLDS_MAX][128], *u[INSTALL_WORLDS_MAX * 2];
+	size_t	 i, j, nab = 0, nrescue = 0, ndecoy = 0, nu = 0;
+	int	 n;
+
+	for (i = 0; i < ans->nworld; i++) {
+		if (world_shape(path, &ans->world[i]) != 0)
+			return (-1);
+		if (strcmp(ans->world[i].kind, "ab") == 0)
+			nab++;
+		else if (strcmp(ans->world[i].kind, "rescue") == 0)
+			nrescue++;
+		else
+			ndecoy++;
+		(void)snprintf(buf[i], sizeof(buf[i]), "%s",
+		    ans->world[i].users);
+		n = list_split(buf[i], u + nu, 2);	/* checked: 1 or 2 */
+		nu += (size_t)n;
+	}
+	for (i = 0; i < nu; i++)
+		for (j = 0; j < i; j++)
+			if (strcmp(u[i], u[j]) == 0) {
+				warnx("%s: user %s is in two slots; a username "
+				    "picks one world", path, u[i]);
+				return (-1);
+			}
+	if (nab < 1 || nrescue > 1 || ndecoy > 1) {
+		warnx("%s: the worlds are one or more A/B, at most one rescue "
+		    "and at most one decoy", path);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * Is gateway another host on address's subnet: not the address, not the
+ * network or the broadcast address?
+ */
+static int
+gateway_ok(const char *address, const char *gateway)
+{
+	uint32_t	a, m, g;
+
+	return (cidr_parse(address, &a, &m) == 0 && v_host(gateway) == 0 &&
+	    ipv4_parse(gateway, &g) == 0 && (a & m) == (g & m) && a != g &&
+	    (g & ~m) != 0 && (g & ~m) != ~m);
+}
+
+int
+answer_valid_gateway(const char *address, const char *gateway)
+{
+	return (gateway_ok(address, gateway));
+}
+
+int
+answer_valid_world_name(const char *s)
+{
+	return (v_world_name(s) == 0);
+}
+
+/*
+ * The network: dhcp takes no address; static takes all three, the
+ * gateway another host on the address's subnet.
+ */
+static int
+answer_network(const char *path, struct install_answer *ans)
+{
+	int	st;
+
+	answer_default(&ans->network, "dhcp");
+	st = strcmp(ans->network, "static") == 0;
+	if (!st && (ans->address != NULL || ans->gateway != NULL ||
+	    ans->dns != NULL)) {
+		warnx("%s: address, gateway and dns are for network = static",
+		    path);
+		return (-1);
+	}
+	if (!st)
+		return (0);
+	if (ans->address == NULL || ans->gateway == NULL || ans->dns == NULL) {
+		warnx("%s: network = static needs address, gateway and dns",
+		    path);
+		return (-1);
+	}
+	if (!gateway_ok(ans->address, ans->gateway)) {
+		warnx("%s: the gateway is not another host on %s", path,
+		    ans->address);
+		return (-1);
+	}
+	return (0);
+}
+
 int
 answer_parse(const char *path, struct install_answer *ans)
 {
 	FILE	*fp;
 	size_t	 i;
+	int	 dom0;
 
 	memset(ans, 0, sizeof(*ans));
 
@@ -332,32 +736,59 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 
 	/* base defaults to the desert (dom0). */
-	if (ans->base == NULL &&
-	    (ans->base = strdup("dom0")) == NULL)
-		err(1, "strdup");
+	answer_default(&ans->base, "dom0");
+	dom0 = strcmp(ans->base, "dom0") == 0;
 
 	/*
 	 * byol is a normal OS: it needs a login account.  dom0 has none --
 	 * the boot username is the world selector, not a unix user -- so
 	 * user/password_hash are meaningless there and stay unset.
 	 */
-	if (strcmp(ans->base, "byol") == 0 &&
-	    (ans->user == NULL || ans->password_hash == NULL)) {
+	if (!dom0 && (ans->user == NULL || ans->password_hash == NULL)) {
 		warnx("%s: base=byol requires user and password_hash", path);
 		answer_free(ans);
 		return (-1);
 	}
 
+	/*
+	 * Worlds are the dom0's; byol is one OS.  Package sets: per world on
+	 * dom0, one list on byol.  (A dom0 answer with no world is the
+	 * pre-appliance install, until the appliance plan replaces it.)
+	 */
+	if ((!dom0 && ans->nworld > 0) || (dom0 && ans->packages != NULL)) {
+		warnx("%s: world keys are dom0's, packages is byol's", path);
+		answer_free(ans);
+		return (-1);
+	}
+	/*
+	 * A dom0 with worlds is the appliance: always encrypted, no login,
+	 * its sessions are its worlds.  The pre-appliance keys have no
+	 * meaning there, and taking one silently would misstate the install.
+	 */
+	if (dom0 && ans->nworld > 0 && (ans->encrypt != NULL ||
+	    ans->user != NULL || ans->password_hash != NULL ||
+	    ans->session != NULL || ans->gpu != NULL)) {
+		warnx("%s: a dom0 with worlds takes no encrypt, user, "
+		    "password_hash, session or gpu: it is always encrypted, and "
+		    "its worlds are its logins and sessions", path);
+		answer_free(ans);
+		return (-1);
+	}
+	if ((dom0 && ans->nworld > 0 && answer_worlds(path, ans) != 0) ||
+	    answer_network(path, ans) != 0) {
+		answer_free(ans);
+		return (-1);
+	}
+	if (!dom0)
+		answer_default(&ans->packages, "shell");
+	answer_default(&ans->allow_hotplug, "no");
+
 	/* hostname is advanced; default it when unset. */
-	if (ans->hostname == NULL &&
-	    (ans->hostname = strdup("scrotwmos")) == NULL)
-		err(1, "strdup");
+	answer_default(&ans->hostname, "scrotwmos");
 
 	/* repo defaults to the public mirror for the base's libc. */
-	if (ans->repo == NULL &&
-	    (ans->repo = strdup(strcmp(ans->base, "dom0") == 0 ?
-	    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT)) == NULL)
-		err(1, "strdup");
+	answer_default(&ans->repo, dom0 ? INSTALL_REPO_DEFAULT_MUSL :
+	    INSTALL_REPO_DEFAULT);
 
 	return (0);
 }
@@ -365,6 +796,8 @@ answer_parse(const char *path, struct install_answer *ans)
 void
 answer_free(struct install_answer *ans)
 {
+	size_t	i, j;
+
 	free(ans->base);
 	free(ans->keyboard);
 	free(ans->disk);
@@ -381,5 +814,16 @@ answer_free(struct install_answer *ans)
 	free(ans->encrypt);
 	free(ans->session);
 	free(ans->gpu);
+	free(ans->network);
+	free(ans->address);
+	free(ans->gateway);
+	free(ans->dns);
+	free(ans->allow_hotplug);
+	free(ans->packages);
+	for (i = 0; i < ans->nworld; i++) {
+		free(ans->world[i].name);
+		for (j = 0; j < NWORLD_FIELDS; j++)
+			free(*field_slot(&ans->world[i], &world_fields[j]));
+	}
 	memset(ans, 0, sizeof(*ans));
 }

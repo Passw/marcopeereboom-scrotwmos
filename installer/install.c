@@ -217,6 +217,21 @@ cmd_install(int argc, char **argv)
 		return (1);
 
 	/*
+	 * What the plan below does not lay down yet, refused rather than
+	 * dropped: a dom0 with worlds is the appliance (its disk, boot shape
+	 * and keys come with the appliance plan), and a static address is not
+	 * written anywhere.  Installing without them would give an
+	 * unencrypted system with no worlds, or no network, and say it worked.
+	 */
+	if (ans.nworld > 0 || strcmp(ans.network, "static") == 0) {
+		warnx("%s: %s: this install does not lay that down yet",
+		    argv[i], ans.nworld > 0 ? "worlds (the appliance)" :
+		    "network = static");
+		answer_free(&ans);
+		return (1);
+	}
+
+	/*
 	 * dom0 is a musl target (byol=glibc, dom0=musl).  Set
 	 * XBPS_ARCH for the whole run so the non-chroot xbps-install steps
 	 * resolve the musl repo and packages.  It is inherited across chroot

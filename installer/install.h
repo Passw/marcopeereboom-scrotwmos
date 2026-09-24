@@ -33,13 +33,35 @@
 
 /*
  * The answer file: flat key = value, the config idiom (lib/libswm's
- * conf_lex), resolved against the survey.  Every field is required
- * except repo, which defaults to the public Void mirror for the base's
- * libc (dom0 is musl, byol glibc).  The password
+ * conf_lex), resolved against the survey.  keyboard, disk and timezone
+ * are required; the rest default (repo to the public Void mirror for the
+ * base's libc -- dom0 is musl, byol glibc) or are the base's own: a
+ * byol login, a dom0's worlds (world[name] keys).  The password
  * is a crypt(3) hash, never a cleartext word -- a cleartext `password'
  * key is refused by name so a fleet file cannot carry a secret in the
  * clear.
  */
+/*
+ * A world (dom0): the unit the boot username selects.  Its name is the
+ * answer file's selector (world[ab] = ab) and names its images; its kind
+ * says its shape.  An A/B world has two slots, two usernames, one home;
+ * rescue and decoy have one each.  Passwords are never here: they are
+ * asked at install time.
+ */
+#define INSTALL_WORLDS_MAX	8
+struct install_world {
+	char	*name;		/* the selector: [a-z][a-z0-9-]{0,15}	*/
+	char	*kind;		/* "ab", "rescue" or "decoy"		*/
+	char	*users;		/* "marco,marcob" (ab) or one name	*/
+	char	*isolation;	/* "container" or "vm"; decoy is a vm	*/
+	char	*packages;	/* package sets, "shell,firefox"	*/
+};
+
+/* The package sets a world or a byol install can name (pkgsets.sh). */
+#define INSTALL_PKGSETS	\
+	"firefox", "chromium", "c-development", "go-development", \
+	"office", "shell"
+
 struct install_answer {
 	char	*base;		/* "dom0" (desert; default) or "byol"
 				   (Void base-system + a regular userland).
@@ -61,7 +83,30 @@ struct install_answer {
 				   unset/"no" = software.  A container session
 				   with gpu=yes fails hard where no render node
 				   exists (e.g. qemu without virgl)		*/
+	char	*network;	/* "dhcp" (default) or "static"		*/
+	char	*address;	/* static: CIDR, "192.168.1.20/24"	*/
+	char	*gateway;	/* static: "192.168.1.1"		*/
+	char	*dns;		/* static: "192.168.1.1" or "a,b"	*/
+	char	*allow_hotplug;	/* "yes"/"no" (default no): devices after
+				   boot, input and NICs alike		*/
+	char	*packages;	/* byol: package sets on top of the base;
+				   default "shell".  dom0: per world	*/
+	struct install_world	world[INSTALL_WORLDS_MAX];
+	size_t			nworld;
 };
+
+/*
+ * The value checks, public so the wizard asks again on a bad answer with
+ * the parser's own rule (one source of truth).  1: acceptable.
+ */
+/* Does value pass key's check?  key is any answer key, world keys too. */
+int	answer_valid(const char *key, const char *value);
+/* Is gateway another host on the subnet of address (a CIDR)? */
+int	answer_valid_gateway(const char *address, const char *gateway);
+/* Is s a world's name (the world keys' selector)? */
+int	answer_valid_world_name(const char *s);
+/* The i'th package set name, or NULL past the last (the one list). */
+const char	*answer_pkgset(size_t i);
 
 /*
  * The default repo when the answer file names none.  Void keeps its
@@ -222,11 +267,6 @@ int	cmd_install(int argc, char **argv);
 
 /* swmtool plan: interactively write an answer file. */
 int	cmd_plan(int argc, char **argv);
-
-/* True if s names a real timezone (format + an actual zoneinfo file when the
- * tz database is present).  Lets cmd_plan re-prompt without duplicating the
- * rule that answer_parse enforces. */
-int	answer_valid_timezone(const char *s);
 
 /*
  * Encrypted-session-image provisioning (installer/provision.c).

@@ -21,8 +21,9 @@
  * one source of truth), and writes a flat key = value file.
  *
  * The LUKS passphrase never lands in the plan: it is entered at install time
- * (--passphrase-file).  A dom0 plan carries no secret and is freely
- * shareable.  A byol plan DOES carry an offline-crackable login hash in
+ * (--passphrase-file), and a world's password at install time.  A dom0
+ * plan carries no secret, but a plan that names a decoy tells there is one:
+ * keep it private.  A byol plan DOES carry an offline-crackable login hash in
  * password_hash -- the file is written 0600 and the tool warns that such a
  * plan is a secret, not a shareable artifact.
  */
@@ -32,6 +33,7 @@
 #include <sys/stat.h>		/* fchmod on the plan file */
 
 #include <dirent.h>		/* suggest zones in a region */
+#include <limits.h>		/* PATH_MAX */
 #include <err.h>
 #include <signal.h>
 #include <stdio.h>
@@ -116,15 +118,15 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 /* The disk step: always show every disk, default the biggest, require a pick.
  * Returns a /dev path. */
 static char *
-ask_disk(void)
+ask_disk(const char *sysroot)
 {
 	struct blockdev	 devs[32];
 	int		 n, i, big = -1;
 	char		*path;
 
-	n = block_scan("/sys/block", devs, sizeof(devs) / sizeof(devs[0]));
+	n = block_scan(sysroot, devs, sizeof(devs) / sizeof(devs[0]));
 	if (n <= 0)
-		errx(1, "no block devices found under /sys/block");
+		errx(1, "no block devices found under %s", sysroot);
 
 	printf("\nDisks:\n");
 	for (i = 0; i < n; i++) {
@@ -314,8 +316,8 @@ warn_deferred(const char *encrypt)
 	    "  * Backups: NONE configured.  There is no backup target and no\n"
 	    "    snapshot shipping -- you have no backups.  DEFERRED, and it\n"
 	    "    sucks; do not run anything you cannot lose.\n"
-	    "  * Timekeeping: NONE.  dom0 has no net and no daemons, so the\n"
-	    "    clock does not sync; no NTP runs.\n"
+	    "  * Timekeeping: NONE.  dom0 runs no daemons, so the clock does\n"
+	    "    not sync; no NTP runs.\n"
 	    "    DEFERRED -- expect clock drift.\n");
 }
 
@@ -354,73 +356,372 @@ suggest_timezones(const char *bad)
 	(void)closedir(d);
 }
 
+/*
+ * Ask until the answer passes the parser's own check for key, or, when
+ * empty_ok, is empty.  Caller frees.
+ */
+static char *
+ask_valid(const char *prompt, const char *def, const char *key,
+    int empty_ok, const char *hint)
+{
+	char	*ans;
+
+	for (;;) {
+		if ((ans = ask(prompt, def)) == NULL)
+			errx(1, "aborted");
+		if ((empty_ok && ans[0] == '\0') || answer_valid(key, ans))
+			return (ans);
+		warnx("'%s' will not do: %s", ans, hint);
+		free(ans);
+	}
+}
+
+/* The usernames already given, so no username picks two worlds. */
+static char	*taken[INSTALL_WORLDS_MAX * 2];
+static size_t	 ntaken;
+
+static int
+user_taken(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < ntaken; i++)
+		if (strcmp(taken[i], s) == 0)
+			return (1);
+	return (0);
+}
+
+static char *
+ask_user(const char *prompt)
+{
+	char	*u;
+
+	for (;;) {
+		u = ask_valid(prompt, NULL, "user", 0, "a lowercase name, "
+		    "[a-z][a-z0-9_-], not root or nobody");
+		if (!user_taken(u))
+			break;
+		warnx("'%s' will not do: it is taken; a username picks one "
+		    "world", u);
+		free(u);
+	}
+	if ((taken[ntaken++] = strdup(u)) == NULL)
+		err(1, "strdup");
+	return (u);
+}
+
+/* The worlds' names, so no name is given twice. */
+static char	*names[INSTALL_WORLDS_MAX];
+static size_t	 nnames;
+
+static int
+name_taken(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < nnames; i++)
+		if (strcmp(names[i], s) == 0)
+			return (1);
+	return (0);
+}
+
+/* A new world name; def is offered only while it is free. */
+static char *
+ask_world_name(const char *def)
+{
+	char	*name;
+
+	if (def != NULL && name_taken(def))
+		def = NULL;
+	for (;;) {
+		if ((name = ask("World name", def)) == NULL)
+			errx(1, "aborted");
+		if (answer_valid_world_name(name) && !name_taken(name))
+			break;
+		warnx("'%s' will not do: a new short name, [a-z][a-z0-9-], "
+		    "up to 16", name);
+		free(name);
+	}
+	if ((names[nnames++] = strdup(name)) == NULL)
+		err(1, "strdup");
+	return (name);
+}
+
+/* Show the package sets, from the parser's one list. */
+static void
+show_pkgsets(void)
+{
+	const char	*s;
+	size_t		 i;
+
+	printf("Package sets:");
+	for (i = 0; (s = answer_pkgset(i)) != NULL; i++)
+		printf(" %s", s);
+	printf("\n");
+}
+
+/*
+ * One world: its name, its users (two for A/B), its isolation (a decoy
+ * is a vm) and its package sets, written to f as world keys.
+ */
+static void
+ask_world(FILE *f, const char *kind)
+{
+	const char *const	 isos[] = { "container", "vm", NULL };
+	char			*name, *u1, *u2 = NULL, *iso, *pk;
+	int			 ab = strcmp(kind, "ab") == 0;
+	int			 decoy = strcmp(kind, "decoy") == 0;
+
+	printf("\n-- %s world --\n", ab ? "A/B" : kind);
+	if (decoy)
+		printf("Give it a name that does not say what it is: the plan "
+		    "and the disk carry it.\n");
+	name = ask_world_name(decoy ? NULL : kind);
+	if (ab) {
+		printf("Two slots, one home: each boots its own root image, so "
+		    "one is the\nfallback while the other is updated.  The "
+		    "username picks the slot.\n");
+		u1 = ask_user("Slot A username");
+		u2 = ask_user("Slot B username");
+	} else
+		u1 = ask_user("Username");
+	if (decoy) {
+		printf("A decoy is always a VM.\n");
+		if ((iso = strdup("vm")) == NULL)
+			err(1, "strdup");
+	} else
+		iso = ask_choice("Isolation", isos, "container");
+	show_pkgsets();
+	pk = ask_valid("Package sets (comma list)",
+	    strcmp(kind, "rescue") == 0 ? "shell" : "shell,firefox",
+	    "world_packages", 0, "known sets, each once, comma separated");
+
+	fprintf(f, "world[%s]\t= %s\n", name, kind);
+	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
+	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
+	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
+	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
+	free(name);
+	free(u1);
+	free(u2);
+	free(iso);
+	free(pk);
+}
+
+/*
+ * The worlds (dom0): an A/B world first, then any more -- another A/B,
+ * one rescue, one decoy -- until done or INSTALL_WORLDS_MAX.  Returns
+ * whether a decoy was given.
+ */
+static int
+ask_worlds(FILE *f)
+{
+	const char	*kinds[5];
+	char		*k;
+	int		 rescue = 0, decoy = 0, n;
+
+	printf("\nWorlds.  Each world is its own encrypted desktop; the "
+	    "username typed at\nboot picks one.  An A/B world is required; a "
+	    "rescue world is\nrecommended; a decoy is optional.  Passwords are "
+	    "asked at install time.\n");
+	ask_world(f, "ab");
+	while (nnames < INSTALL_WORLDS_MAX) {
+		n = 0;
+		if (!rescue)
+			kinds[n++] = "rescue";
+		if (!decoy)
+			kinds[n++] = "decoy";
+		kinds[n++] = "ab";
+		kinds[n++] = "done";
+		kinds[n] = NULL;
+		k = ask_choice("\nAdd a world", kinds, rescue ? "done" :
+		    "rescue");
+		if (strcmp(k, "done") == 0) {
+			free(k);
+			break;
+		}
+		rescue |= strcmp(k, "rescue") == 0;
+		decoy |= strcmp(k, "decoy") == 0;
+		ask_world(f, k);
+		free(k);
+	}
+	return (decoy);
+}
+
+/* The network: DHCP, or a static address, its gateway and name servers. */
+static void
+ask_network(FILE *f)
+{
+	const char *const	 nets[] = { "dhcp", "static", NULL };
+	char			*net, *addr, *gw, *dns;
+
+	net = ask_choice("Network", nets, "dhcp");
+	fprintf(f, "network        = %s\n", net);
+	if (strcmp(net, "static") == 0) {
+		addr = ask_valid("Address (a.b.c.d/n)", NULL, "address", 0,
+		    "a host address with its prefix, /8 to /30");
+		for (;;) {
+			gw = ask_valid("Gateway", NULL, "gateway", 0,
+			    "a host address");
+			if (answer_valid_gateway(addr, gw))
+				break;
+			warnx("'%s' is not another host on %s", gw, addr);
+			free(gw);
+		}
+		dns = ask_valid("Name servers (comma list)", gw, "dns", 0,
+		    "one to three host addresses");
+		fprintf(f, "address        = %s\n", addr);
+		fprintf(f, "gateway        = %s\n", gw);
+		fprintf(f, "dns            = %s\n", dns);
+		free(addr);
+		free(gw);
+		free(dns);
+	}
+	free(net);
+}
+
+/* The advanced questions, each with its default; skipped unless asked. */
+static void
+ask_advanced(FILE *f, int dom0)
+{
+	const char *const	 yesno[] = { "no", "yes", NULL };
+	char			*adv, *s;
+
+	adv = ask_choice("\nAdvanced questions", yesno, "no");
+	if (strcmp(adv, "yes") == 0) {
+		s = ask_valid("Serial console (e.g. ttyS0,115200; empty: none)",
+		    NULL, "serial_console", 1, "tty<name>[,speed]");
+		if (s[0] != '\0')
+			fprintf(f, "serial_console = %s\n", s);
+		free(s);
+		s = ask_choice("Accept devices plugged in after boot "
+		    "(allow_hotplug)", yesno, "no");
+		fprintf(f, "allow_hotplug  = %s\n", s);
+		free(s);
+		s = ask_valid("Package repository", dom0 ?
+		    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT, "repo", 0,
+		    "an https URL or an absolute path");
+		fprintf(f, "repo           = %s\n", s);
+		free(s);
+	}
+	free(adv);
+}
+
+/*
+ * Write the plan: to a new temp file beside out (mkstemp: O_EXCL, 0600,
+ * never a planted link), checked by the parser, then renamed onto out --
+ * so an abort, a failed write or a plan that does not parse leaves out as
+ * it was.  With no out, the temp file is in $TMPDIR, and the plan is
+ * printed, whole, once it parsed.  0, or -1 with the reason on stderr.
+ */
+static int
+plan_write(const char *out, const char *plan, size_t len)
+{
+	struct install_answer	 chk;
+	char			 tmp[PATH_MAX];
+	const char		*slash, *tdir;
+	ssize_t			 w;
+	int			 fd, r;
+
+	if (out != NULL) {
+		slash = strrchr(out, '/');
+		r = slash == NULL ? snprintf(tmp, sizeof(tmp),
+		    ".swmplan.XXXXXX") : snprintf(tmp, sizeof(tmp),
+		    "%.*s/.swmplan.XXXXXX", (int)(slash - out), out);
+	} else {
+		tdir = getenv("TMPDIR");
+		r = snprintf(tmp, sizeof(tmp), "%s/swmplan.XXXXXX",
+		    tdir != NULL && tdir[0] == '/' ? tdir : "/tmp");
+	}
+	if (r < 0 || (size_t)r >= sizeof(tmp)) {
+		warnx("plan path too long");
+		return (-1);
+	}
+	if ((fd = mkstemp(tmp)) < 0) {
+		warn("mkstemp %s", tmp);
+		return (-1);
+	}
+	w = write(fd, plan, len);
+	if (w != (ssize_t)len || fsync(fd) != 0 || close(fd) != 0) {
+		warn("write %s", tmp);
+		(void)unlink(tmp);
+		return (-1);
+	}
+	if (answer_parse(tmp, &chk) != 0) {
+		warnx("the plan did not validate; see above");
+		(void)unlink(tmp);
+		return (-1);
+	}
+	answer_free(&chk);
+	if (out == NULL) {
+		(void)unlink(tmp);
+		printf("\n# ---- the plan ----\n%s", plan);
+		return (0);
+	}
+	if (rename(tmp, out) != 0) {
+		warn("rename %s to %s", tmp, out);
+		(void)unlink(tmp);
+		return (-1);
+	}
+	return (0);
+}
+
 int
 cmd_plan(int argc, char **argv)
 {
-	struct install_answer	 chk;
-	const char		*const bases[] = { "dom0", "byol", NULL };
-	const char		*const yesno[] = { "no", "yes", NULL };
-	const char		*out = NULL;
-	char			*base, *kbd, *disk, *tz;
-	char			*encrypt, *user = NULL, *pass = NULL, *host;
-	FILE			*f;
-	int			 i, dom0, rc = 0;
+	const char	*const bases[] = { "dom0", "byol", NULL };
+	const char	*const yesno[] = { "no", "yes", NULL };
+	const char	*out = NULL, *sysroot = "/sys/block";
+	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
+	char		*encrypt = NULL, *user = NULL, *pass = NULL;
+	size_t		 plen = 0, i;
+	FILE		*f;
+	int		 ai, dom0, decoy = 0, rc = 0;
 
-	for (i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
-			out = argv[++i];
+	for (ai = 1; ai < argc; ai++) {
+		if (strcmp(argv[ai], "-o") == 0 && ai + 1 < argc)
+			out = argv[++ai];
+		else if (strcmp(argv[ai], "-S") == 0 && ai + 1 < argc)
+			sysroot = argv[++ai];	/* a fixture, for the tests */
 		else {
-			fprintf(stderr, "usage: swmtool plan [-o <file>]\n");
+			fprintf(stderr, "usage: swmtool plan [-o <file>] "
+			    "[-S <sysfs block dir, for tests>]\n");
 			return (2);
 		}
 	}
 
+	/* The plan is built in memory; nothing is written until it parses. */
+	if ((f = open_memstream(&plan, &plen)) == NULL)
+		err(1, "open_memstream");
+
 	printf("swmtool plan -- answer the install questions; writes %s\n",
 	    out != NULL ? out : "the plan to stdout");
 
-	base = ask_choice("Base", bases, "dom0");
+	/* The type of install, then the required details. */
+	base = ask_choice("Install (dom0: the appliance, worlds; byol: Void "
+	    "with scrotwm)", bases, "dom0");
 	dom0 = strcmp(base, "dom0") == 0;
-	kbd = ask("Keyboard layout", "us");
-	disk = ask_disk();
+	kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
+	    "an xkb layout, e.g. us or de");
+	disk = ask_disk(sysroot);
 	if (!dom0) {			/* byol: a real login account */
-		user = ask("Login user", "swm");
+		user = ask_valid("Login user", "swm", "user", 0,
+		    "a lowercase name, [a-z][a-z0-9_-], not root or nobody");
 		pass = ask_password_hash();
 	}
-	host = ask("Hostname", "scrotwmos");
+	host = ask_valid("Hostname", "scrotwmos", "hostname", 0,
+	    "letters, digits, dots and hyphens");
 	for (;;) {			/* a real zone, not just a well-formed one */
 		tz = ask("Timezone", "UTC");
 		if (tz == NULL)
 			errx(1, "aborted");
-		if (answer_valid_timezone(tz))
+		if (answer_valid("timezone", tz))
 			break;
 		warnx("'%s' is not a real timezone "
 		    "(e.g. UTC, Europe/Amsterdam; see /usr/share/zoneinfo)", tz);
 		suggest_timezones(tz);
 		free(tz);
 	}
-	/*
-	 * Sessions -- containers/VMs, their GPU, net, mounts -- are NOT host
-	 * install settings; they are composed later, in a separate session
-	 * wizard that edits dom0.conf.  The install lays a plain host system;
-	 * `session`/`gpu` are deliberately absent here (bits.sh then defaults
-	 * to a bare host dom0.conf).
-	 */
-	encrypt = ask_choice("Encrypt the disk (LUKS)", yesno, "no");
-	if (strcmp(encrypt, "yes") == 0)
-		printf("\nNote: the LUKS passphrase is entered at install time "
-		    "(swmtool install --passphrase-file), never stored here.\n");
-
-	/* Open the destination (or stdout).  A byol plan carries a password
-	 * hash, so the file is 0600 -- an offline-crackable secret must not be
-	 * group/other readable. */
-	if (out != NULL) {
-		f = fopen(out, "w");
-		if (f == NULL)
-			err(1, "open %s", out);
-		if (fchmod(fileno(f), 0600) != 0)
-			warn("fchmod %s", out);
-	} else
-		f = stdout;
 
 	fprintf(f, "# scrotwmos install plan -- generated by swmtool plan\n");
 	fprintf(f, "base           = %s\n", base);
@@ -432,21 +733,40 @@ cmd_plan(int argc, char **argv)
 	}
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
-	fprintf(f, "encrypt        = %s\n", encrypt);
-	if (f != stdout && fclose(f) != 0)
-		err(1, "write %s", out);
+	ask_network(f);
 
-	/* Validate through the real parser -- one source of truth. */
+	/*
+	 * byol: one OS, its disk encrypted or not, its package sets on top of
+	 * the Void base.  dom0: the appliance is always encrypted; its worlds
+	 * each name their own sets.
+	 */
+	if (!dom0) {
+		encrypt = ask_choice("Encrypt the disk (LUKS)", yesno, "no");
+		fprintf(f, "encrypt        = %s\n", encrypt);
+		show_pkgsets();
+		pk = ask_valid("Package sets (comma list)", "shell",
+		    "packages", 0, "known sets, each once, comma separated");
+		fprintf(f, "packages       = %s\n", pk);
+		free(pk);
+		if (strcmp(encrypt, "yes") == 0)
+			printf("\nNote: the LUKS passphrase is entered at "
+			    "install time (swmtool install --passphrase-file), "
+			    "never stored here.\n");
+	}
+	ask_advanced(f, dom0);
+	if (dom0)
+		decoy = ask_worlds(f);
+
+	if (fclose(f) != 0)
+		err(1, "the plan in memory");
+	if (plan_write(out, plan, plen) != 0) {
+		rc = 1;
+		goto done;		/* still wipe pass + free below */
+	}
 	if (out != NULL) {
-		if (answer_parse(out, &chk) != 0) {
-			warnx("the written plan did not validate; see above");
-			rc = 1;
-			goto done;		/* still wipe pass + free below */
-		}
-		answer_free(&chk);
 		printf("\nWrote and validated %s.\n", out);
 		printf("Install it:  swmtool install%s %s\n",
-		    strcmp(encrypt, "yes") == 0 ?
+		    encrypt != NULL && strcmp(encrypt, "yes") == 0 ?
 		    " --passphrase-file <file>" : "", out);
 	}
 
@@ -455,12 +775,33 @@ cmd_plan(int argc, char **argv)
 		fprintf(stderr, "\nThis plan holds a byol password hash "
 		    "(offline-crackable) -- treat it as a secret, do NOT share "
 		    "it freely.\n");
+	/* A plan that names a decoy tells that there is one. */
+	if (decoy)
+		fprintf(stderr, "\nThis plan names a decoy world -- keep it "
+		    "private: whoever reads it knows the decoy is one.\n");
 
-	warn_deferred(encrypt);
+	warn_deferred(dom0 ? "yes" : encrypt);
 
  done:
-	if (pass != NULL) { explicit_bzero(pass, strlen(pass)); free(pass); }
-	free(base); free(kbd); free(disk); free(user); free(host);
-	free(tz); free(encrypt);
+	if (pass != NULL) {
+		explicit_bzero(pass, strlen(pass));
+		free(pass);
+	}
+	if (plan != NULL) {		/* a byol plan holds the hash too */
+		explicit_bzero(plan, plen);
+		free(plan);
+	}
+	free(base);
+	free(kbd);
+	free(disk);
+	free(user);
+	free(host);
+	free(tz);
+	free(encrypt);
+	for (i = 0; i < ntaken; i++)
+		free(taken[i]);
+	for (i = 0; i < nnames; i++)
+		free(names[i]);
+	ntaken = nnames = 0;
 	return (rc);
 }
