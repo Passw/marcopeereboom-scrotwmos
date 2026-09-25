@@ -7,6 +7,10 @@
 # proof, test only); the dom0 never reads it, so only this flavor has it.
 CONFIG_FW_CFG_SYSFS=y
 
+# The media has no init system: poweroff, halt and reboot (media-power)
+# and the power button ask the kernel by sysrq.
+CONFIG_MAGIC_SYSRQ=y
+
 # A text console on the screen.  The dom0 draws through DRM and has no
 # fbcon; the installer is a text program on tty1, so it needs one: the
 # firmware's framebuffer from the first moment (efidrm), then whichever
