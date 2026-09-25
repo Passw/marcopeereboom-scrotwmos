@@ -184,10 +184,14 @@ $(B)/test_provision: test_provision.c ../installer/provision.c ../installer/exec
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The appliance lay-down: appliance.c over provision, the answer parser, the
-# plan and the disk gates; its root half runs swmtool install on a loop disk.
+# plan and the disk gates, built with the TEST release key (as the swmtool
+# its root half runs is: swmtool-test, below); the release directory it
+# makes is signed with that key by mkkeys -r.
+include ../lib/libkeys/release.mk
+APPLIANCE_TEST_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)' -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c
-$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys
+	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
 $(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -724,7 +728,13 @@ check-musl-vmm:
 # shape, envp delivery, seccomp launch.  `make check` runs the same
 # binary unprivileged and skips them, which is honest but proves
 # nothing about them.  Here they must run, and FAIL_ON_SKIP says so.
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk
+# swmtool built with the TEST release key, for test_appliance's root half:
+# the installer's own build, its binary named apart, so it is never the one
+# a release ships.
+swmtool-test:
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test PROG=$(abspath $(B))/swmtool-test
+
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk swmtool-test
 	@echo "=== Running disk selection tests as root (the kernel claim) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_disk
 	@echo ""
@@ -786,4 +796,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean
+.PHONY: swmtool-test check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean

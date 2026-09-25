@@ -37,7 +37,7 @@ scrotwmctl: libbus libcompat
 # Host tooling: swmtool survey maps hardware to achievable isolation.
 # Self-contained (libc only), so it depends on no library here.
 swmtool:
-	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR)
+	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
 
 # The M6 appliance EFI boot stub: freestanding, its own build (no library
 # here, no libc), a PE32+ EFI application.

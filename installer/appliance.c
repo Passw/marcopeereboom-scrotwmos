@@ -49,6 +49,25 @@ static const char *const	colours[KEYS_MAX_SLOTS] = {
 	"#6a2e8b", "#2e6a8b", "#8b5a2e", "#5a5a5a",
 };
 
+/*
+ * The key the boot image must be signed with: built in, as the stub's is
+ * (lib/libkeys/release.mk, RELEASE_KEY), never read from beside the image
+ * it checks.  With none built in, no appliance is laid down; the TEST key
+ * says so at compile time and on every install.
+ */
+#ifdef APPLIANCE_RELEASE_PK
+static const uint8_t	release_key[KEYS_SIGN_PK_LEN] = APPLIANCE_RELEASE_PK;
+static const uint8_t	*const release_pk = release_key;
+#else
+static const uint8_t	*const release_pk = NULL;
+#endif
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
+#pragma message "swmtool: built with the TEST release key -- dev/regress ONLY, never ship"
+static const int	release_test = 1;
+#else
+static const int	release_test = 0;
+#endif
+
 /* The keymap file: one layout name and a newline, no more. */
 #define APPLIANCE_KEYMAP_MAX	64
 
@@ -116,15 +135,22 @@ int
 appliance_media(const char *dir, struct appliance_media *m)
 {
 	struct stat	 sb;
-	uint8_t		*pk = NULL, *km = NULL;
-	char		*pkpath = NULL, *impath = NULL, *kmpath = NULL;
+	uint8_t		*km = NULL;
+	char		*impath = NULL, *kmpath = NULL;
 	size_t		 len;
 	int		 rc = -1;
 
 	memset(m, 0, sizeof(*m));
+	if (release_pk == NULL) {
+		warnx("this swmtool was built with no release key "
+		    "(RELEASE_KEY): it lays no appliance down");
+		return (-1);
+	}
+	if (release_test)
+		warnx("the TEST release key (RFC 8032, its secret public): "
+		    "dev/regress only -- never ship this install");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
 	    (m->agent = media_path(dir, APPLIANCE_AGENT)) == NULL ||
-	    (pkpath = media_path(dir, APPLIANCE_PK)) == NULL ||
 	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL ||
 	    (kmpath = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
 		goto out;
@@ -143,10 +169,6 @@ appliance_media(const char *dir, struct appliance_media *m)
 	if ((m->image = media_read(impath, KEYS_SIG_LEN + 1,
 	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &m->imagelen)) == NULL)
 		goto out;
-	if ((pk = media_read(pkpath, KEYS_SIGN_PK_LEN, KEYS_SIGN_PK_LEN,
-	    &len)) == NULL)
-		goto out;
-	memcpy(m->pk, pk, sizeof(m->pk));
 	if ((km = media_read(kmpath, 1, APPLIANCE_KEYMAP_MAX, &len)) == NULL)
 		goto out;
 	if (km[len - 1] == '\n')
@@ -161,9 +183,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 	km = NULL;
 	rc = 0;
 out:
-	free(pk);
 	free(km);
-	free(pkpath);
 	free(impath);
 	free(kmpath);
 	if (rc != 0) {
@@ -454,7 +474,7 @@ appliance_compute(const struct install_answer *ans, const char *disk,
 		    argv_of(4, fill, "fill", "home", uidstr)) != 0)
 			return (-1);
 	}
-	a->in.release_pk = a->media.pk;
+	a->in.release_pk = release_pk;
 	a->in.esp = a->esp;
 	a->in.worlds = a->world;
 	a->in.nworld = ans->nworld;

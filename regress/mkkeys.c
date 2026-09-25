@@ -391,10 +391,10 @@ fill_slot(struct prov_slot *s, struct owned *o, const char *user,
 }
 
 /*
- * TEST ONLY: a release directory's signed parts, signed with the TEST
- * release key: <dir>/dom0.signed ([sig || payload]) and <dir>/release.pub
- * (the key the test stub trusts), each new (O_EXCL).  The installer reads
- * them (installer/appliance.h); a real release is signed offline.
+ * TEST ONLY: a release directory's signed image, <dir>/dom0.signed ([sig ||
+ * payload]), new (O_EXCL), signed with the TEST release key -- the key a
+ * RELEASE_KEY=test stub and swmtool are built with.  A real release is
+ * signed offline.
  */
 static void
 release(const char *dir, const char *payload)
@@ -410,13 +410,7 @@ release(const char *dir, const char *payload)
 	    0644)) < 0 || write(fd, sig, len) != (ssize_t)len || close(fd) != 0)
 		err(1, "%s", path);
 	free(sig);
-	blob_path(dir, "release.pub", path, sizeof(path));
-	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
-	    0644)) < 0 || write(fd, release_sk + KEYS_SIGN_SK_LEN -
-	    KEYS_SIGN_PK_LEN, KEYS_SIGN_PK_LEN) != KEYS_SIGN_PK_LEN ||
-	    close(fd) != 0)
-		err(1, "%s", path);
-	warnx("TEST release in %s: dom0.signed, release.pub", dir);
+	warnx("TEST release in %s: dom0.signed", dir);
 }
 
 

@@ -33,7 +33,6 @@
 /* The release directory's files: what is built, signed and released. */
 #define APPLIANCE_STUB		"swmstub.efi"	/* \EFI\BOOT\BOOTX64.EFI */
 #define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || the dom0 image] */
-#define APPLIANCE_PK		"release.pub"	/* the release key, raw */
 #define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
 #define APPLIANCE_AGENT		"scrotwmd"	/* the static session agent */
 
@@ -54,7 +53,6 @@ struct appliance_media {
 	char		*agent;		/* its path */
 	uint8_t		*image;		/* [sig || image] */
 	size_t		 imagelen;
-	uint8_t		 pk[KEYS_SIGN_PK_LEN];
 	char		*keymap;
 };
 
@@ -80,9 +78,9 @@ struct appliance {
 
 /*
  * Read the release directory dir into m: the stub and the agent (paths,
- * checked to be regular files, the agent executable), the signed image,
- * the release key (exactly KEYS_SIGN_PK_LEN bytes) and the keymap (one
- * layout name).  0, or -1 with the reason on stderr.
+ * checked to be regular files, the agent executable), the signed image and
+ * the keymap (one layout name).  The key the image is checked against is
+ * built in (RELEASE_KEY); a swmtool built with none refuses here.  0, or -1 with the reason on stderr.
  */
 int	appliance_media(const char *dir, struct appliance_media *m);
 

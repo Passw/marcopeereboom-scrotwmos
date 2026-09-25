@@ -78,10 +78,12 @@ STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
 # image warns on every boot -- dev/regress only); a real release supplies its
 # own key, wired when the signing/ISO path lands.  Only swmstub.o needs it;
 # `make clean`/`payload` do not, so they build without a key.
-TEST_RELEASE_PK = {0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a}
-ifeq ($(RELEASE_KEY),test)
-RELEASE_DEF = -DSWMSTUB_RELEASE_PK='$(TEST_RELEASE_PK)' \
-	-DSWMSTUB_RELEASE_PK_IS_TEST
+include $(TOP)/lib/libkeys/release.mk
+ifdef RELEASE_PK
+RELEASE_DEF = -DSWMSTUB_RELEASE_PK='$(RELEASE_PK)'
+endif
+ifdef RELEASE_PK_TEST
+RELEASE_DEF += -DSWMSTUB_RELEASE_PK_IS_TEST
 endif
 
 # libkeys' own code: strict + keys includes.

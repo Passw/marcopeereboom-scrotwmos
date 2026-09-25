@@ -79,7 +79,8 @@ static int	tests_run, tests_passed, tests_skipped;
 #define DISK_BYTES	(8ULL << 30)
 
 static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
-static uint8_t	pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN];
+/* The test's own directory: mkkeys and swmtool-test are built beside it. */
+static char	bindir[512];
 
 /* The answer every leg starts from; %s is the disk. */
 static const char	answer_fmt[] =
@@ -157,14 +158,16 @@ at(const char *name, char *out, size_t cap)
 
 /*
  * A release directory at dir/<name>: a stub, an agent, the keymap, and a
- * payload signed with the test's key.  sigflip breaks the signature.
+ * payload signed with the TEST release key -- the key this test and
+ * swmtool-test are built with -- by mkkeys -r, the one test signer.
+ * sigflip breaks the signature.
  */
 static void
 release_at(const char *name, int sigflip)
 {
-	char	d[256], p[600];
-	uint8_t	raw[4096], signd[4096 + KEYS_SIG_LEN];
-	size_t	n, i;
+	char	 d[256], p[600], pay[600], cmd[2048];
+	uint8_t	 raw[4096], *s;
+	size_t	 n, i;
 
 	at(name, d, sizeof(d));
 	(void)mkdir(d, 0755);
@@ -176,15 +179,21 @@ release_at(const char *name, int sigflip)
 	puts_to(p, "us\n", 0644);
 	for (i = 0; i < sizeof(raw); i++)
 		raw[i] = (uint8_t)(i * 7);
-	if ((n = keys_image_sign(sk, raw, sizeof(raw), signd,
-	    sizeof(signd))) == 0)
-		errx(1, "keys_image_sign");
-	if (sigflip)
-		signd[5] ^= 0x01;
+	(void)snprintf(pay, sizeof(pay), "%s/payload", d);
+	put(pay, raw, sizeof(raw), 0644);
 	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_IMAGE);
-	put(p, signd, n, 0644);
-	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_PK);
-	put(p, pk, sizeof(pk), 0644);
+	(void)unlink(p);
+	(void)snprintf(cmd, sizeof(cmd), "'%s/mkkeys' -r '%s' '%s' 2>/dev/null",
+	    bindir, d, pay);
+	if (system(cmd) != 0)
+		errx(1, "mkkeys -r");
+	if (sigflip) {
+		if ((s = slurp(p, &n)) == NULL)
+			err(1, "%s", p);
+		s[5] ^= 0x01;
+		put(p, s, n, 0644);
+		free(s);
+	}
 }
 
 /* An answer at dir/<name>. */
@@ -531,8 +540,15 @@ main(int argc, char **argv)
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)chmod(dir, 0755);
-	if (keys_sign_keypair(pk, sk) != 0)
-		errx(1, "keys_sign_keypair");
+	{
+		ssize_t	l = readlink("/proc/self/exe", bindir,
+		    sizeof(bindir) - 1);
+
+		if (l < 0)
+			err(1, "readlink");
+		bindir[l] = '\0';
+		*strrchr(bindir, '/') = '\0';
+	}
 	release_at("rel", 0);
 	answer_at("a.conf", "us", "/dev/loop0", "UTC",
 	    "https://repo-default.voidlinux.org/current");
@@ -544,7 +560,6 @@ main(int argc, char **argv)
 	b.disk = "/dev/loop0";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
 	    strcmp(b.app.media.keymap, "us") == 0 &&
-	    memcmp(b.app.media.pk, pk, sizeof(pk)) == 0 &&
 	    b.app.media.imagelen == 4096 + KEYS_SIG_LEN;
 	if (ok)
 		PASS();
@@ -564,10 +579,6 @@ main(int argc, char **argv)
 		} bad[] = {
 			{ APPLIANCE_STUB, NULL, 0, 0, "the stub" },
 			{ APPLIANCE_AGENT, "x", 1, 0644, "the session agent" },
-			{ APPLIANCE_PK, "0123456789012345678901234567890", 31,
-			    0644, APPLIANCE_PK },
-			{ APPLIANCE_PK, "012345678901234567890123456789012",
-			    33, 0644, APPLIANCE_PK },
 			{ APPLIANCE_KEYMAP, "u s\n", 4, 0644,
 			    "not a keyboard layout" },
 			{ APPLIANCE_KEYMAP, "\n", 1, 0644,
@@ -846,18 +857,9 @@ main(int argc, char **argv)
 		size_t		 slen, glen;
 		int		 k;
 
-		{
-			ssize_t	l = readlink("/proc/self/exe", p,
-			    sizeof(p) - 1);
-
-			if (l < 0)
-				err(1, "readlink");
-			p[l] = '\0';
-		}
-		/* build/regress/test_appliance -> build/installer/swmtool */
-		*strrchr(p, '/') = '\0';
-		(void)snprintf(swmtool, sizeof(swmtool),
-		    "%s/../installer/swmtool", p);
+		/* swmtool built with the TEST key, beside this test. */
+		(void)snprintf(swmtool, sizeof(swmtool), "%s/swmtool-test",
+		    bindir);
 		/*
 		 * The fill stand-in: a root gets its world's sets as a mark
 		 * (no mirror here), a home the real fill; fill-bad's root
@@ -1081,7 +1083,6 @@ main(int argc, char **argv)
 		explicit_bzero(hkey, sizeof(hkey));
 	}
 done:
-	explicit_bzero(sk, sizeof(sk));
 	(void)snprintf(p, sizeof(p), "rm -rf '%s'", dir);
 	(void)system(p);
 	printf("\n%d tests, %d passed, %d skipped, %d failed\n",

@@ -26,6 +26,17 @@ CFLAGS += -g -fno-omit-frame-pointer
 # getline(3)/asprintf(3) under _GNU_SOURCE, as libswm builds them.
 CFLAGS += -I.. -D_GNU_SOURCE
 
+# The release key the appliance's boot image must be signed with
+# (lib/libkeys/release.mk): none, and swmtool lays no appliance down.
+RELEASE_KEY ?=
+include ../lib/libkeys/release.mk
+ifdef RELEASE_PK
+CFLAGS += -DAPPLIANCE_RELEASE_PK='$(RELEASE_PK)'
+endif
+ifdef RELEASE_PK_TEST
+CFLAGS += -DAPPLIANCE_RELEASE_PK_IS_TEST
+endif
+
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/installer
 PROG = $(B)/swmtool
