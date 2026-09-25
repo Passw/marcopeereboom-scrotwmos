@@ -66,6 +66,8 @@
 # usage: sh verify-appliance-usb.sh [image] [outdir]
 #   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
 #                       [a-z0-9] only (the lock leg types them), 8+ chars
+#        DISK_BUS       usb (default: the stick) or nvme (a disk the
+#                       installer laid down, booted as it is on metal)
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -83,6 +85,11 @@ OPEN="$BUILD/regress/keys_open_disk"
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
+case ${DISK_BUS:=usb} in
+usb | nvme) ;;
+*)	echo "verify-appliance-usb: DISK_BUS '$DISK_BUS': usb or nvme" >&2
+	exit 1 ;;
+esac
 for f in "$IMG" "$DRIVER" "$SCAN" "$OPEN" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
@@ -231,6 +238,17 @@ net_probe_why() {
 	grep -qx "swm-net-ok" "$1" || echo "the session did not reach the network"
 }
 
+# <start> <probe>...: each probe there was written by this boot, not left
+# on the home by another (read-boot-log.sh keeps the mtimes; the guest's
+# clock is the host's, by qemu's RTC).  Why not, or nothing.
+stale_why() {
+	_s=$1; shift
+	for _f; do
+		[ ! -e "$_f" ] || [ "$(stat -c %Y "$_f")" -ge "$_s" ] ||
+		    { echo "${_f##*/} is older than this boot"; return; }
+	done
+}
+
 # <mountinfo probe>: the root is read-only and takes no write; the home is
 # read-write, nosuid, nodev.  Why not, or nothing.
 probe_why() {
@@ -274,9 +292,11 @@ boot_world() {
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
+	# This boot's start: a boot log or a probe older is another boot's.
+	_t0=$(date +%s)
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
-	    timeout 420 "$DRIVER" --img "$IMG" --usb-disk --net --ovmf "$OVMF" \
-	    --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
+	    timeout 420 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net \
+	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 3072 \
 	    --expect "username: " --send "$_u" \
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" --timeout 300 \
@@ -332,12 +352,21 @@ boot_world() {
 		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
 		    "$W/bootlog" > "$W/readlog.out" 2>&1
 		_rl=$?
+		# This boot's logs only: boot-<epoch>.log, the epoch at or
+		# after its start.  A stick keeps every boot's.
+		_bl=
+		for _f in "$W"/bootlog/boot-*.log; do
+			_e=${_f##*/boot-}; _e=${_e%.log}
+			case $_e in '' | *[!0-9]*) continue ;; esac
+			[ "$_e" -lt "$_t0" ] || _bl="$_bl $_f"
+		done
 		if [ "$_rl" != 0 ]; then
 			sed 's/^/    readlog: /' "$W/readlog.out"
 			_why="read-boot-log failed (rc $_rl)"
-		elif ! cat "$W"/bootlog/boot-*.log 2>/dev/null |
-		    grep -aq "session $_ss: launched" ||
-		    ! cat "$W"/bootlog/boot-*.log | grep -aq "screen unlock granted"; then
+		elif [ -z "$_bl" ]; then
+			_why="no boot log from this boot on swmdata"
+		elif ! cat $_bl | grep -aq "session $_ss: launched" ||
+		    ! cat $_bl | grep -aq "screen unlock granted"; then
 			_why="no boot log with the session and the lock on swmdata"
 		elif ! grep -Eq '^500001 500001 700 \.$' "$W/bootlog/home.ls" ||
 		    ! grep -Eq '^500001 500001 [0-7]+ \./(\.mozilla|\.config/mozilla)/firefox/profiles\.ini$' \
@@ -347,13 +376,16 @@ boot_world() {
 			# home is the session's own, 0700
 			sed 's/^/    home: /' "$W/bootlog/home.ls" 2>/dev/null
 			_why="firefox left no profile in the world's own home"
+		elif _pw=$(stale_why "$_t0" "$W/bootlog/mnt.probe" \
+		    "$W/bootlog/net.probe") && [ -n "$_pw" ]; then
+			_why=$_pw
 		elif _pw=$(probe_why "$W/bootlog/mnt.probe" "$_ss") && [ -n "$_pw" ]; then
 			_why=$_pw
 		elif _pw=$(net_probe_why "$W/bootlog/net.probe" "$W/bootlog/mnt.probe") && [ -n "$_pw" ]; then
 			sed 's/^/    net: /' "$W/bootlog/net.probe" 2>/dev/null
 			_why=$_pw
 		else
-			cp "$W"/bootlog/boot-*.log "$OUTDIR/"
+			cp $_bl "$OUTDIR/"
 		fi
 	fi
 	if [ -n "$_why" ]; then
@@ -390,8 +422,8 @@ done
 # A world's name with another world's password: the stub refuses, generically.
 cp "$OVMF_VARS" "$W/vars.fd"
 echo "verify-appliance-usb[marco+decoy-pass]: booting (must be refused)"
-SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" --usb-disk \
-    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
+SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" \
+    --$DISK_BUS-disk --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "unlock failed" --nogo "ACCESS GRANTED" --timeout 150 \

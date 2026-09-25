@@ -69,18 +69,25 @@ if [ -b "$DISK" ]; then
 else
 	LOOP=$(losetup -f --show -P -r "$DISK")
 	_dev=$LOOP
-	_n=0; while [ ! -e "${LOOP}p2" ] && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$(( _n + 1 )); done
 fi
-P1=$(lsblk -lnpo NAME "$_dev" | sed -n 2p)
 # The GPT name read off the device itself (blkid -p), not udev's database,
-# which a partition just attached may not be in yet.
-P2=
-for _p in $(lsblk -lnpo NAME "$_dev" | tail -n +2); do
-	[ "$(blkid -p -o value -s PART_ENTRY_NAME "$_p")" = swmdata ] &&
-	    { P2=$_p; break; }
+# which a partition just attached may not be in yet; and the partition it
+# names waited for, whichever number it is.
+_n=0
+while :; do
+	P1=$(lsblk -lnpo NAME "$_dev" | sed -n 2p)
+	P2=
+	for _p in $(lsblk -lnpo NAME "$_dev" | tail -n +2); do
+		[ "$(blkid -p -o value -s PART_ENTRY_NAME "$_p" 2>/dev/null)" = \
+		    swmdata ] && { P2=$_p; break; }
+	done
+	[ -b "$P1" ] && [ -n "$P2" ] && [ -b "$P2" ] && break
+	[ "$_n" -lt 50 ] ||
+	    { echo "read-boot-log: no ESP or no swmdata partition on $DISK" >&2
+	    exit 1; }
+	sleep 0.1
+	_n=$(( _n + 1 ))
 done
-[ -b "$P1" ] && [ -n "$P2" ] && [ -b "$P2" ] ||
-    { echo "read-boot-log: no ESP or no swmdata partition on $DISK" >&2; exit 1; }
 
 mount -o ro "$P1" "$W/esp"
 "$TOOL" "$W/esp" "$USER_" "$W/disk.key" ${READ_HOME:+"$W/home.key"}
@@ -108,9 +115,10 @@ if [ -n "${READ_HOME:-}" ]; then
 	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
 	    sort) > "$OUTDIR/home.ls"
 	# The stick's probes (MOD+Shift+F9, F10, F11), when they ran: mounts,
-	# the network, the internet.
+	# the network, the internet.  Their mtimes kept: the caller tells
+	# this boot's from an earlier one's.
 	for _p in mnt.probe net.probe web.probe; do
-		[ ! -f "$W/home/$_p" ] || cp "$W/home/$_p" "$OUTDIR/$_p"
+		[ ! -f "$W/home/$_p" ] || cp -p "$W/home/$_p" "$OUTDIR/$_p"
 	done
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
 	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" 2>/dev/null || true

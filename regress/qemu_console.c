@@ -46,7 +46,8 @@
  *                     [--expect PAT (--send V | --send-env VAR)]...
  *                     --done MARKER [--nogo MARKER]
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
- *                     [--max-answers N] [--viommu] [--usb-disk] [--net]
+ *                     [--max-answers N] [--viommu]
+ *                     [--usb-disk | --nvme-disk] [--net]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --memdump F | --wait N | --powerdown]...
  *
@@ -54,6 +55,9 @@
  * controller), not virtio, as the appliance's stick is on metal: the
  * kernel finds it only after USB enumeration and usb-storage's settle
  * delay, where a virtio disk is there at once.
+ *
+ * --nvme-disk: the --img disk is an NVMe disk, as the installer lays the
+ * appliance down on metal (disk = /dev/nvme0n1), not virtio.
  *
  * --net: a virtio NIC on qemu's user network, whose DHCP server hands out
  * 10.0.2.15/24, router 10.0.2.2, name server 10.0.2.3.  A TCP connection to
@@ -96,8 +100,8 @@
 #include <unistd.h>
 
 #define READ_CHUNK	4096
-/* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk + 12 viommu + 4 net + 2*8 --disk
- * + NULL */
+/* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
+ * 4 net + 2*8 --disk + NULL */
 #define QARGV_MAX	70
 #define MAX_RULES	8
 #define MAX_STEPS	24
@@ -508,7 +512,7 @@ main(int argc, char **argv)
 	int		 nrules = 0, timeout = 180, settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
-	int		 usb_disk = 0, net = 0;
+	int		 usb_disk = 0, nvme_disk = 0, net = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	pid_t		 pid;
@@ -573,6 +577,8 @@ main(int argc, char **argv)
 			usb_kbd = 1;
 		else if (strcmp(argv[i], "--usb-disk") == 0)
 			usb_disk = 1;
+		else if (strcmp(argv[i], "--nvme-disk") == 0)
+			nvme_disk = 1;
 		else if (strcmp(argv[i], "--net") == 0)
 			net = 1;
 		else if (strcmp(argv[i], "--usb-hcd") == 0)
@@ -636,9 +642,11 @@ main(int argc, char **argv)
 		    "--esp DIR) [--expect PAT (--send V | --send-env VAR)]... "
 		    "--done MARKER [--nogo MARKER] [--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
-		    "[--usb-disk] [--net]");
+		    "[--usb-disk | --nvme-disk] [--net]");
 	if ((img == NULL) == (esp == NULL))
 		errx(2, "exactly one of --img or --esp is required");
+	if (usb_disk && nvme_disk)
+		errx(2, "--usb-disk and --nvme-disk are exclusive");
 	if (mem == 0)
 		mem = (img != NULL) ? 2048 : 256;
 
@@ -699,7 +707,8 @@ main(int argc, char **argv)
 	qadd(qargv, &qn, (char *)"-drive");
 	if (img != NULL) {
 		if (snprintf(disk, sizeof(disk),
-		    usb_disk ? "file=%s,format=raw,if=none,id=stick" :
+		    usb_disk || nvme_disk ?
+		    "file=%s,format=raw,if=none,id=stick" :
 		    "file=%s,format=raw,if=virtio", img) >= (int)sizeof(disk))
 			errx(2, "img path too long");
 	} else {
@@ -715,6 +724,11 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn,
 		    (char *)"usb-storage,bus=xhcistick.0,drive=stick,bootindex=0");
+	}
+	if (nvme_disk && img != NULL) {
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn,
+		    (char *)"nvme,drive=stick,serial=swmtarget,bootindex=0");
 	}
 	/* Extra data disks (--disk): appended after the boot disk, so they
 	 * enumerate vdb, vdc, ... in the given order -- a world's container
