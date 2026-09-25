@@ -136,6 +136,8 @@ test_payload_len_unknown(void)
 	valid = -1;
 	CHECK(bus_msg_payload_len(UINT64_MAX, &valid) == 0 && valid == 0,
 	    "payload_len unknown type UINT64_MAX");
+	CHECK(bus_msg_payload_len(0xDEAD, NULL) == 0,
+	    "payload_len unknown type, no valid out");
 }
 
 /* --- type_name tests ----------------------------------------------------- */

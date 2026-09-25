@@ -361,30 +361,41 @@ $(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 # libFuzzer harness — opt in with `make fuzz`, needs clang.
-$(B)/fuzz_bus_msg: fuzz_bus_msg.c $(LIBBUS) | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address -I.. -o $@ fuzz_bus_msg.c \
-		-L$(BUILDDIR)/lib/libbus -lbus
+# bus_msg.c built in from source, so the fuzzer sees the validators'
+# branches and steers into them; undefined behavior aborts the run.
+$(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
+    ../lib/libbus/bus_msg.h | $(B)
+	clang -g -O1 -fsanitize=fuzzer,address,undefined \
+		-fno-sanitize-recover=undefined -I.. -o $@ fuzz_bus_msg.c \
+		../lib/libbus/bus_msg.c
 
 fuzz: $(B)/fuzz_bus_msg
 	$(B)/fuzz_bus_msg -max_total_time=60
 
-# The switch core's coverage: net_switch.c built --coverage beside its
+# Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
 # written), and the target fails unless every one is 100%.  No sanitizer
-# here: its own branches would count as the switch's; the check build
-# (test_net_switch) is the one that traps.
-COVER_SWITCH = $(B)/cover-net-switch
-cover-net-switch: | $(B)
-	rm -rf $(COVER_SWITCH) && mkdir -p $(COVER_SWITCH)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER_SWITCH)/t test_net_switch.c \
-		../lib/libsession/net_switch.c
-	$(COVER_SWITCH)/t
-	gcov -n -b -c $(COVER_SWITCH)/t-net_switch.gcda > $(COVER_SWITCH)/gcov.txt 2>&1
-	@awk '/^File .*net_switch\.c/ { f = 1; print; next } \
+# here: its own branches would count as the code's; the check builds are
+# the ones that trap.  COVER_GATE reads one file's block of the totals.
+COVER = $(B)/cover
+COVER_GATE = awk -v file=$(1) 'index($$0, "File ") == 1 && \
+	    index($$0, file) { f = 1; print; next } \
 	    f { print; n++; if ($$0 !~ /100\.00%/) bad = 1 } \
-	    f && /^Calls executed/ { exit } \
-	    END { exit (n == 0 || bad) }' $(COVER_SWITCH)/gcov.txt || \
-	    { echo "net_switch.c: coverage is not 100%"; exit 1; }
+	    f && /^(Calls executed|No calls)/ { exit } \
+	    END { exit (n == 0 || bad) }' $(2) || \
+	    { echo "$(1): coverage is not 100%"; exit 1; }
+cover: | $(B)
+	rm -rf $(COVER) && mkdir -p $(COVER)
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/switch test_net_switch.c \
+		../lib/libsession/net_switch.c
+	$(COVER)/switch
+	gcov -n -b -c $(COVER)/switch-net_switch.gcda > $(COVER)/switch.txt 2>&1
+	@$(call COVER_GATE,net_switch.c,$(COVER)/switch.txt)
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/bus test_bus_msg.c \
+		../lib/libbus/bus_msg.c
+	$(COVER)/bus
+	gcov -n -b -c $(COVER)/bus-bus_msg.gcda > $(COVER)/bus.txt 2>&1
+	@$(call COVER_GATE,bus_msg.c,$(COVER)/bus.txt)
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -846,6 +857,6 @@ clean:
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
-	rm -rf $(COVER_SWITCH)
+	rm -rf $(COVER)
 
-.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover-net-switch clean
+.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover clean
