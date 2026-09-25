@@ -278,10 +278,11 @@ fi
 # line, nothing cleared: read at leisure.  Again, the screen is redrawn.
 # Until the disk is confirmed nothing is written, and Ctrl-C stops the
 # wizard (a shell).  From the confirmation /run/rc is there: Ctrl-C no
-# longer stops the install halfway (swmtool's password prompts, before
-# the disk is claimed, still die of it), the install ends and says how,
-# and /run/rc holds its exit.  Each outcome is said to the serial
-# console too.
+# longer stops the install halfway, the install ends and says how, and
+# /run/rc holds its exit.  An install a password prompt ended by Ctrl-C
+# (before the disk is claimed) counts as failed all the same: this loop
+# never says "nothing was written" of an install it did not see refuse.
+# Each outcome is said to the serial console too.
 chvt 1 2>/dev/null
 while :; do
 	rm -f /run/rc
@@ -317,11 +318,6 @@ while :; do
 			tell "refused: nothing was written (exit $_rc)"
 			enter "refused (above): nothing was written. " \
 			    "Enter to start again" ;;
-		# Ctrl-C (SIGINT, SIGQUIT): the install and the tools it runs
-		# ignore it; only a password prompt takes it back, and the
-		# passwords are asked before the disk is claimed.
-		130 | 131)
-			stopped "$_rc" ;;
 		'')	failed "swmtool install left no exit status" ;;
 		*)	failed "swmtool install exited $_rc" ;;
 		esac
