@@ -209,8 +209,10 @@ decoy_ram_why() {
 
 # <boot log>: the dom0's DHCP client bound qemu's user network (--net):
 # one engine started, the lease applied, and no engine died.  Why not.
-# Exit 0 is no death: the monitor hung up, as it does at power-off (a log
-# that runs to the end shows it).
+# Exit 0 (the monitor hung up) is no death only at power-off: then it is
+# the last DHCP line, after the last session's teardown began ("session
+# <name>: destroying") and before the kernel powers down.  Anywhere else
+# the engine ended under a running dom0: a death.
 dhcp_why() {
 	tr -d '\r' < "$1" > "$W/dhcp.log"
 	grep -aqE 'monitor: dhcp: [a-z0-9]+ 10\.0\.2\.15/24, router 10\.0\.2\.2, 1 name server$' "$W/dhcp.log" ||
@@ -219,7 +221,19 @@ dhcp_why() {
 	    { echo "the DHCP engine was started more than once"; return; }
 	grep -aE 'monitor: dhcp: .*(engine (exited|killed)|refused)' "$W/dhcp.log" |
 	    grep -avq 'engine exited 0: the monitor hung up$' &&
-	    echo "the DHCP engine died or was refused"
+	    { echo "the DHCP engine died or was refused"; return; }
+	# Line numbers: every exit 0, the last DHCP line, the last teardown.
+	_z=$(grep -anE 'monitor: dhcp: [a-z0-9]+: engine exited 0: the' \
+	    "$W/dhcp.log" | cut -d: -f1)
+	[ -n "$_z" ] || return
+	_last=$(grep -an 'monitor: dhcp: ' "$W/dhcp.log" | tail -1 | cut -d: -f1)
+	_down=$(grep -anE 'init: session [^ ]+: destroying$' "$W/dhcp.log" |
+	    tail -1 | cut -d: -f1)
+	if [ "$_z" != "$_last" ] || [ -z "$_down" ] || [ "$_down" -gt "$_z" ] ||
+	    ! sed -n "$_z,\$p" "$W/dhcp.log" |
+	    grep -aq 'reboot: Power down$'; then
+		echo "the DHCP engine exited 0 before the power-off"
+	fi
 }
 
 # <net probe> <mountinfo probe>: the session reads the dom0's resolver file
