@@ -185,6 +185,11 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 : > "$LOG"
 chmod 0600 "$LOG"
 KEY=$(sed -n 's/^key=//p' /etc/scrotwmos-media 2>/dev/null)
+# The proof: under qemu, on TEST media only, the plan comes by fw_cfg.
+PROOF=
+if [ "$KEY" = test ] && [ -r "$FW/swmplan/raw" ]; then
+	PROOF=1
+fi
 chvt 1 2>/dev/null
 banner
 printf 'swm-install: the scrotwmos installer\n' > /dev/console
@@ -229,12 +234,12 @@ while :; do
 		    "$_addr; the mirror answers"
 		break
 	fi
-	[ -r "$FW/swmplan/raw" ] && failed "no network (the proof)"
+	[ -z "$PROOF" ] || failed "no network (the proof)"
 	enter "plug in a wired cable, then press Enter to try again"
 	dhcpcd -4 -x >> "$LOG" 2>&1
 done
 
-if [ "$KEY" = test ] && [ -r "$FW/swmplan/raw" ]; then
+if [ -n "$PROOF" ]; then
 	# The proof: handed in, nothing asked.  The passwords are read where
 	# fw_cfg holds them (root's, 0400): no copy of them anywhere.
 	[ -r "$FW/swmpass/raw" ] || failed "a plan by fw_cfg but no passwords file"

@@ -49,6 +49,10 @@ MIRROR="${MIRROR:-https://repo-default.voidlinux.org/current}"
 MEDIA="$BUILD/media"
 LIVE="$MEDIA/live"
 CACHE=/var/cache/xbps
+# The keys everything here is built with, and signed with (mkkeys -i is
+# the test signer): the TEST keys, the only ones until the signer is
+# wired.  The media names it (key=), and media-init says TEST for it.
+RELEASE_KEY=test
 
 die() { echo "mk-install-media: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo -E)"
@@ -70,12 +74,14 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 echo "mk-install-media: swminstall and mkkeys, with the TEST keys"
-asuser make -C "$REPO" BUILDDIR="$BUILD" RELEASE_KEY=test stub >/dev/null
+asuser make -C "$REPO" BUILDDIR="$BUILD" RELEASE_KEY="$RELEASE_KEY" stub \
+    >/dev/null
 asuser make -C "$REPO/regress" BUILDDIR="$BUILD" "$BUILD/regress/mkkeys" \
     >/dev/null
 
 echo "mk-install-media: swmtool, with the TEST release key"
-asuser make -C "$REPO/installer" BUILDDIR="$BUILD" RELEASE_KEY=test \
+asuser make -C "$REPO/installer" BUILDDIR="$BUILD" \
+    RELEASE_KEY="$RELEASE_KEY" \
     PROG="$MEDIA/swmtool" >/dev/null
 
 echo "mk-install-media: the live system, from $MIRROR"
@@ -115,8 +121,8 @@ ln -sf poweroff "$LIVE/opt/scrotwmos/bin/halt"
 ln -sf poweroff "$LIVE/opt/scrotwmos/bin/reboot"
 install -d "$LIVE/var/cache/xbps" "$LIVE/mnt"
 : > "$LIVE/etc/resolv.conf"
-# What the media is: media-init says TEST on its screen.
-printf 'key=test\n' > "$LIVE/etc/scrotwmos-media"
+# What the media is: its key.
+printf 'key=%s\n' "$RELEASE_KEY" > "$LIVE/etc/scrotwmos-media"
 # The build user's tree: mkkernel, as the user, maps it to uid 0.
 chown -R "$USR" "$LIVE"
 
