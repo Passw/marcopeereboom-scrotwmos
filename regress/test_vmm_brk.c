@@ -738,13 +738,16 @@ libc_opendir(struct vfs_server *s)
 static unsigned char	iobody[sizeof(struct fuse_write_in) + IOLEN];
 
 /*
- * The kick: the VMM stops its vcpu thread with pthread_kill (kvm.c).
- * The thread starts before the filter and waits; the signal under the
- * filter must reach it and wake it.  It waits in poll, which the filter
- * allows: it may reach the wait only after the filter is in (pause is not
- * the VMM's and not allowed: that raced, SIGSYS when the thread was late).
+ * The kick: the VMM stops its vcpu thread with pthread_kill (kvm.c).  The
+ * thread starts before the filter; it waits on a pipe the main thread
+ * writes only once the filter is in, so its wait always runs under the
+ * filter (a wait the filter does not allow fails every time, not by luck).
+ * It waits with SIGUSR1 blocked but in ppoll, which unblocks it atomically:
+ * a kick that lands before the wait stays pending and ends it, none is
+ * lost.  The signal under the filter must reach it and wake it.
  */
 static volatile sig_atomic_t	kicked;
+static int			kick_go[2];
 
 static void
 kick_handler(int sig)
@@ -756,9 +759,15 @@ kick_handler(int sig)
 static void *
 kick_main(void *arg)
 {
+	sigset_t	open;
+	char		c;
+
 	(void)arg;
+	if (read(kick_go[0], &c, 1) != 1)
+		return (NULL);
+	sigemptyset(&open);
 	while (!kicked)
-		(void)poll(NULL, 0, -1);
+		(void)ppoll(NULL, 0, NULL, &open);
 	return (NULL);
 }
 
@@ -766,18 +775,28 @@ static int
 kick_start(pthread_t *t)
 {
 	struct sigaction	sa;
+	sigset_t		usr1, old;
+	int			rv;
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = kick_handler;
-	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+	if (sigaction(SIGUSR1, &sa, NULL) != 0 || pipe(kick_go) != 0)
 		return (-1);
-	return (pthread_create(t, NULL, kick_main, NULL) != 0 ? -1 : 0);
+	/* The thread is born with SIGUSR1 blocked: only ppoll opens it. */
+	sigemptyset(&usr1);
+	sigaddset(&usr1, SIGUSR1);
+	if (pthread_sigmask(SIG_BLOCK, &usr1, &old) != 0)
+		return (-1);
+	rv = pthread_create(t, NULL, kick_main, NULL) != 0 ? -1 : 0;
+	(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+	return (rv);
 }
 
+/* Under the filter: let the thread wait, then kick it. */
 static int
 libc_kick(pthread_t t)
 {
-	if (pthread_kill(t, SIGUSR1) != 0)
+	if (write(kick_go[1], "k", 1) != 1 || pthread_kill(t, SIGUSR1) != 0)
 		return (1);
 	return (pthread_join(t, NULL) != 0 || !kicked);
 }
@@ -835,6 +854,8 @@ run(enum leg leg, int rootfd)
 	}
 	/* The child: set up as the VMM does, then install, then work. */
 	failures = 0;
+	/* A leg that hangs (a lost wakeup) fails, not stalls the suite. */
+	(void)alarm(120);
 	if (leg == L_THREADS && threads_start(t) != 0)
 		_exit(2);
 	if (leg == L_KICK && kick_start(&t[0]) != 0)
