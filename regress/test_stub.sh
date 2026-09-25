@@ -37,7 +37,8 @@
 # echoed.  No disk, no root, no kvm.
 # swminstall, the media's loader, rides the same harness: it paints the
 # banner, then starts a signed image (the payload) and refuses a missing,
-# tampered or short one.
+# tampered or short one.  Both loaders turn the firmware watchdog off: a
+# halt stays a halt.
 #
 # usage: sh test_stub.sh
 
@@ -48,6 +49,7 @@ STUB="$ROOT/build/swmstub/swmstub.efi"
 INSTALL="$ROOT/build/swmstub/swminstall.efi"
 PAYLOAD="$ROOT/build/swmstub/payload.efi"
 ROGUE="$ROOT/build/swmstub/rogue_initrd.efi"
+WATCHDOG="$ROOT/build/swmstub/watchdog.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
@@ -57,14 +59,16 @@ TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
+WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=40
+PLAN=42
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
 [ -f "$ROGUE" ] || skip "no rogue_initrd.efi (make -C bin/swmstub payload)"
+[ -f "$WATCHDOG" ] || skip "no watchdog.efi (make -C bin/swmstub payload)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
@@ -547,5 +551,42 @@ else
 	tail -20 "$WORK/inst-rogue.log" | sed 's/^/    /'
 	fail "swminstall: a foreign initrd provider did not halt it (rc=$_rc)"
 fi
+
+# ---- the firmware watchdog ----
+# The boot manager arms the firmware watchdog before it starts a loader; a
+# loader that halts must turn it off, or the halt becomes a reset.
+# watchdog.efi arms it for 10 s and starts loader.efi, which halts on a
+# missing file.  WD_WAIT seconds after the halt line the guest is still
+# up: one banner, one halt line, and qemu, which runs -no-reboot, has not
+# exited -- a reset would end it, and the driver would say so.
+# wd_leg <tag> <loader> <halt line> <human>
+wd_leg() {
+	_e="$WORK/esp-wd-$1"
+	mkdir -p "$_e/EFI/BOOT"
+	cp "$WATCHDOG" "$_e/EFI/BOOT/BOOTX64.EFI"
+	cp "$2" "$_e/loader.efi"
+	cp "$OVMF_VARS" "$WORK/vars-wd-$1.fd"
+	timeout $((BOOT_SECS + WD_WAIT + 30)) "$DRIVER" --esp "$_e" \
+	    --ovmf "$OVMF" --vars "$WORK/vars-wd-$1.fd" $KVM \
+	    --done "$3" --wait "$WD_WAIT" --timeout "$BOOT_SECS" \
+	    > "$WORK/wd-$1.log" 2> "$WORK/wd-$1-drv.log"
+	_rc=$?
+	tr -d '\r' < "$WORK/wd-$1.log" > "$WORK/wd-$1.txt"
+	if [ $_rc -eq 0 ] && grep -aqF "watchdog: armed" "$WORK/wd-$1.txt" &&
+	    [ "$(grep -acF "WELCOME TO THE MACHINE" "$WORK/wd-$1.txt")" = 1 ] &&
+	    [ "$(grep -acF "$3" "$WORK/wd-$1.txt")" = 1 ] &&
+	    ! grep -aqE "qemu exited|killed by signal" "$WORK/wd-$1-drv.log"
+	then
+		pass "$4"
+	else
+		tail -20 "$WORK/wd-$1.txt" | sed 's/^/    /'
+		sed 's/^/    /' "$WORK/wd-$1-drv.log" | tail -3
+		fail "$4 (rc=$_rc)"
+	fi
+}
+wd_leg inst "$INSTALL" "cannot read installer.signed" \
+	"swminstall: the watchdog is off; its halt stays a halt"
+wd_leg stub "$STUB" "cannot read keys.wrap" \
+	"swmstub: the watchdog is off; its halt stays a halt"
 
 tally_done

@@ -152,11 +152,14 @@ $(INSTALL): $(INSTALL_OBJS) | $(B)
 # Chainload test payload: a standalone minimal EFI app the boot test loads
 # via the stub's LoadImage/StartImage.  rogue_initrd.efi: the boot test's
 # stand-in for a loader that put its own initrd provider down before the
-# stub, then starts the stub.  NOT part of the signed stub, not in `all`;
-# built on demand by the regress target.
+# stub, then starts the stub.  watchdog.efi: the boot test's stand-in for
+# a boot manager, which arms the firmware watchdog (for 10 s), then starts
+# a loader.  NOT part of the signed stub, not in `all`; built on demand by
+# the regress target.
 PAYLOAD = $(B)/payload.efi
 ROGUE = $(B)/rogue_initrd.efi
-payload: $(PAYLOAD) $(ROGUE)
+WATCHDOG = $(B)/watchdog.efi
+payload: $(PAYLOAD) $(ROGUE) $(WATCHDOG)
 $(B)/chainload_test.o: chainload_test.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c chainload_test.c -o $@
 $(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o | $(B)
@@ -167,6 +170,11 @@ $(B)/rogue_initrd.o: rogue_initrd.c $(HDRS) | $(B)
 $(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o | $(B)
 	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o -o $@
+$(B)/watchdog.o: watchdog.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c watchdog.c -o $@
+$(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o | $(B)
+	@$(NOGOT)
+	$(LD) $(LDFLAGS) $(B)/watchdog.o $(B)/esp.o $(B)/rt.o -o $@
 
 # Our stub sources.
 $(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
@@ -210,7 +218,8 @@ $(B):
 clean:
 	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(B)/key-installer.o $(INSTALL) \
 	    $(B)/chainload_test.o $(PAYLOAD) \
-	    $(B)/rogue_initrd.o $(ROGUE) $(B)/release.key
+	    $(B)/rogue_initrd.o $(ROGUE) $(B)/watchdog.o $(WATCHDOG) \
+	    $(B)/release.key
 
 # The keys built in: the stamp holds the keys themselves (release.mk), so a
 # change of RELEASE_KEY, or of a key under the same name, rebuilds the key
