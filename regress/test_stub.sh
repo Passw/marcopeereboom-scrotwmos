@@ -59,7 +59,7 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=38
+PLAN=40
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -383,6 +383,16 @@ MKKEYS_OTHERKEY=1 "$MKKEYS" "$WORK/esp-otherkey/keys.wrap" "$TEST_USER" \
 boot_fail otherkey "$WORK/esp-otherkey" "boot image failed" \
 	"an image signed by a key not built in does NOT chainload"
 
+# An installer kernel (the installer key's signature) sealed as a world's
+# boot image: one key per purpose, the stub pins the release key only.
+mkdir -p "$WORK/esp-instkey/EFI/BOOT"
+cp "$STUB" "$WORK/esp-instkey/EFI/BOOT/BOOTX64.EFI"
+MKKEYS_INSTALLERKEY=1 "$MKKEYS" "$WORK/esp-instkey/keys.wrap" "$TEST_USER" \
+	"$TEST_PASS" "$PAYLOAD" > /dev/null 2>&1 ||
+	{ fail "mkkeys (instkey) fixture"; tally_done; }
+boot_fail instkey "$WORK/esp-instkey" "boot image failed" \
+	"an installer kernel (the installer key's) does NOT chainload as a world"
+
 # A foreign initrd provider before the stub: rogue_initrd.efi boots first,
 # puts its own LoadFile2 on the Linux initrd device path, and starts the
 # stub.  The kernel would take the initrd from whichever handle it finds, so
@@ -412,13 +422,13 @@ boot_fail notpe "$WORK/esp-notpe" "LoadImage failed" \
 
 # ---- swminstall, the install media's loader ----
 # It paints the stub's banner, then verifies installer.signed ([sig ||
-# PE], mkkeys -r) under the release key and starts it: the payload stands
+# PE], mkkeys -i) under the installer key and starts it: the payload stands
 # in for the installer kernel.  Nothing is typed.
 # inst_esp <tag> [how]: an ESP with swminstall and installer.signed, the
 # latter then made bad by <how>: none (no file), sig (a byte of the
 # signature flipped), body (a byte of the PE flipped), short (10 bytes),
 # other (a good signature by a key not built in), notpe (a signed file that
-# is no PE).
+# is no PE), release (signed by the release key: a dom0 kernel's signature).
 inst_esp() {
 	_e="$WORK/esp-inst-$1"
 	_p=$PAYLOAD _k=
@@ -429,8 +439,12 @@ inst_esp() {
 	[ "${2:-}" != other ] || _k=MKKEYS_OTHERKEY=1
 	mkdir -p "$_e/EFI/BOOT"
 	cp "$INSTALL" "$_e/EFI/BOOT/BOOTX64.EFI"
-	env $_k "$MKKEYS" -r "$_e" "$_p" installer.signed 2>/dev/null ||
-	    { fail "mkkeys -r (swminstall $1) fixture"; tally_done; }
+	if [ "${2:-}" = release ]; then
+		"$MKKEYS" -r "$_e" "$_p" 2>/dev/null &&
+		    mv "$_e/dom0.signed" "$_e/installer.signed"
+	else
+		env $_k "$MKKEYS" -i "$_e" "$_p" 2>/dev/null
+	fi || { fail "mkkeys (swminstall $1) fixture"; tally_done; }
 	case ${2:-} in
 	none)	rm -f "$_e/installer.signed" ;;
 	sig)	_at=10 ;;
@@ -503,6 +517,8 @@ inst_fail short short "failed its signature" \
 	"a file shorter than a signature halts; nothing starts"
 inst_fail other other "failed its signature" \
 	"a good signature by a key not built in halts; nothing starts"
+inst_fail release release "failed its signature" \
+	"a dom0 kernel (the release key's) as the installer halts; nothing starts"
 inst_fail notpe notpe "LoadImage failed" \
 	"a signed file that is no PE: LoadImage refuses it"
 

@@ -504,13 +504,14 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	/*
 	 * Verify the release signature over the decrypted image (Ed25519, the
-	 * baked-in release_pk).  The decrypted plaintext is [sig || image]; NaCl
-	 * crypto_sign_open needs a separate scratch buffer of the full signed
-	 * length and writes the verified image there.  Only a genuine release
-	 * (signed with the offline secret) passes -- the AEAD alone would let a
-	 * master holder forge an image, this will not.  No secret is involved
-	 * here (public key, non-key image); failure is the same generic
-	 * "boot image failed".
+	 * release key baked in, pinned_pk).  The decrypted plaintext is [sig ||
+	 * image]; NaCl crypto_sign_open needs a separate scratch buffer of the
+	 * full signed length and writes the verified image there.  Only a
+	 * genuine release (signed with the offline secret) passes -- the AEAD
+	 * alone would let a master holder forge an image, this will not; nor
+	 * does an installer kernel (the installer key's).  No secret is
+	 * involved here (public key, non-key image); failure is the same
+	 * generic "boot image failed".
 	 */
 	s = st->BootServices->AllocatePool(EfiLoaderData,
 	    signed_len == 0 ? 1 : signed_len, (void **)&image_pt);
@@ -519,7 +520,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		stack_wipe();
 		halt();
 	}
-	if (keys_image_verify(release_pk, signed_pt, signed_len, image_pt,
+	if (keys_image_verify(pinned_pk, signed_pt, signed_len, image_pt,
 	    signed_len, &image_len) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();

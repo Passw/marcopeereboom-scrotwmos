@@ -21,13 +21,19 @@
 # which key it has, and only the TEST key's carries the verifier's
 # probes; no change rebuilds nothing.  The stub, built with the TEST key,
 # then with none, refuses to build (#error) rather than keep the key it
-# had.
+# had; so does swminstall.  One key per purpose: one key given as both,
+# however spelled, refuses to build; a test key passed by value still says
+# TEST; a key changed under the same name rebuilds.
 #
 # usage: test_release_stamp.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=8
+PLAN=12
+
+# The test release key as release.mk has it, and a key that is no test key.
+TEST_RELEASE_PK=$(sed -n 's/^TEST_RELEASE_PK = //p' "$ROOT/lib/libkeys/release.mk")
+OTHER_PK={0x11$(i=1; while [ $i -lt 32 ]; do printf ',0x11'; i=$((i + 1)); done)}
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/relstamp.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -78,9 +84,45 @@ if make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY= > "$W/s2" 2>&1
 then
 	fail "the stub kept the TEST key when the build named none"
 else
-	grep -q "SWMSTUB_RELEASE_PK undefined" "$W/s2" &&
+	grep -q "SWM_PINNED_PK undefined" "$W/s2" &&
 	    pass "the stub with no key refuses to build, not keep the old" ||
 	    { tail -5 "$W/s2"; fail "the stub failed for another reason"; }
 fi
+
+# One key per purpose (release.mk): swminstall's key object is built too,
+# and refuses with no key of its own.
+make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY= \
+    "$W/s/swmstub/swminstall.efi" > "$W/s3" 2>&1
+grep -q "SWM_PINNED_PK undefined" "$W/s3" &&
+    pass "swminstall with no key refuses to build" ||
+    { tail -5 "$W/s3"; fail "swminstall built with no key"; }
+# The keys are compared as bytes: the release key written in upper case and
+# with blanks is still the release key, and the build refuses it as the
+# installer key.
+UPPER=$(printf '%s' "$TEST_RELEASE_PK" | tr a-f A-F | sed 's/,/, /g')
+if make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY=test \
+    INSTALLER_PK="$UPPER" > "$W/s4" 2>&1; then
+	fail "one key given as both, spelled apart, was taken"
+else
+	grep -q "one key: one per purpose" "$W/s4" &&
+	    pass "one key as both keys, spelled apart, refuses to build" ||
+	    { tail -5 "$W/s4"; fail "the equal keys failed for another reason"; }
+fi
+# A test key is one by its bytes, however it was named: passed by value,
+# no RELEASE_KEY, it still says TEST at compile time.
+make -C "$ROOT/bin/swmstub" BUILDDIR="$W/v" RELEASE_KEY= \
+    RELEASE_PK="$UPPER" "$W/v/swmstub/key-release.o" > "$W/s5" 2>&1 &&
+    grep -q "building with a TEST key" "$W/s5" &&
+    pass "the test key by value still says TEST" ||
+    { tail -5 "$W/s5"; fail "the test key by value built as a real one"; }
+# The stamp holds the keys' bytes: a key changed under the same name
+# rebuilds what bakes it in.
+make -C "$ROOT/bin/swmstub" BUILDDIR="$W/r" RELEASE_KEY=test \
+    "$W/r/swmstub/key-installer.o" > /dev/null 2>&1
+make -C "$ROOT/bin/swmstub" BUILDDIR="$W/r" RELEASE_KEY=test \
+    INSTALLER_PK="$OTHER_PK" "$W/r/swmstub/key-installer.o" > "$W/s6" 2>&1 &&
+    grep -q "key-installer\.o" "$W/s6" &&
+    pass "a key changed under the same name rebuilds" ||
+    { tail -5 "$W/s6"; fail "a key changed under the same name did not rebuild"; }
 
 tally_done

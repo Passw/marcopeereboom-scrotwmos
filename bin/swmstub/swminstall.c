@@ -21,7 +21,7 @@
  * The firmware logo stays up while the firmware reads the installer kernel
  * off the stick, so this wipes it first: the stub's green screen and
  * banner (con.c).  Then it reads installer.signed ([sig || the installer
- * PE]) off the ESP, verifies it under the release key built in (release.c)
+ * PE]) off the ESP, verifies it under the installer key built in (key.c)
  * and starts it from memory, as swmstub starts a world's boot image.
  * Nothing secret passes through here: no password, no key but the public
  * one.  Any failure halts; the kernel does not start.
@@ -69,7 +69,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?OUT OF MEMORY  ERROR\r\n");
 		con_halt();
 	}
-	if (keys_image_verify(release_pk, buf, len, pe, len, &pe_len) != 0) {
+	if (keys_image_verify(pinned_pk, buf, len, pe, len, &pe_len) != 0) {
 		puts16(st, u"?LOAD  ERROR -- installer.signed failed "
 		    u"its signature\r\n");
 		con_halt();

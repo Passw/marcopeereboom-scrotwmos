@@ -33,7 +33,8 @@
  *
  * usage: mkkeys <dir>/keys.wrap <username> <password> <payload>
  *        mkkeys -m <dir>/keys.wrap <dir> <users1> <payloads1> [...]
- *        mkkeys -r <dir> <payload> [<name>]
+ *        mkkeys -r <dir> <payload>     <dir>/dom0.signed, the release key
+ *        mkkeys -i <dir> <payload>     <dir>/installer.signed, the installer key
  *
  * <users> is one username, or "a,b" for an A/B world (D2: one master,
  * slot A and slot B); <payloads> gives one payload per username the same
@@ -49,8 +50,9 @@
  * MKKEYS_BADSIG (the boot image resealed with a flipped signature bit),
  * MKKEYS_BADCT (a flipped boot-blob ciphertext byte), MKKEYS_BADCONFIG (the
  * config resealed with a byte past its fields), MKKEYS_OTHERKEY (the boot
- * image, or -r's file, re-signed by a fresh key: a good signature by a key
- * no loader trusts).
+ * image, or -r's or -i's file, re-signed by a fresh key: a good signature
+ * by a key no loader trusts), MKKEYS_INSTALLERKEY (the boot image re-signed
+ * by the installer key: an installer kernel where a dom0 kernel belongs).
  */
 
 #include "installer/provision.h"
@@ -88,8 +90,8 @@ slurp(const char *path, size_t *len_out)
 
 /*
  * TEST release signing key: RFC 8032 test 1, seed(32) || public key(32).
- * Its public half matches swmstub's test SWMSTUB_RELEASE_PK, so the stub
- * verifies what this signs.  TEST ONLY -- the secret is public; a real
+ * Its public half is the test release key (lib/libkeys/release.mk
+ * TEST_RELEASE_PK), which the stub and swmtool pin.  TEST ONLY -- the secret is public; a real
  * release holds its secret offline.
  */
 static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
@@ -106,29 +108,51 @@ static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
 };
 
 /*
- * Negative control: [sig || image] re-signed in place with a fresh key --
- * a good signature, by a key no loader trusts.  After the provisioner,
- * which refuses it.
+ * TEST installer signing key: RFC 8032 test 2, seed(32) || public key(32).
+ * Its public half is the test installer key (TEST_INSTALLER_PK), which
+ * swminstall pins -- one key per purpose.  TEST ONLY -- the secret is
+ * public.
+ */
+static const uint8_t installer_sk[KEYS_SIGN_SK_LEN] = {
+	/* seed */
+	0x4c,0xcd,0x08,0x9b,0x28,0xff,0x96,0xda,
+	0x9d,0xb6,0xc3,0x46,0xec,0x11,0x4e,0x0f,
+	0x5b,0x8a,0x31,0x9f,0x35,0xab,0xa6,0x24,
+	0xda,0x8c,0xf6,0xed,0x4f,0xb8,0xa6,0xfb,
+	/* public key */
+	0x3d,0x40,0x17,0xc3,0xe8,0x43,0x89,0x5a,
+	0x92,0xb7,0x0a,0xa7,0x4d,0x1b,0x7e,0xbc,
+	0x9c,0x98,0x2c,0xcf,0x2e,0xc4,0x96,0x8c,
+	0xc0,0xcd,0x55,0xf1,0x2a,0xf4,0x66,0x0c
+};
+
+/*
+ * Negative control: [sig || image] re-signed in place by with, or with NULL
+ * by a fresh key -- a good signature, by a key the loader does not pin.
+ * After the provisioner, which refuses it.
  */
 static void
-other_key(uint8_t *signed_img, size_t len)
+resign(uint8_t *signed_img, size_t len, const uint8_t *with)
 {
 	uint8_t	pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN], *out;
 
 	if (len < KEYS_SIG_LEN || (out = malloc(len)) == NULL)
-		errx(1, "other_key");
-	if (keys_sign_keypair(pk, sk) != 0 ||
-	    keys_image_sign(sk, signed_img + KEYS_SIG_LEN, len - KEYS_SIG_LEN,
+		errx(1, "resign");
+	if (with != NULL)
+		memcpy(sk, with, sizeof(sk));
+	else if (keys_sign_keypair(pk, sk) != 0)
+		errx(1, "resign: keypair");
+	if (keys_image_sign(sk, signed_img + KEYS_SIG_LEN, len - KEYS_SIG_LEN,
 	    out, len) != len)
-		errx(1, "other_key: sign");
+		errx(1, "resign: sign");
 	explicit_bzero(sk, sizeof(sk));
 	memcpy(signed_img, out, KEYS_SIG_LEN);
 	free(out);
 }
 
-/* The payload at path, release-signed: [sig || image].  Caller frees. */
+/* The payload at path, signed by sk: [sig || image].  Caller frees. */
 static uint8_t *
-sign_payload(const char *path, size_t *len)
+sign_payload(const char *path, size_t *len, const uint8_t *sk)
 {
 	uint8_t	*pt, *sig;
 	size_t	 ptlen, siglen;
@@ -136,7 +160,7 @@ sign_payload(const char *path, size_t *len)
 	pt = slurp(path, &ptlen);
 	if ((sig = malloc(ptlen + KEYS_SIG_LEN)) == NULL)
 		err(1, "malloc");
-	if ((siglen = keys_image_sign(release_sk, pt, ptlen, sig,
+	if ((siglen = keys_image_sign(sk, pt, ptlen, sig,
 	    ptlen + KEYS_SIG_LEN)) == 0)
 		errx(1, "keys_image_sign");
 	free(pt);
@@ -270,6 +294,35 @@ reseal(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	free(env);
 }
 
+/*
+ * A control's own check, after its reseal: the boot blob still opens (the
+ * reseal is sound, so a loader's refusal is the signature's), no longer
+ * verifies under the release key, and, given signer, verifies under its
+ * public half.  Otherwise the control proves nothing: stop.
+ */
+static void
+check_control(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
+    const char *user, const uint8_t *signer)
+{
+	char	 path[4096];
+	uint8_t	*pt, *out;
+	size_t	 len, n;
+
+	open_blob(dir, master, KEYS_BLOB_BOOT, user, path, sizeof(path), &pt,
+	    &len);
+	if ((out = malloc(len == 0 ? 1 : len)) == NULL)
+		err(1, "malloc");
+	if (keys_image_verify(release_sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN,
+	    pt, len, out, len, &n) == 0)
+		errx(1, "%s: the control still verifies under the release key",
+		    path);
+	if (signer != NULL && keys_image_verify(signer + KEYS_SIGN_SK_LEN -
+	    KEYS_SIGN_PK_LEN, pt, len, out, len, &n) != 0)
+		errx(1, "%s: the control does not verify under its signer", path);
+	free(out);
+	free(pt);
+}
+
 /* A world's master, unwrapped from keys.wrap with a slot's credential. */
 static void
 unwrap_master(const char *dir, const char *user, const char *pass,
@@ -313,14 +366,23 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	if (getenv("MKKEYS_BADSIG") != NULL) {
 		pt[0] ^= 0x01;
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
+		check_control(dir, master, s->user, NULL);
 		printf("mkkeys: MKKEYS_BADSIG -- corrupting the release "
 		    "signature\n");
 	}
 	if (getenv("MKKEYS_OTHERKEY") != NULL) {
-		other_key(pt, len);
+		resign(pt, len, NULL);
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
+		check_control(dir, master, s->user, NULL);
 		printf("mkkeys: MKKEYS_OTHERKEY -- signed by a key not built "
 		    "in\n");
+	}
+	if (getenv("MKKEYS_INSTALLERKEY") != NULL) {
+		resign(pt, len, installer_sk);
+		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
+		check_control(dir, master, s->user, installer_sk);
+		printf("mkkeys: MKKEYS_INSTALLERKEY -- signed by the installer "
+		    "key\n");
 	}
 	free(pt);
 	/* Negative control: the boot blob fails the AEAD at open. */
@@ -421,29 +483,30 @@ fill_slot(struct prov_slot *s, struct owned *o, const char *user,
 	if ((o->given = strdup(pass)) == NULL)
 		err(1, "strdup");
 	s->pass = o->given;
-	o->img = sign_payload(payload, &s->imagelen);
+	o->img = sign_payload(payload, &s->imagelen, release_sk);
 	s->image = o->img;
 	read_config(user, &s->config, o);
 }
 
 /*
  * TEST ONLY: a signed image in a release directory, <dir>/<name> ([sig ||
- * payload]; dom0.signed, or installer.signed for the media), new
- * (O_EXCL), signed with the TEST release key -- the key a RELEASE_KEY=test
- * stub, swminstall and swmtool are built with.  A real release is
- * signed offline.
+ * payload]), new (O_EXCL), signed with sk: dom0.signed with the TEST release
+ * key (the RELEASE_KEY=test stub and swmtool pin it), installer.signed with
+ * the TEST installer key (swminstall pins it).  A real release is signed
+ * offline.
  */
 static void
-release(const char *dir, const char *payload, const char *name)
+release(const char *dir, const char *payload, const char *name,
+    const uint8_t *sk)
 {
 	uint8_t	*sig;
 	size_t	 len;
 	char	 path[4096];
 	int	 fd;
 
-	sig = sign_payload(payload, &len);
+	sig = sign_payload(payload, &len, sk);
 	if (getenv("MKKEYS_OTHERKEY") != NULL) {
-		other_key(sig, len);
+		resign(sig, len, NULL);
 		warnx("MKKEYS_OTHERKEY -- %s signed by a key not built in",
 		    name);
 	}
@@ -472,8 +535,12 @@ main(int argc, char *argv[])
 	memset(worlds, 0, sizeof(worlds));
 	memset(own, 0, sizeof(own));
 	memset(names, 0, sizeof(names));
-	if ((argc == 4 || argc == 5) && strcmp(argv[1], "-r") == 0) {
-		release(argv[2], argv[3], argc == 5 ? argv[4] : "dom0.signed");
+	if (argc == 4 && strcmp(argv[1], "-r") == 0) {
+		release(argv[2], argv[3], "dom0.signed", release_sk);
+		return (0);
+	}
+	if (argc == 4 && strcmp(argv[1], "-i") == 0) {
+		release(argv[2], argv[3], "installer.signed", installer_sk);
 		return (0);
 	}
 	if (argc >= 6 && strcmp(argv[1], "-m") == 0 && argc % 2 == 0) {
@@ -530,7 +597,8 @@ main(int argc, char *argv[])
 	} else
 		errx(2, "usage: %s <dir>/keys.wrap <username> <password> "
 		    "<payload>\n   or: %s -m <dir>/keys.wrap <dir> <users> "
-		    "<payloads> ...", argv[0], argv[0]);
+		    "<payloads> ...\n   or: %s -r|-i <dir> <payload>", argv[0],
+		    argv[0], argv[0]);
 
 	/* The one provisioner, trusting the test release key. */
 	memset(&in, 0, sizeof(in));

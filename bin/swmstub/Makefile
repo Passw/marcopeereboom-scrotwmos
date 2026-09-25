@@ -73,21 +73,28 @@ KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
 # libkeys' own and vendored sources.)
 STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
 
-# The release signing public key, baked into release.o, which swmstub and
-# swminstall both link.  REQUIRED, no default: an unnamed key would make
-# them verify anything -- a signing backdoor -- so release.c #errors unless
-# SWMSTUB_RELEASE_PK is defined.  RELEASE_KEY=test bakes the RFC 8032 test
-# key (its secret is public, so the image warns on every boot -- dev/regress
-# only); a real release supplies its own key, wired when the signing/ISO
-# path lands.  Only release.o needs it (it also says whether the key is the
-# TEST key: welcome() warns on screen); `make clean`/`payload` do not, so
-# they build without a key.
+# The one key each loader trusts, baked into its key object (key.c, built
+# twice): key-release.o, the release key, which swmstub links; and
+# key-installer.o, the installer key, which swminstall links -- one key per
+# purpose, so neither takes the other's kernel.  REQUIRED, no default: an
+# unnamed key would make a loader verify anything -- a signing backdoor --
+# so key.c #errors unless SWM_PINNED_PK is defined.  RELEASE_KEY=test bakes
+# the RFC 8032 test keys (their secrets are public, so the image warns on
+# every boot -- dev/regress only); a real release supplies its own keys,
+# wired when the signing/ISO path lands.  Only the key objects need them;
+# `make clean`/`payload` do not, so they build without a key.
 include $(TOP)/lib/libkeys/release.mk
 ifdef RELEASE_PK
-RELEASE_DEF = -DSWMSTUB_RELEASE_PK='$(RELEASE_PK)'
+STUB_KEY = -DSWM_PINNED_PK='$(RELEASE_PK)'
 endif
 ifdef RELEASE_PK_TEST
-RELEASE_DEF += -DSWMSTUB_RELEASE_PK_IS_TEST
+STUB_KEY += -DSWM_PINNED_PK_IS_TEST
+endif
+ifdef INSTALLER_PK
+INSTALL_KEY = -DSWM_PINNED_PK='$(INSTALLER_PK)'
+endif
+ifdef INSTALLER_PK_TEST
+INSTALL_KEY += -DSWM_PINNED_PK_IS_TEST
 endif
 
 # libkeys' own code: strict + keys includes.
@@ -114,8 +121,8 @@ INSTALL = $(B)/swminstall.efi
 
 HDRS = efi.h
 
-SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o $(B)/release.o
-STUB_OBJS = $(B)/swmstub.o $(SHARED_OBJS)
+SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o
+STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS)
 KEYS_OBJS = $(B)/keys.o $(B)/aead.o
 # Symmetric/hash/signature are NaCl (TweetNaCl); only the password KDF stays
 # OpenBSD (bcrypt_pbkdf + blowfish -- NaCl has no bcrypt).  bcrypt's
@@ -136,7 +143,8 @@ $(PROG): $(OBJS) | $(B)
 	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-INSTALL_OBJS = $(B)/swminstall.o $(SHARED_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
+INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
+    $(KEYS_OBJS) $(VEND_OBJS)
 $(INSTALL): $(INSTALL_OBJS) | $(B)
 	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(INSTALL_OBJS) -o $@
@@ -165,8 +173,10 @@ $(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
 $(B)/swminstall.o: swminstall.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c swminstall.c -o $@
-$(B)/release.o: release.c $(HDRS) $(B)/release.key | $(B)
-	$(CC) $(STUB_CFLAGS) $(RELEASE_DEF) -c release.c -o $@
+$(B)/key-release.o: key.c $(HDRS) $(B)/release.key | $(B)
+	$(CC) $(STUB_CFLAGS) $(STUB_KEY) -c key.c -o $@
+$(B)/key-installer.o: key.c $(HDRS) $(B)/release.key | $(B)
+	$(CC) $(STUB_CFLAGS) $(INSTALL_KEY) -c key.c -o $@
 $(B)/con.o: con.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c con.c -o $@
 $(B)/initrd.o: initrd.c $(HDRS) | $(B)
@@ -198,11 +208,12 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(INSTALL) \
+	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(B)/key-installer.o $(INSTALL) \
 	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/release.key
 
-# The key built in, by name: a change of RELEASE_KEY rebuilds release.o.
+# The keys built in, by name: a change of RELEASE_KEY rebuilds the key
+# objects.
 $(B)/release.key: release-stamp | $(B)
 	@$(RELEASE_STAMP_CMD)
 release-stamp:

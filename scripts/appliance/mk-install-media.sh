@@ -18,7 +18,7 @@
 # Its \EFI\BOOT\BOOTX64.EFI is swminstall, the media's loader: it paints the
 # green screen, then verifies and starts \installer.signed -- the installer
 # kernel (the host kernel with the live installer compiled in as its
-# initramfs, mkkernel -f installer), signed with the release key.  No GRUB:
+# initramfs, mkkernel -f installer), signed with the installer key.  No GRUB:
 # it boots on metal from the stick.
 #
 # The live installer: a glibc Void userland with only what swmtool forks
@@ -69,7 +69,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-echo "mk-install-media: swminstall and mkkeys, with the TEST release key"
+echo "mk-install-media: swminstall and mkkeys, with the TEST keys"
 asuser make -C "$REPO" BUILDDIR="$BUILD" RELEASE_KEY=test stub >/dev/null
 asuser make -C "$REPO/regress" BUILDDIR="$BUILD" "$BUILD/regress/mkkeys" \
     >/dev/null
@@ -127,11 +127,11 @@ asuser env BUILDDIR="$BUILD" INSTALLER_ROOT="$LIVE" \
 _pe=$(awk '$1 == "installer" { print $4; exit }' "$BUILD/kernel/index")
 [ -n "$_pe" ] && [ -f "$BUILD/kernel/$_pe" ] || die "no installer kernel"
 _pe="$BUILD/kernel/$_pe"
-# Signed with the key swminstall is built with (mkkeys -r, the test signer).
+# Signed with the installer key swminstall pins (mkkeys -i, the test signer).
 SIGNED=$(mktemp -d /var/tmp/swm-media-signed.XXXXXX)
 chown "$USR" "$SIGNED"
-asuser "$BUILD/regress/mkkeys" -r "$SIGNED" "$_pe" installer.signed ||
-    die "mkkeys -r failed"
+asuser "$BUILD/regress/mkkeys" -i "$SIGNED" "$_pe" ||
+    die "mkkeys -i failed"
 
 # The ESP: the loader, the signed PE and room; at least 256 MiB.
 _mib=$(( $(stat -c %s "$SIGNED/installer.signed") / 1048576 + 64 ))

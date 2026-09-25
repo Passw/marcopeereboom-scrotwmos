@@ -488,13 +488,14 @@ int	initrd_foreign(EFI_BOOT_SERVICES *);
 int	initrd_offer(EFI_BOOT_SERVICES *, EFI_LOAD_FILE2_PROTOCOL *);
 
 /*
- * The release public key built in (release.c), KEYS_SIGN_PK_LEN bytes.
+ * The one key this loader trusts, built in (key.c), KEYS_SIGN_PK_LEN bytes:
+ * the release key in swmstub, the installer key in swminstall.
  * Hidden: -fPIC reaches a default-visibility datum in another object
  * through the GOT, and ld's i386pep has none -- the load would take the
  * key's first bytes as its address.  Hidden, the reference is PC-relative.
  */
-extern const UINT8 release_pk[] __attribute__((visibility("hidden")));
-/* Nonzero when that key is the TEST key: welcome() says so on the screen. */
-extern const int release_is_test __attribute__((visibility("hidden")));
+extern const UINT8 pinned_pk[] __attribute__((visibility("hidden")));
+/* Nonzero when that key is a TEST key: welcome() says so on the screen. */
+extern const int pinned_is_test __attribute__((visibility("hidden")));
 
 #endif /* SWMSTUB_EFI_H */

@@ -519,16 +519,14 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
  * key instead of the release key; no separate config-signing code exists.
  *
  * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the signed
- * payload carries NO artifact-type tag, so the two roles are kept apart only by
- * the keys themselves -- the release/boot key signs images and NOTHING else, the
- * endorsed key signs config and NOTHING else, and the two keys are NEVER equal;
- * each verifier pins exactly one public key and rejects the other's signature.
- * Before either key is ever made to sign a second artifact type, add a
- * fixed domain-tag prefix per type to the signed payload -- otherwise one
- * artifact could be replayed where the other is expected.
- * OPEN (open-questions.html, "swminstall, the media's loader"): the release
- * key signs two boot images today, dom0.signed and installer.signed, with no
- * tag between them.  XXX decide whether to tag them.
+ * payload carries NO artifact-type tag, so the roles are kept apart only by
+ * the keys themselves, one key per purpose (the signify way) -- the release
+ * key signs dom0 kernels and NOTHING else, the installer key signs installer
+ * kernels and NOTHING else, the endorsed key signs config and NOTHING else,
+ * and no two are EVER equal; each verifier pins exactly one public key and
+ * rejects the others' signatures.  A new artifact type gets a key of its
+ * own (open-questions.html, "a key per purpose") -- otherwise one artifact
+ * could be replayed where another is expected.
  *
  * sk is seed(32)||pk(32); the seed IS the private key.  keys_sign_keypair
  * cannot wipe sk (it is the caller's output buffer), so the CALLER must

@@ -42,7 +42,7 @@ swmtool:
 # The M6 appliance EFI boot stub: freestanding, its own build (no library
 # here, no libc), a PE32+ EFI application.
 # There is NO default release key.  A plain `make stub` names none, so the
-# stub does not compile (release.c #errors: an unnamed key is a signing
+# stub does not compile (key.c #errors: an unnamed key is a signing
 # backdoor) -- the default build cannot produce a bootable stub by accident.
 # A real release passes its own key here.  The RFC 8032 TEST key (secret is
 # public) is reachable ONLY through the test path (check-stub below) or by an
