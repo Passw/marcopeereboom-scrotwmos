@@ -15,8 +15,9 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # run-install-negative.sh -- the install media refuses, in qemu, and writes
-# nothing.  The media boots as run-install-proof.sh boots it (a USB stick on
-# xHCI, a blank NVMe target, the plan by fw_cfg), and each leg must end in
+# nothing; or fails after it wrote, and leaves nothing that boots.  The
+# media boots as run-install-proof.sh boots it (a USB stick on xHCI, a
+# blank NVMe target, the plan by fw_cfg), and each leg must end in
 # "swm-install: INSTALL FAILED" for its own reason, the machine still up 20
 # seconds later (-no-reboot: a reboot or a poweroff would end qemu), and
 # every byte of the target still zero:
@@ -24,11 +25,18 @@
 #               DHCP lease, "no network";
 #   no-pass     a plan by fw_cfg but no passwords file;
 #   no-disk     a plan naming a disk the machine does not have
-#               (/dev/nvme1n1): swmtool refuses it.
-# no-pass and no-disk take qemu's user network: the installer asks the
-# mirror before it reads the plan.
+#               (/dev/nvme1n1): swmtool refuses it;
+# but for one leg, whose target must be written and not boot:
+#   no-repo     a plan whose repo does not answer (the host's discard
+#               port, http://10.0.2.2:9): the network and the mirror
+#               media-init asks pass, and the fill fails after the disk
+#               was partitioned.  swmtool install exits 1, and the ESP has
+#               no \EFI\BOOT\BOOTX64.EFI (the stub is written last).
+# The legs take qemu's user network but no-network's: the installer asks
+# the mirror before it reads the plan.
 #
-# Files only: the target is a file; no real disk is touched.
+# Files only: the target is a file; no real disk is touched.  no-repo
+# reads the target's ESP through a read-only loop device (sudo -n).
 #
 # usage: sh scripts/appliance/run-install-negative.sh [outdir]
 #   env: MEDIA  the media image (default build/install-media.img)
@@ -41,7 +49,7 @@ OUTDIR="${1:-$BUILD/install-negative}"
 DISK_GB=8
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
-export LD_PRELOAD=
+unset LD_PRELOAD
 
 die() { echo "run-install-negative: $*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || die "run as the user"
@@ -49,6 +57,8 @@ for _f in "$MEDIA" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$_f" ] || die "missing $_f"
 done
 [ -e /dev/kvm ] || die "no /dev/kvm"
+sudo -n true 2>/dev/null ||
+    die "sudo -n refused (no-repo reads the target's ESP with it)"
 mkdir -p "$OUTDIR"
 rm -f "$OUTDIR"/*.serial
 W=$(mktemp -d /var/tmp/swm-install-negative.XXXXXX)
@@ -76,6 +86,8 @@ world[rescue] = rescue
 world_users[rescue] = rescue
 EOF
 sed 's|^disk = .*|disk = /dev/nvme1n1|' "$W/plan" > "$W/plan.nodisk"
+sed 's|^repo = .*|repo = http://10.0.2.2:9/current|' "$W/plan" \
+    > "$W/plan.norepo"
 ( umask 077; printf 'marco %s\nmarcob %s\ndecoy %s\nrescue %s\n' \
     banana12 cherry12 decoy123 rescue12 > "$W/pw" )
 
@@ -88,12 +100,14 @@ stop() {
 	QPID=
 }
 
-# <leg> <netdev> <plan> <passwords or ''>: boot the media against a blank
-# target until it says INSTALL FAILED; then it must still be up 20 seconds
-# later, and the target all zeros.  Why not in _why, or nothing; the serial
-# in $OUTDIR/<leg>.serial.
+# <leg> <netdev> <plan> <passwords or ''> [written]: boot the media
+# against a blank target until it says INSTALL FAILED; then it must still
+# be up 20 seconds later, and the target all zeros (with written: not).
+# Why not in _why, or nothing, and what the target is in _tail; the
+# serial in $OUTDIR/<leg>.serial.
 boot_leg() {
 	_why=
+	_tail=
 	_ser="$OUTDIR/$1.serial"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	rm -f "$W/target.img"
@@ -132,8 +146,36 @@ boot_leg() {
 	    { stop; _why="the machine did not stay up after INSTALL FAILED"
 	    return; }
 	stop
+	_z=0
 	cmp -s -n "$(stat -c %s "$W/target.img")" "$W/target.img" /dev/zero ||
-	    _why="the target disk was written"
+	    _z=$?
+	case ${5:-}:$_z in
+	:0)		_tail="the target all zeros" ;;
+	written:1)	_tail="the target written" ;;
+	:1)		_why="the target disk was written" ;;
+	written:0)	_why="the install wrote nothing to the target" ;;
+	*)		_why="cannot compare the target with zeros" ;;
+	esac
+}
+
+# <image>: what partition 1, the ESP, holds, read-only: "loader" (the
+# removable-media loader, \EFI\BOOT\BOOTX64.EFI), "no-loader", or
+# "no-fat" (no FAT file system to hold one).  Anything else is an error.
+esp_loader() {
+	sudo -n sh -eu -s -- "$1" <<'EOS'
+L=$(losetup -f --show -r -P "$1")
+M=$(mktemp -d /var/tmp/swm-neg-espro.XXXXXX)
+trap 'umount "$M" 2>/dev/null || :; rmdir "$M" || :; losetup -d "$L"' EXIT
+n=0
+while [ ! -e "${L}p1" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+if ! mount -o ro -t vfat "${L}p1" "$M" 2>/dev/null; then
+	echo no-fat
+elif [ -e "$M/EFI/BOOT/BOOTX64.EFI" ]; then
+	echo loader
+else
+	echo no-loader
+fi
+EOS
 }
 
 # <leg> <pattern>...: the verdict, from boot_leg's _why and each pattern
@@ -149,7 +191,7 @@ verdict() {
 		echo "run-install-negative[$_leg]: FAIL ($_why)"
 		fails=$(( fails + 1 ))
 	else
-		echo "run-install-negative[$_leg]: PASS -- $(grep -a 'swm-install: INSTALL FAILED' "$OUTDIR/$_leg.serial" | head -1 | tr -d '\r'); up 20 s later, the target all zeros"
+		echo "run-install-negative[$_leg]: PASS -- $(grep -a 'swm-install: INSTALL FAILED' "$OUTDIR/$_leg.serial" | head -1 | tr -d '\r'); up 20 s later, $_tail"
 	fi
 }
 
@@ -167,6 +209,20 @@ boot_leg no-disk "user,id=n0" "$W/plan.nodisk" "$W/pw"
 verdict no-disk \
     "/dev/nvme1n1 is not a whole disk this machine has" \
     "swm-install: INSTALL FAILED: swmtool install exited 3"
+
+echo "run-install-negative[no-repo]: booting (its repo does not answer)"
+boot_leg no-repo "user,id=n0" "$W/plan.norepo" "$W/pw" written
+if [ -z "$_why" ]; then
+	_esp=$(esp_loader "$W/target.img") || _esp=
+	case $_esp in
+	no-loader)
+		_tail="$_tail, its ESP made and no loader on it" ;;
+	no-fat)	_why="no ESP: the install stopped before the fill" ;;
+	loader)	_why="the ESP has the loader: the failed install boots" ;;
+	*)	_why="cannot read the target's ESP" ;;
+	esac
+fi
+verdict no-repo "swm-install: INSTALL FAILED: swmtool install exited 1"
 
 [ "$fails" -eq 0 ] || die "$fails FAILED"
 echo "run-install-negative: ALL PASS"
