@@ -60,7 +60,7 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(B)
+$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(B)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
 # (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make
@@ -70,10 +70,15 @@ $(KEYSLIB): force-libkeys
 	cd ../lib/libkeys && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR))
 force-libkeys:
 
+# The key built in, by name: a change of RELEASE_KEY rebuilds swmtool.
+$(PROG).release: release-stamp | $(B)
+	@$(RELEASE_STAMP_CMD)
+release-stamp:
+
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(PROG)
+	rm -f $(PROG) $(PROG).release
 
-.PHONY: all clean force-libkeys
+.PHONY: all clean force-libkeys release-stamp

@@ -139,7 +139,7 @@ $(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o | $(B)
 	$(LD) $(LDFLAGS) $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o -o $@
 
 # Our stub sources.
-$(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
+$(B)/swmstub.o: swmstub.c $(HDRS) $(B)/release.key | $(B)
 	$(CC) $(STUB_CFLAGS) $(RELEASE_DEF) -c swmstub.c -o $@
 $(B)/rt.o: rt.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c rt.c -o $@
@@ -169,6 +169,11 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(PROG) $(B)/chainload_test.o $(PAYLOAD) \
-	    $(B)/rogue_initrd.o $(ROGUE)
+	    $(B)/rogue_initrd.o $(ROGUE) $(B)/release.key
 
-.PHONY: all clean payload
+# The key built in, by name: a change of RELEASE_KEY rebuilds swmstub.o.
+$(B)/release.key: release-stamp | $(B)
+	@$(RELEASE_STAMP_CMD)
+release-stamp:
+
+.PHONY: all clean payload release-stamp

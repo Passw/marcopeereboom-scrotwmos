@@ -12,3 +12,13 @@ ifeq ($(RELEASE_KEY),test)
 RELEASE_PK = $(TEST_RELEASE_PK)
 RELEASE_PK_TEST = 1
 endif
+
+# A build rebuilds what bakes the key in when RELEASE_KEY changes, and only
+# then: its stamp file, beside the product, is rewritten only when the key
+# it names differs.  An includer gives the stamp a rule of its own, forced
+# every run (a phony prerequisite), with this recipe, and makes what bakes
+# the key in depend on it:
+#   $(STAMP): release-stamp
+#   	@$(RELEASE_STAMP_CMD)
+#   release-stamp:         (and .PHONY: release-stamp)
+RELEASE_STAMP_CMD = printf '%s\n' '$(RELEASE_KEY)' | cmp -s - $@ 2>/dev/null || printf '%s\n' '$(RELEASE_KEY)' > $@
