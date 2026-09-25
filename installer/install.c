@@ -101,7 +101,9 @@ install_usage(void)
 	    "[--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
 	    "                       [-S <block dir, a fixture: never runs>]\n"
-	    "                       <answer-file>\n");
+	    "                       <answer-file>\n"
+	    "exit: 0 installed, 1 failed once the disk was written, 2 a misuse,\n"
+	    "      3 refused before anything was written\n");
 }
 
 /*
@@ -200,11 +202,17 @@ cmd_install(int argc, char **argv)
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
-	int			 encrypt, have_plan = 0, rc = 1, worlds;
+	int			 encrypt, have_plan = 0, worlds;
+	int			 rc = INSTALL_EXIT_UNWRITTEN;
 	int			 diskfd = -1;
 	unsigned long long	 diskseq = 0;
 
 	memset(&app, 0, sizeof(app));
+	/*
+	 * What the install lays down has the modes it gives, not its caller's
+	 * umask: 022, which only ever takes bits away (a 0600 file stays so).
+	 */
+	(void)umask(022);
 
 	for (; i < argc; i++) {
 		if (strcmp(argv[i], "--dry-run") == 0)
@@ -252,7 +260,7 @@ cmd_install(int argc, char **argv)
 	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 
 	if (answer_parse(argv[i], &ans) != 0)
-		return (1);
+		return (INSTALL_EXIT_UNWRITTEN);
 
 	/*
 	 * What no plan lays down yet, refused rather than dropped: a static
@@ -263,7 +271,7 @@ cmd_install(int argc, char **argv)
 		warnx("%s: network = static: this install does not lay that "
 		    "down yet", argv[i]);
 		answer_free(&ans);
-		return (1);
+		return (INSTALL_EXIT_UNWRITTEN);
 	}
 	/* A dom0 with worlds is the appliance: its own plan (plan_appliance). */
 	worlds = ans.nworld > 0;
@@ -451,6 +459,13 @@ cmd_install(int argc, char **argv)
 		 * answer file; and everything provision will check, checked
 		 * now, before the disk is claimed or touched.
 		 */
+	} else if (!worlds && access(bits, R_OK) != 0) {
+		/*
+		 * byol provisions scrotwmos with bits.sh, last: with none
+		 * here (the install media carries none), it would erase the
+		 * disk and then fail.  Refused before the disk.
+		 */
+		warn("%s: the byol provisioning script", bits);
 	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0) {
 		/*
 		 * Not the disk the gates passed, or the kernel holds it: in
@@ -460,7 +475,9 @@ cmd_install(int argc, char **argv)
 		 * since its boot finds its root through udev's links.
 		 */
 	} else {
+		/* From here the disk is written: a failure is a 1. */
 		app.diskfd = diskfd;
+		rc = 1;
 		if (plan_execute(&plan) == 0)
 			rc = 0;
 	}

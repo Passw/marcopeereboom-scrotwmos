@@ -294,3 +294,24 @@ CONFIG_PANIC_ON_OOPS=y
 # driver claims (RTL_VER_16) and runs without its optional firmware.  It
 # gives the interface; an address is the dom0 network's business.
 CONFIG_USB_RTL8152=y
+
+# NVMe: the installer (this kernel with the live installer as its
+# initramfs) must see a machine's NVMe disk to install onto it, and the
+# dom0 installed there must see it to boot and open swmdata.  SATA/AHCI
+# and USB storage are in the base already.
+CONFIG_BLK_DEV_NVME=y
+
+# Intel VMD ("RAID On" in many laptops' firmware): the NVMe disk sits
+# behind it, invisible without it -- to the installer and to the dom0.
+CONFIG_VMD=y
+
+# The wired NICs of current boards, and the common USB adapters beyond
+# the Realtek above: Intel 2.5G (igc) and 1G (igb), and USB network with
+# the ASIX AX88179 and the CDC Ethernet and NCM classes.  The installer
+# fetches the worlds' packages over one; the dom0 there takes its address.
+CONFIG_IGC=y
+CONFIG_IGB=y
+CONFIG_USB_USBNET=y
+CONFIG_USB_NET_AX88179_178A=y
+CONFIG_USB_NET_CDCETHER=y
+CONFIG_USB_NET_CDC_NCM=y

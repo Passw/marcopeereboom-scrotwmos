@@ -40,6 +40,9 @@ endif
 BUILDDIR ?= ../build
 B = $(BUILDDIR)/installer
 PROG = $(B)/swmtool
+# The product's directory: $(B), or wherever PROG names (regress builds
+# swmtool-test and swmtool-nokey into its own).
+PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 
 # swmtool stays standalone: survey plus the install engine and the shared
 # config lexer, no libswm archive, no compositor.  provision.c (the M7
@@ -60,7 +63,7 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(B)
+$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(PROGDIR)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
 # (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make
@@ -71,11 +74,11 @@ $(KEYSLIB): force-libkeys
 force-libkeys:
 
 # The key built in, by name: a change of RELEASE_KEY rebuilds swmtool.
-$(PROG).release: release-stamp | $(B)
+$(PROG).release: release-stamp | $(PROGDIR)
 	@$(RELEASE_STAMP_CMD)
 release-stamp:
 
-$(B):
+$(PROGDIR):
 	mkdir -p $@
 
 clean:

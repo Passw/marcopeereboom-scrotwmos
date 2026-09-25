@@ -710,6 +710,7 @@ cmd_plan(int argc, char **argv)
 	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
+	char		*rel, km[PATH_MAX];
 	char		*encrypt = NULL, *user = NULL, *pass = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
@@ -736,9 +737,20 @@ cmd_plan(int argc, char **argv)
 	printf("swmtool plan -- answer the install questions; writes %s\n",
 	    out != NULL ? out : "the plan to stdout");
 
-	/* The type of install, then the required details. */
-	base = ask_choice("Install (dom0: the appliance, worlds; byol: Void "
-	    "with scrotwm)", bases, "dom0");
+	/*
+	 * The type of install, then the required details.  Beside a release
+	 * directory -- the install media -- it is the appliance, not asked:
+	 * the media carries no byol provisioning.
+	 */
+	rel = release != NULL ? strdup(release) : exe_near("../release");
+	if (rel != NULL && snprintf(km, sizeof(km), "%s/%s", rel,
+	    APPLIANCE_KEYMAP) < (int)sizeof(km) && access(km, R_OK) == 0) {
+		if ((base = strdup("dom0")) == NULL)
+			err(1, "strdup");
+		printf("Install: dom0, the appliance (the install media)\n");
+	} else
+		base = ask_choice("Install (dom0: the appliance, worlds; byol: "
+		    "Void with scrotwm)", bases, "dom0");
 	dom0 = strcmp(base, "dom0") == 0;
 	if (dom0) {
 		/*
@@ -746,13 +758,9 @@ cmd_plan(int argc, char **argv)
 		 * carries, and its clock UTC: not asked, since install would
 		 * refuse any other.
 		 */
-		char	*rel = release != NULL ? strdup(release) :
-		    exe_near("../release");
-
 		if (rel == NULL || (kbd = appliance_keymap(rel)) == NULL)
 			errx(1, "the install media's release directory has no "
 			    "keymap: nothing to lay an appliance down from");
-		free(rel);
 		printf("Keyboard layout: %s (the install media's image)\n",
 		    kbd);
 	} else
@@ -853,6 +861,7 @@ cmd_plan(int argc, char **argv)
 		free(plan);
 	}
 	free(base);
+	free(rel);
 	free(kbd);
 	free(disk);
 	free(user);

@@ -113,7 +113,7 @@ static int
 dirs_in(int rootfd, const char *rel)
 {
 	char	buf[PATH_MAX], *c, *next;
-	int	fd, sub;
+	int	fd, sub, made;
 
 	if (strlen(rel) >= sizeof(buf) || (fd = dup(rootfd)) < 0) {
 		warnx("%s: too long, or no fd", rel);
@@ -123,10 +123,21 @@ dirs_in(int rootfd, const char *rel)
 	for (c = buf; c != NULL; c = next) {
 		if ((next = strchr(c, '/')) != NULL)
 			*next++ = '\0';
-		if ((mkdirat(fd, c, 0755) != 0 && errno != EEXIST) ||
-		    (sub = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0) {
+		made = mkdirat(fd, c, 0755) == 0;
+		if (!made && errno != EEXIST) {
 			warn("%s in the image", rel);
+			(void)close(fd);
+			return (-1);
+		}
+		/*
+		 * One it made is 0755 exactly, whatever the umask: the
+		 * session's uid traverses it.  One that was there keeps its.
+		 */
+		if ((sub = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0 || (made && fchmod(sub, 0755) != 0)) {
+			warn("%s in the image", rel);
+			if (sub >= 0)
+				(void)close(sub);
 			(void)close(fd);
 			return (-1);
 		}
@@ -585,6 +596,12 @@ fill_home(int argc, char **argv)
 int
 cmd_fill(int argc, char **argv)
 {
+	/*
+	 * The modes in an image are the fill's, not its caller's umask (a
+	 * 077 one made every directory the scripts and xbps create closed
+	 * to the session's uid): 022, which only ever takes bits away.
+	 */
+	(void)umask(022);
 	if (argc >= 2 && strcmp(argv[1], "root") == 0)
 		return (fill_root(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "home") == 0)

@@ -62,15 +62,25 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 mkdir -p "$W/esp" "$W/swm" "$W/home"
 
+# swmdata by its GPT name, not its number: partition 2 on the stick, 3 on a
+# disk the installer laid down with swap.  The ESP is partition 1 on both.
 if [ -b "$DISK" ]; then
-	P1=$(lsblk -lnpo NAME "$DISK" | sed -n 2p)
-	P2=$(lsblk -lnpo NAME "$DISK" | sed -n 3p)
+	_dev=$DISK
 else
 	LOOP=$(losetup -f --show -P -r "$DISK")
-	P1="${LOOP}p1"; P2="${LOOP}p2"
-	_n=0; while [ ! -e "$P2" ] && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$(( _n + 1 )); done
+	_dev=$LOOP
+	_n=0; while [ ! -e "${LOOP}p2" ] && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$(( _n + 1 )); done
 fi
-[ -b "$P1" ] && [ -b "$P2" ] || { echo "read-boot-log: no p1/p2 on $DISK" >&2; exit 1; }
+P1=$(lsblk -lnpo NAME "$_dev" | sed -n 2p)
+# The GPT name read off the device itself (blkid -p), not udev's database,
+# which a partition just attached may not be in yet.
+P2=
+for _p in $(lsblk -lnpo NAME "$_dev" | tail -n +2); do
+	[ "$(blkid -p -o value -s PART_ENTRY_NAME "$_p")" = swmdata ] &&
+	    { P2=$_p; break; }
+done
+[ -b "$P1" ] && [ -n "$P2" ] && [ -b "$P2" ] ||
+    { echo "read-boot-log: no ESP or no swmdata partition on $DISK" >&2; exit 1; }
 
 mount -o ro "$P1" "$W/esp"
 "$TOOL" "$W/esp" "$USER_" "$W/disk.key" ${READ_HOME:+"$W/home.key"}

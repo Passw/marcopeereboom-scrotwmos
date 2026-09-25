@@ -28,10 +28,14 @@
  *     slots and six images: a root per slot (ab.a, ab.b, rescue, orchid),
  *     a home per container world (ab.home, rescue.home), each with its
  *     fill, a container root's saying home, the VM's nohome, and swmtool
- *     fill root takes that argv; each slot's config names its own root, a
- *     container its home and agent, the VM swm-vmm and no home, and parses
- *     (conf_check: its keys, its binds' key names); a program is bound only
- *     when its set is there; hotplug and dhcp follow the answer;
+ *     fill root takes that argv (under a 077 umask, what its script makes
+ *     is 0755); each slot's config names its own root, a container its
+ *     home and agent, the VM swm-vmm and no home, and parses (conf_check:
+ *     its keys, its binds' key names); a program is bound only when its
+ *     set is there; hotplug and dhcp follow the answer; built with the
+ *     TEST key each config has the verifier's probes, built with a release
+ *     key none, and still parses (test_appliance_release: this file again,
+ *     without the TEST flag, run to the slot configs and no further);
  *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at most
  *     an eighth of the disk, none under 256 MiB), none, or sized, as
  *     partition 2 with swmdata after it; a disk with just room taken, one
@@ -905,7 +909,11 @@ main(int argc, char **argv)
 	int		 ok, j;
 
 	(void)argc;
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	printf("appliance (a dom0 with worlds, laid down):\n");
+#else
+	printf("appliance, a release build (its slot configs):\n");
+#endif
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)chmod(dir, 0755);
@@ -1083,46 +1091,79 @@ main(int argc, char **argv)
 	TEST("each slot's config: its own root, a home and agent or a VM");
 	ok = 1;
 	conf = b.app.conf[1];		/* marcob: A/B's slot B */
-	ok = strstr(conf, "session_image[ab]\t= /swmdata/images/ab.b\n") &&
-	    strstr(conf, "session_home[ab]\t= /swmdata/images/ab.home\n") &&
-	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") &&
-	    strstr(conf, "session_uid[ab]\t= 500001\n") &&
-	    strstr(conf, "bar_format\t\t= marcob ") &&
+	ok = strstr(conf, "session_image[ab]\t= /swmdata/images/ab.b\n") !=
+	    NULL &&
+	    strstr(conf, "session_home[ab]\t= /swmdata/images/ab.home\n") !=
+	    NULL &&
+	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") !=
+	    NULL &&
+	    strstr(conf, "session_uid[ab]\t= 500001\n") != NULL &&
+	    strstr(conf, "bar_format\t\t= marcob ") != NULL &&
 	    strstr(b.app.conf[0], "/swmdata/images/ab.a\n") != NULL;
 	conf = b.app.conf[3];		/* decoy: the VM */
-	ok = ok && strstr(conf, "session_isolation[orchid]\t= vm\n") &&
+	ok = ok && strstr(conf, "session_isolation[orchid]\t= vm\n") != NULL &&
 	    strstr(conf, "session_daemon[orchid]\t= /usr/local/bin/swm-vmm\n")
-	    && strstr(conf, "session_home") == NULL &&
+	    != NULL && strstr(conf, "session_home") == NULL &&
 	    strstr(conf, "/swmdata/images/orchid\n") != NULL;
 	for (i = 0; ok && i < 4; i++)
 		ok = strcmp(b.app.host[i], "orchard") == 0 &&
 		    strcmp(b.app.fstab[i],
 		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
-		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") &&
-		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n");
+		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
+		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n") != NULL;
 	if (ok)
 		PASS();
 	else
 		FAILM("a config is wrong");
 
-	/* This test is built with the TEST key: the verifier's probes. */
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
+	/* Built with the TEST key: the verifier's probes. */
 	TEST("the TEST key's build lays the verifier's probes, as the stick");
 	ok = 1;
 	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = strstr(b.app.conf[i], "boot_log\t\t= 1\n") &&
-		    strstr(b.app.conf[i], "bind[probe]\t\t= MOD+Shift+F9\n") &&
-		    strstr(b.app.conf[i], "bind[netprobe]\t\t= MOD+Shift+F10\n") &&
-		    strstr(b.app.conf[i], "bind[webprobe]\t\t= MOD+Shift+F11\n") &&
-		    strstr(b.app.conf[i], "bind[wiki]\t\t= MOD+Shift+F12\n") &&
+		ok = strstr(b.app.conf[i], "boot_log\t\t= 1\n") != NULL &&
+		    strstr(b.app.conf[i], "bind[probe]\t\t= MOD+Shift+F9\n") !=
+		    NULL &&
+		    strstr(b.app.conf[i], "bind[netprobe]\t\t= MOD+Shift+F10\n")
+		    != NULL &&
+		    strstr(b.app.conf[i], "bind[webprobe]\t\t= MOD+Shift+F11\n")
+		    != NULL &&
+		    strstr(b.app.conf[i], "bind[wiki]\t\t= MOD+Shift+F12\n") !=
+		    NULL &&
 		    strstr(b.app.conf[i], "> \"$HOME/mnt.probe\"; if touch "
-		    "/.probe") &&
-		    strstr(b.app.conf[i], "curl -s -m 3 http://10.0.2.100/") &&
+		    "/.probe") != NULL &&
+		    strstr(b.app.conf[i], "curl -s -m 3 http://10.0.2.100/") !=
+		    NULL &&
 		    strstr(b.app.conf[i], "-w \"%{http_code}\\n\" https://") !=
 		    NULL;
 	if (ok)
 		PASS();
 	else
 		FAILM("a probe is missing or not the stick's");
+#else
+	/* Built with a release key: no probe, no kernel log, in any slot. */
+	TEST("a release build lays none of the verifier's probes");
+	{
+		static const char *const	probes[] = { "boot_log",
+		    "program[probe]", "bind[probe]", "netprobe", "webprobe",
+		    "wiki", "probe" };
+		size_t				k;
+
+		ok = 1;
+		n = sizeof(probes) / sizeof(probes[0]);
+		for (i = 0; i < b.app.nslot; i++)
+			for (k = 0; k < n; k++) {
+				if (strstr(b.app.conf[i], probes[k]) == NULL)
+					continue;
+				printf("\n    slot %zu: %s", i, probes[k]);
+				ok = 0;
+			}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a release build laid a probe down");
+#endif
 
 	TEST("each slot's config parses: its keys, its binds' key names");
 	{
@@ -1155,15 +1196,24 @@ main(int argc, char **argv)
 		FAILM("the parser refused a slot's config, or took a bad one");
 
 	TEST("a program is bound only when its set brings it");
-	if (strstr(b.app.conf[0], "program[ff]\t\t= firefox\n") &&
-	    strstr(b.app.conf[0], "program[edit]\t\t= gvim\n") &&
+	if (strstr(b.app.conf[0], "program[ff]\t\t= firefox\n") != NULL &&
+	    strstr(b.app.conf[0], "program[edit]\t\t= gvim\n") != NULL &&
 	    strstr(b.app.conf[0], "program[cr]") == NULL &&
 	    strstr(b.app.conf[2], "program[ff]") == NULL &&
-	    strstr(b.app.conf[2], "program[edit]\t\t= gvim\n") &&
-	    strstr(b.app.conf[2], "program[term]\t\t= foot\n"))
+	    strstr(b.app.conf[2], "program[edit]\t\t= gvim\n") != NULL &&
+	    strstr(b.app.conf[2], "program[term]\t\t= foot\n") != NULL)
 		PASS();
 	else
 		FAILM("a binding is wrong");
+
+#ifndef APPLIANCE_RELEASE_PK_IS_TEST
+	/*
+	 * A release build (test_appliance_release) is here for the slot
+	 * configs a release lays down, and for no leg past them.
+	 */
+	unbuild(&b);
+	goto done;
+#endif
 
 	TEST("the ESP is sized for every slot's image: the floor, here");
 	n = appliance_esp_mib(&b.app);
@@ -1610,7 +1660,7 @@ main(int argc, char **argv)
 		FAILM(buf);
 
 	/* ---- a root's own files, under its fd ---- */
-	TEST("a root's own files: locale, fonts, foot, resolver, agent");
+	TEST("a root's own files, under a 077 umask: modes, locale, agent");
 	at("fr", p, sizeof(p));
 	(void)mkdir(p, 0700);
 	at("fr/etc", p, sizeof(p));
@@ -1628,7 +1678,26 @@ main(int argc, char **argv)
 	puts_to(p, "#en_US.UTF-8 UTF-8  \n#de_DE.UTF-8 UTF-8\n", 0644);
 	fl.root = "fr";
 	fl.home = 1;
-	ok = caught(files_in, &fl, buf, sizeof(buf)) == 0;
+	/* Under a closed umask: what the fill makes is still the session's. */
+	{
+		mode_t	om = umask(077);
+
+		ok = caught(files_in, &fl, buf, sizeof(buf)) == 0;
+		(void)umask(om);
+	}
+	if (ok) {
+		static const char *const	made[] = { "fr/.old_root",
+		    "fr/opt", "fr/opt/scrotwmd", "fr/home", "fr/home/ab",
+		    "fr/etc/xdg", "fr/etc/xdg/foot" };
+		struct stat			ms;
+
+		for (i = 0; ok && i < sizeof(made) / sizeof(made[0]); i++) {
+			at(made[i], p, sizeof(p));
+			ok = stat(p, &ms) == 0 && (ms.st_mode & 07777) == 0755;
+			if (!ok)
+				printf("\n    %s: not 0755", made[i]);
+		}
+	}
 	if (ok) {
 		uint8_t		*got, *want;
 		size_t		 glen, wlen;
@@ -1912,7 +1981,8 @@ main(int argc, char **argv)
 		/*
 		 * The fill's words, as appliance_compute makes them, to swmtool
 		 * fill root itself: taken (it runs, and fails at the missing
-		 * local repo), not refused as a misuse; one word short is.
+		 * local repo), not refused as a misuse; one word short is.  It
+		 * runs under a closed umask, which it inherits.
 		 */
 		TEST("a root's fill argv is the one swmtool fill root takes");
 		answer_at("loc.conf", "us", FAKE_DISK, "UTC",
@@ -1922,6 +1992,7 @@ main(int argc, char **argv)
 		if (ok) {
 			char	*fv[12], fmnt[600], tool[600];
 			size_t	 k;
+			mode_t	 om;
 
 			(void)snprintf(tool, sizeof(tool), "%s/swmtool-test",
 			    bindir);
@@ -1932,8 +2003,10 @@ main(int argc, char **argv)
 				fv[k] = b.app.fill[0][k];
 			fv[k++] = fmnt;
 			fv[k] = NULL;
+			om = umask(077);
 			ok = k == 9 && run_log("fillr", NULL, NULL, fv) == 1 &&
 			    !logged_quiet("fillr", "usage");
+			(void)umask(om);
 			/* One word short: a misuse. */
 			fv[k - 2] = fmnt;
 			fv[k - 1] = NULL;
@@ -1946,6 +2019,33 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("the fill's argv and swmtool fill root disagree");
+
+		/*
+		 * What the fill's own script made before the repo failed it,
+		 * under that 077 umask: the fill's modes, not its caller's.
+		 */
+		TEST("a fill under a 077 umask: what its script makes is 0755");
+		{
+			static const char *const	made[] = {
+			    "fillmnt/var", "fillmnt/var/db",
+			    "fillmnt/var/db/xbps", "fillmnt/var/db/xbps/keys" };
+			struct stat			ms;
+
+			ok = 1;
+			for (i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
+				at(made[i], p, sizeof(p));
+				if (lstat(p, &ms) == 0 && S_ISDIR(ms.st_mode) &&
+				    (ms.st_mode & 07777) == 0755)
+					continue;
+				printf("\n    %s: not a 0755 directory",
+				    made[i]);
+				ok = 0;
+			}
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("the fill took its caller's umask");
 
 		TEST("--passwords with an answer of no worlds: refused");
 		at("byol.conf", p, sizeof(p));

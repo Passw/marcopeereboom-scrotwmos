@@ -15,19 +15,29 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 #
-# mkkernel.sh -- build and sign a guest kernel flavor.
+# mkkernel.sh -- build and sign a kernel flavor.
 #
 # Source version and hash are pinned in kernel/upstream.  The result
-# is one monolithic Image with the smoke initramfs embedded, a signify
-# signature, and a signed index that keeps every prior entry so
+# is one monolithic Image with its flavor's initramfs embedded, a
+# signify signature, and a signed index that keeps every prior entry so
 # rollback is always one entry away.
 #
 # Usage:
 #     ./mkkernel.sh [-f flavor]
 #
+# Flavors:
+#     guest-std   a guest's: the smoke initramfs, the static agent as
+#                 /init (the default)
+#     host        the dom0's: the scrotwmos package's tree, swm-wl as /init
+#     installer   the install media: the host config and
+#                 kernel/installer.fragment, the live installer's tree
+#                 (INSTALLER_ROOT) as the initramfs
+#
 # Environment:
 #     SCROTWMOS_KEYDIR  signify key directory
 #                       (default: ~/.scrotwmos/signify)
+#     INSTALLER_ROOT    the installer flavor's tree, with an executable
+#                       /init (mk-install-media.sh); required for it
 #
 
 set -e
@@ -56,7 +66,11 @@ KDIR="$ROOT/kernel"
 # editing the one in the tree, which two runs at once would race and
 # a killed run would leave behind.
 #
-FRAGMENT="${KERNEL_FRAGMENT:-$KDIR/$FLAVOR.fragment}"
+# The installer flavor is the host kernel with another initramfs: the same
+# config, so the same fragments.
+CFGFLAVOR=$FLAVOR
+[ "$FLAVOR" = installer ] && CFGFLAVOR=host
+FRAGMENT="${KERNEL_FRAGMENT:-$KDIR/$CFGFLAVOR.fragment}"
 OUT="$BUILD/kernel"
 KEYDIR="${SCROTWMOS_KEYDIR:-$HOME/.scrotwmos/signify}"
 ARCH="$(uname -m)"
@@ -74,8 +88,11 @@ esac
 # flavor.  It is merged after the shared fragment and read back by the
 # same check, so a line that did not take still stops the build.
 #
-ARCHFRAG="$KDIR/$FLAVOR.fragment.$ARCH"
+ARCHFRAG="$KDIR/$CFGFLAVOR.fragment.$ARCH"
 [ -f "$ARCHFRAG" ] || ARCHFRAG=
+# The installer's own additions, merged last and checked the same way.
+INSTFRAG=
+[ "$FLAVOR" = installer ] && INSTFRAG="$KDIR/installer.fragment"
 read -r VER SHA < "$KDIR/upstream" || die "cannot read kernel/upstream"
 [ -n "$VER" ] && [ -n "$SHA" ] || die "kernel/upstream malformed"
 
@@ -171,6 +188,15 @@ if [ "$FLAVOR" = host ]; then
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > "$OUT/dom0.devnodes"
 	ISRC="$DOM0ROOT $OUT/dom0.devnodes"
 	IUID=$(id -u); IGID=$(id -g)	# extracted as the build user; mapped to 0
+elif [ "$FLAVOR" = installer ]; then
+	# The install media: the live installer's tree (mk-install-media.sh,
+	# owned by the build user, its /init the installer's) as the
+	# initramfs -- one EFI PE that boots it on metal, no loader.
+	[ -n "${INSTALLER_ROOT:-}" ] && [ -x "$INSTALLER_ROOT/init" ] ||
+	    die "no installer tree (INSTALLER_ROOT, with /init)"
+	printf 'nod /dev/console 0600 0 0 c 5 1\n' > "$OUT/installer.devnodes"
+	ISRC="$INSTALLER_ROOT $OUT/installer.devnodes"
+	IUID=$(id -u); IGID=$(id -g)	# the build user's tree; mapped to 0
 else
 	# smoke initramfs: the static agent (scrotwmd) as /init.
 	AGENT="$BUILD/agent/scrotwmd"
@@ -221,7 +247,8 @@ cmp -s "$OUT/local.fragment.tmp" "$OUT/local.fragment" 2>/dev/null &&
     mv "$OUT/local.fragment.tmp" "$OUT/local.fragment"
 
 ./scripts/kconfig/merge_config.sh -m .config \
-    "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} "$OUT/local.fragment" >/dev/null
+    "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} ${INSTFRAG:+"$INSTFRAG"} \
+    "$OUT/local.fragment" >/dev/null
 make ARCH="$KARCH" olddefconfig >/dev/null
 
 # A fragment line that did not take is a hardening claim that is not
@@ -250,10 +277,23 @@ make ARCH="$KARCH" olddefconfig >/dev/null
 # line that did not take, and the conflict stops the build by name.
 #
 _drift=0
-for _frag in "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"}; do
+for _frag in "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} ${INSTFRAG:+"$INSTFRAG"}; do
 	_fname=${_frag##*/}
 	{ cat "$_frag"; echo; } | tr -d '\r' > "$OUT/fragment.check"
 	while IFS= read -r _line; do
+		# The installer's fragment wins the merge for what it states
+		# (its own console, its own command line): a host line for a
+		# symbol it names is not checked here -- its own line is.
+		case "$_line" in
+		'CONFIG_'*=*)			_sym=${_line%%=*} ;;
+		'# CONFIG_'*' is not set')	_sym=${_line#\# }
+						_sym=${_sym% is not set} ;;
+		*)				_sym= ;;
+		esac
+		if [ -n "$INSTFRAG" ] && [ "$_frag" != "$INSTFRAG" ] &&
+		    [ -n "$_sym" ] && grep -qE "^(# )?$_sym[= ]" "$INSTFRAG"; then
+			continue
+		fi
 		case "$_line" in
 		'')
 			continue ;;

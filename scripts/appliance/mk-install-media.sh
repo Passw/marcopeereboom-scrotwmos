@@ -1,0 +1,149 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# mk-install-media.sh -- the install media: a GPT disk image with one ESP
+# whose \EFI\BOOT\BOOTX64.EFI is the installer kernel -- the host kernel
+# with the live installer compiled in as its initramfs (mkkernel -f
+# installer).  One PE, no loader: it boots on metal from the stick.
+#
+# The live installer: a glibc Void userland with only what swmtool forks
+# (sfdisk, blockdev, blkdiscard, udevadm, mkfs.vfat, mkfs.xfs, cryptsetup,
+# xbps), what brings the system up (udev, an address by DHCP, a shell), and
+# what to look into it with from that shell (vim, binutils, less, ps, lspci,
+# strace; scp to take the logs off the machine),
+# swmtool built with the TEST release key (the only one there is until the
+# signer is wired: the media says TEST on its screen), the release directory
+# (mk-release.sh), and media-init as /init.
+#
+# This writes the image FILE only; it never touches a block device.  The
+# stick is burned by a separate, deliberate dd.
+#
+# usage: sudo -E sh scripts/appliance/mk-install-media.sh
+#   env: OUT      the image   (default build/install-media.img)
+#        RELEASE  the release directory (default build/release)
+#        MIRROR   the Void mirror the live system comes from
+#                 (default https://repo-default.voidlinux.org/current)
+
+set -eu
+umask 022
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD="${BUILDDIR:-$REPO/build}"
+OUT="${OUT:-$BUILD/install-media.img}"
+RELEASE="${RELEASE:-$BUILD/release}"
+MIRROR="${MIRROR:-https://repo-default.voidlinux.org/current}"
+MEDIA="$BUILD/media"
+LIVE="$MEDIA/live"
+CACHE=/var/cache/xbps
+
+die() { echo "mk-install-media: $*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || die "run as root (sudo -E)"
+USR="${SUDO_USER:-}"
+[ -n "$USR" ] && [ "$USR" != root ] || die "run through sudo, as the user"
+asuser() { sudo -H -u "$USR" env -u LD_PRELOAD "$@"; }
+for _f in swmstub.efi dom0.signed keymap scrotwmd; do
+	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (sh scripts/appliance/mk-release.sh)"
+done
+
+LOOP= MNT=
+cleanup() {
+	[ -n "$MNT" ] && { umount "$MNT" 2>/dev/null; rmdir "$MNT"; }
+	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null
+	return 0
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+echo "mk-install-media: swmtool, with the TEST release key"
+asuser make -C "$REPO/installer" BUILDDIR="$BUILD" RELEASE_KEY=test \
+    PROG="$MEDIA/swmtool" >/dev/null
+
+echo "mk-install-media: the live system, from $MIRROR"
+rm -rf "$LIVE"
+install -d "$LIVE/var/db/xbps/keys"
+cp /var/db/xbps/keys/*.plist "$LIVE/var/db/xbps/keys/"
+XBPS_ARCH=x86_64 xbps-install -S -y -r "$LIVE" -R "$MIRROR" -c "$CACHE" \
+    base-files glibc libxcrypt bash coreutils sed grep util-linux kbd \
+    ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
+    ca-certificates tzdata \
+    vim binutils openssh less file procps-ng pciutils usbutils iputils \
+    psmisc lsof strace >/dev/null
+XBPS_ARCH=x86_64 xbps-reconfigure -r "$LIVE" -a > "$MEDIA/reconfigure.log" 2>&1 ||
+    die "xbps-reconfigure failed ($MEDIA/reconfigure.log)"
+# What swmtool and media-init run, and the mirror's TLS roots: all there, or
+# the media fails on metal only, after the erase.
+for _t in sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd sfdisk \
+    blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
+    xbps-reconfigure chroot vim scp ssh strings readelf less lspci; do
+	[ -x "$LIVE/usr/bin/$_t" ] || [ -x "$LIVE/usr/sbin/$_t" ] ||
+	    die "the live system has no $_t"
+done
+[ -s "$LIVE/etc/ssl/certs/ca-certificates.crt" ] ||
+    die "the live system has no CA bundle (the mirror is https)"
+
+echo "mk-install-media: swmtool, the release, media-init"
+install -D -m 0755 "$MEDIA/swmtool" "$LIVE/opt/scrotwmos/bin/swmtool"
+install -d "$LIVE/opt/scrotwmos/release"
+install -m 0644 "$RELEASE/swmstub.efi" "$RELEASE/dom0.signed" \
+    "$RELEASE/keymap" "$LIVE/opt/scrotwmos/release/"
+install -m 0755 "$RELEASE/scrotwmd" "$LIVE/opt/scrotwmos/release/"
+install -m 0755 "$REPO/scripts/appliance/media-init" "$LIVE/init"
+# poweroff, halt and reboot: the media has no init system to ask.
+install -m 0755 "$REPO/scripts/appliance/media-power" \
+    "$LIVE/opt/scrotwmos/bin/poweroff"
+ln -sf poweroff "$LIVE/opt/scrotwmos/bin/halt"
+ln -sf poweroff "$LIVE/opt/scrotwmos/bin/reboot"
+install -d "$LIVE/var/cache/xbps" "$LIVE/mnt"
+: > "$LIVE/etc/resolv.conf"
+# What the media is: media-init says TEST on its screen.
+printf 'key=test\n' > "$LIVE/etc/scrotwmos-media"
+# The build user's tree: mkkernel, as the user, maps it to uid 0.
+chown -R "$USR" "$LIVE"
+
+echo "mk-install-media: the installer kernel (mkkernel -f installer)"
+asuser env BUILDDIR="$BUILD" INSTALLER_ROOT="$LIVE" \
+    sh "$REPO/scripts/mkkernel.sh" -f installer >/dev/null
+# The index is newest first.
+_pe=$(awk '$1 == "installer" { print $4; exit }' "$BUILD/kernel/index")
+[ -n "$_pe" ] && [ -f "$BUILD/kernel/$_pe" ] || die "no installer kernel"
+_pe="$BUILD/kernel/$_pe"
+
+# The ESP: the PE and room; at least 256 MiB.
+_mib=$(( $(stat -c %s "$_pe") / 1048576 + 64 ))
+[ "$_mib" -ge 256 ] || _mib=256
+echo "mk-install-media: $OUT (ESP $_mib MiB)"
+rm -f "$OUT"
+truncate -s "$(( _mib + 2 ))M" "$OUT"
+printf 'label: gpt\nstart=1MiB, size=%sMiB, type=uefi, name="EFI System"\n' \
+    "$_mib" | sfdisk --quiet "$OUT"
+LOOP=$(losetup -f --show -P "$OUT")
+_n=0
+while [ ! -b "${LOOP}p1" ] && [ "$_n" -lt 50 ]; do
+	sleep 0.1
+	_n=$(( _n + 1 ))
+done
+mkfs.vfat -F 32 -n SWMINSTALL "${LOOP}p1" >/dev/null
+MNT=$(mktemp -d /var/tmp/swm-media.XXXXXX)
+mount "${LOOP}p1" "$MNT"
+install -d "$MNT/EFI/BOOT"
+cp "$_pe" "$MNT/EFI/BOOT/BOOTX64.EFI"
+sync
+umount "$MNT"
+rmdir "$MNT"
+MNT=
+losetup -d "$LOOP"
+LOOP=
+chown "$USR" "$OUT"
+echo "mk-install-media: done -> $OUT ($(du -h "$_pe" | cut -f1) installer kernel)"

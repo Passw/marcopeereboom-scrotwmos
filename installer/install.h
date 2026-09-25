@@ -39,6 +39,13 @@
  */
 #define INSTALL_PASSPHRASE_MIN	8
 
+/*
+ * swmtool install's exit when it refused before writing anything to the
+ * disk: the answer, the passwords, the disk's checks, the claim.  1 is a
+ * failure after the plan began, 2 a misuse.
+ */
+#define INSTALL_EXIT_UNWRITTEN	3
+
 /* The smallest swap there is: an answer asks for none, or at least this. */
 #define INSTALL_SWAP_MIN_MIB	256
 

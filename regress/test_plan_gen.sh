@@ -33,7 +33,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=30
+PLAN=31
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -58,19 +58,22 @@ mkdir -p "$W/rel" "$W/norel"
 echo de > "$W/rel/keymap"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
+# The release directory beside the wizard: REL, the media's by default
+# (a dom0, not asked); a byol run has none (norel), and is asked.
+REL="$W/rel"
 wizard() {
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -R "$W/rel" -o "$3" < "$1" \
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -o "$3" < "$1" \
 		    > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" -R "$W/rel" < "$1" > "$2" 2>&1
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" < "$1" > "$2" 2>&1
 	fi
 	_rc=$?
 }
 
 # --- dom0: static network, A/B, rescue, decoy -----------------------------
 printf '%s\n' \
-    "" "" "" \
+    "" "" \
     static 192.168.1.20/24 192.168.2.1 192.168.1.1 "" \
     "" \
     "" root marco marco marcob "" "shell,emacs" \
@@ -114,6 +117,11 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     fail "dom0: the plan carries byol keys"
 [ "$(stat -c %a "$W/dom0.plan")" = 600 ] &&
     pass "dom0: the plan is 0600" || fail "dom0: the plan is not 0600"
+grep -q "Install: dom0, the appliance (the install media)" "$W/dom0.out" &&
+    ! grep -q "Install (dom0" "$W/dom0.out" &&
+    grep -qx "base           = dom0" "$W/dom0.plan" &&
+    pass "the install media: a dom0, the base not asked" ||
+    { show "$W/dom0.out"; fail "the media asked the base, or laid another"; }
 grep -qx "keyboard       = de" "$W/dom0.plan" &&
     grep -qx "timezone       = UTC" "$W/dom0.plan" &&
     grep -q "Keyboard layout: de (the install media's image)" \
@@ -153,6 +161,7 @@ printf '%s\n' \
     "" \
     "" "shell,go-development" \
     yes ttyS0,115200 yes "" > "$W/byol.in"
+REL="$W/norel"
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
     pass "byol: the wizard writes a plan that validates" ||
@@ -184,6 +193,7 @@ wizard "$W/cap511.in" "$W/cap511.out" "$W/cap511.plan"
 printf '%s\n' byol "" "" u "$_pw512" "$_pw512" "" "" "" "" \
     "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap512.in"
 wizard "$W/cap512.in" "$W/cap512.out" "$W/cap512.plan"
+REL="$W/rel"
 [ "$_rc" != 0 ] &&
     grep -q "longer than 511 characters: refused" "$W/cap512.out" &&
     [ ! -e "$W/cap512.plan" ] &&
@@ -191,7 +201,7 @@ wizard "$W/cap512.in" "$W/cap512.out" "$W/cap512.plan"
     { show "$W/cap512.out"; fail "a 512-character password was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
-printf '%s\n' "" "" "" "" yes "" "" "" "" a b "" "" done \
+printf '%s\n' "" "" "" yes "" "" "" "" a b "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -205,7 +215,9 @@ grep -q "sdz .*Fixture Disk" "$W/byol.out" &&
     pass "the wizard shows each disk's model" ||
     { show "$W/byol.out"; fail "the model is not shown"; }
 sed '3s/^$/sdx/' "$W/byol.in" > "$W/sdx.in"
+REL="$W/norel"
 wizard "$W/sdx.in" "$W/sdx.out" "$W/sdx.plan"
+REL="$W/rel"
 [ "$_rc" = 0 ] && grep -q "sdx holds data: install wipes it only with --force" \
     "$W/sdx.out" && grep -qx "disk           = /dev/sdx" "$W/sdx.plan" &&
     pass "a disk with data, typed, is taken and says it needs --force" ||
@@ -232,7 +244,7 @@ fi
 
 # --- an abort: out of answers mid-world; the old plan stays --------------
 echo "the old plan" > "$W/old.plan"
-printf '%s\n' "" "" "" "" "" "" a > "$W/short.in"
+printf '%s\n' "" "" "" "" "" a > "$W/short.in"
 wizard "$W/short.in" "$W/short.out" "$W/old.plan"
 [ "$_rc" != 0 ] && grep -q "aborted" "$W/short.out" &&
     pass "a wizard out of answers stops with 'aborted'" ||
@@ -243,7 +255,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' "" sdy "" "" "" "" a b "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" "" a b "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -258,7 +270,7 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" "" "" a0 b0 "" ""
+	printf '%s\n' "" "" "" "" "" a0 b0 "" ""
 	# The first extra world is first given the name already taken, "ab".
 	printf '%s\n' ab ab w1 a1 b1 "" ""
 	for _i in 2 3 4 5 6 7; do
