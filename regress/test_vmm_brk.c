@@ -62,6 +62,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -738,8 +739,10 @@ static unsigned char	iobody[sizeof(struct fuse_write_in) + IOLEN];
 
 /*
  * The kick: the VMM stops its vcpu thread with pthread_kill (kvm.c).
- * The thread starts before the filter and waits in pause; the signal
- * under the filter must reach it and wake it.
+ * The thread starts before the filter and waits; the signal under the
+ * filter must reach it and wake it.  It waits in poll, which the filter
+ * allows: it may reach the wait only after the filter is in (pause is not
+ * the VMM's and not allowed: that raced, SIGSYS when the thread was late).
  */
 static volatile sig_atomic_t	kicked;
 
@@ -755,7 +758,7 @@ kick_main(void *arg)
 {
 	(void)arg;
 	while (!kicked)
-		(void)pause();
+		(void)poll(NULL, 0, -1);
 	return (NULL);
 }
 
