@@ -39,10 +39,9 @@
  * lacks, an image label the monitor would not key by
  * (session_image_label_valid) or with a '/', two images with one label, an
  * image size under PROVISION_IMAGE_MIN_BYTES or not whole
- * PROVISION_SECTOR_BYTES sectors, a
- * fill with no command or more than PROVISION_FILL_ARGS_MAX words, a
- * swmdata with no memory /tmp for the key-files, an ESP that is a link or
- * already holds a keys.wrap, a swmdata that is not a block device or
+ * PROVISION_SECTOR_BYTES sectors, a fill with no command or more than
+ * PROVISION_FILL_ARGS_MAX words, an ESP that is a link or already holds a
+ * keys.wrap, a swmdata that is not a block device or
  * regular file by an absolute path (or is a link).
  *
  * Then, in this ONE process, make the swmdata disk key (D1), a master per
@@ -68,10 +67,14 @@
  * reason on stderr.  Runs as root with a swmdata (it forks cryptsetup,
  * mkfs.xfs and the fills, and mounts).
  *
+ * The passwords are provision's once it is called: each is wiped (its
+ * bytes zeroed in place) at its last use, when keys.wrap is built, before
+ * any image is made -- so a caller passes writable copies.
+ *
  * The keys live in locked pages, each wiped at its last use: a world's
  * master and home key after its last image, the disk key once swmdata is
- * formatted.  The key-file cryptsetup reads is on the memory /tmp,
- * shredded at once; libkeys' own working copies (sealing, slot wrapping)
+ * formatted.  cryptsetup reads a volume key from a locked memfd, never a
+ * file, wiped at once; libkeys' own working copies (sealing, slot wrapping)
  * are wiped, not locked.  No key reaches argv, env or a log.  A fill runs
  * as root in the installer's namespaces: as trusted as the installer.
  */
@@ -96,7 +99,7 @@
 #define PROVISION_FILL_ARGS_MAX		32
 struct prov_slot {
 	const char		*user;
-	const char		*pass;
+	char			*pass;		/* provision wipes it once used */
 	const uint8_t		*image;		/* signed: [sig || image] */
 	size_t			 imagelen;
 	struct keys_config	 config;

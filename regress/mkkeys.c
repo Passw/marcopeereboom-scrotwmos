@@ -124,7 +124,8 @@ sign_payload(const char *path, size_t *len)
 /* What mkkeys owns for one slot; the provisioner's views point into it. */
 struct owned {
 	uint8_t	*img;		/* the signed payload */
-	char	*pass;		/* a copy from SWM_WPASS<n>, or NULL */
+	char	*pass;		/* a copy from SWM_WPASS<n>: mkkeys' own */
+	char	*given;		/* provision's copy, which it wipes */
 	uint8_t	*cfg[3];	/* dom0.conf, fstab, hostname */
 };
 
@@ -377,14 +378,20 @@ esp_of(const char *path, char *dir, size_t cap)
 	}
 }
 
-/* One slot: its user, password, signed payload and config. */
+/*
+ * One slot: its user, password, signed payload and config.  provision
+ * wipes the password it is given once keys.wrap is built, so it gets a copy
+ * of its own; mkkeys keeps pass for the read-back.
+ */
 static void
 fill_slot(struct prov_slot *s, struct owned *o, const char *user,
     const char *payload, char *pass)
 {
 	s->user = user;
 	o->pass = pass;
-	s->pass = pass;
+	if ((o->given = strdup(pass)) == NULL)
+		err(1, "strdup");
+	s->pass = o->given;
 	o->img = sign_payload(payload, &s->imagelen);
 	s->image = o->img;
 	read_config(user, &s->config, o);
@@ -422,7 +429,7 @@ main(int argc, char *argv[])
 	struct prov_install	 in;
 	char			*names[PROV_WORLDS_MAX];
 	uint8_t			 master[KEYS_MASTER_LEN], *key;
-	char			 dir[4096], path[4096], *ps, *u, *p, var[32];
+	char			 dir[4096], path[4096], *ps, *u, *p, var[32], *pass;
 	const char		*out;
 	size_t			 nworld = 0, w, i, len;
 	int			 n = 0, a;
@@ -480,9 +487,10 @@ main(int argc, char *argv[])
 	} else if (argc == 5 && strcmp(argv[1], "-m") != 0) {
 		esp_of(argv[1], dir, sizeof(dir));
 		worlds[0].nslot = 1;
+		if ((pass = strdup(argv[3])) == NULL)
+			err(1, "strdup");
 		fill_slot(&worlds[0].slot[0], &own[0][0], argv[2], argv[4],
-		    NULL);
-		worlds[0].slot[0].pass = argv[3];
+		    pass);
 		nworld = 1;
 	} else
 		errx(2, "usage: %s <dir>/keys.wrap <username> <password> "
@@ -505,14 +513,14 @@ main(int argc, char *argv[])
 	 */
 	n = 0;
 	for (w = 0; w < nworld; w++) {
-		unwrap_master(dir, worlds[w].slot[0].user,
-		    worlds[w].slot[0].pass, master);
+		unwrap_master(dir, worlds[w].slot[0].user, own[w][0].pass,
+		    master);
 		for (i = 0; i < worlds[w].nslot; i++) {
 			uint8_t	slot[KEYS_MASTER_LEN];
 
 			/* Each slot unwraps with its own credential, to A's. */
 			unwrap_master(dir, worlds[w].slot[i].user,
-			    worlds[w].slot[i].pass, slot);
+			    own[w][i].pass, slot);
 			if (memcmp(slot, master, sizeof(slot)) != 0)
 				errx(1, "'%s' unwraps to another master",
 				    worlds[w].slot[i].user);
@@ -560,6 +568,10 @@ main(int argc, char *argv[])
 			if (o->pass != NULL) {
 				explicit_bzero(o->pass, strlen(o->pass));
 				free(o->pass);
+			}
+			if (o->given != NULL) {
+				explicit_bzero(o->given, strlen(o->given));
+				free(o->given);
 			}
 		}
 		free(names[w]);

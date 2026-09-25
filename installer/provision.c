@@ -43,9 +43,9 @@
  * cryptsetup, mkfs.xfs and the fills are forked -- install-time tools,
  * exactly as plan.c forks them to format the root -- through run_cmd, with
  * a fixed PATH and environment; the mounts are system calls.  The volume
- * key is handed to cryptsetup through a temp key-file on the memory /tmp,
- * shredded right after luksFormat reads it; the throwaway keyslot
- * passphrase goes on a pipe.
+ * key is handed to cryptsetup as a locked memfd, never a file, wiped right
+ * after luksFormat reads it; the throwaway keyslot passphrase goes on a
+ * pipe.  No key reaches a filesystem or swap.
  *
  * Fail closed: every input is checked before a key is made or a file
  * written, and no ESP file is ever clobbered (O_EXCL, never through a
@@ -55,9 +55,8 @@
  * last holder (a process a fill left) -- and leaves swmdata formatted, its
  * images in it, under a disk key that is gone.  Each key is wiped at its
  * last use.  SIGINT/SIGTERM/SIGHUP/SIGQUIT are held off for the call, so
- * an interrupt lands only after that cleanup.  Linux only: the
- * memory-/tmp check reads statfs magic numbers (the installer is Phase
- * 2+).
+ * an interrupt lands only after that cleanup.  Linux only (memfd,
+ * namespaces, dm).
  */
 
 #include "installer/install.h"
@@ -68,9 +67,6 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
-#include <sys/vfs.h>
-
-#include <linux/magic.h>
 
 #include <err.h>
 #include <errno.h>
@@ -102,8 +98,6 @@ _Static_assert(KEYS_DATA_KEY_LEN * 8 == 512, "LUKS2 key size is the data key");
 #define PROVISION_SLOTPASS_LEN	32
 /* A dm name, "swmdata-<pid>" or "swmimg-<pid>-<idx>". */
 #define PROVISION_MAPNAME_MAX	64
-/* Bytes of zeros shred_tmpfile writes at a time. */
-#define PROVISION_SHRED_CHUNK	64
 
 
 /* The blobs an install writes: two per slot, two per world. */
@@ -181,72 +175,61 @@ hex_encode(const uint8_t *in, size_t n, char *out)
 	out[n * 2] = '\0';
 }
 
-/* Overwrite the temp key-file's len bytes, unlink it, and free the path. */
+/*
+ * A secret for one tool to read, never on a filesystem: len bytes in a
+ * memfd whose pages are mapped shared and mlocked -- the locked pages are
+ * the file's own, so they never reach swap -- and reached by the tool as
+ * /proc/<pid>/fd/<fd> (secret_path).  secret_close wipes and frees it.
+ */
+struct secret {
+	int	 fd;
+	uint8_t	*map;
+	size_t	 len;
+	char	 path[sizeof("/proc//fd/") + 2 * 20];
+};
+
 static void
-shred_tmpfile(char *path, size_t len)
+secret_close(struct secret *s)
 {
-	int	fd;
-
-	if ((fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
-		uint8_t	z[PROVISION_SHRED_CHUNK];
-		size_t	off = 0;
-
-		memset(z, 0, sizeof(z));
-		while (off < len) {
-			size_t	chunk = len - off < sizeof(z) ?
-			    len - off : sizeof(z);
-
-			if (write_all(fd, z, chunk) != 0)
-				break;
-			off += chunk;
-		}
-		(void)fsync(fd);
-		(void)close(fd);
+	if (s->map != NULL) {
+		explicit_bzero(s->map, s->len);
+		(void)munlock(s->map, s->len);
+		(void)munmap(s->map, s->len);
+		s->map = NULL;
 	}
-	(void)unlink(path);
-	free(path);
+	if (s->fd >= 0) {
+		(void)close(s->fd);
+		s->fd = -1;
+	}
 }
 
-/*
- * Write len secret bytes to a fresh 0600 temp file under /tmp (a tmpfs in
- * the install/rescue environment, so the key material never lands on the
- * target disk) and return its malloc'd path; NULL on failure.  The caller
- * shreds and unlinks it with shred_tmpfile right after the one command
- * that reads it.  A fixed /tmp is used rather than $TMPDIR so an inherited
- * environment cannot redirect key material to an attacker's path; it is a
- * memory filesystem (tmp_ok, checked before the install starts).
- */
-static char *
-write_secret_tmpfile(const uint8_t *buf, size_t len)
+/* buf's len bytes into s.  0, or -1 with nothing left. */
+static int
+secret_open(struct secret *s, const uint8_t *buf, size_t len)
 {
-	char	tmpl[] = "/tmp/.swmkeyXXXXXX";
-	char	*path;
-	int	fd;
-
-	if ((fd = mkstemp(tmpl)) < 0) {
-		warn("mkstemp");
-		return (NULL);
+	s->map = NULL;
+	s->len = len;
+	if ((s->fd = memfd_create("swmkey", MFD_CLOEXEC)) < 0) {
+		warn("memfd_create");
+		return (-1);
 	}
-	/* Own the path before a secret byte lands: every failure shreds. */
-	if ((path = strdup(tmpl)) == NULL) {
-		warn("strdup");
-		(void)close(fd);
-		(void)unlink(tmpl);	/* still empty */
-		return (NULL);
+	if (ftruncate(s->fd, (off_t)len) != 0 ||
+	    (s->map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
+	    s->fd, 0)) == MAP_FAILED) {
+		warn("the key's memory");
+		s->map = NULL;
+		secret_close(s);
+		return (-1);
 	}
-	(void)fchmod(fd, 0600);	/* mkstemp is 0600 already; be explicit */
-	if (write_all(fd, buf, len) != 0) {
-		warn("write key-file");
-		(void)close(fd);
-		shred_tmpfile(path, len);
-		return (NULL);
+	if (mlock(s->map, len) != 0) {
+		warn("mlock the key");
+		secret_close(s);
+		return (-1);
 	}
-	if (close(fd) != 0) {
-		warn("close key-file");
-		shred_tmpfile(path, len);
-		return (NULL);
-	}
-	return (path);
+	memcpy(s->map, buf, len);
+	(void)snprintf(s->path, sizeof(s->path), "/proc/%ld/fd/%d",
+	    (long)getpid(), s->fd);
+	return (0);
 }
 
 /*
@@ -298,26 +281,6 @@ stub_typeable(const char *s, size_t min, size_t max)
 	return (n >= min);
 }
 
-
-/*
- * The key-files cryptsetup reads go to /tmp, so /tmp must be a memory
- * filesystem: a key written to a disk-backed /tmp could outlive a crash
- * inside the window.  (tmpfs can page to swap; the install environment
- * has none.)  Checked once, before the install starts.  1 if so.
- */
-static int
-tmp_ok(void)
-{
-	struct statfs	sfs;
-
-	if (statfs("/tmp", &sfs) != 0 || (sfs.f_type != TMPFS_MAGIC &&
-	    sfs.f_type != RAMFS_MAGIC)) {
-		warnx("provision: /tmp is not a memory filesystem: no key "
-		    "goes there");
-		return (0);
-	}
-	return (1);
-}
 
 /*
  * The swmdata to format, opened once: a block device (the installer's
@@ -403,16 +366,17 @@ map_close(char *map, int deferred)
  * owner, prov_keys, closes it (map_close), on success or failure.  A
  * random throwaway passphrase fills keyslot 0 only so cryptsetup can open
  * it here -- the dom0 never uses that slot -- so its KDF strength is
- * irrelevant; it goes on a pipe (--key-file -).  The volume key goes
- * through a temp key-file, shredded as soon as luksFormat returns, and
- * k->vkey is wiped once it is written there.  0, or -1.
+ * irrelevant; it goes on a pipe (--key-file -).  The volume key goes to
+ * luksFormat as a locked memfd (secret_open), wiped as soon as luksFormat
+ * returns, and k->vkey is wiped once it is copied there: the key never
+ * touches a filesystem or swap.  0, or -1.
  */
 static int
 luks_make(struct prov_keys *k, const char *dev, const char *label,
     const char *name, char *held)
 {
 	char	 mapper[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
-	char	*vkeyfile = NULL;
+	struct secret	 vk = { -1, NULL, 0, "" };
 	int	 rc = -1, fmt;
 
 	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/%s", name);
@@ -422,9 +386,9 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 	}
 	hex_encode(k->slot_raw, sizeof(k->slot_raw), k->slot_hex);
 	explicit_bzero(k->slot_raw, sizeof(k->slot_raw));
-	vkeyfile = write_secret_tmpfile(k->vkey, sizeof(k->vkey));
+	fmt = secret_open(&vk, k->vkey, sizeof(k->vkey));
 	explicit_bzero(k->vkey, sizeof(k->vkey));	/* its last use */
-	if (vkeyfile == NULL)
+	if (fmt != 0)
 		goto out;
 	{
 		const char	*av[32];
@@ -445,7 +409,7 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 		av[n++] = "--sector-size";
 		av[n++] = PROVISION_LUKS_SECTOR;
 		av[n++] = "--volume-key-file";
-		av[n++] = vkeyfile;
+		av[n++] = vk.path;
 		av[n++] = "--offset";
 		av[n++] = PROVISION_LUKS_OFFSET;
 		av[n++] = "--batch-mode";
@@ -458,9 +422,8 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 		av[n++] = dev;
 		av[n] = NULL;
 		fmt = run_tool("luksFormat", av, k->slot_hex);
-		/* The volume key's only reader is done: shred it now. */
-		shred_tmpfile(vkeyfile, sizeof(k->vkey));
-		vkeyfile = NULL;
+		/* The volume key's only reader is done: wipe it now. */
+		secret_close(&vk);
 		if (fmt != 0)
 			goto out;
 	}
@@ -496,13 +459,12 @@ out:
 	explicit_bzero(k->vkey, sizeof(k->vkey));
 	explicit_bzero(k->slot_raw, sizeof(k->slot_raw));
 	explicit_bzero(k->slot_hex, sizeof(k->slot_hex));
-	if (vkeyfile != NULL)
-		shred_tmpfile(vkeyfile, sizeof(k->vkey));
+	secret_close(&vk);
 	return (rc);
 }
 
 /*
- * Mount the xfs on mapper at a fresh directory on the memory /tmp
+ * Mount the xfs on mapper at a fresh directory on /tmp
  * (mkdtemp, 0700), its path into mnt, which holds PROVISION_MNT_TEMPLATE.
  * The mount is in the caller's namespace: the directory's 0700 guards the
  * path to it.  0, or -1 with mnt "" and nothing left behind.
@@ -572,8 +534,8 @@ fill_image(const struct prov_image *im, size_t idx, const char *mnt)
 
 /*
  * Hold off SIGINT/SIGTERM/SIGHUP/SIGQUIT until every return path has
- * cleaned up: a signal mid-run would strand a key-file, a mapping or a
- * half install.  A pending one lands when prov_release restores the mask.
+ * cleaned up: a signal mid-run would strand a key, a mapping or a half
+ * install.  A pending one lands when prov_release restores the mask.
  * SIGPIPE is ignored so a tool that exits before reading its passphrase
  * fails the step (EPIPE) instead of killing us before cleanup.  The
  * process is not dumpable for the call: no core carries the caller's
@@ -727,6 +689,19 @@ keys_done(struct prov_keys *k, int failed)
 	explicit_bzero(k, sizeof(*k));
 	(void)munlock(k, sizeof(*k));
 	(void)munmap(k, sizeof(*k));
+}
+
+/* Wipe every slot's password in place (a second time does nothing). */
+static void
+passwords_done(const struct prov_install *in)
+{
+	size_t	w, i;
+
+	for (w = 0; w < in->nworld; w++)
+		for (i = 0; i < in->worlds[w].nslot; i++)
+			if (in->worlds[w].slot[i].pass != NULL)
+				explicit_bzero(in->worlds[w].slot[i].pass,
+				    strlen(in->worlds[w].slot[i].pass));
 }
 
 /*
@@ -1100,8 +1075,7 @@ provision(const struct prov_install *in)
 	 * The ESP, opened once and never through a link; every file goes in
 	 * by name under it.  One that already holds a keys.wrap (or a link
 	 * of that name) is some install's: refused before any work.  So is a
-	 * swmdata that does not open as one (swmdata_open), or one with no
-	 * memory /tmp for its key-files.
+	 * swmdata that does not open as one (swmdata_open).
 	 */
 	if ((espfd = open(in->esp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -1117,8 +1091,7 @@ provision(const struct prov_install *in)
 			warn("ESP %s: %s", in->esp, PROVISION_WRAP_NAME);
 		goto early;
 	}
-	if (in->swmdata != NULL && ((swmfd = swmdata_open(in->swmdata)) < 0 ||
-	    !tmp_ok()))
+	if (in->swmdata != NULL && (swmfd = swmdata_open(in->swmdata)) < 0)
 		goto early;
 	if (prov_hold(&sig) != 0)
 		goto early;
@@ -1168,6 +1141,8 @@ provision(const struct prov_install *in)
 		warnx("keys_serialize");
 		goto out;
 	}
+	/* The passwords' last use: keys.wrap is built.  Gone before any fill. */
+	passwords_done(in);
 
 	/*
 	 * The blobs, each named from its world's master: per slot the boot
@@ -1234,6 +1209,8 @@ provision(const struct prov_install *in)
 	}
 	rc = 0;
 out:
+	if (k != NULL)
+		passwords_done(in);	/* keys were made: on every path */
 	keys_done(k, rc != 0);
 	prov_release(&sig);
 early:

@@ -44,17 +44,17 @@
  *   - the edges are accepted: eight slots as four A/B worlds, eight worlds
  *     with homes (the most blobs), the longest username and password, an
  *     empty username, a password of exactly 8, a fill of the most words.
- * As root, with a memory /tmp: swmdata and images, then
- *   - a disk /tmp is refused for any swmdata (swmdata untouched) and not
- *     needed without one;
+ * As root: swmdata and images, then
+ *   - with /tmp on a disk, an install leaves it empty and no key open (a
+ *     key reaches cryptsetup only in a locked memfd);
  *   - each failure -- no room for swmdata's data area, no room for its
  *     xfs, a mapping of its name provision did not open (left alone), a
  *     fill that fails, one that leaves a mount, one that leaves a process
  *     (gone once the process is), a keys.wrap planted before the commit, a
  *     block device in use -- is refused for its reason, removes every
- *     blob, and leaves no key-file, mapping or mount;
+ *     blob, and leaves no key, mapping or mount;
  *   - the install on a block device (a loop, as the installer's partition)
- *     leaves no key-file, mapping or mount; swmdata is LUKS2 and xfs
+ *     leaves no key, mapping or mount; swmdata is LUKS2 and xfs
  *     labelled swmdata, only the disk key opens it, its store is root's
  *     0755 and holds the five images 0600, none labelled;
  *   - each root opens the dom0 way with keys_data_key(master, its label),
@@ -198,7 +198,7 @@ static const struct {
 static const int	world_home[NWORLD] = { 1, 0, 1 };
 
 static char		 dir[] = "/var/tmp/provision-test.XXXXXX";
-static int		 keyfiles_before, mounts_before, swm_mounts_before;
+static int		 mounts_before, swm_mounts_before;
 static int		 dump_want;
 static uint8_t		 pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN];
 static uint8_t		*signed_img[NSLOT];
@@ -256,8 +256,8 @@ all_mode(const char *dirpath, mode_t want)
 }
 
 /*
- * provision's own files in /tmp, which count_prefix skips: the key-files
- * (".swmkey") or the mount points (".swmmnt").  -1 on error.
+ * provision's own files in /tmp, which count_prefix skips: its mount
+ * points (".swmmnt").  -1 on error.
  */
 static int
 count_tmp(const char *prefix)
@@ -275,12 +275,32 @@ count_tmp(const char *prefix)
 	return (n);
 }
 
-/* The key-files are exactly the ones at start. */
+/*
+ * No key is left: provision holds a volume key only in a memfd
+ * ("swmkey"), so none may still be open in this process once it returns.
+ */
 static int
-keyfiles_unchanged(void)
+keys_gone(void)
 {
-	return (keyfiles_before >= 0 &&
-	    count_tmp(".swmkey") == keyfiles_before);
+	char		 path[300], link[128];
+	struct dirent	*de;
+	DIR		*d;
+	ssize_t		 n;
+	int		 gone = 1;
+
+	if ((d = opendir("/proc/self/fd")) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL) {
+		(void)snprintf(path, sizeof(path), "/proc/self/fd/%s",
+		    de->d_name);
+		if ((n = readlink(path, link, sizeof(link) - 1)) > 0) {
+			link[n] = '\0';
+			if (strncmp(link, "/memfd:swmkey", 13) == 0)
+				gone = 0;
+		}
+	}
+	(void)closedir(d);
+	return (gone);
 }
 
 /*
@@ -644,6 +664,21 @@ open_is_xfs(const char *img, const uint8_t vkey[KEYS_DATA_KEY_LEN])
 	return (rc);
 }
 
+/*
+ * A writable copy of password s: provision wipes each slot's password in
+ * place once keys.wrap is built.  A ring, so a world's slots each get one.
+ */
+static char *
+pw(const char *s)
+{
+	static char	ring[32][KEYS_WORLD_PASS_MAX + 2];
+	static size_t	next;
+	char		*b = ring[next++ % 32];
+
+	(void)snprintf(b, sizeof(ring[0]), "%s", s);
+	return (b);
+}
+
 /* The stick's worlds, each slot with its signed image and config. */
 static void
 stick(struct prov_world w[NWORLD])
@@ -657,7 +692,7 @@ stick(struct prov_world w[NWORLD])
 		static const char	 conf[] = "session_default = host\n";
 
 		s->user = slots[i].user;
-		s->pass = slots[i].pass;
+		s->pass = pw(slots[i].pass);
 		s->image = signed_img[i];
 		s->imagelen = signed_len[i];
 		s->config.f[KEYS_CONFIG_CONF] = (const uint8_t *)conf;
@@ -684,6 +719,30 @@ install_of(const char *esp, const struct prov_world *w, size_t n)
 	in.nworld = n;
 	return (in);
 }
+
+/*
+ * provision wipes each slot's password in place; a test that installs
+ * more than once with the same worlds puts the stick's passwords back
+ * first (a slot of another user is left as it is).
+ */
+static void
+rearm(const struct prov_install *in)
+{
+	size_t	w, i, k;
+
+	for (w = 0; w < in->nworld; w++)
+		for (i = 0; i < in->worlds[w].nslot; i++)
+			for (k = 0; k < NSLOT; k++)
+				if (in->worlds[w].slot[i].pass != NULL &&
+				    in->worlds[w].slot[i].user != NULL &&
+				    strcmp(in->worlds[w].slot[i].user,
+				    slots[k].user) == 0)
+					(void)snprintf(
+					    in->worlds[w].slot[i].pass,
+					    KEYS_WORLD_PASS_MAX + 2, "%s",
+					    slots[k].pass);
+}
+
 
 /*
  * provision(in) run with stderr caught: -1, the reason on stderr names
@@ -732,6 +791,23 @@ refused_for(const struct prov_install *in, const char *dirpath, int count,
 	return (rc == -1 && said &&
 	    (dirpath == NULL || count_prefix(dirpath, "") == count) &&
 	    signals_default());
+}
+
+/* provision(in), the stick's passwords put back first (rearm). */
+static int
+reprovision(const struct prov_install *in)
+{
+	rearm(in);
+	return (provision(in));
+}
+
+/* refused_for, the stick's passwords put back first (rearm). */
+static int
+refused_again(const struct prov_install *in, const char *dirpath, int count,
+    const char *want)
+{
+	rearm(in);
+	return (refused_for(in, dirpath, count, want));
 }
 
 /* A fresh directory under dir, 0700; its path in out. */
@@ -902,25 +978,25 @@ main(void)
 
 	/* Each credential rule, the stub's: KEYS_TYPEABLE, and the lengths. */
 	stick(w);
-	w[1].slot[0].pass = "";
+	w[1].slot[0].pass = pw("");
 	REFUSE("an empty password is refused", "world 1 slot 0: the password");
 	memset(longpass, 'p', KEYS_WORLD_PASS_MAX + 1);
 	longpass[KEYS_WORLD_PASS_MAX + 1] = '\0';
-	w[1].slot[0].pass = longpass;
+	w[1].slot[0].pass = pw(longpass);
 	REFUSE("a password longer than the stub types is refused",
 	    "world 1 slot 0: the password");
 	/* Each long enough that its bytes, not its length, are the reason. */
-	w[1].slot[0].pass = "caf\xc3\xa9-cafe";
+	w[1].slot[0].pass = pw("caf\xc3\xa9-cafe");
 	REFUSE("a non-ASCII password is refused",
 	    "world 1 slot 0: the password");
-	w[1].slot[0].pass = "tab\there-too";
+	w[1].slot[0].pass = pw("tab\there-too");
 	REFUSE("a password with a control byte is refused",
 	    "world 1 slot 0: the password");
-	w[1].slot[0].pass = "del\x7f-delete";
+	w[1].slot[0].pass = pw("del\x7f-delete");
 	REFUSE("a password with DEL is refused",
 	    "world 1 slot 0: the password");
 	/* The floor: one short of INSTALL_PASSPHRASE_MIN (8) is refused. */
-	w[1].slot[0].pass = "seven77";
+	w[1].slot[0].pass = pw("seven77");
 	REFUSE("a password shorter than INSTALL_PASSPHRASE_MIN is refused",
 	    "the password must be 8-");
 	stick(w);
@@ -1189,6 +1265,34 @@ main(void)
 	}
 	PASS();
 
+	/* Their last use was keys.wrap: each password is zeros now. */
+	TEST("each password is wiped once keys.wrap is built");
+	ok = 1;
+	for (i = 0; i < NWORLD; i++)
+		for (j = 0; j < w[i].nslot; j++)
+			for (n = 0; n < strlen(slots[0].pass); n++)
+				if (w[i].slot[j].pass[n] != '\0')
+					ok = 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("a password is still there");
+
+	/* A refusal before any key is made leaves the caller's as they are. */
+	TEST("a refusal before any key leaves the passwords");
+	stick(w);
+	in = install_of(esp, w, NWORLD);
+	in.release_pk = wrongpk;
+	ok = refused_for(&in, esp, count_prefix(esp, ""), "not signed") &&
+	    strcmp(w[0].slot[0].pass, slots[0].pass) == 0 &&
+	    strcmp(w[2].slot[0].pass, slots[3].pass) == 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("wiped, or refused for another reason");
+	stick(w);
+	in = install_of(esp, w, NWORLD);
+
 	/* keys.wrap + 4 boot + 4 config + 3 disk + 2 home. */
 	TEST("the ESP holds keys.wrap and 13 blobs, all 0600");
 	nesp = count_prefix(esp, "");
@@ -1311,7 +1415,7 @@ main(void)
 	if (fresh("ab4", q, sizeof(q)) && (in.esp = q, provision(&in)) == 0 &&
 	    count_prefix(q, "") == 1 + KEYS_MAX_SLOTS * 2 +
 	    (KEYS_MAX_SLOTS / 2) * 2 &&
-	    unwrap(q, unames[KEYS_MAX_SLOTS - 1], w[0].slot[1].pass,
+	    unwrap(q, unames[KEYS_MAX_SLOTS - 1], slots[1].pass,
 	    vkey) == 0)
 		PASS();
 	else
@@ -1337,7 +1441,7 @@ main(void)
 	longpass[KEYS_WORLD_PASS_MAX] = '\0';
 	stick(w);
 	w[2].slot[0].user = longu;
-	w[2].slot[0].pass = longpass;
+	w[2].slot[0].pass = pw(longpass);
 	w[1].slot[0].user = "";
 	in = install_of(q, w, NWORLD);
 	if (fresh("long", q, sizeof(q)) && (in.esp = q, provision(&in)) == 0 &&
@@ -1349,7 +1453,7 @@ main(void)
 
 	TEST("a password of exactly INSTALL_PASSPHRASE_MIN (8) is accepted");
 	stick(w);
-	w[1].slot[0].pass = "eight888";
+	w[1].slot[0].pass = pw("eight888");
 	in = install_of(q, w, NWORLD);
 	if (fresh("eightpw", q, sizeof(q)) && (in.esp = q,
 	    provision(&in)) == 0 && unwrap(q, "decoy", "eight888", vkey) == 0)
@@ -1357,23 +1461,12 @@ main(void)
 	else
 		FAILM("refused, or does not unwrap");
 
-	/* ---- the images: root only, with a memory /tmp ---- */
+	/* ---- the images: root only ---- */
 	if (geteuid() != 0) {
 		TEST("provision the images and open them the dom0 way");
 		SKIPM("needs root (cryptsetup + loop + dm-crypt)");
 		goto cleanup;
 	}
-	{
-		struct statfs	sfs;
-
-		if (statfs("/tmp", &sfs) != 0 || (sfs.f_type != TMPFS_MAGIC &&
-		    sfs.f_type != RAMFS_MAGIC)) {
-			TEST("provision the images and open them the dom0 way");
-			SKIPM("/tmp is not a memory filesystem");
-			goto cleanup;
-		}
-	}
-	keyfiles_before = count_tmp(".swmkey");
 	mounts_before = count_tmp(".swmmnt");
 	swm_mounts_before = count_swm_mounts();
 
@@ -1415,53 +1508,44 @@ main(void)
 	in.swmdata = swm;
 
 	/*
-	 * The key-files go only to a memory /tmp: a disk one is refused for
-	 * any swmdata, images or not, before swmdata is touched; an install
-	 * with no swmdata makes no key-file and needs none.
+	 * No key ever touches a filesystem (a locked memfd carries each to
+	 * cryptsetup), so a /tmp on disk takes nothing: an install with it
+	 * leaves it empty, and no key open.
 	 */
-	TEST("a disk /tmp: refused with a swmdata, taken with none");
+	TEST("a disk /tmp: the install writes no key there, leaves nothing");
 	{
+		char	tmpdisk[600];
 		pid_t	pid;
 		int	st;
 
+		(void)fresh("tmpdisk", tmpdisk, sizeof(tmpdisk));
 		(void)fresh_esp(p, sizeof(p));
-		(void)fresh_esp(q, sizeof(q));
 		if ((pid = fork()) == 0) {
-			uint8_t	head[8], zero[8];
-
-			memset(zero, 0, sizeof(zero));
 			if (unshare(CLONE_NEWNS) != 0 ||
 			    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE,
 			    NULL) != 0 ||
-			    mount(dir, "/tmp", NULL, MS_BIND, NULL) != 0)
+			    mount(tmpdisk, "/tmp", NULL, MS_BIND, NULL) != 0)
 				_exit(2);
 			in.esp = p;
-			ok = refused_for(&in, p, 0, "not a memory filesystem");
 			in.nimage = 0;
-			ok = ok && refused_for(&in, p, 0,
-			    "not a memory filesystem");
-			fd = open(swm, O_RDONLY | O_CLOEXEC);
-			ok = ok && fd >= 0 &&
-			    pread(fd, head, sizeof(head), 0) ==
-			    (ssize_t)sizeof(head) &&
-			    memcmp(head, zero, sizeof(zero)) == 0;
-			in.swmdata = NULL;
-			in.esp = q;
-			_exit(ok && provision(&in) == 0 ? 0 : 1);
+			_exit(reprovision(&in) == 0 && keys_gone() &&
+			    nothing_left() ? 0 : 1);
 		}
 		if (pid > 0 && waitpid(pid, &st, 0) == pid &&
-		    WIFEXITED(st) && WEXITSTATUS(st) == 0)
+		    WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
+		    count_all(tmpdisk) == 0)
 			PASS();
 		else
-			FAILM("a disk /tmp was taken, or swmdata was touched");
+			FAILM("a key or a mount point was left on a disk /tmp");
+		in.nimage = 5;
 	}
 
 	/* ---- each failure: blobs removed, nothing mapped or mounted ---- */
 #define ROOTFAIL(title, why) do {					\
 	TEST(title);							\
 	in.esp = fresh_esp(p, sizeof(p));				\
-	if (in.esp != NULL && refused_for(&in, p, 0, (why)) &&		\
-	    keyfiles_unchanged() && nothing_left())			\
+	if (in.esp != NULL && refused_again(&in, p, 0, (why)) &&	\
+	    keys_gone() && nothing_left())			\
 		PASS();							\
 	else								\
 		FAILM("refused for another reason, or something stayed"); \
@@ -1492,7 +1576,7 @@ main(void)
 	    "'0 8 zero'", (long)getpid());
 	ok = system(q) == 0;
 	in.esp = fresh_esp(p, sizeof(p));
-	ok = ok && in.esp != NULL && refused_for(&in, p, 0,
+	ok = ok && in.esp != NULL && refused_again(&in, p, 0,
 	    "cryptsetup open failed|!image");
 	(void)snprintf(q, sizeof(q), "dmsetup info swmdata-%ld >/dev/null",
 	    (long)getpid());
@@ -1501,7 +1585,7 @@ main(void)
 	    (long)getpid());
 	if (system(q) != 0)
 		ok = 0;
-	if (ok && keyfiles_unchanged() && nothing_left())
+	if (ok && keys_gone() && nothing_left())
 		PASS();
 	else
 		FAILM("closed a mapping not its own, or refused for another "
@@ -1522,7 +1606,7 @@ main(void)
 	TEST("a fill that unmounts its own image is taken, nothing left");
 	im[5].fill = umountfill;
 	in.esp = fresh_esp(p, sizeof(p));
-	if (in.esp != NULL && provision(&in) == 0 && keyfiles_unchanged() &&
+	if (in.esp != NULL && reprovision(&in) == 0 && keys_gone() &&
 	    nothing_left())
 		PASS();
 	else
@@ -1542,10 +1626,10 @@ main(void)
 	im[5].fill = lingerfill;
 	in.esp = fresh_esp(p, sizeof(p));
 	ok = mkfifo(q, 0600) == 0 && prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 &&
-	    in.esp != NULL && refused_for(&in, p, 0,
-	    "umount|image 5 not made") && keyfiles_unchanged() &&
+	    in.esp != NULL && refused_again(&in, p, 0,
+	    "umount|image 5 not made") && keys_gone() &&
 	    dm_count(name, 1) == 1;
-	if ((fd = open(q, O_WRONLY | O_CLOEXEC)) >= 0) {
+	if ((fd = open(q, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) >= 0) {
 		(void)write(fd, "go\n", 3);
 		(void)close(fd);
 	}
@@ -1591,8 +1675,8 @@ main(void)
 				ok = 0;
 			if ((pid = fork()) == 0)
 				_exit(deny_mount(legs[l].flags) == 0 &&
-				    refused_for(&in, p, 0, legs[l].want) &&
-				    keyfiles_unchanged() && nothing_left() ?
+				    refused_again(&in, p, 0, legs[l].want) &&
+				    keys_gone() && nothing_left() ?
 				    0 : 1);
 			if (pid < 0 || waitpid(pid, &st, 0) != pid ||
 			    !WIFEXITED(st) || WEXITSTATUS(st) != 0)
@@ -1622,7 +1706,7 @@ main(void)
 
 			(void)setrlimit(RLIMIT_CORE, &rl);
 			(void)signal(SIGQUIT, SIG_DFL);
-			_exit(provision(&in) == 0 ? 3 : 1);
+			_exit(reprovision(&in) == 0 ? 3 : 1);
 		}
 		(void)snprintf(wrap, sizeof(wrap), "%s/%s", p,
 		    PROVISION_WRAP_NAME);
@@ -1643,8 +1727,8 @@ main(void)
 	in.esp = fresh_esp(p, sizeof(p));
 	wrapfill[3] = p;
 	im[5].fill = wrapfill;
-	if (in.esp != NULL && refused_for(&in, p, 1, "create keys.wrap") &&
-	    keyfiles_unchanged() && nothing_left())
+	if (in.esp != NULL && refused_again(&in, p, 1, "create keys.wrap") &&
+	    keys_gone() && nothing_left())
 		PASS();
 	else
 		FAILM("a blob stayed, or something is still open");
@@ -1662,8 +1746,8 @@ main(void)
 	in.esp = fresh_esp(p, sizeof(p));
 	fd = open(loopdev, O_RDONLY | O_EXCL | O_CLOEXEC);
 	if (fd >= 0 && in.esp != NULL &&
-	    refused_for(&in, p, 0, "luksFormat failed|!image") &&
-	    keyfiles_unchanged() && nothing_left())
+	    refused_again(&in, p, 0, "luksFormat failed|!image") &&
+	    keys_gone() && nothing_left())
 		PASS();
 	else
 		FAILM("formatted a device in use, or something stayed");
@@ -1673,7 +1757,7 @@ main(void)
 	TEST("provision the install with its images, on a block device");
 	(void)fresh("esp-images", esp, sizeof(esp));
 	in.esp = esp;
-	ok = provision(&in) == 0 && signals_default();
+	ok = reprovision(&in) == 0 && signals_default();
 	loop_detach(lfd);
 	if (!ok) {
 		FAILM("provision");
@@ -1681,12 +1765,12 @@ main(void)
 	}
 	PASS();
 
-	TEST("keys.wrap 0600; no key-file, no mapping, no mount left");
+	TEST("keys.wrap 0600; no key, no mapping, no mount left");
 	(void)snprintf(p, sizeof(p), "%s/%s", esp, PROVISION_WRAP_NAME);
-	if (mode_is(p, 0600) && keyfiles_unchanged() && nothing_left())
+	if (mode_is(p, 0600) && keys_gone() && nothing_left())
 		PASS();
 	else
-		FAILM("mode, key-file, mapping or mount");
+		FAILM("mode, key, mapping or mount");
 
 	/* Read back the dom0 way: masters by unwrap, keys by their blobs. */
 	for (i = 0; i < NSLOT; i++)
@@ -1921,7 +2005,8 @@ main(void)
 	in.swmdata = q;
 	ok = close(open(q, O_WRONLY | O_CREAT | O_EXCL, 0600)) == 0 &&
 	    truncate(q, SWMDATA_BYTES) == 0 &&
-	    (in.esp = fresh_esp(p, sizeof(p))) != NULL && provision(&in) == 0 &&
+	    (in.esp = fresh_esp(p, sizeof(p))) != NULL &&
+	    reprovision(&in) == 0 &&
 	    unwrap(p, "marco", "banana12", master[0]) == 0 &&
 	    open_blob(p, master[0], KEYS_BLOB_DISK, NULL, disk,
 	    sizeof(disk)) == KEYS_DISK_KEY_LEN &&
