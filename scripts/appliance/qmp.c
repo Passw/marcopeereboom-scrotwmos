@@ -27,11 +27,14 @@
  *   qmp <sock> shot <file.ppm>              screendump to an absolute path
  *   qmp <sock> powerdown                    the ACPI power button
  *   qmp <sock> stop | cont                  pause the guest, resume it
+ *   qmp <sock> set_link <id> on|off         a NIC's link up or down (by its
+ *                                           device id); an error is fatal
  */
 
 #include <sys/socket.h>
 #include <sys/un.h>
 
+#include <ctype.h>
 #include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,6 +189,69 @@ do_shot(int fd, const char *path)
 	drain(fd);
 }
 
+/*
+ * The id a command is sent with, so its reply is told from an event or a
+ * late reply to an earlier command: QMP echoes it back.
+ */
+#define REPLY_ID	"swmqmp"
+
+/* Wait for the reply to the command sent with REPLY_ID: an error is fatal. */
+static void
+expect_return(int fd, const char *what)
+{
+	char	 reply[8192], *line, *nl;
+	size_t	 len = 0;
+	ssize_t	 n;
+
+	for (;;) {
+		if (len == sizeof(reply) - 1)
+			errx(1, "%s: reply too long", what);
+		n = recv(fd, reply + len, sizeof(reply) - 1 - len, 0);
+		if (n <= 0)
+			errx(1, "%s: no reply", what);
+		len += (size_t)n;
+		reply[len] = '\0';
+		/* Each whole line; a partial one waits for its end. */
+		for (line = reply; (nl = strchr(line, '\n')) != NULL;
+		    line = nl + 1) {
+			*nl = '\0';
+			if (strstr(line, "\"" REPLY_ID "\"") == NULL)
+				continue;
+			if (strstr(line, "\"return\"") == NULL)
+				errx(1, "%s: %s", what, line);
+			return;
+		}
+		len -= (size_t)(line - reply);
+		memmove(reply, line, len + 1);
+	}
+}
+
+/* A NIC's link up or down, as a cable plugged or pulled. */
+static void
+do_set_link(int fd, const char *id, const char *state)
+{
+	char		 msg[256];
+	const char	*p;
+	int		 r;
+
+	if (strcmp(state, "on") != 0 && strcmp(state, "off") != 0)
+		errx(2, "set_link: on or off, not %s", state);
+	/* A qemu id, so the JSON needs no escaping. */
+	for (p = id; *p != '\0'; p++)
+		if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_' &&
+		    *p != '.')
+			errx(2, "set_link: not a device id: %s", id);
+	r = snprintf(msg, sizeof(msg),
+	    "{\"execute\":\"set_link\",\"id\":\"" REPLY_ID "\","
+	    "\"arguments\":{\"name\":\"%s\",\"up\":%s}}\n",
+	    id, strcmp(state, "on") == 0 ? "true" : "false");
+	if (r < 0 || (size_t)r >= sizeof(msg))
+		errx(1, "set_link: device id too long");
+	if (send(fd, msg, (size_t)r, 0) < 0)
+		err(1, "send set_link");
+	expect_return(fd, "set_link");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -194,8 +260,8 @@ main(int argc, char *argv[])
 	int		fd;
 
 	if (argc < 3)
-		errx(2, "usage: qmp <sock> key|type|term|shot|powerdown|stop|cont "
-		    "[args]");
+		errx(2, "usage: qmp <sock> "
+		    "key|type|term|shot|powerdown|stop|cont|set_link [args]");
 	fd = qmp_connect(argv[1]);
 
 	if (strcmp(argv[2], "key") == 0) {
@@ -216,6 +282,10 @@ main(int argc, char *argv[])
 		if (argc < 4)
 			errx(2, "shot needs a path");
 		do_shot(fd, argv[3]);
+	} else if (strcmp(argv[2], "set_link") == 0) {
+		if (argc < 5)
+			errx(2, "set_link needs a device id and on or off");
+		do_set_link(fd, argv[3], argv[4]);
 	} else if (strcmp(argv[2], "powerdown") == 0 ||
 	    strcmp(argv[2], "stop") == 0 || strcmp(argv[2], "cont") == 0) {
 		/* powerdown is the ACPI power button, as pressed on the box. */

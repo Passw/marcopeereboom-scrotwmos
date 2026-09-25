@@ -18,12 +18,18 @@
 # qemu boots the media (a USB stick on xHCI) with a display and nothing
 # handed in (no fw_cfg), so media-init takes the metal path.  Three shots:
 # swminstall's splash while the kernel loads (before Linux runs), the page
-# media-init draws on the first console (the boot is quiet), and the wizard
-# under the page and the glossary once the mirror answers (nothing cleared) -- then the power button
-# (ACPI, by QMP), which must power it off.  Each shot must be green on
-# black: green pixels, and no white one (the palette took).  The splash
-# must come before media-init said a word, the wizard after.  The shots
-# are kept as PNGs.
+# media-init draws on the first console (the boot is quiet), and the
+# wizard under the page and the glossary once the mirror answers (nothing
+# cleared), still running then: its start is the last word on the serial.
+# Then the power button (ACPI, by QMP), which must power it off.  Each
+# shot must be green on black: green pixels, and no white one (the
+# palette took).  The splash must come before media-init said a word, the
+# wizard after.  The shots are kept as PNGs.
+#
+# Then the network's retry, a second boot: the NIC's link is down from
+# the first instruction (the guest started paused, the link cut, then
+# run), and media-init must say it has no address; with the link up and
+# Enter pressed, it must take one, reach the mirror and start the wizard.
 #
 # usage: sh scripts/appliance/shot-install-media.sh [outdir]
 #   env: MEDIA  the media image (default build/install-media.img)
@@ -44,7 +50,8 @@ for _f in "$MEDIA" "$OVMF" "$OVMF_VARS"; do
 done
 command -v convert >/dev/null || die "no convert (ImageMagick)"
 mkdir -p "$OUTDIR"
-rm -f "$OUTDIR/serial" "$OUTDIR"/*.png
+# This run's serials and shots only: an old serial would answer the waits.
+rm -f "$OUTDIR/serial" "$OUTDIR/serial-retry" "$OUTDIR"/*.png
 W=$(mktemp -d /var/tmp/swm-media-shot.XXXXXX)
 QPID=
 cleanup() {
@@ -53,34 +60,61 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
-cc -o "$W/qmp" "$REPO/scripts/appliance/qmp.c" || die "cannot build qmp"
-cp "$OVMF_VARS" "$W/vars.fd"
+cc -Wall -Wextra -Werror -o "$W/qmp" "$REPO/scripts/appliance/qmp.c" ||
+    die "cannot build qmp"
 truncate -s 16G "$W/disk.img"
 
-qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m 3G \
-    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
-    -drive if=pflash,format=raw,file="$W/vars.fd" \
-    -device qemu-xhci \
-    -drive if=none,id=media,format=raw,readonly=on,file="$MEDIA" \
-    -device usb-storage,drive=media,removable=on,bootindex=0 \
-    -drive if=none,id=target,format=raw,file="$W/disk.img" \
-    -device nvme,drive=target,serial=swmtarget \
-    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
-    -vga std -display none -qmp unix:"$W/qmp.sock",server=on,wait=off \
-    -serial file:"$OUTDIR/serial" -no-reboot &
-QPID=$!
+# [qemu option...]: boot the media, its serial to $SER, QMP on
+# $W/qmp.sock; the NIC's device id is nic0.
+boot() {
+	cp "$OVMF_VARS" "$W/vars.fd"
+	rm -f "$W/qmp.sock"
+	qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m 3G \
+	    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
+	    -drive if=pflash,format=raw,file="$W/vars.fd" \
+	    -device qemu-xhci \
+	    -drive if=none,id=media,format=raw,readonly=on,file="$MEDIA" \
+	    -device usb-storage,drive=media,removable=on,bootindex=0 \
+	    -drive if=none,id=target,format=raw,file="$W/disk.img" \
+	    -device nvme,drive=target,serial=swmtarget \
+	    -netdev user,id=n0 -device virtio-net-pci,netdev=n0,id=nic0 \
+	    -vga std -display none \
+	    -qmp unix:"$W/qmp.sock",server=on,wait=off \
+	    -serial file:"$SER" -no-reboot "$@" &
+	QPID=$!
+}
+
+# The running qemu, ended and reaped.
+stop() {
+	[ -n "$QPID" ] || return 0
+	kill "$QPID" 2>/dev/null || true
+	wait "$QPID" 2>/dev/null || true
+	QPID=
+}
 
 # <marker> <seconds>: wait for the serial to say it, looking every 0.1 s
 # (swminstall's LOADING is up for well under a second under kvm).
 until_serial() {
 	_t=0
-	until grep -aq "$1" "$OUTDIR/serial" 2>/dev/null; do
+	until grep -aq "$1" "$SER" 2>/dev/null; do
 		kill -0 "$QPID" 2>/dev/null || die "qemu exited before '$1'"
 		[ "$_t" -lt "$(( $2 * 10 ))" ] ||
-		    die "no '$1' in $2 s (see $OUTDIR/serial)"
+		    die "no '$1' in $2 s (see $SER)"
 		sleep 0.1
 		_t=$(( _t + 1 ))
 	done
+}
+
+# The wizard is up: started once, and no word from media-init since (no
+# outcome: it did not end).  Why not, appended to _why.
+wizard_up() {
+	_last=$(tr -d '\r' < "$SER" | grep -ao 'swm-install: .*' | tail -1)
+	if [ "$_last" != "swm-install: wizard: started" ]; then
+		_why="${_why:+$_why; }the wizard is not up"
+		_why="$_why (last: ${_last:-none})"
+	elif [ "$(grep -ac 'swm-install: wizard: started' "$SER")" != 1 ]; then
+		_why="${_why:+$_why; }the wizard ended and started again"
+	fi
 }
 
 # <name>: a shot of the screen, kept as <name>.png; its verdict in _why.
@@ -96,11 +130,25 @@ shot() {
 	_why=
 	awk -v g="$_g" 'BEGIN { exit !(g > 0.002) }' ||
 	    _why="no green text (green fraction $_g)"
-	awk -v w="$_w" 'BEGIN { exit !(w == 0) }' ||
-	    _why="${_why:+$_why; }white pixels (fraction $_w): the palette did not take"
+	if ! awk -v w="$_w" 'BEGIN { exit !(w == 0) }'; then
+		_why="${_why:+$_why; }white pixels (fraction $_w):"
+		_why="$_why the palette did not take"
+	fi
+}
+
+# <leg> <what it proved>: the leg's verdict, from _why.
+verdict() {
+	if [ -n "$_why" ]; then
+		echo "shot-install-media[$1]: FAIL -- $_why"
+		fails=$(( fails + 1 ))
+	else
+		echo "shot-install-media[$1]: PASS -- $2"
+	fi
 }
 
 fails=0
+SER="$OUTDIR/serial"
+boot
 # swminstall paints the splash, then says LOADING while it reads, verifies
 # and starts the kernel.  The guest is paused there for the shot.  The
 # serial proves the order (the splash, then LOADING, then media-init; the
@@ -109,40 +157,27 @@ fails=0
 until_serial 'LOADING' 60
 "$W/qmp" "$W/qmp.sock" stop >/dev/null || die "qmp stop failed"
 shot splash
-_after=$(tr -d '\r' < "$OUTDIR/serial" | sed -n '/LOADING/,$p' | sed 1d |
+_after=$(tr -d '\r' < "$SER" | sed -n '/LOADING/,$p' | sed 1d |
     grep -a '[[:alnum:]]' | head -3)
 [ -z "$_after" ] ||
     _why="${_why:+$_why; }shot too late: the kernel had started ($_after)"
 "$W/qmp" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
-if [ -n "$_why" ]; then
-	echo "shot-install-media[splash]: FAIL -- $_why"
-	fails=$(( fails + 1 ))
-else
-	echo "shot-install-media[splash]: PASS -- swminstall's splash, green on black"
-fi
+verdict splash "swminstall's splash, green on black"
 
 # The boot is quiet: the first screen is the page media-init draws, up
-# while it asks for an address (the wizard clears it after).
+# while it asks for an address; nothing clears it after.
 until_serial 'swm-install: network: asking' 90
 shot page
-if [ -n "$_why" ]; then
-	echo "shot-install-media[page]: FAIL -- $_why"
-	fails=$(( fails + 1 ))
-else
-	echo "shot-install-media[page]: PASS -- the page, green on black"
-fi
+verdict page "the page, green on black"
 
 until_serial 'swm-install: network: .*the mirror answers' 180
 sleep 4
 shot wizard
-grep -aq 'swm-install: the scrotwmos installer' "$OUTDIR/serial" ||
+grep -aq 'swm-install: the scrotwmos installer' "$SER" ||
     _why="${_why:+$_why; }media-init never started"
-if [ -n "$_why" ]; then
-	echo "shot-install-media[wizard]: FAIL -- $_why"
-	fails=$(( fails + 1 ))
-else
-	echo "shot-install-media[wizard]: PASS -- the banner and the wizard, green"
-fi
+wizard_up
+verdict wizard "the banner and the wizard, green, the wizard up"
+
 # The power button (ACPI, as the machine's) powers the installer off.
 "$W/qmp" "$W/qmp.sock" powerdown >/dev/null || die "qmp powerdown failed"
 _t=0
@@ -150,17 +185,43 @@ while kill -0 "$QPID" 2>/dev/null && [ "$_t" -lt 30 ]; do
 	sleep 1
 	_t=$(( _t + 1 ))
 done
+_why=
 if kill -0 "$QPID" 2>/dev/null; then
-	echo "shot-install-media[power]: FAIL -- still up 30 s after the power button"
-	fails=$(( fails + 1 ))
-elif ! grep -aq 'swm-install: the power button: powering off' \
-    "$OUTDIR/serial"; then
-	QPID=
-	echo "shot-install-media[power]: FAIL -- off, but not by the watcher"
-	fails=$(( fails + 1 ))
-else
-	QPID=
-	echo "shot-install-media[power]: PASS -- the power button powered it off"
+	_why="still up 30 s after the power button"
+elif ! grep -aq 'swm-install: the power button: powering off' "$SER"; then
+	_why="off, but not by the watcher"
 fi
+verdict power "the power button powered it off"
+stop
+
+# The network again on Enter: the cable pulled from the first moment.
+SER="$OUTDIR/serial-retry"
+boot -S
+_t=0
+until [ -S "$W/qmp.sock" ]; do
+	kill -0 "$QPID" 2>/dev/null || die "qemu exited before its QMP socket"
+	[ "$_t" -lt 100 ] || die "no QMP socket in 10 s"
+	sleep 0.1
+	_t=$(( _t + 1 ))
+done
+"$W/qmp" "$W/qmp.sock" set_link nic0 off >/dev/null ||
+    die "qmp set_link off failed"
+"$W/qmp" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
+# dhcpcd waits 60 s for a lease.
+until_serial 'swm-install: no address' 180
+# The cable plugged, and Enter once media-init waits for it.
+"$W/qmp" "$W/qmp.sock" set_link nic0 on >/dev/null ||
+    die "qmp set_link on failed"
+sleep 2
+"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+until_serial 'swm-install: network: .*the mirror answers' 180
+sleep 4
+_why=
+[ "$(grep -ac 'swm-install: network: asking' "$SER")" = 2 ] ||
+    _why="the network was not asked for twice"
+wizard_up
+verdict retry "no address with the link down; on Enter, the mirror"
+stop
+
 echo "shot-install-media: shots in $OUTDIR"
 [ "$fails" -eq 0 ]
