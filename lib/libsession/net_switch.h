@@ -1,0 +1,231 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * net_switch -- the dom0 end of the net VM: a fixed L2 switch.  The
+ * design is in doc/open-questions.html
+ * #open-netvm.
+ *
+ * A port is one client link: a connected AF_UNIX SOCK_SEQPACKET socket,
+ * one message one untagged Ethernet frame.  The monitor makes the pair,
+ * keeps a copy of both ends, and names the port with a tag.  The trunk
+ * is the net VM: every frame on it carries an 802.1Q tag, and the tag
+ * is the port's.  A frame goes port to trunk (the tag inserted after
+ * the MACs) or trunk to port (the tag removed), never port to port.
+ * The switch learns no MAC, checks no source address, floods nothing
+ * and parses no IP; the net VM routes and filters, keyed on the tag,
+ * and it can address any port: it is inside the network's trusted base.
+ * It also reads its own posted buffers, so it sees a client frame the
+ * switch then drops.  The trunk tag comes only from the port, never
+ * from a client: a client frame that is itself VLAN-tagged is dropped,
+ * so no client can stack a tag under ours.
+ *
+ * The trunk is memory, not a descriptor: the caller (the net VM's VMM)
+ * hands in an iovec -- a posted rx chain to fill, a tx chain to send,
+ * with no virtio_net_hdr -- so a frame moves once, between the socket
+ * and guest memory, by the kernel.  No staging buffer.  The tag is 4
+ * bytes the iovec leaves as a gap on the way in and skips on the way
+ * out; the gap may span segments.  The caller has proved every segment
+ * inside guest memory (vq_chain); the switch checks no address.  A chain
+ * is at most UIO_MAXIOV - 1 segments: the gap may cut one in two, and
+ * recvmsg(2) takes UIO_MAXIOV.
+ *
+ * Full buffers: port to trunk never drops a good frame -- it waits in
+ * its socket until the trunk has a chain and the port has tokens, so the
+ * client's own queue fills and its stack slows.  Trunk to port never
+ * waits -- a port that cannot take a frame loses it, so one slow client
+ * never stalls the net VM or the other clients.  Round robin shares
+ * frames; the token bucket shares bytes.  Every port has a bucket.  The
+ * clients share the round and the trunk's chains, so a client can time
+ * its own queue and learn how busy the others are.
+ *
+ * No port passes descriptors.  The monitor turns SCM_RIGHTS off
+ * (SO_PASSRIGHTS, Linux 6.16) on both ends right after socketpair(2),
+ * before either end leaves it, so a client's sendmsg of one fails at
+ * the client.  The kernel checks at send only: a file queued before the
+ * option was set still arrives, and its last close would run on the
+ * switch's thread, for as long as that file takes.  So the switch does
+ * not set the option -- it refuses a socket that does not have it off.
+ *
+ * Costs: up is one recvmsg a frame, plus at most one EAGAIN a ready
+ * port a poll round (and a poll and an ioctl on the rare empty read);
+ * down is one sendmsg a frame and never polls; the tag lookup is one
+ * index.  Every send and receive is MSG_DONTWAIT, not O_NONBLOCK,
+ * because the monitor's copy shares the file description.  On Linux a
+ * SEQPACKET send to a gone peer is EPIPE and raises no SIGPIPE (POSIX
+ * requires one; the VMM ignores SIGPIPE anyway, vmm/main.c).
+ *
+ * The switch owns the descriptors it is given and closes them on
+ * removal.  The monitor's copy keeps a link alive across a restart of
+ * either VMM: frames queued in the socket wait for the next switch.  So
+ * the monitor gives a port to a new switch only after it has reaped the
+ * old one, or the two split the frames; and it never gives a session's
+ * old client end to another session, or the frames queued in it cross
+ * sessions.  A client that shuts its socket down (shutdown(2) acts on
+ * the socket, not the descriptor) takes its port down for good.  The
+ * down flag lives here, in the net VM's VMM; carrying it to the monitor,
+ * which then makes a new pair, is the control plane's.
+ *
+ * The switch runs in the process that holds every client's port: a net
+ * VM that escaped its VMM would hold them all.  That is the price of
+ * the one-copy trunk; the VMM's own uid and namespaces are what bound it.
+ *
+ * The calls it makes, which a caller's syscall filter must let through:
+ * getsockopt (SO_TYPE, SO_PASSRIGHTS, SO_COOKIE), getpeername, recvmsg,
+ * sendmsg, close, and on an empty read poll and ioctl FIONREAD.  A filter
+ * that kills on the last two would let one empty message end the VMM.
+ *
+ * Not thread-safe: the caller makes every call from one thread, or
+ * under one lock.  Time is the caller's CLOCK_MONOTONIC, nanoseconds.
+ */
+
+#ifndef _NET_SWITCH_H_
+#define _NET_SWITCH_H_
+
+#include <sys/types.h>
+#include <sys/uio.h>
+
+#include <linux/if_ether.h>	/* ETH_HLEN, ETH_FRAME_LEN, ETH_ALEN */
+
+#include <poll.h>
+#include <stdint.h>
+
+#include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
+
+/* Linux 6.16, asm-generic/socket.h; older libc headers lack it. */
+#ifndef SO_PASSRIGHTS
+#define SO_PASSRIGHTS	83
+#endif
+
+#define NET_SWITCH_PORTS	MONITOR_MAX_SESSIONS	/* one a session */
+#define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
+#define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */
+#define NET_SWITCH_TAG_MIN	1	/* VID 0 and 4095 are reserved */
+#define NET_SWITCH_TAG_MAX	4094
+#define NET_SWITCH_MACS		(2 * ETH_ALEN)	/* the tag goes after */
+#define NET_SWITCH_TAGLEN	4	/* TPID 0x8100, then the TCI */
+#define NET_SWITCH_TRUNK_MAX	(ETH_FRAME_LEN + NET_SWITCH_TAGLEN)
+#define NET_SWITCH_CHARGE_MIN	64	/* bytes any frame costs, dropped too */
+#define NET_SWITCH_RATE_MAX	(1ULL << 32)	/* bytes: a rate, a burst */
+
+/* Counters, per port.  "up" is port to trunk, "down" trunk to port. */
+struct net_switch_stats {
+	uint64_t	up_frames;
+	uint64_t	up_bytes;
+	uint64_t	up_bad;		/* runt, oversize, tagged, cmsg, lost */
+	uint64_t	down_frames;
+	uint64_t	down_bytes;
+	uint64_t	down_full;	/* the port could not take it now */
+	uint64_t	down_err;	/* the port is gone: dropped */
+};
+
+struct net_switch_port {
+	int			fd;	/* -1: slot free */
+	uint64_t		cookie;	/* the socket itself, however dup'd */
+	uint16_t		tag;
+	int			polled;	/* poll asked for POLLIN since add */
+	int			down;	/* the peer is gone: never polled */
+	uint64_t		rate;	/* bytes a second */
+	uint64_t		burst;	/* bytes */
+	int64_t			tokens;	/* below 0: the last frame's debt */
+	uint64_t		stamp;	/* ns the tokens are counted to */
+	struct net_switch_stats	st;
+};
+
+struct net_switch {
+	struct net_switch_port	port[NET_SWITCH_PORTS];
+	uint8_t			bytag[NET_SWITCH_VIDS];	/* slot + 1 */
+	unsigned		next;		/* round-robin cursor */
+	uint64_t		trunk_bad;	/* see net_switch_down */
+	uint64_t		trunk_unknown;	/* a tag no port has */
+};
+
+/* Every slot free, no tag known. */
+void	net_switch_init(struct net_switch *sw);
+
+/*
+ * Take fd as the port for tag, its up direction limited to rate bytes a
+ * second and burst bytes at once, the bucket full at now.  Counters
+ * start at 0.  -1 with errno EINVAL for a tag out of range, a rate or
+ * burst of 0 or above RATE_MAX, a burst under two milliseconds of rate
+ * (rate / 500: the poll timeout's grain and its overshoot, below which
+ * the port could not reach its rate), an fd that is not a connected
+ * AF_UNIX SOCK_SEQPACKET socket, or one with SCM_RIGHTS not off (or a
+ * kernel before 6.16, which cannot turn it off); EEXIST for a tag in
+ * use or a socket already a port (any descriptor of it); ENOSPC when
+ * every slot is taken.  On failure the fd stays the caller's.
+ */
+int	net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
+	    uint64_t rate, uint64_t burst, uint64_t now);
+
+/* Close and forget the port for tag.  -1 with errno ENOENT if none. */
+int	net_switch_port_del(struct net_switch *sw, uint16_t tag);
+
+/* Close every port; the switch is as after init. */
+void	net_switch_close(struct net_switch *sw);
+
+/*
+ * Fill pfd with NET_SWITCH_PORTS entries, in slot order.  A live port
+ * with tokens asks for POLLIN|POLLRDHUP when up_ready (the trunk has a
+ * chain posted); every other slot is fd -1, so poll never wakes for a
+ * slot the caller cannot serve.  Returns the poll timeout in ms: -1
+ * when no port waits for tokens or !up_ready, else the time until the
+ * first starved port has a token again, rounded up, at least 1.  A port
+ * added or deleted after this call is not served until the next.
+ */
+int	net_switch_poll(struct net_switch *sw, struct pollfd *pfd,
+	    int up_ready, uint64_t now);
+
+/*
+ * Port to trunk.  From the slot after the last one served, round robin,
+ * try each slot poll marked, at most once: receive its frame into dst --
+ * the MACs, a 4-byte gap, the rest -- and write the tag into the gap.
+ * A slot with nothing left, or changed since the poll, has its revents
+ * cleared, and the next slot is tried.  So is a slot whose frame was
+ * dropped -- a runt (an empty message among them), oversize,
+ * VLAN-tagged, or carrying control data -- counted in up_bad; and a port
+ * whose peer is gone (EOF: shut down with no bytes left to read,
+ * ECONNRESET, any error but EAGAIN and EFAULT), which goes down, counted
+ * nowhere else.  Every frame received, dropped or not, costs its port
+ * the bytes received, at least CHARGE_MIN, at most ETH_FRAME_LEN.
+ * Returns the tagged length; 0 when no slot has a frame; -1 with errno
+ * EINVAL, before any receive, for a dst of more than SEGS segments or
+ * less than TRUNK_MAX bytes -- the chain is not usable; -1 with errno
+ * EFAULT when the kernel could not write dst: that frame is lost,
+ * counted in up_bad, and costs nothing -- the caller's fault, not the
+ * client's.
+ */
+ssize_t	net_switch_up(struct net_switch *sw, struct pollfd *pfd,
+	    const struct iovec *dst, int dstcnt, uint64_t now);
+
+/*
+ * Trunk to port.  src is one frame from the net VM, tagged; its length
+ * is the sum of the segments.  The first 16 bytes are copied out once
+ * and only the copy is examined; the send takes the MACs from the copy
+ * and the rest from src, skipping the tag.  Counted in trunk_bad: more
+ * than SEGS segments, a length under ETH_HLEN + TAGLEN or over
+ * TRUNK_MAX, a TPID other than 0x8100, a VID of 0 or 4095; PCP and DEI
+ * are ignored.  A VID no port has is trunk_unknown.  Otherwise the
+ * frame goes to the port, or is dropped and counted on the port:
+ * down_err when the port is down, or its peer gone (EPIPE, ECONNRESET),
+ * which takes it down; down_full for any other failure (EAGAIN,
+ * ENOBUFS), which does not.  Never blocks, never fails: the caller
+ * returns the chain.
+ */
+void	net_switch_down(struct net_switch *sw, const struct iovec *src,
+	    int srccnt);
+
+#endif

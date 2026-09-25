@@ -31,6 +31,9 @@
  * even if zero container sessions are configured.
  */
 
+/* Maximum sessions the monitor tracks concurrently. */
+#define MONITOR_MAX_SESSIONS	32
+
 /*
  * Global monitor fd.  Set by privsep_init() in the child (compositor)
  * process.  -1 if not running in privsep mode (not started as root).

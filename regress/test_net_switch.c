@@ -1,0 +1,1324 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_net_switch -- the dom0 L2 switch, driven through socketpairs.
+ *
+ * A socket is a socket: the client end of each port is a socketpair
+ * end the test holds, and the trunk is plain memory -- an iovec over a
+ * buffer, cut into segments the way a guest's chain is.  No VM, no root.
+ * The clock is a number the test moves.  Each case says which line of
+ * net_switch.h it proves, and each boundary is tested on both sides.
+ */
+
+#define _GNU_SOURCE	/* POLLRDHUP */
+
+#include "lib/libsession/net_switch.h"
+
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	failures;
+static int	tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else {							\
+		fprintf(stderr, "  ok: %s\n", (name));			\
+	}								\
+} while (0)
+
+#define MS	1000000ULL	/* ns */
+#define SEC	(1000 * MS)
+#define T0	SEC		/* the test's clock starts here */
+#define FREE	NET_SWITCH_RATE_MAX	/* a rate and burst that never bind */
+#define FMAX	ETH_FRAME_LEN
+#define TMAX	NET_SWITCH_TRUNK_MAX
+
+/* The trunk: one chain's worth of memory, and the segments over it. */
+static uint8_t		trunk[4096];
+static struct iovec	seg[NET_SWITCH_SEGS + 1];
+
+static int
+passrights_off(int fd)
+{
+	int	off = 0;
+
+	return (setsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &off, sizeof(off)));
+}
+
+/* A pair with SCM_RIGHTS off on both ends: the monitor's socketpair. */
+static int
+pair(int sv[2])
+{
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	if (passrights_off(sv[0]) != 0 || passrights_off(sv[1]) != 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return (-1);
+	}
+	return (0);
+}
+
+static int
+is_open(int fd)
+{
+	return (fcntl(fd, F_GETFD) != -1);
+}
+
+/* A port with no binding limit; 0 when it took. */
+static int
+add(struct net_switch *sw, int fd, uint16_t tag)
+{
+	return (net_switch_port_add(sw, fd, tag, FREE, FREE, T0));
+}
+
+/* A frame of len bytes: MACs, ethertype, then a counting payload. */
+static void
+mkframe(uint8_t *f, size_t len, uint16_t type, uint8_t seed)
+{
+	size_t	i;
+
+	for (i = 0; i < len; i++)
+		f[i] = (uint8_t)(seed + i);
+	if (len >= ETH_HLEN) {
+		f[12] = (uint8_t)(type >> 8);
+		f[13] = (uint8_t)(type & 0xff);
+	}
+}
+
+/* Cut the trunk into segments of the sizes given, 0-terminated; -1: 0. */
+static int
+cut(const size_t *sizes)
+{
+	size_t	off = 0;
+	int	n;
+
+	for (n = 0; sizes[n] != 0; n++) {
+		seg[n].iov_base = trunk + off;
+		seg[n].iov_len = sizes[n] == (size_t)-1 ? 0 : sizes[n];
+		off += seg[n].iov_len;
+	}
+	return (n);
+}
+
+/* One segment of len bytes over the trunk. */
+static int
+whole(size_t len)
+{
+	seg[0].iov_base = trunk;
+	seg[0].iov_len = len;
+	return (1);
+}
+
+/*
+ * NET_SWITCH_SEGS segments over the trunk: a byte each, but two of five
+ * that straddle the gap (10 to 14, 15 to 19), and a last one of last
+ * bytes.  The first SEGS - 1 hold MANY_HEAD bytes.
+ */
+#define MANY_HEAD	(NET_SWITCH_SEGS - 1 + 8)
+static int
+many_segs(size_t last)
+{
+	size_t	sizes[NET_SWITCH_SEGS + 1];
+	int	i;
+
+	for (i = 0; i < NET_SWITCH_SEGS; i++)
+		sizes[i] = 1;
+	sizes[10] = 5;
+	sizes[11] = 5;
+	sizes[NET_SWITCH_SEGS - 1] = last;
+	sizes[NET_SWITCH_SEGS] = 0;
+	return (cut(sizes));
+}
+
+/* n segments of each bytes over the trunk. */
+static int
+bytes_segs(int n, size_t each)
+{
+	int	i;
+
+	for (i = 0; i < n; i++) {
+		seg[i].iov_base = trunk + (size_t)i * each;
+		seg[i].iov_len = each;
+	}
+	return (n);
+}
+
+/* Fill pfd as the switch asks and let the kernel answer, no wait. */
+static int
+kpoll(struct net_switch *sw, struct pollfd *pfd, uint64_t now)
+{
+	int	to;
+
+	to = net_switch_poll(sw, pfd, 1, now);
+	(void)poll(pfd, NET_SWITCH_PORTS, 0);
+	return (to);
+}
+
+static ssize_t
+up(struct net_switch *sw, struct pollfd *pfd, uint64_t now)
+{
+	return (net_switch_up(sw, pfd, seg, whole(TMAX), now));
+}
+
+/* The slot a tag landed in. */
+static int
+slot_of(const struct net_switch *sw, uint16_t tag)
+{
+	return (sw->bytag[tag] - 1);
+}
+
+/* A trunk frame of len bytes, its TPID and TCI as given. */
+static void
+mktrunk(uint8_t *f, size_t len, uint16_t tpid, uint16_t tci, uint8_t seed)
+{
+	mkframe(f, len, ETH_P_IP, seed);
+	f[12] = (uint8_t)(tpid >> 8);
+	f[13] = (uint8_t)(tpid & 0xff);
+	f[14] = (uint8_t)(tci >> 8);
+	f[15] = (uint8_t)(tci & 0xff);
+	if (len >= ETH_HLEN + NET_SWITCH_TAGLEN) {
+		f[16] = ETH_P_IP >> 8;
+		f[17] = ETH_P_IP & 0xff;
+	}
+}
+
+/* Hand the trunk frame f to the switch as one segment. */
+static void
+down1(struct net_switch *sw, uint8_t *f, size_t len)
+{
+	seg[0].iov_base = f;
+	seg[0].iov_len = len;
+	net_switch_down(sw, seg, 1);
+}
+
+/* --- ports: add, delete, close --------------------------------------- */
+
+static void
+test_add_refused(void)
+{
+	struct net_switch	sw;
+	struct sockaddr_un	sun;
+	int			sv[2], st[2], dg[2], pp[2], ud, un, ls, cl, ok;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0) {
+		CHECK(0, "add: socketpair");
+		return;
+	}
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 0, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL, "add: VID 0 is reserved (EINVAL)");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 4095, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL, "add: VID 4095 is reserved (EINVAL)");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, -1, 5, FREE, FREE, T0) == -1 &&
+	    errno == EINVAL, "add: fd -1 (EINVAL)");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 5, 0, 100, T0) == -1 &&
+	    errno == EINVAL, "add: rate 0: no port without a limit");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 5, FREE + 1, FREE, T0) == -1 &&
+	    errno == EINVAL, "add: rate above RATE_MAX");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 5, 100, 0, T0) == -1 &&
+	    errno == EINVAL, "add: burst 0");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 5, 100, FREE + 1, T0) == -1 &&
+	    errno == EINVAL, "add: burst above RATE_MAX");
+	errno = 0;
+	CHECK(net_switch_port_add(&sw, sv[0], 5, 1000000, 1999, T0) == -1 &&
+	    errno == EINVAL, "add: burst under two milliseconds of rate");
+	CHECK(net_switch_port_add(&sw, sv[0], 5, 1000000, 2000, T0) == 0,
+	    "add: two milliseconds of rate is enough");
+	(void)net_switch_port_del(&sw, 5);	/* closes sv[0] */
+	close(sv[1]);
+	if (pair(sv) != 0) {
+		CHECK(0, "add: socketpair 2");
+		return;
+	}
+
+	ok = pipe(pp) == 0;
+	errno = 0;
+	CHECK(ok && add(&sw, pp[0], 5) == -1 && errno == EINVAL,
+	    "add: a pipe is not a socket (EINVAL)");
+	CHECK(ok && is_open(pp[0]), "add: a refused fd stays the caller's");
+	if (ok) {
+		close(pp[0]);
+		close(pp[1]);
+	}
+	cl = dup(sv[0]);
+	close(cl);
+	errno = 0;
+	CHECK(add(&sw, cl, 5) == -1 && errno == EINVAL,
+	    "add: a closed fd (EINVAL)");
+	/* SCM_RIGHTS off on these, so that only their type refuses them. */
+	ok = socketpair(AF_UNIX, SOCK_STREAM, 0, st) == 0 &&
+	    passrights_off(st[0]) == 0;
+	errno = 0;
+	CHECK(ok && add(&sw, st[0], 5) == -1 && errno == EINVAL,
+	    "add: a stream loses frame edges (EINVAL)");
+	close(st[0]);
+	close(st[1]);
+	ok = socketpair(AF_UNIX, SOCK_DGRAM, 0, dg) == 0 &&
+	    passrights_off(dg[0]) == 0;
+	errno = 0;
+	CHECK(ok && add(&sw, dg[0], 5) == -1 && errno == EINVAL,
+	    "add: a datagram socket (EINVAL)");
+	close(dg[0]);
+	close(dg[1]);
+	ud = socket(AF_INET, SOCK_DGRAM, 0);
+	errno = 0;
+	CHECK(ud != -1 && add(&sw, ud, 5) == -1 && errno == EINVAL,
+	    "add: not AF_UNIX, no SO_PASSRIGHTS (EINVAL)");
+	if (ud != -1)
+		close(ud);
+	/* SCM_RIGHTS off, so that only the missing peer refuses these. */
+	un = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	errno = 0;
+	CHECK(un != -1 && passrights_off(un) == 0 && add(&sw, un, 5) == -1 &&
+	    errno == EINVAL, "add: an unconnected socket has no peer (EINVAL)");
+	if (un != -1)
+		close(un);
+	memset(&sun, 0, sizeof(sun));	/* autobound, an abstract name */
+	sun.sun_family = AF_UNIX;
+	ls = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	ok = ls != -1 && passrights_off(ls) == 0 &&
+	    bind(ls, (struct sockaddr *)&sun, sizeof(sa_family_t)) == 0 &&
+	    listen(ls, 1) == 0;
+	errno = 0;
+	CHECK(ok && add(&sw, ls, 5) == -1 && errno == EINVAL,
+	    "add: a listening socket (EINVAL)");
+	if (ls != -1)
+		close(ls);
+	net_switch_close(&sw);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+static void
+test_add(void)
+{
+	struct net_switch	sw;
+	int			sv[2], many[NET_SWITCH_PORTS][2], d, i, ok;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0) {
+		CHECK(0, "add: socketpair");
+		return;
+	}
+	CHECK(net_switch_port_add(&sw, sv[0], NET_SWITCH_TAG_MAX, 1000, 100,
+	    T0) == 0, "add: a connected SEQPACKET socket, VID 4094");
+	i = slot_of(&sw, NET_SWITCH_TAG_MAX);
+	CHECK(i >= 0 && sw.port[i].fd == sv[0] && sw.port[i].tokens == 100 &&
+	    sw.port[i].stamp == T0, "add: the bucket starts full at now");
+	errno = 0;
+	CHECK(add(&sw, sv[0], 6) == -1 && errno == EEXIST,
+	    "add: the same fd twice (EEXIST)");
+	d = dup(sv[0]);
+	errno = 0;
+	CHECK(add(&sw, d, 6) == -1 && errno == EEXIST,
+	    "add: a dup of a port's socket (EEXIST)");
+	close(d);
+	errno = 0;
+	CHECK(add(&sw, sv[1], NET_SWITCH_TAG_MAX) == -1 && errno == EEXIST,
+	    "add: the same tag twice (EEXIST)");
+
+	/* Fill the other 31 slots, then one more. */
+	ok = 1;
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		if (pair(many[i]) != 0)
+			ok = 0;
+	for (i = 0; ok && i < NET_SWITCH_PORTS - 1; i++)
+		if (add(&sw, many[i][0], (uint16_t)(100 + i)) != 0)
+			ok = 0;
+	CHECK(ok, "add: 32 ports fit");
+	errno = 0;
+	CHECK(ok && add(&sw, many[NET_SWITCH_PORTS - 1][0], 999) == -1 &&
+	    errno == ENOSPC, "add: the 33rd (ENOSPC)");
+	net_switch_close(&sw);
+	for (i = 0; ok && i < NET_SWITCH_PORTS; i++)
+		close(many[i][1]);
+	if (ok)
+		close(many[NET_SWITCH_PORTS - 1][0]);
+	close(sv[1]);
+}
+
+/*
+ * SCM_RIGHTS must be off before the port exists: the kernel checks at
+ * send, so a file queued earlier would still arrive.  A socket with it
+ * on is refused -- here with a file already waiting in it.
+ */
+static void
+test_add_passrights(void)
+{
+	struct net_switch	sw;
+	struct msghdr		msg;
+	struct iovec		v;
+	union {
+		struct cmsghdr	h;
+		uint8_t		b[CMSG_SPACE(sizeof(int))];
+	}			ctl;
+	struct cmsghdr		*c;
+	uint8_t			f[60];
+	int			sv[2], nul;
+
+	net_switch_init(&sw);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		CHECK(0, "passrights: setup");
+		return;
+	}
+	if ((nul = open("/dev/null", O_RDONLY | O_CLOEXEC)) == -1) {
+		CHECK(0, "passrights: setup");
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+	mkframe(f, sizeof(f), ETH_P_IP, 1);
+	v.iov_base = f;
+	v.iov_len = sizeof(f);
+	memset(&msg, 0, sizeof(msg));
+	memset(&ctl, 0, sizeof(ctl));
+	msg.msg_iov = &v;
+	msg.msg_iovlen = 1;
+	msg.msg_control = ctl.b;
+	msg.msg_controllen = sizeof(ctl.b);
+	c = CMSG_FIRSTHDR(&msg);
+	c->cmsg_level = SOL_SOCKET;
+	c->cmsg_type = SCM_RIGHTS;
+	c->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(c), &nul, sizeof(int));
+	errno = 0;
+	CHECK(sendmsg(sv[1], &msg, 0) == (ssize_t)sizeof(f) &&
+	    add(&sw, sv[0], 5) == -1 && errno == EINVAL && is_open(sv[0]),
+	    "add: SCM_RIGHTS not off, a file queued: refused (EINVAL)");
+	close(nul);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+static void
+test_del_close(void)
+{
+	struct net_switch	sw;
+	int			a[2], b[2], i, all;
+
+	net_switch_init(&sw);
+	if (pair(a) != 0 || pair(b) != 0 || add(&sw, a[0], 7) != 0 ||
+	    add(&sw, b[0], 8) != 0) {
+		CHECK(0, "del: setup");
+		return;
+	}
+	errno = 0;
+	CHECK(net_switch_port_del(&sw, 5000) == -1 && errno == ENOENT,
+	    "del: a tag past 4094 (ENOENT)");
+	errno = 0;
+	CHECK(net_switch_port_del(&sw, 9) == -1 && errno == ENOENT,
+	    "del: a tag no port has (ENOENT)");
+	CHECK(net_switch_port_del(&sw, 7) == 0 && !is_open(a[0]) &&
+	    sw.bytag[7] == 0, "del: closes the fd, forgets the tag");
+	CHECK(add(&sw, a[1], 7) == 0, "del: the tag is free again");
+	net_switch_close(&sw);
+	all = !is_open(a[1]) && !is_open(b[0]);
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		if (sw.port[i].fd != -1)
+			all = 0;
+	for (i = 0; i < NET_SWITCH_VIDS; i++)
+		if (sw.bytag[i] != 0)
+			all = 0;
+	CHECK(all, "close: every port closed, every slot free");
+	close(b[1]);
+}
+
+/* --- port to trunk ---------------------------------------------------- */
+
+static void
+test_up_dst(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64], got[64];
+	int			sv[2];
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 || add(&sw, sv[0], 10) != 0) {
+		CHECK(0, "up dst: setup");
+		return;
+	}
+	mkframe(f, 60, ETH_P_IP, 1);
+	(void)send(sv[1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	errno = 0;
+	CHECK(net_switch_up(&sw, pfd, seg, 0, T0) == -1 && errno == EINVAL,
+	    "up: a chain of no segments (EINVAL)");
+	errno = 0;
+	CHECK(net_switch_up(&sw, pfd, seg, -1, T0) == -1 && errno == EINVAL,
+	    "up: a chain of -1 segments (EINVAL)");
+	errno = 0;
+	CHECK(net_switch_up(&sw, pfd, seg, bytes_segs(NET_SWITCH_SEGS + 1, 2),
+	    T0) == -1 && errno == EINVAL,
+	    "up: SEGS + 1 segments, room enough: refused by count (EINVAL)");
+	errno = 0;
+	CHECK(net_switch_up(&sw, pfd, seg, whole(TMAX - 1), T0) == -1 &&
+	    errno == EINVAL, "up: a chain under TRUNK_MAX (EINVAL)");
+	CHECK(recv(sv[0], got, sizeof(got), MSG_DONTWAIT) == 60,
+	    "up: a refused chain took no frame");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+static void
+test_up_frame(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[FMAX], want[TMAX];
+	size_t			odd[] = { 5, (size_t)-1, 7, 2, 1, 1, 2000, 0 };
+	ssize_t			n;
+	int			sv[2], to, s;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 || add(&sw, sv[0], 0x123) != 0) {
+		CHECK(0, "up: setup");
+		return;
+	}
+	s = slot_of(&sw, 0x123);
+	to = net_switch_poll(&sw, pfd, 1, T0);
+	CHECK(to == -1 && pfd[s].fd == sv[0] &&
+	    pfd[s].events == (POLLIN | POLLRDHUP) &&
+	    pfd[(s + 1) % NET_SWITCH_PORTS].fd == -1,
+	    "poll: a live port asks for POLLIN, a free slot is fd -1");
+	CHECK(up(&sw, pfd, T0) == 0, "up: nothing ready is 0");
+
+	mkframe(f, 60, ETH_P_IP, 3);
+	(void)send(sv[1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	memset(trunk, 0xee, sizeof(trunk));
+	n = up(&sw, pfd, T0);
+	memcpy(want, f, 12);
+	want[12] = 0x81;
+	want[13] = 0x00;
+	want[14] = 0x01;
+	want[15] = 0x23;
+	memcpy(want + 16, f + 12, 48);
+	CHECK(n == 64 && memcmp(trunk, want, 64) == 0,
+	    "up: MACs, 8100 + tag, then the rest");
+	CHECK(sw.port[s].st.up_frames == 1 && sw.port[s].st.up_bytes == 60,
+	    "up: counted untagged");
+
+	/* The smallest frame: the MACs and an ethertype. */
+	mkframe(f, ETH_HLEN, ETH_P_IP, 4);
+	(void)send(sv[1], f, ETH_HLEN, 0);
+	kpoll(&sw, pfd, T0);
+	CHECK(up(&sw, pfd, T0) == ETH_HLEN + NET_SWITCH_TAGLEN &&
+	    sw.port[s].st.up_bad == 0, "up: an ETH_HLEN frame goes");
+
+	/* The gap exactly a run of segments, a zero-length one among them. */
+	mkframe(f, 100, 0x86dd, 9);
+	(void)send(sv[1], f, 100, 0);
+	kpoll(&sw, pfd, T0);
+	memset(trunk, 0xee, sizeof(trunk));
+	n = net_switch_up(&sw, pfd, seg, cut(odd), T0);
+	memcpy(want, f, 12);
+	memcpy(want + 16, f + 12, 88);
+	CHECK(n == 104 && memcmp(trunk, want, 12) == 0 &&
+	    memcmp(trunk + 16, want + 16, 88) == 0,
+	    "up: the gap spans whole segments");
+
+	/* SEGS segments, the gap cutting two of them. */
+	(void)send(sv[1], f, 100, 0);
+	kpoll(&sw, pfd, T0);
+	memset(trunk, 0xee, sizeof(trunk));
+	n = net_switch_up(&sw, pfd, seg, many_segs(600), T0);
+	CHECK(n == 104 && memcmp(trunk, want, 12) == 0 &&
+	    trunk[12] == 0x81 && trunk[13] == 0x00 && trunk[14] == 0x01 &&
+	    trunk[15] == 0x23 && memcmp(trunk + 16, want + 16, 88) == 0,
+	    "up: SEGS segments, the gap cutting two");
+
+	/* The largest frame fits exactly. */
+	mkframe(f, FMAX, ETH_P_IP, 5);
+	(void)send(sv[1], f, FMAX, 0);
+	kpoll(&sw, pfd, T0);
+	n = up(&sw, pfd, T0);
+	CHECK(n == TMAX && memcmp(trunk + 16, f + 12, FMAX - 12) == 0,
+	    "up: an ETH_FRAME_LEN frame fills TRUNK_MAX");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+/*
+ * Send one message, poll, serve over cnt segments of seg: a drop is a
+ * 0, the port's revents cleared, the port up, and one more up_bad.
+ */
+static int
+drop_one(struct net_switch *sw, int fd, int s, const void *buf, size_t len,
+    int cnt)
+{
+	struct pollfd	pfd[NET_SWITCH_PORTS];
+	uint64_t	before = sw->port[s].st.up_bad;
+	ssize_t		n;
+
+	(void)send(fd, buf, len, 0);
+	kpoll(sw, pfd, T0);
+	if (pfd[s].revents == 0)
+		return (0);
+	n = net_switch_up(sw, pfd, seg, cnt, T0);
+	return (n == 0 && pfd[s].revents == 0 && !sw->port[s].down &&
+	    sw->port[s].st.up_bad == before + 1);
+}
+
+static void
+test_up_drops(void)
+{
+	struct net_switch	sw;
+	struct msghdr		msg;
+	struct iovec		v;
+	union {
+		struct cmsghdr	h;
+		uint8_t		b[CMSG_SPACE(sizeof(int))];
+	}			ctl;
+	struct cmsghdr		*c;
+	uint8_t			f[FMAX + 1];
+	size_t			split[] = { 12, 4, 1, 1, 1600, 0 };
+	int			sv[2], s, nul, on;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 || add(&sw, sv[0], 20) != 0) {
+		CHECK(0, "drops: setup");
+		return;
+	}
+	s = slot_of(&sw, 20);
+	mkframe(f, ETH_HLEN - 1, 0, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, ETH_HLEN - 1, whole(TMAX)),
+	    "up: an ETH_HLEN - 1 runt is up_bad");
+	CHECK(drop_one(&sw, sv[1], s, f, 0, whole(TMAX)),
+	    "up: an empty message is a runt, not EOF");
+	mkframe(f, FMAX + 1, ETH_P_IP, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, FMAX + 1, whole(TMAX)),
+	    "up: ETH_FRAME_LEN + 1 into a TRUNK_MAX chain: up_bad");
+	CHECK(drop_one(&sw, sv[1], s, f, FMAX + 1, whole(sizeof(trunk))),
+	    "up: ETH_FRAME_LEN + 1 into a larger chain: capped, up_bad");
+	mkframe(f, 60, ETH_P_8021Q, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
+	    "up: a client 8100 tag is dropped");
+	mkframe(f, 60, ETH_P_8021AD, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
+	    "up: a client 88a8 tag is dropped");
+	mkframe(f, 60, ETH_P_QINQ1, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, 60, cut(split)),
+	    "up: a 9100 tag, its ethertype split in two, is dropped");
+	/* Credentials are control data too: MSG_CTRUNC, dropped. */
+	on = 1;
+	(void)setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
+	mkframe(f, 60, ETH_P_IP, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
+	    "up: a frame with control data (SO_PASSCRED) is dropped");
+	on = 0;
+	(void)setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
+	CHECK(sw.port[s].st.up_frames == 0, "up: no drop reached the trunk");
+
+	/* A descriptor never crosses: the client's own send fails. */
+	v.iov_base = f;
+	v.iov_len = 60;
+	memset(&msg, 0, sizeof(msg));
+	memset(&ctl, 0, sizeof(ctl));
+	msg.msg_iov = &v;
+	msg.msg_iovlen = 1;
+	msg.msg_control = ctl.b;
+	msg.msg_controllen = sizeof(ctl.b);
+	c = CMSG_FIRSTHDR(&msg);
+	c->cmsg_level = SOL_SOCKET;
+	c->cmsg_type = SCM_RIGHTS;
+	c->cmsg_len = CMSG_LEN(sizeof(int));
+	nul = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	memcpy(CMSG_DATA(c), &nul, sizeof(int));
+	errno = 0;
+	CHECK(nul != -1 && sendmsg(sv[1], &msg, 0) == -1 && errno == EPERM,
+	    "up: SCM_RIGHTS to a port fails at the client (EPERM)");
+	if (nul != -1)
+		close(nul);
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+/* Every frame received costs tokens, dropped or not; EFAULT's does not. */
+static void
+test_up_charge(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[FMAX + 100];
+	int64_t			t0;
+	unsigned		next;
+	int			sv[2], s;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 ||
+	    net_switch_port_add(&sw, sv[0], 25, 1000, 10000, T0) != 0) {
+		CHECK(0, "charge: setup");
+		return;
+	}
+	s = slot_of(&sw, 25);
+	t0 = sw.port[s].tokens;
+	mkframe(f, 13, 0, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, 13, whole(TMAX)) &&
+	    sw.port[s].tokens == t0 - NET_SWITCH_CHARGE_MIN,
+	    "charge: a runt costs CHARGE_MIN");
+	mkframe(f, sizeof(f), ETH_P_IP, 1);
+	CHECK(drop_one(&sw, sv[1], s, f, sizeof(f), whole(TMAX)) &&
+	    sw.port[s].tokens == t0 - NET_SWITCH_CHARGE_MIN - FMAX,
+	    "charge: an oversize frame costs ETH_FRAME_LEN");
+
+	t0 = sw.port[s].tokens;
+	next = sw.next;
+	mkframe(f, 60, ETH_P_IP, 1);
+	(void)send(sv[1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	seg[0].iov_base = (void *)8;	/* never mapped */
+	seg[0].iov_len = TMAX;
+	errno = 0;
+	CHECK(net_switch_up(&sw, pfd, seg, 1, T0) == -1 && errno == EFAULT,
+	    "up: a chain the kernel cannot write is EFAULT");
+	CHECK(sw.port[s].st.up_bad == 3 && !sw.port[s].down &&
+	    pfd[s].revents == 0 && sw.port[s].tokens == t0,
+	    "up: EFAULT's frame is counted, and costs the client nothing");
+	CHECK(sw.next == next, "up: EFAULT serves no one: the round stays");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+/* EOF is the peer shut down with nothing left, asked at the read. */
+static void
+test_up_gone(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	int			a[2], b[2], c[2], d[2], sa, sb, sc, sd, i;
+
+	net_switch_init(&sw);
+	if (pair(a) != 0 || pair(b) != 0 || pair(c) != 0 || pair(d) != 0 ||
+	    add(&sw, a[0], 30) != 0 || add(&sw, b[0], 31) != 0 ||
+	    add(&sw, c[0], 32) != 0 || add(&sw, d[0], 33) != 0) {
+		CHECK(0, "gone: setup");
+		return;
+	}
+	sa = slot_of(&sw, 30);
+	sb = slot_of(&sw, 31);
+	sc = slot_of(&sw, 32);
+	sd = slot_of(&sw, 33);
+
+	/* EOF: the peer is closed everywhere. */
+	close(a[1]);
+	kpoll(&sw, pfd, T0);
+	CHECK(pfd[sa].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	    sw.port[sa].down && sw.port[sa].st.up_bad == 0,
+	    "up: EOF takes a port down, not a runt");
+
+	/*
+	 * An empty message, three frames, then SHUT_WR: the empty one is a
+	 * runt, the frames all go, and only then is it EOF.
+	 */
+	mkframe(f, 60, ETH_P_IP, 1);
+	(void)send(b[1], f, 0, 0);
+	for (i = 0; i < 3; i++)
+		(void)send(b[1], f, 60, 0);
+	shutdown(b[1], SHUT_WR);
+	for (i = 0; i < 5; i++) {
+		kpoll(&sw, pfd, T0);
+		(void)up(&sw, pfd, T0);
+	}
+	CHECK(sw.port[sb].st.up_bad == 1 && sw.port[sb].st.up_frames == 3 &&
+	    sw.port[sb].down,
+	    "up: an empty message before SHUT_WR loses no frame after it");
+
+	/* EOF after the poll: asked at the read, not from the poll. */
+	(void)send(d[1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	CHECK(up(&sw, pfd, T0) == 64, "gone: the frame before the close");
+	close(d[1]);
+	CHECK(pfd[sd].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	    sw.port[sd].down && sw.port[sd].st.up_bad == 0,
+	    "up: a close after the poll is EOF, not a runt");
+
+	/*
+	 * ECONNRESET: the peer leaves with a frame it never read.  Send
+	 * it one down the trunk, then close it.
+	 */
+	mktrunk(f, 64, ETH_P_8021Q, 32, 1);
+	down1(&sw, f, 64);
+	close(c[1]);
+	kpoll(&sw, pfd, T0);
+	CHECK(pfd[sc].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	    sw.port[sc].down && sw.port[sc].st.up_bad == 0,
+	    "up: ECONNRESET takes a port down");
+	CHECK(net_switch_poll(&sw, pfd, 1, T0) == -1 && pfd[sa].fd == -1 &&
+	    pfd[sb].fd == -1 && pfd[sc].fd == -1 && pfd[sd].fd == -1,
+	    "poll: a down port is fd -1, never woken");
+
+	/* A frame for a down port whose peer still reads: not sent. */
+	mktrunk(f, 64, ETH_P_8021Q, 31, 1);
+	down1(&sw, f, 64);
+	errno = 0;
+	CHECK(sw.port[sb].st.down_err == 1 &&
+	    recv(b[1], f, sizeof(f), MSG_DONTWAIT) == -1 && errno == EAGAIN,
+	    "down: a down port gets nothing, down_err");
+	net_switch_close(&sw);
+	close(b[1]);
+}
+
+static void
+test_up_stale(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	int			a[2], b[2], sa, sb, fd;
+
+	net_switch_init(&sw);
+	if (pair(a) != 0 || pair(b) != 0 || add(&sw, a[0], 40) != 0) {
+		CHECK(0, "stale: setup");
+		return;
+	}
+	sa = slot_of(&sw, 40);
+	mkframe(f, 60, ETH_P_IP, 1);
+	(void)send(a[1], f, 60, 0);
+
+	/* Freed after the poll: the slot is empty. */
+	kpoll(&sw, pfd, T0);
+	fd = dup(a[0]);
+	CHECK(pfd[sa].revents != 0 && net_switch_port_del(&sw, 40) == 0 &&
+	    up(&sw, pfd, T0) == 0 && pfd[sa].revents == 0,
+	    "up: a slot freed since poll is skipped");
+
+	/* Taken again after the poll, by the very same fd number. */
+	CHECK(dup2(fd, a[0]) == a[0] && add(&sw, a[0], 40) == 0,
+	    "stale: the port back");
+	close(fd);
+	kpoll(&sw, pfd, T0);
+	(void)send(b[1], f, 60, 0);	/* the new port has a frame waiting */
+	CHECK(pfd[sa].revents != 0 && net_switch_port_del(&sw, 40) == 0 &&
+	    dup2(b[0], a[0]) == a[0] && add(&sw, a[0], 41) == 0 &&
+	    slot_of(&sw, 41) == sa && pfd[sa].fd == a[0] &&
+	    up(&sw, pfd, T0) == 0 && pfd[sa].revents == 0 &&
+	    sw.port[sa].st.up_frames == 0 &&
+	    recv(a[0], f, sizeof(f), MSG_DONTWAIT | MSG_PEEK) == 60,
+	    "up: a slot reused since poll, same fd number, is not read");
+	(void)net_switch_port_del(&sw, 41);
+	close(b[0]);
+	close(b[1]);
+
+	/* Down after the poll: a send down the trunk found its peer gone. */
+	if (pair(b) != 0 || add(&sw, b[0], 42) != 0) {
+		CHECK(0, "stale: setup 2");
+		return;
+	}
+	sb = slot_of(&sw, 42);
+	(void)send(b[1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	close(b[1]);
+	mktrunk(f, 64, ETH_P_8021Q, 42, 1);
+	down1(&sw, f, 64);
+	CHECK(pfd[sb].revents != 0 && sw.port[sb].down &&
+	    up(&sw, pfd, T0) == 0 && sw.port[sb].st.up_frames == 0,
+	    "up: a slot down since poll is skipped");
+	net_switch_close(&sw);
+
+	/* Ready by poll, empty by recv: EAGAIN clears it, the port stays. */
+	if (pair(b) != 0 || add(&sw, b[0], 43) != 0) {
+		CHECK(0, "stale: setup 3");
+		return;
+	}
+	sb = slot_of(&sw, 43);
+	(void)net_switch_poll(&sw, pfd, 1, T0);
+	pfd[sb].revents = POLLIN;
+	CHECK(up(&sw, pfd, T0) == 0 && pfd[sb].revents == 0 &&
+	    !sw.port[sb].down, "up: EAGAIN clears revents, the port stays up");
+	close(b[1]);
+	net_switch_close(&sw);
+	close(a[1]);
+}
+
+static void
+test_round_robin(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	uint16_t		got[6], want[6] = { 61, 62, 63, 61, 62, 63 };
+	int			sv[3][2], i, j, ok = 1;
+
+	net_switch_init(&sw);
+	for (i = 0; i < 3; i++) {
+		if (pair(sv[i]) != 0 ||
+		    add(&sw, sv[i][0], (uint16_t)(61 + i)) != 0) {
+			CHECK(0, "rr: setup");
+			return;
+		}
+		for (j = 0; j < 2; j++) {
+			mkframe(f, 60, ETH_P_IP, (uint8_t)i);
+			(void)send(sv[i][1], f, 60, 0);
+		}
+	}
+	for (i = 0; i < 6; i++) {
+		kpoll(&sw, pfd, T0);
+		if (up(&sw, pfd, T0) != 64)
+			ok = 0;
+		got[i] = (uint16_t)((trunk[14] << 8 | trunk[15]) &
+		    (NET_SWITCH_VIDS - 1));
+	}
+	CHECK(ok && memcmp(got, want, sizeof(got)) == 0,
+	    "up: round robin, one frame a port a turn");
+
+	/*
+	 * A drop does not move the round: a runt in the first slot, frames
+	 * in the next two -- one call serves the second slot, not the third.
+	 */
+	sw.next = 0;
+	mkframe(f, ETH_HLEN - 1, 0, 1);
+	(void)send(sv[0][1], f, ETH_HLEN - 1, 0);
+	mkframe(f, 60, ETH_P_IP, 1);
+	(void)send(sv[1][1], f, 60, 0);
+	(void)send(sv[2][1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	CHECK(slot_of(&sw, 61) == 0 && up(&sw, pfd, T0) == 64 &&
+	    ((trunk[14] << 8 | trunk[15]) & (NET_SWITCH_VIDS - 1)) == 62,
+	    "up: a dropped frame does not move the round past the next port");
+	net_switch_close(&sw);
+	for (i = 0; i < 3; i++)
+		close(sv[i][1]);
+}
+
+/* --- the token bucket ------------------------------------------------- */
+
+static void
+test_rate(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	uint64_t		t = T0;
+	int			a[2], b[2], sa, sb, i;
+
+	net_switch_init(&sw);
+	/* 1000 bytes a second, 100 at once. */
+	if (pair(a) != 0 || pair(b) != 0 ||
+	    net_switch_port_add(&sw, a[0], 70, 1000, 100, t) != 0) {
+		CHECK(0, "rate: setup");
+		return;
+	}
+	sa = slot_of(&sw, 70);
+	mkframe(f, 60, ETH_P_IP, 1);
+	for (i = 0; i < 3; i++)
+		(void)send(a[1], f, 60, 0);
+
+	kpoll(&sw, pfd, t);
+	CHECK(up(&sw, pfd, t) == 64 && sw.port[sa].tokens == 36,
+	    "rate: a 60-byte frame costs 64 (CHARGE_MIN)");
+	kpoll(&sw, pfd, t);
+	CHECK(up(&sw, pfd, t) == 64 && sw.port[sa].tokens == -28,
+	    "rate: any tokens let a frame through, into debt");
+
+	/* 29 bytes owed at 1000 B/s: 29 ms. */
+	CHECK(net_switch_poll(&sw, pfd, 1, t) == 29 && pfd[sa].fd == -1,
+	    "rate: a starved port is fd -1, the timeout its debt");
+	CHECK(net_switch_poll(&sw, pfd, 0, t) == -1 && pfd[sa].fd == -1,
+	    "poll: no chain posted, nothing polled, no timeout");
+
+	/* Half a byte of time adds nothing and keeps the stamp. */
+	(void)net_switch_poll(&sw, pfd, 1, t + MS / 2);
+	CHECK(sw.port[sa].tokens == -28 && sw.port[sa].stamp == T0,
+	    "rate: a fraction of a token waits for the next");
+	CHECK(net_switch_poll(&sw, pfd, 1, T0 - MS) == 29 &&
+	    sw.port[sa].tokens == -28 && sw.port[sa].stamp == T0,
+	    "rate: time going back refills nothing, the wait stays 29 ms");
+
+	t = T0 + 29 * MS;
+	kpoll(&sw, pfd, t);
+	CHECK(sw.port[sa].tokens == 1 && pfd[sa].fd == a[0],
+	    "rate: the debt paid, the port is polled again");
+
+	/* Nearly full: the bucket caps at burst, the stamp is now. */
+	sw.port[sa].tokens = 95;
+	(void)net_switch_poll(&sw, pfd, 1, t + 10 * MS);
+	CHECK(sw.port[sa].tokens == 100 && sw.port[sa].stamp == t + 10 * MS,
+	    "rate: the bucket caps at burst");
+	/*
+	 * The clamp is the time a full refill takes from the deepest debt:
+	 * (burst + ETH_FRAME_LEN) / rate, 1.614 s.  A second is under it,
+	 * so the debt is paid only in part.
+	 */
+	t += 10 * MS;
+	sw.port[sa].tokens = -1513;
+	(void)net_switch_poll(&sw, pfd, 1, t + SEC);
+	CHECK(sw.port[sa].tokens == -513,
+	    "rate: a second from -1513 at 1000 B/s is -513, not full");
+	/* A long idle: the clamp fills it without the multiply. */
+	t += 1000000 * SEC;
+	sw.port[sa].tokens = -1513;
+	(void)net_switch_poll(&sw, pfd, 1, t);
+	CHECK(sw.port[sa].tokens == 100 && sw.port[sa].stamp == t,
+	    "rate: a long idle fills the bucket");
+
+	/* The soonest of two starved ports sets the timeout. */
+	if (net_switch_port_add(&sw, b[0], 71, 1000, 100, t) != 0) {
+		CHECK(0, "rate: setup 2");
+		return;
+	}
+	sb = slot_of(&sw, 71);
+	sw.port[sa].tokens = -9;	/* 10 ms */
+	sw.port[sb].tokens = -4;	/* 5 ms */
+	CHECK(sa < sb && net_switch_poll(&sw, pfd, 1, t) == 5,
+	    "rate: the soonest starved port sets the timeout");
+	sw.port[sa].tokens = -2;	/* 3 ms */
+	CHECK(net_switch_poll(&sw, pfd, 1, t) == 3,
+	    "rate: whichever slot comes first");
+	net_switch_close(&sw);
+	close(a[1]);
+	close(b[1]);
+}
+
+/* Exactly 0 tokens is spent: not polled, not served, and it waits. */
+static void
+test_rate_zero(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	int			sv[2], s;
+
+	net_switch_init(&sw);
+	/* 3000 bytes a second, 64 at once: one frame spends it all. */
+	if (pair(sv) != 0 ||
+	    net_switch_port_add(&sw, sv[0], 76, 3000, 64, T0) != 0) {
+		CHECK(0, "zero: setup");
+		return;
+	}
+	s = slot_of(&sw, 76);
+	mkframe(f, 60, ETH_P_IP, 1);
+	(void)send(sv[1], f, 60, 0);
+	(void)send(sv[1], f, 60, 0);
+	kpoll(&sw, pfd, T0);
+	CHECK(up(&sw, pfd, T0) == 64 && sw.port[s].tokens == 0,
+	    "zero: one frame spends the bucket to exactly 0");
+	CHECK(pfd[s].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	    pfd[s].revents == 0 && sw.port[s].st.up_frames == 1,
+	    "zero: up at 0 tokens sends nothing (spent since the poll)");
+	/* One token at 3000 B/s is a third of a ms: the timeout is 1. */
+	CHECK(net_switch_poll(&sw, pfd, 1, T0) == 1 && pfd[s].fd == -1,
+	    "zero: at 0 tokens poll waits, under a ms rounds up to 1");
+	net_switch_close(&sw);
+	close(sv[1]);
+
+	/* 29 bytes owed at 1500 B/s: 19.33 ms, rounded up to 20. */
+	if (pair(sv) != 0 ||
+	    net_switch_port_add(&sw, sv[0], 77, 1500, 100, T0) != 0) {
+		CHECK(0, "zero: setup 2");
+		return;
+	}
+	s = slot_of(&sw, 77);
+	sw.port[s].tokens = -28;
+	CHECK(net_switch_poll(&sw, pfd, 1, T0) == 20,
+	    "rate: 19.33 ms rounds up to 20");
+	net_switch_close(&sw);
+	close(sv[1]);
+
+	/*
+	 * A rate that does not divide a second: at 3 B/s a token takes
+	 * 333333333.3 ns.  At 0 tokens, 333333333 ns on, the wait is a
+	 * nanosecond, never 0 -- 0 would read as no timeout, and spin.
+	 */
+	if (pair(sv) != 0 ||
+	    net_switch_port_add(&sw, sv[0], 79, 3, 64, T0) != 0) {
+		CHECK(0, "zero: setup 4");
+		return;
+	}
+	s = slot_of(&sw, 79);
+	sw.port[s].tokens = 0;
+	CHECK(net_switch_poll(&sw, pfd, 1, T0 + 333333333) == 1 &&
+	    sw.port[s].tokens == 0, "rate: at 3 B/s the last nanosecond waits");
+	net_switch_close(&sw);
+	close(sv[1]);
+
+	/*
+	 * The wait counts from the stamp: 29 bytes at 100 B/s is 290 ms
+	 * from it, and 9 ms later -- too little for a token -- 281 are left.
+	 */
+	if (pair(sv) != 0 ||
+	    net_switch_port_add(&sw, sv[0], 78, 100, 100, T0) != 0) {
+		CHECK(0, "zero: setup 3");
+		return;
+	}
+	s = slot_of(&sw, 78);
+	sw.port[s].tokens = -28;
+	CHECK(net_switch_poll(&sw, pfd, 1, T0 + 9 * MS) == 281 &&
+	    sw.port[s].stamp == T0, "rate: the wait is 290 ms from the stamp");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+/* How often the caller asks must not change the rate. */
+static void
+test_rate_fraction(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	int			sv[2], s, i;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 ||
+	    net_switch_port_add(&sw, sv[0], 75, 1500, 100000, T0) != 0) {
+		CHECK(0, "fraction: setup");
+		return;
+	}
+	s = slot_of(&sw, 75);
+	sw.port[s].tokens = 0;
+	for (i = 1; i <= 1000; i++)
+		(void)net_switch_poll(&sw, pfd, 1, T0 + (uint64_t)i * MS);
+	CHECK(sw.port[s].tokens >= 1499 && sw.port[s].tokens <= 1500,
+	    "rate: 1000 polls a ms apart at 1500 B/s give 1500 tokens");
+	sw.port[s].tokens = 0;
+	sw.port[s].stamp = T0;
+	for (i = 1; i <= 526; i++)
+		(void)net_switch_poll(&sw, pfd, 1,
+		    T0 + (uint64_t)i * 1900000);
+	CHECK(sw.port[s].tokens >= 1498 && sw.port[s].tokens <= 1499,
+	    "rate: polls 1.9 ms apart lose nothing either");
+	net_switch_close(&sw);
+	close(sv[1]);
+
+	/* The largest rate, a second unclamped: rate * dt in 64 bits. */
+	if (pair(sv) != 0 || add(&sw, sv[0], 72) != 0) {
+		CHECK(0, "fraction: setup 2");
+		return;
+	}
+	s = slot_of(&sw, 72);
+	sw.port[s].tokens = -1513;
+	(void)net_switch_poll(&sw, pfd, 1, T0 + SEC);
+	CHECK(sw.port[s].tokens == (int64_t)FREE - 1513,
+	    "rate: RATE_MAX for a second does not overflow");
+	/*
+	 * A long idle at RATE_MAX, 2^42 ns: unclamped, rate * dt is 2^74,
+	 * which wraps to 0 and would add nothing.
+	 */
+	sw.port[s].tokens = -1513;
+	(void)net_switch_poll(&sw, pfd, 1, sw.port[s].stamp + (1ULL << 42));
+	CHECK(sw.port[s].tokens == (int64_t)FREE,
+	    "rate: RATE_MAX and a long idle: the clamp fills the bucket");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+/* --- trunk to port ---------------------------------------------------- */
+
+static void
+test_down(void)
+{
+	struct net_switch	sw;
+	uint8_t			f[TMAX + 1], got[TMAX], want[FMAX];
+	uint64_t		bad;
+	ssize_t			n;
+	int			sv[2], s, i;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 || add(&sw, sv[0], 80) != 0) {
+		CHECK(0, "down: setup");
+		return;
+	}
+	s = slot_of(&sw, 80);
+	bad = sw.trunk_bad;
+	net_switch_down(&sw, seg, 0);
+	net_switch_down(&sw, seg, -1);
+	CHECK(sw.trunk_bad == bad + 2, "down: 0 or -1 segments: bad");
+	/* SEGS + 1 one-byte segments, a good frame but for its count. */
+	mktrunk(trunk, NET_SWITCH_SEGS + 1, ETH_P_8021Q, 80, 1);
+	net_switch_down(&sw, seg, bytes_segs(NET_SWITCH_SEGS + 1, 1));
+	CHECK(sw.trunk_bad == bad + 3 && sw.port[s].st.down_frames == 0,
+	    "down: SEGS + 1 segments, a good frame: refused by count");
+	bad = sw.trunk_bad;
+	mktrunk(f, ETH_HLEN + NET_SWITCH_TAGLEN - 1, ETH_P_8021Q, 80, 1);
+	down1(&sw, f, ETH_HLEN + NET_SWITCH_TAGLEN - 1);
+	mktrunk(f, TMAX + 1, ETH_P_8021Q, 80, 1);
+	down1(&sw, f, TMAX + 1);
+	CHECK(sw.trunk_bad == bad + 2, "down: 17 bytes, TRUNK_MAX + 1: bad");
+	mktrunk(f, 64, ETH_P_8021AD, 80, 1);
+	down1(&sw, f, 64);
+	CHECK(sw.trunk_bad == bad + 3, "down: TPID 88a8 is not ours: bad");
+	mktrunk(f, 64, ETH_P_8021Q, 0, 1);
+	down1(&sw, f, 64);
+	mktrunk(f, 64, ETH_P_8021Q, NET_SWITCH_VIDS - 1, 1);
+	down1(&sw, f, 64);
+	CHECK(sw.trunk_bad == bad + 5, "down: VID 0 and 4095: bad");
+	mktrunk(f, 64, ETH_P_8021Q, 81, 1);
+	down1(&sw, f, 64);
+	CHECK(sw.trunk_unknown == 1 && sw.port[s].st.down_frames == 0,
+	    "down: a VID no port has: unknown");
+	errno = 0;
+	CHECK(recv(sv[1], got, sizeof(got), MSG_DONTWAIT) == -1 &&
+	    errno == EAGAIN, "down: no refused frame reached a port");
+
+	/* PCP and DEI set, the header over five segments, one empty. */
+	mktrunk(f, 100, ETH_P_8021Q, 0xf000 | 80, 7);
+	memcpy(want, f, 12);
+	memcpy(want + 12, f + 16, 84);
+	seg[0].iov_base = f;
+	seg[0].iov_len = 3;
+	seg[1].iov_base = f + 3;
+	seg[1].iov_len = 10;
+	seg[2].iov_base = f + 13;
+	seg[2].iov_len = 0;
+	seg[3].iov_base = f + 13;
+	seg[3].iov_len = 2;
+	seg[4].iov_base = f + 15;
+	seg[4].iov_len = 85;
+	net_switch_down(&sw, seg, 5);
+	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
+	CHECK(n == 96 && memcmp(got, want, 96) == 0,
+	    "down: untagged, PCP/DEI ignored, the header gathered");
+	CHECK(sw.port[s].st.down_frames == 1 &&
+	    sw.port[s].st.down_bytes == 96, "down: counted untagged");
+
+	/* SEGS segments, the tag cut out of two of them. */
+	mktrunk(trunk, MANY_HEAD + 37, ETH_P_8021Q, 80, 4);
+	memcpy(want, trunk, 12);
+	memcpy(want + 12, trunk + 16, MANY_HEAD + 37 - 16);
+	net_switch_down(&sw, seg, many_segs(37));
+	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
+	CHECK(n == MANY_HEAD + 37 - 4 && memcmp(got, want, (size_t)n) == 0,
+	    "down: SEGS segments, the tag cut out of two");
+
+	/* The smallest trunk frame: MACs, tag, ethertype. */
+	mktrunk(f, ETH_HLEN + NET_SWITCH_TAGLEN, ETH_P_8021Q, 80, 2);
+	down1(&sw, f, ETH_HLEN + NET_SWITCH_TAGLEN);
+	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
+	CHECK(n == ETH_HLEN && memcmp(got, f, 12) == 0 && got[12] == 0x08,
+	    "down: an 18-byte frame is the smallest that goes");
+
+	/* Full: the peer never reads, so its queue fills. */
+	mktrunk(f, TMAX, ETH_P_8021Q, 80, 3);
+	for (i = 0; i < 100000 && sw.port[s].st.down_full == 0; i++)
+		down1(&sw, f, TMAX);
+	CHECK(sw.port[s].st.down_full == 1 && !sw.port[s].down,
+	    "down: a full port drops, stays up");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+static void
+test_down_gone(void)
+{
+	struct net_switch	sw;
+	uint8_t			f[64];
+	int			a[2], b[2], sa, sb;
+
+	/* SIGPIPE at its default: a SEQPACKET send raises none. */
+	(void)signal(SIGPIPE, SIG_DFL);
+	net_switch_init(&sw);
+	if (pair(a) != 0 || pair(b) != 0 || add(&sw, a[0], 90) != 0 ||
+	    add(&sw, b[0], 91) != 0) {
+		CHECK(0, "gone: setup");
+		return;
+	}
+	sa = slot_of(&sw, 90);
+	sb = slot_of(&sw, 91);
+	close(a[1]);
+	mktrunk(f, 64, ETH_P_8021Q, 90, 1);
+	down1(&sw, f, 64);
+	CHECK(sw.port[sa].down && sw.port[sa].st.down_err == 1,
+	    "down: EPIPE takes the port down");
+	/* The peer left a frame unread: ECONNRESET, once. */
+	mktrunk(f, 64, ETH_P_8021Q, 91, 1);
+	down1(&sw, f, 64);
+	close(b[1]);
+	down1(&sw, f, 64);
+	CHECK(sw.port[sb].down && sw.port[sb].st.down_err == 1 &&
+	    sw.port[sb].st.down_frames == 1,
+	    "down: ECONNRESET takes the port down");
+	net_switch_close(&sw);
+}
+
+/* --- the link outlives the switch ------------------------------------- */
+
+static void
+test_restart(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	uint8_t			f[64];
+	int			sv[2], keep = -1, i, ok = 1;
+
+	net_switch_init(&sw);
+	if (pair(sv) != 0 || (keep = dup(sv[0])) == -1 ||
+	    add(&sw, sv[0], 95) != 0) {
+		CHECK(0, "restart: setup");
+		return;
+	}
+	for (i = 0; i < 3; i++) {
+		mkframe(f, 60, ETH_P_IP, (uint8_t)i);
+		(void)send(sv[1], f, 60, 0);
+	}
+	net_switch_close(&sw);		/* the net VM's VMM dies */
+	net_switch_init(&sw);
+	if (add(&sw, keep, 95) != 0)	/* the monitor's copy */
+		ok = 0;
+	for (i = 0; ok && i < 3; i++) {
+		kpoll(&sw, pfd, T0);
+		if (up(&sw, pfd, T0) != 64 || trunk[0] != (uint8_t)i)
+			ok = 0;
+	}
+	CHECK(ok, "restart: frames queued in the socket reach the new switch");
+	net_switch_close(&sw);
+	close(sv[1]);
+}
+
+int
+main(void)
+{
+	fprintf(stderr, "=== net_switch ===\n");
+	test_add_refused();
+	test_add();
+	test_add_passrights();
+	test_del_close();
+	test_up_dst();
+	test_up_frame();
+	test_up_drops();
+	test_up_charge();
+	test_up_gone();
+	test_up_stale();
+	test_round_robin();
+	test_rate();
+	test_rate_zero();
+	test_rate_fraction();
+	test_down();
+	test_down_gone();
+	test_restart();
+	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
+	return (failures != 0);
+}

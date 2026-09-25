@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -145,6 +145,12 @@ $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+# The switch core built in from source, as its one caller (the VMM)
+# will build it, trapping on undefined behavior: aarch64 divides by zero
+# quietly, and x86_64, where the switch runs, does not.
+$(B)/test_net_switch: test_net_switch.c ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_switch.c ../lib/libsession/net_switch.c
 
 # The dom0 DHCP client, built in: net_dhcp.c with SWM_DOM0_DHCP (the host
 # libsession has the stubs), net_tap and seccomp from libsession.
@@ -355,6 +361,24 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c $(LIBBUS) | $(B)
 fuzz: $(B)/fuzz_bus_msg
 	$(B)/fuzz_bus_msg -max_total_time=60
 
+# The switch core's coverage: net_switch.c built --coverage beside its
+# test, then gcov's line, branch and call totals (-n: no .gcov files
+# written), and the target fails unless every one is 100%.  No sanitizer
+# here: its own branches would count as the switch's; the check build
+# (test_net_switch) is the one that traps.
+COVER_SWITCH = $(B)/cover-net-switch
+cover-net-switch: | $(B)
+	rm -rf $(COVER_SWITCH) && mkdir -p $(COVER_SWITCH)
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER_SWITCH)/t test_net_switch.c \
+		../lib/libsession/net_switch.c
+	$(COVER_SWITCH)/t
+	gcov -n -b -c $(COVER_SWITCH)/t-net_switch.gcda > $(COVER_SWITCH)/gcov.txt 2>&1
+	@awk '/^File .*net_switch\.c/ { f = 1; print; next } \
+	    f { print; n++; if ($$0 !~ /100\.00%/) bad = 1 } \
+	    f && /^Calls executed/ { exit } \
+	    END { exit (n == 0 || bad) }' $(COVER_SWITCH)/gcov.txt || \
+	    { echo "net_switch.c: coverage is not 100%"; exit 1; }
+
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
 $(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
@@ -502,6 +526,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running net nat tests (live rule needs root) ==="
 	@$(B)/test_net_nat
+	@echo ""
+	@echo "=== Running net switch tests (socketpairs, no root) ==="
+	@$(B)/test_net_switch
 	@echo ""
 	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
 	@$(B)/test_net_dhcp
@@ -809,5 +836,6 @@ clean:
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
+	rm -rf $(COVER_SWITCH)
 
-.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean
+.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover-net-switch clean

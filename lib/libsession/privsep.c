@@ -69,9 +69,6 @@
 #include <linux/openat2.h>
 #endif
 
-/* Maximum sessions the monitor tracks concurrently. */
-#define MONITOR_MAX_SESSIONS	32
-
 /* Maximum timeout for DESTROY requests (30 seconds). */
 #define MONITOR_TIMEOUT_MAX_MS	30000
 
