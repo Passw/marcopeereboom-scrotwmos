@@ -23,7 +23,7 @@
 # usage: SWM_WPASS=<password> sudo --preserve-env=SWM_WPASS \
 #            sh read-boot-log.sh <disk-or-image> <user> [outdir]
 #   The password is in the environment, never on sudo's argv (ps shows it).
-#   e.g. SWM_WPASS=banana sudo --preserve-env=SWM_WPASS \
+#   e.g. SWM_WPASS=banana12 sudo --preserve-env=SWM_WPASS \
 #            sh scripts/appliance/read-boot-log.sh /dev/sdb marco
 #   env: READ_HOME=<image>  also open swmdata's images/<image> (the world's
 #        home) read-only with the home key, and list the home into

@@ -38,7 +38,8 @@
 # SWM_WPASS* survive.
 #
 # usage: sudo -E sh scripts/appliance/mk-appliance-usb.sh
-#   env: SWM_WPASS1..4  slot passwords (marco marcob decoy rescue), never argv
+#   env: SWM_WPASS1..4  slot passwords (marco marcob decoy rescue), 8+ chars
+#                       (INSTALL_PASSPHRASE_MIN), never argv
 #        OUT     image path   (default: build/appliance-usb-m7.img)
 #        ROOTFS  source rootfs image (default: ~/session-work.img)
 set -eu

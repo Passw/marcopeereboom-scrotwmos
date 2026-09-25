@@ -647,7 +647,7 @@ note_compositor_exit(int status)
  * monitor's exit tail, before poweroff or reboot, while swmdata is mounted.
  * Best effort: a failure only loses the log.
  */
-#define MONITOR_BOOT_LOG_DIR	"/swmdata/log"
+#define MONITOR_BOOT_LOG_DIR	SESSION_SWMDATA_ROOT "/log"
 static void
 monitor_boot_log_save(void)
 {

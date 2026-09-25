@@ -31,36 +31,49 @@
  * made: no release key, no ESP, no world or more than PROV_WORLDS_MAX, a
  * world with no slot or more than PROV_SLOTS_MAX, more than KEYS_MAX_SLOTS
  * slots in all, a username used twice, a credential the stub cannot type
- * (keys_typeable, user at most KEYS_WORLD_USER_MAX, pass 1 to
- * KEYS_WORLD_PASS_MAX), a boot image too large for the stub or not signed
- * by release_pk (the key the stub trusts), a config keys_config_build
- * refuses, more than PROVISION_IMAGES_MAX images or images with no store,
- * an image of no world or a home its world lacks, an image label the
- * monitor would not key by (session_image_label_valid) or with a '/', two
- * images with one label, images with no memory /tmp for their key-files,
- * an ESP that is a link or already holds a keys.wrap, a store that is a
- * link or not root's alone.
+ * (keys_typeable; a user at most KEYS_WORLD_USER_MAX, a password
+ * INSTALL_PASSPHRASE_MIN to KEYS_WORLD_PASS_MAX), a boot image too large
+ * for the stub or not signed by release_pk (the key the stub trusts), a
+ * config keys_config_build refuses, more than PROVISION_IMAGES_MAX images
+ * or images with no swmdata, an image of no world or a home its world
+ * lacks, an image label the monitor would not key by
+ * (session_image_label_valid) or with a '/', two images with one label, an
+ * image size under PROVISION_IMAGE_MIN_BYTES or not whole
+ * PROVISION_SECTOR_BYTES sectors, a
+ * fill with no command or more than PROVISION_FILL_ARGS_MAX words, a
+ * swmdata with no memory /tmp for the key-files, an ESP that is a link or
+ * already holds a keys.wrap, a swmdata that is not a block device or
+ * regular file by an absolute path (or is a link).
  *
  * Then, in this ONE process, make the swmdata disk key (D1), a master per
  * world and a home key per world that has a home, in locked memory; write
  * to the ESP every blob the stub opens -- per slot the sealed boot image
  * ([sig || image], already release-signed: the installer never holds that
  * key) and the sealed world config; per world the sealed disk key, and
- * the sealed home key if it has one; make each image in the store and
- * LUKS2-format it the way the daemonless dom0 opens it (aes-xts-plain64,
- * 512-bit key, data at 32768 512-byte sectors, 4096-byte sector, an empty
- * xfs inside) under its key: keys_data_key(master, label) for a root, the
- * world's home key for a home; and last write keys.wrap, each slot
- * wrapping its world's master under its (user, pass).  An ESP with a
- * keys.wrap is a whole install: any failure removes every blob and image
- * the call made.  No file is clobbered.  SIGINT/SIGTERM/SIGHUP are held
- * for the call.  Returns 0, or -1 with the reason on stderr.  Runs as
- * root when there are images (it forks cryptsetup and mkfs.xfs).
+ * the sealed home key if it has one; with a swmdata, LUKS2-format it under
+ * the disk key (labelled PROVISION_SWMDATA_LABEL, xfs inside, the same
+ * label), mount it, and make SESSION_IMAGE_STORE in it; make each image
+ * there and LUKS2-format it the way the daemonless dom0 opens it
+ * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
+ * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
+ * label) for a root, the world's home key for a home; mount it, run its
+ * fill on it, and close it; close swmdata; and last write keys.wrap, each
+ * slot wrapping its world's master under its (user, pass).  An ESP with a
+ * keys.wrap is a whole install: any failure removes every blob the call
+ * wrote and closes what it opened, detached and deferred, so no mount or
+ * mapping outlives its last holder; swmdata stays formatted, its images
+ * in it, under a disk key that is gone.  No ESP file is clobbered; the
+ * swmdata named is formatted.  SIGINT/SIGTERM/SIGHUP/SIGQUIT are held and
+ * the process is not dumpable for the call.  Returns 0, or -1 with the
+ * reason on stderr.  Runs as root with a swmdata (it forks cryptsetup,
+ * mkfs.xfs and the fills, and mounts).
  *
- * The keys live in locked pages and are wiped before return; the key-file
- * cryptsetup reads is on the memory /tmp, shredded at once; libkeys' own
- * working copies (sealing, slot wrapping) are wiped, not locked.  No key
- * reaches argv, env or a log.
+ * The keys live in locked pages, each wiped at its last use: a world's
+ * master and home key after its last image, the disk key once swmdata is
+ * formatted.  The key-file cryptsetup reads is on the memory /tmp,
+ * shredded at once; libkeys' own working copies (sealing, slot wrapping)
+ * are wiped, not locked.  No key reaches argv, env or a log.  A fill runs
+ * as root in the installer's namespaces: as trusted as the installer.
  */
 /* A world's slots: A, or A and B. */
 #define PROV_SLOTS_MAX			2
@@ -69,8 +82,18 @@
 #define PROVISION_IMAGES_MAX		(KEYS_MAX_SLOTS + PROV_WORLDS_MAX)
 /* The name the stub reads keys.wrap by. */
 #define PROVISION_WRAP_NAME		"keys.wrap"
+/* The encryption sector: dmcrypt.c maps with sector_size:4096. */
+#define PROVISION_SECTOR_BYTES		4096
 /* 1 GiB, sparse. */
 #define PROVISION_IMAGE_DEFAULT_BYTES	(1ULL << 30)
+/* The LUKS2 header (16 MiB) and the smallest xfs mkfs.xfs makes (300 MiB). */
+#define PROVISION_IMAGE_MIN_BYTES	((16ULL + 300) << 20)
+/* The LUKS2 and xfs label the dom0 finds swmdata by. */
+#define PROVISION_SWMDATA_LABEL		"swmdata"
+/* Where swmdata and each image mount while provision fills them (mkdtemp). */
+#define PROVISION_MNT_TEMPLATE		"/tmp/.swmmntXXXXXX"
+/* The words of a fill command, before the mount path is added. */
+#define PROVISION_FILL_ARGS_MAX		32
 struct prov_slot {
 	const char		*user;
 	const char		*pass;
@@ -88,13 +111,19 @@ struct prov_image {
 	const char		*label;		/* its name in the store */
 	int			 home;		/* the world's home */
 	uint64_t		 bytes;		/* 0: the default */
+	/*
+	 * Run as root on the mounted image, its mount path added as the
+	 * last word (argv, INSTALL_EXEC_PATH, no shell): it lays everything
+	 * in it, owners and modes too.  NULL: an empty xfs.
+	 */
+	const char *const	*fill;
 };
 struct prov_install {
 	const uint8_t		*release_pk;	/* KEYS_SIGN_PK_LEN */
 	const char		*esp;
 	const struct prov_world	*worlds;
 	size_t			 nworld;
-	const char		*store;		/* the image store's root */
+	const char		*swmdata;	/* formatted, for the images */
 	const struct prov_image	*images;
 	size_t			 nimage;
 };

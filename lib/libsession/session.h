@@ -125,9 +125,14 @@ session_name_valid(const char *name)
  * VM-disk/dm-crypt path into an arbitrary-file read primitive.  CONTRACT for
  * the swmdata unlock/installer: mount the per-appliance image store here (it is
  * on the FDE swmdata pool; see doc/open-questions.html /pool).  Fail-closed: if
- * this dir is absent, image sessions are refused.
+ * this dir is absent, image sessions are refused.  It is SESSION_IMAGE_STORE
+ * in the swmdata disk, which a world mounts at SESSION_SWMDATA_ROOT (the one
+ * place its fstab may mount a disk besides /srv, dom0_fstab); the installer
+ * makes the store there (installer/provision.c).
  */
-#define SESSION_IMAGE_ROOT	"/swmdata/images"
+#define SESSION_SWMDATA_ROOT	"/swmdata"
+#define SESSION_IMAGE_STORE	"images"
+#define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
  * An image's label: its path under SESSION_IMAGE_ROOT, the id the monitor
  * keys it by (keys_data_key(master, label)).  The one rule, for the monitor

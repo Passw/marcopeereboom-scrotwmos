@@ -29,6 +29,7 @@
  */
 
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/session.h"	/* SESSION_SWMDATA_ROOT */
 
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -60,7 +61,7 @@ mnt_ok(const char *mnt)
 {
 	const char	*n;
 
-	if (strcmp(mnt, "/swmdata") == 0)
+	if (strcmp(mnt, SESSION_SWMDATA_ROOT) == 0)
 		return (1);
 	if (strncmp(mnt, "/srv/", 5) != 0)
 		return (0);

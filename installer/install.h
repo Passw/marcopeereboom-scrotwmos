@@ -32,6 +32,12 @@
  */
 
 /*
+ * The shortest secret the installer takes: the LUKS passphrase, and a world
+ * password (provision refuses one shorter): one floor for both.
+ */
+#define INSTALL_PASSPHRASE_MIN	8
+
+/*
  * The answer file: flat key = value, the config idiom (lib/libswm's
  * conf_lex), resolved against the survey.  keyboard, disk and timezone
  * are required; the rest default (repo to the public Void mirror for the

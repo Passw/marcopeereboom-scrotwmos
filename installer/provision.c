@@ -23,35 +23,41 @@
  * per world, and a home key per world that has a home, in locked memory.
  * It writes every blob the stub opens to the ESP -- per slot the sealed,
  * release-signed boot image and the sealed world config, per world the
- * sealed disk key and, with a home, home key -- then formats each image in
- * the store under a key it holds (a root keyed keys_data_key(master,
- * label), the label the monitor keys it by; a home under its home key),
- * and last writes keys.wrap, each slot wrapping its world's master under
- * its (username, password).  So the credential the operator types at boot
- * and every volume key the dom0 uses descend from keys made here, and
- * none is written to disk in the clear.  The installer calls it; so does
- * mkkeys, the test fixture, which reads back what it needs the way the
- * stub does.
+ * sealed disk key and, with a home, home key -- then formats swmdata under
+ * the disk key and mounts it, makes each image in its store under a key it
+ * holds (a root keyed keys_data_key(master, label), the label the monitor
+ * keys it by; a home under its home key) and fills it by its command,
+ * closes swmdata, and last writes keys.wrap, each slot wrapping its world's
+ * master under its (username, password).  So the credential the operator
+ * types at boot and every volume key the dom0 uses descend from keys made
+ * here, and none is written to disk in the clear.  The installer calls it;
+ * so does mkkeys, the test fixture, which reads back what it needs the way
+ * the stub does.
  *
- * The per-image on-disk recipe is the one the daemonless dom0 opens
- * ioctl-only (lib/libsession/dmcrypt.c): LUKS2, aes-xts-plain64, a 512-bit
- * (64-byte) volume key, the data area at DMCRYPT_LUKS2_OFFSET_SECTORS (32768
- * 512-byte sectors = 16 MiB), and a 4096-byte encryption sector (dmcrypt.c
- * hardcodes sector_size:4096, so we pin it here rather than trust a
- * device-dependent cryptsetup default).  cryptsetup and mkfs.xfs are forked
- * -- install-time tools, exactly as plan.c forks them to format the root --
- * through run_cmd, with a fixed PATH and environment.  The volume key is
- * handed to cryptsetup through a temp key-file on the memory /tmp, shredded
- * right after luksFormat reads it; the throwaway keyslot passphrase goes on
- * a pipe.
+ * The on-disk recipe, swmdata's and each image's, is the one the
+ * daemonless dom0 opens ioctl-only (lib/libsession/dmcrypt.c): LUKS2,
+ * aes-xts-plain64, a 512-bit (64-byte) volume key, the data area at
+ * DMCRYPT_LUKS2_OFFSET_SECTORS (32768 512-byte sectors = 16 MiB), and a
+ * 4096-byte encryption sector (dmcrypt.c hardcodes sector_size:4096, so we
+ * pin it here rather than trust a device-dependent cryptsetup default).
+ * cryptsetup, mkfs.xfs and the fills are forked -- install-time tools,
+ * exactly as plan.c forks them to format the root -- through run_cmd, with
+ * a fixed PATH and environment; the mounts are system calls.  The volume
+ * key is handed to cryptsetup through a temp key-file on the memory /tmp,
+ * shredded right after luksFormat reads it; the throwaway keyslot
+ * passphrase goes on a pipe.
  *
  * Fail closed: every input is checked before a key is made or a file
- * written, and no file is ever clobbered (O_EXCL, never through a link).
- * keys.wrap is written last, so an ESP with a keys.wrap is a whole
- * install; any failure removes every blob and image the call made.
- * SIGINT/SIGTERM/SIGHUP are held off for the call, so an interrupt lands
- * only after that cleanup.  Linux only: the memory-/tmp check reads statfs
- * magic numbers.
+ * written, and no ESP file is ever clobbered (O_EXCL, never through a
+ * link).  keys.wrap is written last, so an ESP with a keys.wrap is a whole
+ * install; any failure removes every blob the call wrote and closes what
+ * it opened -- detached and deferred, so no mount or mapping outlives its
+ * last holder (a process a fill left) -- and leaves swmdata formatted, its
+ * images in it, under a disk key that is gone.  Each key is wiped at its
+ * last use.  SIGINT/SIGTERM/SIGHUP/SIGQUIT are held off for the call, so
+ * an interrupt lands only after that cleanup.  Linux only: the
+ * memory-/tmp check reads statfs magic numbers (the installer is Phase
+ * 2+).
  */
 
 #include "installer/install.h"
@@ -59,6 +65,8 @@
 #include "lib/libsession/session.h"	/* session_image_label_valid */
 
 #include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 
@@ -77,20 +85,22 @@
 
 /* The data area offset, in 512-byte sectors: DMCRYPT_LUKS2_OFFSET_SECTORS. */
 #define PROVISION_LUKS_OFFSET	"32768"
-/* The encryption sector size: dmcrypt.c hardcodes sector_size:4096. */
-#define PROVISION_LUKS_SECTOR	"4096"
+/* PROVISION_SECTOR_BYTES, for the command line. */
+#define PROVISION_STR_(x)	#x
+#define PROVISION_STR(x)	PROVISION_STR_(x)
+#define PROVISION_LUKS_SECTOR	PROVISION_STR(PROVISION_SECTOR_BYTES)
 /* The volume key, in bits: all of keys_data_key. */
 #define PROVISION_LUKS_KEY_BITS	"512"
 _Static_assert(KEYS_DATA_KEY_LEN * 8 == 512, "LUKS2 key size is the data key");
 /*
  * Keyslot 0 KDF iterations.  The slot's passphrase is random and thrown
- * away (format_image), so its KDF strength buys nothing: take the least
+ * away (luks_make), so its KDF strength buys nothing: take the least
  * work cryptsetup accepts.
  */
 #define PROVISION_SLOT_ITERS	"1000"
 /* Random bytes in that throwaway keyslot passphrase (hex-encoded). */
 #define PROVISION_SLOTPASS_LEN	32
-/* The dm name "swmimg-<pid>-<idx>" and its /dev/mapper path. */
+/* A dm name, "swmdata-<pid>" or "swmimg-<pid>-<idx>". */
 #define PROVISION_MAPNAME_MAX	64
 /* Bytes of zeros shred_tmpfile writes at a time. */
 #define PROVISION_SHRED_CHUNK	64
@@ -110,8 +120,10 @@ _Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
  * and one wipe clears them all.  Page-granular mlock/munlock do not nest,
  * so the struct gets pages of its own (mmap): unlocking it can never
  * unlock a page some other secret shares.  With the keys it holds what
- * the call has made -- the blobs by name under espfd, the images by label
- * under storefd -- so a failure removes all of it.
+ * the call has made and has open -- the blobs by name under espfd;
+ * swmdata by fd, its mapping, mount and store; the one image being made,
+ * its mapping and mount -- and is their one owner: a failure removes the
+ * blobs and closes the rest (keys_done).
  */
 struct prov_keys {
 	struct keys_wrap	kw;		/* wrapped masters + salts */
@@ -125,10 +137,14 @@ struct prov_keys {
 	char			blob[PROVISION_ESP_FILES_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nblob;
-	const char		*img[PROVISION_IMAGES_MAX];
-	size_t			nimg;
 	int			espfd;
+	int			swmfd;
 	int			storefd;
+	/* Each "" when not open. */
+	char			swmmap[PROVISION_MAPNAME_MAX];
+	char			swmmnt[sizeof(PROVISION_MNT_TEMPLATE)];
+	char			imgmap[PROVISION_MAPNAME_MAX];
+	char			imgmnt[sizeof(PROVISION_MNT_TEMPLATE)];
 };
 
 /* The forked tools' whole environment: the fixed PATH, nothing inherited. */
@@ -259,24 +275,6 @@ write_secret_tmpfile(const uint8_t *buf, size_t len)
 	return (path);
 }
 
-/* fsync path itself (a file or a directory).  0, or -1. */
-static int
-fsync_path(const char *path)
-{
-	int	fd, rc = 0;
-
-	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("open %s", path);
-		return (-1);
-	}
-	if (fsync(fd) != 0) {
-		warn("fsync %s", path);
-		rc = -1;
-	}
-	(void)close(fd);
-	return (rc);
-}
-
 /*
  * Write buf to a new file name under dirfd, 0600 (O_EXCL, O_NOFOLLOW: never
  * clobber, never through a link), synced.  A failure removes it.  0, or -1.
@@ -307,11 +305,13 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 
 /*
  * A world credential the boot stub can type: printable ASCII only (its
- * console reads nothing else, bin/swmstub read_line) and at most max bytes.
- * Empty only where empty_ok (the username: keys_slot_add takes "").
+ * console reads nothing else, bin/swmstub read_line), min to max bytes: a
+ * username 0 (keys_slot_add takes ""), a password INSTALL_PASSPHRASE_MIN.
  */
+_Static_assert(KEYS_WORLD_PASS_MAX >= INSTALL_PASSPHRASE_MIN,
+    "the stub types a password as long as the floor");
 static int
-stub_typeable(const char *s, size_t max, int empty_ok)
+stub_typeable(const char *s, size_t min, size_t max)
 {
 	size_t	n;
 
@@ -321,7 +321,7 @@ stub_typeable(const char *s, size_t max, int empty_ok)
 		if (!keys_typeable((unsigned char)s[n]))
 			return (0);
 	}
-	return (n > 0 || empty_ok);
+	return (n >= min);
 }
 
 
@@ -345,38 +345,29 @@ tmp_ok(void)
 	return (1);
 }
 
-/* The store's path ends in SESSION_IMAGE_ROOT (the target's, or the root). */
-static int
-store_is_root(const char *store)
-{
-	size_t	sl = strlen(store), rl = strlen(SESSION_IMAGE_ROOT);
-
-	return (sl >= rl && strcmp(store + sl - rl, SESSION_IMAGE_ROOT) == 0);
-}
-
 /*
- * The image store is where root creates the images and where cryptsetup
- * and mkfs.xfs then reopen them by name, so nobody but root may add,
- * remove or swap an entry in it: a real directory (never a link),
- * root-owned, and not group- or other-writable.  Opened once; the images
- * are made and removed under the fd.  The fd, or -1.
+ * The swmdata to format, opened once: a block device (the installer's
+ * partition) or a regular file (a test's), named by an absolute path that
+ * is not a link.  cryptsetup, fsync and the checks all reach the one it
+ * opened, by /proc/<pid>/fd/<fd>, never the name again.  The fd is not
+ * exclusive: cryptsetup's own exclusive open refuses a device in use.  The
+ * fd, or -1.
  */
 static int
-store_open(const char *store)
+swmdata_open(const char *dev)
 {
 	struct stat	sb;
-	int		fd;
+	int		fd = -1;
 
-	if ((fd = open(store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0) {
-		warn("image store %s", store);
-		return (-1);
-	}
-	if (fstat(fd, &sb) != 0 || sb.st_uid != 0 ||
-	    (sb.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-		warnx("image store %s: not root's alone (root-owned, not "
-		    "group or other writable)", store);
-		(void)close(fd);
+	if (dev[0] == '/' && (fd = open(dev, O_RDWR | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		warn("provision: swmdata");
+	if (fd < 0 || fstat(fd, &sb) != 0 ||
+	    (!S_ISBLK(sb.st_mode) && !S_ISREG(sb.st_mode))) {
+		warnx("provision: swmdata must be a block device or a file, "
+		    "by an absolute path, not a link");
+		if (fd >= 0)
+			(void)close(fd);
 		return (-1);
 	}
 	return (fd);
@@ -403,55 +394,96 @@ alloc_image(int storefd, const char *label, uint64_t bytes)
 }
 
 /*
- * LUKS2-format an already-allocated image so the dom0 can open it ioctl-only,
- * then lay an (empty) xfs inside it.  k->vkey, the 64-byte key
- * make_image put there, is the LUKS2 VOLUME KEY (the actual
- * data-encrypting key the dom0 re-derives, or its home key).  A random
- * throwaway passphrase fills keyslot 0 only so cryptsetup can open the
- * image here to run mkfs -- the dom0 never uses that slot (it opens with
- * the volume key directly), and the passphrase is discarded, so its KDF
- * strength is irrelevant.  The passphrase goes to
- * cryptsetup on a pipe (--key-file -); the volume key goes through a temp
- * key-file shredded as soon as luksFormat returns.  The filesystem is left
- * EMPTY; population (a minimal rootfs) is a later, separate concern.
+ * Close the mapping map names and clear it; "" is not open.  deferred (the
+ * failure path) asks the kernel to remove it once its last holder -- the
+ * xfs of a detached mount a fill's process still pins -- lets go, as
+ * dmcrypt_close does, so no mapping outlives what holds it.  0, or -1.
  */
 static int
-format_image(const char *img, struct prov_keys *k, unsigned int idx)
+map_close(char *map, int deferred)
 {
-	char	 mapname[PROVISION_MAPNAME_MAX];
-	char	 mapperpath[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	const char	*av[5];
+	size_t		 n = 0;
+
+	if (map[0] == '\0')
+		return (0);
+	av[n++] = "cryptsetup";
+	av[n++] = "close";
+	if (deferred)
+		av[n++] = "--deferred";
+	av[n++] = map;
+	av[n] = NULL;
+	if (run("cryptsetup close", av, NULL) != 0)
+		return (-1);
+	map[0] = '\0';
+	return (0);
+}
+
+/*
+ * LUKS2-format dev the way the dom0 opens it, ioctl-only, under k->vkey,
+ * the 64-byte volume key the caller put there (the disk key, a root's
+ * derived key, or a home key): the data-encrypting key itself, which the
+ * dom0 opens with directly.  With a label, the LUKS2 header and the xfs
+ * carry it (swmdata, which the dom0 finds by it).  Then open it as name
+ * and lay an xfs in it.  Once open, name goes in held: the mapping's one
+ * owner, prov_keys, closes it (map_close), on success or failure.  A
+ * random throwaway passphrase fills keyslot 0 only so cryptsetup can open
+ * it here -- the dom0 never uses that slot -- so its KDF strength is
+ * irrelevant; it goes on a pipe (--key-file -).  The volume key goes
+ * through a temp key-file, shredded as soon as luksFormat returns, and
+ * k->vkey is wiped once it is written there.  0, or -1.
+ */
+static int
+luks_make(struct prov_keys *k, const char *dev, const char *label,
+    const char *name, char *held)
+{
+	char	 mapper[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
 	char	*vkeyfile = NULL;
-	int	 rc = -1, opened = 0;
+	int	 rc = -1, fmt;
 
-	(void)snprintf(mapname, sizeof(mapname), "swmimg-%ld-%u",
-	    (long)getpid(), idx);
-	(void)snprintf(mapperpath, sizeof(mapperpath), "/dev/mapper/%s",
-	    mapname);
-
+	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/%s", name);
 	if (keys_random(k->slot_raw, sizeof(k->slot_raw)) != 0) {
 		warnx("keys_random (keyslot passphrase)");
 		goto out;
 	}
 	hex_encode(k->slot_raw, sizeof(k->slot_raw), k->slot_hex);
 	explicit_bzero(k->slot_raw, sizeof(k->slot_raw));
-
-	if ((vkeyfile = write_secret_tmpfile(k->vkey,
-	    sizeof(k->vkey))) == NULL)
+	vkeyfile = write_secret_tmpfile(k->vkey, sizeof(k->vkey));
+	explicit_bzero(k->vkey, sizeof(k->vkey));	/* its last use */
+	if (vkeyfile == NULL)
 		goto out;
 	{
-		const char *const av[] = {
-		    "cryptsetup", "luksFormat", "--type", "luks2",
-		    "--cipher", "aes-xts-plain64",
-		    "--key-size", PROVISION_LUKS_KEY_BITS,
-		    "--pbkdf", "pbkdf2",
-		    "--pbkdf-force-iterations", PROVISION_SLOT_ITERS,
-		    "--sector-size", PROVISION_LUKS_SECTOR,
-		    "--volume-key-file", vkeyfile,
-		    "--offset", PROVISION_LUKS_OFFSET,
-		    "--batch-mode", "--key-file", "-", img, NULL };
-		int	fmt;
+		const char	*av[32];
+		size_t		 n = 0;
 
-		fmt = run("luksFormat session image", av, k->slot_hex);
+		av[n++] = "cryptsetup";
+		av[n++] = "luksFormat";
+		av[n++] = "--type";
+		av[n++] = "luks2";
+		av[n++] = "--cipher";
+		av[n++] = "aes-xts-plain64";
+		av[n++] = "--key-size";
+		av[n++] = PROVISION_LUKS_KEY_BITS;
+		av[n++] = "--pbkdf";
+		av[n++] = "pbkdf2";
+		av[n++] = "--pbkdf-force-iterations";
+		av[n++] = PROVISION_SLOT_ITERS;
+		av[n++] = "--sector-size";
+		av[n++] = PROVISION_LUKS_SECTOR;
+		av[n++] = "--volume-key-file";
+		av[n++] = vkeyfile;
+		av[n++] = "--offset";
+		av[n++] = PROVISION_LUKS_OFFSET;
+		av[n++] = "--batch-mode";
+		av[n++] = "--key-file";
+		av[n++] = "-";
+		if (label != NULL) {
+			av[n++] = "--label";
+			av[n++] = label;
+		}
+		av[n++] = dev;
+		av[n] = NULL;
+		fmt = run("luksFormat", av, k->slot_hex);
 		/* The volume key's only reader is done: shred it now. */
 		shred_tmpfile(vkeyfile, sizeof(k->vkey));
 		vkeyfile = NULL;
@@ -461,34 +493,33 @@ format_image(const char *img, struct prov_keys *k, unsigned int idx)
 	{
 		const char *const av[] = {
 		    "cryptsetup", "open", "--type", "luks2",
-		    "--key-file", "-", img, mapname, NULL };
+		    "--key-file", "-", dev, name, NULL };
 
-		if (run("open session image", av, k->slot_hex) != 0)
+		if (run("cryptsetup open", av, k->slot_hex) != 0)
 			goto out;
 	}
-	opened = 1;
+	(void)snprintf(held, PROVISION_MAPNAME_MAX, "%s", name);
 	/* The passphrase's last use was the open. */
 	explicit_bzero(k->slot_hex, sizeof(k->slot_hex));
 	{
-		const char *const av[] = {
-		    "mkfs.xfs", "-q", "-f", mapperpath, NULL };
+		const char	*av[8];
+		size_t		 n = 0;
 
-		if (run("mkfs.xfs on session image", av, NULL) != 0)
+		av[n++] = "mkfs.xfs";
+		av[n++] = "-q";
+		av[n++] = "-f";
+		if (label != NULL) {
+			av[n++] = "-L";
+			av[n++] = label;
+		}
+		av[n++] = mapper;
+		av[n] = NULL;
+		if (run("mkfs.xfs", av, NULL) != 0)
 			goto out;
 	}
 	rc = 0;
 out:
-	if (opened) {
-		const char *const av[] = {
-		    "cryptsetup", "close", mapname, NULL };
-
-		/* A mapping left open is a failure, not a success. */
-		if (run("close session image", av, NULL) != 0)
-			rc = -1;
-	}
-	/* What mkfs wrote through the mapping must reach the image file. */
-	if (rc == 0 && fsync_path(img) != 0)
-		rc = -1;
+	explicit_bzero(k->vkey, sizeof(k->vkey));
 	explicit_bzero(k->slot_raw, sizeof(k->slot_raw));
 	explicit_bzero(k->slot_hex, sizeof(k->slot_hex));
 	if (vkeyfile != NULL)
@@ -497,16 +528,89 @@ out:
 }
 
 /*
- * Hold off SIGINT/SIGTERM/SIGHUP until every return path has cleaned up: a
- * signal mid-run would strand a key-file, a mapping or a half install.  A
- * pending one lands when prov_release restores the mask.  SIGPIPE is
- * ignored so a tool that exits before reading its passphrase fails the
- * step (EPIPE) instead of killing us before cleanup.  The tools themselves
- * run with the default signal state (execute.c).  0, or -1.
+ * Mount the xfs on mapper at a fresh directory on the memory /tmp
+ * (mkdtemp, 0700), its path into mnt, which holds PROVISION_MNT_TEMPLATE.
+ * The mount is in the caller's namespace: the directory's 0700 guards the
+ * path to it.  0, or -1 with mnt "" and nothing left behind.
+ */
+static int
+mount_private(const char *mapper, unsigned long flags, char *mnt)
+{
+	memcpy(mnt, PROVISION_MNT_TEMPLATE, sizeof(PROVISION_MNT_TEMPLATE));
+	if (mkdtemp(mnt) == NULL) {
+		warn("mkdtemp");
+		mnt[0] = '\0';
+		return (-1);
+	}
+	if (mount(mapper, mnt, "xfs", flags, NULL) != 0) {
+		warn("mount %s", mapper);
+		(void)rmdir(mnt);
+		mnt[0] = '\0';
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * Unmount mnt and remove it; "" is not mounted.  One still busy -- a fill
+ * that left a mount or a process in it -- is a failure.  With detach (the
+ * failure path) it is detached anyway, submounts and all; the xfs lives on
+ * while a process pins it, and the deferred close of its mapping waits for
+ * that.  One no longer a mount point (EINVAL: a fill unmounted it) is
+ * done.  0, or -1.
+ */
+static int
+unmount_private(char *mnt, int detach)
+{
+	if (mnt[0] == '\0')
+		return (0);
+	if (umount2(mnt, UMOUNT_NOFOLLOW | (detach ? MNT_DETACH : 0)) != 0 &&
+	    errno != EINVAL) {
+		warn("umount %s", mnt);
+		return (-1);
+	}
+	(void)rmdir(mnt);
+	mnt[0] = '\0';
+	return (0);
+}
+
+/*
+ * Run image idx's fill on its mount: its argv, the mount path added as the
+ * last word.  The fill is root in the installer's own namespaces, as
+ * trusted as the installer (its world-root script, or the stick's copy):
+ * it can read this process and reach the mappings.  Confining it is an
+ * open question; XXX confine it.  0, or -1.
+ */
+static int
+fill_image(const struct prov_image *im, size_t idx, const char *mnt)
+{
+	const char	*av[PROVISION_FILL_ARGS_MAX + 2];
+	char		 desc[sizeof("fill (image )") + 20];
+	size_t		 n;
+
+	for (n = 0; im->fill[n] != NULL; n++)
+		av[n] = im->fill[n];
+	av[n++] = mnt;
+	av[n] = NULL;
+	(void)snprintf(desc, sizeof(desc), "fill (image %zu)", idx);
+	return (run(desc, av, NULL));
+}
+
+/*
+ * Hold off SIGINT/SIGTERM/SIGHUP/SIGQUIT until every return path has
+ * cleaned up: a signal mid-run would strand a key-file, a mapping or a
+ * half install.  A pending one lands when prov_release restores the mask.
+ * SIGPIPE is ignored so a tool that exits before reading its passphrase
+ * fails the step (EPIPE) instead of killing us before cleanup.  The
+ * process is not dumpable for the call: no core carries the caller's
+ * passwords or libkeys' working copies, and an unprivileged process of
+ * our uid cannot read our memory.  The tools themselves run with the
+ * default signal state (execute.c).  0, or -1.
  */
 struct prov_sig {
 	sigset_t		omask;
 	struct sigaction	opipe;
+	int			odump;
 };
 
 static int
@@ -519,6 +623,7 @@ prov_hold(struct prov_sig *s)
 	(void)sigaddset(&block, SIGINT);
 	(void)sigaddset(&block, SIGTERM);
 	(void)sigaddset(&block, SIGHUP);
+	(void)sigaddset(&block, SIGQUIT);
 	if (sigprocmask(SIG_BLOCK, &block, &s->omask) != 0) {
 		warn("sigprocmask");
 		return (-1);
@@ -531,12 +636,22 @@ prov_hold(struct prov_sig *s)
 		(void)sigprocmask(SIG_SETMASK, &s->omask, NULL);
 		return (-1);
 	}
+	if ((s->odump = prctl(PR_GET_DUMPABLE)) < 0 ||
+	    prctl(PR_SET_DUMPABLE, 0) != 0) {
+		warn("prctl PR_SET_DUMPABLE");
+		(void)sigaction(SIGPIPE, &s->opipe, NULL);
+		(void)sigprocmask(SIG_SETMASK, &s->omask, NULL);
+		return (-1);
+	}
 	return (0);
 }
 
 static void
 prov_release(struct prov_sig *s)
 {
+	/* 2 (suid_dumpable) is not settable: then it stays 0, the safe way. */
+	if (s->odump == 0 || s->odump == 1)
+		(void)prctl(PR_SET_DUMPABLE, s->odump);
 	(void)sigaction(SIGPIPE, &s->opipe, NULL);
 	(void)sigprocmask(SIG_SETMASK, &s->omask, NULL);
 }
@@ -565,13 +680,56 @@ keys_pages(void)
 	(void)madvise(k, sizeof(*k), MADV_DONTDUMP);
 #endif
 	k->espfd = -1;
+	k->swmfd = -1;
 	k->storefd = -1;
 	return (k);
 }
 
 /*
- * The end of a call: on failure remove every blob and image it made, then
- * close its directories and wipe and unpin the keys.
+ * Close the image being made: its mount, then its mapping; detach as
+ * unmount_private, deferred as map_close.  0, or -1.
+ */
+static int
+image_close(struct prov_keys *k, int detach)
+{
+	int	rc;
+
+	rc = unmount_private(k->imgmnt, detach);
+	if (rc != 0 && !detach)
+		return (-1);
+	/* Detached, the mapping closes deferred whatever the unmount did. */
+	if (map_close(k->imgmap, detach) != 0)
+		rc = -1;
+	return (rc);
+}
+
+/*
+ * Close swmdata: its store, its mount and its mapping, whichever are open;
+ * detach as unmount_private, deferred as map_close.  0, or -1.
+ */
+static int
+swmdata_close(struct prov_keys *k, int detach)
+{
+	int	rc;
+
+	if (k->storefd >= 0) {
+		(void)close(k->storefd);
+		k->storefd = -1;
+	}
+	rc = unmount_private(k->swmmnt, detach);
+	if (rc != 0 && !detach)
+		return (-1);
+	if (map_close(k->swmmap, detach) != 0)
+		rc = -1;
+	return (rc);
+}
+
+/*
+ * The end of a call: on failure remove every blob it wrote.  Then close
+ * whatever is still open, the image before the swmdata it lives in,
+ * detached and deferred: a failure leaves no mount and no mapping past its
+ * last holder.  The images stay in swmdata, which stays formatted, under a
+ * disk key that is gone.  Last, wipe and unpin the keys.
  */
 static void
 keys_done(struct prov_keys *k, int failed)
@@ -583,17 +741,15 @@ keys_done(struct prov_keys *k, int failed)
 	if (failed) {
 		for (i = 0; i < k->nblob; i++)
 			(void)unlinkat(k->espfd, k->blob[i], 0);
-		for (i = 0; i < k->nimg; i++)
-			(void)unlinkat(k->storefd, k->img[i], 0);
 		if (k->espfd >= 0)
 			(void)fsync(k->espfd);
-		if (k->storefd >= 0)
-			(void)fsync(k->storefd);
 	}
 	if (k->espfd >= 0)
 		(void)close(k->espfd);
-	if (k->storefd >= 0)
-		(void)close(k->storefd);
+	(void)image_close(k, 1);
+	(void)swmdata_close(k, 1);
+	if (k->swmfd >= 0)
+		(void)close(k->swmfd);
 	explicit_bzero(k, sizeof(*k));
 	(void)munlock(k, sizeof(*k));
 	(void)munmap(k, sizeof(*k));
@@ -613,16 +769,18 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 	int	 good;
 
 	/* A world the stub cannot type is a world that cannot boot. */
-	if (s->user == NULL || !stub_typeable(s->user, KEYS_WORLD_USER_MAX,
-	    1)) {
+	if (s->user == NULL ||
+	    !stub_typeable(s->user, 0, KEYS_WORLD_USER_MAX)) {
 		warnx("provision: world %zu slot %zu: the username must be at "
 		    "most %d printable ASCII chars", w, i, KEYS_WORLD_USER_MAX);
 		return (0);
 	}
-	if (s->pass == NULL || !stub_typeable(s->pass, KEYS_WORLD_PASS_MAX,
-	    0)) {
+	/* The floor the installer holds every secret to. */
+	if (s->pass == NULL || !stub_typeable(s->pass, INSTALL_PASSPHRASE_MIN,
+	    KEYS_WORLD_PASS_MAX)) {
 		warnx("provision: world %zu slot %zu: the password must be "
-		    "1-%d printable ASCII chars", w, i, KEYS_WORLD_PASS_MAX);
+		    "%d-%d printable ASCII chars", w, i, INSTALL_PASSPHRASE_MIN,
+		    KEYS_WORLD_PASS_MAX);
 		return (0);
 	}
 	/*
@@ -660,7 +818,9 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
  * One image, checked before any key exists: of a world there is, with a
  * home key if it is the home, and a label the monitor keys by
  * (session_image_label_valid) at the top of the store -- no '/': the
- * provisioner makes no directories.  Name it by index: it is untrusted.
+ * provisioner makes no directories.  A fill, if any, names a command in
+ * at most PROVISION_FILL_ARGS_MAX words.  Name it by index: it is
+ * untrusted.
  */
 static int
 image_ok(const struct prov_install *in, size_t i)
@@ -681,6 +841,25 @@ image_ok(const struct prov_install *in, size_t i)
 		warnx("provision: image %zu: its label is 1-%d bytes, no '/', "
 		    "not \".\" or \"..\"", i, SESSION_IMAGE_LABEL_MAX);
 		return (0);
+	}
+	/* Sized for the dom0 opener, which maps whole sectors. */
+	if (im->bytes != 0 && (im->bytes < PROVISION_IMAGE_MIN_BYTES ||
+	    im->bytes % PROVISION_SECTOR_BYTES != 0)) {
+		warnx("provision: image %zu: its size is whole %d-byte "
+		    "sectors, at least %llu", i, PROVISION_SECTOR_BYTES,
+		    (unsigned long long)PROVISION_IMAGE_MIN_BYTES);
+		return (0);
+	}
+	if (im->fill != NULL) {
+		for (j = 0; j <= PROVISION_FILL_ARGS_MAX; j++)
+			if (im->fill[j] == NULL)
+				break;
+		if (j == 0 || j > PROVISION_FILL_ARGS_MAX ||
+		    im->fill[0][0] == '\0') {
+			warnx("provision: image %zu: a fill is a command in "
+			    "1-%d words", i, PROVISION_FILL_ARGS_MAX);
+			return (0);
+		}
 	}
 	for (j = 0; j < i; j++)
 		if (strcmp(in->images[j].label, im->label) == 0) {
@@ -709,19 +888,9 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 		return (0);
 	}
 	if (in->nimage > PROVISION_IMAGES_MAX ||
-	    (in->nimage > 0 && (in->images == NULL || in->store == NULL))) {
-		warnx("provision: at most %d images, with a store",
+	    (in->nimage > 0 && (in->images == NULL || in->swmdata == NULL))) {
+		warnx("provision: at most %d images, in a swmdata",
 		    PROVISION_IMAGES_MAX);
-		return (0);
-	}
-	/*
-	 * The store is the image root the monitor keys by: SESSION_IMAGE_ROOT
-	 * on the target, so its path ends in it.  Any other directory would
-	 * key every root by a label the monitor never derives.
-	 */
-	if (in->nimage > 0 && !store_is_root(in->store)) {
-		warnx("provision: the image store must be %s on the target",
-		    SESSION_IMAGE_ROOT);
 		return (0);
 	}
 	for (w = 0; w < in->nworld; w++) {
@@ -754,7 +923,7 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 	for (i = 0; i < in->nimage; i++)
 		if (!image_ok(in, i))
 			return (0);
-	return (in->nimage == 0 || tmp_ok());
+	return (1);
 }
 
 /*
@@ -791,41 +960,122 @@ seal_blob(struct prov_keys *k, const uint8_t master[KEYS_MASTER_LEN],
 }
 
 /*
- * One image: made under the store, recorded so a failure removes it, and
- * formatted under its key -- a root's derived from its label, a home's the
- * world's home key.  cryptsetup and mkfs.xfs take it by a path bound to
- * the open store, /proc/<pid>/fd/<storefd>/<label>: whatever becomes of
- * the store's name, they reach the directory this call checked and
- * opened.  0, or -1.
+ * One image, idx: made under the store, formatted under its key -- a
+ * root's derived from its label, a home's the world's home key -- and,
+ * with a fill, mounted and filled, then closed.  cryptsetup takes it by a
+ * path bound to the open store, /proc/<pid>/fd/<storefd>/<label>: whatever
+ * becomes of the store's name, it reaches the directory this call made
+ * and opened.  Its mapping and mount are k's (imgmap, imgmnt); on failure
+ * keys_done closes them.  It mounts nosuid and nodev, not noexec: a fill
+ * may chroot into the root it lays.  0, or -1.
  */
 static int
-make_image(struct prov_keys *k, const struct prov_image *im)
+make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 {
-	char	*path;
-	int	 rc = -1;
+	const struct prov_image	*im = &in->images[idx];
+	char			 name[PROVISION_MAPNAME_MAX];
+	char			 mapper[sizeof("/dev/mapper/") +
+				    PROVISION_MAPNAME_MAX];
+	char			*path;
+	int			 rc = -1;
 
 	if (alloc_image(k->storefd, im->label, im->bytes != 0 ? im->bytes :
 	    PROVISION_IMAGE_DEFAULT_BYTES) != 0)
-		return (-1);
-	k->img[k->nimg++] = im->label;
+		goto fail;
 	if (asprintf(&path, "/proc/%ld/fd/%d/%s", (long)getpid(), k->storefd,
 	    im->label) < 0) {
 		warn("asprintf");
-		return (-1);
+		goto fail;
 	}
+	(void)snprintf(name, sizeof(name), "swmimg-%ld-%zu", (long)getpid(),
+	    idx);
+	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/%s", name);
 	if (im->home)
 		memcpy(k->vkey, k->home[im->world], sizeof(k->vkey));
 	else if (keys_data_key(k->master[im->world], im->label,
 	    k->vkey) != 0) {
-		warnx("keys_data_key (image %s)", im->label);
+		warnx("keys_data_key");
 		goto out;
 	}
-	if (format_image(path, k, (unsigned int)k->nimg) == 0)
-		rc = 0;
+	if (luks_make(k, path, NULL, name, k->imgmap) != 0)
+		goto out;
+	if (im->fill != NULL && (mount_private(mapper, MS_NOSUID | MS_NODEV,
+	    k->imgmnt) != 0 || fill_image(im, idx, k->imgmnt) != 0))
+		goto out;
+	rc = image_close(k, 0);
 out:
 	explicit_bzero(k->vkey, sizeof(k->vkey));
 	free(path);
-	return (rc);
+	if (rc == 0)
+		return (0);
+fail:
+	warnx("provision: image %zu not made", idx);
+	return (-1);
+}
+
+/*
+ * The master and home key of every world with no image from index from
+ * on: their last use is behind them (the blobs and keys.wrap come first),
+ * so they are wiped now, not at the end.
+ */
+static void
+worlds_done(struct prov_keys *k, const struct prov_install *in, size_t from)
+{
+	size_t	w, i;
+
+	for (w = 0; w < in->nworld; w++) {
+		for (i = from; i < in->nimage; i++)
+			if (in->images[i].world == w)
+				break;
+		if (i == in->nimage) {
+			explicit_bzero(k->master[w], sizeof(k->master[w]));
+			explicit_bzero(k->home[w], sizeof(k->home[w]));
+		}
+	}
+}
+
+/*
+ * swmdata, k->swmfd: formatted under the disk key, labelled, mounted, and
+ * its image store made -- SESSION_IMAGE_STORE, the directory a world sees
+ * at SESSION_IMAGE_ROOT, since it mounts swmdata at SESSION_SWMDATA_ROOT.
+ * The store is root's, 0755, opened once; the images are made under the
+ * fd.  swmdata mounts as the dom0 mounts it: noexec, nosuid, nodev.  Its
+ * mapping and mount are k's (swmmap, swmmnt).  The disk key's last use is
+ * here.  0, or -1.
+ */
+static int
+swmdata_make(struct prov_keys *k)
+{
+	char	name[PROVISION_MAPNAME_MAX];
+	char	mapper[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	char	path[sizeof("/proc//fd/") + 2 * 20];
+	int	dfd;
+
+	(void)snprintf(name, sizeof(name), "swmdata-%ld", (long)getpid());
+	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/%s", name);
+	(void)snprintf(path, sizeof(path), "/proc/%ld/fd/%d", (long)getpid(),
+	    k->swmfd);
+	memcpy(k->vkey, k->disk, sizeof(k->vkey));
+	explicit_bzero(k->disk, sizeof(k->disk));
+	if (luks_make(k, path, PROVISION_SWMDATA_LABEL, name, k->swmmap) != 0 ||
+	    mount_private(mapper, MS_NOEXEC | MS_NOSUID | MS_NODEV,
+	    k->swmmnt) != 0)
+		return (-1);
+	if ((dfd = open(k->swmmnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("open %s", k->swmmnt);
+		return (-1);
+	}
+	if (mkdirat(dfd, SESSION_IMAGE_STORE, 0700) != 0 ||
+	    (k->storefd = openat(dfd, SESSION_IMAGE_STORE, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    fchmod(k->storefd, 0755) != 0) {
+		warn("image store %s", SESSION_IMAGE_STORE);
+		(void)close(dfd);
+		return (-1);
+	}
+	(void)close(dfd);
+	return (0);
 }
 
 int
@@ -838,7 +1088,7 @@ provision(const struct prov_install *in)
 	struct stat		 sb;
 	uint8_t			 id[KEYS_ID_LEN], *pt;
 	size_t			 w, i, n, wlen;
-	int			 rc = -1, espfd = -1, storefd = -1, there;
+	int			 rc = -1, espfd = -1, swmfd = -1, there;
 
 	if (in == NULL) {
 		warnx("provision: no install");
@@ -855,8 +1105,9 @@ provision(const struct prov_install *in)
 	/*
 	 * The ESP, opened once and never through a link; every file goes in
 	 * by name under it.  One that already holds a keys.wrap (or a link
-	 * of that name) is some install's: refused before any work.  So is
-	 * a store that is not root's alone.
+	 * of that name) is some install's: refused before any work.  So is a
+	 * swmdata that does not open as one (swmdata_open), or one with no
+	 * memory /tmp for its key-files.
 	 */
 	if ((espfd = open(in->esp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -872,15 +1123,16 @@ provision(const struct prov_install *in)
 			warn("ESP %s: %s", in->esp, PROVISION_WRAP_NAME);
 		goto early;
 	}
-	if (in->nimage > 0 && (storefd = store_open(in->store)) < 0)
+	if (in->swmdata != NULL && ((swmfd = swmdata_open(in->swmdata)) < 0 ||
+	    !tmp_ok()))
 		goto early;
 	if (prov_hold(&sig) != 0)
 		goto early;
 	if ((k = keys_pages()) == NULL)
 		goto out;
 	k->espfd = espfd;
-	k->storefd = storefd;
-	espfd = storefd = -1;		/* k owns them now */
+	k->swmfd = swmfd;
+	espfd = swmfd = -1;		/* k owns them now */
 
 	/*
 	 * The keys: the disk key, a master per world, a home key per world
@@ -927,6 +1179,8 @@ provision(const struct prov_install *in)
 	 * The blobs, each named from its world's master: per slot the boot
 	 * image (already release-signed: the installer never holds that key)
 	 * and the config; per world the disk key, and the home key if any.
+	 * A crash from here to keys.wrap leaves blobs and no keys.wrap: not an
+	 * install, and the installer makes the ESP afresh.
 	 */
 	for (w = 0; w < in->nworld; w++) {
 		wo = &in->worlds[w];
@@ -951,15 +1205,29 @@ provision(const struct prov_install *in)
 		warn("fsync %s", in->esp);
 		goto out;
 	}
+	worlds_done(k, in, 0);
 
-	/* The images, each under its key; durable before keys.wrap. */
-	for (i = 0; i < in->nimage; i++)
-		if (make_image(k, &in->images[i]) != 0)
+	/*
+	 * swmdata and the images in it, each under its key, each key wiped
+	 * after its last image; closed, and swmdata durable, before
+	 * keys.wrap.  With no swmdata the disk key's last use was its blobs.
+	 */
+	if (k->swmfd >= 0) {
+		if (swmdata_make(k) != 0)
 			goto out;
-	if (k->storefd >= 0 && fsync(k->storefd) != 0) {
-		warn("fsync %s", in->store);
-		goto out;
+		for (i = 0; i < in->nimage; i++) {
+			if (make_image(k, in, i) != 0)
+				goto out;
+			worlds_done(k, in, i + 1);
+		}
+		if (swmdata_close(k, 0) != 0)
+			goto out;
+		if (fsync(k->swmfd) != 0) {
+			warn("fsync swmdata");
+			goto out;
+		}
 	}
+	explicit_bzero(k->disk, sizeof(k->disk));
 
 	/* keys.wrap last: an ESP with a keys.wrap is a whole install. */
 	if (write_new_at(k->espfd, PROVISION_WRAP_NAME, k->wrapbuf,
@@ -977,8 +1245,8 @@ out:
 early:
 	if (espfd >= 0)
 		(void)close(espfd);
-	if (storefd >= 0)
-		(void)close(storefd);
+	if (swmfd >= 0)
+		(void)close(swmfd);
 	explicit_bzero(pt, KEYS_CONFIG_MAX);	/* it names the worlds */
 	free(pt);
 	explicit_bzero(id, sizeof(id));

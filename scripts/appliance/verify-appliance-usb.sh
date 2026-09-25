@@ -65,7 +65,7 @@
 #
 # usage: sh verify-appliance-usb.sh [image] [outdir]
 #   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
-#                       [a-z0-9] only (the lock leg types them)
+#                       [a-z0-9] only (the lock leg types them), 8+ chars
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)

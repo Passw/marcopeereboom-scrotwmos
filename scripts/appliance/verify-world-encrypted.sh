@@ -34,7 +34,7 @@
 # individually; passwordless sudo is required.
 #
 # usage: sh verify-world-encrypted.sh <user> <pass> <hostname> <#color> <src-rootfs.img> [outdir]
-#   e.g. sh scripts/appliance/verify-world-encrypted.sh marco banana marco '#b02e8b' ~/session-work.img
+#   e.g. sh scripts/appliance/verify-world-encrypted.sh marco banana12 marco '#b02e8b' ~/session-work.img
 set -u
 
 USER_=${1:?user}; PASS=${2:?pass}; HOST=${3:?hostname}; COLOR=${4:?#color}

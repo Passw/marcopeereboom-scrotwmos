@@ -45,7 +45,8 @@ struct dmcrypt {
  * fixed offset and the volume key = keys_data_key; the dom0 then opens it
  * ioctl-only, mapping the DATA area with that same volume key at this offset --
  * skipping the LUKS2 keyslot entirely, so no cryptsetup is needed in the dom0.
- * The keyslots the header still carries are the install/rescue unlock path.
+ * Keyslot 0 carries a random passphrase the installer threw away: it opens
+ * nothing after install, and no one unlocks by it.
  */
 #define DMCRYPT_LUKS2_OFFSET_SECTORS	(16 * 1024 * 1024 / 512)	/* 32768 */
 

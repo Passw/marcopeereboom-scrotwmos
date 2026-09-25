@@ -35,9 +35,6 @@
 #include <string.h>
 #include <unistd.h>
 
-/* A LUKS passphrase shorter than this is refused (FDE leans on it). */
-#define INSTALL_PASSPHRASE_MIN	8
-
 /* Wipe a heap secret the instant it is done with, then free and NULL it. */
 static void
 wipe_free(char **sp)
@@ -365,13 +362,14 @@ cmd_install(int argc, char **argv)
 	}
 
 	/*
-	 * Not yet: the lay-down.  After plan_execute has made the ESP
-	 * and swmdata and mounted them, provision() lays the install in one
-	 * call: every blob on the ESP, each root and home in the image store
-	 * (/swmdata/images on the target), and keys.wrap last -- or, on any
-	 * failure, nothing.  The world passwords are asked out of band like
-	 * the LUKS passphrase (read_passphrase / an fd), never the answer
-	 * file, and wiped after the call.
+	 * XXX the lay-down.  After plan_execute has made the
+	 * ESP (mounted) and the swmdata partition (bare: nothing may hold it),
+	 * provision() lays the install in one call: every blob on the ESP,
+	 * swmdata formatted and each root and home made and filled in it, and
+	 * keys.wrap last -- or, on any failure, no keys.wrap.  The world
+	 * passwords are asked out of band like the LUKS passphrase
+	 * (read_passphrase / an fd), never the answer file, and wiped after
+	 * the call.
 	 */
 
 out:

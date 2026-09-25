@@ -23,7 +23,7 @@
 # hostname + bar color make the world visibly distinct in the screenshot.
 #
 # usage: sh scripts/appliance/verify-world.sh <user> <pass> <hostname> <#color> <rootfs.img> <swmdata.img> [outdir]
-#   e.g. sh scripts/appliance/verify-world.sh marco banana marco '#2e8bc0' ~/session-work.img ~/swmdata-ab.img
+#   e.g. sh scripts/appliance/verify-world.sh marco banana12 marco '#2e8bc0' ~/session-work.img ~/swmdata-ab.img
 set -u
 
 USER_=${1:?user}; PASS=${2:?pass}; HOST=${3:?hostname}; COLOR=${4:?#color}

@@ -21,15 +21,18 @@
  * its reason (stderr), with nothing made and the signals as they were.
  *
  * Without root: a stick-shaped install (A/B marco+marcob with a home, a
- * decoy, a rescue with a home) is provisioned with no images, then
+ * decoy, a rescue with a home) is provisioned with no swmdata, then
  *   - every bad input is refused before anything is made: the release
  *     key, the worlds and slots, each credential rule (empty, too long,
- *     non-ASCII, a control byte, DEL), a username twice, a boot image
- *     that is missing, too short, too large for the stub or not signed by
- *     the release key, a config the stub would refuse, the images (too
- *     many, no store, no such world, a home the world lacks, a label the
- *     monitor would not key by, one label twice), the ESP (missing, a
- *     link, holding a keys.wrap or a link of that name);
+ *     non-ASCII, a control byte, DEL, shorter than INSTALL_PASSPHRASE_MIN),
+ *     a username twice, a boot image that is missing, too short, too large
+ *     for the stub or not signed by the release key, a config the stub
+ *     would refuse, the images (too many, no swmdata, no such world, a
+ *     home the world lacks, a label the monitor would not key by, one
+ *     label twice, a size under the floor or not whole 4096-byte sectors,
+ *     a fill of no words, of "" or of too many), the swmdata (a link,
+ *     relative, missing, a directory), the ESP (missing, a link, holding a
+ *     keys.wrap or a link of that name);
  *   - a failure to lock the keys' pages (RLIMIT_MEMLOCK 0) makes nothing;
  *   - the ESP holds exactly keys.wrap and the blobs, all 0600;
  *   - each credential unwraps keys.wrap, the A/B slots to one master, the
@@ -40,18 +43,30 @@
  *     hold two different keys, the decoy has none;
  *   - the edges are accepted: eight slots as four A/B worlds, eight worlds
  *     with homes (the most blobs), the longest username and password, an
- *     empty username.
- * As root, with a memory /tmp: an install with images, then
- *   - the store is refused when missing, a link or not root's alone;
+ *     empty username, a password of exactly 8, a fill of the most words.
+ * As root, with a memory /tmp: swmdata and images, then
+ *   - a disk /tmp is refused for any swmdata (swmdata untouched) and not
+ *     needed without one;
+ *   - each failure -- no room for swmdata's data area, no room for its
+ *     xfs, a mapping of its name provision did not open (left alone), a
+ *     fill that fails, one that leaves a mount, one that leaves a process
+ *     (gone once the process is), a keys.wrap planted before the commit, a
+ *     block device in use -- is refused for its reason, removes every
+ *     blob, and leaves no key-file, mapping or mount;
+ *   - the install on a block device (a loop, as the installer's partition)
+ *     leaves no key-file, mapping or mount; swmdata is LUKS2 and xfs
+ *     labelled swmdata, only the disk key opens it, its store is root's
+ *     0755 and holds the five images 0600, none labelled;
  *   - each root opens the dom0 way with keys_data_key(master, its label),
  *     each home with the key its home blob holds: xfs, 4096-byte sector,
  *     XAGF one sector in; another image's key does not open it; a label of
  *     SESSION_IMAGE_LABEL_MAX is taken;
- *   - images are 0600, no key-file or mapping is left;
- *   - a failure while making the images (mkfs.xfs refusing a small one,
- *     or an image that is there already) removes every blob and image the
- *     call made, leaves the one that was there untouched, and writes no
- *     keys.wrap.
+ *   - each fill laid what it wrote and only that: a mark, a home the
+ *     session uid's 0700, its words in order with the mount last, the
+ *     mounts it saw (swmdata noexec,nosuid,nodev; the image nosuid,nodev)
+ *     and a program run from the image; an unfilled image is empty;
+ *   - a swmdata with no images is formatted, its store made and empty;
+ *   - no loop device is left on the test's files.
  * `make check` runs the first part and SKIPs the second; `make check-root`
  * runs both under FAIL_ON_SKIP=1.
  */
@@ -60,20 +75,28 @@
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/session.h"
 
+#include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 
+#include <linux/filter.h>
+#include <linux/loop.h>
 #include <linux/magic.h>
+#include <linux/seccomp.h>
 
 #include <err.h>
 #include <dirent.h>
+#include <errno.h>
 #include <grp.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,10 +115,71 @@ static int	tests_run, tests_passed, tests_skipped;
 #define IMG_BYTES	(320ULL * 1024 * 1024)
 /* Room for the LUKS2 header and a 4 MiB data area xfs will not take. */
 #define SMALL_BYTES	(20ULL * 1024 * 1024)
+/* swmdata: xfs's 300 MiB floor, and room for the thin images and headers. */
+#define SWMDATA_BYTES	(2ULL * 1024 * 1024 * 1024)
+/* The session uid a home's fill hands the home to. */
+/* Polling the kernel's deferred removals: up to 10 s, 10 ms apart. */
+#define POLL_TRIES	1000
+#define POLL_USEC	10000
+#define HOME_UID	500001U
+#define HOME_UID_STR	"500001"
+
+/*
+ * The fills.  Each is given its image's mount path as its last word: $0
+ * to a one-word sh -c script.  nofill and emptyfill are refused.
+ */
+static const char *const nofill[] = { NULL };
+static const char *const emptyfill[] = { "", NULL };
+static const char *const falsefill[] = { "false", NULL };
+static const char *const markfill[] = { "sh", "-c",
+    "echo filled > \"$0\"/mark", NULL };
+/* A home's: the session uid's, 0700. */
+static const char *const homefill[] = { "sh", "-c",
+    "chown " HOME_UID_STR ":" HOME_UID_STR " \"$0\" && chmod 0700 \"$0\"",
+    NULL };
+/* Leaves a mount in the image: its unmount is busy. */
+static const char *const mountfill[] = { "sh", "-c",
+    "mkdir \"$0\"/sub && mount -t tmpfs none \"$0\"/sub", NULL };
+/* Unmounts its own image: provision finds no mount there, and is done. */
+static const char *const umountfill[] = { "umount", NULL };
+/* Unmounts it and removes the mount point: the unmount itself fails. */
+static const char *const rmmntfill[] = { "sh", "-c",
+    "umount \"$0\" && rmdir \"$0\"", NULL };
+/*
+ * Leaves a process in the image, blocked on the FIFO it is given as $0
+ * (its [3]) until the test writes to it.
+ */
+static const char *lingerfill[] = { "sh", "-c",
+    "cd \"$1\" && { read x < \"$0\" & }", NULL, NULL };
+/* Signals provision (its parent) with SIGQUIT while it holds signals. */
+static const char *const quitfill[] = { "sh", "-c", "kill -QUIT $PPID",
+    NULL };
+/*
+ * The mounts it sees, and a program run from the image: the image is not
+ * noexec.
+ */
+static const char *const flagsfill[] = { "sh", "-c",
+    "grep ' /tmp/.swmmnt' /proc/self/mountinfo > \"$0\"/mounts && "
+    "cp /bin/sh \"$0\"/x && \"$0\"/x -c 'echo ran > \"$0\"/ran' \"$0\"",
+    NULL };
+/*
+ * PROVISION_FILL_ARGS_MAX words: sh -c, the script and w3..w31, so the
+ * mount is $29.  It writes its words down, one a line.
+ */
+static const char *const argvfill[PROVISION_FILL_ARGS_MAX + 1] = {
+    "sh", "-c", "printf '%s\\n' \"$0\" \"$@\" > \"${29}\"/argv",
+    "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10", "w11", "w12", "w13",
+    "w14", "w15", "w16", "w17", "w18", "w19", "w20", "w21", "w22", "w23",
+    "w24", "w25", "w26", "w27", "w28", "w29", "w30", "w31", NULL };
+/* Plants a keys.wrap in the ESP it is given as $0 (its [3]). */
+static const char *wrapfill[] = { "sh", "-c", "touch \"$0\"/keys.wrap",
+    NULL, NULL };
+
 
 /* The xfs superblock: magic at 0, sb_sectsize (be16) at 102. */
 #define XFS_SB_SECTSIZE_OFF	102
-#define XFS_SECTSIZE_WANT	4096	/* = the dm-crypt sector_size */
+/* The dm-crypt sector. */
+#define XFS_SECTSIZE_WANT	PROVISION_SECTOR_BYTES
 
 /* The stick's slots: world, user, password, hostname. */
 #define NSLOT	4
@@ -105,16 +189,17 @@ static const struct {
 	const char	*pass;
 	const char	*host;
 } slots[NSLOT] = {
-	{ 0, "marco", "banana", "ab-a" },
-	{ 0, "marcob", "cherry", "ab-b" },
-	{ 1, "decoy", "decoy42", "decoy" },
-	{ 2, "rescue", "rescue7", "rescue" },
+	{ 0, "marco", "banana12", "ab-a" },
+	{ 0, "marcob", "cherry12", "ab-b" },
+	{ 1, "decoy", "decoy123", "decoy" },
+	{ 2, "rescue", "rescue12", "rescue" },
 };
 #define NWORLD	3
 static const int	world_home[NWORLD] = { 1, 0, 1 };
 
 static char		 dir[] = "/var/tmp/provision-test.XXXXXX";
-static int		 keyfiles_before;
+static int		 keyfiles_before, mounts_before, swm_mounts_before;
+static int		 dump_want;
 static uint8_t		 pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN];
 static uint8_t		*signed_img[NSLOT];
 static size_t		 signed_len[NSLOT];
@@ -170,9 +255,12 @@ all_mode(const char *dirpath, mode_t want)
 	return (ok);
 }
 
-/* The provision key-files (/tmp/.swmkey*), which count_prefix skips; -1. */
+/*
+ * provision's own files in /tmp, which count_prefix skips: the key-files
+ * (".swmkey") or the mount points (".swmmnt").  -1 on error.
+ */
 static int
-count_keyfiles(void)
+count_tmp(const char *prefix)
 {
 	DIR		*d;
 	struct dirent	*de;
@@ -181,7 +269,7 @@ count_keyfiles(void)
 	if ((d = opendir("/tmp")) == NULL)
 		return (-1);
 	while ((de = readdir(d)) != NULL)
-		if (strncmp(de->d_name, ".swmkey", 7) == 0)
+		if (strncmp(de->d_name, prefix, strlen(prefix)) == 0)
 			n++;
 	(void)closedir(d);
 	return (n);
@@ -191,15 +279,219 @@ count_keyfiles(void)
 static int
 keyfiles_unchanged(void)
 {
-	return (keyfiles_before >= 0 && count_keyfiles() == keyfiles_before);
+	return (keyfiles_before >= 0 &&
+	    count_tmp(".swmkey") == keyfiles_before);
 }
 
-/* No provision mapping (/dev/mapper/swmimg-*) is left. */
+/*
+ * The dm devices whose name starts with prefix (exact: is prefix), going
+ * by the kernel (/sys/block/dm-N/dm/name), not by device nodes; -1 on
+ * error.
+ */
 static int
-no_mappers(void)
+dm_count(const char *prefix, int exact)
 {
-	return (count_prefix("/dev/mapper", "swmimg-") <= 0);
+	char		 p[512], name[128];
+	FILE		*f;
+	DIR		*d;
+	struct dirent	*de;
+	int		 n = 0;
+
+	if ((d = opendir("/sys/block")) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "dm-", 3) != 0)
+			continue;
+		(void)snprintf(p, sizeof(p), "/sys/block/%s/dm/name",
+		    de->d_name);
+		if ((f = fopen(p, "r")) == NULL)
+			continue;
+		if (fgets(name, sizeof(name), f) != NULL) {
+			name[strcspn(name, "\n")] = '\0';
+			if (exact ? strcmp(name, prefix) == 0 :
+			    strncmp(name, prefix, strlen(prefix)) == 0)
+				n++;
+		}
+		(void)fclose(f);
+	}
+	(void)closedir(d);
+	return (n);
 }
+
+/* Mounts at /tmp/.swmmnt* in the mount table; -1 on error. */
+static int
+count_swm_mounts(void)
+{
+	FILE	*f;
+	char	*line = NULL;
+	size_t	 cap = 0;
+	int	 n = 0;
+
+	if ((f = fopen("/proc/self/mountinfo", "r")) == NULL)
+		return (-1);
+	while (getline(&line, &cap, f) > 0)
+		if (strstr(line, " /tmp/.swmmnt") != NULL)
+			n++;
+	free(line);
+	(void)fclose(f);
+	return (n);
+}
+
+/*
+ * Nothing provision maps or mounts is left: no dm device named
+ * swmdata-<pid> or swmimg-<pid>-* (the names provision gives, running as
+ * pid), and no more .swmmnt mounts or directories than at the start.
+ */
+static int
+nothing_left_of(pid_t pid)
+{
+	char	pre[64];
+
+	(void)snprintf(pre, sizeof(pre), "swmimg-%ld-", (long)pid);
+	if (dm_count(pre, 0) != 0)
+		return (0);
+	(void)snprintf(pre, sizeof(pre), "swmdata-%ld", (long)pid);
+	return (dm_count(pre, 1) == 0 &&
+	    count_swm_mounts() == swm_mounts_before &&
+	    count_tmp(".swmmnt") == mounts_before);
+}
+
+/* nothing_left_of this process: provision ran in it. */
+static int
+nothing_left(void)
+{
+	return (nothing_left_of(getpid()));
+}
+
+/* No loop device is backed by a file under dir or a provision mount. */
+static int
+no_loops(void)
+{
+	char		 p[512], back[1024];
+	FILE		*f;
+	DIR		*d;
+	struct dirent	*de;
+	int		 left = 0;
+
+	if ((d = opendir("/sys/block")) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "loop", 4) != 0)
+			continue;
+		(void)snprintf(p, sizeof(p), "/sys/block/%s/loop/backing_file",
+		    de->d_name);
+		if ((f = fopen(p, "r")) == NULL)
+			continue;
+		/* swmdata on a test file, or an image in a provision mount. */
+		if (fgets(back, sizeof(back), f) != NULL &&
+		    (strncmp(back, dir, strlen(dir)) == 0 ||
+		    strncmp(back, "/tmp/.swmmnt", 12) == 0))
+			left = 1;
+		(void)fclose(f);
+	}
+	(void)closedir(d);
+	return (!left);
+}
+
+/*
+ * file on a free loop device, its path into dev: the block device the
+ * installer hands provision.  The loop fd, held (not exclusively) until
+ * loop_detach, or -1.
+ */
+static int
+loop_attach(const char *file, char *dev, size_t cap)
+{
+	int	cfd, lfd = -1, ffd = -1, nr;
+
+	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
+	(void)close(cfd);
+	if (nr < 0)
+		return (-1);
+	(void)snprintf(dev, cap, "/dev/loop%d", nr);
+	if ((lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0 ||
+	    (ffd = open(file, O_RDWR | O_CLOEXEC)) < 0 ||
+	    ioctl(lfd, LOOP_SET_FD, ffd) != 0) {
+		if (lfd >= 0)
+			(void)close(lfd);
+		if (ffd >= 0)
+			(void)close(ffd);
+		return (-1);
+	}
+	(void)close(ffd);
+	return (lfd);
+}
+
+static void
+loop_detach(int lfd)
+{
+	(void)fsync(lfd);
+	(void)ioctl(lfd, LOOP_CLR_FD, 0);
+	(void)close(lfd);
+}
+
+/*
+ * From here on, mount(2) with exactly flags fails EPERM in this process
+ * and its children: provision's own mounts of swmdata (noexec, nosuid,
+ * nodev) or an image (nosuid, nodev), told apart by their flags, which
+ * cryptsetup, mkfs.xfs and the fills never pass.  Root needs no
+ * no_new_privs.  The flags are the low word of args[3] (little-endian).
+ * 0, or -1.
+ */
+static int
+deny_mount(unsigned int flags)
+{
+	struct sock_filter	f[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mount, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, args[3])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, flags, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog	prog = { sizeof(f) / sizeof(f[0]), f };
+
+	return (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog));
+}
+
+/*
+ * Open img the dom0 way with key -- the mapping in dc, its node at
+ * dir/<name>.node -- and mount its xfs at dir/<name>.mnt, into mnt.  0, or
+ * -1 with nothing left.
+ */
+static int
+dom0_mount(const char *img, const uint8_t key[KEYS_DATA_KEY_LEN],
+    const char *name, struct dmcrypt *dc, char *mnt, size_t cap)
+{
+	char	node[512];
+	int	fd;
+
+	(void)snprintf(node, sizeof(node), "%s/%s.node", dir, name);
+	(void)snprintf(mnt, cap, "%s/%s.mnt", dir, name);
+	if ((mkdir(mnt, 0700) != 0 && errno != EEXIST) ||
+	    (fd = open(img, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return (-1);
+	if (dmcrypt_open(fd, key, KEYS_DATA_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, dc) != 0)
+		return (-1);
+	if (mount(dc->node, mnt, "xfs", 0, NULL) != 0) {
+		(void)dmcrypt_close(dc);
+		return (-1);
+	}
+	return (0);
+}
+
+static void
+dom0_umount(const char *mnt, struct dmcrypt *dc)
+{
+	if (umount(mnt) != 0)
+		perror("umount");
+	(void)dmcrypt_close(dc);
+}
+
 
 /* A whole file into a malloc'd buffer; NULL if it cannot be read. */
 static uint8_t *
@@ -224,6 +516,21 @@ slurp(const char *path, size_t *len)
 	(void)close(fd);
 	*len = (size_t)sb.st_size;
 	return (buf);
+}
+
+/* The file at path holds exactly want. */
+static int
+holds(const char *path, const char *want)
+{
+	uint8_t	*b;
+	size_t	 n;
+	int	 ok;
+
+	if ((b = slurp(path, &n)) == NULL)
+		return (0);
+	ok = n == strlen(want) && memcmp(b, want, n) == 0;
+	free(b);
+	return (ok);
 }
 
 /* Unwrap <esp>/keys.wrap; 0 and master filled, or -1. */
@@ -278,7 +585,11 @@ open_blob(const char *esp, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	return (rc);
 }
 
-/* None of SIGINT, SIGTERM, SIGHUP blocked, SIGPIPE at its default. */
+/*
+ * As provision found them: none of SIGINT, SIGTERM, SIGHUP, SIGQUIT
+ * blocked, SIGPIPE at its default, the process as dumpable as it was
+ * (dump_want: a drop to another uid makes it not).
+ */
 static int
 signals_default(void)
 {
@@ -286,9 +597,12 @@ signals_default(void)
 	sigset_t		set;
 
 	return (sigprocmask(SIG_BLOCK, NULL, &set) == 0 &&
-	    sigismember(&set, SIGINT) == 0 && sigismember(&set, SIGTERM) == 0 &&
-	    sigismember(&set, SIGHUP) == 0 && sigaction(SIGPIPE, NULL, &sa) == 0 &&
-	    sa.sa_handler == SIG_DFL);
+	    sigismember(&set, SIGINT) == 0 &&
+	    sigismember(&set, SIGTERM) == 0 &&
+	    sigismember(&set, SIGHUP) == 0 &&
+	    sigismember(&set, SIGQUIT) == 0 &&
+	    sigaction(SIGPIPE, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL &&
+	    prctl(PR_GET_DUMPABLE) == dump_want);
 }
 
 /*
@@ -374,15 +688,19 @@ install_of(const char *esp, const struct prov_world *w, size_t n)
 /*
  * provision(in) run with stderr caught: -1, the reason on stderr names
  * want, nothing new in dir (count files, as before), and the signals as
- * they were.  1 if all of that holds.
+ * they were.  want is one or more '|'-separated phrases, each of which
+ * stderr must hold; one led by '!' it must not.  1 if all of that holds.
  */
 static int
 refused_for(const struct prov_install *in, const char *dirpath, int count,
     const char *want)
 {
-	char	 errf[] = "/tmp/provision-err.XXXXXX", buf[4096];
-	ssize_t	 n;
-	int	 fd, saved, rc;
+	char		 errf[] = "/tmp/provision-err.XXXXXX";
+	char		 buf[8192], tok[256];
+	const char	*w, *e;
+	size_t		 len;
+	ssize_t		 n;
+	int		 fd, saved, rc, said = 1;
 
 	if ((fd = mkstemp(errf)) < 0)
 		return (0);
@@ -397,30 +715,23 @@ refused_for(const struct prov_install *in, const char *dirpath, int count,
 	(void)close(fd);
 	(void)unlink(errf);
 	buf[n < 0 ? 0 : n] = '\0';
-	if (strstr(buf, want) == NULL)
+	for (w = want; *w != '\0'; w = *e == '|' ? e + 1 : e) {
+		e = strchr(w, '|');
+		if (e == NULL)
+			e = w + strlen(w);
+		len = (size_t)(e - w) < sizeof(tok) ? (size_t)(e - w) :
+		    sizeof(tok) - 1;
+		memcpy(tok, w, len);
+		tok[len] = '\0';
+		if (tok[0] == '!' ? strstr(buf, tok + 1) != NULL :
+		    strstr(buf, tok) == NULL)
+			said = 0;
+	}
+	if (!said)
 		fprintf(stderr, "    want '%s', got: %s", want, buf);
-	return (rc == -1 && strstr(buf, want) != NULL &&
+	return (rc == -1 && said &&
 	    (dirpath == NULL || count_prefix(dirpath, "") == count) &&
 	    signals_default());
-}
-
-/*
- * A store at dir/<name>/swmdata/images, the image root's shape: its path in
- * out, the leaf given mode and owner.
- */
-static void
-store_at(const char *name, char *out, size_t cap, mode_t mode, uid_t uid)
-{
-	char	p[1100];
-
-	(void)snprintf(p, sizeof(p), "%s/%s", dir, name);
-	(void)mkdir(p, 0700);
-	(void)snprintf(p, sizeof(p), "%s/%s/swmdata", dir, name);
-	(void)mkdir(p, 0700);
-	(void)snprintf(out, cap, "%s/%s%s", dir, name, SESSION_IMAGE_ROOT);
-	if (mkdir(out, 0700) != 0 || chmod(out, mode) != 0 ||
-	    chown(out, uid, uid) != 0)
-		err(1, "store %s", out);
 }
 
 /* A fresh directory under dir, 0700; its path in out. */
@@ -429,6 +740,35 @@ fresh(const char *name, char *out, size_t cap)
 {
 	(void)snprintf(out, cap, "%s/%s", dir, name);
 	return (mkdir(out, 0700) == 0);
+}
+
+/* A fresh ESP under dir, one per call: its path in out, or NULL. */
+static const char *
+fresh_esp(char *out, size_t cap)
+{
+	static int	n;
+	char		name[32];
+
+	(void)snprintf(name, sizeof(name), "esp-%d", n++);
+	return (fresh(name, out, cap) ? out : NULL);
+}
+
+/* Entries in dirpath but "." and "..", dot-names too; -1 on error. */
+static int
+count_all(const char *dirpath)
+{
+	DIR		*d;
+	struct dirent	*de;
+	int		 n = 0;
+
+	if ((d = opendir(dirpath)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL)
+		if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0)
+			n++;
+	(void)closedir(d);
+	return (n);
 }
 
 int
@@ -440,22 +780,29 @@ main(void)
 	uint8_t			 master[NSLOT][KEYS_MASTER_LEN];
 	uint8_t			 disk[KEYS_DISK_KEY_LEN];
 	uint8_t			 home[NWORLD][KEYS_HOME_KEY_LEN];
-	uint8_t			 vkey[KEYS_DATA_KEY_LEN], wrongpk[KEYS_SIGN_PK_LEN];
+	uint8_t			 vkey[KEYS_DATA_KEY_LEN];
+	uint8_t			 wrongpk[KEYS_SIGN_PK_LEN];
 	uint8_t			 wrongsk[KEYS_SIGN_SK_LEN];
 	uint8_t			*buf = NULL, *img = NULL, *before, *after;
 	struct keys_config	 cfg;
-	struct stat		 sb1, sb2;
-	char			 esp[1024], store[1024], p[1100], q[1100];
+	char			 esp[1024], swm[1024], p[1100], q[1100];
 	char			 longu[KEYS_WORLD_USER_MAX + 2];
 	char			 longpass[KEYS_WORLD_PASS_MAX + 2];
 	char			 longl[SESSION_IMAGE_LABEL_MAX + 2];
 	char			 unames[2 * PROV_WORLDS_MAX][8];
 	const char		*strict;
+	const char		*longfill[PROVISION_FILL_ARGS_MAX + 2];
+	char			 loopdev[64];
+	char			 name[64];
+	int			 lfd;
 	size_t			 i, j, n, imglen;
 	ssize_t			 r;
-	int			 ok, nesp;
+	int			 ok, nesp, fd, swm_mounted = 0;
+	struct dmcrypt		 dcs, dci;
+	char			 smnt[512], imnt[512], store[600];
 
 	printf("provision (the one provisioner: ESP, images, commit):\n");
+	dump_want = prctl(PR_GET_DUMPABLE);
 	if (mkdtemp(dir) == NULL) {
 		perror("mkdtemp");
 		return (1);
@@ -496,6 +843,12 @@ main(void)
 	}
 	if (!fresh("esp", esp, sizeof(esp))) {
 		perror("mkdir");
+		goto cleanup;
+	}
+	/* A swmdata the checks take: a regular file (it is sized as root). */
+	(void)snprintf(swm, sizeof(swm), "%s/swmdata.img", dir);
+	if (close(open(swm, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0) {
+		perror("swmdata.img");
 		goto cleanup;
 	}
 
@@ -556,15 +909,20 @@ main(void)
 	w[1].slot[0].pass = longpass;
 	REFUSE("a password longer than the stub types is refused",
 	    "world 1 slot 0: the password");
-	w[1].slot[0].pass = "caf\xc3\xa9";
+	/* Each long enough that its bytes, not its length, are the reason. */
+	w[1].slot[0].pass = "caf\xc3\xa9-cafe";
 	REFUSE("a non-ASCII password is refused",
 	    "world 1 slot 0: the password");
-	w[1].slot[0].pass = "tab\there";
+	w[1].slot[0].pass = "tab\there-too";
 	REFUSE("a password with a control byte is refused",
 	    "world 1 slot 0: the password");
-	w[1].slot[0].pass = "del\x7f";
+	w[1].slot[0].pass = "del\x7f-delete";
 	REFUSE("a password with DEL is refused",
 	    "world 1 slot 0: the password");
+	/* The floor: one short of INSTALL_PASSPHRASE_MIN (8) is refused. */
+	w[1].slot[0].pass = "seven77";
+	REFUSE("a password shorter than INSTALL_PASSPHRASE_MIN is refused",
+	    "the password must be 8-");
 	stick(w);
 	memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
 	longu[KEYS_WORLD_USER_MAX + 1] = '\0';
@@ -618,18 +976,51 @@ main(void)
 	in = install_of(esp, w, NWORLD);
 	memset(im, 0, sizeof(im));
 	in.images = im;
-	in.store = "/nonexistent" SESSION_IMAGE_ROOT;
+	in.swmdata = swm;
 	in.nimage = PROVISION_IMAGES_MAX + 1;
 	REFUSE("more than PROVISION_IMAGES_MAX images is refused",
 	    "at most 16 images");
 	in.nimage = 1;
-	in.store = NULL;
+	in.swmdata = NULL;
 	im[0].label = "ab.a";
-	REFUSE("images with no store are refused", "with a store");
-	in.store = "/elsewhere/images";
-	REFUSE("a store that is not the image root is refused",
-	    "the image store must be /swmdata/images");
-	in.store = "/nonexistent" SESSION_IMAGE_ROOT;
+	REFUSE("images with no swmdata are refused", "in a swmdata");
+	TEST("a swmdata not a device or file, by an absolute path, is refused");
+	{
+		/* Relative, missing, a directory, a character device. */
+		static const char *const bads[] = { "swmdata.img",
+		    "/nonexistent-swmdata", "/tmp", "/dev/null" };
+		size_t	b;
+		int	cwd;
+
+		/* From dir, "swmdata.img" is swm: refused as relative. */
+		if ((cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+		    chdir(dir) != 0)
+			err(1, "chdir");
+		(void)snprintf(q, sizeof(q), "%s/swmlink", dir);
+		if (symlink(swm, q) != 0)
+			perror("symlink");
+		in.swmdata = q;
+		ok = refused_for(&in, esp, 0, "swmdata must be");
+		for (b = 0; b < sizeof(bads) / sizeof(bads[0]); b++) {
+			in.swmdata = bads[b];
+			if (!refused_for(&in, esp, 0, "swmdata must be"))
+				ok = 0;
+		}
+		if (fchdir(cwd) != 0)
+			err(1, "fchdir");
+		(void)close(cwd);
+		/* A FIFO: O_RDWR opens one at once; its type refuses it. */
+		(void)snprintf(q, sizeof(q), "%s/swm.fifo", dir);
+		in.swmdata = q;
+		if (mkfifo(q, 0600) != 0 ||
+		    !refused_for(&in, esp, 0, "swmdata must be|!swmdata: "))
+			ok = 0;
+		if (ok)
+			PASS();
+		else
+			FAILM("a bad swmdata was taken");
+	}
+	in.swmdata = swm;
 	im[0].world = NWORLD;
 	REFUSE("an image of no world is refused", "image 0: no such world");
 	im[0].world = 1;
@@ -667,6 +1058,40 @@ main(void)
 	in.nimage = 2;
 	REFUSE("two images with one label are refused",
 	    "images 0 and 1 have one label");
+	in.nimage = 1;
+	im[0].fill = nofill;
+	REFUSE("a fill of no words is refused", "image 0: a fill is a command");
+	im[0].fill = emptyfill;
+	REFUSE("a fill whose command is \"\" is refused",
+	    "image 0: a fill is a command");
+	for (i = 0; i <= PROVISION_FILL_ARGS_MAX; i++)
+		longfill[i] = "true";
+	longfill[PROVISION_FILL_ARGS_MAX + 1] = NULL;
+	im[0].fill = longfill;
+	REFUSE("a fill of more than PROVISION_FILL_ARGS_MAX words is refused",
+	    "image 0: a fill is a command");
+	/* The most words pass the fill check: the next check refuses. */
+	longfill[PROVISION_FILL_ARGS_MAX] = NULL;
+	im[1] = im[0];
+	in.nimage = 2;
+	REFUSE("a fill of PROVISION_FILL_ARGS_MAX words passes its check",
+	    "images 0 and 1 have one label|!a fill is a command");
+	in.nimage = 1;
+	im[0].fill = NULL;
+	/* Exactly the floor passes its check: the next check refuses. */
+	im[0].bytes = PROVISION_IMAGE_MIN_BYTES;
+	im[1] = im[0];
+	in.nimage = 2;
+	REFUSE("an image of exactly PROVISION_IMAGE_MIN_BYTES passes its check",
+	    "images 0 and 1 have one label|!its size");
+	in.nimage = 1;
+	im[0].bytes = PROVISION_IMAGE_MIN_BYTES - 4096;
+	REFUSE("an image under PROVISION_IMAGE_MIN_BYTES is refused",
+	    "image 0: its size");
+	im[0].bytes = PROVISION_IMAGE_MIN_BYTES + 512;
+	REFUSE("an image not a multiple of 4096 bytes is refused",
+	    "image 0: its size");
+	im[0].bytes = 0;
 
 	/* The ESP. */
 	stick(w);
@@ -738,6 +1163,7 @@ main(void)
 			    setresgid(65534, 65534, 65534) != 0 ||
 			    setresuid(65534, 65534, 65534) != 0))
 				_exit(2);
+			dump_want = prctl(PR_GET_DUMPABLE);
 			stick(w);
 			in = install_of(mlesp, w, NWORLD);
 			_exit(setrlimit(RLIMIT_MEMLOCK, &rl) == 0 &&
@@ -786,8 +1212,8 @@ main(void)
 		FAILM("unwrap, or the masters are wrong");
 
 	TEST("a wrong password does not unwrap");
-	if (unwrap(esp, "marco", "cherry", vkey) != 0 &&
-	    unwrap(esp, "rescue", "banana", vkey) != 0)
+	if (unwrap(esp, "marco", "cherry12", vkey) != 0 &&
+	    unwrap(esp, "rescue", "banana12", vkey) != 0)
 		PASS();
 	else
 		FAILM("a wrong password unwrapped");
@@ -916,7 +1342,17 @@ main(void)
 	in = install_of(q, w, NWORLD);
 	if (fresh("long", q, sizeof(q)) && (in.esp = q, provision(&in)) == 0 &&
 	    unwrap(q, longu, longpass, vkey) == 0 &&
-	    unwrap(q, "", "decoy42", vkey) == 0)
+	    unwrap(q, "", "decoy123", vkey) == 0)
+		PASS();
+	else
+		FAILM("refused, or does not unwrap");
+
+	TEST("a password of exactly INSTALL_PASSPHRASE_MIN (8) is accepted");
+	stick(w);
+	w[1].slot[0].pass = "eight888";
+	in = install_of(q, w, NWORLD);
+	if (fresh("eightpw", q, sizeof(q)) && (in.esp = q,
+	    provision(&in)) == 0 && unwrap(q, "decoy", "eight888", vkey) == 0)
 		PASS();
 	else
 		FAILM("refused, or does not unwrap");
@@ -937,132 +1373,403 @@ main(void)
 			goto cleanup;
 		}
 	}
-	keyfiles_before = count_keyfiles();
+	keyfiles_before = count_tmp(".swmkey");
+	mounts_before = count_tmp(".swmmnt");
+	swm_mounts_before = count_swm_mounts();
 
-	/* The install with images: A/B's two roots and home, the decoy's
-	 * root, rescue's home; one root label as long as a label may be. */
+	/*
+	 * The install with images: A/B's two roots and home, the decoy's
+	 * root, rescue's home; one root label as long as a label may be.
+	 * The worlds interleave (A/B's images are 0, 2 and 4), so a key wiped
+	 * before its world's last image would key that image wrong, and the
+	 * read-back would see it.  Filled: A/B's root by a shell leaving a
+	 * mark, the long root by a fill of the most words that writes its
+	 * argv down, A/B's home handed to a session uid 0700 as a home's fill
+	 * does, the decoy's root by a fill that records the mounts and runs a
+	 * program from the image; rescue's home, exactly the smallest size,
+	 * stays empty; the long root takes the default size.  swmdata is a
+	 * sparse file big enough for xfs and the thin images.
+	 */
 	memset(longl, 'r', SESSION_IMAGE_LABEL_MAX);
 	longl[SESSION_IMAGE_LABEL_MAX] = '\0';
 	memset(im, 0, sizeof(im));
 	im[0].world = 0; im[0].label = "ab.a"; im[0].bytes = IMG_BYTES;
-	im[1].world = 0; im[1].label = longl; im[1].bytes = IMG_BYTES;
+	im[0].fill = markfill;
+	im[1].world = 1; im[1].label = "decoy"; im[1].bytes = IMG_BYTES;
+	im[1].fill = flagsfill;
 	im[2].world = 0; im[2].label = "ab.home"; im[2].home = 1;
-	im[2].bytes = IMG_BYTES;
-	im[3].world = 1; im[3].label = "decoy"; im[3].bytes = IMG_BYTES;
-	im[4].world = 2; im[4].label = "rescue.home"; im[4].home = 1;
-	im[4].bytes = IMG_BYTES;
+	im[2].bytes = IMG_BYTES; im[2].fill = homefill;
+	im[3].world = 2; im[3].label = "rescue.home"; im[3].home = 1;
+	im[3].bytes = PROVISION_IMAGE_MIN_BYTES;
+	im[4].world = 0; im[4].label = longl; im[4].fill = argvfill;
+	/* The image the failure legs add, as image 5. */
+	im[5].world = 1; im[5].label = "extra"; im[5].bytes = IMG_BYTES;
 	stick(w);
-
-	TEST("the store is refused when missing, a link, or not root's alone");
-	(void)fresh("esp-store", esp, sizeof(esp));
+	if (truncate(swm, SWMDATA_BYTES) != 0) {
+		perror("truncate swmdata");
+		goto cleanup;
+	}
 	in = install_of(esp, w, NWORLD);
 	in.images = im;
 	in.nimage = 5;
-	in.store = "/nonexistent" SESSION_IMAGE_ROOT;
-	ok = refused_for(&in, esp, 0, "image store /nonexistent");
-	store_at("gw", store, sizeof(store), 0770, 0);
-	in.store = store;
-	ok = ok && refused_for(&in, esp, 0, "not root's alone");
-	store_at("ow", store, sizeof(store), 0702, 0);
-	ok = ok && refused_for(&in, esp, 0, "not root's alone");
-	store_at("nr", store, sizeof(store), 0700, 65534);
-	ok = ok && refused_for(&in, esp, 0, "not root's alone");
-	store_at("real", store, sizeof(store), 0700, 0);
-	(void)snprintf(q, sizeof(q), "%s/ln", dir);
-	(void)snprintf(p, sizeof(p), "%s/ln/swmdata", dir);
-	if (mkdir(q, 0700) != 0 || mkdir(p, 0700) != 0)
-		ok = 0;
-	(void)snprintf(q, sizeof(q), "%s/ln%s", dir, SESSION_IMAGE_ROOT);
-	if (symlink(store, q) != 0)
-		ok = 0;
-	in.store = q;
-	ok = ok && refused_for(&in, esp, 0, "image store ");
-	if (ok && count_prefix(store, "") == 0)
-		PASS();
-	else
-		FAILM("a bad store was taken");
+	in.swmdata = swm;
 
-	/* The key-files go only to a memory /tmp: a disk one is refused. */
-	TEST("a /tmp that is not a memory filesystem is refused");
+	/*
+	 * The key-files go only to a memory /tmp: a disk one is refused for
+	 * any swmdata, images or not, before swmdata is touched; an install
+	 * with no swmdata makes no key-file and needs none.
+	 */
+	TEST("a disk /tmp: refused with a swmdata, taken with none");
 	{
 		pid_t	pid;
 		int	st;
 
+		(void)fresh_esp(p, sizeof(p));
+		(void)fresh_esp(q, sizeof(q));
 		if ((pid = fork()) == 0) {
-			in.store = store;
-			_exit(unshare(CLONE_NEWNS) == 0 &&
-			    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 &&
-			    mount(dir, "/tmp", NULL, MS_BIND, NULL) == 0 &&
-			    refused_for(&in, esp, 0, "not a memory filesystem") ? 0 : 1);
+			uint8_t	head[8], zero[8];
+
+			memset(zero, 0, sizeof(zero));
+			if (unshare(CLONE_NEWNS) != 0 ||
+			    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE,
+			    NULL) != 0 ||
+			    mount(dir, "/tmp", NULL, MS_BIND, NULL) != 0)
+				_exit(2);
+			in.esp = p;
+			ok = refused_for(&in, p, 0, "not a memory filesystem");
+			in.nimage = 0;
+			ok = ok && refused_for(&in, p, 0,
+			    "not a memory filesystem");
+			fd = open(swm, O_RDONLY | O_CLOEXEC);
+			ok = ok && fd >= 0 &&
+			    pread(fd, head, sizeof(head), 0) ==
+			    (ssize_t)sizeof(head) &&
+			    memcmp(head, zero, sizeof(zero)) == 0;
+			in.swmdata = NULL;
+			in.esp = q;
+			_exit(ok && provision(&in) == 0 ? 0 : 1);
 		}
 		if (pid > 0 && waitpid(pid, &st, 0) == pid &&
-		    WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
-		    count_prefix(store, "") == 0)
+		    WIFEXITED(st) && WEXITSTATUS(st) == 0)
 			PASS();
 		else
-			FAILM("a disk /tmp was taken");
+			FAILM("a disk /tmp was taken, or swmdata was touched");
 	}
 
-	TEST("a failure making an image removes all the call made");
-	in.store = store;
-	im[5] = im[3];
-	im[5].label = "small";
-	im[5].bytes = SMALL_BYTES;	/* mkfs.xfs refuses it */
+	/* ---- each failure: blobs removed, nothing mapped or mounted ---- */
+#define ROOTFAIL(title, why) do {					\
+	TEST(title);							\
+	in.esp = fresh_esp(p, sizeof(p));				\
+	if (in.esp != NULL && refused_for(&in, p, 0, (why)) &&		\
+	    keyfiles_unchanged() && nothing_left())			\
+		PASS();							\
+	else								\
+		FAILM("refused for another reason, or something stayed"); \
+} while (0)
+
+	(void)snprintf(q, sizeof(q), "%s/swm-tiny.img", dir);
+	in.swmdata = q;
+	if (close(open(q, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
+	    truncate(q, 1024 * 1024) != 0)
+		perror("swm-tiny.img");
+	/* luksFormat writes the header; the open finds no data area. */
+	ROOTFAIL("a swmdata with no room for its data area is refused",
+	    "cryptsetup open failed|!image");
+	(void)snprintf(q, sizeof(q), "%s/swm-small.img", dir);
+	if (close(open(q, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
+	    truncate(q, SMALL_BYTES) != 0)
+		perror("swm-small.img");
+	ROOTFAIL("a swmdata too small for xfs is refused, its mapping closed",
+	    "mkfs.xfs failed|!image");
+	in.swmdata = swm;
+
+	/*
+	 * A mapping of swmdata's name that is not provision's: the open is
+	 * refused, and provision closes only what it opened, so it stays.
+	 */
+	TEST("a mapping provision did not open is left alone");
+	(void)snprintf(q, sizeof(q), "dmsetup create swmdata-%ld --table "
+	    "'0 8 zero'", (long)getpid());
+	ok = system(q) == 0;
+	in.esp = fresh_esp(p, sizeof(p));
+	ok = ok && in.esp != NULL && refused_for(&in, p, 0,
+	    "cryptsetup open failed|!image");
+	(void)snprintf(q, sizeof(q), "dmsetup info swmdata-%ld >/dev/null",
+	    (long)getpid());
+	ok = ok && system(q) == 0;
+	(void)snprintf(q, sizeof(q), "dmsetup remove swmdata-%ld",
+	    (long)getpid());
+	if (system(q) != 0)
+		ok = 0;
+	if (ok && keyfiles_unchanged() && nothing_left())
+		PASS();
+	else
+		FAILM("closed a mapping not its own, or refused for another "
+		    "reason");
+
 	in.nimage = 6;
-	if (refused_for(&in, esp, 0, "mkfs.xfs") &&
-	    count_prefix(store, "") == 0 && keyfiles_unchanged() &&
-	    no_mappers())
+	im[5].fill = falsefill;
+	ROOTFAIL("a fill that fails is refused, naming its image",
+	    "fill (image 5) failed|image 5 not made");
+	im[5].fill = mountfill;
+	ROOTFAIL("a fill that leaves a mount in its image is refused",
+	    "umount|image 5 not made|!fill (image 5) failed");
+	/* The unmount fails (no such path); the mapping closes anyway. */
+	im[5].fill = rmmntfill;
+	ROOTFAIL("a fill that removes its own mount: its mapping still closed",
+	    "umount|image 5 not made");
+
+	TEST("a fill that unmounts its own image is taken, nothing left");
+	im[5].fill = umountfill;
+	in.esp = fresh_esp(p, sizeof(p));
+	if (in.esp != NULL && provision(&in) == 0 && keyfiles_unchanged() &&
+	    nothing_left())
 		PASS();
 	else
-		FAILM("a blob, an image, a key-file or a mapping stayed");
+		FAILM("refused, or something stayed");
 
-	TEST("an image already there: refused, it untouched, nothing made");
-	(void)snprintf(p, sizeof(p), "%s/decoy", store);
-	{
-		int	fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0600);
-
-		if (fd >= 0) {
-			(void)write(fd, "there", 5);
-			(void)close(fd);
-		}
+	/*
+	 * A fill that leaves a process in its image: the unmount is busy, the
+	 * mounts detach, the mappings close deferred.  While the process
+	 * lives the image's mapping is still there (deferred, not leaked or
+	 * torn from under it); once it exits (the test, its subreaper, lets it
+	 * go and reaps it) the kernel removes everything.
+	 */
+	TEST("a fill that leaves a process: deferred, gone once it is");
+	(void)snprintf(q, sizeof(q), "%s/linger.fifo", dir);
+	(void)snprintf(name, sizeof(name), "swmimg-%ld-5", (long)getpid());
+	lingerfill[3] = q;
+	im[5].fill = lingerfill;
+	in.esp = fresh_esp(p, sizeof(p));
+	ok = mkfifo(q, 0600) == 0 && prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 &&
+	    in.esp != NULL && refused_for(&in, p, 0,
+	    "umount|image 5 not made") && keyfiles_unchanged() &&
+	    dm_count(name, 1) == 1;
+	if ((fd = open(q, O_WRONLY | O_CLOEXEC)) >= 0) {
+		(void)write(fd, "go\n", 3);
+		(void)close(fd);
 	}
-	in.nimage = 5;
-	if (stat(p, &sb1) == 0 && refused_for(&in, esp, 0, "decoy") &&
-	    stat(p, &sb2) == 0 && sb1.st_ino == sb2.st_ino &&
-	    sb2.st_size == 5 && count_prefix(store, "") == 1 &&
-	    keyfiles_unchanged() && no_mappers())
+	{
+		pid_t	pid;
+		int	st, tries;
+
+		while ((pid = waitpid(-1, &st, 0)) > 0 || errno == EINTR)
+			;
+		(void)prctl(PR_SET_CHILD_SUBREAPER, 0);
+		/* The kernel's deferred removals run after it: poll. */
+		for (tries = 0; tries < POLL_TRIES && !nothing_left(); tries++)
+			(void)usleep(POLL_USEC);
+	}
+	if (ok && nothing_left())
 		PASS();
 	else
-		FAILM("the image was touched, or something stayed");
-	(void)unlink(p);
+		FAILM("the mapping was not deferred, or outlived the process");
 
-	TEST("provision the install with its images");
-	if (provision(&in) != 0 || !signals_default()) {
+	/*
+	 * mount(2) failing, for swmdata and for an image, in a child whose
+	 * seccomp filter denies just that mount: nothing is left.
+	 */
+	TEST("a mount that fails, swmdata's or an image's: nothing left");
+	ok = 1;
+	{
+		static const struct {
+			unsigned int	 flags;
+			const char	*want;
+		} legs[] = {
+			{ MS_NOEXEC | MS_NOSUID | MS_NODEV,
+			    "mount /dev/mapper/swmdata-|!image" },
+			{ MS_NOSUID | MS_NODEV,
+			    "mount /dev/mapper/swmimg-|image 0 not made" },
+		};
+		size_t	l;
+		pid_t	pid;
+		int	st;
+
+		in.nimage = 5;
+		for (l = 0; l < sizeof(legs) / sizeof(legs[0]); l++) {
+			if ((in.esp = fresh_esp(p, sizeof(p))) == NULL)
+				ok = 0;
+			if ((pid = fork()) == 0)
+				_exit(deny_mount(legs[l].flags) == 0 &&
+				    refused_for(&in, p, 0, legs[l].want) &&
+				    keyfiles_unchanged() && nothing_left() ?
+				    0 : 1);
+			if (pid < 0 || waitpid(pid, &st, 0) != pid ||
+			    !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+				ok = 0;
+		}
+		in.nimage = 6;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("refused for another reason, or something stayed");
+
+	/*
+	 * SIGQUIT while provision holds it: it lands only after the commit, so
+	 * the install is whole and nothing is left, and then it kills.
+	 */
+	TEST("SIGQUIT is held until the install is whole");
+	{
+		char	wrap[sizeof(p) + sizeof(PROVISION_WRAP_NAME) + 1];
+		pid_t	pid = -1;
+		int	st;
+
+		im[5].fill = quitfill;
+		in.esp = fresh_esp(p, sizeof(p));
+		if (in.esp != NULL && (pid = fork()) == 0) {
+			struct rlimit	rl = { 0, 0 };
+
+			(void)setrlimit(RLIMIT_CORE, &rl);
+			(void)signal(SIGQUIT, SIG_DFL);
+			_exit(provision(&in) == 0 ? 3 : 1);
+		}
+		(void)snprintf(wrap, sizeof(wrap), "%s/%s", p,
+		    PROVISION_WRAP_NAME);
+		ok = in.esp != NULL && pid > 0 && waitpid(pid, &st, 0) == pid &&
+		    WIFSIGNALED(st) && WTERMSIG(st) == SIGQUIT &&
+		    access(wrap, F_OK) == 0 && nothing_left_of(pid);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("SIGQUIT landed early, or not at all, or left something");
+
+	/*
+	 * A failure after swmdata is closed: a keys.wrap planted by the last
+	 * fill makes the commit fail; the blobs go, the planted file stays.
+	 */
+	TEST("a failure at the commit removes the blobs, keeps what was there");
+	in.esp = fresh_esp(p, sizeof(p));
+	wrapfill[3] = p;
+	im[5].fill = wrapfill;
+	if (in.esp != NULL && refused_for(&in, p, 1, "create keys.wrap") &&
+	    keyfiles_unchanged() && nothing_left())
+		PASS();
+	else
+		FAILM("a blob stayed, or something is still open");
+	in.nimage = 5;
+#undef ROOTFAIL
+
+	/* ---- swmdata as the installer hands it: a block device ---- */
+	if ((lfd = loop_attach(swm, loopdev, sizeof(loopdev))) < 0) {
+		TEST("provision the install on a block device");
+		FAILM("no loop device");
+		goto cleanup;
+	}
+	in.swmdata = loopdev;
+	TEST("a block device in use is refused, nothing left");
+	in.esp = fresh_esp(p, sizeof(p));
+	fd = open(loopdev, O_RDONLY | O_EXCL | O_CLOEXEC);
+	if (fd >= 0 && in.esp != NULL &&
+	    refused_for(&in, p, 0, "luksFormat failed|!image") &&
+	    keyfiles_unchanged() && nothing_left())
+		PASS();
+	else
+		FAILM("formatted a device in use, or something stayed");
+	if (fd >= 0)
+		(void)close(fd);
+
+	TEST("provision the install with its images, on a block device");
+	(void)fresh("esp-images", esp, sizeof(esp));
+	in.esp = esp;
+	ok = provision(&in) == 0 && signals_default();
+	loop_detach(lfd);
+	if (!ok) {
 		FAILM("provision");
 		goto cleanup;
 	}
 	PASS();
 
-	TEST("keys.wrap and every image 0600; no key-file, no mapping");
+	TEST("keys.wrap 0600; no key-file, no mapping, no mount left");
 	(void)snprintf(p, sizeof(p), "%s/%s", esp, PROVISION_WRAP_NAME);
-	if (mode_is(p, 0600) && count_prefix(store, "") == 5 &&
-	    all_mode(store, 0600) && keyfiles_unchanged() && no_mappers())
+	if (mode_is(p, 0600) && keyfiles_unchanged() && nothing_left())
 		PASS();
 	else
-		FAILM("mode, key-file or mapping");
+		FAILM("mode, key-file, mapping or mount");
 
-	/* Read back the dom0 way: masters by unwrap, homes by their blobs. */
+	/* Read back the dom0 way: masters by unwrap, keys by their blobs. */
 	for (i = 0; i < NSLOT; i++)
 		if (unwrap(esp, slots[i].user, slots[i].pass, master[i]) != 0)
 			memset(master[i], 0, KEYS_MASTER_LEN);
+	if (buf == NULL && (buf = malloc(4096)) == NULL) {
+		FAILM("malloc");
+		goto cleanup;
+	}
+	TEST("swmdata is LUKS2 labelled swmdata; only the disk key opens it");
+	ok = 0;
+	if ((fd = open(swm, O_RDONLY | O_CLOEXEC)) >= 0) {
+		/* LUKS2 binary header: magic, version 2, label at 24. */
+		ok = pread(fd, buf, 512, 0) == 512 &&
+		    memcmp(buf, "LUKS\xba\xbe\0\2", 8) == 0 &&
+		    strcmp((char *)buf + 24, PROVISION_SWMDATA_LABEL) == 0;
+		(void)close(fd);
+	}
+	if (ok && open_blob(esp, master[0], KEYS_BLOB_DISK, NULL, disk,
+	    sizeof(disk)) == KEYS_DISK_KEY_LEN &&
+	    open_blob(esp, master[0], KEYS_BLOB_HOME, NULL, home[0],
+	    sizeof(home[0])) == KEYS_HOME_KEY_LEN &&
+	    open_is_xfs(swm, home[0]) == 0)
+		PASS();
+	else
+		FAILM("swmdata's header is wrong, or another key opened it");
+
+	TEST("swmdata's xfs is labelled swmdata; its store root's, 0755");
+	if (dom0_mount(swm, disk, "swmdata", &dcs, smnt, sizeof(smnt)) == 0) {
+		struct stat	sb;
+
+		swm_mounted = 1;
+		(void)snprintf(store, sizeof(store), "%s/%s", smnt,
+		    SESSION_IMAGE_STORE);
+		/* The xfs label: sb_fname, 12 bytes at 108. */
+		ok = lstat(store, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+		    sb.st_uid == 0 && (sb.st_mode & 07777) == 0755 &&
+		    (fd = open(dcs.node, O_RDONLY | O_CLOEXEC)) >= 0;
+		if (ok) {
+			ok = pread(fd, buf, 512, 0) == 512 &&
+			    strncmp((char *)buf + 108,
+			    PROVISION_SWMDATA_LABEL, 12) == 0;
+			(void)close(fd);
+		}
+	} else
+		ok = 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("swmdata's xfs, label or store is wrong");
+	if (!swm_mounted)
+		goto cleanup;
+
+	TEST("the store holds the five images, each 0600, none labelled");
+	ok = count_all(store) == 5 && all_mode(store, 0600);
+	for (i = 0; ok && i < 5; i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", store, im[i].label);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+			ok = 0;
+		else {
+			/* The LUKS2 label field, 48 bytes at 24: all zero. */
+			ok = pread(fd, buf, 512, 0) == 512 &&
+			    memcmp(buf, "LUKS\xba\xbe", 6) == 0;
+			for (j = 24; ok && j < 24 + 48; j++)
+				if (buf[j] != 0)
+					ok = 0;
+			(void)close(fd);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("wrong images or modes, or an image carries a label");
+
 	TEST("each root opens with keys_data_key(master, its label)");
 	ok = 1;
 	for (i = 0; i < 5; i++) {
 		if (im[i].home)
 			continue;
 		(void)snprintf(p, sizeof(p), "%s/%s", store, im[i].label);
-		if (keys_data_key(master[im[i].world == 0 ? 0 : im[i].world + 1],
-		    im[i].label, vkey) != 0 || open_is_xfs(p, vkey) != 1)
+		j = im[i].world == 0 ? 0 : im[i].world + 1;
+		if (keys_data_key(master[j], im[i].label, vkey) != 0 ||
+		    open_is_xfs(p, vkey) != 1)
 			ok = 0;
 	}
 	if (ok)
@@ -1073,9 +1780,7 @@ main(void)
 	TEST("each home opens with its home blob's key");
 	(void)snprintf(p, sizeof(p), "%s/ab.home", store);
 	(void)snprintf(q, sizeof(q), "%s/rescue.home", store);
-	if (open_blob(esp, master[0], KEYS_BLOB_HOME, NULL, home[0],
-	    sizeof(home[0])) == KEYS_HOME_KEY_LEN &&
-	    open_blob(esp, master[3], KEYS_BLOB_HOME, NULL, home[2],
+	if (open_blob(esp, master[3], KEYS_BLOB_HOME, NULL, home[2],
 	    sizeof(home[2])) == KEYS_HOME_KEY_LEN &&
 	    open_is_xfs(p, home[0]) == 1 && open_is_xfs(q, home[2]) == 1)
 		PASS();
@@ -1090,7 +1795,160 @@ main(void)
 	else
 		FAILM("a wrong key opened an image");
 
+	TEST("a filled root holds its fill's mark, only it; no xfs label");
+	if (keys_data_key(master[0], "ab.a", vkey) == 0 &&
+	    dom0_mount(q, vkey, "root", &dci, imnt, sizeof(imnt)) == 0) {
+		(void)snprintf(p, sizeof(p), "%s/mark", imnt);
+		ok = holds(p, "filled\n") && count_all(imnt) == 1 &&
+		    (fd = open(dci.node, O_RDONLY | O_CLOEXEC)) >= 0;
+		if (ok) {
+			ok = pread(fd, buf, 512, 0) == 512;
+			for (j = 108; ok && j < 120; j++)
+				if (buf[j] != 0)
+					ok = 0;
+			(void)close(fd);
+		}
+		dom0_umount(imnt, &dci);
+	} else
+		ok = 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("the mark is missing, something else is there, or a "
+		    "label");
+
+	TEST("an unfilled image is an empty xfs");
+	(void)snprintf(p, sizeof(p), "%s/rescue.home", store);
+	if (dom0_mount(p, home[2], "empty", &dci, imnt, sizeof(imnt)) == 0) {
+		ok = count_all(imnt) == 0;
+		dom0_umount(imnt, &dci);
+	} else
+		ok = 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("the unfilled image is not empty");
+
+	TEST("a filled home is the session uid's, 0700");
+	(void)snprintf(p, sizeof(p), "%s/ab.home", store);
+	if (dom0_mount(p, home[0], "home", &dci, imnt, sizeof(imnt)) == 0) {
+		struct stat	sb;
+
+		ok = stat(imnt, &sb) == 0 && sb.st_uid == HOME_UID &&
+		    sb.st_gid == HOME_UID && (sb.st_mode & 07777) == 0700;
+		dom0_umount(imnt, &dci);
+	} else
+		ok = 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("the home's owner or mode is wrong");
+
+	TEST("a fill of the most words gets them in order, the mount last");
+	(void)snprintf(p, sizeof(p), "%s/%s", store, longl);
+	ok = 0;
+	if (keys_data_key(master[0], longl, vkey) == 0 &&
+	    dom0_mount(p, vkey, "argv", &dci, imnt, sizeof(imnt)) == 0) {
+		uint8_t	*a;
+		char	 want[512];
+		size_t	 wl = 0;
+
+		for (i = 3; i < PROVISION_FILL_ARGS_MAX; i++)
+			wl += (size_t)snprintf(want + wl, sizeof(want) - wl,
+			    "%s\n", argvfill[i]);
+		(void)snprintf(p, sizeof(p), "%s/argv", imnt);
+		if ((a = slurp(p, &n)) != NULL) {
+			/* The mount, "/tmp/.swmmntXXXXXX" and a newline. */
+			ok = n == wl + sizeof(PROVISION_MNT_TEMPLATE) &&
+			    memcmp(a, want, wl) == 0 &&
+			    memcmp(a + wl, "/tmp/.swmmnt", 12) == 0 &&
+			    a[n - 1] == '\n';
+			free(a);
+		}
+		dom0_umount(imnt, &dci);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a word is missing or out of order, or the mount is "
+		    "not last");
+
+	TEST("swmdata mounts noexec,nosuid,nodev; an image nosuid,nodev, exec");
+	(void)snprintf(p, sizeof(p), "%s/decoy", store);
+	ok = 0;
+	if (keys_data_key(master[2], "decoy", vkey) == 0 &&
+	    dom0_mount(p, vkey, "flags", &dci, imnt, sizeof(imnt)) == 0) {
+		FILE	*f;
+		char	*line = NULL;
+		size_t	 cap = 0;
+		int	 nl = 0, swmok = 0, imgok = 0;
+
+		(void)snprintf(p, sizeof(p), "%s/mounts", imnt);
+		if ((f = fopen(p, "r")) != NULL) {
+			while (getline(&line, &cap, f) > 0) {
+				int	sd = strstr(line, "nosuid") != NULL &&
+				    strstr(line, "nodev") != NULL;
+
+				nl++;
+				if (strstr(line, "noexec") != NULL)
+					swmok = sd;
+				else
+					imgok = sd;
+			}
+			free(line);
+			(void)fclose(f);
+		}
+		(void)snprintf(p, sizeof(p), "%s/ran", imnt);
+		/* swmdata's and its own, beside any there before. */
+		ok = nl == 2 + swm_mounts_before && swmok && imgok &&
+		    holds(p, "ran\n");
+		dom0_umount(imnt, &dci);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the mount flags are wrong, or nothing ran from the "
+		    "image");
+
+	dom0_umount(smnt, &dcs);
+	swm_mounted = 0;
+
+	/* ---- a swmdata with no images: formatted, its store empty ---- */
+	TEST("a swmdata with no images: formatted, its store made and empty");
+	(void)snprintf(q, sizeof(q), "%s/swm-empty.img", dir);
+	stick(w);
+	in = install_of(esp, w, NWORLD);
+	in.swmdata = q;
+	ok = close(open(q, O_WRONLY | O_CREAT | O_EXCL, 0600)) == 0 &&
+	    truncate(q, SWMDATA_BYTES) == 0 &&
+	    (in.esp = fresh_esp(p, sizeof(p))) != NULL && provision(&in) == 0 &&
+	    unwrap(p, "marco", "banana12", master[0]) == 0 &&
+	    open_blob(p, master[0], KEYS_BLOB_DISK, NULL, disk,
+	    sizeof(disk)) == KEYS_DISK_KEY_LEN &&
+	    dom0_mount(q, disk, "swmempty", &dcs, smnt, sizeof(smnt)) == 0;
+	if (ok) {
+		struct stat	sb;
+
+		(void)snprintf(store, sizeof(store), "%s/%s", smnt,
+		    SESSION_IMAGE_STORE);
+		ok = lstat(store, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+		    (sb.st_mode & 07777) == 0755 && count_all(store) == 0;
+		dom0_umount(smnt, &dcs);
+	}
+	if (ok && nothing_left())
+		PASS();
+	else
+		FAILM("refused, or the store is wrong");
+
+	TEST("no loop device is left on the test's files");
+	if (no_loops())
+		PASS();
+	else
+		FAILM("a loop device is left");
+
 cleanup:
+	if (swm_mounted)
+		dom0_umount(smnt, &dcs);
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(disk, sizeof(disk));
 	explicit_bzero(home, sizeof(home));

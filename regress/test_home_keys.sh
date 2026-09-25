@@ -54,7 +54,7 @@ done
 # World 1 is A/B, 2 the decoy, 3 rescue.  Homes for 1 and 3 only.
 if env SWM_CONFDIR="$WORK/conf" \
     SWM_DISK_OUT="$WORK/disk.dump" \
-    SWM_WPASS1=pa SWM_WPASS2=pb SWM_WPASS3=pd SWM_WPASS4=pr \
+    SWM_WPASS1=passwd-a SWM_WPASS2=passwd-b SWM_WPASS3=passwd-d SWM_WPASS4=passwd-r \
     SWM_HOME_OUT1="$WORK/ab.home.key" SWM_HOME_OUT3="$WORK/rescue.home.key" \
     "$MKKEYS" -m "$WORK/esp/keys.wrap" "$WORK/esp" \
     marco,marcob "$WORK/a,$WORK/b" decoy "$WORK/d" rescue "$WORK/r" \
@@ -84,18 +84,18 @@ unseal() {
 	    "$WORK/$1.home" > "$WORK/$1.out" 2>&1
 }
 
-unseal marco pa && unseal marcob pb &&
+unseal marco passwd-a && unseal marcob passwd-b &&
     cmp -s "$WORK/marco.home" "$WORK/ab.home.key" &&
     cmp -s "$WORK/marcob.home" "$WORK/ab.home.key" &&
     pass "slot A and slot B unseal the A/B world's home key" ||
     fail "the A/B slots do not both unseal the A/B home key"
 
-unseal rescue pr && cmp -s "$WORK/rescue.home" "$WORK/rescue.home.key" &&
+unseal rescue passwd-r && cmp -s "$WORK/rescue.home" "$WORK/rescue.home.key" &&
     ! cmp -s "$WORK/rescue.home" "$WORK/ab.home.key" &&
     pass "rescue unseals its own home key, not the A/B one" ||
     fail "rescue does not unseal its own home key, or holds the A/B one"
 
-if unseal decoy pd || [ -e "$WORK/decoy.home" ]; then
+if unseal decoy passwd-d || [ -e "$WORK/decoy.home" ]; then
 	fail "the decoy unsealed a home key"
 else
 	pass "the decoy unseals no home key"
