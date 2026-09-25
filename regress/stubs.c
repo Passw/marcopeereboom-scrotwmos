@@ -18,8 +18,10 @@
  * Backend stubs for unit tests.
  *
  * libswm's config.o and keybind.o reference functions that live in
- * the X11 backend (color allocation, keysym resolution, etc.).
- * These stubs satisfy the linker for test builds.
+ * a backend (color allocation, and so on).  These stubs satisfy the
+ * linker for test builds.  Keysym resolution is not stubbed: the tests
+ * link the Wayland backend's own (bin/swm-wl/keysym.c), so a key name
+ * resolves as the compositor resolves it.
  */
 
 #include "lib/libswm/swm.h"
@@ -27,14 +29,6 @@
 
 /* Global context pointer (normally in backend main.c). */
 struct swm_ctx	*ctx;
-
-/* Keysym resolution (normally uses XStringToKeysym). */
-uint32_t
-get_string_keysym(const char *name)
-{
-	(void)name;
-	return (SWM_NO_SYMBOL);
-}
 
 /* Config option stubs — all return success without doing anything. */
 int

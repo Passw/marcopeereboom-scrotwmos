@@ -55,36 +55,6 @@ TAILQ_HEAD(autorun_list, autorun_cmd);
 static struct autorun_list	autorun_queue =
 				    TAILQ_HEAD_INITIALIZER(autorun_queue);
 
-/* --- Keysym resolution --------------------------------------------------- */
-
-/*
- * Keysym resolution for the Wayland backend.
- *
- * Uses xkb_keysym_from_name() which handles all standard X11 keysym
- * names (Return, Tab, F1, j, space, etc.) — the same namespace as
- * XStringToKeysym() but without Xlib.
- */
-uint32_t
-get_string_keysym(const char *name)
-{
-	xkb_keysym_t	sym;
-
-	if (name == NULL || name[0] == '\0')
-		return (SWM_NO_SYMBOL);
-
-	sym = xkb_keysym_from_name(name, XKB_KEYSYM_NO_FLAGS);
-	if (sym == XKB_KEY_NoSymbol) {
-		/* Try case-insensitive as fallback. */
-		sym = xkb_keysym_from_name(name,
-		    XKB_KEYSYM_CASE_INSENSITIVE);
-	}
-
-	if (sym == XKB_KEY_NoSymbol)
-		return (SWM_NO_SYMBOL);
-
-	return ((uint32_t)sym);
-}
-
 /* --- setconfcancelkey ---------------------------------------------------- */
 
 int

@@ -85,9 +85,15 @@ NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
-# these two include; see lib/libswm/Makefile.
-$(B)/test_libswm: test_libswm.c stubs.c $(LIBSWM) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT)
+# these include; see lib/libswm/Makefile.  A key name resolves through the
+# compositor's own lookup (bin/swm-wl/keysym.c), not a stub.
+KEYSYM =	../bin/swm-wl/keysym.c $(shell pkg-config --cflags --libs xkbcommon)
+$(B)/test_libswm: test_libswm.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
+
+# Loads a configuration the way the compositor does (test_appliance).
+$(B)/conf_check: conf_check.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ conf_check.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
 
 # The config-idiom lexer, linked against conflex.c alone — no libswm, no
 # compositor.  The short link line is the standing proof of the split.
