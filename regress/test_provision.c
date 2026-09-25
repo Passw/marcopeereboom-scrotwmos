@@ -24,15 +24,16 @@
  * decoy, a rescue with a home) is provisioned with no swmdata, then
  *   - every bad input is refused before anything is made: the release
  *     key, the worlds and slots, each credential rule (empty, too long,
- *     non-ASCII, a control byte, DEL, shorter than INSTALL_PASSPHRASE_MIN),
- *     a username twice, a boot image that is missing, too short, too large
- *     for the stub or not signed by the release key, a config the stub
- *     would refuse, the images (too many, no swmdata, no such world, a
- *     home the world lacks, a label the monitor would not key by, one
- *     label twice, a size under the floor or not whole 4096-byte sectors,
- *     a fill of no words, of "" or of too many), the swmdata (a link,
- *     relative, missing, a directory), the ESP (missing, a link, holding a
- *     keys.wrap or a link of that name);
+ *     non-ASCII, a control byte, DEL, shorter than INSTALL_PASSPHRASE_MIN;
+ *     provision_pass_ok, the installer's ask-again, the same password
+ *     rule), a username twice, a boot image that is missing, too short,
+ *     too large for the stub or not signed by the release key, a config
+ *     the stub would refuse, the images (too many, no swmdata, no such
+ *     world, a home the world lacks, a label the monitor would not key
+ *     by, one label twice, a size under the floor or not whole 4096-byte
+ *     sectors, a fill of no words, of "" or of too many), the swmdata (a
+ *     link, relative, missing, a directory), the ESP (missing, a link,
+ *     holding a keys.wrap or a link of that name);
  *   - a failure to lock the keys' pages (RLIMIT_MEMLOCK 0) makes nothing;
  *   - the ESP holds exactly keys.wrap and the blobs, all 0600;
  *   - each credential unwraps keys.wrap, the A/B slots to one master, the
@@ -61,6 +62,7 @@
  *     each home with the key its home blob holds: xfs, 4096-byte sector,
  *     XAGF one sector in; another image's key does not open it; a label of
  *     SESSION_IMAGE_LABEL_MAX is taken;
+ *   - each image filled is said on stdout first, one line by its label;
  *   - each fill laid what it wrote and only that: a mark, a home the
  *     session uid's 0700, its words in order with the mount last, the
  *     mounts it saw (swmdata noexec,nosuid,nodev; the image nosuid,nodev)
@@ -745,6 +747,58 @@ rearm(const struct prov_install *in)
 
 
 /*
+ * What the last provision_out wrote to stdout: its progress lines, one
+ * per image filled, and the tools' own words.  Kept out of the report.
+ */
+static char		 progress[16384];
+
+/* provision(in), its stdout caught in progress. */
+static int
+provision_out(const struct prov_install *in)
+{
+	char	outf[] = "/tmp/provision-out.XXXXXX";
+	ssize_t	n;
+	int	fd, saved, rc;
+
+	progress[0] = '\0';
+	if ((fd = mkstemp(outf)) < 0)
+		return (-2);
+	(void)unlink(outf);
+	(void)fflush(stdout);
+	saved = dup(STDOUT_FILENO);
+	(void)dup2(fd, STDOUT_FILENO);
+	rc = provision(in);
+	(void)fflush(stdout);
+	(void)dup2(saved, STDOUT_FILENO);
+	(void)close(saved);
+	n = pread(fd, progress, sizeof(progress) - 1, 0);
+	(void)close(fd);
+	progress[n < 0 ? 0 : n] = '\0';
+	return (rc);
+}
+
+/* The lines of progress that start with "filling ", in order. */
+static void
+filling_of(char *out, size_t cap)
+{
+	const char	*l, *e;
+	size_t		 len, off = 0;
+
+	out[0] = '\0';
+	for (l = progress; *l != '\0'; l = *e == '\n' ? e + 1 : e) {
+		if ((e = strchr(l, '\n')) == NULL)
+			e = l + strlen(l);
+		len = (size_t)(e - l);
+		if (strncmp(l, "filling ", 8) != 0 || off + len + 2 > cap)
+			continue;
+		memcpy(out + off, l, len);
+		off += len;
+		out[off++] = '\n';
+		out[off] = '\0';
+	}
+}
+
+/*
  * provision(in) run with stderr caught: -1, the reason on stderr names
  * want, nothing new in dir (count files, as before), and the signals as
  * they were.  want is one or more '|'-separated phrases, each of which
@@ -766,7 +820,7 @@ refused_for(const struct prov_install *in, const char *dirpath, int count,
 	(void)fflush(stderr);
 	saved = dup(STDERR_FILENO);
 	(void)dup2(fd, STDERR_FILENO);
-	rc = provision(in);
+	rc = provision_out(in);
 	(void)fflush(stderr);
 	(void)dup2(saved, STDERR_FILENO);
 	(void)close(saved);
@@ -798,7 +852,7 @@ static int
 reprovision(const struct prov_install *in)
 {
 	rearm(in);
-	return (provision(in));
+	return (provision_out(in));
 }
 
 /* refused_for, the stick's passwords put back first (rearm). */
@@ -877,6 +931,11 @@ main(void)
 	struct dmcrypt		 dcs, dci;
 	char			 smnt[512], imnt[512], store[600];
 
+	/*
+	 * The report unbuffered: a child the test forks, or provision_out
+	 * flushing before it catches stdout, must not write it out again.
+	 */
+	(void)setvbuf(stdout, NULL, _IONBF, 0);
 	printf("provision (the one provisioner: ESP, images, commit):\n");
 	dump_want = prctl(PR_GET_DUMPABLE);
 	if (mkdtemp(dir) == NULL) {
@@ -999,6 +1058,21 @@ main(void)
 	w[1].slot[0].pass = pw("seven77");
 	REFUSE("a password shorter than INSTALL_PASSPHRASE_MIN is refused",
 	    "the password must be 8-");
+	/* The rule an installer asks again by is the one it refuses by. */
+	TEST("provision_pass_ok is the password rule provision holds to");
+	memset(longpass, 'p', KEYS_WORLD_PASS_MAX + 1);
+	longpass[KEYS_WORLD_PASS_MAX + 1] = '\0';
+	ok = !provision_pass_ok(NULL) && !provision_pass_ok("") &&
+	    !provision_pass_ok("seven77") && provision_pass_ok("eight888") &&
+	    !provision_pass_ok("caf\xc3\xa9-cafe") &&
+	    !provision_pass_ok("tab\there-too") &&
+	    !provision_pass_ok("del\x7f-delete") &&
+	    !provision_pass_ok(longpass);
+	longpass[KEYS_WORLD_PASS_MAX] = '\0';
+	if (ok && provision_pass_ok(longpass))
+		PASS();
+	else
+		FAILM("it takes what provision refuses, or the reverse");
 	stick(w);
 	memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
 	longu[KEYS_WORLD_USER_MAX + 1] = '\0';
@@ -1764,6 +1838,23 @@ main(void)
 		goto cleanup;
 	}
 	PASS();
+
+	/* One line before each fill, by label; rescue's home has none. */
+	TEST("each image filled is said first, by its label, one line each");
+	{
+		char	got[2048], want[2048];
+
+		filling_of(got, sizeof(got));
+		(void)snprintf(want, sizeof(want), "filling ab.a (1 of 5)\n"
+		    "filling decoy (2 of 5)\nfilling ab.home (3 of 5)\n"
+		    "filling %s (5 of 5)\n", longl);
+		if (strcmp(got, want) == 0)
+			PASS();
+		else {
+			FAILM("the progress lines are wrong");
+			fprintf(stderr, "    want:\n%s    got:\n%s", want, got);
+		}
+	}
 
 	TEST("keys.wrap 0600; no key, no mapping, no mount left");
 	(void)snprintf(p, sizeof(p), "%s/%s", esp, PROVISION_WRAP_NAME);

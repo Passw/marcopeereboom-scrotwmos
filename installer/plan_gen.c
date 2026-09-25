@@ -125,9 +125,10 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 }
 
 /* The disk step: always show every disk, default the biggest, require a pick.
- * Returns a /dev path. */
+ * Returns a /dev path.  On the install media, which runs the install
+ * itself, a disk that holds data is said to be erased, not how to. */
 static char *
-ask_disk(const char *sysroot)
+ask_disk(const char *sysroot, int media)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	int		 n, i, big = -1;
@@ -177,8 +178,10 @@ ask_disk(const char *sysroot)
 			if (strcmp(pick, devs[i].name) == 0) {
 				/* Whichever disk: say so where it is picked. */
 				if (devs[i].has_parts)
-					printf("%s holds data: install wipes "
-					    "it only with --force.\n", pick);
+					printf(media ? "%s holds data: the "
+					    "install erases it.\n" : "%s holds "
+					    "data: install wipes it only with "
+					    "--force.\n", pick);
 				if (asprintf(&path, "/dev/%s", pick) < 0)
 					err(1, "asprintf");
 				free(pick);
@@ -249,6 +252,7 @@ ask_secret(const char *prompt)
 		(void)sigaction(SIGQUIT, &old_quit, NULL);
 	}
 	printf("\n");
+	fflush(stdout);		/* before any refusal on stderr */
 	if (over)
 		warnx("longer than %d characters: refused", ASK_SECRET_MAX);
 	if ((c == EOF && n == 0) || over) {
@@ -577,38 +581,6 @@ ask_worlds(FILE *f)
 	return (decoy);
 }
 
-/* The network: DHCP, or a static address, its gateway and name servers. */
-static void
-ask_network(FILE *f)
-{
-	const char *const	 nets[] = { "dhcp", "static", NULL };
-	char			*net, *addr, *gw, *dns;
-
-	net = ask_choice("Network", nets, "dhcp");
-	fprintf(f, "network        = %s\n", net);
-	if (strcmp(net, "static") == 0) {
-		addr = ask_valid("Address (a.b.c.d/n)", NULL, "address", 0,
-		    "a host address with its prefix, /8 to /30");
-		for (;;) {
-			gw = ask_valid("Gateway", NULL, "gateway", 0,
-			    "a host address");
-			if (answer_valid_gateway(addr, gw))
-				break;
-			warnx("'%s' is not another host on %s", gw, addr);
-			free(gw);
-		}
-		dns = ask_valid("Name servers (comma list)", gw, "dns", 0,
-		    "one to three host addresses");
-		fprintf(f, "address        = %s\n", addr);
-		fprintf(f, "gateway        = %s\n", gw);
-		fprintf(f, "dns            = %s\n", dns);
-		free(addr);
-		free(gw);
-		free(dns);
-	}
-	free(net);
-}
-
 /* The advanced questions, each with its default; skipped unless asked. */
 static void
 ask_advanced(FILE *f, int dom0)
@@ -714,7 +686,7 @@ cmd_plan(int argc, char **argv)
 	char		*encrypt = NULL, *user = NULL, *pass = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
-	int		 ai, dom0, decoy = 0, rc = 0;
+	int		 ai, dom0, media, decoy = 0, rc = 0;
 
 	for (ai = 1; ai < argc; ai++) {
 		if (strcmp(argv[ai], "-o") == 0 && ai + 1 < argc)
@@ -734,17 +706,21 @@ cmd_plan(int argc, char **argv)
 	if ((f = open_memstream(&plan, &plen)) == NULL)
 		err(1, "open_memstream");
 
-	printf("swmtool plan -- answer the install questions; writes %s\n",
-	    out != NULL ? out : "the plan to stdout");
-
 	/*
 	 * The type of install, then the required details.  Beside a release
 	 * directory -- the install media -- it is the appliance, not asked:
-	 * the media carries no byol provisioning.
+	 * the media carries no byol provisioning.  The media runs the install
+	 * itself, so there the screen never speaks of this tool.
 	 */
 	rel = release != NULL ? strdup(release) : exe_near("../release");
-	if (rel != NULL && snprintf(km, sizeof(km), "%s/%s", rel,
-	    APPLIANCE_KEYMAP) < (int)sizeof(km) && access(km, R_OK) == 0) {
+	media = rel != NULL && snprintf(km, sizeof(km), "%s/%s", rel,
+	    APPLIANCE_KEYMAP) < (int)sizeof(km) && access(km, R_OK) == 0;
+	if (media)
+		printf("The install questions\n");
+	else
+		printf("swmtool plan -- answer the install questions; writes "
+		    "%s\n", out != NULL ? out : "the plan to stdout");
+	if (media) {
 		if ((base = strdup("dom0")) == NULL)
 			err(1, "strdup");
 		printf("Install: dom0, the appliance (the install media)\n");
@@ -766,7 +742,7 @@ cmd_plan(int argc, char **argv)
 	} else
 		kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
 		    "an xkb layout, e.g. us or de");
-	disk = ask_disk(sysroot);
+	disk = ask_disk(sysroot, media);
 	if (!dom0) {			/* byol: a real login account */
 		user = ask_valid("Login user", "swm", "user", 0,
 		    "a lowercase name, [a-z][a-z0-9_-], not root or nobody");
@@ -802,7 +778,12 @@ cmd_plan(int argc, char **argv)
 	}
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
-	ask_network(f);
+	/*
+	 * The network is DHCP, not asked: the parser reads a static address,
+	 * but no install lays one down yet, so the wizard never offers it.
+	 */
+	printf("Network: dhcp\n");
+	fprintf(f, "network        = dhcp\n");
 
 	/*
 	 * byol: one OS, its disk encrypted or not, its package sets on top of
@@ -832,7 +813,9 @@ cmd_plan(int argc, char **argv)
 		rc = 1;
 		goto done;		/* still wipe pass + free below */
 	}
-	if (out != NULL) {
+	if (media)
+		printf("\nThe plan is valid.\n");
+	else if (out != NULL) {
 		printf("\nWrote and validated %s.\n", out);
 		printf("Install it:  swmtool install%s %s\n",
 		    encrypt != NULL && strcmp(encrypt, "yes") == 0 ?

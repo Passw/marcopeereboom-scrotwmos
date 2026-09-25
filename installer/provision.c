@@ -281,6 +281,14 @@ stub_typeable(const char *s, size_t min, size_t max)
 	return (n >= min);
 }
 
+/* The floor the installer holds every secret to, as the stub types it. */
+int
+provision_pass_ok(const char *pass)
+{
+	return (pass != NULL && stub_typeable(pass, INSTALL_PASSPHRASE_MIN,
+	    KEYS_WORLD_PASS_MAX));
+}
+
 
 /*
  * The swmdata to format, opened once: a block device (the installer's
@@ -511,23 +519,29 @@ unmount_private(char *mnt, int detach)
 }
 
 /*
- * Run image idx's fill on its mount: its argv, the mount path added as the
- * last word.  The fill is root in the installer's own namespaces, as
- * trusted as the installer (its world-root script, or the stick's copy):
- * it can read this process and reach the mappings.  Confining it is an
- * open question; XXX confine it.  0, or -1.
+ * Run image idx of in's fill on its mount: its argv, the mount path added
+ * as the last word.  One line to stdout first names the image by its label
+ * (session_image_label_valid: nothing to escape), so an operator sees the
+ * install move through the long package fetch.  The fill is root in the
+ * installer's own namespaces, as trusted as the installer (its world-root
+ * script, or the stick's copy): it can read this process and reach the
+ * mappings.  Confining it is an open question (doc/open-questions.html,
+ * 2c-iii).  0, or -1.
  */
 static int
-fill_image(const struct prov_image *im, size_t idx, const char *mnt)
+fill_image(const struct prov_install *in, size_t idx, const char *mnt)
 {
-	const char	*av[PROVISION_FILL_ARGS_MAX + 2];
-	char		 desc[sizeof("fill (image )") + 20];
-	size_t		 n;
+	const struct prov_image	*im = &in->images[idx];
+	const char		*av[PROVISION_FILL_ARGS_MAX + 2];
+	char			 desc[sizeof("fill (image )") + 20];
+	size_t			 n;
 
 	for (n = 0; im->fill[n] != NULL; n++)
 		av[n] = im->fill[n];
 	av[n++] = mnt;
 	av[n] = NULL;
+	printf("filling %s (%zu of %zu)\n", im->label, idx + 1, in->nimage);
+	(void)fflush(stdout);	/* before the fill's words, on a pipe */
 	(void)snprintf(desc, sizeof(desc), "fill (image %zu)", idx);
 	return (run_tool(desc, av, NULL));
 }
@@ -724,9 +738,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 		    "most %d printable ASCII chars", w, i, KEYS_WORLD_USER_MAX);
 		return (0);
 	}
-	/* The floor the installer holds every secret to. */
-	if (s->pass == NULL || !stub_typeable(s->pass, INSTALL_PASSPHRASE_MIN,
-	    KEYS_WORLD_PASS_MAX)) {
+	if (!provision_pass_ok(s->pass)) {
 		warnx("provision: world %zu slot %zu: the password must be "
 		    "%d-%d printable ASCII chars", w, i, INSTALL_PASSPHRASE_MIN,
 		    KEYS_WORLD_PASS_MAX);
@@ -949,7 +961,7 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 	if (luks_make(k, path, NULL, name, k->imgmap) != 0)
 		goto out;
 	if (im->fill != NULL && (mount_private(mapper, MS_NOSUID | MS_NODEV,
-	    k->imgmnt) != 0 || fill_image(im, idx, k->imgmnt) != 0))
+	    k->imgmnt) != 0 || fill_image(in, idx, k->imgmnt) != 0))
 		goto out;
 	rc = image_close(k, 0);
 out:

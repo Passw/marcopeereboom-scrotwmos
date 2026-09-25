@@ -138,5 +138,12 @@ int	provision(const struct prov_install *in);
  * -1 with the reason on stderr.
  */
 int	provision_check(const struct prov_install *in);
+/*
+ * Whether pass is a world password provision takes: one the boot stub can
+ * type, INSTALL_PASSPHRASE_MIN to KEYS_WORLD_PASS_MAX printable ASCII.
+ * provision_check holds every slot to this; an installer asking for a
+ * password asks again at once.  1 or 0.
+ */
+int	provision_pass_ok(const char *pass);
 
 #endif /* SWMTOOL_PROVISION_H */

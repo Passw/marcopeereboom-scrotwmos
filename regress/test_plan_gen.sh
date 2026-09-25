@@ -15,25 +15,29 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # test_plan_gen.sh -- the install wizard (swmtool plan), driven by scripted
-# answers on a fixture disk.  A dom0 run answers the type, the details, a
-# static network, and the worlds (A/B, rescue, decoy), giving bad answers
-# on the way that must be asked again: a gateway off the subnet, a
-# reserved username, a username already taken, an unknown package set, an
-# empty decoy name (a decoy is offered no name that says what it is).  A
-# byol run answers a login, its package sets and the advanced questions.
-# Each plan must be written only once it parses; an abort leaves the file
-# that was there; the stdout form prints the plan whole, after the
-# questions; the worlds stop at INSTALL_WORLDS_MAX; and today's install
-# refuses a plan with worlds rather than lay a system without them.  A
+# answers on a fixture disk.  A dom0 run answers the details and the
+# worlds (A/B, rescue, decoy), giving bad answers on the way that must be
+# asked again: a reserved username, a username already taken, an unknown
+# package set, an empty decoy name (a decoy is offered no name that says
+# what it is).  A byol run answers a login, its package sets and the
+# advanced questions.  Each plan must be written only once it parses; an
+# abort leaves the file that was there; the stdout form prints the plan
+# whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX.  A
 # dom0 is not asked its keyboard or timezone: they are the install media's
 # keymap and UTC, and with no keymap on the media the wizard refuses.
+# The network is DHCP, never asked: the wizard does not offer the static
+# address install refuses, and install still refuses one in a plan.  On
+# the media, which runs the install itself, the screen never names the
+# tool: a plain heading, a disk with data said to be erased, and at the
+# end only that the plan is valid; off it, the tool's heading and how to
+# install the plan.
 #
 # usage: test_plan_gen.sh [swmtool]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=31
+PLAN=34
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -71,10 +75,9 @@ wizard() {
 	_rc=$?
 }
 
-# --- dom0: static network, A/B, rescue, decoy -----------------------------
+# --- dom0 on the media: DHCP, A/B, rescue, decoy -------------------------
 printf '%s\n' \
     "" "" \
-    static 192.168.1.20/24 192.168.2.1 192.168.1.1 "" \
     "" \
     "" root marco marco marcob "" "shell,emacs" \
     "shell,firefox,c-development" \
@@ -82,14 +85,20 @@ printf '%s\n' \
     decoy "" orchid guest "" \
     "" > "$W/dom0.in"
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
-[ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/dom0.out" &&
+[ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates" ||
     { show "$W/dom0.out"; fail "dom0: the wizard failed (rc $_rc)"; }
-grep -q "is not another host on 192.168.1.20/24" "$W/dom0.out" &&
-    grep -qx "gateway        = 192.168.1.1" "$W/dom0.plan" &&
-    grep -qx "dns            = 192.168.1.1" "$W/dom0.plan" &&
-    pass "dom0: a gateway off the subnet is asked again; dns defaults to it" ||
-    fail "dom0: the static network is wrong"
+grep -qx "Network: dhcp" "$W/dom0.out" && ! grep -q "Network (" \
+    "$W/dom0.out" && ! grep -q static "$W/dom0.out" &&
+    grep -qx "network        = dhcp" "$W/dom0.plan" &&
+    ! grep -q "^address\|^gateway\|^dns" "$W/dom0.plan" &&
+    pass "dom0: the network is dhcp, not asked; static is never offered" ||
+    { show "$W/dom0.out"; fail "dom0: the network was asked, or is not dhcp"; }
+[ "$(sed -n 1p "$W/dom0.out")" = "The install questions" ] &&
+    ! grep -q "swmtool plan\|swmtool install\|Install it\|Wrote and" \
+    "$W/dom0.out" &&
+    pass "the install media: a plain heading, and the tool never named" ||
+    { show "$W/dom0.out"; fail "the media's screen speaks of the tool"; }
 grep -q "'root' will not do" "$W/dom0.out" &&
     grep -q "'marco' will not do: it is taken" "$W/dom0.out" &&
     grep -qx "world_users\[ab\]	= marco,marcob" "$W/dom0.plan" &&
@@ -142,8 +151,13 @@ grep -q "sdy .*removable" "$W/dom0.out" &&
     grep -qx "disk           = /dev/sdz" "$W/dom0.plan" &&
     pass "dom0: a USB disk is listed, and the default stays the fixed disk" ||
     fail "dom0: the USB disk is missing or became the default"
-# The wizard's dom0 has a static address, which no install writes yet.
-if "$SWMTOOL" install --dry-run "$W/dom0.plan" > "$W/inst.out" 2>&1; then
+# A plan written by hand may still name a static address: install, not
+# the wizard, refuses it, since no install lays one down yet.
+sed 's|^network .*|network        = static\
+address        = 192.168.1.20/24\
+gateway        = 192.168.1.1\
+dns            = 192.168.1.1|' "$W/dom0.plan" > "$W/static.plan"
+if "$SWMTOOL" install --dry-run "$W/static.plan" > "$W/inst.out" 2>&1; then
 	fail "install took a static address it cannot lay down"
 else
 	grep -q "network = static: this install does not lay that down" \
@@ -156,9 +170,11 @@ ls -a "$W" | grep -q '^\.swmplan' &&
     pass "no temp plan is left beside the plan"
 
 # --- byol ----------------------------------------------------------------
+# A password with a '-' and a '!': no crypt hash ([./0-9A-Za-z$]) holds it
+# by chance, so finding it in the plan means the cleartext is there.
+_clear='clear-text-9!'
 printf '%s\n' \
-    byol "" "" u pw pw "" "" \
-    "" \
+    byol "" "" u "$_clear" "$_clear" "" "" \
     "" "shell,go-development" \
     yes ttyS0,115200 yes "" > "$W/byol.in"
 REL="$W/norel"
@@ -166,12 +182,18 @@ wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
     pass "byol: the wizard writes a plan that validates" ||
     { show "$W/byol.out"; fail "byol: the wizard failed (rc $_rc)"; }
+_head="swmtool plan -- answer the install questions; writes $W/byol.plan"
+[ "$(sed -n 1p "$W/byol.out")" = "$_head" ] &&
+    grep -qx "Install it:  swmtool install $W/byol.plan" "$W/byol.out" &&
+    ! grep -q "The install questions\|The plan is valid" "$W/byol.out" &&
+    pass "off the media: the tool's heading, and how to install the plan" ||
+    { show "$W/byol.out"; fail "off the media the tool's words are wrong"; }
 grep -qx "packages       = shell,go-development" "$W/byol.plan" &&
     grep -qx "user           = u" "$W/byol.plan" &&
     grep -q "^password_hash  = \\\$6\\\$" "$W/byol.plan" &&
     pass "byol: a login with a hash, and its package sets" ||
     { show "$W/byol.plan"; fail "byol: the login or packages are wrong"; }
-! grep -q "^world" "$W/byol.plan" && ! grep -q pw "$W/byol.plan" &&
+! grep -q "^world" "$W/byol.plan" && ! grep -qF "$_clear" "$W/byol.plan" &&
     pass "byol: no world, and no cleartext password" ||
     fail "byol: worlds or the cleartext password in the plan"
 grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
@@ -184,13 +206,13 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
 # --- a password at ask_secret's cap (crypt's) is taken; one past, refused -
 _pw511=$(printf '%511s' '' | tr ' ' a)
 _pw512="${_pw511}a"
-printf '%s\n' byol "" "" u "$_pw511" "$_pw511" "" "" "" "" \
+printf '%s\n' byol "" "" u "$_pw511" "$_pw511" "" "" "" \
     "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap511.in"
 wizard "$W/cap511.in" "$W/cap511.out" "$W/cap511.plan"
 [ "$_rc" = 0 ] && grep -q "^password_hash  = \\\$6\\\$" "$W/cap511.plan" &&
     pass "a password of 511 characters, the cap (crypt), is taken" ||
     { show "$W/cap511.out"; fail "a 511-character password was refused"; }
-printf '%s\n' byol "" "" u "$_pw512" "$_pw512" "" "" "" "" \
+printf '%s\n' byol "" "" u "$_pw512" "$_pw512" "" "" "" \
     "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap512.in"
 wizard "$W/cap512.in" "$W/cap512.out" "$W/cap512.plan"
 REL="$W/rel"
@@ -201,7 +223,7 @@ REL="$W/rel"
     { show "$W/cap512.out"; fail "a 512-character password was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
-printf '%s\n' "" "" "" yes "" "" "" "" a b "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" a b "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -225,6 +247,14 @@ REL="$W/rel"
 ! grep -q "wipes it only with --force" "$W/byol.out" &&
     pass "a blank disk carries no --force hint" ||
     fail "a blank disk was given the --force hint"
+# On the media, which runs the install itself: erased, not how to.
+printf '%s\n' sdx "" "" "" a b "" "" done > "$W/sdxm.in"
+wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
+[ "$_rc" = 0 ] && grep -q "sdx holds data: the install erases it\.$" \
+    "$W/sdxm.out" && ! grep -q -- "--force" "$W/sdxm.out" &&
+    grep -qx "disk           = /dev/sdx" "$W/sdxm.plan" &&
+    pass "the media: a disk with data is said to be erased, no --force" ||
+    { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 
 # --- end to end: a plan naming the USB disk, resolved by install ----------
 sed 's|^disk .*|disk           = /dev/sdy|' "$W/byol.plan" > "$W/usb.plan"
@@ -244,7 +274,7 @@ fi
 
 # --- an abort: out of answers mid-world; the old plan stays --------------
 echo "the old plan" > "$W/old.plan"
-printf '%s\n' "" "" "" "" "" a > "$W/short.in"
+printf '%s\n' "" "" "" "" a > "$W/short.in"
 wizard "$W/short.in" "$W/short.out" "$W/old.plan"
 [ "$_rc" != 0 ] && grep -q "aborted" "$W/short.out" &&
     pass "a wizard out of answers stops with 'aborted'" ||
@@ -255,7 +285,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' sdy "" "" "" "" a b "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" a b "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -270,7 +300,7 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" "" a0 b0 "" ""
+	printf '%s\n' "" "" "" "" a0 b0 "" ""
 	# The first extra world is first given the name already taken, "ab".
 	printf '%s\n' ab ab w1 a1 b1 "" ""
 	for _i in 2 3 4 5 6 7; do

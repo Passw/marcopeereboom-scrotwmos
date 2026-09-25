@@ -701,7 +701,12 @@ out:
 	return (rc);
 }
 
-/* The passwords from the terminal: each asked twice, echo off. */
+/*
+ * The passwords from the terminal: each asked twice, echo off.  One that
+ * provision would refuse (provision_pass_ok) is asked again at once, not
+ * after every slot; the refusal names the slot by number, never what was
+ * typed.
+ */
 static int
 passwords_tty(struct appliance *a)
 {
@@ -717,6 +722,15 @@ passwords_tty(struct appliance *a)
 			    "Password for %s", a->user[n]);
 			if ((p1 = ask_secret(prompt)) == NULL)
 				return (-1);
+			if (!provision_pass_ok(p1)) {
+				explicit_bzero(p1, strlen(p1));
+				free(p1);
+				warnx("slot %zu: the password must be %d-%d "
+				    "printable ASCII chars; again", n + 1,
+				    INSTALL_PASSPHRASE_MIN,
+				    KEYS_WORLD_PASS_MAX);
+				continue;
+			}
 			(void)snprintf(prompt, sizeof(prompt),
 			    "Again, for %s", a->user[n]);
 			if ((p2 = ask_secret(prompt)) == NULL) {
