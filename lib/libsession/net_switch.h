@@ -52,13 +52,24 @@
  * clients share the round and the trunk's chains, so a client can time
  * its own queue and learn how busy the others are.
  *
- * No port passes descriptors.  The monitor turns SCM_RIGHTS off
- * (SO_PASSRIGHTS, Linux 6.16) on both ends right after socketpair(2),
- * before either end leaves it, so a client's sendmsg of one fails at
- * the client.  The kernel checks at send only: a file queued before the
- * option was set still arrives, and its last close would run on the
- * switch's thread, for as long as that file takes.  So the switch does
- * not set the option -- it refuses a socket that does not have it off.
+ * No port passes descriptors.  The monitor makes each pair with
+ * net_switch_pair, which turns SCM_RIGHTS off (SO_PASSRIGHTS, Linux
+ * 6.16) on both ends before either end leaves it, so a sendmsg of a file
+ * into either end fails at the sender.  The kernel checks the receiving
+ * end's option at send only: a file queued before it was set still
+ * arrives, and its last close would run on the switch's thread, for as
+ * long as that file takes.  So the switch does not set the option -- it
+ * refuses a socket that does not have it off.  The option is the
+ * receiver's own: a holder could turn it back on for its end, and only
+ * its end, by setsockopt; so could it ask for a sender's credentials or
+ * pidfd (SO_PASSCRED, SO_PASSPIDFD) with every frame.  Only the VMM
+ * filters, which let no setsockopt through, keep that off on a client's
+ * end; the switch's drop of a frame with control data guards its own end
+ * alone.  Peer credentials on either end (SO_PEERCRED, SO_PEERPIDFD)
+ * name the monitor that made the pair, not the peer: the tag is a port's
+ * only identity.  The queue each way is the sender's SO_SNDBUF,
+ * net.core.wmem_default (net.core.wmem_max, were setsockopt let
+ * through); a connected pair skips net.unix.max_dgram_qlen.
  *
  * Costs: up is one recvmsg a frame, plus at most one EAGAIN a ready
  * port a poll round (and a poll and an ioctl on the rare empty read);
@@ -84,9 +95,11 @@
  * the one-copy trunk; the VMM's own uid and namespaces are what bound it.
  *
  * The calls it makes, which a caller's syscall filter must let through:
- * getsockopt (SO_TYPE, SO_PASSRIGHTS, SO_COOKIE), getpeername, recvmsg,
- * sendmsg, close, and on an empty read poll and ioctl FIONREAD.  A filter
- * that kills on the last two would let one empty message end the VMM.
+ * getsockopt (SO_TYPE, SO_PASSRIGHTS, SO_COOKIE -- those optnames only:
+ * SO_PEERPIDFD would hand out a pidfd of the root monitor), getpeername,
+ * recvmsg, sendmsg, close, and on an empty read poll and ioctl FIONREAD.
+ * A filter that kills on the last two would let one empty message end
+ * the VMM.  net_switch_pair is the monitor's, not the VMM's.
  *
  * Not thread-safe: the caller makes every call from one thread, or
  * under one lock.  Time is the caller's CLOCK_MONOTONIC, nanoseconds.
@@ -152,6 +165,17 @@ struct net_switch {
 	uint64_t		trunk_bad;	/* see net_switch_down */
 	uint64_t		trunk_unknown;	/* a tag no port has */
 };
+
+/*
+ * Make a port's pair into sv, the one way net_switch_port_add accepts:
+ * AF_UNIX SOCK_SEQPACKET, close-on-exec, blocking (every call the switch
+ * makes says MSG_DONTWAIT itself), SCM_RIGHTS off on both ends.
+ * sv[0] and sv[1] are alike; the caller gives one to the switch and one
+ * to the client, and closes them.  0 on success; -1 with the errno of
+ * the socketpair(2) or setsockopt(2) that failed -- ENOPROTOOPT on a
+ * kernel before 6.16 -- sv set to -1 and nothing left open.
+ */
+int	net_switch_pair(int sv[2]);
 
 /* Every slot free, no tag known. */
 void	net_switch_init(struct net_switch *sw);

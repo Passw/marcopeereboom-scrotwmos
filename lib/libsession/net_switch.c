@@ -153,6 +153,29 @@ refill(struct net_switch_port *p, uint64_t now)
 	p->stamp += (add * NS + p->rate - 1) / p->rate;
 }
 
+int
+net_switch_pair(int sv[2])
+{
+	int	i, off = 0, saved;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		sv[0] = sv[1] = -1;
+		return (-1);
+	}
+	for (i = 0; i < 2; i++) {
+		if (setsockopt(sv[i], SOL_SOCKET, SO_PASSRIGHTS, &off,
+		    sizeof(off)) != 0) {
+			saved = errno;
+			(void)close(sv[0]);
+			(void)close(sv[1]);
+			sv[0] = sv[1] = -1;
+			errno = saved;
+			return (-1);
+		}
+	}
+	return (0);
+}
+
 void
 net_switch_init(struct net_switch *sw)
 {

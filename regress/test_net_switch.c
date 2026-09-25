@@ -28,14 +28,23 @@
 
 #include "lib/libsession/net_switch.h"
 
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -69,20 +78,6 @@ passrights_off(int fd)
 	int	off = 0;
 
 	return (setsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &off, sizeof(off)));
-}
-
-/* A pair with SCM_RIGHTS off on both ends: the monitor's socketpair. */
-static int
-pair(int sv[2])
-{
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
-		return (-1);
-	if (passrights_off(sv[0]) != 0 || passrights_off(sv[1]) != 0) {
-		close(sv[0]);
-		close(sv[1]);
-		return (-1);
-	}
-	return (0);
 }
 
 static int
@@ -218,6 +213,209 @@ down1(struct net_switch *sw, uint8_t *f, size_t len)
 	net_switch_down(sw, seg, 1);
 }
 
+/* --- the pair --------------------------------------------------------- */
+
+/* Send one byte with fd as SCM_RIGHTS from s; the sendmsg result. */
+static ssize_t
+send_fd(int s, int fd)
+{
+	struct msghdr	msg;
+	struct iovec	v;
+	union {
+		struct cmsghdr	h;
+		uint8_t		b[CMSG_SPACE(sizeof(int))];
+	}		ctl;
+	struct cmsghdr	*c;
+	uint8_t		one = 1;
+
+	v.iov_base = &one;
+	v.iov_len = 1;
+	memset(&msg, 0, sizeof(msg));
+	memset(&ctl, 0, sizeof(ctl));
+	msg.msg_iov = &v;
+	msg.msg_iovlen = 1;
+	msg.msg_control = ctl.b;
+	msg.msg_controllen = sizeof(ctl.b);
+	c = CMSG_FIRSTHDR(&msg);
+	c->cmsg_level = SOL_SOCKET;
+	c->cmsg_type = SCM_RIGHTS;
+	c->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(c), &fd, sizeof(int));
+	return (sendmsg(s, &msg, MSG_DONTWAIT));
+}
+
+/* Nothing waits on s. */
+static int
+empty(int s)
+{
+	uint8_t	b;
+
+	errno = 0;
+	return (recv(s, &b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+}
+
+/* The lowest free descriptor number (stderr is open: CHECK writes it). */
+static int
+lowest_free(void)
+{
+	int	fd;
+
+	fd = fcntl(STDERR_FILENO, F_DUPFD, 0);
+	if (fd != -1)
+		close(fd);
+	return (fd);
+}
+
+static void
+test_pair(void)
+{
+	socklen_t	len;
+	int		sv[2], ctl[2] = { -1, -1 };
+	int		i, type, pass, on = 1, nul, ok;
+
+	if (net_switch_pair(sv) != 0) {
+		CHECK(0, "pair: made");
+		return;
+	}
+	ok = 1;
+	for (i = 0; i < 2; i++) {
+		type = pass = -1;
+		len = sizeof(type);
+		(void)getsockopt(sv[i], SOL_SOCKET, SO_TYPE, &type, &len);
+		len = sizeof(pass);
+		(void)getsockopt(sv[i], SOL_SOCKET, SO_PASSRIGHTS, &pass, &len);
+		if (type != SOCK_SEQPACKET || pass != 0 ||
+		    (fcntl(sv[i], F_GETFD) & FD_CLOEXEC) == 0 ||
+		    (fcntl(sv[i], F_GETFL) & O_NONBLOCK) != 0)
+			ok = 0;
+	}
+	CHECK(ok, "pair: SEQPACKET, close-on-exec, blocking, rights off, both");
+
+	/* The control: the same message goes over a pair with rights on. */
+	nul = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	CHECK(nul != -1 && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
+	    0, ctl) == 0 && send_fd(ctl[0], nul) == 1,
+	    "pair: the control -- a file goes over a plain pair");
+	close(ctl[0]);
+	close(ctl[1]);
+	errno = 0;
+	CHECK(send_fd(sv[0], nul) == -1 && errno == EPERM && empty(sv[1]),
+	    "pair: no file into the second end (EPERM), nothing arrives");
+	errno = 0;
+	CHECK(send_fd(sv[1], nul) == -1 && errno == EPERM && empty(sv[0]),
+	    "pair: no file into the first end (EPERM), nothing arrives");
+	/* The option is the receiver's: a holder opens its end, only its. */
+	(void)setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &on, sizeof(on));
+	errno = 0;
+	CHECK(send_fd(sv[0], nul) == 1 && send_fd(sv[1], nul) == -1 &&
+	    errno == EPERM,
+	    "pair: a holder that turns rights on opens its own end only");
+	close(nul);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * A child whose setsockopt on sfd fails ENOPROTOOPT, as a kernel before
+ * 6.16 fails it, and whose close of cfd fails EBADF (-1: none).  0 when
+ * it could arm the filter.  It compares the low word of args[0], where a
+ * little-endian machine keeps an fd: aarch64 and x86_64, the two this
+ * builds on.
+ */
+static int
+fail_on(int sfd, int cfd)
+{
+	struct sock_filter	f[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_setsockopt, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)sfd, 0, 5),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOPROTOOPT),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_close, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)cfd, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EBADF),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog	prog = { sizeof(f) / sizeof(f[0]), f };
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * In a child: make a pair failing as how says (0 the first end's
+ * setsockopt, 1 the second's, 2 socketpair itself on no free fd, 3 the
+ * first end's setsockopt and then the close of the second end), and exit
+ * 0 when the call failed with want and left sv -1 -- and, but for 3,
+ * whose close only seemed to fail, nothing open.  exit, not _exit: the
+ * child's coverage is kept.
+ */
+static int
+pair_fails(int how, int want)
+{
+	struct rlimit	rl, keep;
+	pid_t		pid;
+	int		sv[2], low, status = -1, ok;
+
+	pid = fork();
+	if (pid == 0) {
+		/*
+		 * Run with 0 to 2 closed, the pair's two numbers could straddle
+		 * one still open: fill them first.
+		 */
+		while ((low = open("/dev/null", O_RDWR)) != -1 &&
+		    low <= STDERR_FILENO)
+			continue;
+		if (low != -1)
+			close(low);
+		low = lowest_free();
+		/* The pair takes low and low + 1: both must be free. */
+		ok = low != -1 && fcntl(low + 1, F_GETFD) == -1 &&
+		    getrlimit(RLIMIT_NOFILE, &keep) == 0;
+		if (how == 2) {
+			/* The soft limit only, raised again before exit. */
+			rl = keep;
+			rl.rlim_cur = (rlim_t)low;
+			ok = ok && setrlimit(RLIMIT_NOFILE, &rl) == 0;
+		} else if (how == 3)
+			ok = ok && fail_on(low, low + 1) == 0;
+		else
+			ok = ok && fail_on(low + how, -1) == 0;
+		/* 0 is a descriptor: a failed call must leave -1, not this. */
+		sv[0] = sv[1] = 0;
+		errno = 0;
+		ok = ok && net_switch_pair(sv) == -1 && errno == want &&
+		    sv[0] == -1 && sv[1] == -1;
+		if (how == 2)
+			(void)setrlimit(RLIMIT_NOFILE, &keep);
+		/* Both numbers the pair took, or would have, are free. */
+		ok = ok && fcntl(low, F_GETFD) == -1 &&
+		    (how == 3 || fcntl(low + 1, F_GETFD) == -1);
+		exit(ok ? 0 : 1);
+	}
+	return (pid > 0 && waitpid(pid, &status, 0) == pid &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void
+test_pair_fails(void)
+{
+	CHECK(pair_fails(0, ENOPROTOOPT),
+	    "pair: the first end refuses: ENOPROTOOPT, both closed");
+	CHECK(pair_fails(1, ENOPROTOOPT),
+	    "pair: the second end refuses: ENOPROTOOPT, both closed");
+	CHECK(pair_fails(2, EMFILE),
+	    "pair: no descriptor left: EMFILE, sv -1");
+	CHECK(pair_fails(3, ENOPROTOOPT),
+	    "pair: a close that fails after does not change the errno");
+}
+
 /* --- ports: add, delete, close --------------------------------------- */
 
 static void
@@ -228,7 +426,7 @@ test_add_refused(void)
 	int			sv[2], st[2], dg[2], pp[2], ud, un, ls, cl, ok;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0) {
+	if (net_switch_pair(sv) != 0) {
 		CHECK(0, "add: socketpair");
 		return;
 	}
@@ -260,7 +458,7 @@ test_add_refused(void)
 	    "add: two milliseconds of rate is enough");
 	(void)net_switch_port_del(&sw, 5);	/* closes sv[0] */
 	close(sv[1]);
-	if (pair(sv) != 0) {
+	if (net_switch_pair(sv) != 0) {
 		CHECK(0, "add: socketpair 2");
 		return;
 	}
@@ -330,7 +528,7 @@ test_add(void)
 	int			sv[2], many[NET_SWITCH_PORTS][2], d, i, ok;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0) {
+	if (net_switch_pair(sv) != 0) {
 		CHECK(0, "add: socketpair");
 		return;
 	}
@@ -354,7 +552,7 @@ test_add(void)
 	/* Fill the other 31 slots, then one more. */
 	ok = 1;
 	for (i = 0; i < NET_SWITCH_PORTS; i++)
-		if (pair(many[i]) != 0)
+		if (net_switch_pair(many[i]) != 0)
 			ok = 0;
 	for (i = 0; ok && i < NET_SWITCH_PORTS - 1; i++)
 		if (add(&sw, many[i][0], (uint16_t)(100 + i)) != 0)
@@ -431,8 +629,8 @@ test_del_close(void)
 	int			a[2], b[2], i, all;
 
 	net_switch_init(&sw);
-	if (pair(a) != 0 || pair(b) != 0 || add(&sw, a[0], 7) != 0 ||
-	    add(&sw, b[0], 8) != 0) {
+	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
+	    add(&sw, a[0], 7) != 0 || add(&sw, b[0], 8) != 0) {
 		CHECK(0, "del: setup");
 		return;
 	}
@@ -468,7 +666,7 @@ test_up_dst(void)
 	int			sv[2];
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 || add(&sw, sv[0], 10) != 0) {
+	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 10) != 0) {
 		CHECK(0, "up dst: setup");
 		return;
 	}
@@ -505,7 +703,7 @@ test_up_frame(void)
 	int			sv[2], to, s;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 || add(&sw, sv[0], 0x123) != 0) {
+	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 0x123) != 0) {
 		CHECK(0, "up: setup");
 		return;
 	}
@@ -610,7 +808,7 @@ test_up_drops(void)
 	int			sv[2], s, nul, on;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 || add(&sw, sv[0], 20) != 0) {
+	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 20) != 0) {
 		CHECK(0, "drops: setup");
 		return;
 	}
@@ -680,7 +878,7 @@ test_up_charge(void)
 	int			sv[2], s;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 ||
+	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 25, 1000, 10000, T0) != 0) {
 		CHECK(0, "charge: setup");
 		return;
@@ -724,7 +922,8 @@ test_up_gone(void)
 	int			a[2], b[2], c[2], d[2], sa, sb, sc, sd, i;
 
 	net_switch_init(&sw);
-	if (pair(a) != 0 || pair(b) != 0 || pair(c) != 0 || pair(d) != 0 ||
+	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
+	    net_switch_pair(c) != 0 || net_switch_pair(d) != 0 ||
 	    add(&sw, a[0], 30) != 0 || add(&sw, b[0], 31) != 0 ||
 	    add(&sw, c[0], 32) != 0 || add(&sw, d[0], 33) != 0) {
 		CHECK(0, "gone: setup");
@@ -803,7 +1002,8 @@ test_up_stale(void)
 	int			a[2], b[2], sa, sb, fd;
 
 	net_switch_init(&sw);
-	if (pair(a) != 0 || pair(b) != 0 || add(&sw, a[0], 40) != 0) {
+	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
+	    add(&sw, a[0], 40) != 0) {
 		CHECK(0, "stale: setup");
 		return;
 	}
@@ -836,7 +1036,7 @@ test_up_stale(void)
 	close(b[1]);
 
 	/* Down after the poll: a send down the trunk found its peer gone. */
-	if (pair(b) != 0 || add(&sw, b[0], 42) != 0) {
+	if (net_switch_pair(b) != 0 || add(&sw, b[0], 42) != 0) {
 		CHECK(0, "stale: setup 2");
 		return;
 	}
@@ -852,7 +1052,7 @@ test_up_stale(void)
 	net_switch_close(&sw);
 
 	/* Ready by poll, empty by recv: EAGAIN clears it, the port stays. */
-	if (pair(b) != 0 || add(&sw, b[0], 43) != 0) {
+	if (net_switch_pair(b) != 0 || add(&sw, b[0], 43) != 0) {
 		CHECK(0, "stale: setup 3");
 		return;
 	}
@@ -877,7 +1077,7 @@ test_round_robin(void)
 
 	net_switch_init(&sw);
 	for (i = 0; i < 3; i++) {
-		if (pair(sv[i]) != 0 ||
+		if (net_switch_pair(sv[i]) != 0 ||
 		    add(&sw, sv[i][0], (uint16_t)(61 + i)) != 0) {
 			CHECK(0, "rr: setup");
 			return;
@@ -929,7 +1129,7 @@ test_rate(void)
 
 	net_switch_init(&sw);
 	/* 1000 bytes a second, 100 at once. */
-	if (pair(a) != 0 || pair(b) != 0 ||
+	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
 	    net_switch_port_add(&sw, a[0], 70, 1000, 100, t) != 0) {
 		CHECK(0, "rate: setup");
 		return;
@@ -1016,7 +1216,7 @@ test_rate_zero(void)
 
 	net_switch_init(&sw);
 	/* 3000 bytes a second, 64 at once: one frame spends it all. */
-	if (pair(sv) != 0 ||
+	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 76, 3000, 64, T0) != 0) {
 		CHECK(0, "zero: setup");
 		return;
@@ -1038,7 +1238,7 @@ test_rate_zero(void)
 	close(sv[1]);
 
 	/* 29 bytes owed at 1500 B/s: 19.33 ms, rounded up to 20. */
-	if (pair(sv) != 0 ||
+	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 77, 1500, 100, T0) != 0) {
 		CHECK(0, "zero: setup 2");
 		return;
@@ -1055,7 +1255,7 @@ test_rate_zero(void)
 	 * 333333333.3 ns.  At 0 tokens, 333333333 ns on, the wait is a
 	 * nanosecond, never 0 -- 0 would read as no timeout, and spin.
 	 */
-	if (pair(sv) != 0 ||
+	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 79, 3, 64, T0) != 0) {
 		CHECK(0, "zero: setup 4");
 		return;
@@ -1071,7 +1271,7 @@ test_rate_zero(void)
 	 * The wait counts from the stamp: 29 bytes at 100 B/s is 290 ms
 	 * from it, and 9 ms later -- too little for a token -- 281 are left.
 	 */
-	if (pair(sv) != 0 ||
+	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 78, 100, 100, T0) != 0) {
 		CHECK(0, "zero: setup 3");
 		return;
@@ -1093,7 +1293,7 @@ test_rate_fraction(void)
 	int			sv[2], s, i;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 ||
+	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 75, 1500, 100000, T0) != 0) {
 		CHECK(0, "fraction: setup");
 		return;
@@ -1115,7 +1315,7 @@ test_rate_fraction(void)
 	close(sv[1]);
 
 	/* The largest rate, a second unclamped: rate * dt in 64 bits. */
-	if (pair(sv) != 0 || add(&sw, sv[0], 72) != 0) {
+	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 72) != 0) {
 		CHECK(0, "fraction: setup 2");
 		return;
 	}
@@ -1148,7 +1348,7 @@ test_down(void)
 	int			sv[2], s, i;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 || add(&sw, sv[0], 80) != 0) {
+	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 80) != 0) {
 		CHECK(0, "down: setup");
 		return;
 	}
@@ -1241,8 +1441,8 @@ test_down_gone(void)
 	/* SIGPIPE at its default: a SEQPACKET send raises none. */
 	(void)signal(SIGPIPE, SIG_DFL);
 	net_switch_init(&sw);
-	if (pair(a) != 0 || pair(b) != 0 || add(&sw, a[0], 90) != 0 ||
-	    add(&sw, b[0], 91) != 0) {
+	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
+	    add(&sw, a[0], 90) != 0 || add(&sw, b[0], 91) != 0) {
 		CHECK(0, "gone: setup");
 		return;
 	}
@@ -1275,7 +1475,7 @@ test_restart(void)
 	int			sv[2], keep = -1, i, ok = 1;
 
 	net_switch_init(&sw);
-	if (pair(sv) != 0 || (keep = dup(sv[0])) == -1 ||
+	if (net_switch_pair(sv) != 0 || (keep = dup(sv[0])) == -1 ||
 	    add(&sw, sv[0], 95) != 0) {
 		CHECK(0, "restart: setup");
 		return;
@@ -1302,6 +1502,8 @@ int
 main(void)
 {
 	fprintf(stderr, "=== net_switch ===\n");
+	test_pair();
+	test_pair_fails();
 	test_add_refused();
 	test_add();
 	test_add_passrights();
