@@ -20,15 +20,19 @@
  * partition children) plus a fake mounts file drive block_scan and
  * disk_resolve: the rules pick the right device, virtual and removable
  * devices are ignored, and a rule refuses a disk that already holds data
- * unless it is forced.  Links disk.c alone; the run sits under a
- * watchdog.
+ * unless it is forced; a disk's size is read from the same tree.  As
+ * root, on loop devices, disk_claim holds a free disk open and locked and
+ * refuses a held or locked one, and a partition is the held disk's only
+ * by the kernel.  Links disk.c alone; the run sits under a watchdog.
  */
 
 #include "installer/install.h"
 
+#include <sys/file.h>
 #include <sys/stat.h>
 
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -111,9 +115,9 @@ resolves_to(const char *rule, int force, const char *want)
 	return (ok);
 }
 
-/* The loop device and image the claim legs make, removed on every exit. */
+/* The loop devices and image the claim legs make, removed on every exit. */
 static char	claim_img[] = "/tmp/claim.XXXXXX";
-static char	claim_loop[64];
+static char	claim_loop[64], other_loop[64];
 
 static void
 claim_cleanup(void)
@@ -125,22 +129,50 @@ claim_cleanup(void)
 		(void)system(cmd);
 		claim_loop[0] = '\0';
 	}
+	if (other_loop[0] != '\0') {
+		(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'", other_loop);
+		(void)system(cmd);
+		other_loop[0] = '\0';
+	}
 	if (claim_img[sizeof(claim_img) - 7] != 'X')
 		(void)unlink(claim_img);
 }
 
+/* The image on a new loop device, its partitions scanned, into dev. */
+static void
+loop_on(char *dev, size_t cap)
+{
+	char	 cmd[128];
+	FILE	*pf;
+
+	(void)snprintf(cmd, sizeof(cmd), "losetup -fP --show '%s'", claim_img);
+	if ((pf = popen(cmd, "r")) == NULL || fgets(dev, (int)cap, pf) ==
+	    NULL) {
+		if (pf != NULL)
+			(void)pclose(pf);
+		errx(1, "losetup");
+	}
+	(void)pclose(pf);
+	dev[strcspn(dev, "\n")] = '\0';
+}
+
 /*
  * The kernel's word, as root on a partitioned loop device: free, it can
- * be claimed; held -- the whole disk, or (the usual case) one of its
- * partitions, the way a mount or swap holds it -- it cannot.  The holds
- * are exclusive claims that sysfs and the mounts file do not show.
+ * be claimed, and the claim is the disk held open and locked; held -- the
+ * whole disk, or (the usual case) one of its partitions, the way a mount
+ * or swap holds it -- or locked by another claim, it cannot.  The holds
+ * are exclusive claims that sysfs and the mounts file do not show.  Then
+ * a partition is the held disk's only by the kernel: its number and its
+ * parent, not its name -- the same image on a second loop device has a
+ * partition 1 that is not this disk's.
  */
 static void
 claim_legs(void)
 {
-	char	 cmd[256], part[80];
-	FILE	*pf;
-	int	 fd, hold;
+	struct stat	 d, h;
+	unsigned long long start = 0, size = 0;
+	char		 cmd[256], part[80], opart[80];
+	int		 fd, hold, c, c2, reg;
 
 	if (atexit(claim_cleanup) != 0)
 		err(1, "atexit");
@@ -148,29 +180,68 @@ claim_legs(void)
 		err(1, "mkstemp");
 	(void)close(fd);
 	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\n,\\n' | "
-	    "sfdisk -q '%s' > /dev/null && losetup -fP --show '%s'",
-	    claim_img, claim_img);
-	if ((pf = popen(cmd, "r")) == NULL ||
-	    fgets(claim_loop, sizeof(claim_loop), pf) == NULL) {
-		if (pf != NULL)
-			(void)pclose(pf);
-		errx(1, "sfdisk/losetup");
-	}
-	(void)pclose(pf);
-	claim_loop[strcspn(claim_loop, "\n")] = '\0';
+	    "sfdisk -q '%s' > /dev/null", claim_img);
+	if (system(cmd) != 0)
+		errx(1, "sfdisk");
+	loop_on(claim_loop, sizeof(claim_loop));
 	(void)snprintf(part, sizeof(part), "%sp1", claim_loop);
-	check(disk_claim(claim_loop) == 0, "a free loop device can be claimed");
+
+	c = disk_claim(claim_loop);
+	check(c >= 0 && fstat(c, &h) == 0 && stat(claim_loop, &d) == 0 &&
+	    h.st_rdev == d.st_rdev, "a free loop device is claimed: its fd");
+	if ((hold = open(claim_loop, O_RDONLY | O_CLOEXEC)) < 0)
+		err(1, "%s", claim_loop);
+	check(flock(hold, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK,
+	    "the claim holds the disk locked");
+	(void)close(hold);
+	check(disk_claim(claim_loop) == -1,
+	    "a disk another claim holds locked is refused");
+
+	check(disk_part_of(c, part, 1) == 1,
+	    "its partition 1 is the held disk's, by the kernel");
+	check(disk_part_of(c, part, 2) == 0,
+	    "its partition 1 is not the held disk's partition 2");
+	check(disk_part_of(c, claim_loop, 1) == 0 &&
+	    disk_part_of(c, "/dev/null", 1) == 0 &&
+	    disk_part_of(c, "/dev/swm-no-such-part", 1) == 0,
+	    "the disk itself, a char device, nothing: not partitions of it");
+	if ((reg = open(claim_img, O_RDONLY | O_CLOEXEC)) < 0)
+		err(1, "%s", claim_img);
+	check(disk_part_of(reg, part, 1) == 0,
+	    "a disk fd that is not a block device holds no partitions");
+	(void)close(reg);
+	loop_on(other_loop, sizeof(other_loop));
+	(void)snprintf(opart, sizeof(opart), "%sp1", other_loop);
+	check(disk_part_of(c, opart, 1) == 0,
+	    "another disk's partition 1 (the same image) is not the held one's");
+	check(disk_part_extent(claim_loop, part, &start, &size) == 0 &&
+	    start == 2048 && size > 0 && size < 32768,
+	    "partition 1's extent: its start and size, in sectors");
+	check(disk_part_extent(claim_loop, opart, &start, &size) == -1 &&
+	    disk_part_extent(claim_loop, claim_loop, &start, &size) == -1,
+	    "no extent for another disk's partition, or the disk itself");
+	check(disk_bytes(NULL, claim_loop) == 16 << 20,
+	    "the disk's size, from /sys/block");
+	(void)close(c);
+
+	c = disk_claim(claim_loop);
+	check(c >= 0, "released, it can be claimed again");
+	if (c >= 0)
+		(void)close(c);
 	if ((hold = open(claim_loop, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", claim_loop);
 	check(disk_claim(claim_loop) == -1,
 	    "a disk the kernel holds (an exclusive claim) is refused");
 	(void)close(hold);
-	check(disk_claim(claim_loop) == 0, "released, it can be claimed again");
 	if ((hold = open(part, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", part);
 	check(disk_claim(claim_loop) == -1,
 	    "a disk whose partition the kernel holds is refused");
 	(void)close(hold);
+	c2 = disk_claim(other_loop);
+	check(c2 >= 0, "the second loop device on the image is its own disk");
+	if (c2 >= 0)
+		(void)close(c2);
 	claim_cleanup();
 }
 
@@ -203,6 +274,14 @@ main(void)
 	mkdev("sda",     "2147483648", "0", NULL);	/* 1 TiB   */
 	mkdev("sdb",     "30000000",   "1", NULL);	/* USB, removable */
 	mkdev("loop0",   "20000",      "0", NULL);	/* virtual */
+
+	/* --- a disk's size, read where disk_resolve read it --- */
+	check(disk_bytes(sysroot, "/dev/sda") == 2147483648ULL * 512,
+	    "a disk's size comes from the sysfs the rule read (a fixture)");
+	check(disk_bytes(sysroot, "/dev/sdq") == 0 &&
+	    disk_bytes(sysroot, "/dev/../sda") == 0 &&
+	    disk_bytes(sysroot, "sda") == 0,
+	    "no size for a disk not there, a path out of /dev, a bare name");
 
 	/* --- block_scan lists the removable, flagged, and not the virtual --- */
 	{

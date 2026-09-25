@@ -18,7 +18,7 @@
  * swmtool fill -- what goes into a world's images, run by provision on
  * each image while it is mounted (its mount path the last word).
  *
- *   swmtool fill root <repo> <agent> <session> <sets> <mnt>
+ *   swmtool fill root <repo> <agent> <session> <sets> <home|nohome> <mnt>
  *	A world root: the Void base, the session essentials and the
  *	world's package sets from repo, and the locale -- one embedded
  *	script, packages_script, the tools we cannot link -- and in C the
@@ -36,6 +36,9 @@
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
+
+#include <linux/openat2.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -70,7 +73,7 @@ static void
 fill_usage(void)
 {
 	fprintf(stderr, "usage: swmtool fill root <repo> <agent> <session> "
-	    "<sets> <mnt>\n"
+	    "<sets> <home|nohome> <mnt>\n"
 	    "       swmtool fill home <uid> <mnt>\n");
 }
 
@@ -87,21 +90,70 @@ under(char *buf, size_t cap, const char *mnt, const char *rel)
 	return (0);
 }
 
-/* Write len bytes of buf to a new file path, mode.  0, or -1. */
+/*
+ * The directory rel under the image root rootfd, opened never through a
+ * link: a link a package laid in the image could otherwise send a write
+ * out of it, to the installer's own files.  The fd, or -1 (errno kept).
+ */
 static int
-write_file_at(const char *path, const void *buf, size_t len, mode_t mode)
+dir_in(int rootfd, const char *rel)
+{
+	struct open_how	how;
+
+	memset(&how, 0, sizeof(how));
+	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+	    RESOLVE_NO_MAGICLINKS;
+	return ((int)syscall(SYS_openat2, rootfd, rel, &how, sizeof(how)));
+}
+
+/* mkdir -p of rel under rootfd, a new directory 0755, never via a link. */
+static int
+dirs_in(int rootfd, const char *rel)
+{
+	char	buf[PATH_MAX], *c, *next;
+	int	fd, sub;
+
+	if (strlen(rel) >= sizeof(buf) || (fd = dup(rootfd)) < 0) {
+		warnx("%s: too long, or no fd", rel);
+		return (-1);
+	}
+	memcpy(buf, rel, strlen(rel) + 1);
+	for (c = buf; c != NULL; c = next) {
+		if ((next = strchr(c, '/')) != NULL)
+			*next++ = '\0';
+		if ((mkdirat(fd, c, 0755) != 0 && errno != EEXIST) ||
+		    (sub = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0) {
+			warn("%s in the image", rel);
+			(void)close(fd);
+			return (-1);
+		}
+		(void)close(fd);
+		fd = sub;
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/* len bytes of buf to name in the directory dirfd, mode, never via a link. */
+static int
+file_at(int dirfd, const char *name, const void *buf, size_t len, mode_t mode)
 {
 	int	fd;
 
-	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
-	    O_CLOEXEC, mode)) < 0) {
-		warn("%s", path);
+	if ((fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_NOFOLLOW | O_CLOEXEC, mode)) < 0) {
+		warn("%s in the image", name);
 		return (-1);
 	}
-	if (write(fd, buf, len) != (ssize_t)len || fchmod(fd, mode) != 0 ||
-	    close(fd) != 0) {
-		warn("%s", path);
+	if (write(fd, buf, len) != (ssize_t)len || fchmod(fd, mode) != 0) {
+		warn("%s in the image", name);
 		(void)close(fd);
+		return (-1);
+	}
+	if (close(fd) != 0) {
+		warn("%s in the image", name);
 		return (-1);
 	}
 	return (0);
@@ -187,14 +239,18 @@ out:
 
 /* The locale the packages script generated, the default. */
 static int
-root_locale(const char *mnt)
+root_locale(int rootfd)
 {
 	const char	*conf = "LANG=" FILL_LOCALE "\nLC_COLLATE=C\n";
-	char		 path[PATH_MAX];
+	int		 etc, rc;
 
-	if (under(path, sizeof(path), mnt, "etc/locale.conf") != 0)
+	if ((etc = dir_in(rootfd, "etc")) < 0) {
+		warn("etc in the image");
 		return (-1);
-	return (write_file_at(path, conf, strlen(conf), 0644));
+	}
+	rc = file_at(etc, "locale.conf", conf, strlen(conf), 0644);
+	(void)close(etc);
+	return (rc);
 }
 
 /*
@@ -202,7 +258,7 @@ root_locale(const char *mnt)
  * the resolver file there for the dom0's to be bound over.
  */
 static int
-root_desktop(const char *mnt)
+root_desktop(int rootfd)
 {
 	static const char *const	nobitmaps[] = { "70-no-bitmaps.conf",
 	    "70-no-bitmaps-and-emoji.conf", "70-no-bitmaps-except-emoji.conf" };
@@ -212,74 +268,74 @@ root_desktop(const char *mnt)
 	    "\n"
 	    "[scrollback]\n"
 	    "lines=10000\n";
-	char		 confd[PATH_MAX], path[PATH_MAX];
 	struct stat	 sb;
 	size_t		 i;
+	int		 d, rc;
 
-	if (under(confd, sizeof(confd), mnt, "etc/fonts/conf.d") != 0)
-		return (-1);
-	if (stat(confd, &sb) == 0 && S_ISDIR(sb.st_mode)) {
+	if ((d = dir_in(rootfd, "etc/fonts/conf.d")) >= 0) {
 		for (i = 0; i < sizeof(nobitmaps) / sizeof(nobitmaps[0]); i++)
-			if (under(path, sizeof(path), confd, nobitmaps[i]) ==
-			    0)
-				(void)unlink(path);
-		if (under(path, sizeof(path), confd, "70-yes-bitmaps.conf") !=
-		    0)
-			return (-1);
-		(void)unlink(path);
-		if (symlink("../../../usr/share/fontconfig/conf.avail/"
-		    "70-yes-bitmaps.conf", path) != 0) {
-			warn("%s", path);
+			(void)unlinkat(d, nobitmaps[i], 0);
+		(void)unlinkat(d, "70-yes-bitmaps.conf", 0);
+		rc = symlinkat("../../../usr/share/fontconfig/conf.avail/"
+		    "70-yes-bitmaps.conf", d, "70-yes-bitmaps.conf");
+		(void)close(d);
+		if (rc != 0) {
+			warn("70-yes-bitmaps.conf in the image");
 			return (-1);
 		}
+	} else if (errno != ENOENT) {
+		warn("etc/fonts/conf.d in the image");
+		return (-1);
 	}
-	if (under(path, sizeof(path), mnt, "etc/xdg/foot") != 0 ||
-	    mkdirs(path, 0755) != 0 ||
-	    under(path, sizeof(path), mnt, "etc/xdg/foot/foot.ini") != 0 ||
-	    write_file_at(path, foot, strlen(foot), 0644) != 0)
+	if (dirs_in(rootfd, "etc/xdg/foot") != 0 ||
+	    (d = dir_in(rootfd, "etc/xdg/foot")) < 0)
 		return (-1);
-	if (under(path, sizeof(path), mnt, "etc/resolv.conf") != 0)
+	rc = file_at(d, "foot.ini", foot, strlen(foot), 0644);
+	(void)close(d);
+	if (rc != 0 || (d = dir_in(rootfd, "etc")) < 0)
 		return (-1);
-	if (lstat(path, &sb) != 0 && write_file_at(path, "", 0, 0644) != 0)
-		return (-1);
-	return (0);
+	if (fstatat(d, "resolv.conf", &sb, AT_SYMLINK_NOFOLLOW) != 0)
+		rc = file_at(d, "resolv.conf", "", 0, 0644);
+	(void)close(d);
+	return (rc);
 }
 
 /*
  * The session's own: the root 0755 (the session's uid traverses it), the
- * mount points a read-only root cannot make at run time (pivot_root's
- * .old_root, the agent's directory, the home's), and the agent.
+ * mount points a read-only root cannot make at run time -- pivot_root's
+ * .old_root, the agent's directory, and, for a world with a home image,
+ * the home's (a VM world's home is its guest's own, made by it) -- and
+ * the agent.
  */
 static int
-root_session(const char *mnt, const char *agent, const char *session)
+root_session(int rootfd, const char *agent, const char *session, int home)
 {
-	char	path[PATH_MAX], home[PATH_MAX];
+	char	rel[PATH_MAX];
+	int	d, rc;
 
-	if (chmod(mnt, 0755) != 0) {
-		warn("chmod %s", mnt);
+	if (fchmod(rootfd, 0755) != 0) {
+		warn("the image's root");
 		return (-1);
 	}
-	if (snprintf(home, sizeof(home), "home/%s", session) >=
-	    (int)sizeof(home))
+	(void)snprintf(rel, sizeof(rel), "home/%s", session);
+	if (dirs_in(rootfd, ".old_root") != 0 ||
+	    (home && dirs_in(rootfd, rel) != 0) ||
+	    dirs_in(rootfd, "opt/scrotwmd") != 0 ||
+	    (d = dir_in(rootfd, "opt/scrotwmd")) < 0)
 		return (-1);
-	if (under(path, sizeof(path), mnt, ".old_root") != 0 ||
-	    mkdirs(path, 0755) != 0 ||
-	    under(path, sizeof(path), mnt, home) != 0 ||
-	    mkdirs(path, 0755) != 0 ||
-	    under(path, sizeof(path), mnt, "opt/scrotwmd") != 0 ||
-	    mkdirs(path, 0755) != 0 ||
-	    under(path, sizeof(path), mnt, "opt/scrotwmd/scrotwmd") != 0)
-		return (-1);
-	return (copy_file(agent, path, 0755));
+	rc = copy_file(agent, d, "scrotwmd", 0755);
+	(void)close(d);
+	return (rc);
 }
 
 /* A world root. */
 static int
 fill_root(int argc, char **argv)
 {
-	const char	*repo, *agent, *session, *sets, *mnt;
+	const char	*repo, *agent, *session, *sets, *home, *mnt;
+	int		 rootfd, rc;
 
-	if (argc != 6) {
+	if (argc != 7) {
 		fill_usage();
 		return (2);
 	}
@@ -287,19 +343,36 @@ fill_root(int argc, char **argv)
 	agent = argv[2];
 	session = argv[3];
 	sets = argv[4];
-	mnt = argv[5];
+	home = argv[5];
+	mnt = argv[6];
 	if (mnt[0] != '/' || agent[0] != '/' ||
 	    !answer_valid_world_name(session) ||
 	    !answer_valid("world_packages", sets) ||
-	    !answer_valid("repo", repo)) {
+	    !answer_valid("repo", repo) ||
+	    (strcmp(home, "home") != 0 && strcmp(home, "nohome") != 0)) {
 		warnx("fill root: a repo, an agent and a mount by absolute "
-		    "path, a world name and its package sets");
+		    "path, a world name, its package sets, home or nohome");
 		return (2);
 	}
-	if (root_packages(repo, sets, mnt) != 0 ||
-	    root_locale(mnt) != 0 || root_desktop(mnt) != 0 ||
-	    root_session(mnt, agent, session) != 0)
+	if (root_packages(repo, sets, mnt) != 0)
 		return (1);
+	if ((rootfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", mnt);
+		return (1);
+	}
+	rc = fill_root_files(rootfd, agent, session, strcmp(home, "home") ==
+	    0) != 0 ? 1 : 0;
+	(void)close(rootfd);
+	return (rc);
+}
+
+int
+fill_root_files(int rootfd, const char *agent, const char *session, int home)
+{
+	if (root_locale(rootfd) != 0 || root_desktop(rootfd) != 0 ||
+	    root_session(rootfd, agent, session, home) != 0)
+		return (-1);
 	return (0);
 }
 
@@ -336,7 +409,7 @@ copy_tree(const char *from, const char *to, uid_t uid)
 			    copy_tree(src, dst, uid) != 0)
 				rc = -1;
 		} else if (S_ISREG(sb.st_mode)) {
-			rc = copy_file(src, dst, sb.st_mode & 0777);
+			rc = copy_file(src, AT_FDCWD, dst, sb.st_mode & 0777);
 		} else if (S_ISLNK(sb.st_mode)) {
 			if ((n = readlink(src, link, sizeof(link) - 1)) < 0) {
 				rc = -1;

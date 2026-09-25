@@ -195,8 +195,8 @@ $(B)/test_provision: test_provision.c ../installer/provision.c ../installer/exec
 # makes is signed with that key by mkkeys -r.
 include ../lib/libkeys/release.mk
 APPLIANCE_TEST_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)' -DAPPLIANCE_RELEASE_PK_IS_TEST
-APPLIANCE_SRCS = ../installer/appliance.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c
-$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys
+APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c
+$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).

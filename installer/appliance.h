@@ -38,14 +38,21 @@
 
 /* The session uid every world's session runs as (session_uid). */
 #define APPLIANCE_SESSION_UID	500001
-/* A root and a home: thin, so only what is written takes room. */
-#define APPLIANCE_ROOT_BYTES	(8ULL << 30)
-#define APPLIANCE_HOME_BYTES	(8ULL << 30)
+/*
+ * The least room swmdata must have: its LUKS2 header and the smallest
+ * image.  Every image is thin, as large as swmdata itself, growing only as
+ * it is written, so nothing more is reserved.
+ */
+#define APPLIANCE_SWMDATA_MIN_BYTES	(PROVISION_IMAGE_MIN_BYTES + (64ULL << 20))
+/* The smallest swap there is: under it, none. */
+#define APPLIANCE_SWAP_MIN_MIB	256
 /*
  * The smallest ESP: room for an update to write every slot's new blobs
  * beside the old before it removes them, and for the firmware blobs to come.
  */
 #define APPLIANCE_ESP_MIN_MIB	1024
+/* An old partition 1 is shredded up to this much: an ESP, not a disk. */
+#define APPLIANCE_SHRED_MAX_BYTES	(4ULL << 30)
 
 struct appliance_media {
 	char		*stub;		/* its path */
@@ -56,8 +63,21 @@ struct appliance_media {
 	char		*keymap;
 };
 
+/*
+ * Where and what: the disk, its size and the machine's RAM, the ESP's
+ * mount point, and the fill's argv[0] (swmtool, or a test's stand-in).
+ */
+struct appliance_target {
+	const char		*disk;
+	unsigned long long	 disk_bytes;
+	unsigned long long	 ram_bytes;
+	const char		*esp;
+	const char		*fill;
+};
+
 struct appliance {
 	struct appliance_media	 media;
+	struct appliance_disk	 layout;
 	struct prov_install	 in;
 	struct prov_world	 world[PROV_WORLDS_MAX];
 	struct prov_image	 image[PROVISION_IMAGES_MAX];
@@ -71,36 +91,52 @@ struct appliance {
 	char			*label[PROVISION_IMAGES_MAX];
 	char			**fill[PROVISION_IMAGES_MAX];
 	char			*disk;		/* the disk the gates passed */
+	int			 diskfd;	/* it, held (disk_claim), or -1 */
 	char			*espdev;	/* its partition 1 */
 	char			*esp;		/* where it mounts */
-	char			*swmdata;	/* its partition 2 */
+	char			*swapdev;	/* partition 2, or NULL */
+	char			*swmdata;	/* partition 3, or 2 with no swap */
 };
 
 /*
  * Read the release directory dir into m: the stub and the agent (paths,
  * checked to be regular files, the agent executable), the signed image and
  * the keymap (one layout name).  The key the image is checked against is
- * built in (RELEASE_KEY); a swmtool built with none refuses here.  0, or -1 with the reason on stderr.
+ * built in (RELEASE_KEY); a swmtool built with none refuses here.  0, or
+ * -1 with the reason on stderr.
  */
 int	appliance_media(const char *dir, struct appliance_media *m);
 
 /*
- * Build a's provision input from ans (a dom0 with worlds) and a->media for
- * disk -- its partition 1 the ESP, mounted at esp, its partition 2
- * swmdata -- each image filled by fill (swmtool fill, or a test's stand-in,
- * as argv[0]).  Refused: an answer keyboard other than the media's keymap,
- * a timezone other than UTC, a repo that is not https or a local path.  No
- * password yet (appliance_passwords).  0, or -1 with the reason on stderr.
+ * The keymap the release directory dir says its image carries (one layout
+ * name, by the answer's rule).  Caller frees; NULL with the reason said.
  */
-int	appliance_compute(const struct install_answer *ans, const char *disk,
-	    const char *esp, const char *fill, struct appliance *a);
+char	*appliance_keymap(const char *dir);
+
+/*
+ * Build a's provision input from ans (a dom0 with worlds) and a->media for
+ * t: the disk laid out (a->layout) -- the ESP (appliance_esp_mib), swap
+ * (ans->swap; auto: RAM and a tenth, rounded up to a GiB, at most an
+ * eighth of the disk, none under APPLIANCE_SWAP_MIN_MIB), swmdata the
+ * rest -- and its old partition 1, if any, to shred; each image thin,
+ * filled by t->fill.  Refused: an answer keyboard other than the media's
+ * keymap, a timezone other than UTC, a repo that is not https or a local
+ * path, a disk with no room for swmdata.  No password yet
+ * (appliance_passwords).  0, or -1 with the reason on stderr.
+ */
+int	appliance_compute(const struct install_answer *ans,
+	    const struct appliance_target *t, struct appliance *a);
+
+/* The machine's RAM in bytes (MemTotal), or 0 if it cannot be read. */
+unsigned long long	appliance_ram(void);
 
 /*
  * Each slot's password: from file (lines "username password", bound by
  * name: a missing, extra, unknown or repeated name is refused; the file a
- * regular one no other user can read), or else, unless batch and when
- * stdin is a terminal, asked twice with echo off.  Each is kept in locked
- * memory until appliance_free.  Errors name a line or a slot by number,
+ * regular one of the installer's own no other user can read), or else,
+ * unless batch and when stdin is a terminal, asked twice with echo off.
+ * Each is kept in locked memory; provision wipes it once keys.wrap is
+ * built, appliance_free again.  Errors name a line or a slot by number,
  * never a username.  0, or -1.
  */
 int	appliance_passwords(struct appliance *a, const char *file, int batch);
@@ -110,16 +146,25 @@ unsigned long	appliance_esp_mib(const struct appliance *a);
 
 /*
  * The plan's lay-down, a STEP_CALL, arg a struct appliance: in a mount
- * namespace of its own, the partitions proved the disk's, the ESP mounted,
- * provision, then the stub at \EFI\BOOT\BOOTX64.EFI -- last, so a failed
- * install never boots -- and the ESP unmounted.  0, or -1.
+ * namespace of its own, the partitions proved the held disk's, every
+ * image sized to swmdata (thin), the ESP mounted, provision, then the stub
+ * at \EFI\BOOT\BOOTX64.EFI -- last, so a failed install never boots -- the
+ * ESP unmounted and its device flushed.  0, or -1.
  */
-int	appliance_laydown(const void *arg);
+int	appliance_laydown(void *arg);
 
 /* Free a, wiping every password and config first. */
 void	appliance_free(struct appliance *a);
 
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);
+/*
+ * A world root's own files, once its packages are in, under the root open
+ * as rootfd and never through a link in it: the locale, the desktop's
+ * fonts and foot, the resolver file, the root 0755, .old_root, the home's
+ * mount point when home, the agent.  0, or -1 with the reason on stderr.
+ */
+int	fill_root_files(int rootfd, const char *agent, const char *session,
+	    int home);
 
 #endif /* SWMTOOL_APPLIANCE_H */

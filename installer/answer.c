@@ -175,6 +175,23 @@ v_yesno(const char *s)
 	return (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0 ? 0 : -1);
 }
 
+/*
+ * swap (a dom0 with worlds): "auto" (RAM at install, and a tenth, capped),
+ * "none", or a size: digits and M or G, 1 to 6 digits.
+ */
+static int
+v_swap(const char *s)
+{
+	size_t	n;
+
+	if (strcmp(s, "auto") == 0 || strcmp(s, "none") == 0)
+		return (0);
+	for (n = 0; s[n] >= '0' && s[n] <= '9'; n++)
+		;
+	return (n >= 1 && n <= 6 && s[0] != '0' &&
+	    (s[n] == 'M' || s[n] == 'G') && s[n + 1] == '\0' ? 0 : -1);
+}
+
 /* session: which default session bits.sh generates -- "host" or "container". */
 static int
 v_session(const char *s)
@@ -433,6 +450,7 @@ static const struct field fields[] = {
 	{ "gateway",		offsetof(struct install_answer, gateway),	0, v_host },
 	{ "dns",		offsetof(struct install_answer, dns),		0, v_dns },
 	{ "allow_hotplug",	offsetof(struct install_answer, allow_hotplug),	0, v_yesno },
+	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
 	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
 };
@@ -810,6 +828,14 @@ answer_parse(const char *path, struct install_answer *ans)
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
 	answer_default(&ans->allow_hotplug, "no");
+	/* Swap is the appliance's: partition 2 of its disk, or none. */
+	if (ans->swap != NULL && !(dom0 && ans->nworld > 0)) {
+		warnx("%s: swap is for a dom0 with worlds", path);
+		answer_free(ans);
+		return (-1);
+	}
+	if (dom0 && ans->nworld > 0)
+		answer_default(&ans->swap, "auto");
 
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");
@@ -853,6 +879,7 @@ answer_free(struct install_answer *ans)
 	free(ans->gateway);
 	free(ans->dns);
 	free(ans->allow_hotplug);
+	free(ans->swap);
 	free(ans->packages);
 	for (i = 0; i < ans->nworld; i++) {
 		free(ans->world[i].name);

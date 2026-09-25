@@ -30,6 +30,10 @@
 
 #include "installer/install.h"
 
+/* Tries, 100 ms apart, to lock a claimed disk (udev holds it briefly). */
+#define DISK_LOCK_TRIES	50
+
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -42,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static char *
@@ -405,7 +410,9 @@ disk_is_block(const char *path)
 int
 disk_claim(const char *path)
 {
-	int	fd;
+	struct stat	probe, held;
+	struct timespec	ts = { 0, 100000000 };
+	int		fd, i;
 
 	/*
 	 * The kernel's own answer to "is it in use": an exclusive open fails
@@ -421,33 +428,101 @@ disk_claim(const char *path)
 			warn("disk %s", path);
 		return (-1);
 	}
+	if (fstat(fd, &probe) != 0) {
+		warn("disk %s", path);
+		(void)close(fd);
+		return (-1);
+	}
 	(void)close(fd);
-	return (0);
+	/*
+	 * Then held to the end of the install, plain -- an exclusive hold
+	 * would fail sfdisk's re-read of the table (BLKRRPART) -- so the disk
+	 * cannot go and its name be given to another while it is laid down;
+	 * and locked, so udev leaves its table alone meanwhile (it skips the
+	 * events of a disk someone holds locked).
+	 */
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    fstat(fd, &held) != 0 || held.st_rdev != probe.st_rdev) {
+		warnx("disk %s: not the disk it was a moment ago", path);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	for (i = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; i++) {
+		if (errno != EWOULDBLOCK || i == DISK_LOCK_TRIES) {
+			warn("lock disk %s", path);
+			(void)close(fd);
+			return (-1);
+		}
+		(void)nanosleep(&ts, NULL);
+	}
+	return (fd);
 }
 
-int
-disk_part_of(const char *disk, const char *part, int n)
+/*
+ * Is part partition n of the disk whose device number is disk, by the
+ * kernel: a block device whose sysfs entry, put in dir, says it is
+ * partition n and whose parent is disk?  A name is only a string
+ * (nvme0n1p1, sda1, loop0p1), and a stale node would pass a name check.
+ */
+static int
+part_sysfs(dev_t disk, const char *part, int n, char *dir, size_t cap)
 {
-	struct stat	d, p;
-	char		dir[64], parent[32], want[32];
+	struct stat	p;
+	char		parent[32], want[32];
 
-	/*
-	 * By the kernel, not by the name: part is a block device whose sysfs
-	 * entry says it is partition n and whose parent is disk's device
-	 * number.  A name is only a string (nvme0n1p1, sda1, loop0p1), and a
-	 * stale node or a renumbered disk would pass a name check.
-	 */
-	if (stat(disk, &d) != 0 || !S_ISBLK(d.st_mode) ||
-	    stat(part, &p) != 0 || !S_ISBLK(p.st_mode))
+	if (stat(part, &p) != 0 || !S_ISBLK(p.st_mode))
 		return (0);
-	(void)snprintf(dir, sizeof(dir), "/sys/dev/block/%u:%u",
-	    major(p.st_rdev), minor(p.st_rdev));
+	(void)snprintf(dir, cap, "/sys/dev/block/%u:%u", major(p.st_rdev),
+	    minor(p.st_rdev));
 	if (read_ull(dir, "partition") != (unsigned long long)n)
 		return (0);
 	read_str(dir, "../dev", parent, sizeof(parent));
-	(void)snprintf(want, sizeof(want), "%u:%u", major(d.st_rdev),
-	    minor(d.st_rdev));
+	(void)snprintf(want, sizeof(want), "%u:%u", major(disk), minor(disk));
 	return (strcmp(parent, want) == 0);
+}
+
+int
+disk_part_of(int diskfd, const char *part, int n)
+{
+	struct stat	d;
+	char		dir[64];
+
+	/*
+	 * The disk held open as diskfd: the one the gates passed, which
+	 * cannot have gone while it is held.
+	 */
+	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode))
+		return (0);
+	return (part_sysfs(d.st_rdev, part, n, dir, sizeof(dir)));
+}
+
+unsigned long long
+disk_bytes(const char *sysroot, const char *path)
+{
+	char	dir[PATH_MAX];
+
+	/* Where disk_resolve read it: /sys/block, or the fixture. */
+	if (strncmp(path, "/dev/", 5) != 0 || strchr(path + 5, '/') != NULL ||
+	    snprintf(dir, sizeof(dir), "%s/%s", sysroot != NULL ? sysroot :
+	    "/sys/block", path + 5) >= (int)sizeof(dir))
+		return (0);
+	return (read_ull(dir, "size") * 512);
+}
+
+int
+disk_part_extent(const char *disk, const char *part, unsigned long long *start,
+    unsigned long long *size)
+{
+	struct stat	d;
+	char		dir[64];
+
+	if (stat(disk, &d) != 0 || !S_ISBLK(d.st_mode) ||
+	    !part_sysfs(d.st_rdev, part, 1, dir, sizeof(dir)))
+		return (-1);
+	*start = read_ull(dir, "start");
+	*size = read_ull(dir, "size");
+	return (*size != 0 ? 0 : -1);
 }
 
 int

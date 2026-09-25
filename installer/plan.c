@@ -605,40 +605,72 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 /*
  * The appliance's disk, one command (sh -c, embedded: no file to change
- * under us): <disk> <esp-mib> <esp> <swmdata>.  A GPT with the ESP and
- * swmdata the rest, every partition's old start wiped (a rerun must not
- * find a stale LUKS header), the kernel's nodes for both waited for, the
- * ESP made vfat.  swmdata is left bare: provision formats it.
+ * under us), run with PATH its whole environment:
+ *   <disk> <esp-mib> <swap-mib> <shred-start> <shred-len> <esp> <swap|->
+ *   <swmdata>
+ * First the old partition 1 is zeroed (its keys.wrap and sealed disk key
+ * would still open the old install: sfdisk and mkfs erase signatures
+ * only).  Then the GPT -- the ESP, swap when there is some, swmdata the
+ * rest -- every old partition start wiped, udev let settle, the new nodes
+ * waited for.  The ESP is zeroed and made vfat.  Swap is filled with
+ * ciphertext under a key read from /dev/urandom and never kept, so what is
+ * used and what is not look alike.  swmdata is left bare: provision
+ * formats it.
  */
 static const char	disk_script[] =
 	"set -eu\n"
-	"printf 'label: gpt\\nstart=1MiB, size=%sMiB, type=uefi, "
-	"name=\"EFI System\"\\ntype=linux, name=\"" INSTALL_LABEL_SWMDATA
-	"\"\\n' \"$2\" |\n"
-	"    sfdisk --quiet --wipe always --wipe-partitions always \"$1\"\n"
+	"disk=$1 esp_mib=$2 swap_mib=$3 shred_start=$4 shred_len=$5\n"
+	"esp=$6 swap=$7 swmdata=$8\n"
+	"[ \"$shred_len\" -eq 0 ] ||\n"
+	"    blkdiscard -z -o $((shred_start * 512)) -l $((shred_len * 512)) "
+	"\"$disk\"\n"
+	"{\n"
+	"\tprintf 'label: gpt\\n'\n"
+	"\tprintf 'start=1MiB, size=%sMiB, type=uefi, name=\"EFI System\"\\n' "
+	"\"$esp_mib\"\n"
+	"\t[ \"$swap_mib\" -eq 0 ] ||\n"
+	"\t    printf 'size=%sMiB, type=swap, name=\"swap\"\\n' \"$swap_mib\"\n"
+	"\tprintf 'type=linux, name=\"" INSTALL_LABEL_SWMDATA "\"\\n'\n"
+	"} | sfdisk --quiet --wipe always --wipe-partitions always \"$disk\"\n"
+	"udevadm settle 2>/dev/null || :\n"
 	"_i=0\n"
-	"until [ -b \"$3\" ] && [ -b \"$4\" ]; do\n"
-	"\t[ $_i -lt 50 ] || { echo \"$3, $4: never appeared\" >&2; "
+	"until [ -b \"$esp\" ] && [ -b \"$swmdata\" ] &&\n"
+	"    { [ \"$swap\" = - ] || [ -b \"$swap\" ]; }; do\n"
+	"\t[ $_i -lt 50 ] || { echo \"the partitions never appeared\" >&2; "
 	"exit 1; }\n"
-	"\tudevadm settle 2>/dev/null || :\n"
 	"\tsleep 0.2\n"
 	"\t_i=$((_i + 1))\n"
 	"done\n"
-	"mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP " \"$3\" >/dev/null\n";
+	"blkdiscard -z \"$esp\"\n"
+	"mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP " \"$esp\" >/dev/null\n"
+	"[ \"$swap\" = - ] && exit 0\n"
+	"cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 "
+	"--key-file /dev/urandom --keyfile-size 64 \"$swap\" swmfill-$$\n"
+	"blkdiscard -z /dev/mapper/swmfill-$$ ||\n"
+	"    { cryptsetup close swmfill-$$; exit 1; }\n"
+	"cryptsetup close swmfill-$$\n";
 
 int
-plan_appliance(const char *disk, unsigned long esp_mib, const char *what,
-    int (*call)(const void *), const void *arg, struct plan *p)
+plan_appliance(const char *disk, const struct appliance_disk *d,
+    const char *what, int (*call)(void *), void *arg, struct plan *p)
 {
 	char		*esp = part_name(disk, 1);
-	char		*swmdata = part_name(disk, 2);
-	char		*mib = xasprintf("%lu", esp_mib);
+	char		*swap = d->swap_mib != 0 ? part_name(disk, 2) :
+			    xstrdup("-");
+	char		*swmdata = part_name(disk, d->swap_mib != 0 ? 3 : 2);
+	char		*mib = xasprintf("%lu", d->esp_mib);
+	char		*smib = xasprintf("%lu", d->swap_mib);
+	char		*sstart = xasprintf("%llu", d->shred_start);
+	char		*slen = xasprintf("%llu", d->shred_len);
 	struct step	*s;
 
 	memset(p, 0, sizeof(*p));
-	step_cmd(p, "the disk: GPT (ESP + swmdata), the ESP vfat", NULL,
-	    "sh", "-c", disk_script, "disk", disk, mib, esp, swmdata,
-	    (char *)NULL);
+	step_cmd(p, d->swap_mib != 0 ?
+	    "the disk: GPT (ESP, swap, swmdata), the ESP vfat, swap filled" :
+	    "the disk: GPT (ESP, swmdata), the ESP vfat", NULL,
+	    "sh", "-c", disk_script, "disk", disk, mib, smib, sstart, slen,
+	    esp, swap, swmdata, (char *)NULL);
+	p->step[p->n - 1].clean = 1;
 
 	/* The rest is one call, in C: the worlds, keys.wrap, the stub last. */
 	s = plan_push(p);
@@ -648,11 +680,14 @@ plan_appliance(const char *disk, unsigned long esp_mib, const char *what,
 	s->arg = arg;
 
 	free(esp);
+	free(swap);
 	free(swmdata);
 	free(mib);
+	free(smib);
+	free(sstart);
+	free(slen);
 	return (0);
 }
-
 
 void
 plan_render(const struct plan *p, FILE *out)

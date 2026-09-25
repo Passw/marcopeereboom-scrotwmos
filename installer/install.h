@@ -92,6 +92,8 @@ struct install_answer {
 	char	*dns;		/* static: "192.168.1.1" or "a,b"	*/
 	char	*allow_hotplug;	/* "yes"/"no" (default no): devices after
 				   boot, input and NICs alike		*/
+	char	*swap;		/* dom0 with worlds: "auto" (default), "none",
+				   or a size, "8G"/"512M"		*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -104,6 +106,12 @@ struct install_answer {
  */
 /* Does value pass key's check?  key is any answer key, world keys too. */
 int	answer_valid(const char *key, const char *value);
+/*
+ * A path beside this binary, <its directory>/<rel> -- the release
+ * directory is exe_near("../release") -- or, rel NULL, the binary itself.
+ * Caller frees; NULL if /proc cannot say.
+ */
+char	*exe_near(const char *rel);
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
 /* Is gateway another host on the subnet of address (a CIDR)? */
@@ -168,8 +176,9 @@ struct step {
 	int		  retries;	/* STEP_CMD: extra tries on failure */
 	int		  ignore_fail;	/* STEP_CMD: a non-zero exit is not fatal */
 	int		  secret;	/* input holds a secret: wipe on free */
-	int		(*call)(const void *);	/* STEP_CALL */
-	const void	 *arg;		/* STEP_CALL: the caller's, not freed */
+	int		  clean;	/* STEP_CMD: PATH its whole environment */
+	int		(*call)(void *);	/* STEP_CALL */
+	void		 *arg;		/* STEP_CALL: the caller's, not freed */
 };
 
 struct plan {
@@ -196,14 +205,28 @@ int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *luks_uuid, struct plan *plan);
 
 /*
- * The appliance's plan (a dom0 with worlds) onto a blank disk: a GPT with an
- * ESP of esp_mib and a bare swmdata partition (part_name(disk, 2)), the ESP
- * formatted -- one embedded script -- then call(arg), labelled what, which
- * lays the rest down in C (appliance_laydown: provision, keys.wrap, the stub
+ * The appliance's disk (a dom0 with worlds): an ESP of esp_mib, a swap
+ * partition of swap_mib when there is one (0: none), swmdata the rest;
+ * and the old partition 1 to shred first, shred_start and shred_len in
+ * 512-byte sectors (len 0: none).
+ */
+struct appliance_disk {
+	unsigned long		 esp_mib;
+	unsigned long		 swap_mib;
+	unsigned long long	 shred_start;
+	unsigned long long	 shred_len;
+};
+
+/*
+ * The appliance's plan onto a disk: one embedded script lays the disk out
+ * as d says -- the old partition 1 shredded, the GPT written, the swap
+ * partition filled with ciphertext under a key thrown away, the ESP zeroed
+ * and made vfat, swmdata left bare -- then call(arg), labelled what, lays
+ * the rest down in C (appliance_laydown: provision, keys.wrap, the stub
  * last).  plan is zeroed first.  Pure, as plan_compute: 0, or err(3).
  */
-int	plan_appliance(const char *disk, unsigned long esp_mib,
-	    const char *what, int (*call)(const void *), const void *arg,
+int	plan_appliance(const char *disk, const struct appliance_disk *d,
+	    const char *what, int (*call)(void *), void *arg,
 	    struct plan *plan);
 
 /* Print the plan, one step per line, the way --dry-run shows it. */
@@ -237,9 +260,13 @@ int	run_cmd(const struct step *s, char *const envp[]);
  * 0 on a clean exit(0), or -1 said ("<desc> failed").
  */
 int	run_tool(const char *desc, const char *const argv[], char *input);
-/* Copy the regular file from to a new file to (O_EXCL), mode.  0, or -1. */
-int	copy_file(const char *from, const char *to, mode_t mode);
-/* mkdir -p of path, each new component mode.  0, or -1. */
+/*
+ * Copy the regular file from to a new file to under dirfd (AT_FDCWD for a
+ * path), mode, never through a link; a failure leaves no half copy.  0, or
+ * -1.
+ */
+int	copy_file(const char *from, int dirfd, const char *to, mode_t mode);
+/* mkdir -p of path, each new component mode, each one a directory.  0, -1. */
 int	mkdirs(const char *path, mode_t mode);
 
 /* Free every step and zero the plan. */
@@ -302,17 +329,31 @@ int	disk_is_loop(const char *path);
 int	disk_is_block(const char *path);
 
 /*
- * The kernel's word on a real disk: 0 if an exclusive open succeeds, -1
- * (the reason on stderr) if anything holds the disk or a partition of it
- * -- EBUSY -- or it cannot be opened.  The install gate asks it last,
- * after the sysfs checks a dry run can see.
+ * The kernel's word on a real disk: an exclusive open must succeed --
+ * EBUSY while anything holds the disk or a partition of it -- and then the
+ * disk is held, plain and flock()ed, until the caller closes the fd: it
+ * cannot go and its name be given to another, and udev leaves its table
+ * alone.  The fd, or -1 with the reason on stderr.  The install gate asks
+ * it last, just before it writes.
  */
 int	disk_claim(const char *path);
 /*
- * Is part partition n of disk, by the kernel (sysfs: its number, and its
- * parent's device number)?  1 if so.
+ * Is part partition n of the disk held open as diskfd, by the kernel
+ * (sysfs: its number, and its parent's device number)?  1 if so.
  */
-int	disk_part_of(const char *disk, const char *part, int n);
+int	disk_part_of(int diskfd, const char *part, int n);
+/*
+ * The size in bytes of the disk /dev/<name> at path, read where
+ * disk_resolve read it: sysroot (NULL: /sys/block).  0 if unknown.
+ */
+unsigned long long	disk_bytes(const char *sysroot, const char *path);
+/*
+ * The extent of part, partition 1 of disk by the kernel (as
+ * disk_part_of), in 512-byte sectors (sysfs start, size): 0, or -1 when
+ * part is not disk's partition 1.
+ */
+int	disk_part_extent(const char *disk, const char *part,
+	    unsigned long long *start, unsigned long long *size);
 
 /* Where the target is assembled, and the provisioning script. */
 #define INSTALL_TARGET		"/mnt"

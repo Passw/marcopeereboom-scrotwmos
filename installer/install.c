@@ -50,6 +50,22 @@ wipe_free(char **sp)
 	}
 }
 
+char *
+exe_near(const char *rel)
+{
+	char	exe[PATH_MAX], *r;
+	ssize_t	n;
+
+	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0)
+		return (NULL);
+	exe[n] = '\0';
+	if (rel == NULL)
+		return (strdup(exe));
+	if (asprintf(&r, "%s/%s", dirname(exe), rel) < 0)
+		return (NULL);
+	return (r);
+}
+
 /*
  * Locate bits.sh relative to the running binary, so a real install does
  * not depend on being run from the repo root.  Tries the build-tree
@@ -59,58 +75,22 @@ wipe_free(char **sp)
 static const char *
 resolve_bits(void)
 {
-	static char	buf[PATH_MAX];
-	char		exe[PATH_MAX], *dir;
-	ssize_t		n;
+	static const char *const	near[] = { "../../installer/bits.sh",
+	    "bits.sh" };
+	static char			buf[PATH_MAX];
+	char				*p;
+	size_t				 i;
 
-	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-	if (n <= 0)
-		return (INSTALL_BITS_DEFAULT);
-	exe[n] = '\0';
-	dir = dirname(exe);
-
-	if (snprintf(buf, sizeof(buf), "%s/../../installer/bits.sh", dir) <
-	    (int)sizeof(buf) && access(buf, R_OK) == 0)
-		return (buf);
-	if (snprintf(buf, sizeof(buf), "%s/bits.sh", dir) <
-	    (int)sizeof(buf) && access(buf, R_OK) == 0)
-		return (buf);
+	for (i = 0; i < sizeof(near) / sizeof(near[0]); i++) {
+		if ((p = exe_near(near[i])) != NULL && access(p, R_OK) == 0 &&
+		    strlen(p) < sizeof(buf)) {
+			memcpy(buf, p, strlen(p) + 1);
+			free(p);
+			return (buf);
+		}
+		free(p);
+	}
 	return (INSTALL_BITS_DEFAULT);
-}
-
-/*
- * This binary's own path: the fill provision runs on each image is
- * `<self> fill ...'.  NULL if /proc cannot say.  Caller frees.
- */
-static char *
-self_path(void)
-{
-	char	exe[PATH_MAX];
-	ssize_t	n;
-
-	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0)
-		return (NULL);
-	exe[n] = '\0';
-	return (strdup(exe));
-}
-
-/*
- * The release directory the install media carry: build/release beside
- * build/installer/swmtool (installer/appliance.h names its files).
- * Caller frees; NULL if /proc cannot say.
- */
-static char *
-release_dir(void)
-{
-	char	exe[PATH_MAX], *r;
-	ssize_t	n;
-
-	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0)
-		return (NULL);
-	exe[n] = '\0';
-	if (asprintf(&r, "%s/../release", dirname(exe)) < 0)
-		return (NULL);
-	return (r);
 }
 
 static void
@@ -221,6 +201,7 @@ cmd_install(int argc, char **argv)
 	char			*luks_uuid = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 encrypt, have_plan = 0, rc = 1, worlds;
+	int			 diskfd = -1;
 
 	memset(&app, 0, sizeof(app));
 
@@ -370,25 +351,36 @@ cmd_install(int argc, char **argv)
 		 * signed image, its key and keymap, the agent), the worlds
 		 * made into provision's input, the fill this binary is.
 		 * SWM_RELEASE and SWM_FILL are test hooks, honoured on a loop
-		 * device only, as SWM_BITS.
+		 * device only, as SWM_BITS, and said aloud when they are.
 		 */
-		char	*rel = release_dir(), *self = self_path();
-		char	 what[160];
-		int	 ok;
+		struct appliance_target	 t;
+		char			*rel = exe_near("../release");
+		char			*self = exe_near(NULL);
+		char			 what[160];
+		int			 ok;
 
 		if (disk_is_loop(disk)) {
 			if (getenv("SWM_RELEASE") != NULL) {
 				free(rel);
 				rel = strdup(getenv("SWM_RELEASE"));
+				warnx("SWM_RELEASE: a test hook: the release "
+				    "from %s", rel != NULL ? rel : "?");
 			}
 			if (getenv("SWM_FILL") != NULL) {
 				free(self);
 				self = strdup(getenv("SWM_FILL"));
+				warnx("SWM_FILL: a test hook: every image "
+				    "filled by %s", self != NULL ? self : "?");
 			}
 		}
+		t.disk = disk;
+		t.disk_bytes = disk_bytes(sysroot, disk);
+		t.ram_bytes = appliance_ram();
+		t.esp = target;
+		t.fill = self;
 		ok = rel != NULL && self != NULL &&
 		    appliance_media(rel, &app.media) == 0 &&
-		    appliance_compute(&ans, disk, target, self, &app) == 0;
+		    appliance_compute(&ans, &t, &app) == 0;
 		free(rel);
 		free(self);
 		if (!ok)
@@ -396,8 +388,8 @@ cmd_install(int argc, char **argv)
 		(void)snprintf(what, sizeof(what), "lay the worlds down: "
 		    "%zu worlds, %zu slots, %zu images, keys.wrap, the stub last",
 		    app.in.nworld, app.nslot, app.in.nimage);
-		if (plan_appliance(disk, appliance_esp_mib(&app), what,
-		    appliance_laydown, &app, &plan) != 0)
+		if (plan_appliance(disk, &app.layout, what, appliance_laydown,
+		    &app, &plan) != 0)
 			goto out;
 	} else if (plan_compute(&ans, disk, target, bits, passphrase,
 	    luks_uuid, &plan) != 0)
@@ -444,17 +436,23 @@ cmd_install(int argc, char **argv)
 	} else if (!disk_is_block(disk)) {
 		/* Verify the target is really a block device, not a name. */
 		warnx("refusing to install to %s: not a block device", disk);
-	} else if (disk_claim(disk) != 0) {
-		/* The kernel holds it: in use in a way sysfs did not show. */
 	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
 	    provision_check(&app.in) != 0)) {
 		/*
 		 * The world passwords, from --passwords or asked, never the
 		 * answer file; and everything provision will check, checked
-		 * now, before the disk is touched.
+		 * now, before the disk is claimed or touched.
 		 */
-	} else if (plan_execute(&plan) == 0) {
-		rc = 0;
+	} else if ((diskfd = disk_claim(disk)) < 0) {
+		/*
+		 * The kernel holds it: in use in a way sysfs did not show.
+		 * Claimed last, just before it is written, and held -- open
+		 * and locked -- until the install ends.
+		 */
+	} else {
+		app.diskfd = diskfd;
+		if (plan_execute(&plan) == 0)
+			rc = 0;
 	}
 
 out:
@@ -464,6 +462,8 @@ out:
 	free(disk);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
+	if (diskfd >= 0)
+		(void)close(diskfd);	/* the disk, held to here */
 	appliance_free(&app);	/* wipes the world passwords */
 	answer_free(&ans);
 	return (rc);

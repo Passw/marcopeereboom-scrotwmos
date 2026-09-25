@@ -24,14 +24,16 @@
 # Each plan must be written only once it parses; an abort leaves the file
 # that was there; the stdout form prints the plan whole, after the
 # questions; the worlds stop at INSTALL_WORLDS_MAX; and today's install
-# refuses a plan with worlds rather than lay a system without them.
+# refuses a plan with worlds rather than lay a system without them.  A
+# dom0 is not asked its keyboard or timezone: they are the install media's
+# keymap and UTC, and with no keymap on the media the wizard refuses.
 #
 # usage: test_plan_gen.sh [swmtool]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=26
+PLAN=28
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -51,20 +53,24 @@ echo 0 > "$W/sys/sdx/removable"
 mkdir -p "$W/sys/sdy"
 echo 268435456 > "$W/sys/sdy/size"
 echo 1 > "$W/sys/sdy/removable"
+# The install media's release directory: its image's keymap, "de".
+mkdir -p "$W/rel" "$W/norel"
+echo de > "$W/rel/keymap"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 wizard() {
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -o "$3" < "$1" > "$2" 2>&1
+		"$SWMTOOL" plan -S "$W/sys" -R "$W/rel" -o "$3" < "$1" \
+		    > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" < "$1" > "$2" 2>&1
+		"$SWMTOOL" plan -S "$W/sys" -R "$W/rel" < "$1" > "$2" 2>&1
 	fi
 	_rc=$?
 }
 
 # --- dom0: static network, A/B, rescue, decoy -----------------------------
 printf '%s\n' \
-    "" "" "" "" "" \
+    "" "" "" \
     static 192.168.1.20/24 192.168.2.1 192.168.1.1 "" \
     "" \
     "" root marco marco marcob "" "shell,emacs" \
@@ -108,6 +114,22 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     fail "dom0: the plan carries byol keys"
 [ "$(stat -c %a "$W/dom0.plan")" = 600 ] &&
     pass "dom0: the plan is 0600" || fail "dom0: the plan is not 0600"
+grep -qx "keyboard       = de" "$W/dom0.plan" &&
+    grep -qx "timezone       = UTC" "$W/dom0.plan" &&
+    grep -q "Keyboard layout: de (the install media's image)" \
+    "$W/dom0.out" && ! grep -q "Keyboard layout \[" "$W/dom0.out" &&
+    ! grep -q "Timezone \[" "$W/dom0.out" &&
+    pass "dom0: keyboard the media's keymap, timezone UTC, both unasked" ||
+    { show "$W/dom0.out"; fail "dom0: the keyboard or timezone is wrong"; }
+if "$SWMTOOL" plan -S "$W/sys" -R "$W/norel" -o "$W/norel.plan" \
+    < "$W/dom0.in" > "$W/norel.out" 2>&1; then
+	fail "dom0: the wizard ran with no keymap on the media"
+else
+	grep -q "release directory has no keymap" "$W/norel.out" &&
+	    [ ! -e "$W/norel.plan" ] &&
+	    pass "dom0: no keymap on the media: refused, no plan written" ||
+	    { show "$W/norel.out"; fail "dom0: refused for another reason"; }
+fi
 grep -q "sdy .*removable" "$W/dom0.out" &&
     grep -qx "disk           = /dev/sdz" "$W/dom0.plan" &&
     pass "dom0: a USB disk is listed, and the default stays the fixed disk" ||
@@ -151,7 +173,7 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     fail "byol: the advanced answers are wrong"
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
-printf '%s\n' "" "" "" "" "" "" yes "" "" "" "" a b "" "" done \
+printf '%s\n' "" "" "" "" yes "" "" "" "" a b "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -192,7 +214,7 @@ fi
 
 # --- an abort: out of answers mid-world; the old plan stays --------------
 echo "the old plan" > "$W/old.plan"
-printf '%s\n' "" "" "" "" "" "" "" "" a > "$W/short.in"
+printf '%s\n' "" "" "" "" "" "" a > "$W/short.in"
 wizard "$W/short.in" "$W/short.out" "$W/old.plan"
 [ "$_rc" != 0 ] && grep -q "aborted" "$W/short.out" &&
     pass "a wizard out of answers stops with 'aborted'" ||
@@ -203,7 +225,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' "" "" sdy "" "" "" "" "" a b "" "" done > "$W/std.in"
+printf '%s\n' "" sdy "" "" "" "" a b "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -218,7 +240,7 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" "" "" "" "" a0 b0 "" ""
+	printf '%s\n' "" "" "" "" "" "" a0 b0 "" ""
 	# The first extra world is first given the name already taken, "ab".
 	printf '%s\n' ab ab w1 a1 b1 "" ""
 	for _i in 2 3 4 5 6 7; do

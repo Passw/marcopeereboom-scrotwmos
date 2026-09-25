@@ -25,38 +25,62 @@
  *   - an answer of three worlds (A/B, rescue, a decoy VM) makes four
  *     slots and six images: a root per slot (ab.a, ab.b, rescue, orchid),
  *     a home per container world (ab.home, rescue.home), each with its
- *     fill; each slot's config names its own root, a container its home and
- *     agent, the VM swm-vmm and no home; a program is bound only when its
- *     set is there; hotplug and dhcp follow the answer;
+ *     fill, a container root's saying home, the VM's nohome; each slot's
+ *     config names its own root, a container its home and agent, the VM
+ *     swm-vmm and no home, and the compositor's own parser takes it; a
+ *     program is bound only when its set is there; hotplug and dhcp follow
+ *     the answer, and are absent when it says no;
+ *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at most
+ *     an eighth of the disk, none under 256 MiB), none, or sized, as
+ *     partition 2 with swmdata after it; refused, a swap under 256 MiB and
+ *     a disk with no room for swmdata; the ESP at its floor, and past it
+ *     for a large image;
  *   - refused: a keyboard other than the media's, a zone other than UTC,
- *     a plain-http repo (a local one is taken);
- *   - the passwords file: taken; refused when readable by others, when a
- *     slot has none, when a name is unknown or given twice, when a line is
- *     not "username password" -- and no refusal names a username; --batch
- *     with no file refused; provision_check refuses a short password;
- *   - the ESP is sized for the slots' images; the plan is the disk script
- *     and the one call.
+ *     a plain-http repo (a local one is taken), more slots than keys.wrap
+ *     holds;
+ *   - the passwords file: taken, bound by name in any order; refused when
+ *     readable by others, when a slot has none, when a name is unknown or
+ *     given twice, when a line is not "username password" -- and no
+ *     refusal names a username; --batch with no file refused;
+ *     provision_check refuses a short password;
+ *   - the plan is the disk script (the old partition 1 shredded, swap or
+ *     none) in a clean environment, and the one call;
+ *   - a root's own files, laid under its root fd: the locale, the fonts,
+ *     foot, the resolver file (a link there kept), the root 0755,
+ *     .old_root, the home's mount point only with a home, the agent; a
+ *     link in the image never sends a write out of it;
+ *   - swmtool: built with no release key it refuses; a test hook is not
+ *     honoured on a disk that is not a loop device, the release beside the
+ *     binary is read; a dry run with worlds renders the plan; --passwords
+ *     with no worlds is refused.
  * As root, on a loop disk (a sparse file), `swmtool install --batch':
  *   - each refusal before the disk -- a short password, a passwords file
- *     others can read, another keyboard, a broken signature -- leaves the
- *     disk as it was, zeros;
+ *     others can read, another keyboard, a broken signature, a disk the
+ *     kernel holds -- leaves the disk as it was, zeros;
  *   - a fill that fails leaves no keys.wrap and no stub on the ESP, and no
  *     mapping;
- *   - the install: the stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; each
- *     slot's credential unwraps its world's master and opens its sealed
- *     config, whose hostname is the answer's and whose image is its own
- *     root; the disk key opens swmdata; the six images are there; each
- *     root opens with keys_data_key(master, label) and holds its fill's
- *     mark; the home opens with its home key, is the session uid's, 0700,
- *     with /etc/skel in it; nothing is left mapped.
+ *   - the install: the stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is
+ *     partition 2, filled; each slot's credential unwraps its world's
+ *     master and opens its sealed config, whose hostname is the answer's
+ *     and whose image is its own root; the disk key opens swmdata; the six
+ *     images are there, each thin and as large as swmdata; each root opens
+ *     with keys_data_key(master, label) and holds its fill's mark; the
+ *     home opens with its home key, is the session uid's, 0700, with
+ *     /etc/skel in it; nothing is left mapped;
+ *   - an old install's partition 1 is shredded where the new layout does
+ *     not cover it, and nothing past it is touched;
+ *   - no mapping, mount or loop device is left.
  */
 
 #include "installer/appliance.h"
 #include "lib/libsession/dmcrypt.h"
 
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+
+#include <linux/fs.h>	/* BLKGETSIZE64 */
 
 #include <dirent.h>
 #include <err.h>
@@ -75,14 +99,24 @@ static int	tests_run, tests_passed, tests_skipped;
 #define SKIPM(m)	do { tests_skipped++; tests_run--; \
 			    printf("SKIP: %s\n", (m)); } while (0)
 
-/* The loop disk: room for the ESP and swmdata's six thin images. */
+/* The loop disk: room for the ESP, swap and swmdata's six thin images. */
 #define DISK_BYTES	(8ULL << 30)
+/* A disk the legs without root name: not there, so no partition 1. */
+#define FAKE_DISK	"/dev/loop9999"
+#define MIB		(1ULL << 20)
+#define GIB		(1ULL << 30)
+/* What an answer adds when the leg says nothing. */
+#define EXTRA_DEFAULT	"allow_hotplug = yes\n"
+#define REPO		"https://repo-default.voidlinux.org/current"
 
 static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
-/* The test's own directory: mkkeys and swmtool-test are built beside it. */
+/*
+ * The test's own directory: mkkeys, conf_check and swmtool-test are built
+ * beside it, swmtool one up.
+ */
 static char	bindir[512];
 
-/* The answer every leg starts from; %s is the disk. */
+/* The answer every leg starts from; the last %s is what the leg adds. */
 static const char	answer_fmt[] =
 	"base = dom0\n"
 	"keyboard = %s\n"
@@ -90,7 +124,7 @@ static const char	answer_fmt[] =
 	"timezone = %s\n"
 	"hostname = orchard\n"
 	"repo = %s\n"
-	"allow_hotplug = yes\n"
+	"%s"
 	"world[ab] = ab\n"
 	"world_users[ab] = marco,marcob\n"
 	"world_packages[ab] = shell,firefox\n"
@@ -196,15 +230,16 @@ release_at(const char *name, int sigflip)
 	}
 }
 
-/* An answer at dir/<name>. */
+/* An answer at dir/<name>; extra (NULL: EXTRA_DEFAULT) adds keys. */
 static void
 answer_at(const char *name, const char *kbd, const char *disk,
-    const char *tz, const char *repo)
+    const char *tz, const char *repo, const char *extra)
 {
 	char	p[512], *s;
 
 	at(name, p, sizeof(p));
-	if (asprintf(&s, answer_fmt, kbd, disk, tz, repo) < 0)
+	if (asprintf(&s, answer_fmt, kbd, disk, tz, repo, extra != NULL ?
+	    extra : EXTRA_DEFAULT) < 0)
 		err(1, "asprintf");
 	puts_to(p, s, 0600);
 	free(s);
@@ -251,18 +286,20 @@ caught(int (*f)(void *), void *arg, char *buf, size_t cap)
 	return (rc);
 }
 
-/* An appliance from answer and release, for disk; 0, or -1. */
+/* An appliance from answer and release, for a disk and RAM; 0, or -1. */
 struct built {
 	struct install_answer	ans;
 	struct appliance	app;
 	const char		*answer, *release, *disk;
+	unsigned long long	 disk_bytes, ram_bytes;
 };
 
 static int
 build(void *arg)
 {
-	struct built	*b = arg;
-	char		 a[512], r[512];
+	struct built		*b = arg;
+	struct appliance_target	 t;
+	char			 a[512], r[512];
 
 	memset(&b->ans, 0, sizeof(b->ans));
 	memset(&b->app, 0, sizeof(b->app));
@@ -270,8 +307,13 @@ build(void *arg)
 	at(b->release, r, sizeof(r));
 	if (answer_parse(a, &b->ans) != 0)
 		return (-1);
+	t.disk = b->disk;
+	t.disk_bytes = b->disk_bytes;
+	t.ram_bytes = b->ram_bytes;
+	t.esp = "/mnt";
+	t.fill = "/fill";
 	if (appliance_media(r, &b->app.media) != 0 ||
-	    appliance_compute(&b->ans, b->disk, "/mnt", "/fill", &b->app) != 0)
+	    appliance_compute(&b->ans, &t, &b->app) != 0)
 		return (-1);
 	return (0);
 }
@@ -320,36 +362,80 @@ names_none(const char *s)
 	return (1);
 }
 
-/* ---- the root part: `swmtool install' on a loop disk ---- */
+/* fill_root_files on dir/<root>, its home flag home; stderr caught. */
+struct files {
+	const char	*root;
+	int		 home;
+};
 
-static char	swmtool[1024];
+static int
+files_in(void *arg)
+{
+	struct files	*f = arg;
+	char		 r[512], agent[512];
+	int		 fd, rc;
+
+	at(f->root, r, sizeof(r));
+	at("rel/" APPLIANCE_AGENT, agent, sizeof(agent));
+	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = fill_root_files(fd, agent, "ab", f->home);
+	(void)close(fd);
+	return (rc);
+}
+
+/* Is dir/<rel> of type (S_IFDIR, S_IFREG, S_IFLNK), never followed? */
+static int
+is(const char *rel, mode_t type)
+{
+	struct stat	sb;
+	char		p[600];
+
+	at(rel, p, sizeof(p));
+	return (lstat(p, &sb) == 0 && (sb.st_mode & S_IFMT) == type);
+}
+
+/* dir/<rel> is not there, not even as a dangling link. */
+static int
+absent(const char *rel)
+{
+	struct stat	sb;
+	char		p[600];
+
+	at(rel, p, sizeof(p));
+	return (lstat(p, &sb) != 0 && errno == ENOENT);
+}
 
 /*
- * Run swmtool install --batch --passwords <pw> <answer> with SWM_RELEASE
- * and SWM_FILL set, its output to dir/<log>; its exit status.
+ * Run av with its output to dir/<log>, SWM_RELEASE and SWM_FILL set to
+ * dir/<release> and dir/<fill> when named, unset when not; its exit
+ * status, or -1.
  */
 static int
-install(const char *answer, const char *pw, const char *release,
-    const char *fill, const char *log)
+run_log(const char *log, const char *release, const char *fill,
+    char *const av[])
 {
-	char	a[512], p[512], r[512], f[512], l[512];
+	char	r[512], f[512], l[512];
 	pid_t	pid;
 	int	st, fd;
 
-	at(answer, a, sizeof(a));
-	at(pw, p, sizeof(p));
-	at(release, r, sizeof(r));
-	at(fill, f, sizeof(f));
 	at(log, l, sizeof(l));
+	if (release != NULL)
+		at(release, r, sizeof(r));
+	if (fill != NULL)
+		at(fill, f, sizeof(f));
 	if ((pid = fork()) == 0) {
 		if ((fd = open(l, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
 			_exit(127);
 		(void)dup2(fd, STDOUT_FILENO);
 		(void)dup2(fd, STDERR_FILENO);
-		(void)setenv("SWM_RELEASE", r, 1);
-		(void)setenv("SWM_FILL", f, 1);
-		execl(swmtool, "swmtool", "install", "--batch", "--passwords", p,
-		    a, (char *)NULL);
+		(void)unsetenv("SWM_RELEASE");
+		(void)unsetenv("SWM_FILL");
+		if (release != NULL)
+			(void)setenv("SWM_RELEASE", r, 1);
+		if (fill != NULL)
+			(void)setenv("SWM_FILL", f, 1);
+		execv(av[0], av);
 		_exit(127);
 	}
 	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
@@ -357,9 +443,42 @@ install(const char *answer, const char *pw, const char *release,
 	return (WEXITSTATUS(st));
 }
 
-/* Does dir/<log> hold want: the reason the install gave? */
+/* ---- the root part: `swmtool install' on a loop disk ---- */
+
+static char	swmtool[1024];
+/* swmtool's words, as execv's argv takes them. */
+static char	w_install[] = "install", w_batch[] = "--batch",
+		w_force[] = "--force", w_passwords[] = "--passwords",
+		w_dry[] = "--dry-run", w_sys[] = "-S";
+
+/*
+ * Run swmtool install --batch [--force] --passwords <pw> <answer> with
+ * SWM_RELEASE and SWM_FILL set, its output to dir/<log>; its exit status.
+ */
 static int
-logged(const char *log, const char *want)
+install(const char *answer, const char *pw, const char *release,
+    const char *fill, const char *log, int force)
+{
+	char	 a[512], p[512], *av[8];
+	size_t	 n = 0;
+
+	at(answer, a, sizeof(a));
+	at(pw, p, sizeof(p));
+	av[n++] = swmtool;
+	av[n++] = w_install;
+	av[n++] = w_batch;
+	if (force)
+		av[n++] = w_force;
+	av[n++] = w_passwords;
+	av[n++] = p;
+	av[n++] = a;
+	av[n] = NULL;
+	return (run_log(log, release, fill, av));
+}
+
+/* Does dir/<log> hold want?  Said when it does not, if loud. */
+static int
+log_holds(const char *log, const char *want, int loud)
 {
 	char	 p[512];
 	uint8_t	*b;
@@ -370,10 +489,24 @@ logged(const char *log, const char *want)
 	if ((b = slurp(p, &n)) == NULL)
 		return (0);
 	ok = strstr((char *)b, want) != NULL;
-	if (!ok)
+	if (!ok && loud)
 		printf("\n    %s: want '%s', got: %s", log, want, (char *)b);
 	free(b);
 	return (ok);
+}
+
+/* Does dir/<log> hold want: the reason swmtool gave? */
+static int
+logged(const char *log, const char *want)
+{
+	return (log_holds(log, want, 1));
+}
+
+/* Does dir/<log> hold what it must not? */
+static int
+logged_quiet(const char *log, const char *what)
+{
+	return (log_holds(log, what, 0));
 }
 
 /* Is the disk as it was: its first MiB zeros? */
@@ -525,11 +658,127 @@ loop_free(const char *dev)
 	(void)system(cmd);
 }
 
+/* The size of the block device at path into *bytes; 0, or -1. */
+static int
+part_bytes(const char *path, uint64_t *bytes)
+{
+	int	fd, rc;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = ioctl(fd, BLKGETSIZE64, bytes) == 0 ? 0 : -1;
+	(void)close(fd);
+	return (rc);
+}
+
+/* Is the 64 KiB of path at off zeros (or unreadable)? */
+static int
+zeros_at(const char *path, off_t off)
+{
+	uint8_t	buf[65536];
+	size_t	i;
+	int	fd, z = 1;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (1);
+	if (pread(fd, buf, sizeof(buf), off) == (ssize_t)sizeof(buf))
+		for (i = 0; z && i < sizeof(buf); i++)
+			z = buf[i] == 0;
+	(void)close(fd);
+	return (z);
+}
+
+/* Where the old install's mark lies: past the new ESP, in swmdata. */
+#define OLD_MARK	(1400 * MIB)
+
+/*
+ * An old install on a new loop disk dir/<name>: a GPT whose partition 1
+ * is p1_mib from 1 MiB, a mark at OLD_MARK; then an install with no swap
+ * over it (--force: it holds data), its fill failing -- the disk laid out,
+ * swmdata made, the first image begun.  *kept: is the mark still there?
+ * 0 when the install ran and failed at the fill, as it must; -1.
+ */
+static int
+old_install(const char *name, unsigned long long p1_mib, const char *log,
+    int *kept)
+{
+	uint8_t	mark[4096], back[4096];
+	char	dev[64], cmd[512];
+	size_t	i;
+	int	fd, rc = -1;
+
+	for (i = 0; i < sizeof(mark); i++)
+		mark[i] = (uint8_t)"OLDKEYS!"[i % 8];
+	if (loop_disk(name, dev, sizeof(dev)) != 0)
+		return (-1);
+	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\nstart=1MiB, "
+	    "size=%lluMiB, type=uefi\\n' | sfdisk -q '%s' >/dev/null 2>&1 && "
+	    "udevadm settle", p1_mib, dev);
+	if (system(cmd) != 0 || (fd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+		goto out;
+	if (pwrite(fd, mark, sizeof(mark), (off_t)OLD_MARK) !=
+	    (ssize_t)sizeof(mark) || fsync(fd) != 0) {
+		(void)close(fd);
+		goto out;
+	}
+	(void)close(fd);
+	answer_at("old.conf", "us", dev, "UTC", REPO,
+	    "allow_hotplug = yes\nswap = none\n");
+	if (install("old.conf", "pw", "rel", "fill-bad", log, 1) != 1 ||
+	    !logged(log, "fill (image 0) failed") ||
+	    (fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+		goto out;
+	if (pread(fd, back, sizeof(back), (off_t)OLD_MARK) ==
+	    (ssize_t)sizeof(back)) {
+		*kept = memcmp(mark, back, sizeof(mark)) == 0;
+		rc = 0;
+	}
+	(void)close(fd);
+out:
+	loop_free(dev);
+	return (rc);
+}
+
+/* Is anything mounted at a path holding s? */
+static int
+mounted_under(const char *s)
+{
+	char	 line[1024];
+	FILE	*f;
+	int	 found = 0;
+
+	if ((f = fopen("/proc/self/mounts", "r")) == NULL)
+		return (1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strstr(line, s) != NULL)
+			found = 1;
+	(void)fclose(f);
+	return (found);
+}
+
+/* Is a loop device backed by a file whose path holds s? */
+static int
+loops_on(const char *s)
+{
+	char	 line[1024];
+	FILE	*f;
+	int	 found = 0;
+
+	if ((f = popen("losetup -a", "r")) == NULL)
+		return (1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strstr(line, s) != NULL)
+			found = 1;
+	(void)pclose(f);
+	return (found);
+}
+
 int
 main(int argc, char **argv)
 {
 	struct built	 b;
 	struct pw	 pw;
+	struct files	 fl;
 	char		 buf[8192], p[600], q[600], *conf;
 	const char	*strict;
 	size_t		 i, n;
@@ -550,14 +799,15 @@ main(int argc, char **argv)
 		*strrchr(bindir, '/') = '\0';
 	}
 	release_at("rel", 0);
-	answer_at("a.conf", "us", "/dev/loop0", "UTC",
-	    "https://repo-default.voidlinux.org/current");
+	answer_at("a.conf", "us", FAKE_DISK, "UTC", REPO, NULL);
+	b.disk = FAKE_DISK;
+	b.disk_bytes = 64 * GIB;
+	b.ram_bytes = 4 * GIB;
 
 	/* ---- the release directory ---- */
 	TEST("the release directory is read");
 	b.answer = "a.conf";
 	b.release = "rel";
-	b.disk = "/dev/loop0";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
 	    strcmp(b.app.media.keymap, "us") == 0 &&
 	    b.app.media.imagelen == 4096 + KEYS_SIG_LEN;
@@ -583,6 +833,7 @@ main(int argc, char **argv)
 			    "not a keyboard layout" },
 			{ APPLIANCE_KEYMAP, "\n", 1, 0644,
 			    "not a keyboard layout" },
+			{ APPLIANCE_KEYMAP, NULL, 0, 0, APPLIANCE_KEYMAP },
 			{ APPLIANCE_IMAGE, "short", 5, 0644, APPLIANCE_IMAGE },
 		};
 
@@ -631,15 +882,28 @@ main(int argc, char **argv)
 			    strcmp(b.app.image[i].fill[0], "/fill") == 0 &&
 			    strcmp(b.app.image[i].fill[2],
 			    home[i] ? "home" : "root") == 0;
-		/* A root's fill: repo, agent, session, its sets. */
-		ok = ok && strcmp(b.app.image[0].fill[3],
-		    "https://repo-default.voidlinux.org/current") == 0 &&
+		/*
+		 * A root's fill: repo, agent, session, its sets, and whether
+		 * its world has a home image to mount.
+		 */
+		at("rel/" APPLIANCE_AGENT, p, sizeof(p));
+		ok = ok && strcmp(b.app.image[0].fill[3], REPO) == 0 &&
+		    strcmp(b.app.image[0].fill[4], p) == 0 &&
 		    strcmp(b.app.image[0].fill[5], "ab") == 0 &&
 		    strcmp(b.app.image[0].fill[6], "shell,firefox") == 0 &&
-		    b.app.image[0].fill[7] == NULL &&
+		    strcmp(b.app.image[0].fill[7], "home") == 0 &&
+		    b.app.image[0].fill[8] == NULL &&
+		    strcmp(b.app.image[5].fill[5], "orchid") == 0 &&
+		    strcmp(b.app.image[5].fill[7], "nohome") == 0 &&
 		    strcmp(b.app.image[2].fill[3], "500001") == 0 &&
-		    strcmp(b.app.in.swmdata, "/dev/loop0p2") == 0 &&
-		    strcmp(b.app.espdev, "/dev/loop0p1") == 0;
+		    b.app.image[2].fill[4] == NULL &&
+		    strcmp(b.app.in.swmdata, FAKE_DISK "p3") == 0 &&
+		    strcmp(b.app.swapdev, FAKE_DISK "p2") == 0 &&
+		    strcmp(b.app.espdev, FAKE_DISK "p1") == 0 &&
+		    b.app.diskfd == -1;
+		/* Thin: no image has a size before the lay-down. */
+		for (i = 0; ok && i < 6; i++)
+			ok = b.app.image[i].bytes == 0;
 	}
 	if (ok)
 		PASS();
@@ -671,6 +935,36 @@ main(int argc, char **argv)
 	else
 		FAILM("a config is wrong");
 
+	TEST("the compositor's parser takes each slot's config");
+	{
+		char	cmd[4096], nm[32];
+		size_t	off;
+
+		off = (size_t)snprintf(cmd, sizeof(cmd), "'%s/conf_check'",
+		    bindir);
+		for (i = 0; i < b.app.nslot; i++) {
+			(void)snprintf(nm, sizeof(nm), "conf.%zu", i);
+			at(nm, p, sizeof(p));
+			puts_to(p, b.app.conf[i], 0600);
+			off += (size_t)snprintf(cmd + off, sizeof(cmd) - off,
+			    " '%s'", p);
+		}
+		(void)snprintf(cmd + off, sizeof(cmd) - off, " 2>&1");
+		ok = system(cmd) == 0;
+		/* And it refuses: a config with a key it does not know. */
+		at("conf.bad", p, sizeof(p));
+		(void)snprintf(buf, sizeof(buf), "%sbogus_key\t\t= 1\n",
+		    b.app.conf[0]);
+		puts_to(p, buf, 0600);
+		(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' '%s' "
+		    ">/dev/null 2>&1", bindir, p);
+		ok = ok && system(cmd) != 0;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the parser refused a slot's config, or took a bad one");
+
 	TEST("a program is bound only when its set brings it");
 	if (strstr(b.app.conf[0], "program[ff]\t\t= firefox\n") &&
 	    strstr(b.app.conf[0], "program[edit]\t\t= gvim\n") &&
@@ -682,32 +976,67 @@ main(int argc, char **argv)
 	else
 		FAILM("a binding is wrong");
 
-	TEST("the ESP is sized for every slot's image, with room");
+	TEST("the ESP is sized for every slot's image: the floor, here");
 	n = appliance_esp_mib(&b.app);
-	/* The fixture's image is small: the floor; a real one is its sum. */
-	if (n == APPLIANCE_ESP_MIN_MIB && (unsigned long long)n << 20 >
-	    4ULL * b.app.media.imagelen)
+	/* The fixture's image is small: the floor. */
+	if (n == APPLIANCE_ESP_MIN_MIB && b.app.layout.esp_mib == n)
 		PASS();
 	else
-		FAILM("too small");
+		FAILM("not the floor");
 
-	TEST("the plan: the disk script, then the one call");
+	TEST("a large image: the ESP grows past its floor, with room");
 	{
-		struct plan	plan;
+		size_t	save = b.app.media.imagelen;
 
-		ok = plan_appliance("/dev/loop0", 64, "lay",
-		    appliance_laydown, &b.app, &plan) == 0 && plan.n == 2 &&
-		    plan.step[0].kind == STEP_CMD &&
-		    strcmp(plan.step[0].argv[0], "sh") == 0 &&
-		    strcmp(plan.step[0].argv[1], "-c") == 0 &&
-		    strstr(plan.step[0].argv[2], "--wipe-partitions always") &&
-		    strcmp(plan.step[0].argv[4], "/dev/loop0") == 0 &&
-		    strcmp(plan.step[0].argv[5], "64") == 0 &&
-		    strcmp(plan.step[0].argv[6], "/dev/loop0p1") == 0 &&
-		    strcmp(plan.step[0].argv[7], "/dev/loop0p2") == 0 &&
+		b.app.media.imagelen = 300 * MIB;
+		n = appliance_esp_mib(&b.app);
+		b.app.media.imagelen = save;
+		/* Four slots of 300 MiB, and a quarter again. */
+		if (n > APPLIANCE_ESP_MIN_MIB && n >= 4 * 300 * 5 / 4)
+			PASS();
+		else
+			FAILM("too small");
+	}
+
+	TEST("the plan: the disk script, clean, then the one call");
+	{
+		struct appliance_disk	 d = b.app.layout;
+		struct plan		 plan;
+		char *const		*av;
+
+		d.shred_start = 2048;
+		d.shred_len = 2097152;
+		ok = plan_appliance(FAKE_DISK, &d, "lay", appliance_laydown,
+		    &b.app, &plan) == 0 && plan.n == 2;
+		av = ok ? plan.step[0].argv : NULL;
+		ok = ok && plan.step[0].kind == STEP_CMD &&
+		    plan.step[0].clean &&
+		    strcmp(av[0], "sh") == 0 && strcmp(av[1], "-c") == 0 &&
+		    strstr(av[2], "--wipe-partitions always") &&
+		    strstr(av[2], "blkdiscard -z -o") != NULL &&
+		    strstr(av[2], "blkdiscard -z -o") < strstr(av[2], "sfdisk") &&
+		    strcmp(av[4], FAKE_DISK) == 0 &&
+		    strcmp(av[5], "1024") == 0 &&
+		    strcmp(av[6], "5120") == 0 &&
+		    strcmp(av[7], "2048") == 0 &&
+		    strcmp(av[8], "2097152") == 0 &&
+		    strcmp(av[9], FAKE_DISK "p1") == 0 &&
+		    strcmp(av[10], FAKE_DISK "p2") == 0 &&
+		    strcmp(av[11], FAKE_DISK "p3") == 0 && av[12] == NULL &&
+		    strstr(plan.step[0].desc, "swap") != NULL &&
 		    plan.step[1].kind == STEP_CALL &&
 		    plan.step[1].call == appliance_laydown &&
 		    plan.step[1].arg == &b.app;
+		plan_free(&plan);
+		/* No swap: no partition for it, swmdata the second. */
+		d.swap_mib = 0;
+		ok = ok && plan_appliance(FAKE_DISK, &d, "lay",
+		    appliance_laydown, &b.app, &plan) == 0;
+		av = ok ? plan.step[0].argv : NULL;
+		ok = ok && strcmp(av[6], "0") == 0 &&
+		    strcmp(av[10], "-") == 0 &&
+		    strcmp(av[11], FAKE_DISK "p2") == 0 &&
+		    strstr(plan.step[0].desc, "swap") == NULL;
 		plan_free(&plan);
 	}
 	if (ok)
@@ -727,6 +1056,23 @@ main(int argc, char **argv)
 	ok = ok && strcmp(b.app.world[1].slot[0].pass, passes[2]) == 0 &&
 	    strcmp(b.app.world[2].slot[0].pass, passes[3]) == 0 &&
 	    caught(check_in, &b.app.in, buf, sizeof(buf)) == 0;
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+	unbuild(&b);
+
+	TEST("a passwords file in another order binds each by its name");
+	(void)caught(build, &b, buf, sizeof(buf));
+	at("pwrev", p, sizeof(p));
+	puts_to(p, "decoy decoy123\nrescue rescue12\nmarcob cherry12\n"
+	    "marco banana12\n", 0600);
+	pw.file = "pwrev";
+	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0;
+	for (j = 0; ok && j < 2; j++)
+		ok = strcmp(b.app.world[0].slot[j].pass, passes[j]) == 0;
+	ok = ok && strcmp(b.app.world[1].slot[0].pass, passes[2]) == 0 &&
+	    strcmp(b.app.world[2].slot[0].pass, passes[3]) == 0;
 	if (ok)
 		PASS();
 	else
@@ -795,6 +1141,88 @@ main(int argc, char **argv)
 		FAILM(buf);
 	unbuild(&b);
 
+	/* ---- the layout ---- */
+	TEST("swap: auto, none or sized, partition 2; swmdata after it");
+	ok = 1;
+	{
+		static const struct {
+			unsigned long long	 disk, ram;
+			const char		*swap;
+			unsigned long		 mib;
+		} lay[] = {
+			/* RAM and a tenth, rounded up to a GiB. */
+			{ 64 * GIB, 4 * GIB, "auto", 5120 },
+			/* At most an eighth of the disk. */
+			{ 64 * GIB, 16 * GIB, "auto", 8192 },
+			/* RAM unknown: a GiB. */
+			{ 64 * GIB, 0, "auto", 1024 },
+			/* An eighth under 256 MiB: none. */
+			{ 1792 * MIB, 4 * GIB, "auto", 0 },
+			{ 64 * GIB, 4 * GIB, "none", 0 },
+			{ 64 * GIB, 4 * GIB, "2G", 2048 },
+			{ 64 * GIB, 4 * GIB, "300M", 300 },
+		};
+
+		for (i = 0; i < sizeof(lay) / sizeof(lay[0]); i++) {
+			(void)snprintf(q, sizeof(q), "swap = %s\n",
+			    lay[i].swap);
+			answer_at("sw.conf", "us", FAKE_DISK, "UTC", REPO, q);
+			b.answer = "sw.conf";
+			b.disk_bytes = lay[i].disk;
+			b.ram_bytes = lay[i].ram;
+			if (caught(build, &b, buf, sizeof(buf)) != 0 ||
+			    b.app.layout.swap_mib != lay[i].mib ||
+			    b.app.layout.esp_mib != APPLIANCE_ESP_MIN_MIB ||
+			    b.app.layout.shred_len != 0 ||
+			    (lay[i].mib != 0) != (b.app.swapdev != NULL) ||
+			    strcmp(b.app.swmdata, lay[i].mib != 0 ?
+			    FAKE_DISK "p3" : FAKE_DISK "p2") != 0) {
+				printf("\n    leg %zu: swap %lu MiB: %s", i,
+				    b.app.layout.swap_mib, buf);
+				ok = 0;
+			}
+			unbuild(&b);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a layout is wrong");
+
+	TEST("refused: a swap under 256 MiB, a disk with no room");
+	ok = 1;
+	{
+		static const struct {
+			unsigned long long	 disk;
+			const char		*swap, *want;
+		} bad[] = {
+			{ 64 * GIB, "100M", "under 256 MiB" },
+			{ 1 * GIB, "none", "no room for swmdata" },
+			{ 64 * GIB, "63G", "no room for swmdata" },
+		};
+
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			(void)snprintf(q, sizeof(q), "swap = %s\n",
+			    bad[i].swap);
+			answer_at("sw.conf", "us", FAKE_DISK, "UTC", REPO, q);
+			b.answer = "sw.conf";
+			b.disk_bytes = bad[i].disk;
+			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
+			    strstr(buf, bad[i].want) == NULL) {
+				printf("\n    leg %zu: %s", i, buf);
+				ok = 0;
+			}
+			unbuild(&b);
+		}
+	}
+	b.answer = "a.conf";
+	b.disk_bytes = 64 * GIB;
+	b.ram_bytes = 4 * GIB;
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, or refused for another reason");
+
 	/* ---- the answer's refusals ---- */
 	TEST("another keyboard, another zone, a plain-http repo: refused");
 	ok = 1;
@@ -811,8 +1239,8 @@ main(int argc, char **argv)
 		};
 
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-			answer_at("abad.conf", bad[i].kbd, "/dev/loop0",
-			    bad[i].tz, bad[i].repo);
+			answer_at("abad.conf", bad[i].kbd, FAKE_DISK,
+			    bad[i].tz, bad[i].repo, NULL);
 			b.answer = "abad.conf";
 			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
 			    strstr(buf, bad[i].want) == NULL) {
@@ -821,8 +1249,8 @@ main(int argc, char **argv)
 			}
 			unbuild(&b);
 		}
-		answer_at("abad.conf", "us", "/dev/loop0", "UTC",
-		    "/srv/void-repo");
+		answer_at("abad.conf", "us", FAKE_DISK, "UTC",
+		    "/srv/void-repo", NULL);
 		if (caught(build, &b, buf, sizeof(buf)) != 0) {
 			printf("\n    a local repo: %s", buf);
 			ok = 0;
@@ -834,6 +1262,276 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("taken, or refused for another reason");
+
+	TEST("no hotplug, a static address: neither in any config");
+	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
+	    "allow_hotplug = no\nnetwork = static\n"
+	    "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 192.168.1.1\n");
+	b.answer = "ns.conf";
+	ok = caught(build, &b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b.app.nslot; i++)
+		ok = strstr(b.app.conf[i], "allow_hotplug") == NULL &&
+		    strstr(b.app.conf[i], "dhcp") == NULL;
+	unbuild(&b);
+	b.answer = "a.conf";
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("more slots than keys.wrap holds: refused");
+	at("cap.conf", p, sizeof(p));
+	{
+		size_t	off;
+
+		off = (size_t)snprintf(buf, sizeof(buf), "base = dom0\n"
+		    "keyboard = us\ndisk = %s\ntimezone = UTC\n"
+		    "hostname = orchard\nrepo = %s\n", FAKE_DISK, REPO);
+		/* Five A/B worlds: ten slots, and keys.wrap holds eight. */
+		for (i = 1; i <= 5; i++)
+			off += (size_t)snprintf(buf + off, sizeof(buf) - off,
+			    "world[w%zu] = ab\nworld_users[w%zu] = u%zua,u%zub\n",
+			    i, i, i, i);
+		puts_to(p, buf, 0600);
+	}
+	b.answer = "cap.conf";
+	ok = caught(build, &b, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "too many slots") != NULL;
+	unbuild(&b);
+	b.answer = "a.conf";
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	/* ---- a root's own files, under its fd ---- */
+	TEST("a root's own files: locale, fonts, foot, resolver, agent");
+	at("fr", p, sizeof(p));
+	(void)mkdir(p, 0700);
+	at("fr/etc", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fr/etc/fonts", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fr/etc/fonts/conf.d", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fr/etc/fonts/conf.d/70-no-bitmaps.conf", p, sizeof(p));
+	puts_to(p, "no\n", 0644);
+	fl.root = "fr";
+	fl.home = 1;
+	ok = caught(files_in, &fl, buf, sizeof(buf)) == 0;
+	if (ok) {
+		uint8_t		*got, *want;
+		size_t		 glen, wlen;
+		struct stat	 sb;
+		ssize_t		 l;
+
+		at("fr/etc/locale.conf", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = got != NULL &&
+		    strcmp((char *)got, "LANG=en_US.UTF-8\nLC_COLLATE=C\n") == 0;
+		free(got);
+		at("fr/etc/fonts/conf.d/70-yes-bitmaps.conf", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q, "../../../usr/share/fontconfig/"
+		    "conf.avail/70-yes-bitmaps.conf") == 0 &&
+		    absent("fr/etc/fonts/conf.d/70-no-bitmaps.conf");
+		at("fr/etc/xdg/foot/foot.ini", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL &&
+		    strstr((char *)got, "font=Terminus") != NULL;
+		free(got);
+		at("fr/etc/resolv.conf", p, sizeof(p));
+		ok = ok && lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) &&
+		    sb.st_size == 0;
+		at("fr", p, sizeof(p));
+		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
+		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR);
+		at("fr/opt/scrotwmd/scrotwmd", p, sizeof(p));
+		at("rel/" APPLIANCE_AGENT, q, sizeof(q));
+		got = slurp(p, &glen);
+		want = slurp(q, &wlen);
+		ok = ok && got != NULL && want != NULL && glen == wlen &&
+		    memcmp(got, want, glen) == 0 && stat(p, &sb) == 0 &&
+		    (sb.st_mode & 07777) == 0755;
+		free(got);
+		free(want);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("no home image: no home mount point; a resolver link is kept");
+	at("fr2", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fr2/etc", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fr2/etc/resolv.conf", p, sizeof(p));
+	ok = symlink("/run/resolv.conf", p) == 0;
+	fl.root = "fr2";
+	fl.home = 0;
+	ok = ok && caught(files_in, &fl, buf, sizeof(buf)) == 0 &&
+	    absent("fr2/home") && is("fr2/etc/resolv.conf", S_IFLNK) &&
+	    is("fr2/.old_root", S_IFDIR);
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("a link in the image never sends a write out of it");
+	ok = 1;
+	{
+		/*
+		 * Each root: the directories it has (mk, in order), a link in
+		 * it (link) to a place out of it (to), and what must never
+		 * appear there.
+		 */
+		static const struct {
+			const char	*root, *mk[4], *link, *to, *never;
+		} hostile[] = {
+			{ "h1", { NULL }, "etc", "out", "out/locale.conf" },
+			{ "h2", { "etc", NULL }, "etc/locale.conf", "out/lc",
+			    "out/lc" },
+			{ "h3", { "etc", NULL }, "etc/xdg", "out", "out/foot" },
+			{ "h4", { "etc", NULL }, "opt", "out", "out/scrotwmd" },
+			{ "h5", { "etc", NULL }, "home", "out", "out/ab" },
+			{ "h6", { "etc", NULL }, ".old_root", "out",
+			    "out/.old_root" },
+			/* The agent's own name, planted: never written. */
+			{ "h7", { "etc", "opt", "opt/scrotwmd", NULL },
+			    "opt/scrotwmd/scrotwmd", "out/agent", "out/agent" },
+		};
+		char	r[256], target[600];
+		size_t	m;
+
+		at("out", p, sizeof(p));
+		(void)mkdir(p, 0755);
+		for (i = 0; i < sizeof(hostile) / sizeof(hostile[0]); i++) {
+			at(hostile[i].root, r, sizeof(r));
+			(void)mkdir(r, 0755);
+			for (m = 0; hostile[i].mk[m] != NULL; m++) {
+				(void)snprintf(p, sizeof(p), "%s/%s", r,
+				    hostile[i].mk[m]);
+				(void)mkdir(p, 0755);
+			}
+			(void)snprintf(p, sizeof(p), "%s/%s", r,
+			    hostile[i].link);
+			at(hostile[i].to, target, sizeof(target));
+			if (symlink(target, p) != 0)
+				err(1, "symlink %s", p);
+			fl.root = hostile[i].root;
+			fl.home = 1;
+			if (caught(files_in, &fl, buf, sizeof(buf)) == 0 ||
+			    !absent(hostile[i].never)) {
+				printf("\n    leg %zu (%s): taken, or wrote out",
+				    i, hostile[i].link);
+				ok = 0;
+			}
+		}
+		/* Nothing at all was written out. */
+		at("out", p, sizeof(p));
+		ok = ok && rmdir(p) == 0;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a link was followed");
+
+	/* ---- swmtool itself, without root: -S names a fixture ---- */
+	{
+		char	sys[600], ans[600], mine[600], pwf[600];
+		char	*av[10];
+
+		at("sys", p, sizeof(p));
+		(void)mkdir(p, 0755);
+		at("sys/sdz", p, sizeof(p));
+		(void)mkdir(p, 0755);
+		at("sys/sdz/size", p, sizeof(p));
+		puts_to(p, "134217728\n", 0644);	/* 64 GiB */
+		at("sys/sdz/removable", p, sizeof(p));
+		puts_to(p, "0\n", 0644);
+		at("sys", sys, sizeof(sys));
+		answer_at("s.conf", "us", "/dev/sdz", "UTC", REPO, NULL);
+		at("s.conf", ans, sizeof(ans));
+		at("pw", pwf, sizeof(pwf));
+
+		TEST("swmtool built with no release key lays nothing down");
+		(void)snprintf(mine, sizeof(mine), "%s/../installer/swmtool",
+		    bindir);
+		av[0] = mine;
+		av[1] = w_install;
+		av[2] = w_dry;
+		av[3] = w_sys;
+		av[4] = sys;
+		av[5] = ans;
+		av[6] = NULL;
+		if (access(mine, X_OK) != 0)
+			SKIPM("build/installer/swmtool not built");
+		else if (run_log("nokey", "rel", NULL, av) != 0 &&
+		    logged("nokey", "built with no release key"))
+			PASS();
+		else
+			FAILM("it took the answer");
+
+		/*
+		 * swmtool-test, copied to dir/bin: the release it reads is
+		 * dir/release, beside it.
+		 */
+		(void)snprintf(q, sizeof(q), "%s/swmtool-test", bindir);
+		at("bin", p, sizeof(p));
+		(void)mkdir(p, 0755);
+		at("bin/swmtool", mine, sizeof(mine));
+		{
+			uint8_t	*t;
+			size_t	 tlen;
+
+			if ((t = slurp(q, &tlen)) == NULL)
+				err(1, "%s (make swmtool-test)", q);
+			put(mine, t, tlen, 0755);
+			free(t);
+		}
+		av[0] = mine;
+
+		TEST("off a loop device the release hook is not honoured");
+		if (run_log("hook", "rel", "fill", av) != 0 &&
+		    logged("hook", APPLIANCE_STUB) &&
+		    !logged_quiet("hook", "a test hook"))
+			PASS();
+		else
+			FAILM("the hook was honoured");
+
+		TEST("a dry run with worlds: the release beside it, the plan");
+		release_at("release", 0);
+		if (run_log("dry", NULL, NULL, av) == 0 &&
+		    logged("dry", "the disk: GPT (ESP") &&
+		    logged("dry", "lay the worlds down: 3 worlds, 4 slots, "
+		    "6 images") && logged("dry", "(in this process)") &&
+		    logged("dry", "the TEST release key") &&
+		    !logged_quiet("dry", "banana12"))
+			PASS();
+		else
+			FAILM("the dry run failed");
+
+		TEST("--passwords with an answer of no worlds: refused");
+		at("byol.conf", p, sizeof(p));
+		puts_to(p, "base = byol\nkeyboard = us\ndisk = /dev/sdz\n"
+		    "timezone = UTC\nhostname = h\nuser = u\n"
+		    "password_hash = $6$abc$def\n", 0600);
+		av[2] = w_dry;
+		av[3] = w_passwords;
+		av[4] = pwf;
+		av[5] = w_sys;
+		av[6] = sys;
+		av[7] = p;
+		av[8] = NULL;
+		if (run_log("byol", NULL, NULL, av) == 2 &&
+		    logged("byol", "--passwords: the answer has no worlds"))
+			PASS();
+		else
+			FAILM("taken");
+	}
 
 	/* ---- as root: swmtool install on a loop disk ---- */
 	if (geteuid() != 0) {
@@ -854,21 +1552,22 @@ main(int argc, char **argv)
 		struct dmcrypt	 dcs, dci;
 		struct keys_config cfg;
 		struct stat	 sb;
+		uint64_t	 bytes;
 		size_t		 slen, glen;
-		int		 k;
+		int		 k, hold, kept3 = 1, kept4 = 0;
 
 		/* swmtool built with the TEST key, beside this test. */
 		(void)snprintf(swmtool, sizeof(swmtool), "%s/swmtool-test",
 		    bindir);
 		/*
-		 * The fill stand-in: a root gets its world's sets as a mark
-		 * (no mirror here), a home the real fill; fill-bad's root
-		 * fails.
+		 * The fill stand-in: a root gets its world's name, sets and
+		 * home word as a mark (no mirror here), a home the real fill;
+		 * fill-bad's root fails.
 		 */
 		at("fill", fill, sizeof(fill));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
 		    "case $2 in\n"
-		    "root) echo \"$5 $6\" > \"$7/mark\"; chmod 0755 \"$7\" ;;\n"
+		    "root) echo \"$5 $6 $7\" > \"$8/mark\"; chmod 0755 \"$8\" ;;\n"
 		    "home) exec '%s' fill home \"$3\" \"$4\" ;;\n"
 		    "*) exit 2 ;;\n"
 		    "esac\n", swmtool);
@@ -884,22 +1583,29 @@ main(int argc, char **argv)
 			passwords_at("pwshort", 0600, 1);
 			passwords_at("pw644", 0644, 0);
 			release_at("relbad", 1);
-			answer_at("i.conf", "us", dev, "UTC",
-			    "https://repo-default.voidlinux.org/current");
-			answer_at("ide.conf", "de", dev, "UTC",
-			    "https://repo-default.voidlinux.org/current");
+			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
+			answer_at("ide.conf", "de", dev, "UTC", REPO, NULL);
 			ok = install("i.conf", "pwshort", "rel", "fill",
-			    "l0") != 0 && untouched(dev) &&
+			    "l0", 0) != 0 && untouched(dev) &&
 			    logged("l0", "the password must be 8-") &&
 			    install("i.conf", "pw644", "rel", "fill",
-			    "l1") != 0 && untouched(dev) &&
+			    "l1", 0) != 0 && untouched(dev) &&
 			    logged("l1", "mode 0600") &&
 			    install("ide.conf", "pw", "rel", "fill",
-			    "l2") != 0 && untouched(dev) &&
+			    "l2", 0) != 0 && untouched(dev) &&
 			    logged("l2", "the install media's image has us") &&
 			    install("i.conf", "pw", "relbad", "fill",
-			    "l3") != 0 && untouched(dev) &&
+			    "l3", 0) != 0 && untouched(dev) &&
 			    logged("l3", "not signed by the release key");
+			/* Held by another, the way a mount holds it. */
+			if (ok && (hold = open(dev, O_RDONLY | O_EXCL |
+			    O_CLOEXEC)) >= 0) {
+				ok = install("i.conf", "pw", "rel", "fill",
+				    "l3h", 0) != 0 && untouched(dev) &&
+				    logged("l3h", "is in use");
+				(void)close(hold);
+			} else
+				ok = 0;
 			loop_free(dev);
 		}
 		if (ok)
@@ -910,13 +1616,12 @@ main(int argc, char **argv)
 		TEST("a fill that fails: no keys.wrap, no stub, no mapping");
 		ok = loop_disk("d1.img", dev, sizeof(dev)) == 0;
 		if (ok) {
-			answer_at("i.conf", "us", dev, "UTC",
-			    "https://repo-default.voidlinux.org/current");
+			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
 			(void)snprintf(q, sizeof(q), "%sp1", dev);
 			at("esp1", mnt, sizeof(mnt));
 			(void)mkdir(mnt, 0700);
 			ok = install("i.conf", "pw", "rel", "fill-bad",
-			    "l4") == 1 && no_mappers() &&
+			    "l4", 0) == 1 && no_mappers() &&
 			    logged("l4", "fill (image 0) failed") &&
 			    mount(q, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			if (ok) {
@@ -938,9 +1643,9 @@ main(int argc, char **argv)
 		TEST("swmtool install lays the worlds down on a loop disk");
 		ok = loop_disk("d2.img", dev, sizeof(dev)) == 0;
 		if (ok) {
-			answer_at("i.conf", "us", dev, "UTC",
-			    "https://repo-default.voidlinux.org/current");
-			ok = install("i.conf", "pw", "rel", "fill", "l5") ==
+			answer_at("i.conf", "us", dev, "UTC", REPO,
+			    "allow_hotplug = yes\nswap = 512M\n");
+			ok = install("i.conf", "pw", "rel", "fill", "l5", 0) ==
 			    0 && no_mappers();
 		}
 		if (ok)
@@ -955,6 +1660,15 @@ main(int argc, char **argv)
 			loop_free(dev);
 			goto done;
 		}
+
+		TEST("swap: partition 2, 512 MiB, filled with ciphertext");
+		(void)snprintf(q, sizeof(q), "%sp2", dev);
+		ok = part_bytes(q, &bytes) == 0 && bytes == 512 * MIB &&
+		    !zeros_at(q, 0) && !zeros_at(q, 256 * MIB);
+		if (ok)
+			PASS();
+		else
+			FAILM("swap is missing, the wrong size, or zeros");
 
 		/* Read it back the way the stub and the dom0 do. */
 		(void)snprintf(q, sizeof(q), "%sp1", dev);
@@ -1009,9 +1723,10 @@ main(int argc, char **argv)
 		else
 			FAILM("a slot does not unwrap, or its config is wrong");
 
-		TEST("swmdata opens with the disk key; six images; the roots");
-		(void)snprintf(p, sizeof(p), "%sp2", dev);
-		ok = open_blob(mnt, master[0], KEYS_BLOB_DISK, NULL, disk,
+		TEST("swmdata opens with the disk key; six thin images; roots");
+		(void)snprintf(p, sizeof(p), "%sp3", dev);
+		ok = part_bytes(p, &bytes) == 0 &&
+		    open_blob(mnt, master[0], KEYS_BLOB_DISK, NULL, disk,
 		    sizeof(disk)) == KEYS_DISK_KEY_LEN &&
 		    open_blob(mnt, master[0], KEYS_BLOB_HOME, NULL, hkey,
 		    sizeof(hkey)) == KEYS_HOME_KEY_LEN &&
@@ -1020,19 +1735,37 @@ main(int argc, char **argv)
 		if (ok) {
 			static const char *const	root[4] = { "ab.a",
 			    "ab.b", "rescue", "orchid" };
+			static const char *const	mark[4] = {
+			    "ab shell,firefox home\n",
+			    "ab shell,firefox home\n",
+			    "rescue shell home\n", "orchid shell nohome\n" };
 			static const int		rw[4] = { 0, 0, 1, 2 };
 			DIR				*d;
 			struct dirent			*de;
 
+			/* Thin: each as large as swmdata, holding little. */
+			bytes = bytes / PROVISION_SECTOR_BYTES *
+			    PROVISION_SECTOR_BYTES;
 			n = 0;
 			(void)snprintf(store, sizeof(store), "%s/images", smnt);
 			if ((d = opendir(store)) != NULL) {
-				while ((de = readdir(d)) != NULL)
-					if (de->d_name[0] != '.')
-						n++;
+				while (ok && (de = readdir(d)) != NULL) {
+					if (de->d_name[0] == '.')
+						continue;
+					n++;
+					(void)snprintf(img, sizeof(img),
+					    "%s/%s", store, de->d_name);
+					ok = stat(img, &sb) == 0 &&
+					    (uint64_t)sb.st_size == bytes &&
+					    (uint64_t)sb.st_blocks * 512 <
+					    bytes / 4;
+					if (!ok)
+						printf("\n    %s: not thin",
+						    de->d_name);
+				}
 				(void)closedir(d);
 			}
-			ok = n == 6;
+			ok = ok && n == 6;
 			for (k = 0; ok && k < 4; k++) {
 				(void)snprintf(img, sizeof(img), "%s/%s", store,
 				    root[k]);
@@ -1043,10 +1776,8 @@ main(int argc, char **argv)
 					(void)snprintf(p, sizeof(p), "%s/mark",
 					    home);
 					got = slurp(p, &glen);
-					ok = got != NULL && strncmp((char *)got,
-					    k < 2 ? "ab shell,firefox" : k == 2 ?
-					    "rescue shell" : "orchid shell",
-					    k < 2 ? 16 : k == 2 ? 12 : 12) == 0;
+					ok = got != NULL &&
+					    strcmp((char *)got, mark[k]) == 0;
 					free(got);
 					dom0_umount(home, &dci);
 				}
@@ -1081,6 +1812,30 @@ main(int argc, char **argv)
 		explicit_bzero(disk, sizeof(disk));
 		explicit_bzero(key, sizeof(key));
 		explicit_bzero(hkey, sizeof(hkey));
+
+		/*
+		 * The old install's partition 1 -- its keys.wrap and sealed
+		 * disk key -- is shredded where the new layout does not
+		 * cover it.  The control: the same new layout over an old
+		 * partition 1 that ends short of the mark leaves the mark.
+		 */
+		TEST("an old partition 1 is shredded past the new ESP");
+		ok = old_install("d3.img", 1500, "l6", &kept3) == 0 &&
+		    old_install("d4.img", 300, "l7", &kept4) == 0;
+		if (!ok)
+			FAILM("an install did not run as it should");
+		else if (kept3)
+			FAILM("the mark in the old partition 1 stayed");
+		else if (!kept4)
+			FAILM("the control's mark went: the leg proves nothing");
+		else
+			PASS();
+
+		TEST("nothing is left: no mapping, mount or loop device");
+		if (no_mappers() && !mounted_under(dir) && !loops_on(dir))
+			PASS();
+		else
+			FAILM("something stayed");
 	}
 done:
 	(void)snprintf(p, sizeof(p), "rm -rf '%s'", dir);

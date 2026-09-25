@@ -700,7 +700,8 @@ usage(void)
 	    "       swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
 	    "                       [--passphrase-file <file>]\n"
 	    "                       [--passwords <file>] [--batch] <answer-file>\n"
-	    "       swmtool fill root <repo> <agent> <session> <sets> <mnt>\n"
+	    "       swmtool fill root <repo> <agent> <session> <sets>\n"
+	    "                         <home|nohome> <mnt>\n"
 	    "       swmtool fill home <uid> <mnt>\n");
 }
 

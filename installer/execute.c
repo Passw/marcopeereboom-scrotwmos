@@ -42,6 +42,10 @@
 #include <unistd.h>
 
 /* Write the whole buffer to fd, retrying short and interrupted writes. */
+/* A tool's whole environment: the fixed PATH, nothing inherited. */
+static char		tool_env_path[] = "PATH=" INSTALL_EXEC_PATH;
+static char *const	tool_envp[] = { tool_env_path, NULL };
+
 static int
 write_all(int fd, const char *buf, size_t len)
 {
@@ -247,7 +251,7 @@ plan_execute(struct plan *p)
 			 * loop device busy for the caller.
 			 */
 			for (try = 0; ; try++) {
-				rc = run_cmd(s, environ);
+				rc = run_cmd(s, s->clean ? tool_envp : environ);
 				if (rc == 0 || try >= s->retries)
 					break;
 				{
@@ -284,9 +288,6 @@ plan_execute(struct plan *p)
 	return (0);
 }
 
-/* A tool's whole environment: the fixed PATH, nothing inherited. */
-static char		tool_env_path[] = "PATH=" INSTALL_EXEC_PATH;
-static char *const	tool_envp[] = { tool_env_path, NULL };
 
 int
 run_tool(const char *desc, const char *const argv[], char *input)
@@ -305,9 +306,13 @@ run_tool(const char *desc, const char *const argv[], char *input)
 	return (0);
 }
 
-/* Copy the regular file from to a new file to, mode.  0, or -1. */
+/*
+ * Copy the regular file from to a new file to under dirfd (AT_FDCWD for a
+ * path), mode, never through a link; on any failure the new file is
+ * removed, so no half copy is left.  0, or -1.
+ */
 int
-copy_file(const char *from, const char *to, mode_t mode)
+copy_file(const char *from, int dirfd, const char *to, mode_t mode)
 {
 	char	buf[65536];
 	ssize_t	r;
@@ -317,7 +322,7 @@ copy_file(const char *from, const char *to, mode_t mode)
 		warn("%s", from);
 		return (-1);
 	}
-	if ((out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	if ((out = openat(dirfd, to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
 	    O_CLOEXEC, mode)) < 0) {
 		warn("%s", to);
 		(void)close(in);
@@ -333,35 +338,42 @@ copy_file(const char *from, const char *to, mode_t mode)
 	if (close(out) != 0)
 		rc = -1;
 	(void)close(in);
+	if (rc != 0)
+		(void)unlinkat(dirfd, to, 0);
 	return (rc);
 }
 
-/* mkdir -p of path, each new component mode.  0, or -1. */
+/*
+ * mkdir -p of path, each new component mode; a component that is there
+ * must be a directory.  0, or -1.
+ */
 int
 mkdirs(const char *path, mode_t mode)
 {
-	char	buf[PATH_MAX], *p;
+	struct stat	sb;
+	char		buf[PATH_MAX], *p;
 
-	if (strlen(path) >= sizeof(buf)) {
-		warnx("%s: too long", path);
+	if (path[0] == '\0' || strlen(path) >= sizeof(buf)) {
+		warnx("mkdir \"%s\": empty or too long", path);
 		return (-1);
 	}
 	memcpy(buf, path, strlen(path) + 1);
-	for (p = buf + 1; ; p++) {
+	for (p = buf + 1;; p++) {
 		if (*p != '/' && *p != '\0')
 			continue;
-		{
-			char	c = *p;
-
+		if (*p == '/')
 			*p = '\0';
-			if (mkdir(buf, mode) != 0 && errno != EEXIST) {
-				warn("mkdir %s", buf);
-				return (-1);
-			}
-			*p = c;
+		else
+			p = NULL;
+		if ((mkdir(buf, mode) != 0 && errno != EEXIST) ||
+		    stat(buf, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+			warnx("mkdir %s: not a directory, or %s", buf,
+			    strerror(errno));
+			return (-1);
 		}
-		if (*p == '\0')
+		if (p == NULL)
 			return (0);
+		*p = '/';
 	}
 }
 

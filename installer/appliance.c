@@ -28,9 +28,12 @@
 #include "installer/appliance.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
 
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+
+#include <linux/fs.h>	/* BLKGETSIZE64 */
 
 #include <err.h>
 #include <errno.h>
@@ -131,13 +134,35 @@ fail:
 	return (NULL);
 }
 
+char *
+appliance_keymap(const char *dir)
+{
+	uint8_t	*km;
+	char	*path;
+	size_t	 len;
+
+	if ((path = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
+		return (NULL);
+	if ((km = media_read(path, 1, APPLIANCE_KEYMAP_MAX, &len)) != NULL) {
+		if (km[len - 1] == '\n')
+			km[--len] = '\0';
+		/* The answer's own rule for a layout. */
+		if (strlen((char *)km) != len ||
+		    !answer_valid("keyboard", (char *)km)) {
+			warnx("%s: not a keyboard layout", path);
+			free(km);
+			km = NULL;
+		}
+	}
+	free(path);
+	return ((char *)km);
+}
+
 int
 appliance_media(const char *dir, struct appliance_media *m)
 {
 	struct stat	 sb;
-	uint8_t		*km = NULL;
-	char		*impath = NULL, *kmpath = NULL;
-	size_t		 len;
+	char		*impath = NULL;
 	int		 rc = -1;
 
 	memset(m, 0, sizeof(*m));
@@ -151,8 +176,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 		    "dev/regress only -- never ship this install");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
 	    (m->agent = media_path(dir, APPLIANCE_AGENT)) == NULL ||
-	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL ||
-	    (kmpath = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
+	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL)
 		goto out;
 	if (lstat(m->stub, &sb) != 0 || !S_ISREG(sb.st_mode) ||
 	    sb.st_size == 0) {
@@ -169,23 +193,11 @@ appliance_media(const char *dir, struct appliance_media *m)
 	if ((m->image = media_read(impath, KEYS_SIG_LEN + 1,
 	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &m->imagelen)) == NULL)
 		goto out;
-	if ((km = media_read(kmpath, 1, APPLIANCE_KEYMAP_MAX, &len)) == NULL)
+	if ((m->keymap = appliance_keymap(dir)) == NULL)
 		goto out;
-	if (km[len - 1] == '\n')
-		km[--len] = '\0';
-	/* The answer's own rule for a layout. */
-	if (strlen((char *)km) != len || !answer_valid("keyboard",
-	    (char *)km)) {
-		warnx("%s: not a keyboard layout", kmpath);
-		goto out;
-	}
-	m->keymap = (char *)km;
-	km = NULL;
 	rc = 0;
 out:
-	free(km);
 	free(impath);
-	free(kmpath);
 	if (rc != 0) {
 		free(m->stub);
 		free(m->agent);
@@ -199,8 +211,8 @@ out:
 static int
 has_set(const char *sets, const char *set)
 {
-	size_t	n = strlen(set);
-	const char *p;
+	const char	*p;
+	size_t		 n = strlen(set);
 
 	for (p = sets; (p = strstr(p, set)) != NULL; p += n)
 		if ((p == sets || p[-1] == ',') && (p[n] == '\0' ||
@@ -322,10 +334,12 @@ argv_of(size_t n, ...)
 	return (av);
 }
 
-/* Add image n: its label, world, kind, size and fill. */
+/*
+ * Add image n: its label, world, kind and fill.  Its size is swmdata's,
+ * set at the lay-down (thin: it grows only as it is written).
+ */
 static int
-add_image(struct appliance *a, size_t w, char *label, int home,
-    uint64_t bytes, char **fill)
+add_image(struct appliance *a, size_t w, char *label, int home, char **fill)
 {
 	size_t	n = a->in.nimage;
 
@@ -347,7 +361,6 @@ add_image(struct appliance *a, size_t w, char *label, int home,
 	a->image[n].world = w;
 	a->image[n].label = label;
 	a->image[n].home = home;
-	a->image[n].bytes = bytes;
 	a->image[n].fill = (const char *const *)fill;
 	a->in.nimage++;
 	return (0);
@@ -364,13 +377,75 @@ label_of(const char *name, const char *suffix)
 	return (l);
 }
 
-int
-appliance_compute(const struct install_answer *ans, const char *disk,
-    const char *esp, const char *fill, struct appliance *a)
+/*
+ * The disk's layout, a->layout: the ESP (sized for the slots), swap as the
+ * answer says (auto: RAM and a tenth, rounded up to a GiB, at most an
+ * eighth of the disk, none under APPLIANCE_SWAP_MIN_MIB; a size given
+ * under it is refused), swmdata the rest, which must hold
+ * APPLIANCE_SWMDATA_MIN_BYTES; the partitions' names; and the
+ * old partition 1, if there is one, to shred -- an old install's ESP, its
+ * keys.wrap and sealed disk key.  0, or -1.
+ */
+static int
+layout_of(const struct install_answer *ans, const struct appliance_target *t,
+    struct appliance *a)
 {
+	const unsigned long long	mib = 1ULL << 20, gib = 1ULL << 30;
+	unsigned long long		swap, used, start, len;
+	char				*p1, *end;
+
+	a->layout.esp_mib = appliance_esp_mib(a);
+	if (strcmp(ans->swap, "none") == 0)
+		swap = 0;
+	else if (strcmp(ans->swap, "auto") == 0) {
+		swap = t->ram_bytes + t->ram_bytes / 10;
+		swap = (swap + gib - 1) / gib * gib;
+		if (swap < gib)
+			swap = gib;
+		if (swap > t->disk_bytes / 8)
+			swap = t->disk_bytes / 8 / mib * mib;
+		if (swap < APPLIANCE_SWAP_MIN_MIB * mib)
+			swap = 0;
+	} else {
+		swap = strtoull(ans->swap, &end, 10) * (*end == 'G' ? gib : mib);
+		if (swap < APPLIANCE_SWAP_MIN_MIB * mib) {
+			warnx("swap %s: under %d MiB (none: swap = none)",
+			    ans->swap, APPLIANCE_SWAP_MIN_MIB);
+			return (-1);
+		}
+	}
+	a->layout.swap_mib = (unsigned long)(swap / mib);
+	/* A MiB before the ESP, and one for the backup GPT at the end. */
+	used = 2 * mib + a->layout.esp_mib * mib + swap;
+	if (t->disk_bytes < used + APPLIANCE_SWMDATA_MIN_BYTES) {
+		warnx("disk %s: %llu MiB leave no room for swmdata beside the "
+		    "ESP (%lu MiB) and swap (%lu MiB)", t->disk,
+		    t->disk_bytes / mib, a->layout.esp_mib, a->layout.swap_mib);
+		return (-1);
+	}
+	a->espdev = part_name(t->disk, 1);
+	a->swapdev = swap != 0 ? part_name(t->disk, 2) : NULL;
+	a->swmdata = part_name(t->disk, swap != 0 ? 3 : 2);
+	p1 = part_name(t->disk, 1);
+	if (disk_part_extent(t->disk, p1, &start, &len) == 0) {
+		if (len * 512 > APPLIANCE_SHRED_MAX_BYTES)
+			len = APPLIANCE_SHRED_MAX_BYTES / 512;
+		a->layout.shred_start = start;
+		a->layout.shred_len = len;
+	}
+	free(p1);
+	return (0);
+}
+
+int
+appliance_compute(const struct install_answer *ans,
+    const struct appliance_target *t, struct appliance *a)
+{
+	const char	*fill = t->fill;
 	char		 uidstr[16];
 	size_t		 w, i, n;
 
+	a->diskfd = -1;
 	if (strcmp(ans->keyboard, a->media.keymap) != 0) {
 		warnx("keyboard %s: the install media's image has %s",
 		    ans->keyboard, a->media.keymap);
@@ -391,14 +466,11 @@ appliance_compute(const struct install_answer *ans, const char *disk,
 		    "local repo", ans->repo);
 		return (-1);
 	}
-	/* The partitions by the disk's own names (part_name), never given. */
-	if ((a->disk = strdup(disk)) == NULL ||
-	    (a->esp = strdup(esp)) == NULL) {
+	if ((a->disk = strdup(t->disk)) == NULL ||
+	    (a->esp = strdup(t->esp)) == NULL) {
 		warn("strdup");
 		return (-1);
 	}
-	a->espdev = part_name(disk, 1);
-	a->swmdata = part_name(disk, 2);
 	(void)snprintf(uidstr, sizeof(uidstr), "%d", APPLIANCE_SESSION_UID);
 	for (w = 0; w < ans->nworld; w++) {
 		const struct install_world	*aw = &ans->world[w];
@@ -462,18 +534,21 @@ appliance_compute(const struct install_answer *ans, const char *disk,
 			s->config.f[KEYS_CONFIG_HOST] = (uint8_t *)a->host[n];
 			s->config.len[KEYS_CONFIG_HOST] = strlen(a->host[n]);
 			/* The slot's root: the world's packages from repo. */
-			if (add_image(a, w, root, 0, APPLIANCE_ROOT_BYTES,
-			    argv_of(7, fill, "fill", "root", ans->repo,
-			    a->media.agent, aw->name, aw->packages)) != 0) {
+			if (add_image(a, w, root, 0,
+			    argv_of(8, fill, "fill", "root", ans->repo,
+			    a->media.agent, aw->name, aw->packages,
+			    container ? "home" : "nohome")) != 0) {
 				free(home);
 				return (-1);
 			}
 		}
 		/* The world's home, from /etc/skel, the session uid's. */
-		if (container && add_image(a, w, home, 1, APPLIANCE_HOME_BYTES,
+		if (container && add_image(a, w, home, 1,
 		    argv_of(4, fill, "fill", "home", uidstr)) != 0)
 			return (-1);
 	}
+	if (layout_of(ans, t, a) != 0)
+		return (-1);
 	a->in.release_pk = release_pk;
 	a->in.esp = a->esp;
 	a->in.worlds = a->world;
@@ -531,14 +606,18 @@ passwords_file(struct appliance *a, const char *file)
 	ssize_t		 r;
 	int		 fd, i, rc = -1;
 
-	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+	/* O_NONBLOCK: a FIFO fails the regular-file check, it does not hang. */
+	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
 		warn("--passwords %s", file);
 		return (-1);
 	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-	    (sb.st_mode & 077) != 0 || sb.st_size > APPLIANCE_PASSFILE_MAX) {
-		warnx("--passwords %s: a regular file, mode 0600 or less, at "
-		    "most %d bytes", file, APPLIANCE_PASSFILE_MAX);
+	    sb.st_uid != geteuid() || (sb.st_mode & 077) != 0 ||
+	    sb.st_size > APPLIANCE_PASSFILE_MAX) {
+		warnx("--passwords %s: a regular file of the installer's own, "
+		    "mode 0600 or less, at most %d bytes", file,
+		    APPLIANCE_PASSFILE_MAX);
 		goto out;
 	}
 	if ((buf = malloc(APPLIANCE_PASSFILE_MAX + 1)) == NULL) {
@@ -546,8 +625,8 @@ passwords_file(struct appliance *a, const char *file)
 		goto out;
 	}
 	(void)mlock(buf, APPLIANCE_PASSFILE_MAX + 1);
-	while (len < APPLIANCE_PASSFILE_MAX && (r = read(fd, buf + len,
-	    APPLIANCE_PASSFILE_MAX - len)) != 0) {
+	/* To its end: a file that grew past the cap is refused, not cut. */
+	while ((r = read(fd, buf + len, APPLIANCE_PASSFILE_MAX + 1 - len)) != 0) {
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
@@ -555,6 +634,11 @@ passwords_file(struct appliance *a, const char *file)
 			goto out;
 		}
 		len += (size_t)r;
+		if (len > APPLIANCE_PASSFILE_MAX) {
+			warnx("--passwords %s: over %d bytes", file,
+			    APPLIANCE_PASSFILE_MAX);
+			goto out;
+		}
 	}
 	buf[len] = '\0';
 	for (n = 1, line = buf; *line != '\0'; n++, line = next) {
@@ -607,6 +691,8 @@ passwords_tty(struct appliance *a)
 	size_t	 n;
 	int	 same;
 
+	/* No stdio buffer keeps what is typed: only getline's, wiped. */
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (n = 0; n < a->nslot; n++) {
 		for (;;) {
 			(void)snprintf(prompt, sizeof(prompt),
@@ -681,11 +767,13 @@ appliance_esp_mib(const struct appliance *a)
 }
 
 int
-appliance_laydown(const void *arg)
+appliance_laydown(void *arg)
 {
-	const struct appliance	*a = arg;
+	struct appliance	*a = arg;
 	char			 dir[PATH_MAX], boot[PATH_MAX];
-	int			 rc = -1, fd;
+	uint64_t		 bytes = 0;
+	size_t			 i;
+	int			 rc = -1, fd, made = 0;
 
 	if (snprintf(dir, sizeof(dir), "%s/EFI/BOOT", a->esp) >=
 	    (int)sizeof(dir) || snprintf(boot, sizeof(boot),
@@ -695,21 +783,32 @@ appliance_laydown(const void *arg)
 	}
 	/*
 	 * A mount namespace of the lay-down's own: the ESP, swmdata and each
-	 * image mount here and nowhere else, and whatever a fill leaves
-	 * mounted dies with it.
+	 * image mount here and nowhere else.
 	 */
 	if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
 		warn("a mount namespace of its own");
 		return (-1);
 	}
-	/* The partitions sfdisk just made are the disk the gates passed. */
-	if (!disk_part_of(a->disk, a->espdev, 1) ||
-	    !disk_part_of(a->disk, a->swmdata, 2)) {
-		warnx("%s, %s: not partitions 1 and 2 of %s", a->espdev,
-		    a->swmdata, a->disk);
+	/* The partitions just made are the held disk's, by the kernel. */
+	if (!disk_part_of(a->diskfd, a->espdev, 1) ||
+	    (a->swapdev != NULL && !disk_part_of(a->diskfd, a->swapdev, 2)) ||
+	    !disk_part_of(a->diskfd, a->swmdata, a->swapdev != NULL ? 3 : 2)) {
+		warnx("%s: its partitions are not the ones laid out", a->disk);
 		return (-1);
 	}
+	/* Every image thin, as large as swmdata: nothing reserved. */
+	if ((fd = open(a->swmdata, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
+		warn("the size of %s", a->swmdata);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	bytes = bytes / PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES;
+	for (i = 0; i < a->in.nimage; i++)
+		a->image[i].bytes = bytes;
 	if (mkdirs(a->esp, 0755) != 0)
 		return (-1);
 	if (mount(a->espdev, a->esp, "vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC,
@@ -720,22 +819,54 @@ appliance_laydown(const void *arg)
 	/*
 	 * provision: the blobs, swmdata and its images, keys.wrap last.
 	 * Then the stub, at the firmware's removable-media path (no NVRAM
-	 * entry to lose): last of all, so a failed install is never booted.
+	 * entry to lose): last of all, and removed again on any failure after
+	 * it, so a failed install is never booted.
 	 */
 	if (provision(&a->in) == 0 && mkdirs(dir, 0755) == 0 &&
-	    copy_file(a->media.stub, boot, 0644) == 0 &&
-	    (fd = open(boot, O_RDONLY | O_CLOEXEC)) >= 0) {
-		if (fsync(fd) == 0)
+	    copy_file(a->media.stub, AT_FDCWD, boot, 0644) == 0) {
+		made = 1;
+		if ((fd = open(boot, O_RDONLY | O_CLOEXEC)) >= 0 &&
+		    fsync(fd) == 0)
 			rc = 0;
 		else
 			warn("fsync %s", boot);
-		(void)close(fd);
+		if (fd >= 0)
+			(void)close(fd);
 	}
+	if (rc != 0 && made)
+		(void)unlink(boot);
 	if (umount2(a->esp, UMOUNT_NOFOLLOW) != 0) {
 		warn("umount %s", a->esp);
+		return (-1);
+	}
+	/*
+	 * vfat has no sync_fs: what the unmount wrote (the directories, the
+	 * FAT, the clean bit) reaches the disk only with a flush of the
+	 * device itself.
+	 */
+	if ((fd = open(a->espdev, O_RDONLY | O_CLOEXEC)) < 0 || fsync(fd) != 0) {
+		warn("flush %s", a->espdev);
 		rc = -1;
 	}
+	if (fd >= 0)
+		(void)close(fd);
 	return (rc);
+}
+
+unsigned long long
+appliance_ram(void)
+{
+	unsigned long long	kb = 0;
+	char			line[128];
+	FILE			*f;
+
+	if ((f = fopen("/proc/meminfo", "r")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "MemTotal: %llu kB", &kb) == 1)
+			break;
+	(void)fclose(f);
+	return (kb * 1024);
 }
 
 /* Wipe and free the malloc'd string *sp. */
@@ -775,6 +906,7 @@ appliance_free(struct appliance *a)
 	free(a->disk);
 	free(a->esp);
 	free(a->espdev);
+	free(a->swapdev);
 	free(a->swmdata);
 	free(a->media.stub);
 	free(a->media.agent);
