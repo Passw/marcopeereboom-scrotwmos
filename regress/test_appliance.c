@@ -28,14 +28,14 @@
  *     slots and six images: a root per slot (ab.a, ab.b, rescue, orchid),
  *     a home per container world (ab.home, rescue.home), each with its
  *     fill, a container root's saying home, the VM's nohome, and swmtool
- *     fill root takes that argv (under a 077 umask, what its script makes
- *     is 0755); each slot's config names its own root, a container its
- *     home and agent, the VM swm-vmm and no home, and parses (conf_check:
- *     its keys, its binds' key names); a program is bound only when its
- *     set is there; hotplug and dhcp follow the answer; built with the
- *     TEST key each config has the verifier's probes, built with a release
- *     key none, and still parses (test_appliance_release: this file again,
- *     without the TEST flag, run to the slot configs and no further);
+ *     fill root takes that argv; each slot's config names its own root, a
+ *     container its home and agent, the VM swm-vmm and no home, and parses
+ *     (conf_check: its keys, its binds' key names); a program is bound only
+ *     when its set is there; hotplug and dhcp follow the answer; built
+ *     with the TEST key each config has the verifier's probes, built with
+ *     a release key none, and still parses (test_appliance_release: this
+ *     file again, without the TEST flag, run to the slot configs and no
+ *     further);
  *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at most
  *     an eighth of the disk, none under 256 MiB), none, or sized, as
  *     partition 2 with swmdata after it; a disk with just room taken, one
@@ -54,12 +54,12 @@
  *     the ESP vfat and swap filled (a script whose mapping closes however
  *     it ends, run with stand-in tools), the lay-down (C); the scripts in
  *     a clean environment;
- *   - a root's own files, laid under its root fd: the locale, the fonts,
- *     foot, the resolver file (a link there kept), the root 0755,
- *     .old_root, the home's mount point only with a home, the agent, and
- *     the locale line enabled in libc-locales; a link in the image never
- *     sends a write out of it, and a planted link, FIFO or oversize
- *     locale file is refused;
+ *   - a root's own files, laid under its root fd (under the umask the
+ *     install gives each fill, 022): the locale, the fonts, foot, the
+ *     resolver file (a link there kept), the root 0755, .old_root, the
+ *     home's mount point only with a home, the agent, and the locale line
+ *     enabled in libc-locales; a link in the image never sends a write out
+ *     of it, and a planted link, FIFO or oversize locale file is refused;
  *   - swmtool: built with no release key it refuses; a test hook is not
  *     honoured on a disk that is not a loop device, the release beside the
  *     binary is read; a dry run with worlds renders the plan and no
@@ -70,15 +70,16 @@
  *     kernel holds -- leaves the disk as it was, zeros;
  *   - a fill that fails leaves no keys.wrap and no stub on the ESP, and no
  *     mapping;
- *   - the install (the test hooks said aloud): the stub at
- *     \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2, filled; each
- *     slot's credential unwraps its world's master and opens its sealed
- *     config, whose hostname is the answer's and whose image is its own
- *     root; the disk key opens swmdata; the six images are there, each
- *     thin and as large as swmdata; each root opens with
- *     keys_data_key(master, label) and holds its fill's mark; each home
- *     opens with its world's key, is the session uid's, 0700, with every
- *     entry of /etc/skel;
+ *   - the install, run under a 077 umask (the test hooks said aloud): the
+ *     stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2,
+ *     filled; each slot's credential unwraps its world's master and opens
+ *     its sealed config, whose hostname is the answer's and whose image is
+ *     its own root; the disk key opens swmdata; the six images are there,
+ *     each thin and as large as swmdata; each root opens with
+ *     keys_data_key(master, label) and holds its fill's mark, 0644, and
+ *     the directories its fill made 0755 (the install's umask, which each
+ *     fill inherits, not its caller's); each home opens with its world's
+ *     key, is the session uid's, 0700, with every entry of /etc/skel;
  *   - an old install's partition 1 is shredded where the new layout does
  *     not cover it, and nothing past it is touched (the control); the new
  *     ESP is zeroed whole; on a 4Kn disk the partitions lie where proved;
@@ -101,6 +102,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -572,6 +574,35 @@ untouched(const char *disk)
 	}
 	(void)close(fd);
 	return (ok);
+}
+
+/* Is each directory of rel under top, down to rel itself, 0755?  Said. */
+static int
+made_0755(const char *top, const char *rel)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+	size_t		i, n;
+	int		r;
+
+	r = snprintf(p, sizeof(p), "%s/%s", top, rel);
+	if (r < 0 || (size_t)r >= sizeof(p))
+		return (0);
+	n = (size_t)r;
+	for (i = strlen(top) + 1; i <= n; i++) {
+		if (p[i] != '/' && p[i] != '\0')
+			continue;
+		p[i] = '\0';
+		r = lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+		    (sb.st_mode & 07777) == 0755;
+		if (!r) {
+			printf("\n    %s: not a 0755 directory", p);
+			return (0);
+		}
+		if (i < n)
+			p[i] = '/';
+	}
+	return (1);
 }
 
 /* No provision mapping in /dev/mapper. */
@@ -1660,7 +1691,7 @@ main(int argc, char **argv)
 		FAILM(buf);
 
 	/* ---- a root's own files, under its fd ---- */
-	TEST("a root's own files, under a 077 umask: modes, locale, agent");
+	TEST("a root's own files: modes, locale, agent");
 	at("fr", p, sizeof(p));
 	(void)mkdir(p, 0700);
 	at("fr/etc", p, sizeof(p));
@@ -1678,9 +1709,12 @@ main(int argc, char **argv)
 	puts_to(p, "#en_US.UTF-8 UTF-8  \n#de_DE.UTF-8 UTF-8\n", 0644);
 	fl.root = "fr";
 	fl.home = 1;
-	/* Under a closed umask: what the fill makes is still the session's. */
+	/*
+	 * Under the umask swmtool install gives its tree, and each fill with
+	 * it (the root half runs the install under a closed one).
+	 */
 	{
-		mode_t	om = umask(077);
+		mode_t	om = umask(022);
 
 		ok = caught(files_in, &fl, buf, sizeof(buf)) == 0;
 		(void)umask(om);
@@ -1981,8 +2015,7 @@ main(int argc, char **argv)
 		/*
 		 * The fill's words, as appliance_compute makes them, to swmtool
 		 * fill root itself: taken (it runs, and fails at the missing
-		 * local repo), not refused as a misuse; one word short is.  It
-		 * runs under a closed umask, which it inherits.
+		 * local repo), not refused as a misuse; one word short is.
 		 */
 		TEST("a root's fill argv is the one swmtool fill root takes");
 		answer_at("loc.conf", "us", FAKE_DISK, "UTC",
@@ -1992,7 +2025,6 @@ main(int argc, char **argv)
 		if (ok) {
 			char	*fv[12], fmnt[600], tool[600];
 			size_t	 k;
-			mode_t	 om;
 
 			(void)snprintf(tool, sizeof(tool), "%s/swmtool-test",
 			    bindir);
@@ -2003,10 +2035,8 @@ main(int argc, char **argv)
 				fv[k] = b.app.fill[0][k];
 			fv[k++] = fmnt;
 			fv[k] = NULL;
-			om = umask(077);
 			ok = k == 9 && run_log("fillr", NULL, NULL, fv) == 1 &&
 			    !logged_quiet("fillr", "usage");
-			(void)umask(om);
 			/* One word short: a misuse. */
 			fv[k - 2] = fmnt;
 			fv[k - 1] = NULL;
@@ -2019,33 +2049,6 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("the fill's argv and swmtool fill root disagree");
-
-		/*
-		 * What the fill's own script made before the repo failed it,
-		 * under that 077 umask: the fill's modes, not its caller's.
-		 */
-		TEST("a fill under a 077 umask: what its script makes is 0755");
-		{
-			static const char *const	made[] = {
-			    "fillmnt/var", "fillmnt/var/db",
-			    "fillmnt/var/db/xbps", "fillmnt/var/db/xbps/keys" };
-			struct stat			ms;
-
-			ok = 1;
-			for (i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
-				at(made[i], p, sizeof(p));
-				if (lstat(p, &ms) == 0 && S_ISDIR(ms.st_mode) &&
-				    (ms.st_mode & 07777) == 0755)
-					continue;
-				printf("\n    %s: not a 0755 directory",
-				    made[i]);
-				ok = 0;
-			}
-		}
-		if (ok)
-			PASS();
-		else
-			FAILM("the fill took its caller's umask");
 
 		TEST("--passwords with an answer of no worlds: refused");
 		at("byol.conf", p, sizeof(p));
@@ -2101,13 +2104,16 @@ main(int argc, char **argv)
 		    bindir);
 		/*
 		 * The fill stand-in: a root gets its world's name, sets and
-		 * home word as a mark (no mirror here), a home the real fill;
-		 * fill-bad's root fails.
+		 * home word as a mark (no mirror here) and the directories
+		 * the packages script makes first, as it makes them; a home
+		 * the real fill; fill-bad's root fails.
 		 */
 		at("fill", fill, sizeof(fill));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
 		    "case $2 in\n"
-		    "root) echo \"$5 $6 $7\" > \"$8/mark\"; chmod 0755 \"$8\" ;;\n"
+		    "root) mkdir -p \"$8/var/db/xbps/keys\" &&\n"
+		    "    echo \"$5 $6 $7\" > \"$8/mark\" &&\n"
+		    "    chmod 0755 \"$8\" ;;\n"
 		    "home) exec '%s' fill home \"$3\" \"$4\" ;;\n"
 		    "*) exit 2 ;;\n"
 		    "esac\n", swmtool);
@@ -2184,10 +2190,16 @@ main(int argc, char **argv)
 		TEST("swmtool install lays the worlds down on a loop disk");
 		ok = loop_disk("d2.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
+			mode_t	om;
+
 			answer_at("i.conf", "us", dev, "UTC", REPO,
 			    "allow_hotplug = yes\nswap = 512M\n");
+			/* The modes it lays are its own, not its caller's. */
+			om = umask(077);
 			ok = install("i.conf", "pw", "rel", "fill", "l5", 0) ==
-			    0 && no_mappers() &&
+			    0;
+			(void)umask(om);
+			ok = ok && no_mappers() &&
 			    logged("l5", "SWM_RELEASE: a test hook") &&
 			    logged("l5", "SWM_FILL: a test hook");
 		}
@@ -2333,7 +2345,10 @@ main(int argc, char **argv)
 					    home);
 					got = slurp(p, &glen);
 					ok = got != NULL &&
-					    strcmp((char *)got, mark[k]) == 0;
+					    strcmp((char *)got, mark[k]) == 0 &&
+					    lstat(p, &sb) == 0 &&
+					    (sb.st_mode & 07777) == 0644 &&
+					    made_0755(home, "var/db/xbps/keys");
 					free(got);
 					dom0_umount(home, &dci);
 				}
@@ -2342,7 +2357,7 @@ main(int argc, char **argv)
 		if (ok)
 			PASS();
 		else
-			FAILM("swmdata, an image or a root is wrong");
+			FAILM("swmdata, an image or a root is wrong (a mode?)");
 
 		TEST("each home: its world's key, the session's, 0700, skel");
 		ok = swm_up;

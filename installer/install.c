@@ -211,6 +211,10 @@ cmd_install(int argc, char **argv)
 	/*
 	 * What the install lays down has the modes it gives, not its caller's
 	 * umask: 022, which only ever takes bits away (a 0600 file stays so).
+	 * Set once, here, for the whole tree the install runs -- the plan's
+	 * tools, bits.sh, provision and each image's fill (swmtool fill), and
+	 * the scripts and xbps it runs -- which inherits it: under a 077 one
+	 * every directory they made was closed to the session's uid.
 	 */
 	(void)umask(022);
 
