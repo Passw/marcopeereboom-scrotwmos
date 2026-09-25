@@ -1,0 +1,1096 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * installer/appliance.c, the lay-down of a dom0 with worlds, and
+ * `swmtool install' running it.
+ *
+ * Without root:
+ *   - the release directory is read, and refused when a part is missing or
+ *     wrong: no stub, an agent that is not executable, a key not 32 bytes,
+ *     a keymap that is not a layout, an image with no room for a signature;
+ *   - an answer of three worlds (A/B, rescue, a decoy VM) makes four
+ *     slots and six images: a root per slot (ab.a, ab.b, rescue, orchid),
+ *     a home per container world (ab.home, rescue.home), each with its
+ *     fill; each slot's config names its own root, a container its home and
+ *     agent, the VM swm-vmm and no home; a program is bound only when its
+ *     set is there; hotplug and dhcp follow the answer;
+ *   - refused: a keyboard other than the media's, a zone other than UTC,
+ *     a plain-http repo (a local one is taken);
+ *   - the passwords file: taken; refused when readable by others, when a
+ *     slot has none, when a name is unknown or given twice, when a line is
+ *     not "username password" -- and no refusal names a username; --batch
+ *     with no file refused; provision_check refuses a short password;
+ *   - the ESP is sized for the slots' images; the plan is the disk script
+ *     and the one call.
+ * As root, on a loop disk (a sparse file), `swmtool install --batch':
+ *   - each refusal before the disk -- a short password, a passwords file
+ *     others can read, another keyboard, a broken signature -- leaves the
+ *     disk as it was, zeros;
+ *   - a fill that fails leaves no keys.wrap and no stub on the ESP, and no
+ *     mapping;
+ *   - the install: the stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; each
+ *     slot's credential unwraps its world's master and opens its sealed
+ *     config, whose hostname is the answer's and whose image is its own
+ *     root; the disk key opens swmdata; the six images are there; each
+ *     root opens with keys_data_key(master, label) and holds its fill's
+ *     mark; the home opens with its home key, is the session uid's, 0700,
+ *     with /etc/skel in it; nothing is left mapped.
+ */
+
+#include "installer/appliance.h"
+#include "lib/libsession/dmcrypt.h"
+
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <dirent.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	tests_run, tests_passed, tests_skipped;
+
+#define TEST(name)	do { printf("  %-62s ", name); tests_run++; } while (0)
+#define PASS()		do { tests_passed++; printf("PASS\n"); } while (0)
+#define FAILM(m)	do { printf("FAIL: %s\n", (m)); } while (0)
+#define SKIPM(m)	do { tests_skipped++; tests_run--; \
+			    printf("SKIP: %s\n", (m)); } while (0)
+
+/* The loop disk: room for the ESP and swmdata's six thin images. */
+#define DISK_BYTES	(8ULL << 30)
+
+static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
+static uint8_t	pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN];
+
+/* The answer every leg starts from; %s is the disk. */
+static const char	answer_fmt[] =
+	"base = dom0\n"
+	"keyboard = %s\n"
+	"disk = %s\n"
+	"timezone = %s\n"
+	"hostname = orchard\n"
+	"repo = %s\n"
+	"allow_hotplug = yes\n"
+	"world[ab] = ab\n"
+	"world_users[ab] = marco,marcob\n"
+	"world_packages[ab] = shell,firefox\n"
+	"world[rescue] = rescue\n"
+	"world_users[rescue] = rescue\n"
+	"world[orchid] = decoy\n"
+	"world_users[orchid] = decoy\n";
+
+/* The slots' passwords, in the answer's order. */
+static const char *const	users[4] = { "marco", "marcob", "rescue",
+    "decoy" };
+static const char *const	passes[4] = { "banana12", "cherry12",
+    "rescue12", "decoy123" };
+
+static void
+put(const char *path, const void *buf, size_t len, mode_t mode)
+{
+	int	fd;
+
+	(void)unlink(path);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL, mode)) < 0 ||
+	    write(fd, buf, len) != (ssize_t)len || fchmod(fd, mode) != 0 ||
+	    close(fd) != 0)
+		err(1, "%s", path);
+}
+
+static void
+puts_to(const char *path, const char *s, mode_t mode)
+{
+	put(path, s, strlen(s), mode);
+}
+
+/* A whole file; NULL if it cannot be read. */
+static uint8_t *
+slurp(const char *path, size_t *len)
+{
+	struct stat	 sb;
+	uint8_t		*buf;
+	int		 fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (NULL);
+	if (fstat(fd, &sb) != 0 || (buf = malloc((size_t)sb.st_size +
+	    1)) == NULL) {
+		(void)close(fd);
+		return (NULL);
+	}
+	if (read(fd, buf, (size_t)sb.st_size) != (ssize_t)sb.st_size) {
+		free(buf);
+		(void)close(fd);
+		return (NULL);
+	}
+	buf[sb.st_size] = '\0';
+	(void)close(fd);
+	*len = (size_t)sb.st_size;
+	return (buf);
+}
+
+/* dir/<name> into out. */
+static void
+at(const char *name, char *out, size_t cap)
+{
+	(void)snprintf(out, cap, "%s/%s", dir, name);
+}
+
+/*
+ * A release directory at dir/<name>: a stub, an agent, the keymap, and a
+ * payload signed with the test's key.  sigflip breaks the signature.
+ */
+static void
+release_at(const char *name, int sigflip)
+{
+	char	d[256], p[600];
+	uint8_t	raw[4096], signd[4096 + KEYS_SIG_LEN];
+	size_t	n, i;
+
+	at(name, d, sizeof(d));
+	(void)mkdir(d, 0755);
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_STUB);
+	puts_to(p, "MZ the test stub\n", 0644);
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_AGENT);
+	puts_to(p, "#!/bin/sh\nexit 0\n", 0755);
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KEYMAP);
+	puts_to(p, "us\n", 0644);
+	for (i = 0; i < sizeof(raw); i++)
+		raw[i] = (uint8_t)(i * 7);
+	if ((n = keys_image_sign(sk, raw, sizeof(raw), signd,
+	    sizeof(signd))) == 0)
+		errx(1, "keys_image_sign");
+	if (sigflip)
+		signd[5] ^= 0x01;
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_IMAGE);
+	put(p, signd, n, 0644);
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_PK);
+	put(p, pk, sizeof(pk), 0644);
+}
+
+/* An answer at dir/<name>. */
+static void
+answer_at(const char *name, const char *kbd, const char *disk,
+    const char *tz, const char *repo)
+{
+	char	p[512], *s;
+
+	at(name, p, sizeof(p));
+	if (asprintf(&s, answer_fmt, kbd, disk, tz, repo) < 0)
+		err(1, "asprintf");
+	puts_to(p, s, 0600);
+	free(s);
+}
+
+/* The passwords file at dir/<name>, mode; short makes slot 3's 7 bytes. */
+static void
+passwords_at(const char *name, mode_t mode, int shortone)
+{
+	char	p[512], buf[512];
+	size_t	i, n = 0;
+
+	for (i = 0; i < 4; i++)
+		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "%s %s\n",
+		    users[i], shortone && i == 3 ? "seven77" : passes[i]);
+	at(name, p, sizeof(p));
+	put(p, buf, n, mode);
+}
+
+/*
+ * Run f(a) with stderr caught into buf; f's return.  The caught text is
+ * the refusal's reason.
+ */
+static int
+caught(int (*f)(void *), void *arg, char *buf, size_t cap)
+{
+	char	errf[] = "/tmp/appliance-err.XXXXXX";
+	ssize_t	n;
+	int	fd, saved, rc;
+
+	if ((fd = mkstemp(errf)) < 0)
+		err(1, "mkstemp");
+	(void)fflush(stderr);
+	saved = dup(STDERR_FILENO);
+	(void)dup2(fd, STDERR_FILENO);
+	rc = f(arg);
+	(void)fflush(stderr);
+	(void)dup2(saved, STDERR_FILENO);
+	(void)close(saved);
+	n = pread(fd, buf, cap - 1, 0);
+	(void)close(fd);
+	(void)unlink(errf);
+	buf[n < 0 ? 0 : n] = '\0';
+	return (rc);
+}
+
+/* An appliance from answer and release, for disk; 0, or -1. */
+struct built {
+	struct install_answer	ans;
+	struct appliance	app;
+	const char		*answer, *release, *disk;
+};
+
+static int
+build(void *arg)
+{
+	struct built	*b = arg;
+	char		 a[512], r[512];
+
+	memset(&b->ans, 0, sizeof(b->ans));
+	memset(&b->app, 0, sizeof(b->app));
+	at(b->answer, a, sizeof(a));
+	at(b->release, r, sizeof(r));
+	if (answer_parse(a, &b->ans) != 0)
+		return (-1);
+	if (appliance_media(r, &b->app.media) != 0 ||
+	    appliance_compute(&b->ans, b->disk, "/mnt", "/fill", &b->app) != 0)
+		return (-1);
+	return (0);
+}
+
+static void
+unbuild(struct built *b)
+{
+	appliance_free(&b->app);
+	answer_free(&b->ans);
+}
+
+/* The passwords leg: file (a name under dir) or NULL, batch. */
+struct pw {
+	struct built	*b;
+	const char	*file;
+	int		 batch;
+};
+
+static int
+pw_read(void *arg)
+{
+	struct pw	*p = arg;
+	char		 f[512];
+
+	if (p->file == NULL)
+		return (appliance_passwords(&p->b->app, NULL, p->batch));
+	at(p->file, f, sizeof(f));
+	return (appliance_passwords(&p->b->app, f, p->batch));
+}
+
+static int
+check_in(void *arg)
+{
+	return (provision_check(arg));
+}
+
+/* Does s hold every username?  No refusal may name one. */
+static int
+names_none(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < 4; i++)
+		if (strstr(s, users[i]) != NULL)
+			return (0);
+	return (1);
+}
+
+/* ---- the root part: `swmtool install' on a loop disk ---- */
+
+static char	swmtool[1024];
+
+/*
+ * Run swmtool install --batch --passwords <pw> <answer> with SWM_RELEASE
+ * and SWM_FILL set, its output to dir/<log>; its exit status.
+ */
+static int
+install(const char *answer, const char *pw, const char *release,
+    const char *fill, const char *log)
+{
+	char	a[512], p[512], r[512], f[512], l[512];
+	pid_t	pid;
+	int	st, fd;
+
+	at(answer, a, sizeof(a));
+	at(pw, p, sizeof(p));
+	at(release, r, sizeof(r));
+	at(fill, f, sizeof(f));
+	at(log, l, sizeof(l));
+	if ((pid = fork()) == 0) {
+		if ((fd = open(l, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
+			_exit(127);
+		(void)dup2(fd, STDOUT_FILENO);
+		(void)dup2(fd, STDERR_FILENO);
+		(void)setenv("SWM_RELEASE", r, 1);
+		(void)setenv("SWM_FILL", f, 1);
+		execl(swmtool, "swmtool", "install", "--batch", "--passwords", p,
+		    a, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
+}
+
+/* Does dir/<log> hold want: the reason the install gave? */
+static int
+logged(const char *log, const char *want)
+{
+	char	 p[512];
+	uint8_t	*b;
+	size_t	 n;
+	int	 ok;
+
+	at(log, p, sizeof(p));
+	if ((b = slurp(p, &n)) == NULL)
+		return (0);
+	ok = strstr((char *)b, want) != NULL;
+	if (!ok)
+		printf("\n    %s: want '%s', got: %s", log, want, (char *)b);
+	free(b);
+	return (ok);
+}
+
+/* Is the disk as it was: its first MiB zeros? */
+static int
+untouched(const char *disk)
+{
+	uint8_t	buf[65536];
+	size_t	off, i;
+	int	fd, ok = 1;
+
+	if ((fd = open(disk, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	for (off = 0; ok && off < (1 << 20); off += sizeof(buf)) {
+		if (pread(fd, buf, sizeof(buf), (off_t)off) !=
+		    (ssize_t)sizeof(buf))
+			ok = 0;
+		for (i = 0; ok && i < sizeof(buf); i++)
+			if (buf[i] != 0)
+				ok = 0;
+	}
+	(void)close(fd);
+	return (ok);
+}
+
+/* No provision mapping in /dev/mapper. */
+static int
+no_mappers(void)
+{
+	DIR		*d;
+	struct dirent	*de;
+	int		 ok = 1;
+
+	if ((d = opendir("/dev/mapper")) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL)
+		if (strncmp(de->d_name, "swmimg-", 7) == 0 ||
+		    strncmp(de->d_name, "swmdata-", 8) == 0)
+			ok = 0;
+	(void)closedir(d);
+	return (ok);
+}
+
+/* Unwrap <esp>/keys.wrap with (user, pass); 0 and master, or -1. */
+static int
+unwrap(const char *esp, const char *user, const char *pass,
+    uint8_t master[KEYS_MASTER_LEN])
+{
+	struct keys_wrap	 kw;
+	char			 p[600];
+	uint8_t			*buf;
+	size_t			 len;
+	int			 rc = -1;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", esp, PROVISION_WRAP_NAME);
+	if ((buf = slurp(p, &len)) == NULL)
+		return (-1);
+	if (keys_deserialize(&kw, buf, len) == 0 &&
+	    keys_unwrap(&kw, user, pass, master) >= 0)
+		rc = 0;
+	free(buf);
+	explicit_bzero(&kw, sizeof(kw));
+	return (rc);
+}
+
+/* Open the blob kind/user under master on esp into out; its length, -1. */
+static ssize_t
+open_blob(const char *esp, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const char *user, uint8_t *out, size_t cap)
+{
+	char	 name[KEYS_BLOB_NAME_LEN + 1], p[600];
+	uint8_t	*blob, *pt;
+	size_t	 len, ptlen;
+	ssize_t	 rc = -1;
+
+	if (keys_blob_name(master, kind, user, name) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s", esp, name);
+	if ((blob = slurp(p, &len)) == NULL)
+		return (-1);
+	if (keys_blob_open(master, name, blob, len, &pt, &ptlen) == 0 &&
+	    ptlen <= cap) {
+		memcpy(out, pt, ptlen);
+		rc = (ssize_t)ptlen;
+	}
+	explicit_bzero(blob, len);
+	free(blob);
+	return (rc);
+}
+
+/* Open img the dom0 way with key and mount it at dir/<name>. */
+static int
+dom0_mount(const char *img, const uint8_t key[KEYS_DATA_KEY_LEN],
+    const char *name, struct dmcrypt *dc, char *mnt, size_t cap)
+{
+	char	node[512];
+	int	fd;
+
+	(void)snprintf(node, sizeof(node), "%s/%s.node", dir, name);
+	(void)snprintf(mnt, cap, "%s/%s.mnt", dir, name);
+	if ((mkdir(mnt, 0700) != 0 && errno != EEXIST) ||
+	    (fd = open(img, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return (-1);
+	if (dmcrypt_open(fd, key, KEYS_DATA_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, dc) != 0)
+		return (-1);
+	if (mount(dc->node, mnt, "xfs", 0, NULL) != 0) {
+		(void)dmcrypt_close(dc);
+		return (-1);
+	}
+	return (0);
+}
+
+static void
+dom0_umount(const char *mnt, struct dmcrypt *dc)
+{
+	(void)umount(mnt);
+	(void)dmcrypt_close(dc);
+}
+
+/* A sparse file of DISK_BYTES on a loop with partitions; its path. */
+static int
+loop_disk(const char *name, char *dev, size_t cap)
+{
+	char	img[512], cmd[1200];
+	FILE	*f;
+
+	at(name, img, sizeof(img));
+	if (close(open(img, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
+	    truncate(img, (off_t)DISK_BYTES) != 0)
+		return (-1);
+	(void)snprintf(cmd, sizeof(cmd), "losetup -fP --show '%s'", img);
+	if ((f = popen(cmd, "r")) == NULL)
+		return (-1);
+	if (fgets(dev, (int)cap, f) == NULL) {
+		(void)pclose(f);
+		return (-1);
+	}
+	(void)pclose(f);
+	dev[strcspn(dev, "\n")] = '\0';
+	return (0);
+}
+
+static void
+loop_free(const char *dev)
+{
+	char	cmd[256];
+
+	(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'", dev);
+	(void)system(cmd);
+}
+
+int
+main(int argc, char **argv)
+{
+	struct built	 b;
+	struct pw	 pw;
+	char		 buf[8192], p[600], q[600], *conf;
+	const char	*strict;
+	size_t		 i, n;
+	int		 ok, j;
+
+	(void)argc;
+	printf("appliance (a dom0 with worlds, laid down):\n");
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	(void)chmod(dir, 0755);
+	if (keys_sign_keypair(pk, sk) != 0)
+		errx(1, "keys_sign_keypair");
+	release_at("rel", 0);
+	answer_at("a.conf", "us", "/dev/loop0", "UTC",
+	    "https://repo-default.voidlinux.org/current");
+
+	/* ---- the release directory ---- */
+	TEST("the release directory is read");
+	b.answer = "a.conf";
+	b.release = "rel";
+	b.disk = "/dev/loop0";
+	ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
+	    strcmp(b.app.media.keymap, "us") == 0 &&
+	    memcmp(b.app.media.pk, pk, sizeof(pk)) == 0 &&
+	    b.app.media.imagelen == 4096 + KEYS_SIG_LEN;
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+	unbuild(&b);
+
+	TEST("a release with a part missing or wrong is refused");
+	ok = 1;
+	{
+		static const struct {
+			const char	*file;
+			const char	*content;
+			size_t		 len;
+			mode_t		 mode;
+			const char	*want;
+		} bad[] = {
+			{ APPLIANCE_STUB, NULL, 0, 0, "the stub" },
+			{ APPLIANCE_AGENT, "x", 1, 0644, "the session agent" },
+			{ APPLIANCE_PK, "0123456789012345678901234567890", 31,
+			    0644, APPLIANCE_PK },
+			{ APPLIANCE_PK, "012345678901234567890123456789012",
+			    33, 0644, APPLIANCE_PK },
+			{ APPLIANCE_KEYMAP, "u s\n", 4, 0644,
+			    "not a keyboard layout" },
+			{ APPLIANCE_KEYMAP, "\n", 1, 0644,
+			    "not a keyboard layout" },
+			{ APPLIANCE_IMAGE, "short", 5, 0644, APPLIANCE_IMAGE },
+		};
+
+		char	rd[256];
+
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			release_at("rbad", 0);
+			at("rbad", rd, sizeof(rd));
+			(void)snprintf(p, sizeof(p), "%s/%s", rd, bad[i].file);
+			(void)unlink(p);
+			if (bad[i].content != NULL)
+				put(p, bad[i].content, bad[i].len,
+				    bad[i].mode);
+			b.release = "rbad";
+			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
+			    strstr(buf, bad[i].want) == NULL) {
+				printf("\n    leg %zu: %s", i, buf);
+				ok = 0;
+			}
+			unbuild(&b);
+		}
+		b.release = "rel";
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a bad release was taken, or for another reason");
+
+	/* ---- the answer made into the lay-down ---- */
+	b.answer = "a.conf";
+	(void)caught(build, &b, buf, sizeof(buf));
+	TEST("three worlds: four slots, six images, each with its fill");
+	{
+		static const char *const	lab[6] = { "ab.a", "ab.b",
+		    "ab.home", "rescue", "rescue.home", "orchid" };
+		static const int		home[6] = { 0, 0, 1, 0, 1, 0 };
+
+		ok = b.app.nslot == 4 && b.app.in.nworld == 3 &&
+		    b.app.in.nimage == 6 && b.app.world[0].nslot == 2 &&
+		    b.app.world[0].home && b.app.world[1].home &&
+		    !b.app.world[2].home;
+		for (i = 0; ok && i < 6; i++)
+			ok = strcmp(b.app.image[i].label, lab[i]) == 0 &&
+			    b.app.image[i].home == home[i] &&
+			    b.app.image[i].fill != NULL &&
+			    strcmp(b.app.image[i].fill[0], "/fill") == 0 &&
+			    strcmp(b.app.image[i].fill[2],
+			    home[i] ? "home" : "root") == 0;
+		/* A root's fill: repo, agent, session, its sets. */
+		ok = ok && strcmp(b.app.image[0].fill[3],
+		    "https://repo-default.voidlinux.org/current") == 0 &&
+		    strcmp(b.app.image[0].fill[5], "ab") == 0 &&
+		    strcmp(b.app.image[0].fill[6], "shell,firefox") == 0 &&
+		    b.app.image[0].fill[7] == NULL &&
+		    strcmp(b.app.image[2].fill[3], "500001") == 0 &&
+		    strcmp(b.app.in.swmdata, "/dev/loop0p2") == 0 &&
+		    strcmp(b.app.espdev, "/dev/loop0p1") == 0;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the worlds, slots, images or fills are wrong");
+
+	TEST("each slot's config: its own root, a home and agent or a VM");
+	ok = 1;
+	conf = b.app.conf[1];		/* marcob: A/B's slot B */
+	ok = strstr(conf, "session_image[ab]\t= /swmdata/images/ab.b\n") &&
+	    strstr(conf, "session_home[ab]\t= /swmdata/images/ab.home\n") &&
+	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") &&
+	    strstr(conf, "session_uid[ab]\t= 500001\n") &&
+	    strstr(conf, "bar_format\t\t= marcob ") &&
+	    strstr(b.app.conf[0], "/swmdata/images/ab.a\n") != NULL;
+	conf = b.app.conf[3];		/* decoy: the VM */
+	ok = ok && strstr(conf, "session_isolation[orchid]\t= vm\n") &&
+	    strstr(conf, "session_daemon[orchid]\t= /usr/local/bin/swm-vmm\n")
+	    && strstr(conf, "session_home") == NULL &&
+	    strstr(conf, "/swmdata/images/orchid\n") != NULL;
+	for (i = 0; ok && i < 4; i++)
+		ok = strcmp(b.app.host[i], "orchard") == 0 &&
+		    strcmp(b.app.fstab[i],
+		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
+		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") &&
+		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n");
+	if (ok)
+		PASS();
+	else
+		FAILM("a config is wrong");
+
+	TEST("a program is bound only when its set brings it");
+	if (strstr(b.app.conf[0], "program[ff]\t\t= firefox\n") &&
+	    strstr(b.app.conf[0], "program[edit]\t\t= gvim\n") &&
+	    strstr(b.app.conf[0], "program[cr]") == NULL &&
+	    strstr(b.app.conf[2], "program[ff]") == NULL &&
+	    strstr(b.app.conf[2], "program[edit]\t\t= gvim\n") &&
+	    strstr(b.app.conf[2], "program[term]\t\t= foot\n"))
+		PASS();
+	else
+		FAILM("a binding is wrong");
+
+	TEST("the ESP is sized for every slot's image, with room");
+	n = appliance_esp_mib(&b.app);
+	/* The fixture's image is small: the floor; a real one is its sum. */
+	if (n == APPLIANCE_ESP_MIN_MIB && (unsigned long long)n << 20 >
+	    4ULL * b.app.media.imagelen)
+		PASS();
+	else
+		FAILM("too small");
+
+	TEST("the plan: the disk script, then the one call");
+	{
+		struct plan	plan;
+
+		ok = plan_appliance("/dev/loop0", 64, "lay",
+		    appliance_laydown, &b.app, &plan) == 0 && plan.n == 2 &&
+		    plan.step[0].kind == STEP_CMD &&
+		    strcmp(plan.step[0].argv[0], "sh") == 0 &&
+		    strcmp(plan.step[0].argv[1], "-c") == 0 &&
+		    strstr(plan.step[0].argv[2], "--wipe-partitions always") &&
+		    strcmp(plan.step[0].argv[4], "/dev/loop0") == 0 &&
+		    strcmp(plan.step[0].argv[5], "64") == 0 &&
+		    strcmp(plan.step[0].argv[6], "/dev/loop0p1") == 0 &&
+		    strcmp(plan.step[0].argv[7], "/dev/loop0p2") == 0 &&
+		    plan.step[1].kind == STEP_CALL &&
+		    plan.step[1].call == appliance_laydown &&
+		    plan.step[1].arg == &b.app;
+		plan_free(&plan);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the plan's steps are wrong");
+
+	/* ---- the passwords ---- */
+	TEST("the passwords file is taken, bound by name");
+	passwords_at("pw", 0600, 0);
+	pw.b = &b;
+	pw.file = "pw";
+	pw.batch = 1;
+	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0;
+	for (j = 0; ok && j < 2; j++)
+		ok = strcmp(b.app.world[0].slot[j].pass, passes[j]) == 0;
+	ok = ok && strcmp(b.app.world[1].slot[0].pass, passes[2]) == 0 &&
+	    strcmp(b.app.world[2].slot[0].pass, passes[3]) == 0 &&
+	    caught(check_in, &b.app.in, buf, sizeof(buf)) == 0;
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+	unbuild(&b);
+
+	TEST("a bad passwords file is refused, naming no username");
+	ok = 1;
+	{
+		static const struct {
+			const char	*text;
+			mode_t		 mode;
+			const char	*want;
+		} bad[] = {
+			{ "marco banana12\nmarcob cherry12\nrescue rescue12\n"
+			    "decoy decoy123\n", 0644, "mode 0600" },
+			{ "marco banana12\nmarcob cherry12\nrescue rescue12\n",
+			    0600, "no password for slot 4" },
+			{ "marco banana12\nmallory x12345678\n", 0600,
+			    "line 2: no world has that username" },
+			{ "marco banana12\nmarco banana12\n", 0600,
+			    "line 2: slot 1 named again" },
+			{ "marcobanana12\n", 0600, "line 1: not" },
+		};
+
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			(void)caught(build, &b, buf, sizeof(buf));
+			at("pwbad", p, sizeof(p));
+			puts_to(p, bad[i].text, bad[i].mode);
+			pw.file = "pwbad";
+			if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 ||
+			    strstr(buf, bad[i].want) == NULL ||
+			    !names_none(buf)) {
+				printf("\n    leg %zu: %s", i, buf);
+				ok = 0;
+			}
+			unbuild(&b);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a bad file was taken, for another reason, or named "
+		    "a user");
+
+	TEST("--batch with no file never asks: refused");
+	(void)caught(build, &b, buf, sizeof(buf));
+	pw.file = NULL;
+	pw.batch = 1;
+	if (caught(pw_read, &pw, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "--batch never asks") != NULL)
+		PASS();
+	else
+		FAILM(buf);
+	unbuild(&b);
+
+	TEST("a password under the floor is refused before the disk");
+	(void)caught(build, &b, buf, sizeof(buf));
+	passwords_at("pwshort", 0600, 1);
+	pw.file = "pwshort";
+	if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
+	    caught(check_in, &b.app.in, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "the password must be 8-") != NULL)
+		PASS();
+	else
+		FAILM(buf);
+	unbuild(&b);
+
+	/* ---- the answer's refusals ---- */
+	TEST("another keyboard, another zone, a plain-http repo: refused");
+	ok = 1;
+	{
+		static const struct {
+			const char	*kbd, *tz, *repo, *want;
+		} bad[] = {
+			{ "de", "UTC", "https://m.example/current",
+			    "the install media's image has us" },
+			{ "us", "Europe/Amsterdam", "https://m.example/current",
+			    "runs UTC" },
+			{ "us", "UTC", "http://m.example/current",
+			    "an https mirror or a local repo" },
+		};
+
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			answer_at("abad.conf", bad[i].kbd, "/dev/loop0",
+			    bad[i].tz, bad[i].repo);
+			b.answer = "abad.conf";
+			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
+			    strstr(buf, bad[i].want) == NULL) {
+				printf("\n    leg %zu: %s", i, buf);
+				ok = 0;
+			}
+			unbuild(&b);
+		}
+		answer_at("abad.conf", "us", "/dev/loop0", "UTC",
+		    "/srv/void-repo");
+		if (caught(build, &b, buf, sizeof(buf)) != 0) {
+			printf("\n    a local repo: %s", buf);
+			ok = 0;
+		}
+		unbuild(&b);
+		b.answer = "a.conf";
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("taken, or refused for another reason");
+
+	/* ---- as root: swmtool install on a loop disk ---- */
+	if (geteuid() != 0) {
+		TEST("swmtool install lays the worlds down on a loop disk");
+		SKIPM("needs root (loop, cryptsetup, dm-crypt, mounts)");
+		goto done;
+	}
+	{
+		char		 dev[64], log[600], fill[600];
+		char		 home[256], mnt[256], smnt[256], store[300];
+		char		 img[600];
+		char		 cf[4096];
+		static const char *const own[4] = { "ab.a", "ab.b",
+		    "rescue", "orchid" };
+		uint8_t		 master[3][KEYS_MASTER_LEN];
+		uint8_t		 disk[KEYS_DISK_KEY_LEN], key[KEYS_DATA_KEY_LEN];
+		uint8_t		 hkey[KEYS_HOME_KEY_LEN], *stub, *got;
+		struct dmcrypt	 dcs, dci;
+		struct keys_config cfg;
+		struct stat	 sb;
+		size_t		 slen, glen;
+		int		 k;
+
+		{
+			ssize_t	l = readlink("/proc/self/exe", p,
+			    sizeof(p) - 1);
+
+			if (l < 0)
+				err(1, "readlink");
+			p[l] = '\0';
+		}
+		/* build/regress/test_appliance -> build/installer/swmtool */
+		*strrchr(p, '/') = '\0';
+		(void)snprintf(swmtool, sizeof(swmtool),
+		    "%s/../installer/swmtool", p);
+		/*
+		 * The fill stand-in: a root gets its world's sets as a mark
+		 * (no mirror here), a home the real fill; fill-bad's root
+		 * fails.
+		 */
+		at("fill", fill, sizeof(fill));
+		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "case $2 in\n"
+		    "root) echo \"$5 $6\" > \"$7/mark\"; chmod 0755 \"$7\" ;;\n"
+		    "home) exec '%s' fill home \"$3\" \"$4\" ;;\n"
+		    "*) exit 2 ;;\n"
+		    "esac\n", swmtool);
+		puts_to(fill, buf, 0755);
+		at("fill-bad", q, sizeof(q));
+		puts_to(q, "#!/bin/sh\n[ \"$2\" = root ] && exit 1\nexit 0\n",
+		    0755);
+
+		/* Each refusal before the disk leaves it zeros. */
+		TEST("refused before the disk: the disk is left as it was");
+		ok = loop_disk("d0.img", dev, sizeof(dev)) == 0;
+		if (ok) {
+			passwords_at("pwshort", 0600, 1);
+			passwords_at("pw644", 0644, 0);
+			release_at("relbad", 1);
+			answer_at("i.conf", "us", dev, "UTC",
+			    "https://repo-default.voidlinux.org/current");
+			answer_at("ide.conf", "de", dev, "UTC",
+			    "https://repo-default.voidlinux.org/current");
+			ok = install("i.conf", "pwshort", "rel", "fill",
+			    "l0") != 0 && untouched(dev) &&
+			    logged("l0", "the password must be 8-") &&
+			    install("i.conf", "pw644", "rel", "fill",
+			    "l1") != 0 && untouched(dev) &&
+			    logged("l1", "mode 0600") &&
+			    install("ide.conf", "pw", "rel", "fill",
+			    "l2") != 0 && untouched(dev) &&
+			    logged("l2", "the install media's image has us") &&
+			    install("i.conf", "pw", "relbad", "fill",
+			    "l3") != 0 && untouched(dev) &&
+			    logged("l3", "not signed by the release key");
+			loop_free(dev);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("the disk was touched, or it was taken");
+
+		TEST("a fill that fails: no keys.wrap, no stub, no mapping");
+		ok = loop_disk("d1.img", dev, sizeof(dev)) == 0;
+		if (ok) {
+			answer_at("i.conf", "us", dev, "UTC",
+			    "https://repo-default.voidlinux.org/current");
+			(void)snprintf(q, sizeof(q), "%sp1", dev);
+			at("esp1", mnt, sizeof(mnt));
+			(void)mkdir(mnt, 0700);
+			ok = install("i.conf", "pw", "rel", "fill-bad",
+			    "l4") == 1 && no_mappers() &&
+			    logged("l4", "fill (image 0) failed") &&
+			    mount(q, mnt, "vfat", MS_RDONLY, NULL) == 0;
+			if (ok) {
+				(void)snprintf(p, sizeof(p), "%s/keys.wrap",
+				    mnt);
+				(void)snprintf(img, sizeof(img),
+				    "%s/EFI/BOOT/BOOTX64.EFI", mnt);
+				ok = access(p, F_OK) != 0 &&
+				    access(img, F_OK) != 0;
+				(void)umount(mnt);
+			}
+			loop_free(dev);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("a keys.wrap, a stub or a mapping stayed");
+
+		TEST("swmtool install lays the worlds down on a loop disk");
+		ok = loop_disk("d2.img", dev, sizeof(dev)) == 0;
+		if (ok) {
+			answer_at("i.conf", "us", dev, "UTC",
+			    "https://repo-default.voidlinux.org/current");
+			ok = install("i.conf", "pw", "rel", "fill", "l5") ==
+			    0 && no_mappers();
+		}
+		if (ok)
+			PASS();
+		else {
+			at("l5", log, sizeof(log));
+			if ((got = slurp(log, &glen)) != NULL) {
+				printf("\n%s", (char *)got);
+				free(got);
+			}
+			FAILM("the install failed");
+			loop_free(dev);
+			goto done;
+		}
+
+		/* Read it back the way the stub and the dom0 do. */
+		(void)snprintf(q, sizeof(q), "%sp1", dev);
+		at("esp", mnt, sizeof(mnt));
+		(void)mkdir(mnt, 0700);
+		TEST("the ESP: the stub at \\EFI\\BOOT\\BOOTX64.EFI, keys.wrap");
+		at("rel/" APPLIANCE_STUB, p, sizeof(p));
+		(void)snprintf(img, sizeof(img), "%s/EFI/BOOT/BOOTX64.EFI",
+		    mnt);
+		ok = mount(q, mnt, "vfat", MS_RDONLY, NULL) == 0 &&
+		    (stub = slurp(p, &slen)) != NULL &&
+		    (got = slurp(img, &glen)) != NULL && slen == glen &&
+		    memcmp(stub, got, slen) == 0;
+		(void)snprintf(p, sizeof(p), "%s/keys.wrap", mnt);
+		ok = ok && access(p, F_OK) == 0;
+		if (ok)
+			PASS();
+		else
+			FAILM("the stub or keys.wrap is wrong");
+
+		TEST("each credential opens its world, its config its own");
+		ok = 1;
+		for (k = 0; ok && k < 4; k++) {
+			int	w = k < 2 ? 0 : k - 1;
+
+			ok = unwrap(mnt, users[k], passes[k], master[w]) ==
+			    0;
+			n = 0;
+			if (ok && (n = (size_t)open_blob(mnt, master[w],
+			    KEYS_BLOB_CONFIG, users[k], (uint8_t *)buf,
+			    sizeof(buf))) > 0 && keys_config_parse(
+			    (uint8_t *)buf, n, &cfg) == 0) {
+				ok = cfg.len[KEYS_CONFIG_HOST] == 7 &&
+				    memcmp(cfg.f[KEYS_CONFIG_HOST], "orchard",
+				    7) == 0;
+				/* Its config names its own root. */
+				ok = ok && cfg.len[KEYS_CONFIG_CONF] <
+				    sizeof(cf);
+				if (ok) {
+					memcpy(cf, cfg.f[KEYS_CONFIG_CONF],
+					    cfg.len[KEYS_CONFIG_CONF]);
+					cf[cfg.len[KEYS_CONFIG_CONF]] = '\0';
+					(void)snprintf(q, sizeof(q),
+					    "/swmdata/images/%s\n", own[k]);
+					ok = strstr(cf, q) != NULL;
+				}
+			} else
+				ok = 0;
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("a slot does not unwrap, or its config is wrong");
+
+		TEST("swmdata opens with the disk key; six images; the roots");
+		(void)snprintf(p, sizeof(p), "%sp2", dev);
+		ok = open_blob(mnt, master[0], KEYS_BLOB_DISK, NULL, disk,
+		    sizeof(disk)) == KEYS_DISK_KEY_LEN &&
+		    open_blob(mnt, master[0], KEYS_BLOB_HOME, NULL, hkey,
+		    sizeof(hkey)) == KEYS_HOME_KEY_LEN &&
+		    dom0_mount(p, disk, "swm", &dcs, smnt, sizeof(smnt)) == 0;
+		(void)umount(mnt);
+		if (ok) {
+			static const char *const	root[4] = { "ab.a",
+			    "ab.b", "rescue", "orchid" };
+			static const int		rw[4] = { 0, 0, 1, 2 };
+			DIR				*d;
+			struct dirent			*de;
+
+			n = 0;
+			(void)snprintf(store, sizeof(store), "%s/images", smnt);
+			if ((d = opendir(store)) != NULL) {
+				while ((de = readdir(d)) != NULL)
+					if (de->d_name[0] != '.')
+						n++;
+				(void)closedir(d);
+			}
+			ok = n == 6;
+			for (k = 0; ok && k < 4; k++) {
+				(void)snprintf(img, sizeof(img), "%s/%s", store,
+				    root[k]);
+				ok = keys_data_key(master[rw[k]], root[k],
+				    key) == 0 && dom0_mount(img, key, "root",
+				    &dci, home, sizeof(home)) == 0;
+				if (ok) {
+					(void)snprintf(p, sizeof(p), "%s/mark",
+					    home);
+					got = slurp(p, &glen);
+					ok = got != NULL && strncmp((char *)got,
+					    k < 2 ? "ab shell,firefox" : k == 2 ?
+					    "rescue shell" : "orchid shell",
+					    k < 2 ? 16 : k == 2 ? 12 : 12) == 0;
+					free(got);
+					dom0_umount(home, &dci);
+				}
+			}
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("swmdata, an image or a root is wrong");
+
+		TEST("the home: its home key, the session uid's, 0700, skel");
+		(void)snprintf(img, sizeof(img), "%s/images/ab.home", smnt);
+		ok = dom0_mount(img, hkey, "home", &dci, home,
+		    sizeof(home)) == 0;
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/.bashrc", home);
+			ok = stat(home, &sb) == 0 &&
+			    sb.st_uid == APPLIANCE_SESSION_UID &&
+			    (sb.st_mode & 07777) == 0700 &&
+			    (access("/etc/skel/.bashrc", F_OK) != 0 ||
+			    (lstat(p, &sb) == 0 &&
+			    sb.st_uid == APPLIANCE_SESSION_UID));
+			dom0_umount(home, &dci);
+		}
+		dom0_umount(smnt, &dcs);
+		loop_free(dev);
+		if (ok && no_mappers())
+			PASS();
+		else
+			FAILM("the home is wrong, or a mapping stayed");
+		explicit_bzero(master, sizeof(master));
+		explicit_bzero(disk, sizeof(disk));
+		explicit_bzero(key, sizeof(key));
+		explicit_bzero(hkey, sizeof(hkey));
+	}
+done:
+	explicit_bzero(sk, sizeof(sk));
+	(void)snprintf(p, sizeof(p), "rm -rf '%s'", dir);
+	(void)system(p);
+	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
+	    tests_run, tests_passed, tests_skipped, tests_run - tests_passed);
+	strict = getenv("FAIL_ON_SKIP");
+	if (tests_skipped > 0 && strict != NULL && strcmp(strict, "1") == 0) {
+		printf("FAIL_ON_SKIP: %d case(s) did not run\n", tests_skipped);
+		return (1);
+	}
+	(void)argv;
+	return (tests_passed == tests_run ? 0 : 1);
+}

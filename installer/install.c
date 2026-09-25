@@ -21,6 +21,7 @@
  * on their own; this ties them together and owns the command's surface.
  */
 
+#include "installer/appliance.h"
 #include "installer/install.h"
 
 #include <sys/mman.h>
@@ -77,12 +78,48 @@ resolve_bits(void)
 	return (INSTALL_BITS_DEFAULT);
 }
 
+/*
+ * This binary's own path: the fill provision runs on each image is
+ * `<self> fill ...'.  NULL if /proc cannot say.  Caller frees.
+ */
+static char *
+self_path(void)
+{
+	char	exe[PATH_MAX];
+	ssize_t	n;
+
+	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0)
+		return (NULL);
+	exe[n] = '\0';
+	return (strdup(exe));
+}
+
+/*
+ * The release directory the install media carry: build/release beside
+ * build/installer/swmtool (installer/appliance.h names its files).
+ * Caller frees; NULL if /proc cannot say.
+ */
+static char *
+release_dir(void)
+{
+	char	exe[PATH_MAX], *r;
+	ssize_t	n;
+
+	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0)
+		return (NULL);
+	exe[n] = '\0';
+	if (asprintf(&r, "%s/../release", dirname(exe)) < 0)
+		return (NULL);
+	return (r);
+}
+
 static void
 install_usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
-	    "                       [--passphrase-file <file>]\n"
+	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk] "
+	    "[--batch]\n"
+	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
 	    "                       [-S <block dir, a fixture: never runs>]\n"
 	    "                       <answer-file>\n");
 }
@@ -176,12 +213,16 @@ int
 cmd_install(int argc, char **argv)
 {
 	struct install_answer	 ans;
+	struct appliance	 app;
 	struct plan		 plan;
 	const char		*bits, *target, *passfile = NULL, *sysroot = NULL;
+	const char		*wpassfile = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL;
-	int			 dry = 0, force = 0, allow_real = 0, i = 1;
-	int			 encrypt, have_plan = 0, rc = 1;
+	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
+	int			 encrypt, have_plan = 0, rc = 1, worlds;
+
+	memset(&app, 0, sizeof(app));
 
 	for (; i < argc; i++) {
 		if (strcmp(argv[i], "--dry-run") == 0)
@@ -190,12 +231,21 @@ cmd_install(int argc, char **argv)
 			force = 1;
 		else if (strcmp(argv[i], "--allow-real-disk") == 0)
 			allow_real = 1;
+		else if (strcmp(argv[i], "--batch") == 0)
+			batch = 1;	/* never ask: an unattended install */
 		else if (strcmp(argv[i], "--passphrase-file") == 0) {
 			if (i + 1 >= argc) {
 				install_usage();
 				return (2);
 			}
 			passfile = argv[++i];
+		} else if (strcmp(argv[i], "--passwords") == 0) {
+			/* The world passwords: "username password" lines. */
+			if (i + 1 >= argc) {
+				install_usage();
+				return (2);
+			}
+			wpassfile = argv[++i];
 		} else if (strcmp(argv[i], "-S") == 0) {
 			/* A fixture sysfs, for the tests: never executes. */
 			if (i + 1 >= argc) {
@@ -223,18 +273,22 @@ cmd_install(int argc, char **argv)
 		return (1);
 
 	/*
-	 * What the plan below does not lay down yet, refused rather than
-	 * dropped: a dom0 with worlds is the appliance (its disk, boot shape
-	 * and keys come with the appliance plan), and a static address is not
-	 * written anywhere.  Installing without them would give an
-	 * unencrypted system with no worlds, or no network, and say it worked.
+	 * What no plan lays down yet, refused rather than dropped: a static
+	 * address is written nowhere.  Installing without it would give a
+	 * system with no network and say it worked.
 	 */
-	if (ans.nworld > 0 || strcmp(ans.network, "static") == 0) {
-		warnx("%s: %s: this install does not lay that down yet",
-		    argv[i], ans.nworld > 0 ? "worlds (the appliance)" :
-		    "network = static");
+	if (strcmp(ans.network, "static") == 0) {
+		warnx("%s: network = static: this install does not lay that "
+		    "down yet", argv[i]);
 		answer_free(&ans);
 		return (1);
+	}
+	/* A dom0 with worlds is the appliance: its own plan (plan_appliance). */
+	worlds = ans.nworld > 0;
+	if (wpassfile != NULL && !worlds) {
+		warnx("--passwords: the answer has no worlds");
+		answer_free(&ans);
+		return (2);
 	}
 
 	/*
@@ -310,8 +364,43 @@ cmd_install(int argc, char **argv)
 		goto out;
 	}
 
-	if (plan_compute(&ans, disk, target, bits, passphrase, luks_uuid,
-	    &plan) != 0)
+	if (worlds) {
+		/*
+		 * The appliance: what the install media release (the stub, the
+		 * signed image, its key and keymap, the agent), the worlds
+		 * made into provision's input, the fill this binary is.
+		 * SWM_RELEASE and SWM_FILL are test hooks, honoured on a loop
+		 * device only, as SWM_BITS.
+		 */
+		char	*rel = release_dir(), *self = self_path();
+		char	 what[160];
+		int	 ok;
+
+		if (disk_is_loop(disk)) {
+			if (getenv("SWM_RELEASE") != NULL) {
+				free(rel);
+				rel = strdup(getenv("SWM_RELEASE"));
+			}
+			if (getenv("SWM_FILL") != NULL) {
+				free(self);
+				self = strdup(getenv("SWM_FILL"));
+			}
+		}
+		ok = rel != NULL && self != NULL &&
+		    appliance_media(rel, &app.media) == 0 &&
+		    appliance_compute(&ans, disk, target, self, &app) == 0;
+		free(rel);
+		free(self);
+		if (!ok)
+			goto out;
+		(void)snprintf(what, sizeof(what), "lay the worlds down: "
+		    "%zu worlds, %zu slots, %zu images, keys.wrap, the stub last",
+		    app.in.nworld, app.nslot, app.in.nimage);
+		if (plan_appliance(disk, appliance_esp_mib(&app), what,
+		    appliance_laydown, &app, &plan) != 0)
+			goto out;
+	} else if (plan_compute(&ans, disk, target, bits, passphrase,
+	    luks_uuid, &plan) != 0)
 		goto out;
 	have_plan = 1;
 
@@ -357,20 +446,16 @@ cmd_install(int argc, char **argv)
 		warnx("refusing to install to %s: not a block device", disk);
 	} else if (disk_claim(disk) != 0) {
 		/* The kernel holds it: in use in a way sysfs did not show. */
+	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
+	    provision_check(&app.in) != 0)) {
+		/*
+		 * The world passwords, from --passwords or asked, never the
+		 * answer file; and everything provision will check, checked
+		 * now, before the disk is touched.
+		 */
 	} else if (plan_execute(&plan) == 0) {
 		rc = 0;
 	}
-
-	/*
-	 * XXX the lay-down.  After plan_execute has made the
-	 * ESP (mounted) and the swmdata partition (bare: nothing may hold it),
-	 * provision() lays the install in one call: every blob on the ESP,
-	 * swmdata formatted and each root and home made and filled in it, and
-	 * keys.wrap last -- or, on any failure, no keys.wrap.  The world
-	 * passwords are asked out of band like the LUKS passphrase
-	 * (read_passphrase / an fd), never the answer file, and wiped after
-	 * the call.
-	 */
 
 out:
 	/* plan_free backstop-wipes any secret step input a dry/failed run left. */
@@ -379,6 +464,7 @@ out:
 	free(disk);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
+	appliance_free(&app);	/* wipes the world passwords */
 	answer_free(&ans);
 	return (rc);
 }

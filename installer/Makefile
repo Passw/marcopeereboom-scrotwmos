@@ -36,7 +36,7 @@ PROG = $(B)/swmtool
 # libkeys for the key hierarchy.  The
 # closefrom shim is compiled in as source (empty where libc has closefrom)
 # rather than linking the libcompat archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
@@ -49,7 +49,7 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) install.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(B)
+$(PROG): $(SRCS) install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(B)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
 # (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make

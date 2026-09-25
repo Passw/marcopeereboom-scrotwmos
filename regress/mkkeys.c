@@ -33,6 +33,7 @@
  *
  * usage: mkkeys <dir>/keys.wrap <username> <password> <payload>
  *        mkkeys -m <dir>/keys.wrap <dir> <users1> <payloads1> [...]
+ *        mkkeys -r <dir> <payload>
  *
  * <users> is one username, or "a,b" for an A/B world (D2: one master,
  * slot A and slot B); <payloads> gives one payload per username the same
@@ -389,6 +390,36 @@ fill_slot(struct prov_slot *s, struct owned *o, const char *user,
 	read_config(user, &s->config, o);
 }
 
+/*
+ * TEST ONLY: a release directory's signed parts, signed with the TEST
+ * release key: <dir>/dom0.signed ([sig || payload]) and <dir>/release.pub
+ * (the key the test stub trusts), each new (O_EXCL).  The installer reads
+ * them (installer/appliance.h); a real release is signed offline.
+ */
+static void
+release(const char *dir, const char *payload)
+{
+	uint8_t	*sig;
+	size_t	 len;
+	char	 path[4096];
+	int	 fd;
+
+	sig = sign_payload(payload, &len);
+	blob_path(dir, "dom0.signed", path, sizeof(path));
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+	    0644)) < 0 || write(fd, sig, len) != (ssize_t)len || close(fd) != 0)
+		err(1, "%s", path);
+	free(sig);
+	blob_path(dir, "release.pub", path, sizeof(path));
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+	    0644)) < 0 || write(fd, release_sk + KEYS_SIGN_SK_LEN -
+	    KEYS_SIGN_PK_LEN, KEYS_SIGN_PK_LEN) != KEYS_SIGN_PK_LEN ||
+	    close(fd) != 0)
+		err(1, "%s", path);
+	warnx("TEST release in %s: dom0.signed, release.pub", dir);
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -405,6 +436,10 @@ main(int argc, char *argv[])
 	memset(worlds, 0, sizeof(worlds));
 	memset(own, 0, sizeof(own));
 	memset(names, 0, sizeof(names));
+	if (argc == 4 && strcmp(argv[1], "-r") == 0) {
+		release(argv[2], argv[3]);
+		return (0);
+	}
 	if (argc >= 6 && strcmp(argv[1], "-m") == 0 && argc % 2 == 0) {
 		esp_of(argv[2], dir, sizeof(dir));
 		if (strcmp(dir, argv[3]) != 0)

@@ -43,6 +43,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "installer/appliance.h"
 #include "installer/install.h"
 
 #define MAXDEV		256
@@ -697,7 +698,10 @@ usage(void)
 	    "usage: swmtool survey [--json]\n"
 	    "       swmtool plan [-o <file>]\n"
 	    "       swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
-	    "                       [--passphrase-file <file>] <answer-file>\n");
+	    "                       [--passphrase-file <file>]\n"
+	    "                       [--passwords <file>] [--batch] <answer-file>\n"
+	    "       swmtool fill root <repo> <agent> <session> <sets> <mnt>\n"
+	    "       swmtool fill home <uid> <mnt>\n");
 }
 
 int
@@ -729,6 +733,8 @@ main(int argc, char **argv)
 		return (cmd_install(argc - 1, argv + 1));
 	if (strcmp(argv[1], "plan") == 0)
 		return (cmd_plan(argc - 1, argv + 1));
+	if (strcmp(argv[1], "fill") == 0)
+		return (cmd_fill(argc - 1, argv + 1));
 
 	usage();
 	return (2);

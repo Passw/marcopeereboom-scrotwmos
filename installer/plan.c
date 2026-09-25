@@ -603,6 +603,57 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	return (0);
 }
 
+/*
+ * The appliance's disk, one command (sh -c, embedded: no file to change
+ * under us): <disk> <esp-mib> <esp> <swmdata>.  A GPT with the ESP and
+ * swmdata the rest, every partition's old start wiped (a rerun must not
+ * find a stale LUKS header), the kernel's nodes for both waited for, the
+ * ESP made vfat.  swmdata is left bare: provision formats it.
+ */
+static const char	disk_script[] =
+	"set -eu\n"
+	"printf 'label: gpt\\nstart=1MiB, size=%sMiB, type=uefi, "
+	"name=\"EFI System\"\\ntype=linux, name=\"" INSTALL_LABEL_SWMDATA
+	"\"\\n' \"$2\" |\n"
+	"    sfdisk --quiet --wipe always --wipe-partitions always \"$1\"\n"
+	"_i=0\n"
+	"until [ -b \"$3\" ] && [ -b \"$4\" ]; do\n"
+	"\t[ $_i -lt 50 ] || { echo \"$3, $4: never appeared\" >&2; "
+	"exit 1; }\n"
+	"\tudevadm settle 2>/dev/null || :\n"
+	"\tsleep 0.2\n"
+	"\t_i=$((_i + 1))\n"
+	"done\n"
+	"mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP " \"$3\" >/dev/null\n";
+
+int
+plan_appliance(const char *disk, unsigned long esp_mib, const char *what,
+    int (*call)(const void *), const void *arg, struct plan *p)
+{
+	char		*esp = part_name(disk, 1);
+	char		*swmdata = part_name(disk, 2);
+	char		*mib = xasprintf("%lu", esp_mib);
+	struct step	*s;
+
+	memset(p, 0, sizeof(*p));
+	step_cmd(p, "the disk: GPT (ESP + swmdata), the ESP vfat", NULL,
+	    "sh", "-c", disk_script, "disk", disk, mib, esp, swmdata,
+	    (char *)NULL);
+
+	/* The rest is one call, in C: the worlds, keys.wrap, the stub last. */
+	s = plan_push(p);
+	s->kind = STEP_CALL;
+	s->desc = xstrdup(what);
+	s->call = call;
+	s->arg = arg;
+
+	free(esp);
+	free(swmdata);
+	free(mib);
+	return (0);
+}
+
+
 void
 plan_render(const struct plan *p, FILE *out)
 {
@@ -622,10 +673,11 @@ plan_render(const struct plan *p, FILE *out)
 			if (s->input != NULL)
 				fprintf(out, "      (stdin: %s)\n",
 				    s->secret ? "secret" : "data");
-		} else {
+		} else if (s->kind == STEP_WRITE) {
 			fprintf(out, "      > %s (mode %04o, %zu bytes)\n",
 			    s->path, s->mode, strlen(s->content));
-		}
+		} else
+			fprintf(out, "      (in this process)\n");
 	}
 }
 

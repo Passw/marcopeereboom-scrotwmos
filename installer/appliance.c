@@ -1,0 +1,764 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The appliance, a dom0 with worlds: the answer's worlds made into
+ * provision's input.  Each world is a session of the world's name; each
+ * of its slots (A and B, or the one) boots the one signed image the media
+ * carry, with a world config of its own (dom0.conf, fstab, hostname) and
+ * a root of its own (<world>.a and <world>.b, or <world>); a container
+ * world has a home (<world>.home) its slots share, a VM world's home is
+ * inside its image.  The configs are the ones the stick proved, less its
+ * test probes.  Nothing here touches a disk.
+ */
+
+#include "installer/appliance.h"
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
+
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* Each slot's bar and session color, by slot: the stick's four first. */
+static const char *const	colours[KEYS_MAX_SLOTS] = {
+	"#2e8bc0", "#8b2e2e", "#8b7d2e", "#2e8b57",
+	"#6a2e8b", "#2e6a8b", "#8b5a2e", "#5a5a5a",
+};
+
+/* The keymap file: one layout name and a newline, no more. */
+#define APPLIANCE_KEYMAP_MAX	64
+
+/* <dir>/<name>, or NULL. */
+static char *
+media_path(const char *dir, const char *name)
+{
+	char	*p;
+
+	if (asprintf(&p, "%s/%s", dir, name) < 0) {
+		warn("asprintf");
+		return (NULL);
+	}
+	return (p);
+}
+
+/*
+ * The whole of the regular file path, at most max bytes (and at least
+ * min), never through a link, into a malloc'd buffer with a NUL after
+ * it.  NULL on failure, said.
+ */
+static uint8_t *
+media_read(const char *path, size_t min, size_t max, size_t *lenp)
+{
+	struct stat	 sb;
+	uint8_t		*buf = NULL;
+	ssize_t		 r;
+	size_t		 off = 0;
+	int		 fd;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", path);
+		return (NULL);
+	}
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    (size_t)sb.st_size < min || (size_t)sb.st_size > max) {
+		warnx("%s: not a regular file of %zu to %zu bytes", path, min,
+		    max);
+		goto fail;
+	}
+	if ((buf = malloc((size_t)sb.st_size + 1)) == NULL) {
+		warn("malloc");
+		goto fail;
+	}
+	while (off < (size_t)sb.st_size) {
+		if ((r = read(fd, buf + off, (size_t)sb.st_size - off)) <= 0) {
+			if (r < 0 && errno == EINTR)
+				continue;
+			warnx("%s: short read", path);
+			goto fail;
+		}
+		off += (size_t)r;
+	}
+	buf[off] = '\0';
+	(void)close(fd);
+	*lenp = off;
+	return (buf);
+fail:
+	free(buf);
+	(void)close(fd);
+	return (NULL);
+}
+
+int
+appliance_media(const char *dir, struct appliance_media *m)
+{
+	struct stat	 sb;
+	uint8_t		*pk = NULL, *km = NULL;
+	char		*pkpath = NULL, *impath = NULL, *kmpath = NULL;
+	size_t		 len;
+	int		 rc = -1;
+
+	memset(m, 0, sizeof(*m));
+	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
+	    (m->agent = media_path(dir, APPLIANCE_AGENT)) == NULL ||
+	    (pkpath = media_path(dir, APPLIANCE_PK)) == NULL ||
+	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL ||
+	    (kmpath = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
+		goto out;
+	if (lstat(m->stub, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    sb.st_size == 0) {
+		warnx("%s: the stub is not there", m->stub);
+		goto out;
+	}
+	m->stubsize = (size_t)sb.st_size;
+	if (lstat(m->agent, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    (sb.st_mode & S_IXUSR) == 0) {
+		warnx("%s: the session agent is not there", m->agent);
+		goto out;
+	}
+	/* The image, signed: the stub's blob cap bounds what is read. */
+	if ((m->image = media_read(impath, KEYS_SIG_LEN + 1,
+	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &m->imagelen)) == NULL)
+		goto out;
+	if ((pk = media_read(pkpath, KEYS_SIGN_PK_LEN, KEYS_SIGN_PK_LEN,
+	    &len)) == NULL)
+		goto out;
+	memcpy(m->pk, pk, sizeof(m->pk));
+	if ((km = media_read(kmpath, 1, APPLIANCE_KEYMAP_MAX, &len)) == NULL)
+		goto out;
+	if (km[len - 1] == '\n')
+		km[--len] = '\0';
+	/* The answer's own rule for a layout. */
+	if (strlen((char *)km) != len || !answer_valid("keyboard",
+	    (char *)km)) {
+		warnx("%s: not a keyboard layout", kmpath);
+		goto out;
+	}
+	m->keymap = (char *)km;
+	km = NULL;
+	rc = 0;
+out:
+	free(pk);
+	free(km);
+	free(pkpath);
+	free(impath);
+	free(kmpath);
+	if (rc != 0) {
+		free(m->stub);
+		free(m->agent);
+		free(m->image);
+		memset(m, 0, sizeof(*m));
+	}
+	return (rc);
+}
+
+/* Does the comma list sets name set? */
+static int
+has_set(const char *sets, const char *set)
+{
+	size_t	n = strlen(set);
+	const char *p;
+
+	for (p = sets; (p = strstr(p, set)) != NULL; p += n)
+		if ((p == sets || p[-1] == ',') && (p[n] == '\0' ||
+		    p[n] == ','))
+			return (1);
+	return (0);
+}
+
+/*
+ * One slot's dom0.conf: the stick's, less its test probes.  A program is
+ * bound only when the world's package sets bring it; foot always comes
+ * (the session essentials).  NULL on failure.
+ */
+static char *
+slot_conf(const struct install_answer *ans, const struct install_world *w,
+    const char *user, const char *root, const char *home, const char *colour)
+{
+	char	*buf = NULL;
+	size_t	 len = 0;
+	FILE	*f;
+	int	 container = strcmp(w->isolation, "container") == 0;
+
+	if ((f = open_memstream(&buf, &len)) == NULL) {
+		warn("open_memstream");
+		return (NULL);
+	}
+	fprintf(f,
+	    "modkey\t\t\t= Mod4\n"
+	    "session_default\t\t= host\n"
+	    "bar_enabled\t\t= 1\n"
+	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+	    "bar_color\t\t= %s\n"
+	    "bar_format\t\t= %s   %%a %%b %%e  %%H:%%M %%Z\n"
+	    "program[term]\t\t= foot\n"
+	    "bind[term]\t\t= MOD+Shift+Return\n", colour, user);
+	if (has_set(w->packages, "shell"))
+		fprintf(f, "program[edit]\t\t= gvim\n"
+		    "bind[edit]\t\t= MOD+Shift+g\n");
+	if (has_set(w->packages, "firefox"))
+		fprintf(f, "program[ff]\t\t= firefox\n"
+		    "bind[ff]\t\t= MOD+Shift+f\n");
+	if (has_set(w->packages, "chromium"))
+		fprintf(f, "program[cr]\t\t= chromium\n"
+		    "bind[cr]\t\t= MOD+Shift+c\n");
+	fprintf(f, "bind[poweroff]\t\t= XF86PowerOff\n");
+	if (strcmp(ans->allow_hotplug, "yes") == 0)
+		fprintf(f, "allow_hotplug\t\t= 1\n");
+	if (strcmp(ans->network, "dhcp") == 0)
+		fprintf(f, "dhcp\t\t\t= 1\n");
+	fprintf(f,
+	    "session_isolation[%s]\t= %s\n"
+	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"
+	    "session_uid[%s]\t= %d\n"
+	    "session_color[%s]\t= %s\n"
+	    "workspace_session[1]\t= %s\n"
+	    "workspace_session[2]\t= %s\n",
+	    w->name, w->isolation, w->name, root, w->name,
+	    APPLIANCE_SESSION_UID, w->name, colour, w->name, w->name);
+	if (container) {
+		/*
+		 * The container shares the dom0's network and reads the
+		 * resolver file the dom0's DHCP client writes, bound
+		 * read-only; its home is read-write at /home/<session>.
+		 */
+		fprintf(f,
+		    "session_daemon[%s]\t= /opt/scrotwmd/scrotwmd\n"
+		    "session_net[%s]\t= host\n"
+		    "session_gpu[%s]\t= 0\n"
+		    "session_env[%s]\t= TERM=foot\n"
+		    "session_pids_max[%s]\t= 512\n"
+		    "session_mem_max[%s]\t= 4G\n"
+		    "session_mount[%s]\t= /etc/resolv.conf /etc/resolv.conf "
+		    "ro\n"
+		    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
+		    w->name, w->name, w->name, w->name, w->name, w->name,
+		    w->name, w->name, home);
+	} else {
+		/*
+		 * An image VM boots the signed guest-std blob the dom0
+		 * package carries, found and verified by the launcher.
+		 */
+		fprintf(f,
+		    "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n"
+		    "session_ram[%s]\t= 1G\n", w->name, w->name);
+	}
+	if (fclose(f) != 0) {
+		warn("fclose");
+		free(buf);
+		return (NULL);
+	}
+	return (buf);
+}
+
+/* A NULL-terminated argv of the n words, each copied; NULL on failure. */
+static char **
+argv_of(size_t n, ...)
+{
+	char	**av;
+	va_list	  ap;
+	size_t	  i;
+
+	if ((av = calloc(n + 1, sizeof(*av))) == NULL) {
+		warn("calloc");
+		return (NULL);
+	}
+	va_start(ap, n);
+	for (i = 0; i < n; i++)
+		if ((av[i] = strdup(va_arg(ap, const char *))) == NULL) {
+			warn("strdup");
+			break;
+		}
+	va_end(ap);
+	if (i < n) {
+		while (i > 0)
+			free(av[--i]);
+		free(av);
+		return (NULL);
+	}
+	return (av);
+}
+
+/* Add image n: its label, world, kind, size and fill. */
+static int
+add_image(struct appliance *a, size_t w, char *label, int home,
+    uint64_t bytes, char **fill)
+{
+	size_t	n = a->in.nimage;
+
+	if (label == NULL || fill == NULL || n == PROVISION_IMAGES_MAX) {
+		if (n == PROVISION_IMAGES_MAX)
+			warnx("more than %d images", PROVISION_IMAGES_MAX);
+		free(label);
+		if (fill != NULL) {
+			size_t	i;
+
+			for (i = 0; fill[i] != NULL; i++)
+				free(fill[i]);
+			free(fill);
+		}
+		return (-1);
+	}
+	a->label[n] = label;
+	a->fill[n] = fill;
+	a->image[n].world = w;
+	a->image[n].label = label;
+	a->image[n].home = home;
+	a->image[n].bytes = bytes;
+	a->image[n].fill = (const char *const *)fill;
+	a->in.nimage++;
+	return (0);
+}
+
+/* "%s.%s", or NULL. */
+static char *
+label_of(const char *name, const char *suffix)
+{
+	char	*l;
+
+	if (asprintf(&l, suffix != NULL ? "%s.%s" : "%s", name, suffix) < 0)
+		return (NULL);
+	return (l);
+}
+
+int
+appliance_compute(const struct install_answer *ans, const char *disk,
+    const char *esp, const char *fill, struct appliance *a)
+{
+	char		 uidstr[16];
+	size_t		 w, i, n;
+
+	if (strcmp(ans->keyboard, a->media.keymap) != 0) {
+		warnx("keyboard %s: the install media's image has %s",
+		    ans->keyboard, a->media.keymap);
+		return (-1);
+	}
+	if (strcmp(ans->timezone, "UTC") != 0) {
+		warnx("timezone %s: a dom0 with worlds runs UTC (a zone of "
+		    "its own is not laid down yet)", ans->timezone);
+		return (-1);
+	}
+	/*
+	 * The mirror over https, or a local repo: package signatures say who
+	 * made a package, not that it is the latest; plain http lets anyone
+	 * on the path serve an old one.
+	 */
+	if (strncmp(ans->repo, "https://", 8) != 0 && ans->repo[0] != '/') {
+		warnx("repo %s: a dom0 with worlds takes an https mirror or a "
+		    "local repo", ans->repo);
+		return (-1);
+	}
+	/* The partitions by the disk's own names (part_name), never given. */
+	if ((a->disk = strdup(disk)) == NULL ||
+	    (a->esp = strdup(esp)) == NULL) {
+		warn("strdup");
+		return (-1);
+	}
+	a->espdev = part_name(disk, 1);
+	a->swmdata = part_name(disk, 2);
+	(void)snprintf(uidstr, sizeof(uidstr), "%d", APPLIANCE_SESSION_UID);
+	for (w = 0; w < ans->nworld; w++) {
+		const struct install_world	*aw = &ans->world[w];
+		struct prov_world		*pw = &a->world[w];
+		const char			*u = aw->users;
+		int				 container;
+		char				*home = NULL;
+
+		if (w == PROV_WORLDS_MAX) {
+			warnx("more than %d worlds", PROV_WORLDS_MAX);
+			return (-1);
+		}
+		container = strcmp(aw->isolation, "container") == 0;
+		pw->home = container;
+		if (container && (home = label_of(aw->name, "home")) == NULL) {
+			warn("asprintf");
+			return (-1);
+		}
+		for (i = 0; *u != '\0'; i++) {
+			size_t		 ulen = strcspn(u, ",");
+			struct prov_slot *s;
+			char		*root;
+
+			if (i == PROV_SLOTS_MAX ||
+			    (n = a->nslot) == KEYS_MAX_SLOTS) {
+				warnx("world %s: too many slots", aw->name);
+				free(home);
+				return (-1);
+			}
+			s = &pw->slot[i];
+			if ((a->user[n] = strndup(u, ulen)) == NULL) {
+				warn("strndup");
+				free(home);
+				return (-1);
+			}
+			u += ulen + (u[ulen] == ',');
+			a->nslot++;
+			pw->nslot = i + 1;
+			root = strchr(aw->users, ',') != NULL ?
+			    label_of(aw->name, i == 0 ? "a" : "b") :
+			    label_of(aw->name, NULL);
+			if (root == NULL || (a->conf[n] = slot_conf(ans, aw,
+			    a->user[n], root, home, colours[n])) == NULL ||
+			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
+			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
+			    SESSION_SWMDATA_ROOT) < 0 ||
+			    (a->host[n] = strdup(ans->hostname)) == NULL) {
+				warnx("world %s: its config", aw->name);
+				free(root);
+				free(home);
+				return (-1);
+			}
+			s->user = a->user[n];
+			s->image = a->media.image;
+			s->imagelen = a->media.imagelen;
+			s->config.f[KEYS_CONFIG_CONF] = (uint8_t *)a->conf[n];
+			s->config.len[KEYS_CONFIG_CONF] = strlen(a->conf[n]);
+			s->config.f[KEYS_CONFIG_FSTAB] = (uint8_t *)a->fstab[n];
+			s->config.len[KEYS_CONFIG_FSTAB] =
+			    strlen(a->fstab[n]);
+			s->config.f[KEYS_CONFIG_HOST] = (uint8_t *)a->host[n];
+			s->config.len[KEYS_CONFIG_HOST] = strlen(a->host[n]);
+			/* The slot's root: the world's packages from repo. */
+			if (add_image(a, w, root, 0, APPLIANCE_ROOT_BYTES,
+			    argv_of(7, fill, "fill", "root", ans->repo,
+			    a->media.agent, aw->name, aw->packages)) != 0) {
+				free(home);
+				return (-1);
+			}
+		}
+		/* The world's home, from /etc/skel, the session uid's. */
+		if (container && add_image(a, w, home, 1, APPLIANCE_HOME_BYTES,
+		    argv_of(4, fill, "fill", "home", uidstr)) != 0)
+			return (-1);
+	}
+	a->in.release_pk = a->media.pk;
+	a->in.esp = a->esp;
+	a->in.worlds = a->world;
+	a->in.nworld = ans->nworld;
+	a->in.swmdata = a->swmdata;
+	a->in.images = a->image;
+	return (0);
+}
+
+/* The slot whose username is user, or -1. */
+static int
+slot_of(const struct appliance *a, const char *user)
+{
+	size_t	i;
+
+	for (i = 0; i < a->nslot; i++)
+		if (strcmp(a->user[i], user) == 0)
+			return ((int)i);
+	return (-1);
+}
+
+/* Keep s as slot n's password, in locked memory; s is wiped either way. */
+static int
+keep_pass(struct appliance *a, size_t n, char *s)
+{
+	size_t	len = strlen(s);
+
+	if ((a->pass[n] = malloc(len + 1)) == NULL) {
+		warn("malloc");
+		explicit_bzero(s, len);
+		return (-1);
+	}
+	(void)mlock(a->pass[n], len + 1);	/* best effort, as the LUKS one */
+	memcpy(a->pass[n], s, len + 1);
+	explicit_bzero(s, len);
+	return (0);
+}
+
+/* The largest --passwords file: every slot's line, with room. */
+#define APPLIANCE_PASSFILE_MAX	8192
+
+/*
+ * The passwords from file: "username password" lines, bound by name.  The
+ * file is read whole with read(2) into one locked buffer, wiped after, so
+ * no stdio buffer keeps a copy; it must be a regular file no other user
+ * can read or write.  Errors name a line or a slot by number, never a
+ * username: a capture of the console must not list the worlds.
+ */
+static int
+passwords_file(struct appliance *a, const char *file)
+{
+	struct stat	 sb;
+	char		*buf = NULL, *line, *next, *sp;
+	size_t		 len = 0, n;
+	ssize_t		 r;
+	int		 fd, i, rc = -1;
+
+	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("--passwords %s", file);
+		return (-1);
+	}
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    (sb.st_mode & 077) != 0 || sb.st_size > APPLIANCE_PASSFILE_MAX) {
+		warnx("--passwords %s: a regular file, mode 0600 or less, at "
+		    "most %d bytes", file, APPLIANCE_PASSFILE_MAX);
+		goto out;
+	}
+	if ((buf = malloc(APPLIANCE_PASSFILE_MAX + 1)) == NULL) {
+		warn("malloc");
+		goto out;
+	}
+	(void)mlock(buf, APPLIANCE_PASSFILE_MAX + 1);
+	while (len < APPLIANCE_PASSFILE_MAX && (r = read(fd, buf + len,
+	    APPLIANCE_PASSFILE_MAX - len)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			warn("--passwords %s", file);
+			goto out;
+		}
+		len += (size_t)r;
+	}
+	buf[len] = '\0';
+	for (n = 1, line = buf; *line != '\0'; n++, line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		else
+			next = line + strlen(line);
+		if (line[0] != '\0' && line[strlen(line) - 1] == '\r')
+			line[strlen(line) - 1] = '\0';
+		if ((sp = strchr(line, ' ')) == NULL) {
+			warnx("--passwords: line %zu: not \"username password\"",
+			    n);
+			goto out;
+		}
+		*sp++ = '\0';
+		if ((i = slot_of(a, line)) < 0) {
+			warnx("--passwords: line %zu: no world has that "
+			    "username", n);
+			goto out;
+		}
+		if (a->pass[i] != NULL) {
+			warnx("--passwords: line %zu: slot %d named again", n,
+			    i + 1);
+			goto out;
+		}
+		if (keep_pass(a, (size_t)i, sp) != 0)
+			goto out;
+	}
+	for (n = 0; n < a->nslot; n++)
+		if (a->pass[n] == NULL) {
+			warnx("--passwords: no password for slot %zu", n + 1);
+			goto out;
+		}
+	rc = 0;
+out:
+	if (buf != NULL) {
+		explicit_bzero(buf, APPLIANCE_PASSFILE_MAX + 1);
+		(void)munlock(buf, APPLIANCE_PASSFILE_MAX + 1);
+		free(buf);
+	}
+	(void)close(fd);
+	return (rc);
+}
+
+/* The passwords from the terminal: each asked twice, echo off. */
+static int
+passwords_tty(struct appliance *a)
+{
+	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p1, *p2;
+	size_t	 n;
+	int	 same;
+
+	for (n = 0; n < a->nslot; n++) {
+		for (;;) {
+			(void)snprintf(prompt, sizeof(prompt),
+			    "Password for %s", a->user[n]);
+			if ((p1 = ask_secret(prompt)) == NULL)
+				return (-1);
+			(void)snprintf(prompt, sizeof(prompt),
+			    "Again, for %s", a->user[n]);
+			if ((p2 = ask_secret(prompt)) == NULL) {
+				explicit_bzero(p1, strlen(p1));
+				free(p1);
+				return (-1);
+			}
+			same = strcmp(p1, p2) == 0;
+			explicit_bzero(p2, strlen(p2));
+			free(p2);
+			if (same)
+				break;
+			explicit_bzero(p1, strlen(p1));
+			free(p1);
+			warnx("they differ; again");
+		}
+		if (keep_pass(a, n, p1) != 0) {
+			free(p1);
+			return (-1);
+		}
+		free(p1);
+	}
+	return (0);
+}
+
+int
+appliance_passwords(struct appliance *a, const char *file, int batch)
+{
+	size_t	w, i, n = 0;
+
+	if (file != NULL) {
+		if (passwords_file(a, file) != 0)
+			return (-1);
+	} else if (!batch && isatty(STDIN_FILENO)) {
+		if (passwords_tty(a) != 0)
+			return (-1);
+	} else {
+		warnx("no --passwords file%s", batch ? " (--batch never asks)" :
+		    ", and no terminal to ask on");
+		return (-1);
+	}
+	/* The slots are numbered world by world, as appliance_compute. */
+	for (w = 0; w < a->in.nworld; w++)
+		for (i = 0; i < a->world[w].nslot; i++)
+			a->world[w].slot[i].pass = a->pass[n++];
+	return (0);
+}
+
+unsigned long
+appliance_esp_mib(const struct appliance *a)
+{
+	unsigned long long	b;
+
+	/*
+	 * The stub, and per slot its signed image and config sealed, per
+	 * world its disk and home keys sealed, keys.wrap: a quarter again for
+	 * the filesystem, rounded up, and never under APPLIANCE_ESP_MIN_MIB.
+	 */
+	b = a->media.stubsize + (unsigned long long)a->nslot *
+	    (a->media.imagelen + KEYS_CONFIG_MAX + 2 * KEYS_BLOB_OVERHEAD) +
+	    (unsigned long long)a->in.nworld * 2 * (KEYS_HOME_KEY_LEN +
+	    KEYS_BLOB_OVERHEAD) + KEYS_WRAP_WIRE_LEN;
+	b = (b + b / 4 + (1ULL << 20) - 1) >> 20;
+	return (b < APPLIANCE_ESP_MIN_MIB ? APPLIANCE_ESP_MIN_MIB :
+	    (unsigned long)b);
+}
+
+int
+appliance_laydown(const void *arg)
+{
+	const struct appliance	*a = arg;
+	char			 dir[PATH_MAX], boot[PATH_MAX];
+	int			 rc = -1, fd;
+
+	if (snprintf(dir, sizeof(dir), "%s/EFI/BOOT", a->esp) >=
+	    (int)sizeof(dir) || snprintf(boot, sizeof(boot),
+	    "%s/BOOTX64.EFI", dir) >= (int)sizeof(boot)) {
+		warnx("%s: too long", a->esp);
+		return (-1);
+	}
+	/*
+	 * A mount namespace of the lay-down's own: the ESP, swmdata and each
+	 * image mount here and nowhere else, and whatever a fill leaves
+	 * mounted dies with it.
+	 */
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		warn("a mount namespace of its own");
+		return (-1);
+	}
+	/* The partitions sfdisk just made are the disk the gates passed. */
+	if (!disk_part_of(a->disk, a->espdev, 1) ||
+	    !disk_part_of(a->disk, a->swmdata, 2)) {
+		warnx("%s, %s: not partitions 1 and 2 of %s", a->espdev,
+		    a->swmdata, a->disk);
+		return (-1);
+	}
+	if (mkdirs(a->esp, 0755) != 0)
+		return (-1);
+	if (mount(a->espdev, a->esp, "vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+	    NULL) != 0) {
+		warn("mount %s", a->espdev);
+		return (-1);
+	}
+	/*
+	 * provision: the blobs, swmdata and its images, keys.wrap last.
+	 * Then the stub, at the firmware's removable-media path (no NVRAM
+	 * entry to lose): last of all, so a failed install is never booted.
+	 */
+	if (provision(&a->in) == 0 && mkdirs(dir, 0755) == 0 &&
+	    copy_file(a->media.stub, boot, 0644) == 0 &&
+	    (fd = open(boot, O_RDONLY | O_CLOEXEC)) >= 0) {
+		if (fsync(fd) == 0)
+			rc = 0;
+		else
+			warn("fsync %s", boot);
+		(void)close(fd);
+	}
+	if (umount2(a->esp, UMOUNT_NOFOLLOW) != 0) {
+		warn("umount %s", a->esp);
+		rc = -1;
+	}
+	return (rc);
+}
+
+/* Wipe and free the malloc'd string *sp. */
+static void
+wipe(char **sp)
+{
+	if (*sp != NULL) {
+		size_t	n = strlen(*sp);
+
+		(void)munlock(*sp, n + 1);
+		explicit_bzero(*sp, n);
+		free(*sp);
+		*sp = NULL;
+	}
+}
+
+void
+appliance_free(struct appliance *a)
+{
+	size_t	i, j;
+
+	for (i = 0; i < KEYS_MAX_SLOTS; i++) {
+		wipe(&a->pass[i]);
+		wipe(&a->conf[i]);	/* the worlds' layout: not left about */
+		wipe(&a->fstab[i]);
+		wipe(&a->host[i]);
+		wipe(&a->user[i]);
+	}
+	for (i = 0; i < PROVISION_IMAGES_MAX; i++) {
+		free(a->label[i]);
+		if (a->fill[i] != NULL) {
+			for (j = 0; a->fill[i][j] != NULL; j++)
+				free(a->fill[i][j]);
+			free(a->fill[i]);
+		}
+	}
+	free(a->disk);
+	free(a->esp);
+	free(a->espdev);
+	free(a->swmdata);
+	free(a->media.stub);
+	free(a->media.agent);
+	free(a->media.image);
+	free(a->media.keymap);
+	memset(a, 0, sizeof(*a));
+}

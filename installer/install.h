@@ -17,6 +17,8 @@
 #ifndef SWMTOOL_INSTALL_H
 #define SWMTOOL_INSTALL_H
 
+#include <sys/types.h>	/* mode_t */
+
 #include <stddef.h>	/* size_t */
 #include <stdint.h>	/* uint64_t */
 #include <stdio.h>	/* FILE */
@@ -63,11 +65,6 @@ struct install_world {
 	char	*packages;	/* package sets, "shell,firefox"	*/
 };
 
-/* The package sets a world or a byol install can name (pkgsets.sh). */
-#define INSTALL_PKGSETS	\
-	"firefox", "chromium", "c-development", "go-development", \
-	"office", "shell"
-
 struct install_answer {
 	char	*base;		/* "dom0" (desert; default) or "byol"
 				   (Void base-system + a regular userland).
@@ -107,12 +104,16 @@ struct install_answer {
  */
 /* Does value pass key's check?  key is any answer key, world keys too. */
 int	answer_valid(const char *key, const char *value);
+/* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
+char	*ask_secret(const char *prompt);
 /* Is gateway another host on the subnet of address (a CIDR)? */
 int	answer_valid_gateway(const char *address, const char *gateway);
 /* Is s a world's name (the world keys' selector)? */
 int	answer_valid_world_name(const char *s);
 /* The i'th package set name, or NULL past the last (the one list). */
 const char	*answer_pkgset(size_t i);
+/* A package set's packages, space-separated, or NULL for no such set. */
+const char	*answer_pkgset_packages(const char *name);
 
 /*
  * The libc of what an install's packages go into, the one rule: musl only
@@ -151,7 +152,8 @@ void	answer_free(struct install_answer *ans);
  */
 enum step_kind {
 	STEP_CMD,	/* fork/exec argv, feeding it input on stdin */
-	STEP_WRITE	/* write content to path with mode */
+	STEP_WRITE,	/* write content to path with mode */
+	STEP_CALL	/* call(arg) in this process: 0, or -1 */
 };
 
 struct step {
@@ -166,6 +168,8 @@ struct step {
 	int		  retries;	/* STEP_CMD: extra tries on failure */
 	int		  ignore_fail;	/* STEP_CMD: a non-zero exit is not fatal */
 	int		  secret;	/* input holds a secret: wipe on free */
+	int		(*call)(const void *);	/* STEP_CALL */
+	const void	 *arg;		/* STEP_CALL: the caller's, not freed */
 };
 
 struct plan {
@@ -177,6 +181,8 @@ struct plan {
 /* The filesystem labels the plan assigns and then refers to. */
 #define INSTALL_LABEL_ESP	"ESP"
 #define INSTALL_LABEL_ROOT	"void-root"
+/* The appliance's data partition's GPT name; provision labels its LUKS2. */
+#define INSTALL_LABEL_SWMDATA	"swmdata"
 
 /*
  * Build the ordered plan for ans onto a blank disk (a /dev path),
@@ -188,6 +194,17 @@ struct plan {
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *bits_path, const char *passphrase,
 	    const char *luks_uuid, struct plan *plan);
+
+/*
+ * The appliance's plan (a dom0 with worlds) onto a blank disk: a GPT with an
+ * ESP of esp_mib and a bare swmdata partition (part_name(disk, 2)), the ESP
+ * formatted -- one embedded script -- then call(arg), labelled what, which
+ * lays the rest down in C (appliance_laydown: provision, keys.wrap, the stub
+ * last).  plan is zeroed first.  Pure, as plan_compute: 0, or err(3).
+ */
+int	plan_appliance(const char *disk, unsigned long esp_mib,
+	    const char *what, int (*call)(const void *), const void *arg,
+	    struct plan *plan);
 
 /* Print the plan, one step per line, the way --dry-run shows it. */
 void	plan_render(const struct plan *plan, FILE *out);
@@ -214,6 +231,16 @@ int	plan_execute(struct plan *plan);
  */
 #define INSTALL_EXEC_PATH	"/usr/sbin:/usr/bin:/sbin:/bin"
 int	run_cmd(const struct step *s, char *const envp[]);
+/*
+ * Run one tool now, outside a plan: argv (no shell), fed input on stdin
+ * when non-NULL, with the fixed PATH and nothing else in its environment.
+ * 0 on a clean exit(0), or -1 said ("<desc> failed").
+ */
+int	run_tool(const char *desc, const char *const argv[], char *input);
+/* Copy the regular file from to a new file to (O_EXCL), mode.  0, or -1. */
+int	copy_file(const char *from, const char *to, mode_t mode);
+/* mkdir -p of path, each new component mode.  0, or -1. */
+int	mkdirs(const char *path, mode_t mode);
 
 /* Free every step and zero the plan. */
 void	plan_free(struct plan *plan);
@@ -281,6 +308,11 @@ int	disk_is_block(const char *path);
  * after the sysfs checks a dry run can see.
  */
 int	disk_claim(const char *path);
+/*
+ * Is part partition n of disk, by the kernel (sysfs: its number, and its
+ * parent's device number)?  1 if so.
+ */
+int	disk_part_of(const char *disk, const char *part, int n);
 
 /* Where the target is assembled, and the provisioning script. */
 #define INSTALL_TARGET		"/mnt"

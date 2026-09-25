@@ -205,7 +205,7 @@ secret_onsig(int sig)
  * acceptable for a password entry, and the returned buffer is wiped by the
  * caller after use.
  */
-static char *
+char *
 ask_secret(const char *prompt)
 {
 	struct sigaction old_int, old_term, old_quit, sa;

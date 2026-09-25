@@ -112,12 +112,13 @@ grep -q "sdy .*removable" "$W/dom0.out" &&
     grep -qx "disk           = /dev/sdz" "$W/dom0.plan" &&
     pass "dom0: a USB disk is listed, and the default stays the fixed disk" ||
     fail "dom0: the USB disk is missing or became the default"
+# The wizard's dom0 has a static address, which no install writes yet.
 if "$SWMTOOL" install --dry-run "$W/dom0.plan" > "$W/inst.out" 2>&1; then
-	fail "install took a plan with worlds it cannot lay down"
+	fail "install took a static address it cannot lay down"
 else
-	grep -q "worlds (the appliance): this install does not lay that down" \
+	grep -q "network = static: this install does not lay that down" \
 	    "$W/inst.out" &&
-	    pass "install refuses a plan with worlds (not yet laid down)" ||
+	    pass "install refuses a static address (not yet laid down)" ||
 	    { show "$W/inst.out"; fail "install refused it for another reason"; }
 fi
 ls -a "$W" | grep -q '^\.swmplan' &&

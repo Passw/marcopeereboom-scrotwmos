@@ -128,5 +128,12 @@ struct prov_install {
 	size_t			 nimage;
 };
 int	provision(const struct prov_install *in);
+/*
+ * Every check provision(in) makes before it makes anything, and nothing
+ * else: the inputs alone -- not the ESP or the swmdata, which the caller may
+ * not have made yet.  An installer runs it before it touches a disk.  0, or
+ * -1 with the reason on stderr.
+ */
+int	provision_check(const struct prov_install *in);
 
 #endif /* SWMTOOL_PROVISION_H */

@@ -147,10 +147,6 @@ struct prov_keys {
 	char			imgmnt[sizeof(PROVISION_MNT_TEMPLATE)];
 };
 
-/* The forked tools' whole environment: the fixed PATH, nothing inherited. */
-static char		prov_env_path[] = "PATH=" INSTALL_EXEC_PATH;
-static char *const	prov_envp[] = { prov_env_path, NULL };
-
 /* Write the whole buffer to fd, retrying short and interrupted writes. */
 static int
 write_all(int fd, const void *buf, size_t len)
@@ -167,28 +163,6 @@ write_all(int fd, const void *buf, size_t len)
 			return (-1);
 		}
 		off += (size_t)w;
-	}
-	return (0);
-}
-
-/*
- * Run one tool through the installer's executor (installer/execute.c):
- * argv (no shell, so nothing to quote), fed input on stdin when non-NULL,
- * in the fixed environment.  0 on a clean exit(0), -1 otherwise.
- */
-static int
-run(const char *desc, const char *const argv[], char *input)
-{
-	struct step	s;
-
-	memset(&s, 0, sizeof(s));
-	s.kind = STEP_CMD;
-	s.desc = (char *)desc;
-	s.argv = (char **)argv;
-	s.input = input;
-	if (run_cmd(&s, prov_envp) != 0) {
-		warnx("%s failed", desc);
-		return (-1);
 	}
 	return (0);
 }
@@ -413,7 +387,7 @@ map_close(char *map, int deferred)
 		av[n++] = "--deferred";
 	av[n++] = map;
 	av[n] = NULL;
-	if (run("cryptsetup close", av, NULL) != 0)
+	if (run_tool("cryptsetup close", av, NULL) != 0)
 		return (-1);
 	map[0] = '\0';
 	return (0);
@@ -483,7 +457,7 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 		}
 		av[n++] = dev;
 		av[n] = NULL;
-		fmt = run("luksFormat", av, k->slot_hex);
+		fmt = run_tool("luksFormat", av, k->slot_hex);
 		/* The volume key's only reader is done: shred it now. */
 		shred_tmpfile(vkeyfile, sizeof(k->vkey));
 		vkeyfile = NULL;
@@ -495,7 +469,7 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 		    "cryptsetup", "open", "--type", "luks2",
 		    "--key-file", "-", dev, name, NULL };
 
-		if (run("cryptsetup open", av, k->slot_hex) != 0)
+		if (run_tool("cryptsetup open", av, k->slot_hex) != 0)
 			goto out;
 	}
 	(void)snprintf(held, PROVISION_MAPNAME_MAX, "%s", name);
@@ -514,7 +488,7 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 		}
 		av[n++] = mapper;
 		av[n] = NULL;
-		if (run("mkfs.xfs", av, NULL) != 0)
+		if (run_tool("mkfs.xfs", av, NULL) != 0)
 			goto out;
 	}
 	rc = 0;
@@ -593,7 +567,7 @@ fill_image(const struct prov_image *im, size_t idx, const char *mnt)
 	av[n++] = mnt;
 	av[n] = NULL;
 	(void)snprintf(desc, sizeof(desc), "fill (image %zu)", idx);
-	return (run(desc, av, NULL));
+	return (run_tool(desc, av, NULL));
 }
 
 /*
@@ -1076,6 +1050,26 @@ swmdata_make(struct prov_keys *k)
 	}
 	(void)close(dfd);
 	return (0);
+}
+
+int
+provision_check(const struct prov_install *in)
+{
+	uint8_t	*pt;
+	int	 ok;
+
+	if (in == NULL) {
+		warnx("provision: no install");
+		return (-1);
+	}
+	if ((pt = malloc(KEYS_CONFIG_MAX)) == NULL) {
+		warn("malloc");
+		return (-1);
+	}
+	ok = install_ok(in, pt);
+	explicit_bzero(pt, KEYS_CONFIG_MAX);	/* it names the worlds */
+	free(pt);
+	return (ok ? 0 : -1);
 }
 
 int

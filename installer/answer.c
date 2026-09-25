@@ -343,8 +343,24 @@ v_isolation(const char *s)
 	return (strcmp(s, "container") == 0 || strcmp(s, "vm") == 0 ? 0 : -1);
 }
 
-/* The package set names (installer/pkgsets.sh maps them to packages). */
-static const char *const	pkgsets[] = { INSTALL_PKGSETS };
+/*
+ * The package sets a world (or a byol install) names, and the packages each
+ * one is, from the Void repo: the one list.  They will never be exactly
+ * right; per-user environments come later.
+ */
+static const struct {
+	const char	*name;
+	const char	*packages;	/* space-separated */
+} pkgsets[] = {
+	{ "firefox",		"firefox" },
+	{ "chromium",		"chromium" },
+	{ "c-development",	"base-devel clang gdb git ctags cscope vim" },
+	{ "go-development",	"go gopls delve git vim" },
+	{ "office",		"libreoffice zathura zathura-pdf-mupdf" },
+	{ "shell",		"binutils vim gvim tmux rsync curl wget git less "
+	    "man-pages mdocml file htop lsof strace iputils bind-utils openssh "
+	    "jq zip unzip psmisc procps-ng pciutils usbutils tree ripgrep" },
+};
 
 static int
 v_pkgset(const char *s)
@@ -352,7 +368,7 @@ v_pkgset(const char *s)
 	size_t	i;
 
 	for (i = 0; i < sizeof(pkgsets) / sizeof(pkgsets[0]); i++)
-		if (strcmp(s, pkgsets[i]) == 0)
+		if (strcmp(s, pkgsets[i].name) == 0)
 			return (0);
 	return (-1);
 }
@@ -367,7 +383,19 @@ v_pkgsets(const char *s)
 const char *
 answer_pkgset(size_t i)
 {
-	return (i < sizeof(pkgsets) / sizeof(pkgsets[0]) ? pkgsets[i] : NULL);
+	return (i < sizeof(pkgsets) / sizeof(pkgsets[0]) ? pkgsets[i].name :
+	    NULL);
+}
+
+const char *
+answer_pkgset_packages(const char *name)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(pkgsets) / sizeof(pkgsets[0]); i++)
+		if (strcmp(name, pkgsets[i].name) == 0)
+			return (pkgsets[i].packages);
+	return (NULL);
 }
 
 /*

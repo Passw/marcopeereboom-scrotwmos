@@ -234,8 +234,10 @@ plan_execute(struct plan *p)
 		int		 rc, try;
 
 		fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
-		if (s->kind != STEP_CMD) {
+		if (s->kind == STEP_WRITE) {
 			rc = write_file(s);
+		} else if (s->kind == STEP_CALL) {
+			rc = s->call(s->arg);
 		} else {
 			/*
 			 * Retry a command that opts in: unmounting a tree the
@@ -281,3 +283,85 @@ plan_execute(struct plan *p)
 	}
 	return (0);
 }
+
+/* A tool's whole environment: the fixed PATH, nothing inherited. */
+static char		tool_env_path[] = "PATH=" INSTALL_EXEC_PATH;
+static char *const	tool_envp[] = { tool_env_path, NULL };
+
+int
+run_tool(const char *desc, const char *const argv[], char *input)
+{
+	struct step	s;
+
+	memset(&s, 0, sizeof(s));
+	s.kind = STEP_CMD;
+	s.desc = (char *)desc;
+	s.argv = (char **)argv;
+	s.input = input;
+	if (run_cmd(&s, tool_envp) != 0) {
+		warnx("%s failed", desc);
+		return (-1);
+	}
+	return (0);
+}
+
+/* Copy the regular file from to a new file to, mode.  0, or -1. */
+int
+copy_file(const char *from, const char *to, mode_t mode)
+{
+	char	buf[65536];
+	ssize_t	r;
+	int	in, out, rc = -1;
+
+	if ((in = open(from, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", from);
+		return (-1);
+	}
+	if ((out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, mode)) < 0) {
+		warn("%s", to);
+		(void)close(in);
+		return (-1);
+	}
+	while ((r = read(in, buf, sizeof(buf))) > 0)
+		if (write(out, buf, (size_t)r) != r)
+			break;
+	if (r == 0 && fchmod(out, mode) == 0)
+		rc = 0;
+	else
+		warn("copy %s", from);
+	if (close(out) != 0)
+		rc = -1;
+	(void)close(in);
+	return (rc);
+}
+
+/* mkdir -p of path, each new component mode.  0, or -1. */
+int
+mkdirs(const char *path, mode_t mode)
+{
+	char	buf[PATH_MAX], *p;
+
+	if (strlen(path) >= sizeof(buf)) {
+		warnx("%s: too long", path);
+		return (-1);
+	}
+	memcpy(buf, path, strlen(path) + 1);
+	for (p = buf + 1; ; p++) {
+		if (*p != '/' && *p != '\0')
+			continue;
+		{
+			char	c = *p;
+
+			*p = '\0';
+			if (mkdir(buf, mode) != 0 && errno != EEXIST) {
+				warn("mkdir %s", buf);
+				return (-1);
+			}
+			*p = c;
+		}
+		if (*p == '\0')
+			return (0);
+	}
+}
+

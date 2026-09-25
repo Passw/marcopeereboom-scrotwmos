@@ -31,6 +31,7 @@
 #include "installer/install.h"
 
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #include <limits.h>
 
@@ -422,6 +423,31 @@ disk_claim(const char *path)
 	}
 	(void)close(fd);
 	return (0);
+}
+
+int
+disk_part_of(const char *disk, const char *part, int n)
+{
+	struct stat	d, p;
+	char		dir[64], parent[32], want[32];
+
+	/*
+	 * By the kernel, not by the name: part is a block device whose sysfs
+	 * entry says it is partition n and whose parent is disk's device
+	 * number.  A name is only a string (nvme0n1p1, sda1, loop0p1), and a
+	 * stale node or a renumbered disk would pass a name check.
+	 */
+	if (stat(disk, &d) != 0 || !S_ISBLK(d.st_mode) ||
+	    stat(part, &p) != 0 || !S_ISBLK(p.st_mode))
+		return (0);
+	(void)snprintf(dir, sizeof(dir), "/sys/dev/block/%u:%u",
+	    major(p.st_rdev), minor(p.st_rdev));
+	if (read_ull(dir, "partition") != (unsigned long long)n)
+		return (0);
+	read_str(dir, "../dev", parent, sizeof(parent));
+	(void)snprintf(want, sizeof(want), "%u:%u", major(d.st_rdev),
+	    minor(d.st_rdev));
+	return (strcmp(parent, want) == 0);
 }
 
 int
