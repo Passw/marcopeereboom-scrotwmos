@@ -55,6 +55,11 @@
  * CRYPT_MAX_PASSPHRASE_SIZE, less its NUL); a longer line is refused.
  */
 #define ASK_SECRET_MAX	511
+/*
+ * What says this runs from the install media: the media writes it
+ * (scripts/appliance/mk-install-media.sh), a build box has none.
+ */
+#define WIZARD_MEDIA_MARK	"/etc/scrotwmos-media"
 
 /* Read a line from stdin into a malloc'd string (newline stripped).  Returns
  * NULL on EOF.  On empty input returns a copy of def (which may be NULL). */
@@ -681,8 +686,9 @@ cmd_plan(int argc, char **argv)
 	const char	*const bases[] = { "dom0", "byol", NULL };
 	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
+	const char	*mark = WIZARD_MEDIA_MARK;
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
-	char		*rel, km[PATH_MAX];
+	char		*rel;
 	char		*encrypt = NULL, *user = NULL, *pass = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
@@ -695,9 +701,12 @@ cmd_plan(int argc, char **argv)
 			sysroot = argv[++ai];	/* a fixture, for the tests */
 		else if (strcmp(argv[ai], "-R") == 0 && ai + 1 < argc)
 			release = argv[++ai];	/* the media's, for the tests */
+		else if (strcmp(argv[ai], "-M") == 0 && ai + 1 < argc)
+			mark = argv[++ai];	/* the media's mark, the tests' */
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
-			    "[-S <sysfs block dir>] [-R <release dir>]\n");
+			    "[-S <sysfs block dir>] [-R <release dir>] "
+			    "[-M <media mark>]\n");
 			return (2);
 		}
 	}
@@ -707,14 +716,19 @@ cmd_plan(int argc, char **argv)
 		err(1, "open_memstream");
 
 	/*
-	 * The type of install, then the required details.  Beside a release
-	 * directory -- the install media -- it is the appliance, not asked:
-	 * the media carries no byol provisioning.  The media runs the install
-	 * itself, so there the screen never speaks of this tool.
+	 * The type of install, then the required details.  On the install
+	 * media -- its mark, not a release directory, which a build box has
+	 * beside this binary too -- it is the appliance, not asked: the media
+	 * carries no byol provisioning.  The media runs the install itself,
+	 * so there the screen never speaks of this tool.  The release
+	 * directory gives a dom0 its keymap, on the media or off it.
 	 */
-	rel = release != NULL ? strdup(release) : exe_near("../release");
-	media = rel != NULL && snprintf(km, sizeof(km), "%s/%s", rel,
-	    APPLIANCE_KEYMAP) < (int)sizeof(km) && access(km, R_OK) == 0;
+	if (release != NULL) {
+		if ((rel = strdup(release)) == NULL)
+			err(1, "strdup");
+	} else
+		rel = exe_near("../release");
+	media = access(mark, F_OK) == 0;
 	if (media)
 		printf("The install questions\n");
 	else

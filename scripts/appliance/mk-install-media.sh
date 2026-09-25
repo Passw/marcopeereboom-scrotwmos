@@ -123,7 +123,8 @@ ln -sf poweroff "$LIVE/opt/scrotwmos/bin/halt"
 ln -sf poweroff "$LIVE/opt/scrotwmos/bin/reboot"
 install -d "$LIVE/var/cache/xbps" "$LIVE/mnt"
 : > "$LIVE/etc/resolv.conf"
-# What the media is: its key.
+# What the media is, and its key: by it swmtool plan knows it runs on the
+# media, and media-init says TEST on its screen.
 printf 'key=%s\n' "$RELEASE_KEY" > "$LIVE/etc/scrotwmos-media"
 # The build user's tree: mkkernel, as the user, maps it to uid 0.
 chown -R "$USR" "$LIVE"

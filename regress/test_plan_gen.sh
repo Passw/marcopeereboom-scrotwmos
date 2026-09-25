@@ -27,17 +27,18 @@
 # keymap and UTC, and with no keymap on the media the wizard refuses.
 # The network is DHCP, never asked: the wizard does not offer the static
 # address install refuses, and install still refuses one in a plan.  On
-# the media, which runs the install itself, the screen never names the
-# tool: a plain heading, a disk with data said to be erased, and at the
-# end only that the plan is valid; off it, the tool's heading and how to
-# install the plan.
+# the media (its mark, -M), which runs the install itself, the screen
+# never names the tool: a plain heading, a disk with data said to be
+# erased, and at the end only that the plan is valid; off it, the tool's
+# heading and how to install the plan -- a build box too, whose release
+# directory beside the wizard gives a dom0 its keymap and nothing more.
 #
 # usage: test_plan_gen.sh [swmtool]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=34
+PLAN=36
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -60,17 +61,23 @@ echo 1 > "$W/sys/sdy/removable"
 # The install media's release directory: its image's keymap, "de".
 mkdir -p "$W/rel" "$W/norel"
 echo de > "$W/rel/keymap"
+# The media's mark, as the media has it; nomedia is not there.
+echo key=test > "$W/media"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
-# The release directory beside the wizard: REL, the media's by default
-# (a dom0, not asked); a byol run has none (norel), and is asked.
-REL="$W/rel"
+# The release directory beside the wizard, REL, and the media's mark,
+# MARK: on the media by default (a dom0, not asked); off it (nomedia) the
+# base is asked, and a byol run has no release (norel).
+on_media() { REL="$W/rel"; MARK="$W/media"; }
+off_media() { REL="$W/norel"; MARK="$W/nomedia"; }
+on_media
 wizard() {
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -o "$3" < "$1" \
-		    > "$2" 2>&1
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" -o "$3" \
+		    < "$1" > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" < "$1" > "$2" 2>&1
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" < "$1" \
+		    > "$2" 2>&1
 	fi
 	_rc=$?
 }
@@ -138,8 +145,8 @@ grep -qx "keyboard       = de" "$W/dom0.plan" &&
     ! grep -q "Timezone \[" "$W/dom0.out" &&
     pass "dom0: keyboard the media's keymap, timezone UTC, both unasked" ||
     { show "$W/dom0.out"; fail "dom0: the keyboard or timezone is wrong"; }
-if "$SWMTOOL" plan -S "$W/sys" -R "$W/norel" -o "$W/norel.plan" \
-    < "$W/dom0.in" > "$W/norel.out" 2>&1; then
+if "$SWMTOOL" plan -S "$W/sys" -R "$W/norel" -M "$W/media" \
+    -o "$W/norel.plan" < "$W/dom0.in" > "$W/norel.out" 2>&1; then
 	fail "dom0: the wizard ran with no keymap on the media"
 else
 	grep -q "release directory has no keymap" "$W/norel.out" &&
@@ -177,7 +184,7 @@ printf '%s\n' \
     byol "" "" u "$_clear" "$_clear" "" "" \
     "" "shell,go-development" \
     yes ttyS0,115200 yes "" > "$W/byol.in"
-REL="$W/norel"
+off_media
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
     pass "byol: the wizard writes a plan that validates" ||
@@ -215,7 +222,7 @@ wizard "$W/cap511.in" "$W/cap511.out" "$W/cap511.plan"
 printf '%s\n' byol "" "" u "$_pw512" "$_pw512" "" "" "" \
     "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap512.in"
 wizard "$W/cap512.in" "$W/cap512.out" "$W/cap512.plan"
-REL="$W/rel"
+on_media
 [ "$_rc" != 0 ] &&
     grep -q "longer than 511 characters: refused" "$W/cap512.out" &&
     [ ! -e "$W/cap512.plan" ] &&
@@ -237,9 +244,9 @@ grep -q "sdz .*Fixture Disk" "$W/byol.out" &&
     pass "the wizard shows each disk's model" ||
     { show "$W/byol.out"; fail "the model is not shown"; }
 sed '3s/^$/sdx/' "$W/byol.in" > "$W/sdx.in"
-REL="$W/norel"
+off_media
 wizard "$W/sdx.in" "$W/sdx.out" "$W/sdx.plan"
-REL="$W/rel"
+on_media
 [ "$_rc" = 0 ] && grep -q "sdx holds data: install wipes it only with --force" \
     "$W/sdx.out" && grep -qx "disk           = /dev/sdx" "$W/sdx.plan" &&
     pass "a disk with data, typed, is taken and says it needs --force" ||
@@ -255,6 +262,27 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     grep -qx "disk           = /dev/sdx" "$W/sdxm.plan" &&
     pass "the media: a disk with data is said to be erased, no --force" ||
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
+# A build box: the release beside the wizard, no mark.  Off the media: the
+# base asked, the tool's words, a dom0's keymap still the release's.
+printf '%s\n' "" sdx "" "" "" a b "" "" done > "$W/box.in"
+REL="$W/rel"
+MARK="$W/nomedia"
+wizard "$W/box.in" "$W/box.out" "$W/box.plan"
+on_media
+_head="swmtool plan -- answer the install questions; writes $W/box.plan"
+[ "$_rc" = 0 ] && [ "$(sed -n 1p "$W/box.out")" = "$_head" ] &&
+    grep -q "^Install (dom0" "$W/box.out" &&
+    grep -qx "base           = dom0" "$W/box.plan" &&
+    grep -qx "keyboard       = de" "$W/box.plan" &&
+    grep -qx "Install it:  swmtool install $W/box.plan" "$W/box.out" &&
+    ! grep -q "The install questions\|The plan is valid\|install media)" \
+    "$W/box.out" &&
+    pass "a release beside the wizard is not the media: the base asked" ||
+    { show "$W/box.out"; fail "a build box was taken for the media"; }
+grep -q "sdx holds data: install wipes it only with --force" "$W/box.out" &&
+    ! grep -q "the install erases it" "$W/box.out" &&
+    pass "a build box: a disk with data says --force, not erased" ||
+    { show "$W/box.out"; fail "a build box was told the install erases"; }
 
 # --- end to end: a plan naming the USB disk, resolved by install ----------
 sed 's|^disk .*|disk           = /dev/sdy|' "$W/byol.plan" > "$W/usb.plan"
