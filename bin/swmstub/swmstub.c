@@ -381,7 +381,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 */
 	(void)st->BootServices->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
 
-	welcome(st);	/* the TEST release key warning rides in here */
+	welcome(st);	/* the TEST key warning rides in here */
 
 	/*
 	 * Read the key container off the ESP through the firmware.  It holds

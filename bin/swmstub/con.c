@@ -93,7 +93,7 @@ welcome(EFI_SYSTEM_TABLE *st)
 	teletype(st, u"                      * * *  WELCOME TO THE MACHINE"
 	    u"  * * *\r\n\r\n\r\n", TTY_TEXT_US);
 	if (pinned_is_test)
-		puts16(st, u"                  ** TEST RELEASE KEY -- NOT FOR "
+		puts16(st, u"                       ** TEST KEY -- NOT FOR "
 		    u"PRODUCTION **\r\n\r\n");
 }
 

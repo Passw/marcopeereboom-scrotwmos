@@ -253,10 +253,13 @@ else
 	fail "swmstub: badly-signed image was not refused (rc=$BRC)"
 fi
 
-# boot_fail <tag> <espdir> <nogo> <human>: boot espdir with the CORRECT
-# credential and assert the stub does NOT chainload -- the failure marker
-# appears and the payload marker does not.  --nogo bails at the marker, so
-# each of these boot-path failure legs is as fast as the positive one.
+# boot_fail <tag> <espdir> <nogo> <human> [granted]: boot espdir with the
+# CORRECT credential and assert the stub does NOT chainload -- the failure
+# marker appears and the payload marker does not.  --nogo bails at the
+# marker, so each of these boot-path failure legs is as fast as the
+# positive one.  With granted, ACCESS GRANTED came first: the config passed
+# and the boot image halted it, since a halt at the config prints the same
+# "boot image failed".
 boot_fail() {
 	_tag=$1; _esp=$2; _nogo=$3; _human=$4
 	_vars="$WORK/vars-$_tag.fd"; _log="$WORK/$_tag.log"
@@ -270,7 +273,9 @@ boot_fail() {
 	    > "$_log" 2>"$WORK/$_tag-drv.log"
 	_rc=$?
 	if [ $_rc -ne 0 ] && grep -aqF "$_nogo" "$_log" 2>/dev/null \
-	    && ! grep -aqF "chainload_test: payload OK" "$_log" 2>/dev/null; then
+	    && ! grep -aqF "chainload_test: payload OK" "$_log" 2>/dev/null \
+	    && { [ -z "${5:-}" ] ||
+	    grep -aqF "ACCESS GRANTED" "$_log" 2>/dev/null; }; then
 		pass "swmstub: $_human"
 	else
 		sed 's/^/    /' "$_log" 2>/dev/null | tail -20
@@ -371,7 +376,7 @@ cp "$STUB" "$WORK/esp-badct/EFI/BOOT/BOOTX64.EFI"
 MKKEYS_BADCT=1 "$MKKEYS" "$WORK/esp-badct/keys.wrap" "$TEST_USER" "$TEST_PASS" \
 	"$PAYLOAD" || { fail "mkkeys (badct) fixture"; tally_done; }
 boot_fail badct "$WORK/esp-badct" "boot image failed" \
-	"a tampered boot image (AEAD) does NOT decrypt"
+	"a tampered boot image (AEAD) does NOT decrypt" granted
 
 # A boot image signed by a key not built in (a good signature, the wrong
 # key), sealed right: the stub trusts only its release key.
@@ -381,7 +386,7 @@ MKKEYS_OTHERKEY=1 "$MKKEYS" "$WORK/esp-otherkey/keys.wrap" "$TEST_USER" \
 	"$TEST_PASS" "$PAYLOAD" > /dev/null 2>&1 ||
 	{ fail "mkkeys (otherkey) fixture"; tally_done; }
 boot_fail otherkey "$WORK/esp-otherkey" "boot image failed" \
-	"an image signed by a key not built in does NOT chainload"
+	"an image signed by a key not built in does NOT chainload" granted
 
 # An installer kernel (the installer key's signature) sealed as a world's
 # boot image: one key per purpose, the stub pins the release key only.
@@ -391,7 +396,8 @@ MKKEYS_INSTALLERKEY=1 "$MKKEYS" "$WORK/esp-instkey/keys.wrap" "$TEST_USER" \
 	"$TEST_PASS" "$PAYLOAD" > /dev/null 2>&1 ||
 	{ fail "mkkeys (instkey) fixture"; tally_done; }
 boot_fail instkey "$WORK/esp-instkey" "boot image failed" \
-	"an installer kernel (the installer key's) does NOT chainload as a world"
+	"an installer kernel (the installer key's) does NOT chainload as a world" \
+	granted
 
 # A foreign initrd provider before the stub: rogue_initrd.efi boots first,
 # puts its own LoadFile2 on the Linux initrd device path, and starts the
@@ -474,7 +480,7 @@ IRC=$?
 tr -d '\r' < "$WORK/inst-ok.log" > "$WORK/inst-ok.txt"
 # In order: the banner, the TEST line, LOADING, then the payload.
 _ln() { grep -anF "$1" "$WORK/inst-ok.txt" | head -1 | cut -d: -f1; }
-_w=$(_ln "WELCOME TO THE MACHINE") _t=$(_ln "TEST RELEASE KEY")
+_w=$(_ln "WELCOME TO THE MACHINE") _t=$(_ln "** TEST KEY --")
 _l=$(_ln "LOADING") _p=$(_ln "chainload_test: payload OK")
 [ -n "$_w" ] && [ -n "$_t" ] && [ -n "$_l" ] && [ -n "$_p" ] &&
     [ "$_w" -lt "$_t" ] && [ "$_t" -lt "$_l" ] && [ "$_l" -lt "$_p" ] \

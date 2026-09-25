@@ -474,7 +474,7 @@ EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 /*
  * The console (con.c), shared by swmstub and swminstall.  welcome() wipes
  * the firmware logo to green on black and types the banner; it says so
- * when the release key built in is the TEST key.
+ * when the key built in is a TEST key.
  */
 #define TTY_TEXT_US	20000	/* teletype delay per text character */
 void	puts16(EFI_SYSTEM_TABLE *, const CHAR16 *);

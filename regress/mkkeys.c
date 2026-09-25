@@ -33,8 +33,8 @@
  *
  * usage: mkkeys <dir>/keys.wrap <username> <password> <payload>
  *        mkkeys -m <dir>/keys.wrap <dir> <users1> <payloads1> [...]
- *        mkkeys -r <dir> <payload>     <dir>/dom0.signed, the release key
- *        mkkeys -i <dir> <payload>     <dir>/installer.signed, the installer key
+ *        mkkeys -r <dir> <payload>   <dir>/dom0.signed, the release key
+ *        mkkeys -i <dir> <payload>   <dir>/installer.signed, the installer key
  *
  * <users> is one username, or "a,b" for an A/B world (D2: one master,
  * slot A and slot B); <payloads> gives one payload per username the same
@@ -91,8 +91,8 @@ slurp(const char *path, size_t *len_out)
 /*
  * TEST release signing key: RFC 8032 test 1, seed(32) || public key(32).
  * Its public half is the test release key (lib/libkeys/release.mk
- * TEST_RELEASE_PK), which the stub and swmtool pin.  TEST ONLY -- the secret is public; a real
- * release holds its secret offline.
+ * TEST_RELEASE_PK), which the stub and swmtool pin.  TEST ONLY -- the
+ * secret is public; a real release holds its secret offline.
  */
 static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
 	/* seed */
@@ -126,21 +126,42 @@ static const uint8_t installer_sk[KEYS_SIGN_SK_LEN] = {
 	0xc0,0xcd,0x55,0xf1,0x2a,0xf4,0x66,0x0c
 };
 
+/* Does [sig || image] verify under pk? */
+static int
+verifies(const uint8_t *pk, const uint8_t *signed_img, size_t len)
+{
+	uint8_t	*out;
+	size_t	 n;
+	int	 ok;
+
+	if ((out = malloc(len == 0 ? 1 : len)) == NULL)
+		err(1, "malloc");
+	ok = keys_image_verify(pk, signed_img, len, out, len, &n) == 0;
+	free(out);
+	return (ok);
+}
+
 /*
  * Negative control: [sig || image] re-signed in place by with, or with NULL
  * by a fresh key -- a good signature, by a key the loader does not pin.
- * After the provisioner, which refuses it.
+ * The signer's public half goes to pk, for the control's own check.  After
+ * the provisioner, which refuses it.
  */
 static void
-resign(uint8_t *signed_img, size_t len, const uint8_t *with)
+resign(uint8_t *signed_img, size_t len, const uint8_t *with,
+    uint8_t pk[KEYS_SIGN_PK_LEN])
 {
-	uint8_t	pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN], *out;
+	uint8_t	sk[KEYS_SIGN_SK_LEN], *out;
 
-	if (len < KEYS_SIG_LEN || (out = malloc(len)) == NULL)
-		errx(1, "resign");
-	if (with != NULL)
+	if (len < KEYS_SIG_LEN)
+		errx(1, "resign: shorter than a signature");
+	if ((out = malloc(len)) == NULL)
+		err(1, "resign");
+	if (with != NULL) {
 		memcpy(sk, with, sizeof(sk));
-	else if (keys_sign_keypair(pk, sk) != 0)
+		memcpy(pk, with + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN,
+		    KEYS_SIGN_PK_LEN);
+	} else if (keys_sign_keypair(pk, sk) != 0)
 		errx(1, "resign: keypair");
 	if (keys_image_sign(sk, signed_img + KEYS_SIG_LEN, len - KEYS_SIG_LEN,
 	    out, len) != len)
@@ -180,7 +201,9 @@ struct owned {
 static void
 read_config(const char *user, struct keys_config *c, struct owned *o)
 {
-	static const char *const	 ext[3] = { "conf", "fstab", "hostname" };
+	static const char *const	 ext[3] = {
+		"conf", "fstab", "hostname"
+	};
 	const char			*cdir = getenv("SWM_CONFDIR");
 	size_t				 fl[3];
 	char				 path[4096];
@@ -297,29 +320,25 @@ reseal(const char *dir, const uint8_t master[KEYS_MASTER_LEN], int kind,
 /*
  * A control's own check, after its reseal: the boot blob still opens (the
  * reseal is sound, so a loader's refusal is the signature's), no longer
- * verifies under the release key, and, given signer, verifies under its
- * public half.  Otherwise the control proves nothing: stop.
+ * verifies under the release key, and, given its signer's public key,
+ * verifies under that.  Otherwise the control proves nothing: stop.
  */
 static void
 check_control(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
-    const char *user, const uint8_t *signer)
+    const char *user, const uint8_t *signer_pk)
 {
 	char	 path[4096];
-	uint8_t	*pt, *out;
-	size_t	 len, n;
+	uint8_t	*pt;
+	size_t	 len;
 
 	open_blob(dir, master, KEYS_BLOB_BOOT, user, path, sizeof(path), &pt,
 	    &len);
-	if ((out = malloc(len == 0 ? 1 : len)) == NULL)
-		err(1, "malloc");
-	if (keys_image_verify(release_sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN,
-	    pt, len, out, len, &n) == 0)
+	if (verifies(release_sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, pt, len))
 		errx(1, "%s: the control still verifies under the release key",
 		    path);
-	if (signer != NULL && keys_image_verify(signer + KEYS_SIGN_SK_LEN -
-	    KEYS_SIGN_PK_LEN, pt, len, out, len, &n) != 0)
-		errx(1, "%s: the control does not verify under its signer", path);
-	free(out);
+	if (signer_pk != NULL && !verifies(signer_pk, pt, len))
+		errx(1, "%s: the control does not verify under its signer",
+		    path);
 	free(pt);
 }
 
@@ -352,7 +371,7 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
     const struct prov_slot *s, const char *world, size_t slot)
 {
 	char		 path[4096];
-	uint8_t		*pt;
+	uint8_t		*pt, pk[KEYS_SIGN_PK_LEN];
 	size_t		 len;
 	int		 fd;
 
@@ -371,16 +390,16 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 		    "signature\n");
 	}
 	if (getenv("MKKEYS_OTHERKEY") != NULL) {
-		resign(pt, len, NULL);
+		resign(pt, len, NULL, pk);
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
-		check_control(dir, master, s->user, NULL);
+		check_control(dir, master, s->user, pk);
 		printf("mkkeys: MKKEYS_OTHERKEY -- signed by a key not built "
 		    "in\n");
 	}
 	if (getenv("MKKEYS_INSTALLERKEY") != NULL) {
-		resign(pt, len, installer_sk);
+		resign(pt, len, installer_sk, pk);
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
-		check_control(dir, master, s->user, installer_sk);
+		check_control(dir, master, s->user, pk);
 		printf("mkkeys: MKKEYS_INSTALLERKEY -- signed by the installer "
 		    "key\n");
 	}
@@ -499,14 +518,22 @@ static void
 release(const char *dir, const char *payload, const char *name,
     const uint8_t *sk)
 {
-	uint8_t	*sig;
+	uint8_t	*sig, pk[KEYS_SIGN_PK_LEN];
 	size_t	 len;
 	char	 path[4096];
 	int	 fd;
 
 	sig = sign_payload(payload, &len, sk);
 	if (getenv("MKKEYS_OTHERKEY") != NULL) {
-		resign(sig, len, NULL);
+		resign(sig, len, NULL, pk);
+		/* The control's own check: a good signature, not sk's. */
+		if (verifies(sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, sig,
+		    len))
+			errx(1, "%s: the control still verifies under its key",
+			    name);
+		if (!verifies(pk, sig, len))
+			errx(1, "%s: the control does not verify under its "
+			    "signer", name);
 		warnx("MKKEYS_OTHERKEY -- %s signed by a key not built in",
 		    name);
 	}
@@ -527,7 +554,8 @@ main(int argc, char *argv[])
 	struct prov_install	 in;
 	char			*names[PROV_WORLDS_MAX];
 	uint8_t			 master[KEYS_MASTER_LEN], *key;
-	char			 dir[4096], path[4096], *ps, *u, *p, var[32], *pass;
+	char			 dir[4096], path[4096], var[32];
+	char			*ps, *u, *p, *pass;
 	const char		*out;
 	size_t			 nworld = 0, w, i, len;
 	int			 n = 0, a;

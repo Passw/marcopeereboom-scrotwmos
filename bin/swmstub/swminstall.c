@@ -49,7 +49,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	rt_init(bs);
 	/* The firmware's 5-minute watchdog off: a halt stays a halt. */
 	(void)bs->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
-	welcome(st);	/* the TEST release key warning rides in here */
+	welcome(st);	/* the TEST key warning rides in here */
 	teletype(st, u"LOADING\r\n", TTY_TEXT_US);
 
 	s = esp_read(image, st, INSTALLER_FILE, KEYS_BOOT_BLOB_MAX, &buf,
@@ -61,7 +61,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 
 	/*
-	 * [sig || PE] under the release key; NaCl's open needs a scratch
+	 * [sig || PE] under the installer key; NaCl's open needs a scratch
 	 * buffer of the full signed length and writes the PE there.
 	 */
 	s = bs->AllocatePool(EfiLoaderData, len == 0 ? 1 : len, (void **)&pe);
