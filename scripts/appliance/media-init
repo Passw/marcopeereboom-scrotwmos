@@ -25,7 +25,8 @@
 #   first console, the disk it names is confirmed by typing its name, and
 #   swmtool install asks each world's password twice.
 #
-# What refuses before anything is written comes back to the wizard.  A
+# What refuses before anything is written comes back to the wizard;
+# Ctrl-C before then leaves a shell, and the wizard again after it.  A
 # success says so and powers off; a failure after the disk was touched
 # says so and never reboots into what it half wrote: it leaves a shell.
 # PID 1 never exits (that is a panic).
@@ -44,26 +45,29 @@ NOTHING=3
 NOTCONFIRMED=10
 WIZARD=11
 
-# To the serial console (the proof reads it), the screen, and the log.
-say() {
+# To the serial console (the tests read it) and the log, not the screen.
+tell() {
 	printf 'swm-install: %s\n' "$*" > /dev/console 2>/dev/null
-	printf '\033[0;32m    %s\n' "$*" > "$TTY" 2>/dev/null
 	printf '%s\n' "$*" >> "$LOG" 2>/dev/null
+}
+
+# To the serial console, the screen, and the log.
+say() {
+	tell "$*"
+	printf '\033[0;32m    %s\n' "$*" > "$TTY" 2>/dev/null
 }
 
 # say, with the screen's line left open for what comes in (say_end).
 say_open() {
-	printf 'swm-install: %s\n' "$*" > /dev/console 2>/dev/null
+	tell "$*"
 	printf '\033[0;32m    %s ' "$*" > "$TTY" 2>/dev/null
-	printf '%s\n' "$*" >> "$LOG" 2>/dev/null
 }
 
 # <line> <tail>: the line whole to the serial and the log; on the screen,
 # the tail ends the open line.
 say_end() {
-	printf 'swm-install: %s\n' "$1" > /dev/console 2>/dev/null
+	tell "$1"
 	printf '%s\n' "$2" > "$TTY" 2>/dev/null
-	printf '%s\n' "$1" >> "$LOG" 2>/dev/null
 }
 
 off() {
@@ -86,7 +90,7 @@ powerwatch() {
 				    od -An -v -tx1 | tr -d ' \n')
 				[ -n "$_e" ] || exit 0
 				case $_e in
-				????????????????????????????????0100740001000000)
+				*0100740001000000)
 					say "the power button: powering off"
 					exec /opt/scrotwmos/bin/poweroff ;;
 				esac
@@ -99,6 +103,15 @@ powerwatch() {
 enter() {
 	printf '\033[0;32m%s\n' "$*" > "$TTY"
 	read -r _ < "$TTY"
+}
+
+# Stopped before anything was written: said, and a shell; the wizard
+# starts again when it exits.
+stopped() {
+	stty sane < "$TTY" 2>/dev/null
+	say "stopped: nothing was written (exit $1)"
+	say "a shell; exit it to start the wizard again"
+	setsid -c sh -i < "$TTY" > "$TTY" 2>&1
 }
 
 # A failure after the disk was touched: said, and a shell -- never a
@@ -191,8 +204,10 @@ if [ "$KEY" = test ] && [ -r "$FW/swmplan/raw" ]; then
 	PROOF=1
 fi
 chvt 1 2>/dev/null
+# Said before the page is drawn: a screen shot taken while the serial
+# has no word of media-init yet is swminstall's splash, not this page.
+tell "the scrotwmos installer"
 banner
-printf 'swm-install: the scrotwmos installer\n' > /dev/console
 powerwatch
 consoles
 
@@ -223,12 +238,12 @@ while :; do
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
 	if [ -z "$_addr" ]; then
-		say_end "no address: the worlds' packages come from the mirror" \
-		    "no address: the worlds' packages come from the mirror"
+		_w="no address: the worlds' packages come from the mirror"
+		say_end "$_w" "$_w"
 	elif ! xbps-install -S -r /run/probe -R "$MIRROR" \
 	    -c /run/probe/cache >> "$LOG" 2>&1; then
-		say_end "network: $_addr; the mirror does not answer ($MIRROR)" \
-		    "$_addr; the mirror does not answer ($MIRROR)"
+		_w="$_addr; the mirror does not answer ($MIRROR)"
+		say_end "network: $_w" "$_w"
 	else
 		say_end "network: $_addr; the mirror answers" \
 		    "$_addr; the mirror answers"
@@ -242,13 +257,17 @@ done
 if [ -n "$PROOF" ]; then
 	# The proof: handed in, nothing asked.  The passwords are read where
 	# fw_cfg holds them (root's, 0400): no copy of them anywhere.
-	[ -r "$FW/swmpass/raw" ] || failed "a plan by fw_cfg but no passwords file"
+	[ -r "$FW/swmpass/raw" ] ||
+	    failed "a plan by fw_cfg but no passwords file"
 	( umask 077; cat "$FW/swmplan/raw" > /run/plan )
 	say "the plan and the passwords came by fw_cfg (a test)"
 	"$SWMTOOL" install --batch --allow-real-disk \
 	    --passwords "$FW/swmpass/raw" /run/plan >> "$LOG" 2>&1
 	_rc=$?
-	[ "$_rc" -eq 0 ] || { tail -20 "$LOG" > /dev/console; failed "swmtool install exited $_rc"; }
+	if [ "$_rc" -ne 0 ]; then
+		tail -20 "$LOG" > /dev/console
+		failed "swmtool install exited $_rc"
+	fi
 	say "INSTALL OK"
 	off
 fi
@@ -257,36 +276,69 @@ fi
 # the install's words to the screen and the log both.
 # The first time, the wizard goes on under the page and the network's
 # line, nothing cleared: read at leisure.  Again, the screen is redrawn.
+# Until the disk is confirmed nothing is written, and Ctrl-C stops the
+# wizard (a shell).  From the confirmation /run/rc is there: Ctrl-C no
+# longer stops the install halfway (swmtool's password prompts, before
+# the disk is claimed, still die of it), the install ends and says how,
+# and /run/rc holds its exit.  Each outcome is said to the serial
+# console too.
 chvt 1 2>/dev/null
 while :; do
-	NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD setsid -c sh -c '
+	rm -f /run/rc
+	tell "wizard: started"
+	LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD setsid -c sh -c '
 		swmtool plan -o /run/plan || exit "$WIZARD"
 		disk=$(sed -n "s/^disk *= *//p" /run/plan)
 		name=${disk#/dev/}
 		model=$(cat "/sys/block/$name/device/model" 2>/dev/null)
-		gib=$(( $(cat "/sys/block/$name/size" 2>/dev/null || echo 0) / 2097152 ))
-		printf "\nThis ERASES %s (%s, %s GiB): everything on it is lost.\n" \
-		    "$name" "${model:-no model}" "$gib"
-		printf "Type its name (%s) to install, anything else to start again: " "$name"
+		sz=$(cat "/sys/block/$name/size" 2>/dev/null || echo 0)
+		printf "\nThis ERASES %s (%s, %s GiB): %s\n" "$name" \
+		    "${model:-no model}" "$(( sz / 2097152 ))" \
+		    "everything on it is lost."
+		printf "Type its name (%s) to install, %s: " "$name" \
+		    "anything else to start again"
 		read -r ans || exit "$WIZARD"
-		[ "$ans" = "$name" ] || [ "$ans" = "$disk" ] || exit "$NOTCONFIRMED"
+		[ "$ans" = "$name" ] || [ "$ans" = "$disk" ] ||
+		    exit "$NOTCONFIRMED"
+		trap "" INT QUIT
+		: > /run/rc
 		{ swmtool install --allow-real-disk --force /run/plan 2>&1
-		  echo $? > /run/rc; } | tee -a /run/install.log
-		exit "$(cat /run/rc)"
+		  echo $? > /run/rc; } | tee -a "$LOG"
 	' < "$TTY" > "$TTY" 2>&1
 	_rc=$?
-	case $_rc in
-	0)	say "INSTALL OK: remove the install media; press Enter to power off"
-		read -r _ < "$TTY"
-		off ;;
-	"$NOTCONFIRMED")
-		enter "not confirmed: nothing was written.  Enter to start again" ;;
-	"$WIZARD")
-		enter "the wizard stopped: nothing was written.  Enter to start again" ;;
-	2 | "$NOTHING")
-		enter "refused (above): nothing was written.  Enter to start again" ;;
-	*)	failed "the install stopped (exit $_rc)" ;;
-	esac
+	if [ -e /run/rc ]; then
+		_rc=$(cat /run/rc)
+		case $_rc in
+		0)	say "INSTALL OK: remove the install media;" \
+			    "press Enter to power off"
+			read -r _ < "$TTY"
+			off ;;
+		"$NOTHING")
+			tell "refused: nothing was written (exit $_rc)"
+			enter "refused (above): nothing was written. " \
+			    "Enter to start again" ;;
+		# Ctrl-C (SIGINT, SIGQUIT): the install and the tools it runs
+		# ignore it; only a password prompt takes it back, and the
+		# passwords are asked before the disk is claimed.
+		130 | 131)
+			stopped "$_rc" ;;
+		'')	failed "swmtool install left no exit status" ;;
+		*)	failed "swmtool install exited $_rc" ;;
+		esac
+	else
+		case $_rc in
+		"$NOTCONFIRMED")
+			tell "not confirmed: nothing was written (exit $_rc)"
+			enter "not confirmed: nothing was written. " \
+			    "Enter to start again" ;;
+		"$WIZARD")
+			tell "the wizard stopped: nothing was written" \
+			    "(exit $_rc)"
+			enter "the wizard stopped: nothing was written. " \
+			    "Enter to start again" ;;
+		*)	stopped "$_rc" ;;
+		esac
+	fi
 	chvt 1 2>/dev/null
 	banner short
 done
