@@ -140,8 +140,10 @@ $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCO
 $(B)/test_helper_wire: test_helper_wire.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_helper_wire.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
-$(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_tap.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_tap.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -362,7 +364,10 @@ $(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $
 
 # libFuzzer harness — opt in with `make fuzz`, needs clang.
 # bus_msg.c built in from source, so the fuzzer sees the validators'
-# branches and steers into them; undefined behavior aborts the run.
+# branches and steers into them; undefined behavior aborts the run.  It
+# starts from the seeds in fuzz_bus_msg.corpus -- one good record of each
+# kind a validator judges, which random bytes would not find -- and
+# writes what it learns to the build's own corpus, never the tree.
 $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
     ../lib/libbus/bus_msg.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
@@ -370,7 +375,9 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
 		../lib/libbus/bus_msg.c
 
 fuzz: $(B)/fuzz_bus_msg
-	$(B)/fuzz_bus_msg -max_total_time=60
+	mkdir -p $(B)/fuzz_bus_msg.corpus
+	$(B)/fuzz_bus_msg -max_total_time=60 $(B)/fuzz_bus_msg.corpus \
+		fuzz_bus_msg.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files

@@ -83,6 +83,10 @@ static const struct msg_info msg_table[] = {
 	    "SHM_DESTROY",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
 	    "SPAWN",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
+	    "NET_PORT_ADD",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_NET_PORT_DEL,		sizeof(struct bus_net_port_del),
+	    "NET_PORT_DEL",	BUS_DIR_TO_SESSION },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -244,6 +248,34 @@ bus_msg_validate_shm_create(const struct bus_shm_create *sc)
 	if (sc->shm_id == 0)
 		return (-1);
 	if (sc->size == 0 || sc->size > BUS_SHM_MAX_SIZE)
+		return (-1);
+	return (0);
+}
+
+static int
+net_tag(uint64_t tag)
+{
+	return (tag >= BUS_NET_TAG_MIN && tag <= BUS_NET_TAG_MAX);
+}
+
+int
+bus_msg_validate_net_port_add(const struct bus_net_port_add *pa)
+{
+	if (pa == NULL || !net_tag(pa->tag))
+		return (-1);
+	/* The block's prefix, which no address past 32 bits matches. */
+	if (pa->addr >> (32 - BUS_NET_BLOCK_BITS) !=
+	    BUS_NET_BLOCK >> (32 - BUS_NET_BLOCK_BITS))
+		return (-1);
+	if ((pa->addr & 3) != 2)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_net_port_del(const struct bus_net_port_del *pd)
+{
+	if (pd == NULL || !net_tag(pd->tag))
 		return (-1);
 	return (0);
 }

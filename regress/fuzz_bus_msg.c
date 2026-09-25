@@ -33,7 +33,23 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+
+/*
+ * A NET_PORT_ADD the validator took, checked again another way: a
+ * record it passed that this refuses is a bug, and abort() says so.
+ */
+static void
+net_port_add_again(const struct bus_net_port_add *pa)
+{
+	if (pa->tag == 0 || pa->tag >= 4095)
+		abort();
+	/* 100.64.0.0 to 100.127.255.255, and a /30's .2. */
+	if (pa->addr < 0x64400000ULL || pa->addr > 0x647FFFFFULL ||
+	    pa->addr % 4 != 2)
+		abort();
+}
 
 /*
  * Exercise union field access for alignment and layout coverage.
@@ -81,6 +97,16 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		(void)msg.u.clip_data.mime_type;
 		(void)msg.u.clip_data.buf_offset;
 		(void)msg.u.clip_data.buf_len;
+		break;
+	case BUS_MSG_NET_PORT_ADD:
+		if (bus_msg_validate_net_port_add(&msg.u.net_port_add) == 0)
+			net_port_add_again(&msg.u.net_port_add);
+		break;
+	case BUS_MSG_NET_PORT_DEL:
+		if (bus_msg_validate_net_port_del(&msg.u.net_port_del) == 0 &&
+		    (msg.u.net_port_del.tag == 0 ||
+		    msg.u.net_port_del.tag >= 4095))
+			abort();
 		break;
 	default:
 		break;

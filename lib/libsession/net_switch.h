@@ -116,6 +116,7 @@
 #include <poll.h>
 #include <stdint.h>
 
+#include "lib/libbus/bus_msg.h"		/* BUS_NET_TAG_MIN, _MAX */
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
 
 /* Linux 6.16, asm-generic/socket.h; older libc headers lack it. */
@@ -126,8 +127,6 @@
 #define NET_SWITCH_PORTS	MONITOR_MAX_SESSIONS	/* one a session */
 #define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
 #define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */
-#define NET_SWITCH_TAG_MIN	1	/* VID 0 and 4095 are reserved */
-#define NET_SWITCH_TAG_MAX	4094
 #define NET_SWITCH_MACS		(2 * ETH_ALEN)	/* the tag goes after */
 #define NET_SWITCH_TAGLEN	4	/* TPID 0x8100, then the TCI */
 #define NET_SWITCH_TRUNK_MAX	(ETH_FRAME_LEN + NET_SWITCH_TAGLEN)

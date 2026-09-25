@@ -532,9 +532,9 @@ test_add(void)
 		CHECK(0, "add: socketpair");
 		return;
 	}
-	CHECK(net_switch_port_add(&sw, sv[0], NET_SWITCH_TAG_MAX, 1000, 100,
+	CHECK(net_switch_port_add(&sw, sv[0], BUS_NET_TAG_MAX, 1000, 100,
 	    T0) == 0, "add: a connected SEQPACKET socket, VID 4094");
-	i = slot_of(&sw, NET_SWITCH_TAG_MAX);
+	i = slot_of(&sw, BUS_NET_TAG_MAX);
 	CHECK(i >= 0 && sw.port[i].fd == sv[0] && sw.port[i].tokens == 100 &&
 	    sw.port[i].stamp == T0, "add: the bucket starts full at now");
 	errno = 0;
@@ -546,7 +546,7 @@ test_add(void)
 	    "add: a dup of a port's socket (EEXIST)");
 	close(d);
 	errno = 0;
-	CHECK(add(&sw, sv[1], NET_SWITCH_TAG_MAX) == -1 && errno == EEXIST,
+	CHECK(add(&sw, sv[1], BUS_NET_TAG_MAX) == -1 && errno == EEXIST,
 	    "add: the same tag twice (EEXIST)");
 
 	/* Fill the other 31 slots, then one more. */

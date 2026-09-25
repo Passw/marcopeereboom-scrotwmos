@@ -27,6 +27,7 @@
 
 #define _GNU_SOURCE	/* unshare(2), CLONE_NEWNET */
 
+#include "lib/libbus/bus_msg.h"
 #include "lib/libsession/net_tap.h"
 
 #include <sys/ioctl.h>
@@ -59,6 +60,26 @@ static int	tests;
 
 /* --- the pure address plan ----------------------------------------------- */
 
+/*
+ * The plan for index as the NET_PORT_ADD the net VM is sent: the record
+ * carries the guest's address and the net VM takes the one below it, so
+ * a plan the record refused, or one laid out otherwise, would be a port
+ * that never comes up.
+ */
+static int
+plan_is_a_port(uint32_t index)
+{
+	struct bus_net_port_add	pa;
+	struct net_tap		nt;
+
+	if (net_tap_plan(index, &nt) != 0 || nt.netmask != 0xFFFFFFFCU ||
+	    nt.host_addr != nt.guest_addr - 1)
+		return (0);
+	pa.tag = BUS_NET_TAG_MIN;
+	pa.addr = nt.guest_addr;
+	return (bus_msg_validate_net_port_add(&pa) == 0);
+}
+
 static void
 test_plan(void)
 {
@@ -87,6 +108,10 @@ test_plan(void)
 	    (nt.host_addr & nt.netmask) == (nt.guest_addr & nt.netmask) &&
 	    (nt.host_addr & nt.netmask) == nt.host_addr - 1,
 	    "plan: host and guest sit in one /30, host is address 1");
+
+	CHECK(plan_is_a_port(0) && plan_is_a_port(1) &&
+	    plan_is_a_port(NET_TAP_MAX_INDEX - 1),
+	    "plan: every plan is a port record the net VM accepts");
 
 	CHECK(net_tap_plan(NET_TAP_MAX_INDEX, &nt) == -1,
 	    "plan: an index past the block is refused");

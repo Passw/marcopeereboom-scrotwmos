@@ -196,7 +196,7 @@ net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 	socklen_t		 len;
 	int			 i, slot = -1, type = -1, pass = -1;
 
-	if (tag < NET_SWITCH_TAG_MIN || tag > NET_SWITCH_TAG_MAX ||
+	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX ||
 	    rate == 0 || rate > NET_SWITCH_RATE_MAX || burst == 0 ||
 	    burst > NET_SWITCH_RATE_MAX || burst < rate / 500) {
 		errno = EINVAL;
@@ -263,7 +263,7 @@ net_switch_port_del(struct net_switch *sw, uint16_t tag)
 {
 	struct net_switch_port	*p;
 
-	if (tag > NET_SWITCH_TAG_MAX || sw->bytag[tag] == 0) {
+	if (tag > BUS_NET_TAG_MAX || sw->bytag[tag] == 0) {
 		errno = ENOENT;
 		return (-1);
 	}

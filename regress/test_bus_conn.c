@@ -457,6 +457,15 @@ test_direction_violations(void)
 	check_direction(BUS_ROLE_SESSION, BUS_MSG_SPAWN, 0,
 	    "direction: session accepts SPAWN");
 
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_NET_PORT_ADD, -1,
+	    "direction: compositor rejects NET_PORT_ADD");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_NET_PORT_ADD, 0,
+	    "direction: session accepts NET_PORT_ADD");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_NET_PORT_DEL, -1,
+	    "direction: compositor rejects NET_PORT_DEL");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_NET_PORT_DEL, 0,
+	    "direction: session accepts NET_PORT_DEL");
+
 	/* --- TO_COMPOSITOR: session rejects, compositor accepts --- */
 
 	check_direction(BUS_ROLE_SESSION, BUS_MSG_SURFACE_CREATE, -1,

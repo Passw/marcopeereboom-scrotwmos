@@ -24,14 +24,17 @@
  * No strings.  Large payloads (pixel buffers, clipboard data) are
  * referenced out-of-band via offset+length, never serialized inline.
  *
- * The first field of every message is the type.  Invalid type = skip.
+ * The first field of every message is the type.  A type the receiver
+ * does not know fails the receive, and the connection ends.  So a new
+ * type is a new BUS_VERSION_MINOR, and a sender sends it only to a peer
+ * whose minor is at least the one that brought it.
  */
 
 #include <stdint.h>
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	0
+#define BUS_VERSION_MINOR	1	/* 1: NET_PORT_ADD, NET_PORT_DEL */
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -106,6 +109,31 @@
 
 /* Process control — compositor → session */
 #define BUS_MSG_SPAWN		0x0500	/* launch a program in the session */
+
+/*
+ * The net VM's ports — compositor → session, the net VM's alone
+ * (doc/open-questions.html #open-netvm).  The net VM routes for its
+ * clients; each client is a switch port the net VM sees as an 802.1Q
+ * VLAN, named by the port's tag.  These give the net VM's router a port's
+ * tag and address as the port comes and goes.  The monitor plans both
+ * -- the tag is its session slot + 1, the address net_tap_plan's for
+ * the session -- and the compositor relays the plan as it is, composing
+ * none.  The port's rate is the switch's, in dom0, and never crosses.
+ *
+ * The receiver, the net VM's agent: an ADD on a tag it holds is refused
+ * (the sender sends DEL first, so a lost DEL shows); an ADD for a /30
+ * another tag holds, or one the uplink's lease meets (a carrier-grade NAT
+ * can lease inside the client block), is refused; a DEL of a tag it does
+ * not hold does nothing, so a replay after a reconnect -- a fresh net VM,
+ * holding nothing -- is only ADDs; a DEL drops every state keyed on the
+ * port's address (its conntrack, its NAT), so a slot or an address that
+ * comes back inherits no one's flows.  It keeps IPv6 off on each port's
+ * VLAN until a record carries IPv6, a type of its own.  Every other
+ * session's agent ignores these types today; refusing them by name is
+ * the wiring's.
+ */
+#define BUS_MSG_NET_PORT_ADD	0x0600	/* a client's port: tag, address */
+#define BUS_MSG_NET_PORT_DEL	0x0601	/* the port is gone: forget its tag */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -398,6 +426,27 @@ struct bus_spawn {
 	uint64_t	cmd[BUS_SPAWN_CMD_MAX / sizeof(uint64_t)];
 };
 
+/*
+ * BUS_MSG_NET_PORT_ADD — a client's port.  A port is a /30 of the client
+ * block, 100.64.0.0/10 (RFC 6598), as net_tap_plan carves it: the client
+ * holds addr, the /30's .2, and the net VM holds addr - 1, its .1.  addr
+ * is IPv4 in the low 32 bits, in the bus's order as every field: a.b.c.d
+ * is a<<24 | b<<16 | c<<8 | d, and the receiver applies htonl.
+ */
+#define BUS_NET_TAG_MIN		1	/* VID 0, 4095 reserved */
+#define BUS_NET_TAG_MAX		4094
+#define BUS_NET_BLOCK		0x64400000U	/* 100.64.0.0 */
+#define BUS_NET_BLOCK_BITS	10
+struct bus_net_port_add {
+	uint64_t	tag;	/* the port, BUS_NET_TAG_MIN..MAX */
+	uint64_t	addr;	/* the client's address, a /30's .2 */
+};
+
+/* BUS_MSG_NET_PORT_DEL — the port is gone. */
+struct bus_net_port_del {
+	uint64_t	tag;
+};
+
 /* --- Union for dispatch -------------------------------------------------- */
 
 struct bus_msg {
@@ -427,6 +476,8 @@ struct bus_msg {
 		struct bus_shm_create		shm_create;
 		struct bus_shm_destroy		shm_destroy;
 		struct bus_spawn		spawn;
+		struct bus_net_port_add		net_port_add;
+		struct bus_net_port_del		net_port_del;
 	} u;
 };
 
@@ -540,6 +591,22 @@ int		bus_msg_validate_output_size(
  * Returns 0 if valid, -1 otherwise.
  */
 int		bus_msg_validate_keymap(const struct bus_keymap *km);
+
+/*
+ * Validate a NET_PORT_ADD payload: tag in BUS_NET_TAG_MIN..MAX; addr
+ * inside the client block (so within 32 bits), a /30's .2.  A stateless
+ * check: what another port holds is the receiver's.  Returns 0 if valid,
+ * -1 otherwise.
+ */
+int		bus_msg_validate_net_port_add(
+		    const struct bus_net_port_add *pa);
+
+/*
+ * Validate a NET_PORT_DEL payload: tag in BUS_NET_TAG_MIN..MAX.
+ * Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_net_port_del(
+		    const struct bus_net_port_del *pd);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

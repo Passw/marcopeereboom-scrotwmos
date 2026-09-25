@@ -15,6 +15,7 @@
  */
 
 #include "net_nat.h"
+#include "net_tap.h"
 
 #include <sys/socket.h>
 
@@ -55,16 +56,6 @@
 #define LAN192_MASK	0xFFFF0000U
 #define LAN169_NET	0xA9FE0000U	/* 169.254.0.0/16 link-local/metadata */
 #define LAN169_MASK	0xFFFF0000U
-
-/*
- * 100.64.0.0/10 as host-order integers; htonl() lays them out in packet
- * order at use.  RFC 6598 shared space, chosen so a guest subnet does
- * not clash with a host RFC 1918 LAN -- a host that is itself behind
- * carrier-grade NAT could already route 100.64/10, the one place this
- * choice is not free.
- */
-#define GUEST_NET	0x64400000U	/* 100.64.0.0 */
-#define GUEST_MASK	0xFFC00000U	/* /10 */
 
 #define NLBUF_MAX	8192		/* the whole batch is well under this */
 #define SRCNAT_PRIO	100		/* NF_IP_PRI_NAT_SRC */
@@ -515,7 +506,7 @@ net_nat_ensure(void)
 	    NF_INET_POST_ROUTING, SRCNAT_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_POST);
 	nat_rule(&b, req, seq++, NAT_CHAIN_POST, NULL,
-	    GUEST_NET, GUEST_MASK, NFT_CMP_EQ, 0, 0, 0);
+	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_EQ, 0, 0, 0);
 
 	/*
 	 * Input filter: a nat guest reaches no host service at all.  Anything
@@ -540,9 +531,10 @@ net_nat_ensure(void)
 	nat_flush(&b, req, seq++, NAT_CHAIN_FWD);
 	/* a source that is not the guest block: spoofed */
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    GUEST_NET, GUEST_MASK, NFT_CMP_NEQ, 0, 0, 1);
+	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0, 1);
+	/* guest -> guest */
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    0, 0, 0, GUEST_NET, GUEST_MASK, 1);		/* guest -> guest */
+	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK, 1);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
 	    0, 0, 0, LAN10_NET, LAN10_MASK, 1);		/* -> 10.0.0.0/8 */
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,

@@ -36,6 +36,8 @@
 #include <net/if.h>		/* IFNAMSIZ */
 #include <stdint.h>
 
+#include "lib/libbus/bus_msg.h"	/* BUS_NET_BLOCK */
+
 /*
  * One guest's tap.  Addresses are host byte order; the fd is the tap
  * itself, held open for the life of the guest.
@@ -51,13 +53,16 @@ struct net_tap {
 /*
  * The shared-address block the guests carve /30s from: 100.64.0.0/10
  * (RFC 6598), chosen so a guest subnet never collides with the host's
- * own RFC 1918 LAN.  Host byte order.
+ * own RFC 1918 LAN; a host that is itself behind carrier-grade NAT can
+ * already route it, the one place this choice is not free.  Host byte
+ * order; htonl() lays it out in packet order at use.  The bus names it,
+ * since a port record carries an address from it (bus_msg.h).
  */
-#define NET_TAP_BASE		0x64400000U	/* 100.64.0.0 */
-#define NET_TAP_BLOCK_MASK	0xFFC00000U	/* /10 */
+#define NET_TAP_BASE		BUS_NET_BLOCK
+#define NET_TAP_BLOCK_MASK	(~0U << (32 - BUS_NET_BLOCK_BITS))
 
 /* The most guests the block can address: 2^20 /30s in 100.64.0.0/10. */
-#define NET_TAP_MAX_INDEX	(1U << 20)
+#define NET_TAP_MAX_INDEX	(1U << (32 - BUS_NET_BLOCK_BITS - 2))
 
 /*
  * Compute a guest's /30 and interface name from its index.  Pure: no

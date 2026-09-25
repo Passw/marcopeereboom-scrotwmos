@@ -682,6 +682,104 @@ test_validate_surface_create(void)
 	    "validate_surface_create high flag bit");
 }
 
+/* --- the net VM's port records ------------------------------------------- */
+
+#define IP(a, b, c, d)	((uint64_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
+
+/* A NET_PORT_ADD of tag and addr; the validator's answer. */
+static int
+port_add(uint64_t tag, uint64_t addr)
+{
+	struct bus_net_port_add	pa;
+
+	pa.tag = tag;
+	pa.addr = addr;
+	return (bus_msg_validate_net_port_add(&pa));
+}
+
+static int
+port_del(uint64_t tag)
+{
+	struct bus_net_port_del	pd;
+
+	pd.tag = tag;
+	return (bus_msg_validate_net_port_del(&pd));
+}
+
+static void
+test_net_port_records(void)
+{
+	struct bus_hdr	hdr;
+	int		valid = -1;
+
+	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_ADD, &valid) ==
+	    2 * sizeof(uint64_t) && valid == 1,
+	    "net port: ADD is two fields, tag and addr");
+	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_DEL, NULL) ==
+	    sizeof(uint64_t), "net port: DEL is one field");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_NET_PORT_ADD),
+	    "NET_PORT_ADD") == 0 && strcmp(bus_msg_type_name(
+	    BUS_MSG_NET_PORT_DEL), "NET_PORT_DEL") == 0,
+	    "net port: the names");
+	CHECK(bus_msg_direction(BUS_MSG_NET_PORT_ADD) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_NET_PORT_DEL) == BUS_DIR_TO_SESSION,
+	    "net port: compositor to session, both");
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_NET_PORT_ADD;
+	hdr.len = 2 * sizeof(uint64_t);
+	CHECK(bus_msg_validate(&hdr, 4096) == 0, "net port: ADD header");
+	hdr.len -= 8;
+	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD short");
+	hdr.len += 16;
+	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD long");
+
+	/* The plan's /30s: the client is each one's .2. */
+	CHECK(port_add(1, IP(100, 64, 0, 2)) == 0,
+	    "net port: 100.64.0.2, the block's first client");
+	CHECK(port_add(1, IP(100, 127, 255, 254)) == 0,
+	    "net port: 100.127.255.254, its last");
+	CHECK(bus_msg_validate_net_port_add(NULL) == -1, "net port: NULL");
+
+	CHECK(port_add(0, IP(100, 64, 0, 2)) == -1, "net port: tag 0");
+	CHECK(port_add(BUS_NET_TAG_MIN, IP(100, 64, 0, 2)) == 0 &&
+	    port_add(BUS_NET_TAG_MAX, IP(100, 64, 0, 2)) == 0,
+	    "net port: tags 1 and 4094");
+	CHECK(port_add(BUS_NET_TAG_MAX + 1, IP(100, 64, 0, 2)) == -1,
+	    "net port: tag 4095");
+	CHECK(port_add(UINT64_MAX, IP(100, 64, 0, 2)) == -1,
+	    "net port: tag UINT64_MAX");
+
+	/* Not the client's host of its /30. */
+	CHECK(port_add(7, IP(100, 64, 0, 0)) == -1,
+	    "net port: the /30's network");
+	CHECK(port_add(7, IP(100, 64, 0, 1)) == -1,
+	    "net port: the /30's .1, the net VM's own");
+	CHECK(port_add(7, IP(100, 64, 0, 3)) == -1,
+	    "net port: the /30's broadcast");
+
+	/* Only the client block: its edges, beyond, and past 32 bits. */
+	CHECK(port_add(7, IP(100, 63, 255, 254)) == -1,
+	    "net port: 100.63.255.254, just below the block");
+	CHECK(port_add(7, IP(100, 128, 0, 2)) == -1,
+	    "net port: 100.128.0.2, just above it");
+	CHECK(port_add(7, IP(8, 8, 8, 2)) == -1 &&
+	    port_add(7, IP(10, 0, 0, 2)) == -1 &&
+	    port_add(7, IP(127, 0, 0, 2)) == -1 &&
+	    port_add(7, IP(0, 0, 0, 2)) == -1,
+	    "net port: 8.8.8.2, 10.0.0.2, 127.0.0.2, 0.0.0.2");
+	CHECK(port_add(7, IP(100, 64, 0, 2) | 1ULL << 32) == -1,
+	    "net port: the block's .2 with bit 32 set");
+	CHECK(port_add(7, IP(100, 64, 0, 2) | 1ULL << 63) == -1,
+	    "net port: and with bit 63 set");
+
+	CHECK(port_del(BUS_NET_TAG_MIN) == 0 && port_del(BUS_NET_TAG_MAX) == 0,
+	    "net port: DEL tags 1 and 4094");
+	CHECK(port_del(0) == -1, "net port: DEL tag 0");
+	CHECK(port_del(BUS_NET_TAG_MAX + 1) == -1, "net port: DEL tag 4095");
+	CHECK(bus_msg_validate_net_port_del(NULL) == -1,
+	    "net port: DEL NULL");
+}
+
 static void
 test_validate_buf_range(void)
 {
@@ -909,6 +1007,7 @@ main(void)
 	test_validate_keymap();
 	test_validate_shm_create();
 	test_validate_buf_range();
+	test_net_port_records();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 
