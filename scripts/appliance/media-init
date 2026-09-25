@@ -219,12 +219,12 @@ udevadm settle --timeout=30 >> "$LOG" 2>&1
 dmesg -n 1
 
 # An address, IPv4 only, and the mirror answering, before anything is
-# asked: once, then again on Enter.  dhcpcd asks on every interface, one
-# that comes late too, waits for a lease, and stays to renew it: the
-# kernel drops an address whose lease runs out, and an install can
-# outlast one.  (No daemons is the dom0's rule; this is the installer.)
-# Again on Enter, the last try's dhcpcd is stopped first: a second one
-# would hand its request to it and not wait.
+# asked: once, then again on Enter.  Each try is one dhcpcd that asks on
+# every interface, one that comes late too, waits for a lease and exits
+# (-1): nothing of a failed try is left to answer the next.  With the
+# mirror answering, one dhcpcd stays to renew the lease: the kernel drops
+# an address whose lease runs out, and an install can outlast one.  (No
+# daemons is the dom0's rule; this is the installer.)
 for _f in /proc/sys/net/ipv6/conf/all/disable_ipv6 \
     /proc/sys/net/ipv6/conf/default/disable_ipv6; do
 	echo 1 > "$_f" 2>/dev/null
@@ -234,7 +234,7 @@ mkdir -p /run/probe/var/db/xbps/keys
 cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/
 while :; do
 	say_open "network: asking for an address (wired only)"
-	dhcpcd -4 -p -w -t 60 >> "$LOG" 2>&1
+	dhcpcd -4 -1 -p -w -t 60 >> "$LOG" 2>&1
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
 	if [ -z "$_addr" ]; then
@@ -247,11 +247,11 @@ while :; do
 	else
 		say_end "network: $_addr; the mirror answers" \
 		    "$_addr; the mirror answers"
+		dhcpcd -4 -p -b >> "$LOG" 2>&1
 		break
 	fi
 	[ -z "$PROOF" ] || failed "no network (the proof)"
 	enter "plug in a wired cable, then press Enter to try again"
-	dhcpcd -4 -x >> "$LOG" 2>&1
 done
 
 if [ -n "$PROOF" ]; then

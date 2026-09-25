@@ -28,10 +28,11 @@
 #               (/dev/nvme1n1): swmtool refuses it;
 # but for one leg, whose target must be written and not boot:
 #   no-repo     a plan whose repo does not answer (the host's discard
-#               port, http://10.0.2.2:9): the network and the mirror
-#               media-init asks pass, and the fill fails after the disk
-#               was partitioned.  swmtool install exits 1, and the ESP has
-#               no \EFI\BOOT\BOOTX64.EFI (the stub is written last).
+#               port, https://10.0.2.2:9; http is refused up front):
+#               the network and the mirror media-init asks pass, and
+#               the fill fails after the disk was partitioned.  swmtool
+#               install exits 1, and the ESP has no \EFI\BOOT\BOOTX64.EFI
+#               (the stub is written last).
 # The legs take qemu's user network but no-network's: the installer asks
 # the mirror before it reads the plan.
 #
@@ -86,7 +87,7 @@ world[rescue] = rescue
 world_users[rescue] = rescue
 EOF
 sed 's|^disk = .*|disk = /dev/nvme1n1|' "$W/plan" > "$W/plan.nodisk"
-sed 's|^repo = .*|repo = http://10.0.2.2:9/current|' "$W/plan" \
+sed 's|^repo = .*|repo = https://10.0.2.2:9/current|' "$W/plan" \
     > "$W/plan.norepo"
 ( umask 077; printf 'marco %s\nmarcob %s\ndecoy %s\nrescue %s\n' \
     banana12 cherry12 decoy123 rescue12 > "$W/pw" )
