@@ -78,8 +78,8 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
-# username:session:bar color:isolation:root image -- as mk-appliance-usb.sh
-# bakes them.
+# username:session:bar color:isolation:root image -- as run-install-proof.sh
+# plans them and the installer lays them down.
 SLOTS="marco:ab:2e8bc0:container:ab.a marcob:ab:8b2e2e:container:ab.b decoy:decoy:8b7d2e:vm:decoy rescue:rescue:2e8b57:container:rescue"
 OPEN="$BUILD/regress/keys_open_disk"
 export LD_PRELOAD=
