@@ -216,7 +216,10 @@ secret_onsig(int sig)
  * Read a passphrase with echo off; caller wipes and frees.  Read into one
  * buffer of ASK_SECRET_MAX, never grown -- a buffer realloc'd would leave
  * the secret in the heap it freed -- and a longer line is wiped and
- * refused.  NULL on EOF, or on a line too long (said).
+ * refused.  A NUL typed is refused too: past it strlen would not reach
+ * what was stored, so a caller's wipe of strlen bytes would leave it (and
+ * crypt would take the secret cut short).  NULL on EOF, or on a line too
+ * long or holding a NUL (said).
  */
 char *
 ask_secret(const char *prompt)
@@ -225,7 +228,7 @@ ask_secret(const char *prompt)
 	struct termios	 raw;
 	char		*line;
 	size_t		 n = 0;
-	int		 c, tty = isatty(STDIN_FILENO), over = 0;
+	int		 c, tty = isatty(STDIN_FILENO), over = 0, nul = 0;
 
 	if ((line = malloc(ASK_SECRET_MAX + 1)) == NULL)
 		err(1, "malloc");
@@ -243,7 +246,9 @@ ask_secret(const char *prompt)
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 	}
 	while ((c = getchar()) != EOF && c != '\n') {
-		if (n == ASK_SECRET_MAX)
+		if (c == '\0')
+			nul = 1;	/* read to its end, refuse it */
+		else if (n == ASK_SECRET_MAX)
 			over = 1;	/* read to its end, keep no more */
 		else
 			line[n++] = (char)c;
@@ -260,7 +265,9 @@ ask_secret(const char *prompt)
 	fflush(stdout);		/* before any refusal on stderr */
 	if (over)
 		warnx("longer than %d characters: refused", ASK_SECRET_MAX);
-	if ((c == EOF && n == 0) || over) {
+	else if (nul)
+		warnx("a NUL character: refused");
+	if ((c == EOF && n == 0) || over || nul) {
 		explicit_bzero(line, ASK_SECRET_MAX + 1);
 		free(line);
 		return (NULL);

@@ -38,7 +38,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=36
+PLAN=37
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -228,6 +228,20 @@ on_media
     [ ! -e "$W/cap512.plan" ] &&
     pass "a password past the cap is refused, and no plan is written" ||
     { show "$W/cap512.out"; fail "a 512-character password was taken"; }
+# A NUL typed: refused, not kept -- the wipe (strlen) stops at a NUL.
+{
+	printf '%s\n' byol "" "" u
+	printf 'pw\000tail-9!\n'
+	printf 'pw\000tail-9!\n'
+	printf '%s\n' "" "" "" "shell,go-development" yes ttyS0,115200 yes ""
+} > "$W/nul.in"
+off_media
+wizard "$W/nul.in" "$W/nul.out" "$W/nul.plan"
+on_media
+[ "$_rc" != 0 ] && grep -q "a NUL character: refused" "$W/nul.out" &&
+    [ ! -e "$W/nul.plan" ] &&
+    pass "a password holding a NUL is refused, and no plan is written" ||
+    { show "$W/nul.out"; fail "a password holding a NUL was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 printf '%s\n' "" "" yes "" "" "" "" a b "" "" done \
