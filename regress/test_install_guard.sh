@@ -18,7 +18,12 @@
 # test of the predicate cannot reach.  A destructive installer must
 # refuse a real disk before it does anything, so this drives the actual
 # command with a real-disk answer and proves it refuses.  No root, no
-# disk: the guard fires long before any privileged step.
+# disk: the guard fires long before any privileged step.  Each refusal
+# exits by the contract media-init reads: 3 refused before anything was
+# written (INSTALL_EXIT_UNWRITTEN) -- a bad answer, a static address, the
+# loop guard, a fixture, the root check, a disk that is not whole or not
+# there, a passphrase missing or short -- and 2 a misuse: no answer, a
+# flag unknown or missing its word, --passwords with no worlds.
 #
 # usage: sh test_install_guard.sh [swmtool]
 
@@ -28,7 +33,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=13
+PLAN=17
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -55,8 +60,8 @@ EOF
 # 1: a real-disk target is refused before anything happens.
 out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/answer" 2>&1)
 rc=$?
-[ $rc -ne 0 ] && pass "install to a non-loop disk exits non-zero" \
-	|| fail "install to a non-loop disk did not fail" "$out"
+[ $rc -eq 3 ] && pass "install to a non-loop disk exits 3 (unwritten)" \
+	|| fail "install to a non-loop disk exited $rc, not 3" "$out"
 echo "$out" | grep -q "not a loop device" \
 	&& pass "the refusal names the loop-device guard" \
 	|| fail "the refusal did not mention the loop guard" "$out"
@@ -73,7 +78,7 @@ rc=$?
 #    refused before anything runs -- before the root check, so as any user.
 out=$("$SWMTOOL" install -S "$WORK/sys" --allow-real-disk "$WORK/answer" 2>&1)
 rc=$?
-{ [ $rc -ne 0 ] &&
+{ [ $rc -eq 3 ] &&
     echo "$out" | grep -q "names a test fixture: nothing is executed"; } \
 	&& pass "--allow-real-disk clears the loop guard; a fixture never runs" \
 	|| fail "a fixture disk was not refused before anything ran" "$out"
@@ -84,7 +89,7 @@ sed 's|^disk = .*|disk = /dev/loop987|' "$WORK/answer" > "$WORK/loop"
 if [ "$(id -u)" -ne 0 ]; then
 	out=$("$SWMTOOL" install "$WORK/loop" 2>&1)
 	rc=$?
-	{ [ $rc -ne 0 ] && echo "$out" | grep -q "must run as root"; } \
+	{ [ $rc -eq 3 ] && echo "$out" | grep -q "must run as root"; } \
 		&& pass "a loop target reaches the root check, and stops there" \
 		|| fail "a loop target did not stop at the root check" "$out"
 else
@@ -95,7 +100,7 @@ fi
 sed 's|^disk = .*|disk = /dev/loop987p1|' "$WORK/answer" > "$WORK/looppart"
 out=$("$SWMTOOL" install -S "$WORK/sys" --force --dry-run "$WORK/looppart" 2>&1)
 rc=$?
-{ [ $rc -ne 0 ] && echo "$out" | grep -q "not a whole disk"; } \
+{ [ $rc -eq 3 ] && echo "$out" | grep -q "not a whole disk"; } \
 	&& pass "a loop partition is refused, even forced" \
 	|| fail "a loop partition was taken" "$out"
 
@@ -104,7 +109,7 @@ rc=$?
 sed 's|^disk = .*|disk = /dev/sdq|' "$WORK/answer" > "$WORK/nodisk"
 out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/nodisk" 2>&1)
 rc=$?
-{ [ $rc -ne 0 ] &&
+{ [ $rc -eq 3 ] &&
     echo "$out" | grep -q "not a whole disk this machine has"; } \
 	&& pass "a disk the machine does not have is refused" \
 	|| fail "an unscanned disk was taken" "$out"
@@ -116,6 +121,36 @@ rc=$?
 "$SWMTOOL" install -S > /dev/null 2>&1
 [ $? -eq 2 ] && pass "-S with no directory is a usage error (exit 2)" \
 	|| fail "-S with no directory was not a usage error"
+"$SWMTOOL" install --no-such-flag "$WORK/answer" > /dev/null 2>&1
+[ $? -eq 2 ] && pass "an unknown flag is a usage error (exit 2)" \
+	|| fail "an unknown flag was not a usage error"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --passwords "$WORK/none" \
+    "$WORK/answer" 2>&1)
+rc=$?
+{ [ $rc -eq 2 ] && echo "$out" | grep -q "the answer has no worlds"; } \
+	&& pass "--passwords with no worlds is a misuse (exit 2)" \
+	|| fail "--passwords with no worlds exited $rc, not 2" "$out"
+
+# 4b: an answer that does not parse, or names what no install lays down,
+#     is refused before anything: 3.
+sed '/^keyboard/d' "$WORK/answer" > "$WORK/nokbd"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/nokbd" 2>&1)
+rc=$?
+{ [ $rc -eq 3 ] && echo "$out" | grep -q "missing required key: keyboard"; } \
+	&& pass "an answer that does not parse is refused (exit 3)" \
+	|| fail "a bad answer exited $rc, not 3" "$out"
+cat "$WORK/answer" - > "$WORK/static" <<'EOF'
+network = static
+address = 192.168.1.20/24
+gateway = 192.168.1.1
+dns = 192.168.1.1
+EOF
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/static" 2>&1)
+rc=$?
+{ [ $rc -eq 3 ] &&
+    echo "$out" | grep -q "network = static: this install does not lay"; } \
+	&& pass "a static address is refused (exit 3)" \
+	|| fail "a static address exited $rc, not 3" "$out"
 
 # 5: encrypt = yes with no passphrase is refused (before any disk work).
 cat > "$WORK/enc" <<'EOF'
@@ -128,21 +163,24 @@ timezone = UTC
 encrypt = yes
 EOF
 out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
-echo "$out" | grep -q "no passphrase supplied" \
-	&& pass "encrypt with an empty passphrase is refused" \
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "no passphrase supplied" \
+	&& pass "encrypt with an empty passphrase is refused (exit 3)" \
 	|| fail "empty passphrase not refused" "$out"
 
 # 6: a too-short passphrase is refused.
 out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
-echo "$out" | grep -q "too short" \
-	&& pass "a too-short passphrase is refused" \
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "too short" \
+	&& pass "a too-short passphrase is refused (exit 3)" \
 	|| fail "short passphrase not refused" "$out"
 
 # 7: a newline-only passphrase file is refused (not a zero-length key).
 printf '\n' > "$WORK/pp"
 out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" "$WORK/enc" 2>&1)
-echo "$out" | grep -q "no passphrase supplied" \
-	&& pass "a blank passphrase file is refused" \
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "no passphrase supplied" \
+	&& pass "a blank passphrase file is refused (exit 3)" \
 	|| fail "blank passphrase file not refused" "$out"
 
 # 8: the dry run of an encrypted install leaks NO secret (passphrase or hash).

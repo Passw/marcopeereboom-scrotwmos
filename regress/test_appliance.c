@@ -49,6 +49,10 @@
  *     given twice, when a line is not "username password" -- and no
  *     refusal names a username or a password; --batch with no file
  *     refused; provision_check refuses a short password;
+ *   - the passwords asked on a terminal (a pty): each twice, echo off, a
+ *     slot's password short of the floor asked again at once, said once
+ *     by the slot's number; each slot holds its own; what was typed is on
+ *     no output, and the terminal echoed none of it;
  *   - the plan: the old partition 1 shredded (C), the GPT (a script that
  *     writes nothing else), the partitions proved and the ESP zeroed (C),
  *     the ESP vfat and swap filled (a script whose mapping closes however
@@ -67,9 +71,10 @@
  * As root, on a loop disk (a sparse file), `swmtool install --batch':
  *   - each refusal before the disk -- a short password, a passwords file
  *     others can read, another keyboard, a broken signature, a disk the
- *     kernel holds -- leaves the disk as it was, zeros;
- *   - a fill that fails leaves no keys.wrap and no stub on the ESP, and no
- *     mapping;
+ *     kernel holds -- exits 3 (INSTALL_EXIT_UNWRITTEN) and leaves the disk
+ *     as it was, zeros;
+ *   - a fill that fails exits 1, the disk written (not zeros), and leaves
+ *     no keys.wrap and no stub on the ESP, and no mapping;
  *   - the install, run under a 077 umask (the test hooks said aloud): the
  *     stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2,
  *     filled; each slot's credential unwraps its world's master and opens
@@ -103,10 +108,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
+#include <pty.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static int	tests_run, tests_passed, tests_skipped;
@@ -283,29 +292,36 @@ passwords_at(const char *name, mode_t mode, int shortone)
 }
 
 /*
- * Run f(a) with stderr caught into buf; f's return.  The caught text is
- * the refusal's reason.
+ * Run f(a) with stderr caught into buf, whole; f's return.  The caught
+ * text is the refusal's reason; one cut short could hide what a leg wants
+ * absent (a secret), so more than buf holds stops the test.
  */
 static int
 caught(int (*f)(void *), void *arg, char *buf, size_t cap)
 {
-	char	errf[] = "/tmp/appliance-err.XXXXXX";
-	ssize_t	n;
-	int	fd, saved, rc;
+	char		errf[] = "/tmp/appliance-err.XXXXXX";
+	struct stat	sb;
+	ssize_t		n;
+	int		fd, saved, rc;
 
 	if ((fd = mkstemp(errf)) < 0)
 		err(1, "mkstemp");
+	(void)unlink(errf);
 	(void)fflush(stderr);
-	saved = dup(STDERR_FILENO);
-	(void)dup2(fd, STDERR_FILENO);
+	if ((saved = dup(STDERR_FILENO)) < 0 ||
+	    dup2(fd, STDERR_FILENO) < 0)
+		err(1, "caught: dup");
 	rc = f(arg);
 	(void)fflush(stderr);
-	(void)dup2(saved, STDERR_FILENO);
+	if (dup2(saved, STDERR_FILENO) < 0)
+		err(1, "caught: stderr back");
 	(void)close(saved);
-	n = pread(fd, buf, cap - 1, 0);
+	if (fstat(fd, &sb) != 0 || sb.st_size < 0 ||
+	    (size_t)sb.st_size >= cap ||
+	    (n = pread(fd, buf, (size_t)sb.st_size, 0)) != sb.st_size)
+		errx(1, "caught: unreadable, or over %zu bytes", cap - 1);
+	buf[n] = '\0';
 	(void)close(fd);
-	(void)unlink(errf);
-	buf[n < 0 ? 0 : n] = '\0';
 	return (rc);
 }
 
@@ -371,6 +387,166 @@ static int
 check_in(void *arg)
 {
 	return (provision_check(arg));
+}
+
+/* The pty leg waits this long, all told, before it gives up. */
+#define TTY_WAIT_MS	10000
+/* Between looks at the slave's echo flag, and at the child's output. */
+#define TTY_POLL_NS	1000000L
+#define TTY_READ_MS	50
+
+/* The passwords asked on a terminal: what is typed, what came out. */
+struct tty_leg {
+	struct built		*b;
+	const char *const	*typed;		/* each line, in order */
+	size_t			 ntyped;
+	char			 out[4096];	/* the child's stdout */
+	char			 err[4096];	/* its stderr */
+	char			 echo[4096];	/* what the terminal echoed */
+};
+
+/* Monotonic milliseconds. */
+static long long
+now_ms(void)
+{
+	struct timespec	ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		err(1, "clock_gettime");
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* How many times what is in s. */
+static size_t
+count_of(const char *s, const char *what)
+{
+	size_t	n = 0;
+
+	while ((s = strstr(s, what)) != NULL) {
+		n++;
+		s += strlen(what);
+	}
+	return (n);
+}
+
+/*
+ * What fd has, after buf's len bytes (a NUL kept after), waiting up to ms
+ * for some: 0, or -1 at its end, on an error, or with buf full.
+ */
+static int
+drain(int fd, char *buf, size_t cap, size_t *len, int ms)
+{
+	struct pollfd	pfd;
+	ssize_t		n;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, ms) <= 0)
+		return (0);
+	if (*len + 1 >= cap ||
+	    (n = read(fd, buf + *len, cap - 1 - *len)) <= 0)
+		return (-1);
+	*len += (size_t)n;
+	buf[*len] = '\0';
+	return (0);
+}
+
+/* The child: asked on the slave; 0 each slot its password, 1 not, 2 none. */
+static void
+tty_child(struct tty_leg *t, int slave, int out, int errfd)
+{
+	struct appliance	*a = &t->b->app;
+	size_t			 w, i, n = 0;
+	int			 rc = 0;
+
+	if (dup2(slave, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 ||
+	    dup2(errfd, STDERR_FILENO) < 0)
+		_exit(3);
+	closefrom(STDERR_FILENO + 1);
+	if (appliance_passwords(a, NULL, 0) != 0)
+		rc = 2;
+	for (w = 0; rc == 0 && w < a->in.nworld; w++)
+		for (i = 0; rc == 0 && i < a->world[w].nslot; i++)
+			if (n >= sizeof(passes) / sizeof(passes[0]) ||
+			    strcmp(a->world[w].slot[i].pass,
+			    passes[n++]) != 0)
+				rc = 1;
+	(void)fflush(NULL);
+	_exit(rc);
+}
+
+/*
+ * Type t's lines at the prompts of a child whose stdin is a pty's slave:
+ * each once the child has asked for it (its prompt seen) and turned the
+ * echo off -- ask_secret's TCSAFLUSH drops what came before.  The child's
+ * exit status, or -1 (it was killed at the deadline, or never ran).
+ */
+static int
+tty_passwords(struct tty_leg *t)
+{
+	struct timespec	 pause = { 0, TTY_POLL_NS };
+	struct termios	 tio;
+	char		 errf[] = "/tmp/appliance-tty.XXXXXX", line[64];
+	long long	 end = now_ms() + TTY_WAIT_MS;
+	size_t		 olen = 0, elen = 0, i;
+	ssize_t		 n;
+	pid_t		 pid;
+	int		 m, sl, po[2], ef, st, ok = 1, r;
+
+	t->out[0] = t->err[0] = t->echo[0] = '\0';
+	if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
+		err(1, "openpty");
+	if (pipe(po) != 0 || (ef = mkstemp(errf)) < 0)
+		err(1, "pipe, or mkstemp");
+	(void)unlink(errf);
+	(void)fflush(NULL);
+	if ((pid = fork()) < 0)
+		err(1, "fork");
+	if (pid == 0)
+		tty_child(t, sl, po[1], ef);
+	(void)close(po[1]);
+	for (i = 0; ok && i < t->ntyped; i++) {
+		/* Its prompt for line i, then the echo off. */
+		while (ok && count_of(t->out, ": ") < i + 1)
+			ok = now_ms() < end && drain(po[0], t->out,
+			    sizeof(t->out), &olen, TTY_READ_MS) == 0;
+		while (ok && (tcgetattr(sl, &tio) != 0 ||
+		    (tio.c_lflag & ECHO) != 0)) {
+			ok = now_ms() < end;
+			(void)nanosleep(&pause, NULL);
+		}
+		r = snprintf(line, sizeof(line), "%s\n", t->typed[i]);
+		if (ok && (r < 0 || (size_t)r >= sizeof(line) ||
+		    write(m, line, (size_t)r) != r))
+			ok = 0;
+	}
+	/* Its end; killed, if it is still asking, at the deadline. */
+	while ((r = waitpid(pid, &st, WNOHANG)) == 0) {
+		if (now_ms() >= end) {
+			(void)kill(pid, SIGKILL);
+			r = waitpid(pid, &st, 0);
+			ok = 0;
+			break;
+		}
+		(void)drain(po[0], t->out, sizeof(t->out), &olen, TTY_READ_MS);
+	}
+	/* The rest of what it said, to the pipe's end. */
+	while (now_ms() < end + TTY_WAIT_MS &&
+	    drain(po[0], t->out, sizeof(t->out), &olen, TTY_READ_MS) == 0)
+		;
+	/* What the terminal echoed back, if anything. */
+	if (fcntl(m, F_SETFL, O_NONBLOCK) == 0)
+		(void)drain(m, t->echo, sizeof(t->echo), &elen, 0);
+	n = pread(ef, t->err, sizeof(t->err) - 1, 0);
+	t->err[n < 0 ? 0 : n] = '\0';
+	(void)close(ef);
+	(void)close(po[0]);
+	(void)close(m);
+	(void)close(sl);
+	if (!ok || r != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
 }
 
 /*
@@ -1490,6 +1666,47 @@ main(int argc, char **argv)
 		FAILM(buf);
 	unbuild(&b);
 
+	/*
+	 * Asked on a terminal: a password short of the floor first, asked
+	 * again at once for the same slot, then each slot's twice.
+	 */
+	TEST("asked on a terminal: twice each, a short one asked again");
+	(void)caught(build, &b, buf, sizeof(buf));
+	{
+		static const char *const	typed[] = { "shrt7x",
+		    "banana12", "banana12", "cherry12", "cherry12",
+		    "rescue12", "rescue12", "decoy123", "decoy123" };
+		static const char		want[] =
+		    "Password for marco: \nPassword for marco: \n"
+		    "Again, for marco: \n"
+		    "Password for marcob: \nAgain, for marcob: \n"
+		    "Password for rescue: \nAgain, for rescue: \n"
+		    "Password for decoy: \nAgain, for decoy: \n";
+		static struct tty_leg		tl;
+		int				rc;
+
+		tl.b = &b;
+		tl.typed = typed;
+		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
+		rc = tty_passwords(&tl);
+		ok = rc == 0 && strcmp(tl.out, want) == 0 &&
+		    count_of(tl.err, "again") == 1 &&
+		    strstr(tl.err, "slot 1: the password must be 8-") !=
+		    NULL && secrets_none(tl.err);
+		for (i = 0; ok && i < tl.ntyped; i++)
+			ok = strstr(tl.out, typed[i]) == NULL &&
+			    strstr(tl.err, typed[i]) == NULL &&
+			    strstr(tl.echo, typed[i]) == NULL;
+		if (!ok)
+			printf("\n    exit %d; stdout:\n%s    stderr:\n%s"
+			    "    echoed:\n%s\n", rc, tl.out, tl.err, tl.echo);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a slot's password, a prompt, or what was said is wrong");
+	unbuild(&b);
+
 	TEST("a password under the floor is refused before the disk");
 	(void)caught(build, &b, buf, sizeof(buf));
 	passwords_at("pwshort", 0600, 1);
@@ -2133,22 +2350,26 @@ main(int argc, char **argv)
 			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
 			answer_at("ide.conf", "de", dev, "UTC", REPO, NULL);
 			ok = install("i.conf", "pwshort", "rel", "fill",
-			    "l0", 0) != 0 && untouched(dev) &&
+			    "l0", 0) == INSTALL_EXIT_UNWRITTEN &&
+			    untouched(dev) &&
 			    logged("l0", "the password must be 8-") &&
 			    install("i.conf", "pw644", "rel", "fill",
-			    "l1", 0) != 0 && untouched(dev) &&
-			    logged("l1", "mode 0600") &&
+			    "l1", 0) == INSTALL_EXIT_UNWRITTEN &&
+			    untouched(dev) && logged("l1", "mode 0600") &&
 			    install("ide.conf", "pw", "rel", "fill",
-			    "l2", 0) != 0 && untouched(dev) &&
+			    "l2", 0) == INSTALL_EXIT_UNWRITTEN &&
+			    untouched(dev) &&
 			    logged("l2", "the install media's image has us") &&
 			    install("i.conf", "pw", "relbad", "fill",
-			    "l3", 0) != 0 && untouched(dev) &&
+			    "l3", 0) == INSTALL_EXIT_UNWRITTEN &&
+			    untouched(dev) &&
 			    logged("l3", "not signed by the release key");
 			/* Held by another, the way a mount holds it. */
 			if (ok && (hold = open(dev, O_RDONLY | O_EXCL |
 			    O_CLOEXEC)) >= 0) {
 				ok = install("i.conf", "pw", "rel", "fill",
-				    "l3h", 0) != 0 && untouched(dev) &&
+				    "l3h", 0) == INSTALL_EXIT_UNWRITTEN &&
+				    untouched(dev) &&
 				    logged("l3h", "the kernel holds it");
 				(void)close(hold);
 			} else
@@ -2158,9 +2379,9 @@ main(int argc, char **argv)
 		if (ok)
 			PASS();
 		else
-			FAILM("the disk was touched, or it was taken");
+			FAILM("the disk was touched, taken, or the exit not 3");
 
-		TEST("a fill that fails: no keys.wrap, no stub, no mapping");
+		TEST("failed fill: exit 1, disk written; no keys.wrap or stub");
 		ok = loop_disk("d1.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
 			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
@@ -2168,7 +2389,7 @@ main(int argc, char **argv)
 			at("esp1", mnt, sizeof(mnt));
 			(void)mkdir(mnt, 0700);
 			ok = install("i.conf", "pw", "rel", "fill-bad",
-			    "l4", 0) == 1 && no_mappers() &&
+			    "l4", 0) == 1 && !untouched(dev) && no_mappers() &&
 			    logged("l4", "fill (image 0) failed") &&
 			    mount(q, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			if (ok) {
@@ -2185,7 +2406,8 @@ main(int argc, char **argv)
 		if (ok)
 			PASS();
 		else
-			FAILM("a keys.wrap, a stub or a mapping stayed");
+			FAILM("not 1, the disk zeros, or a keys.wrap, a stub "
+			    "or a mapping stayed");
 
 		TEST("swmtool install lays the worlds down on a loop disk");
 		ok = loop_disk("d2.img", 512, dev, sizeof(dev)) == 0;

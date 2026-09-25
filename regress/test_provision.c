@@ -62,7 +62,8 @@
  *     each home with the key its home blob holds: xfs, 4096-byte sector,
  *     XAGF one sector in; another image's key does not open it; a label of
  *     SESSION_IMAGE_LABEL_MAX is taken;
- *   - each image filled is said on stdout first, one line by its label;
+ *   - each image filled is said on stdout first, one line by its label,
+ *     before its fill says anything (each fill here says it ran);
  *   - each fill laid what it wrote and only that: a mark, a home the
  *     session uid's 0700, its words in order with the mount last, the
  *     mounts it saw (swmdata noexec,nosuid,nodev; the image nosuid,nodev)
@@ -128,17 +129,19 @@ static int	tests_run, tests_passed, tests_skipped;
 
 /*
  * The fills.  Each is given its image's mount path as its last word: $0
- * to a one-word sh -c script.  nofill and emptyfill are refused.
+ * to a one-word sh -c script.  nofill and emptyfill are refused.  The
+ * fills of the install with images say they ran (FILL_RAN) on stdout.
  */
+#define FILL_RAN	"fill ran: "
 static const char *const nofill[] = { NULL };
 static const char *const emptyfill[] = { "", NULL };
 static const char *const falsefill[] = { "false", NULL };
 static const char *const markfill[] = { "sh", "-c",
-    "echo filled > \"$0\"/mark", NULL };
+    "echo filled > \"$0\"/mark && echo '" FILL_RAN "mark'", NULL };
 /* A home's: the session uid's, 0700. */
 static const char *const homefill[] = { "sh", "-c",
-    "chown " HOME_UID_STR ":" HOME_UID_STR " \"$0\" && chmod 0700 \"$0\"",
-    NULL };
+    "chown " HOME_UID_STR ":" HOME_UID_STR " \"$0\" && chmod 0700 \"$0\" "
+    "&& echo '" FILL_RAN "home'", NULL };
 /* Leaves a mount in the image: its unmount is busy. */
 static const char *const mountfill[] = { "sh", "-c",
     "mkdir \"$0\"/sub && mount -t tmpfs none \"$0\"/sub", NULL };
@@ -162,14 +165,15 @@ static const char *const quitfill[] = { "sh", "-c", "kill -QUIT $PPID",
  */
 static const char *const flagsfill[] = { "sh", "-c",
     "grep ' /tmp/.swmmnt' /proc/self/mountinfo > \"$0\"/mounts && "
-    "cp /bin/sh \"$0\"/x && \"$0\"/x -c 'echo ran > \"$0\"/ran' \"$0\"",
-    NULL };
+    "cp /bin/sh \"$0\"/x && \"$0\"/x -c 'echo ran > \"$0\"/ran' \"$0\" && "
+    "echo '" FILL_RAN "flags'", NULL };
 /*
  * PROVISION_FILL_ARGS_MAX words: sh -c, the script and w3..w31, so the
  * mount is $29.  It writes its words down, one a line.
  */
 static const char *const argvfill[PROVISION_FILL_ARGS_MAX + 1] = {
-    "sh", "-c", "printf '%s\\n' \"$0\" \"$@\" > \"${29}\"/argv",
+    "sh", "-c", "printf '%s\\n' \"$0\" \"$@\" > \"${29}\"/argv && "
+    "echo '" FILL_RAN "argv'",
     "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10", "w11", "w12", "w13",
     "w14", "w15", "w16", "w17", "w18", "w19", "w20", "w21", "w22", "w23",
     "w24", "w25", "w26", "w27", "w28", "w29", "w30", "w31", NULL };
@@ -748,36 +752,80 @@ rearm(const struct prov_install *in)
 
 /*
  * What the last provision_out wrote to stdout: its progress lines, one
- * per image filled, and the tools' own words.  Kept out of the report.
+ * per image filled, and the fills' and the tools' own words.  Kept out of
+ * the report.
  */
 static char		 progress[16384];
 
-/* provision(in), its stdout caught in progress. */
+/*
+ * The whole of fd, from its start, into buf and a NUL: 0, or -1 said when
+ * it is unreadable or more than buf holds -- never cut short.
+ */
 static int
-provision_out(const struct prov_install *in)
+caught_all(int fd, char *buf, size_t cap)
 {
-	char	outf[] = "/tmp/provision-out.XXXXXX";
-	ssize_t	n;
+	struct stat	sb;
+	ssize_t		n;
+
+	buf[0] = '\0';
+	if (fstat(fd, &sb) != 0 || sb.st_size < 0 ||
+	    (size_t)sb.st_size >= cap ||
+	    (n = pread(fd, buf, (size_t)sb.st_size, 0)) != sb.st_size) {
+		fprintf(stderr, "    what was caught is unreadable, or over "
+		    "%zu bytes\n", cap - 1);
+		return (-1);
+	}
+	buf[n] = '\0';
+	return (0);
+}
+
+/*
+ * Run f(in) with the stream sfd (STDOUT_FILENO or STDERR_FILENO, flushing
+ * fp) sent to a file, into buf (caught_all).  f's return; -2 when the
+ * stream could not be sent there or caught whole.
+ */
+static int
+caught_to(int (*f)(const struct prov_install *),
+    const struct prov_install *in, int sfd, FILE *fp, char *buf, size_t cap)
+{
+	char	tmpf[] = "/tmp/provision-caught.XXXXXX";
 	int	fd, saved, rc;
 
-	progress[0] = '\0';
-	if ((fd = mkstemp(outf)) < 0)
+	buf[0] = '\0';
+	if ((fd = mkstemp(tmpf)) < 0)
 		return (-2);
-	(void)unlink(outf);
-	(void)fflush(stdout);
-	saved = dup(STDOUT_FILENO);
-	(void)dup2(fd, STDOUT_FILENO);
-	rc = provision(in);
-	(void)fflush(stdout);
-	(void)dup2(saved, STDOUT_FILENO);
+	(void)unlink(tmpf);
+	(void)fflush(fp);
+	if ((saved = dup(sfd)) < 0 || dup2(fd, sfd) < 0) {
+		warn("dup");
+		if (saved >= 0)
+			(void)close(saved);
+		(void)close(fd);
+		return (-2);
+	}
+	rc = f(in);
+	(void)fflush(fp);
+	if (dup2(saved, sfd) < 0)
+		err(1, "dup2: the test's own stream back");
 	(void)close(saved);
-	n = pread(fd, progress, sizeof(progress) - 1, 0);
+	if (caught_all(fd, buf, cap) != 0)
+		rc = -2;
 	(void)close(fd);
-	progress[n < 0 ? 0 : n] = '\0';
 	return (rc);
 }
 
-/* The lines of progress that start with "filling ", in order. */
+/* provision(in), its stdout caught whole in progress. */
+static int
+provision_out(const struct prov_install *in)
+{
+	return (caught_to(provision, in, STDOUT_FILENO, stdout, progress,
+	    sizeof(progress)));
+}
+
+/*
+ * The lines of progress that say an image is filled, or that its fill
+ * ran, in order.
+ */
 static void
 filling_of(char *out, size_t cap)
 {
@@ -789,7 +837,9 @@ filling_of(char *out, size_t cap)
 		if ((e = strchr(l, '\n')) == NULL)
 			e = l + strlen(l);
 		len = (size_t)(e - l);
-		if (strncmp(l, "filling ", 8) != 0 || off + len + 2 > cap)
+		if ((strncmp(l, "filling ", 8) != 0 &&
+		    strncmp(l, FILL_RAN, strlen(FILL_RAN)) != 0) ||
+		    off + len + 2 > cap)
 			continue;
 		memcpy(out + off, l, len);
 		off += len;
@@ -808,26 +858,14 @@ static int
 refused_for(const struct prov_install *in, const char *dirpath, int count,
     const char *want)
 {
-	char		 errf[] = "/tmp/provision-err.XXXXXX";
 	char		 buf[8192], tok[256];
 	const char	*w, *e;
 	size_t		 len;
-	ssize_t		 n;
-	int		 fd, saved, rc, said = 1;
+	int		 rc, said = 1;
 
-	if ((fd = mkstemp(errf)) < 0)
-		return (0);
-	(void)fflush(stderr);
-	saved = dup(STDERR_FILENO);
-	(void)dup2(fd, STDERR_FILENO);
-	rc = provision_out(in);
-	(void)fflush(stderr);
-	(void)dup2(saved, STDERR_FILENO);
-	(void)close(saved);
-	n = pread(fd, buf, sizeof(buf) - 1, 0);
-	(void)close(fd);
-	(void)unlink(errf);
-	buf[n < 0 ? 0 : n] = '\0';
+	/* A stream not caught, or not whole, is -2: never a refusal. */
+	rc = caught_to(provision_out, in, STDERR_FILENO, stderr, buf,
+	    sizeof(buf));
 	for (w = want; *w != '\0'; w = *e == '|' ? e + 1 : e) {
 		e = strchr(w, '|');
 		if (e == NULL)
@@ -1839,15 +1877,20 @@ main(void)
 	}
 	PASS();
 
-	/* One line before each fill, by label; rescue's home has none. */
+	/*
+	 * One line before each fill, by label, before the fill says a word;
+	 * rescue's home has none.
+	 */
 	TEST("each image filled is said first, by its label, one line each");
 	{
 		char	got[2048], want[2048];
 
 		filling_of(got, sizeof(got));
 		(void)snprintf(want, sizeof(want), "filling ab.a (1 of 5)\n"
-		    "filling decoy (2 of 5)\nfilling ab.home (3 of 5)\n"
-		    "filling %s (5 of 5)\n", longl);
+		    FILL_RAN "mark\n"
+		    "filling decoy (2 of 5)\n" FILL_RAN "flags\n"
+		    "filling ab.home (3 of 5)\n" FILL_RAN "home\n"
+		    "filling %s (5 of 5)\n" FILL_RAN "argv\n", longl);
 		if (strcmp(got, want) == 0)
 			PASS();
 		else {
