@@ -14,10 +14,12 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# mk-install-media.sh -- the install media: a GPT disk image with one ESP
-# whose \EFI\BOOT\BOOTX64.EFI is the installer kernel -- the host kernel
-# with the live installer compiled in as its initramfs (mkkernel -f
-# installer).  One PE, no loader: it boots on metal from the stick.
+# mk-install-media.sh -- the install media: a GPT disk image with one ESP.
+# Its \EFI\BOOT\BOOTX64.EFI is swminstall, the media's loader: it paints the
+# green screen, then verifies and starts \installer.signed -- the installer
+# kernel (the host kernel with the live installer compiled in as its
+# initramfs, mkkernel -f installer), signed with the release key.  No GRUB:
+# it boots on metal from the stick.
 #
 # The live installer: a glibc Void userland with only what swmtool forks
 # (sfdisk, blockdev, blkdiscard, udevadm, mkfs.vfat, mkfs.xfs, cryptsetup,
@@ -57,14 +59,20 @@ for _f in swmstub.efi dom0.signed keymap scrotwmd; do
 	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (sh scripts/appliance/mk-release.sh)"
 done
 
-LOOP= MNT=
+LOOP= MNT= SIGNED=
 cleanup() {
+	[ -z "$SIGNED" ] || rm -rf "$SIGNED"
 	[ -n "$MNT" ] && { umount "$MNT" 2>/dev/null; rmdir "$MNT"; }
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null
 	return 0
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+
+echo "mk-install-media: swminstall and mkkeys, with the TEST release key"
+asuser make -C "$REPO" BUILDDIR="$BUILD" RELEASE_KEY=test stub >/dev/null
+asuser make -C "$REPO/regress" BUILDDIR="$BUILD" "$BUILD/regress/mkkeys" \
+    >/dev/null
 
 echo "mk-install-media: swmtool, with the TEST release key"
 asuser make -C "$REPO/installer" BUILDDIR="$BUILD" RELEASE_KEY=test \
@@ -119,9 +127,14 @@ asuser env BUILDDIR="$BUILD" INSTALLER_ROOT="$LIVE" \
 _pe=$(awk '$1 == "installer" { print $4; exit }' "$BUILD/kernel/index")
 [ -n "$_pe" ] && [ -f "$BUILD/kernel/$_pe" ] || die "no installer kernel"
 _pe="$BUILD/kernel/$_pe"
+# Signed with the key swminstall is built with (mkkeys -r, the test signer).
+SIGNED=$(mktemp -d /var/tmp/swm-media-signed.XXXXXX)
+chown "$USR" "$SIGNED"
+asuser "$BUILD/regress/mkkeys" -r "$SIGNED" "$_pe" installer.signed ||
+    die "mkkeys -r failed"
 
-# The ESP: the PE and room; at least 256 MiB.
-_mib=$(( $(stat -c %s "$_pe") / 1048576 + 64 ))
+# The ESP: the loader, the signed PE and room; at least 256 MiB.
+_mib=$(( $(stat -c %s "$SIGNED/installer.signed") / 1048576 + 64 ))
 [ "$_mib" -ge 256 ] || _mib=256
 echo "mk-install-media: $OUT (ESP $_mib MiB)"
 rm -f "$OUT"
@@ -138,7 +151,9 @@ mkfs.vfat -F 32 -n SWMINSTALL "${LOOP}p1" >/dev/null
 MNT=$(mktemp -d /var/tmp/swm-media.XXXXXX)
 mount "${LOOP}p1" "$MNT"
 install -d "$MNT/EFI/BOOT"
-cp "$_pe" "$MNT/EFI/BOOT/BOOTX64.EFI"
+cp "$BUILD/swmstub/swminstall.efi" "$MNT/EFI/BOOT/BOOTX64.EFI"
+# Read as the user (the directory is the user's): root follows no link of it.
+asuser cat "$SIGNED/installer.signed" > "$MNT/installer.signed"
 sync
 umount "$MNT"
 rmdir "$MNT"

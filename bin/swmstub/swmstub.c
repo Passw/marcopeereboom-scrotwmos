@@ -52,115 +52,12 @@
 #define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
 #define CHAR_DEL	((CHAR16)0x007f)	/* Delete (some terminals) */
 
-/*
- * The release signing public key (Ed25519).  The boot image is signed
- * offline with the matching secret; the stub trusts only this key, and the
- * key rides inside this stub -- which Secure Boot verifies -- so trusting it
- * follows from trusting the stub.
- *
- * There is DELIBERATELY no default.  A stub that verifies against an unnamed
- * key is a signing backdoor: whoever holds that key's secret can boot
- * anything.  So the key must be named at build time (SWMSTUB_RELEASE_PK) --
- * the build wires it (RELEASE_KEY, see the Makefile), and a build that names
- * none does not compile.  The dev/regress build passes the RFC 8032 test key
- * (its secret is public) AND SWMSTUB_RELEASE_PK_IS_TEST, so such a stub says
- * so on every boot and cannot be mistaken for a real one.
- */
-#ifndef SWMSTUB_RELEASE_PK
-#error "SWMSTUB_RELEASE_PK undefined: the build must name the release public key (RELEASE_KEY=test for dev/regress, a real key for a release).  No default -- an unnamed key is a signing backdoor."
-#endif
-#ifdef SWMSTUB_RELEASE_PK_IS_TEST
-/* A note, not a warning: -Werror would reject #warning and break the test
- * build this is meant to succeed-but-complain on.  The default build cannot
- * reach here at all -- only the test path defines the test key. */
-#pragma message "swmstub: building with the TEST release key -- dev/regress ONLY, never ship"
-#endif
-static const uint8_t release_pk[KEYS_SIGN_PK_LEN] = SWMSTUB_RELEASE_PK;
-
 /* The firmware entry point; no C caller, so declare it to satisfy
  * -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
-static void
-puts16(EFI_SYSTEM_TABLE *st, const CHAR16 *s)
-{
-	st->ConOut->OutputString(st->ConOut, (CHAR16 *)s);
-}
-
-static void
-putc16(EFI_SYSTEM_TABLE *st, CHAR16 c)
-{
-	CHAR16	s[2];
-
-	s[0] = c;
-	s[1] = 0;
-	st->ConOut->OutputString(st->ConOut, s);
-}
-
-/*
- * The console look: green phosphor on black with a blinking cursor, the
- * same machine as the compositor's lock screen (bin/swm-wl/wl_lock.c).
- * ConOut reaches the screen and, on OVMF, the serial line too.  All of
- * this is cosmetic: a firmware that does not support a call carries on
- * without it, so no status is checked.
- */
-#define TTY_ART_US	4000	/* teletype delay per banner character */
-#define TTY_TEXT_US	20000	/* teletype delay per text character */
 #define POLL_US		10000	/* key poll interval */
 #define BLINK_POLLS	50	/* polls per cursor phase: 500 ms */
-
-static const CHAR16 *const banner[] = {
-	u"          ####   ####  ####    ###   #####  #   #  #   #   ###"
-	    u"    ####",
-	u"         #      #      #   #  #   #    #    #   #  ## ##  #   #"
-	    u"  #",
-	u"          ###   #      ####   #   #    #    # # #  # # #  #   #"
-	    u"   ###",
-	u"             #  #      #  #   #   #    #    ## ##  #   #  #   #"
-	    u"      #",
-	u"         ####    ####  #   #   ###     #    #   #  #   #   ###"
-	    u"   ####",
-};
-
-/* Print s one character at a time, like a teletype; spaces are free. */
-static void
-teletype(EFI_SYSTEM_TABLE *st, const CHAR16 *s, UINTN us)
-{
-	for (; *s != 0; s++) {
-		putc16(st, *s);
-		if (*s != u' ')
-			(void)st->BootServices->Stall(us);
-	}
-}
-
-/*
- * Wipe the screen (the firmware logo with it) to green on black, then
- * type the banner.  With READY. the effect takes about 1.2 seconds.
- */
-static void
-welcome(EFI_SYSTEM_TABLE *st)
-{
-	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL	*co = st->ConOut;
-	UINTN				 i;
-
-	/* ClearScreen fills with the current background: color first. */
-	(void)co->SetAttribute(co, EFI_LIGHTGREEN | EFI_BACKGROUND_BLACK);
-	(void)co->ClearScreen(co);
-	(void)co->EnableCursor(co, 1);
-
-	puts16(st, u"\r\n\r\n");
-	for (i = 0; i < sizeof(banner) / sizeof(banner[0]); i++) {
-		teletype(st, banner[i], TTY_ART_US);
-		puts16(st, u"\r\n");
-	}
-	puts16(st, u"\r\n\r\n");
-	teletype(st, u"                      * * *  WELCOME TO THE MACHINE"
-	    u"  * * *\r\n\r\n\r\n", TTY_TEXT_US);
-#ifdef SWMSTUB_RELEASE_PK_IS_TEST
-	puts16(st, u"                  ** TEST RELEASE KEY -- NOT FOR "
-	    u"PRODUCTION **\r\n\r\n");
-#endif
-}
 
 /*
  * Read one line from the console into buf (NUL-terminated, at most
@@ -278,17 +175,6 @@ static struct {
 				    KEYS_HANDOFF_CPIO_LEN];
 } handoff;
 
-static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
-	{ { MEDIA_DEVICE_PATH, MEDIA_VENDOR_DP,
-	    { sizeof(VENDOR_DEVICE_PATH), 0 } },
-	    LINUX_EFI_INITRD_MEDIA_GUID },
-	{ END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE,
-	    { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
-};
-
-static EFI_GUID	dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
-static EFI_GUID	lf2_guid = EFI_LOAD_FILE2_PROTOCOL_GUID;
-
 static void
 handoff_wipe(void)
 {
@@ -302,8 +188,7 @@ static void __attribute__((noreturn))
 halt(void)
 {
 	handoff_wipe();
-	for (;;)
-		__asm__ volatile ("hlt");
+	con_halt();
 }
 
 static EFI_STATUS EFIAPI
@@ -449,42 +334,19 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 }
 
 /*
- * The stub is the only initrd provider.  The kernel's EFI stub asks
- * LocateDevicePath for LoadFile2 on the initrd device path and loads
- * whatever handle it gets.  A provider already there (firmware, a driver,
- * a loader before us) would feed dom0 an initrd of its own, or take the
- * handoff: halt, with or without an archive to serve.  Then install the
- * device path and LoadFile2 on a new handle with
- * InstallMultipleProtocolInterfaces, which refuses a device path already
- * on a handle, and check that the lookup the kernel makes finds ours.  A
- * duplicate or a lookup that finds another handle halts too.  So does any
- * other install failure: the kernel would boot with no initrd, so with no
- * world config, and no world boots on the image's defaults.  Called just
- * before StartImage, on the one path that reaches it: the archive is live.
+ * The stub is the only initrd provider (initrd.c): a provider already
+ * there halts, with or without an archive to serve; so does any failure to
+ * put ours down: the kernel would boot with no initrd, so with no world
+ * config, and no world boots on the image's defaults.  Called just before
+ * StartImage, on the one path that reaches it: the archive is live.
  */
 static void
 handoff_offer(EFI_SYSTEM_TABLE *st)
 {
-	EFI_BOOT_SERVICES		*bs = st->BootServices;
-	EFI_DEVICE_PATH_PROTOCOL	*dp;
-	EFI_HANDLE			 h = (EFI_HANDLE)0, found;
-	EFI_STATUS			 s;
+	EFI_BOOT_SERVICES	*bs = st->BootServices;
 
-	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
-	if (bs->LocateDevicePath(&lf2_guid, &dp, &found) != EFI_NOT_FOUND) {
-		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
-		halt();
-	}
 	handoff.lf2.LoadFile = handoff_load_file;
-	s = bs->InstallMultipleProtocolInterfaces(&h, &dp_guid,
-	    (VOID *)&initrd_dp, &lf2_guid, &handoff.lf2, (VOID *)0);
-	if (s != EFI_SUCCESS) {
-		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
-		halt();
-	}
-	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
-	if (bs->LocateDevicePath(&lf2_guid, &dp, &found) != EFI_SUCCESS ||
-	    found != h) {
+	if (initrd_foreign(bs) || initrd_offer(bs, &handoff.lf2) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		halt();
 	}
@@ -512,6 +374,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_HANDLE	 child;
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
+	/*
+	 * The firmware arms a 5-minute watchdog before it starts a boot option
+	 * (UEFI 2.x, 3.1.2): at the prompt it would reset the box, and a halt
+	 * would become a reset and the next boot option.  Off.
+	 */
+	(void)st->BootServices->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
 
 	welcome(st);	/* the TEST release key warning rides in here */
 
@@ -691,6 +559,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
 		halt();
 	}
+	st->BootServices->FreePool(image_pt);	/* LoadImage copied it */
 	handoff_offer(st);
 	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
 	puts16(st, u"?BREAK  ERROR -- boot image returned\r\n");

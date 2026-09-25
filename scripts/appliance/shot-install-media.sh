@@ -16,12 +16,14 @@
 #
 # shot-install-media.sh -- the install media's screen, as metal shows it:
 # qemu boots the media (a USB stick on xHCI) with a display and nothing
-# handed in (no fw_cfg), so media-init takes the metal path.  Two shots of
-# the first console -- the page media-init draws (the boot is quiet), and
-# the wizard under its short header once the mirror answers -- then the
-# power button (ACPI, by QMP), which must power it off.  Each shot must be
-# green on black: green pixels, and no white one (the palette took), and
-# the wizard's must show the wizard.  The shots are kept as PNGs.
+# handed in (no fw_cfg), so media-init takes the metal path.  Three shots:
+# swminstall's splash while the kernel loads (before Linux runs), the page
+# media-init draws on the first console (the boot is quiet), and the wizard
+# under its short header once the mirror answers -- then the power button
+# (ACPI, by QMP), which must power it off.  Each shot must be green on
+# black: green pixels, and no white one (the palette took).  The splash
+# must come before media-init said a word, the wizard after.  The shots
+# are kept as PNGs.
 #
 # usage: sh scripts/appliance/shot-install-media.sh [outdir]
 #   env: MEDIA  the media image (default build/install-media.img)
@@ -42,7 +44,6 @@ for _f in "$MEDIA" "$OVMF" "$OVMF_VARS"; do
 done
 command -v convert >/dev/null || die "no convert (ImageMagick)"
 mkdir -p "$OUTDIR"
-rm -f "$OUTDIR/serial" "$OUTDIR"/*.png
 rm -f "$OUTDIR/serial" "$OUTDIR"/*.png
 W=$(mktemp -d /var/tmp/swm-media-shot.XXXXXX)
 QPID=
@@ -69,13 +70,15 @@ qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m 3G \
     -serial file:"$OUTDIR/serial" -no-reboot &
 QPID=$!
 
-# <marker> <seconds>: wait for the serial to say it.
+# <marker> <seconds>: wait for the serial to say it, looking every 0.1 s
+# (swminstall's LOADING is up for well under a second under kvm).
 until_serial() {
 	_t=0
 	until grep -aq "$1" "$OUTDIR/serial" 2>/dev/null; do
 		kill -0 "$QPID" 2>/dev/null || die "qemu exited before '$1'"
-		[ "$_t" -lt "$2" ] || die "no '$1' in $2 s (see $OUTDIR/serial)"
-		sleep 1
+		[ "$_t" -lt "$(( $2 * 10 ))" ] ||
+		    die "no '$1' in $2 s (see $OUTDIR/serial)"
+		sleep 0.1
 		_t=$(( _t + 1 ))
 	done
 }
@@ -98,6 +101,26 @@ shot() {
 }
 
 fails=0
+# swminstall paints the splash, then says LOADING while it reads, verifies
+# and starts the kernel.  The guest is paused there for the shot.  The
+# serial proves the order (the splash, then LOADING, then media-init; the
+# quiet kernel says nothing between); the shot counts only if nothing
+# followed LOADING yet, so it is swminstall's screen, not media-init's.
+until_serial 'LOADING' 60
+"$W/qmp" "$W/qmp.sock" stop >/dev/null || die "qmp stop failed"
+shot splash
+_after=$(tr -d '\r' < "$OUTDIR/serial" | sed -n '/LOADING/,$p' | sed 1d |
+    grep -a '[[:alnum:]]' | head -3)
+[ -z "$_after" ] ||
+    _why="${_why:+$_why; }shot too late: the kernel had started ($_after)"
+"$W/qmp" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
+if [ -n "$_why" ]; then
+	echo "shot-install-media[splash]: FAIL -- $_why"
+	fails=$(( fails + 1 ))
+else
+	echo "shot-install-media[splash]: PASS -- swminstall's splash, green on black"
+fi
+
 # The boot is quiet: the first screen is the page media-init draws, up
 # while it asks for an address (the wizard clears it after).
 until_serial 'swm-install: network: asking' 90

@@ -25,6 +25,8 @@
  *   qmp <sock> type <text>                  type the text, then Enter
  *   qmp <sock> term                         Mod4+Shift+Return
  *   qmp <sock> shot <file.ppm>              screendump to an absolute path
+ *   qmp <sock> powerdown                    the ACPI power button
+ *   qmp <sock> stop | cont                  pause the guest, resume it
  */
 
 #include <sys/socket.h>
@@ -192,7 +194,8 @@ main(int argc, char *argv[])
 	int		fd;
 
 	if (argc < 3)
-		errx(2, "usage: qmp <sock> key|type|term|shot|powerdown [args]");
+		errx(2, "usage: qmp <sock> key|type|term|shot|powerdown|stop|cont "
+		    "[args]");
 	fd = qmp_connect(argv[1]);
 
 	if (strcmp(argv[2], "key") == 0) {
@@ -213,12 +216,16 @@ main(int argc, char *argv[])
 		if (argc < 4)
 			errx(2, "shot needs a path");
 		do_shot(fd, argv[3]);
-	} else if (strcmp(argv[2], "powerdown") == 0) {
-		/* ACPI power button: same as pressing it on the box. */
-		const char	*m = "{\"execute\":\"system_powerdown\"}\n";
+	} else if (strcmp(argv[2], "powerdown") == 0 ||
+	    strcmp(argv[2], "stop") == 0 || strcmp(argv[2], "cont") == 0) {
+		/* powerdown is the ACPI power button, as pressed on the box. */
+		char	m[64];
 
+		(void)snprintf(m, sizeof(m), "{\"execute\":\"%s\"}\n",
+		    strcmp(argv[2], "powerdown") == 0 ? "system_powerdown" :
+		    argv[2]);
 		if (send(fd, m, strlen(m), 0) < 0)
-			err(1, "send system_powerdown");
+			err(1, "send %s", argv[2]);
 		nap(500);
 		drain(fd);
 	} else {

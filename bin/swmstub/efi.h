@@ -217,6 +217,8 @@ typedef EFI_STATUS (EFIAPI *EFI_IMAGE_START)(EFI_HANDLE ImageHandle,
     UINTN *ExitDataSize, CHAR16 **ExitData);
 /* Stall: busy-wait at least Microseconds. */
 typedef EFI_STATUS (EFIAPI *EFI_STALL)(UINTN Microseconds);
+typedef EFI_STATUS (EFIAPI *EFI_SET_WATCHDOG_TIMER)(UINTN Timeout,
+    UINT64 WatchdogCode, UINTN DataSize, CHAR16 *WatchdogData);
 
 #define EfiLoaderData	2	/* EFI_MEMORY_TYPE for AllocatePool */
 
@@ -251,7 +253,7 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *ExitBootServices;
 	VOID		       *GetNextMonotonicCount;
 	EFI_STALL		Stall;
-	VOID		       *SetWatchdogTimer;
+	EFI_SET_WATCHDOG_TIMER	SetWatchdogTimer;
 	VOID		       *ConnectController;
 	VOID		       *DisconnectController;
 	VOID		       *OpenProtocol;
@@ -464,8 +466,35 @@ void   randombytes(unsigned char *, unsigned long long);
  * st->BootServices->FreePool.
  */
 #define ESP_KEYS_MAX	(1U << 20)		/* keys.wrap: metadata, 1 MiB */
+#define ESP_READ_CHUNK	(1U << 20)		/* the most one Read asks for */
 EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     const CHAR16 *name, UINTN max,
     void **buf_out, UINTN *len_out);
+
+/*
+ * The console (con.c), shared by swmstub and swminstall.  welcome() wipes
+ * the firmware logo to green on black and types the banner; it says so
+ * when the release key built in is the TEST key.
+ */
+#define TTY_TEXT_US	20000	/* teletype delay per text character */
+void	puts16(EFI_SYSTEM_TABLE *, const CHAR16 *);
+void	putc16(EFI_SYSTEM_TABLE *, CHAR16);
+void	teletype(EFI_SYSTEM_TABLE *, const CHAR16 *, UINTN);
+void	welcome(EFI_SYSTEM_TABLE *);
+void	con_halt(void) __attribute__((noreturn));
+
+/* The Linux initrd hand-over (initrd.c). */
+int	initrd_foreign(EFI_BOOT_SERVICES *);
+int	initrd_offer(EFI_BOOT_SERVICES *, EFI_LOAD_FILE2_PROTOCOL *);
+
+/*
+ * The release public key built in (release.c), KEYS_SIGN_PK_LEN bytes.
+ * Hidden: -fPIC reaches a default-visibility datum in another object
+ * through the GOT, and ld's i386pep has none -- the load would take the
+ * key's first bytes as its address.  Hidden, the reference is PC-relative.
+ */
+extern const UINT8 release_pk[] __attribute__((visibility("hidden")));
+/* Nonzero when that key is the TEST key: welcome() says so on the screen. */
+extern const int release_is_test __attribute__((visibility("hidden")));
 
 #endif /* SWMSTUB_EFI_H */

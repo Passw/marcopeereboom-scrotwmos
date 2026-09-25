@@ -526,6 +526,9 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
  * Before either key is ever made to sign a second artifact type, add a
  * fixed domain-tag prefix per type to the signed payload -- otherwise one
  * artifact could be replayed where the other is expected.
+ * OPEN (open-questions.html, "swminstall, the media's loader"): the release
+ * key signs two boot images today, dom0.signed and installer.signed, with no
+ * tag between them.  XXX decide whether to tag them.
  *
  * sk is seed(32)||pk(32); the seed IS the private key.  keys_sign_keypair
  * cannot wipe sk (it is the caller's output buffer), so the CALLER must

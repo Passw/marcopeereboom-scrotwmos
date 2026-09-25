@@ -35,6 +35,9 @@
 # A wrong credential does not unlock (the negative control that proves the
 # crypto is really gating).  The password is never
 # echoed.  No disk, no root, no kvm.
+# swminstall, the media's loader, rides the same harness: it paints the
+# banner, then starts a signed image (the payload) and refuses a missing,
+# tampered or short one.
 #
 # usage: sh test_stub.sh
 
@@ -42,6 +45,7 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STUB="$ROOT/build/swmstub/swmstub.efi"
+INSTALL="$ROOT/build/swmstub/swminstall.efi"
 PAYLOAD="$ROOT/build/swmstub/payload.efi"
 ROGUE="$ROOT/build/swmstub/rogue_initrd.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
@@ -55,9 +59,10 @@ WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
 
 . "$ROOT/regress/tally.sh"
-PLAN=27
+PLAN=38
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
+[ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
 [ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
 [ -f "$ROGUE" ] || skip "no rogue_initrd.efi (make -C bin/swmstub payload)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -368,6 +373,16 @@ MKKEYS_BADCT=1 "$MKKEYS" "$WORK/esp-badct/keys.wrap" "$TEST_USER" "$TEST_PASS" \
 boot_fail badct "$WORK/esp-badct" "boot image failed" \
 	"a tampered boot image (AEAD) does NOT decrypt"
 
+# A boot image signed by a key not built in (a good signature, the wrong
+# key), sealed right: the stub trusts only its release key.
+mkdir -p "$WORK/esp-otherkey/EFI/BOOT"
+cp "$STUB" "$WORK/esp-otherkey/EFI/BOOT/BOOTX64.EFI"
+MKKEYS_OTHERKEY=1 "$MKKEYS" "$WORK/esp-otherkey/keys.wrap" "$TEST_USER" \
+	"$TEST_PASS" "$PAYLOAD" > /dev/null 2>&1 ||
+	{ fail "mkkeys (otherkey) fixture"; tally_done; }
+boot_fail otherkey "$WORK/esp-otherkey" "boot image failed" \
+	"an image signed by a key not built in does NOT chainload"
+
 # A foreign initrd provider before the stub: rogue_initrd.efi boots first,
 # puts its own LoadFile2 on the Linux initrd device path, and starts the
 # stub.  The kernel would take the initrd from whichever handle it finds, so
@@ -394,5 +409,121 @@ dd if=/dev/urandom of="$WORK/garbage.bin" bs=4096 count=1 2>/dev/null
 	"$WORK/garbage.bin" || { fail "mkkeys (notpe) fixture"; tally_done; }
 boot_fail notpe "$WORK/esp-notpe" "LoadImage failed" \
 	"a non-PE image passes crypto but LoadImage refuses it"
+
+# ---- swminstall, the install media's loader ----
+# It paints the stub's banner, then verifies installer.signed ([sig ||
+# PE], mkkeys -r) under the release key and starts it: the payload stands
+# in for the installer kernel.  Nothing is typed.
+# inst_esp <tag> [how]: an ESP with swminstall and installer.signed, the
+# latter then made bad by <how>: none (no file), sig (a byte of the
+# signature flipped), body (a byte of the PE flipped), short (10 bytes),
+# other (a good signature by a key not built in), notpe (a signed file that
+# is no PE).
+inst_esp() {
+	_e="$WORK/esp-inst-$1"
+	_p=$PAYLOAD _k=
+	if [ "${2:-}" = notpe ]; then
+		_p=$WORK/inst-garbage.bin
+		dd if=/dev/urandom of="$_p" bs=4096 count=1 2>/dev/null
+	fi
+	[ "${2:-}" != other ] || _k=MKKEYS_OTHERKEY=1
+	mkdir -p "$_e/EFI/BOOT"
+	cp "$INSTALL" "$_e/EFI/BOOT/BOOTX64.EFI"
+	env $_k "$MKKEYS" -r "$_e" "$_p" installer.signed 2>/dev/null ||
+	    { fail "mkkeys -r (swminstall $1) fixture"; tally_done; }
+	case ${2:-} in
+	none)	rm -f "$_e/installer.signed" ;;
+	sig)	_at=10 ;;
+	body)	_at=$(( 64 + 200 )) ;;
+	short)	head -c 10 "$_e/installer.signed" > "$_e/short" &&
+		    mv "$_e/short" "$_e/installer.signed" ;;
+	esac
+	case ${2:-} in
+	sig | body)
+		_o=$(od -An -tu1 -j "$_at" -N 1 "$_e/installer.signed" | tr -d ' ')
+		printf "\\$(printf %03o $(( _o ^ 1 )))" | dd bs=1 seek="$_at" \
+		    of="$_e/installer.signed" count=1 conv=notrunc 2>/dev/null ;;
+	esac
+}
+# inst_boot <tag> <nogo>: boot it; the log in $WORK/inst-<tag>.log.
+inst_boot() {
+	cp "$OVMF_VARS" "$WORK/vars-inst-$1.fd"
+	timeout $((BOOT_SECS + 30)) "$DRIVER" --esp "$WORK/esp-inst-$1" \
+	    --ovmf "$OVMF" --vars "$WORK/vars-inst-$1.fd" $KVM \
+	    --done "chainload_test: payload OK" --nogo "$2" \
+	    --timeout "$BOOT_SECS" > "$WORK/inst-$1.log" 2>/dev/null
+}
+
+inst_esp ok
+inst_boot ok "ERROR"
+IRC=$?
+tr -d '\r' < "$WORK/inst-ok.log" > "$WORK/inst-ok.txt"
+# In order: the banner, the TEST line, LOADING, then the payload.
+_ln() { grep -anF "$1" "$WORK/inst-ok.txt" | head -1 | cut -d: -f1; }
+_w=$(_ln "WELCOME TO THE MACHINE") _t=$(_ln "TEST RELEASE KEY")
+_l=$(_ln "LOADING") _p=$(_ln "chainload_test: payload OK")
+[ -n "$_w" ] && [ -n "$_t" ] && [ -n "$_l" ] && [ -n "$_p" ] &&
+    [ "$_w" -lt "$_t" ] && [ "$_t" -lt "$_l" ] && [ "$_l" -lt "$_p" ] \
+	&& pass "swminstall: the banner, the TEST line and LOADING come first" \
+	|| { tail -20 "$WORK/inst-ok.txt" | sed 's/^/    /'; \
+	     fail "swminstall: no banner before the load"; }
+[ $IRC -eq 0 ] && grep -aqF "chainload_test: payload OK" \
+    "$WORK/inst-ok.txt" \
+	&& pass "swminstall: verified installer.signed and started it" \
+	|| { tail -20 "$WORK/inst-ok.txt" | sed 's/^/    /'; \
+	     fail "swminstall: did not start installer.signed (rc=$IRC)"; }
+# The installer's initramfs is built in: swminstall offers the kernel none.
+grep -aqF "chainload_test: handoff FAIL no initrd path" "$WORK/inst-ok.txt" \
+	&& pass "swminstall: offers the kernel no initrd" \
+	|| { grep -a chainload_test "$WORK/inst-ok.txt" | sed 's/^/    /'; \
+	     fail "swminstall: an initrd was on offer to the kernel"; }
+
+# inst_fail <tag> <how> <nogo> <human>
+inst_fail() {
+	inst_esp "$1" "$2"
+	inst_boot "$1" "$3"
+	_rc=$?
+	if [ $_rc -ne 0 ] &&
+	    grep -aqF "$3" "$WORK/inst-$1.log" 2>/dev/null &&
+	    ! grep -aqF "chainload_test: payload OK" \
+	    "$WORK/inst-$1.log" 2>/dev/null; then
+		pass "swminstall: $4"
+	else
+		tail -20 "$WORK/inst-$1.log" | sed 's/^/    /'
+		fail "swminstall: $4 (rc=$_rc)"
+	fi
+}
+inst_fail none none "cannot read installer.signed" \
+	"no installer.signed halts; nothing starts"
+inst_fail sig sig "failed its signature" \
+	"a flipped signature byte halts; nothing starts"
+inst_fail body body "failed its signature" \
+	"a flipped PE byte halts; nothing starts"
+inst_fail short short "failed its signature" \
+	"a file shorter than a signature halts; nothing starts"
+inst_fail other other "failed its signature" \
+	"a good signature by a key not built in halts; nothing starts"
+inst_fail notpe notpe "LoadImage failed" \
+	"a signed file that is no PE: LoadImage refuses it"
+
+# A foreign initrd provider before swminstall (rogue_initrd.efi starts
+# swmstub.efi by name: swminstall under that name).  The kernel would
+# unpack its initrd over the verified initramfs: swminstall halts.
+inst_esp rogue
+_e=$WORK/esp-inst-rogue
+mv "$_e/EFI/BOOT/BOOTX64.EFI" "$_e/swmstub.efi"
+cp "$ROGUE" "$_e/EFI/BOOT/BOOTX64.EFI"
+inst_boot rogue "another initrd provider is up"
+_rc=$?
+if [ $_rc -ne 0 ] &&
+    grep -aqF "rogue_initrd: initrd provider installed" \
+    "$WORK/inst-rogue.log" &&
+    grep -aqF "another initrd provider is up" "$WORK/inst-rogue.log" &&
+    ! grep -aqF "chainload_test: payload OK" "$WORK/inst-rogue.log"; then
+	pass "swminstall: a foreign initrd provider halts it; nothing starts"
+else
+	tail -20 "$WORK/inst-rogue.log" | sed 's/^/    /'
+	fail "swminstall: a foreign initrd provider did not halt it (rc=$_rc)"
+fi
 
 tally_done

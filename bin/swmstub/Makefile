@@ -17,11 +17,13 @@
 #
 # Freestanding EFI, built with the tree's own gcc and linked straight to a
 # PE32+ EFI application by ld's i386pep emulation (the OpenBSD efiboot
-# shape): -fPIC makes the whole image position-independent -- RIP-relative
-# code, no absolute relocations in any loadable section -- so it carries no
-# .reloc and needs none; the firmware can load it at any base without
-# fixups.  Hence no objcopy, no linker script, no self-relocation, no crt0,
-# no gnu-efi/EDK2 dependency.  (The whole tree builds -fPIC, so this holds.)
+# shape): -fPIC makes the code position-independent (RIP-relative); the
+# few absolute pointers in data (the banner table, libkeys' name tables)
+# get base relocations in .reloc (--dynamicbase), which the firmware applies
+# at any load address.  A datum shared across objects must be declared
+# hidden (efi.h): -fPIC reaches a default one through the GOT, which
+# i386pep lacks -- NOGOT below refuses the link.  Hence no objcopy, no
+# linker script, no self-relocation, no crt0, no gnu-efi/EDK2 dependency.
 #
 # libkeys and its vendored crypto (OpenBSD bcrypt_pbkdf + blowfish for the
 # password KDF, TweetNaCl for symmetric/hash/signature) are recompiled here
@@ -71,13 +73,15 @@ KEYS_INC += -include $(TOP)/lib/libsignify/compat.h -D_GNU_SOURCE
 # libkeys' own and vendored sources.)
 STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
 
-# The release signing public key, baked into swmstub.o.  REQUIRED, no
-# default: an unnamed key would make the stub verify anything -- a signing
-# backdoor -- so swmstub.c #errors unless SWMSTUB_RELEASE_PK is defined.
-# RELEASE_KEY=test bakes the RFC 8032 test key (its secret is public, so the
-# image warns on every boot -- dev/regress only); a real release supplies its
-# own key, wired when the signing/ISO path lands.  Only swmstub.o needs it;
-# `make clean`/`payload` do not, so they build without a key.
+# The release signing public key, baked into release.o, which swmstub and
+# swminstall both link.  REQUIRED, no default: an unnamed key would make
+# them verify anything -- a signing backdoor -- so release.c #errors unless
+# SWMSTUB_RELEASE_PK is defined.  RELEASE_KEY=test bakes the RFC 8032 test
+# key (its secret is public, so the image warns on every boot -- dev/regress
+# only); a real release supplies its own key, wired when the signing/ISO
+# path lands.  Only release.o needs it (it also says whether the key is the
+# TEST key: welcome() warns on screen); `make clean`/`payload` do not, so
+# they build without a key.
 include $(TOP)/lib/libkeys/release.mk
 ifdef RELEASE_PK
 RELEASE_DEF = -DSWMSTUB_RELEASE_PK='$(RELEASE_PK)'
@@ -105,10 +109,13 @@ LDFLAGS += --no-insert-timestamp
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/swmstub
 PROG = $(B)/swmstub.efi
+# The install media's loader: the stub's console, key and ESP reads.
+INSTALL = $(B)/swminstall.efi
 
 HDRS = efi.h
 
-STUB_OBJS = $(B)/swmstub.o $(B)/rt.o $(B)/esp.o
+SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o $(B)/release.o
+STUB_OBJS = $(B)/swmstub.o $(SHARED_OBJS)
 KEYS_OBJS = $(B)/keys.o $(B)/aead.o
 # Symmetric/hash/signature are NaCl (TweetNaCl); only the password KDF stays
 # OpenBSD (bcrypt_pbkdf + blowfish -- NaCl has no bcrypt).  bcrypt's
@@ -116,10 +123,23 @@ KEYS_OBJS = $(B)/keys.o $(B)/aead.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
 OBJS = $(STUB_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 
-all: $(PROG)
+all: $(PROG) $(INSTALL)
+
+# i386pep has no GOT: a GOT-relative load of a datum in another object
+# links as a load of its bytes (the address is lost, no error).  Every
+# EFI image refuses any GOT or TLS relocation, and an objdump that fails.
+NOGOT = r=$$(objdump -r $^) || exit 1; printf '%s\n' "$$r" | \
+	grep -E 'R_X86_64_[A-Z0-9_]*(GOT|TLS|TPOFF)'; case $$? in 1) ;; *) \
+	echo "$@: a GOT/TLS relocation: i386pep has none" >&2; exit 1 ;; esac
 
 $(PROG): $(OBJS) | $(B)
+	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
+
+INSTALL_OBJS = $(B)/swminstall.o $(SHARED_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
+$(INSTALL): $(INSTALL_OBJS) | $(B)
+	@$(NOGOT)
+	$(LD) $(LDFLAGS) $(INSTALL_OBJS) -o $@
 
 # Chainload test payload: a standalone minimal EFI app the boot test loads
 # via the stub's LoadImage/StartImage.  rogue_initrd.efi: the boot test's
@@ -132,15 +152,25 @@ payload: $(PAYLOAD) $(ROGUE)
 $(B)/chainload_test.o: chainload_test.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c chainload_test.c -o $@
 $(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o | $(B)
+	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(B)/chainload_test.o $(B)/rt.o -o $@
 $(B)/rogue_initrd.o: rogue_initrd.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c rogue_initrd.c -o $@
 $(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o | $(B)
+	@$(NOGOT)
 	$(LD) $(LDFLAGS) $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o -o $@
 
 # Our stub sources.
-$(B)/swmstub.o: swmstub.c $(HDRS) $(B)/release.key | $(B)
-	$(CC) $(STUB_CFLAGS) $(RELEASE_DEF) -c swmstub.c -o $@
+$(B)/swmstub.o: swmstub.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
+$(B)/swminstall.o: swminstall.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c swminstall.c -o $@
+$(B)/release.o: release.c $(HDRS) $(B)/release.key | $(B)
+	$(CC) $(STUB_CFLAGS) $(RELEASE_DEF) -c release.c -o $@
+$(B)/con.o: con.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c con.c -o $@
+$(B)/initrd.o: initrd.c $(HDRS) | $(B)
+	$(CC) $(STUB_CFLAGS) -c initrd.c -o $@
 $(B)/rt.o: rt.c $(HDRS) | $(B)
 	$(CC) $(STUB_CFLAGS) -c rt.c -o $@
 $(B)/esp.o: esp.c $(HDRS) | $(B)
@@ -168,10 +198,11 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(PROG) $(B)/chainload_test.o $(PAYLOAD) \
+	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(INSTALL) \
+	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/release.key
 
-# The key built in, by name: a change of RELEASE_KEY rebuilds swmstub.o.
+# The key built in, by name: a change of RELEASE_KEY rebuilds release.o.
 $(B)/release.key: release-stamp | $(B)
 	@$(RELEASE_STAMP_CMD)
 release-stamp:

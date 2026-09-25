@@ -94,9 +94,16 @@ esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const CHAR16 *name,
 		return (s);
 	}
 
-	/* Read exactly size bytes; a short read (EOF early) is a truncated file. */
+	/*
+	 * Read exactly size bytes; a short read (EOF early) is a truncated file.
+	 * At most ESP_READ_CHUNK at a time, as the kernel's EFI stub reads
+	 * (EFI_READ_CHUNK_SIZE): some firmware fails one large read.
+	 */
 	while (total < size) {
 		UINTN	chunk = size - total;
+
+		if (chunk > ESP_READ_CHUNK)
+			chunk = ESP_READ_CHUNK;
 
 		s = file->Read(file, &chunk, buf + total);
 		if (s != EFI_SUCCESS) {

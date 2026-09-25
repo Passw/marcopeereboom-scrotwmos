@@ -748,7 +748,7 @@ $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../install
 
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
-check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys
+check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(BUILDDIR)/swmstub/swminstall.efi $(B)/qemu_console $(B)/mkkeys
 	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
 	@sh test_stub.sh
 

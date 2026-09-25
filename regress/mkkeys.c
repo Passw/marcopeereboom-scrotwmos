@@ -33,7 +33,7 @@
  *
  * usage: mkkeys <dir>/keys.wrap <username> <password> <payload>
  *        mkkeys -m <dir>/keys.wrap <dir> <users1> <payloads1> [...]
- *        mkkeys -r <dir> <payload>
+ *        mkkeys -r <dir> <payload> [<name>]
  *
  * <users> is one username, or "a,b" for an A/B world (D2: one master,
  * slot A and slot B); <payloads> gives one payload per username the same
@@ -48,7 +48,9 @@
  * <w> a home.  Negative controls, applied to the blobs after the install:
  * MKKEYS_BADSIG (the boot image resealed with a flipped signature bit),
  * MKKEYS_BADCT (a flipped boot-blob ciphertext byte), MKKEYS_BADCONFIG (the
- * config resealed with a byte past its fields).
+ * config resealed with a byte past its fields), MKKEYS_OTHERKEY (the boot
+ * image, or -r's file, re-signed by a fresh key: a good signature by a key
+ * no loader trusts).
  */
 
 #include "installer/provision.h"
@@ -102,6 +104,27 @@ static const uint8_t release_sk[KEYS_SIGN_SK_LEN] = {
 	0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,
 	0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a
 };
+
+/*
+ * Negative control: [sig || image] re-signed in place with a fresh key --
+ * a good signature, by a key no loader trusts.  After the provisioner,
+ * which refuses it.
+ */
+static void
+other_key(uint8_t *signed_img, size_t len)
+{
+	uint8_t	pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN], *out;
+
+	if (len < KEYS_SIG_LEN || (out = malloc(len)) == NULL)
+		errx(1, "other_key");
+	if (keys_sign_keypair(pk, sk) != 0 ||
+	    keys_image_sign(sk, signed_img + KEYS_SIG_LEN, len - KEYS_SIG_LEN,
+	    out, len) != len)
+		errx(1, "other_key: sign");
+	explicit_bzero(sk, sizeof(sk));
+	memcpy(signed_img, out, KEYS_SIG_LEN);
+	free(out);
+}
 
 /* The payload at path, release-signed: [sig || image].  Caller frees. */
 static uint8_t *
@@ -293,6 +316,12 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 		printf("mkkeys: MKKEYS_BADSIG -- corrupting the release "
 		    "signature\n");
 	}
+	if (getenv("MKKEYS_OTHERKEY") != NULL) {
+		other_key(pt, len);
+		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
+		printf("mkkeys: MKKEYS_OTHERKEY -- signed by a key not built "
+		    "in\n");
+	}
 	free(pt);
 	/* Negative control: the boot blob fails the AEAD at open. */
 	if (getenv("MKKEYS_BADCT") != NULL) {
@@ -398,13 +427,14 @@ fill_slot(struct prov_slot *s, struct owned *o, const char *user,
 }
 
 /*
- * TEST ONLY: a release directory's signed image, <dir>/dom0.signed ([sig ||
- * payload]), new (O_EXCL), signed with the TEST release key -- the key a
- * RELEASE_KEY=test stub and swmtool are built with.  A real release is
+ * TEST ONLY: a signed image in a release directory, <dir>/<name> ([sig ||
+ * payload]; dom0.signed, or installer.signed for the media), new
+ * (O_EXCL), signed with the TEST release key -- the key a RELEASE_KEY=test
+ * stub, swminstall and swmtool are built with.  A real release is
  * signed offline.
  */
 static void
-release(const char *dir, const char *payload)
+release(const char *dir, const char *payload, const char *name)
 {
 	uint8_t	*sig;
 	size_t	 len;
@@ -412,12 +442,17 @@ release(const char *dir, const char *payload)
 	int	 fd;
 
 	sig = sign_payload(payload, &len);
-	blob_path(dir, "dom0.signed", path, sizeof(path));
+	if (getenv("MKKEYS_OTHERKEY") != NULL) {
+		other_key(sig, len);
+		warnx("MKKEYS_OTHERKEY -- %s signed by a key not built in",
+		    name);
+	}
+	blob_path(dir, name, path, sizeof(path));
 	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
 	    0644)) < 0 || write(fd, sig, len) != (ssize_t)len || close(fd) != 0)
 		err(1, "%s", path);
 	free(sig);
-	warnx("TEST release in %s: dom0.signed", dir);
+	warnx("TEST release in %s: %s", dir, name);
 }
 
 
@@ -437,8 +472,8 @@ main(int argc, char *argv[])
 	memset(worlds, 0, sizeof(worlds));
 	memset(own, 0, sizeof(own));
 	memset(names, 0, sizeof(names));
-	if (argc == 4 && strcmp(argv[1], "-r") == 0) {
-		release(argv[2], argv[3]);
+	if ((argc == 4 || argc == 5) && strcmp(argv[1], "-r") == 0) {
+		release(argv[2], argv[3], argc == 5 ? argv[4] : "dom0.signed");
 		return (0);
 	}
 	if (argc >= 6 && strcmp(argv[1], "-m") == 0 && argc % 2 == 0) {
