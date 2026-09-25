@@ -51,6 +51,21 @@ say() {
 	printf '%s\n' "$*" >> "$LOG" 2>/dev/null
 }
 
+# say, with the screen's line left open for what comes in (say_end).
+say_open() {
+	printf 'swm-install: %s\n' "$*" > /dev/console 2>/dev/null
+	printf '\033[0;32m    %s ' "$*" > "$TTY" 2>/dev/null
+	printf '%s\n' "$*" >> "$LOG" 2>/dev/null
+}
+
+# <line> <tail>: the line whole to the serial and the log; on the screen,
+# the tail ends the open line.
+say_end() {
+	printf 'swm-install: %s\n' "$1" > /dev/console 2>/dev/null
+	printf '%s\n' "$2" > "$TTY" 2>/dev/null
+	printf '%s\n' "$1" >> "$LOG" 2>/dev/null
+}
+
 off() {
 	exec /opt/scrotwmos/bin/poweroff
 }
@@ -99,10 +114,25 @@ failed() {
 	done
 }
 
-# The banner, in the greens the kernel booted in (vt.default_*).  "short":
-# the banner, the tagline and the words the wizard uses, above it (80x25
-# holds no more).
-# The page, in full, while the network comes up.
+# The words the wizard uses, printed above it.
+glossary() {
+	cat > "$TTY" <<'EOF'
+    world      what you open at boot, with its name and password: its own
+               encrypted disk, its own key.  Worlds cannot see each other.
+    session    where programs run inside a world: a sealed container or a
+               virtual machine.
+    workspace  a screen you flip to.  It shows one session; a session can
+               fill many.
+    dom0       a sealed host: signed, encrypted, running only your worlds.
+    byol       your own Void Linux under the same worlds; you harden it.
+
+EOF
+}
+
+# The banner, in the greens the kernel booted in (vt.default_*): the page,
+# in full, while the network comes up -- the introduction, the glossary,
+# the paranoid line, the TEST line.  "short": the banner, the tagline and
+# the glossary, when the wizard starts again.
 banner() {
 	printf '\033[2J\033[H\033[1;32m' > "$TTY"
 	cat > "$TTY" <<'EOF'
@@ -116,18 +146,7 @@ EOF
 	printf '\033[1;32m    %s\n\n\033[0;32m' \
 	    "welcome to the machine. trust no one." > "$TTY"
 	if [ "${1:-}" = short ]; then
-		# Above the wizard: what it will ask about.
-		cat > "$TTY" <<'EOF'
-    world      what you open at boot, with its name and password: its own
-               encrypted disk, its own key.  Worlds cannot see each other.
-    session    where programs run inside a world: a sealed container or a
-               virtual machine.
-    workspace  a screen you flip to.  It shows one session; a session can
-               fill many.
-    dom0       a sealed host: signed, encrypted, running only your worlds.
-    byol       your own Void Linux under the same worlds; you harden it.
-
-EOF
+		glossary
 		return
 	fi
 	cat > "$TTY" <<'EOF'
@@ -137,10 +156,13 @@ EOF
     on 3. Three sessions, walled off from each other, with training wheels
     so you can't cross the streams.
 
+EOF
+	glossary
+	cat > "$TTY" <<'EOF'
     Just because you're paranoid doesn't mean they aren't watching you.
 
 EOF
-	[ "$KEY" = test ] && printf '\033[1;32m    %s\n' \
+	[ "$KEY" = test ] && printf '\033[1;32m    %s\n\n' \
 	    "TEST MEDIA: the test key and test probes.  Never ship." > "$TTY"
 	printf '\033[0;32m' > "$TTY"
 }
@@ -187,16 +209,20 @@ ip link set lo up
 mkdir -p /run/probe/var/db/xbps/keys
 cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/
 while :; do
-	say "network: asking for an address (wired only)"
+	say_open "network: asking for an address (wired only)"
 	dhcpcd -4 -1 -p -w -t 60 >> "$LOG" 2>&1
-	_addr=$(ip -4 -o addr show scope global | head -1)
+	_addr=$(ip -4 -o addr show scope global | sed -n \
+	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
 	if [ -z "$_addr" ]; then
-		say "no address: the worlds' packages come from the mirror"
+		say_end "no address: the worlds' packages come from the mirror" \
+		    "no address: the worlds' packages come from the mirror"
 	elif ! xbps-install -S -r /run/probe -R "$MIRROR" \
 	    -c /run/probe/cache >> "$LOG" 2>&1; then
-		say "network: $_addr; the mirror does not answer ($MIRROR)"
+		say_end "network: $_addr; the mirror does not answer ($MIRROR)" \
+		    "$_addr; the mirror does not answer ($MIRROR)"
 	else
-		say "network: $_addr; the mirror answers"
+		say_end "network: $_addr; the mirror answers" \
+		    "$_addr; the mirror answers"
 		break
 	fi
 	[ -r "$FW/swmplan/raw" ] && failed "no network (the proof)"
@@ -219,9 +245,10 @@ fi
 
 # Metal: the wizard on the first console, the disk confirmed by name;
 # the install's words to the screen and the log both.
+# The first time, the wizard goes on under the page and the network's
+# line, nothing cleared: read at leisure.  Again, the screen is redrawn.
+chvt 1 2>/dev/null
 while :; do
-	chvt 1 2>/dev/null
-	banner short
 	NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD setsid -c sh -c '
 		swmtool plan -o /run/plan || exit "$WIZARD"
 		disk=$(sed -n "s/^disk *= *//p" /run/plan)
@@ -250,4 +277,6 @@ while :; do
 		enter "refused (above): nothing was written.  Enter to start again" ;;
 	*)	failed "the install stopped (exit $_rc)" ;;
 	esac
+	chvt 1 2>/dev/null
+	banner short
 done

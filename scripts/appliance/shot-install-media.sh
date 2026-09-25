@@ -19,7 +19,7 @@
 # handed in (no fw_cfg), so media-init takes the metal path.  Three shots:
 # swminstall's splash while the kernel loads (before Linux runs), the page
 # media-init draws on the first console (the boot is quiet), and the wizard
-# under its short header once the mirror answers -- then the power button
+# under the page and the glossary once the mirror answers (nothing cleared) -- then the power button
 # (ACPI, by QMP), which must power it off.  Each shot must be green on
 # black: green pixels, and no white one (the palette took).  The splash
 # must come before media-init said a word, the wizard after.  The shots
