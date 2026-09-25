@@ -46,4 +46,7 @@ const int	pinned_is_test = 1;
 #else
 const int	pinned_is_test = 0;
 #endif
+/* A short initializer would zero-pad the key without a word. */
+_Static_assert(sizeof((const uint8_t[])SWM_PINNED_PK) == KEYS_SIGN_PK_LEN,
+    "SWM_PINNED_PK is not KEYS_SIGN_PK_LEN bytes");
 const uint8_t	pinned_pk[KEYS_SIGN_PK_LEN] = SWM_PINNED_PK;

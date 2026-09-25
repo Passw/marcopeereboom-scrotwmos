@@ -59,6 +59,9 @@ static const char *const	colours[KEYS_MAX_SLOTS] = {
  * says so at compile time and on every install.
  */
 #ifdef APPLIANCE_RELEASE_PK
+/* A short initializer would zero-pad the key without a word. */
+_Static_assert(sizeof((const uint8_t[])APPLIANCE_RELEASE_PK) ==
+    KEYS_SIGN_PK_LEN, "APPLIANCE_RELEASE_PK is not KEYS_SIGN_PK_LEN bytes");
 static const uint8_t	release_key[KEYS_SIGN_PK_LEN] = APPLIANCE_RELEASE_PK;
 static const uint8_t	*const release_pk = release_key;
 #else

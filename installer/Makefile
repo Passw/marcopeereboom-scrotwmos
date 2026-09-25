@@ -73,7 +73,8 @@ $(KEYSLIB): force-libkeys
 	cd ../lib/libkeys && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR))
 force-libkeys:
 
-# The key built in, by name: a change of RELEASE_KEY rebuilds swmtool.
+# The key built in: the stamp holds the keys themselves (release.mk), so a
+# change of RELEASE_KEY, or of a key under the same name, rebuilds swmtool.
 $(PROG).release: release-stamp | $(PROGDIR)
 	@$(RELEASE_STAMP_CMD)
 release-stamp:

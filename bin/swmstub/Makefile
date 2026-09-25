@@ -212,7 +212,8 @@ clean:
 	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/release.key
 
-# The keys built in, by name: a change of RELEASE_KEY rebuilds the key
+# The keys built in: the stamp holds the keys themselves (release.mk), so a
+# change of RELEASE_KEY, or of a key under the same name, rebuilds the key
 # objects.
 $(B)/release.key: release-stamp | $(B)
 	@$(RELEASE_STAMP_CMD)
