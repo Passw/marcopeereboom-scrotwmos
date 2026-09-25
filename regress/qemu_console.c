@@ -74,7 +74,9 @@
  * in argv order (a chord, a screendump, an env var typed then Enter, a dump
  * of all guest RAM, or a wait), then --shot.  The serial keeps draining into the log
  * meanwhile, so a caller can grep the dumped log for what the session
- * printed in reply (e.g. a lock verdict).
+ * printed in reply (e.g. a lock verdict).  A qemu that exits meanwhile (a
+ * powerdown, or a reset: qemu runs -no-reboot) is said on stderr, as one
+ * that exits before the marker is: a caller can prove the guest stayed up.
  *
  * --memdump F: QMP dump-guest-memory (paging off) to F, an ELF core of every
  * byte of guest RAM, for a test to scan for secrets.  qemu stops the guest
@@ -393,14 +395,15 @@ teardown_and_exit(int sig)
  * Read the guest's serial into the log for secs seconds.  The post-marker
  * phase (steps, hotplug, the settle before --shot) waits this way instead of
  * sleeping, so what the guest prints meanwhile lands in the dumped log.
+ * 1 when qemu closed the serial (it exited), else 0.
  */
-static void
+static int
 drain_serial(int fd, int secs)
 {
 	struct timespec	now, end;
 
 	if (clock_gettime(CLOCK_MONOTONIC, &end) != 0)
-		return;
+		return (0);
 	end.tv_sec += secs;
 	for (;;) {
 		fd_set		rfds;
@@ -418,10 +421,11 @@ drain_serial(int fd, int secs)
 		    FD_ISSET(fd, &rfds)) {
 			n = read(fd, hb, sizeof(hb));
 			if (n <= 0)
-				break;
+				return (1);
 			log_append(hb, (size_t)n);
 		}
 	}
+	return (0);
 }
 
 /*
@@ -445,8 +449,9 @@ check_type_env(const char *var)
  * One post-marker step, then 3s of serial drain so the session can react.
  * --type-env types an env var's value (a secret kept off argv, like
  * --send-env) then Enter; only [a-z0-9] are typed, each its own qcode.
+ * 1 when qemu closed the serial meanwhile (drain_serial), else 0.
  */
-static void
+static int
 run_step(const char *qmpsock, const struct step *s, int serial_fd)
 {
 	const char	*v, *c;
@@ -493,8 +498,8 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 	 * A powerdown drains until qemu exits (EOF), or at most 20 s; a wait
 	 * for as long as it says (a page loading, say).
 	 */
-	drain_serial(serial_fd, s->kind == STEP_POWER ? 20 :
-	    s->kind == STEP_WAIT ? s->secs : 3);
+	return (drain_serial(serial_fd, s->kind == STEP_POWER ? 20 :
+	    s->kind == STEP_WAIT ? s->secs : 3));
 }
 
 int
@@ -515,6 +520,7 @@ main(int argc, char **argv)
 	int		 usb_disk = 0, nvme_disk = 0, net = 0;
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
+	int		 closed = 0;
 	pid_t		 pid;
 	time_t		 deadline;
 	int		 status;
@@ -926,9 +932,9 @@ main(int argc, char **argv)
 	 * e.g. spawn an app in the container), then grab the framebuffer (--shot).
 	 * Best-effort -- neither ever fails the run. */
 	if (rc == 0 && pid > 0 && (shot != NULL || nsteps > 0 || hotplug)) {
-		drain_serial(outpipe[0], 3);	/* let the session come up */
+		closed = drain_serial(outpipe[0], 3); /* the session comes up */
 		for (i = 0; i < nsteps; i++)
-			run_step(qmpsock, &steps[i], outpipe[0]);
+			closed |= run_step(qmpsock, &steps[i], outpipe[0]);
 		if (hotplug) {
 			/*
 			 * Post-boot USB insertion: wait out the appliance's boot
@@ -940,22 +946,29 @@ main(int argc, char **argv)
 			const char	*ws = getenv("SWM_HP_WAIT");
 			int		 gw = ws != NULL ? atoi(ws) : 8;
 
-			if (gw > 0)
-				drain_serial(outpipe[0], gw); /* boot grace */
+			if (gw > 0)	/* boot grace */
+				closed |= drain_serial(outpipe[0], gw);
 			(void)qmp_command(qmpsock, "{\"execute\":\"device_add\","
 			    "\"arguments\":{\"driver\":\"usb-kbd\","
 			    "\"id\":\"hotkbd\",\"bus\":\"xhci0.0\"}}\n",
 			    "device_add");
-			drain_serial(outpipe[0], 6);
+			closed |= drain_serial(outpipe[0], 6);
 		}
 		if (shot != NULL) {
-			drain_serial(outpipe[0], settle); /* settle, then shot */
+			/* settle, then shot */
+			closed |= drain_serial(outpipe[0], settle);
 			if (qmp_screendump(qmpsock, shot) != 0)
 				fprintf(stderr,
 				    "qemu_console: screendump to %s failed\n", shot);
 		}
 	}
 
+	/* qemu closed the serial after the marker: it exited.  Reap it. */
+	if (closed && pid > 0) {
+		(void)waitpid(pid, &status, 0);
+		pid = -1;
+		child_exited = 1;
+	}
 	if (pid > 0) {
 		(void)kill(pid, SIGTERM);
 		for (i = 0; i < 50; i++) {
@@ -979,7 +992,7 @@ main(int argc, char **argv)
 	(void)fflush(stdout);
 	fprintf(stderr, "\nqemu_console: %s (answered %d prompt(s))\n",
 	    rc == 0 ? "reached marker" : "did NOT reach marker", answers);
-	if (rc != 0 && child_exited) {
+	if (child_exited) {
 		if (WIFEXITED(status))
 			fprintf(stderr, "qemu_console: qemu exited %d%s\n",
 			    WEXITSTATUS(status),
