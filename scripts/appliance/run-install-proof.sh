@@ -24,7 +24,8 @@
 #   (a VM), rescue -- on the NVMe disk.  The installer takes qemu's
 #   user-network lease and fetches the worlds' packages from the mirror
 #   (the one proof that needs the network).  It must say
-#   INSTALL OK and power off.
+#   INSTALL OK and power off: the kernel's "reboot: Power down", qemu's
+#   exit 0.
 # Phase 2: the full verifier (verify-appliance-usb.sh) on the disk it laid
 #   down: every slot through the stub, its world, its session, the lock,
 #   the IOMMU, the probes, the RAM scan, a wrong password refused.
@@ -55,7 +56,7 @@ OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 # The test passwords, in the verifier's slot order.
 export SWM_WPASS1=banana12 SWM_WPASS2=cherry12 SWM_WPASS3=decoy123 \
     SWM_WPASS4=rescue12
-export LD_PRELOAD=
+unset LD_PRELOAD
 
 die() { echo "run-install-proof: $*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || die "run as the user"
@@ -168,6 +169,12 @@ QPID=
 grep -a 'swm-install:' "$SERIAL" | tail -5
 grep -aq 'swm-install: INSTALL OK' "$SERIAL" ||
     die "phase 1: no INSTALL OK, qemu exit $_rc (see $SERIAL)"
+# And then the power-off, as media-init does it: the kernel powers down
+# (sysrq), and qemu ends on it cleanly.
+[ "$_rc" -eq 0 ] ||
+    die "phase 1: INSTALL OK, but qemu exited $_rc (see $SERIAL)"
+grep -aq 'reboot: Power down' "$SERIAL" ||
+    die "phase 1: INSTALL OK, but the kernel did not power down (see $SERIAL)"
 echo "run-install-proof: phase 1 PASS -- installed"
 
 echo "run-install-proof: phase 2 -- the full verifier on the installed disk"
