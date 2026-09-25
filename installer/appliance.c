@@ -172,8 +172,9 @@ appliance_media(const char *dir, struct appliance_media *m)
 		return (-1);
 	}
 	if (release_test)
-		warnx("the TEST release key (RFC 8032, its secret public): "
-		    "dev/regress only -- never ship this install");
+		warnx("the TEST release key (RFC 8032, its secret public), and "
+		    "the test probes in every world: dev/regress only -- never "
+		    "ship this install");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
 	    (m->agent = media_path(dir, APPLIANCE_AGENT)) == NULL ||
 	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL)
@@ -260,6 +261,37 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f, "program[cr]\t\t= chromium\n"
 		    "bind[cr]\t\t= MOD+Shift+c\n");
 	fprintf(f, "bind[poweroff]\t\t= XF86PowerOff\n");
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
+	/*
+	 * The test probes the full verifier drives (verify-appliance-usb.sh):
+	 * laid down only by a swmtool built with the TEST release key, which
+	 * says so at compile time and on every install -- a release build has
+	 * none.  The kernel log left on swmdata at poweroff; MOD+Shift+F9 what
+	 * the session sees mounted and whether its root takes a write;
+	 * MOD+Shift+F10 its resolver file, routes, a ping of the gateway and
+	 * the proof's qemu page; MOD+Shift+F11 a real name and page over TLS;
+	 * MOD+Shift+F12 that page in firefox.  Each into its home.
+	 */
+	fprintf(f,
+	    "boot_log\t\t= 1\n"
+	    "program[probe]\t\t= sh -c 'cat /proc/self/mountinfo > "
+	    "\"$HOME/mnt.probe\"; if touch /.probe 2>/dev/null; then echo "
+	    "root-rw; else echo root-ro; fi >> \"$HOME/mnt.probe\"'\n"
+	    "bind[probe]\t\t= MOD+Shift+F9\n"
+	    "program[netprobe]\t= sh -c '{ cat /etc/resolv.conf "
+	    "/proc/net/route; ping -c1 -W3 10.0.2.2; for i in 1 2 3 4 5 6 7 8 "
+	    "9 10; do curl -s -m 3 http://10.0.2.100/ && break; sleep 1; "
+	    "done; } > \"$HOME/net.probe\" 2>&1'\n"
+	    "bind[netprobe]\t\t= MOD+Shift+F10\n"
+	    "program[webprobe]\t= sh -c '{ getent hosts en.wikipedia.org; "
+	    "curl -sS -m 20 -o /dev/null -w \"%%{http_code}\\n\" "
+	    "https://en.wikipedia.org/wiki/Main_Page; } > \"$HOME/web.probe\" "
+	    "2>&1'\n"
+	    "bind[webprobe]\t\t= MOD+Shift+F11\n"
+	    "program[wiki]\t\t= firefox https://en.wikipedia.org/wiki/"
+	    "Main_Page\n"
+	    "bind[wiki]\t\t= MOD+Shift+F12\n");
+#endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
 	if (strcmp(ans->network, "dhcp") == 0)

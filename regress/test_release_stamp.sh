@@ -18,15 +18,16 @@
 # key in, and only a change does (lib/libkeys/release.mk).  swmtool, built
 # into a build tree of its own, with the TEST key, then none, then none
 # again, then the TEST key: each change rebuilds it and the binary says
-# which key it has; no change rebuilds nothing.  The stub, built with the
-# TEST key, then with none, refuses to build (#error) rather than keep the
-# key it had.
+# which key it has, and only the TEST key's carries the verifier's
+# probes; no change rebuilds nothing.  The stub, built with the TEST key,
+# then with none, refuses to build (#error) rather than keep the key it
+# had.
 #
 # usage: test_release_stamp.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=6
+PLAN=8
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/relstamp.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -52,10 +53,16 @@ says() { "$W/swmtool" install --dry-run -S "$W/sys" "$W/a.conf" 2>&1; }
 build test "$W/m1" && says | grep -q "the TEST release key" &&
     pass "swmtool with the TEST key says so" ||
     { cat "$W/m1"; fail "swmtool with the TEST key"; }
+grep -q "mnt\.probe" "$W/swmtool" &&
+    pass "the TEST key's swmtool carries the verifier's probes" ||
+    fail "the TEST key's swmtool has no probes"
 build "" "$W/m2" && compiled "$W/m2" &&
     says | grep -q "built with no release key" &&
     pass "RELEASE_KEY changed to none: rebuilt, and it has none" ||
     fail "a change to no key did not rebuild"
+! grep -q "mnt\.probe" "$W/swmtool" &&
+    pass "any other build carries no probe" ||
+    fail "a build without the TEST key carries the probes"
 build "" "$W/m3" && ! compiled "$W/m3" &&
     pass "RELEASE_KEY unchanged: nothing rebuilt" ||
     fail "an unchanged key rebuilt swmtool"

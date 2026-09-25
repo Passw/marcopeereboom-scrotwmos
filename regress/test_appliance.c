@@ -1105,6 +1105,25 @@ main(int argc, char **argv)
 	else
 		FAILM("a config is wrong");
 
+	/* This test is built with the TEST key: the verifier's probes. */
+	TEST("the TEST key's build lays the verifier's probes, as the stick");
+	ok = 1;
+	for (i = 0; ok && i < b.app.nslot; i++)
+		ok = strstr(b.app.conf[i], "boot_log\t\t= 1\n") &&
+		    strstr(b.app.conf[i], "bind[probe]\t\t= MOD+Shift+F9\n") &&
+		    strstr(b.app.conf[i], "bind[netprobe]\t\t= MOD+Shift+F10\n") &&
+		    strstr(b.app.conf[i], "bind[webprobe]\t\t= MOD+Shift+F11\n") &&
+		    strstr(b.app.conf[i], "bind[wiki]\t\t= MOD+Shift+F12\n") &&
+		    strstr(b.app.conf[i], "> \"$HOME/mnt.probe\"; if touch "
+		    "/.probe") &&
+		    strstr(b.app.conf[i], "curl -s -m 3 http://10.0.2.100/") &&
+		    strstr(b.app.conf[i], "-w \"%{http_code}\\n\" https://") !=
+		    NULL;
+	if (ok)
+		PASS();
+	else
+		FAILM("a probe is missing or not the stick's");
+
 	TEST("each slot's config parses: its keys, its binds' key names");
 	{
 		char	cmd[4096], nm[32];
