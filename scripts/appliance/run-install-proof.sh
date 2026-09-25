@@ -77,7 +77,7 @@ SERIAL="$OUTDIR/install.serial"
 QPID=
 TPID=
 cleanup() {
-	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null
+	[ -z "$QPID" ] || kill "$QPID" 2>/dev/null || true
 	if [ "$KEEP_DISK" = 1 ]; then
 		rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log"
 		echo "run-install-proof: the target disk is kept: $DISK"

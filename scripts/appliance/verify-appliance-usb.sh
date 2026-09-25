@@ -132,7 +132,7 @@ esp_small() {
 	sudo -n sh -eu -s -- "$IMG" "$W/esp" "$(id -u)" <<'EOS'
 L=$(losetup -f --show -r -P "$1")
 M=$(mktemp -d /var/tmp/swm-usb-espro.XXXXXX)
-trap 'umount "$M" 2>/dev/null; rmdir "$M"; losetup -d "$L"' EXIT
+trap 'umount "$M" 2>/dev/null || :; rmdir "$M" || :; losetup -d "$L"' EXIT
 n=0
 while [ ! -e "${L}p1" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 mount -o ro "${L}p1" "$M"

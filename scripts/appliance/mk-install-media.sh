@@ -66,9 +66,11 @@ done
 LOOP= MNT= SIGNED=
 cleanup() {
 	[ -z "$SIGNED" ] || rm -rf "$SIGNED"
-	[ -n "$MNT" ] && { umount "$MNT" 2>/dev/null; rmdir "$MNT"; }
-	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null
-	return 0
+	if [ -n "$MNT" ]; then
+		umount "$MNT" 2>/dev/null || true
+		rmdir "$MNT" || true
+	fi
+	[ -z "$LOOP" ] || losetup -d "$LOOP" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP

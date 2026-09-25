@@ -31,7 +31,7 @@ MNT=$(mktemp -d /tmp/voidbase.XXXXXX)
 
 [ "$(id -u)" -eq 0 ] || { echo "mk-void-base: run as root" >&2; exit 1; }
 
-cleanup() { mountpoint -q "$MNT" && umount "$MNT"; rmdir "$MNT" 2>/dev/null || true; }
+cleanup() { mountpoint -q "$MNT" && umount "$MNT" || true; rmdir "$MNT" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 echo "mk-void-base: fresh $SIZE XFS image -> $OUT_IMG"

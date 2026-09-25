@@ -48,7 +48,7 @@ rm -f "$OUTDIR/serial" "$OUTDIR"/*.png
 W=$(mktemp -d /var/tmp/swm-media-shot.XXXXXX)
 QPID=
 cleanup() {
-	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null
+	[ -z "$QPID" ] || kill "$QPID" 2>/dev/null || true
 	rm -rf "$W"
 }
 trap cleanup EXIT

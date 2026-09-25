@@ -37,7 +37,7 @@ MNT=$(mktemp -d /tmp/kaboodle.XXXXXX)
 [ "$(id -u)" -eq 0 ] || { echo "mk-mode-guest: must run as root" >&2; exit 1; }
 [ -f "$SRC_IMG" ] || { echo "mk-mode-guest: no source image $SRC_IMG" >&2; exit 1; }
 
-cleanup() { mountpoint -q "$MNT" && umount "$MNT"; rmdir "$MNT" 2>/dev/null || true; }
+cleanup() { mountpoint -q "$MNT" && umount "$MNT" || true; rmdir "$MNT" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 echo "mk-mode-guest: copying $SRC_IMG -> $OUT_IMG"
