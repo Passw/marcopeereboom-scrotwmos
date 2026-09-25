@@ -39,6 +39,9 @@
  */
 #define INSTALL_PASSPHRASE_MIN	8
 
+/* The smallest swap there is: an answer asks for none, or at least this. */
+#define INSTALL_SWAP_MIN_MIB	256
+
 /*
  * The answer file: flat key = value, the config idiom (lib/libswm's
  * conf_lex), resolved against the survey.  keyboard, disk and timezone
@@ -206,28 +209,38 @@ int	plan_compute(const struct install_answer *ans, const char *disk,
 
 /*
  * The appliance's disk (a dom0 with worlds): an ESP of esp_mib, a swap
- * partition of swap_mib when there is one (0: none), swmdata the rest;
- * and the old partition 1 to shred first, shred_start and shred_len in
- * 512-byte sectors (len 0: none).
+ * partition of swap_mib when there is one (0: none), swmdata the rest,
+ * and each one's name, made once here and used everywhere.
  */
 struct appliance_disk {
-	unsigned long		 esp_mib;
-	unsigned long		 swap_mib;
-	unsigned long long	 shred_start;
-	unsigned long long	 shred_len;
+	unsigned long	 esp_mib;
+	unsigned long	 swap_mib;
+	char		*esp;		/* partition 1 */
+	char		*swap;		/* partition 2, or NULL */
+	char		*swmdata;	/* partition 3 (2 with no swap) */
+};
+
+/* The appliance's steps in C, each call(arg), and what the last does. */
+struct appliance_calls {
+	int		(*shred)(void *);	/* the old p1 zeroed */
+	int		(*parts)(void *);	/* proved; ESP zeroed */
+	int		(*laydown)(void *);	/* worlds, stub last */
+	void		 *arg;
+	const char	 *what;
 };
 
 /*
- * The appliance's plan onto a disk: one embedded script lays the disk out
- * as d says -- the old partition 1 shredded, the GPT written, the swap
- * partition filled with ciphertext under a key thrown away, the ESP zeroed
- * and made vfat, swmdata left bare -- then call(arg), labelled what, lays
- * the rest down in C (appliance_laydown: provision, keys.wrap, the stub
- * last).  plan is zeroed first.  Pure, as plan_compute: 0, or err(3).
+ * The appliance's plan onto a disk, as d says: c->shred zeroes the old
+ * partition 1 (an old install's keys.wrap and sealed disk key: sfdisk and
+ * mkfs erase signatures only); one embedded script writes the GPT; c->parts
+ * proves each new partition the held disk's, where d puts it, before any
+ * is written, and zeroes the ESP; one script makes the ESP vfat and fills
+ * swap with ciphertext under a key thrown away; c->laydown lays the rest
+ * down (provision, keys.wrap, the stub last).  swmdata is left bare for
+ * provision.  plan is zeroed first.  Pure, as plan_compute: 0, or err(3).
  */
 int	plan_appliance(const char *disk, const struct appliance_disk *d,
-	    const char *what, int (*call)(void *), void *arg,
-	    struct plan *plan);
+	    const struct appliance_calls *c, struct plan *plan);
 
 /* Print the plan, one step per line, the way --dry-run shows it. */
 void	plan_render(const struct plan *plan, FILE *out);
@@ -329,30 +342,36 @@ int	disk_is_loop(const char *path);
 int	disk_is_block(const char *path);
 
 /*
- * The kernel's word on a real disk: an exclusive open must succeed --
- * EBUSY while anything holds the disk or a partition of it -- and then the
- * disk is held, plain and flock()ed, until the caller closes the fd: it
- * cannot go and its name be given to another, and udev leaves its table
- * alone.  The fd, or -1 with the reason on stderr.  The install gate asks
- * it last, just before it writes.
+ * The kernel's word on a real disk: it is still the disk the gates passed
+ * (its diskseq is seq, read by disk_seq when it was chosen), an exclusive
+ * open must succeed -- EBUSY while anything holds the disk or a partition
+ * of it -- and then the disk is held, plain, until the caller closes the
+ * fd: it cannot go and its name be given to another.  With lock it is
+ * flock()ed too, and udev skips its events meanwhile.  The fd, or -1 with
+ * the reason on stderr.  The install gate asks it last, just before it
+ * writes.
  */
-int	disk_claim(const char *path);
+int	disk_claim(const char *path, unsigned long long seq, int lock);
 /*
  * Is part partition n of the disk held open as diskfd, by the kernel
- * (sysfs: its number, and its parent's device number)?  1 if so.
+ * (sysfs: its number, and its parent's device number), starting at start
+ * and size long (512-byte sectors; size 0: any)?  1 if so.
  */
-int	disk_part_of(int diskfd, const char *part, int n);
+int	disk_part_of(int diskfd, const char *part, int n,
+	    unsigned long long start, unsigned long long size);
 /*
  * The size in bytes of the disk /dev/<name> at path, read where
  * disk_resolve read it: sysroot (NULL: /sys/block).  0 if unknown.
  */
 unsigned long long	disk_bytes(const char *sysroot, const char *path);
+/* Its diskseq, read the same way; 0 if unknown. */
+unsigned long long	disk_seq(const char *sysroot, const char *path);
 /*
- * The extent of part, partition 1 of disk by the kernel (as
- * disk_part_of), in 512-byte sectors (sysfs start, size): 0, or -1 when
- * part is not disk's partition 1.
+ * The extent of part, partition 1 of the disk held open as diskfd by the
+ * kernel (as disk_part_of), in 512-byte sectors (sysfs start, size): 0, or
+ * -1 when part is not its partition 1.
  */
-int	disk_part_extent(const char *disk, const char *part,
+int	disk_part_extent(int diskfd, const char *part,
 	    unsigned long long *start, unsigned long long *size);
 
 /* Where the target is assembled, and the provisioning script. */

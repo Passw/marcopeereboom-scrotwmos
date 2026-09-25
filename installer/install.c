@@ -202,6 +202,7 @@ cmd_install(int argc, char **argv)
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 encrypt, have_plan = 0, rc = 1, worlds;
 	int			 diskfd = -1;
+	unsigned long long	 diskseq = 0;
 
 	memset(&app, 0, sizeof(app));
 
@@ -294,6 +295,8 @@ cmd_install(int argc, char **argv)
 	if ((disk = disk_resolve(ans.disk, force, sysroot,
 	    sysroot != NULL ? "/dev/null" : NULL)) == NULL)
 		goto out;
+	/* Which disk the gates passed, by the kernel: the claim holds it. */
+	diskseq = disk_seq(sysroot, disk);
 
 	/*
 	 * SWM_BITS / SWM_TARGET are test hooks and only honoured when the
@@ -354,6 +357,7 @@ cmd_install(int argc, char **argv)
 		 * device only, as SWM_BITS, and said aloud when they are.
 		 */
 		struct appliance_target	 t;
+		struct appliance_calls	 calls;
 		char			*rel = exe_near("../release");
 		char			*self = exe_near(NULL);
 		char			 what[160];
@@ -388,8 +392,12 @@ cmd_install(int argc, char **argv)
 		(void)snprintf(what, sizeof(what), "lay the worlds down: "
 		    "%zu worlds, %zu slots, %zu images, keys.wrap, the stub last",
 		    app.in.nworld, app.nslot, app.in.nimage);
-		if (plan_appliance(disk, &app.layout, what, appliance_laydown,
-		    &app, &plan) != 0)
+		calls.shred = appliance_shred;
+		calls.parts = appliance_parts;
+		calls.laydown = appliance_laydown;
+		calls.arg = &app;
+		calls.what = what;
+		if (plan_appliance(disk, &app.layout, &calls, &plan) != 0)
 			goto out;
 	} else if (plan_compute(&ans, disk, target, bits, passphrase,
 	    luks_uuid, &plan) != 0)
@@ -443,11 +451,13 @@ cmd_install(int argc, char **argv)
 		 * answer file; and everything provision will check, checked
 		 * now, before the disk is claimed or touched.
 		 */
-	} else if ((diskfd = disk_claim(disk)) < 0) {
+	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0) {
 		/*
-		 * The kernel holds it: in use in a way sysfs did not show.
-		 * Claimed last, just before it is written, and held -- open
-		 * and locked -- until the install ends.
+		 * Not the disk the gates passed, or the kernel holds it: in
+		 * use in a way sysfs did not show.  Claimed last, just before
+		 * it is written, and held until the install ends; the
+		 * appliance's locked too, so udev leaves it be -- byol's not,
+		 * since its boot finds its root through udev's links.
 		 */
 	} else {
 		app.diskfd = diskfd;

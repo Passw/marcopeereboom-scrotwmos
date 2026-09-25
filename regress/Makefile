@@ -196,7 +196,7 @@ $(B)/test_provision: test_provision.c ../installer/provision.c ../installer/exec
 include ../lib/libkeys/release.mk
 APPLIANCE_TEST_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)' -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c
-$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
+$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test swmtool-nokey
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 # Helpers for the dataplane isolation test (test_net_isolation.sh, root).
@@ -466,6 +466,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
 	@sh test_plan_gen.sh
+	@echo ""
+	@echo "=== Running release key stamp test (a key change rebuilds) ==="
+	@sh test_release_stamp.sh
 	@echo ""
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
@@ -740,6 +743,11 @@ check-musl-vmm:
 swmtool-test:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test PROG=$(abspath $(B))/swmtool-test
 
+# swmtool built with no release key, which must lay no appliance down: its
+# own name, so the test never depends on how the tree's swmtool was built.
+swmtool-nokey:
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
+
 check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk swmtool-test
 	@echo "=== Running disk selection tests as root (the kernel claim) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_disk
@@ -802,4 +810,4 @@ clean:
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 
-.PHONY: swmtool-test check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean
+.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz clean

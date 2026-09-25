@@ -177,7 +177,8 @@ v_yesno(const char *s)
 
 /*
  * swap (a dom0 with worlds): "auto" (RAM at install, and a tenth, capped),
- * "none", or a size: digits and M or G, 1 to 6 digits.
+ * "none", or a size: digits and M or G, 1 to 6 digits, at least
+ * INSTALL_SWAP_MIN_MIB.
  */
 static int
 v_swap(const char *s)
@@ -188,8 +189,11 @@ v_swap(const char *s)
 		return (0);
 	for (n = 0; s[n] >= '0' && s[n] <= '9'; n++)
 		;
-	return (n >= 1 && n <= 6 && s[0] != '0' &&
-	    (s[n] == 'M' || s[n] == 'G') && s[n + 1] == '\0' ? 0 : -1);
+	if (n < 1 || n > 6 || s[0] == '0' || (s[n] != 'M' && s[n] != 'G') ||
+	    s[n + 1] != '\0')
+		return (-1);
+	return (s[n] == 'M' && strtoul(s, NULL, 10) < INSTALL_SWAP_MIN_MIB ?
+	    -1 : 0);
 }
 
 /* session: which default session bits.sh generates -- "host" or "container". */

@@ -179,8 +179,10 @@ appliance_media(const char *dir, struct appliance_media *m)
 	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL)
 		goto out;
 	if (lstat(m->stub, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-	    sb.st_size == 0) {
-		warnx("%s: the stub is not there", m->stub);
+	    sb.st_size == 0 || (unsigned long long)sb.st_size >
+	    KEYS_BOOT_BLOB_MAX) {
+		warnx("%s: the stub is not there (a file of 1 to %lu bytes)",
+		    m->stub, KEYS_BOOT_BLOB_MAX);
 		goto out;
 	}
 	m->stubsize = (size_t)sb.st_size;
@@ -380,19 +382,17 @@ label_of(const char *name, const char *suffix)
 /*
  * The disk's layout, a->layout: the ESP (sized for the slots), swap as the
  * answer says (auto: RAM and a tenth, rounded up to a GiB, at most an
- * eighth of the disk, none under APPLIANCE_SWAP_MIN_MIB; a size given
- * under it is refused), swmdata the rest, which must hold
- * APPLIANCE_SWMDATA_MIN_BYTES; the partitions' names; and the
- * old partition 1, if there is one, to shred -- an old install's ESP, its
- * keys.wrap and sealed disk key.  0, or -1.
+ * eighth of the disk, none under INSTALL_SWAP_MIN_MIB; a size, which the
+ * answer's rule holds to that floor), swmdata the rest, which must hold
+ * APPLIANCE_SWMDATA_MIN_BYTES; and the partitions' names.  0, or -1.
  */
 static int
 layout_of(const struct install_answer *ans, const struct appliance_target *t,
     struct appliance *a)
 {
 	const unsigned long long	mib = 1ULL << 20, gib = 1ULL << 30;
-	unsigned long long		swap, used, start, len;
-	char				*p1, *end;
+	unsigned long long		swap, used;
+	char				*end;
 
 	a->layout.esp_mib = appliance_esp_mib(a);
 	if (strcmp(ans->swap, "none") == 0)
@@ -404,16 +404,10 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 			swap = gib;
 		if (swap > t->disk_bytes / 8)
 			swap = t->disk_bytes / 8 / mib * mib;
-		if (swap < APPLIANCE_SWAP_MIN_MIB * mib)
+		if (swap < INSTALL_SWAP_MIN_MIB * mib)
 			swap = 0;
-	} else {
+	} else
 		swap = strtoull(ans->swap, &end, 10) * (*end == 'G' ? gib : mib);
-		if (swap < APPLIANCE_SWAP_MIN_MIB * mib) {
-			warnx("swap %s: under %d MiB (none: swap = none)",
-			    ans->swap, APPLIANCE_SWAP_MIN_MIB);
-			return (-1);
-		}
-	}
 	a->layout.swap_mib = (unsigned long)(swap / mib);
 	/* A MiB before the ESP, and one for the backup GPT at the end. */
 	used = 2 * mib + a->layout.esp_mib * mib + swap;
@@ -423,17 +417,9 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 		    t->disk_bytes / mib, a->layout.esp_mib, a->layout.swap_mib);
 		return (-1);
 	}
-	a->espdev = part_name(t->disk, 1);
-	a->swapdev = swap != 0 ? part_name(t->disk, 2) : NULL;
-	a->swmdata = part_name(t->disk, swap != 0 ? 3 : 2);
-	p1 = part_name(t->disk, 1);
-	if (disk_part_extent(t->disk, p1, &start, &len) == 0) {
-		if (len * 512 > APPLIANCE_SHRED_MAX_BYTES)
-			len = APPLIANCE_SHRED_MAX_BYTES / 512;
-		a->layout.shred_start = start;
-		a->layout.shred_len = len;
-	}
-	free(p1);
+	a->layout.esp = part_name(t->disk, 1);
+	a->layout.swap = swap != 0 ? part_name(t->disk, 2) : NULL;
+	a->layout.swmdata = part_name(t->disk, swap != 0 ? 3 : 2);
 	return (0);
 }
 
@@ -553,7 +539,7 @@ appliance_compute(const struct install_answer *ans,
 	a->in.esp = a->esp;
 	a->in.worlds = a->world;
 	a->in.nworld = ans->nworld;
-	a->in.swmdata = a->swmdata;
+	a->in.swmdata = a->layout.swmdata;
 	a->in.images = a->image;
 	return (0);
 }
@@ -691,7 +677,7 @@ passwords_tty(struct appliance *a)
 	size_t	 n;
 	int	 same;
 
-	/* No stdio buffer keeps what is typed: only getline's, wiped. */
+	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (n = 0; n < a->nslot; n++) {
 		for (;;) {
@@ -747,23 +733,117 @@ appliance_passwords(struct appliance *a, const char *file, int batch)
 	return (0);
 }
 
-unsigned long
-appliance_esp_mib(const struct appliance *a)
+/*
+ * The ESP for a stub of stub bytes and nslot slots, each with a signed
+ * image of image bytes and its config sealed, and nworld worlds, each with
+ * its disk and home keys sealed, and keys.wrap: a quarter again for the
+ * filesystem, in MiB rounded up, and never under APPLIANCE_ESP_MIN_MIB.
+ */
+static unsigned long
+esp_mib(unsigned long long stub, unsigned long long image,
+    unsigned long long nslot, unsigned long long nworld)
 {
 	unsigned long long	b;
 
-	/*
-	 * The stub, and per slot its signed image and config sealed, per
-	 * world its disk and home keys sealed, keys.wrap: a quarter again for
-	 * the filesystem, rounded up, and never under APPLIANCE_ESP_MIN_MIB.
-	 */
-	b = a->media.stubsize + (unsigned long long)a->nslot *
-	    (a->media.imagelen + KEYS_CONFIG_MAX + 2 * KEYS_BLOB_OVERHEAD) +
-	    (unsigned long long)a->in.nworld * 2 * (KEYS_HOME_KEY_LEN +
-	    KEYS_BLOB_OVERHEAD) + KEYS_WRAP_WIRE_LEN;
+	b = stub + nslot * (image + KEYS_CONFIG_MAX + 2 * KEYS_BLOB_OVERHEAD) +
+	    nworld * 2 * (KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD) +
+	    KEYS_WRAP_WIRE_LEN;
 	b = (b + b / 4 + (1ULL << 20) - 1) >> 20;
 	return (b < APPLIANCE_ESP_MIN_MIB ? APPLIANCE_ESP_MIN_MIB :
 	    (unsigned long)b);
+}
+
+unsigned long
+appliance_esp_mib(const struct appliance *a)
+{
+	return (esp_mib(a->media.stubsize, a->media.imagelen, a->nslot,
+	    a->in.nworld));
+}
+
+/*
+ * Zero bytes of the block device fd from off: BLKZEROOUT, the kernel's own
+ * (no tool).  0, or -1 said.
+ */
+static int
+zero_out(int fd, const char *what, unsigned long long off,
+    unsigned long long bytes)
+{
+	uint64_t	range[2] = { off, bytes };
+
+	if (bytes != 0 && ioctl(fd, BLKZEROOUT, range) != 0) {
+		warn("zero %s", what);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+appliance_shred(void *arg)
+{
+	struct appliance	*a = arg;
+	unsigned long long	 start, len, cap;
+	char			 self[32];
+	int			 fd, rc;
+
+	/*
+	 * The held disk's partition 1, by the kernel, before the new table
+	 * replaces it; none, nothing to shred.  Up to the largest ESP this
+	 * installer lays down (every slot, every blob at its cap): an old
+	 * install's ESP, not whatever another system put first.
+	 */
+	if (disk_part_extent(a->diskfd, a->layout.esp, &start, &len) != 0)
+		return (0);
+	cap = (unsigned long long)esp_mib(KEYS_BOOT_BLOB_MAX,
+	    KEYS_BOOT_BLOB_MAX, KEYS_MAX_SLOTS, KEYS_MAX_SLOTS) << 20;
+	if (len * 512 > cap)
+		len = cap / 512;
+	/* Written through the held disk itself, not a name. */
+	(void)snprintf(self, sizeof(self), "/proc/self/fd/%d", a->diskfd);
+	if ((fd = open(self, O_WRONLY | O_CLOEXEC)) < 0) {
+		warn("%s", a->disk);
+		return (-1);
+	}
+	rc = zero_out(fd, "the old partition 1", start * 512, len * 512);
+	(void)close(fd);
+	return (rc);
+}
+
+int
+appliance_parts(void *arg)
+{
+	struct appliance	*a = arg;
+	unsigned long long	 esp = a->layout.esp_mib * 2048ULL;
+	unsigned long long	 swap = a->layout.swap_mib * 2048ULL;
+	uint64_t		 bytes;
+	int			 fd, rc;
+
+	/*
+	 * Each new partition the held disk's, by the kernel, and where the
+	 * layout put it (in sectors; the ESP from 1 MiB): a table the
+	 * kernel did not re-read keeps the old ones' numbers and names, and
+	 * nothing may be written to those.
+	 */
+	if (!disk_part_of(a->diskfd, a->layout.esp, 1, 2048, esp) ||
+	    (a->layout.swap != NULL && !disk_part_of(a->diskfd,
+	    a->layout.swap, 2, 2048 + esp, swap)) ||
+	    !disk_part_of(a->diskfd, a->layout.swmdata, a->layout.swap !=
+	    NULL ? 3 : 2, 2048 + esp + swap, 0)) {
+		warnx("%s: its partitions are not the ones laid out", a->disk);
+		return (-1);
+	}
+	/* The whole ESP zeroed: what an old install left in it is gone. */
+	if ((fd = open(a->layout.esp, O_WRONLY | O_EXCL | O_CLOEXEC)) < 0) {
+		warn("%s", a->layout.esp);
+		return (-1);
+	}
+	if (ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
+		warn("the size of %s", a->layout.esp);
+		(void)close(fd);
+		return (-1);
+	}
+	rc = zero_out(fd, a->layout.esp, 0, bytes);
+	(void)close(fd);
+	return (rc);
 }
 
 int
@@ -790,17 +870,10 @@ appliance_laydown(void *arg)
 		warn("a mount namespace of its own");
 		return (-1);
 	}
-	/* The partitions just made are the held disk's, by the kernel. */
-	if (!disk_part_of(a->diskfd, a->espdev, 1) ||
-	    (a->swapdev != NULL && !disk_part_of(a->diskfd, a->swapdev, 2)) ||
-	    !disk_part_of(a->diskfd, a->swmdata, a->swapdev != NULL ? 3 : 2)) {
-		warnx("%s: its partitions are not the ones laid out", a->disk);
-		return (-1);
-	}
 	/* Every image thin, as large as swmdata: nothing reserved. */
-	if ((fd = open(a->swmdata, O_RDONLY | O_CLOEXEC)) < 0 ||
+	if ((fd = open(a->layout.swmdata, O_RDONLY | O_CLOEXEC)) < 0 ||
 	    ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
-		warn("the size of %s", a->swmdata);
+		warn("the size of %s", a->layout.swmdata);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
@@ -811,9 +884,9 @@ appliance_laydown(void *arg)
 		a->image[i].bytes = bytes;
 	if (mkdirs(a->esp, 0755) != 0)
 		return (-1);
-	if (mount(a->espdev, a->esp, "vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC,
-	    NULL) != 0) {
-		warn("mount %s", a->espdev);
+	if (mount(a->layout.esp, a->esp, "vfat", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL) != 0) {
+		warn("mount %s", a->layout.esp);
 		return (-1);
 	}
 	/*
@@ -836,16 +909,21 @@ appliance_laydown(void *arg)
 	if (rc != 0 && made)
 		(void)unlink(boot);
 	if (umount2(a->esp, UMOUNT_NOFOLLOW) != 0) {
+		/* Still mounted: the stub goes, the install failed. */
 		warn("umount %s", a->esp);
+		if (made)
+			(void)unlink(boot);
 		return (-1);
 	}
 	/*
 	 * vfat has no sync_fs: what the unmount wrote (the directories, the
 	 * FAT, the clean bit) reaches the disk only with a flush of the
-	 * device itself.
+	 * device itself.  A flush that fails leaves the stub unknown to be
+	 * on the disk or not: the install is failed, said so.
 	 */
-	if ((fd = open(a->espdev, O_RDONLY | O_CLOEXEC)) < 0 || fsync(fd) != 0) {
-		warn("flush %s", a->espdev);
+	if ((fd = open(a->layout.esp, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    fsync(fd) != 0) {
+		warn("flush %s", a->layout.esp);
 		rc = -1;
 	}
 	if (fd >= 0)
@@ -860,12 +938,15 @@ appliance_ram(void)
 	char			line[128];
 	FILE			*f;
 
-	if ((f = fopen("/proc/meminfo", "r")) == NULL)
-		return (0);
-	while (fgets(line, sizeof(line), f) != NULL)
-		if (sscanf(line, "MemTotal: %llu kB", &kb) == 1)
-			break;
-	(void)fclose(f);
+	if ((f = fopen("/proc/meminfo", "r")) != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL)
+			if (sscanf(line, "MemTotal: %llu kB", &kb) == 1)
+				break;
+		(void)fclose(f);
+	}
+	if (kb == 0)
+		warnx("the machine's RAM is unknown (/proc/meminfo): swap, if "
+		    "auto, is the least");
 	return (kb * 1024);
 }
 
@@ -905,9 +986,9 @@ appliance_free(struct appliance *a)
 	}
 	free(a->disk);
 	free(a->esp);
-	free(a->espdev);
-	free(a->swapdev);
-	free(a->swmdata);
+	free(a->layout.esp);
+	free(a->layout.swap);
+	free(a->layout.swmdata);
 	free(a->media.stub);
 	free(a->media.agent);
 	free(a->media.image);

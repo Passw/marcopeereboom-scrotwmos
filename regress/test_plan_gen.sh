@@ -33,7 +33,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=30
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -171,6 +171,24 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
+
+# --- a password at ask_secret's cap (crypt's) is taken; one past, refused -
+_pw511=$(printf '%511s' '' | tr ' ' a)
+_pw512="${_pw511}a"
+printf '%s\n' byol "" "" u "$_pw511" "$_pw511" "" "" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap511.in"
+wizard "$W/cap511.in" "$W/cap511.out" "$W/cap511.plan"
+[ "$_rc" = 0 ] && grep -q "^password_hash  = \\\$6\\\$" "$W/cap511.plan" &&
+    pass "a password of 511 characters, the cap (crypt), is taken" ||
+    { show "$W/cap511.out"; fail "a 511-character password was refused"; }
+printf '%s\n' byol "" "" u "$_pw512" "$_pw512" "" "" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap512.in"
+wizard "$W/cap512.in" "$W/cap512.out" "$W/cap512.plan"
+[ "$_rc" != 0 ] &&
+    grep -q "longer than 511 characters: refused" "$W/cap512.out" &&
+    [ ! -e "$W/cap512.plan" ] &&
+    pass "a password past the cap is refused, and no plan is written" ||
+    { show "$W/cap512.out"; fail "a 512-character password was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 printf '%s\n' "" "" "" "" yes "" "" "" "" a b "" "" done \

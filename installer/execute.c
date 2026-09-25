@@ -41,11 +41,11 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Write the whole buffer to fd, retrying short and interrupted writes. */
 /* A tool's whole environment: the fixed PATH, nothing inherited. */
 static char		tool_env_path[] = "PATH=" INSTALL_EXEC_PATH;
 static char *const	tool_envp[] = { tool_env_path, NULL };
 
+/* Write the whole buffer to fd, retrying short and interrupted writes. */
 static int
 write_all(int fd, const char *buf, size_t len)
 {
@@ -288,7 +288,6 @@ plan_execute(struct plan *p)
 	return (0);
 }
 
-
 int
 run_tool(const char *desc, const char *const argv[], char *input)
 {
@@ -365,10 +364,16 @@ mkdirs(const char *path, mode_t mode)
 			*p = '\0';
 		else
 			p = NULL;
-		if ((mkdir(buf, mode) != 0 && errno != EEXIST) ||
-		    stat(buf, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
-			warnx("mkdir %s: not a directory, or %s", buf,
-			    strerror(errno));
+		if (mkdir(buf, mode) != 0 && errno != EEXIST) {
+			warn("mkdir %s", buf);
+			return (-1);
+		}
+		if (stat(buf, &sb) != 0) {
+			warn("%s", buf);
+			return (-1);
+		}
+		if (!S_ISDIR(sb.st_mode)) {
+			warnx("%s: not a directory", buf);
 			return (-1);
 		}
 		if (p == NULL)

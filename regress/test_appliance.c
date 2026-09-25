@@ -19,57 +19,68 @@
  * `swmtool install' running it.
  *
  * Without root:
- *   - the release directory is read, and refused when a part is missing or
- *     wrong: no stub, an agent that is not executable, a key not 32 bytes,
- *     a keymap that is not a layout, an image with no room for a signature;
+ *   - the release directory is read, and refused when a part is missing,
+ *     wrong or a link: no stub, an empty or oversize one, an agent that is
+ *     not executable, a keymap that is not a layout, an image with no room
+ *     for a signature or over the cap; an image not signed by the release
+ *     key is refused by provision_check;
  *   - an answer of three worlds (A/B, rescue, a decoy VM) makes four
  *     slots and six images: a root per slot (ab.a, ab.b, rescue, orchid),
  *     a home per container world (ab.home, rescue.home), each with its
- *     fill, a container root's saying home, the VM's nohome; each slot's
- *     config names its own root, a container its home and agent, the VM
- *     swm-vmm and no home, and the compositor's own parser takes it; a
- *     program is bound only when its set is there; hotplug and dhcp follow
- *     the answer, and are absent when it says no;
+ *     fill, a container root's saying home, the VM's nohome, and swmtool
+ *     fill root takes that argv; each slot's config names its own root, a
+ *     container its home and agent, the VM swm-vmm and no home, and parses
+ *     (conf_check: its keys, its binds' key names); a program is bound only
+ *     when its set is there; hotplug and dhcp follow the answer;
  *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at most
  *     an eighth of the disk, none under 256 MiB), none, or sized, as
- *     partition 2 with swmdata after it; refused, a swap under 256 MiB and
- *     a disk with no room for swmdata; the ESP at its floor, and past it
- *     for a large image;
+ *     partition 2 with swmdata after it; a disk with just room taken, one
+ *     MiB less and a swap under 256 MiB refused; the ESP at its floor, and
+ *     past it (within bounds) for a large image;
  *   - refused: a keyboard other than the media's, a zone other than UTC,
  *     a plain-http repo (a local one is taken), more slots than keys.wrap
- *     holds;
+ *     holds (eight taken);
  *   - the passwords file: taken, bound by name in any order; refused when
  *     readable by others, when a slot has none, when a name is unknown or
  *     given twice, when a line is not "username password" -- and no
- *     refusal names a username; --batch with no file refused;
- *     provision_check refuses a short password;
- *   - the plan is the disk script (the old partition 1 shredded, swap or
- *     none) in a clean environment, and the one call;
+ *     refusal names a username or a password; --batch with no file
+ *     refused; provision_check refuses a short password;
+ *   - the plan: the old partition 1 shredded (C), the GPT (a script that
+ *     writes nothing else), the partitions proved and the ESP zeroed (C),
+ *     the ESP vfat and swap filled (a script whose mapping closes however
+ *     it ends, run with stand-in tools), the lay-down (C); the scripts in
+ *     a clean environment;
  *   - a root's own files, laid under its root fd: the locale, the fonts,
  *     foot, the resolver file (a link there kept), the root 0755,
- *     .old_root, the home's mount point only with a home, the agent; a
- *     link in the image never sends a write out of it;
+ *     .old_root, the home's mount point only with a home, the agent, and
+ *     the locale line enabled in libc-locales; a link in the image never
+ *     sends a write out of it, and a planted link, FIFO or oversize
+ *     locale file is refused;
  *   - swmtool: built with no release key it refuses; a test hook is not
  *     honoured on a disk that is not a loop device, the release beside the
- *     binary is read; a dry run with worlds renders the plan; --passwords
- *     with no worlds is refused.
+ *     binary is read; a dry run with worlds renders the plan and no
+ *     password; --passwords with no worlds is refused.
  * As root, on a loop disk (a sparse file), `swmtool install --batch':
  *   - each refusal before the disk -- a short password, a passwords file
  *     others can read, another keyboard, a broken signature, a disk the
  *     kernel holds -- leaves the disk as it was, zeros;
  *   - a fill that fails leaves no keys.wrap and no stub on the ESP, and no
  *     mapping;
- *   - the install: the stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is
- *     partition 2, filled; each slot's credential unwraps its world's
- *     master and opens its sealed config, whose hostname is the answer's
- *     and whose image is its own root; the disk key opens swmdata; the six
- *     images are there, each thin and as large as swmdata; each root opens
- *     with keys_data_key(master, label) and holds its fill's mark; the
- *     home opens with its home key, is the session uid's, 0700, with
- *     /etc/skel in it; nothing is left mapped;
+ *   - the install (the test hooks said aloud): the stub at
+ *     \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2, filled; each
+ *     slot's credential unwraps its world's master and opens its sealed
+ *     config, whose hostname is the answer's and whose image is its own
+ *     root; the disk key opens swmdata; the six images are there, each
+ *     thin and as large as swmdata; each root opens with
+ *     keys_data_key(master, label) and holds its fill's mark; each home
+ *     opens with its world's key, is the session uid's, 0700, with every
+ *     entry of /etc/skel;
  *   - an old install's partition 1 is shredded where the new layout does
- *     not cover it, and nothing past it is touched;
- *   - no mapping, mount or loop device is left.
+ *     not cover it, and nothing past it is touched (the control); the new
+ *     ESP is zeroed whole; on a 4Kn disk the partitions lie where proved;
+ *     a table not the layout's is refused before anything is written;
+ *   - no log holds a password; no mapping, mount or loop device is left,
+ *     counted against the start.
  */
 
 #include "installer/appliance.h"
@@ -86,6 +97,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,10 +113,15 @@ static int	tests_run, tests_passed, tests_skipped;
 
 /* The loop disk: room for the ESP, swap and swmdata's six thin images. */
 #define DISK_BYTES	(8ULL << 30)
+/* The whole run, root half included, well inside this. */
+#define WATCHDOG_S	1800
 /* A disk the legs without root name: not there, so no partition 1. */
 #define FAKE_DISK	"/dev/loop9999"
 #define MIB		(1ULL << 20)
 #define GIB		(1ULL << 30)
+/* A disk with just room: the ESP at its floor, swmdata at its least. */
+#define ROOM		(2 * MIB + APPLIANCE_ESP_MIN_MIB * MIB + \
+			    APPLIANCE_SWMDATA_MIN_BYTES)
 /* What an answer adds when the leg says nothing. */
 #define EXTRA_DEFAULT	"allow_hotplug = yes\n"
 #define REPO		"https://repo-default.voidlinux.org/current"
@@ -350,14 +367,22 @@ check_in(void *arg)
 	return (provision_check(arg));
 }
 
-/* Does s hold every username?  No refusal may name one. */
+/*
+ * Does s hold none of the secrets and names a refusal or a log must not:
+ * a username, a password, the unknown name and password a bad file gave?
+ */
 static int
-names_none(const char *s)
+secrets_none(const char *s)
 {
-	size_t	i;
+	static const char *const	more[] = { "mallory", "x12345678",
+	    "seven77" };
+	size_t				i;
 
 	for (i = 0; i < 4; i++)
-		if (strstr(s, users[i]) != NULL)
+		if (strstr(s, users[i]) != NULL || strstr(s, passes[i]) != NULL)
+			return (0);
+	for (i = 0; i < sizeof(more) / sizeof(more[0]); i++)
+		if (strstr(s, more[i]) != NULL)
 			return (0);
 	return (1);
 }
@@ -509,6 +534,20 @@ logged_quiet(const char *log, const char *what)
 	return (log_holds(log, what, 0));
 }
 
+/* Is dir/<log> free of every password?  A log never holds one. */
+static int
+log_secret_free(const char *log)
+{
+	size_t	i;
+
+	for (i = 0; i < 4; i++)
+		if (logged_quiet(log, passes[i])) {
+			printf("\n    %s holds a password", log);
+			return (0);
+		}
+	return (!logged_quiet(log, "seven77"));
+}
+
 /* Is the disk as it was: its first MiB zeros? */
 static int
 untouched(const char *disk)
@@ -543,7 +582,8 @@ no_mappers(void)
 		return (0);
 	while ((de = readdir(d)) != NULL)
 		if (strncmp(de->d_name, "swmimg-", 7) == 0 ||
-		    strncmp(de->d_name, "swmdata-", 8) == 0)
+		    strncmp(de->d_name, "swmdata-", 8) == 0 ||
+		    strncmp(de->d_name, "swmfill-", 8) == 0)
 			ok = 0;
 	(void)closedir(d);
 	return (ok);
@@ -626,18 +666,27 @@ dom0_umount(const char *mnt, struct dmcrypt *dc)
 	(void)dmcrypt_close(dc);
 }
 
-/* A sparse file of DISK_BYTES on a loop with partitions; its path. */
+/* The loop devices this run attached, freed at exit if still attached. */
+#define LOOPS_MAX	8
+static char	loops[LOOPS_MAX][64];
+
+/*
+ * A sparse file of DISK_BYTES on a loop with partitions and logical
+ * sectors of ss bytes (4096: a 4Kn disk); its path.
+ */
 static int
-loop_disk(const char *name, char *dev, size_t cap)
+loop_disk(const char *name, unsigned ss, char *dev, size_t cap)
 {
 	char	img[512], cmd[1200];
 	FILE	*f;
+	size_t	i;
 
 	at(name, img, sizeof(img));
 	if (close(open(img, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
 	    truncate(img, (off_t)DISK_BYTES) != 0)
 		return (-1);
-	(void)snprintf(cmd, sizeof(cmd), "losetup -fP --show '%s'", img);
+	(void)snprintf(cmd, sizeof(cmd), "losetup -fP -b %u --show '%s'", ss,
+	    img);
 	if ((f = popen(cmd, "r")) == NULL)
 		return (-1);
 	if (fgets(dev, (int)cap, f) == NULL) {
@@ -646,6 +695,11 @@ loop_disk(const char *name, char *dev, size_t cap)
 	}
 	(void)pclose(f);
 	dev[strcspn(dev, "\n")] = '\0';
+	for (i = 0; i < LOOPS_MAX; i++)
+		if (loops[i][0] == '\0') {
+			(void)snprintf(loops[i], sizeof(loops[i]), "%s", dev);
+			break;
+		}
 	return (0);
 }
 
@@ -653,9 +707,39 @@ static void
 loop_free(const char *dev)
 {
 	char	cmd[256];
+	size_t	i;
 
 	(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'", dev);
 	(void)system(cmd);
+	for (i = 0; i < LOOPS_MAX; i++)
+		if (strcmp(loops[i], dev) == 0)
+			loops[i][0] = '\0';
+}
+
+/* At exit, however it comes: the loops this run left, and its dir. */
+static void
+cleanup(void)
+{
+	char	cmd[600];
+	size_t	i;
+
+	for (i = 0; i < LOOPS_MAX; i++)
+		if (loops[i][0] != '\0')
+			loop_free(loops[i]);
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf --one-file-system '%s'", dir);
+	(void)system(cmd);
+}
+
+/*
+ * The watchdog fired: exit, so cleanup runs (a death by the signal itself
+ * would skip it and leave the loops and the dir).
+ */
+static void
+watchdog(int sig)
+{
+	(void)sig;
+	(void)write(STDOUT_FILENO, "\n  FAIL: the watchdog fired\n", 29);
+	exit(1);
 }
 
 /* The size of the block device at path into *bytes; 0, or -1. */
@@ -690,17 +774,20 @@ zeros_at(const char *path, off_t off)
 
 /* Where the old install's mark lies: past the new ESP, in swmdata. */
 #define OLD_MARK	(1400 * MIB)
+/* Where a mark lies inside the new ESP, past what mkfs.vfat writes. */
+#define ESP_MARK	(512 * MIB)
 
 /*
  * An old install on a new loop disk dir/<name>: a GPT whose partition 1
- * is p1_mib from 1 MiB, a mark at OLD_MARK; then an install with no swap
- * over it (--force: it holds data), its fill failing -- the disk laid out,
- * swmdata made, the first image begun.  *kept: is the mark still there?
- * 0 when the install ran and failed at the fill, as it must; -1.
+ * is p1_mib from 1 MiB (0: no table at all), a mark at off; then an
+ * install with no swap over it (--force when it has a table), its fill
+ * failing -- the disk laid out, swmdata made, the first image begun.
+ * *kept: is the mark still there?  0 when the install ran and failed at
+ * the fill, as it must; -1.
  */
 static int
-old_install(const char *name, unsigned long long p1_mib, const char *log,
-    int *kept)
+old_install(const char *name, unsigned ss, unsigned long long p1_mib,
+    off_t off, const char *log, int *kept)
 {
 	uint8_t	mark[4096], back[4096];
 	char	dev[64], cmd[512];
@@ -709,27 +796,27 @@ old_install(const char *name, unsigned long long p1_mib, const char *log,
 
 	for (i = 0; i < sizeof(mark); i++)
 		mark[i] = (uint8_t)"OLDKEYS!"[i % 8];
-	if (loop_disk(name, dev, sizeof(dev)) != 0)
+	if (loop_disk(name, ss, dev, sizeof(dev)) != 0)
 		return (-1);
 	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\nstart=1MiB, "
 	    "size=%lluMiB, type=uefi\\n' | sfdisk -q '%s' >/dev/null 2>&1 && "
 	    "udevadm settle", p1_mib, dev);
-	if (system(cmd) != 0 || (fd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+	if ((p1_mib != 0 && system(cmd) != 0) ||
+	    (fd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
 		goto out;
-	if (pwrite(fd, mark, sizeof(mark), (off_t)OLD_MARK) !=
-	    (ssize_t)sizeof(mark) || fsync(fd) != 0) {
+	if (pwrite(fd, mark, sizeof(mark), off) != (ssize_t)sizeof(mark) ||
+	    fsync(fd) != 0) {
 		(void)close(fd);
 		goto out;
 	}
 	(void)close(fd);
 	answer_at("old.conf", "us", dev, "UTC", REPO,
 	    "allow_hotplug = yes\nswap = none\n");
-	if (install("old.conf", "pw", "rel", "fill-bad", log, 1) != 1 ||
-	    !logged(log, "fill (image 0) failed") ||
+	if (install("old.conf", "pw", "rel", "fill-bad", log, p1_mib != 0) !=
+	    1 || !logged(log, "fill (image 0) failed") ||
 	    (fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
 		goto out;
-	if (pread(fd, back, sizeof(back), (off_t)OLD_MARK) ==
-	    (ssize_t)sizeof(back)) {
+	if (pread(fd, back, sizeof(back), off) == (ssize_t)sizeof(back)) {
 		*kept = memcmp(mark, back, sizeof(mark)) == 0;
 		rc = 0;
 	}
@@ -737,6 +824,39 @@ old_install(const char *name, unsigned long long p1_mib, const char *log,
 out:
 	loop_free(dev);
 	return (rc);
+}
+
+/* The loop devices attached now: losetup -a's lines, or -1. */
+static int
+count_loops(void)
+{
+	char	 line[1024];
+	FILE	*f;
+	int	 n = 0;
+
+	if ((f = popen("losetup -a", "r")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		n++;
+	(void)pclose(f);
+	return (n);
+}
+
+/* The device-mapper devices now, control aside, or -1. */
+static int
+count_maps(void)
+{
+	DIR		*d;
+	struct dirent	*de;
+	int		 n = 0;
+
+	if ((d = opendir("/dev/mapper")) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL)
+		if (de->d_name[0] != '.' && strcmp(de->d_name, "control") != 0)
+			n++;
+	(void)closedir(d);
+	return (n);
 }
 
 /* Is anything mounted at a path holding s? */
@@ -789,6 +909,11 @@ main(int argc, char **argv)
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)chmod(dir, 0755);
+	if (atexit(cleanup) != 0)
+		err(1, "atexit");
+	/* A run that hangs is a failure, not a wait. */
+	(void)signal(SIGALRM, watchdog);
+	(void)alarm(WATCHDOG_S);
 	{
 		ssize_t	l = readlink("/proc/self/exe", bindir,
 		    sizeof(bindir) - 1);
@@ -820,33 +945,60 @@ main(int argc, char **argv)
 	TEST("a release with a part missing or wrong is refused");
 	ok = 1;
 	{
+		/* Each part: gone, put wrong, a link to the good one, huge. */
+		enum { GONE, PUT, LINK, HUGE };
 		static const struct {
 			const char	*file;
+			int		 how;
 			const char	*content;
 			size_t		 len;
 			mode_t		 mode;
 			const char	*want;
 		} bad[] = {
-			{ APPLIANCE_STUB, NULL, 0, 0, "the stub" },
-			{ APPLIANCE_AGENT, "x", 1, 0644, "the session agent" },
-			{ APPLIANCE_KEYMAP, "u s\n", 4, 0644,
+			{ APPLIANCE_STUB, GONE, NULL, 0, 0, "the stub" },
+			{ APPLIANCE_STUB, PUT, "", 0, 0644, "the stub" },
+			{ APPLIANCE_STUB, LINK, NULL, 0, 0, "the stub" },
+			{ APPLIANCE_STUB, HUGE, NULL, KEYS_BOOT_BLOB_MAX + 1,
+			    0644, "the stub" },
+			{ APPLIANCE_AGENT, PUT, "x", 1, 0644,
+			    "the session agent" },
+			{ APPLIANCE_AGENT, LINK, NULL, 0, 0,
+			    "the session agent" },
+			{ APPLIANCE_KEYMAP, PUT, "u s\n", 4, 0644,
 			    "not a keyboard layout" },
-			{ APPLIANCE_KEYMAP, "\n", 1, 0644,
+			{ APPLIANCE_KEYMAP, PUT, "\n", 1, 0644,
 			    "not a keyboard layout" },
-			{ APPLIANCE_KEYMAP, NULL, 0, 0, APPLIANCE_KEYMAP },
-			{ APPLIANCE_IMAGE, "short", 5, 0644, APPLIANCE_IMAGE },
+			{ APPLIANCE_KEYMAP, GONE, NULL, 0, 0,
+			    APPLIANCE_KEYMAP },
+			{ APPLIANCE_KEYMAP, LINK, NULL, 0, 0,
+			    APPLIANCE_KEYMAP },
+			{ APPLIANCE_IMAGE, PUT, "short", 5, 0644,
+			    APPLIANCE_IMAGE },
+			{ APPLIANCE_IMAGE, LINK, NULL, 0, 0, APPLIANCE_IMAGE },
+			{ APPLIANCE_IMAGE, HUGE, NULL, KEYS_BOOT_BLOB_MAX + 1,
+			    0644, APPLIANCE_IMAGE },
 		};
 
-		char	rd[256];
+		char	rd[256], good[600];
+		int	fd;
 
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 			release_at("rbad", 0);
 			at("rbad", rd, sizeof(rd));
 			(void)snprintf(p, sizeof(p), "%s/%s", rd, bad[i].file);
 			(void)unlink(p);
-			if (bad[i].content != NULL)
+			(void)snprintf(good, sizeof(good), "%s/rel/%s", dir,
+			    bad[i].file);
+			if (bad[i].how == PUT)
 				put(p, bad[i].content, bad[i].len,
 				    bad[i].mode);
+			else if (bad[i].how == LINK && symlink(good, p) != 0)
+				err(1, "symlink %s", p);
+			else if (bad[i].how == HUGE && ((fd = open(p, O_WRONLY |
+			    O_CREAT | O_EXCL, bad[i].mode)) < 0 ||
+			    ftruncate(fd, (off_t)bad[i].len) != 0 ||
+			    close(fd) != 0))
+				err(1, "%s", p);
 			b.release = "rbad";
 			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
 			    strstr(buf, bad[i].want) == NULL) {
@@ -861,6 +1013,24 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a bad release was taken, or for another reason");
+
+	TEST("an image not signed by the release key: refused, no root");
+	release_at("relbad", 1);
+	passwords_at("pw", 0600, 0);
+	b.release = "relbad";
+	ok = caught(build, &b, buf, sizeof(buf)) == 0;
+	pw.b = &b;
+	pw.file = "pw";
+	pw.batch = 1;
+	ok = ok && caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
+	    caught(check_in, &b.app.in, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "not signed by the release key") != NULL;
+	unbuild(&b);
+	b.release = "rel";
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
 
 	/* ---- the answer made into the lay-down ---- */
 	b.answer = "a.conf";
@@ -898,8 +1068,8 @@ main(int argc, char **argv)
 		    strcmp(b.app.image[2].fill[3], "500001") == 0 &&
 		    b.app.image[2].fill[4] == NULL &&
 		    strcmp(b.app.in.swmdata, FAKE_DISK "p3") == 0 &&
-		    strcmp(b.app.swapdev, FAKE_DISK "p2") == 0 &&
-		    strcmp(b.app.espdev, FAKE_DISK "p1") == 0 &&
+		    strcmp(b.app.layout.swap, FAKE_DISK "p2") == 0 &&
+		    strcmp(b.app.layout.esp, FAKE_DISK "p1") == 0 &&
 		    b.app.diskfd == -1;
 		/* Thin: no image has a size before the lay-down. */
 		for (i = 0; ok && i < 6; i++)
@@ -935,7 +1105,7 @@ main(int argc, char **argv)
 	else
 		FAILM("a config is wrong");
 
-	TEST("the compositor's parser takes each slot's config");
+	TEST("each slot's config parses: its keys, its binds' key names");
 	{
 		char	cmd[4096], nm[32];
 		size_t	off;
@@ -991,58 +1161,149 @@ main(int argc, char **argv)
 		b.app.media.imagelen = 300 * MIB;
 		n = appliance_esp_mib(&b.app);
 		b.app.media.imagelen = save;
-		/* Four slots of 300 MiB, and a quarter again. */
-		if (n > APPLIANCE_ESP_MIN_MIB && n >= 4 * 300 * 5 / 4)
+		/*
+		 * Four slots of 300 MiB, and a quarter again: no less, and
+		 * no more than the configs, keys and keys.wrap add (a MiB).
+		 */
+		if (n > APPLIANCE_ESP_MIN_MIB && n >= 4 * 300 * 5 / 4 &&
+		    n <= 4 * 300 * 5 / 4 + 2)
 			PASS();
 		else
-			FAILM("too small");
+			FAILM("out of its bounds");
 	}
 
-	TEST("the plan: the disk script, clean, then the one call");
+	TEST("the plan: shred, GPT, prove, format, lay down; scripts clean");
 	{
 		struct appliance_disk	 d = b.app.layout;
+		struct appliance_calls	 c;
 		struct plan		 plan;
-		char *const		*av;
+		char *const		*av, *const *fv;
+		char			 p2[] = FAKE_DISK "p2";
 
-		d.shred_start = 2048;
-		d.shred_len = 2097152;
-		ok = plan_appliance(FAKE_DISK, &d, "lay", appliance_laydown,
-		    &b.app, &plan) == 0 && plan.n == 2;
-		av = ok ? plan.step[0].argv : NULL;
-		ok = ok && plan.step[0].kind == STEP_CMD &&
-		    plan.step[0].clean &&
+		c.shred = appliance_shred;
+		c.parts = appliance_parts;
+		c.laydown = appliance_laydown;
+		c.arg = &b.app;
+		c.what = "lay";
+		ok = plan_appliance(FAKE_DISK, &d, &c, &plan) == 0 &&
+		    plan.n == 5;
+		av = ok ? plan.step[1].argv : NULL;
+		fv = ok ? plan.step[3].argv : NULL;
+		/* The C steps, in order, each on the appliance. */
+		ok = ok && plan.step[0].kind == STEP_CALL &&
+		    plan.step[0].call == appliance_shred &&
+		    plan.step[2].kind == STEP_CALL &&
+		    plan.step[2].call == appliance_parts &&
+		    plan.step[4].kind == STEP_CALL &&
+		    plan.step[4].call == appliance_laydown &&
+		    strcmp(plan.step[4].desc, "lay") == 0 &&
+		    plan.step[0].arg == &b.app && plan.step[2].arg == &b.app &&
+		    plan.step[4].arg == &b.app;
+		/* The GPT: it writes nothing but the table. */
+		ok = ok && plan.step[1].kind == STEP_CMD &&
+		    plan.step[1].clean &&
 		    strcmp(av[0], "sh") == 0 && strcmp(av[1], "-c") == 0 &&
-		    strstr(av[2], "--wipe-partitions always") &&
-		    strstr(av[2], "blkdiscard -z -o") != NULL &&
-		    strstr(av[2], "blkdiscard -z -o") < strstr(av[2], "sfdisk") &&
+		    strstr(av[2], "--wipe-partitions always") != NULL &&
+		    strstr(av[2], "blkdiscard") == NULL &&
+		    strstr(av[2], "mkfs") == NULL &&
+		    strstr(av[2], "cryptsetup") == NULL &&
 		    strcmp(av[4], FAKE_DISK) == 0 &&
 		    strcmp(av[5], "1024") == 0 &&
 		    strcmp(av[6], "5120") == 0 &&
-		    strcmp(av[7], "2048") == 0 &&
-		    strcmp(av[8], "2097152") == 0 &&
-		    strcmp(av[9], FAKE_DISK "p1") == 0 &&
-		    strcmp(av[10], FAKE_DISK "p2") == 0 &&
-		    strcmp(av[11], FAKE_DISK "p3") == 0 && av[12] == NULL &&
-		    strstr(plan.step[0].desc, "swap") != NULL &&
-		    plan.step[1].kind == STEP_CALL &&
-		    plan.step[1].call == appliance_laydown &&
-		    plan.step[1].arg == &b.app;
+		    strcmp(av[7], FAKE_DISK "p1") == 0 &&
+		    strcmp(av[8], FAKE_DISK "p2") == 0 &&
+		    strcmp(av[9], FAKE_DISK "p3") == 0 && av[10] == NULL &&
+		    strstr(plan.step[1].desc, "swap") != NULL;
+		/* The format: the ESP vfat, swap filled, its mapping closed. */
+		ok = ok && plan.step[3].kind == STEP_CMD &&
+		    plan.step[3].clean &&
+		    strstr(fv[2], "mkfs.vfat") != NULL &&
+		    strstr(fv[2], "trap 'cryptsetup close") != NULL &&
+		    strstr(fv[2], "sfdisk") == NULL &&
+		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
+		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL;
 		plan_free(&plan);
 		/* No swap: no partition for it, swmdata the second. */
 		d.swap_mib = 0;
-		ok = ok && plan_appliance(FAKE_DISK, &d, "lay",
-		    appliance_laydown, &b.app, &plan) == 0;
-		av = ok ? plan.step[0].argv : NULL;
-		ok = ok && strcmp(av[6], "0") == 0 &&
-		    strcmp(av[10], "-") == 0 &&
-		    strcmp(av[11], FAKE_DISK "p2") == 0 &&
-		    strstr(plan.step[0].desc, "swap") == NULL;
+		d.swap = NULL;
+		d.swmdata = p2;
+		ok = ok && plan_appliance(FAKE_DISK, &d, &c, &plan) == 0;
+		av = ok ? plan.step[1].argv : NULL;
+		fv = ok ? plan.step[3].argv : NULL;
+		ok = ok && strcmp(av[6], "0") == 0 && strcmp(av[8], "-") == 0 &&
+		    strcmp(av[9], FAKE_DISK "p2") == 0 &&
+		    strcmp(fv[5], "-") == 0 &&
+		    strstr(plan.step[1].desc, "swap") == NULL &&
+		    strstr(plan.step[3].desc, "swap") == NULL;
 		plan_free(&plan);
 	}
 	if (ok)
 		PASS();
 	else
 		FAILM("the plan's steps are wrong");
+
+	/*
+	 * The format script itself, with stand-in tools on its PATH: the
+	 * swap mapping it opens is closed when the fill fails and when it
+	 * succeeds, and a failure is the script's.
+	 */
+	TEST("the format script closes its mapping, fill failing or not");
+	{
+		struct appliance_calls	 c;
+		struct plan		 plan;
+		char			 fake[512], sc[512], lg[512];
+		char			 cmd[2048];
+		uint8_t			*got;
+		size_t			 glen;
+		int			 k, st;
+
+		c.shred = appliance_shred;
+		c.parts = appliance_parts;
+		c.laydown = appliance_laydown;
+		c.arg = &b.app;
+		c.what = "lay";
+		ok = plan_appliance(FAKE_DISK, &b.app.layout, &c, &plan) == 0;
+		at("fake", fake, sizeof(fake));
+		(void)mkdir(fake, 0755);
+		at("format.sh", sc, sizeof(sc));
+		at("format.log", lg, sizeof(lg));
+		if (ok)
+			puts_to(sc, plan.step[3].argv[2], 0644);
+		plan_free(&plan);
+		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.vfat", fake);
+		puts_to(cmd, "#!/bin/sh\nexit 0\n", 0755);
+		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "echo \"$*\" >> '%s'\n"
+		    "exit 0\n", lg);
+		(void)snprintf(cmd, sizeof(cmd), "%s/cryptsetup", fake);
+		puts_to(cmd, buf, 0755);
+		for (k = 0; ok && k < 2; k++) {
+			/* k 0: blkdiscard fails; k 1: it succeeds. */
+			(void)snprintf(cmd, sizeof(cmd), "%s/blkdiscard", fake);
+			puts_to(cmd, k == 0 ? "#!/bin/sh\nexit 1\n" :
+			    "#!/bin/sh\nexit 0\n", 0755);
+			(void)unlink(lg);
+			(void)snprintf(cmd, sizeof(cmd), "env -i "
+			    "PATH='%s:/usr/bin:/bin' sh '%s' /dev/esp "
+			    "/dev/swap >/dev/null 2>&1", fake, sc);
+			st = system(cmd);
+			got = slurp(lg, &glen);
+			ok = WIFEXITED(st) &&
+			    WEXITSTATUS(st) == (k == 0 ? 1 : 0) &&
+			    got != NULL &&
+			    strncmp((char *)got, "open ", 5) == 0 &&
+			    strstr((char *)got, "/dev/swap swmfill-") != NULL &&
+			    strstr((char *)got, "\nclose swmfill-") != NULL;
+			if (!ok)
+				printf("\n    leg %d: status %d, log: %s", k,
+				    st, got != NULL ? (char *)got : "(none)");
+			free(got);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the mapping stayed open, or the status is wrong");
 
 	/* ---- the passwords ---- */
 	TEST("the passwords file is taken, bound by name");
@@ -1105,7 +1366,7 @@ main(int argc, char **argv)
 			pw.file = "pwbad";
 			if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 ||
 			    strstr(buf, bad[i].want) == NULL ||
-			    !names_none(buf)) {
+			    !secrets_none(buf)) {
 				printf("\n    leg %zu: %s", i, buf);
 				ok = 0;
 			}
@@ -1161,6 +1422,11 @@ main(int argc, char **argv)
 			{ 64 * GIB, 4 * GIB, "none", 0 },
 			{ 64 * GIB, 4 * GIB, "2G", 2048 },
 			{ 64 * GIB, 4 * GIB, "300M", 300 },
+			/* The floor, asked for; an eighth that is the floor. */
+			{ 64 * GIB, 4 * GIB, "256M", 256 },
+			{ 2 * GIB, 4 * GIB, "auto", 256 },
+			/* Exactly room for swmdata. */
+			{ ROOM, 4 * GIB, "none", 0 },
 		};
 
 		for (i = 0; i < sizeof(lay) / sizeof(lay[0]); i++) {
@@ -1173,9 +1439,9 @@ main(int argc, char **argv)
 			if (caught(build, &b, buf, sizeof(buf)) != 0 ||
 			    b.app.layout.swap_mib != lay[i].mib ||
 			    b.app.layout.esp_mib != APPLIANCE_ESP_MIN_MIB ||
-			    b.app.layout.shred_len != 0 ||
-			    (lay[i].mib != 0) != (b.app.swapdev != NULL) ||
-			    strcmp(b.app.swmdata, lay[i].mib != 0 ?
+			    strcmp(b.app.layout.esp, FAKE_DISK "p1") != 0 ||
+			    (lay[i].mib != 0) != (b.app.layout.swap != NULL) ||
+			    strcmp(b.app.layout.swmdata, lay[i].mib != 0 ?
 			    FAKE_DISK "p3" : FAKE_DISK "p2") != 0) {
 				printf("\n    leg %zu: swap %lu MiB: %s", i,
 				    b.app.layout.swap_mib, buf);
@@ -1189,15 +1455,17 @@ main(int argc, char **argv)
 	else
 		FAILM("a layout is wrong");
 
-	TEST("refused: a swap under 256 MiB, a disk with no room");
+	TEST("refused: swap under 256 MiB (the answer), a disk with no room");
 	ok = 1;
 	{
 		static const struct {
 			unsigned long long	 disk;
 			const char		*swap, *want;
 		} bad[] = {
-			{ 64 * GIB, "100M", "under 256 MiB" },
+			/* The answer's rule holds the floor. */
+			{ 64 * GIB, "255M", "swap: invalid value" },
 			{ 1 * GIB, "none", "no room for swmdata" },
+			{ ROOM - MIB, "none", "no room for swmdata" },
 			{ 64 * GIB, "63G", "no room for swmdata" },
 		};
 
@@ -1263,15 +1531,22 @@ main(int argc, char **argv)
 	else
 		FAILM("taken, or refused for another reason");
 
-	TEST("no hotplug, a static address: neither in any config");
+	TEST("no hotplug: dhcp stays; a static address: no dhcp either");
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
-	    "allow_hotplug = no\nnetwork = static\n"
-	    "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
-	    "dns = 192.168.1.1\n");
+	    "allow_hotplug = no\n");
 	b.answer = "ns.conf";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0;
 	for (i = 0; ok && i < b.app.nslot; i++)
 		ok = strstr(b.app.conf[i], "allow_hotplug") == NULL &&
+		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n") != NULL;
+	unbuild(&b);
+	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
+	    "allow_hotplug = yes\nnetwork = static\n"
+	    "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	    "dns = 192.168.1.1\n");
+	ok = ok && caught(build, &b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b.app.nslot; i++)
+		ok = strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
 		    strstr(b.app.conf[i], "dhcp") == NULL;
 	unbuild(&b);
 	b.answer = "a.conf";
@@ -1280,25 +1555,35 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
-	TEST("more slots than keys.wrap holds: refused");
-	at("cap.conf", p, sizeof(p));
+	TEST("eight slots are taken; more than keys.wrap holds refused");
+	ok = 1;
 	{
-		size_t	off;
+		size_t	off, nw;
 
-		off = (size_t)snprintf(buf, sizeof(buf), "base = dom0\n"
-		    "keyboard = us\ndisk = %s\ntimezone = UTC\n"
-		    "hostname = orchard\nrepo = %s\n", FAKE_DISK, REPO);
-		/* Five A/B worlds: ten slots, and keys.wrap holds eight. */
-		for (i = 1; i <= 5; i++)
-			off += (size_t)snprintf(buf + off, sizeof(buf) - off,
-			    "world[w%zu] = ab\nworld_users[w%zu] = u%zua,u%zub\n",
-			    i, i, i, i);
-		puts_to(p, buf, 0600);
+		for (nw = 4; nw <= 5; nw++) {
+			at("cap.conf", p, sizeof(p));
+			off = (size_t)snprintf(buf, sizeof(buf), "base = dom0\n"
+			    "keyboard = us\ndisk = %s\ntimezone = UTC\n"
+			    "hostname = orchard\nrepo = %s\n", FAKE_DISK, REPO);
+			/* A/B worlds: two slots each, keys.wrap holds eight. */
+			for (i = 1; i <= nw; i++)
+				off += (size_t)snprintf(buf + off,
+				    sizeof(buf) - off, "world[w%zu] = ab\n"
+				    "world_users[w%zu] = u%zua,u%zub\n",
+				    i, i, i, i);
+			puts_to(p, buf, 0600);
+			b.answer = "cap.conf";
+			if (nw == 4)
+				ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
+				    b.app.nslot == KEYS_MAX_SLOTS &&
+				    b.app.in.nimage == 12;
+			else
+				ok = ok && caught(build, &b, buf,
+				    sizeof(buf)) != 0 &&
+				    strstr(buf, "too many slots") != NULL;
+			unbuild(&b);
+		}
 	}
-	b.answer = "cap.conf";
-	ok = caught(build, &b, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "too many slots") != NULL;
-	unbuild(&b);
 	b.answer = "a.conf";
 	if (ok)
 		PASS();
@@ -1317,6 +1602,11 @@ main(int argc, char **argv)
 	(void)mkdir(p, 0755);
 	at("fr/etc/fonts/conf.d/70-no-bitmaps.conf", p, sizeof(p));
 	puts_to(p, "no\n", 0644);
+	/* libc-locales: the line commented out, trailing space; another. */
+	at("fr/etc/default", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	at("fr/etc/default/libc-locales", p, sizeof(p));
+	puts_to(p, "#en_US.UTF-8 UTF-8  \n#de_DE.UTF-8 UTF-8\n", 0644);
 	fl.root = "fr";
 	fl.home = 1;
 	ok = caught(files_in, &fl, buf, sizeof(buf)) == 0;
@@ -1330,6 +1620,12 @@ main(int argc, char **argv)
 		got = slurp(p, &glen);
 		ok = got != NULL &&
 		    strcmp((char *)got, "LANG=en_US.UTF-8\nLC_COLLATE=C\n") == 0;
+		free(got);
+		/* The line enabled, plain; the other left as it was. */
+		at("fr/etc/default/libc-locales", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL && strcmp((char *)got,
+		    "en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n") == 0;
 		free(got);
 		at("fr/etc/fonts/conf.d/70-yes-bitmaps.conf", p, sizeof(p));
 		l = readlink(p, q, sizeof(q) - 1);
@@ -1375,10 +1671,74 @@ main(int argc, char **argv)
 	ok = ok && caught(files_in, &fl, buf, sizeof(buf)) == 0 &&
 	    absent("fr2/home") && is("fr2/etc/resolv.conf", S_IFLNK) &&
 	    is("fr2/.old_root", S_IFDIR);
+	if (ok) {
+		uint8_t	*got;
+		size_t	 glen;
+
+		/* No libc-locales at all: made, with the one line. */
+		at("fr2/etc/default/libc-locales", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = got != NULL &&
+		    strcmp((char *)got, "en_US.UTF-8 UTF-8\n") == 0;
+		free(got);
+	}
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
+
+	TEST("the locale files: a link, a FIFO, over the cap -- refused");
+	ok = 1;
+	{
+		/* Each root: which file is planted, and as what. */
+		enum { LINK, FIFO, HUGE };
+		static const struct {
+			const char	*root, *file;
+			int		 how;
+		} bad[] = {
+			{ "lx1", "etc/default/libc-locales", LINK },
+			{ "lx2", "etc/default/libc-locales", FIFO },
+			{ "lx3", "etc/locale.conf", FIFO },
+			{ "lx4", "etc/default/libc-locales", HUGE },
+		};
+		char	r[256], target[600];
+		int	fd;
+
+		at("out2", target, sizeof(target));
+		(void)mkdir(target, 0755);
+		at("out2/lc", target, sizeof(target));
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			at(bad[i].root, r, sizeof(r));
+			(void)mkdir(r, 0755);
+			(void)snprintf(p, sizeof(p), "%s/etc", r);
+			(void)mkdir(p, 0755);
+			(void)snprintf(p, sizeof(p), "%s/etc/default", r);
+			(void)mkdir(p, 0755);
+			(void)snprintf(p, sizeof(p), "%s/%s", r, bad[i].file);
+			if ((bad[i].how == LINK && symlink(target, p) != 0) ||
+			    (bad[i].how == FIFO && mkfifo(p, 0644) != 0))
+				err(1, "%s", p);
+			if (bad[i].how == HUGE && ((fd = open(p, O_WRONLY |
+			    O_CREAT | O_EXCL, 0644)) < 0 ||
+			    ftruncate(fd, (1 << 20) + 1) != 0 ||
+			    close(fd) != 0))
+				err(1, "%s", p);
+			fl.root = bad[i].root;
+			fl.home = 1;
+			/* A FIFO must fail, not hang: the watchdog would. */
+			if (caught(files_in, &fl, buf, sizeof(buf)) == 0) {
+				printf("\n    leg %zu (%s): taken", i,
+				    bad[i].file);
+				ok = 0;
+			}
+		}
+		/* Nothing was written through the link. */
+		ok = ok && absent("out2/lc");
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a planted locale file was taken");
 
 	TEST("a link in the image never sends a write out of it");
 	ok = 1;
@@ -1458,7 +1818,7 @@ main(int argc, char **argv)
 		at("pw", pwf, sizeof(pwf));
 
 		TEST("swmtool built with no release key lays nothing down");
-		(void)snprintf(mine, sizeof(mine), "%s/../installer/swmtool",
+		(void)snprintf(mine, sizeof(mine), "%s/swmtool-nokey",
 		    bindir);
 		av[0] = mine;
 		av[1] = w_install;
@@ -1468,7 +1828,7 @@ main(int argc, char **argv)
 		av[5] = ans;
 		av[6] = NULL;
 		if (access(mine, X_OK) != 0)
-			SKIPM("build/installer/swmtool not built");
+			SKIPM("swmtool-nokey not built (make swmtool-nokey)");
 		else if (run_log("nokey", "rel", NULL, av) != 0 &&
 		    logged("nokey", "built with no release key"))
 			PASS();
@@ -1504,15 +1864,69 @@ main(int argc, char **argv)
 
 		TEST("a dry run with worlds: the release beside it, the plan");
 		release_at("release", 0);
-		if (run_log("dry", NULL, NULL, av) == 0 &&
-		    logged("dry", "the disk: GPT (ESP") &&
-		    logged("dry", "lay the worlds down: 3 worlds, 4 slots, "
-		    "6 images") && logged("dry", "(in this process)") &&
-		    logged("dry", "the TEST release key") &&
-		    !logged_quiet("dry", "banana12"))
+		{
+			char	*dv[9];
+
+			/* The passwords handed in: the dry run shows none. */
+			dv[0] = mine;
+			dv[1] = w_install;
+			dv[2] = w_dry;
+			dv[3] = w_passwords;
+			dv[4] = pwf;
+			dv[5] = w_sys;
+			dv[6] = sys;
+			dv[7] = ans;
+			dv[8] = NULL;
+			ok = run_log("dry", NULL, NULL, dv) == 0;
+		}
+		if (ok && logged("dry", "1. shred the old partition 1") &&
+		    logged("dry", "2. the GPT: ESP") &&
+		    logged("dry", "3. prove the partitions") &&
+		    logged("dry", "4. the ESP vfat") &&
+		    logged("dry", "5. lay the worlds down: 3 worlds, 4 slots, "
+		    "6 images") && logged("dry", "the TEST release key") &&
+		    log_secret_free("dry"))
 			PASS();
 		else
 			FAILM("the dry run failed");
+
+		/*
+		 * The fill's words, as appliance_compute makes them, to swmtool
+		 * fill root itself: taken (it runs, and fails at the missing
+		 * local repo), not refused as a misuse; one word short is.
+		 */
+		TEST("a root's fill argv is the one swmtool fill root takes");
+		answer_at("loc.conf", "us", FAKE_DISK, "UTC",
+		    "/nonexistent-repo", NULL);
+		b.answer = "loc.conf";
+		ok = caught(build, &b, buf, sizeof(buf)) == 0;
+		if (ok) {
+			char	*fv[12], fmnt[600], tool[600];
+			size_t	 k;
+
+			(void)snprintf(tool, sizeof(tool), "%s/swmtool-test",
+			    bindir);
+			at("fillmnt", fmnt, sizeof(fmnt));
+			(void)mkdir(fmnt, 0755);
+			fv[0] = tool;
+			for (k = 1; b.app.fill[0][k] != NULL && k < 10; k++)
+				fv[k] = b.app.fill[0][k];
+			fv[k++] = fmnt;
+			fv[k] = NULL;
+			ok = k == 9 && run_log("fillr", NULL, NULL, fv) == 1 &&
+			    !logged_quiet("fillr", "usage");
+			/* One word short: a misuse. */
+			fv[k - 2] = fmnt;
+			fv[k - 1] = NULL;
+			ok = ok && run_log("fillr2", NULL, NULL, fv) == 2 &&
+			    logged("fillr2", "usage");
+		}
+		unbuild(&b);
+		b.answer = "a.conf";
+		if (ok)
+			PASS();
+		else
+			FAILM("the fill's argv and swmtool fill root disagree");
 
 		TEST("--passwords with an answer of no worlds: refused");
 		at("byol.conf", p, sizeof(p));
@@ -1548,14 +1962,21 @@ main(int argc, char **argv)
 		    "rescue", "orchid" };
 		uint8_t		 master[3][KEYS_MASTER_LEN];
 		uint8_t		 disk[KEYS_DISK_KEY_LEN], key[KEYS_DATA_KEY_LEN];
-		uint8_t		 hkey[KEYS_HOME_KEY_LEN], *stub, *got;
+		uint8_t		 hkey[KEYS_HOME_KEY_LEN];
+		uint8_t		 rkey[KEYS_HOME_KEY_LEN];
+		uint8_t		*stub, *got;
 		struct dmcrypt	 dcs, dci;
 		struct keys_config cfg;
 		struct stat	 sb;
 		uint64_t	 bytes;
 		size_t		 slen, glen;
-		int		 k, hold, kept3 = 1, kept4 = 0;
+		int		 k, hold, swm_up = 0;
+		int		 kept3 = 1, kept4 = 0, kept5 = 1, kept6 = 1;
+		int		 base_loops, base_maps;
 
+		/* What is attached before this half: what it must leave. */
+		base_loops = count_loops();
+		base_maps = count_maps();
 		/* swmtool built with the TEST key, beside this test. */
 		(void)snprintf(swmtool, sizeof(swmtool), "%s/swmtool-test",
 		    bindir);
@@ -1578,11 +1999,12 @@ main(int argc, char **argv)
 
 		/* Each refusal before the disk leaves it zeros. */
 		TEST("refused before the disk: the disk is left as it was");
-		ok = loop_disk("d0.img", dev, sizeof(dev)) == 0;
+		/* Fixtures first: an err() after loop_disk leaks nothing. */
+		passwords_at("pwshort", 0600, 1);
+		passwords_at("pw644", 0644, 0);
+		release_at("relbad", 1);
+		ok = loop_disk("d0.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
-			passwords_at("pwshort", 0600, 1);
-			passwords_at("pw644", 0644, 0);
-			release_at("relbad", 1);
 			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
 			answer_at("ide.conf", "de", dev, "UTC", REPO, NULL);
 			ok = install("i.conf", "pwshort", "rel", "fill",
@@ -1602,7 +2024,7 @@ main(int argc, char **argv)
 			    O_CLOEXEC)) >= 0) {
 				ok = install("i.conf", "pw", "rel", "fill",
 				    "l3h", 0) != 0 && untouched(dev) &&
-				    logged("l3h", "is in use");
+				    logged("l3h", "the kernel holds it");
 				(void)close(hold);
 			} else
 				ok = 0;
@@ -1614,7 +2036,7 @@ main(int argc, char **argv)
 			FAILM("the disk was touched, or it was taken");
 
 		TEST("a fill that fails: no keys.wrap, no stub, no mapping");
-		ok = loop_disk("d1.img", dev, sizeof(dev)) == 0;
+		ok = loop_disk("d1.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
 			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
 			(void)snprintf(q, sizeof(q), "%sp1", dev);
@@ -1641,12 +2063,14 @@ main(int argc, char **argv)
 			FAILM("a keys.wrap, a stub or a mapping stayed");
 
 		TEST("swmtool install lays the worlds down on a loop disk");
-		ok = loop_disk("d2.img", dev, sizeof(dev)) == 0;
+		ok = loop_disk("d2.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
 			answer_at("i.conf", "us", dev, "UTC", REPO,
 			    "allow_hotplug = yes\nswap = 512M\n");
 			ok = install("i.conf", "pw", "rel", "fill", "l5", 0) ==
-			    0 && no_mappers();
+			    0 && no_mappers() &&
+			    logged("l5", "SWM_RELEASE: a test hook") &&
+			    logged("l5", "SWM_FILL: a test hook");
 		}
 		if (ok)
 			PASS();
@@ -1730,7 +2154,10 @@ main(int argc, char **argv)
 		    sizeof(disk)) == KEYS_DISK_KEY_LEN &&
 		    open_blob(mnt, master[0], KEYS_BLOB_HOME, NULL, hkey,
 		    sizeof(hkey)) == KEYS_HOME_KEY_LEN &&
+		    open_blob(mnt, master[1], KEYS_BLOB_HOME, NULL, rkey,
+		    sizeof(rkey)) == KEYS_HOME_KEY_LEN &&
 		    dom0_mount(p, disk, "swm", &dcs, smnt, sizeof(smnt)) == 0;
+		swm_up = ok;
 		(void)umount(mnt);
 		if (ok) {
 			static const char *const	root[4] = { "ab.a",
@@ -1743,7 +2170,12 @@ main(int argc, char **argv)
 			DIR				*d;
 			struct dirent			*de;
 
-			/* Thin: each as large as swmdata, holding little. */
+			/*
+			 * Thin: each as large as swmdata, holding only what
+			 * was written -- a LUKS header, a filesystem's
+			 * metadata and log (80 MiB of 6.5 GiB here) -- far
+			 * under a 32nd of it; a thick one holds all of it.
+			 */
 			bytes = bytes / PROVISION_SECTOR_BYTES *
 			    PROVISION_SECTOR_BYTES;
 			n = 0;
@@ -1758,10 +2190,15 @@ main(int argc, char **argv)
 					ok = stat(img, &sb) == 0 &&
 					    (uint64_t)sb.st_size == bytes &&
 					    (uint64_t)sb.st_blocks * 512 <
-					    bytes / 4;
+					    bytes / 32;
 					if (!ok)
-						printf("\n    %s: not thin",
-						    de->d_name);
+						printf("\n    %s: %llu of "
+						    "%llu MiB written",
+						    de->d_name,
+						    (unsigned long long)
+						    sb.st_blocks / 2048,
+						    (unsigned long long)
+						    (bytes >> 20));
 				}
 				(void)closedir(d);
 			}
@@ -1788,30 +2225,56 @@ main(int argc, char **argv)
 		else
 			FAILM("swmdata, an image or a root is wrong");
 
-		TEST("the home: its home key, the session uid's, 0700, skel");
-		(void)snprintf(img, sizeof(img), "%s/images/ab.home", smnt);
-		ok = dom0_mount(img, hkey, "home", &dci, home,
-		    sizeof(home)) == 0;
-		if (ok) {
-			(void)snprintf(p, sizeof(p), "%s/.bashrc", home);
+		TEST("each home: its world's key, the session's, 0700, skel");
+		ok = swm_up;
+		for (k = 0; ok && k < 2; k++) {
+			DIR		*d;
+			struct dirent	*de;
+
+			(void)snprintf(img, sizeof(img), "%s/images/%s", smnt,
+			    k == 0 ? "ab.home" : "rescue.home");
+			if (dom0_mount(img, k == 0 ? hkey : rkey, "home", &dci,
+			    home, sizeof(home)) != 0) {
+				printf("\n    %s does not open with its key",
+				    img);
+				ok = 0;
+				break;
+			}
 			ok = stat(home, &sb) == 0 &&
 			    sb.st_uid == APPLIANCE_SESSION_UID &&
-			    (sb.st_mode & 07777) == 0700 &&
-			    (access("/etc/skel/.bashrc", F_OK) != 0 ||
-			    (lstat(p, &sb) == 0 &&
-			    sb.st_uid == APPLIANCE_SESSION_UID));
+			    (sb.st_mode & 07777) == 0700;
+			/* Every entry of the installer's /etc/skel, uid's. */
+			if (ok && (d = opendir("/etc/skel")) != NULL) {
+				while (ok && (de = readdir(d)) != NULL) {
+					if (strcmp(de->d_name, ".") == 0 ||
+					    strcmp(de->d_name, "..") == 0)
+						continue;
+					(void)snprintf(p, sizeof(p), "%s/%s",
+					    home, de->d_name);
+					ok = lstat(p, &sb) == 0 &&
+					    sb.st_uid == APPLIANCE_SESSION_UID;
+					if (!ok)
+						printf("\n    %s: missing, or "
+						    "not the session's", p);
+				}
+				(void)closedir(d);
+			}
 			dom0_umount(home, &dci);
 		}
-		dom0_umount(smnt, &dcs);
+		/* The two homes are two keys: the A/B one is not rescue's. */
+		ok = ok && memcmp(hkey, rkey, sizeof(hkey)) != 0;
+		if (swm_up)
+			dom0_umount(smnt, &dcs);
 		loop_free(dev);
 		if (ok && no_mappers())
 			PASS();
 		else
-			FAILM("the home is wrong, or a mapping stayed");
+			FAILM("a home is wrong, or a mapping stayed");
 		explicit_bzero(master, sizeof(master));
 		explicit_bzero(disk, sizeof(disk));
 		explicit_bzero(key, sizeof(key));
 		explicit_bzero(hkey, sizeof(hkey));
+		explicit_bzero(rkey, sizeof(rkey));
 
 		/*
 		 * The old install's partition 1 -- its keys.wrap and sealed
@@ -1820,8 +2283,10 @@ main(int argc, char **argv)
 		 * partition 1 that ends short of the mark leaves the mark.
 		 */
 		TEST("an old partition 1 is shredded past the new ESP");
-		ok = old_install("d3.img", 1500, "l6", &kept3) == 0 &&
-		    old_install("d4.img", 300, "l7", &kept4) == 0;
+		ok = old_install("d3.img", 512, 1500, (off_t)OLD_MARK, "l6",
+		    &kept3) == 0 &&
+		    old_install("d4.img", 512, 300, (off_t)OLD_MARK, "l7",
+		    &kept4) == 0;
 		if (!ok)
 			FAILM("an install did not run as it should");
 		else if (kept3)
@@ -1831,14 +2296,127 @@ main(int argc, char **argv)
 		else
 			PASS();
 
+		/*
+		 * The new ESP is zeroed whole before it is made vfat: what a
+		 * disk with no table held there (an old install whose table
+		 * was lost) is gone, and mkfs.vfat alone would have left it.
+		 */
+		TEST("the new ESP is zeroed whole before it is made");
+		if (old_install("d5.img", 512, 0, (off_t)ESP_MARK, "l8",
+		    &kept5) != 0)
+			FAILM("the install did not run as it should");
+		else if (kept5)
+			FAILM("the mark inside the new ESP stayed");
+		else
+			PASS();
+
+		/*
+		 * A 4Kn disk (logical sectors of 4096): the GPT script gives
+		 * sfdisk its own sectors, so the partitions lie where the
+		 * layout says -- the install gets past their proof, and
+		 * zeroes the ESP, to the fill.
+		 */
+		TEST("a 4Kn disk: the partitions lie where they are proved");
+		if (old_install("d6.img", 4096, 0, (off_t)ESP_MARK, "l9",
+		    &kept6) != 0)
+			FAILM("the install did not reach the fill");
+		else if (kept6)
+			FAILM("the mark inside the new ESP stayed");
+		else
+			PASS();
+
+		/*
+		 * appliance_parts on a disk whose table is not the layout's
+		 * (an old ESP of 300 MiB where the layout puts 1024): refused,
+		 * by name of the reason, and nothing written -- the ESP is
+		 * not zeroed, the mark in the old partition 1 stays.
+		 */
+		TEST("a table not the layout's: refused before any write");
+		ok = loop_disk("d7.img", 512, dev, sizeof(dev)) == 0;
+		if (ok) {
+			uint8_t	mk[4096], bk[4096];
+			char	cmd[512];
+			int	fd;
+
+			memset(mk, 0x5a, sizeof(mk));
+			(void)snprintf(cmd, sizeof(cmd), "printf 'label: "
+			    "gpt\\nstart=1MiB, size=300MiB, type=uefi\\n' | "
+			    "sfdisk -q '%s' >/dev/null 2>&1 && udevadm settle",
+			    dev);
+			ok = system(cmd) == 0 &&
+			    (fd = open(dev, O_RDWR | O_CLOEXEC)) >= 0;
+			if (ok) {
+				ok = pwrite(fd, mk, sizeof(mk),
+				    (off_t)(100 * MIB)) ==
+				    (ssize_t)sizeof(mk) && fsync(fd) == 0;
+				(void)close(fd);
+			}
+			answer_at("pp.conf", "us", dev, "UTC", REPO,
+			    "allow_hotplug = yes\nswap = none\n");
+			b.answer = "pp.conf";
+			b.disk = dev;
+			b.disk_bytes = DISK_BYTES;
+			ok = ok && caught(build, &b, buf, sizeof(buf)) == 0 &&
+			    (b.app.diskfd = open(dev, O_RDONLY |
+			    O_CLOEXEC)) >= 0;
+			ok = ok && caught(appliance_parts, &b.app, buf,
+			    sizeof(buf)) != 0 &&
+			    strstr(buf, "not the ones laid out") != NULL;
+			if (b.app.diskfd >= 0)
+				(void)close(b.app.diskfd);
+			unbuild(&b);
+			b.answer = "a.conf";
+			b.disk = FAKE_DISK;
+			b.disk_bytes = 64 * GIB;
+			if (ok && (fd = open(dev, O_RDONLY | O_CLOEXEC)) >= 0) {
+				ok = pread(fd, bk, sizeof(bk),
+				    (off_t)(100 * MIB)) ==
+				    (ssize_t)sizeof(bk) &&
+				    memcmp(mk, bk, sizeof(mk)) == 0;
+				(void)close(fd);
+			}
+			loop_free(dev);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		TEST("no log holds a password");
+		ok = 1;
+		{
+			static const char *const	logs[] = { "l0", "l1",
+			    "l2", "l3", "l3h", "l4", "l5", "l6", "l7", "l8",
+			    "l9" };
+
+			for (k = 0; k < (int)(sizeof(logs) /
+			    sizeof(logs[0])); k++)
+				if (!log_secret_free(logs[k]))
+					ok = 0;
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("a password reached a log");
+
+		/*
+		 * Nothing this run made is left: every mapping (a swap fill's
+		 * too) and loop device (cryptsetup's on an image as well) is
+		 * gone, counted against the start -- closed --deferred, a
+		 * moment is allowed -- and nothing is mounted.
+		 */
 		TEST("nothing is left: no mapping, mount or loop device");
-		if (no_mappers() && !mounted_under(dir) && !loops_on(dir))
+		for (k = 0; k < 50 && (count_loops() != base_loops ||
+		    count_maps() != base_maps); k++)
+			(void)usleep(100000);
+		if (no_mappers() && !mounted_under(dir) && !loops_on(dir) &&
+		    count_loops() == base_loops && count_maps() == base_maps)
 			PASS();
 		else
 			FAILM("something stayed");
 	}
 done:
-	(void)snprintf(p, sizeof(p), "rm -rf '%s'", dir);
+	(void)snprintf(p, sizeof(p), "rm -rf --one-file-system '%s'", dir);
 	(void)system(p);
 	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
 	    tests_run, tests_passed, tests_skipped, tests_run - tests_passed);

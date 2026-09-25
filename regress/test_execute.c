@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 
 #include <err.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -118,6 +119,17 @@ add_write(struct plan *p, const char *desc, const char *path,
 	s->path = xstrdup(path);
 	s->content = xstrdup(content);
 	s->mode = mode;
+}
+
+/* Write s to path, whole. */
+static void
+put(const char *path, const char *s)
+{
+	FILE	*f;
+
+	if ((f = fopen(path, "w")) == NULL || fputs(s, f) == EOF ||
+	    fclose(f) != 0)
+		err(1, "%s", path);
 }
 
 static int
@@ -309,6 +321,74 @@ main(void)
 	}
 	plan_free(&p);
 sigdone:
+
+	/*
+	 * A clean step sees only the fixed PATH: a variable the installer
+	 * inherited does not reach it.  The same step, not clean, sees it.
+	 */
+	(void)setenv("SWM_CANARY", "inherited", 1);
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "clean", NULL, "sh", "-c",
+	    "printf '%s' \"${SWM_CANARY-unset}\" > \"$1\"", "sh", sink,
+	    (char *)NULL);
+	p.step[0].clean = 1;
+	check(plan_execute(&p) == 0 && file_is(sink, "unset"),
+	    "a clean step does not inherit the installer's environment");
+	p.step[0].clean = 0;
+	check(plan_execute(&p) == 0 && file_is(sink, "inherited"),
+	    "a step that is not clean does (the control)");
+	plan_free(&p);
+	(void)unsetenv("SWM_CANARY");
+
+	/* copy_file: never over what is there, never through a link. */
+	{
+		char	src[80], dst[80], lnk[80], out[80];
+
+		(void)snprintf(src, sizeof(src), "%s/src", dir);
+		(void)snprintf(dst, sizeof(dst), "%s/dst", dir);
+		(void)snprintf(lnk, sizeof(lnk), "%s/lnk", dir);
+		(void)snprintf(out, sizeof(out), "%s/out", dir);
+		put(src, "the agent\n");
+		check(copy_file(src, AT_FDCWD, dst, 0755) == 0 &&
+		    file_is(dst, "the agent\n") && stat(dst, &st) == 0 &&
+		    (st.st_mode & 07777) == 0755,
+		    "copy_file copies, with its mode");
+		check(copy_file(src, AT_FDCWD, dst, 0755) == -1 &&
+		    file_is(dst, "the agent\n"),
+		    "copy_file refuses a file that is there, and leaves it");
+		if (symlink(out, lnk) != 0)
+			err(1, "symlink");
+		check(copy_file(src, AT_FDCWD, lnk, 0755) == -1 &&
+		    lstat(out, &st) != 0,
+		    "copy_file never writes through a planted link");
+		(void)unlink(dst);
+		check(copy_file(dir, AT_FDCWD, dst, 0755) == -1 &&
+		    lstat(dst, &st) != 0,
+		    "a copy that fails (a directory) leaves no half file");
+		(void)unlink(src);
+		(void)unlink(lnk);
+	}
+
+	/* mkdirs: each component made, or there and a directory. */
+	{
+		char	deep[96], file[80], under[96];
+
+		(void)snprintf(deep, sizeof(deep), "%s/a/b/c", dir);
+		(void)snprintf(file, sizeof(file), "%s/f", dir);
+		(void)snprintf(under, sizeof(under), "%s/f/x", dir);
+		check(mkdirs(deep, 0755) == 0 && stat(deep, &st) == 0 &&
+		    S_ISDIR(st.st_mode) && mkdirs(deep, 0755) == 0,
+		    "mkdirs makes every component, and again is a no-op");
+		put(file, "x");
+		check(mkdirs(file, 0755) == -1 && mkdirs(under, 0755) == -1,
+		    "mkdirs refuses a component that is a file");
+		(void)unlink(file);
+		(void)rmdir(deep);
+		(void)snprintf(deep, sizeof(deep), "%s/a/b", dir);
+		(void)rmdir(deep);
+		(void)snprintf(deep, sizeof(deep), "%s/a", dir);
+		(void)rmdir(deep);
+	}
 
 	(void)unlink(fpath);
 	(void)unlink(sink);

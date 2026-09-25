@@ -129,6 +129,23 @@ test_worlds(void)
 	    streq(ans.network, "dhcp") && streq(ans.allow_hotplug, "no"),
 	    "worlds: A/B, rescue and decoy parse, with their defaults");
 	answer_free(&ans);
+	check(parse(D W4, &ans) == 0 && streq(ans.swap, "auto"),
+	    "worlds: swap defaults to auto");
+	answer_free(&ans);
+	check(parses(D W4 "swap = none\n") && parses(D W4 "swap = auto\n") &&
+	    parses(D W4 "swap = 256M\n") && parses(D W4 "swap = 1G\n") &&
+	    parses(D W4 "swap = 999999M\n"),
+	    "swap: none, auto, 256M (the floor), 1G, six digits are taken");
+	check(!parses(D W4 "swap = 255M\n") && !parses(D W4 "swap = 0M\n") &&
+	    !parses(D W4 "swap = 0G\n") && !parses(D W4 "swap = 512\n") &&
+	    !parses(D W4 "swap = 1T\n") && !parses(D W4 "swap = 1234567M\n") &&
+	    !parses(D W4 "swap = -1G\n") &&
+	    !parses(D W4 "swap = 010G\n"),
+	    "swap: under the floor, no unit, another unit, seven digits, "
+	    "a sign, a leading zero are refused");
+	check(!parses(D "swap = 1G\n") &&
+	    !parses("base = byol\n" D "user = u\nswap = 1G\n"),
+	    "swap: refused for an answer with no worlds");
 	check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),
 	    "worlds: a world's keys come in any order");
 	check(!parses(D "world = ab\nworld_users = a,b\n"),

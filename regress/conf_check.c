@@ -15,11 +15,13 @@
  */
 
 /*
- * conf_check <file>...: load each file the way the compositor loads its
- * configuration (libswm's conf_load), each into a fresh context.  Exit 0
- * when every one parses; 1, with the parser's reason on stderr, at the
- * first that does not.  For tests that make a configuration and must know
- * the compositor takes it (test_appliance: each slot's dom0.conf).
+ * conf_check <file>...: load each file through libswm's parser (conf_load),
+ * each into a fresh context.  Exit 0 when every one parses; 1, with the
+ * parser's reason on stderr, at the first that does not.  What it proves:
+ * every key is one the compositor knows, every line has the grammar's
+ * shape, and a key name in a bind[] resolves as swm-wl resolves it.  What
+ * it does not: the backend's session_* handler is the test stub, so the
+ * values of those lines are not checked (the qemu proof boots them).
  */
 
 #include "lib/libswm/swm.h"

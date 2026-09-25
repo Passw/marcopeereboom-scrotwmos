@@ -604,33 +604,31 @@ plan_compute(const struct install_answer *ans, const char *disk,
 }
 
 /*
- * The appliance's disk, one command (sh -c, embedded: no file to change
- * under us), run with PATH its whole environment:
- *   <disk> <esp-mib> <swap-mib> <shred-start> <shred-len> <esp> <swap|->
- *   <swmdata>
- * First the old partition 1 is zeroed (its keys.wrap and sealed disk key
- * would still open the old install: sfdisk and mkfs erase signatures
- * only).  Then the GPT -- the ESP, swap when there is some, swmdata the
- * rest -- every old partition start wiped, udev let settle, the new nodes
- * waited for.  The ESP is zeroed and made vfat.  Swap is filled with
- * ciphertext under a key read from /dev/urandom and never kept, so what is
- * used and what is not look alike.  swmdata is left bare: provision
- * formats it.
+ * The appliance's two scripts, embedded (sh -c: no file to change under
+ * us), each one command, run with PATH their whole environment.  The GPT
+ * -- the ESP from 1 MiB, swap when there is some, swmdata the rest -- each
+ * start and size given in the disk's own sectors, bare, so sfdisk places
+ * them exactly there and aligns nothing to a grain of its own (the
+ * layout, which appliance_parts proves, is the one authority); every old
+ * partition start wiped, udev let settle, the new nodes waited for:
+ *   <disk> <esp-mib> <swap-mib> <esp> <swap|-> <swmdata>
  */
-static const char	disk_script[] =
+static const char	part_script[] =
 	"set -eu\n"
-	"disk=$1 esp_mib=$2 swap_mib=$3 shred_start=$4 shred_len=$5\n"
-	"esp=$6 swap=$7 swmdata=$8\n"
-	"[ \"$shred_len\" -eq 0 ] ||\n"
-	"    blkdiscard -z -o $((shred_start * 512)) -l $((shred_len * 512)) "
-	"\"$disk\"\n"
+	"disk=$1 esp_mib=$2 swap_mib=$3 esp=$4 swap=$5 swmdata=$6\n"
+	"m=$((1048576 / $(blockdev --getss \"$disk\")))\n"
+	"swap_at=$((m + esp_mib * m))\n"
+	"data_at=$((swap_at + swap_mib * m))\n"
 	"{\n"
 	"\tprintf 'label: gpt\\n'\n"
-	"\tprintf 'start=1MiB, size=%sMiB, type=uefi, name=\"EFI System\"\\n' "
-	"\"$esp_mib\"\n"
+	"\tprintf 'start=%s, size=%s, type=uefi, name=\"EFI System\"\\n' "
+	"\"$m\" \"$((esp_mib * m))\"\n"
 	"\t[ \"$swap_mib\" -eq 0 ] ||\n"
-	"\t    printf 'size=%sMiB, type=swap, name=\"swap\"\\n' \"$swap_mib\"\n"
-	"\tprintf 'type=linux, name=\"" INSTALL_LABEL_SWMDATA "\"\\n'\n"
+	"\t    printf 'start=%s, size=%s, type=swap, name=\"swap\"\\n' "
+	"\"$swap_at\" \"$((swap_mib * m))\"\n"
+	"\tprintf 'start=%s, type=linux, "
+	"name=\"" INSTALL_LABEL_SWMDATA "\"\\n' "
+	"\"$data_at\"\n"
 	"} | sfdisk --quiet --wipe always --wipe-partitions always \"$disk\"\n"
 	"udevadm settle 2>/dev/null || :\n"
 	"_i=0\n"
@@ -640,52 +638,67 @@ static const char	disk_script[] =
 	"exit 1; }\n"
 	"\tsleep 0.2\n"
 	"\t_i=$((_i + 1))\n"
-	"done\n"
-	"blkdiscard -z \"$esp\"\n"
+	"done\n";
+
+/*
+ * The ESP made vfat, and swap filled with ciphertext under a key read from
+ * /dev/urandom and never kept, so what is used and what is not look alike;
+ * the mapping is closed however the script ends:
+ *   <esp> <swap|->
+ */
+static const char	format_script[] =
+	"set -eu\n"
+	"esp=$1 swap=$2\n"
 	"mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP " \"$esp\" >/dev/null\n"
 	"[ \"$swap\" = - ] && exit 0\n"
+	"m=swmfill-$$\n"
+	"trap 'exit 1' HUP INT TERM\n"
+	"trap 'cryptsetup close \"$m\"' EXIT\n"
 	"cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 "
-	"--key-file /dev/urandom --keyfile-size 64 \"$swap\" swmfill-$$\n"
-	"blkdiscard -z /dev/mapper/swmfill-$$ ||\n"
-	"    { cryptsetup close swmfill-$$; exit 1; }\n"
-	"cryptsetup close swmfill-$$\n";
+	"--key-file /dev/urandom --keyfile-size 64 \"$swap\" \"$m\"\n"
+	"blkdiscard -z \"/dev/mapper/$m\"\n";
 
 int
 plan_appliance(const char *disk, const struct appliance_disk *d,
-    const char *what, int (*call)(void *), void *arg, struct plan *p)
+    const struct appliance_calls *c, struct plan *p)
 {
-	char		*esp = part_name(disk, 1);
-	char		*swap = d->swap_mib != 0 ? part_name(disk, 2) :
-			    xstrdup("-");
-	char		*swmdata = part_name(disk, d->swap_mib != 0 ? 3 : 2);
 	char		*mib = xasprintf("%lu", d->esp_mib);
 	char		*smib = xasprintf("%lu", d->swap_mib);
-	char		*sstart = xasprintf("%llu", d->shred_start);
-	char		*slen = xasprintf("%llu", d->shred_len);
+	const char	*swap = d->swap != NULL ? d->swap : "-";
 	struct step	*s;
 
 	memset(p, 0, sizeof(*p));
-	step_cmd(p, d->swap_mib != 0 ?
-	    "the disk: GPT (ESP, swap, swmdata), the ESP vfat, swap filled" :
-	    "the disk: GPT (ESP, swmdata), the ESP vfat", NULL,
-	    "sh", "-c", disk_script, "disk", disk, mib, smib, sstart, slen,
-	    esp, swap, swmdata, (char *)NULL);
+	s = plan_push(p);
+	s->kind = STEP_CALL;
+	s->desc = xstrdup("shred the old partition 1 (an old install's ESP)");
+	s->call = c->shred;
+	s->arg = c->arg;
+
+	step_cmd(p, d->swap != NULL ? "the GPT: ESP, swap, swmdata" :
+	    "the GPT: ESP, swmdata", NULL, "sh", "-c", part_script, "parts",
+	    disk, mib, smib, d->esp, swap, d->swmdata, (char *)NULL);
+	p->step[p->n - 1].clean = 1;
+
+	s = plan_push(p);
+	s->kind = STEP_CALL;
+	s->desc = xstrdup("prove the partitions the disk's, zero the ESP");
+	s->call = c->parts;
+	s->arg = c->arg;
+
+	step_cmd(p, d->swap != NULL ? "the ESP vfat, swap filled" :
+	    "the ESP vfat", NULL, "sh", "-c", format_script, "format",
+	    d->esp, swap, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 
 	/* The rest is one call, in C: the worlds, keys.wrap, the stub last. */
 	s = plan_push(p);
 	s->kind = STEP_CALL;
-	s->desc = xstrdup(what);
-	s->call = call;
-	s->arg = arg;
+	s->desc = xstrdup(c->what);
+	s->call = c->laydown;
+	s->arg = c->arg;
 
-	free(esp);
-	free(swap);
-	free(swmdata);
 	free(mib);
 	free(smib);
-	free(sstart);
-	free(slen);
 	return (0);
 }
 

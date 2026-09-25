@@ -40,7 +40,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define WATCHDOG_S	20
+#define WATCHDOG_S	60	/* the lock legs wait out 5 s tries */
 
 static int	failures;
 static int	tests;
@@ -138,6 +138,19 @@ claim_cleanup(void)
 		(void)unlink(claim_img);
 }
 
+/*
+ * The watchdog fired: the claim legs' loop devices and image go too (a
+ * death by the signal itself would skip atexit), then a failure.
+ */
+static void
+watchdog(int sig)
+{
+	(void)sig;
+	(void)write(STDOUT_FILENO, "  FAIL: the watchdog fired\n", 27);
+	claim_cleanup();
+	_exit(1);
+}
+
 /* The image on a new loop device, its partitions scanned, into dev. */
 static void
 loop_on(char *dev, size_t cap)
@@ -170,7 +183,7 @@ static void
 claim_legs(void)
 {
 	struct stat	 d, h;
-	unsigned long long start = 0, size = 0;
+	unsigned long long start = 0, size = 0, seq, oseq;
 	char		 cmd[256], part[80], opart[80];
 	int		 fd, hold, c, c2, reg;
 
@@ -185,8 +198,10 @@ claim_legs(void)
 		errx(1, "sfdisk");
 	loop_on(claim_loop, sizeof(claim_loop));
 	(void)snprintf(part, sizeof(part), "%sp1", claim_loop);
+	seq = disk_seq(NULL, claim_loop);
+	check(seq != 0, "a disk has a sequence number (diskseq)");
 
-	c = disk_claim(claim_loop);
+	c = disk_claim(claim_loop, seq, 1);
 	check(c >= 0 && fstat(c, &h) == 0 && stat(claim_loop, &d) == 0 &&
 	    h.st_rdev == d.st_rdev, "a free loop device is claimed: its fd");
 	if ((hold = open(claim_loop, O_RDONLY | O_CLOEXEC)) < 0)
@@ -194,57 +209,78 @@ claim_legs(void)
 	check(flock(hold, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK,
 	    "the claim holds the disk locked");
 	(void)close(hold);
-	check(disk_claim(claim_loop) == -1,
+	check(disk_claim(claim_loop, seq, 1) == -1,
 	    "a disk another claim holds locked is refused");
+	c2 = disk_claim(claim_loop, seq, 0);
+	check(c2 >= 0, "unlocked, the claim does not wait on the lock");
+	if (c2 >= 0)
+		(void)close(c2);
 
-	check(disk_part_of(c, part, 1) == 1,
-	    "its partition 1 is the held disk's, by the kernel");
-	check(disk_part_of(c, part, 2) == 0,
+	check(disk_part_extent(c, part, &start, &size) == 0 &&
+	    start == 2048 && size > 0 && size < 32768,
+	    "partition 1's extent: its start and size, in sectors");
+	check(disk_part_of(c, part, 1, start, size) == 1 &&
+	    disk_part_of(c, part, 1, start, 0) == 1,
+	    "its partition 1 is the held disk's, where it lies, by the kernel");
+	check(disk_part_of(c, part, 1, start + 8, size) == 0 &&
+	    disk_part_of(c, part, 1, start, size - 8) == 0,
+	    "a partition 1 elsewhere, or of another size, is not the one");
+	check(disk_part_of(c, part, 2, start, 0) == 0,
 	    "its partition 1 is not the held disk's partition 2");
-	check(disk_part_of(c, claim_loop, 1) == 0 &&
-	    disk_part_of(c, "/dev/null", 1) == 0 &&
-	    disk_part_of(c, "/dev/swm-no-such-part", 1) == 0,
+	check(disk_part_of(c, claim_loop, 1, 0, 0) == 0 &&
+	    disk_part_of(c, "/dev/null", 1, 0, 0) == 0 &&
+	    disk_part_of(c, "/dev/swm-no-such-part", 1, 0, 0) == 0,
 	    "the disk itself, a char device, nothing: not partitions of it");
 	if ((reg = open(claim_img, O_RDONLY | O_CLOEXEC)) < 0)
 		err(1, "%s", claim_img);
-	check(disk_part_of(reg, part, 1) == 0,
+	check(disk_part_of(reg, part, 1, start, 0) == 0 &&
+	    disk_part_extent(reg, part, &start, &size) == -1,
 	    "a disk fd that is not a block device holds no partitions");
 	(void)close(reg);
 	loop_on(other_loop, sizeof(other_loop));
 	(void)snprintf(opart, sizeof(opart), "%sp1", other_loop);
-	check(disk_part_of(c, opart, 1) == 0,
+	check(disk_part_of(c, opart, 1, 2048, 0) == 0,
 	    "another disk's partition 1 (the same image) is not the held one's");
-	check(disk_part_extent(claim_loop, part, &start, &size) == 0 &&
-	    start == 2048 && size > 0 && size < 32768,
-	    "partition 1's extent: its start and size, in sectors");
-	check(disk_part_extent(claim_loop, opart, &start, &size) == -1 &&
-	    disk_part_extent(claim_loop, claim_loop, &start, &size) == -1,
+	check(disk_part_extent(c, opart, &start, &size) == -1 &&
+	    disk_part_extent(c, claim_loop, &start, &size) == -1,
 	    "no extent for another disk's partition, or the disk itself");
 	check(disk_bytes(NULL, claim_loop) == 16 << 20,
 	    "the disk's size, from /sys/block");
 	(void)close(c);
 
-	c = disk_claim(claim_loop);
+	c = disk_claim(claim_loop, seq, 1);
 	check(c >= 0, "released, it can be claimed again");
 	if (c >= 0)
 		(void)close(c);
+	oseq = disk_seq(NULL, other_loop);
+	check(oseq != 0 && oseq != seq &&
+	    disk_claim(claim_loop, oseq, 1) == -1 &&
+	    disk_claim(claim_loop, 0, 1) == -1,
+	    "not the disk chosen (another's diskseq, or none): refused");
 	if ((hold = open(claim_loop, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", claim_loop);
-	check(disk_claim(claim_loop) == -1,
+	check(disk_claim(claim_loop, seq, 1) == -1,
 	    "a disk the kernel holds (an exclusive claim) is refused");
 	(void)close(hold);
 	if ((hold = open(part, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", part);
-	check(disk_claim(claim_loop) == -1,
+	check(disk_claim(claim_loop, seq, 1) == -1,
 	    "a disk whose partition the kernel holds is refused");
 	(void)close(hold);
-	c2 = disk_claim(other_loop);
+	c2 = disk_claim(other_loop, oseq, 1);
 	check(c2 >= 0, "the second loop device on the image is its own disk");
 	if (c2 >= 0)
 		(void)close(c2);
+	/* Attached again, the same image is a new disk: a new diskseq. */
+	(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'", claim_loop);
+	if (system(cmd) != 0)
+		errx(1, "losetup -d");
+	loop_on(claim_loop, sizeof(claim_loop));
+	check(disk_seq(NULL, claim_loop) > oseq &&
+	    disk_claim(claim_loop, seq, 1) == -1,
+	    "a loop device attached again is not the disk that was chosen");
 	claim_cleanup();
 }
-
 
 int
 main(void)
@@ -256,6 +292,8 @@ main(void)
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
 	(void)sigaction(SIGABRT, &sa, NULL);
+	sa.sa_handler = watchdog;
+	(void)sigaction(SIGALRM, &sa, NULL);
 	(void)alarm(WATCHDOG_S);
 
 	if (mkdtemp(sysroot) == NULL)
@@ -568,6 +606,17 @@ main(void)
 		check(block_scan(fx, devs, 1) == 1,
 		    "a scan stops at its cap (and says so)");
 
+		/* An eMMC's boot area: a disk in /sys/block, read-only. */
+		mkdev("mmcblk1boot0", "8192", "0", NULL);
+		(void)snprintf(q, sizeof(q), "%s/mmcblk1boot0/ro", fx);
+		put(q, "1\n");
+		n = block_scan(fx, devs, 8);
+		for (i = 0, usb = -1; i < n; i++)
+			if (strcmp(devs[i].name, "mmcblk1boot0") == 0)
+				usb = i;
+		check(n > 0 && usb < 0,
+		    "a read-only device (an eMMC boot area) is no disk");
+
 		(void)snprintf(sysroot, sizeof(sysroot), "%s", save);
 		free(save);
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fx);
@@ -580,7 +629,7 @@ main(void)
 		skipped++;
 	} else
 		claim_legs();
-	check(disk_claim("/dev/swm-no-such-disk") == -1,
+	check(disk_claim("/dev/swm-no-such-disk", 1, 1) == -1,
 	    "a disk that is not there cannot be claimed");
 
 	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,

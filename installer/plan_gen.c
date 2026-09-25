@@ -50,6 +50,11 @@
 
 /* The worlds a wizard's dom0 always has: ask_worlds asks an A/B first. */
 #define WIZARD_DOM0_WORLDS_MIN	1
+/*
+ * The longest secret asked for: what crypt(3) takes (libxcrypt's
+ * CRYPT_MAX_PASSPHRASE_SIZE, less its NUL); a longer line is refused.
+ */
+#define ASK_SECRET_MAX	511
 
 /* Read a line from stdin into a malloc'd string (newline stripped).  Returns
  * NULL on EOF.  On empty input returns a copy of def (which may be NULL). */
@@ -200,22 +205,22 @@ secret_onsig(int sig)
 }
 
 /*
- * Read a passphrase with echo off; caller frees.  Returns NULL on EOF.
- * NOTE: getline() may realloc and free() a too-small buffer without wiping
- * it, so a very long secret can leave cleartext fragments in freed heap;
- * acceptable for a password entry, and the returned buffer is wiped by the
- * caller after use.
+ * Read a passphrase with echo off; caller wipes and frees.  Read into one
+ * buffer of ASK_SECRET_MAX, never grown -- a buffer realloc'd would leave
+ * the secret in the heap it freed -- and a longer line is wiped and
+ * refused.  NULL on EOF, or on a line too long (said).
  */
 char *
 ask_secret(const char *prompt)
 {
 	struct sigaction old_int, old_term, old_quit, sa;
 	struct termios	 raw;
-	char		*line = NULL;
-	size_t		 cap = 0;
-	ssize_t		 n;
-	int		 tty = isatty(STDIN_FILENO);
+	char		*line;
+	size_t		 n = 0;
+	int		 c, tty = isatty(STDIN_FILENO), over = 0;
 
+	if ((line = malloc(ASK_SECRET_MAX + 1)) == NULL)
+		err(1, "malloc");
 	printf("%s: ", prompt);
 	fflush(stdout);
 	if (tty && tcgetattr(STDIN_FILENO, &secret_tio) == 0) {
@@ -229,7 +234,13 @@ ask_secret(const char *prompt)
 		secret_tio_off = 1;
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 	}
-	n = getline(&line, &cap, stdin);
+	while ((c = getchar()) != EOF && c != '\n') {
+		if (n == ASK_SECRET_MAX)
+			over = 1;	/* read to its end, keep no more */
+		else
+			line[n++] = (char)c;
+	}
+	line[n] = '\0';
 	if (tty && secret_tio_off) {
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &secret_tio);
 		secret_tio_off = 0;
@@ -238,9 +249,13 @@ ask_secret(const char *prompt)
 		(void)sigaction(SIGQUIT, &old_quit, NULL);
 	}
 	printf("\n");
-	if (n < 0) { free(line); return (NULL); }
-	if (n > 0 && line[n - 1] == '\n')
-		line[n - 1] = '\0';
+	if (over)
+		warnx("longer than %d characters: refused", ASK_SECRET_MAX);
+	if ((c == EOF && n == 0) || over) {
+		explicit_bzero(line, ASK_SECRET_MAX + 1);
+		free(line);
+		return (NULL);
+	}
 	return (line);
 }
 

@@ -44,15 +44,11 @@
  * it is written, so nothing more is reserved.
  */
 #define APPLIANCE_SWMDATA_MIN_BYTES	(PROVISION_IMAGE_MIN_BYTES + (64ULL << 20))
-/* The smallest swap there is: under it, none. */
-#define APPLIANCE_SWAP_MIN_MIB	256
 /*
  * The smallest ESP: room for an update to write every slot's new blobs
  * beside the old before it removes them, and for the firmware blobs to come.
  */
 #define APPLIANCE_ESP_MIN_MIB	1024
-/* An old partition 1 is shredded up to this much: an ESP, not a disk. */
-#define APPLIANCE_SHRED_MAX_BYTES	(4ULL << 30)
 
 struct appliance_media {
 	char		*stub;		/* its path */
@@ -92,10 +88,7 @@ struct appliance {
 	char			**fill[PROVISION_IMAGES_MAX];
 	char			*disk;		/* the disk the gates passed */
 	int			 diskfd;	/* it, held (disk_claim), or -1 */
-	char			*espdev;	/* its partition 1 */
 	char			*esp;		/* where it mounts */
-	char			*swapdev;	/* partition 2, or NULL */
-	char			*swmdata;	/* partition 3, or 2 with no swap */
 };
 
 /*
@@ -117,11 +110,11 @@ char	*appliance_keymap(const char *dir);
  * Build a's provision input from ans (a dom0 with worlds) and a->media for
  * t: the disk laid out (a->layout) -- the ESP (appliance_esp_mib), swap
  * (ans->swap; auto: RAM and a tenth, rounded up to a GiB, at most an
- * eighth of the disk, none under APPLIANCE_SWAP_MIN_MIB), swmdata the
- * rest -- and its old partition 1, if any, to shred; each image thin,
- * filled by t->fill.  Refused: an answer keyboard other than the media's
- * keymap, a timezone other than UTC, a repo that is not https or a local
- * path, a disk with no room for swmdata.  No password yet
+ * eighth of the disk, none under INSTALL_SWAP_MIN_MIB), swmdata the
+ * rest, each partition named; each image thin, filled by t->fill.
+ * Refused: an answer keyboard other than the media's keymap, a timezone
+ * other than UTC, a repo that is not https or a local path, a disk with no
+ * room for swmdata.  No password yet
  * (appliance_passwords).  0, or -1 with the reason on stderr.
  */
 int	appliance_compute(const struct install_answer *ans,
@@ -145,12 +138,20 @@ int	appliance_passwords(struct appliance *a, const char *file, int batch);
 unsigned long	appliance_esp_mib(const struct appliance *a);
 
 /*
- * The plan's lay-down, a STEP_CALL, arg a struct appliance: in a mount
- * namespace of its own, the partitions proved the held disk's, every
- * image sized to swmdata (thin), the ESP mounted, provision, then the stub
- * at \EFI\BOOT\BOOTX64.EFI -- last, so a failed install never boots -- the
- * ESP unmounted and its device flushed.  0, or -1.
+ * The plan's steps in C (plan_appliance), each a STEP_CALL, arg a struct
+ * appliance whose disk is held (a->diskfd).  appliance_shred zeroes the
+ * held disk's old partition 1, if it has one, up to the largest ESP this
+ * installer lays down: an old install's keys.wrap and sealed disk key.
+ * appliance_parts proves each new partition the held disk's and where the
+ * layout puts it -- before any is written -- and zeroes the ESP.
+ * appliance_laydown, in a mount namespace of its own: every image sized to
+ * swmdata (thin), the ESP mounted, provision, then the stub at
+ * \EFI\BOOT\BOOTX64.EFI -- last, and removed again on any failure, so a
+ * failed install never boots -- the ESP unmounted and its device flushed.
+ * Each 0, or -1 with the reason on stderr.
  */
+int	appliance_shred(void *arg);
+int	appliance_parts(void *arg);
 int	appliance_laydown(void *arg);
 
 /* Free a, wiping every password and config first. */
@@ -160,7 +161,8 @@ void	appliance_free(struct appliance *a);
 int	cmd_fill(int argc, char **argv);
 /*
  * A world root's own files, once its packages are in, under the root open
- * as rootfd and never through a link in it: the locale, the desktop's
+ * as rootfd and never through a link or into a FIFO in it: the locale
+ * enabled in libc-locales and made the default, the desktop's
  * fonts and foot, the resolver file, the root 0755, .old_root, the home's
  * mount point when home, the agent.  0, or -1 with the reason on stderr.
  */

@@ -30,12 +30,12 @@
 
 #include "installer/install.h"
 
-/* Tries, 100 ms apart, to lock a claimed disk (udev holds it briefly). */
-#define DISK_LOCK_TRIES	50
-
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+
+#include <linux/fs.h>	/* BLKGETDISKSEQ */
 
 #include <limits.h>
 
@@ -48,6 +48,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Tries, DISK_LOCK_WAIT_NS apart, to lock a claimed disk (udev holds it). */
+#define DISK_LOCK_TRIES		50
+#define DISK_LOCK_WAIT_NS	100000000L
 
 static char *
 xstrdup(const char *s)
@@ -226,6 +230,9 @@ block_scan(const char *sysroot, struct blockdev *out, size_t max)
 		if ((size = read_ull(devdir, "size") * 512ULL) == 0 ||
 		    strlen(e->d_name) >= sizeof(out[0].name))
 			continue;	/* an empty card slot, an absurd name */
+		/* Read-only: nothing is installed there (an eMMC boot area). */
+		if (read_ull(devdir, "ro") != 0)
+			continue;
 		/* A disk: one past the cap is the one that says so. */
 		if ((size_t)n == max) {
 			warnx("%s: more than %zu disks; the rest are not "
@@ -408,12 +415,22 @@ disk_is_block(const char *path)
 }
 
 int
-disk_claim(const char *path)
+disk_claim(const char *path, unsigned long long seq, int lock)
 {
-	struct stat	probe, held;
-	struct timespec	ts = { 0, 100000000 };
+	struct timespec	ts = { 0, DISK_LOCK_WAIT_NS };
+	uint64_t	got;
 	int		fd, i;
 
+	/*
+	 * The disk the gates passed, by its sequence number (diskseq): the
+	 * kernel never gives one twice in a boot, so a disk swapped in under
+	 * the same name, or a loop device attached again, is not it.
+	 */
+	if (seq == 0) {
+		warnx("disk %s: no sequence number (a kernel before 5.15?); "
+		    "it is never overwritten", path);
+		return (-1);
+	}
 	/*
 	 * The kernel's own answer to "is it in use": an exclusive open fails
 	 * with EBUSY while anything holds the disk or one of its partitions
@@ -428,8 +445,8 @@ disk_claim(const char *path)
 			warn("disk %s", path);
 		return (-1);
 	}
-	if (fstat(fd, &probe) != 0) {
-		warn("disk %s", path);
+	if (ioctl(fd, BLKGETDISKSEQ, &got) != 0 || got != seq) {
+		warnx("disk %s: not the disk it was when it was chosen", path);
 		(void)close(fd);
 		return (-1);
 	}
@@ -437,18 +454,19 @@ disk_claim(const char *path)
 	/*
 	 * Then held to the end of the install, plain -- an exclusive hold
 	 * would fail sfdisk's re-read of the table (BLKRRPART) -- so the disk
-	 * cannot go and its name be given to another while it is laid down;
-	 * and locked, so udev leaves its table alone meanwhile (it skips the
-	 * events of a disk someone holds locked).
+	 * cannot go and its name be given to another while it is laid down.
+	 * With lock, locked too, so udev leaves its table alone meanwhile: it
+	 * skips the events of a disk someone holds locked, for good, so only
+	 * an install that needs no udev link to what it makes asks for it.
 	 */
 	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0 ||
-	    fstat(fd, &held) != 0 || held.st_rdev != probe.st_rdev) {
-		warnx("disk %s: not the disk it was a moment ago", path);
+	    ioctl(fd, BLKGETDISKSEQ, &got) != 0 || got != seq) {
+		warnx("disk %s: not the disk it was when it was chosen", path);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
 	}
-	for (i = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; i++) {
+	for (i = 0; lock && flock(fd, LOCK_EX | LOCK_NB) != 0; i++) {
 		if (errno != EWOULDBLOCK || i == DISK_LOCK_TRIES) {
 			warn("lock disk %s", path);
 			(void)close(fd);
@@ -483,18 +501,48 @@ part_sysfs(dev_t disk, const char *part, int n, char *dir, size_t cap)
 }
 
 int
-disk_part_of(int diskfd, const char *part, int n)
+disk_part_of(int diskfd, const char *part, int n, unsigned long long start,
+    unsigned long long size)
 {
 	struct stat	d;
 	char		dir[64];
 
 	/*
 	 * The disk held open as diskfd: the one the gates passed, which
-	 * cannot have gone while it is held.
+	 * cannot have gone while it is held.  The extent too: a table the
+	 * kernel did not re-read keeps the old partitions' numbers.
 	 */
-	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode))
+	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode) ||
+	    !part_sysfs(d.st_rdev, part, n, dir, sizeof(dir)))
 		return (0);
-	return (part_sysfs(d.st_rdev, part, n, dir, sizeof(dir)));
+	return (read_ull(dir, "start") == start &&
+	    (size == 0 || read_ull(dir, "size") == size));
+}
+
+int
+disk_part_extent(int diskfd, const char *part, unsigned long long *start,
+    unsigned long long *size)
+{
+	struct stat	d;
+	char		dir[64];
+
+	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode) ||
+	    !part_sysfs(d.st_rdev, part, 1, dir, sizeof(dir)))
+		return (-1);
+	*start = read_ull(dir, "start");
+	*size = read_ull(dir, "size");
+	return (*size != 0 ? 0 : -1);
+}
+
+/* The sysfs directory of the disk /dev/<name> under sysroot into dir. */
+static int
+disk_dir(const char *sysroot, const char *path, char *dir, size_t cap)
+{
+	if (strncmp(path, "/dev/", 5) != 0 || strchr(path + 5, '/') != NULL ||
+	    snprintf(dir, cap, "%s/%s", sysroot != NULL ? sysroot :
+	    "/sys/block", path + 5) >= (int)cap)
+		return (-1);
+	return (0);
 }
 
 unsigned long long
@@ -503,26 +551,19 @@ disk_bytes(const char *sysroot, const char *path)
 	char	dir[PATH_MAX];
 
 	/* Where disk_resolve read it: /sys/block, or the fixture. */
-	if (strncmp(path, "/dev/", 5) != 0 || strchr(path + 5, '/') != NULL ||
-	    snprintf(dir, sizeof(dir), "%s/%s", sysroot != NULL ? sysroot :
-	    "/sys/block", path + 5) >= (int)sizeof(dir))
+	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
 		return (0);
 	return (read_ull(dir, "size") * 512);
 }
 
-int
-disk_part_extent(const char *disk, const char *part, unsigned long long *start,
-    unsigned long long *size)
+unsigned long long
+disk_seq(const char *sysroot, const char *path)
 {
-	struct stat	d;
-	char		dir[64];
+	char	dir[PATH_MAX];
 
-	if (stat(disk, &d) != 0 || !S_ISBLK(d.st_mode) ||
-	    !part_sysfs(d.st_rdev, part, 1, dir, sizeof(dir)))
-		return (-1);
-	*start = read_ull(dir, "start");
-	*size = read_ull(dir, "size");
-	return (*size != 0 ? 0 : -1);
+	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
+		return (0);
+	return (read_ull(dir, "diskseq"));
 }
 
 int
