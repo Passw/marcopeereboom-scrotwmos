@@ -34,7 +34,7 @@
 # env:   OUT     target root dir      (default ~/dom0root)
 #        KOUT    kernel copied out    (default ~/dom0.vmlinuz -- what run-mode boots)
 #        PKGREPO local scrotwmos repo (default <repo>/build/pkg)
-#        MIRROR  Void musl mirror     (default repo-default.voidlinux.org/current/musl)
+#        MIRROR  Void musl mirror     (default repo-fastly.voidlinux.org/current/musl)
 #        CACHE   local xbps cache     (default /var/cache/xbps-musl)
 set -eu
 
@@ -46,7 +46,7 @@ ARCH=x86_64-musl
 OUT=${OUT:-$_home/dom0root}
 KOUT=${KOUT:-$_home/dom0.vmlinuz}
 PKGREPO=${PKGREPO:-${BUILDDIR:-$REPO/build}/pkg}
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current/musl}
+MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current/musl}
 CACHE=${CACHE:-/var/cache/xbps-musl}
 
 [ "$(id -u)" -eq 0 ] || { echo "mk-dom0-base: run as root" >&2; exit 1; }

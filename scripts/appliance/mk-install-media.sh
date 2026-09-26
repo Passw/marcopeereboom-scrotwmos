@@ -37,7 +37,7 @@
 #   env: OUT      the image   (default build/install-media.img)
 #        RELEASE  the release directory (default build/release)
 #        MIRROR   the Void mirror the live system comes from
-#                 (default https://repo-default.voidlinux.org/current)
+#                 (default https://repo-fastly.voidlinux.org/current)
 
 set -eu
 umask 022
@@ -45,7 +45,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BUILD="${BUILDDIR:-$REPO/build}"
 OUT="${OUT:-$BUILD/install-media.img}"
 RELEASE="${RELEASE:-$BUILD/release}"
-MIRROR="${MIRROR:-https://repo-default.voidlinux.org/current}"
+MIRROR="${MIRROR:-https://repo-fastly.voidlinux.org/current}"
 MEDIA="$BUILD/media"
 LIVE="$MEDIA/live"
 CACHE=/var/cache/xbps

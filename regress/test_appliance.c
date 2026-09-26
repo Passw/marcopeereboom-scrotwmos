@@ -144,7 +144,7 @@ static int	tests_run, tests_passed, tests_skipped;
 			    APPLIANCE_SWMDATA_MIN_BYTES)
 /* What an answer adds when the leg says nothing. */
 #define EXTRA_DEFAULT	"allow_hotplug = yes\n"
-#define REPO		"https://repo-default.voidlinux.org/current"
+#define REPO		"https://repo-fastly.voidlinux.org/current"
 
 static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
 /*

@@ -38,6 +38,8 @@
 #   env: MUSLBUILD  the musl build dir (default ~/musl-dev/muslbuild)
 #        OUTREPO    the local xbps repo to drop the package in
 #                   (default: build/pkg under the checkout)
+#        MIRROR     Void mirror base, the musl repo under it
+#                   (default https://repo-fastly.voidlinux.org/current)
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -118,7 +120,7 @@ sh "$_kt/scripts/kernel-verify.sh" guest-std "$_kt/build/kernel" >/dev/null ||
 # So the package carries just the bar font, extracted straight from the
 # terminus-font .xbps (zstd+tar), no dependency on it.  (End goal: embed the
 # font in swm-wl too and the package is only the binary.)
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
 MMIRROR=$MIRROR/musl
 # Download-only into a PRIVATE fake-root, so xbps writes its repo metadata
 # under $CACHE (not root-owned /var/db/xbps) and uses only the musl repos we

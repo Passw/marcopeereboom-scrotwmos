@@ -143,7 +143,7 @@ const char	*answer_pkgset_packages(const char *name);
  * under the mirror, and an x86_64-musl install finds no repodata at the
  * glibc root.
  */
-#define INSTALL_REPO_DEFAULT	"https://repo-default.voidlinux.org/current"
+#define INSTALL_REPO_DEFAULT	"https://repo-fastly.voidlinux.org/current"
 #define INSTALL_REPO_DEFAULT_MUSL	INSTALL_REPO_DEFAULT "/musl"
 int	install_musl(int dom0, size_t nworld);
 

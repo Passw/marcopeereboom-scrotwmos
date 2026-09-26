@@ -35,7 +35,7 @@ PATH=/opt/scrotwmos/bin:/usr/bin:/usr/sbin:/bin:/sbin
 TERM=linux
 export PATH TERM
 SWMTOOL=/opt/scrotwmos/bin/swmtool
-MIRROR=https://repo-default.voidlinux.org/current
+MIRROR=https://repo-fastly.voidlinux.org/current
 FW=/sys/firmware/qemu_fw_cfg/by_name/opt
 TTY=/dev/tty1
 LOG=/run/install.log

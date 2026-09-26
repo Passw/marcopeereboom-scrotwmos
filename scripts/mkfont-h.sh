@@ -24,12 +24,12 @@
 # no fetch step.
 #
 # usage: sh scripts/mkfont-h.sh
-#   env: MIRROR  Void mirror base (default repo-default.voidlinux.org/current)
+#   env: MIRROR  Void mirror base (default repo-fastly.voidlinux.org/current)
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$REPO/bin/swm-wl/wl_bar_font.h
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
 MMIRROR=$MIRROR/musl
 SIZES="12 14 16 18 20 22 24 28 32"
 

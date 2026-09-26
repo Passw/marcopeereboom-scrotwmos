@@ -34,7 +34,7 @@
 # usage: sudo sh mk-installer.sh
 # env:   OUT     initramfs to write   (default ~/installer.initramfs.gz)
 #        BUILD   scrotwmos build dir  (default <repo>/build)
-#        MIRROR  xbps repo            (default repo-default.voidlinux.org/current)
+#        MIRROR  xbps repo            (default repo-fastly.voidlinux.org/current)
 #        CACHE   local xbps cache     (default /var/cache/xbps)
 set -eu
 
@@ -43,7 +43,7 @@ _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut
 OUT=${OUT:-$_home/installer.initramfs.gz}
 OUTKERNEL=${OUTKERNEL:-$_home/installer.vmlinuz}
 BUILD=${BUILD:-$REPO/build}
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
 CACHE=${CACHE:-/var/cache/xbps}
 # dom0 is a musl target (byol=glibc, dom0=musl).  TARGET_ARCH drives the
 # bundled repo and which swm-wl/libinput get staged.  The LIVE installer

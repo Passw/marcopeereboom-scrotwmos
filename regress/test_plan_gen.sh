@@ -205,7 +205,7 @@ grep -qx "packages       = shell,go-development" "$W/byol.plan" &&
     fail "byol: worlds or the cleartext password in the plan"
 grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     grep -qx "allow_hotplug  = yes" "$W/byol.plan" &&
-    grep -qx "repo           = https://repo-default.voidlinux.org/current" \
+    grep -qx "repo           = https://repo-fastly.voidlinux.org/current" \
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
@@ -248,7 +248,7 @@ printf '%s\n' "" "" yes "" "" "" "" a b "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
-    grep -qx "repo           = https://repo-default.voidlinux.org/current" \
+    grep -qx "repo           = https://repo-fastly.voidlinux.org/current" \
     "$W/dom0r.plan" &&
     pass "dom0: the advanced repo defaults to the glibc mirror (worlds)" ||
     { show "$W/dom0r.plan"; fail "dom0: the advanced repo default is wrong"; }

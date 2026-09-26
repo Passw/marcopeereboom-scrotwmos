@@ -7,12 +7,12 @@
 # the scrotwmos backends staged on top.
 #
 # Uses the Void mirror when reachable and the local cache otherwise, so it
-# works whether or not the box can reach repo-default.voidlinux.org.
+# works whether or not the box can reach repo-fastly.voidlinux.org.
 #
 # usage: sudo sh mk-void-base.sh
 # env:   OUT_IMG  image to build     (default ~/voidbase.img)
 #        SIZE     image size         (default 5G)
-#        MIRROR   xbps repo          (default https://repo-default.voidlinux.org/current)
+#        MIRROR   xbps repo          (default https://repo-fastly.voidlinux.org/current)
 #        CACHE    local xbps cache   (default /var/cache/xbps)
 #        BUILD    scrotwmos build    (default <repo>/build)
 set -eu
@@ -24,7 +24,7 @@ _home=$HOME
 [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 OUT_IMG=${OUT_IMG:-$_home/voidbase.img}
 SIZE=${SIZE:-5G}
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
 CACHE=${CACHE:-/var/cache/xbps}
 BUILD=${BUILD:-$REPO/build}
 MNT=$(mktemp -d /tmp/voidbase.XXXXXX)

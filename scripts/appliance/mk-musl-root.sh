@@ -32,14 +32,14 @@
 #
 # usage: sudo sh scripts/appliance/mk-musl-root.sh
 #   env: MUSLROOT  the musl chroot   (default ~/musl-dev)
-#        MIRROR    Void mirror base  (default repo-default.voidlinux.org/current)
+#        MIRROR    Void mirror base  (default repo-fastly.voidlinux.org/current)
 #        FRESH     1 = rm -rf the root first
 set -eu
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 MUSLROOT=${MUSLROOT:-$_home/musl-dev}
-MIRROR=${MIRROR:-https://repo-default.voidlinux.org/current}
+MIRROR=${MIRROR:-https://repo-fastly.voidlinux.org/current}
 MMIRROR=$MIRROR/musl
 BD=/muslbuild				# BUILDDIR inside the chroot (= $MUSLROOT/muslbuild)
 
