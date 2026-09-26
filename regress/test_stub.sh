@@ -63,7 +63,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=45
+PLAN=48
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -196,26 +196,30 @@ fi
 
 # retry_leg <tag> <user> <pass> <human>: one boot, a bad credential first,
 # then the right one.  A failed unlock does not halt: the stub says ACCESS
-# DENIED, waits, and asks from the username again.  Each credential is
-# typed as one line pair (user CR pass) when its round begins: the first on
-# READY. (once per boot), the second on "unlock failed" (once, one
-# failure).  No rule matches a prompt, so neither round's reply can fire on
-# the other's; the second pair waits in the console's input until the stub
-# reads it, and qemu holds serial input the guest has not taken, so nothing
-# is lost.  The username prompt is then seen twice: the stub read the
-# second pair through it.  Three checks: the first try is refused and the
-# prompt comes back (not a halt); the second unlocks and chainloads; and no
-# password, wrong or right, is on the console.
+# DENIED, waits, wipes the screen and says TRY AGAIN., then asks from the
+# username again.  Each credential is typed as one line pair (user CR pass)
+# when its round begins: the first on READY., the second on TRY AGAIN.
+# (each once per boot).  A third line is typed on "unlock failed", inside
+# the wait, as an operator typing the password again would: the stub must
+# throw it away, or the username prompt would read and echo it.  No rule
+# matches a prompt, so no round's reply can fire on another's.  The
+# username prompt is then seen twice: the stub read the second pair
+# through it.  Four checks: the first try is refused and the prompt comes
+# back (not a halt); the second unlocks and chainloads; the line typed in
+# the wait is gone; and no password, wrong or right, is on the console.
 retry_leg() {
 	_tag=$1; _user=$2; _pass=$3; _human=$4
 	_vars="$WORK/vars-$_tag.fd"; _log="$WORK/$_tag.log"
+	_early=typedinthewait
 	cp "$OVMF_VARS" "$_vars"
 	SWM_CRED1="$(printf '%s\r%s' "$_user" "$_pass")" \
+	SWM_EARLY="$_early" \
 	SWM_CRED2="$(printf '%s\r%s' "$TEST_USER" "$TEST_PASS")" \
 	    timeout $((2 * BOOT_SECS + 30)) "$DRIVER" \
 	    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$_vars" $KVM \
 	    --expect "READY." --send-env SWM_CRED1 \
-	    --expect "unlock failed" --send-env SWM_CRED2 \
+	    --expect "unlock failed" --send-env SWM_EARLY \
+	    --expect "TRY AGAIN." --send-env SWM_CRED2 \
 	    --done "chainload_test: payload OK" --nogo "ERROR" \
 	    --timeout $((2 * BOOT_SECS)) \
 	    > "$_log" 2>"$WORK/$_tag-drv.log"
@@ -223,10 +227,12 @@ retry_leg() {
 	tr -d '\r' < "$_log" > "$WORK/$_tag.txt"
 	_d=$(grep -anF "?ACCESS DENIED -- unlock failed" "$WORK/$_tag.txt" |
 	    head -1 | cut -d: -f1)
+	_t=$(grep -anF "TRY AGAIN." "$WORK/$_tag.txt" | head -1 | cut -d: -f1)
 	_g=$(grep -anF "ACCESS GRANTED" "$WORK/$_tag.txt" | head -1 | cut -d: -f1)
 	if [ "$(grep -acF "unlock failed" "$WORK/$_tag.txt")" = 1 ] &&
 	    [ "$(grep -acF "USERNAME: " "$WORK/$_tag.txt")" = 2 ] &&
-	    [ -n "$_d" ] && { [ -z "$_g" ] || [ "$_d" -lt "$_g" ]; }; then
+	    [ -n "$_d" ] && [ -n "$_t" ] && [ "$_d" -lt "$_t" ] &&
+	    { [ -z "$_g" ] || [ "$_t" -lt "$_g" ]; }; then
 		pass "swmstub: $_human does NOT unlock; the prompt comes back"
 	else
 		tail -20 "$WORK/$_tag.txt" | sed 's/^/    /'
@@ -240,6 +246,11 @@ retry_leg() {
 		sed 's/^/    /' "$WORK/$_tag-drv.log" 2>/dev/null | tail -3
 		fail "swmstub: after $_human the right one did not boot (rc=$_rc)"
 	fi
+	if grep -aqF "$_early" "$_log"; then
+		fail "swmstub: a line typed in the wait after $_human was echoed -- LEAK"
+	else
+		pass "swmstub: a line typed in the wait after $_human is thrown away"
+	fi
 	if grep -aqF "$_pass" "$_log" || grep -aqF "$TEST_PASS" "$_log"; then
 		fail "swmstub: a password was echoed around $_human -- LEAK"
 	else
@@ -252,6 +263,34 @@ retry_leg badpass "$TEST_USER" "$WRONG_PASS" "a wrong password"
 
 # ---- retry 2: a wrong username (it selects the world), then the right one ----
 retry_leg baduser "$WRONG_USER" "$TEST_PASS" "an unknown username"
+
+# ---- negative: three failed tries halt the boot ----
+# A wrong credential on READY. and on each TRY AGAIN. (two), then the
+# right one on TOO MANY TRIES: typed into a halted stub, it must unlock
+# nothing, so the leg runs to its timeout.
+cp "$OVMF_VARS" "$WORK/vars-tries.fd"
+SWM_BAD="$(printf '%s\r%s' "$TEST_USER" "$WRONG_PASS")" \
+SWM_CRED="$(printf '%s\r%s' "$TEST_USER" "$TEST_PASS")" \
+    timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars-tries.fd" $KVM \
+    --expect "READY." --send-env SWM_BAD \
+    --expect "TRY AGAIN." --send-env SWM_BAD \
+    --expect "TOO MANY TRIES" --send-env SWM_CRED \
+    --done "chainload_test: payload OK" --nogo "ERROR" \
+    --timeout "$BOOT_SECS" \
+    > "$WORK/tries.log" 2>"$WORK/tries-drv.log"
+TRC=$?
+tr -d '\r' < "$WORK/tries.log" > "$WORK/tries.txt"
+if [ $TRC -eq 1 ] &&
+    [ "$(grep -acF "unlock failed" "$WORK/tries.txt")" = 3 ] &&
+    [ "$(grep -acF "USERNAME: " "$WORK/tries.txt")" = 3 ] &&
+    grep -aqF "?TOO MANY TRIES -- power off to try again" "$WORK/tries.txt" &&
+    ! grep -aqF "ACCESS GRANTED" "$WORK/tries.txt"; then
+	pass "swmstub: three failed tries halt; the right one then unlocks nothing"
+else
+	tail -20 "$WORK/tries.txt" | sed 's/^/    /'
+	fail "swmstub: three failed tries did not halt the boot (rc=$TRC)"
+fi
 
 # ---- negative 3: a valid credential but a badly-signed image does NOT boot ----
 # A fresh ESP whose blob decrypts (valid AEAD under the right master) but

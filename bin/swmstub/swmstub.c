@@ -59,9 +59,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 #define POLL_US		10000	/* key poll interval */
 #define BLINK_POLLS	50	/* polls per cursor phase: 500 ms */
 
-/* The wait after a failed unlock: doubled at each failure, capped. */
+/* A failed unlock: the tries in a boot, and the wait after one, doubled. */
+#define DENY_TRIES	3
 #define DENY_US_FIRST	1000000		/* 1 s */
-#define DENY_US_MAX	30000000	/* 30 s */
 
 /*
  * Read one line from the console into buf (NUL-terminated, at most
@@ -137,6 +137,17 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 	 */
 	explicit_bzero(&key, sizeof(key));
 	return len;
+}
+
+/* Throw away every key waiting in the console's input. */
+static void
+drain(EFI_SYSTEM_TABLE *st)
+{
+	EFI_INPUT_KEY	key;
+
+	while (st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_SUCCESS)
+		;
+	explicit_bzero(&key, sizeof(key));
 }
 
 /*
@@ -362,7 +373,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	void		*keys;
 	struct keys_wrap kw;
 	UINTN		 keys_len;
-	UINTN		 deny_us;
+	UINTN		 deny_us, tries;
 	EFI_STATUS	 s;
 	int		 rc;
 	uint8_t		 master[KEYS_MASTER_LEN];
@@ -411,6 +422,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	teletype(st, u"READY.\r\n", TTY_TEXT_US);
 	deny_us = DENY_US_FIRST;
+	tries = 0;
 	for (;;) {
 		puts16(st, u"USERNAME: ");
 		(void)read_line(st, user, sizeof(user), 1);
@@ -460,12 +472,27 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		explicit_bzero(user, sizeof(user));
 		stack_wipe();
 		/*
-		 * Ask again after a wait, doubled at each failure: it slows
-		 * guesses at the keyboard only.  keys.wrap can be attacked
-		 * offline at any rate; the password is the barrier.
+		 * DENY_TRIES in a boot, then a halt: guessing at the keyboard
+		 * costs a power cycle per few tries.  keys.wrap can be
+		 * attacked offline at any rate; the password is the barrier.
+		 */
+		if (++tries == DENY_TRIES) {
+			puts16(st, u"?TOO MANY TRIES -- "
+			    u"power off to try again\r\n");
+			halt();
+		}
+		/*
+		 * Ask again after a wait, doubled at each failure.  The
+		 * screen is then wiped, so it does not keep the usernames
+		 * tried.  Keys typed in the wait or the redraw (often the
+		 * password again) are thrown away: the next prompt echoes
+		 * what it reads, and they would show in the clear.
 		 */
 		(void)st->BootServices->Stall(deny_us);
-		deny_us = deny_us < DENY_US_MAX / 2 ? deny_us * 2 : DENY_US_MAX;
+		deny_us *= 2;
+		welcome(st);
+		drain(st);
+		teletype(st, u"TRY AGAIN.\r\n", TTY_TEXT_US);
 	}
 
 	/*
@@ -510,6 +537,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &blob, &blob_len,
 	    &signed_pt, &signed_len);
 	explicit_bzero(master, sizeof(master));
+	explicit_bzero(user, sizeof(user));	/* names the world: last use */
 	if (rc == -1) {
 		puts16(st, u"?FILE NOT FOUND  ERROR -- "
 		    u"cannot read boot image\r\n");
