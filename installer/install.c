@@ -94,6 +94,44 @@ resolve_bits(void)
 	return (INSTALL_BITS_DEFAULT);
 }
 
+/*
+ * The --log, for appending: a regular file of this user's alone, 0600.
+ * Not through a symlink; a FIFO fails the open (O_NONBLOCK, no reader)
+ * rather than hang it, and one with a reader is no regular file; a second
+ * link, or another user's file, is refused.  (On the regular file it must
+ * be, O_NONBLOCK does nothing.)  An open fd, or -1, said.
+ */
+static int
+log_open(const char *path)
+{
+	struct stat	st;
+	int		fd;
+
+	if ((fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW |
+	    O_NONBLOCK | O_CLOEXEC, 0600)) < 0) {
+		warn("--log %s", path);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0) {
+		warn("--log %s", path);
+		goto bad;
+	}
+	if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+	    st.st_nlink != 1) {
+		warnx("--log %s: not a regular file of this user's alone",
+		    path);
+		goto bad;
+	}
+	if (fchmod(fd, 0600) != 0) {
+		warn("--log %s", path);
+		goto bad;
+	}
+	return (fd);
+bad:
+	(void)close(fd);
+	return (-1);
+}
+
 static void
 install_usage(void)
 {
@@ -311,14 +349,11 @@ cmd_install(int argc, char **argv)
 	/*
 	 * The tools' output to the log, opened once, here, and appended to:
 	 * swmtool's own lines and questions stay on its stdout and stderr.
-	 * One that cannot be opened refuses the install before the disk.
+	 * A log that log_open refuses stops the install before the disk.
 	 */
 	if (logpath != NULL) {
-		if ((logfd = open(logpath, O_WRONLY | O_APPEND | O_CREAT |
-		    O_CLOEXEC, 0600)) < 0) {
-			warn("--log %s", logpath);
+		if ((logfd = log_open(logpath)) < 0)
 			goto out;
-		}
 		exec_log(logfd);
 	}
 

@@ -37,7 +37,9 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -710,7 +712,19 @@ usage(void)
 int
 main(int argc, char **argv)
 {
-	int	i;
+	int	i, nul;
+
+	/*
+	 * 0, 1 and 2 open before anything else is (on /dev/null, when the
+	 * caller closed one): a file opened later -- the --log, a step's
+	 * output -- must never be one of them, or it gets what swmtool
+	 * writes to its own stdout or stderr.
+	 */
+	do {
+		if ((nul = open("/dev/null", O_RDWR)) < 0)
+			err(INSTALL_EXIT_UNWRITTEN, "/dev/null");
+	} while (nul <= STDERR_FILENO);
+	(void)close(nul);
 
 	if (argc < 2) {
 		usage();

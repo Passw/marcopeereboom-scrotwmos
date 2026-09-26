@@ -24,9 +24,10 @@
 # loop guard, a fixture, the root check, a disk that is not whole or not
 # there, a passphrase missing or short -- and 2 a misuse: no answer, a
 # flag unknown or missing its word (--log too), --passwords with no
-# worlds.  A --log that cannot be opened is refused before anything (3,
-# as a passphrase file that cannot be read: the command line is well
-# formed; the file is not there to write).
+# worlds.  A --log that cannot be opened, or is not a regular file of the
+# user's alone, is refused before anything (3, as a passphrase file that
+# cannot be read: the command line is well formed; the file is not there
+# to write).  A caller's closed stdout or stderr never becomes the log.
 #
 # usage: sh test_install_guard.sh [swmtool]
 
@@ -36,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=20
+PLAN=27
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -156,6 +157,64 @@ rc=$?
     [ ! -s "$WORK/tools.log" ]; } &&
 	pass "--log is made 0600; a dry run's plan is not in it" ||
 	fail "--log was not made 0600, or took the plan (rc $rc)" "$out"
+
+# 4a': --log is a regular file of the user's alone.  One already there,
+#      of another mode, is made 0600 and kept; a symlink, a directory, a
+#      FIFO (none reading it: the open must not wait for one), a FIFO this
+#      shell holds open to read, or a second link to a file is refused
+#      before anything (3), and nothing is written through it.
+printf 'kept\n' > "$WORK/old.log"
+chmod 0644 "$WORK/old.log"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --log "$WORK/old.log" \
+    "$WORK/answer" 2>&1)
+rc=$?
+{ [ $rc -eq 0 ] && [ "$(stat -c %a "$WORK/old.log")" = 600 ] &&
+    [ "$(cat "$WORK/old.log")" = kept ]; } &&
+	pass "a --log already there, 0644, is made 0600 and kept" ||
+	fail "a --log already there was not made 0600 (rc $rc)" "$out"
+printf 'target\n' > "$WORK/target"
+chmod 0644 "$WORK/target"
+printf 'symtarget\n' > "$WORK/symtarget"
+chmod 0644 "$WORK/symtarget"
+ln -s "$WORK/symtarget" "$WORK/sym.log"
+mkdir "$WORK/dir.log"
+mkfifo "$WORK/fifo.log" "$WORK/rfifo.log"
+exec 7<>"$WORK/rfifo.log"
+ln "$WORK/target" "$WORK/link.log"
+for _l in sym dir fifo rfifo link; do
+	case $_l in
+	sym)	_w="a symlink" ;;
+	dir)	_w="a directory" ;;
+	fifo)	_w="a FIFO" ;;
+	rfifo)	_w="a FIFO with a reader" ;;
+	link)	_w="a second link to a file" ;;
+	esac
+	out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --log \
+	    "$WORK/$_l.log" "$WORK/answer" 2>&1 7>&-)
+	rc=$?
+	{ [ $rc -eq 3 ] && echo "$out" | grep -q -- "--log $WORK/$_l.log" &&
+	    ! echo "$out" | grep -q "partition the disk" &&
+	    [ "$(cat "$WORK/target")" = target ] &&
+	    [ "$(stat -c %a "$WORK/target")" = 644 ] &&
+	    [ "$(cat "$WORK/symtarget")" = symtarget ] &&
+	    [ "$(stat -c %a "$WORK/symtarget")" = 644 ]; } &&
+		pass "a --log that is $_w is refused before anything (3)" ||
+		fail "a --log that is $_w exited $rc, not 3" "$out"
+done
+exec 7>&-
+
+# 4a'': swmtool started with its stderr closed: 0-2 are opened first (on
+#       /dev/null), so the log is never one of them and swmtool's own
+#       words -- here the loop guard's refusal -- never go into it.  (A
+#       closed stdout is the same fix; a dry run cannot show it: its plan
+#       sits in stdio's buffer until the exit, when the log is closed.)
+"$SWMTOOL" install -S "$WORK/sys" --log "$WORK/c2.log" "$WORK/answer" \
+    >/dev/null 2>&-
+rc=$?
+{ [ $rc -eq 3 ] && [ -f "$WORK/c2.log" ] && [ ! -s "$WORK/c2.log" ]; } &&
+	pass "stderr closed: a refusal is not in the --log" ||
+	fail "stderr closed: the --log took swmtool's own words (rc $rc)" \
+	    "$(cat "$WORK/c2.log" 2>/dev/null)"
 
 # 4b: an answer that does not parse, or names what no install lays down,
 #     is refused before anything: 3.
