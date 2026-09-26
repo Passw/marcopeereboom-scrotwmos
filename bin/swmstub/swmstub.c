@@ -216,9 +216,11 @@ halt(void)
 /*
  * The lockout after DENY_TRIES failures: halt with the interrupts off.
  * The firmware's keyboard drivers poll on the timer: with it stopped they
- * collect no more keys (a password typed again stays out of memory) and
- * act on no Ctrl-Alt-Del, which would be a warm reset and three more
- * tries.  The power button still works.
+ * collect no more keys and act on no Ctrl-Alt-Del, which would be a warm
+ * reset and three more tries.  The power button still works.  Keys read
+ * before stay in the drivers' ring buffers, which nothing zeroes.  A
+ * reset before the third failure is not stopped: about two guesses per
+ * warm reset (see doc/open-questions.html).
  */
 static void __attribute__((noreturn))
 lockout(EFI_SYSTEM_TABLE *st)
@@ -523,6 +525,13 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 
 	/*
+	 * Unlocked.  The username typed is the world selector, and the
+	 * screen must not keep it: wipe it now, before any line that follows
+	 * (a halt's reason, a warning the boot goes on without) is printed.
+	 */
+	(void)st->ConOut->ClearScreen(st->ConOut);
+
+	/*
 	 * The world's config first (config_build).  Without it no world
 	 * boots: halt, with the text of any other failure after the unlock.
 	 */
@@ -544,9 +553,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	/*
 	 * The master is live.  Say so without naming the world: the username
 	 * is the world selector, and the screen (or a serial log) must not
-	 * record which one was chosen: the screen is wiped of the one typed.
+	 * record which one was chosen.
 	 */
-	(void)st->ConOut->ClearScreen(st->ConOut);
 	teletype(st, u"ACCESS GRANTED.\r\nLOADING\r\n", TTY_TEXT_US);
 
 	/*
