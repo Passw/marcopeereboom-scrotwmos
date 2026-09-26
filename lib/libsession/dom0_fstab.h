@@ -48,7 +48,10 @@ struct dom0_fstab_ent {
  */
 int	dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e);
 
-/* Resolve e->dev (path or LABEL=) to a device path in out.  0, or -1. */
+/*
+ * Resolve e->dev (path or LABEL=) to a device path in out.  0, or -1: no
+ * such disk in time, or more than one with the label (each named, at once).
+ */
 int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out,
 	    size_t outlen);
 

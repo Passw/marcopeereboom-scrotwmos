@@ -22,7 +22,9 @@
  *     /swmdata or /srv/<name>; every other line is skipped, the options
  *     map to their flags, comments and short lines are skipped;
  *   - session_image_label_valid (session.h): an image's label, the id the
- *     monitor keys it by and the installer makes it by.
+ *     monitor keys it by and the installer makes it by;
+ *   - dom0_fstab_resolve (root, loop devices): a LABEL= line resolves to
+ *     the one disk with its label, and to none when two carry it.
  */
 
 #include "lib/libsession/dom0_fstab.h"
@@ -30,12 +32,14 @@
 
 #include <sys/mount.h>
 
+#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
-static int	failures, tests;
+static int	failures, tests, skipped;
 
 static void
 check(int cond, const char *what)
@@ -47,6 +51,141 @@ check(int cond, const char *what)
 		printf("  FAIL: %s\n", what);
 		failures++;
 	}
+}
+
+/*
+ * Root, loop devices: a disk labelled for a LABEL= line, one resolves to
+ * it, two resolve to none and are named (dom0_fstab_resolve, label_dev).
+ * The label is this run's own, so no disk of the host can answer it.  A
+ * loop image carries only what label_dev reads: the magic and the label.
+ */
+#define LOOPS	2
+
+static char	loop_img[LOOPS][64], loop_dev[LOOPS][64];
+
+/* A 1 MiB image with a LUKS2 (crypt) or XFS header labelled lab, on a loop. */
+static int
+loop_up(int i, int crypt, const char *lab)
+{
+	unsigned char	hdr[512];
+	char		cmd[256];
+	FILE		*p;
+	int		fd;
+
+	memset(hdr, 0, sizeof(hdr));
+	if (crypt) {
+		memcpy(hdr, "LUKS\xba\xbe", 6);
+		memcpy(hdr + 24, lab, strlen(lab));	/* LUKS2 label */
+	} else {
+		memcpy(hdr, "XFSB", 4);
+		memcpy(hdr + 108, lab, strlen(lab));	/* XFS label */
+	}
+	(void)snprintf(loop_img[i], sizeof(loop_img[i]), "/tmp/lbl%d.XXXXXX",
+	    i);
+	if ((fd = mkstemp(loop_img[i])) < 0 ||
+	    write(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
+	    ftruncate(fd, 1 << 20) != 0 || close(fd) != 0)
+		return (-1);
+	(void)snprintf(cmd, sizeof(cmd), "losetup -f --show '%s'",
+	    loop_img[i]);
+	if ((p = popen(cmd, "r")) == NULL)
+		return (-1);
+	if (fgets(loop_dev[i], sizeof(loop_dev[i]), p) == NULL) {
+		(void)pclose(p);
+		return (-1);
+	}
+	loop_dev[i][strcspn(loop_dev[i], "\n")] = '\0';
+	return (pclose(p) == 0 ? 0 : -1);
+}
+
+static void
+loop_down(int i)
+{
+	char	cmd[128];
+
+	if (loop_dev[i][0] != '\0') {
+		(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'",
+		    loop_dev[i]);
+		if (system(cmd) != 0)
+			warnx("losetup -d %s", loop_dev[i]);
+		loop_dev[i][0] = '\0';
+	}
+	if (loop_img[i][0] != '\0') {
+		(void)unlink(loop_img[i]);
+		loop_img[i][0] = '\0';
+	}
+}
+
+/* At exit, whatever failed: no loop or image of this run is left. */
+static void
+loops_down(void)
+{
+	int	i;
+
+	for (i = 0; i < LOOPS; i++)
+		loop_down(i);
+}
+
+/* Resolve LABEL=lab into out; what it said on stderr into said. */
+static int
+resolve_said(const char *lab, int crypt, char *out, size_t outlen,
+    char *said, size_t saidlen)
+{
+	struct dom0_fstab_ent	 e;
+	char			 path[] = "/tmp/said.XXXXXX";
+	ssize_t			 n;
+	int			 fd, keep, rc;
+
+	memset(&e, 0, sizeof(e));
+	(void)snprintf(e.dev, sizeof(e.dev), "LABEL=%s", lab);
+	(void)snprintf(e.mnt, sizeof(e.mnt), "/swmdata");
+	e.crypt = crypt;
+	if ((fd = mkstemp(path)) < 0 || (keep = dup(2)) < 0)
+		err(1, "resolve_said");
+	(void)unlink(path);
+	fflush(stderr);
+	if (dup2(fd, 2) < 0)
+		err(1, "dup2");
+	rc = dom0_fstab_resolve(&e, out, outlen);
+	fflush(stderr);
+	if (dup2(keep, 2) < 0)
+		err(1, "dup2");
+	(void)close(keep);
+	n = pread(fd, said, saidlen - 1, 0);
+	said[n > 0 ? n : 0] = '\0';
+	(void)close(fd);
+	return (rc);
+}
+
+static void
+label_legs(int crypt)
+{
+	const char	*kind = crypt ? "LUKS2" : "XFS";
+	char		 lab[32], out[300], said[1024];
+	time_t		 t0;
+	int		 rc;
+
+	(void)snprintf(lab, sizeof(lab), "swt%ld", (long)getpid());	/* <= 12 */
+	if (loop_up(0, crypt, lab) != 0)
+		errx(1, "loop_up");
+	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
+	check(rc == 0 && strcmp(out, loop_dev[0]) == 0,
+	    crypt ? "one disk with the LUKS2 label: resolved to it" :
+	    "one disk with the XFS label: resolved to it");
+	if (loop_up(1, crypt, lab) != 0)
+		errx(1, "loop_up");
+	t0 = time(NULL);
+	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
+	check(rc == -1 && out[0] == '\0' && time(NULL) - t0 < 5,
+	    crypt ? "two disks with the LUKS2 label: none, at once" :
+	    "two disks with the XFS label: none, at once");
+	check(strstr(said, loop_dev[0]) != NULL &&
+	    strstr(said, loop_dev[1]) != NULL && strstr(said, "2 disks") != NULL,
+	    crypt ? "two LUKS2: both named" : "two XFS: both named");
+	if (rc != -1 || strstr(said, "2 disks") == NULL)
+		printf("    %s said: %s", kind, said);
+	loop_down(1);
+	loop_down(0);
 }
 
 int
@@ -130,6 +269,21 @@ main(void)
 	    !session_image_label_valid("caf\xc3\xa9"),
 	    "labels: a space, a newline, an escape, a high byte");
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	/* --- two disks with the label: no boot (root, loop devices) --- */
+	if (geteuid() != 0) {
+		printf("  SKIP: the label legs need root (loop devices)\n");
+		skipped++;
+	} else {
+		if (atexit(loops_down) != 0)
+			errx(1, "atexit");
+		label_legs(1);
+		label_legs(0);
+	}
+
+	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
+	    skipped);
+	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL &&
+	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0)
+		return (1);
 	return (failures > 0 ? 1 : 0);
 }

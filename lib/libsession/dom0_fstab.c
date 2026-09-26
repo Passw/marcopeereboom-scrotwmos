@@ -113,17 +113,25 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
  * /dev/vdN).  Scan /sys/class/block and open each /dev node (devtmpfs made
  * them).  A plain disk matches its XFS label; a crypt disk its LUKS2 label
  * (the XFS inside is ciphertext until the monitor opens it).
+ *
+ * Every device is read: two with the label is no boot (0 one, -1 none,
+ * -2 more, each named).  Taking the first met, in an order no one
+ * controls, would open a stale clone of this box's own disk (a silent
+ * rollback) as readily as the disk itself.
  */
 static int
 label_dev(const char *label, int crypt, char *out, size_t outlen)
 {
 	DIR		*d;
 	struct dirent	*e;
-	int		 found = 0;
+	char		 all[512];
+	size_t		 used = 0;
+	int		 found = 0, n;
 
 	if ((d = opendir("/sys/class/block")) == NULL)
 		return (-1);
-	while (!found && (e = readdir(d)) != NULL) {
+	all[0] = '\0';
+	while ((e = readdir(d)) != NULL) {
 		char		dev[300];
 		uint8_t		sb[512];
 		char		fn[LUKS_LABEL_LEN + 1];
@@ -147,12 +155,22 @@ label_dev(const char *label, int crypt, char *out, size_t outlen)
 			memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
 			fn[LUKS_LABEL_LEN] = '\0';
 		}
-		if (fn[0] != '\0' && strcmp(fn, label) == 0) {
+		if (fn[0] == '\0' || strcmp(fn, label) != 0)
+			continue;
+		if (found++ == 0)
 			(void)snprintf(out, outlen, "%s", dev);
-			found = 1;
-		}
+		n = snprintf(all + used, sizeof(all) - used, "%s%s",
+		    used > 0 ? ", " : "", dev);
+		if (n > 0 && (size_t)n < sizeof(all) - used)
+			used += (size_t)n;
 	}
 	(void)closedir(d);
+	if (found > 1) {
+		warnx("dom0 init: %d disks labelled '%s': %s -- remove all "
+		    "but one", found, label, all);
+		out[0] = '\0';
+		return (-2);
+	}
 	return (found ? 0 : -1);
 }
 
@@ -173,13 +191,15 @@ int
 dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
 {
 	const struct timespec	 step = { 0, DOM0_DISK_STEP_MS * 1000000L };
-	int			 waited = 0;
+	int			 waited = 0, rc;
 
 	if (strncmp(e->dev, "LABEL=", 6) != 0) {
 		(void)snprintf(out, outlen, "%s", e->dev);
 		return (0);
 	}
-	while (label_dev(e->dev + 6, e->crypt, out, outlen) != 0) {
+	while ((rc = label_dev(e->dev + 6, e->crypt, out, outlen)) != 0) {
+		if (rc == -2)
+			return (-1);	/* two: named, and no wait mends it */
 		if (waited >= DOM0_DISK_WAIT_MS) {
 			warnx("dom0 init: no %s disk labelled '%s' for %s "
 			    "after %dms", e->crypt ? "LUKS2" : "XFS",
