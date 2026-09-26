@@ -25,6 +25,7 @@
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/net_switch.h"
 #include "lib/libdigest/sha256.h"
 
 #include <err.h>
@@ -982,31 +983,33 @@ session_config_validate(const struct session_config *cfg,
 		}
 	}
 
-	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_NAT) {
+	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_SWITCH) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "invalid net policy: %d",
 			    cfg->net);
 		return (-1);
 	}
-	/* A routed, NAT'd tap is a VM's guest network; it means nothing for a
+	/* A tap or a port is a VM's guest network; it means nothing for a
 	 * process session, whose isolation is namespaces, not a virtio NIC. */
-	if (cfg->net == SESSION_NET_NAT && cfg->kind != SESSION_KIND_VM) {
+	if (session_net_vm_nic(cfg->net) && cfg->kind != SESSION_KIND_VM) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
-			    "net nat is only valid for a VM session");
+			    "net %s is only valid for a VM session",
+			    session_net_nic_name(cfg->net));
 		return (-1);
 	}
 	/*
 	 * The guest's /30 is indexed by session_uid, so the uid must fit the
 	 * index space -- caught here with a clear message rather than as a
-	 * cryptic tap failure at launch.
+	 * cryptic failure at launch.
 	 */
-	if (cfg->net == SESSION_NET_NAT &&
+	if (session_net_vm_nic(cfg->net) &&
 	    (unsigned long)cfg->session_uid >= NET_TAP_MAX_INDEX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
-			    "session_uid %lu is too large for nat networking",
-			    (unsigned long)cfg->session_uid);
+			    "session_uid %lu is too large for %s networking",
+			    (unsigned long)cfg->session_uid,
+			    session_net_nic_name(cfg->net));
 		return (-1);
 	}
 
@@ -1678,10 +1681,12 @@ int
 session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct net_tap	nt;
+	int		sv[2];
 
 	cfg->net_fd = 0;
+	cfg->net_port = 0;
 	cfg->net_ip[0] = '\0';
-	if (cfg->kind != SESSION_KIND_VM || cfg->net != SESSION_NET_NAT)
+	if (cfg->kind != SESSION_KIND_VM || !session_net_vm_nic(cfg->net))
 		return (0);
 	/*
 	 * The guest's /30 is indexed by its session uid, unique among live
@@ -1692,17 +1697,39 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    (unsigned)cfg->session_uid);
 		return (-1);
 	}
-	if (net_tap_open(&nt) != 0) {
-		snprintf(errbuf, errlen, "net: cannot bring up tap %s: %s",
-		    nt.ifname, strerror(errno));
-		return (-1);
+	if (cfg->net == SESSION_NET_SWITCH) {
+		/*
+		 * A port: no tap, no forwarding, no NAT here -- the net VM
+		 * routes.  Until a switch reads the switch end, the guest's
+		 * tx stalls once the pair's queue (the sender's SO_SNDBUF)
+		 * is full; the guest runs on.  The cfg's 0 is none: right
+		 * only because the monitor keeps fd 0 open on /dev/null, as
+		 * it is for the tap.
+		 */
+		if (net_switch_pair(sv) != 0) {
+			snprintf(errbuf, errlen,
+			    "net: cannot make a port: %s%s", strerror(errno),
+			    errno == ENOPROTOOPT ?
+			    " (SO_PASSRIGHTS needs Linux 6.16)" : "");
+			return (-1);
+		}
+		cfg->net_fd = sv[1];
+		cfg->net_port = sv[0];
+	} else {
+		if (net_tap_open(&nt) != 0) {
+			snprintf(errbuf, errlen,
+			    "net: cannot bring up tap %s: %s",
+			    nt.ifname, strerror(errno));
+			return (-1);
+		}
+		if (net_tap_forward_on() != 0 || net_nat_ensure() != 0) {
+			net_tap_close(&nt);
+			snprintf(errbuf, errlen,
+			    "net: cannot set up routing and NAT");
+			return (-1);
+		}
+		cfg->net_fd = nt.fd;
 	}
-	if (net_tap_forward_on() != 0 || net_nat_ensure() != 0) {
-		net_tap_close(&nt);
-		snprintf(errbuf, errlen, "net: cannot set up routing and NAT");
-		return (-1);
-	}
-	cfg->net_fd = nt.fd;
 	/*
 	 * The guest's static network as the kernel's ip= value:
 	 * client::gw:netmask:::off -- an empty device field lets the kernel's
@@ -1716,10 +1743,17 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff,
 	    (nt.netmask >> 24) & 0xff, (nt.netmask >> 16) & 0xff,
 	    (nt.netmask >> 8) & 0xff, nt.netmask & 0xff);
-	warnx("session %s: net tap %s up, guest %u.%u.%u.%u routed, masqueraded",
-	    cfg->name != NULL ? cfg->name : "-", nt.ifname,
-	    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
-	    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
+	if (cfg->net == SESSION_NET_SWITCH)
+		warnx("session %s: net port, guest %u.%u.%u.%u, no switch yet",
+		    cfg->name != NULL ? cfg->name : "-",
+		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
+		    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
+	else
+		warnx("session %s: net tap %s up, guest %u.%u.%u.%u routed, "
+		    "masqueraded", cfg->name != NULL ? cfg->name : "-",
+		    nt.ifname,
+		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
+		    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
 	return (0);
 }
 
@@ -1728,7 +1762,9 @@ session_net_close(struct session_config *cfg)
 {
 	if (cfg->net_fd > 0)
 		(void)close(cfg->net_fd);
-	cfg->net_fd = 0;
+	if (cfg->net_port > 0)
+		(void)close(cfg->net_port);
+	cfg->net_fd = cfg->net_port = 0;
 }
 
 /*
@@ -1948,7 +1984,7 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
-		keep[n++] = cfg->net_fd;	/* nat mode: the host tap */
+		keep[n++] = cfg->net_fd;	/* the tap or the client end */
 	return (n);
 }
 
@@ -1986,7 +2022,7 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 /*
  * At most twenty-six: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
- * group (-s -g), a tap and its ip= (-n -N), a VM's RAM (-m), a VM's user
+ * group (-s -g), a NIC and its ip= (-n -N), a VM's RAM (-m), a VM's user
  * (-u), and the NULL end.
  */
 _Static_assert(SESSION_ARGV_MAX >= 26, "the bus argv fits");
@@ -2036,8 +2072,9 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		    (unsigned)cfg->share_gid)) == NULL)
 			return (-1);
 	}
-	/* The routed tap, for a nat guest (session_net_open opened it), and
-	 * the guest's static ip= so the kernel brings its NIC up at boot. */
+	/* The NIC -- a nat guest's routed tap or a switch guest's port, from
+	 * session_net_open -- and the guest's static ip= so the kernel brings
+	 * it up at boot.  The port's switch end is the monitor's, not here. */
 	if (cfg->net_fd > 0) {
 		argv[ac++] = (char *)"-n";
 		if ((argv[ac++] = argnum(cfg->net_fd, buf, len, &off)) == NULL)
@@ -2992,6 +3029,37 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 */
 	char		*xdgenv = (cfg->run_uid != 0 &&
 	    cfg->kind != SESSION_KIND_VM) ? xdgenv_owned : xdgenv_tmp;
+	struct group	*gr;
+	gid_t		 kvm_gid = 0;
+	int		 have_kvm = 0;
+
+	/*
+	 * The kvm group a VM keeps (below), looked up before the sweep: the
+	 * lookup may open descriptors of its own, and the sweep is what
+	 * makes the kept set exact.
+	 */
+	if (cfg->run_uid != 0 && cfg->kind == SESSION_KIND_VM &&
+	    (gr = getgrnam("kvm")) != NULL) {
+		kvm_gid = gr->gr_gid;
+		have_kvm = 1;
+	}
+
+	/*
+	 * The descriptors go before the identity changes, as the container's
+	 * relay and PID 1 already do theirs.  Until this sweep a VM's child
+	 * holds what every fork of the monitor carries -- the other
+	 * sessions' port switch ends among them -- and after setuid(2) its
+	 * new uid could take them: the uid change sets dumpable to
+	 * fs.suid_dumpable, not to 0.  Custom exec mode keeps nothing above
+	 * stderr (the bus fd is not passed to custom-mode targets).  Bus mode
+	 * keeps the bus and, for a VM, the files and the NIC the launcher
+	 * opened for it -- the compositor's descriptors (DRM, GPU, Wayland,
+	 * the other sessions' ends) must not leak into the session.
+	 */
+	if (cfg->argv != NULL)
+		close_all_but(NULL, 0);
+	else
+		close_all_but(keep, session_bus_fds(cfg, keep));
 
 	/*
 	 * Drop capabilities and optionally change identity.
@@ -3021,13 +3089,11 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		 * open(2) with the honest errno.
 		 */
 		if (cfg->kind == SESSION_KIND_VM) {
-			struct group	*gr;
 			gid_t		 gids[2];
 			int		 n = 0;
 
-			gr = getgrnam("kvm");
-			if (gr != NULL)
-				gids[n++] = gr->gr_gid;
+			if (have_kvm)
+				gids[n++] = kvm_gid;
 			if (cfg->share && cfg->share_gid != 0)
 				gids[n++] = cfg->share_gid;
 			if (setgroups((size_t)n, gids) != 0)
@@ -3086,13 +3152,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	}
 
 	if (cfg->argv != NULL) {
-		/*
-		 * Custom exec mode.  Close all fds above stderr;
-		 * the bus fd is not passed to custom-mode targets.
-		 */
-		close_all_but(NULL, 0);
-
-		/* Reset signal mask before exec. */
+		/* Custom exec mode.  Reset signal mask before exec. */
 		sigemptyset(&empty);
 		(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
@@ -3102,14 +3162,6 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		    full_envp);
 		_exit(SESSION_EXIT_EXEC);
 	}
-
-	/*
-	 * Bus mode: what the program inherits is the bus and, for a
-	 * VM, the files the launcher opened for it — nothing else.
-	 * The compositor's descriptors (DRM, GPU, Wayland, the other
-	 * sessions' ends) must not leak into the session.
-	 */
-	close_all_but(keep, session_bus_fds(cfg, keep));
 
 	/* Reset signal mask before exec. */
 	sigemptyset(&empty);

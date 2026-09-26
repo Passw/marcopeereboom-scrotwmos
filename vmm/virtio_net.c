@@ -19,14 +19,16 @@
  *
  * Two queues: queue 0 is receive (host to guest), queue 1 is transmit
  * (guest to host).  The host side is one descriptor the launcher handed
- * us -- a tap the monitor opened, addressed, and routed before it
- * dropped privilege, so the VMM never touches the network stack.  We
- * shuttle opaque Ethernet frames across it; the host kernel does L3,
- * L4, and NAT.  The device offers one feature of its own, MAC, plus the
- * VERSION_1 high-word bit: no checksum offload, no GSO, no mergeable rx
- * buffers, no control queue.  Under VERSION_1 every frame on both
- * queues is prefixed by a 12-byte virtio_net_hdr whose only live field
- * is num_buffers, which is 1 -- one frame is always one chain.
+ * us, so the VMM never touches the network stack: a tap the monitor
+ * opened, addressed, and routed before it dropped privilege (nat; the
+ * host kernel does L3, L4, and NAT), or the client end of a switch port,
+ * an AF_UNIX SOCK_SEQPACKET socket (switch; the net VM routes).  We
+ * shuttle opaque Ethernet frames across it.  The device offers one
+ * feature of its own, MAC, plus the VERSION_1 high-word bit: no checksum
+ * offload, no GSO, no mergeable rx buffers, no control queue.  Under
+ * VERSION_1 every frame on both queues is prefixed by a 12-byte
+ * virtio_net_hdr whose only live field is num_buffers, which is 1 -- one
+ * frame is always one chain.
  *
  * Threading mirrors virtio_console.  The vcpu thread owns the register
  * block and drains tx from the QueueNotify exit.  An io thread owns the
@@ -40,7 +42,11 @@
  *
  * Unlike a console a dead tap does not end the guest: it is a cable
  * pulled, not a session owner leaving.  The link goes down, frames to
- * it vanish as on any unplugged NIC, and the guest runs on.
+ * it vanish as on any unplugged NIC, and the guest runs on.  A port
+ * whose switch end is held but not read is not a dead cable: a tx frame
+ * parks once the socket's queue is full, and the guest's tx stops until
+ * a switch reads.  On a port, read() of 0 is EOF or an empty message;
+ * both take the link down, so the switch never sends an empty one.
  *
  * Trust boundary: we are the good guy.  The VMM owns the register
  * block, the tap, and the interrupt line; the guest owns only its ring
@@ -711,13 +717,13 @@ io_thread(void *arg)
 
 /*
  * The tap the launcher handed us: it must be a character device (a real
- * tap) or a socket (a test's stand-in), never a pipe or a file -- both
- * lack the frame boundaries the wire depends on.  Named so a launcher
- * bug is findable.  The fd's provenance is the monitor, which is
- * trusted: the device relies on it being a real tap that keeps frame
- * boundaries and honours O_NONBLOCK, since a blocking write under the
- * mutex would stall the vcpu.  A datagram tap gives both; the check here
- * is the coarse gate, not that guarantee.
+ * tap) or a socket (a switch port), never a pipe or a file -- both lack
+ * the frame boundaries the wire depends on.  Named so a launcher bug is
+ * findable.  The fd's provenance is the monitor, which is trusted: the
+ * device relies on it being a real tap or a SOCK_SEQPACKET port, which
+ * keep frame boundaries and honour O_NONBLOCK, since a blocking write
+ * under the mutex would stall the vcpu.  The check here is the coarse
+ * gate, not that guarantee.
  */
 int
 vnet_check_fd(int fd)
@@ -726,14 +732,14 @@ vnet_check_fd(int fd)
 
 	if (fd < 0 || fstat(fd, &st) != 0 ||
 	    (!S_ISCHR(st.st_mode) && !S_ISSOCK(st.st_mode))) {
-		warnx("tap fd %d is not a tap", fd);
+		warnx("net fd %d is not a tap or a socket", fd);
 		return (-1);
 	}
 	return (0);
 }
 
 /*
- * Bring the link up on the tap the launcher handed us: ours now,
+ * Bring the link up on the tap or port the launcher handed us: ours now,
  * non-blocking, closed on exec.  Then the device at reset and the io
  * thread.  Runs before the vcpu does, so the enabled flag needs no
  * lock.  The stop and kick signals belong to the vcpu thread; they are

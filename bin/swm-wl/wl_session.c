@@ -1896,6 +1896,9 @@ session_bus_launch(struct swm_session *ss)
 	case SWM_SESSION_NET_NAT:
 		bs->cfg.net = SESSION_NET_NAT;
 		break;
+	case SWM_SESSION_NET_SWITCH:
+		bs->cfg.net = SESSION_NET_SWITCH;
+		break;
 	default:
 		bs->cfg.net = SESSION_NET_NONE;
 		break;

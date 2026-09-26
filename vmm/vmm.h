@@ -204,8 +204,9 @@ int	vm_stopping(void);
  * free line (4 COM1, 5 console, 6 disk, 7 share, 8 balloon).  The guest
  * gets one interface; the host end shuttles opaque ethernet frames
  * between the guest ring and a tap fd the monitor opened and passed
- * to it.  Two queues, receive then transmit.
- * Present only when a session asks for the network.
+ * to it, or a switch port's client end.  Two
+ * queues, receive then transmit.  Present only when a session asks for
+ * the network.
  */
 #define VNET_MMIO_BASE	0xd0004000ULL
 #define VNET_MMIO_SIZE	0x1000ULL
@@ -310,9 +311,10 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 
 /*
  * virtio_net.c — the network device; fd is the launcher's tap, opened,
- * addressed, and routed before privilege drop.  We shuttle opaque
- * Ethernet frames across it and the host kernel does L3/L4/NAT.  A dead
- * tap is a pulled cable, not the guest's end.
+ * addressed, and routed before privilege drop, or a switch port's client
+ * end.  We shuttle opaque Ethernet frames across it; the host kernel
+ * (nat) or the net VM (switch) does L3/L4/NAT.  A dead tap is a pulled
+ * cable, not the guest's end.
  */
 /* Refuses a tap fd that is not a character device or a socket. */
 int	vnet_check_fd(int fd);

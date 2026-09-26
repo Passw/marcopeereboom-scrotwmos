@@ -25,6 +25,8 @@
 
 #include "lib/libsession/session.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/net_switch.h"
+#include "regress/fail_on.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libdigest/sha256.h"
@@ -44,6 +46,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1112,6 +1115,245 @@ test_flip_helpers(void)
 	printf("PASS: run_uid flip helpers\n");
 }
 
+/*
+ * A VM's NIC modes, nat and switch, share their rules: a VM's alone, and
+ * a session_uid inside the /30 index space.  Every row runs for both.
+ */
+static void
+test_validate_net_nic(void)
+{
+	static const struct {
+		int		 net;
+		int		 kind;
+		uid_t		 uid;
+		const char	*err;		/* NULL: accepted */
+	} t[] = {
+		{ SESSION_NET_NAT, SESSION_KIND_VM, SESSION_UID_FLOOR, NULL },
+		{ SESSION_NET_SWITCH, SESSION_KIND_VM, SESSION_UID_FLOOR,
+		    NULL },
+		{ SESSION_NET_NAT, SESSION_KIND_DAEMON, SESSION_UID_FLOOR,
+		    "net nat is only valid for a VM session" },
+		{ SESSION_NET_SWITCH, SESSION_KIND_DAEMON, SESSION_UID_FLOOR,
+		    "net switch is only valid for a VM session" },
+		{ SESSION_NET_NAT, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
+		    "net nat is only valid for a VM session" },
+		{ SESSION_NET_SWITCH, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
+		    "net switch is only valid for a VM session" },
+		{ SESSION_NET_NAT, SESSION_KIND_VM, NET_TAP_MAX_INDEX - 1,
+		    NULL },
+		{ SESSION_NET_SWITCH, SESSION_KIND_VM, NET_TAP_MAX_INDEX - 1,
+		    NULL },
+		{ SESSION_NET_NAT, SESSION_KIND_VM, NET_TAP_MAX_INDEX,
+		    "too large for nat networking" },
+		{ SESSION_NET_SWITCH, SESSION_KIND_VM, NET_TAP_MAX_INDEX,
+		    "too large for switch networking" },
+		{ 0, SESSION_KIND_VM, SESSION_UID_FLOOR, "invalid net policy" },
+		{ -1, SESSION_KIND_VM, SESSION_UID_FLOOR,
+		    "invalid net policy" },
+		{ SESSION_NET_SWITCH + 1, SESSION_KIND_VM, SESSION_UID_FLOOR,
+		    "invalid net policy" },
+	};
+	struct session_config	cfg;
+	char			errbuf[256], msg[400];
+	size_t			i;
+	int			rv;
+
+	TEST(validate_net_nic);
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		default_config(&cfg);
+		cfg.kind = t[i].kind;
+		cfg.net = t[i].net;
+		cfg.session_uid = t[i].uid;
+		if (t[i].kind == SESSION_KIND_VM)
+			cfg.name = "vm";
+		errbuf[0] = '\0';
+		rv = session_config_validate(&cfg, errbuf, sizeof(errbuf));
+		(void)snprintf(msg, sizeof(msg),
+		    "row %zu: net %d kind %d uid %u: %s", i, t[i].net,
+		    t[i].kind, (unsigned)t[i].uid, errbuf);
+		if (t[i].err == NULL)
+			ASSERT(rv == 0, msg);
+		else
+			ASSERT(rv == -1 && strstr(errbuf, t[i].err) != NULL,
+			    msg);
+	}
+	PASS();
+}
+
+/*
+ * In a child: session_net_open on a switch VM whose pair cannot be made
+ * -- how 0: no descriptor is free (EMFILE); how 1: the first end's
+ * setsockopt fails ENOPROTOOPT, as a kernel before 6.16 fails it, after
+ * socketpair took two.  Exit 0 when it returned -1 with errbuf saying
+ * so, set no field -- stale values in the config go -- and left the
+ * descriptors it took closed.  exit, not _exit: the child's coverage is
+ * kept.
+ */
+static int
+net_open_fails(int how)
+{
+	struct session_config	cfg;
+	struct rlimit		rl, low;
+	char			errbuf[256];
+	pid_t			pid;
+	int			lowest, ok, status = -1;
+
+	(void)fflush(stdout);	/* or the child's exit prints it twice */
+	pid = fork();
+	if (pid == 0) {
+		default_config(&cfg);
+		cfg.kind = SESSION_KIND_VM;
+		cfg.name = "vm";
+		cfg.net = SESSION_NET_SWITCH;
+		cfg.session_uid = 500042;
+		cfg.net_fd = cfg.net_port = 77;
+		(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
+		lowest = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		ok = lowest > STDERR_FILENO && close(lowest) == 0 &&
+		    getrlimit(RLIMIT_NOFILE, &rl) == 0;
+		if (how == 0) {
+			/* The soft limit only, raised again before exit. */
+			low = rl;
+			low.rlim_cur = (rlim_t)lowest;
+			ok = ok && setrlimit(RLIMIT_NOFILE, &low) == 0;
+		} else
+			ok = ok && fcntl(lowest + 1, F_GETFD) == -1 &&
+			    fail_on(lowest, -1) == 0;
+		errbuf[0] = '\0';
+		ok = ok &&
+		    session_net_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "cannot make a port") != NULL &&
+		    (how == 0 || strstr(errbuf, "Linux 6.16") != NULL) &&
+		    cfg.net_fd == 0 && cfg.net_port == 0 &&
+		    cfg.net_ip[0] == '\0';
+		if (how == 0)
+			(void)setrlimit(RLIMIT_NOFILE, &rl);
+		/* What it took is closed; how 0 could take nothing. */
+		ok = ok && fcntl(lowest, F_GETFD) == -1 &&
+		    (how == 0 || fcntl(lowest + 1, F_GETFD) == -1);
+		exit(ok ? 0 : 1);
+	}
+	return (pid > 0 && waitpid(pid, &status, 0) == pid &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/*
+ * A switch VM's NIC: session_net_open makes a port pair -- the client end
+ * in net_fd, the switch end in net_port -- with the plan's ip=, and no
+ * tap, so it needs no privilege.  The pair's own properties are
+ * test_net_switch's; here the contract is that the two ends are one link,
+ * that the switch takes its end, and that nothing is left on any path.
+ */
+static void
+test_net_open_switch(void)
+{
+	static const int	kinds[] = { SESSION_KIND_DAEMON,
+				    SESSION_KIND_CONTAINER };
+	struct session_config	cfg;
+	struct net_switch	sw;
+	struct net_tap		nt;
+	char			errbuf[256], want[64];
+	unsigned char		frame[60], got[128];
+	size_t			i;
+	int			fd, port;
+
+	TEST(net_open_switch);
+	default_config(&cfg);
+	cfg.name = "vm";
+	cfg.net = SESSION_NET_SWITCH;
+	cfg.session_uid = 500042;
+
+	/* Not a VM, or a VM with no NIC: nothing made, stale values gone. */
+	for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+		cfg.kind = kinds[i];
+		cfg.net_fd = cfg.net_port = 77;
+		(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
+		ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0 &&
+		    cfg.net_fd == 0 && cfg.net_port == 0 &&
+		    cfg.net_ip[0] == '\0',
+		    "net open: a process session gets no port");
+	}
+	cfg.kind = SESSION_KIND_VM;
+	cfg.net = SESSION_NET_NONE;
+	cfg.net_fd = cfg.net_port = 77;
+	(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0 &&
+	    cfg.net_fd == 0 && cfg.net_port == 0 && cfg.net_ip[0] == '\0',
+	    "net open: a VM with net none gets no port");
+	ASSERT(net_open_fails(1),
+	    "net open: a kernel before 6.16: -1, says so, nothing set or open");
+	ASSERT(net_open_fails(0),
+	    "net open: no descriptor free: -1, nothing set");
+
+	/*
+	 * The nat arm, unprivileged: its tap cannot come up, and it leaves
+	 * nothing set or open.  As root it would make a real tap and NAT
+	 * rules on the test host, so root notes and passes rather than SKIP
+	 * (check-root runs this under FAIL_ON_SKIP).
+	 */
+	if (geteuid() == 0) {
+		printf("(nat arm: root, not run) ");
+	} else {
+		cfg.net = SESSION_NET_NAT;
+		cfg.net_fd = cfg.net_port = 77;
+		(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
+		fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		ASSERT(fd > STDERR_FILENO && close(fd) == 0,
+		    "net open: lowest free");
+		ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "cannot bring up tap") != NULL &&
+		    cfg.net_fd == 0 && cfg.net_port == 0 &&
+		    cfg.net_ip[0] == '\0' && fcntl(fd, F_GETFD) == -1,
+		    "net open: nat unprivileged: -1, nothing set or open");
+	}
+
+	cfg.net = SESSION_NET_SWITCH;
+	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		if (strstr(errbuf, "6.16") != NULL)
+			SKIP("a port needs SO_PASSRIGHTS, Linux 6.16");
+		FAIL(errbuf);
+	}
+	ASSERT(cfg.net_fd > 0 && cfg.net_port > 0 && cfg.net_fd != cfg.net_port,
+	    "net open: a switch VM gets both ends");
+	ASSERT(net_tap_plan(500042, &nt) == 0, "net open: the plan");
+	(void)snprintf(want, sizeof(want),
+	    "%u.%u.%u.%u::%u.%u.%u.%u:255.255.255.252:::off",
+	    nt.guest_addr >> 24, (nt.guest_addr >> 16) & 0xff,
+	    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff,
+	    nt.host_addr >> 24, (nt.host_addr >> 16) & 0xff,
+	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff);
+	ASSERT(strcmp(cfg.net_ip, want) == 0,
+	    "net open: the ip= is the plan for the session_uid");
+	memset(frame, 0xa5, sizeof(frame));
+	ASSERT(write(cfg.net_fd, frame, sizeof(frame)) ==
+	    (ssize_t)sizeof(frame) && recv(cfg.net_port, got, sizeof(got),
+	    MSG_DONTWAIT) == (ssize_t)sizeof(frame) &&
+	    memcmp(got, frame, sizeof(frame)) == 0,
+	    "net open: a frame on the client end reads whole on the other");
+	frame[0] = 0x5a;
+	ASSERT(write(cfg.net_port, frame, sizeof(frame)) ==
+	    (ssize_t)sizeof(frame) && recv(cfg.net_fd, got, sizeof(got),
+	    MSG_DONTWAIT) == (ssize_t)sizeof(frame) &&
+	    memcmp(got, frame, sizeof(frame)) == 0,
+	    "net open: and back");
+	fd = cfg.net_fd;
+	port = cfg.net_port;
+	session_net_close(&cfg);
+	ASSERT(cfg.net_fd == 0 && cfg.net_port == 0 &&
+	    fcntl(fd, F_GETFD) == -1 && fcntl(port, F_GETFD) == -1,
+	    "net close: both ends closed, both zero");
+
+	/* The switch takes the switch end: the one pair it accepts. */
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0, errbuf);
+	net_switch_init(&sw);
+	ASSERT(net_switch_port_add(&sw, cfg.net_port, 1, 1000000, 1000000,
+	    0) == 0, "net open: the switch takes the switch end");
+	cfg.net_port = 0;		/* the switch's now */
+	net_switch_close(&sw);
+	session_net_close(&cfg);
+	PASS();
+}
+
 static void
 test_bus_argv(void)
 {
@@ -1166,6 +1408,7 @@ test_bus_argv(void)
 	cfg.share_fd = 0;
 
 	/* A nat vm gets -n <tapfd> -N <ip=> before -u, and keeps the tap fd. */
+	cfg.net = SESSION_NET_NAT;
 	cfg.net_fd = 13;
 	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
 	    sizeof(cfg.net_ip));
@@ -1176,7 +1419,28 @@ test_bus_argv(void)
 	    "bus argv: a nat vm adds -n <tapfd> -N <ip=> before -u");
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[4] == 13,
 	    "bus fds: a nat vm keeps the tap fd, last");
-	cfg.net_fd = 0;
+
+	/* A switch vm the same, from the port's client end; its switch end is
+	 * the monitor's, in neither the argv nor the kept set. */
+	cfg.net = SESSION_NET_SWITCH;
+	cfg.net_port = 14;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-n") == 0 && strcmp(argv[14], "13") == 0 &&
+	    strcmp(argv[15], "-N") == 0 && argv[16] == cfg.net_ip &&
+	    strcmp(argv[17], "-u") == 0 && argv[19] == NULL,
+	    "bus argv: a switch vm adds -n <client end> -N <ip=>, no peer");
+	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[4] == 13,
+	    "bus fds: a switch vm keeps the client end, never the switch end");
+
+	/* Every kept descriptor at once is the most the keep set holds. */
+	cfg.share = 1;
+	cfg.share_fd = 11;
+	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX,
+	    "bus fds: the bus, three files, a share and a NIC fill the set");
+	cfg.share = 0;
+	cfg.share_fd = 0;
+	cfg.net = SESSION_NET_NONE;
+	cfg.net_fd = cfg.net_port = 0;
 	cfg.net_ip[0] = '\0';
 
 	cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd = 0;
@@ -1259,24 +1523,6 @@ test_session_uid(void)
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "no-user id") != NULL,
 	    "validate: session_uid (uid_t)-1 is refused");
-
-	/* net nat is a VM's guest network; a process session cannot ask it. */
-	default_config(&cfg);
-	cfg.kind = SESSION_KIND_DAEMON;
-	cfg.net = SESSION_NET_NAT;
-	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "nat is only valid for a VM") != NULL,
-	    "validate: net nat is refused for a non-VM session");
-
-	/* A session_uid past the /30 index space cannot be a nat guest. */
-	default_config(&cfg);
-	cfg.kind = SESSION_KIND_VM;
-	cfg.net = SESSION_NET_NAT;
-	cfg.name = "vm";
-	cfg.session_uid = NET_TAP_MAX_INDEX;
-	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "too large for nat") != NULL,
-	    "validate: a session_uid too large for nat is refused by name");
 
 	/* A vm whose name cannot be a user is still refused. */
 	default_config(&cfg);
@@ -3712,6 +3958,8 @@ main(int argc, char *argv[])
 	test_launch_no_rootfs();
 	test_launch_invalid_config();
 	test_validate_kind();
+	test_validate_net_nic();
+	test_net_open_switch();
 	test_validate_vm_paths();
 	test_vm_files_open();
 	test_bus_argv();

@@ -21,13 +21,14 @@
  *
  * A port is one client link: a connected AF_UNIX SOCK_SEQPACKET socket,
  * one message one untagged Ethernet frame.  The monitor makes the pair,
- * keeps a copy of both ends, and names the port with a tag.  The trunk
- * is the net VM: every frame on it carries an 802.1Q tag, and the tag
- * is the port's.  A frame goes port to trunk (the tag inserted after
- * the MACs) or trunk to port (the tag removed), never port to port.
- * The switch learns no MAC, checks no source address, floods nothing
- * and parses no IP; the net VM routes and filters, keyed on the tag,
- * and it can address any port: it is inside the network's trusted base.
+ * gives the client end to the client's VMM, keeps a copy of the switch
+ * end, and names the port with a tag.  The trunk is the net VM: every
+ * frame on it carries an 802.1Q tag, and the tag is the port's.  A
+ * frame goes port to trunk (the tag inserted after the MACs) or trunk to
+ * port (the tag removed), never port to port.  The switch learns no
+ * MAC, checks no source address, floods nothing and parses no IP; the
+ * net VM routes and filters, keyed on the tag, and it can address any
+ * port: it is inside the network's trusted base.
  * It also reads its own posted buffers, so it sees a client frame the
  * switch then drops.  The trunk tag comes only from the port, never
  * from a client: a client frame that is itself VLAN-tagged is dropped,
@@ -80,15 +81,19 @@
  * requires one; the VMM ignores SIGPIPE anyway, vmm/main.c).
  *
  * The switch owns the descriptors it is given and closes them on
- * removal.  The monitor's copy keeps a link alive across a restart of
- * either VMM: frames queued in the socket wait for the next switch.  So
- * the monitor gives a port to a new switch only after it has reaped the
- * old one, or the two split the frames; and it never gives a session's
- * old client end to another session, or the frames queued in it cross
- * sessions.  A client that shuts its socket down (shutdown(2) acts on
- * the socket, not the descriptor) takes its port down for good.  The
- * down flag lives here, in the net VM's VMM; carrying it to the monitor,
- * which then makes a new pair, is the control plane's.
+ * removal.  The monitor's copy of the switch end keeps a link alive
+ * across a restart of the net VM's VMM: frames queued in the socket wait
+ * for the next switch.  So the monitor gives a port to a new switch only
+ * after it has reaped the old one, or the two split the frames.  It keeps
+ * no copy of the client end: a client's VMM ends with its session, and a
+ * copy would hide that end's EOF from the switch, so the port would never
+ * go down.  A pair ends with its session and never passes to another,
+ * or the frames queued in it would cross sessions.  A client that shuts
+ * its socket down (shutdown(2) acts on the socket, not the descriptor)
+ * takes its port down for good.  The down flag lives here, in the net
+ * VM's VMM; carrying it to the monitor is the control plane's.  A port
+ * that is down stays down until its session ends: the client's VMM
+ * takes no second NIC.
  *
  * The switch runs in the process that holds every client's port: a net
  * VM that escaped its VMM would hold them all.  That is the price of

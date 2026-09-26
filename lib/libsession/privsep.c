@@ -80,6 +80,14 @@ struct monitor_session {
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
+	 * A switch session's port: the pair's switch end, held for the
+	 * session's life so it outlives a restart of the net VM's VMM
+	 * (doc/open-questions.html #open-netvm); -1 = none.  The client end
+	 * is the VMM's alone.  The monitor never polls or reads it: a frame
+	 * the guest sends must never wake root.
+	 */
+	int		port;
+	/*
 	 * The layer-2 dm-crypt mapping for an encrypted session image.  The
 	 * MONITOR owns it: the mapping is host-global kernel state that outlives
 	 * the session's namespaced children, so it must be torn down here,
@@ -569,12 +577,14 @@ monitor_alloc_session(void)
 		if (!msessions[i].active) {
 			/*
 			 * Belt and suspenders: every exit path already clears
-			 * have_dc/lock_fd, but zero the reused slot so a future
-			 * missed teardown can never present a stale live dc (or a
-			 * stale lock_fd) as a fresh session.
+			 * have_dc/lock_fd/port, but zero the reused slot so a
+			 * future missed teardown can never present a stale live
+			 * dc (or a stale lock_fd or port) as a fresh session --
+			 * though a missed port close is then a leak.
 			 */
 			memset(&msessions[i], 0, sizeof(msessions[i]));
 			msessions[i].lock_fd = -1;
+			msessions[i].port = -1;
 			return (&msessions[i]);
 		}
 	}
@@ -582,14 +592,22 @@ monitor_alloc_session(void)
 }
 
 /*
- * Tear down a session's layer-2 dm-crypt mapping, if it has one.  Called
- * from every session-exit path (reap, kill-all, DESTROY, and the create
- * failure paths): the mapping is host-global kernel state, so it must come
- * down unconditionally whenever the session it belongs to goes away.
+ * Release what a session holds in the monitor: its port and its layer-2
+ * dm-crypt mappings.  Called from every session-exit path (reap,
+ * kill-all, DESTROY, and the create failure paths), and by
+ * monitor_image_setup on its own failure, before the port is made: the
+ * mapping is host-global kernel state, so it must come down
+ * unconditionally whenever the session it belongs to goes away.  Safe to
+ * call twice.  The template lock is not here: each path says whether its
+ * end was clean.
  */
 static void
-monitor_session_release_dc(struct monitor_session *ms)
+monitor_session_release(struct monitor_session *ms)
 {
+	if (ms->port != -1) {
+		(void)close(ms->port);
+		ms->port = -1;
+	}
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
 		ms->have_dc_home = 0;
@@ -765,7 +783,7 @@ reap_sessions(void)
 				session_template_unlock(msessions[i].lock_fd,
 				    WIFEXITED(status) && WEXITSTATUS(status) == 0);
 				msessions[i].lock_fd = -1;
-				monitor_session_release_dc(&msessions[i]);
+				monitor_session_release(&msessions[i]);
 				(void)session_cleanup(msessions[i].name);
 				msessions[i].active = 0;
 				break;
@@ -787,7 +805,7 @@ kill_all_sessions(void)
 			 * so it stays dirty (not a clean exit). */
 			session_template_unlock(msessions[i].lock_fd, 0);
 			msessions[i].lock_fd = -1;
-			monitor_session_release_dc(&msessions[i]);
+			monitor_session_release(&msessions[i]);
 			(void)session_cleanup(msessions[i].name);
 			msessions[i].active = 0;
 		}
@@ -1096,7 +1114,7 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 	rv = 0;
 out:
 	if (rv != 0)
-		monitor_session_release_dc(ms);
+		monitor_session_release(ms);
 	explicit_bzero(key, sizeof(key));	/* the derived world key */
 	explicit_bzero(hkey, sizeof(hkey));	/* the world's home key */
 	return (rv);
@@ -1316,9 +1334,10 @@ handle_create(int ctl_fd)
 	}
 
 	/*
-	 * A nat VM's tap and its routing/NAT: built here, by the monitor, in
-	 * the host netns while still privileged.  The tap fd is inherited by
-	 * the launch and handed to the VMM; the VMM keeps its own empty netns.
+	 * A VM's NIC: a nat VM's tap and its routing/NAT, built here, by the
+	 * monitor, in the host netns while still privileged; or a switch VM's
+	 * port pair.  The tap or the port's client end is inherited by the
+	 * launch and handed to the VMM; the VMM keeps its own empty netns.
 	 */
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
@@ -1360,6 +1379,14 @@ handle_create(int ctl_fd)
 		monitor_stdout_null();
 
 	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+	/*
+	 * The port's switch end is the monitor's: into the slot whether the
+	 * launch worked or not, so the release on every path closes it.
+	 */
+	if (cfg.net_port > 0) {
+		ms->port = cfg.net_port;
+		cfg.net_port = 0;
+	}
 	/* The child has them, or nobody does. */
 	session_vm_files_close(&cfg);
 	session_share_close(&cfg);
@@ -1374,8 +1401,8 @@ handle_create(int ctl_fd)
 		 * clean.  A transient launch failure then needs resume again.
 		 */
 		session_template_unlock(lock_fd, 0);
-		/* The launch never happened: tear the image mapping back down. */
-		monitor_session_release_dc(ms);
+		/* The launch never happened: release the port and the image. */
+		monitor_session_release(ms);
 		/* Clean up partially-created cgroup. */
 		(void)session_cleanup(name_copy);
 		free((void *)cfg.argv);
@@ -1404,7 +1431,7 @@ handle_create(int ctl_fd)
 		/* Killed mid-update: leave the template dirty. */
 		session_template_unlock(ms->lock_fd, 0);
 		ms->lock_fd = -1;
-		monitor_session_release_dc(ms);
+		monitor_session_release(ms);
 		(void)session_cleanup(name_copy);
 		ms->active = 0;
 	}
@@ -1434,9 +1461,11 @@ out_free:
 	 * A dm-crypt mapping stood up before the failure must come down: the
 	 * session never launched, so nothing else will release it.  Safe when
 	 * ms is NULL (early failures) or has no mapping (have_dc gates it).
+	 * The port is -1 here: it moves into the slot only after the launch,
+	 * and out_net closed both ends.
 	 */
 	if (ms != NULL)
-		monitor_session_release_dc(ms);
+		monitor_session_release(ms);
 	free((void *)cfg.argv);
 	free(strtab);
 	return (0);
@@ -1519,7 +1548,7 @@ handle_destroy(int ctl_fd)
 	 */
 	session_template_unlock(ms->lock_fd, 0);
 	ms->lock_fd = -1;
-	monitor_session_release_dc(ms);
+	monitor_session_release(ms);
 	(void)session_cleanup(ms->name);
 	ms->active = 0;
 

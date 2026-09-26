@@ -403,9 +403,10 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	    share_gid) >= (int)sizeof(sharearg))
 		errx(VMM_EXIT_FAILURE, "share cmdline too long");
 	/*
-	 * A nat guest's static network, pre-formatted by the launcher as the
-	 * kernel's ip= value (client::gw:netmask::eth0:off).  The kernel's
-	 * IP autoconfig brings eth0 up at boot -- no guest userland needed.
+	 * A nat or switch guest's static network, pre-formatted by the
+	 * launcher as the kernel's ip= value (client::gw:netmask:::off).
+	 * The kernel's IP autoconfig brings eth0 up at boot -- no guest
+	 * userland needed.
 	 */
 	iparg[0] = '\0';
 	if (ipcfg != NULL && ipcfg[0] != '\0' &&
@@ -605,8 +606,9 @@ main(int argc, char **argv)
 
 	/*
 	 * A tap the launcher opened and routed before it dropped
-	 * privilege: refused now if it is not one, before the guest
-	 * exists.  Without it the guest has no network device at all.
+	 * privilege, or a switch port's client end: refused now if it is
+	 * neither, before the guest exists.  Without it the guest has no
+	 * network device at all.
 	 */
 	if (net >= 0 && vnet_start(&vm, net) != 0)
 		errx(VMM_EXIT_FAILURE, "net setup failed");

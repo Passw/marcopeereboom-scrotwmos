@@ -129,7 +129,7 @@ $(B)/test_bus_msg: test_bus_msg.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 $(B)/test_bus_conn: test_bus_conn.c $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_bus_conn.c -L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-$(B)/test_session: test_session.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+$(B)/test_session: test_session.c fail_on.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_driver: test_driver.c $(B)/ignore_term $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
@@ -151,7 +151,7 @@ $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # The switch core built in from source, as its one caller (the VMM)
 # will build it, trapping on undefined behavior: aarch64 divides by zero
 # quietly, and x86_64, where the switch runs, does not.
-$(B)/test_net_switch: test_net_switch.c ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
+$(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_switch.c ../lib/libsession/net_switch.c
 
 # The dom0 DHCP client, built in: net_dhcp.c with SWM_DOM0_DHCP (the host
@@ -730,6 +730,9 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo ""
 	@echo "=== Running VM limits tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+	@echo "=== Running VM switch port tests ==="
+	@ROOTFS=$(ROOTFS) sh test_vm_switch.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl

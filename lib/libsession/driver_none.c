@@ -85,6 +85,23 @@ none_create(struct session_config *cfg)
 	}
 
 	/*
+	 * A VM's NIC is not this driver's to give.  nat requires the guest's
+	 * own empty netns (which the none driver never unshares) plus the
+	 * monitor's privileged host-netns tap and NAT setup.  Refuse it here
+	 * rather than half-provide it -- even as root, this driver would
+	 * mutate the host's forwarding/nftables and run the VMM in the host
+	 * netns with no containment.  switch needs the monitor to hold the
+	 * port's switch end.  Both want the privsep monitor.
+	 */
+	if (session_net_vm_nic(cfg->net)) {
+		warnx("session %s: net %s needs the privsep monitor",
+		    cfg->name != NULL ? cfg->name : "-",
+		    session_net_nic_name(cfg->net));
+		errno = EINVAL;
+		return (-1);
+	}
+
+	/*
 	 * The environment, built before the fork because the child may
 	 * not allocate: what this process has, with the keys the config
 	 * named in front of it.  getenv(3) answers with the first
@@ -113,23 +130,6 @@ none_create(struct session_config *cfg)
 		free(envp);
 		warnx("session %s: %s",
 		    cfg->name != NULL ? cfg->name : "-", errbuf);
-		errno = EINVAL;
-		return (-1);
-	}
-
-	/*
-	 * nat networking is not this driver's to give.  It requires the
-	 * guest's own empty netns (which the none driver never unshares) plus
-	 * the monitor's privileged host-netns tap and NAT setup.  Refuse it
-	 * here rather than half-provide it -- even as root, this driver would
-	 * mutate the host's forwarding/nftables and run the VMM in the host
-	 * netns with no containment.  nat wants the privsep monitor.
-	 */
-	if (cfg->net == SESSION_NET_NAT) {
-		session_vm_files_close(cfg);
-		free(envp);
-		warnx("session %s: net nat needs the privsep monitor",
-		    cfg->name != NULL ? cfg->name : "-");
 		errno = EINVAL;
 		return (-1);
 	}

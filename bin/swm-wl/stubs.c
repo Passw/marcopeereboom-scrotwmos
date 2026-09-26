@@ -1025,10 +1025,11 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				ss->net = SWM_SESSION_NET_HOST;
 			else if (strcasecmp(value, "nat") == 0)
 				ss->net = SWM_SESSION_NET_NAT;
+			else if (strcasecmp(value, "switch") == 0)
+				ss->net = SWM_SESSION_NET_SWITCH;
 			else {
-				ALLOCSTR(emsg,
-				    "invalid net: %s (none|loopback|host|nat)",
-				    value);
+				ALLOCSTR(emsg, "invalid net: %s "
+				    "(none|loopback|host|nat|switch)", value);
 				return (1);
 			}
 			break;

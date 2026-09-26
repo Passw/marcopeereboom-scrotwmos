@@ -22,6 +22,7 @@
  */
 
 #include "lib/libsession/driver.h"
+#include "lib/libsession/session_uid.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -502,6 +503,58 @@ test_none_create_bad_path(void)
 	PASS("none_create_bad_path");
 }
 
+/*
+ * A VM's NIC is the monitor's to give: the none driver refuses nat and
+ * switch by name, before it forks, and says why on stderr.
+ */
+static void
+test_none_vm_nic_refused(void)
+{
+	static const struct {
+		int		 net;
+		const char	*say;
+	} t[] = {
+		{ SESSION_NET_NAT, "net nat needs the privsep monitor" },
+		{ SESSION_NET_SWITCH, "net switch needs the privsep monitor" },
+	};
+	const struct session_driver	*d;
+	struct session_config		 cfg;
+	char				 said[512];
+	ssize_t				 n;
+	size_t				 i;
+	pid_t				 pid;
+	int				 p[2], saved, err;
+
+	d = session_driver_lookup("none");
+	ASSERT(d != NULL, "lookup failed");
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		memset(&cfg, 0, sizeof(cfg));
+		cfg.name = "vm";
+		cfg.rootfs = "/";
+		cfg.daemon_path = "/bin/true";
+		cfg.kind = SESSION_KIND_VM;
+		cfg.session_uid = SESSION_UID_FLOOR;
+		cfg.net = t[i].net;
+
+		ASSERT(pipe(p) == 0, "pipe");
+		(void)fflush(stderr);
+		saved = dup(STDERR_FILENO);
+		ASSERT(saved >= 0 && dup2(p[1], STDERR_FILENO) >= 0, "dup2");
+		pid = d->create(&cfg);
+		err = errno;
+		(void)fflush(stderr);
+		(void)dup2(saved, STDERR_FILENO);
+		(void)close(saved);
+		(void)close(p[1]);
+		n = read(p[0], said, sizeof(said) - 1);
+		(void)close(p[0]);
+		said[n > 0 ? n : 0] = '\0';
+		ASSERT(pid < 0 && err == EINVAL &&
+		    strstr(said, t[i].say) != NULL, t[i].say);
+	}
+	PASS("none_vm_nic_refused");
+}
+
 /* --- driver vtable completeness ----------------------------------------- */
 
 static void
@@ -547,6 +600,7 @@ main(void)
 	test_lookup_unknown();
 	test_none_init();
 	test_none_create_bad_path();
+	test_none_vm_nic_refused();
 	test_vtable_completeness();
 	test_none_get_bus_fd_before_create();
 	test_none_lifecycle();

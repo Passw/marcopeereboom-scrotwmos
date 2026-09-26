@@ -103,6 +103,42 @@ test_bus_mode_minimal(void)
 	PASS("test_bus_mode_minimal");
 }
 
+/*
+ * A switch VM crosses as its mode; its descriptors never do.  The
+ * monitor makes the port itself, so a compositor that fills net_fd or
+ * net_port puts nothing on the wire.  A guard, not new behavior: the
+ * deserializer zeroes the config, so this held before the mode existed.
+ */
+static void
+test_switch_vm(void)
+{
+	struct session_config	in, out;
+	struct helper_req	hdr;
+	uint8_t			*strtab;
+	size_t			 strtab_len;
+	char			 errbuf[256];
+
+	memset(&in, 0, sizeof(in));
+	in.name = "vm";
+	in.daemon_path = "/usr/bin/swm-vmm";
+	in.kind = SESSION_KIND_VM;
+	in.net = SESSION_NET_SWITCH;
+	in.net_fd = 13;
+	in.net_port = 14;
+
+	ASSERT(helper_req_serialize(&in, &hdr, &strtab, &strtab_len) == 0,
+	    "serialize failed");
+	ASSERT(helper_req_deserialize(&hdr, strtab, strtab_len,
+	    &out, errbuf, sizeof(errbuf)) == 0, errbuf);
+	ASSERT(out.kind == SESSION_KIND_VM && out.net == SESSION_NET_SWITCH,
+	    "a switch vm crosses as a switch vm");
+	ASSERT(out.net_fd == 0 && out.net_port == 0,
+	    "no NIC descriptor crosses the wire");
+
+	free(strtab);
+	PASS("test_switch_vm");
+}
+
 /* --- full config with mounts, envp, cgroups ------------------------------ */
 
 static void
@@ -807,6 +843,7 @@ main(void)
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
+	test_switch_vm();
 	test_full_config();
 	test_custom_mode();
 	test_empty_strings();
