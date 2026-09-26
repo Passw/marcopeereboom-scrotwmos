@@ -1,0 +1,208 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+
+/*
+ * net_trunk -- the monitor's side of the net VM's trunk (see
+ * doc/open-questions.html #open-netvm): the monitor's own child, as its
+ * DHCP engine is, never a session slot.  This file keeps the book -- which
+ * ports the trunk was sent, when it may start again -- and makes the
+ * trunk's config; the monitor (privsep.c) launches it, polls its control
+ * end and reaps it.
+ *
+ * The book: a bit a tag (tag = slot + 1), set when the trunk took the
+ * port's ADD.  The monitor's tick sends an ADD for every live port whose
+ * bit is clear -- the first start, a restart and a replay are the one
+ * loop -- and a release sends a DEL only for a port whose bit is set.  A
+ * send the trunk does not take at once (EAGAIN, ENOBUFS) waits, and the
+ * control end is polled for room; any other failure, a DEL that fails,
+ * the control end hanging up, or no send taken for NET_TRUNK_STALL_MS
+ * while one waits, and the monitor kills the trunk.  Killed, it is sent nothing until the reap, which clears the
+ * book: the next trunk takes every live port again.
+ *
+ * The restart: after any end -- whatever the exit code, since a guest can
+ * make the VMM exit 1 (a KVM internal error) as well as a broken release
+ * can -- a doubling backoff, capped, reset once a trunk lived
+ * NET_TRUNK_STABLE_MS.  No latch, so neither a guest nor a compositor
+ * word switches every client's network off, and nothing spins.  It starts
+ * only while a switch port is live.
+ *
+ * Not thread-safe: the monitor's loop alone calls it.  Time is the
+ * caller's CLOCK_MONOTONIC, milliseconds.
+ */
+
+#include "lib/libsession/net_trunk.h"
+
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/session.h"
+#include "lib/libsession/session_uid.h"
+
+#include <sys/types.h>
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+_Static_assert(NET_SWITCH_PORTS <= 64, "a bit a port in the book");
+
+#define TAG_BIT(tag)	(1ULL << ((tag) - 1))
+
+void
+net_trunk_init(struct net_trunk *t)
+{
+	memset(t, 0, sizeof(*t));
+	t->pid = -1;
+	t->ctl = -1;
+}
+
+uint64_t
+net_trunk_due_ms(const struct net_trunk *t, int live, uint64_t now)
+{
+	if (t->pid != -1 || live <= 0)
+		return (NET_TRUNK_NOT_DUE);
+	return (now >= t->next_ms ? 0 : t->next_ms - now);
+}
+
+/* The next start waits: RETRY, doubled for each end in a row, capped. */
+static void
+backoff(struct net_trunk *t, uint64_t now)
+{
+	t->next_ms = now + session_backoff(&t->fails, NET_TRUNK_RETRY_MS,
+	    NET_TRUNK_BACKOFF_MS);
+}
+
+void
+net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
+{
+	t->pid = pid;
+	t->ctl = ctl;
+	t->killed = 0;
+	t->sent = 0;
+	t->pend_ms = 0;
+	t->start_ms = now;
+}
+
+void
+net_trunk_start_failed(struct net_trunk *t, uint64_t now)
+{
+	backoff(t, now);
+}
+
+int
+net_trunk_sync(struct net_trunk *t, const int *ports, uint64_t now)
+{
+	struct net_switch_ctl	r;
+	uint32_t		tag;
+
+	if (t->pid == -1 || t->killed)
+		return (0);
+	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
+		if (ports[tag - 1] < 0 || (t->sent & TAG_BIT(tag)) != 0)
+			continue;
+		memset(&r, 0, sizeof(r));
+		r.op = NET_SWITCH_CTL_ADD;
+		r.tag = tag;
+		r.rate = NET_SWITCH_PORT_RATE;
+		r.burst = NET_SWITCH_PORT_BURST;
+		if (net_switch_ctl_send(t->ctl, &r, ports[tag - 1]) == 0) {
+			t->sent |= TAG_BIT(tag);
+			t->pend_ms = 0;		/* it takes: no stall */
+			continue;
+		}
+		if (errno != EAGAIN && errno != ENOBUFS)
+			return (-1);		/* gone, or our bug: kill it */
+		if (t->pend_ms == 0)
+			t->pend_ms = now;
+		return (now - t->pend_ms > NET_TRUNK_STALL_MS ? -1 : 0);
+	}
+	t->pend_ms = 0;
+	return (0);
+}
+
+int
+net_trunk_del(struct net_trunk *t, uint32_t tag)
+{
+	struct net_switch_ctl	r;
+
+	if (tag < 1 || tag > NET_SWITCH_PORTS ||
+	    (t->sent & TAG_BIT(tag)) == 0)
+		return (0);
+	t->sent &= ~TAG_BIT(tag);
+	if (t->pid == -1 || t->killed)
+		return (0);
+	memset(&r, 0, sizeof(r));
+	r.op = NET_SWITCH_CTL_DEL;
+	r.tag = tag;
+	return (net_switch_ctl_send(t->ctl, &r, -1));
+}
+
+int
+net_trunk_wants_write(const struct net_trunk *t)
+{
+	return (t->pid != -1 && !t->killed && t->pend_ms != 0);
+}
+
+void
+net_trunk_killed(struct net_trunk *t)
+{
+	t->killed = 1;
+}
+
+int
+net_trunk_reaped(struct net_trunk *t, pid_t pid, uint64_t now)
+{
+	if (pid == -1 || pid != t->pid)
+		return (0);
+	if (t->ctl != -1)
+		(void)close(t->ctl);
+	if (now - t->start_ms >= NET_TRUNK_STABLE_MS)
+		t->fails = 0;
+	net_trunk_started(t, -1, -1, 0);
+	backoff(t, now);
+	return (1);
+}
+
+int
+net_trunk_config(struct session_config *cfg, const char *daemon,
+    char *errbuf, size_t errlen)
+{
+	const char	*real;
+
+	/*
+	 * The uid is the monitor's own for the trunk: a passwd or group
+	 * entry on it would give some other process the trunk's identity.
+	 */
+	if ((real = session_id_real(NET_TRUNK_UID)) != NULL) {
+		(void)snprintf(errbuf, errlen, "the trunk's uid %u is a real "
+		    "%s", (unsigned)NET_TRUNK_UID, real);
+		return (-1);
+	}
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = NET_TRUNK_NAME;
+	cfg->rootfs = "/";		/* a VM never pivots */
+	cfg->daemon_path = daemon;
+	cfg->kind = SESSION_KIND_VM;
+	cfg->net = SESSION_NET_TRUNK;
+	cfg->seccomp = SESSION_SECCOMP_BASIC;
+	cfg->session_uid = NET_TRUNK_UID;
+	cfg->run_uid = NET_TRUNK_UID;
+	cfg->run_gid = NET_TRUNK_UID;
+	cfg->vm_ram = NET_TRUNK_RAM;
+	cfg->cg_mem_max = NET_TRUNK_RAM + NET_TRUNK_VMM_MEM;
+	cfg->bus_fd = -1;
+	return (0);
+}

@@ -235,6 +235,25 @@ main(void)
 	    share_cmdline_present(NULL) == 0,
 	    "no valid group means no share");
 
+	/* The net role: only -T writes it, one closed value, whole. */
+	check(net_role_cmdline("console=ttyS0 quiet swm_net=trunk") ==
+	    NET_ROLE_TRUNK &&
+	    net_role_cmdline("swm_net=trunk console=ttyS0") == NET_ROLE_TRUNK &&
+	    net_role_cmdline("panic=-1 swm_net=trunk\n") == NET_ROLE_TRUNK,
+	    "swm_net=trunk is the trunk, wherever it sits");
+	check(net_role_cmdline("console=ttyS0 panic=-1") == NET_ROLE_NONE &&
+	    net_role_cmdline("noswm_net=trunk") == NET_ROLE_NONE &&
+	    net_role_cmdline(NULL) == NET_ROLE_NONE,
+	    "no swm_net token is no role: a client");
+	check(net_role_cmdline("swm_net=trunkX") == -1 &&
+	    net_role_cmdline("swm_net=trunk2 x") == -1 &&
+	    net_role_cmdline("swm_net=router") == -1 &&
+	    net_role_cmdline("swm_net=") == -1 &&
+	    net_role_cmdline("swm_net= trunk") == -1 &&
+	    net_role_cmdline("swm_net=Trunk") == -1 &&
+	    net_role_cmdline("swm_net=trunk swm_net=trunk") == -1,
+	    "an unknown, tailed, empty or repeated role is refused (-1)");
+
 	/*
 	 * The dropped-process group check the guest's PID 1 enforces: with a
 	 * share, exactly share_gid; without one, no supplementary group.  The

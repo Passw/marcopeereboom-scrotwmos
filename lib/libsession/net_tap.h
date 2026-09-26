@@ -84,8 +84,8 @@ int	net_tap_plan(uint32_t index, struct net_tap *nt);
  */
 int	net_tap_open(struct net_tap *nt);
 
-/* Enable IPv4 forwarding on the host.  -1 on failure.  Needs root. */
-int	net_tap_forward_on(void);
+/* IPv4 forwarding on (the dom0, nat) or off (the net VM).  -1 on failure. */
+int	net_ip_forward(int on);
 
 /* Close the tap, removing the interface.  Idempotent. */
 void	net_tap_close(struct net_tap *nt);
@@ -100,10 +100,31 @@ void	net_ifr(struct ifreq *ifr, const char *name);
 void	net_ifr_addr(struct ifreq *ifr, const char *name, uint32_t addr);
 
 /*
- * Write "1" to /proc/sys/net/<dir>/conf/<ifname>/<leaf>.  `absent_ok`
- * tolerates a missing leaf (a kernel without IPv6).  -1 on failure.
+ * Write val ("1\n") to /proc/sys/net/<dir>/conf/<ifname>/<leaf>.
+ * `absent_ok` tolerates a missing leaf (a kernel without IPv6).  -1 on
+ * failure.
  */
-int	net_if_sysctl1(const char *dir, const char *ifname, const char *leaf,
-	    int absent_ok);
+int	net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
+	    const char *val, int absent_ok);
+
+/*
+ * On the AF_INET socket s: bring name up, its other flags kept; or first
+ * give it addr and mask (host order), then up.  -1 with the ioctl's errno.
+ */
+int	net_if_up(int s, const char *name);
+int	net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask);
+
+/*
+ * The net VM's side of a port:
+ * net_port_policy before any port -- forwarding off, strict reverse path,
+ * ARP only on the device asked, no redirects, on conf/all and
+ * conf/default; then net_port_up for each tag -- the VLAN device
+ * <lower>.<tag> with the tag's gateway, net_tap_plan(tag)'s host end, up.
+ * The one function NET_PORT_ADD calls.  All or nothing: a port it
+ * could not finish is removed.  -1 with errno (EINVAL: a tag outside
+ * BUS_NET_TAG_MIN..MAX).  Needs CAP_NET_ADMIN and 802.1Q.
+ */
+int	net_port_policy(void);
+int	net_port_up(int s, const char *lower, uint32_t tag);
 
 #endif

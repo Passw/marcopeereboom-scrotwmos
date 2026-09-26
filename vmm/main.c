@@ -87,6 +87,7 @@ _Static_assert(VMM_RAM_SIZE == SESSION_VM_RAM_DEFAULT,
     "vmm.h VMM_RAM_SIZE and session.h SESSION_VM_RAM_DEFAULT must match");
 #include "kernel/fb_cmdline.h"
 
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
@@ -367,7 +368,7 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
-    const struct guest_user *user, const char *ipcfg)
+    const struct guest_user *user, const char *ipcfg, int trunk)
 {
 	char		fbarg[64];
 	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
@@ -439,8 +440,15 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	if (ipcfg != NULL && ipcfg[0] != '\0' &&
 	    snprintf(iparg, sizeof(iparg), " ip=%s", ipcfg) >= (int)sizeof(iparg))
 		errx(VMM_EXIT_FAILURE, "ip cmdline too long");
-	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s",
-	    fbarg, usrarg, sharearg, iparg);
+	/*
+	 * The trunk's guest is told its role, and only -T tells it (the
+	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
+	 * userland to debug, so its boot does not print to the serial
+	 * port byte by byte (quiet; a panic still prints).
+	 */
+	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s",
+	    fbarg, usrarg, sharearg, iparg, trunk ?
+	    " quiet " NET_ROLE_KEY NET_ROLE_TRUNK_WORD : "");
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -484,6 +492,13 @@ main(int argc, char **argv)
 	 */
 	static char		logbuf[BUFSIZ], serialbuf[BUFSIZ];
 
+	/*
+	 * No other process of our uid reads our memory or our descriptors
+	 * (ptrace, /proc/<pid>/mem, pidfd_getfd), from the first instant:
+	 * the exec left us dumpable, and the trunk holds every port.
+	 */
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+		err(VMM_EXIT_FAILURE, "PR_SET_DUMPABLE");
 	(void)setvbuf(stderr, logbuf, _IOLBF, sizeof(logbuf));
 	(void)setvbuf(stdout, serialbuf, _IOLBF, sizeof(serialbuf));
 	/*
@@ -584,7 +599,7 @@ main(int argc, char **argv)
 	if (ctl >= 0)
 		stdio_no_socket();
 	if (flavor == NULL)
-		flavor = "guest-std";
+		flavor = ctl >= 0 ? "netvm" : "guest-std";
 	as_is = kernel >= 0;
 
 	/* Every descriptor option, before anything is opened. */
@@ -679,7 +694,8 @@ main(int argc, char **argv)
 			    "pixel window: refusing to boot a blind guest");
 		fb = 1;
 	}
-	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user, netip);
+	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user,
+	    netip, ctl >= 0);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;

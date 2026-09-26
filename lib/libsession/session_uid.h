@@ -41,6 +41,14 @@
 #define SESSION_UID_FLOOR	500000U
 
 /*
+ * The uid the net VM's VMM runs as: one the monitor keeps for the trunk,
+ * below the floor so no session's config can name it (session_uid_ok),
+ * apart from the dom0 DHCP engine's (net_dhcp.c, the floor - 1), which
+ * parses the wire and must not reach the process that holds every port.
+ */
+#define NET_TRUNK_UID		(SESSION_UID_FLOOR - 2U)
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

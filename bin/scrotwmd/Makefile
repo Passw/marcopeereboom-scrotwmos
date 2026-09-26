@@ -54,7 +54,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/session_caps.c \
 	../../lib/libsession/seccomp.c \
 	../../lib/libsession/seccomp_app.c \
-	../../lib/libsession/dbus.c
+	../../lib/libsession/dbus.c \
+	../../lib/libsession/net_tap.c
 OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o)))
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)

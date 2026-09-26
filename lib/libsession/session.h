@@ -44,10 +44,19 @@
 #define SESSION_NET_HOST	3	/* share host network (no CLONE_NEWNET) */
 #define SESSION_NET_NAT		4	/* routed tap, isolated + NAT'd (VM) */
 #define SESSION_NET_SWITCH	5	/* switch port; net VM routes (VM) */
+#define SESSION_NET_TRUNK	6	/* the net VM's trunk (-T): the monitor's
+					 * own, never a config's */
 
 /*
- * A VM's NIC modes, the monitor giving the VMM its -n fd and ip=: the
- * config word of each, for a message; NULL for any other mode.
+ * The trunk's session name: outside the name grammar, so no compositor
+ * CREATE or DESTROY names it and no session shares its cgroup.
+ */
+#define NET_TRUNK_NAME		"net.trunk"
+
+/*
+ * A VM's NIC modes, the monitor giving the VMM its -n (or the trunk's
+ * -T) fd: the config word of each, for a message -- "trunk" is no config
+ * word, the monitor's alone; NULL for any other mode.
  */
 static inline const char *
 session_net_nic_name(int net)
@@ -57,6 +66,8 @@ session_net_nic_name(int net)
 		return ("nat");
 	case SESSION_NET_SWITCH:
 		return ("switch");
+	case SESSION_NET_TRUNK:
+		return ("trunk");
 	default:
 		return (NULL);
 	}
@@ -352,8 +363,11 @@ struct session_config {
 	char			 initrd_hash[SESSION_HASH_MAX];
 	int			 gpu;		/* bind-mount render nodes? */
 	int			 net;		/* SESSION_NET_* */
-	int			 net_fd;	/* VM NIC: tap or client end */
-	int			 net_port;	/* switch: the switch end */
+	int			 net_fd;	/* VM NIC: tap, client end, or
+						 * the trunk's control end */
+	int			 net_port;	/* switch: the switch end;
+						 * trunk: the monitor's end */
+	uint32_t		 net_tag;	/* switch: the port's tag */
 	char			 net_ip[64];	/* a VM NIC: kernel ip= value */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */
@@ -515,10 +529,39 @@ void	session_net_close(struct session_config *cfg);
  * whose scripts/kernel-verify.sh is a regular file, not group/world
  * writable, owned by root or by the binary's owner.  Never derived from
  * compositor input.  Exposed for the regression tests.  Returns 0 with
- * root filled, or -1 with errbuf filled.
+ * root filled and, unless ownerp is NULL, the binary's owner (the
+ * operator, from the one stat the walk trusts) in *ownerp; or -1 with
+ * errbuf filled.
  */
 int	session_launcher_tree_root(const char *exepath, char *root,
-	    size_t rootlen, char *errbuf, size_t errlen);
+	    size_t rootlen, uid_t *ownerp, char *errbuf, size_t errlen);
+
+/*
+ * The launcher's own tree: session_launcher_tree_root from
+ * readlink("/proc/self/exe"), and in *owner (unless NULL) the owner of
+ * the launcher binary, the operator.  0 or -1 with errbuf filled.
+ */
+int	session_launcher_tree(char *root, size_t rootlen, uid_t *owner,
+	    char *errbuf, size_t errlen);
+
+/*
+ * Whether path is a file the operator's tree may be trusted with -- the
+ * tree walk's marker, the trunk's VMM: a regular file, not a link, that
+ * no group or other can write, owned by root or by owner.  1 or 0.
+ */
+int	session_tree_file_ok(const char *path, uid_t owner);
+
+/* Whether id names a real user or group here: "user", "group" or NULL. */
+const char	*session_id_real(uid_t id);
+
+/*
+ * One more end in a row: *fails grows (to SESSION_BACKOFF_FAILS_MAX, so
+ * the shift stays inside 64 bits), and the next wait is base
+ * doubled for each end after the first, at most max.  The DHCP engine's
+ * and the trunk's restarts.
+ */
+#define SESSION_BACKOFF_FAILS_MAX	32
+uint64_t	session_backoff(unsigned *fails, uint64_t base, uint64_t max);
 
 /*
  * Whether the session daemon at path is safe to exec: 0 if it is a

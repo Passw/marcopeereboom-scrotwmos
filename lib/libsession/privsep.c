@@ -37,6 +37,7 @@
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libkeys/keys.h"
 
@@ -152,6 +153,43 @@ static int			monitor_dhcp_closed;	/* uplink closed */
 static int			monitor_dhcp_maxidx;	/* 0: any NIC */
 static unsigned int		monitor_dhcp_fails;	/* ends, no lease */
 static long long		monitor_dhcp_start_ms, monitor_dhcp_next_ms;
+
+/*
+ * The net VM's trunk (monitor_trunk_tick, net_trunk.c): the monitor's own
+ * child, as the DHCP engine is.  File scope: a session's release sends
+ * its port's DEL, and reap_sessions reaps the trunk too.  The VMM is the
+ * one in the monitor's own tree ("" when none: no trunk); off once the
+ * monitor is going down.
+ */
+static struct net_trunk		monitor_trunk = { .pid = -1, .ctl = -1 };
+static char			monitor_trunk_vmm[SESSION_PATH_MAX];
+static int			monitor_trunk_off;
+static uid_t			monitor_trunk_owner;	/* the operator */
+static int			monitor_stdout_sock;	/* saved stdout */
+static int			monitor_stderr_sock;	/* fd 2 */
+
+static void	monitor_trunk_kill(void);
+
+/*
+ * The trunk's VMM is an executable the operator's tree may be trusted
+ * with -- the rule its verifier marker is held to (session_tree_file_ok)
+ * -- checked when it is found and again before each start: the process
+ * that holds every port never runs a binary another uid could have put
+ * there, and a candidate that cannot run does not hide one that can.
+ */
+static int
+monitor_trunk_vmm_ok(void)
+{
+	return (access(monitor_trunk_vmm, X_OK) == 0 &&
+	    session_tree_file_ok(monitor_trunk_vmm, monitor_trunk_owner));
+}
+
+/* A slot's port tag: the slot + 1, as the net VM plans it (net_tap.h). */
+static uint32_t
+monitor_slot_tag(const struct monitor_session *ms)
+{
+	return ((uint32_t)(ms - msessions) + 1);
+}
 
 static long long
 monitor_now_ms(void)
@@ -352,6 +390,12 @@ static int
 helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	int	i;
+
+	/* The trunk is the monitor's own, never a compositor's CREATE. */
+	if (cfg->net == SESSION_NET_TRUNK) {
+		(void)snprintf(errbuf, errlen, "net trunk is the monitor's own");
+		return (-1);
+	}
 
 	/* Name: the one session-name rule (session.h session_name_valid). */
 	if (!session_name_valid(cfg->name)) {
@@ -605,6 +649,10 @@ static void
 monitor_session_release(struct monitor_session *ms)
 {
 	if (ms->port != -1) {
+		/* Its DEL first, if the trunk took it; one that fails ends
+		 * the trunk, and the next takes only the live ports. */
+		if (net_trunk_del(&monitor_trunk, monitor_slot_tag(ms)) != 0)
+			monitor_trunk_kill();
 		(void)close(ms->port);
 		ms->port = -1;
 	}
@@ -746,6 +794,16 @@ reap_sessions(void)
 		}
 		if (net_dhcp_reaped(&monitor_dhcp, pid, status))
 			continue;	/* its socket's hang-up stops it */
+		if (net_trunk_reaped(&monitor_trunk, pid,
+		    (uint64_t)monitor_now_ms())) {
+			if (WIFSIGNALED(status))
+				warnx("trunk: killed by signal %d",
+				    WTERMSIG(status));
+			else
+				warnx("trunk: exited %d", WEXITSTATUS(status));
+			(void)session_cleanup(NET_TRUNK_NAME);
+			continue;	/* the tick starts the next */
+		}
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
@@ -792,11 +850,19 @@ reap_sessions(void)
 	}
 }
 
-/* Kill all active sessions (compositor died). */
+/* Kill all active sessions (compositor died), and the trunk for good. */
 static void
 kill_all_sessions(void)
 {
 	int	i;
+
+	monitor_trunk_off = 1;
+	if (monitor_trunk.pid != -1) {
+		(void)session_kill(monitor_trunk.pid, 5000);
+		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid,
+		    (uint64_t)monitor_now_ms());
+		(void)session_cleanup(NET_TRUNK_NAME);
+	}
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (msessions[i].active) {
@@ -1121,6 +1187,46 @@ out:
 }
 
 /*
+ * Launch a session: a CREATE's, or the trunk the monitor starts itself.
+ * SIGCHLD is blocked across session_launch(), which double-forks and
+ * waitpids its intermediate child: our handler must not reap it first.
+ * A VM gets the monitor's real stdout for its guest console for the
+ * launch -- the trunk only where that is no socket, and the monitor's
+ * stderr likewise, as its VMM refuses a socket in stdio (vmm/main.c);
+ * /dev/null otherwise.
+ */
+static pid_t
+monitor_launch(struct session_config *cfg)
+{
+	sigset_t	mask, omask;
+	pid_t		pid;
+	int		trunk, err2 = -1, nullfd;
+
+	trunk = cfg->net == SESSION_NET_TRUNK;
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGCHLD);
+	(void)sigprocmask(SIG_BLOCK, &mask, &omask);
+	if (cfg->kind == SESSION_KIND_VM && !(trunk && monitor_stdout_sock))
+		monitor_stdout_expose();
+	if (trunk && monitor_stderr_sock &&
+	    (nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC)) >= 0) {
+		/* No saved copy, no swap: the monitor keeps its log. */
+		if ((err2 = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3)) >= 0)
+			(void)dup2(nullfd, STDERR_FILENO);
+		(void)close(nullfd);
+	}
+	pid = session_launch(cfg);
+	if (err2 >= 0) {
+		(void)dup2(err2, STDERR_FILENO);
+		(void)close(err2);
+	}
+	if (cfg->kind == SESSION_KIND_VM)
+		monitor_stdout_null();
+	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+	return (pid);
+}
+
+/*
  * Handle CREATE request.
  * Returns 0 on success or recoverable error (stream is synced).
  * Returns -1 on protocol error (stream is desynced, monitor must exit).
@@ -1140,7 +1246,6 @@ handle_create(int ctl_fd)
 	uint8_t			*strtab;
 	char			 errbuf[256];
 	char			 name_copy[SESSION_NAME_MAX];
-	sigset_t		 mask, omask;
 	pid_t			 child_pid;
 	int			 bus_fd, i, lock_fd = -1;
 
@@ -1339,6 +1444,7 @@ handle_create(int ctl_fd)
 	 * port pair.  The tap or the port's client end is inherited by the
 	 * launch and handed to the VMM; the VMM keeps its own empty netns.
 	 */
+	cfg.net_tag = monitor_slot_tag(ms);
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_share;
@@ -1362,23 +1468,8 @@ handle_create(int ctl_fd)
 		goto out_net;
 	}
 
-	/*
-	 * Block SIGCHLD during session_launch().  session_launch()
-	 * double-forks internally and waitpids the intermediate child.
-	 * Our SIGCHLD handler must not reap it first.
-	 */
-	sigemptyset(&mask);
-	sigaddset(&mask, SIGCHLD);
-	(void)sigprocmask(SIG_BLOCK, &mask, &omask);
-
 	/* The privileged part: create the namespace jail. */
-	if (cfg.kind == SESSION_KIND_VM)
-		monitor_stdout_expose();
-	child_pid = session_launch(&cfg);
-	if (cfg.kind == SESSION_KIND_VM)
-		monitor_stdout_null();
-
-	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
+	child_pid = monitor_launch(&cfg);
 	/*
 	 * The port's switch end is the monitor's: into the slot whether the
 	 * launch worked or not, so the release on every path closes it.
@@ -1804,8 +1895,9 @@ static void	uevent_relay_pump(int fd) { (void)fd; }
  * PID 1.  With no engine running, try again: the NIC may enumerate late
  * (USB) or come back after an unplug (with allow_hotplug on; off, a NIC
  * plugged in again is a new one).  An engine that ends without a lease,
- * or a start that fails on a NIC, doubles the wait, up to
- * MONITOR_DHCP_BACKOFF_MS, so a rogue server cannot keep the monitor
+ * or a start that fails on a NIC, waits MONITOR_DHCP_RETRY_MS, doubled
+ * for each such end in a row, up to MONITOR_DHCP_BACKOFF_MS
+ * (session_backoff), so a rogue server cannot keep the monitor
  * restarting it.  With allow_hotplug off, the NICs there
  * MONITOR_DHCP_COLDPLUG_MS after the monitor's start are the only ones it
  * takes, whether an engine runs then or not: every NIC plugged in later
@@ -1822,14 +1914,9 @@ static void	uevent_relay_pump(int fd) { (void)fd; }
 static void
 monitor_dhcp_backoff(void)
 {
-	long long	wait;
-
-	if (monitor_dhcp_fails < 16)
-		monitor_dhcp_fails++;
-	wait = (long long)MONITOR_DHCP_RETRY_MS << monitor_dhcp_fails;
-	if (wait > MONITOR_DHCP_BACKOFF_MS)
-		wait = MONITOR_DHCP_BACKOFF_MS;
-	monitor_dhcp_next_ms = monitor_now_ms() + wait;
+	monitor_dhcp_next_ms = monitor_now_ms() +
+	    (long long)session_backoff(&monitor_dhcp_fails,
+	    MONITOR_DHCP_RETRY_MS, MONITOR_DHCP_BACKOFF_MS);
 }
 
 static void
@@ -1867,16 +1954,122 @@ monitor_dhcp_ended(void)
 	monitor_dhcp_backoff();
 }
 
+/*
+ * The trunk's VMM: swm-vmm in the monitor's own tree -- the tree the
+ * signed blobs are verified in (session_launcher_tree_root), never a
+ * compositor's session_daemon: the process that holds every port runs
+ * what the monitor found, beside it in a package (bin/swm-vmm under
+ * /usr/local) or built in a checkout (build/vmm/swm-vmm).  "" when none:
+ * then there is no trunk, said once.
+ */
+static void
+monitor_trunk_find(void)
+{
+	static const char	*cand[] = { "bin/swm-vmm", "build/vmm/swm-vmm" };
+	char			 root[SESSION_PATH_MAX], errbuf[256];
+	size_t			 i;
+
+	monitor_trunk_vmm[0] = '\0';
+	if (session_launcher_tree(root, sizeof(root), &monitor_trunk_owner,
+	    errbuf, sizeof(errbuf)) != 0)
+		return;
+	for (i = 0; i < sizeof(cand) / sizeof(cand[0]); i++) {
+		if (snprintf(monitor_trunk_vmm, sizeof(monitor_trunk_vmm),
+		    "%s/%s", root, cand[i]) < (int)sizeof(monitor_trunk_vmm) &&
+		    monitor_trunk_vmm_ok())
+			return;
+	}
+	monitor_trunk_vmm[0] = '\0';
+}
+
+/* Kill the trunk by its pid; it is sent nothing until the reap. */
+static void
+monitor_trunk_kill(void)
+{
+	if (monitor_trunk.pid == -1 || monitor_trunk.killed)
+		return;
+	warnx("trunk: pid %d stopped taking ports, killing it",
+	    (int)monitor_trunk.pid);
+	(void)kill(monitor_trunk.pid, SIGKILL);
+	net_trunk_killed(&monitor_trunk);
+}
+
+/*
+ * The trunk, each pass of the loop: start one when a switch port is live
+ * and the wait is over, then send every live port it was not sent
+ * (net_trunk.c).  A CREATE of a switch session never waits on it.  The
+ * poll's wait: 1 s for SIGCHLD, sooner when a start comes due.
+ */
+static int
+monitor_trunk_tick(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+	uint64_t		now, due;
+	pid_t			pid;
+	int			ports[MONITOR_MAX_SESSIONS], i, ctl, live = 0;
+	int			may;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		ports[i] = msessions[i].active ? msessions[i].port : -1;
+		if (ports[i] >= 0)
+			live++;
+	}
+	now = (uint64_t)monitor_now_ms();
+	may = !monitor_trunk_off && !monitor_quit &&
+	    monitor_trunk_vmm[0] != '\0';
+	if (may && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
+		pid = -1;
+		if (!monitor_trunk_vmm_ok()) {
+			warnx("trunk: %s is no longer the operator's alone",
+			    monitor_trunk_vmm);
+		} else if (net_trunk_config(&cfg, monitor_trunk_vmm, errbuf,
+		    sizeof(errbuf)) != 0 ||
+		    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+			warnx("trunk: %s", errbuf);
+		} else if (session_net_open(&cfg, errbuf,
+		    sizeof(errbuf)) != 0) {
+			warnx("trunk: %s", errbuf);
+			session_vm_files_close(&cfg);
+		} else {
+			pid = monitor_launch(&cfg);
+			ctl = cfg.net_port;	/* the monitor's control end */
+			cfg.net_port = 0;
+			session_vm_files_close(&cfg);
+			session_net_close(&cfg);	/* the VMM's end */
+			if (pid < 0) {
+				(void)close(ctl);
+				(void)session_cleanup(NET_TRUNK_NAME);
+				warnx("trunk: the launch failed");
+			} else {
+				net_trunk_started(&monitor_trunk, pid, ctl,
+				    now);
+				warnx("trunk: started (pid %d) for %d ports",
+				    (int)pid, live);
+			}
+		}
+		if (pid < 0)
+			net_trunk_start_failed(&monitor_trunk, now);
+	}
+	if (net_trunk_sync(&monitor_trunk, ports, now) != 0)
+		monitor_trunk_kill();
+	due = may ? net_trunk_due_ms(&monitor_trunk, live, now) :
+	    NET_TRUNK_NOT_DUE;
+	return (due < 1000 ? (int)due : 1000);
+}
+
 static void
 monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[5];
+	struct pollfd		pfd[6];
 	struct helper_cmd	cmd;
+	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
 	int			child_gone;	/* broke on compositor EOF/HUP */
 	int			uevent_fd;	/* -1 unless allow_hotplug */
+	int			trunk_wait;	/* ms, monitor_trunk_tick */
 
 	/* Close unnecessary fds inherited from before fork. */
 	monitor_close_fds(ctl_fd, seat_fd);
@@ -1902,6 +2095,21 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		    "no resolver file: no address");
 	monitor_dhcp_start_ms = monitor_now_ms();
 	monitor_dhcp_next_ms = monitor_dhcp_start_ms;
+
+	/*
+	 * The net VM's trunk: its VMM from the monitor's own tree, and
+	 * whether the stdio a VM is lent is a socket, which the trunk's VMM
+	 * refuses (monitor_launch gives it /dev/null there).
+	 */
+	net_trunk_init(&monitor_trunk);
+	monitor_trunk_find();
+	if (monitor_trunk_vmm[0] == '\0')
+		warnx("monitor: no swm-vmm in the monitor's tree that runs and "
+		    "only root or its owner can write: no net trunk");
+	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
+	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
+	monitor_stderr_sock = fstat(STDERR_FILENO, &st) == 0 &&
+	    S_ISSOCK(st.st_mode);
 
 	/*
 	 * Take the console, if the launcher told us there is one.
@@ -1991,7 +2199,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		pfd[4].events = POLLIN;
 		pfd[4].revents = 0;
 
-		nfds = poll(pfd, 5, 1000);	/* 1s timeout for SIGCHLD */
+		/* The trunk: started, sent, and its end polled for room only
+		 * while an ADD waits -- never for input (net_trunk.c). */
+		trunk_wait = monitor_trunk_tick();
+		pfd[5].fd = net_trunk_wants_write(&monitor_trunk) ?
+		    monitor_trunk.ctl : -1;
+		pfd[5].events = POLLOUT;
+		pfd[5].revents = 0;
+
+		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
+		nfds = poll(pfd, 6, trunk_wait);
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -2019,6 +2236,14 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		 * monitor (only armed when allow_hotplug=1). */
 		if (uevent_fd >= 0 && (pfd[3].revents & POLLIN))
 			uevent_relay_pump(uevent_fd);
+
+		/*
+		 * The trunk's control end hung up while an ADD waited: the
+		 * VMM closed it and lives on, and would take no port again.
+		 * Kill it; the reap starts the next.
+		 */
+		if (pfd[5].fd >= 0 && (pfd[5].revents & (POLLHUP | POLLERR)))
+			monitor_trunk_kill();
 
 		/* A lease from the DHCP engine, or its end. */
 		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {

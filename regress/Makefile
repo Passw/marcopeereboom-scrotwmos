@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -151,6 +151,9 @@ $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # The switch core built in from source, as its one caller (the VMM)
 # will build it, trapping on undefined behavior: aarch64 divides by zero
 # quietly, and x86_64, where the switch runs, does not.
+$(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
+
 $(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_switch.c ../lib/libsession/net_switch.c
 

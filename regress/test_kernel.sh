@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and fifty-six over swm-vmm; the qemu boot leg (hello plus the W^X
-# verdict, two) needs qemu; the qemu wire leg (three) only stands in
-# where swm-vmm cannot run.
-PLAN=$((63 + (1 - VMM_OK) * 3))
+# verifier) and fifty-eight over swm-vmm; the qemu boot leg (hello plus
+# the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
+# in where swm-vmm cannot run.
+PLAN=$((65 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -378,17 +378,23 @@ else
 			fail "swm-vmm refused -T with $_x for the wrong reason"
 		fi
 	done
-	if [ ! -x "$WIRETEST" ]; then
-		skip_note "vm_wire_test not built (make check-kernel builds it)" 1
-	elif timeout 30 "$WIRETEST" -0 "$VMM" -T 8 -d "$OUT" -t 1 \
-	    > "$WORK/vmm-Tsock.log" 2>&1; then
-		fail "swm-vmm accepted -T with a socket for stdin"
-	elif grep -q 'fd 0 is a socket' "$WORK/vmm-Tsock.log"; then
-		pass "swm-vmm refuses -T with a socket for stdin"
-	else
-		tail -2 "$WORK/vmm-Tsock.log" | sed 's/^/    /'
-		fail "swm-vmm refused a socket stdin for the wrong reason"
-	fi
+	# One stdio fd a socket at a time, the others not, so each refusal
+	# names its own fd.
+	for _fd in 0 1 2; do
+		if [ ! -x "$WIRETEST" ]; then
+			skip_note "vm_wire_test not built (make check-kernel" \
+			    "builds it)" 1
+		elif timeout 30 "$WIRETEST" -0 "$_fd" "$VMM" -T 8 -d "$OUT" \
+		    -t 1 < /dev/null > "$WORK/vmm-Tsock.log" 2>&1; then
+			fail "swm-vmm accepted -T with a socket for fd $_fd"
+		elif grep -q "fd $_fd is a socket" "$WORK/vmm-Tsock.log"; then
+			pass "swm-vmm refuses -T with a socket for fd $_fd"
+		else
+			tail -2 "$WORK/vmm-Tsock.log" | sed 's/^/    /'
+			fail "swm-vmm refused a socket fd $_fd for the wrong" \
+			    "reason"
+		fi
+	done
 	if timeout 60 "$VMM" -T 8 -d "$OUT" -t 5 8< /dev/null < /dev/null \
 	    > "$WORK/vmm-Tnull.log" 2>&1; then
 		fail "swm-vmm accepted a device as its trunk control socket"

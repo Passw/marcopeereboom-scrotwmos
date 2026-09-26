@@ -170,6 +170,12 @@
 #define NET_SWITCH_TRUNK_MAX	(ETH_FRAME_LEN + NET_SWITCH_TAGLEN)
 #define NET_SWITCH_CHARGE_MIN	64	/* bytes any frame costs, dropped too */
 #define NET_SWITCH_RATE_MAX	(1ULL << 32)	/* bytes: a rate, a burst */
+/*
+ * What the monitor gives every client port (its ADD): a gigabit, and a
+ * burst of 16 ms of it -- over the 2 ms of rate port_add asks of one.
+ */
+#define NET_SWITCH_PORT_RATE	125000000ULL	/* bytes a second */
+#define NET_SWITCH_PORT_BURST	2000000ULL	/* bytes */
 
 /* Counters, per port.  "up" is port to trunk, "down" trunk to port. */
 struct net_switch_stats {

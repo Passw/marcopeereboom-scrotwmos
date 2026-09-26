@@ -45,6 +45,8 @@
 #include "kernel/fb_cmdline.h"
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/session_uid.h"
@@ -56,6 +58,7 @@
 #include <sys/syscall.h>
 #include <sys/reboot.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -1462,6 +1465,40 @@ guest_debug_knobs(void)
 	guest_sysctl("/proc/sys/kernel/print-fatal-signals", "1\n");
 }
 
+/*
+ * The net VM: the trunk's guest (swm_net=trunk, which only -T writes).
+ * The policy first, then eth0 -- a VLAN device will not open on a lower
+ * device that is down -- then one VLAN device a port, each with its
+ * tag's gateway (net_port_up, the function NET_PORT_ADD calls; the
+ * boot loop over every tag goes then).  Then nothing: no user, no share,
+ * no compositor; PID 1 stays, and the trunk's VMM ends it.  Anything
+ * that fails powers off: a trunk half set up is not served on.
+ */
+static void
+guest_net_trunk(void)
+{
+	char		line[32];
+	uint32_t	tag;
+	int		s;
+
+	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (s == -1 || net_port_policy() != 0 || net_if_up(s, "eth0") != 0) {
+		say_err("net: the trunk", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	for (tag = BUS_NET_TAG_MIN; tag <= NET_SWITCH_PORTS; tag++)
+		if (net_port_up(s, "eth0", tag) != 0) {
+			say_err("net: a port", errno);
+			guest_halt(RB_POWER_OFF);
+		}
+	(void)close(s);
+	(void)snprintf(line, sizeof(line), "net: eth0.1-%u up\n",
+	    (unsigned)NET_SWITCH_PORTS);
+	guest_say(line);
+	for (;;)
+		(void)pause();
+}
+
 void
 guest_init(void)
 {
@@ -1499,6 +1536,16 @@ guest_init(void)
 
 	if (runtime_mounts() != 0)
 		guest_halt(RB_POWER_OFF);
+	switch (net_role_cmdline(cmdline)) {
+	case NET_ROLE_NONE:
+		break;
+	case NET_ROLE_TRUNK:
+		guest_net_trunk();
+		break;			/* NOTREACHED: it pauses for ever */
+	default:
+		guest_say("net: an unknown swm_net role\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	share_mount(cmdline);
 	user_places(&u);
 

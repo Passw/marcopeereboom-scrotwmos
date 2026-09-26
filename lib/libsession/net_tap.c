@@ -23,6 +23,8 @@
 #include <netinet/in.h>
 
 #include <linux/if_tun.h>
+#include <linux/if_vlan.h>
+#include <linux/sockios.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -70,25 +72,70 @@ net_ifr_addr(struct ifreq *ifr, const char *name, uint32_t addr)
 	sin->sin_addr.s_addr = htonl(addr);
 }
 
-/* Write "1\n" to a per-interface sysctl (net_tap.h). */
-int
-net_if_sysctl1(const char *dir, const char *ifname, const char *leaf,
-    int absent_ok)
+/* Write val to /proc/sys/net/<dir>/<rest> (net_tap.h). */
+static int
+net_sysctl(const char *dir, const char *rest, const char *val, int absent_ok)
 {
 	char	path[160];
 	int	fd, r;
 	ssize_t	n;
+	size_t	len;
 
-	r = snprintf(path, sizeof(path), "/proc/sys/net/%s/conf/%s/%s",
-	    dir, ifname, leaf);
+	r = snprintf(path, sizeof(path), "/proc/sys/net/%s/%s", dir, rest);
 	if (r < 0 || (size_t)r >= sizeof(path))
 		return (-1);
 	fd = open(path, O_WRONLY | O_CLOEXEC);
 	if (fd == -1)
 		return (absent_ok && errno == ENOENT ? 0 : -1);
-	n = write(fd, "1\n", 2);
+	len = strlen(val);
+	n = write(fd, val, len);
 	(void)close(fd);
-	return (n == 2 ? 0 : -1);
+	return (n == (ssize_t)len ? 0 : -1);
+}
+
+/* Write val to a per-interface sysctl (net_tap.h). */
+int
+net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
+    const char *val, int absent_ok)
+{
+	char	rest[96];
+	int	r;
+
+	r = snprintf(rest, sizeof(rest), "conf/%s/%s", ifname, leaf);
+	if (r < 0 || (size_t)r >= sizeof(rest))
+		return (-1);
+	return (net_sysctl(dir, rest, val, absent_ok));
+}
+
+/* Bring name up, its other flags kept (net_tap.h). */
+int
+net_if_up(int s, const char *name)
+{
+	struct ifreq	ifr;
+
+	net_ifr(&ifr, name);
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) == -1)
+		return (-1);
+	ifr.ifr_flags |= IFF_UP;
+	return (ioctl(s, SIOCSIFFLAGS, &ifr));
+}
+
+/*
+ * Address name, then its netmask -- SIOCSIFADDR alone gives the classful
+ * mask, and the netmask recomputes the broadcast -- then up (net_tap.h).
+ */
+int
+net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask)
+{
+	struct ifreq	ifr;
+
+	net_ifr_addr(&ifr, name, addr);
+	if (ioctl(s, SIOCSIFADDR, &ifr) == -1)
+		return (-1);
+	net_ifr_addr(&ifr, name, mask);
+	if (ioctl(s, SIOCSIFNETMASK, &ifr) == -1)
+		return (-1);
+	return (net_if_up(s, name));
 }
 
 int
@@ -108,17 +155,7 @@ net_tap_open(struct net_tap *nt)
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (s == -1)
 		goto fail;
-	net_ifr_addr(&ifr, nt->ifname, nt->host_addr);
-	if (ioctl(s, SIOCSIFADDR, &ifr) == -1)
-		goto fail_s;
-	net_ifr_addr(&ifr, nt->ifname, nt->netmask);
-	if (ioctl(s, SIOCSIFNETMASK, &ifr) == -1)
-		goto fail_s;
-	net_ifr(&ifr, nt->ifname);
-	if (ioctl(s, SIOCGIFFLAGS, &ifr) == -1)
-		goto fail_s;
-	ifr.ifr_flags |= IFF_UP;
-	if (ioctl(s, SIOCSIFFLAGS, &ifr) == -1)
+	if (net_if_addr_up(s, nt->ifname, nt->host_addr, nt->netmask) != 0)
 		goto fail_s;
 	(void)close(s);
 	/*
@@ -128,8 +165,8 @@ net_tap_open(struct net_tap *nt)
 	 * tap: guests are IPv4-only, routed and NAT'd, so a v6 path would be
 	 * an unfiltered way to the host and other guests.
 	 */
-	if (net_if_sysctl1("ipv4", nt->ifname, "rp_filter", 0) != 0 ||
-	    net_if_sysctl1("ipv6", nt->ifname, "disable_ipv6", 1) != 0)
+	if (net_if_sysctl("ipv4", nt->ifname, "rp_filter", "1\n", 0) != 0 ||
+	    net_if_sysctl("ipv6", nt->ifname, "disable_ipv6", "1\n", 1) != 0)
 		goto fail;
 	nt->fd = fd;
 	return (0);
@@ -141,17 +178,84 @@ fail:
 }
 
 int
-net_tap_forward_on(void)
+net_ip_forward(int on)
 {
-	int	fd;
-	ssize_t	n;
+	return (net_sysctl("ipv4", "ip_forward", on ? "1\n" : "0\n", 0));
+}
 
-	fd = open("/proc/sys/net/ipv4/ip_forward", O_WRONLY | O_CLOEXEC);
-	if (fd == -1)
+/*
+ * The net VM's policy, before its ports exist (net_tap.h).  ip_forward
+ * first: writing it resets conf/all/accept_redirects.  Then conf/all,
+ * which reaches the devices that exist, and conf/default, which every
+ * VLAN device made after inherits: strict reverse path, ARP answered
+ * only for an address on the device asked and announced from it, no
+ * redirects either way.
+ */
+int
+net_port_policy(void)
+{
+	static const struct {
+		const char	*leaf, *val;
+	} conf[] = {
+		{ "rp_filter", "1\n" },
+		{ "arp_ignore", "1\n" },
+		{ "arp_announce", "2\n" },
+		{ "accept_redirects", "0\n" },
+		{ "send_redirects", "0\n" },
+	};
+	static const char	*dev[] = { "all", "default" };
+	size_t			 i, j;
+
+	if (net_ip_forward(0) != 0)
 		return (-1);
-	n = write(fd, "1\n", 2);
-	(void)close(fd);
-	return (n == 2 ? 0 : -1);
+	for (i = 0; i < sizeof(dev) / sizeof(dev[0]); i++)
+		for (j = 0; j < sizeof(conf) / sizeof(conf[0]); j++)
+			if (net_if_sysctl("ipv4", dev[i], conf[j].leaf,
+			    conf[j].val, 0) != 0)
+				return (-1);
+	return (0);
+}
+
+/*
+ * One port of the net VM (net_tap.h): the VLAN device <lower>.<tag> on
+ * the trunk's lower device, the tag's gateway on it, up.  The kernel
+ * takes VID 0 and names the device lower.tag in a fresh namespace
+ * (VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD), so the range is checked here.
+ */
+int
+net_port_up(int s, const char *lower, uint32_t tag)
+{
+	struct vlan_ioctl_args	va;
+	struct net_tap		nt;
+	char			name[IFNAMSIZ];
+	int			r, saved;
+
+	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX ||
+	    net_tap_plan(tag, &nt) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	r = snprintf(name, sizeof(name), "%s.%u", lower, tag);
+	if (r < 0 || (size_t)r >= sizeof(name)) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	memset(&va, 0, sizeof(va));
+	va.cmd = ADD_VLAN_CMD;
+	(void)strlcpy(va.device1, lower, sizeof(va.device1));
+	va.u.VID = (int)tag;
+	if (ioctl(s, SIOCSIFVLAN, &va) == -1)
+		return (-1);
+	if (net_if_addr_up(s, name, nt.host_addr, nt.netmask) == 0)
+		return (0);
+	/* All or nothing: a half-made port would read as a held tag. */
+	saved = errno;
+	memset(&va, 0, sizeof(va));
+	va.cmd = DEL_VLAN_CMD;
+	(void)strlcpy(va.device1, name, sizeof(va.device1));
+	(void)ioctl(s, SIOCSIFVLAN, &va);
+	errno = saved;
+	return (-1);
 }
 
 void

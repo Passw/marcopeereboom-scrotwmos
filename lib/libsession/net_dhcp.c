@@ -67,6 +67,8 @@
  * session's uid and no user's (session_uid.h).  Nothing else runs as it.
  */
 #define NET_DHCP_UID		(SESSION_UID_FLOOR - 1U)
+_Static_assert(NET_DHCP_UID != NET_TRUNK_UID,
+    "the DHCP engine and the trunk run as two uids");
 #define NET_DHCP_GID		(SESSION_UID_FLOOR - 1U)
 
 /* Where the exec'd engine finds its two sockets. */
@@ -1072,19 +1074,13 @@ nic_wired(const char *name)
 static int
 nic_up(const char *name)
 {
-	struct ifreq	ifr;
-	int		s, rc = -1;
+	int	s, rc;
 
-	if (net_if_sysctl1("ipv6", name, "disable_ipv6", 1) != 0)
+	if (net_if_sysctl("ipv6", name, "disable_ipv6", "1\n", 1) != 0)
 		return (-1);
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
 		return (-1);
-	net_ifr(&ifr, name);
-	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
-		ifr.ifr_flags |= IFF_UP;
-		if (ioctl(s, SIOCSIFFLAGS, &ifr) == 0)
-			rc = 0;
-	}
+	rc = net_if_up(s, name);
 	(void)close(s);
 	return (rc);
 }

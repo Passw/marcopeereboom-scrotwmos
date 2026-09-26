@@ -38,10 +38,15 @@
  *                           "WIRE HOLDING", the VMM alive and served
  *                           — until a newline on stdin lets it go:
  *                           the harness inspects a running VMM.
- *   vm_wire_test -0 cmd ... run cmd with a socket for its stdin, one
- *                           end of a socketpair, and exit with its
- *                           status: swm-vmm -T must refuse to start
- *                           so, as its filter lets sendmsg through.
+ *   vm_wire_test -0 fds cmd ...
+ *                           run cmd with a socket, one end of a
+ *                           socketpair, on each stdio fd named in fds
+ *                           ("1", "012"), what it writes there relayed
+ *                           to our stdout, and exit with its status:
+ *                           swm-vmm -T must refuse to start so, as its
+ *                           filter lets sendmsg through, and a monitor
+ *                           under it must start its trunk with no
+ *                           socket there.
  *
  * Exit 0 is the verdict.  The VMM inherits our stdout, so its serial
  * console lands in whatever log the harness gave us.
@@ -310,27 +315,45 @@ run_session(int kill9, int hold, const char *kpath, const char *ipath)
 }
 
 /*
- * cmd with a socket on stdin, the other end held here until it exits.
- * Its exit status, or 128 + the signal that ended it.
+ * cmd with a socket on each stdio fd in fds, the others ours; what comes
+ * out of the other end is copied to our stdout until every holder has
+ * closed it, cmd and whatever it lent the socket to.  Its exit status,
+ * or 128 + the signal that ended it.
  */
 static int
-run_sock_stdin(char **cmd)
+run_sock_stdio(const char *fds, char **cmd)
 {
-	pid_t	pid;
-	int	sv[2], st;
+	char		 buf[4096];
+	const char	*f;
+	ssize_t		 n;
+	pid_t		 pid;
+	int		 sv[2], st;
 
+	if (fds[0] == '\0' || strspn(fds, "012") != strlen(fds))
+		errx(1, "-0 %s: stdio fds are 0, 1 and 2", fds);
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	if ((pid = fork()) == -1)
 		err(1, "fork");
 	if (pid == 0) {
-		/* dup2 clears close-on-exec on the copy it makes. */
-		if (dup2(sv[0], STDIN_FILENO) == -1)
-			_exit(127);
+		/* dup2 clears close-on-exec on the copies it makes. */
+		for (f = fds; *f != '\0'; f++)
+			if (dup2(sv[0], *f - '0') == -1)
+				_exit(127);
 		execv(cmd[0], cmd);
 		_exit(127);
 	}
 	(void)close(sv[0]);
+	while ((n = read(sv[1], buf, sizeof(buf))) != 0) {
+		if (n == -1) {
+			if (errno == EINTR)
+				continue;
+			err(1, "read");
+		}
+		if (fwrite(buf, 1, (size_t)n, stdout) != (size_t)n ||
+		    fflush(stdout) != 0)
+			err(1, "relay");
+	}
 	if (waitpid(pid, &st, 0) != pid)
 		err(1, "waitpid");
 	(void)close(sv[1]);
@@ -352,8 +375,8 @@ main(int argc, char **argv)
 	(void)signal(SIGPIPE, SIG_IGN);
 
 	/* Before getopt, which would take cmd's options for ours. */
-	if (argc > 2 && strcmp(argv[1], "-0") == 0)
-		return (run_sock_stdin(argv + 2));
+	if (argc > 3 && strcmp(argv[1], "-0") == 0)
+		return (run_sock_stdio(argv[2], argv + 3));
 	while ((ch = getopt(argc, argv, "HI:K:ks")) != -1) {
 		switch (ch) {
 		case 'H':
@@ -373,7 +396,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-k | -H] [-K kernel [-I initrd]] | -0 cmd ...");
+			    "-s [-k | -H] [-K kernel [-I initrd]] | -0 fds cmd ...");
 		}
 	}
 	argc -= optind;
@@ -385,5 +408,5 @@ main(int argc, char **argv)
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "
-	    "-s [-k | -H] [-K kernel [-I initrd]] | -0 cmd ...");
+	    "-s [-k | -H] [-K kernel [-I initrd]] | -0 fds cmd ...");
 }

@@ -287,25 +287,14 @@ setup_dev(void)
 static int
 setup_loopback(void)
 {
-	struct ifreq	ifr;
-	int		fd;
+	int	fd, rc;
 
-	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd == -1)
 		return (-1);
-	memset(&ifr, 0, sizeof(ifr));
-	(void)strlcpy(ifr.ifr_name, "lo", sizeof(ifr.ifr_name));
-	if (ioctl(fd, SIOCGIFFLAGS, &ifr) == -1) {
-		(void)close(fd);
-		return (-1);
-	}
-	ifr.ifr_flags |= IFF_UP;
-	if (ioctl(fd, SIOCSIFFLAGS, &ifr) == -1) {
-		(void)close(fd);
-		return (-1);
-	}
+	rc = net_if_up(fd, "lo");
 	(void)close(fd);
-	return (0);
+	return (rc);
 }
 
 /*
@@ -769,11 +758,26 @@ vm_files_check(const struct session_config *cfg, char *errbuf, size_t errlen)
 	return (0);
 }
 
+/*
+ * Whether id is a real user or group on this host: "user", "group", or
+ * NULL for neither (session.h).
+ */
+const char *
+session_id_real(uid_t id)
+{
+	if (getpwuid(id) != NULL)
+		return ("user");
+	if (getgrgid((gid_t)id) != NULL)
+		return ("group");
+	return (NULL);
+}
+
 int
 session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
     char *errbuf, size_t errlen)
 {
-	size_t	i;
+	const char	*real;
+	size_t		 i;
 
 	if ((kind == SESSION_KIND_VM || kind == SESSION_KIND_CONTAINER) &&
 	    uid == 0) {
@@ -797,22 +801,16 @@ session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
 			    "session_uid %u is the no-user id", (unsigned)uid);
 		return (-1);
 	}
-	if (getpwuid(uid) != NULL) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen,
-			    "session_uid %u is a real user", (unsigned)uid);
-		return (-1);
-	}
 	/*
 	 * run_gid is set to this number too, so it must not name a real
 	 * group either -- a uid that clears passwd can still collide with
 	 * a host group (LDAP/AD RID maps land above the floor), and a
 	 * setgid into it would reach that group's files.
 	 */
-	if (getgrgid((gid_t)uid) != NULL) {
+	if ((real = session_id_real(uid)) != NULL) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
-			    "session_uid %u is a real group", (unsigned)uid);
+			    "session_uid %u is a real %s", (unsigned)uid, real);
 		return (-1);
 	}
 	for (i = 0; i < ntaken; i++)
@@ -824,6 +822,18 @@ session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
 			return (-1);
 		}
 	return (0);
+}
+
+/* The next wait after one more end in a row (session.h). */
+uint64_t
+session_backoff(unsigned *fails, uint64_t base, uint64_t max)
+{
+	uint64_t	wait;
+
+	if (*fails < SESSION_BACKOFF_FAILS_MAX)
+		(*fails)++;
+	wait = base << (*fails - 1);
+	return (wait > max ? max : wait);
 }
 
 int
@@ -863,6 +873,21 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 
+	/*
+	 * The trunk (the monitor's own net VM) is the one session whose
+	 * name, uid and net mode no config can give: its name is outside
+	 * the wire's grammar (session_name_valid), its uid below the floor.
+	 * All three are checked here as one, so none passes alone.
+	 */
+	if (cfg->net == SESSION_NET_TRUNK &&
+	    (cfg->kind != SESSION_KIND_VM ||
+	    strcmp(cfg->name, NET_TRUNK_NAME) != 0 ||
+	    cfg->session_uid != NET_TRUNK_UID)) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "net trunk is the monitor's "
+			    "net VM alone");
+		return (-1);
+	}
 	if (validate_session_name(cfg->name) != 0) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
@@ -983,7 +1008,7 @@ session_config_validate(const struct session_config *cfg,
 		}
 	}
 
-	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_SWITCH) {
+	if (cfg->net < SESSION_NET_NONE || cfg->net > SESSION_NET_TRUNK) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "invalid net policy: %d",
 			    cfg->net);
@@ -999,11 +1024,11 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
-	 * The guest's /30 is indexed by session_uid, so the uid must fit the
-	 * index space -- caught here with a clear message rather than as a
-	 * cryptic failure at launch.
+	 * A nat guest's /30 is indexed by session_uid, so the uid must fit
+	 * the index space -- caught here with a clear message rather than as
+	 * a cryptic failure at launch.  A switch guest's is its tag's.
 	 */
-	if (session_net_vm_nic(cfg->net) &&
+	if (cfg->net == SESSION_NET_NAT &&
 	    (unsigned long)cfg->session_uid >= NET_TAP_MAX_INDEX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
@@ -1039,14 +1064,16 @@ session_config_validate(const struct session_config *cfg,
 	 */
 	if ((cfg->kind == SESSION_KIND_VM ||
 	    cfg->kind == SESSION_KIND_CONTAINER) &&
-	    cfg->session_uid < SESSION_UID_FLOOR) {
+	    cfg->session_uid < SESSION_UID_FLOOR &&
+	    cfg->net != SESSION_NET_TRUNK) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "an isolated session needs session_uid at or "
 			    "above %u", SESSION_UID_FLOOR);
 		return (-1);
 	}
-	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR) {
+	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR &&
+	    cfg->net != SESSION_NET_TRUNK) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %u is below the floor %u",
@@ -1460,7 +1487,7 @@ vm_file_open(const char *what, const char *path, int flags, char *hash,
  */
 int
 session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
-    char *errbuf, size_t errlen)
+    uid_t *ownerp, char *errbuf, size_t errlen)
 {
 	struct stat	 st;
 	char		 buf[SESSION_PATH_MAX], probe[SESSION_PATH_MAX];
@@ -1488,18 +1515,48 @@ session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
 		if (snprintf(probe, sizeof(probe), "%s/scripts/kernel-verify.sh",
 		    buf) >= (int)sizeof(probe))
 			continue;
-		if (lstat(probe, &st) != 0 || !S_ISREG(st.st_mode))
-			continue;
-		if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
-			continue;	/* others could swap the verifier */
-		if (st.st_uid != 0 && st.st_uid != owner)
-			continue;	/* not the operator's -- an impostor */
+		if (!session_tree_file_ok(probe, owner))
+			continue;	/* an impostor, or others could swap it */
 		if (strlcpy(root, buf, rootlen) >= rootlen) {
 			snprintf(errbuf, errlen, "tree path too long");
 			return (-1);
 		}
+		if (ownerp != NULL)
+			*ownerp = owner;
 		return (0);
 	}
+}
+
+/*
+ * A file the operator's tree may be trusted with (session.h): a regular
+ * file, not a link, that no group or other can write, owned by root or
+ * by owner, the operator.
+ */
+int
+session_tree_file_ok(const char *path, uid_t owner)
+{
+	struct stat	st;
+
+	return (lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+	    (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 &&
+	    (st.st_uid == 0 || st.st_uid == owner));
+}
+
+int
+session_launcher_tree(char *root, size_t rootlen, uid_t *owner,
+    char *errbuf, size_t errlen)
+{
+	char		exe[SESSION_PATH_MAX];
+	ssize_t		n;
+
+	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0 || (size_t)n >= sizeof(exe) - 1) {
+		snprintf(errbuf, errlen, "cannot resolve the launcher's path");
+		return (-1);
+	}
+	exe[n] = '\0';
+	return (session_launcher_tree_root(exe, root, rootlen, owner, errbuf,
+	    errlen));
 }
 
 /*
@@ -1513,25 +1570,17 @@ session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
  * -- before the flip -- is what lets a flipped VM boot.
  */
 static int
-session_blob_open(struct session_config *cfg, const char *name, char *errbuf,
-    size_t errlen)
+session_blob_open(struct session_config *cfg, const char *name,
+    const char *flavor, char *errbuf, size_t errlen)
 {
 	struct stat	 st;
-	char		 exe[SESSION_PATH_MAX];
 	char		 root[SESSION_PATH_MAX], blob[SESSION_PATH_MAX];
-	ssize_t		 n;
 	int		 fd;
 
-	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-	if (n <= 0 || (size_t)n >= sizeof(exe) - 1) {
-		snprintf(errbuf, errlen, "cannot resolve the launcher's path");
-		return (-1);
-	}
-	exe[n] = '\0';
-	if (session_launcher_tree_root(exe, root, sizeof(root), errbuf,
+	if (session_launcher_tree(root, sizeof(root), NULL, errbuf,
 	    errlen) != 0)
 		return (-1);
-	if (kernel_blob_resolve(root, NULL, "guest-std", blob, sizeof(blob),
+	if (kernel_blob_resolve(root, NULL, flavor, blob, sizeof(blob),
 	    cfg->kernel_hash, sizeof(cfg->kernel_hash), errbuf, errlen) != 0)
 		return (-1);
 	fd = open(blob, O_RDONLY | O_CLOEXEC | O_NOCTTY);
@@ -1583,7 +1632,9 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * any kernel, which is why a flipped VM boots at all.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
-		if (session_blob_open(cfg, name, errbuf, errlen) != 0)
+		/* The net VM boots its own flavor; the name is a literal. */
+		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
+		    "netvm" : "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
 	/*
@@ -1677,6 +1728,10 @@ session_vm_files_close(struct session_config *cfg)
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
 }
 
+/* A switch guest's plan index, its tag, never meets a nat guest's uid. */
+_Static_assert(BUS_NET_TAG_MAX < SESSION_UID_FLOOR,
+    "switch tags and nat uids index the block apart");
+
 int
 session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
@@ -1689,11 +1744,48 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	if (cfg->kind != SESSION_KIND_VM || !session_net_vm_nic(cfg->net))
 		return (0);
 	/*
-	 * The guest's /30 is indexed by its session uid, unique among live
-	 * guests, so each launch is independent -- no shared allocator.
+	 * The trunk's control pair: the VMM's end as its -T, the monitor's
+	 * end kept by the monitor alone, taking no descriptor and never read
+	 * (net_switch.h).  No address: the net VM plans its ports itself.
 	 */
-	if (net_tap_plan(cfg->session_uid, &nt) != 0) {
-		snprintf(errbuf, errlen, "net: no address slot for uid %u",
+	if (cfg->net == SESSION_NET_TRUNK) {
+		int	off = 0;
+
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+		    sv) != 0) {
+			snprintf(errbuf, errlen,
+			    "net: no trunk control pair: %s", strerror(errno));
+			return (-1);
+		}
+		if (setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &off,
+		    sizeof(off)) != 0 || shutdown(sv[0], SHUT_RD) != 0) {
+			snprintf(errbuf, errlen,
+			    "net: the trunk control end: %s", strerror(errno));
+			(void)close(sv[0]);
+			(void)close(sv[1]);
+			return (-1);
+		}
+		cfg->net_fd = sv[1];
+		cfg->net_port = sv[0];
+		return (0);
+	}
+	/*
+	 * A nat guest's /30 is indexed by its session uid, unique among live
+	 * guests, so each launch is independent -- no shared allocator.  A
+	 * switch guest's by its port's tag, the slot + 1, which the net VM
+	 * plans the same way (net_tap.h: two domains, apart by the floor).
+	 */
+	if (cfg->net == SESSION_NET_SWITCH &&
+	    (cfg->net_tag < 1 || cfg->net_tag > NET_SWITCH_PORTS)) {
+		snprintf(errbuf, errlen, "net: port tag %u out of range",
+		    (unsigned)cfg->net_tag);
+		return (-1);
+	}
+	if (net_tap_plan(cfg->net == SESSION_NET_SWITCH ? cfg->net_tag :
+	    cfg->session_uid, &nt) != 0) {
+		snprintf(errbuf, errlen, "net: no address slot for %s %u",
+		    cfg->net == SESSION_NET_SWITCH ? "tag" : "uid",
+		    cfg->net == SESSION_NET_SWITCH ? (unsigned)cfg->net_tag :
 		    (unsigned)cfg->session_uid);
 		return (-1);
 	}
@@ -1722,7 +1814,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 			    nt.ifname, strerror(errno));
 			return (-1);
 		}
-		if (net_tap_forward_on() != 0 || net_nat_ensure() != 0) {
+		if (net_ip_forward(1) != 0 || net_nat_ensure() != 0) {
 			net_tap_close(&nt);
 			snprintf(errbuf, errlen,
 			    "net: cannot set up routing and NAT");
@@ -1744,8 +1836,8 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	    (nt.netmask >> 24) & 0xff, (nt.netmask >> 16) & 0xff,
 	    (nt.netmask >> 8) & 0xff, nt.netmask & 0xff);
 	if (cfg->net == SESSION_NET_SWITCH)
-		warnx("session %s: net port, guest %u.%u.%u.%u, no switch yet",
-		    cfg->name != NULL ? cfg->name : "-",
+		warnx("session %s: net port tag %u, guest %u.%u.%u.%u",
+		    cfg->name != NULL ? cfg->name : "-", (unsigned)cfg->net_tag,
 		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
 		    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
 	else
@@ -1974,7 +2066,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 {
 	int	n = 0;
 
-	keep[n++] = cfg->bus_fd;
+	if (cfg->bus_fd >= 0)
+		keep[n++] = cfg->bus_fd;
 	if (cfg->kernel_fd > 0)
 		keep[n++] = cfg->kernel_fd;
 	if (cfg->initrd_fd > 0)
@@ -1984,7 +2077,7 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
-		keep[n++] = cfg->net_fd;	/* the tap or the client end */
+		keep[n++] = cfg->net_fd;	/* tap, client end, trunk ctl */
 	return (n);
 }
 
@@ -2035,9 +2128,12 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	int	ac = 0;
 
 	argv[ac++] = (char *)cfg->daemon_path;
-	argv[ac++] = (char *)"-f";
-	if ((argv[ac++] = argnum(cfg->bus_fd, buf, len, &off)) == NULL)
-		return (-1);
+	if (cfg->bus_fd >= 0) {
+		argv[ac++] = (char *)"-f";
+		if ((argv[ac++] = argnum(cfg->bus_fd, buf, len, &off)) ==
+		    NULL)
+			return (-1);
+	}
 	if (cfg->kernel_fd > 0) {
 		argv[ac++] = (char *)"-k";
 		if ((argv[ac++] = argnum(cfg->kernel_fd, buf, len, &off)) ==
@@ -2076,7 +2172,9 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	 * session_net_open -- and the guest's static ip= so the kernel brings
 	 * it up at boot.  The port's switch end is the monitor's, not here. */
 	if (cfg->net_fd > 0) {
-		argv[ac++] = (char *)"-n";
+		/* The trunk's control end instead: the device is the switch. */
+		argv[ac++] = (char *)(cfg->net == SESSION_NET_TRUNK ? "-T" :
+		    "-n");
 		if ((argv[ac++] = argnum(cfg->net_fd, buf, len, &off)) == NULL)
 			return (-1);
 		if (cfg->net_ip[0] != '\0') {
@@ -2095,7 +2193,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	 * A VM's user: the session's own uid, gid the same, which the
 	 * VMM forwards to the guest verbatim.
 	 */
-	if (cfg->kind == SESSION_KIND_VM) {
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK) {
 		argv[ac++] = (char *)"-u";
 		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
 		    cfg->name, (unsigned)cfg->session_uid,
@@ -3583,6 +3681,17 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	return (0);
 }
 
+/* The bus pair's ends that exist (the trunk has none; session_launch). */
+static void
+close_bus_pair(int *sv)
+{
+	if (sv[0] >= 0)
+		(void)close(sv[0]);
+	if (sv[1] >= 0)
+		(void)close(sv[1]);
+	sv[0] = sv[1] = -1;
+}
+
 pid_t
 session_launch(struct session_config *cfg)
 {
@@ -3614,7 +3723,10 @@ session_launch(struct session_config *cfg)
 	 * into subsequent sessions.  The child clears CLOEXEC on
 	 * its end before execve.
 	 */
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+	/* The trunk has no bus: -T takes no -f (vmm/main.c). */
+	sv[0] = sv[1] = -1;
+	if (cfg->net != SESSION_NET_TRUNK &&
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		return (-1);
 
 	/*
@@ -3627,8 +3739,7 @@ session_launch(struct session_config *cfg)
 	sync_fd[1] = -1;
 	if (do_cgroup) {
 		if (pipe2(sync_fd, O_CLOEXEC) != 0) {
-			(void)close(sv[0]);
-			(void)close(sv[1]);
+			close_bus_pair(sv);
 			return (-1);
 		}
 	}
@@ -3637,8 +3748,7 @@ session_launch(struct session_config *cfg)
 
 	pid = fork();
 	if (pid < 0) {
-		(void)close(sv[0]);
-		(void)close(sv[1]);
+		close_bus_pair(sv);
 		if (sync_fd[0] >= 0)
 			(void)close(sync_fd[0]);
 		if (sync_fd[1] >= 0)
@@ -3647,7 +3757,8 @@ session_launch(struct session_config *cfg)
 	}
 
 	if (pid == 0) {
-		(void)close(sv[0]);	/* child doesn't need compositor's end */
+		if (sv[0] >= 0)		/* the compositor's end, not ours */
+			(void)close(sv[0]);
 		if (sync_fd[1] >= 0)
 			(void)close(sync_fd[1]);
 		child_setup(cfg, sync_fd[0]);
@@ -3655,7 +3766,9 @@ session_launch(struct session_config *cfg)
 	}
 
 	/* Parent: close daemon's end, keep compositor's end. */
-	(void)close(sv[1]);
+	if (sv[1] >= 0)
+		(void)close(sv[1]);
+	sv[1] = -1;			/* closed; not closed again */
 	if (sync_fd[0] >= 0)
 		(void)close(sync_fd[0]);
 
@@ -3669,7 +3782,7 @@ session_launch(struct session_config *cfg)
 			(void)close(sync_fd[1]);
 			(void)waitpid(pid, NULL, 0);
 			(void)session_cleanup(cfg->name);
-			(void)close(sv[0]);
+			close_bus_pair(sv);
 			return (-1);
 		}
 		/*
@@ -3708,7 +3821,7 @@ session_launch(struct session_config *cfg)
 				(void)close(sync_fd[1]);
 				(void)waitpid(pid, NULL, 0);
 				(void)session_cleanup(cfg->name);
-				(void)close(sv[0]);
+				close_bus_pair(sv);
 				return (-1);
 			}
 		}

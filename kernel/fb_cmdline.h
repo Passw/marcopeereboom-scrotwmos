@@ -62,6 +62,18 @@ uint32_t	share_cmdline_gid(const char *line);
 int	share_cmdline_present(const char *line);
 
 /*
+ * The machine's net role, from swm_net=<role>, which only the trunk's
+ * VMM (-T) writes: NET_ROLE_NONE when absent, NET_ROLE_TRUNK for
+ * "trunk", -1 for anything else (the guest powers off).  The words are
+ * the wire's: the VMM writes them, the agent reads them.
+ */
+#define NET_ROLE_KEY		"swm_net="
+#define NET_ROLE_TRUNK_WORD	"trunk"
+#define NET_ROLE_NONE	0
+#define NET_ROLE_TRUNK	1
+int	net_role_cmdline(const char *line);
+
+/*
  * Whether a dropped process's /proc/<pid>/status "Groups:" field (the
  * text after the label) is exactly the group set the guest may keep:
  * with a share, only share_gid; without one (share_gid 0), none.

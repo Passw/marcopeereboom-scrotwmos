@@ -206,6 +206,29 @@ share_cmdline_present(const char *line)
 }
 
 /*
+ * The machine's net role: the token "swm_net=<role>", which only the
+ * trunk's VMM writes (-T).  The set of roles is closed: "trunk", whole,
+ * then a separator.  Absent is NET_ROLE_NONE, a client or a machine with
+ * no net.  Present and anything else -- an unknown role, a role with a
+ * tail, a second swm_net token -- is -1: the guest powers off rather
+ * than guess which machine it is.
+ */
+int
+net_role_cmdline(const char *line)
+{
+	const size_t	 n = sizeof(NET_ROLE_TRUNK_WORD) - 1;
+	const char	*p;
+
+	if (line == NULL || (p = cmdline_token(line, NET_ROLE_KEY)) == NULL)
+		return (NET_ROLE_NONE);
+	if (strncmp(p, NET_ROLE_TRUNK_WORD, n) != 0 ||
+	    (p[n] != '\0' && p[n] != ' ' && p[n] != '\n') ||
+	    cmdline_token(p, NET_ROLE_KEY) != NULL)
+		return (-1);
+	return (NET_ROLE_TRUNK);
+}
+
+/*
  * Whether a dropped process's supplementary group set is exactly what
  * the guest is allowed to keep.  `field` is the text after "Groups:" in
  * /proc/<pid>/status -- a space/tab separated list, the trailing space

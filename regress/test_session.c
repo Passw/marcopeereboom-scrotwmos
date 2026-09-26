@@ -760,6 +760,7 @@ test_launcher_tree(void)
 	char	dir[] = "/tmp/swmtree-XXXXXX";
 	char	exe[PATH_MAX], marker[PATH_MAX], deep[PATH_MAX], target[PATH_MAX];
 	char	root[SESSION_PATH_MAX], errbuf[256];
+	uid_t	owner;
 
 	tests_run++;
 	if (mkdtemp(dir) == NULL)
@@ -781,30 +782,34 @@ test_launcher_tree(void)
 	if (write_file(deep, "x\n", 0755) != 0)
 		FAIL("tree: write deep marker");
 	snprintf(target, sizeof(target), "%s/sub", dir);
-	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
-	    sizeof(errbuf)) == 0 && strcmp(root, target) == 0,
+	owner = (uid_t)-1;
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), &owner,
+	    errbuf, sizeof(errbuf)) == 0 && owner == getuid(),
+	    "tree: the operator is the binary's owner, from the walk's stat");
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
+	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, target) == 0,
 	    "tree: the deepest ancestor with a trusted verifier wins");
 
 	/* A world-writable marker is an impostor: stepped over. */
 	if (chmod(deep, 0757) != 0)		/* group/other writable */
 		FAIL("tree: chmod deep");
-	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
-	    sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
+	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
 	    "tree: a world-writable verifier is skipped, the clean one wins");
 
 	/* A symlinked marker is an impostor too (lstat, not stat). */
 	if (unlink(deep) != 0 || symlink(marker, deep) != 0)
 		FAIL("tree: symlink deep");
-	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
-	    sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
+	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
 	    "tree: a symlinked verifier is skipped, the clean one wins");
 
 	/* No trusted verifier anywhere above: refused, not a wild pick. */
 	unlink(deep);
 	unlink(marker);
 	errbuf[0] = '\0';
-	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), errbuf,
-	    sizeof(errbuf)) == -1 && strstr(errbuf, "no trusted tree") != NULL,
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
+	    errbuf, sizeof(errbuf)) == -1 && strstr(errbuf, "no trusted tree") != NULL,
 	    "tree: with no trusted verifier above the binary, it is refused");
 
 	unlink(exe);
@@ -819,6 +824,159 @@ test_launcher_tree(void)
 	rmdir(dir);
 	tests_passed++;
 	printf("PASS: tree: the trusted-tree walk skips impostors\n");
+}
+
+/*
+ * The trust rule alone (session_tree_file_ok), which the walk above and
+ * the trunk's VMM share: a plain file no group or other can write, owned
+ * by root or the operator.  A directory, a link, a missing path, a
+ * group-writable file and a stranger's file are refused.  As a user the
+ * stranger is the test itself, the operator named as another uid; as
+ * root it is a file given to another uid.
+ */
+static void
+test_tree_file_ok(void)
+{
+	char	dir[] = "/tmp/swmtfok-XXXXXX";
+	char	f[PATH_MAX], l[PATH_MAX], sub[PATH_MAX];
+	uid_t	me = getuid();
+
+	tests_run++;
+	if (mkdtemp(dir) == NULL)
+		FAIL("tfok: mkdtemp");
+	snprintf(f, sizeof(f), "%s/f", dir);
+	snprintf(l, sizeof(l), "%s/l", dir);
+	snprintf(sub, sizeof(sub), "%s/d", dir);
+	if (write_file(f, "x\n", 0755) != 0 || symlink(f, l) != 0 ||
+	    mkdir(sub, 0755) != 0)
+		FAIL("tfok: setup");
+
+	ASSERT(session_tree_file_ok(f, me) == 1,
+	    "tfok: the operator's own clean file is trusted");
+	ASSERT(session_tree_file_ok(l, me) == 0,
+	    "tfok: a link to a trusted file is refused");
+	ASSERT(session_tree_file_ok(sub, me) == 0,
+	    "tfok: a directory is refused");
+	ASSERT(session_tree_file_ok("/nonexistent/swm-vmm", me) == 0,
+	    "tfok: a missing path is refused");
+	if (chmod(f, 0775) != 0)
+		FAIL("tfok: chmod g+w");
+	ASSERT(session_tree_file_ok(f, me) == 0,
+	    "tfok: a group-writable file is refused");
+	if (chmod(f, 0757) != 0)
+		FAIL("tfok: chmod o+w");
+	ASSERT(session_tree_file_ok(f, me) == 0,
+	    "tfok: an other-writable file is refused");
+	if (chmod(f, 0755) != 0)
+		FAIL("tfok: chmod back");
+	if (me != 0) {
+		ASSERT(session_tree_file_ok(f, me + 1) == 0,
+		    "tfok: a file neither root's nor the operator's is "
+		    "refused");
+	} else {
+		if (chown(f, NET_TRUNK_UID, (gid_t)-1) != 0)
+			FAIL("tfok: chown");
+		ASSERT(session_tree_file_ok(f, 0) == 0,
+		    "tfok: a stranger's file is refused");
+		ASSERT(session_tree_file_ok(f, NET_TRUNK_UID) == 1,
+		    "tfok: the operator's file is trusted, the operator "
+		    "not root");
+	}
+
+	unlink(l);
+	unlink(f);
+	rmdir(sub);
+	rmdir(dir);
+	tests_passed++;
+	printf("PASS: tfok: the tree's trust rule, row by row\n");
+}
+
+/*
+ * The launcher's own tree: from /proc/self/exe, this test binary's tree
+ * is the checkout it was built in, and the operator is the binary's
+ * owner.
+ */
+static void
+test_launcher_tree_self(void)
+{
+	struct stat	st;
+	char		root[SESSION_PATH_MAX], errbuf[256], exe[PATH_MAX];
+	char		marker[PATH_MAX];
+	uid_t		owner = (uid_t)-1;
+	ssize_t		n;
+
+	tests_run++;
+	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0 || stat("/proc/self/exe", &st) != 0)
+		FAIL("self: readlink");
+	exe[n] = '\0';
+	ASSERT(session_launcher_tree(root, sizeof(root), &owner, errbuf,
+	    sizeof(errbuf)) == 0, "self: the launcher's tree resolves");
+	snprintf(marker, sizeof(marker), "%s/scripts/kernel-verify.sh", root);
+	ASSERT(session_tree_file_ok(marker, owner) == 1 &&
+	    strncmp(exe, root, strlen(root)) == 0 && exe[strlen(root)] == '/',
+	    "self: the tree holds the binary and a trusted verifier");
+	ASSERT(owner == st.st_uid, "self: the operator is the binary's owner");
+	ASSERT(session_launcher_tree(root, sizeof(root), NULL, errbuf,
+	    sizeof(errbuf)) == 0, "self: the owner is optional");
+	tests_passed++;
+	printf("PASS: self: the launcher's own tree and operator\n");
+}
+
+/*
+ * An id's kind: root is a user; the interposer's one group (TEST_REAL_GID)
+ * is a group; a number that is neither is NULL.
+ */
+static void
+test_id_real(void)
+{
+	const char	*k;
+	uid_t		 none;
+
+	tests_run++;
+	k = session_id_real(0);
+	ASSERT(k != NULL && strcmp(k, "user") == 0, "id: root is a user");
+	if (getpwuid(TEST_REAL_GID) != NULL)
+		SKIP("id: TEST_REAL_GID is a user here");
+	k = session_id_real(TEST_REAL_GID);
+	ASSERT(k != NULL && strcmp(k, "group") == 0, "id: a group is a group");
+	for (none = 0x7ffffff0U; getpwuid(none) != NULL ||
+	    getgrgid((gid_t)none) != NULL; none--)
+		;
+	ASSERT(session_id_real(none) == NULL, "id: a free number is neither");
+	tests_passed++;
+	printf("PASS: id: user, group, neither\n");
+}
+
+/*
+ * The restart wait: base after the first end, doubled for each after,
+ * capped at max; the count stops at 32 so a long run of ends neither
+ * wraps it nor shifts past 64 bits.
+ */
+static void
+test_backoff(void)
+{
+	unsigned	fails = 0;
+	uint64_t	w = 0;
+	int		i;
+
+	tests_run++;
+	ASSERT(session_backoff(&fails, 1000, 64000) == 1000 && fails == 1,
+	    "backoff: the first end waits base");
+	ASSERT(session_backoff(&fails, 1000, 64000) == 2000 && fails == 2,
+	    "backoff: the second doubles it");
+	for (i = 0; i < 10; i++)
+		w = session_backoff(&fails, 1000, 64000);
+	ASSERT(w == 64000, "backoff: capped at max");
+	for (i = 0; i < 100; i++)
+		w = session_backoff(&fails, 1000, UINT64_MAX);
+	ASSERT(fails == 32 && w == 1000ULL << 31,
+	    "backoff: the count stops at 32, no wrap and no long shift");
+	fails = 0;
+	ASSERT(session_backoff(&fails, 5000, 300000) == 5000,
+	    "backoff: a reset count starts at base again");
+	tests_passed++;
+	printf("PASS: backoff: base, doubling, cap, 32\n");
 }
 
 /*
@@ -1145,13 +1303,19 @@ test_validate_net_nic(void)
 		    NULL },
 		{ SESSION_NET_NAT, SESSION_KIND_VM, NET_TAP_MAX_INDEX,
 		    "too large for nat networking" },
+		/* A switch guest's /30 is its tag's: its uid is no index. */
 		{ SESSION_NET_SWITCH, SESSION_KIND_VM, NET_TAP_MAX_INDEX,
-		    "too large for switch networking" },
+		    NULL },
 		{ 0, SESSION_KIND_VM, SESSION_UID_FLOOR, "invalid net policy" },
 		{ -1, SESSION_KIND_VM, SESSION_UID_FLOOR,
 		    "invalid net policy" },
-		{ SESSION_NET_SWITCH + 1, SESSION_KIND_VM, SESSION_UID_FLOOR,
+		{ SESSION_NET_TRUNK + 1, SESSION_KIND_VM, SESSION_UID_FLOOR,
 		    "invalid net policy" },
+		/* The trunk is the monitor's: its name and uid, or refused. */
+		{ SESSION_NET_TRUNK, SESSION_KIND_VM, SESSION_UID_FLOOR,
+		    "net trunk is the monitor's net VM alone" },
+		{ SESSION_NET_TRUNK, SESSION_KIND_VM, NET_TRUNK_UID,
+		    "net trunk is the monitor's net VM alone" },
 	};
 	struct session_config	cfg;
 	char			errbuf[256], msg[400];
@@ -1159,6 +1323,25 @@ test_validate_net_nic(void)
 	int			rv;
 
 	TEST(validate_net_nic);
+	/* The trunk's own name and uid pass, as a VM only. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.net = SESSION_NET_TRUNK;
+	cfg.name = NET_TRUNK_NAME;
+	cfg.session_uid = NET_TRUNK_UID;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "monitor's net VM alone") != NULL,
+	    "the trunk as a container: refused");
+	cfg.kind = SESSION_KIND_VM;
+	cfg.net = SESSION_NET_SWITCH;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "the trunk's name and uid without the trunk's mode: refused");
+	ASSERT(session_uid_ok(NET_TRUNK_UID, SESSION_KIND_VM, NULL, 0,
+	    errbuf, sizeof(errbuf)) == -1,
+	    "no CREATE may name the trunk's uid (session_uid_ok)");
 	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		default_config(&cfg);
 		cfg.kind = t[i].kind;
@@ -1205,6 +1388,7 @@ net_open_fails(int how)
 		cfg.kind = SESSION_KIND_VM;
 		cfg.name = "vm";
 		cfg.net = SESSION_NET_SWITCH;
+		cfg.net_tag = 1;
 		cfg.session_uid = 500042;
 		cfg.net_fd = cfg.net_port = 77;
 		(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
@@ -1308,6 +1492,25 @@ test_net_open_switch(void)
 	}
 
 	cfg.net = SESSION_NET_SWITCH;
+	for (i = 0; i < 2; i++) {
+		cfg.net_tag = i == 0 ? 0 : NET_SWITCH_PORTS + 1;
+		cfg.net_fd = cfg.net_port = 77;
+		ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "out of range") != NULL &&
+		    cfg.net_fd == 0 && cfg.net_port == 0,
+		    "net open: a switch port's tag 0 or past the ports: refused");
+	}
+	/* The edges are ports: tag 1 and tag NET_SWITCH_PORTS. */
+	for (i = 0; i < 2; i++) {
+		cfg.net_tag = i == 0 ? 1 : NET_SWITCH_PORTS;
+		if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+			if (strstr(errbuf, "6.16") != NULL)
+				SKIP("a port needs SO_PASSRIGHTS, Linux 6.16");
+			FAIL("net open: an edge tag refused");
+		}
+		session_net_close(&cfg);
+	}
+	cfg.net_tag = 7;
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		if (strstr(errbuf, "6.16") != NULL)
 			SKIP("a port needs SO_PASSRIGHTS, Linux 6.16");
@@ -1315,7 +1518,8 @@ test_net_open_switch(void)
 	}
 	ASSERT(cfg.net_fd > 0 && cfg.net_port > 0 && cfg.net_fd != cfg.net_port,
 	    "net open: a switch VM gets both ends");
-	ASSERT(net_tap_plan(500042, &nt) == 0, "net open: the plan");
+	/* The plan is the tag's, not the uid's: the net VM plans the same. */
+	ASSERT(net_tap_plan(7, &nt) == 0, "net open: the plan");
 	(void)snprintf(want, sizeof(want),
 	    "%u.%u.%u.%u::%u.%u.%u.%u:255.255.255.252:::off",
 	    nt.guest_addr >> 24, (nt.guest_addr >> 16) & 0xff,
@@ -1323,7 +1527,7 @@ test_net_open_switch(void)
 	    nt.host_addr >> 24, (nt.host_addr >> 16) & 0xff,
 	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff);
 	ASSERT(strcmp(cfg.net_ip, want) == 0,
-	    "net open: the ip= is the plan for the session_uid");
+	    "net open: the ip= is the plan for the port's tag");
 	memset(frame, 0xa5, sizeof(frame));
 	ASSERT(write(cfg.net_fd, frame, sizeof(frame)) ==
 	    (ssize_t)sizeof(frame) && recv(cfg.net_port, got, sizeof(got),
@@ -1350,6 +1554,31 @@ test_net_open_switch(void)
 	    0) == 0, "net open: the switch takes the switch end");
 	cfg.net_port = 0;		/* the switch's now */
 	net_switch_close(&sw);
+	session_net_close(&cfg);
+
+	/*
+	 * The trunk's control pair: the VMM's end as -T, the monitor's
+	 * taking no descriptor and shut for reading; no address.
+	 */
+	cfg.net = SESSION_NET_TRUNK;
+	cfg.name = NET_TRUNK_NAME;
+	cfg.session_uid = NET_TRUNK_UID;
+	(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0 &&
+	    cfg.net_fd > 0 && cfg.net_port > 0 && cfg.net_ip[0] == '\0',
+	    "net open: the trunk gets a control pair and no address");
+	ASSERT(net_switch_ctl_ok(cfg.net_fd) == 0,
+	    "net open: the VMM's end is a control socket the trunk takes");
+	{
+		int		v = -1;
+		socklen_t	vl = sizeof(v);
+
+		ASSERT(getsockopt(cfg.net_port, SOL_SOCKET, SO_PASSRIGHTS, &v,
+		    &vl) == 0 && v == 0 &&
+		    recv(cfg.net_port, got, sizeof(got), MSG_DONTWAIT) == 0,
+		    "net open: the monitor's end takes no descriptor, reads "
+		    "nothing (shut)");
+	}
 	session_net_close(&cfg);
 	PASS();
 }
@@ -1431,6 +1660,26 @@ test_bus_argv(void)
 	    "bus argv: a switch vm adds -n <client end> -N <ip=>, no peer");
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[4] == 13,
 	    "bus fds: a switch vm keeps the client end, never the switch end");
+
+	/*
+	 * The trunk: no bus (-T takes no -f), its control end as -T, no
+	 * -N, and no -u -- the net VM has no user.
+	 */
+	cfg.net = SESSION_NET_TRUNK;
+	cfg.bus_fd = -1;
+	cfg.net_ip[0] = '\0';
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[1], "-k") == 0 &&
+	    strcmp(argv[11], "-T") == 0 && strcmp(argv[12], "13") == 0 &&
+	    argv[13] == NULL,
+	    "bus argv: the trunk: -k -i -b -T <ctl>, no -f, -N or -u");
+	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 7 &&
+	    keep[3] == 13,
+	    "bus fds: the trunk keeps its files and control end, no bus");
+	cfg.bus_fd = 5;
+	cfg.net = SESSION_NET_SWITCH;
+	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
+	    sizeof(cfg.net_ip));
 
 	/* Every kept descriptor at once is the most the keep set holds. */
 	cfg.share = 1;
@@ -3970,6 +4219,10 @@ main(int argc, char *argv[])
 	test_vm_ram();
 	test_blob();
 	test_launcher_tree();
+	test_tree_file_ok();
+	test_launcher_tree_self();
+	test_id_real();
+	test_backoff();
 	test_exec_open();
 	test_share_open();
 	test_vm_files_as_user();
