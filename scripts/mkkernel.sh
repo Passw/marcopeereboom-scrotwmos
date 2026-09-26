@@ -195,6 +195,12 @@ if [ "$FLAVOR" = host ]; then
 		install -d "$DOM0ROOT/$_d"
 	done
 	ln -sf usr/local/bin/swm-wl "$DOM0ROOT/init"
+	# Two programs and nothing else (dom0-payload.sh), on the tree as it
+	# will be packed.
+	. "$ROOT/scripts/appliance/dom0-payload.sh"
+	if ! _why=$(dom0_payload_why "$DOM0ROOT" image); then
+		die "the dom0 image may not hold it: $_why"
+	fi
 	# A dir source cannot carry a device node; a supplementary cpio-spec adds
 	# the console the kernel opens for PID 1's stdio.
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > "$OUT/dom0.devnodes"

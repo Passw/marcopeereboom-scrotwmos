@@ -175,6 +175,14 @@ bar_font		= Terminus:pixelsize=16
 # allow_hotplug		= 0
 CONF
 
+# Two programs and nothing else (dom0-payload.sh), on the tree as it will
+# be packed.
+. "$REPO/scripts/appliance/dom0-payload.sh"
+if ! _why=$(dom0_payload_why "$DEST" package); then
+	echo "mk-scrotwmos-pkg: refused: $_why" >&2
+	exit 1
+fi
+
 install -d "$OUTREPO"
 ( cd "$DEST" && xbps-create -A "$ARCH" -n "$PKGVER" \
     -m "Marco Peereboom <marco@peereboom.us>" \

@@ -564,6 +564,9 @@ $(B):
 check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk
 	@sh test_tally.sh
 	@echo ""
+	@echo "=== Running dom0 payload (two programs) tests ==="
+	@sh test_dom0_payload.sh $$(ls -t $(BUILDDIR)/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
+	@echo ""
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
 	@echo ""
