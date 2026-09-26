@@ -139,7 +139,7 @@ install_usage(void)
 	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk] "
 	    "[--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
-	    "                       [--log <file>: the tools' output]\n"
+	    "                       [--log <file>]\n"
 	    "                       [-S <block dir, a fixture: never runs>]\n"
 	    "                       <answer-file>\n"
 	    "exit: 0 installed, 1 failed once the disk was written, 2 a misuse,\n"

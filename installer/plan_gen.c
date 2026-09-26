@@ -611,7 +611,10 @@ ask_advanced(FILE *f, int dom0)
 		    "(allow_hotplug)", yesno, "no");
 		fprintf(f, "allow_hotplug  = %s\n", s);
 		free(s);
-		/* The wizard's dom0 has worlds: it has the swap (auto). */
+		/*
+		 * The wizard's dom0 has worlds: swap = auto, which on a
+		 * small disk comes out none; swap_fill then fills nothing.
+		 */
 		if (dom0) {
 			printf("no: the swap is not filled; what was on that "
 			    "part of the disk stays there.\n");

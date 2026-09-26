@@ -46,10 +46,11 @@ static char		tool_env_path[] = "PATH=" INSTALL_EXEC_PATH;
 static char *const	tool_envp[] = { tool_env_path, NULL };
 
 /*
- * Where the tools write, set once by swmtool install --log: a file it
- * opened, or -1 (the caller's stdout and stderr).  Process-wide, as the
- * tools' environment is: every child starts in run_cmd, however deep the
- * caller (a fill, through run_tool).
+ * Where the tools write: -1, the caller's stdout and stderr; or the file
+ * swmtool install --log opened, set once there and back to -1 at its out:,
+ * where it closes the file.  Process-wide, as the tools' environment is:
+ * every child starts in run_cmd, however deep the caller (a fill, through
+ * run_tool).
  */
 static int		tool_log = -1;
 
@@ -158,10 +159,17 @@ run_cmd(const struct step *s, char *const envp[])
 		 * The tools' words to the log, when there is one: the screen
 		 * keeps swmtool's own.  A captured stdout stays captured.
 		 */
-		if (tool_log >= 0 && ((s->outpath == NULL &&
-		    dup2(tool_log, STDOUT_FILENO) < 0) ||
-		    dup2(tool_log, STDERR_FILENO) < 0))
-			_exit(126);
+		if (tool_log >= 0) {
+			if (s->outpath == NULL &&
+			    dup2(tool_log, STDOUT_FILENO) < 0) {
+				warn("%s: stdout to the log", s->argv[0]);
+				_exit(126);
+			}
+			if (dup2(tool_log, STDERR_FILENO) < 0) {
+				warn("%s: stderr to the log", s->argv[0]);
+				_exit(126);
+			}
+		}
 		/* The tool inherits stdio only, never an installer fd. */
 		closefrom(STDERR_FILENO + 1);
 		/*
