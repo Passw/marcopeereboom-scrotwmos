@@ -59,6 +59,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 #define POLL_US		10000	/* key poll interval */
 #define BLINK_POLLS	50	/* polls per cursor phase: 500 ms */
 
+/* The wait after a failed unlock: doubled at each failure, capped. */
+#define DENY_US_FIRST	1000000		/* 1 s */
+#define DENY_US_MAX	30000000	/* 30 s */
+
 /*
  * Read one line from the console into buf (NUL-terminated, at most
  * cap-1 bytes).  Enter ends the line; Backspace erases; keys with no
@@ -358,6 +362,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	void		*keys;
 	struct keys_wrap kw;
 	UINTN		 keys_len;
+	UINTN		 deny_us;
 	EFI_STATUS	 s;
 	int		 rc;
 	uint8_t		 master[KEYS_MASTER_LEN];
@@ -405,47 +410,62 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	st->BootServices->FreePool(keys);
 
 	teletype(st, u"READY.\r\n", TTY_TEXT_US);
-	puts16(st, u"USERNAME: ");
-	(void)read_line(st, user, sizeof(user), 1);
-	puts16(st, u"PASSWORD: ");
-	(void)read_line(st, pass, sizeof(pass), 0);
+	deny_us = DENY_US_FIRST;
+	for (;;) {
+		puts16(st, u"USERNAME: ");
+		(void)read_line(st, user, sizeof(user), 1);
+		puts16(st, u"PASSWORD: ");
+		(void)read_line(st, pass, sizeof(pass), 0);
 
-	/*
-	 * Unwrap the master with the typed credential.  The password goes
-	 * straight into keys_unwrap -- no intermediate copy (keys_unwrap wipes
-	 * the KEK it derives) -- and is wiped the instant unwrap returns,
-	 * whether it succeeded or not.  keys_unwrap returns the slot index on
-	 * success or -1; the username selects the world, so a wrong username
-	 * and a wrong password are the same "unlock failed", by design.
-	 */
-	rc = keys_unwrap(&kw, user, pass, master);
+		/*
+		 * Unwrap the master with the typed credential.  The password
+		 * goes straight into keys_unwrap -- no intermediate copy
+		 * (keys_unwrap wipes the KEK it derives) -- and is wiped the
+		 * instant unwrap returns, whether it succeeded or not.
+		 * keys_unwrap returns the slot index on success or -1; the
+		 * username selects the world, so a wrong username and a wrong
+		 * password are the same "unlock failed", by design.
+		 */
+		rc = keys_unwrap(&kw, user, pass, master);
 
-	/*
-	 * Design A boot handoff: on a successful unwrap -- the one point
-	 * where the master and the typed password are both live -- compute the
-	 * screen-unlock hash, a salted bcrypt of the password (the salt derives
-	 * from the master, so no RNG and no salt travels).  It must happen
-	 * here, before pass is wiped.  handoff_build then builds the handoff
-	 * archive (master, hash, the swmdata disk key and the home key);
-	 * handoff_offer serves it to the kernel as its initrd just before
-	 * StartImage.  A
-	 * failure to BUILD it is non-fatal: the box still boots, only without
-	 * a data-unlock capability for the OS.  Serving it can halt: see
-	 * handoff_offer.  The later stack_wipe() still scrubs the stack
-	 * copies before LoadImage.
-	 */
-	hashed = rc >= 0 && keys_screen_hash(master, pass, screen_hash) == 0;
-	explicit_bzero(pass, sizeof(pass));
-	if (rc < 0) {
+		/*
+		 * Design A boot handoff: on a successful unwrap -- the one
+		 * point where the master and the typed password are both live
+		 * -- compute the screen-unlock hash, a salted bcrypt of the
+		 * password (the salt derives from the master, so no RNG and no
+		 * salt travels).  It must happen here, before pass is wiped.
+		 * handoff_build then builds the handoff archive (master, hash,
+		 * the swmdata disk key and the home key); handoff_offer serves
+		 * it to the kernel as its initrd just before StartImage.  A
+		 * failure to BUILD it is non-fatal: the box still boots, only
+		 * without a data-unlock capability for the OS.  Serving it can
+		 * halt: see handoff_offer.  The later stack_wipe() still scrubs
+		 * the stack copies before LoadImage.
+		 */
+		hashed = rc >= 0 &&
+		    keys_screen_hash(master, pass, screen_hash) == 0;
+		explicit_bzero(pass, sizeof(pass));
+		if (rc >= 0)
+			break;
 		puts16(st, u"?ACCESS DENIED -- unlock failed\r\n");
 		/*
 		 * master is provably all-zero here (keys_unwrap zeroes it on
 		 * failure), but wipe it unconditionally so the invariant is
-		 * structural, not a property of code two libraries away.
+		 * structural, not a property of code two libraries away.  The
+		 * username names a world: it goes too, so the next try starts
+		 * from nothing of this one.  All of it before the wait, not
+		 * after.
 		 */
 		explicit_bzero(master, sizeof(master));
+		explicit_bzero(user, sizeof(user));
 		stack_wipe();
-		halt();
+		/*
+		 * Ask again after a wait, doubled at each failure: it slows
+		 * guesses at the keyboard only.  keys.wrap can be attacked
+		 * offline at any rate; the password is the barrier.
+		 */
+		(void)st->BootServices->Stall(deny_us);
+		deny_us = deny_us < DENY_US_MAX / 2 ? deny_us * 2 : DENY_US_MAX;
 	}
 
 	/*

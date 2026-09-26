@@ -33,8 +33,9 @@
 # finds no copy left in the stub's image, and no handoff EFI variable.  A
 # missing or tampered config halts the stub.
 # A wrong credential does not unlock (the negative control that proves the
-# crypto is really gating).  The password is never
-# echoed.  No disk, no root, no kvm.
+# crypto is really gating); the stub asks again, and the right one then
+# boots, in the same boot.  No password, wrong or right, is ever echoed.
+# No disk, no root, no kvm.
 # swminstall, the media's loader, rides the same harness: it paints the
 # banner, then starts a signed image (the payload) and refuses a missing,
 # tampered or short one.  Both loaders turn the firmware watchdog off: a
@@ -62,7 +63,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=42
+PLAN=45
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -193,41 +194,64 @@ else
 	pass "swmstub: the password was never echoed (no leak)"
 fi
 
-# neg_leg <tag> <user> <passenv-value> <human>: boot with a bad credential,
-# assert it does NOT unlock (driver rc != 0 AND "unlock failed" printed).
-neg_leg() {
+# retry_leg <tag> <user> <pass> <human>: one boot, a bad credential first,
+# then the right one.  A failed unlock does not halt: the stub says ACCESS
+# DENIED, waits, and asks from the username again.  Each credential is
+# typed as one line pair (user CR pass) when its round begins: the first on
+# READY. (once per boot), the second on "unlock failed" (once, one
+# failure).  No rule matches a prompt, so neither round's reply can fire on
+# the other's; the second pair waits in the console's input until the stub
+# reads it, and qemu holds serial input the guest has not taken, so nothing
+# is lost.  The username prompt is then seen twice: the stub read the
+# second pair through it.  Three checks: the first try is refused and the
+# prompt comes back (not a halt); the second unlocks and chainloads; and no
+# password, wrong or right, is on the console.
+retry_leg() {
 	_tag=$1; _user=$2; _pass=$3; _human=$4
 	_vars="$WORK/vars-$_tag.fd"; _log="$WORK/$_tag.log"
 	cp "$OVMF_VARS" "$_vars"
-	SWM_TEST_PASS="$_pass" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+	SWM_CRED1="$(printf '%s\r%s' "$_user" "$_pass")" \
+	SWM_CRED2="$(printf '%s\r%s' "$TEST_USER" "$TEST_PASS")" \
+	    timeout $((2 * BOOT_SECS + 30)) "$DRIVER" \
 	    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$_vars" $KVM \
-	    --expect "username: " --send "$_user" \
-	    --expect "password: " --send-env SWM_TEST_PASS \
-	    --done "ACCESS GRANTED" --nogo "unlock failed" \
-	    --timeout "$BOOT_SECS" \
+	    --expect "READY." --send-env SWM_CRED1 \
+	    --expect "unlock failed" --send-env SWM_CRED2 \
+	    --done "chainload_test: payload OK" --nogo "ERROR" \
+	    --timeout $((2 * BOOT_SECS)) \
 	    > "$_log" 2>"$WORK/$_tag-drv.log"
 	_rc=$?
-	if [ $_rc -ne 0 ] && grep -aq 'unlock failed' "$_log" 2>/dev/null; then
-		pass "swmstub: $_human"
+	tr -d '\r' < "$_log" > "$WORK/$_tag.txt"
+	_d=$(grep -anF "?ACCESS DENIED -- unlock failed" "$WORK/$_tag.txt" |
+	    head -1 | cut -d: -f1)
+	_g=$(grep -anF "ACCESS GRANTED" "$WORK/$_tag.txt" | head -1 | cut -d: -f1)
+	if [ "$(grep -acF "unlock failed" "$WORK/$_tag.txt")" = 1 ] &&
+	    [ "$(grep -acF "USERNAME: " "$WORK/$_tag.txt")" = 2 ] &&
+	    [ -n "$_d" ] && { [ -z "$_g" ] || [ "$_d" -lt "$_g" ]; }; then
+		pass "swmstub: $_human does NOT unlock; the prompt comes back"
 	else
-		sed 's/^/    /' "$_log" 2>/dev/null | tail -20
-		fail "swmstub: $_human -- it unlocked or did not report failure (rc=$_rc)"
+		tail -20 "$WORK/$_tag.txt" | sed 's/^/    /'
+		fail "swmstub: $_human -- not refused once, or no prompt after (rc=$_rc)"
 	fi
-	_LAST_LOG=$_log
+	if [ $_rc -eq 0 ] && [ -n "$_g" ] &&
+	    grep -aqF "chainload_test: payload OK" "$WORK/$_tag.txt"; then
+		pass "swmstub: after $_human the right one unlocks and chainloads"
+	else
+		tail -20 "$WORK/$_tag.txt" | sed 's/^/    /'
+		sed 's/^/    /' "$WORK/$_tag-drv.log" 2>/dev/null | tail -3
+		fail "swmstub: after $_human the right one did not boot (rc=$_rc)"
+	fi
+	if grep -aqF "$_pass" "$_log" || grep -aqF "$TEST_PASS" "$_log"; then
+		fail "swmstub: a password was echoed around $_human -- LEAK"
+	else
+		pass "swmstub: neither password was echoed around $_human"
+	fi
 }
 
-# ---- negative 1: wrong password (disjoint, so we can also assert no-leak) ----
-neg_leg badpass "$TEST_USER" "$WRONG_PASS" \
-	"a wrong password does NOT unlock (crypto gating)"
-if grep -aqF "$WRONG_PASS" "$_LAST_LOG" 2>/dev/null; then
-	fail "swmstub: the wrong password was echoed on the failure path -- LEAK"
-else
-	pass "swmstub: the wrong password was not echoed either (no leak)"
-fi
+# ---- retry 1: a wrong password, then the right one ----
+retry_leg badpass "$TEST_USER" "$WRONG_PASS" "a wrong password"
 
-# ---- negative 2: wrong username (the username selects the world) ----
-neg_leg baduser "$WRONG_USER" "$TEST_PASS" \
-	"an unknown username does NOT unlock (username selects the world)"
+# ---- retry 2: a wrong username (it selects the world), then the right one ----
+retry_leg baduser "$WRONG_USER" "$TEST_PASS" "an unknown username"
 
 # ---- negative 3: a valid credential but a badly-signed image does NOT boot ----
 # A fresh ESP whose blob decrypts (valid AEAD under the right master) but
