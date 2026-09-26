@@ -46,12 +46,14 @@ BD=/muslbuild				# BUILDDIR inside the chroot (= $MUSLROOT/muslbuild)
 # The toolchain + build deps the mkagent musl stack needs (the exact set the
 # proven root carries).  wlroots/pixman/freetype/xkbcommon/wayland/libinput
 # are built from source by mkagent into the prefix, so only their BUILD deps
-# and the compiler toolchain live in the root.
+# and the compiler toolchain live in the root.  base-files lays the /bin,
+# /lib and /sbin links into /usr: without it a fresh root has no /bin/sh
+# to chroot into.
 # No eudev/eudev-libudev-devel: libudev is libudev-zero, built static into the
 # prefix by mkagent.  Dropping the host libudev.pc means libinput/wlroots FAIL
 # LOUD if libudev-zero ever fails to install, instead of silently linking the
 # dynamic libudev and defeating the static TCB.
-PKGS="base-devel bash bison coreutils curl dash \
+PKGS="base-files base-devel bash bison coreutils curl dash \
 expat-devel findutils grep gzip hwids libffi-devel meson ninja pkgconf \
 python3 sed tar wayland-protocols which xz"
 
@@ -69,6 +71,9 @@ XBPS_ARCH=x86_64-musl xbps-install -y -S -r "$MUSLROOT" \
 XBPS_ARCH=x86_64-musl xbps-reconfigure -r "$MUSLROOT" -f base-files 2>/dev/null || true
 chroot "$MUSLROOT" /usr/bin/ldconfig 2>/dev/null || true
 [ -x "$MUSLROOT/usr/bin/gcc" ] || { echo "mk-musl-root: gcc missing after install" >&2; exit 1; }
+# mkagent fetches its sources from inside the root: the host's resolver,
+# or no name resolves there (a fresh root has no /etc/resolv.conf).
+install -m 0644 /etc/resolv.conf "$MUSLROOT/etc/resolv.conf"
 
 # Build the static wlroots/libinput prefix with mkagent, INSIDE the musl root
 # so it links musl.  Bind the source + kernel fs; trap FIRST so a mid-loop
