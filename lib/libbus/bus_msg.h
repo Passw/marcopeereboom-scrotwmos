@@ -116,9 +116,12 @@
  * clients; each client is a switch port the net VM sees as an 802.1Q
  * VLAN, named by the port's tag.  These give the net VM's router a port's
  * tag and address as the port comes and goes.  The monitor plans both
- * -- the tag is its session slot + 1, the address net_tap_plan's for
- * the session -- and the compositor relays the plan as it is, composing
- * none.  The port's rate is the switch's, in dom0, and never crosses.
+ * -- the tag is its session slot + 1, the address net_tap_plan(tag)'s,
+ * a function of the tag alone, so the address is a check the receiver
+ * makes (addr == plan(tag)) -- and the compositor relays the plan as it
+ * is, composing none.  The port's rate is the switch's, in dom0, and
+ * never crosses.  Until these are wired the net VM sets up every
+ * tag's port at boot.  "Holds" below means "was ADDed".
  *
  * The receiver, the net VM's agent: an ADD on a tag it holds is refused
  * (the sender sends DEL first, so a lost DEL shows); an ADD for a /30

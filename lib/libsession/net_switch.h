@@ -126,8 +126,9 @@
  * held by the monitor alone, or the EOF that stops the trunk never
  * comes; after the trunk's shutdown that end reads EOF for ever, so it
  * is never polled for input and the trunk's death is learned from its
- * pid; SO_PASSRIGHTS is off on it; a tag is sent again only after the
- * net VM's agent has dropped it.
+ * pid; SO_PASSRIGHTS is off on it.  Until 5d a tag comes back with its
+ * slot, as the net VM never hears it was dropped; from 5d a tag is sent
+ * again only after the net VM's agent has dropped it.
  *
  * Not thread-safe: the caller makes every call from one thread, or
  * under one lock.  Time is the caller's CLOCK_MONOTONIC, nanoseconds.
