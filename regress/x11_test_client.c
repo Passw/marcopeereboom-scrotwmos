@@ -18,12 +18,16 @@
  * x11_test_client: minimal XCB client for swm-x11 e2e tests — the X11
  * twin of wl_test_client.  Maps a solid-color window; with -C it also
  * maps a 160x120 transient dialog (WM_TRANSIENT_FOR) once the main
- * window is up, the way an application file chooser is.
+ * window is up, the way an application file chooser is.  With -I it
+ * takes commands on stdin: or_map maps an override-redirect window (a
+ * tooltip, a menu) and says OR_MAPPED; or_unmap unmaps it and says
+ * OR_UNMAPPED.
  *
- * Usage: x11_test_client [-C] [-S] [-G] [-L] [-c RRGGBB] [-t title]
+ * Usage: x11_test_client [-C] [-S] [-G] [-L] [-I] [-c RRGGBB] [-t title]
  *                        [-d ms]
  */
 
+#include <err.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,6 +43,8 @@ static xcb_connection_t	*conn;
 static xcb_screen_t	*screen;
 static xcb_window_t	 main_win;
 static xcb_window_t	 dlg_win;
+static xcb_window_t	 or_win;
+static bool		 commands;	/* -I */
 static bool		 dialog_mode;
 static bool		 dialog_mapped;
 static bool		 steal_focus;
@@ -117,6 +123,62 @@ create_win(int w, int h, const char *title, xcb_window_t transient_for)
 	return (win);
 }
 
+/* An override-redirect window: the WM never manages it, as a tooltip. */
+static xcb_window_t
+create_or(void)
+{
+	xcb_window_t	win;
+	uint32_t	values[3];
+
+	win = xcb_generate_id(conn);
+	values[0] = fill_color;
+	values[1] = 1;
+	values[2] = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+	xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, screen->root,
+	    20, 20, 100, 60, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
+	    screen->root_visual, XCB_CW_BACK_PIXEL |
+	    XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, values);
+	xcb_map_window(conn, win);
+	return (win);
+}
+
+/* One command line from stdin, when one is there: -I. */
+static void
+read_command(void)
+{
+	static char	line[64];
+	static size_t	len;
+	ssize_t		n;
+	char		c;
+
+	while ((n = read(STDIN_FILENO, &c, 1)) == 1) {
+		if (c != '\n') {
+			if (len < sizeof(line) - 1)
+				line[len++] = c;
+			continue;
+		}
+		line[len] = '\0';
+		len = 0;
+		if (strcmp(line, "or_map") == 0 && or_win == XCB_WINDOW_NONE)
+			or_win = create_or();
+		else if (strcmp(line, "or_unmap") == 0 &&
+		    or_win != XCB_WINDOW_NONE)
+			xcb_unmap_window(conn, or_win);
+		else {
+			printf("ERR %s\n", line);
+			fflush(stdout);
+		}
+		xcb_flush(conn);
+		return;
+	}
+	if (n == 0)
+		commands = false;	/* EOF: no more */
+	else if (n < 0) {
+		warn("x11_test_client: read commands");
+		commands = false;
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -124,7 +186,7 @@ main(int argc, char **argv)
 	long			 deadline;
 	int			 ch, screen_num;
 
-	while ((ch = getopt(argc, argv, "CSGLc:t:d:")) != -1) {
+	while ((ch = getopt(argc, argv, "CSGLIc:t:d:")) != -1) {
 		switch (ch) {
 		case 'C':
 			dialog_mode = true;
@@ -138,6 +200,9 @@ main(int argc, char **argv)
 		case 'L':
 			late_transient = true;
 			break;
+		case 'I':
+			commands = true;
+			break;
 		case 'c':
 			fill_color = (uint32_t)strtoul(optarg, NULL, 16) &
 			    0xffffff;
@@ -149,7 +214,7 @@ main(int argc, char **argv)
 			duration_ms = atoi(optarg);
 			break;
 		default:
-			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L]"
+			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L] [-I]"
 			    " [-c RRGGBB] [-t title] [-d ms]\n");
 			return (1);
 		}
@@ -186,7 +251,11 @@ main(int argc, char **argv)
 				xcb_map_notify_event_t *mn =
 				    (xcb_map_notify_event_t *)ev;
 
-				if (mn->window == main_win) {
+				if (mn->window == or_win &&
+				    or_win != XCB_WINDOW_NONE) {
+					printf("OR_MAPPED\n");
+					fflush(stdout);
+				} else if (mn->window == main_win) {
 					printf("MAPPED\n");
 					fflush(stdout);
 					if (dialog_mode && !dialog_mapped) {
@@ -295,6 +364,29 @@ main(int argc, char **argv)
 				}
 				break;
 			}
+			case XCB_UNMAP_NOTIFY: {
+				xcb_unmap_notify_event_t *un =
+				    (xcb_unmap_notify_event_t *)ev;
+
+				if (un->window == or_win &&
+				    or_win != XCB_WINDOW_NONE) {
+					printf("OR_UNMAPPED\n");
+					fflush(stdout);
+				}
+				break;
+			}
+			case 0: {
+				/* An X error: say which, or or_map just never
+				 * says OR_MAPPED. */
+				xcb_generic_error_t *xe =
+				    (xcb_generic_error_t *)ev;
+
+				printf("ERR x11 error %u on request %u "
+				    "resource 0x%x\n", xe->error_code,
+				    xe->major_code, xe->resource_id);
+				fflush(stdout);
+				break;
+			}
 			default:
 				break;
 			}
@@ -303,17 +395,23 @@ main(int argc, char **argv)
 		if (xcb_connection_has_error(conn))
 			break;
 		{
-			struct pollfd	pfd;
+			struct pollfd	pfd[2];
 			long		left;
-			int		timeout;
+			int		timeout, nfds;
 
-			pfd.fd = xcb_get_file_descriptor(conn);
-			pfd.events = POLLIN;
-			pfd.revents = 0;
+			pfd[0].fd = xcb_get_file_descriptor(conn);
+			pfd[0].events = POLLIN;
+			pfd[0].revents = 0;
+			pfd[1].fd = STDIN_FILENO;
+			pfd[1].events = POLLIN;
+			pfd[1].revents = 0;
+			nfds = commands ? 2 : 1;
 			left = deadline - now_ms();
 			timeout = (left > 200) ? 200 : (int)left;
 			if (timeout > 0)
-				(void)poll(&pfd, 1, timeout);
+				(void)poll(pfd, (nfds_t)nfds, timeout);
+			if (commands && (pfd[1].revents & (POLLIN | POLLHUP)))
+				read_command();
 		}
 	}
 

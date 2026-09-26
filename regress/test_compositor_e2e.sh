@@ -25,8 +25,9 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
+XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=77
+PLAN=81
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1614,6 +1615,125 @@ if [ -z "$WLRCTL" ] || [ ! -x "$VKBD" ] || [ ! -x "$TESTAPP" ] ||
 else
 	grab_leg map
 	grab_leg keyboard
+fi
+
+# ── Test 9n: an X tooltip closing under the lock takes no keyboard ──
+#
+# When an override-redirect window (an X tooltip, an X menu) unmapped,
+# the keyboard went back to the window that had it before, locked or
+# not: any X client could map and unmap one under an ext-session-lock
+# and the keys typed at the lock screen, the password, went to its own
+# window.  An X window takes keys before the lock; once locked it maps
+# and unmaps a tooltip, and the next key must reach the lock screen.
+echo ""
+echo "--- test 9n: an X tooltip closing under the lock takes no keyboard ---"
+
+if [ ! -x "$XCLIENT" ] || [ ! -x "$VKBD" ] || [ ! -x "$LOCK_CLIENT" ] ||
+    ! command -v Xwayland > /dev/null 2>&1; then
+	skip_note "need Xwayland, x11_test_client, wl_vkbd, wl_lock_client" 4
+else
+	XWORK=$(mktemp -d /tmp/swmxor.XXXXXX)
+	leg_dir "$XWORK"
+	cat > "$XWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$XWORK" \
+	"$SWM_WL" -f "$XWORK/swm.conf" > "$XWORK/wm.log" 2>&1 &
+	XWM=$!
+	leg_started "$XWM"
+	XAPP=""
+	XLOCK=""
+	XKBD=""
+	XSOCK=""
+	XDISP=""
+	wait_for_log "$XWORK/wm.log" 'Running on Wayland display' 100 &&
+	    XSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$XWORK/wm.log" | head -1)
+	wait_for_log "$XWORK/wm.log" 'XWayland ready on :' 100 &&
+	    XDISP=$(sed -n 's/.*XWayland ready on \(:[0-9]*\).*/\1/p' \
+	    "$XWORK/wm.log" | head -1)
+	if [ -z "$XSOCK" ] || [ -z "$XDISP" ]; then
+		tail -5 "$XWORK/wm.log" | sed 's/^/    /'
+		fail "an X window takes keys before the lock"
+		fail "the session locks over the X window"
+		fail "the X window maps and unmaps a tooltip under the lock"
+		fail "after the tooltip a key reaches the lock, not the X window"
+	else
+		mkfifo "$XWORK/app.cmd" "$XWORK/kbd.cmd"
+		exec 3<> "$XWORK/app.cmd"
+		exec 4<> "$XWORK/kbd.cmd"
+		leg_spawn "$XWORK" "$XSOCK" env DISPLAY="$XDISP" \
+		    "$XCLIENT" -I -t behind -d 60000 \
+		    < "$XWORK/app.cmd" > "$XWORK/app.log" &
+		XAPP=$!
+		leg_started "$XAPP"
+		leg_spawn "$XWORK" "$XSOCK" \
+		    "$VKBD" < "$XWORK/kbd.cmd" > "$XWORK/kbd.log" &
+		XKBD=$!
+		leg_started "$XKBD"
+		wait_for_log "$XWORK/kbd.log" '^READY' 50 || true
+		wait_for_log "$XWORK/app.log" '^FOCUS_IN main' 100 || true
+
+		_k=$(lines_matching "$XWORK/app.log" '^KEY ')
+		echo "key a" >&4
+		if wait_for_log "$XWORK/kbd.log" '^SENT a' 50 &&
+		    wait_lines_above "$XWORK/app.log" '^KEY ' "$_k" 50; then
+			pass "an X window takes keys before the lock"
+		else
+			sed 's/^/    /' "$XWORK/app.log" | tail -4
+			fail "an X window takes keys before the lock"
+		fi
+
+		leg_spawn "$XWORK" "$XSOCK" \
+		    "$LOCK_CLIENT" -d 30000 > "$XWORK/lock.log" &
+		XLOCK=$!
+		leg_started "$XLOCK"
+		if wait_for_log "$XWORK/lock.log" '^DRAWN' 100 &&
+		    wait_for_log "$XWORK/lock.log" '^KBD_ENTER' 50; then
+			pass "the session locks over the X window"
+		else
+			sed 's/^/    /' "$XWORK/lock.log" | tail -4
+			fail "the session locks over the X window"
+		fi
+
+		echo or_map >&3
+		wait_for_log "$XWORK/app.log" '^OR_MAPPED' 50 || true
+		echo or_unmap >&3
+		if wait_for_log "$XWORK/app.log" '^OR_UNMAPPED' 50; then
+			pass "the X window maps and unmaps a tooltip under the lock"
+		else
+			sed 's/^/    /' "$XWORK/app.log" | tail -4
+			fail "the X window maps and unmaps a tooltip under the lock"
+		fi
+
+		# The unmap and the key come on two connections, so nothing
+		# orders one after the other; the unmap is sent first, and a
+		# compositor without the gate would have to leave its X
+		# connection unread past the poll's margin to pass this.
+		_k=$(lines_matching "$XWORK/app.log" '^KEY ')
+		_l=$(lines_matching "$XWORK/lock.log" '^KEY ')
+		echo "key b" >&4
+		if wait_for_log "$XWORK/kbd.log" '^SENT b' 50 &&
+		    wait_lines_above "$XWORK/lock.log" '^KEY ' "$_l" 50 &&
+		    [ "$(lines_matching "$XWORK/app.log" '^KEY ')" -eq "$_k" ]
+		then
+			pass "after the tooltip a key reaches the lock, not the X window"
+		else
+			echo "    X keys: $_k -> $(lines_matching \
+			    "$XWORK/app.log" '^KEY '), lock keys: $_l ->" \
+			    "$(lines_matching "$XWORK/lock.log" '^KEY ')"
+			fail "after the tooltip a key reaches the lock, not the X window"
+		fi
+		exec 3>&- 4>&-
+	fi
+	leg_stop "$XKBD" "$XLOCK" "$XAPP" "$XWM"
+	rm -rf "$XWORK"
 fi
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────

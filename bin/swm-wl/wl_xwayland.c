@@ -536,10 +536,14 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 
 	/*
 	 * Override-redirect: not in any lists.
-	 * Restore keyboard to the previously focused managed window.
+	 * Restore keyboard to the previously focused managed window --
+	 * never while locked: the keyboard is the lock screen's, and a
+	 * tooltip closing under the lock would hand it, and the password
+	 * typed next, to the window behind (as the map side, above, is
+	 * gated the same way).
 	 */
 	if (ww->w.ws == NULL) {
-		if (s->focus != NULL) {
+		if (!session_locked() && s->focus != NULL) {
 			struct wl_win		*fw = WL_WIN(s->focus);
 			struct wlr_keyboard	*kb;
 			struct wlr_surface	*surf;
