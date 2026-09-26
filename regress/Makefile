@@ -47,7 +47,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys
+TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
@@ -280,6 +280,9 @@ $(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession
 
 $(B)/test_count: test_count.c ../kernel/count.c ../kernel/count.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_count.c ../kernel/count.c
+
+$(B)/test_media_key: test_media_key.c ../scripts/appliance/media-init | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_media_key.c
 
 $(B)/test_modules: test_modules.c ../kernel/modules.c ../kernel/modules.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_modules.c ../kernel/modules.c
@@ -524,6 +527,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running install guard test (through the binary) ==="
 	@sh test_install_guard.sh
+	@echo ""
+	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
+	@$(B)/test_media_key
 	@echo ""
 	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
 	@sh test_plan_gen.sh

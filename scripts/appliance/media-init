@@ -27,10 +27,10 @@
 #
 # What refuses before anything is written comes back to the wizard;
 # Ctrl-C before then leaves a shell, and the wizard again after it.  A
-# success says so and reboots, once the media is out (the proof, handed
-# in, powers off: its harness reads that); a failure after the disk was
-# touched says so and never reboots into what it half wrote: it leaves a
-# shell.
+# success says so, and Esc reboots (the media out) or Enter powers off
+# (the proof, handed in, powers off: its harness reads that); a failure
+# after the disk was touched says so and never reboots into what it half
+# wrote: it leaves a shell.
 # PID 1 never exits (that is a panic).
 
 PATH=/opt/scrotwmos/bin:/usr/bin:/usr/sbin:/bin:/sbin
@@ -79,6 +79,25 @@ off() {
 # On metal, after a success: the media is out, the machine boots the disk.
 reboot_now() {
 	exec /opt/scrotwmos/bin/reboot
+}
+
+# One key off the screen, not a line: its byte, in hex.  What was typed
+# before the question (a stray Enter or Esc in a long install) is thrown
+# away first.  An Esc is "1b" only alone: an arrow, a function key or an
+# Alt chord sends more bytes behind it inside a tenth of a second, and is
+# "1b+".  The tty is raw for this only; "" if it cannot be read.
+key() {
+	stty -icanon -echo min 0 time 0 < "$TTY" 2>/dev/null
+	dd bs=64 < "$TTY" > /dev/null 2>&1
+	stty min 1 time 0 < "$TTY" 2>/dev/null
+	_k=$(dd bs=1 count=1 < "$TTY" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+	if [ "$_k" = 1b ]; then
+		stty min 0 time 1 < "$TTY" 2>/dev/null
+		[ -z "$(dd bs=16 count=1 < "$TTY" 2>/dev/null | od -An -tx1)" ] ||
+		    _k=1b+
+	fi
+	stty sane < "$TTY" 2>/dev/null
+	echo "$_k"
 }
 
 # The power button powers the machine off, at any time: its input
@@ -324,9 +343,16 @@ while :; do
 		_rc=$(cat /run/rc)
 		case $_rc in
 		0)	say "INSTALL OK: remove the install media;" \
-			    "press Enter to reboot"
-			read -r _ < "$TTY"
-			reboot_now ;;
+			    "Esc to reboot, Enter to power off"
+			while :; do
+				case $(key) in
+				1b)	reboot_now ;;
+				0d | 0a) off ;;
+				'')	sleep 1 ;;	# not readable: do not spin
+				esac
+				printf '\033[0;32m    %s\n' \
+				    "Esc to reboot, Enter to power off" > "$TTY"
+			done ;;
 		"$NOTHING")
 			tell "refused: nothing was written (exit $_rc)"
 			enter "refused (above): nothing was written. " \
