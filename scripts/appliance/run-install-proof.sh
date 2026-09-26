@@ -43,7 +43,7 @@
 #        KEEP_DISK=1  keep the target disk; its path is said at the end
 #        DISK_GB its size (default 16)
 #        MIRROR the repo the installer fetches the worlds' packages from
-#               (default https://repo-default.voidlinux.org/current)
+#               (default the installer's, repo-fastly.voidlinux.org)
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
