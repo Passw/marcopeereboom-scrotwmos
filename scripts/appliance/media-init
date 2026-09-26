@@ -232,7 +232,9 @@ for _f in /proc/sys/net/ipv6/conf/all/disable_ipv6 \
 done
 ip link set lo up
 mkdir -p /run/probe/var/db/xbps/keys
-cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/
+# No repo key: stop, or xbps would trust the mirror's own.
+cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/ ||
+    failed "no repo key on the media"
 while :; do
 	say_open "network: asking for an address (wired only)"
 	dhcpcd -4 -1 -p -w -t 60 >> "$LOG" 2>&1

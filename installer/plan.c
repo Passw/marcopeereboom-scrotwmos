@@ -287,12 +287,15 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 	/*
 	 * Seed the repo signing keys into the target before installing,
-	 * or xbps-install -y still stops to ask about trusting them.
+	 * or xbps-install -y still stops to ask about trusting them.  No key
+	 * copied stops the install (the glob left as it is fails the cp):
+	 * xbps would otherwise trust whatever key the mirror serves.
 	 */
 	step_cmd(p, "make the xbps key directory", NULL,
 	    "mkdir", "-p", keydir, (char *)NULL);
 	step_cmd(p, "seed the repo signing keys", NULL,
-	    "cp", "-a", "/var/db/xbps/keys/.", keydir, (char *)NULL);
+	    "sh", "-c", KEYS_SEED_SCRIPT, "seed", "/var/db/xbps/keys", keydir,
+	    (char *)NULL);
 
 	/*
 	 * Two things this firewall pins.  (1) Firmware-less: a qemu/virtio guest

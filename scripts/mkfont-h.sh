@@ -36,7 +36,8 @@ SIZES="12 14 16 18 20 22 24 28 32"
 CACHE=$(mktemp -d /var/tmp/swmfont.XXXXXX)
 trap 'rm -rf "$CACHE"' EXIT INT TERM HUP
 install -d "$CACHE/var/db/xbps/keys"
-cp /var/db/xbps/keys/*.plist "$CACHE/var/db/xbps/keys/" 2>/dev/null || true
+cp /var/db/xbps/keys/*.plist "$CACHE/var/db/xbps/keys/" ||
+    { echo "mkfont-h: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 XBPS_ARCH=x86_64-musl xbps-install -y -S -r "$CACHE" -c "$CACHE/pkgs" -D \
     -R "$MMIRROR" -R "$MMIRROR/nonfree" terminus-font >/dev/null
 _ter=$(ls "$CACHE"/pkgs/terminus-font-*.xbps 2>/dev/null | head -1)

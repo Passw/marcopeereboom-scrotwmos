@@ -68,7 +68,8 @@ rm -rf "$OUT"; mkdir -p "$OUT" "$CACHE"
 
 # Trust the Void repo keys (foreign-root install: an empty target has none).
 install -d "$OUT/var/db/xbps/keys"
-cp /var/db/xbps/keys/*.plist "$OUT/var/db/xbps/keys/" 2>/dev/null || true
+cp /var/db/xbps/keys/*.plist "$OUT/var/db/xbps/keys/" ||
+    { echo "mk-dom0-base: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 
 # Keep firmware out: useless under qemu/virtio and ~700M.
 install -d "$OUT/etc/xbps.d"

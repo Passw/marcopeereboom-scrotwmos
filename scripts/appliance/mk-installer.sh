@@ -74,7 +74,8 @@ trap cleanup EXIT INT TERM HUP
 
 echo "mk-installer: live rootfs -> $LIVE"
 install -d "$LIVE/var/db/xbps/keys"
-cp /var/db/xbps/keys/*.plist "$LIVE/var/db/xbps/keys/" 2>/dev/null || true
+cp /var/db/xbps/keys/*.plist "$LIVE/var/db/xbps/keys/" ||
+    { echo "mk-installer: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 
 # Keep the fat out even if a dependency would pull it: firmware is ~1.2G of
 # driver blobs (linux-firmware-network alone is 438M) that a qemu/virtio guest
@@ -191,7 +192,9 @@ install -d "$LIVE/repo"
 # holds the transaction db.  Then index it as a local repo.  The closure is
 # the TARGET's arch ($TARGET_ARCH) from the target mirror, not the host's.
 _dry=$(mktemp -d /var/tmp/swm-dry.XXXXXX)
-install -d "$_dry/var/db/xbps/keys"; cp /var/db/xbps/keys/*.plist "$_dry/var/db/xbps/keys/" 2>/dev/null || true
+install -d "$_dry/var/db/xbps/keys"
+cp /var/db/xbps/keys/*.plist "$_dry/var/db/xbps/keys/" ||
+    { echo "mk-installer: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 firmware_firewall "$_dry"
 # Kernel pinned to 7.2 (not the LTS `linux`/linux6.18), matching plan.c's
 # target firewall + explicit linux7.2, so the offline target install resolves.

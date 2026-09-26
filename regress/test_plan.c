@@ -26,6 +26,7 @@
 #include "installer/install.h"
 
 #include <err.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -294,6 +295,44 @@ main(void)
 		check(i_mesp >= 0 && i_mkefi >= 0 && i_mkefi < i_mesp &&
 		    i_mesp < i_xbps,
 		    "the ESP is made and mounted before the base install");
+	}
+
+	/*
+	 * The repo keys are seeded before the base install, and no key
+	 * stops it: the step's script, run on an empty key directory,
+	 * fails and copies nothing; run on one key, it copies it.
+	 */
+	{
+		char		 src[] = "/tmp/keys-src.XXXXXX";
+		char		 dst[] = "/tmp/keys-dst.XXXXXX";
+		char		 cmd[512], f[128];
+		size_t		 k;
+		int		 i_seed = -1, fd, e1 = -1, e2 = -1;
+
+		for (k = 0; k < p.n; k++)
+			if (p.step[k].kind == STEP_CMD &&
+			    strcmp(p.step[k].argv[0], "sh") == 0 &&
+			    p.step[k].argv[2] != NULL &&
+			    strcmp(p.step[k].argv[2], KEYS_SEED_SCRIPT) == 0)
+				i_seed = (int)k;
+		check(i_seed >= 0 && i_seed < i_xbps,
+		    "the repo keys are seeded before the base install");
+		if (mkdtemp(src) != NULL && mkdtemp(dst) != NULL) {
+			(void)snprintf(cmd, sizeof(cmd), "sh -c '%s' seed %s %s "
+			    "2>/dev/null", KEYS_SEED_SCRIPT, src, dst);
+			e1 = system(cmd);
+			(void)snprintf(f, sizeof(f), "%s/void.plist", src);
+			if ((fd = open(f, O_WRONLY | O_CREAT, 0644)) >= 0)
+				(void)close(fd);
+			e2 = system(cmd);
+			(void)snprintf(f, sizeof(f), "%s/void.plist", dst);
+			check(e1 != 0 && e2 == 0 && access(f, F_OK) == 0,
+			    "no repo key stops the seeding; one key is copied");
+			(void)snprintf(cmd, sizeof(cmd), "rm -rf %s %s", src,
+			    dst);
+			(void)system(cmd);
+		} else
+			check(0, "no repo key stops the seeding (mkdtemp)");
 	}
 
 	/* The resolved package manifest is captured (reproducibility). */

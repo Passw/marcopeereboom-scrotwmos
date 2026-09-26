@@ -148,6 +148,13 @@ const char	*answer_pkgset_packages(const char *name);
  */
 #define INSTALL_REPO_DEFAULT	"https://repo-fastly.voidlinux.org/current"
 #define INSTALL_REPO_DEFAULT_MUSL	INSTALL_REPO_DEFAULT "/musl"
+
+/*
+ * The repo signing keys from $1 into $2: every *.plist, or the script fails
+ * (an empty $1 leaves the glob as it is, and cp refuses it).  plan.c's
+ * target install runs it; the test runs it on an empty directory.
+ */
+#define KEYS_SEED_SCRIPT	"set -eu; cp \"$1\"/*.plist \"$2\"/"
 int	install_musl(int dom0, size_t nworld);
 
 /*

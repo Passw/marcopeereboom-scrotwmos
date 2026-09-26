@@ -63,7 +63,8 @@ python3 sed tar wayland-protocols which xz"
 
 echo "mk-musl-root: musl toolchain root -> $MUSLROOT"
 install -d "$MUSLROOT/var/db/xbps/keys"
-cp /var/db/xbps/keys/*.plist "$MUSLROOT/var/db/xbps/keys/" 2>/dev/null || true
+cp /var/db/xbps/keys/*.plist "$MUSLROOT/var/db/xbps/keys/" ||
+    { echo "mk-musl-root: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 # shellcheck disable=SC2086
 XBPS_ARCH=x86_64-musl xbps-install -y -S -r "$MUSLROOT" \
     -R "$MMIRROR" -R "$MMIRROR/nonfree" $PKGS

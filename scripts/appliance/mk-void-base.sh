@@ -43,7 +43,8 @@ mount -t xfs -o loop "$OUT_IMG" "$MNT"
 # Pre-seed the Void RSA repo keys (the build host's) so xbps trusts the repo
 # without an interactive "import this public key?" prompt.
 install -d "$MNT/var/db/xbps/keys"
-cp /var/db/xbps/keys/*.plist "$MNT/var/db/xbps/keys/" 2>/dev/null || true
+cp /var/db/xbps/keys/*.plist "$MNT/var/db/xbps/keys/" ||
+    { echo "mk-void-base: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 
 # Prefer the mirror; fall back to the local cache for anything it can't fetch.
 xbps-rindex -a "$CACHE"/*.xbps >/dev/null 2>&1 || true

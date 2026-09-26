@@ -126,7 +126,8 @@ MMIRROR=$MIRROR/musl
 # under $CACHE (not root-owned /var/db/xbps) and uses only the musl repos we
 # name (not the host's glibc default repos).
 install -d "$CACHE/var/db/xbps/keys"
-cp /var/db/xbps/keys/*.plist "$CACHE/var/db/xbps/keys/" 2>/dev/null || true
+cp /var/db/xbps/keys/*.plist "$CACHE/var/db/xbps/keys/" ||
+    { echo "mk-scrotwmos-pkg: no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves" >&2; exit 1; }
 XBPS_ARCH=$ARCH xbps-install -y -S -r "$CACHE" -c "$CACHE/pkgs" -D \
     -R "$MMIRROR" -R "$MMIRROR/nonfree" terminus-font >/dev/null ||
     { echo "mk-scrotwmos-pkg: could not fetch terminus-font" >&2; exit 1; }

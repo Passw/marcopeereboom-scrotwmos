@@ -161,11 +161,11 @@ void_check() {
 }
 
 void_fresh() {
-	# Copy host xbps signing keys so the target can verify packages.
-	if ls /var/db/xbps/keys/*.plist >/dev/null 2>&1; then
-		mkdir -p "$TARGET/var/db/xbps/keys"
-		cp /var/db/xbps/keys/*.plist "$TARGET/var/db/xbps/keys/"
-	fi
+	# Copy host xbps signing keys so the target can verify packages;
+	# without one xbps -y would take whatever key the mirror serves.
+	mkdir -p "$TARGET/var/db/xbps/keys"
+	cp /var/db/xbps/keys/*.plist "$TARGET/var/db/xbps/keys/" ||
+	    die "no repo key copied from /var/db/xbps/keys: xbps would trust whatever key the mirror serves"
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y base-container
 }
