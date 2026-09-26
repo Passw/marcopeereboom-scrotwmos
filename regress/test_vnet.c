@@ -59,6 +59,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RAM_SIZE	(1ULL << 20)
@@ -72,6 +73,9 @@
 #define WRAP_CHAINS	65536			/* one trip around a uint16 index */
 #define PARK_FRAMES	128			/* <= QNUM: avail cannot overrun the ring */
 #define PARK_FLEN	1024			/* big enough that a few fill the tap */
+#define SPIN_WINDOW_MS	200			/* an idle wait, measured */
+#define SPIN_CPU_MS	20			/* a spin fills the window */
+#define DRAIN_QUIET_MS	100			/* a wire this quiet is empty */
 
 /*
  * Guest layout: a 16 KiB block of rings per queue, buffers above.  A
@@ -128,6 +132,19 @@ fatal_handler(int sig)
 {
 	(void)signal(sig, SIG_DFL);
 	(void)raise(sig);
+}
+
+/* The process's CPU time, io thread included, over an idle ms wait. */
+static long
+cpu_ms_over(int ms)
+{
+	struct timespec	a, b;
+
+	(void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a);
+	(void)poll(NULL, 0, ms);
+	(void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &b);
+	return ((b.tv_sec - a.tv_sec) * 1000 +
+	    (b.tv_nsec - a.tv_nsec) / 1000000);
 }
 
 /* --- register block, as the driver touches it --------------------------- */
@@ -338,6 +355,37 @@ peer_drained(int fd)
 		(void)poll(NULL, 0, 1);
 	}
 	return (0);
+}
+
+/*
+ * Read the wire until it has been quiet for a while, or the device hung
+ * up; the frames read.
+ */
+static int
+peer_drain(int fd)
+{
+	static uint8_t	buf[FMAX + 64];
+	struct pollfd	pfd;
+	int		n = 0;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	for (;;) {
+		pfd.revents = 0;
+		if (poll(&pfd, 1, DRAIN_QUIET_MS) <= 0)
+			return (n);
+		switch (recv(fd, buf, sizeof(buf), MSG_DONTWAIT)) {
+		case -1:
+			if (errno == EAGAIN)
+				continue;
+			return (n);
+		case 0:
+			return (n);	/* the device hung up */
+		default:
+			n++;
+			break;
+		}
+	}
 }
 
 /* --- rx and tx as the driver drives them --------------------------------- */
@@ -924,6 +972,32 @@ test_tx_parked(void)
 	while (peer_recv(peer, got, sizeof(got)) > 0)
 		continue;
 	CHECK(!WEDGED, "tx: a tx-queue READY over a parked chain is clean");
+
+	/*
+	 * A guest that clears DRIVER_OK over a parked chain: the chain
+	 * waits for the queue to be live again, and the io thread does not
+	 * spin on a POLLOUT it may not serve.
+	 */
+	dev_stop();
+	peer = dev_start(2048);
+	driver_up();
+	for (i = 0; i < PARK_FRAMES; i++)
+		tx_frame((uint16_t)i, frame, PARK_FLEN);
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_FEATURES_OK);
+	(void)peer_drain(peer);
+	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS && !WEDGED,
+	    "tx: a parked chain on a queue not live does not spin");
+	/* DRIVER_OK again, no kick: the status write wakes the io thread. */
+	reg_write(R_STATUS, STATUS_LIVE);
+	for (i = 0; i < WAIT_MS && used_idx(VNET_TXQ) != avail_idx[VNET_TXQ];
+	    i++) {
+		while (recv(peer, got, sizeof(got), MSG_DONTWAIT) > 0)
+			continue;
+		(void)poll(NULL, 0, 1);
+	}
+	CHECK(used_idx(VNET_TXQ) == avail_idx[VNET_TXQ] && !WEDGED,
+	    "tx: DRIVER_OK again resumes the parked backlog, no kick");
 	dev_stop();
 }
 
@@ -932,7 +1006,8 @@ test_tx_parked(void)
 static void
 test_tap_gone(void)
 {
-	int	peer, i;
+	static const uint8_t	big[PARK_FLEN];
+	int			peer, i;
 
 	/*
 	 * A hang-up before the driver is up: the rx queue is not live, so
@@ -946,6 +1021,21 @@ test_tap_gone(void)
 		(void)poll(NULL, 0, 1);
 	CHECK(vmm_halt == 0 && !WEDGED,
 	    "tap: a hang-up before the driver is up is clean");
+	dev_stop();
+
+	/*
+	 * The link drops under a parked chain: the chain and those behind
+	 * it return, as frames to an unplugged NIC vanish, so the guest's
+	 * tx never waits for a POLLOUT that will not come.
+	 */
+	peer = dev_start(2048);
+	driver_up();
+	for (i = 0; i < PARK_FRAMES; i++)
+		tx_frame((uint16_t)i, big, PARK_FLEN);
+	(void)close(peer);
+	peer_fd = -1;
+	CHECK(wait_used(VNET_TXQ, avail_idx[VNET_TXQ]) && !WEDGED,
+	    "tap: a hang-up returns the parked chain and the backlog");
 	dev_stop();
 
 	/* EOF on the tap with the driver up: the io thread reaps it. */

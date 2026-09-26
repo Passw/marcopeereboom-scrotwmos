@@ -175,15 +175,21 @@ wedge(struct vm *vm, const char *what)
 	vq_wedge(vm, &vn.status, "virtio-net", what);
 }
 
+static void	tx_drain(struct vm *);
+
 /*
  * The link is down: the tap errored, hung up, or reached EOF.  Only the
  * io thread runs this, so it is the one closer.  A staged rx frame goes
- * with it; the guest keeps running with a dead cable.  Mutex held.
+ * with it; a parked tx chain and the chains behind it return, as frames
+ * to an unplugged NIC vanish, so the guest's tx does not stall waiting
+ * for a POLLOUT that never comes.  The guest keeps running with a dead
+ * cable.  Mutex held.
  */
 static void
-tap_gone(void)
+tap_gone(struct vm *vm)
 {
 	close_fd(&vn.tap_fd);
+	tx_drain(vm);		/* a parked chain and its followers return */
 	vn.rx_len = 0;
 	io_wake();
 }
@@ -365,7 +371,8 @@ tx_write(void)
  * Guest to host.  Serve tx chains to the tap, at most one ring's worth
  * per pass.  A frame the tap cannot take yet parks in tx_buf and the io
  * thread finishes it on POLLOUT.  Runs on the vcpu thread from the
- * notify exit and on the io thread from POLLOUT.  Mutex held.
+ * notify exit, and on the io thread from POLLOUT and when the link
+ * drops (tap_gone).  Mutex held.
  */
 static void
 tx_drain(struct vm *vm)
@@ -543,7 +550,7 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 		break;
 	case R_STATUS:
 		status_write(v);
-		io_wake();	/* the rx queue may have come alive */
+		io_wake();	/* a queue may have come alive */
 		break;
 	case R_QUEUE_NUM:
 	case R_QUEUE_READY:
@@ -670,7 +677,7 @@ io_tap(struct vm *vm, const struct pollfd *pfd)
 	if (!gone && (pfd->revents & POLLOUT))
 		tx_drain(vm);
 	if (gone)
-		tap_gone();
+		tap_gone(vm);
 	pthread_mutex_unlock(&vn.mtx);
 }
 
@@ -696,7 +703,7 @@ io_thread(void *arg)
 			break;
 		}
 		if (vn.tap_err) {
-			tap_gone();
+			tap_gone(vm);
 			pthread_mutex_unlock(&vn.mtx);
 			continue;	/* tap_fd is -1 now: the next pass ends */
 		}
@@ -704,7 +711,11 @@ io_thread(void *arg)
 		pfd[1].events = 0;
 		if (vn.rx_len == 0 && vq_live(&vn.q[VNET_RXQ], vn.status))
 			pfd[1].events |= POLLIN;
-		if (vn.txp.active)
+		/*
+		 * A parked chain is served only on a live queue, or a guest
+		 * that clears DRIVER_OK over one spins this thread.
+		 */
+		if (vn.txp.active && vq_live(&vn.q[VNET_TXQ], vn.status))
 			pfd[1].events |= POLLOUT;
 		pthread_mutex_unlock(&vn.mtx);
 
