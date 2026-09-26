@@ -144,8 +144,9 @@ unsigned long	appliance_esp_mib(const struct appliance *a);
  * installer lays down: an old install's keys.wrap and sealed disk key.
  * appliance_parts proves each new partition the held disk's and where the
  * layout puts it -- before any is written -- and zeroes the ESP.
- * appliance_laydown, in a mount namespace of its own: every image sized to
- * swmdata (thin), the ESP mounted, provision, then the stub at
+ * appliance_laydown, in a mount namespace of its own, private (nothing it
+ * mounts reaches the host, or outlives the installer): every image sized
+ * to swmdata (thin), the ESP mounted, provision, then the stub at
  * \EFI\BOOT\BOOTX64.EFI -- last, and removed again on any failure, so a
  * failed install never boots -- the ESP unmounted and its device flushed.
  * Each 0, or -1 with the reason on stderr.

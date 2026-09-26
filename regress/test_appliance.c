@@ -89,6 +89,9 @@
  *     not cover it, and nothing past it is touched (the control); the new
  *     ESP is zeroed whole; on a 4Kn disk the partitions lie where proved;
  *     a table not the layout's is refused before anything is written;
+ *   - killed while its fill runs, started from a stand-in host whose / is
+ *     shared: its mounts (the ESP, swmdata, the image) never reach that
+ *     host, and go with it -- what it mapped then closes, the ESP is free;
  *   - no log holds a password; no mapping, mount or loop device is left,
  *     counted against the start.
  */
@@ -110,6 +113,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <pty.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -614,17 +618,18 @@ absent(const char *rel)
 }
 
 /*
- * Run av with its output to dir/<log>, SWM_RELEASE and SWM_FILL set to
- * dir/<release> and dir/<fill> when named, unset when not; its exit
- * status, or -1.
+ * Start av with its output to dir/<log>, SWM_RELEASE and SWM_FILL set to
+ * dir/<release> and dir/<fill> when named, unset when not; in a process
+ * group of its own when group (set by both sides of the fork, so it holds
+ * whichever runs first).  Its pid, or -1.
  */
-static int
-run_log(const char *log, const char *release, const char *fill,
-    char *const av[])
+static pid_t
+spawn_log(const char *log, const char *release, const char *fill,
+    char *const av[], int group)
 {
 	char	r[512], f[512], l[512];
 	pid_t	pid;
-	int	st, fd;
+	int	fd;
 
 	at(log, l, sizeof(l));
 	if (release != NULL)
@@ -632,6 +637,8 @@ run_log(const char *log, const char *release, const char *fill,
 	if (fill != NULL)
 		at(fill, f, sizeof(f));
 	if ((pid = fork()) == 0) {
+		if (group && setpgid(0, 0) != 0)
+			_exit(127);
 		if ((fd = open(l, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
 			_exit(127);
 		(void)dup2(fd, STDOUT_FILENO);
@@ -645,7 +652,28 @@ run_log(const char *log, const char *release, const char *fill,
 		execv(av[0], av);
 		_exit(127);
 	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+	if (pid < 0)
+		return (-1);
+	/* EACCES: it has exec'd, so its own setpgid ran. */
+	if (group && setpgid(pid, pid) != 0 && errno != EACCES) {
+		warn("setpgid");
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, NULL, 0);
+		return (-1);
+	}
+	return (pid);
+}
+
+/* spawn_log's av, waited for: its exit status, or -1. */
+static int
+run_log(const char *log, const char *release, const char *fill,
+    char *const av[])
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = spawn_log(log, release, fill, av, 0)) < 0 ||
+	    waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
 		return (-1);
 	return (WEXITSTATUS(st));
 }
@@ -1102,6 +1130,176 @@ loops_on(const char *s)
 			found = 1;
 	(void)pclose(f);
 	return (found);
+}
+
+/* A mount point provision makes: PROVISION_MNT_TEMPLATE, filled in. */
+typedef char	prov_mnt[sizeof(PROVISION_MNT_TEMPLATE)];
+/* Mount points recorded, at most: an install holds two (swmdata, an image). */
+#define MNT_MAX		8
+/* The wait for an install to reach its fill, in tenths of a second. */
+#define HOLD_TRIES	3000
+
+static int
+is_prov_mnt(const char *s)
+{
+	size_t	stem;
+
+	stem = strcspn(PROVISION_MNT_TEMPLATE, "X");
+	return (strlen(s) == sizeof(prov_mnt) - 1 &&
+	    strncmp(s, PROVISION_MNT_TEMPLATE, stem) == 0);
+}
+
+/*
+ * The mounts in pid's namespace, by its /proc/<pid>/mountinfo: into *nmnt
+ * those at a mount point provision makes (field 5), the first max of them
+ * recorded into pts; into *nesp those of the device esp (the source, past
+ * the " - ").  0, or -1 if unread.
+ */
+static int
+mounts_of(pid_t pid, const char *esp, int *nmnt, int *nesp, prov_mnt *pts,
+    int max)
+{
+	FILE	*f;
+	char	 path[64], pt[256], src[256], *line = NULL, *s;
+	size_t	 cap = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/%ld/mountinfo", (long)pid);
+	if ((f = fopen(path, "r")) == NULL)
+		return (-1);
+	*nmnt = *nesp = 0;
+	while (getline(&line, &cap, f) > 0) {
+		if (sscanf(line, "%*s %*s %*s %*s %255s", pt) == 1 &&
+		    is_prov_mnt(pt)) {
+			if (*nmnt < max)
+				memcpy(pts[*nmnt], pt, sizeof(pts[0]));
+			(*nmnt)++;
+		}
+		if ((s = strstr(line, " - ")) != NULL &&
+		    sscanf(s + 3, "%*s %255s", src) == 1 &&
+		    strcmp(src, esp) == 0)
+			(*nesp)++;
+	}
+	free(line);
+	(void)fclose(f);
+	return (0);
+}
+
+/*
+ * The stand-in host, in a child of this test: a mount namespace whose / is
+ * shared all the way down, as a systemd host's is, in peer groups of its
+ * own (made private first: nothing reaches the real host).  From it, av
+ * (swmtool install) in a process group of its own, its fill stand-in
+ * touching ready, then holding its image.  Once it holds: none of the
+ * installer's mounts is in this namespace -- a lay-down that took no
+ * namespace of its own, or left its mounts shared, puts them here -- and
+ * the installer's own table shows them (the check can see a mount at all).
+ * To wfd, its pid, then the mount points recorded from its table, one a
+ * line; then its group is killed.  0 when all of that held; -1.
+ */
+static int
+standin_host(char *const av[], const char *log, const char *esp,
+    const char *ready, int wfd)
+{
+	prov_mnt	pts[MNT_MAX];
+	pid_t		pid;
+	int		i, st, tries, gone = 0, ok = 0;
+	int		here = -1, hesp = -1, its = -1, iesp = -1;
+
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) != 0) {
+		warn("the stand-in host's namespace");
+		return (-1);
+	}
+	if ((pid = spawn_log(log, "rel", "fill-hold", av, 1)) < 0)
+		return (-1);
+	(void)dprintf(wfd, "%ld\n", (long)pid);
+	for (tries = 0; tries < HOLD_TRIES && access(ready, F_OK) != 0;
+	    tries++) {
+		if (waitpid(pid, &st, WNOHANG) == pid) {
+			gone = 1;
+			break;
+		}
+		(void)usleep(100000);
+	}
+	if (!gone && access(ready, F_OK) == 0 &&
+	    mounts_of(getpid(), esp, &here, &hesp, NULL, 0) == 0 &&
+	    mounts_of(pid, esp, &its, &iesp, pts, MNT_MAX) == 0) {
+		for (i = 0; i < its && i < MNT_MAX; i++)
+			(void)dprintf(wfd, "%s\n", pts[i]);
+		ok = here == 0 && hesp == 0 && its > 0 && iesp > 0;
+	}
+	if (!ok)
+		printf("\n    %s here %d (the ESP %d), the installer's %d "
+		    "(the ESP %d)\n", gone ? "gone before its fill;" : "",
+		    here, hesp, its, iesp);
+	(void)kill(-pid, SIGKILL);
+	if (!gone)
+		(void)waitpid(pid, NULL, 0);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * Close pid's provision mappings (swmimg-<pid>-<idx>, swmdata-<pid>:
+ * provision.c's names) still there; how many there were, or -1.
+ */
+static int
+close_maps_of(pid_t pid)
+{
+	DIR		*d;
+	struct dirent	*de;
+	char		 img[32], data[32], cmd[320];
+	int		 n = 0;
+
+	(void)snprintf(img, sizeof(img), "swmimg-%ld-", (long)pid);
+	(void)snprintf(data, sizeof(data), "swmdata-%ld", (long)pid);
+	if ((d = opendir("/dev/mapper")) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, img, strlen(img)) != 0 &&
+		    strcmp(de->d_name, data) != 0)
+			continue;
+		n++;
+		(void)snprintf(cmd, sizeof(cmd), "cryptsetup close '%s' "
+		    ">/dev/null 2>&1", de->d_name);
+		(void)system(cmd);
+	}
+	(void)closedir(d);
+	return (n);
+}
+
+/*
+ * What the install killed halfway (pid) left, cleaned: a killed provision
+ * closes nothing, so its mappings are closed here -- one closes only once
+ * no mount, in any namespace, holds it -- and the ESP is free (no mount
+ * holds it either); tried a while.  Then its mount points, exactly those
+ * recorded, never a glob: an rmdir detaches another namespace's mount on
+ * it.  1 when all of it went.
+ */
+static int
+killed_left(pid_t pid, const char *esp, prov_mnt *pts, int npts)
+{
+	int	i, fd, tries, n = -1, free_esp = 0, ok;
+
+	for (tries = 0; tries < 50; tries++) {
+		n = close_maps_of(pid);
+		if ((fd = open(esp, O_RDONLY | O_EXCL | O_CLOEXEC)) >= 0) {
+			(void)close(fd);
+			free_esp = 1;
+		}
+		if (n == 0 && free_esp)
+			break;
+		(void)usleep(100000);
+	}
+	if (!(ok = n == 0 && free_esp))
+		printf("\n    left: %d mapping(s), the ESP %s\n", n,
+		    free_esp ? "free" : "held");
+	for (i = 0; i < npts; i++)
+		if (rmdir(pts[i]) != 0) {
+			printf("\n    rmdir %s: %s\n", pts[i], strerror(errno));
+			ok = 0;
+		}
+	return (ok);
 }
 
 int
@@ -2338,6 +2536,12 @@ main(int argc, char **argv)
 		at("fill-bad", q, sizeof(q));
 		puts_to(q, "#!/bin/sh\n[ \"$2\" = root ] && exit 1\nexit 0\n",
 		    0755);
+		/* fill-hold: says it runs, then holds its image till killed. */
+		at("hold.ready", p, sizeof(p));
+		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "touch '%s' && exec sleep 600\n", p);
+		at("fill-hold", q, sizeof(q));
+		puts_to(q, buf, 0755);
 
 		/* Each refusal before the disk leaves it zeros. */
 		TEST("refused before the disk: the disk is left as it was");
@@ -2738,12 +2942,80 @@ main(int argc, char **argv)
 		else
 			FAILM(buf);
 
+		/*
+		 * The install killed while its fill runs, from a stand-in
+		 * host with shared propagation (standin_host): the lay-down's
+		 * namespace, private all the way down, keeps the ESP, swmdata
+		 * and the image from its parent, and they go with it -- what
+		 * it mapped then closes, the ESP is free.
+		 */
+		TEST("killed halfway: the installer's mounts never reach its "
+		    "parent, and go with it");
+		ok = loop_disk("d8.img", 512, dev, sizeof(dev)) == 0;
+		if (ok) {
+			prov_mnt	 pts[MNT_MAX];
+			char		 a[512], pass[512], *av[8];
+			char		*line = NULL;
+			size_t		 cap = 0;
+			FILE		*f;
+			pid_t		 host, pid = -1;
+			int		 fds[2], st, npts = 0, left = 0;
+
+			answer_at("hk.conf", "us", dev, "UTC", REPO,
+			    "allow_hotplug = yes\nswap = none\n");
+			at("hk.conf", a, sizeof(a));
+			at("pw", pass, sizeof(pass));
+			at("hold.ready", q, sizeof(q));
+			(void)snprintf(p, sizeof(p), "%sp1", dev);
+			av[0] = swmtool;
+			av[1] = w_install;
+			av[2] = w_batch;
+			av[3] = w_passwords;
+			av[4] = pass;
+			av[5] = a;
+			av[6] = NULL;
+			(void)fflush(stdout);
+			if (pipe2(fds, O_CLOEXEC) != 0)
+				err(1, "pipe2");
+			if ((host = fork()) == -1)
+				err(1, "fork");
+			if (host == 0) {
+				(void)close(fds[0]);
+				st = standin_host(av, "l10", p, q, fds[1]);
+				(void)fflush(stdout);
+				_exit(st == 0 ? 0 : 1);
+			}
+			(void)close(fds[1]);
+			if ((f = fdopen(fds[0], "r")) == NULL)
+				err(1, "fdopen");
+			if (getline(&line, &cap, f) > 0)
+				pid = (pid_t)strtol(line, NULL, 10);
+			while (getline(&line, &cap, f) > 0) {
+				line[strcspn(line, "\n")] = '\0';
+				if (npts < MNT_MAX && is_prov_mnt(line))
+					(void)snprintf(pts[npts++],
+					    sizeof(pts[0]), "%s", line);
+			}
+			free(line);
+			(void)fclose(f);
+			ok = waitpid(host, &st, 0) == host && WIFEXITED(st) &&
+			    WEXITSTATUS(st) == 0;
+			if (pid > 0)
+				left = killed_left(pid, p, pts, npts);
+			ok = ok && left && npts > 0;
+			loop_free(dev);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("its mounts reached its parent, or stayed");
+
 		TEST("no log holds a password");
 		ok = 1;
 		{
 			static const char *const	logs[] = { "l0", "l1",
 			    "l2", "l3", "l3h", "l4", "l5", "l6", "l7", "l8",
-			    "l9" };
+			    "l9", "l10" };
 
 			for (k = 0; k < (int)(sizeof(logs) /
 			    sizeof(logs[0])); k++)

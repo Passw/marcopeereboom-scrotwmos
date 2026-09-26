@@ -911,8 +911,11 @@ appliance_laydown(void *arg)
 		return (-1);
 	}
 	/*
-	 * A mount namespace of the lay-down's own: the ESP, swmdata and each
-	 * image mount here and nowhere else.
+	 * A mount namespace of the lay-down's own, private all the way down:
+	 * the ESP, swmdata and each image mount here and nowhere else.  None
+	 * propagates to a host whose / is shared, and one left by an install
+	 * killed halfway goes with it.  provision, and the fills it forks,
+	 * mount in it: it is the only one they have.
 	 */
 	if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
