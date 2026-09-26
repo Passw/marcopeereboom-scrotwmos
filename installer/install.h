@@ -274,12 +274,21 @@ int	plan_execute(struct plan *plan);
  * Run one STEP_CMD step: fork, exec argv with envp, and reap.  argv[0] is
  * resolved from INSTALL_EXEC_PATH, never from an inherited PATH.  The
  * child's stdin is the step's input on a pipe (else /dev/null), its stdout
- * goes to outpath when set, and every descriptor above stderr is closed
- * before exec.  The caller ignores SIGPIPE (a child that exits before
- * reading its input).  0 on a clean exit(0), -1 otherwise (on stderr).
+ * goes to outpath when set, its stdout (no outpath) and stderr to the
+ * tools' log when exec_log set one, and every descriptor above stderr is
+ * closed before exec.  The caller ignores SIGPIPE (a child that exits
+ * before reading its input).  0 on a clean exit(0), -1 otherwise (on
+ * stderr).
  */
 #define INSTALL_EXEC_PATH	"/usr/sbin:/usr/bin:/sbin:/bin"
 int	run_cmd(const struct step *s, char *const envp[]);
+/*
+ * From here on every tool run_cmd starts -- a plan's, run_tool's -- writes
+ * its stdout and stderr to fd, the log swmtool install --log opened (a
+ * step's outpath keeps its stdout); -1, the caller's, as before.  The
+ * caller's own output does not move.
+ */
+void	exec_log(int fd);
 /*
  * Run one tool now, outside a plan: argv (no shell), fed input on stdin
  * when non-NULL, with the fixed PATH and nothing else in its environment.

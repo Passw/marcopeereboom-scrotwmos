@@ -19,9 +19,10 @@
  * Hand-built plans exercise the four things the executor must get right:
  * a write step lands the file with its mode, a command step's exit
  * status is honoured, a failing step stops the run so nothing after it
- * runs, and a command is fed its input on stdin.  The commands here are
- * /bin/sh one-liners -- test scaffolding, not the product, which never
- * shells out.  The run sits under a watchdog.
+ * runs, and a command is fed its input on stdin; and, with the tools' log
+ * set, a tool writes there and not on the caller's screen.  The commands
+ * here are /bin/sh one-liners -- test scaffolding, not the product, which
+ * never shells out.  The run sits under a watchdog.
  */
 
 #include "installer/install.h"
@@ -130,6 +131,48 @@ put(const char *path, const char *s)
 	if ((f = fopen(path, "w")) == NULL || fputs(s, f) == EOF ||
 	    fclose(f) != 0)
 		err(1, "%s", path);
+}
+
+/*
+ * Run p (or, p NULL, the tool argv through run_tool) with this process's
+ * stdout and stderr on the file at path, as swmtool's screen; its return.
+ */
+static int
+caught_run(struct plan *p, const char *const argv[], const char *path)
+{
+	int	fd, o1, o2, rc;
+
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 ||
+	    (o1 = dup(STDOUT_FILENO)) < 0 || (o2 = dup(STDERR_FILENO)) < 0 ||
+	    dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0)
+		err(1, "caught_run: %s", path);
+	rc = p != NULL ? plan_execute(p) : run_tool("a tool", argv, NULL);
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	if (dup2(o1, STDOUT_FILENO) < 0 || dup2(o2, STDERR_FILENO) < 0)
+		err(1, "caught_run: back");
+	(void)close(o1);
+	(void)close(o2);
+	(void)close(fd);
+	return (rc);
+}
+
+/* Does the file at path hold want? */
+static int
+file_has(const char *path, const char *want)
+{
+	char	buf[1024];
+	FILE	*f;
+	size_t	n;
+
+	if ((f = fopen(path, "r")) == NULL)
+		return (0);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	(void)fclose(f);
+	buf[n] = '\0';
+	return (strstr(buf, want) != NULL);
 }
 
 static int
@@ -339,6 +382,71 @@ sigdone:
 	    "a step that is not clean does (the control)");
 	plan_free(&p);
 	(void)unsetenv("SWM_CANARY");
+
+	/*
+	 * The tools' log (exec_log): a tool's stdout and stderr go to it,
+	 * not to the caller's, and the caller's own step line stays on its
+	 * stderr; a step with an outpath keeps its stdout there, and its
+	 * stderr goes to the log; a tool run outside a plan (run_tool, as a
+	 * fill is) goes to the log too.  Unset, the tool shares the
+	 * caller's again, and the log gets nothing more.
+	 */
+	{
+		const char *const	tool[] = { "sh", "-c",
+		    "echo fill-out; echo fill-err >&2", NULL };
+		char			logp[64], scr[64];
+		int			lfd;
+
+		(void)snprintf(logp, sizeof(logp), "%s/tools.log", dir);
+		(void)snprintf(scr, sizeof(scr), "%s/screen", dir);
+		if ((lfd = open(logp, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC,
+		    0600)) < 0)
+			err(1, "%s", logp);
+		exec_log(lfd);
+
+		memset(&p, 0, sizeof(p));
+		add_cmd(&p, "a tool that talks", NULL, "sh", "-c",
+		    "echo tool-out; echo tool-err >&2", (char *)NULL);
+		check(caught_run(&p, NULL, scr) == 0 &&
+		    file_has(logp, "tool-out\n") &&
+		    file_has(logp, "tool-err\n") &&
+		    file_has(scr, "[1/1] a tool that talks\n") &&
+		    !file_has(scr, "tool-out") && !file_has(scr, "tool-err"),
+		    "with the log, a tool's stdout and stderr go to it, not "
+		    "the screen");
+		plan_free(&p);
+
+		memset(&p, 0, sizeof(p));
+		add_cmd(&p, "a captured tool", NULL, "sh", "-c",
+		    "echo cap-out; echo cap-err >&2", (char *)NULL);
+		if ((p.step[0].outpath = strdup(sink)) == NULL)
+			err(1, "strdup");
+		check(caught_run(&p, NULL, scr) == 0 &&
+		    file_is(sink, "cap-out\n") && file_has(logp, "cap-err\n") &&
+		    !file_has(logp, "cap-out") && !file_has(scr, "cap-"),
+		    "an outpath step keeps its stdout; its stderr to the log");
+		plan_free(&p);
+
+		check(caught_run(NULL, tool, scr) == 0 &&
+		    file_has(logp, "fill-out\nfill-err\n") &&
+		    !file_has(scr, "fill-"),
+		    "a tool outside a plan (run_tool) writes to the log too");
+
+		exec_log(-1);
+		(void)close(lfd);
+		memset(&p, 0, sizeof(p));
+		add_cmd(&p, "no log", NULL, "sh", "-c",
+		    "echo free-out; echo free-err >&2", (char *)NULL);
+		check(caught_run(&p, NULL, scr) == 0 &&
+		    file_has(scr, "free-out\n") &&
+		    file_has(scr, "free-err\n") &&
+		    !file_has(logp, "free-"),
+		    "with no log, a tool writes to the caller's stdout and "
+		    "stderr");
+		plan_free(&p);
+		(void)unlink(logp);
+		(void)unlink(scr);
+	}
 
 	/* copy_file: never over what is there, never through a link. */
 	{

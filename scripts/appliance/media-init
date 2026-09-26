@@ -120,7 +120,8 @@ failed() {
 	stty sane < "$TTY" 2>/dev/null
 	say "INSTALL FAILED: $*"
 	say "nothing boots from a failed install (see $LOG)"
-	say "again: swmtool install --allow-real-disk --force /run/plan"
+	say "again: swmtool install --allow-real-disk --force --log $LOG" \
+	    "/run/plan"
 	say "or: poweroff, halt, reboot -- or the power button"
 	while :; do
 		setsid -c sh -i < "$TTY" > "$TTY" 2>&1
@@ -261,7 +262,7 @@ if [ -n "$PROOF" ]; then
 	    failed "a plan by fw_cfg but no passwords file"
 	( umask 077; cat "$FW/swmplan/raw" > /run/plan )
 	say "the plan and the passwords came by fw_cfg (a test)"
-	"$SWMTOOL" install --batch --allow-real-disk \
+	"$SWMTOOL" install --batch --allow-real-disk --log "$LOG" \
 	    --passwords "$FW/swmpass/raw" /run/plan >> "$LOG" 2>&1
 	_rc=$?
 	if [ "$_rc" -ne 0 ]; then
@@ -273,7 +274,9 @@ if [ -n "$PROOF" ]; then
 fi
 
 # Metal: the wizard on the first console, the disk confirmed by name;
-# the install's words to the screen and the log both.
+# swmtool's own words (its steps, its questions) to the screen and the
+# log both, the tools' to the log only (--log): the second console has
+# everything.  tee passes a prompt with no newline through at once.
 # The first time, the wizard goes on under the page and the network's
 # line, nothing cleared: read at leisure.  Again, the screen is redrawn.
 # Until the disk is confirmed nothing is written, and Ctrl-C stops the
@@ -303,7 +306,8 @@ while :; do
 		    exit "$NOTCONFIRMED"
 		trap "" INT QUIT
 		: > /run/rc
-		{ swmtool install --allow-real-disk --force /run/plan 2>&1
+		{ swmtool install --allow-real-disk --force --log "$LOG" \
+		      /run/plan 2>&1
 		  echo $? > /run/rc; } | tee -a "$LOG"
 	' < "$TTY" > "$TTY" 2>&1
 	_rc=$?

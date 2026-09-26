@@ -699,7 +699,9 @@ usage(void)
 	    "       swmtool plan [-o <file>]\n"
 	    "       swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
 	    "                       [--passphrase-file <file>]\n"
-	    "                       [--passwords <file>] [--batch] <answer-file>\n"
+	    "                       [--passwords <file>] [--batch]\n"
+	    "                       [--log <file>]\n"
+	    "                       <answer-file>\n"
 	    "       swmtool fill root <repo> <agent> <session> <sets>\n"
 	    "                         <home|nohome> <mnt>\n"
 	    "       swmtool fill home <uid> <mnt>\n");

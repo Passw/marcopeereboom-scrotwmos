@@ -23,7 +23,10 @@
 # written (INSTALL_EXIT_UNWRITTEN) -- a bad answer, a static address, the
 # loop guard, a fixture, the root check, a disk that is not whole or not
 # there, a passphrase missing or short -- and 2 a misuse: no answer, a
-# flag unknown or missing its word, --passwords with no worlds.
+# flag unknown or missing its word (--log too), --passwords with no
+# worlds.  A --log that cannot be opened is refused before anything (3,
+# as a passphrase file that cannot be read: the command line is well
+# formed; the file is not there to write).
 #
 # usage: sh test_install_guard.sh [swmtool]
 
@@ -33,7 +36,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=17
+PLAN=20
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -130,6 +133,29 @@ rc=$?
 { [ $rc -eq 2 ] && echo "$out" | grep -q "the answer has no worlds"; } \
 	&& pass "--passwords with no worlds is a misuse (exit 2)" \
 	|| fail "--passwords with no worlds exited $rc, not 2" "$out"
+
+# 4a: --log: with no file a misuse (2); a file that cannot be opened is
+#     refused before anything (3) -- a dry run, which otherwise succeeds;
+#     one that can is made 0600, and a dry run runs no tool into it.
+"$SWMTOOL" install -S "$WORK/sys" --dry-run --log > /dev/null 2>&1
+[ $? -eq 2 ] &&
+	pass "--log with no file is a usage error (exit 2)" ||
+	fail "--log with no file was not a usage error"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --log "$WORK/no/such/log" \
+    "$WORK/answer" 2>&1)
+rc=$?
+{ [ $rc -eq 3 ] && echo "$out" | grep -q -- "--log $WORK/no/such/log" &&
+    ! echo "$out" | grep -q "partition the disk"; } &&
+	pass "a --log that cannot be opened is refused before anything (3)" ||
+	fail "an unopenable --log exited $rc, not 3" "$out"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --log \
+    "$WORK/tools.log" "$WORK/answer" 2>&1)
+rc=$?
+{ [ $rc -eq 0 ] && echo "$out" | grep -q "partition the disk" &&
+    [ "$(stat -c %a "$WORK/tools.log")" = 600 ] &&
+    [ ! -s "$WORK/tools.log" ]; } &&
+	pass "--log is made 0600; a dry run's plan is not in it" ||
+	fail "--log was not made 0600, or took the plan (rc $rc)" "$out"
 
 # 4b: an answer that does not parse, or names what no install lays down,
 #     is refused before anything: 3.

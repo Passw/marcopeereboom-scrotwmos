@@ -78,7 +78,9 @@
  *     no keys.wrap and no stub on the ESP, and no mapping;
  *   - swap_fill = no: partition 2 is made, and a mark on the disk there
  *     before the install is there after it;
- *   - the install, run under a 077 umask (the test hooks said aloud): the
+ *   - the install, run under a 077 umask (the test hooks said aloud) with
+ *     --log: each fill's stdout and stderr are in that log, 0600, and not
+ *     in swmtool's own output, which has its steps and "filling" lines; the
  *     stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2,
  *     filled; each slot's credential unwraps its world's master and opens
  *     its sealed config, whose hostname is the answer's and whose image is
@@ -688,17 +690,18 @@ static char	swmtool[1024];
 /* swmtool's words, as execv's argv takes them. */
 static char	w_install[] = "install", w_batch[] = "--batch",
 		w_force[] = "--force", w_passwords[] = "--passwords",
-		w_dry[] = "--dry-run", w_sys[] = "-S";
+		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log";
 
 /*
- * Run swmtool install --batch [--force] --passwords <pw> <answer> with
- * SWM_RELEASE and SWM_FILL set, its output to dir/<log>; its exit status.
+ * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
+ * <answer> with SWM_RELEASE and SWM_FILL set, its own output to dir/<log>;
+ * its exit status.
  */
 static int
-install(const char *answer, const char *pw, const char *release,
-    const char *fill, const char *log, int force)
+install_log(const char *answer, const char *pw, const char *release,
+    const char *fill, const char *log, int force, const char *tools)
 {
-	char	 a[512], p[512], *av[8];
+	char	 a[512], p[512], t[512], *av[10];
 	size_t	 n = 0;
 
 	at(answer, a, sizeof(a));
@@ -710,9 +713,22 @@ install(const char *answer, const char *pw, const char *release,
 		av[n++] = w_force;
 	av[n++] = w_passwords;
 	av[n++] = p;
+	if (tools != NULL) {
+		at(tools, t, sizeof(t));
+		av[n++] = w_log;
+		av[n++] = t;
+	}
 	av[n++] = a;
 	av[n] = NULL;
 	return (run_log(log, release, fill, av));
+}
+
+/* install_log with no --log: every tool's output in dir/<log> too. */
+static int
+install(const char *answer, const char *pw, const char *release,
+    const char *fill, const char *log, int force)
+{
+	return (install_log(answer, pw, release, fill, log, force, NULL));
 }
 
 /* Does dir/<log> hold want?  Said when it does not, if loud. */
@@ -2591,10 +2607,12 @@ main(int argc, char **argv)
 		 * The fill stand-in: a root gets its world's name, sets and
 		 * home word as a mark (no mirror here) and the directories
 		 * the packages script makes first, as it makes them; a home
-		 * the real fill; fill-bad's root fails.
+		 * the real fill; fill-bad's root fails.  Each says a word
+		 * on its stdout and one on its stderr, as a fill's xbps does.
 		 */
 		at("fill", fill, sizeof(fill));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "echo fill-said-this; echo fill-warned-this >&2\n"
 		    "case $2 in\n"
 		    "root) mkdir -p \"$8/var/db/xbps/keys\" &&\n"
 		    "    echo \"$5 $6 $7\" > \"$8/mark\" &&\n"
@@ -2735,8 +2753,8 @@ main(int argc, char **argv)
 			    "allow_hotplug = yes\nswap = 512M\n");
 			/* The modes it lays are its own, not its caller's. */
 			om = umask(077);
-			ok = install("i.conf", "pw", "rel", "fill", "l5", 0) ==
-			    0;
+			ok = install_log("i.conf", "pw", "rel", "fill", "l5",
+			    0, "t5") == 0;
 			(void)umask(om);
 			ok = ok && no_mappers() &&
 			    logged("l5", "SWM_RELEASE: a test hook") &&
@@ -2754,6 +2772,25 @@ main(int argc, char **argv)
 			loop_free(dev);
 			goto done;
 		}
+
+		/*
+		 * --log: every tool's words (the fills', here) are in the
+		 * log, 0600, and not on swmtool's own output, which keeps its
+		 * steps and its "filling" lines.
+		 */
+		TEST("--log: the tools' output in it, the steps on the screen");
+		at("t5", log, sizeof(log));
+		ok = stat(log, &sb) == 0 && (sb.st_mode & 07777) == 0600 &&
+		    logged("t5", "fill-said-this\n") &&
+		    logged("t5", "fill-warned-this\n") &&
+		    !logged_quiet("l5", "fill-said-this") &&
+		    !logged_quiet("l5", "fill-warned-this") &&
+		    logged("l5", "[4/5] the ESP vfat, swap filled") &&
+		    logged("l5", "filling ab.a (1 of 6)");
+		if (ok)
+			PASS();
+		else
+			FAILM("a tool's words on the screen, or not logged");
 
 		TEST("swap: partition 2, 512 MiB, filled with ciphertext");
 		(void)snprintf(q, sizeof(q), "%sp2", dev);
@@ -3127,8 +3164,8 @@ main(int argc, char **argv)
 		ok = 1;
 		{
 			static const char *const	logs[] = { "l0", "l1",
-			    "l2", "l3", "l3h", "l4", "l4n", "l5", "l6", "l7",
-			    "l8", "l9", "l10" };
+			    "l2", "l3", "l3h", "l4", "l4n", "l5", "t5", "l6",
+			    "l7", "l8", "l9", "l10" };
 
 			for (k = 0; k < (int)(sizeof(logs) /
 			    sizeof(logs[0])); k++)

@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 
 #include <err.h>
+#include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
 #include <stdint.h>
@@ -100,6 +101,7 @@ install_usage(void)
 	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk] "
 	    "[--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
+	    "                       [--log <file>: the tools' output]\n"
 	    "                       [-S <block dir, a fixture: never runs>]\n"
 	    "                       <answer-file>\n"
 	    "exit: 0 installed, 1 failed once the disk was written, 2 a misuse,\n"
@@ -198,13 +200,13 @@ cmd_install(int argc, char **argv)
 	struct appliance	 app;
 	struct plan		 plan;
 	const char		*bits, *target, *passfile = NULL, *sysroot = NULL;
-	const char		*wpassfile = NULL;
+	const char		*wpassfile = NULL, *logpath = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 encrypt, have_plan = 0, worlds;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
-	int			 diskfd = -1;
+	int			 diskfd = -1, logfd = -1;
 	unsigned long long	 diskseq = 0;
 
 	memset(&app, 0, sizeof(app));
@@ -240,6 +242,13 @@ cmd_install(int argc, char **argv)
 				return (2);
 			}
 			wpassfile = argv[++i];
+		} else if (strcmp(argv[i], "--log") == 0) {
+			/* The tools' output: this file, not the screen. */
+			if (i + 1 >= argc) {
+				install_usage();
+				return (2);
+			}
+			logpath = argv[++i];
 		} else if (strcmp(argv[i], "-S") == 0) {
 			/* A fixture sysfs, for the tests: never executes. */
 			if (i + 1 >= argc) {
@@ -297,6 +306,20 @@ cmd_install(int argc, char **argv)
 	    ans.nworld)) {
 		if (setenv("XBPS_ARCH", "x86_64-musl", 1) != 0)
 			warn("setenv XBPS_ARCH");
+	}
+
+	/*
+	 * The tools' output to the log, opened once, here, and appended to:
+	 * swmtool's own lines and questions stay on its stdout and stderr.
+	 * One that cannot be opened refuses the install before the disk.
+	 */
+	if (logpath != NULL) {
+		if ((logfd = open(logpath, O_WRONLY | O_APPEND | O_CREAT |
+		    O_CLOEXEC, 0600)) < 0) {
+			warn("--log %s", logpath);
+			goto out;
+		}
+		exec_log(logfd);
 	}
 
 	/*
@@ -495,6 +518,10 @@ out:
 	free(luks_uuid);
 	if (diskfd >= 0)
 		(void)close(diskfd);	/* the disk, held to here */
+	if (logfd >= 0) {
+		exec_log(-1);
+		(void)close(logfd);
+	}
 	appliance_free(&app);	/* wipes the world passwords */
 	answer_free(&ans);
 	return (rc);
