@@ -25,7 +25,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 
-PLAN=54
+PLAN=56
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -955,6 +955,68 @@ fi
 kill "$LWM" 2> /dev/null || true
 wait "$LWM" 2> /dev/null || true
 rm -rf "$LWORK"
+
+# ── Test 9h: a locker that unlocks leaves the compositor running ────
+#
+# wlroots destroys an ext-session-lock itself once its unlock signal
+# returns.  Destroying it again from the handler tripped wlroots'
+# listener assertion and took the compositor down on every clean
+# unlock, and first told the client "finished", which means the lock
+# was refused.  9f's locker never unlocks, so nothing saw it.
+echo ""
+echo "--- test 9h: a locker that unlocks leaves the compositor running ---"
+
+UWORK=$(mktemp -d /tmp/swmunlk.XXXXXX)
+cat > "$UWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+EOF2
+WLR_BACKENDS=headless \
+WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+XDG_RUNTIME_DIR="$UWORK" \
+"$SWM_WL" -f "$UWORK/swm.conf" > "$UWORK/wm.log" 2>&1 &
+UWM=$!
+USOCK=""
+wait_for_log "$UWORK/wm.log" 'Running on Wayland display' 100 &&
+    USOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+    "$UWORK/wm.log" | head -1)
+if [ -z "$USOCK" ] || [ ! -S "$UWORK/$USOCK" ]; then
+	tail -5 "$UWORK/wm.log" | sed 's/^/    /'
+	fail "a locker unlocks and is told unlocked, not refused"
+	fail "the compositor outlives a clean unlock"
+else
+	# Bounded, and allowed to fail: on the bug this leg looks for the
+	# compositor dies under the client, and set -e would end the suite
+	# before the assertion that says so.
+	env -u DISPLAY WAYLAND_DISPLAY="$USOCK" XDG_RUNTIME_DIR="$UWORK" \
+	    timeout 20 "$LOCK_CLIENT" -u -d 1500 > "$UWORK/lock.log" 2>&1 ||
+	    true
+	if grep -q '^LOCKED' "$UWORK/lock.log" &&
+	    grep -q '^UNLOCKED' "$UWORK/lock.log" &&
+	    ! grep -q '^FINISHED' "$UWORK/lock.log"; then
+		pass "a locker unlocks and is told unlocked, not refused"
+	else
+		sed 's/^/    /' "$UWORK/lock.log" | tail -4
+		fail "a locker unlocks and is told unlocked, not refused"
+	fi
+	# Alive, answering: a second client can still connect and lock.
+	env -u DISPLAY WAYLAND_DISPLAY="$USOCK" XDG_RUNTIME_DIR="$UWORK" \
+	    timeout 20 "$LOCK_CLIENT" -u -d 500 > "$UWORK/lock2.log" 2>&1 ||
+	    true
+	if kill -0 "$UWM" 2> /dev/null &&
+	    grep -q '^LOCKED' "$UWORK/lock2.log" &&
+	    ! grep -q 'Assertion' "$UWORK/wm.log"; then
+		pass "the compositor outlives a clean unlock"
+	else
+		grep -E 'Assertion|Segmentation' "$UWORK/wm.log" |
+		    sed 's/^/    /'
+		fail "the compositor outlives a clean unlock"
+	fi
+fi
+kill "$UWM" 2> /dev/null || true
+wait "$UWM" 2> /dev/null || true
+rm -rf "$UWORK"
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────
 #

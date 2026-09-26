@@ -572,9 +572,13 @@ lock_unlock_handler(struct wl_listener *listener, void *data)
 
 	lock_show_normal();
 
+	/*
+	 * wlroots destroys the lock itself once this signal returns
+	 * (lock_handle_unlock_and_destroy); destroying it here, mid-emit,
+	 * trips its listener assertion, frees it twice and tells the
+	 * client "finished", which means the lock was refused.
+	 */
 	lock_remove_per_lock_listeners();
-
-	wlr_session_lock_v1_destroy(current_lock);
 	current_lock = NULL;
 
 	/* Restore normal stacking and focus. */

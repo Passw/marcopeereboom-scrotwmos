@@ -24,9 +24,16 @@
  * to nobody, and a lock screen that cannot be typed into is a locked
  * out user.  Nothing else in the suite locks, so nothing else can see
  * that happen.
+ *
+ * The pointer the same way: PTR_ENTER, PTR_LEAVE, BUTTON N press|release
+ * and AXIS, so a test can tell a click the lock screen got from one that
+ * went to a window behind it.  With -u it unlocks when its time is up
+ * and says UNLOCKED once the compositor has answered; without, it
+ * leaves as a crashed locker does and the session stays locked.
  */
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +49,23 @@ static struct wl_seat			*wl_seat;
 static struct ext_session_lock_manager_v1 *lock_mgr;
 static struct ext_session_lock_v1	*lock_obj;
 static struct wl_output			*output;
+static struct wl_pointer		*ptr;	/* while the seat has one */
 static int				 finished;
+
+static void	say(const char *, ...) __attribute__((format(printf, 1, 2)));
+
+/* One line on stdout, flushed: the test reads it as it comes. */
+static void
+say(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	putchar('\n');
+	fflush(stdout);
+}
 
 static int
 create_shm_file(size_t size)
@@ -103,8 +126,7 @@ kb_enter(void *d, struct wl_keyboard *k, uint32_t serial,
     struct wl_surface *surf, struct wl_array *keys)
 {
 	(void)d; (void)k; (void)serial; (void)surf; (void)keys;
-	printf("KBD_ENTER\n");
-	fflush(stdout);
+	say("KBD_ENTER");
 }
 
 static void
@@ -112,8 +134,7 @@ kb_leave(void *d, struct wl_keyboard *k, uint32_t serial,
     struct wl_surface *surf)
 {
 	(void)d; (void)k; (void)serial; (void)surf;
-	printf("KBD_LEAVE\n");
-	fflush(stdout);
+	say("KBD_LEAVE");
 }
 
 static void
@@ -121,8 +142,7 @@ kb_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t,
     uint32_t key, uint32_t state)
 {
 	(void)d; (void)k; (void)serial; (void)t; (void)state;
-	printf("KEY %u\n", key);
-	fflush(stdout);
+	say("KEY %u", key);
 }
 
 static void
@@ -164,6 +184,113 @@ lock_surface_configure(void *data, struct ext_session_lock_surface_v1 *ls,
 	wl_surface_commit(surf);
 }
 
+static void
+ptr_enter(void *d, struct wl_pointer *p, uint32_t serial,
+    struct wl_surface *surf, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)p; (void)serial; (void)surf; (void)x; (void)y;
+	say("PTR_ENTER");
+}
+
+static void
+ptr_leave(void *d, struct wl_pointer *p, uint32_t serial,
+    struct wl_surface *surf)
+{
+	(void)d; (void)p; (void)serial; (void)surf;
+	say("PTR_LEAVE");
+}
+
+static void
+ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x,
+    wl_fixed_t y)
+{
+	(void)d; (void)p; (void)t; (void)x; (void)y;
+}
+
+static void
+ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
+    uint32_t button, uint32_t state)
+{
+	(void)d; (void)p; (void)serial; (void)t;
+	say("BUTTON %u %s", button,
+	    state == WL_POINTER_BUTTON_STATE_PRESSED ? "press" : "release");
+}
+
+static void
+ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis,
+    wl_fixed_t value)
+{
+	(void)d; (void)p; (void)t;
+	say("AXIS %u %d", axis, wl_fixed_to_int(value));
+}
+
+/* The seat is bound at version 5: every event it can send needs one. */
+static void
+ptr_frame(void *d, struct wl_pointer *p)
+{
+	(void)d; (void)p;
+}
+
+static void
+ptr_axis_source(void *d, struct wl_pointer *p, uint32_t source)
+{
+	(void)d; (void)p; (void)source;
+}
+
+static void
+ptr_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis)
+{
+	(void)d; (void)p; (void)t; (void)axis;
+}
+
+static void
+ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t axis,
+    int32_t discrete)
+{
+	(void)d; (void)p; (void)axis; (void)discrete;
+}
+
+static const struct wl_pointer_listener ptr_listener = {
+	.enter = ptr_enter,
+	.leave = ptr_leave,
+	.motion = ptr_motion,
+	.button = ptr_button,
+	.axis = ptr_axis,
+	.frame = ptr_frame,
+	.axis_source = ptr_axis_source,
+	.axis_stop = ptr_axis_stop,
+	.axis_discrete = ptr_axis_discrete,
+};
+
+/*
+ * The pointer is taken when the seat says it has one, not at start:
+ * a pointer asked for while the seat has none is inert, and a test's
+ * virtual pointer comes and goes with each command it runs.
+ */
+static void
+seat_caps(void *d, struct wl_seat *s, uint32_t caps)
+{
+	(void)d;
+	if ((caps & WL_SEAT_CAPABILITY_POINTER) && ptr == NULL) {
+		ptr = wl_seat_get_pointer(s);
+		wl_pointer_add_listener(ptr, &ptr_listener, NULL);
+	} else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && ptr != NULL) {
+		wl_pointer_release(ptr);
+		ptr = NULL;
+	}
+}
+
+static void
+seat_name(void *d, struct wl_seat *s, const char *name)
+{
+	(void)d; (void)s; (void)name;
+}
+
+static const struct wl_seat_listener seat_listener = {
+	.capabilities = seat_caps,
+	.name = seat_name,
+};
+
 static const struct ext_session_lock_surface_v1_listener lock_surface_listener = {
 	.configure = lock_surface_configure,
 };
@@ -172,16 +299,14 @@ static void
 lock_locked(void *data, struct ext_session_lock_v1 *l)
 {
 	(void)data; (void)l;
-	printf("LOCKED\n");
-	fflush(stdout);
+	say("LOCKED");
 }
 
 static void
 lock_finished(void *data, struct ext_session_lock_v1 *l)
 {
 	(void)data; (void)l;
-	printf("FINISHED\n");
-	fflush(stdout);
+	say("FINISHED");
 	finished = 1;
 }
 
@@ -233,14 +358,18 @@ main(int argc, char *argv[])
 	struct ext_session_lock_surface_v1	*lock_surface;
 	struct wl_keyboard			*kb;
 	int					 duration_ms = 8000, ch;
+	int					 unlock = 0;
 
-	while ((ch = getopt(argc, argv, "d:")) != -1) {
+	while ((ch = getopt(argc, argv, "d:u")) != -1) {
 		switch (ch) {
 		case 'd':
 			duration_ms = atoi(optarg);
 			break;
+		case 'u':
+			unlock = 1;
+			break;
 		default:
-			fprintf(stderr, "usage: wl_lock_client [-d ms]\n");
+			fprintf(stderr, "usage: wl_lock_client [-u] [-d ms]\n");
 			return (1);
 		}
 	}
@@ -265,6 +394,7 @@ main(int argc, char *argv[])
 		kb = wl_seat_get_keyboard(wl_seat);
 		if (kb != NULL)
 			wl_keyboard_add_listener(kb, &kb_listener, NULL);
+		wl_seat_add_listener(wl_seat, &seat_listener, NULL);
 	}
 
 	lock_obj = ext_session_lock_manager_v1_lock(lock_mgr);
@@ -291,6 +421,12 @@ main(int argc, char *argv[])
 			wl_display_dispatch_pending(display);
 	}
 
+	if (unlock && !finished) {
+		ext_session_lock_v1_unlock_and_destroy(lock_obj);
+		/* Only an answer says it took: a dead compositor says none. */
+		if (wl_display_roundtrip(display) != -1)
+			say("UNLOCKED");
+	}
 	wl_display_disconnect(display);
 	return (0);
 }

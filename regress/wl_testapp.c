@@ -41,7 +41,7 @@
  *   READY / MAPPED WxH / CONFIGURED WxH [flags] / COMMITTED WxH
  *   TRANSIENT_CONFIGURED WxH / TRANSIENT_MAPPED WxH
  *   FOCUS_IN / FOCUS_OUT / KEY press|release NAME code=N mods=M
- *   POINTER_ENTER / POINTER_LEAVE / BUTTON N press|release
+ *   POINTER_ENTER / POINTER_LEAVE / BUTTON N press|release / AXIS A V
  *   CLOSED / OK cmd / ERR reason / DONE
  *
  * Corner markers (24px): TL red, TR green, BL blue, BR white.
@@ -456,8 +456,7 @@ ptr_axis(void *data, struct wl_pointer *p, uint32_t time,
 	(void)data;
 	(void)p;
 	(void)time;
-	(void)axis;
-	(void)value;
+	emit("AXIS %u %d", axis, wl_fixed_to_int(value));
 }
 
 static void
