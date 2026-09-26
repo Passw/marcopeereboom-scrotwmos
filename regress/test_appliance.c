@@ -56,8 +56,9 @@
  *   - the plan: the old partition 1 shredded (C), the GPT (a script that
  *     writes nothing else), the partitions proved and the ESP zeroed (C),
  *     the ESP vfat and swap filled (a script whose mapping closes however
- *     it ends, run with stand-in tools), the lay-down (C); the scripts in
- *     a clean environment;
+ *     it ends, run with stand-in tools and the plan's arguments), or,
+ *     swap_fill = no, the swap partition made and nothing filled or
+ *     opened, the lay-down (C); the scripts in a clean environment;
  *   - a root's own files, laid under its root fd (under the umask the
  *     install gives each fill, 022): the locale, the fonts, foot, the
  *     resolver file (a link there kept), the root 0755, .old_root, the
@@ -75,6 +76,8 @@
  *     as it was, zeros;
  *   - a fill that fails exits 1, the disk written (not zeros), and leaves
  *     no keys.wrap and no stub on the ESP, and no mapping;
+ *   - swap_fill = no: partition 2 is made, and a mark on the disk there
+ *     before the install is there after it;
  *   - the install, run under a 077 umask (the test hooks said aloud): the
  *     stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2,
  *     filled; each slot's credential unwraps its world's master and opens
@@ -1016,6 +1019,9 @@ zeros_at(const char *path, off_t off)
 #define OLD_MARK	(1400 * MIB)
 /* Where a mark lies inside the new ESP, past what mkfs.vfat writes. */
 #define ESP_MARK	(512 * MIB)
+/* Where partition 2 starts (the ESP at its floor), and a mark inside it. */
+#define P2_AT		((1 + APPLIANCE_ESP_MIN_MIB) * MIB)
+#define SWAP_MARK	(256 * MIB)
 
 /*
  * An old install on a new loop disk dir/<name>: a GPT whose partition 1
@@ -1657,8 +1663,10 @@ main(int argc, char **argv)
 		struct appliance_disk	 d = b.app.layout;
 		struct appliance_calls	 c;
 		struct plan		 plan;
+		struct built		 nb;
 		char *const		*av, *const *fv;
 		char			 p2[] = FAKE_DISK "p2";
+		int			 planned;
 
 		c.shred = appliance_shred;
 		c.parts = appliance_parts;
@@ -1701,8 +1709,36 @@ main(int argc, char **argv)
 		    strstr(fv[2], "trap 'cryptsetup close") != NULL &&
 		    strstr(fv[2], "sfdisk") == NULL &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
-		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL;
+		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL &&
+		    strcmp(plan.step[3].desc, "the ESP vfat, swap filled") == 0;
 		plan_free(&plan);
+		/*
+		 * swap_fill = no, from the answer: the GPT still makes the
+		 * swap partition; the format names none to fill, and says so.
+		 */
+		memset(&nb, 0, sizeof(nb));
+		nb.answer = "nf.conf";
+		nb.release = b.release;
+		nb.disk = b.disk;
+		nb.disk_bytes = b.disk_bytes;
+		nb.ram_bytes = b.ram_bytes;
+		answer_at("nf.conf", "us", FAKE_DISK, "UTC", REPO,
+		    "allow_hotplug = yes\nswap_fill = no\n");
+		planned = ok && d.swap_fill &&
+		    caught(build, &nb, buf, sizeof(buf)) == 0 &&
+		    !nb.app.layout.swap_fill &&
+		    plan_appliance(FAKE_DISK, &nb.app.layout, &c, &plan) == 0;
+		av = planned ? plan.step[1].argv : NULL;
+		fv = planned ? plan.step[3].argv : NULL;
+		ok = planned && strcmp(av[6], "5120") == 0 &&
+		    strcmp(av[8], FAKE_DISK "p2") == 0 &&
+		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
+		    strcmp(fv[5], "-") == 0 && fv[6] == NULL &&
+		    strcmp(plan.step[3].desc,
+		    "the ESP vfat, swap left as it was") == 0;
+		if (planned)
+			plan_free(&plan);
+		unbuild(&nb);
 		/* No swap: no partition for it, swmdata the second. */
 		d.swap_mib = 0;
 		d.swap = NULL;
@@ -1723,16 +1759,21 @@ main(int argc, char **argv)
 		FAILM("the plan's steps are wrong");
 
 	/*
-	 * The format script itself, with stand-in tools on its PATH: the
-	 * swap mapping it opens is closed when the fill fails and when it
-	 * succeeds, and a failure is the script's.
+	 * The format script itself, with stand-in tools on its PATH, each
+	 * saying its arguments to a log, run with the arguments the plan
+	 * gives it.  swap_fill = yes: the swap mapping it opens is closed
+	 * when the fill fails and when it succeeds, and a failure is the
+	 * script's.  swap_fill = no: the ESP made, and no mapping opened.
 	 */
-	TEST("the format script closes its mapping, fill failing or not");
+	TEST("the format script fills as the plan says, and closes");
 	{
 		struct appliance_calls	 c;
 		struct plan		 plan;
+		struct built		 nb;
 		char			 fake[512], sc[512], lg[512];
+		char			 esp[64], swap[64];
 		char			 cmd[2048];
+		const char		*m;
 		uint8_t			*got;
 		size_t			 glen;
 		int			 k, st;
@@ -1742,48 +1783,71 @@ main(int argc, char **argv)
 		c.laydown = appliance_laydown;
 		c.arg = &b.app;
 		c.what = "lay";
-		ok = plan_appliance(FAKE_DISK, &b.app.layout, &c, &plan) == 0;
+		memset(&nb, 0, sizeof(nb));
+		nb.answer = "nf.conf";
+		nb.release = b.release;
+		nb.disk = b.disk;
+		nb.disk_bytes = b.disk_bytes;
+		nb.ram_bytes = b.ram_bytes;
+		ok = caught(build, &nb, buf, sizeof(buf)) == 0;
 		at("fake", fake, sizeof(fake));
 		(void)mkdir(fake, 0755);
 		at("format.sh", sc, sizeof(sc));
 		at("format.log", lg, sizeof(lg));
-		if (ok)
-			puts_to(sc, plan.step[3].argv[2], 0644);
-		plan_free(&plan);
-		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.vfat", fake);
-		puts_to(cmd, "#!/bin/sh\nexit 0\n", 0755);
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
-		    "echo \"$*\" >> '%s'\n"
+		    "echo \"${0##*/} $*\" >> '%s'\n"
 		    "exit 0\n", lg);
+		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.vfat", fake);
+		puts_to(cmd, buf, 0755);
 		(void)snprintf(cmd, sizeof(cmd), "%s/cryptsetup", fake);
 		puts_to(cmd, buf, 0755);
-		for (k = 0; ok && k < 2; k++) {
-			/* k 0: blkdiscard fails; k 1: it succeeds. */
+		for (k = 0; ok && k < 3; k++) {
+			/* k 0: blkdiscard fails; k 1: it succeeds; k 2: no. */
+			ok = plan_appliance(FAKE_DISK, k < 2 ? &b.app.layout :
+			    &nb.app.layout, &c, &plan) == 0;
+			if (ok) {
+				puts_to(sc, plan.step[3].argv[2], 0644);
+				(void)snprintf(esp, sizeof(esp), "%s",
+				    plan.step[3].argv[4]);
+				(void)snprintf(swap, sizeof(swap), "%s",
+				    plan.step[3].argv[5]);
+			}
+			plan_free(&plan);
 			(void)snprintf(cmd, sizeof(cmd), "%s/blkdiscard", fake);
 			puts_to(cmd, k == 0 ? "#!/bin/sh\nexit 1\n" :
 			    "#!/bin/sh\nexit 0\n", 0755);
 			(void)unlink(lg);
 			(void)snprintf(cmd, sizeof(cmd), "env -i "
-			    "PATH='%s:/usr/bin:/bin' sh '%s' /dev/esp "
-			    "/dev/swap >/dev/null 2>&1", fake, sc);
-			st = system(cmd);
+			    "PATH='%s:/usr/bin:/bin' sh '%s' '%s' '%s' "
+			    ">/dev/null 2>&1", fake, sc, esp, swap);
+			st = ok ? system(cmd) : -1;
 			got = slurp(lg, &glen);
-			ok = WIFEXITED(st) &&
+			m = got != NULL ? (char *)got : "";
+			ok = ok && WIFEXITED(st) &&
 			    WEXITSTATUS(st) == (k == 0 ? 1 : 0) &&
-			    got != NULL &&
-			    strncmp((char *)got, "open ", 5) == 0 &&
-			    strstr((char *)got, "/dev/swap swmfill-") != NULL &&
-			    strstr((char *)got, "\nclose swmfill-") != NULL;
+			    strncmp(m, "mkfs.vfat ", 10) == 0 &&
+			    strstr(m, FAKE_DISK "p1\n") != NULL;
+			if (k < 2)
+				ok = ok && strcmp(swap, FAKE_DISK "p2") == 0 &&
+				    strstr(m, "\ncryptsetup open ") != NULL &&
+				    strstr(m, " " FAKE_DISK "p2 swmfill-") !=
+				    NULL &&
+				    strstr(m, "\ncryptsetup close swmfill-") !=
+				    NULL;
+			else
+				ok = ok && strcmp(swap, "-") == 0 &&
+				    strstr(m, "cryptsetup") == NULL;
 			if (!ok)
 				printf("\n    leg %d: status %d, log: %s", k,
 				    st, got != NULL ? (char *)got : "(none)");
 			free(got);
 		}
+		unbuild(&nb);
 	}
 	if (ok)
 		PASS();
 	else
-		FAILM("the mapping stayed open, or the status is wrong");
+		FAILM("a mapping stayed open, a fill was wrong, or the status");
 
 	/* ---- the passwords ---- */
 	TEST("the passwords file is taken, bound by name");
@@ -2619,6 +2683,49 @@ main(int argc, char **argv)
 			FAILM("not 1, the disk zeros, or a keys.wrap, a stub "
 			    "or a mapping stayed");
 
+		/*
+		 * swap_fill = no: partition 2 is made and left as it was --
+		 * a mark written there before the install is there after it
+		 * (the fill fails, after the format step).  The install
+		 * below is the other half: its swap is filled.
+		 */
+		TEST("swap_fill = no: partition 2 made, left as it was");
+		ok = loop_disk("d1n.img", 512, dev, sizeof(dev)) == 0;
+		if (ok) {
+			uint8_t	mk[4096], bk[4096];
+			int	fd;
+
+			memset(mk, 0x5a, sizeof(mk));
+			if ((fd = open(dev, O_RDWR | O_CLOEXEC)) >= 0) {
+				ok = pwrite(fd, mk, sizeof(mk), (off_t)(P2_AT +
+				    SWAP_MARK)) == (ssize_t)sizeof(mk) &&
+				    fsync(fd) == 0;
+				(void)close(fd);
+			} else
+				ok = 0;
+			answer_at("nfr.conf", "us", dev, "UTC", REPO,
+			    "allow_hotplug = yes\nswap = 512M\n"
+			    "swap_fill = no\n");
+			(void)snprintf(q, sizeof(q), "%sp2", dev);
+			ok = ok && install("nfr.conf", "pw", "rel", "fill-bad",
+			    "l4n", 0) == 1 &&
+			    logged("l4n", "swap left as it was") &&
+			    logged("l4n", "fill (image 0) failed") &&
+			    part_bytes(q, &bytes) == 0 && bytes == 512 * MIB &&
+			    (fd = open(q, O_RDONLY | O_CLOEXEC)) >= 0;
+			if (ok) {
+				ok = pread(fd, bk, sizeof(bk),
+				    (off_t)SWAP_MARK) == (ssize_t)sizeof(bk) &&
+				    memcmp(mk, bk, sizeof(mk)) == 0;
+				(void)close(fd);
+			}
+			loop_free(dev);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("the swap was written, or the install failed");
+
 		TEST("swmtool install lays the worlds down on a loop disk");
 		ok = loop_disk("d2.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
@@ -3020,8 +3127,8 @@ main(int argc, char **argv)
 		ok = 1;
 		{
 			static const char *const	logs[] = { "l0", "l1",
-			    "l2", "l3", "l3h", "l4", "l5", "l6", "l7", "l8",
-			    "l9", "l10" };
+			    "l2", "l3", "l3h", "l4", "l4n", "l5", "l6", "l7",
+			    "l8", "l9", "l10" };
 
 			for (k = 0; k < (int)(sizeof(logs) /
 			    sizeof(logs[0])); k++)

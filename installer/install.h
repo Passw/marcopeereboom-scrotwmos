@@ -104,6 +104,9 @@ struct install_answer {
 				   boot, input and NICs alike		*/
 	char	*swap;		/* dom0 with worlds: "auto" (default), "none",
 				   or a size, "8G"/"512M"		*/
+	char	*swap_fill;	/* dom0 with worlds: "yes" (default) fills
+				   the swap with ciphertext; "no" leaves
+				   that part of the disk as it was	*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -216,12 +219,14 @@ int	plan_compute(const struct install_answer *ans, const char *disk,
 
 /*
  * The appliance's disk (a dom0 with worlds): an ESP of esp_mib, a swap
- * partition of swap_mib when there is one (0: none), swmdata the rest,
- * and each one's name, made once here and used everywhere.
+ * partition of swap_mib when there is one (0: none), filled or left as it
+ * was, swmdata the rest, and each one's name, made once here and used
+ * everywhere.
  */
 struct appliance_disk {
 	unsigned long	 esp_mib;
 	unsigned long	 swap_mib;
+	int		 swap_fill;	/* 0: the swap left as it was */
 	char		*esp;		/* partition 1 */
 	char		*swap;		/* partition 2, or NULL */
 	char		*swmdata;	/* partition 3 (2 with no swap) */
@@ -241,10 +246,11 @@ struct appliance_calls {
  * partition 1 (an old install's keys.wrap and sealed disk key: sfdisk and
  * mkfs erase signatures only); one embedded script writes the GPT; c->parts
  * proves each new partition the held disk's, where d puts it, before any
- * is written, and zeroes the ESP; one script makes the ESP vfat and fills
- * swap with ciphertext under a key thrown away; c->laydown lays the rest
- * down (provision, keys.wrap, the stub last).  swmdata is left bare for
- * provision.  plan is zeroed first.  Pure, as plan_compute: 0, or err(3).
+ * is written, and zeroes the ESP; one script makes the ESP vfat and, as
+ * d->swap_fill says, fills swap with ciphertext under a key thrown away;
+ * c->laydown lays the rest down (provision, keys.wrap, the stub last).
+ * swmdata is left bare for provision.  plan is zeroed first.  Pure, as
+ * plan_compute: 0, or err(3).
  */
 int	plan_appliance(const char *disk, const struct appliance_disk *d,
 	    const struct appliance_calls *c, struct plan *plan);

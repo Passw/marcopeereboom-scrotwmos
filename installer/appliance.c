@@ -418,8 +418,9 @@ label_of(const char *name, const char *suffix)
  * The disk's layout, a->layout: the ESP (sized for the slots), swap as the
  * answer says (auto: RAM and a tenth, rounded up to a GiB, at most an
  * eighth of the disk, none under INSTALL_SWAP_MIN_MIB; a size, which the
- * answer's rule holds to that floor), swmdata the rest, which must hold
- * APPLIANCE_SWMDATA_MIN_BYTES; and the partitions' names.  0, or -1.
+ * answer's rule holds to that floor), filled or not as the answer says,
+ * swmdata the rest, which must hold APPLIANCE_SWMDATA_MIN_BYTES; and the
+ * partitions' names.  0, or -1.
  */
 static int
 layout_of(const struct install_answer *ans, const struct appliance_target *t,
@@ -444,6 +445,7 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 	} else
 		swap = strtoull(ans->swap, &end, 10) * (*end == 'G' ? gib : mib);
 	a->layout.swap_mib = (unsigned long)(swap / mib);
+	a->layout.swap_fill = strcmp(ans->swap_fill, "yes") == 0;
 	/* A MiB before the ESP, and one for the backup GPT at the end. */
 	used = 2 * mib + a->layout.esp_mib * mib + swap;
 	if (t->disk_bytes < used + APPLIANCE_SWMDATA_MIN_BYTES) {

@@ -143,9 +143,27 @@ test_worlds(void)
 	    !parses(D W4 "swap = 010G\n"),
 	    "swap: under the floor, no unit, another unit, seven digits, "
 	    "a sign, a leading zero are refused");
-	check(!parses(D "swap = 1G\n") &&
-	    !parses("base = byol\n" D "user = u\nswap = 1G\n"),
-	    "swap: refused for an answer with no worlds");
+#define B	"base = byol\n" D "user = u\npassword_hash = $6$abc$def\n"
+	check(parses(D) && parses(B) && !parses(D "swap = 1G\n") &&
+	    !parses(B "swap = 1G\n"),
+	    "swap: refused for an answer with no worlds (each parses without)");
+	check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
+	    "worlds: swap_fill defaults to yes");
+	answer_free(&ans);
+	check(parse(D W4 "swap_fill = no\n", &ans) == 0 &&
+	    streq(ans.swap_fill, "no"), "swap_fill = no is taken");
+	answer_free(&ans);
+	check(parses(D W4 "swap_fill = yes\n") &&
+	    parses(D W4 "swap = none\nswap_fill = no\n"),
+	    "swap_fill: yes is taken, and no beside no swap");
+	check(!parses(D W4 "swap_fill = \n") &&
+	    !parses(D W4 "swap_fill = 1\n") &&
+	    !parses(D W4 "swap_fill = YES\n") &&
+	    !parses(D W4 "swap_fill = no\nswap_fill = no\n"),
+	    "swap_fill: empty, 1, YES and a second one are refused");
+	check(!parses(D "swap_fill = no\n") && !parses(B "swap_fill = yes\n"),
+	    "swap_fill: refused for an answer with no worlds");
+#undef B
 	check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),
 	    "worlds: a world's keys come in any order");
 	check(!parses(D "world = ab\nworld_users = a,b\n"),

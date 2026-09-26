@@ -641,10 +641,11 @@ static const char	part_script[] =
 	"done\n";
 
 /*
- * The ESP made vfat, and swap filled with ciphertext under a key read from
- * /dev/urandom and never kept, so what is used and what is not look alike;
- * the mapping is closed however the script ends:
- *   <esp> <swap|->
+ * The ESP made vfat, and the swap named filled with ciphertext under a key
+ * read from /dev/urandom and never kept, so what is used and what is not
+ * look alike; the mapping is closed however the script ends.  "-" fills
+ * nothing: there is no swap, or it is left as it was (swap_fill = no):
+ *   <esp> <swap to fill|->
  */
 static const char	format_script[] =
 	"set -eu\n"
@@ -665,6 +666,8 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	char		*mib = xasprintf("%lu", d->esp_mib);
 	char		*smib = xasprintf("%lu", d->swap_mib);
 	const char	*swap = d->swap != NULL ? d->swap : "-";
+	const char	*fill = d->swap != NULL && d->swap_fill ? d->swap : "-";
+	const char	*fdesc;
 	struct step	*s;
 
 	memset(p, 0, sizeof(*p));
@@ -685,9 +688,14 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	s->call = c->parts;
 	s->arg = c->arg;
 
-	step_cmd(p, d->swap != NULL ? "the ESP vfat, swap filled" :
-	    "the ESP vfat", NULL, "sh", "-c", format_script, "format",
-	    d->esp, swap, (char *)NULL);
+	if (d->swap == NULL)
+		fdesc = "the ESP vfat";
+	else if (d->swap_fill)
+		fdesc = "the ESP vfat, swap filled";
+	else
+		fdesc = "the ESP vfat, swap left as it was";
+	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
+	    d->esp, fill, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 
 	/* The rest is one call, in C: the worlds, keys.wrap, the stub last. */

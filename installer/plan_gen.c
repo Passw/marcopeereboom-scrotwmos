@@ -611,6 +611,15 @@ ask_advanced(FILE *f, int dom0)
 		    "(allow_hotplug)", yesno, "no");
 		fprintf(f, "allow_hotplug  = %s\n", s);
 		free(s);
+		/* The wizard's dom0 has worlds: it has the swap (auto). */
+		if (dom0) {
+			printf("no: the swap is not filled; what was on that "
+			    "part of the disk stays there.\n");
+			s = ask_choice("Fill the swap with random data "
+			    "(swap_fill)", yesno, "yes");
+			fprintf(f, "swap_fill      = %s\n", s);
+			free(s);
+		}
 		/*
 		 * The mirror for the packages' libc (install_musl).  The
 		 * worlds are asked after this, and the wizard's dom0 has at

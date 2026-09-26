@@ -455,6 +455,7 @@ static const struct field fields[] = {
 	{ "dns",		offsetof(struct install_answer, dns),		0, v_dns },
 	{ "allow_hotplug",	offsetof(struct install_answer, allow_hotplug),	0, v_yesno },
 	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
+	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
 	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
 };
@@ -832,14 +833,21 @@ answer_parse(const char *path, struct install_answer *ans)
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
 	answer_default(&ans->allow_hotplug, "no");
-	/* Swap is the appliance's: partition 2 of its disk, or none. */
-	if (ans->swap != NULL && !(dom0 && ans->nworld > 0)) {
-		warnx("%s: swap is for a dom0 with worlds", path);
+	/*
+	 * Swap is the appliance's: partition 2 of its disk, or none; filled
+	 * or left as the disk had it.
+	 */
+	if ((ans->swap != NULL || ans->swap_fill != NULL) &&
+	    !(dom0 && ans->nworld > 0)) {
+		warnx("%s: swap and swap_fill are for a dom0 with worlds",
+		    path);
 		answer_free(ans);
 		return (-1);
 	}
-	if (dom0 && ans->nworld > 0)
+	if (dom0 && ans->nworld > 0) {
 		answer_default(&ans->swap, "auto");
+		answer_default(&ans->swap_fill, "yes");
+	}
 
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");
@@ -884,6 +892,7 @@ answer_free(struct install_answer *ans)
 	free(ans->dns);
 	free(ans->allow_hotplug);
 	free(ans->swap);
+	free(ans->swap_fill);
 	free(ans->packages);
 	for (i = 0; i < ans->nworld; i++) {
 		free(ans->world[i].name);

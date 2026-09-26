@@ -23,6 +23,8 @@
 # advanced questions.  Each plan must be written only once it parses; an
 # abort leaves the file that was there; the stdout form prints the plan
 # whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX.  A
+# dom0's advanced questions ask swap_fill (yes by default), saying what
+# no leaves; a byol, or a run without them, is not asked it.  A
 # dom0 is not asked its keyboard or timezone: they are the install media's
 # keymap and UTC, and with no keymap on the media the wizard refuses.
 # The network is DHCP, never asked: the wizard does not offer the static
@@ -38,7 +40,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=37
+PLAN=40
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -244,7 +246,8 @@ on_media
     { show "$W/nul.out"; fail "a password holding a NUL was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
-printf '%s\n' "" "" yes "" "" "" "" a b "" "" done \
+# swap_fill asked after allow_hotplug, a dom0's only: no here.
+printf '%s\n' "" "" yes "" "" no "" "" a b "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -252,6 +255,20 @@ wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
     "$W/dom0r.plan" &&
     pass "dom0: the advanced repo defaults to the glibc mirror (worlds)" ||
     { show "$W/dom0r.plan"; fail "dom0: the advanced repo default is wrong"; }
+grep -q "what was on that part of the disk stays there" "$W/dom0r.out" &&
+    grep -q "(swap_fill)" "$W/dom0r.out" &&
+    grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
+    pass "dom0: advanced asks swap_fill, says what no leaves, writes it" ||
+    { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" done > "$W/dom0f.in"
+wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
+[ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
+    pass "dom0: swap_fill defaults to yes" ||
+    { show "$W/dom0f.out"; fail "dom0: the swap_fill default is not yes"; }
+! grep -q "swap_fill" "$W/dom0.out" "$W/dom0.plan" "$W/byol.out" \
+    "$W/byol.plan" &&
+    pass "swap_fill is not asked without advanced, nor of a byol" ||
+    fail "swap_fill was asked of a byol, or without advanced"
 
 # --- the disk list: each disk's model; a disk with data says --force ----
 grep -q "sdz .*Fixture Disk" "$W/byol.out" &&
