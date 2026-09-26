@@ -30,38 +30,57 @@
  * virtio_net_hdr whose only live field is num_buffers, which is 1 -- one
  * frame is always one chain.
  *
- * Threading mirrors virtio_console.  The vcpu thread owns the register
- * block and drains tx from the QueueNotify exit.  An io thread owns the
- * tap and the rx queue.  One mutex guards device state and nothing
- * blocks under it: the tap is non-blocking, a tx frame the tap cannot
- * take yet parks and the io thread finishes it on POLLOUT, and a wake
- * pipe tells the io thread when the vcpu thread changed what it should
- * wait for.  KVM_IRQ_LINE is safe from either thread.  The tap is the
- * io thread's alone to close; a tx write that fails only raises a flag
- * and wakes it, so there is one closer and no race on the descriptor.
+ * No copy: a frame moves once, by the kernel, between the tap and the
+ * guest's own buffers.  A posted rx chain, past its header and at most
+ * VNET_FRAME_MAX long, is the iovec readv(2) fills; a tx chain, past its
+ * header, is the iovec writev(2) sends.  An rx chain with room for less
+ * than the virtio spec's minimum buffer (12 + VNET_RX_FRAME_MIN) goes
+ * back empty and unread, and the frame waits for the next; a frame
+ * larger than the room -- one the tap's MTU let through -- reaches a
+ * sink byte past it and is dropped, never delivered cut.  Guest RAM is
+ * mapped read-write for the VMM's life (vm_create), so no read or write
+ * faults on it.
+ *
+ * Threading.  The vcpu thread owns the register block and drains tx from
+ * the QueueNotify exit.  An io thread owns the tap and the rx queue: it
+ * reads only while a chain is posted, and an rx notify wakes it.  One
+ * mutex guards device state, and every call into the tap is made under
+ * it: each is non-blocking, and a read into a chain must not outlive the
+ * ring it came from, which a reset or a READY on the vcpu thread tears
+ * down.  A tx frame the tap cannot take yet parks and the io thread
+ * finishes it on POLLOUT, and a wake pipe tells the io thread when the
+ * vcpu thread changed what it should wait for.  KVM_IRQ_LINE is safe
+ * from either thread.  The tap is the io thread's alone to close; a tx
+ * write that fails only raises a flag and wakes it, so there is one
+ * closer and no race on the descriptor.  A pass holds the mutex for at
+ * most a ring's worth of reads or writes; the vcpu waits for it only
+ * when it touches this device.
  *
  * Unlike a console a dead tap does not end the guest: it is a cable
  * pulled, not a session owner leaving.  The link goes down, frames to
  * it vanish as on any unplugged NIC, and the guest runs on.  A port
  * whose switch end is held but not read is not a dead cable: a tx frame
  * parks once the socket's queue is full, and the guest's tx stops until
- * a switch reads.  On a port, read() of 0 is EOF or an empty message;
+ * a switch reads.  On a port, a read of 0 is EOF or an empty message;
  * both take the link down, so the switch never sends an empty one.
  *
- * Trust boundary: we are the good guy.  The VMM owns the register
- * block, the tap, and the interrupt line; the guest owns only its ring
- * memory, and ring memory is therefore hostile.  A tx frame is copied
- * out of guest memory the moment it is taken, so a guest that rewrites
- * a descriptor after that changes only bytes it already owned.  Every
- * descriptor is bounds-checked against guest RAM through vq_chain(),
- * every ring index against the ring size, every walk capped at the ring
- * size.  A ring that lies is a compromised guest -- the driver is ours,
- * signed -- so the device stops serving and halts the guest with the
- * hostile exit.  It never reaches a byte outside guest RAM and never
- * takes the VMM down with it.  The ring machinery is virtqueue.c, one
- * copy for every device.  A merely malformed frame -- shorter than the
- * header and an ethernet header, or larger than the wire allows -- is
- * not a lie: it is dropped, its buffer returned, and the guest runs on.
+ * Trust boundary: we are the good guy.  The VMM owns the register block,
+ * the tap, and the interrupt line; the guest owns only its ring memory,
+ * and ring memory is therefore hostile.  A chain's addresses and lengths
+ * are fixed the moment it is taken (vq_chain), so a guest that rewrites
+ * a descriptor afterwards changes nothing the device uses; a guest that
+ * rewrites a buffer while it is being sent changes only its own frame,
+ * which the device never parses and the kernel copies once, inside the
+ * call.  Every descriptor is bounds-checked against guest RAM through
+ * vq_chain(), every ring index against the ring size, every walk capped
+ * at the ring size.  A ring that lies is a compromised guest -- the
+ * driver is ours, signed -- so the device stops serving and halts the
+ * guest with the hostile exit.  It never reaches a byte outside guest
+ * RAM and never takes the VMM down with it.  The ring machinery is
+ * virtqueue.c, one copy for every device.  A merely malformed frame --
+ * shorter than the header and an ethernet header, or larger than the
+ * wire allows -- is not a lie: it is dropped, its buffer returned, and
+ * the guest runs on.
  */
 
 #define _GNU_SOURCE	/* pipe2(2) */
@@ -75,6 +94,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -84,7 +104,6 @@
 /* Device parameters; the register map is virtio_mmio.h. */
 #define VNET_VENDOR	0x006d7773	/* "swm" */
 #define VF_WORDS	2		/* 64 feature bits, two selectors */
-#define VNET_BUF_MAX	(VNET_HDR_LEN + VNET_FRAME_MAX)	/* header + frame */
 /*
  * The most descriptors one frame may span.  Without GSO the guest never
  * builds a packet larger than the MTU -- a header, a linear skb, a few
@@ -94,10 +113,15 @@
  * ring is a ring that lies, and vq_chain() refuses it.
  */
 #define VNET_NSEGS	VNET_QUEUE_MAX
+_Static_assert(VNET_NSEGS + 1 <= IOV_MAX, "a chain and the sink byte");
 
-/* A tx frame taken from the guest, waiting for the tap to take it. */
+/*
+ * A tx frame taken from the guest, waiting for the tap to take it: the
+ * frame as an iovec over guest RAM, resolved once, when it was taken.
+ */
 struct txpend {
-	uint32_t	len;		/* frame bytes staged in tx_buf */
+	struct iovec	iov[VNET_NSEGS];
+	int		iovcnt;
 	uint16_t	head;		/* the chain to return when it lands */
 	int		active;
 };
@@ -129,13 +153,8 @@ static struct {
 	uint32_t		isr;
 	struct vq		q[VNET_NQUEUES];
 	struct txpend		txp;
-
-	/* One rx frame the guest has no buffer for yet: header then frame. */
-	uint8_t			rx_buf[VNET_BUF_MAX];
-	uint32_t		rx_len;		/* 0, or VNET_HDR_LEN + frame */
-
-	/* One tx frame the tap has not taken yet. */
-	uint8_t			tx_buf[VNET_FRAME_MAX];
+	int			rx_armed;	/* the io thread polls POLLIN */
+	int			rx_runt_said;	/* runt rx buffer: said */
 } vn = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.tap_fd = -1,
@@ -179,104 +198,108 @@ static void	tx_drain(struct vm *);
 
 /*
  * The link is down: the tap errored, hung up, or reached EOF.  Only the
- * io thread runs this, so it is the one closer.  A staged rx frame goes
- * with it; a parked tx chain and the chains behind it return, as frames
- * to an unplugged NIC vanish, so the guest's tx does not stall waiting
- * for a POLLOUT that never comes.  The guest keeps running with a dead
- * cable.  Mutex held.
+ * io thread runs this, so it is the one closer.  Frames the tap still
+ * held go with it; a parked tx chain and the chains behind it return, as
+ * frames to an unplugged NIC vanish, so the guest's tx does not stall
+ * waiting for a POLLOUT that never comes.  The guest keeps running with
+ * a dead cable.  Mutex held.
  */
 static void
 tap_gone(struct vm *vm)
 {
 	close_fd(&vn.tap_fd);
 	tx_drain(vm);		/* a parked chain and its followers return */
-	vn.rx_len = 0;
 	io_wake();
 }
 
 /*
- * Place the staged rx frame into one device-writable chain: the 12-byte
- * header, then the frame.  Returns 0 when placed (*done is the byte
- * count), 1 when the chain is too small to hold the frame (drop it,
- * as a NIC drops what will not fit), -1 when a descriptor lies -- every
- * one must be device-writable and inside guest RAM.
+ * The 12-byte virtio_net_hdr at the head of an rx chain, wherever the
+ * segments cut it: all zero but num_buffers, 1 -- one frame, one chain.
+ * The caller checked the chain holds at least 12 + VNET_RX_FRAME_MIN.
  */
-static int
-rx_place(struct vm *vm, const struct vq *q, uint16_t head, uint32_t *done)
+static void
+hdr_put(const struct vq_seg *segs, uint32_t n)
 {
-	struct vq_seg	segs[VNET_NSEGS];
-	uint32_t	n, i, off, room, len;
+	uint8_t		hdr[VNET_HDR_LEN];
+	uint32_t	i, off, len;
 
-	*done = 0;
-	if (vq_chain(vm, q, head, segs, VNET_NSEGS, &n) != 0)
-		return (-1);
-	for (i = 0, room = 0; i < n; i++) {
-		if (!segs[i].write)
-			return (-1);
-		room += segs[i].len;
-	}
-	if (room < vn.rx_len)
-		return (1);
-	for (i = 0, off = 0; i < n && off < vn.rx_len; i++) {
-		len = vn.rx_len - off;
+	memset(hdr, 0, sizeof(hdr));
+	hdr[VNET_HDR_NUM_BUFFERS] = 1;
+	for (i = 0, off = 0; i < n && off < sizeof(hdr); i++) {
+		len = sizeof(hdr) - off;
 		if (segs[i].len < len)
 			len = segs[i].len;
 		if (len > 0)
-			memcpy(segs[i].p, vn.rx_buf + off, len);
+			memcpy(segs[i].p, hdr + off, len);
 		off += len;
 	}
-	*done = off;
-	return (0);
 }
 
 /*
- * Host to guest.  Deliver the one staged frame into a posted rx chain,
- * then let the io thread read the next.  Gated on a live rx queue: the
- * driver has acknowledged, negotiated, and posted buffers.  Mutex held;
- * runs on whichever thread made it possible -- a frame arrived, or the
- * guest posted a buffer and kicked.
+ * Host to guest, on the io thread: read frames from the tap straight
+ * into the posted rx chains, one a chain, while chains and frames last
+ * -- at most a ring's worth a pass -- then raise one interrupt for them.
+ * A chain whose descriptors lie wedges the device.  A runt chain returns
+ * empty and unread: the frame waits for the next.  A frame the chain
+ * cannot hold reaches the sink byte and is dropped, its chain returned
+ * empty.  EOF or an error but EAGAIN and EINTR is a dead link.  Mutex
+ * held.
  */
 static void
-rx_flush(struct vm *vm)
+rx_fill(struct vm *vm)
 {
 	struct vq	*q = &vn.q[VNET_RXQ];
-	uint32_t	 done, k;
+	struct vq_seg	 segs[VNET_NSEGS];
+	struct iovec	 iov[VNET_NSEGS + 1];
+	uint64_t	 room;
+	uint32_t	 i, n, cnt, k, len;
 	uint16_t	 head;
+	uint8_t		 sink;
+	ssize_t		 nr;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vn.rx_len > 0 && vq_live(q, vn.status); k++) {
+	for (k = 0; k < q->num && vn.tap_fd != -1 && vq_live(q, vn.status);
+	    k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "rx avail ring");
 		if (rv <= 0)
 			break;
-		rv = rx_place(vm, q, head, &done);
-		if (rv < 0) {
+		if (vq_chain(vm, q, head, segs, VNET_NSEGS, &n) != 0) {
 			wedge(vm, "rx descriptor");
 			break;
 		}
-		if (rv > 0) {
-			/*
-			 * The posted buffer cannot hold the frame.  Drop the
-			 * frame and return the buffer empty so a runt at the
-			 * head of the ring does not block every frame behind
-			 * it; make room to read again.  Our frames fit any
-			 * buffer the driver posts, so this is a guest that
-			 * posted a runt, not a normal path.
-			 */
-			vn.rx_len = 0;
-			io_wake();
-			rv = vq_used(vm, q, head, 0);
-			if (rv < 0) {
-				wedge(vm, "rx used ring");
-				break;
-			}
-			irq |= rv;
+		for (i = 0, room = 0; i < n && segs[i].write; i++)
+			room += segs[i].len;
+		if (i < n) {
+			wedge(vm, "rx descriptor");
 			break;
 		}
-		vn.rx_len = 0;
-		io_wake();		/* the io thread may read again */
-		rv = vq_used(vm, q, head, done);
+		len = 0;
+		if (room >= VNET_HDR_LEN + VNET_RX_FRAME_MIN) {
+			cnt = vq_iov(segs, n, VNET_HDR_LEN, VNET_FRAME_MAX,
+			    iov);
+			iov[cnt].iov_base = &sink;
+			iov[cnt].iov_len = sizeof(sink);
+			nr = readv(vn.tap_fd, iov, (int)cnt + 1);
+			/* Nothing to read: the chain stays posted. */
+			if (nr < 0 && (errno == EAGAIN || errno == EINTR))
+				break;
+			if (nr <= 0) {
+				tap_gone(vm);
+				break;
+			}
+			if ((uint64_t)nr <= room - VNET_HDR_LEN &&
+			    nr <= VNET_FRAME_MAX) {
+				hdr_put(segs, n);
+				len = VNET_HDR_LEN + (uint32_t)nr;
+			}
+		} else if (!vn.rx_runt_said) {
+			vn.rx_runt_said = 1;
+			warnx("virtio-net: rx buffers under %d bytes are "
+			    "returned empty", VNET_HDR_LEN + VNET_RX_FRAME_MIN);
+		}
+		rv = vq_used(vm, q, head, len);
 		if (rv < 0) {
 			wedge(vm, "rx used ring");
 			break;
@@ -288,32 +311,30 @@ rx_flush(struct vm *vm)
 }
 
 /*
- * Take one tx chain out of guest memory into tx_buf: validate every
- * descriptor readable and in RAM, strip the 12-byte header, keep the
- * frame.  Returns 0 with the frame staged, 1 when the chain is
- * malformed (shorter than the header and an ethernet header, or a
- * frame larger than the wire allows) -- drop it, its buffer is still
- * returned -- and -1 when the chain lies.  A tap refuses a frame
- * shorter than an ethernet header with EINVAL; sent, it would read as a
- * dead link and pull the guest's own cable.  The frame is copied now, so
- * a guest rewriting a descriptor afterwards touches only bytes it
- * already owned.
+ * Take one tx chain: validate every descriptor readable and in RAM, and
+ * keep the frame past the 12-byte header as an iovec over guest RAM.
+ * Returns 0 with the frame taken, 1 when the chain is malformed
+ * (shorter than the header and an ethernet header, or a frame larger
+ * than the wire allows) -- drop it, its buffer is still returned -- and
+ * -1 when the chain lies.  A tap refuses a frame shorter than an
+ * ethernet header with EINVAL; sent, it would read as a dead link and
+ * pull the guest's own cable.
  */
 static int
 tx_take(struct vm *vm, const struct vq *q, uint16_t head)
 {
 	struct vq_seg	segs[VNET_NSEGS];
-	uint64_t	total, off, skip, seg_off;
-	uint32_t	n, i, take;
+	uint64_t	total;
+	uint32_t	n, i;
 
 	if (vq_chain(vm, q, head, segs, VNET_NSEGS, &n) != 0)
 		return (-1);
 	/*
 	 * Sum the chain in 64 bits: a descriptor may span all of guest
 	 * RAM, so up to VNET_NSEGS of them overflow a 32-bit total, and a
-	 * total that wraps would slip past the bound below and let the copy
-	 * run off tx_buf.  virtio_blk.c totals in 64 bits for the same
-	 * reason.  Once the bound holds, every length here is under 1538.
+	 * total that wraps would slip past the bound below and hand the tap
+	 * gigabytes as one frame.  virtio_blk.c totals in 64 bits for the
+	 * same reason.
 	 */
 	for (i = 0, total = 0; i < n; i++) {
 		if (segs[i].write)
@@ -323,27 +344,13 @@ tx_take(struct vm *vm, const struct vq *q, uint16_t head)
 	if (total < VNET_HDR_LEN + VNET_FRAME_MIN ||
 	    total - VNET_HDR_LEN > VNET_FRAME_MAX)
 		return (1);
-	/* Copy past the header into tx_buf, byte for byte across the chain. */
-	for (i = 0, off = 0; i < n; i++) {
-		if (segs[i].len == 0)
-			continue;
-		if (off + segs[i].len <= VNET_HDR_LEN) {
-			off += segs[i].len;
-			continue;	/* wholly inside the header */
-		}
-		seg_off = off < VNET_HDR_LEN ? VNET_HDR_LEN - off : 0;
-		skip = off < VNET_HDR_LEN ? VNET_HDR_LEN : off;
-		take = (uint32_t)(segs[i].len - seg_off);
-		memcpy(vn.tx_buf + (skip - VNET_HDR_LEN), segs[i].p + seg_off,
-		    take);
-		off += segs[i].len;
-	}
-	vn.txp.len = (uint32_t)(total - VNET_HDR_LEN);
+	vn.txp.iovcnt = (int)vq_iov(segs, n, VNET_HDR_LEN,
+	    total - VNET_HDR_LEN, vn.txp.iov);
 	return (0);
 }
 
 /*
- * Push the staged tx frame at the tap without blocking.  1 when it left
+ * Push the taken tx frame at the tap without blocking.  1 when it left
  * (or the link is down, so it vanishes as on an unplugged NIC), 0 when
  * the tap is full and the frame stays parked for POLLOUT.  A write
  * error is a dead link: flag it and wake the io thread, the one closer,
@@ -357,7 +364,7 @@ tx_write(void)
 
 	if (vn.tap_fd == -1)
 		return (1);
-	nw = write(vn.tap_fd, vn.tx_buf, vn.txp.len);
+	nw = writev(vn.tap_fd, vn.txp.iov, vn.txp.iovcnt);
 	if (nw >= 0)
 		return (1);
 	if (errno == EAGAIN || errno == EINTR)
@@ -369,10 +376,10 @@ tx_write(void)
 
 /*
  * Guest to host.  Serve tx chains to the tap, at most one ring's worth
- * per pass.  A frame the tap cannot take yet parks in tx_buf and the io
- * thread finishes it on POLLOUT.  Runs on the vcpu thread from the
- * notify exit, and on the io thread from POLLOUT and when the link
- * drops (tap_gone).  Mutex held.
+ * per pass.  A frame the tap cannot take yet parks, its chain still the
+ * guest's, and the io thread finishes it on POLLOUT.  Runs on the vcpu
+ * thread from the notify exit, and on the io thread from POLLOUT and
+ * when the link drops (tap_gone).  Mutex held.
  */
 static void
 tx_drain(struct vm *vm)
@@ -423,10 +430,10 @@ tx_drain(struct vm *vm)
 
 /*
  * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten, and a frame parked in either
- * direction goes with the rings that held it -- a reset is a full
- * teardown, and a stale frame across it is meaningless (the guest's
- * stack will retransmit).  Mutex held.
+ * driver negotiated is forgotten, and a parked tx frame goes with the
+ * ring that held it -- a reset is a full teardown, and a stale frame
+ * across it is meaningless (the guest's stack will retransmit).  Mutex
+ * held.
  */
 static void
 vnet_reset(void)
@@ -439,7 +446,6 @@ vnet_reset(void)
 	vn.dev_feat_sel = 0;
 	vn.drv_feat_sel = 0;
 	vn.queue_sel = 0;
-	vn.rx_len = 0;
 	io_wake();
 }
 
@@ -538,8 +544,8 @@ mmio_write(struct vm *vm, uint64_t off, uint32_t v)
 		vn.queue_sel = v;
 		break;
 	case R_QUEUE_NOTIFY:
-		if (v == VNET_RXQ)
-			rx_flush(vm);
+		if (v == VNET_RXQ && !vn.rx_armed)
+			io_wake();	/* a chain to read into */
 		else if (v == VNET_TXQ)
 			tx_drain(vm);
 		break;
@@ -644,41 +650,43 @@ io_drain_wake(void)
 
 /*
  * One event on the tap: a frame to receive, room to send, or a
- * hang-up.  A frame is read only while none is staged and the rx queue
- * is live, so a guest not up yet, or one that stops posting buffers,
- * stalls the tap: never our memory, never a torn frame.  The read is
- * done outside the mutex into a local, then copied under it, so the
- * lock never spans the syscall.
+ * hang-up.  Asked for POLLIN only while a chain is posted, so a guest
+ * not up yet, or one that stops posting buffers, leaves the frames in
+ * the tap: never our memory, never a torn frame.  While a chain was
+ * posted when the io thread last looked, frames ahead of a hang-up are
+ * read before it; otherwise a hang-up drops what the tap still held, as
+ * the link goes down.
  */
 static void
 io_tap(struct vm *vm, const struct pollfd *pfd)
 {
-	uint8_t	buf[VNET_FRAME_MAX];
-	ssize_t	n;
-	int	gone = 0, got = 0;
-
-	if (pfd->revents & POLLIN) {
-		n = read(pfd->fd, buf, sizeof(buf));
-		if (n > 0)
-			got = 1;
-		else if (n == 0 || (errno != EAGAIN && errno != EINTR))
-			gone = 1;
-	} else if (pfd->revents & (POLLHUP | POLLERR | POLLNVAL))
-		gone = 1;
-
 	pthread_mutex_lock(&vn.mtx);
-	if (got) {
-		memset(vn.rx_buf, 0, VNET_HDR_LEN);
-		vn.rx_buf[VNET_HDR_NUM_BUFFERS] = 1;	/* one buffer, one frame */
-		memcpy(vn.rx_buf + VNET_HDR_LEN, buf, (size_t)n);
-		vn.rx_len = VNET_HDR_LEN + (uint32_t)n;
-		rx_flush(vm);
-	}
-	if (!gone && (pfd->revents & POLLOUT))
-		tx_drain(vm);
-	if (gone)
+	if (pfd->revents & POLLIN)
+		rx_fill(vm);
+	else if (pfd->revents & (POLLHUP | POLLERR | POLLNVAL))
 		tap_gone(vm);
+	if (vn.tap_fd != -1 && (pfd->revents & POLLOUT))
+		tx_drain(vm);
 	pthread_mutex_unlock(&vn.mtx);
+}
+
+/*
+ * Whether the rx queue has a chain to read into.  An avail ring that
+ * lies wedges the device.  Mutex held.
+ */
+static int
+rx_ready(struct vm *vm)
+{
+	struct vq	*q = &vn.q[VNET_RXQ];
+	uint16_t	 head;
+	int		 rv;
+
+	if (!vq_live(q, vn.status))
+		return (0);
+	rv = vq_peek(vm, q, &head);
+	if (rv < 0)
+		wedge(vm, "rx avail ring");
+	return (rv > 0);
 }
 
 /*
@@ -709,7 +717,9 @@ io_thread(void *arg)
 		}
 		pfd[1].fd = vn.tap_fd;
 		pfd[1].events = 0;
-		if (vn.rx_len == 0 && vq_live(&vn.q[VNET_RXQ], vn.status))
+		/* Armed, an rx notify need not wake us: POLLIN is set. */
+		vn.rx_armed = rx_ready(vm);
+		if (vn.rx_armed)
 			pfd[1].events |= POLLIN;
 		/*
 		 * A parked chain is served only on a live queue, or a guest
@@ -736,9 +746,11 @@ io_thread(void *arg)
  * the frame boundaries the wire depends on.  Named so a launcher bug is
  * findable.  The fd's provenance is the monitor, which is trusted: the
  * device relies on it being a real tap or a SOCK_SEQPACKET port, which
- * keep frame boundaries and honour O_NONBLOCK, since a blocking write
- * under the mutex would stall the vcpu.  The check here is the coarse
- * gate, not that guarantee.
+ * keep frame boundaries and honour O_NONBLOCK, since a blocking read or
+ * write under the mutex would stall the vcpu.  The VMM holds the file
+ * description's only descriptor -- the monitor closes its own after the
+ * launch -- so nothing else can clear O_NONBLOCK.  The check here is the
+ * coarse gate, not that guarantee.
  */
 int
 vnet_check_fd(int fd)
@@ -777,6 +789,8 @@ vnet_start(struct vm *vm, int fd)
 	}
 	vn.stop = 0;
 	vn.tap_err = 0;
+	vn.rx_armed = 0;
+	vn.rx_runt_said = 0;
 	vnet_reset();
 	if (pipe2(vn.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		warn("pipe");

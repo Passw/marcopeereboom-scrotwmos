@@ -41,7 +41,9 @@
  *	      musl), fstat of an open fd, a line through
  *	      stdio (writev on musl), a FUSE OPENDIR (fdopendir fstats
  *	      the directory), and a FUSE WRITE and READ of 128 KiB
- *	      (pwritev2 on musl).  The filter must allow every one.
+ *	      (pwritev2 on musl), and the net device's frame out of and
+ *	      into a guest chain (writev, readv) on a SEQPACKET pair.  The
+ *	      filter must allow every one.
  *
  * Built twice: for glibc in `make check`, and static against musl by
  * test_vmm_brk_musl.sh.  Its own output goes through write(2), so a
@@ -54,6 +56,7 @@
 #include "vmm/fuse_srv.h"
 
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -723,6 +726,35 @@ libc_stdio(void)
 	return (0);
 }
 
+/*
+ * The net device's calls: a frame out of a chain and into another, each
+ * two segments, as writev and readv move them between the guest's
+ * buffers and the tap or port.  The pair is made before the filter.
+ */
+static int	net_sv[2] = { -1, -1 };
+
+static int
+libc_net(void)
+{
+	static const char	frame[] = "a frame of two segments, one read";
+	char			a[8], b[sizeof(frame)];
+	struct iovec		out[2], in[2];
+
+	out[0].iov_base = (void *)frame;
+	out[0].iov_len = 8;
+	out[1].iov_base = (void *)(frame + 8);
+	out[1].iov_len = sizeof(frame) - 8;
+	in[0].iov_base = a;
+	in[0].iov_len = sizeof(a);
+	in[1].iov_base = b;
+	in[1].iov_len = sizeof(b);
+	if (writev(net_sv[0], out, 2) != (ssize_t)sizeof(frame) ||
+	    readv(net_sv[1], in, 2) != (ssize_t)sizeof(frame))
+		return (1);
+	return (memcmp(a, frame, 8) != 0 ||
+	    memcmp(b, frame + 8, sizeof(frame) - 8) != 0);
+}
+
 static int
 libc_opendir(struct vfs_server *s)
 {
@@ -834,7 +866,7 @@ libc_io(struct vfs_server *s, int rd)
  * the status is returned for the caller to read.
  */
 enum leg { L_CONTROL, L_CONTROL_RWF, L_CHURN, L_THREADS, L_FUSE, L_BOUND,
-    L_KICK, L_FSTAT, L_STDIO, L_OPENDIR, L_WRITE, L_READ };
+    L_KICK, L_FSTAT, L_STDIO, L_NET, L_OPENDIR, L_WRITE, L_READ };
 
 static int
 run(enum leg leg, int rootfd)
@@ -859,6 +891,9 @@ run(enum leg leg, int rootfd)
 	if (leg == L_THREADS && threads_start(t) != 0)
 		_exit(2);
 	if (leg == L_KICK && kick_start(&t[0]) != 0)
+		_exit(2);
+	if (leg == L_NET && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
+	    0, net_sv) != 0)
 		_exit(2);
 	if ((leg == L_FUSE || leg >= L_OPENDIR) &&
 	    (s = fuse_up(rootfd)) == NULL)
@@ -892,6 +927,9 @@ run(enum leg leg, int rootfd)
 		break;
 	case L_STDIO:
 		rv = libc_stdio();
+		break;
+	case L_NET:
+		rv = libc_net();
 		break;
 	case L_OPENDIR:
 		rv = libc_opendir(s);
@@ -972,6 +1010,7 @@ main(void)
 	verdict(run(L_KICK, rootfd), "libc: pthread_kill of a waiting thread");
 	verdict(run(L_FSTAT, rootfd), "libc: fstat(fd)");
 	verdict(run(L_STDIO, rootfd), "libc: fprintf(stderr)");
+	verdict(run(L_NET, rootfd), "libc: a frame by writev and readv");
 	verdict(run(L_OPENDIR, rootfd), "libc: FUSE OPENDIR (fdopendir)");
 	verdict(run(L_WRITE, rootfd), "libc: FUSE WRITE 128 KiB (pwrite)");
 	verdict(run(L_READ, rootfd), "libc: FUSE READ 128 KiB (pread)");

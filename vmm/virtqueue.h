@@ -36,6 +36,8 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 
+#include <sys/uio.h>
+
 struct vq {
 	uint32_t	num;
 	uint32_t	ready;
@@ -63,6 +65,8 @@ int	vq_used(struct vm *vm, struct vq *q, uint16_t head, uint32_t len);
 int	vq_valid(struct vm *vm, const struct vq *q, uint32_t queue_max);
 int	vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
 	    struct vq_seg *segs, uint32_t max, uint32_t *n);
+uint32_t vq_iov(const struct vq_seg *segs, uint32_t n, uint64_t skip,
+	    uint64_t max, struct iovec *iov);
 void	vq_irq(struct vm *vm, int irq, int level);
 void	vq_queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v,
 	    uint32_t queue_max, uint32_t *status, const char *dev);

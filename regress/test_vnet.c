@@ -21,25 +21,32 @@
  * "guest" RAM, drives the register block through vnet_mmio() with the
  * accesses the driver makes -- 32-bit for the control registers, the
  * natural width for the config space -- and stands in for the tap with
- * a SEQPACKET socketpair, which keeps the frame boundaries a real tap
- * has.  The device's end is handed to vnet_start() the way the monitor
- * hands the VMM a tap it opened and routed; our end is the wire.
+ * a SEQPACKET socketpair, which keeps frame boundaries as a tap does but
+ * takes frames a tap refuses.  The device's end is handed to
+ * vnet_start() the way the monitor hands the VMM a tap it opened and
+ * routed; our end is the wire.  One leg runs the device on a real tap,
+ * in a user and network namespace of its own (real_tap), in a child
+ * whose cases count as one in this run's tally.
  *
  * Guest RAM sits between two PROT_NONE guard pages, so a device bug
- * that reaches past it faults the test instead of passing quietly.
+ * that reaches past it with its own hands faults the test instead of
+ * passing quietly; a read or write the kernel makes for it returns
+ * EFAULT instead, which reads as a dead link.
  * There is no vcpu: the interrupt line goes to fd -1 and vanishes, the
  * interrupt decision is observed through the InterruptStatus register,
  * and vm_halt() is a recorder.  Every frame on the wire is one record;
  * on the guest side every frame carries the 12-byte virtio_net_hdr the
  * device prepends on rx and strips on tx.
  *
- * Every wait is bounded; the whole run sits under a watchdog, so a
- * device that blocks fails instead of hanging make check.  Positive
- * cases are the driver's real sequence.  Negative cases are the
- * hostile guest: every ring that lies must halt the guest and nothing
- * else.  A dead tap is not hostile -- it is a pulled cable, and the
- * guest must run on.
+ * Every wait is bounded; the run, and the real-tap child, each sit
+ * under a watchdog, so a device that blocks fails instead of hanging
+ * make check.  Positive cases are the driver's real sequence.  Negative
+ * cases are the hostile guest: every ring that lies must halt the guest
+ * and nothing else.  A dead tap is not hostile -- it is a pulled cable,
+ * and the guest must run on.
  */
+
+#define _GNU_SOURCE	/* unshare(2) */
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
@@ -48,13 +55,22 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
 
+#include <arpa/inet.h>
+#include <linux/if_packet.h>
+#include <linux/if_tun.h>
 #include <linux/sockios.h>
+#include <net/if.h>
+#include <sched.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,9 +89,20 @@
 #define WRAP_CHAINS	65536			/* one trip around a uint16 index */
 #define PARK_FRAMES	128			/* <= QNUM: avail cannot overrun the ring */
 #define PARK_FLEN	1024			/* big enough that a few fill the tap */
+#define RESET_ROUNDS	200			/* resets raced against rx */
+#define READV_HOLD_MS	50			/* a read held open, to race */
+#define ETH_FRAME	1514			/* ETH_FRAME_LEN */
+#define SPEC_RXBUF	(12 + 1514)		/* the virtio spec's minimum */
+#define LINUX_RXBUF	(12 + 1518)		/* 12 + GOOD_PACKET_LEN */
 #define SPIN_WINDOW_MS	200			/* an idle wait, measured */
 #define SPIN_CPU_MS	20			/* a spin fills the window */
+#define CANARY_LEN	16			/* GPA 0: a 0-size ring's */
 #define DRAIN_QUIET_MS	100			/* a wire this quiet is empty */
+#define TAP_NAME	"swmvnet0"		/* in a netns of its own */
+#define TAP_ETYPE	0x88b5			/* local experimental */
+#define TAP_MTU_BIG	2000			/* > a chain's room */
+#define TAP_SKIP	77			/* no namespace, no tun */
+#define TAP_WATCHDOG_S	(WATCHDOG_S / 2)	/* the real-tap child */
 
 /*
  * Guest layout: a 16 KiB block of rings per queue, buffers above.  A
@@ -113,6 +140,8 @@ static uint16_t		next_used;		/* rx used elements consumed */
 static uint16_t		next_post;		/* next rx buffer slot */
 
 static int		halts;			/* vm_halt() calls */
+static int		dev_fd = -1;		/* the device's end */
+
 int			vmm_halt;
 
 /* The VMM core's side of vm_halt(), without KVM: record and count. */
@@ -132,6 +161,34 @@ fatal_handler(int sig)
 {
 	(void)signal(sig, SIG_DFL);
 	(void)raise(sig);
+}
+
+/*
+ * readv(2) as the device calls it.  Armed, the next call says it has
+ * begun, holds the read open READV_HOLD_MS, then reads: long enough for
+ * a racing status write to land if the lock let it.  With readv_eio
+ * set, the next call fails EIO instead.  This definition binds the
+ * device's calls, linked into this program.
+ */
+static volatile int	readv_armed, readv_done, readv_eio;
+static sem_t		readv_begun;
+
+ssize_t
+readv(int fd, const struct iovec *iov, int cnt)
+{
+	ssize_t	n;
+
+	if (__atomic_exchange_n(&readv_eio, 0, __ATOMIC_SEQ_CST)) {
+		errno = EIO;
+		return (-1);
+	}
+	if (!__atomic_exchange_n(&readv_armed, 0, __ATOMIC_SEQ_CST))
+		return (syscall(SYS_readv, fd, iov, cnt));
+	(void)sem_post(&readv_begun);
+	(void)poll(NULL, 0, READV_HOLD_MS);
+	n = syscall(SYS_readv, fd, iov, cnt);
+	__atomic_store_n(&readv_done, 1, __ATOMIC_SEQ_CST);
+	return (n);
 }
 
 /* The process's CPU time, io thread included, over an idle ms wait. */
@@ -343,31 +400,20 @@ peer_recv(int fd, void *buf, size_t n)
 	return (nr > 0 ? nr : 0);
 }
 
-/* Has the device read everything the peer sent?  SIOCOUTQ says. */
-static int
-peer_drained(int fd)
-{
-	int	i, n;
-
-	for (i = 0; i < WAIT_MS; i++) {
-		if (ioctl(fd, SIOCOUTQ, &n) == 0 && n == 0)
-			return (1);
-		(void)poll(NULL, 0, 1);
-	}
-	return (0);
-}
-
 /*
  * Read the wire until it has been quiet for a while, or the device hung
- * up; the frames read.
+ * up; the frames read, and in *marked (when not NULL) how many begin
+ * with mark.
  */
 static int
-peer_drain(int fd)
+peer_drain(int fd, uint8_t mark, int *marked)
 {
 	static uint8_t	buf[FMAX + 64];
 	struct pollfd	pfd;
 	int		n = 0;
 
+	if (marked != NULL)
+		*marked = 0;
 	pfd.fd = fd;
 	pfd.events = POLLIN;
 	for (;;) {
@@ -382,9 +428,11 @@ peer_drain(int fd)
 		case 0:
 			return (n);	/* the device hung up */
 		default:
-			n++;
 			break;
 		}
+		n++;
+		if (marked != NULL && buf[0] == mark)
+			(*marked)++;
 	}
 }
 
@@ -457,6 +505,7 @@ dev_start(int rcvbuf)
 	if (vnet_start(&vm, sv[1]) != 0)
 		errx(1, "vnet_start");
 	vmm_halt = 0;
+	dev_fd = sv[1];
 	peer_fd = sv[0];
 	return (sv[0]);
 }
@@ -621,11 +670,13 @@ test_negotiate(void)
 static void
 test_rx(int peer)
 {
-	static uint8_t	frame[FMAX];
+	static uint8_t	frame[FMAX + 1];
+	uint8_t		want[HDR];
 	uint32_t	i, id, len;
+	int		outq;
 
 	driver_up();
-	for (i = 0; i < FMAX; i++)
+	for (i = 0; i < FMAX + 1; i++)
 		frame[i] = (uint8_t)(i * 5 + 1);
 
 	/* A frame lands, headed, in a posted buffer; the interrupt fires. */
@@ -652,7 +703,7 @@ test_rx(int peer)
 	(void)rx_post(RXBUF);
 	peer_send(peer, frame, FMAX);
 	CHECK(wait_used(VNET_RXQ, 3) && rx_check(frame, FMAX),
-	    "rx: a full 1526-byte frame is delivered whole");
+	    "rx: a full 1518-byte frame is delivered whole");
 
 	desc_set(VNET_RXQ, 20, RX_BUF(20), 40, DESC_F_WRITE | DESC_F_NEXT, 21);
 	desc_set(VNET_RXQ, 21, RX_BUF(21), RXBUF, DESC_F_WRITE, 0);
@@ -667,31 +718,258 @@ test_rx(int peer)
 	    memcmp(gpa(RX_BUF(21)), frame + (40 - HDR), 100 - (40 - HDR)) == 0,
 	    "rx: the chain walk fills descriptor after descriptor");
 
-	/* A frame with no buffer waits in the device, then leaves on a kick. */
+	/*
+	 * Frames with no buffer wait in the tap, unread -- there is nowhere
+	 * to put them -- and the io thread does not spin on them: it polls
+	 * the tap only while a chain is posted.  Then they land in order
+	 * once the driver posts and kicks.
+	 */
 	peer_send(peer, frame, 50);
-	CHECK(peer_drained(peer), "rx: with no buffer the frame stages, unread");
-	peer_send(peer, frame, 51);		/* stays in the socket */
+	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS &&
+	    ioctl(peer, SIOCOUTQ, &outq) == 0 && outq > 0 &&
+	    used_idx(VNET_RXQ) == 4,
+	    "rx: with no buffer a frame waits in the tap, no spin");
+	peer_send(peer, frame, 51);
 	(void)rx_post(RXBUF);
 	CHECK(wait_used(VNET_RXQ, 5) && rx_check(frame, 50),
-	    "rx: the staged frame leaves on the driver's kick");
+	    "rx: the first waiting frame lands on the driver's kick");
 	(void)rx_post(RXBUF);
 	CHECK(wait_used(VNET_RXQ, 6) && rx_check(frame, 51),
-	    "rx: the frame that waited in the socket follows");
+	    "rx: the second follows");
 
-	/* A buffer too small for the frame: the frame drops, the buffer
-	 * returns empty, and the device serves the next frame. */
-	desc_set(VNET_RXQ, 30, RX_BUF(30), HDR + 10 - 1, DESC_F_WRITE, 0);
+	/*
+	 * More chains posted than frames, a Linux guest's steady state:
+	 * each pass ends on EAGAIN, and the chains it did not fill stay
+	 * posted for the frames that come later.
+	 */
+	for (i = 0; i < 4; i++)
+		(void)rx_post(RXBUF);
+	peer_send(peer, frame, 61);
+	(void)wait_used(VNET_RXQ, 7);
+	(void)poll(NULL, 0, 50);
+	CHECK(used_idx(VNET_RXQ) == 7 && rx_check(frame, 61),
+	    "rx: one frame fills one of four chains, three stay posted");
+	peer_send(peer, frame, 62);
+	peer_send(peer, frame, 63);
+	peer_send(peer, frame, 64);
+	CHECK(wait_used(VNET_RXQ, 10) && rx_check(frame, 62) &&
+	    rx_check(frame, 63) && rx_check(frame, 64),
+	    "rx: the three later frames land in the chains still posted");
+
+	/*
+	 * A buffer under the virtio spec's minimum, 12 + 1514, returns empty
+	 * and unread: a read into it could cut a frame.  The frame waits,
+	 * and lands whole in the next buffer, which is exactly the minimum.
+	 */
+	desc_set(VNET_RXQ, 30, RX_BUF(30), SPEC_RXBUF - 1, DESC_F_WRITE, 0);
 	avail_push(VNET_RXQ, 30);
 	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
-	peer_send(peer, frame, 10);
-	CHECK(wait_used(VNET_RXQ, 7), "rx: a runt buffer is returned, not stuck");
+	peer_send(peer, frame, ETH_FRAME);
+	CHECK(wait_used(VNET_RXQ, 11),
+	    "rx: a runt buffer is returned, not stuck");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(id == 30 && len == 0, "rx: the dropped frame's buffer returns empty");
+	CHECK(id == 30 && len == 0,
+	    "rx: a 1525-byte buffer returns empty, unread");
+	(void)rx_post(SPEC_RXBUF);
+	CHECK(wait_used(VNET_RXQ, 12) && rx_check(frame, ETH_FRAME),
+	    "rx: the frame waited, and fills a 12 + 1514 buffer exactly");
+
+	/* A Linux buffer, 12 + GOOD_PACKET_LEN, takes the largest frame. */
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(peer, frame, FMAX);
+	CHECK(wait_used(VNET_RXQ, 13) && rx_check(frame, FMAX),
+	    "rx: a 1518-byte frame fills a Linux buffer, 12 + 1518");
+
+	/* A 1515-byte frame in a 12 + 1514 buffer: dropped, never cut. */
+	(void)rx_post(SPEC_RXBUF);
+	peer_send(peer, frame, ETH_FRAME + 1);
+	CHECK(wait_used(VNET_RXQ, 14),
+	    "rx: a frame past the buffer returns it");
+	used_elem(VNET_RXQ, next_used, &id, &len);
+	next_used++;
+	CHECK(len == 0,
+	    "rx: a frame larger than its buffer is dropped, not cut");
+
+	/* A frame past 1518 is dropped whatever the buffer holds. */
 	(void)rx_post(RXBUF);
-	peer_send(peer, frame, 60);
-	CHECK(wait_used(VNET_RXQ, 8) && rx_check(frame, 60),
-	    "rx: the device serves the next frame after a drop");
+	peer_send(peer, frame, FMAX + 1);
+	CHECK(wait_used(VNET_RXQ, 15),
+	    "rx: a 1519-byte frame returns the buffer");
+	used_elem(VNET_RXQ, next_used, &id, &len);
+	next_used++;
+	CHECK(len == 0, "rx: a frame past 1518 is dropped in a 2048 buffer");
+
+	/* The header split 5 + 7 across descriptors, the frame in a third. */
+	desc_set(VNET_RXQ, 40, RX_BUF(40), 5, DESC_F_WRITE | DESC_F_NEXT, 41);
+	desc_set(VNET_RXQ, 41, RX_BUF(41), 7, DESC_F_WRITE | DESC_F_NEXT, 42);
+	desc_set(VNET_RXQ, 42, RX_BUF(42), RXBUF, DESC_F_WRITE, 0);
+	memset(gpa(RX_BUF(40)), 0xee, 5);
+	memset(gpa(RX_BUF(41)), 0xee, 7);
+	avail_push(VNET_RXQ, 40);
+	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
+	peer_send(peer, frame, 70);
+	CHECK(wait_used(VNET_RXQ, 16), "rx: a header split across descriptors");
+	used_elem(VNET_RXQ, next_used, &id, &len);
+	next_used++;
+	memset(want, 0, sizeof(want));
+	want[VNET_HDR_NUM_BUFFERS] = 1;
+	CHECK(id == 40 && len == HDR + 70 &&
+	    memcmp(gpa(RX_BUF(40)), want, 5) == 0 &&
+	    memcmp(gpa(RX_BUF(41)), want + 5, 7) == 0 &&
+	    memcmp(gpa(RX_BUF(42)), frame, 70) == 0,
+	    "rx: the header is written wherever the segments cut it");
+
+	/* A buffer that ends exactly at the top of RAM. */
+	desc_set(VNET_RXQ, 43, RAM_SIZE - SPEC_RXBUF, SPEC_RXBUF, DESC_F_WRITE,
+	    0);
+	avail_push(VNET_RXQ, 43);
+	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
+	peer_send(peer, frame, ETH_FRAME);
+	CHECK(wait_used(VNET_RXQ, 17), "rx: a buffer ending at RAM's end");
+	used_elem(VNET_RXQ, next_used, &id, &len);
+	next_used++;
+	CHECK(id == 43 && len == HDR + ETH_FRAME && !WEDGED &&
+	    memcmp(gpa(RAM_SIZE - ETH_FRAME), frame, ETH_FRAME) == 0,
+	    "rx: a frame fills a buffer ending at RAM's end, whole");
+}
+
+/*
+ * A hang-up behind frames, with chains posted: POLLIN is armed, so the
+ * frames ahead of the hang-up land, then EOF takes the link down and
+ * fills no chain.  A barrier frame first, so the io thread is polling
+ * with POLLIN armed when the peer closes.  (With no chain posted, a
+ * hang-up drops what the tap still held; that is not this case.)
+ */
+static void
+test_rx_hangup(void)
+{
+	static const uint8_t	bar[20] = "the barrier frame!!";
+	static const uint8_t	a[40] = "the first frame ahead of the hang-up";
+	static const uint8_t	b[41] = "the second frame ahead of the hang-up";
+	int			i;
+
+	peer_fd = session_open();
+	for (i = 0; i < 4; i++)
+		(void)rx_post(RXBUF);
+	peer_send(peer_fd, bar, sizeof(bar));
+	(void)wait_used(VNET_RXQ, 1);
+	peer_send(peer_fd, a, sizeof(a));
+	peer_send(peer_fd, b, sizeof(b));
+	(void)close(peer_fd);
+	peer_fd = -1;
+	CHECK(wait_used(VNET_RXQ, 3) && rx_check(bar, sizeof(bar)) &&
+	    rx_check(a, sizeof(a)) && rx_check(b, sizeof(b)),
+	    "rx: frames ahead of a hang-up land before the link goes down");
+	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
+		(void)poll(NULL, 0, 1);
+	CHECK(fcntl(dev_fd, F_GETFD) == -1 && used_idx(VNET_RXQ) == 3,
+	    "rx: EOF takes the link down and fills no chain");
+	dev_stop();
+}
+
+/*
+ * An rx queue that is not live -- the driver cleared DRIVER_OK over a
+ * posted chain -- is not polled: a frame waits, and the io thread does
+ * not spin on a POLLIN it may not serve.  The status write that makes
+ * the queue live again wakes it, with no kick, and the frame lands.
+ */
+static void
+test_rx_not_live(void)
+{
+	static const uint8_t	f[30] = "a frame for a queue not live";
+	int			peer;
+
+	peer = session_open();
+	(void)rx_post(RXBUF);
+	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
+	    VIRTIO_S_FEATURES_OK);
+	peer_send(peer, f, sizeof(f));
+	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS &&
+	    used_idx(VNET_RXQ) == 0,
+	    "rx: a chain on a queue not live is not served, no spin");
+	reg_write(R_STATUS, STATUS_LIVE);
+	CHECK(wait_used(VNET_RXQ, 1) && rx_check(f, sizeof(f)),
+	    "rx: DRIVER_OK again wakes the io thread; the frame lands");
+	dev_stop();
+}
+
+/*
+ * A read that fails with an error but EAGAIN and EINTR is a dead link:
+ * the tap closes, the chain stays posted, the guest runs on, and the io
+ * thread does not spin on the error.
+ */
+static void
+test_rx_error(void)
+{
+	static const uint8_t	f[22] = "a read that will fail";
+	int			i;
+
+	peer_fd = session_open();
+	__atomic_store_n(&readv_eio, 1, __ATOMIC_SEQ_CST);
+	(void)rx_post(RXBUF);
+	peer_send(peer_fd, f, sizeof(f));
+	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
+		(void)poll(NULL, 0, 1);
+	CHECK(fcntl(dev_fd, F_GETFD) == -1 && used_idx(VNET_RXQ) == 0 &&
+	    vmm_halt == 0 && !WEDGED &&
+	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
+	    "rx: a read error is a dead link: the tap closes, no spin");
+	dev_stop();
+}
+
+/*
+ * A reset while a read is filling a chain: the io thread reads under the
+ * lock, so the status-0 write that tears the ring down waits for the
+ * read to finish, and no used element lands in a ring of size 0 -- on
+ * aarch64 that is a silent write at GPA 0, not a trap, so a canary
+ * there is the witness.  Deterministic: the read is held open while the
+ * write is made.  Then resets raced against traffic, as a soak.
+ */
+static void
+test_rx_reset(void)
+{
+	static uint8_t	frame[64];
+	struct timespec	until;
+	uint8_t		zero[CANARY_LEN];
+	int		peer, i, done, begun;
+
+	peer = session_open();
+	memset(frame, 0x42, sizeof(frame));
+	memset(zero, 0, sizeof(zero));
+	memset(gpa(0), 0, CANARY_LEN);
+	if (sem_init(&readv_begun, 0, 0) != 0)
+		err(1, "sem_init");
+	__atomic_store_n(&readv_done, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&readv_armed, 1, __ATOMIC_SEQ_CST);
+	(void)rx_post(RXBUF);
+	peer_send(peer, frame, sizeof(frame));
+	(void)clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += WAIT_MS / 1000;
+	begun = sem_timedwait(&readv_begun, &until) == 0;
+	if (!begun)		/* no read came: disarm before the destroy */
+		__atomic_store_n(&readv_armed, 0, __ATOMIC_SEQ_CST);
+	reg_write(R_STATUS, 0);
+	done = __atomic_load_n(&readv_done, __ATOMIC_SEQ_CST);
+	CHECK(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
+	    "rx: a reset waits for the read filling a chain to finish");
+	(void)sem_destroy(&readv_begun);
+
+	for (i = 0; i < RESET_ROUNDS; i++) {
+		driver_up();
+		(void)rx_post(RXBUF);
+		peer_send(peer, frame, sizeof(frame));
+		reg_write(R_STATUS, 0);
+	}
+	driver_up();
+	(void)rx_post(RXBUF);
+	peer_send(peer, frame, 20);
+	for (i = 0; i < WAIT_MS && used_idx(VNET_RXQ) == 0; i++)
+		(void)poll(NULL, 0, 1);
+	CHECK(!WEDGED && vmm_halt == 0 && used_idx(VNET_RXQ) >= 1 &&
+	    memcmp(gpa(0), zero, CANARY_LEN) == 0,
+	    "rx: resets under traffic touch no dead ring, and service resumes");
+	dev_stop();
 }
 
 /* --- cases: guest to host ------------------------------------------------ */
@@ -773,14 +1051,21 @@ test_tx(int peer)
 	CHECK(used_idx(VNET_TXQ) == 6 && !WEDGED,
 	    "tx: a chain too short for the header drops, returns its buffer");
 
+	/* The largest frame, 1518 bytes, is sent; one byte more is not. */
+	tx_frame(12, frame, FMAX);
+	CHECK(used_idx(VNET_TXQ) == 7 &&
+	    peer_recv(peer, got, sizeof(got)) == FMAX &&
+	    memcmp(got, frame, FMAX) == 0,
+	    "tx: a 1518-byte frame is sent whole");
+
 	/* A frame larger than the wire allows: dropped, not hostile. */
 	desc_set(VNET_TXQ, 9, TX_BUF(9), HDR + FMAX + 1, 0, 0);
 	avail_push(VNET_TXQ, 9);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 7 && !WEDGED,
+	CHECK(used_idx(VNET_TXQ) == 8 && !WEDGED,
 	    "tx: an oversize frame drops, returns its buffer");
 	tx_frame(10, frame, MINF);
-	CHECK(used_idx(VNET_TXQ) == 8 &&
+	CHECK(used_idx(VNET_TXQ) == 9 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: the device serves the next frame after a drop");
 
@@ -796,11 +1081,11 @@ test_tx(int peer)
 	avail_push(VNET_TXQ, 11);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
 	tx_frame(12, frame, MINF - 1);
-	CHECK(used_idx(VNET_TXQ) == 10 && !WEDGED,
+	CHECK(used_idx(VNET_TXQ) == 11 && !WEDGED,
 	    "tx: an empty and a 13-byte frame drop, their buffers return");
 	tx_frame(13, frame + 1, MINF);
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(used_idx(VNET_TXQ) == 11 && n == MINF &&
+	CHECK(used_idx(VNET_TXQ) == 12 && n == MINF &&
 	    memcmp(got, frame + 1, MINF) == 0,
 	    "tx: no runt reached the wire, the next frame did");
 }
@@ -868,12 +1153,12 @@ test_tx_limits(int peer)
 /*
  * A tx chain whose descriptor lengths sum past 4 GiB.  Each descriptor
  * is inside RAM, so vq_chain accepts it; only the total is enormous.  A
- * 32-bit total would wrap under the size guard and let the copy run off
- * the fixed tx_buf -- a guest-driven host overflow.  Summed in 64 bits
- * the frame is refused as oversize: the chain returns, nothing is
- * copied, the guest is not wedged.  It needs guest RAM large enough for
- * one descriptor to be multi-gigabyte, so it runs against its own
- * oversized mapping, restored afterwards.
+ * 32-bit total would wrap under the size guard and hand writev a
+ * multi-gigabyte frame.  Summed in 64 bits the frame is refused as
+ * oversize: the chain returns, nothing is sent, the guest is not
+ * wedged.  It needs guest RAM large enough for one descriptor to be
+ * multi-gigabyte, so it runs against its own oversized mapping,
+ * restored afterwards.
  */
 static void
 test_tx_overflow(void)
@@ -924,7 +1209,7 @@ static void
 test_tx_parked(void)
 {
 	static uint8_t	frame[PARK_FLEN], got[FMAX];
-	int		peer, i, drained;
+	int		peer, i, drained, stale;
 
 	peer = dev_start(2048);
 	driver_up();
@@ -961,7 +1246,12 @@ test_tx_parked(void)
 	    "tx: the parked backlog drains as the tap is read");
 	CHECK(drained > 0, "tx: the parked frames actually crossed the wire");
 
-	/* A tx queue READY drops any parked chain: the ring is torn down. */
+	/*
+	 * A tx queue READY drops the parked iovec.  The chains are still in
+	 * the guest's avail ring, so on the guest's next kick they are
+	 * taken again, afresh: each frame crosses once, and the backlog
+	 * drains.
+	 */
 	dev_stop();
 	peer = dev_start(2048);
 	driver_up();
@@ -969,9 +1259,37 @@ test_tx_parked(void)
 		tx_frame((uint16_t)i, frame, PARK_FLEN);
 	reg_write(R_QUEUE_SEL, VNET_TXQ);
 	reg_write(R_QUEUE_READY, 1);
-	while (peer_recv(peer, got, sizeof(got)) > 0)
+	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
+	for (drained = 0; drained < PARK_FRAMES &&
+	    peer_recv(peer, got, sizeof(got)) > 0; drained++)
 		continue;
-	CHECK(!WEDGED, "tx: a tx-queue READY over a parked chain is clean");
+	drained += peer_drain(peer, 0x5a, NULL);	/* anything extra */
+	CHECK(!WEDGED && drained == PARK_FRAMES &&
+	    used_idx(VNET_TXQ) == avail_idx[VNET_TXQ],
+	    "tx: a READY over a parked chain: every frame crosses once");
+
+	/*
+	 * A reset over a parked chain drops its iovec with the ring.  The
+	 * guest reuses its buffers after a reset; a stale iovec would send
+	 * what they hold now, and return a head the new ring never posted.
+	 */
+	dev_stop();
+	peer = dev_start(2048);
+	driver_up();
+	for (i = 0; i < PARK_FRAMES; i++)
+		tx_frame((uint16_t)i, frame, PARK_FLEN);
+	reg_write(R_STATUS, 0);
+	for (i = 0; i < PARK_FRAMES; i++)
+		memset(gpa(TX_BUF(i)), 0xbb, HDR + PARK_FLEN);
+	driver_up();
+	(void)peer_drain(peer, 0xbb, &stale);
+	CHECK(stale == 0 && used_idx(VNET_TXQ) == 0,
+	    "tx: after a reset nothing stale is sent, no old head returns");
+	tx_frame(0, (const uint8_t *)"after-a-reset!", MINF);
+	CHECK(used_idx(VNET_TXQ) == 1 &&
+	    peer_recv(peer, got, sizeof(got)) == MINF &&
+	    memcmp(got, "after-a-reset!", MINF) == 0,
+	    "tx: the new ring serves its own first frame");
 
 	/*
 	 * A guest that clears DRIVER_OK over a parked chain: the chain
@@ -985,7 +1303,7 @@ test_tx_parked(void)
 		tx_frame((uint16_t)i, frame, PARK_FLEN);
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK);
-	(void)peer_drain(peer);
+	(void)peer_drain(peer, 0x5a, NULL);
 	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS && !WEDGED,
 	    "tx: a parked chain on a queue not live does not spin");
 	/* DRIVER_OK again, no kick: the status write wakes the io thread. */
@@ -1017,10 +1335,11 @@ test_tap_gone(void)
 	peer = dev_start(0);
 	(void)close(peer);
 	peer_fd = -1;
-	for (i = 0; i < 200; i++)
+	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(vmm_halt == 0 && !WEDGED,
-	    "tap: a hang-up before the driver is up is clean");
+	CHECK(fcntl(dev_fd, F_GETFD) == -1 && vmm_halt == 0 && !WEDGED &&
+	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
+	    "tap: a hang-up before the driver is up reaps the tap, no spin");
 	dev_stop();
 
 	/*
@@ -1031,7 +1350,7 @@ test_tap_gone(void)
 	peer = dev_start(2048);
 	driver_up();
 	for (i = 0; i < PARK_FRAMES; i++)
-		tx_frame((uint16_t)i, big, PARK_FLEN);
+		tx_frame((uint16_t)i, (const uint8_t *)big, PARK_FLEN);
 	(void)close(peer);
 	peer_fd = -1;
 	CHECK(wait_used(VNET_TXQ, avail_idx[VNET_TXQ]) && !WEDGED,
@@ -1043,10 +1362,10 @@ test_tap_gone(void)
 	(void)rx_post(RXBUF);
 	(void)close(peer);
 	peer_fd = -1;
-	/* Give the io thread time to see the hang-up. */
-	for (i = 0; i < 200; i++)
+	/* The io thread sees the hang-up and reaps the tap. */
+	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(vmm_halt == 0 && !WEDGED,
+	CHECK(fcntl(dev_fd, F_GETFD) == -1 && vmm_halt == 0 && !WEDGED,
 	    "tap: the tap's hang-up does not halt the guest");
 	tx_frame(0, (const uint8_t *)"void-void-void", MINF);
 	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED,
@@ -1066,9 +1385,11 @@ test_tap_gone(void)
 	tx_frame(0, (const uint8_t *)"lost-lost-lost", MINF);
 	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED && vmm_halt == 0,
 	    "tap: a failed tx write drops the link, not the guest");
-	/* Let the io thread wake on the flag and reap the tap. */
-	for (i = 0; i < 200; i++)
+	/* The io thread wakes on the flag and reaps the tap. */
+	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
+	CHECK(fcntl(dev_fd, F_GETFD) == -1,
+	    "tap: the io thread reaps a tap a failed write flagged");
 	tx_frame(1, (const uint8_t *)"more-more-more", MINF);
 	CHECK(wait_used(VNET_TXQ, 2) && !WEDGED,
 	    "tap: after the link is down chains still return and frames vanish");
@@ -1267,12 +1588,11 @@ test_hostile_rx(void)
 		    "hostile: rx chain running off the table" },
 	};
 	static const uint8_t	f[8] = "eightbyt";
-	/* The recovery frame differs from f in both length and content, so a
-	 * stale frame staged before the wedge and wrongly kept across the
-	 * reset would fail the check rather than masquerade as recovery. */
+	/* The recovery frame differs from f in both length and content, so
+	 * the two cannot pass for each other. */
 	static const uint8_t	r[20] = "recovery-20-bytes!!";
 	size_t			i;
-	int			peer;
+	int			peer, ok;
 
 	peer = session_open();
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -1284,14 +1604,18 @@ test_hostile_rx(void)
 		reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 		peer_send(peer, f, sizeof(f));
 		CHECK(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
-		/* Drain the frame the liar never received, for the next case. */
-		while (peer_drained(peer) == 0)
-			continue;
+		/*
+		 * The liar was wedged before a byte was read, so its frame
+		 * is still on the wire: an honest ring after the reset
+		 * receives that frame, whole, then its own.
+		 */
 		driver_up();
 		(void)rx_post(RXBUF);
+		ok = wait_used(VNET_RXQ, 1) && rx_check(f, sizeof(f));
+		(void)rx_post(RXBUF);
 		peer_send(peer, r, sizeof(r));
-		CHECK(wait_used(VNET_RXQ, 1) && rx_check(r, sizeof(r)),
-		    "hostile: an honest ring after the reset receives only its own frame");
+		CHECK(ok && wait_used(VNET_RXQ, 2) && rx_check(r, sizeof(r)),
+		    "hostile: after a reset the waiting frame, then its own");
 	}
 
 	/* Wedged means wedged: DRIVER_OK again does not revive it. */
@@ -1395,6 +1719,236 @@ test_hostile_idx(void)
 	dev_stop();
 }
 
+/* --- cases: a real tap ---------------------------------------------------- */
+
+/* A frame of flen bytes: broadcast, our ethertype, then a pattern. */
+static void
+tap_frame(uint8_t *f, uint32_t flen, uint8_t seed)
+{
+	uint32_t	i;
+
+	memset(f, 0xff, 6);
+	memset(f + 6, 0x02, 6);
+	f[12] = TAP_ETYPE >> 8;
+	f[13] = TAP_ETYPE & 0xff;
+	for (i = 14; i < flen; i++)
+		f[i] = (uint8_t)(i * 7 + seed);
+}
+
+/* Receive, on the packet socket, the next frame of ours; its length. */
+static ssize_t
+tap_capture(int ps, uint8_t *buf, size_t n)
+{
+	struct pollfd	pfd;
+	ssize_t		nr;
+
+	pfd.fd = ps;
+	pfd.events = POLLIN;
+	for (;;) {
+		pfd.revents = 0;
+		if (poll(&pfd, 1, WAIT_MS) <= 0)
+			return (0);
+		nr = recv(ps, buf, n, 0);
+		if (nr >= 14 && buf[12] == (TAP_ETYPE >> 8) &&
+		    buf[13] == (TAP_ETYPE & 0xff))
+			return (nr);
+	}
+}
+
+/*
+ * Wait for the next used rx element; the frame length it reports, and
+ * UINT32_MAX when none comes, or it is not the chain slot posted for it,
+ * or it holds a frame not ours -- IPv6 is off and the packet socket
+ * ignores its own sends, so nothing else is on this wire.
+ */
+static uint32_t
+tap_rx(uint16_t slot)
+{
+	uint32_t	id, len;
+	uint8_t		*f;
+
+	if (!wait_used(VNET_RXQ, (uint16_t)(next_used + 1)))
+		return (UINT32_MAX);
+	used_elem(VNET_RXQ, next_used, &id, &len);
+	next_used++;
+	f = gpa(RX_BUF(id)) + HDR;
+	if (id != slot || (len != 0 && (len < HDR + 14 ||
+	    f[12] != (TAP_ETYPE >> 8) || f[13] != (TAP_ETYPE & 0xff))))
+		return (UINT32_MAX);
+	return (len);
+}
+
+/* Host to guest: one frame of ours by the packet socket, then tap_rx. */
+static uint32_t
+tap_send_rx(int ps, uint16_t slot, const uint8_t *f, uint32_t flen)
+{
+	if (send(ps, f, flen, 0) != (ssize_t)flen)
+		err(1, "tap: send %u", flen);
+	return (tap_rx(slot));
+}
+
+/*
+ * The device on a real tap, in a child in a user and network namespace
+ * of its own, so no privilege is needed and the host is not touched.
+ * The SEQPACKET wire the other cases use takes frames a tap refuses;
+ * this leg is the tap.  A packet socket on the tap's interface is the
+ * host side.  The child counts its own cases and runs under a watchdog
+ * of its own (an alarm is not inherited).  Returns 0 when every case
+ * passed, 1 when one failed, TAP_SKIP when the box gives no namespace,
+ * no tun, or no way to turn IPv6 off on the tap.
+ */
+static int
+real_tap(void)
+{
+	static uint8_t		f[TAP_MTU_BIG + 14], got[TAP_MTU_BIG + 14];
+	struct sockaddr_ll	sll;
+	struct ifreq		ifr;
+	uint16_t		slot;
+	int			fd, ps, ctl, v6, one = 1;
+
+	failures = 0;
+	(void)alarm(TAP_WATCHDOG_S);
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+		return (TAP_SKIP);
+	fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		return (TAP_SKIP);
+	memset(&ifr, 0, sizeof(ifr));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", TAP_NAME);
+	if (ioctl(fd, TUNSETIFF, &ifr) != 0)
+		return (TAP_SKIP);
+	/* IPv6 off before the link is up: no frames of the kernel's own. */
+	v6 = open("/proc/sys/net/ipv6/conf/" TAP_NAME "/disable_ipv6",
+	    O_WRONLY | O_CLOEXEC);
+	/* IPv6 here, and no way to turn it off: skip.  No IPv6: go on. */
+	if (v6 < 0 && access("/proc/sys/net/ipv6", F_OK) == 0)
+		return (TAP_SKIP);
+	if (v6 >= 0) {
+		if (write(v6, "1", 1) != 1)
+			return (TAP_SKIP);
+		(void)close(v6);
+	}
+	ctl = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	ps = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
+	if (ctl < 0 || ps < 0 || ioctl(ctl, SIOCGIFFLAGS, &ifr) != 0 ||
+	    setsockopt(ps, SOL_PACKET, PACKET_IGNORE_OUTGOING, &one,
+	    sizeof(one)) != 0)
+		err(1, "tap: sockets");
+	ifr.ifr_flags |= IFF_UP;
+	if (ioctl(ctl, SIOCSIFFLAGS, &ifr) != 0 ||
+	    ioctl(ctl, SIOCGIFINDEX, &ifr) != 0)
+		err(1, "tap: up");
+	memset(&sll, 0, sizeof(sll));
+	sll.sll_family = AF_PACKET;
+	sll.sll_protocol = htons(ETH_P_ALL);
+	sll.sll_ifindex = ifr.ifr_ifindex;
+	if (bind(ps, (struct sockaddr *)&sll, sizeof(sll)) != 0)
+		err(1, "tap: bind");
+
+	if (vnet_start(&vm, fd) != 0)
+		errx(1, "tap: vnet_start");
+	driver_up();
+
+	/* Guest to host: a 1514- and a 1518-byte frame, by writev. */
+	tap_frame(f, ETH_FRAME, 1);
+	tx_frame(0, f, ETH_FRAME);
+	CHECK(tap_capture(ps, got, sizeof(got)) == ETH_FRAME &&
+	    memcmp(got, f, ETH_FRAME) == 0,
+	    "tap: a 1514-byte frame crosses a real tap whole");
+	tap_frame(f, FMAX, 6);
+	tx_frame(1, f, FMAX);
+	CHECK(tap_capture(ps, got, sizeof(got)) == FMAX &&
+	    memcmp(got, f, FMAX) == 0,
+	    "tap: a 1518-byte frame crosses a real tap whole");
+
+	/*
+	 * A runt the tap would refuse (EINVAL) drops; the link stays up.
+	 * A frame from the host through the io thread is the barrier: the
+	 * io thread reaps a flagged tap before it polls, so a link the
+	 * runt took down would fail here, not later.
+	 */
+	tx_frame(2, f, MINF - 1);
+	slot = rx_post(LINUX_RXBUF);
+	tap_frame(f, 60, 2);
+	CHECK(tap_send_rx(ps, slot, f, 60) == HDR + 60,
+	    "tap: after a 13-byte frame the link is up, host to guest");
+	tx_frame(3, f, 60);
+	CHECK(tap_capture(ps, got, sizeof(got)) == 60 &&
+	    memcmp(got, f, 60) == 0,
+	    "tap: after a 13-byte frame the link is up, guest to host");
+
+	/* Host to guest: 1514 bytes into exactly a Linux buffer. */
+	slot = rx_post(LINUX_RXBUF);
+	tap_frame(f, ETH_FRAME, 3);
+	CHECK(tap_send_rx(ps, slot, f, ETH_FRAME) == HDR + ETH_FRAME &&
+	    memcmp(gpa(RX_BUF(slot)) + HDR, f, ETH_FRAME) == 0,
+	    "tap: a 1514-byte frame lands whole in a 12 + 1518 buffer");
+
+	/*
+	 * A tap whose MTU lets a frame larger than the chain through: the
+	 * read reaches the sink byte, and the frame is dropped, never cut.
+	 * Then a frame that fits still lands.
+	 */
+	ifr.ifr_mtu = TAP_MTU_BIG;
+	if (ioctl(ctl, SIOCSIFMTU, &ifr) != 0)
+		err(1, "tap: mtu");
+	slot = rx_post(LINUX_RXBUF);
+	tap_frame(f, 1600, 4);
+	CHECK(tap_send_rx(ps, slot, f, 1600) == 0,
+	    "tap: a frame larger than the chain is dropped, not cut");
+	slot = rx_post(RXBUF);
+	tap_frame(f, 100, 5);
+	CHECK(tap_send_rx(ps, slot, f, 100) == HDR + 100 &&
+	    memcmp(gpa(RX_BUF(slot)) + HDR, f, 100) == 0,
+	    "tap: after the drop a frame that fits lands");
+
+	/* The largest frame fills a Linux buffer; one byte more drops. */
+	slot = rx_post(LINUX_RXBUF);
+	tap_frame(f, FMAX, 7);
+	CHECK(tap_send_rx(ps, slot, f, FMAX) == HDR + FMAX &&
+	    memcmp(gpa(RX_BUF(slot)) + HDR, f, FMAX) == 0,
+	    "tap: a 1518-byte frame lands whole in a 12 + 1518 buffer");
+	slot = rx_post(RXBUF);		/* room: only the cap can drop it */
+	tap_frame(f, FMAX + 1, 8);
+	CHECK(tap_send_rx(ps, slot, f, FMAX + 1) == 0,
+	    "tap: a 1519-byte frame is dropped, not cut");
+
+	vnet_stop();
+	(void)close(ps);
+	(void)close(ctl);
+	return (failures != 0);
+}
+
+static void
+test_real_tap(void)
+{
+	const char	*strict = getenv("FAIL_ON_SKIP");
+	pid_t		 pid;
+	int		 status = 0;
+
+	(void)fflush(stderr);
+	pid = fork();
+	if (pid < 0)
+		err(1, "fork");
+	if (pid == 0)
+		exit(real_tap());
+	/* The child's watchdog fires first, so it ends with a named FAIL. */
+	(void)alarm(TAP_WATCHDOG_S + 10);
+	if (waitpid(pid, &status, 0) != pid)
+		err(1, "waitpid");
+	(void)alarm(WATCHDOG_S);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
+		fprintf(stderr, "SKIP: the real tap leg: no user and network "
+		    "namespace, no tun, or IPv6 not settable here\n");
+		CHECK(strict == NULL || strcmp(strict, "1") != 0,
+		    "tap: the real tap leg ran (FAIL_ON_SKIP=1)");
+		return;
+	}
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "tap: every case on the real tap passed");
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int
@@ -1437,6 +1991,10 @@ main(void)
 	peer = session_open();
 	test_rx(peer);
 	dev_stop();
+	test_rx_reset();
+	test_rx_hangup();
+	test_rx_not_live();
+	test_rx_error();
 
 	peer = session_open();
 	test_tx(peer);
@@ -1452,6 +2010,7 @@ main(void)
 	test_hostile_rx();
 	test_hostile_tx();
 	test_hostile_idx();
+	test_real_tap();
 
 	CHECK(halts > 0 && vmm_halt != 0, "halt: the recorder saw the halts");
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);

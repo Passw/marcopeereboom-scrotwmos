@@ -588,7 +588,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running virtio block device tests ==="
 	@$(B)/test_vblk
 	@$(B)/test_vballoon
-	@$(B)/test_vnet
+	@# The real-tap leg needs a user and network namespace; where the
+	@# box gives none it skips here.  check-root runs it strict.
+	@FAIL_ON_SKIP= $(B)/test_vnet
 	@$(B)/test_vfs_fuse
 	@$(B)/test_virtio_fs
 	@echo ""
@@ -806,7 +808,10 @@ swmtool-test:
 swmtool-nokey:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk swmtool-test
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet swmtool-test
+	@echo "=== Running the net device on a real tap, which must run ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet
+	@echo ""
 	@echo "=== Running disk selection tests as root (the kernel claim) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_disk
 	@echo ""

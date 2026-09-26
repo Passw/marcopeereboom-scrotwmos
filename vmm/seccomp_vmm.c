@@ -89,10 +89,13 @@ static const struct seccomp_rule vmm_rules[] = {
 	/* The console: its socket, the io thread's wake pipe, the serial. */
 	SECCOMP_ALLOW(SYS_read),
 	SECCOMP_ALLOW(SYS_write),
+	/* The net device reads a frame straight into the guest's chain. */
+	SECCOMP_ALLOW(SYS_readv),
 	/*
 	 * The log: musl's stdio writes every line with writev, so a warnx
-	 * after setup is a writev on stderr.  Like write, it reaches only
-	 * a descriptor the VMM already holds.
+	 * after setup is a writev on stderr; and the net device writes a
+	 * frame from the guest's chain.  Like write, it reaches only a
+	 * descriptor the VMM already holds.
 	 */
 	SECCOMP_ALLOW(SYS_writev),
 	SECCOMP_ALLOW(SYS_sendto),		/* send(2) is sendto on the wire */

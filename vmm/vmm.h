@@ -212,7 +212,16 @@ int	vm_stopping(void);
 #define VNET_MMIO_SIZE	0x1000ULL
 #define VNET_IRQ	9
 #define VNET_QUEUE_MAX	256
-#define VNET_FRAME_MAX	1526		/* >= 1518 (1500 MTU + 14 ethernet + 4 VLAN) */
+/*
+ * The largest frame, both ways: 1500 MTU + 14 ethernet + 4 VLAN, which is
+ * GOOD_PACKET_LEN, the room a Linux guest posts behind the header.  The
+ * smallest rx buffer the device reads into is the one the virtio spec
+ * asks a driver without mergeable buffers or GSO to post, 12 + 1514: a
+ * frame that does not fit the buffer it lands in is dropped, not cut.
+ */
+#define VNET_FRAME_MAX	1518
+#define VNET_RX_FRAME_MIN	1514	/* ETH_FRAME_LEN */
+_Static_assert(VNET_FRAME_MAX == 1500 + 14 + 4, "GOOD_PACKET_LEN");
 #define VNET_FRAME_MIN	14		/* ETH_HLEN: a tap refuses less */
 
 /*

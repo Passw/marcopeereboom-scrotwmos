@@ -208,6 +208,38 @@ vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
 }
 
 /*
+ * A walked chain's bytes from offset skip on, at most max of them, as an
+ * iovec straight over guest RAM -- the segments as vq_chain resolved
+ * them, the first cut at skip and the last at max, empty ones left out
+ * -- so a device reads into or writes from the guest's own buffers with
+ * no copy.  iov holds at least n entries; returns how many it filled.  A
+ * header a device skips is skip bytes, wherever the segments cut it.
+ */
+uint32_t
+vq_iov(const struct vq_seg *segs, uint32_t n, uint64_t skip, uint64_t max,
+    struct iovec *iov)
+{
+	uint64_t	len;
+	uint32_t	i, cnt;
+
+	for (i = 0, cnt = 0; i < n && max > 0; i++) {
+		if (skip >= segs[i].len) {
+			skip -= segs[i].len;
+			continue;
+		}
+		len = segs[i].len - skip;
+		if (len > max)
+			len = max;
+		iov[cnt].iov_base = segs[i].p + skip;
+		iov[cnt].iov_len = len;
+		max -= len;
+		skip = 0;
+		cnt++;
+	}
+	return (cnt);
+}
+
+/*
  * Set the device's interrupt line.  A device raises it when its
  * interrupt status becomes non-zero and drops it when the driver's
  * acknowledge clears the status: a level, which is what virtio-mmio
