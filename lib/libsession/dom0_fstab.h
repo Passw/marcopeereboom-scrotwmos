@@ -30,7 +30,9 @@
  *     (dom0_fstab_mount_plain) and skips the crypt lines;
  *   - the root monitor, after it has read the boot handoff, opens each crypt
  *     line (the layer-1 swmdata FDE) with the disk key and mounts the mapping.
- * MS_NOSUID|MS_NODEV are forced on every mount.
+ * MS_NOSUID|MS_NODEV|MS_NOEXEC are forced on every mount: the dom0 runs
+ * nothing from a world's disk ("noexec" in opts is taken, and changes
+ * nothing).
  */
 #define DOM0_FSTAB_PATH		"/etc/scrotwmos/dom0.fstab"
 

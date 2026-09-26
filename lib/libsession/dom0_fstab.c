@@ -101,11 +101,14 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 			    "or /srv/<name>; that line is not mounted");
 			continue;
 		}
-		e->flags = MS_NOSUID | MS_NODEV;
+		/*
+		 * noexec whatever the line says: the dom0 runs nothing from
+		 * a world's disk.  A container that binds one remounts its
+		 * bind with its own flags (session.c), and runs from it.
+		 */
+		e->flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
 		if (strstr(opt, "ro") != NULL)
 			e->flags |= MS_RDONLY;
-		if (strstr(opt, "noexec") != NULL)
-			e->flags |= MS_NOEXEC;
 		if (strstr(opt, "crypt") != NULL)
 			e->crypt = 1;
 		return (1);
@@ -249,9 +252,9 @@ dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src)
 		warn("dom0 init: mount %s (%s) at %s", e->dev, src, mnt);
 		return (-1);
 	}
-	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s%s,nosuid,nodev)",
+	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec)",
 	    e->dev, src, mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
-	    (e->flags & MS_NOEXEC) ? ",noexec" : "", e->crypt ? ",crypt" : "");
+	    e->crypt ? ",crypt" : "");
 	return (0);
 }
 

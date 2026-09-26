@@ -20,7 +20,8 @@
  * name, positive and negative:
  *   - dom0_fstab_next (lib/libsession/dom0_fstab.c): a disk mounts only at
  *     /swmdata or /srv/<name>; every other line is skipped, the options
- *     map to their flags, comments and short lines are skipped;
+ *     map to their flags, noexec forced whatever they say (the dom0 runs
+ *     nothing from a world's disk), comments and short lines are skipped;
  *   - session_image_label_valid (session.h): an image's label, the id the
  *     monitor keys it by and the installer makes it by;
  *   - dom0_fstab_resolve (root, loop devices): a LABEL= line resolves to
@@ -28,15 +29,27 @@
  *     named on a line of its own, out not written); beside the one, none
  *     of these is counted: a disk of the other kind with the label (XFS
  *     for a crypt line, LUKS2 for a plain one), a label one byte longer,
- *     a LUKS1 header with the label where LUKS2 keeps it.
+ *     a LUKS1 header with the label where LUKS2 keeps it;
+ *   - dom0_fstab_mount_one (root): a line that does not say noexec is
+ *     mounted noexec all the same, and a program on it cannot be exec'd.
+ *     In a child, in a mount namespace of its own, chrooted into a scratch
+ *     tmpfs, so the /srv it makes is not the host's.
  */
+
+#define _GNU_SOURCE	/* unshare(2) */
 
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/session.h"
 
 #include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/wait.h>
 
 #include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,6 +282,73 @@ other_kind_legs(void)
 }
 
 /*
+ * The child's half of mount_leg: its answers as bytes on out, '1' when
+ * the mount went as it should.  Exit status 2: the scaffolding failed.
+ */
+static void
+mount_child(int out, const char *scratch)
+{
+	static const char	 line[] = "tmpfs /srv/probe tmpfs rw\n";
+	static char *const	 av[] = { (char *)"probe", NULL };
+	struct dom0_fstab_ent	 e;
+	struct statvfs		 sv;
+	FILE			*f;
+	char			 r[3];
+	int			 fd;
+
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", scratch, "tmpfs", 0, NULL) != 0 ||
+	    chroot(scratch) != 0 || chdir("/") != 0)
+		_exit(2);
+	if ((f = fmemopen((void *)line, sizeof(line) - 1, "r")) == NULL ||
+	    dom0_fstab_next(f, &e) != 1)
+		_exit(2);
+	(void)fclose(f);
+	r[0] = dom0_fstab_mount_one(&e, "tmpfs") == 0 &&
+	    statvfs("/srv/probe", &sv) == 0 && (sv.f_flag & ST_NOEXEC) &&
+	    (sv.f_flag & ST_NOSUID) && (sv.f_flag & ST_NODEV) ? '1' : '0';
+	/* A program there, mode 0755: noexec refuses it before it loads. */
+	if ((fd = open("/srv/probe/prog", O_WRONLY | O_CREAT, 0755)) < 0 ||
+	    write(fd, "\177ELF", 4) != 4 || close(fd) != 0 ||
+	    chmod("/srv/probe/prog", 0755) != 0)
+		_exit(2);
+	r[1] = execve("/srv/probe/prog", av, av + 1) == -1 &&
+	    errno == EACCES ? '1' : '0';
+	(void)write(out, r, 2);
+	_exit(0);
+}
+
+/* A line with no noexec, mounted the way PID 1 mounts it. */
+static void
+mount_leg(void)
+{
+	char	scratch[] = "/tmp/fsmnt.XXXXXX", r[3] = "";
+	pid_t	pid;
+	int	p[2], st = 0;
+	ssize_t	n = 0;
+
+	if (mkdtemp(scratch) == NULL || pipe(p) != 0)
+		err(1, "mount_leg");
+	if ((pid = fork()) < 0)
+		err(1, "fork");
+	if (pid == 0) {
+		(void)close(p[0]);
+		mount_child(p[1], scratch);
+	}
+	(void)close(p[1]);
+	n = read(p[0], r, 2);
+	(void)close(p[0]);
+	(void)waitpid(pid, &st, 0);
+	(void)rmdir(scratch);
+	r[n > 0 ? n : 0] = '\0';
+	check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && r[0] == '1',
+	    "a /srv line with no noexec mounts nosuid,nodev,noexec");
+	check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && r[1] == '1',
+	    "and a program on it cannot be exec'd (EACCES)");
+}
+
+/*
  * A LUKS2 disk with the label, and a LUKS1 header (the same magic) with
  * the label's bytes where LUKS2 keeps it: a crypt line resolves to the
  * LUKS2 one, the LUKS1 one not counted.
@@ -326,9 +406,11 @@ main(void)
 		    (e.flags & (MS_NOSUID | MS_NODEV)) == (MS_NOSUID | MS_NODEV))
 			got_swm = 1;
 		else if (strcmp(e.mnt, "/srv/session-root") == 0 &&
-		    (e.flags & MS_RDONLY) && !e.crypt)
+		    (e.flags & MS_RDONLY) && (e.flags & MS_NOEXEC) &&
+		    !e.crypt)
 			got_srv = 1;
-		else if (strcmp(e.mnt, "/srv/a.b_c-d") == 0)
+		else if (strcmp(e.mnt, "/srv/a.b_c-d") == 0 &&
+		    (e.flags & MS_NOEXEC) && !(e.flags & MS_RDONLY))
 			got_dot = 1;
 		else
 			bad = 1;
@@ -336,8 +418,10 @@ main(void)
 	(void)fclose(f);
 	(void)unlink(path);
 	check(got_swm, "/swmdata is mounted, crypt and noexec, nosuid+nodev");
-	check(got_srv, "/srv/<name> is mounted, read-only as asked");
-	check(got_dot, "/srv/<name> takes '.', '_' and '-' in the name");
+	check(got_srv, "/srv/<name> is mounted, read-only as asked, and "
+	    "noexec though the line does not say it");
+	check(got_dot, "/srv/<name> takes '.', '_' and '-' in the name; "
+	    "rw, and noexec all the same");
 	check(n == 3 && !bad, "every other mount point (/srv itself, /srv/., "
 	    "/srv/.., a path, /etc...), and a short line, is skipped");
 
@@ -379,6 +463,7 @@ main(void)
 		label_legs(0);
 		other_kind_legs();
 		luks1_leg();
+		mount_leg();
 	}
 
 	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
