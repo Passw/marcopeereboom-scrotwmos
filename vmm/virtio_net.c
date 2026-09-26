@@ -59,9 +59,9 @@
  * signed -- so the device stops serving and halts the guest with the
  * hostile exit.  It never reaches a byte outside guest RAM and never
  * takes the VMM down with it.  The ring machinery is virtqueue.c, one
- * copy for every device.  A merely malformed frame -- too short to hold
- * the header, or larger than the wire allows -- is not a lie: it is
- * dropped, its buffer returned, and the guest runs on.
+ * copy for every device.  A merely malformed frame -- shorter than the
+ * header and an ethernet header, or larger than the wire allows -- is
+ * not a lie: it is dropped, its buffer returned, and the guest runs on.
  */
 
 #define _GNU_SOURCE	/* pipe2(2) */
@@ -285,10 +285,13 @@ rx_flush(struct vm *vm)
  * Take one tx chain out of guest memory into tx_buf: validate every
  * descriptor readable and in RAM, strip the 12-byte header, keep the
  * frame.  Returns 0 with the frame staged, 1 when the chain is
- * malformed (too short for the header, or a frame larger than the wire
- * allows) -- drop it, its buffer is still returned -- and -1 when the
- * chain lies.  The frame is copied now, so a guest rewriting a
- * descriptor afterwards touches only bytes it already owned.
+ * malformed (shorter than the header and an ethernet header, or a
+ * frame larger than the wire allows) -- drop it, its buffer is still
+ * returned -- and -1 when the chain lies.  A tap refuses a frame
+ * shorter than an ethernet header with EINVAL; sent, it would read as a
+ * dead link and pull the guest's own cable.  The frame is copied now, so
+ * a guest rewriting a descriptor afterwards touches only bytes it
+ * already owned.
  */
 static int
 tx_take(struct vm *vm, const struct vq *q, uint16_t head)
@@ -311,7 +314,8 @@ tx_take(struct vm *vm, const struct vq *q, uint16_t head)
 			return (-1);
 		total += segs[i].len;
 	}
-	if (total < VNET_HDR_LEN || total - VNET_HDR_LEN > VNET_FRAME_MAX)
+	if (total < VNET_HDR_LEN + VNET_FRAME_MIN ||
+	    total - VNET_HDR_LEN > VNET_FRAME_MAX)
 		return (1);
 	/* Copy past the header into tx_buf, byte for byte across the chain. */
 	for (i = 0, off = 0; i < n; i++) {

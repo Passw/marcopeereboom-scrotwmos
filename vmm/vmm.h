@@ -213,6 +213,7 @@ int	vm_stopping(void);
 #define VNET_IRQ	9
 #define VNET_QUEUE_MAX	256
 #define VNET_FRAME_MAX	1526		/* >= 1518 (1500 MTU + 14 ethernet + 4 VLAN) */
+#define VNET_FRAME_MIN	14		/* ETH_HLEN: a tap refuses less */
 
 /*
  * A memslot wins over an MMIO exit without a word: RAM that grew over

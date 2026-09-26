@@ -65,6 +65,7 @@
 #define QNUM		VNET_QUEUE_MAX
 #define HDR		VNET_HDR_LEN		/* the virtio_net_hdr */
 #define FMAX		VNET_FRAME_MAX
+#define MINF		VNET_FRAME_MIN		/* an ethernet header's worth */
 #define RXBUF		2048			/* one posted rx buffer, > HDR+FMAX */
 #define WAIT_MS		5000			/* io thread latency bound */
 #define WATCHDOG_S	120			/* the whole run, or it is a hang */
@@ -556,7 +557,7 @@ test_negotiate(void)
 	(void)queue_setup(1, QNUM, Q_DESC(1), Q_AVAIL(1), Q_USED(1));
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_DRIVER_OK);
-	tx_frame(0, (const uint8_t *)"no", 2);
+	tx_frame(0, (const uint8_t *)"negotiate-no-1", MINF);
 	CHECK(used_idx(VNET_TXQ) == 0 && !WEDGED,
 	    "negotiate: DRIVER_OK without FEATURES_OK serves nothing");
 	/* And service starts the moment the full status is set. */
@@ -706,16 +707,16 @@ test_tx(int peer)
 	    "tx: the frame is what follows the 12th byte, wherever it falls");
 
 	/* A frame that ends exactly at the top of RAM. */
-	memset(gpa(RAM_SIZE - HDR - 2), 0, HDR);
-	gpa(RAM_SIZE - 2)[0] = 'o';
-	gpa(RAM_SIZE - 2)[1] = 'k';
-	desc_set(VNET_TXQ, 7, RAM_SIZE - HDR - 2, HDR + 2, 0, 0);
+	memset(gpa(RAM_SIZE - HDR - MINF), 0, HDR);
+	memcpy(gpa(RAM_SIZE - MINF), "ends-at-the-to", MINF);
+	desc_set(VNET_TXQ, 7, RAM_SIZE - HDR - MINF, HDR + MINF, 0, 0);
 	avail_push(VNET_TXQ, 7);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
 	CHECK(used_idx(VNET_TXQ) == 5 && !WEDGED,
 	    "tx: a frame ending at RAM's end serves");
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(n == 2 && memcmp(got, "ok", 2) == 0, "tx: that frame reaches the tap");
+	CHECK(n == MINF && memcmp(got, "ends-at-the-to", MINF) == 0,
+	    "tx: that frame reaches the tap");
 
 	/* A chain shorter than the mandatory header: dropped, not hostile. */
 	desc_set(VNET_TXQ, 8, TX_BUF(8), HDR - 1, 0, 0);
@@ -730,18 +731,30 @@ test_tx(int peer)
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
 	CHECK(used_idx(VNET_TXQ) == 7 && !WEDGED,
 	    "tx: an oversize frame drops, returns its buffer");
-	tx_frame(10, frame, 4);
-	CHECK(used_idx(VNET_TXQ) == 8 && peer_recv(peer, got, sizeof(got)) == 4,
+	tx_frame(10, frame, MINF);
+	CHECK(used_idx(VNET_TXQ) == 8 &&
+	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: the device serves the next frame after a drop");
 
-	/* A chain of exactly the header: an empty frame, sent not dropped. */
+	/*
+	 * A runt: a chain of exactly the header, or a frame one byte short
+	 * of an ethernet header.  A tap refuses it (EINVAL), which read as a
+	 * dead link would pull the guest's own cable; it is malformed, so
+	 * it drops and its buffer returns.  Nothing reaches the wire: the
+	 * next frame received is the one after.
+	 */
 	memset(gpa(TX_BUF(11)), 0, HDR);
 	desc_set(VNET_TXQ, 11, TX_BUF(11), HDR, 0, 0);
 	avail_push(VNET_TXQ, 11);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 9 && !WEDGED,
-	    "tx: a chain of exactly the header sends an empty frame");
-	(void)peer_recv(peer, got, sizeof(got));	/* drain the 0-length datagram */
+	tx_frame(12, frame, MINF - 1);
+	CHECK(used_idx(VNET_TXQ) == 10 && !WEDGED,
+	    "tx: an empty and a 13-byte frame drop, their buffers return");
+	tx_frame(13, frame + 1, MINF);
+	n = peer_recv(peer, got, sizeof(got));
+	CHECK(used_idx(VNET_TXQ) == 11 && n == MINF &&
+	    memcmp(got, frame + 1, MINF) == 0,
+	    "tx: no runt reached the wire, the next frame did");
 }
 
 /* Ring limits: a chain one ring long, and an index that wraps. */
@@ -782,8 +795,9 @@ test_tx_limits(int peer)
 	}
 	CHECK(used_idx(VNET_TXQ) == 0 && avail_idx[VNET_TXQ] == 0 && !WEDGED,
 	    "tx: the used index wraps with the avail index");
-	tx_frame(0, (const uint8_t *)"wrap", 4);
-	CHECK(used_idx(VNET_TXQ) == 1 && peer_recv(peer, got, sizeof(got)) == 4,
+	tx_frame(0, (const uint8_t *)"wrap-wrap-wrap", MINF);
+	CHECK(used_idx(VNET_TXQ) == 1 &&
+	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: service continues past the wrap");
 
 	/* The smallest ring. */
@@ -792,8 +806,9 @@ test_tx_limits(int peer)
 	CHECK(queue_setup(1, 1, Q_DESC(1), Q_AVAIL(1), Q_USED(1)) == 1,
 	    "tx: a ring of one is a valid size");
 	reg_write(R_STATUS, STATUS_LIVE);
-	tx_frame(0, (const uint8_t *)"1", 1);
-	CHECK(used_idx(VNET_TXQ) == 1 && peer_recv(peer, got, sizeof(got)) == 1,
+	tx_frame(0, (const uint8_t *)"ring-of-one-01", MINF);
+	CHECK(used_idx(VNET_TXQ) == 1 &&
+	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: a ring of one serves");
 	desc_set(VNET_TXQ, 0, TX_BUF(0), 1, DESC_F_NEXT, 0);
 	avail_push(VNET_TXQ, 0);
@@ -943,7 +958,7 @@ test_tap_gone(void)
 		(void)poll(NULL, 0, 1);
 	CHECK(vmm_halt == 0 && !WEDGED,
 	    "tap: the tap's hang-up does not halt the guest");
-	tx_frame(0, (const uint8_t *)"void", 4);
+	tx_frame(0, (const uint8_t *)"void-void-void", MINF);
 	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED,
 	    "tap: with the tap gone a tx frame vanishes, the chain returns");
 	dev_stop();
@@ -958,13 +973,13 @@ test_tap_gone(void)
 	driver_up();
 	if (shutdown(peer, SHUT_RD) != 0)
 		err(1, "shutdown");
-	tx_frame(0, (const uint8_t *)"lost", 4);
+	tx_frame(0, (const uint8_t *)"lost-lost-lost", MINF);
 	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED && vmm_halt == 0,
 	    "tap: a failed tx write drops the link, not the guest");
 	/* Let the io thread wake on the flag and reap the tap. */
 	for (i = 0; i < 200; i++)
 		(void)poll(NULL, 0, 1);
-	tx_frame(1, (const uint8_t *)"more", 4);
+	tx_frame(1, (const uint8_t *)"more-more-more", MINF);
 	CHECK(wait_used(VNET_TXQ, 2) && !WEDGED,
 	    "tap: after the link is down chains still return and frames vanish");
 	dev_stop();
@@ -1057,20 +1072,21 @@ test_live_geometry(void)
 	for (i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
 		reg_write(R_QUEUE_SEL, VNET_TXQ);
 		reg_write((uint64_t)regs[i].reg, 0xdead0001);
-		tx_frame((uint16_t)i, (const uint8_t *)"live", 4);
+		tx_frame((uint16_t)i, (const uint8_t *)"live-live-live", MINF);
 		CHECK(used_idx(VNET_TXQ) == i + 1 && !WEDGED &&
-		    peer_recv(peer, got, sizeof(got)) == 4, regs[i].name);
+		    peer_recv(peer, got, sizeof(got)) == MINF, regs[i].name);
 	}
 
 	/* READY 0 stops service; READY 1 re-checks what is stored. */
 	reg_write(R_QUEUE_SEL, VNET_TXQ);
 	reg_write(R_QUEUE_READY, 0);
-	tx_frame(10, (const uint8_t *)"off", 3);
+	tx_frame(10, (const uint8_t *)"off-off-off-of", MINF);
 	CHECK(used_idx(VNET_TXQ) == i && !WEDGED,
 	    "geometry: READY 0 on a live queue stops service");
 	reg_write(R_QUEUE_READY, 1);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == i + 1 && peer_recv(peer, got, sizeof(got)) == 3,
+	CHECK(used_idx(VNET_TXQ) == i + 1 &&
+	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "geometry: READY 1 again re-validates and serves the backlog");
 	reg_write(R_QUEUE_READY, 0);
 	reg_write(R_QUEUE_DRV_LO, (uint32_t)Q_AVAIL(1) + 1);
@@ -1198,7 +1214,7 @@ test_hostile_rx(void)
 		errx(1, "could not wedge for the persistence checks");
 	reg_write(R_STATUS, STATUS_LIVE);
 	CHECK(WEDGED, "hostile: NEEDS_RESET survives a status rewrite");
-	tx_frame(0, (const uint8_t *)"no", 2);
+	tx_frame(0, (const uint8_t *)"wedged-no-no-1", MINF);
 	CHECK(used_idx(VNET_TXQ) == 0, "hostile: a wedged device returns no chains");
 	reg_write(R_STATUS, 0);
 	CHECK(reg_read(R_STATUS) == 0, "hostile: only reset clears it");
@@ -1239,9 +1255,9 @@ test_hostile_tx(void)
 		CHECK(WEDGED && used_idx(VNET_TXQ) == 0 &&
 		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
 		driver_up();
-		tx_frame(0, (const uint8_t *)"ok", 2);
-		CHECK(peer_recv(peer, got, sizeof(got)) == 2 &&
-		    memcmp(got, "ok", 2) == 0,
+		tx_frame(0, (const uint8_t *)"ok-ok-ok-ok-ok", MINF);
+		CHECK(peer_recv(peer, got, sizeof(got)) == MINF &&
+		    memcmp(got, "ok-ok-ok-ok-ok", MINF) == 0,
 		    "hostile: nothing of the hostile chain reached the tap");
 	}
 	dev_stop();
@@ -1263,12 +1279,13 @@ test_hostile_idx(void)
 
 	driver_up();
 	vmm_halt = 0;
-	tx_frame(0, (const uint8_t *)"1", 1);
-	tx_frame(1, (const uint8_t *)"2", 1);
-	tx_frame(2, (const uint8_t *)"3", 1);
-	CHECK(used_idx(VNET_TXQ) == 3 && peer_recv(peer, got, sizeof(got)) == 1 &&
-	    peer_recv(peer, got, sizeof(got)) == 1 &&
-	    peer_recv(peer, got, sizeof(got)) == 1,
+	tx_frame(0, (const uint8_t *)"idx-frame-0001", MINF);
+	tx_frame(1, (const uint8_t *)"idx-frame-0002", MINF);
+	tx_frame(2, (const uint8_t *)"idx-frame-0003", MINF);
+	CHECK(used_idx(VNET_TXQ) == 3 &&
+	    peer_recv(peer, got, sizeof(got)) == MINF &&
+	    peer_recv(peer, got, sizeof(got)) == MINF &&
+	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "hostile: three chains served before the index goes backwards");
 	st16(Q_AVAIL(VNET_TXQ) + VRING_AVAIL_IDX, 1);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
