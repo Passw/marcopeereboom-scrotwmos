@@ -1599,7 +1599,7 @@ main(int argc, char **argv)
 	else
 		FAILM("the worlds, slots, images or fills are wrong");
 
-	TEST("each slot's config: its own root, a home and agent or a VM");
+	TEST("each slot's config: own root, home+agent or VM, session tint");
 	ok = 1;
 	conf = b.app.conf[1];		/* marcob: A/B's slot B */
 	ok = strstr(conf, "session_image[ab]\t= /swmdata/images/ab.b\n") !=
@@ -1616,12 +1616,25 @@ main(int argc, char **argv)
 	    strstr(conf, "session_daemon[orchid]\t= /usr/local/bin/swm-vmm\n")
 	    != NULL && strstr(conf, "session_home") == NULL &&
 	    strstr(conf, "/swmdata/images/orchid\n") != NULL;
-	for (i = 0; ok && i < 4; i++)
+	/*
+	 * Each slot's own color tints its session only: the bar keeps the
+	 * compositor's default, so no slot sets bar_color.
+	 */
+	for (i = 0; ok && i < 4; i++) {
+		static const char *const	tint[4] = {
+		    "session_color[ab]\t= #2e8bc0\n",
+		    "session_color[ab]\t= #8b2e2e\n",
+		    "session_color[rescue]\t= #8b7d2e\n",
+		    "session_color[orchid]\t= #2e8b57\n" };
+
 		ok = strcmp(b.app.host[i], "orchard") == 0 &&
 		    strcmp(b.app.fstab[i],
 		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
 		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
-		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n") != NULL;
+		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n") != NULL &&
+		    strstr(b.app.conf[i], tint[i]) != NULL &&
+		    strstr(b.app.conf[i], "bar_color") == NULL;
+	}
 	if (ok)
 		PASS();
 	else

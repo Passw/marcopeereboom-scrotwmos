@@ -26,9 +26,10 @@
 #     key -> the handoff, served to the kernel as an appended initrd; the
 #     kernel loads it, and the monitor consumes it with no read, zero or
 #     unlink failure;
-#   the world config is the slot's own: the bar color of the config the
-#     stub opened and served over the one UKI is on the bar (so marco and
-#     marcob, one master, boot different configs);
+#   the world config is the slot's own: the config the stub opened and
+#     served over the one UKI names the slot's own root image, which the
+#     monitor maps (so marco and marcob, one master, boot different
+#     configs: ab.a and ab.b);
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
 #     slot's own root image with keys_data_key(master, <root>) -- marco
 #     ab.a, marcob ab.b, which the monitor's log names -- and the world's
@@ -78,9 +79,9 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
-# username:session:bar color:isolation:root image -- as run-install-proof.sh
+# username:session:isolation:root image -- as run-install-proof.sh
 # plans them and the installer lays them down.
-SLOTS="marco:ab:2e8bc0:container:ab.a marcob:ab:8b2e2e:container:ab.b decoy:decoy:8b7d2e:vm:decoy rescue:rescue:2e8b57:container:rescue"
+SLOTS="marco:ab:container:ab.a marcob:ab:container:ab.b decoy:decoy:vm:decoy rescue:rescue:container:rescue"
 OPEN="$BUILD/regress/keys_open_disk"
 export LD_PRELOAD=
 
@@ -111,14 +112,6 @@ trap 'rm -rf "$W"' EXIT INT TERM HUP
 
 fails=0
 shot_differs() { cmp -s "$1" "$2"; [ $? -eq 1 ]; }
-# The RGB hex of pixel (1275, 8) of a P6 1280x800 shot: the bar, right of
-# its text, so the bar color of the dom0.conf the stub served.
-bar_rgb() {
-	[ "$(head -c 16 "$1")" = "$(printf 'P6\n1280 800\n255\n')" ] || return
-	dd if="$1" bs=1 skip=$(( 16 + (8 * 1280 + 1275) * 3 )) count=3 \
-	    2>/dev/null | od -An -tx1 | tr -d ' \n'
-}
-
 # handoff_why, ram_why: the boot handoff checks, and iommu_why, the IOMMU
 # check, shared with the host boot test.
 . "$REPO/regress/handoff_check.sh"
@@ -282,14 +275,14 @@ probe_why() {
 	    echo "the home is not rw,nosuid,nodev at /home/$2"
 }
 
-# <user> <session> <bar rgb> <isolation> <password-env> [powerdown]: boot,
+# <user> <session> <isolation> <root> <password-env> [powerdown]: boot,
 # unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
 # after the lock leg, then end with the power button instead of a kill, and
 # prove boot_log left the kernel log on swmdata.  A vm session is done when
 # its guest answers the bus handshake, not when its VMM is forked, so the
 # keys reach a guest that is up.
 boot_world() {
-	_u=$1; _ss=$2; _rgb=$3; _iso=$4; _root=$5; _pv=$6; _pd=${7:-}
+	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
 	_done="session $_ss: launched"
 	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
 	_ram="$W/ram.elf"
@@ -338,8 +331,6 @@ boot_world() {
 	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || _why=$(dhcp_why "$_log")
-	[ -n "$_why" ] || [ "$(bar_rgb "$_desk")" = "$_rgb" ] ||
-	    _why="bar $(bar_rgb "$_desk"), not this UKI's $_rgb"
 	if [ -z "$_why" ]; then
 		_v=$(tr -d '\r' < "$_log" |
 		    grep -aE 'monitor: screen unlock (granted|denied( \([a-z ]+\))?)$' |
@@ -415,7 +406,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config (bar #$_rgb), FDE swmdata + root '$_root' as a $_iso, a DHCP address, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, a DHCP address, lock denied then granted, IOMMU strict${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
@@ -429,9 +420,9 @@ fi
 _n=1
 for _sl in $SLOTS; do
 	_u=${_sl%%:*}; _r=${_sl#*:}; _ss=${_r%%:*}; _r=${_r#*:}
-	_rgb=${_r%%:*}; _r=${_r#*:}; _iso=${_r%%:*}; _root=${_r#*:}
+	_iso=${_r%%:*}; _root=${_r#*:}
 	# The first slot ends with the power button: the boot_log proof.
-	boot_world "$_u" "$_ss" "$_rgb" "$_iso" "$_root" "SWM_WPASS$_n" \
+	boot_world "$_u" "$_ss" "$_iso" "$_root" "SWM_WPASS$_n" \
 	    "$([ "$_n" = 1 ] && echo powerdown)"
 	_n=$(( _n + 1 ))
 done

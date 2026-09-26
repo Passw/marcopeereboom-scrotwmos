@@ -46,8 +46,12 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Each slot's bar and session color, by slot: the stick's four first. */
-static const char *const	colours[KEYS_MAX_SLOTS] = {
+/*
+ * Each slot's session color (session_color: its window borders), by
+ * slot, the stick's four first.  The bar keeps the compositor's default: a
+ * dark tint under its text was unreadable.
+ */
+static const char *const	session_colours[KEYS_MAX_SLOTS] = {
 	"#2e8bc0", "#8b2e2e", "#8b7d2e", "#2e8b57",
 	"#6a2e8b", "#2e6a8b", "#8b5a2e", "#5a5a5a",
 };
@@ -250,10 +254,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "session_default\t\t= host\n"
 	    "bar_enabled\t\t= 1\n"
 	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
-	    "bar_color\t\t= %s\n"
 	    "bar_format\t\t= %s   %%a %%b %%e  %%H:%%M %%Z\n"
 	    "program[term]\t\t= foot\n"
-	    "bind[term]\t\t= MOD+Shift+Return\n", colour, user);
+	    "bind[term]\t\t= MOD+Shift+Return\n", user);
 	if (has_set(w->packages, "shell"))
 		fprintf(f, "program[edit]\t\t= gvim\n"
 		    "bind[edit]\t\t= MOD+Shift+g\n");
@@ -536,7 +539,8 @@ appliance_compute(const struct install_answer *ans,
 			    label_of(aw->name, i == 0 ? "a" : "b") :
 			    label_of(aw->name, NULL);
 			if (root == NULL || (a->conf[n] = slot_conf(ans, aw,
-			    a->user[n], root, home, colours[n])) == NULL ||
+			    a->user[n], root, home,
+			    session_colours[n])) == NULL ||
 			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
 			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
