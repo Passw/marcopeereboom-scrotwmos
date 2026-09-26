@@ -221,9 +221,16 @@ lock_end_seat_grabs(const char *site)
 		if (&g->pointer_grab != seat->pointer_state.grab &&
 		    &g->keyboard_grab != seat->keyboard_state.grab)
 			continue;
-		wl_client_get_credentials(g->client, &pid, NULL, NULL);
+		/*
+		 * Whose: the topmost popup's own client.  g->client is the
+		 * last client to grab, never reset when its popup goes while
+		 * another's stays: a pointer to a client that may be freed.
+		 */
 		if (!wl_list_empty(&g->popups)) {
 			p = wl_container_of(g->popups.next, p, grab_link);
+			wl_client_get_credentials(
+			    wl_resource_get_client(p->resource), &pid, NULL,
+			    NULL);
 			tl = p->parent != NULL ?
 			    wlr_xdg_toplevel_try_from_wlr_surface(p->parent) :
 			    NULL;

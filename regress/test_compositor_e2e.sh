@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=81
+PLAN=83
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1734,6 +1734,109 @@ EOF2
 	fi
 	leg_stop "$XKBD" "$XLOCK" "$XAPP" "$XWM"
 	rm -rf "$XWORK"
+fi
+
+# ── Test 9o: the lock names the menu that is left, not one gone ─────
+#
+# wlroots keeps one grab per seat and names it after the last client to
+# grab; when that client's menu goes while another's stays, the grab
+# keeps its pointer to a client that may be freed.  The lock's grab line
+# read the owner through it.  Two windows open menus, the second leaves;
+# the lock must name the first, by its own pid.
+echo ""
+echo "--- test 9o: the lock names the menu that is left, not one gone ---"
+
+if [ ! -x "$TESTAPP" ] || [ ! -x "$LOCK_CLIENT" ]; then
+	skip_note "need wl_testapp and wl_lock_client" 2
+else
+	OWORK2=$(mktemp -d /tmp/swmtwo.XXXXXX)
+	leg_dir "$OWORK2"
+	cat > "$OWORK2/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$OWORK2" \
+	"$SWM_WL" -f "$OWORK2/swm.conf" > "$OWORK2/wm.log" 2>&1 &
+	TWM=$!
+	leg_started "$TWM"
+	TAPA=""
+	TAPB=""
+	TLOCK=""
+	TSOCK=""
+	wait_for_log "$OWORK2/wm.log" 'Running on Wayland display' 100 &&
+	    TSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$OWORK2/wm.log" | head -1)
+	if [ -z "$TSOCK" ] || [ ! -S "$OWORK2/$TSOCK" ]; then
+		tail -5 "$OWORK2/wm.log" | sed 's/^/    /'
+		fail "two windows open menus and the second leaves"
+		fail "the lock names the menu left, by its own pid"
+	else
+		mkfifo "$OWORK2/a.cmd" "$OWORK2/b.cmd"
+		exec 3<> "$OWORK2/a.cmd"
+		exec 4<> "$OWORK2/b.cmd"
+		leg_spawn "$OWORK2" "$TSOCK" \
+		    "$TESTAPP" -t first -a menu-a -d 60000 \
+		    < "$OWORK2/a.cmd" > "$OWORK2/a.log" &
+		TAPA=$!
+		leg_started "$TAPA"
+		leg_spawn "$OWORK2" "$TSOCK" \
+		    "$TESTAPP" -t second -a menu-b -d 60000 \
+		    < "$OWORK2/b.cmd" > "$OWORK2/b.log" &
+		TAPB=$!
+		leg_started "$TAPB"
+		wait_for_log "$OWORK2/a.log" '^MAPPED' 50 || true
+		wait_for_log "$OWORK2/b.log" '^MAPPED' 50 || true
+
+		echo popup >&3
+		wait_for_log "$OWORK2/a.log" '^POPUP_MAPPED' 50 || true
+		echo popup >&4
+		wait_for_log "$OWORK2/b.log" '^POPUP_MAPPED' 50 || true
+		echo quit >&4
+		_gone=0
+		_i=0
+		while [ "$_i" -lt 50 ]; do
+			kill -0 "$TAPB" 2> /dev/null || { _gone=1; break; }
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		leg_stop "$TAPB"
+		TAPB=""
+		if grep -q '^POPUP_MAPPED' "$OWORK2/a.log" &&
+		    grep -q '^POPUP_MAPPED' "$OWORK2/b.log" &&
+		    ! grep -q '^POPUP_DONE' "$OWORK2/a.log" &&
+		    [ "$_gone" -eq 1 ]; then
+			pass "two windows open menus and the second leaves"
+		else
+			grep -v COMMITTED "$OWORK2/a.log" "$OWORK2/b.log" |
+			    sed 's/^/    /' | tail -8
+			fail "two windows open menus and the second leaves"
+		fi
+
+		leg_spawn "$OWORK2" "$TSOCK" \
+		    "$LOCK_CLIENT" -d 10000 > "$OWORK2/lock.log" &
+		TLOCK=$!
+		leg_started "$TLOCK"
+		wait_for_log "$OWORK2/lock.log" '^LOCKED' 100 || true
+		if wait_for_log "$OWORK2/a.log" '^POPUP_DONE' 50 &&
+		    grep -q "lock coming up: ending a seat grab held by menu-a (pid $TAPA)" \
+		    "$OWORK2/wm.log" &&
+		    kill -0 "$TWM" 2> /dev/null; then
+			pass "the lock names the menu left, by its own pid"
+		else
+			echo "    first window's pid: $TAPA"
+			grep 'seat grab\|Assertion\|Segmentation' \
+			    "$OWORK2/wm.log" | sed 's/^/    /'
+			fail "the lock names the menu left, by its own pid"
+		fi
+		exec 3>&- 4>&-
+	fi
+	leg_stop "$TLOCK" "$TAPB" "$TAPA" "$TWM"
+	rm -rf "$OWORK2"
 fi
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────
