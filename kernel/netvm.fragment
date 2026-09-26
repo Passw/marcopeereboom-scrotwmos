@@ -1,0 +1,22 @@
+# The net VM: guest-std (guest-std.fragment, merged first) and what only
+# the trunk's guest needs.  A symbol stated here wins over guest-std's
+# (mkkernel checks this line, not guest-std's).  Its initramfs is
+# guest-std's, the agent as /init, which the trunk's VMM tells its role
+# (swm_net=trunk); doc/open-questions.html #open-netvm.
+
+# One VLAN device a port: each client is a tag on the trunk.  The VLAN
+# registration protocols (GVRP, MVRP) would parse frames no port may
+# send; the switch drops a client's tagged frame, and nothing here needs
+# them.
+CONFIG_VLAN_8021Q=y
+# CONFIG_VLAN_8021Q_GVRP is not set
+# CONFIG_VLAN_8021Q_MVRP is not set
+
+# IPv4 only: an IPv6 stack on each port's VLAN would take a client's
+# router advertisement, a default route and an address, and run the
+# neighbour discovery parser for every client.  The plan is IPv4.
+# CONFIG_IPV6 is not set
+
+# The net VM runs no user program, so no user namespaces (guest-std has
+# them for the browser's sandbox).
+# CONFIG_USER_NS is not set

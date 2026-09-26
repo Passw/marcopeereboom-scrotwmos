@@ -91,8 +91,10 @@ check-root: libswm libbus libsession libcompat
 agent: libbus libcompat
 	BUILDDIR=$(BUILDDIR) sh scripts/mkagent.sh
 
+# Every VM's kernel: guest-std, and the net VM's (the trunk, -T).
 kernel: agent
 	sh scripts/mkkernel.sh
+	sh scripts/mkkernel.sh -f netvm
 
 # The appliance kernel: the `host` flavor -- EFISTUB PE, CONFIG_MODULES=n,
 # initramfs compiled in -- that swmstub decrypts, verifies and chainloads.

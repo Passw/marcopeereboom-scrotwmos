@@ -32,6 +32,9 @@
 #     installer   the install media: the host config and
 #                 kernel/installer.fragment, the live installer's tree
 #                 (INSTALLER_ROOT) as the initramfs
+#     netvm       the net VM's: the guest-std config and
+#                 kernel/netvm.fragment (802.1Q, no IPv6), guest-std's
+#                 initramfs
 #
 # Environment:
 #     SCROTWMOS_KEYDIR  signify key directory
@@ -66,10 +69,15 @@ KDIR="$ROOT/kernel"
 # editing the one in the tree, which two runs at once would race and
 # a killed run would leave behind.
 #
-# The installer flavor is the host kernel with another initramfs: the same
-# config, so the same fragments.
-CFGFLAVOR=$FLAVOR
-[ "$FLAVOR" = installer ] && CFGFLAVOR=host
+# A flavor may lie over another: the base flavor's config and fragments,
+# then kernel/<flavor>.fragment, merged last, which wins what it states.
+# The installer is the host kernel with its own console, command line and
+# initramfs; the net VM is guest-std with 802.1Q (and without IPv6).
+case "$FLAVOR" in
+installer)	CFGFLAVOR=host ;;
+netvm)		CFGFLAVOR=guest-std ;;
+*)		CFGFLAVOR=$FLAVOR ;;
+esac
 FRAGMENT="${KERNEL_FRAGMENT:-$KDIR/$CFGFLAVOR.fragment}"
 OUT="$BUILD/kernel"
 KEYDIR="${SCROTWMOS_KEYDIR:-$HOME/.scrotwmos/signify}"
@@ -90,9 +98,10 @@ esac
 #
 ARCHFRAG="$KDIR/$CFGFLAVOR.fragment.$ARCH"
 [ -f "$ARCHFRAG" ] || ARCHFRAG=
-# The installer's own additions, merged last and checked the same way.
-INSTFRAG=
-[ "$FLAVOR" = installer ] && INSTFRAG="$KDIR/installer.fragment"
+# The overlay's own lines, merged last and checked the same way.
+OVERLAY=
+[ "$FLAVOR" = "$CFGFLAVOR" ] || OVERLAY="$KDIR/$FLAVOR.fragment"
+[ -z "$OVERLAY" ] || [ -f "$OVERLAY" ] || die "no overlay at $OVERLAY"
 read -r VER SHA < "$KDIR/upstream" || die "cannot read kernel/upstream"
 [ -n "$VER" ] && [ -n "$SHA" ] || die "kernel/upstream malformed"
 
@@ -128,14 +137,17 @@ if [ "$FLAVOR" = host ]; then
 	[ -n "$PKG" ] || die "no scrotwmos package (sh scripts/appliance/mk-scrotwmos-pkg.sh)"
 	# A package older than the compositor's sources would seal a stale dom0
 	# and a test would prove old code.  Refuse, and name the rebuild.
-	# The package carries swm-vmm and the guest-std blob too, so vmm/ and
-	# the blob count.  (Not the index: a host build rewrites it.)
+	# The package carries swm-vmm and the guest-std and netvm blobs too,
+	# so vmm/ and the blobs count.  (Not the index: a host build rewrites
+	# it.)
 	_stale=$(cd "$ROOT" && find bin/swm-wl lib vmm -type f \( -name '*.[ch]' \
 	    -o -name Makefile \) -newer "$PKG" 2>/dev/null | head -1)
-	_gblob=$(awk '$1 == "guest-std" { print $4; exit }' "$OUT/index" \
-	    2>/dev/null)
-	[ -n "$_stale" ] || [ -z "$_gblob" ] || ! [ "$OUT/$_gblob" -nt "$PKG" ] ||
-	    _stale="$OUT/$_gblob"
+	for _gf in guest-std netvm; do
+		_gblob=$(awk -v f="$_gf" '$1 == f { print $4; exit }' \
+		    "$OUT/index" 2>/dev/null)
+		[ -n "$_stale" ] || [ -z "$_gblob" ] ||
+		    ! [ "$OUT/$_gblob" -nt "$PKG" ] || _stale="$OUT/$_gblob"
+	done
 	[ -z "$_stale" ] || die "scrotwmos package is older than $_stale;" \
 	    "rebuild: sudo sh scripts/appliance/mk-musl-swmwl.sh &&" \
 	    "sh scripts/appliance/mk-scrotwmos-pkg.sh"
@@ -247,7 +259,7 @@ cmp -s "$OUT/local.fragment.tmp" "$OUT/local.fragment" 2>/dev/null &&
     mv "$OUT/local.fragment.tmp" "$OUT/local.fragment"
 
 ./scripts/kconfig/merge_config.sh -m .config \
-    "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} ${INSTFRAG:+"$INSTFRAG"} \
+    "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} ${OVERLAY:+"$OVERLAY"} \
     "$OUT/local.fragment" >/dev/null
 make ARCH="$KARCH" olddefconfig >/dev/null
 
@@ -277,21 +289,22 @@ make ARCH="$KARCH" olddefconfig >/dev/null
 # line that did not take, and the conflict stops the build by name.
 #
 _drift=0
-for _frag in "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} ${INSTFRAG:+"$INSTFRAG"}; do
+for _frag in "$FRAGMENT" ${ARCHFRAG:+"$ARCHFRAG"} ${OVERLAY:+"$OVERLAY"}; do
 	_fname=${_frag##*/}
 	{ cat "$_frag"; echo; } | tr -d '\r' > "$OUT/fragment.check"
 	while IFS= read -r _line; do
-		# The installer's fragment wins the merge for what it states
-		# (its own console, its own command line): a host line for a
-		# symbol it names is not checked here -- its own line is.
+		# The overlay wins the merge for what it states (the
+		# installer's console and command line, the net VM's 802.1Q
+		# and IPv6): a base line for a symbol it names is not checked
+		# here -- its own line is.
 		case "$_line" in
 		'CONFIG_'*=*)			_sym=${_line%%=*} ;;
 		'# CONFIG_'*' is not set')	_sym=${_line#\# }
 						_sym=${_sym% is not set} ;;
 		*)				_sym= ;;
 		esac
-		if [ -n "$INSTFRAG" ] && [ "$_frag" != "$INSTFRAG" ] &&
-		    [ -n "$_sym" ] && grep -qE "^(# )?$_sym[= ]" "$INSTFRAG"; then
+		if [ -n "$OVERLAY" ] && [ "$_frag" != "$OVERLAY" ] &&
+		    [ -n "$_sym" ] && grep -qE "^(# )?$_sym[= ]" "$OVERLAY"; then
 			continue
 		fi
 		case "$_line" in

@@ -65,8 +65,9 @@ VMM=$MUSLBUILD/vmm/swm-vmm
 _ni=$(readelf -l "$VMM" 2>/dev/null | grep -c INTERP || true)
 _nn=$(readelf -d "$VMM" 2>/dev/null | grep -c NEEDED || true)
 [ "$_ni" = 0 ] && [ "$_nn" = 0 ] || { echo "mk-scrotwmos-pkg: swm-vmm is NOT fully static (INTERP=$_ni DT_NEEDED=$_nn)" >&2; exit 1; }
-# And the kernel a VM session boots: the signed guest-std blob from
-# `make kernel`, with its signed index and the tree key.  A VM rooted on an
+# And the kernels a VM boots: the signed guest-std blob a session boots
+# and the net VM's (netvm, the trunk the monitor starts), both from
+# `make kernel`, with their signed index and the tree key.  A VM rooted on an
 # image takes no session_kernel (privsep.c refuses one): the launcher finds
 # the signed blob itself, walking up from its own binary to the first
 # directory holding scripts/kernel-verify.sh (session_launcher_tree_root),
@@ -80,6 +81,9 @@ GUEST=$(awk '$1 == "guest-std" { print $4; exit }' "$KBUILD/index" 2>/dev/null |
     :)
 [ -n "$GUEST" ] && [ -f "$KBUILD/$GUEST" ] ||
     { echo "mk-scrotwmos-pkg: no guest-std blob in $KBUILD (make kernel)" >&2; exit 1; }
+NETVM=$(awk '$1 == "netvm" { print $4; exit }' "$KBUILD/index" 2>/dev/null)
+[ -n "$NETVM" ] && [ -f "$KBUILD/$NETVM" ] ||
+    { echo "mk-scrotwmos-pkg: no netvm blob in $KBUILD (make kernel)" >&2; exit 1; }
 
 # Monotonic version from the commit count, so a newer build always wins an
 # xbps version compare (that is what makes `xbps-install -u` an update).  Fail
@@ -108,11 +112,14 @@ strip --strip-all "$DEST/usr/local/bin/swm-vmm"
 _kt=$DEST/usr/local
 install -D -m 0644 "$REPO/scripts/kernel-verify.sh" "$_kt/scripts/kernel-verify.sh"
 install -D -m 0644 "$REPO/kernel/keys/kernel.pub" "$_kt/kernel/keys/kernel.pub"
-for _f in index index.sig "$GUEST"; do
+for _f in index index.sig "$GUEST" "$NETVM"; do
 	install -D -m 0644 "$KBUILD/$_f" "$_kt/build/kernel/$_f"
 done
-sh "$_kt/scripts/kernel-verify.sh" guest-std "$_kt/build/kernel" >/dev/null ||
-    { echo "mk-scrotwmos-pkg: the packed guest-std tree does not verify" >&2; exit 1; }
+for _fl in guest-std netvm; do
+	sh "$_kt/scripts/kernel-verify.sh" "$_fl" "$_kt/build/kernel" \
+	    >/dev/null || { echo "mk-scrotwmos-pkg: the packed $_fl tree" \
+	    "does not verify" >&2; exit 1; }
+done
 
 # No xkb tree in the package: the dom0 UKI ships ONLY the layout chosen at
 # install, compiled once into /etc/scrotwmos/keymap.xkb (mkkernel -f host runs
