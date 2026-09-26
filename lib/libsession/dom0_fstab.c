@@ -45,9 +45,16 @@
 /* XFS superblock: magic "XFSB" at 0, sb_fname[12] at 108. */
 #define XFS_LABEL_OFF	108
 #define XFS_LABEL_LEN	12
-/* LUKS2 binary header: magic "LUKS\xba\xbe" at 0, label[48] at 24. */
-#define LUKS_LABEL_OFF	24
-#define LUKS_LABEL_LEN	48
+/*
+ * LUKS2 binary header: magic "LUKS\xba\xbe" at 0, its version (big-endian,
+ * 16 bits) at 6, label[48] at 24.  LUKS1 has the same magic, version 1, and
+ * no label: its cipher name is at 8, 32 bytes, over the label's offset.
+ */
+#define LUKS_VERSION_OFF	6
+#define LUKS_VERSION_2		2
+#define LUKS_LABEL_OFF		24
+#define LUKS_LABEL_LEN		48
+#define DEV_PATH_MAX		300	/* "/dev/" and a 255-byte name */
 
 /*
  * Where a world's disk may be mounted: /swmdata, or one name under /srv
@@ -112,27 +119,30 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
  * hardware the disks are partitions with unpredictable names (never the qemu
  * /dev/vdN).  Scan /sys/class/block and open each /dev node (devtmpfs made
  * them).  A plain disk matches its XFS label; a crypt disk its LUKS2 label
- * (the XFS inside is ciphertext until the monitor opens it).
+ * (the XFS inside is ciphertext until the monitor opens it), a LUKS1 header
+ * never.
  *
- * Every device is read: two with the label is no boot (0 one, -1 none,
- * -2 more, each named).  Taking the first met, in an order no one
- * controls, would open a stale clone of this box's own disk (a silent
- * rollback) as readily as the disk itself.
+ * Every device present at the scan is read (one that appears after it is
+ * the hotplug path's): with two or more carrying the label, the disk is
+ * refused -- none is taken, each is named, and no wait mends it.  The box
+ * still boots; a refused swmdata stays shut, and every image session is
+ * refused.  Taking the first met, in an order no one controls, would open a
+ * stale clone of this box's own disk (a silent rollback) as readily as the
+ * disk itself.  0 and out, the one; -1 none; -2 more.  out is written only
+ * on 0.
  */
 static int
 label_dev(const char *label, int crypt, char *out, size_t outlen)
 {
 	DIR		*d;
 	struct dirent	*e;
-	char		 all[512];
-	size_t		 used = 0;
-	int		 found = 0, n;
+	char		 first[DEV_PATH_MAX];
+	int		 found = 0;
 
 	if ((d = opendir("/sys/class/block")) == NULL)
 		return (-1);
-	all[0] = '\0';
 	while ((e = readdir(d)) != NULL) {
-		char		dev[300];
+		char		dev[DEV_PATH_MAX];
 		uint8_t		sb[512];
 		char		fn[LUKS_LABEL_LEN + 1];
 		int		fd;
@@ -151,27 +161,34 @@ label_dev(const char *label, int crypt, char *out, size_t outlen)
 		if (!crypt && memcmp(sb, "XFSB", 4) == 0) {
 			memcpy(fn, sb + XFS_LABEL_OFF, XFS_LABEL_LEN);
 			fn[XFS_LABEL_LEN] = '\0';
-		} else if (crypt && memcmp(sb, "LUKS\xba\xbe", 6) == 0) {
+		} else if (crypt && memcmp(sb, "LUKS\xba\xbe", 6) == 0 &&
+		    sb[LUKS_VERSION_OFF] == 0 &&
+		    sb[LUKS_VERSION_OFF + 1] == LUKS_VERSION_2) {
 			memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
 			fn[LUKS_LABEL_LEN] = '\0';
 		}
 		if (fn[0] == '\0' || strcmp(fn, label) != 0)
 			continue;
-		if (found++ == 0)
-			(void)snprintf(out, outlen, "%s", dev);
-		n = snprintf(all + used, sizeof(all) - used, "%s%s",
-		    used > 0 ? ", " : "", dev);
-		if (n > 0 && (size_t)n < sizeof(all) - used)
-			used += (size_t)n;
+		/* The second names the first too: each on a line of its own. */
+		if (++found == 1) {
+			(void)snprintf(first, sizeof(first), "%s", dev);
+		} else {
+			if (found == 2)
+				warnx("dom0 init: labelled '%s': %s", label,
+				    first);
+			warnx("dom0 init: labelled '%s': %s", label, dev);
+		}
 	}
 	(void)closedir(d);
 	if (found > 1) {
-		warnx("dom0 init: %d disks labelled '%s': %s -- remove all "
-		    "but one", found, label, all);
-		out[0] = '\0';
+		warnx("dom0 init: %d disks labelled '%s': none taken -- "
+		    "remove all but one", found, label);
 		return (-2);
 	}
-	return (found ? 0 : -1);
+	if (found == 0)
+		return (-1);
+	(void)snprintf(out, outlen, "%s", first);
+	return (0);
 }
 
 /*

@@ -833,6 +833,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 	@echo ""
+	@echo "=== Running dom0 path rules as root (LABEL= lines on loop devices) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
+	@echo ""
 	@echo "=== Running provision dataplane test as root (real LUKS2) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_provision
 	@echo ""

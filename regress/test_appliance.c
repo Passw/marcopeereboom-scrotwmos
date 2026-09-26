@@ -91,7 +91,8 @@
  *     a table not the layout's is refused before anything is written;
  *   - killed while its fill runs, started from a stand-in host whose / is
  *     shared: its mounts (the ESP, swmdata, the image) never reach that
- *     host, and go with it -- what it mapped then closes, the ESP is free;
+ *     host (what it mapped is then closed, its ESP freed: cleanup, not a
+ *     proof -- the stand-in's namespace ends with it);
  *   - no log holds a password; no mapping, mount or loop device is left,
  *     counted against the start.
  */
@@ -1138,6 +1139,8 @@ typedef char	prov_mnt[sizeof(PROVISION_MNT_TEMPLATE)];
 #define MNT_MAX		8
 /* The wait for an install to reach its fill, in tenths of a second. */
 #define HOLD_TRIES	3000
+#define HOLD_POLL_US	100000	/* the ready wait's step */
+#define LEFT_TRIES	50	/* what a killed install left: a try each step */
 
 static int
 is_prov_mnt(const char *s)
@@ -1202,7 +1205,8 @@ standin_host(char *const av[], const char *log, const char *esp,
 {
 	prov_mnt	pts[MNT_MAX];
 	pid_t		pid;
-	int		i, st, tries, gone = 0, ok = 0;
+	siginfo_t	si;
+	int		i, tries, gone = 0, ok = 0;
 	int		here = -1, hesp = -1, its = -1, iesp = -1;
 
 	if (unshare(CLONE_NEWNS) != 0 ||
@@ -1216,11 +1220,14 @@ standin_host(char *const av[], const char *log, const char *esp,
 	(void)dprintf(wfd, "%ld\n", (long)pid);
 	for (tries = 0; tries < HOLD_TRIES && access(ready, F_OK) != 0;
 	    tries++) {
-		if (waitpid(pid, &st, WNOHANG) == pid) {
+		/* Gone, but not reaped: its group is held until the kill. */
+		si.si_pid = 0;
+		if (waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG |
+		    WNOWAIT) == 0 && si.si_pid == pid) {
 			gone = 1;
 			break;
 		}
-		(void)usleep(100000);
+		(void)usleep(HOLD_POLL_US);
 	}
 	if (!gone && access(ready, F_OK) == 0 &&
 	    mounts_of(getpid(), esp, &here, &hesp, NULL, 0) == 0 &&
@@ -1234,8 +1241,7 @@ standin_host(char *const av[], const char *log, const char *esp,
 		    "(the ESP %d)\n", gone ? "gone before its fill;" : "",
 		    here, hesp, its, iesp);
 	(void)kill(-pid, SIGKILL);
-	if (!gone)
-		(void)waitpid(pid, NULL, 0);
+	(void)waitpid(pid, NULL, 0);
 	return (ok ? 0 : -1);
 }
 
@@ -1281,7 +1287,7 @@ killed_left(pid_t pid, const char *esp, prov_mnt *pts, int npts)
 {
 	int	i, fd, tries, n = -1, free_esp = 0, ok;
 
-	for (tries = 0; tries < 50; tries++) {
+	for (tries = 0; tries < LEFT_TRIES; tries++) {
 		n = close_maps_of(pid);
 		if ((fd = open(esp, O_RDONLY | O_EXCL | O_CLOEXEC)) >= 0) {
 			(void)close(fd);
@@ -1289,7 +1295,7 @@ killed_left(pid_t pid, const char *esp, prov_mnt *pts, int npts)
 		}
 		if (n == 0 && free_esp)
 			break;
-		(void)usleep(100000);
+		(void)usleep(HOLD_POLL_US);
 	}
 	if (!(ok = n == 0 && free_esp))
 		printf("\n    left: %d mapping(s), the ESP %s\n", n,
@@ -2946,11 +2952,11 @@ main(int argc, char **argv)
 		 * The install killed while its fill runs, from a stand-in
 		 * host with shared propagation (standin_host): the lay-down's
 		 * namespace, private all the way down, keeps the ESP, swmdata
-		 * and the image from its parent, and they go with it -- what
-		 * it mapped then closes, the ESP is free.
+		 * and the image from its parent.  What it mapped is then
+		 * closed and its ESP freed: cleanup, not a proof.
 		 */
 		TEST("killed halfway: the installer's mounts never reach its "
-		    "parent, and go with it");
+		    "parent");
 		ok = loop_disk("d8.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
 			prov_mnt	 pts[MNT_MAX];

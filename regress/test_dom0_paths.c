@@ -24,7 +24,11 @@
  *   - session_image_label_valid (session.h): an image's label, the id the
  *     monitor keys it by and the installer makes it by;
  *   - dom0_fstab_resolve (root, loop devices): a LABEL= line resolves to
- *     the one disk with its label, and to none when two carry it.
+ *     the one disk with its label, and to none when two carry it (each
+ *     named on a line of its own, out not written); beside the one, none
+ *     of these is counted: a disk of the other kind with the label (XFS
+ *     for a crypt line, LUKS2 for a plain one), a label one byte longer,
+ *     a LUKS1 header with the label where LUKS2 keeps it.
  */
 
 #include "lib/libsession/dom0_fstab.h"
@@ -57,15 +61,25 @@ check(int cond, const char *what)
  * Root, loop devices: a disk labelled for a LABEL= line, one resolves to
  * it, two resolve to none and are named (dom0_fstab_resolve, label_dev).
  * The label is this run's own, so no disk of the host can answer it.  A
- * loop image carries only what label_dev reads: the magic and the label.
+ * loop image carries only what label_dev reads: the magic, LUKS's version
+ * and the label.
  */
 #define LOOPS	2
 
 static char	loop_img[LOOPS][64], loop_dev[LOOPS][64];
 
-/* A 1 MiB image with a LUKS2 (crypt) or XFS header labelled lab, on a loop. */
+/* The headers loop_up writes: XFS, or LUKS of that version. */
+#define HDR_XFS		0
+#define HDR_LUKS1	1
+#define HDR_LUKS2	2
+
+/*
+ * A 1 MiB image with a header labelled lab, on a loop: HDR_XFS, or
+ * HDR_LUKS1 or HDR_LUKS2, its version big-endian at 6 and lab at 24 (the
+ * LUKS2 label; in LUKS1 that is inside its cipher name).
+ */
 static int
-loop_up(int i, int crypt, const char *lab)
+loop_up(int i, int kind, const char *lab)
 {
 	unsigned char	hdr[512];
 	char		cmd[256];
@@ -73,9 +87,10 @@ loop_up(int i, int crypt, const char *lab)
 	int		fd;
 
 	memset(hdr, 0, sizeof(hdr));
-	if (crypt) {
+	if (kind != HDR_XFS) {
 		memcpy(hdr, "LUKS\xba\xbe", 6);
-		memcpy(hdr + 24, lab, strlen(lab));	/* LUKS2 label */
+		hdr[7] = kind;
+		memcpy(hdr + 24, lab, strlen(lab));
 	} else {
 		memcpy(hdr, "XFSB", 4);
 		memcpy(hdr + 108, lab, strlen(lab));	/* XFS label */
@@ -157,33 +172,117 @@ resolve_said(const char *lab, int crypt, char *out, size_t outlen,
 	return (rc);
 }
 
+/* What out holds while dom0_fstab_resolve has not written it. */
+#define UNWRITTEN	"unwritten"
+
+/* Does LABEL=lab (crypt or plain) resolve to dev, and only it?  Said. */
+static int
+resolves_to(const char *lab, int crypt, const char *dev)
+{
+	char	out[300], said[1024];
+	int	rc;
+
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
+	if (rc == 0 && strcmp(out, dev) == 0)
+		return (1);
+	printf("    want %s: rc %d, out %s, said: %s\n", dev, rc, out, said);
+	return (0);
+}
+
+/* This run's label: no disk of the host answers it, and it fits XFS's. */
+static void
+run_label(char *lab, size_t len)
+{
+	(void)snprintf(lab, len, "swt%ld", (long)getpid());
+}
+
+/*
+ * One disk of the line's kind with the label: resolved to it, and a label
+ * one byte longer beside it is not counted.  Two: none, at once, out not
+ * written, each named on a line of its own.
+ */
 static void
 label_legs(int crypt)
 {
 	const char	*kind = crypt ? "LUKS2" : "XFS";
-	char		 lab[32], out[300], said[1024];
+	char		 lab[32], labx[40], out[300], said[1024];
+	char		 want[2][200], what[128];
 	time_t		 t0;
-	int		 rc;
+	int		 hdr = crypt ? HDR_LUKS2 : HDR_XFS, rc;
 
-	(void)snprintf(lab, sizeof(lab), "swt%ld", (long)getpid());	/* <= 12 */
-	if (loop_up(0, crypt, lab) != 0)
+	run_label(lab, sizeof(lab));
+	(void)snprintf(labx, sizeof(labx), "%sx", lab);
+	if (loop_up(0, hdr, lab) != 0)
 		errx(1, "loop_up");
-	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
-	check(rc == 0 && strcmp(out, loop_dev[0]) == 0,
-	    crypt ? "one disk with the LUKS2 label: resolved to it" :
-	    "one disk with the XFS label: resolved to it");
-	if (loop_up(1, crypt, lab) != 0)
+	(void)snprintf(what, sizeof(what), "one disk with the %s label: "
+	    "resolved to it", kind);
+	check(resolves_to(lab, crypt, loop_dev[0]), what);
+	if (loop_up(1, hdr, labx) != 0)
 		errx(1, "loop_up");
+	(void)snprintf(what, sizeof(what), "%s: a label one byte longer, not "
+	    "counted", kind);
+	check(resolves_to(lab, crypt, loop_dev[0]), what);
+	loop_down(1);
+	if (loop_up(1, hdr, lab) != 0)
+		errx(1, "loop_up");
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
 	t0 = time(NULL);
 	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
-	check(rc == -1 && out[0] == '\0' && time(NULL) - t0 < 5,
-	    crypt ? "two disks with the LUKS2 label: none, at once" :
-	    "two disks with the XFS label: none, at once");
-	check(strstr(said, loop_dev[0]) != NULL &&
-	    strstr(said, loop_dev[1]) != NULL && strstr(said, "2 disks") != NULL,
-	    crypt ? "two LUKS2: both named" : "two XFS: both named");
+	(void)snprintf(what, sizeof(what), "two disks with the %s label: "
+	    "none, at once, out not written", kind);
+	check(rc == -1 && strcmp(out, UNWRITTEN) == 0 && time(NULL) - t0 < 5,
+	    what);
+	(void)snprintf(want[0], sizeof(want[0]), "labelled '%s': %s\n", lab,
+	    loop_dev[0]);
+	(void)snprintf(want[1], sizeof(want[1]), "labelled '%s': %s\n", lab,
+	    loop_dev[1]);
+	(void)snprintf(what, sizeof(what), "two %s: each named, on a line of "
+	    "its own", kind);
+	check(strstr(said, want[0]) != NULL && strstr(said, want[1]) != NULL &&
+	    strstr(said, "2 disks") != NULL, what);
 	if (rc != -1 || strstr(said, "2 disks") == NULL)
 		printf("    %s said: %s", kind, said);
+	loop_down(1);
+	loop_down(0);
+}
+
+/*
+ * A LUKS2 disk and an XFS disk, both with the label: a crypt line resolves
+ * to the LUKS2 one, a plain line to the XFS one -- each counts only its
+ * own kind (without that, each line would find two).
+ */
+static void
+other_kind_legs(void)
+{
+	char	lab[32];
+
+	run_label(lab, sizeof(lab));
+	if (loop_up(0, HDR_LUKS2, lab) != 0 || loop_up(1, HDR_XFS, lab) != 0)
+		errx(1, "loop_up");
+	check(resolves_to(lab, 1, loop_dev[0]),
+	    "a crypt line: an XFS disk with the label not counted");
+	check(resolves_to(lab, 0, loop_dev[1]),
+	    "a plain line: a LUKS2 disk with the label not counted");
+	loop_down(1);
+	loop_down(0);
+}
+
+/*
+ * A LUKS2 disk with the label, and a LUKS1 header (the same magic) with
+ * the label's bytes where LUKS2 keeps it: a crypt line resolves to the
+ * LUKS2 one, the LUKS1 one not counted.
+ */
+static void
+luks1_leg(void)
+{
+	char	lab[32];
+
+	run_label(lab, sizeof(lab));
+	if (loop_up(0, HDR_LUKS2, lab) != 0 || loop_up(1, HDR_LUKS1, lab) != 0)
+		errx(1, "loop_up");
+	check(resolves_to(lab, 1, loop_dev[0]),
+	    "a LUKS1 header with the label: not counted");
 	loop_down(1);
 	loop_down(0);
 }
@@ -269,7 +368,7 @@ main(void)
 	    !session_image_label_valid("caf\xc3\xa9"),
 	    "labels: a space, a newline, an escape, a high byte");
 
-	/* --- two disks with the label: no boot (root, loop devices) --- */
+	/* --- LABEL= lines (root, loop devices) --- */
 	if (geteuid() != 0) {
 		printf("  SKIP: the label legs need root (loop devices)\n");
 		skipped++;
@@ -278,6 +377,8 @@ main(void)
 			errx(1, "atexit");
 		label_legs(1);
 		label_legs(0);
+		other_kind_legs();
+		luks1_leg();
 	}
 
 	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
