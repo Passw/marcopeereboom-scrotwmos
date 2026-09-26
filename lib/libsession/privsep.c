@@ -37,6 +37,8 @@
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_chan.h"
+#include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libkeys/keys.h"
@@ -89,6 +91,12 @@ struct monitor_session {
 	 */
 	int		port;
 	/*
+	 * Released, but its port's tag not yet dropped by the net VM:
+	 * the slot is not free, and port stays open, until the DROPPED, or
+	 * the reap of the trunk that held it (monitor_held_free).
+	 */
+	int		held;
+	/*
 	 * The layer-2 dm-crypt mapping for an encrypted session image.  The
 	 * MONITOR owns it: the mapping is host-global kernel state that outlives
 	 * the session's namespaced children, so it must be torn down here,
@@ -104,6 +112,7 @@ struct monitor_session {
 };
 
 int				privsep_monitor_fd = -1;
+int				privsep_net_fd = -1;
 
 /*
  * The screen-unlock brute-force throttle.  It lives here, in the root
@@ -168,7 +177,7 @@ static uid_t			monitor_trunk_owner;	/* the operator */
 static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
 
-static void	monitor_trunk_kill(void);
+static void	monitor_trunk_kill(const char *why);
 
 /*
  * The trunk's VMM is a file the operator's tree may be trusted with --
@@ -621,7 +630,7 @@ monitor_alloc_session(void)
 	int	i;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!msessions[i].active) {
+		if (!msessions[i].active && !msessions[i].held) {
 			/*
 			 * Belt and suspenders: every exit path already clears
 			 * have_dc/lock_fd/port, but zero the reused slot so a
@@ -651,13 +660,29 @@ monitor_alloc_session(void)
 static void
 monitor_session_release(struct monitor_session *ms)
 {
-	if (ms->port != -1) {
-		/* Its DEL first, if the trunk took it; one that fails ends
-		 * the trunk, and the next takes only the live ports. */
-		if (net_trunk_del(&monitor_trunk, monitor_slot_tag(ms)) != 0)
-			monitor_trunk_kill();
-		(void)close(ms->port);
-		ms->port = -1;
+	if (ms->port != -1 && !ms->held) {
+		/*
+		 * If the net VM was told of the port, its DEL goes there and
+		 * the slot is held, the port open, until the DROPPED;
+		 * otherwise the control DEL, if the trunk took the port --
+		 * one that fails ends the trunk, and the next takes only the
+		 * live ports -- and the port is closed.
+		 */
+		switch (net_trunk_release(&monitor_trunk, monitor_slot_tag(ms),
+		    (uint64_t)monitor_now_ms())) {
+		case 1:
+			ms->held = 1;
+			warnx("trunk: tag %u held until the net VM drops it",
+			    (unsigned)monitor_slot_tag(ms));
+			break;
+		case -1:
+			monitor_trunk_kill("failed a control DEL");
+			/* FALLTHROUGH */
+		default:
+			(void)close(ms->port);
+			ms->port = -1;
+			break;
+		}
 	}
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
@@ -667,6 +692,32 @@ monitor_session_release(struct monitor_session *ms)
 		return;
 	(void)dmcrypt_close(&ms->dc);
 	ms->have_dc = 0;
+}
+
+/*
+ * A held slot freed: the net VM dropped its tag, or the trunk that held
+ * its port is gone.  Its switch end is closed; the slot takes a session
+ * again.
+ */
+static void
+monitor_held_free(struct monitor_session *ms)
+{
+	if (!ms->held)
+		return;
+	if (ms->port != -1)
+		(void)close(ms->port);
+	ms->port = -1;
+	ms->held = 0;
+}
+
+/* Every held slot freed: the trunk's reap, the monitor's end. */
+static void
+monitor_held_free_all(void)
+{
+	int	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		monitor_held_free(&msessions[i]);
 }
 
 static void
@@ -805,6 +856,8 @@ reap_sessions(void)
 			else
 				warnx("trunk: exited %d", WEXITSTATUS(status));
 			(void)session_cleanup(NET_TRUNK_NAME);
+			/* A fresh net VM holds nothing: no slot waits. */
+			monitor_held_free_all();
 			continue;	/* the tick starts the next */
 		}
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
@@ -866,6 +919,7 @@ kill_all_sessions(void)
 		    (uint64_t)monitor_now_ms());
 		(void)session_cleanup(NET_TRUNK_NAME);
 	}
+	monitor_held_free_all();
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (msessions[i].active) {
@@ -1758,7 +1812,7 @@ handle_screen_verify(int ctl_fd)
  * fork — close them to shrink the attack surface.
  */
 static void
-monitor_close_fds(int ctl_fd, int seat_fd)
+monitor_close_fds(int ctl_fd, int seat_fd, int chan_fd)
 {
 	long	maxfd;
 	int	devnull, fd;
@@ -1779,7 +1833,7 @@ monitor_close_fds(int ctl_fd, int seat_fd)
 
 	for (fd = STDERR_FILENO + 1; fd < (int)maxfd; fd++) {
 		if (fd != ctl_fd && fd != monitor_saved_stdout &&
-		    fd != seat_fd)
+		    fd != seat_fd && fd != chan_fd)
 			(void)close(fd);
 	}
 }
@@ -1992,21 +2046,87 @@ monitor_trunk_find(void)
 
 /* Kill the trunk by its pid; it is sent nothing until the reap. */
 static void
-monitor_trunk_kill(void)
+monitor_trunk_kill(const char *why)
 {
 	if (monitor_trunk.pid == -1 || monitor_trunk.killed)
 		return;
-	warnx("trunk: pid %d stopped taking ports, killing it",
-	    (int)monitor_trunk.pid);
+	warnx("trunk: pid %d %s, killing it", (int)monitor_trunk.pid, why);
 	(void)kill(monitor_trunk.pid, SIGKILL);
 	net_trunk_killed(&monitor_trunk);
 }
 
 /*
- * The trunk, each pass of the loop: start one when a switch port is live
- * and the wait is over, then send every live port it was not sent
- * (net_trunk.c).  A CREATE of a switch session never waits on it.  The
- * poll's wait: 1 s for SIGCHLD, sooner when a start comes due.
+ * What the compositor relays on the net channel (net_chan.h), read to
+ * EAGAIN or for at most NET_CHAN_BURST records a pass -- a compositor
+ * that writes without a pause holds the root loop no longer -- and before
+ * the relay's deadlines are judged, so a DROPPED that waited while the
+ * monitor was busy counts.  The rules are net_trunk_chan_rec's; here, what
+ * each asks for.  A refused record is counted and said at most once a
+ * second.  The channel's end: the compositor is gone, and its hang-up on
+ * the helper wire ends the monitor.
+ */
+static void
+monitor_chan_drain(void)
+{
+	static long long	said_ms;
+	static int		refused;
+	struct net_chan_rec	r;
+	int			i, fd, act;
+
+	for (i = 0; monitor_trunk.chan != -1 && i < NET_CHAN_BURST; i++) {
+		if (net_rec_recv(monitor_trunk.chan, &r, sizeof(r), &fd) != 0) {
+			if (errno == EAGAIN)
+				break;
+			if (errno == EPROTO) {
+				refused++;
+				continue;
+			}
+			(void)close(monitor_trunk.chan);
+			monitor_trunk.chan = -1;
+			break;
+		}
+		switch ((act = net_trunk_chan_rec(&monitor_trunk, &r, fd))) {
+		case NET_TRUNK_REC_READY:
+			warnx("trunk: ready, generation %llu",
+			    (unsigned long long)r.gen);
+			break;
+		case NET_TRUNK_REC_FREE:
+		case NET_TRUNK_REC_FREE_KILL:
+			monitor_held_free(&msessions[r.tag - 1]);
+			warnx("trunk: tag %llu dropped by the net VM; control "
+			    "DEL sent, slot free", (unsigned long long)r.tag);
+			if (act == NET_TRUNK_REC_FREE_KILL)
+				monitor_trunk_kill("failed a control DEL");
+			break;
+		case NET_TRUNK_REC_KILL:
+			monitor_trunk_kill("lost its bus at the compositor");
+			break;
+		case NET_TRUNK_REC_BAD:
+			refused++;
+			break;
+		case NET_TRUNK_REC_NONE:	/* stale */
+			break;
+		default:
+			warnx("net channel: unknown action %d", act);
+			break;
+		}
+		if (fd != -1)
+			(void)close(fd);
+	}
+	if (refused > 0 && monitor_now_ms() - said_ms >= 1000) {
+		warnx("net channel: %d records refused", refused);
+		said_ms = monitor_now_ms();
+		refused = 0;
+	}
+}
+
+/*
+ * The trunk, each pass of the loop: read what the compositor relayed and
+ * judge the relay's deadlines; start one when a switch port is live and
+ * the wait is over, and hand the compositor its bus; then send every live
+ * port it was not sent, on the control socket and, once READY, on the
+ * net channel (net_trunk.c).  A CREATE of a switch session never waits on
+ * it.  The poll's wait: 1 s for SIGCHLD, sooner when a start comes due.
  */
 static int
 monitor_trunk_tick(void)
@@ -2018,14 +2138,18 @@ monitor_trunk_tick(void)
 	int			ports[MONITOR_MAX_SESSIONS], i, ctl, live = 0;
 	int			startable;
 
+	monitor_chan_drain();
+	now = (uint64_t)monitor_now_ms();
+	if (net_trunk_overdue(&monitor_trunk, now))
+		monitor_trunk_kill("had no reply through the compositor "
+		    "within the relay's deadline");
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port : -1;
 		if (ports[i] >= 0)
 			live++;
 	}
-	now = (uint64_t)monitor_now_ms();
 	startable = !monitor_trunk_off && !monitor_quit &&
-	    monitor_trunk_vmm[0] != '\0';
+	    monitor_trunk_vmm[0] != '\0' && monitor_trunk.chan != -1;
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
 		if (!monitor_trunk_vmm_ok(bad, sizeof(bad))) {
@@ -2054,23 +2178,31 @@ monitor_trunk_tick(void)
 				    now);
 				warnx("trunk: started (pid %d) for %d ports",
 				    (int)pid, live);
+				/* Its bus, the compositor's end: no copy. */
+				if (net_trunk_bus(&monitor_trunk,
+				    cfg.bus_fd) != 0)
+					monitor_trunk_kill("could not be "
+					    "handed its bus");
 			}
 		}
 		if (pid < 0)
 			net_trunk_start_failed(&monitor_trunk, now);
 	}
 	if (net_trunk_sync(&monitor_trunk, ports, now) != 0)
-		monitor_trunk_kill();
+		monitor_trunk_kill("stopped taking ports");
+	if (net_trunk_chan_sync(&monitor_trunk, ports) != 0)
+		monitor_trunk_kill("could not be sent its ports on the net "
+		    "channel");
 	due = startable ? net_trunk_due_ms(&monitor_trunk, live, now) :
 	    NET_TRUNK_NOT_DUE;
 	return (due < 1000 ? (int)due : 1000);
 }
 
 static void
-monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
+monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[6];
+	struct pollfd		pfd[7];
 	struct helper_cmd	cmd;
 	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
@@ -2080,7 +2212,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
 
 	/* Close unnecessary fds inherited from before fork. */
-	monitor_close_fds(ctl_fd, seat_fd);
+	monitor_close_fds(ctl_fd, seat_fd, chan_fd);
 	seat_client = -1;
 
 	/*
@@ -2110,6 +2242,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	 * refuses (monitor_launch gives it /dev/null there).
 	 */
 	net_trunk_init(&monitor_trunk);
+	monitor_trunk.chan = chan_fd;
 	monitor_trunk_find();
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
 	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
@@ -2211,9 +2344,15 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;
 		pfd[5].revents = 0;
+		/* The net channel: what the compositor relays wakes the
+		 * loop, whose tick reads it; room, while a record waits. */
+		pfd[6].fd = monitor_trunk.chan;
+		pfd[6].events = POLLIN |
+		    (net_trunk_chan_wants_write(&monitor_trunk) ? POLLOUT : 0);
+		pfd[6].revents = 0;
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
-		nfds = poll(pfd, 6, trunk_wait);
+		nfds = poll(pfd, 7, trunk_wait);
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -2248,7 +2387,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 		 * Kill it; the reap starts the next.
 		 */
 		if (pfd[5].fd >= 0 && (pfd[5].revents & (POLLHUP | POLLERR)))
-			monitor_trunk_kill();
+			monitor_trunk_kill("hung up its control end");
 
 		/* A lease from the DHCP engine, or its end. */
 		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {
@@ -2463,7 +2602,7 @@ privsep_init(void)
 	gid_t		 rgid;
 	int		 seat_fd;
 	pid_t		 pid;
-	int		 sv[2];
+	int		 sv[2], nv[2];
 
 	euid = geteuid();
 
@@ -2568,6 +2707,18 @@ privsep_init(void)
 	}
 
 	/*
+	 * The net channel (net_chan.h), beside it: the monitor's port plan
+	 * for the net VM's trunk, relayed by the compositor.  A kernel
+	 * before 6.16 cannot make its monitor's end refuse descriptors, so
+	 * there is no channel and no trunk; everything else goes on.
+	 */
+	if (net_chan_pair(nv) != 0) {
+		warn("privsep: no net channel (SO_PASSRIGHTS, Linux 6.16): "
+		    "no net trunk");
+		nv[0] = nv[1] = -1;
+	}
+
+	/*
 	 * The seat listener has to exist before the compositor does.
 	 * The child connects as soon as wlroots reaches libseat, and
 	 * a listener created after the fork is a race the child loses
@@ -2588,6 +2739,10 @@ privsep_init(void)
 			(void)close(seat_fd);
 		(void)close(sv[0]);
 		(void)close(sv[1]);
+		if (nv[0] != -1) {
+			(void)close(nv[0]);
+			(void)close(nv[1]);
+		}
 		return (-1);
 	}
 
@@ -2598,6 +2753,8 @@ privsep_init(void)
 		 * Never returns.
 		 */
 		(void)close(sv[0]);
+		if (nv[1] != -1)
+			(void)close(nv[1]);
 		/*
 		 * Die when the launcher dies.  The monitor is root and
 		 * holds the sessions; orphaned, it would keep them and
@@ -2645,7 +2802,7 @@ privsep_init(void)
 		if (getpid() == 1)
 			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
 		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
-		monitor_loop(sv[1], pid, seat_fd);
+		monitor_loop(sv[1], pid, seat_fd, nv[0]);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);
 	}
@@ -2656,6 +2813,9 @@ privsep_init(void)
 	(void)close(sv[1]);
 	if (seat_fd >= 0)
 		(void)close(seat_fd);
+	if (nv[0] != -1)
+		(void)close(nv[0]);
+	privsep_net_fd = nv[1];		/* its failures below end the compositor */
 
 	/*
 	 * The compositor runs as the user, so it gets the user's login

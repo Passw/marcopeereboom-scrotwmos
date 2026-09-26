@@ -639,6 +639,14 @@ int	session_bus_argv(const struct session_config *cfg, char **argv,
 	    char *buf, size_t len);
 
 /*
+ * A session's bus pair, SOCK_STREAM and close-on-exec: sv[0] the
+ * compositor's end, sv[1] the daemon's.  The trunk's refuses descriptors
+ * both ways (SO_PASSRIGHTS off, Linux 6.16).  0, or -1 with errno and
+ * nothing open.  session_launch makes it; exposed for the tests.
+ */
+int	session_bus_pair(const struct session_config *cfg, int sv[2]);
+
+/*
  * Launch a session.  Creates a socketpair for bus communication,
  * forks, enters namespaces, sets up the rootfs, and execs the
  * daemon with the bus fd.

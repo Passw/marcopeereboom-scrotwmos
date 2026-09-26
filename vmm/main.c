@@ -45,10 +45,11 @@
  * -T makes the net device the trunk, the net VM's: <fd> is the control
  * socket the monitor sends the switch's ports on (virtio_net.c,
  * net_switch.h).  It takes no -n or -N, as it is the net device; no -s,
- * as its filter has no share (seccomp_vmm.c); no -f until the net VM's
- * agent needs the bus; and no
- * socket for stdio: its filter lets sendmsg through, which can carry a
- * descriptor the filter cannot see.
+ * as its filter has no share (seccomp_vmm.c); a bus (-f) only one that
+ * takes no descriptor (SO_PASSRIGHTS off), and no framebuffer on it, as
+ * the net VM is headless; and
+ * no socket for stdio: its filter lets sendmsg through, which can carry
+ * a descriptor the filter cannot see.
  *
  * -k boots the kernel open on a descriptor as it is — the host's own
  * vmlinuz, trusted as the host is, with -i the initramfs that carries
@@ -76,6 +77,7 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/net_switch.h"	/* SO_PASSRIGHTS */
 
 /*
  * The VMM's built-in default is the fallback when the launcher passes no
@@ -90,6 +92,8 @@ _Static_assert(VMM_RAM_SIZE == SESSION_VM_RAM_DEFAULT,
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+
+#include <arpa/inet.h>
 
 #include <ctype.h>
 #include <err.h>
@@ -224,6 +228,54 @@ stdio_no_socket(void)
 			errx(VMM_EXIT_FAILURE,
 			    "-T: fd %d is a socket; the trunk's stdio is not",
 			    fd);
+}
+
+/*
+ * A client's planned address, the first field of -N's ip= value
+ * ("client::gateway:mask:::off"), host order; 0 with no -N.  Its MAC is
+ * made from it (vnet_mac_plan).  Every plan, a nat guest's or a switch
+ * client's, is inside the client block (net_tap_plan), so an address
+ * outside it is refused: no MAC it would make is the trunk's.
+ */
+static uint32_t
+netip_addr(const char *ipcfg)
+{
+	struct in_addr	in;
+	char		buf[INET_ADDRSTRLEN];
+	size_t		n;
+
+	if (ipcfg == NULL)
+		return (0);
+	n = strcspn(ipcfg, ":");
+	if (n == 0 || n >= sizeof(buf))
+		errx(VMM_EXIT_FAILURE, "-N %s: no address first", ipcfg);
+	memcpy(buf, ipcfg, n);
+	buf[n] = '\0';
+	if (inet_pton(AF_INET, buf, &in) != 1 ||
+	    ntohl(in.s_addr) >> (32 - BUS_NET_BLOCK_BITS) !=
+	    BUS_NET_BLOCK >> (32 - BUS_NET_BLOCK_BITS))
+		errx(VMM_EXIT_FAILURE, "-N %s: no client address first",
+		    ipcfg);
+	return (ntohl(in.s_addr));
+}
+
+/*
+ * The trunk's bus takes no descriptor: the monitor made both its ends
+ * with SO_PASSRIGHTS off, so nothing the compositor sends can queue a
+ * descriptor in the process that holds every port.  A bus that would --
+ * or a kernel that cannot say, before 6.16 -- is refused.
+ */
+static void
+bus_takes_no_rights(int fd)
+{
+	socklen_t	len;
+	int		on = 1;
+
+	len = sizeof(on);
+	if (getsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &on, &len) != 0 || on)
+		errx(VMM_EXIT_FAILURE,
+		    "-T: the bus -f %d takes descriptors; the trunk's is not",
+		    fd);
 }
 
 /*
@@ -590,14 +642,16 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-s and -g go together: a share names the group to join");
 	/*
-	 * The trunk is the net device, has no share, and has no bus until
-	 * later; its stdio is no socket, as its filter lets sendmsg through.
+	 * The trunk is the net device and has no share; its bus takes no
+	 * descriptor, and its stdio is no socket, as its filter lets
+	 * sendmsg through.
 	 */
-	if (ctl >= 0 && (bus >= 0 || net >= 0 || netip != NULL ||
-	    share >= 0))
-		errx(VMM_EXIT_FAILURE, "-T takes no -f, -n, -N or -s");
+	if (ctl >= 0 && (net >= 0 || netip != NULL || share >= 0))
+		errx(VMM_EXIT_FAILURE, "-T takes no -n, -N or -s");
 	if (ctl >= 0)
 		stdio_no_socket();
+	if (ctl >= 0 && bus >= 0)
+		bus_takes_no_rights(bus);
 	if (flavor == NULL)
 		flavor = ctl >= 0 ? "netvm" : "guest-std";
 	as_is = kernel >= 0;
@@ -667,9 +721,9 @@ main(int argc, char **argv)
 	 * neither, before the guest exists.  Or the trunk's control
 	 * socket.  Without one the guest has no network device at all.
 	 */
-	if (net >= 0 && vnet_start(&vm, net, 0) != 0)
+	if (net >= 0 && vnet_start(&vm, net, 0, netip_addr(netip)) != 0)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
-	if (ctl >= 0 && vnet_start(&vm, ctl, 1) != 0)
+	if (ctl >= 0 && vnet_start(&vm, ctl, 1, 0) != 0)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
 
 	/*
@@ -684,11 +738,17 @@ main(int argc, char **argv)
 	 * not make one would stall the launch for the whole handshake
 	 * budget and fail anyway.  Fail here, now, with the reason.
 	 */
+	/*
+	 * The trunk's guest, the net VM, is headless: its bus carries the
+	 * port plan and no window.
+	 */
 	fb = 0;
 	if (bus >= 0) {
 		/* The first byte on the bus is ours; check it first. */
 		if (vcon_check_fd(bus) != 0)
 			errx(VMM_EXIT_FAILURE, "wire setup failed");
+	}
+	if (bus >= 0 && ctl < 0) {
 		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
 			errx(VMM_EXIT_FAILURE,
 			    "pixel window: refusing to boot a blind guest");

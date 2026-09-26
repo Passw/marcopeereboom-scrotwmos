@@ -37,6 +37,8 @@
 #define BUS_VERSION_MINOR	2	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered */
+/* The minor the net VM's port types need, both ways (see below). */
+#define BUS_MINOR_NET_PORT	2
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -129,7 +131,8 @@
  * or one it holds (the sender sends DEL first, so a lost DEL shows), or
  * whose address is not its tag's plan, is refused and logged, with no
  * reply; XXX refuse an address the uplink's lease meets.
- * Every DEL, of a tag held or not, is answered with one DROPPED once no
+ * Every valid DEL -- a tag within the switch's ports -- held or not, is
+ * answered with one DROPPED once no
  * state keyed on the tag or its /30 remains -- its device, address,
  * routes and neighbours today, and from stage 3 its conntrack and NAT --
  * so a slot or an address that comes back inherits no one's flows, and a

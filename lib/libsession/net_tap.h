@@ -115,16 +115,31 @@ int	net_if_up(int s, const char *name);
 int	net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask);
 
 /*
- * The net VM's side of a port:
- * net_port_policy before any port -- forwarding off, strict reverse path,
- * ARP only on the device asked, no redirects, on conf/all and
- * conf/default; then net_port_up for each tag -- the VLAN device
- * <lower>.<tag> with the tag's gateway, net_tap_plan(tag)'s host end, up.
- * The one function NET_PORT_ADD calls.  All or nothing: a port it
- * could not finish is removed.  -1 with errno (EINVAL: a tag outside
- * BUS_NET_TAG_MIN..MAX).  Needs CAP_NET_ADMIN and 802.1Q.
+ * The net VM's side of a port (per tag,
+ * 5d): net_port_policy before any port -- forwarding off, strict reverse
+ * path, ARP only on the device asked, no redirects, on conf/all and
+ * conf/default; then net_port_up for a tag's ADD -- the VLAN device
+ * <lower>.<tag> with the tag's gateway, net_tap_plan(tag)'s host end, up
+ * -- all or nothing: a port it could not finish is taken down again; and
+ * net_port_down for its DEL -- the device removed, which takes its
+ * address, routes and neighbours before it returns, so nothing keyed on
+ * the tag is left while the net VM has no conntrack (stage 3's flush
+ * goes here).  Each 0, or -1 with errno: EINVAL a tag outside
+ * BUS_NET_TAG_MIN..MAX; ENODEV from net_port_down for a tag with no
+ * device.  Need CAP_NET_ADMIN and 802.1Q.
  */
 int	net_port_policy(void);
 int	net_port_up(int s, const char *lower, uint32_t tag);
+int	net_port_down(int s, const char *lower, uint32_t tag);
+
+/*
+ * Whether the net VM takes a NET_PORT_ADD: tag in 1..maxtag (the
+ * switch's ports, at most 64), not in held (bit tag - 1: a port it has
+ * up), and addr (host order) the tag's plan, net_tap_plan(tag)'s guest
+ * end -- the address is the monitor's plan of the tag, never a choice.
+ * Pure: 1 or 0.
+ */
+int	net_port_add_valid(uint64_t tag, uint64_t addr, uint64_t held,
+	    uint64_t maxtag);
 
 #endif

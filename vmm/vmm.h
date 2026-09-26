@@ -333,8 +333,15 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  */
 /* Refuses a tap fd that is not a character device or a socket. */
 int	vnet_check_fd(int fd);
-/* trunk: fd is the net VM's control socket, and the switch the backend. */
-int	vnet_start(struct vm *vm, int fd, int trunk);
+/*
+ * trunk: fd is the net VM's control socket, and the switch the backend.
+ * addr: a client's planned address (host order), which its MAC is made
+ * from (vnet_mac_plan), or 0 for none.
+ */
+int	vnet_start(struct vm *vm, int fd, int trunk, uint32_t addr);
+/* The MAC a device gets: the trunk's, a planned address's, or the one
+ * of a client with none (addr 0). */
+void	vnet_mac_plan(uint32_t addr, int trunk, uint8_t *mac);
 void	vnet_stop(void);
 int	vnet_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

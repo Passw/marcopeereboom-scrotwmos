@@ -14,17 +14,21 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The switch, live, end to end (the trunk's ports
-# and 5c): real sessions in a real config under the root monitor.  A VM
-# with no NIC first, then two switch VMs; the monitor starts the net
+# The switch, live, end to end (the trunk's ports,
+# 5c and 5d): real sessions in a real config under the root monitor.  A
+# VM with no NIC first, then two switch VMs; the monitor starts the net
 # VM's trunk -- swm-vmm -T on the netvm kernel -- once a switch port is
-# live, sends it each port, and the trunk's guest holds each port's
-# gateway on its VLAN.  Each client reaches its gateway over its tag and
-# not the other client (the net VM forwards nothing); the net VM is weak-host,
-# so another port's gateway answers too, pinned here.  A released port
-# leaves no holder; the trunk killed, the monitor starts another and
-# sends it the live ports again; the monitor gone, so is the trunk.  Last,
-# a monitor whose stdio is a socket starts its trunk with /dev/null there,
+# live, sends it each port, and hands the compositor the trunk's bus,
+# which relays the port plan: the trunk's agent brings a port's VLAN up
+# on its ADD, with the tag's gateway, and none at boot.  Each client
+# reaches its gateway over its tag and not the other client (the net VM
+# forwards nothing); the net VM is weak-host, so another live port's
+# gateway answers too, pinned here, and a tag with no port has none.  A
+# released port's DEL goes to the agent, whose DROPPED frees the slot;
+# its gateway goes with it.  The trunk killed, the monitor starts
+# another and the plan is replayed; stopped, the relay's deadline kills
+# it and frees what it held; the monitor gone, so is the trunk.  Last, a
+# monitor whose stdio is a socket starts its trunk with /dev/null there,
 # which the trunk's VMM demands.
 #
 # Read from the processes and the log, never from counts.  A switch
@@ -80,7 +84,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=22
+PLAN=33
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -110,6 +114,7 @@ GW1=$(addr 2 1)
 ADDR1=$(addr 2 2)
 GW2=$(addr 3 1)
 ADDR2=$(addr 3 2)
+GW5=$(addr 5 1)		# a tag with no port
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmsw.XXXXXX")
 mkdir -p "$ROOT/build/regress"
@@ -209,11 +214,12 @@ chmod 0755 "$VOLDIR"
 # trunk, the switch and the net VM's kernel -- as min, avg, p99 and max,
 # microseconds, for the record.
 R_FN='r(){ m=$(timeout $2 bash -c "exec 3<>/dev/tcp/$1/9" 2>&1);c=$?;[[ $m == *refused ]]&&echo R||echo T$c;}'
-PROBE_BODY="$R_FN;"'echo swmprobe gw=$(r @GW1@ 9) x=$(r @ADDR2@ 5) wh=$(r @GW2@ 9)'
+PROBE_BODY="$R_FN;"'echo swmprobe gw=$(r @GW1@ 9) x=$(r @ADDR2@ 5) n=$(r @GW5@ 5) wh=$(r @GW2@ 9)'
 PROBE2_BODY="$R_FN;"'echo swmprob2 gw=$(r @GW2@ 9) x=$(r @ADDR1@ 5)'
 RTT_BODY='for i in {1..1000};do t=$EPOCHREALTIME;{ : 3<>/dev/tcp/@GW1@/9;} 2>/dev/null;echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|awk "{a[NR]=\$1;s+=\$1}END{print \"swmrtt\",a[1],int(s/NR),a[990],a[NR]}"'
 subst() {
 	echo "$1" | sed -e "s/@GW1@/$GW1/g" -e "s/@GW2@/$GW2/g" \
+	    -e "s/@GW5@/$GW5/g" \
 	    -e "s/@ADDR1@/$ADDR1/g" -e "s/@ADDR2@/$ADDR2/g"
 }
 PROBE_BODY=$(subst "$PROBE_BODY")
@@ -382,6 +388,10 @@ uid_procs() {
 	ps -e -o uid= -o pid= | awk -v u="$1" '$1 == u { print $2 }' |
 	    tr '\n' ' '
 }
+# The compositor: the monitor's child that is swm-wl, not a VMM.
+compositor() {
+	ps -o pid=,comm= --ppid "$MON" | awk '$2 == "swm-wl" { print $1; exit }'
+}
 # Milliseconds since $1 (date +%s%N).
 since_ms() {
 	echo $(( ($(date +%s%N) - $1) / 1000000 ))
@@ -405,7 +415,7 @@ if [ -z "$MON" ] || [ "$(sudo -n cat "/proc/$MON/comm")" != swm-wl ] ||
 	tally_done
 fi
 
-# 1. The tags: the slot + 1, in the monitor's own words.
+# The tags: the slot + 1, in the monitor's own words.
 if grep -q "session $SW: net port tag 2, guest $ADDR1" "$LOG" &&
     grep -q "session $SW2: net port tag 3, guest $ADDR2" "$LOG" &&
     ! grep -q "session $NO: net port" "$LOG"; then
@@ -415,7 +425,7 @@ else
 	fail "the tags or their addresses are not the slots'"
 fi
 
-# 2. The trunk starts once, and only after a switch port is live.
+# The trunk starts once, and only after a switch port is live.
 _i=0
 while [ $_i -lt 300 ] && [ -z "$(trunk_pid)" ]; do
 	sleep 0.1
@@ -435,33 +445,39 @@ else
 	fail "no trunk, or it started before a switch port, or twice"
 fi
 
-# 3. The trunk: the monitor's child, swm-vmm -T, its own uid, no bus, no
-#    NIC, no user.
+# The trunk: the monitor's child, swm-vmm -T, its own uid, its bus,
+# no NIC, no user.
 _argv=" $(sudo -n cat "/proc/$TPID/cmdline" 2>/dev/null | tr '\0' ' ')"
 _uid=$(sudo -n awk '/^Uid:/ { print $2, $3, $4, $5 }' "/proc/$TPID/status")
 if [ "$(ppid "$TPID")" = "$MON" ] &&
     [ "$(sudo -n cat "/proc/$TPID/comm")" = swm-vmm ] &&
     [ "$_uid" = "$TRUNK_UID $TRUNK_UID $TRUNK_UID $TRUNK_UID" ] &&
-    echo "$_argv" | grep -q -- ' -T ' &&
-    ! echo "$_argv" | grep -q -- ' -f \| -n \| -N \| -u '; then
-	pass "the trunk: the monitor's child, -T, uid $TRUNK_UID, no bus"
+    echo "$_argv" | grep -q -- ' -T ' && echo "$_argv" | grep -q -- ' -f ' &&
+    ! echo "$_argv" | grep -q -- ' -n \| -N \| -u '; then
+	pass "the trunk: the monitor's child, -T, -f, uid $TRUNK_UID"
 else
 	echo "    argv:$_argv"
 	echo "    uid: $_uid ppid: $(ppid "$TPID")"
 	fail "the trunk is not what the monitor should start"
 fi
 
-# 4. The trunk's guest sets up its ports.
-if wait_count 'net: eth0.1-32 up' 900 0; then
-	pass "the net VM sets up eth0.1-32, each its tag's gateway"
-	echo "    measured: trunk start to net up $(since_ms "$TSTART") ms" \
-	    "(polled every 100 ms)"
+# The relay says the trunk is ready, and the agent brings up the live
+# tags, 2 and 3, and no other: no port at boot.
+ups() {
+	sed -n 's/.*net: eth0\.\([0-9]*\) up.*/\1/p' | sort -nu | tr '\n' ' '
+}
+if wait_count 'trunk: ready, generation' 900 0 &&
+    wait_count 'net: eth0.2 up' 300 0 && wait_count 'net: eth0.3 up' 300 0 &&
+    [ "$(ups < "$LOG")" = "2 3 " ]; then
+	pass "the trunk ready; the agent brings up tags 2 and 3 alone"
+	echo "    measured: trunk start to both ports up" \
+	    "$(since_ms "$TSTART") ms (polled every 100 ms)"
 else
-	grep -a "net:\|trunk" "$LOG" | tail -5 | sed 's/^/    /'
-	fail "the net VM never said its ports are up"
+	grep -a "net:\|trunk" "$LOG" | tail -8 | sed 's/^/    /'
+	fail "no READY, or the agent's ports are not the live ones"
 fi
 
-# 5-6. Each client's ip= is its tag's plan, and its kernel took it.
+# Each client's ip= is its tag's plan, and its kernel took it.
 _n=$(argafter "$VPID" -N)
 if [ "$_n" = "$ADDR1::$GW1:255.255.255.252:::off" ] &&
     grep -aq "ipaddr=$ADDR1," "$LOG"; then
@@ -479,7 +495,7 @@ else
 	fail "the second client's ip= is not its tag's"
 fi
 
-# 7. Each port's switch end: the monitor and the trunk, no one else.
+# Each port's switch end: the monitor and the trunk, no one else.
 PEER1=$(peerof "$(fdino "$VPID" "$(argafter "$VPID" -n)")")
 PEER2=$(peerof "$(fdino "$V2PID" "$(argafter "$V2PID" -n)")")
 if [ -n "$PEER1" ] && [ -n "$PEER2" ] &&
@@ -491,14 +507,16 @@ else
 	fail "a port's switch end is held by a process it should not be"
 fi
 
-# 8. The control pair: the trunk's end the trunk's alone, the monitor's
-#    end the monitor's alone; and the trunk holds three sockets: its
-#    control end and the two ports.
+# The control pair: the trunk's end the trunk's alone, the monitor's
+# end the monitor's alone; and the trunk holds four sockets: its
+# control end, its bus and the two ports.
 CTLV=$(fdino "$TPID" "$(argafter "$TPID" -T)")
 CTLM=$(peerof "$CTLV")
+BUSV=$(fdino "$TPID" "$(argafter "$TPID" -f)")
+BUSC=$(peerof "$BUSV")
 _ts=$(sockets "$TPID" | sort | tr '\n' ' ')
-_want=$(printf '%s\n%s\n%s\n' "$CTLV" "$PEER1" "$PEER2" | sort |
-    tr '\n' ' ')
+_want=$(printf '%s\n%s\n%s\n%s\n' "$CTLV" "$BUSV" "$PEER1" "$PEER2" |
+    sort | tr '\n' ' ')
 if [ -n "$CTLV" ] && [ -n "$CTLM" ] &&
     [ "$(holders "$CTLV")" = "$TPID " ] &&
     [ "$(holders "$CTLM")" = "$MON " ] && [ "$_ts" = "$_want" ]; then
@@ -510,9 +528,22 @@ else
 	fail "a control end is shared, or the trunk holds another socket"
 fi
 
-# 9. Not dumpable: a process of the trunk's ids, or of a client's, can
-#    neither ptrace nor read its VMM, though it can read a process of its
-#    own that is dumpable.
+# The trunk's bus: its end the trunk's alone, the compositor's end the
+# compositor's alone -- the monitor handed it over and kept no copy.
+COMP_PID=$(compositor)
+if [ -n "$BUSV" ] && [ -n "$BUSC" ] && [ -n "$COMP_PID" ] &&
+    [ "$(holders "$BUSV")" = "$TPID " ] &&
+    [ "$(holders "$BUSC")" = "$COMP_PID " ]; then
+	pass "the trunk's bus: the compositor's end its alone, no copy"
+else
+	echo "    trunk end $BUSV: $(holders "$BUSV")" \
+	    "compositor end $BUSC: $(holders "$BUSC") compositor $COMP_PID"
+	fail "the trunk's bus is held by a process it should not be"
+fi
+
+# Not dumpable: a process of the trunk's ids, or of a client's, can
+# neither ptrace nor read its VMM, though it can read a process of its
+# own that is dumpable.
 if [ -n "$TPID" ] && [ -n "$VPID" ] && ids_are "$TPID" "$TRUNK_UID" &&
     ids_are "$VPID" "$SW_UID" && peer_reads "$TRUNK_UID" &&
     peer_reads "$SW_UID" && ! uid_reads "$TPID" "$TRUNK_UID" &&
@@ -529,7 +560,7 @@ else
 	fail "a VMM is dumpable, or the proof has no footing"
 fi
 
-# 10-12. The probe, in the first client.
+# The probe, in the first client.
 if run_in_client 1 p 'swmprobe gw=[RT]' "$SW"; then
 	_pl=$(last_line 'swmprobe gw=[RT]' "$SW")
 	if echo "$_pl" | grep -q "gw=R "; then
@@ -550,16 +581,36 @@ if run_in_client 1 p 'swmprobe gw=[RT]' "$SW"; then
 		echo "    $_pl"
 		fail "another port's gateway did not answer"
 	fi
+	if echo "$_pl" | grep -q "gw=R .*n=T124 "; then
+		pass "a tag with no port has no gateway: none at boot"
+	else
+		echo "    $_pl"
+		fail "a tag no client holds has a gateway"
+	fi
 else
 	grep -a "spawn\|swmprobe" "$LOG" | tail -3 | sed 's/^/    /'
 	fail "the probe never ran in the first client"
-	skip_note "no probe line" 2
+	skip_note "no probe line" 3
 fi
 
-# 13-14. Its mirror, in the second client: the positive control -- the
-#        second client is up and reaches its own gateway, so the first's
-#        x=T124 is the switch's doing, not a dead peer -- and the second
-#        does not reach the first either.
+# A MAC a port: each client's is its planned address behind 02:00, the
+# trunk's its own -- as each VMM says it gave its guest.
+mac_of() {
+	echo "$1" | awk -F. '{ printf "02:00:%02x:%02x:%02x:%02x", $1, $2, $3, $4 }'
+}
+if grep -aq "net: mac $(mac_of "$ADDR1")$" "$LOG" &&
+    grep -aq "net: mac $(mac_of "$ADDR2")$" "$LOG" &&
+    grep -aq "net: mac 02:00:00:00:00:01$" "$LOG"; then
+	pass "each client's MAC is its plan's; the trunk's its own"
+else
+	grep -a "net: mac" "$LOG" | sed 's/^/    /'
+	fail "a client's MAC is not its plan's"
+fi
+
+# Its mirror, in the second client: the positive control -- the
+# second client is up and reaches its own gateway, so the first's
+# x=T124 is the switch's doing, not a dead peer -- and the second
+# does not reach the first either.
 if run_in_client 3 q 'swmprob2 gw=[RT]' "$SW2"; then
 	_pl=$(last_line 'swmprob2 gw=[RT]' "$SW2")
 	if echo "$_pl" | grep -q "gw=R "; then
@@ -590,7 +641,7 @@ echo "    measured: trunk memory.peak" \
     "bytes, $(sudo -n awk '/^VmRSS:/ { print $2, $3 }' "/proc/$TPID/status")" \
     "resident"
 
-# 15. The role word: the trunk's guest was told, a client's was not.
+# The role word: the trunk's guest was told, a client's was not.
 if grep -a "cmdline: " "$LOG" | grep -q "swm_net=trunk" &&
     [ "$(grep -a "cmdline: " "$LOG" | grep -c "swm_net=")" = 1 ]; then
 	pass "only the trunk's command line carries swm_net=trunk"
@@ -599,8 +650,10 @@ else
 	fail "the role word is missing, or on a client"
 fi
 
-# 16. The second client dies: its port's DEL, the monitor's close; no
-#     process holds its switch end, within ten seconds.
+# The second client dies: its port's DEL goes to the agent, whose DROPPED
+# frees the slot -- then the control DEL, and no process holds its switch
+# end, within ten seconds -- in that order in the monitor's own log.
+TREL=$(date +%s%N)
 sudo -n kill -9 "$V2PID" 2>/dev/null
 _i=0
 while [ $_i -lt 100 ] && [ -n "$(holders "$PEER2")" ]; do
@@ -609,20 +662,41 @@ while [ $_i -lt 100 ] && [ -n "$(holders "$PEER2")" ]; do
 done
 if [ -n "$PEER2" ] && [ -z "$(holders "$PEER2")" ]; then
 	pass "a released port: no process holds its switch end"
+	echo "    measured: a release to its slot free $(since_ms "$TREL") ms" \
+	    "(polled every 100 ms)"
 else
 	echo "    $PEER2: $(holders "$PEER2")"
 	fail "a released port's switch end is still held"
 fi
+_ln_h=$(grep -an "trunk: tag 3 held until" "$LOG" | head -1 | cut -d: -f1)
+_ln_d=$(grep -an "trunk: tag 3 dropped by the net VM" "$LOG" | head -1 |
+    cut -d: -f1)
+if [ -n "$_ln_h" ] && [ -n "$_ln_d" ] && [ "$_ln_d" -gt "$_ln_h" ] &&
+    grep -aq "net: eth0.3 down" "$LOG"; then
+	pass "the release: held, the agent's DROPPED, then the control DEL"
+else
+	grep -a "trunk: tag\|eth0.3" "$LOG" | sed 's/^/    /'
+	fail "the release is not held until the agent drops the tag"
+fi
+# Its gateway went with it: the first client still reaches its own.
+if run_in_client 1 p 'swmprobe gw=[RT]' "$SW" &&
+    last_line 'swmprobe gw=[RT]' "$SW" | grep -q "gw=R .*wh=T124$"; then
+	pass "the released port's gateway is gone; the live one answers"
+else
+	last_line 'swmprobe gw=[RT]' "$SW" | sed 's/^/    /'
+	fail "the released port's gateway still answers, or the live one not"
+fi
 
-# 17. The trunk killed: the monitor starts another, which takes the live
-#     port -- the same switch end -- again; the old control end is gone.
-_ups=$(grep -ac 'net: eth0.1-32 up' "$LOG")
+# The trunk killed: the monitor starts another, which takes the live
+# port -- the same switch end -- again; the old control end is gone.
+_ups=$(grep -ac 'net: eth0.2 up' "$LOG")
 TKILL=$(date +%s%N)
 sudo -n kill -9 "$TPID" 2>/dev/null
 wait_count 'trunk: started' 300 1 || true
 TPID2=$(trunk_pid)
-if wait_count 'net: eth0.1-32 up' 900 "$_ups"; then
-	echo "    measured: trunk killed to net up again $(since_ms "$TKILL") ms"
+if wait_count 'net: eth0.2 up' 900 "$_ups"; then
+	echo "    measured: trunk killed to its port up again" \
+	    "$(since_ms "$TKILL") ms"
 fi
 if [ -n "$TPID2" ] && [ "$TPID2" != "$TPID" ] &&
     grep -q "trunk: killed by signal 9" "$LOG" &&
@@ -635,12 +709,25 @@ else
 	fail "the trunk was not restarted with the live port"
 fi
 
-# 18. The new control pair, one end a process; the new trunk holds its
-#     control end and the live port, and not the released one.
+# The plan replayed: after the restart the agent brings up the live tag,
+# 2, and not the released one.
+_ln_s=$(grep -an 'trunk: started' "$LOG" | tail -1 | cut -d: -f1)
+if [ -n "$_ln_s" ] && tail -n "+$_ln_s" "$LOG" | grep -aq 'net: eth0.2 up' &&
+    ! tail -n "+$_ln_s" "$LOG" | grep -aq 'net: eth0.3 up'; then
+	pass "after the restart the agent brings up the live tag alone"
+else
+	tail -n "+${_ln_s:-1}" "$LOG" | grep -a "net:" | sed 's/^/    /'
+	fail "after the restart the ports up are not the live set"
+fi
+
+# The new control pair, one end a process; the new trunk holds its
+# control end, its bus and the live port, and not the released one.
 CTLV2=$(fdino "$TPID2" "$(argafter "$TPID2" -T)")
 CTLM2=$(peerof "$CTLV2")
+BUSV2=$(fdino "$TPID2" "$(argafter "$TPID2" -f)")
 _ts=$(sockets "$TPID2" | sort | tr '\n' ' ')
-_want=$(printf '%s\n%s\n' "$CTLV2" "$PEER1" | sort | tr '\n' ' ')
+_want=$(printf '%s\n%s\n%s\n' "$CTLV2" "$BUSV2" "$PEER1" | sort |
+    tr '\n' ' ')
 if [ -n "$CTLV2" ] && [ -n "$CTLM2" ] &&
     [ "$(holders "$CTLV2")" = "$TPID2 " ] &&
     [ "$(holders "$CTLM2")" = "$MON " ] && [ "$_ts" = "$_want" ]; then
@@ -652,7 +739,7 @@ else
 	fail "the new trunk's sockets are not the live ones"
 fi
 
-# 19. And the first client reaches its gateway through it.
+# And the first client reaches its gateway through it.
 if run_in_client 1 p 'swmprobe gw=[RT]' "$SW" &&
     last_line 'swmprobe gw=[RT]' "$SW" | grep -q "gw=R "; then
 	pass "the client reaches its gateway through the new trunk"
@@ -661,8 +748,62 @@ else
 	fail "the client does not reach its gateway after the restart"
 fi
 
-# 20. The monitor ends, and the trunk with it: no process of its uid, no
-#     cgroup left.
+# The agent took nothing but the plan: keys went to the clients, never to
+# it, and it logged no other type -- beside its own port lines.
+if grep -aq 'net: eth0.2 up' "$LOG" &&
+    ! grep -aq 'net: a .* from the compositor dropped' "$LOG"; then
+	pass "the agent was sent the port plan and nothing else"
+else
+	grep -a 'from the compositor dropped' "$LOG" | sed 's/^/    /'
+	fail "the agent was sent something beside the port plan"
+fi
+
+# The drain before the judge: a DROPPED that waits in the channel while
+# the monitor cannot read it counts once it can, however late.  The trunk
+# stopped, the first client released: its DEL goes; the monitor stopped,
+# the trunk let go: the agent's DROPPED queues; past NET_TRUNK_RELAY_MS
+# the monitor let go reads it before it judges, frees the slot, and the
+# trunk lives.  The agent's "down" line, seen while the monitor is
+# stopped, says the DEL reached it in time.  This leg sleeps past the
+# deadline: about two minutes.
+_downs=$(grep -ac 'net: eth0.2 down' "$LOG")
+sudo -n kill -STOP "$TPID2" 2>/dev/null
+sudo -n kill -9 "$VPID" 2>/dev/null
+if wait_count 'trunk: tag 2 held until' 100 0 && sleep 1 &&
+    [ "$(holders "$PEER1")" = "$(pair "$MON" "$TPID2")" ]; then
+	pass "the trunk stopped: the released slot is held, its end kept"
+else
+	echo "    $PEER1: $(holders "$PEER1")"
+	fail "the released slot was not held for the agent's DROPPED"
+fi
+sudo -n kill -STOP "$MON" 2>/dev/null
+sudo -n kill -CONT "$TPID2" 2>/dev/null
+_down=no
+wait_count 'net: eth0.2 down' 100 "$_downs" && _down=yes
+sleep 125			# NET_TRUNK_RELAY_MS and a margin
+# sudo, the monitor's parent, stopped itself when the monitor stopped,
+# and stays stopped when only the monitor goes on: it would take no TERM
+# to relay at the end.  Both go on.
+sudo -n kill -CONT "$MON" 2>/dev/null
+kill -CONT "$WM_PID" 2>/dev/null
+_i=0
+while [ $_i -lt 100 ] && [ -n "$(holders "$PEER1")" ]; do
+	sleep 0.1
+	_i=$((_i + 1))
+done
+if [ "$_down" = yes ] &&
+    grep -aq "trunk: tag 2 dropped by the net VM" "$LOG" &&
+    [ -z "$(holders "$PEER1")" ] && ! exited "$TPID2" &&
+    ! grep -aq "trunk: pid $TPID2 had no reply" "$LOG"; then
+	pass "a DROPPED read late is read before the deadline is judged"
+else
+	echo "    the agent's DEL seen with the monitor stopped: $_down"
+	grep -a "trunk:" "$LOG" | tail -4 | sed 's/^/    /'
+	fail "a DROPPED that waited was judged late: the trunk killed"
+fi
+
+# The monitor ends, and the trunk with it: no process of its uid, no
+# cgroup left.
 kill_bounded "$WM_PID" 120
 WM_PID=""
 # The monitor stops each session in turn, up to 5 s each.
@@ -683,12 +824,12 @@ fi
 ours "$MON" && sudo -n kill -9 "$MON" 2>/dev/null
 MON=""
 
-# 21-22. A monitor with a socket for its stdio, as under a journal: the
-#        trunk it starts has /dev/null there, as its VMM refuses a socket;
-#        a client VM is lent the socket.  One switch client, under
-#        vm_wire_test -0, which relays the socket to this log.
+# A monitor with a socket for its stdio, as under a journal: the
+# trunk it starts has /dev/null there, as its VMM refuses a socket;
+# a client VM is lent the socket.  One switch client, under
+# vm_wire_test -0, which relays the socket to this log.
 if [ ! -x "$WIRETEST" ]; then
-	skip_note "vm_wire_test not built (make check-kernel builds it)" 2
+	skip_note "vm_wire_test not built (make check-kernel builds it)" 4
 	tally_done
 fi
 LOG="$WORK/wm-sock.log"
@@ -768,6 +909,35 @@ else
 	echo "    trunk fds 0-2:$_fds client fd 1: $_vfd"
 	fail "the trunk's stdio is not /dev/null, or a client's is not the log"
 fi
+# The relay's deadline, in this run: the trunk stopped, the client
+# released.  Its slot is held, its switch end still the monitor's and the
+# trunk's, with no DROPPED to free it; after NET_TRUNK_RELAY_MS the monitor
+# kills the trunk and says why, and the reap frees the slot.
+wait_count 'trunk: ready, generation' 900 0 ||
+    echo "    no trunk said ready: the deadline leg below may fail for it"
+sudo -n kill -STOP "$TPID3" 2>/dev/null
+sudo -n kill -9 "$VPID" 2>/dev/null
+if wait_count 'trunk: tag 1 held until' 100 0 && sleep 1 &&
+    [ "$(holders "$PEER3")" = "$(pair "$MON" "$TPID3")" ]; then
+	pass "the trunk stopped: the released slot is held, its end kept"
+else
+	echo "    $PEER3: $(holders "$PEER3")"
+	fail "the released slot was not held for the agent's DROPPED"
+fi
+_i=0
+while [ $_i -lt 1500 ] && [ -n "$(holders "$PEER3")" ]; do
+	sleep 0.1
+	_i=$((_i + 1))
+done
+if grep -aq "trunk: pid $TPID3 had no reply through the compositor" \
+    "$LOG" && [ -z "$(holders "$PEER3")" ] && exited "$TPID3"; then
+	pass "no DROPPED by the relay's deadline: killed, said, slot freed"
+else
+	grep -a "trunk:" "$LOG" | tail -4 | sed 's/^/    /'
+	echo "    $PEER3: $(holders "$PEER3")"
+	fail "the relay's deadline did not free the slot"
+fi
+
 # The relay ends once the compositor and all it lent the socket to have.
 ours "$COMP" && sudo -n kill "$COMP" 2>/dev/null
 _i=0

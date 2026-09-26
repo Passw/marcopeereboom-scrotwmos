@@ -220,6 +220,23 @@ struct net_switch {
  */
 int	net_switch_pair(int sv[2]);
 
+/*
+ * The one pair maker for a socket with an end that must not carry
+ * descriptors: an AF_UNIX pair of type (SOCK_SEQPACKET, SOCK_STREAM),
+ * close-on-exec both ends, with SO_PASSRIGHTS off (Linux 6.16) on each
+ * end off names -- the kernel checks the receiver's flag, so an end that
+ * is off takes none.  NET_RIGHTS_ON, 0, turns none off: both ends take
+ * descriptors, as a client's bus does (session_bus_pair).  The switch's
+ * ports (both), the monitor's net channel (its end), the trunk's bus
+ * (both) and its control socket (the monitor's end).  0, or -1 with
+ * errno, both ends -1 and nothing open.
+ */
+#define NET_RIGHTS_ON		0	/* both ends take descriptors */
+#define NET_RIGHTS_OFF_0	1	/* sv[0] takes none */
+#define NET_RIGHTS_OFF_1	2	/* sv[1] takes none */
+#define NET_RIGHTS_OFF_BOTH	3
+int	net_rights_pair(int type, int off, int sv[2]);
+
 /* Every slot free, no tag known. */
 void	net_switch_init(struct net_switch *sw);
 
@@ -271,6 +288,24 @@ _Static_assert(sizeof(struct net_switch_ctl) == 24 &&
  * on) carries no descriptor, and net_switch_ctl refuses it (EPROTO).
  */
 int	net_switch_ctl_ok(int ctl);
+
+/*
+ * One fixed record over a connected SOCK_SEQPACKET socket, the one
+ * transport the switch's control socket and the monitor's net channel
+ * (net_chan.h) share.  net_rec_send sends len bytes and fd (or -1 for
+ * none) in SCM_RIGHTS, never blocking, all or nothing: 0, or -1 with
+ * errno in the classes net_switch_ctl_send names.  net_rec_recv takes
+ * one record of exactly len bytes, never blocking, into rec (zeroed
+ * first), and in *fd the one descriptor it carried, or -1: 0, or -1 with
+ * errno EAGAIN (none waiting), ENOTCONN (the peer closed its end: EOF,
+ * told from an empty record by the socket), EPROTO (a length not len,
+ * an empty record among them; a truncated control message; a control
+ * message other than SCM_RIGHTS; more than one descriptor -- every
+ * descriptor it carried is closed, and rec holds what arrived), or
+ * recvmsg's.
+ */
+int	net_rec_send(int s, const void *rec, size_t len, int fd);
+int	net_rec_recv(int s, void *rec, size_t len, int *fd);
 
 /*
  * The monitor's sender: one record, and fd (or -1 for none) in

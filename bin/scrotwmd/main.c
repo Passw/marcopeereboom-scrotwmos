@@ -2202,6 +2202,16 @@ bus_handle_msg(struct bus_msg *msg)
 	case BUS_MSG_SHUTDOWN:
 		bus_handle_shutdown();
 		break;
+	case BUS_MSG_NET_PORT_ADD:
+	case BUS_MSG_NET_PORT_DEL:
+		/*
+		 * The net VM's alone (bus_msg.h): a session's agent that
+		 * gets one ends the connection, refused by name.
+		 */
+		wlr_log(WLR_ERROR, "bus: %s is the net VM's, shutting down",
+		    bus_msg_type_name(msg->hdr.type));
+		wl_display_terminate(wl_dpy);
+		break;
 	default:
 		wlr_log(WLR_DEBUG, "bus: unhandled message type 0x%04x",
 		    (unsigned)msg->hdr.type);

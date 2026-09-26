@@ -243,7 +243,7 @@ start(int trunk, int ports)
 		err(1, "socketpair");
 	if (!trunk)
 		sndbuf(sv[1]);
-	if (vnet_start(&vm, sv[1], trunk) != 0)
+	if (vnet_start(&vm, sv[1], trunk, 0) != 0)
 		errx(1, "vnet_start");
 	driver_up();
 	if (!trunk) {

@@ -148,18 +148,39 @@ struct txpend {
 };
 
 /*
- * The same MAC for every client guest: each is alone on its own tap or
- * port, a point-to-point segment the host or the net VM routes, so no
- * two of these ever share a link and the address never collides.  The
- * trunk, at the other end of every port, has its own.  A day that ever
- * bridges links together must give each guest its own MAC.
+ * A client guest's MAC is its planned address behind 02:00 (locally
+ * administered, unicast): one per tap or port, as the address is, and a
+ * function of it, so the net VM, which plans the same address from the
+ * port's tag, knows it too.  It names the slot, not the session: a
+ * slot's next session gets the same MAC and address, which is why a
+ * DEL must flush every state keyed on them (doc/open-questions.html
+ * #open-netvm).  A guest with no planned address gets mac_client;
+ * the trunk, at the other end of every port, has its own.  No plan maps
+ * to either: a plan is inside 100.64.0.0/10.
  */
 static const uint8_t mac_client[VNET_CFG_MAC_LEN] = {
-	0x02, 0x00, 0x00, 0x00, 0x00, 0x02	/* locally administered, unicast */
+	0x02, 0x00, 0x00, 0x00, 0x00, 0x02
 };
 static const uint8_t mac_trunk[VNET_CFG_MAC_LEN] = {
 	0x02, 0x00, 0x00, 0x00, 0x00, 0x01
 };
+
+void
+vnet_mac_plan(uint32_t addr, int trunk, uint8_t *mac)
+{
+	if (trunk) {
+		memcpy(mac, mac_trunk, VNET_CFG_MAC_LEN);
+	} else if (addr == 0) {
+		memcpy(mac, mac_client, VNET_CFG_MAC_LEN);
+	} else {
+		mac[0] = 0x02;
+		mac[1] = 0x00;
+		mac[2] = addr >> 24 & 0xff;
+		mac[3] = addr >> 16 & 0xff;
+		mac[4] = addr >> 8 & 0xff;
+		mac[5] = addr & 0xff;
+	}
+}
 
 static struct {
 	pthread_mutex_t		mtx;
@@ -182,7 +203,7 @@ static struct {
 	int			rx_runt_said;	/* runt rx buffer: said */
 	int			trunk;		/* -T: the backend is sw */
 	struct net_switch	sw;		/* the trunk's ports */
-	const uint8_t		*mac;
+	uint8_t			 mac[VNET_CFG_MAC_LEN];
 } vn = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.tap_fd = -1,
@@ -906,7 +927,7 @@ vnet_check_fd(int fd)
  * as the trunk sends the monitor nothing.
  */
 int
-vnet_start(struct vm *vm, int fd, int trunk)
+vnet_start(struct vm *vm, int fd, int trunk, uint32_t addr)
 {
 	sigset_t	set, old;
 	int		rv, flags;
@@ -929,7 +950,10 @@ vnet_start(struct vm *vm, int fd, int trunk)
 		return (-1);
 	}
 	vn.trunk = trunk;
-	vn.mac = trunk ? mac_trunk : mac_client;
+	vnet_mac_plan(addr, trunk, vn.mac);
+	/* Part of the record: the MAC the guest reads, on our stream. */
+	warnx("net: mac %02x:%02x:%02x:%02x:%02x:%02x", vn.mac[0],
+	    vn.mac[1], vn.mac[2], vn.mac[3], vn.mac[4], vn.mac[5]);
 	net_switch_init(&vn.sw);
 	vn.stop = 0;
 	vn.tap_err = 0;

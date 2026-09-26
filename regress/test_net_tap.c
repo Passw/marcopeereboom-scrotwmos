@@ -28,17 +28,29 @@
 #define _GNU_SOURCE	/* unshare(2), CLONE_NEWNET */
 
 #include "lib/libbus/bus_msg.h"
+#include "lib/libcompat/strl.h"
+#include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_tap.h"
 
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 
 #include <net/if.h>
+#include <net/if_arp.h>
+#include <net/route.h>
 #include <netinet/in.h>
+
+#include <linux/capability.h>
+#include <linux/if_vlan.h>
+#include <linux/sockios.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,7 +92,7 @@ plan_is_a_port(uint32_t index)
 		return (0);
 	pa.tag = BUS_NET_TAG_MIN;
 	pa.addr = nt.guest_addr;
-	return (bus_msg_validate_net_port_add(&pa) == 0);
+	return (bus_msg_validate_net_port_add(&pa, BUS_NET_TAG_MAX) == 0);
 }
 
 static void
@@ -236,31 +248,30 @@ if_mask(const char *name)
 	return (m);
 }
 
-/* Whether /proc/net/vlan/config names dev as VID vid on lower. */
+/*
+ * Whether dev is a VLAN device of VID vid on lower, as the kernel says
+ * (SIOCGIFVLAN): /proc/net/vlan/config is root's alone, and a user in a
+ * namespace of its own cannot read it.
+ */
 static int
 vlan_is(const char *dev, unsigned vid, const char *lower)
 {
-	char		 line[160], want[160], sq[160], *o;
-	const char	*i;
-	FILE		*f;
-	int		 found = 0;
+	struct vlan_ioctl_args	va;
+	int			s, ok;
 
-	(void)snprintf(want, sizeof(want), "%s | %u | %s", dev, vid, lower);
-	if ((f = fopen("/proc/net/vlan/config", "re")) == NULL)
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
 		return (0);
-	while (fgets(line, sizeof(line), f) != NULL) {
-		line[strcspn(line, "\n")] = '\0';
-		/* The kernel pads the name column: squeeze runs of spaces. */
-		o = sq;
-		for (i = line; *i != '\0' && o < sq + sizeof(sq) - 1; i++)
-			if (*i != ' ' || o == sq || o[-1] != ' ')
-				*o++ = *i;
-		*o = '\0';
-		if (strcmp(sq, want) == 0)
-			found = 1;
-	}
-	(void)fclose(f);
-	return (found);
+	memset(&va, 0, sizeof(va));
+	va.cmd = GET_VLAN_VID_CMD;
+	(void)strlcpy(va.device1, dev, sizeof(va.device1));
+	ok = ioctl(s, SIOCGIFVLAN, &va) == 0 && va.u.VID == (int)vid;
+	memset(&va, 0, sizeof(va));
+	va.cmd = GET_VLAN_REALDEV_NAME_CMD;
+	(void)strlcpy(va.device1, dev, sizeof(va.device1));
+	ok = ok && ioctl(s, SIOCGIFVLAN, &va) == 0 &&
+	    strcmp(va.u.device2, lower) == 0;
+	(void)close(s);
+	return (ok);
 }
 
 /* Take name down, its other flags kept.  -1 on failure. */
@@ -274,6 +285,322 @@ if_down(int s, const char *name)
 		return (-1);
 	ifr.ifr_flags &= ~IFF_UP;
 	return (ioctl(s, SIOCSIFFLAGS, &ifr));
+}
+
+/* Whether /proc/net/<file> has a line holding both a and b. */
+static int
+proc_net_has(const char *file, const char *a, const char *b)
+{
+	char	 path[64], line[256];
+	FILE	*f;
+	int	 found = 0;
+
+	(void)snprintf(path, sizeof(path), "/proc/net/%s", file);
+	if ((f = fopen(path, "re")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strstr(line, a) != NULL && strstr(line, b) != NULL)
+			found = 1;
+	(void)fclose(f);
+	return (found);
+}
+
+/*
+ * A port down (net_port_down): its device goes, and with it the
+ * gateway's address, the /30's route and a neighbour on it, before the
+ * ioctl returns; a second DEL is ENODEV, the "not held" the agent
+ * answers as dropped.
+ */
+static void
+test_port_down(int s, const char *lower)
+{
+	struct arpreq		 ar;
+	struct sockaddr_in	*sin;
+	struct net_tap		 p;
+	char			 name[IFNAMSIZ];
+
+	(void)snprintf(name, sizeof(name), "%s.9", lower);
+	(void)net_tap_plan(9, &p);
+	if (net_port_up(s, lower, 9) != 0) {
+		CHECK(0, "down: port 9 up first");
+		return;
+	}
+	memset(&ar, 0, sizeof(ar));
+	sin = (struct sockaddr_in *)&ar.arp_pa;
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(p.guest_addr);
+	ar.arp_ha.sa_family = ARPHRD_ETHER;
+	memcpy(ar.arp_ha.sa_data, "\x02\x00\x64\x40\x00\x26", 6);
+	ar.arp_flags = ATF_COM | ATF_PERM;
+	(void)strlcpy(ar.arp_dev, name, sizeof(ar.arp_dev));
+	CHECK(ioctl(s, SIOCSARP, &ar) == 0 &&
+	    proc_net_has("arp", "100.64.0.38", name) &&
+	    proc_net_has("route", name, "240040"),
+	    "down: port 9 with its /30's route and a neighbour");
+	CHECK(net_port_down(s, lower, 9) == 0 && if_nametoindex(name) == 0 &&
+	    !vlan_is(name, 9, lower) && !proc_net_has("arp", "100.64.0.38",
+	    name) && !proc_net_has("route", name, "240040"),
+	    "down: the device, its address, route and neighbour all gone");
+	errno = 0;
+	CHECK(net_port_down(s, lower, 9) == -1 && errno == ENODEV,
+	    "down: again: ENODEV, nothing held");
+	errno = 0;
+	CHECK(net_port_down(s, lower, 0) == -1 && errno == EINVAL &&
+	    net_port_down(s, lower, BUS_NET_TAG_MAX + 1) == -1,
+	    "down: tag 0 or 4095: EINVAL");
+}
+
+/* The ADD the net VM takes: tag in range, not held, the tag's plan. */
+static void
+test_add_ok(void)
+{
+	struct net_tap	p1, p32, p33;
+
+	(void)net_tap_plan(1, &p1);
+	(void)net_tap_plan(32, &p32);
+	(void)net_tap_plan(33, &p33);
+	CHECK(net_port_add_valid(1, p1.guest_addr, 0, 32) &&
+	    net_port_add_valid(32, p32.guest_addr, 0, 32),
+	    "add ok: tags 1 and 32 at their plans");
+	CHECK(!net_port_add_valid(0, p1.guest_addr, 0, 32) &&
+	    !net_port_add_valid(33, p33.guest_addr, 0, 32),
+	    "add ok: tag 0 and 33, past the ports, refused");
+	CHECK(!net_port_add_valid(1, p1.guest_addr, 1, 32) &&
+	    net_port_add_valid(2, p1.guest_addr + 4, 1, 32),
+	    "add ok: a held tag refused, the next taken");
+	CHECK(!net_port_add_valid(1, p1.host_addr, 0, 32) &&
+	    !net_port_add_valid(1, p32.guest_addr, 0, 32) &&
+	    !net_port_add_valid(1, p1.guest_addr | 1ULL << 32, 0, 32),
+	    "add ok: not the tag's plan (its .1, another's, bit 32) refused");
+	CHECK(!net_port_add_valid(1, p1.guest_addr, 0, 65) &&
+	    net_port_add_valid(64, p1.guest_addr + 63 * 4, 0, 64),
+	    "add ok: a bound past 64 passes nothing; 64 is held's width");
+}
+
+static char	said[256];
+
+static void
+agent_say(const char *line)
+{
+	(void)strlcpy(said, line, sizeof(said));
+}
+
+/* One message into the agent; its answer. */
+static int
+agent(struct net_agent *a, uint64_t type, uint64_t tag, uint64_t addr,
+    struct bus_msg *reply)
+{
+	struct bus_msg	in;
+
+	memset(&in, 0, sizeof(in));
+	in.hdr.type = type;
+	if (type == BUS_MSG_NET_PORT_ADD) {
+		in.u.net_port_add.tag = tag;
+		in.u.net_port_add.addr = addr;
+	} else
+		in.u.net_port_del.tag = tag;
+	said[0] = '\0';
+	return (net_agent_msg(a, &in, reply));
+}
+
+/*
+ * The agent's contract (bus_msg.h's receiver rules), on the tap as its
+ * lower device: an ADD at the plan goes up; a held tag, a tag past the
+ * ports or another address is refused and said, with no reply; every
+ * DEL, held or not, goes down and is answered with DROPPED to a peer at
+ * minor 2, not to one at 1; a DEL past the ports is refused; any other
+ * type is said and dropped; a port that cannot come up or down stops the
+ * agent.
+ */
+static void
+test_agent(int s, const char *lower)
+{
+	struct net_agent	a;
+	struct bus_msg		r;
+	struct net_tap		p3, p4;
+	char			name[IFNAMSIZ];
+
+	memset(&a, 0, sizeof(a));
+	a.s = s;
+	a.lower = lower;
+	a.peer_minor = 2;
+	a.say = agent_say;
+	(void)net_tap_plan(3, &p3);
+	(void)net_tap_plan(4, &p4);
+	(void)snprintf(name, sizeof(name), "%s.3", lower);
+
+	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr, &r) == 0 &&
+	    a.held == 1ULL << 2 && vlan_is(name, 3, lower) &&
+	    strstr(said, ".3 up") != NULL && r.hdr.type == 0,
+	    "agent: ADD tag 3 at its plan: up, held, said, no reply");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr, &r) == 0 &&
+	    strstr(said, "refused") != NULL && r.hdr.type == 0,
+	    "agent: ADD tag 3 again: refused, said");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 4, p3.guest_addr, &r) == 0 &&
+	    strstr(said, "refused") != NULL && a.held == 1ULL << 2,
+	    "agent: ADD tag 4 at tag 3's address: refused");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 33, p4.guest_addr, &r) == 0 &&
+	    strstr(said, "refused") != NULL,
+	    "agent: ADD tag 33: past the ports, refused");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 3, 0, &r) == 1 &&
+	    r.hdr.type == BUS_MSG_NET_PORT_DROPPED &&
+	    r.hdr.len == sizeof(r.u.net_port_dropped) &&
+	    r.u.net_port_dropped.tag == 3 && a.held == 0 &&
+	    if_nametoindex(name) == 0 && strstr(said, ".3 down") != NULL,
+	    "agent: DEL tag 3: down, not held, DROPPED 3");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
+	    r.u.net_port_dropped.tag == 5,
+	    "agent: DEL tag 5, never up: DROPPED all the same");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 33, 0, &r) == 0 &&
+	    r.hdr.type == 0 && strstr(said, "refused") != NULL,
+	    "agent: DEL tag 33: past the ports, refused, no reply");
+	a.peer_minor = 1;
+	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 0 &&
+	    r.hdr.type == 0, "agent: DEL to a minor 1 peer: no DROPPED");
+	a.peer_minor = 2;
+	CHECK(agent(&a, BUS_MSG_PING, 0, 0, &r) == 0 && r.hdr.type == 0 &&
+	    strstr(said, "PING") != NULL, "agent: a PING: said, dropped");
+	a.s = -1;
+	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1,
+	    "agent: a DEL that fails but for ENODEV stops the agent");
+	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 4, p4.guest_addr, &r) == -1 &&
+	    a.held == 0, "agent: an ADD that cannot come up stops it");
+}
+
+/* The cage's log: a write, which the cage lets through. */
+static void
+cage_say(const char *line)
+{
+	(void)write(STDERR_FILENO, line, strlen(line));
+}
+
+/*
+ * One child in the cage (net_agent_cage): what it does after, by how it
+ * ends.  0: a port up -- held -- and down through net_agent_msg, a line
+ * said, and exit 0.  1: open.  2: a netlink socket.  3: a route ioctl.
+ * 4: close.  5: block on a pipe until the parent has read its /proc
+ * status.  No core: a kill by the filter would leave one as root.
+ */
+static void __attribute__((__noreturn__))
+caged(int what, int s, const char *lower, int rd, int wr)
+{
+	struct net_agent	a;
+	struct bus_msg		in, reply;
+	struct net_tap		p;
+	struct rtentry		rt;
+	struct rlimit		nocore = { 0, 0 };
+	char			c;
+
+	/* The cage lets no close through: the pipe's write end goes first,
+	 * or the read below would wait on itself. */
+	if (wr != -1)
+		(void)close(wr);
+	if (setrlimit(RLIMIT_CORE, &nocore) != 0 || net_agent_cage() != 0)
+		_exit(9);
+	switch (what) {
+	case 0:
+		memset(&a, 0, sizeof(a));
+		a.s = s;
+		a.lower = lower;
+		a.peer_minor = BUS_MINOR_NET_PORT;
+		a.say = cage_say;
+		(void)net_tap_plan(6, &p);
+		memset(&in, 0, sizeof(in));
+		in.hdr.type = BUS_MSG_NET_PORT_ADD;
+		in.u.net_port_add.tag = 6;
+		in.u.net_port_add.addr = p.guest_addr;
+		if (net_agent_msg(&a, &in, &reply) != 0 ||
+		    a.held != 1ULL << (6 - 1))
+			_exit(1);
+		in.hdr.type = BUS_MSG_NET_PORT_DEL;
+		if (net_agent_msg(&a, &in, &reply) != 1)
+			_exit(2);
+		_exit(0);
+	case 1:
+		(void)open("/", O_RDONLY);
+		break;
+	case 2:
+		(void)socket(AF_NETLINK, SOCK_RAW, 0);
+		break;
+	case 3:
+		memset(&rt, 0, sizeof(rt));
+		(void)ioctl(s, SIOCADDRT, &rt);
+		break;
+	case 4:
+		(void)close(s);
+		break;
+	default:
+		(void)read(rd, &c, 1);
+		_exit(0);
+	}
+	_exit(8);	/* the cage let it through */
+}
+
+/* A line of /proc/<pid>/status, its value in hex, or ~0 when none. */
+static unsigned long long
+status_hex(pid_t pid, const char *key)
+{
+	char			 path[64], line[128];
+	unsigned long long	 v = ~0ULL;
+	FILE			*f;
+	size_t			 n = strlen(key);
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	if ((f = fopen(path, "re")) == NULL)
+		return (v);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strncmp(line, key, n) == 0)
+			(void)sscanf(line + n, "%llx", &v);
+	(void)fclose(f);
+	return (v);
+}
+
+/*
+ * The agent's cage, entered in a child: a port still comes up and down
+ * through the agent and a line is said; open, a netlink socket, a route
+ * ioctl and close each kill it (SIGSYS); and it holds CAP_NET_ADMIN alone,
+ * no_new_privs, a filter -- read from its /proc status while it waits.
+ */
+static void
+test_cage(int s, const char *lower)
+{
+	static const char	*what[] = {
+		"cage: a port up and down, a line said, a clean exit",
+		"cage: open kills it",
+		"cage: a netlink socket kills it",
+		"cage: a route ioctl kills it",
+		"cage: close kills it",
+	};
+	pid_t			 pid;
+	int			 i, st, pv[2];
+
+	for (i = 0; i < 5; i++) {
+		if ((pid = fork()) == -1)
+			exit(1);
+		if (pid == 0)
+			caged(i, s, lower, -1, -1);
+		CHECK(waitpid(pid, &st, 0) == pid && (i == 0 ?
+		    WIFEXITED(st) && WEXITSTATUS(st) == 0 :
+		    WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS), what[i]);
+	}
+	if (pipe(pv) != 0 || (pid = fork()) == -1)
+		exit(1);
+	if (pid == 0)
+		caged(5, s, lower, pv[0], pv[1]);
+	(void)close(pv[0]);
+	for (i = 0; i < 100 && status_hex(pid, "Seccomp:\t") != 2; i++)
+		(void)poll(NULL, 0, 10);
+	CHECK(status_hex(pid, "CapEff:\t") == 1ULL << CAP_NET_ADMIN &&
+	    status_hex(pid, "CapPrm:\t") == 1ULL << CAP_NET_ADMIN &&
+	    status_hex(pid, "CapBnd:\t") == 1ULL << CAP_NET_ADMIN &&
+	    status_hex(pid, "CapInh:\t") == 0 &&
+	    status_hex(pid, "CapAmb:\t") == 0 &&
+	    status_hex(pid, "NoNewPrivs:\t") == 1 &&
+	    status_hex(pid, "Seccomp:\t") == 2,
+	    "cage: CAP_NET_ADMIN alone, none inheritable, no_new_privs, "
+	    "a filter");
+	(void)close(pv[1]);
+	(void)waitpid(pid, &st, 0);
 }
 
 /*
@@ -341,6 +668,12 @@ test_ports(const char *lower)
 	errno = 0;
 	CHECK(net_port_up(s, lower, BUS_NET_TAG_MAX + 1) == -1 &&
 	    errno == EINVAL, "port 4095: refused (EINVAL)");
+	errno = 0;
+	CHECK(net_port_up(s, "swmlower15bytes", 1) == -1 &&
+	    errno == ENAMETOOLONG &&
+	    net_port_down(s, "swmlower15bytes", 1) == -1 &&
+	    errno == ENAMETOOLONG,
+	    "port 1 on a lower of 15 bytes: no name fits (ENAMETOOLONG)");
 	(void)snprintf(name, sizeof(name), "%s.1", lower);
 	CHECK(net_port_up(s, lower, 1) == -1 && vlan_is(name, 1, lower),
 	    "port 1 again: refused, the device exists and is kept");
@@ -358,6 +691,9 @@ test_ports(const char *lower)
 	CHECK(net_if_up(s, lower) == 0 && net_port_up(s, lower, 2) == 0 &&
 	    vlan_is(name, 2, lower),
 	    "port 2, the lower up again: a port");
+	test_port_down(s, lower);
+	test_agent(s, lower);
+	test_cage(s, lower);
 	CHECK(net_port_up(s, "swmnone", 2) == -1,
 	    "a port on a lower device that is not there: refused");
 	(void)close(s);
@@ -371,18 +707,23 @@ test_privileged(void)
 	if (geteuid() != 0) {
 		/*
 		 * No privilege: opening the tap must fail cleanly.  This is
-		 * the failure path, and it leaves nothing behind.
+		 * the failure path, and it leaves nothing behind.  Then the
+		 * rest as a user who owns a namespace of its own, where
+		 * CAP_NET_ADMIN is ours: a user, not root, runs it all.
 		 */
 		(void)net_tap_plan(3, &nt);
 		CHECK(net_tap_open(&nt) == -1 && nt.fd == -1,
 		    "open: a tap without CAP_NET_ADMIN is refused");
-		fprintf(stderr, "  note: not root; live tap not run\n");
-		return;
-	}
-
-	/* Root: work in a throwaway netns so the host is never touched. */
-	if (unshare(CLONE_NEWNET) != 0) {
-		fprintf(stderr, "  note: no netns; live tap not run\n");
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
+			fprintf(stderr, "  skip: no user namespace (%s); live "
+			    "tap not run\n", strerror(errno));
+			skips++;
+			return;
+		}
+	} else if (unshare(CLONE_NEWNET) != 0) {
+		/* Root: a throwaway netns, so the host is never touched. */
+		fprintf(stderr, "  skip: no netns; live tap not run\n");
+		skips++;
 		return;
 	}
 
@@ -413,6 +754,7 @@ int
 main(void)
 {
 	test_plan();
+	test_add_ok();
 	test_privileged();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&

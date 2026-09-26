@@ -286,6 +286,28 @@ test_pair(void)
 	}
 	CHECK(ok, "pair: SEQPACKET, close-on-exec, blocking, rights off, both");
 
+	/* The one maker, one end off: the other still takes a descriptor. */
+	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_0, ctl) == 0) {
+		type = pass = -1;
+		len = sizeof(type);
+		(void)getsockopt(ctl[0], SOL_SOCKET, SO_TYPE, &type, &len);
+		len = sizeof(pass);
+		(void)getsockopt(ctl[1], SOL_SOCKET, SO_PASSRIGHTS, &pass,
+		    &len);
+		on = -1;
+		len = sizeof(on);
+		(void)getsockopt(ctl[0], SOL_SOCKET, SO_PASSRIGHTS, &on, &len);
+		CHECK(type == SOCK_STREAM && on == 0 && pass == 1,
+		    "pair: one end off: that end off, the other on, the type "
+		    "asked");
+		close(ctl[0]);
+		close(ctl[1]);
+		ctl[0] = ctl[1] = -1;
+		on = 1;
+	} else {
+		CHECK(0, "pair: one end off: made");
+	}
+
 	/* The control: the same message goes over a pair with rights on. */
 	nul = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	CHECK(nul != -1 && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,

@@ -154,17 +154,17 @@ refill(struct net_switch_port *p, uint64_t now)
 }
 
 int
-net_switch_pair(int sv[2])
+net_rights_pair(int type, int off, int sv[2])
 {
-	int	i, off = 0, saved;
+	int	i, no = 0, saved;
 
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+	if (socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, sv) != 0) {
 		sv[0] = sv[1] = -1;
 		return (-1);
 	}
 	for (i = 0; i < 2; i++) {
-		if (setsockopt(sv[i], SOL_SOCKET, SO_PASSRIGHTS, &off,
-		    sizeof(off)) != 0) {
+		if ((off & 1 << i) != 0 && setsockopt(sv[i], SOL_SOCKET,
+		    SO_PASSRIGHTS, &no, sizeof(no)) != 0) {
 			saved = errno;
 			(void)close(sv[0]);
 			(void)close(sv[1]);
@@ -174,6 +174,12 @@ net_switch_pair(int sv[2])
 		}
 	}
 	return (0);
+}
+
+int
+net_switch_pair(int sv[2])
+{
+	return (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_BOTH, sv));
 }
 
 void
@@ -344,7 +350,7 @@ net_switch_ctl_ok(int ctl)
 }
 
 int
-net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
+net_rec_send(int s, const void *rec, size_t len, int fd)
 {
 	union {
 		struct cmsghdr	h;
@@ -354,7 +360,7 @@ net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
 	struct iovec	iov;
 
 	iov.iov_base = (void *)(uintptr_t)rec;	/* sendmsg only reads it */
-	iov.iov_len = sizeof(*rec);
+	iov.iov_len = len;
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
@@ -367,28 +373,32 @@ net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
 		msg.msg_control = cm.b;
 		msg.msg_controllen = sizeof(cm.b);
 	}
-	return (sendmsg(ctl, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ?
-	    -1 : 0);
+	return (sendmsg(s, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
 }
 
 int
-net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
+net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
+{
+	return (net_rec_send(ctl, rec, sizeof(*rec), fd));
+}
+
+int
+net_rec_recv(int s, void *rec, size_t len, int *fd)
 {
 	union {
 		struct cmsghdr	h;
 		char		b[CMSG_SPACE(2 * sizeof(int))];
 	} cm;
-	struct net_switch_ctl	 rec;
 	struct cmsghdr		*c;
 	struct msghdr		 msg;
 	struct iovec		 iov;
 	ssize_t			 n;
-	int			 fds[2], nfd = 0, i, bad, saved;
+	int			 fds[2], nfd = 0, i;
 
-	*tag = 0;
-	memset(&rec, 0, sizeof(rec));
-	iov.iov_base = &rec;
-	iov.iov_len = sizeof(rec);
+	*fd = -1;
+	memset(rec, 0, len);
+	iov.iov_base = rec;
+	iov.iov_len = len;
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
@@ -406,7 +416,7 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 	 * alone, and cmsg_len is the kernel's, inside this buffer, so nfd is
 	 * at most 2.
 	 */
-	n = recvmsg(ctl, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	n = recvmsg(s, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 	if (n == -1)
 		return (-1);	/* EAGAIN: none waiting; else recvmsg's */
 	/* The descriptors that came, whatever else, so no path leaks one. */
@@ -417,34 +427,57 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 		memcpy(fds, CMSG_DATA(c), (size_t)nfd * sizeof(int));
 	}
 	/* An empty record reads as EOF does; the socket tells them apart. */
-	if (n == 0 && c == NULL && peer_gone(ctl)) {
-		errno = ENOTCONN;	/* the monitor closed its end */
+	if (n == 0 && c == NULL && peer_gone(s)) {
+		errno = ENOTCONN;	/* the peer closed its end */
 		return (-1);
 	}
-	*tag = rec.tag;
-	bad = n != (ssize_t)sizeof(rec) ||
+	if (n != (ssize_t)len ||
 	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ||
-	    (c != NULL && c->cmsg_type != SCM_RIGHTS) ||
-	    rec.tag < BUS_NET_TAG_MIN || rec.tag > BUS_NET_TAG_MAX;
-	if (!bad && rec.op == NET_SWITCH_CTL_ADD)
-		bad = nfd != 1;
-	else if (!bad && rec.op == NET_SWITCH_CTL_DEL)
-		bad = nfd != 0 || rec.rate != 0 || rec.burst != 0;
-	else
-		bad = 1;
-	if (bad) {
+	    (c != NULL && c->cmsg_type != SCM_RIGHTS) || nfd > 1) {
 		for (i = 0; i < nfd; i++)
 			(void)close(fds[i]);
 		errno = EPROTO;
 		return (-1);
 	}
+	if (nfd == 1)
+		*fd = fds[0];
+	return (0);
+}
+
+int
+net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
+{
+	struct net_switch_ctl	rec;
+	int			fd, bad, saved;
+
+	*tag = 0;
+	if (net_rec_recv(ctl, &rec, sizeof(rec), &fd) != 0) {
+		/* A record read in part still names its tag. */
+		if (errno == EPROTO)
+			*tag = rec.tag;
+		return (-1);
+	}
+	*tag = rec.tag;
+	bad = rec.tag < BUS_NET_TAG_MIN || rec.tag > BUS_NET_TAG_MAX;
+	if (!bad && rec.op == NET_SWITCH_CTL_ADD)
+		bad = fd == -1;
+	else if (!bad && rec.op == NET_SWITCH_CTL_DEL)
+		bad = fd != -1 || rec.rate != 0 || rec.burst != 0;
+	else
+		bad = 1;
+	if (bad) {
+		if (fd != -1)
+			(void)close(fd);
+		errno = EPROTO;
+		return (-1);
+	}
 	if (rec.op == NET_SWITCH_CTL_DEL)
 		return (net_switch_port_del(sw, (uint16_t)rec.tag));
-	if (net_switch_port_add(sw, fds[0], (uint16_t)rec.tag, rec.rate,
+	if (net_switch_port_add(sw, fd, (uint16_t)rec.tag, rec.rate,
 	    rec.burst, now) == 0)
 		return (0);
 	saved = errno;
-	(void)close(fds[0]);	/* refused: the fd is still ours */
+	(void)close(fd);	/* refused: the fd is still ours */
 	errno = saved;
 	return (-1);
 }

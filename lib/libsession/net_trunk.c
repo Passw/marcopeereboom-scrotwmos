@@ -40,13 +40,26 @@
  * word switches every client's network off, and nothing spins.  It starts
  * only while a switch port is live.
  *
+ * The net channel: the trunk's guest learns its ports from the
+ * compositor, which relays the monitor's plan on the trunk's bus.  Each
+ * start and each kill is a new generation, and every record names it.  A
+ * second book says which ports went on the channel, once the relay said
+ * READY; a release of such a port owes a DEL there and holds the slot --
+ * its switch end open -- until the DROPPED of that generation comes
+ * back; then the control DEL, and the slot is free.  No READY, or a
+ * DROPPED NET_TRUNK_RELAY_MS late, and the monitor kills the trunk; its
+ * reap frees every held slot, as a fresh net VM holds nothing.  The
+ * monitor's tick is the one sender on the channel too.
+ *
  * Not thread-safe: the monitor's loop alone calls it.  Time is the
  * caller's CLOCK_MONOTONIC, milliseconds.
  */
 
 #include "lib/libsession/net_trunk.h"
 
+#include "lib/libsession/net_chan.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
 
@@ -67,6 +80,7 @@ net_trunk_init(struct net_trunk *t)
 	memset(t, 0, sizeof(*t));
 	t->pid = -1;
 	t->ctl = -1;
+	t->chan = -1;
 }
 
 uint64_t
@@ -91,9 +105,73 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->pid = pid;
 	t->ctl = ctl;
 	t->killed = 0;
+	t->gen++;
+	t->ready = 0;
+	t->ready_by = now + NET_TRUNK_RELAY_MS;
 	t->sent = 0;
+	t->chan_sent = 0;
+	t->dropping = 0;
+	t->del_owed = 0;
+	t->chan_pend = 0;
 	t->pend_ms = 0;
 	t->start_ms = now;
+}
+
+/* One record of this generation on the net channel; net_rec_send's. */
+static int
+chan_send(struct net_trunk *t, uint64_t op, uint64_t tag, uint64_t addr,
+    int fd)
+{
+	struct net_chan_rec	r;
+
+	r.op = op;
+	r.gen = t->gen;
+	r.tag = tag;
+	r.addr = addr;
+	return (net_rec_send(t->chan, &r, sizeof(r), fd));
+}
+
+int
+net_trunk_bus(struct net_trunk *t, int fd)
+{
+	int	rc;
+
+	rc = t->chan == -1 ? -1 : chan_send(t, NET_CHAN_TRUNK, 0, 0, fd);
+	(void)close(fd);
+	return (rc == 0 ? 0 : -1);
+}
+
+int
+net_trunk_chan_sync(struct net_trunk *t, const int *ports)
+{
+	struct net_tap	nt;
+	uint32_t	tag;
+
+	if (t->pid == -1 || t->killed || !t->ready || t->chan == -1)
+		return (0);
+	t->chan_pend = 0;
+	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
+		if ((t->del_owed & TAG_BIT(tag)) == 0)
+			continue;
+		if (chan_send(t, NET_CHAN_DEL, tag, 0, -1) != 0)
+			goto pending;
+		t->del_owed &= ~TAG_BIT(tag);
+	}
+	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
+		if (ports[tag - 1] < 0 || (t->sent & TAG_BIT(tag)) == 0 ||
+		    ((t->chan_sent | t->dropping) & TAG_BIT(tag)) != 0)
+			continue;
+		(void)net_tap_plan(tag, &nt);
+		if (chan_send(t, NET_CHAN_ADD, tag, nt.guest_addr, -1) != 0)
+			goto pending;
+		t->chan_sent |= TAG_BIT(tag);
+	}
+	return (0);
+pending:
+	if (errno != EAGAIN && errno != ENOBUFS)
+		return (-1);
+	t->chan_pend = 1;
+	return (0);
 }
 
 void
@@ -151,15 +229,82 @@ net_trunk_del(struct net_trunk *t, uint32_t tag)
 }
 
 int
+net_trunk_release(struct net_trunk *t, uint32_t tag, uint64_t now)
+{
+	if (tag < 1 || tag > NET_SWITCH_PORTS)
+		return (0);
+	if ((t->chan_sent & TAG_BIT(tag)) == 0 || t->pid == -1 ||
+	    t->killed)
+		return (net_trunk_del(t, tag) == 0 ? 0 : -1);
+	t->chan_sent &= ~TAG_BIT(tag);
+	t->dropping |= TAG_BIT(tag);
+	t->del_owed |= TAG_BIT(tag);
+	t->drop_ms[tag - 1] = now;
+	return (1);
+}
+
+int
+net_trunk_chan_rec(struct net_trunk *t, const struct net_chan_rec *r, int fd)
+{
+	uint32_t	tag;
+
+	if (!net_chan_mon_valid(r, fd))
+		return (NET_TRUNK_REC_BAD);
+	/* Stale: a killed or gone trunk's generation is behind already;
+	 * one that claims a killed trunk's new one is taken for nothing. */
+	if (r->gen != t->gen || t->pid == -1 || t->killed)
+		return (NET_TRUNK_REC_NONE);
+	switch (r->op) {
+	case NET_CHAN_READY:
+		t->ready = 1;
+		return (NET_TRUNK_REC_READY);
+	case NET_CHAN_LOST:
+		return (NET_TRUNK_REC_KILL);
+	default:	/* NET_CHAN_DROPPED, its tag 1..NET_SWITCH_PORTS */
+		tag = (uint32_t)r->tag;
+		if ((t->dropping & TAG_BIT(tag)) == 0 ||
+		    (t->del_owed & TAG_BIT(tag)) != 0)
+			return (NET_TRUNK_REC_BAD);
+		t->dropping &= ~TAG_BIT(tag);
+		return (net_trunk_del(t, tag) == 0 ? NET_TRUNK_REC_FREE :
+		    NET_TRUNK_REC_FREE_KILL);
+	}
+}
+
+int
+net_trunk_overdue(const struct net_trunk *t, uint64_t now)
+{
+	uint32_t	tag;
+
+	if (t->pid == -1 || t->killed)
+		return (0);
+	if (!t->ready && now > t->ready_by)
+		return (1);
+	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++)
+		if ((t->dropping & TAG_BIT(tag)) != 0 &&
+		    now - t->drop_ms[tag - 1] > NET_TRUNK_RELAY_MS)
+			return (1);
+	return (0);
+}
+
+int
 net_trunk_wants_write(const struct net_trunk *t)
 {
 	return (t->pid != -1 && !t->killed && t->pend_ms != 0);
+}
+
+int
+net_trunk_chan_wants_write(const struct net_trunk *t)
+{
+	return (t->pid != -1 && !t->killed && t->chan_pend);
 }
 
 void
 net_trunk_killed(struct net_trunk *t)
 {
 	t->killed = 1;
+	t->gen++;
+	t->ready = 0;
 }
 
 int

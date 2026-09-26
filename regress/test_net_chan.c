@@ -1,0 +1,531 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_net_chan -- the monitor's net channel (lib/libsession/net_chan.c)
+ * and the compositor's rules for the net VM's bus (net_relay.c), with no
+ * VM and no compositor: the channel's pair as the monitor makes it, its
+ * records as each end checks them, the transport's refusals, and the
+ * relay's table -- what goes to the trunk, what comes back, what closes
+ * it.  And the trunk's bus pair as the launcher makes it
+ * (session_bus_pair): no descriptor either way.
+ */
+
+#include "lib/libbus/bus_conn.h"
+#include "lib/libsession/net_chan.h"
+#include "lib/libsession/net_relay.h"
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_tap.h"
+#include "lib/libsession/session.h"
+#include "regress/fail_on.h"
+
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	failures, tests, skips;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else {							\
+		fprintf(stderr, "  ok: %s\n", (name));			\
+	}								\
+} while (0)
+
+/* A pipe's read end reads EOF: no copy of its write end is open. */
+static int
+eof(int rd)
+{
+	char	c;
+
+	return (read(rd, &c, 1) == 0);
+}
+
+/* A pipe, its read end non-blocking, so a leaked write end reads EAGAIN. */
+static void
+nb_pipe(int pv[2])
+{
+	if (pipe(pv) != 0 || fcntl(pv[0], F_SETFL, O_NONBLOCK) != 0) {
+		perror("pipe");
+		exit(1);
+	}
+}
+
+/* sendmsg on s with fds[0..n) in one SCM_RIGHTS; its return, errno. */
+static int
+send_fds(int s, const void *buf, size_t len, const int *fds, int n)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(3 * sizeof(int))];
+	} cm;
+	struct msghdr	 msg;
+	struct iovec	 iov;
+	struct cmsghdr	*c;
+
+	iov.iov_base = (void *)(uintptr_t)buf;
+	iov.iov_len = len;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (n > 0) {
+		memset(&cm, 0, sizeof(cm));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = CMSG_SPACE((size_t)n * sizeof(int));
+		c = CMSG_FIRSTHDR(&msg);
+		c->cmsg_level = SOL_SOCKET;
+		c->cmsg_type = SCM_RIGHTS;
+		c->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+		memcpy(CMSG_DATA(c), fds, (size_t)n * sizeof(int));
+	}
+	return (sendmsg(s, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
+}
+
+static struct net_chan_rec
+rec(uint64_t op, uint64_t gen, uint64_t tag, uint64_t addr)
+{
+	struct net_chan_rec	r;
+
+	r.op = op;
+	r.gen = gen;
+	r.tag = tag;
+	r.addr = addr;
+	return (r);
+}
+
+static uint64_t
+plan(uint32_t tag)
+{
+	struct net_tap	nt;
+
+	(void)net_tap_plan(tag, &nt);
+	return (nt.guest_addr);
+}
+
+/*
+ * The pair: the monitor's end takes no descriptor (EPERM at the sender),
+ * the compositor's does; both SEQPACKET and close-on-exec.
+ */
+static void
+test_pair(void)
+{
+	struct net_chan_rec	r = rec(NET_CHAN_READY, 1, 0, 0), in;
+	int			sv[2], pv[2], fd, type = 0;
+	socklen_t		len = sizeof(type);
+
+	if (net_chan_pair(sv) != 0) {
+		/* A kernel before 6.16 does not know the option; anything
+		 * else is a bug. */
+		CHECK(errno == ENOPROTOOPT, "pair: refused only for a kernel "
+		    "before 6.16");
+		fprintf(stderr, "  skip: no SO_PASSRIGHTS here\n");
+		skips++;
+		return;
+	}
+	nb_pipe(pv);
+	CHECK(getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
+	    type == SOCK_SEQPACKET && (fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
+	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC),
+	    "pair: SEQPACKET, close-on-exec both ends");
+	errno = 0;
+	CHECK(send_fds(sv[1], &r, sizeof(r), &pv[1], 1) == -1 &&
+	    errno == EPERM, "pair: a descriptor to the monitor's end: EPERM");
+	CHECK(net_rec_send(sv[0], &r, sizeof(r), pv[1]) == 0 &&
+	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == 0 && fd >= 0,
+	    "pair: the compositor's end takes one (the trunk's bus)");
+	if (fd >= 0)
+		(void)close(fd);
+	(void)close(pv[1]);
+	CHECK(eof(pv[0]), "pair: and nothing of it left open");
+	(void)close(pv[0]);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * The transport's refusals (net_rec_recv): a record short or long, two
+ * descriptors, all EPROTO with every descriptor closed; an empty record
+ * told from EOF; EAGAIN with none waiting.
+ */
+static void
+test_transport(void)
+{
+	struct net_chan_rec	r = rec(NET_CHAN_ADD, 1, 3, plan(3)), in;
+	char			big[40];
+	int			sv[2], pv[2], qv[2], two[2], fd;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		perror("socketpair");
+		exit(1);
+	}
+	errno = 0;
+	CHECK(net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	    errno == EAGAIN && fd == -1, "transport: none waiting: EAGAIN");
+	CHECK(net_rec_send(sv[0], &r, 24, -1) == 0 &&
+	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	    errno == EPROTO && in.op == NET_CHAN_ADD,
+	    "transport: a short record: EPROTO, what came kept");
+	memset(big, 0, sizeof(big));
+	CHECK(net_rec_send(sv[0], big, sizeof(big), -1) == 0 &&
+	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	    errno == EPROTO, "transport: a long record: EPROTO");
+	nb_pipe(pv);
+	nb_pipe(qv);
+	two[0] = pv[1];
+	two[1] = qv[1];
+	CHECK(send_fds(sv[0], &r, sizeof(r), two, 2) == 0 &&
+	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	    errno == EPROTO && fd == -1,
+	    "transport: two descriptors: EPROTO");
+	(void)close(pv[1]);
+	(void)close(qv[1]);
+	CHECK(eof(pv[0]) && eof(qv[0]), "transport: and both closed");
+	CHECK(net_rec_send(sv[0], "", 0, -1) == 0 &&
+	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	    errno == EPROTO, "transport: an empty record, not EOF: EPROTO");
+	(void)close(sv[0]);
+	CHECK(net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	    errno == ENOTCONN, "transport: the peer gone: ENOTCONN");
+	(void)close(sv[1]);
+	(void)close(pv[0]);
+	(void)close(qv[0]);
+}
+
+/* Each end's check: the ops each takes, and nothing stray. */
+static void
+test_checks(void)
+{
+	struct net_chan_rec	r;
+
+	r = rec(NET_CHAN_TRUNK, 1, 0, 0);
+	CHECK(net_chan_comp_valid(&r, 5) && !net_chan_comp_valid(&r, -1),
+	    "comp: TRUNK with a descriptor, not without");
+	r = rec(NET_CHAN_ADD, 1, 3, plan(3));
+	CHECK(net_chan_comp_valid(&r, -1) && !net_chan_comp_valid(&r, 5),
+	    "comp: ADD at the tag's plan, never with a descriptor");
+	r = rec(NET_CHAN_ADD, 1, 3, plan(4));
+	CHECK(!net_chan_comp_valid(&r, -1), "comp: ADD at another's plan");
+	r = rec(NET_CHAN_ADD, 1, 33, plan(33));
+	CHECK(!net_chan_comp_valid(&r, -1), "comp: ADD tag 33, past the ports");
+	r = rec(NET_CHAN_DEL, 1, 32, 0);
+	CHECK(net_chan_comp_valid(&r, -1), "comp: DEL tag 32");
+	r = rec(NET_CHAN_DEL, 1, 0, 0);
+	CHECK(!net_chan_comp_valid(&r, -1), "comp: DEL tag 0");
+	r = rec(NET_CHAN_DEL, 1, 3, 7);
+	CHECK(!net_chan_comp_valid(&r, -1), "comp: DEL with a stray addr");
+	r = rec(NET_CHAN_TRUNK, 1, 3, 0);
+	CHECK(!net_chan_comp_valid(&r, 5), "comp: TRUNK with a stray tag");
+	r = rec(NET_CHAN_TRUNK, 1, 0, 9);
+	CHECK(!net_chan_comp_valid(&r, 5), "comp: TRUNK with a stray addr");
+	r = rec(NET_CHAN_DEL, 1, 3, 0);
+	CHECK(!net_chan_comp_valid(&r, 5), "comp: DEL with a descriptor");
+	r = rec(NET_CHAN_TRUNK, 0, 0, 0);
+	CHECK(!net_chan_comp_valid(&r, 5), "comp: generation 0");
+	r = rec(0, 1, 0, 0);
+	CHECK(!net_chan_comp_valid(&r, -1) && !net_chan_mon_valid(&r, -1),
+	    "both: op 0");
+	r = rec(NET_CHAN_READY, 1, 0, 0);
+	CHECK(!net_chan_comp_valid(&r, -1) && net_chan_mon_valid(&r, -1),
+	    "READY: the monitor's, not the compositor's");
+	CHECK(!net_chan_mon_valid(&r, 5), "mon: never a descriptor");
+	r = rec(NET_CHAN_READY, 1, 2, 0);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: READY with a stray tag");
+	r = rec(NET_CHAN_LOST, 1, 0, 0);
+	CHECK(net_chan_mon_valid(&r, -1), "mon: LOST");
+	r = rec(NET_CHAN_DROPPED, 1, 32, 0);
+	CHECK(net_chan_mon_valid(&r, -1), "mon: DROPPED tag 32");
+	r = rec(NET_CHAN_DROPPED, 1, 33, 0);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: DROPPED tag 33");
+	r = rec(NET_CHAN_DROPPED, 1, 3, 1);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: DROPPED with a stray addr");
+	r = rec(NET_CHAN_DROPPED, 0, 3, 0);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: generation 0");
+	r = rec(NET_CHAN_ADD, 1, 3, plan(3));
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: an ADD is not its");
+}
+
+/* An ACK of the minor, as bus_conn_hello_take reads one. */
+static struct bus_msg
+ack(uint64_t minor)
+{
+	struct bus_msg	m;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_HELLO_ACK;
+	m.hdr.len = sizeof(m.u.hello_ack);
+	m.u.hello_ack.endian = BUS_ENDIAN_MAGIC;
+	m.u.hello_ack.version_major = BUS_VERSION_MAJOR;
+	m.u.hello_ack.version_minor = minor;
+	return (m);
+}
+
+static struct bus_msg
+dropped(uint64_t tag)
+{
+	struct bus_msg	m;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_PORT_DROPPED;
+	m.hdr.len = sizeof(m.u.net_port_dropped);
+	m.u.net_port_dropped.tag = tag;
+	return (m);
+}
+
+/* A relay of generation 3, its handshake taken from a minor-2 peer. */
+static void
+ready(struct net_relay *r, struct bus_conn *c)
+{
+	struct net_chan_rec	out;
+	struct bus_msg		a = ack(2);
+
+	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(r, 3);
+	(void)net_relay_from_trunk(r, c, &a, &out);
+}
+
+/*
+ * The relay's table: before READY only the ACK of a minor-2 peer, which
+ * gives READY; records of the monitor only after READY and only of its
+ * generation; a DEL remembered, and one DROPPED for it relayed, once;
+ * everything else from the trunk closes its bus, and LOST names the
+ * generation.
+ */
+static void
+test_relay(void)
+{
+	struct net_relay	r;
+	struct bus_conn		c;
+	struct net_chan_rec	in, out;
+	struct bus_msg		m, b;
+
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	in = rec(NET_CHAN_ADD, 3, 2, plan(2));
+	CHECK(net_relay_from_mon(&r, &in, &b) == 0 && b.hdr.type == 0,
+	    "relay: an ADD before READY is not sent");
+	m = ack(1);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && !r.ready,
+	    "relay: a minor 1 peer: close, no READY");
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	m = dropped(2);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	    "relay: a DROPPED before the ACK: close");
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_SURFACE_CREATE;
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	    "relay: a surface before the ACK: close");
+
+	ready(&r, &c);
+	CHECK(r.ready && c.handshake_done && c.peer_minor == 2,
+	    "relay: the ACK of a minor 2 peer: ready");
+	m = ack(2);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	    "relay: a second ACK: close");
+	in = rec(NET_CHAN_ADD, 3, 2, plan(2));
+	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
+	    b.hdr.type == BUS_MSG_NET_PORT_ADD &&
+	    b.hdr.len == sizeof(b.u.net_port_add) &&
+	    b.u.net_port_add.tag == 2 && b.u.net_port_add.addr == plan(2),
+	    "relay: an ADD after READY: NET_PORT_ADD, as it is");
+	in = rec(NET_CHAN_ADD, 2, 2, plan(2));
+	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
+	    "relay: a record of another generation is dropped");
+	in = rec(NET_CHAN_TRUNK, 3, 0, 0);
+	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
+	    "relay: TRUNK is not relayed");
+	m = dropped(2);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	    "relay: a DROPPED with no DEL relayed: close");
+
+	ready(&r, &c);
+	in = rec(NET_CHAN_DEL, 3, 2, 0);
+	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
+	    b.hdr.type == BUS_MSG_NET_PORT_DEL && b.u.net_port_del.tag == 2 &&
+	    r.dels == 1U << 1, "relay: a DEL: NET_PORT_DEL, remembered");
+	m = dropped(3);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	    "relay: a DROPPED of another tag: close");
+	ready(&r, &c);
+	in = rec(NET_CHAN_DEL, 3, 2, 0);
+	(void)net_relay_from_mon(&r, &in, &b);
+	m = dropped(2);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == 1 &&
+	    out.op == NET_CHAN_DROPPED && out.gen == 3 && out.tag == 2 &&
+	    r.dels == 0, "relay: the DROPPED of the DEL: relayed, once");
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	    "relay: a second DROPPED of it: close");
+	/*
+	 * With a DEL of tag 1 waiting, so only the relay's own rules can
+	 * refuse: a DROPPED of 33 (on x86 1U << 32 is bit 0, tag 1's), and
+	 * a PONG or a frame whose first field reads 1.
+	 */
+	ready(&r, &c);
+	in = rec(NET_CHAN_DEL, 3, 1, 0);
+	(void)net_relay_from_mon(&r, &in, &b);
+	m = dropped(33);
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && r.dels == 1,
+	    "relay: a DROPPED past the ports, a DEL waiting: close");
+	m = dropped(1);
+	m.hdr.type = BUS_MSG_FRAME_DAMAGE;
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && r.dels == 1,
+	    "relay: a frame after READY, its first field a waiting tag: "
+	    "close");
+	m.hdr.type = BUS_MSG_PONG;
+	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && r.dels == 1,
+	    "relay: a PONG, none asked, its first field a waiting tag: "
+	    "close");
+	net_relay_lost(&r, &out);
+	CHECK(out.op == NET_CHAN_LOST && out.gen == 3 && out.tag == 0 &&
+	    out.addr == 0 && net_chan_mon_valid(&out, -1),
+	    "relay: LOST names its generation, and the monitor takes it");
+}
+
+/*
+ * The trunk's bus pair, as the launcher makes it: no descriptor either
+ * way; a client's takes one, as its framebuffer comes on it.
+ */
+static void
+test_bus_pair(void)
+{
+	struct session_config	cfg;
+	int			sv[2], pv[2];
+	char			c = 'x';
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.net = SESSION_NET_TRUNK;
+	if (session_bus_pair(&cfg, sv) != 0) {
+		CHECK(errno == ENOPROTOOPT, "bus pair: refused only before "
+		    "6.16");
+		fprintf(stderr, "  skip: no SO_PASSRIGHTS here\n");
+		skips++;
+		return;
+	}
+	nb_pipe(pv);
+	errno = 0;
+	CHECK(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
+	    "bus pair: trunk: the compositor to the VMM, no descriptor");
+	errno = 0;
+	CHECK(send_fds(sv[1], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
+	    "bus pair: trunk: the VMM to the compositor, no descriptor");
+	CHECK((fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
+	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC), "bus pair: close-on-exec");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	cfg.net = SESSION_NET_SWITCH;
+	CHECK(session_bus_pair(&cfg, sv) == 0 &&
+	    send_fds(sv[1], &c, 1, &pv[1], 1) == 0,
+	    "bus pair: a client's takes a descriptor");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	(void)close(pv[1]);
+	CHECK(eof(pv[0]), "bus pair: nothing left open");
+	(void)close(pv[0]);
+}
+
+/*
+ * The compositor's check of the trunk's bus (net_relay_bus_valid): a
+ * stream socket whose end takes no descriptor, and nothing else.
+ */
+static void
+test_bus_valid(void)
+{
+	int	sv[2], pv[2];
+
+	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_0, sv) != 0) {
+		fprintf(stderr, "  skip: no SO_PASSRIGHTS here\n");
+		skips++;
+		return;
+	}
+	CHECK(net_relay_bus_valid(sv[0]) && !net_relay_bus_valid(sv[1]),
+	    "bus valid: a stream end that refuses rights; not one that takes");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_BOTH, sv) != 0)
+		exit(1);
+	CHECK(!net_relay_bus_valid(sv[0]), "bus valid: not a SEQPACKET");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	if (pipe(pv) != 0)
+		exit(1);
+	CHECK(!net_relay_bus_valid(pv[0]) && !net_relay_bus_valid(-1),
+	    "bus valid: not a pipe, not -1");
+	(void)close(pv[0]);
+	(void)close(pv[1]);
+	if ((pv[0] = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) == -1)
+		exit(1);
+	CHECK(!net_relay_bus_valid(pv[0]),
+	    "bus valid: not a stream socket that cannot say (TCP)");
+	(void)close(pv[0]);
+}
+
+/*
+ * The pair maker on a kernel that refuses the option (fail_on, in a
+ * child): -1 with ENOPROTOOPT, and nothing left open.
+ */
+static void
+test_pair_refused(void)
+{
+	pid_t	pid;
+	int	st, sv[2], low;
+
+	if ((pid = fork()) == -1)
+		exit(1);
+	if (pid == 0) {
+		if ((low = open("/dev/null", O_RDONLY)) == -1)
+			_exit(2);
+		(void)close(low);	/* the pair's first end lands here */
+		if (fail_on(low, -1) != 0)
+			_exit(3);
+		errno = 0;
+		if (net_chan_pair(sv) != -1 || errno != ENOPROTOOPT ||
+		    sv[0] != -1 || sv[1] != -1 || fcntl(low, F_GETFD) != -1)
+			_exit(1);
+		_exit(0);
+	}
+	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0,
+	    "pair: the option refused: -1, ENOPROTOOPT, nothing open");
+}
+
+int
+main(void)
+{
+	const char	*strict = getenv("FAIL_ON_SKIP");
+
+	fprintf(stderr, "=== net_chan ===\n");
+	test_pair();
+	test_transport();
+	test_checks();
+	test_relay();
+	test_bus_pair();
+	test_bus_valid();
+	test_pair_refused();
+	fprintf(stderr, "%d/%d passed, %d skipped\n", tests - failures, tests,
+	    skips);
+	if (skips > 0 && strict != NULL && strcmp(strict, "1") == 0)
+		return (1);
+	return (failures != 0);
+}

@@ -26,13 +26,17 @@
 
 #define _GNU_SOURCE	/* unshare(2) */
 
+#include "lib/libsession/net_chan.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
+#include "regress/fail_on.h"
 
 #include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -324,7 +328,45 @@ test_config(void)
 	    "config: it passes session_config_validate");
 }
 
-/* As root, in a mount namespace: a passwd line on the trunk's uid. */
+/*
+ * A user's own user namespace, its id mapped to itself as root there, so
+ * a mount namespace of its own may be made and what it writes -- a
+ * coverage build's counts -- stays the user's.  0 or -1.
+ */
+static int
+own_ns(void)
+{
+	char	map[64];
+	uid_t	uid = getuid();
+	gid_t	gid = getgid();
+	int	fd, n, bad = 0;
+
+	if (unshare(CLONE_NEWUSER) != 0)
+		return (-1);
+	if ((fd = open("/proc/self/setgroups", O_WRONLY)) != -1) {
+		bad |= write(fd, "deny", 4) != 4;
+		(void)close(fd);
+	}
+	n = snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)uid,
+	    (unsigned)uid);
+	if ((fd = open("/proc/self/uid_map", O_WRONLY)) == -1)
+		return (-1);
+	bad |= write(fd, map, (size_t)n) != n;
+	(void)close(fd);
+	n = snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)gid,
+	    (unsigned)gid);
+	if ((fd = open("/proc/self/gid_map", O_WRONLY)) == -1)
+		return (-1);
+	bad |= write(fd, map, (size_t)n) != n;
+	(void)close(fd);
+	return (bad ? -1 : 0);
+}
+
+/*
+ * In a mount namespace -- a user's own namespace when not root -- a
+ * passwd line on the trunk's uid.  Skipped where no user namespace is
+ * given (a kernel or an LSM refusing it).
+ */
 static void
 test_config_real_user(void)
 {
@@ -333,17 +375,16 @@ test_config_real_user(void)
 	pid_t			pid;
 	int			fd, st;
 
-	if (geteuid() != 0) {
-		fprintf(stderr, "  skip: not root; the passwd case not run\n");
-		skips++;
-		return;
-	}
+	if ((fd = mkstemp(path)) == -1 ||
+	    dprintf(fd, "root:x:0:0::/root:/bin/sh\n"
+	    "squat:x:%u:%u::/:/bin/sh\n", (unsigned)NET_TRUNK_UID,
+	    (unsigned)NET_TRUNK_UID) < 0)
+		exit(1);
+	(void)close(fd);
 	if ((pid = fork()) == 0) {
-		if ((fd = mkstemp(path)) == -1 ||
-		    dprintf(fd, "root:x:0:0::/root:/bin/sh\n"
-		    "squat:x:%u:%u::/:/bin/sh\n", (unsigned)NET_TRUNK_UID,
-		    (unsigned)NET_TRUNK_UID) < 0 ||
-		    unshare(CLONE_NEWNS) != 0 ||
+		if (geteuid() != 0 && own_ns() != 0)
+			_exit(3);
+		if (unshare(CLONE_NEWNS) != 0 ||
 		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
 		    mount(path, "/etc/passwd", NULL, MS_BIND, NULL) != 0)
 			_exit(2);
@@ -353,9 +394,425 @@ test_config_real_user(void)
 	}
 	st = -1;
 	(void)waitpid(pid, &st, 0);
+	(void)unlink(path);
+	if (WIFEXITED(st) && WEXITSTATUS(st) == 3) {
+		fprintf(stderr, "  skip: no user namespace; the trunk's uid "
+		    "in passwd not run\n");
+		skips++;
+		return;
+	}
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0,
 	    "config: the trunk's uid in passwd: refused");
-	(void)unlink(path);
+}
+
+/* --- the net channel ------------------------------------------------------ */
+
+/* A record from the compositor, as the monitor takes it; the action. */
+static int
+got(struct net_trunk *t, uint64_t op, uint64_t gen, uint64_t tag)
+{
+	struct net_chan_rec	r;
+
+	r.op = op;
+	r.gen = gen;
+	r.tag = tag;
+	r.addr = 0;
+	return (net_trunk_chan_rec(t, &r, -1));
+}
+
+/* One record the compositor's end c holds, or op 0 when none waits. */
+static struct net_chan_rec
+chan_rec(int c, int *fd)
+{
+	struct net_chan_rec	r;
+
+	if (net_rec_recv(c, &r, sizeof(r), fd) != 0)
+		memset(&r, 0, sizeof(r));
+	return (r);
+}
+
+/*
+ * A trunk as the monitor starts it, the book's ends wired: ctl m to the
+ * trunk's t, the net channel ch to the compositor's c, and sent[] the
+ * tags whose control ADD the trunk took.
+ */
+static void
+chan_trunk(struct net_trunk *tr, int *m, int *t, int *ch, int *c)
+{
+	net_trunk_init(tr);
+	pair(m, t);
+	pair(ch, c);
+	tr->chan = *ch;
+	net_trunk_started(tr, 100, *m, T0);
+}
+
+/*
+ * The trunk's bus and READY: TRUNK of the generation, with the
+ * compositor's end, and no copy kept; nothing on the channel before
+ * READY; a READY of another generation, or of a killed trunk, taken for
+ * nothing; READY due by the start + NET_TRUNK_RELAY_MS.
+ */
+static void
+test_chan_ready(void)
+{
+	struct net_trunk	tr;
+	struct net_chan_rec	r;
+	int			m, t, ch, c, pv[2], fd, ports[NET_SWITCH_PORTS];
+
+	chan_trunk(&tr, &m, &t, &ch, &c);
+	CHECK(tr.gen == 1 && !tr.ready && tr.ready_by ==
+	    T0 + NET_TRUNK_RELAY_MS, "chan: started: generation 1, READY due");
+	if (pipe(pv) != 0 || fcntl(pv[0], F_SETFL, O_NONBLOCK) != 0)
+		exit(1);
+	CHECK(net_trunk_bus(&tr, pv[1]) == 0, "chan: its bus sent");
+	r = chan_rec(c, &fd);
+	CHECK(r.op == NET_CHAN_TRUNK && r.gen == 1 && fd >= 0,
+	    "chan: TRUNK of generation 1, the end with it");
+	if (fd >= 0)
+		(void)close(fd);
+	CHECK(read(pv[0], &r, 1) == 0, "chan: the monitor kept no copy");
+	(void)close(pv[0]);
+
+	noports(ports);
+	ports[1] = 5;
+	tr.sent = BIT(2);
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && tr.chan_sent == 0 &&
+	    chan_rec(c, &fd).op == 0, "chan: before READY: nothing sent");
+	CHECK(got(&tr, NET_CHAN_READY, 2, 0) == NET_TRUNK_REC_NONE && !tr.ready,
+	    "chan: a READY of another generation: stale, nothing");
+	CHECK(!net_trunk_overdue(&tr, T0 + NET_TRUNK_RELAY_MS) &&
+	    net_trunk_overdue(&tr, T0 + NET_TRUNK_RELAY_MS + 1),
+	    "chan: no READY past the relay's deadline: overdue");
+	CHECK(got(&tr, NET_CHAN_READY, 1, 0) == NET_TRUNK_REC_READY &&
+	    tr.ready &&
+	    !net_trunk_overdue(&tr, T0 + 10 * NET_TRUNK_RELAY_MS),
+	    "chan: READY of generation 1: ready, nothing overdue");
+	net_trunk_killed(&tr);
+	CHECK(tr.gen == 2 && !tr.ready &&
+	    got(&tr, NET_CHAN_READY, 2, 0) == NET_TRUNK_REC_NONE &&
+	    got(&tr, NET_CHAN_LOST, 2, 0) == NET_TRUNK_REC_NONE &&
+	    got(&tr, NET_CHAN_DROPPED, 2, 3) == NET_TRUNK_REC_NONE &&
+	    !net_trunk_overdue(&tr, UINT64_MAX) &&
+	    !net_trunk_chan_wants_write(&tr),
+	    "chan: killed: a new generation, and nothing claiming it taken");
+	(void)close(m);
+	(void)close(t);
+	(void)close(ch);
+	(void)close(c);
+
+	net_trunk_init(&tr);
+	if (pipe(pv) != 0 || fcntl(pv[0], F_SETFL, O_NONBLOCK) != 0)
+		exit(1);
+	CHECK(net_trunk_bus(&tr, pv[1]) == -1 && read(pv[0], &r, 1) == 0,
+	    "chan: no channel: the bus not sent, and closed");
+	(void)close(pv[0]);
+}
+
+/*
+ * The ports on the channel: an ADD at the tag's plan for every live port
+ * the trunk took, once; a release of one holds its slot, owes its DEL,
+ * which goes before any ADD; only the DROPPED of this generation for a
+ * dropping tag whose DEL went sends the control DEL and frees the slot;
+ * a DROPPED NET_TRUNK_RELAY_MS late is overdue.
+ */
+static void
+test_chan_ports(void)
+{
+	struct net_trunk	tr;
+	struct net_switch	sw;
+	struct net_chan_rec	r;
+	struct net_tap		nt;
+	uint32_t		tag;
+	int			m, t, ch, c, fd, ports[NET_SWITCH_PORTS], cl;
+
+	chan_trunk(&tr, &m, &t, &ch, &c);
+	net_switch_init(&sw);
+	noports(ports);
+	cl = port(ports, 2);
+	CHECK(net_trunk_sync(&tr, ports, T0) == 0 && take(&sw, t, &tag) == 0,
+	    "ports: the trunk took tag 2's control ADD");
+	(void)got(&tr, NET_CHAN_READY, 1, 0);
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && tr.chan_sent == BIT(2),
+	    "ports: once READY, tag 2 on the channel");
+	r = chan_rec(c, &fd);
+	(void)net_tap_plan(2, &nt);
+	CHECK(r.op == NET_CHAN_ADD && r.gen == 1 && r.tag == 2 &&
+	    r.addr == nt.guest_addr && fd == -1,
+	    "ports: ADD of generation 1, tag 2, its plan");
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && chan_rec(c, &fd).op == 0,
+	    "ports: sent once");
+
+	CHECK(net_trunk_release(&tr, 2, T0 + 5) == 1 &&
+	    tr.dropping == BIT(2) && tr.del_owed == BIT(2) &&
+	    tr.chan_sent == 0 && tr.sent == BIT(2),
+	    "ports: a release: held, its DEL owed, no control DEL yet");
+	CHECK(got(&tr, NET_CHAN_DROPPED, 1, 2) == NET_TRUNK_REC_BAD &&
+	    tr.dropping == BIT(2),
+	    "ports: a DROPPED before its DEL went: refused");
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && tr.del_owed == 0,
+	    "ports: the owed DEL goes");
+	r = chan_rec(c, &fd);
+	CHECK(r.op == NET_CHAN_DEL && r.tag == 2 && r.gen == 1,
+	    "ports: DEL of generation 1, tag 2");
+	CHECK(got(&tr, NET_CHAN_DROPPED, 1, 3) == NET_TRUNK_REC_BAD &&
+	    got(&tr, NET_CHAN_DROPPED, 1, 0) == NET_TRUNK_REC_BAD &&
+	    got(&tr, NET_CHAN_DROPPED, 1, 33) == NET_TRUNK_REC_BAD &&
+	    got(&tr, NET_CHAN_DROPPED, 2, 2) == NET_TRUNK_REC_NONE &&
+	    tr.dropping == BIT(2),
+	    "ports: a DROPPED of a live tag, of 0, of 33: refused; of another "
+	    "generation: stale");
+	errno = 0;
+	CHECK(take(&sw, t, &tag) == EAGAIN,
+	    "ports: and no control DEL for any of them");
+	CHECK(!net_trunk_overdue(&tr, T0 + 5 + NET_TRUNK_RELAY_MS) &&
+	    net_trunk_overdue(&tr, T0 + 6 + NET_TRUNK_RELAY_MS),
+	    "ports: a DROPPED past the relay's deadline: overdue");
+	CHECK(got(&tr, NET_CHAN_DROPPED, 1, 2) == NET_TRUNK_REC_FREE &&
+	    tr.dropping == 0 &&
+	    tr.sent == 0 && take(&sw, t, &tag) == 0 && tag == 2,
+	    "ports: the DROPPED: the control DEL, the slot free");
+	CHECK(got(&tr, NET_CHAN_DROPPED, 1, 2) == NET_TRUNK_REC_BAD,
+	    "ports: a second DROPPED: refused");
+	CHECK(net_trunk_release(&tr, 5, T0) == 0 && tr.dropping == 0,
+	    "ports: a tag never on the channel: free at once");
+	CHECK(net_trunk_release(&tr, 0, T0) == 0 &&
+	    net_trunk_release(&tr, 33, T0) == 0, "ports: tag 0, 33: nothing");
+
+	/* A DEL owed goes before any ADD; the reap forgets the drop. */
+	(void)close(ports[1]);
+	ports[1] = -1;
+	(void)close(cl);
+	cl = port(ports, 3);
+	(void)net_trunk_sync(&tr, ports, T0);
+	(void)take(&sw, t, &tag);
+	(void)net_trunk_chan_sync(&tr, ports);
+	(void)chan_rec(c, &fd);
+	CHECK(net_trunk_release(&tr, 3, T0) == 1, "ports: tag 3 held");
+	(void)close(ports[2]);
+	ports[2] = -1;
+	(void)close(cl);
+	cl = port(ports, 4);
+	(void)net_trunk_sync(&tr, ports, T0);
+	(void)take(&sw, t, &tag);
+	(void)net_trunk_chan_sync(&tr, ports);
+	CHECK(chan_rec(c, &fd).op == NET_CHAN_DEL &&
+	    chan_rec(c, &fd).op == NET_CHAN_ADD,
+	    "ports: the owed DEL first, then the ADD");
+	CHECK(net_trunk_reaped(&tr, 100, T0) == 1 && tr.dropping == 0 &&
+	    tr.chan_sent == 0 && tr.del_owed == 0,
+	    "ports: the reap: nothing held, nothing on the channel");
+	(void)close(ports[3]);
+	(void)close(cl);
+	net_switch_close(&sw);
+	(void)close(t);
+	(void)close(ch);
+	(void)close(c);
+}
+
+/*
+ * The channel full: an ADD it cannot take leaves its bit clear and asks
+ * for room; it goes when there is.  The compositor gone: -1, kill.
+ */
+static void
+test_chan_full(void)
+{
+	struct net_trunk	tr, k;
+	struct net_switch	sw;
+	uint32_t		tag;
+	int			m, t, ch, c, fd, n, cl[NET_SWITCH_PORTS];
+	int			ports[NET_SWITCH_PORTS], sz = 1, i;
+
+	chan_trunk(&tr, &m, &t, &ch, &c);
+	net_switch_init(&sw);
+	noports(ports);
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		cl[i] = port(ports, (uint32_t)i + 1);
+	(void)setsockopt(ch, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+	for (i = 0; i < 100 && tr.sent != (1ULL << NET_SWITCH_PORTS) - 1;
+	    i++) {
+		(void)net_trunk_sync(&tr, ports, T0);
+		while (take(&sw, t, &tag) == 0)
+			continue;
+	}
+	(void)got(&tr, NET_CHAN_READY, 1, 0);
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 &&
+	    net_trunk_chan_wants_write(&tr) &&
+	    tr.chan_sent != (1ULL << NET_SWITCH_PORTS) - 1,
+	    "full: the channel full: some ADDs wait, and room is asked for");
+	k = tr;
+	net_trunk_killed(&k);
+	CHECK(!net_trunk_chan_wants_write(&k),
+	    "full: killed, with ADDs waiting: no room asked for");
+	for (n = 0, i = 0; i < 100 && net_trunk_chan_wants_write(&tr); i++) {
+		while (chan_rec(c, &fd).op != 0)
+			n++;
+		(void)net_trunk_chan_sync(&tr, ports);
+	}
+	while (chan_rec(c, &fd).op != 0)
+		n++;
+	CHECK(n == NET_SWITCH_PORTS && !net_trunk_chan_wants_write(&tr) &&
+	    tr.chan_sent == (1ULL << NET_SWITCH_PORTS) - 1,
+	    "full: as the compositor reads, the rest go, each once");
+	(void)net_trunk_release(&tr, 7, T0);
+	(void)close(c);
+	CHECK(net_trunk_chan_sync(&tr, ports) == -1,
+	    "full: the compositor gone: -1, kill the trunk");
+	for (i = 0; i < NET_SWITCH_PORTS; i++) {
+		(void)close(ports[i]);
+		(void)close(cl[i]);
+	}
+	net_switch_close(&sw);
+	(void)close(m);
+	(void)close(t);
+	(void)close(ch);
+}
+
+/*
+ * The rest of the monitor's rules for a record: a descriptor with one,
+ * refused; LOST of the live trunk kills it, of the last one is stale; a
+ * control DEL that fails after a DROPPED frees and kills; no port goes on
+ * the channel before the switch took it; a release after a kill frees at
+ * once.
+ */
+static void
+test_chan_recs(void)
+{
+	struct net_trunk	tr;
+	struct net_switch	sw;
+	struct net_chan_rec	r;
+	uint32_t		tag;
+	int			m, t, ch, c, fd, ports[NET_SWITCH_PORTS], cl;
+
+	chan_trunk(&tr, &m, &t, &ch, &c);
+	(void)got(&tr, NET_CHAN_READY, 1, 0);
+	r.op = NET_CHAN_READY;
+	r.gen = 1;
+	r.tag = r.addr = 0;
+	CHECK(net_trunk_chan_rec(&tr, &r, 7) == NET_TRUNK_REC_BAD,
+	    "recs: a record with a descriptor: refused");
+	CHECK(got(&tr, NET_CHAN_LOST, 1, 0) == NET_TRUNK_REC_KILL,
+	    "recs: LOST of the live trunk: kill it");
+	net_trunk_started(&tr, 101, m, T0);
+	CHECK(got(&tr, NET_CHAN_LOST, 1, 0) == NET_TRUNK_REC_NONE &&
+	    got(&tr, NET_CHAN_LOST, 2, 0) == NET_TRUNK_REC_KILL,
+	    "recs: after a restart, the last one's LOST is stale");
+
+	/* No port on the channel before the switch took it. */
+	net_switch_init(&sw);
+	noports(ports);
+	cl = port(ports, 4);
+	(void)got(&tr, NET_CHAN_READY, 2, 0);
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && tr.chan_sent == 0 &&
+	    chan_rec(c, &fd).op == 0,
+	    "recs: a live port the switch has not taken: not on the channel");
+	(void)net_trunk_sync(&tr, ports, T0);
+	(void)take(&sw, t, &tag);
+	(void)net_trunk_chan_sync(&tr, ports);
+	(void)chan_rec(c, &fd);
+	CHECK(tr.chan_sent == BIT(4), "recs: taken, it goes");
+
+	/* The control DEL fails after the DROPPED: free, and kill. */
+	(void)net_trunk_release(&tr, 4, T0);
+	(void)net_trunk_chan_sync(&tr, ports);
+	(void)chan_rec(c, &fd);
+	(void)close(t);
+	CHECK(got(&tr, NET_CHAN_DROPPED, 2, 4) == NET_TRUNK_REC_FREE_KILL &&
+	    tr.dropping == 0, "recs: the control DEL failed: free, and kill");
+
+	/* After a kill a release frees at once, and nothing is owed. */
+	net_trunk_killed(&tr);
+	tr.chan_sent = BIT(5);
+	CHECK(net_trunk_release(&tr, 5, T0) == 0 && tr.dropping == 0 &&
+	    tr.del_owed == 0, "recs: a release after the kill: free at once");
+	(void)close(ports[3]);
+	(void)close(cl);
+	net_switch_close(&sw);
+	(void)close(m);
+	(void)close(ch);
+	(void)close(c);
+}
+
+/*
+ * A send the kernel cannot buffer (ENOBUFS, injected with fail_call in a
+ * child) waits as EAGAIN does, on the control socket and on the channel:
+ * nothing marked sent, and room asked for.  The child says by its exit.
+ */
+static void
+test_nobufs(void)
+{
+	struct net_trunk	tr;
+	pid_t			pid;
+	int			m, t, ch, c, st, ports[NET_SWITCH_PORTS], cl;
+
+	if ((pid = fork()) == -1)
+		exit(1);
+	if (pid == 0) {
+		chan_trunk(&tr, &m, &t, &ch, &c);
+		noports(ports);
+		cl = port(ports, 2);
+		tr.ready = 1;
+		if (fail_call(SYS_sendmsg, ENOBUFS) != 0)
+			exit(3);
+		if (net_trunk_sync(&tr, ports, T0) != 0 || tr.sent != 0 ||
+		    !net_trunk_wants_write(&tr))
+			exit(1);
+		tr.sent = BIT(2);
+		if (net_trunk_chan_sync(&tr, ports) != 0 || tr.chan_sent != 0 ||
+		    !net_trunk_chan_wants_write(&tr))
+			exit(2);
+		(void)cl;
+		exit(0);	/* exit: a coverage build writes its counts */
+	}
+	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0,
+	    "nobufs: ENOBUFS waits for room on both sockets, nothing sent");
+}
+
+/*
+ * The book's guards, each on its own: no trunk, a killed one, no channel.
+ */
+static void
+test_guards(void)
+{
+	struct net_trunk	tr;
+	int			m, t, ch, c, fd, ports[NET_SWITCH_PORTS], cl;
+
+	chan_trunk(&tr, &m, &t, &ch, &c);
+	noports(ports);
+	cl = port(ports, 2);
+	(void)got(&tr, NET_CHAN_READY, 1, 0);
+	tr.sent = BIT(2);
+	tr.chan = -1;
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && tr.chan_sent == 0,
+	    "guards: no channel: nothing sent on it");
+	tr.chan = ch;
+	net_trunk_killed(&tr);
+	CHECK(net_trunk_chan_sync(&tr, ports) == 0 && tr.chan_sent == 0 &&
+	    !net_trunk_wants_write(&tr) && !net_trunk_chan_wants_write(&tr) &&
+	    !net_trunk_overdue(&tr, UINT64_MAX),
+	    "guards: killed: nothing sent, nothing waited for, nothing due");
+
+	/* A release whose control DEL fails: free, and kill. */
+	net_trunk_started(&tr, 102, m, T0);
+	tr.sent = BIT(3);
+	(void)close(t);
+	CHECK(net_trunk_release(&tr, 3, T0) == -1,
+	    "guards: a release whose control DEL fails: free, and kill");
+
+	/* No trunk at all. */
+	(void)net_trunk_reaped(&tr, 102, T0);
+	tr.chan_sent = BIT(4);
+	CHECK(net_trunk_release(&tr, 4, T0) == 0 && tr.dropping == 0 &&
+	    net_trunk_chan_sync(&tr, ports) == 0 &&
+	    got(&tr, NET_CHAN_READY, tr.gen, 0) == NET_TRUNK_REC_NONE &&
+	    !net_trunk_overdue(&tr, UINT64_MAX) &&
+	    !net_trunk_chan_wants_write(&tr) && !net_trunk_wants_write(&tr),
+	    "guards: no trunk: free at once, nothing taken, nothing due");
+	(void)chan_rec(c, &fd);
+	(void)close(ports[1]);
+	(void)close(cl);
+	(void)close(ch);
+	(void)close(c);
 }
 
 int
@@ -371,6 +828,12 @@ main(void)
 	test_reap_backoff();
 	test_config();
 	test_config_real_user();
+	test_chan_ready();
+	test_chan_ports();
+	test_chan_recs();
+	test_chan_full();
+	test_nobufs();
+	test_guards();
 	fprintf(stderr, "%d/%d passed, %d skipped\n", tests - failures, tests,
 	    skips);
 	if (skips > 0 && strict != NULL && strcmp(strict, "1") == 0)

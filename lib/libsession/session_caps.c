@@ -31,7 +31,7 @@
 #define CAPS_BOUND_LAST	63
 
 int
-session_caps_drop_phase1(void)
+session_caps_drop_phase1(uint64_t keep)
 {
 	int	cap;
 
@@ -41,7 +41,8 @@ session_caps_drop_phase1(void)
 	(void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
 
 	for (cap = 0; cap <= CAPS_BOUND_LAST; cap++)
-		if (prctl(PR_CAPBSET_DROP, (unsigned long)cap, 0, 0, 0) != 0 &&
+		if ((keep & 1ULL << cap) == 0 &&
+		    prctl(PR_CAPBSET_DROP, (unsigned long)cap, 0, 0, 0) != 0 &&
 		    errno != EINVAL)
 			return (-1);
 
@@ -49,13 +50,15 @@ session_caps_drop_phase1(void)
 }
 
 int
-session_caps_drop_phase2(void)
+session_caps_drop_phase2(uint64_t keep)
 {
 	struct __user_cap_header_struct	hdr;
 	struct __user_cap_data_struct	data[2];
 
 	memset(&hdr, 0, sizeof(hdr));
 	memset(data, 0, sizeof(data));
+	data[0].permitted = data[0].effective = (uint32_t)keep;
+	data[1].permitted = data[1].effective = (uint32_t)(keep >> 32);
 	hdr.version = _LINUX_CAPABILITY_VERSION_3;
 	hdr.pid = 0;	/* this process */
 	if (syscall(SYS_capset, &hdr, data) != 0)

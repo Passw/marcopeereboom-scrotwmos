@@ -45,6 +45,8 @@
 #include "kernel/fb_cmdline.h"
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
+#include "lib/libbus/bus_conn.h"
+#include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
@@ -387,7 +389,7 @@ root_switch(void)
 	for (i = 0; i < DISK_TRIES; i++) {
 		if (access(DISK_DEV, F_OK) == 0)
 			break;
-		(void)poll(NULL, 0, 100);
+		(void)poll(NULL, 0, TICK_MS);
 	}
 	if (i == DISK_TRIES) {
 		guest_say("no disk\n");
@@ -646,7 +648,9 @@ fb_open(const char *cmdline, struct guest_wire *gw)
  * The wire port: the first vport the guest has.  Its name encodes the
  * virtio device index and the port number, and both vary by machine —
  * 0p0 under swm-vmm, 1p1 under qemu-aarch64's virt, port 0 being
- * reserved for consoles there — so scan, never guess.
+ * reserved for consoles there — so scan, never guess.  The port shows up
+ * a moment after the device probes, so the scan is tried VPORT_TRIES
+ * times, TICK_MS apart, by both its callers.
  */
 static int
 open_wire(void)
@@ -654,21 +658,25 @@ open_wire(void)
 	char		 path[280];
 	DIR		*d;
 	struct dirent	*e;
-	int		 fd, n;
+	int		 fd, n, i;
 
 	fd = -1;
-	d = opendir("/dev");
-	if (d == NULL)
-		return (-1);
-	while (fd < 0 && (e = readdir(d)) != NULL) {
-		if (strncmp(e->d_name, "vport", 5) != 0)
+	for (i = 0; fd < 0 && i < VPORT_TRIES; i++) {
+		if (i > 0)
+			(void)poll(NULL, 0, TICK_MS);
+		if ((d = opendir("/dev")) == NULL)
 			continue;
-		n = snprintf(path, sizeof(path), "/dev/%s", e->d_name);
-		if (n < 0 || n >= (int)sizeof(path))
-			continue;
-		fd = open(path, O_RDWR | O_CLOEXEC);
+		while (fd < 0 && (e = readdir(d)) != NULL) {
+			if (strncmp(e->d_name, "vport", 5) != 0)
+				continue;
+			n = snprintf(path, sizeof(path), "/dev/%s",
+			    e->d_name);
+			if (n < 0 || n >= (int)sizeof(path))
+				continue;
+			fd = open(path, O_RDWR | O_CLOEXEC);
+		}
+		(void)closedir(d);
 	}
-	(void)closedir(d);
 	return (fd);
 }
 
@@ -724,7 +732,7 @@ wire_wait(int fd)
 		if (poll(&pfd, 1, 100) >= 0 && (pfd.revents & POLLHUP) == 0)
 			break;
 		/* HUP is answered at once, not after the timeout: pace it. */
-		(void)poll(NULL, 0, 100);
+		(void)poll(NULL, 0, TICK_MS);
 	}
 }
 
@@ -1466,37 +1474,98 @@ guest_debug_knobs(void)
 }
 
 /*
- * The net VM: the trunk's guest (swm_net=trunk, which only -T writes).
- * The policy first, then eth0 -- a VLAN device will not open on a lower
- * device that is down -- then one VLAN device a port, each with its
- * tag's gateway (net_port_up, the function NET_PORT_ADD calls; the
- * boot loop over every tag goes then).  Then nothing: no user, no share,
- * no compositor; PID 1 stays, and the trunk's VMM ends it.  Anything
- * that fails powers off: a trunk half set up is not served on.
+ * The trunk's agent, the child PID 1 forks (guest_net_trunk): the wire
+ * opened and its connection set up while it is still root, then the
+ * cage (net_agent_cage: CAP_NET_ADMIN alone, a filter of read, write and
+ * five interface ioctls), then the bus, as the server, and the
+ * compositor's port plan, one message at a time (net_agent.c).  Its log
+ * is guest_say, which decided to tag each line when PID 1 said "hello",
+ * before this fork -- it would ask getpid, which the cage does not let
+ * through, only on a first call.  Any end is its exit, and PID 1 powers
+ * off on it.
  */
-static void
+static void __attribute__((__noreturn__))
+guest_net_agent(int s)
+{
+	struct net_agent	a;
+	struct bus_conn		bus;
+	struct bus_msg		in, reply;
+	int			fd, rc;
+
+	if ((fd = open_wire()) < 0) {
+		wire_report();
+		_exit(1);
+	}
+	wire_wait(fd);
+	/* Judged by fstat, which the cage does not let through. */
+	bus_conn_init(&bus, fd, BUS_ROLE_SESSION);
+	if (net_agent_cage() != 0) {
+		say_err("net: the agent's cage", errno);
+		_exit(1);
+	}
+	if (bus_conn_handshake_server(&bus) != 0) {
+		guest_say("net: no bus handshake\n");
+		_exit(1);
+	}
+	memset(&a, 0, sizeof(a));
+	a.s = s;
+	a.lower = "eth0";
+	a.peer_minor = bus.peer_minor;
+	a.say = guest_say;
+	guest_say("net: the agent is on the bus\n");
+	for (;;) {
+		/* The vport gives no EOF: the VMM halts on a hang-up. */
+		if (bus_conn_recv(&bus, &in) != 0)
+			_exit(1);
+		if ((rc = net_agent_msg(&a, &in, &reply)) < 0)
+			_exit(1);
+		if (rc == 1 && bus_conn_send(&bus, &reply) != 0)
+			_exit(1);
+	}
+}
+
+/*
+ * The net VM's role (swm_net=trunk, which only -T writes): the policy
+ * first, then eth0 -- a VLAN device will not open on a lower device that
+ * is down -- as PID 1, with every capability; then the agent, forked,
+ * which brings each port up and down as the compositor relays the
+ * monitor's plan: no port at boot.  No user, no share, no
+ * compositor.  PID 1 waits for the agent and powers off when it ends, or
+ * when anything here fails: a trunk half set up is not served on.
+ */
+static void __attribute__((__noreturn__))
 guest_net_trunk(void)
 {
-	char		line[32];
-	uint32_t	tag;
-	int		s;
+	char	line[64];
+	pid_t	pid, p;
+	int	s, st;
 
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (s == -1 || net_port_policy() != 0 || net_if_up(s, "eth0") != 0) {
 		say_err("net: the trunk", errno);
 		guest_halt(RB_POWER_OFF);
 	}
-	for (tag = BUS_NET_TAG_MIN; tag <= NET_SWITCH_PORTS; tag++)
-		if (net_port_up(s, "eth0", tag) != 0) {
-			say_err("net: a port", errno);
-			guest_halt(RB_POWER_OFF);
-		}
+	if ((pid = fork()) < 0) {
+		say_err("net: fork", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if (pid == 0)
+		guest_net_agent(s);
 	(void)close(s);
-	(void)snprintf(line, sizeof(line), "net: eth0.1-%u up\n",
-	    (unsigned)NET_SWITCH_PORTS);
+	while ((p = waitpid(-1, &st, 0)) != pid)
+		if (p < 0 && errno != EINTR)
+			break;
+	if (p == pid && WIFSIGNALED(st))
+		(void)snprintf(line, sizeof(line), "net: the agent ended: "
+		    "signal %d\n", WTERMSIG(st));
+	else if (p == pid)
+		(void)snprintf(line, sizeof(line), "net: the agent ended: "
+		    "status %d\n", WEXITSTATUS(st));
+	else
+		(void)strlcpy(line, "net: the agent ended, unreaped\n",
+		    sizeof(line));
 	guest_say(line);
-	for (;;)
-		(void)pause();
+	guest_halt(RB_POWER_OFF);
 }
 
 void
@@ -1541,7 +1610,7 @@ guest_init(void)
 		break;
 	case NET_ROLE_TRUNK:
 		guest_net_trunk();
-		break;			/* NOTREACHED: it pauses for ever */
+		/* NOTREACHED */
 	default:
 		guest_say("net: an unknown swm_net role\n");
 		guest_halt(RB_POWER_OFF);
@@ -1590,7 +1659,7 @@ guest_compositor(struct guest_wire *gw)
 {
 	static char		cmdline[CMDLINE_MAX];
 	struct guest_user	u;
-	int			fd, i;
+	int			fd;
 
 	memset(gw, 0, sizeof(*gw));
 	gw->fd = -1;
@@ -1604,14 +1673,7 @@ guest_compositor(struct guest_wire *gw)
 
 	fb_open(cmdline, gw);
 
-	fd = -1;
-	for (i = 0; i < VPORT_TRIES; i++) {
-		fd = open_wire();
-		if (fd >= 0)
-			break;
-		(void)poll(NULL, 0, 100);
-	}
-	if (fd < 0) {
+	if ((fd = open_wire()) < 0) {
 		/* No bus: nothing to serve, and PID 1 powers off. */
 		wire_report();
 		_exit(0);
@@ -1636,7 +1698,7 @@ guest_compositor(struct guest_wire *gw)
 	 * takes no_new_privs, the ambient set and the bounding set while
 	 * this is still root.
 	 */
-	if (session_caps_drop_phase1() != 0) {
+	if (session_caps_drop_phase1(0) != 0) {
 		say_err("capability bounding set", errno);
 		_exit(1);
 	}
@@ -1667,7 +1729,7 @@ guest_compositor(struct guest_wire *gw)
 	 * and ambient sets, and this is what empties the inheritable
 	 * one, which setuid does not touch.
 	 */
-	if (session_caps_drop_phase2() != 0) {
+	if (session_caps_drop_phase2(0) != 0) {
 		say_err("capability sets", errno);
 		_exit(1);
 	}

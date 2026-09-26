@@ -20,3 +20,10 @@ CONFIG_VLAN_8021Q=y
 # The net VM runs no user program, so no user namespaces (guest-std has
 # them for the browser's sandbox).
 # CONFIG_USER_NS is not set
+
+# XXX no netfilter yet.  A DEL's DROPPED says no state keyed on the
+# tag or its /30 remains; removing the port's device flushes its
+# addresses, routes and neighbours, but not a conntrack entry, which is
+# keyed on the tuple.  With no netfilter there is none; stage 3 brings it
+# back with a conntrack zone a tag, flushed in net_port_down.
+# CONFIG_NETFILTER is not set

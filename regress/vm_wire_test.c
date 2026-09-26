@@ -38,13 +38,19 @@
  *                           "WIRE HOLDING", the VMM alive and served
  *                           — until a newline on stdin lets it go:
  *                           the harness inspects a running VMM.
+ *   vm_wire_test -B n       swm-vmm -T on the netvm blob, spoken to
+ *                           as its compositor: n rounds of NET_PORT_ADD
+ *                           and NET_PORT_DEL of tag 1, the DEL timed to
+ *                           its NET_PORT_DROPPED; min, p50, p99, max.
  *   vm_wire_test -0 fds cmd ...
  *                           run cmd with a socket, one end of a
- *                           socketpair, on each stdio fd named in fds
- *                           ("1", "012"), what it writes there relayed
+ *                           socketpair that takes descriptors, on each
+ *                           fd named in fds, one digit each ("1",
+ *                           "012", "9"), what it writes there relayed
  *                           to our stdout, and exit with its status:
- *                           swm-vmm -T must refuse to start so, as its
- *                           filter lets sendmsg through, and a monitor
+ *                           swm-vmm -T must refuse to start with one
+ *                           for stdio, as its filter lets sendmsg
+ *                           through, or for its bus; and a monitor
  *                           under it must start its trunk with no
  *                           socket there.
  *
@@ -55,6 +61,8 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/driver.h"
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_tap.h"
 #include "lib/libsession/session_uid.h"
 
 #include <sys/socket.h>
@@ -63,6 +71,7 @@
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -329,8 +338,8 @@ run_sock_stdio(const char *fds, char **cmd)
 	pid_t		 pid;
 	int		 sv[2], st;
 
-	if (fds[0] == '\0' || strspn(fds, "012") != strlen(fds))
-		errx(1, "-0 %s: stdio fds are 0, 1 and 2", fds);
+	if (fds[0] == '\0' || strspn(fds, "0123456789") != strlen(fds))
+		errx(1, "-0 %s: one digit a descriptor", fds);
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	if ((pid = fork()) == -1)
@@ -360,6 +369,145 @@ run_sock_stdio(const char *fds, char **cmd)
 	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
 }
 
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t	x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+static uint64_t
+now_us(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000);
+}
+
+/* One port message of tag, sent; a DEL's DROPPED, taken.  0 or -1. */
+static int
+bench_port(struct bus_conn *c, uint16_t type, uint64_t tag, uint64_t addr)
+{
+	struct bus_msg	m, r;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = type;
+	if (type == BUS_MSG_NET_PORT_ADD) {
+		m.hdr.len = sizeof(m.u.net_port_add);
+		m.u.net_port_add.tag = tag;
+		m.u.net_port_add.addr = addr;
+		return (bus_conn_send(c, &m));
+	}
+	m.hdr.len = sizeof(m.u.net_port_del);
+	m.u.net_port_del.tag = tag;
+	if (bus_conn_send(c, &m) != 0 || bus_conn_recv(c, &r) != 0 ||
+	    r.hdr.type != BUS_MSG_NET_PORT_DROPPED ||
+	    r.u.net_port_dropped.tag != tag)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The net VM's agent timed, as the compositor sees it: swm-vmm -T on the
+ * netvm blob, its bus a pair that takes no descriptor either way and its
+ * control socket one the monitor's end of which takes none, then n
+ * rounds of: NET_PORT_ADD of tag 1 at its plan; a DEL of tag 2, never
+ * up, whose DROPPED says the agent -- serial -- is done with the ADD;
+ * then the DEL of tag 1, timed from its send to its NET_PORT_DROPPED:
+ * the agent's net_port_down -- the VLAN device's removal, its RCU grace
+ * period among it -- and the relay over virtio-console both ways.  The
+ * guest's console goes to a file, unlinked, and n lines "net: eth0.1 up"
+ * in it say each ADD took; the VMM must exit clean on the hang-up.  Says
+ * min, p50, p99 and max in microseconds.  0, or 1 on any failure.
+ */
+static int
+run_bench(const char *arg)
+{
+	struct bus_conn	 c;
+	struct net_tap	 p;
+	struct timeval	 tv = { 60, 0 };
+	char		 vmm[PATH_MAX], ctlarg[16], busarg[16], *end, *line;
+	char		 con[] = "/tmp/swmbench.XXXXXX";
+	uint64_t	*us, t0;
+	size_t		 cap;
+	FILE		*f;
+	pid_t		 pid;
+	long		 n;
+	int		 ctl[2], bus[2], i, st, fd, ups;
+
+	errno = 0;
+	n = strtol(arg, &end, 10);
+	if (errno != 0 || end == arg || *end != '\0' || n < 1 ||
+	    n > 1000000 || (us = calloc((size_t)n, sizeof(*us))) == NULL)
+		errx(1, "-B %s: 1..1000000 rounds", arg);
+	if (net_tap_plan(1, &p) != 0)
+		errx(1, "no plan for tag 1");
+	find_vmm(vmm, sizeof(vmm));
+	if ((fd = mkstemp(con)) == -1)
+		err(1, "%s", con);
+	(void)unlink(con);	/* the two descriptors hold it */
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0, ctl) != 0 ||
+	    net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, bus) != 0)
+		err(1, "the pairs (SO_PASSRIGHTS: Linux 6.16)");
+	(void)shutdown(ctl[0], SHUT_RD);
+	(void)snprintf(ctlarg, sizeof(ctlarg), "%d", ctl[1]);
+	(void)snprintf(busarg, sizeof(busarg), "%d", bus[1]);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		/* The two ends across the exec; the guest's console, the
+		 * file. */
+		if (fcntl(ctl[1], F_SETFD, 0) != 0 ||
+		    fcntl(bus[1], F_SETFD, 0) != 0 ||
+		    freopen("/dev/null", "r", stdin) == NULL ||
+		    dup2(fd, STDOUT_FILENO) == -1)
+			_exit(127);
+		execl(vmm, vmm, "-T", ctlarg, "-f", busarg, "-t", "600",
+		    (char *)NULL);
+		_exit(127);
+	}
+	(void)close(ctl[1]);
+	(void)close(bus[1]);
+	(void)setsockopt(bus[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	bus_conn_init(&c, bus[0], BUS_ROLE_COMPOSITOR);
+	if (bus_conn_handshake_client(&c) != 0 ||
+	    c.peer_minor < BUS_MINOR_NET_PORT)
+		errx(1, "no handshake with the trunk's agent");
+	for (i = 0; i < n; i++) {
+		if (bench_port(&c, BUS_MSG_NET_PORT_ADD, 1, p.guest_addr) != 0)
+			errx(1, "round %d: ADD", i);
+		if (bench_port(&c, BUS_MSG_NET_PORT_DEL, 2, 0) != 0)
+			errx(1, "round %d: no DROPPED for tag 2", i);
+		t0 = now_us();
+		if (bench_port(&c, BUS_MSG_NET_PORT_DEL, 1, 0) != 0)
+			errx(1, "round %d: no DROPPED for tag 1", i);
+		us[i] = now_us() - t0;
+	}
+	(void)close(bus[0]);		/* the hang-up ends the trunk */
+	(void)close(ctl[0]);
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)
+		errx(1, "the trunk's VMM did not exit clean");
+	if ((f = fdopen(fd, "r")) == NULL || fseek(f, 0, SEEK_SET) != 0)
+		err(1, "%s", con);
+	for (ups = 0, line = NULL, cap = 0; getline(&line, &cap, f) != -1;)
+		ups += strstr(line, "net: eth0.1 up") != NULL;
+	free(line);
+	(void)fclose(f);
+	if (ups != n)
+		errx(1, "%d of %ld ADDs came up", ups, n);
+	qsort(us, (size_t)n, sizeof(*us), cmp_u64);
+	printf("BENCH DEL to DROPPED, %ld rounds, us: min %llu p50 %llu "
+	    "p99 %llu max %llu\n", n, (unsigned long long)us[0],
+	    (unsigned long long)us[n / 2],
+	    (unsigned long long)us[(size_t)n * 99 / 100],
+	    (unsigned long long)us[n - 1]);
+	free(us);
+	return (0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -377,6 +525,8 @@ main(int argc, char **argv)
 	/* Before getopt, which would take cmd's options for ours. */
 	if (argc > 3 && strcmp(argv[1], "-0") == 0)
 		return (run_sock_stdio(argv[2], argv + 3));
+	if (argc == 3 && strcmp(argv[1], "-B") == 0)
+		return (run_bench(argv[2]));
 	while ((ch = getopt(argc, argv, "HI:K:ks")) != -1) {
 		switch (ch) {
 		case 'H':
@@ -396,7 +546,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-k | -H] [-K kernel [-I initrd]] | -0 fds cmd ...");
+			    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | -0 fds cmd ...");
 		}
 	}
 	argc -= optind;
@@ -408,5 +558,5 @@ main(int argc, char **argv)
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "
-	    "-s [-k | -H] [-K kernel [-I initrd]] | -0 fds cmd ...");
+	    "-s [-k | -H] [-K kernel [-I initrd]] | -B n | -0 fds cmd ...");
 }

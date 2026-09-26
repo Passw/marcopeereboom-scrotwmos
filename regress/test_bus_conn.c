@@ -1346,6 +1346,64 @@ test_fd_pending_on_error(void)
 }
 
 /*
+ * bus_conn_recv_fd's failures close the fd that came: one with a header
+ * of no known type, one whose payload stops short (the peer gone).
+ */
+static void
+test_recv_fd_fail_closes(void)
+{
+	struct bus_conn	c;
+	struct bus_msg	out;
+	struct msghdr	mh;
+	struct iovec	iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct bus_hdr	hdr;
+	int		sv[2], pv[2], fd, i;
+
+	for (i = 0; i < 2; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
+		    nb_pipe(pv) != 0) {
+			CHECK(0, "recv_fd fail: setup");
+			return;
+		}
+		memset(&hdr, 0, sizeof(hdr));
+		hdr.type = i == 0 ? 0x7777 : BUS_MSG_SHM_CREATE;
+		hdr.len = i == 0 ? 0 : sizeof(out.u.shm_create);
+		iov.iov_base = &hdr;
+		iov.iov_len = sizeof(hdr);
+		memset(&mh, 0, sizeof(mh));
+		memset(&cm, 0, sizeof(cm));
+		mh.msg_iov = &iov;
+		mh.msg_iovlen = 1;
+		mh.msg_control = cm.buf;
+		mh.msg_controllen = sizeof(cm.buf);
+		cp = CMSG_FIRSTHDR(&mh);
+		cp->cmsg_level = SOL_SOCKET;
+		cp->cmsg_type = SCM_RIGHTS;
+		cp->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cp), &pv[1], sizeof(int));
+		if (sendmsg(sv[1], &mh, 0) != (ssize_t)sizeof(hdr)) {
+			CHECK(0, "recv_fd fail: send");
+			return;
+		}
+		(void)close(pv[1]);
+		(void)close(sv[1]);	/* the payload never comes */
+		bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+		c.handshake_done = 1;
+		CHECK(bus_conn_recv_fd(&c, &out, &fd) == -1 && fd == -1 &&
+		    pipe_eof(pv[0]), i == 0 ?
+		    "recv_fd fail: an unknown type, its fd closed" :
+		    "recv_fd fail: a payload cut short, its fd closed");
+		(void)close(pv[0]);
+		(void)close(sv[0]);
+	}
+}
+
+/*
  * bus_conn_close: the pending fd and the keymap go, conn->fd stays, and
  * a second call does nothing.
  */
@@ -1986,6 +2044,7 @@ main(void)
 	test_fd_extra();
 	test_fd_pending_on_error();
 	test_conn_close();
+	test_recv_fd_fail_closes();
 	test_hello_split();
 
 	/*

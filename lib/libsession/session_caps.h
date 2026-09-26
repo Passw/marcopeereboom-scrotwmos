@@ -17,6 +17,8 @@
 #ifndef _SESSION_CAPS_H_
 #define _SESSION_CAPS_H_
 
+#include <stdint.h>
+
 /*
  * Dropping capabilities around an identity change, in the two halves
  * the order demands.  Both the host's session launcher and the guest's
@@ -42,9 +44,16 @@
  * its own last one, which is not a failure; anything else is a drop
  * that did not happen, and the caller must not go on as though it had.
  *
+ * keep is a mask of capabilities (1ULL << CAP_x) both leave: phase 1
+ * keeps them in the bounding set, phase 2 sets permitted and effective
+ * to them alone and inheritable to none.  An identity change passes 0.
+ * A process that stays root and must keep one -- the net VM's agent, its
+ * CAP_NET_ADMIN -- runs both, back to back, with that one kept: the
+ * bounding set alone does not take a capability the process holds.
+ *
  * Both return 0, or -1 with errno set.
  */
-int	session_caps_drop_phase1(void);
-int	session_caps_drop_phase2(void);
+int	session_caps_drop_phase1(uint64_t keep);
+int	session_caps_drop_phase2(uint64_t keep);
 
 #endif

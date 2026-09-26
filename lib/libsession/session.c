@@ -511,9 +511,9 @@ mount_dst_reserved(const char *dst)
 static int
 drop_caps(void)
 {
-	if (session_caps_drop_phase1() != 0)
+	if (session_caps_drop_phase1(0) != 0)
 		return (-1);
-	return (session_caps_drop_phase2());
+	return (session_caps_drop_phase2(0));
 }
 
 /*
@@ -1811,16 +1811,13 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * (net_switch.h).  No address: the net VM plans its ports itself.
 	 */
 	if (cfg->net == SESSION_NET_TRUNK) {
-		int	off = 0;
-
-		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0,
 		    sv) != 0) {
 			snprintf(errbuf, errlen,
 			    "net: no trunk control pair: %s", strerror(errno));
 			return (-1);
 		}
-		if (setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &off,
-		    sizeof(off)) != 0 || shutdown(sv[0], SHUT_RD) != 0) {
+		if (shutdown(sv[0], SHUT_RD) != 0) {
 			snprintf(errbuf, errlen,
 			    "net: the trunk control end: %s", strerror(errno));
 			(void)close(sv[0]);
@@ -2442,13 +2439,13 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	 * clear it.  Before seccomp, which forbids prctl.
 	 */
 	if (cfg->run_uid != 0) {
-		if (session_caps_drop_phase1() != 0)
+		if (session_caps_drop_phase1(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
 		if (setgroups(0, NULL) != 0 ||
 		    setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
-		if (session_caps_drop_phase2() != 0)
+		if (session_caps_drop_phase2(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
 	} else {
 		if (drop_caps() != 0)
@@ -3234,7 +3231,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 	 * set.  The explicit capset in phase 2 zeroes all three.
 	 */
 	if (cfg->run_uid != 0) {
-		if (session_caps_drop_phase1() != 0)
+		if (session_caps_drop_phase1(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
 		/*
 		 * A VM session IS the kvm consumer: /dev/kvm is
@@ -3275,7 +3272,7 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 		if (setgid(cfg->run_gid) != 0 ||
 		    setuid(cfg->run_uid) != 0)
 			_exit(SESSION_EXIT_SETID);
-		if (session_caps_drop_phase2() != 0)
+		if (session_caps_drop_phase2(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
 	} else {
 		if (drop_caps() != 0)
@@ -3454,13 +3451,13 @@ child_setup(const struct session_config *cfg, int sync_fd)
 		if (chdir("/") != 0)
 			_exit(SESSION_EXIT_CHDIR);
 		if (cfg->run_uid != 0) {
-			if (session_caps_drop_phase1() != 0)
+			if (session_caps_drop_phase1(0) != 0)
 				_exit(SESSION_EXIT_CAPS);
 			if (setgroups(0, NULL) != 0 ||
 			    setgid(cfg->run_gid) != 0 ||
 			    setuid(cfg->run_uid) != 0)
 				_exit(SESSION_EXIT_SETID);
-			if (session_caps_drop_phase2() != 0)
+			if (session_caps_drop_phase2(0) != 0)
 				_exit(SESSION_EXIT_CAPS);
 		} else {
 			if (drop_caps() != 0)
@@ -3743,7 +3740,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	return (0);
 }
 
-/* The bus pair's ends that exist (the trunk has none; session_launch). */
+/* The bus pair's ends that are still open (session_launch). */
 static void
 close_bus_pair(int *sv)
 {
@@ -3752,6 +3749,20 @@ close_bus_pair(int *sv)
 	if (sv[1] >= 0)
 		(void)close(sv[1]);
 	sv[0] = sv[1] = -1;
+}
+
+int
+session_bus_pair(const struct session_config *cfg, int sv[2])
+{
+	/*
+	 * The trunk's bus takes no descriptor either way: the kernel
+	 * checks the receiver's flag, so the compositor's end stops a port
+	 * leaving the process that holds them all, and the VMM's end, which
+	 * -T checks, stops a descriptor queueing in it.  Both, before the
+	 * fork.  A client's carries its framebuffer's descriptor.
+	 */
+	return (net_rights_pair(SOCK_STREAM, cfg->net == SESSION_NET_TRUNK ?
+	    NET_RIGHTS_OFF_BOTH : NET_RIGHTS_ON, sv));
 }
 
 pid_t
@@ -3785,10 +3796,7 @@ session_launch(struct session_config *cfg)
 	 * into subsequent sessions.  The child clears CLOEXEC on
 	 * its end before execve.
 	 */
-	/* The trunk has no bus: -T takes no -f (vmm/main.c). */
-	sv[0] = sv[1] = -1;
-	if (cfg->net != SESSION_NET_TRUNK &&
-	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+	if (session_bus_pair(cfg, sv) != 0)
 		return (-1);
 
 	/*

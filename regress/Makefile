@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -161,6 +161,13 @@ $(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c
 # behavior as the switch core's test does.
 $(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
+
+# The net channel's records and the relay's rules, as the monitor
+# and the compositor take them.
+$(B)/test_net_chan: test_net_chan.c ../lib/libsession/net_chan.c ../lib/libsession/net_chan.h ../lib/libsession/net_relay.c ../lib/libsession/net_relay.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_chan.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
 # The dom0 DHCP client, built in: net_dhcp.c with SWM_DOM0_DHCP (the host
 # libsession has the stubs), net_tap and seccomp from libsession.
@@ -410,6 +417,11 @@ COVER_GATE = awk -v file=$(1) 'index($$0, "File ") == 1 && \
 bench-vnet: $(B)/bench_vnet
 	$(B)/bench_vnet
 
+# The trunk's agent, DEL to DROPPED (vm_wire_test -B): numbers, not a
+# verdict; KVM and the netvm blob (make kernel).
+bench-trunk: $(B)/vm_wire_test
+	$(B)/vm_wire_test -B 1000
+
 $(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -pthread -o $@ bench_vnet.c \
 		../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c
@@ -431,6 +443,22 @@ cover: | $(B)
 	$(COVER)/safe
 	gcov -n -b -c $(COVER)/safe-safe_text.gcda > $(COVER)/safe.txt 2>&1
 	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/chan test_net_chan.c \
+		../lib/libsession/net_chan.c ../lib/libsession/net_relay.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+	$(COVER)/chan
+	gcov -n -b -c $(COVER)/chan-net_chan.gcda \
+		$(COVER)/chan-net_relay.gcda > $(COVER)/chan.txt 2>&1
+	@$(call COVER_GATE,net_chan.c,$(COVER)/chan.txt)
+	@$(call COVER_GATE,net_relay.c,$(COVER)/chan.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/trunk test_net_trunk.c \
+		../lib/libsession/net_trunk.c \
+		-L$(BUILDDIR)/lib/libsession -lsession \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+	$(COVER)/trunk
+	gcov -n -b -c $(COVER)/trunk-net_trunk.gcda > $(COVER)/trunk.txt 2>&1
+	@$(call COVER_GATE,net_trunk.c,$(COVER)/trunk.txt)
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -604,6 +632,12 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running net switch tests (socketpairs, no root) ==="
 	@$(B)/test_net_switch
+	@echo ""
+	@echo "=== Running net trunk tests (the monitor's book, no VM) ==="
+	@$(B)/test_net_trunk
+	@echo ""
+	@echo "=== Running net channel tests (the records, the relay) ==="
+	@$(B)/test_net_chan
 	@echo ""
 	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
 	@$(B)/test_net_dhcp
@@ -930,4 +964,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER)
 
-.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover bench-vnet clean
+.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover bench-vnet bench-trunk clean

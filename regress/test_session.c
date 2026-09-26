@@ -28,6 +28,7 @@
 #include "lib/libsession/net_switch.h"
 #include "regress/fail_on.h"
 #include "lib/libsession/session_uid.h"
+#include "lib/libsession/session_caps.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libdigest/sha256.h"
 
@@ -1072,6 +1073,71 @@ test_id_real(void)
 }
 
 /*
+ * The capability drops with a mask kept (session_caps.h): a root child
+ * that runs both, back to back, keeping CAP_NET_ADMIN -- the net VM's
+ * agent -- ends with it alone in its permitted, effective and bounding
+ * sets, nothing inheritable, no_new_privs set; kept nothing, it ends
+ * with none.  Read from /proc/self/status in the child, which reports
+ * by its exit status.
+ */
+static int
+caps_child(uint64_t keep)
+{
+	char		 line[128];
+	FILE		*f;
+	unsigned long long v;
+	int		 bad = 0, seen = 0;
+
+	if (session_caps_drop_phase1(keep) != 0 ||
+	    session_caps_drop_phase2(keep) != 0)
+		return (2);
+	if ((f = fopen("/proc/self/status", "re")) == NULL)
+		return (3);
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "CapPrm: %llx", &v) == 1 ||
+		    sscanf(line, "CapEff: %llx", &v) == 1 ||
+		    sscanf(line, "CapBnd: %llx", &v) == 1) {
+			bad |= v != keep;
+			seen++;
+		} else if (sscanf(line, "CapInh: %llx", &v) == 1 ||
+		    sscanf(line, "CapAmb: %llx", &v) == 1) {
+			bad |= v != 0;
+			seen++;
+		} else if (sscanf(line, "NoNewPrivs: %llu", &v) == 1) {
+			bad |= v != 1;
+			seen++;
+		}
+	}
+	(void)fclose(f);
+	return (bad || seen != 6 ? 1 : 0);
+}
+
+static void
+test_caps_keep(void)
+{
+	static const uint64_t	keeps[] = { 1ULL << 12, 0 };	/* NET_ADMIN */
+	pid_t			pid;
+	size_t			i;
+	int			st;
+
+	tests_run++;
+	if (geteuid() != 0)
+		SKIP("caps keep: not root");
+	for (i = 0; i < sizeof(keeps) / sizeof(keeps[0]); i++) {
+		if ((pid = fork()) == -1)
+			FAIL("caps keep: fork");
+		if (pid == 0)
+			exit(caps_child(keeps[i]));
+		ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+		    WEXITSTATUS(st) == 0, i == 0 ? "caps keep: CAP_NET_ADMIN "
+		    "alone, permitted, effective, bounding; none inheritable" :
+		    "caps keep: nothing kept, nothing left");
+	}
+	tests_passed++;
+	printf("PASS: caps keep: one capability kept, or none\n");
+}
+
+/*
  * The restart wait: base after the first end, doubled for each after,
  * capped at max; the count stops at 32 so a long run of ends neither
  * wraps it nor shifts past 64 bits.
@@ -1785,21 +1851,19 @@ test_bus_argv(void)
 	    "bus fds: a switch vm keeps the client end, never the switch end");
 
 	/*
-	 * The trunk: no bus (-T takes no -f), its control end as -T, no
-	 * -N, and no -u -- the net VM has no user.
+	 * The trunk: its bus, its control end as -T, no -N, and no -u
+	 * -- the net VM has no user.
 	 */
 	cfg.net = SESSION_NET_TRUNK;
-	cfg.bus_fd = -1;
 	cfg.net_ip[0] = '\0';
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    strcmp(argv[1], "-k") == 0 &&
-	    strcmp(argv[11], "-T") == 0 && strcmp(argv[12], "13") == 0 &&
-	    argv[13] == NULL,
-	    "bus argv: the trunk: -k -i -b -T <ctl>, no -f, -N or -u");
-	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 7 &&
-	    keep[3] == 13,
-	    "bus fds: the trunk keeps its files and control end, no bus");
-	cfg.bus_fd = 5;
+	    strcmp(argv[1], "-f") == 0 && strcmp(argv[2], "5") == 0 &&
+	    strcmp(argv[13], "-T") == 0 && strcmp(argv[14], "13") == 0 &&
+	    argv[15] == NULL,
+	    "bus argv: the trunk: -f -k -i -b -T <ctl>, no -N or -u");
+	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[0] == 5 &&
+	    keep[4] == 13,
+	    "bus fds: the trunk keeps its bus, files and control end");
 	cfg.net = SESSION_NET_SWITCH;
 	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
 	    sizeof(cfg.net_ip));
@@ -4346,6 +4410,7 @@ main(int argc, char *argv[])
 	test_launcher_tree_self();
 	test_id_real();
 	test_backoff();
+	test_caps_keep();
 	test_exec_open();
 	test_share_open();
 	test_vm_files_as_user();

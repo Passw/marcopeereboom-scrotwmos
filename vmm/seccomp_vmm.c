@@ -36,9 +36,11 @@
  * name, and with the switch's (trunk_rules): ioctl answers FIONREAD
  * too, and sendmsg passes a descriptor on any socket it holds that
  * takes one — not a port (the client end takes none), not the
- * control socket (shut for writing), not its stdio (main refuses a
- * socket there); a socket the launcher leaked above stdio is the
- * launcher's to close.
+ * control socket (shut for writing), not the bus (the compositor's end
+ * takes none, and main refuses a bus whose own end would), not its
+ * stdio (main refuses a socket there); a socket the launcher leaked
+ * above stdio is the launcher's to close (doc/open-questions.html
+ * #open-netvm).
  * What it does not hold: that process is the session user's uid in
  * the host's mount namespace, so an escaped guest is that user; it can
  * speak on the descriptors it holds — its disk, the bus socket into

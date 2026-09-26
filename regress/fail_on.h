@@ -66,4 +66,26 @@ fail_on(int sfd, int cfd)
 	return (0);
 }
 
+/*
+ * A child whose every call nr fails with err, as a busy or an old kernel
+ * would fail it.  0 when it could arm the filter.
+ */
+static inline int
+fail_call(int nr, int err)
+{
+	struct sock_filter	f[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)nr, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (uint32_t)err),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog	prog = { sizeof(f) / sizeof(f[0]), f };
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0)
+		return (-1);
+	return (0);
+}
+
 #endif /* REGRESS_FAIL_ON_H */

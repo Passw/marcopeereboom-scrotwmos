@@ -155,9 +155,12 @@ int		bus_conn_fd(const struct bus_conn *conn);
  * Set the fd to nonblocking mode.  Call once after init, before
  * using bus_conn_recv_nb().  Returns 0 on success, -1 on error.
  *
- * The blocking API (bus_conn_send/recv) must NOT be used after this.
- * The handshake functions are blocking — complete the handshake
- * before calling bus_conn_set_nonblock().
+ * The blocking receives (bus_conn_recv, bus_conn_recv_fd) and the
+ * blocking handshakes must NOT be used after this: complete them before.
+ * The split handshake is the exception -- bus_conn_hello_send, then the
+ * ACK through bus_conn_recv_nb and bus_conn_hello_take -- as is a send
+ * whose message fits the socket's buffer: bus_conn_send waits up to 1 s
+ * for room (WRITE_POLL_TIMEOUT_MS, bus_conn.c) and fails past it.
  */
 int		bus_conn_set_nonblock(struct bus_conn *conn);
 

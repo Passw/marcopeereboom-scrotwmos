@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and fifty-eight over swm-vmm; the qemu boot leg (hello plus
+# verifier) and sixty over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
 # in where swm-vmm cannot run.
-PLAN=$((65 + (1 - VMM_OK) * 3))
+PLAN=$((67 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -365,12 +365,12 @@ else
 	# (-s) and no bus until 5d (-f), and its stdio is no socket, as its
 	# filter lets sendmsg through.  Each refusal comes before any
 	# descriptor option is looked at.
-	for _x in "-f 9" "-n 9" "-N 10.0.0.2" "-s 9 -g 100"; do
+	for _x in "-n 9" "-N 10.0.0.2" "-s 9 -g 100"; do
 		# shellcheck disable=SC2086
 		if timeout 30 "$VMM" -T 8 $_x -d "$OUT" -t 1 < /dev/null \
 		    > "$WORK/vmm-T.log" 2>&1; then
 			fail "swm-vmm accepted -T with $_x"
-		elif grep -q -- '-T takes no -f, -n, -N or -s' \
+		elif grep -q -- '-T takes no -n, -N or -s' \
 		    "$WORK/vmm-T.log"; then
 			pass "swm-vmm refuses -T with $_x"
 		else
@@ -378,6 +378,35 @@ else
 			fail "swm-vmm refused -T with $_x for the wrong reason"
 		fi
 	done
+	# A client's -N address is inside the client block, or its MAC
+	# could be the trunk's: one outside is refused before the device.
+	for _a in 0.0.0.1 10.0.0.2; do
+		if timeout 30 "$VMM" -n 9 -N "$_a::100.64.0.1:255.255.255.252" \
+		    -d "$OUT" -t 1 9< /dev/null < /dev/null \
+		    > "$WORK/vmm-N.log" 2>&1; then
+			fail "swm-vmm accepted -N $_a"
+		elif grep -q -- "-N $_a::.*: no client address first" \
+		    "$WORK/vmm-N.log"; then
+			pass "swm-vmm refuses -N $_a, outside the client block"
+		else
+			tail -2 "$WORK/vmm-N.log" | sed 's/^/    /'
+			fail "swm-vmm refused -N $_a for the wrong reason"
+		fi
+	done
+	# A bus the trunk takes is one that takes no descriptor: a
+	# socket that would is refused, before the guest exists.
+	if [ ! -x "$WIRETEST" ]; then
+		skip_note "vm_wire_test not built (make check-kernel builds it)" 1
+	elif timeout 30 "$WIRETEST" -0 9 "$VMM" -T 8 -f 9 -d "$OUT" -t 1 \
+	    8< /dev/null < /dev/null > "$WORK/vmm-Tbus.log" 2>&1; then
+		fail "swm-vmm accepted -T with a bus that takes descriptors"
+	elif grep -q 'the bus -f 9 takes descriptors' "$WORK/vmm-Tbus.log"
+	then
+		pass "swm-vmm refuses -T with a bus that takes descriptors"
+	else
+		tail -2 "$WORK/vmm-Tbus.log" | sed 's/^/    /'
+		fail "swm-vmm refused -T's bus for the wrong reason"
+	fi
 	# One stdio fd a socket at a time, the others not, so each refusal
 	# names its own fd.
 	for _fd in 0 1 2; do

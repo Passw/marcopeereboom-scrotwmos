@@ -33,8 +33,9 @@
  * Response flow (monitor → compositor):
  *   helper_resp     bus_fd via SCM_RIGHTS (CREATE) or status (DESTROY)
  *
- * Async (monitor → compositor, reserved for future use):
- *   helper_notify   child death notification
+ * Nothing asynchronous rides this wire today: it is request and reply.  The
+ * monitor's one asynchronous path to the compositor is the net channel
+ * (net_chan.h).
  */
 
 #include "lib/libsession/session.h"
@@ -45,18 +46,15 @@
 /* Magic values for wire format validation. */
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
-#define HELPER_MAGIC_NOTIFY	0x53574D4EU	/* "SWMN" */
 
-#define HELPER_VERSION		12	/* v12: + the home image (session_home) */
+#define HELPER_VERSION		13	/* v13: - the reserved notify: the
+					 * one async path is net_chan.h */
 /*
  * The CREATE request's fixed strings, in wire order: name, rootfs, image,
  * home, daemon, kernel, initrd, disk, share_dir.  One count for the
  * serializer and the deserializer, so the two cannot drift apart together.
  */
 #define HELPER_FIXED_STRINGS	9
-
-/* Notification event types. */
-#define HELPER_CHILD_EXITED	1
 
 /* Operation codes for monitor requests. */
 #define HELPER_OP_CREATE	1
@@ -159,20 +157,6 @@ struct helper_destroy {
  */
 struct helper_screen_verify {
 	char		pass[KEYS_SCREEN_PASS_MAX + 1];	/* NUL-terminated */
-};
-
-/*
- * Notification: monitor → compositor (asynchronous, reserved).
- *
- * Sent when a session child exits unexpectedly.  The compositor
- * discovers child death through bus fd EOF; this notification is
- * reserved for future proactive cleanup.
- */
-struct helper_notify {
-	uint32_t	magic;		/* HELPER_MAGIC_NOTIFY */
-	uint32_t	event;		/* HELPER_CHILD_EXITED */
-	int32_t		pid;		/* child PID that exited */
-	int32_t		status;		/* raw waitpid(2) status */
 };
 
 /*

@@ -28,6 +28,9 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/driver.h"
+#include "lib/libsession/net_chan.h"
+#include "lib/libsession/net_relay.h"
+#include "lib/libsession/net_switch.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/privsep.h"
 
@@ -1253,72 +1256,259 @@ bus_session_gone(struct bus_session *bs, const char *why)
 }
 
 /*
+ * The bus reader, the sessions' and the trunk's: up to BUS_SESSION_BURST
+ * messages from c, each to handle.  Bounded, because a peer is on the
+ * other end of it.  A guest's cost per message is one write of a header;
+ * ours is the work the message asks for, a frame's pixel copy included,
+ * so a guest that never stops sending wins this race by a wide margin and
+ * the loop never returns -- and this is the compositor's only thread, so
+ * every other session's input and drawing stop with it.  The event
+ * source is level-triggered, so what is left re-fires and every peer
+ * gets a turn; a cap costs nothing but the fairness it buys.
+ *
+ * The fd is nonblocking and a stream owes us a frame in as many pieces
+ * as it likes; a VM's frame routinely lands as header, then payload.
+ * Only bus_conn_recv_nb accumulates across wakeups.  A blocking-style
+ * reader here read the EAGAIN between the pieces as an error and killed
+ * the session -- deterministically, once the host was busy.
+ *
+ * 1 when the peer would block, 0 at the cap, -1 when it is gone, its
+ * stream is broken, or handle refused a message: the caller ends it.
+ */
+static int
+bus_burst(struct bus_conn *c, int (*handle)(void *, struct bus_msg *),
+    void *arg)
+{
+	struct bus_msg	msg;
+	int		rv, i;
+
+	for (i = 0; i < BUS_SESSION_BURST; i++) {
+		if ((rv = bus_conn_recv_nb(c, &msg)) == 1)
+			return (1);
+		if (rv != 0 || handle(arg, &msg) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+/*
+ * One message from a session.  recv_nb captures an SCM_RIGHTS fd, so
+ * SHM_CREATE needs nothing special: take it, and close it on any other
+ * message.  NET_PORT_DROPPED is the net VM's alone (bus_msg.h): a session
+ * that sends one loses its bus.
+ */
+static int
+bus_session_msg(void *arg, struct bus_msg *msg)
+{
+	struct bus_session	*bs = arg;
+	int			 shm_fd;
+
+	shm_fd = bus_conn_take_fd(&bs->conn);
+	if (msg->hdr.type == BUS_MSG_SHM_CREATE) {
+		handle_shm_create(bs, msg, shm_fd);
+		return (0);
+	}
+	if (shm_fd >= 0)
+		close(shm_fd);
+	if (msg->hdr.type == BUS_MSG_NET_PORT_DROPPED) {
+		warnx("session %s: sent NET_PORT_DROPPED, the net VM's alone",
+		    bs->name);
+		return (-1);
+	}
+	bus_session_handle_msg(bs, msg);
+	return (0);
+}
+
+/*
  * Called by wl_event_loop when the bus fd is readable.
  */
 static int
 bus_session_readable(int fd, uint32_t mask, void *data)
 {
 	struct bus_session	*bs = data;
-	struct bus_msg		 msg;
-	int			 rv, shm_fd, i;
+	int			 rv;
 
 	(void)fd;
+	rv = bus_burst(&bs->conn, bus_session_msg, bs);
+	/*
+	 * The reader gives EOF and a broken stream the same answer, but
+	 * they are not the same fault and the mask says which: a peer that
+	 * is gone raises a hangup or an error, and a peer still connected
+	 * and writing bytes that cannot parse raises neither.  Both end the
+	 * session; each says so as itself, because "it went away" and "it
+	 * lost the stream" send whoever reads the log looking in different
+	 * places.  And a peer gone with nothing left to read: a hangup or
+	 * an error is level-triggered, so returning would only be woken
+	 * again to learn the same thing.
+	 */
+	if (rv == -1 ||
+	    (rv == 1 && (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))))
+		return (bus_session_gone(bs, gone_why(mask)));
+	return (0);
+}
 
-	/*
-	 * The fd is nonblocking and a stream owes us a frame in as
-	 * many pieces as it likes; a VM's frame routinely lands as
-	 * header, then payload.  Only bus_conn_recv_nb accumulates
-	 * across wakeups.  A blocking-style reader here read the
-	 * EAGAIN between the pieces as an error and killed the
-	 * session — deterministically, once the host was busy.
-	 * recv_nb also captures an SCM_RIGHTS fd, so SHM_CREATE needs
-	 * nothing special: take it, and close it on any other message.
-	 */
-	/*
-	 * Bounded, because the session is on the other end of it.  A
-	 * guest's cost per message is one write of a header; ours is
-	 * the work the message asks for, a frame's pixel copy included,
-	 * so a guest that never stops sending wins this race by a wide
-	 * margin and the loop never returns — and this is the
-	 * compositor's only thread, so every other session's input and
-	 * drawing stop with it.  The event source is level-triggered,
-	 * so what is left re-fires and every session gets a turn; a cap
-	 * costs nothing but the fairness it buys.
-	 */
-	for (i = 0; i < BUS_SESSION_BURST; i++) {
-		rv = bus_conn_recv_nb(&bs->conn, &msg);
-		if (rv == 1)
-			break;	/* would block */
-		/*
-		 * The reader gives EOF and a broken stream the same
-		 * answer, but they are not the same fault and the mask
-		 * says which: a peer that is gone raises a hangup or an
-		 * error, and a peer still connected and writing bytes
-		 * that cannot parse raises neither.  Both end the
-		 * session; each says so as itself, because "it went
-		 * away" and "it lost the stream" send whoever reads the
-		 * log looking in different places.
-		 */
-		if (rv != 0)
-			return (bus_session_gone(bs, gone_why(mask)));
-		shm_fd = bus_conn_take_fd(&bs->conn);
-		if (msg.hdr.type == BUS_MSG_SHM_CREATE) {
-			handle_shm_create(bs, &msg, shm_fd);
+/* --- the net VM's bus ------------------------------------------------------- */
+
+/*
+ * The net VM's trunk is not a session: no surface, no workspace, no
+ * framebuffer, not on bus_sessions, so no lookup by name and no walk
+ * over the sessions -- a broadcast, a reap, the cleanup's destroy, the
+ * count -- ever reaches it.  It has its own connection and event source;
+ * the monitor hands its bus over the net channel (net_chan.h), and the
+ * rules for what crosses are net_relay's (net_relay.h), apart so a table
+ * can test them.  Its reader is the sessions' (bus_burst).
+ */
+static struct {
+	struct bus_conn		 conn;
+	int			 fd;		/* -1: none */
+	struct wl_event_source	*source;
+	struct net_relay	 relay;
+} trunk = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
+
+static struct wl_event_source	*net_chan_source;
+
+/* A record for the monitor; one it cannot take yet is lost, and the
+ * monitor's deadline turns that into a restart. */
+static void
+net_chan_tell(const struct net_chan_rec *r)
+{
+	if (net_rec_send(privsep_net_fd, r, sizeof(*r), -1) != 0)
+		warnx("net channel: a record for the monitor lost: %s",
+		    strerror(errno));
+}
+
+/* Close the trunk's bus; the VMM halts on the hang-up.  LOST tells the
+ * monitor, which kills the trunk all the same. */
+static void
+trunk_close(const char *why)
+{
+	struct net_chan_rec	r;
+
+	if (trunk.fd == -1)
+		return;
+	if (why != NULL) {
+		warnx("trunk: %s; its bus closed", why);
+		net_relay_lost(&trunk.relay, &r);
+		net_chan_tell(&r);
+	}
+	if (trunk.source != NULL)
+		wl_event_source_remove(trunk.source);
+	trunk.source = NULL;
+	bus_conn_close(&trunk.conn);
+	(void)close(trunk.fd);
+	trunk.fd = -1;
+}
+
+/* One message from the trunk, by net_relay's rules. */
+static int
+trunk_msg(void *arg, struct bus_msg *msg)
+{
+	struct net_chan_rec	r;
+
+	(void)arg;
+	if (net_relay_from_trunk(&trunk.relay, &trunk.conn, msg, &r) != 1)
+		return (-1);
+	net_chan_tell(&r);
+	return (0);
+}
+
+static int
+trunk_readable(int fd, uint32_t mask, void *data)
+{
+	int	rv;
+
+	(void)fd;
+	(void)data;
+	rv = bus_burst(&trunk.conn, trunk_msg, NULL);
+	if (rv == -1)
+		trunk_close("sent what the relay does not take, or went");
+	else if (rv == 1 && (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+		trunk_close(gone_why(mask));
+	return (0);
+}
+
+/*
+ * The monitor's TRUNK: a new trunk's bus, of its generation.  It must be
+ * a stream socket whose end takes no descriptor (net_relay_bus_valid), or
+ * it is closed and LOST said.  Then the handshake's HELLO, without a
+ * wait: the ACK comes through the reader (net_relay_from_trunk).  The
+ * connection is set up first, so its close is always of what it holds.
+ *
+ * What goes to the trunk is bounded by the plan: a HELLO, then at most an
+ * ADD and a DEL a port in flight, as a tag's next ADD waits for its
+ * DROPPED -- under 4 KB, far inside the socket's buffer -- so bus_conn_send's short wait for room never comes.
+ * A record type that could send more must bound itself again.
+ */
+static void
+trunk_open(uint64_t gen, int fd)
+{
+	trunk_close(NULL);
+	net_relay_trunk(&trunk.relay, gen);
+	trunk.fd = fd;
+	bus_conn_init(&trunk.conn, fd, BUS_ROLE_COMPOSITOR);
+	if (!net_relay_bus_valid(fd)) {
+		trunk_close("its bus is not a stream socket that refuses "
+		    "descriptors");
+		return;
+	}
+	if (bus_conn_set_nonblock(&trunk.conn) != 0 ||
+	    bus_conn_hello_send(&trunk.conn) != 0) {
+		trunk_close("its handshake could not start");
+		return;
+	}
+	trunk.source = wl_event_loop_add_fd(
+	    wl_display_get_event_loop(session_dpy), fd, WL_EVENT_READABLE,
+	    trunk_readable, NULL);
+	if (trunk.source == NULL)
+		trunk_close("its bus could not be watched");
+}
+
+/*
+ * The net channel: at most NET_CHAN_BURST records a wakeup, as
+ * the monitor reads it.  TRUNK opens the trunk's bus; ADD and DEL go on
+ * it as NET_PORT_ADD and NET_PORT_DEL, composing nothing; a record not
+ * the monitor's to send is dropped, its descriptor closed.  The channel's
+ * end is the monitor's, and its watchdog ends the compositor.
+ */
+static int
+net_chan_readable(int fd, uint32_t mask, void *data)
+{
+	struct net_chan_rec	 r;
+	struct bus_msg		 out;
+	int			 i, pfd, refused = 0;
+
+	(void)mask;
+	(void)data;
+	for (i = 0; i < NET_CHAN_BURST; i++) {
+		if (net_rec_recv(fd, &r, sizeof(r), &pfd) != 0) {
+			if (errno == EPROTO) {
+				refused++;
+				continue;
+			}
+			/* The monitor's end closed: its watchdog ends us. */
+			if (errno == ENOTCONN) {
+				wl_event_source_remove(net_chan_source);
+				net_chan_source = NULL;
+			}
+			break;
+		}
+		if (!net_chan_comp_valid(&r, pfd)) {
+			refused++;
+			if (pfd != -1)
+				(void)close(pfd);
 			continue;
 		}
-		if (shm_fd >= 0)
-			close(shm_fd);
-		bus_session_handle_msg(bs, &msg);
+		if (r.op == NET_CHAN_TRUNK) {
+			trunk_open(r.gen, pfd);
+			continue;
+		}
+		if (trunk.fd != -1 &&
+		    net_relay_from_mon(&trunk.relay, &r, &out) == 1 &&
+		    bus_conn_send(&trunk.conn, &out) != 0)
+			trunk_close("a port could not be sent");
 	}
-
-	/*
-	 * The peer is gone and there is nothing left to read from it.
-	 * A hangup or an error is level-triggered, so returning here
-	 * would only be woken again to learn the same thing.
-	 */
-	if (rv == 1 && (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
-		return (bus_session_gone(bs, gone_why(mask)));
-
+	if (refused > 0)
+		warnx("net channel: %d records refused", refused);
 	return (0);
 }
 
@@ -2088,6 +2278,19 @@ session_bus_init(struct wl_display *dpy)
 {
 	session_dpy = dpy;
 	wl_list_init(&bus_sessions);
+	/* The monitor's net channel, when there is one (privsep.h). */
+	if (privsep_net_fd >= 0) {
+		net_chan_source = wl_event_loop_add_fd(
+		    wl_display_get_event_loop(dpy), privsep_net_fd,
+		    WL_EVENT_READABLE, net_chan_readable, NULL);
+		/* Unread, it would take the monitor's TRUNK and never
+		 * answer; closed, the monitor starts no trunk. */
+		if (net_chan_source == NULL) {
+			warnx("net channel: cannot watch it: no net trunk");
+			(void)close(privsep_net_fd);
+			privsep_net_fd = -1;
+		}
+	}
 }
 
 /*
@@ -2317,4 +2520,5 @@ session_bus_cleanup(void)
 
 	wl_list_for_each_safe(bs, tmp, &bus_sessions, link)
 		bus_session_destroy(bs);
+	trunk_close(NULL);
 }

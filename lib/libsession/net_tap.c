@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -217,10 +218,31 @@ net_port_policy(void)
 }
 
 /*
- * One port of the net VM (net_tap.h): the VLAN device <lower>.<tag> on
- * the trunk's lower device, the tag's gateway on it, up.  The kernel
- * takes VID 0 and names the device lower.tag in a fresh namespace
+ * A port's device name, <lower>.<tag>: the kernel takes VID 0 and names
+ * the device lower.tag in a fresh namespace
  * (VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD), so the range is checked here.
+ * 0, or -1 with errno.
+ */
+static int
+port_name(char *name, size_t len, const char *lower, uint32_t tag)
+{
+	int	r;
+
+	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX) {
+		errno = EINVAL;
+		return (-1);
+	}
+	r = snprintf(name, len, "%s.%u", lower, tag);
+	if (r < 0 || (size_t)r >= len) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * One port of the net VM (net_tap.h): the VLAN device <lower>.<tag> on
+ * the trunk's lower device, the tag's gateway on it, up.
  */
 int
 net_port_up(int s, const char *lower, uint32_t tag)
@@ -228,18 +250,11 @@ net_port_up(int s, const char *lower, uint32_t tag)
 	struct vlan_ioctl_args	va;
 	struct net_tap		nt;
 	char			name[IFNAMSIZ];
-	int			r, saved;
+	int			saved;
 
-	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX ||
-	    net_tap_plan(tag, &nt) != 0) {
-		errno = EINVAL;
+	if (port_name(name, sizeof(name), lower, tag) != 0)
 		return (-1);
-	}
-	r = snprintf(name, sizeof(name), "%s.%u", lower, tag);
-	if (r < 0 || (size_t)r >= sizeof(name)) {
-		errno = ENAMETOOLONG;
-		return (-1);
-	}
+	(void)net_tap_plan(tag, &nt);	/* a tag in range plans */
 	memset(&va, 0, sizeof(va));
 	va.cmd = ADD_VLAN_CMD;
 	(void)strlcpy(va.device1, lower, sizeof(va.device1));
@@ -250,12 +265,40 @@ net_port_up(int s, const char *lower, uint32_t tag)
 		return (0);
 	/* All or nothing: a half-made port would read as a held tag. */
 	saved = errno;
+	(void)net_port_down(s, lower, tag);
+	errno = saved;
+	return (-1);
+}
+
+/*
+ * A port gone (net_tap.h): its VLAN device removed, which takes its
+ * address, routes and neighbours with it before the ioctl returns.
+ */
+int
+net_port_down(int s, const char *lower, uint32_t tag)
+{
+	struct vlan_ioctl_args	va;
+	char			name[IFNAMSIZ];
+
+	if (port_name(name, sizeof(name), lower, tag) != 0)
+		return (-1);
 	memset(&va, 0, sizeof(va));
 	va.cmd = DEL_VLAN_CMD;
 	(void)strlcpy(va.device1, name, sizeof(va.device1));
-	(void)ioctl(s, SIOCSIFVLAN, &va);
-	errno = saved;
-	return (-1);
+	return (ioctl(s, SIOCSIFVLAN, &va) == -1 ? -1 : 0);
+}
+
+/* Whether the net VM takes an ADD (net_tap.h). */
+int
+net_port_add_valid(uint64_t tag, uint64_t addr, uint64_t held,
+    uint64_t maxtag)
+{
+	struct net_tap	nt;
+
+	return (maxtag <= sizeof(held) * CHAR_BIT &&
+	    tag >= BUS_NET_TAG_MIN && tag <= maxtag &&
+	    (held & 1ULL << (tag - 1)) == 0 &&
+	    net_tap_plan((uint32_t)tag, &nt) == 0 && addr == nt.guest_addr);
 }
 
 void

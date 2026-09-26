@@ -525,7 +525,7 @@ dev_start(int rcvbuf)
 	if (rcvbuf > 0 &&
 	    setsockopt(sv[0], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) != 0)
 		err(1, "SO_RCVBUF");
-	if (vnet_start(&vm, sv[1], 0) != 0)
+	if (vnet_start(&vm, sv[1], 0, 0) != 0)
 		errx(1, "vnet_start");
 	vmm_halt = 0;
 	dev_fd = sv[1];
@@ -560,11 +560,11 @@ test_start(void)
 {
 	int	pfd[2], sv[2], nul;
 
-	CHECK(vnet_start(&vm, -1, 0) == -1, "start: refuses a negative fd");
-	CHECK(vnet_start(&vm, 999, 0) == -1, "start: refuses a closed fd");
+	CHECK(vnet_start(&vm, -1, 0, 0) == -1, "start: refuses a negative fd");
+	CHECK(vnet_start(&vm, 999, 0, 0) == -1, "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	CHECK(vnet_start(&vm, pfd[1], 0) == -1,
+	CHECK(vnet_start(&vm, pfd[1], 0, 0) == -1,
 	    "start: refuses a pipe, a tap has frame boundaries");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
@@ -578,7 +578,7 @@ test_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vnet_start(&vm, sv[1], 0) == 0, "start: takes a socketpair end");
+	CHECK(vnet_start(&vm, sv[1], 0, 0) == 0, "start: takes a socketpair end");
 	CHECK((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
 	    "start: the tap is non-blocking and closed on exec");
@@ -1872,7 +1872,7 @@ real_tap(void)
 	if (bind(ps, (struct sockaddr *)&sll, sizeof(sll)) != 0)
 		err(1, "tap: bind");
 
-	if (vnet_start(&vm, fd, 0) != 0)
+	if (vnet_start(&vm, fd, 0, 0) != 0)
 		errx(1, "tap: vnet_start");
 	driver_up();
 
@@ -1987,7 +1987,7 @@ trunk_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	if (vnet_start(&vm, sv[1], 1) != 0)
+	if (vnet_start(&vm, sv[1], 1, 0) != 0)
 		errx(1, "vnet_start -T");
 	vmm_halt = 0;
 	dev_fd = sv[1];
@@ -2117,13 +2117,13 @@ test_trunk_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, st) != 0)
 		err(1, "socketpair");
-	CHECK(vnet_start(&vm, st[1], 1) == -1,
+	CHECK(vnet_start(&vm, st[1], 1, 0) == -1,
 	    "trunk: refuses a stream control socket");
 	(void)close(st[0]);
 	(void)close(st[1]);
 	if (net_switch_pair(sv) != 0)
 		err(1, "net_switch_pair");
-	CHECK(vnet_start(&vm, sv[1], 1) == -1,
+	CHECK(vnet_start(&vm, sv[1], 1, 0) == -1,
 	    "trunk: refuses a control socket that takes no descriptors");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -2132,7 +2132,7 @@ test_trunk_start(void)
 	i = 1;
 	if (setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &i, sizeof(i)) != 0)
 		err(1, "SO_PASSCRED");
-	CHECK(vnet_start(&vm, sv[1], 1) == -1,
+	CHECK(vnet_start(&vm, sv[1], 1, 0) == -1,
 	    "trunk: refuses a control socket that takes credentials");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -2467,6 +2467,46 @@ test_trunk_reset(void)
 
 /* --- main ----------------------------------------------------------------- */
 
+/*
+ * The MAC a device gets (vnet_mac_plan): a planned address behind 02:00
+ * -- tags 1 and 32, as the switch plans them, and a nat guest's uid
+ * index -- each its own; with no plan, the one client MAC; the trunk its
+ * own; no plan equal to either.  The plan is net_tap_plan's: the block
+ * 100.64.0.0/10, a /30 an index, the guest its .2.
+ */
+static void
+test_mac_plan(void)
+{
+	static const uint32_t	 idx[] = { 1, 32, 500001 };
+	uint8_t			 mac[4][VNET_CFG_MAC_LEN], none[VNET_CFG_MAC_LEN];
+	uint8_t			 trunk[VNET_CFG_MAC_LEN];
+	uint32_t		 a;
+	size_t			 i, j;
+	int			 ok = 1;
+
+	for (i = 0; i < 3; i++) {
+		a = 0x64400000U + idx[i] * 4 + 2;
+		vnet_mac_plan(a, 0, mac[i]);
+		ok = ok && mac[i][0] == 0x02 && mac[i][1] == 0x00 &&
+		    mac[i][2] == a >> 24 && mac[i][3] == (a >> 16 & 0xff) &&
+		    mac[i][4] == (a >> 8 & 0xff) && mac[i][5] == (a & 0xff);
+	}
+	CHECK(ok, "mac: a planned address behind 02:00, octet for octet");
+	vnet_mac_plan(0, 0, none);
+	vnet_mac_plan(0x64400006U, 1, trunk);
+	CHECK(memcmp(none, "\x02\x00\x00\x00\x00\x02", 6) == 0 &&
+	    memcmp(trunk, "\x02\x00\x00\x00\x00\x01", 6) == 0,
+	    "mac: no plan: the client MAC; the trunk: its own, plan or not");
+	memcpy(mac[3], none, sizeof(none));
+	for (i = 0; i < 4; i++) {
+		ok = ok && memcmp(mac[i], trunk, sizeof(trunk)) != 0;
+		for (j = i + 1; j < 4; j++)
+			ok = ok && memcmp(mac[i], mac[j], sizeof(none)) != 0;
+	}
+	CHECK(ok, "mac: tags 1 and 32, a nat index, none: all distinct, "
+	    "none the trunk's");
+}
+
 int
 main(void)
 {
@@ -2500,6 +2540,7 @@ main(void)
 	vm.ram = base + page;
 	vm.ram_size = RAM_SIZE;
 
+	test_mac_plan();
 	test_start();
 	test_probe();
 	test_negotiate();
