@@ -168,6 +168,18 @@ lock_hide_normal(void)
 	bar_lock_hide();
 	wlr_scene_node_set_enabled(&lock_tree->node, true);
 
+	/*
+	 * An open menu's grab goes first.  Under it wlroots keeps the
+	 * keyboard on the menu whatever focus is set below
+	 * (xdg_keyboard_grab_enter/clear_focus do nothing), so every key
+	 * typed at the lock, the password too, went to the menu.  Ending
+	 * the pointer grab ends the menu's keyboard and touch grabs with
+	 * it and tells the menu it is done (xdg_popup_grab_end); the
+	 * keyboard's own is ended for a grab that has no pointer half.
+	 */
+	wlr_seat_pointer_end_grab(seat);
+	wlr_seat_keyboard_end_grab(seat);
+
 	end_interactive();
 	deactivate_constraint();
 	deactivate_kb_shortcuts_inhibitor();

@@ -16,7 +16,8 @@
 #
 
 # test_dom0_lock.sh -- the dom0's own lock screen, headless: nothing the
-# pointer does while it is up reaches a window behind it.
+# pointer or the keyboard does while it is up reaches a window behind it,
+# or that window's menu.
 #
 # The dom0 build locks with no client: MOD+Shift+Delete raises the
 # compositor's own prompt.  Its pointer focus stayed on the window the
@@ -25,13 +26,16 @@
 #
 # The window draws its own cursor, magenta, and asks for it again once
 # the lock is up: a window that kept the pointer could draw over the
-# lock until the pointer moved.
+# lock until the pointer moved.  It has a menu open when the lock comes
+# up, which the lock must end, as any grab on the seat.
 #
 # There is no lock client here to hear the click, so "the window heard
 # nothing" is a bounded wait after the injector returned: the window is
 # sent its events in the dispatch that handles the injector's request,
 # before the injector's round trip returns.  The same click and wheel
-# reaching the window before the lock prove they are sent at all.
+# reaching the window before the lock prove they are sent at all; the
+# injector's own success and a compositor still answering afterwards
+# prove the one under the lock was, and killed nothing.
 #
 # Usage: sh test_dom0_lock.sh <path/to/wl_testapp>
 # Unlocking needs the root monitor (privsep_screen_verify), so this
@@ -42,15 +46,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/bits_src.sh"
 
-PLAN=7
+PLAN=9
 TESTAPP=${1:?usage: test_dom0_lock.sh <wl_testapp>}
 WLRCTL="$(command -v wlrctl 2>/dev/null || true)"
 WTYPE="$(command -v wtype 2>/dev/null || true)"
 GRIM="$(command -v grim 2>/dev/null || true)"
 PPM_REGION="$(dirname "$TESTAPP")/ppm_region"
 
-[ -x "$MUSL_DOM0_WL" ] ||
-    skip "no musl dom0 swm-wl (sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+_why=$(musl_dom0_why)
+[ -z "$_why" ] || skip "$_why"
 [ -n "$WLRCTL" ] && [ -n "$WTYPE" ] && [ -n "$GRIM" ] && [ -x "$TESTAPP" ] &&
     [ -x "$PPM_REGION" ] ||
     skip "wlrctl, wtype, grim, wl_testapp or ppm_region not available"
@@ -103,6 +107,8 @@ if [ -z "$SOCK" ]; then
 	fail "a scroll under the dom0 lock stays off the window"
 	fail "the window's own cursor is drawn over it"
 	fail "under the dom0 lock, no window's cursor is drawn"
+	fail "the dom0 lock ends the window's menu"
+	fail "a key under the dom0 lock reaches neither menu nor window"
 	tally_done
 fi
 
@@ -111,9 +117,45 @@ wenv() {
 	    "$@" 2>> "$WORK/wm.log"
 }
 
+# leg_spawn <runtime dir> <display> <command...>, for "&" only: it
+# execs, so $! is the command itself and cleanup stops what it means
+# to, not a subshell that would leave the command running.
+leg_spawn() {
+	_ls_dir="$1"; _ls_sock="$2"; shift 2
+	exec env -u DISPLAY WAYLAND_DISPLAY="$_ls_sock" \
+	    XDG_RUNTIME_DIR="$_ls_dir" "$@" 2>> "$_ls_dir/wm.log"
+}
+# Does the compositor still answer, with no crash in its log?  A crash on
+# the event would pass a "nothing reached the window" assert by itself.
+answers() {
+	wenv "$GRIM" -t ppm "$WORK/alive.ppm" &&
+	    ! grep -qE 'Assertion|Segmentation|Aborted' "$WORK/wm.log"
+}
+
+# stays_off <what> <pattern> <injector...>: the injector succeeds, the
+# window hears nothing matching pattern, and the compositor answers.
+stays_off() {
+	_so_what="$1"; _so_pat="$2"; shift 2
+	_so_n=$(lines_matching "$WORK/app.log" "$_so_pat")
+	_so_sent=0
+	if wenv "$@"; then
+		_so_sent=1
+	fi
+	if [ "$_so_sent" -eq 1 ] &&
+	    ! wait_lines_above "$WORK/app.log" "$_so_pat" "$_so_n" 10 &&
+	    answers; then
+		pass "$_so_what"
+	else
+		echo "    sent=$_so_sent heard: $_so_n ->" \
+		    "$(lines_matching "$WORK/app.log" "$_so_pat")"
+		tail -3 "$WORK/wm.log" | sed 's/^/    /'
+		fail "$_so_what"
+	fi
+}
+
 mkfifo "$WORK/cmd"
 exec 6<> "$WORK/cmd"
-wenv "$TESTAPP" -t behind -c 336699 -C ff00ff -d 60000 \
+leg_spawn "$WORK" "$SOCK" "$TESTAPP" -t behind -c 336699 -C ff00ff -d 60000 \
     < "$WORK/cmd" > "$WORK/app.log" &
 APP_PID=$!
 wait_lines_above "$WORK/app.log" '^FOCUS_IN' 0 50 || true
@@ -156,6 +198,10 @@ else
 	fail "a scroll reaches the window before the lock"
 fi
 
+# A menu open when the lock comes up: its grab would keep the seat.
+echo popup >&6
+wait_lines_above "$WORK/app.log" '^POPUP_MAPPED' 0 50 || true
+
 # The lock takes the keyboard from the window: its FOCUS_OUT is the
 # lock coming up.  The pointer does not move from here.
 _f=$(lines_matching "$WORK/app.log" '^FOCUS_OUT')
@@ -165,6 +211,13 @@ if wait_lines_above "$WORK/app.log" '^FOCUS_OUT' "$_f" 50; then
 else
 	tail -4 "$WORK/wm.log" | sed 's/^/    /'
 	fail "MOD+Shift+Delete raises the dom0 lock"
+fi
+if grep -q '^POPUP_MAPPED' "$WORK/app.log" &&
+    wait_lines_above "$WORK/app.log" '^POPUP_DONE' 0 50; then
+	pass "the dom0 lock ends the window's menu"
+else
+	grep -v COMMITTED "$WORK/app.log" | sed 's/^/    /' | tail -4
+	fail "the dom0 lock ends the window's menu"
 fi
 
 echo cursor >&6
@@ -200,21 +253,11 @@ else
 	fail "under the dom0 lock, no window's cursor is drawn"
 fi
 
-_b=$(lines_matching "$WORK/app.log" '^BUTTON ')
-wenv "$WLRCTL" pointer click left || true
-if wait_lines_above "$WORK/app.log" '^BUTTON ' "$_b" 10; then
-	echo "    window buttons: $_b -> $(lines_matching "$WORK/app.log" '^BUTTON ')"
-	fail "a click under the dom0 lock stays off the window"
-else
-	pass "a click under the dom0 lock stays off the window"
-fi
-_a=$(lines_matching "$WORK/app.log" '^AXIS ')
-wenv "$WLRCTL" pointer scroll 5 0 || true
-if wait_lines_above "$WORK/app.log" '^AXIS ' "$_a" 10; then
-	echo "    window axes: $_a -> $(lines_matching "$WORK/app.log" '^AXIS ')"
-	fail "a scroll under the dom0 lock stays off the window"
-else
-	pass "a scroll under the dom0 lock stays off the window"
-fi
+stays_off "a key under the dom0 lock reaches neither menu nor window" \
+    '^KEY press' "$WTYPE" -k x
+stays_off "a click under the dom0 lock stays off the window" \
+    '^BUTTON ' "$WLRCTL" pointer click left
+stays_off "a scroll under the dom0 lock stays off the window" \
+    '^AXIS ' "$WLRCTL" pointer scroll 5 0
 
 tally_done

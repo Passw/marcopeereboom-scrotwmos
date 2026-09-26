@@ -25,7 +25,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 
-PLAN=64
+PLAN=69
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -54,7 +54,38 @@ cleanup() {
 		kill "$WM_PID" 2>/dev/null || true
 		wait "$WM_PID" 2>/dev/null || true
 	fi
+	leg_stop $LEG_PIDS
+	# shellcheck disable=SC2086
+	[ -z "$LEG_DIRS" ] || rm -rf $LEG_DIRS
 	rm -rf "$WORKDIR"
+}
+
+# What a numbered leg starts beside the main compositor: registered,
+# so an early exit (set -e, a signal) takes it down too, and dropped
+# when the leg stops it, so no pid is killed after it could be reused.
+LEG_PIDS=""
+LEG_DIRS=""
+leg_started() {
+	LEG_PIDS="$LEG_PIDS $*"
+}
+leg_dir() {
+	LEG_DIRS="$LEG_DIRS $1"
+}
+leg_stop() {
+	for _lp in "$@"; do
+		[ -n "$_lp" ] || continue
+		kill "$_lp" 2>/dev/null || true
+		wait "$_lp" 2>/dev/null || true
+		LEG_PIDS=$(echo " $LEG_PIDS " | sed "s/ $_lp / /; s/^ *//; s/ *$//")
+	done
+}
+# leg_spawn <runtime dir> <display> <command...>, for "&" only: it
+# execs, so $! is the command itself and leg_stop stops what it means
+# to, not a subshell that would leave the command running.
+leg_spawn() {
+	_ls_dir="$1"; _ls_sock="$2"; shift 2
+	exec env -u DISPLAY WAYLAND_DISPLAY="$_ls_sock" \
+	    XDG_RUNTIME_DIR="$_ls_dir" "$@" 2>> "$_ls_dir/wm.log"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
@@ -967,6 +998,7 @@ echo ""
 echo "--- test 9h: a locker that unlocks leaves the compositor running ---"
 
 UWORK=$(mktemp -d /tmp/swmunlk.XXXXXX)
+leg_dir "$UWORK"
 cat > "$UWORK/swm.conf" <<EOF2
 modkey			= Mod1
 bar_enabled		= 0
@@ -977,6 +1009,7 @@ WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 XDG_RUNTIME_DIR="$UWORK" \
 "$SWM_WL" -f "$UWORK/swm.conf" > "$UWORK/wm.log" 2>&1 &
 UWM=$!
+leg_started "$UWM"
 USOCK=""
 wait_for_log "$UWORK/wm.log" 'Running on Wayland display' 100 &&
     USOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
@@ -1014,8 +1047,7 @@ else
 		fail "the compositor outlives a clean unlock"
 	fi
 fi
-kill "$UWM" 2> /dev/null || true
-wait "$UWM" 2> /dev/null || true
+leg_stop "$UWM"
 rm -rf "$UWORK"
 
 # ── Test 9i: a click behind the lock stays behind the lock ──────────
@@ -1037,6 +1069,7 @@ if [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$LOCK_CLIENT" ]; then
 	skip_note "need wlrctl, wl_testapp and wl_lock_client" 6
 else
 	PWORK=$(mktemp -d /tmp/swmptr.XXXXXX)
+	leg_dir "$PWORK"
 	cat > "$PWORK/swm.conf" <<EOF2
 modkey			= Mod1
 bar_enabled		= 0
@@ -1049,6 +1082,7 @@ EOF2
 	XDG_RUNTIME_DIR="$PWORK" \
 	"$SWM_WL" -f "$PWORK/swm.conf" > "$PWORK/wm.log" 2>&1 &
 	PWM=$!
+	leg_started "$PWM"
 	PAPP=""
 	PLOCK=""
 	penv() {
@@ -1069,9 +1103,11 @@ EOF2
 		fail "a scroll while locked reaches the lock, not the window"
 		fail "after the unlock a click reaches the window, unmoved"
 	else
-		penv "$TESTAPP" -t behind -c 336699 -d 60000 \
+		leg_spawn "$PWORK" "$PSOCK" \
+		    "$TESTAPP" -t behind -c 336699 -d 60000 \
 		    > "$PWORK/app.log" &
 		PAPP=$!
+		leg_started "$PAPP"
 		wait_for_log "$PWORK/app.log" '^MAPPED' 50 || true
 
 		# Into a corner, then onto the window's middle, once.
@@ -1096,8 +1132,10 @@ EOF2
 		fi
 
 		# The pointer does not move from here to the unlock.
-		penv "$LOCK_CLIENT" -u -d 8000 > "$PWORK/lock.log" &
+		leg_spawn "$PWORK" "$PSOCK" \
+		    "$LOCK_CLIENT" -u -d 8000 > "$PWORK/lock.log" &
 		PLOCK=$!
+		leg_started "$PLOCK"
 		if wait_for_log "$PWORK/lock.log" '^LOCKED' 100; then
 			pass "the session locks with the pointer still"
 		else
@@ -1161,13 +1199,133 @@ EOF2
 			fail "after the unlock a click reaches the window, unmoved"
 		fi
 	fi
-	[ -n "$PLOCK" ] && { kill "$PLOCK" 2> /dev/null || true
-	    wait "$PLOCK" 2> /dev/null || true; }
-	[ -n "$PAPP" ] && { kill "$PAPP" 2> /dev/null || true
-	    wait "$PAPP" 2> /dev/null || true; }
-	kill "$PWM" 2> /dev/null || true
-	wait "$PWM" 2> /dev/null || true
+	leg_stop "$PLOCK" "$PAPP" "$PWM"
 	rm -rf "$PWORK"
+fi
+
+# ── Test 9j: a menu open when the lock comes up gives up the seat ────
+#
+# An open menu grabs the seat, and under that grab wlroots keeps the
+# keyboard on the menu whatever the compositor says: clearing focus,
+# entering the lock surface, both are ignored by design.  A menu left
+# open when the screen locked kept every key typed at the lock screen,
+# the password included, and the lock surface never got the pointer.
+# The lock has to end the grab: the menu is told it is done, the keys
+# go to the lock screen, and the pointer with them.
+echo ""
+echo "--- test 9j: a menu open when the lock comes up gives up the seat ---"
+
+if [ -z "$WLRCTL" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ] ||
+    [ ! -x "$LOCK_CLIENT" ]; then
+	skip_note "need wlrctl, wtype, wl_testapp and wl_lock_client" 5
+else
+	MWORK=$(mktemp -d /tmp/swmmenu.XXXXXX)
+	leg_dir "$MWORK"
+	cat > "$MWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$MWORK" \
+	"$SWM_WL" -f "$MWORK/swm.conf" > "$MWORK/wm.log" 2>&1 &
+	MWM=$!
+	leg_started "$MWM"
+	MAPP=""
+	MLOCK=""
+	menv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$MSOCK" \
+		    XDG_RUNTIME_DIR="$MWORK" "$@" 2>> "$MWORK/wm.log"
+	}
+	MSOCK=""
+	wait_for_log "$MWORK/wm.log" 'Running on Wayland display' 100 &&
+	    MSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$MWORK/wm.log" | head -1)
+	if [ -z "$MSOCK" ] || [ ! -S "$MWORK/$MSOCK" ]; then
+		tail -5 "$MWORK/wm.log" | sed 's/^/    /'
+		fail "an open menu holds the keyboard before the lock"
+		fail "the session locks with the menu open"
+		fail "the lock ends the menu's grab"
+		fail "a key typed at the lock reaches the lock, not the menu"
+		fail "the lock surface gets the pointer with a menu open"
+	else
+		mkfifo "$MWORK/cmd"
+		exec 7<> "$MWORK/cmd"
+		leg_spawn "$MWORK" "$MSOCK" \
+		    "$TESTAPP" -t menu -c 336699 -d 60000 \
+		    < "$MWORK/cmd" > "$MWORK/app.log" &
+		MAPP=$!
+		leg_started "$MAPP"
+		wait_for_log "$MWORK/app.log" '^FOCUS_IN' 50 || true
+		menv "$WLRCTL" pointer move -9000 -9000 || true
+		menv "$WLRCTL" pointer move 640 400 || true
+		menv "$WLRCTL" pointer click left || true
+		wait_for_log "$MWORK/app.log" '^BUTTON' 50 || true
+		echo popup >&7
+		wait_for_log "$MWORK/app.log" '^POPUP_MAPPED' 50 || true
+
+		_k=$(lines_matching "$MWORK/app.log" '^KEY press')
+		menv "$WTYPE" -k x || true
+		if grep -q '^POPUP_MAPPED' "$MWORK/app.log" &&
+		    wait_lines_above "$MWORK/app.log" '^KEY press' "$_k" 50; then
+			pass "an open menu holds the keyboard before the lock"
+		else
+			grep -v COMMITTED "$MWORK/app.log" | sed 's/^/    /' |
+			    tail -6
+			fail "an open menu holds the keyboard before the lock"
+		fi
+
+		leg_spawn "$MWORK" "$MSOCK" \
+		    "$LOCK_CLIENT" -d 8000 > "$MWORK/lock.log" &
+		MLOCK=$!
+		leg_started "$MLOCK"
+		if wait_for_log "$MWORK/lock.log" '^LOCKED' 100; then
+			pass "the session locks with the menu open"
+		else
+			fail "the session locks with the menu open"
+		fi
+		if wait_for_log "$MWORK/app.log" '^POPUP_DONE' 50; then
+			pass "the lock ends the menu's grab"
+		else
+			fail "the lock ends the menu's grab"
+		fi
+
+		# Either the lock screen hears the key or the menu does.
+		_k=$(lines_matching "$MWORK/app.log" '^KEY press')
+		_l=$(lines_matching "$MWORK/lock.log" '^KEY ')
+		menv "$WTYPE" -k y || true
+		_i=0
+		while [ "$_i" -lt 50 ]; do
+			[ "$(lines_matching "$MWORK/lock.log" '^KEY ')" -gt \
+			    "$_l" ] && break
+			[ "$(lines_matching "$MWORK/app.log" '^KEY press')" \
+			    -gt "$_k" ] && break
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		if [ "$(lines_matching "$MWORK/app.log" '^KEY press')" \
+		    -eq "$_k" ] &&
+		    [ "$(lines_matching "$MWORK/lock.log" '^KEY ')" -gt "$_l" ]
+		then
+			pass "a key typed at the lock reaches the lock, not the menu"
+		else
+			echo "    menu keys: $_k -> $(lines_matching \
+			    "$MWORK/app.log" '^KEY press'), lock keys: $_l ->" \
+			    "$(lines_matching "$MWORK/lock.log" '^KEY ')"
+			fail "a key typed at the lock reaches the lock, not the menu"
+		fi
+		if wait_for_log "$MWORK/lock.log" '^PTR_ENTER' 50; then
+			pass "the lock surface gets the pointer with a menu open"
+		else
+			fail "the lock surface gets the pointer with a menu open"
+		fi
+		exec 7>&-
+	fi
+	leg_stop "$MLOCK" "$MAPP" "$MWM"
+	rm -rf "$MWORK"
 fi
 
 # ── Test 9k: the lock draws no window's cursor ──────────────────────
@@ -1185,8 +1343,9 @@ if [ -z "$WLRCTL" ] || [ -z "$GRIM" ] || [ ! -x "$TESTAPP" ] ||
     [ ! -x "$LOCK_CLIENT" ] || [ ! -x "$PPM_REGION" ]; then
 	skip_note "need wlrctl, grim, ppm_region, wl_testapp, wl_lock_client" 2
 else
-	CWORK=$(mktemp -d /tmp/swmcur.XXXXXX)
-	cat > "$CWORK/swm.conf" <<EOF2
+	KWORK=$(mktemp -d /tmp/swmcur.XXXXXX)
+	leg_dir "$KWORK"
+	cat > "$KWORK/swm.conf" <<EOF2
 modkey			= Mod1
 bar_enabled		= 0
 session_default		= host
@@ -1195,40 +1354,43 @@ wayland_output_height	= 800
 EOF2
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
-	XDG_RUNTIME_DIR="$CWORK" \
-	"$SWM_WL" -f "$CWORK/swm.conf" > "$CWORK/wm.log" 2>&1 &
-	CWM=$!
-	CAPP=""
-	CLOCK=""
-	cenv() {
-		env -u DISPLAY WAYLAND_DISPLAY="$CSOCK" \
-		    XDG_RUNTIME_DIR="$CWORK" "$@" 2>> "$CWORK/wm.log"
+	XDG_RUNTIME_DIR="$KWORK" \
+	"$SWM_WL" -f "$KWORK/swm.conf" > "$KWORK/wm.log" 2>&1 &
+	KWM=$!
+	leg_started "$KWM"
+	KAPP=""
+	KLOCK=""
+	kenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$KSOCK" \
+		    XDG_RUNTIME_DIR="$KWORK" "$@" 2>> "$KWORK/wm.log"
 	}
-	CSOCK=""
-	wait_for_log "$CWORK/wm.log" 'Running on Wayland display' 100 &&
-	    CSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$CWORK/wm.log" | head -1)
-	if [ -z "$CSOCK" ] || [ ! -S "$CWORK/$CSOCK" ]; then
+	KSOCK=""
+	wait_for_log "$KWORK/wm.log" 'Running on Wayland display' 100 &&
+	    KSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$KWORK/wm.log" | head -1)
+	if [ -z "$KSOCK" ] || [ ! -S "$KWORK/$KSOCK" ]; then
 		fail "a window's own cursor is drawn over it"
 		fail "under the lock, no window's cursor is drawn"
 	else
-		mkfifo "$CWORK/cmd"
-		exec 6<> "$CWORK/cmd"
-		cenv "$TESTAPP" -t cur -c 336699 -C ff00ff -d 60000 \
-		    < "$CWORK/cmd" > "$CWORK/app.log" &
-		CAPP=$!
-		wait_for_log "$CWORK/app.log" '^FOCUS_IN' 50 || true
-		cenv "$WLRCTL" pointer move -9000 -9000 || true
-		cenv "$WLRCTL" pointer move 640 400 || true
-		wait_for_log "$CWORK/app.log" '^POINTER_ENTER' 50 || true
+		mkfifo "$KWORK/cmd"
+		exec 6<> "$KWORK/cmd"
+		leg_spawn "$KWORK" "$KSOCK" \
+		    "$TESTAPP" -t cur -c 336699 -C ff00ff -d 60000 \
+		    < "$KWORK/cmd" > "$KWORK/app.log" &
+		KAPP=$!
+		leg_started "$KAPP"
+		wait_for_log "$KWORK/app.log" '^FOCUS_IN' 50 || true
+		kenv "$WLRCTL" pointer move -9000 -9000 || true
+		kenv "$WLRCTL" pointer move 640 400 || true
+		wait_for_log "$KWORK/app.log" '^POINTER_ENTER' 50 || true
 
 		# The cursor's hotspot is its top left: the square is below
 		# and to the right of the pointer.
 		_seen=0
 		_i=0
 		while [ "$_i" -lt 30 ]; do
-			cenv "$GRIM" -c -t ppm "$CWORK/before.ppm" || true
-			"$PPM_REGION" -c ff00ff "$CWORK/before.ppm" \
+			kenv "$GRIM" -c -t ppm "$KWORK/before.ppm" || true
+			"$PPM_REGION" -c ff00ff "$KWORK/before.ppm" \
 			    644 404 660 420 90 > /dev/null 2>&1 &&
 			    _seen=1 && break
 			_i=$((_i + 1))
@@ -1240,23 +1402,25 @@ EOF2
 			fail "a window's own cursor is drawn over it"
 		fi
 
-		cenv "$LOCK_CLIENT" -d 8000 > "$CWORK/lock.log" &
-		CLOCK=$!
-		wait_for_log "$CWORK/lock.log" '^LOCKED' 100 || true
+		leg_spawn "$KWORK" "$KSOCK" \
+		    "$LOCK_CLIENT" -d 8000 > "$KWORK/lock.log" &
+		KLOCK=$!
+		leg_started "$KLOCK"
+		wait_for_log "$KWORK/lock.log" '^LOCKED' 100 || true
 		echo cursor >&6
-		wait_for_log "$CWORK/app.log" '^OK cursor' 50 || true
+		wait_for_log "$KWORK/app.log" '^OK cursor' 50 || true
 		# The lock surface's own pixels are there: then the shot
 		# shows what the lock shows.
 		_gone=0
 		_i=0
 		while [ "$_i" -lt 30 ]; do
-			cenv "$GRIM" -c -t ppm "$CWORK/after.ppm" || true
-			if "$PPM_REGION" -c 202040 "$CWORK/after.ppm" \
+			kenv "$GRIM" -c -t ppm "$KWORK/after.ppm" || true
+			if "$PPM_REGION" -c 202040 "$KWORK/after.ppm" \
 			    100 100 200 200 90 > /dev/null 2>&1; then
 				# Exit 1 is "outside": under 1% magenta.  In
 				# a test, so set -e lets it fail; elif reads
 				# its status.
-				if "$PPM_REGION" -c ff00ff "$CWORK/after.ppm" \
+				if "$PPM_REGION" -c ff00ff "$KWORK/after.ppm" \
 				    644 404 660 420 1 > /dev/null 2>&1; then
 					:
 				elif [ $? -eq 1 ]; then
@@ -1267,24 +1431,19 @@ EOF2
 			_i=$((_i + 1))
 			sleep 0.1
 		done
-		if grep -q '^LOCKED' "$CWORK/lock.log" &&
-		    grep -q '^OK cursor' "$CWORK/app.log" &&
+		if grep -q '^LOCKED' "$KWORK/lock.log" &&
+		    grep -q '^OK cursor' "$KWORK/app.log" &&
 		    [ "$_gone" -eq 1 ]; then
 			pass "under the lock, no window's cursor is drawn"
 		else
-			"$PPM_REGION" -c ff00ff "$CWORK/after.ppm" \
+			"$PPM_REGION" -c ff00ff "$KWORK/after.ppm" \
 			    644 404 660 420 2>&1 | sed 's/^/    /'
 			fail "under the lock, no window's cursor is drawn"
 		fi
 		exec 6>&-
 	fi
-	[ -n "$CLOCK" ] && { kill "$CLOCK" 2> /dev/null || true
-	    wait "$CLOCK" 2> /dev/null || true; }
-	[ -n "$CAPP" ] && { kill "$CAPP" 2> /dev/null || true
-	    wait "$CAPP" 2> /dev/null || true; }
-	kill "$CWM" 2> /dev/null || true
-	wait "$CWM" 2> /dev/null || true
-	rm -rf "$CWORK"
+	leg_stop "$KLOCK" "$KAPP" "$KWM"
+	rm -rf "$KWORK"
 fi
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────

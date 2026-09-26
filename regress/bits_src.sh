@@ -25,11 +25,16 @@ _bs_home=$HOME
 [ -n "${SUDO_USER:-}" ] && _bs_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 MUSL_DOM0_WL=${MUSLROOT:-$_bs_home/musl-dev}/muslbuild/bin/swm-wl/dom0/swm-wl
 
-# bits_src_why <dir> <base>: stage bits.sh's inputs for base (dom0|byol)
-# under dir.  Prints why it failed, or nothing.  The musl binary must be
-# fully static (the desert has no ld-musl) and no older than the sources
-# it is built from, or the install would prove old code.
-bits_src_why() {
+# musl_dom0_why: why the musl dom0 swm-wl cannot be used, or nothing.
+# It must be there, fully static (the desert has no ld-musl), and no
+# older than the sources it is built from, or a test of it would prove
+# old code.
+musl_dom0_why() {
+	if [ ! -x "$MUSL_DOM0_WL" ]; then
+		echo "no musl dom0 swm-wl" \
+		    "(sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+		return
+	fi
 	_bs_ni=$(readelf -l "$MUSL_DOM0_WL" 2>/dev/null | grep -c INTERP)
 	_bs_nn=$(readelf -d "$MUSL_DOM0_WL" 2>/dev/null | grep -c NEEDED)
 	if [ "$_bs_ni" != 0 ] || [ "$_bs_nn" != 0 ]; then
@@ -43,6 +48,15 @@ bits_src_why() {
 	if [ -n "$_bs_stale" ]; then
 		echo "the musl dom0 swm-wl is older than $_bs_stale" \
 		    "(sudo sh scripts/appliance/mk-musl-swmwl.sh)"
+	fi
+}
+
+# bits_src_why <dir> <base>: stage bits.sh's inputs for base (dom0|byol)
+# under dir.  Prints why it failed, or nothing.
+bits_src_why() {
+	_bs_why=$(musl_dom0_why)
+	if [ -n "$_bs_why" ]; then
+		echo "$_bs_why"
 		return
 	fi
 	# What bits.sh reads: its preflight, its tar list and start-swm.
