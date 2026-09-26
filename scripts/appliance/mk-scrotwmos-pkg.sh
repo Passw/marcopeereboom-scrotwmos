@@ -74,7 +74,8 @@ _nn=$(readelf -d "$VMM" 2>/dev/null | grep -c NEEDED || true)
 # /usr/local, above /usr/local/bin/swm-wl.  kernel-verify.sh is the marker
 # the walk looks for; the dom0 has no shell to run it.
 KBUILD=${BUILDDIR:-$REPO/build}/kernel
-GUEST=$(awk '$1 == "guest-std" { print $4; exit }' "$KBUILD/index" 2>/dev/null)
+GUEST=$(awk '$1 == "guest-std" { print $4; exit }' "$KBUILD/index" 2>/dev/null ||
+    :)
 [ -n "$GUEST" ] && [ -f "$KBUILD/$GUEST" ] ||
     { echo "mk-scrotwmos-pkg: no guest-std blob in $KBUILD (make kernel)" >&2; exit 1; }
 
