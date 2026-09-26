@@ -21,7 +21,9 @@
  * rule allows one syscall, either whatever its arguments, or only
  * when one argument equals a value — the shape ioctl needs, where
  * the request is the whole story.  Everything not allowed gets the
- * deny action.  Requires NO_NEW_PRIVS, set by the caller.
+ * deny action.  One denylist, the other way round: the appliance's
+ * compositor, which may do anything but exec.  Requires NO_NEW_PRIVS,
+ * set by the caller.
  */
 
 #ifndef _SESSION_SECCOMP_H_
@@ -60,6 +62,8 @@ struct seccomp_rule {
 
 /* A plain allowlist of syscall numbers. */
 int	seccomp_install(const int *allowlist, int nrules, uint32_t deny);
+/* A plain denylist: these get deny, everything else is allowed. */
+int	seccomp_install_deny(const int *denylist, int nrules, uint32_t deny);
 /* Rules, argument matches included. */
 int	seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
 	    uint32_t deny);

@@ -26,7 +26,13 @@
  * list over the cap, an empty one and an argument index that does
  * not exist, before any filter is installed.  No root: NO_NEW_PRIVS
  * is all a filter needs.
+ *
+ * The denylist, the appliance compositor's: exec is refused, a path
+ * and an ELF in a memfd alike, and everything else goes through.  An
+ * exec the filter missed would replace the child before it reports.
  */
+
+#define _GNU_SOURCE	/* AT_EMPTY_PATH */
 
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
@@ -39,6 +45,7 @@
 #include <sys/wait.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -116,6 +123,37 @@ probe_list(int out)
 	_exit(0);
 }
 
+/* The denylist: no exec, by path or from a memfd; nothing else denied. */
+static void
+probe_deny(int out)
+{
+	static const int	 no_exec[] = { SYS_execve, SYS_execveat };
+	char			*av[] = { (char *)"true", NULL };
+	char			*ev[] = { NULL };
+	char			 r[4], b[4096];
+	ssize_t			 n;
+	int			 in, mfd, i = 0;
+
+	/* A program that runs, in a memfd, before the filter. */
+	if ((in = open("/bin/true", O_RDONLY)) < 0 ||
+	    (mfd = (int)syscall(SYS_memfd_create, "elf", 0)) < 0)
+		_exit(2);
+	while ((n = read(in, b, sizeof(b))) > 0)
+		if (write(mfd, b, (size_t)n) != n)
+			_exit(2);
+	(void)close(in);
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_install_deny(no_exec, 2, SECCOMP_RET_ERRNO | EPERM) != 0)
+		_exit(2);
+	r[i++] = (execve("/bin/true", av, ev) == -1 && errno == EPERM) ?
+	    '1' : '0';
+	r[i++] = (syscall(SYS_execveat, mfd, "", av, ev, AT_EMPTY_PATH) ==
+	    -1 && errno == EPERM) ? '1' : '0';
+	r[i++] = (syscall(SYS_getppid) > 0) ? '1' : '0';
+	(void)write(out, r, (size_t)i);
+	_exit(0);
+}
+
 /*
  * The shared app allowlist, armed through seccomp_app_install() — the
  * one lib/libsession and the guest's compositor both call.  It denies
@@ -188,6 +226,14 @@ main(void)
 	    "a 64-bit argument value is matched whole, high word included");
 	CHECK(r[3] == '1', "a plain rule lets its syscall through");
 	CHECK(r[4] == '1', "an unlisted syscall gets the deny action");
+
+	r = run(probe_deny, buf, sizeof(buf));
+	CHECK(strlen(r) == 3 && r[0] == '1',
+	    "seccomp_install_deny refuses an exec by path with EPERM");
+	CHECK(strlen(r) == 3 && r[1] == '1',
+	    "seccomp_install_deny refuses an ELF exec'd from a memfd");
+	CHECK(strlen(r) == 3 && r[2] == '1',
+	    "seccomp_install_deny lets an unlisted syscall through");
 
 	r = run(probe_list, buf, sizeof(buf));
 	CHECK(strlen(r) == 2 && r[0] == '1' && r[1] == '1',

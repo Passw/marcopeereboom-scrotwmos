@@ -84,15 +84,17 @@
 #define RET(k)			STMT(BPF_RET | BPF_K, (k))
 
 /*
- * Install an allowlist.  Every clause allows when its rule matches
+ * Install a filter.  Every clause returns match when its rule matches
  * and falls through when it does not, and no jump reaches past its
  * own clause, so the program grows with the list without a jump
  * ever exceeding what BPF's byte offsets hold.  Everything else gets
- * deny; a wrong arch or the x32 ABI is killed outright.
+ * other; a wrong arch or the x32 ABI is killed outright.  An
+ * allowlist matches with ALLOW and denies the rest; a denylist the
+ * other way round.
  */
-int
-seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
-    uint32_t deny)
+static int
+install(const struct seccomp_rule *rules, int nrules, uint32_t match,
+    uint32_t other)
 {
 	long			rv;
 	struct sock_filter	filter[PROG_MAX];
@@ -125,7 +127,7 @@ seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
 		}
 		if (r->arg == SECCOMP_ARG_ANY) {
 			filter[off++] = JEQ((uint32_t)r->nr, 0, 1);
-			filter[off++] = RET(SECCOMP_RET_ALLOW);
+			filter[off++] = RET(match);
 			continue;
 		}
 		/*
@@ -138,10 +140,10 @@ seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
 		filter[off++] = JEQ((uint32_t)(r->value >> 32), 0, 3);
 		filter[off++] = LD_W(ARG_LO(r->arg));
 		filter[off++] = JEQ((uint32_t)r->value, 0, 1);
-		filter[off++] = RET(SECCOMP_RET_ALLOW);
+		filter[off++] = RET(match);
 		acc_nr = 0;
 	}
-	filter[off++] = RET(deny);
+	filter[off++] = RET(other);
 
 	prog.len = (unsigned short)off;
 	prog.filter = filter;
@@ -168,9 +170,16 @@ seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
 	return (0);
 }
 
-/* A plain list of syscall numbers: every rule matches any argument. */
 int
-seccomp_install(const int *allowlist, int nrules, uint32_t deny)
+seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
+    uint32_t deny)
+{
+	return (install(rules, nrules, SECCOMP_RET_ALLOW, deny));
+}
+
+/* A plain list of syscall numbers: every rule matches any argument. */
+static int
+install_list(const int *list, int nrules, uint32_t match, uint32_t other)
 {
 	struct seccomp_rule	rules[SECCOMP_MAX_RULES];
 	int			i;
@@ -178,9 +187,21 @@ seccomp_install(const int *allowlist, int nrules, uint32_t deny)
 	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
 		return (-1);
 	for (i = 0; i < nrules; i++) {
-		rules[i].nr = allowlist[i];
+		rules[i].nr = list[i];
 		rules[i].arg = SECCOMP_ARG_ANY;
 		rules[i].value = 0;
 	}
-	return (seccomp_install_rules(rules, nrules, deny));
+	return (install(rules, nrules, match, other));
+}
+
+int
+seccomp_install(const int *allowlist, int nrules, uint32_t deny)
+{
+	return (install_list(allowlist, nrules, SECCOMP_RET_ALLOW, deny));
+}
+
+int
+seccomp_install_deny(const int *denylist, int nrules, uint32_t deny)
+{
+	return (install_list(denylist, nrules, deny, SECCOMP_RET_ALLOW));
 }
