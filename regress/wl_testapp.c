@@ -55,8 +55,9 @@
  * With -C RRGGBB it draws its own cursor, a flat square of that color,
  * so a screenshot shows whose cursor image is on the screen.
  *
- * Usage: wl_testapp [-t title] [-c RRGGBB] [-C RRGGBB] [-g grid]
- *                   [-p pattern] [-d ms] [-S sockpath] [-e "cmd[;cmd]"]
+ * Usage: wl_testapp [-t title] [-a app_id] [-c RRGGBB] [-C RRGGBB]
+ *                   [-g grid] [-p pattern] [-d ms] [-S sockpath]
+ *                   [-e "cmd[;cmd]"]
  */
 
 #define _GNU_SOURCE	/* strlcpy, accept4, POSIX 2008 on glibc */
@@ -145,6 +146,7 @@ static enum pattern	 main_pattern = PAT_CHECKER;
 static enum pattern	 dlg_pattern = PAT_STRIPES;
 static int		 duration_ms;	/* 0 = run until quit/close */
 static const char	*win_title = "wl_testapp";
+static const char	*app_id = "wl_testapp";	/* -a: any bytes */
 static const char	*sock_path;
 static char		*startup_cmds;	/* -e: run once mapped */
 static int		 listen_fd = -1;
@@ -1159,10 +1161,13 @@ main(int argc, char **argv)
 	memset(&stdin_lb, 0, sizeof(stdin_lb));
 	memset(&sock_lb, 0, sizeof(sock_lb));
 
-	while ((ch = getopt(argc, argv, "t:c:C:g:p:d:S:e:")) != -1) {
+	while ((ch = getopt(argc, argv, "t:a:c:C:g:p:d:S:e:")) != -1) {
 		switch (ch) {
 		case 't':
 			win_title = optarg;
+			break;
+		case 'a':
+			app_id = optarg;
 			break;
 		case 'e':
 			startup_cmds = strdup(optarg);
@@ -1195,7 +1200,7 @@ main(int argc, char **argv)
 			sock_path = optarg;
 			break;
 		default:
-			fprintf(stderr, "usage: wl_testapp [-t title]"
+			fprintf(stderr, "usage: wl_testapp [-t title] [-a app_id]"
 			    " [-c RRGGBB] [-C RRGGBB] [-g grid] [-p pattern]"
 			    " [-d ms] [-S sockpath] [-e cmds]\n");
 			return (1);
@@ -1258,7 +1263,7 @@ main(int argc, char **argv)
 	toplevel = xdg_surface_get_toplevel(xsurface);
 	xdg_toplevel_add_listener(toplevel, &tl_listener, NULL);
 	xdg_toplevel_set_title(toplevel, win_title);
-	xdg_toplevel_set_app_id(toplevel, "wl_testapp");
+	xdg_toplevel_set_app_id(toplevel, app_id);
 	wl_surface_commit(surface);
 
 	emit("READY");

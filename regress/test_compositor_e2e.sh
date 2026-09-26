@@ -1255,8 +1255,10 @@ EOF2
 	else
 		mkfifo "$MWORK/cmd"
 		exec 7<> "$MWORK/cmd"
+		# An app_id with an escape in it: the log must show it as text.
 		leg_spawn "$MWORK" "$MSOCK" \
-		    "$TESTAPP" -t menu -c 336699 -d 60000 \
+		    "$TESTAPP" -t menu -a "$(printf 'menu\033[2J')" \
+		    -c 336699 -d 60000 \
 		    < "$MWORK/cmd" > "$MWORK/app.log" &
 		MAPP=$!
 		leg_started "$MAPP"
@@ -1288,10 +1290,12 @@ EOF2
 		else
 			fail "the session locks with the menu open"
 		fi
-		# Told, and said: the compositor names the grab it ended.
+		# Told, and said: the compositor names the grab it ended, the
+		# window's app_id escaped, and no raw ESC reaches its log.
 		if wait_for_log "$MWORK/app.log" '^POPUP_DONE' 50 &&
-		    grep -qE 'lock coming up: ending a seat grab held by .* \(pid [1-9][0-9]*\)' \
-		    "$MWORK/wm.log"; then
+		    grep -qE 'lock coming up: ending a seat grab held by menu\\x1b\[2J \(pid [1-9][0-9]*\)' \
+		    "$MWORK/wm.log" &&
+		    ! grep -q "$(printf '\033')" "$MWORK/wm.log"; then
 			pass "the lock ends the menu's grab"
 		else
 			grep 'seat grab' "$MWORK/wm.log" | sed 's/^/    /'

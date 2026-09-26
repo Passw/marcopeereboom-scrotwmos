@@ -41,7 +41,7 @@ CFLAGS += -D_GNU_SOURCE
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libswm
 
-SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c
+SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libswm.a
 

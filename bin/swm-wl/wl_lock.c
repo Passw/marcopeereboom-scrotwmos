@@ -36,6 +36,7 @@
 #include "wl.h"
 
 #include "lib/libsession/privsep.h"
+#include "lib/libswm/safe_text.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
 #include <sys/mman.h>
@@ -209,7 +210,7 @@ lock_end_seat_grabs(const char *site)
 	struct wlr_xdg_popup_grab	*g;
 	struct wlr_xdg_popup		*p;
 	struct wlr_xdg_toplevel		*tl;
-	const char			*who = "?";
+	char				 who[80] = "?";
 	pid_t				 pid = -1;
 
 	if (seat->pointer_state.grab == seat->pointer_state.default_grab &&
@@ -226,8 +227,9 @@ lock_end_seat_grabs(const char *site)
 			tl = p->parent != NULL ?
 			    wlr_xdg_toplevel_try_from_wlr_surface(p->parent) :
 			    NULL;
+			/* The client's own words: escaped and cut. */
 			if (tl != NULL && tl->app_id != NULL)
-				who = tl->app_id;
+				(void)safe_text(who, sizeof(who), tl->app_id);
 		}
 		break;
 	}

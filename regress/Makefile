@@ -47,7 +47,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
+TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
@@ -88,6 +88,9 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 # these include; see lib/libswm/Makefile.  A key name resolves through the
 # compositor's own lookup (bin/swm-wl/keysym.c), not a stub.
 KEYSYM =	../bin/swm-wl/keysym.c $(shell pkg-config --cflags --libs xkbcommon)
+$(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_safe_text.c ../lib/libswm/safe_text.c
+
 $(B)/test_libswm: test_libswm.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
 
@@ -398,7 +401,7 @@ fuzz: $(B)/fuzz_bus_msg
 COVER = $(B)/cover
 COVER_GATE = awk -v file=$(1) 'index($$0, "File ") == 1 && \
 	    index($$0, file) { f = 1; print; next } \
-	    f { print; n++; if ($$0 !~ /100\.00%/) bad = 1 } \
+	    f { print; n++; if ($$0 !~ /100\.00%|^No calls/) bad = 1 } \
 	    f && /^(Calls executed|No calls)/ { exit } \
 	    END { exit (n == 0 || bad) }' $(2) || \
 	    { echo "$(1): coverage is not 100%"; exit 1; }
@@ -423,6 +426,11 @@ cover: | $(B)
 	$(COVER)/bus
 	gcov -n -b -c $(COVER)/bus-bus_msg.gcda > $(COVER)/bus.txt 2>&1
 	@$(call COVER_GATE,bus_msg.c,$(COVER)/bus.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/safe test_safe_text.c \
+		../lib/libswm/safe_text.c
+	$(COVER)/safe
+	gcov -n -b -c $(COVER)/safe-safe_text.gcda > $(COVER)/safe.txt 2>&1
+	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -530,6 +538,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Running libswm unit tests ==="
 	@$(B)/test_libswm
+	@echo ""
+	@echo "=== Running safe_text (the sanitiser) unit tests ==="
+	@$(B)/test_safe_text
 	@echo ""
 	@echo "=== Running conflex (config lexer) unit tests ==="
 	@$(B)/test_conflex
