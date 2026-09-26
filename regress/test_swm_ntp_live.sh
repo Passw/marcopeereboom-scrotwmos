@@ -31,15 +31,18 @@ B="${1:-../build/regress}"
 case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
 NTP="$B/../bin/swm-ntp/swm-ntp"
 
-# In the namespaces: their own /proc, lo up, the server, swm-ntp for 25
-# s -- four answers make the peer valid, some 20 s -- /proc read at 8 s.  Every file goes in $W.
+# In the namespaces: their own /proc, lo up, the server, swm-ntp for 40
+# s -- four answers make the peer valid, and ntpd asks every 5 to 9 s
+# (INTERVAL_QUERY_AGGRESSIVE, scaled; no constraint or trusted peer, so
+# never its automatic 1 s), so the fourth comes up to 27 s after the
+# first -- /proc read at 8 s.  Every file goes in $W.
 if [ "${2:-}" = inner ]; then
 	W=$3
 	mount -t proc proc /proc	# this pid namespace's pids
 	ip link set lo up
-	"$B/ntp_serve" 127.0.0.1 181 40 > "$W/serve.log" 2>&1 &
+	"$B/ntp_serve" 127.0.0.1 181 60 > "$W/serve.log" 2>&1 &
 	sleep 0.5
-	"$B/ntp_launch" 25 "$NTP" -d -f 127.0.0.1 > "$W/launch.log" 2>&1 &
+	"$B/ntp_launch" 40 "$W/swm-ntp" -d -f 127.0.0.1 > "$W/launch.log" 2>&1 &
 	L=$!
 	sleep 8
 	P=$(sed -n 's/^PID //p' "$W/launch.log")
@@ -68,6 +71,11 @@ command -v unshare > /dev/null 2>&1 && command -v pgrep > /dev/null 2>&1 &&
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/ntplive.XXXXXX")
 chmod 755 "$W"
+# swm-ntp is exec'd holding CAP_SYS_TIME alone, as the net VM's PID 1
+# starts it from a path any process reaches: from here, not the build
+# tree, which may sit under a home no one but its owner can traverse.
+cp "$NTP" "$W/swm-ntp" && chmod 755 "$W/swm-ntp" ||
+    { echo "cannot stage swm-ntp in $W" >&2; rm -rf "$W"; exit 1; }
 cleanup() {
 	trap : INT TERM HUP
 	rm -rf "$W"
@@ -109,10 +117,10 @@ for _c in engine dns; do
 done
 if grep -q "^TIMEOUT$" "$W/launch.log" &&
     ! grep -q "^ENDED" "$W/launch.log"; then
-	pass "25 s under its filters, no process of it killed"
+	pass "40 s under its filters, no process of it killed"
 else
 	tail -5 "$W/launch.log" | sed 's/^/    /'
-	fail "swm-ntp ended before 25 s"
+	fail "swm-ntp ended before 40 s"
 fi
 if grep -q "peer 127.0.0.1 now valid" "$W/launch.log" &&
     [ "$(grep -c answered "$W/serve.log")" -ge 4 ]; then
