@@ -23,10 +23,12 @@
 # advanced questions.  Each plan must be written only once it parses; an
 # abort leaves the file that was there; the stdout form prints the plan
 # whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX.  A
-# dom0's advanced questions ask swap_fill (yes by default), saying what
-# no leaves; a byol, or a run without them, is not asked it.  A
-# dom0 is not asked its keyboard or timezone: they are the install media's
-# keymap and UTC, and with no keymap on the media the wizard refuses.
+# dom0's advanced questions ask the swap size (auto by default; a bad one
+# asked again) and swap_fill (yes by default, saying what no leaves; not
+# asked when the swap is none); a byol, or a run without them, is asked
+# neither.  A dom0 is not asked its keyboard or timezone: they are the
+# install media's keymap and UTC, and with no keymap on the media the
+# wizard refuses.
 # The network is DHCP, never asked: the wizard does not offer the static
 # address install refuses, and install still refuses one in a plan.  On
 # the media (its mark, -M), which runs the install itself, the screen
@@ -40,7 +42,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=40
+PLAN=43
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -246,8 +248,9 @@ on_media
     { show "$W/nul.out"; fail "a password holding a NUL was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
-# swap_fill asked after allow_hotplug, a dom0's only: no here.
-printf '%s\n' "" "" yes "" "" no "" "" a b "" "" done \
+# swap (a size here) and swap_fill (no here) asked after allow_hotplug,
+# a dom0's only.
+printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -262,11 +265,26 @@ grep -q "earlier system wrote there stays readable to$" "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks swap_fill, says what no leaves, writes it" ||
     { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
-printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" done > "$W/dom0f.in"
+printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" done > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
     pass "dom0: swap_fill defaults to yes" ||
     { show "$W/dom0f.out"; fail "dom0: the swap_fill default is not yes"; }
+grep -qx "swap           = 8G" "$W/dom0r.plan" &&
+    grep -qx "swap           = auto" "$W/dom0f.plan" &&
+    pass "dom0: advanced asks the swap size, auto by default" ||
+    { show "$W/dom0r.plan";
+      fail "dom0: the swap size not asked or not written"; }
+# A bad size is asked again; none asks no fill.
+printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" done > "$W/dom0n.in"
+wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
+[ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
+    [ "$(grep -o "Swap (auto" "$W/dom0n.out" | wc -l)" -ge 2 ] &&
+    pass "dom0: a bad swap size is asked again" ||
+    { show "$W/dom0n.out"; fail "dom0: a bad swap size was taken"; }
+! grep -q "swap_fill" "$W/dom0n.out" "$W/dom0n.plan" &&
+    pass "dom0: swap none asks no fill" ||
+    { show "$W/dom0n.out"; fail "dom0: swap none still asked the fill"; }
 ! grep -q "swap_fill" "$W/dom0.out" "$W/dom0.plan" "$W/byol.out" \
     "$W/byol.plan" &&
     pass "swap_fill is not asked without advanced, nor of a byol" ||

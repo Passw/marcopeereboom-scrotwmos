@@ -599,6 +599,7 @@ ask_advanced(FILE *f, int dom0)
 {
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	char			*adv, *s;
+	int			 fill;
 
 	adv = ask_choice("\nAdvanced questions", yesno, "no");
 	if (strcmp(adv, "yes") == 0) {
@@ -612,10 +613,21 @@ ask_advanced(FILE *f, int dom0)
 		fprintf(f, "allow_hotplug  = %s\n", s);
 		free(s);
 		/*
-		 * The wizard's dom0 has worlds: swap = auto, which on a
-		 * small disk comes out none; swap_fill then fills nothing.
+		 * The wizard's dom0 has worlds: its swap is asked, auto by
+		 * default (the RAM and a tenth, up to an eighth of the disk;
+		 * on a small disk it comes out none); none asks no fill.
 		 */
+		fill = 0;
 		if (dom0) {
+			s = ask_valid("Swap (auto, none, or a size: 8G, "
+			    "4096M)", "auto", "swap", 0,
+			    "auto, none, or 1-6 digits and M or G");
+			fprintf(f, "swap           = %s\n", s);
+			/* none: nothing to fill. */
+			fill = strcmp(s, "none") != 0;
+			free(s);
+		}
+		if (fill) {
 			printf("no: the swap is not filled, and whatever an "
 			    "earlier system wrote there stays readable to\n"
 			    "anyone holding the disk.  For quick and test "
