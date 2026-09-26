@@ -186,15 +186,37 @@ net_switch_init(struct net_switch *sw)
 		sw->port[i].fd = -1;
 }
 
+/*
+ * A connected SEQPACKET socket whose SO_PASSRIGHTS is rights: a stream
+ * loses the frame edges, and an unconnected socket has no one to hear.
+ * SO_PASSRIGHTS exists on AF_UNIX alone, so it is the family test too.
+ * A failed query leaves the -1, which fails the test -- another family,
+ * a pipe, a bad fd and a kernel before 6.16 are refused the same way.
+ */
+static int
+sock_ok(int fd, int rights)
+{
+	struct sockaddr_un	peer;
+	socklen_t		len;
+	int			type = -1, pass = -1;
+
+	len = sizeof(type);
+	(void)getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len);
+	len = sizeof(pass);
+	(void)getsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &pass, &len);
+	len = sizeof(peer);
+	return (type == SOCK_SEQPACKET && pass == rights &&
+	    getpeername(fd, (struct sockaddr *)&peer, &len) == 0);
+}
+
 int
 net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
     uint64_t rate, uint64_t burst, uint64_t now)
 {
 	struct net_switch_port	*p;
-	struct sockaddr_un	 peer;
 	uint64_t		 cookie = 0;
 	socklen_t		 len;
-	int			 i, slot = -1, type = -1, pass = -1;
+	int			 i, slot = -1;
 
 	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX ||
 	    rate == 0 || rate > NET_SWITCH_RATE_MAX || burst == 0 ||
@@ -203,22 +225,11 @@ net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 		return (-1);
 	}
 	/*
-	 * A connected SEQPACKET socket with SCM_RIGHTS off since the monitor
-	 * made it: a stream loses the frame edges, an unconnected socket has
-	 * no one to hear, and the kernel checks SCM_RIGHTS at send, so only
-	 * an option set before the client could send keeps every file out
-	 * of the queue.  SO_PASSRIGHTS exists on AF_UNIX alone, so it is the
-	 * family test too.  A failed query leaves the -1, which fails the
-	 * test -- another family, a pipe, a bad fd and a kernel before 6.16
-	 * are refused the same way.
+	 * SCM_RIGHTS off since the monitor made the pair: the kernel checks
+	 * it at send, so only an option set before the client could send
+	 * keeps every file out of the queue.
 	 */
-	len = sizeof(type);
-	(void)getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len);
-	len = sizeof(pass);
-	(void)getsockopt(fd, SOL_SOCKET, SO_PASSRIGHTS, &pass, &len);
-	len = sizeof(peer);
-	if (type != SOCK_SEQPACKET || pass != 0 ||
-	    getpeername(fd, (struct sockaddr *)&peer, &len) != 0) {
+	if (!sock_ok(fd, 0)) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -284,6 +295,130 @@ net_switch_close(struct net_switch *sw)
 		if (sw->port[i].fd != -1)
 			(void)close(sw->port[i].fd);
 	net_switch_init(sw);
+}
+
+int
+net_switch_ctl_ok(int ctl)
+{
+	static const int	off[] = {
+		SO_PASSCRED, SO_PASSPIDFD, SO_PASSSEC
+	};
+	socklen_t		len;
+	size_t			i;
+	int			v;
+
+	if (!sock_ok(ctl, 1)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	for (i = 0; i < sizeof(off) / sizeof(off[0]); i++) {
+		v = -1;
+		len = sizeof(v);
+		(void)getsockopt(ctl, SOL_SOCKET, off[i], &v, &len);
+		if (v != 0) {
+			errno = EINVAL;
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+int
+net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	} cm;
+	struct msghdr	msg;
+	struct iovec	iov;
+
+	iov.iov_base = (void *)(uintptr_t)rec;	/* sendmsg only reads it */
+	iov.iov_len = sizeof(*rec);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if (fd != -1) {
+		memset(&cm, 0, sizeof(cm));
+		cm.h.cmsg_level = SOL_SOCKET;
+		cm.h.cmsg_type = SCM_RIGHTS;
+		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(&cm.h), &fd, sizeof(int));
+		msg.msg_control = cm.b;
+		msg.msg_controllen = sizeof(cm.b);
+	}
+	return (sendmsg(ctl, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ?
+	    -1 : 0);
+}
+
+int
+net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	} cm;
+	struct net_switch_ctl	 rec;
+	struct cmsghdr		*c;
+	struct msghdr		 msg;
+	struct iovec		 iov;
+	ssize_t			 n;
+	int			 fds[2], nfd = 0, i, bad, saved;
+
+	*tag = 0;
+	memset(&rec, 0, sizeof(rec));
+	iov.iov_base = &rec;
+	iov.iov_len = sizeof(rec);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	/*
+	 * Exactly the record: a longer message comes cut, with MSG_TRUNC.
+	 * Room for two descriptors: a third comes as MSG_CTRUNC, and the
+	 * kernel closes what did not fit.  One control message at most fits.
+	 */
+	n = recvmsg(ctl, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n == -1)
+		return (-1);	/* EAGAIN: none waiting; else recvmsg's */
+	/* The descriptors that came, whatever else, so no path leaks one. */
+	c = CMSG_FIRSTHDR(&msg);
+	if (c != NULL && (c->cmsg_type == SCM_RIGHTS ||
+	    c->cmsg_type == SCM_PIDFD)) {
+		nfd = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+		memcpy(fds, CMSG_DATA(c), (size_t)nfd * sizeof(int));
+	}
+	if (n == 0 && c == NULL) {
+		errno = ENOTCONN;	/* the monitor closed its end */
+		return (-1);
+	}
+	*tag = rec.tag;
+	bad = n != (ssize_t)sizeof(rec) ||
+	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ||
+	    (c != NULL && c->cmsg_type != SCM_RIGHTS) ||
+	    rec.tag > BUS_NET_TAG_MAX;
+	if (!bad && rec.op == NET_SWITCH_CTL_ADD)
+		bad = nfd != 1;
+	else if (!bad && rec.op == NET_SWITCH_CTL_DEL)
+		bad = nfd != 0 || rec.rate != 0 || rec.burst != 0;
+	else
+		bad = 1;
+	if (bad) {
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
+		errno = EPROTO;
+		return (-1);
+	}
+	if (rec.op == NET_SWITCH_CTL_DEL)
+		return (net_switch_port_del(sw, (uint16_t)rec.tag));
+	if (net_switch_port_add(sw, fds[0], (uint16_t)rec.tag, rec.rate,
+	    rec.burst, now) == 0)
+		return (0);
+	saved = errno;
+	(void)close(fds[0]);	/* refused: the fd is still ours */
+	errno = saved;
+	return (-1);
 }
 
 int

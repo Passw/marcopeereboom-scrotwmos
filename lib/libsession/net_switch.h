@@ -102,9 +102,25 @@
  * The calls it makes, which a caller's syscall filter must let through:
  * getsockopt (SO_TYPE, SO_PASSRIGHTS, SO_COOKIE -- those optnames only:
  * SO_PEERPIDFD would hand out a pidfd of the root monitor), getpeername,
- * recvmsg, sendmsg, close, and on an empty read poll and ioctl FIONREAD.
- * A filter that kills on the last two would let one empty message end
- * the VMM.  net_switch_pair is the monitor's, not the VMM's.
+ * recvmsg (MSG_DONTWAIT on a port; MSG_DONTWAIT | MSG_CMSG_CLOEXEC on
+ * the control socket), sendmsg (MSG_DONTWAIT), close, and on an empty
+ * read poll and ioctl FIONREAD.  A filter that kills on the last two
+ * would let one empty message end the VMM.  net_switch_pair and
+ * net_switch_ctl_send are the monitor's, not the VMM's.
+ *
+ * The control socket, monitor to trunk: one record a SEQPACKET message,
+ * the port's descriptor in SCM_RIGHTS on ADD.  The two ends ship in one
+ * release, so the record has no version: a record the ends disagree on
+ * is a broken release, and the trunk stops.  There is no reply -- the
+ * trunk shuts its side for writing -- so a port the switch refuses is
+ * known only from the trunk's log; the monitor keeps its own book of
+ * tags and slots and sends only what fits.  What the monitor owes (5b,
+ * doc/open-questions.html #open-netvm): its end is close-on-exec and
+ * held by the monitor alone, or the EOF that stops the trunk never
+ * comes; after the trunk's shutdown that end reads EOF for ever, so it
+ * is never polled for input and the trunk's death is learned from its
+ * pid; SO_PASSRIGHTS is off on it; a tag is sent again only after the
+ * net VM's agent has dropped it.
  *
  * Not thread-safe: the caller makes every call from one thread, or
  * under one lock.  Time is the caller's CLOCK_MONOTONIC, nanoseconds.
@@ -114,11 +130,13 @@
 #define _NET_SWITCH_H_
 
 #include <sys/types.h>
+#include <sys/socket.h>	/* before the fallbacks: SCM_PIDFD */
 #include <sys/uio.h>
 
 #include <linux/if_ether.h>	/* ETH_HLEN, ETH_FRAME_LEN, ETH_ALEN */
 
 #include <poll.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lib/libbus/bus_msg.h"		/* BUS_NET_TAG_MIN, _MAX */
@@ -127,6 +145,13 @@
 /* Linux 6.16, asm-generic/socket.h; older libc headers lack it. */
 #ifndef SO_PASSRIGHTS
 #define SO_PASSRIGHTS	83
+#endif
+/* Linux 6.5, asm-generic/socket.h: a pidfd of the sender, as SCM_PIDFD. */
+#ifndef SO_PASSPIDFD
+#define SO_PASSPIDFD	76
+#endif
+#ifndef SCM_PIDFD
+#define SCM_PIDFD	0x04
 #endif
 
 #define NET_SWITCH_PORTS	MONITOR_MAX_SESSIONS	/* one a session */
@@ -204,6 +229,63 @@ int	net_switch_port_del(struct net_switch *sw, uint16_t tag);
 
 /* Close every port; the switch is as after init. */
 void	net_switch_close(struct net_switch *sw);
+
+#define NET_SWITCH_CTL_ADD	1	/* the port's fd in SCM_RIGHTS */
+#define NET_SWITCH_CTL_DEL	2	/* no fd; rate and burst 0 */
+
+/* One control record; host byte order, both ends one release. */
+struct net_switch_ctl {
+	uint32_t	op;
+	uint32_t	tag;		/* checked in 32 bits, then narrowed */
+	uint64_t	rate;		/* ADD: bytes a second */
+	uint64_t	burst;		/* ADD: bytes */
+};
+_Static_assert(sizeof(struct net_switch_ctl) == 24 &&
+    offsetof(struct net_switch_ctl, op) == 0 &&
+    offsetof(struct net_switch_ctl, tag) == 4 &&
+    offsetof(struct net_switch_ctl, rate) == 8 &&
+    offsetof(struct net_switch_ctl, burst) == 16,
+    "the control record's layout, both ends");
+
+/*
+ * Whether ctl can be a trunk's control socket: a connected AF_UNIX
+ * SOCK_SEQPACKET socket that takes descriptors (SO_PASSRIGHTS on) and no
+ * credentials, pidfd or security label with them (SO_PASSCRED,
+ * SO_PASSPIDFD, SO_PASSSEC off).  0 when it can; -1 with errno EINVAL.
+ * Checked before the trunk's filter, which lets no setsockopt through,
+ * so no other control message can arrive after.
+ */
+int	net_switch_ctl_ok(int ctl);
+
+/*
+ * The monitor's sender: one record, and fd (or -1 for none) in
+ * SCM_RIGHTS.  Never blocks: a trunk that stopped reading gives -1 with
+ * errno EAGAIN, and a gone one EPIPE, or ECONNRESET when it left records
+ * unread (no SIGPIPE).  0 when sent.
+ */
+int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
+
+/*
+ * The trunk's receiver: take one record from ctl and apply it -- one a
+ * call, so the caller's lock is held for one; poll is level-triggered
+ * and brings the next.  0 when a port was added or deleted.  -1 with
+ * errno:
+ *   EAGAIN		none waiting.
+ *   EINVAL, EEXIST,
+ *   ENOSPC, ENOENT	the switch refused the port (port_add, port_del);
+ *			its fd is closed.  *tag names it.  Go on.
+ *   EPROTO		the ends disagree: a length not the record's, a
+ *			truncated control message, an unknown op, a tag
+ *			past BUS_NET_TAG_MAX, the wrong descriptors for the op,
+ *			rate or burst on DEL, a control message other than
+ *			SCM_RIGHTS.  Every descriptor it carried is closed.
+ *			Stop.
+ *   ENOTCONN		the monitor closed its end.  Stop.
+ *   anything else	from recvmsg.  Stop.
+ * *tag is the record's tag when one was read, else 0.
+ */
+int	net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now,
+	    uint32_t *tag);
 
 /*
  * Fill pfd with NET_SWITCH_PORTS entries, in slot order.  A live port

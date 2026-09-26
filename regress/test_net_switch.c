@@ -1460,6 +1460,379 @@ test_restart(void)
 	close(sv[1]);
 }
 
+/* --- the control socket ------------------------------------------------ */
+
+/* No tag has a port. */
+static int
+no_port(const struct net_switch *sw)
+{
+	size_t	i;
+
+	for (i = 0; i < NET_SWITCH_VIDS; i++)
+		if (sw->bytag[i] != 0)
+			return (0);
+	return (1);
+}
+
+/* Send len bytes of buf with nfd descriptors in one SCM_RIGHTS from s. */
+static ssize_t
+raw_send(int s, const void *buf, size_t len, const int *fds, int nfd)
+{
+	struct msghdr	msg;
+	struct iovec	v;
+	union {
+		struct cmsghdr	h;
+		uint8_t		b[CMSG_SPACE(3 * sizeof(int))];
+	}		ctl;
+	struct cmsghdr	*c;
+
+	v.iov_base = (void *)(uintptr_t)buf;
+	v.iov_len = len;
+	memset(&msg, 0, sizeof(msg));
+	memset(&ctl, 0, sizeof(ctl));
+	msg.msg_iov = &v;
+	msg.msg_iovlen = 1;
+	if (nfd > 0) {
+		msg.msg_control = ctl.b;
+		msg.msg_controllen = CMSG_SPACE((size_t)nfd * sizeof(int));
+		c = CMSG_FIRSTHDR(&msg);
+		c->cmsg_level = SOL_SOCKET;
+		c->cmsg_type = SCM_RIGHTS;
+		c->cmsg_len = CMSG_LEN((size_t)nfd * sizeof(int));
+		memcpy(CMSG_DATA(c), fds, (size_t)nfd * sizeof(int));
+	}
+	return (sendmsg(s, &msg, MSG_DONTWAIT));
+}
+
+static struct net_switch_ctl
+rec(uint32_t op, uint32_t tag, uint64_t rate, uint64_t burst)
+{
+	struct net_switch_ctl	r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = op;
+	r.tag = tag;
+	r.rate = rate;
+	r.burst = burst;
+	return (r);
+}
+
+/* The monitor's end m and the trunk's end t: a SEQPACKET pair. */
+static int
+ctl_pair(int *m, int *t)
+{
+	int	sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	*m = sv[0];
+	*t = sv[1];
+	return (0);
+}
+
+static int
+opt_on(int fd, int opt)
+{
+	int	on = 1;
+
+	return (setsockopt(fd, SOL_SOCKET, opt, &on, sizeof(on)));
+}
+
+static void
+test_ctl_ok(void)
+{
+	static const struct {
+		int		 opt;
+		const char	*name;
+	} on[] = {
+		{ SO_PASSCRED, "ctl_ok: SO_PASSCRED on: refused (EINVAL)" },
+		{ SO_PASSPIDFD, "ctl_ok: SO_PASSPIDFD on: refused (EINVAL)" },
+		{ SO_PASSSEC, "ctl_ok: SO_PASSSEC on: refused (EINVAL)" },
+	};
+	size_t	i;
+	int	m, t, st[2];
+
+	if (ctl_pair(&m, &t) != 0) {
+		CHECK(0, "ctl_ok: setup");
+		return;
+	}
+	CHECK(net_switch_ctl_ok(t) == 0,
+	    "ctl_ok: a SEQPACKET pair, rights on, nothing else: taken");
+	close(m);
+	close(t);
+	for (i = 0; i < sizeof(on) / sizeof(on[0]); i++) {
+		if (ctl_pair(&m, &t) != 0 || opt_on(t, on[i].opt) != 0) {
+			CHECK(0, on[i].name);
+			continue;
+		}
+		errno = 0;
+		CHECK(net_switch_ctl_ok(t) == -1 && errno == EINVAL,
+		    on[i].name);
+		close(m);
+		close(t);
+	}
+	if (ctl_pair(&m, &t) != 0 || passrights_off(t) != 0) {
+		CHECK(0, "ctl_ok: setup");
+		return;
+	}
+	errno = 0;
+	CHECK(net_switch_ctl_ok(t) == -1 && errno == EINVAL,
+	    "ctl_ok: SO_PASSRIGHTS off: no port could come (EINVAL)");
+	close(m);
+	close(t);
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, st) != 0) {
+		CHECK(0, "ctl_ok: setup");
+		return;
+	}
+	errno = 0;
+	CHECK(net_switch_ctl_ok(st[0]) == -1 && errno == EINVAL,
+	    "ctl_ok: a stream socket: refused (EINVAL)");
+	close(st[0]);
+	close(st[1]);
+}
+
+static void
+test_ctl_add_del(void)
+{
+	struct net_switch	sw;
+	struct net_switch_ctl	r;
+	uint32_t		tag;
+	uint8_t			f[60], b[64];
+	int			m, t, sv[2], fd = -1, low, free1;
+
+	net_switch_init(&sw);
+	if (ctl_pair(&m, &t) != 0 || net_switch_pair(sv) != 0) {
+		CHECK(0, "ctl: setup");
+		return;
+	}
+	tag = 7;
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EAGAIN &&
+	    tag == 0, "ctl: none waiting: EAGAIN, tag 0");
+	r = rec(NET_SWITCH_CTL_ADD, 1, FREE, FREE);
+	CHECK(net_switch_ctl_send(m, &r, sv[0]) == 0, "ctl_send: ADD sent");
+	close(sv[0]);			/* the monitor's copy: the port holds */
+	low = lowest_free();		/* where the port's fd lands */
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == 0 && tag == 1 &&
+	    slot_of(&sw, 1) != -1, "ctl: ADD tag 1: the port is in");
+	fd = sw.port[slot_of(&sw, 1)].fd;
+	CHECK(fd == low && (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
+	    "ctl: the port's fd arrives close-on-exec");
+	mkframe(f, sizeof(f), ETH_P_IP, 3);
+	CHECK(send(sv[1], f, sizeof(f), 0) == (ssize_t)sizeof(f) &&
+	    recv(fd, b, sizeof(b), MSG_DONTWAIT) == (ssize_t)sizeof(f),
+	    "ctl: the port's fd is the client's peer");
+	r = rec(NET_SWITCH_CTL_ADD, 1, FREE, FREE);
+	CHECK(net_switch_ctl_send(m, &r, sv[1]) == 0, "ctl_send: ADD again");
+	free1 = lowest_free();
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EEXIST &&
+	    tag == 1 && lowest_free() == free1 && is_open(sv[1]),
+	    "ctl: ADD of a tag in use: EEXIST, the fd that came closed");
+	r = rec(NET_SWITCH_CTL_DEL, 9, 0, 0);
+	CHECK(net_switch_ctl_send(m, &r, -1) == 0, "ctl_send: DEL sent");
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == ENOENT &&
+	    tag == 9, "ctl: DEL of a tag with no port: ENOENT, tag named");
+	r = rec(NET_SWITCH_CTL_DEL, 1, 0, 0);
+	(void)net_switch_ctl_send(m, &r, -1);
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == 0 && tag == 1 &&
+	    slot_of(&sw, 1) == -1 && !is_open(fd),
+	    "ctl: DEL tag 1: the port is out, its fd closed");
+	CHECK(lowest_free() == low, "ctl: nothing leaked");
+	close(sv[1]);
+	close(m);
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == ENOTCONN &&
+	    tag == 0, "ctl: the monitor closed its end: ENOTCONN");
+	close(t);
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EBADF,
+	    "ctl: a recvmsg error passes through");
+	net_switch_close(&sw);
+}
+
+/* Send what the case says, read it, and want EPROTO with no fd left. */
+static void
+proto(const char *name, const void *buf, size_t len, int nfd)
+{
+	struct net_switch	sw;
+	uint32_t		tag;
+	int			m, t, nul[3], i, low, ok = 1;
+
+	net_switch_init(&sw);
+	if (ctl_pair(&m, &t) != 0) {
+		CHECK(0, name);
+		return;
+	}
+	for (i = 0; i < nfd; i++)
+		if ((nul[i] = open("/dev/null", O_RDONLY | O_CLOEXEC)) == -1)
+			ok = 0;
+	ok = ok && raw_send(m, buf, len, nul, nfd) == (ssize_t)len;
+	for (i = 0; i < nfd; i++)
+		close(nul[i]);
+	low = lowest_free();
+	errno = 0;
+	CHECK(ok && net_switch_ctl(&sw, t, T0, &tag) == -1 &&
+	    errno == EPROTO && lowest_free() == low && no_port(&sw) &&
+	    empty(t), name);
+	close(m);
+	close(t);
+}
+
+static void
+test_ctl_proto(void)
+{
+	struct net_switch_ctl	r;
+	uint8_t			big[sizeof(r) + 1];
+
+	r = rec(NET_SWITCH_CTL_ADD, 5, FREE, FREE);
+	proto("ctl: 23 bytes: EPROTO, the fd closed", &r, sizeof(r) - 1, 1);
+	memset(big, 0, sizeof(big));
+	memcpy(big, &r, sizeof(r));
+	proto("ctl: 25 bytes (MSG_TRUNC): EPROTO, the fd closed", big,
+	    sizeof(big), 1);
+	proto("ctl: three fds (MSG_CTRUNC): EPROTO, the two that came closed",
+	    &r, sizeof(r), 3);
+	proto("ctl: ADD with no fd: EPROTO", &r, sizeof(r), 0);
+	proto("ctl: ADD with two fds: EPROTO, both closed", &r, sizeof(r), 2);
+	r = rec(NET_SWITCH_CTL_ADD, BUS_NET_TAG_MAX + 1, FREE, FREE);
+	proto("ctl: ADD tag 4095: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(NET_SWITCH_CTL_ADD, 65537, FREE, FREE);
+	proto("ctl: ADD tag 65537 (1 in 16 bits): EPROTO, the fd closed",
+	    &r, sizeof(r), 1);
+	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
+	proto("ctl: DEL with an fd: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(NET_SWITCH_CTL_DEL, 5, 1, 0);
+	proto("ctl: DEL with a rate: EPROTO", &r, sizeof(r), 0);
+	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 1);
+	proto("ctl: DEL with a burst: EPROTO", &r, sizeof(r), 0);
+	r = rec(0, 5, 0, 0);
+	proto("ctl: op 0: EPROTO", &r, sizeof(r), 0);
+	r = rec(3, 5, FREE, FREE);
+	proto("ctl: op 3: EPROTO, the fd closed", &r, sizeof(r), 1);
+	proto("ctl: an empty message with an fd: EPROTO, the fd closed",
+	    &r, 0, 1);
+}
+
+/* A tag past 16 bits does not reach port 1 by narrowing. */
+static void
+test_ctl_narrow(void)
+{
+	struct net_switch	sw;
+	struct net_switch_ctl	r;
+	uint32_t		tag;
+	int			m, t, sv[2];
+
+	net_switch_init(&sw);
+	if (ctl_pair(&m, &t) != 0 || net_switch_pair(sv) != 0 ||
+	    add(&sw, sv[0], 1) != 0) {
+		CHECK(0, "ctl narrow: setup");
+		return;
+	}
+	r = rec(NET_SWITCH_CTL_DEL, 65537, 0, 0);
+	(void)net_switch_ctl_send(m, &r, -1);
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EPROTO &&
+	    tag == 65537 && slot_of(&sw, 1) != -1 && is_open(sv[0]),
+	    "ctl: DEL tag 65537 leaves port 1 in place");
+	net_switch_close(&sw);
+	close(sv[1]);
+	close(m);
+	close(t);
+}
+
+/* A control message other than SCM_RIGHTS, first in line: EPROTO. */
+static void
+test_ctl_cmsg(void)
+{
+	struct net_switch	sw;
+	struct net_switch_ctl	r;
+	uint32_t		tag;
+	int			m, t, nul, low;
+
+	net_switch_init(&sw);
+	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
+	if (ctl_pair(&m, &t) != 0 || opt_on(t, SO_PASSCRED) != 0) {
+		CHECK(0, "ctl cmsg: setup");
+		return;
+	}
+	(void)net_switch_ctl_send(m, &r, -1);
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EPROTO,
+	    "ctl: SCM_CREDENTIALS (SO_PASSCRED on): EPROTO");
+	close(m);
+	close(t);
+	/* SO_PASSPIDFD, no port fd: the pidfd alone, whole. */
+	if (ctl_pair(&m, &t) != 0 || opt_on(t, SO_PASSPIDFD) != 0) {
+		CHECK(0, "ctl cmsg: setup");
+		return;
+	}
+	(void)net_switch_ctl_send(m, &r, -1);
+	low = lowest_free();
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EPROTO &&
+	    lowest_free() == low,
+	    "ctl: SCM_PIDFD (SO_PASSPIDFD on): EPROTO, the pidfd closed");
+	close(m);
+	close(t);
+	/*
+	 * SO_PASSPIDFD with the port's fd: the rights come first and fill
+	 * the buffer; the pidfd does not fit (MSG_CTRUNC).
+	 */
+	r = rec(NET_SWITCH_CTL_ADD, 5, FREE, FREE);
+	if (ctl_pair(&m, &t) != 0 || opt_on(t, SO_PASSPIDFD) != 0 ||
+	    (nul = open("/dev/null", O_RDONLY | O_CLOEXEC)) == -1) {
+		CHECK(0, "ctl cmsg: setup");
+		return;
+	}
+	(void)net_switch_ctl_send(m, &r, nul);
+	close(nul);
+	low = lowest_free();
+	errno = 0;
+	CHECK(net_switch_ctl(&sw, t, T0, &tag) == -1 && errno == EPROTO &&
+	    lowest_free() == low && no_port(&sw),
+	    "ctl: ADD and a pidfd (MSG_CTRUNC): EPROTO, what came closed");
+	close(m);
+	close(t);
+}
+
+static void
+test_ctl_send(void)
+{
+	struct net_switch_ctl	r;
+	struct sigaction	sa, old;
+	int			m, t, n;
+
+	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
+	if (ctl_pair(&m, &t) != 0) {
+		CHECK(0, "ctl_send: setup");
+		return;
+	}
+	for (n = 0; n < 100000 && net_switch_ctl_send(m, &r, -1) == 0; n++)
+		;
+	CHECK(n > 0 && n < 100000 && errno == EAGAIN,
+	    "ctl_send: a trunk that stopped reading: EAGAIN, never blocks");
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_DFL;	/* SIGPIPE would end the test */
+	(void)sigaction(SIGPIPE, &sa, &old);
+	close(t);
+	errno = 0;
+	CHECK(net_switch_ctl_send(m, &r, -1) == -1 && errno == ECONNRESET,
+	    "ctl_send: a trunk gone with records unread: ECONNRESET");
+	close(m);
+	if (ctl_pair(&m, &t) != 0) {
+		CHECK(0, "ctl_send: setup");
+		return;
+	}
+	close(t);
+	errno = 0;
+	CHECK(net_switch_ctl_send(m, &r, -1) == -1 && errno == EPIPE,
+	    "ctl_send: a gone trunk: EPIPE, no SIGPIPE");
+	(void)sigaction(SIGPIPE, &old, NULL);
+	close(m);
+}
+
 int
 main(void)
 {
@@ -1483,6 +1856,12 @@ main(void)
 	test_down();
 	test_down_gone();
 	test_restart();
+	test_ctl_ok();
+	test_ctl_add_del();
+	test_ctl_proto();
+	test_ctl_narrow();
+	test_ctl_cmsg();
+	test_ctl_send();
 	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
 	return (failures != 0);
 }
