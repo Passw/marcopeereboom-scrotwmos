@@ -616,8 +616,10 @@ ask_advanced(FILE *f, int dom0)
 		 * small disk comes out none; swap_fill then fills nothing.
 		 */
 		if (dom0) {
-			printf("no: the swap is not filled; what was on that "
-			    "part of the disk stays there.\n");
+			printf("no: the swap is not filled, and whatever an "
+			    "earlier system wrote there stays readable to\n"
+			    "anyone holding the disk.  For quick and test "
+			    "installs.\n");
 			s = ask_choice("Fill the swap with random data "
 			    "(swap_fill)", yesno, "yes");
 			fprintf(f, "swap_fill      = %s\n", s);

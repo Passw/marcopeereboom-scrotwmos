@@ -255,7 +255,9 @@ wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
     "$W/dom0r.plan" &&
     pass "dom0: the advanced repo defaults to the glibc mirror (worlds)" ||
     { show "$W/dom0r.plan"; fail "dom0: the advanced repo default is wrong"; }
-grep -q "what was on that part of the disk stays there" "$W/dom0r.out" &&
+grep -q "earlier system wrote there stays readable to$" "$W/dom0r.out" &&
+    grep -q "^anyone holding the disk.  For quick and test installs.$" \
+    "$W/dom0r.out" &&
     grep -q "(swap_fill)" "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks swap_fill, says what no leaves, writes it" ||
