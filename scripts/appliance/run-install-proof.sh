@@ -42,6 +42,8 @@
 #               temporary directory, removed at the end)
 #        KEEP_DISK=1  keep the target disk; its path is said at the end
 #        DISK_GB its size (default 16)
+#        MIRROR the repo the installer fetches the worlds' packages from
+#               (default https://repo-default.voidlinux.org/current)
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -121,6 +123,9 @@ world_users[decoy] = decoy
 world[rescue] = rescue
 world_users[rescue] = rescue
 EOF
+# The worlds' packages from MIRROR, when named: a slow mirror is the
+# proof's hour.
+[ -z "${MIRROR:-}" ] || sed -i "s|^repo = .*|repo = $MIRROR|" "$W/plan"
 ( umask 077; printf 'marco %s\nmarcob %s\ndecoy %s\nrescue %s\n' \
     "$SWM_WPASS1" "$SWM_WPASS2" "$SWM_WPASS3" "$SWM_WPASS4" > "$W/pw" )
 cp "$OVMF_VARS" "$W/vars.fd"
