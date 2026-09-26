@@ -617,6 +617,7 @@ bar_extra_setup(void)
 
 		spawn_export_display();
 		execl("/bin/sh", "sh", "-c", bar_argv[0], (char *)NULL);
+		warn("bar_action: exec");
 		_exit(1);
 	}
 
