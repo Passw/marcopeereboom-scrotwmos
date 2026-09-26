@@ -283,6 +283,7 @@ probe_why() {
 # keys reach a guest that is up.
 boot_world() {
 	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
+	_rre=$(printf %s "$_root" | sed 's/[.]/\\./g')	# ab.a must not match abXa
 	_done="session $_ss: launched"
 	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
 	_ram="$W/ram.elf"
@@ -328,7 +329,7 @@ boot_world() {
 	[ -n "$_why" ] || _why=$(iso_why "$_log" "$_ss" "$_iso")
 	# The slot's own root, by the label the monitor keyed it with.
 	[ -n "$_why" ] || [ "$_iso" = vm ] ||
-	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
+	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_rre(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || _why=$(dhcp_why "$_log")
 	if [ -z "$_why" ]; then
