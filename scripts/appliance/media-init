@@ -348,7 +348,7 @@ while :; do
 				case $(key) in
 				1b)	reboot_now ;;
 				0d | 0a) off ;;
-				'')	sleep 1 ;;	# not readable: do not spin
+				'')	sleep 1; continue ;;	# not readable: no spin
 				esac
 				printf '\033[0;32m    %s\n' \
 				    "Esc to reboot, Enter to power off" > "$TTY"
