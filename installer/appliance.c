@@ -232,9 +232,11 @@ has_set(const char *sets, const char *set)
 }
 
 /*
- * One slot's dom0.conf: the stick's, less its test probes.  A program is
- * bound only when the world's package sets bring it; foot always comes
- * (the session essentials).  NULL on failure.
+ * One slot's dom0.conf: the stick's keys and bar, less its test probes,
+ * and its world.  A program is bound only when the world's package sets
+ * bring it; foot always comes (the session essentials).  Every workspace
+ * spawns into the world, where the stick's, with no world, routes to host:
+ * the dom0 runs no program of its own.  NULL on failure.
  */
 static char *
 slot_conf(const struct install_answer *ans, const struct install_world *w,
@@ -251,12 +253,12 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	}
 	fprintf(f,
 	    "modkey\t\t\t= Mod4\n"
-	    "session_default\t\t= host\n"
+	    "session_default\t\t= %s\n"
 	    "bar_enabled\t\t= 1\n"
 	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
 	    "bar_format\t\t= %s   %%a %%b %%e  %%H:%%M %%Z\n"
 	    "program[term]\t\t= foot\n"
-	    "bind[term]\t\t= MOD+Shift+Return\n", user);
+	    "bind[term]\t\t= MOD+Shift+Return\n", w->name, user);
 	if (has_set(w->packages, "shell"))
 		fprintf(f, "program[edit]\t\t= gvim\n"
 		    "bind[edit]\t\t= MOD+Shift+g\n");

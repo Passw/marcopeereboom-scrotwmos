@@ -1640,6 +1640,31 @@ main(int argc, char **argv)
 	else
 		FAILM("a config is wrong");
 
+	/* The dom0 runs no program of its own (doc/appliance-os.md). */
+	TEST("each slot spawns into its world on every workspace, not host");
+	ok = 1;
+	for (i = 0; ok && i < 4; i++) {
+		static const char *const	world[4] = { "ab", "ab",
+		    "rescue", "orchid" };
+		char				 want[3][64];
+		size_t				 k;
+
+		(void)snprintf(want[0], sizeof(want[0]),
+		    "session_default\t\t= %s\n", world[i]);
+		(void)snprintf(want[1], sizeof(want[1]),
+		    "workspace_session[1]\t= %s\n", world[i]);
+		(void)snprintf(want[2], sizeof(want[2]),
+		    "workspace_session[2]\t= %s\n", world[i]);
+		for (k = 0; ok && k < 3; k++)
+			ok = strstr(b.app.conf[i], want[k]) != NULL;
+		ok = ok && strstr(b.app.conf[i], "session_default\t\t= host")
+		    == NULL;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a slot routes a workspace to the host");
+
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	/* Built with the TEST key: the verifier's probes. */
 	TEST("the TEST key's build lays the verifier's probes, as the stick");
