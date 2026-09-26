@@ -62,6 +62,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 /* A failed unlock: the tries in a boot, and the wait after one, doubled. */
 #define DENY_TRIES	3
 #define DENY_US_FIRST	1000000		/* 1 s */
+#define DRAIN_MAX	256		/* keys thrown away at most, per drain */
 
 /*
  * Read one line from the console into buf (NUL-terminated, at most
@@ -139,14 +140,20 @@ read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 	return len;
 }
 
-/* Throw away every key waiting in the console's input. */
+/*
+ * Throw away the keys waiting in the console's input: until it says none
+ * are left, not at the first error a non-EDK2 firmware may return, and at
+ * most DRAIN_MAX, so a stuck key or an injector cannot hold the stub here.
+ */
 static void
 drain(EFI_SYSTEM_TABLE *st)
 {
 	EFI_INPUT_KEY	key;
+	UINTN		i;
 
-	while (st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_SUCCESS)
-		;
+	for (i = 0; i < DRAIN_MAX; i++)
+		if (st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_NOT_READY)
+			break;
 	explicit_bzero(&key, sizeof(key));
 }
 
@@ -204,6 +211,22 @@ halt(void)
 {
 	handoff_wipe();
 	con_halt();
+}
+
+/*
+ * The lockout after DENY_TRIES failures: halt with the interrupts off.
+ * The firmware's keyboard drivers poll on the timer: with it stopped they
+ * collect no more keys (a password typed again stays out of memory) and
+ * act on no Ctrl-Alt-Del, which would be a warm reset and three more
+ * tries.  The power button still works.
+ */
+static void __attribute__((noreturn))
+lockout(EFI_SYSTEM_TABLE *st)
+{
+	handoff_wipe();
+	drain(st);
+	for (;;)
+		__asm__ volatile ("cli; hlt");
 }
 
 static EFI_STATUS EFIAPI
@@ -424,6 +447,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	deny_us = DENY_US_FIRST;
 	tries = 0;
 	for (;;) {
+		/*
+		 * The prompt echoes what it reads: keys typed before it (in
+		 * the banner, or the wait after a failure -- often the
+		 * password again) are thrown away, or they would show.
+		 */
+		drain(st);
 		puts16(st, u"USERNAME: ");
 		(void)read_line(st, user, sizeof(user), 1);
 		puts16(st, u"PASSWORD: ");
@@ -472,26 +501,24 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		explicit_bzero(user, sizeof(user));
 		stack_wipe();
 		/*
-		 * DENY_TRIES in a boot, then a halt: guessing at the keyboard
-		 * costs a power cycle per few tries.  keys.wrap can be
-		 * attacked offline at any rate; the password is the barrier.
+		 * DENY_TRIES in a boot, then the lockout: guessing at the
+		 * keyboard costs a power cycle per few tries.  keys.wrap can
+		 * be attacked offline at any rate; the password is the
+		 * barrier.  The screen is wiped first: it keeps no username.
 		 */
 		if (++tries == DENY_TRIES) {
-			puts16(st, u"?TOO MANY TRIES -- "
-			    u"power off to try again\r\n");
-			halt();
+			(void)st->ConOut->ClearScreen(st->ConOut);
+			puts16(st, u"?TOO MANY TRIES -- power off to retry\r\n");
+			lockout(st);
 		}
 		/*
 		 * Ask again after a wait, doubled at each failure.  The
 		 * screen is then wiped, so it does not keep the usernames
-		 * tried.  Keys typed in the wait or the redraw (often the
-		 * password again) are thrown away: the next prompt echoes
-		 * what it reads, and they would show in the clear.
+		 * tried.
 		 */
 		(void)st->BootServices->Stall(deny_us);
 		deny_us *= 2;
 		welcome(st);
-		drain(st);
 		teletype(st, u"TRY AGAIN.\r\n", TTY_TEXT_US);
 	}
 
@@ -502,6 +529,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (config_build(image, st, master, user) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		explicit_bzero(master, sizeof(master));
+		explicit_bzero(user, sizeof(user));
 		explicit_bzero(screen_hash, sizeof(screen_hash));
 		stack_wipe();
 		halt();
@@ -516,8 +544,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	/*
 	 * The master is live.  Say so without naming the world: the username
 	 * is the world selector, and the screen (or a serial log) must not
-	 * record which one was chosen.
+	 * record which one was chosen: the screen is wiped of the one typed.
 	 */
+	(void)st->ConOut->ClearScreen(st->ConOut);
 	teletype(st, u"ACCESS GRANTED.\r\nLOADING\r\n", TTY_TEXT_US);
 
 	/*

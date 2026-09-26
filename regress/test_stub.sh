@@ -63,7 +63,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=48
+PLAN=50
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -264,32 +264,61 @@ retry_leg badpass "$TEST_USER" "$WRONG_PASS" "a wrong password"
 # ---- retry 2: a wrong username (it selects the world), then the right one ----
 retry_leg baduser "$WRONG_USER" "$TEST_PASS" "an unknown username"
 
-# ---- negative: three failed tries halt the boot ----
-# A wrong credential on READY. and on each TRY AGAIN. (two), then the
-# right one on TOO MANY TRIES: typed into a halted stub, it must unlock
-# nothing, so the leg runs to its timeout.
+# ---- control: Ctrl-Alt-Del at the prompt resets the box ----
+# The firmware's keyboard driver acts on Ctrl-Alt-Del while interrupts
+# are on.  qemu runs -no-reboot, so the reset ends it and the driver says
+# so.  Without this the lockout leg below could pass on a chord that
+# never reached the firmware.
+cp "$OVMF_VARS" "$WORK/vars-cad.fd"
+timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars-cad.fd" $KVM \
+    --done "USERNAME: " --nogo "ERROR" \
+    --key "ctrl alt delete" --wait 10 \
+    --timeout "$BOOT_SECS" \
+    > "$WORK/cad.log" 2>"$WORK/cad-drv.log"
+CRC=$?
+if [ $CRC -eq 0 ] && grep -aqF "qemu exited" "$WORK/cad-drv.log"; then
+	pass "swmstub: Ctrl-Alt-Del at the prompt resets the box (the control)"
+else
+	sed 's/^/    /' "$WORK/cad-drv.log" | tail -3
+	fail "swmstub: Ctrl-Alt-Del at the prompt did not reset (rc=$CRC)"
+fi
+
+# ---- negative: three failed tries lock the stub out ----
+# A wrong credential on READY. and on each TRY AGAIN. (two).  The third
+# failure is the lockout: interrupts off, so the firmware reads no more
+# keys and acts on no Ctrl-Alt-Del -- a warm reset would be three more
+# tries.  Ctrl-Alt-Del goes in on the keyboard after it; qemu runs
+# -no-reboot, so a reset would end it, and the driver would say so.
 cp "$OVMF_VARS" "$WORK/vars-tries.fd"
 SWM_BAD="$(printf '%s\r%s' "$TEST_USER" "$WRONG_PASS")" \
-SWM_CRED="$(printf '%s\r%s' "$TEST_USER" "$TEST_PASS")" \
     timeout $((BOOT_SECS + 30)) "$DRIVER" \
     --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars-tries.fd" $KVM \
     --expect "READY." --send-env SWM_BAD \
     --expect "TRY AGAIN." --send-env SWM_BAD \
-    --expect "TOO MANY TRIES" --send-env SWM_CRED \
-    --done "chainload_test: payload OK" --nogo "ERROR" \
+    --done "power off to retry" --nogo "ERROR" \
+    --key "ctrl alt delete" --wait 10 \
     --timeout "$BOOT_SECS" \
     > "$WORK/tries.log" 2>"$WORK/tries-drv.log"
 TRC=$?
 tr -d '\r' < "$WORK/tries.log" > "$WORK/tries.txt"
-if [ $TRC -eq 1 ] &&
+if [ $TRC -eq 0 ] &&
     [ "$(grep -acF "unlock failed" "$WORK/tries.txt")" = 3 ] &&
     [ "$(grep -acF "USERNAME: " "$WORK/tries.txt")" = 3 ] &&
-    grep -aqF "?TOO MANY TRIES -- power off to try again" "$WORK/tries.txt" &&
+    grep -aqF "?TOO MANY TRIES -- power off to retry" "$WORK/tries.txt" &&
     ! grep -aqF "ACCESS GRANTED" "$WORK/tries.txt"; then
-	pass "swmstub: three failed tries halt; the right one then unlocks nothing"
+	pass "swmstub: three failed tries lock the stub out"
 else
 	tail -20 "$WORK/tries.txt" | sed 's/^/    /'
-	fail "swmstub: three failed tries did not halt the boot (rc=$TRC)"
+	fail "swmstub: three failed tries did not lock the stub out (rc=$TRC)"
+fi
+if [ $TRC -eq 0 ] &&
+    ! grep -aqE "qemu exited|killed by signal" "$WORK/tries-drv.log" &&
+    [ "$(grep -acF "READY." "$WORK/tries.txt")" = 1 ]; then
+	pass "swmstub: Ctrl-Alt-Del at the lockout does not reset the box"
+else
+	sed 's/^/    /' "$WORK/tries-drv.log" | tail -3
+	fail "swmstub: Ctrl-Alt-Del at the lockout reset the box (rc=$TRC)"
 fi
 
 # ---- negative 3: a valid credential but a badly-signed image does NOT boot ----
