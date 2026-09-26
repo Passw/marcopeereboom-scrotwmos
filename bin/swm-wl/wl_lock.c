@@ -168,18 +168,7 @@ lock_hide_normal(void)
 	bar_lock_hide();
 	wlr_scene_node_set_enabled(&lock_tree->node, true);
 
-	/*
-	 * An open menu's grab goes first.  Under it wlroots keeps the
-	 * keyboard on the menu whatever focus is set below
-	 * (xdg_keyboard_grab_enter/clear_focus do nothing), so every key
-	 * typed at the lock, the password too, went to the menu.  Ending
-	 * the pointer grab ends the menu's keyboard and touch grabs with
-	 * it and tells the menu it is done (xdg_popup_grab_end); the
-	 * keyboard's own is ended for a grab that has no pointer half.
-	 */
-	wlr_seat_pointer_end_grab(seat);
-	wlr_seat_keyboard_end_grab(seat);
-
+	lock_end_seat_grabs("coming up");
 	end_interactive();
 	deactivate_constraint();
 	deactivate_kb_shortcuts_inhibitor();
@@ -199,6 +188,53 @@ lock_hide_normal(void)
 	 * a lock nothing reaches behind.
 	 */
 	wlr_seat_pointer_notify_clear_focus(seat);
+}
+
+/*
+ * End every grab on the seat: done wherever the lock takes the seat.
+ * Under an open menu's grab wlroots keeps the keyboard on the menu
+ * whatever focus is set (xdg_keyboard_grab_enter/clear_focus do
+ * nothing), so every key typed at the lock, the password too, went to
+ * the menu; and a hidden window can open one after the lock came up
+ * (the grab's serial is not checked), before its surface takes the
+ * keyboard, and leave the lock screen untypable.  Ending the pointer
+ * grab ends the menu's keyboard and touch grabs with it and tells the
+ * menu it is done (xdg_popup_grab_end); the keyboard's own is ended
+ * for a grab that has no pointer half.  A grab ended is said, with
+ * whose it was: at the map or the keyboard it was taken under the lock.
+ */
+void
+lock_end_seat_grabs(const char *site)
+{
+	struct wlr_xdg_popup_grab	*g;
+	struct wlr_xdg_popup		*p;
+	struct wlr_xdg_toplevel		*tl;
+	const char			*who = "?";
+	pid_t				 pid = -1;
+
+	if (seat->pointer_state.grab == seat->pointer_state.default_grab &&
+	    seat->keyboard_state.grab == seat->keyboard_state.default_grab)
+		return;
+	/* A menu's grab is one of xdg_shell's: whose it is, and its app. */
+	wl_list_for_each(g, &xdg_shell->popup_grabs, link) {
+		if (&g->pointer_grab != seat->pointer_state.grab &&
+		    &g->keyboard_grab != seat->keyboard_state.grab)
+			continue;
+		wl_client_get_credentials(g->client, &pid, NULL, NULL);
+		if (!wl_list_empty(&g->popups)) {
+			p = wl_container_of(g->popups.next, p, grab_link);
+			tl = p->parent != NULL ?
+			    wlr_xdg_toplevel_try_from_wlr_surface(p->parent) :
+			    NULL;
+			if (tl != NULL && tl->app_id != NULL)
+				who = tl->app_id;
+		}
+		break;
+	}
+	warnx("lock %s: ending a seat grab held by %s (pid %d)", site, who,
+	    (int)pid);
+	wlr_seat_pointer_end_grab(seat);
+	wlr_seat_keyboard_end_grab(seat);
 }
 
 /*
@@ -374,6 +410,7 @@ lock_surface_map_handler(struct wl_listener *listener, void *data)
 {
 	struct lock_output	*lo;
 	struct wlr_keyboard	*kb;
+	char			 site[64];
 
 	(void)data;
 	lo = wl_container_of(listener, lo, surface_map);
@@ -390,6 +427,9 @@ lock_surface_map_handler(struct wl_listener *listener, void *data)
 	 * keystrokes reach the lock client, not the previously
 	 * focused window.
 	 */
+	(void)snprintf(site, sizeof(site), "surface mapped on %s",
+	    lo->output != NULL ? lo->output->name : "?");
+	lock_end_seat_grabs(site);
 	kb = wlr_seat_get_keyboard(seat);
 	if (kb != NULL)
 		wlr_seat_keyboard_notify_enter(seat,

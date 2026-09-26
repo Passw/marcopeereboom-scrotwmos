@@ -213,7 +213,9 @@ else
 	fail "MOD+Shift+Delete raises the dom0 lock"
 fi
 if grep -q '^POPUP_MAPPED' "$WORK/app.log" &&
-    wait_lines_above "$WORK/app.log" '^POPUP_DONE' 0 50; then
+    wait_lines_above "$WORK/app.log" '^POPUP_DONE' 0 50 &&
+    grep -qE 'lock coming up: ending a seat grab held by .* \(pid [1-9][0-9]*\)' \
+    "$WORK/wm.log"; then
 	pass "the dom0 lock ends the window's menu"
 else
 	grep -v COMMITTED "$WORK/app.log" | sed 's/^/    /' | tail -4

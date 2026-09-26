@@ -6459,9 +6459,11 @@ new_keyboard(struct wlr_input_device *device)
 	if (session_locked()) {
 		struct wlr_surface	*ls = lock_focus_surface();
 
-		if (ls != NULL)
+		if (ls != NULL) {
+			lock_end_seat_grabs("keyboard added");
 			wlr_seat_keyboard_notify_enter(seat, ls,
 			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+		}
 	} else if (wscr.base.focus != NULL) {
 		struct wl_win		*fw = WL_WIN(wscr.base.focus);
 		struct wlr_surface	*focused_surface;

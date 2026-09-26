@@ -29,10 +29,14 @@
  * and AXIS, so a test can tell a click the lock screen got from one that
  * went to a window behind it.  With -u it unlocks when its time is up
  * and says UNLOCKED once the compositor has answered; without, it
- * leaves as a crashed locker does and the session stays locked.
+ * leaves as a crashed locker does and the session stays locked.  With
+ * -w it draws its surface only when a line comes on stdin, and says
+ * DRAWN: a slow locker, whose surface maps well after the lock is up,
+ * at the moment the test chooses.
  */
 
 #include <errno.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +55,9 @@ static struct ext_session_lock_v1	*lock_obj;
 static struct wl_output			*output;
 static struct wl_pointer		*ptr;	/* while the seat has one */
 static int				 finished;
+static int				 draw_on_cue;	/* -w */
+static struct wl_surface		*pending_surf;	/* drawn on cue */
+static uint32_t				 pending_w, pending_h;
 
 static void	say(const char *, ...) __attribute__((format(printf, 1, 2)));
 
@@ -168,20 +175,51 @@ static const struct wl_keyboard_listener kb_listener = {
 	.repeat_info = kb_rep,
 };
 
+/* Has a line come on stdin?  Reads what is there; never waits. */
+static int
+cue(void)
+{
+	struct pollfd	pfd = { .fd = STDIN_FILENO, .events = POLLIN };
+	char		buf[64];
+	ssize_t		n;
+
+	if (poll(&pfd, 1, 0) != 1)
+		return (0);
+	n = read(STDIN_FILENO, buf, sizeof(buf));
+	return (n > 0 && memchr(buf, '\n', (size_t)n) != NULL);
+}
+
+/* Attach a buffer of the configured size: the surface maps. */
+static void
+draw(struct wl_surface *surf, uint32_t width, uint32_t height)
+{
+	struct wl_buffer	*buf;
+
+	buf = create_buffer((int)width, (int)height);
+	if (buf == NULL) {
+		say("ERR draw %ux%u", width, height);
+		return;
+	}
+	wl_surface_attach(surf, buf, 0, 0);
+	wl_surface_damage_buffer(surf, 0, 0, (int)width, (int)height);
+	wl_surface_commit(surf);
+	say("DRAWN");
+}
+
 static void
 lock_surface_configure(void *data, struct ext_session_lock_surface_v1 *ls,
     uint32_t serial, uint32_t width, uint32_t height)
 {
 	struct wl_surface	*surf = data;
-	struct wl_buffer	*buf;
 
 	ext_session_lock_surface_v1_ack_configure(ls, serial);
-	buf = create_buffer((int)width, (int)height);
-	if (buf == NULL)
+	if (draw_on_cue) {
+		pending_surf = surf;
+		pending_w = width;
+		pending_h = height;
 		return;
-	wl_surface_attach(surf, buf, 0, 0);
-	wl_surface_damage_buffer(surf, 0, 0, (int)width, (int)height);
-	wl_surface_commit(surf);
+	}
+	draw(surf, width, height);
 }
 
 static void
@@ -360,16 +398,20 @@ main(int argc, char *argv[])
 	int					 duration_ms = 8000, ch;
 	int					 unlock = 0;
 
-	while ((ch = getopt(argc, argv, "d:u")) != -1) {
+	while ((ch = getopt(argc, argv, "d:uw")) != -1) {
 		switch (ch) {
 		case 'd':
 			duration_ms = atoi(optarg);
+			break;
+		case 'w':
+			draw_on_cue = 1;
 			break;
 		case 'u':
 			unlock = 1;
 			break;
 		default:
-			fprintf(stderr, "usage: wl_lock_client [-u] [-d ms]\n");
+			fprintf(stderr,
+			    "usage: wl_lock_client [-uw] [-d ms]\n");
 			return (1);
 		}
 	}
@@ -414,6 +456,10 @@ main(int argc, char *argv[])
 			break;
 		usleep(50000);
 		duration_ms -= 50;
+		if (pending_surf != NULL && cue()) {
+			draw(pending_surf, pending_w, pending_h);
+			pending_surf = NULL;
+		}
 		if (wl_display_prepare_read(display) == 0) {
 			wl_display_read_events(display);
 			wl_display_dispatch_pending(display);

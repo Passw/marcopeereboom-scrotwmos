@@ -502,6 +502,22 @@ $(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
 		-o $@ wl_testapp.c $(B)/xdg-shell-protocol.c \
 		$(WL_LIBS) $(shell pkg-config --libs xkbcommon) $(COMPAT)
 
+# A keyboard a test holds and types on when it says so.
+VKBD_PROTO_XML = virtual-keyboard-unstable-v1.xml
+
+$(B)/virtual-keyboard-unstable-v1-client.h: $(VKBD_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
+
+$(B)/virtual-keyboard-unstable-v1-protocol.c: $(VKBD_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
+
+$(B)/wl_vkbd: wl_vkbd.c $(B)/virtual-keyboard-unstable-v1-client.h \
+    $(B)/virtual-keyboard-unstable-v1-protocol.c | $(B)
+	$(CC) $(CFLAGS) $(WL_CFLAGS) $(shell pkg-config --cflags xkbcommon) \
+		-I$(B) -o $@ wl_vkbd.c \
+		$(B)/virtual-keyboard-unstable-v1-protocol.c \
+		$(WL_LIBS) $(shell pkg-config --libs xkbcommon)
+
 # Screenshot region analyzer for compositor rendering tests.
 $(B)/ppm_region: ppm_region.c | $(B)
 	$(CC) $(CFLAGS) -o $@ ppm_region.c
@@ -676,7 +692,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
 	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp

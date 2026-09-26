@@ -24,8 +24,9 @@ SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
+VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 
-PLAN=69
+PLAN=77
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1287,9 +1288,13 @@ EOF2
 		else
 			fail "the session locks with the menu open"
 		fi
-		if wait_for_log "$MWORK/app.log" '^POPUP_DONE' 50; then
+		# Told, and said: the compositor names the grab it ended.
+		if wait_for_log "$MWORK/app.log" '^POPUP_DONE' 50 &&
+		    grep -qE 'lock coming up: ending a seat grab held by .* \(pid [1-9][0-9]*\)' \
+		    "$MWORK/wm.log"; then
 			pass "the lock ends the menu's grab"
 		else
+			grep 'seat grab' "$MWORK/wm.log" | sed 's/^/    /'
 			fail "the lock ends the menu's grab"
 		fi
 
@@ -1444,6 +1449,167 @@ EOF2
 	fi
 	leg_stop "$KLOCK" "$KAPP" "$KWM"
 	rm -rf "$KWORK"
+fi
+
+# ── Test 9l: a menu opened under the lock does not keep the seat ────
+#
+# A window hidden by the lock can still open a menu that grabs the
+# seat: wlroots does not check the grab's serial.  Under the grab the
+# lock surface's keyboard enter is ignored, the lock screen cannot be
+# typed into, and the user is locked out.  The lock takes the seat in
+# two places, each ending the grabs first, and each has a leg:
+#   map       a keyboard is there all along; a slow locker (-w) draws
+#             after the menu opened, and its map takes the keyboard;
+#   keyboard  the lock is drawn with no keyboard at all; the menu opens,
+#             then the first keyboard arrives and is given to the lock.
+echo ""
+echo "--- test 9l: a menu opened under the lock does not keep the seat ---"
+
+# grab_leg map|keyboard.  Every step waits on the event before it: the
+# lock client draws when told (-w), the keyboard types when told
+# (wl_vkbd), and each says so.
+grab_leg() {
+	_how="$1"
+	GWORK=$(mktemp -d /tmp/swmgrab.XXXXXX)
+	leg_dir "$GWORK"
+	cat > "$GWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$GWORK" \
+	"$SWM_WL" -f "$GWORK/swm.conf" > "$GWORK/wm.log" 2>&1 &
+	GWM=$!
+	leg_started "$GWM"
+	GAPP=""
+	GLOCK=""
+	GKBD=""
+	GSOCK=""
+	wait_for_log "$GWORK/wm.log" 'Running on Wayland display' 100 &&
+	    GSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$GWORK/wm.log" | head -1)
+	if [ -z "$GSOCK" ] || [ ! -S "$GWORK/$GSOCK" ]; then
+		tail -5 "$GWORK/wm.log" | sed 's/^/    /'
+		fail "$_how: the session locks"
+		fail "$_how: a hidden window opens a menu under the lock"
+		fail "$_how: the lock screen takes a key"
+		fail "$_how: the menu is told it is done"
+		leg_stop "$GWM"
+		rm -rf "$GWORK"
+		return
+	fi
+	genv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$GSOCK" \
+		    XDG_RUNTIME_DIR="$GWORK" "$@" 2>> "$GWORK/wm.log"
+	}
+	mkfifo "$GWORK/app.cmd" "$GWORK/lock.cmd" "$GWORK/kbd.cmd"
+	exec 5<> "$GWORK/app.cmd"
+	exec 3<> "$GWORK/lock.cmd"
+	exec 4<> "$GWORK/kbd.cmd"
+	leg_spawn "$GWORK" "$GSOCK" "$TESTAPP" -t hidden -c 336699 -d 60000 \
+	    < "$GWORK/app.cmd" > "$GWORK/app.log" &
+	GAPP=$!
+	leg_started "$GAPP"
+	wait_for_log "$GWORK/app.log" '^MAPPED' 50 || true
+	genv "$WLRCTL" pointer move -9000 -9000 || true
+	genv "$WLRCTL" pointer move 640 400 || true
+	genv "$WLRCTL" pointer click left || true
+	wait_for_log "$GWORK/app.log" '^BUTTON' 50 || true
+
+	# map: the keyboard is there before the lock and stays.
+	if [ "$_how" = map ]; then
+		leg_spawn "$GWORK" "$GSOCK" \
+		    "$VKBD" < "$GWORK/kbd.cmd" > "$GWORK/kbd.log" &
+		GKBD=$!
+		leg_started "$GKBD"
+		wait_for_log "$GWORK/kbd.log" '^READY' 50 || true
+		leg_spawn "$GWORK" "$GSOCK" \
+		    "$LOCK_CLIENT" -w -d 30000 < "$GWORK/lock.cmd" \
+		    > "$GWORK/lock.log" &
+	else
+		leg_spawn "$GWORK" "$GSOCK" \
+		    "$LOCK_CLIENT" -d 30000 < "$GWORK/lock.cmd" \
+		    > "$GWORK/lock.log" &
+	fi
+	GLOCK=$!
+	leg_started "$GLOCK"
+	# map: locked, not yet drawn.  keyboard: locked and drawn.
+	_ok=0
+	if [ "$_how" = map ]; then
+		if wait_for_log "$GWORK/lock.log" '^LOCKED' 100 &&
+		    ! grep -q '^DRAWN' "$GWORK/lock.log"; then
+			_ok=1
+		fi
+	elif wait_for_log "$GWORK/lock.log" '^DRAWN' 100 &&
+	    grep -q '^LOCKED' "$GWORK/lock.log"; then
+		_ok=1
+	fi
+	if [ "$_ok" -eq 1 ]; then
+		pass "$_how: the session locks"
+	else
+		sed 's/^/    /' "$GWORK/lock.log" | tail -4
+		fail "$_how: the session locks"
+	fi
+
+	echo popup >&5
+	if wait_for_log "$GWORK/app.log" '^POPUP_MAPPED' 50 &&
+	    { [ "$_how" = keyboard ] ||
+	    ! grep -q '^DRAWN' "$GWORK/lock.log"; }; then
+		pass "$_how: a hidden window opens a menu under the lock"
+	else
+		grep -v COMMITTED "$GWORK/app.log" | sed 's/^/    /' | tail -4
+		fail "$_how: a hidden window opens a menu under the lock"
+	fi
+
+	if [ "$_how" = map ]; then
+		# The lock surface maps now, after the menu.
+		echo draw >&3
+		wait_for_log "$GWORK/lock.log" '^DRAWN' 100 || true
+	else
+		# The first keyboard the compositor sees, after the menu.
+		leg_spawn "$GWORK" "$GSOCK" \
+		    "$VKBD" < "$GWORK/kbd.cmd" > "$GWORK/kbd.log" &
+		GKBD=$!
+		leg_started "$GKBD"
+		wait_for_log "$GWORK/kbd.log" '^READY' 50 || true
+	fi
+	echo "key z" >&4
+	if wait_for_log "$GWORK/kbd.log" '^SENT z' 50 &&
+	    wait_lines_above "$GWORK/lock.log" '^KEY ' 0 50; then
+		pass "$_how: the lock screen takes a key"
+	else
+		sed 's/^/    /' "$GWORK/lock.log" | tail -4
+		fail "$_how: the lock screen takes a key"
+	fi
+	# Told, and said, at the site that took the seat.
+	if [ "$_how" = map ]; then
+		_site='surface mapped on HEADLESS-1'
+	else
+		_site='keyboard added'
+	fi
+	if wait_for_log "$GWORK/app.log" '^POPUP_DONE' 50 &&
+	    grep -qE "lock $_site: ending a seat grab held by .* \(pid [1-9][0-9]*\)" \
+	    "$GWORK/wm.log"; then
+		pass "$_how: the menu is told it is done"
+	else
+		grep 'seat grab' "$GWORK/wm.log" | sed 's/^/    /'
+		fail "$_how: the menu is told it is done"
+	fi
+	exec 3>&- 4>&- 5>&-
+	leg_stop "$GKBD" "$GLOCK" "$GAPP" "$GWM"
+	rm -rf "$GWORK"
+}
+
+if [ -z "$WLRCTL" ] || [ ! -x "$VKBD" ] || [ ! -x "$TESTAPP" ] ||
+    [ ! -x "$LOCK_CLIENT" ]; then
+	skip_note "need wlrctl, wl_vkbd, wl_testapp and wl_lock_client" 8
+else
+	grab_leg map
+	grab_leg keyboard
 fi
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────

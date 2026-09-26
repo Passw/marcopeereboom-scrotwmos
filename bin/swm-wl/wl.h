@@ -325,6 +325,8 @@ void	lock_new_output(struct wlr_output *);
 bool	session_locked(void);
 /* Where the keyboard belongs while locked; NULL if not locked. */
 struct wlr_surface	*lock_focus_surface(void);
+/* End every grab on the seat, wherever the lock takes it. */
+void			lock_end_seat_grabs(const char *);
 
 /*
  * Compositor-native lock screen (M7 Design A screensaver).  dom0_lock_activate
