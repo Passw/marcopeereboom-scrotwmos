@@ -55,10 +55,13 @@
  *     no output, and the terminal echoed none of it;
  *   - the plan: the old partition 1 shredded (C), the GPT (a script that
  *     writes nothing else), the partitions proved and the ESP zeroed (C),
- *     the ESP vfat and swap filled (a script whose mapping closes however
- *     it ends, run with stand-in tools and the plan's arguments), or,
- *     swap_fill = no, the swap partition made and nothing filled or
- *     opened, the lay-down (C); the scripts in a clean environment;
+ *     the ESP vfat and swap filled, its size on the step's line (a script
+ *     run with the plan's arguments and stand-in tools, in a /dev/mapper
+ *     of its own: its mapping closed when the fill fails; after a fill,
+ *     udev settled, then one close, and none left; a close that leaves
+ *     the mapping fails the step), or, swap_fill = no, the swap partition
+ *     made and nothing filled or opened, the lay-down (C); the scripts in
+ *     a clean environment;
  *   - a root's own files, laid under its root fd (under the umask the
  *     install gives each fill, 022): the locale, the fonts, foot, the
  *     resolver file (a link there kept), the root 0755, .old_root, the
@@ -437,6 +440,75 @@ count_of(const char *s, const char *what)
 		s += strlen(what);
 	}
 	return (n);
+}
+
+/* Write s to the /proc file at path, in one write; 0, or -1. */
+static int
+proc_put(const char *path, const char *s)
+{
+	ssize_t	len = (ssize_t)strlen(s);
+	int	fd, rc;
+
+	if ((fd = open(path, O_WRONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = write(fd, s, (size_t)len) == len ? 0 : -1;
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * This process, not root, into a user namespace of its own where it is
+ * root (its uid and gid mapped to 0), and a mount namespace that namespace
+ * owns; root, into a mount namespace alone.  0, or -1.
+ */
+static int
+own_ns(void)
+{
+	char	map[32];
+	uid_t	uid = getuid();
+	gid_t	gid = getgid();
+
+	if (uid == 0)
+		return (unshare(CLONE_NEWNS));
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 ||
+	    proc_put("/proc/self/setgroups", "deny") != 0)
+		return (-1);
+	(void)snprintf(map, sizeof(map), "0 %lu 1", (unsigned long)uid);
+	if (proc_put("/proc/self/uid_map", map) != 0)
+		return (-1);
+	(void)snprintf(map, sizeof(map), "0 %lu 1", (unsigned long)gid);
+	return (proc_put("/proc/self/gid_map", map));
+}
+
+/*
+ * sh -c cmd with a /dev/mapper of its own: a tmpfs in a mount namespace
+ * of the child's (own_ns), private, so the format script's stand-in
+ * cryptsetup makes and removes its mappings there, and the host never
+ * sees them.  The wait status, or -1.
+ */
+static int
+mapper_ns(const char *cmd)
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = fork()) < 0)
+		return (-1);
+	if (pid == 0) {
+		if (own_ns() != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    mount("swmtest", "/dev/mapper", "tmpfs", MS_NOSUID |
+		    MS_NODEV, "mode=0755") != 0) {
+			warn("mapper_ns");
+			_exit(126);
+		}
+		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		_exit(127);
+	}
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR)
+			return (-1);
+	return (st);
 }
 
 /*
@@ -1723,10 +1795,14 @@ main(int argc, char **argv)
 		    plan.step[3].clean &&
 		    strstr(fv[2], "mkfs.vfat") != NULL &&
 		    strstr(fv[2], "trap 'cryptsetup close") != NULL &&
+		    strstr(fv[2], "\nudevadm settle\ncryptsetup close \"$m\"\n"
+		    "trap - EXIT\n") != NULL &&
+		    strstr(fv[2], "--keyfile-size") == NULL &&
 		    strstr(fv[2], "sfdisk") == NULL &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL &&
-		    strcmp(plan.step[3].desc, "the ESP vfat, swap filled") == 0;
+		    strcmp(plan.step[3].desc,
+		    "the ESP vfat, swap filled (5120 MiB)") == 0;
 		plan_free(&plan);
 		/*
 		 * swap_fill = no, from the answer: the GPT still makes the
@@ -1751,7 +1827,7 @@ main(int argc, char **argv)
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], "-") == 0 && fv[6] == NULL &&
 		    strcmp(plan.step[3].desc,
-		    "the ESP vfat, swap left as it was") == 0;
+		    "the ESP vfat, swap left as it was (5120 MiB)") == 0;
 		if (planned)
 			plan_free(&plan);
 		unbuild(&nb);
@@ -1775,24 +1851,36 @@ main(int argc, char **argv)
 		FAILM("the plan's steps are wrong");
 
 	/*
-	 * The format script itself, with stand-in tools on its PATH, each
-	 * saying its arguments to a log, run with the arguments the plan
-	 * gives it.  swap_fill = yes: the swap mapping it opens is closed
-	 * when the fill fails and when it succeeds, and a failure is the
-	 * script's.  swap_fill = no: the ESP made, and no mapping opened.
+	 * The format script itself, run with the arguments the plan gives
+	 * it and stand-in tools on its PATH, each saying its arguments to a
+	 * log, in a /dev/mapper of its own (mapper_ns) where the stand-in
+	 * cryptsetup makes a mapping on open and removes it on close.
+	 * swap_fill = yes: a fill that fails is the script's failure, and
+	 * its mapping is closed (the trap); one that succeeds is followed by
+	 * udev settled, then the close, once, and no mapping is left; a
+	 * close that leaves the mapping stops the step, saying so.
+	 * swap_fill = no: the ESP made, and no mapping opened.
 	 */
-	TEST("the format script fills as the plan says, and closes");
+	TEST("the format script: fills as the plan says, closes and checks");
 	{
+		static const struct {
+			int	 nofill, blkrc, keep, status, left;
+		} leg[] = {
+			{ 0, 1, 0, 1, 0 },	/* the fill fails */
+			{ 0, 0, 0, 0, 0 },	/* filled, closed */
+			{ 0, 0, 1, 1, 1 },	/* the close leaves it */
+			{ 1, 0, 0, 0, 0 },	/* swap_fill = no */
+		};
 		struct appliance_calls	 c;
 		struct plan		 plan;
 		struct built		 nb;
-		char			 fake[512], sc[512], lg[512];
-		char			 esp[64], swap[64];
-		char			 cmd[2048];
-		const char		*m;
-		uint8_t			*got;
-		size_t			 glen;
-		int			 k, st;
+		char			 fake[512], sc[512], lg[512], ef[512];
+		char			 ls[512], keep[512], esp[64], swap[64];
+		char			 cmd[4096];
+		const char		*m, *e;
+		uint8_t			*got, *gerr, *gls;
+		size_t			 glen, k;
+		int			 st;
 
 		c.shred = appliance_shred;
 		c.parts = appliance_parts;
@@ -1810,17 +1898,25 @@ main(int argc, char **argv)
 		(void)mkdir(fake, 0755);
 		at("format.sh", sc, sizeof(sc));
 		at("format.log", lg, sizeof(lg));
+		at("format.err", ef, sizeof(ef));
+		at("format.ls", ls, sizeof(ls));
+		at("fake/keep", keep, sizeof(keep));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
-		    "echo \"${0##*/} $*\" >> '%s'\n"
-		    "exit 0\n", lg);
+		    "echo \"${0##*/} $*\" >> '%s'\n", lg);
+		n = strlen(buf);
 		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.vfat", fake);
 		puts_to(cmd, buf, 0755);
+		(void)snprintf(cmd, sizeof(cmd), "%s/udevadm", fake);
+		puts_to(cmd, buf, 0755);
+		(void)snprintf(buf + n, sizeof(buf) - n, "case $1 in\n"
+		    "open) for a; do l=$a; done; : > \"/dev/mapper/$l\" ;;\n"
+		    "close) [ -e '%s' ] || rm \"/dev/mapper/$2\" ;;\n"
+		    "esac\n", keep);
 		(void)snprintf(cmd, sizeof(cmd), "%s/cryptsetup", fake);
 		puts_to(cmd, buf, 0755);
-		for (k = 0; ok && k < 3; k++) {
-			/* k 0: blkdiscard fails; k 1: it succeeds; k 2: no. */
-			ok = plan_appliance(FAKE_DISK, k < 2 ? &b.app.layout :
-			    &nb.app.layout, &c, &plan) == 0;
+		for (k = 0; ok && k < sizeof(leg) / sizeof(leg[0]); k++) {
+			ok = plan_appliance(FAKE_DISK, leg[k].nofill ?
+			    &nb.app.layout : &b.app.layout, &c, &plan) == 0;
 			if (ok) {
 				puts_to(sc, plan.step[3].argv[2], 0644);
 				(void)snprintf(esp, sizeof(esp), "%s",
@@ -1829,41 +1925,64 @@ main(int argc, char **argv)
 				    plan.step[3].argv[5]);
 			}
 			plan_free(&plan);
+			(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+			    "echo \"${0##*/} $*\" >> '%s'\nexit %d\n", lg,
+			    leg[k].blkrc);
 			(void)snprintf(cmd, sizeof(cmd), "%s/blkdiscard", fake);
-			puts_to(cmd, k == 0 ? "#!/bin/sh\nexit 1\n" :
-			    "#!/bin/sh\nexit 0\n", 0755);
+			puts_to(cmd, buf, 0755);
+			if (leg[k].keep)
+				puts_to(keep, "", 0644);
+			else
+				(void)unlink(keep);
 			(void)unlink(lg);
 			(void)snprintf(cmd, sizeof(cmd), "env -i "
 			    "PATH='%s:/usr/bin:/bin' sh '%s' '%s' '%s' "
-			    ">/dev/null 2>&1", fake, sc, esp, swap);
-			st = ok ? system(cmd) : -1;
+			    ">/dev/null 2>'%s'; r=$?; "
+			    "ls -A /dev/mapper > '%s'; exit $r", fake, sc, esp,
+			    swap, ef, ls);
+			st = ok ? mapper_ns(cmd) : -1;
 			got = slurp(lg, &glen);
+			gerr = slurp(ef, &glen);
+			gls = slurp(ls, &glen);
 			m = got != NULL ? (char *)got : "";
-			ok = ok && WIFEXITED(st) &&
-			    WEXITSTATUS(st) == (k == 0 ? 1 : 0) &&
+			e = gerr != NULL ? (char *)gerr : "";
+			ok = ok && st != -1 && WIFEXITED(st) &&
+			    WEXITSTATUS(st) == leg[k].status &&
+			    gls != NULL && (gls[0] != '\0') == leg[k].left &&
 			    strncmp(m, "mkfs.vfat ", 10) == 0 &&
 			    strstr(m, FAKE_DISK "p1\n") != NULL;
-			if (k < 2)
+			if (leg[k].nofill)
+				ok = ok && strcmp(swap, "-") == 0 &&
+				    strstr(m, "cryptsetup") == NULL;
+			else
 				ok = ok && strcmp(swap, FAKE_DISK "p2") == 0 &&
 				    strstr(m, "\ncryptsetup open ") != NULL &&
 				    strstr(m, " " FAKE_DISK "p2 swmfill-") !=
 				    NULL &&
-				    strstr(m, "\ncryptsetup close swmfill-") !=
-				    NULL;
-			else
-				ok = ok && strcmp(swap, "-") == 0 &&
-				    strstr(m, "cryptsetup") == NULL;
+				    count_of(m, "cryptsetup close swmfill-") ==
+				    1;
+			/* After a fill: settled, then closed, once. */
+			if (!leg[k].nofill && leg[k].blkrc == 0)
+				ok = ok && strstr(m, "\nudevadm settle\n"
+				    "cryptsetup close swmfill-") != NULL;
+			if (leg[k].keep)
+				ok = ok && strstr(e, "is still there after its "
+				    "close") != NULL;
 			if (!ok)
-				printf("\n    leg %d: status %d, log: %s", k,
-				    st, got != NULL ? (char *)got : "(none)");
+				printf("\n    leg %zu: status %d, log: %s, "
+				    "stderr: %s, left: %s", k, st, m, e,
+				    gls != NULL ? (char *)gls : "(none)");
 			free(got);
+			free(gerr);
+			free(gls);
 		}
+		(void)unlink(keep);
 		unbuild(&nb);
 	}
 	if (ok)
 		PASS();
 	else
-		FAILM("a mapping stayed open, a fill was wrong, or the status");
+		FAILM("a mapping stayed, a fill was wrong, or the status");
 
 	/* ---- the passwords ---- */
 	TEST("the passwords file is taken, bound by name");
@@ -2727,7 +2846,7 @@ main(int argc, char **argv)
 			(void)snprintf(q, sizeof(q), "%sp2", dev);
 			ok = ok && install("nfr.conf", "pw", "rel", "fill-bad",
 			    "l4n", 0) == 1 &&
-			    logged("l4n", "swap left as it was") &&
+			    logged("l4n", "swap left as it was (512 MiB)") &&
 			    logged("l4n", "fill (image 0) failed") &&
 			    part_bytes(q, &bytes) == 0 && bytes == 512 * MIB &&
 			    (fd = open(q, O_RDONLY | O_CLOEXEC)) >= 0;
@@ -2785,7 +2904,7 @@ main(int argc, char **argv)
 		    logged("t5", "fill-warned-this\n") &&
 		    !logged_quiet("l5", "fill-said-this") &&
 		    !logged_quiet("l5", "fill-warned-this") &&
-		    logged("l5", "[4/5] the ESP vfat, swap filled") &&
+		    logged("l5", "[4/5] the ESP vfat, swap filled (512 MiB)") &&
 		    logged("l5", "filling ab.a (1 of 6)");
 		if (ok)
 			PASS();

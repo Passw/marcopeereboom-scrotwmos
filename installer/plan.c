@@ -642,9 +642,12 @@ static const char	part_script[] =
 
 /*
  * The ESP made vfat, and the swap named filled with ciphertext under a key
- * read from /dev/urandom and never kept, so what is used and what is not
- * look alike; the mapping is closed however the script ends.  "-" fills
- * nothing: there is no swap, or it is left as it was (swap_fill = no):
+ * read from /dev/urandom and never kept (the key size is what is read), so
+ * what is used and what is not look alike.  "-" fills nothing: there is no
+ * swap, or it is left as it was (swap_fill = no).  After the fill udev is
+ * let settle, which may still hold the mapping, and the mapping is closed;
+ * one still there stops the step, and so the install.  Until that close,
+ * a failure closes it (the EXIT trap):
  *   <esp> <swap to fill|->
  */
 static const char	format_script[] =
@@ -656,8 +659,15 @@ static const char	format_script[] =
 	"trap 'exit 1' HUP INT TERM\n"
 	"trap 'cryptsetup close \"$m\"' EXIT\n"
 	"cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 "
-	"--key-file /dev/urandom --keyfile-size 64 \"$swap\" \"$m\"\n"
-	"blkdiscard -z \"/dev/mapper/$m\"\n";
+	"--key-file /dev/urandom \"$swap\" \"$m\"\n"
+	"blkdiscard -z \"/dev/mapper/$m\"\n"
+	"udevadm settle\n"
+	"cryptsetup close \"$m\"\n"
+	"trap - EXIT\n"
+	"if [ -e \"/dev/mapper/$m\" ]; then\n"
+	"\techo \"the swap's mapping $m is still there after its close\" >&2\n"
+	"\texit 1\n"
+	"fi\n";
 
 int
 plan_appliance(const char *disk, const struct appliance_disk *d,
@@ -667,7 +677,7 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	char		*smib = xasprintf("%lu", d->swap_mib);
 	const char	*swap = d->swap != NULL ? d->swap : "-";
 	const char	*fill = d->swap != NULL && d->swap_fill ? d->swap : "-";
-	const char	*fdesc;
+	char		*fdesc;
 	struct step	*s;
 
 	memset(p, 0, sizeof(*p));
@@ -689,14 +699,14 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	s->arg = c->arg;
 
 	if (d->swap == NULL)
-		fdesc = "the ESP vfat";
-	else if (d->swap_fill)
-		fdesc = "the ESP vfat, swap filled";
+		fdesc = xstrdup("the ESP vfat");
 	else
-		fdesc = "the ESP vfat, swap left as it was";
+		fdesc = xasprintf("the ESP vfat, swap %s (%lu MiB)",
+		    d->swap_fill ? "filled" : "left as it was", d->swap_mib);
 	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
 	    d->esp, fill, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
+	free(fdesc);
 
 	/* The rest is one call, in C: the worlds, keys.wrap, the stub last. */
 	s = plan_push(p);
