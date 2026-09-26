@@ -63,7 +63,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=50
+PLAN=51
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -289,7 +289,9 @@ fi
 # failure is the lockout: interrupts off, so the firmware reads no more
 # keys and acts on no Ctrl-Alt-Del -- a warm reset would be three more
 # tries.  Ctrl-Alt-Del goes in on the keyboard after it; qemu runs
-# -no-reboot, so a reset would end it, and the driver would say so.
+# -no-reboot, so a reset would end it, and the driver would say so; the
+# driver also says qemu took the chord (a "return"), so a key name qemu
+# does not know cannot pass for a key the firmware ignored.
 cp "$OVMF_VARS" "$WORK/vars-tries.fd"
 SWM_BAD="$(printf '%s\r%s' "$TEST_USER" "$WRONG_PASS")" \
     timeout $((BOOT_SECS + 30)) "$DRIVER" \
@@ -313,12 +315,13 @@ else
 	fail "swmstub: three failed tries did not lock the stub out (rc=$TRC)"
 fi
 if [ $TRC -eq 0 ] &&
+    grep -aqF "send-key resp: {\"return\"" "$WORK/tries-drv.log" &&
     ! grep -aqE "qemu exited|killed by signal" "$WORK/tries-drv.log" &&
     [ "$(grep -acF "READY." "$WORK/tries.txt")" = 1 ]; then
 	pass "swmstub: Ctrl-Alt-Del at the lockout does not reset the box"
 else
 	sed 's/^/    /' "$WORK/tries-drv.log" | tail -3
-	fail "swmstub: Ctrl-Alt-Del at the lockout reset the box (rc=$TRC)"
+	fail "swmstub: Ctrl-Alt-Del at the lockout reset the box, or qemu did not take it (rc=$TRC)"
 fi
 
 # ---- negative 3: a valid credential but a badly-signed image does NOT boot ----
@@ -464,6 +467,16 @@ grep -aqF "chainload_test: config initrd OK, no handoff, served once" \
 	&& pass "swmstub: no disk blob serves the world config alone, no handoff" \
 	|| { grep -aE 'chainload_test|UNLOCK' "$WORK/nodisk.txt" | sed 's/^/    /'; \
 	     fail "swmstub: no disk blob did not serve the config alone"; }
+# The screen is wiped of the username at the unlock, before the warning:
+# the firmware's terminal sends a clear as ESC [ 2 J, and the last one
+# must come before the warning, or the operator never sees it.
+_c=$(grep -abo "$(printf '\033')\[2J" "$WORK/nodisk.txt" | tail -1 | cut -d: -f1)
+_w=$(grep -abo "NO DATA UNLOCK" "$WORK/nodisk.txt" | tail -1 | cut -d: -f1)
+if [ -n "$_c" ] && [ -n "$_w" ] && [ "$_c" -lt "$_w" ]; then
+	pass "swmstub: the screen is wiped at the unlock and the warning stays"
+else
+	fail "swmstub: no clear before the warning (clear at ${_c:-none}, warning at ${_w:-none})"
+fi
 
 # A tampered ciphertext byte: the AEAD tag fails at open (distinct from the
 # badsig leg's Ed25519 failure).

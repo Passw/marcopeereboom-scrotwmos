@@ -245,73 +245,12 @@ qmp_screendump(const char *sock, const char *file)
 }
 
 /*
- * Send one key chord (space-separated qcodes, e.g. "meta_l shift ret") over
- * QMP send-key -- to drive a keybind into the running session (spawn an app in
- * the container).  Best-effort, mirrors qmp_screendump's connect.
- */
-static int
-qmp_sendkey(const char *sock, const char *chord)
-{
-	struct sockaddr_un	sa;
-	char			cmd[1024], buf[512], tok[256];
-	const char		*p;
-	int			fd, i, first = 1, adv;
-	size_t			off;
-
-	if (strlen(sock) >= sizeof(sa.sun_path))
-		return (-1);
-	memset(&sa, 0, sizeof(sa));
-	sa.sun_family = AF_UNIX;
-	(void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
-	fd = -1;
-	for (i = 0; i < 50; i++) {
-		fd = socket(AF_UNIX, SOCK_STREAM, 0);
-		if (fd < 0)
-			return (-1);
-		if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0)
-			break;
-		(void)close(fd);
-		fd = -1;
-		{ struct timespec ts = { 0, 100000000 }; (void)nanosleep(&ts, NULL); }
-	}
-	if (fd < 0)
-		return (-1);
-	(void)read(fd, buf, sizeof(buf));
-	{
-		static const char cap[] = "{\"execute\":\"qmp_capabilities\"}\n";
-		(void)write(fd, cap, sizeof(cap) - 1);
-	}
-	(void)read(fd, buf, sizeof(buf));
-	off = (size_t)snprintf(cmd, sizeof(cmd),
-	    "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[");
-	p = chord;
-	while (*p != '\0' && off < sizeof(cmd)) {
-		adv = 0;
-		if (sscanf(p, "%255s%n", tok, &adv) != 1 || adv == 0)
-			break;
-		p += adv;
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off,
-		    "%s{\"type\":\"qcode\",\"data\":\"%s\"}",
-		    first ? "" : ",", tok);
-		first = 0;
-	}
-	if (off < sizeof(cmd))
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, "]}}\n");
-	if (off >= sizeof(cmd)) { (void)close(fd); return (-1); }
-	if (write(fd, cmd, off) < 0) { (void)close(fd); return (-1); }
-	(void)read(fd, buf, sizeof(buf));
-	(void)close(fd);
-	return (0);
-}
-
-/*
  * Send one QMP command (a complete JSON line), wait up to QMP_REPLY_SECS
  * for its reply, and log it.  Events (a dump stops and resumes the guest:
  * STOP, RESUME, DUMP_COMPLETED) may come first, so read until a "return" or
- * an "error".  Used to hot-add a USB keyboard (the post-boot BadUSB
- * insertion the appliance must reject), to press the ACPI power button and
- * to dump guest RAM.  Returns 0 on a "return", -1 otherwise.  Mirrors
- * qmp_sendkey's connect/negotiate.
+ * an "error".  Used to send keys, to hot-add a USB keyboard (the post-boot
+ * BadUSB insertion the appliance must reject), to press the ACPI power
+ * button and to dump guest RAM.  Returns 0 on a "return", -1 otherwise.
  */
 #define QMP_REPLY_SECS	600	/* a dump of GiBs of RAM takes a while */
 static int
@@ -376,6 +315,40 @@ qmp_command(const char *sock, const char *cmd, const char *what)
 	    rv == 0 ? "" : " (no return)\n");
 	(void)close(fd);
 	return (rv);
+}
+
+/*
+ * Send one key chord (space-separated qcodes, e.g. "meta_l shift ret") over
+ * QMP send-key -- to drive a keybind into the running session (spawn an app in
+ * the container).  0 when qemu took it; -1 on its "error" (a qcode it does
+ * not know is one), which the caller says.
+ */
+static int
+qmp_sendkey(const char *sock, const char *chord)
+{
+	char		 cmd[1024], tok[256];
+	const char	*p;
+	int		 first = 1, adv;
+	size_t		 off;
+
+	off = (size_t)snprintf(cmd, sizeof(cmd),
+	    "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[");
+	p = chord;
+	while (*p != '\0' && off < sizeof(cmd)) {
+		adv = 0;
+		if (sscanf(p, "%255s%n", tok, &adv) != 1 || adv == 0)
+			break;
+		p += adv;
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off,
+		    "%s{\"type\":\"qcode\",\"data\":\"%s\"}",
+		    first ? "" : ",", tok);
+		first = 0;
+	}
+	if (off < sizeof(cmd))
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, "]}}\n");
+	if (off >= sizeof(cmd))
+		return (-1);
+	return (qmp_command(sock, cmd, "send-key"));
 }
 
 /* The qemu child's process group, so a signal to us tears the whole VM down
@@ -459,7 +432,9 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 
 	switch (s->kind) {
 	case STEP_KEY:
-		(void)qmp_sendkey(qmpsock, s->arg);
+		if (qmp_sendkey(qmpsock, s->arg) != 0)
+			fprintf(stderr, "qemu_console: send-key %s failed\n",
+			    s->arg);
 		break;
 	case STEP_SHOT:
 		if (qmp_screendump(qmpsock, s->arg) != 0)
@@ -484,12 +459,16 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd)
 		/* Set and [a-z0-9] only: checked at parse, before the fork. */
 		if ((v = getenv(s->arg)) == NULL)
 			break;
+		/* A failure is said without the key: it is part of a secret. */
 		for (c = v; *c != '\0'; c++) {
 			k[0] = *c;
 			k[1] = '\0';
-			(void)qmp_sendkey(qmpsock, k);
+			if (qmp_sendkey(qmpsock, k) != 0)
+				fprintf(stderr, "qemu_console: send-key of "
+				    "--type-env %s failed\n", s->arg);
 		}
-		(void)qmp_sendkey(qmpsock, "ret");
+		if (qmp_sendkey(qmpsock, "ret") != 0)
+			fprintf(stderr, "qemu_console: send-key ret failed\n");
 		break;
 	case STEP_WAIT:
 		break;
