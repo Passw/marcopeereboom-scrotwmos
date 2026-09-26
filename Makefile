@@ -82,7 +82,9 @@ check-ns: libsession libcompat
 check-seat: swm-wl libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
 
-check-root: libswm libbus libsession libcompat
+# The musl dom0 swm-wl the dom0 legs run is built as root, in its chroot.
+check-root: libswm libbus libsession libcompat agent
+	sudo -n sh scripts/appliance/mk-musl-swmwl.sh
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-root
 
 # The guest agent: scrotwmd, static, on a wlroots stack built from

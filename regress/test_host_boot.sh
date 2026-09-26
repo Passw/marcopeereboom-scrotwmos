@@ -45,6 +45,13 @@
 # fragments set (iommu_check.sh): VT-d on with no cmdline word, the default
 # domain translated and strict, interrupts remapped, and no DMA fault.
 #
+# And the dom0 runs no program of its own: the world's config asks for
+# an autorun, a bar_action and a session with no isolation, and once the
+# compositor is up the driver presses the keys for a terminal on the host
+# session and for the search menu.  Each is refused on the console, the
+# compositor says it runs under its exec filter, PID 1 says the flags
+# /dev got, and no fork reaches an exec.
+#
 # usage: sh test_host_boot.sh
 #   env: FLAVOR  kernel flavor to boot (default host)
 
@@ -67,7 +74,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/handoff_check.sh"
 . "$ROOT/regress/iommu_check.sh"
-PLAN=10
+PLAN=18
 
 [ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
@@ -130,9 +137,22 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # dom0's failed mount of the probe proves the served fstab is the one PID
 # 1 read.  (The hostname rides in the same archive; it is not logged, so
 # the world is not named on the console.)
+#
+# The config asks the dom0 to run a program of its own each way it could,
+# and the dom0 refuses each (doc/appliance-os.md, "Two programs"): at start,
+# an autorun, a bar_action and a session with no isolation; once up, the
+# keys spawn a terminal on the host session and open the search menu.
 mkdir -p "$WORK/conf"
-printf 'modkey = Mod1\nsession_default = host\nbar_font = %s\nallow_hotplug = 1\n' \
-    Terminus:pixelsize=16 > "$WORK/conf/$TEST_USER.conf"
+cat > "$WORK/conf/$TEST_USER.conf" <<CONF
+modkey			= Mod1
+session_default		= host
+bar_font		= Terminus:pixelsize=16
+allow_hotplug		= 1
+autorun			= ws[1]:/usr/local/bin/swm-vmm
+bar_action		= /usr/local/bin/swm-vmm
+session_isolation[plain] = none
+session_daemon[plain]	= /usr/local/bin/swm-vmm
+CONF
 PROBE_DEV=/dev/swm-config-probe
 printf '%s /srv/probe xfs ro\n' "$PROBE_DEV" > "$WORK/conf/$TEST_USER.fstab"
 printf 'hostboot\n' > "$WORK/conf/$TEST_USER.hostname"
@@ -160,7 +180,9 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars.fd" $KVM --viommu \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "$HOTPLUG_MARK" --timeout "$BOOT_SECS" --memdump "$RAM/ram.elf" \
+    --done "$HOTPLUG_MARK" --timeout "$BOOT_SECS" \
+    --key "alt shift ret" --wait 2 --key "alt shift slash" --wait 2 \
+    --memdump "$RAM/ram.elf" \
     > "$LOG" 2>"$WORK/drv.log"
 RC=$?
 
@@ -201,6 +223,43 @@ grep -aqF "dom0 init: mount $PROBE_DEV" "$LOG" 2>/dev/null &&
 	&& pass "the world's dom0.conf and fstab replaced the image's" \
 	|| { grep -a 'dom0 init:' "$LOG" | head -10 | sed 's/^/    /'; \
 	     fail "the world's config did not reach the dom0"; }
+
+# The dom0 runs no program of its own: each way the config asked, refused,
+# in the dom0's words, and nothing forked that got as far as an exec.
+NOTHING="the dom0 runs no program of its own; refused"
+for _r in "autorun: $NOTHING" "bar_action: $NOTHING" \
+    "session plain: a daemon with no isolation: $NOTHING" \
+    "spawn_custom: 'term' routes to session host, which has no daemon: $NOTHING" \
+    "search: $NOTHING"; do
+	if grep -aqF "$_r" "$LOG" 2>/dev/null; then
+		pass "the dom0 refused: ${_r%%: *}"
+	else
+		grep -aE 'refused|execvp|spawn' "$LOG" | head -10 |
+		    sed 's/^/    /'
+		fail "the dom0 did not refuse: ${_r%%: *}"
+	fi
+done
+# And the kernel holds it: the compositor cannot exec at all, an ELF it
+# wrote to a memfd included; and /dev, which no user-namespace test can
+# mount, is nosuid,noexec.
+for _r in "dom0: the compositor runs under its exec filter" \
+    "dom0 init: mounted /dev (devtmpfs,nosuid,noexec)"; do
+	if grep -aqF "$_r" "$LOG" 2>/dev/null; then
+		pass "$_r"
+	else
+		grep -a 'dom0' "$LOG" | head -10 | sed 's/^/    /'
+		fail "no line: $_r"
+	fi
+done
+# Every exec-failure line a fork of these would leave: autorun's, a
+# spawn's, the search menu's, bar_action's, and a session daemon's exit.
+EXECFAIL="spawn: execvp|: exec '|bar_action: exec|execve failed"
+if grep -aqE "$EXECFAIL" "$LOG" 2>/dev/null; then
+	grep -aE "$EXECFAIL" "$LOG" | head -5 | sed 's/^/    /'
+	fail "the dom0 forked a program that tried to exec"
+else
+	pass "the dom0 forked no program that tried to exec"
+fi
 
 # The handoff: served as the initrd, unpacked, freed, consumed by the monitor.
 WHY=$(handoff_why "$LOG")

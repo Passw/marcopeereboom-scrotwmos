@@ -1996,6 +1996,14 @@ session_bus_launch(struct swm_session *ss)
 	} else {
 		driver_name = "none";
 	}
+#ifdef SWM_DOM0
+	/* The none driver execs the daemon in the dom0's own namespace. */
+	if (swm_is_pid1 && strcmp(driver_name, "none") == 0) {
+		warnx("session %s: a daemon with no isolation: "
+		    DOM0_RUNS_NOTHING, ss->name);
+		return (-1);
+	}
+#endif
 
 	drv = session_driver_lookup(driver_name);
 	if (drv == NULL) {

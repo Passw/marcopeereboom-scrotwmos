@@ -285,6 +285,14 @@ run_deferred_autoruns(void)
 	for (cmd = TAILQ_FIRST(&autorun_queue); cmd != NULL; cmd = nxt) {
 		nxt = TAILQ_NEXT(cmd, entry);
 		TAILQ_REMOVE(&autorun_queue, cmd, entry);
+#ifdef SWM_DOM0
+		if (swm_is_pid1) {
+			warnx("autorun: " DOM0_RUNS_NOTHING);
+			free(cmd->cmdline);
+			free(cmd);
+			continue;
+		}
+#endif
 
 		sp = cmd->cmdline;
 		argv = NULL;

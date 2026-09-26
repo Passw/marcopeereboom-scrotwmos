@@ -371,6 +371,17 @@ void		spawn_pid_reaped(pid_t);
 void		spawn_pid_killall(void);
 int		spawn_ws_token(int, char *, size_t);
 
+#ifdef SWM_DOM0
+/*
+ * Set when swm-wl is the appliance's PID 1 (main.c).  Its dom0 then
+ * execs nothing in its own namespace but swm-vmm, through the monitor,
+ * and itself: each fork of a program there is refused, and says so in
+ * these words (doc/appliance-os.md, "Two programs, and nothing else").
+ */
+extern int	swm_is_pid1;
+#define DOM0_RUNS_NOTHING	"the dom0 runs no program of its own; refused"
+#endif
+
 /* Manual region specs (region = screen[N]:WxH+X+Y). */
 #define REGION_SPEC_MAX	16
 struct region_spec {

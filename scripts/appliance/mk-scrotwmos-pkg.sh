@@ -148,8 +148,10 @@ zstd -dcq "$_ter" | tar -C "$DEST" -xf - ./usr/share/fonts/terminus ||
 [ -e "$DEST/usr/share/fonts/terminus/ter-u16n.otb" ] ||
     { echo "mk-scrotwmos-pkg: terminus .otb missing after extract" >&2; exit 1; }
 
-# The default dom0 config (session = host: the compositor comes up and renders
-# the bar).  A config file, so xbps preserves an operator's edits on update.
+# The default dom0 config: no world, so the compositor comes up, renders the
+# bar and spawns nothing (session_default = host, which the dom0 refuses: it
+# runs no program of its own).  A config file, so xbps preserves an operator's
+# edits on update.
 # libinput device quirks: swm-wl links libinput, which loads per-device quirks
 # from LIBINPUT_QUIRKS_DIR (the dom0 PID-1 bringup sets it to /usr/share/libinput).
 # The static build's compiled default is the build tree (absent on the appliance
@@ -163,9 +165,10 @@ cp "$_liq"/*.quirks "$DEST/usr/share/libinput/" ||
 
 install -d -m 0755 "$DEST/etc/scrotwmos"
 cat > "$DEST/etc/scrotwmos/dom0.conf" <<'CONF'
-# scrotwmos dom0 -- shipped by the scrotwmos package (session = host).
-# A bare host workspace: the compositor comes up and renders the bar.
-# Regenerate with session=container to name container/vm sessions.
+# scrotwmos dom0 -- shipped by the scrotwmos package.  No world: the
+# compositor comes up and renders the bar.  host is the placeholder startup
+# needs; as PID 1 the dom0 refuses every spawn routed to it.  An installed
+# slot's config names its world (container or vm) instead.
 modkey			= Mod1
 session_default		= host
 bar_font		= Terminus:pixelsize=16

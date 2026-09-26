@@ -45,6 +45,10 @@
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
 #include <sys/mount.h>			/* Linux mount(2) for the PID 1 bringup */
+#include <sys/statvfs.h>		/* the flags /dev got */
+#include <sys/syscall.h>		/* the compositor's exec filter */
+#include <linux/seccomp.h>
+#include "lib/libsession/seccomp.h"
 #endif
 
 #include <ctype.h>
@@ -571,6 +575,12 @@ bar_extra_setup(void)
 
 	if (bar_argv[0] == NULL || bar_argv[0][0] == '\0')
 		return;
+#ifdef SWM_DOM0
+	if (swm_is_pid1) {
+		warnx("bar_action: " DOM0_RUNS_NOTHING);
+		return;
+	}
+#endif
 
 	if (pipe2(pfd, O_CLOEXEC | O_NONBLOCK) == -1) {
 		warn("bar_extra_setup: pipe2");
@@ -3782,6 +3792,14 @@ action_spawn_custom(const char *name)
 			return;
 		}
 	}
+#ifdef SWM_DOM0
+	/* The appliance's dom0 forks no program: no daemon, no spawn. */
+	if (bs == NULL && swm_is_pid1) {
+		warnx("spawn_custom: '%s' routes to session %s, which has no "
+		    "daemon: " DOM0_RUNS_NOTHING, name, cs->name);
+		return;
+	}
+#endif
 	/* host session, or a daemonless stub: bs stays NULL, fork on host. */
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
@@ -4384,6 +4402,13 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		search_resp_action = SEARCH_NONE;
 		return (-1);	/* a search is already in progress */
 	}
+#ifdef SWM_DOM0
+	if (swm_is_pid1) {
+		warnx("search: " DOM0_RUNS_NOTHING);
+		search_resp_action = SEARCH_NONE;
+		return (-1);
+	}
+#endif
 
 	sp = spawn_find(spawn_name);
 	real_args = NULL;
@@ -8711,8 +8736,9 @@ static const char	*conf_file;
 #ifdef SWM_DOM0
 /* Set when swm-wl is the dom0 appliance PID 1: then the privsep monitor IS
  * PID 1, so the compositor child's parent being PID 1 is the healthy state,
- * not a dead launcher.  Guards the getppid()==1 "launcher gone" exit below. */
-static int		swm_is_pid1;
+ * not a dead launcher.  Guards the getppid()==1 "launcher gone" exit below,
+ * and every fork of a program on the dom0 (wl.h). */
+int			swm_is_pid1;
 #endif
 
 /*
@@ -9171,10 +9197,13 @@ dom0_pid1_bringup(void)
 {
 	struct group	*gr;
 	struct passwd	*pw;
+	struct statvfs	 sv;
 	char		 buf[32];
 
-	/* Pseudo-filesystems.  The kernel may already have mounted devtmpfs on
-	 * /dev (CONFIG_DEVTMPFS_MOUNT), so EBUSY there is success. */
+	/* Pseudo-filesystems.  The kernel mounts no devtmpfs before an
+	 * initramfs /init (CONFIG_DEVTMPFS_MOUNT is for a root disk), so /dev
+	 * is ours to mount.  What the compositor can write is noexec
+	 * (doc/appliance-os.md, "Two programs, and nothing else"). */
 	if (mount("proc", "/proc", "proc", 0, NULL) != 0)
 		warn("dom0 init: mount /proc");
 	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)
@@ -9186,8 +9215,15 @@ dom0_pid1_bringup(void)
 	 * after the fork (monitor_keys.c).  It sits in the rootfs root, which
 	 * none of the mounts here covers.
 	 */
-	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0 && errno != EBUSY)
+	/* The flags it got, as the kernel reports them: no user-namespace
+	 * test can mount devtmpfs, so test_host_boot.sh reads this line. */
+	if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0)
 		warn("dom0 init: mount /dev");
+	else if (statvfs("/dev", &sv) == 0)
+		warnx("dom0 init: mounted /dev (devtmpfs%s%s)",
+		    (sv.f_flag & ST_NOSUID) ? ",nosuid" : "",
+		    (sv.f_flag & ST_NOEXEC) ? ",noexec" : "");
 	/*
 	 * /dev/kvm: devtmpfs makes it root 0600, and no udev runs here to
 	 * give it to the kvm group.  A VM session's VMM runs as its own uid
@@ -9200,15 +9236,22 @@ dom0_pid1_bringup(void)
 	    (chown("/dev/kvm", 0, gr->gr_gid) != 0 ||
 	    chmod("/dev/kvm", 0660) != 0) && errno != ENOENT)
 		warn("dom0 init: /dev/kvm");
-	if (mount("tmpfs", "/run", "tmpfs", 0, "mode=0755") != 0)
+	/* Not nodev: the monitor makes its dm-crypt nodes under /run
+	 * (MONITOR_IMAGE_NODE_DIR) and mounts through them; only root can
+	 * make a node, and root is the trusted base. */
+	if (mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NOEXEC,
+	    "mode=0755") != 0)
 		warn("dom0 init: mount /run");
-	if (mount("tmpfs", "/tmp", "tmpfs", 0, NULL) != 0)
+	if (mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+	    NULL) != 0)
 		warn("dom0 init: mount /tmp");
 	(void)mkdir("/dev/pts", 0755);
-	if (mount("devpts", "/dev/pts", "devpts", 0, NULL) != 0)
+	if (mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0)
 		warn("dom0 init: mount /dev/pts");
 	(void)mkdir("/dev/shm", 01777);
-	if (mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL) != 0)
+	if (mount("tmpfs", "/dev/shm", "tmpfs",
+	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
 		warn("dom0 init: mount /dev/shm");
 	/* cgroup2: the container session driver (session.c cgroup_setup) puts
 	 * every session under SESSION_CGROUP_V2_ROOT.  Without this mount that
@@ -9440,6 +9483,24 @@ main(int argc, char **argv)
 	 */
 	if (privsep_init() != 0)
 		errx(1, "privsep initialization failed");
+#ifdef SWM_DOM0
+	/*
+	 * The appliance's compositor runs no program (DOM0_RUNS_NOTHING),
+	 * and the kernel holds it to that: an ELF it wrote to a memfd, on
+	 * no mount noexec can cover, is refused too.  Its monitor is not
+	 * filtered here.  Fail closed.
+	 */
+	if (swm_is_pid1) {
+		static const int	no_exec[] = { SYS_execve, SYS_execveat };
+
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+		    seccomp_install_deny(no_exec, 2,
+		    SECCOMP_RET_ERRNO | EPERM) != 0)
+			err(1, "dom0: the compositor's exec filter");
+		warnx("dom0: the compositor runs under its exec filter "
+		    "(execve, execveat refused)");
+	}
+#endif
 
 	wlr_log_init(WLR_ERROR, NULL);
 

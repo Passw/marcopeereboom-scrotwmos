@@ -721,7 +721,7 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region
+check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region $(B)/test_session_ns
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
@@ -730,6 +730,9 @@ check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region
 	@echo ""
 	@echo "=== Running dom0 lock test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_lock.sh $(B)/wl_testapp
+	@echo ""
+	@echo "=== Running dom0 noexec test (the musl dom0 swm-wl as PID 1) ==="
+	@sh test_dom0_noexec.sh $(B)/test_session_ns
 	@echo ""
 
 # End-to-end tests — bus pipe only, headless, no GPU required.
@@ -898,7 +901,7 @@ swmtool-test:
 swmtool-nokey:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet swmtool-test
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet swmtool-test $(B)/test_session_ns
 	@echo "=== Running the net device on a real tap, which must run ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet
 	@echo ""
@@ -934,6 +937,14 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo ""
 	@echo "=== Running monitor_keys tests as root (a foreign owner) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
+	@echo ""
+	@# Last: these two run the musl dom0 swm-wl (top-level check-root
+	@# builds it), so one stale never keeps the suites above from running.
+	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
+	@sudo -n env FAIL_ON_SKIP=1 sh test_dom0_noexec.sh $(B)/test_session_ns
+	@echo ""
+	@echo "=== Running the dom0 as PID 1, headless (it runs no program) ==="
+	@sudo -n env FAIL_ON_SKIP=1 sh test_dom0_pid1.sh
 	@echo ""
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
