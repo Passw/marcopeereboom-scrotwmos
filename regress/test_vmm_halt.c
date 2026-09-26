@@ -230,6 +230,11 @@ main(void)
 	CHECK(last_ms < KICK_DEADLINE_MS,
 	    "halt: the reboot kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
+	CHECK(run_kicked(VMM_HALT_BROKEN) == 1,
+	    "halt: a host peer's broken protocol stops the guest, verdict 1");
+	CHECK(last_ms < KICK_DEADLINE_MS,
+	    "halt: the broken-protocol kick lands promptly");
+	(void)alarm(WATCHDOG_S);
 	CHECK(run_kicked(0) == 0 && vmm_stop == SIGALRM,
 	    "halt: the deadline signal reaches a spinning guest, verdict 0");
 	CHECK(last_ms < KICK_DEADLINE_MS,
@@ -311,6 +316,26 @@ main(void)
 		vm_halt(&vm4, VMM_HALT_HOSTILE);
 		CHECK(vmm_halt == VMM_HALT_HOSTILE,
 		    "halt: hostile outranks a reboot");
+		/*
+		 * A broken host peer outranks a reboot, a hang-up and a
+		 * power-off, whichever came first -- a restart must not
+		 * hide a broken release -- and hostile outranks it.
+		 */
+		vmm_halt = 0;
+		vm_halt(&vm4, VMM_HALT_BROKEN);
+		vm_halt(&vm4, VMM_HALT_REBOOT);
+		vm_halt(&vm4, VMM_HALT_PEER);
+		vm_halt(&vm4, VMM_HALT_GUEST);
+		CHECK(vmm_halt == VMM_HALT_BROKEN,
+		    "halt: a reboot, hang-up or power-off after broken: broken");
+		vmm_halt = 0;
+		vm_halt(&vm4, VMM_HALT_REBOOT);
+		vm_halt(&vm4, VMM_HALT_BROKEN);
+		CHECK(vmm_halt == VMM_HALT_BROKEN,
+		    "halt: broken after a reboot is the reason that stands");
+		vm_halt(&vm4, VMM_HALT_HOSTILE);
+		CHECK(vmm_halt == VMM_HALT_HOSTILE,
+		    "halt: hostile outranks broken");
 		CHECK(vm_run(&vm4) == 2,
 		    "verdict: and the run reports hostile");
 		CHECK(vm_verdict(VMM_EXIT_CLEAN) == 2 &&

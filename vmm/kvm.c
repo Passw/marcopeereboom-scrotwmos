@@ -337,6 +337,9 @@ vm_stopped(int *result)
 	} else if (halt == VMM_HALT_REBOOT) {
 		warnx("guest asked to reboot");
 		*result = VMM_EXIT_REBOOT;
+	} else if (halt == VMM_HALT_BROKEN) {
+		warnx("a host peer broke its protocol, stopping guest");
+		*result = VMM_EXIT_FAILURE;
 	} else if (vmm_stop) {
 		warnx("signal %d, stopping guest", (int)vmm_stop);
 		*result = VMM_EXIT_CLEAN;

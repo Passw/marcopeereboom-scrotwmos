@@ -90,17 +90,19 @@ vm_gpa(struct vm *vm, uint64_t addr, uint64_t len)
  * reboot as its peer hangs up is a reboot whichever came first, and
  * a guest that lied is hostile whatever it does after.
  */
-#define VMM_HALT_PEER		1	/* the bus peer hung up */
+#define VMM_HALT_PEER		1	/* a peer hung up: bus, trunk control */
 #define VMM_HALT_GUEST		2	/* the guest powered off */
 #define VMM_HALT_REBOOT		3	/* the guest asked to reboot */
-#define VMM_HALT_HOSTILE	4	/* the guest lied to a device */
+#define VMM_HALT_BROKEN		4	/* a host peer broke protocol */
+#define VMM_HALT_HOSTILE	5	/* the guest lied to a device */
 extern int vmm_halt;
 
 /*
  * The codes vm_run() returns (or -1 for a failure of the VMM itself):
  * the peer gone, the guest powered off and a signal are all clean; a
- * hostile guest, a crashed guest and a guest that asked to reboot are
- * told apart from a clean end and from each other — what a rebooting
+ * host peer that broke its protocol is a failure; a hostile guest, a
+ * crashed guest and a guest that asked to reboot are told apart from a
+ * clean end and from each other — what a rebooting
  * guest gets is the launcher's decision.  Defined in vmm_exit.h,
  * which the host includes too.
  */
@@ -204,9 +206,10 @@ int	vm_stopping(void);
  * free line (4 COM1, 5 console, 6 disk, 7 share, 8 balloon).  The guest
  * gets one interface; the host end shuttles opaque ethernet frames
  * between the guest ring and a tap fd the monitor opened and passed
- * to it, or a switch port's client end.  Two
- * queues, receive then transmit.  Present only when a session asks for
- * the network.
+ * to it, or a switch port's client end -- or,
+ * on the net VM (-T), every port's switch end, which the monitor sends
+ * on a control socket.  Two queues, receive then transmit.  Present
+ * only when a session asks for the network, or on the net VM.
  */
 #define VNET_MMIO_BASE	0xd0004000ULL
 #define VNET_MMIO_SIZE	0x1000ULL
@@ -279,9 +282,10 @@ int	arch_handle_exit(struct vm *vm);
 
 /*
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done
- * and before the guest runs; -1 with the reason said.
+ * and before the guest runs; trunk adds the switch's calls (-T).  -1
+ * with the reason said.
  */
-int	vmm_seccomp_install(void);
+int	vmm_seccomp_install(int trunk);
 
 /* virtio_console.c — the bus wire; fd is the launcher's socketpair end. */
 /* Refuses a bus fd that is not a socket; the only check on it. */
@@ -322,13 +326,15 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 /*
  * virtio_net.c — the network device; fd is the launcher's tap, opened,
  * addressed, and routed before privilege drop, or a switch port's client
- * end.  We shuttle opaque Ethernet frames across it; the host kernel
- * (nat) or the net VM (switch) does L3/L4/NAT.  A dead tap is a pulled
- * cable, not the guest's end.
+ * end, or the net VM's control socket (trunk), the ports arriving on it.
+ * We shuttle opaque Ethernet frames across it; the host kernel (nat) or
+ * the net VM (switch) does L3/L4/NAT.  A dead tap is a pulled cable, not
+ * the guest's end; the control socket's EOF ends the net VM.
  */
 /* Refuses a tap fd that is not a character device or a socket. */
 int	vnet_check_fd(int fd);
-int	vnet_start(struct vm *vm, int fd);
+/* trunk: fd is the net VM's control socket, and the switch the backend. */
+int	vnet_start(struct vm *vm, int fd, int trunk);
 void	vnet_stop(void);
 int	vnet_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);

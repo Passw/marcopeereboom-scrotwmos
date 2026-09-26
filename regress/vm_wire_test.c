@@ -38,6 +38,10 @@
  *                           "WIRE HOLDING", the VMM alive and served
  *                           — until a newline on stdin lets it go:
  *                           the harness inspects a running VMM.
+ *   vm_wire_test -0 cmd ... run cmd with a socket for its stdin, one
+ *                           end of a socketpair, and exit with its
+ *                           status: swm-vmm -T must refuse to start
+ *                           so, as its filter lets sendmsg through.
  *
  * Exit 0 is the verdict.  The VMM inherits our stdout, so its serial
  * console lands in whatever log the harness gave us.
@@ -305,6 +309,34 @@ run_session(int kill9, int hold, const char *kpath, const char *ipath)
 	return (0);
 }
 
+/*
+ * cmd with a socket on stdin, the other end held here until it exits.
+ * Its exit status, or 128 + the signal that ended it.
+ */
+static int
+run_sock_stdin(char **cmd)
+{
+	pid_t	pid;
+	int	sv[2], st;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		/* dup2 clears close-on-exec on the copy it makes. */
+		if (dup2(sv[0], STDIN_FILENO) == -1)
+			_exit(127);
+		execv(cmd[0], cmd);
+		_exit(127);
+	}
+	(void)close(sv[0]);
+	if (waitpid(pid, &st, 0) != pid)
+		err(1, "waitpid");
+	(void)close(sv[1]);
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -319,6 +351,9 @@ main(int argc, char **argv)
 	 */
 	(void)signal(SIGPIPE, SIG_IGN);
 
+	/* Before getopt, which would take cmd's options for ours. */
+	if (argc > 2 && strcmp(argv[1], "-0") == 0)
+		return (run_sock_stdin(argv + 2));
 	while ((ch = getopt(argc, argv, "HI:K:ks")) != -1) {
 		switch (ch) {
 		case 'H':
@@ -338,7 +373,7 @@ main(int argc, char **argv)
 			break;
 		default:
 			errx(1, "usage: vm_wire_test <socket> | "
-			    "-s [-k | -H] [-K kernel [-I initrd]]");
+			    "-s [-k | -H] [-K kernel [-I initrd]] | -0 cmd ...");
 		}
 	}
 	argc -= optind;
@@ -349,5 +384,6 @@ main(int argc, char **argv)
 		return (run_session(kill9, hold, kpath, ipath));
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
-	errx(1, "usage: vm_wire_test <socket> | -s [-k | -H] [-K kernel [-I initrd]]");
+	errx(1, "usage: vm_wire_test <socket> | "
+	    "-s [-k | -H] [-K kernel [-I initrd]] | -0 cmd ...");
 }

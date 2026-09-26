@@ -241,8 +241,8 @@ $(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h 
 $(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
 
-$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c
+$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c
 
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
@@ -250,9 +250,10 @@ $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 $(B)/test_virtio_fs: test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_halt.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c \
+		../lib/libsession/net_switch.c
 
 # The in-process signify verifier over the real signed index; links the
 # vendored crypto in via libsession, so it needs no vmm backend and runs
@@ -295,21 +296,23 @@ $(B)/test_osrelease: test_osrelease.c ../kernel/osrelease.c ../kernel/osrelease.
 # calloc itself, and every calloc loops forever.
 BRK_VCFLAGS = -I.. -include ../vmm/brk_malloc.h -fno-builtin -g -O2 -w
 BRK_SRCS = test_vmm_brk.c ../vmm/brk_malloc.c ../vmm/seccomp_vmm.c \
-    ../lib/libsession/seccomp.c ../vmm/fuse_srv.c
+    ../lib/libsession/seccomp.c ../vmm/fuse_srv.c \
+    ../lib/libsession/net_switch.c ../lib/libsession/seccomp_app.c
 
 $(B)/brk_dlmalloc.o: ../vmm/VENDOR/malloc-2.8.6.c ../vmm/brk_malloc.h | $(B)
 	$(CC) $(BRK_VCFLAGS) -c -o $@ ../vmm/VENDOR/malloc-2.8.6.c
 
-$(B)/test_vmm_brk: $(BRK_SRCS) $(B)/brk_dlmalloc.o ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h | $(B)
+$(B)/test_vmm_brk: $(BRK_SRCS) $(B)/brk_dlmalloc.o ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) \
 	    $(B)/brk_dlmalloc.o
 
 $(B)/test_acpi: test_acpi.c ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_acpi.c ../vmm/acpi.c
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
-		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c
+		../vmm/kvm.c ../vmm/arch_x86_64.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_net.c ../vmm/fuse_srv.c ../vmm/virtqueue.c \
+		../lib/libsession/net_switch.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
@@ -391,6 +394,15 @@ COVER_GATE = awk -v file=$(1) 'index($$0, "File ") == 1 && \
 	    f && /^(Calls executed|No calls)/ { exit } \
 	    END { exit (n == 0 || bad) }' $(2) || \
 	    { echo "$(1): coverage is not 100%"; exit 1; }
+# The net device's cost, tap and trunk (bench_vnet.c): numbers, not a
+# verdict, so not in check.
+bench-vnet: $(B)/bench_vnet
+	$(B)/bench_vnet
+
+$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -pthread -o $@ bench_vnet.c \
+		../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c
+
 cover: | $(B)
 	rm -rf $(COVER) && mkdir -p $(COVER)
 	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/switch test_net_switch.c \
@@ -877,4 +889,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER)
 
-.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover clean
+.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover bench-vnet clean

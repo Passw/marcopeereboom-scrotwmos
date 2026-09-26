@@ -75,8 +75,15 @@
  * Costs: up is one recvmsg a frame, plus at most one EAGAIN a ready
  * port a poll round (and a poll and an ioctl on the rare empty read);
  * down is one sendmsg a frame and never polls; the tag lookup is one
- * index.  Every send and receive is MSG_DONTWAIT, not O_NONBLOCK,
- * because the monitor's copy shares the file description.  On Linux a
+ * index.  The poll set is built again each round, so the kernel adds
+ * and removes a wait entry for every live port on every sleep: on
+ * aarch64 (make -C regress bench-vnet, pingpong) the
+ * trunk's io thread costs 7.7 us a wakeup with one port and 16.8 us
+ * with 32, against 7.2 us on a tap -- about 0.3 us a port a wakeup.  A
+ * persistent epoll set, which does not grow with the ports, is not
+ * used yet.  Every send and receive is
+ * MSG_DONTWAIT, not O_NONBLOCK, because the monitor's copy shares the
+ * file description.  On Linux a
  * SEQPACKET send to a gone peer is EPIPE and raises no SIGPIPE (POSIX
  * requires one; the VMM ignores SIGPIPE anyway, vmm/main.c).
  *
@@ -253,15 +260,21 @@ _Static_assert(sizeof(struct net_switch_ctl) == 24 &&
  * credentials, pidfd or security label with them (SO_PASSCRED,
  * SO_PASSPIDFD, SO_PASSSEC off).  0 when it can; -1 with errno EINVAL.
  * Checked before the trunk's filter, which lets no setsockopt through,
- * so no other control message can arrive after.
+ * so these stay off.  Another control message (a timestamp, were one
+ * on) carries no descriptor, and net_switch_ctl refuses it (EPROTO).
  */
 int	net_switch_ctl_ok(int ctl);
 
 /*
  * The monitor's sender: one record, and fd (or -1 for none) in
- * SCM_RIGHTS.  Never blocks: a trunk that stopped reading gives -1 with
- * errno EAGAIN, and a gone one EPIPE, or ECONNRESET when it left records
- * unread (no SIGPIPE).  0 when sent.
+ * SCM_RIGHTS.  Never blocks, and all or nothing: 0 when sent; else -1,
+ * nothing sent, and errno in one of three classes:
+ *   EAGAIN, ENOBUFS	the trunk is not reading yet: send again when
+ *			the end polls POLLOUT (poll it for that alone).
+ *   EPIPE, ECONNRESET	the trunk is gone (ECONNRESET: it left records
+ *			unread).  No SIGPIPE.
+ *   anything else	the caller's bug: a bad fd (EBADF), a trunk end
+ *			that takes no descriptor (EPERM), no memory.
  */
 int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
 
@@ -274,13 +287,18 @@ int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
  *   EINVAL, EEXIST,
  *   ENOSPC, ENOENT	the switch refused the port (port_add, port_del);
  *			its fd is closed.  *tag names it.  Go on.
- *   EPROTO		the ends disagree: a length not the record's, a
- *			truncated control message, an unknown op, a tag
- *			past BUS_NET_TAG_MAX, the wrong descriptors for the op,
- *			rate or burst on DEL, a control message other than
- *			SCM_RIGHTS.  Every descriptor it carried is closed.
- *			Stop.
- *   ENOTCONN		the monitor closed its end.  Stop.
+ *   EPROTO		the ends disagree: a length not the record's (an
+ *			empty record among them), a truncated control
+ *			message (a descriptor the kernel could not install,
+ *			EMFILE, among them), an unknown op, a tag outside
+ *			BUS_NET_TAG_MIN..MAX, the wrong descriptors for the
+ *			op, rate or burst on DEL, a control message other
+ *			than SCM_RIGHTS.  Every descriptor it carried is
+ *			closed.  Stop.
+ *   ENOTCONN		the monitor closed its end: EOF, told from an
+ *			empty record by the socket (poll, FIONREAD); an
+ *			empty record as the last message before the close
+ *			counts as the close.  Stop.
  *   anything else	from recvmsg.  Stop.
  * *tag is the record's tag when one was read, else 0.
  */

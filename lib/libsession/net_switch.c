@@ -297,6 +297,26 @@ net_switch_close(struct net_switch *sw)
 	net_switch_init(sw);
 }
 
+/*
+ * A read of 0 is an empty message or EOF; SEQPACKET says the same for
+ * both.  Ask the socket now, not the poll that came before: EOF is the
+ * peer shut down with no bytes left to read.  An empty message still
+ * queued behind it would be a runt, so none is lost that counts.
+ */
+static int
+peer_gone(int fd)
+{
+	struct pollfd	q;
+	int		inq = 0;
+
+	q.fd = fd;
+	q.events = POLLRDHUP;
+	q.revents = 0;
+	(void)poll(&q, 1, 0);
+	(void)ioctl(fd, FIONREAD, &inq);
+	return ((q.revents & (POLLHUP | POLLRDHUP)) != 0 && inq == 0);
+}
+
 int
 net_switch_ctl_ok(int ctl)
 {
@@ -377,7 +397,14 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 	/*
 	 * Exactly the record: a longer message comes cut, with MSG_TRUNC.
 	 * Room for two descriptors: a third comes as MSG_CTRUNC, and the
-	 * kernel closes what did not fit.  One control message at most fits.
+	 * kernel closes what did not fit.  One control message at most fits,
+	 * so only the first is read: any other that comes first (a
+	 * credential, a timestamp) leaves no room for a descriptor after it,
+	 * and the kernel drops that one.  The leak-freedom rests on this
+	 * exact size; a larger buffer would install descriptors behind a
+	 * message nobody reads.  AF_UNIX (sock_ok) sends SOL_SOCKET messages
+	 * alone, and cmsg_len is the kernel's, inside this buffer, so nfd is
+	 * at most 2.
 	 */
 	n = recvmsg(ctl, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 	if (n == -1)
@@ -389,7 +416,8 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 		nfd = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
 		memcpy(fds, CMSG_DATA(c), (size_t)nfd * sizeof(int));
 	}
-	if (n == 0 && c == NULL) {
+	/* An empty record reads as EOF does; the socket tells them apart. */
+	if (n == 0 && c == NULL && peer_gone(ctl)) {
 		errno = ENOTCONN;	/* the monitor closed its end */
 		return (-1);
 	}
@@ -397,7 +425,7 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 	bad = n != (ssize_t)sizeof(rec) ||
 	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ||
 	    (c != NULL && c->cmsg_type != SCM_RIGHTS) ||
-	    rec.tag > BUS_NET_TAG_MAX;
+	    rec.tag < BUS_NET_TAG_MIN || rec.tag > BUS_NET_TAG_MAX;
 	if (!bad && rec.op == NET_SWITCH_CTL_ADD)
 		bad = nfd != 1;
 	else if (!bad && rec.op == NET_SWITCH_CTL_DEL)
@@ -471,26 +499,6 @@ vlan_tagged(const struct iovec *dst, int dstcnt)
 	type = (uint16_t)(et[0] << 8 | et[1]);
 	return (type == ETH_P_8021Q || type == ETH_P_8021AD ||
 	    type == ETH_P_QINQ1);
-}
-
-/*
- * A read of 0 is an empty message or EOF; SEQPACKET says the same for
- * both.  Ask the socket now, not the poll that came before: EOF is the
- * peer shut down with no bytes left to read.  An empty message still
- * queued behind it would be a runt, so none is lost that counts.
- */
-static int
-peer_gone(int fd)
-{
-	struct pollfd	q;
-	int		inq = 0;
-
-	q.fd = fd;
-	q.events = POLLRDHUP;
-	q.revents = 0;
-	(void)poll(&q, 1, 0);
-	(void)ioctl(fd, FIONREAD, &inq);
-	return ((q.revents & (POLLHUP | POLLRDHUP)) != 0 && inq == 0);
 }
 
 /*

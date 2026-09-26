@@ -22,18 +22,28 @@
  * interrupt line, the register dumps of a crash, the socket and pipe
  * the console rides, the disk's positional I/O and its flush, the
  * serial and log writes, the thread's futexes and the kick, and its
- * own exit.  Nothing after setup opens by name, forks, execs or
- * makes a socket, and so none of that is allowed.
+ * own exit — and the share's file operations, or the trunk's switch.
+ * Nothing after setup forks, execs or makes a socket, and so none of
+ * that is allowed.
  *
- * What this holds, said plainly: a guest that escapes into the VMM
- * process cannot open a file by name, exec, fork, make a socket, map
- * memory or pass a descriptor — so nothing else the session's user
- * owns, other sessions' volumes included, is within its reach — and
- * ioctl answers only the four KVM requests, on any descriptor.  What
- * it does not hold: that process is the session user's uid in the
- * host's mount namespace, so an escaped guest is that user; it can
- * speak on the descriptors it holds — its disk, and the bus socket
- * into the compositor's parser — and signal the user's processes.
+ * What this holds, said plainly, for a client VMM: a guest that
+ * escapes into the VMM process cannot exec, fork, make a socket, map
+ * memory or pass a descriptor, and ioctl answers only the four KVM
+ * requests, on any descriptor.  It can open by name: the share's calls
+ * (share_rules) take any path, and the filter cannot see one, so it
+ * reaches every path the session's user reaches.  The trunk (-T, the
+ * net VM's) runs without the share's calls, so it opens nothing by
+ * name, and with the switch's (trunk_rules): ioctl answers FIONREAD
+ * too, and sendmsg passes a descriptor on any socket it holds that
+ * takes one — not a port (the client end takes none), not the
+ * control socket (shut for writing), not its stdio (main refuses a
+ * socket there); a socket the launcher leaked above stdio is the
+ * launcher's to close.
+ * What it does not hold: that process is the session user's uid in
+ * the host's mount namespace, so an escaped guest is that user; it can
+ * speak on the descriptors it holds — its disk, the bus socket into
+ * the compositor's parser, and on the trunk every session's port --
+ * and signal the user's processes.
  * Until LUKS puts a secret through the VMM and the VMM gets a uid
  * and a mount namespace of its own, as containers do, this filter is
  * a fence, not a wall
@@ -54,15 +64,19 @@
  */
 
 #include "vmm/vmm.h"
+#include "lib/libsession/net_switch.h"	/* SO_PASSRIGHTS */
 #include "lib/libsession/seccomp.h"
 
 #include <linux/fs.h>
 #include <linux/kvm.h>
 #include <linux/seccomp.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 
 #include <err.h>
+#include <string.h>
 
 #ifndef SECCOMP_RET_KILL_PROCESS
 #define SECCOMP_RET_KILL_PROCESS	0x80000000U
@@ -108,52 +122,12 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_pwritev),
 	SECCOMP_ALLOW(SYS_fdatasync),
 	/*
-	 * The share: the confined FUSE server (fuse_srv.c) serving the
-	 * guest's file operations.  Every path is one component through
-	 * openat2(RESOLVE_BENEATH), so these reach only beneath the share
-	 * dirfd; the server runs as the session_uid with no caps.  The
-	 * table growth and fdopendir allocate, so brk is here (mmap is not:
-	 * malloc is pinned to the heap in viofs_start on glibc, and on musl
-	 * the heap is brk-only by build, vmm/brk_malloc.h).
-	 */
-	SECCOMP_ALLOW(SYS_openat2),		/* the confined component open */
-	SECCOMP_ALLOW(SYS_openat),		/* the dir reopen, /proc/self/fd */
-	SECCOMP_ALLOW(SYS_newfstatat),		/* attr, and the type gate */
-	/*
 	 * fstat of a descriptor already open: fdopendir (OPENDIR) checks
 	 * it is a directory with fstat, and glibc 2.41 and musl both make
 	 * that the fstat syscall, not newfstatat.  It names no path.
 	 */
 	SECCOMP_ALLOW(SYS_fstat),
-	SECCOMP_ALLOW(SYS_mkdirat),
-	SECCOMP_ALLOW(SYS_unlinkat),
-	SECCOMP_ALLOW(SYS_renameat2),
-	SECCOMP_ALLOW(SYS_fchownat),
-	SECCOMP_ALLOW(SYS_fchmodat),	/* the /proc/self/fd fallback, < 6.6 */
-	SECCOMP_ALLOW(SYS_fchmod),	/* if that glibc fchmods the fd instead */
-#ifdef SYS_fchmodat2
-	SECCOMP_ALLOW(SYS_fchmodat2),		/* what glibc uses on 6.6+ */
-#endif
-	SECCOMP_ALLOW(SYS_getdents64),		/* readdir */
-	SECCOMP_ALLOW(SYS_lseek),		/* seekdir/rewinddir */
-	SECCOMP_ALLOW(SYS_pread64),		/* READ */
-	SECCOMP_ALLOW(SYS_pwrite64),		/* WRITE */
-	/*
-	 * WRITE on musl: its pwrite is pwritev2 with RWF_NOAPPEND, which
-	 * only says to write at the offset given even on an O_APPEND
-	 * file -- what pwrite means.  The flags word is held to exactly
-	 * that or none; every other flag (sync, nowait, append, atomic)
-	 * is refused.  An open descriptor, as pwrite64.
-	 */
-	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, 0),
-	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, RWF_NOAPPEND),
-	SECCOMP_ALLOW(SYS_ftruncate),		/* SETATTR size */
-	SECCOMP_ALLOW(SYS_fsync),		/* FSYNC (fdatasync above) */
-	SECCOMP_ALLOW(SYS_utimensat),		/* SETATTR times */
-	SECCOMP_ALLOW(SYS_flock),		/* SETLK with FUSE_LK_FLOCK */
-	SECCOMP_ALLOW(SYS_fcntl),		/* the OFD byte-range locks */
-	SECCOMP_ALLOW(SYS_fstatfs),		/* STATFS */
-	SECCOMP_ALLOW(SYS_brk),			/* the tables and fdopendir */
+	SECCOMP_ALLOW(SYS_brk),		/* the heap: the share's tables, musl */
 	/*
 	 * The heap's footer check value (vmm/brk_malloc.c): dlmalloc
 	 * seeds it at its first allocation, which may come after this
@@ -196,10 +170,84 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_exit_group),
 };
 
-#define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
+/*
+ * The share's tail: every client VMM's filter carries it, a share or
+ * none, as it always has; the trunk's (-T, which takes no -s) does not,
+ * so the process that holds every port opens nothing by name.
+ */
+static const struct seccomp_rule share_rules[] = {
+	/*
+	 * The confined FUSE server (fuse_srv.c) serving the guest's file
+	 * operations.  Every path it names is one component through
+	 * openat2(RESOLVE_BENEATH) beneath the share dirfd; the filter does
+	 * not hold that (it cannot see a path), so these reach every path
+	 * the session's uid reaches.  The table growth and fdopendir
+	 * allocate, so brk is in the base set (mmap is not: malloc is
+	 * pinned to the heap in viofs_start on glibc, and on musl the heap
+	 * is brk-only by build, vmm/brk_malloc.h).
+	 */
+	SECCOMP_ALLOW(SYS_openat2),		/* the confined component open */
+	SECCOMP_ALLOW(SYS_openat),		/* the dir reopen, /proc/self/fd */
+	SECCOMP_ALLOW(SYS_newfstatat),		/* attr, and the type gate */
+	SECCOMP_ALLOW(SYS_mkdirat),
+	SECCOMP_ALLOW(SYS_unlinkat),
+	SECCOMP_ALLOW(SYS_renameat2),
+	SECCOMP_ALLOW(SYS_fchownat),
+	SECCOMP_ALLOW(SYS_fchmodat),	/* the /proc/self/fd fallback, < 6.6 */
+	SECCOMP_ALLOW(SYS_fchmod),	/* if that glibc fchmods the fd instead */
+#ifdef SYS_fchmodat2
+	SECCOMP_ALLOW(SYS_fchmodat2),		/* what glibc uses on 6.6+ */
+#endif
+	SECCOMP_ALLOW(SYS_getdents64),		/* readdir */
+	SECCOMP_ALLOW(SYS_lseek),		/* seekdir/rewinddir */
+	SECCOMP_ALLOW(SYS_pread64),		/* READ */
+	SECCOMP_ALLOW(SYS_pwrite64),		/* WRITE */
+	/*
+	 * WRITE on musl: its pwrite is pwritev2 with RWF_NOAPPEND, which
+	 * only says to write at the offset given even on an O_APPEND
+	 * file -- what pwrite means.  The flags word is held to exactly
+	 * that or none; every other flag (sync, nowait, append, atomic)
+	 * is refused.  An open descriptor, as pwrite64.
+	 */
+	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, 0),
+	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, RWF_NOAPPEND),
+	SECCOMP_ALLOW(SYS_ftruncate),		/* SETATTR size */
+	SECCOMP_ALLOW(SYS_fsync),		/* FSYNC (fdatasync above) */
+	SECCOMP_ALLOW(SYS_utimensat),		/* SETATTR times */
+	SECCOMP_ALLOW(SYS_flock),		/* SETLK with FUSE_LK_FLOCK */
+	SECCOMP_ALLOW(SYS_fcntl),		/* the OFD byte-range locks */
+	SECCOMP_ALLOW(SYS_fstatfs),		/* STATFS */
+};
 
-_Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) <= SECCOMP_MAX_RULES,
-    "vmm_rules exceeds SECCOMP_MAX_RULES");
+/*
+ * The trunk's tail (-T): the switch's calls (lib/libsession/net_switch.h
+ * lists them), a client VMM never makes.  recvmsg and sendmsg are held
+ * to the flags the switch passes: a port's frame, and the control
+ * record with its fd close-on-exec.  getsockopt is held by optname,
+ * the one argument a rule can pin -- port_add's socket test -- and
+ * ioctl to FIONREAD, the switch's look at an empty read.  sendmsg
+ * reaches every socket the trunk holds; the header says which of them
+ * take a descriptor (none, when the launcher leaks no socket).
+ */
+static const struct seccomp_rule trunk_rules[] = {
+	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT),
+	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT | MSG_CMSG_CLOEXEC),
+	SECCOMP_ALLOW_ARG(SYS_sendmsg, 2, MSG_DONTWAIT),
+	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_TYPE),
+	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_PASSRIGHTS),
+	SECCOMP_ALLOW_ARG(SYS_getsockopt, 2, SO_COOKIE),
+	SECCOMP_ALLOW(SYS_getpeername),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, FIONREAD),
+};
+
+#define NVMM_RULES	(int)(sizeof(vmm_rules) / sizeof(vmm_rules[0]))
+#define NSHARE_RULES	(int)(sizeof(share_rules) / sizeof(share_rules[0]))
+#define NTRUNK_RULES	(int)(sizeof(trunk_rules) / sizeof(trunk_rules[0]))
+
+_Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
+    sizeof(share_rules) / sizeof(share_rules[0]) +
+    sizeof(trunk_rules) / sizeof(trunk_rules[0]) <= SECCOMP_MAX_RULES,
+    "the VMM's rules exceed SECCOMP_MAX_RULES");
 
 /*
  * Install.  NO_NEW_PRIVS first: a launcher without a monitor set
@@ -209,9 +257,11 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) <= SECCOMP_MAX_RULES,
  * code swallows.
  */
 int
-vmm_seccomp_install(void)
+vmm_seccomp_install(int trunk)
 {
-	uint32_t	deny = SECCOMP_RET_KILL_PROCESS;
+	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES];
+	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
+	int			n = NVMM_RULES;
 
 #ifdef SWM_VMM_CENSUS
 	/* The census build: log instead of deny.  Never shipped. */
@@ -222,7 +272,15 @@ vmm_seccomp_install(void)
 		warn("PR_SET_NO_NEW_PRIVS");
 		return (-1);
 	}
-	if (seccomp_install_rules(vmm_rules, NVMM_RULES, deny) != 0) {
+	memcpy(rules, vmm_rules, sizeof(vmm_rules));
+	if (trunk) {
+		memcpy(rules + n, trunk_rules, sizeof(trunk_rules));
+		n += NTRUNK_RULES;
+	} else {
+		memcpy(rules + n, share_rules, sizeof(share_rules));
+		n += NSHARE_RULES;
+	}
+	if (seccomp_install_rules(rules, n, deny) != 0) {
 		warn("seccomp filter");
 		return (-1);
 	}

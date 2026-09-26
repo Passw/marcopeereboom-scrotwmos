@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and fifty over swm-vmm; the qemu boot leg (hello plus the W^X
+# verifier) and fifty-six over swm-vmm; the qemu boot leg (hello plus the W^X
 # verdict, two) needs qemu; the qemu wire leg (three) only stands in
 # where swm-vmm cannot run.
-PLAN=$((57 + (1 - VMM_OK) * 3))
+PLAN=$((63 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -279,7 +279,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 50
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 56
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -359,6 +359,45 @@ else
 	else
 		tail -3 "$WORK/vmm-badfd.log" | sed 's/^/    /'
 		fail "swm-vmm failed the bad bus fd for the wrong reason"
+	fi
+
+	# -T, the trunk: it is the net device (no -n, -N), has no share
+	# (-s) and no bus until 5d (-f), and its stdio is no socket, as its
+	# filter lets sendmsg through.  Each refusal comes before any
+	# descriptor option is looked at.
+	for _x in "-f 9" "-n 9" "-N 10.0.0.2" "-s 9 -g 100"; do
+		# shellcheck disable=SC2086
+		if timeout 30 "$VMM" -T 8 $_x -d "$OUT" -t 1 < /dev/null \
+		    > "$WORK/vmm-T.log" 2>&1; then
+			fail "swm-vmm accepted -T with $_x"
+		elif grep -q -- '-T takes no -f, -n, -N or -s' \
+		    "$WORK/vmm-T.log"; then
+			pass "swm-vmm refuses -T with $_x"
+		else
+			tail -2 "$WORK/vmm-T.log" | sed 's/^/    /'
+			fail "swm-vmm refused -T with $_x for the wrong reason"
+		fi
+	done
+	if [ ! -x "$WIRETEST" ]; then
+		skip_note "vm_wire_test not built (make check-kernel builds it)" 1
+	elif timeout 30 "$WIRETEST" -0 "$VMM" -T 8 -d "$OUT" -t 1 \
+	    > "$WORK/vmm-Tsock.log" 2>&1; then
+		fail "swm-vmm accepted -T with a socket for stdin"
+	elif grep -q 'fd 0 is a socket' "$WORK/vmm-Tsock.log"; then
+		pass "swm-vmm refuses -T with a socket for stdin"
+	else
+		tail -2 "$WORK/vmm-Tsock.log" | sed 's/^/    /'
+		fail "swm-vmm refused a socket stdin for the wrong reason"
+	fi
+	if timeout 60 "$VMM" -T 8 -d "$OUT" -t 5 8< /dev/null < /dev/null \
+	    > "$WORK/vmm-Tnull.log" 2>&1; then
+		fail "swm-vmm accepted a device as its trunk control socket"
+	elif grep -q 'not a SEQPACKET socket' "$WORK/vmm-Tnull.log" && \
+	    grep -q 'net setup failed' "$WORK/vmm-Tnull.log"; then
+		pass "swm-vmm refuses a trunk control fd that is not a socket"
+	else
+		tail -3 "$WORK/vmm-Tnull.log" | sed 's/^/    /'
+		fail "swm-vmm refused the bad trunk fd for the wrong reason"
 	fi
 
 	# The halt reaches a guest that never exits: hostile is exit 2.

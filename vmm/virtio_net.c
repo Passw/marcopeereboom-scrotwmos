@@ -22,7 +22,10 @@
  * us, so the VMM never touches the network stack: a tap the monitor
  * opened, addressed, and routed before it dropped privilege (nat; the
  * host kernel does L3, L4, and NAT), or the client end of a switch port,
- * an AF_UNIX SOCK_SEQPACKET socket (switch; the net VM routes).  We
+ * an AF_UNIX SOCK_SEQPACKET socket (switch; the net VM routes).  Or the
+ * device is the trunk (swm-vmm -T, the net VM's own): the backend is the
+ * switch (lib/libsession/net_switch.c), every port's switch end, and the
+ * descriptor is the control socket the monitor sends ports on.  We
  * shuttle opaque Ethernet frames across it.  The device offers one
  * feature of its own, MAC, plus the VERSION_1 high-word bit: no checksum
  * offload, no GSO, no mergeable rx buffers, no control queue.  Under
@@ -33,7 +36,10 @@
  * No copy: a frame moves once, by the kernel, between the tap and the
  * guest's own buffers.  A posted rx chain, past its header and at most
  * VNET_FRAME_MAX long, is the iovec readv(2) fills; a tx chain, past its
- * header, is the iovec writev(2) sends.  An rx chain with room for less
+ * header, is the iovec writev(2) sends.  On the trunk the same iovecs go
+ * to net_switch_up and net_switch_down, which move a frame between a
+ * port and the chain, tag inserted or removed, and an rx chain must hold
+ * a tagged frame, 12 + NET_SWITCH_TRUNK_MAX.  An rx chain with room for less
  * than the virtio spec's minimum buffer (12 + VNET_RX_FRAME_MIN) goes
  * back empty and unread, and the frame waits for the next; a frame
  * larger than the room -- one the tap's MTU let through -- reaches a
@@ -52,13 +58,22 @@
  * vcpu thread changed what it should wait for.  KVM_IRQ_LINE is safe
  * from either thread.  The tap is the io thread's alone to close; a tx
  * write that fails only raises a flag and wakes it, so there is one
- * closer and no race on the descriptor.  A pass holds the mutex for at
- * most a ring's worth of reads or writes; the vcpu waits for it only
- * when it touches this device.
+ * closer and no race on the descriptor.  A pass serves at most a ring's
+ * worth of chains and holds the mutex for one chain at a time -- the
+ * peek, the read or write, and the return -- letting it go between two
+ * (lock_yield).  An unlock hands nothing over, so the io thread often
+ * takes it again before a waiting vcpu runs: the vcpu, which waits only
+ * when it touches this device, waits for some ten chains, not a ring
+ * (make -C regress bench-vnet: about 10 us on average under a stream,
+ * against 44 us for a ring's hold; the longest wait, 0.2-3 ms, is the
+ * scheduler's).
  *
  * Unlike a console a dead tap does not end the guest: it is a cable
  * pulled, not a session owner leaving.  The link goes down, frames to
- * it vanish as on any unplugged NIC, and the guest runs on.  A port
+ * it vanish as on any unplugged NIC, and the guest runs on.  The trunk's
+ * control socket is the exception: its end is the monitor's, and a trunk
+ * that outlives its monitor cannot be reaped by the next one
+ * (net_switch.h), so its EOF halts the guest as the bus peer's does.  A port
  * whose switch end is held but not read is not a dead cable: a tx frame
  * parks once the socket's queue is full, and the guest's tx stops until
  * a switch reads.  On a port, a read of 0 is EOF or an empty message;
@@ -88,7 +103,9 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "lib/libsession/net_switch.h"
 
+#include <sys/socket.h>
 #include <sys/stat.h>
 
 #include <err.h>
@@ -99,6 +116,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Device parameters; the register map is virtio_mmio.h. */
@@ -114,6 +132,9 @@
  */
 #define VNET_NSEGS	VNET_QUEUE_MAX
 _Static_assert(VNET_NSEGS + 1 <= IOV_MAX, "a chain and the sink byte");
+_Static_assert(VNET_NSEGS <= NET_SWITCH_SEGS, "a chain, to the switch");
+/* A tagged frame is the most a chain carries, both ways, on the trunk. */
+_Static_assert(VNET_FRAME_MAX == NET_SWITCH_TRUNK_MAX, "the trunk's frame");
 
 /*
  * A tx frame taken from the guest, waiting for the tap to take it: the
@@ -127,20 +148,24 @@ struct txpend {
 };
 
 /*
- * The same MAC for every guest: each guest is alone on its own tap, a
- * point-to-point segment the host routes (host-as-router, NAT), so no
- * two of these ever share a link and the address never collides.  A day
- * that ever bridges taps together must give each guest its own MAC.
+ * The same MAC for every client guest: each is alone on its own tap or
+ * port, a point-to-point segment the host or the net VM routes, so no
+ * two of these ever share a link and the address never collides.  The
+ * trunk, at the other end of every port, has its own.  A day that ever
+ * bridges links together must give each guest its own MAC.
  */
-static const uint8_t vnet_mac[VNET_CFG_MAC_LEN] = {
+static const uint8_t mac_client[VNET_CFG_MAC_LEN] = {
 	0x02, 0x00, 0x00, 0x00, 0x00, 0x02	/* locally administered, unicast */
+};
+static const uint8_t mac_trunk[VNET_CFG_MAC_LEN] = {
+	0x02, 0x00, 0x00, 0x00, 0x00, 0x01
 };
 
 static struct {
 	pthread_mutex_t		mtx;
 	pthread_t		thread;
 	int			enabled;
-	int			tap_fd;		/* the tap; -1 once the link is down */
+	int			tap_fd;		/* tap, port, -T ctl; -1: down */
 	int			tap_err;	/* a tx write failed: io thread reaps it */
 	int			wake[2];	/* vcpu -> io thread: look again */
 	int			stop;
@@ -155,6 +180,9 @@ static struct {
 	struct txpend		txp;
 	int			rx_armed;	/* the io thread polls POLLIN */
 	int			rx_runt_said;	/* runt rx buffer: said */
+	int			trunk;		/* -T: the backend is sw */
+	struct net_switch	sw;		/* the trunk's ports */
+	const uint8_t		*mac;
 } vn = {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.tap_fd = -1,
@@ -187,6 +215,16 @@ close_fd(int *fd)
 	*fd = -1;
 }
 
+/* The switch's clock: CLOCK_MONOTONIC, nanoseconds. */
+static uint64_t
+now_ns(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
+}
+
 /* The ring lied; vq_wedge() says what that means.  Ours is the net. */
 static void
 wedge(struct vm *vm, const char *what)
@@ -197,19 +235,37 @@ wedge(struct vm *vm, const char *what)
 static void	tx_drain(struct vm *);
 
 /*
+ * Between two chains, let the other thread have the mutex: a pass holds
+ * it for one chain, not a ring's worth.  Every loop that calls this
+ * tests the device state again after it, and raises its interrupt only
+ * on a queue still live: a reset the yield let in took the ring whose
+ * chains it returned.  Mutex held, and held again on return.
+ */
+static void
+lock_yield(void)
+{
+	pthread_mutex_unlock(&vn.mtx);
+	pthread_mutex_lock(&vn.mtx);
+}
+
+/*
  * The link is down: the tap errored, hung up, or reached EOF.  Only the
  * io thread runs this, so it is the one closer.  Frames the tap still
  * held go with it; a parked tx chain and the chains behind it return, as
  * frames to an unplugged NIC vanish, so the guest's tx does not stall
  * waiting for a POLLOUT that never comes.  The guest keeps running with
- * a dead cable.  Mutex held.
+ * a dead cable -- but the trunk, whose "tap" is the monitor's control
+ * socket, halts, for why: VMM_HALT_PEER when the monitor left,
+ * VMM_HALT_BROKEN when it broke the protocol.  Mutex held.
  */
 static void
-tap_gone(struct vm *vm)
+tap_gone(struct vm *vm, int why)
 {
 	close_fd(&vn.tap_fd);
 	tx_drain(vm);		/* a parked chain and its followers return */
 	io_wake();
+	if (vn.trunk)
+		vm_halt(vm, why);
 }
 
 /*
@@ -242,24 +298,28 @@ hdr_put(const struct vq_seg *segs, uint32_t n)
  * A chain whose descriptors lie wedges the device.  A runt chain returns
  * empty and unread: the frame waits for the next.  A frame the chain
  * cannot hold reaches the sink byte and is dropped, its chain returned
- * empty.  EOF or an error but EAGAIN and EINTR is a dead link.  Mutex
- * held.
+ * empty.  EOF or an error but EAGAIN and EINTR is a dead link.  On the
+ * trunk, ports is the poll the switch asked for, and net_switch_up reads
+ * the frames: 0 is none left, and -1 (the kernel could not write the
+ * chain) returns the chain empty.  Mutex held.
  */
 static void
-rx_fill(struct vm *vm)
+rx_fill(struct vm *vm, struct pollfd *ports)
 {
 	struct vq	*q = &vn.q[VNET_RXQ];
 	struct vq_seg	 segs[VNET_NSEGS];
 	struct iovec	 iov[VNET_NSEGS + 1];
 	uint64_t	 room;
-	uint32_t	 i, n, cnt, k, len;
+	uint32_t	 i, n, cnt, k, len, min;
 	uint16_t	 head;
 	uint8_t		 sink;
 	ssize_t		 nr;
 	int		 rv, irq = 0;
 
+	min = vn.trunk ? NET_SWITCH_TRUNK_MAX : VNET_RX_FRAME_MIN;
+
 	for (k = 0; k < q->num && vn.tap_fd != -1 && vq_live(q, vn.status);
-	    k++) {
+	    k++, lock_yield()) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "rx avail ring");
@@ -276,28 +336,36 @@ rx_fill(struct vm *vm)
 			break;
 		}
 		len = 0;
-		if (room >= VNET_HDR_LEN + VNET_RX_FRAME_MIN) {
+		if (room >= VNET_HDR_LEN + min) {
 			cnt = vq_iov(segs, n, VNET_HDR_LEN, VNET_FRAME_MAX,
 			    iov);
-			iov[cnt].iov_base = &sink;
-			iov[cnt].iov_len = sizeof(sink);
-			nr = readv(vn.tap_fd, iov, (int)cnt + 1);
-			/* Nothing to read: the chain stays posted. */
-			if (nr < 0 && (errno == EAGAIN || errno == EINTR))
-				break;
-			if (nr <= 0) {
-				tap_gone(vm);
-				break;
+			if (vn.trunk) {
+				nr = net_switch_up(&vn.sw, ports, iov,
+				    (int)cnt, now_ns());
+				if (nr == 0)
+					break;	/* the chain stays posted */
+			} else {
+				iov[cnt].iov_base = &sink;
+				iov[cnt].iov_len = sizeof(sink);
+				nr = readv(vn.tap_fd, iov, (int)cnt + 1);
+				/* Nothing to read: the chain stays posted. */
+				if (nr < 0 &&
+				    (errno == EAGAIN || errno == EINTR))
+					break;
+				if (nr <= 0) {
+					tap_gone(vm, VMM_HALT_PEER);
+					break;
+				}
 			}
-			if ((uint64_t)nr <= room - VNET_HDR_LEN &&
+			if (nr > 0 && (uint64_t)nr <= room - VNET_HDR_LEN &&
 			    nr <= VNET_FRAME_MAX) {
 				hdr_put(segs, n);
 				len = VNET_HDR_LEN + (uint32_t)nr;
 			}
 		} else if (!vn.rx_runt_said) {
 			vn.rx_runt_said = 1;
-			warnx("virtio-net: rx buffers under %d bytes are "
-			    "returned empty", VNET_HDR_LEN + VNET_RX_FRAME_MIN);
+			warnx("virtio-net: rx buffers under %u bytes are "
+			    "returned empty", VNET_HDR_LEN + min);
 		}
 		rv = vq_used(vm, q, head, len);
 		if (rv < 0) {
@@ -306,7 +374,7 @@ rx_fill(struct vm *vm)
 		}
 		irq |= rv;
 	}
-	if (irq)
+	if (irq && vq_live(q, vn.status))
 		raise_irq(vm);
 }
 
@@ -355,13 +423,19 @@ tx_take(struct vm *vm, const struct vq *q, uint16_t head)
  * the tap is full and the frame stays parked for POLLOUT.  A write
  * error is a dead link: flag it and wake the io thread, the one closer,
  * and treat the frame as gone so its buffer is reclaimed.  A tap write
- * is one frame, all or nothing -- a non-negative return took it.
+ * is one frame, all or nothing -- a non-negative return took it.  The
+ * trunk's frame goes to the switch, which never blocks and never fails
+ * (net_switch_down), so it never parks.
  */
 static int
 tx_write(void)
 {
 	ssize_t	nw;
 
+	if (vn.trunk) {
+		net_switch_down(&vn.sw, vn.txp.iov, vn.txp.iovcnt);
+		return (1);
+	}
 	if (vn.tap_fd == -1)
 		return (1);
 	nw = writev(vn.tap_fd, vn.txp.iov, vn.txp.iovcnt);
@@ -376,8 +450,9 @@ tx_write(void)
 
 /*
  * Guest to host.  Serve tx chains to the tap, at most one ring's worth
- * per pass.  A frame the tap cannot take yet parks, its chain still the
- * guest's, and the io thread finishes it on POLLOUT.  Runs on the vcpu
+ * per pass, one chain a hold of the mutex.  A frame the tap cannot take
+ * yet parks, its chain still the guest's, and the io thread finishes it
+ * on POLLOUT.  Runs on the vcpu
  * thread from the notify exit, and on the io thread from POLLOUT and
  * when the link drops (tap_gone).  Mutex held.
  */
@@ -388,7 +463,7 @@ tx_drain(struct vm *vm)
 	uint32_t	 k;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vn.status); k++) {
+	for (k = 0; k < q->num && vq_live(q, vn.status); k++, lock_yield()) {
 		if (!vn.txp.active) {
 			rv = vq_peek(vm, q, &vn.txp.head);
 			if (rv < 0)
@@ -424,7 +499,7 @@ tx_drain(struct vm *vm)
 		}
 		irq |= rv;
 	}
-	if (irq)
+	if (irq && vq_live(q, vn.status))
 		raise_irq(vm);
 }
 
@@ -595,7 +670,7 @@ cfg_access(uint64_t c, uint32_t len, uint8_t *data, int is_write)
 	for (i = 0; i < len; i++) {
 		off = c + i;		/* mac[6] is the whole config, at offset 0 */
 		if (off < VNET_CFG_MAC_LEN)
-			data[i] = vnet_mac[off];
+			data[i] = vn.mac[off];
 	}
 }
 
@@ -649,22 +724,61 @@ io_drain_wake(void)
 }
 
 /*
+ * One record on the trunk's control socket, from the monitor
+ * (net_switch_ctl): a port added or deleted.  A port the switch refuses
+ * is logged, as there is no reply.  The monitor gone ends the link, and
+ * tap_gone halts the trunk as a peer's hang-up; a record the two
+ * binaries disagree on, or any other failure, halts it as a failure, so
+ * the monitor, which learns the trunk's end from its pid, can tell a
+ * broken release from its own close.  Mutex held.
+ */
+static void
+ctl_take(struct vm *vm)
+{
+	uint32_t	tag;
+
+	if (net_switch_ctl(&vn.sw, vn.tap_fd, now_ns(), &tag) == 0)
+		return;
+	switch (errno) {
+	case EAGAIN:
+		return;
+	case EINVAL:
+	case EEXIST:
+	case ENOSPC:
+	case ENOENT:
+		warn("virtio-net: trunk: port %u refused", tag);
+		return;
+	case ENOTCONN:
+		warnx("virtio-net: trunk: the monitor is gone");
+		tap_gone(vm, VMM_HALT_PEER);
+		return;
+	default:
+		warn("virtio-net: trunk: control socket");
+		tap_gone(vm, VMM_HALT_BROKEN);
+		return;
+	}
+}
+
+/*
  * One event on the tap: a frame to receive, room to send, or a
  * hang-up.  Asked for POLLIN only while a chain is posted, so a guest
  * not up yet, or one that stops posting buffers, leaves the frames in
  * the tap: never our memory, never a torn frame.  While a chain was
  * posted when the io thread last looked, frames ahead of a hang-up are
  * read before it; otherwise a hang-up drops what the tap still held, as
- * the link goes down.
+ * the link goes down.  The trunk's control socket is always asked for
+ * POLLIN, and a record ahead of the EOF is read before it.
  */
 static void
 io_tap(struct vm *vm, const struct pollfd *pfd)
 {
 	pthread_mutex_lock(&vn.mtx);
-	if (pfd->revents & POLLIN)
-		rx_fill(vm);
+	if ((pfd->revents & POLLIN) && vn.trunk)
+		ctl_take(vm);
+	else if (pfd->revents & POLLIN)
+		rx_fill(vm, NULL);
 	else if (pfd->revents & (POLLHUP | POLLERR | POLLNVAL))
-		tap_gone(vm);
+		tap_gone(vm, VMM_HALT_PEER);
 	if (vn.tap_fd != -1 && (pfd->revents & POLLOUT))
 		tx_drain(vm);
 	pthread_mutex_unlock(&vn.mtx);
@@ -694,14 +808,19 @@ rx_ready(struct vm *vm)
  * the guest stops.  The tap is this thread's alone -- it is the one
  * that closes it, on its own read error or when a failed tx write
  * flagged it.  What it waits for is recomputed from device state on
- * every wake.
+ * every wake.  On the trunk it waits on the ports too, as the switch
+ * asks (net_switch_poll): each while a chain is posted and the port has
+ * tokens, and no longer than the first starved port's wait.
  */
 static void *
 io_thread(void *arg)
 {
 	struct vm	*vm = arg;
-	struct pollfd	 pfd[2];
+	struct pollfd	 pfd[2 + NET_SWITCH_PORTS];
+	nfds_t		 nfd, i;
+	int		 to;
 
+	nfd = vn.trunk ? 2 + NET_SWITCH_PORTS : 2;
 	pfd[0].fd = vn.wake[0];
 	pfd[0].events = POLLIN;
 	for (;;) {
@@ -711,7 +830,7 @@ io_thread(void *arg)
 			break;
 		}
 		if (vn.tap_err) {
-			tap_gone(vm);
+			tap_gone(vm, VMM_HALT_PEER);
 			pthread_mutex_unlock(&vn.mtx);
 			continue;	/* tap_fd is -1 now: the next pass ends */
 		}
@@ -719,7 +838,7 @@ io_thread(void *arg)
 		pfd[1].events = 0;
 		/* Armed, an rx notify need not wake us: POLLIN is set. */
 		vn.rx_armed = rx_ready(vm);
-		if (vn.rx_armed)
+		if (vn.rx_armed || vn.trunk)
 			pfd[1].events |= POLLIN;
 		/*
 		 * A parked chain is served only on a live queue, or a guest
@@ -727,15 +846,26 @@ io_thread(void *arg)
 		 */
 		if (vn.txp.active && vq_live(&vn.q[VNET_TXQ], vn.status))
 			pfd[1].events |= POLLOUT;
+		to = -1;
+		if (vn.trunk)
+			to = net_switch_poll(&vn.sw, pfd + 2, vn.rx_armed,
+			    now_ns());
 		pthread_mutex_unlock(&vn.mtx);
 
 		pfd[0].revents = pfd[1].revents = 0;
-		if (poll(pfd, 2, -1) <= 0)
+		if (poll(pfd, nfd, to) <= 0)
 			continue;
 		if (pfd[0].revents & POLLIN)
 			io_drain_wake();
 		if (pfd[1].revents != 0)
 			io_tap(vm, &pfd[1]);
+		for (i = 2; i < nfd && pfd[i].revents == 0; i++)
+			continue;
+		if (i < nfd) {
+			pthread_mutex_lock(&vn.mtx);
+			rx_fill(vm, pfd + 2);
+			pthread_mutex_unlock(&vn.mtx);
+		}
 	}
 	return (NULL);
 }
@@ -771,22 +901,36 @@ vnet_check_fd(int fd)
  * thread.  Runs before the vcpu does, so the enabled flag needs no
  * lock.  The stop and kick signals belong to the vcpu thread; they are
  * blocked around the create so the io thread can never swallow the one
- * that has to interrupt KVM_RUN.
+ * that has to interrupt KVM_RUN.  With trunk, fd is the control socket:
+ * checked (net_switch_ctl_ok) and shut for writing, before the filter,
+ * as the trunk sends the monitor nothing.
  */
 int
-vnet_start(struct vm *vm, int fd)
+vnet_start(struct vm *vm, int fd, int trunk)
 {
 	sigset_t	set, old;
 	int		rv, flags;
 
-	if (vnet_check_fd(fd) != 0)
+	if (trunk && net_switch_ctl_ok(fd) != 0) {
+		warnx("net control fd %d is not a SEQPACKET socket that "
+		    "takes descriptors alone", fd);
+		return (-1);
+	}
+	if (!trunk && vnet_check_fd(fd) != 0)
 		return (-1);
 	flags = fcntl(fd, F_GETFL);
 	if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
 	    fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
-		warn("tap fd %d", fd);
+		warn("%s fd %d", trunk ? "net control" : "net", fd);
 		return (-1);
 	}
+	if (trunk && shutdown(fd, SHUT_WR) != 0) {
+		warn("net control fd %d", fd);
+		return (-1);
+	}
+	vn.trunk = trunk;
+	vn.mac = trunk ? mac_trunk : mac_client;
+	net_switch_init(&vn.sw);
 	vn.stop = 0;
 	vn.tap_err = 0;
 	vn.rx_armed = 0;
@@ -820,7 +964,7 @@ vnet_start(struct vm *vm, int fd)
 
 /*
  * Tear the link down once the guest is gone: stop the io thread and
- * drop the tap.
+ * drop the tap, and the trunk's ports.
  */
 void
 vnet_stop(void)
@@ -833,6 +977,7 @@ vnet_stop(void)
 	io_wake();
 	(void)pthread_join(vn.thread, NULL);
 	close_fd(&vn.tap_fd);
+	net_switch_close(&vn.sw);
 	close_fd(&vn.wake[0]);
 	close_fd(&vn.wake[1]);
 	vn.enabled = 0;

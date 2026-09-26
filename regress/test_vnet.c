@@ -50,6 +50,7 @@
 
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
+#include "lib/libsession/net_switch.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -187,6 +188,28 @@ readv(int fd, const struct iovec *iov, int cnt)
 	(void)sem_post(&readv_begun);
 	(void)poll(NULL, 0, READV_HOLD_MS);
 	n = syscall(SYS_readv, fd, iov, cnt);
+	__atomic_store_n(&readv_done, 1, __ATOMIC_SEQ_CST);
+	return (n);
+}
+
+/*
+ * recvmsg(2) as the switch calls it, on the trunk.  Armed, the next
+ * receive on a port (MSG_DONTWAIT alone; the control socket adds
+ * MSG_CMSG_CLOEXEC) is held open as readv's is.
+ */
+static volatile int	recvmsg_armed;
+
+ssize_t
+recvmsg(int fd, struct msghdr *msg, int flags)
+{
+	ssize_t	n;
+
+	if (flags != MSG_DONTWAIT ||
+	    !__atomic_exchange_n(&recvmsg_armed, 0, __ATOMIC_SEQ_CST))
+		return (syscall(SYS_recvmsg, fd, msg, flags));
+	(void)sem_post(&readv_begun);
+	(void)poll(NULL, 0, READV_HOLD_MS);
+	n = syscall(SYS_recvmsg, fd, msg, flags);
 	__atomic_store_n(&readv_done, 1, __ATOMIC_SEQ_CST);
 	return (n);
 }
@@ -502,7 +525,7 @@ dev_start(int rcvbuf)
 	if (rcvbuf > 0 &&
 	    setsockopt(sv[0], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) != 0)
 		err(1, "SO_RCVBUF");
-	if (vnet_start(&vm, sv[1]) != 0)
+	if (vnet_start(&vm, sv[1], 0) != 0)
 		errx(1, "vnet_start");
 	vmm_halt = 0;
 	dev_fd = sv[1];
@@ -537,11 +560,11 @@ test_start(void)
 {
 	int	pfd[2], sv[2], nul;
 
-	CHECK(vnet_start(&vm, -1) == -1, "start: refuses a negative fd");
-	CHECK(vnet_start(&vm, 999) == -1, "start: refuses a closed fd");
+	CHECK(vnet_start(&vm, -1, 0) == -1, "start: refuses a negative fd");
+	CHECK(vnet_start(&vm, 999, 0) == -1, "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	CHECK(vnet_start(&vm, pfd[1]) == -1,
+	CHECK(vnet_start(&vm, pfd[1], 0) == -1,
 	    "start: refuses a pipe, a tap has frame boundaries");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
@@ -555,7 +578,7 @@ test_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vnet_start(&vm, sv[1]) == 0, "start: takes a socketpair end");
+	CHECK(vnet_start(&vm, sv[1], 0) == 0, "start: takes a socketpair end");
 	CHECK((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
 	    "start: the tap is non-blocking and closed on exec");
@@ -953,6 +976,9 @@ test_rx_reset(void)
 	done = __atomic_load_n(&readv_done, __ATOMIC_SEQ_CST);
 	CHECK(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
 	    "rx: a reset waits for the read filling a chain to finish");
+	(void)poll(NULL, 0, DRAIN_QUIET_MS);
+	CHECK(reg_read(R_INT_STATUS) == 0,
+	    "rx: the pass the reset cut raises no interrupt on the new device");
 	(void)sem_destroy(&readv_begun);
 
 	for (i = 0; i < RESET_ROUNDS; i++) {
@@ -1846,7 +1872,7 @@ real_tap(void)
 	if (bind(ps, (struct sockaddr *)&sll, sizeof(sll)) != 0)
 		err(1, "tap: bind");
 
-	if (vnet_start(&vm, fd) != 0)
+	if (vnet_start(&vm, fd, 0) != 0)
 		errx(1, "tap: vnet_start");
 	driver_up();
 
@@ -1949,6 +1975,496 @@ test_real_tap(void)
 	    "tap: every case on the real tap passed");
 }
 
+/* --- cases: the trunk (-T) ------------------------------------------------ */
+
+static int	mon_fd = -1;		/* the monitor's control end */
+
+/* The trunk as the monitor starts it: a control pair, one end the device's. */
+static void
+trunk_start(void)
+{
+	int	sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	if (vnet_start(&vm, sv[1], 1) != 0)
+		errx(1, "vnet_start -T");
+	vmm_halt = 0;
+	dev_fd = sv[1];
+	mon_fd = sv[0];
+}
+
+static void
+trunk_stop(void)
+{
+	vnet_stop();
+	if (mon_fd != -1)
+		(void)close(mon_fd);
+	mon_fd = -1;
+}
+
+static void
+ctl_send(uint32_t op, uint32_t tag, uint64_t rate, uint64_t burst, int fd)
+{
+	struct net_switch_ctl	r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = op;
+	r.tag = tag;
+	r.rate = rate;
+	r.burst = burst;
+	if (net_switch_ctl_send(mon_fd, &r, fd) != 0)
+		err(1, "net_switch_ctl_send");
+}
+
+/*
+ * A port for tag, as the monitor adds one: a pair, the switch end sent
+ * in ADD and our copy of it closed, or kept in *keep; sndbuf, when not
+ * 0, bounds what the switch can queue to the client.  The client's end
+ * is returned.
+ */
+static int
+trunk_port(uint16_t tag, uint64_t rate, uint64_t burst, int sndbuf, int *keep)
+{
+	int	sv[2];
+
+	if (net_switch_pair(sv) != 0)
+		err(1, "net_switch_pair");
+	if (sndbuf > 0 && setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf,
+	    sizeof(sndbuf)) != 0)
+		err(1, "SO_SNDBUF");
+	ctl_send(NET_SWITCH_CTL_ADD, tag, rate, burst, sv[0]);
+	if (keep != NULL)
+		*keep = sv[0];
+	else
+		(void)close(sv[0]);
+	return (sv[1]);
+}
+
+/* A client's frame: to the trunk's MAC, from the client's, then seed. */
+static void
+client_frame(uint8_t *f, uint32_t flen, uint8_t seed)
+{
+	uint32_t	i;
+
+	memcpy(f, "\x02\x00\x00\x00\x00\x01\x02\x00\x00\x00\x00\x02", 12);
+	f[12] = 0x08;
+	f[13] = 0x00;
+	for (i = 14; i < flen; i++)
+		f[i] = (uint8_t)(seed + i);
+}
+
+/* The frame f of flen bytes with tag in the 802.1Q gap after the MACs. */
+static void
+tagged(uint8_t *t, const uint8_t *f, uint32_t flen, uint16_t tag)
+{
+	memcpy(t, f, 12);
+	t[12] = 0x81;
+	t[13] = 0x00;
+	t[14] = (uint8_t)(tag >> 8);
+	t[15] = (uint8_t)tag;
+	memcpy(t + 16, f + 12, flen - 12);
+}
+
+/* The peer is gone: a read of 0 (EOF) within the bound. */
+static int
+peer_eof(int fd)
+{
+	uint8_t	b[64];
+	int	i;
+
+	for (i = 0; i < WAIT_MS; i++) {
+		if (recv(fd, b, sizeof(b), MSG_DONTWAIT) == 0)
+			return (1);
+		(void)poll(NULL, 0, 1);
+	}
+	return (0);
+}
+
+/*
+ * The port for tag is in the switch: a frame from its client lands in
+ * a posted chain.  The control socket is the io thread's to read, so
+ * this is the one way the test learns an ADD was taken.
+ */
+static int
+port_live(int client, uint16_t tag)
+{
+	uint8_t	f[64], t[68];
+
+	client_frame(f, sizeof(f), 0x33);
+	tagged(t, f, sizeof(f), tag);
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(client, f, sizeof(f));
+	return (wait_used(VNET_RXQ, (uint16_t)(next_used + 1)) &&
+	    rx_check(t, sizeof(t)));
+}
+
+static int
+wait_halt(int why)
+{
+	int	i;
+
+	for (i = 0; i < WAIT_MS && vmm_halt != why; i++)
+		(void)poll(NULL, 0, 1);
+	return (vmm_halt == why);
+}
+
+static void
+test_trunk_start(void)
+{
+	uint8_t	mac[VNET_CFG_MAC_LEN], b;
+	int	st[2], sv[2], i;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, st) != 0)
+		err(1, "socketpair");
+	CHECK(vnet_start(&vm, st[1], 1) == -1,
+	    "trunk: refuses a stream control socket");
+	(void)close(st[0]);
+	(void)close(st[1]);
+	if (net_switch_pair(sv) != 0)
+		err(1, "net_switch_pair");
+	CHECK(vnet_start(&vm, sv[1], 1) == -1,
+	    "trunk: refuses a control socket that takes no descriptors");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	i = 1;
+	if (setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &i, sizeof(i)) != 0)
+		err(1, "SO_PASSCRED");
+	CHECK(vnet_start(&vm, sv[1], 1) == -1,
+	    "trunk: refuses a control socket that takes credentials");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	trunk_start();
+	CHECK((fcntl(dev_fd, F_GETFL) & O_NONBLOCK) != 0 &&
+	    (fcntl(dev_fd, F_GETFD) & FD_CLOEXEC) != 0,
+	    "trunk: the control socket is non-blocking and closed on exec");
+	errno = 0;
+	CHECK(send(dev_fd, "x", 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
+	    errno == EPIPE && recv(mon_fd, &b, 1, MSG_DONTWAIT) == 0,
+	    "trunk: its end is shut for writing; the monitor's reads EOF");
+	memset(mac, 0, sizeof(mac));
+	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC,
+	    VNET_CFG_MAC_LEN, mac, 0) == 1 &&
+	    memcmp(mac, "\x02\x00\x00\x00\x00\x01", VNET_CFG_MAC_LEN) == 0,
+	    "trunk: its own MAC, not a client's");
+	trunk_stop();
+	CHECK(fcntl(dev_fd, F_GETFD) == -1 && errno == EBADF && vmm_halt == 0,
+	    "trunk: stop closes the control socket and halts nothing");
+}
+
+/*
+ * Port to guest: a client's frame lands tagged in a posted chain, one
+ * port's then another's; a chain too small for a tagged frame goes back
+ * empty and the frame waits; no port's descriptor turns non-blocking.
+ */
+static void
+test_trunk_rx(void)
+{
+	uint8_t		f[64], t[68];
+	uint32_t	id, len;
+	int		a, b, keep, ok;
+
+	trunk_start();
+	driver_up();
+	a = trunk_port(3, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, &keep);
+	b = trunk_port(7, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	client_frame(f, sizeof(f), 1);
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(a, f, sizeof(f));
+	tagged(t, f, sizeof(f), 3);
+	CHECK(wait_used(VNET_RXQ, 1) && rx_check(t, sizeof(t)),
+	    "trunk rx: a client's frame lands in the chain, tag 3 in the gap");
+	client_frame(f, sizeof(f), 2);
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(b, f, sizeof(f));
+	tagged(t, f, sizeof(f), 7);
+	CHECK(wait_used(VNET_RXQ, 2) && rx_check(t, sizeof(t)),
+	    "trunk rx: another port's frame carries its own tag, 7");
+	CHECK((fcntl(keep, F_GETFL) & O_NONBLOCK) == 0,
+	    "trunk rx: the port's description stays blocking (MSG_DONTWAIT)");
+
+	/* A chain one byte short of a tagged frame: back empty, unread. */
+	client_frame(f, sizeof(f), 3);
+	peer_send(a, f, sizeof(f));
+	(void)rx_post(HDR + NET_SWITCH_TRUNK_MAX - 1);
+	ok = wait_used(VNET_RXQ, 3);
+	used_elem(VNET_RXQ, 2, &id, &len);
+	ok = ok && len == 0;
+	next_used = 3;
+	(void)rx_post(HDR + NET_SWITCH_TRUNK_MAX);
+	tagged(t, f, sizeof(f), 3);
+	CHECK(ok && wait_used(VNET_RXQ, 4) && rx_check(t, sizeof(t)),
+	    "trunk rx: a chain under 12 + 1518: back empty; the frame waits");
+	CHECK(!WEDGED && vmm_halt == 0, "trunk rx: no halt, no wedge");
+
+	/* Idle: frames waiting, no chain posted; then a chain, no frames. */
+	peer_send(a, f, sizeof(f));
+	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
+	    "trunk rx: a frame and no chain: the io thread sleeps");
+	(void)rx_post(LINUX_RXBUF);
+	CHECK(wait_used(VNET_RXQ, 5) && rx_check(t, sizeof(t)) &&
+	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
+	    "trunk rx: it lands on the next chain; then no frame: it sleeps");
+	(void)close(keep);
+	(void)close(a);
+	(void)close(b);
+	trunk_stop();
+}
+
+/* The rate: a port's second frame waits for tokens, and still comes. */
+static void
+test_trunk_rate(void)
+{
+	static uint8_t	f[1000], t[1004];
+	struct timespec	a0, a1;
+	long		ms;
+	int		a;
+
+	trunk_start();
+	driver_up();
+	/* 100 kB/s, a 200-byte bucket: 1000 bytes leave it 8 ms short. */
+	a = trunk_port(4, 100000, 200, 0, NULL);
+	client_frame(f, sizeof(f), 9);
+	(void)rx_post(LINUX_RXBUF);
+	(void)rx_post(LINUX_RXBUF);
+	/*
+	 * The clock starts before the first frame is sent, so the gap is
+	 * the debt alone: 1000 - 200 bytes at 100 kB/s, 8 ms at least.
+	 */
+	(void)clock_gettime(CLOCK_MONOTONIC, &a0);
+	peer_send(a, f, sizeof(f));
+	peer_send(a, f, sizeof(f));
+	tagged(t, f, sizeof(f), 4);
+	(void)wait_used(VNET_RXQ, 2);
+	(void)clock_gettime(CLOCK_MONOTONIC, &a1);
+	ms = (a1.tv_sec - a0.tv_sec) * 1000 +
+	    (a1.tv_nsec - a0.tv_nsec) / 1000000;
+	CHECK(used_idx(VNET_RXQ) == 2 && rx_check(t, sizeof(t)) &&
+	    rx_check(t, sizeof(t)) && ms >= 8,
+	    "trunk rate: the second frame waits for its tokens, then lands");
+	trunk_stop();
+	CHECK(peer_eof(a),
+	    "trunk: stop closes every port; its client reads EOF");
+	(void)close(a);
+}
+
+/*
+ * Guest to port: a tagged chain reaches its port untagged and returns
+ * at once; a tag no port has, and a bad TPID, return it too; a full
+ * port never parks a chain.
+ */
+static void
+test_trunk_tx(void)
+{
+	static uint8_t	big[PARK_FLEN], raw[PARK_FLEN - 4];
+	uint8_t		f[64], t[68], got[128];
+	int		a, i, n;
+
+	trunk_start();
+	driver_up();
+	a = trunk_port(9, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 4096,
+	    NULL);
+	CHECK(port_live(a, 9), "trunk tx: port 9 is live");
+	client_frame(f, sizeof(f), 5);
+	tagged(t, f, sizeof(f), 9);
+	tx_frame(0, t, sizeof(t));
+	CHECK(used_idx(VNET_TXQ) == 1 &&
+	    peer_recv(a, got, sizeof(got)) == (ssize_t)sizeof(f) &&
+	    memcmp(got, f, sizeof(f)) == 0,
+	    "trunk tx: a tag-9 chain reaches port 9 untagged; returned at once");
+	tagged(t, f, sizeof(f), 10);
+	tx_frame(1, t, sizeof(t));
+	t[12] = 0x88;			/* 802.1ad, not ours */
+	t[15] = 9;
+	tx_frame(2, t, sizeof(t));
+	CHECK(used_idx(VNET_TXQ) == 3 && peer_drain(a, 0, NULL) == 0,
+	    "trunk tx: no port for the tag, or a bad TPID: returned, dropped");
+
+	memset(raw, 0x5a, sizeof(raw));
+	tagged(big, raw, sizeof(raw), 9);
+	for (i = 0; i < PARK_FRAMES; i++)
+		tx_frame((uint16_t)(3 + i), big, sizeof(big));
+	n = peer_drain(a, 0x5a, NULL);
+	CHECK(used_idx(VNET_TXQ) == 3 + PARK_FRAMES && n > 0 &&
+	    n < PARK_FRAMES && !WEDGED && vmm_halt == 0,
+	    "trunk tx: a full port drops, never parks: every chain returns");
+	(void)close(a);
+	trunk_stop();
+}
+
+/*
+ * The control socket: DEL closes the port; a port the switch refuses
+ * (EEXIST, EINVAL, ENOSPC, ENOENT) is logged, its fd closed, and the
+ * trunk runs on; every one of 32 slots serves; a record ahead of the
+ * monitor's EOF is taken before it, and the EOF halts the trunk as a
+ * peer's hang-up; a record the ends disagree on halts it as broken.
+ * The control socket is the io thread's to read, so a client's EOF is
+ * how the test learns a record was taken, in order.
+ */
+static void
+test_trunk_ctl(void)
+{
+	uint8_t	f[64], t[68], got[128], junk[23];
+	int	cl[NET_SWITCH_PORTS], a, c, i, n;
+
+	trunk_start();
+	driver_up();
+	a = trunk_port(3, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	ctl_send(NET_SWITCH_CTL_DEL, 3, 0, 0, -1);
+	CHECK(peer_eof(a) && vmm_halt == 0,
+	    "trunk ctl: DEL closes the port; its client reads EOF");
+	(void)close(a);
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		cl[i] = trunk_port((uint16_t)(10 + i), NET_SWITCH_RATE_MAX,
+		    NET_SWITCH_RATE_MAX, 0, NULL);
+	CHECK(port_live(cl[NET_SWITCH_PORTS - 1], 10 + NET_SWITCH_PORTS - 1),
+	    "trunk ctl: the 32nd port, in the last slot, alone, serves");
+	c = trunk_port(99, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	CHECK(peer_eof(c) && vmm_halt == 0,
+	    "trunk ctl: a 33rd port (ENOSPC): its fd closed, no halt");
+	(void)close(c);
+	ctl_send(NET_SWITCH_CTL_DEL, 10, 0, 0, -1);
+	CHECK(peer_eof(cl[0]), "trunk ctl: DEL frees a slot");
+	c = trunk_port(11, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	CHECK(peer_eof(c) && vmm_halt == 0,
+	    "trunk ctl: an ADD of a tag in use (EEXIST): its fd closed");
+	(void)close(c);
+	CHECK(port_live(cl[1], 11),
+	    "trunk ctl: the first port for the tag still serves");
+	c = trunk_port(60, 0, NET_SWITCH_RATE_MAX, 0, NULL);
+	CHECK(peer_eof(c) && vmm_halt == 0,
+	    "trunk ctl: an ADD of rate 0 (EINVAL): its fd closed");
+	(void)close(c);
+	ctl_send(NET_SWITCH_CTL_DEL, 98, 0, 0, -1);
+	ctl_send(NET_SWITCH_CTL_DEL, 11, 0, 0, -1);
+	CHECK(peer_eof(cl[1]) && vmm_halt == 0,
+	    "trunk ctl: a DEL of a tag with no port (ENOENT): no halt");
+
+	/* An ADD, then the monitor gone at once. */
+	c = trunk_port(70, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	(void)close(mon_fd);
+	mon_fd = -1;
+	CHECK(wait_halt(VMM_HALT_PEER),
+	    "trunk ctl: the monitor gone (EOF) halts the trunk as a peer");
+	for (n = 0; n < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; n++)
+		(void)poll(NULL, 0, 1);
+	CHECK(fcntl(dev_fd, F_GETFD) == -1,
+	    "trunk ctl: the io thread closed the control socket");
+	client_frame(f, sizeof(f), 6);
+	tagged(t, f, sizeof(f), 70);
+	tx_frame(0, t, sizeof(t));
+	CHECK(peer_recv(c, got, sizeof(got)) == (ssize_t)sizeof(f) &&
+	    memcmp(got, f, sizeof(f)) == 0,
+	    "trunk ctl: an ADD ahead of the EOF is taken before it");
+	(void)close(c);
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		(void)close(cl[i]);
+	trunk_stop();
+
+	trunk_start();
+	memset(junk, 0, sizeof(junk));
+	peer_send(mon_fd, junk, sizeof(junk));
+	CHECK(wait_halt(VMM_HALT_BROKEN),
+	    "trunk ctl: a record of 23 bytes halts the trunk as broken");
+	trunk_stop();
+	trunk_start();
+	if (send(mon_fd, "", 0, 0) != 0)
+		err(1, "send");
+	CHECK(wait_halt(VMM_HALT_BROKEN),
+	    "trunk ctl: an empty record, the monitor there: broken, not EOF");
+	trunk_stop();
+}
+
+/*
+ * A chain the kernel cannot write (EFAULT from net_switch_up): the
+ * frame is lost, the chain goes back empty, and nothing spins; the next
+ * chain gets the next frame.
+ */
+static void
+test_trunk_efault(void)
+{
+	static uint8_t	f[64];
+	uint8_t		*pg;
+	uint32_t	id, len;
+	uint16_t	slot;
+	long		page;
+	int		a, ok;
+
+	trunk_start();
+	driver_up();
+	a = trunk_port(6, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	ok = port_live(a, 6);
+	page = sysconf(_SC_PAGESIZE);
+	slot = next_post;
+	pg = (uint8_t *)((uintptr_t)gpa(RX_BUF(slot)) & ~((uintptr_t)page - 1));
+	if (mprotect(pg, (size_t)page * 2, PROT_READ) != 0)
+		err(1, "mprotect");
+	client_frame(f, sizeof(f), 7);
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(a, f, sizeof(f));
+	ok = ok && wait_used(VNET_RXQ, (uint16_t)(next_used + 1));
+	used_elem(VNET_RXQ, next_used, &id, &len);
+	next_used++;
+	CHECK(ok && id == slot && len == 0 &&
+	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS && !WEDGED &&
+	    vmm_halt == 0,
+	    "trunk: a chain the kernel cannot write goes back empty; no spin");
+	if (mprotect(pg, (size_t)page * 2, PROT_READ | PROT_WRITE) != 0)
+		err(1, "mprotect");
+	CHECK(port_live(a, 6), "trunk: the next chain gets the next frame");
+	(void)close(a);
+	trunk_stop();
+}
+
+/*
+ * A reset waits for the receive filling a chain, as on the tap: the
+ * port's recvmsg is held open while the driver writes status 0.  The
+ * ports outlive the reset; the next driver gets their frames.
+ */
+static void
+test_trunk_reset(void)
+{
+	static uint8_t	f[64], t[68];
+	struct timespec	until;
+	uint8_t		zero[CANARY_LEN];
+	int		a, begun, done;
+
+	trunk_start();
+	driver_up();
+	a = trunk_port(2, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	client_frame(f, sizeof(f), 7);
+	memset(zero, 0, sizeof(zero));
+	memset(gpa(0), 0, CANARY_LEN);
+	if (sem_init(&readv_begun, 0, 0) != 0)
+		err(1, "sem_init");
+	__atomic_store_n(&readv_done, 0, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&recvmsg_armed, 1, __ATOMIC_SEQ_CST);
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(a, f, sizeof(f));
+	(void)clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += WAIT_MS / 1000;
+	begun = sem_timedwait(&readv_begun, &until) == 0;
+	if (!begun)
+		__atomic_store_n(&recvmsg_armed, 0, __ATOMIC_SEQ_CST);
+	reg_write(R_STATUS, 0);
+	done = __atomic_load_n(&readv_done, __ATOMIC_SEQ_CST);
+	CHECK(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
+	    "trunk: a reset waits for the receive filling a chain to finish");
+	(void)sem_destroy(&readv_begun);
+	driver_up();
+	client_frame(f, sizeof(f), 8);
+	tagged(t, f, sizeof(f), 2);
+	(void)rx_post(LINUX_RXBUF);
+	peer_send(a, f, sizeof(f));
+	CHECK(wait_used(VNET_RXQ, 1) && rx_check(t, sizeof(t)) && !WEDGED,
+	    "trunk: the port outlives the reset; the next driver gets frames");
+	(void)close(a);
+	trunk_stop();
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int
@@ -2004,6 +2520,13 @@ main(void)
 	test_tx_overflow();
 	test_tx_parked();
 	test_tap_gone();
+	test_trunk_start();
+	test_trunk_rx();
+	test_trunk_rate();
+	test_trunk_tx();
+	test_trunk_ctl();
+	test_trunk_efault();
+	test_trunk_reset();
 	test_window();
 	test_live_geometry();
 	test_hostile_geometry();

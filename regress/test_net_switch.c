@@ -1698,6 +1698,12 @@ test_ctl_proto(void)
 	proto("ctl: ADD with two fds: EPROTO, both closed", &r, sizeof(r), 2);
 	r = rec(NET_SWITCH_CTL_ADD, BUS_NET_TAG_MAX + 1, FREE, FREE);
 	proto("ctl: ADD tag 4095: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(NET_SWITCH_CTL_ADD, 0, FREE, FREE);
+	proto("ctl: ADD tag 0: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(NET_SWITCH_CTL_DEL, 0, 0, 0);
+	proto("ctl: DEL tag 0: EPROTO", &r, sizeof(r), 0);
+	proto("ctl: an empty record, the monitor still there: EPROTO",
+	    &r, 0, 0);
 	r = rec(NET_SWITCH_CTL_ADD, 65537, FREE, FREE);
 	proto("ctl: ADD tag 65537 (1 in 16 bits): EPROTO, the fd closed",
 	    &r, sizeof(r), 1);

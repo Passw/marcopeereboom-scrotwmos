@@ -28,8 +28,10 @@
  * peer's hang-up ends the guest.
  *
  * Exit 0: the guest stopped clean — a signal, the peer gone, or the
- * guest powering itself off through ACPI.  1: the VMM failed.  2: the
- * guest lied to a device and was halted as hostile.  3: the guest
+ * guest powering itself off through ACPI.  1: the VMM failed, or a host
+ * peer broke its protocol (-T: a control record the trunk and the
+ * monitor disagree on, VMM_HALT_BROKEN).  2: the guest lied to a
+ * device and was halted as hostile.  3: the guest
  * crashed (a triple fault, or an instruction the emulator cannot
  * handle).  4: the guest asked to reboot, through the reset register
  * the tables name; what it gets is the launcher's decision.  The
@@ -39,6 +41,14 @@
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
+ *
+ * -T makes the net device the trunk, the net VM's: <fd> is the control
+ * socket the monitor sends the switch's ports on (virtio_net.c,
+ * net_switch.h).  It takes no -n or -N, as it is the net device; no -s,
+ * as its filter has no share (seccomp_vmm.c); no -f until the net VM's
+ * agent needs the bus; and no
+ * socket for stdio: its filter lets sendmsg through, which can carry a
+ * descriptor the filter cannot see.
  *
  * -k boots the kernel open on a descriptor as it is — the host's own
  * vmlinuz, trusted as the host is, with -i the initramfs that carries
@@ -53,8 +63,8 @@
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-f fd] [-b fd] [-s fd] [-m bytes]
- *                [-u name:uid:gid]
+ *                [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]
+ *                [[-f fd] [-s fd -g gid] [-n fd [-N ip]] | -T fd]
  */
 
 #include "vmm/vmm.h"
@@ -196,6 +206,23 @@ fd_option(struct fdopt *o, int fd, const char *opt, int ro)
 		err(VMM_EXIT_FAILURE, "-%s %d", opt, fd);
 	if (ro && (fl & O_ACCMODE) != O_RDONLY)
 		errx(VMM_EXIT_FAILURE, "-%s %d: not read-only", opt, fd);
+}
+
+/*
+ * The trunk's stdio: an escaped guest could sendmsg a descriptor to a
+ * socket there -- a journald stream takes them -- so none may be one.
+ */
+static void
+stdio_no_socket(void)
+{
+	struct stat	st;
+	int		fd;
+
+	for (fd = 0; fd < 3; fd++)
+		if (fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode))
+			errx(VMM_EXIT_FAILURE,
+			    "-T: fd %d is a socket; the trunk's stdio is not",
+			    fd);
 }
 
 /*
@@ -425,7 +452,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[6];
+	struct fdopt		 fds[6];	/* -T stands for -f and -n */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -435,7 +462,7 @@ main(int argc, char **argv)
 	uint32_t		 share_gid = 0;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
-	int			 net = -1;
+	int			 net = -1, ctl = -1;
 	const char		*netip = NULL;
 
 	/*
@@ -470,7 +497,8 @@ main(int argc, char **argv)
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(VMM_EXIT_FAILURE, "signal");
 
-	while ((ch = getopt(argc, argv, "b:d:F:f:g:I:i:K:k:m:N:n:s:t:u:")) != -1) {
+	while ((ch = getopt(argc, argv,
+	    "b:d:F:f:g:I:i:K:k:m:N:n:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -511,6 +539,9 @@ main(int argc, char **argv)
 		case 'k':
 			kernel = parse_num(optarg, 0, "k");
 			break;
+		case 'T':
+			ctl = parse_num(optarg, 0, "T");
+			break;
 		case 't':
 			tmo = parse_num(optarg, 0, "t");
 			break;
@@ -521,8 +552,8 @@ main(int argc, char **argv)
 		default:
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
-			    " [-t seconds] [-f fd] [-b fd] [-s fd -g gid]"
-			    " [-n fd [-N ip]] [-m bytes] [-u name:uid:gid]");
+			    " [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]"
+			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] | -T fd]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -543,6 +574,15 @@ main(int argc, char **argv)
 	if ((share >= 0) != (share_gid != 0))
 		errx(VMM_EXIT_FAILURE,
 		    "-s and -g go together: a share names the group to join");
+	/*
+	 * The trunk is the net device, has no share, and has no bus until
+	 * later; its stdio is no socket, as its filter lets sendmsg through.
+	 */
+	if (ctl >= 0 && (bus >= 0 || net >= 0 || netip != NULL ||
+	    share >= 0))
+		errx(VMM_EXIT_FAILURE, "-T takes no -f, -n, -N or -s");
+	if (ctl >= 0)
+		stdio_no_socket();
 	if (flavor == NULL)
 		flavor = "guest-std";
 	as_is = kernel >= 0;
@@ -561,6 +601,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], share, "s", 0);
 	if (net >= 0)
 		fd_option(&fds[nfd++], net, "n", 0);
+	if (ctl >= 0)
+		fd_option(&fds[nfd++], ctl, "T", 0);
 	fd_distinct(fds, nfd);
 
 	/*
@@ -607,10 +649,12 @@ main(int argc, char **argv)
 	/*
 	 * A tap the launcher opened and routed before it dropped
 	 * privilege, or a switch port's client end: refused now if it is
-	 * neither, before the guest exists.  Without it the guest has no
-	 * network device at all.
+	 * neither, before the guest exists.  Or the trunk's control
+	 * socket.  Without one the guest has no network device at all.
 	 */
-	if (net >= 0 && vnet_start(&vm, net) != 0)
+	if (net >= 0 && vnet_start(&vm, net, 0) != 0)
+		errx(VMM_EXIT_FAILURE, "net setup failed");
+	if (ctl >= 0 && vnet_start(&vm, ctl, 1) != 0)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
 
 	/*
@@ -646,7 +690,7 @@ main(int argc, char **argv)
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
 	devs |= ACPI_DEV_BALLOON;	/* always present */
-	if (net >= 0)
+	if (net >= 0 || ctl >= 0)
 		devs |= ACPI_DEV_NET;
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
@@ -685,7 +729,7 @@ main(int argc, char **argv)
 	 * Setup is done and said; from here the VMM serves a guest and
 	 * needs nothing more than that takes (seccomp_vmm.c).
 	 */
-	if (vmm_seccomp_install() != 0)
+	if (vmm_seccomp_install(ctl >= 0) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);
 	vcon_stop();

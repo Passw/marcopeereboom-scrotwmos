@@ -44,6 +44,9 @@
  *	      (pwritev2 on musl), and the net device's frame out of and
  *	      into a guest chain (writev, readv) on a SEQPACKET pair.  The
  *	      filter must allow every one.
+ *   trunk    the switch's calls under the trunk's set (-T): a port from
+ *	      the control socket, a frame each way, an empty message, the
+ *	      control socket's EOF.  A client's set kills recvmsg.
  *
  * Built twice: for glibc in `make check`, and static against musl by
  * test_vmm_brk_musl.sh.  Its own output goes through write(2), so a
@@ -54,8 +57,13 @@
 
 #include "vmm/brk_malloc.h"
 #include "vmm/fuse_srv.h"
+#include "vmm/vmm.h"
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/seccomp_app.h"
 
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -77,7 +85,6 @@
 
 #include <linux/fuse.h>
 
-int	vmm_seccomp_install(void);
 void	*memalign(size_t, size_t);
 
 static int	tests, failures;
@@ -755,6 +762,247 @@ libc_net(void)
 	    memcmp(b, frame + 8, sizeof(frame) - 8) != 0);
 }
 
+/*
+ * The trunk's calls (-T), under the trunk's set: the switch takes a port
+ * from the control socket (recvmsg with MSG_CMSG_CLOEXEC; port_add's
+ * getsockopt and getpeername), a frame up (recvmsg), an empty message
+ * (poll, ioctl FIONREAD), a frame down (sendmsg), and the control
+ * socket's EOF.  What the monitor does -- the pair, the record, the
+ * client's frames -- is done before the filter, as it is in another
+ * process.
+ */
+static int	trunk_ctl[2] = { -1, -1 };
+static int	trunk_port[2] = { -1, -1 };
+
+/* monitor_stays: the monitor's end stays open, no EOF after the ADD. */
+static int
+trunk_setup(int monitor_stays)
+{
+	struct net_switch_ctl	r;
+	uint8_t			f[60];
+
+	memset(&r, 0, sizeof(r));
+	r.op = NET_SWITCH_CTL_ADD;
+	r.tag = 5;
+	r.rate = NET_SWITCH_RATE_MAX;
+	r.burst = NET_SWITCH_RATE_MAX;
+	memset(f, 0, sizeof(f));
+	f[0] = 0x02;			/* to the net VM, from the client */
+	f[6] = 0x02;
+	f[12] = 0x08;			/* IPv4 */
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+	    trunk_ctl) != 0 || net_switch_pair(trunk_port) != 0 ||
+	    net_switch_ctl_ok(trunk_ctl[1]) != 0 ||
+	    net_switch_ctl_send(trunk_ctl[0], &r, trunk_port[0]) != 0 ||
+	    send(trunk_port[1], "", 0, 0) != 0 ||
+	    send(trunk_port[1], f, sizeof(f), 0) != (ssize_t)sizeof(f))
+		return (-1);
+	(void)close(trunk_port[0]);
+	if (!monitor_stays)
+		(void)close(trunk_ctl[0]);	/* EOF after the ADD */
+	return (shutdown(trunk_ctl[1], SHUT_WR));
+}
+
+static int
+libc_trunk(void)
+{
+	struct net_switch	sw;
+	struct pollfd		pfd[NET_SWITCH_PORTS];
+	struct iovec		v;
+	uint8_t			t[NET_SWITCH_TRUNK_MAX], c[64];
+	uint64_t		now = 1000000000ULL;
+	uint32_t		tag;
+	ssize_t			n = 0;
+	int			i;
+
+	net_switch_init(&sw);
+	if (net_switch_ctl(&sw, trunk_ctl[1], now, &tag) != 0 || tag != 5)
+		return (1);
+	v.iov_base = t;
+	v.iov_len = sizeof(t);
+	/* The empty message first (dropped), then the frame. */
+	for (i = 0; i < 2 && n == 0; i++) {
+		(void)net_switch_poll(&sw, pfd, 1, now);
+		if (poll(pfd, NET_SWITCH_PORTS, 1000) < 1)
+			return (1);
+		n = net_switch_up(&sw, pfd, &v, 1, now);
+	}
+	if (n != 64 || t[12] != 0x81 || t[13] != 0x00 || t[15] != 5)
+		return (1);
+	v.iov_len = (size_t)n;
+	net_switch_down(&sw, &v, 1);
+	if (read(trunk_port[1], c, sizeof(c)) != 60 || c[12] != 0x08)
+		return (1);
+	errno = 0;
+	if (net_switch_ctl(&sw, trunk_ctl[1], now, &tag) != -1 ||
+	    errno != ENOTCONN)
+		return (1);
+	net_switch_close(&sw);
+	return (0);
+}
+
+/*
+ * Under the trunk's set, a descriptor sent on the control socket goes
+ * nowhere: the trunk shut it for writing (EPIPE; the VMM ignores
+ * SIGPIPE, as run() does for this leg).  The monitor's end is still
+ * open, so the shutdown alone gives the EPIPE, not a gone peer.
+ */
+static int
+libc_trunk_epipe(void)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	}		cm;
+	struct msghdr	msg;
+	struct iovec	v;
+	char		one = 1;
+
+	v.iov_base = &one;
+	v.iov_len = 1;
+	memset(&msg, 0, sizeof(msg));
+	memset(&cm, 0, sizeof(cm));
+	msg.msg_iov = &v;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cm.b;
+	msg.msg_controllen = sizeof(cm.b);
+	cm.h.cmsg_level = SOL_SOCKET;
+	cm.h.cmsg_type = SCM_RIGHTS;
+	cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(&cm.h), &trunk_port[1], sizeof(int));
+	errno = 0;
+	return (sendmsg(trunk_ctl[1], &msg, MSG_DONTWAIT) != -1 ||
+	    errno != EPIPE);
+}
+
+/*
+ * What each set refuses: the call kills the process (SIGSYS).  The
+ * trunk's probes run on its control socket, which holds a record and
+ * then EOF, so a call the filter wrongly let through returns at once;
+ * the client's on a port pair.  Each pinned argument is tried with the
+ * value next to the one allowed.
+ */
+#ifndef SO_PEERPIDFD
+#define SO_PEERPIDFD	77
+#endif
+
+static void
+k_peerpidfd(int fd)
+{
+	socklen_t	len;
+	int		v;
+
+	len = sizeof(v);
+	(void)getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &v, &len);
+}
+
+static void
+k_peercred(int fd)
+{
+	struct ucred	uc;
+	socklen_t	len;
+
+	len = sizeof(uc);
+	(void)getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &uc, &len);
+}
+
+static void
+k_msg(int fd, int send, int flags)
+{
+	struct msghdr	msg;
+	struct iovec	v;
+	char		b[32];
+
+	memset(b, 0, sizeof(b));
+	v.iov_base = b;
+	v.iov_len = sizeof(b);
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &v;
+	msg.msg_iovlen = 1;
+	if (send)
+		(void)sendmsg(fd, &msg, flags);
+	else
+		(void)recvmsg(fd, &msg, flags);
+}
+
+static void
+k_recv0(int fd)
+{
+	k_msg(fd, 0, 0);
+}
+
+static void
+k_peek(int fd)
+{
+	k_msg(fd, 0, MSG_PEEK | MSG_DONTWAIT);
+}
+
+static void
+k_recv(int fd)
+{
+	k_msg(fd, 0, MSG_DONTWAIT);
+}
+
+static void
+k_send0(int fd)
+{
+	k_msg(fd, 1, 0);
+}
+
+static void
+k_sendnosig(int fd)
+{
+	k_msg(fd, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+static void
+k_send(int fd)
+{
+	k_msg(fd, 1, MSG_DONTWAIT);
+}
+
+static void
+k_fionbio(int fd)
+{
+	int	one = 1;
+
+	(void)ioctl(fd, FIONBIO, &one);
+}
+
+static void
+k_fionread(int fd)
+{
+	int	n;
+
+	(void)ioctl(fd, FIONREAD, &n);
+}
+
+static void
+k_openat(int fd)
+{
+	(void)fd;
+	(void)openat(AT_FDCWD, "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+static const struct kill {
+	void		(*probe)(int);
+	int		  trunk;
+	const char	 *what;
+} kills[] = {
+	{ k_peerpidfd, 1, "trunk: getsockopt SO_PEERPIDFD kills (SIGSYS)" },
+	{ k_peercred, 1, "trunk: getsockopt SO_PEERCRED kills (SIGSYS)" },
+	{ k_recv0, 1, "trunk: recvmsg with flags 0 kills (SIGSYS)" },
+	{ k_peek, 1, "trunk: recvmsg MSG_PEEK kills (SIGSYS)" },
+	{ k_send0, 1, "trunk: sendmsg with flags 0 kills (SIGSYS)" },
+	{ k_sendnosig, 1, "trunk: sendmsg MSG_NOSIGNAL kills (SIGSYS)" },
+	{ k_fionbio, 1, "trunk: ioctl FIONBIO kills (SIGSYS)" },
+	{ k_openat, 1, "trunk: openat, the share's, kills (SIGSYS)" },
+	{ k_recv, 0, "client: recvmsg is the trunk's alone (SIGSYS)" },
+	{ k_send, 0, "client: sendmsg is the trunk's alone (SIGSYS)" },
+	{ k_fionread, 0, "client: ioctl FIONREAD is the trunk's (SIGSYS)" },
+};
+static const struct kill	*kill_leg;	/* L_KILL's probe */
+
 static int
 libc_opendir(struct vfs_server *s)
 {
@@ -866,7 +1114,8 @@ libc_io(struct vfs_server *s, int rd)
  * the status is returned for the caller to read.
  */
 enum leg { L_CONTROL, L_CONTROL_RWF, L_CHURN, L_THREADS, L_FUSE, L_BOUND,
-    L_KICK, L_FSTAT, L_STDIO, L_NET, L_OPENDIR, L_WRITE, L_READ };
+    L_KICK, L_FSTAT, L_STDIO, L_NET, L_TRUNK, L_TRUNK_STACKED, L_EPIPE,
+    L_KILL, L_OPENDIR, L_WRITE, L_READ };	/* the FUSE legs last */
 
 static int
 run(enum leg leg, int rootfd)
@@ -874,8 +1123,10 @@ run(enum leg leg, int rootfd)
 	struct vfs_server	*s = NULL;
 	pthread_t		 t[NTHREAD];
 	pid_t			 pid;
-	int			 st, rv = 1;
+	int			 st, rv = 1, trunk;
 
+	trunk = leg == L_TRUNK || leg == L_TRUNK_STACKED || leg == L_EPIPE ||
+	    (leg == L_KILL && kill_leg->trunk);
 	fflush(stdout);
 	if ((pid = fork()) == -1)
 		return (-1);
@@ -892,13 +1143,26 @@ run(enum leg leg, int rootfd)
 		_exit(2);
 	if (leg == L_KICK && kick_start(&t[0]) != 0)
 		_exit(2);
-	if (leg == L_NET && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
-	    0, net_sv) != 0)
+	if ((leg == L_NET || (leg == L_KILL && !trunk)) &&
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, net_sv) != 0)
 		_exit(2);
+	if (trunk && trunk_setup(leg == L_EPIPE) != 0)
+		_exit(2);
+	/*
+	 * The launcher's filter first, as a monitor-launched VMM has it,
+	 * under the no_new_privs the launcher set.
+	 */
+	if (leg == L_TRUNK_STACKED &&
+	    (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    seccomp_app_install() != 0))
+		_exit(3);
+	/* The VMM ignores SIGPIPE before its filter (vmm/main.c). */
+	if (leg == L_EPIPE)
+		(void)signal(SIGPIPE, SIG_IGN);
 	if ((leg == L_FUSE || leg >= L_OPENDIR) &&
 	    (s = fuse_up(rootfd)) == NULL)
 		_exit(2);
-	if (vmm_seccomp_install() != 0)
+	if (vmm_seccomp_install(trunk) != 0)
 		_exit(3);
 	switch (leg) {
 	case L_CONTROL:
@@ -931,6 +1195,16 @@ run(enum leg leg, int rootfd)
 	case L_NET:
 		rv = libc_net();
 		break;
+	case L_TRUNK:
+	case L_TRUNK_STACKED:
+		rv = libc_trunk();
+		break;
+	case L_EPIPE:
+		rv = libc_trunk_epipe();
+		break;
+	case L_KILL:
+		kill_leg->probe(trunk ? trunk_ctl[1] : net_sv[1]);
+		break;		/* rv 1: the probe returned */
 	case L_OPENDIR:
 		rv = libc_opendir(s);
 		break;
@@ -981,6 +1255,7 @@ main(void)
 {
 	char	tmpl[] = "/tmp/vmmbrk.XXXXXX";
 	char	*root;
+	size_t	i;
 	int	rootfd, st;
 
 	say("--- test_vmm_brk ---\n");
@@ -1011,6 +1286,17 @@ main(void)
 	verdict(run(L_FSTAT, rootfd), "libc: fstat(fd)");
 	verdict(run(L_STDIO, rootfd), "libc: fprintf(stderr)");
 	verdict(run(L_NET, rootfd), "libc: a frame by writev and readv");
+	verdict(run(L_TRUNK, rootfd),
+	    "trunk: a port, a frame each way, an empty one, the ctl EOF");
+	verdict(run(L_TRUNK_STACKED, rootfd),
+	    "trunk: the same under the launcher's filter, stacked");
+	verdict(run(L_EPIPE, rootfd),
+	    "trunk: a descriptor sent on the control socket: EPIPE");
+	for (i = 0; i < sizeof(kills) / sizeof(kills[0]); i++) {
+		kill_leg = &kills[i];
+		st = run(L_KILL, rootfd);
+		check(WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS, kills[i].what);
+	}
 	verdict(run(L_OPENDIR, rootfd), "libc: FUSE OPENDIR (fdopendir)");
 	verdict(run(L_WRITE, rootfd), "libc: FUSE WRITE 128 KiB (pwrite)");
 	verdict(run(L_READ, rootfd), "libc: FUSE READ 128 KiB (pread)");
