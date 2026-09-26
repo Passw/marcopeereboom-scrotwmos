@@ -40,6 +40,20 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
+/* The session, once launched: every exit, an errx included, ends it. */
+static pid_t		 live_pid = -1;
+static const char	*live_name;
+
+static void
+end_session(void)
+{
+	if (live_pid <= 0)
+		return;
+	(void)session_kill(live_pid, 1000);
+	(void)session_cleanup(live_name);
+	live_pid = -1;
+}
+
 static int
 have_cap_sys_admin(void)
 {
@@ -66,6 +80,17 @@ static void
 run_bus_test(struct bus_conn *conn)
 {
 	struct bus_msg	msg;
+	int		shm_fd = -1;
+
+	/*
+	 * scrotwmd's first word after the handshake is SHM_CREATE, with
+	 * its memfd; a ping before it reads that, not the PONG.
+	 */
+	if (bus_conn_recv_fd(conn, &msg, &shm_fd) != 0 ||
+	    msg.hdr.type != BUS_MSG_SHM_CREATE || shm_fd < 0)
+		errx(1, "no SHM_CREATE after the handshake");
+	(void)close(shm_fd);
+	printf("SHM_CREATE received\n");
 
 	/* Ping. */
 	if (bus_conn_ping(conn) != 0)
@@ -142,6 +167,12 @@ main(int argc, char *argv[])
 	pid = session_launch(&cfg);
 	if (pid < 0)
 		errx(1, "session_launch failed");
+	live_pid = pid;
+	live_name = cfg.name;
+	if (atexit(end_session) != 0) {
+		end_session();
+		errx(1, "atexit");
+	}
 	printf("session launched, pid=%d, bus_fd=%d\n",
 	    (int)pid, cfg.bus_fd);
 
@@ -170,6 +201,7 @@ main(int argc, char *argv[])
 	else
 		printf("session killed signal=%d\n", WTERMSIG(status));
 
+	live_pid = -1;
 	(void)session_cleanup(cfg.name);
 
 	printf("=== PASS ===\n");
