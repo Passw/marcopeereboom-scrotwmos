@@ -258,6 +258,15 @@ CONFIG_USER_NS=y
 # CONFIG_IA32_EMULATION is not set
 # CONFIG_IO_URING is not set
 # CONFIG_BINFMT_MISC is not set
+# No usermode helper: the dom0 runs no program of its own, and the kernel
+# runs none for it (poweroff_cmd, a core_pattern pipe, request-key).  Every
+# call_usermodehelper execs this one path instead, and /dev/null is a device
+# on a noexec mount: the exec fails, and the caller sees it fail.  Not "":
+# the empty path makes each call report success, so a forced poweroff (a
+# critical thermal trip) never falls back to the kernel's own and the box
+# stays up (kernel/umh.c, kernel/reboot.c __orderly_poweroff).
+CONFIG_STATIC_USERMODEHELPER=y
+CONFIG_STATIC_USERMODEHELPER_PATH="/dev/null"
 # CONFIG_BPF_SYSCALL is not set
 # CONFIG_LEGACY_TIOCSTI is not set
 # CONFIG_KPROBES is not set
