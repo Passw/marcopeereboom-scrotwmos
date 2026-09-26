@@ -25,7 +25,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 
-PLAN=56
+PLAN=64
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1017,6 +1017,275 @@ fi
 kill "$UWM" 2> /dev/null || true
 wait "$UWM" 2> /dev/null || true
 rm -rf "$UWORK"
+
+# ── Test 9i: a click behind the lock stays behind the lock ──────────
+#
+# The lock covers every window, but the seat's pointer focus is not a
+# picture: it stays on whatever surface the pointer was over until the
+# pointer moves.  A button or a wheel turned before then went to that
+# window, under the lock, where nobody can see what it pressed.  The
+# window has to hear nothing and the lock screen has to hear it, with
+# the pointer never moved; a positive control first proves the same
+# click and wheel reach the window before the lock, so "the window
+# heard nothing" cannot pass because nothing was sent.
+echo ""
+echo "--- test 9i: a click or a scroll while locked stays on the lock ---"
+
+WLRCTL="$(command -v wlrctl 2>/dev/null || true)"
+
+if [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$LOCK_CLIENT" ]; then
+	skip_note "need wlrctl, wl_testapp and wl_lock_client" 6
+else
+	PWORK=$(mktemp -d /tmp/swmptr.XXXXXX)
+	cat > "$PWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$PWORK" \
+	"$SWM_WL" -f "$PWORK/swm.conf" > "$PWORK/wm.log" 2>&1 &
+	PWM=$!
+	PAPP=""
+	PLOCK=""
+	penv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$PSOCK" \
+		    XDG_RUNTIME_DIR="$PWORK" "$@" 2>> "$PWORK/wm.log"
+	}
+
+	PSOCK=""
+	wait_for_log "$PWORK/wm.log" 'Running on Wayland display' 100 &&
+	    PSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$PWORK/wm.log" | head -1)
+	if [ -z "$PSOCK" ] || [ ! -S "$PWORK/$PSOCK" ]; then
+		tail -5 "$PWORK/wm.log" | sed 's/^/    /'
+		fail "a click reaches the window before the lock"
+		fail "a scroll reaches the window before the lock"
+		fail "the session locks with the pointer still"
+		fail "a click while locked reaches the lock, not the window"
+		fail "a scroll while locked reaches the lock, not the window"
+		fail "after the unlock a click reaches the window, unmoved"
+	else
+		penv "$TESTAPP" -t behind -c 336699 -d 60000 \
+		    > "$PWORK/app.log" &
+		PAPP=$!
+		wait_for_log "$PWORK/app.log" '^MAPPED' 50 || true
+
+		# Into a corner, then onto the window's middle, once.
+		penv "$WLRCTL" pointer move -9000 -9000 || true
+		penv "$WLRCTL" pointer move 640 400 || true
+		wait_for_log "$PWORK/app.log" '^POINTER_ENTER' 50 || true
+
+		_b=$(lines_matching "$PWORK/app.log" '^BUTTON ')
+		penv "$WLRCTL" pointer click left || true
+		if wait_lines_above "$PWORK/app.log" '^BUTTON ' "$_b" 50; then
+			pass "a click reaches the window before the lock"
+		else
+			sed 's/^/    /' "$PWORK/app.log" | tail -4
+			fail "a click reaches the window before the lock"
+		fi
+		_a=$(lines_matching "$PWORK/app.log" '^AXIS ')
+		penv "$WLRCTL" pointer scroll 5 0 || true
+		if wait_lines_above "$PWORK/app.log" '^AXIS ' "$_a" 50; then
+			pass "a scroll reaches the window before the lock"
+		else
+			fail "a scroll reaches the window before the lock"
+		fi
+
+		# The pointer does not move from here to the unlock.
+		penv "$LOCK_CLIENT" -u -d 8000 > "$PWORK/lock.log" &
+		PLOCK=$!
+		if wait_for_log "$PWORK/lock.log" '^LOCKED' 100; then
+			pass "the session locks with the pointer still"
+		else
+			sed 's/^/    /' "$PWORK/lock.log" | tail -4
+			fail "the session locks with the pointer still"
+		fi
+
+		# Either the lock screen hears it or the window does;
+		# wait for whichever comes first, then say which.
+		_b=$(lines_matching "$PWORK/app.log" '^BUTTON ')
+		penv "$WLRCTL" pointer click left || true
+		_i=0
+		while [ "$_i" -lt 50 ]; do
+			[ "$(lines_matching "$PWORK/lock.log" '^BUTTON ')" -gt 0 ] &&
+			    break
+			[ "$(lines_matching "$PWORK/app.log" '^BUTTON ')" -gt "$_b" ] &&
+			    break
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		if [ "$(lines_matching "$PWORK/app.log" '^BUTTON ')" -eq "$_b" ] &&
+		    [ "$(lines_matching "$PWORK/lock.log" '^BUTTON ')" -gt 0 ]; then
+			pass "a click while locked reaches the lock, not the window"
+		else
+			echo "    window buttons: $_b -> $(lines_matching \
+			    "$PWORK/app.log" '^BUTTON '), lock buttons:" \
+			    "$(lines_matching "$PWORK/lock.log" '^BUTTON ')"
+			fail "a click while locked reaches the lock, not the window"
+		fi
+
+		_a=$(lines_matching "$PWORK/app.log" '^AXIS ')
+		penv "$WLRCTL" pointer scroll 5 0 || true
+		_i=0
+		while [ "$_i" -lt 50 ]; do
+			[ "$(lines_matching "$PWORK/lock.log" '^AXIS ')" -gt 0 ] &&
+			    break
+			[ "$(lines_matching "$PWORK/app.log" '^AXIS ')" -gt "$_a" ] &&
+			    break
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		if [ "$(lines_matching "$PWORK/app.log" '^AXIS ')" -eq "$_a" ] &&
+		    [ "$(lines_matching "$PWORK/lock.log" '^AXIS ')" -gt 0 ]; then
+			pass "a scroll while locked reaches the lock, not the window"
+		else
+			echo "    window axes: $_a -> $(lines_matching \
+			    "$PWORK/app.log" '^AXIS '), lock axes:" \
+			    "$(lines_matching "$PWORK/lock.log" '^AXIS ')"
+			fail "a scroll while locked reaches the lock, not the window"
+		fi
+
+		# Unlocked, the window has the pointer back without a move.
+		wait_for_log "$PWORK/lock.log" '^UNLOCKED' 150 || true
+		_b=$(lines_matching "$PWORK/app.log" '^BUTTON ')
+		penv "$WLRCTL" pointer click left || true
+		if grep -q '^UNLOCKED' "$PWORK/lock.log" &&
+		    wait_lines_above "$PWORK/app.log" '^BUTTON ' "$_b" 50; then
+			pass "after the unlock a click reaches the window, unmoved"
+		else
+			sed 's/^/    /' "$PWORK/lock.log" | tail -4
+			fail "after the unlock a click reaches the window, unmoved"
+		fi
+	fi
+	[ -n "$PLOCK" ] && { kill "$PLOCK" 2> /dev/null || true
+	    wait "$PLOCK" 2> /dev/null || true; }
+	[ -n "$PAPP" ] && { kill "$PAPP" 2> /dev/null || true
+	    wait "$PAPP" 2> /dev/null || true; }
+	kill "$PWM" 2> /dev/null || true
+	wait "$PWM" 2> /dev/null || true
+	rm -rf "$PWORK"
+fi
+
+# ── Test 9k: the lock draws no window's cursor ──────────────────────
+#
+# A window sets the cursor's image whenever it has the pointer, and
+# the image is drawn over everything, the lock included.  With the
+# pointer's focus left on it, a window could draw over the lock screen
+# until the pointer moved.  A window with a magenta cursor proves the
+# image is on the screen before the lock; once locked, the window asks
+# for it again, and there is still no magenta.
+echo ""
+echo "--- test 9k: the lock draws no window's cursor ---"
+
+if [ -z "$WLRCTL" ] || [ -z "$GRIM" ] || [ ! -x "$TESTAPP" ] ||
+    [ ! -x "$LOCK_CLIENT" ] || [ ! -x "$PPM_REGION" ]; then
+	skip_note "need wlrctl, grim, ppm_region, wl_testapp, wl_lock_client" 2
+else
+	CWORK=$(mktemp -d /tmp/swmcur.XXXXXX)
+	cat > "$CWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$CWORK" \
+	"$SWM_WL" -f "$CWORK/swm.conf" > "$CWORK/wm.log" 2>&1 &
+	CWM=$!
+	CAPP=""
+	CLOCK=""
+	cenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$CSOCK" \
+		    XDG_RUNTIME_DIR="$CWORK" "$@" 2>> "$CWORK/wm.log"
+	}
+	CSOCK=""
+	wait_for_log "$CWORK/wm.log" 'Running on Wayland display' 100 &&
+	    CSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
+	    "$CWORK/wm.log" | head -1)
+	if [ -z "$CSOCK" ] || [ ! -S "$CWORK/$CSOCK" ]; then
+		fail "a window's own cursor is drawn over it"
+		fail "under the lock, no window's cursor is drawn"
+	else
+		mkfifo "$CWORK/cmd"
+		exec 6<> "$CWORK/cmd"
+		cenv "$TESTAPP" -t cur -c 336699 -C ff00ff -d 60000 \
+		    < "$CWORK/cmd" > "$CWORK/app.log" &
+		CAPP=$!
+		wait_for_log "$CWORK/app.log" '^FOCUS_IN' 50 || true
+		cenv "$WLRCTL" pointer move -9000 -9000 || true
+		cenv "$WLRCTL" pointer move 640 400 || true
+		wait_for_log "$CWORK/app.log" '^POINTER_ENTER' 50 || true
+
+		# The cursor's hotspot is its top left: the square is below
+		# and to the right of the pointer.
+		_seen=0
+		_i=0
+		while [ "$_i" -lt 30 ]; do
+			cenv "$GRIM" -c -t ppm "$CWORK/before.ppm" || true
+			"$PPM_REGION" -c ff00ff "$CWORK/before.ppm" \
+			    644 404 660 420 90 > /dev/null 2>&1 &&
+			    _seen=1 && break
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		if [ "$_seen" -eq 1 ]; then
+			pass "a window's own cursor is drawn over it"
+		else
+			fail "a window's own cursor is drawn over it"
+		fi
+
+		cenv "$LOCK_CLIENT" -d 8000 > "$CWORK/lock.log" &
+		CLOCK=$!
+		wait_for_log "$CWORK/lock.log" '^LOCKED' 100 || true
+		echo cursor >&6
+		wait_for_log "$CWORK/app.log" '^OK cursor' 50 || true
+		# The lock surface's own pixels are there: then the shot
+		# shows what the lock shows.
+		_gone=0
+		_i=0
+		while [ "$_i" -lt 30 ]; do
+			cenv "$GRIM" -c -t ppm "$CWORK/after.ppm" || true
+			if "$PPM_REGION" -c 202040 "$CWORK/after.ppm" \
+			    100 100 200 200 90 > /dev/null 2>&1; then
+				# Exit 1 is "outside": under 1% magenta.  In
+				# a test, so set -e lets it fail; elif reads
+				# its status.
+				if "$PPM_REGION" -c ff00ff "$CWORK/after.ppm" \
+				    644 404 660 420 1 > /dev/null 2>&1; then
+					:
+				elif [ $? -eq 1 ]; then
+					_gone=1
+				fi
+				break
+			fi
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		if grep -q '^LOCKED' "$CWORK/lock.log" &&
+		    grep -q '^OK cursor' "$CWORK/app.log" &&
+		    [ "$_gone" -eq 1 ]; then
+			pass "under the lock, no window's cursor is drawn"
+		else
+			"$PPM_REGION" -c ff00ff "$CWORK/after.ppm" \
+			    644 404 660 420 2>&1 | sed 's/^/    /'
+			fail "under the lock, no window's cursor is drawn"
+		fi
+		exec 6>&-
+	fi
+	[ -n "$CLOCK" ] && { kill "$CLOCK" 2> /dev/null || true
+	    wait "$CLOCK" 2> /dev/null || true; }
+	[ -n "$CAPP" ] && { kill "$CAPP" 2> /dev/null || true
+	    wait "$CAPP" 2> /dev/null || true; }
+	kill "$CWM" 2> /dev/null || true
+	wait "$CWM" 2> /dev/null || true
+	rm -rf "$CWORK"
+fi
 
 # ── Test 9e: a session's menu renders where a menu has to ───────────
 #

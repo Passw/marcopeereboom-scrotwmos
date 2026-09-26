@@ -123,6 +123,7 @@ struct lock_output {
 	/* Native-locker prompt lines (children of scene_tree; NULL if none). */
 	struct wlr_scene_buffer		*dom0_line[DOM0_LINE_N];
 	struct wl_listener		 surface_map;
+	struct wl_listener		 surface_commit;	/* once, after map */
 	struct wl_listener		 surface_destroy;
 	struct wl_listener		 output_destroy;
 	struct wl_list			 link;
@@ -136,6 +137,7 @@ static const float			 black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 /* --- Forward declarations ------------------------------------------------ */
 
 static void	lock_output_destroy_handler(struct wl_listener *, void *);
+static void	lock_surface_commit_handler(struct wl_listener *, void *);
 static void	dom0_lock_render_output(struct lock_output *);
 static void	dom0_lock_deactivate(void);
 
@@ -176,6 +178,15 @@ lock_hide_normal(void)
 	 * application window.
 	 */
 	wlr_seat_keyboard_notify_clear_focus(seat);
+
+	/*
+	 * The pointer too.  Its focus stays on the surface it was over
+	 * until it moves, and a button or a wheel sent there goes to a
+	 * window the lock covers.  Unconditionally, a held button
+	 * included: the release then goes nowhere, which is the price of
+	 * a lock nothing reaches behind.
+	 */
+	wlr_seat_pointer_notify_clear_focus(seat);
 }
 
 /*
@@ -213,12 +224,33 @@ lock_output_find(struct wlr_output *output)
 }
 
 /*
+ * A lock_output for output, every listener link empty and nothing
+ * listed: the one place one is made, so no path leaves a link zeroed
+ * for wl_list_remove to follow.
+ */
+static struct lock_output *
+lock_output_new(struct wlr_output *output)
+{
+	struct lock_output	*lo;
+
+	if ((lo = calloc(1, sizeof(*lo))) == NULL)
+		err(1, "calloc lock_output");
+	lo->output = output;
+	wl_list_init(&lo->surface_map.link);
+	wl_list_init(&lo->surface_commit.link);
+	wl_list_init(&lo->surface_destroy.link);
+	wl_list_init(&lo->output_destroy.link);
+	return (lo);
+}
+
+/*
  * Destroy a single lock_output and clean up its listeners.
  */
 static void
 lock_output_destroy(struct lock_output *lo)
 {
 	wl_list_remove(&lo->surface_map.link);
+	wl_list_remove(&lo->surface_commit.link);
 	wl_list_remove(&lo->surface_destroy.link);
 	wl_list_remove(&lo->output_destroy.link);
 	wl_list_remove(&lo->link);
@@ -299,13 +331,7 @@ lock_cover_all_outputs(void)
 		if (lock_output_find(wr->output) != NULL)
 			continue;
 
-		lo = calloc(1, sizeof(*lo));
-		if (lo == NULL)
-			err(1, "calloc lock_output");
-
-		lo->output = wr->output;
-		lo->lock_surface = NULL;
-
+		lo = lock_output_new(wr->output);
 		lo->scene_tree = wlr_scene_tree_create(lock_tree);
 		if (lo->scene_tree == NULL) {
 			warnx("lock_cover_all_outputs: "
@@ -320,10 +346,6 @@ lock_cover_all_outputs(void)
 
 		wlr_output_effective_resolution(wr->output, &w, &h);
 		lock_create_fallback(lo, (uint32_t)w, (uint32_t)h);
-
-		/* Listeners: no lock surface yet. */
-		wl_list_init(&lo->surface_map.link);
-		wl_list_init(&lo->surface_destroy.link);
 
 		lo->output_destroy.notify = lock_output_destroy_handler;
 		wl_signal_add(&wr->output->events.destroy,
@@ -361,6 +383,34 @@ lock_surface_map_handler(struct wl_listener *listener, void *data)
 		wlr_seat_keyboard_notify_enter(seat,
 		    lo->lock_surface->surface,
 		    kb->keycodes, kb->num_keycodes, &kb->modifiers);
+
+	/*
+	 * And the pointer, if it is over the lock surface, with no need to
+	 * move.  Not here: a surface maps in its role's commit, before the
+	 * surface's commit signal gives the scene its buffer, so the scene
+	 * cannot find it yet.  Once, on that commit, as a popup's first
+	 * commit does.
+	 */
+	wl_list_remove(&lo->surface_commit.link);
+	lo->surface_commit.notify = lock_surface_commit_handler;
+	wl_signal_add(&lo->lock_surface->surface->events.commit,
+	    &lo->surface_commit);
+}
+
+/*
+ * The commit that mapped the lock surface, after the scene took its
+ * buffer: the pointer goes to it if it is under the cursor.
+ */
+static void
+lock_surface_commit_handler(struct wl_listener *listener, void *data)
+{
+	struct lock_output	*lo;
+
+	(void)data;
+	lo = wl_container_of(listener, lo, surface_commit);
+	wl_list_remove(&lo->surface_commit.link);
+	wl_list_init(&lo->surface_commit.link);
+	recheck_pointer_focus();
 }
 
 /*
@@ -416,8 +466,10 @@ lock_surface_destroy_handler(struct wl_listener *listener, void *data)
 		lo->scene_tree = NULL;
 		lo->fallback_rect = NULL;
 		wl_list_remove(&lo->surface_map.link);
+		wl_list_remove(&lo->surface_commit.link);
 		wl_list_remove(&lo->surface_destroy.link);
 		wl_list_init(&lo->surface_map.link);
+		wl_list_init(&lo->surface_commit.link);
 		wl_list_init(&lo->surface_destroy.link);
 
 		lo->scene_tree = wlr_scene_tree_create(lock_tree);
@@ -487,11 +539,7 @@ lock_new_surface_handler(struct wl_listener *listener, void *data)
 		lo->scene_tree = new_tree;
 		lo->fallback_rect = NULL;
 	} else {
-		lo = calloc(1, sizeof(*lo));
-		if (lo == NULL)
-			err(1, "calloc lock_output");
-
-		lo->output = lock_surface->output;
+		lo = lock_output_new(lock_surface->output);
 		lo->lock_surface = lock_surface;
 
 		lo->scene_tree = wlr_scene_subsurface_tree_create(lock_tree,
@@ -501,15 +549,6 @@ lock_new_surface_handler(struct wl_listener *listener, void *data)
 			free(lo);
 			return;
 		}
-
-		/*
-		 * Initialize listener links so the common wl_list_remove
-		 * calls below are safe (calloc zeros prev/next to NULL,
-		 * which wl_list_remove would dereference).
-		 */
-		wl_list_init(&lo->surface_map.link);
-		wl_list_init(&lo->surface_destroy.link);
-		wl_list_init(&lo->output_destroy.link);
 
 		wl_list_insert(&lock_outputs, &lo->link);
 	}
@@ -537,7 +576,9 @@ lock_new_surface_handler(struct wl_listener *listener, void *data)
 
 	/* Wire listeners (remove stale ones from hotplug pre-creation). */
 	wl_list_remove(&lo->surface_map.link);
+	wl_list_remove(&lo->surface_commit.link);
 	wl_list_remove(&lo->surface_destroy.link);
+	wl_list_init(&lo->surface_commit.link);	/* armed at map */
 
 	lo->surface_map.notify = lock_surface_map_handler;
 	wl_signal_add(&lock_surface->surface->events.map, &lo->surface_map);
@@ -745,12 +786,7 @@ lock_new_output(struct wlr_output *output)
 	if (lock_output_find(output) != NULL)
 		return;
 
-	lo = calloc(1, sizeof(*lo));
-	if (lo == NULL)
-		err(1, "calloc lock_output");
-
-	lo->output = output;
-	lo->lock_surface = NULL;
+	lo = lock_output_new(output);
 	lo->scene_tree = wlr_scene_tree_create(lock_tree);
 	if (lo->scene_tree == NULL) {
 		warnx("lock_new_output: wlr_scene_tree_create failed");
@@ -763,10 +799,6 @@ lock_new_output(struct wlr_output *output)
 
 	wlr_output_effective_resolution(output, &w, &h);
 	lock_create_fallback(lo, (uint32_t)w, (uint32_t)h);
-
-	/* No lock surface yet; initialize listeners to safe empty state. */
-	wl_list_init(&lo->surface_map.link);
-	wl_list_init(&lo->surface_destroy.link);
 
 	lo->output_destroy.notify = lock_output_destroy_handler;
 	wl_signal_add(&output->events.destroy, &lo->output_destroy);

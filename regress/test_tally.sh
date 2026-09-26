@@ -22,7 +22,7 @@
 # failure.  This suite keeps its own plan the same way.
 
 T="$(cd "$(dirname "$0")" && pwd)/tally.sh"
-PLAN=10
+PLAN=14
 . "$T"
 
 echo "=== tally tests ==="
@@ -66,6 +66,17 @@ probe nz "a skip that cannot say what it skipped is refused" \
     'PLAN=3; pass a; skip_note why; tally_done'
 probe 1 "FAIL_ON_SKIP makes an announced skip the failure" \
     'export FAIL_ON_SKIP=1; PLAN=3; pass a; skip_note why 2; tally_done'
+probe 0 "lines_matching counts the lines that match" \
+    'f=$(mktemp); printf "a\nb\na\n" > "$f"; n=$(lines_matching "$f" "^a$");
+    rm -f "$f"; [ "$n" = 2 ]'
+probe 0 "lines_matching of a file not there yet is 0" \
+    '[ "$(lines_matching /nonexistent/tally.log a)" = 0 ]'
+probe 0 "wait_lines_above sees a line written while it waits" \
+    'f=$(mktemp); (sleep 0.3; echo a >> "$f") & wait_lines_above "$f" a 0 50;
+    r=$?; wait; rm -f "$f"; exit $r'
+probe 1 "wait_lines_above gives up at its bound" \
+    'f=$(mktemp); echo a > "$f"; wait_lines_above "$f" a 1 3; r=$?;
+    rm -f "$f"; exit $r'
 probe 0 "a suite that did not run says so and leaves" \
     'skip "no thing"; exit 7'
 probe 1 "under FAIL_ON_SKIP a suite that did not run is the failure" \

@@ -657,12 +657,15 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_test_client
+check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running dom0 autorun test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_autorun.sh
+	@echo ""
+	@echo "=== Running dom0 lock test (the musl dom0 swm-wl) ==="
+	@sh test_dom0_lock.sh $(B)/wl_testapp
 	@echo ""
 
 # End-to-end tests — bus pipe only, headless, no GPU required.

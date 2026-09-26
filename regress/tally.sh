@@ -100,6 +100,27 @@ cgroup_guard() {
 	return 0
 }
 
+# The lines of file that match the extended regex pattern; 0 for none,
+# or for no file yet.
+lines_matching() {
+	_lm=$(grep -cE "$2" "$1" 2> /dev/null || true)
+	[ -n "$_lm" ] || _lm=0
+	echo "$_lm"
+}
+
+# Poll until file has more lines matching pattern than before, for at
+# most max tenths of a second: 0 when it has, 1 when time ran out.  A
+# wait on the thing itself, never a sleep standing in for it.
+wait_lines_above() {
+	_wf="$1"; _wp="$2"; _wb="$3"; _wm="$4"; _wt=0
+	while [ "$_wt" -lt "$_wm" ]; do
+		[ "$(lines_matching "$_wf" "$_wp")" -gt "$_wb" ] && return 0
+		_wt=$((_wt + 1))
+		sleep 0.1
+	done
+	return 1
+}
+
 tally_done() {
 	_ran=$((PASS + FAIL + SKIPPED))
 	echo ""

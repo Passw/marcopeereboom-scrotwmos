@@ -31,6 +31,11 @@
  * Commands:
  *   transient WxH [checker|stripes|solid]   map a transient dialog
  *   close_transient                          unmap/destroy the dialog
+ *   popup                                    open a menu that grabs the
+ *                                            seat, as a real menu does
+ *   cursor                                   set its cursor image again
+ *                                            (-C), as a window may at
+ *                                            any time it has the pointer
  *   fullscreen 0|1                           request state
  *   maximize 0|1                             request state
  *   title TEXT                               set toplevel title
@@ -42,12 +47,16 @@
  *   TRANSIENT_CONFIGURED WxH / TRANSIENT_MAPPED WxH
  *   FOCUS_IN / FOCUS_OUT / KEY press|release NAME code=N mods=M
  *   POINTER_ENTER / POINTER_LEAVE / BUTTON N press|release / AXIS A V
+ *   POPUP_MAPPED / POPUP_DONE (the compositor ended the menu's grab)
  *   CLOSED / OK cmd / ERR reason / DONE
  *
  * Corner markers (24px): TL red, TR green, BL blue, BR white.
  *
- * Usage: wl_testapp [-t title] [-c RRGGBB] [-g grid] [-p pattern]
- *                   [-d ms] [-S sockpath] [-e "cmd[;cmd]"]
+ * With -C RRGGBB it draws its own cursor, a flat square of that color,
+ * so a screenshot shows whose cursor image is on the screen.
+ *
+ * Usage: wl_testapp [-t title] [-c RRGGBB] [-C RRGGBB] [-g grid]
+ *                   [-p pattern] [-d ms] [-S sockpath] [-e "cmd[;cmd]"]
  */
 
 #define _GNU_SOURCE	/* strlcpy, accept4, POSIX 2008 on glibc */
@@ -80,7 +89,12 @@ enum pattern {
 	PAT_CHECKER,
 	PAT_STRIPES,
 	PAT_SOLID,
+	PAT_CURSOR,	/* cursor_color, no corner markers */
 };
+
+#define CURSOR_SIZE	24
+#define POPUP_W		200
+#define POPUP_H		150
 
 /* --- Globals ------------------------------------------------------------- */
 
@@ -100,6 +114,17 @@ static struct xdg_toplevel	*toplevel;
 static struct wl_surface	*dlg_surface;
 static struct xdg_surface	*dlg_xsurface;
 static struct xdg_toplevel	*dlg_toplevel;
+
+static struct wl_surface	*pop_surface;
+static struct xdg_surface	*pop_xsurface;
+static struct xdg_popup		*pop;
+static bool			 pop_mapped;
+static uint32_t			 last_serial;	/* a grab needs one */
+
+static struct wl_surface	*cursor_surface;
+static uint32_t			 cursor_color;
+static bool			 cursor_wanted;
+static uint32_t			 enter_serial;	/* set_cursor needs it */
 
 static struct xkb_context	*xkb_ctx;
 static struct xkb_keymap	*xkb_map;
@@ -188,6 +213,12 @@ draw_pattern(uint32_t *px, int w, int h, enum pattern pat)
 	uint32_t	b = 0xff000000 | darken(base_color);
 	int		x, y;
 
+	if (pat == PAT_CURSOR) {
+		for (x = 0; x < w * h; x++)
+			px[x] = 0xff000000 | cursor_color;
+		return;
+	}
+
 	for (y = 0; y < h; y++) {
 		for (x = 0; x < w; x++) {
 			switch (pat) {
@@ -199,6 +230,7 @@ draw_pattern(uint32_t *px, int w, int h, enum pattern pat)
 				px[y * w + x] = ((y / 16) & 1) ? b : a;
 				break;
 			case PAT_SOLID:
+			case PAT_CURSOR:
 				px[y * w + x] = a;
 				break;
 			}
@@ -306,6 +338,8 @@ surf_name(struct wl_surface *surf)
 		return ("main");
 	if (surf == dlg_surface)
 		return ("dialog");
+	if (surf == pop_surface)
+		return ("popup");
 	return ("other");
 }
 
@@ -402,17 +436,41 @@ static const struct wl_keyboard_listener keyboard_listener = {
 
 /* --- Pointer -------------------------------------------------------------- */
 
+/*
+ * Draw the -C cursor and ask for it, with the serial of the last enter.
+ * False when there is none to ask for, or no buffer to draw it in.
+ */
+static bool
+set_own_cursor(void)
+{
+	struct wl_buffer	*b;
+
+	if (!cursor_wanted || pointer == NULL)
+		return (false);
+	if (cursor_surface == NULL)
+		cursor_surface = wl_compositor_create_surface(compositor);
+	if ((b = create_buffer(CURSOR_SIZE, CURSOR_SIZE, PAT_CURSOR)) == NULL)
+		return (false);
+	wl_surface_attach(cursor_surface, b, 0, 0);
+	wl_surface_damage_buffer(cursor_surface, 0, 0, CURSOR_SIZE,
+	    CURSOR_SIZE);
+	wl_surface_commit(cursor_surface);
+	wl_pointer_set_cursor(pointer, enter_serial, cursor_surface, 0, 0);
+	return (true);
+}
+
 static void
 ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
     struct wl_surface *surf, wl_fixed_t sx, wl_fixed_t sy)
 {
 	(void)data;
 	(void)p;
-	(void)serial;
 	(void)surf;
 	(void)sx;
 	(void)sy;
+	enter_serial = serial;
 	emit("POINTER_ENTER");
+	(void)set_own_cursor();
 }
 
 static void
@@ -443,8 +501,8 @@ ptr_button(void *data, struct wl_pointer *p, uint32_t serial,
 {
 	(void)data;
 	(void)p;
-	(void)serial;
 	(void)time;
+	last_serial = serial;
 	emit("BUTTON %u %s", button,
 	    state == WL_POINTER_BUTTON_STATE_PRESSED ? "press" : "release");
 }
@@ -646,6 +704,88 @@ create_transient(void)
 	xdg_toplevel_set_parent(dlg_toplevel, toplevel);
 	xdg_toplevel_set_title(dlg_toplevel, "testapp_dialog");
 	wl_surface_commit(dlg_surface);
+}
+
+/* --- Popup menu ---------------------------------------------------------- */
+
+static void
+destroy_popup(void)
+{
+	if (pop != NULL) {
+		xdg_popup_destroy(pop);
+		pop = NULL;
+	}
+	if (pop_xsurface != NULL) {
+		xdg_surface_destroy(pop_xsurface);
+		pop_xsurface = NULL;
+	}
+	if (pop_surface != NULL) {
+		wl_surface_destroy(pop_surface);
+		pop_surface = NULL;
+	}
+	pop_mapped = false;
+}
+
+static void
+pop_xs_configure(void *data, struct xdg_surface *xs, uint32_t serial)
+{
+	struct wl_buffer	*b;
+
+	(void)data;
+	xdg_surface_ack_configure(xs, serial);
+	if ((b = create_buffer(POPUP_W, POPUP_H, PAT_STRIPES)) == NULL)
+		return;
+	wl_surface_attach(pop_surface, b, 0, 0);
+	wl_surface_damage_buffer(pop_surface, 0, 0, POPUP_W, POPUP_H);
+	wl_surface_commit(pop_surface);
+	if (!pop_mapped) {
+		pop_mapped = true;
+		emit("POPUP_MAPPED");
+	}
+}
+
+static const struct xdg_surface_listener pop_xs_listener = {
+	.configure = pop_xs_configure,
+};
+
+static void
+pop_configure(void *data, struct xdg_popup *p, int32_t x, int32_t y,
+    int32_t w, int32_t h)
+{
+	(void)data; (void)p; (void)x; (void)y; (void)w; (void)h;
+}
+
+static void
+pop_done(void *data, struct xdg_popup *p)
+{
+	(void)data;
+	(void)p;
+	emit("POPUP_DONE");
+	destroy_popup();
+}
+
+static const struct xdg_popup_listener pop_listener = {
+	.configure = pop_configure,
+	.popup_done = pop_done,
+};
+
+/* A menu off the main window that grabs the seat, as a real one does. */
+static void
+create_popup(void)
+{
+	struct xdg_positioner	*pos;
+
+	pos = xdg_wm_base_create_positioner(wm_base);
+	xdg_positioner_set_size(pos, POPUP_W, POPUP_H);
+	xdg_positioner_set_anchor_rect(pos, 100, 100, 1, 1);
+	pop_surface = wl_compositor_create_surface(compositor);
+	pop_xsurface = xdg_wm_base_get_xdg_surface(wm_base, pop_surface);
+	xdg_surface_add_listener(pop_xsurface, &pop_xs_listener, NULL);
+	pop = xdg_surface_get_popup(pop_xsurface, xsurface, pos);
+	xdg_popup_add_listener(pop, &pop_listener, NULL);
+	xdg_popup_grab(pop, seat, last_serial);
+	xdg_positioner_destroy(pos);
+	wl_surface_commit(pop_surface);
 }
 
 /* --- Main toplevel -------------------------------------------------------- */
@@ -873,6 +1013,20 @@ handle_command(char *line)
 		dlg_wanted = true;
 		create_transient();
 		emit("OK transient");
+	} else if (strcmp(cmd, "popup") == 0) {
+		if (!mapped) {
+			emit("ERR not mapped yet");
+			return;
+		}
+		if (pop != NULL)
+			destroy_popup();
+		create_popup();
+		emit("OK popup");
+	} else if (strcmp(cmd, "cursor") == 0) {
+		if (set_own_cursor())
+			emit("OK cursor");
+		else
+			emit("ERR cursor");
 	} else if (strcmp(cmd, "close_transient") == 0) {
 		dlg_wanted = false;
 		destroy_transient();
@@ -1005,7 +1159,7 @@ main(int argc, char **argv)
 	memset(&stdin_lb, 0, sizeof(stdin_lb));
 	memset(&sock_lb, 0, sizeof(sock_lb));
 
-	while ((ch = getopt(argc, argv, "t:c:g:p:d:S:e:")) != -1) {
+	while ((ch = getopt(argc, argv, "t:c:C:g:p:d:S:e:")) != -1) {
 		switch (ch) {
 		case 't':
 			win_title = optarg;
@@ -1020,6 +1174,11 @@ main(int argc, char **argv)
 		case 'c':
 			base_color = (uint32_t)strtoul(optarg, NULL, 16) &
 			    0xffffff;
+			break;
+		case 'C':
+			cursor_color = (uint32_t)strtoul(optarg, NULL, 16) &
+			    0xffffff;
+			cursor_wanted = true;
 			break;
 		case 'g':
 			grid = atoi(optarg);
@@ -1037,8 +1196,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr, "usage: wl_testapp [-t title]"
-			    " [-c RRGGBB] [-g grid] [-p pattern] [-d ms]"
-			    " [-S sockpath] [-e cmds]\n");
+			    " [-c RRGGBB] [-C RRGGBB] [-g grid] [-p pattern]"
+			    " [-d ms] [-S sockpath] [-e cmds]\n");
 			return (1);
 		}
 	}
