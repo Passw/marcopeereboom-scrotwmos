@@ -57,11 +57,13 @@
  *     writes nothing else), the partitions proved and the ESP zeroed (C),
  *     the ESP vfat and swap filled, its size on the step's line (a script
  *     run with the plan's arguments and stand-in tools, in a /dev/mapper
- *     of its own: its mapping closed when the fill fails; after a fill,
- *     udev settled, then one close, and none left; a close that leaves
- *     the mapping fails the step), or, swap_fill = no, the swap partition
- *     made and nothing filled or opened, the lay-down (C); the scripts in
- *     a clean environment;
+ *     of its own: its mapping closed, udev settled first, when the fill
+ *     fails; after a fill, udev settled (one that fails is no failure),
+ *     then one close, cryptsetup asked, and none left; a close that
+ *     leaves the mapping fails the step, after one more; a close that
+ *     fails is closed again by the trap), or, swap_fill = no, the swap
+ *     partition made and nothing filled or opened, the lay-down (C); the
+ *     scripts in a clean environment;
  *   - a root's own files, laid under its root fd (under the umask the
  *     install gives each fill, 022): the locale, the fonts, foot, the
  *     resolver file (a link there kept), the root 0755, .old_root, the
@@ -153,6 +155,8 @@ static int	tests_run, tests_passed, tests_skipped;
 /* What an answer adds when the leg says nothing. */
 #define EXTRA_DEFAULT	"allow_hotplug = yes\n"
 #define REPO		"https://repo-fastly.voidlinux.org/current"
+/* mapper_ns's own exit: its namespace could not be set up. */
+#define MAPPER_NS_UNSET	125
 
 static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
 /*
@@ -484,7 +488,9 @@ own_ns(void)
  * sh -c cmd with a /dev/mapper of its own: a tmpfs in a mount namespace
  * of the child's (own_ns), private, so the format script's stand-in
  * cryptsetup makes and removes its mappings there, and the host never
- * sees them.  The wait status, or -1.
+ * sees them.  The wait status, or -1; a namespace that could not be set
+ * up (no root and no unprivileged user namespaces, no /dev/mapper) exits
+ * MAPPER_NS_UNSET, which sh -c cmd never does here.
  */
 static int
 mapper_ns(const char *cmd)
@@ -500,7 +506,7 @@ mapper_ns(const char *cmd)
 		    mount("swmtest", "/dev/mapper", "tmpfs", MS_NOSUID |
 		    MS_NODEV, "mode=0755") != 0) {
 			warn("mapper_ns");
-			_exit(126);
+			_exit(MAPPER_NS_UNSET);
 		}
 		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		_exit(127);
@@ -1794,9 +1800,10 @@ main(int argc, char **argv)
 		ok = ok && plan.step[3].kind == STEP_CMD &&
 		    plan.step[3].clean &&
 		    strstr(fv[2], "mkfs.vfat") != NULL &&
-		    strstr(fv[2], "trap 'cryptsetup close") != NULL &&
-		    strstr(fv[2], "\nudevadm settle\ncryptsetup close \"$m\"\n"
-		    "trap - EXIT\n") != NULL &&
+		    strstr(fv[2], "trap 'udevadm settle || :; "
+		    "cryptsetup close") != NULL &&
+		    strstr(fv[2], "\nudevadm settle || :\n"
+		    "cryptsetup close \"$m\"\ntrap - EXIT\n") != NULL &&
 		    strstr(fv[2], "--keyfile-size") == NULL &&
 		    strstr(fv[2], "sfdisk") == NULL &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
@@ -1854,22 +1861,30 @@ main(int argc, char **argv)
 	 * The format script itself, run with the arguments the plan gives
 	 * it and stand-in tools on its PATH, each saying its arguments to a
 	 * log, in a /dev/mapper of its own (mapper_ns) where the stand-in
-	 * cryptsetup makes a mapping on open and removes it on close.
+	 * cryptsetup makes a mapping on open, removes it on close, and says
+	 * by its status whether it is there (0, or 4 as cryptsetup's).
 	 * swap_fill = yes: a fill that fails is the script's failure, and
-	 * its mapping is closed (the trap); one that succeeds is followed by
-	 * udev settled, then the close, once, and no mapping is left; a
-	 * close that leaves the mapping stops the step, saying so.
-	 * swap_fill = no: the ESP made, and no mapping opened.
+	 * its mapping is closed (the trap), udev settled first; one that
+	 * succeeds is followed by udev settled -- a settle that fails is
+	 * no failure -- then the close, once, cryptsetup asked for the
+	 * mapping, and none is left; a close that leaves the mapping stops
+	 * the step, saying so, after one more; a close that fails is the
+	 * script's failure, and the trap closes again.  swap_fill = no:
+	 * the ESP made, and no mapping opened.
 	 */
 	TEST("the format script: fills as the plan says, closes and checks");
 	{
+		/* keep: the close leaves the mapping and exits keep - 1. */
 		static const struct {
-			int	 nofill, blkrc, keep, status, left;
+			int	 nofill, blkrc, udevrc, keep, status, left;
+			size_t	 closes;
 		} leg[] = {
-			{ 0, 1, 0, 1, 0 },	/* the fill fails */
-			{ 0, 0, 0, 0, 0 },	/* filled, closed */
-			{ 0, 0, 1, 1, 1 },	/* the close leaves it */
-			{ 1, 0, 0, 0, 0 },	/* swap_fill = no */
+			{ 0, 1, 0, 0, 1, 0, 1 },	/* the fill fails */
+			{ 0, 0, 0, 0, 0, 0, 1 },	/* filled, closed */
+			{ 0, 0, 1, 0, 0, 0, 1 },	/* the settle fails */
+			{ 0, 0, 0, 1, 1, 1, 2 },	/* a close leaves it */
+			{ 0, 0, 0, 2, 1, 1, 2 },	/* a close fails */
+			{ 1, 0, 0, 0, 0, 0, 0 },	/* swap_fill = no */
 		};
 		struct appliance_calls	 c;
 		struct plan		 plan;
@@ -1880,7 +1895,7 @@ main(int argc, char **argv)
 		const char		*m, *e;
 		uint8_t			*got, *gerr, *gls;
 		size_t			 glen, k;
-		int			 st;
+		int			 st, nons = 0;
 
 		c.shred = appliance_shred;
 		c.parts = appliance_parts;
@@ -1906,12 +1921,12 @@ main(int argc, char **argv)
 		n = strlen(buf);
 		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.vfat", fake);
 		puts_to(cmd, buf, 0755);
-		(void)snprintf(cmd, sizeof(cmd), "%s/udevadm", fake);
-		puts_to(cmd, buf, 0755);
 		(void)snprintf(buf + n, sizeof(buf) - n, "case $1 in\n"
 		    "open) for a; do l=$a; done; : > \"/dev/mapper/$l\" ;;\n"
-		    "close) [ -e '%s' ] || rm \"/dev/mapper/$2\" ;;\n"
-		    "esac\n", keep);
+		    "close) [ -e '%s' ] && exit \"$(cat '%s')\"\n"
+		    "\trm \"/dev/mapper/$2\" ;;\n"
+		    "status) [ -e \"/dev/mapper/$2\" ] || exit 4 ;;\n"
+		    "esac\n", keep, keep);
 		(void)snprintf(cmd, sizeof(cmd), "%s/cryptsetup", fake);
 		puts_to(cmd, buf, 0755);
 		for (k = 0; ok && k < sizeof(leg) / sizeof(leg[0]); k++) {
@@ -1930,9 +1945,16 @@ main(int argc, char **argv)
 			    leg[k].blkrc);
 			(void)snprintf(cmd, sizeof(cmd), "%s/blkdiscard", fake);
 			puts_to(cmd, buf, 0755);
-			if (leg[k].keep)
-				puts_to(keep, "", 0644);
-			else
+			(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+			    "echo \"${0##*/} $*\" >> '%s'\nexit %d\n", lg,
+			    leg[k].udevrc);
+			(void)snprintf(cmd, sizeof(cmd), "%s/udevadm", fake);
+			puts_to(cmd, buf, 0755);
+			if (leg[k].keep) {
+				(void)snprintf(cmd, sizeof(cmd), "%d\n",
+				    leg[k].keep - 1);
+				puts_to(keep, cmd, 0644);
+			} else
 				(void)unlink(keep);
 			(void)unlink(lg);
 			(void)snprintf(cmd, sizeof(cmd), "env -i "
@@ -1941,6 +1963,11 @@ main(int argc, char **argv)
 			    "ls -A /dev/mapper > '%s'; exit $r", fake, sc, esp,
 			    swap, ef, ls);
 			st = ok ? mapper_ns(cmd) : -1;
+			if (st != -1 && WIFEXITED(st) &&
+			    WEXITSTATUS(st) == MAPPER_NS_UNSET) {
+				nons = 1;
+				break;
+			}
 			got = slurp(lg, &glen);
 			gerr = slurp(ef, &glen);
 			gls = slurp(ls, &glen);
@@ -1950,7 +1977,9 @@ main(int argc, char **argv)
 			    WEXITSTATUS(st) == leg[k].status &&
 			    gls != NULL && (gls[0] != '\0') == leg[k].left &&
 			    strncmp(m, "mkfs.vfat ", 10) == 0 &&
-			    strstr(m, FAKE_DISK "p1\n") != NULL;
+			    strstr(m, FAKE_DISK "p1\n") != NULL &&
+			    count_of(m, "cryptsetup close swmfill-") ==
+			    leg[k].closes;
 			if (leg[k].nofill)
 				ok = ok && strcmp(swap, "-") == 0 &&
 				    strstr(m, "cryptsetup") == NULL;
@@ -1959,13 +1988,15 @@ main(int argc, char **argv)
 				    strstr(m, "\ncryptsetup open ") != NULL &&
 				    strstr(m, " " FAKE_DISK "p2 swmfill-") !=
 				    NULL &&
-				    count_of(m, "cryptsetup close swmfill-") ==
-				    1;
-			/* After a fill: settled, then closed, once. */
-			if (!leg[k].nofill && leg[k].blkrc == 0)
-				ok = ok && strstr(m, "\nudevadm settle\n"
-				    "cryptsetup close swmfill-") != NULL;
-			if (leg[k].keep)
+				    count_of(m, "\nudevadm settle\n"
+				    "cryptsetup close swmfill-") ==
+				    leg[k].closes - (leg[k].keep == 1);
+			/* A close that did not fail: cryptsetup asked. */
+			if (!leg[k].nofill && leg[k].blkrc == 0 &&
+			    leg[k].keep != 2)
+				ok = ok && strstr(m, "\ncryptsetup status "
+				    "swmfill-") != NULL;
+			if (leg[k].keep == 1)
 				ok = ok && strstr(e, "is still there after its "
 				    "close") != NULL;
 			if (!ok)
@@ -1978,11 +2009,14 @@ main(int argc, char **argv)
 		}
 		(void)unlink(keep);
 		unbuild(&nb);
+		if (nons)
+			SKIPM("needs root or unprivileged user namespaces");
+		else if (ok)
+			PASS();
+		else
+			FAILM("a mapping stayed, a fill was wrong, or the "
+			    "status");
 	}
-	if (ok)
-		PASS();
-	else
-		FAILM("a mapping stayed, a fill was wrong, or the status");
 
 	/* ---- the passwords ---- */
 	TEST("the passwords file is taken, bound by name");

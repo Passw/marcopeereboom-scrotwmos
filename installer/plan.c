@@ -645,9 +645,11 @@ static const char	part_script[] =
  * read from /dev/urandom and never kept (the key size is what is read), so
  * what is used and what is not look alike.  "-" fills nothing: there is no
  * swap, or it is left as it was (swap_fill = no).  After the fill udev is
- * let settle, which may still hold the mapping, and the mapping is closed;
- * one still there stops the step, and so the install.  Until that close,
- * a failure closes it (the EXIT trap):
+ * let settle, which may still hold the mapping (a settle that fails or
+ * times out is no reason to stop), and the mapping is closed; one
+ * cryptsetup still knows after that is closed once more and stops the
+ * step, and so the install.  Until that close, a failure -- the close's
+ * own included -- settles and closes it (the EXIT trap):
  *   <esp> <swap to fill|->
  */
 static const char	format_script[] =
@@ -657,14 +659,15 @@ static const char	format_script[] =
 	"[ \"$swap\" = - ] && exit 0\n"
 	"m=swmfill-$$\n"
 	"trap 'exit 1' HUP INT TERM\n"
-	"trap 'cryptsetup close \"$m\"' EXIT\n"
+	"trap 'udevadm settle || :; cryptsetup close \"$m\"' EXIT\n"
 	"cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 "
 	"--key-file /dev/urandom \"$swap\" \"$m\"\n"
 	"blkdiscard -z \"/dev/mapper/$m\"\n"
-	"udevadm settle\n"
+	"udevadm settle || :\n"
 	"cryptsetup close \"$m\"\n"
 	"trap - EXIT\n"
-	"if [ -e \"/dev/mapper/$m\" ]; then\n"
+	"if cryptsetup status \"$m\" >/dev/null 2>&1; then\n"
+	"\tcryptsetup close \"$m\" || :\n"
 	"\techo \"the swap's mapping $m is still there after its close\" >&2\n"
 	"\texit 1\n"
 	"fi\n";
