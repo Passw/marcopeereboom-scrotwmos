@@ -151,11 +151,13 @@ $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # The switch core built in from source, as its one caller (the VMM)
 # will build it, trapping on undefined behavior: aarch64 divides by zero
 # quietly, and x86_64, where the switch runs, does not.
-$(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
-
 $(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_switch.c ../lib/libsession/net_switch.c
+
+# The trunk's book against a socketpair trunk end, trapping on undefined
+# behavior as the switch core's test does.
+$(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
 
 # The dom0 DHCP client, built in: net_dhcp.c with SWM_DOM0_DHCP (the host
 # libsession has the stubs), net_tap and seccomp from libsession.

@@ -64,7 +64,8 @@ kill_bounded() {
 
 set -u
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: the monitor walks its tree from /proc/self/exe.
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 SWM_WL="${1:-$ROOT/build/bin/swm-wl/swm-wl}"
 case "$SWM_WL" in /*) ;; *) SWM_WL="$PWD/$SWM_WL" ;; esac
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
@@ -148,10 +149,28 @@ if [ -z "$NETVM" ] || [ ! -f "$ROOT/build/kernel/$NETVM" ]; then
 	skip_note "no trunk to read" $((PLAN - 1))
 	tally_done
 fi
-# The monitor trusts its tree, and the tree's VMM, only if no group or
-# other can write the verifier and the VMM (session_tree_file_ok): a
-# checkout or a build under umask 002 has no trunk.
-_gw=$(find "$ROOT/scripts/kernel-verify.sh" "$VMM" -perm /022)
+# The monitor trusts its tree, and the tree's VMM, only if they and every
+# directory above them are root's or the operator's and no group or other
+# can write them but a sticky directory (session_tree_file_ok): a
+# checkout or a build under umask 002, or under another uid, has no trunk;
+# nor has a VMM, or a directory above it, that the trunk's uid cannot run
+# or search.
+_me=$(id -u)
+_gw=""
+for _p in "$ROOT/scripts/kernel-verify.sh" "$VMM"; do
+	_x=-0
+	[ "$_p" = "$VMM" ] && _x=-0001
+	_gw="$_gw $(find "$_p" \( -perm /022 -o ! -user 0 ! -user "$_me" \
+	    -o ! -perm "$_x" \))"
+	_d=$(dirname "$_p")
+	while :; do
+		_gw="$_gw $(find "$_d" -maxdepth 0 \( -perm /022 ! -perm -1000 \
+		    -o ! -user 0 ! -user "$_me" -o ! -perm "$_x" \))"
+		[ "$_d" = / ] && break
+		_d=$(dirname "$_d")
+	done
+done
+_gw=$(echo $_gw)
 if [ -n "$_gw" ]; then
 	fail "group- or other-writable, so the monitor starts no trunk:" \
 	    $_gw "(chmod go-w)"
@@ -688,12 +707,21 @@ sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
     XDG_RUNTIME_DIR="$WORK" "$WIRETEST" -0 012 "$SWM_WL" -f "$CONF" \
     > "$LOG" 2>&1 &
 WM_PID=$!
-# The compositor is the relay's child: known before anything can fail,
-# so cleanup can stop it (sudo's TERM stops the relay alone).
+# The compositor, known before anything can fail, so cleanup can stop it
+# (TERM to what we started stops the relay alone): down from the pid we
+# started -- sudo, if it forks, then the relay -- to the first swm-wl.
 _i=0
 while [ $_i -lt 50 ] && [ -z "$COMP" ]; do
-	COMP=$(sudo -n cat "/proc/$WM_PID/task/$WM_PID/children" 2>/dev/null |
-	    awk '{ print $1 }')
+	_p=$WM_PID
+	for _n in 1 2 3; do
+		if [ "$(sudo -n cat "/proc/$_p/comm" 2>/dev/null)" = swm-wl ]; then
+			COMP=$_p
+			break
+		fi
+		_p=$(sudo -n cat "/proc/$_p/task/$_p/children" 2>/dev/null |
+		    awk '{ print $1 }')
+		[ -n "$_p" ] || break
+	done
 	[ -n "$COMP" ] || sleep 0.1
 	_i=$((_i + 1))
 done

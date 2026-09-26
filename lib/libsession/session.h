@@ -527,7 +527,8 @@ void	session_net_close(struct session_config *cfg);
  * The trusted tree root, walked up from the launcher binary at exepath
  * (the caller passes readlink("/proc/self/exe")): the first ancestor
  * whose scripts/kernel-verify.sh is a regular file, not group/world
- * writable, owned by root or by the binary's owner.  Never derived from
+ * writable, owned by root or by the binary's owner, in directories held
+ * to the same rule up to / (session_tree_file_ok).  Never derived from
  * compositor input.  Exposed for the regression tests.  Returns 0 with
  * root filled and, unless ownerp is NULL, the binary's owner (the
  * operator, from the one stat the walk trusts) in *ownerp; or -1 with
@@ -546,19 +547,25 @@ int	session_launcher_tree(char *root, size_t rootlen, uid_t *owner,
 
 /*
  * Whether path is a file the operator's tree may be trusted with -- the
- * tree walk's marker, the trunk's VMM: a regular file, not a link, that
- * no group or other can write, owned by root or by owner.  1 or 0.
+ * tree walk's marker, the trunk's VMM: a regular file, not a link, with
+ * the mode bits in want (S_IXOTH for a binary another uid runs), that no
+ * group or other can write, owned by root or by owner; and so is every
+ * directory from its own up to /, but that a sticky one (/tmp) may be
+ * writable, and that of want only S_IXOTH (search) applies to it.  path
+ * is absolute.  1, or 0 with the file or directory that failed in bad
+ * (unless NULL).
  */
-int	session_tree_file_ok(const char *path, uid_t owner);
+int	session_tree_file_ok(const char *path, uid_t owner, mode_t want,
+	    char *bad, size_t badlen);
 
 /* Whether id names a real user or group here: "user", "group" or NULL. */
 const char	*session_id_real(uid_t id);
 
 /*
  * One more end in a row: *fails grows (to SESSION_BACKOFF_FAILS_MAX, so
- * the shift stays inside 64 bits), and the next wait is base
- * doubled for each end after the first, at most max.  The DHCP engine's
- * and the trunk's restarts.
+ * the shift stays inside 64 bits for a base below 2^33), and the next
+ * wait is base doubled for each end after the first, at most max.  The
+ * DHCP engine's and the trunk's restarts.
  */
 #define SESSION_BACKOFF_FAILS_MAX	32
 uint64_t	session_backoff(unsigned *fails, uint64_t base, uint64_t max);

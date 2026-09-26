@@ -171,17 +171,20 @@ static int			monitor_stderr_sock;	/* fd 2 */
 static void	monitor_trunk_kill(void);
 
 /*
- * The trunk's VMM is an executable the operator's tree may be trusted
- * with -- the rule its verifier marker is held to (session_tree_file_ok)
- * -- checked when it is found and again before each start: the process
- * that holds every port never runs a binary another uid could have put
- * there, and a candidate that cannot run does not hide one that can.
+ * The trunk's VMM is a file the operator's tree may be trusted with --
+ * the rule its verifier marker is held to (session_tree_file_ok) -- and
+ * one the trunk's own uid can run (S_IXOTH: it runs as NET_TRUNK_UID,
+ * where the monitor's root passes any x bit), checked when it is found
+ * and again before each start: the process that holds every port never
+ * runs a binary another uid could have put there, and a candidate that
+ * cannot run does not hide one that can.  The path that failed goes in
+ * bad.
  */
 static int
-monitor_trunk_vmm_ok(void)
+monitor_trunk_vmm_ok(char *bad, size_t badlen)
 {
-	return (access(monitor_trunk_vmm, X_OK) == 0 &&
-	    session_tree_file_ok(monitor_trunk_vmm, monitor_trunk_owner));
+	return (session_tree_file_ok(monitor_trunk_vmm, monitor_trunk_owner,
+	    S_IXOTH, bad, badlen));
 }
 
 /* A slot's port tag: the slot + 1, as the net VM plans it (net_tap.h). */
@@ -1967,19 +1970,24 @@ monitor_trunk_find(void)
 {
 	static const char	*cand[] = { "bin/swm-vmm", "build/vmm/swm-vmm" };
 	char			 root[SESSION_PATH_MAX], errbuf[256];
+	char			 bad[SESSION_PATH_MAX] = "";
 	size_t			 i;
 
 	monitor_trunk_vmm[0] = '\0';
 	if (session_launcher_tree(root, sizeof(root), &monitor_trunk_owner,
-	    errbuf, sizeof(errbuf)) != 0)
+	    errbuf, sizeof(errbuf)) != 0) {
+		warnx("monitor: no net trunk: %s", errbuf);
 		return;
+	}
 	for (i = 0; i < sizeof(cand) / sizeof(cand[0]); i++) {
 		if (snprintf(monitor_trunk_vmm, sizeof(monitor_trunk_vmm),
 		    "%s/%s", root, cand[i]) < (int)sizeof(monitor_trunk_vmm) &&
-		    monitor_trunk_vmm_ok())
+		    monitor_trunk_vmm_ok(bad, sizeof(bad)))
 			return;
 	}
 	monitor_trunk_vmm[0] = '\0';
+	warnx("monitor: no net trunk: no swm-vmm in %s that others can run "
+	    "and only root or the operator can change (last: %s)", root, bad);
 }
 
 /* Kill the trunk by its pid; it is sent nothing until the reap. */
@@ -2004,11 +2012,11 @@ static int
 monitor_trunk_tick(void)
 {
 	struct session_config	cfg;
-	char			errbuf[256];
+	char			errbuf[256], bad[SESSION_PATH_MAX] = "";
 	uint64_t		now, due;
 	pid_t			pid;
 	int			ports[MONITOR_MAX_SESSIONS], i, ctl, live = 0;
-	int			may;
+	int			startable;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port : -1;
@@ -2016,13 +2024,13 @@ monitor_trunk_tick(void)
 			live++;
 	}
 	now = (uint64_t)monitor_now_ms();
-	may = !monitor_trunk_off && !monitor_quit &&
+	startable = !monitor_trunk_off && !monitor_quit &&
 	    monitor_trunk_vmm[0] != '\0';
-	if (may && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
+	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
-		if (!monitor_trunk_vmm_ok()) {
-			warnx("trunk: %s is no longer the operator's alone",
-			    monitor_trunk_vmm);
+		if (!monitor_trunk_vmm_ok(bad, sizeof(bad))) {
+			warnx("trunk: %s: %s is no longer trusted, or the "
+			    "trunk cannot run it", monitor_trunk_vmm, bad);
 		} else if (net_trunk_config(&cfg, monitor_trunk_vmm, errbuf,
 		    sizeof(errbuf)) != 0 ||
 		    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
@@ -2053,7 +2061,7 @@ monitor_trunk_tick(void)
 	}
 	if (net_trunk_sync(&monitor_trunk, ports, now) != 0)
 		monitor_trunk_kill();
-	due = may ? net_trunk_due_ms(&monitor_trunk, live, now) :
+	due = startable ? net_trunk_due_ms(&monitor_trunk, live, now) :
 	    NET_TRUNK_NOT_DUE;
 	return (due < 1000 ? (int)due : 1000);
 }
@@ -2103,9 +2111,6 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd)
 	 */
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk_find();
-	if (monitor_trunk_vmm[0] == '\0')
-		warnx("monitor: no swm-vmm in the monitor's tree that runs and "
-		    "only root or its owner can write: no net trunk");
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
 	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
 	monitor_stderr_sock = fstat(STDERR_FILENO, &st) == 0 &&

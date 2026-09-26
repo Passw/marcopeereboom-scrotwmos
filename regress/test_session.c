@@ -797,6 +797,18 @@ test_launcher_tree(void)
 	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
 	    "tree: a world-writable verifier is skipped, the clean one wins");
 
+	/* A clean marker in a directory others can write: stepped over. */
+	if (chmod(deep, 0755) != 0)
+		FAIL("tree: chmod deep back");
+	snprintf(target, sizeof(target), "%s/sub/scripts", dir);
+	if (chmod(target, 0775) != 0)
+		FAIL("tree: chmod scripts g+w");
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
+	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
+	    "tree: a verifier in a writable directory is skipped");
+	if (chmod(target, 0755) != 0)
+		FAIL("tree: chmod scripts back");
+
 	/* A symlinked marker is an impostor too (lstat, not stat). */
 	if (unlink(deep) != 0 || symlink(marker, deep) != 0)
 		FAIL("tree: symlink deep");
@@ -804,9 +816,15 @@ test_launcher_tree(void)
 	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
 	    "tree: a symlinked verifier is skipped, the clean one wins");
 
-	/* No trusted verifier anywhere above: refused, not a wild pick. */
-	unlink(deep);
+	/* Only the impostor left: refused, and the error names it. */
 	unlink(marker);
+	errbuf[0] = '\0';
+	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
+	    errbuf, sizeof(errbuf)) == -1 && strstr(errbuf, deep) != NULL,
+	    "tree: with only an impostor, the error names it");
+
+	/* No verifier anywhere above: refused, not a wild pick. */
+	unlink(deep);
 	errbuf[0] = '\0';
 	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
 	    errbuf, sizeof(errbuf)) == -1 && strstr(errbuf, "no trusted tree") != NULL,
@@ -829,21 +847,26 @@ test_launcher_tree(void)
 /*
  * The trust rule alone (session_tree_file_ok), which the walk above and
  * the trunk's VMM share: a plain file no group or other can write, owned
- * by root or the operator.  A directory, a link, a missing path, a
- * group-writable file and a stranger's file are refused.  As a user the
- * stranger is the test itself, the operator named as another uid; as
- * root it is a file given to another uid.
+ * by root or the operator, in directories held to the same rule up to /
+ * but for a sticky one.  A directory, a link, a missing or relative path,
+ * a group-writable file, a stranger's file, and a file under a writable
+ * directory at any depth are refused.  As a user the stranger is the test
+ * itself, the operator named as another uid; as root it is a file, or a
+ * directory, given to another uid.
  */
 static void
 test_tree_file_ok(void)
 {
 	char	dir[] = "/tmp/swmtfok-XXXXXX";
 	char	f[PATH_MAX], l[PATH_MAX], sub[PATH_MAX];
+	char	gw[PATH_MAX], gwin[PATH_MAX], gwf[PATH_MAX];
+	char	st[PATH_MAX], stf[PATH_MAX], gl[PATH_MAX], glf[PATH_MAX];
+	char	bad[PATH_MAX];
 	uid_t	me = getuid();
 
 	tests_run++;
-	if (mkdtemp(dir) == NULL)
-		FAIL("tfok: mkdtemp");
+	if (mkdtemp(dir) == NULL || chmod(dir, 0755) != 0)
+		FAIL("tfok: mkdtemp");	/* others search it: S_IXOTH rows */
 	snprintf(f, sizeof(f), "%s/f", dir);
 	snprintf(l, sizeof(l), "%s/l", dir);
 	snprintf(sub, sizeof(sub), "%s/d", dir);
@@ -851,34 +874,119 @@ test_tree_file_ok(void)
 	    mkdir(sub, 0755) != 0)
 		FAIL("tfok: setup");
 
-	ASSERT(session_tree_file_ok(f, me) == 1,
+	ASSERT(session_tree_file_ok(f, me, 0, NULL, 0) == 1,
 	    "tfok: the operator's own clean file is trusted");
-	ASSERT(session_tree_file_ok(l, me) == 0,
+	ASSERT(session_tree_file_ok(l, me, 0, NULL, 0) == 0,
 	    "tfok: a link to a trusted file is refused");
-	ASSERT(session_tree_file_ok(sub, me) == 0,
+	ASSERT(session_tree_file_ok(sub, me, 0, NULL, 0) == 0,
 	    "tfok: a directory is refused");
-	ASSERT(session_tree_file_ok("/nonexistent/swm-vmm", me) == 0,
-	    "tfok: a missing path is refused");
+	ASSERT(session_tree_file_ok("/nonexistent/swm-vmm", me, 0, NULL, 0) ==
+	    0, "tfok: a missing path is refused");
+	ASSERT(session_tree_file_ok("tmp/f", me, 0, NULL, 0) == 0,
+	    "tfok: a relative path is refused");
+
+	/*
+	 * The directories: dir/gw is group-writable, dir/gw/in is clean;
+	 * a file in either is refused, so the walk goes past the parent.
+	 * dir/st is world-writable and sticky, as /tmp is: trusted.
+	 */
+	snprintf(gw, sizeof(gw), "%s/gw", dir);
+	snprintf(gwin, sizeof(gwin), "%s/gw/in", dir);
+	snprintf(gwf, sizeof(gwf), "%s/gw/in/f", dir);
+	snprintf(st, sizeof(st), "%s/st", dir);
+	snprintf(stf, sizeof(stf), "%s/st/f", dir);
+	if (mkdir(gw, 0755) != 0 || mkdir(gwin, 0755) != 0 ||
+	    write_file(gwf, "x\n", 0755) != 0 || mkdir(st, 0755) != 0 ||
+	    chmod(st, 01777) != 0 || write_file(stf, "x\n", 0755) != 0)
+		FAIL("tfok: dir setup");
+	ASSERT(session_tree_file_ok(gwf, me, 0, NULL, 0) == 1,
+	    "tfok: a file under clean directories is trusted");
+	/* The mode asked: others may run it (the trunk's VMM), or not. */
+	ASSERT(session_tree_file_ok(gwf, me, S_IXOTH, NULL, 0) == 1,
+	    "tfok: a file others can run, asked to be: trusted");
+	if (chmod(gwf, 0750) != 0)
+		FAIL("tfok: chmod o-x");
+	bad[0] = '\0';
+	ASSERT(session_tree_file_ok(gwf, me, S_IXOTH, bad, sizeof(bad)) == 0 &&
+	    strcmp(bad, gwf) == 0 &&
+	    session_tree_file_ok(gwf, me, 0, NULL, 0) == 1,
+	    "tfok: others cannot run it: refused when asked, named");
+	if (chmod(gwf, 0755) != 0)
+		FAIL("tfok: chmod o+x");
+	/* A file others run must be reachable: a directory they cannot
+	 * search is refused then, and only then. */
+	if (chmod(gwin, 0750) != 0)
+		FAIL("tfok: chmod dir o-x");
+	bad[0] = '\0';
+	ASSERT(session_tree_file_ok(gwf, me, S_IXOTH, bad, sizeof(bad)) == 0 &&
+	    strcmp(bad, gwin) == 0 &&
+	    session_tree_file_ok(gwf, me, 0, NULL, 0) == 1,
+	    "tfok: a directory others cannot search: refused when asked");
+	if (chmod(gwin, 0755) != 0)
+		FAIL("tfok: chmod dir o+x");
+	/* A link in the path, to a clean directory: refused, named. */
+	snprintf(gl, sizeof(gl), "%s/gl", dir);
+	snprintf(glf, sizeof(glf), "%s/gl/in/f", dir);
+	if (symlink(gw, gl) != 0)
+		FAIL("tfok: symlink dir");
+	bad[0] = '\0';
+	ASSERT(session_tree_file_ok(glf, me, 0, bad, sizeof(bad)) == 0 &&
+	    strcmp(bad, gl) == 0,
+	    "tfok: a symlinked directory in the path is refused, named");
+	unlink(gl);
+	if (chmod(gw, 0775) != 0)
+		FAIL("tfok: chmod dir g+w");
+	bad[0] = '\0';
+	ASSERT(session_tree_file_ok(gwf, me, 0, bad, sizeof(bad)) == 0 &&
+	    strcmp(bad, gw) == 0,
+	    "tfok: a group-writable directory two up is refused, named");
+	if (chmod(gw, 0757) != 0)
+		FAIL("tfok: chmod dir o+w");
+	ASSERT(session_tree_file_ok(gwf, me, 0, NULL, 0) == 0,
+	    "tfok: an other-writable directory two up is refused");
+	if (chmod(gw, 0755) != 0 || chmod(gwin, 0775) != 0)
+		FAIL("tfok: chmod parent g+w");
+	bad[0] = '\0';
+	ASSERT(session_tree_file_ok(gwf, me, 0, bad, sizeof(bad)) == 0 &&
+	    strcmp(bad, gwin) == 0,
+	    "tfok: a group-writable parent is refused, named");
+	if (chmod(gwin, 0755) != 0)
+		FAIL("tfok: chmod parent back");
+	ASSERT(session_tree_file_ok(stf, me, 0, NULL, 0) == 1,
+	    "tfok: a sticky world-writable directory, as /tmp, is trusted");
+	if (me == 0) {
+		if (chown(gwin, NET_TRUNK_UID, (gid_t)-1) != 0)
+			FAIL("tfok: chown dir");
+		ASSERT(session_tree_file_ok(gwf, 0, 0, NULL, 0) == 0,
+		    "tfok: a stranger's directory is refused");
+		ASSERT(session_tree_file_ok(gwf, NET_TRUNK_UID, 0, NULL, 0) ==
+		    1, "tfok: the operator's directory is trusted");
+	}
+	unlink(gwf);
+	unlink(stf);
+	rmdir(gwin);
+	rmdir(gw);
+	rmdir(st);
 	if (chmod(f, 0775) != 0)
 		FAIL("tfok: chmod g+w");
-	ASSERT(session_tree_file_ok(f, me) == 0,
+	ASSERT(session_tree_file_ok(f, me, 0, NULL, 0) == 0,
 	    "tfok: a group-writable file is refused");
 	if (chmod(f, 0757) != 0)
 		FAIL("tfok: chmod o+w");
-	ASSERT(session_tree_file_ok(f, me) == 0,
+	ASSERT(session_tree_file_ok(f, me, 0, NULL, 0) == 0,
 	    "tfok: an other-writable file is refused");
 	if (chmod(f, 0755) != 0)
 		FAIL("tfok: chmod back");
 	if (me != 0) {
-		ASSERT(session_tree_file_ok(f, me + 1) == 0,
+		ASSERT(session_tree_file_ok(f, me + 1, 0, NULL, 0) == 0,
 		    "tfok: a file neither root's nor the operator's is "
 		    "refused");
 	} else {
 		if (chown(f, NET_TRUNK_UID, (gid_t)-1) != 0)
 			FAIL("tfok: chown");
-		ASSERT(session_tree_file_ok(f, 0) == 0,
+		ASSERT(session_tree_file_ok(f, 0, 0, NULL, 0) == 0,
 		    "tfok: a stranger's file is refused");
-		ASSERT(session_tree_file_ok(f, NET_TRUNK_UID) == 1,
+		ASSERT(session_tree_file_ok(f, NET_TRUNK_UID, 0, NULL, 0) == 1,
 		    "tfok: the operator's file is trusted, the operator "
 		    "not root");
 	}
@@ -899,9 +1007,10 @@ test_tree_file_ok(void)
 static void
 test_launcher_tree_self(void)
 {
-	struct stat	st;
+	struct stat	st, ds;
 	char		root[SESSION_PATH_MAX], errbuf[256], exe[PATH_MAX];
-	char		marker[PATH_MAX];
+	char		marker[PATH_MAX], dir[PATH_MAX], *p;
+	char		msg[PATH_MAX + 80];
 	uid_t		owner = (uid_t)-1;
 	ssize_t		n;
 
@@ -910,10 +1019,24 @@ test_launcher_tree_self(void)
 	if (n <= 0 || stat("/proc/self/exe", &st) != 0)
 		FAIL("self: readlink");
 	exe[n] = '\0';
+	/*
+	 * A checkout under a directory a group or other can write (a
+	 * umask 002 home) is no trusted tree, rightly: say which, and skip.
+	 */
+	(void)strlcpy(dir, exe, sizeof(dir));
+	while ((p = strrchr(dir, '/')) != NULL && p != dir) {
+		*p = '\0';
+		if (stat(dir, &ds) == 0 && (ds.st_mode & S_ISVTX) == 0 &&
+		    (ds.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+			snprintf(msg, sizeof(msg), "self: %s is group- or "
+			    "other-writable: no trusted tree (chmod go-w)", dir);
+			SKIP(msg);
+		}
+	}
 	ASSERT(session_launcher_tree(root, sizeof(root), &owner, errbuf,
 	    sizeof(errbuf)) == 0, "self: the launcher's tree resolves");
 	snprintf(marker, sizeof(marker), "%s/scripts/kernel-verify.sh", root);
-	ASSERT(session_tree_file_ok(marker, owner) == 1 &&
+	ASSERT(session_tree_file_ok(marker, owner, 0, NULL, 0) == 1 &&
 	    strncmp(exe, root, strlen(root)) == 0 && exe[strlen(root)] == '/',
 	    "self: the tree holds the binary and a trusted verifier");
 	ASSERT(owner == st.st_uid, "self: the operator is the binary's owner");

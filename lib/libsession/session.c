@@ -1479,7 +1479,8 @@ vm_file_open(const char *what, const char *path, int flags, char *hash,
  * that is the tree.  A candidate is trusted only if the script is a
  * regular file (lstat, so a planted symlink does not qualify), is not
  * group- or world-writable, and is owned by root or by whoever owns the
- * launcher binary -- the operator.  A marker that fails is stepped over,
+ * launcher binary -- the operator -- and so are the directories above it
+ * (session_tree_file_ok).  A marker that fails is stepped over,
  * not accepted, so a marker planted by another uid in a writable
  * ancestor cannot preempt the real, operator-owned tree.  In a real
  * install the tree is root-owned and the compositor cannot reach it;
@@ -1491,9 +1492,11 @@ session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
 {
 	struct stat	 st;
 	char		 buf[SESSION_PATH_MAX], probe[SESSION_PATH_MAX];
+	char		 why[SESSION_PATH_MAX], refused[SESSION_PATH_MAX];
 	uid_t		 owner;
 	char		*p;
 
+	refused[0] = '\0';
 	if (strlcpy(buf, exepath, sizeof(buf)) >= sizeof(buf)) {
 		snprintf(errbuf, errlen, "launcher path too long");
 		return (-1);
@@ -1507,16 +1510,26 @@ session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
 	for (;;) {
 		p = strrchr(buf, '/');
 		if (p == NULL || p == buf) {
-			snprintf(errbuf, errlen, "no trusted tree above the "
-			    "launcher binary");
+			if (refused[0] != '\0')
+				snprintf(errbuf, errlen, "no trusted tree above "
+				    "the launcher binary: %s is a link, another "
+				    "uid's, or others can write it", refused);
+			else
+				snprintf(errbuf, errlen, "no trusted tree above "
+				    "the launcher binary");
 			return (-1);
 		}
 		*p = '\0';
 		if (snprintf(probe, sizeof(probe), "%s/scripts/kernel-verify.sh",
 		    buf) >= (int)sizeof(probe))
 			continue;
-		if (!session_tree_file_ok(probe, owner))
-			continue;	/* an impostor, or others could swap it */
+		if (!session_tree_file_ok(probe, owner, 0, why, sizeof(why))) {
+			/* An impostor, or others could swap it: the nearest
+			 * marker refused is the one to name. */
+			if (refused[0] == '\0' && lstat(probe, &st) == 0)
+				(void)strlcpy(refused, why, sizeof(refused));
+			continue;
+		}
 		if (strlcpy(root, buf, rootlen) >= rootlen) {
 			snprintf(errbuf, errlen, "tree path too long");
 			return (-1);
@@ -1528,18 +1541,67 @@ session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
 }
 
 /*
+ * Whether every directory from path's own up to / is root's or the
+ * operator's, not a link, and no group or other can change it -- or it
+ * is sticky (/tmp), where no other uid can rename or remove what is not
+ * its own.  Else another uid could swap the file between the check and
+ * its use, by renaming it or a directory above it.  Each has the mode
+ * bits in want too: S_IXOTH, so another uid can reach a file it runs.
+ * path is absolute (session_tree_file_ok checks).  The first that fails
+ * goes in bad.
+ */
+static int
+tree_dirs_ok(const char *path, uid_t owner, mode_t want, char *bad,
+    size_t badlen)
+{
+	struct stat	 st;
+	char		 buf[SESSION_PATH_MAX], *p;
+
+	if (strlcpy(buf, path, sizeof(buf)) >= sizeof(buf)) {
+		if (bad != NULL)
+			(void)strlcpy(bad, path, badlen);
+		return (0);
+	}
+	do {
+		p = strrchr(buf, '/');
+		if (p == buf)
+			p[1] = '\0';		/* the root */
+		else
+			*p = '\0';		/* the parent */
+		if (lstat(buf, &st) != 0 || !S_ISDIR(st.st_mode) ||
+		    (st.st_mode & want) != want ||
+		    (st.st_uid != 0 && st.st_uid != owner) ||
+		    ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0 &&
+		    (st.st_mode & S_ISVTX) == 0)) {
+			if (bad != NULL)
+				(void)strlcpy(bad, buf, badlen);
+			return (0);
+		}
+	} while (strcmp(buf, "/") != 0);
+	return (1);
+}
+
+/*
  * A file the operator's tree may be trusted with (session.h): a regular
- * file, not a link, that no group or other can write, owned by root or
- * by owner, the operator.
+ * file, not a link, with the mode bits in want, that no group or other
+ * can write, owned by root or by owner, the operator, in directories
+ * held to the same rule.
  */
 int
-session_tree_file_ok(const char *path, uid_t owner)
+session_tree_file_ok(const char *path, uid_t owner, mode_t want, char *bad,
+    size_t badlen)
 {
 	struct stat	st;
 
-	return (lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-	    (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 &&
-	    (st.st_uid == 0 || st.st_uid == owner));
+	if (path[0] != '/' || lstat(path, &st) != 0 ||
+	    !S_ISREG(st.st_mode) || (st.st_mode & want) != want ||
+	    (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+	    (st.st_uid != 0 && st.st_uid != owner)) {
+		if (bad != NULL)
+			(void)strlcpy(bad, path, badlen);
+		return (0);
+	}
+	return (tree_dirs_ok(path, owner, want & S_IXOTH, bad, badlen));
 }
 
 int
