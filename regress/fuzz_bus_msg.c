@@ -99,13 +99,21 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		(void)msg.u.clip_data.buf_len;
 		break;
 	case BUS_MSG_NET_PORT_ADD:
-		if (bus_msg_validate_net_port_add(&msg.u.net_port_add) == 0)
+		if (bus_msg_validate_net_port_add(&msg.u.net_port_add,
+		    BUS_NET_TAG_MAX) == 0)
 			net_port_add_again(&msg.u.net_port_add);
 		break;
 	case BUS_MSG_NET_PORT_DEL:
-		if (bus_msg_validate_net_port_del(&msg.u.net_port_del) == 0 &&
-		    (msg.u.net_port_del.tag == 0 ||
+		if (bus_msg_validate_net_port_del(&msg.u.net_port_del,
+		    BUS_NET_TAG_MAX) == 0 && (msg.u.net_port_del.tag == 0 ||
 		    msg.u.net_port_del.tag >= 4095))
+			abort();
+		break;
+	case BUS_MSG_NET_PORT_DROPPED:
+		if (bus_msg_validate_net_port_dropped(
+		    &msg.u.net_port_dropped, 32) == 0 &&
+		    (msg.u.net_port_dropped.tag == 0 ||
+		    msg.u.net_port_dropped.tag > 32))
 			abort();
 		break;
 	default:

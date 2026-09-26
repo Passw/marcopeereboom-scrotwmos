@@ -1167,6 +1167,299 @@ test_recv_fd_no_fd(void)
 	(void)close(sv[1]);
 }
 
+/* --- every descriptor accounted for ----------------------------------------- */
+
+/*
+ * Whether no copy of pipe p's write end is left open anywhere but in
+ * nothing: a read on its read end (non-blocking) sees EOF.  A leaked
+ * copy shows as EAGAIN instead.  Proven this way, not by fcntl on a
+ * number the kernel may have handed out again.
+ */
+static int
+pipe_eof(int rd)
+{
+	char	c;
+
+	return (read(rd, &c, 1) == 0);
+}
+
+/* A pipe whose read end does not block, so a leak reads as EAGAIN. */
+static int
+nb_pipe(int pv[2])
+{
+	return (pipe(pv) != 0 || fcntl(pv[0], F_SETFL, O_NONBLOCK) != 0 ?
+	    -1 : 0);
+}
+
+/*
+ * One SHM_CREATE (seq 0) with n descriptors in one SCM_RIGHTS, sent
+ * raw: each is the write end of pipe i, whose read end stays in rd[i];
+ * our copies of the write ends are closed once sent.
+ */
+static int
+send_fds(int s, int n, int *rd)
+{
+	struct bus_msg	 msg;
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct cmsghdr	*cp;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(4 * sizeof(int))];
+	} cm;
+	int		 pv[2], wr[4], i, rc;
+
+	for (i = 0; i < n; i++) {
+		if (nb_pipe(pv) != 0)
+			return (-1);
+		rd[i] = pv[0];
+		wr[i] = pv[1];
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHM_CREATE;
+	msg.hdr.len = sizeof(msg.u.shm_create);
+	msg.u.shm_create.shm_id = 1;
+	msg.u.shm_create.size = 4096;
+	iov.iov_base = &msg;
+	iov.iov_len = sizeof(msg.hdr) + (size_t)msg.hdr.len;
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cm.buf;
+	mh.msg_controllen = CMSG_SPACE((size_t)n * sizeof(int));
+	cp = CMSG_FIRSTHDR(&mh);
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+	memcpy(CMSG_DATA(cp), wr, (size_t)n * sizeof(int));
+	rc = sendmsg(s, &mh, 0) == (ssize_t)iov.iov_len ? 0 : -1;
+	for (i = 0; i < n; i++)
+		(void)close(wr[i]);
+	return (rc);
+}
+
+/*
+ * bus_conn_recv_fd with two descriptors in one message keeps the first
+ * and closes the second (the buffer's alignment has room for both, so
+ * no truncation says so); with three the kernel truncates, and the
+ * receive fails with all it installed closed.  Then the same through
+ * bus_conn_recv_nb and bus_conn_take_fd.
+ */
+static void
+test_fd_extra(void)
+{
+	struct bus_conn	c;
+	struct bus_msg	out;
+	int		sv[2], rd[3], fd, i, n;
+
+	for (n = 2; n <= 3; n++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
+		    sv) != 0 || send_fds(sv[1], n, rd) != 0) {
+			CHECK(0, "fd extra: setup");
+			return;
+		}
+		bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+		c.handshake_done = 1;
+		if (n == 2) {
+			CHECK(bus_conn_recv_fd(&c, &out, &fd) == 0 &&
+			    fd >= 0 && pipe_eof(rd[1]) && !pipe_eof(rd[0]),
+			    "fd extra: two fds, blocking: the first kept, the "
+			    "second closed");
+			if (fd >= 0)
+				(void)close(fd);
+			CHECK(pipe_eof(rd[0]), "fd extra: the kept one is "
+			    "the caller's to close");
+		} else {
+			CHECK(bus_conn_recv_fd(&c, &out, &fd) == -1 &&
+			    fd == -1 && pipe_eof(rd[0]) && pipe_eof(rd[1]) &&
+			    pipe_eof(rd[2]), "fd extra: three fds, blocking: "
+			    "truncated, refused, none leaked");
+		}
+		for (i = 0; i < n; i++)
+			(void)close(rd[i]);
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+	}
+
+	for (n = 2; n <= 3; n++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
+		    sv) != 0 || send_fds(sv[1], n, rd) != 0) {
+			CHECK(0, "fd extra nb: setup");
+			return;
+		}
+		bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+		c.handshake_done = 1;
+		(void)bus_conn_set_nonblock(&c);
+		if (n == 2) {
+			CHECK(bus_conn_recv_nb(&c, &out) == 0 &&
+			    pipe_eof(rd[1]) && !pipe_eof(rd[0]),
+			    "fd extra: two fds, nb: the first pending, the "
+			    "second closed");
+			fd = bus_conn_take_fd(&c);
+			CHECK(fd >= 0 && !pipe_eof(rd[0]),
+			    "fd extra: nb: the first taken");
+			if (fd >= 0)
+				(void)close(fd);
+		} else {
+			CHECK(bus_conn_recv_nb(&c, &out) == -1 &&
+			    c.recv_fd == -1 && pipe_eof(rd[0]) &&
+			    pipe_eof(rd[1]) && pipe_eof(rd[2]),
+			    "fd extra: three fds, nb: truncated, refused, "
+			    "none leaked");
+		}
+		for (i = 0; i < n; i++)
+			(void)close(rd[i]);
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+	}
+}
+
+/*
+ * A pending fd no handler took goes with a receive that fails: an
+ * SHM_CREATE with its fd, not taken, then a message the compositor
+ * may not receive.
+ */
+static void
+test_fd_pending_on_error(void)
+{
+	struct bus_conn	c;
+	struct bus_msg	out;
+	int		sv[2], rd[1];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    send_fds(sv[1], 1, rd) != 0) {
+		CHECK(0, "fd pending: setup");
+		return;
+	}
+	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+	c.handshake_done = 1;
+	(void)bus_conn_set_nonblock(&c);
+	CHECK(bus_conn_recv_nb(&c, &out) == 0 && c.recv_fd >= 0 &&
+	    !pipe_eof(rd[0]), "fd pending: an SHM_CREATE, its fd pending");
+	(void)raw_send_msg(sv[1], BUS_MSG_KEY, 1);
+	CHECK(bus_conn_recv_nb(&c, &out) == -1 && c.recv_fd == -1 &&
+	    pipe_eof(rd[0]), "fd pending: a failed receive closes it");
+	(void)close(rd[0]);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * bus_conn_close: the pending fd and the keymap go, conn->fd stays, and
+ * a second call does nothing.
+ */
+static void
+test_conn_close(void)
+{
+	struct bus_conn	c;
+	int		pv[2], sv[2];
+
+	if (nb_pipe(pv) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		CHECK(0, "close: setup");
+		return;
+	}
+	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
+	c.recv_fd = pv[1];
+	c.recv_keymap = malloc(16);
+	c.recv_keymap_len = 16;
+	bus_conn_close(&c);
+	CHECK(c.recv_fd == -1 && c.recv_keymap == NULL &&
+	    c.recv_keymap_len == 0 && pipe_eof(pv[0]),
+	    "close: the pending fd closed, the keymap freed");
+	bus_conn_close(&c);
+	CHECK(c.recv_fd == -1 && fcntl(sv[0], F_GETFD) != -1,
+	    "close: twice is safe, and conn->fd is the caller's");
+	(void)close(pv[0]);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/* A HELLO_ACK of minor, endian, status and major, sent by the server. */
+static void
+send_ack(struct bus_conn *srv, uint64_t endian, uint64_t status,
+    uint64_t major, uint64_t minor)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_HELLO_ACK;
+	msg.hdr.len = sizeof(msg.u.hello_ack);
+	msg.u.hello_ack.endian = endian;
+	msg.u.hello_ack.status = status;
+	msg.u.hello_ack.version_major = major;
+	msg.u.hello_ack.version_minor = minor;
+	(void)bus_conn_send(srv, &msg);
+}
+
+/*
+ * The handshake in halves: HELLO sent, the ACK taken from
+ * bus_conn_recv_nb later, the peer's minor recorded -- a minor 1 peer
+ * shows as one, for the caller to refuse.  hello_take refuses anything
+ * but a well-formed ACK of our major.
+ */
+static void
+test_hello_split(void)
+{
+	static const struct {
+		uint64_t	endian, status, major;
+		const char	*what;
+	} bad[] = {
+		{ 0x0807060504030201ULL, 0, BUS_VERSION_MAJOR, "endian" },
+		{ BUS_ENDIAN_MAGIC, 1, BUS_VERSION_MAJOR, "status" },
+		{ BUS_ENDIAN_MAGIC, 0, BUS_VERSION_MAJOR + 1, "major" },
+	};
+	struct bus_conn	cli, srv;
+	struct bus_msg	msg;
+	int		sv[2], rc;
+	size_t		i;
+	char		what[64];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		CHECK(0, "hello split: socketpair");
+		return;
+	}
+	bus_conn_init(&cli, sv[0], BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&srv, sv[1], BUS_ROLE_SESSION);
+	(void)bus_conn_set_nonblock(&cli);
+	CHECK(bus_conn_hello_send(&cli) == 0 && bus_conn_recv(&srv, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_HELLO &&
+	    msg.u.hello.version_minor == BUS_VERSION_MINOR,
+	    "hello split: HELLO sent, our minor in it");
+	CHECK(bus_conn_recv_nb(&cli, &msg) == 1 && !cli.handshake_done,
+	    "hello split: no ACK yet: the client does not wait");
+	send_ack(&srv, BUS_ENDIAN_MAGIC, 0, BUS_VERSION_MAJOR, 1);
+	while ((rc = bus_conn_recv_nb(&cli, &msg)) == 1)
+		continue;
+	CHECK(rc == 0 && bus_conn_hello_take(&cli, &msg) == 0 &&
+	    cli.handshake_done && cli.peer_minor == 1 &&
+	    cli.peer_major == BUS_VERSION_MAJOR,
+	    "hello split: the ACK taken from recv_nb, a minor 1 peer seen");
+	CHECK(bus_conn_hello_take(&cli, &msg) == 0,
+	    "hello split: take is a check, not a receive");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_HELLO_ACK;
+		msg.u.hello_ack.endian = bad[i].endian;
+		msg.u.hello_ack.status = bad[i].status;
+		msg.u.hello_ack.version_major = bad[i].major;
+		bus_conn_init(&cli, -1, BUS_ROLE_COMPOSITOR);
+		(void)snprintf(what, sizeof(what), "hello split: a bad %s "
+		    "refused", bad[i].what);
+		CHECK(bus_conn_hello_take(&cli, &msg) == -1 &&
+		    !cli.handshake_done, what);
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PONG;
+	bus_conn_init(&cli, -1, BUS_ROLE_COMPOSITOR);
+	CHECK(bus_conn_hello_take(&cli, &msg) == -1 && !cli.handshake_done,
+	    "hello split: another type is no ACK");
+}
+
 /*
  * Verify SHM_CREATE direction: session → compositor.
  * Compositor cannot send it; session cannot receive it.
@@ -1690,6 +1983,10 @@ main(void)
 	test_recv_fd_no_fd();
 	test_recv_fd_direction_closes_fd();
 	test_shm_direction();
+	test_fd_extra();
+	test_fd_pending_on_error();
+	test_conn_close();
+	test_hello_split();
 
 	/*
 	 * The bus over a byte stream: a pty, the host's nearest thing

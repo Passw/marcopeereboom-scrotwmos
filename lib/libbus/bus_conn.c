@@ -336,37 +336,34 @@ bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg)
 }
 
 int
-bus_conn_handshake_client(struct bus_conn *conn)
+bus_conn_hello_send(struct bus_conn *conn)
 {
 	struct bus_msg	msg;
 
-	/* Send HELLO. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_HELLO;
 	msg.hdr.len = sizeof(msg.u.hello);
 	msg.u.hello.endian = BUS_ENDIAN_MAGIC;
 	msg.u.hello.version_major = BUS_VERSION_MAJOR;
 	msg.u.hello.version_minor = BUS_VERSION_MINOR;
+	return (bus_conn_send(conn, &msg));
+}
 
-	if (bus_conn_send(conn, &msg) != 0)
-		return (-1);
-
-	/* Wait for HELLO_ACK. */
-	if (bus_conn_recv(conn, &msg) != 0)
-		return (-1);
-
-	if (msg.hdr.type != BUS_MSG_HELLO_ACK)
+int
+bus_conn_hello_take(struct bus_conn *conn, const struct bus_msg *msg)
+{
+	if (msg->hdr.type != BUS_MSG_HELLO_ACK)
 		return (-1);
 
 	/* Check endian FIRST — status field is garbage if byte-swapped. */
-	if (msg.u.hello_ack.endian != BUS_ENDIAN_MAGIC)
+	if (msg->u.hello_ack.endian != BUS_ENDIAN_MAGIC)
 		return (-1);
 
-	if (msg.u.hello_ack.status != 0)
+	if (msg->u.hello_ack.status != 0)
 		return (-1);
 
-	conn->peer_major = msg.u.hello_ack.version_major;
-	conn->peer_minor = msg.u.hello_ack.version_minor;
+	conn->peer_major = msg->u.hello_ack.version_major;
+	conn->peer_minor = msg->u.hello_ack.version_minor;
 
 	/* Major version must match. */
 	if (conn->peer_major != BUS_VERSION_MAJOR)
@@ -375,6 +372,16 @@ bus_conn_handshake_client(struct bus_conn *conn)
 	conn->handshake_done = 1;
 
 	return (0);
+}
+
+int
+bus_conn_handshake_client(struct bus_conn *conn)
+{
+	struct bus_msg	msg;
+
+	if (bus_conn_hello_send(conn) != 0 || bus_conn_recv(conn, &msg) != 0)
+		return (-1);
+	return (bus_conn_hello_take(conn, &msg));
 }
 
 int
@@ -544,6 +551,35 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 	return (0);
 }
 
+/*
+ * The first descriptor SCM_RIGHTS brought, or -1.  Every other one the
+ * kernel installed -- a second in the same message (the buffer's
+ * alignment has room for two), or what fit before a truncation -- is
+ * closed here, so none leaks.
+ */
+static int
+cmsg_take(struct msghdr *mh)
+{
+	struct cmsghdr	*cp;
+	size_t		 i, n;
+	int		 fd, keep = -1;
+
+	for (cp = CMSG_FIRSTHDR(mh); cp != NULL; cp = CMSG_NXTHDR(mh, cp)) {
+		n = cp->cmsg_level == SOL_SOCKET &&
+		    cp->cmsg_type == SCM_RIGHTS && cp->cmsg_len >= CMSG_LEN(0) ?
+		    (cp->cmsg_len - CMSG_LEN(0)) / sizeof(int) : 0;
+		for (i = 0; i < n; i++) {
+			memcpy(&fd, CMSG_DATA(cp) + i * sizeof(int),
+			    sizeof(fd));
+			if (keep < 0)
+				keep = fd;
+			else
+				(void)close(fd);
+		}
+	}
+	return (keep);
+}
+
 int
 bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 {
@@ -553,7 +589,6 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 		struct cmsghdr	align;
 		uint8_t		buf[CMSG_SPACE(sizeof(int))];
 	} cmsg_buf;
-	struct cmsghdr	*cp;
 	ssize_t		n;
 
 	*fd = -1;
@@ -585,20 +620,14 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	}
 
 	/*
-	 * If the kernel truncated ancillary data, extra fds were
-	 * received but not delivered to us — they leak.  Reject.
+	 * Take the fd at once -- it must be closed on any failure -- and
+	 * refuse a message whose ancillary data the kernel truncated: more
+	 * came than one fd.
 	 */
-	if (!conn->stream && (mh.msg_flags & MSG_CTRUNC))
-		return (-1);
-
-	/* Extract fd immediately — must close on any failure. */
-	for (cp = conn->stream ? NULL : CMSG_FIRSTHDR(&mh); cp != NULL;
-	    cp = CMSG_NXTHDR(&mh, cp)) {
-		if (cp->cmsg_level == SOL_SOCKET &&
-		    cp->cmsg_type == SCM_RIGHTS) {
-			memcpy(fd, CMSG_DATA(cp), sizeof(int));
-			break;
-		}
+	if (!conn->stream) {
+		*fd = cmsg_take(&mh);
+		if (mh.msg_flags & MSG_CTRUNC)
+			goto fail;
 	}
 
 	/* Complete partial header read. */
@@ -698,8 +727,8 @@ keymap_reset(struct bus_conn *conn)
  *
  * Returns 0 (message ready), 1 (incomplete), -1 (error).
  */
-int
-bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
+static int
+recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 {
 	struct bus_hdr	*hdr;
 	uint8_t		*buf;
@@ -723,7 +752,7 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 	if (!conn->recv_have_hdr) {
 		struct msghdr	 mh;
 		struct iovec	 iov;
-		struct cmsghdr	*cp;
+		int		 nfd;
 		union {
 			struct cmsghdr	align;
 			uint8_t		buf[CMSG_SPACE(sizeof(int))];
@@ -753,24 +782,20 @@ bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 		if (n == 0)
 			return (-1);	/* EOF */
 
-		/* Truncated control data — matches bus_conn_recv_fd. */
-		if (!conn->stream && (mh.msg_flags & MSG_CTRUNC))
-			return (-1);
-
-		for (cp = conn->stream ? NULL : CMSG_FIRSTHDR(&mh);
-		    cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
-			if (cp->cmsg_level == SOL_SOCKET &&
-			    cp->cmsg_type == SCM_RIGHTS) {
-				int	nfd;
-
-				memcpy(&nfd, CMSG_DATA(cp), sizeof(nfd));
-				/* One pending fd at a time; a handler
-				 * that never took the previous one
-				 * forfeits it. */
+		/*
+		 * One pending fd at a time; a handler that never took the
+		 * previous one forfeits it.  Truncated control data fails
+		 * the receive, as in bus_conn_recv_fd, and the fd goes with
+		 * it (bus_conn_recv_nb).
+		 */
+		if (!conn->stream) {
+			if ((nfd = cmsg_take(&mh)) >= 0) {
 				if (conn->recv_fd >= 0)
-					close(conn->recv_fd);
+					(void)close(conn->recv_fd);
 				conn->recv_fd = nfd;
 			}
+			if (mh.msg_flags & MSG_CTRUNC)
+				return (-1);
 		}
 
 		conn->recv_off += (size_t)n;
@@ -911,6 +936,29 @@ complete:
 reject:
 	keymap_reset(conn);
 	return (-1);
+}
+
+/*
+ * A receive that failed ends the connection, and nothing it held --
+ * a pending fd, a keymap -- outlives it here.
+ */
+int
+bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg)
+{
+	int	rc;
+
+	if ((rc = recv_nb(conn, msg)) == -1)
+		bus_conn_close(conn);
+	return (rc);
+}
+
+void
+bus_conn_close(struct bus_conn *conn)
+{
+	if (conn->recv_fd >= 0)
+		(void)close(conn->recv_fd);
+	conn->recv_fd = -1;
+	keymap_reset(conn);
 }
 
 int

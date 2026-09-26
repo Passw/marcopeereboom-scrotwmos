@@ -686,7 +686,10 @@ test_validate_surface_create(void)
 
 #define IP(a, b, c, d)	((uint64_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
-/* A NET_PORT_ADD of tag and addr; the validator's answer. */
+/*
+ * A NET_PORT_ADD of tag and addr, bound by the wire's own maximum; the
+ * validator's answer.  The switch's smaller bound has rows of its own.
+ */
 static int
 port_add(uint64_t tag, uint64_t addr)
 {
@@ -694,16 +697,25 @@ port_add(uint64_t tag, uint64_t addr)
 
 	pa.tag = tag;
 	pa.addr = addr;
-	return (bus_msg_validate_net_port_add(&pa));
+	return (bus_msg_validate_net_port_add(&pa, BUS_NET_TAG_MAX));
 }
 
 static int
-port_del(uint64_t tag)
+port_del(uint64_t tag, uint64_t maxtag)
 {
 	struct bus_net_port_del	pd;
 
 	pd.tag = tag;
-	return (bus_msg_validate_net_port_del(&pd));
+	return (bus_msg_validate_net_port_del(&pd, maxtag));
+}
+
+static int
+port_dropped(uint64_t tag, uint64_t maxtag)
+{
+	struct bus_net_port_dropped	pd;
+
+	pd.tag = tag;
+	return (bus_msg_validate_net_port_dropped(&pd, maxtag));
 }
 
 static void
@@ -716,14 +728,20 @@ test_net_port_records(void)
 	    2 * sizeof(uint64_t) && valid == 1,
 	    "net port: ADD is two fields, tag and addr");
 	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_DEL, NULL) ==
-	    sizeof(uint64_t), "net port: DEL is one field");
+	    sizeof(uint64_t) && bus_msg_payload_len(BUS_MSG_NET_PORT_DROPPED,
+	    NULL) == sizeof(uint64_t), "net port: DEL and DROPPED, one field");
 	CHECK(strcmp(bus_msg_type_name(BUS_MSG_NET_PORT_ADD),
 	    "NET_PORT_ADD") == 0 && strcmp(bus_msg_type_name(
-	    BUS_MSG_NET_PORT_DEL), "NET_PORT_DEL") == 0,
-	    "net port: the names");
+	    BUS_MSG_NET_PORT_DEL), "NET_PORT_DEL") == 0 &&
+	    strcmp(bus_msg_type_name(BUS_MSG_NET_PORT_DROPPED),
+	    "NET_PORT_DROPPED") == 0, "net port: the names");
 	CHECK(bus_msg_direction(BUS_MSG_NET_PORT_ADD) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_NET_PORT_DEL) == BUS_DIR_TO_SESSION,
-	    "net port: compositor to session, both");
+	    "net port: ADD and DEL, compositor to session");
+	CHECK(bus_msg_direction(BUS_MSG_NET_PORT_DROPPED) ==
+	    BUS_DIR_TO_COMPOSITOR, "net port: DROPPED, session to compositor");
+	CHECK(BUS_VERSION_MINOR >= 2,
+	    "net port: DROPPED is minor 2, and the minor says so");
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.type = BUS_MSG_NET_PORT_ADD;
 	hdr.len = 2 * sizeof(uint64_t);
@@ -738,7 +756,8 @@ test_net_port_records(void)
 	    "net port: 100.64.0.2, the block's first client");
 	CHECK(port_add(1, IP(100, 127, 255, 254)) == 0,
 	    "net port: 100.127.255.254, its last");
-	CHECK(bus_msg_validate_net_port_add(NULL) == -1, "net port: NULL");
+	CHECK(bus_msg_validate_net_port_add(NULL, BUS_NET_TAG_MAX) == -1,
+	    "net port: NULL");
 
 	CHECK(port_add(0, IP(100, 64, 0, 2)) == -1, "net port: tag 0");
 	CHECK(port_add(BUS_NET_TAG_MIN, IP(100, 64, 0, 2)) == 0 &&
@@ -772,12 +791,43 @@ test_net_port_records(void)
 	CHECK(port_add(7, IP(100, 64, 0, 2) | 1ULL << 63) == -1,
 	    "net port: and with bit 63 set");
 
-	CHECK(port_del(BUS_NET_TAG_MIN) == 0 && port_del(BUS_NET_TAG_MAX) == 0,
+	CHECK(port_del(BUS_NET_TAG_MIN, BUS_NET_TAG_MAX) == 0 &&
+	    port_del(BUS_NET_TAG_MAX, BUS_NET_TAG_MAX) == 0,
 	    "net port: DEL tags 1 and 4094");
-	CHECK(port_del(0) == -1, "net port: DEL tag 0");
-	CHECK(port_del(BUS_NET_TAG_MAX + 1) == -1, "net port: DEL tag 4095");
-	CHECK(bus_msg_validate_net_port_del(NULL) == -1,
+	CHECK(port_del(0, BUS_NET_TAG_MAX) == -1, "net port: DEL tag 0");
+	CHECK(port_del(BUS_NET_TAG_MAX + 1, BUS_NET_TAG_MAX) == -1,
+	    "net port: DEL tag 4095");
+	CHECK(bus_msg_validate_net_port_del(NULL, BUS_NET_TAG_MAX) == -1,
 	    "net port: DEL NULL");
+
+	/*
+	 * The switch's bound, the caller's: 32 ports take tags 1..32, and
+	 * the wire's 4094 is past them.  A bound past the wire's own passes
+	 * nothing.
+	 */
+	{
+		struct bus_net_port_add	pa;
+
+		pa.tag = 33;
+		pa.addr = IP(100, 64, 0, 134);
+		CHECK(bus_msg_validate_net_port_add(&pa, 32) == -1 &&
+		    (pa.tag = 32, bus_msg_validate_net_port_add(&pa, 32)) == 0,
+		    "net port: ADD, bound 32: tag 33 refused, 32 taken");
+	}
+	CHECK(port_del(32, 32) == 0 && port_del(33, 32) == -1 &&
+	    port_del(1, 32) == 0 && port_del(0, 32) == -1,
+	    "net port: DEL, bound 32: 1 and 32 taken, 0 and 33 refused");
+	CHECK(port_del(1, BUS_NET_TAG_MAX + 1) == -1 &&
+	    port_add(1, IP(100, 64, 0, 2)) == 0,
+	    "net port: a bound past the wire's own passes nothing");
+	CHECK(port_dropped(1, 32) == 0 && port_dropped(32, 32) == 0,
+	    "net port: DROPPED tags 1 and 32");
+	CHECK(port_dropped(0, 32) == -1 && port_dropped(33, 32) == -1 &&
+	    port_dropped(1ULL << 32 | 1, 32) == -1 &&
+	    port_dropped(UINT64_MAX, 32) == -1,
+	    "net port: DROPPED tags 0, 33, a high bit, UINT64_MAX refused");
+	CHECK(bus_msg_validate_net_port_dropped(NULL, 32) == -1,
+	    "net port: DROPPED NULL");
 }
 
 static void

@@ -122,9 +122,17 @@ int		bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg);
 
 /*
  * Client-side handshake: send HELLO, wait for HELLO_ACK.
- * Returns 0 on success, -1 on error or version mismatch.
+ * Returns 0 on success, -1 on error or version mismatch.  Its two
+ * halves, for a client that cannot wait: bus_conn_hello_send sends the
+ * HELLO; bus_conn_hello_take checks a message received later (by
+ * bus_conn_recv_nb, say) as the HELLO_ACK -- the type, the endian, the
+ * status, the major -- records the peer's version and marks the
+ * handshake done.  Each 0 or -1.
  */
 int		bus_conn_handshake_client(struct bus_conn *conn);
+int		bus_conn_hello_send(struct bus_conn *conn);
+int		bus_conn_hello_take(struct bus_conn *conn,
+		    const struct bus_msg *msg);
 
 /*
  * Server-side handshake: wait for HELLO, send HELLO_ACK.
@@ -165,8 +173,9 @@ int		bus_conn_send_fd(struct bus_conn *conn,
 /*
  * Receive a message, extracting any ancillary file descriptor.
  * On success, *fd is the received fd (>= 0) or -1 if none was
- * attached.  The received fd has FD_CLOEXEC set.
- * On error, *fd is -1 and any received fd is closed.
+ * attached.  The received fd has FD_CLOEXEC set.  Every fd past the
+ * first is closed, and a message whose ancillary data was truncated
+ * fails.  On error, *fd is -1 and any received fd is closed.
  *
  * Uses readn() internally for partial header/payload reads, so this
  * function is for BLOCKING fds only.  The EAGAIN return (1) applies
@@ -185,9 +194,18 @@ int		bus_conn_recv_fd(struct bus_conn *conn,
  * Take ownership of the SCM_RIGHTS fd captured with the message just
  * returned by bus_conn_recv_nb().  Returns the fd (caller closes) or
  * -1 if the message carried none.  An untaken fd is closed when the
- * next fd-bearing message arrives.
+ * next fd-bearing message arrives, when a receive fails, or by
+ * bus_conn_close.  A message with more than one fd keeps the first and
+ * closes the rest; one whose ancillary data was truncated fails.
  */
 int		bus_conn_take_fd(struct bus_conn *conn);
+
+/*
+ * Close what the connection holds that its caller did not take -- the
+ * pending fd, the keymap.  Not conn->fd, which is the caller's.  Safe to
+ * call again.
+ */
+void		bus_conn_close(struct bus_conn *conn);
 
 /*
  * Send a KEYMAP message carrying the keymap text in-band.  size is the
@@ -217,7 +235,8 @@ char		*bus_conn_take_keymap(struct bus_conn *conn, size_t *len);
  *
  * On return 0, the internal buffer is reset for the next message.
  * On return 1, partial state is preserved across calls.
- * On return -1, the connection should be closed.
+ * On return -1, the connection should be closed; what it held is
+ * already closed (bus_conn_close).
  */
 int		bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg);
 

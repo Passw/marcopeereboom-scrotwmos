@@ -1750,13 +1750,8 @@ bus_session_destroy(struct bus_session *bs)
 	if (bs->bus_fd >= 0)
 		close(bs->bus_fd);
 
-	/* Drain any SCM_RIGHTS fd captured but never taken. */
-	{
-		int	fd = bus_conn_take_fd(&bs->conn);
-
-		if (fd >= 0)
-			close(fd);
-	}
+	/* Whatever the connection captured and no handler took. */
+	bus_conn_close(&bs->conn);
 
 	if (bs->sent_keymap != NULL)
 		xkb_keymap_unref(bs->sent_keymap);

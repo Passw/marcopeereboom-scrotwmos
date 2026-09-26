@@ -3078,6 +3078,7 @@ main(int argc, char *argv[])
 
 	shm_cleanup();
 
+	bus_conn_close(&bus);
 	if (bus_fd >= 0)
 		close(bus_fd);
 
