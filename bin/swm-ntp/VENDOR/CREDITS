@@ -1,0 +1,55 @@
+Borrowed time -- with thanks to OpenBSD
+=======================================
+
+swm-ntp's NTP is not ours.  It is OpenBSD's ntpd (OpenNTPD) and the imsg
+it speaks between its processes, vendored byte for byte, with no local
+modification, from the OpenBSD source tree at revision
+
+    95b535d85a6b923ad575e40dad4be2ace5088530 (2026-09-27)
+
+of usr.sbin/ntpd, lib/libutil and sys/sys.  We are deeply grateful to
+OpenBSD and to the developers named below: a small, careful, privilege-
+separated NTP client is exactly what a net VM wants between its clock
+and a network it does not trust, and being able to stand on it instead
+of writing our own is a gift.  Every file keeps its copyright header and
+$OpenBSD$ tag unchanged.  Please keep them intact when updating these
+files, and keep this file in step: the revision, the list below, and
+the one fact that every file is unmodified.
+
+What is ours sits beside this directory, never in it: ../compat (the
+headers OpenBSD's libc has and Linux lacks), ../compat.c (the libc
+calls, the stubs for what swm-ntp does not run -- the control socket,
+listeners, sensors, TLS constraints -- and parse_config), ../pledge.c
+(pledge as seccomp), ../swm_ntp.c and ../main.c.  ntpd.c's main is
+renamed ntpd_main at compile time (-Dmain=ntpd_main), and five calls
+are ours by the linker's --wrap: getpwnam, getservbyname, endservent,
+settimeofday and imsg_compose (../Makefile says why).
+
+Files and their authors
+-----------------------
+
+usr.sbin/ntpd -- ISC license (each file's header):
+
+client.c      1.121   Henning Brauer, Alexander Guy
+config.c      1.33    Henning Brauer
+log.c         1.19    Henning Brauer
+log.h         1.6     Henning Brauer
+ntp.c         1.187   Henning Brauer, Alexander Guy
+ntp.h         1.15    Henning Brauer, Alexander Guy
+ntp_dns.c     1.39    Henning Brauer
+ntp_msg.c     1.22    Henning Brauer, Alexander Guy
+ntpd.c        1.149   Henning Brauer, Mike Miller
+ntpd.h        1.156   Henning Brauer, Mike Miller
+util.c        1.31    Alexander Guy
+
+lib/libutil -- ISC license:
+
+imsg.c        1.44    Claudio Jeker, Henning Brauer
+imsg-buffer.c 1.42    Claudio Jeker, Henning Brauer
+imsg.h        1.25    Claudio Jeker, Pierre-Yves Ritschard, Reyk Floeter,
+                      Henning Brauer
+
+sys/sys -- BSD license, 3-clause (the file's header), The Regents of the
+University of California:
+
+sys/queue.h   1.47
