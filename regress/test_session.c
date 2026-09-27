@@ -1625,7 +1625,7 @@ test_net_open_switch(void)
 	struct session_config	cfg;
 	struct net_switch	sw;
 	struct net_tap		nt;
-	char			errbuf[256], want[64];
+	char			errbuf[256], want[80];
 	unsigned char		frame[60], got[128];
 	size_t			i;
 	int			fd, port;
@@ -1710,13 +1710,16 @@ test_net_open_switch(void)
 	/* The plan is the tag's, not the uid's: the net VM plans the same. */
 	ASSERT(net_tap_plan(7, &nt) == 0, "net open: the plan");
 	(void)snprintf(want, sizeof(want),
-	    "%u.%u.%u.%u::%u.%u.%u.%u:255.255.255.252:::off",
+	    "%u.%u.%u.%u::%u.%u.%u.%u:255.255.255.252:::off:%u.%u.%u.%u",
 	    nt.guest_addr >> 24, (nt.guest_addr >> 16) & 0xff,
 	    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff,
 	    nt.host_addr >> 24, (nt.host_addr >> 16) & 0xff,
+	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff,
+	    nt.host_addr >> 24, (nt.host_addr >> 16) & 0xff,
 	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff);
 	ASSERT(strcmp(cfg.net_ip, want) == 0,
-	    "net open: the ip= is the plan for the port's tag");
+	    "net open: the ip= is the plan for the port's tag, dns0 its "
+	    "gateway");
 	memset(frame, 0xa5, sizeof(frame));
 	ASSERT(write(cfg.net_fd, frame, sizeof(frame)) ==
 	    (ssize_t)sizeof(frame) && recv(cfg.net_port, got, sizeof(got),
@@ -1874,6 +1877,18 @@ test_bus_argv(void)
 	    "bus argv: the trunk's uplink: -L <fd> after -T");
 	ASSERT(session_bus_fds(&cfg, keep) == 6 && keep[4] == 13 &&
 	    keep[5] == 15, "bus fds: the trunk keeps its uplink, last");
+
+	/* Its clients' resolver, net_dns: -D after -L, the address. */
+	cfg.net_dns = 0x09090909U;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[15], "-L") == 0 && strcmp(argv[17], "-D") == 0 &&
+	    strcmp(argv[18], "9.9.9.9") == 0 && argv[19] == NULL,
+	    "bus argv: the trunk's resolver: -D <address> after -L");
+	cfg.net_uplink = 0;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    argv[15] == NULL, "bus argv: no uplink, no -D either");
+	cfg.net_uplink = 15;
+	cfg.net_dns = 0;
 
 	/* Every kept descriptor at once is the most the keep set holds. */
 	cfg.share = 1;

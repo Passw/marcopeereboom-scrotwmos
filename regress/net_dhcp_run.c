@@ -29,6 +29,7 @@
 #define _GNU_SOURCE
 
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_dns.h"
 
 #include <arpa/inet.h>
 
@@ -82,6 +83,27 @@ sandbox(pid_t pid)
 	printf("run: engine uid %s seccomp %s nonewprivs %s netns %s\n",
 	    uid, sc, nnp, na > 0 && nb > 0 && strcmp(a, b) != 0 ? "own" :
 	    "shared");
+}
+
+/*
+ * The resolver the net VM's PID 1 would send its clients to, from this
+ * lease alone (net_dns_want, no net_dns): its address, or none, and the
+ * address it refused on the way.
+ */
+static void
+say_dns(const struct net_dhcp *nd)
+{
+	struct in_addr	in;
+	uint32_t	want, refused;
+	char		a[INET_ADDRSTRLEN], r[INET_ADDRSTRLEN];
+
+	want = net_dns_want(0, nd, &refused);
+	in.s_addr = htonl(refused);
+	(void)inet_ntop(AF_INET, &in, r, sizeof(r));
+	in.s_addr = htonl(want);
+	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+	printf("run: dns %s refused %s\n", want != 0 ? a : "none",
+	    refused != 0 ? r : "none");
 }
 
 static long long
@@ -142,8 +164,11 @@ main(int argc, char *argv[])
 			    __builtin_popcount(ntohl(nd.lease.mask)), r,
 			    (unsigned)nd.lease.ndns);
 			last = nd.lease;
-		} else if (!nd.bound && was)
+			say_dns(&nd);
+		} else if (!nd.bound && was) {
 			printf("run: lost\n");
+			say_dns(&nd);
+		}
 		was = nd.bound;
 	}
 	if (nd.fd >= 0)

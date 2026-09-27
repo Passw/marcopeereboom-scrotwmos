@@ -21,8 +21,19 @@
  *   net_udp recv <port>            bind, say "ready", and wait up to 2s
  *                                  for a datagram; exit 0 if one
  *                                  arrives, 1 on timeout.
- *   net_udp spoof <src> <dst> <port>  send one datagram with a forged
- *                                  IPv4 source (needs CAP_NET_RAW).
+ *   net_udp recvat <addr> <port>   the same, bound to addr alone.
+ *   net_udp echoat <addr> <port>   the same, and the datagram sent back
+ *                                  whence it came.
+ *   net_udp ask <dst> <port>       one datagram on a socket connected to
+ *                                  dst:port; 0 when an answer comes back
+ *                                  from there within 2s.
+ *   net_udp listenat <addr> <port> say "ready"; 0 when a TCP connection
+ *                                  is accepted within 2s.
+ *   net_udp connect <dst> <port>   0 when a TCP connection is made
+ *                                  within 2s.
+ *   net_udp spoof <src> <dst> <port> [<sport>]  send one datagram with a
+ *                                  forged IPv4 source, from sport (4444)
+ *                                  (needs CAP_NET_RAW).
  *   net_udp icmp <type> <dst>      send one ICMP message of type, the
  *                                  test's mark in its payload, with no
  *                                  request before it (needs CAP_NET_RAW).
@@ -136,36 +147,138 @@ do_icmprecv(const char *type)
 	return (1);
 }
 
+/* A socket of type bound to addr (NULL: any) and port; -1 on failure. */
 static int
-do_recv(const char *port)
+bound(int type, const char *addr, const char *port)
 {
 	struct sockaddr_in	sin;
-	struct pollfd		pfd;
-	char			buf[64];
-	int			s;
+	int			s, one = 1;
 
-	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (s == -1)
-		return (2);
+	if ((s = socket(AF_INET, type | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	(void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
-	sin.sin_addr.s_addr = htonl(INADDR_ANY);
+	sin.sin_addr.s_addr = addr != NULL ? inet_addr(addr) :
+	    htonl(INADDR_ANY);
 	sin.sin_port = htons((uint16_t)atoi(port));
-	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0)
-		return (2);
-	ready();
-	pfd.fd = s;
+	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+		(void)close(s);
+		return (-1);
+	}
+	return (s);
+}
+
+/* Whether fd is readable within 2 s. */
+static int
+readable(int fd)
+{
+	struct pollfd	pfd;
+
+	pfd.fd = fd;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	if (poll(&pfd, 1, 2000) <= 0)
+	return (poll(&pfd, 1, 2000) > 0);
+}
+
+/*
+ * A datagram to addr (NULL: any):port within 2 s: 0, or 1.  With echo,
+ * it is sent back whence it came.
+ */
+static int
+do_recv(const char *addr, const char *port, int echo)
+{
+	struct sockaddr_in	from;
+	socklen_t		flen = sizeof(from);
+	char			buf[64];
+	ssize_t			n;
+	int			s;
+
+	if ((s = bound(SOCK_DGRAM, addr, port)) == -1)
+		return (2);
+	ready();
+	if (!readable(s))
 		return (1);			/* timeout: nothing arrived */
-	if (recv(s, buf, sizeof(buf), 0) < 0)
+	if ((n = recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&from,
+	    &flen)) < 0)
 		return (1);
+	if (echo && sendto(s, buf, (size_t)n, 0, (struct sockaddr *)&from,
+	    flen) != n)
+		return (2);
 	return (0);				/* a datagram arrived */
 }
 
+/*
+ * A question to dst:port on a connected socket, and an answer within 2 s
+ * -- from dst:port alone, which the kernel holds a connected socket to:
+ * 0, or 1.
+ */
 static int
-do_spoof(const char *src, const char *dst, const char *port)
+do_ask(const char *dst, const char *port)
+{
+	struct sockaddr_in	d;
+	char			buf[64];
+	int			s;
+
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (2);
+	memset(&d, 0, sizeof(d));
+	d.sin_family = AF_INET;
+	d.sin_addr.s_addr = inet_addr(dst);
+	d.sin_port = htons((uint16_t)atoi(port));
+	if (connect(s, (struct sockaddr *)&d, sizeof(d)) != 0 ||
+	    send(s, "q", 1, 0) != 1)
+		return (2);
+	if (!readable(s) || recv(s, buf, sizeof(buf), 0) <= 0)
+		return (1);
+	return (0);
+}
+
+/* A TCP connection accepted at addr:port within 2 s: 0, or 1. */
+static int
+do_listen(const char *addr, const char *port)
+{
+	int	s, c;
+
+	if ((s = bound(SOCK_STREAM, addr, port)) == -1 || listen(s, 1) != 0)
+		return (2);
+	ready();
+	if (!readable(s) || (c = accept(s, NULL, NULL)) == -1)
+		return (1);
+	(void)close(c);
+	return (0);
+}
+
+/* A TCP connection made to dst:port within 2 s: 0, or 1. */
+static int
+do_connect(const char *dst, const char *port)
+{
+	struct sockaddr_in	d;
+	struct pollfd		pfd;
+	socklen_t		len = sizeof(int);
+	int			s, e = 0;
+
+	if ((s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK |
+	    SOCK_CLOEXEC, 0)) == -1)
+		return (2);
+	memset(&d, 0, sizeof(d));
+	d.sin_family = AF_INET;
+	d.sin_addr.s_addr = inet_addr(dst);
+	d.sin_port = htons((uint16_t)atoi(port));
+	if (connect(s, (struct sockaddr *)&d, sizeof(d)) == 0)
+		return (0);
+	pfd.fd = s;
+	pfd.events = POLLOUT;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 2000) <= 0 ||
+	    getsockopt(s, SOL_SOCKET, SO_ERROR, &e, &len) != 0 || e != 0)
+		return (1);
+	return (0);
+}
+
+static int
+do_spoof(const char *src, const char *dst, const char *port,
+    const char *sport)
 {
 	uint8_t			pkt[sizeof(struct iphdr) +
 				    sizeof(struct udphdr)];
@@ -187,7 +300,7 @@ do_spoof(const char *src, const char *dst, const char *port)
 	ip->protocol = IPPROTO_UDP;
 	ip->saddr = inet_addr(src);
 	ip->daddr = inet_addr(dst);
-	u->source = htons(4444);
+	u->source = htons((uint16_t)atoi(sport));
 	u->dest = htons((uint16_t)atoi(port));
 	u->len = htons(sizeof(*u));
 	memset(&d, 0, sizeof(d));
@@ -203,9 +316,21 @@ int
 main(int argc, char **argv)
 {
 	if (argc == 3 && strcmp(argv[1], "recv") == 0)
-		return (do_recv(argv[2]));
+		return (do_recv(NULL, argv[2], 0));
+	if (argc == 4 && strcmp(argv[1], "recvat") == 0)
+		return (do_recv(argv[2], argv[3], 0));
+	if (argc == 4 && strcmp(argv[1], "echoat") == 0)
+		return (do_recv(argv[2], argv[3], 1));
+	if (argc == 4 && strcmp(argv[1], "ask") == 0)
+		return (do_ask(argv[2], argv[3]));
+	if (argc == 4 && strcmp(argv[1], "listenat") == 0)
+		return (do_listen(argv[2], argv[3]));
+	if (argc == 4 && strcmp(argv[1], "connect") == 0)
+		return (do_connect(argv[2], argv[3]));
 	if (argc == 5 && strcmp(argv[1], "spoof") == 0)
-		return (do_spoof(argv[2], argv[3], argv[4]));
+		return (do_spoof(argv[2], argv[3], argv[4], "4444"));
+	if (argc == 6 && strcmp(argv[1], "spoof") == 0)
+		return (do_spoof(argv[2], argv[3], argv[4], argv[5]));
 	if (argc == 4 && strcmp(argv[1], "icmp") == 0)
 		return (do_icmp(argv[2], argv[3]));
 	if (argc == 3 && strcmp(argv[1], "icmprecv") == 0)

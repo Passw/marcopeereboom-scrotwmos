@@ -28,6 +28,8 @@
 #include "lib/libsession/net_switch.h"
 #include "lib/libdigest/sha256.h"
 
+#include <arpa/inet.h>
+
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1790,6 +1792,25 @@ session_vm_files_close(struct session_config *cfg)
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = 0;
 }
 
+int
+net_ip_format(const struct net_tap *nt, int dns, char *buf, size_t len)
+{
+	struct in_addr	in;
+	char		guest[INET_ADDRSTRLEN], gw[INET_ADDRSTRLEN];
+	char		mask[INET_ADDRSTRLEN];
+	int		n;
+
+	in.s_addr = htonl(nt->guest_addr);
+	(void)inet_ntop(AF_INET, &in, guest, sizeof(guest));
+	in.s_addr = htonl(nt->host_addr);
+	(void)inet_ntop(AF_INET, &in, gw, sizeof(gw));
+	in.s_addr = htonl(nt->netmask);
+	(void)inet_ntop(AF_INET, &in, mask, sizeof(mask));
+	n = snprintf(buf, len, "%s::%s:%s:::off%s%s", guest, gw, mask,
+	    dns ? ":" : "", dns ? gw : "");
+	return (n < 0 || (size_t)n >= len ? -1 : 0);
+}
+
 /* A switch guest's plan index, its tag, never meets a nat guest's uid. */
 _Static_assert(BUS_NET_TAG_MAX < SESSION_UID_FLOOR,
     "switch tags and nat uids index the block apart");
@@ -1798,6 +1819,7 @@ int
 session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct net_tap	nt;
+	char		ip[sizeof(cfg->net_ip)];
 	int		sv[2];
 
 	cfg->net_fd = 0;
@@ -1848,6 +1870,16 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    (unsigned)cfg->session_uid);
 		return (-1);
 	}
+	/*
+	 * Its ip= value, made before anything is opened and set once all
+	 * is; a switch client's resolver is its gateway, which the net VM
+	 * sends on.
+	 */
+	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH, ip,
+	    sizeof(ip)) != 0) {
+		snprintf(errbuf, errlen, "net: the ip= value does not fit");
+		return (-1);
+	}
 	if (cfg->net == SESSION_NET_SWITCH) {
 		/*
 		 * A port: no tap, no forwarding, no NAT here -- the net VM
@@ -1882,19 +1914,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		}
 		cfg->net_fd = nt.fd;
 	}
-	/*
-	 * The guest's static network as the kernel's ip= value:
-	 * client::gw:netmask:::off -- an empty device field lets the kernel's
-	 * IP autoconfig apply it to the guest's one NIC at boot.
-	 */
-	(void)snprintf(cfg->net_ip, sizeof(cfg->net_ip),
-	    "%u.%u.%u.%u::%u.%u.%u.%u:%u.%u.%u.%u:::off",
-	    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
-	    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff,
-	    (nt.host_addr >> 24) & 0xff, (nt.host_addr >> 16) & 0xff,
-	    (nt.host_addr >> 8) & 0xff, nt.host_addr & 0xff,
-	    (nt.netmask >> 24) & 0xff, (nt.netmask >> 16) & 0xff,
-	    (nt.netmask >> 8) & 0xff, nt.netmask & 0xff);
+	memcpy(cfg->net_ip, ip, sizeof(cfg->net_ip));
 	if (cfg->net == SESSION_NET_SWITCH)
 		warnx("session %s: net port tag %u, guest %u.%u.%u.%u",
 		    cfg->name != NULL ? cfg->name : "-", (unsigned)cfg->net_tag,
@@ -2178,8 +2198,8 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * At most twenty-six: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
  * group (-s -g), a NIC and its ip= (-n -N), a VM's RAM (-m), a VM's user
- * (-u), and the NULL end.  The trunk's uplink (-L) comes only where -s,
- * -g, -N and -u never do.
+ * (-u), and the NULL end.  The trunk's uplink (-L) and its clients'
+ * resolver (-D) come only where -s, -g, -N and -u never do.
  */
 _Static_assert(SESSION_ARGV_MAX >= 26, "the bus argv fits");
 
@@ -2251,6 +2271,18 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argnum(cfg->net_uplink, buf, len,
 		    &off)) == NULL)
 			return (-1);
+		/* Its clients' resolver, the operator's (net_dns, 3c). */
+		if (cfg->net_dns != 0) {
+			struct in_addr	in;
+			char		a[INET_ADDRSTRLEN];
+
+			argv[ac++] = (char *)"-D";
+			in.s_addr = htonl(cfg->net_dns);
+			(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+			if ((argv[ac++] = argfmt(buf, len, &off, "%s", a)) ==
+			    NULL)
+				return (-1);
+		}
 	}
 	/* Guest RAM, when the session names it; else the VMM's default. */
 	if (cfg->kind == SESSION_KIND_VM && cfg->vm_ram != 0) {

@@ -23,6 +23,7 @@
 #include <netinet/in.h>			/* htonl, htons */
 #include <linux/netlink.h>
 #include <linux/netfilter.h>		/* NF_INET_POST_ROUTING, NFPROTO_IPV4 */
+#include <linux/netfilter_ipv4.h>	/* NF_IP_PRI_NAT_DST */
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nf_conntrack_common.h>	/* NF_CT_STATE_BIT */
@@ -39,6 +40,8 @@
 #define NAT_CHAIN_IN	"input"
 #define NAT_CHAIN_UPIN	"uplink-in"	/* net_nat_uplink_close */
 #define NAT_CHAIN_UPFWD	"uplink-fwd"
+#define NAT_CHAIN_DNS	"dns"		/* net_nat_dns */
+#define NAT_CHAIN_DNSFWD "dns-fwd"
 #define NAT_TYPE_NAT	"nat"
 #define NAT_TYPE_FILTER	"filter"
 
@@ -53,6 +56,8 @@
 #define LAN169_MASK	0xFFFF0000U
 
 #define SRCNAT_PRIO	100		/* NF_IP_PRI_NAT_SRC */
+#define DSTNAT_PRIO	((uint32_t)NF_IP_PRI_NAT_DST)	/* an s32, as sent */
+#define DNS_PORT	53
 #define FILTER_PRIO	0		/* NF_IP_PRI_FILTER */
 
 /*
@@ -82,17 +87,20 @@ expr_begin(struct nlbuf *b, const char *name)
 	return (elem);
 }
 
-/* payload: load the 4-byte field at `offset` of the network header. */
+/*
+ * payload: load the len bytes at `offset` of the header base (network or
+ * transport) into reg1.
+ */
 static void
-expr_payload(struct nlbuf *b, uint32_t offset)
+expr_payload(struct nlbuf *b, uint32_t base, uint32_t offset, uint32_t len)
 {
 	size_t	e = expr_begin(b, "payload");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
 
 	nl_attr_be32(b, NFTA_PAYLOAD_DREG, NFT_REG_1);
-	nl_attr_be32(b, NFTA_PAYLOAD_BASE, NFT_PAYLOAD_NETWORK_HEADER);
+	nl_attr_be32(b, NFTA_PAYLOAD_BASE, base);
 	nl_attr_be32(b, NFTA_PAYLOAD_OFFSET, offset);
-	nl_attr_be32(b, NFTA_PAYLOAD_LEN, 4);
+	nl_attr_be32(b, NFTA_PAYLOAD_LEN, len);
 	nl_nest_end(b, data);
 	nl_nest_end(b, e);
 }
@@ -146,12 +154,12 @@ match_addr(struct nlbuf *b, uint32_t offset, uint32_t net, uint32_t mask,
 {
 	uint32_t	net_be = htonl(net);
 
-	expr_payload(b, offset);
+	expr_payload(b, NFT_PAYLOAD_NETWORK_HEADER, offset, 4);
 	expr_bitwise(b, htonl(mask));
 	expr_cmp(b, op, &net_be, sizeof(net_be));
 }
 
-/* meta: load an interface's name, key IIFNAME or OIFNAME, into reg1. */
+/* meta: load a meta key -- an interface's name, the L4 protocol -- into reg1. */
 static void
 expr_meta(struct nlbuf *b, uint32_t key)
 {
@@ -190,14 +198,18 @@ match_if(struct nlbuf *b, uint32_t key, const char *name, uint16_t len,
 #define CT_UNSOLICITED	(NF_CT_STATE_BIT(IP_CT_NEW) | \
 			    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT)
 
+/*
+ * Match a packet whose conntrack key (NFT_CT_STATE, or NFT_CT_STATUS: its
+ * status bits, as IPS_DST_NAT, host order too) has any of bits.
+ */
 static void
-match_ct(struct nlbuf *b, uint32_t bits)
+match_ct(struct nlbuf *b, uint32_t key, uint32_t bits)
 {
 	uint32_t	zero = 0;
 	size_t		e = expr_begin(b, "ct");
 	size_t		data = nl_nest(b, NFTA_EXPR_DATA);
 
-	nl_attr_be32(b, NFTA_CT_KEY, NFT_CT_STATE);
+	nl_attr_be32(b, NFTA_CT_KEY, key);
 	nl_attr_be32(b, NFTA_CT_DREG, NFT_REG_1);
 	nl_nest_end(b, data);
 	nl_nest_end(b, e);
@@ -221,9 +233,12 @@ expr_masq(struct nlbuf *b)
 	nl_nest_end(b, e);
 }
 
-/* immediate: the terminal verdict drop. */
+/*
+ * immediate: the verdict code (NF_DROP, NF_ACCEPT, or NFT_JUMP to chain;
+ * chain NULL otherwise).
+ */
 static void
-expr_drop(struct nlbuf *b)
+expr_verdict(struct nlbuf *b, int code, const char *chain)
 {
 	size_t	e = expr_begin(b, "immediate");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
@@ -232,11 +247,66 @@ expr_drop(struct nlbuf *b)
 	nl_attr_be32(b, NFTA_IMMEDIATE_DREG, NFT_REG_VERDICT);
 	v = nl_nest(b, NFTA_IMMEDIATE_DATA);
 	vd = nl_nest(b, NFTA_DATA_VERDICT);
-	nl_attr_be32(b, NFTA_VERDICT_CODE, (uint32_t)NF_DROP);
+	nl_attr_be32(b, NFTA_VERDICT_CODE, (uint32_t)code);
+	if (chain != NULL)
+		nl_attr_str(b, NFTA_VERDICT_CHAIN, chain);
 	nl_nest_end(b, vd);
 	nl_nest_end(b, v);
 	nl_nest_end(b, data);
 	nl_nest_end(b, e);
+}
+
+static void
+expr_drop(struct nlbuf *b)
+{
+	expr_verdict(b, NF_DROP, NULL);
+}
+
+/* immediate: reg1 = the address a (host order), as the packet holds it. */
+static void
+expr_addr(struct nlbuf *b, uint32_t a)
+{
+	uint32_t	a_be = htonl(a);
+	size_t		e = expr_begin(b, "immediate");
+	size_t		data = nl_nest(b, NFTA_EXPR_DATA);
+	size_t		v;
+
+	nl_attr_be32(b, NFTA_IMMEDIATE_DREG, NFT_REG_1);
+	v = nl_nest(b, NFTA_IMMEDIATE_DATA);
+	nl_attr(b, NFTA_DATA_VALUE, &a_be, sizeof(a_be));
+	nl_nest_end(b, v);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+}
+
+/* nat: destination NAT to the address in reg1, the port kept. */
+static void
+expr_dnat(struct nlbuf *b)
+{
+	size_t	e = expr_begin(b, "nat");
+	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr_be32(b, NFTA_NAT_TYPE, NFT_NAT_DNAT);
+	nl_attr_be32(b, NFTA_NAT_FAMILY, NFPROTO_IPV4);
+	nl_attr_be32(b, NFTA_NAT_REG_ADDR_MIN, NFT_REG_1);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+}
+
+/*
+ * Match layer 4 protocol proto (IPPROTO_UDP or _TCP) and its destination
+ * port: the protocol first, as th dport alone would read an ICMP
+ * header's bytes.
+ */
+static void
+match_dport(struct nlbuf *b, uint8_t proto, uint16_t port)
+{
+	uint16_t	port_be = htons(port);
+
+	expr_meta(b, NFT_META_L4PROTO);
+	expr_cmp(b, NFT_CMP_EQ, &proto, sizeof(proto));
+	expr_payload(b, NFT_PAYLOAD_TRANSPORT_HEADER, 2, sizeof(port_be));
+	expr_cmp(b, NFT_CMP_EQ, &port_be, sizeof(port_be));
 }
 
 /* IP-family table message with just the table name. */
@@ -265,6 +335,17 @@ nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
 	nl_attr_be32(b, NFTA_HOOK_PRIORITY, prio);
 	nl_nest_end(b, h);
 	nl_attr_str(b, NFTA_CHAIN_TYPE, type);
+	nl_msg_end(b);
+}
+
+/* A regular chain: no hook, reached only by a jump. */
+static void
+nat_chain_jump(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name)
+{
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN,
+	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_CHAIN_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_CHAIN_NAME, name);
 	nl_msg_end(b);
 }
 
@@ -351,7 +432,7 @@ ct_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	size_t	exprs = rule_begin(b, req, seq, chain);
 
 	match_if(b, NFT_META_IIFNAME, iif, len, op);
-	match_ct(b, bits);
+	match_ct(b, NFT_CT_STATE, bits);
 	expr_drop(b);
 	rule_end(b, exprs);
 }
@@ -375,6 +456,58 @@ out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
 		match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
 	match_if(b, NFT_META_OIFNAME, oif, len, NFT_CMP_NEQ);
 	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/* A rule of the forward chain: from a port (the prefix iif), jump. */
+static void
+jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
+    const char *chain)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	expr_verdict(b, NFT_JUMP, chain);
+	rule_end(b, exprs);
+}
+
+/*
+ * The DNS DNAT, for protocol proto: from a port (the prefix iif), to a
+ * gateway -- any tag's, as each is the net VM's own and goes to the same
+ * resolver -- on 53, sent to dns (host order), the port kept.
+ */
+static void
+dns_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
+    uint8_t proto, uint32_t dns)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_DNS);
+
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	match_addr(b, 16, NET_TAP_BASE | NET_TAP_HOST,
+	    NET_TAP_BLOCK_MASK | ~NET_TAP_MASK, NFT_CMP_EQ);	/* ip daddr */
+	match_dport(b, proto, DNS_PORT);
+	expr_addr(b, dns);
+	expr_dnat(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * dns-fwd's accept, for protocol proto: a flow DNAT'd, to dns (host order)
+ * on 53, out the uplink oif (its whole name).  A flow DNAT'd to another
+ * address -- an older resolver -- is not it.
+ */
+static void
+dns_fwd_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif,
+    uint8_t proto, uint32_t dns)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_DNSFWD);
+
+	match_ct(b, NFT_CT_STATUS, IPS_DST_NAT);
+	match_addr(b, 16, dns, 0xFFFFFFFFU, NFT_CMP_EQ);	/* ip daddr */
+	match_dport(b, proto, DNS_PORT);
+	match_if(b, NFT_META_OIFNAME, oif, (uint16_t)(strlen(oif) + 1),
+	    NFT_CMP_EQ);
+	expr_verdict(b, NF_ACCEPT, NULL);
 	rule_end(b, exprs);
 }
 
@@ -459,8 +592,13 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * its flush, is not routed out by default.  Everything else from a
 	 * port falls through and is masqueraded.  The chain policy stays
 	 * accept, so what does not come from a port is the uplink chains'
-	 * to judge.
+	 * to judge.  With an uplink, after the source drops, a port's packet
+	 * jumps to dns-fwd, which net_nat_dns fills: the one path to the LAN
+	 * a client has, its resolver's 53; made here, never flushed
+	 * here, so a second call keeps it.
 	 */
+	if (oif != NULL)
+		nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
 	nat_chain(&b, req, seq++, NAT_CHAIN_FWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_FWD);
@@ -470,6 +608,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NET_TAP_GUEST,
 	    ~NET_TAP_MASK, NFT_CMP_NEQ, 0, 0);
+	if (oif != NULL)
+		jump_rule(&b, req, seq++, ports, NAT_CHAIN_DNSFWD);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
@@ -488,10 +628,10 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/*
 	 * The acked messages: the table, three chains, three flushes, and
-	 * eleven rules, twelve with an uplink -- an NLMSG_ERROR each to
-	 * collect.
+	 * eleven rules; with an uplink, the dns-fwd chain and two rules more
+	 * -- an NLMSG_ERROR each to collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 19 : 18));
+	return (nat_commit(&b, seq, oif != NULL ? 21 : 18));
 }
 
 int
@@ -530,6 +670,33 @@ net_nat_uplink_close(const char *ports)
 
 	/* The table, two chains, two flushes, two rules: seven acks. */
 	return (nat_commit(&b, seq, 7));
+}
+
+int
+net_nat_dns(const char *ports, const char *oif, uint32_t dns)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		want;
+
+	nat_begin(&b, seq++);
+	nat_table(&b, req, seq++);
+	nat_chain(&b, req, seq++, NAT_CHAIN_DNS, NAT_TYPE_NAT,
+	    NF_INET_PRE_ROUTING, DSTNAT_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_DNS);
+	nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
+	nat_flush(&b, req, seq++, NAT_CHAIN_DNSFWD);
+	/* The table, two chains, two flushes: five acks; four rules more. */
+	want = 5;
+	if (dns != 0) {
+		dns_rule(&b, req, seq++, ports, IPPROTO_UDP, dns);
+		dns_rule(&b, req, seq++, ports, IPPROTO_TCP, dns);
+		dns_fwd_rule(&b, req, seq++, oif, IPPROTO_UDP, dns);
+		dns_fwd_rule(&b, req, seq++, oif, IPPROTO_TCP, dns);
+		want += 4;
+	}
+	return (nat_commit(&b, seq, want));
 }
 
 /*

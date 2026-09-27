@@ -371,7 +371,9 @@ struct session_config {
 	uint32_t		 net_tag;	/* switch: the port's tag */
 	int			 net_uplink;	/* trunk: the uplink (-L), the
 						 * monitor's copy; 0 none */
-	char			 net_ip[64];	/* a VM NIC: kernel ip= value */
+	uint32_t		 net_dns;	/* trunk: its clients' resolver
+						 * (-D), host order; 0 none */
+	char			 net_ip[80];	/* a VM NIC: kernel ip= value */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */
 	int			 sclass;	/* SESSION_CLASS_* */
@@ -525,6 +527,17 @@ void	session_vm_files_close(struct session_config *cfg);
 int	session_net_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_net_close(struct session_config *cfg);
+
+/*
+ * A guest's static network as the kernel's ip= value into buf (len bytes):
+ * client::gw:mask:::off, an empty device field letting the kernel's IP
+ * autoconfig apply it to the guest's one NIC; with dns, :gw after it --
+ * dns0, a switch client's resolver, its gateway, which the net VM sends
+ * on.  0, or -1 when it does not fit.
+ */
+struct net_tap;
+int	net_ip_format(const struct net_tap *nt, int dns, char *buf,
+	    size_t len);
 
 /*
  * The trusted tree root, walked up from the launcher binary at exepath

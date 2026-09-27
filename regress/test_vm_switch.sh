@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # The switch, live, end to end (the trunk's ports,
-# uplink and NAT): real sessions in a real config under the root
+# uplink, NAT and DNS): real sessions in a real config under the root
 # monitor.  A VM with no NIC first, then two switch VMs; the monitor
 # starts the net VM's trunk -- swm-vmm -T on the netvm kernel -- once a
 # switch port is live, sends it each port, and hands the compositor the
@@ -26,7 +26,10 @@
 # has a DHCP server and a host past it; the net VM holds a lease.  The
 # router: each client reaches that host through the net VM's NAT,
 # and nothing else -- no gateway, no other client, no LAN -- and a LAN
-# host reaches neither gateway nor client through the lease.  A released
+# host reaches neither gateway nor client through the lease.  The
+# resolver: a client's is its gateway, and the net VM sends it on to
+# the config's net_dns, over the lease's dead one, a resolver on the
+# LAN's side, which answers.  A released
 # port's DEL goes to the agent, which has PID 1 flush the tag's conntrack
 # and whose DROPPED frees the slot.  The trunk killed, the monitor starts
 # another and the plan is replayed; stopped, the relay's deadline kills
@@ -89,7 +92,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=45
+PLAN=47
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -139,6 +142,13 @@ NET=198.51.100.1
 BULKD="$ROOT/build/regress/bulk_serve"
 BULK_BYTES=8388608
 BULK=""
+# The clients' resolver: the lease names 10.9.0.53 first (dhcp_serve),
+# where nothing answers; the config's net_dns names 10.9.0.54, which the
+# net VM must take over the lease's, where dns_serve answers any A query
+# with the host past the uplink.
+DNSD="$ROOT/build/regress/dns_serve"
+RESOLVER=10.9.0.54
+DNSS=""
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmsw.XXXXXX")
 mkdir -p "$ROOT/build/regress"
@@ -169,6 +179,7 @@ cleanup() {
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 	[ -n "$SRV" ] && sudo -n kill "$SRV" 2>/dev/null
 	[ -n "$BULK" ] && sudo -n kill "$BULK" 2>/dev/null
+	[ -n "$DNSS" ] && sudo -n kill "$DNSS" 2>/dev/null
 	sudo -n ip netns del "$UNS" 2>/dev/null
 	sudo -n ip link del "$UPL" 2>/dev/null
 	rm -rf "$VOLDIR"
@@ -226,7 +237,7 @@ uplink_wire() {
 		_i=$((_i + 1))
 	done
 	command -v ethtool > /dev/null 2>&1 && [ -x "$DHCPD" ] &&
-	    [ -x "$BULKD" ] &&
+	    [ -x "$BULKD" ] && [ -x "$DNSD" ] &&
 	    sudo -n ip netns add "$UNS" &&
 	    sudo -n ip link add "$UPL" type veth peer name "$UPS" \
 	    netns "$UNS" &&
@@ -235,13 +246,14 @@ uplink_wire() {
 	    sudo -n ip -n "$UNS" link set "$UPS" up &&
 	    sudo -n ip -n "$UNS" link set lo up &&
 	    sudo -n ip -n "$UNS" addr add "$NET/32" dev lo &&
+	    sudo -n ip -n "$UNS" addr add "$RESOLVER/32" dev lo &&
 	    sudo -n ip netns exec "$UNS" ethtool -K "$UPS" tx off tso off \
 	    gso off > /dev/null &&
 	    ! ip -o link show "$UPL" | grep -q "[<,]UP[,>]" &&
 	    [ -z "$(ip -o addr show dev "$UPL")" ]
 }
 if ! uplink_wire; then
-	fail "the uplink's wire: no ethtool, no dhcp_serve or bulk_serve" \
+	fail "the uplink's wire: no ethtool, dhcp_serve, bulk_serve or dns_serve" \
 	    "(make check-vm builds them), no veth, or its end in use"
 	skip_note "no uplink" $((PLAN - 1))
 	tally_done
@@ -282,6 +294,9 @@ srv_start ok
 sudo -n ip netns exec "$UNS" "$BULKD" "$NET" 7000 "$BULK_BYTES" 3600 \
     > "$WORK/bulk.log" 2>&1 &
 BULK=$!
+sudo -n ip netns exec "$UNS" "$DNSD" "$RESOLVER" "$NET" 3600 \
+    > "$WORK/dns.log" 2>&1 &
+DNSS=$!
 
 # One volume a VM, owned by its session uid.
 for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
@@ -316,6 +331,7 @@ R_FN='r(){ m=$(timeout $2 bash -c "exec 3<>/dev/tcp/$1/9" 2>&1);c=$?;[[ $m == *r
 PROBE_BODY="$R_FN;"'echo swmprobe nat=$(r @NET@ 9) gw=$(r @GW1@ 3) x=$(r @ADDR2@ 3) wh=$(r @GW2@ 3) lan=$(r 10.9.0.1 3)'
 PROBE2_BODY="$R_FN;"'echo swmprob2 nat=$(r @NET@ 9) gw=$(r @GW2@ 3) x=$(r @ADDR1@ 3)'
 BULK_BODY='exec 3<>/dev/tcp/@NET@/7000;echo swmbulk $(wc -c <&3)'
+DNS_BODY='getent ahostsv4 x.test|{ read a b;echo swmdns $a $(head -1 /etc/resolv.conf);}'
 PROBE0_BODY="$R_FN;"'for i in 1 2 3;do g=$(r @GW0@ 5);[ $g = R ]&&break;done;echo swmprob0 gw=$g nat=$(r @NET@ 5)'
 RTT_BODY='for i in {1..1000};do t=$EPOCHREALTIME;{ : 3<>/dev/tcp/@NET@/9;} 2>/dev/null;echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|awk "{a[NR]=\$1;s+=\$1}END{print \"swmrtt\",a[1],int(s/NR),a[990],a[NR]}"'
 subst() {
@@ -357,7 +373,10 @@ PROBE0_BODY=$(subst "$PROBE0_BODY")
 	printf 'bind[rtt]\t\t= MOD+Shift+r\n'
 	printf "program[bulk]\t\t= bash -c '%s'\n" "$BULK_BODY"
 	printf 'bind[bulk]\t\t= MOD+Shift+u\n'
+	printf "program[dnsprobe]\t= bash -c '%s'\n" "$DNS_BODY"
+	printf 'bind[dnsprobe]\t\t= MOD+Shift+d\n'
 	printf 'net_uplink\t\t= %s\n' "$UPL"
+	printf 'net_dns\t\t\t= %s\n' "$RESOLVER"
 } > "$CONF"
 # The monitor takes net_uplink only from a file no group or other can
 # write (net_uplink_allowed); under umask 002 this one would be.
@@ -588,7 +607,7 @@ fi
 
 # Each client's ip= is its tag's plan, and its kernel took it.
 _n=$(argafter "$VPID" -N)
-if [ "$_n" = "$ADDR1::$GW1:255.255.255.252:::off" ] &&
+if [ "$_n" = "$ADDR1::$GW1:255.255.255.252:::off:$GW1" ] &&
     grep -aq "ipaddr=$ADDR1," "$LOG"; then
 	pass "the first client boots at its tag's address, gateway $GW1"
 else
@@ -596,7 +615,7 @@ else
 	fail "the first client's ip= is not its tag's"
 fi
 _n=$(argafter "$V2PID" -N)
-if [ "$_n" = "$ADDR2::$GW2:255.255.255.252:::off" ] &&
+if [ "$_n" = "$ADDR2::$GW2:255.255.255.252:::off:$GW2" ] &&
     grep -aq "ipaddr=$ADDR2," "$LOG"; then
 	pass "the second client boots at its tag's address, gateway $GW2"
 else
@@ -809,6 +828,28 @@ else
 	last_line 'swmbulk' "$SW" | sed 's/^/    /'
 	tail -2 "$WORK/bulk.log" | sed 's/^/    /'
 	fail "the bulk fell short, or its host saw another source"
+fi
+# The clients' resolver: the config's net_dns, over the lease's --
+# the monitor hands it to the trunk's VMM, which puts it on the net VM's
+# command line -- and the client's resolv.conf is its gateway.
+if wait_count "net: dns: clients to $RESOLVER (net_dns)" 100 0 &&
+    grep -a "cmdline: " "$LOG" | grep "swm_net=trunk" |
+    grep -q "swm_dns=$RESOLVER" &&
+    grep -aq "resolv: $GW1: bound" "$LOG"; then
+	pass "net_dns reaches the net VM, over the lease's; a client's is its gateway"
+else
+	grep -a "net: dns\|resolv:\|swm_dns" "$LOG" | tail -4 | sed 's/^/    /'
+	fail "net_dns did not reach the net VM, or the client's is not its gateway"
+fi
+if run_in_client 1 d 'swmdns [0-9]' "$SW" &&
+    last_line 'swmdns [0-9]' "$SW" |
+    grep -q "swmdns $NET nameserver $GW1\$" &&
+    grep -q "^dns_serve: $LEASE type 1\$" "$WORK/dns.log"; then
+	pass "a client resolves through its gateway; the LAN's resolver saw the lease"
+else
+	last_line 'swmdns' "$SW" | sed 's/^/    /'
+	tail -3 "$WORK/dns.log" | sed 's/^/    /'
+	fail "a client did not resolve through its gateway"
 fi
 upns ip route add 100.64.0.0/10 via "$LEASE" > /dev/null 2>&1
 _g=$(upns timeout 3 bash -c "exec 3<>/dev/tcp/$GW1/9" 2>&1; echo "rc=$?")

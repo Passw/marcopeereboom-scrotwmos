@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -66,7 +66,7 @@ E2E_TESTS = $(B)/test_e2e
 # pixel-window hand-off, and the guest's cmdline, count and
 # module-list parsers, and the brk heap under the VMM's own
 # filter.  They run on every arch, including the ones with no VMM.
-VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
+VMM_TESTS = $(B)/test_vcon $(B)/test_vblk $(B)/test_vballoon $(B)/test_vnet $(B)/test_vfs_fuse $(B)/test_virtio_fs $(B)/test_acpi $(B)/test_sha256 $(B)/test_seccomp $(B)/test_vmm_fb $(B)/test_fb_cmdline $(B)/test_resolv $(B)/test_count $(B)/test_modules $(B)/test_osrelease $(B)/test_vmm_brk
 
 # The halt reaching a guest that never exits: /dev/kvm and the x86_64
 # backend, so only check-kernel builds it, and only there.
@@ -147,6 +147,9 @@ $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_tap.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+
+$(B)/test_net_dns: test_net_dns.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_dns.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -248,6 +251,9 @@ $(B)/dhcp_serve: dhcp_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
 
 # A host past the net VM's uplink for test_vm_switch.sh: bytes to count.
+$(B)/dns_serve: dns_serve.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dns_serve.c
+
 $(B)/bulk_serve: bulk_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
 
@@ -296,6 +302,9 @@ SEAT_LIBS != pkg-config --libs libseat 2>/dev/null || echo -lseat
 
 $(B)/test_seat_live: test_seat_live.c | $(B)
 	$(CC) $(CFLAGS) $(SEAT_CFLAGS) $(LDFLAGS) -o $@ test_seat_live.c $(SEAT_LIBS)
+
+$(B)/test_resolv: test_resolv.c ../kernel/resolv.c ../kernel/resolv.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_resolv.c ../kernel/resolv.c
 
 $(B)/test_fb_cmdline: test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession/session_uid.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fb_cmdline.c ../kernel/fb_cmdline.c ../lib/libsession/session_uid.c
@@ -652,6 +661,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo "=== Running net nat tests (live rule needs root) ==="
 	@$(B)/test_net_nat
 	@echo ""
+	@echo "=== Running the clients' resolver tests (which, when, ip= dns0) ==="
+	@$(B)/test_net_dns
+	@echo ""
 	@echo "=== Running net uplink tests (namespaces of its own) ==="
 	@$(B)/test_net_uplink
 	@echo ""
@@ -720,6 +732,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running guest cmdline parser tests ==="
 	@$(B)/test_fb_cmdline
+	@echo ""
+	@echo "=== Running a switch client's resolver bind (the binds need root) ==="
+	@$(B)/test_resolv
 	@echo ""
 	@echo "=== Running guest boot count, module list and os-release tests ==="
 	@$(B)/test_count
@@ -839,6 +854,7 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 # The rootfs the VM's volume is made from: the one check-container uses.
 ROOTFS ?= $(HOME)/scrotwmos-root
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
+    $(B)/dns_serve \
     $(B)/bulk_serve
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
@@ -949,6 +965,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo "=== Running net nat tests as root (the live rule) ==="
 	@sudo -n $(B)/test_net_nat
 	@sudo -n $(B)/test_net_uplink
+	@echo ""
+	@echo "=== Running a switch client's resolver bind as root (the binds) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_resolv
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
 	@sudo -n env FAIL_ON_SKIP=1 sh test_net_isolation.sh $(B)

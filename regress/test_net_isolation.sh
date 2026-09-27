@@ -44,7 +44,7 @@
 
 B="${1:-../build/regress}"
 . "$(dirname "$0")/tally.sh"
-PLAN=40
+PLAN=53
 
 command -v ip >/dev/null 2>&1 || skip "iproute2 (ip) not installed"
 command -v ping >/dev/null 2>&1 || skip "ping not installed"
@@ -171,9 +171,10 @@ wire() {
 	# The internet host has NO route back to the client block: a client
 	# can only get a reply if its source was masqueraded to the uplink's.
 	# It holds one address in each private and link-local range too, which
-	# the router routes to it.
+	# the router routes to it, and two resolvers'.
 	ip -n $I addr add 203.0.113.1/24 dev iI; ip -n $I link set iI up
-	for _p in 10.0.0.1 172.16.0.1 192.168.0.1 169.254.0.1; do
+	for _p in 10.0.0.1 172.16.0.1 192.168.0.1 169.254.0.1 192.168.0.53 \
+	    172.16.0.53; do
 		ip -n $I addr add $_p/32 dev iI
 		ip -n $R route add $_p/32 via 203.0.113.1
 	done
@@ -190,6 +191,115 @@ wire() {
 		    "echo 0 > /proc/sys/net/ipv4/conf/$_d/rp_filter" ||
 		    wire_failed "cannot turn rp_filter off on $_d"
 	done
+}
+
+# A datagram from the client in $1 (its own .2, 100.64.0.2 or .6) to $2:$3
+# from source port $4, a receiver bound to $6 alone in netns $5: 0 when it
+# arrived, 1 when not, 2 when the receiver or the sender failed.  A fresh
+# source port a row, so no conntrack entry of another row is reused.
+at() {
+	receiver "$5" recvat "$6" "$3" || { wait $_rpid; return 2; }
+	_src=100.64.0.2
+	[ "$1" = "$G" ] && _src=100.64.0.6
+	if ! ip netns exec "$1" "$B/net_udp" spoof $_src "$2" "$3" "$4"; then
+		wait $_rpid
+		return 2
+	fi
+	wait $_rpid
+}
+dropped_at() {
+	at "$@"
+	[ $? = 1 ]
+}
+
+# The clients' resolver, as the net VM runs it: net_nat_dns for the
+# ports $1, out the uplink $2.  A client's DNS to any tag's gateway goes to
+# the resolver -- UDP and TCP, the answer from the gateway -- and nothing
+# else does: not the resolver's 53 direct, not the gateway's 54, not a
+# client's 53, not from the LAN, not out another device; a change drops
+# the old flow at once; none empties it.
+dns_rows() {
+	ip netns exec $R "$B/net_apply" dns "$1" "$2" 192.168.0.53 ||
+	    fail "vlan: net_nat_dns failed to apply"
+	if at $A 100.64.0.1 53 7101 $I 192.168.0.53; then
+		pass "vlan: a client's DNS to its gateway reaches the resolver"
+	else
+		fail "vlan: a client's DNS to its gateway did not reach the resolver"
+	fi
+	if receiver $I echoat 192.168.0.53 53 &&
+	    ip netns exec $A "$B/net_udp" ask 100.64.0.1 53; then
+		wait $_rpid
+		pass "vlan: its answer comes back, from the gateway's 53"
+	else
+		wait $_rpid
+		fail "vlan: no answer from the gateway's 53"
+	fi
+	if receiver $I listenat 192.168.0.53 53 &&
+	    ip netns exec $A "$B/net_udp" connect 100.64.0.1 53; then
+		wait $_rpid
+		pass "vlan: TCP to the gateway's 53 reaches the resolver"
+	else
+		wait $_rpid
+		fail "vlan: TCP to the gateway's 53 did not reach the resolver"
+	fi
+	if at $A 100.64.0.5 53 7102 $I 192.168.0.53; then
+		pass "vlan: another tag's gateway's 53 is the same resolver"
+	else
+		fail "vlan: another tag's gateway's 53 did not reach the resolver"
+	fi
+	if dropped_at $A 192.168.0.53 53 7103 $I 192.168.0.53; then
+		pass "vlan: the resolver's 53 direct is dropped (RFC 1918)"
+	else
+		fail "vlan: a client reached the resolver direct"
+	fi
+	if dropped_at $A 100.64.0.1 54 7104 $I 192.168.0.53; then
+		pass "vlan: the gateway's 54 goes nowhere: 53 alone"
+	else
+		fail "vlan: the gateway's 54 went on"
+	fi
+	if dropped_at $A 100.64.0.6 53 7105 $I 192.168.0.53; then
+		pass "vlan: another client's 53 is not the resolver, and dropped"
+	else
+		fail "vlan: another client's 53 went on"
+	fi
+	if at $A 203.0.113.1 53 7106 $I 203.0.113.1; then
+		pass "vlan: an address outside the block ending .1: not the resolver"
+	else
+		fail "vlan: 203.0.113.1:53 did not go where it was sent"
+	fi
+	# From the second network, routing the block via the router: no port.
+	ip -n $J route add 100.64.0.0/10 via 198.51.100.254
+	if dropped_at $J 100.64.0.1 53 7107 $I 192.168.0.53; then
+		pass "vlan: from the LAN, a gateway's 53 is not the resolver"
+	else
+		fail "vlan: the LAN reached the resolver through a gateway"
+	fi
+	ip -n $J route del 100.64.0.0/10
+	# A resolver out another device than the uplink: none reached.
+	ip netns exec $R "$B/net_apply" dns "$1" "$2" 198.51.100.1
+	if dropped_at $A 100.64.0.1 53 7108 $J 198.51.100.1; then
+		pass "vlan: a resolver out another device is not reached"
+	else
+		fail "vlan: a resolver out another device was reached"
+	fi
+	# A change: the old flow (the same source port) is dropped at once,
+	# a new one reaches the new resolver.
+	ip netns exec $R "$B/net_apply" dns "$1" "$2" 192.168.0.53
+	at $A 100.64.0.1 53 7109 $I 192.168.0.53; _a=$?
+	ip netns exec $R "$B/net_apply" dns "$1" "$2" 172.16.0.53
+	dropped_at $A 100.64.0.1 53 7109 $I 192.168.0.53; _b=$?
+	at $A 100.64.0.1 53 7110 $I 172.16.0.53; _c=$?
+	if [ $_a = 0 ] && [ $_b = 0 ] && [ $_c = 0 ]; then
+		pass "vlan: a new resolver: the old flow dropped, the new one reached"
+	else
+		fail "vlan: a new resolver" "old $_a, stale $_b, new $_c"
+	fi
+	ip netns exec $R "$B/net_apply" dns "$1" "$2" 0
+	if dropped_at $A 100.64.0.1 53 7111 $I 172.16.0.53; then
+		pass "vlan: no resolver: a gateway's 53 goes nowhere"
+	else
+		fail "vlan: with no resolver a gateway's 53 went on"
+	fi
 }
 
 # One run: $1 the wiring, $2 the ports' prefix, $3 the uplink named for
@@ -276,6 +386,14 @@ run() {
 		fail "$_m: a client reached out a device that is not the uplink"
 	fi
 	ip -n $J route del 100.64.0.0/10
+
+	if [ "$_m" = vlan ]; then
+		dns_rows "$2" "$3"
+	elif dropped_at $A 100.64.0.1 53 7001 $I 192.168.0.53; then
+		pass "$_m: dom0 sends no client's DNS on: its gateway's 53 is dropped"
+	else
+		fail "$_m: a client's DNS to its dom0 gateway went on"
+	fi
 
 	# The uplink closed (net_nat_uplink_close), as a router closes it
 	# before it takes an address.  The internet host routes the client

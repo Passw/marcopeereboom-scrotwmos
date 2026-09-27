@@ -19,18 +19,32 @@
  * dataplane test (test_net_isolation.sh), for the ports whose names begin
  * with PORTS and, when named, masquerading out OIF alone; with "uplink",
  * close the uplink as a router does before it takes an address
- * (net_nat_uplink_close).
+ * (net_nat_uplink_close); with "dns", send the ports' DNS to ADDR out OIF,
+ * or to none with 0 (net_nat_dns).
  *
- * usage: net_apply PORTS [OIF] | net_apply uplink PORTS
+ * usage: net_apply PORTS [OIF] | net_apply uplink PORTS |
+ *     net_apply dns PORTS OIF ADDR
  */
 
 #include "lib/libsession/net_nat.h"
+
+#include <arpa/inet.h>
 
 #include <string.h>
 
 int
 main(int argc, char *argv[])
 {
+	struct in_addr	in;
+
+	if (argc == 5 && strcmp(argv[1], "dns") == 0) {
+		if (strcmp(argv[4], "0") == 0)
+			in.s_addr = 0;
+		else if (inet_pton(AF_INET, argv[4], &in) != 1)
+			return (2);
+		return (net_nat_dns(argv[2], argv[3], ntohl(in.s_addr)) == 0 ?
+		    0 : 1);
+	}
 	if (argc == 3 && strcmp(argv[1], "uplink") == 0)
 		return (net_nat_uplink_close(argv[2]) == 0 ? 0 : 1);
 	if (argc == 2 || argc == 3)

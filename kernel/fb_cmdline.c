@@ -253,3 +253,71 @@ groups_field_ok(const char *field, uint32_t share_gid)
 	v = strtoul(g, &end, 10);
 	return (end != g && v == share_gid && end[strspn(end, " \t")] == '\0');
 }
+
+/*
+ * A dotted quad at *pp: four decimal parts, each 0-255, one to three
+ * digits, no sign, no space.  0 and the address, host order, with *pp
+ * past it; -1 otherwise.
+ */
+static int
+cmdline_quad(const char **pp, uint32_t *a)
+{
+	const char	*p = *pp;
+	uint32_t	 v = 0, part;
+	int		 i, n;
+
+	for (i = 0; i < 4; i++) {
+		if (i > 0 && *p++ != '.')
+			return (-1);
+		for (n = 0, part = 0; n < 3 && p[n] >= '0' && p[n] <= '9'; n++)
+			part = part * 10 + (uint32_t)(p[n] - '0');
+		if (n == 0 || part > 255 || (p[n] >= '0' && p[n] <= '9'))
+			return (-1);
+		p += n;
+		v = v << 8 | part;
+	}
+	*a = v;
+	*pp = p;
+	return (0);
+}
+
+/* Whether p is the end of a token: the line's end, a space or a newline. */
+static int
+cmdline_end(const char *p)
+{
+	return (*p == '\0' || *p == ' ' || *p == '\n');
+}
+
+int
+net_dns_cmdline(const char *line, uint32_t *a)
+{
+	const char	*p;
+
+	if (line == NULL || (p = cmdline_token(line, NET_DNS_KEY)) == NULL)
+		return (0);
+	if (cmdline_quad(&p, a) != 0 || !cmdline_end(p) ||
+	    cmdline_token(p, NET_DNS_KEY) != NULL)
+		return (-1);
+	return (1);
+}
+
+uint32_t
+ip_dns0_cmdline(const char *line)
+{
+	const char	*p;
+	uint32_t	 a;
+	int		 colons;
+
+	if (line == NULL || (p = cmdline_token(line, "ip=")) == NULL)
+		return (0);
+	/* Past seven ':' of client:server:gw:mask:host:dev:autoconf: dns0. */
+	for (colons = 0; colons < 7; p++) {
+		if (cmdline_end(p))
+			return (0);
+		if (*p == ':')
+			colons++;
+	}
+	if (cmdline_quad(&p, &a) != 0 || (!cmdline_end(p) && *p != ':'))
+		return (0);
+	return (a);
+}

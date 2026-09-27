@@ -160,6 +160,10 @@ const char			*privsep_uplink_conf;
 dev_t				privsep_uplink_dev;
 ino_t				privsep_uplink_ino;
 
+/* net_dns in the config; see privsep.h. */
+uint32_t			privsep_dns;
+int				privsep_dns_bad;
+
 /*
  * The dom0's DHCP engine (monitor_dhcp_tick).  File scope: reap_sessions
  * reaps the engine too, and says how it ended.
@@ -2086,9 +2090,21 @@ monitor_uplink_open(void)
 	f.pid1 = getpid() == 1;
 	f.dhcp = privsep_dhcp && f.pid1;
 	f.trunk = monitor_trunk_vmm[0] != '\0';
-	if (net_uplink_allowed(&f, why, sizeof(why)) != 0)
+	if (net_uplink_allowed(&f, why, sizeof(why)) != 0) {
 		warnx("monitor: net_uplink %s: %s", privsep_uplink, why);
-	else if ((monitor_uplink = net_uplink_open(privsep_uplink, why,
+		return;
+	}
+	/*
+	 * The clients' resolver, from the file the uplink was taken from
+	 * (net_dns_conf): a bad one, no trunk.
+	 */
+	if (privsep_dns_bad) {
+		warnx("monitor: net_dns: not one address the clients may "
+		    "resolve through; no net trunk");
+		monitor_trunk_off = 1;
+		return;
+	}
+	if ((monitor_uplink = net_uplink_open(privsep_uplink, why,
 	    sizeof(why))) == -1)
 		warnx("monitor: no uplink: %s", why);
 	else
@@ -2234,6 +2250,8 @@ monitor_trunk_tick(void)
 			session_vm_files_close(&cfg);
 		} else {
 			cfg.net_uplink = monitor_uplink_take();
+			if (cfg.net_uplink > 0)
+				cfg.net_dns = privsep_dns;
 			pid = monitor_launch(&cfg);
 			ctl = cfg.net_port;	/* the monitor's control end */
 			cfg.net_port = 0;

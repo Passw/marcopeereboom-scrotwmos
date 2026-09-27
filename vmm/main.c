@@ -420,8 +420,11 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
-    const struct guest_user *user, const char *ipcfg, int trunk)
+    const struct guest_user *user, const char *ipcfg, int trunk, uint32_t dns)
 {
+	struct in_addr	in;
+	char		a[INET_ADDRSTRLEN];
+	char		dnsarg[sizeof(" " NET_DNS_KEY) + INET_ADDRSTRLEN];
 	char		fbarg[64];
 	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
 	char		sharearg[sizeof(" swm_share=") + 16];
@@ -493,14 +496,26 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	    snprintf(iparg, sizeof(iparg), " ip=%s", ipcfg) >= (int)sizeof(iparg))
 		errx(VMM_EXIT_FAILURE, "ip cmdline too long");
 	/*
+	 * The clients' resolver the operator named (-D, 3c), printed from
+	 * the parsed address, never the string it came as.
+	 */
+	dnsarg[0] = '\0';
+	if (dns != 0) {
+		in.s_addr = htonl(dns);
+		if (inet_ntop(AF_INET, &in, a, sizeof(a)) == NULL ||
+		    snprintf(dnsarg, sizeof(dnsarg), " " NET_DNS_KEY "%s", a) >=
+		    (int)sizeof(dnsarg))
+			errx(VMM_EXIT_FAILURE, "dns cmdline too long");
+	}
+	/*
 	 * The trunk's guest is told its role, and only -T tells it (the
 	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
 	 * userland to debug, so its boot does not print to the serial
 	 * port byte by byte (quiet; a panic still prints).
 	 */
-	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s",
+	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s%s",
 	    fbarg, usrarg, sharearg, iparg, trunk ?
-	    " quiet " NET_ROLE_KEY NET_ROLE_TRUNK_WORD : "");
+	    " quiet " NET_ROLE_KEY NET_ROLE_TRUNK_WORD : "", dnsarg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -524,6 +539,7 @@ main(int argc, char **argv)
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
+	struct in_addr		 dns = { 0 };
 
 	/*
 	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
@@ -565,8 +581,14 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:d:F:f:g:I:i:K:k:L:m:N:n:s:T:t:u:")) != -1) {
+	    "b:D:d:F:f:g:I:i:K:k:L:m:N:n:s:T:t:u:")) != -1) {
 		switch (ch) {
+		case 'D':
+			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
+			    dns.s_addr == 0)
+				errx(VMM_EXIT_FAILURE, "-D %s: not an address",
+				    optarg);
+			break;
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
 			break;
@@ -624,7 +646,7 @@ main(int argc, char **argv)
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
-			    " -T fd [-L fd]]");
+			    " -T fd [-L fd [-D resolver]]]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -652,10 +674,13 @@ main(int argc, char **argv)
 	 */
 	if (ctl >= 0 && (net >= 0 || netip != NULL || share >= 0))
 		errx(VMM_EXIT_FAILURE, "-T takes no -n, -N or -s");
-	/* The uplink is the net VM's alone. */
+	/* The uplink is the net VM's alone; its clients' resolver with it. */
 	if (upl >= 0 && ctl < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-L needs -T: only the net VM has an uplink");
+	if (dns.s_addr != 0 && upl < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-D needs -L: the resolver is reached out the uplink");
 	if (ctl >= 0)
 		stdio_no_socket();
 	if (ctl >= 0 && bus >= 0)
@@ -767,7 +792,7 @@ main(int argc, char **argv)
 		fb = 1;
 	}
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user,
-	    netip, ctl >= 0);
+	    netip, ctl >= 0, ntohl(dns.s_addr));
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;

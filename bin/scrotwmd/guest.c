@@ -43,11 +43,13 @@
 
 #include "kernel/count.h"
 #include "kernel/fb_cmdline.h"
+#include "kernel/resolv.h"
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
@@ -69,6 +71,7 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 
+#include <arpa/inet.h>
 #include <net/if.h>
 #include <net/if_arp.h>
 
@@ -815,6 +818,34 @@ share_mount(const char *cmdline)
 	    NULL, 0755) != 0)
 		guest_say("share: the machine has one but /share did not "
 		    "mount\n");
+}
+
+/*
+ * A switch client's resolver: its gateway, the dns0 its ip= carries,
+ * bound over the volume's /etc/resolv.conf (resolv_bind) -- or the
+ * volume's own kept, said.  A client with no dns0 (a nat VM) keeps its
+ * volume's.  Never fatal: a guest with the volume's resolver still runs.
+ */
+static void
+resolv_place(const char *cmdline)
+{
+	struct in_addr	in;
+	char		why[96], line[128], a[INET_ADDRSTRLEN];
+	uint32_t	dns;
+	int		root;
+
+	if ((dns = ip_dns0_cmdline(cmdline)) == 0)
+		return;
+	if ((root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
+		say_err("resolv: /", errno);
+		return;
+	}
+	(void)resolv_bind(root, dns, why, sizeof(why));
+	(void)close(root);
+	in.s_addr = htonl(dns);
+	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+	(void)snprintf(line, sizeof(line), "resolv: %s: %s\n", a, why);
+	guest_say(line);
 }
 
 /*
@@ -1593,19 +1624,73 @@ flush_serve(int fd)
 	}
 }
 
+/* Where the clients' resolver's rules go (net_nat_dns): the router's. */
+struct dns_rules {
+	char		 ports[IFNAMSIZ + 1];
+	const char	*uplink;
+};
+
+static int
+dns_apply(uint32_t a, void *arg)
+{
+	const struct dns_rules	*r = arg;
+
+	return (net_nat_dns(r->ports, r->uplink, a));
+}
+
+/*
+ * The clients' resolver, brought to what is wanted now (net_dns_want):
+ * net_dns, conf, else the lease's.  A change is said; a rule that does
+ * not commit is -1: the net VM stops.  0 otherwise.
+ */
+static int
+dns_tick(const struct dns_rules *rules, uint32_t conf,
+    const struct net_dhcp *nd, uint32_t *in_force)
+{
+	struct in_addr	in;
+	uint32_t	want, refused;
+	char		line[96], a[INET_ADDRSTRLEN];
+	int		r;
+
+	want = net_dns_want(conf, nd, &refused);
+	if ((r = net_dns_serve(want, in_force, dns_apply,
+	    (void *)rules)) == -1) {
+		say_err("net: dns: the rules", errno);
+		return (-1);
+	}
+	if (r == 0)
+		return (0);
+	in.s_addr = htonl(want != 0 ? want : refused);
+	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+	if (want != 0)
+		(void)snprintf(line, sizeof(line), "net: dns: clients to %s "
+		    "(%s)\n", a, conf != 0 ? "net_dns" : "the lease");
+	else if (refused != 0)
+		(void)snprintf(line, sizeof(line), "net: dns: none (%s "
+		    "refused)\n", a);
+	else
+		(void)strlcpy(line, "net: dns: none\n", sizeof(line));
+	guest_say(line);
+	return (0);
+}
+
 /*
  * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
  * second at a time: each DEL's flush the agent asks for (flush_serve);
  * with an uplink, its lease -- the engine served, and started again
- * GUEST_DHCP_RETRY_MS after one ends.  The agent's status when it ends,
- * or -1 when it cannot be reaped or a flush fails.
+ * GUEST_DHCP_RETRY_MS after one ends -- and the clients' resolver, each
+ * pass (dns_tick: net_dns, conf, from the first).  The agent's status
+ * when it ends, or -1 when it cannot be reaped, a flush fails, or the
+ * resolver's rules do not commit.
  */
 static int
-net_watch(pid_t agent, const char *uplink, int flush)
+net_watch(pid_t agent, const char *uplink, int flush,
+    const struct dns_rules *rules, uint32_t conf)
 {
 	struct net_dhcp	nd;
 	struct pollfd	pfd[2];
 	long		next = 0;
+	uint32_t	in_force = 0;
 	pid_t		p;
 	int		st;
 
@@ -1613,6 +1698,9 @@ net_watch(pid_t agent, const char *uplink, int flush)
 	pfd[0].fd = flush;
 	pfd[0].events = POLLIN;
 	for (;;) {
+		if (uplink[0] != '\0' &&
+		    dns_tick(rules, conf, &nd, &in_force) != 0)
+			return (-1);
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
 		pfd[1].events = POLLIN;
 		pfd[0].revents = pfd[1].revents = 0;
@@ -1638,18 +1726,18 @@ net_watch(pid_t agent, const char *uplink, int flush)
 /*
  * The router, with an uplink: net_nat.c's rules for the ports under
  * "<trunk>." -- committed before the uplink comes up, which net_dhcp_start
- * does -- then forwarding on.  0 or -1.  With no uplink, nothing.
+ * does -- then forwarding on; rules says where the clients' resolver's
+ * go.  0 or -1.  With no uplink, nothing.
  */
 static int
-net_router(const char *trunk, const char *uplink)
+net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
 {
-	char	ports[IFNAMSIZ + 1];
-
 	if (uplink[0] == '\0')
 		return (0);
-	(void)snprintf(ports, sizeof(ports), "%s.", trunk);
-	if (net_nat_ensure(ports, uplink) != 0 ||
-	    net_nat_uplink_close(ports) != 0 || net_ip_forward(1) != 0)
+	(void)snprintf(rules->ports, sizeof(rules->ports), "%s.", trunk);
+	rules->uplink = uplink;
+	if (net_nat_ensure(rules->ports, uplink) != 0 ||
+	    net_nat_uplink_close(rules->ports) != 0 || net_ip_forward(1) != 0)
 		return (-1);
 	return (0);
 }
@@ -1664,17 +1752,27 @@ net_router(const char *trunk, const char *uplink)
  * rules, then PID 1 holds its lease (net_watch): net_dhcp, as the
  * monitor runs it in dom0 -- the engine this init exec'd again, sandboxed
  * -- IPv6 off on the uplink, each record checked and applied here, never
- * by the agent.  No user, no share, no compositor.  PID 1 powers off when
- * the agent ends, or when anything before it fails: a trunk half set up
- * is not served on.
+ * by the agent.  The clients' resolver: the operator's net_dns,
+ * swm_dns= on the command line, checked again here -- a bad one is a
+ * config error, not served on -- else the lease's.  No user, no share,
+ * no compositor.  PID 1 powers off when the agent ends, or when anything
+ * before it fails: a trunk half set up is not served on.
  */
 static void __attribute__((__noreturn__))
-guest_net_trunk(void)
+guest_net_trunk(const char *cmdline)
 {
-	char	trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
-	pid_t	pid;
-	int	s, st, fl[2];
+	struct dns_rules	rules;
+	char			trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
+	uint32_t		conf = 0;
+	pid_t			pid;
+	int			s, st, fl[2], named;
 
+	memset(&rules, 0, sizeof(rules));
+	if ((named = net_dns_cmdline(cmdline, &conf)) == -1 ||
+	    (named == 1 && !net_dns_ok(conf, NULL))) {
+		guest_say("net: a bad swm_dns\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0) {
 		say_err("net: socket", errno);
@@ -1684,8 +1782,10 @@ guest_net_trunk(void)
 		guest_say("net: no trunk device\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	if (named == 1 && uplink[0] == '\0')
+		guest_say("net: swm_dns, but no uplink: no clients' resolver\n");
 	if (net_port_policy() != 0 || net_if_up(s, trunk) != 0 ||
-	    net_router(trunk, uplink) != 0) {
+	    net_router(trunk, uplink, &rules) != 0) {
 		say_err("net: the trunk", errno);
 		guest_halt(RB_POWER_OFF);
 	}
@@ -1699,10 +1799,10 @@ guest_net_trunk(void)
 	}
 	(void)close(s);
 	(void)close(fl[1]);
-	st = net_watch(pid, uplink, fl[0]);
+	st = net_watch(pid, uplink, fl[0], &rules, conf);
 	if (st == -1)
 		(void)strlcpy(line, "net: the agent ended, unreaped, or a "
-		    "flush failed\n", sizeof(line));
+		    "flush or rule failed\n", sizeof(line));
 	else if (WIFSIGNALED(st))
 		(void)snprintf(line, sizeof(line), "net: the agent ended: "
 		    "signal %d\n", WTERMSIG(st));
@@ -1718,6 +1818,7 @@ guest_init(void)
 {
 	static char		cmdline[CMDLINE_MAX];
 	struct guest_user	u;
+	uint32_t		dns;
 	pid_t			pid;
 	int			oldroot, switched, logp[2];
 
@@ -1752,15 +1853,21 @@ guest_init(void)
 		guest_halt(RB_POWER_OFF);
 	switch (net_role_cmdline(cmdline)) {
 	case NET_ROLE_NONE:
+		/* Only the trunk's VMM writes swm_dns, beside swm_net=trunk. */
+		if (net_dns_cmdline(cmdline, &dns) != 0) {
+			guest_say("net: swm_dns without swm_net=trunk\n");
+			guest_halt(RB_POWER_OFF);
+		}
 		break;
 	case NET_ROLE_TRUNK:
-		guest_net_trunk();
+		guest_net_trunk(cmdline);
 		/* NOTREACHED */
 	default:
 		guest_say("net: an unknown swm_net role\n");
 		guest_halt(RB_POWER_OFF);
 	}
 	share_mount(cmdline);
+	resolv_place(cmdline);
 	user_places(&u);
 
 	/* Lift the fd/process ceilings before the compositor and its apps

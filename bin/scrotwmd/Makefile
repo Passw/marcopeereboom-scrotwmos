@@ -49,6 +49,7 @@ $(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
 # count the guest reads, the modules list, os-release, and the fold
 # of a session's name into its uid.
 GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
+	../../kernel/resolv.c \
 	../../kernel/modules.c ../../kernel/osrelease.c \
 	../../lib/libsession/session_uid.c \
 	../../lib/libsession/session_caps.c \
@@ -58,6 +59,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_tap.c \
 	../../lib/libsession/net_agent.c \
 	../../lib/libsession/net_dhcp.c \
+	../../lib/libsession/net_dns.c \
 	../../lib/libsession/net_nat.c \
 	../../lib/libsession/net_nl.c
 OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o)))

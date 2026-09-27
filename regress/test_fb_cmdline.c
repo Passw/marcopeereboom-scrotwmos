@@ -254,6 +254,53 @@ main(void)
 	    net_role_cmdline("swm_net=trunk swm_net=trunk") == -1,
 	    "an unknown, tailed, empty or repeated role is refused (-1)");
 
+	/* The clients' resolver the operator named: absent, one, bad. */
+	{
+		uint32_t	a = 0;
+
+		check(net_dns_cmdline("console=ttyS0 swm_net=trunk", &a) == 0 &&
+		    net_dns_cmdline("noswm_dns=9.9.9.9", &a) == 0 &&
+		    net_dns_cmdline(NULL, &a) == 0,
+		    "no swm_dns token: none named");
+		check(net_dns_cmdline("quiet swm_net=trunk swm_dns=9.9.9.9", &a) ==
+		    1 && a == 0x09090909U &&
+		    net_dns_cmdline("swm_dns=192.168.1.1\n", &a) == 1 &&
+		    a == 0xC0A80101U &&
+		    net_dns_cmdline("swm_dns=0.0.0.0 x", &a) == 1 && a == 0,
+		    "one address: taken, host order, wherever it sits");
+		check(net_dns_cmdline("swm_dns=", &a) == -1 &&
+		    net_dns_cmdline("swm_dns=9.9.9", &a) == -1 &&
+		    net_dns_cmdline("swm_dns=9.9.9.9x", &a) == -1 &&
+		    net_dns_cmdline("swm_dns=9.9.9.256", &a) == -1 &&
+		    net_dns_cmdline("swm_dns=9.9.9.0009", &a) == -1 &&
+		    net_dns_cmdline("swm_dns=-9.9.9.9", &a) == -1 &&
+		    net_dns_cmdline("swm_dns= 9.9.9.9", &a) == -1 &&
+		    net_dns_cmdline("swm_dns=9.9.9.9 swm_dns=9.9.9.9", &a) ==
+		    -1,
+		    "an empty, short, tailed, big, padded or repeated one: -1");
+	}
+
+	/* A client's resolver: the dns0 of its ip=. */
+	check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
+	    "off:100.64.0.9 quiet") == 0x64400009U &&
+	    ip_dns0_cmdline("x ip=1.2.3.6::1.2.3.5:255.255.255.252:::off:"
+	    "1.2.3.5\n") == 0x01020305U &&
+	    ip_dns0_cmdline("ip=1.2.3.6::1.2.3.5:255.255.255.252:::off:1.2.3.5:"
+	    "8.8.8.8") == 0x01020305U,
+	    "ip= with dns0: its gateway, the eighth field");
+	check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
+	    "off") == 0 &&
+	    ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
+	    "off: quiet") == 0 &&
+	    ip_dns0_cmdline("ip=1.2.3.6::1.2.3.5:255.255.255.252:::off:x") ==
+	    0 &&
+	    ip_dns0_cmdline("ip=1.2.3.6::1.2.3.5:255.255.255.252:::off:"
+	    "0.0.0.0") == 0 &&
+	    ip_dns0_cmdline("noip=1:2:3:4:5:6:7:1.2.3.4") == 0 &&
+	    ip_dns0_cmdline("console=ttyS0") == 0 &&
+	    ip_dns0_cmdline(NULL) == 0,
+	    "no dns0, an empty or bad one, 0.0.0.0, no ip=: none");
+
 	/*
 	 * The dropped-process group check the guest's PID 1 enforces: with a
 	 * share, exactly share_gid; without one, no supplementary group.  The

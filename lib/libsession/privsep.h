@@ -20,6 +20,7 @@
 #include <sys/types.h>		/* dev_t, ino_t */
 
 #include <net/if.h>		/* IFNAMSIZ */
+#include <stdint.h>
 
 /*
  * privsep — privilege separation for the compositor.
@@ -121,6 +122,16 @@ extern char		privsep_uplink[IFNAMSIZ];
 extern const char	*privsep_uplink_conf;
 extern dev_t		privsep_uplink_dev;	/* that file, as it was read */
 extern ino_t		privsep_uplink_ino;
+
+/*
+ * net_dns in the same config, beside net_uplink alone: the clients'
+ * resolver the operator names, host order, 0 for none -- the net VM then
+ * takes the lease's.  privsep_dns_bad when it was there but is not one
+ * address (too long, a selector, not a dotted quad, or another file than
+ * net_uplink's): the monitor starts no trunk.  Fail closed.
+ */
+extern uint32_t		privsep_dns;
+extern int		privsep_dns_bad;
 
 /*
  * Fork and set up privilege separation.

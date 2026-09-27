@@ -444,6 +444,10 @@ TEST(conf_dom0_net_values)
 	ASSERT_EQ(dom0_net, DOM0_NET_DHCP);
 	ASSERT_EQ(conf_parse("dom0_net = static\n"), -1);
 	ASSERT_EQ(conf_parse("dom0_net[x] = dhcp\n"), -1);
+	/* The monitor's net_dns: taken by the full parse, no selector. */
+	ASSERT_EQ(conf_parse("net_dns = 9.9.9.9\n"), 0);
+	ASSERT_EQ(conf_parse("net_dns[x] = 9.9.9.9\n"), -1);
+	ASSERT_EQ(conf_parse("net_uplink[x] = eth0\n"), -1);
 	/* The key it replaced is an error, not ignored. */
 	ASSERT_EQ(conf_parse("dhcp = 1\n"), -1);
 	ASSERT_EQ(conf_parse("dhcp = 0\n"), -1);

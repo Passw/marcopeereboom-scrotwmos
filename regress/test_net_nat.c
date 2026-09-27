@@ -162,6 +162,15 @@ struct seen {
 	uint32_t	masq_flags;
 	int		oif_next;	/* the last meta loaded OIFNAME */
 	char		oif[16];
+	int		l4_next;	/* the last meta loaded L4PROTO */
+	int		proto[SEEN_RULES + 1];	/* its cmp's byte */
+	uint32_t	imm[SEEN_RULES + 1];	/* an immediate's 4 bytes */
+	int		verdict[SEEN_RULES + 1];	/* 0: none */
+	char		chain[SEEN_RULES + 1][16];	/* a jump's */
+	int		dnat[SEEN_RULES + 1];
+	int		dport[SEEN_RULES + 1];	/* th dport compared to 53 */
+	int		dport_next;	/* the last payload loaded th dport */
+	int		oif_len;	/* the oifname cmp's bytes */
 };
 
 /* The big-endian u32 of attribute type in nest; 0 if none. */
@@ -175,6 +184,27 @@ nla_be32(struct nlattr *nest, uint16_t type)
 	    type)) != NULL && NLA_LEN(a) == (int)sizeof(v))
 		memcpy(&v, NLA_DATA(a), sizeof(v));
 	return (ntohl(v));
+}
+
+/* An immediate: the 4 data bytes it loads, or its verdict and chain. */
+static void
+see_immediate(struct seen *s, int rule, struct nlattr *data)
+{
+	struct nlattr	*d, *v, *c;
+
+	if (data == NULL || (d = nla_find(NLA_DATA(data), NLA_LEN(data),
+	    NFTA_IMMEDIATE_DATA)) == NULL)
+		return;
+	if ((v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VALUE)) != NULL &&
+	    NLA_LEN(v) == (int)sizeof(s->imm[rule]))
+		memcpy(&s->imm[rule], NLA_DATA(v), sizeof(s->imm[rule]));
+	if ((v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VERDICT)) ==
+	    NULL)
+		return;
+	s->verdict[rule] = (int)nla_be32(v, NFTA_VERDICT_CODE);
+	if ((c = nla_find(NLA_DATA(v), NLA_LEN(v), NFTA_VERDICT_CHAIN)) !=
+	    NULL && NLA_LEN(c) < (int)sizeof(s->chain[rule]))
+		memcpy(s->chain[rule], NLA_DATA(c), (size_t)NLA_LEN(c));
 }
 
 static void
@@ -192,15 +222,42 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 		s->masq = 1;
 		s->masq_flags = nla_be32(data, NFTA_MASQ_FLAGS);
 	}
-	if (strcmp(name, "meta") == 0) {
-		s->oif_next = nla_be32(data, NFTA_META_KEY) == NFT_META_OIFNAME;
+	if (rule <= SEEN_RULES && strcmp(name, "payload") == 0 &&
+	    nla_be32(data, NFTA_PAYLOAD_BASE) == NFT_PAYLOAD_TRANSPORT_HEADER &&
+	    nla_be32(data, NFTA_PAYLOAD_OFFSET) == 2 &&
+	    nla_be32(data, NFTA_PAYLOAD_LEN) == 2) {
+		s->dport_next = 1;
 		return;
 	}
+	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 && s->dport_next &&
+	    data != NULL && (d = nla_find(NLA_DATA(data), NLA_LEN(data),
+	    NFTA_CMP_DATA)) != NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d),
+	    NFTA_DATA_VALUE)) != NULL && NLA_LEN(v) == 2 &&
+	    memcmp(NLA_DATA(v), "\0\065", 2) == 0)
+		s->dport[rule] = 1;
+	s->dport_next = 0;
+	if (rule <= SEEN_RULES && strcmp(name, "nat") == 0)
+		s->dnat[rule] = nla_be32(data, NFTA_NAT_TYPE) == NFT_NAT_DNAT;
+	if (rule <= SEEN_RULES && strcmp(name, "immediate") == 0)
+		see_immediate(s, rule, data);
+	if (strcmp(name, "meta") == 0) {
+		s->oif_next = nla_be32(data, NFTA_META_KEY) == NFT_META_OIFNAME;
+		s->l4_next = nla_be32(data, NFTA_META_KEY) == NFT_META_L4PROTO;
+		return;
+	}
+	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 && s->l4_next &&
+	    data != NULL && (d = nla_find(NLA_DATA(data), NLA_LEN(data),
+	    NFTA_CMP_DATA)) != NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d),
+	    NFTA_DATA_VALUE)) != NULL && NLA_LEN(v) == 1)
+		s->proto[rule] = *NLA_DATA(v);
+	s->l4_next = 0;
 	if (strcmp(name, "cmp") == 0 && s->oif_next && data != NULL &&
 	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_CMP_DATA)) !=
 	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VALUE)) !=
-	    NULL && NLA_LEN(v) < (int)sizeof(s->oif))
+	    NULL && NLA_LEN(v) < (int)sizeof(s->oif)) {
 		memcpy(s->oif, NLA_DATA(v), (size_t)NLA_LEN(v));
+		s->oif_len = NLA_LEN(v);
+	}
 	s->oif_next = 0;
 }
 
@@ -316,6 +373,50 @@ static int
 rule_count(const char *chain)
 {
 	return (rule_walk(chain, NULL));
+}
+
+/* --- the clients' resolver (net_nat_dns, 3c) ------------------------------ */
+
+/*
+ * dns, nat at prerouting: a DNAT a protocol, UDP then TCP, to the
+ * resolver; dns-fwd: its accept a protocol, a flow DNAT'd, out up0.  A
+ * change rebuilds both; 0 empties both; ensure again keeps them.
+ */
+static void
+test_dns(void)
+{
+	struct seen	s;
+	uint32_t	a = htonl(0xC0A80035U), b = htonl(0xAC100035U);
+
+	CHECK(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0,
+	    "dns: 192.168.0.53 committed");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("dns", &s) == 2 && s.proto[1] == 17 &&
+	    s.proto[2] == 6 && s.imm[1] == a && s.imm[2] == a && s.dnat[1] &&
+	    s.dnat[2] && strcmp(s.first[1], "meta") == 0 && s.dport[1] &&
+	    s.dport[2], "dns: from a port, UDP and TCP to 53, DNAT'd to the "
+	    "resolver");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("dns-fwd", &s) == 2 && s.ct[1] && s.ct[2] &&
+	    s.proto[1] == 17 && s.proto[2] == 6 && s.verdict[1] == NF_ACCEPT &&
+	    s.verdict[2] == NF_ACCEPT && strcmp(s.oif, "up0") == 0 &&
+	    s.oif_len == (int)sizeof("up0") && s.dport[1] && s.dport[2],
+	    "dns-fwd: a DNAT'd flow to its 53, UDP and TCP, out up0 by its "
+	    "whole name: accepted");
+	CHECK(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0 &&
+	    rule_count("dns") == 2 && rule_count("dns-fwd") == 2,
+	    "dns: the same again, still one pair each");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_dns("tr0.", "up0", 0xAC100035U) == 0 &&
+	    rule_walk("dns", &s) == 2 && s.imm[1] == b && s.imm[2] == b &&
+	    rule_count("dns-fwd") == 2,
+	    "dns: another resolver, the pair rebuilt for it");
+	CHECK(net_nat_ensure("tr0.", "up0") == 0 && rule_count("dns") == 2 &&
+	    rule_count("dns-fwd") == 2,
+	    "dns: ensure again leaves the resolver's rules");
+	CHECK(net_nat_dns("tr0.", "up0", 0) == 0 && rule_count("dns") == 0 &&
+	    rule_count("dns-fwd") == 0,
+	    "dns: 0 empties both, the chains kept");
 }
 
 /* --- the conntrack flush (net_nat_ct_flush, 3b) ------------------------- */
@@ -434,8 +535,9 @@ main(void)
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("forward", &s) == 9 && s.ct[1] && !s.ct[2] &&
-	    strcmp(s.first[9], "payload") == 0,
-	    "ensure: nine forward drops, in the order written: invalid first");
+	    strcmp(s.first[9], "payload") == 0 && s.verdict[4] != NFT_JUMP,
+	    "ensure: nine forward drops, in the order written: invalid "
+	    "first; no uplink, no jump to dns-fwd");
 	CHECK(net_nat_ensure("tr0.", "up0") == 0,
 	    "ensure: a second call, the net VM's ports and uplink, commits");
 	memset(&s, 0, sizeof(s));
@@ -444,10 +546,14 @@ main(void)
 	    strcmp(s.oif, "up0") == 0,
 	    "ensure: with an uplink, the masquerade goes out it alone");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 10 &&
-	    s.ct[1] && strcmp(s.first[9], "meta") == 0 &&
-	    strcmp(s.first[10], "payload") == 0,
-	    "ensure: idempotent -- one input; ten forward, the uplink pin");
+	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 11 &&
+	    s.ct[1] && s.verdict[4] == NFT_JUMP &&
+	    strcmp(s.chain[4], "dns-fwd") == 0 &&
+	    strcmp(s.first[10], "meta") == 0 &&
+	    strcmp(s.first[11], "payload") == 0,
+	    "ensure: one input; eleven forward: after the source drops a jump "
+	    "to dns-fwd, the uplink pin");
+	test_dns();
 	test_ct_flush();
 
 done:

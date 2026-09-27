@@ -29,7 +29,7 @@
 
 B="${1:-../build/regress}"
 . "$(dirname "$0")/tally.sh"
-PLAN=29
+PLAN=38
 
 command -v ip >/dev/null 2>&1 || skip "iproute2 (ip) not installed"
 [ "$(id -u)" = 0 ] || skip "needs root for network namespaces"
@@ -137,6 +137,9 @@ ip -n "$C" route show default | grep -q "default via 10.9.0.1 dev dc0" &&
     [ "$(ls -i "$W/resolv" | awk '{print $1}')" = "$_ino" ] &&
     pass "ok: the resolver file names both servers, written in place" ||
     fail "ok: the resolver file is wrong or replaced" "$(cat "$W/resolv")"
+grep -qx "run: dns 10.9.0.53 refused none" "$W/run.log" &&
+    pass "ok: the switch's clients' resolver would be the first server" ||
+    { show; fail "ok: the clients' resolver is not the first server"; }
 ip -n "$C" -6 addr show dev dc0 | grep -q inet6 &&
     fail "ok: the NIC has an IPv6 address" ||
     pass "ok: IPv6 is off on the NIC"
@@ -184,7 +187,37 @@ if await "run: bound 10.9.0.50/24 router 10.9.0.1 dns 1" 40 &&
 else
 	show; fail "baddns: the lease or its name servers are wrong"
 fi
+grep -qx "run: dns 9.9.9.9 refused none" "$W/run.log" &&
+    pass "baddns: the clients' resolver is the one the parse kept" ||
+    { show; fail "baddns: the clients' resolver is not 9.9.9.9"; }
 finish baddns
+
+# --- the clients' resolver from a lease: refused servers, no server ---------
+leg refdns 3600 4
+if await "run: dns" 40 &&
+    grep -qx "run: dns 10.9.0.53 refused 169.254.1.1" "$W/run.log"; then
+	pass "refdns: 169.254 refused as a resolver, the next one taken"
+else
+	show; fail "refdns: the refused server was taken, or no other"
+fi
+finish refdns
+leg ownaddr 3600 4
+if await "run: dns" 40 &&
+    grep -qx "run: dns none refused 10.9.0.50" "$W/run.log" &&
+    grep -q "run: bound 10.9.0.50" "$W/run.log"; then
+	pass "ownaddr: the lease's own address refused: none, the lease kept"
+else
+	show; fail "ownaddr: a refused resolver was taken, or the lease lost"
+fi
+finish ownaddr
+leg nodns 3600 4
+if await "run: dns" 40 &&
+    grep -qx "run: dns none refused none" "$W/run.log"; then
+	pass "nodns: a lease with no server: no resolver"
+else
+	show; fail "nodns: a resolver came from nowhere"
+fi
+finish nodns
 
 # --- change: a renewal that moves the address ---------------------------------
 leg change 8 8
@@ -209,6 +242,10 @@ if await "run: lost" 130; then
 else
 	show; fail "silent2: the lease never expired"
 fi
+awk '/run: lost/ { l = 1 } l && /^run: dns none refused none$/ { f = 1 }
+    END { exit !f }' "$W/run.log" &&
+    pass "silent2: the lease gone, no resolver" ||
+    { show; fail "silent2: a resolver outlived the lease"; }
 [ -z "$(addr)" ] && ! grep -q '^nameserver' "$W/resolv" &&
     pass "silent2: the expired lease is off the NIC and the resolver file" ||
     fail "silent2: the expired lease stayed" "addr '$(addr)'"

@@ -74,6 +74,22 @@ int	share_cmdline_present(const char *line);
 int	net_role_cmdline(const char *line);
 
 /*
+ * The clients' resolver the operator named (net_dns, 3c), from
+ * swm_dns=<a.b.c.d>, which only the trunk's VMM writes: 0 when absent; 1
+ * with *a, host order, for one well-formed address; -1 for anything else
+ * -- empty, not an address, or twice (the net VM powers off).
+ */
+#define NET_DNS_KEY		"swm_dns="
+int	net_dns_cmdline(const char *line, uint32_t *a);
+
+/*
+ * A client's resolver: the dns0 field, the eighth, of its ip= token
+ * (client::gw:mask:::off:dns0), host order; 0 when there is none or it is
+ * not an address.
+ */
+uint32_t	ip_dns0_cmdline(const char *line);
+
+/*
  * Whether a dropped process's /proc/<pid>/status "Groups:" field (the
  * text after the label) is exactly the group set the guest may keep:
  * with a share, only share_gid; without one (share_gid 0), none.

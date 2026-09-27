@@ -38,9 +38,11 @@
 #include <xf86drm.h>
 
 #include <linux/input-event-codes.h>
+#include <arpa/inet.h>			/* net_dns */
 
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_dns.h"
 #include "lib/libsession/privsep.h"
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
@@ -9021,6 +9023,33 @@ report_startup_failure_to_tty(void)
 	(void)close(tty);
 }
 
+/*
+ * net_dns, early, for the monitor (privsep.h, net_dns_conf): read only
+ * beside a net_uplink, from the file read for it (upst).  Without a
+ * net_uplink it is said and taken for nothing.
+ */
+static void
+net_dns_early(const struct stat *upst)
+{
+	struct stat	st;
+	char		v[INET_ADDRSTRLEN];
+	int		found;
+
+	found = conf_early(conf_file, "net_dns", v, sizeof(v), &st);
+	if (found != 0 && privsep_uplink[0] == '\0')
+		warnx("%s: net_dns without a net_uplink: none taken",
+		    conf_file);
+	switch (net_dns_conf(found, v, &st, privsep_uplink[0] != '\0', upst,
+	    &privsep_dns)) {
+	case -1:
+		privsep_dns = 0;
+		privsep_dns_bad = 1;
+		break;
+	default:
+		break;
+	}
+}
+
 void
 config_fatal(const char *fmt, ...)
 {
@@ -9479,6 +9508,12 @@ main(int argc, char **argv)
 		privsep_uplink_dev = upst.st_dev;
 		privsep_uplink_ino = upst.st_ino;
 	}
+	/*
+	 * Its clients' resolver (net_dns): beside a net_uplink alone,
+	 * from that same file as it was read; anything but one address the
+	 * monitor refuses (privsep.h).
+	 */
+	net_dns_early(&upst);
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.

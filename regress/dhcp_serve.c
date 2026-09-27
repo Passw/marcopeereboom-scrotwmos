@@ -26,6 +26,10 @@
  *	change		the second ACK and on hand out 10.9.0.60
  *	silent2		two ACKs, then no answer at all
  *	baddns		the name servers are 127.0.0.53 and 9.9.9.9
+ *	refdns		the name servers are 169.254.1.1 and 10.9.0.53
+ *	ownaddr		the name servers are the lease's own address and
+ *			169.254.1.1, both refused as a resolver
+ *	nodns		no name servers at all
  *
  * It prints one line per message it answers, and exits after SECONDS.
  *
@@ -57,6 +61,30 @@ opt4(uint8_t **o, int code, const char *a)
 	*(*o)++ = 4;
 	memcpy(*o, &in, 4);
 	*o += 4;
+}
+
+/* The first name server of mode, the offered address yi at hand. */
+static const char *
+dns_first(const char *mode, const char *yi)
+{
+	if (strcmp(mode, "baddns") == 0)
+		return ("127.0.0.53");
+	if (strcmp(mode, "refdns") == 0)
+		return ("169.254.1.1");
+	if (strcmp(mode, "ownaddr") == 0)
+		return (yi);
+	return ("10.9.0.53");
+}
+
+/* The second. */
+static const char *
+dns_second(const char *mode)
+{
+	if (strcmp(mode, "refdns") == 0)
+		return ("10.9.0.53");
+	if (strcmp(mode, "ownaddr") == 0)
+		return ("169.254.1.1");
+	return ("9.9.9.9");
 }
 
 int
@@ -139,12 +167,13 @@ main(int argc, char *argv[])
 			opt4(&o, 1, "255.255.255.0");
 			opt4(&o, 3, strcmp(mode, "badrouter") == 0 &&
 			    type == 3 ? "10.8.0.1" : "10.9.0.1");
-			*o++ = 6;
-			*o++ = 8;
-			inet_pton(AF_INET, strcmp(mode, "baddns") == 0 ?
-			    "127.0.0.53" : "10.9.0.53", o);
-			inet_pton(AF_INET, "9.9.9.9", o + 4);
-			o += 8;
+			if (strcmp(mode, "nodns") != 0) {
+				*o++ = 6;
+				*o++ = 8;
+				inet_pton(AF_INET, dns_first(mode, yi), o);
+				inet_pton(AF_INET, dns_second(mode), o + 4);
+				o += 8;
+			}
 		}
 		*o++ = 255;
 
