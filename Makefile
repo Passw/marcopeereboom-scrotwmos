@@ -87,7 +87,7 @@ check-seat: swm-wl libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
 
 # The musl dom0 swm-wl the dom0 legs run is built as root, in its chroot.
-check-root: libswm libbus libsession libcompat agent swm-ntp
+check-root: libswm libbus libsession libcompat libkeys agent swm-ntp
 	sudo -n sh scripts/appliance/mk-musl-swmwl.sh
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-root
 
@@ -123,6 +123,9 @@ check-install: swmtool swm-wl vmm kernel
 
 check-boot: swmtool scrotwmd kernel
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-boot
+
+check-keys: libkeys
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-keys
 
 check-stub: libkeys
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
@@ -178,4 +181,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm stub media check-appliance check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm stub media check-appliance check-keys check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
