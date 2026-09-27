@@ -908,10 +908,11 @@ secrets_none(const char *s)
 	return (1);
 }
 
-/* fill_root_files on dir/<root>, its home flag home; stderr caught. */
+/* fill_root_files on dir/<root>, its home and rescue flags; stderr caught. */
 struct files {
 	const char	*root;
 	int		 home;
+	int		 rescue;
 };
 
 static int
@@ -925,7 +926,7 @@ files_in(void *arg)
 	at("rel/" APPLIANCE_AGENT, agent, sizeof(agent));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_root_files(fd, agent, "ab", f->home);
+	rc = fill_root_files(fd, agent, "ab", f->home, f->rescue);
 	(void)close(fd);
 	return (rc);
 }
@@ -1689,7 +1690,7 @@ main(int argc, char **argv)
 {
 	struct built	 b;
 	struct pw	 pw;
-	struct files	 fl;
+	struct files	 fl = { 0 };
 	char		 buf[8192], p[600], q[600], *conf;
 	const char	*strict;
 	size_t		 i, n;
@@ -1989,7 +1990,10 @@ main(int argc, char **argv)
 		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
 		    strstr(b.app.conf[i], "dom0_net\t\t= dhcp\n") != NULL &&
 		    strstr(b.app.conf[i], tint[i]) != NULL &&
-		    strstr(b.app.conf[i], "bar_color") == NULL;
+		    strstr(b.app.conf[i], "bar_color") == NULL &&
+		    (i == 2 ? strstr(b.app.conf[i],
+		    "\nrescue\t\t\t= rescue\n") != NULL :
+		    strstr(b.app.conf[i], "\nrescue\t") == NULL);
 	}
 	if (ok)
 		PASS();
@@ -2814,7 +2818,8 @@ main(int argc, char **argv)
 		    sb.st_size == 0;
 		at("fr", p, sizeof(p));
 		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
-		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR);
+		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR) &&
+		    absent("fr/swmdata") && absent("fr/efi");
 		at("fr/opt/scrotwmd/scrotwmd", p, sizeof(p));
 		at("rel/" APPLIANCE_AGENT, q, sizeof(q));
 		got = slurp(p, &glen);
@@ -2830,7 +2835,8 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
-	TEST("no home image: no home mount point; a resolver link is kept");
+	TEST("no home image: no home mount point; a resolver link is kept; "
+	    "rescue: the disks' mount points");
 	at("fr2", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	at("fr2/etc", p, sizeof(p));
@@ -2839,9 +2845,11 @@ main(int argc, char **argv)
 	ok = symlink("/run/resolv.conf", p) == 0;
 	fl.root = "fr2";
 	fl.home = 0;
+	fl.rescue = 1;
 	ok = ok && caught(files_in, &fl, buf, sizeof(buf)) == 0 &&
 	    absent("fr2/home") && is("fr2/etc/resolv.conf", S_IFLNK) &&
-	    is("fr2/.old_root", S_IFDIR);
+	    is("fr2/.old_root", S_IFDIR) && is("fr2/swmdata", S_IFDIR) &&
+	    is("fr2/efi", S_IFDIR);
 	if (ok) {
 		uint8_t	*got;
 		size_t	 glen;
@@ -2896,6 +2904,7 @@ main(int argc, char **argv)
 				err(1, "%s", p);
 			fl.root = bad[i].root;
 			fl.home = 1;
+			fl.rescue = 0;
 			/* A FIFO must fail, not hang: the watchdog would. */
 			if (caught(files_in, &fl, buf, sizeof(buf)) == 0) {
 				printf("\n    leg %zu (%s): taken", i,
@@ -2954,6 +2963,7 @@ main(int argc, char **argv)
 				err(1, "symlink %s", p);
 			fl.root = hostile[i].root;
 			fl.home = 1;
+			fl.rescue = 0;
 			if (caught(files_in, &fl, buf, sizeof(buf)) == 0 ||
 			    !absent(hostile[i].never)) {
 				printf("\n    leg %zu (%s): taken, or wrote out",
@@ -3455,7 +3465,8 @@ main(int argc, char **argv)
 			static const char *const	mark[4] = {
 			    "ab shell,firefox home\n",
 			    "ab shell,firefox home\n",
-			    "rescue shell home\n", "orchid shell nohome\n" };
+			    "rescue shell,rescue home\n",
+			    "orchid shell nohome\n" };
 			static const int		rw[4] = { 0, 0, 1, 2 };
 			DIR				*d;
 			struct timespec			 at, mt;

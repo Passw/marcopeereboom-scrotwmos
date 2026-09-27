@@ -218,20 +218,6 @@ out:
 	return (rc);
 }
 
-/* Does the comma list sets name set? */
-static int
-has_set(const char *sets, const char *set)
-{
-	const char	*p;
-	size_t		 n = strlen(set);
-
-	for (p = sets; (p = strstr(p, set)) != NULL; p += n)
-		if ((p == sets || p[-1] == ',') && (p[n] == '\0' ||
-		    p[n] == ','))
-			return (1);
-	return (0);
-}
-
 /*
  * One slot's dom0.conf: the stick's keys and bar, less its test probes,
  * and its world.  A program is bound only when the world's package sets
@@ -260,13 +246,13 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "bar_format\t\t= %s   %%a %%b %%e  %%H:%%M %%Z\n"
 	    "program[term]\t\t= foot\n"
 	    "bind[term]\t\t= MOD+Shift+Return\n", w->name, user);
-	if (has_set(w->packages, "shell"))
+	if (answer_has_set(w->packages, "shell"))
 		fprintf(f, "program[edit]\t\t= gvim\n"
 		    "bind[edit]\t\t= MOD+Shift+g\n");
-	if (has_set(w->packages, "firefox"))
+	if (answer_has_set(w->packages, "firefox"))
 		fprintf(f, "program[ff]\t\t= firefox\n"
 		    "bind[ff]\t\t= MOD+Shift+f\n");
-	if (has_set(w->packages, "chromium"))
+	if (answer_has_set(w->packages, "chromium"))
 		fprintf(f, "program[cr]\t\t= chromium\n"
 		    "bind[cr]\t\t= MOD+Shift+c\n");
 	fprintf(f, "bind[poweroff]\t\t= XF86PowerOff\n");
@@ -305,6 +291,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f, "allow_hotplug\t\t= 1\n");
 	if (strcmp(ans->network, "dhcp") == 0)
 		fprintf(f, "dom0_net\t\t= dhcp\n");
+	/* The rescue world's session is root, and runs alone (privsep.h). */
+	if (strcmp(w->kind, "rescue") == 0)
+		fprintf(f, "rescue\t\t\t= %s\n", w->name);
 	fprintf(f,
 	    "session_isolation[%s]\t= %s\n"
 	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"

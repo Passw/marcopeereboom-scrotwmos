@@ -135,6 +135,8 @@ int	answer_valid_world_name(const char *s);
 const char	*answer_pkgset(size_t i);
 /* A package set's packages, space-separated, or NULL for no such set. */
 const char	*answer_pkgset_packages(const char *name);
+/* Does the comma list sets name set?  1 or 0. */
+int	answer_has_set(const char *sets, const char *set);
 
 /*
  * The libc of what an install's packages go into, the one rule: musl only

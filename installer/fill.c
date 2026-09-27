@@ -421,11 +421,13 @@ root_desktop(int rootfd)
  * The session's own: the root 0755 (the session's uid traverses it), the
  * mount points a read-only root cannot make at run time -- pivot_root's
  * .old_root, the agent's directory, and, for a world with a home image,
- * the home's (a VM world's home is its guest's own, made by it) -- and
- * the agent.
+ * the home's (a VM world's home is its guest's own, made by it), and a
+ * rescue root's swmdata (the launcher binds it) and efi (its tools mount
+ * it) -- and the agent.
  */
 static int
-root_session(int rootfd, const char *agent, const char *session, int home)
+root_session(int rootfd, const char *agent, const char *session, int home,
+    int rescue)
 {
 	char	rel[PATH_MAX];
 	int	d, rc;
@@ -437,6 +439,8 @@ root_session(int rootfd, const char *agent, const char *session, int home)
 	(void)snprintf(rel, sizeof(rel), "home/%s", session);
 	if (dirs_in(rootfd, ".old_root") != 0 ||
 	    (home && dirs_in(rootfd, rel) != 0) ||
+	    (rescue && (dirs_in(rootfd, "swmdata") != 0 ||
+	    dirs_in(rootfd, "efi") != 0)) ||
 	    dirs_in(rootfd, "opt/scrotwmd") != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "opt/scrotwmd")) < 0) {
@@ -482,7 +486,7 @@ fill_root(int argc, char **argv)
 		return (1);
 	}
 	rc = fill_root_files(rootfd, agent, session, strcmp(home, "home") ==
-	    0) != 0 ? 1 : 0;
+	    0, answer_has_set(sets, "rescue")) != 0 ? 1 : 0;
 	(void)close(rootfd);
 	/* The locale fill_root_files enabled, generated. */
 	if (rc == 0) {
@@ -495,10 +499,11 @@ fill_root(int argc, char **argv)
 }
 
 int
-fill_root_files(int rootfd, const char *agent, const char *session, int home)
+fill_root_files(int rootfd, const char *agent, const char *session, int home,
+    int rescue)
 {
 	if (root_locale(rootfd) != 0 || root_desktop(rootfd) != 0 ||
-	    root_session(rootfd, agent, session, home) != 0)
+	    root_session(rootfd, agent, session, home, rescue) != 0)
 		return (-1);
 	return (0);
 }

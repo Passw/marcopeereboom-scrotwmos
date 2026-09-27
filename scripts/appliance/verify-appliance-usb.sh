@@ -367,6 +367,19 @@ boot_world() {
 	    _why="the locked shot is the desktop"
 	[ -n "$_why" ] || shot_differs "$_shot" "$_lock" ||
 	    _why="still locked after the grant"
+	# Rescue's power, from its sealed config alone: its session is
+	# granted it, and no other world's is.
+	if [ -z "$_why" ]; then
+		_rg=0
+		tr -d '\r' < "$_log" | grep -aq \
+		    "monitor: session $_ss: rescue, root with every capability" &&
+		    _rg=1
+		if [ "$_ss" = rescue ] && [ "$_rg" = 0 ]; then
+			_why="the rescue session was not given its power"
+		elif [ "$_ss" != rescue ] && [ "$_rg" = 1 ]; then
+			_why="a session not rescue was given rescue's power"
+		fi
+	fi
 	if [ -z "$_why" ] && [ "$_iso" = vm ]; then
 		_why=$(decoy_ram_why "$_ram" 2>"$W/ram.out")
 		sed 's/^    //' "$W/ram.out"

@@ -157,6 +157,11 @@ static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
 /* dom0_net = dhcp in dom0.conf; see privsep.h.  Default 0. */
 int				privsep_dhcp;
 
+/* rescue in dom0.conf; see privsep.h.  Default "". */
+_Static_assert(PRIVSEP_RESCUE_MAX == SESSION_NAME_MAX,
+    "the rescue session's name is a session name");
+char				privsep_rescue[PRIVSEP_RESCUE_MAX];
+
 /* net_uplink in the config; see privsep.h.  "" for none. */
 char				privsep_uplink[IFNAMSIZ];
 const char			*privsep_uplink_conf;
@@ -1437,6 +1442,22 @@ handle_create(int ctl_fd)
 	 * must not strip the last line of defense off its sessions.
 	 */
 	cfg.seccomp = SESSION_SECCOMP_BASIC;
+
+	/*
+	 * A rescue world (privsep.h): its one session, a container, is root
+	 * with its power, and it runs alone -- any other session is refused.
+	 * PID 1 read the name from the sealed config before the fork; the
+	 * compositor cannot ask for this, only be refused.  After the forces
+	 * above: this is the one session they do not bind.
+	 */
+	if (session_rescue_ok(&cfg, privsep_rescue, errbuf,
+	    sizeof(errbuf)) != 0) {
+		send_error(ctl_fd, errbuf);
+		goto out_free;
+	}
+	if (cfg.rescue)
+		warnx("monitor: session %s: rescue, root with every "
+		    "capability", cfg.name);
 
 	/* Validate (monitor is root — paranoid about all input). */
 	if (helper_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {

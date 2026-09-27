@@ -378,6 +378,9 @@ static const struct {
 	{ "c-development",	"base-devel clang gdb git ctags cscope vim" },
 	{ "go-development",	"go gopls delve git vim" },
 	{ "office",		"libreoffice zathura zathura-pdf-mupdf" },
+	{ "rescue",		"cryptsetup device-mapper xfsprogs dosfstools "
+	    "e2fsprogs gptfdisk parted nvme-cli smartmontools hdparm ddrescue "
+	    "testdisk efibootmgr pv" },
 	{ "shell",		"binutils vim gvim tmux rsync curl wget git less "
 	    "man-pages mdocml file htop lsof strace iputils bind-utils openssh "
 	    "jq zip unzip psmisc procps-ng pciutils usbutils tree ripgrep" },
@@ -417,6 +420,19 @@ answer_pkgset_packages(const char *name)
 		if (strcmp(name, pkgsets[i].name) == 0)
 			return (pkgsets[i].packages);
 	return (NULL);
+}
+
+int
+answer_has_set(const char *sets, const char *set)
+{
+	const char	*p;
+	size_t		 n = strlen(set);
+
+	for (p = sets; (p = strstr(p, set)) != NULL; p += n)
+		if ((p == sets || p[-1] == ',') && (p[n] == '\0' ||
+		    p[n] == ','))
+			return (1);
+	return (0);
 }
 
 /*
@@ -627,7 +643,7 @@ static int
 world_shape(const char *path, struct install_world *w)
 {
 	char	buf[128], *u[2];
-	int	nu, decoy;
+	int	nu, decoy, rescue;
 	size_t	j;
 
 	for (j = 0; j < NWORLD_FIELDS; j++) {
@@ -639,6 +655,7 @@ world_shape(const char *path, struct install_world *w)
 		}
 	}
 	decoy = strcmp(w->kind, "decoy") == 0;
+	rescue = strcmp(w->kind, "rescue") == 0;
 	/* v_users held it to two plain names: it fits. */
 	(void)snprintf(buf, sizeof(buf), "%s", w->users);
 	nu = list_split(buf, u, 2);
@@ -652,7 +669,14 @@ world_shape(const char *path, struct install_world *w)
 		return (-1);
 	}
 	answer_default(&w->isolation, decoy ? "vm" : "container");
-	answer_default(&w->packages, "shell");
+	answer_default(&w->packages, rescue ? "shell,rescue" : "shell");
+	/* Rescue is root in a container, with every repair tool. */
+	if (rescue && (strcmp(w->isolation, "container") != 0 ||
+	    !answer_has_set(w->packages, "rescue"))) {
+		warnx("%s: world %s: a rescue world is a container with the "
+		    "rescue package set", path, w->name);
+		return (-1);
+	}
 	return (0);
 }
 

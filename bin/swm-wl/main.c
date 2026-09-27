@@ -9475,6 +9475,10 @@ main(int argc, char **argv)
 		    "allow_hotplug");
 		/* Whether to take a wired address itself (net_dhcp). */
 		privsep_dhcp = dn.dhcp;
+		/* And whether this is a rescue world: its session's name. */
+		if (conf_early(conf_file, "rescue", privsep_rescue,
+		    sizeof(privsep_rescue), NULL) != 1)
+			privsep_rescue[0] = '\0';
 		/*
 		 * boot_log (test images): every log line -- ours, the monitor's,
 		 * the compositor's, the sessions' -- goes into the kernel log,

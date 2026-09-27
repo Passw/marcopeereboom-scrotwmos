@@ -684,6 +684,7 @@ enum {
 	SWM_S_DOM0_NET,
 	SWM_S_NET_UPLINK,
 	SWM_S_NET_DNS,
+	SWM_S_RESCUE,
 	SWM_S_BAR_ACTION,
 	SWM_S_BAR_ACTION_EXPAND,
 	SWM_S_BAR_AT_BOTTOM,
@@ -941,6 +942,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	case SWM_S_NET_UPLINK:
 	case SWM_S_NET_DNS:
 		break;	/* the monitor's, read before the fork (privsep.h) */
+	case SWM_S_RESCUE:
+		break;	/* the monitor's, read by PID 1 before the fork */
 	case SWM_S_BAR_ACTION:
 		free(bar_argv[0]);
 		bar_argv[0] = expand_tilde(value);
@@ -1737,6 +1740,7 @@ struct config_option configopt[] = {
 	{ "dom0_net",				setconfvalue,		SWM_S_DOM0_NET },
 	{ "net_uplink",				setconfvalue,		SWM_S_NET_UPLINK },
 	{ "net_dns",				setconfvalue,		SWM_S_NET_DNS },
+	{ "rescue",				setconfvalue,		SWM_S_RESCUE },
 	{ "autorun",				setautorun,		0 },
 	{ "bar_action",				setconfvalue,		SWM_S_BAR_ACTION },
 	{ "bar_action_expand",			setconfvalue,		SWM_S_BAR_ACTION_EXPAND },

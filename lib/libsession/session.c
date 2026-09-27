@@ -283,6 +283,28 @@ setup_dev(void)
 }
 
 /*
+ * A rescue session's devices and disks (privsep.h privsep_rescue): the
+ * host's own /dev, with every submount, in place of setup_dev's floor, and
+ * the host's /swmdata, both read-write.  The mount points are the rescue
+ * root's own (the installer makes them: the root is read-only).  Called
+ * after pivot_root, before the old root is detached.
+ */
+static int
+setup_rescue(void)
+{
+	if (mount(OLD_ROOT "/dev", "/dev", NULL, MS_BIND | MS_REC, NULL) != 0) {
+		warn("rescue: bind /dev");
+		return (-1);
+	}
+	if (mount(OLD_ROOT SESSION_SWMDATA_ROOT, SESSION_SWMDATA_ROOT, NULL,
+	    MS_BIND, NULL) != 0) {
+		warn("rescue: bind " SESSION_SWMDATA_ROOT);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * Raise lo in a fresh netns.  Needs CAP_NET_ADMIN in the netns;
  * called right after unshare, before any privilege drop.
  */
@@ -851,6 +873,28 @@ session_runs_as_own_uid(int kind, uid_t session_uid)
 	 */
 	return ((kind == SESSION_KIND_CONTAINER || kind == SESSION_KIND_VM) &&
 	    session_uid != 0);
+}
+
+int
+session_rescue_ok(struct session_config *cfg, const char *rescue,
+    char *errbuf, size_t errlen)
+{
+	cfg->rescue = 0;
+	if (rescue == NULL || rescue[0] == '\0')
+		return (0);
+	if (cfg->kind != SESSION_KIND_CONTAINER || cfg->name == NULL ||
+	    strcmp(cfg->name, rescue) != 0) {
+		if (errbuf != NULL)
+			(void)snprintf(errbuf, errlen, "a rescue world runs "
+			    "its rescue session alone");
+		return (-1);
+	}
+	cfg->rescue = 1;
+	cfg->run_uid = 0;
+	cfg->run_gid = 0;
+	cfg->seccomp = SESSION_SECCOMP_NONE;
+	cfg->net = SESSION_NET_HOST;
+	return (0);
 }
 
 int
@@ -2709,6 +2753,11 @@ remount_recursive_ro(const struct session_config *cfg)
 		if (strncmp(mpoints[j], "/dev/dri/", 9) == 0)
 			continue;
 
+		/* Skip a rescue session's devices and disks: its tools. */
+		if (cfg->rescue && (strncmp(mpoints[j], "/dev/", 5) == 0 ||
+		    strcmp(mpoints[j], SESSION_SWMDATA_ROOT) == 0))
+			continue;
+
 		/* Skip the share bind: it is writable by design. */
 		if (cfg->share && strcmp(mpoints[j], "/share") == 0)
 			continue;
@@ -2810,12 +2859,15 @@ setup_rootfs_inner(const struct session_config *cfg)
 			return (-1);
 	}
 
-	/* Set up /dev with static nodes. */
-	if (setup_dev() != 0)
+	/* Set up /dev with static nodes; a rescue session's is the host's. */
+	if (cfg->rescue) {
+		if (setup_rescue() != 0)
+			return (-1);
+	} else if (setup_dev() != 0)
 		return (-1);
 
-	/* GPU render nodes. */
-	if (cfg->gpu) {
+	/* GPU render nodes (a rescue session's /dev has them). */
+	if (cfg->gpu && !cfg->rescue) {
 		if (setup_gpu() != 0)
 			return (-1);
 	}
@@ -3317,7 +3369,8 @@ child_exec(const struct session_config *cfg, pid_t launcher)
 			_exit(SESSION_EXIT_SETID);
 		if (session_caps_drop_phase2(0) != 0)
 			_exit(SESSION_EXIT_CAPS);
-	} else {
+	} else if (!cfg->rescue) {
+		/* A rescue session keeps every capability: its power. */
 		if (drop_caps() != 0)
 			_exit(SESSION_EXIT_CAPS);
 	}

@@ -167,9 +167,10 @@ int	cmd_fill(int argc, char **argv);
  * as rootfd and never through a link or into a FIFO in it: the locale
  * enabled in libc-locales and made the default, the desktop's
  * fonts and foot, the resolver file, the root 0755, .old_root, the home's
- * mount point when home, the agent.  0, or -1 with the reason on stderr.
+ * mount point when home, swmdata and efi when rescue, the agent.  0, or -1
+ * with the reason on stderr.
  */
 int	fill_root_files(int rootfd, const char *agent, const char *session,
-	    int home);
+	    int home, int rescue);
 
 #endif /* SWMTOOL_APPLIANCE_H */

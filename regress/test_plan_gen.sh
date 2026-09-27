@@ -92,7 +92,7 @@ printf '%s\n' \
     "" \
     "" root marco marco marcob "" "shell,emacs" \
     "shell,firefox,c-development" \
-    "" "" rescue "" "" \
+    "" "" rescue "" \
     decoy "" orchid guest "" \
     "" > "$W/dom0.in"
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
@@ -129,8 +129,10 @@ grep -q "does not say what it is" "$W/dom0.out" &&
     fail "dom0: the decoy is wrong"
 grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     grep -qx "world\[rescue\]	= rescue" "$W/dom0.plan" &&
-    grep -qx "world_packages\[rescue\]	= shell" "$W/dom0.plan" &&
-    pass "dom0: A/B and rescue, with their defaults" ||
+    grep -qx "world_packages\[rescue\]	= shell,rescue" "$W/dom0.plan" &&
+    grep -qx "world_isolation\[rescue\]	= container" "$W/dom0.plan" &&
+    grep -q "Rescue is root in a container." "$W/dom0.out" &&
+    pass "dom0: A/B and rescue, with their defaults; rescue is not asked its isolation" ||
     { show "$W/dom0.plan"; fail "dom0: the worlds are wrong"; }
 ! grep -q "^encrypt\|^packages\|^user\|^password" "$W/dom0.plan" &&
     pass "dom0: no encrypt, byol packages or login in the plan" ||

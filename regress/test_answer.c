@@ -124,7 +124,8 @@ test_worlds(void)
 	    streq(ans.world[0].users, "marco,marcob") &&
 	    streq(ans.world[0].isolation, "container") &&
 	    streq(ans.world[0].packages, "shell,firefox,c-development") &&
-	    streq(ans.world[1].packages, "shell") &&
+	    streq(ans.world[1].packages, "shell,rescue") &&
+	    streq(ans.world[1].isolation, "container") &&
 	    streq(ans.world[2].isolation, "vm") &&
 	    streq(ans.network, "dhcp") && streq(ans.allow_hotplug, "no"),
 	    "worlds: A/B, rescue and decoy parse, with their defaults");
@@ -182,6 +183,18 @@ test_worlds(void)
 	    "world[d] = decoy\nworld_users[d] = c\n"
 	    "world_isolation[d] = container\n"),
 	    "worlds: a decoy that is not a vm is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[r] = rescue\nworld_users[r] = r\n"
+	    "world_isolation[r] = vm\n"),
+	    "worlds: a rescue that is not a container is refused");
+	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[r] = rescue\nworld_users[r] = r\n"
+	    "world_packages[r] = shell\n") &&
+	    parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "world[r] = rescue\nworld_users[r] = r\n"
+	    "world_packages[r] = rescue\n"),
+	    "worlds: a rescue without the rescue set is refused; with it, "
+	    "taken");
 	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[r] = rescue\nworld_users[r] = a\n"),
 	    "worlds: one username in two worlds is refused");

@@ -507,7 +507,8 @@ show_pkgsets(void)
 
 /*
  * One world: its name, its users (two for A/B), its isolation (a decoy
- * is a vm) and its package sets, written to f as world keys.
+ * is a vm, a rescue a container) and its package sets, written to f as
+ * world keys.
  */
 static void
 ask_world(FILE *f, const char *kind)
@@ -516,6 +517,7 @@ ask_world(FILE *f, const char *kind)
 	char			*name, *u1, *u2 = NULL, *iso, *pk;
 	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
+	int			 rescue = strcmp(kind, "rescue") == 0;
 
 	printf("\n-- %s world --\n", ab ? "A/B" : kind);
 	if (decoy)
@@ -534,11 +536,15 @@ ask_world(FILE *f, const char *kind)
 		printf("A decoy is always a VM.\n");
 		if ((iso = strdup("vm")) == NULL)
 			err(1, "strdup");
+	} else if (rescue) {
+		printf("Rescue is root in a container.\n");
+		if ((iso = strdup("container")) == NULL)
+			err(1, "strdup");
 	} else
 		iso = ask_choice("Isolation", isos, "container");
 	show_pkgsets();
 	pk = ask_valid("Package sets (comma list)",
-	    strcmp(kind, "rescue") == 0 ? "shell" : "shell,firefox",
+	    rescue ? "shell,rescue" : "shell,firefox",
 	    "world_packages", 0, "known sets, each once, comma separated");
 
 	fprintf(f, "world[%s]\t= %s\n", name, kind);

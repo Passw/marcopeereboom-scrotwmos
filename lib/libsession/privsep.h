@@ -114,6 +114,16 @@ extern int	privsep_boot_log;
 extern int	privsep_dhcp;
 
 /*
+ * rescue in dom0.conf: the name of the one session a rescue world runs, ""
+ * for none.  That session is root: every capability, no seccomp, the host's
+ * network, the real /dev and /swmdata.  Any other session is refused beside
+ * it.  Read only by PID 1, before privsep_init(), from the world's sealed
+ * config: nothing the compositor sends can ask for it.  Fail closed.
+ */
+#define PRIVSEP_RESCUE_MAX	64	/* SESSION_NAME_MAX */
+extern char	privsep_rescue[PRIVSEP_RESCUE_MAX];
+
+/*
  * net_uplink in the config: the link the net VM's trunk takes as its
  * uplink (net_uplink.h), "" for none, and the config file it was read
  * from, its device and inode then.  Set before privsep_init() in both

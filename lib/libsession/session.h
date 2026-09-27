@@ -378,6 +378,13 @@ struct session_config {
 	int			 kind;		/* SESSION_KIND_* */
 	int			 sclass;	/* SESSION_CLASS_* */
 	int			 resume;	/* clear a crash-dirty template */
+	/*
+	 * A rescue world's session (privsep.h privsep_rescue).  NOT a wire
+	 * field: the monitor sets it, never the compositor.  The launcher
+	 * keeps root and every capability, installs no seccomp, and binds
+	 * the host's /dev and /swmdata in, read-write.
+	 */
+	int			 rescue;
 	struct session_mount	 mounts[SESSION_MOUNTS_MAX];
 	int			 nmounts;
 	int			 bus_fd;	/* set by session_launch */
@@ -482,6 +489,17 @@ int	session_uid_ok(uid_t uid, int kind, const uid_t *taken,
  * which run as the compositor.  The monitor derives run_uid from this.
  */
 int	session_runs_as_own_uid(int kind, uid_t session_uid);
+
+/*
+ * The monitor's rescue authority, in one place so the test can reach it.
+ * rescue is the rescue world's session name (privsep.h privsep_rescue),
+ * "" or NULL for none: then cfg->rescue is cleared and 0 returned.  Given
+ * one, only a container of that name is admitted, and it is given its
+ * power: cfg->rescue, run as root, no seccomp, the host's network.  Any
+ * other session is refused: -1, with a message in errbuf (if non-NULL).
+ */
+int	session_rescue_ok(struct session_config *cfg, const char *rescue,
+	    char *errbuf, size_t errlen);
 
 /*
  * Build a child's environment (PATH + XDG_RUNTIME_DIR, deduped, then

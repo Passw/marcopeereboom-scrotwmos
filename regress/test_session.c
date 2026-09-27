@@ -47,9 +47,11 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include "lib/libcompat/strl.h"
 
@@ -1070,6 +1072,54 @@ test_id_real(void)
 	ASSERT(session_id_real(none) == NULL, "id: a free number is neither");
 	tests_passed++;
 	printf("PASS: id: user, group, neither\n");
+}
+
+/*
+ * The monitor's rescue authority (session_rescue_ok): no rescue world, and
+ * every session is as it was, power cleared; a rescue world, and only a
+ * container of its name is admitted, given root, no seccomp and the host's
+ * network; any other session is refused beside it.
+ */
+static void
+test_rescue_ok(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256];
+
+	TEST(rescue_ok);
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.name = "rescue";
+	cfg.run_uid = cfg.run_gid = SESSION_UID_FLOOR;
+	cfg.seccomp = SESSION_SECCOMP_BASIC;
+	cfg.rescue = 1;
+	ASSERT(session_rescue_ok(&cfg, "", errbuf, sizeof(errbuf)) == 0 &&
+	    session_rescue_ok(&cfg, NULL, errbuf, sizeof(errbuf)) == 0 &&
+	    cfg.rescue == 0 && cfg.run_uid == SESSION_UID_FLOOR &&
+	    cfg.seccomp == SESSION_SECCOMP_BASIC &&
+	    cfg.net == SESSION_NET_NONE,
+	    "rescue_ok: no rescue world, no power, nothing changed");
+	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
+	    0 && cfg.rescue == 1 && cfg.run_uid == 0 && cfg.run_gid == 0 &&
+	    cfg.seccomp == SESSION_SECCOMP_NONE &&
+	    cfg.net == SESSION_NET_HOST,
+	    "rescue_ok: its container is root, no seccomp, host network");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.name = "other";
+	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
+	    -1 && cfg.rescue == 0 && strstr(errbuf, "alone") != NULL,
+	    "rescue_ok: another session beside it is refused");
+	cfg.name = "rescue";
+	cfg.kind = SESSION_KIND_VM;
+	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
+	    -1 && cfg.rescue == 0,
+	    "rescue_ok: a vm of its name is refused");
+	cfg.kind = SESSION_KIND_DAEMON;
+	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
+	    -1 && cfg.rescue == 0,
+	    "rescue_ok: a plain daemon of its name is refused");
+	PASS();
 }
 
 /*
@@ -4047,6 +4097,154 @@ test_seccomp_basic_launch(void)
 }
 
 /*
+ * What the session reports of itself, as its exit status: 1 its effective
+ * capabilities are none, 2 its /dev lacks the host's kmsg, 4 /swmdata took
+ * no write, 8 no_new_privs is set, 16 a seccomp filter is on.  A rescue
+ * session reports 0; any other, all five.
+ */
+#define RESCUE_PROBE							\
+	"r=0; s=/proc/self/status; "					\
+	"grep -q '^CapEff:[[:space:]]*0*$' $s && r=$((r | 1)); "	\
+	"[ -c /dev/kmsg ] || r=$((r | 2)); "				\
+	"echo rescue > /swmdata/probe 2>/dev/null || r=$((r | 4)); "	\
+	"grep -q '^NoNewPrivs:[[:space:]]*1' $s && r=$((r | 8)); "	\
+	"grep -q '^Seccomp:[[:space:]]*[12]' $s && r=$((r | 16)); "	\
+	"exit $r"
+
+/*
+ * One launch of the probe, rescue or not, from a host root that has a
+ * /swmdata: this child's own mount namespace, pivoted onto an overlay of
+ * the real root (nothing is written to it) with the host's /dev, /proc,
+ * /sys and /tmp bound in and a tmpfs at /swmdata.  Exits with the
+ * session's status, or 100 + a step when the scaffolding fails; for a
+ * rescue session 0 needs the probe's write at the host's /swmdata too.
+ */
+static int
+rescue_launch_child(int rescue, const char *t)
+{
+	static const char *const binds[] = { "dev", "proc", "sys", "tmp" };
+	struct session_config	 cfg;
+	const char		*argv[4];
+	char			 p[PATH_MAX];
+	char			 buf[16];
+	pid_t			 pid;
+	size_t			 i;
+	int			 st, fd;
+	ssize_t			 n;
+
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+		return (101);
+	if (mount("tmpfs", t, "tmpfs", 0, NULL) != 0)
+		return (102);
+	(void)snprintf(p, sizeof(p), "%s/up", t);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/work", t);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/root", t);
+	(void)mkdir(p, 0755);
+	{
+		char	opts[PATH_MAX * 2];
+
+		(void)snprintf(opts, sizeof(opts),
+		    "lowerdir=/,upperdir=%s/up,workdir=%s/work", t, t);
+		if (mount("overlay", p, "overlay", 0, opts) != 0)
+			return (103);
+	}
+	for (i = 0; i < sizeof(binds) / sizeof(binds[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/root/%s", t, binds[i]);
+		(void)snprintf(buf, sizeof(buf), "/%s", binds[i]);
+		if (mount(buf, p, NULL, MS_BIND | MS_REC, NULL) != 0)
+			return (104);
+	}
+	(void)snprintf(p, sizeof(p), "%s/root" SESSION_SWMDATA_ROOT, t);
+	if (mkdir(p, 0755) != 0 || mount("tmpfs", p, "tmpfs", 0, NULL) != 0)
+		return (105);
+	(void)snprintf(p, sizeof(p), "%s/root/.rsc_old", t);
+	if (mkdir(p, 0700) != 0)
+		return (106);
+	(void)snprintf(p, sizeof(p), "%s/root", t);
+	if (chdir(p) != 0 || syscall(SYS_pivot_root, ".", ".rsc_old") != 0)
+		return (107);
+	if (chdir("/") != 0 || umount2("/.rsc_old", MNT_DETACH) != 0)
+		return (108);
+
+	(void)session_cleanup("rsctest");
+	default_config(&cfg);
+	cfg.name = "rsctest";
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sh";
+	argv[0] = "sh";
+	argv[1] = "-c";
+	argv[2] = RESCUE_PROBE;
+	argv[3] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+	cfg.seccomp = rescue ? SESSION_SECCOMP_NONE : SESSION_SECCOMP_BASIC;
+	cfg.rescue = rescue;
+	if ((pid = session_launch(&cfg)) <= 0)
+		return (109);
+	st = session_wait(pid);
+	(void)session_cleanup("rsctest");
+	if (!WIFEXITED(st))
+		return (110);
+	if (!rescue || WEXITSTATUS(st) != 0)
+		return (WEXITSTATUS(st));
+	/* The write landed on the host's /swmdata, not a copy. */
+	if ((fd = open(SESSION_SWMDATA_ROOT "/probe", O_RDONLY)) < 0)
+		return (111);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	return (n == 7 && memcmp(buf, "rescue\n", 7) == 0 ? 0 : 112);
+}
+
+/*
+ * A rescue session keeps its power: every capability, no no_new_privs, no
+ * seccomp, the host's /dev and /swmdata, read-write.  The same launch,
+ * not rescue, has none of it -- so each of the five is the rescue branch's
+ * doing, not the probe's.
+ */
+static void
+test_rescue_launch(void)
+{
+	pid_t	pid;
+	int	st, i, want;
+
+	TEST(rescue_launch);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	for (i = 1; i >= 0; i--) {
+		char	t[] = "/tmp/rsctest.XXXXXX";
+		int	ok;
+
+		want = i ? 0 : 1 | 2 | 4 | 8 | 16;
+		/* The parent's, so it is removed whatever the child did. */
+		if (mkdtemp(t) == NULL)
+			FAIL("rescue launch: mkdtemp");
+		if ((pid = fork()) == -1) {
+			(void)rmdir(t);
+			FAIL("rescue launch: fork");
+		}
+		if (pid == 0)
+			_exit(rescue_launch_child(i, t));
+		ok = waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+		    WEXITSTATUS(st) == want;
+		(void)rmdir(t);
+		if (!ok) {
+			printf("(%s: status %d) ", i ? "rescue" : "not rescue",
+			    WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+			FAIL(i ? "rescue launch: caps, no filter, the host's "
+			    "/dev and /swmdata" : "rescue launch: none of it "
+			    "without rescue");
+		}
+	}
+	PASS();
+}
+
+/*
  * The parent-death cascade, discriminated from the cgroup backstop:
  * kill -9 the relay and the namespace must empty by pdeathsig alone —
  * cgroup.procs drains with NO destroy or cleanup call.  Deleting any
@@ -4443,6 +4641,7 @@ main(int argc, char *argv[])
 	test_launcher_tree_self();
 	test_id_real();
 	test_backoff();
+	test_rescue_ok();
 	test_caps_keep();
 	test_exec_open();
 	test_share_open();
@@ -4467,6 +4666,10 @@ main(int argc, char *argv[])
 	/* Seccomp integration — needs root. */
 	printf("\n--- seccomp integration (may skip) ---\n");
 	test_seccomp_basic_launch();
+
+	/* Rescue integration -- needs root. */
+	printf("\n--- rescue integration (may skip) ---\n");
+	test_rescue_launch();
 
 	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
 	    tests_run, tests_passed, tests_skipped,
