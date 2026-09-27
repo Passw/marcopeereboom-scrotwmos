@@ -36,6 +36,12 @@ bcrypt_pbkdf.c
     the password, so leaving it on the stack is a password-equivalent
     remnant.  The change is three lines at the "zap" block, marked with
     a "scrotwmos:" comment; the header and $OpenBSD$ tag are unchanged.
+    Built with -Darc4random_buf=explicit_bzero (lib/libkeys/Makefile,
+    the source untouched): its one arc4random_buf scrubs the output on
+    bad arguments, and a zeroed key is as unusable, with no RNG of ours
+    linked where it could stand in for libc's.  The stub's build
+    (bin/swmstub/Makefile) keeps the call, to its own halt-only
+    arc4random_buf (bin/swmstub/rt.c).
 
 blowfish.c, blf.h
     Copyright 1997 Niels Provos <provos@physnet.uni-hamburg.de>

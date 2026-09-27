@@ -58,12 +58,16 @@
 int	timingsafe_bcmp(const void *, const void *, size_t);
 
 /*
- * arc4random_buf: bcrypt_pbkdf's invalid-input error path scrubs the key with
- * it.  glibc (>=2.36) and newer musl declare it in <stdlib.h>; older musl (the
- * dom0 root) does not, and a modern gcc makes the implicit declaration a hard
- * error even under -w.  Declare it here (identical to libc's where present, so
- * a later libc declaration is harmless); libkeys supplies a WEAK fallback
- * definition for the libc that lacks the symbol (the stub supplies its own).
+ * arc4random_buf: called by bcrypt_pbkdf's scrub and, as randombytes, by
+ * the vendored keypair code.  glibc (>=2.36) declares it in <stdlib.h>; musl
+ * (the dom0 root) does not, and a modern gcc makes the implicit declaration a
+ * hard error even under -w.  Declare it here (identical to libc's where
+ * present, so a later libc declaration is harmless).  There is no definition
+ * of ours: it comes from libc; libsession and the VMM build with
+ * -DVERIFYONLY, which drops the keypair code that calls it;
+ * libkeys builds bcrypt_pbkdf with -Darc4random_buf=explicit_bzero; the stub
+ * defines its own, halt-only (bin/swmstub/rt.c).  A libc without it and a
+ * caller left in fails to link, never runs on zeros.
  */
 void	arc4random_buf(void *, size_t);
 

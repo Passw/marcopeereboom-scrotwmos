@@ -30,14 +30,20 @@ LIB = $(B)/libkeys.a
 # vendored in VENDOR); only the password KDF stays OpenBSD (bcrypt_pbkdf +
 # blowfish -- NaCl has no bcrypt).  bcrypt's crypto_hash_sha512 is routed to
 # TweetNaCl's crypto_hash_sha512_tweet, so no OpenBSD SHA-512 is needed.
-OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/aead.o $(B)/compat_rng.o
+OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/aead.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
 
 all: $(LIB)
 
+# Made afresh: ar only adds and replaces, so an object no longer in OBJS
+# (compat_rng.o, once) would stay in the archive and still be linked.
 $(LIB): $(OBJS)
+	rm -f $@
 	$(AR) rcs $@ $(OBJS)
+
+# The flags live here: a change to them rebuilds every object.
+$(OBJS): Makefile
 
 $(B)/keys.o: keys.c keys.h keys_internal.h aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys.c
@@ -46,12 +52,14 @@ $(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h \
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c
-$(B)/compat_rng.o: compat_rng.c | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ compat_rng.c
 
-# bcrypt_pbkdf calls crypto_hash_sha512; route it to TweetNaCl's.
+# bcrypt_pbkdf calls crypto_hash_sha512; route it to TweetNaCl's.  Its one
+# arc4random_buf, the scrub of its output on bad arguments, is explicit_bzero:
+# the key is as unusable, and no arc4random_buf of ours is ever linked, where
+# it would stand in for libc's and hand every caller zeros.
 $(B)/bcrypt_pbkdf.o: VENDOR/bcrypt_pbkdf.c | $(B)
 	$(CC) $(VEND_CFLAGS) -Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
+	    -Darc4random_buf=explicit_bzero \
 	    -c -o $@ VENDOR/bcrypt_pbkdf.c
 $(B)/blowfish.o: VENDOR/blowfish.c | $(B)
 	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/blowfish.c

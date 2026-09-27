@@ -26,7 +26,8 @@
  * tamper rejection, the id/AEAD blob binding (a slot pasted into a
  * different-id container refuses), master_out cleared on failure, the
  * slot table full, and deserialize rejecting a weaponized rounds or an
- * unknown type.  Links libkeys; low bcrypt rounds keep it fast.
+ * unknown type; and arc4random_buf is libc's (no zeros), not one of ours.
+ * Links libkeys; low bcrypt rounds keep it fast.
  */
 
 #include "lib/libkeys/keys.h"
@@ -1503,6 +1504,23 @@ main(void)
 
 		check(keys_image_verify(pk, sm, smlen, vimg, smlen - 1, &vlen) == -1,
 		    "image_verify rejects a short output buffer");
+	}
+
+	/*
+	 * libc's arc4random_buf, not one of ours: libkeys once linked a weak
+	 * one that wrote zeros, and it stood in for libc's in every binary
+	 * that pulled bcrypt_pbkdf in -- this one, swmtool, libcrypt's
+	 * callers.
+	 */
+	{
+		uint8_t	r[32];
+		size_t	i, nz = 0;
+
+		memset(r, 0, sizeof(r));
+		arc4random_buf(r, sizeof(r));
+		for (i = 0; i < sizeof(r); i++)
+			nz += r[i] != 0;
+		check(nz != 0, "arc4random_buf is libc's: it gives no zeros");
 	}
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
