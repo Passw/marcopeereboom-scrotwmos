@@ -386,12 +386,18 @@ $(B)/test_session_ns: test_session_ns.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
-# libFuzzer harness — opt in with `make fuzz`, needs clang.
+# libFuzzer harness, needs clang.
 # bus_msg.c built in from source, so the fuzzer sees the validators'
 # branches and steers into them; undefined behavior aborts the run.  It
 # starts from the seeds in fuzz_bus_msg.corpus -- one good record of each
 # kind a validator judges, which random bytes would not find -- and
-# writes what it learns to the build's own corpus, never the tree.
+# writes what it learns, and any input that fails, to the build, never
+# the tree.
+# check runs fuzz-check: a fixed seed and a fixed count, so the same
+# tree searches the same inputs every time, in a few seconds, into a
+# directory it empties first.  `make fuzz` searches on, a minute at a
+# time; an input it fails on, once fixed, is copied into the tree's
+# corpus, and fuzz-check replays it from then on.
 $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
     ../lib/libbus/bus_msg.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
@@ -400,8 +406,13 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
 
 fuzz: $(B)/fuzz_bus_msg
 	mkdir -p $(B)/fuzz_bus_msg.corpus
-	$(B)/fuzz_bus_msg -max_total_time=60 $(B)/fuzz_bus_msg.corpus \
-		fuzz_bus_msg.corpus
+	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
+
+fuzz-check: $(B)/fuzz_bus_msg
+	rm -rf $(B)/fuzz_check && mkdir $(B)/fuzz_check
+	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_check fuzz_bus_msg.corpus
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
@@ -565,7 +576,7 @@ $(B)/ppm_region: ppm_region.c | $(B)
 $(B):
 	mkdir -p $@
 
-check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk
+check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk
 	@sh test_tally.sh
 	@echo ""
 	@echo "=== Running dom0 payload (two programs) tests ==="
@@ -719,6 +730,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo ""
 	@echo "=== Coverage: the files held to 100% ==="
 	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) cover
+	@echo ""
+	@echo "=== Fuzzing the bus validators: a fixed seed, 2000000 runs ==="
+	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
@@ -987,6 +1001,6 @@ clean:
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
-	rm -rf $(COVER)
+	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz cover bench-vnet bench-trunk clean
+.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
