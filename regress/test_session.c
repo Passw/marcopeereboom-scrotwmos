@@ -26,6 +26,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/privsep.h"
 #include "regress/fail_on.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/session_caps.h"
@@ -41,6 +42,7 @@
 #include <pwd.h>
 #include <poll.h>
 #include <sched.h>
+#include <sys/mount.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1661,6 +1663,95 @@ net_open_fails(int how)
 }
 
 /*
+ * The floor: privsep does
+ * not start without the sync channel.  In a child, as root: the helper
+ * wire takes the two lowest free descriptors and the sync pair's first
+ * end the third, whose setsockopt fails ENOPROTOOPT, as a kernel before
+ * 6.16 fails it.  privsep_init returns -1, says why on stderr, forks
+ * nothing, and leaves nothing open.  Its stderr goes to a file the
+ * parent reads back.  The child runs in a mount namespace of its own,
+ * with its own /run, so a privsep_init that forks anyway touches
+ * nothing of the host's; the alarm ends that monitor, which never
+ * returns.
+ */
+static void
+test_privsep_no_sync_pair(void)
+{
+	struct passwd	*pw;
+	char		 id[16], errpath[] = "/tmp/privsep-log-XXXXXX",
+			 said[1024];
+	ssize_t		 n;
+	pid_t		 pid, self;
+	int		 a, b, c, fd, ok, status = -1;
+
+	TEST(privsep_no_sync_pair);
+	if (geteuid() != 0)
+		SKIP("not root");
+	if ((fd = mkstemp(errpath)) == -1)
+		FAIL("privsep: mkstemp");
+	(void)fflush(stdout);	/* or the child's exit prints it twice */
+	pid = fork();
+	if (pid == 0) {
+		if (dup2(fd, STDERR_FILENO) == -1)
+			exit(1);
+		(void)close(fd);
+		/*
+		 * A privsep_init that goes on past the pair makes this child
+		 * a root monitor, which replaces the seat socket in /run and
+		 * removes it on its way out: give it a /run of its own.
+		 */
+		if (unshare(CLONE_NEWNS) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    mount("tmpfs", "/run", "tmpfs", 0, NULL) != 0)
+			exit(1);
+		/* Under sudo these are set; as root, drop to nobody. */
+		pw = getpwnam("nobody");
+		if (getenv("SUDO_UID") == NULL && pw != NULL) {
+			(void)snprintf(id, sizeof(id), "%u",
+			    (unsigned)pw->pw_uid);
+			(void)setenv("SUDO_UID", id, 1);
+			(void)snprintf(id, sizeof(id), "%u",
+			    (unsigned)pw->pw_gid);
+			(void)setenv("SUDO_GID", id, 1);
+		}
+		a = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		b = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		c = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		ok = a > STDERR_FILENO && b == a + 1 && c == b + 1 &&
+		    close(a) == 0 && close(b) == 0 && close(c) == 0 &&
+		    fail_on(c, -1) == 0;
+		(void)alarm(10);
+		self = getpid();
+		ok = ok && privsep_init() == -1 && getpid() == self &&
+		    privsep_sync_fd == -1 &&
+		    fcntl(a, F_GETFD) == -1 && fcntl(b, F_GETFD) == -1 &&
+		    fcntl(c, F_GETFD) == -1 &&
+		    waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD;
+		/*
+		 * The verdict is this line, not the exit status: a monitor
+		 * forked here exits 0 when its compositor does.  Only the
+		 * process that called privsep_init writes it: after a fork
+		 * the one that returns is the compositor, which has no
+		 * child either, so ECHILD alone would not tell.
+		 */
+		if (ok)
+			fprintf(stderr, "verdict: -1, nothing forked\n");
+		exit(ok ? 0 : 1);
+	}
+	ok = pid > 0 && waitpid(pid, &status, 0) == pid &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	n = pread(fd, said, sizeof(said) - 1, 0);
+	said[n > 0 ? n : 0] = '\0';
+	(void)close(fd);
+	(void)unlink(errpath);
+	ASSERT(ok && strstr(said, "verdict: -1, nothing forked\n") != NULL,
+	    "privsep: no sync pair: -1, nothing forked, nothing open");
+	ASSERT(strstr(said, "privsep: no sync channel (SO_PASSRIGHTS needs "
+	    "Linux 6.16)") != NULL, "privsep: no sync pair: says why");
+	PASS();
+}
+
+/*
  * A switch VM's NIC: session_net_open makes a port pair -- the client end
  * in net_fd, the switch end in net_port -- with the plan's ip=, and no
  * tap, so it needs no privilege.  The pair's own properties are
@@ -1742,19 +1833,13 @@ test_net_open_switch(void)
 	/* The edges are ports: tag 1 and tag NET_SWITCH_PORTS. */
 	for (i = 0; i < 2; i++) {
 		cfg.net_tag = i == 0 ? 1 : NET_SWITCH_PORTS;
-		if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
-			if (strstr(errbuf, "6.16") != NULL)
-				SKIP("a port needs SO_PASSRIGHTS, Linux 6.16");
+		if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0)
 			FAIL("net open: an edge tag refused");
-		}
 		session_net_close(&cfg);
 	}
 	cfg.net_tag = 7;
-	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
-		if (strstr(errbuf, "6.16") != NULL)
-			SKIP("a port needs SO_PASSRIGHTS, Linux 6.16");
+	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0)
 		FAIL(errbuf);
-	}
 	ASSERT(cfg.net_fd > 0 && cfg.net_port > 0 && cfg.net_fd != cfg.net_port,
 	    "net open: a switch VM gets both ends");
 	/* The plan is the tag's, not the uid's: the net VM plans the same. */
@@ -4646,6 +4731,7 @@ main(int argc, char *argv[])
 	test_exec_open();
 	test_share_open();
 	test_vm_files_as_user();
+	test_privsep_no_sync_pair();
 	test_kill_nonexistent();
 	test_kill_exited_child();
 	test_kill_bad_pid();

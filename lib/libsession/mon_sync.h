@@ -78,8 +78,8 @@ _Static_assert(sizeof(struct mon_sync_rec) == 32 &&
  * The pair, made once, at the monitor's start: SOCK_SEQPACKET and
  * close-on-exec both ends; sv[0] the monitor's, which takes no
  * descriptor (SO_PASSRIGHTS off, Linux 6.16), sv[1] the compositor's,
- * which takes the trunk's bus.  0, or -1 with errno and nothing open: a
- * kernel before 6.16 (ENOPROTOOPT, EINVAL) makes no trunk.
+ * which takes the trunk's bus.  0, or -1 with errno and nothing open
+ * (ENOPROTOOPT on a kernel before 6.16); on -1 privsep does not start.
  */
 int	mon_sync_pair(int sv[2]);
 

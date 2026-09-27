@@ -43,7 +43,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests, skips;
+static int	failures, tests;
 
 #define CHECK(cond, name) do {						\
 	tests++;							\
@@ -136,13 +136,9 @@ test_pair(void)
 	int			sv[2], pv[2], fd, type = 0;
 	socklen_t		len = sizeof(type);
 
+	/* The floor is 6.16: a pair it cannot make is a failure. */
 	if (mon_sync_pair(sv) != 0) {
-		/* A kernel before 6.16 does not know the option; anything
-		 * else is a bug. */
-		CHECK(errno == ENOPROTOOPT, "pair: refused only for a kernel "
-		    "before 6.16");
-		fprintf(stderr, "  skip: no SO_PASSRIGHTS here\n");
-		skips++;
+		CHECK(0, "pair: made (SO_PASSRIGHTS, Linux 6.16)");
 		return;
 	}
 	nb_pipe(pv);
@@ -511,10 +507,7 @@ test_bus_pair(void)
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.net = SESSION_NET_TRUNK;
 	if (session_bus_pair(&cfg, sv) != 0) {
-		CHECK(errno == ENOPROTOOPT, "bus pair: refused only before "
-		    "6.16");
-		fprintf(stderr, "  skip: no SO_PASSRIGHTS here\n");
-		skips++;
+		CHECK(0, "bus pair: made (SO_PASSRIGHTS, Linux 6.16)");
 		return;
 	}
 	nb_pipe(pv);
@@ -549,8 +542,7 @@ test_bus_valid(void)
 	int	sv[2], pv[2];
 
 	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_0, sv) != 0) {
-		fprintf(stderr, "  skip: no SO_PASSRIGHTS here\n");
-		skips++;
+		CHECK(0, "bus valid: a pair made (SO_PASSRIGHTS, Linux 6.16)");
 		return;
 	}
 	CHECK(net_relay_bus_valid(sv[0]) && !net_relay_bus_valid(sv[1]),
@@ -607,8 +599,6 @@ test_pair_refused(void)
 int
 main(void)
 {
-	const char	*strict = getenv("FAIL_ON_SKIP");
-
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
@@ -618,9 +608,6 @@ main(void)
 	test_bus_pair();
 	test_bus_valid();
 	test_pair_refused();
-	fprintf(stderr, "%d/%d passed, %d skipped\n", tests - failures, tests,
-	    skips);
-	if (skips > 0 && strict != NULL && strcmp(strict, "1") == 0)
-		return (1);
+	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
 	return (failures != 0);
 }

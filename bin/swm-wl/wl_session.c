@@ -2298,18 +2298,17 @@ session_bus_init(struct wl_display *dpy)
 {
 	session_dpy = dpy;
 	wl_list_init(&bus_sessions);
-	/* The monitor's sync channel, when there is one (privsep.h). */
+	/*
+	 * The monitor's sync channel, under privsep (privsep.h): a
+	 * compositor that cannot read it ends.  Unread, what rides it would
+	 * be lost unseen.
+	 */
 	if (privsep_sync_fd >= 0) {
 		mon_sync_source = wl_event_loop_add_fd(
 		    wl_display_get_event_loop(dpy), privsep_sync_fd,
 		    WL_EVENT_READABLE, mon_sync_readable, NULL);
-		/* Unread, it would take the monitor's TRUNK and never
-		 * answer; closed, the monitor starts no trunk. */
-		if (mon_sync_source == NULL) {
-			warnx("sync channel: cannot watch it: no net trunk");
-			(void)close(privsep_sync_fd);
-			privsep_sync_fd = -1;
-		}
+		if (mon_sync_source == NULL)
+			err(1, "sync channel: cannot watch it");
 	}
 }
 

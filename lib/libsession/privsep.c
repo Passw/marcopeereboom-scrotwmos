@@ -3008,14 +3008,17 @@ privsep_init(void)
 
 	/*
 	 * The sync channel (mon_sync.h), beside it: the monitor's port plan
-	 * for the net VM's trunk, relayed by the compositor.  A kernel
-	 * before 6.16 cannot make its monitor's end refuse descriptors, so
-	 * there is no channel and no trunk; everything else goes on.
+	 * for the net VM's trunk, relayed by the compositor.  Without it
+	 * privsep does not start, as without the helper wire: a kernel
+	 * before 6.16 cannot make the monitor's end refuse descriptors, and
+	 * 6.16 is the floor (doc/open-questions.html #open-chan).
 	 */
 	if (mon_sync_pair(nv) != 0) {
-		warn("privsep: no sync channel (SO_PASSRIGHTS, Linux 6.16): "
-		    "no net trunk");
-		nv[0] = nv[1] = -1;
+		warn("privsep: no sync channel%s", errno == ENOPROTOOPT ?
+		    " (SO_PASSRIGHTS needs Linux 6.16)" : "");
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		return (-1);
 	}
 
 	/*
@@ -3039,10 +3042,8 @@ privsep_init(void)
 			(void)close(seat_fd);
 		(void)close(sv[0]);
 		(void)close(sv[1]);
-		if (nv[0] != -1) {
-			(void)close(nv[0]);
-			(void)close(nv[1]);
-		}
+		(void)close(nv[0]);
+		(void)close(nv[1]);
 		return (-1);
 	}
 
@@ -3053,8 +3054,7 @@ privsep_init(void)
 		 * Never returns.
 		 */
 		(void)close(sv[0]);
-		if (nv[1] != -1)
-			(void)close(nv[1]);
+		(void)close(nv[1]);
 		/*
 		 * Die when the launcher dies.  The monitor is root and
 		 * holds the sessions; orphaned, it would keep them and
@@ -3114,8 +3114,7 @@ privsep_init(void)
 	(void)close(sv[1]);
 	if (seat_fd >= 0)
 		(void)close(seat_fd);
-	if (nv[0] != -1)
-		(void)close(nv[0]);
+	(void)close(nv[0]);
 	/* Its failures below end the compositor. */
 	privsep_sync_fd = nv[1];
 
