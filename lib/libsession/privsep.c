@@ -151,7 +151,7 @@ static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
 
-/* dhcp in dom0.conf; see privsep.h.  Default 0. */
+/* dom0_net = dhcp in dom0.conf; see privsep.h.  Default 0. */
 int				privsep_dhcp;
 
 /* net_uplink in the config; see privsep.h.  "" for none. */
@@ -165,7 +165,8 @@ ino_t				privsep_uplink_ino;
  * reaps the engine too, and says how it ended.
  */
 static struct net_dhcp		monitor_dhcp = { .fd = -1, .pid = -1 };
-static int			monitor_dhcp_on;	/* dhcp = 1, PID 1 */
+static int			monitor_dhcp_on;	/* dom0_net dhcp, PID 1 */
+static int			monitor_nat_nic;	/* a nat VM gets a tap */
 static int			monitor_dhcp_closed;	/* uplink closed */
 static int			monitor_dhcp_maxidx;	/* 0: any NIC */
 static unsigned int		monitor_dhcp_fails;	/* ends, no lease */
@@ -752,8 +753,9 @@ static pid_t			monitor_child_pid = -1;
 
 /*
  * Set when the compositor exits with PRIVSEP_EXIT_POWEROFF (dom0 power
- * button).  Read on the monitor's exit path: after the sessions and
- * seat are down, reboot(RB_POWER_OFF) instead of _exit(0).
+ * button) or, as PID 1, PRIVSEP_EXIT_CONFIG (a config it refused).  Read
+ * on the monitor's exit path: after the sessions and seat are down,
+ * reboot(RB_POWER_OFF) instead of the reboot or _exit(0) it would do.
  */
 static int			monitor_poweroff;
 
@@ -762,8 +764,15 @@ static void
 note_compositor_exit(int status)
 {
 	monitor_child_pid = -1;
-	if (WIFEXITED(status) && WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF)
+	if (!WIFEXITED(status))
+		return;
+	if (WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF)
 		monitor_poweroff = 1;
+	if (WEXITSTATUS(status) == PRIVSEP_EXIT_CONFIG && getpid() == 1) {
+		warnx("monitor: the compositor refused its config; powering "
+		    "off, as a reboot would refuse it again");
+		monitor_poweroff = 1;
+	}
 }
 
 /*
@@ -809,17 +818,12 @@ monitor_boot_log_save(void)
 	(void)close(lfd);
 }
 
-/*
- * Power the machine off.  reboot(2) is Linux's single syscall for every
- * machine-state change; RB_POWER_OFF is the one that removes power (vs.
- * RB_AUTOBOOT to reboot).  Only returns on failure.
- */
-static void
-power_off(void)
+void
+privsep_power_off(void)
 {
 	sync();
 	(void)reboot(RB_POWER_OFF);
-	warn("power_off: reboot(RB_POWER_OFF)");
+	warn("power off: reboot(RB_POWER_OFF)");
 }
 
 /*
@@ -1511,6 +1515,11 @@ handle_create(int ctl_fd)
 	 * launch and handed to the VMM; the VMM keeps its own empty netns.
 	 */
 	cfg.net_tag = monitor_slot_tag(ms);
+	if (cfg.net == SESSION_NET_NAT && !monitor_nat_nic) {
+		warnx("session %s: nat, but the dom0 takes no lease; no NIC",
+		    cfg.name != NULL ? cfg.name : "-");
+		cfg.net = SESSION_NET_NONE;
+	}
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_share;
@@ -1957,8 +1966,9 @@ static void	uevent_relay_pump(int fd) { (void)fd; }
 
 /*
  * The dom0's wired address (net_dhcp; only a SWM_DOM0_DHCP build has it,
- * elsewhere it is stubs), when dom0.conf says dhcp = 1 and the monitor is
- * PID 1.  With no engine running, try again: the NIC may enumerate late
+ * elsewhere it is stubs), when dom0.conf says dom0_net = dhcp and the
+ * monitor is PID 1.  With no engine running, try again: the NIC may
+ * enumerate late
  * (USB) or come back after an unplug (with allow_hotplug on; off, a NIC
  * plugged in again is a new one).  An engine that ends without a lease,
  * or a start that fails on a NIC, waits MONITOR_DHCP_RETRY_MS, doubled
@@ -2283,16 +2293,20 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	uevent_fd = uevent_relay_open();
 
 	/*
-	 * The wired address: only when dom0.conf asks (dhcp = 1), and only as
-	 * PID 1, the appliance -- a dev run's monitor must never take the
-	 * host's NIC or its resolver file.  The resolver file is written
-	 * empty before any session can bind it.
+	 * The wired address: only when dom0.conf asks (dom0_net = dhcp), and
+	 * only as PID 1, the appliance -- a dev run's monitor must never take
+	 * the host's NIC or its resolver file.  The resolver file is written
+	 * empty before any session can bind it.  An appliance with no address
+	 * gives a nat VM no NIC (monitor_nat_nic): no tap, no forwarding in
+	 * the dom0 (XXX move nat onto the switch); a dev run keeps
+	 * the tap, as its host owns the NIC.
 	 */
 	monitor_dhcp_on = privsep_dhcp && getpid() == 1 &&
 	    net_dhcp_init(&monitor_dhcp, NET_DHCP_RESOLV, "monitor") == 0;
 	if (privsep_dhcp && getpid() == 1 && !monitor_dhcp_on)
-		warnx("monitor: dhcp = 1, but no DHCP client in this build or "
-		    "no resolver file: no address");
+		warnx("monitor: dom0_net = dhcp, but no DHCP client in this "
+		    "build or no resolver file: no address");
+	monitor_nat_nic = getpid() != 1 || monitor_dhcp_on;
 	monitor_dhcp_start_ms = monitor_now_ms();
 	monitor_dhcp_next_ms = monitor_dhcp_start_ms;
 
@@ -2633,7 +2647,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	 * returns on failure, then falls through below.
 	 */
 	if (monitor_poweroff)
-		power_off();
+		privsep_power_off();
 
 	/*
 	 * On the dom0 appliance the monitor IS PID 1 (swm-wl is /init) and

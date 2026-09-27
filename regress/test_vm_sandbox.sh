@@ -45,7 +45,7 @@ VM_UID=500001
 CHROMIUM=/usr/lib/chromium/chromium
 
 . "$ROOT/regress/tally.sh"
-PLAN=3
+PLAN=4
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -103,7 +103,7 @@ trap 'exit 1' INT TERM HUP
 if ! sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
     > "$WORK/vol.log" 2>&1; then
 	sed 's/^/    /' "$WORK/vol.log"
-	skip_note "the volume tool failed" 3
+	skip_note "the volume tool failed" 4
 	tally_done
 fi
 chmod 0755 "$VOLDIR"
@@ -142,7 +142,7 @@ done
 SOCK=$(sed -n 's/.*Running on Wayland display //p' "$LOG" | head -1 | tr -d '\n')
 if [ -z "$SOCK" ]; then
 	tail -5 "$LOG" | sed 's/^/    /'
-	skip_note "the compositor did not start" 3
+	skip_note "the compositor did not start" 4
 	tally_done
 fi
 _i=0
@@ -154,8 +154,18 @@ while [ $_i -lt 200 ]; do
 done
 if grep -q "session vm: launch failed" "$LOG" 2>/dev/null; then
 	grep "session vm" "$LOG" | tail -3 | sed 's/^/    /'
-	skip_note "the VM did not launch" 3
+	skip_note "the VM did not launch" 4
 	tally_done
+fi
+
+# 0. A run off PID 1 keeps a nat VM's NIC: its host owns the network, and
+#    only the appliance under dom0_net = none gives nat none.
+if grep -q "session vm: net tap .* up, guest" "$LOG" 2>/dev/null &&
+    ! grep -q "takes no lease; no NIC" "$LOG" 2>/dev/null; then
+	pass "a dev run's nat VM keeps its tap"
+else
+	grep "session vm: net\|no NIC" "$LOG" | tail -3 | sed 's/^/    /'
+	fail "a dev run's nat VM lost its tap"
 fi
 sleep 6
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \

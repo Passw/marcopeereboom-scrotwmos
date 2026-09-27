@@ -63,6 +63,15 @@ extern int	privsep_net_fd;
 #define PRIVSEP_EXIT_POWEROFF	120
 
 /*
+ * Compositor exit status for a config it refused to start on.  The
+ * monitor as PID 1 powers off on it, as on PRIVSEP_EXIT_POWEROFF: a
+ * reboot would boot the same config and refuse it again, unlocking the
+ * disks each time.  Off PID 1 it is an exit like any other.  Clear of
+ * SESSION_EXIT_*.
+ */
+#define PRIVSEP_EXIT_CONFIG	122
+
+/*
  * Allow rootfs="/" in the privsep monitor.  Normally rejected because
  * it exposes the host filesystem to the container (read-only, but still).
  * session_launch() handles it correctly (bind-mount staging, pivot_root,
@@ -94,8 +103,9 @@ extern int	privsep_allow_hotplug;
 extern int	privsep_boot_log;
 
 /*
- * dhcp in dom0.conf (default 0): the root monitor takes a wired address
- * itself (net_dhcp; only in a build with SWM_DOM0_DHCP, and only as PID 1).
+ * dom0_net = dhcp in dom0.conf (default none): the root monitor takes a
+ * wired address itself (net_dhcp; only in a build with SWM_DOM0_DHCP, and
+ * only as PID 1).
  * Set before privsep_init(), like privsep_allow_hotplug.  Fail closed.
  */
 extern int	privsep_dhcp;
@@ -129,6 +139,14 @@ extern ino_t		privsep_uplink_ino;
  * started as real root without sudo/setuid).
  */
 int	privsep_init(void);
+
+/*
+ * Power the machine off: sync, then reboot(RB_POWER_OFF), reboot(2) being
+ * Linux's one syscall for every machine-state change.  Returns only on
+ * failure, said.  The monitor's exit path, and PID 1 before the fork on
+ * a config it cannot run on.
+ */
+void	privsep_power_off(void);
 
 /*
  * Ask the root monitor to verify a lock-screen password against its held

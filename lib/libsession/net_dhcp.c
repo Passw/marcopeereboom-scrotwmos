@@ -25,7 +25,7 @@
 
 #include "lib/libsession/net_dhcp.h"
 
-#ifdef SWM_DOM0_DHCP
+#ifdef NET_DHCP_BUILT
 
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/seccomp.h"
@@ -1418,7 +1418,7 @@ net_dhcp_stop(struct net_dhcp *nd)
 	lease_remove(nd);
 }
 
-#else /* !SWM_DOM0_DHCP */
+#else /* !NET_DHCP_BUILT */
 
 void
 net_dhcp_engine_main(int argc, char *argv[])
@@ -1474,4 +1474,4 @@ net_dhcp_stop(struct net_dhcp *nd)
 	(void)nd;
 }
 
-#endif /* SWM_DOM0_DHCP */
+#endif /* NET_DHCP_BUILT */

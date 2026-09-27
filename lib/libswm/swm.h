@@ -646,4 +646,45 @@ struct swm_ctx	*swm_init(struct swm_backend_ops *ops, void *backend_ctx,
 void		 swm_shutdown(struct swm_ctx *ctx);
 int		 swm_reload_config(struct swm_ctx *ctx, const char *config_path);
 
+/* --- The keys the root monitor reads before the fork -------------------- */
+
+struct stat;
+
+/* dom0_net, the appliance dom0's network. */
+#define DOM0_NET_NONE	0	/* no address, no DHCP */
+#define DOM0_NET_DHCP	1	/* the monitor takes the lease */
+
+/* A dom0_net value: DOM0_NET_NONE, DOM0_NET_DHCP, or -1. */
+int		 dom0_net_parse(const char *value);
+
+/*
+ * One key from the config file at path, before the full parse, for the
+ * root monitor, read by the full parse's own lexer (conf_lex): its value
+ * into val (len bytes), matched without case, the last assignment
+ * winning.  1 when the key is there, with the file read in *st unless st
+ * is NULL; 0 when not, or the file cannot be read; -1, said and val
+ * empty, when the file does not lex, or the key's line has a selector,
+ * an operator other than '=', or a value too long for val -- the full
+ * parse refuses those too.  Other keys are not judged here: a config the
+ * full parse alone refuses makes the compositor exit PRIVSEP_EXIT_CONFIG.
+ */
+int		 conf_early(const char *path, const char *key, char *val,
+		    size_t len, struct stat *st);
+
+/* A boolean key, early: on only when it is there and conf_atoi's 1. */
+int		 conf_early_bool(const char *path, const char *key);
+
+/*
+ * PID 1's decision on the dom0's network, from the config at path:
+ * fatal, when the removed key dhcp is there at all, dom0_net is not none
+ * or dhcp, or either cannot be read -- the full parse refuses that
+ * config, so PID 1 says why and powers off before the fork; else dhcp,
+ * when the monitor takes the lease.
+ */
+struct dom0_net_early {
+	const char	*fatal;		/* why; NULL: none */
+	int		 dhcp;
+};
+void		 dom0_net_early(const char *path, struct dom0_net_early *d);
+
 #endif /* _SWM_H_ */

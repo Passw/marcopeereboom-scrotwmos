@@ -29,13 +29,18 @@
  * and applies it with ioctls, the way net_tap addresses a tap, and writes
  * the resolver file a container binds.
  *
- * Built only with SWM_DOM0_DHCP: the dom0 build's libsession, and the net
- * VM's init, which runs it on the uplink.  Without
- * it the entry points are stubs and there is no DHCP code in the binary.
+ * Built only with SWM_DOM0_DHCP, the dom0 build's libsession (make
+ * DOM0_DHCP=1), or SWM_NETVM_DHCP, the net VM's init, which runs it on
+ * the uplink.  Without either the entry points are stubs and there
+ * is no DHCP code in the binary.
  */
 
 #ifndef _NET_DHCP_H_
 #define _NET_DHCP_H_
+
+#if defined(SWM_DOM0_DHCP) || defined(SWM_NETVM_DHCP)
+#define NET_DHCP_BUILT
+#endif
 
 #include <net/if.h>		/* IFNAMSIZ */
 #include <stdint.h>
@@ -130,7 +135,7 @@ int	net_dhcp_reaped(struct net_dhcp *nd, pid_t pid, int status);
  */
 void	net_dhcp_stop(struct net_dhcp *nd);
 
-#ifdef SWM_DOM0_DHCP
+#ifdef NET_DHCP_BUILT
 /*
  * The engine's pieces, exposed for regress/test_net_dhcp.c.
  */

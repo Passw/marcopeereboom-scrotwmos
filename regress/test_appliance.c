@@ -1631,7 +1631,7 @@ main(int argc, char **argv)
 		    strcmp(b.app.fstab[i],
 		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
 		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
-		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n") != NULL &&
+		    strstr(b.app.conf[i], "dom0_net\t\t= dhcp\n") != NULL &&
 		    strstr(b.app.conf[i], tint[i]) != NULL &&
 		    strstr(b.app.conf[i], "bar_color") == NULL;
 	}
@@ -2323,14 +2323,14 @@ main(int argc, char **argv)
 	else
 		FAILM("taken, or refused for another reason");
 
-	TEST("no hotplug: dhcp stays; a static address: no dhcp either");
+	TEST("no hotplug: dom0_net = dhcp stays; a static address: none");
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
 	    "allow_hotplug = no\n");
 	b.answer = "ns.conf";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0;
 	for (i = 0; ok && i < b.app.nslot; i++)
 		ok = strstr(b.app.conf[i], "allow_hotplug") == NULL &&
-		    strstr(b.app.conf[i], "dhcp\t\t\t= 1\n") != NULL;
+		    strstr(b.app.conf[i], "dom0_net\t\t= dhcp\n") != NULL;
 	unbuild(&b);
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
 	    "allow_hotplug = yes\nnetwork = static\n"
@@ -2339,6 +2339,7 @@ main(int argc, char **argv)
 	ok = ok && caught(build, &b, buf, sizeof(buf)) == 0;
 	for (i = 0; ok && i < b.app.nslot; i++)
 		ok = strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
+		    strstr(b.app.conf[i], "dom0_net") == NULL &&
 		    strstr(b.app.conf[i], "dhcp") == NULL;
 	unbuild(&b);
 	b.answer = "a.conf";

@@ -402,6 +402,16 @@ enum win_req {
 void		request_win_state(struct wl_win *, enum win_req, bool);
 void		uniconify_win(struct swm_win *);
 
+/* --- main.c: a config the compositor cannot start on --------------------- */
+
+/*
+ * Say why, then exit PRIVSEP_EXIT_CONFIG: the appliance's PID 1 powers
+ * off on it, where any other exit reboots into the same refusal.  Every
+ * config refusal goes through here, none through errx.
+ */
+void	config_fatal(const char *, ...)
+	    __attribute__((__noreturn__, __format__(__printf__, 1, 2)));
+
 /* --- wl_session.c -------------------------------------------------------- */
 
 struct bus_session;	/* opaque, defined in wl_session.c */

@@ -143,7 +143,7 @@ net_uplink_allowed(const struct net_uplink_from *f, char *why, size_t len)
 	char		abs[PATH_MAX], bad[PATH_MAX] = "";
 
 	if (f->dhcp)
-		return (say(why, len, "refused beside dhcp = 1"));
+		return (say(why, len, "refused beside dom0_net = dhcp"));
 	if (!f->trunk)
 		return (say(why, len, "refused, no net trunk"));
 	if (f->pid1)

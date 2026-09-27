@@ -75,11 +75,12 @@ bool		allow_hotplug = false;
 bool		boot_log = false;
 
 /*
- * The dom0 takes a wired address itself (the monitor's DHCP client, in a
- * build with it).  Default OFF (fail closed).  Read by PID 1 before the
- * fork (dom0_conf_early_bool); the full parse only accepts the key.
+ * The appliance dom0's network (dom0_net): DOM0_NET_NONE, no address, or
+ * DOM0_NET_DHCP, the monitor's DHCP client in a build with it.  Default
+ * none (fail closed).  PID 1 decides before the fork (dom0_net_early);
+ * the full parse only checks the value.
  */
-bool		dom0_dhcp = false;
+int		dom0_net = DOM0_NET_NONE;
 
 bool		bar_enabled = true;
 int		bar_height = 0;
@@ -234,7 +235,7 @@ setup_defaults(void)
 	disable_padding_always = false;
 	allow_hotplug = false;
 	boot_log = false;
-	dom0_dhcp = false;
+	dom0_net = DOM0_NET_NONE;
 	bar_enabled = true;
 	bar_height = 0;
 	bar_at_bottom = false;

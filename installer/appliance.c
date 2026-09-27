@@ -303,7 +303,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
 	if (strcmp(ans->network, "dhcp") == 0)
-		fprintf(f, "dhcp\t\t\t= 1\n");
+		fprintf(f, "dom0_net\t\t= dhcp\n");
 	fprintf(f,
 	    "session_isolation[%s]\t= %s\n"
 	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"

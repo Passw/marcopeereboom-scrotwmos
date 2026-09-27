@@ -42,6 +42,7 @@
 #include "lib/libswm/conflex.h"
 
 #include <ctype.h>	/* isspace */
+#include <strings.h>	/* strcasecmp, strncasecmp */
 #include <math.h>	/* isnan, strtof */
 #include <errno.h>	/* errno */
 #include <limits.h>	/* INT_MIN, INT_MAX */
@@ -79,7 +80,7 @@ conf_atoi(const char *s, int dflt)
 extern struct swm_ctx	*ctx;	/* for per-screen iteration */
 extern bool		allow_hotplug;
 extern bool		boot_log;
-extern bool		dom0_dhcp;
+extern int		dom0_net;
 extern char		*bar_argv[];
 extern bool		bar_action_expand;
 extern bool		bar_at_bottom;
@@ -680,6 +681,7 @@ enum {
 	SWM_S_ALLOW_HOTPLUG,
 	SWM_S_BOOT_LOG,
 	SWM_S_DHCP,
+	SWM_S_DOM0_NET,
 	SWM_S_NET_UPLINK,
 	SWM_S_BAR_ACTION,
 	SWM_S_BAR_ACTION_EXPAND,
@@ -774,6 +776,130 @@ enum {
 	SWM_S_STACK_MARK_HORIZONTAL_CENTER_FLIP,
 };
 
+/* --- The keys the root monitor reads before the fork -------------------- */
+
+int
+dom0_net_parse(const char *value)
+{
+	if (strcmp(value, "none") == 0)
+		return (DOM0_NET_NONE);
+	if (strcmp(value, "dhcp") == 0)
+		return (DOM0_NET_DHCP);
+	return (-1);
+}
+
+/* conf_early's search: the key, and where its value goes. */
+struct conf_early_arg {
+	const char	*key;
+	char		*val;
+	size_t		 len;
+	int		 found;
+};
+
+/* Every name is read: the schema is the full parse's. */
+static int
+conf_early_known(const char *name, void *arg, char **emsg)
+{
+	(void)name;
+	(void)arg;
+	(void)emsg;
+	return (0);
+}
+
+/*
+ * The key's line, as the lexer read it: a plain '=' on it, with no
+ * selector, and a value that fits; anything else stops the read.
+ */
+static int
+conf_early_apply(const char *name, const char *selector, enum conf_asop op,
+    const char *value, void *arg, char **emsg)
+{
+	struct conf_early_arg	*a = arg;
+	size_t			 n = strlen(value);
+
+	if (strcasecmp(name, a->key) != 0)
+		return (0);
+	if (selector != NULL || op != CONF_ASOP_BASIC) {
+		ALLOCSTR(emsg, "%s: read before the start with a plain '=' "
+		    "alone", name);
+		return (1);
+	}
+	if (n >= a->len) {
+		ALLOCSTR(emsg, "%s: the value is too long", name);
+		return (1);
+	}
+	memcpy(a->val, value, n + 1);
+	a->found = 1;
+	return (0);
+}
+
+int
+conf_early(const char *path, const char *key, char *val, size_t len,
+    struct stat *st)
+{
+	struct conf_early_arg	 a = { key, val, len, 0 };
+	struct stat		 sb;
+	FILE			*fp;
+
+	if (len == 0)
+		return (-1);
+	val[0] = '\0';
+	if (path == NULL || (fp = fopen(path, "re")) == NULL)
+		return (0);
+	if (fstat(fileno(fp), &sb) != 0) {
+		(void)fclose(fp);
+		return (0);
+	}
+	if (conf_lex(fp, path, conf_early_known, conf_early_apply, &a) != 0) {
+		val[0] = '\0';
+		return (-1);
+	}
+	if (a.found && st != NULL)
+		*st = sb;
+	return (a.found);
+}
+
+int
+conf_early_bool(const char *path, const char *key)
+{
+	char	v[32];
+
+	return (conf_early(path, key, v, sizeof(v), NULL) == 1 &&
+	    conf_atoi(v, 0) != 0);
+}
+
+void
+dom0_net_early(const char *path, struct dom0_net_early *d)
+{
+	char	v[16];
+	int	n;
+
+	memset(d, 0, sizeof(*d));
+	switch (conf_early(path, "dhcp", v, sizeof(v), NULL)) {
+	case 0:
+		break;
+	case 1:
+		d->fatal = "the key dhcp is gone: write dom0_net = dhcp";
+		return;
+	default:
+		d->fatal = "it cannot be read before the start (said above)";
+		return;
+	}
+	switch (conf_early(path, "dom0_net", v, sizeof(v), NULL)) {
+	case 0:
+		return;
+	case 1:
+		if ((n = dom0_net_parse(v)) == -1)
+			d->fatal = "dom0_net is none or dhcp";
+		else
+			d->dhcp = n == DOM0_NET_DHCP;
+		return;
+	default:
+		d->fatal = "it cannot be read before the start (said above)";
+		return;
+	}
+}
+
 /* --- Config handlers ----------------------------------------------------- */
 
 int
@@ -785,6 +911,13 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 
 	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
 		return (1);
+	/* The monitor reads these before the fork, with no selector. */
+	if (selector != NULL && (flags == SWM_S_ALLOW_HOTPLUG ||
+	    flags == SWM_S_BOOT_LOG || flags == SWM_S_DOM0_NET ||
+	    flags == SWM_S_NET_UPLINK)) {
+		ALLOCSTR(emsg, "this option takes no selector");
+		return (1);
+	}
 
 	switch (flags) {
 	case SWM_S_ALLOW_HOTPLUG:
@@ -794,7 +927,15 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		boot_log = (conf_atoi(value, 0) != 0);
 		break;
 	case SWM_S_DHCP:
-		dom0_dhcp = (conf_atoi(value, 0) != 0);
+		ALLOCSTR(emsg, "dhcp is gone: write dom0_net = dhcp");
+		return (1);
+	case SWM_S_DOM0_NET:
+		if ((n = dom0_net_parse(value)) == -1) {
+			ALLOCSTR(emsg, "invalid dom0_net: %s (none or dhcp)",
+			    value);
+			return (1);
+		}
+		dom0_net = n;
 		break;
 	case SWM_S_NET_UPLINK:
 		break;	/* the monitor's, read before the fork (privsep.h) */
@@ -1590,7 +1731,8 @@ setconfenv(uint8_t asop, const char *selector, const char *value,
 struct config_option configopt[] = {
 	{ "allow_hotplug",			setconfvalue,		SWM_S_ALLOW_HOTPLUG },
 	{ "boot_log",				setconfvalue,		SWM_S_BOOT_LOG },
-	{ "dhcp",				setconfvalue,		SWM_S_DHCP },
+	{ "dhcp",				setconfvalue,		SWM_S_DHCP },	/* gone */
+	{ "dom0_net",				setconfvalue,		SWM_S_DOM0_NET },
 	{ "net_uplink",				setconfvalue,		SWM_S_NET_UPLINK },
 	{ "autorun",				setautorun,		0 },
 	{ "bar_action",				setconfvalue,		SWM_S_BAR_ACTION },

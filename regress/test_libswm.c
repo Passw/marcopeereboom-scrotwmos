@@ -26,6 +26,8 @@
  * Run:   ./test_libswm
  */
 
+#include <sys/stat.h>
+
 #include "lib/libswm/swm.h"
 #include "lib/libswm/swm_internal.h"
 
@@ -87,6 +89,8 @@ static int	tests_failed = 0;
 
 /* --- Extern declarations for config globals (defined in libswm/swm.c) ----- */
 
+extern bool		allow_hotplug;
+extern int		dom0_net;
 extern int		border_width;
 extern int		region_padding;
 extern int		tile_gap;
@@ -422,6 +426,192 @@ TEST(conf_absent_file_is_not_a_broken_file)
 	 */
 	ASSERT_EQ(conf_load("/nonexistent/swm/conf"), 1);
 	swm_shutdown(c);
+}
+
+/* --- The keys the root monitor reads before the fork ----------------------- */
+
+TEST(conf_dom0_net_values)
+{
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+
+	ASSERT_EQ(dom0_net, DOM0_NET_NONE);	/* the default */
+	ASSERT_EQ(conf_parse("dom0_net = dhcp\n"), 0);
+	ASSERT_EQ(dom0_net, DOM0_NET_DHCP);
+	ASSERT_EQ(conf_parse("dom0_net = none\n"), 0);
+	ASSERT_EQ(dom0_net, DOM0_NET_NONE);
+	/* The installer's own line (installer/appliance.c). */
+	ASSERT_EQ(conf_parse("dom0_net\t\t= dhcp\n"), 0);
+	ASSERT_EQ(dom0_net, DOM0_NET_DHCP);
+	ASSERT_EQ(conf_parse("dom0_net = static\n"), -1);
+	ASSERT_EQ(conf_parse("dom0_net[x] = dhcp\n"), -1);
+	/* The key it replaced is an error, not ignored. */
+	ASSERT_EQ(conf_parse("dhcp = 1\n"), -1);
+	ASSERT_EQ(conf_parse("dhcp = 0\n"), -1);
+	swm_shutdown(c);
+}
+
+/* A row of the table below that does not hold: said, and the test fails. */
+#define ROW_FAILS(what, i, body) do {					\
+	printf("FAIL\n    %s, row %zu: %s\n", (what), (i), (body));	\
+	tests_failed++;							\
+	tests_passed--;							\
+	return;								\
+} while (0)
+
+/*
+ * PID 1's early decision (dom0_net_early) beside the full parse, on one
+ * table.  Both read the file with one lexer (conf_lex), so they split it
+ * into the same lines.  Where the full parse takes the file, the early
+ * read decides the same network.  Where the full parse refuses it for
+ * dom0_net or dhcp, the early read is fatal: PID 1 powers off before the
+ * fork.  Where the full parse alone refuses it -- another key, or a bad
+ * value before a good one, which the full parse stops at -- the
+ * compositor exits PRIVSEP_EXIT_CONFIG and PID 1 powers off then (early
+ * 0 here, marked).
+ */
+TEST(conf_early_agrees_with_the_full_parse)
+{
+	static const struct {
+		const char	*body;
+		int		 fatal, dhcp, full;
+	} t[] = {
+		{ "", 0, 0, 0 },
+		{ "dom0_net = dhcp\n", 0, 1, 0 },
+		{ "dom0_net\t\t= dhcp\n", 0, 1, 0 },
+		{ "dom0_net=dhcp\n", 0, 1, 0 },
+		{ "DOM0_NET = dhcp\n", 0, 1, 0 },
+		{ "  dom0_net\t=\tdhcp   \n", 0, 1, 0 },
+		{ "dom0_net = none\n", 0, 0, 0 },
+		{ "dom0_net = dhcp\ndom0_net = none\n", 0, 0, 0 },
+		{ "dom0_net = none\ndom0_net = dhcp\n", 0, 1, 0 },
+		{ "# dom0_net = dhcp\n", 0, 0, 0 },
+		{ "dom0_net = \\\ndhcp\n", 0, 1, 0 },
+		{ "# a note \\\ndom0_net = dhcp\n", 0, 0, 0 },
+		{ "bar_enabled = 0 \\\n dom0_net = dhcp\n", 0, 0, 0 },
+		{ "dom0_net = DHCP\n", 1, 0, -1 },
+		{ "dom0_net = dhcp # x\n", 1, 0, -1 },
+		{ "dom0_net = abcdefghijklmno\n", 1, 0, -1 },	/* 15: bad */
+		{ "dom0_net = abcdefghijklmnop\n", 1, 0, -1 },	/* 16: long */
+		{ "dom0_net = abcdefghijklmnop\ndom0_net = dhcp\n", 1, 0, -1 },
+		{ "dom0_net = dhcp\ndom0_net = abcdefghijklmnop\n", 1, 0, -1 },
+		{ "dom0_net = \n", 1, 0, -1 },
+		{ "dom0_net += dhcp\n", 1, 0, -1 },
+		{ "dom0_net[x] = dhcp\n", 1, 0, -1 },
+		{ "dom0_net dhcp\n", 1, 0, -1 },
+		{ "dhcp = 1\n", 1, 0, -1 },
+		{ "DHCP = 1\n", 1, 0, -1 },
+		{ "dhcp = 0\n", 1, 0, -1 },
+		{ "dhcp += 1\n", 1, 0, -1 },
+		{ "dhcp[x] = 1\n", 1, 0, -1 },
+		{ "dhcp 1\n", 1, 0, -1 },
+		{ "dhcp = abcdefghijklmnopqrstuvwxyz\n", 1, 0, -1 },
+		{ "dhcp = 1\ndom0_net = none\n", 1, 0, -1 },
+		{ "# dhcp = 1\n", 0, 0, 0 },
+		/* The full parse alone refuses these (PRIVSEP_EXIT_CONFIG). */
+		{ "dom0_net = static\ndom0_net = dhcp\n", 0, 1, -1 },
+		{ "dhcpx = 1\n", 0, 0, -1 },
+		{ "dom0_netx = dhcp\n", 0, 0, -1 },
+	};
+	struct swm_ctx		*c = swm_init(NULL, NULL, NULL);
+	struct dom0_net_early	 d;
+	char			 path[64];
+	size_t			 i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		conf_tmp(path, sizeof(path), t[i].body);
+		dom0_net_early(path, &d);
+		unlink(path);
+		if ((d.fatal != NULL) != t[i].fatal || d.dhcp != t[i].dhcp)
+			ROW_FAILS("early", i, t[i].body);
+		dom0_net = -1;
+		if (conf_parse(t[i].body) != t[i].full)
+			ROW_FAILS("full", i, t[i].body);
+		/* Parsed: the network the early read decided, or none. */
+		if (t[i].full == 0 && (dom0_net == DOM0_NET_DHCP) != t[i].dhcp)
+			ROW_FAILS("network", i, t[i].body);
+	}
+	swm_shutdown(c);
+}
+
+/*
+ * A boolean key early (conf_early_bool) beside the full parse, which
+ * turns allow_hotplug on only for conf_atoi's non-zero: the same value is
+ * on in both, or off in both; a line both refuse (full -1) is off early.
+ */
+TEST(conf_early_bool_agrees_with_the_full_parse)
+{
+	static const struct {
+		const char	*body;
+		int		 on, full;
+	} t[] = {
+		{ "allow_hotplug = 1\n", 1, 0 },
+		{ "allow_hotplug = 2\n", 1, 0 },
+		{ "allow_hotplug = -1\n", 1, 0 },
+		{ "ALLOW_HOTPLUG = 1\n", 1, 0 },
+		{ "allow_hotplug = 0\n", 0, 0 },
+		{ "allow_hotplug = 1 # on\n", 0, 0 },
+		{ "allow_hotplug = 1x\n", 0, 0 },
+		{ "allow_hotplug = yes\n", 0, 0 },
+		{ "allow_hotplug = 99999999999\n", 0, 0 },
+		{ "allow_hotplug[x] = 1\n", 0, -1 },
+		{ "allow_hotplug += 1\n", 0, -1 },
+		{ "", 0, 0 },
+	};
+	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	char		 path[64];
+	size_t		 i;
+	int		 on;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		conf_tmp(path, sizeof(path), t[i].body);
+		on = conf_early_bool(path, "allow_hotplug");
+		unlink(path);
+		if (on != t[i].on)
+			ROW_FAILS("early", i, t[i].body);
+		allow_hotplug = !t[i].on;
+		if (conf_parse(t[i].body) != t[i].full)
+			ROW_FAILS("full", i, t[i].body);
+		if (t[i].full == 0 && t[i].body[0] != '\0' &&
+		    allow_hotplug != t[i].on)
+			ROW_FAILS("full's value", i, t[i].body);
+	}
+	swm_shutdown(c);
+}
+
+/*
+ * The early reader for every key the monitor takes: matched without
+ * case, as the full parse matches; a longer key is another; a value too
+ * long, or a file that does not lex, is -1 with the value empty; no file
+ * is 0; the file read is the one stat'ed.
+ */
+TEST(conf_early_reads_a_key)
+{
+	struct stat	st, want;
+	char		path[64], v[16];
+
+	conf_tmp(path, sizeof(path), "ALLOW_HOTPLUG = 1\nBoot_Log = 1\n"
+	    "NET_UPLINK = eth9\nnet_uplinkx = eth8\n");
+	ASSERT_EQ(conf_early(path, "allow_hotplug", v, sizeof(v), NULL), 1);
+	ASSERT_STR_EQ(v, "1");
+	ASSERT_EQ(conf_early(path, "boot_log", v, sizeof(v), NULL), 1);
+	ASSERT_STR_EQ(v, "1");
+	memset(&st, 0, sizeof(st));
+	ASSERT_EQ(conf_early(path, "net_uplink", v, sizeof(v), &st), 1);
+	ASSERT_STR_EQ(v, "eth9");
+	ASSERT_EQ(stat(path, &want), 0);
+	ASSERT(st.st_dev == want.st_dev && st.st_ino == want.st_ino);
+	ASSERT_EQ(conf_early(path, "absent", v, sizeof(v), NULL), 0);
+	unlink(path);
+	conf_tmp(path, sizeof(path), "net_uplink = abcdefghijklmnopqrstu\n");
+	ASSERT_EQ(conf_early(path, "net_uplink", v, sizeof(v), NULL), -1);
+	ASSERT_STR_EQ(v, "");
+	unlink(path);
+	conf_tmp(path, sizeof(path), "net_uplink = eth9\nbar_enabled 0\n");
+	ASSERT_EQ(conf_early(path, "net_uplink", v, sizeof(v), NULL), -1);
+	ASSERT_STR_EQ(v, "");
+	unlink(path);
+	ASSERT_EQ(conf_early(path, "net_uplink", v, sizeof(v), NULL), 0);
+	ASSERT_EQ(conf_early(NULL, "net_uplink", v, sizeof(v), NULL), 0);
 }
 
 /* --- Window predicate tests ----------------------------------------------- */
@@ -2346,6 +2536,12 @@ main(void)
 	run_conf_stops_at_the_first_bad_line();
 	run_conf_blank_and_comment_lines_are_not_errors();
 	run_conf_absent_file_is_not_a_broken_file();
+
+	printf("\nThe keys read before the fork:\n");
+	run_conf_dom0_net_values();
+	run_conf_early_agrees_with_the_full_parse();
+	run_conf_early_bool_agrees_with_the_full_parse();
+	run_conf_early_reads_a_key();
 
 	printf("\nWindow predicates:\n");
 	run_win_floating_default_is_false();

@@ -99,7 +99,7 @@ AGENT_PREFIX ?= $(BUILDDIR)/agent/prefix
 A = $(BUILDDIR)/agent
 
 # The net VM's DHCP engine and PID 1's side of it: built in (net_dhcp.h).
-$(B)/net_dhcp.o $(A)/obj/net_dhcp.o: CFLAGS += -DSWM_DOM0_DHCP
+$(B)/net_dhcp.o $(A)/obj/net_dhcp.o: CFLAGS += -DSWM_NETVM_DHCP
 HOST_PC_PATH = $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 AGENT_PKG = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(AGENT_PREFIX)/lib/pkgconfig:$(AGENT_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 AGENT_LIBS = wlroots-0.20 xkbcommon wayland-server

@@ -179,9 +179,9 @@ if [ "$FLAVOR" = host ]; then
 	# dom0.conf, dom0.fstab and /etc/hostname come from its sealed config,
 	# which the stub serves as an initrd over these defaults
 	# (keys_config_cpio); the package's dom0.conf is the default.
-	# The resolver file, empty: the dom0's DHCP client (dhcp = 1) writes it
-	# in place, and a host-network container binds it read-only; with no
-	# DHCP it stays empty, and the bind still finds its source.
+	# The resolver file, empty: the dom0's DHCP client (dom0_net = dhcp)
+	# writes it in place, and a host-network container binds it read-only;
+	# with no DHCP it stays empty, and the bind still finds its source.
 	install -m 0644 /dev/null "$DOM0ROOT/etc/resolv.conf"
 
 	# The identity privsep drops the compositor to, and the mount points

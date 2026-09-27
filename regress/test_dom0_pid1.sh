@@ -28,7 +28,9 @@
 # session and for the search menu.  Each is refused in the dom0's words,
 # and none reaches an exec.  The compositor itself runs under its exec
 # filter: its own /proc status says so (Seccomp 2, NoNewPrivs 1), not only
-# its log.  test_host_boot.sh is the same on the signed image, in qemu.
+# its log.  A config PID 1 cannot run on -- the removed key dhcp, or one
+# the compositor refuses -- powers the box off, said.  test_host_boot.sh
+# is the same on the signed image, in qemu.
 #
 # usage: test_dom0_pid1.sh   (root: check-root, FAIL_ON_SKIP=1)
 
@@ -37,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/bits_src.sh"
 
-PLAN=8
+PLAN=11
 NSUID=100000	# the namespace's uid 0, on the host
 
 [ "$(id -u)" -eq 0 ] || skip "needs root (check-root): a uid range to map"
@@ -155,5 +157,46 @@ else
 	sed 's/^/    /' "$WORK/status" 2> /dev/null
 	fail "the compositor runs filtered (its /proc status: Seccomp 2)"
 fi
+
+# A config PID 1 cannot run on: said, and powered off -- never the
+# reboot that boots it again and unlocks the disks each time.  reboot(2)
+# in a pid namespace of its own ends that namespace's init by a signal,
+# which the unshare and the timeout pass up as their status: SIGINT for
+# a power-off, 130; SIGHUP for a reboot, 129; the timeout's KILL, 137.
+# The config $1, its log $2; bounded at 30 s; the status in RC.
+refused() {
+	printf '%s\n' "$1" > "$WORK/r.conf"
+	chmod 0644 "$WORK/r.conf"
+	unshare --user --map-users="0:$NSUID:65536" \
+	    --map-groups="0:$NSUID:65536" --setuid 0 --setgid 0 --mount \
+	    --uts --net --ipc sh -c '
+		W=$1
+		mount --bind "$W/passwd" /etc/passwd &&
+		    mount --bind "$W/group" /etc/group || exit 2
+		env -i WLR_BACKENDS=headless timeout -s KILL 30 unshare --pid \
+		    --fork --kill-child "$W/swm-wl" -f "$W/r.conf" \
+		    > "$W/$2" 2>&1' _ "$WORK" "$2" > "$WORK/ns-$2" 2>&1
+	RC=$?
+}
+# $1 the config, $2 its log, $3 the line said, $4 the row.
+powers_off() {
+	refused "$1" "$2"
+	if [ "$RC" = 130 ] && grep -qF "$3" "$WORK/$2"; then
+		pass "$4"
+	else
+		echo "    status $RC (130: powered off)"
+		sed 's/^/    /' "$WORK/$2" "$WORK/ns-$2" 2> /dev/null | tail -8
+		fail "$4"
+	fi
+}
+powers_off "dhcp = 1" r1.log \
+    "the key dhcp is gone: write dom0_net = dhcp; powering off" \
+    "a stale dhcp key: said, powered off before the fork"
+powers_off "bogus_key = 1" r2.log \
+    "the compositor refused its config; powering off" \
+    "a config the compositor refuses: PID 1 powers off"
+powers_off "modkey = Mod1" r3.log \
+    "the compositor refused its config; powering off" \
+    "no session_default: PID 1 powers off"
 
 tally_done

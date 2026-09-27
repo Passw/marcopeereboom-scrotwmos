@@ -595,7 +595,8 @@ test_allowed(void)
 	    "allowed: off PID 1, the operator's config, the file read");
 	f.dhcp = 1;
 	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
-	    strstr(why, "dhcp") != NULL, "allowed: never beside dhcp = 1");
+	    strstr(why, "dom0_net = dhcp") != NULL,
+	    "allowed: never beside dom0_net = dhcp");
 	f.dhcp = 0;
 	f.trunk = 0;
 	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&

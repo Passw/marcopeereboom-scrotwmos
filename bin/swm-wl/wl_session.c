@@ -2385,8 +2385,9 @@ session_bus_check_uids(void)
 			    ss->isolation != SWM_SESSION_VM)
 				continue;
 			if (ss->uid == 0)
-				errx(1, "session %s: session_uid is required "
-				    "for an isolated session", ss->name);
+				config_fatal("session %s: session_uid is "
+				    "required for an isolated session",
+				    ss->name);
 			for (j = 0; j < ctx->num_screens; j++)
 				TAILQ_FOREACH(os, &ctx->screens[j].sessions,
 				    entry) {
@@ -2403,9 +2404,9 @@ session_bus_check_uids(void)
 					 */
 					if (strcmp(os->name, ss->name) <= 0)
 						continue;
-					errx(1, "session %s and session %s "
-					    "share session_uid %u; give each "
-					    "its own", ss->name, os->name,
+					config_fatal("session %s and session "
+					    "%s share session_uid %u; give "
+					    "each its own", ss->name, os->name,
 					    (unsigned)ss->uid);
 				}
 		}
@@ -2431,8 +2432,8 @@ session_bus_check_spawnable(void)
 
 	for (i = 0; i < ctx->num_screens; i++)
 		if (ctx->screens[i].session_default == NULL)
-			errx(1, "config error: no session_default -- it owns "
-			    "every workspace no workspace_session names.  "
+			config_fatal("config error: no session_default -- it "
+			    "owns every workspace no workspace_session names.  "
 			    "Add 'session_default = host' (or a session) to "
 			    "the config.");
 }
@@ -2473,8 +2474,9 @@ session_bus_launch_configured(void)
 			 * the operator should hear it before that.
 			 */
 			if (!ss->defined)
-				errx(1, "workspace_session or session_default "
-				    "names undefined session '%s'", ss->name);
+				config_fatal("workspace_session or "
+				    "session_default names undefined session "
+				    "'%s'", ss->name);
 			if ((ss->cg_mem_max != 0 || ss->cg_mem_high != 0 ||
 			    ss->cg_swap_max != 0 || ss->cg_pids_max != 0 ||
 			    ss->cg_cpu_weight != 0 ||
@@ -2489,7 +2491,7 @@ session_bus_launch_configured(void)
 			    ss->daemon_path[0] == '\0') {
 				if (ss->isolation == SWM_SESSION_CONTAINER ||
 				    ss->isolation == SWM_SESSION_VM)
-					errx(1, "session %s: %s isolation "
+					config_fatal("session %s: %s isolation "
 					    "requires session_daemon",
 					    ss->name,
 					    ss->isolation == SWM_SESSION_VM ?

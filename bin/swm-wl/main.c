@@ -59,6 +59,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <pwd.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9020,6 +9021,17 @@ report_startup_failure_to_tty(void)
 	(void)close(tty);
 }
 
+void
+config_fatal(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vwarnx(fmt, ap);
+	va_end(ap);
+	exit(PRIVSEP_EXIT_CONFIG);	/* the console: restore_console_atexit */
+}
+
 static void
 restore_console_atexit(void)
 {
@@ -9152,58 +9164,6 @@ capture_diagnostics(void)
 	(void)dup2(fd, STDERR_FILENO);
 	if (fd > STDERR_FILENO)
 		(void)close(fd);
-}
-
-/*
- * Read one key from the config BEFORE privsep_init(), for the root
- * monitor: its value, the first word after '=', into val (len bytes);
- * the last assignment wins, and one too long for val is none -- never
- * cut to another.  1 when the key is there, with the file read in *st
- * unless st is NULL; 0 when not, or the file cannot be read.  The full
- * config is parsed later, in the compositor child, after the fork.  A
- * deliberately tiny scan -- one key -- not a second parse of the file.
- */
-static int
-conf_early(const char *key, char *val, size_t len, struct stat *st)
-{
-	FILE	*fp;
-	char	 line[512];
-	size_t	 klen = strlen(key), n;
-	int	 found = 0;
-
-	if (conf_file == NULL || (fp = fopen(conf_file, "re")) == NULL)
-		return (0);
-	while (fgets(line, sizeof(line), fp) != NULL) {
-		char	*p = line, *eq, *v;
-
-		while (*p == ' ' || *p == '\t')
-			p++;
-		if (*p == '#' || strncmp(p, key, klen) != 0)
-			continue;
-		p += klen;
-		if (*p != ' ' && *p != '\t' && *p != '=')
-			continue;	/* a longer key that starts alike */
-		if ((eq = strchr(p, '=')) == NULL)
-			continue;
-		v = eq + 1;
-		while (*v == ' ' || *v == '\t')
-			v++;
-		n = strcspn(v, " \t\r\n#");
-		if (n >= len) {
-			warnx("%s: %s: the value is too long; none taken",
-			    conf_file, key);
-			val[0] = '\0';
-			found = 0;
-			continue;
-		}
-		memcpy(val, v, n);
-		val[n] = '\0';
-		found = 1;
-	}
-	if (found && st != NULL && fstat(fileno(fp), st) != 0)
-		found = 0;
-	(void)fclose(fp);
-	return (found);
 }
 
 #ifdef SWM_DOM0
@@ -9363,18 +9323,6 @@ dom0_pid1_bringup(void)
 		conf_file = "/etc/scrotwmos/dom0.conf";
 }
 
-/*
- * One boolean key, early (conf_early), for the root monitor: allow_hotplug
- * (whether to run the uevent relay -- only it has CAP_NET_ADMIN), boot_log
- * and dhcp.  Fail closed: any open/parse trouble leaves the key off.
- */
-static int
-dom0_conf_early_bool(const char *key)
-{
-	char	v[32];
-
-	return (conf_early(key, v, sizeof(v), NULL) && atoi(v) != 0);
-}
 #endif /* SWM_DOM0 */
 
 /* --- Main ---------------------------------------------------------------- */
@@ -9467,26 +9415,45 @@ main(int argc, char **argv)
 	 * PID 1 -- a dev run of the dom0 build under a shell is not init.
 	 */
 	if (getpid() == 1) {
-		extern int	privsep_allow_hotplug;
-		extern int	privsep_boot_log;
-		extern int	privsep_dhcp;
+		struct dom0_net_early	 dn;
+		extern int		 privsep_allow_hotplug;
+		extern int		 privsep_boot_log;
+		extern int		 privsep_dhcp;
+		int			 kfd;
 
 		swm_is_pid1 = 1;
 		dom0_pid1_bringup();
+		/*
+		 * The dom0's network (dom0_net_early): a config the full parse
+		 * will refuse on dom0_net or dhcp powers off here, before the
+		 * fork, said on the console and in the kernel log.  PID 1 does
+		 * not return from here: its exit panics, and a panic reboots.
+		 */
+		dom0_net_early(conf_file, &dn);
+		if (dn.fatal != NULL) {
+			warnx("%s: %s; powering off", conf_file, dn.fatal);
+			if ((kfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC)) >= 0) {
+				(void)dprintf(kfd, "swm-wl: %s: %s; powering off\n",
+				    conf_file, dn.fatal);
+				(void)close(kfd);
+			}
+			privsep_power_off();
+			for (;;)
+				pause();
+		}
 		/* Tell the monitor (pre-fork) whether to relay hotplug uevents. */
-		privsep_allow_hotplug = dom0_conf_early_bool("allow_hotplug");
-		/* And whether to take a wired address itself (net_dhcp). */
-		privsep_dhcp = dom0_conf_early_bool("dhcp");
+		privsep_allow_hotplug = conf_early_bool(conf_file,
+		    "allow_hotplug");
+		/* Whether to take a wired address itself (net_dhcp). */
+		privsep_dhcp = dn.dhcp;
 		/*
 		 * boot_log (test images): every log line -- ours, the monitor's,
 		 * the compositor's, the sessions' -- goes into the kernel log,
 		 * which the monitor saves to swmdata at poweroff/reboot.  Lift the
 		 * /dev/kmsg rate limit first, or bursts of lines are dropped.
 		 */
-		privsep_boot_log = dom0_conf_early_bool("boot_log");
+		privsep_boot_log = conf_early_bool(conf_file, "boot_log");
 		if (privsep_boot_log) {
-			int	kfd;
-
 			kfd = open("/proc/sys/kernel/printk_devkmsg",
 			    O_WRONLY | O_CLOEXEC);
 			if (kfd >= 0) {
@@ -9502,9 +9469,12 @@ main(int argc, char **argv)
 	}
 #endif
 
-	/* The net VM's uplink, both builds: the monitor decides (privsep.h). */
-	if (conf_early("net_uplink", privsep_uplink, sizeof(privsep_uplink),
-	    &upst)) {
+	/*
+	 * The net VM's uplink, both builds: the monitor decides (privsep.h),
+	 * and refuses it, said, beside dom0_net = dhcp.
+	 */
+	if (conf_early(conf_file, "net_uplink", privsep_uplink,
+	    sizeof(privsep_uplink), &upst) == 1) {
 		privsep_uplink_conf = conf_file;
 		privsep_uplink_dev = upst.st_dev;
 		privsep_uplink_ino = upst.st_ino;
@@ -10092,8 +10062,8 @@ main(int argc, char **argv)
 		 * or the message is eaten in graphics mode.
 		 */
 		restore_console();
-		errx(1, "refusing to start on a configuration that did not "
-		    "parse");
+		config_fatal("refusing to start on a configuration that did "
+		    "not parse");
 	}
 
 	/*

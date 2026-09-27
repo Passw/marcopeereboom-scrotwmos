@@ -667,6 +667,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
 	@$(B)/test_net_dhcp
 	@echo ""
+	@echo "=== Running the DHCP engine's build flags (dom0, net VM, neither) ==="
+	@sh test_dhcp_flags.sh "$(CC)" "$(CFLAGS)" $(BUILDDIR)/bin/scrotwmd/net_dhcp.o
+	@echo ""
 	@echo "=== Running dmcrypt dataplane test (real mapping needs root) ==="
 	@$(B)/test_dmcrypt
 	@echo ""
