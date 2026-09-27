@@ -52,8 +52,9 @@
  *     xfs, a mapping of its name provision did not open (left alone), a
  *     fill that fails, one that leaves a mount, one that leaves a process
  *     (gone once the process is), a keys.wrap planted before the commit, a
- *     block device in use -- is refused for its reason, removes every
- *     blob, and leaves no key, mapping or mount;
+ *     block device in use, an image whose time cannot be set -- is refused
+ *     for its reason, removes every blob, and leaves no key, mapping or
+ *     mount;
  *   - the install on a block device (a loop, as the installer's partition)
  *     leaves no key, mapping or mount; swmdata is LUKS2 and xfs
  *     labelled swmdata, only the disk key opens it, its store is root's
@@ -156,6 +157,13 @@ static const char *const rmmntfill[] = { "sh", "-c",
  */
 static const char *lingerfill[] = { "sh", "-c",
     "cd \"$1\" && { read x < \"$0\" & }", NULL, NULL };
+/*
+ * Removes image $0 from swmdata's store, which it finds in its mounts: the
+ * store's one time cannot be set on it, after every fill has run.
+ */
+static const char *unstampfill[] = { "sh", "-c",
+    "for m in $(awk '$5 ~ \"^/tmp/.swmmnt\" { print $5 }' "
+    "/proc/self/mountinfo); do rm -f \"$m/images/$0\"; done", NULL, NULL };
 /* Signals provision (its parent) with SIGQUIT while it holds signals. */
 static const char *const quitfill[] = { "sh", "-c", "kill -QUIT $PPID",
     NULL };
@@ -1714,6 +1722,11 @@ main(void)
 	im[5].fill = rmmntfill;
 	ROOTFAIL("a fill that removes its own mount: its mapping still closed",
 	    "umount|image 5 not made");
+	/* Every image filled, then the one time cannot be set on image 0. */
+	unstampfill[3] = im[0].label;
+	im[5].fill = unstampfill;
+	ROOTFAIL("an image whose time cannot be set is refused, by its number",
+	    "stamp image 0|!not made");
 
 	TEST("a fill that unmounts its own image is taken, nothing left");
 	im[5].fill = umountfill;

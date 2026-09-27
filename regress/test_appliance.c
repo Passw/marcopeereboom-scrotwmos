@@ -93,7 +93,8 @@
  *     its own root, named anew (random hex, the four roots no two alike,
  *     one home for A and B and another for rescue: the names the later
  *     legs open by); the disk key opens swmdata; the six images are there,
- *     each thin and as large as swmdata; each root opens with
+ *     each thin and as large as swmdata, all six with one access and
+ *     modify time; each root opens with
  *     keys_data_key(master, label) and holds its fill's mark, 0644, and
  *     the directories its fill made 0755 (the install's umask, which each
  *     fill inherits, not its caller's); each home opens with its world's
@@ -3304,7 +3305,7 @@ main(int argc, char **argv)
 		else
 			FAILM("a slot does not unwrap, or its config is wrong");
 
-		TEST("swmdata opens with the disk key; six thin images; roots");
+		TEST("swmdata opens with the disk key; six thin images, one time; roots");
 		(void)snprintf(p, sizeof(p), "%sp3", dev);
 		ok = part_bytes(p, &bytes) == 0 &&
 		    open_blob(mnt, master[0], KEYS_BLOB_DISK, NULL, disk,
@@ -3323,6 +3324,7 @@ main(int argc, char **argv)
 			    "rescue shell home\n", "orchid shell nohome\n" };
 			static const int		rw[4] = { 0, 0, 1, 2 };
 			DIR				*d;
+			struct timespec			 at, mt;
 			struct dirent			*de;
 
 			/*
@@ -3346,7 +3348,7 @@ main(int argc, char **argv)
 					    (uint64_t)sb.st_size == bytes &&
 					    (uint64_t)sb.st_blocks * 512 <
 					    bytes / 32;
-					if (!ok)
+					if (!ok) {
 						printf("\n    %s: %llu of "
 						    "%llu MiB written",
 						    de->d_name,
@@ -3354,6 +3356,33 @@ main(int argc, char **argv)
 						    sb.st_blocks / 2048,
 						    (unsigned long long)
 						    (bytes >> 20));
+						break;
+					}
+					/*
+					 * One access and modify time for
+					 * all: none says which was made or
+					 * filled when.
+					 */
+					if (n == 1) {
+						at = sb.st_atim;
+						mt = sb.st_mtim;
+					}
+					ok = sb.st_atim.tv_sec == at.tv_sec &&
+					    sb.st_atim.tv_nsec == at.tv_nsec &&
+					    sb.st_mtim.tv_sec == mt.tv_sec &&
+					    sb.st_mtim.tv_nsec == mt.tv_nsec;
+					if (!ok)
+						printf("\n    %s: atime "
+						    "%lld.%09ld mtime "
+						    "%lld.%09ld, not the "
+						    "first image's",
+						    de->d_name,
+						    (long long)
+						    sb.st_atim.tv_sec,
+						    sb.st_atim.tv_nsec,
+						    (long long)
+						    sb.st_mtim.tv_sec,
+						    sb.st_mtim.tv_nsec);
 				}
 				(void)closedir(d);
 			}

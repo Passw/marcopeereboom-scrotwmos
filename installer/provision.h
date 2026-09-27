@@ -56,7 +56,8 @@
  * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
  * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
  * label) for a root, the world's home key for a home; mount it, run its
- * fill on it, and close it; close swmdata; and last write keys.wrap, each
+ * fill on it, and close it; give every image one access and modify time;
+ * close swmdata; and last write keys.wrap, each
  * slot wrapping its world's master under its (user, pass).  An ESP with a
  * keys.wrap is a whole install: any failure removes every blob the call
  * wrote and closes what it opened, detached and deferred, so no mount or

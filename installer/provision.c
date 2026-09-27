@@ -27,6 +27,7 @@
  * the disk key and mounts it, makes each image in its store under a key it
  * holds (a root keyed keys_data_key(master, label), the label the monitor
  * keys it by; a home under its home key) and fills it by its command,
+ * gives every image one access and modify time (store_stamp),
  * closes swmdata, and last writes keys.wrap, each slot wrapping its world's
  * master under its (username, password).  So the credential the operator
  * types at boot and every volume key the dom0 uses descend from keys made
@@ -76,6 +77,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 
@@ -316,6 +318,32 @@ swmdata_open(const char *dev)
 		return (-1);
 	}
 	return (fd);
+}
+
+/*
+ * Every image in the store given one access and modify time, the same:
+ * each was made and filled in turn, and their times would say which is
+ * whose to any world that opens swmdata.  Their change
+ * and birth times cannot be set; they fall within the install.  0, or -1.
+ */
+static int
+store_stamp(int storefd, const struct prov_install *in)
+{
+	struct timespec	ts[2];
+	size_t		i;
+
+	if (clock_gettime(CLOCK_REALTIME, &ts[0]) != 0) {
+		warn("clock_gettime");
+		return (-1);
+	}
+	ts[1] = ts[0];
+	for (i = 0; i < in->nimage; i++)
+		if (utimensat(storefd, in->images[i].label, ts,
+		    AT_SYMLINK_NOFOLLOW) != 0) {
+			warn("stamp image %zu", i);
+			return (-1);
+		}
+	return (0);
 }
 
 /* A fresh sparse image of bytes, label under storefd (O_EXCL, 0600). */
@@ -1202,7 +1230,8 @@ provision(const struct prov_install *in)
 				goto out;
 			worlds_done(k, in, i + 1);
 		}
-		if (swmdata_close(k, 0) != 0)
+		if (store_stamp(k->storefd, in) != 0 ||
+		    swmdata_close(k, 0) != 0)
 			goto out;
 		if (fsync(k->swmfd) != 0) {
 			warn("fsync swmdata");
