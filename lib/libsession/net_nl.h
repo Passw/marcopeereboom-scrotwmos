@@ -64,7 +64,7 @@ void	 nl_nest_end(struct nlbuf *b, size_t off);
 /*
  * Send the buffer on fd, a netlink socket, and collect want acks: each
  * acked message answers with an NLMSG_ERROR, zero an ack, negative a
- * failure.  Bounded: a poll of 5 s a read and a fixed number of reads.
+ * failure.  Bounded: a poll of 5 s a read, and a read an ack and 16 more.
  * 0 when every message was acked; -1 otherwise, errno the kernel's
  * refusal when there was one.
  */

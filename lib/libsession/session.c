@@ -1873,7 +1873,8 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 			    nt.ifname, strerror(errno));
 			return (-1);
 		}
-		if (net_ip_forward(1) != 0 || net_nat_ensure() != 0) {
+		if (net_ip_forward(1) != 0 ||
+		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0) {
 			net_tap_close(&nt);
 			snprintf(errbuf, errlen,
 			    "net: cannot set up routing and NAT");

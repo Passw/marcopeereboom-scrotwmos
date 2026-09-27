@@ -47,7 +47,7 @@ net_tap_plan(uint32_t index, struct net_tap *nt)
 	nt->host_addr = base + 1U;
 	nt->guest_addr = base + 2U;
 	nt->netmask = 0xFFFFFFFCU;		/* /30 */
-	r = snprintf(nt->ifname, sizeof(nt->ifname), "swmt%u", index);
+	r = snprintf(nt->ifname, sizeof(nt->ifname), NET_TAP_PREFIX "%u", index);
 	if (r < 0 || (size_t)r >= sizeof(nt->ifname))
 		return (-1);
 	return (0);

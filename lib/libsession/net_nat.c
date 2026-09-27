@@ -26,6 +26,8 @@
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nf_conntrack_common.h>	/* NF_CT_STATE_BIT */
+#include <linux/netfilter/nfnetlink_conntrack.h>
+#include <linux/netfilter/nf_nat.h>		/* NF_NAT_RANGE_PROTO_RANDOM_FULLY */
 
 #include <errno.h>
 #include <string.h>
@@ -40,14 +42,7 @@
 #define NAT_TYPE_NAT	"nat"
 #define NAT_TYPE_FILTER	"filter"
 
-/*
- * The tap-name prefix net_tap gives every guest tap ("swmt%u").  Rules
- * key on the ingress interface, not the source address, so a guest
- * cannot dodge them by spoofing its source.
- */
-#define TAP_PREFIX	"swmt"
-
-/* Local ranges a nat guest must not be able to reach. */
+/* The private and link-local ranges a client must not reach (net_nat.h). */
 #define LAN10_NET	0x0A000000U	/* 10.0.0.0/8 */
 #define LAN10_MASK	0xFF000000U
 #define LAN172_NET	0xAC100000U	/* 172.16.0.0/12 */
@@ -156,14 +151,14 @@ match_addr(struct nlbuf *b, uint32_t offset, uint32_t net, uint32_t mask,
 	expr_cmp(b, op, &net_be, sizeof(net_be));
 }
 
-/* meta: load the input interface name into reg1. */
+/* meta: load an interface's name, key IIFNAME or OIFNAME, into reg1. */
 static void
-expr_meta_iif(struct nlbuf *b)
+expr_meta(struct nlbuf *b, uint32_t key)
 {
 	size_t	e = expr_begin(b, "meta");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
 
-	nl_attr_be32(b, NFTA_META_KEY, NFT_META_IIFNAME);
+	nl_attr_be32(b, NFTA_META_KEY, key);
 	nl_attr_be32(b, NFTA_META_DREG, NFT_REG_1);
 	nl_nest_end(b, data);
 	nl_nest_end(b, e);
@@ -178,22 +173,23 @@ expr_meta_iif(struct nlbuf *b)
 static void
 match_iif(struct nlbuf *b, const char *name, uint16_t len, uint32_t op)
 {
-	expr_meta_iif(b);
+	expr_meta(b, NFT_META_IIFNAME);
 	expr_cmp(b, op, name, len);
 }
 
 /*
- * Match a packet that is no reply: ct loads the conntrack state bits into
- * reg1 (host byte order, as the kernel keeps them), and any of NEW,
- * INVALID or UNTRACKED set is a match.  What passes is ESTABLISHED or
- * RELATED: replies, and the ICMP errors about a known flow (an ICMP
- * redirect about an unknown one is INVALID, and dropped).
+ * Match a packet whose conntrack state is any of bits: ct loads the state
+ * bits into reg1 (host byte order, as the kernel keeps them).
+ * CT_UNSOLICITED is a packet that is no reply -- NEW, INVALID or
+ * UNTRACKED; what passes it is ESTABLISHED or RELATED: replies, and the
+ * ICMP errors about a known flow (an ICMP redirect about an unknown one
+ * is INVALID).
  */
+#define CT_UNSOLICITED	(NF_CT_STATE_BIT(IP_CT_NEW) | \
+			    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT)
 static void
-match_ct_unsolicited(struct nlbuf *b)
+match_ct(struct nlbuf *b, uint32_t bits)
 {
-	uint32_t	bits = NF_CT_STATE_BIT(IP_CT_NEW) |
-			    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT;
 	uint32_t	zero = 0;
 	size_t		e = expr_begin(b, "ct");
 	size_t		data = nl_nest(b, NFTA_EXPR_DATA);
@@ -206,14 +202,19 @@ match_ct_unsolicited(struct nlbuf *b)
 	expr_cmp(b, NFT_CMP_NEQ, &zero, sizeof(zero));
 }
 
-/* masq: source NAT to the outgoing interface's address. */
+/*
+ * masq: source NAT to the outgoing interface's address, each flow's port
+ * drawn at random -- never kept, so no client learns another's live
+ * ports by a collision, and no host off the path predicts them.
+ */
 static void
 expr_masq(struct nlbuf *b)
 {
 	size_t	e = expr_begin(b, "masq");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
 
-	nl_nest_end(b, data);		/* plain masquerade: no attributes */
+	nl_attr_be32(b, NFTA_MASQ_FLAGS, NF_NAT_RANGE_PROTO_RANDOM_FULLY);
+	nl_nest_end(b, data);
 	nl_nest_end(b, e);
 }
 
@@ -276,15 +277,15 @@ nat_flush(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
 }
 
 /*
- * A rule.  When iif is set, match the ingress interface by that prefix;
- * when smask is non-zero, match ip saddr snet/smask with sop (EQ or
- * NEQ); when dmask is non-zero, match ip daddr dnet/dmask (EQ).  Then
- * masquerade, or drop.  Nets/masks are host order.
+ * A rule: the ingress interface matches the prefix iif; when smask is
+ * non-zero, ip saddr snet/smask with sop (EQ or NEQ); when dmask is
+ * non-zero, ip daddr dnet/dmask (EQ).  Then drop.  Nets/masks are host
+ * order.
  */
 static void
 nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
     const char *iif, uint32_t snet, uint32_t smask, uint32_t sop,
-    uint32_t dnet, uint32_t dmask, int drop)
+    uint32_t dnet, uint32_t dmask)
 {
 	size_t	exprs;
 
@@ -293,16 +294,59 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
 	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
-	if (iif != NULL)
-		match_iif(b, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	match_iif(b, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
 	if (smask != 0)
 		match_addr(b, 12, snet, smask, sop);	/* ip saddr */
 	if (dmask != 0)
 		match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
-	if (drop)
-		expr_drop(b);
-	else
-		expr_masq(b);
+	expr_drop(b);
+	nl_nest_end(b, exprs);
+	nl_msg_end(b);
+}
+
+/*
+ * The masquerade: a source in the client block, out oif (its whole name)
+ * when oif is not NULL, out any device when it is.
+ */
+static void
+nat_masq(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif)
+{
+	size_t	exprs;
+
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
+	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_RULE_CHAIN, NAT_CHAIN_POST);
+	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
+	match_addr(b, 12, NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_EQ);
+	if (oif != NULL) {
+		expr_meta(b, NFT_META_OIFNAME);
+		expr_cmp(b, NFT_CMP_EQ, oif, (uint16_t)(strlen(oif) + 1));
+	}
+	expr_masq(b);
+	nl_nest_end(b, exprs);
+	nl_msg_end(b);
+}
+
+/*
+ * A rule of conntrack state: the ingress interface's first len bytes are
+ * (op EQ) or are not (op NEQ) iif, and the packet's state is any of bits
+ * -- drop it.
+ */
+static void
+ct_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *iif, uint16_t len, uint32_t op, uint32_t bits)
+{
+	size_t	exprs;
+
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
+	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
+	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
+	match_iif(b, iif, len, op);
+	match_ct(b, bits);
+	expr_drop(b);
 	nl_nest_end(b, exprs);
 	nl_msg_end(b);
 }
@@ -340,7 +384,7 @@ nat_begin(struct nlbuf *b, uint32_t seq)
 }
 
 int
-net_nat_ensure(void)
+net_nat_ensure(const char *ports, const char *oif)
 {
 	struct nlbuf	b;
 	uint32_t	seq = 1;
@@ -352,83 +396,68 @@ net_nat_ensure(void)
 	nat_table(&b, req, seq++);
 
 	/*
-	 * Postrouting nat: masquerade the guest block out the uplink.  Flush
+	 * Postrouting nat: masquerade the client block out the uplink.  Flush
 	 * first so the single rule is idempotent across launches.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_POST, NAT_TYPE_NAT,
 	    NF_INET_POST_ROUTING, SRCNAT_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_POST);
-	nat_rule(&b, req, seq++, NAT_CHAIN_POST, NULL,
-	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_EQ, 0, 0, 0);
+	nat_masq(&b, req, seq++, oif);
 
 	/*
-	 * Input filter: a nat guest reaches no host service at all.  Anything
-	 * arriving on a guest tap and destined to a host-local address takes
-	 * the input hook, which the forward chain never sees, so it is dropped
-	 * here.  Keyed on the ingress tap, so a spoofed source cannot dodge it.
+	 * Input filter: a client reaches no address of the router at all.
+	 * Anything arriving on a port and destined to a local address takes
+	 * the input hook, which the forward chain never sees, so it is
+	 * dropped here.  Keyed on the port, so a spoofed source cannot dodge
+	 * it.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_IN, NAT_TYPE_FILTER,
 	    NF_INET_LOCAL_IN, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_IN);
-	nat_rule(&b, req, seq++, NAT_CHAIN_IN, TAP_PREFIX, 0, 0, 0, 0, 0, 1);
+	nat_rule(&b, req, seq++, NAT_CHAIN_IN, ports, 0, 0, 0, 0, 0);
 
 	/*
-	 * Forward filter: a nat guest reaches the internet but nothing local.
-	 * All rules key on the ingress tap.  Drop a spoofed source (not the
-	 * guest block), guest -> guest, and guest -> any local net; everything
-	 * else from a tap falls through and is masqueraded.  The chain policy
-	 * stays accept, so non-guest forwarding is untouched.
+	 * Forward filter: a client reaches the internet and nothing else it
+	 * may not.  All rules key on the port.  Drop, in order: an invalid
+	 * packet, which NAT would pass on unmasqueraded; a source that is
+	 * not the client block (spoofed); one that is not the /30's .2, the
+	 * one address net_tap_plan gives a client -- with strict reverse
+	 * path each port is then its one address, which a DEL's flush is by;
+	 * client to client; client to 10/8, 172.16/12, 192.168/16 and
+	 * 169.254/16.  A LAN outside those ranges is not blocked
+	 * yet.  Everything else from a port
+	 * falls through and is masqueraded.  The chain policy stays accept,
+	 * so what does not come from a port is the uplink chains' to judge.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_FWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_FWD);
-	/* a source that is not the guest block: spoofed */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0, 1);
-	/* guest -> guest */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK, 1);
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    0, 0, 0, LAN10_NET, LAN10_MASK, 1);		/* -> 10.0.0.0/8 */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    0, 0, 0, LAN172_NET, LAN172_MASK, 1);	/* -> 172.16.0.0/12 */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    0, 0, 0, LAN192_NET, LAN192_MASK, 1);	/* -> 192.168.0.0/16 */
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, TAP_PREFIX,
-	    0, 0, 0, LAN169_NET, LAN169_MASK, 1);	/* -> 169.254.0.0/16 */
+	ct_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, (uint16_t)strlen(ports),
+	    NFT_CMP_EQ, NF_CT_STATE_INVALID_BIT);
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0);
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, 2, 3, NFT_CMP_NEQ,
+	    0, 0);
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK);
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    0, 0, 0, LAN10_NET, LAN10_MASK);		/* -> 10.0.0.0/8 */
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    0, 0, 0, LAN172_NET, LAN172_MASK);		/* -> 172.16.0.0/12 */
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    0, 0, 0, LAN192_NET, LAN192_MASK);		/* -> 192.168.0.0/16 */
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+	    0, 0, 0, LAN169_NET, LAN169_MASK);		/* -> 169.254.0.0/16 */
 
 	/*
 	 * The acked messages: the table, three chains, three flushes, and
-	 * eight rules -- fifteen NLMSG_ERROR replies to collect.
+	 * ten rules -- seventeen NLMSG_ERROR replies to collect.
 	 */
-	return (nat_commit(&b, seq, 15));
-}
-
-/*
- * A rule of the uplink chains: the ingress interface is NOT `iif` (its
- * first `len` bytes), and the packet is no reply (it opens a connection,
- * or conntrack cannot place it) -- drop it.
- */
-static void
-uplink_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
-    const char *iif, uint16_t len)
-{
-	size_t	exprs;
-
-	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
-	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
-	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
-	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
-	match_iif(b, iif, len, NFT_CMP_NEQ);
-	match_ct_unsolicited(b);
-	expr_drop(b);
-	nl_nest_end(b, exprs);
-	nl_msg_end(b);
+	return (nat_commit(&b, seq, 17));
 }
 
 int
-net_nat_uplink_close(void)
+net_nat_uplink_close(const char *ports)
 {
 	struct nlbuf	b;
 	uint32_t	seq = 1;
@@ -440,26 +469,72 @@ net_nat_uplink_close(void)
 	/*
 	 * Input: nothing but loopback opens a connection to this host.  A
 	 * reply to one the host opened is not new and comes in.  DHCP rides
-	 * a packet socket, ahead of this hook.  (A tap is dropped whole by
+	 * a packet socket, ahead of this hook.  (A port is dropped whole by
 	 * the input chain of net_nat_ensure.)  "lo" with its NUL: the name,
 	 * not a prefix.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_UPIN, NAT_TYPE_FILTER,
 	    NF_INET_LOCAL_IN, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_UPIN);
-	uplink_rule(&b, req, seq++, NAT_CHAIN_UPIN, "lo", sizeof("lo"));
+	ct_rule(&b, req, seq++, NAT_CHAIN_UPIN, "lo", sizeof("lo"),
+	    NFT_CMP_NEQ, CT_UNSOLICITED);
 
 	/*
-	 * Forward: nothing but a guest tap opens a connection through this
-	 * host.  A LAN host routing the guest block via the dom0 reaches no
-	 * guest; replies to what the guests opened are not new.
+	 * Forward: nothing but a port opens a connection through this host.
+	 * A LAN host routing the client block via the router reaches no
+	 * client; replies to what the clients opened are not new.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_UPFWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_UPFWD);
-	uplink_rule(&b, req, seq++, NAT_CHAIN_UPFWD, TAP_PREFIX,
-	    (uint16_t)strlen(TAP_PREFIX));
+	ct_rule(&b, req, seq++, NAT_CHAIN_UPFWD, ports,
+	    (uint16_t)strlen(ports), NFT_CMP_NEQ, CT_UNSOLICITED);
 
 	/* The table, two chains, two flushes, two rules: seven acks. */
 	return (nat_commit(&b, seq, 7));
+}
+
+/*
+ * The filter's "match the original source" bit: the kernel's
+ * CTA_FILTER_F_CTA_IP_SRC (net/netfilter/nf_internals.h), a value of the
+ * netlink ABI that no uapi header carries.
+ */
+#define CT_FILTER_ORIG_SRC	(1U << 0)
+
+int
+net_nat_ct_flush(uint32_t tag)
+{
+	struct nlbuf	b;
+	struct nfgenmsg	nfg;
+	struct net_tap	nt;
+	uint32_t	src, flags = CT_FILTER_ORIG_SRC;
+	size_t		orig, ip, filter;
+	int		fd, rv;
+
+	if (tag < 1 || net_tap_plan(tag, &nt) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	src = htonl(nt.guest_addr);
+	memset(&b, 0, sizeof(b));
+	memset(&nfg, 0, sizeof(nfg));
+	nfg.nfgen_family = AF_INET;
+	nfg.version = NFNETLINK_V0;
+	nl_msg(&b, (NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_DELETE,
+	    NLM_F_REQUEST | NLM_F_ACK, 1, &nfg, sizeof(nfg));
+	orig = nl_nest(&b, CTA_TUPLE_ORIG);
+	ip = nl_nest(&b, CTA_TUPLE_IP);
+	nl_attr(&b, CTA_IP_V4_SRC, &src, sizeof(src));
+	nl_nest_end(&b, ip);
+	nl_nest_end(&b, orig);
+	filter = nl_nest(&b, CTA_FILTER);
+	nl_attr(&b, CTA_FILTER_ORIG_FLAGS, &flags, sizeof(flags));
+	nl_nest_end(&b, filter);
+	nl_msg_end(&b);
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+	if (fd == -1)
+		return (-1);
+	rv = nl_talk(fd, &b, 1);
+	(void)close(fd);
+	return (rv);
 }

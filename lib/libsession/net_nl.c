@@ -25,7 +25,7 @@
 #include <poll.h>
 #include <string.h>
 
-#define NL_ACK_READS	16		/* far more reads than the acks need */
+#define NL_ACK_READS	16		/* reads past one an ack: other messages */
 
 void *
 nl_put(struct nlbuf *b, size_t n)
@@ -129,7 +129,9 @@ nl_nest_end(struct nlbuf *b, size_t off)
 
 /*
  * The per-poll timeout and the read cap both keep it from blocking or
- * spinning for ever, though the only peer is the kernel.
+ * spinning for ever, though the only peer is the kernel.  The kernel may
+ * send each ack alone, and news (nftables' NEWGEN) beside them: the cap
+ * is a read an ack and NL_ACK_READS more.
  */
 int
 nl_talk(int fd, const struct nlbuf *b, int want)
@@ -143,7 +145,7 @@ nl_talk(int fd, const struct nlbuf *b, int want)
 	}
 	if (send(fd, b->buf, b->len, 0) != (ssize_t)b->len)
 		return (-1);
-	for (spins = 0; spins < NL_ACK_READS; spins++) {
+	for (spins = 0; spins < want + NL_ACK_READS; spins++) {
 		struct nlmsghdr	*nlh;
 		struct nlmsgerr	*nlerr;
 		struct pollfd	 pfd;

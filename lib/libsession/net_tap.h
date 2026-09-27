@@ -44,7 +44,7 @@
  */
 struct net_tap {
 	int		fd;			/* the tap, -1 until opened */
-	char		ifname[IFNAMSIZ];	/* "swmt<index>" */
+	char		ifname[IFNAMSIZ];	/* NET_TAP_PREFIX "<index>" */
 	uint32_t	host_addr;		/* host end, /30 addr 1 */
 	uint32_t	guest_addr;		/* guest end, /30 addr 2 */
 	uint32_t	netmask;		/* 255.255.255.252 */
@@ -60,6 +60,12 @@ struct net_tap {
  */
 #define NET_TAP_BASE		BUS_NET_BLOCK
 #define NET_TAP_BLOCK_MASK	(~0U << (32 - BUS_NET_BLOCK_BITS))
+
+/*
+ * The name every guest tap begins with (NET_TAP_PREFIX "<index>"): dom0's
+ * NAT rules key on it (net_nat.h), not on the source address.
+ */
+#define NET_TAP_PREFIX		"swmt"
 
 /* The most guests the block can address: 2^20 /30s in 100.64.0.0/10. */
 #define NET_TAP_MAX_INDEX	(1U << (32 - BUS_NET_BLOCK_BITS - 2))

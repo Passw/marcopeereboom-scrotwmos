@@ -41,6 +41,7 @@
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX */
 #include "lib/libsession/net_uplink.h"
 #include "lib/libkeys/keys.h"
 
@@ -1998,7 +1999,7 @@ monitor_dhcp_tick(void)
 		return;
 	monitor_dhcp_next_ms = now + MONITOR_DHCP_RETRY_MS;
 	if (!monitor_dhcp_closed) {
-		if (net_nat_uplink_close() != 0) {
+		if (net_nat_uplink_close(NET_TAP_PREFIX) != 0) {
 			warnx("monitor: dhcp: cannot close the uplink; no "
 			    "address");
 			monitor_dhcp_on = 0;
