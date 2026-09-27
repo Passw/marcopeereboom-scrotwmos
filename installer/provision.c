@@ -320,11 +320,24 @@ swmdata_open(const char *dev)
 	return (fd);
 }
 
+int
+provision_now(struct timespec *ts)
+{
+	if (clock_gettime(CLOCK_REALTIME, ts) != 0) {
+		warn("clock_gettime");
+		return (-1);
+	}
+	ts->tv_sec -= ts->tv_sec % 2;
+	ts->tv_nsec = 0;
+	return (0);
+}
+
 /*
- * Every image in the store given one access and modify time, the same:
- * each was made and filled in turn, and their times would say which is
- * whose to any world that opens swmdata.  Their change
- * and birth times cannot be set; they fall within the install.  0, or -1.
+ * Every image in the store given the install's one time, access and
+ * modify: each was made and filled in turn, and their times would say
+ * which is whose to any world that opens swmdata (the
+ * ESP gets the same time from the installer).  Their change and birth
+ * times cannot be set; they fall within the install.  0, or -1.
  */
 static int
 store_stamp(int storefd, const struct prov_install *in)
@@ -332,11 +345,7 @@ store_stamp(int storefd, const struct prov_install *in)
 	struct timespec	ts[2];
 	size_t		i;
 
-	if (clock_gettime(CLOCK_REALTIME, &ts[0]) != 0) {
-		warn("clock_gettime");
-		return (-1);
-	}
-	ts[1] = ts[0];
+	ts[0] = ts[1] = in->stamp;
 	for (i = 0; i < in->nimage; i++)
 		if (utimensat(storefd, in->images[i].label, ts,
 		    AT_SYMLINK_NOFOLLOW) != 0) {
@@ -897,6 +906,11 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 	    (in->nimage > 0 && (in->images == NULL || in->swmdata == NULL))) {
 		warnx("provision: at most %d images, in a swmdata",
 		    PROVISION_IMAGES_MAX);
+		return (0);
+	}
+	if (in->stamp.tv_sec <= 0 || in->stamp.tv_nsec != 0 ||
+	    in->stamp.tv_sec % 2 != 0) {
+		warnx("provision: no install time (whole, even seconds)");
 		return (0);
 	}
 	for (w = 0; w < in->nworld; w++) {

@@ -415,6 +415,50 @@ unbuild(struct built *b)
 }
 
 /*
+ * Does every entry under top -- and top itself when self: a FAT root has
+ * no directory entry, so no time to hold -- carry the modify time t, or,
+ * with t->tv_sec 0, the first one met, then set into t?
+ */
+static int
+one_mtime(const char *top, struct timespec *t, int self)
+{
+	struct stat	 st;
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[1024];
+	int		 ok = 1;
+
+	if (self) {
+		if (lstat(top, &st) != 0)
+			return (0);
+		if (t->tv_sec == 0)
+			*t = st.st_mtim;
+		if (st.st_mtim.tv_sec != t->tv_sec ||
+		    st.st_mtim.tv_nsec != t->tv_nsec)
+			return (0);
+	}
+	if ((d = opendir(top)) == NULL)
+		return (0);
+	while (ok && (de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/%s", top, de->d_name);
+		if (lstat(p, &st) != 0)
+			ok = 0;
+		else if (S_ISDIR(st.st_mode))
+			ok = one_mtime(p, t, 1);
+		else {
+			if (t->tv_sec == 0)
+				*t = st.st_mtim;
+			ok = st.st_mtim.tv_sec == t->tv_sec &&
+			    st.st_mtim.tv_nsec == t->tv_nsec;
+		}
+	}
+	(void)closedir(d);
+	return (ok);
+}
+
+/*
  * Plant, in swmdata mounted at smnt, what any world holding the disk key
  * could leave in its log: a file, a link to dir/secret (a file of the
  * host's, 0600), and a directory.  0, or -1.
@@ -3099,6 +3143,7 @@ main(int argc, char **argv)
 		uint64_t	 bytes;
 		size_t		 slen, glen;
 		int		 k, hold, swm_up = 0, named = 0, planted = 0;
+		struct timespec	 esp_t;
 		int		 kept3 = 1, kept4 = 0, kept5 = 1, kept6 = 1;
 		int		 base_loops, base_maps;
 
@@ -3325,6 +3370,19 @@ main(int argc, char **argv)
 		else
 			FAILM("the stub or keys.wrap is wrong");
 
+		/*
+		 * Every file and directory on the ESP carries one modify
+		 * time, the install's: the store's images carry it too
+		 * (checked there).  FAT keeps no finer access time to hold.
+		 */
+		TEST("every file and directory on the ESP: one time");
+		memset(&esp_t, 0, sizeof(esp_t));
+		if (ok && one_mtime(mnt, &esp_t, 0) && esp_t.tv_sec % 2 == 0 &&
+		    esp_t.tv_nsec == 0)
+			PASS();
+		else
+			FAILM("an ESP entry's time is not the others'");
+
 		TEST("each credential opens its world, its config its own");
 		ok = 1;
 		for (k = 0; ok && k < 4; k++) {
@@ -3443,10 +3501,13 @@ main(int argc, char **argv)
 						at = sb.st_atim;
 						mt = sb.st_mtim;
 					}
+					/* And the ESP's: one install time. */
 					ok = sb.st_atim.tv_sec == at.tv_sec &&
 					    sb.st_atim.tv_nsec == at.tv_nsec &&
 					    sb.st_mtim.tv_sec == mt.tv_sec &&
-					    sb.st_mtim.tv_nsec == mt.tv_nsec;
+					    sb.st_mtim.tv_nsec == mt.tv_nsec &&
+					    mt.tv_sec == esp_t.tv_sec &&
+					    mt.tv_nsec == esp_t.tv_nsec;
 					if (!ok)
 						printf("\n    %s: atime "
 						    "%lld.%09ld mtime "

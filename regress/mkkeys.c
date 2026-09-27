@@ -786,6 +786,8 @@ main(int argc, char *argv[])
 	memset(&in, 0, sizeof(in));
 	in.release_pk = release_sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN;
 	in.esp = dir;
+	if (provision_now(&in.stamp) != 0)
+		errx(1, "no install time");
 	in.worlds = worlds;
 	in.nworld = nworld;
 	if (provision(&in) != 0)

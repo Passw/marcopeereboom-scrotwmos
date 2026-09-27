@@ -123,6 +123,8 @@ static int	tests_run, tests_passed, tests_skipped;
 #define SMALL_BYTES	(20ULL * 1024 * 1024)
 /* swmdata: xfs's 300 MiB floor, and room for the thin images and headers. */
 #define SWMDATA_BYTES	(2ULL * 1024 * 1024 * 1024)
+/* The install time every test install gives (whole, even seconds). */
+#define TEST_STAMP	1790000000
 /* The session uid a home's fill hands the home to. */
 /* Polling the kernel's deferred removals: up to 10 s, 10 ms apart. */
 #define POLL_TRIES	1000
@@ -736,6 +738,7 @@ install_of(const char *esp, const struct prov_world *w, size_t n)
 	in.esp = esp;
 	in.worlds = w;
 	in.nworld = n;
+	in.stamp.tv_sec = TEST_STAMP;
 	return (in);
 }
 
@@ -1158,6 +1161,17 @@ main(void)
 	stick(w);
 	w[1].slot[0].pass = NULL;
 	REFUSE("no password is refused", "world 1 slot 0: the password");
+	stick(w);
+	/* The one time every file is given: whole, even seconds, or none. */
+	in.stamp.tv_sec = 0;
+	REFUSE("no install time is refused", "no install time");
+	in.stamp.tv_sec = TEST_STAMP + 1;
+	REFUSE("an odd install time is refused (FAT keeps two seconds)",
+	    "no install time");
+	in.stamp.tv_sec = TEST_STAMP;
+	in.stamp.tv_nsec = 1;
+	REFUSE("a part-second install time is refused", "no install time");
+	in.stamp.tv_nsec = 0;
 
 	/* The boot image: one the stub reads and runs. */
 	stick(w);
@@ -2013,6 +2027,22 @@ main(void)
 		FAILM("swmdata's xfs, label or store is wrong");
 	if (!swm_mounted)
 		goto cleanup;
+
+	/* Before anything reads them: a read under relatime moves atime. */
+	TEST("the five images carry the install's one time, access and modify");
+	ok = 1;
+	for (i = 0; ok && i < 5; i++) {
+		struct stat	st;
+
+		(void)snprintf(p, sizeof(p), "%s/%s", store, im[i].label);
+		ok = stat(p, &st) == 0 && st.st_mtim.tv_sec == TEST_STAMP &&
+		    st.st_mtim.tv_nsec == 0 && st.st_atim.tv_sec == TEST_STAMP &&
+		    st.st_atim.tv_nsec == 0;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("an image's time is not the install's");
 
 	TEST("the store holds the five images, each 0600, none labelled");
 	ok = count_all(store) == 5 && all_mode(store, 0600);

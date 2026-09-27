@@ -19,6 +19,7 @@
 
 #include <stddef.h>	/* size_t */
 #include <stdint.h>	/* uint64_t, uint8_t */
+#include <time.h>	/* struct timespec */
 
 #include "lib/libkeys/keys.h"	/* struct keys_config, KEYS_MAX_SLOTS */
 
@@ -130,8 +131,17 @@ struct prov_install {
 	const char		*swmdata;	/* formatted, for the images */
 	const struct prov_image	*images;
 	size_t			 nimage;
+	/*
+	 * The one time every file and directory of the install is given,
+	 * the store's images here and the ESP by the installer after its
+	 * stub: whole, even seconds (FAT keeps two-second times), from
+	 * provision_now.  None refuses the install.
+	 */
+	struct timespec		 stamp;
 };
 int	provision(const struct prov_install *in);
+/* Now, as an install stamp: whole seconds, rounded down to even. */
+int	provision_now(struct timespec *ts);
 /*
  * Every check provision(in) makes before it makes anything, and nothing
  * else: the inputs alone -- not the ESP or the swmdata, which the caller may
