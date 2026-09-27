@@ -408,10 +408,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	char		 pass[PASS_MAX];
 	void		*blob;
 	UINTN		 blob_len;
-	uint8_t		*signed_pt;	/* [sig || image], inside blob */
+	uint8_t		*signed_pt;	/* [sig || header || image], in blob */
 	size_t		 signed_len;
-	uint8_t		*image_pt;	/* verified image, own buffer */
+	uint8_t		*image_pt;	/* the verified image, in blob */
 	size_t		 image_len;
+	struct keys_image_hdr ihdr;
 	EFI_HANDLE	 child;
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
@@ -590,29 +591,24 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	/*
 	 * Verify the release signature over the decrypted image (Ed25519, the
 	 * release key baked in, pinned_pk).  The decrypted plaintext is [sig ||
-	 * image]; NaCl crypto_sign_open needs a separate scratch buffer of the
-	 * full signed length and writes the verified image there.  Only a
-	 * genuine release (signed with the offline secret) passes -- the AEAD
-	 * alone would let a master holder forge an image, this will not; nor
-	 * does an installer kernel (the installer key's).  No secret is
-	 * involved here (public key, non-key image); failure is the same
-	 * generic "boot image failed".
+	 * header || image]: the signature is over the header, the header holds
+	 * the image's digest, and the image is checked where it lies, in the
+	 * blob.  The header must be for this architecture and this stub's
+	 * handoff.  Only a genuine release (signed with the offline secret)
+	 * passes -- the AEAD alone would let a master holder forge an image,
+	 * this will not; nor does an installer kernel (the installer key's).
+	 * No secret is involved here (public key, non-key image); failure is
+	 * the same generic "boot image failed", and nothing of the header is
+	 * shown.
 	 */
-	s = st->BootServices->AllocatePool(EfiLoaderData,
-	    signed_len == 0 ? 1 : signed_len, (void **)&image_pt);
-	if (s != EFI_SUCCESS) {
+	if (keys_image_verify(pinned_pk, signed_pt, signed_len, &ihdr) != 0 ||
+	    ihdr.arch != KEYS_IMAGE_ARCH || ihdr.handoff != KEYS_HANDOFF_VERSION) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
 		halt();
 	}
-	if (keys_image_verify(pinned_pk, signed_pt, signed_len, image_pt,
-	    signed_len, &image_len) != 0) {
-		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
-		stack_wipe();
-		halt();
-	}
-	/* The signed blob buffer is spent; the verified image is in image_pt. */
-	st->BootServices->FreePool(blob);
+	image_pt = signed_pt + KEYS_IMAGE_PREFIX_LEN;
+	image_len = (size_t)ihdr.image_len;
 
 	/*
 	 * SLICE 5 INVARIANT (the last secret-scrub before we hand off): the
@@ -645,7 +641,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
 		halt();
 	}
-	st->BootServices->FreePool(image_pt);	/* LoadImage copied it */
+	st->BootServices->FreePool(blob);	/* LoadImage copied the image */
 	handoff_offer(st);
 	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
 	puts16(st, u"?BREAK  ERROR -- boot image returned\r\n");

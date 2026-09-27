@@ -756,9 +756,7 @@ static int
 slot_ok(const struct prov_slot *s, size_t w, size_t i,
     const uint8_t *release_pk, uint8_t *pt)
 {
-	uint8_t	*img;
-	size_t	 len;
-	int	 good;
+	struct keys_image_hdr	h;
 
 	/* A world the stub cannot type is a world that cannot boot. */
 	if (s->user == NULL ||
@@ -777,22 +775,21 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 	 * The boot image: one the stub reads (the blob within its cap) and
 	 * one it runs -- release-signed under the key the stub trusts.
 	 */
-	if (s->image == NULL || s->imagelen <= KEYS_SIG_LEN ||
+	if (s->image == NULL || s->imagelen <= KEYS_IMAGE_PREFIX_LEN ||
 	    s->imagelen > KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD) {
 		warnx("provision: world %zu slot %zu: no boot image, or one "
 		    "too large for the stub", w, i);
 		return (0);
 	}
-	if ((img = malloc(s->imagelen)) == NULL) {
-		warn("malloc");
-		return (0);
-	}
-	good = keys_image_verify(release_pk, s->image, s->imagelen, img,
-	    s->imagelen, &len) == 0;
-	free(img);
-	if (!good) {
+	if (keys_image_verify(release_pk, s->image, s->imagelen, &h) != 0) {
 		warnx("provision: world %zu slot %zu: the boot image is not "
 		    "signed by the release key", w, i);
+		return (0);
+	}
+	/* The stub holds it to its architecture and handoff: so does this. */
+	if (h.arch != KEYS_IMAGE_ARCH || h.handoff != KEYS_HANDOFF_VERSION) {
+		warnx("provision: world %zu slot %zu: the boot image is for "
+		    "another architecture or handoff", w, i);
 		return (0);
 	}
 	/* The config the stub would refuse is refused here. */

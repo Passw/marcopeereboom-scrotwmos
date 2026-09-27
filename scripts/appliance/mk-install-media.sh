@@ -58,7 +58,10 @@ die() { echo "mk-install-media: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo -E)"
 USR="${SUDO_USER:-}"
 [ -n "$USR" ] && [ "$USR" != root ] || die "run through sudo, as the user"
-asuser() { sudo -H -u "$USR" env -u LD_PRELOAD "$@"; }
+# As the user, with the test signer's forging switches cleared: a stray
+# export must not reach the media, whatever sudoers keeps.
+asuser() { sudo -H -u "$USR" env -u LD_PRELOAD -u SWM_IMAGE_ARCH \
+    -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY "$@"; }
 for _f in swmstub.efi dom0.signed keymap scrotwmd; do
 	[ -s "$RELEASE/$_f" ] || die "no $RELEASE/$_f (sh scripts/appliance/mk-release.sh)"
 done
@@ -139,7 +142,13 @@ _pe="$BUILD/kernel/$_pe"
 # Signed with the installer key swminstall pins (mkkeys -i, the test signer).
 SIGNED=$(mktemp -d /var/tmp/swm-media-signed.XXXXXX)
 chown "$USR" "$SIGNED"
-asuser "$BUILD/regress/mkkeys" -i "$SIGNED" "$_pe" ||
+# Its header as the release's (mk-release.sh): release/VERSION (mkkeys
+# refuses one that is not a number) and the commit's date, read as the
+# user (git refuses root in a user's tree).
+_ver=$(cat "$REPO/release/VERSION")
+_date=$(asuser git -C "$REPO" log -1 --format=%ct) || die "no commit date"
+asuser SWM_IMAGE_VERSION="$_ver" SWM_IMAGE_DATE="$_date" \
+    "$BUILD/regress/mkkeys" -i "$SIGNED" "$_pe" ||
     die "mkkeys -i failed"
 
 # The ESP: the loader, the signed PE and room; at least 256 MiB.

@@ -19,7 +19,9 @@
 # the keymap that image carries, the session agent.
 #
 #   swmstub.efi   the stub, built with the release key
-#   dom0.signed   [sig || the host kernel with the dom0 OS] (mkkeys -r)
+#   dom0.signed   [sig || header || the host kernel with the dom0 OS] (mkkeys
+#                 -r; the header's version is release/VERSION, its date
+#                 the commit's)
 #   keymap        the layout baked into that image (SWM_KEYMAP_LAYOUT)
 #   scrotwmd      the static session agent
 #
@@ -58,7 +60,16 @@ mkdir -p "$OUT"
 install -m 0644 "$BUILD/swmstub/swmstub.efi" "$OUT/swmstub.efi"
 install -m 0755 "$BUILD/agent/scrotwmd" "$OUT/scrotwmd"
 printf '%s\n' "$LAYOUT" > "$OUT/keymap"
-"$BUILD/regress/mkkeys" -r "$OUT" "$BUILD/kernel/$_img" ||
+# Its header: the version release/VERSION says (mkkeys refuses one that
+# is not a number), the date the commit's; the nonce is fresh, so no two
+# signings match.
+_ver=$(cat "$REPO/release/VERSION")
+_date=$(git -C "$REPO" log -1 --format=%ct) || die "no commit date"
+# The test signer's forging switches cleared: a stray export must not
+# reach a release.
+env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
+    SWM_IMAGE_VERSION=$_ver SWM_IMAGE_DATE=$_date \
+    "$BUILD/regress/mkkeys" -r "$OUT" "$BUILD/kernel/$_img" ||
     die "mkkeys -r failed"
 for _f in swmstub.efi dom0.signed keymap scrotwmd; do
 	[ -s "$OUT/$_f" ] || die "$_f is missing"

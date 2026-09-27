@@ -245,11 +245,15 @@ at(const char *name, char *out, size_t cap)
 	(void)snprintf(out, cap, "%s/%s", dir, name);
 }
 
+/* The version and date release_at signs its image with. */
+#define REL_VERSION	7U
+#define REL_DATE	1790000000ULL
+
 /*
  * A release directory at dir/<name>: a stub, an agent, the keymap, and a
  * payload signed with the TEST release key -- the key this test and
- * swmtool-test are built with -- by mkkeys -r, the one test signer.
- * sigflip breaks the signature.
+ * swmtool-test are built with -- by mkkeys -r, the one test signer, its
+ * header saying REL_VERSION and REL_DATE.  sigflip breaks the signature.
  */
 static void
 release_at(const char *name, int sigflip)
@@ -272,8 +276,9 @@ release_at(const char *name, int sigflip)
 	put(pay, raw, sizeof(raw), 0644);
 	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_IMAGE);
 	(void)unlink(p);
-	(void)snprintf(cmd, sizeof(cmd), "'%s/mkkeys' -r '%s' '%s' 2>/dev/null",
-	    bindir, d, pay);
+	(void)snprintf(cmd, sizeof(cmd), "SWM_IMAGE_VERSION=%u "
+	    "SWM_IMAGE_DATE=%llu '%s/mkkeys' -r '%s' '%s' 2>/dev/null",
+	    REL_VERSION, (unsigned long long)REL_DATE, bindir, d, pay);
 	if (system(cmd) != 0)
 		errx(1, "mkkeys -r");
 	if (sigflip) {
@@ -283,6 +288,28 @@ release_at(const char *name, int sigflip)
 		put(p, s, n, 0644);
 		free(s);
 	}
+}
+
+/*
+ * mkkeys -r into a fresh dir/<name>, env set before it (a shell prefix):
+ * its exit status, and whether it wrote the image; -1 when it did not run.
+ */
+static int
+mkkeys_r(const char *name, const char *env, int *wrote)
+{
+	char		d[256], p[600], cmd[2048];
+	struct stat	sb;
+	int		st;
+
+	at(name, d, sizeof(d));
+	(void)mkdir(d, 0755);
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_IMAGE);
+	(void)unlink(p);
+	(void)snprintf(cmd, sizeof(cmd), "%s '%s/mkkeys' -r '%s' "
+	    "'%s/rel/payload' 2>/dev/null", env, bindir, d, dir);
+	st = system(cmd);
+	*wrote = stat(p, &sb) == 0;
+	return (st == -1 || !WIFEXITED(st) ? -1 : WEXITSTATUS(st));
 }
 
 /* An answer at dir/<name>; extra (NULL: EXTRA_DEFAULT) adds keys. */
@@ -1660,12 +1687,61 @@ main(int argc, char **argv)
 	b.release = "rel";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
 	    strcmp(b.app.media.keymap, "us") == 0 &&
-	    b.app.media.imagelen == 4096 + KEYS_SIG_LEN;
+	    b.app.media.imagelen == 4096 + KEYS_IMAGE_PREFIX_LEN;
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
 	unbuild(&b);
+
+	/* The version and date given to mkkeys -r, in the signed header. */
+	TEST("mkkeys -r signs the version and date it is given");
+	{
+		struct keys_image_hdr	 h;
+		uint8_t			*s;
+
+		at("rel/" APPLIANCE_IMAGE, p, sizeof(p));
+		ok = (s = slurp(p, &n)) != NULL &&
+		    n > KEYS_IMAGE_PREFIX_LEN &&
+		    keys_image_hdr_decode(s + KEYS_SIG_LEN, &h) == 0 &&
+		    h.version == REL_VERSION && h.date == REL_DATE;
+		free(s);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the header does not say what mkkeys was given");
+
+	/*
+	 * mk-release.sh and mk-install-media.sh leave the check of
+	 * release/VERSION to mkkeys: it refuses what is not a number in its
+	 * field, and writes nothing.
+	 */
+	TEST("mkkeys -r refuses a version or date that is not a number");
+	{
+		static const char *const	bad[] = {
+			"SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION= SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=' 1' SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=-1 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=1x SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=4294967296 SWM_IMAGE_DATE=1",
+			"SWM_IMAGE_VERSION=1 SWM_IMAGE_DATE=-1",
+		};
+		int				wrote;
+
+		ok = mkkeys_r("mkr", "SWM_IMAGE_VERSION=4294967295 "
+		    "SWM_IMAGE_DATE=1", &wrote) == 0 && wrote;
+		for (i = 0; ok && i < sizeof(bad) / sizeof(bad[0]); i++) {
+			ok = mkkeys_r("mkr", bad[i], &wrote) == 2 && !wrote;
+			if (!ok)
+				printf("\n    taken: %s", bad[i]);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("mkkeys took a value it should refuse, or not the top one");
 
 	TEST("a release with a part missing or wrong is refused");
 	ok = 1;

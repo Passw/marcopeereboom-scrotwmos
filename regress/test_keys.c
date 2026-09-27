@@ -26,8 +26,11 @@
  * tamper rejection, the id/AEAD blob binding (a slot pasted into a
  * different-id container refuses), master_out cleared on failure, the
  * slot table full, and deserialize rejecting a weaponized rounds or an
- * unknown type; and arc4random_buf is libc's (no zeros), not one of ours.
- * Links libkeys; low bcrypt rounds keep it fast.
+ * unknown type; the signed image: its header laid big-endian where keys.h
+ * says, the decoder's refusals, the key number's known answer, sign's
+ * fields, fresh nonce and digest, verify's refusal of every tamper, a
+ * wrong key, key number or length; and arc4random_buf is libc's (no
+ * zeros), not one of ours.  Links libkeys; low bcrypt rounds keep it fast.
  */
 
 #include "lib/libkeys/keys.h"
@@ -278,60 +281,148 @@ test_sign_keypair(void)
 }
 
 /*
- * Config is signed/verified with the generic image primitives under the
- * ENDORSED key -- the same code path a boot image uses.  Both pre-crypto error
- * returns (short sign buffer, short verify buffer) and every negative verify
- * are exercised; a failed verify must clear the caller's length (olen == 0).
+ * The signed image: [sig || header || image], the header one struct
+ * encoded big-endian, the signature over its SHA-512.
+ * Every field is laid where keys.h says, into a poisoned buffer; the
+ * decoder refuses a wrong magic, format or reserved field; the key number
+ * is the first bytes of the public key's SHA-512; sign carries the given
+ * arch, handoff, version and date and fills the digest, length, key
+ * number and a fresh nonce; verify refuses every tamper, a wrong key, a
+ * number not the key's, a wrong length, and on every failure leaves the
+ * header zeroed.
  */
 static void
-test_config_sign(void)
+test_image_sign(void)
 {
-	static const char	cfg[] = "modkey = Mod4\n";
-	const size_t		clen = sizeof(cfg) - 1;
-	uint8_t			pk[KEYS_SIGN_PK_LEN];
-	uint8_t			sk[KEYS_SIGN_SK_LEN];
-	uint8_t			pkx[KEYS_SIGN_PK_LEN];
-	uint8_t			skx[KEYS_SIGN_SK_LEN];
-	uint8_t			sig[sizeof(cfg) + KEYS_SIG_LEN];
-	uint8_t			out[sizeof(cfg) + KEYS_SIG_LEN];
-	size_t			slen, olen = 0;
+	static const uint8_t	img[300] = { 's', 'w', 'm' };
+	struct keys_image_hdr	m, h, h2, zero;
+	uint8_t			pk[KEYS_SIGN_PK_LEN], sk[KEYS_SIGN_SK_LEN];
+	uint8_t			pkx[KEYS_SIGN_PK_LEN], skx[KEYS_SIGN_SK_LEN];
+	uint8_t			sm[sizeof(img) + KEYS_IMAGE_PREFIX_LEN + 1];
+	uint8_t			sm2[sizeof(img) + KEYS_IMAGE_PREFIX_LEN];
+	uint8_t			work[sizeof(sm)], enc[KEYS_IMAGE_HDR_LEN];
+	uint8_t			num[KEYS_IMAGE_KEYNUM_LEN];
+	uint8_t			numx[KEYS_IMAGE_KEYNUM_LEN];
+	uint8_t			dg[KEYS_IMAGE_SHA_LEN];
+	uint8_t			ds[KEYS_SIG_LEN + KEYS_IMAGE_SHA_LEN];
+	unsigned long long	dslen;
+	const size_t		slen = sizeof(img) + KEYS_IMAGE_PREFIX_LEN;
+	size_t			n, i;
 
+	memset(&zero, 0, sizeof(zero));
 	check(keys_sign_keypair(pk, sk) == 0 &&
-	    keys_sign_keypair(pkx, skx) == 0, "config: two keypairs");
-	/* Sign path: an undersized out buffer is refused (returns 0). */
-	check(keys_image_sign(sk, (const uint8_t *)cfg, clen, sig,
-	    clen + KEYS_SIG_LEN - 1) == 0, "config: short sign buffer refused");
-	slen = keys_image_sign(sk, (const uint8_t *)cfg, clen, sig,
-	    sizeof(sig));
-	check(slen == clen + KEYS_SIG_LEN, "config: sign yields [sig||config]");
-	/* Good signature verifies and recovers the config exactly. */
-	check(keys_image_verify(pk, sig, slen, out, sizeof(out), &olen) == 0 &&
-	    olen == clen && eq(out, (const uint8_t *)cfg, clen),
-	    "config: endorsed pubkey recovers config");
-	/* Short output buffer: refused before crypto, length cleared. */
-	olen = 12345;
-	check(keys_image_verify(pk, sig, slen, out, slen - 1, &olen) == -1 &&
-	    olen == 0, "config: short verify buffer refused");
-	/* Wrong (non-endorsed) pubkey rejects it, no length leaks. */
-	olen = 12345;
-	check(keys_image_verify(pkx, sig, slen, out, sizeof(out),
-	    &olen) == -1 && olen == 0, "config: a foreign pubkey is rejected");
-	/* Tampered config body fails the signature. */
-	sig[KEYS_SIG_LEN + 1] ^= 0x01;
-	olen = 12345;
-	check(keys_image_verify(pk, sig, slen, out, sizeof(out), &olen) == -1 &&
-	    olen == 0, "config: a tampered body byte is rejected");
-	sig[KEYS_SIG_LEN + 1] ^= 0x01;			/* restore */
-	/* Tampered signature fails. */
-	sig[0] ^= 0x01;
-	olen = 12345;
-	check(keys_image_verify(pk, sig, slen, out, sizeof(out), &olen) == -1 &&
-	    olen == 0, "config: a tampered signature is rejected");
-	sig[0] ^= 0x01;
-	/* A truncated blob (below one signature) is refused, not read. */
-	olen = 12345;
-	check(keys_image_verify(pk, sig, KEYS_SIG_LEN - 1, out, sizeof(out),
-	    &olen) == -1 && olen == 0, "config: sub-signature length refused");
+	    keys_sign_keypair(pkx, skx) == 0, "image: two keypairs");
+
+	/* The key number: the first bytes of the public key's SHA-512. */
+	crypto_hash(dg, pk, sizeof(pk));
+	keys_image_keynum(pk, num);
+	keys_image_keynum(pkx, numx);
+	check(memcmp(num, dg, sizeof(num)) == 0 &&
+	    memcmp(num, numx, sizeof(num)) != 0,
+	    "image: the key number is the public key's SHA-512, cut");
+
+	/* The layout, big-endian, byte by byte, into a poisoned buffer. */
+	memset(&m, 0, sizeof(m));
+	m.arch = 0x0a0b;
+	m.handoff = 0x0c0d;
+	m.version = 0x01020304;
+	m.date = 0x0102030405060708ULL;
+	h = m;
+	h.format = KEYS_IMAGE_FORMAT;
+	h.image_len = 0x1122334455667788ULL;
+	for (i = 0; i < sizeof(h.nonce); i++)
+		h.nonce[i] = (uint8_t)(0x20 + i);
+	for (i = 0; i < sizeof(h.keynum); i++)
+		h.keynum[i] = (uint8_t)(0x40 + i);
+	for (i = 0; i < sizeof(h.image_sha512); i++)
+		h.image_sha512[i] = (uint8_t)(0x80 + i);
+	memset(enc, 0xa5, sizeof(enc));
+	keys_image_hdr_encode(&h, enc);
+	check(memcmp(enc, "SWMR", 4) == 0 && enc[4] == 0 && enc[5] == 1 &&
+	    enc[6] == 0x0a && enc[7] == 0x0b && enc[8] == 0x0c &&
+	    enc[9] == 0x0d && enc[10] == 0 && enc[11] == 0 && enc[12] == 1 &&
+	    enc[15] == 4 && enc[16] == 1 && enc[23] == 8 && enc[24] == 0x20 &&
+	    enc[39] == 0x2f && enc[40] == 0x40 && enc[47] == 0x47 &&
+	    enc[48] == 0x11 && enc[55] == 0x88 && enc[56] == 0x80 &&
+	    enc[119] == 0xbf,
+	    "image: the header is laid big-endian where keys.h says");
+	memset(&h2, 0xa5, sizeof(h2));
+	check(keys_image_hdr_decode(enc, &h2) == 0 &&
+	    memcmp(&h2, &h, sizeof(h)) == 0,
+	    "image: the header decodes to what was encoded");
+	enc[0] ^= 1;
+	memset(&h2, 0xa5, sizeof(h2));
+	check(keys_image_hdr_decode(enc, &h2) == -1 &&
+	    memcmp(&h2, &zero, sizeof(h2)) == 0,
+	    "image: a wrong magic is refused, the header zeroed");
+	enc[0] ^= 1;
+	enc[5] = 2;
+	check(keys_image_hdr_decode(enc, &h2) == -1,
+	    "image: an unknown format is refused");
+	enc[5] = 1;
+	enc[11] = 1;
+	check(keys_image_hdr_decode(enc, &h2) == -1,
+	    "image: a reserved field not zero is refused");
+
+	/* Sign: the buffer, what it carries and fills, a fresh nonce. */
+	check(keys_image_sign(sk, &m, img, sizeof(img), sm, slen - 1) == 0,
+	    "image: a short sign buffer is refused");
+	n = keys_image_sign(sk, &m, img, sizeof(img), sm, sizeof(sm));
+	check(n == slen, "image: sign gives sig, header and image");
+	crypto_hash(dg, img, sizeof(img));
+	check(keys_image_hdr_decode(sm + KEYS_SIG_LEN, &h) == 0 &&
+	    h.format == KEYS_IMAGE_FORMAT && h.arch == m.arch &&
+	    h.handoff == m.handoff && h.version == m.version &&
+	    h.date == m.date && h.image_len == sizeof(img) &&
+	    memcmp(sm + KEYS_SIG_LEN + 40, num, sizeof(num)) == 0 &&
+	    memcmp(sm + KEYS_SIG_LEN + 56, dg, sizeof(dg)) == 0 &&
+	    memcmp(sm + KEYS_IMAGE_PREFIX_LEN, img, sizeof(img)) == 0,
+	    "image: the header carries the arch, handoff, version, date, key "
+	    "number, length and digest");
+	check(keys_image_sign(sk, &m, img, sizeof(img), sm2, sizeof(sm2)) ==
+	    slen && memcmp(sm + KEYS_SIG_LEN + 24, sm2 + KEYS_SIG_LEN + 24,
+	    KEYS_IMAGE_NONCE_LEN) != 0,
+	    "image: each signing draws a fresh nonce");
+
+	/* Verify: good, then every tamper and wrong key refused. */
+	check(keys_image_verify(pk, sm, slen, &h) == 0 &&
+	    h.version == m.version && h.image_len == sizeof(img),
+	    "image: verify takes it and gives the header");
+#define REFUSED(w, len, what) do {					\
+	memset(&h, 0xa5, sizeof(h));					\
+	check(keys_image_verify((w), work, (len), &h) == -1 &&		\
+	    memcmp(&h, &zero, sizeof(h)) == 0, what);			\
+	memcpy(work, sm, sizeof(sm));					\
+} while (0)
+	memcpy(work, sm, sizeof(sm));
+	work[0] ^= 1;
+	REFUSED(pk, slen, "image: a tampered signature is refused");
+	work[KEYS_SIG_LEN + 12] ^= 1;
+	REFUSED(pk, slen, "image: a tampered header (its version) is refused");
+	work[KEYS_IMAGE_PREFIX_LEN + 7] ^= 1;
+	REFUSED(pk, slen, "image: a tampered image byte is refused");
+	REFUSED(pkx, slen, "image: a foreign public key is refused");
+	REFUSED(pk, slen + 1, "image: a byte past the image is refused");
+	REFUSED(pk, slen - 1, "image: a short image is refused");
+	REFUSED(pk, KEYS_IMAGE_PREFIX_LEN - 1,
+	    "image: less than a signature and header is refused");
+	/*
+	 * A header naming another key's number, signed right by this key:
+	 * the signature and the digest are good, so only the number check
+	 * refuses it.
+	 */
+	(void)keys_image_hdr_decode(sm + KEYS_SIG_LEN, &h2);
+	memcpy(h2.keynum, numx, sizeof(numx));
+	keys_image_hdr_encode(&h2, work + KEYS_SIG_LEN);
+	crypto_hash(dg, work + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
+	check(crypto_sign(ds, &dslen, dg, sizeof(dg), sk) == 0 &&
+	    dslen == sizeof(ds), "image: the other number's header signed");
+	memcpy(work, ds, KEYS_SIG_LEN);
+	REFUSED(pk, slen, "image: a header naming another key's number is "
+	    "refused");
+#undef REFUSED
+	explicit_bzero(sk, sizeof(sk));
+	explicit_bzero(skx, sizeof(skx));
 }
 
 /*
@@ -1114,7 +1205,7 @@ main(void)
 
 	/* two-key crypto core */
 	test_sign_keypair();
-	test_config_sign();
+	test_image_sign();
 	test_data_key();
 	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();
@@ -1455,55 +1546,6 @@ main(void)
 		memcpy(work, sealed, envlen);
 		check(keys_blob_open(m1, n1, work, envlen - 1, &bpt, &outlen) == -1,
 		    "blob_open rejects a size mismatch");
-	}
-
-	/* Release image signature (Ed25519): sign/verify round-trip + rejects. */
-	{
-		/* RFC 8032 test 1: sk = seed || public key. */
-		static const uint8_t	sk[KEYS_SIGN_SK_LEN] = {
-			0x9d,0x61,0xb1,0x9d,0xef,0xfd,0x5a,0x60,
-			0xba,0x84,0x4a,0xf4,0x92,0xec,0x2c,0xc4,
-			0x44,0x49,0xc5,0x69,0x7b,0x32,0x69,0x19,
-			0x70,0x3b,0xac,0x03,0x1c,0xae,0x7f,0x60,
-			0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,
-			0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,
-			0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,
-			0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a
-		};
-		uint8_t	pk[KEYS_SIGN_PK_LEN];
-		uint8_t	img[120], sm[120 + KEYS_SIG_LEN];
-		uint8_t	vimg[120 + KEYS_SIG_LEN], work[120 + KEYS_SIG_LEN];
-		size_t	smlen, vlen, i;
-
-		memcpy(pk, sk + 32, KEYS_SIGN_PK_LEN);
-		for (i = 0; i < sizeof(img); i++)
-			img[i] = (uint8_t)(0x30 + (i & 0x3f));
-
-		smlen = keys_image_sign(sk, img, sizeof(img), sm, sizeof(sm));
-		check(smlen == sizeof(img) + KEYS_SIG_LEN,
-		    "image_sign returns [sig || image] length");
-
-		check(keys_image_verify(pk, sm, smlen, vimg, sizeof(vimg), &vlen) == 0 &&
-		    vlen == sizeof(img) && eq(vimg, img, sizeof(img)),
-		    "image_verify round-trips and returns the image");
-
-		memcpy(work, sm, smlen);
-		work[KEYS_SIG_LEN] ^= 0x01;		/* flip an image byte */
-		check(keys_image_verify(pk, work, smlen, vimg, sizeof(vimg),
-		    &vlen) == -1, "image_verify rejects a tampered image");
-
-		memcpy(work, sm, smlen);
-		work[0] ^= 0x01;			/* flip a signature byte */
-		check(keys_image_verify(pk, work, smlen, vimg, sizeof(vimg),
-		    &vlen) == -1, "image_verify rejects a tampered signature");
-
-		pk[0] ^= 0x01;				/* wrong public key */
-		check(keys_image_verify(pk, sm, smlen, vimg, sizeof(vimg),
-		    &vlen) == -1, "image_verify rejects a wrong public key");
-		pk[0] ^= 0x01;
-
-		check(keys_image_verify(pk, sm, smlen, vimg, smlen - 1, &vlen) == -1,
-		    "image_verify rejects a short output buffer");
 	}
 
 	/*

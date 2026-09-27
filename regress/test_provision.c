@@ -27,7 +27,8 @@
  *     non-ASCII, a control byte, DEL, shorter than INSTALL_PASSPHRASE_MIN;
  *     provision_pass_ok, the installer's ask-again, the same password
  *     rule), a username twice, a boot image that is missing, too short,
- *     too large for the stub or not signed by the release key, a config
+ *     too large for the stub or not signed by the release key, one signed
+ *     for another architecture or handoff version, a config
  *     the stub would refuse, the images (too many, no swmdata, no such
  *     world, a home the world lacks, a label the monitor would not key
  *     by, one label twice, a size under the floor or not whole 4096-byte
@@ -220,6 +221,9 @@ static size_t		 signed_len[NSLOT];
 /* A slot image bigger than the rest: its blob is the one write that fails. */
 static uint8_t		*signed_big;
 static size_t		 signed_biglen;
+/* Signed right, for another architecture, and for another handoff. */
+static uint8_t		*signed_arch, *signed_hand;
+static size_t		 signed_archlen, signed_handlen;
 
 static int
 mode_is(const char *path, mode_t want)
@@ -959,7 +963,8 @@ main(void)
 	uint8_t			 vkey[KEYS_DATA_KEY_LEN];
 	uint8_t			 wrongpk[KEYS_SIGN_PK_LEN];
 	uint8_t			 wrongsk[KEYS_SIGN_SK_LEN];
-	uint8_t			*buf = NULL, *img = NULL, *before, *after;
+	uint8_t			*buf = NULL, *before, *after;
+	struct keys_image_hdr	 meta, ih;
 	struct keys_config	 cfg;
 	char			 esp[1024], swm[1024], p[1100], q[1100];
 	char			 longu[KEYS_WORLD_USER_MAX + 2];
@@ -971,7 +976,7 @@ main(void)
 	char			 loopdev[64];
 	char			 name[64];
 	int			 lfd;
-	size_t			 i, j, n, imglen;
+	size_t			 i, j, n;
 	ssize_t			 r;
 	int			 ok, nesp, fd, swm_mounted = 0;
 	struct dmcrypt		 dcs, dci;
@@ -994,23 +999,42 @@ main(void)
 	TEST("sign an image per slot");
 	ok = keys_sign_keypair(pk, sk) == 0 &&
 	    keys_sign_keypair(wrongpk, wrongsk) == 0;
+	memset(&meta, 0, sizeof(meta));
+	meta.arch = KEYS_IMAGE_ARCH;
+	meta.handoff = KEYS_HANDOFF_VERSION;
+	meta.version = 1;
 	for (i = 0; ok && i < NSLOT; i++) {
 		uint8_t	raw[256];
 
 		for (j = 0; j < sizeof(raw); j++)
 			raw[j] = (uint8_t)(i * 31 + j);
-		if ((signed_img[i] = malloc(sizeof(raw) + KEYS_SIG_LEN)) ==
-		    NULL || (signed_len[i] = keys_image_sign(sk, raw,
-		    sizeof(raw), signed_img[i], sizeof(raw) + KEYS_SIG_LEN)) ==
-		    0)
+		if ((signed_img[i] = malloc(sizeof(raw) +
+		    KEYS_IMAGE_PREFIX_LEN)) == NULL ||
+		    (signed_len[i] = keys_image_sign(sk, &meta, raw,
+		    sizeof(raw), signed_img[i], sizeof(raw) +
+		    KEYS_IMAGE_PREFIX_LEN)) == 0)
 			ok = 0;
 	}
 	if (ok) {
-		uint8_t	*raw = calloc(1, 4096);
+		uint8_t			*raw = calloc(1, 4096);
+		struct keys_image_hdr	 other = meta;
+		const size_t		 cap = 4096 + KEYS_IMAGE_PREFIX_LEN;
 
-		if (raw == NULL || (signed_big = malloc(4096 + KEYS_SIG_LEN)) ==
-		    NULL || (signed_biglen = keys_image_sign(sk, raw, 4096,
-		    signed_big, 4096 + KEYS_SIG_LEN)) == 0)
+		if (raw == NULL || (signed_big = malloc(cap)) == NULL ||
+		    (signed_biglen = keys_image_sign(sk, &meta, raw, 4096,
+		    signed_big, cap)) == 0)
+			ok = 0;
+		other.arch = KEYS_IMAGE_ARCH == KEYS_IMAGE_ARCH_X86_64 ?
+		    KEYS_IMAGE_ARCH_AARCH64 : KEYS_IMAGE_ARCH_X86_64;
+		if (ok && ((signed_arch = malloc(cap)) == NULL ||
+		    (signed_archlen = keys_image_sign(sk, &other, raw, 4096,
+		    signed_arch, cap)) == 0))
+			ok = 0;
+		other = meta;
+		other.handoff = KEYS_HANDOFF_VERSION + 1;
+		if (ok && ((signed_hand = malloc(cap)) == NULL ||
+		    (signed_handlen = keys_image_sign(sk, &other, raw, 4096,
+		    signed_hand, cap)) == 0))
 			ok = 0;
 		free(raw);
 	}
@@ -1139,8 +1163,8 @@ main(void)
 	w[2].slot[0].image = NULL;
 	REFUSE("a slot with no image is refused", "world 2 slot 0: no boot");
 	stick(w);
-	w[2].slot[0].imagelen = KEYS_SIG_LEN;
-	REFUSE("an image with no room for a signature is refused",
+	w[2].slot[0].imagelen = KEYS_IMAGE_PREFIX_LEN;
+	REFUSE("an image with no room past its signature and header is refused",
 	    "world 2 slot 0: no boot");
 	stick(w);
 	/* Only the length is looked at: it is refused before any read. */
@@ -1152,6 +1176,18 @@ main(void)
 	REFUSE("an image not signed by the release key is refused",
 	    "not signed by the release key");
 	in.release_pk = pk;
+	stick(w);
+	/* Signed right, but not for this stub: it would refuse it. */
+	w[2].slot[0].image = signed_arch;
+	w[2].slot[0].imagelen = signed_archlen;
+	REFUSE("an image signed for another architecture is refused",
+	    "world 2 slot 0: the boot image is for another architecture");
+	stick(w);
+	w[2].slot[0].image = signed_hand;
+	w[2].slot[0].imagelen = signed_handlen;
+	REFUSE("an image signed for another handoff version is refused",
+	    "world 2 slot 0: the boot image is for another architecture or "
+	    "handoff");
 	stick(w);
 	signed_img[3][3] ^= 0x01;
 	REFUSE("an image whose signature is broken is refused",
@@ -1443,7 +1479,7 @@ main(void)
 		FAILM("a wrong password unwrapped");
 
 	TEST("each slot's boot blob holds its image, signature good");
-	if ((buf = malloc(4096)) == NULL || (img = malloc(4096)) == NULL) {
+	if ((buf = malloc(4096)) == NULL) {
 		FAILM("malloc");
 		goto cleanup;
 	}
@@ -1453,8 +1489,8 @@ main(void)
 		    buf, 4096);
 		if (r != (ssize_t)signed_len[i] ||
 		    memcmp(buf, signed_img[i], signed_len[i]) != 0 ||
-		    keys_image_verify(pk, buf, (size_t)r, img, 4096,
-		    &imglen) != 0 || imglen != 256)
+		    keys_image_verify(pk, buf, (size_t)r, &ih) != 0 ||
+		    ih.image_len != 256)
 			ok = 0;
 	}
 	if (ok)
@@ -2187,10 +2223,11 @@ cleanup:
 	explicit_bzero(home, sizeof(home));
 	explicit_bzero(vkey, sizeof(vkey));
 	free(buf);
-	free(img);
 	for (n = 0; n < NSLOT; n++)
 		free(signed_img[n]);
 	free(signed_big);
+	free(signed_arch);
+	free(signed_hand);
 	(void)snprintf(p, sizeof(p), "rm -rf '%s'", dir);
 	(void)system(p);
 	printf("\n%d tests, %d passed, %d skipped, %d failed\n",

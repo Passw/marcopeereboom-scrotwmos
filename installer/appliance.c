@@ -200,7 +200,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 		goto out;
 	}
 	/* The image, signed: the stub's blob cap bounds what is read. */
-	if ((m->image = media_read(impath, KEYS_SIG_LEN + 1,
+	if ((m->image = media_read(impath, KEYS_IMAGE_PREFIX_LEN + 1,
 	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &m->imagelen)) == NULL)
 		goto out;
 	if ((m->keymap = appliance_keymap(dir)) == NULL)

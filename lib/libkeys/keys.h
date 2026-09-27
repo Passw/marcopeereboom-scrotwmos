@@ -498,41 +498,101 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
  * AEAD binds the image to whoever holds the master; this binds it to the
  * offline RELEASE key, so even a master holder cannot make the stub run an
  * image the release did not sign.  The signature lives INSIDE the encrypted
- * blob (so it is opaque without the master) as NaCl's attached form: the
- * blob plaintext is keys_image_sign's output, [sig(64) || image], which
- * keys_blob_seal then encrypts.  The stub trusts one baked-in public key.
+ * blob (so it is opaque without the master): the blob plaintext is
+ * keys_image_sign's output, which keys_blob_seal then encrypts.  The stub
+ * trusts one baked-in public key.
+ *
+ * A signed image is [sig(64) || header(KEYS_IMAGE_HDR_LEN) || image].  The
+ * header (struct keys_image_hdr, encoded one way, every field big-endian)
+ * says what the release is: its version and date, a nonce, the signing
+ * key's number, the architecture and handoff version it is for, and the
+ * image's length and SHA-512.  The signature is over the SHA-512 of the
+ * encoded header and lies outside it; the image is held to the digest in
+ * the header.
+ *
+ * Layout (offset: field):
+ *   0 magic "SWMR"      4 format u16      6 arch u16     8 handoff u16
+ *  10 reserved u16 (0) 12 version u32    16 date u64 (UTC seconds)
+ *  24 nonce[16]        40 keynum[8]      48 image_len u64
+ *  56 image_sha512[64] 120 end
  */
 #define KEYS_SIGN_PK_LEN	32
 #define KEYS_SIGN_SK_LEN	64	/* seed(32) || public key(32) */
 #define KEYS_SIG_LEN		64
+#define KEYS_IMAGE_MAGIC	"SWMR"
+#define KEYS_IMAGE_MAGIC_LEN	(sizeof(KEYS_IMAGE_MAGIC) - 1)
+#define KEYS_IMAGE_FORMAT	1U
+#define KEYS_IMAGE_HDR_LEN	120
+#define KEYS_IMAGE_NONCE_LEN	16
+#define KEYS_IMAGE_KEYNUM_LEN	8
+#define KEYS_IMAGE_SHA_LEN	64
+/* The whole of what precedes the image in a signed image. */
+#define KEYS_IMAGE_PREFIX_LEN	(KEYS_SIG_LEN + KEYS_IMAGE_HDR_LEN)
+/* Architectures, and this build's. */
+#define KEYS_IMAGE_ARCH_X86_64	1U
+#define KEYS_IMAGE_ARCH_AARCH64	2U
+#if defined(__x86_64__)
+#define KEYS_IMAGE_ARCH		KEYS_IMAGE_ARCH_X86_64
+#elif defined(__aarch64__)
+#define KEYS_IMAGE_ARCH		KEYS_IMAGE_ARCH_AARCH64
+#else
+#error "libkeys: no KEYS_IMAGE_ARCH for this architecture"
+#endif
+/* The handoff version of an image that takes none (the installer's). */
+#define KEYS_IMAGE_NO_HANDOFF	0U
+
+struct keys_image_hdr {
+	uint16_t	format;
+	uint16_t	arch;
+	uint16_t	handoff;
+	uint32_t	version;
+	uint64_t	date;
+	uint8_t		nonce[KEYS_IMAGE_NONCE_LEN];
+	uint8_t		keynum[KEYS_IMAGE_KEYNUM_LEN];
+	uint64_t	image_len;
+	uint8_t		image_sha512[KEYS_IMAGE_SHA_LEN];
+};
 
 /*
- * Generate an Ed25519 signing keypair (real entropy via getentropy).  Both
- * signing keys the appliance uses are made with this:
- *   - the BOOT key (the OS-roller's; signs UKIs; stashed offline), and
- *   - the ENDORSED CONFIG key (designed to sign dom0.conf, its public half in
- *     the boot-key-signed UKI, its private half only in rescue).  Unused
- *     today: a world's dom0.conf is its sealed config blob, covered by the
- *     world master only (open-questions.html, "sealed, not signed").
- * Config is signed and verified with the SAME generic primitives as a boot
- * image -- keys_image_sign / keys_image_verify below -- just under the endorsed
- * key instead of the release key; no separate config-signing code exists.
+ * The header, encoded (magic and a zero reserved field added) and decoded.
+ * The decoder refuses a wrong magic, an unknown format or a reserved field
+ * that is not zero: 0, or -1 with h zeroed.  The encoder is write path
+ * (keys_admin.c, never in the signed stub); the decoder is read path.
+ */
+void	keys_image_hdr_encode(const struct keys_image_hdr *h,
+	    uint8_t out[KEYS_IMAGE_HDR_LEN]);
+int	keys_image_hdr_decode(const uint8_t in[KEYS_IMAGE_HDR_LEN],
+	    struct keys_image_hdr *h);
+
+/* A public key's number: the first KEYS_IMAGE_KEYNUM_LEN of its SHA-512. */
+void	keys_image_keynum(const uint8_t pk[KEYS_SIGN_PK_LEN],
+	    uint8_t out[KEYS_IMAGE_KEYNUM_LEN]);
+
+/*
+ * Generate an Ed25519 signing keypair (real entropy via getentropy).  The
+ * signing keys the appliance uses are made with this: the RELEASE key (signs
+ * dom0 kernels; stashed offline) and the INSTALLER key (signs installer
+ * kernels).  The ENDORSED CONFIG key, once designed to sign dom0.conf, is
+ * unused: a world's dom0.conf is its sealed config blob, covered by the
+ * world master only (open-questions.html, "sealed, not signed"), and its
+ * private half in rescue was dropped.
  *
- * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the signed
- * payload carries NO artifact-type tag, so the roles are kept apart only by
- * the keys themselves, one key per purpose (the signify way) -- the release
- * key signs dom0 kernels and NOTHING else, the installer key signs installer
- * kernels and NOTHING else, the endorsed key signs config and NOTHING else,
- * and no two are EVER equal; each verifier pins exactly one public key and
- * rejects the others' signatures.  A new artifact type gets a key of its
- * own (open-questions.html, "a key per purpose") -- otherwise one artifact
- * could be replayed where another is expected.
+ * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the roles
+ * are kept apart by the keys alone, one key per purpose (the signify way)
+ * -- the release key signs dom0 kernels and NOTHING else, the installer
+ * key signs installer kernels and NOTHING else, and no two are EVER equal;
+ * each verifier pins exactly one public key and rejects the others'
+ * signatures.  The image header's arch and handoff are what each loader
+ * holds an image to, not a type tag: a loader never picks a key or a role
+ * by them.  A new artifact type gets a key of its own (open-questions.html,
+ * "a key per purpose") -- otherwise one artifact could be replayed where
+ * another is expected.
  *
  * sk is seed(32)||pk(32); the seed IS the private key.  keys_sign_keypair
  * cannot wipe sk (it is the caller's output buffer), so the CALLER must
  * explicit_bzero(sk) at last use and keep it off argv/env/logs and out of any
- * plaintext-on-disk path (the boot key is stashed offline; the endorsed key
- * lives only in rescue).  Write/provisioning path only; never linked into the
+ * plaintext-on-disk path (the release key is stashed offline).
+ * Write/provisioning path only; never linked into the
  * signed stub.  (tweetnacl's crypto_sign_keypair leaves its own expanded
  * scalar on its stack unwiped -- vendored byte-for-byte, accepted on the
  * provisioning host.)  0 on success, -1 on failure.
@@ -541,23 +601,28 @@ int	keys_sign_keypair(uint8_t pk[KEYS_SIGN_PK_LEN],
 	    uint8_t sk[KEYS_SIGN_SK_LEN]);
 
 /*
- * Sign image under sk into out ([sig || image]); out_cap must be >=
- * imglen + KEYS_SIG_LEN.  Returns the signed length, or 0 on failure.
- * Write path (never in the signed stub).
+ * Sign image under sk into out, [sig || header || image]; out_cap must be
+ * >= imglen + KEYS_IMAGE_PREFIX_LEN.  meta gives the version, date, arch
+ * and handoff; the format, a fresh nonce, the key's number and the image's
+ * length and SHA-512 are filled here.  image must not overlap out.  Returns
+ * the signed length, or 0 on failure.  Write path (never in the signed
+ * stub).
  */
 size_t	keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
-	    const uint8_t *image, size_t imglen, uint8_t *out, size_t out_cap);
+	    const struct keys_image_hdr *meta, const uint8_t *image,
+	    size_t imglen, uint8_t *out, size_t out_cap);
 
 /*
- * Verify a signed image (the decrypted blob plaintext, [sig || image])
- * under pubkey and, only if the signature is good, write the image to out
- * (out_cap must be >= signed_len -- NaCl's open needs the full length as
- * scratch) and set *img_len_out.  out must NOT alias signed_img.  Returns
- * 0, or -1 on a bad signature or a short buffer (out is not usable on
- * failure).  Read path -- the stub links this.
+ * Verify a signed image (the decrypted blob plaintext) under pubkey: its
+ * header decodes, names pubkey's number and the image's exact length, the
+ * signature over the header's SHA-512 is good, and the image's SHA-512 is
+ * the header's.  Then h is the header and the image is signed_img +
+ * KEYS_IMAGE_PREFIX_LEN, h->image_len bytes: checked in place, not copied.
+ * The architecture and handoff version are the caller's to hold it to.
+ * Returns 0, or -1 (h zeroed).  Read path -- the stub links this.
  */
 int	keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	    const uint8_t *signed_img, size_t signed_len,
-	    uint8_t *out, size_t out_cap, size_t *img_len_out);
+	    struct keys_image_hdr *h);
 
 #endif /* LIBKEYS_KEYS_H */

@@ -20,8 +20,9 @@
  *
  * The firmware logo stays up while the firmware reads the installer kernel
  * off the stick, so this wipes it first: the stub's green screen and
- * banner (con.c).  Then it reads installer.signed ([sig || the installer
- * PE]) off the ESP, verifies it under the installer key built in (key.c)
+ * banner (con.c).  Then it reads installer.signed ([sig || header || the
+ * installer PE]) off the ESP, verifies it under the installer key built in
+ * (key.c), holds its header to this architecture and no handoff,
  * and starts it from memory, as swmstub starts a world's boot image.
  * Nothing secret passes through here: no password, no key but the public
  * one.  Any failure halts; the kernel does not start.
@@ -43,6 +44,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	UINTN			 len;
 	uint8_t			*pe;
 	size_t			 pe_len;
+	struct keys_image_hdr	 hdr;
 	EFI_HANDLE		 child;
 	EFI_STATUS		 s;
 
@@ -61,20 +63,17 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 
 	/*
-	 * [sig || PE] under the installer key; NaCl's open needs a scratch
-	 * buffer of the full signed length and writes the PE there.
+	 * [sig || header || PE] under the installer key, checked where it
+	 * lies: for this architecture, and an image that takes no handoff.
 	 */
-	s = bs->AllocatePool(EfiLoaderData, len == 0 ? 1 : len, (void **)&pe);
-	if (s != EFI_SUCCESS) {
-		puts16(st, u"?OUT OF MEMORY  ERROR\r\n");
-		con_halt();
-	}
-	if (keys_image_verify(pinned_pk, buf, len, pe, len, &pe_len) != 0) {
+	if (keys_image_verify(pinned_pk, buf, len, &hdr) != 0 ||
+	    hdr.arch != KEYS_IMAGE_ARCH || hdr.handoff != KEYS_IMAGE_NO_HANDOFF) {
 		puts16(st, u"?LOAD  ERROR -- installer.signed failed "
-		    u"its signature\r\n");
+		    u"its check\r\n");
 		con_halt();
 	}
-	bs->FreePool(buf);
+	pe = (uint8_t *)buf + KEYS_IMAGE_PREFIX_LEN;
+	pe_len = (size_t)hdr.image_len;
 
 	/*
 	 * From memory: SourceBuffer is the PE, no device path needed.  LoadImage
@@ -87,7 +86,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
 		con_halt();
 	}
-	bs->FreePool(pe);
+	bs->FreePool(buf);
 	if (initrd_foreign(bs)) {
 		puts16(st, u"?LOAD  ERROR -- another initrd provider is up\r\n");
 		con_halt();

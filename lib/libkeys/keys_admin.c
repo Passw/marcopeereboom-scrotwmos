@@ -46,14 +46,34 @@ store_le32(uint8_t out[4], uint32_t v)
 	out[3] = (uint8_t)(v >> 24);
 }
 
-/* The boot-blob envelope's one wire length is big-endian (see keys.h). */
+/*
+ * v as a big-endian number of n bytes (n <= 8): the boot-blob envelope's
+ * one wire length and the image header's fields (see keys.h).
+ */
 static void
-store_be64(uint8_t out[8], uint64_t v)
+store_be(uint8_t *out, uint64_t v, size_t n)
 {
-	int	i;
+	size_t	i;
 
-	for (i = 0; i < 8; i++)
-		out[i] = (uint8_t)(v >> (8 * (7 - i)));
+	for (i = 0; i < n; i++)
+		out[i] = (uint8_t)(v >> (8 * (n - 1 - i)));
+}
+
+void
+keys_image_hdr_encode(const struct keys_image_hdr *h,
+    uint8_t out[KEYS_IMAGE_HDR_LEN])
+{
+	memcpy(out, KEYS_IMAGE_MAGIC, KEYS_IMAGE_MAGIC_LEN);
+	store_be(out + 4, h->format, 2);
+	store_be(out + 6, h->arch, 2);
+	store_be(out + 8, h->handoff, 2);
+	store_be(out + 10, 0, 2);
+	store_be(out + 12, h->version, 4);
+	store_be(out + 16, h->date, 8);
+	memcpy(out + 24, h->nonce, KEYS_IMAGE_NONCE_LEN);
+	memcpy(out + 40, h->keynum, KEYS_IMAGE_KEYNUM_LEN);
+	store_be(out + 48, h->image_len, 8);
+	memcpy(out + 56, h->image_sha512, KEYS_IMAGE_SHA_LEN);
 }
 
 /* A non-zero rounds is clamped into the sane band; 0 means "default". */
@@ -309,7 +329,7 @@ keys_blob_seal(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 		p += sizeof(salt);
 		memcpy(p, nonce, sizeof(nonce));
 		p += sizeof(nonce);
-		store_be64(p, (uint64_t)ptlen);
+		store_be(p, (uint64_t)ptlen, 8);
 		p += 8;
 		memcpy(p, work + zb, ptlen);		/* ciphertext */
 		p += ptlen;
@@ -329,23 +349,47 @@ keys_sign_keypair(uint8_t pk[KEYS_SIGN_PK_LEN], uint8_t sk[KEYS_SIGN_SK_LEN])
 	/*
 	 * crypto_sign_keypair draws its seed from randombytes(), which this TU
 	 * backs with getentropy (see randombytes above) and which aborts rather
-	 * than return weak "randomness".  Provisioning path only -- the boot and
-	 * endorsed keys are both made here, never in the signed stub.
+	 * than return weak "randomness".  Provisioning path only -- the release
+	 * and installer keys are both made here, never in the signed stub.
 	 */
 	return (crypto_sign_keypair(pk, sk) == 0 ? 0 : -1);
 }
 
 size_t
-keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN], const uint8_t *image,
-    size_t imglen, uint8_t *out, size_t out_cap)
+keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
+    const struct keys_image_hdr *meta, const uint8_t *image, size_t imglen,
+    uint8_t *out, size_t out_cap)
 {
+	struct keys_image_hdr	h;
+	uint8_t			dg[KEYS_IMAGE_SHA_LEN];
+	uint8_t			sm[KEYS_SIG_LEN + KEYS_IMAGE_SHA_LEN];
 	unsigned long long	smlen = 0;
 
-	if (imglen > SIZE_MAX - KEYS_SIG_LEN ||
-	    out_cap < imglen + KEYS_SIG_LEN)
+	if (imglen > SIZE_MAX - KEYS_IMAGE_PREFIX_LEN ||
+	    out_cap < imglen + KEYS_IMAGE_PREFIX_LEN)
 		return (0);
-	/* crypto_sign writes [sig(64) || image]; smlen = imglen + 64. */
-	if (crypto_sign(out, &smlen, image, (unsigned long long)imglen, sk) != 0)
+	memset(&h, 0, sizeof(h));
+	h.format = KEYS_IMAGE_FORMAT;
+	h.arch = meta->arch;
+	h.handoff = meta->handoff;
+	h.version = meta->version;
+	h.date = meta->date;
+	if (keys_random(h.nonce, sizeof(h.nonce)) != 0)
 		return (0);
-	return ((size_t)smlen);
+	/* sk is seed || public key: the number is the public key's. */
+	keys_image_keynum(sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, h.keynum);
+	h.image_len = imglen;
+	crypto_hash(h.image_sha512, image, (unsigned long long)imglen);
+	keys_image_hdr_encode(&h, out + KEYS_SIG_LEN);
+	memcpy(out + KEYS_IMAGE_PREFIX_LEN, image, imglen);
+	/*
+	 * The signature over the header's SHA-512, detached: crypto_sign
+	 * writes [sig || digest], and the sig is what the image carries.
+	 */
+	crypto_hash(dg, out + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
+	if (crypto_sign(sm, &smlen, dg, sizeof(dg), sk) != 0 ||
+	    smlen != sizeof(sm))
+		return (0);
+	memcpy(out, sm, KEYS_SIG_LEN);
+	return (imglen + KEYS_IMAGE_PREFIX_LEN);
 }

@@ -31,14 +31,16 @@
 # EFI stub does (LoadFile2 on the Linux initrd device path), once: the
 # world's sealed config (its hostname must match) and the boot handoff.  It
 # finds no copy left in the stub's image, and no handoff EFI variable.  A
-# missing or tampered config halts the stub.
+# missing or tampered config halts the stub, and so does a release image
+# whose signed header is for another architecture or handoff.
 # A wrong credential does not unlock (the negative control that proves the
 # crypto is really gating); the stub asks again, and the right one then
 # boots, in the same boot.  No password, wrong or right, is ever echoed.
 # No disk, no root, no kvm.
 # swminstall, the media's loader, rides the same harness: it paints the
 # banner, then starts a signed image (the payload) and refuses a missing,
-# tampered or short one.  Both loaders turn the firmware watchdog off: a
+# tampered, short, foreign-key, release-key, wrong-arch or wrong-handoff
+# one.  Both loaders turn the firmware watchdog off: a
 # halt stays a halt.
 #
 # usage: sh test_stub.sh
@@ -63,7 +65,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=51
+PLAN=55
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -508,6 +510,26 @@ boot_fail instkey "$WORK/esp-instkey" "boot image failed" \
 	"an installer kernel (the installer key's) does NOT chainload as a world" \
 	granted
 
+# A boot image signed right by the release key, its header for another
+# architecture, or for a handoff this stub does not speak (its own, one
+# on): the stub holds the header to both.
+_hv=$(sed -n 's/^#define KEYS_HANDOFF_VERSION[[:space:]]*\([0-9]*\)U.*/\1/p' \
+    "$ROOT/lib/libkeys/keys.h")
+[ -n "$_hv" ] || { fail "no KEYS_HANDOFF_VERSION in keys.h"; tally_done; }
+for _h in "arch SWM_IMAGE_ARCH=2 another architecture" \
+    "handoff SWM_IMAGE_HANDOFF=$((_hv + 1)) another handoff version"; do
+	set -- $_h
+	_t=$1 _env=$2
+	shift 2
+	mkdir -p "$WORK/esp-hdr$_t/EFI/BOOT"
+	cp "$STUB" "$WORK/esp-hdr$_t/EFI/BOOT/BOOTX64.EFI"
+	env "$_env" "$MKKEYS" "$WORK/esp-hdr$_t/keys.wrap" "$TEST_USER" \
+	    "$TEST_PASS" "$PAYLOAD" > /dev/null 2>&1 ||
+	    { fail "mkkeys (hdr$_t) fixture"; tally_done; }
+	boot_fail "hdr$_t" "$WORK/esp-hdr$_t" "boot image failed" \
+	    "a release image signed for $* does NOT chainload" granted
+done
+
 # A foreign initrd provider before the stub: rogue_initrd.efi boots first,
 # puts its own LoadFile2 on the Linux initrd device path, and starts the
 # stub.  The kernel would take the initrd from whichever handle it finds, so
@@ -543,7 +565,10 @@ boot_fail notpe "$WORK/esp-notpe" "LoadImage failed" \
 # latter then made bad by <how>: none (no file), sig (a byte of the
 # signature flipped), body (a byte of the PE flipped), short (10 bytes),
 # other (a good signature by a key not built in), notpe (a signed file that
-# is no PE), release (signed by the release key: a dom0 kernel's signature).
+# is no PE), release (signed by the release key: a dom0 kernel's signature),
+# arch (a header for another architecture), handoff (a header that says it
+# takes the dom0's handoff: the installer's takes none).  Every image here
+# says version 1, date 0.
 inst_esp() {
 	_e="$WORK/esp-inst-$1"
 	_p=$PAYLOAD _k=
@@ -551,14 +576,20 @@ inst_esp() {
 		_p=$WORK/inst-garbage.bin
 		dd if=/dev/urandom of="$_p" bs=4096 count=1 2>/dev/null
 	fi
-	[ "${2:-}" != other ] || _k=MKKEYS_OTHERKEY=1
+	case ${2:-} in
+	other)	_k=MKKEYS_OTHERKEY=1 ;;
+	arch)	_k=SWM_IMAGE_ARCH=2 ;;
+	handoff) _k=SWM_IMAGE_HANDOFF=$_hv ;;
+	esac
 	mkdir -p "$_e/EFI/BOOT"
 	cp "$INSTALL" "$_e/EFI/BOOT/BOOTX64.EFI"
 	if [ "${2:-}" = release ]; then
-		"$MKKEYS" -r "$_e" "$_p" 2>/dev/null &&
+		env SWM_IMAGE_VERSION=1 SWM_IMAGE_DATE=0 "$MKKEYS" -r "$_e" "$_p" \
+		    2>/dev/null &&
 		    mv "$_e/dom0.signed" "$_e/installer.signed"
 	else
-		env $_k "$MKKEYS" -i "$_e" "$_p" 2>/dev/null
+		env SWM_IMAGE_VERSION=1 SWM_IMAGE_DATE=0 $_k "$MKKEYS" -i "$_e" \
+		    "$_p" 2>/dev/null
 	fi || { fail "mkkeys (swminstall $1) fixture"; tally_done; }
 	case ${2:-} in
 	none)	rm -f "$_e/installer.signed" ;;
@@ -624,18 +655,22 @@ inst_fail() {
 }
 inst_fail none none "cannot read installer.signed" \
 	"no installer.signed halts; nothing starts"
-inst_fail sig sig "failed its signature" \
+inst_fail sig sig "failed its check" \
 	"a flipped signature byte halts; nothing starts"
-inst_fail body body "failed its signature" \
+inst_fail body body "failed its check" \
 	"a flipped PE byte halts; nothing starts"
-inst_fail short short "failed its signature" \
+inst_fail short short "failed its check" \
 	"a file shorter than a signature halts; nothing starts"
-inst_fail other other "failed its signature" \
+inst_fail other other "failed its check" \
 	"a good signature by a key not built in halts; nothing starts"
-inst_fail release release "failed its signature" \
+inst_fail release release "failed its check" \
 	"a dom0 kernel (the release key's) as the installer halts; nothing starts"
 inst_fail notpe notpe "LoadImage failed" \
 	"a signed file that is no PE: LoadImage refuses it"
+inst_fail arch arch "failed its check" \
+	"a signed header for another architecture halts; nothing starts"
+inst_fail handoff handoff "failed its check" \
+	"a signed header that takes a handoff halts; nothing starts"
 
 # A foreign initrd provider before swminstall (rogue_initrd.efi starts
 # swmstub.efi by name: swminstall under that name).  The kernel would

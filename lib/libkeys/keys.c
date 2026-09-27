@@ -102,14 +102,17 @@ store_le64(uint8_t out[8], uint64_t v)
 		out[i] = (uint8_t)(v >> (8 * i));
 }
 
-/* The boot-blob envelope's one wire length is big-endian (see keys.h). */
+/*
+ * A big-endian number of n bytes (n <= 8): the boot-blob envelope's one
+ * wire length and the image header's fields (see keys.h).
+ */
 static uint64_t
-load_be64(const uint8_t in[8])
+load_be(const uint8_t *in, size_t n)
 {
 	uint64_t	v = 0;
-	int		i;
+	size_t		i;
 
-	for (i = 0; i < 8; i++)
+	for (i = 0; i < n; i++)
 		v = (v << 8) | in[i];
 	return (v);
 }
@@ -713,7 +716,7 @@ keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	 * consumed by keys_blob_key before the overwrite, so it needs no copy.)
 	 */
 	memcpy(nonce, blob + 1 + KEYS_SALT_LEN, KEYS_NONCE_LEN);
-	ptlen = load_be64(blob + 1 + KEYS_SALT_LEN + KEYS_NONCE_LEN);
+	ptlen = load_be(blob + 1 + KEYS_SALT_LEN + KEYS_NONCE_LEN, 8);
 	/*
 	 * Exact-size check: the envelope is header + ptlen + tag, nothing more.
 	 * This also bounds ptlen (<= bloblen), so the in-place moves below stay
@@ -747,27 +750,88 @@ keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	return (0);
 }
 
+/* The layout in keys.h ends at the image's digest, a SHA-512. */
+_Static_assert(56 + KEYS_IMAGE_SHA_LEN == KEYS_IMAGE_HDR_LEN &&
+    24 + KEYS_IMAGE_NONCE_LEN == 40 && 40 + KEYS_IMAGE_KEYNUM_LEN == 48,
+    "the image header's layout");
+_Static_assert(KEYS_IMAGE_SHA_LEN == KEYS_HASH_LEN,
+    "the image's digest is crypto_hash's");
+
+int
+keys_image_hdr_decode(const uint8_t in[KEYS_IMAGE_HDR_LEN],
+    struct keys_image_hdr *h)
+{
+	memset(h, 0, sizeof(*h));
+	if (memcmp(in, KEYS_IMAGE_MAGIC, KEYS_IMAGE_MAGIC_LEN) != 0 ||
+	    load_be(in + 4, 2) != KEYS_IMAGE_FORMAT || load_be(in + 10, 2) != 0)
+		return (-1);
+	h->format = (uint16_t)load_be(in + 4, 2);
+	h->arch = (uint16_t)load_be(in + 6, 2);
+	h->handoff = (uint16_t)load_be(in + 8, 2);
+	h->version = (uint32_t)load_be(in + 12, 4);
+	h->date = load_be(in + 16, 8);
+	memcpy(h->nonce, in + 24, KEYS_IMAGE_NONCE_LEN);
+	memcpy(h->keynum, in + 40, KEYS_IMAGE_KEYNUM_LEN);
+	h->image_len = load_be(in + 48, 8);
+	memcpy(h->image_sha512, in + 56, KEYS_IMAGE_SHA_LEN);
+	return (0);
+}
+
+void
+keys_image_keynum(const uint8_t pk[KEYS_SIGN_PK_LEN],
+    uint8_t out[KEYS_IMAGE_KEYNUM_LEN])
+{
+	uint8_t	dg[KEYS_HASH_LEN];
+
+	crypto_hash(dg, pk, KEYS_SIGN_PK_LEN);
+	memcpy(out, dg, KEYS_IMAGE_KEYNUM_LEN);
+}
+
 int
 keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
-    const uint8_t *signed_img, size_t signed_len, uint8_t *out, size_t out_cap,
-    size_t *img_len_out)
+    const uint8_t *signed_img, size_t signed_len, struct keys_image_hdr *h)
 {
-	unsigned long long	mlen = 0;
+	uint8_t			 sm[KEYS_SIG_LEN + KEYS_HASH_LEN];
+	uint8_t			 m[KEYS_SIG_LEN + KEYS_HASH_LEN];
+	uint8_t			 num[KEYS_IMAGE_KEYNUM_LEN];
+	uint8_t			 dg[KEYS_HASH_LEN];
+	const uint8_t		*hdr;
+	unsigned long long	 mlen = 0;
 
-	*img_len_out = 0;
 	/*
-	 * NaCl's crypto_sign_open needs the whole signed length as scratch and
-	 * must not alias its input (it overwrites part of the copy before
-	 * reading the signature), so out is a separate signed_len buffer.  No
-	 * secret is involved: the public key and the image are not key material.
+	 * No secret is involved: the public key, the header and the image are
+	 * not key material.  The header decodes and names this key and the
+	 * image's exact length before a signature is checked; no pointer is
+	 * formed into it before its length is known.
 	 */
-	if (signed_len < KEYS_SIG_LEN || out_cap < signed_len)
-		return (-1);
-	if (crypto_sign_open(out, &mlen, signed_img,
-	    (unsigned long long)signed_len, pubkey) != 0)
-		return (-1);
-	*img_len_out = (size_t)mlen;
+	if (signed_len < KEYS_IMAGE_PREFIX_LEN)
+		goto bad;
+	hdr = signed_img + KEYS_SIG_LEN;
+	if (keys_image_hdr_decode(hdr, h) != 0)
+		goto bad;
+	keys_image_keynum(pubkey, num);
+	if (memcmp(num, h->keynum, sizeof(num)) != 0 ||
+	    h->image_len != signed_len - KEYS_IMAGE_PREFIX_LEN)
+		goto bad;
+	/*
+	 * The signature is over the header's SHA-512: [sig || digest] opened
+	 * whole, as NaCl's attached form, into a scratch of its own (m must
+	 * not alias sm).
+	 */
+	memcpy(sm, signed_img, KEYS_SIG_LEN);
+	crypto_hash(sm + KEYS_SIG_LEN, hdr, KEYS_IMAGE_HDR_LEN);
+	if (crypto_sign_open(m, &mlen, sm, sizeof(sm), pubkey) != 0 ||
+	    mlen != KEYS_HASH_LEN)
+		goto bad;
+	/* Then the image, in place, against the digest the header carries. */
+	crypto_hash(dg, signed_img + KEYS_IMAGE_PREFIX_LEN,
+	    (unsigned long long)h->image_len);
+	if (memcmp(dg, h->image_sha512, sizeof(dg)) != 0)
+		goto bad;
 	return (0);
+bad:
+	memset(h, 0, sizeof(*h));
+	return (-1);
 }
 
 int

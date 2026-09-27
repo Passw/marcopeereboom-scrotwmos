@@ -36,6 +36,11 @@
  *        mkkeys -r <dir> <payload>   <dir>/dom0.signed, the release key
  *        mkkeys -i <dir> <payload>   <dir>/installer.signed, the installer key
  *
+ * SWM_IMAGE_VERSION and SWM_IMAGE_DATE are the signed header's version
+ * and date: required for -r and -i; the keys.wrap forms take them too,
+ * default 1 and 0.  Each is digits only, within its field, or mkkeys stops
+ * (exit 2).
+ *
  * <users> is one username, or "a,b" for an A/B world (D2: one master,
  * slot A and slot B); <payloads> gives one payload per username the same
  * way.  The password of username <n> (counted across all worlds, 1-based)
@@ -52,7 +57,12 @@
  * config resealed with a byte past its fields), MKKEYS_OTHERKEY (the boot
  * image, or -r's or -i's file, re-signed by a fresh key: a good signature
  * by a key no loader trusts), MKKEYS_INSTALLERKEY (the boot image re-signed
- * by the installer key: an installer kernel where a dom0 kernel belongs).
+ * by the installer key: an installer kernel where a dom0 kernel belongs),
+ * SWM_IMAGE_ARCH, SWM_IMAGE_HANDOFF (the header's architecture or handoff
+ * forged, the image re-signed by its own key -- the boot image after the
+ * install, -r's or -i's file as it is signed -- for the loaders'
+ * refusals; each forged image is checked to verify and to say what was
+ * forged).
  */
 
 #include "installer/provision.h"
@@ -60,7 +70,9 @@
 #include <sys/stat.h>
 
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,35 +138,99 @@ static const uint8_t installer_sk[KEYS_SIGN_SK_LEN] = {
 	0xc0,0xcd,0x55,0xf1,0x2a,0xf4,0x66,0x0c
 };
 
-/* Does [sig || image] verify under pk? */
+/* Does [sig || header || image] verify under pk? */
 static int
 verifies(const uint8_t *pk, const uint8_t *signed_img, size_t len)
 {
-	uint8_t	*out;
-	size_t	 n;
-	int	 ok;
+	struct keys_image_hdr	h;
 
-	if ((out = malloc(len == 0 ? 1 : len)) == NULL)
-		err(1, "malloc");
-	ok = keys_image_verify(pk, signed_img, len, out, len, &n) == 0;
-	free(out);
-	return (ok);
+	return (keys_image_verify(pk, signed_img, len, &h) == 0);
 }
 
 /*
- * Negative control: [sig || image] re-signed in place by with, or with NULL
- * by a fresh key -- a good signature, by a key the loader does not pin.
- * The signer's public half goes to pk, for the control's own check.  After
- * the provisioner, which refuses it.
+ * A number from the environment, or def when unset; set and not a whole
+ * number up to max, the run stops.
+ */
+static unsigned long long
+env_num(const char *name, unsigned long long def, unsigned long long max)
+{
+	const char		*v;
+	char			*end;
+	unsigned long long	 n;
+
+	if ((v = getenv(name)) == NULL)
+		return (def);
+	/* Digits only: strtoull would take a sign and leading space. */
+	if (*v < '0' || *v > '9')
+		errx(2, "%s: not a number up to %llu", name, max);
+	errno = 0;
+	n = strtoull(v, &end, 10);
+	if (*end != '\0' || errno != 0 || n > max)
+		errx(2, "%s: not a number up to %llu", name, max);
+	return (n);
+}
+
+/*
+ * The header's say for a payload signed with handoff: the version and
+ * date from SWM_IMAGE_VERSION and SWM_IMAGE_DATE (required when need,
+ * else 1 and 0), this build's architecture, that handoff.
+ */
+static void
+meta_of(struct keys_image_hdr *m, unsigned int handoff, int need)
+{
+	memset(m, 0, sizeof(*m));
+	if (need && (getenv("SWM_IMAGE_VERSION") == NULL ||
+	    getenv("SWM_IMAGE_DATE") == NULL))
+		errx(2, "SWM_IMAGE_VERSION and SWM_IMAGE_DATE must be set");
+	m->version = (uint32_t)env_num("SWM_IMAGE_VERSION", 1, UINT32_MAX);
+	m->date = env_num("SWM_IMAGE_DATE", 0, UINT64_MAX);
+	m->arch = KEYS_IMAGE_ARCH;
+	m->handoff = (uint16_t)handoff;
+}
+
+/*
+ * TEST ONLY: SWM_IMAGE_ARCH and SWM_IMAGE_HANDOFF forge the header's
+ * architecture and handoff, for the loaders' refusals.  1 if either is
+ * set (m then carries it), else 0.
+ */
+static int
+forge_of(struct keys_image_hdr *m)
+{
+	int	forged = 0;
+
+	if (getenv("SWM_IMAGE_ARCH") != NULL) {
+		m->arch = (uint16_t)env_num("SWM_IMAGE_ARCH", 0, UINT16_MAX);
+		forged = 1;
+	}
+	if (getenv("SWM_IMAGE_HANDOFF") != NULL) {
+		m->handoff = (uint16_t)env_num("SWM_IMAGE_HANDOFF", 0,
+		    UINT16_MAX);
+		forged = 1;
+	}
+	return (forged);
+}
+
+/*
+ * Negative control: a signed image re-signed in place by with, or with
+ * NULL by a fresh key.  Its header says what it said -- or, given over,
+ * over's architecture and handoff -- with the new key's number and a new
+ * nonce.  The signer's public half goes to pk, for the control's own
+ * check.  After the provisioner, which would refuse it.
  */
 static void
 resign(uint8_t *signed_img, size_t len, const uint8_t *with,
-    uint8_t pk[KEYS_SIGN_PK_LEN])
+    uint8_t pk[KEYS_SIGN_PK_LEN], const struct keys_image_hdr *over)
 {
-	uint8_t	sk[KEYS_SIGN_SK_LEN], *out;
+	struct keys_image_hdr	h;
+	uint8_t			sk[KEYS_SIGN_SK_LEN], *out;
 
-	if (len < KEYS_SIG_LEN)
-		errx(1, "resign: shorter than a signature");
+	if (len < KEYS_IMAGE_PREFIX_LEN || keys_image_hdr_decode(signed_img +
+	    KEYS_SIG_LEN, &h) != 0)
+		errx(1, "resign: not a signed image");
+	if (over != NULL) {
+		h.arch = over->arch;
+		h.handoff = over->handoff;
+	}
 	if ((out = malloc(len)) == NULL)
 		err(1, "resign");
 	if (with != NULL) {
@@ -163,26 +239,45 @@ resign(uint8_t *signed_img, size_t len, const uint8_t *with,
 		    KEYS_SIGN_PK_LEN);
 	} else if (keys_sign_keypair(pk, sk) != 0)
 		errx(1, "resign: keypair");
-	if (keys_image_sign(sk, signed_img + KEYS_SIG_LEN, len - KEYS_SIG_LEN,
-	    out, len) != len)
+	if (keys_image_sign(sk, &h, signed_img + KEYS_IMAGE_PREFIX_LEN,
+	    len - KEYS_IMAGE_PREFIX_LEN, out, len) != len)
 		errx(1, "resign: sign");
 	explicit_bzero(sk, sizeof(sk));
-	memcpy(signed_img, out, KEYS_SIG_LEN);
+	memcpy(signed_img, out, len);
 	free(out);
 }
 
-/* The payload at path, signed by sk: [sig || image].  Caller frees. */
+/*
+ * A forged control's own check: it verifies under pk (so a loader's
+ * refusal is the forged field's, not the signature's) and its header
+ * says m's version, date, architecture and handoff.  Otherwise stop.
+ */
+static void
+check_forged(const char *what, const uint8_t *pk, const uint8_t *signed_img,
+    size_t len, const struct keys_image_hdr *m)
+{
+	struct keys_image_hdr	h;
+
+	if (keys_image_verify(pk, signed_img, len, &h) != 0)
+		errx(1, "%s: the forged image does not verify", what);
+	if (h.version != m->version || h.date != m->date ||
+	    h.arch != m->arch || h.handoff != m->handoff)
+		errx(1, "%s: the header does not say what was signed", what);
+}
+
+/* The payload at path, signed by sk as m says: [sig || header || image]. */
 static uint8_t *
-sign_payload(const char *path, size_t *len, const uint8_t *sk)
+sign_payload(const char *path, size_t *len, const uint8_t *sk,
+    const struct keys_image_hdr *m)
 {
 	uint8_t	*pt, *sig;
 	size_t	 ptlen, siglen;
 
 	pt = slurp(path, &ptlen);
-	if ((sig = malloc(ptlen + KEYS_SIG_LEN)) == NULL)
+	if ((sig = malloc(ptlen + KEYS_IMAGE_PREFIX_LEN)) == NULL)
 		err(1, "malloc");
-	if ((siglen = keys_image_sign(sk, pt, ptlen, sig,
-	    ptlen + KEYS_SIG_LEN)) == 0)
+	if ((siglen = keys_image_sign(sk, m, pt, ptlen, sig,
+	    ptlen + KEYS_IMAGE_PREFIX_LEN)) == 0)
 		errx(1, "keys_image_sign");
 	free(pt);
 	*len = siglen;
@@ -370,15 +465,17 @@ static void
 report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
     const struct prov_slot *s, const char *world, size_t slot)
 {
-	char		 path[4096];
-	uint8_t		*pt, pk[KEYS_SIGN_PK_LEN];
-	size_t		 len;
-	int		 fd;
+	struct keys_image_hdr	 f;
+	char			 path[4096];
+	uint8_t			*pt, pk[KEYS_SIGN_PK_LEN];
+	size_t			 len;
+	int			 fd;
 
 	open_blob(dir, master, KEYS_BLOB_BOOT, s->user, path, sizeof(path),
 	    &pt, &len);
-	printf("mkkeys: boot blob -> %s (%lld bytes; %zu image + sig, "
-	    "sealed)\n", path, (long long)file_size(path), len - KEYS_SIG_LEN);
+	printf("mkkeys: boot blob -> %s (%lld bytes; %zu image + sig and "
+	    "header, sealed)\n", path, (long long)file_size(path),
+	    len - KEYS_IMAGE_PREFIX_LEN);
 	printf("mkkeys: '%s' -> world '%s' slot %c\n", s->user, world,
 	    (int)('A' + slot));
 	/* Negative control: it opens, the Ed25519 check fails. */
@@ -390,18 +487,32 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 		    "signature\n");
 	}
 	if (getenv("MKKEYS_OTHERKEY") != NULL) {
-		resign(pt, len, NULL, pk);
+		resign(pt, len, NULL, pk, NULL);
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
 		check_control(dir, master, s->user, pk);
 		printf("mkkeys: MKKEYS_OTHERKEY -- signed by a key not built "
 		    "in\n");
 	}
 	if (getenv("MKKEYS_INSTALLERKEY") != NULL) {
-		resign(pt, len, installer_sk, pk);
+		resign(pt, len, installer_sk, pk, NULL);
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
 		check_control(dir, master, s->user, pk);
 		printf("mkkeys: MKKEYS_INSTALLERKEY -- signed by the installer "
 		    "key\n");
+	}
+	/*
+	 * Negative control: the header forged (SWM_IMAGE_ARCH,
+	 * SWM_IMAGE_HANDOFF), re-signed by the release key after the
+	 * provisioner, which refuses it: the signature is good, so the
+	 * stub's refusal is the field's.
+	 */
+	if (keys_image_hdr_decode(pt + KEYS_SIG_LEN, &f) == 0 &&
+	    forge_of(&f)) {
+		resign(pt, len, release_sk, pk, &f);
+		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
+		check_forged(path, pk, pt, len, &f);
+		printf("mkkeys: SWM_IMAGE_ARCH/HANDOFF -- the header forged, "
+		    "arch %u handoff %u\n", f.arch, f.handoff);
 	}
 	free(pt);
 	/* Negative control: the boot blob fails the AEAD at open. */
@@ -497,35 +608,45 @@ static void
 fill_slot(struct prov_slot *s, struct owned *o, const char *user,
     const char *payload, char *pass)
 {
+	struct keys_image_hdr	m;
+
 	s->user = user;
 	o->pass = pass;
 	if ((o->given = strdup(pass)) == NULL)
 		err(1, "strdup");
 	s->pass = o->given;
-	o->img = sign_payload(payload, &s->imagelen, release_sk);
+	/* Never forged here: the provisioner would refuse it (report_slot). */
+	meta_of(&m, KEYS_HANDOFF_VERSION, 0);
+	o->img = sign_payload(payload, &s->imagelen, release_sk, &m);
 	s->image = o->img;
 	read_config(user, &s->config, o);
 }
 
 /*
  * TEST ONLY: a signed image in a release directory, <dir>/<name> ([sig ||
- * payload]), new (O_EXCL), signed with sk: dom0.signed with the TEST release
- * key (the RELEASE_KEY=test stub and swmtool pin it), installer.signed with
- * the TEST installer key (swminstall pins it).  A real release is signed
- * offline.
+ * header || payload]), new (O_EXCL), signed with sk: dom0.signed with the
+ * TEST release key (the RELEASE_KEY=test stub and swmtool pin it),
+ * installer.signed with the TEST installer key (swminstall pins it).  A
+ * header forged here (forge_of) is checked to verify under sk and say what
+ * was forged.  A real release is signed offline.
  */
 static void
 release(const char *dir, const char *payload, const char *name,
-    const uint8_t *sk)
+    const uint8_t *sk, unsigned int handoff)
 {
-	uint8_t	*sig, pk[KEYS_SIGN_PK_LEN];
-	size_t	 len;
-	char	 path[4096];
-	int	 fd;
+	struct keys_image_hdr	 m;
+	uint8_t			*sig, pk[KEYS_SIGN_PK_LEN];
+	size_t			 len;
+	char			 path[4096];
+	int			 fd;
 
-	sig = sign_payload(payload, &len, sk);
+	meta_of(&m, handoff, 1);
+	(void)forge_of(&m);
+	sig = sign_payload(payload, &len, sk, &m);
+	check_forged(name, sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, sig, len,
+	    &m);
 	if (getenv("MKKEYS_OTHERKEY") != NULL) {
-		resign(sig, len, NULL, pk);
+		resign(sig, len, NULL, pk, NULL);
 		/* The control's own check: a good signature, not sk's. */
 		if (verifies(sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, sig,
 		    len))
@@ -564,11 +685,13 @@ main(int argc, char *argv[])
 	memset(own, 0, sizeof(own));
 	memset(names, 0, sizeof(names));
 	if (argc == 4 && strcmp(argv[1], "-r") == 0) {
-		release(argv[2], argv[3], "dom0.signed", release_sk);
+		release(argv[2], argv[3], "dom0.signed", release_sk,
+		    KEYS_HANDOFF_VERSION);
 		return (0);
 	}
 	if (argc == 4 && strcmp(argv[1], "-i") == 0) {
-		release(argv[2], argv[3], "installer.signed", installer_sk);
+		release(argv[2], argv[3], "installer.signed", installer_sk,
+		    KEYS_IMAGE_NO_HANDOFF);
 		return (0);
 	}
 	if (argc >= 6 && strcmp(argv[1], "-m") == 0 && argc % 2 == 0) {

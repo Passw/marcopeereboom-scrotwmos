@@ -32,7 +32,7 @@
 
 /* The release directory's files: what is built, signed and released. */
 #define APPLIANCE_STUB		"swmstub.efi"	/* \EFI\BOOT\BOOTX64.EFI */
-#define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || the dom0 image] */
+#define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || header || dom0 image] */
 #define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
 #define APPLIANCE_AGENT		"scrotwmd"	/* the static session agent */
 
@@ -56,7 +56,7 @@ struct appliance_media {
 	char		*stub;		/* its path */
 	size_t		 stubsize;
 	char		*agent;		/* its path */
-	uint8_t		*image;		/* [sig || image] */
+	uint8_t		*image;		/* [sig || header || image] */
 	size_t		 imagelen;
 	char		*keymap;
 };

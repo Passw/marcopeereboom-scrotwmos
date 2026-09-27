@@ -47,11 +47,11 @@
  * Then, in this ONE process, make the swmdata disk key (D1), a master per
  * world and a home key per world that has a home, in locked memory; write
  * to the ESP every blob the stub opens -- per slot the sealed boot image
- * ([sig || image], already release-signed: the installer never holds that
- * key) and the sealed world config; per world the sealed disk key, and
- * the sealed home key if it has one; with a swmdata, LUKS2-format it under
- * the disk key (labelled PROVISION_SWMDATA_LABEL, xfs inside, the same
- * label), mount it, and make SESSION_IMAGE_STORE in it; make each image
+ * ([sig || header || image], already release-signed: the installer never
+ * holds that key) and the sealed world config; per world the sealed disk
+ * key, and the sealed home key if it has one; with a swmdata, LUKS2-format
+ * it under the disk key (labelled PROVISION_SWMDATA_LABEL, xfs inside, the
+ * same label), mount it, and make SESSION_IMAGE_STORE in it; make each image
  * there and LUKS2-format it the way the daemonless dom0 opens it
  * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
  * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
@@ -101,7 +101,7 @@
 struct prov_slot {
 	const char		*user;
 	char			*pass;		/* provision wipes it once used */
-	const uint8_t		*image;		/* signed: [sig || image] */
+	const uint8_t		*image;		/* signed: [sig || header || image] */
 	size_t			 imagelen;
 	struct keys_config	 config;
 };
