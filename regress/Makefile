@@ -405,9 +405,10 @@ fuzz: $(B)/fuzz_bus_msg
 
 # Coverage of the files held to 100%: each built --coverage beside its
 # test, then gcov's line, branch and call totals (-n: no .gcov files
-# written), and the target fails unless every one is 100%.  No sanitizer
-# here: its own branches would count as the code's; the check builds are
-# the ones that trap.  COVER_GATE reads one file's block of the totals.
+# written), and the target fails unless every one is 100%; check runs
+# it, so make test does.  No sanitizer here: its own branches would
+# count as the code's; the check builds are the ones that trap.
+# COVER_GATE reads one file's block of the totals.
 COVER = $(B)/cover
 COVER_GATE = awk -v file=$(1) 'index($$0, "File ") == 1 && \
 	    index($$0, file) { f = 1; print; next } \
@@ -715,6 +716,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@sh test_mkrootfs.sh
 	@echo ""
 	@for t in $(X86_TESTS); do echo "=== Running $$t ==="; $$t || exit 1; done
+	@echo ""
+	@echo "=== Coverage: the files held to 100% ==="
+	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) cover
 	@echo ""
 
 # Integration tests require Xvfb + built swm-x11.
