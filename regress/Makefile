@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_alert $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch
@@ -184,6 +184,12 @@ $(B)/test_mon_sync: test_mon_sync.c ../lib/libsession/mon_sync.c ../lib/libsessi
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_sync.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+
+# The async channel: its pair, its record, the monitor's drop and count,
+# the compositor's read.
+$(B)/test_mon_async: test_mon_async.c fail_on.h ../lib/libsession/mon_async.c ../lib/libsession/mon_async.h ../lib/libsession/alert.c ../lib/libsession/alert.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_async.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # The dom0 DHCP client, built in: net_dhcp.c with SWM_DOM0_DHCP (the host
 # libsession has the stubs), net_tap and seccomp from libsession.
@@ -519,6 +525,12 @@ cover: | $(B)
 		$(COVER)/chan-net_relay.gcda > $(COVER)/chan.txt 2>&1
 	@$(call COVER_GATE,mon_sync.c,$(COVER)/chan.txt)
 	@$(call COVER_GATE,net_relay.c,$(COVER)/chan.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/async test_mon_async.c \
+		../lib/libsession/mon_async.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+	$(COVER)/async
+	gcov -n -b -c $(COVER)/async-mon_async.gcda > $(COVER)/async.txt 2>&1
+	@$(call COVER_GATE,mon_async.c,$(COVER)/async.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/trunk test_net_trunk.c \
 		../lib/libsession/net_trunk.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
@@ -748,6 +760,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running sync channel tests (the records, the relay) ==="
 	@$(B)/test_mon_sync
+	@echo ""
+	@echo "=== Running async channel tests (the pair, the record, drops) ==="
+	@$(B)/test_mon_async
 	@echo ""
 	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
 	@$(B)/test_net_dhcp

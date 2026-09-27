@@ -1,0 +1,577 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_async -- the monitor's async channel (lib/libsession/mon_async.c)
+ * with no monitor and no compositor: the pair as the monitor makes it,
+ * one way and taking no descriptor; the record, packed and checked field
+ * by field; the monitor's send, which drops and counts on a full socket,
+ * says so at most once a second, and tells the count as one ALERT_LOST
+ * when there is room; and the compositor's read of a burst.  Time is
+ * passed in, never slept.
+ */
+
+#include "lib/libsession/alert.h"
+#include "lib/libsession/mon_async.h"
+#include "lib/libsession/net_switch.h"
+#include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
+#include "regress/fail_on.h"
+
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int	failures, tests;
+
+#define CHECK(cond, name) do {						\
+	tests++;							\
+	if (!(cond)) {							\
+		fprintf(stderr, "FAIL: %s\n", (name));			\
+		failures++;						\
+	} else {							\
+		fprintf(stderr, "  ok: %s\n", (name));			\
+	}								\
+} while (0)
+
+/* A time well past the monitor's start, in milliseconds. */
+#define T0	100000
+
+/* The last reason a pack or a read gave. */
+static char	said[MON_ASYNC_WHY];
+
+/* mon_async_pack, its reason kept in said. */
+static int
+pack(struct mon_async_rec *r, uint32_t code, uint32_t object,
+    uint32_t count, const char *name)
+{
+	return (mon_async_pack(r, code, object, count, name, said,
+	    sizeof(said)));
+}
+
+/* mon_async_read, the last refusal's reason kept in said. */
+static size_t
+take(int fd, struct mon_async_rec *out, size_t max, size_t *refused,
+    int *ended)
+{
+	return (mon_async_read(fd, out, max, refused, said, sizeof(said),
+	    ended));
+}
+
+static void
+pair(int sv[2])
+{
+	if (mon_async_pair(sv) != 0)
+		err(1, "mon_async_pair");
+}
+
+/* Read every record waiting on the compositor's end; how many. */
+static size_t
+drain(int fd)
+{
+	struct mon_async_rec	out[MON_ASYNC_BURST];
+	size_t			n, all = 0, refused = 0;
+	int			ended = 0;
+
+	do {
+		n = take(fd, out, MON_ASYNC_BURST, &refused, &ended);
+		all += n;
+	} while (n == MON_ASYNC_BURST);
+	return (all);
+}
+
+static void
+test_pair(void)
+{
+	struct mon_async_rec	r;
+	struct pollfd		pfd;
+	int			sv[2], pv[2], type = 0;
+	socklen_t		len = sizeof(type);
+	char			c;
+
+	pair(sv);
+	if (pipe(pv) != 0)
+		err(1, "pipe");
+	(void)pack(&r, ALERT_END_CRASH, 2, 1, "work");
+	CHECK(getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
+	    type == SOCK_SEQPACKET && (fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
+	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC),
+	    "pair: SEQPACKET, close-on-exec both ends");
+	errno = 0;
+	CHECK(net_rec_send(sv[1], &r, sizeof(r), -1) == -1 && errno == EPIPE,
+	    "pair: the compositor's end cannot send: EPIPE");
+	errno = 0;
+	CHECK(net_rec_send(sv[1], &r, sizeof(r), pv[1]) == -1 && errno == EPIPE,
+	    "pair: nor a descriptor: EPIPE");
+	errno = 0;
+	CHECK(net_rec_send(sv[0], &r, sizeof(r), pv[1]) == -1 && errno == EPERM,
+	    "pair: the monitor's end sends no descriptor: EPERM");
+	CHECK(net_rec_send(sv[0], &r, sizeof(r), -1) == 0 &&
+	    read(sv[1], &r, sizeof(r)) == (ssize_t)sizeof(r),
+	    "pair: the monitor's end sends a record, the compositor's "
+	    "reads it");
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	CHECK(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN) &&
+	    recv(sv[0], &c, 1, MSG_DONTWAIT) == 0,
+	    "pair: the monitor's end, shut, polls readable and reads EOF");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	(void)close(pv[0]);
+	(void)close(pv[1]);
+}
+
+/*
+ * The pair on a kernel that refuses a call it makes (fail_on, fail_call,
+ * in a child): -1 with the call's errno, and nothing left open.
+ */
+static int
+pair_refused(int how)
+{
+	pid_t	pid;
+	int	st, sv[2] = { 7, 7 }, low, next;
+
+	(void)fflush(stderr);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		/* The two lowest free numbers, where the pair's ends land. */
+		if ((low = open("/dev/null", O_RDONLY)) == -1 ||
+		    (next = open("/dev/null", O_RDONLY)) == -1)
+			_exit(2);
+		(void)close(low);
+		(void)close(next);
+		if ((how == 0 ? fail_on(low, -1) :
+		    fail_call(SYS_shutdown, EINVAL)) != 0)
+			_exit(3);
+		errno = 0;
+		if (mon_async_pair(sv) != -1 ||
+		    errno != (how == 0 ? ENOPROTOOPT : EINVAL) ||
+		    sv[0] != -1 || sv[1] != -1 ||
+		    fcntl(low, F_GETFD) != -1 || fcntl(next, F_GETFD) != -1)
+			exit(1);
+		exit(0);
+	}
+	return (waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0);
+}
+
+/* check r and say whether it failed on the check named what. */
+static int
+fails_check(const struct mon_async_rec *r, const char *what)
+{
+	char	why[MON_ASYNC_WHY];
+
+	why[0] = '\0';
+	return (mon_async_check(r, why, sizeof(why)) == -1 &&
+	    strncmp(why, what, strlen(what)) == 0 &&
+	    why[strlen(what)] == ' ');
+}
+
+static void
+test_record(void)
+{
+	struct mon_async_rec	r, g;
+	char			why[MON_ASYNC_WHY];
+	char			longname[SESSION_NAME_MAX + 1];
+
+	CHECK(pack(&g, ALERT_END_CRASH, 2, 1, "work") == 0 &&
+	    g.code == ALERT_END_CRASH && g.object == 2 && g.count == 1 &&
+	    strcmp(g.name, "work") == 0 &&
+	    mon_async_check(&g, why, sizeof(why)) == 0,
+	    "record: a session's alert packs and checks");
+	CHECK(pack(&r, ALERT_DISK_LINE, ALERT_OBJ_NONE, 1,
+	    NULL) == 0 && strcmp(r.name, MON_ASYNC_NAME_NONE) == 0 &&
+	    r.object == ALERT_OBJ_NONE,
+	    "record: no session, no object: the named none, never 0");
+	CHECK(pack(&r, ALERT_LOST, ALERT_END_HOSTILE, 7, NULL) == 0,
+	    "record: ALERT_LOST carries a count above 1");
+	memset(longname, 'a', SESSION_NAME_MAX);
+	longname[SESSION_NAME_MAX] = '\0';
+	CHECK(pack(&r, ALERT_END_CRASH, 2, 1, longname) == -1 &&
+	    strncmp(said, "name too long", strlen("name too long")) == 0,
+	    "record: a long name refused, and said");
+	CHECK(pack(&r, ALERT_END_CRASH, 2, 1, "a/b") == -1 &&
+	    pack(&r, ALERT_SWMDATA_TWO, 2, 1, "work") == -1,
+	    "record: the packer refuses a bad name, a dead end");
+
+	r = g; r.code = 0;
+	CHECK(fails_check(&r, "code"), "refused: code 0");
+	r = g; r.code = 0x05010001;
+	CHECK(fails_check(&r, "code"),
+	    "refused: a code the table does not have");
+	r = g; r.code = ALERT_SWMDATA_NONE;
+	CHECK(fails_check(&r, "code a dead end"),
+	    "refused: a dead end: it goes on the sync channel");
+	r = g; r.object = 0;
+	CHECK(fails_check(&r, "object"), "refused: object 0");
+	r = g; r.object = MONITOR_MAX_SESSIONS + 1;
+	CHECK(fails_check(&r, "object"), "refused: a slot past the last");
+	r = g; r.object = MONITOR_MAX_SESSIONS;
+	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	    "record: the last slot taken");
+	r = g; r.code = ALERT_LOST; r.object = ALERT_OBJ_NONE;
+	CHECK(fails_check(&r, "object"), "refused: ALERT_LOST about none");
+	r = g; r.code = ALERT_LOST; r.object = 3;
+	CHECK(fails_check(&r, "object"),
+	    "refused: ALERT_LOST whose object is a slot, not a code");
+	r = g; r.code = ALERT_LOST; r.object = ALERT_SWMDATA_KEY;
+	CHECK(fails_check(&r, "object"),
+	    "refused: ALERT_LOST whose worst is a dead end");
+	r = g; r.count = 0;
+	CHECK(fails_check(&r, "count"), "refused: count 0");
+	r = g; r.count = 2;
+	CHECK(fails_check(&r, "count"), "refused: a count above 1 but for "
+	    "ALERT_LOST");
+	r = g; memset(r.name, 'a', sizeof(r.name));
+	CHECK(fails_check(&r, "name unterminated"),
+	    "refused: no NUL in the name");
+	r = g; memset(r.name, 0, sizeof(r.name));
+	CHECK(fails_check(&r, "name"), "refused: an empty name: none is \".\"");
+	r = g; r.name[0] = '.'; r.name[1] = '.';
+	CHECK(fails_check(&r, "name"),
+	    "refused: not a session's name, not none");
+	r = g; r.name[sizeof(r.name) - 1] = 'x';
+	CHECK(fails_check(&r, "name padding"), "refused: a byte after the NUL");
+	memset(&r, 0, sizeof(r));
+	CHECK(fails_check(&r, "code"), "refused: a zeroed record");
+	r = g; r.code = 0; r.name[0] = '\x1b';
+	CHECK(mon_async_check(&r, why, sizeof(why)) == -1 &&
+	    strchr(why, '\x1b') == NULL && strstr(why, "#00000000") != NULL,
+	    "refused: the reason names the check and fields, never the name");
+}
+
+/* A monitor's end on a fresh pair, and the compositor's in *comp. */
+static void
+monitor(struct mon_async *m, int *comp)
+{
+	int	sv[2];
+
+	pair(sv);
+	mon_async_init(m, sv[0]);
+	*comp = sv[1];
+}
+
+static void
+test_raise(void)
+{
+	struct mon_async	m;
+	struct mon_async_rec	out[MON_ASYNC_BURST];
+	size_t			n, sent, refused = 0;
+	int			comp, ended = 0, i, fd;
+
+	monitor(&m, &comp);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(n == 1 && out[0].code == ALERT_END_CRASH &&
+	    out[0].object == 3 && out[0].count == 1 &&
+	    strcmp(out[0].name, "work") == 0 && m.lost == 0,
+	    "raise: one alert, read as sent");
+	CHECK(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0 &&
+	    ended == 0 && refused == 0,
+	    "read: none waiting ends the burst, the channel open");
+
+	/* Fill the socket: however many it takes, not a count assumed. */
+	for (sent = 0; sent < 1000000 && m.lost == 0; sent++)
+		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	CHECK(m.lost == 1 && m.worst == ALERT_END_CRASH && m.fd != -1 &&
+	    m.unsaid == 0 && m.said_ms == T0,
+	    "raise: a full socket drops, counts, and logs by its code");
+	mon_async_raise(&m, ALERT_END_HOSTILE, 3, "work", T0 + 10);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 20);
+	CHECK(m.lost == 3 && m.worst == ALERT_END_HOSTILE && m.unsaid == 2 &&
+	    m.said_ms == T0,
+	    "raise: drops summed, the worst kept, their lines held a second");
+	mon_async_pass(&m, T0 + 999);
+	CHECK(m.lost == 3 && m.unsaid == 2,
+	    "pass: still full, the count kept and not yet said");
+	mon_async_pass(&m, T0 + 1000);
+	CHECK(m.lost == 3 && m.unsaid == 0 && m.said_ms == T0 + 1000,
+	    "pass: a second on, the held drops are said");
+
+	/* Room again: one ALERT_LOST says them all. */
+	CHECK(drain(comp) == sent - 1, "read: every alert that went, taken");
+	mon_async_pass(&m, T0 + 1100);
+	ended = 0;
+	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(m.lost == 0 && m.worst == 0 && n == 1 &&
+	    out[0].code == ALERT_LOST && out[0].count == 3 &&
+	    out[0].object == ALERT_END_HOSTILE &&
+	    strcmp(out[0].name, MON_ASYNC_NAME_NONE) == 0,
+	    "pass: room, and ALERT_LOST tells the count and the worst lost");
+	mon_async_pass(&m, T0 + 1200);
+	CHECK(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0,
+	    "pass: nothing lost, nothing sent");
+
+	/* The counts saturate; they never wrap to none. */
+	m.lost = m.unsaid = UINT32_MAX - 1;
+	fd = m.fd;
+	(void)close(comp);
+	for (i = 0; i < 3; i++)
+		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 1300);
+	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == UINT32_MAX &&
+	    m.unsaid == UINT32_MAX,
+	    "raise: the compositor gone closes the end; counts saturate");
+	mon_async_pass(&m, T0 + 1400);
+	CHECK(m.lost == UINT32_MAX, "pass: a closed end sends nothing");
+	mon_async_pass(&m, T0 + 2400);
+	CHECK(m.unsaid == 0, "pass: and still says what it dropped");
+}
+
+/* stderr into a temporary file, until captured() reads it back. */
+static FILE	*cap;
+static int	 cap_saved = -1;
+
+static void
+capture(void)
+{
+	if ((cap = tmpfile()) == NULL)
+		err(1, "tmpfile");
+	(void)fflush(stderr);
+	if ((cap_saved = dup(STDERR_FILENO)) == -1 ||
+	    dup2(fileno(cap), STDERR_FILENO) == -1)
+		err(1, "dup2");
+}
+
+static void
+captured(char *buf, size_t len)
+{
+	size_t	n;
+
+	(void)fflush(stderr);
+	(void)dup2(cap_saved, STDERR_FILENO);
+	(void)close(cap_saved);
+	rewind(cap);
+	n = fread(buf, 1, len - 1, cap);
+	buf[n] = '\0';
+	(void)fclose(cap);
+}
+
+/*
+ * A raise whose send fails ENOBUFS (fail_call, in a child): a drop,
+ * counted, the end kept -- not the compositor gone.
+ */
+static int
+enobufs_drops(void)
+{
+	struct mon_async	m;
+	pid_t			pid;
+	int			st, comp;
+
+	(void)fflush(stderr);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		monitor(&m, &comp);
+		if (fail_call(SYS_sendmsg, ENOBUFS) != 0)
+			_exit(3);
+		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+		exit(m.fd != -1 && m.lost == 1 ? 0 : 1);
+	}
+	return (waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0);
+}
+
+static void
+test_raise_edges(void)
+{
+	struct mon_async	m;
+	struct mon_async_rec	out[1];
+	size_t			refused = 0;
+	int			comp, pv[2], ended = 0, fd;
+	char			line[512];
+
+	/* A record that cannot be packed is refused, never sent. */
+	monitor(&m, &comp);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "a/b", T0);
+	mon_async_raise(&m, ALERT_SWMDATA_TWO, 3, NULL, T0);
+	CHECK(take(comp, out, 1, &refused, &ended) == 0 && refused == 0 &&
+	    m.lost == 0, "raise: a bad name, a dead end: refused, not sent");
+
+	/* The compositor gone while alerts wait: the pass closes the end. */
+	m.lost = 1;
+	m.worst = ALERT_END_CRASH;
+	(void)close(comp);
+	fd = m.fd;
+	mon_async_pass(&m, T0);
+	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
+	    "pass: the compositor gone closes the end, the count kept");
+
+	/* A worst that is no code (the invariant broken) is not sent. */
+	monitor(&m, &comp);
+	m.lost = 1;
+	m.worst = 0;
+	mon_async_pass(&m, T0);
+	CHECK(take(comp, out, 1, &refused, &ended) == 0 && m.lost == 0,
+	    "pass: an ALERT_LOST that does not pack is not sent, said once, "
+	    "the count cleared");
+	(void)close(comp);
+	(void)close(m.fd);
+
+	/*
+	 * The compositor gone with alerts unread: the first send meets
+	 * ECONNRESET, and closes the end as EPIPE does.
+	 */
+	monitor(&m, &comp);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	(void)close(comp);
+	memset(out, 0, sizeof(out));
+	errno = 0;
+	CHECK(net_rec_send(m.fd, out, sizeof(out[0]), -1) == -1 &&
+	    errno == ECONNRESET, "the kernel: unread alerts, a reset first");
+	(void)close(m.fd);
+	monitor(&m, &comp);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	(void)close(comp);
+	fd = m.fd;
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
+	    "raise: a reset closes the end, and counts the alert");
+
+	/* An end never connected (ENOTCONN) is one gone, too. */
+	if ((fd = socket(AF_UNIX, SOCK_SEQPACKET, 0)) == -1)
+		err(1, "socket");
+	mon_async_init(&m, fd);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
+	    "raise: an end not connected closes, and counts the alert");
+
+	/* Another failure (not a socket) drops and counts, and goes on. */
+	if (pipe(pv) != 0)
+		err(1, "pipe");
+	mon_async_init(&m, pv[1]);
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
+	mon_async_pass(&m, T0 + 1);
+	CHECK(m.fd == pv[1] && m.lost == 1,
+	    "raise: any other failure drops and counts; the end stays");
+
+	/* A drop's line at most once a second, and by its code. */
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 999);
+	CHECK(m.unsaid == 1 && m.said_ms == T0,
+	    "raise: a drop within the second is held");
+	capture();
+	mon_async_raise(&m, ALERT_END_REBOOT, 3, "work", T0 + 1000);
+	captured(line, sizeof(line));
+	CHECK(m.unsaid == 0 && m.said_ms == T0 + 1000 && m.worst ==
+	    ALERT_END_CRASH && strstr(line, "alert #02010004 dropped") != NULL,
+	    "raise: a second on, the drop is said, by its own code");
+	mon_async_pass(&m, T0 + 5000);
+	CHECK(m.said_ms == T0 + 1000,
+	    "pass: nothing held, no line, and the clock not moved");
+	capture();
+	mon_async_raise(&m, ALERT_END_CRASH, 3, "a/b", T0 + 5000);
+	captured(line, sizeof(line));
+	CHECK(strstr(line, "alert refused: name (#02010003") != NULL,
+	    "raise: a refusal is said with its reason");
+	(void)close(pv[0]);
+	(void)close(pv[1]);
+	CHECK(enobufs_drops(), "raise: ENOBUFS drops and counts; the end "
+	    "stays");
+}
+
+static void
+test_read(void)
+{
+	struct mon_async_rec	good, bad, out[MON_ASYNC_BURST];
+	size_t			n, refused = 0;
+	int			sv[2], ended = 0, i, fd;
+	char			shortrec[4] = { 1, 2, 3, 4 };
+
+	pair(sv);
+	(void)pack(&good, ALERT_END_CRASH, 2, 1, "work");
+	bad = good;
+	bad.object = 0;
+	(void)net_rec_send(sv[0], &good, sizeof(good), -1);
+	(void)net_rec_send(sv[0], &bad, sizeof(bad), -1);
+	(void)net_rec_send(sv[0], shortrec, sizeof(shortrec), -1);
+	(void)net_rec_send(sv[0], &good, sizeof(good), -1);
+	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(n == 2 && refused == 2 && ended == 0,
+	    "read: a bad record and a short one refused, counted, the good "
+	    "taken");
+	CHECK(strcmp(said, "not one alert: its length or a control "
+	    "message") == 0,
+	    "read: the last refusal's reason, for the caller to log");
+	for (i = 0; i < MON_ASYNC_BURST + 1; i++)
+		(void)net_rec_send(sv[0], &good, sizeof(good), -1);
+	/* The caller's counts are added to, its reason left: none refused. */
+	refused = 5;
+	ended = 1;
+	(void)snprintf(said, sizeof(said), "kept");
+	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(n == MON_ASYNC_BURST && refused == 5 && ended == 1 &&
+	    strcmp(said, "kept") == 0,
+	    "read: at most a burst a wakeup; the caller's counts and reason "
+	    "kept");
+	ended = 0;
+	(void)close(sv[0]);
+	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(n == 1 && ended == 1,
+	    "read: what waits is read, then the monitor's end is gone");
+	(void)close(sv[1]);
+
+	/* On a pair that takes one, a descriptor is closed and refused. */
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_ON, sv) != 0)
+		err(1, "net_rights_pair");
+	if ((fd = open("/dev/null", O_RDONLY)) == -1)
+		err(1, "/dev/null");
+	(void)net_rec_send(sv[0], &good, sizeof(good), fd);
+	(void)close(fd);
+	refused = 0;
+	ended = 0;
+	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
+	CHECK(n == 0 && refused == 1 && fcntl(fd, F_GETFD) == -1,
+	    "read: a record with a descriptor refused, the descriptor closed");
+	CHECK(strcmp(said, "a descriptor") == 0,
+	    "read: the reason: a descriptor");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	/* A read that fails otherwise (not a socket) ends it too. */
+	if (pipe(sv) != 0)
+		err(1, "pipe");
+	ended = 0;
+	CHECK(take(sv[0], out, 1, &refused, &ended) == 0 && ended == 1,
+	    "read: any other failure ends it");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+int
+main(void)
+{
+	fprintf(stderr, "=== mon_async ===\n");
+	test_pair();
+	CHECK(pair_refused(0), "pair: the option refused: -1, ENOPROTOOPT, "
+	    "nothing open");
+	CHECK(pair_refused(1), "pair: the shutdown refused: -1, its errno, "
+	    "nothing open");
+	test_record();
+	test_raise();
+	test_raise_edges();
+	test_read();
+	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
+	return (failures != 0);
+}

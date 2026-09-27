@@ -62,7 +62,11 @@
 #define ALERT_SPAWN_NOSESSION	ALERT_CODE(0, ALERT_S_SPAWN, 1, 1)
 #define ALERT_SPAWN_NODAEMON	ALERT_CODE(0, ALERT_S_SPAWN, 1, 2)
 #define ALERT_SPAWN_DOM0	ALERT_CODE(0, ALERT_S_SPAWN, 1, 3)
-/* Alerts dropped on the way, by the monitor or the compositor. */
+/*
+ * Alerts dropped on the way, by the monitor or the compositor.  Its
+ * object is not a session's but the most severe code lost (alert_rank),
+ * never ALERT_OBJ_NONE, whichever raises it.
+ */
 #define ALERT_LOST		ALERT_CODE(0, ALERT_S_ALERT, 1, 1)
 
 struct alert_words {
@@ -71,6 +75,9 @@ struct alert_words {
 	const char	*todo;		/* what to do */
 	const char	*log;		/* where the log is */
 };
+
+/* An alert about no object: never 0, never a session's slot + 1. */
+#define ALERT_OBJ_NONE		0xffffffffU
 
 /* "#DSCCEEEE.OOOOOOOO" and its NUL. */
 #define ALERT_ID_LEN		19
@@ -81,6 +88,12 @@ const struct alert_words	*alert_table(size_t *n);
 const struct alert_words	*alert_words(uint32_t code);
 /* 1 if the code is a dead end. */
 int				 alert_dead(uint32_t code);
+/*
+ * How severe a code is, for what to keep when not all can be: 3 a dead
+ * end, 2 a hostile end or a VMM killed by its filter, 1 any other code
+ * the table has; 0 for one it does not.
+ */
+int				 alert_rank(uint32_t code);
 /* The code and its object as "#DSCCEEEE.OOOOOOOO" into id. */
 void				 alert_id(char id[ALERT_ID_LEN], uint32_t code,
 				    uint32_t object);

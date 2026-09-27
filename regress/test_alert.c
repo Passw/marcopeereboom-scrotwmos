@@ -95,6 +95,13 @@ table_legs(void)
 	    "its code");
 	check(lines, "three lines each, none empty, each fits the band");
 	check(dead, "a dead end is swmdata's, and only swmdata's");
+	check(alert_rank(ALERT_SWMDATA_TWO) == 3 &&
+	    alert_rank(ALERT_END_HOSTILE) == 2 &&
+	    alert_rank(ALERT_END_FILTER) == 2 &&
+	    alert_rank(ALERT_END_CRASH) == 1 && alert_rank(ALERT_LOST) == 1 &&
+	    alert_rank(0) == 0 && alert_rank(0x05010001) == 0,
+	    "rank: a dead end, then a hostile or filtered VM, then the rest; "
+	    "none for no code");
 	check(fields, "each code's D is 0 or 8, and S, CC and EEEE none 0");
 	check(alert_words(0) == NULL && alert_words(0xffffffffU) == NULL,
 	    "a code the table does not have has no words");

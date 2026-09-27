@@ -119,6 +119,18 @@ alert_dead(uint32_t code)
 	return ((code & ALERT_DEAD) != 0);
 }
 
+int
+alert_rank(uint32_t code)
+{
+	if (alert_words(code) == NULL)
+		return (0);
+	if (alert_dead(code))
+		return (3);
+	if (code == ALERT_END_HOSTILE || code == ALERT_END_FILTER)
+		return (2);
+	return (1);
+}
+
 void
 alert_id(char id[ALERT_ID_LEN], uint32_t code, uint32_t object)
 {
