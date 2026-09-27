@@ -421,6 +421,32 @@ test_image_sign(void)
 	REFUSED(pk, slen, "image: a header naming another key's number is "
 	    "refused");
 #undef REFUSED
+
+	/*
+	 * The header's digest, what a slot's config names: the SHA-512 of the
+	 * encoded header alone -- a new nonce is a new digest, the image's
+	 * bytes past the header are not in it -- and nothing short of a
+	 * header is taken.
+	 */
+	{
+		uint8_t	d1[KEYS_IMAGE_SHA_LEN], d2[KEYS_IMAGE_SHA_LEN];
+
+		crypto_hash(dg, sm + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
+		check(keys_image_hdr_digest(sm, slen, d1) == 0 &&
+		    memcmp(d1, dg, sizeof(dg)) == 0,
+		    "image: the header digest is the header's SHA-512");
+		check(keys_image_hdr_digest(sm2, slen, d2) == 0 &&
+		    memcmp(d1, d2, sizeof(d1)) != 0,
+		    "image: another signing is another header digest");
+		memcpy(work, sm, sizeof(sm));
+		work[KEYS_IMAGE_PREFIX_LEN] ^= 1;
+		check(keys_image_hdr_digest(work, slen, d2) == 0 &&
+		    memcmp(d1, d2, sizeof(d1)) == 0,
+		    "image: the header digest covers the header, not the image");
+		check(keys_image_hdr_digest(sm, KEYS_IMAGE_PREFIX_LEN - 1,
+		    d2) == -1 && keys_image_hdr_digest(NULL, slen, d2) == -1,
+		    "image: no header digest of less than a header");
+	}
 	explicit_bzero(sk, sizeof(sk));
 	explicit_bzero(skx, sizeof(skx));
 }
@@ -804,8 +830,10 @@ test_handoff_cpio(void)
 
 /*
  * A world's config (KEYS_BLOB_CONFIG): its name, per username like the boot
- * blob; the plaintext codec, three le32-framed fields, each checked; and the
- * archive the stub builds from it, three fixed files.  The name KATs were
+ * blob; the plaintext codec, four le32-framed fields, each checked -- the
+ * three files, and the boot image's header digest, exactly its length,
+ * binary; and the archive the stub builds from it, three fixed files and
+ * never the digest.  The name KATs were
  * computed outside this code: sha512sum over 0x11*32 ||
  * "swm-config-blob-name" || le64(len) || user, first 8 bytes.
  */
@@ -825,11 +853,13 @@ test_config(void)
 	    "00000018"	/* namesize: 24 */
 	    "00000000"	/* check */
 	    "etc/scrotwmos/dom0.conf";
+	/* The three files; the boot field follows, framed the same way. */
 	static const uint8_t	want_pt[] = {
 		6, 0, 0, 0, 'a', ' ', '=', ' ', '1', '\n',
 		2, 0, 0, 0, 'x', '\n',
 		2, 0, 0, 0, 'w', '1'
 	};
+	uint8_t			 bdg[KEYS_CONFIG_BOOT_LEN];
 	struct keys_config	 c, back;
 	uint8_t			 master[KEYS_MASTER_LEN];
 	char			 na[KEYS_BLOB_NAME_LEN + 1];
@@ -864,16 +894,28 @@ test_config(void)
 	c.len[KEYS_CONFIG_FSTAB] = 2;
 	c.f[KEYS_CONFIG_HOST] = (const uint8_t *)"w1";
 	c.len[KEYS_CONFIG_HOST] = 2;
+	/* A digest is binary: byte 0 is a NUL, which the field takes. */
+	for (i = 0; i < sizeof(bdg); i++)
+		bdg[i] = (uint8_t)i;
+	c.f[KEYS_CONFIG_BOOT] = bdg;
+	c.len[KEYS_CONFIG_BOOT] = sizeof(bdg);
 	memset(pt, 0xee, KEYS_CONFIG_MAX + 1);
 	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
-	check(n == sizeof(want_pt) && eq(pt, want_pt, n) && pt[n] == 0xee,
-	    "world config: plaintext exact bytes, none past the end");
+	check(n == sizeof(want_pt) + 4 + sizeof(bdg) &&
+	    eq(pt, want_pt, sizeof(want_pt)) &&
+	    le32_at(pt + sizeof(want_pt)) == sizeof(bdg) &&
+	    eq(pt + sizeof(want_pt) + 4, bdg, sizeof(bdg)) && pt[n] == 0xee,
+	    "world config: plaintext exact bytes, the boot digest last, none "
+	    "past the end");
 	check(keys_config_build(&c, pt, n - 1) == 0,
 	    "world config: a short out is refused");
 	check(keys_config_parse(pt, n, &back) == 0 && back.len[KEYS_CONFIG_CONF] == 6 &&
 	    eq(back.f[KEYS_CONFIG_CONF], c.f[KEYS_CONFIG_CONF], 6) && back.len[KEYS_CONFIG_FSTAB] == 2 &&
 	    eq(back.f[KEYS_CONFIG_FSTAB], c.f[KEYS_CONFIG_FSTAB], 2) && back.len[KEYS_CONFIG_HOST] == 2 &&
-	    eq(back.f[KEYS_CONFIG_HOST], c.f[KEYS_CONFIG_HOST], 2), "world config: parses back field by field");
+	    eq(back.f[KEYS_CONFIG_HOST], c.f[KEYS_CONFIG_HOST], 2) &&
+	    back.len[KEYS_CONFIG_BOOT] == sizeof(bdg) &&
+	    eq(back.f[KEYS_CONFIG_BOOT], bdg, sizeof(bdg)),
+	    "world config: parses back field by field");
 
 	/* The parser: every frame error refused, the fields emptied. */
 	check(keys_config_parse(pt, n - 1, &back) == -1 && back.f[KEYS_CONFIG_CONF] == NULL &&
@@ -899,7 +941,7 @@ test_config(void)
 	check(keys_config_parse(pt, n, &back) == -1,
 	    "world config: a NUL in dom0.conf is refused");
 	(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
-	pt[n - 1] = '/';
+	pt[sizeof(want_pt) - 1] = '/';	/* the hostname's last byte */
 	check(keys_config_parse(pt, n, &back) == -1,
 	    "world config: a '/' in the hostname is refused");
 	check(keys_config_parse(pt, 0, &back) == -1 &&
@@ -939,8 +981,26 @@ test_config(void)
 	    "world config: an empty dom0.conf is refused");
 	back = c;
 	back.len[KEYS_CONFIG_FSTAB] = 0;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 4 * 3 + 6 + 2,
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
+	    4 * 4 + 6 + 2 + KEYS_CONFIG_BOOT_LEN,
 	    "world config: an empty fstab is a field of its own");
+
+	/* The boot field: exactly its length, never absent. */
+	back = c;
+	back.len[KEYS_CONFIG_BOOT] = KEYS_CONFIG_BOOT_LEN - 1;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a boot digest one short is refused");
+	back.len[KEYS_CONFIG_BOOT] = KEYS_CONFIG_BOOT_LEN + 1;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a boot digest one long is refused");
+	back.len[KEYS_CONFIG_BOOT] = 0;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: no boot digest is refused");
+	back.f[KEYS_CONFIG_BOOT] = NULL;
+	back.len[KEYS_CONFIG_BOOT] = KEYS_CONFIG_BOOT_LEN;
+	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	    "world config: a boot digest with a length and no bytes is "
+	    "refused");
 	check(keys_config_build(NULL, pt, KEYS_CONFIG_MAX) == 0 &&
 	    keys_config_build(&c, NULL, KEYS_CONFIG_MAX) == 0,
 	    "world config: NULL arguments refused");
@@ -1005,12 +1065,19 @@ test_config(void)
 		    -1, "world config: an over-long username is refused");
 	}
 
-	/* The archive: two directories, three fixed files, the trailer. */
+	/*
+	 * The archive: two directories, three fixed files, the trailer --
+	 * the boot digest is the stub's, never served.
+	 */
 	memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
 	len = keys_config_cpio(&c, arc, KEYS_CONFIG_CPIO_MAX);
 	check(len == 116 + 124 + 136 + 8 + 136 + 4 + 124 + 4 + 124 &&
 	    len % 4 == 0, "world config cpio: 776 bytes, 4-aligned");
 	check(arc[len] == 0xee, "world config cpio: no byte past its length");
+	for (off = 0, i = 1; off + sizeof(bdg) <= len; off++)
+		if (memcmp(arc + off, bdg, sizeof(bdg)) == 0)
+			i = 0;
+	check(i == 1, "world config cpio: the boot digest is not in it");
 	check(memcmp(arc, "070701", 6) == 0 && cpio_field(arc, 6) == 2 &&
 	    cpio_field(arc, 14) == 040755 && cpio_field(arc, 22) == 0 &&
 	    cpio_field(arc, 30) == 0 && cpio_field(arc, 54) == 0 &&

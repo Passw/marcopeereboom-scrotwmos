@@ -301,14 +301,16 @@ blob_free(EFI_SYSTEM_TABLE *st, void *blob, UINTN blob_len)
  * The world's config: its sealed blob, named from the master and the
  * username (each slot has its own), opened, checked field by field
  * (keys_config_parse), and laid as the first archive -- three fixed files,
- * never a stored archive.  Every world has one; with none, or one that
- * does not open or parse, the ESP was tampered with or the install is
- * broken, and the image's defaults are no world's settings: -1, and the
- * caller halts.
+ * never a stored archive.  Its boot field, the digest of the header of the
+ * boot image it belongs to, goes to boot, for the caller to hold that
+ * image to.  Every world has one; with none, or one that does not open or
+ * parse, the ESP was tampered with or the install is broken, and the
+ * image's defaults are no world's settings: -1, and the caller halts.
  */
 static int
 config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
-    const uint8_t master[KEYS_MASTER_LEN], const char *user)
+    const uint8_t master[KEYS_MASTER_LEN], const char *user,
+    uint8_t boot[KEYS_CONFIG_BOOT_LEN])
 {
 	struct keys_config	 c;
 	void			*blob;
@@ -318,9 +320,11 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 
 	if (blob_read(image, st, master, KEYS_BLOB_CONFIG, user,
 	    KEYS_CONFIG_MAX, &blob, &blob_len, &pt, &len) == 0 &&
-	    keys_config_parse(pt, len, &c) == 0)
+	    keys_config_parse(pt, len, &c) == 0) {
 		handoff.len = keys_config_cpio(&c, handoff.buf,
 		    KEYS_CONFIG_CPIO_MAX);
+		memcpy(boot, c.f[KEYS_CONFIG_BOOT], KEYS_CONFIG_BOOT_LEN);
+	}
 	blob_free(st, blob, blob_len);
 	return (handoff.len > 0 ? 0 : -1);
 }
@@ -412,6 +416,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	size_t		 signed_len;
 	uint8_t		*image_pt;	/* the verified image, in blob */
 	size_t		 image_len;
+	uint8_t		 boot[KEYS_CONFIG_BOOT_LEN];	/* the config's pair */
+	uint8_t		 hdg[KEYS_IMAGE_SHA_LEN];	/* the image's */
 	struct keys_image_hdr ihdr;
 	EFI_HANDLE	 child;
 
@@ -536,7 +542,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * The world's config first (config_build).  Without it no world
 	 * boots: halt, with the text of any other failure after the unlock.
 	 */
-	if (config_build(image, st, master, user) != 0) {
+	if (config_build(image, st, master, user, boot) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		explicit_bzero(master, sizeof(master));
 		explicit_bzero(user, sizeof(user));
@@ -597,12 +603,18 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * handoff.  Only a genuine release (signed with the offline secret)
 	 * passes -- the AEAD alone would let a master holder forge an image,
 	 * this will not; nor does an installer kernel (the installer key's).
-	 * No secret is involved here (public key, non-key image); failure is
-	 * the same generic "boot image failed", and nothing of the header is
-	 * shown.
+	 * And it must be the image the slot's config names: the config carries
+	 * the digest of its header, so a config and a boot image that are not
+	 * one pair -- a torn update, a blob put back from another -- do not
+	 * boot together.  No secret is involved here (public key, non-key
+	 * image); failure is the same generic "boot image failed", and nothing
+	 * of the header is shown.
 	 */
 	if (keys_image_verify(pinned_pk, signed_pt, signed_len, &ihdr) != 0 ||
-	    ihdr.arch != KEYS_IMAGE_ARCH || ihdr.handoff != KEYS_HANDOFF_VERSION) {
+	    ihdr.arch != KEYS_IMAGE_ARCH ||
+	    ihdr.handoff != KEYS_HANDOFF_VERSION ||
+	    keys_image_hdr_digest(signed_pt, signed_len, hdg) != 0 ||
+	    memcmp(hdg, boot, sizeof(hdg)) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
 		halt();

@@ -40,7 +40,8 @@
  *   - each credential unwraps keys.wrap, the A/B slots to one master, the
  *     worlds to their own; a wrong password does not;
  *   - each slot's boot blob holds its signed image, the signature good;
- *     each config blob parses to its slot's hostname;
+ *     each config blob parses to its slot's hostname and names the digest
+ *     of its boot image's header;
  *   - every world's disk blob holds one non-zero disk key (D1); the homes
  *     hold two different keys, the decoy has none;
  *   - the edges are accepted: eight slots as four A/B worlds, eight worlds
@@ -1498,15 +1499,20 @@ main(void)
 	else
 		FAILM("a boot blob is wrong");
 
-	TEST("each slot's config blob parses to its hostname");
+	TEST("each slot's config blob: its hostname, its boot image's header");
 	ok = 1;
 	for (i = 0; i < NSLOT; i++) {
+		uint8_t	dg[KEYS_IMAGE_SHA_LEN];
+
 		r = open_blob(esp, master[i], KEYS_BLOB_CONFIG,
 		    slots[i].user, buf, 4096);
 		if (r < 0 || keys_config_parse(buf, (size_t)r, &cfg) != 0 ||
 		    cfg.len[KEYS_CONFIG_HOST] != strlen(slots[i].host) ||
 		    memcmp(cfg.f[KEYS_CONFIG_HOST], slots[i].host,
-		    cfg.len[KEYS_CONFIG_HOST]) != 0)
+		    cfg.len[KEYS_CONFIG_HOST]) != 0 ||
+		    keys_image_hdr_digest(signed_img[i], signed_len[i],
+		    dg) != 0 ||
+		    memcmp(cfg.f[KEYS_CONFIG_BOOT], dg, sizeof(dg)) != 0)
 			ok = 0;
 	}
 	if (ok)

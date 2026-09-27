@@ -386,7 +386,7 @@ keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
 	 * The signature over the header's SHA-512, detached: crypto_sign
 	 * writes [sig || digest], and the sig is what the image carries.
 	 */
-	crypto_hash(dg, out + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
+	(void)keys_image_hdr_digest(out, imglen + KEYS_IMAGE_PREFIX_LEN, dg);
 	if (crypto_sign(sm, &smlen, dg, sizeof(dg), sk) != 0 ||
 	    smlen != sizeof(sm))
 		return (0);

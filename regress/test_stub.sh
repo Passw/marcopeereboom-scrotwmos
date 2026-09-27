@@ -65,7 +65,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=55
+PLAN=56
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -479,6 +479,17 @@ if [ -n "$_c" ] && [ -n "$_w" ] && [ "$_c" -lt "$_w" ]; then
 else
 	fail "swmstub: no clear before the warning (clear at ${_c:-none}, warning at ${_w:-none})"
 fi
+
+# A config and a boot image that are not one pair: the config resealed
+# naming another image's header (a digest byte flipped) -- it opens and
+# parses, the image is genuine, and the stub refuses the two together.
+mkdir -p "$WORK/esp-badpair/EFI/BOOT"
+cp "$STUB" "$WORK/esp-badpair/EFI/BOOT/BOOTX64.EFI"
+MKKEYS_BADPAIR=1 "$MKKEYS" "$WORK/esp-badpair/keys.wrap" "$TEST_USER" \
+	"$TEST_PASS" "$PAYLOAD" > /dev/null 2>&1 ||
+	{ fail "mkkeys (badpair) fixture"; tally_done; }
+boot_fail badpair "$WORK/esp-badpair" "boot image failed" \
+	"a config naming another boot image does NOT chainload" granted
 
 # A tampered ciphertext byte: the AEAD tag fails at open (distinct from the
 # badsig leg's Ed25519 failure).

@@ -103,7 +103,7 @@ struct prov_slot {
 	char			*pass;		/* provision wipes it once used */
 	const uint8_t		*image;		/* signed: [sig || header || image] */
 	size_t			 imagelen;
-	struct keys_config	 config;
+	struct keys_config	 config;	/* the files; provision adds boot */
 };
 struct prov_world {
 	struct prov_slot	 slot[PROV_SLOTS_MAX];

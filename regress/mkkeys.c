@@ -54,15 +54,17 @@
  * <w> a home.  Negative controls, applied to the blobs after the install:
  * MKKEYS_BADSIG (the boot image resealed with a flipped signature bit),
  * MKKEYS_BADCT (a flipped boot-blob ciphertext byte), MKKEYS_BADCONFIG (the
- * config resealed with a byte past its fields), MKKEYS_OTHERKEY (the boot
+ * config resealed with a byte past its fields), MKKEYS_BADPAIR (the config
+ * resealed naming another boot image's header), MKKEYS_OTHERKEY (the boot
  * image, or -r's or -i's file, re-signed by a fresh key: a good signature
  * by a key no loader trusts), MKKEYS_INSTALLERKEY (the boot image re-signed
  * by the installer key: an installer kernel where a dom0 kernel belongs),
  * SWM_IMAGE_ARCH, SWM_IMAGE_HANDOFF (the header's architecture or handoff
  * forged, the image re-signed by its own key -- the boot image after the
- * install, -r's or -i's file as it is signed -- for the loaders'
- * refusals; each forged image is checked to verify and to say what was
- * forged).
+ * install, its config resealed naming that header so the loader refuses
+ * it for the header alone; -r's or -i's file as it is signed -- for the
+ * loaders' refusals; each forged image is checked to verify and to say
+ * what was forged).
  */
 
 #include "installer/provision.h"
@@ -316,7 +318,7 @@ read_config(const char *user, struct keys_config *c, struct owned *o)
 	}
 	if (fl[2] > 0 && o->cfg[2][fl[2] - 1] == '\n')
 		fl[2]--;
-	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+	for (i = 0; i < KEYS_CONFIG_NFILES; i++) {
 		c->f[i] = o->cfg[i];
 		c->len[i] = fl[i];
 	}
@@ -468,8 +470,9 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	struct keys_image_hdr	 f;
 	char			 path[4096];
 	uint8_t			*pt, pk[KEYS_SIGN_PK_LEN];
+	uint8_t			 fdg[KEYS_IMAGE_SHA_LEN];
 	size_t			 len;
-	int			 fd;
+	int			 fd, forged = 0;
 
 	open_blob(dir, master, KEYS_BLOB_BOOT, s->user, path, sizeof(path),
 	    &pt, &len);
@@ -503,14 +506,18 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	/*
 	 * Negative control: the header forged (SWM_IMAGE_ARCH,
 	 * SWM_IMAGE_HANDOFF), re-signed by the release key after the
-	 * provisioner, which refuses it: the signature is good, so the
-	 * stub's refusal is the field's.
+	 * provisioner, which refuses it: the signature is good, and (below)
+	 * its config is resealed naming the forged header, so the stub's
+	 * refusal is the field's, not the signature's or the pair's.
 	 */
 	if (keys_image_hdr_decode(pt + KEYS_SIG_LEN, &f) == 0 &&
 	    forge_of(&f)) {
 		resign(pt, len, release_sk, pk, &f);
 		reseal(dir, master, KEYS_BLOB_BOOT, s->user, pt, len);
 		check_forged(path, pk, pt, len, &f);
+		if (keys_image_hdr_digest(pt, len, fdg) != 0)
+			errx(1, "%s: no header digest", path);
+		forged = 1;
 		printf("mkkeys: SWM_IMAGE_ARCH/HANDOFF -- the header forged, "
 		    "arch %u handoff %u\n", f.arch, f.handoff);
 	}
@@ -533,10 +540,34 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	    &pt, &len);
 	{
 		struct keys_config	c;
+		uint8_t			dg[KEYS_IMAGE_SHA_LEN];
 
-		/* It opens under this slot's master, and parses. */
+		/*
+		 * It opens under this slot's master, parses, and names this
+		 * slot's boot image: the digest of its header.
+		 */
 		if (keys_config_parse(pt, len, &c) != 0)
 			errx(1, "%s: does not parse", path);
+		if (keys_image_hdr_digest(s->image, s->imagelen, dg) != 0 ||
+		    memcmp(c.f[KEYS_CONFIG_BOOT], dg, sizeof(dg)) != 0)
+			errx(1, "%s: does not name its boot image", path);
+	}
+	/* The forged header's pair: the boot field is the config's last. */
+	if (forged) {
+		memcpy(pt + len - sizeof(fdg), fdg, sizeof(fdg));
+		reseal(dir, master, KEYS_BLOB_CONFIG, s->user, pt, len);
+	}
+	/*
+	 * Negative control: the config resealed naming another boot image --
+	 * a byte of its boot digest flipped: it opens and parses, and the
+	 * stub must refuse the pair.
+	 */
+	if (getenv("MKKEYS_BADPAIR") != NULL) {
+		pt[len - 1] ^= 0x01;
+		reseal(dir, master, KEYS_BLOB_CONFIG, s->user, pt, len);
+		pt[len - 1] ^= 0x01;
+		printf("mkkeys: MKKEYS_BADPAIR -- the config names another "
+		    "boot image\n");
 	}
 	/*
 	 * Negative control: the config resealed with one byte past its

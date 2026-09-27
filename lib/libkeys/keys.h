@@ -391,19 +391,24 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 
 /*
  * A world's config (KEYS_BLOB_CONFIG): its dom0.conf, dom0.fstab and
- * hostname.  The blob's plaintext is three fields, each le32(len) || bytes,
- * in that order, and nothing after them.  conf and fstab are text: no NUL,
- * and conf is not empty (every world names its session_default); the
- * hostname is 1 to KEYS_CONFIG_HOST_MAX bytes of '.'-separated labels,
- * each [A-Za-z0-9-] starting and ending alnum.  keys_config_build writes
- * the plaintext (0 when a field does not pass, or outcap is short);
- * keys_config_parse checks it and points c at
- * the fields inside pt (-1 on any deviation).
+ * hostname, and the boot image it belongs to.  The blob's plaintext is four
+ * fields, each le32(len) || bytes, in that order, and nothing after them.
+ * conf and fstab are text: no NUL, and conf is not empty (every world names
+ * its session_default); the hostname is 1 to KEYS_CONFIG_HOST_MAX bytes of
+ * '.'-separated labels, each [A-Za-z0-9-] starting and ending alnum.  The
+ * boot field is exactly KEYS_CONFIG_BOOT_LEN bytes, binary: the SHA-512 of
+ * the encoded header of the slot's boot image (keys_image_hdr_digest), so
+ * the stub refuses a config and a boot image that are not one pair -- a
+ * torn update, or a blob put back from another.
+ * keys_config_build writes the plaintext (0 when a field does not pass, or
+ * outcap is short); keys_config_parse checks it and points c at the fields
+ * inside pt (-1 on any deviation).
  *
  * keys_config_cpio lays the archive the stub serves before the handoff: the
  * two directories the files live in (root, 0755, so the archive does not
- * rest on the image to have made them), then three regular files,
- * root-owned, 0644, at fixed names -- the stub never passes a stored
+ * rest on the image to have made them), then the first KEYS_CONFIG_NFILES
+ * fields as regular files, root-owned, 0644, at fixed names (the boot
+ * field is the stub's, never served) -- the stub never passes a stored
  * archive through -- then the trailer.  The kernel chowns and chmods a directory entry
  * even when it exists, so the archive, not the image, sets /etc and
  * /etc/scrotwmos to root 0755 at every boot: keep the image in step.  Both
@@ -416,8 +421,10 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 #define KEYS_CONFIG_CONF_MAX	16384
 #define KEYS_CONFIG_FSTAB_MAX	4096
 #define KEYS_CONFIG_HOST_MAX	63
-#define KEYS_CONFIG_MAX		(3 * 4 + KEYS_CONFIG_CONF_MAX + \
-				 KEYS_CONFIG_FSTAB_MAX + KEYS_CONFIG_HOST_MAX)
+#define KEYS_CONFIG_BOOT_LEN	64	/* KEYS_IMAGE_SHA_LEN: a SHA-512 */
+#define KEYS_CONFIG_MAX		(4 * 4 + KEYS_CONFIG_CONF_MAX + \
+				 KEYS_CONFIG_FSTAB_MAX + KEYS_CONFIG_HOST_MAX + \
+				 KEYS_CONFIG_BOOT_LEN)
 #define KEYS_CONFIG_CONF_FILE	"etc/scrotwmos/dom0.conf"
 #define KEYS_CONFIG_FSTAB_FILE	"etc/scrotwmos/dom0.fstab"
 #define KEYS_CONFIG_HOST_FILE	"etc/hostname"
@@ -433,9 +440,13 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_HOST_FILE)) + \
 	 KEYS_CPIO_ALIGN((size_t)KEYS_CONFIG_HOST_MAX) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
-/* The fields, in order: conf, fstab, hostname. */
+/*
+ * The fields, in order: conf, fstab, hostname -- the files, the first
+ * KEYS_CONFIG_NFILES -- then the boot image's header digest.
+ */
 enum { KEYS_CONFIG_CONF, KEYS_CONFIG_FSTAB, KEYS_CONFIG_HOST,
-    KEYS_CONFIG_NFIELDS };
+    KEYS_CONFIG_BOOT, KEYS_CONFIG_NFIELDS };
+#define KEYS_CONFIG_NFILES	KEYS_CONFIG_BOOT
 struct keys_config {
 	const uint8_t	*f[KEYS_CONFIG_NFIELDS];
 	size_t		 len[KEYS_CONFIG_NFIELDS];
@@ -567,6 +578,14 @@ int	keys_image_hdr_decode(const uint8_t in[KEYS_IMAGE_HDR_LEN],
 /* A public key's number: the first KEYS_IMAGE_KEYNUM_LEN of its SHA-512. */
 void	keys_image_keynum(const uint8_t pk[KEYS_SIGN_PK_LEN],
 	    uint8_t out[KEYS_IMAGE_KEYNUM_LEN]);
+
+/*
+ * The SHA-512 of a signed image's encoded header -- what the signature is
+ * over, and what the slot's config names (KEYS_CONFIG_BOOT).  -1 if len is
+ * shorter than KEYS_IMAGE_PREFIX_LEN.  Read path: the stub links this.
+ */
+int	keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
+	    uint8_t out[KEYS_IMAGE_SHA_LEN]);
 
 /*
  * Generate an Ed25519 signing keypair (real entropy via getentropy).  The

@@ -507,19 +507,24 @@ host_ok(const uint8_t *s, size_t len)
 	return (1);
 }
 
-/* Each field within its cap; conf not empty, text with no NUL; the host. */
+/*
+ * Each file within its cap; conf not empty, text with no NUL; the host;
+ * the boot digest exactly its length, binary.
+ */
 static int
 config_ok(const struct keys_config *c)
 {
-	static const size_t	max[KEYS_CONFIG_NFIELDS] = {
+	static const size_t	max[KEYS_CONFIG_NFILES] = {
 		KEYS_CONFIG_CONF_MAX, KEYS_CONFIG_FSTAB_MAX,
 		KEYS_CONFIG_HOST_MAX };
 	size_t			j;
 	int			i;
 
-	if (c == NULL || c->len[KEYS_CONFIG_CONF] == 0)
+	if (c == NULL || c->len[KEYS_CONFIG_CONF] == 0 ||
+	    c->len[KEYS_CONFIG_BOOT] != KEYS_CONFIG_BOOT_LEN ||
+	    c->f[KEYS_CONFIG_BOOT] == NULL)
 		return (0);
-	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+	for (i = 0; i < KEYS_CONFIG_NFILES; i++) {
 		if (c->len[i] > max[i] || (c->len[i] > 0 && c->f[i] == NULL))
 			return (0);
 		for (j = 0; j < c->len[i]; j++)
@@ -586,7 +591,7 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 {
 	static const char *const	 dirs[2] = { KEYS_CONFIG_ETC_DIR,
 					    KEYS_CONFIG_CONF_DIR };
-	static const char *const	 names[KEYS_CONFIG_NFIELDS] = {
+	static const char *const	 names[KEYS_CONFIG_NFILES] = {
 					    KEYS_CONFIG_CONF_FILE,
 					    KEYS_CONFIG_FSTAB_FILE,
 					    KEYS_CONFIG_HOST_FILE };
@@ -598,20 +603,20 @@ keys_config_cpio(const struct keys_config *c, uint8_t *out, size_t outcap)
 		return (0);
 	for (i = 0; i < 2; i++)
 		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(dirs[i]) + 1);
-	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++)
+	for (i = 0; i < KEYS_CONFIG_NFILES; i++)
 		need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + strlen(names[i]) +
 		    1) + KEYS_CPIO_ALIGN(c->len[i]);
 	need += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER));
 	if (outcap < need)
 		return (0);
 	/*
-	 * The two directories, root, 0755; then three regular files,
-	 * root-owned, 0644.  Never a stored archive.
+	 * The two directories, root, 0755; then the three files, regular,
+	 * root-owned, 0644 -- not the boot digest.  Never a stored archive.
 	 */
 	for (i = 0; i < 2; i++)
 		p = cpio_entry(p, (uint32_t)(2 + i), 040755, 0, dirs[i],
 		    strlen(dirs[i]) + 1);
-	for (i = 0; i < KEYS_CONFIG_NFIELDS; i++) {
+	for (i = 0; i < KEYS_CONFIG_NFILES; i++) {
 		p = cpio_entry(p, (uint32_t)(4 + i), 0100644,
 		    (uint32_t)c->len[i], names[i], strlen(names[i]) + 1);
 		if (c->len[i] > 0)
@@ -754,8 +759,9 @@ keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 _Static_assert(56 + KEYS_IMAGE_SHA_LEN == KEYS_IMAGE_HDR_LEN &&
     24 + KEYS_IMAGE_NONCE_LEN == 40 && 40 + KEYS_IMAGE_KEYNUM_LEN == 48,
     "the image header's layout");
-_Static_assert(KEYS_IMAGE_SHA_LEN == KEYS_HASH_LEN,
-    "the image's digest is crypto_hash's");
+_Static_assert(KEYS_IMAGE_SHA_LEN == KEYS_HASH_LEN &&
+    KEYS_CONFIG_BOOT_LEN == KEYS_IMAGE_SHA_LEN,
+    "the image's digest is crypto_hash's, and the config's boot field");
 
 int
 keys_image_hdr_decode(const uint8_t in[KEYS_IMAGE_HDR_LEN],
@@ -785,6 +791,16 @@ keys_image_keynum(const uint8_t pk[KEYS_SIGN_PK_LEN],
 
 	crypto_hash(dg, pk, KEYS_SIGN_PK_LEN);
 	memcpy(out, dg, KEYS_IMAGE_KEYNUM_LEN);
+}
+
+int
+keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
+    uint8_t out[KEYS_IMAGE_SHA_LEN])
+{
+	if (signed_img == NULL || len < KEYS_IMAGE_PREFIX_LEN)
+		return (-1);
+	crypto_hash(out, signed_img + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
+	return (0);
 }
 
 int
@@ -819,7 +835,7 @@ keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	 * not alias sm).
 	 */
 	memcpy(sm, signed_img, KEYS_SIG_LEN);
-	crypto_hash(sm + KEYS_SIG_LEN, hdr, KEYS_IMAGE_HDR_LEN);
+	(void)keys_image_hdr_digest(signed_img, signed_len, sm + KEYS_SIG_LEN);
 	if (crypto_sign_open(m, &mlen, sm, sizeof(sm), pubkey) != 0 ||
 	    mlen != KEYS_HASH_LEN)
 		goto bad;

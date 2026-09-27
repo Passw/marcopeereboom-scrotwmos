@@ -748,6 +748,25 @@ passwords_done(const struct prov_install *in)
 }
 
 /*
+ * s's config as it is sealed, into pt (KEYS_CONFIG_MAX): the three files
+ * its caller gave, and the boot field the provisioner fills -- the digest
+ * of the header of s's boot image, the pair the stub holds them to.  Its
+ * length, or 0.
+ */
+static size_t
+slot_config(const struct prov_slot *s, uint8_t *pt)
+{
+	struct keys_config	c = s->config;
+	uint8_t			dg[KEYS_IMAGE_SHA_LEN];
+
+	if (keys_image_hdr_digest(s->image, s->imagelen, dg) != 0)
+		return (0);
+	c.f[KEYS_CONFIG_BOOT] = dg;
+	c.len[KEYS_CONFIG_BOOT] = sizeof(dg);
+	return (keys_config_build(&c, pt, KEYS_CONFIG_MAX));
+}
+
+/*
  * One slot, checked before any key exists.  Name the world and slot by
  * index, never the username: it is untrusted and could carry escapes.  pt
  * is KEYS_CONFIG_MAX of scratch the config is built into, to check it.
@@ -793,7 +812,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 		return (0);
 	}
 	/* The config the stub would refuse is refused here. */
-	if (keys_config_build(&s->config, pt, KEYS_CONFIG_MAX) == 0) {
+	if (slot_config(s, pt) == 0) {
 		warnx("provision: world %zu slot %zu: a config the stub would "
 		    "refuse", w, i);
 		return (0);
@@ -1196,7 +1215,7 @@ provision(const struct prov_install *in)
 			if (seal_blob(k, k->master[w], KEYS_BLOB_BOOT,
 			    s->user, s->image, s->imagelen) != 0)
 				goto out;
-			n = keys_config_build(&s->config, pt, KEYS_CONFIG_MAX);
+			n = slot_config(s, pt);
 			if (seal_blob(k, k->master[w], KEYS_BLOB_CONFIG,
 			    s->user, pt, n) != 0)
 				goto out;
