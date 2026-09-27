@@ -1066,10 +1066,12 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@# Last: these two run the musl dom0 swm-wl (top-level check-root
 	@# builds it), so one stale never keeps the suites above from running.
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
-	@sudo -n env FAIL_ON_SKIP=1 sh test_dom0_noexec.sh $(B)/test_session_ns
+	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
+	    sh test_dom0_noexec.sh $(B)/test_session_ns
 	@echo ""
 	@echo "=== Running the dom0 as PID 1, headless (it runs no program) ==="
-	@sudo -n env FAIL_ON_SKIP=1 sh test_dom0_pid1.sh
+	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
+	    sh test_dom0_pid1.sh
 	@echo ""
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live

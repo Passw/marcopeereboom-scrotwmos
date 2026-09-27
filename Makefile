@@ -88,8 +88,8 @@ check-seat: swm-wl libsession libcompat
 
 # The musl dom0 swm-wl the dom0 legs run is built as root, in its chroot.
 check-root: libswm libbus libsession libcompat libkeys agent swm-ntp
-	sudo -n sh scripts/appliance/mk-musl-swmwl.sh
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-root
+	sudo -n env MUSLROOT="$(MUSLROOT)" sh scripts/appliance/mk-musl-swmwl.sh
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-root
 
 # The guest agent: scrotwmd, static, on a wlroots stack built from
 # pinned sources (bin/scrotwmd/upstream).  The blob and mkguestrd's
