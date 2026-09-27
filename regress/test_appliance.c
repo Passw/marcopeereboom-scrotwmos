@@ -25,8 +25,9 @@
  *     for a signature or over the cap; an image not signed by the release
  *     key is refused by provision_check;
  *   - an answer of three worlds (A/B, rescue, a decoy VM) makes four
- *     slots and six images: a root per slot (ab.a, ab.b, rescue, orchid),
- *     a home per container world (ab.home, rescue.home), each with its
+ *     slots and six images: a root per slot, a home per container world,
+ *     each named anew (random hex, no two alike, none again in a second
+ *     install, a second run of this program), each with its
  *     fill, a container root's saying home, the VM's nohome, and swmtool
  *     fill root takes that argv; each slot's config names its own root, a
  *     container its home and agent, the VM swm-vmm and no home, and parses
@@ -89,7 +90,9 @@
  *     stub at \EFI\BOOT\BOOTX64.EFI, keys.wrap; swap is partition 2,
  *     filled; each slot's credential unwraps its world's master and opens
  *     its sealed config, whose hostname is the answer's and whose image is
- *     its own root; the disk key opens swmdata; the six images are there,
+ *     its own root, named anew (random hex, the four roots no two alike,
+ *     one home for A and B and another for rescue: the names the later
+ *     legs open by); the disk key opens swmdata; the six images are there,
  *     each thin and as large as swmdata; each root opens with
  *     keys_data_key(master, label) and holds its fill's mark, 0644, and
  *     the directories its fill made 0755 (the install's umask, which each
@@ -464,6 +467,98 @@ read_log_only_files(const char *dev)
 	return (ok);
 }
 
+/*
+ * Is s an image name as label_new makes them: APPLIANCE_LABEL_BYTES in
+ * hex, lower case, nothing else?
+ */
+static int
+label_is_new(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < 2 * APPLIANCE_LABEL_BYTES; i++)
+		if (!((s[i] >= '0' && s[i] <= '9') ||
+		    (s[i] >= 'a' && s[i] <= 'f')))
+			return (0);
+	return (s[i] == '\0');
+}
+
+/*
+ * --labels <dir>: a second install, in a process of its own, as a real one
+ * is: build the fixture answer from the running test's dir and print its
+ * image names, one a line.  The caller's dir is not this process's to
+ * remove, so no cleanup is set.  0, or 1.
+ */
+static int
+labels_of(const char *d)
+{
+	struct built	b;
+	char		said[8192];
+	size_t		i;
+
+	if (strlen(d) != sizeof(dir) - 1)
+		return (1);
+	memcpy(dir, d, sizeof(dir));
+	memset(&b, 0, sizeof(b));
+	b.answer = "a.conf";
+	b.release = "rel";
+	b.disk = FAKE_DISK;
+	b.disk_bytes = 64 * GIB;
+	b.ram_bytes = 4 * GIB;
+	/* Its words (the TEST key's banner) only when it fails. */
+	if (caught(build, &b, said, sizeof(said)) != 0) {
+		fputs(said, stderr);
+		return (1);
+	}
+	for (i = 0; i < b.app.in.nimage; i++)
+		printf("%s\n", b.app.image[i].label);
+	unbuild(&b);
+	return (fflush(stdout) != 0);
+}
+
+/*
+ * Run this program again with --labels, as a second install, and take its
+ * six image names into lab, each checked for what label_new makes.  0, or
+ * -1.
+ */
+static int
+install_labels(char lab[6][2 * APPLIANCE_LABEL_BYTES + 1])
+{
+	char	 got[6 * (2 * APPLIANCE_LABEL_BYTES + 1) + 1];
+	char	*l, *save;
+	size_t	 len = 0, n;
+	ssize_t	 r;
+	pid_t	 pid;
+	int	 pp[2], st;
+
+	(void)fflush(NULL);
+	if (pipe(pp) != 0 || (pid = fork()) < 0)
+		err(1, "pipe or fork");
+	if (pid == 0) {
+		(void)close(pp[0]);
+		if (dup2(pp[1], STDOUT_FILENO) < 0)
+			_exit(1);
+		execl("/proc/self/exe", "test_appliance", "--labels", dir,
+		    (char *)NULL);
+		_exit(1);
+	}
+	(void)close(pp[1]);
+	while (len < sizeof(got) - 1 && (r = read(pp[0], got + len,
+	    sizeof(got) - 1 - len)) > 0)
+		len += (size_t)r;
+	got[len] = '\0';
+	(void)close(pp[0]);
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)
+		return (-1);
+	for (n = 0, l = strtok_r(got, "\n", &save); l != NULL;
+	    n++, l = strtok_r(NULL, "\n", &save)) {
+		if (n == 6 || !label_is_new(l))
+			return (-1);
+		(void)snprintf(lab[n], sizeof(lab[n]), "%s", l);
+	}
+	return (n == 6 ? 0 : -1);
+}
 
 /* The passwords leg: file (a name under dir) or NULL, batch. */
 struct pw {
@@ -1032,6 +1127,31 @@ unwrap(const char *esp, const char *user, const char *pass,
 	return (rc);
 }
 
+/*
+ * The image name conf gives key[world] ("session_image", "session_home"),
+ * into out; 0 if it names one as label_new makes them, else -1.
+ */
+static int
+conf_label(const char *conf, const char *key, const char *world, char *out,
+    size_t cap)
+{
+	char		 want[128];
+	const char	*p;
+	size_t		 n;
+
+	(void)snprintf(want, sizeof(want), "%s[%s]\t= /swmdata/images/", key,
+	    world);
+	if ((p = strstr(conf, want)) == NULL)
+		return (-1);
+	p += strlen(want);
+	n = strcspn(p, "\n");
+	if (n >= cap)
+		return (-1);
+	memcpy(out, p, n);
+	out[n] = '\0';
+	return (label_is_new(out) ? 0 : -1);
+}
+
 /* Open the blob kind/user under master on esp into out; its length, -1. */
 static ssize_t
 open_blob(const char *esp, const uint8_t master[KEYS_MASTER_LEN], int kind,
@@ -1503,7 +1623,8 @@ main(int argc, char **argv)
 	size_t		 i, n;
 	int		 ok, j;
 
-	(void)argc;
+	if (argc == 3 && strcmp(argv[1], "--labels") == 0)
+		return (labels_of(argv[2]));
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	printf("appliance (a dom0 with worlds, laid down):\n");
 #else
@@ -1640,17 +1761,24 @@ main(int argc, char **argv)
 	(void)caught(build, &b, buf, sizeof(buf));
 	TEST("three worlds: four slots, six images, each with its fill");
 	{
-		static const char *const	lab[6] = { "ab.a", "ab.b",
-		    "ab.home", "rescue", "rescue.home", "orchid" };
 		static const int		home[6] = { 0, 0, 1, 0, 1, 0 };
 
 		ok = b.app.nslot == 4 && b.app.in.nworld == 3 &&
 		    b.app.in.nimage == 6 && b.app.world[0].nslot == 2 &&
 		    b.app.world[0].home && b.app.world[1].home &&
 		    !b.app.world[2].home;
+		/*
+		 * Every image named anew: random hex and nothing else, so no
+		 * world's name and no count, and no two alike.
+		 */
+		for (i = 0; ok && i < 6; i++) {
+			ok = label_is_new(b.app.image[i].label);
+			for (n = 0; ok && n < i; n++)
+				ok = strcmp(b.app.image[i].label,
+				    b.app.image[n].label) != 0;
+		}
 		for (i = 0; ok && i < 6; i++)
-			ok = strcmp(b.app.image[i].label, lab[i]) == 0 &&
-			    b.app.image[i].home == home[i] &&
+			ok = b.app.image[i].home == home[i] &&
 			    b.app.image[i].fill != NULL &&
 			    strcmp(b.app.image[i].fill[0], "/fill") == 0 &&
 			    strcmp(b.app.image[i].fill[2],
@@ -1683,23 +1811,46 @@ main(int argc, char **argv)
 	else
 		FAILM("the worlds, slots, images or fills are wrong");
 
+	/*
+	 * A second install is a second program, as a real one is: two runs
+	 * of this one with --labels, each fresh, as two installs are.  A
+	 * counter or a fixed seed would name the second's images as the
+	 * first's.
+	 */
+	TEST("a second install names every image anew");
+	{
+		char	one[6][2 * APPLIANCE_LABEL_BYTES + 1];
+		char	two[6][2 * APPLIANCE_LABEL_BYTES + 1];
+
+		ok = install_labels(one) == 0 && install_labels(two) == 0;
+		for (i = 0; ok && i < 6; i++)
+			for (n = 0; ok && n < 6; n++)
+				ok = strcmp(one[i], two[n]) != 0;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("an image name came twice: its key would too");
+
 	TEST("each slot's config: own root, home+agent or VM, session tint");
 	ok = 1;
 	conf = b.app.conf[1];		/* marcob: A/B's slot B */
-	ok = strstr(conf, "session_image[ab]\t= /swmdata/images/ab.b\n") !=
-	    NULL &&
-	    strstr(conf, "session_home[ab]\t= /swmdata/images/ab.home\n") !=
-	    NULL &&
+	ok = conf_label(conf, "session_image", "ab", p, sizeof(p)) == 0 &&
+	    strcmp(p, b.app.image[1].label) == 0 &&
+	    conf_label(conf, "session_home", "ab", p, sizeof(p)) == 0 &&
+	    strcmp(p, b.app.image[2].label) == 0 &&
 	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") !=
 	    NULL &&
 	    strstr(conf, "session_uid[ab]\t= 500001\n") != NULL &&
 	    strstr(conf, "bar_format\t\t= marcob ") != NULL &&
-	    strstr(b.app.conf[0], "/swmdata/images/ab.a\n") != NULL;
+	    conf_label(b.app.conf[0], "session_image", "ab", p,
+	    sizeof(p)) == 0 && strcmp(p, b.app.image[0].label) == 0;
 	conf = b.app.conf[3];		/* decoy: the VM */
 	ok = ok && strstr(conf, "session_isolation[orchid]\t= vm\n") != NULL &&
 	    strstr(conf, "session_daemon[orchid]\t= /usr/local/bin/swm-vmm\n")
 	    != NULL && strstr(conf, "session_home") == NULL &&
-	    strstr(conf, "/swmdata/images/orchid\n") != NULL;
+	    conf_label(conf, "session_image", "orchid", p, sizeof(p)) == 0 &&
+	    strcmp(p, b.app.image[5].label) == 0;
 	/*
 	 * Each slot's own color tints its session only: the bar keeps the
 	 * compositor's default, so no slot sets bar_color.
@@ -2857,8 +3008,9 @@ main(int argc, char **argv)
 		char		 home[256], mnt[256], smnt[256], store[300];
 		char		 img[600];
 		char		 cf[4096];
-		static const char *const own[4] = { "ab.a", "ab.b",
-		    "rescue", "orchid" };
+		static const char *const wname[4] = { "ab", "ab", "rescue",
+		    "orchid" };
+		char		 roots[4][64], homes[2][64];
 		uint8_t		 master[3][KEYS_MASTER_LEN];
 		uint8_t		 disk[KEYS_DISK_KEY_LEN], key[KEYS_DATA_KEY_LEN];
 		uint8_t		 hkey[KEYS_HOME_KEY_LEN];
@@ -2869,7 +3021,7 @@ main(int argc, char **argv)
 		struct stat	 sb;
 		uint64_t	 bytes;
 		size_t		 slen, glen;
-		int		 k, hold, swm_up = 0, planted = 0;
+		int		 k, hold, swm_up = 0, named = 0, planted = 0;
 		int		 kept3 = 1, kept4 = 0, kept5 = 1, kept6 = 1;
 		int		 base_loops, base_maps;
 
@@ -3062,7 +3214,7 @@ main(int argc, char **argv)
 		    !logged_quiet("l5", "fill-said-this") &&
 		    !logged_quiet("l5", "fill-warned-this") &&
 		    logged("l5", "[4/5] the ESP vfat, swap filled (512 MiB)") &&
-		    logged("l5", "filling ab.a (1 of 6)");
+		    logged("l5", "filling image 1 of 6");
 		if (ok)
 			PASS();
 		else
@@ -3111,20 +3263,42 @@ main(int argc, char **argv)
 				ok = cfg.len[KEYS_CONFIG_HOST] == 7 &&
 				    memcmp(cfg.f[KEYS_CONFIG_HOST], "orchard",
 				    7) == 0;
-				/* Its config names its own root. */
+				/*
+				 * Its config names its own root, and a
+				 * container world its home, by names made
+				 * anew (the later legs open them by these).
+				 */
 				ok = ok && cfg.len[KEYS_CONFIG_CONF] <
 				    sizeof(cf);
 				if (ok) {
 					memcpy(cf, cfg.f[KEYS_CONFIG_CONF],
 					    cfg.len[KEYS_CONFIG_CONF]);
 					cf[cfg.len[KEYS_CONFIG_CONF]] = '\0';
-					(void)snprintf(q, sizeof(q),
-					    "/swmdata/images/%s\n", own[k]);
-					ok = strstr(cf, q) != NULL;
+					ok = conf_label(cf, "session_image",
+					    wname[k], roots[k],
+					    sizeof(roots[k])) == 0;
 				}
+				if (ok && k == 1)
+					ok = conf_label(cf, "session_home",
+					    wname[k], q, sizeof(q)) == 0 &&
+					    strcmp(q, homes[0]) == 0;
+				else if (ok && k != 3)
+					ok = conf_label(cf, "session_home",
+					    wname[k], homes[k / 2],
+					    sizeof(homes[0])) == 0;
 			} else
 				ok = 0;
 		}
+		/*
+		 * Four roots, no two alike; A and B share one home, and
+		 * rescue's is another.  The later legs open by these names,
+		 * so they run only when all were read.
+		 */
+		for (k = 0; ok && k < 4; k++)
+			for (j = 0; ok && j < k; j++)
+				ok = strcmp(roots[k], roots[j]) != 0;
+		ok = ok && strcmp(homes[0], homes[1]) != 0;
+		named = ok;
 		if (ok)
 			PASS();
 		else
@@ -3143,8 +3317,6 @@ main(int argc, char **argv)
 		swm_up = ok;
 		(void)umount(mnt);
 		if (ok) {
-			static const char *const	root[4] = { "ab.a",
-			    "ab.b", "rescue", "orchid" };
 			static const char *const	mark[4] = {
 			    "ab shell,firefox home\n",
 			    "ab shell,firefox home\n",
@@ -3185,11 +3357,11 @@ main(int argc, char **argv)
 				}
 				(void)closedir(d);
 			}
-			ok = ok && n == 6;
+			ok = ok && n == 6 && named;
 			for (k = 0; ok && k < 4; k++) {
 				(void)snprintf(img, sizeof(img), "%s/%s", store,
-				    root[k]);
-				ok = keys_data_key(master[rw[k]], root[k],
+				    roots[k]);
+				ok = keys_data_key(master[rw[k]], roots[k],
 				    key) == 0 && dom0_mount(img, key, "root",
 				    &dci, home, sizeof(home)) == 0;
 				if (ok) {
@@ -3212,13 +3384,13 @@ main(int argc, char **argv)
 			FAILM("swmdata, an image or a root is wrong (a mode?)");
 
 		TEST("each home: its world's key, the session's, 0700, skel");
-		ok = swm_up;
+		ok = swm_up && named;
 		for (k = 0; ok && k < 2; k++) {
 			DIR		*d;
 			struct dirent	*de;
 
 			(void)snprintf(img, sizeof(img), "%s/images/%s", smnt,
-			    k == 0 ? "ab.home" : "rescue.home");
+			    homes[k]);
 			if (dom0_mount(img, k == 0 ? hkey : rkey, "home", &dci,
 			    home, sizeof(home)) != 0) {
 				printf("\n    %s does not open with its key",

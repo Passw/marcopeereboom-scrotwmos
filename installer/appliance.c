@@ -19,8 +19,8 @@
  * provision's input.  Each world is a session of the world's name; each
  * of its slots (A and B, or the one) boots the one signed image the media
  * carry, with a world config of its own (dom0.conf, fstab, hostname) and
- * a root of its own (<world>.a and <world>.b, or <world>); a container
- * world has a home (<world>.home) its slots share, a VM world's home is
+ * a root of its own, named anew at random (label_new); a container
+ * world has a home, named the same way, its slots share, a VM world's home is
  * inside its image.  The configs are the ones the stick proved, less its
  * test probes.  Nothing here touches a disk.
  */
@@ -408,14 +408,34 @@ add_image(struct appliance *a, size_t w, char *label, int home, char **fill)
 	return (0);
 }
 
-/* "%s.%s", or NULL. */
-static char *
-label_of(const char *name, const char *suffix)
-{
-	char	*l;
+/* An image name must be a valid image label. */
+_Static_assert(2 * APPLIANCE_LABEL_BYTES <= SESSION_IMAGE_LABEL_MAX,
+    "an image name is an image label");
 
-	if (asprintf(&l, suffix != NULL ? "%s.%s" : "%s", name, suffix) < 0)
+/*
+ * A new image's name: APPLIANCE_LABEL_BYTES random bytes in hex.  The
+ * name derives the image's key (keys_data_key(master, name)), so no name
+ * is ever made twice, and it names no world and counts nothing: every
+ * world holds the disk key, the decoy too, and sees the store's names.
+ * NULL on failure, said.
+ */
+static char *
+label_new(void)
+{
+	uint8_t	 r[APPLIANCE_LABEL_BYTES];
+	char	*l;
+	size_t	 i;
+
+	if (keys_random(r, sizeof(r)) != 0) {
+		warnx("no entropy for an image name");
 		return (NULL);
+	}
+	if ((l = malloc(2 * sizeof(r) + 1)) == NULL) {
+		warn("malloc");
+		return (NULL);
+	}
+	for (i = 0; i < sizeof(r); i++)
+		(void)snprintf(l + 2 * i, 3, "%02x", r[i]);
 	return (l);
 }
 
@@ -513,10 +533,8 @@ appliance_compute(const struct install_answer *ans,
 		}
 		container = strcmp(aw->isolation, "container") == 0;
 		pw->home = container;
-		if (container && (home = label_of(aw->name, "home")) == NULL) {
-			warn("asprintf");
+		if (container && (home = label_new()) == NULL)
 			return (-1);
-		}
 		for (i = 0; *u != '\0'; i++) {
 			size_t		 ulen = strcspn(u, ",");
 			struct prov_slot *s;
@@ -537,9 +555,7 @@ appliance_compute(const struct install_answer *ans,
 			u += ulen + (u[ulen] == ',');
 			a->nslot++;
 			pw->nslot = i + 1;
-			root = strchr(aw->users, ',') != NULL ?
-			    label_of(aw->name, i == 0 ? "a" : "b") :
-			    label_of(aw->name, NULL);
+			root = label_new();
 			if (root == NULL || (a->conf[n] = slot_conf(ans, aw,
 			    a->user[n], root, home,
 			    session_colours[n])) == NULL ||

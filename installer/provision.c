@@ -520,10 +520,10 @@ unmount_private(char *mnt, int detach)
 
 /*
  * Run image idx of in's fill on its mount: its argv, the mount path added
- * as the last word.  One line to stdout first names the image by its label
- * (session_image_label_valid: nothing to escape), so an operator sees the
- * install move through the long package fetch.  The fill is root in the
- * installer's own namespaces, as trusted as the installer (its world-root
+ * as the last word.  One line to stdout first counts the image, never names
+ * it (a name tied to its place in the list names its world), so an operator
+ * sees the install move through the long package fetch.  The fill is root in
+ * the installer's own namespaces, as trusted as the installer (its world-root
  * script, or the stick's copy): it can read this process and reach the
  * mappings.  Confining it is an open question (doc/open-questions.html,
  * 2c-iii).  0, or -1.
@@ -540,7 +540,8 @@ fill_image(const struct prov_install *in, size_t idx, const char *mnt)
 		av[n] = im->fill[n];
 	av[n++] = mnt;
 	av[n] = NULL;
-	printf("filling %s (%zu of %zu)\n", im->label, idx + 1, in->nimage);
+	/* Not its name: it would tie a store name to its place in the list. */
+	printf("filling image %zu of %zu\n", idx + 1, in->nimage);
 	(void)fflush(stdout);	/* before the fill's words, on a pipe */
 	(void)snprintf(desc, sizeof(desc), "fill (image %zu)", idx);
 	return (run_tool(desc, av, NULL));

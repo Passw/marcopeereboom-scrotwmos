@@ -49,6 +49,8 @@
  * beside the old before it removes them, and for the firmware blobs to come.
  */
 #define APPLIANCE_ESP_MIN_MIB	1024
+/* An image's name: this many random bytes, in hex (label_new). */
+#define APPLIANCE_LABEL_BYTES	16
 
 struct appliance_media {
 	char		*stub;		/* its path */

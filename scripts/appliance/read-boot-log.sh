@@ -27,8 +27,9 @@
 #   The password is in the environment, never on sudo's argv (ps shows it).
 #   e.g. SWM_WPASS=banana12 sudo --preserve-env=SWM_WPASS \
 #            sh scripts/appliance/read-boot-log.sh /dev/sdb marco
-#   env: READ_HOME=<image>  also open swmdata's images/<image> (the world's
-#        home) read-only with the home key, and list the home into
+#   env: READ_HOME=1  also open the world's home -- the image the slot's own
+#        sealed config names (keys_open_disk -c), its name random --
+#        read-only with the home key, and list the home into
 #        <outdir>/home.ls: what the session wrote there.
 #   env: BUILDDIR  where regress/keys_open_disk is (default <repo>/build)
 set -eu
@@ -43,8 +44,10 @@ TOOL="$BUILD/regress/keys_open_disk"
 [ "$(id -u)" -eq 0 ] || { echo "read-boot-log: run as root" >&2; exit 1; }
 [ -x "$TOOL" ] || { echo "read-boot-log: no $TOOL (make -C regress)" >&2; exit 1; }
 [ -n "${SWM_WPASS:-}" ] || { echo "read-boot-log: SWM_WPASS not set" >&2; exit 1; }
-# A name, checked before any key is unsealed.
-case ${READ_HOME:-} in */*|..|.) echo "read-boot-log: READ_HOME is a name" >&2
+# Checked before any key is unsealed.
+case ${READ_HOME:-} in
+""|1) ;;
+*)	echo "read-boot-log: READ_HOME is 1 or unset" >&2
 	exit 1 ;; esac
 
 W=$(mktemp -d /var/tmp/swm-bootlog.XXXXXX)
@@ -94,6 +97,17 @@ done
 
 mount -o ro "$P1" "$W/esp"
 "$TOOL" "$W/esp" "$USER_" "$W/disk.key" ${READ_HOME:+"$W/home.key"}
+# The home's name is random: the slot's own config names it, and only a
+# name as the installer makes them (32 hex) is taken.
+HOME_IMG=
+if [ -n "${READ_HOME:-}" ]; then
+	"$TOOL" -c "$W/esp" "$USER_" "$W/dom0.conf"
+	_re='^session_home\[[^]]*\][[:space:]]*=[[:space:]]*'
+	_re="$_re/swmdata/images/\([0-9a-f]\{32\}\)\$"
+	HOME_IMG=$(sed -n "s|$_re|\1|p" "$W/dom0.conf")
+	[ -n "$HOME_IMG" ] ||
+	    { echo "read-boot-log: $USER_'s config names no home" >&2; exit 1; }
+fi
 cryptsetup open --readonly --type luks2 --volume-key-file "$W/disk.key" \
     "$P2" "$MAP"
 shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
@@ -116,7 +130,7 @@ else
 fi
 if [ -n "${READ_HOME:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \
-	    "$W/swm/images/$READ_HOME" "$HMAP"
+	    "$W/swm/images/$HOME_IMG" "$HMAP"
 	shred -u "$W/home.key" 2>/dev/null || rm -f "$W/home.key"
 	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
 	    "/dev/mapper/$HMAP" "$W/home"
@@ -135,5 +149,5 @@ if [ -n "${READ_HOME:-}" ]; then
 	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" 2>/dev/null || true
 	chmod 0644 "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" "$OUTDIR/net.probe" \
 	    "$OUTDIR/web.probe" 2>/dev/null || true
-	echo "read-boot-log: the home ($READ_HOME) listed in $OUTDIR/home.ls"
+	echo "read-boot-log: the home ($HOME_IMG) listed in $OUTDIR/home.ls"
 fi

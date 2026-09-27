@@ -1267,7 +1267,12 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 			goto out;
 		}
 	}
-	/* Which images, by label: not a secret, and what a proof checks. */
+	/*
+	 * Which images: the session's name beside its images' names, what a
+	 * proof checks.  A TEST build's boot_log leaves this line on swmdata,
+	 * which every world reads; a release build keeps it in the kernel
+	 * ring only.
+	 */
 	warnx("monitor: session %s: root image %s%s%s", cfg->name, label,
 	    cfg->home != NULL ? ", home " : "", cfg->home != NULL ?
 	    cfg->home + (strncmp(cfg->home, SESSION_IMAGE_ROOT "/",

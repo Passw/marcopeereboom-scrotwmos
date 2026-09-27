@@ -62,7 +62,7 @@
  *     each home with the key its home blob holds: xfs, 4096-byte sector,
  *     XAGF one sector in; another image's key does not open it; a label of
  *     SESSION_IMAGE_LABEL_MAX is taken;
- *   - each image filled is said on stdout first, one line by its label,
+ *   - each image filled is counted on stdout first, one line, never named,
  *     before its fill says anything (each fill here says it ran);
  *   - each fill laid what it wrote and only that: a mark, a home the
  *     session uid's 0700, its words in order with the mount last, the
@@ -1878,19 +1878,20 @@ main(void)
 	PASS();
 
 	/*
-	 * One line before each fill, by label, before the fill says a word;
+	 * One line before each fill, counted, never named (a name tied to its
+	 * place in the list names its world), before the fill says a word;
 	 * rescue's home has none.
 	 */
-	TEST("each image filled is said first, by its label, one line each");
+	TEST("each image filled is counted first, never named, one line each");
 	{
 		char	got[2048], want[2048];
 
 		filling_of(got, sizeof(got));
-		(void)snprintf(want, sizeof(want), "filling ab.a (1 of 5)\n"
+		(void)snprintf(want, sizeof(want), "filling image 1 of 5\n"
 		    FILL_RAN "mark\n"
-		    "filling decoy (2 of 5)\n" FILL_RAN "flags\n"
-		    "filling ab.home (3 of 5)\n" FILL_RAN "home\n"
-		    "filling %s (5 of 5)\n" FILL_RAN "argv\n", longl);
+		    "filling image 2 of 5\n" FILL_RAN "flags\n"
+		    "filling image 3 of 5\n" FILL_RAN "home\n"
+		    "filling image 5 of 5\n" FILL_RAN "argv\n");
 		if (strcmp(got, want) == 0)
 			PASS();
 		else {

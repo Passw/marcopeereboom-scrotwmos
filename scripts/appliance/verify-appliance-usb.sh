@@ -14,12 +14,13 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# verify-appliance-usb.sh -- boot the M7 appliance USB image (mk-appliance-
-# usb.sh) in qemu as ONE disk, exactly what gets dd'd to the stick, once per
-# slot.  The disk is a USB stick on xHCI (qemu_console --usb-disk), not
-# virtio: on metal the kernel finds the stick only after USB enumeration and
-# usb-storage's settle, and a virtio disk, there at once, hid that the
-# dom0 looked for swmdata before it existed.  Each boot proves the whole
+# verify-appliance-usb.sh -- boot the M7 appliance USB image (or, DISK_BUS=nvme,
+# the disk run-install-proof.sh laid down) in qemu as ONE disk, exactly what
+# gets dd'd to the stick, once per slot.  The disk is a USB stick on xHCI
+# (qemu_console --usb-disk), not virtio: on metal the kernel finds the stick
+# only after USB enumeration and usb-storage's settle, and a virtio disk,
+# there at once, hid that the dom0 looked for swmdata before it existed.
+# Each boot proves the whole
 # chain for that slot:
 #   swmstub: username + password -> unwrap that world's master -> decrypt +
 #     verify the UKI named for that username -> open the world's sealed disk
@@ -29,12 +30,12 @@
 #   the world config is the slot's own: the config the stub opened and
 #     served over the one UKI names the slot's own root image, which the
 #     monitor maps (so marco and marcob, one master, boot different
-#     configs: ab.a and ab.b);
+#     configs -- D2); each root's name is random, read off the slot's own
+#     sealed config (keys_open_disk -c), no two alike;
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
-#     slot's own root image with keys_data_key(master, <root>) -- marco
-#     ab.a, marcob ab.b, which the monitor's log names -- and the world's
-#     home with its own key: marco and marcob both open ab.home, so they
-#     hold one master's home key;
+#     slot's own root image with keys_data_key(master, <root>), the name
+#     its config gives, which the monitor's log names -- and the world's
+#     home with its own key: marco and marcob hold one master's home key;
 #   the dom0's DHCP client takes qemu's user-network lease (qemu_console
 #     --net: 10.0.2.15/24, router 10.0.2.2), and on the first slot the
 #     session reads the dom0's resolver file and fetches qemu's 10.0.2.100
@@ -79,9 +80,9 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
-# username:session:isolation:root image -- as run-install-proof.sh
+# username:session:isolation -- as run-install-proof.sh
 # plans them and the installer lays them down.
-SLOTS="marco:ab:container:ab.a marcob:ab:container:ab.b decoy:decoy:vm:decoy rescue:rescue:container:rescue"
+SLOTS="marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container"
 OPEN="$BUILD/regress/keys_open_disk"
 export LD_PRELOAD=
 
@@ -180,6 +181,31 @@ home_keys_why() {
 		echo "the decoy unsealed a home key"
 	fi
 	rm -rf "$W/k"
+}
+
+# Each slot's root as its own sealed config names it, opened the stub's way
+# (keys_open_disk -c): a random name, 32 hex, and no slot's another's.  Into
+# $W/roots, one "<user> <name>" a line, for the boots to find in the
+# monitor's log.  Why not, or nothing.
+roots_why() {
+	rm -rf "$W/c"; mkdir -m 0700 "$W/c"; : > "$W/roots"
+	_i=1
+	for _s in $SLOTS; do
+		_u=${_s%%:*}; _r=${_s#*:}; _ss=${_r%%:*}
+		eval "_p=\$SWM_WPASS$_i"
+		_i=$(( _i + 1 ))
+		SWM_WPASS="$_p" "$OPEN" -c "$W/esp" "$_u" "$W/c/$_u.conf" \
+		    > "$W/c/$_u.out" 2>&1 ||
+		    { echo "$_u's config does not open"; return; }
+		_re="^session_image\[$_ss\][[:space:]]*=[[:space:]]*"
+		_re="$_re/swmdata/images/\([0-9a-f]\{32\}\)\$"
+		_l=$(sed -n "s|$_re|\1|p" "$W/c/$_u.conf")
+		[ -n "$_l" ] || { echo "$_u's config names no random root"; return; }
+		! grep -q " $_l\$" "$W/roots" ||
+		    { echo "$_u's root is another slot's"; return; }
+		echo "$_u $_l" >> "$W/roots"
+	done
+	rm -rf "$W/c"
 }
 
 # <dump>: the decoy's RAM, scanned with the A/B credential: none of the A/B
@@ -283,7 +309,6 @@ probe_why() {
 # keys reach a guest that is up.
 boot_world() {
 	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
-	_rre=$(printf %s "$_root" | sed 's/[.]/\\./g')	# ab.a must not match abXa
 	_done="session $_ss: launched"
 	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
 	_ram="$W/ram.elf"
@@ -329,7 +354,7 @@ boot_world() {
 	[ -n "$_why" ] || _why=$(iso_why "$_log" "$_ss" "$_iso")
 	# The slot's own root, by the label the monitor keyed it with.
 	[ -n "$_why" ] || [ "$_iso" = vm ] ||
-	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_rre(,|\$)" ||
+	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
 	[ -n "$_why" ] || _why=$(dhcp_why "$_log")
 	if [ -z "$_why" ]; then
@@ -356,7 +381,7 @@ boot_world() {
 		rm -rf "$W/bootlog"
 		# The password rides the environment through sudo, never
 		# its argv, where ps shows it.
-		SWM_WPASS="$SWM_TEST_PASS" READ_HOME=ab.home \
+		SWM_WPASS="$SWM_TEST_PASS" READ_HOME=1 \
 		    sudo -n --preserve-env=SWM_WPASS,READ_HOME sh \
 		    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" "$_u" \
 		    "$W/bootlog" > "$W/readlog.out" 2>&1
@@ -418,10 +443,17 @@ if [ -n "$_why" ]; then
 else
 	echo "verify-appliance-usb[home keys]: PASS -- marco and marcob one home key, rescue its own, the decoy none"
 fi
+_why=$(roots_why)
+if [ -n "$_why" ]; then
+	echo "verify-appliance-usb[roots]: FAIL ($_why)"
+	fails=$(( fails + 1 ))
+else
+	echo "verify-appliance-usb[roots]: PASS -- each slot's own config names its root, a random name, no two alike"
+fi
 _n=1
 for _sl in $SLOTS; do
-	_u=${_sl%%:*}; _r=${_sl#*:}; _ss=${_r%%:*}; _r=${_r#*:}
-	_iso=${_r%%:*}; _root=${_r#*:}
+	_u=${_sl%%:*}; _r=${_sl#*:}; _ss=${_r%%:*}; _iso=${_r#*:}
+	_root=$(sed -n "s/^$_u //p" "$W/roots")
 	# The first slot ends with the power button: the boot_log proof.
 	boot_world "$_u" "$_ss" "$_iso" "$_root" "SWM_WPASS$_n" \
 	    "$([ "$_n" = 1 ] && echo powerdown)"

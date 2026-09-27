@@ -31,7 +31,8 @@
 # An offline box is a SKIP, said so, never a pass (FAIL_ON_SKIP=1 makes it
 # a failure).
 #
-# Run as the USER, after mk-appliance-usb.sh; the read-back needs sudo -n.
+# Run as the USER, on an image the installer laid down (run-install-proof.sh);
+# the read-back needs sudo -n.
 #
 # usage: sh verify-appliance-web.sh [image] [outdir]
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
@@ -90,7 +91,7 @@ _why=""
     _why="the dom0 took no DHCP address"
 if [ -z "$_why" ]; then
 	# The password rides the environment through sudo, never its argv.
-	SWM_WPASS="$SWM_WPASS1" READ_HOME=ab.home \
+	SWM_WPASS="$SWM_WPASS1" READ_HOME=1 \
 	    sudo -n --preserve-env=SWM_WPASS,READ_HOME sh \
 	    "$REPO/scripts/appliance/read-boot-log.sh" "$IMG" marco \
 	    "$W/bootlog" > "$W/readlog.out" 2>&1 ||

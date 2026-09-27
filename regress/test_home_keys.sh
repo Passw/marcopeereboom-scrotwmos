@@ -20,7 +20,9 @@
 # and rescue each with a home of its own, the decoy with none.  Then each
 # credential is used the way the stub uses it (keys_open_disk): the A/B
 # slots unseal one home key, the one the A/B world was given; rescue unseals
-# its own, not the A/B one; the decoy unseals none.  Host only: no root, no
+# its own, not the A/B one; the decoy unseals none.  With -c, each A/B
+# slot's own sealed config opens to its own dom0.conf; a wrong password
+# writes nothing.  Host only: no root, no
 # qemu, no disk.
 #
 # usage: test_home_keys.sh
@@ -32,7 +34,7 @@ MKKEYS="$ROOT/build/regress/mkkeys"
 OPEN="$ROOT/build/regress/keys_open_disk"
 
 . "$ROOT/regress/tally.sh"
-PLAN=7
+PLAN=9
 
 [ -x "$MKKEYS" ] && [ -x "$OPEN" ] ||
     skip "no mkkeys or keys_open_disk (make -C regress)"
@@ -46,7 +48,7 @@ for p in a b d r; do echo "payload $p" > "$WORK/$p"; done
 # Each slot's world config, which mkkeys seals beside its boot blob.
 mkdir "$WORK/conf"
 for u in marco marcob decoy rescue; do
-	printf 'session_default = host\n' > "$WORK/conf/$u.conf"
+	printf 'session_default = host\n# %s\n' "$u" > "$WORK/conf/$u.conf"
 	: > "$WORK/conf/$u.fstab"
 	printf '%s\n' "$u" > "$WORK/conf/$u.hostname"
 done
@@ -106,6 +108,26 @@ cmp -s "$WORK/marco.disk" "$WORK/decoy.disk" &&
     cmp -s "$WORK/marco.disk" "$WORK/rescue.disk" &&
     pass "every world unseals the one disk key (D1)" ||
     fail "the worlds do not share the disk key"
+
+# -c: a slot's own sealed config, opened the stub's way, is the dom0.conf
+# it was given -- A's is A's and B's is B's, one master -- so a verifier
+# learns the random image names the slot opens from it.
+SWM_WPASS=passwd-a "$OPEN" -c "$WORK/esp" marco "$WORK/marco.conf" \
+    > "$WORK/marco.c.out" 2>&1 &&
+    SWM_WPASS=passwd-b "$OPEN" -c "$WORK/esp" marcob "$WORK/marcob.conf" \
+    > "$WORK/marcob.c.out" 2>&1 &&
+    cmp -s "$WORK/marco.conf" "$WORK/conf/marco.conf" &&
+    cmp -s "$WORK/marcob.conf" "$WORK/conf/marcob.conf" &&
+    ! cmp -s "$WORK/marcob.conf" "$WORK/conf/marco.conf" &&
+    pass "-c writes each A/B slot's own dom0.conf" ||
+    fail "-c did not write the slot's own dom0.conf"
+
+if SWM_WPASS=passwd-b "$OPEN" -c "$WORK/esp" marco "$WORK/wrong.conf" \
+    > "$WORK/wrong.c.out" 2>&1 || [ -e "$WORK/wrong.conf" ]; then
+	fail "-c opened a config with another slot's password"
+else
+	pass "-c with a wrong password writes nothing"
+fi
 
 # mkkeys' test dump is the key the stub's way opens: a round trip.
 cmp -s "$WORK/disk.dump" "$WORK/marco.disk" &&

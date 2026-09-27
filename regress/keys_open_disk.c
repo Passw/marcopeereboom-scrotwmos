@@ -24,7 +24,12 @@
  * image too.  The password comes from SWM_WPASS (never argv); every secret
  * is wiped before exit.
  *
+ * With -c it opens the slot's sealed world config instead and writes its
+ * dom0.conf: the names of the images the slot opens, random since
+ * they are made, so a verifier learns them here.
+ *
  * usage: SWM_WPASS=... keys_open_disk <espdir> <username> <out.key> [home.key]
+ *        SWM_WPASS=... keys_open_disk -c <espdir> <username> <out.conf>
  */
 
 #include <err.h>
@@ -51,6 +56,59 @@ slurp(const char *path, uint8_t *buf, size_t cap)
 	return (off);
 }
 
+/*
+ * -c: open the slot's sealed world config under master, the stub's way,
+ * and write its dom0.conf to out, a new 0600 file: the names of the images
+ * the slot opens, which a verifier cannot know otherwise (they are random).
+ * 0, or 1.
+ */
+static int
+conf_out(const uint8_t master[KEYS_MASTER_LEN], const char *esp,
+    const char *user, const char *out)
+{
+	static uint8_t		 blob[KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD];
+	struct keys_config	 c;
+	uint8_t			*pt;
+	size_t			 len;
+	char			 name[KEYS_BLOB_NAME_LEN + 1], path[4096];
+	ssize_t			 n;
+	int			 fd, rc = 1;
+
+	if (keys_blob_name(master, KEYS_BLOB_CONFIG, user, name) != 0) {
+		warnx("config blob name");
+		return (1);
+	}
+	(void)snprintf(path, sizeof(path), "%s/%s", esp, name);
+	n = slurp(path, blob, sizeof(blob));
+	if (n <= 0 || keys_blob_open(master, name, blob, (size_t)n, &pt,
+	    &len) != 0 || keys_config_parse(pt, len, &c) != 0) {
+		warnx("config blob failed");
+		goto out;
+	}
+	fd = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	if (fd < 0 || write(fd, c.f[KEYS_CONFIG_CONF],
+	    c.len[KEYS_CONFIG_CONF]) != (ssize_t)c.len[KEYS_CONFIG_CONF]) {
+		warn("%s", out);
+		if (fd >= 0)
+			(void)close(fd);
+		goto out;
+	}
+	(void)close(fd);
+	rc = 0;
+out:
+	explicit_bzero(blob, sizeof(blob));
+	return (rc);
+}
+
+static void __attribute__((noreturn))
+usage(void)
+{
+	errx(2, "usage: SWM_WPASS=... keys_open_disk <espdir> <username> "
+	    "<out.key> [home.key]\n"
+	    "       SWM_WPASS=... keys_open_disk -c <espdir> <username> "
+	    "<out.conf>");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -63,58 +121,71 @@ main(int argc, char *argv[])
 	char			*pass;
 	size_t			 klen;
 	ssize_t			 n;
-	int			 fd, rc = 1;
+	int			 fd, rc = 1, conf = 0, ch;
 
-	if (argc != 4 && argc != 5)
-		errx(2, "usage: SWM_WPASS=... %s <espdir> <username> <out.key> "
-		    "[home.key]", argv[0]);
+	while ((ch = getopt(argc, argv, "c")) != -1)
+		switch (ch) {
+		case 'c':
+			conf = 1;
+			break;
+		default:
+			usage();
+		}
+	argc -= optind;
+	argv += optind;
+	if (argc != 3 && (conf || argc != 4))
+		usage();
 	if ((pass = getenv("SWM_WPASS")) == NULL || pass[0] == '\0')
 		errx(2, "SWM_WPASS must be set");
 
-	(void)snprintf(path, sizeof(path), "%s/keys.wrap", argv[1]);
+	(void)snprintf(path, sizeof(path), "%s/keys.wrap", argv[0]);
 	n = slurp(path, wbuf, sizeof(wbuf));
 	if (n <= 0 || keys_deserialize(&kw, wbuf, (size_t)n) != 0)
 		errx(1, "%s: not a keys.wrap", path);
-	if (keys_unwrap(&kw, argv[2], pass, master) < 0) {
+	if (keys_unwrap(&kw, argv[1], pass, master) < 0) {
 		warnx("unlock failed");
+		goto out;
+	}
+	if (conf) {
+		rc = conf_out(master, argv[0], argv[1], argv[2]);
 		goto out;
 	}
 	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0) {
 		warnx("disk key blob name");
 		goto out;
 	}
-	(void)snprintf(path, sizeof(path), "%s/%s", argv[1], name);
+	(void)snprintf(path, sizeof(path), "%s/%s", argv[0], name);
 	n = slurp(path, blob, sizeof(blob));
 	if (n <= 0 || keys_blob_open(master, name, blob, (size_t)n, &key,
 	    &klen) != 0 || klen != KEYS_DISK_KEY_LEN) {
 		warnx("disk key blob failed");
 		goto out;
 	}
-	fd = open(argv[3], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	fd = open(argv[2], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
 	if (fd < 0 || write(fd, key, klen) != (ssize_t)klen) {
-		warn("%s", argv[3]);
+		warn("%s", argv[2]);
 		if (fd >= 0)
 			(void)close(fd);
 		goto out;
 	}
 	(void)close(fd);
 	explicit_bzero(blob, sizeof(blob));
-	if (argc == 5) {
+	if (argc == 4) {
 		if (keys_blob_name(master, KEYS_BLOB_HOME, NULL, name) != 0) {
 			warnx("home key blob name");
 			goto out;
 		}
-		(void)snprintf(path, sizeof(path), "%s/%s", argv[1], name);
+		(void)snprintf(path, sizeof(path), "%s/%s", argv[0], name);
 		n = slurp(path, blob, sizeof(blob));
 		if (n <= 0 || keys_blob_open(master, name, blob, (size_t)n,
 		    &key, &klen) != 0 || klen != KEYS_HOME_KEY_LEN) {
 			warnx("home key blob failed (no home for this world?)");
 			goto out;
 		}
-		fd = open(argv[4], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+		fd = open(argv[3], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
 		    0600);
 		if (fd < 0 || write(fd, key, klen) != (ssize_t)klen) {
-			warn("%s", argv[4]);
+			warn("%s", argv[3]);
 			if (fd >= 0)
 				(void)close(fd);
 			goto out;
