@@ -2352,6 +2352,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 
 /* Exit code for "killed by signal N" per POSIX convention. */
 #define SIG_EXIT_BASE		128
+_Static_assert(SESSION_EXIT_EXEC < SIG_EXIT_BASE,
+    "a setup failure's exit must never read as a signal (propagate_exit)");
 
 /* Signals forwarded between relay/reaper layers. */
 static const int fwd_signals[] = {
@@ -2407,14 +2409,43 @@ install_fwd_handlers(void (*handler)(int), const sigset_t *oldmask)
  * Propagate a child's exit status.  For normal exit, call _exit
  * with the child's code.  For signal death, re-raise the signal
  * so the parent sees the correct wait status.
+ *
+ * The reaper is its namespace's init, which a signal it raises on
+ * itself does not end: its child's signal death leaves it as exit
+ * 128+n, the shell's convention.  The relay is no init, so an exit of
+ * 128+n ends it by signal n, and the monitor sees a container's signal
+ * death as it sees a VM's; in the reaper the raise is dropped and it
+ * exits as before.  Only 129 to 159, the classic signals, and only one
+ * whose default ends a process: an exit of 147 must never stop the
+ * relay with SIGSTOP.  The relay is made never dumpable before it
+ * relays, so the signal dumps no core of the monitor it was forked from.
  */
 static void __attribute__((__noreturn__))
 propagate_exit(int status, int fallback)
 {
 	int	termsig;
 
-	if (WIFEXITED(status))
+	if (WIFEXITED(status)) {
+		termsig = WEXITSTATUS(status) - SIG_EXIT_BASE;
+		switch (termsig) {
+		case SIGCHLD:
+		case SIGCONT:
+		case SIGSTOP:
+		case SIGTSTP:
+		case SIGTTIN:
+		case SIGTTOU:
+		case SIGURG:
+		case SIGWINCH:
+			break;
+		default:
+			if (termsig > 0 && termsig <= SIGSYS) {
+				signal(termsig, SIG_DFL);
+				raise(termsig);
+			}
+			break;
+		}
 		_exit(WEXITSTATUS(status));
+	}
 	if (WIFSIGNALED(status)) {
 		termsig = WTERMSIG(status);
 		signal(termsig, SIG_DFL);
@@ -3571,6 +3602,14 @@ child_setup(const struct session_config *cfg, int sync_fd)
 			_exit(SESSION_EXIT_PDEATH);
 		if (getppid() != launcher)
 			_exit(SESSION_EXIT_PDEATH);
+		/*
+		 * The relay is a copy of the launcher, the root monitor, and
+		 * ends by the signal its container's exit names
+		 * (propagate_exit): never dumpable, whatever
+		 * fs.suid_dumpable made of the identity change.
+		 */
+		if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+			_exit(SESSION_EXIT_CAPS);
 		if (cfg->seccomp != SESSION_SECCOMP_NONE) {
 			if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
 			    SECCOMP_RET_KILL_PROCESS) != 0)

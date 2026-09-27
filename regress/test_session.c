@@ -3868,6 +3868,79 @@ test_kill_after_term(void)
 	PASS();
 }
 
+/*
+ * A container's reaper is its namespace's init and cannot die by the
+ * signal it re-raises: its app's signal death leaves it as exit 128+n.
+ * The relay turns that back into signal n, for 129 to 159 and a signal
+ * whose default ends a process, so the launcher sees what a VM's would.
+ * Under the relay's seccomp filter, which must let the raise through.
+ */
+static void
+test_relay_signal_death(void)
+{
+	static const struct {
+		const char	*cmd;
+		int		 signalled;	/* n is a signal, or an exit */
+		int		 n;
+		const char	*what;
+	} ends[] = {
+		{ "kill -SEGV $$", 1, SIGSEGV,
+		    "a crash reads as its signal, not exit 139" },
+		{ "exit 143", 1, SIGTERM,
+		    "exit 143 reads as SIGTERM, the shell's convention" },
+		{ "kill -KILL $$", 1, SIGKILL,
+		    "the app's SIGKILL reads as its signal, not exit 137" },
+		{ "exit 147", 0, 147,
+		    "exit 147 is an exit: it never stops the relay" },
+		{ "exit 148", 0, 148,
+		    "exit 148 is an exit: SIGTSTP never stops the relay" },
+		{ "exit 162", 0, 162,
+		    "exit 162 is past the classic signals: an exit" },
+	};
+	struct session_config	 cfg;
+	const char		*argv[4];
+	pid_t			 pid;
+	size_t			 i;
+	int			 st;
+
+	TEST(relay_signal_death);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+
+	for (i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+		(void)session_cleanup("sigtest");
+		default_config(&cfg);
+		cfg.name = "sigtest";
+		cfg.rootfs = "/";
+		cfg.daemon_path = "/bin/sh";
+		cfg.net = SESSION_NET_HOST;
+		cfg.seccomp = SESSION_SECCOMP_BASIC;
+		argv[0] = "sh";
+		argv[1] = "-c";
+		argv[2] = ends[i].cmd;
+		argv[3] = NULL;
+		cfg.argv = argv;
+
+		pid = session_launch(&cfg);
+		ASSERT(pid > 0, "launch should succeed");
+		while (waitpid(pid, &st, WUNTRACED) < 0 && errno == EINTR)
+			;
+		if (WIFSTOPPED(st)) {
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, &st, 0);
+			st = -1;
+		}
+		(void)session_cleanup("sigtest");
+		if (ends[i].signalled)
+			ASSERT(st != -1 && WIFSIGNALED(st) &&
+			    WTERMSIG(st) == ends[i].n, ends[i].what);
+		else
+			ASSERT(st != -1 && WIFEXITED(st) &&
+			    WEXITSTATUS(st) == ends[i].n, ends[i].what);
+	}
+	PASS();
+}
+
 static void
 test_wait_bad_pid(void)
 {
@@ -4834,6 +4907,7 @@ main(int argc, char *argv[])
 	/* Cgroup integration — needs root + cgroup v2. */
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
+	test_relay_signal_death();
 	test_pdeathsig_cascade();
 	test_vm_pdeathsig();
 
