@@ -1,0 +1,149 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/* The dom0's alert codes and their words.  See alert.h. */
+
+#include "lib/libsession/alert.h"
+#include "vmm/vmm_exit.h"
+
+#include <sys/wait.h>
+
+#include <signal.h>
+#include <stdio.h>
+
+#define LOG_DISK							\
+	"Log: the serial console, 'dom0 init:' and 'monitor:' lines."
+#define LOG_FSTAB	"Log: the serial console, 'dom0' and 'monitor:' lines."
+#define LOG_OWN		"Log: the serial console, each alert's own lines."
+#define LOG_SESSION	"Log: the serial console, 'session <name>:' lines."
+#define LOG_SPAWN	"Log: the serial console, 'spawn_custom:' lines."
+
+/* In code order; doc/running.md has the same rows. */
+static const struct alert_words	table[] = {
+	{ ALERT_DISK_LINE,
+	    "A disk line in the world's fstab was not mounted.",
+	    "Fix the world's fstab; the rest of the world runs.",
+	    LOG_FSTAB },
+	{ ALERT_END_HOSTILE,
+	    "A VM lied to one of its devices and was stopped.",
+	    "Treat the world as compromised; do not start it again.",
+	    LOG_SESSION },
+	{ ALERT_END_CRASH,
+	    "A VM's guest crashed.",
+	    "Start it again; if it keeps crashing, rescue it.",
+	    LOG_SESSION },
+	{ ALERT_END_REBOOT,
+	    "A VM's guest asked to reboot, and was stopped.",
+	    "Start it again from its workspace.",
+	    LOG_SESSION },
+	{ ALERT_END_FILTER,
+	    "A VM's VMM made a call its filter forbids, and was killed.",
+	    "Do not start it again: a hole in the filter, or an escape.",
+	    LOG_SESSION },
+	{ ALERT_END_FAILED,
+	    "A session ended with an error.",
+	    "Start it again; the log says why it ended.",
+	    LOG_SESSION },
+	{ ALERT_END_KILLED,
+	    "A session was killed by a signal.",
+	    "Start it again; the log names the signal.",
+	    LOG_SESSION },
+	{ ALERT_SPAWN_NOSESSION,
+	    "A program was not started: its workspace has no session.",
+	    "Name a session for the workspace, or a session_default.",
+	    LOG_SPAWN },
+	{ ALERT_SPAWN_NODAEMON,
+	    "A program was not started: its session is not running.",
+	    "Start the session again; its 'session <name>:' lines say why.",
+	    LOG_SPAWN },
+	{ ALERT_SPAWN_DOM0,
+	    "A program was not started: the dom0 runs none of its own.",
+	    "Route the workspace to a world's session.",
+	    LOG_SPAWN },
+	{ ALERT_LOST,
+	    "Alerts were lost: they came faster than they could be shown.",
+	    "Read the log: each alert's cause is there, lost or not.",
+	    LOG_OWN },
+	{ ALERT_SWMDATA_TWO,
+	    "Two disks are labelled swmdata; the world did not open.",
+	    "Remove the disk that is not this machine's, and power on.",
+	    LOG_DISK },
+	{ ALERT_SWMDATA_NONE,
+	    "No disk labelled swmdata came; the world did not open.",
+	    "Attach this machine's disk, and power on again.",
+	    LOG_DISK },
+	{ ALERT_SWMDATA_KEY,
+	    "The world's key did not open swmdata.",
+	    "Power on again with this world's own password.",
+	    LOG_DISK },
+	{ ALERT_SWMDATA_OPEN,
+	    "swmdata opened but could not be mounted.",
+	    "Power on the rescue world and check the disk.",
+	    LOG_DISK },
+};
+
+const struct alert_words *
+alert_table(size_t *n)
+{
+	*n = sizeof(table) / sizeof(table[0]);
+	return (table);
+}
+
+const struct alert_words *
+alert_words(uint32_t code)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+		if (table[i].code == code)
+			return (&table[i]);
+	return (NULL);
+}
+
+int
+alert_dead(uint32_t code)
+{
+	return ((code & ALERT_DEAD) != 0);
+}
+
+void
+alert_id(char id[ALERT_ID_LEN], uint32_t code, uint32_t object)
+{
+	(void)snprintf(id, ALERT_ID_LEN, "#%08X.%08X", (unsigned)code,
+	    (unsigned)object);
+}
+
+uint32_t
+alert_for_end(int vm, int status)
+{
+	/*
+	 * A VM's VMM dies of SIGSYS only by its own seccomp filter
+	 * (vmm/seccomp_vmm.c): a hole in the filter, or an escape.
+	 */
+	if (WIFSIGNALED(status))
+		return (vm && WTERMSIG(status) == SIGSYS ? ALERT_END_FILTER :
+		    ALERT_END_KILLED);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) == 0)
+		return (0);
+	if (!vm)
+		return (ALERT_END_FAILED);
+	switch (WEXITSTATUS(status)) {
+	case VMM_EXIT_HOSTILE:	return (ALERT_END_HOSTILE);
+	case VMM_EXIT_CRASH:	return (ALERT_END_CRASH);
+	case VMM_EXIT_REBOOT:	return (ALERT_END_REBOOT);
+	}
+	return (ALERT_END_FAILED);
+}

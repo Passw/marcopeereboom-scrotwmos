@@ -1,0 +1,270 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_alert -- the dom0's alert codes (alert.c).  The table: in code
+ * order, each code once, none 0, three lines each that fit the band, a
+ * dead end only for swmdata.  The id's layout, and the alert each end
+ * of a session raises, a hostile one only for a VM.  The docs:
+ * doc/running.md's alert table is the C table, row for row.
+ *
+ * usage: test_alert [path/to/running.md]
+ */
+
+#include "lib/libsession/alert.h"
+#include "vmm/vmm_exit.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+
+static int	failures, tests;
+
+static void
+check(int cond, const char *what)
+{
+	tests++;
+	if (cond) {
+		printf("  PASS: %s\n", what);
+	} else {
+		printf("  FAIL: %s\n", what);
+		failures++;
+	}
+}
+
+/*
+ * This test's cap on a line's length, in characters; tied to the
+ * band's width.
+ */
+#define BAND_COLS	64
+
+/* waitpid(2)'s status shapes (Linux's encoding). */
+#define EXITED(c)	(((c) & 0xff) << 8)
+#define SIGNALED(s)	((s) & 0x7f)
+#define STOPPED(s)	((((s) & 0xff) << 8) | 0x7f)
+#define CONTINUED	0xffff
+#define CORED(s)	(SIGNALED(s) | 0x80)
+
+static void
+table_legs(void)
+{
+	const struct alert_words	*t;
+	size_t				 n, i;
+	int				 order = 1, lines = 1, dead = 1;
+	int				 fields = 1;
+
+	t = alert_table(&n);
+	check(n > 0, "the table has codes");
+	for (i = 0; i < n; i++) {
+		if (t[i].code == 0 || (i > 0 && t[i - 1].code >= t[i].code))
+			order = 0;
+		if (t[i].what == NULL || t[i].todo == NULL ||
+		    t[i].log == NULL || t[i].what[0] == '\0' ||
+		    t[i].todo[0] == '\0' || t[i].log[0] == '\0' ||
+		    strlen(t[i].what) > BAND_COLS ||
+		    strlen(t[i].todo) > BAND_COLS ||
+		    strlen(t[i].log) > BAND_COLS)
+			lines = 0;
+		/* The one dead end: swmdata, the monitor's own. */
+		if (alert_dead(t[i].code) != (((t[i].code >> 16) & 0xff) ==
+		    1 && ((t[i].code >> 24) & 0xf) == ALERT_S_DISK))
+			dead = 0;
+		/* D is 0 or 8; S, CC and EEEE none 0. */
+		if ((t[i].code >> 28) % 8 != 0 ||
+		    ((t[i].code >> 24) & 0xf) == 0 ||
+		    ((t[i].code >> 16) & 0xff) == 0 ||
+		    (t[i].code & 0xffff) == 0)
+			fields = 0;
+		if (alert_words(t[i].code) != &t[i])
+			order = 0;
+	}
+	check(order, "in code order, each code once, none 0, each found by "
+	    "its code");
+	check(lines, "three lines each, none empty, each fits the band");
+	check(dead, "a dead end is swmdata's, and only swmdata's");
+	check(fields, "each code's D is 0 or 8, and S, CC and EEEE none 0");
+	check(alert_words(0) == NULL && alert_words(0xffffffffU) == NULL,
+	    "a code the table does not have has no words");
+}
+
+/*
+ * Every code alert.h defines, by hand: the table has words for each,
+ * and no more.  A code added to the header and the table but not here
+ * fails the count; one added here and not to the table fails its
+ * lookup.  One added to the header alone is not caught: this list is
+ * the header's, kept by hand.
+ */
+static void
+defined_legs(void)
+{
+	static const uint32_t	defined[] = {
+		ALERT_DISK_LINE,
+		ALERT_END_HOSTILE, ALERT_END_CRASH, ALERT_END_REBOOT,
+		ALERT_END_FILTER, ALERT_END_FAILED, ALERT_END_KILLED,
+		ALERT_SPAWN_NOSESSION, ALERT_SPAWN_NODAEMON, ALERT_SPAWN_DOM0,
+		ALERT_LOST,
+		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
+		ALERT_SWMDATA_OPEN,
+	};
+	size_t			n, i;
+	int			all = 1;
+
+	(void)alert_table(&n);
+	for (i = 0; i < sizeof(defined) / sizeof(defined[0]); i++) {
+		if (alert_words(defined[i]) == NULL) {
+			printf("    no words for #%08X\n",
+			    (unsigned)defined[i]);
+			all = 0;
+		}
+	}
+	if (n != sizeof(defined) / sizeof(defined[0]))
+		printf("    the table has %zu codes, alert.h %zu\n", n,
+		    sizeof(defined) / sizeof(defined[0]));
+	check(all && n == sizeof(defined) / sizeof(defined[0]),
+	    "every code alert.h defines has words, and the table no more");
+}
+
+static void
+id_legs(void)
+{
+	char	id[ALERT_ID_LEN];
+
+	alert_id(id, ALERT_SWMDATA_TWO, 1);
+	check(strcmp(id, "#81010001.00000001") == 0,
+	    "the id: #DSCCEEEE.OOOOOOOO, dead end first");
+	alert_id(id, ALERT_END_CRASH, 0xabcdef12U);
+	check(strcmp(id, "#02010003.ABCDEF12") == 0,
+	    "the id: a recoverable code and its object");
+}
+
+static void
+end_legs(void)
+{
+	check(alert_for_end(1, EXITED(0)) == 0 &&
+	    alert_for_end(0, EXITED(0)) == 0, "a clean end raises nothing");
+	check(alert_for_end(1, EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_HOSTILE &&
+	    alert_for_end(1, EXITED(VMM_EXIT_CRASH)) == ALERT_END_CRASH &&
+	    alert_for_end(1, EXITED(VMM_EXIT_REBOOT)) == ALERT_END_REBOOT,
+	    "a VM's hostile, crash and reboot are named");
+	check(alert_for_end(1, EXITED(VMM_EXIT_FAILURE)) == ALERT_END_FAILED &&
+	    alert_for_end(0, EXITED(3)) == ALERT_END_FAILED,
+	    "any other error, and a container's 3, is an error");
+	check(alert_for_end(0, EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_FAILED,
+	    "a container that exits as a hostile VM would is an error: only "
+	    "a VMM names a hostile end");
+	check(alert_for_end(0, SIGNALED(SIGKILL)) == ALERT_END_KILLED &&
+	    alert_for_end(1, SIGNALED(SIGSEGV)) == ALERT_END_KILLED,
+	    "a signal is a kill");
+	check(alert_for_end(1, SIGNALED(SIGSYS)) == ALERT_END_FILTER &&
+	    alert_for_end(1, CORED(SIGSYS)) == ALERT_END_FILTER,
+	    "a VM's VMM killed by its filter (SIGSYS, core or not) is named");
+	check(alert_for_end(0, SIGNALED(SIGSYS)) == ALERT_END_KILLED,
+	    "a container's SIGSYS is a kill: only a VMM's filter is named");
+	check(alert_for_end(0, STOPPED(SIGSTOP)) == 0 &&
+	    alert_for_end(1, STOPPED(SIGSTOP)) == 0,
+	    "a stopped child is no end");
+	check(alert_for_end(0, CONTINUED) == 0 &&
+	    alert_for_end(1, CONTINUED) == 0,
+	    "a continued child is no end");
+}
+
+/* The next field of a markdown table row, trimmed; NULL at its end. */
+static char *
+field(char **p)
+{
+	char	*s, *e;
+
+	s = *p;
+	if (s == NULL || (e = strchr(s, '|')) == NULL)
+		return (NULL);
+	*e = '\0';
+	*p = e + 1;
+	while (*s == ' ')
+		s++;
+	while (e > s && e[-1] == ' ')
+		*--e = '\0';
+	return (s);
+}
+
+/* 1 when the doc's field is the C table's; else say so, and 0. */
+static int
+field_same(size_t row, const char *name, const char *doc, const char *c)
+{
+	if (strcmp(doc, c) == 0)
+		return (1);
+	printf("    row %zu, %s: the doc has \"%s\", the C table \"%s\"\n",
+	    row, name, doc, c);
+	return (0);
+}
+
+static void
+doc_legs(const char *path)
+{
+	const struct alert_words	*t;
+	FILE				*f;
+	char				 line[1024], want[16];
+	char				*p, *c, *w, *d, *l;
+	size_t				 n, i = 0;
+	int				 same = 1;
+
+	t = alert_table(&n);
+	if ((f = fopen(path, "r")) == NULL) {
+		check(0, "doc/running.md opens");
+		return;
+	}
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (strncmp(line, "| `#", 4) != 0)
+			continue;
+		line[strcspn(line, "\n")] = '\0';
+		p = line + 1;
+		c = field(&p);
+		w = field(&p);
+		d = field(&p);
+		l = field(&p);
+		if (i >= n || c == NULL || w == NULL || d == NULL ||
+		    l == NULL) {
+			printf("    row %zu: %s\n", i, i >= n ? "extra" :
+			    "malformed");
+			same = 0;
+			break;
+		}
+		(void)snprintf(want, sizeof(want), "`#%08X`",
+		    (unsigned)t[i].code);
+		same &= field_same(i, "code", c, want);
+		same &= field_same(i, "what", w, t[i].what);
+		same &= field_same(i, "todo", d, t[i].todo);
+		same &= field_same(i, "log", l, t[i].log);
+		i++;
+	}
+	(void)fclose(f);
+	if (same && i != n)
+		printf("    the doc has %zu rows, the C table %zu\n", i, n);
+	check(same && i == n, "doc/running.md's alert table is the C table");
+}
+
+int
+main(int argc, char *argv[])
+{
+	printf("dom0 alerts: the code table, the id, a session's end, "
+	    "the docs:\n");
+	table_legs();
+	defined_legs();
+	id_legs();
+	end_legs();
+	doc_legs(argc > 1 ? argv[1] : "../doc/running.md");
+	printf("--- %d/%d passed ---\n", tests - failures, tests);
+	return (failures > 0);
+}

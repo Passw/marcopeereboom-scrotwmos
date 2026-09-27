@@ -1,0 +1,97 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_ALERT_H_
+#define _SESSION_ALERT_H_
+
+/*
+ * The dom0's alerts (doc/open-questions.html #open-guru, #open-chan).  A
+ * code, #DSCCEEEE in the Amiga's layout: D the dead-end digit, 8 a dead
+ * end, 0 recoverable; S the subsystem, 1-F; CC the class, 01-FF; EEEE
+ * the error, 0001-FFFF.  None of S, CC and EEEE is 0, so no code is 0.
+ * An alert's id is its code and the object it is about,
+ * #DSCCEEEE.OOOOOOOO.  One table gives each code three lines: what
+ * happened, what to do, where the log is.  doc/running.md carries the
+ * same table; test_alert holds the two together.  The monitor will
+ * raise most of them (the async pair) and the compositor will show them
+ * (the band); nothing raises or shows one yet.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define ALERT_DEAD		0x80000000U
+#define ALERT_CODE(dead, sub, cls, err)					\
+	(((dead) ? ALERT_DEAD : 0U) | ((uint32_t)(sub) << 24) |		\
+	((uint32_t)(cls) << 16) | (uint32_t)(err))
+
+/* Subsystems. */
+#define ALERT_S_DISK		1	/* the monitor: the world's disks */
+#define ALERT_S_SESSION		2	/* the monitor: a session ended */
+#define ALERT_S_SPAWN		3	/* the compositor: a spawn refused */
+#define ALERT_S_ALERT		4	/* the alerts themselves */
+
+/* swmdata, the one dead end: nothing of the world can start. */
+#define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
+#define ALERT_SWMDATA_NONE	ALERT_CODE(1, ALERT_S_DISK, 1, 2)
+#define ALERT_SWMDATA_KEY	ALERT_CODE(1, ALERT_S_DISK, 1, 3)
+#define ALERT_SWMDATA_OPEN	ALERT_CODE(1, ALERT_S_DISK, 1, 4)
+/* Another fstab line the dom0 did not mount. */
+#define ALERT_DISK_LINE		ALERT_CODE(0, ALERT_S_DISK, 2, 1)
+/* A session's end: all recoverable. */
+#define ALERT_END_HOSTILE	ALERT_CODE(0, ALERT_S_SESSION, 1, 2)
+#define ALERT_END_CRASH		ALERT_CODE(0, ALERT_S_SESSION, 1, 3)
+#define ALERT_END_REBOOT	ALERT_CODE(0, ALERT_S_SESSION, 1, 4)
+#define ALERT_END_FILTER	ALERT_CODE(0, ALERT_S_SESSION, 1, 5)
+#define ALERT_END_FAILED	ALERT_CODE(0, ALERT_S_SESSION, 2, 1)
+#define ALERT_END_KILLED	ALERT_CODE(0, ALERT_S_SESSION, 2, 2)
+/* A spawn the compositor refused. */
+#define ALERT_SPAWN_NOSESSION	ALERT_CODE(0, ALERT_S_SPAWN, 1, 1)
+#define ALERT_SPAWN_NODAEMON	ALERT_CODE(0, ALERT_S_SPAWN, 1, 2)
+#define ALERT_SPAWN_DOM0	ALERT_CODE(0, ALERT_S_SPAWN, 1, 3)
+/* Alerts dropped on the way, by the monitor or the compositor. */
+#define ALERT_LOST		ALERT_CODE(0, ALERT_S_ALERT, 1, 1)
+
+struct alert_words {
+	uint32_t	 code;
+	const char	*what;		/* what happened */
+	const char	*todo;		/* what to do */
+	const char	*log;		/* where the log is */
+};
+
+/* "#DSCCEEEE.OOOOOOOO" and its NUL. */
+#define ALERT_ID_LEN		19
+
+/* The table, n entries, in code order. */
+const struct alert_words	*alert_table(size_t *n);
+/* A code's words; NULL for a code the table does not have, 0 included. */
+const struct alert_words	*alert_words(uint32_t code);
+/* 1 if the code is a dead end. */
+int				 alert_dead(uint32_t code);
+/* The code and its object as "#DSCCEEEE.OOOOOOOO" into id. */
+void				 alert_id(char id[ALERT_ID_LEN], uint32_t code,
+				    uint32_t object);
+/*
+ * The alert for a session's end, or 0, no code, for an end that raises
+ * none (exit 0, or not an end).  vm: the session is a VM, whose VMM
+ * names the guest's end in its exit code; only a VM's end can be
+ * hostile, since a container sets its own status.  A signal is a kill
+ * (ALERT_END_KILLED), but a VM's SIGSYS, its VMM's own filter's
+ * (ALERT_END_FILTER).  status as waitpid(2) gives it.
+ */
+uint32_t			 alert_for_end(int vm, int status);
+
+#endif

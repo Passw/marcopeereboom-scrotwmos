@@ -47,7 +47,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
+TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_alert $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
@@ -90,6 +90,10 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 KEYSYM =	../bin/swm-wl/keysym.c $(shell pkg-config --cflags --libs xkbcommon)
 $(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_safe_text.c ../lib/libswm/safe_text.c
+
+# The dom0's alert codes, against doc/running.md's table.
+$(B)/test_alert: test_alert.c ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c ../lib/libsession/alert.c
 
 $(B)/test_libswm: test_libswm.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
@@ -501,6 +505,11 @@ cover: | $(B)
 	$(COVER)/safe
 	gcov -n -b -c $(COVER)/safe-safe_text.gcda > $(COVER)/safe.txt 2>&1
 	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/alert test_alert.c \
+		../lib/libsession/alert.c
+	$(COVER)/alert ../doc/running.md
+	gcov -n -b -c $(COVER)/alert-alert.gcda > $(COVER)/alert.txt 2>&1
+	@$(call COVER_GATE,alert.c,$(COVER)/alert.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/chan test_mon_sync.c \
 		../lib/libsession/mon_sync.c ../lib/libsession/net_relay.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
@@ -655,6 +664,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running safe_text (the sanitiser) unit tests ==="
 	@$(B)/test_safe_text
+	@echo ""
+	@echo "=== Running the dom0 alert codes tests ==="
+	@$(B)/test_alert ../doc/running.md
 	@echo ""
 	@echo "=== Running conflex (config lexer) unit tests ==="
 	@$(B)/test_conflex
