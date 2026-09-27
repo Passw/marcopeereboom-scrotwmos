@@ -127,6 +127,13 @@ check-boot: swmtool scrotwmd kernel
 check-keys: libkeys
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-keys
 
+# The session launcher's tests alone, as root; the installer's alone.
+check-session: libsession libcompat
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-session
+
+check-installer: libswm libsession libcompat libkeys swmtool
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-installer
+
 check-stub: libkeys
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test payload
@@ -181,4 +188,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm stub media check-appliance check-keys check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm stub media check-appliance check-keys check-session check-installer check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

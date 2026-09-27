@@ -980,6 +980,22 @@ check-keys: $(B)/test_keys
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
 
+# The session launcher's tests alone, as root (its launch legs need it).
+check-session: $(B)/test_session
+	@echo "=== Running session unit tests as root ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
+
+# The installer's tests alone: the answer file, the wizard, the lay-down.
+check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release
+	@echo "=== Running answer-file parser tests ==="
+	@$(B)/test_answer
+	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
+	@sh test_plan_gen.sh
+	@echo "=== Running the appliance lay-down test ==="
+	@$(B)/test_appliance
+	@echo "=== Running the appliance's slot configs, as a release build ==="
+	@$(B)/test_appliance_release
+
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
 check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(BUILDDIR)/swmstub/swminstall.efi $(B)/qemu_console $(B)/mkkeys
@@ -1105,4 +1121,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: appliance-tools check-keys swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
