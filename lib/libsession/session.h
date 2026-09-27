@@ -246,8 +246,9 @@ session_image_path_valid(const char *path)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
 #define SESSION_ARGV_MAX	26
 #define SESSION_ARGBUF_MAX	128
-/* Descriptors the exec'd program keeps: the bus, VM files, share, NIC. */
-#define SESSION_KEEP_MAX	6
+/* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
+ * and the trunk's uplink. */
+#define SESSION_KEEP_MAX	7
 
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
@@ -368,6 +369,8 @@ struct session_config {
 	int			 net_port;	/* switch: the switch end;
 						 * trunk: the monitor's end */
 	uint32_t		 net_tag;	/* switch: the port's tag */
+	int			 net_uplink;	/* trunk: the uplink (-L), the
+						 * monitor's copy; 0 none */
 	char			 net_ip[64];	/* a VM NIC: kernel ip= value */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */

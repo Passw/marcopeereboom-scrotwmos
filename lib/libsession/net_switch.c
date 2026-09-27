@@ -520,15 +520,14 @@ net_switch_poll(struct net_switch *sw, struct pollfd *pfd, int up_ready,
 	return ((int)((soonest + NS_MS - 1) / NS_MS));
 }
 
-/* A client frame that already carries a VLAN tag: a stacking attempt. */
-static int
-vlan_tagged(const struct iovec *dst, int dstcnt)
+/* Whether the ethertype at off in v is a VLAN tag's (net_switch.h). */
+int
+net_frame_tagged(const struct iovec *v, int cnt, uint64_t off)
 {
 	uint8_t		et[2];
 	uint16_t	type;
 
-	/* The client's ethertype sits after the gap, at 16 and 17. */
-	iov_out(dst, dstcnt, HDR_LEN, et, sizeof(et));
+	iov_out(v, cnt, off, et, sizeof(et));
 	type = (uint16_t)(et[0] << 8 | et[1]);
 	return (type == ETH_P_8021Q || type == ETH_P_8021AD ||
 	    type == ETH_P_QINQ1);
@@ -576,8 +575,10 @@ up_slot(struct net_switch_port *p, struct pollfd *pfd, struct iovec *iov,
 		return (0);
 	}
 	p->tokens -= n < NET_SWITCH_CHARGE_MIN ? NET_SWITCH_CHARGE_MIN : n;
+	/* A client frame that already carries a tag -- its ethertype after the
+	 * gap, at 16 and 17 -- is a stacking attempt. */
 	if (n < ETH_HLEN || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
-	    vlan_tagged(dst, dstcnt)) {
+	    net_frame_tagged(dst, dstcnt, HDR_LEN)) {
 		p->st.up_bad++;
 		pfd->revents = 0;
 		return (0);

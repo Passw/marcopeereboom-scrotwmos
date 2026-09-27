@@ -17,6 +17,10 @@
 #ifndef _SESSION_PRIVSEP_H_
 #define _SESSION_PRIVSEP_H_
 
+#include <sys/types.h>		/* dev_t, ino_t */
+
+#include <net/if.h>		/* IFNAMSIZ */
+
 /*
  * privsep — privilege separation for the compositor.
  *
@@ -95,6 +99,18 @@ extern int	privsep_boot_log;
  * Set before privsep_init(), like privsep_allow_hotplug.  Fail closed.
  */
 extern int	privsep_dhcp;
+
+/*
+ * net_uplink in the config: the link the net VM's trunk takes as its
+ * uplink (net_uplink.h), "" for none, and the config file it was read
+ * from, its device and inode then.  Set before privsep_init() in both
+ * builds, from the file given with -f (or dom0.conf) alone; the monitor
+ * decides after its fork (net_uplink_allowed).  Fail closed.
+ */
+extern char		privsep_uplink[IFNAMSIZ];
+extern const char	*privsep_uplink_conf;
+extern dev_t		privsep_uplink_dev;	/* that file, as it was read */
+extern ino_t		privsep_uplink_ino;
 
 /*
  * Fork and set up privilege separation.

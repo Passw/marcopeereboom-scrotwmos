@@ -15,6 +15,7 @@
  */
 
 #include "net_nat.h"
+#include "net_nl.h"
 #include "net_tap.h"
 
 #include <sys/socket.h>
@@ -27,7 +28,6 @@
 #include <linux/netfilter/nf_conntrack_common.h>	/* NF_CT_STATE_BIT */
 
 #include <errno.h>
-#include <poll.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -57,132 +57,24 @@
 #define LAN169_NET	0xA9FE0000U	/* 169.254.0.0/16 link-local/metadata */
 #define LAN169_MASK	0xFFFF0000U
 
-#define NLBUF_MAX	8192		/* the whole batch is well under this */
 #define SRCNAT_PRIO	100		/* NF_IP_PRI_NAT_SRC */
 #define FILTER_PRIO	0		/* NF_IP_PRI_FILTER */
-#define NAT_ACK_READS	16		/* far more reads than the acks need */
 
 /*
- * A message under construction: a byte buffer, the running length, and
- * the offset of the nlmsghdr being built so its length can be patched
- * when the message is finished.  "over" latches once anything would not
- * fit, so a builder never writes past the buffer and the overflow is
- * caught once at the end rather than checked at every append.
+ * Start an nftables message: its nlmsghdr and nfgenmsg (net_nl.h builds
+ * the rest).
  */
-struct nlbuf {
-	uint8_t		buf[NLBUF_MAX];
-	size_t		len;
-	size_t		msg;		/* current nlmsghdr offset */
-	int		over;
-};
-
-/* Reserve n aligned bytes; NULL if they will not fit. */
-static void *
-nl_put(struct nlbuf *b, size_t n)
-{
-	size_t	pad = NLMSG_ALIGN(n);
-	void	*p;
-
-	if (b->over || pad < n || b->len + pad > sizeof(b->buf)) {
-		b->over = 1;
-		return (NULL);
-	}
-	p = b->buf + b->len;
-	memset(p, 0, pad);
-	b->len += pad;
-	return (p);
-}
-
-/* Start a netlink message; its length is patched by nl_msg_end(). */
 static void
-nl_msg(struct nlbuf *b, uint16_t type, uint16_t flags, uint32_t seq,
+nat_msg(struct nlbuf *b, uint16_t type, uint16_t flags, uint32_t seq,
     uint8_t family, uint16_t res_id)
 {
-	struct nlmsghdr	*nlh;
-	struct nfgenmsg	*nfg;
+	struct nfgenmsg	nfg;
 
-	b->msg = b->len;
-	nlh = nl_put(b, sizeof(*nlh));
-	if (nlh != NULL) {
-		nlh->nlmsg_type = type;
-		nlh->nlmsg_flags = flags;
-		nlh->nlmsg_seq = seq;
-	}
-	nfg = nl_put(b, sizeof(*nfg));
-	if (nfg != NULL) {
-		nfg->nfgen_family = family;
-		nfg->version = NFNETLINK_V0;
-		nfg->res_id = htons(res_id);
-	}
-}
-
-static void
-nl_msg_end(struct nlbuf *b)
-{
-	struct nlmsghdr	*nlh;
-
-	if (b->over)
-		return;
-	nlh = (struct nlmsghdr *)(b->buf + b->msg);
-	nlh->nlmsg_len = (uint32_t)(b->len - b->msg);
-}
-
-/* Append one attribute with a raw payload. */
-static void
-nl_attr(struct nlbuf *b, uint16_t type, const void *data, uint16_t dlen)
-{
-	struct nlattr	*a;
-	void		*p;
-
-	a = nl_put(b, NLA_HDRLEN);
-	if (a != NULL) {
-		a->nla_type = type;
-		a->nla_len = (uint16_t)(NLA_HDRLEN + dlen);
-	}
-	p = nl_put(b, dlen);
-	if (p != NULL)
-		memcpy(p, data, dlen);
-}
-
-static void
-nl_attr_str(struct nlbuf *b, uint16_t type, const char *s)
-{
-	nl_attr(b, type, s, (uint16_t)(strlen(s) + 1));
-}
-
-static void
-nl_attr_be32(struct nlbuf *b, uint16_t type, uint32_t v)
-{
-	uint32_t	n = htonl(v);
-
-	nl_attr(b, type, &n, sizeof(n));
-}
-
-/*
- * Open a nested attribute; returns its header offset for nl_nest_end().
- * The nest flag is what the kernel's nftables parser expects.
- */
-static size_t
-nl_nest(struct nlbuf *b, uint16_t type)
-{
-	struct nlattr	*a;
-	size_t		 off = b->len;
-
-	a = nl_put(b, NLA_HDRLEN);
-	if (a != NULL)
-		a->nla_type = (uint16_t)(type | NLA_F_NESTED);
-	return (off);
-}
-
-static void
-nl_nest_end(struct nlbuf *b, size_t off)
-{
-	struct nlattr	*a;
-
-	if (b->over)
-		return;
-	a = (struct nlattr *)(b->buf + off);
-	a->nla_len = (uint16_t)(b->len - off);
+	memset(&nfg, 0, sizeof(nfg));
+	nfg.nfgen_family = family;
+	nfg.version = NFNETLINK_V0;
+	nfg.res_id = htons(res_id);
+	nl_msg(b, type, flags, seq, &nfg, sizeof(nfg));
 }
 
 /* One expression: a NFTA_LIST_ELEM wrapping its name and its data nest. */
@@ -347,7 +239,7 @@ expr_drop(struct nlbuf *b)
 static void
 nat_table(struct nlbuf *b, uint16_t req, uint32_t seq)
 {
-	nl_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWTABLE,
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWTABLE,
 	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
 	nl_attr_str(b, NFTA_TABLE_NAME, NAT_TABLE);
 	nl_msg_end(b);
@@ -360,7 +252,7 @@ nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
 {
 	size_t	h;
 
-	nl_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN,
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN,
 	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
 	nl_attr_str(b, NFTA_CHAIN_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_CHAIN_NAME, name);
@@ -376,7 +268,7 @@ nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
 static void
 nat_flush(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
 {
-	nl_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELRULE, req, seq,
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELRULE, req, seq,
 	    NFPROTO_IPV4, 0);
 	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
@@ -396,7 +288,7 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 {
 	size_t	exprs;
 
-	nl_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
 	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
 	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
@@ -416,62 +308,23 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 }
 
 /*
- * Close the batch, send it, and collect the `want` acks: each acked
- * message answers with an NLMSG_ERROR, zero an ack, negative a failure
- * the whole transaction fails on.  The per-poll timeout and the read cap
- * both keep it from blocking or spinning for ever, though the only peer is
- * the kernel.  0 when every message was acked.
+ * Close the batch, send it, and collect the `want` acks (nl_talk): a
+ * failure of any message fails the whole transaction.  0 when every
+ * message was acked.
  */
 static int
 nat_commit(struct nlbuf *b, uint32_t seq, int want)
 {
-	uint8_t		rbuf[4096];
-	int		fd, acked = 0, rv = -1, spins;
+	int	fd, rv;
 
 	/* Batch end: commit the transaction. */
-	nl_msg(b, NFNL_MSG_BATCH_END, NLM_F_REQUEST, seq, AF_UNSPEC,
+	nat_msg(b, NFNL_MSG_BATCH_END, NLM_F_REQUEST, seq, AF_UNSPEC,
 	    NFNL_SUBSYS_NFTABLES);
 	nl_msg_end(b);
-
-	if (b->over)
-		return (-1);
-
 	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
 	if (fd == -1)
 		return (-1);
-	if (send(fd, b->buf, b->len, 0) != (ssize_t)b->len)
-		goto out;
-
-	for (spins = 0; spins < NAT_ACK_READS; spins++) {
-		struct nlmsghdr	*nlh;
-		struct nlmsgerr	*nlerr;
-		struct pollfd	 pfd;
-		ssize_t		 n;
-		int		 len;
-
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		if (poll(&pfd, 1, 5000) <= 0)
-			goto out;
-		n = recv(fd, rbuf, sizeof(rbuf), 0);
-		if (n <= 0)
-			goto out;
-		len = (int)n;
-		for (nlh = (struct nlmsghdr *)rbuf; NLMSG_OK(nlh, len);
-		    nlh = NLMSG_NEXT(nlh, len)) {
-			if (nlh->nlmsg_type != NLMSG_ERROR)
-				continue;
-			nlerr = NLMSG_DATA(nlh);
-			if (nlerr->error != 0)
-				goto out;	/* kernel refused a message */
-			if (++acked >= want) {
-				rv = 0;
-				goto out;
-			}
-		}
-	}
-out:
+	rv = nl_talk(fd, b, want);
 	(void)close(fd);
 	return (rv);
 }
@@ -481,7 +334,7 @@ static void
 nat_begin(struct nlbuf *b, uint32_t seq)
 {
 	memset(b, 0, sizeof(*b));
-	nl_msg(b, NFNL_MSG_BATCH_BEGIN, NLM_F_REQUEST, seq, AF_UNSPEC,
+	nat_msg(b, NFNL_MSG_BATCH_BEGIN, NLM_F_REQUEST, seq, AF_UNSPEC,
 	    NFNL_SUBSYS_NFTABLES);
 	nl_msg_end(b);
 }
@@ -562,7 +415,7 @@ uplink_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 {
 	size_t	exprs;
 
-	nl_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
 	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
 	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);

@@ -308,3 +308,72 @@ net_tap_close(struct net_tap *nt)
 		(void)close(nt->fd);
 	nt->fd = -1;
 }
+
+/*
+ * Read a small sysfs file of the named NIC, or (buf NULL) test that the
+ * entry exists (net_tap.h).  -1 when absent.
+ */
+int
+net_if_attr(const char *name, const char *leaf, char *buf, size_t len)
+{
+	char	path[IFNAMSIZ + 64];
+	ssize_t	n;
+	int	fd, r;
+
+	r = snprintf(path, sizeof(path), "/sys/class/net/%s/%s", name, leaf);
+	if (r < 0 || (size_t)r >= sizeof(path))
+		return (-1);
+	if (buf == NULL)
+		return (access(path, F_OK));
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	n = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (n < 0)
+		return (-1);
+	buf[n] = '\0';
+	return (0);
+}
+
+/*
+ * A wired, physical Ethernet NIC: ARPHRD_ETHER, a device behind it (not
+ * a veth, a bridge or a tap), and no wireless side (net_tap.h).
+ */
+int
+net_if_wired(const char *name)
+{
+	char	buf[16];
+
+	if (name[0] == '\0' || name[0] == '.' || strchr(name, '/') != NULL ||
+	    strlen(name) >= IFNAMSIZ)
+		return (0);
+	if (net_if_attr(name, "type", buf, sizeof(buf)) != 0 ||
+	    strcmp(buf, "1\n") != 0)
+		return (0);
+	if (net_if_attr(name, "device", NULL, 0) != 0 ||
+	    net_if_attr(name, "phy80211", NULL, 0) == 0 ||
+	    net_if_attr(name, "wireless", NULL, 0) == 0)
+		return (0);
+	return (1);
+}
+
+/*
+ * IPv6 off, then up (net_tap.h).  No IPv6 on an uplink: bringing it up
+ * would take a link-local address and a route from any router
+ * advertisement, past every check of a lease.  The taps get the same
+ * (net_tap_open).  Fail closed; a kernel with no IPv6 has nothing to turn
+ * off.  -1 on failure, errno set.
+ */
+int
+net_if_up_nov6(const char *name)
+{
+	int	s, rc;
+
+	if (net_if_sysctl("ipv6", name, "disable_ipv6", "1\n", 1) != 0)
+		return (-1);
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
+		return (-1);
+	rc = net_if_up(s, name);
+	(void)close(s);
+	return (rc);
+}

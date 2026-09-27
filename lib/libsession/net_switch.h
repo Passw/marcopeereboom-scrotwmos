@@ -166,6 +166,12 @@
 #define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
 #define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */
 #define NET_SWITCH_MACS		(2 * ETH_ALEN)	/* the tag goes after */
+/*
+ * The trunk's MAC, the net VM's side of every port: its VMM gives it
+ * (vnet_mac_plan), and the net VM's PID 1 knows the trunk by it from its
+ * other device, the uplink, whatever the kernel named each.
+ */
+#define NET_TRUNK_MAC		{ 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }
 #define NET_SWITCH_TAGLEN	4	/* TPID 0x8100, then the TCI */
 #define NET_SWITCH_TRUNK_MAX	(ETH_FRAME_LEN + NET_SWITCH_TAGLEN)
 #define NET_SWITCH_CHARGE_MIN	64	/* bytes any frame costs, dropped too */
@@ -236,6 +242,14 @@ int	net_switch_pair(int sv[2]);
 #define NET_RIGHTS_OFF_1	2	/* sv[1] takes none */
 #define NET_RIGHTS_OFF_BOTH	3
 int	net_rights_pair(int type, int off, int sv[2]);
+
+/*
+ * Whether the ethertype at off in v -- wherever the segments cut it -- is
+ * a VLAN tag's: 802.1Q, 802.1ad or 0x9100.  The switch refuses a client
+ * frame so tagged (a stacking attempt), and the net VM's uplink one it
+ * sends (an untagged LAN).  1 or 0.
+ */
+int	net_frame_tagged(const struct iovec *v, int cnt, uint64_t off);
 
 /* Every slot free, no tag known. */
 void	net_switch_init(struct net_switch *sw);

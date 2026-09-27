@@ -2137,6 +2137,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
 		keep[n++] = cfg->net_fd;	/* tap, client end, trunk ctl */
+	if (cfg->net == SESSION_NET_TRUNK && cfg->net_uplink > 0)
+		keep[n++] = cfg->net_uplink;	/* the net VM's uplink */
 	return (n);
 }
 
@@ -2175,7 +2177,8 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * At most twenty-six: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
  * group (-s -g), a NIC and its ip= (-n -N), a VM's RAM (-m), a VM's user
- * (-u), and the NULL end.
+ * (-u), and the NULL end.  The trunk's uplink (-L) comes only where -s,
+ * -g, -N and -u never do.
  */
 _Static_assert(SESSION_ARGV_MAX >= 26, "the bus argv fits");
 
@@ -2240,6 +2243,13 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			argv[ac++] = (char *)"-N";
 			argv[ac++] = (char *)cfg->net_ip;
 		}
+	}
+	/* The net VM's uplink, a packet socket in a netns of its own. */
+	if (cfg->net == SESSION_NET_TRUNK && cfg->net_uplink > 0) {
+		argv[ac++] = (char *)"-L";
+		if ((argv[ac++] = argnum(cfg->net_uplink, buf, len,
+		    &off)) == NULL)
+			return (-1);
 	}
 	/* Guest RAM, when the session names it; else the VMM's default. */
 	if (cfg->kind == SESSION_KIND_VM && cfg->vm_ram != 0) {

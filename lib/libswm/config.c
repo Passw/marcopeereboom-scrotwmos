@@ -680,6 +680,7 @@ enum {
 	SWM_S_ALLOW_HOTPLUG,
 	SWM_S_BOOT_LOG,
 	SWM_S_DHCP,
+	SWM_S_NET_UPLINK,
 	SWM_S_BAR_ACTION,
 	SWM_S_BAR_ACTION_EXPAND,
 	SWM_S_BAR_AT_BOTTOM,
@@ -795,6 +796,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	case SWM_S_DHCP:
 		dom0_dhcp = (conf_atoi(value, 0) != 0);
 		break;
+	case SWM_S_NET_UPLINK:
+		break;	/* the monitor's, read before the fork (privsep.h) */
 	case SWM_S_BAR_ACTION:
 		free(bar_argv[0]);
 		bar_argv[0] = expand_tilde(value);
@@ -1588,6 +1591,7 @@ struct config_option configopt[] = {
 	{ "allow_hotplug",			setconfvalue,		SWM_S_ALLOW_HOTPLUG },
 	{ "boot_log",				setconfvalue,		SWM_S_BOOT_LOG },
 	{ "dhcp",				setconfvalue,		SWM_S_DHCP },
+	{ "net_uplink",				setconfvalue,		SWM_S_NET_UPLINK },
 	{ "autorun",				setautorun,		0 },
 	{ "bar_action",				setconfvalue,		SWM_S_BAR_ACTION },
 	{ "bar_action_expand",			setconfvalue,		SWM_S_BAR_ACTION_EXPAND },

@@ -41,6 +41,7 @@
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/net_uplink.h"
 #include "lib/libkeys/keys.h"
 
 #include <err.h>
@@ -152,6 +153,12 @@ static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
 /* dhcp in dom0.conf; see privsep.h.  Default 0. */
 int				privsep_dhcp;
 
+/* net_uplink in the config; see privsep.h.  "" for none. */
+char				privsep_uplink[IFNAMSIZ];
+const char			*privsep_uplink_conf;
+dev_t				privsep_uplink_dev;
+ino_t				privsep_uplink_ino;
+
 /*
  * The dom0's DHCP engine (monitor_dhcp_tick).  File scope: reap_sessions
  * reaps the engine too, and says how it ended.
@@ -176,6 +183,7 @@ static int			monitor_trunk_off;
 static uid_t			monitor_trunk_owner;	/* the operator */
 static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
+static int			monitor_uplink = -1;	/* net_uplink.h */
 
 static void	monitor_trunk_kill(const char *why);
 
@@ -2044,6 +2052,56 @@ monitor_trunk_find(void)
 	    "and only root or the operator can change (last: %s)", root, bad);
 }
 
+/*
+ * The net VM's uplink (net_uplink.h), once, when the config names a link
+ * the monitor may take (net_uplink_allowed).  After the compositor's
+ * fork, so the compositor never holds it.  The monitor keeps the socket
+ * for every trunk it starts.  No uplink: said, and the trunk runs
+ * without one.
+ */
+static void
+monitor_uplink_open(void)
+{
+	struct net_uplink_from	f;
+	char			why[256];
+
+	if (privsep_uplink[0] == '\0')
+		return;
+	memset(&f, 0, sizeof(f));
+	f.conf = privsep_uplink_conf;
+	f.dev = privsep_uplink_dev;
+	f.ino = privsep_uplink_ino;
+	f.operator = monitor_trunk_owner;
+	f.pid1 = getpid() == 1;
+	f.dhcp = privsep_dhcp && f.pid1;
+	f.trunk = monitor_trunk_vmm[0] != '\0';
+	if (net_uplink_allowed(&f, why, sizeof(why)) != 0)
+		warnx("monitor: net_uplink %s: %s", privsep_uplink, why);
+	else if ((monitor_uplink = net_uplink_open(privsep_uplink, why,
+	    sizeof(why))) == -1)
+		warnx("monitor: no uplink: %s", why);
+	else
+		warnx("monitor: uplink %s, in a netns of its own",
+		    privsep_uplink);
+}
+
+/*
+ * The uplink for the next trunk: the monitor's copy, while it is bound to
+ * its link.  A link that went away unbound it for good (net_uplink_bound):
+ * it is dropped, said, and the trunks run without one.  0 for none.
+ */
+static int
+monitor_uplink_take(void)
+{
+	if (monitor_uplink != -1 && !net_uplink_bound(monitor_uplink)) {
+		warnx("monitor: uplink %s is gone; the trunk runs without one",
+		    privsep_uplink);
+		(void)close(monitor_uplink);
+		monitor_uplink = -1;
+	}
+	return (monitor_uplink > 0 ? monitor_uplink : 0);
+}
+
 /* Kill the trunk by its pid; it is sent nothing until the reap. */
 static void
 monitor_trunk_kill(const char *why)
@@ -2164,6 +2222,7 @@ monitor_trunk_tick(void)
 			warnx("trunk: %s", errbuf);
 			session_vm_files_close(&cfg);
 		} else {
+			cfg.net_uplink = monitor_uplink_take();
 			pid = monitor_launch(&cfg);
 			ctl = cfg.net_port;	/* the monitor's control end */
 			cfg.net_port = 0;
@@ -2229,7 +2288,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	 * empty before any session can bind it.
 	 */
 	monitor_dhcp_on = privsep_dhcp && getpid() == 1 &&
-	    net_dhcp_init(&monitor_dhcp, NET_DHCP_RESOLV) == 0;
+	    net_dhcp_init(&monitor_dhcp, NET_DHCP_RESOLV, "monitor") == 0;
 	if (privsep_dhcp && getpid() == 1 && !monitor_dhcp_on)
 		warnx("monitor: dhcp = 1, but no DHCP client in this build or "
 		    "no resolver file: no address");
@@ -2244,6 +2303,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk.chan = chan_fd;
 	monitor_trunk_find();
+	monitor_uplink_open();
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
 	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
 	monitor_stderr_sock = fstat(STDERR_FILENO, &st) == 0 &&

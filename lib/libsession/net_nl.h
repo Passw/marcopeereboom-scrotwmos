@@ -1,0 +1,73 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _NET_NL_H_
+#define _NET_NL_H_
+
+/*
+ * net_nl -- netlink messages built in a buffer and sent to the kernel,
+ * no library: nftables' batches (net_nat.c) and the uplink's move to a
+ * netns of its own (net_uplink.c).
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define NLBUF_MAX	8192		/* a batch is well under this */
+
+/*
+ * A message under construction: a byte buffer, the running length, and
+ * the offset of the nlmsghdr being built so its length can be patched
+ * when the message is finished.  "over" latches once anything would not
+ * fit, so a builder never writes past the buffer and the overflow is
+ * caught once at the end rather than checked at every append.
+ */
+struct nlbuf {
+	uint8_t		buf[NLBUF_MAX];
+	size_t		len;
+	size_t		msg;		/* current nlmsghdr offset */
+	int		over;
+};
+
+/* Reserve n aligned bytes, zeroed; NULL, and over latched, if they will
+ * not fit. */
+void	*nl_put(struct nlbuf *b, size_t n);
+/*
+ * Start a message: its nlmsghdr, then hlen bytes of the family's own
+ * header (an nfgenmsg, an ifinfomsg).  nl_msg_end patches its length.
+ */
+void	 nl_msg(struct nlbuf *b, uint16_t type, uint16_t flags, uint32_t seq,
+	    const void *hdr, size_t hlen);
+void	 nl_msg_end(struct nlbuf *b);
+/* One attribute with a raw payload; a string with its NUL; a u32 in
+ * network order. */
+void	 nl_attr(struct nlbuf *b, uint16_t type, const void *data,
+	    uint16_t dlen);
+void	 nl_attr_str(struct nlbuf *b, uint16_t type, const char *s);
+void	 nl_attr_be32(struct nlbuf *b, uint16_t type, uint32_t v);
+/* A nested attribute: its offset from nl_nest, closed by nl_nest_end. */
+size_t	 nl_nest(struct nlbuf *b, uint16_t type);
+void	 nl_nest_end(struct nlbuf *b, size_t off);
+/*
+ * Send the buffer on fd, a netlink socket, and collect want acks: each
+ * acked message answers with an NLMSG_ERROR, zero an ack, negative a
+ * failure.  Bounded: a poll of 5 s a read and a fixed number of reads.
+ * 0 when every message was acked; -1 otherwise, errno the kernel's
+ * refusal when there was one.
+ */
+int	 nl_talk(int fd, const struct nlbuf *b, int want);
+
+#endif

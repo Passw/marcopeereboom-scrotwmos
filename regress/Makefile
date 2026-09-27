@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -150,6 +150,9 @@ $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+$(B)/test_net_uplink: test_net_uplink.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_uplink.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # The switch core built in from source, as its one caller (the VMM)
 # will build it, trapping on undefined behavior: aarch64 divides by zero
@@ -256,8 +259,8 @@ $(B)/test_vblk: test_vblk.c ../vmm/virtio_blk.c ../vmm/virtqueue.c ../vmm/vmm.h 
 $(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
 
-$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c
+$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c
@@ -633,6 +636,9 @@ check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TEST
 	@echo "=== Running net nat tests (live rule needs root) ==="
 	@$(B)/test_net_nat
 	@echo ""
+	@echo "=== Running net uplink tests (namespaces of its own) ==="
+	@$(B)/test_net_uplink
+	@echo ""
 	@echo "=== Running net switch tests (socketpairs, no root) ==="
 	@$(B)/test_net_switch
 	@echo ""
@@ -916,6 +922,7 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo ""
 	@echo "=== Running net nat tests as root (the live rule) ==="
 	@sudo -n $(B)/test_net_nat
+	@sudo -n $(B)/test_net_uplink
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
 	@sudo -n sh test_net_isolation.sh $(B)

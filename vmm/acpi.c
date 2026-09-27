@@ -58,6 +58,8 @@ _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the share window");
 _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the net window");
+_Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= 0x100000000ULL,
+    "Memory32Fixed cannot name the uplink window");
 _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the balloon window");
 
@@ -465,6 +467,9 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs)
 	if (devs & ACPI_DEV_NET)
 		device(&a, 4, (uint32_t)VNET_MMIO_BASE,
 		    (uint32_t)VNET_MMIO_SIZE, VNET_IRQ);
+	if (devs & ACPI_DEV_UPLINK)
+		device(&a, 5, (uint32_t)VUPL_MMIO_BASE,
+		    (uint32_t)VUPL_MMIO_SIZE, VUPL_IRQ);
 	close_pkg(&a, pkg);
 	/* Past the buffer means the device set outgrew the block. */
 	if (a.overflow)

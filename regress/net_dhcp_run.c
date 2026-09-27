@@ -107,7 +107,7 @@ main(int argc, char *argv[])
 	if (argc != 4)
 		errx(2, "usage: net_dhcp_run IFNAME|- RESOLV SECONDS");
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (net_dhcp_init(&nd, argv[2]) != 0)
+	if (net_dhcp_init(&nd, argv[2], "monitor") != 0)
 		errx(1, "init");
 	if (net_dhcp_start(&nd, strcmp(argv[1], "-") == 0 ? NULL : argv[1],
 	    0) != 0) {

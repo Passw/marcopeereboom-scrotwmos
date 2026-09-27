@@ -9154,6 +9154,58 @@ capture_diagnostics(void)
 		(void)close(fd);
 }
 
+/*
+ * Read one key from the config BEFORE privsep_init(), for the root
+ * monitor: its value, the first word after '=', into val (len bytes);
+ * the last assignment wins, and one too long for val is none -- never
+ * cut to another.  1 when the key is there, with the file read in *st
+ * unless st is NULL; 0 when not, or the file cannot be read.  The full
+ * config is parsed later, in the compositor child, after the fork.  A
+ * deliberately tiny scan -- one key -- not a second parse of the file.
+ */
+static int
+conf_early(const char *key, char *val, size_t len, struct stat *st)
+{
+	FILE	*fp;
+	char	 line[512];
+	size_t	 klen = strlen(key), n;
+	int	 found = 0;
+
+	if (conf_file == NULL || (fp = fopen(conf_file, "re")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		char	*p = line, *eq, *v;
+
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p == '#' || strncmp(p, key, klen) != 0)
+			continue;
+		p += klen;
+		if (*p != ' ' && *p != '\t' && *p != '=')
+			continue;	/* a longer key that starts alike */
+		if ((eq = strchr(p, '=')) == NULL)
+			continue;
+		v = eq + 1;
+		while (*v == ' ' || *v == '\t')
+			v++;
+		n = strcspn(v, " \t\r\n#");
+		if (n >= len) {
+			warnx("%s: %s: the value is too long; none taken",
+			    conf_file, key);
+			val[0] = '\0';
+			found = 0;
+			continue;
+		}
+		memcpy(val, v, n);
+		val[n] = '\0';
+		found = 1;
+	}
+	if (found && st != NULL && fstat(fileno(fp), st) != 0)
+		found = 0;
+	(void)fclose(fp);
+	return (found);
+}
+
 #ifdef SWM_DOM0
 /*
  * dom0 appliance PID 1 (initramfs-as-OS): swm-wl is /init.  Before privsep
@@ -9312,42 +9364,16 @@ dom0_pid1_bringup(void)
 }
 
 /*
- * Read one boolean key from the config, BEFORE privsep_init(), for the root
- * monitor: allow_hotplug (whether to run the uevent relay -- only it has
- * CAP_NET_ADMIN), boot_log and dhcp.  The full config is parsed later, in the
- * compositor child, after the fork.  A deliberately tiny scan -- one key --
- * not a second parse of the whole file.  Fail closed: any open/parse trouble
- * leaves the key off.
+ * One boolean key, early (conf_early), for the root monitor: allow_hotplug
+ * (whether to run the uevent relay -- only it has CAP_NET_ADMIN), boot_log
+ * and dhcp.  Fail closed: any open/parse trouble leaves the key off.
  */
 static int
 dom0_conf_early_bool(const char *key)
 {
-	FILE	*fp;
-	char	 line[512];
-	size_t	 klen = strlen(key);
-	int	 on = 0;
+	char	v[32];
 
-	if (conf_file == NULL || (fp = fopen(conf_file, "r")) == NULL)
-		return (0);
-	while (fgets(line, sizeof(line), fp) != NULL) {
-		char	*p = line, *eq, *v;
-
-		while (*p == ' ' || *p == '\t')
-			p++;
-		if (*p == '#' || strncmp(p, key, klen) != 0)
-			continue;
-		p += klen;
-		if (*p != ' ' && *p != '\t' && *p != '=')
-			continue;		/* a longer key that starts alike */
-		if ((eq = strchr(p, '=')) == NULL)
-			continue;
-		v = eq + 1;
-		while (*v == ' ' || *v == '\t')
-			v++;
-		on = (atoi(v) != 0);		/* last assignment wins */
-	}
-	(void)fclose(fp);
-	return (on);
+	return (conf_early(key, v, sizeof(v), NULL) && atoi(v) != 0);
 }
 #endif /* SWM_DOM0 */
 
@@ -9357,6 +9383,7 @@ int
 main(int argc, char **argv)
 {
 	struct wlr_compositor	*compositor;
+	struct stat		 upst;
 	const char		*socket;
 	int			 ch, drm_fd;
 
@@ -9474,6 +9501,14 @@ main(int argc, char **argv)
 		}
 	}
 #endif
+
+	/* The net VM's uplink, both builds: the monitor decides (privsep.h). */
+	if (conf_early("net_uplink", privsep_uplink, sizeof(privsep_uplink),
+	    &upst)) {
+		privsep_uplink_conf = conf_file;
+		privsep_uplink_dev = upst.st_dev;
+		privsep_uplink_ino = upst.st_ino;
+	}
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.

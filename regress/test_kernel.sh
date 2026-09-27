@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and sixty over swm-vmm; the qemu boot leg (hello plus
+# verifier) and sixty-one over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
 # in where swm-vmm cannot run.
-PLAN=$((67 + (1 - VMM_OK) * 3))
+PLAN=$((68 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -393,6 +393,16 @@ else
 			fail "swm-vmm refused -N $_a for the wrong reason"
 		fi
 	done
+	# The uplink (-L) is the net VM's alone (test_vnet: its socket).
+	if timeout 30 "$VMM" -L 9 -d "$OUT" -t 1 9< /dev/null < /dev/null \
+	    > "$WORK/vmm-L.log" 2>&1; then
+		fail "swm-vmm accepted -L without -T"
+	elif grep -q -- '-L needs -T' "$WORK/vmm-L.log"; then
+		pass "swm-vmm refuses -L without -T"
+	else
+		tail -2 "$WORK/vmm-L.log" | sed 's/^/    /'
+		fail "swm-vmm refused -L without -T for the wrong reason"
+	fi
 	# A bus the trunk takes is one that takes no descriptor: a
 	# socket that would is refused, before the guest exists.
 	if [ ! -x "$WIRETEST" ]; then

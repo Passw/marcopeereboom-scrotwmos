@@ -216,6 +216,15 @@ int	vm_stopping(void);
 #define VNET_IRQ	9
 #define VNET_QUEUE_MAX	256
 /*
+ * The net VM's uplink (-L): a second net device, the page after the
+ * first, the next line.  The same device, its backend a raw packet socket
+ * on a link the monitor moved into a netns of its own.  Present only on
+ * the net VM, and only when the monitor was given a link.
+ */
+#define VUPL_MMIO_BASE	0xd0005000ULL
+#define VUPL_MMIO_SIZE	VNET_MMIO_SIZE
+#define VUPL_IRQ	10
+/*
  * The largest frame, both ways: 1500 MTU + 14 ethernet + 4 VLAN, which is
  * GOOD_PACKET_LEN, the room a Linux guest posts behind the header.  The
  * smallest rx buffer the device reads into is the one the virtio spec
@@ -241,8 +250,10 @@ _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= VBAL_MMIO_BASE,
     "the share window overlaps the balloon's");
 _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= VNET_MMIO_BASE,
     "the balloon window overlaps the net device");
-_Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VMM_FB_BASE,
-    "the net window overlaps the framebuffer");
+_Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VUPL_MMIO_BASE,
+    "the net window overlaps the uplink's");
+_Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= VMM_FB_BASE,
+    "the uplink window overlaps the framebuffer");
 _Static_assert(VMM_FB_BASE >= (1ULL << 32),
     "the framebuffer belongs above 4 GiB, clear of the hole");
 _Static_assert(VMM_FB_BASE + BUS_SHM_REGION_SIZE > VMM_FB_BASE,
@@ -339,6 +350,13 @@ int	vnet_check_fd(int fd);
  * from (vnet_mac_plan), or 0 for none.
  */
 int	vnet_start(struct vm *vm, int fd, int trunk, uint32_t addr);
+/*
+ * The net VM's uplink, its second device: fd a raw packet socket bound
+ * to a link (checked, its MAC taken from it, before the filter).
+ */
+int	vnet_uplink(struct vm *vm, int fd);
+/* 0 for a MAC an uplink may have: no zero, multicast or 02:00 plan one. */
+int	vnet_uplink_mac_ok(const uint8_t *mac);
 /* The MAC a device gets: the trunk's, a planned address's, or the one
  * of a client with none (addr 0). */
 void	vnet_mac_plan(uint32_t addr, int trunk, uint8_t *mac);

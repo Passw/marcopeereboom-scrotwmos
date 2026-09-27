@@ -56,7 +56,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/seccomp_app.c \
 	../../lib/libsession/dbus.c \
 	../../lib/libsession/net_tap.c \
-	../../lib/libsession/net_agent.c
+	../../lib/libsession/net_agent.c \
+	../../lib/libsession/net_dhcp.c
 OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o)))
 
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
@@ -94,6 +95,9 @@ $(B):
 
 AGENT_PREFIX ?= $(BUILDDIR)/agent/prefix
 A = $(BUILDDIR)/agent
+
+# The net VM's DHCP engine and PID 1's side of it: built in (net_dhcp.h).
+$(B)/net_dhcp.o $(A)/obj/net_dhcp.o: CFLAGS += -DSWM_DOM0_DHCP
 HOST_PC_PATH = $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 AGENT_PKG = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(AGENT_PREFIX)/lib/pkgconfig:$(AGENT_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 AGENT_LIBS = wlroots-0.20 xkbcommon wayland-server

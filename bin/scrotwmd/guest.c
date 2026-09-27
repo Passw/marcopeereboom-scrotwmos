@@ -47,6 +47,7 @@
 #include "kernel/osrelease.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
@@ -54,6 +55,7 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libcompat/strl.h"
 
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -65,6 +67,9 @@
 #include <sys/uio.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+
+#include <net/if.h>
+#include <net/if_arp.h>
 
 #include <linux/module.h>
 
@@ -1478,14 +1483,14 @@ guest_debug_knobs(void)
  * opened and its connection set up while it is still root, then the
  * cage (net_agent_cage: CAP_NET_ADMIN alone, a filter of read, write and
  * five interface ioctls), then the bus, as the server, and the
- * compositor's port plan, one message at a time (net_agent.c).  Its log
- * is guest_say, which decided to tag each line when PID 1 said "hello",
- * before this fork -- it would ask getpid, which the cage does not let
- * through, only on a first call.  Any end is its exit, and PID 1 powers
- * off on it.
+ * compositor's port plan, one message at a time (net_agent.c), each
+ * port a VLAN on lower, the trunk's device.  Its log is guest_say, which
+ * decided to tag each line when PID 1 said "hello", before this fork --
+ * it would ask getpid, which the cage does not let through, only on a
+ * first call.  Any end is its exit, and PID 1 powers off on it.
  */
 static void __attribute__((__noreturn__))
-guest_net_agent(int s)
+guest_net_agent(int s, const char *lower)
 {
 	struct net_agent	a;
 	struct bus_conn		bus;
@@ -1509,7 +1514,7 @@ guest_net_agent(int s)
 	}
 	memset(&a, 0, sizeof(a));
 	a.s = s;
-	a.lower = "eth0";
+	a.lower = lower;
 	a.peer_minor = bus.peer_minor;
 	a.say = guest_say;
 	guest_say("net: the agent is on the bus\n");
@@ -1525,23 +1530,115 @@ guest_net_agent(int s)
 }
 
 /*
+ * The net VM's devices, known by their MACs, not by the names the kernel
+ * gave in probe order: the trunk's is NET_TRUNK_MAC; the uplink, when
+ * the monitor gave one (swm-vmm -L), is the other Ethernet device.  0
+ * with trunk named and uplink named or "", or -1: no trunk.
+ */
+static int
+net_links(int s, char *trunk, char *uplink)
+{
+	static const uint8_t	 tmac[] = NET_TRUNK_MAC;
+	struct if_nameindex	*ifs, *p;
+	struct ifreq		 ifr;
+
+	trunk[0] = uplink[0] = '\0';
+	if ((ifs = if_nameindex()) == NULL)
+		return (-1);
+	for (p = ifs; p->if_index != 0; p++) {
+		net_ifr(&ifr, p->if_name);
+		if (ioctl(s, SIOCGIFHWADDR, &ifr) != 0 ||
+		    ifr.ifr_hwaddr.sa_family != ARPHRD_ETHER)
+			continue;
+		if (memcmp(ifr.ifr_hwaddr.sa_data, tmac, sizeof(tmac)) == 0)
+			(void)strlcpy(trunk, p->if_name, IFNAMSIZ);
+		else if (uplink[0] == '\0')
+			(void)strlcpy(uplink, p->if_name, IFNAMSIZ);
+	}
+	if_freenameindex(ifs);
+	return (trunk[0] == '\0' ? -1 : 0);
+}
+
+/*
+ * Between two DHCP engines on the uplink, a pause: each tries for a
+ * minute before it gives up (net_dhcp.c), so a LAN with no server costs
+ * an engine a minute and this.
+ */
+#define GUEST_DHCP_RETRY_MS	5000
+
+/*
+ * PID 1's watch on the net VM (guest_net_trunk), every child reaped: with
+ * an uplink, its lease -- the engine served, and started again
+ * GUEST_DHCP_RETRY_MS after one ends -- as it waits, a second at a time;
+ * without, a plain wait.  The agent's status when it ends, or -1 when it
+ * cannot be reaped.
+ */
+static int
+net_watch(pid_t agent, const char *uplink)
+{
+	struct net_dhcp	nd;
+	struct pollfd	pfd;
+	long		next = 0;
+	pid_t		p;
+	int		st;
+
+	if (uplink[0] == '\0') {
+		while ((p = waitpid(-1, &st, 0)) != agent)
+			if (p < 0 && errno != EINTR)
+				return (-1);
+		return (st);
+	}
+	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
+	for (;;) {
+		pfd.fd = nd.fd;			/* -1: poll only waits */
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		(void)poll(&pfd, 1, 1000);
+		if (pfd.revents != 0 && net_dhcp_dispatch(&nd) != 0) {
+			net_dhcp_stop(&nd);
+			next = now_ms() + GUEST_DHCP_RETRY_MS;
+		}
+		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent)
+			(void)net_dhcp_reaped(&nd, p, st);
+		if (p == agent)
+			return (st);
+		if (p < 0 && errno != ECHILD && errno != EINTR)
+			return (-1);
+		if (nd.fd == -1 && now_ms() >= next &&
+		    net_dhcp_start(&nd, uplink, 0) != 0)
+			next = now_ms() + GUEST_DHCP_RETRY_MS;
+	}
+}
+
+/*
  * The net VM's role (swm_net=trunk, which only -T writes): the policy
- * first, then eth0 -- a VLAN device will not open on a lower device that
- * is down -- as PID 1, with every capability; then the agent, forked,
- * which brings each port up and down as the compositor relays the
- * monitor's plan: no port at boot.  No user, no share, no
- * compositor.  PID 1 waits for the agent and powers off when it ends, or
- * when anything here fails: a trunk half set up is not served on.
+ * first, then the trunk's device -- a VLAN device will not open on a
+ * lower device that is down -- as PID 1, with every capability; then the
+ * agent, forked, which brings each port up and down as the compositor
+ * relays the monitor's plan: no port at boot.  With an uplink,
+ * PID 1 holds its lease (net_watch): net_dhcp, as the monitor runs it in
+ * dom0 -- the engine this init exec'd again, sandboxed -- IPv6 off on the
+ * uplink, each record checked and applied here, never by the agent.
+ * Nothing is forwarded.  No user, no share, no compositor.  PID 1 powers
+ * off when the agent ends, or when anything before it fails: a trunk half
+ * set up is not served on.
  */
 static void __attribute__((__noreturn__))
 guest_net_trunk(void)
 {
-	char	line[64];
-	pid_t	pid, p;
+	char	trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
+	pid_t	pid;
 	int	s, st;
 
-	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (s == -1 || net_port_policy() != 0 || net_if_up(s, "eth0") != 0) {
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1) {
+		say_err("net: socket", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if (net_links(s, trunk, uplink) != 0) {
+		guest_say("net: no trunk device\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	if (net_port_policy() != 0 || net_if_up(s, trunk) != 0) {
 		say_err("net: the trunk", errno);
 		guest_halt(RB_POWER_OFF);
 	}
@@ -1550,20 +1647,18 @@ guest_net_trunk(void)
 		guest_halt(RB_POWER_OFF);
 	}
 	if (pid == 0)
-		guest_net_agent(s);
+		guest_net_agent(s, trunk);
 	(void)close(s);
-	while ((p = waitpid(-1, &st, 0)) != pid)
-		if (p < 0 && errno != EINTR)
-			break;
-	if (p == pid && WIFSIGNALED(st))
-		(void)snprintf(line, sizeof(line), "net: the agent ended: "
-		    "signal %d\n", WTERMSIG(st));
-	else if (p == pid)
-		(void)snprintf(line, sizeof(line), "net: the agent ended: "
-		    "status %d\n", WEXITSTATUS(st));
-	else
+	st = net_watch(pid, uplink);
+	if (st == -1)
 		(void)strlcpy(line, "net: the agent ended, unreaped\n",
 		    sizeof(line));
+	else if (WIFSIGNALED(st))
+		(void)snprintf(line, sizeof(line), "net: the agent ended: "
+		    "signal %d\n", WTERMSIG(st));
+	else
+		(void)snprintf(line, sizeof(line), "net: the agent ended: "
+		    "status %d\n", WEXITSTATUS(st));
 	guest_say(line);
 	guest_halt(RB_POWER_OFF);
 }

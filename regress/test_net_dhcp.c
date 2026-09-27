@@ -698,6 +698,7 @@ test_dispatch(void)
 	nd.pid = -1;
 	(void)strlcpy(nd.ifname, "swmnone0", sizeof(nd.ifname));
 	nd.resolv = "/nonexistent/resolv.conf";
+	nd.who = "monitor";
 
 	(void)send(sv[1], "DHCP", 4, 0);
 	CHECK(net_dhcp_dispatch(&nd) == -1, "dispatch: a short record ends it");

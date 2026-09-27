@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # The switch, live, end to end (the trunk's ports,
-# 5c and 5d): real sessions in a real config under the root monitor.  A
+# uplink): real sessions in a real config under the root monitor.  A
 # VM with no NIC first, then two switch VMs; the monitor starts the net
 # VM's trunk -- swm-vmm -T on the netvm kernel -- once a switch port is
 # live, sends it each port, and hands the compositor the trunk's bus,
@@ -27,9 +27,13 @@
 # released port's DEL goes to the agent, whose DROPPED frees the slot;
 # its gateway goes with it.  The trunk killed, the monitor starts
 # another and the plan is replayed; stopped, the relay's deadline kills
-# it and frees what it held; the monitor gone, so is the trunk.  Last, a
-# monitor whose stdio is a socket starts its trunk with /dev/null there,
-# which the trunk's VMM demands.
+# it and frees what it held; the monitor gone, so is the trunk.  The
+# uplink: a veth whose one end the monitor moves into a netns of its
+# own for the trunk, and whose other end, in a netns of the test's, has a
+# DHCP server; the net VM holds a lease and answers the LAN, forwarding
+# nothing; its server hands out a bad lease, which PID 1 refuses, then
+# none, then a good one.  Last, a monitor whose stdio is a socket starts
+# its trunk with /dev/null there, which the trunk's VMM demands.
 #
 # Read from the processes and the log, never from counts.  A switch
 # client's address is its tag's (the slot + 1): the none VM takes slot 0,
@@ -84,7 +88,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=33
+PLAN=44
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -116,6 +120,20 @@ GW2=$(addr 3 1)
 ADDR2=$(addr 3 2)
 GW5=$(addr 5 1)		# a tag with no port
 
+# The uplink: a veth.  The monitor takes one end (net_uplink), down,
+# with no address and a MAC of ours; the other sits in a netns of its own
+# at 10.9.0.1/24, where dhcp_serve hands out 10.9.0.50, with checksums
+# filled in (tx off: the VMM hands the net VM a frame as it came, and a
+# real NIC's come whole) and MTU 9000, so the uplink's 1500 is what
+# refuses a big frame.
+UPL="swmu$$a"
+UPS="swmu$$b"
+UNS="swmups$$"
+UPL_MAC=52:54:00:3a:00:01
+LEASE=10.9.0.50
+DHCPD="$ROOT/build/regress/dhcp_serve"
+SRV=""
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmsw.XXXXXX")
 mkdir -p "$ROOT/build/regress"
 VOLDIR=$(mktemp -d "$ROOT/build/regress/vmsw.XXXXXX")
@@ -143,6 +161,9 @@ cleanup() {
 		sudo -n rmdir "/sys/fs/cgroup/scrotwm/$_c" 2>/dev/null || true
 	done
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+	[ -n "$SRV" ] && sudo -n kill "$SRV" 2>/dev/null
+	sudo -n ip netns del "$UNS" 2>/dev/null
+	sudo -n ip link del "$UPL" 2>/dev/null
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
@@ -188,6 +209,63 @@ if [ -z "$WTYPE" ]; then
 	tally_done
 fi
 
+# The uplink's wire, made fresh -- its end down and bare, or a host agent
+# took it and nothing after would mean anything.  0 or 1.
+uplink_wire() {
+	sudo -n ip netns del "$UNS" 2>/dev/null
+	_i=0
+	while [ $_i -lt 50 ] && ip link show "$UPL" > /dev/null 2>&1; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	command -v ethtool > /dev/null 2>&1 && [ -x "$DHCPD" ] &&
+	    sudo -n ip netns add "$UNS" &&
+	    sudo -n ip link add "$UPL" type veth peer name "$UPS" \
+	    netns "$UNS" &&
+	    sudo -n ip link set "$UPL" address "$UPL_MAC" &&
+	    sudo -n ip -n "$UNS" addr add 10.9.0.1/24 dev "$UPS" &&
+	    sudo -n ip -n "$UNS" link set "$UPS" mtu 9000 up &&
+	    sudo -n ip -n "$UNS" link set lo up &&
+	    sudo -n ip netns exec "$UNS" ethtool -K "$UPS" tx off tso off \
+	    gso off > /dev/null &&
+	    ! ip -o link show "$UPL" | grep -q "[<,]UP[,>]" &&
+	    [ -z "$(ip -o addr show dev "$UPL")" ]
+}
+if ! uplink_wire; then
+	fail "the uplink's wire: no ethtool, no dhcp_serve (make -C" \
+	    "regress ../build/regress/dhcp_serve), no veth, or its end in use"
+	skip_note "no uplink" $((PLAN - 1))
+	tally_done
+fi
+# In the uplink's server netns.
+upns() {
+	sudo -n ip netns exec "$UNS" "$@"
+}
+# dhcp_serve in mode $1 for the run, its sudo's pid in SRV; the last gone.
+srv_start() {
+	srv_stop
+	sudo -n ip netns exec "$UNS" "$DHCPD" "$UPS" "$1" 3600 3600 \
+	    > "$WORK/srv.log" 2>&1 &
+	SRV=$!
+	_i=0
+	while [ $_i -lt 50 ] && ! grep -q "up on" "$WORK/srv.log"; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+}
+srv_stop() {
+	[ -n "$SRV" ] || return 0
+	sudo -n kill "$SRV" 2>/dev/null
+	wait "$SRV" 2>/dev/null
+	SRV=""
+}
+# The lease answers the server: ARP and ICMP, the neighbour table fresh.
+lease_answers() {
+	upns ip neigh flush all > /dev/null 2>&1
+	upns ping -c 2 -W 2 "$@" "$LEASE" > /dev/null 2>&1
+}
+srv_start ok
+
 # One volume a VM, owned by its session uid.
 for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
 	_d="$VOLDIR/${_v%%:*}.img"
@@ -216,6 +294,7 @@ chmod 0755 "$VOLDIR"
 R_FN='r(){ m=$(timeout $2 bash -c "exec 3<>/dev/tcp/$1/9" 2>&1);c=$?;[[ $m == *refused ]]&&echo R||echo T$c;}'
 PROBE_BODY="$R_FN;"'echo swmprobe gw=$(r @GW1@ 9) x=$(r @ADDR2@ 5) n=$(r @GW5@ 5) wh=$(r @GW2@ 9)'
 PROBE2_BODY="$R_FN;"'echo swmprob2 gw=$(r @GW2@ 9) x=$(r @ADDR1@ 5)'
+PROBE3_BODY="$R_FN;"'echo swmprob3 up=$(r 10.9.0.1 5)'
 RTT_BODY='for i in {1..1000};do t=$EPOCHREALTIME;{ : 3<>/dev/tcp/@GW1@/9;} 2>/dev/null;echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|awk "{a[NR]=\$1;s+=\$1}END{print \"swmrtt\",a[1],int(s/NR),a[990],a[NR]}"'
 subst() {
 	echo "$1" | sed -e "s/@GW1@/$GW1/g" -e "s/@GW2@/$GW2/g" \
@@ -252,7 +331,13 @@ RTT_BODY=$(subst "$RTT_BODY")
 	printf 'bind[probe2]\t\t= MOD+Shift+q\n'
 	printf "program[rtt]\t\t= bash -c '%s'\n" "$RTT_BODY"
 	printf 'bind[rtt]\t\t= MOD+Shift+r\n'
+	printf "program[probe3]\t\t= bash -c '%s'\n" "$PROBE3_BODY"
+	printf 'bind[probe3]\t\t= MOD+Shift+u\n'
+	printf 'net_uplink\t\t= %s\n' "$UPL"
 } > "$CONF"
+# The monitor takes net_uplink only from a file no group or other can
+# write (net_uplink_allowed); under umask 002 this one would be.
+chmod go-w "$CONF"
 
 unset LD_PRELOAD
 
@@ -508,15 +593,16 @@ else
 fi
 
 # The control pair: the trunk's end the trunk's alone, the monitor's
-# end the monitor's alone; and the trunk holds four sockets: its
-# control end, its bus and the two ports.
+# end the monitor's alone; and the trunk holds five sockets: its
+# control end, its bus, the two ports and its uplink.
+UINO=$(fdino "$TPID" "$(argafter "$TPID" -L)")
 CTLV=$(fdino "$TPID" "$(argafter "$TPID" -T)")
 CTLM=$(peerof "$CTLV")
 BUSV=$(fdino "$TPID" "$(argafter "$TPID" -f)")
 BUSC=$(peerof "$BUSV")
 _ts=$(sockets "$TPID" | sort | tr '\n' ' ')
-_want=$(printf '%s\n%s\n%s\n%s\n' "$CTLV" "$BUSV" "$PEER1" "$PEER2" |
-    sort | tr '\n' ' ')
+_want=$(printf '%s\n%s\n%s\n%s\n%s\n' "$CTLV" "$BUSV" "$PEER1" "$PEER2" \
+    "$UINO" | sort | tr '\n' ' ')
 if [ -n "$CTLV" ] && [ -n "$CTLM" ] &&
     [ "$(holders "$CTLV")" = "$TPID " ] &&
     [ "$(holders "$CTLM")" = "$MON " ] && [ "$_ts" = "$_want" ]; then
@@ -650,6 +736,109 @@ else
 	fail "the role word is missing, or on a client"
 fi
 
+# The uplink.  The monitor moved its link out of the host's netns and
+# made its socket there; the net VM holds a lease on it; the lease answers
+# the server with the link's own MAC, and it is the net VM that answers --
+# stopped, it is silent; the uplink is MTU 1500; the net VM forwards
+# nothing, so a client does not reach the server, and weak host, a LAN
+# host that routes through the lease reaches a gateway's address (a RST),
+# pinned here; the socket is the monitor's and the
+# trunk's alone.
+if grep -aq "monitor: uplink $UPL, in a netns of its own" "$LOG" &&
+    ! ip link show "$UPL" > /dev/null 2>&1; then
+	pass "the uplink's link left the host's netns for one of its own"
+else
+	grep -a "uplink" "$LOG" | sed 's/^/    /'
+	fail "the uplink's link is still in the host's netns"
+fi
+if wait_count "net: dhcp: .* $LEASE/24, router 10.9.0.1" 600 0; then
+	pass "the net VM holds a lease on its uplink from the LAN's server"
+else
+	grep -a "dhcp" "$LOG" | tail -5 | sed 's/^/    /'
+	sed 's/^/    /' "$WORK/srv.log"
+	fail "the net VM holds no lease on its uplink"
+fi
+if lease_answers && upns ip neigh show "$LEASE" | grep -q "$UPL_MAC"; then
+	pass "the lease answers ARP and ICMP with the link's own MAC"
+else
+	upns ip neigh show | sed 's/^/    /'
+	fail "the lease does not answer, or not with the link's MAC"
+fi
+sudo -n kill -STOP "$TPID" 2>/dev/null
+lease_answers && _up=yes || _up=no
+sudo -n kill -CONT "$TPID" 2>/dev/null
+if [ "$_up" = no ] && lease_answers; then
+	pass "the trunk stopped, the lease is silent: the net VM answers"
+else
+	echo "    stopped: answered $_up"
+	fail "the lease answers without the net VM, or not after it"
+fi
+if ! lease_answers -s 3972 -M do && lease_answers -s 972 &&
+    [ "$(trunk_pid)" = "$TPID" ]; then
+	pass "the uplink is MTU 1500: 4000 bytes do not cross, 1000 do"
+else
+	fail "a 4000-byte frame crossed the uplink, or 1000 bytes did not"
+fi
+upns ip route add 100.64.0.0/10 via "$LEASE" > /dev/null 2>&1
+_m=$(upns timeout 5 bash -c "exec 3<>/dev/tcp/$GW1/9" 2>&1)
+upns ip route del 100.64.0.0/10 > /dev/null 2>&1
+case "$_m" in
+*refused*)
+	pass "weak host, until 3b: a LAN host reaches a gateway's address" ;;
+*)
+	echo "    $_m"
+	fail "a LAN host routing through the lease had no RST from a gateway" ;;
+esac
+if run_in_client 1 u 'swmprob3 up=[RT]' "$SW" &&
+    last_line 'swmprob3 up=[RT]' "$SW" | grep -q "up=T124$"; then
+	pass "a switch client does not reach the LAN (nothing forwards)"
+else
+	last_line 'swmprob3 up=[RT]' "$SW" | sed 's/^/    /'
+	fail "a switch client reached the LAN, or the probe did not run"
+fi
+if [ -n "$UINO" ] && [ "$(holders "$UINO")" = "$(pair "$MON" "$TPID")" ]
+then
+	pass "the uplink's socket: the monitor's and the trunk's alone"
+else
+	echo "    -L inode $UINO: $(holders "$UINO")"
+	fail "the uplink's socket is held by another, or the trunk has none"
+fi
+
+# A bad lease, then none, on a trunk started anew for them -- the ports
+# replayed, its engine's first: the server hands out a router off its
+# subnet, and PID 1 refuses each record (net_dhcp_dispatch) and applies
+# nothing, and the trunk lives.  Then no server at all: the engine gives
+# up after a minute, PID 1 starts another, and the lease comes once a
+# server answers, the trunk the same.
+srv_start badrouter
+_ref=$(grep -ac "net: dhcp: .*refused a lease from the engine" "$LOG")
+_st=$(grep -ac 'trunk: started' "$LOG")
+_up3=$(grep -ac 'net: eth0.3 up' "$LOG")
+sudo -n kill -9 "$TPID" 2>/dev/null
+wait_count 'trunk: started' 300 "$_st" || true
+TPID=$(trunk_pid)
+CTLM=$(peerof "$(fdino "$TPID" "$(argafter "$TPID" -T)")")
+if wait_count "net: dhcp: .*refused a lease from the engine" 900 "$_ref" &&
+    ! lease_answers && [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID"
+then
+	pass "a lease whose router is off its subnet: refused, none applied"
+else
+	grep -a "dhcp" "$LOG" | tail -4 | sed 's/^/    /'
+	fail "a bad lease was not refused, or was applied, or the trunk ended"
+fi
+srv_stop
+_ex=$(grep -ac "net: dhcp: .*engine exited" "$LOG")
+_leases=$(grep -ac "net: dhcp: .* $LEASE/24" "$LOG")
+if wait_count "net: dhcp: .*engine exited" 900 "$_ex" && srv_start ok &&
+    wait_count "net: dhcp: .* $LEASE/24" 600 "$_leases" && lease_answers &&
+    [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID"; then
+	pass "no server: the engine ends, PID 1 starts another; then a lease"
+else
+	grep -a "dhcp" "$LOG" | tail -6 | sed 's/^/    /'
+	fail "no lease after a minute with no server, or the trunk ended"
+fi
+wait_count 'net: eth0.3 up' 300 "$_up3" || true
+
 # The second client dies: its port's DEL goes to the agent, whose DROPPED
 # frees the slot -- then the control DEL, and no process holds its switch
 # end, within ten seconds -- in that order in the monitor's own log.
@@ -690,9 +879,11 @@ fi
 # The trunk killed: the monitor starts another, which takes the live
 # port -- the same switch end -- again; the old control end is gone.
 _ups=$(grep -ac 'net: eth0.2 up' "$LOG")
+_leases=$(grep -ac "net: dhcp: .* $LEASE/24" "$LOG")
+_st=$(grep -ac 'trunk: started' "$LOG")
 TKILL=$(date +%s%N)
 sudo -n kill -9 "$TPID" 2>/dev/null
-wait_count 'trunk: started' 300 1 || true
+wait_count 'trunk: started' 300 "$_st" || true
 TPID2=$(trunk_pid)
 if wait_count 'net: eth0.2 up' 900 "$_ups"; then
 	echo "    measured: trunk killed to its port up again" \
@@ -708,6 +899,16 @@ else
 	echo "    $PEER1: $(holders "$PEER1") old ctl: $(holders "$CTLM")"
 	fail "the trunk was not restarted with the live port"
 fi
+# The monitor's copy of the uplink went to the new trunk: the same socket,
+# and a lease again.
+if [ -n "$UINO" ] && [ "$(fdino "$TPID2" "$(argafter "$TPID2" -L)")" = \
+    "$UINO" ] && wait_count "net: dhcp: .* $LEASE/24" 600 "$_leases" &&
+    lease_answers; then
+	pass "the new trunk: the same uplink socket, and a lease again"
+else
+	grep -a "dhcp" "$LOG" | tail -4 | sed 's/^/    /'
+	fail "the new trunk has another uplink, or no lease"
+fi
 
 # The plan replayed: after the restart the agent brings up the live tag,
 # 2, and not the released one.
@@ -721,13 +922,14 @@ else
 fi
 
 # The new control pair, one end a process; the new trunk holds its
-# control end, its bus and the live port, and not the released one.
+# control end, its bus, the live port and the uplink, and not the
+# released port.
 CTLV2=$(fdino "$TPID2" "$(argafter "$TPID2" -T)")
 CTLM2=$(peerof "$CTLV2")
 BUSV2=$(fdino "$TPID2" "$(argafter "$TPID2" -f)")
 _ts=$(sockets "$TPID2" | sort | tr '\n' ' ')
-_want=$(printf '%s\n%s\n%s\n' "$CTLV2" "$BUSV2" "$PEER1" | sort |
-    tr '\n' ' ')
+_want=$(printf '%s\n%s\n%s\n%s\n' "$CTLV2" "$BUSV2" "$PEER1" "$UINO" |
+    sort | tr '\n' ' ')
 if [ -n "$CTLV2" ] && [ -n "$CTLM2" ] &&
     [ "$(holders "$CTLV2")" = "$TPID2 " ] &&
     [ "$(holders "$CTLM2")" = "$MON " ] && [ "$_ts" = "$_want" ]; then

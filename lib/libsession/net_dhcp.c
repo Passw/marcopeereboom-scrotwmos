@@ -19,7 +19,9 @@
  * the root monitor applies, an exec'd, unprivileged engine parses.
  */
 
-#define _GNU_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* the agent's build defines it (net VM, 3a) */
+#endif
 
 #include "lib/libsession/net_dhcp.h"
 
@@ -1016,88 +1018,19 @@ engine_exec(int pkt, int mon, const uint8_t mac[ETH_ALEN], int ifindex,
 /* The monitor: picks the NIC, starts the engine, applies what it says */
 /* ------------------------------------------------------------------ */
 
-/*
- * Read a small sysfs file of the named NIC, or (buf NULL) test that the
- * entry exists.  -1 when absent.
- */
-static int
-nic_attr(const char *name, const char *leaf, char *buf, size_t len)
-{
-	char	path[IFNAMSIZ + 64];
-	ssize_t	n;
-	int	fd, r;
-
-	r = snprintf(path, sizeof(path), "/sys/class/net/%s/%s", name, leaf);
-	if (r < 0 || (size_t)r >= sizeof(path))
-		return (-1);
-	if (buf == NULL)
-		return (access(path, F_OK));
-	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
-		return (-1);
-	n = read(fd, buf, len - 1);
-	(void)close(fd);
-	if (n < 0)
-		return (-1);
-	buf[n] = '\0';
-	return (0);
-}
-
-/*
- * A wired, physical Ethernet NIC: ARPHRD_ETHER, a device behind it (not
- * a veth, a bridge or a tap), and no wireless side.
- */
-static int
-nic_wired(const char *name)
-{
-	char	buf[16];
-
-	if (name[0] == '\0' || name[0] == '.' || strchr(name, '/') != NULL ||
-	    strlen(name) >= IFNAMSIZ)
-		return (0);
-	if (nic_attr(name, "type", buf, sizeof(buf)) != 0 ||
-	    strcmp(buf, "1\n") != 0)
-		return (0);
-	if (nic_attr(name, "device", NULL, 0) != 0 ||
-	    nic_attr(name, "phy80211", NULL, 0) == 0 ||
-	    nic_attr(name, "wireless", NULL, 0) == 0)
-		return (0);
-	return (1);
-}
-
-/*
- * IPv6 off, then up.  No IPv6 on the uplink: bringing it up would take a
- * link-local address and a route from any router advertisement, past
- * every check of a lease, into the netns the host-network sessions share.
- * The taps get the same (net_tap.c).  Fail closed; a kernel with no IPv6
- * has nothing to turn off.  -1 on failure, errno set.
- */
-static int
-nic_up(const char *name)
-{
-	int	s, rc;
-
-	if (net_if_sysctl("ipv6", name, "disable_ipv6", "1\n", 1) != 0)
-		return (-1);
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
-		return (-1);
-	rc = net_if_up(s, name);
-	(void)close(s);
-	return (rc);
-}
-
 /* A cable in: carrier reads 1 (it cannot be read on a NIC that is down). */
 static int
 nic_carrier(const char *name)
 {
 	char	buf[8];
 
-	return (nic_attr(name, "carrier", buf, sizeof(buf)) == 0 &&
+	return (net_if_attr(name, "carrier", buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "1\n") == 0);
 }
 
 /*
  * The wired NIC to use, index at most `max` (0: any): one with a cable in
- * first, then the lowest index.  Each candidate is brought up (nic_up),
+ * first, then the lowest index.  Each candidate is brought up (net_if_up_nov6),
  * or its carrier could not be read: a second port with the cable is seen
  * the next time the monitor picks, after an engine on the first one found
  * no server.  -1: none.
@@ -1114,7 +1047,7 @@ nic_pick(char *name, size_t len, int max)
 	for (p = ifs; p->if_index != 0; p++) {
 		if (max > 0 && p->if_index > (unsigned int)max)
 			continue;
-		if (!nic_wired(p->if_name) || nic_up(p->if_name) != 0)
+		if (!net_if_wired(p->if_name) || net_if_up_nov6(p->if_name) != 0)
 			continue;
 		up = nic_carrier(p->if_name);
 		if (best == 0 || up > best_up ||
@@ -1149,7 +1082,8 @@ net_dhcp_ifindex_max(void)
  * the tail is cut, so a reader never finds it empty (for that moment a
  * reader may see the new text with the old one's tail).  Only a regular
  * file root owns with one link: never a FIFO (O_NONBLOCK), a symlink
- * (O_NOFOLLOW) or a hard link to another file.  -1 on failure.
+ * (O_NOFOLLOW) or a hard link to another file.  -1 on failure.  No path
+ * (the net VM, which resolves for no one yet): nothing to write.
  */
 static int
 resolv_write(const char *path, const struct net_dhcp_lease *l)
@@ -1159,6 +1093,8 @@ resolv_write(const char *path, const struct net_dhcp_lease *l)
 	size_t		len;
 	int		fd, rc = -1;
 
+	if (path == NULL)
+		return (0);
 	if (net_dhcp_resolv_format(l, buf, sizeof(buf)) != 0)
 		return (-1);
 	len = strlen(buf);
@@ -1197,7 +1133,7 @@ lease_remove(struct net_dhcp *nd)
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) >= 0) {
 		net_ifr_addr(&ifr, nd->ifname, 0);
 		if (ioctl(s, SIOCSIFADDR, &ifr) != 0 && errno != ENODEV)
-			warn("monitor: dhcp: %s: remove the address",
+			warn("%s: dhcp: %s: remove the address", nd->who,
 			    nd->ifname);
 		(void)close(s);
 	}
@@ -1220,7 +1156,7 @@ lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 		lease_remove(nd);
 
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0) {
-		warn("monitor: dhcp: socket");
+		warn("%s: dhcp: socket", nd->who);
 		return (-1);
 	}
 	net_ifr_addr(&ifr, nd->ifname, ntohl(l->addr));
@@ -1253,12 +1189,12 @@ lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 		(void)strlcpy(r, "none", sizeof(r));
 	else
 		(void)inet_ntop(AF_INET, &l->router, r, sizeof(r));
-	warnx("monitor: dhcp: %s %s/%d, router %s, %u name server%s",
+	warnx("%s: dhcp: %s %s/%d, router %s, %u name server%s", nd->who,
 	    nd->ifname, a, mask_bits(ntohl(l->mask)), r, (unsigned)l->ndns,
 	    l->ndns == 1 ? "" : "s");
 out:
 	if (rc != 0)
-		warn("monitor: dhcp: %s: apply the lease", nd->ifname);
+		warn("%s: dhcp: %s: apply the lease", nd->who, nd->ifname);
 	(void)close(s);
 	return (rc);
 }
@@ -1277,11 +1213,11 @@ engine_status(const struct net_dhcp *nd, int status)
 	int			 c;
 
 	if (WIFSIGNALED(status))
-		warnx("monitor: dhcp: %s: engine killed by signal %d",
+		warnx("%s: dhcp: %s: engine killed by signal %d", nd->who,
 		    nd->ifname, WTERMSIG(status));
 	else if (WIFEXITED(status)) {
 		c = WEXITSTATUS(status);
-		warnx("monitor: dhcp: %s: engine exited %d%s%s", nd->ifname,
+		warnx("%s: dhcp: %s: engine exited %d%s%s", nd->who, nd->ifname,
 		    c, c < (int)(sizeof(why) / sizeof(why[0])) &&
 		    why[c] != NULL ? ": " : "",
 		    c < (int)(sizeof(why) / sizeof(why[0])) &&
@@ -1290,12 +1226,13 @@ engine_status(const struct net_dhcp *nd, int status)
 }
 
 int
-net_dhcp_init(struct net_dhcp *nd, const char *resolv)
+net_dhcp_init(struct net_dhcp *nd, const char *resolv, const char *who)
 {
 	memset(nd, 0, sizeof(*nd));
 	nd->fd = -1;
 	nd->pid = -1;
 	nd->resolv = resolv;
+	nd->who = who;
 	return (resolv_write(resolv, NULL));
 }
 
@@ -1349,7 +1286,7 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 		goto fail;
 	nd->ifindex = ifr.ifr_ifindex;
 	if (max_ifindex > 0 && nd->ifindex > max_ifindex) {
-		warnx("monitor: dhcp: %s: plugged in after boot",
+		warnx("%s: dhcp: %s: plugged in after boot", nd->who,
 		    nd->ifname);
 		goto out;
 	}
@@ -1357,11 +1294,11 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	if (ioctl(s, SIOCGIFHWADDR, &ifr) != 0)
 		goto fail;
 	if (ifr.ifr_hwaddr.sa_family != ARPHRD_ETHER) {
-		warnx("monitor: dhcp: %s: not Ethernet", nd->ifname);
+		warnx("%s: dhcp: %s: not Ethernet", nd->who, nd->ifname);
 		goto out;
 	}
 	memcpy(mac, ifr.ifr_hwaddr.sa_data, ETH_ALEN);
-	if (nic_up(nd->ifname) != 0)
+	if (net_if_up_nov6(nd->ifname) != 0)
 		goto fail;
 	(void)close(s);
 	s = -1;
@@ -1394,10 +1331,10 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	(void)close(sv[1]);
 	nd->fd = sv[0];
 	nd->pid = pid;
-	warnx("monitor: dhcp: %s", nd->ifname);
+	warnx("%s: dhcp: %s", nd->who, nd->ifname);
 	return (0);
 fail:
-	warn("monitor: dhcp: %s", nd->ifname);
+	warn("%s: dhcp: %s", nd->who, nd->ifname);
 out:
 	if (s >= 0)
 		(void)close(s);
@@ -1423,13 +1360,13 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 		return (-1);	/* EOF, or not a record: the engine is done */
 	if (l.op == NET_DHCP_OP_LOST) {
 		if (nd->bound)
-			warnx("monitor: dhcp: %s: the lease is gone",
+			warnx("%s: dhcp: %s: the lease is gone", nd->who,
 			    nd->ifname);
 		lease_remove(nd);
 		return (0);
 	}
 	if (!net_dhcp_lease_valid(&l)) {
-		warnx("monitor: dhcp: %s: refused a lease from the engine",
+		warnx("%s: dhcp: %s: refused a lease from the engine", nd->who,
 		    nd->ifname);
 		return (-1);
 	}
@@ -1471,7 +1408,7 @@ net_dhcp_stop(struct net_dhcp *nd)
 			;
 		if (r == nd->pid) {
 			if (WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
-				warnx("monitor: dhcp: %s: engine stopped",
+				warnx("%s: dhcp: %s: engine stopped", nd->who,
 				    nd->ifname);
 			else
 				engine_status(nd, status);	/* it ended */
@@ -1491,11 +1428,12 @@ net_dhcp_engine_main(int argc, char *argv[])
 }
 
 int
-net_dhcp_init(struct net_dhcp *nd, const char *resolv)
+net_dhcp_init(struct net_dhcp *nd, const char *resolv, const char *who)
 {
 	(void)resolv;
 	nd->fd = -1;
 	nd->pid = -1;
+	nd->who = who;
 	return (-1);
 }
 

@@ -512,7 +512,7 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	struct fdopt		 fds[6];	/* -T stands for -f and -n */
+	struct fdopt		 fds[6];	/* -T, -L: never -n, -s */
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -522,7 +522,7 @@ main(int argc, char **argv)
 	uint32_t		 share_gid = 0;
 	int			 ch, rv, tmo = 0, bus = -1, disk = -1, fb, nfd;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
-	int			 net = -1, ctl = -1;
+	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
 
 	/*
@@ -565,7 +565,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:d:F:f:g:I:i:K:k:m:N:n:s:T:t:u:")) != -1) {
+	    "b:d:F:f:g:I:i:K:k:L:m:N:n:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -606,6 +606,9 @@ main(int argc, char **argv)
 		case 'k':
 			kernel = parse_num(optarg, 0, "k");
 			break;
+		case 'L':
+			upl = parse_num(optarg, 0, "L");
+			break;
 		case 'T':
 			ctl = parse_num(optarg, 0, "T");
 			break;
@@ -620,7 +623,8 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]"
-			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] | -T fd]");
+			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
+			    " -T fd [-L fd]]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -648,6 +652,10 @@ main(int argc, char **argv)
 	 */
 	if (ctl >= 0 && (net >= 0 || netip != NULL || share >= 0))
 		errx(VMM_EXIT_FAILURE, "-T takes no -n, -N or -s");
+	/* The uplink is the net VM's alone. */
+	if (upl >= 0 && ctl < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-L needs -T: only the net VM has an uplink");
 	if (ctl >= 0)
 		stdio_no_socket();
 	if (ctl >= 0 && bus >= 0)
@@ -672,6 +680,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], net, "n", 0);
 	if (ctl >= 0)
 		fd_option(&fds[nfd++], ctl, "T", 0);
+	if (upl >= 0)
+		fd_option(&fds[nfd++], upl, "L", 0);
 	fd_distinct(fds, nfd);
 
 	/*
@@ -725,6 +735,8 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
 	if (ctl >= 0 && vnet_start(&vm, ctl, 1, 0) != 0)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
+	if (upl >= 0 && vnet_uplink(&vm, upl) != 0)
+		errx(VMM_EXIT_FAILURE, "uplink setup failed");
 
 	/*
 	 * The pixel window is only worth having when somebody is
@@ -768,6 +780,8 @@ main(int argc, char **argv)
 	devs |= ACPI_DEV_BALLOON;	/* always present */
 	if (net >= 0 || ctl >= 0)
 		devs |= ACPI_DEV_NET;
+	if (upl >= 0)
+		devs |= ACPI_DEV_UPLINK;
 	if (arch_load_kernel(&vm, kernel, initrd, cmdline, devs, expect,
 	    iexp) != 0)
 		errx(VMM_EXIT_FAILURE, "kernel load failed");

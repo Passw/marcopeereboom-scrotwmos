@@ -1864,17 +1864,35 @@ test_bus_argv(void)
 	ASSERT(session_bus_fds(&cfg, keep) == 5 && keep[0] == 5 &&
 	    keep[4] == 13,
 	    "bus fds: the trunk keeps its bus, files and control end");
-	cfg.net = SESSION_NET_SWITCH;
-	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
-	    sizeof(cfg.net_ip));
+
+	/* Its uplink: -L after -T, and kept last. */
+	cfg.net_uplink = 15;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-T") == 0 && strcmp(argv[14], "13") == 0 &&
+	    strcmp(argv[15], "-L") == 0 && strcmp(argv[16], "15") == 0 &&
+	    argv[17] == NULL,
+	    "bus argv: the trunk's uplink: -L <fd> after -T");
+	ASSERT(session_bus_fds(&cfg, keep) == 6 && keep[4] == 13 &&
+	    keep[5] == 15, "bus fds: the trunk keeps its uplink, last");
 
 	/* Every kept descriptor at once is the most the keep set holds. */
 	cfg.share = 1;
 	cfg.share_fd = 11;
 	ASSERT(session_bus_fds(&cfg, keep) == SESSION_KEEP_MAX,
-	    "bus fds: the bus, three files, a share and a NIC fill the set");
+	    "bus fds: the bus, three files, a share, a NIC and an uplink "
+	    "fill the set");
 	cfg.share = 0;
 	cfg.share_fd = 0;
+
+	/* An uplink is the trunk's alone: a switch vm is given none. */
+	cfg.net = SESSION_NET_SWITCH;
+	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
+	    sizeof(cfg.net_ip));
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-n") == 0 && strcmp(argv[17], "-u") == 0 &&
+	    argv[19] == NULL && session_bus_fds(&cfg, keep) == 5,
+	    "bus argv: an uplink on a switch vm's config: no -L, not kept");
+	cfg.net_uplink = 0;
 	cfg.net = SESSION_NET_NONE;
 	cfg.net_fd = cfg.net_port = 0;
 	cfg.net_ip[0] = '\0';

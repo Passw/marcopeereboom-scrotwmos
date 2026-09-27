@@ -37,6 +37,7 @@
 #include "bin/scrotwmd/guest.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/seccomp_app.h"
 
 #include <err.h>
@@ -2754,6 +2755,14 @@ main(int argc, char *argv[])
 	 */
 	if (getpid() == 1 && argc == 1)
 		guest_init();
+	/*
+	 * The net VM's DHCP engine (net_dhcp.h) is this program exec'd
+	 * again by PID 1 (net_watch), so its parent is 1: only then is argv
+	 * looked at for it, and when argv names it, it runs and never
+	 * returns.  Off root it fails closed at its first drop anyway.
+	 */
+	if (getppid() == 1)
+		net_dhcp_engine_main(argc, argv);
 
 	while ((ch = getopt(argc, argv, "f:gs:")) != -1) {
 		switch (ch) {

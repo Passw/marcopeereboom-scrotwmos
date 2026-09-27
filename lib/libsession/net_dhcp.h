@@ -29,7 +29,8 @@
  * and applies it with ioctls, the way net_tap addresses a tap, and writes
  * the resolver file a container binds.
  *
- * Built only with SWM_DOM0_DHCP (the dom0 build's libsession).  Without
+ * Built only with SWM_DOM0_DHCP: the dom0 build's libsession, and the net
+ * VM's init, which runs it on the uplink.  Without
  * it the entry points are stubs and there is no DHCP code in the binary.
  */
 
@@ -74,7 +75,8 @@ struct net_dhcp {
 	int			ifindex;
 	int			bound;		/* lease is applied */
 	struct net_dhcp_lease	lease;		/* the applied lease */
-	const char		*resolv;	/* resolver file path */
+	const char		*resolv;	/* resolver file; NULL: none */
+	const char		*who;		/* its owner, in its log */
 };
 
 /*
@@ -86,10 +88,13 @@ void	net_dhcp_engine_main(int argc, char *argv[]);
 
 /*
  * Get ready and write an empty resolver file at `resolv`, so a session
- * that binds it finds it before the first lease.  -1 when it cannot be
- * written.  Stub: -1.
+ * that binds it finds it before the first lease; NULL writes none (the
+ * net VM).  The log names the engine's owner who ("monitor", "net").
+ * -1 when the file cannot be written.
+ * Stub: -1.
  */
-int	net_dhcp_init(struct net_dhcp *nd, const char *resolv);
+int	net_dhcp_init(struct net_dhcp *nd, const char *resolv,
+	    const char *who);
 
 /*
  * Pick the NIC (`ifname`, or NULL for a wired physical one: with carrier

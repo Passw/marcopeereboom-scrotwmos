@@ -112,6 +112,16 @@ int	net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
  * give it addr and mask (host order), then up.  -1 with the ioctl's errno.
  */
 int	net_if_up(int s, const char *name);
+/*
+ * A sysfs file of a link, read into buf (len bytes, NUL-terminated), or
+ * with buf NULL whether it exists: 0, or -1.  And whether a link is a
+ * wired, physical Ethernet NIC (1 or 0): the dom0 DHCP client's pick and
+ * the net VM's uplink (net_uplink.h).
+ */
+int	net_if_attr(const char *name, const char *leaf, char *buf, size_t len);
+int	net_if_wired(const char *name);
+/* IPv6 off on a link, then up: an uplink, dom0's or the net VM's.  0, -1. */
+int	net_if_up_nov6(const char *name);
 int	net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask);
 
 /*

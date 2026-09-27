@@ -111,7 +111,7 @@
  * well clear of it, unlike the console's tighter 64-entry layout.
  */
 #define Q_STRIDE	0x4000ULL
-#define Q_DESC(q)	(0x10000ULL + (uint64_t)(q) * Q_STRIDE)
+#define Q_DESC(q)	(0x10000ULL + (uint64_t)((q) + q_off) * Q_STRIDE)
 #define Q_AVAIL(q)	(Q_DESC(q) + 0x2000)
 #define Q_USED(q)	(Q_DESC(q) + 0x3000)
 #define RX_BUF(i)	(0x20000ULL + (uint64_t)(i) * RXBUF)	/* i < 64 */
@@ -135,6 +135,13 @@ static int	tests;
 } while (0)
 
 static struct vm	vm;
+/*
+ * The device the driver drives: its window, and where its rings sit --
+ * queue q's at Q_DESC(q), q_off queues up.  Device 0 at 0; the uplink
+ * (device 1) two up, so both can be live at once (drv_swap).
+ */
+static uint64_t		dev_base = VNET_MMIO_BASE;
+static int		q_off;
 static int		peer_fd = -1;		/* our end of the tap */
 static uint16_t		avail_idx[VNET_NQUEUES];
 static uint16_t		next_used;		/* rx used elements consumed */
@@ -167,11 +174,11 @@ fatal_handler(int sig)
 /*
  * readv(2) as the device calls it.  Armed, the next call says it has
  * begun, holds the read open READV_HOLD_MS, then reads: long enough for
- * a racing status write to land if the lock let it.  With readv_eio
- * set, the next call fails EIO instead.  This definition binds the
- * device's calls, linked into this program.
+ * a racing status write to land if the lock let it.  With readv_err
+ * set to an errno, the next call fails with it instead.  This definition
+ * binds the device's calls, linked into this program.
  */
-static volatile int	readv_armed, readv_done, readv_eio;
+static volatile int	readv_armed, readv_done, readv_err;
 static sem_t		readv_begun;
 
 ssize_t
@@ -179,8 +186,8 @@ readv(int fd, const struct iovec *iov, int cnt)
 {
 	ssize_t	n;
 
-	if (__atomic_exchange_n(&readv_eio, 0, __ATOMIC_SEQ_CST)) {
-		errno = EIO;
+	if ((n = __atomic_exchange_n(&readv_err, 0, __ATOMIC_SEQ_CST)) != 0) {
+		errno = (int)n;
 		return (-1);
 	}
 	if (!__atomic_exchange_n(&readv_armed, 0, __ATOMIC_SEQ_CST))
@@ -190,6 +197,25 @@ readv(int fd, const struct iovec *iov, int cnt)
 	n = syscall(SYS_readv, fd, iov, cnt);
 	__atomic_store_n(&readv_done, 1, __ATOMIC_SEQ_CST);
 	return (n);
+}
+
+/*
+ * writev(2) as the device calls it: with writev_err set to an errno, the
+ * next call off stderr fails with it.  The log's writev passes.
+ */
+static volatile int	writev_err;
+
+ssize_t
+writev(int fd, const struct iovec *iov, int cnt)
+{
+	int	e;
+
+	if (fd != STDERR_FILENO &&
+	    (e = __atomic_exchange_n(&writev_err, 0, __ATOMIC_SEQ_CST)) != 0) {
+		errno = e;
+		return (-1);
+	}
+	return (syscall(SYS_writev, fd, iov, cnt));
 }
 
 /*
@@ -236,7 +262,7 @@ reg_read(uint64_t off)
 	uint32_t	v;
 
 	memset(data, 0, sizeof(data));
-	if (vnet_mmio(&vm, VNET_MMIO_BASE + off, 4, data, 0) != 1)
+	if (vnet_mmio(&vm, dev_base + off, 4, data, 0) != 1)
 		errx(1, "read 0x%llx: not our window", (unsigned long long)off);
 	memcpy(&v, data, sizeof(v));
 	return (v);
@@ -249,7 +275,7 @@ reg_write(uint64_t off, uint32_t v)
 
 	memset(data, 0, sizeof(data));
 	memcpy(data, &v, sizeof(v));
-	if (vnet_mmio(&vm, VNET_MMIO_BASE + off, 4, data, 1) != 1)
+	if (vnet_mmio(&vm, dev_base + off, 4, data, 1) != 1)
 		errx(1, "write 0x%llx: not our window", (unsigned long long)off);
 }
 
@@ -929,7 +955,7 @@ test_rx_error(void)
 	int			i;
 
 	peer_fd = session_open();
-	__atomic_store_n(&readv_eio, 1, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&readv_err, EIO, __ATOMIC_SEQ_CST);
 	(void)rx_post(RXBUF);
 	peer_send(peer_fd, f, sizeof(f));
 	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
@@ -1539,7 +1565,7 @@ test_live_geometry(void)
 static void
 test_hostile_geometry(void)
 {
-	static const struct {
+	const struct {
 		uint32_t	 num;
 		uint64_t	 desc, avail, used;
 		const char	*name;
@@ -1973,6 +1999,452 @@ test_real_tap(void)
 	}
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "tap: every case on the real tap passed");
+}
+
+/* --- cases: the net VM's uplink (-L) -------------------------------------- */
+
+/* The driver's view of one device, swapped in and out by drv_swap. */
+struct drv_state {
+	uint64_t	base;
+	int		q_off;
+	uint16_t	avail_idx[VNET_NQUEUES];
+	uint16_t	next_used, next_post;
+};
+
+static void
+drv_swap(struct drv_state *s)
+{
+	struct drv_state	t;
+
+	t.base = dev_base;
+	t.q_off = q_off;
+	memcpy(t.avail_idx, avail_idx, sizeof(t.avail_idx));
+	t.next_used = next_used;
+	t.next_post = next_post;
+	dev_base = s->base;
+	q_off = s->q_off;
+	memcpy(avail_idx, s->avail_idx, sizeof(avail_idx));
+	next_used = s->next_used;
+	next_post = s->next_post;
+	*s = t;
+}
+
+#define UPL_NAME	"swmupl0"		/* the uplink's link: a tap */
+#define UPL_MTU_SMALL	1000			/* a frame past it: EMSGSIZE */
+
+static const uint8_t	upl_mac[6] = { 0x52, 0x54, 0x00, 0xab, 0xcd, 0xef };
+
+/* A frame to the uplink's MAC, len bytes, seed after the header. */
+static void
+upl_frame(uint8_t *f, uint32_t flen, uint8_t seed)
+{
+	uint32_t	i;
+
+	memcpy(f, upl_mac, 6);
+	memcpy(f + 6, "\x52\x54\x00\x11\x22\x33", 6);
+	f[12] = TAP_ETYPE >> 8;
+	f[13] = TAP_ETYPE & 0xff;
+	for (i = 14; i < flen; i++)
+		f[i] = (uint8_t)(seed + i);
+}
+
+/* A frame out of the tap's fd within ms, of ethertype type: its length,
+ * or 0. */
+static ssize_t
+upl_wire_type(int tap, uint16_t type, uint8_t *buf, size_t n, int ms)
+{
+	struct pollfd	pfd;
+	ssize_t		nr;
+
+	pfd.fd = tap;
+	pfd.events = POLLIN;
+	for (;;) {
+		pfd.revents = 0;
+		if (poll(&pfd, 1, ms) <= 0)
+			return (0);
+		nr = read(tap, buf, n);
+		if (nr >= 14 && buf[12] == type >> 8 &&
+		    buf[13] == (type & 0xff))
+			return (nr);
+		if (nr <= 0)
+			return (0);
+	}
+}
+
+/* The same, of ours (TAP_ETYPE). */
+static ssize_t
+upl_wire(int tap, uint8_t *buf, size_t n, int ms)
+{
+	return (upl_wire_type(tap, TAP_ETYPE, buf, n, ms));
+}
+
+/* The link up or down, by its flags. */
+static int
+upl_updown(int ctl, int up)
+{
+	struct ifreq	ifr;
+
+	memset(&ifr, 0, sizeof(ifr));
+	(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", UPL_NAME);
+	if (ioctl(ctl, SIOCGIFFLAGS, &ifr) != 0)
+		return (-1);
+	ifr.ifr_flags = up ? ifr.ifr_flags | IFF_UP : ifr.ifr_flags & ~IFF_UP;
+	return (ioctl(ctl, SIOCSIFFLAGS, &ifr));
+}
+
+/*
+ * A packet socket on the uplink's link, as net_uplink_open makes it but
+ * for the filter and the netns: protocol 0, outgoing ignored, then the
+ * bind.  type SOCK_DGRAM or bound 0 makes one the device must refuse.
+ */
+static int
+upl_socket(int type, int bound)
+{
+	struct sockaddr_ll	sll;
+	int			ps, one = 1;
+
+	if ((ps = socket(AF_PACKET, type | SOCK_CLOEXEC, 0)) == -1)
+		err(1, "uplink: packet socket");
+	(void)setsockopt(ps, SOL_PACKET, PACKET_IGNORE_OUTGOING, &one,
+	    sizeof(one));
+	if (!bound)
+		return (ps);
+	memset(&sll, 0, sizeof(sll));
+	sll.sll_family = AF_PACKET;
+	sll.sll_protocol = htons(ETH_P_ALL);
+	sll.sll_ifindex = (int)if_nametoindex(UPL_NAME);
+	if (bind(ps, (struct sockaddr *)&sll, sizeof(sll)) != 0)
+		err(1, "uplink: bind");
+	return (ps);
+}
+
+/*
+ * The flap under the trunk's own filter, in a child: the device on the
+ * uplink, its driver up, a chain posted, then vmm_seccomp_install(1);
+ * the parent takes the link down and up and sends a frame; the frame
+ * must land.  The child says 'R' when ready and waits for 'G'.  0 when
+ * it landed; a filter that kills the device's reading of the link's
+ * error ends it SIGSYS.
+ */
+static void __attribute__((__noreturn__))
+upl_flap_child(int ps, int rd, int wr)
+{
+	static uint8_t	f[256];
+	uint16_t	slot;
+	char		c = 'R';
+
+	if (vnet_uplink(&vm, ps) != 0)
+		_exit(2);
+	dev_base = VUPL_MMIO_BASE;
+	q_off = 2;
+	driver_up();
+	slot = rx_post(RXBUF);
+	if (vmm_seccomp_install(1) != 0)
+		_exit(3);
+	if (write(wr, &c, 1) != 1 || read(rd, &c, 1) != 1 || c != 'G')
+		_exit(4);
+	upl_frame(f, 100, 9);
+	if (!wait_used(VNET_RXQ, 1) || !rx_check(f, 100))
+		_exit(5);
+	(void)slot;
+	_exit(0);
+}
+
+static int
+real_uplink(void)
+{
+	static uint8_t		f[2048], got[2048];
+	struct drv_state	other;
+	struct ifreq		ifr;
+	uint8_t			mac[6];
+	uint16_t		slot;
+	pid_t			pid;
+	int			tap, ctl, ps, sv[2], pr[2], pg[2], st, i, v6;
+	char			c;
+
+	failures = 0;
+	(void)alarm(TAP_WATCHDOG_S);
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+		return (TAP_SKIP);
+	if ((tap = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0)
+		return (TAP_SKIP);
+	memset(&ifr, 0, sizeof(ifr));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", UPL_NAME);
+	if (ioctl(tap, TUNSETIFF, &ifr) != 0)
+		return (TAP_SKIP);
+	v6 = open("/proc/sys/net/ipv6/conf/" UPL_NAME "/disable_ipv6",
+	    O_WRONLY | O_CLOEXEC);
+	if (v6 >= 0) {
+		if (write(v6, "1", 1) != 1)
+			return (TAP_SKIP);
+		(void)close(v6);
+	}
+	if ((ctl = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
+		err(1, "uplink: socket");
+	ifr.ifr_hwaddr.sa_family = 1;		/* ARPHRD_ETHER */
+	memcpy(ifr.ifr_hwaddr.sa_data, "\x02\x00\x00\x00\x00\x05", 6);
+	if (ioctl(ctl, SIOCSIFHWADDR, &ifr) != 0 || upl_updown(ctl, 1) != 0)
+		err(1, "uplink: the link");
+
+	/* Refused: not a packet socket, not SOCK_RAW, bound to nothing, a
+	 * link with a MAC of the plan's. */
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	CHECK(vnet_uplink(&vm, sv[1]) == -1,
+	    "uplink: refuses a descriptor that is not a packet socket");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	ps = upl_socket(SOCK_DGRAM, 1);
+	CHECK(vnet_uplink(&vm, ps) == -1, "uplink: refuses SOCK_DGRAM");
+	(void)close(ps);
+	ps = upl_socket(SOCK_RAW, 0);
+	CHECK(vnet_uplink(&vm, ps) == -1,
+	    "uplink: refuses a packet socket bound to no link");
+	(void)close(ps);
+	ps = upl_socket(SOCK_RAW, 1);
+	CHECK(vnet_uplink(&vm, ps) == -1,
+	    "uplink: refuses a link whose MAC is the plan's (02:00)");
+	(void)close(ps);
+	memcpy(ifr.ifr_hwaddr.sa_data, upl_mac, 6);
+	if (upl_updown(ctl, 0) != 0 || ioctl(ctl, SIOCSIFHWADDR, &ifr) != 0 ||
+	    upl_updown(ctl, 1) != 0)
+		err(1, "uplink: the link's MAC");
+
+	/* Device 0 live first, on a port; then the uplink, rings apart. */
+	(void)session_open();
+	memset(&other, 0, sizeof(other));
+	other.base = VUPL_MMIO_BASE;
+	other.q_off = 2;
+	drv_swap(&other);
+	ps = upl_socket(SOCK_RAW, 1);
+	CHECK(vnet_uplink(&vm, ps) == 0, "uplink: takes its packet socket");
+	driver_up();
+	for (i = 0; i < 6; i++) {
+		uint8_t	d[8];
+
+		memset(d, 0, sizeof(d));
+		(void)vnet_mmio(&vm, VUPL_MMIO_BASE + R_CONFIG + i, 1, d, 0);
+		mac[i] = d[0];
+	}
+	CHECK(memcmp(mac, upl_mac, 6) == 0,
+	    "uplink: the guest reads its link's own MAC");
+
+	/* Wire to guest, and guest to wire. */
+	slot = rx_post(RXBUF);
+	upl_frame(f, 200, 1);
+	CHECK(write(tap, f, 200) == 200 && wait_used(VNET_RXQ, 1) &&
+	    rx_check(f, 200), "uplink: a frame from the wire lands");
+	upl_frame(f, 300, 2);
+	tx_frame(0, f, 300);
+	CHECK(upl_wire(tap, got, sizeof(got), WAIT_MS) == 300 &&
+	    memcmp(got, f, 300) == 0, "uplink: a frame from the guest "
+	    "goes out");
+
+	/* Device 0 untouched: live, its frame on its own wire only. */
+	drv_swap(&other);
+	CHECK(reg_read(R_STATUS) == STATUS_LIVE,
+	    "uplink: the other device is still live");
+	tap_frame(f, 60, 3);
+	tx_frame(0, f, 60);
+	CHECK(peer_recv(peer_fd, got, sizeof(got)) == 60 &&
+	    upl_wire(tap, got, sizeof(got), 200) == 0,
+	    "uplink: the other device's frame on its own wire alone");
+
+	/* A reset of the uplink leaves the other device alone. */
+	drv_swap(&other);
+	reg_write(R_STATUS, 0);
+	drv_swap(&other);
+	tap_frame(f, 60, 4);
+	tx_frame(1, f, 60);
+	CHECK(reg_read(R_STATUS) == STATUS_LIVE &&
+	    peer_recv(peer_fd, got, sizeof(got)) == 60,
+	    "uplink: its reset leaves the other device live");
+	drv_swap(&other);
+	driver_up();
+
+	/* A frame past the link's MTU is lost alone; the link lives. */
+	ifr.ifr_mtu = UPL_MTU_SMALL;
+	if (ioctl(ctl, SIOCSIFMTU, &ifr) != 0)
+		err(1, "uplink: mtu");
+	upl_frame(f, 1200, 5);
+	tx_frame(0, f, 1200);
+	CHECK(wait_used(VNET_TXQ, 1) &&
+	    upl_wire(tap, got, sizeof(got), 200) == 0,
+	    "uplink: a frame past the MTU is dropped, its chain returned");
+	upl_frame(f, 100, 6);
+	tx_frame(1, f, 100);
+	CHECK(upl_wire(tap, got, sizeof(got), WAIT_MS) == 100,
+	    "uplink: after it the link lives");
+
+	/* The link down and up: its error taken, the link lives. */
+	if (upl_updown(ctl, 0) != 0 || upl_updown(ctl, 1) != 0)
+		err(1, "uplink: flap");
+	slot = rx_post(RXBUF);
+	upl_frame(f, 100, 7);
+	CHECK(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 1) &&
+	    rx_check(f, 100), "uplink: after the link went down and up, "
+	    "a frame lands");
+
+	/* The link's error taken by a read with a chain posted: the same. */
+	slot = rx_post(RXBUF);
+	__atomic_store_n(&readv_err, ENETDOWN, __ATOMIC_SEQ_CST);
+	upl_frame(f, 100, 8);
+	CHECK(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 2) &&
+	    rx_check(f, 100), "uplink: a read that says the link went down "
+	    "keeps the link; the frame lands on the next");
+
+	/* A read's other error, EIO: the uplink keeps its link as well. */
+	slot = rx_post(RXBUF);
+	__atomic_store_n(&readv_err, EIO, __ATOMIC_SEQ_CST);
+	upl_frame(f, 100, 10);
+	CHECK(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 3) &&
+	    rx_check(f, 100), "uplink: a read's EIO keeps the link too; the "
+	    "frame lands on the next");
+	(void)slot;
+
+	/* A tagged frame from the net VM stays in it. */
+	upl_frame(f, 100, 11);
+	f[12] = 0x81;
+	f[13] = 0x00;
+	tx_frame(2, f, 100);
+	CHECK(wait_used(VNET_TXQ, 3) &&
+	    upl_wire_type(tap, 0x8100, got, sizeof(got), 300) == 0,
+	    "uplink: a tagged frame from the guest is dropped");
+
+	/*
+	 * A send the link refuses, errno by errno: that frame lost, the link
+	 * alive.  Any other error is a dead link: the io thread closes it,
+	 * and a frame after goes nowhere.
+	 */
+	{
+		static const int	keep[] = {
+			ENETDOWN, ENXIO, ENOBUFS, EMSGSIZE
+		};
+		uint16_t		ts = 3;
+		int			ok = 1;
+
+		for (i = 0; i < 4; i++) {
+			__atomic_store_n(&writev_err, keep[i],
+			    __ATOMIC_SEQ_CST);
+			upl_frame(f, 100, (uint8_t)(20 + i));
+			tx_frame(ts++, f, 100);
+			ok &= wait_used(VNET_TXQ, ts) &&
+			    upl_wire(tap, got, sizeof(got), 200) == 0;
+			upl_frame(f, 100, (uint8_t)(30 + i));
+			tx_frame(ts++, f, 100);
+			ok &= upl_wire(tap, got, sizeof(got), WAIT_MS) == 100 &&
+			    memcmp(got, f, 100) == 0;
+		}
+		CHECK(ok, "uplink: ENETDOWN, ENXIO, ENOBUFS, EMSGSIZE lose "
+		    "one frame each; the link lives");
+		__atomic_store_n(&writev_err, EIO, __ATOMIC_SEQ_CST);
+		upl_frame(f, 100, 40);
+		tx_frame(ts++, f, 100);
+		(void)wait_used(VNET_TXQ, ts);
+		upl_frame(f, 100, 41);
+		tx_frame(ts++, f, 100);
+		CHECK(upl_wire(tap, got, sizeof(got), 500) == 0,
+		    "uplink: a send's EIO is a dead link");
+	}
+	dev_stop();		/* both devices */
+
+	/* The same flap under the trunk's filter, in a child of its own. */
+	ps = upl_socket(SOCK_RAW, 1);	/* the stop closed the last */
+	if (pipe(pr) != 0 || pipe(pg) != 0)
+		err(1, "pipe");
+	ifr.ifr_mtu = 1500;
+	(void)ioctl(ctl, SIOCSIFMTU, &ifr);
+	(void)fflush(stderr);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0)
+		upl_flap_child(ps, pg[0], pr[1]);
+	(void)close(pr[1]);
+	(void)close(pg[0]);
+	c = 'G';
+	upl_frame(f, 100, 9);
+	CHECK(read(pr[0], &c, 1) == 1 && c == 'R' && upl_updown(ctl, 0) == 0 &&
+	    upl_updown(ctl, 1) == 0 && (c = 'G', write(tap, f, 100)) == 100 &&
+	    write(pg[1], &c, 1) == 1 && waitpid(pid, &st, 0) == pid &&
+	    WIFEXITED(st) && WEXITSTATUS(st) == 0,
+	    "uplink: under the trunk's filter a flap is survived");
+
+	/*
+	 * Under the trunk's filter a send names no address: send(2) goes out
+	 * on the link; sendto(2) with one -- which a packet socket would
+	 * follow to another link -- kills.
+	 */
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		struct sockaddr_ll	to;
+
+		if (vmm_seccomp_install(1) != 0)
+			_exit(3);
+		upl_frame(f, 60, 50);
+		if (send(ps, f, 60, 0) != 60)
+			_exit(4);
+		memset(&to, 0, sizeof(to));
+		to.sll_family = AF_PACKET;
+		to.sll_ifindex = 1;
+		to.sll_halen = 6;
+		(void)sendto(ps, f, 60, 0, (struct sockaddr *)&to, sizeof(to));
+		_exit(0);
+	}
+	CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	    WTERMSIG(st) == SIGSYS &&
+	    upl_wire(tap, got, sizeof(got), WAIT_MS) == 60,
+	    "uplink: under the trunk's filter send goes out, a sendto with an "
+	    "address kills");
+	(void)close(ps);
+	(void)close(ctl);
+	(void)close(tap);
+	return (failures != 0);
+}
+
+static void
+test_real_uplink(void)
+{
+	const char	*strict = getenv("FAIL_ON_SKIP");
+	static const struct {
+		uint8_t		mac[6];
+		int		ok;
+	} macs[] = {
+		{ { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 }, 1 },
+		{ { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, 0 },
+		{ { 0x01, 0x00, 0x5e, 0x00, 0x00, 0x01 }, 0 },
+		{ { 0x02, 0x00, 0x64, 0x40, 0x00, 0x06 }, 0 },
+		{ { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }, 0 },
+		{ { 0x02, 0x01, 0x00, 0x00, 0x00, 0x01 }, 1 },
+	};
+	pid_t		 pid;
+	size_t		 i;
+	int		 status = 0, ok = 1;
+
+	for (i = 0; i < sizeof(macs) / sizeof(macs[0]); i++)
+		ok &= (vnet_uplink_mac_ok(macs[i].mac) == 0) == macs[i].ok;
+	CHECK(ok, "uplink: a NIC's MAC taken; zero, multicast, a plan's and "
+	    "the trunk's refused");
+	(void)fflush(stderr);
+	pid = fork();
+	if (pid < 0)
+		err(1, "fork");
+	if (pid == 0)
+		exit(real_uplink());
+	(void)alarm(TAP_WATCHDOG_S + 10);
+	if (waitpid(pid, &status, 0) != pid)
+		err(1, "waitpid");
+	(void)alarm(WATCHDOG_S);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
+		fprintf(stderr, "SKIP: the uplink leg: no user and network "
+		    "namespace, or no tun here\n");
+		CHECK(strict == NULL || strcmp(strict, "1") != 0,
+		    "uplink: the uplink leg ran (FAIL_ON_SKIP=1)");
+		return;
+	}
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "uplink: every case on the uplink passed");
 }
 
 /* --- cases: the trunk (-T) ------------------------------------------------ */
@@ -2575,6 +3047,7 @@ main(void)
 	test_hostile_tx();
 	test_hostile_idx();
 	test_real_tap();
+	test_real_uplink();
 
 	CHECK(halts > 0 && vmm_halt != 0, "halt: the recorder saw the halts");
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
