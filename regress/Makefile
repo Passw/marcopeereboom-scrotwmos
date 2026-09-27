@@ -971,6 +971,10 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
 
+# The host tools the appliance proof drives (make check-appliance): the
+# serial console driver, the RAM scan, and the stub-way key reader.
+appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk
+
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
 check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(BUILDDIR)/swmstub/swminstall.efi $(B)/qemu_console $(B)/mkkeys
@@ -1094,4 +1098,4 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: appliance-tools swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean

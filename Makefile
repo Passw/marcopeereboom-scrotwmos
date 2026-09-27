@@ -138,6 +138,30 @@ check-hostboot: libkeys
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-hostboot
 
+# The appliance from this tree (doc/building.md): the static musl swm-wl
+# built in MUSLROOT (a root of mk-musl-root.sh; give each worker its own,
+# or two builds swap binaries under each other), the scrotwmos package,
+# the signed release, then the install media.  MIRROR is where Void's
+# packages come from.  sudo -n: the musl build chroots, the media build
+# loop-mounts.
+MUSLROOT ?= $(HOME)/musl-dev
+MIRROR ?= https://repo-fastly.voidlinux.org/current
+media: swmtool kernel
+	sudo -n env MUSLROOT="$(MUSLROOT)" sh scripts/appliance/mk-musl-swmwl.sh
+	env MUSLBUILD="$(MUSLROOT)/muslbuild" MIRROR="$(MIRROR)" \
+	    sh scripts/appliance/mk-scrotwmos-pkg.sh
+	sh scripts/appliance/mk-release.sh
+	sudo -n -E env MIRROR="$(MIRROR)" sh scripts/appliance/mk-install-media.sh
+
+# The media proven in qemu: its screens, an install onto a disk and every
+# world booted off it (verify-appliance-usb), then the installs that must
+# fail and write no loader.
+check-appliance: media
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools
+	timeout 1200 sh scripts/appliance/shot-install-media.sh
+	env -u DISPLAY MIRROR="$(MIRROR)" sh scripts/appliance/run-install-proof.sh
+	sh scripts/appliance/run-install-negative.sh
+
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
@@ -154,4 +178,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: swm-ntp agent kernel kernel-host vmm stub check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm stub media check-appliance check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
