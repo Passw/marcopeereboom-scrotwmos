@@ -15,7 +15,7 @@
  */
 
 /*
- * test_net_chan -- the monitor's net channel (lib/libsession/net_chan.c)
+ * test_mon_sync -- the monitor's sync channel (lib/libsession/mon_sync.c)
  * and the compositor's rules for the net VM's bus (net_relay.c), with no
  * VM and no compositor: the channel's pair as the monitor makes it, its
  * records as each end checks them, the transport's refusals, and the
@@ -25,7 +25,7 @@
  */
 
 #include "lib/libbus/bus_conn.h"
-#include "lib/libsession/net_chan.h"
+#include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
@@ -104,10 +104,10 @@ send_fds(int s, const void *buf, size_t len, const int *fds, int n)
 	return (sendmsg(s, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 ? -1 : 0);
 }
 
-static struct net_chan_rec
+static struct mon_sync_rec
 rec(uint64_t op, uint64_t gen, uint64_t tag, uint64_t addr)
 {
-	struct net_chan_rec	r;
+	struct mon_sync_rec	r;
 
 	r.op = op;
 	r.gen = gen;
@@ -132,11 +132,11 @@ plan(uint32_t tag)
 static void
 test_pair(void)
 {
-	struct net_chan_rec	r = rec(NET_CHAN_READY, 1, 0, 0), in;
+	struct mon_sync_rec	r = rec(MON_SYNC_READY, 1, 0, 0), in;
 	int			sv[2], pv[2], fd, type = 0;
 	socklen_t		len = sizeof(type);
 
-	if (net_chan_pair(sv) != 0) {
+	if (mon_sync_pair(sv) != 0) {
 		/* A kernel before 6.16 does not know the option; anything
 		 * else is a bug. */
 		CHECK(errno == ENOPROTOOPT, "pair: refused only for a kernel "
@@ -173,7 +173,7 @@ test_pair(void)
 static void
 test_transport(void)
 {
-	struct net_chan_rec	r = rec(NET_CHAN_ADD, 1, 3, plan(3)), in;
+	struct mon_sync_rec	r = rec(MON_SYNC_ADD, 1, 3, plan(3)), in;
 	char			big[40];
 	int			sv[2], pv[2], qv[2], two[2], fd;
 
@@ -186,7 +186,7 @@ test_transport(void)
 	    errno == EAGAIN && fd == -1, "transport: none waiting: EAGAIN");
 	CHECK(net_rec_send(sv[0], &r, 24, -1) == 0 &&
 	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
-	    errno == EPROTO && in.op == NET_CHAN_ADD,
+	    errno == EPROTO && in.op == MON_SYNC_ADD,
 	    "transport: a short record: EPROTO, what came kept");
 	memset(big, 0, sizeof(big));
 	CHECK(net_rec_send(sv[0], big, sizeof(big), -1) == 0 &&
@@ -218,68 +218,68 @@ test_transport(void)
 static void
 test_checks(void)
 {
-	struct net_chan_rec	r;
+	struct mon_sync_rec	r;
 
-	r = rec(NET_CHAN_TRUNK, 1, 0, 0);
-	CHECK(net_chan_comp_valid(&r, 5) && !net_chan_comp_valid(&r, -1),
+	r = rec(MON_SYNC_TRUNK, 1, 0, 0);
+	CHECK(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r, -1),
 	    "comp: TRUNK with a descriptor, not without");
-	r = rec(NET_CHAN_ADD, 1, 3, plan(3));
-	CHECK(net_chan_comp_valid(&r, -1) && !net_chan_comp_valid(&r, 5),
+	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
+	CHECK(mon_sync_comp_valid(&r, -1) && !mon_sync_comp_valid(&r, 5),
 	    "comp: ADD at the tag's plan, never with a descriptor");
-	r = rec(NET_CHAN_ADD, 1, 3, plan(4));
-	CHECK(!net_chan_comp_valid(&r, -1), "comp: ADD at another's plan");
-	r = rec(NET_CHAN_ADD, 1, 33, plan(33));
-	CHECK(!net_chan_comp_valid(&r, -1), "comp: ADD tag 33, past the ports");
-	r = rec(NET_CHAN_DEL, 1, 32, 0);
-	CHECK(net_chan_comp_valid(&r, -1), "comp: DEL tag 32");
-	r = rec(NET_CHAN_DEL, 1, 0, 0);
-	CHECK(!net_chan_comp_valid(&r, -1), "comp: DEL tag 0");
-	r = rec(NET_CHAN_DEL, 1, 3, 7);
-	CHECK(!net_chan_comp_valid(&r, -1), "comp: DEL with a stray addr");
-	r = rec(NET_CHAN_TRUNK, 1, 3, 0);
-	CHECK(!net_chan_comp_valid(&r, 5), "comp: TRUNK with a stray tag");
-	r = rec(NET_CHAN_TRUNK, 1, 0, 9);
-	CHECK(!net_chan_comp_valid(&r, 5), "comp: TRUNK with a stray addr");
-	r = rec(NET_CHAN_DEL, 1, 3, 0);
-	CHECK(!net_chan_comp_valid(&r, 5), "comp: DEL with a descriptor");
-	r = rec(NET_CHAN_TRUNK, 0, 0, 0);
-	CHECK(!net_chan_comp_valid(&r, 5), "comp: generation 0");
+	r = rec(MON_SYNC_ADD, 1, 3, plan(4));
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD at another's plan");
+	r = rec(MON_SYNC_ADD, 1, 33, plan(33));
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD tag 33, past the ports");
+	r = rec(MON_SYNC_DEL, 1, 32, 0);
+	CHECK(mon_sync_comp_valid(&r, -1), "comp: DEL tag 32");
+	r = rec(MON_SYNC_DEL, 1, 0, 0);
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: DEL tag 0");
+	r = rec(MON_SYNC_DEL, 1, 3, 7);
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: DEL with a stray addr");
+	r = rec(MON_SYNC_TRUNK, 1, 3, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: TRUNK with a stray tag");
+	r = rec(MON_SYNC_TRUNK, 1, 0, 9);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: TRUNK with a stray addr");
+	r = rec(MON_SYNC_DEL, 1, 3, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: DEL with a descriptor");
+	r = rec(MON_SYNC_TRUNK, 0, 0, 0);
+	CHECK(!mon_sync_comp_valid(&r, 5), "comp: generation 0");
 	r = rec(0, 1, 0, 0);
-	CHECK(!net_chan_comp_valid(&r, -1) && !net_chan_mon_valid(&r, -1),
+	CHECK(!mon_sync_comp_valid(&r, -1) && !mon_sync_mon_valid(&r, -1),
 	    "both: op 0");
-	r = rec(NET_CHAN_READY, 1, 0, 0);
-	CHECK(!net_chan_comp_valid(&r, -1) && net_chan_mon_valid(&r, -1),
+	r = rec(MON_SYNC_READY, 1, 0, 0);
+	CHECK(!mon_sync_comp_valid(&r, -1) && mon_sync_mon_valid(&r, -1),
 	    "READY: the monitor's, not the compositor's");
-	CHECK(!net_chan_mon_valid(&r, 5), "mon: never a descriptor");
-	r = rec(NET_CHAN_READY, 1, 2, 0);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: READY with a stray tag");
-	r = rec(NET_CHAN_LOST, 1, 0, 0);
-	CHECK(net_chan_mon_valid(&r, -1), "mon: LOST");
-	r = rec(NET_CHAN_DROPPED, 1, 32, 0);
-	CHECK(net_chan_mon_valid(&r, -1), "mon: DROPPED tag 32");
-	r = rec(NET_CHAN_DROPPED, 1, 33, 0);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: DROPPED tag 33");
-	r = rec(NET_CHAN_DROPPED, 1, 3, 1);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: DROPPED with a stray addr");
-	r = rec(NET_CHAN_DROPPED, 0, 3, 0);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: generation 0");
-	r = rec(NET_CHAN_ADD, 1, 3, plan(3));
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: an ADD is not its");
+	CHECK(!mon_sync_mon_valid(&r, 5), "mon: never a descriptor");
+	r = rec(MON_SYNC_READY, 1, 2, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: READY with a stray tag");
+	r = rec(MON_SYNC_LOST, 1, 0, 0);
+	CHECK(mon_sync_mon_valid(&r, -1), "mon: LOST");
+	r = rec(MON_SYNC_DROPPED, 1, 32, 0);
+	CHECK(mon_sync_mon_valid(&r, -1), "mon: DROPPED tag 32");
+	r = rec(MON_SYNC_DROPPED, 1, 33, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED tag 33");
+	r = rec(MON_SYNC_DROPPED, 1, 3, 1);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED with a stray addr");
+	r = rec(MON_SYNC_DROPPED, 0, 3, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: generation 0");
+	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: an ADD is not its");
 
 	/* TIME: either op, any d; the monitor judges d. */
-	r = rec(NET_CHAN_TIME, 1, NET_TIME_OFFSET, (uint64_t)-5000000LL);
-	CHECK(net_chan_mon_valid(&r, -1) && !net_chan_comp_valid(&r, -1),
+	r = rec(MON_SYNC_TIME, 1, NET_TIME_OFFSET, (uint64_t)-5000000LL);
+	CHECK(mon_sync_mon_valid(&r, -1) && !mon_sync_comp_valid(&r, -1),
 	    "TIME: the monitor's, not the compositor's, d negative");
-	r = rec(NET_CHAN_TIME, 1, NET_TIME_STEP, (uint64_t)INT64_MIN);
-	CHECK(net_chan_mon_valid(&r, -1), "mon: TIME, a STEP, INT64_MIN");
-	r = rec(NET_CHAN_TIME, 1, 0, 0);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: TIME op 0");
-	r = rec(NET_CHAN_TIME, 1, 3, 0);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: TIME op 3");
-	r = rec(NET_CHAN_TIME, 1, NET_TIME_OFFSET, 0);
-	CHECK(!net_chan_mon_valid(&r, 5), "mon: TIME with a descriptor");
-	r = rec(NET_CHAN_TIME, 0, NET_TIME_OFFSET, 0);
-	CHECK(!net_chan_mon_valid(&r, -1), "mon: TIME of generation 0");
+	r = rec(MON_SYNC_TIME, 1, NET_TIME_STEP, (uint64_t)INT64_MIN);
+	CHECK(mon_sync_mon_valid(&r, -1), "mon: TIME, a STEP, INT64_MIN");
+	r = rec(MON_SYNC_TIME, 1, 0, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME op 0");
+	r = rec(MON_SYNC_TIME, 1, 3, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME op 3");
+	r = rec(MON_SYNC_TIME, 1, NET_TIME_OFFSET, 0);
+	CHECK(!mon_sync_mon_valid(&r, 5), "mon: TIME with a descriptor");
+	r = rec(MON_SYNC_TIME, 0, NET_TIME_OFFSET, 0);
+	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME of generation 0");
 }
 
 /* An ACK of the minor, as bus_conn_hello_take reads one. */
@@ -313,7 +313,7 @@ dropped(uint64_t tag)
 static void
 ready(struct net_relay *r, struct bus_conn *c)
 {
-	struct net_chan_rec	out;
+	struct mon_sync_rec	out;
 	struct bus_msg		a = ack(2);
 
 	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
@@ -333,12 +333,12 @@ test_relay(void)
 {
 	struct net_relay	r;
 	struct bus_conn		c;
-	struct net_chan_rec	in, out;
+	struct mon_sync_rec	in, out;
 	struct bus_msg		m, b;
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	in = rec(NET_CHAN_ADD, 3, 2, plan(2));
+	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
 	CHECK(net_relay_from_mon(&r, &in, &b) == 0 && b.hdr.type == 0,
 	    "relay: an ADD before READY is not sent");
 	m = ack(1);
@@ -360,16 +360,16 @@ test_relay(void)
 	m = ack(2);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
-	in = rec(NET_CHAN_ADD, 3, 2, plan(2));
+	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
 	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.hdr.type == BUS_MSG_NET_PORT_ADD &&
 	    b.hdr.len == sizeof(b.u.net_port_add) &&
 	    b.u.net_port_add.tag == 2 && b.u.net_port_add.addr == plan(2),
 	    "relay: an ADD after READY: NET_PORT_ADD, as it is");
-	in = rec(NET_CHAN_ADD, 2, 2, plan(2));
+	in = rec(MON_SYNC_ADD, 2, 2, plan(2));
 	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
 	    "relay: a record of another generation is dropped");
-	in = rec(NET_CHAN_TRUNK, 3, 0, 0);
+	in = rec(MON_SYNC_TRUNK, 3, 0, 0);
 	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
 	    "relay: TRUNK is not relayed");
 	m = dropped(2);
@@ -377,7 +377,7 @@ test_relay(void)
 	    "relay: a DROPPED with no DEL relayed: close");
 
 	ready(&r, &c);
-	in = rec(NET_CHAN_DEL, 3, 2, 0);
+	in = rec(MON_SYNC_DEL, 3, 2, 0);
 	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.hdr.type == BUS_MSG_NET_PORT_DEL && b.u.net_port_del.tag == 2 &&
 	    r.dels == 1U << 1, "relay: a DEL: NET_PORT_DEL, remembered");
@@ -385,11 +385,11 @@ test_relay(void)
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED of another tag: close");
 	ready(&r, &c);
-	in = rec(NET_CHAN_DEL, 3, 2, 0);
+	in = rec(MON_SYNC_DEL, 3, 2, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(2);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 &&
-	    out.op == NET_CHAN_DROPPED && out.gen == 3 && out.tag == 2 &&
+	    out.op == MON_SYNC_DROPPED && out.gen == 3 && out.tag == 2 &&
 	    r.dels == 0, "relay: the DROPPED of the DEL: relayed, once");
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second DROPPED of it: close");
@@ -399,7 +399,7 @@ test_relay(void)
 	 * a PONG or a frame whose first field reads 1.
 	 */
 	ready(&r, &c);
-	in = rec(NET_CHAN_DEL, 3, 1, 0);
+	in = rec(MON_SYNC_DEL, 3, 1, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(33);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
@@ -414,8 +414,8 @@ test_relay(void)
 	    "relay: a PONG, none asked, its first field a waiting tag: "
 	    "close");
 	net_relay_lost(&r, &out);
-	CHECK(out.op == NET_CHAN_LOST && out.gen == 3 && out.tag == 0 &&
-	    out.addr == 0 && net_chan_mon_valid(&out, -1),
+	CHECK(out.op == MON_SYNC_LOST && out.gen == 3 && out.tag == 0 &&
+	    out.addr == 0 && mon_sync_mon_valid(&out, -1),
 	    "relay: LOST names its generation, and the monitor takes it");
 }
 
@@ -444,7 +444,7 @@ test_relay_time(void)
 {
 	struct net_relay	r;
 	struct bus_conn		c;
-	struct net_chan_rec	in, out;
+	struct mon_sync_rec	in, out;
 	struct bus_msg		m, b;
 	int			i, n;
 
@@ -467,9 +467,9 @@ test_relay_time(void)
 	    "relay time: op 0: close");
 	m = ntime(NET_TIME_OFFSET, -5000000);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 1 &&
-	    out.op == NET_CHAN_TIME && out.gen == 3 &&
+	    out.op == MON_SYNC_TIME && out.gen == 3 &&
 	    out.tag == NET_TIME_OFFSET && (int64_t)out.addr == -5000000 &&
-	    net_chan_mon_valid(&out, -1),
+	    mon_sync_mon_valid(&out, -1),
 	    "relay time: the first: TIME, d as it came, the monitor's");
 	m = ntime(NET_TIME_STEP, 200LL * 1000000000);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS - 1,
@@ -486,11 +486,11 @@ test_relay_time(void)
 	CHECK(n == 0 && r.drops == 1 + 10000,
 	    "relay time: a flood of 10000 at once: none relayed, none "
 	    "closing, each counted");
-	in = rec(NET_CHAN_DEL, 3, 2, 0);
+	in = rec(MON_SYNC_DEL, 3, 2, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(2);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
-	    &out) == 1 && out.op == NET_CHAN_DROPPED && out.tag == 2,
+	    &out) == 1 && out.op == MON_SYNC_DROPPED && out.tag == 2,
 	    "relay time: after the flood, a DROPPED still relayed");
 	net_relay_trunk(&r, 4);
 	CHECK(!r.timed && r.time_ms == 0 && r.drops == 0,
@@ -594,7 +594,7 @@ test_pair_refused(void)
 		if (fail_on(low, -1) != 0)
 			_exit(3);
 		errno = 0;
-		if (net_chan_pair(sv) != -1 || errno != ENOPROTOOPT ||
+		if (mon_sync_pair(sv) != -1 || errno != ENOPROTOOPT ||
 		    sv[0] != -1 || sv[1] != -1 || fcntl(low, F_GETFD) != -1)
 			_exit(1);
 		_exit(0);
@@ -609,7 +609,7 @@ main(void)
 {
 	const char	*strict = getenv("FAIL_ON_SKIP");
 
-	fprintf(stderr, "=== net_chan ===\n");
+	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
 	test_checks();

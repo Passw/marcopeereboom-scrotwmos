@@ -233,7 +233,7 @@ int	net_switch_pair(int sv[2]);
  * end off names -- the kernel checks the receiver's flag, so an end that
  * is off takes none.  NET_RIGHTS_ON, 0, turns none off: both ends take
  * descriptors, as a client's bus does (session_bus_pair).  The switch's
- * ports (both), the monitor's net channel (its end), the trunk's bus
+ * ports (both), the monitor's sync channel (its end), the trunk's bus
  * (both) and its control socket (the monitor's end).  0, or -1 with
  * errno, both ends -1 and nothing open.
  */
@@ -305,8 +305,8 @@ int	net_switch_ctl_ok(int ctl);
 
 /*
  * One fixed record over a connected SOCK_SEQPACKET socket, the one
- * transport the switch's control socket and the monitor's net channel
- * (net_chan.h) share.  net_rec_send sends len bytes and fd (or -1 for
+ * transport the switch's control socket and the monitor's sync channel
+ * (mon_sync.h) share.  net_rec_send sends len bytes and fd (or -1 for
  * none) in SCM_RIGHTS, never blocking, all or nothing: 0, or -1 with
  * errno in the classes net_switch_ctl_send names.  net_rec_recv takes
  * one record of exactly len bytes, never blocking, into rec (zeroed

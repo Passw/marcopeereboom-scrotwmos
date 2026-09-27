@@ -20,7 +20,7 @@
 /*
  * net_relay -- the compositor's rules for the net VM's bus
  * (see below).  The compositor relays the
- * monitor's port plan (net_chan.h) to the net VM's agent and relays back
+ * monitor's port plan (mon_sync.h) to the net VM's agent and relays back
  * what it asked for, composing nothing: the agent's handshake, as READY,
  * and a NET_PORT_DROPPED for each DEL it relayed in this generation,
  * once.  Anything else from the trunk -- a surface, a second ACK, a
@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 #include "lib/libbus/bus_conn.h"
-#include "lib/libsession/net_chan.h"
+#include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 
 struct net_relay {
@@ -57,13 +57,13 @@ void	net_relay_trunk(struct net_relay *r, uint64_t gen);
 int	net_relay_bus_valid(int fd);
 
 /*
- * A record from the monitor, checked (net_chan_comp_valid), not TRUNK:
+ * A record from the monitor, checked (mon_sync_comp_valid), not TRUNK:
  * 1 with *out the NET_PORT_ADD or NET_PORT_DEL to send on the trunk's
  * bus (a DEL is remembered in dels); 0, nothing to send, for a record of
  * another generation or one before READY (the monitor sends a port only
  * after it).
  */
-int	net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
+int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 	    struct bus_msg *out);
 
 /*
@@ -74,7 +74,7 @@ int	net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
  * minor 3 or more, a NET_TIME that bus_msg_validate_net_time takes,
  * which gives TIME -- one per NET_RELAY_TIME_MS by now (ms of
  * CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
- * counted in drops, never queued, so no flood of them fills the net
+ * counted in drops, never queued, so no flood of them fills the sync
  * channel ahead of READY and DROPPED, and a burst after the compositor
  * was away costs nothing but the record.  1 with *out that
  * record for the monitor; 0, nothing; -1 for anything else: close the
@@ -82,9 +82,9 @@ int	net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
  */
 #define NET_RELAY_TIME_MS	32000
 int	net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
-	    const struct bus_msg *m, uint64_t now, struct net_chan_rec *out);
+	    const struct bus_msg *m, uint64_t now, struct mon_sync_rec *out);
 
 /* A LOST record of the relay's generation, for the monitor. */
-void	net_relay_lost(const struct net_relay *r, struct net_chan_rec *out);
+void	net_relay_lost(const struct net_relay *r, struct mon_sync_rec *out);
 
 #endif

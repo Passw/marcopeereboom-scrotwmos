@@ -47,12 +47,12 @@
 extern int	privsep_monitor_fd;
 
 /*
- * The compositor's end of the net channel (net_chan.h), set with it by
+ * The compositor's end of the sync channel (mon_sync.h), set with it by
  * privsep_init; -1 when not in privsep mode or the kernel is before 6.16.
  * The monitor sends the net VM's port plan on it; the compositor relays
  * it (net_relay.h) and sends back what the agent answers.
  */
-extern int	privsep_net_fd;
+extern int	privsep_sync_fd;
 
 /*
  * Compositor exit status that asks the root monitor to power the box

@@ -14,16 +14,24 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#ifndef _NET_CHAN_H_
-#define _NET_CHAN_H_
+#ifndef _MON_SYNC_H_
+#define _MON_SYNC_H_
 
 /*
- * net_chan -- the monitor's net channel to the compositor
- * -- the one asynchronous path
- * from the monitor to the compositor, beside the helper wire, which
- * stays request and reply.  The monitor plans the net VM's ports; the
+ * mon_sync -- the monitor's sync channel to the compositor
+ * (doc/open-questions.html #open-chan): what the monitor says unprompted
+ * that is never lost unseen, each record acted on as it is read.  "Sync" is
+ * that promise, not a blocking call: neither end ever blocks on it.  It
+ * is the one asynchronous path from the monitor to the compositor,
+ * beside the helper wire, which stays request and reply.  It carries the
+ * net VM's port plan (#open-netvm, 5d): the monitor plans the ports; the
  * compositor relays the plan on the trunk's bus (net_relay.h) and what
- * the agent answers back.  Fixed records, one release, no version, over
+ * the agent answers back.  Nothing is lost unseen: the monitor holds an
+ * ADD or a DEL until there is room, and a TRUNK it cannot send restarts
+ * the trunk; the compositor does not hold its answers: a READY or a
+ * DROPPED it cannot send is lost, which the monitor's deadline
+ * (net_trunk_overdue) turns into a restart, and a lost LOST, the trunk's
+ * halt on its bus's hang-up.  Fixed records, one release, no version, over
  * the switch's record transport (net_rec_send, net_rec_recv in
  * net_switch.h: never blocking; errno EAGAIN, the peer gone, EPROTO).
  * Each record names the trunk's generation, bumped at each start, each
@@ -36,35 +44,35 @@
 
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 
-#define NET_CHAN_TRUNK		1	/* M->C: the trunk's bus end, SCM_RIGHTS */
-#define NET_CHAN_ADD		2	/* M->C: tag, addr (host order) */
-#define NET_CHAN_DEL		3	/* M->C: tag */
-#define NET_CHAN_READY		4	/* C->M: the trunk's handshake done */
-#define NET_CHAN_DROPPED	5	/* C->M: tag, as the agent answered */
-#define NET_CHAN_LOST		6	/* C->M: the trunk's bus closed */
-#define NET_CHAN_TIME		7	/* C->M: tag the op, addr d (net_time.h) */
+#define MON_SYNC_TRUNK		1	/* M->C: the trunk's bus end, SCM_RIGHTS */
+#define MON_SYNC_ADD		2	/* M->C: tag, addr (host order) */
+#define MON_SYNC_DEL		3	/* M->C: tag */
+#define MON_SYNC_READY		4	/* C->M: the trunk's handshake done */
+#define MON_SYNC_DROPPED	5	/* C->M: tag, as the agent answered */
+#define MON_SYNC_LOST		6	/* C->M: the trunk's bus closed */
+#define MON_SYNC_TIME		7	/* C->M: tag the op, addr d (net_time.h) */
 
 /*
  * The most records either end reads in one wakeup: every port's ADD and
  * DEL and two more.  A peer that writes without a pause holds the other's
  * loop no longer.
  */
-#define NET_CHAN_BURST		(2 * NET_SWITCH_PORTS + 2)
+#define MON_SYNC_BURST		(2 * NET_SWITCH_PORTS + 2)
 
-struct net_chan_rec {
-	uint64_t	op;	/* NET_CHAN_*, never 0 */
+struct mon_sync_rec {
+	uint64_t	op;	/* MON_SYNC_*, never 0 */
 	uint64_t	gen;	/* the trunk's generation, never 0 */
 	uint64_t	tag;	/* ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS;
 				 * TIME: NET_TIME_OFFSET or _STEP */
 	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end;
 				 * TIME: d, int64_t two's complement */
 };
-_Static_assert(sizeof(struct net_chan_rec) == 32 &&
-    offsetof(struct net_chan_rec, op) == 0 &&
-    offsetof(struct net_chan_rec, gen) == 8 &&
-    offsetof(struct net_chan_rec, tag) == 16 &&
-    offsetof(struct net_chan_rec, addr) == 24,
-    "the net channel's record, both ends");
+_Static_assert(sizeof(struct mon_sync_rec) == 32 &&
+    offsetof(struct mon_sync_rec, op) == 0 &&
+    offsetof(struct mon_sync_rec, gen) == 8 &&
+    offsetof(struct mon_sync_rec, tag) == 16 &&
+    offsetof(struct mon_sync_rec, addr) == 24,
+    "the sync channel's record, both ends");
 
 /*
  * The pair, made once, at the monitor's start: SOCK_SEQPACKET and
@@ -73,7 +81,7 @@ _Static_assert(sizeof(struct net_chan_rec) == 32 &&
  * which takes the trunk's bus.  0, or -1 with errno and nothing open: a
  * kernel before 6.16 (ENOPROTOOPT, EINVAL) makes no trunk.
  */
-int	net_chan_pair(int sv[2]);
+int	mon_sync_pair(int sv[2]);
 
 /*
  * Whether a record, with fd as it came (-1 for none), is one the
@@ -83,7 +91,7 @@ int	net_chan_pair(int sv[2]);
  * LOST, TIME of either op and any d, the same rules, never a
  * descriptor.  1 or 0.
  */
-int	net_chan_comp_valid(const struct net_chan_rec *r, int fd);
-int	net_chan_mon_valid(const struct net_chan_rec *r, int fd);
+int	mon_sync_comp_valid(const struct mon_sync_rec *r, int fd);
+int	mon_sync_mon_valid(const struct mon_sync_rec *r, int fd);
 
 #endif

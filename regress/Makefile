@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch
@@ -174,10 +174,10 @@ $(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c
 $(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
 
-# The net channel's records and the relay's rules, as the monitor
+# The sync channel's records and the relay's rules, as the monitor
 # and the compositor take them.
-$(B)/test_net_chan: test_net_chan.c ../lib/libsession/net_chan.c ../lib/libsession/net_chan.h ../lib/libsession/net_relay.c ../lib/libsession/net_relay.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_chan.c \
+$(B)/test_mon_sync: test_mon_sync.c ../lib/libsession/mon_sync.c ../lib/libsession/mon_sync.h ../lib/libsession/net_relay.c ../lib/libsession/net_relay.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_sync.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
@@ -501,14 +501,14 @@ cover: | $(B)
 	$(COVER)/safe
 	gcov -n -b -c $(COVER)/safe-safe_text.gcda > $(COVER)/safe.txt 2>&1
 	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/chan test_net_chan.c \
-		../lib/libsession/net_chan.c ../lib/libsession/net_relay.c \
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/chan test_mon_sync.c \
+		../lib/libsession/mon_sync.c ../lib/libsession/net_relay.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 	$(COVER)/chan
-	gcov -n -b -c $(COVER)/chan-net_chan.gcda \
+	gcov -n -b -c $(COVER)/chan-mon_sync.gcda \
 		$(COVER)/chan-net_relay.gcda > $(COVER)/chan.txt 2>&1
-	@$(call COVER_GATE,net_chan.c,$(COVER)/chan.txt)
+	@$(call COVER_GATE,mon_sync.c,$(COVER)/chan.txt)
 	@$(call COVER_GATE,net_relay.c,$(COVER)/chan.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/trunk test_net_trunk.c \
 		../lib/libsession/net_trunk.c \
@@ -734,8 +734,8 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo "=== Running net trunk tests (the monitor's book, no VM) ==="
 	@$(B)/test_net_trunk
 	@echo ""
-	@echo "=== Running net channel tests (the records, the relay) ==="
-	@$(B)/test_net_chan
+	@echo "=== Running sync channel tests (the records, the relay) ==="
+	@$(B)/test_mon_sync
 	@echo ""
 	@echo "=== Running net dhcp tests (build, parse, lease check) ==="
 	@$(B)/test_net_dhcp

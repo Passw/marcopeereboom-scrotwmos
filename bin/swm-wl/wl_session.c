@@ -28,7 +28,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/driver.h"
-#include "lib/libsession/net_chan.h"
+#include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/session_uid.h"
@@ -1354,7 +1354,7 @@ bus_session_readable(int fd, uint32_t mask, void *data)
  * framebuffer, not on bus_sessions, so no lookup by name and no walk
  * over the sessions -- a broadcast, a reap, the cleanup's destroy, the
  * count -- ever reaches it.  It has its own connection and event source;
- * the monitor hands its bus over the net channel (net_chan.h), and the
+ * the monitor hands its bus over the sync channel (mon_sync.h), and the
  * rules for what crosses are net_relay's (net_relay.h), apart so a table
  * can test them.  Its reader is the sessions' (bus_burst).
  */
@@ -1365,15 +1365,16 @@ static struct {
 	struct net_relay	 relay;
 } trunk = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
 
-static struct wl_event_source	*net_chan_source;
+static struct wl_event_source	*mon_sync_source;
 
-/* A record for the monitor; one it cannot take yet is lost, and the
- * monitor's deadline turns that into a restart. */
+/* A record for the monitor; one it cannot take yet is lost.  A lost
+ * READY or DROPPED the monitor's deadline turns into a restart; a lost
+ * LOST, the trunk's halt on its bus's hang-up (trunk_close). */
 static void
-net_chan_tell(const struct net_chan_rec *r)
+mon_sync_tell(const struct mon_sync_rec *r)
 {
-	if (net_rec_send(privsep_net_fd, r, sizeof(*r), -1) != 0)
-		warnx("net channel: a record for the monitor lost: %s",
+	if (net_rec_send(privsep_sync_fd, r, sizeof(*r), -1) != 0)
+		warnx("sync channel: a record for the monitor lost: %s",
 		    strerror(errno));
 }
 
@@ -1382,14 +1383,14 @@ net_chan_tell(const struct net_chan_rec *r)
 static void
 trunk_close(const char *why)
 {
-	struct net_chan_rec	r;
+	struct mon_sync_rec	r;
 
 	if (trunk.fd == -1)
 		return;
 	if (why != NULL) {
 		warnx("trunk: %s; its bus closed", why);
 		net_relay_lost(&trunk.relay, &r);
-		net_chan_tell(&r);
+		mon_sync_tell(&r);
 	}
 	if (trunk.source != NULL)
 		wl_event_source_remove(trunk.source);
@@ -1403,7 +1404,7 @@ trunk_close(const char *why)
 static int
 trunk_msg(void *arg, struct bus_msg *msg)
 {
-	struct net_chan_rec	r;
+	struct mon_sync_rec	r;
 	struct timespec		ts;
 	int			rv;
 
@@ -1413,13 +1414,13 @@ trunk_msg(void *arg, struct bus_msg *msg)
 	    (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000, &r);
 	if (rv == -1)
 		return (-1);
-	if (rv == 1 && r.op == NET_CHAN_TIME && trunk.relay.drops > 0) {
+	if (rv == 1 && r.op == MON_SYNC_TIME && trunk.relay.drops > 0) {
 		warnx("trunk: %llu NET_TIME records dropped, sooner than "
 		    "32 s", (unsigned long long)trunk.relay.drops);
 		trunk.relay.drops = 0;
 	}
 	if (rv == 1)
-		net_chan_tell(&r);
+		mon_sync_tell(&r);
 	return (0);
 }
 
@@ -1475,22 +1476,22 @@ trunk_open(uint64_t gen, int fd)
 }
 
 /*
- * The net channel: at most NET_CHAN_BURST records a wakeup, as
+ * The sync channel: at most MON_SYNC_BURST records a wakeup, as
  * the monitor reads it.  TRUNK opens the trunk's bus; ADD and DEL go on
  * it as NET_PORT_ADD and NET_PORT_DEL, composing nothing; a record not
  * the monitor's to send is dropped, its descriptor closed.  The channel's
  * end is the monitor's, and its watchdog ends the compositor.
  */
 static int
-net_chan_readable(int fd, uint32_t mask, void *data)
+mon_sync_readable(int fd, uint32_t mask, void *data)
 {
-	struct net_chan_rec	 r;
+	struct mon_sync_rec	 r;
 	struct bus_msg		 out;
 	int			 i, pfd, refused = 0;
 
 	(void)mask;
 	(void)data;
-	for (i = 0; i < NET_CHAN_BURST; i++) {
+	for (i = 0; i < MON_SYNC_BURST; i++) {
 		if (net_rec_recv(fd, &r, sizeof(r), &pfd) != 0) {
 			if (errno == EPROTO) {
 				refused++;
@@ -1498,18 +1499,18 @@ net_chan_readable(int fd, uint32_t mask, void *data)
 			}
 			/* The monitor's end closed: its watchdog ends us. */
 			if (errno == ENOTCONN) {
-				wl_event_source_remove(net_chan_source);
-				net_chan_source = NULL;
+				wl_event_source_remove(mon_sync_source);
+				mon_sync_source = NULL;
 			}
 			break;
 		}
-		if (!net_chan_comp_valid(&r, pfd)) {
+		if (!mon_sync_comp_valid(&r, pfd)) {
 			refused++;
 			if (pfd != -1)
 				(void)close(pfd);
 			continue;
 		}
-		if (r.op == NET_CHAN_TRUNK) {
+		if (r.op == MON_SYNC_TRUNK) {
 			trunk_open(r.gen, pfd);
 			continue;
 		}
@@ -1519,7 +1520,7 @@ net_chan_readable(int fd, uint32_t mask, void *data)
 			trunk_close("a port could not be sent");
 	}
 	if (refused > 0)
-		warnx("net channel: %d records refused", refused);
+		warnx("sync channel: %d records refused", refused);
 	return (0);
 }
 
@@ -2297,17 +2298,17 @@ session_bus_init(struct wl_display *dpy)
 {
 	session_dpy = dpy;
 	wl_list_init(&bus_sessions);
-	/* The monitor's net channel, when there is one (privsep.h). */
-	if (privsep_net_fd >= 0) {
-		net_chan_source = wl_event_loop_add_fd(
-		    wl_display_get_event_loop(dpy), privsep_net_fd,
-		    WL_EVENT_READABLE, net_chan_readable, NULL);
+	/* The monitor's sync channel, when there is one (privsep.h). */
+	if (privsep_sync_fd >= 0) {
+		mon_sync_source = wl_event_loop_add_fd(
+		    wl_display_get_event_loop(dpy), privsep_sync_fd,
+		    WL_EVENT_READABLE, mon_sync_readable, NULL);
 		/* Unread, it would take the monitor's TRUNK and never
 		 * answer; closed, the monitor starts no trunk. */
-		if (net_chan_source == NULL) {
-			warnx("net channel: cannot watch it: no net trunk");
-			(void)close(privsep_net_fd);
-			privsep_net_fd = -1;
+		if (mon_sync_source == NULL) {
+			warnx("sync channel: cannot watch it: no net trunk");
+			(void)close(privsep_sync_fd);
+			privsep_sync_fd = -1;
 		}
 	}
 }

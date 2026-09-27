@@ -34,8 +34,8 @@
  *   helper_resp     bus_fd via SCM_RIGHTS (CREATE) or status (DESTROY)
  *
  * Nothing asynchronous rides this wire today: it is request and reply.  The
- * monitor's one asynchronous path to the compositor is the net channel
- * (net_chan.h).
+ * monitor's one asynchronous path to the compositor is the sync channel
+ * (mon_sync.h): "sync" for nothing lost unseen, not for blocking.
  */
 
 #include "lib/libsession/session.h"
@@ -48,7 +48,7 @@
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
 #define HELPER_VERSION		13	/* v13: - the reserved notify: the
-					 * one async path is net_chan.h */
+					 * one async path is mon_sync.h */
 /*
  * The CREATE request's fixed strings, in wire order: name, rootfs, image,
  * home, daemon, kernel, initrd, disk, share_dir.  One count for the

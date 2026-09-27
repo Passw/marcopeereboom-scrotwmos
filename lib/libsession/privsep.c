@@ -35,9 +35,9 @@
 #include "lib/libsession/session.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
-#include "lib/libsession/net_chan.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
@@ -117,7 +117,7 @@ struct monitor_session {
 };
 
 int				privsep_monitor_fd = -1;
-int				privsep_net_fd = -1;
+int				privsep_sync_fd = -1;
 
 /*
  * The screen-unlock brute-force throttle.  It lives here, in the root
@@ -2306,7 +2306,7 @@ monitor_time_floor(int now)
  * is said in a dev run.  A refusal is said at most once a second.
  */
 static void
-monitor_time_rec(const struct net_chan_rec *r)
+monitor_time_rec(const struct mon_sync_rec *r)
 {
 	static struct net_time_say	say;
 	const char			*why, *what;
@@ -2338,8 +2338,8 @@ monitor_time_rec(const struct net_chan_rec *r)
 }
 
 /*
- * What the compositor relays on the net channel (net_chan.h), read to
- * EAGAIN or for at most NET_CHAN_BURST records a pass -- a compositor
+ * What the compositor relays on the sync channel (mon_sync.h), read to
+ * EAGAIN or for at most MON_SYNC_BURST records a pass -- a compositor
  * that writes without a pause holds the root loop no longer -- and before
  * the relay's deadlines are judged, so a DROPPED that waited while the
  * monitor was busy counts.  The rules are net_trunk_chan_rec's; here, what
@@ -2352,10 +2352,10 @@ monitor_chan_drain(void)
 {
 	static long long	said_ms;
 	static int		refused;
-	struct net_chan_rec	r;
+	struct mon_sync_rec	r;
 	int			i, fd, act;
 
-	for (i = 0; monitor_trunk.chan != -1 && i < NET_CHAN_BURST; i++) {
+	for (i = 0; monitor_trunk.chan != -1 && i < MON_SYNC_BURST; i++) {
 		if (net_rec_recv(monitor_trunk.chan, &r, sizeof(r), &fd) != 0) {
 			if (errno == EAGAIN)
 				break;
@@ -2393,14 +2393,14 @@ monitor_chan_drain(void)
 		case NET_TRUNK_REC_NONE:	/* stale */
 			break;
 		default:
-			warnx("net channel: unknown action %d", act);
+			warnx("sync channel: unknown action %d", act);
 			break;
 		}
 		if (fd != -1)
 			(void)close(fd);
 	}
 	if (refused > 0 && monitor_now_ms() - said_ms >= 1000) {
-		warnx("net channel: %d records refused", refused);
+		warnx("sync channel: %d records refused", refused);
 		said_ms = monitor_now_ms();
 		refused = 0;
 	}
@@ -2411,7 +2411,7 @@ monitor_chan_drain(void)
  * judge the relay's deadlines; start one when a switch port is live and
  * the wait is over, and hand the compositor its bus; then send every live
  * port it was not sent, on the control socket and, once READY, on the
- * net channel (net_trunk.c).  A CREATE of a switch session never waits on
+ * sync channel (net_trunk.c).  A CREATE of a switch session never waits on
  * it.  The poll's wait: 1 s for SIGCHLD, sooner when a start comes due.
  */
 static int
@@ -2477,10 +2477,10 @@ monitor_trunk_tick(void)
 		if (pid < 0)
 			net_trunk_start_failed(&monitor_trunk, now);
 	}
-	if (net_trunk_sync(&monitor_trunk, ports, now) != 0)
+	if (net_trunk_ctl_owed(&monitor_trunk, ports, now) != 0)
 		monitor_trunk_kill("stopped taking ports");
-	if (net_trunk_chan_sync(&monitor_trunk, ports) != 0)
-		monitor_trunk_kill("could not be sent its ports on the net "
+	if (net_trunk_chan_owed(&monitor_trunk, ports) != 0)
+		monitor_trunk_kill("could not be sent its ports on the sync "
 		    "channel");
 	due = startable ? net_trunk_due_ms(&monitor_trunk, live, now) :
 	    NET_TRUNK_NOT_DUE;
@@ -2639,7 +2639,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;
 		pfd[5].revents = 0;
-		/* The net channel: what the compositor relays wakes the
+		/* The sync channel: what the compositor relays wakes the
 		 * loop, whose tick reads it; room, while a record waits. */
 		pfd[6].fd = monitor_trunk.chan;
 		pfd[6].events = POLLIN |
@@ -3007,13 +3007,13 @@ privsep_init(void)
 	}
 
 	/*
-	 * The net channel (net_chan.h), beside it: the monitor's port plan
+	 * The sync channel (mon_sync.h), beside it: the monitor's port plan
 	 * for the net VM's trunk, relayed by the compositor.  A kernel
 	 * before 6.16 cannot make its monitor's end refuse descriptors, so
 	 * there is no channel and no trunk; everything else goes on.
 	 */
-	if (net_chan_pair(nv) != 0) {
-		warn("privsep: no net channel (SO_PASSRIGHTS, Linux 6.16): "
+	if (mon_sync_pair(nv) != 0) {
+		warn("privsep: no sync channel (SO_PASSRIGHTS, Linux 6.16): "
 		    "no net trunk");
 		nv[0] = nv[1] = -1;
 	}
@@ -3116,7 +3116,8 @@ privsep_init(void)
 		(void)close(seat_fd);
 	if (nv[0] != -1)
 		(void)close(nv[0]);
-	privsep_net_fd = nv[1];		/* its failures below end the compositor */
+	/* Its failures below end the compositor. */
+	privsep_sync_fd = nv[1];
 
 	/*
 	 * The compositor runs as the user, so it gets the user's login

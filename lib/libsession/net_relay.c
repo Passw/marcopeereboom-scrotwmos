@@ -51,20 +51,20 @@ net_relay_bus_valid(int fd)
 }
 
 int
-net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
+net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
     struct bus_msg *out)
 {
 	memset(out, 0, sizeof(*out));
 	if (in->gen != r->gen || !r->ready)
 		return (0);
-	if (in->op == NET_CHAN_ADD) {
+	if (in->op == MON_SYNC_ADD) {
 		out->hdr.type = BUS_MSG_NET_PORT_ADD;
 		out->hdr.len = sizeof(out->u.net_port_add);
 		out->u.net_port_add.tag = in->tag;
 		out->u.net_port_add.addr = in->addr;
 		return (1);
 	}
-	if (in->op != NET_CHAN_DEL)
+	if (in->op != MON_SYNC_DEL)
 		return (0);
 	r->dels |= 1U << (in->tag - 1);
 	out->hdr.type = BUS_MSG_NET_PORT_DEL;
@@ -75,7 +75,7 @@ net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
 
 int
 net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
-    const struct bus_msg *m, uint64_t now, struct net_chan_rec *out)
+    const struct bus_msg *m, uint64_t now, struct mon_sync_rec *out)
 {
 	uint64_t	tag;
 
@@ -86,7 +86,7 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 		    c->peer_minor < BUS_MINOR_NET_PORT)
 			return (-1);
 		r->ready = 1;
-		out->op = NET_CHAN_READY;
+		out->op = MON_SYNC_READY;
 		return (1);
 	}
 	if (m->hdr.type == BUS_MSG_NET_TIME) {
@@ -99,7 +99,7 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 		}
 		r->timed = 1;
 		r->time_ms = now;
-		out->op = NET_CHAN_TIME;
+		out->op = MON_SYNC_TIME;
 		out->tag = m->u.net_time.op;
 		out->addr = m->u.net_time.ns;
 		return (1);
@@ -112,15 +112,15 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	if ((r->dels & 1U << (tag - 1)) == 0)
 		return (-1);
 	r->dels &= ~(1U << (tag - 1));
-	out->op = NET_CHAN_DROPPED;
+	out->op = MON_SYNC_DROPPED;
 	out->tag = tag;
 	return (1);
 }
 
 void
-net_relay_lost(const struct net_relay *r, struct net_chan_rec *out)
+net_relay_lost(const struct net_relay *r, struct mon_sync_rec *out)
 {
 	memset(out, 0, sizeof(*out));
-	out->op = NET_CHAN_LOST;
+	out->op = MON_SYNC_LOST;
 	out->gen = r->gen;
 }

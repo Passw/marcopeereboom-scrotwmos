@@ -30,7 +30,7 @@
 
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 
-struct net_chan_rec;
+struct mon_sync_rec;
 struct session_config;
 
 #define NET_TRUNK_RAM		(64ULL << 20)	/* the guest's RAM; chosen */
@@ -48,7 +48,7 @@ struct session_config;
  * (BUS_DESTROY_TIMEOUT_MS, 5 s) -- and it launches its configured
  * sessions one after another before its loop runs, so it can be away N x
  * 35 s.  120 s covers three hung launches in a row; more costs one trunk
- * restart, never a hang.  Judged only after the pass has read the net
+ * restart, never a hang.  Judged only after the pass has read the sync
  * channel.
  */
 #define NET_TRUNK_RELAY_MS	120000
@@ -56,7 +56,7 @@ struct session_config;
 struct net_trunk {
 	pid_t		pid;		/* the trunk's VMM; -1 when none */
 	int		ctl;		/* the monitor's control end; -1 */
-	int		chan;		/* the net channel, monitor's end; -1 */
+	int		chan;		/* mon_sync.h, the monitor's end; -1 */
 	int		killed;		/* killed, not reaped: send nothing */
 	uint64_t	gen;		/* + 1 at each start, kill and reap */
 	int		ready;		/* READY of this gen taken */
@@ -96,7 +96,7 @@ void	net_trunk_started(struct net_trunk *t, pid_t pid, int ctl,
 void	net_trunk_start_failed(struct net_trunk *t, uint64_t now);
 
 /*
- * The compositor's end of the trunk's bus, fd, sent to it on the net
+ * The compositor's end of the trunk's bus, fd, sent to it on the sync
  * channel as TRUNK of this generation, and closed here: the monitor keeps
  * no copy, so the compositor's close is the trunk's hang-up.  0, or -1
  * when it did not go (EAGAIN too): kill the trunk.
@@ -104,9 +104,9 @@ void	net_trunk_start_failed(struct net_trunk *t, uint64_t now);
 int	net_trunk_bus(struct net_trunk *t, int fd);
 
 /*
- * A record the monitor read from the net channel (fd as it came, -1 for
+ * A record the monitor read from the sync channel (fd as it came, -1 for
  * none), and what to do.  Refused -- not a record the compositor may
- * send (net_chan_mon_valid), or a DROPPED of this generation for a tag
+ * send (mon_sync_mon_valid), or a DROPPED of this generation for a tag
  * not dropping, or whose DEL has not gone -- BAD: count it.  Of another
  * generation, or of a trunk killed or gone: NONE, a stale one.  READY:
  * the trunk is ready.  LOST: KILL.  DROPPED of a dropping tag whose DEL
@@ -121,16 +121,16 @@ int	net_trunk_bus(struct net_trunk *t, int fd);
 #define NET_TRUNK_REC_KILL	4
 #define NET_TRUNK_REC_BAD	5
 #define NET_TRUNK_REC_TIME	6
-int	net_trunk_chan_rec(struct net_trunk *t, const struct net_chan_rec *r,
+int	net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r,
 	    int fd);
 
 /*
- * Send on the net channel what is owed, once READY: a DEL for every tag
+ * Send on the sync channel what is owed, once READY: a DEL for every tag
  * whose DEL waits, then an ADD, at the tag's plan, for every live port the
  * trunk took and the channel was not sent.  0 when all went or one waits
  * for room (net_trunk_chan_wants_write); -1 when a send failed otherwise.
  */
-int	net_trunk_chan_sync(struct net_trunk *t, const int *ports);
+int	net_trunk_chan_owed(struct net_trunk *t, const int *ports);
 
 /*
  * Send an ADD for every live port the trunk was not sent: ports[tag - 1]
@@ -139,7 +139,7 @@ int	net_trunk_chan_sync(struct net_trunk *t, const int *ports);
  * that failed otherwise, or none taken for NET_TRUNK_STALL_MS while one
  * waits -- a trunk that takes them slowly is not stalled.
  */
-int	net_trunk_sync(struct net_trunk *t, const int *ports, uint64_t now);
+int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t now);
 
 /*
  * The port for tag is released: a DEL if the trunk was sent its ADD.  0
@@ -148,7 +148,7 @@ int	net_trunk_sync(struct net_trunk *t, const int *ports, uint64_t now);
 int	net_trunk_del(struct net_trunk *t, uint32_t tag);
 
 /*
- * The port for tag is released.  If its ADD went on the net channel, a
+ * The port for tag is released.  If its ADD went on the sync channel, a
  * DEL goes there (or is owed), the tag is dropping, and 1: hold the slot,
  * its switch end open, until DROPPED.  Else as net_trunk_del: 0, the
  * slot is free; -1, free, and kill the trunk.
@@ -159,7 +159,7 @@ int	net_trunk_release(struct net_trunk *t, uint32_t tag, uint64_t now);
  * ready_by, or a DROPPED NET_TRUNK_RELAY_MS after its DEL.  Kill then. */
 int	net_trunk_overdue(const struct net_trunk *t, uint64_t now);
 
-/* Whether to poll the net channel for POLLOUT. */
+/* Whether to poll the sync channel for POLLOUT. */
 int	net_trunk_chan_wants_write(const struct net_trunk *t);
 
 /* Whether to poll the control end for POLLOUT (never for input). */
