@@ -111,7 +111,8 @@ int	net_trunk_bus(struct net_trunk *t, int fd);
  * generation, or of a trunk killed or gone: NONE, a stale one.  READY:
  * the trunk is ready.  LOST: KILL.  DROPPED of a dropping tag whose DEL
  * went: the tag no longer dropping, the control DEL sent (net_trunk_del),
- * FREE its slot -- or FREE_KILL when that DEL failed.
+ * FREE its slot -- or FREE_KILL when that DEL failed.  TIME of a ready
+ * trunk: TIME, for the monitor to judge (net_time.h); before READY, BAD.
  */
 #define NET_TRUNK_REC_NONE	0
 #define NET_TRUNK_REC_READY	1
@@ -119,6 +120,7 @@ int	net_trunk_bus(struct net_trunk *t, int fd);
 #define NET_TRUNK_REC_FREE_KILL	3
 #define NET_TRUNK_REC_KILL	4
 #define NET_TRUNK_REC_BAD	5
+#define NET_TRUNK_REC_TIME	6
 int	net_trunk_chan_rec(struct net_trunk *t, const struct net_chan_rec *r,
 	    int fd);
 

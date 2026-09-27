@@ -22,6 +22,7 @@
 #include "lib/libsession/net_chan.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS, SO_PASSRIGHTS */
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/net_time.h"
 
 int
 net_chan_pair(int sv[2])
@@ -63,7 +64,11 @@ net_chan_comp_valid(const struct net_chan_rec *r, int fd)
 int
 net_chan_mon_valid(const struct net_chan_rec *r, int fd)
 {
-	if (r->gen == 0 || fd != -1 || r->addr != 0)
+	if (r->gen == 0 || fd != -1)
+		return (0);
+	if (r->op == NET_CHAN_TIME)
+		return (r->tag == NET_TIME_OFFSET || r->tag == NET_TIME_STEP);
+	if (r->addr != 0)
 		return (0);
 	switch (r->op) {
 	case NET_CHAN_READY:

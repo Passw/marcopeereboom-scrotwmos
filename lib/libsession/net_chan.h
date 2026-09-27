@@ -42,6 +42,7 @@
 #define NET_CHAN_READY		4	/* C->M: the trunk's handshake done */
 #define NET_CHAN_DROPPED	5	/* C->M: tag, as the agent answered */
 #define NET_CHAN_LOST		6	/* C->M: the trunk's bus closed */
+#define NET_CHAN_TIME		7	/* C->M: tag the op, addr d (net_time.h) */
 
 /*
  * The most records either end reads in one wakeup: every port's ADD and
@@ -53,8 +54,10 @@
 struct net_chan_rec {
 	uint64_t	op;	/* NET_CHAN_*, never 0 */
 	uint64_t	gen;	/* the trunk's generation, never 0 */
-	uint64_t	tag;	/* ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS */
-	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end */
+	uint64_t	tag;	/* ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS;
+				 * TIME: NET_TIME_OFFSET or _STEP */
+	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end;
+				 * TIME: d, int64_t two's complement */
 };
 _Static_assert(sizeof(struct net_chan_rec) == 32 &&
     offsetof(struct net_chan_rec, op) == 0 &&
@@ -77,7 +80,8 @@ int	net_chan_pair(int sv[2]);
  * compositor takes: TRUNK with a descriptor, ADD at the tag's plan, DEL;
  * gen never 0; a tag 1..NET_SWITCH_PORTS where one is used; every field
  * an op does not use 0.  And one the monitor takes: READY, DROPPED,
- * LOST, the same rules, never a descriptor.  1 or 0.
+ * LOST, TIME of either op and any d, the same rules, never a
+ * descriptor.  1 or 0.
  */
 int	net_chan_comp_valid(const struct net_chan_rec *r, int fd);
 int	net_chan_mon_valid(const struct net_chan_rec *r, int fd);

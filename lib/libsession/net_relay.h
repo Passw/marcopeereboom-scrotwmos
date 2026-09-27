@@ -39,6 +39,9 @@ struct net_relay {
 	uint64_t	gen;	/* the trunk's, from its TRUNK record */
 	uint32_t	dels;	/* bit tag - 1: a DEL relayed, not answered */
 	int		ready;	/* the handshake taken, minor 2 or more */
+	int		timed;	/* a NET_TIME relayed, at time_ms */
+	uint64_t	time_ms;
+	uint64_t	drops;	/* NET_TIMEs dropped since, for the log */
 };
 _Static_assert(NET_SWITCH_PORTS <= 32, "dels holds a bit a tag");
 
@@ -67,12 +70,19 @@ int	net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
  * A message the trunk's bus received (bus_conn_recv_nb on c): before
  * READY, only a HELLO_ACK that bus_conn_hello_take takes, from a peer at
  * minor 2 or more, which gives READY; after, only a NET_PORT_DROPPED of
- * a tag in dels, which is cleared and gives DROPPED.  1 with *out that
- * record for the monitor; -1 for anything else: close the trunk's bus
- * and send LOST.
+ * a tag in dels, which is cleared and gives DROPPED; or, from a peer at
+ * minor 3 or more, a NET_TIME that bus_msg_validate_net_time takes,
+ * which gives TIME -- one per NET_RELAY_TIME_MS by now (ms of
+ * CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
+ * counted in drops, never queued, so no flood of them fills the net
+ * channel ahead of READY and DROPPED, and a burst after the compositor
+ * was away costs nothing but the record.  1 with *out that
+ * record for the monitor; 0, nothing; -1 for anything else: close the
+ * trunk's bus and send LOST.
  */
+#define NET_RELAY_TIME_MS	32000
 int	net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
-	    const struct bus_msg *m, struct net_chan_rec *out);
+	    const struct bus_msg *m, uint64_t now, struct net_chan_rec *out);
 
 /* A LOST record of the relay's generation, for the monitor. */
 void	net_relay_lost(const struct net_relay *r, struct net_chan_rec *out);

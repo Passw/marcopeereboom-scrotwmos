@@ -34,11 +34,13 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	2	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	3	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
-					 * answered */
+					 * answered; 3: NET_TIME */
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
+/* The minor NET_TIME needs from the net VM (see below). */
+#define BUS_MINOR_NET_TIME	3
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -144,6 +146,16 @@
 #define BUS_MSG_NET_PORT_ADD	0x0600	/* a client's port: tag, address */
 #define BUS_MSG_NET_PORT_DEL	0x0601	/* the port is gone: forget its tag */
 #define BUS_MSG_NET_PORT_DROPPED 0x0602	/* session -> compositor: forgotten */
+
+/*
+ * The net VM's time: d, the net VM's clock
+ * minus dom0's, read on its /dev/ptp0 while its ntpd is synced -- an
+ * OFFSET for dom0's PLL, or the one STEP of a boot.  The net VM's agent
+ * alone sends it, at minor 3 or more; the compositor relays it to the
+ * monitor, which judges it (net_time.h).  Every other session that sends
+ * one loses its bus.
+ */
+#define BUS_MSG_NET_TIME	0x0603	/* net VM -> compositor: d */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -465,6 +477,17 @@ struct bus_net_port_dropped {
 	uint64_t	tag;
 };
 
+/*
+ * BUS_MSG_NET_TIME — op BUS_NET_TIME_OFFSET or _STEP; ns, d in
+ * nanoseconds, an int64_t carried two's complement.
+ */
+#define BUS_NET_TIME_OFFSET	1
+#define BUS_NET_TIME_STEP	2
+struct bus_net_time {
+	uint64_t	op;
+	uint64_t	ns;
+};
+
 /* --- Union for dispatch -------------------------------------------------- */
 
 struct bus_msg {
@@ -497,6 +520,7 @@ struct bus_msg {
 		struct bus_net_port_add		net_port_add;
 		struct bus_net_port_del		net_port_del;
 		struct bus_net_port_dropped	net_port_dropped;
+		struct bus_net_time		net_time;
 	} u;
 };
 
@@ -629,6 +653,18 @@ int		bus_msg_validate_net_port_del(
 		    const struct bus_net_port_del *pd, uint64_t maxtag);
 int		bus_msg_validate_net_port_dropped(
 		    const struct bus_net_port_dropped *pd, uint64_t maxtag);
+
+/*
+ * Validate a NET_TIME payload: op BUS_NET_TIME_OFFSET or _STEP; any ns
+ * (its bounds are the monitor's).  Returns 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_net_time(const struct bus_net_time *nt);
+
+/*
+ * Whether type is one only the net VM's agent sends: NET_PORT_DROPPED,
+ * NET_TIME.  Any other session that sends one loses its bus.  1 or 0.
+ */
+int		bus_msg_net_vm_only(uint64_t type);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

@@ -718,6 +718,59 @@ port_dropped(uint64_t tag, uint64_t maxtag)
 	return (bus_msg_validate_net_port_dropped(&pd, maxtag));
 }
 
+static int
+net_time(uint64_t op, uint64_t ns)
+{
+	struct bus_net_time	nt;
+
+	nt.op = op;
+	nt.ns = ns;
+	return (bus_msg_validate_net_time(&nt));
+}
+
+/* NET_TIME: the net VM's d, one op of two; its bounds the monitor's. */
+static void
+test_net_time_record(void)
+{
+	struct bus_hdr	hdr;
+	int		valid = -1;
+
+	CHECK(bus_msg_payload_len(BUS_MSG_NET_TIME, &valid) ==
+	    2 * sizeof(uint64_t) && valid == 1,
+	    "net time: two fields, op and ns");
+	CHECK(strcmp(bus_msg_type_name(BUS_MSG_NET_TIME), "NET_TIME") == 0,
+	    "net time: the name");
+	CHECK(bus_msg_direction(BUS_MSG_NET_TIME) == BUS_DIR_TO_COMPOSITOR,
+	    "net time: session to compositor");
+	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_NET_TIME &&
+	    BUS_MINOR_NET_TIME == 3,
+	    "net time: minor 3, and the minor says so");
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_NET_TIME;
+	hdr.len = 2 * sizeof(uint64_t);
+	CHECK(bus_msg_validate(&hdr, 4096) == 0, "net time: header");
+	hdr.len -= 8;
+	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net time: short");
+	hdr.len += 16;
+	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net time: long");
+	CHECK(net_time(BUS_NET_TIME_OFFSET, 0) == 0 &&
+	    net_time(BUS_NET_TIME_STEP, 0) == 0, "net time: both ops");
+	CHECK(net_time(BUS_NET_TIME_OFFSET, (uint64_t)INT64_MIN) == 0 &&
+	    net_time(BUS_NET_TIME_STEP, (uint64_t)INT64_MAX) == 0,
+	    "net time: any ns, the int64 bounds among them");
+	CHECK(net_time(0, 0) == -1 && net_time(3, 0) == -1 &&
+	    net_time(UINT64_MAX, 0) == -1, "net time: no other op");
+	CHECK(bus_msg_validate_net_time(NULL) == -1, "net time: NULL");
+	CHECK(bus_msg_net_vm_only(BUS_MSG_NET_TIME) &&
+	    bus_msg_net_vm_only(BUS_MSG_NET_PORT_DROPPED),
+	    "net vm only: TIME and DROPPED -- a session sending one loses "
+	    "its bus");
+	CHECK(!bus_msg_net_vm_only(BUS_MSG_NET_PORT_ADD) &&
+	    !bus_msg_net_vm_only(BUS_MSG_NET_PORT_DEL) &&
+	    !bus_msg_net_vm_only(BUS_MSG_SURFACE_CREATE) &&
+	    !bus_msg_net_vm_only(0), "net vm only: nothing else");
+}
+
 static void
 test_net_port_records(void)
 {
@@ -1058,6 +1111,7 @@ main(void)
 	test_validate_shm_create();
 	test_validate_buf_range();
 	test_net_port_records();
+	test_net_time_record();
 
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 

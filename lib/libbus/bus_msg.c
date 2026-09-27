@@ -89,6 +89,8 @@ static const struct msg_info msg_table[] = {
 	    "NET_PORT_DEL",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_DROPPED,	sizeof(struct bus_net_port_dropped),
 	    "NET_PORT_DROPPED",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_NET_TIME,		sizeof(struct bus_net_time),
+	    "NET_TIME",		BUS_DIR_TO_COMPOSITOR },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -292,6 +294,21 @@ bus_msg_validate_net_port_dropped(const struct bus_net_port_dropped *pd,
 	if (pd == NULL || !net_tag(pd->tag, maxtag))
 		return (-1);
 	return (0);
+}
+
+int
+bus_msg_validate_net_time(const struct bus_net_time *nt)
+{
+	if (nt == NULL || (nt->op != BUS_NET_TIME_OFFSET &&
+	    nt->op != BUS_NET_TIME_STEP))
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_net_vm_only(uint64_t type)
+{
+	return (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME);
 }
 
 int

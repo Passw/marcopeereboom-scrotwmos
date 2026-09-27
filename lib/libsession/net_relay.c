@@ -19,6 +19,10 @@
 #include <string.h>
 
 #include "lib/libsession/net_relay.h"
+#include "lib/libsession/net_time.h"
+
+_Static_assert(BUS_NET_TIME_OFFSET == NET_TIME_OFFSET &&
+    BUS_NET_TIME_STEP == NET_TIME_STEP, "the time ops, bus and channel");
 
 void
 net_relay_trunk(struct net_relay *r, uint64_t gen)
@@ -26,6 +30,9 @@ net_relay_trunk(struct net_relay *r, uint64_t gen)
 	r->gen = gen;
 	r->dels = 0;
 	r->ready = 0;
+	r->timed = 0;
+	r->time_ms = 0;
+	r->drops = 0;
 }
 
 int
@@ -68,7 +75,7 @@ net_relay_from_mon(struct net_relay *r, const struct net_chan_rec *in,
 
 int
 net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
-    const struct bus_msg *m, struct net_chan_rec *out)
+    const struct bus_msg *m, uint64_t now, struct net_chan_rec *out)
 {
 	uint64_t	tag;
 
@@ -80,6 +87,21 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 			return (-1);
 		r->ready = 1;
 		out->op = NET_CHAN_READY;
+		return (1);
+	}
+	if (m->hdr.type == BUS_MSG_NET_TIME) {
+		if (c->peer_minor < BUS_MINOR_NET_TIME ||
+		    bus_msg_validate_net_time(&m->u.net_time) != 0)
+			return (-1);
+		if (r->timed && now - r->time_ms < NET_RELAY_TIME_MS) {
+			r->drops++;
+			return (0);
+		}
+		r->timed = 1;
+		r->time_ms = now;
+		out->op = NET_CHAN_TIME;
+		out->tag = m->u.net_time.op;
+		out->addr = m->u.net_time.ns;
 		return (1);
 	}
 	if (m->hdr.type != BUS_MSG_NET_PORT_DROPPED ||

@@ -1294,8 +1294,8 @@ bus_burst(struct bus_conn *c, int (*handle)(void *, struct bus_msg *),
 /*
  * One message from a session.  recv_nb captures an SCM_RIGHTS fd, so
  * SHM_CREATE needs nothing special: take it, and close it on any other
- * message.  NET_PORT_DROPPED is the net VM's alone (bus_msg.h): a session
- * that sends one loses its bus.
+ * message.  NET_PORT_DROPPED and NET_TIME are the net VM's alone
+ * (bus_msg_net_vm_only): a session that sends one loses its bus.
  */
 static int
 bus_session_msg(void *arg, struct bus_msg *msg)
@@ -1310,9 +1310,9 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	}
 	if (shm_fd >= 0)
 		close(shm_fd);
-	if (msg->hdr.type == BUS_MSG_NET_PORT_DROPPED) {
-		warnx("session %s: sent NET_PORT_DROPPED, the net VM's alone",
-		    bs->name);
+	if (bus_msg_net_vm_only(msg->hdr.type)) {
+		warnx("session %s: sent %s, the net VM's alone", bs->name,
+		    bus_msg_type_name(msg->hdr.type));
 		return (-1);
 	}
 	bus_session_handle_msg(bs, msg);
@@ -1404,11 +1404,22 @@ static int
 trunk_msg(void *arg, struct bus_msg *msg)
 {
 	struct net_chan_rec	r;
+	struct timespec		ts;
+	int			rv;
 
 	(void)arg;
-	if (net_relay_from_trunk(&trunk.relay, &trunk.conn, msg, &r) != 1)
+	(void)clock_gettime(CLOCK_BOOTTIME, &ts);	/* the monitor's */
+	rv = net_relay_from_trunk(&trunk.relay, &trunk.conn, msg,
+	    (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000, &r);
+	if (rv == -1)
 		return (-1);
-	net_chan_tell(&r);
+	if (rv == 1 && r.op == NET_CHAN_TIME && trunk.relay.drops > 0) {
+		warnx("trunk: %llu NET_TIME records dropped, sooner than "
+		    "32 s", (unsigned long long)trunk.relay.drops);
+		trunk.relay.drops = 0;
+	}
+	if (rv == 1)
+		net_chan_tell(&r);
 	return (0);
 }
 

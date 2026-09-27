@@ -29,6 +29,7 @@
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/net_time.h"
 #include "lib/libsession/session.h"
 #include "regress/fail_on.h"
 
@@ -264,6 +265,21 @@ test_checks(void)
 	CHECK(!net_chan_mon_valid(&r, -1), "mon: generation 0");
 	r = rec(NET_CHAN_ADD, 1, 3, plan(3));
 	CHECK(!net_chan_mon_valid(&r, -1), "mon: an ADD is not its");
+
+	/* TIME: either op, any d; the monitor judges d. */
+	r = rec(NET_CHAN_TIME, 1, NET_TIME_OFFSET, (uint64_t)-5000000LL);
+	CHECK(net_chan_mon_valid(&r, -1) && !net_chan_comp_valid(&r, -1),
+	    "TIME: the monitor's, not the compositor's, d negative");
+	r = rec(NET_CHAN_TIME, 1, NET_TIME_STEP, (uint64_t)INT64_MIN);
+	CHECK(net_chan_mon_valid(&r, -1), "mon: TIME, a STEP, INT64_MIN");
+	r = rec(NET_CHAN_TIME, 1, 0, 0);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: TIME op 0");
+	r = rec(NET_CHAN_TIME, 1, 3, 0);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: TIME op 3");
+	r = rec(NET_CHAN_TIME, 1, NET_TIME_OFFSET, 0);
+	CHECK(!net_chan_mon_valid(&r, 5), "mon: TIME with a descriptor");
+	r = rec(NET_CHAN_TIME, 0, NET_TIME_OFFSET, 0);
+	CHECK(!net_chan_mon_valid(&r, -1), "mon: TIME of generation 0");
 }
 
 /* An ACK of the minor, as bus_conn_hello_take reads one. */
@@ -302,7 +318,7 @@ ready(struct net_relay *r, struct bus_conn *c)
 
 	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(r, 3);
-	(void)net_relay_from_trunk(r, c, &a, &out);
+	(void)net_relay_from_trunk(r, c, &a, 0, &out);
 }
 
 /*
@@ -326,23 +342,23 @@ test_relay(void)
 	CHECK(net_relay_from_mon(&r, &in, &b) == 0 && b.hdr.type == 0,
 	    "relay: an ADD before READY is not sent");
 	m = ack(1);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && !r.ready,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
 	    "relay: a minor 1 peer: close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED before the ACK: close");
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_SURFACE_CREATE;
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a surface before the ACK: close");
 
 	ready(&r, &c);
 	CHECK(r.ready && c.handshake_done && c.peer_minor == 2,
 	    "relay: the ACK of a minor 2 peer: ready");
 	m = ack(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
 	in = rec(NET_CHAN_ADD, 3, 2, plan(2));
 	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
@@ -357,7 +373,7 @@ test_relay(void)
 	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
 	    "relay: TRUNK is not relayed");
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED with no DEL relayed: close");
 
 	ready(&r, &c);
@@ -366,16 +382,16 @@ test_relay(void)
 	    b.hdr.type == BUS_MSG_NET_PORT_DEL && b.u.net_port_del.tag == 2 &&
 	    r.dels == 1U << 1, "relay: a DEL: NET_PORT_DEL, remembered");
 	m = dropped(3);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED of another tag: close");
 	ready(&r, &c);
 	in = rec(NET_CHAN_DEL, 3, 2, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == 1 &&
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 &&
 	    out.op == NET_CHAN_DROPPED && out.gen == 3 && out.tag == 2 &&
 	    r.dels == 0, "relay: the DROPPED of the DEL: relayed, once");
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second DROPPED of it: close");
 	/*
 	 * With a DEL of tag 1 waiting, so only the relay's own rules can
@@ -386,21 +402,99 @@ test_relay(void)
 	in = rec(NET_CHAN_DEL, 3, 1, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(33);
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && r.dels == 1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
 	    "relay: a DROPPED past the ports, a DEL waiting: close");
 	m = dropped(1);
 	m.hdr.type = BUS_MSG_FRAME_DAMAGE;
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && r.dels == 1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
 	    "relay: a frame after READY, its first field a waiting tag: "
 	    "close");
 	m.hdr.type = BUS_MSG_PONG;
-	CHECK(net_relay_from_trunk(&r, &c, &m, &out) == -1 && r.dels == 1,
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
 	    "relay: a PONG, none asked, its first field a waiting tag: "
 	    "close");
 	net_relay_lost(&r, &out);
 	CHECK(out.op == NET_CHAN_LOST && out.gen == 3 && out.tag == 0 &&
 	    out.addr == 0 && net_chan_mon_valid(&out, -1),
 	    "relay: LOST names its generation, and the monitor takes it");
+}
+
+static struct bus_msg
+ntime(uint64_t op, int64_t d)
+{
+	struct bus_msg	m;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_TIME;
+	m.hdr.len = sizeof(m.u.net_time);
+	m.u.net_time.op = op;
+	m.u.net_time.ns = (uint64_t)d;
+	return (m);
+}
+
+/*
+ * NET_TIME through the relay: only after READY, only from a peer
+ * at minor 3; one per NET_RELAY_TIME_MS, the rest dropped (0), never
+ * closing the bus and never queued, so a flood leaves the channel to
+ * READY and DROPPED; each relayed as TIME of the generation, d as it
+ * came.
+ */
+static void
+test_relay_time(void)
+{
+	struct net_relay	r;
+	struct bus_conn		c;
+	struct net_chan_rec	in, out;
+	struct bus_msg		m, b;
+	int			i, n;
+
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	m = ntime(NET_TIME_OFFSET, 1);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
+	    "relay time: before READY: close");
+	ready(&r, &c);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
+	    "relay time: from a minor 2 peer: close");
+
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	m = ack(3);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
+	    !r.timed, "relay time: a minor 3 peer is ready, nothing timed");
+	m = ntime(0, 1);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
+	    "relay time: op 0: close");
+	m = ntime(NET_TIME_OFFSET, -5000000);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 1 &&
+	    out.op == NET_CHAN_TIME && out.gen == 3 &&
+	    out.tag == NET_TIME_OFFSET && (int64_t)out.addr == -5000000 &&
+	    net_chan_mon_valid(&out, -1),
+	    "relay time: the first: TIME, d as it came, the monitor's");
+	m = ntime(NET_TIME_STEP, 200LL * 1000000000);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS - 1,
+	    &out) == 0 && out.op == 0 && r.drops == 1,
+	    "relay time: 1 ms short of 32 s: dropped, counted, the bus kept");
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
+	    &out) == 1 && out.tag == NET_TIME_STEP &&
+	    (int64_t)out.addr == 200LL * 1000000000,
+	    "relay time: at 32 s: relayed");
+	for (i = n = 0; i < 10000; i++)
+		if (net_relay_from_trunk(&r, &c, &m, 1000 +
+		    NET_RELAY_TIME_MS, &out) != 0)
+			n++;
+	CHECK(n == 0 && r.drops == 1 + 10000,
+	    "relay time: a flood of 10000 at once: none relayed, none "
+	    "closing, each counted");
+	in = rec(NET_CHAN_DEL, 3, 2, 0);
+	(void)net_relay_from_mon(&r, &in, &b);
+	m = dropped(2);
+	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
+	    &out) == 1 && out.op == NET_CHAN_DROPPED && out.tag == 2,
+	    "relay time: after the flood, a DROPPED still relayed");
+	net_relay_trunk(&r, 4);
+	CHECK(!r.timed && r.time_ms == 0 && r.drops == 0,
+	    "relay time: a new trunk has timed and dropped nothing");
 }
 
 /*
@@ -520,6 +614,7 @@ main(void)
 	test_transport();
 	test_checks();
 	test_relay();
+	test_relay_time();
 	test_bus_pair();
 	test_bus_valid();
 	test_pair_refused();

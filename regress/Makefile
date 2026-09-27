@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
@@ -150,6 +150,12 @@ $(B)/test_net_tap: test_net_tap.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 
 $(B)/test_net_dns: test_net_dns.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_dns.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+# net_time.c linked in, not from the library, so --wrap reaches the
+# calls a row makes fail.
+TIME_WRAP = -Wl,--wrap=mkdirat,--wrap=fstat,--wrap=read,--wrap=fchmod,--wrap=write,--wrap=fsync
+$(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsession/net_time.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) $(TIME_WRAP) -o $@ test_net_time.c ../lib/libsession/net_time.c
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -487,6 +493,11 @@ cover: | $(B)
 	$(COVER)/trunk
 	gcov -n -b -c $(COVER)/trunk-net_trunk.gcda > $(COVER)/trunk.txt 2>&1
 	@$(call COVER_GATE,net_trunk.c,$(COVER)/trunk.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage $(TIME_WRAP) -o $(COVER)/time \
+		test_net_time.c ../lib/libsession/net_time.c
+	$(COVER)/time
+	gcov -n -b -c $(COVER)/time-net_time.gcda > $(COVER)/time.txt 2>&1
+	@$(call COVER_GATE,net_time.c,$(COVER)/time.txt)
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -663,6 +674,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running the clients' resolver tests (which, when, ip= dns0) ==="
 	@$(B)/test_net_dns
+	@echo ""
+	@echo "=== Running dom0's clock tests (the monitor's rules, a stub clock) ==="
+	@$(B)/test_net_time
 	@echo ""
 	@echo "=== Running net uplink tests (namespaces of its own) ==="
 	@$(B)/test_net_uplink

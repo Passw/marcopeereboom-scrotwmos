@@ -29,6 +29,7 @@
 #include "lib/libsession/net_chan.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/net_time.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
@@ -480,6 +481,8 @@ test_chan_ready(void)
 	    chan_rec(c, &fd).op == 0, "chan: before READY: nothing sent");
 	CHECK(got(&tr, NET_CHAN_READY, 2, 0) == NET_TRUNK_REC_NONE && !tr.ready,
 	    "chan: a READY of another generation: stale, nothing");
+	CHECK(got(&tr, NET_CHAN_TIME, 1, NET_TIME_OFFSET) ==
+	    NET_TRUNK_REC_BAD, "chan: a TIME before READY: refused");
 	CHECK(!net_trunk_overdue(&tr, T0 + NET_TRUNK_RELAY_MS) &&
 	    net_trunk_overdue(&tr, T0 + NET_TRUNK_RELAY_MS + 1),
 	    "chan: no READY past the relay's deadline: overdue");
@@ -487,8 +490,16 @@ test_chan_ready(void)
 	    tr.ready &&
 	    !net_trunk_overdue(&tr, T0 + 10 * NET_TRUNK_RELAY_MS),
 	    "chan: READY of generation 1: ready, nothing overdue");
+	CHECK(got(&tr, NET_CHAN_TIME, 1, NET_TIME_OFFSET) ==
+	    NET_TRUNK_REC_TIME && got(&tr, NET_CHAN_TIME, 1, NET_TIME_STEP) ==
+	    NET_TRUNK_REC_TIME, "chan: a TIME of the ready trunk: TIME");
+	CHECK(got(&tr, NET_CHAN_TIME, 2, NET_TIME_OFFSET) ==
+	    NET_TRUNK_REC_NONE && got(&tr, NET_CHAN_TIME, 1, 3) ==
+	    NET_TRUNK_REC_BAD,
+	    "chan: a TIME of another generation stale, of op 3 refused");
 	net_trunk_killed(&tr);
 	CHECK(tr.gen == 2 && !tr.ready &&
+	    got(&tr, NET_CHAN_TIME, 2, NET_TIME_OFFSET) == NET_TRUNK_REC_NONE &&
 	    got(&tr, NET_CHAN_READY, 2, 0) == NET_TRUNK_REC_NONE &&
 	    got(&tr, NET_CHAN_LOST, 2, 0) == NET_TRUNK_REC_NONE &&
 	    got(&tr, NET_CHAN_DROPPED, 2, 3) == NET_TRUNK_REC_NONE &&

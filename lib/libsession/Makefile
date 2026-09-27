@@ -32,10 +32,19 @@ ifeq ($(DOM0_DHCP),1)
 CFLAGS += -DSWM_DOM0_DHCP
 endif
 
+# The clock's least floor (net_time.h): the build's own time, so a box
+# whose RTC died boots no further back than its build -- within a STEP's
+# year.  SOURCE_DATE_EPOCH first, as a reproducible build sets it, else
+# the commit's; a tree with no history keeps the header's.
+NET_TIME_EPOCH ?= $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct 2>/dev/null))
+ifneq ($(NET_TIME_EPOCH),)
+CFLAGS += -DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL
+endif
+
 BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libsession
 
-SRCS = session.c session_uid.c session_caps.c seccomp.c seccomp_app.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_trunk.c net_agent.c net_chan.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c net_dhcp.c net_dns.c
+SRCS = session.c session_uid.c session_caps.c seccomp.c seccomp_app.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_trunk.c net_agent.c net_chan.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c net_dhcp.c net_dns.c net_time.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
 OBJS += $(B)/sha256.o

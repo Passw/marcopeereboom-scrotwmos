@@ -43,6 +43,7 @@
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX */
 #include "lib/libsession/net_uplink.h"
+#include "lib/libsession/net_time.h"
 #include "lib/libkeys/keys.h"
 
 #include <err.h>
@@ -68,8 +69,10 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/timex.h>
 #include <sys/wait.h>
 #ifdef __linux__
+#include <linux/capability.h>
 #include <linux/netlink.h>
 #include <linux/openat2.h>
 #endif
@@ -190,6 +193,16 @@ static uid_t			monitor_trunk_owner;	/* the operator */
 static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
 static int			monitor_uplink = -1;	/* net_uplink.h */
+
+/*
+ * dom0's clock (net_time.h): the rules' state, and swmdata's
+ * directory, where the floor lives (PID 1 only, -1 none).
+ */
+static struct net_time		monitor_time;
+static int			monitor_time_dir = -1;
+static int			monitor_time_init;	/* the box's init */
+static long long		monitor_time_floor_ms;	/* last written */
+#define MONITOR_TIME_FLOOR_MS	(3600LL * 1000)		/* hourly */
 
 static void	monitor_trunk_kill(const char *why);
 
@@ -2140,6 +2153,151 @@ monitor_trunk_kill(const char *why)
 	net_trunk_killed(&monitor_trunk);
 }
 
+/* CLOCK_BOOTTIME in ns: the time rules' clock, which no step moves. */
+static int64_t
+monitor_boot_ns(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_BOOTTIME, &ts);
+	return ((int64_t)ts.tv_sec * NET_TIME_NS + ts.tv_nsec);
+}
+
+/*
+ * The inode of the first PID namespace (PROC_PID_INIT_INO, a kernel
+ * constant not in its uapi): PID 1 in any other namespace -- a root
+ * `unshare -p` -- is not the box's init, and the clock is not
+ * namespaced.
+ */
+#define MONITOR_PID_INIT_INO	0xEFFFFFFCU
+
+/*
+ * dom0's clock at boot, before any record counts.  As the box's
+ * init -- PID 1 of the first PID namespace: the floor read from swmdata
+ * when it is mounted by now -- plain by init, or crypt by
+ * monitor_disks_open -- and none, said, when it is not (no later mount
+ * comes); a clock behind that
+ * floor, or behind NET_TIME_FLOOR_MIN, stepped up to it -- so a dead
+ * RTC starts within a STEP's year -- and then sampled.  A dev run is not
+ * the box's clock: it judges and logs each record, applies none, and
+ * holds no CAP_SYS_TIME from here, in its bounding, permitted, effective
+ * or inheritable set.
+ */
+static void
+monitor_time_boot(void)
+{
+	struct __user_cap_header_struct	hdr;
+	struct __user_cap_data_struct	data[2];
+	struct timespec			ts;
+	struct stat			st, root;
+	const char			*why;
+	int64_t				floor = 0, to;
+	int				have = 0;
+
+	net_time_init(&monitor_time);
+	monitor_time_init = getpid() == 1 &&
+	    stat("/proc/self/ns/pid", &st) == 0 &&
+	    st.st_ino == MONITOR_PID_INIT_INO;
+	if (!monitor_time_init) {
+		if (prctl(PR_CAPBSET_DROP, CAP_SYS_TIME, 0, 0, 0) != 0)
+			warn("time: CAP_SYS_TIME left in the bounding set");
+		memset(&hdr, 0, sizeof(hdr));
+		hdr.version = _LINUX_CAPABILITY_VERSION_3;
+		if (syscall(SYS_capget, &hdr, data) != 0)
+			warn("time: CAP_SYS_TIME held: capget");
+		else {
+			data[0].permitted &= ~(1U << CAP_SYS_TIME);
+			data[0].effective &= ~(1U << CAP_SYS_TIME);
+			data[0].inheritable &= ~(1U << CAP_SYS_TIME);
+			if (syscall(SYS_capset, &hdr, data) != 0)
+				warn("time: CAP_SYS_TIME held: capset");
+		}
+		net_time_judged(&monitor_time, 0, monitor_boot_ns());
+		warnx("time: a dev run: records judged and logged, none "
+		    "applied");
+		return;
+	}
+	if ((monitor_time_dir = open(SESSION_SWMDATA_ROOT, O_RDONLY |
+	    O_DIRECTORY | O_CLOEXEC)) == -1)
+		warn("time: %s: no floor", SESSION_SWMDATA_ROOT);
+	else if (fstat(monitor_time_dir, &st) != 0 || stat("/", &root) != 0 ||
+	    st.st_dev == root.st_dev) {
+		warnx("time: %s not mounted: no floor", SESSION_SWMDATA_ROOT);
+		(void)close(monitor_time_dir);
+		monitor_time_dir = -1;
+	} else if (net_time_floor_read(monitor_time_dir, &floor, &why) != 0)
+		warnx("time: floor: %s", why);
+	else
+		have = 1;
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0 &&
+	    (to = net_time_floor_step(ts.tv_sec, have, floor)) != -1) {
+		ts.tv_sec = (time_t)to;
+		ts.tv_nsec = 0;
+		if (clock_settime(CLOCK_REALTIME, &ts) != 0)
+			warn("time: a step to the floor");
+		else
+			warnx("time: the clock was behind its floor, %lld; "
+			    "stepped to it", (long long)to);
+	}
+	(void)clock_gettime(CLOCK_REALTIME, &ts);
+	net_time_judged(&monitor_time, ts.tv_sec, monitor_boot_ns());
+	monitor_time_floor_ms = monitor_now_ms();
+}
+
+/*
+ * The floor, as PID 1 with swmdata: net_time_floor_sec's, hourly and
+ * when now; none after a backward STEP.
+ */
+static void
+monitor_time_floor(int now)
+{
+	const char	*why;
+	int64_t		sec;
+
+	if (monitor_time_dir == -1)
+		return;
+	if (!now && monitor_now_ms() - monitor_time_floor_ms <
+	    MONITOR_TIME_FLOOR_MS)
+		return;
+	monitor_time_floor_ms = monitor_now_ms();
+	if ((sec = net_time_floor_sec(&monitor_time, monitor_boot_ns())) == -1)
+		return;
+	if (net_time_floor_write(monitor_time_dir, sec, &why) != 0)
+		warnx("time: floor not written: %s", why);
+}
+
+/*
+ * A TIME record the net VM sent (net_trunk_chan_rec took its shape):
+ * judged by net_time's rules; taken, it goes to the kernel as PID 1, and
+ * is said in a dev run.  A refusal is said at most once a second.
+ */
+static void
+monitor_time_rec(const struct net_chan_rec *r)
+{
+	static struct net_time_say	say;
+	const char			*why, *what;
+	int64_t				d = (int64_t)r->addr, now;
+	int				rc, n;
+
+	what = r->tag == NET_TIME_STEP ? "step" : "offset";
+	now = monitor_boot_ns();
+	why = net_time_take(&monitor_time, r->tag, d, now, monitor_time_init,
+	    clock_adjtime, &rc);
+	if (why != NULL) {
+		if ((n = net_time_say(&say, now)) > 0)
+			warnx("time: %s of %lld ns refused, %s (%d refused)",
+			    what, (long long)d, why, n);
+		return;
+	}
+	if (!monitor_time_init)
+		warnx("time: %s of %lld ns taken; a dev run applies none",
+		    what, (long long)d);
+	else if (rc == -1)
+		warn("time: %s of %lld ns", what, (long long)d);
+	else if (r->tag == NET_TIME_STEP)
+		warnx("time: stepped by %lld ns", (long long)d);
+}
+
 /*
  * What the compositor relays on the net channel (net_chan.h), read to
  * EAGAIN or for at most NET_CHAN_BURST records a pass -- a compositor
@@ -2174,6 +2332,10 @@ monitor_chan_drain(void)
 		case NET_TRUNK_REC_READY:
 			warnx("trunk: ready, generation %llu",
 			    (unsigned long long)r.gen);
+			net_time_ready(&monitor_time, monitor_boot_ns());
+			break;
+		case NET_TRUNK_REC_TIME:
+			monitor_time_rec(&r);
 			break;
 		case NET_TRUNK_REC_FREE:
 		case NET_TRUNK_REC_FREE_KILL:
@@ -2433,6 +2595,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 		/* The trunk: started, sent, and its end polled for room only
 		 * while an ADD waits -- never for input (net_trunk.c). */
 		trunk_wait = monitor_trunk_tick();
+		monitor_time_floor(0);
 		pfd[5].fd = net_trunk_wants_write(&monitor_trunk) ?
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;
@@ -2642,7 +2805,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	 */
 	monitor_keys_clear();
 
-	/* boot_log (test images): leave the kernel log on swmdata. */
+	/* The clock's floor, and boot_log (test images), on swmdata. */
+	monitor_time_floor(1);
+	if (monitor_time_dir != -1)
+		(void)close(monitor_time_dir);	/* else swmdata stays busy */
+	monitor_time_dir = -1;
 	monitor_boot_log_save();
 
 	/*
@@ -2895,6 +3062,7 @@ privsep_init(void)
 		if (getpid() == 1)
 			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
 		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
+		monitor_time_boot();	/* the floor, before any record */
 		monitor_loop(sv[1], pid, seat_fd, nv[0]);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);

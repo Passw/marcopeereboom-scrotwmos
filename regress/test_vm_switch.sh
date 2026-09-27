@@ -92,7 +92,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=47
+PLAN=48
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -402,6 +402,30 @@ if ! grep -q 'Running on Wayland display' "$LOG" 2>/dev/null; then
 fi
 SOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 
+# A dev run's monitor -- sudo's child -- is not the box's clock: it
+# says so once, and holds CAP_SYS_TIME (bit 25) in none of its sets.
+_i=0
+while [ $_i -lt 50 ] && ! grep -q 'time: a dev run' "$LOG"; do
+	sleep 0.1
+	_i=$((_i + 1))
+done
+_mon=$(ps -o pid= --ppid "$WM_PID" 2>/dev/null | head -1 | tr -d ' ')
+_caps=$(sudo -n grep -E '^Cap(Inh|Prm|Eff|Bnd):' "/proc/$_mon/status" \
+    2>/dev/null)
+_held=0
+for _c in $(printf '%s\n' "$_caps" | awk '{ print $2 }'); do
+	[ $((0x$_c & 0x2000000)) -eq 0 ] || _held=1
+done
+if [ "$(grep -c 'time: a dev run: records judged and logged, none applied' \
+    "$LOG")" = 1 ] && [ "$(printf '%s\n' "$_caps" | grep -c .)" = 4 ] &&
+    [ $_held = 0 ]; then
+	pass "a dev run's monitor applies no time, and holds no CAP_SYS_TIME"
+else
+	printf '%s\n' "$_caps" | sed 's/^/    /'
+	grep "time: " "$LOG" | head -3 | sed 's/^/    /'
+	fail "a dev run's monitor: no 'a dev run' line, or CAP_SYS_TIME held"
+fi
+
 # The pid a session launched as, from the compositor's log; '' if none.
 launched() {
 	sed -n "s/^.*session $1: launched (pid \([0-9]*\), bus fd.*$/\1/p" \
@@ -529,7 +553,7 @@ for _s in "$NO" "$SW" "$SW2"; do
 	if ! wait_launch "$_s"; then
 		grep "session $_s\|6.16" "$LOG" | tail -3 | sed 's/^/    /'
 		fail "$_s did not launch"
-		skip_note "no sessions to read" $((PLAN - 1))
+		skip_note "no sessions to read" $((PLAN - 2))
 		tally_done
 	fi
 done
@@ -539,7 +563,7 @@ MON=$(ppid "$VPID")
 if [ -z "$MON" ] || [ "$(sudo -n cat "/proc/$MON/comm")" != swm-wl ] ||
     [ "$(ppid "$MON")" != "$WM_PID" ]; then
 	fail "no monitor behind the switch VM"
-	skip_note "no monitor" $((PLAN - 1))
+	skip_note "no monitor" $((PLAN - 2))
 	tally_done
 fi
 

@@ -260,6 +260,8 @@ net_trunk_chan_rec(struct net_trunk *t, const struct net_chan_rec *r, int fd)
 		return (NET_TRUNK_REC_READY);
 	case NET_CHAN_LOST:
 		return (NET_TRUNK_REC_KILL);
+	case NET_CHAN_TIME:
+		return (t->ready ? NET_TRUNK_REC_TIME : NET_TRUNK_REC_BAD);
 	default:	/* NET_CHAN_DROPPED, its tag 1..NET_SWITCH_PORTS */
 		tag = (uint32_t)r->tag;
 		if ((t->dropping & TAG_BIT(tag)) == 0 ||
