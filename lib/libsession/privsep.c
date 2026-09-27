@@ -957,7 +957,7 @@ kill_all_sessions(void)
 
 	monitor_trunk_off = 1;
 	if (monitor_trunk.pid != -1) {
-		(void)session_kill(monitor_trunk.pid, 5000);
+		(void)session_kill(monitor_trunk.pid, 5000, NULL);
 		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid,
 		    (uint64_t)monitor_now_ms());
 		(void)session_cleanup(NET_TRUNK_NAME);
@@ -966,7 +966,7 @@ kill_all_sessions(void)
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (msessions[i].active) {
-			(void)session_kill(msessions[i].child_pid, 5000);
+			(void)session_kill(msessions[i].child_pid, 5000, NULL);
 			/* The compositor died: a template update is interrupted,
 			 * so it stays dirty (not a clean exit). */
 			session_template_unlock(msessions[i].lock_fd, 0);
@@ -1644,7 +1644,7 @@ handle_create(int ctl_fd)
 	resp.errlen = 0;
 
 	if (send_resp(ctl_fd, &resp, bus_fd) != 0) {
-		(void)session_kill(child_pid, 5000);
+		(void)session_kill(child_pid, 5000, NULL);
 		/* Killed mid-update: leave the template dirty. */
 		session_template_unlock(ms->lock_fd, 0);
 		ms->lock_fd = -1;
@@ -1756,7 +1756,7 @@ handle_destroy(int ctl_fd)
 	if (timeout > MONITOR_TIMEOUT_MAX_MS)
 		timeout = MONITOR_TIMEOUT_MAX_MS;
 
-	(void)session_kill(ms->child_pid, timeout);
+	(void)session_kill(ms->child_pid, timeout, NULL);
 	/*
 	 * session_kill reaps the child itself, so reap_sessions never sees
 	 * it -- release the template lock here or the flock leaks for the

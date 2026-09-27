@@ -701,8 +701,14 @@ int	session_wait(pid_t pid);
 /*
  * Send SIGTERM to a session, wait up to timeout_ms for exit,
  * then SIGKILL if still alive.  Returns 0 if exited, -1 on error.
+ * A session that already ended, or is no child of ours, is not
+ * signalled.  *statusp, when not NULL, is the session's own end: the
+ * wait status reaped before the SIGTERM, or after it by anything but
+ * the signals sent; -1 when the end was ours or another reaper's.  A
+ * caller that takes it names the end itself: the reaped pid's line is
+ * logged only when statusp is NULL.
  */
-int	session_kill(pid_t pid, int timeout_ms);
+int	session_kill(pid_t pid, int timeout_ms, int *statusp);
 
 /*
  * Clean up a session's cgroup directory.  Call after session_wait()

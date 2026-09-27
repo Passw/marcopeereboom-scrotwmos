@@ -4025,11 +4025,14 @@ session_wait(pid_t pid)
 }
 
 int
-session_kill(pid_t pid, int timeout_ms)
+session_kill(pid_t pid, int timeout_ms, int *statusp)
 {
 	struct pollfd	dummy;
 	pid_t		ret;
-	int		elapsed, step, status;
+	int		elapsed, step, status, sent;
+
+	if (statusp != NULL)
+		*statusp = -1;
 
 	/*
 	 * Already reaped by whoever owns SIGCHLD: gone is gone, and
@@ -4041,23 +4044,25 @@ session_kill(pid_t pid, int timeout_ms)
 	if (timeout_ms < 0)
 		timeout_ms = 0;
 
-	if (kill(pid, SIGTERM) != 0 && errno != ESRCH)
-		return (-1);
-
-	/* Poll in KILL_POLL_STEP_MS steps. */
+	/*
+	 * Poll in KILL_POLL_STEP_MS steps.  The first look is before the
+	 * SIGTERM: an end reaped then is the session's own, whatever its
+	 * status.  After it, an end by the signal sent is ours.
+	 */
+	sent = 0;
 	elapsed = 0;
 	step = KILL_POLL_STEP_MS;
-	while (elapsed < timeout_ms) {
+	for (;;) {
 		ret = waitpid(pid, &status, WNOHANG);
 		if (ret > 0) {
 			/*
 			 * Launch failures are reaped HERE — the
 			 * compositor's DESTROY beats the monitor's
-			 * SIGCHLD sweep — so this is the only place
-			 * the SESSION_EXIT_* strings can reach a log
-			 * on the flow that needs them.
+			 * SIGCHLD sweep — so the SESSION_EXIT_*
+			 * strings reach a log here, or from a caller
+			 * that takes the end by statusp and names it.
 			 */
-			if (WIFEXITED(status) &&
+			if (statusp == NULL && WIFEXITED(status) &&
 			    WEXITSTATUS(status) != 0) {
 				const char	*es;
 
@@ -4066,11 +4071,14 @@ session_kill(pid_t pid, int timeout_ms)
 				    (int)pid, WEXITSTATUS(status),
 				    es != NULL ? ": " : "",
 				    es != NULL ? es : "");
-			} else if (WIFSIGNALED(status)) {
+			} else if (statusp == NULL && WIFSIGNALED(status)) {
 				warnx("session child %d killed by "
 				    "signal %d", (int)pid,
 				    WTERMSIG(status));
 			}
+			if (statusp != NULL && !(sent && WIFSIGNALED(status) &&
+			    WTERMSIG(status) == SIGTERM))
+				*statusp = status;
 			return (0);
 		}
 		if (ret < 0) {
@@ -4078,6 +4086,14 @@ session_kill(pid_t pid, int timeout_ms)
 				return (0);	/* already reaped */
 			return (-1);
 		}
+		if (!sent) {
+			if (kill(pid, SIGTERM) != 0 && errno != ESRCH)
+				return (-1);
+			sent = 1;
+			continue;
+		}
+		if (elapsed >= timeout_ms)
+			break;
 
 		/* Sleep via poll with no fds. */
 		memset(&dummy, 0, sizeof(dummy));
@@ -4091,12 +4107,17 @@ session_kill(pid_t pid, int timeout_ms)
 		return (-1);
 
 	for (;;) {
-		if (waitpid(pid, &status, 0) < 0) {
-			if (errno == EINTR)
-				continue;
-			if (errno != ECHILD)
-				return (-1);
+		if (waitpid(pid, &status, 0) >= 0) {
+			if (statusp != NULL && !(WIFSIGNALED(status) &&
+			    (WTERMSIG(status) == SIGTERM ||
+			    WTERMSIG(status) == SIGKILL)))
+				*statusp = status;
+			break;
 		}
+		if (errno == EINTR)
+			continue;
+		if (errno != ECHILD)
+			return (-1);
 		break;
 	}
 

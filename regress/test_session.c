@@ -3673,7 +3673,7 @@ test_kill_nonexistent(void)
 	 * session_kill on a PID that doesn't exist should handle
 	 * ESRCH gracefully and not crash.
 	 */
-	rv = session_kill(99999999, 100);
+	rv = session_kill(99999999, 100, NULL);
 	(void)rv;	/* may return 0 (ESRCH->ECHILD) or -1 */
 	PASS();
 }
@@ -3681,19 +3681,57 @@ test_kill_nonexistent(void)
 static void
 test_kill_exited_child(void)
 {
-	pid_t	pid;
+	siginfo_t	 si;
+	pid_t		 pid;
+	int		 st;
 
 	TEST(kill_exited_child);
 
 	pid = fork();
 	if (pid == 0)
-		_exit(0);
+		_exit(2);
 
 	ASSERT(pid > 0, "fork should succeed");
+	/* A zombie, not reaped: its end is done before the kill starts. */
+	ASSERT(waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT) == 0,
+	    "the child exits");
 
-	/* session_kill on an already-exited child should not hang. */
-	ASSERT(session_kill(pid, 500) == 0,
-	    "kill of exited child should succeed");
+	/*
+	 * session_kill on an already-exited child should not hang, and says
+	 * the end was the child's own: exit 2, not our signal.
+	 */
+	ASSERT(session_kill(pid, 500, &st) == 0 && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 2, "kill of exited child: its own end reported");
+
+	/* Another's SIGKILL, before ours: the session's end, reported. */
+	pid = fork();
+	if (pid == 0) {
+		(void)pause();
+		_exit(0);
+	}
+	ASSERT(pid > 0, "fork should succeed");
+	ASSERT(kill(pid, SIGKILL) == 0 &&
+	    waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT) == 0,
+	    "the child is killed");
+	ASSERT(session_kill(pid, 500, &st) == 0 && WIFSIGNALED(st) &&
+	    WTERMSIG(st) == SIGKILL, "a SIGKILL before ours is reported");
+
+	/*
+	 * Another's SIGTERM, before ours: the session's end, reported,
+	 * though it is the very signal session_kill sends.
+	 */
+	pid = fork();
+	if (pid == 0) {
+		(void)pause();
+		_exit(0);
+	}
+	ASSERT(pid > 0, "fork should succeed");
+	ASSERT(kill(pid, SIGTERM) == 0 &&
+	    waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT) == 0,
+	    "the child is terminated");
+	ASSERT(session_kill(pid, 500, &st) == 0 && st != -1 &&
+	    WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM,
+	    "a SIGTERM before ours is reported");
 	PASS();
 }
 
@@ -3739,6 +3777,8 @@ test_validate_kind(void)
 static void
 test_kill_bad_pid(void)
 {
+	int	st;
+
 	TEST(kill_bad_pid);
 	/*
 	 * pid 0 and -1 mean "reaped by another owner" after the
@@ -3746,8 +3786,9 @@ test_kill_bad_pid(void)
 	 * or kill(-1) leaving session_kill would signal the whole
 	 * process group or everything the uid owns.
 	 */
-	ASSERT(session_kill(0, 100) == 0, "session_kill(0) must no-op");
-	ASSERT(session_kill(-1, 100) == 0, "session_kill(-1) must no-op");
+	ASSERT(session_kill(0, 100, &st) == 0 && st == -1,
+	    "session_kill(0) must no-op, reaping none");
+	ASSERT(session_kill(-1, 100, NULL) == 0, "session_kill(-1) must no-op");
 	PASS();
 }
 
@@ -3767,12 +3808,63 @@ test_kill_negative_timeout(void)
 
 	ASSERT(pid > 0, "fork should succeed");
 
-	/* Negative timeout should go straight to SIGKILL. */
-	ASSERT(session_kill(pid, -1) == 0,
-	    "negative timeout should still work");
+	/*
+	 * Negative timeout should go straight to SIGKILL; the end is the
+	 * signals sent, so none is reported.
+	 */
+	ASSERT(session_kill(pid, -1, &status) == 0 && status == -1,
+	    "negative timeout should still work: our end not reported");
 
 	/* Ensure no zombie. */
 	(void)waitpid(pid, &status, WNOHANG);
+	PASS();
+}
+
+static void
+kill_after_term_exit(int sig)
+{
+	(void)sig;
+	_exit(3);
+}
+
+/*
+ * After session_kill's SIGTERM: an end by that signal is ours, not
+ * reported; any other end is the session's own, reported.  Each child
+ * says it is ready first, so the SIGTERM finds it as set up.
+ */
+static void
+test_kill_after_term(void)
+{
+	pid_t	pid;
+	int	p[2], st, i;
+	char	c;
+
+	TEST(kill_after_term);
+
+	for (i = 0; i < 2; i++) {
+		ASSERT(pipe(p) == 0, "pipe should succeed");
+		pid = fork();
+		if (pid == 0) {
+			if (i == 1)
+				(void)signal(SIGTERM, kill_after_term_exit);
+			(void)write(p[1], "r", 1);
+			for (;;)
+				(void)pause();
+		}
+		ASSERT(pid > 0, "fork should succeed");
+		(void)close(p[1]);
+		ASSERT(read(p[0], &c, 1) == 1, "the child is ready");
+		(void)close(p[0]);
+		ASSERT(session_kill(pid, 2000, &st) == 0,
+		    "kill should succeed");
+		if (i == 0)
+			ASSERT(st == -1,
+			    "an end by our SIGTERM is not reported");
+		else
+			ASSERT(st != -1 && WIFEXITED(st) &&
+			    WEXITSTATUS(st) == 3,
+			    "its own exit 3 after our SIGTERM is reported");
+	}
 	PASS();
 }
 
@@ -3931,7 +4023,7 @@ test_cgroup_limits(void)
 	    "cgroup.procs should list at least one PID");
 
 	/* Kill session and clean up cgroup. */
-	ASSERT(session_kill(pid, 2000) == 0,
+	ASSERT(session_kill(pid, 2000, NULL) == 0,
 	    "session_kill should succeed");
 	ASSERT(session_cleanup("cgtest") == 0,
 	    "cleanup should succeed");
@@ -4174,7 +4266,7 @@ test_seccomp_basic_launch(void)
 	ASSERT(ret == 0,
 	    "child should be alive (seccomp not too restrictive)");
 
-	ASSERT(session_kill(pid, 2000) == 0,
+	ASSERT(session_kill(pid, 2000, NULL) == 0,
 	    "session_kill should succeed");
 	(void)session_cleanup("sectest");
 
@@ -4736,6 +4828,7 @@ main(int argc, char *argv[])
 	test_kill_exited_child();
 	test_kill_bad_pid();
 	test_kill_negative_timeout();
+	test_kill_after_term();
 	test_wait_bad_pid();
 
 	/* Cgroup integration — needs root + cgroup v2. */

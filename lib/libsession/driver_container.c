@@ -114,7 +114,7 @@ container_destroy(pid_t pid, const char *name, int timeout_ms)
 	 */
 	rv = 0;
 	if (pid > 0)
-		rv = session_kill(pid, timeout_ms);
+		rv = session_kill(pid, timeout_ms, NULL);
 	if (session_cleanup(name) != 0)
 		warnx("driver-container: cleanup failed for %s", name);
 	return (rv);

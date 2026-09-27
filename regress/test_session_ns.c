@@ -49,7 +49,7 @@ end_session(void)
 {
 	if (live_pid <= 0)
 		return;
-	(void)session_kill(live_pid, 1000);
+	(void)session_kill(live_pid, 1000, NULL);
 	(void)session_cleanup(live_name);
 	live_pid = -1;
 }

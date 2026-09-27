@@ -253,7 +253,7 @@ main(int argc, char *argv[])
 			if (errno == EINTR && got_sig == 0)
 				continue;
 			if (got_sig != 0) {
-				(void)session_kill(pid, 2000);
+				(void)session_kill(pid, 2000, NULL);
 				(void)session_cleanup("app");
 				return (128 + got_sig);
 			}
