@@ -17,8 +17,10 @@
 # read-boot-log.sh -- copy the boot logs (boot_log = 1) off a test stick or
 # image.  Opens its ESP read-only, recovers the swmdata disk key with a world's
 # credential the stub's way (keys_open_disk), opens swmdata read-only, and
-# copies /swmdata/log/* to <outdir>.  Everything is opened read-only and torn
-# down on exit; the key file is shredded.
+# copies the regular files in /swmdata/log (no link, no directory: any world
+# holding the disk key can plant one) to <outdir>.  swmdata and the home
+# mount ro,nosymfollow,nodev,nosuid,noexec.  Everything is opened read-only
+# and torn down on exit; the key file is shredded.
 #
 # usage: SWM_WPASS=<password> sudo --preserve-env=SWM_WPASS \
 #            sh read-boot-log.sh <disk-or-image> <user> [outdir]
@@ -28,6 +30,7 @@
 #   env: READ_HOME=<image>  also open swmdata's images/<image> (the world's
 #        home) read-only with the home key, and list the home into
 #        <outdir>/home.ls: what the session wrote there.
+#   env: BUILDDIR  where regress/keys_open_disk is (default <repo>/build)
 set -eu
 umask 077
 
@@ -94,10 +97,16 @@ mount -o ro "$P1" "$W/esp"
 cryptsetup open --readonly --type luks2 --volume-key-file "$W/disk.key" \
     "$P2" "$MAP"
 shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
-mount -o ro,norecovery "/dev/mapper/$MAP" "$W/swm"
+mount -o ro,norecovery,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP" \
+    "$W/swm"
 mkdir -p "$OUTDIR"
 if [ -d "$W/swm/log" ] && [ -n "$(ls -A "$W/swm/log")" ]; then
-	cp "$W/swm/log"/* "$OUTDIR"/
+	# Regular files only: every world holds the disk key and can plant a
+	# link here, and the chmod below would follow a copied one.
+	for _f in "$W/swm/log"/*; do
+		[ -f "$_f" ] && [ ! -L "$_f" ] || continue
+		cp "$_f" "$OUTDIR"/
+	done
 	chown -R "${SUDO_USER:-root}" "$OUTDIR" 2>/dev/null || true
 	chmod 0644 "$OUTDIR"/* 2>/dev/null || true
 	echo "read-boot-log: copied to $OUTDIR:"
@@ -109,7 +118,8 @@ if [ -n "${READ_HOME:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \
 	    "$W/swm/images/$READ_HOME" "$HMAP"
 	shred -u "$W/home.key" 2>/dev/null || rm -f "$W/home.key"
-	mount -o ro,norecovery,nouuid "/dev/mapper/$HMAP" "$W/home"
+	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
+	    "/dev/mapper/$HMAP" "$W/home"
 	# Four levels down, owner and mode by number: enough to see what the
 	# session wrote (an application's profile lives in ~/.config/...).
 	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
@@ -118,7 +128,8 @@ if [ -n "${READ_HOME:-}" ]; then
 	# the network, the internet.  Their mtimes kept: the caller tells
 	# this boot's from an earlier one's.
 	for _p in mnt.probe net.probe web.probe; do
-		[ ! -f "$W/home/$_p" ] || cp -p "$W/home/$_p" "$OUTDIR/$_p"
+		[ -f "$W/home/$_p" ] && [ ! -L "$W/home/$_p" ] || continue
+		cp -p "$W/home/$_p" "$OUTDIR/$_p"
 	done
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
 	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" 2>/dev/null || true

@@ -103,6 +103,8 @@
  *     shared: its mounts (the ESP, swmdata, the image) never reach that
  *     host (what it mapped is then closed, its ESP freed: cleanup, not a
  *     proof -- the stand-in's namespace ends with it);
+ *   - read-boot-log copies a log's regular files only: a link or a
+ *     directory planted there is left behind;
  *   - no log holds a password; no mapping, mount or loop device is left,
  *     counted against the start.
  */
@@ -380,6 +382,88 @@ unbuild(struct built *b)
 	appliance_free(&b->app);
 	answer_free(&b->ans);
 }
+
+/*
+ * Plant, in swmdata mounted at smnt, what any world holding the disk key
+ * could leave in its log: a file, a link to dir/secret (a file of the
+ * host's, 0600), and a directory.  0, or -1.
+ */
+static int
+plant_log(const char *smnt)
+{
+	char	p[700], sec[600];
+	int	fd;
+
+	at("secret", sec, sizeof(sec));
+	if ((fd = open(sec, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 ||
+	    write(fd, "the-secret\n", 11) != 11 || close(fd) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/log", smnt);
+	if (mkdir(p, 0755) != 0 && errno != EEXIST)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/log/ok", smnt);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0 ||
+	    write(fd, "ok\n", 3) != 3 || close(fd) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/log/leak", smnt);
+	if (symlink(sec, p) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/log/sub", smnt);
+	return (mkdir(p, 0755));
+}
+
+/*
+ * read-boot-log.sh on dev as marco, into dir/bl: what it copied is the
+ * planted file alone, the link and the directory left behind.  1 if so.
+ */
+static int
+read_log_only_files(const char *dev)
+{
+	char		 out[600], p[700], build[600], *got;
+	DIR		*d;
+	struct dirent	*de;
+	size_t		 len, n = 0;
+	pid_t		 pid;
+	int		 st, ok;
+
+	at("bl", out, sizeof(out));
+	(void)snprintf(build, sizeof(build), "%s/..", bindir);
+	(void)fflush(NULL);
+	if ((pid = fork()) < 0)
+		err(1, "fork");
+	if (pid == 0) {
+		int	null = open("/dev/null", O_WRONLY);
+
+		if (null < 0 || dup2(null, STDOUT_FILENO) < 0 ||
+		    dup2(null, STDERR_FILENO) < 0 ||
+		    setenv("SWM_WPASS", passes[0], 1) != 0 ||
+		    setenv("BUILDDIR", build, 1) != 0)
+			_exit(127);
+		execl("/bin/sh", "sh",
+		    REGRESS_DIR "/../scripts/appliance/read-boot-log.sh",
+		    dev, users[0], out, (char *)NULL);
+		_exit(127);
+	}
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)
+		return (0);
+	if ((d = opendir(out)) == NULL)
+		return (0);
+	ok = 1;
+	while (ok && (de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+			continue;
+		n++;
+		ok = strcmp(de->d_name, "ok") == 0;
+	}
+	(void)closedir(d);
+	(void)snprintf(p, sizeof(p), "%s/ok", out);
+	got = ok ? (char *)slurp(p, &len) : NULL;
+	ok = ok && n == 1 && got != NULL && strcmp(got, "ok\n") == 0;
+	free(got);
+	return (ok);
+}
+
 
 /* The passwords leg: file (a name under dir) or NULL, batch. */
 struct pw {
@@ -2785,7 +2869,7 @@ main(int argc, char **argv)
 		struct stat	 sb;
 		uint64_t	 bytes;
 		size_t		 slen, glen;
-		int		 k, hold, swm_up = 0;
+		int		 k, hold, swm_up = 0, planted = 0;
 		int		 kept3 = 1, kept4 = 0, kept5 = 1, kept6 = 1;
 		int		 base_loops, base_maps;
 
@@ -3165,13 +3249,26 @@ main(int argc, char **argv)
 		}
 		/* The two homes are two keys: the A/B one is not rescue's. */
 		ok = ok && memcmp(hkey, rkey, sizeof(hkey)) != 0;
+		planted = swm_up && plant_log(smnt) == 0;
 		if (swm_up)
 			dom0_umount(smnt, &dcs);
-		loop_free(dev);
 		if (ok && no_mappers())
 			PASS();
 		else
 			FAILM("a home is wrong, or a mapping stayed");
+
+		/*
+		 * Every world holds the disk key and can plant a link in
+		 * swmdata's log; read-boot-log, run as root, copies regular
+		 * files only (it mounts nosymfollow and skips the rest).
+		 */
+		TEST("read-boot-log copies a log's files, no link, no directory");
+		ok = planted && read_log_only_files(dev) && no_mappers();
+		loop_free(dev);
+		if (ok)
+			PASS();
+		else
+			FAILM("it failed, or copied a link or a directory");
 		explicit_bzero(master, sizeof(master));
 		explicit_bzero(disk, sizeof(disk));
 		explicit_bzero(key, sizeof(key));
