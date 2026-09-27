@@ -62,6 +62,14 @@ struct net_tap {
 #define NET_TAP_BLOCK_MASK	(~0U << (32 - BUS_NET_BLOCK_BITS))
 
 /*
+ * Each index's /30: the host (the gateway) at .1, the guest at .2 -- the
+ * one address a client may send from (net_nat.c).
+ */
+#define NET_TAP_MASK		0xFFFFFFFCU
+#define NET_TAP_HOST		1U
+#define NET_TAP_GUEST		2U
+
+/*
  * The name every guest tap begins with (NET_TAP_PREFIX "<index>"): dom0's
  * NAT rules key on it (net_nat.h), not on the source address.
  */

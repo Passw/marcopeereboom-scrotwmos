@@ -15,6 +15,7 @@
  */
 
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 
 #include <linux/capability.h>
@@ -25,6 +26,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
@@ -42,6 +44,48 @@ say(struct net_agent *a, const char *what, uint64_t tag)
 	(void)snprintf(line, sizeof(line), "net: %s.%llu %s\n", a->lower,
 	    (unsigned long long)tag, what);
 	a->say(line);
+}
+
+/*
+ * The tag's conntrack flushed by PID 1 (net_agent.h): the tag written,
+ * one byte read, 0.  A write or read (read and write alone are in the
+ * cage) that fails or comes up short, EOF -- PID 1 gone -- or another
+ * byte is -1.
+ */
+static int
+flush_tag(const struct net_agent *a, uint32_t tag)
+{
+	uint8_t	ok = 1;
+
+	if (write(a->flush, &tag, sizeof(tag)) != (ssize_t)sizeof(tag) ||
+	    read(a->flush, &ok, sizeof(ok)) != (ssize_t)sizeof(ok))
+		return (-1);
+	return (ok == 0 ? 0 : -1);
+}
+
+int
+net_agent_flush_serve(int fd, int (*flush)(uint32_t), uint32_t *tag)
+{
+	uint8_t	ok = 0;
+	ssize_t	n;
+
+	/* MSG_TRUNC: a longer record's length, not the 4 bytes taken. */
+	n = recv(fd, tag, sizeof(*tag), MSG_DONTWAIT | MSG_TRUNC);
+	if (n == 0 || (n < 0 && (errno == EAGAIN || errno == EINTR)))
+		return (0);
+	if (n < 0)
+		return (-1);
+	if (n != (ssize_t)sizeof(*tag) || *tag < 1 ||
+	    *tag > NET_SWITCH_PORTS) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (flush(*tag) != 0)
+		return (-1);
+	if (send(fd, &ok, sizeof(ok), MSG_DONTWAIT | MSG_NOSIGNAL) !=
+	    (ssize_t)sizeof(ok))
+		return (-1);
+	return (1);
 }
 
 int
@@ -110,6 +154,15 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 		}
 		a->held &= ~(1ULL << (tag - 1));
 		say(a, "down", tag);
+		/*
+		 * The device is gone, and with it an RCU grace period: nothing
+		 * of the tag confirms an entry after this, so PID 1's flush
+		 * is the last of its state.  Until PID 1 says so, no DROPPED.
+		 */
+		if (a->flush != -1 && flush_tag(a, (uint32_t)tag) != 0) {
+			say(a, "was not flushed", tag);
+			return (-1);
+		}
 		if (a->peer_minor < BUS_MINOR_NET_PORT)
 			return (0);
 		reply->hdr.type = BUS_MSG_NET_PORT_DROPPED;

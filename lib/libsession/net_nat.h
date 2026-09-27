@@ -29,13 +29,16 @@
  * table (swm-nat) with three base chains: postrouting masquerades the
  * client block (out the uplink, oif, when named), each flow's port at
  * random; an input filter drops a client to any address of the router;
- * a forward filter drops, from a port, an invalid packet, a source
- * outside the block, a source that is not the /30's .2, client to
- * client, and client to 10/8, 172.16/12, 192.168/16 and 169.254/16,
- * while everything else from a port falls through and is masqueraded.
- * A LAN outside those ranges is reachable.  Each chain is
- * flushed then rebuilt, so a call per launch always leaves the same
- * rules.  The table is our own.
+ * a forward filter drops, in this order, from a port: an invalid packet,
+ * a source outside the block, a source that is not the /30's .2, client
+ * to client, and client to 10/8, 172.16/12, 192.168/16 and 169.254/16;
+ * with oif, out any other device; and from anywhere, to the block out
+ * anything but a port.  Everything else from a port falls through and is
+ * masqueraded.  A LAN outside those ranges is reachable (XXX), and
+ * with no oif (dom0, whose uplink is whichever NIC holds the lease) the
+ * masquerade goes out any device.  Each chain is flushed then rebuilt,
+ * so a call per launch always leaves the same rules.  The table is our
+ * own.
  *
  * Needs CAP_NET_ADMIN.
  */

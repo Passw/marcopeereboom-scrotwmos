@@ -36,20 +36,36 @@ struct net_agent {
 	uint64_t	 held;		/* bit tag - 1: a port it has up */
 	uint64_t	 peer_minor;	/* the compositor's bus minor */
 	void		(*say)(const char *line);	/* the log */
+	int		 flush;		/* PID 1's end for a DEL's flush; -1 none */
 };
 
 /*
  * One message from the compositor.  NET_PORT_ADD: refused and said --
  * a tag past the switch's ports, held, or an address not the tag's
  * plan (net_port_add_valid) -- or the port brought up.  NET_PORT_DEL: the
- * port brought down, held or not, and a NET_PORT_DROPPED put in *reply
- * for a peer at minor 2 or more.  Any other type: said and dropped.
+ * port brought down, held or not; then, with flush, the tag's conntrack
+ * flushed by PID 1 -- the tag, a uint32_t, written on flush and one
+ * byte, 0, read back -- and a NET_PORT_DROPPED put in *reply for a peer
+ * at minor 2 or more.  Any other type: said and dropped.
  * Returns 1 when *reply is to be sent, 0 when nothing is, and -1 when a
- * port could not go up or come down: the net VM stops, as a port half
- * made or half gone is not served on.
+ * port could not go up or come down, or its flush was not said done: the
+ * net VM stops, as a port half made or half gone is not served on, and
+ * no DROPPED goes out.
  */
 int	net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 	    struct bus_msg *reply);
+
+/*
+ * PID 1's side of a DEL's flush: one record from the agent's socket on
+ * fd, taken without a wait -- a record of another length or a tag past
+ * the switch's ports is the agent's failure -- the tag flushed by flush
+ * (net_nat_ct_flush: the address is the tag's plan's, never the agent's
+ * word), and one byte, 0, sent without a wait: an agent that reads no
+ * answer cannot hold PID 1.  1 with *tag when it flushed one; 0 when
+ * there was nothing to read, or EOF (the agent's reap says that); -1
+ * with errno for a bad record, a failed flush or an answer not sent.
+ */
+int	net_agent_flush_serve(int fd, int (*flush)(uint32_t), uint32_t *tag);
 
 /*
  * The agent's cage, entered once its wire is open and its connection

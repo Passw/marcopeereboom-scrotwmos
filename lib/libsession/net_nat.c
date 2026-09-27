@@ -27,7 +27,7 @@
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nf_conntrack_common.h>	/* NF_CT_STATE_BIT */
 #include <linux/netfilter/nfnetlink_conntrack.h>
-#include <linux/netfilter/nf_nat.h>		/* NF_NAT_RANGE_PROTO_RANDOM_FULLY */
+#include <linux/netfilter/nf_nat.h>	/* NF_NAT_RANGE_PROTO_RANDOM_FULLY */
 
 #include <errno.h>
 #include <string.h>
@@ -165,15 +165,17 @@ expr_meta(struct nlbuf *b, uint32_t key)
 }
 
 /*
- * Match the input interface by name: meta loads the full name (NUL-
- * padded) into reg1, and a cmp of only the first `len` bytes compares only
- * those.  So `len` = strlen matches a prefix, and strlen + 1 (the NUL too)
- * matches the whole name.  `op` is EQ or NEQ.
+ * Match an interface by name, key IIFNAME (in) or OIFNAME (out): meta
+ * loads the full name (NUL-padded) into reg1, and a cmp of only the first
+ * `len` bytes compares only those.  So `len` = strlen matches a prefix,
+ * and strlen + 1 (the NUL too) matches the whole name.  `op` is EQ or
+ * NEQ.
  */
 static void
-match_iif(struct nlbuf *b, const char *name, uint16_t len, uint32_t op)
+match_if(struct nlbuf *b, uint32_t key, const char *name, uint16_t len,
+    uint32_t op)
 {
-	expr_meta(b, NFT_META_IIFNAME);
+	expr_meta(b, key);
 	expr_cmp(b, op, name, len);
 }
 
@@ -187,6 +189,7 @@ match_iif(struct nlbuf *b, const char *name, uint16_t len, uint32_t op)
  */
 #define CT_UNSOLICITED	(NF_CT_STATE_BIT(IP_CT_NEW) | \
 			    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT)
+
 static void
 match_ct(struct nlbuf *b, uint32_t bits)
 {
@@ -277,6 +280,27 @@ nat_flush(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
 }
 
 /*
+ * A rule of chain, appended -- the kernel's order is the order written --
+ * up to its expressions, whose nest is returned for rule_end.
+ */
+static size_t
+rule_begin(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+{
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
+	    req | NLM_F_CREATE | NLM_F_APPEND, seq, NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
+	return (nl_nest(b, NFTA_RULE_EXPRESSIONS));
+}
+
+static void
+rule_end(struct nlbuf *b, size_t exprs)
+{
+	nl_nest_end(b, exprs);
+	nl_msg_end(b);
+}
+
+/*
  * A rule: the ingress interface matches the prefix iif; when smask is
  * non-zero, ip saddr snet/smask with sop (EQ or NEQ); when dmask is
  * non-zero, ip daddr dnet/dmask (EQ).  Then drop.  Nets/masks are host
@@ -287,21 +311,15 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
     const char *iif, uint32_t snet, uint32_t smask, uint32_t sop,
     uint32_t dnet, uint32_t dmask)
 {
-	size_t	exprs;
+	size_t	exprs = rule_begin(b, req, seq, chain);
 
-	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
-	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
-	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
-	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
-	match_iif(b, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
 	if (smask != 0)
 		match_addr(b, 12, snet, smask, sop);	/* ip saddr */
 	if (dmask != 0)
 		match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
 	expr_drop(b);
-	nl_nest_end(b, exprs);
-	nl_msg_end(b);
+	rule_end(b, exprs);
 }
 
 /*
@@ -311,21 +329,14 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 static void
 nat_masq(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif)
 {
-	size_t	exprs;
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_POST);
 
-	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
-	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
-	nl_attr_str(b, NFTA_RULE_CHAIN, NAT_CHAIN_POST);
-	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
 	match_addr(b, 12, NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_EQ);
-	if (oif != NULL) {
-		expr_meta(b, NFT_META_OIFNAME);
-		expr_cmp(b, NFT_CMP_EQ, oif, (uint16_t)(strlen(oif) + 1));
-	}
+	if (oif != NULL)
+		match_if(b, NFT_META_OIFNAME, oif, (uint16_t)(strlen(oif) + 1),
+		    NFT_CMP_EQ);
 	expr_masq(b);
-	nl_nest_end(b, exprs);
-	nl_msg_end(b);
+	rule_end(b, exprs);
 }
 
 /*
@@ -337,18 +348,34 @@ static void
 ct_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
     const char *iif, uint16_t len, uint32_t op, uint32_t bits)
 {
-	size_t	exprs;
+	size_t	exprs = rule_begin(b, req, seq, chain);
 
-	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
-	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
-	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
-	exprs = nl_nest(b, NFTA_RULE_EXPRESSIONS);
-	match_iif(b, iif, len, op);
+	match_if(b, NFT_META_IIFNAME, iif, len, op);
 	match_ct(b, bits);
 	expr_drop(b);
-	nl_nest_end(b, exprs);
-	nl_msg_end(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * A rule of the forward chain on the way out: when iif is not NULL, the
+ * ingress interface's name begins with iif; ip daddr dnet/dmask when
+ * dmask is not zero; and the egress interface's first len bytes are not
+ * oif -- drop it.
+ */
+static void
+out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
+    uint32_t dnet, uint32_t dmask, const char *oif, uint16_t len)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+
+	if (iif != NULL)
+		match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif),
+		    NFT_CMP_EQ);
+	if (dmask != 0)
+		match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
+	match_if(b, NFT_META_OIFNAME, oif, len, NFT_CMP_NEQ);
+	expr_drop(b);
+	rule_end(b, exprs);
 }
 
 /*
@@ -425,9 +452,14 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * path each port is then its one address, which a DEL's flush is by;
 	 * client to client; client to 10/8, 172.16/12, 192.168/16 and
 	 * 169.254/16.  A LAN outside those ranges is not blocked
-	 * yet.  Everything else from a port
-	 * falls through and is masqueraded.  The chain policy stays accept,
-	 * so what does not come from a port is the uplink chains' to judge.
+	 * yet.  With an uplink, a client's
+	 * packet out any other device: a route the agent's ioctls could make
+	 * (an address on a port) leads nowhere.  And to the client block out
+	 * anything but a port: a reply de-NATed after its port went, before
+	 * its flush, is not routed out by default.  Everything else from a
+	 * port falls through and is masqueraded.  The chain policy stays
+	 * accept, so what does not come from a port is the uplink chains'
+	 * to judge.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_FWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
@@ -436,8 +468,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	    NFT_CMP_EQ, NF_CT_STATE_INVALID_BIT);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0);
-	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, 2, 3, NFT_CMP_NEQ,
-	    0, 0);
+	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NET_TAP_GUEST,
+	    ~NET_TAP_MASK, NFT_CMP_NEQ, 0, 0);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
@@ -448,12 +480,18 @@ net_nat_ensure(const char *ports, const char *oif)
 	    0, 0, 0, LAN192_NET, LAN192_MASK);		/* -> 192.168.0.0/16 */
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, LAN169_NET, LAN169_MASK);		/* -> 169.254.0.0/16 */
+	if (oif != NULL)
+		out_rule(&b, req, seq++, ports, 0, 0, oif,
+		    (uint16_t)(strlen(oif) + 1));
+	out_rule(&b, req, seq++, NULL, NET_TAP_BASE, NET_TAP_BLOCK_MASK,
+	    ports, (uint16_t)strlen(ports));
 
 	/*
 	 * The acked messages: the table, three chains, three flushes, and
-	 * ten rules -- seventeen NLMSG_ERROR replies to collect.
+	 * eleven rules, twelve with an uplink -- an NLMSG_ERROR each to
+	 * collect.
 	 */
-	return (nat_commit(&b, seq, 17));
+	return (nat_commit(&b, seq, oif != NULL ? 19 : 18));
 }
 
 int

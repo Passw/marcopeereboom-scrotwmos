@@ -26,8 +26,7 @@
  * table is really present.  Unprivileged, the one thing proven is that
  * the kernel refuses the transaction.  As root it also makes conntrack
  * entries of two tags' addresses and flushes one by its tag
- * (net_nat_ct_flush); no ctnetlink is a skip, which FAIL_ON_SKIP=1 makes
- * the failure.
+ * (net_nat_ct_flush); a kernel with no ctnetlink fails those rows.
  */
 
 #define _GNU_SOURCE	/* unshare(2), CLONE_NEWNET */
@@ -44,7 +43,7 @@
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nfnetlink_conntrack.h>
-#include <sys/utsname.h>
+#include <linux/netfilter/nf_nat.h>
 
 #include <errno.h>
 #include <poll.h>
@@ -56,7 +55,6 @@
 
 static int	failures;
 static int	tests;
-static int	skips;
 
 #define CHECK(cond, name) do {						\
 	tests++;							\
@@ -130,13 +128,114 @@ table_present(void)
 	return (found);
 }
 
+#define NLA_DATA(a)	((uint8_t *)(a) + NLA_HDRLEN)
+#define NLA_LEN(a)	((int)(a)->nla_len - NLA_HDRLEN)
+
+/* The attribute of type in the len bytes at p; NULL if none. */
+static struct nlattr *
+nla_find(uint8_t *p, int len, uint16_t type)
+{
+	struct nlattr	*a;
+
+	while (len >= NLA_HDRLEN) {
+		a = (struct nlattr *)p;
+		if (a->nla_len < NLA_HDRLEN || a->nla_len > len)
+			break;
+		if ((a->nla_type & NLA_TYPE_MASK) == type)
+			return (a);
+		len -= NLA_ALIGN(a->nla_len);
+		p += NLA_ALIGN(a->nla_len);
+	}
+	return (NULL);
+}
+
+/*
+ * What a dump saw, rule by rule (rules counted from 1): each rule's first
+ * expression and whether it loads the ct state; the masquerade's flags;
+ * the name a meta OIFNAME's cmp matches in postrouting.
+ */
+#define SEEN_RULES	16
+struct seen {
+	char		first[SEEN_RULES + 1][16];
+	int		ct[SEEN_RULES + 1];
+	int		masq;
+	uint32_t	masq_flags;
+	int		oif_next;	/* the last meta loaded OIFNAME */
+	char		oif[16];
+};
+
+/* The big-endian u32 of attribute type in nest; 0 if none. */
+static uint32_t
+nla_be32(struct nlattr *nest, uint16_t type)
+{
+	struct nlattr	*a;
+	uint32_t	 v = 0;
+
+	if (nest != NULL && (a = nla_find(NLA_DATA(nest), NLA_LEN(nest),
+	    type)) != NULL && NLA_LEN(a) == (int)sizeof(v))
+		memcpy(&v, NLA_DATA(a), sizeof(v));
+	return (ntohl(v));
+}
+
+static void
+see_expr(struct seen *s, int rule, int nth, const char *name,
+    struct nlattr *data)
+{
+	struct nlattr	*d, *v;
+
+	if (rule <= SEEN_RULES && nth == 0)
+		(void)snprintf(s->first[rule], sizeof(s->first[rule]), "%s",
+		    name);
+	if (rule <= SEEN_RULES && strcmp(name, "ct") == 0)
+		s->ct[rule] = 1;
+	if (strcmp(name, "masq") == 0) {
+		s->masq = 1;
+		s->masq_flags = nla_be32(data, NFTA_MASQ_FLAGS);
+	}
+	if (strcmp(name, "meta") == 0) {
+		s->oif_next = nla_be32(data, NFTA_META_KEY) == NFT_META_OIFNAME;
+		return;
+	}
+	if (strcmp(name, "cmp") == 0 && s->oif_next && data != NULL &&
+	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_CMP_DATA)) !=
+	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VALUE)) !=
+	    NULL && NLA_LEN(v) < (int)sizeof(s->oif))
+		memcpy(s->oif, NLA_DATA(v), (size_t)NLA_LEN(v));
+	s->oif_next = 0;
+}
+
+/* One NEWRULE's expressions, in order, to see_expr. */
+static void
+see_rule(struct seen *s, int rule, struct nlmsghdr *nlh)
+{
+	struct nlattr	*exprs, *e, *name;
+	uint8_t		*p;
+	int		 len, nth = 0;
+
+	p = (uint8_t *)NLMSG_DATA(nlh) + NLMSG_ALIGN(sizeof(struct nfgenmsg));
+	len = (int)nlh->nlmsg_len - NLMSG_HDRLEN -
+	    NLMSG_ALIGN(sizeof(struct nfgenmsg));
+	if ((exprs = nla_find(p, len, NFTA_RULE_EXPRESSIONS)) == NULL)
+		return;
+	p = NLA_DATA(exprs);
+	len = NLA_LEN(exprs);
+	while ((e = nla_find(p, len, NFTA_LIST_ELEM)) != NULL) {
+		name = nla_find(NLA_DATA(e), NLA_LEN(e), NFTA_EXPR_NAME);
+		see_expr(s, rule, nth++, name != NULL ?
+		    (const char *)NLA_DATA(name) : "", nla_find(NLA_DATA(e),
+		    NLA_LEN(e), NFTA_EXPR_DATA));
+		len -= (int)((uint8_t *)e - p) + NLA_ALIGN(e->nla_len);
+		p = (uint8_t *)e + NLA_ALIGN(e->nla_len);
+	}
+}
+
 /*
  * Count the rules in table ip swm-nat chain `chain` by dumping them:
  * a GETRULE dump returns one NEWRULE message per rule, then NLMSG_DONE.
- * -1 on any error.
+ * With s, each rule is seen (see_rule).  -1 on any error.
  */
 static int
-rule_count(const char *chain)
+rule_walk(const char *chain, struct seen *s)
 {
 	uint8_t		buf[8192];
 	struct nlmsghdr	*nlh;
@@ -202,14 +301,22 @@ rule_count(const char *chain)
 				break;
 			}
 			if (nlh->nlmsg_type ==
-			    ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE))
+			    ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE)) {
 				count++;
+				if (s != NULL)
+					see_rule(s, count, nlh);
+			}
 		}
 	}
 	(void)close(fd);
 	return (count);
 }
 
+static int
+rule_count(const char *chain)
+{
+	return (rule_walk(chain, NULL));
+}
 
 /* --- the conntrack flush (net_nat_ct_flush, 3b) ------------------------- */
 
@@ -274,26 +381,18 @@ ct_msg(uint16_t op, uint32_t src)
  * The flush by tag, on this kernel: entries from tags 2 and 3's planned
  * addresses; a flush of tag 3 takes its entry and leaves tag 2's -- so the
  * kernel filters by the source (a full flush would take both), and the
- * tag's address is its plan's.  No ctnetlink here: a skip, which
- * FAIL_ON_SKIP=1 makes the failure.
+ * tag's address is its plan's.
  */
 static void
 test_ct_flush(void)
 {
 	struct net_tap	t2, t3;
-	struct utsname	u;
 
 	(void)net_tap_plan(2, &t2);
 	(void)net_tap_plan(3, &t3);
-	if (uname(&u) == 0)
-		fprintf(stderr, "  note: the kernel is %s\n", u.release);
-	if (ct_msg(IPCTNL_MSG_CT_NEW, t2.guest_addr) != 0 ||
-	    ct_msg(IPCTNL_MSG_CT_NEW, t3.guest_addr) != 0) {
-		fprintf(stderr, "  skip: no ctnetlink here (%s); the flush "
-		    "not run\n", strerror(errno));
-		skips++;
-		return;
-	}
+	CHECK(ct_msg(IPCTNL_MSG_CT_NEW, t2.guest_addr) == 0 &&
+	    ct_msg(IPCTNL_MSG_CT_NEW, t3.guest_addr) == 0,
+	    "flush: the two entries made");
 	CHECK(ct_msg(IPCTNL_MSG_CT_GET, t2.guest_addr) == 0 &&
 	    ct_msg(IPCTNL_MSG_CT_GET, t3.guest_addr) == 0,
 	    "flush: an entry from tag 2's address and one from tag 3's");
@@ -309,7 +408,7 @@ test_ct_flush(void)
 int
 main(void)
 {
-	const char	*strict = getenv("FAIL_ON_SKIP");
+	struct seen	 s;
 
 	if (geteuid() != 0) {
 		CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
@@ -327,23 +426,31 @@ main(void)
 	CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0,
 	    "ensure: the ruleset is committed");
 	CHECK(table_present(), "ensure: the table is present afterwards");
-	CHECK(rule_count("postrouting") == 1,
-	    "ensure: one masquerade rule in postrouting");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("postrouting", &s) == 1 && s.masq &&
+	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY && s.oif[0] == '\0',
+	    "ensure: one masquerade, its ports at random, out any device");
 	CHECK(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
-	CHECK(rule_count("forward") == 8,
-	    "ensure: eight isolation drops in the forward chain");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("forward", &s) == 9 && s.ct[1] && !s.ct[2] &&
+	    strcmp(s.first[9], "payload") == 0,
+	    "ensure: nine forward drops, in the order written: invalid first");
 	CHECK(net_nat_ensure("tr0.", "up0") == 0,
 	    "ensure: a second call, the net VM's ports and uplink, commits");
-	CHECK(rule_count("postrouting") == 1 && rule_count("input") == 1 &&
-	    rule_count("forward") == 8,
-	    "ensure: idempotent -- still one masq, one input, eight forward");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("postrouting", &s) == 1 && s.masq &&
+	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
+	    strcmp(s.oif, "up0") == 0,
+	    "ensure: with an uplink, the masquerade goes out it alone");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 10 &&
+	    s.ct[1] && strcmp(s.first[9], "meta") == 0 &&
+	    strcmp(s.first[10], "payload") == 0,
+	    "ensure: idempotent -- one input; ten forward, the uplink pin");
 	test_ct_flush();
 
 done:
-	fprintf(stderr, "--- %d/%d passed, %d skipped ---\n",
-	    tests - failures, tests, skips);
-	if (skips > 0 && strict != NULL && strcmp(strict, "1") == 0)
-		return (1);
+	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);
 }

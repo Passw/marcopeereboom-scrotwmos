@@ -14,55 +14,106 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
+
 # The guest network the way it really behaves, in packets, not acks.  A
 # router netns runs the actual net_nat ruleset (net_apply -> net_nat_ensure)
-# with two clients and an uplink; we push real traffic and prove a client
-# reaches the internet (masqueraded) but not another client, not the
-# router, and cannot spoof its source -- not even from its own /30's other
-# addresses.
+# with two clients, an uplink and a second device; we push real traffic
+# and prove a client reaches the internet (masqueraded) but not another
+# client, not the router, not a private or link-local range, and cannot
+# spoof its source -- not even from its own /30's other addresses; that
+# an invalid packet is dropped; and that nothing goes to the client block
+# out a device that is no port.
 #
 # Then the uplink closed as a router closes it (net_nat_uplink_close): the
 # internet opens nothing into the router or through it to a client, and
 # the router's and the clients' own connections still get their replies.
 #
-# Twice: as dom0 runs it, the clients on taps under "swmt"; and as the net
-# VM runs it, the clients on VLAN devices under "tr0." -- each client
-# a tag, its lower device "tr0" -- and the masquerade out the uplink by
-# name.  In the net VM's run a client's frame untagged on the bare "tr0"
-# opens nothing.
+# Twice: as dom0 runs it, the clients on taps under "swmt", the masquerade
+# out any device; and as the net VM runs it, the clients on VLAN
+# devices under "tr0." -- each client a tag, its lower device "tr0" -- and
+# a client's packet out the uplink alone, by name.  In the net VM's run a
+# frame untagged on the bare "tr0" crosses the open router, and opens
+# nothing once the uplink is closed.
+#
+# Each negative row stands beside a positive one of the same path: the
+# router reaches what a client may not, and a receiver says "ready"
+# before anything is sent to it.
 #
 # Needs root (network namespaces), ip(8), and ping.  All work is in
 # throwaway netns removed on exit; the host is never touched.
 
 B="${1:-../build/regress}"
 . "$(dirname "$0")/tally.sh"
-PLAN=29
+PLAN=40
 
 command -v ip >/dev/null 2>&1 || skip "iproute2 (ip) not installed"
 command -v ping >/dev/null 2>&1 || skip "ping not installed"
 [ "$(id -u)" = 0 ] || skip "needs root for network namespaces"
 [ -x "$B/net_apply" ] && [ -x "$B/net_udp" ] || skip "net helpers not built"
 
-R=swmisoR$$; A=swmisoA$$; G=swmisoG$$; I=swmisoI$$
+R=swmisoR$$; A=swmisoA$$; G=swmisoG$$; I=swmisoI$$; J=swmisoJ$$
+T=$(mktemp -d "${TMPDIR:-/tmp}/netiso.XXXXXX") || skip "no temp directory"
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal
 	# trap's exit would end the shell here.  Caught, not ignored, so the
 	# commands below still take a signal.
 	trap : INT TERM HUP
-	for n in $R $A $G $I; do ip netns del "$n" 2>/dev/null; done
+	for n in $R $A $G $I $J; do ip netns del "$n" 2>/dev/null; done
+	rm -rf "$T"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 reach() { ip netns exec "$1" ping -c1 -W1 "$2" >/dev/null 2>&1; }
 
-# A datagram from source $2 in netns $1 to the internet host: 0 when it
-# arrived.
+# A receiver in netns $1 (net_udp $2 ...), its pid in _rpid, started and
+# said ready -- or a failure of the row it stands for, not a lost packet.
+receiver() {
+	_ns=$1
+	shift
+	: > "$T/ready"
+	ip netns exec "$_ns" "$B/net_udp" "$@" > "$T/ready" & _rpid=$!
+	_i=0
+	while [ $_i -lt 20 ] && ! grep -q ready "$T/ready"; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	grep -q ready "$T/ready"
+}
+
+# A datagram from source $2 in netns $1 to host $3 (default the internet
+# host) in netns $4 (default I): 0 when it arrived, 1 when it did not,
+# 2 when the receiver or the sender failed -- which no row reads as
+# dropped.
 arrives() {
-	ip netns exec $I "$B/net_udp" recv 4445 & _rpid=$!
-	sleep 1
-	ip netns exec "$1" "$B/net_udp" spoof "$2" 203.0.113.1 4445
+	receiver "${4:-$I}" recv 4445 || { wait $_rpid; return 2; }
+	if ! ip netns exec "$1" "$B/net_udp" spoof "$2" "${3:-203.0.113.1}" \
+	    4445; then
+		wait $_rpid
+		return 2
+	fi
 	wait $_rpid
+}
+
+# Whether a datagram (arrives $@) was sent and did not arrive.
+dropped() {
+	arrives "$@"
+	[ $? = 1 ]
+}
+
+# An ICMP message of type $2 from netns $1 to the internet host: 0 when
+# it arrived.
+icmp_arrives() {
+	receiver $I icmprecv "$2" || { wait $_rpid; return 2; }
+	ip netns exec "$1" "$B/net_udp" icmp "$2" 203.0.113.1
+	wait $_rpid
+}
+
+# The rows a run has not reached, when its wiring fails: the suite ends.
+wire_failed() {
+	fail "$1"
+	skip_note "no wire to test" $((PLAN - PASS - FAIL - SKIPPED))
+	tally_done
 }
 
 # Fresh namespaces and wires.  $1 "tap": guestA <-> router(swmt0), guestB
@@ -70,11 +121,19 @@ arrives() {
 # whose router end is "tr0", under which the router's port is "tr0.2";
 # guestB's gB the same with VLAN 3 and a lower "trb" (the port "tr0.3" --
 # a port's name is the prefix and its tag, whatever its lower).  Both:
-# internet <-> router(up0).
+# internet I <-> router(up0), and a second network J <-> router(up1).
+# rp_filter off everywhere, so the anti-spoof and invalid cases prove the
+# nftables rules, not a reverse-path check (a new netns takes the host's
+# IPv4 settings): all and the default before any device comes in (a
+# device moved in takes the netns's default), and each port by its /proc
+# path (a port's name has a dot, which sysctl(8) reads as a separator).
 wire() {
-	for n in $R $A $G $I; do
+	for n in $R $A $G $I $J; do
 		ip netns del "$n" 2>/dev/null
-		ip netns add "$n" || skip "cannot create a network namespace"
+		ip netns add "$n" || wire_failed "cannot create netns $n"
+		ip netns exec "$n" sh -c 'cd /proc/sys/net/ipv4/conf &&
+		    echo 0 > all/rp_filter && echo 0 > default/rp_filter' ||
+		    wire_failed "cannot turn rp_filter off in $n"
 	done
 	if [ "$1" = tap ]; then
 		PA=swmt0 PB=swmt1
@@ -97,10 +156,13 @@ wire() {
 	fi
 	ip link add iI type veth peer name up0
 	ip link set iI netns $I; ip link set up0 netns $R
+	ip link add iJ type veth peer name up1
+	ip link set iJ netns $J; ip link set up1 netns $R
 
 	ip -n $R addr add 100.64.0.1/30 dev $PA;    ip -n $R link set $PA up
 	ip -n $R addr add 100.64.0.5/30 dev $PB;    ip -n $R link set $PB up
 	ip -n $R addr add 203.0.113.254/24 dev up0; ip -n $R link set up0 up
+	ip -n $R addr add 198.51.100.254/24 dev up1; ip -n $R link set up1 up
 	ip -n $R link set lo up
 	ip -n $A addr add 100.64.0.2/30 dev gA; ip -n $A link set gA up
 	ip -n $A route add default via 100.64.0.1
@@ -108,14 +170,26 @@ wire() {
 	ip -n $G route add default via 100.64.0.5
 	# The internet host has NO route back to the client block: a client
 	# can only get a reply if its source was masqueraded to the uplink's.
+	# It holds one address in each private and link-local range too, which
+	# the router routes to it.
 	ip -n $I addr add 203.0.113.1/24 dev iI; ip -n $I link set iI up
+	for _p in 10.0.0.1 172.16.0.1 192.168.0.1 169.254.0.1; do
+		ip -n $I addr add $_p/32 dev iI
+		ip -n $R route add $_p/32 via 203.0.113.1
+	done
+	# The second network: a host, and an address of the client block the
+	# router routes to it -- as a released port's would be, by default.
+	ip -n $J addr add 198.51.100.1/24 dev iJ; ip -n $J link set iJ up
+	ip -n $J link set lo up
+	ip -n $J addr add 100.64.0.100/32 dev lo
+	ip -n $R route add 100.64.0.100/32 via 198.51.100.1
 
 	ip netns exec $R sysctl -q -w net.ipv4.ip_forward=1
-	# Defeat rp_filter so the anti-spoof cases prove the nftables rules,
-	# not the kernel's reverse-path check.
-	ip netns exec $R sysctl -q -w net.ipv4.conf.all.rp_filter=0
-	ip netns exec $R sysctl -q -w "net.ipv4.conf.$PA.rp_filter=0" \
-	    2>/dev/null
+	for _d in $PA $PB; do
+		ip netns exec $R sh -c \
+		    "echo 0 > /proc/sys/net/ipv4/conf/$_d/rp_filter" ||
+		    wire_failed "cannot turn rp_filter off on $_d"
+	done
 }
 
 # One run: $1 the wiring, $2 the ports' prefix, $3 the uplink named for
@@ -148,16 +222,60 @@ run() {
 	else
 		fail "$_m: a client's own datagram was lost"
 	fi
-	if arrives $A 8.8.8.8; then
-		fail "$_m: a datagram from outside the block reached the internet"
-	else
+	# Outside the block, and a .2: only the block's rule drops it.
+	if dropped $A 198.51.100.2; then
 		pass "$_m: a datagram from outside the block is dropped"
-	fi
-	if arrives $A 100.64.0.0; then
-		fail "$_m: a datagram from the /30's .0 reached the internet"
 	else
-		pass "$_m: a datagram from the /30's .0 is dropped: .2 alone"
+		fail "$_m: a datagram from outside the block reached the internet"
 	fi
+	if dropped $A 100.64.0.0; then
+		pass "$_m: a datagram from the /30's .0 is dropped: .2 alone"
+	else
+		fail "$_m: a datagram from the /30's .0 reached the internet"
+	fi
+	# An echo reply no request asked for: conntrack keeps no entry for
+	# it, so it is invalid -- and with no entry, no masquerade either.
+	icmp_arrives $A 0
+	_rep=$?
+	icmp_arrives $A 8
+	_req=$?
+	if [ $_rep = 1 ] && [ $_req = 0 ]; then
+		pass "$_m: an invalid echo reply is dropped; a request arrives"
+	else
+		fail "$_m: the request was lost, or the invalid reply arrived" \
+		    "reply: $_rep request: $_req (0 arrived, 1 not, 2 no receiver)"
+	fi
+	if reach $R 10.0.0.1 && reach $R 172.16.0.1 &&
+	    reach $R 192.168.0.1 && reach $R 169.254.0.1; then
+		pass "$_m: the router reaches each private and link-local range"
+	else
+		fail "$_m: the router does not reach the private ranges"
+	fi
+	_lan=""
+	for _p in 10.0.0.1 172.16.0.1 192.168.0.1 169.254.0.1; do
+		reach $A $_p && _lan="$_lan $_p"
+	done
+	if [ -z "$_lan" ]; then
+		pass "$_m: a client reaches no private or link-local range"
+	else
+		fail "$_m: a client reached$_lan"
+	fi
+	# The second device, the second network routing the block back: dom0
+	# masquerades out any device, so a client reaches it; the net VM
+	# sends a client's packet out its uplink alone.
+	ip -n $J route add 100.64.0.0/10 via 198.51.100.254
+	if [ -z "$3" ]; then
+		if reach $R 198.51.100.1 && reach $A 198.51.100.1; then
+			pass "$_m: no uplink named: a client reaches up1"
+		else
+			fail "$_m: no uplink named: a client did not reach up1"
+		fi
+	elif reach $R 198.51.100.1 && ! reach $A 198.51.100.1; then
+		pass "$_m: a client's packet goes out the uplink alone"
+	else
+		fail "$_m: a client reached out a device that is not the uplink"
+	fi
+	ip -n $J route del 100.64.0.0/10
 
 	# The uplink closed (net_nat_uplink_close), as a router closes it
 	# before it takes an address.  The internet host routes the client
@@ -167,6 +285,22 @@ run() {
 		pass "$_m: open uplink: the internet reaches the router and a client"
 	else
 		fail "$_m: open uplink: the baseline is wrong"
+	fi
+	# An address of the block routed out a device that is no port: the
+	# router's own datagram reaches it, nothing is forwarded to it.
+	if arrives $R 198.51.100.254 100.64.0.100 $J &&
+	    dropped $I 203.0.113.1 100.64.0.100 $J; then
+		pass "$_m: nothing goes to the client block out a device no port"
+	else
+		fail "$_m: a packet to the block went out a device that is no port"
+	fi
+	if [ "$_m" = vlan ]; then
+		bare && _bare=yes || _bare=no
+		if [ "$_bare" = yes ]; then
+			pass "$_m: open uplink: the bare trunk crosses the router"
+		else
+			fail "$_m: open uplink: the bare trunk's baseline is wrong"
+		fi
 	fi
 	if ip netns exec $R "$B/net_apply" uplink "$2"; then
 		pass "$_m: the uplink closes"
@@ -200,20 +334,30 @@ run() {
 	else
 		fail "$_m: closed uplink: re-applying the rules opened it"
 	fi
+	if [ "$_m" = vlan ]; then
+		if [ "$_bare" = yes ] && ! bare; then
+			pass "$_m: closed uplink: the bare trunk opens nothing"
+		else
+			fail "$_m: closed uplink: the bare trunk opened a connection"
+		fi
+	fi
+}
+
+# The net VM's bare trunk device, "tr0" itself, is no port: a frame that
+# comes up it untagged, from outside the block, to the internet host,
+# which routes it back.  0 when the ping came back.
+bare() {
+	ip -n $R addr replace 10.99.0.1/30 dev tr0
+	ip -n $A addr replace 10.99.0.2/30 dev lA
+	ip -n $I route replace 10.99.0.0/30 via 203.0.113.254
+	ip -n $A route replace 203.0.113.1/32 via 10.99.0.1 dev lA
+	reach $A 203.0.113.1
+	_r=$?
+	ip -n $A route del 203.0.113.1/32
+	return $_r
 }
 
 run tap swmt
 run vlan tr0. up0
-
-# The net VM's bare trunk device, "tr0" itself, is no port: a frame that
-# comes up it untagged opens nothing through the router.
-ip -n $R addr add 10.99.0.1/30 dev tr0
-ip -n $A addr add 10.99.0.2/30 dev lA
-ip -n $A route replace 203.0.113.0/24 via 10.99.0.1 dev lA
-if reach $A 203.0.113.1; then
-	fail "vlan: the bare trunk opened a connection through the router"
-else
-	pass "vlan: the bare trunk opens nothing through the router"
-fi
 
 tally_done

@@ -15,33 +15,34 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # The switch, live, end to end (the trunk's ports,
-# uplink): real sessions in a real config under the root monitor.  A
-# VM with no NIC first, then two switch VMs; the monitor starts the net
-# VM's trunk -- swm-vmm -T on the netvm kernel -- once a switch port is
-# live, sends it each port, and hands the compositor the trunk's bus,
-# which relays the port plan: the trunk's agent brings a port's VLAN up
-# on its ADD, with the tag's gateway, and none at boot.  Each client
-# reaches its gateway over its tag and not the other client (the net VM
-# forwards nothing); the net VM is weak-host, so another live port's
-# gateway answers too, pinned here, and a tag with no port has none.  A
-# released port's DEL goes to the agent, whose DROPPED frees the slot;
-# its gateway goes with it.  The trunk killed, the monitor starts
+# uplink and NAT): real sessions in a real config under the root
+# monitor.  A VM with no NIC first, then two switch VMs; the monitor
+# starts the net VM's trunk -- swm-vmm -T on the netvm kernel -- once a
+# switch port is live, sends it each port, and hands the compositor the
+# trunk's bus, which relays the port plan: the trunk's agent brings a
+# port's VLAN up on its ADD, with the tag's gateway, and none at boot.
+# The uplink: a veth whose one end the monitor moves into a netns of
+# its own for the trunk, and whose other end, in a netns of the test's,
+# has a DHCP server and a host past it; the net VM holds a lease.  The
+# router: each client reaches that host through the net VM's NAT,
+# and nothing else -- no gateway, no other client, no LAN -- and a LAN
+# host reaches neither gateway nor client through the lease.  A released
+# port's DEL goes to the agent, which has PID 1 flush the tag's conntrack
+# and whose DROPPED frees the slot.  The trunk killed, the monitor starts
 # another and the plan is replayed; stopped, the relay's deadline kills
 # it and frees what it held; the monitor gone, so is the trunk.  The
-# uplink: a veth whose one end the monitor moves into a netns of its
-# own for the trunk, and whose other end, in a netns of the test's, has a
-# DHCP server; the net VM holds a lease and answers the LAN, forwarding
-# nothing; its server hands out a bad lease, which PID 1 refuses, then
-# none, then a good one.  Last, a monitor whose stdio is a socket starts
-# its trunk with /dev/null there, which the trunk's VMM demands.
+# server hands out a bad lease, which PID 1 refuses, then none, then a
+# good one.  Last, a monitor whose stdio is a socket starts its trunk
+# with /dev/null there, which the trunk's VMM demands; with no uplink in
+# that config, the net VM commits no rules and routes nothing.
 #
 # Read from the processes and the log, never from counts.  A switch
 # client's address is its tag's (the slot + 1): the none VM takes slot 0,
 # the two switch VMs slots 1 and 2 (config order), so tags 2 and 3, which
 # the monitor's log must say before anything relies on them.  The probe is
 # bash's /dev/tcp from the guest, no other tool: a connect refused is a RST
-# from the net VM, a round trip over the tag; a connect that times out went
-# nowhere (with forwarding off the net VM sends no ICMP).
+# from the host past the uplink, a round trip through the NAT; a connect
+# that times out went nowhere (the net VM's rules drop, and send no ICMP).
 #
 # usage: sh test_vm_switch.sh <swm-wl>
 
@@ -88,7 +89,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=44
+PLAN=45
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -118,14 +119,13 @@ GW1=$(addr 2 1)
 ADDR1=$(addr 2 2)
 GW2=$(addr 3 1)
 ADDR2=$(addr 3 2)
-GW5=$(addr 5 1)		# a tag with no port
+GW0=$(addr 1 1)		# the socket run's one client, tag 1
 
 # The uplink: a veth.  The monitor takes one end (net_uplink), down,
 # with no address and a MAC of ours; the other sits in a netns of its own
 # at 10.9.0.1/24, where dhcp_serve hands out 10.9.0.50, with checksums
 # filled in (tx off: the VMM hands the net VM a frame as it came, and a
-# real NIC's come whole) and MTU 9000, so the uplink's 1500 is what
-# refuses a big frame.
+# real NIC's come whole).
 UPL="swmu$$a"
 UPS="swmu$$b"
 UNS="swmups$$"
@@ -133,6 +133,12 @@ UPL_MAC=52:54:00:3a:00:01
 LEASE=10.9.0.50
 DHCPD="$ROOT/build/regress/dhcp_serve"
 SRV=""
+# A host past the uplink, on the server netns's lo: TEST-NET-2, no
+# private range, so a client reaches it only through the net VM's NAT.
+NET=198.51.100.1
+BULKD="$ROOT/build/regress/bulk_serve"
+BULK_BYTES=8388608
+BULK=""
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmsw.XXXXXX")
 mkdir -p "$ROOT/build/regress"
@@ -162,6 +168,7 @@ cleanup() {
 	done
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
 	[ -n "$SRV" ] && sudo -n kill "$SRV" 2>/dev/null
+	[ -n "$BULK" ] && sudo -n kill "$BULK" 2>/dev/null
 	sudo -n ip netns del "$UNS" 2>/dev/null
 	sudo -n ip link del "$UPL" 2>/dev/null
 	rm -rf "$VOLDIR"
@@ -219,21 +226,23 @@ uplink_wire() {
 		_i=$((_i + 1))
 	done
 	command -v ethtool > /dev/null 2>&1 && [ -x "$DHCPD" ] &&
+	    [ -x "$BULKD" ] &&
 	    sudo -n ip netns add "$UNS" &&
 	    sudo -n ip link add "$UPL" type veth peer name "$UPS" \
 	    netns "$UNS" &&
 	    sudo -n ip link set "$UPL" address "$UPL_MAC" &&
 	    sudo -n ip -n "$UNS" addr add 10.9.0.1/24 dev "$UPS" &&
-	    sudo -n ip -n "$UNS" link set "$UPS" mtu 9000 up &&
+	    sudo -n ip -n "$UNS" link set "$UPS" up &&
 	    sudo -n ip -n "$UNS" link set lo up &&
+	    sudo -n ip -n "$UNS" addr add "$NET/32" dev lo &&
 	    sudo -n ip netns exec "$UNS" ethtool -K "$UPS" tx off tso off \
 	    gso off > /dev/null &&
 	    ! ip -o link show "$UPL" | grep -q "[<,]UP[,>]" &&
 	    [ -z "$(ip -o addr show dev "$UPL")" ]
 }
 if ! uplink_wire; then
-	fail "the uplink's wire: no ethtool, no dhcp_serve (make -C" \
-	    "regress ../build/regress/dhcp_serve), no veth, or its end in use"
+	fail "the uplink's wire: no ethtool, no dhcp_serve or bulk_serve" \
+	    "(make check-vm builds them), no veth, or its end in use"
 	skip_note "no uplink" $((PLAN - 1))
 	tally_done
 fi
@@ -259,12 +268,20 @@ srv_stop() {
 	wait "$SRV" 2>/dev/null
 	SRV=""
 }
-# The lease answers the server: ARP and ICMP, the neighbour table fresh.
-lease_answers() {
+# The lease is the net VM's, there: after a flush of the server's
+# neighbours, one datagram to it (which the net VM's rules drop, as they
+# drop anything new from the LAN) is ARP's question, and the answer comes
+# with the link's own MAC.  With the net VM stopped, no answer.
+lease_present() {
 	upns ip neigh flush all > /dev/null 2>&1
-	upns ping -c 2 -W 2 "$@" "$LEASE" > /dev/null 2>&1
+	upns bash -c "echo > /dev/udp/$LEASE/9" 2> /dev/null
+	sleep 1
+	upns ip neigh show "$LEASE" | grep -q "lladdr $UPL_MAC .*REACHABLE"
 }
 srv_start ok
+sudo -n ip netns exec "$UNS" "$BULKD" "$NET" 7000 "$BULK_BYTES" 3600 \
+    > "$WORK/bulk.log" 2>&1 &
+BULK=$!
 
 # One volume a VM, owned by its session uid.
 for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
@@ -280,30 +297,37 @@ for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
 done
 chmod 0755 "$VOLDIR"
 
-# Three programs, each bash -c '<body>' with no single quote in the body
+# Four programs, each bash -c '<body>' with no single quote in the body
 # (the config's argsep takes a single-quoted span whole), each under
 # BUS_SPAWN_CMD_MAX, 256 bytes, each run in the session of the workspace
-# shown.  The probe (MOD+Shift+p, the first client): its gateway, the
-# second client's address, the second client's gateway -- R a refusal,
-# T<code> anything else.  Its mirror (MOD+Shift+q, the second client): its
-# gateway and the first client's address, the positive control of the
-# first's x.  The timing (MOD+Shift+r, the first client): 1000 connects to
-# its gateway, each timed -- a SYN and its RST, the round trip over the
-# trunk, the switch and the net VM's kernel -- as min, avg, p99 and max,
-# microseconds, for the record.
+# shown.  R is a refusal (a RST), T<code> anything else.  Each probe's
+# first answer is its positive: nat, a connect to the host past the
+# uplink, a RST through the net VM's NAT; a dead path would read T there,
+# so a T after it means the firewall, not the wire.  The probe
+# (MOD+Shift+p, the first client): nat; its gateway, the second client's
+# address, the second client's gateway, the LAN's server -- each T124.  Its mirror (MOD+Shift+q, the second client): nat;
+# its gateway and the first client's address.  The timing (MOD+Shift+r,
+# the first client): 1000 connects to the host past the uplink, each
+# timed -- a SYN and its RST, the round trip over the trunk, the switch,
+# the net VM's NAT and the uplink -- as min, avg, p99 and max,
+# microseconds, for the record.  The bulk (MOD+Shift+u, the first
+# client): the bytes bulk_serve sends it, counted.
 R_FN='r(){ m=$(timeout $2 bash -c "exec 3<>/dev/tcp/$1/9" 2>&1);c=$?;[[ $m == *refused ]]&&echo R||echo T$c;}'
-PROBE_BODY="$R_FN;"'echo swmprobe gw=$(r @GW1@ 9) x=$(r @ADDR2@ 5) n=$(r @GW5@ 5) wh=$(r @GW2@ 9)'
-PROBE2_BODY="$R_FN;"'echo swmprob2 gw=$(r @GW2@ 9) x=$(r @ADDR1@ 5)'
-PROBE3_BODY="$R_FN;"'echo swmprob3 up=$(r 10.9.0.1 5)'
-RTT_BODY='for i in {1..1000};do t=$EPOCHREALTIME;{ : 3<>/dev/tcp/@GW1@/9;} 2>/dev/null;echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|awk "{a[NR]=\$1;s+=\$1}END{print \"swmrtt\",a[1],int(s/NR),a[990],a[NR]}"'
+PROBE_BODY="$R_FN;"'echo swmprobe nat=$(r @NET@ 9) gw=$(r @GW1@ 3) x=$(r @ADDR2@ 3) wh=$(r @GW2@ 3) lan=$(r 10.9.0.1 3)'
+PROBE2_BODY="$R_FN;"'echo swmprob2 nat=$(r @NET@ 9) gw=$(r @GW2@ 3) x=$(r @ADDR1@ 3)'
+BULK_BODY='exec 3<>/dev/tcp/@NET@/7000;echo swmbulk $(wc -c <&3)'
+PROBE0_BODY="$R_FN;"'for i in 1 2 3;do g=$(r @GW0@ 5);[ $g = R ]&&break;done;echo swmprob0 gw=$g nat=$(r @NET@ 5)'
+RTT_BODY='for i in {1..1000};do t=$EPOCHREALTIME;{ : 3<>/dev/tcp/@NET@/9;} 2>/dev/null;echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|awk "{a[NR]=\$1;s+=\$1}END{print \"swmrtt\",a[1],int(s/NR),a[990],a[NR]}"'
 subst() {
 	echo "$1" | sed -e "s/@GW1@/$GW1/g" -e "s/@GW2@/$GW2/g" \
-	    -e "s/@GW5@/$GW5/g" \
+	    -e "s/@NET@/$NET/g" -e "s/@GW0@/$GW0/g" \
 	    -e "s/@ADDR1@/$ADDR1/g" -e "s/@ADDR2@/$ADDR2/g"
 }
 PROBE_BODY=$(subst "$PROBE_BODY")
 PROBE2_BODY=$(subst "$PROBE2_BODY")
 RTT_BODY=$(subst "$RTT_BODY")
+BULK_BODY=$(subst "$BULK_BODY")
+PROBE0_BODY=$(subst "$PROBE0_BODY")
 
 {
 	printf 'bar_enabled\t\t= 0\n'
@@ -331,8 +355,8 @@ RTT_BODY=$(subst "$RTT_BODY")
 	printf 'bind[probe2]\t\t= MOD+Shift+q\n'
 	printf "program[rtt]\t\t= bash -c '%s'\n" "$RTT_BODY"
 	printf 'bind[rtt]\t\t= MOD+Shift+r\n'
-	printf "program[probe3]\t\t= bash -c '%s'\n" "$PROBE3_BODY"
-	printf 'bind[probe3]\t\t= MOD+Shift+u\n'
+	printf "program[bulk]\t\t= bash -c '%s'\n" "$BULK_BODY"
+	printf 'bind[bulk]\t\t= MOD+Shift+u\n'
 	printf 'net_uplink\t\t= %s\n' "$UPL"
 } > "$CONF"
 # The monitor takes net_uplink only from a file no group or other can
@@ -646,32 +670,34 @@ else
 	fail "a VMM is dumpable, or the proof has no footing"
 fi
 
-# The probe, in the first client.
-if run_in_client 1 p 'swmprobe gw=[RT]' "$SW"; then
-	_pl=$(last_line 'swmprobe gw=[RT]' "$SW")
-	if echo "$_pl" | grep -q "gw=R "; then
-		pass "the first client reaches its gateway over its tag"
+# The probe, in the first client, once the net VM holds its lease: the
+# NAT is the path out, and the path the probe's T rows stand on.
+wait_count "net: dhcp: .* $LEASE/24, router 10.9.0.1" 600 0 || true
+if run_in_client 1 p 'swmprobe nat=[RT]' "$SW"; then
+	_pl=$(last_line 'swmprobe nat=[RT]' "$SW")
+	if echo "$_pl" | grep -q "nat=R "; then
+		pass "the first client reaches the host past the uplink (NAT)"
 	else
 		echo "    $_pl"
-		fail "the first client does not reach its gateway"
+		fail "the first client does not reach past the uplink"
+	fi
+	if echo "$_pl" | grep -q "gw=T124 .*wh=T124 "; then
+		pass "the net VM answers a client at no gateway, its own or another's"
+	else
+		echo "    $_pl"
+		fail "a gateway answered the first client, or failed otherwise"
 	fi
 	if echo "$_pl" | grep -q "x=T124 "; then
-		pass "the first client does not reach the second (no forwarding)"
+		pass "the first client does not reach the second"
 	else
 		echo "    $_pl"
 		fail "the first client reached the second, or failed otherwise"
 	fi
-	if echo "$_pl" | grep -q "wh=R$"; then
-		pass "weak host: another port's gateway answers (pinned)"
+	if echo "$_pl" | grep -q "lan=T124$"; then
+		pass "the first client does not reach the LAN's server (RFC 1918)"
 	else
 		echo "    $_pl"
-		fail "another port's gateway did not answer"
-	fi
-	if echo "$_pl" | grep -q "gw=R .*n=T124 "; then
-		pass "a tag with no port has no gateway: none at boot"
-	else
-		echo "    $_pl"
-		fail "a tag no client holds has a gateway"
+		fail "the first client reached the LAN, or failed otherwise"
 	fi
 else
 	grep -a "spawn\|swmprobe" "$LOG" | tail -3 | sed 's/^/    /'
@@ -694,22 +720,22 @@ else
 fi
 
 # Its mirror, in the second client: the positive control -- the
-# second client is up and reaches its own gateway, so the first's
-# x=T124 is the switch's doing, not a dead peer -- and the second
-# does not reach the first either.
-if run_in_client 3 q 'swmprob2 gw=[RT]' "$SW2"; then
-	_pl=$(last_line 'swmprob2 gw=[RT]' "$SW2")
-	if echo "$_pl" | grep -q "gw=R "; then
-		pass "the second client reaches its gateway over its tag"
+# second client is up and reaches past the uplink, so the first's
+# x=T124 is the firewall's doing, not a dead peer -- and the second
+# reaches neither its gateway nor the first.
+if run_in_client 3 q 'swmprob2 nat=[RT]' "$SW2"; then
+	_pl=$(last_line 'swmprob2 nat=[RT]' "$SW2")
+	if echo "$_pl" | grep -q "nat=R "; then
+		pass "the second client reaches the host past the uplink (NAT)"
 	else
 		echo "    $_pl"
-		fail "the second client does not reach its gateway"
+		fail "the second client does not reach past the uplink"
 	fi
-	if echo "$_pl" | grep -q "x=T124$"; then
-		pass "the second client does not reach the first (no forwarding)"
+	if echo "$_pl" | grep -q "gw=T124 x=T124$"; then
+		pass "the second client reaches neither its gateway nor the first"
 	else
 		echo "    $_pl"
-		fail "the second client reached the first, or failed otherwise"
+		fail "the second client reached its gateway or the first"
 	fi
 else
 	grep -a "spawn\|swmprob2" "$LOG" | tail -3 | sed 's/^/    /'
@@ -719,7 +745,7 @@ fi
 
 # For the record: the round trip, and what the trunk costs.
 if run_in_client 1 r 'swmrtt [0-9]' "$SW"; then
-	echo "    measured: 1000 connects to the gateway, us min avg p99 max:" \
+	echo "    measured: 1000 connects past the uplink, us min avg p99 max:" \
 	    "$(last_line 'swmrtt [0-9]' "$SW" | sed 's/.*swmrtt //')"
 fi
 echo "    measured: trunk memory.peak" \
@@ -736,13 +762,13 @@ else
 	fail "the role word is missing, or on a client"
 fi
 
-# The uplink.  The monitor moved its link out of the host's netns and
-# made its socket there; the net VM holds a lease on it; the lease answers
-# the server with the link's own MAC, and it is the net VM that answers --
-# stopped, it is silent; the uplink is MTU 1500; the net VM forwards
-# nothing, so a client does not reach the server, and weak host, a LAN
-# host that routes through the lease reaches a gateway's address (a RST),
-# pinned here; the socket is the monitor's and the
+# The uplink.  The monitor moved its link out of the host's netns
+# and made its socket there; the net VM holds a lease on it; the lease is
+# present on the LAN with the link's own MAC, and it is the net VM that
+# answers ARP -- stopped, it is silent; a client counts 8 MiB from the
+# host past the uplink, full-size frames through the NAT, which that host
+# sees come from the lease; a LAN host that routes through the lease
+# reaches no gateway and no client; the socket is the monitor's and the
 # trunk's alone.
 if grep -aq "monitor: uplink $UPL, in a netns of its own" "$LOG" &&
     ! ip link show "$UPL" > /dev/null 2>&1; then
@@ -758,43 +784,42 @@ else
 	sed 's/^/    /' "$WORK/srv.log"
 	fail "the net VM holds no lease on its uplink"
 fi
-if lease_answers && upns ip neigh show "$LEASE" | grep -q "$UPL_MAC"; then
-	pass "the lease answers ARP and ICMP with the link's own MAC"
+if lease_present; then
+	pass "the lease is present on the LAN with the link's own MAC"
 else
 	upns ip neigh show | sed 's/^/    /'
-	fail "the lease does not answer, or not with the link's MAC"
+	fail "the lease is not present, or not with the link's MAC"
 fi
 sudo -n kill -STOP "$TPID" 2>/dev/null
-lease_answers && _up=yes || _up=no
+lease_present && _up=yes || _up=no
 sudo -n kill -CONT "$TPID" 2>/dev/null
-if [ "$_up" = no ] && lease_answers; then
+if [ "$_up" = no ] && lease_present; then
 	pass "the trunk stopped, the lease is silent: the net VM answers"
 else
 	echo "    stopped: answered $_up"
 	fail "the lease answers without the net VM, or not after it"
 fi
-if ! lease_answers -s 3972 -M do && lease_answers -s 972 &&
-    [ "$(trunk_pid)" = "$TPID" ]; then
-	pass "the uplink is MTU 1500: 4000 bytes do not cross, 1000 do"
+_sent=$(grep -c "^bulk_serve: $LEASE sent $BULK_BYTES$" "$WORK/bulk.log")
+if run_in_client 1 u 'swmbulk [0-9]' "$SW" &&
+    last_line 'swmbulk [0-9]' "$SW" | grep -q "swmbulk $BULK_BYTES$" &&
+    [ "$(grep -c "^bulk_serve: $LEASE sent $BULK_BYTES$" \
+    "$WORK/bulk.log")" -gt "$_sent" ]; then
+	pass "8 MiB past the uplink counted exactly; its host saw the lease"
 else
-	fail "a 4000-byte frame crossed the uplink, or 1000 bytes did not"
+	last_line 'swmbulk' "$SW" | sed 's/^/    /'
+	tail -2 "$WORK/bulk.log" | sed 's/^/    /'
+	fail "the bulk fell short, or its host saw another source"
 fi
 upns ip route add 100.64.0.0/10 via "$LEASE" > /dev/null 2>&1
-_m=$(upns timeout 5 bash -c "exec 3<>/dev/tcp/$GW1/9" 2>&1)
+_g=$(upns timeout 3 bash -c "exec 3<>/dev/tcp/$GW1/9" 2>&1; echo "rc=$?")
+_c=$(upns timeout 3 bash -c "exec 3<>/dev/tcp/$ADDR1/9" 2>&1; echo "rc=$?")
 upns ip route del 100.64.0.0/10 > /dev/null 2>&1
-case "$_m" in
-*refused*)
-	pass "weak host, until 3b: a LAN host reaches a gateway's address" ;;
-*)
-	echo "    $_m"
-	fail "a LAN host routing through the lease had no RST from a gateway" ;;
-esac
-if run_in_client 1 u 'swmprob3 up=[RT]' "$SW" &&
-    last_line 'swmprob3 up=[RT]' "$SW" | grep -q "up=T124$"; then
-	pass "a switch client does not reach the LAN (nothing forwards)"
+if echo "$_g" | grep -q "^rc=124$" && echo "$_c" | grep -q "^rc=124$" &&
+    lease_present; then
+	pass "a LAN host routing through the lease reaches no gateway, no client"
 else
-	last_line 'swmprob3 up=[RT]' "$SW" | sed 's/^/    /'
-	fail "a switch client reached the LAN, or the probe did not run"
+	echo "    gateway: $_g client: $_c"
+	fail "a LAN host reached a gateway or a client through the lease"
 fi
 if [ -n "$UINO" ] && [ "$(holders "$UINO")" = "$(pair "$MON" "$TPID")" ]
 then
@@ -819,7 +844,7 @@ wait_count 'trunk: started' 300 "$_st" || true
 TPID=$(trunk_pid)
 CTLM=$(peerof "$(fdino "$TPID" "$(argafter "$TPID" -T)")")
 if wait_count "net: dhcp: .*refused a lease from the engine" 900 "$_ref" &&
-    ! lease_answers && [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID"
+    ! lease_present && [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID"
 then
 	pass "a lease whose router is off its subnet: refused, none applied"
 else
@@ -830,7 +855,7 @@ srv_stop
 _ex=$(grep -ac "net: dhcp: .*engine exited" "$LOG")
 _leases=$(grep -ac "net: dhcp: .* $LEASE/24" "$LOG")
 if wait_count "net: dhcp: .*engine exited" 900 "$_ex" && srv_start ok &&
-    wait_count "net: dhcp: .* $LEASE/24" 600 "$_leases" && lease_answers &&
+    wait_count "net: dhcp: .* $LEASE/24" 600 "$_leases" && lease_present &&
     [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID"; then
 	pass "no server: the engine ends, PID 1 starts another; then a lease"
 else
@@ -867,13 +892,28 @@ else
 	grep -a "trunk: tag\|eth0.3" "$LOG" | sed 's/^/    /'
 	fail "the release is not held until the agent drops the tag"
 fi
-# Its gateway went with it: the first client still reaches its own.
-if run_in_client 1 p 'swmprobe gw=[RT]' "$SW" &&
-    last_line 'swmprobe gw=[RT]' "$SW" | grep -q "gw=R .*wh=T124$"; then
-	pass "the released port's gateway is gone; the live one answers"
+# The tag's conntrack is flushed after its device is gone: both are
+# the net VM's console lines, one wire, in order.  That the flush comes
+# before the DROPPED is the agent's to keep (it waits on PID 1's byte,
+# test_net_tap.c); the monitor's line comes by another path, so its place
+# in this log says nothing of that order.
+_ln_f=$(grep -an "net: tag 3: its conntrack flushed" "$LOG" | head -1 |
+    cut -d: -f1)
+_ln_n=$(grep -an "net: eth0.3 down" "$LOG" | head -1 | cut -d: -f1)
+if [ -n "$_ln_f" ] && [ -n "$_ln_n" ] &&
+    [ "$_ln_f" -gt "$_ln_n" ]; then
+	pass "the release: the port down, then its conntrack flushed"
 else
-	last_line 'swmprobe gw=[RT]' "$SW" | sed 's/^/    /'
-	fail "the released port's gateway still answers, or the live one not"
+	grep -a "trunk: tag 3\|eth0.3\|tag 3: its" "$LOG" | sed 's/^/    /'
+	fail "the tag's conntrack was not flushed after its port went down"
+fi
+# The first client, untouched by the release, still reaches past the uplink.
+if run_in_client 1 p 'swmprobe nat=[RT]' "$SW" &&
+    last_line 'swmprobe nat=[RT]' "$SW" | grep -q "nat=R "; then
+	pass "after the release the first client still reaches past the uplink"
+else
+	last_line 'swmprobe nat=[RT]' "$SW" | sed 's/^/    /'
+	fail "after the release the first client no longer reaches out"
 fi
 
 # The trunk killed: the monitor starts another, which takes the live
@@ -903,7 +943,7 @@ fi
 # and a lease again.
 if [ -n "$UINO" ] && [ "$(fdino "$TPID2" "$(argafter "$TPID2" -L)")" = \
     "$UINO" ] && wait_count "net: dhcp: .* $LEASE/24" 600 "$_leases" &&
-    lease_answers; then
+    lease_present; then
 	pass "the new trunk: the same uplink socket, and a lease again"
 else
 	grep -a "dhcp" "$LOG" | tail -4 | sed 's/^/    /'
@@ -941,13 +981,14 @@ else
 	fail "the new trunk's sockets are not the live ones"
 fi
 
-# And the first client reaches its gateway through it.
-if run_in_client 1 p 'swmprobe gw=[RT]' "$SW" &&
-    last_line 'swmprobe gw=[RT]' "$SW" | grep -q "gw=R "; then
-	pass "the client reaches its gateway through the new trunk"
+# And the first client reaches past the uplink through it: the new net
+# VM committed its rules again.
+if run_in_client 1 p 'swmprobe nat=[RT]' "$SW" &&
+    last_line 'swmprobe nat=[RT]' "$SW" | grep -q "nat=R "; then
+	pass "the client reaches past the uplink through the new trunk"
 else
-	last_line 'swmprobe gw=[RT]' "$SW" | sed 's/^/    /'
-	fail "the client does not reach its gateway after the restart"
+	last_line 'swmprobe nat=[RT]' "$SW" | sed 's/^/    /'
+	fail "the client does not reach past the uplink after the restart"
 fi
 
 # The agent took nothing but the plan: keys went to the clients, never to
@@ -1031,18 +1072,21 @@ MON=""
 # a client VM is lent the socket.  One switch client, under
 # vm_wire_test -0, which relays the socket to this log.
 if [ ! -x "$WIRETEST" ]; then
-	skip_note "vm_wire_test not built (make check-kernel builds it)" 4
+	skip_note "vm_wire_test not built (make check-kernel builds it)" 5
 	tally_done
 fi
 LOG="$WORK/wm-sock.log"
 _conf="$WORK/swm-sock.conf"
 {
 	printf 'bar_enabled\t\t= 0\n'
+	printf 'modkey\t\t\t= Mod4\n'
 	printf 'wayland_output_width\t= 1024\n'
 	printf 'wayland_output_height\t= 768\n'
 	grep "\[$SW\]" "$CONF"
 	printf 'workspace_session[1]\t= %s\n' "$SW"
 	printf 'session_default\t\t= %s\n' "$SW"
+	printf "program[probe0]\t\t= bash -c '%s'\n" "$PROBE0_BODY"
+	printf 'bind[probe0]\t\t= MOD+Shift+p\n'
 } > "$_conf"
 CONF="$_conf"
 wait_released "$SW" || true
@@ -1116,7 +1160,18 @@ fi
 # trunk's, with no DROPPED to free it; after NET_TRUNK_RELAY_MS the monitor
 # kills the trunk and says why, and the reap frees the slot.
 wait_count 'trunk: ready, generation' 900 0 ||
-    echo "    no trunk said ready: the deadline leg below may fail for it"
+    echo "    no trunk said ready: the legs below may fail for it"
+# No uplink in this run: PID 1 commits no rules and leaves forwarding off
+# -- the client's gateway answers it (a RST; the port may take a
+# moment to come up), and nothing goes past the net VM: forwarding off
+# drops a packet with no ICMP, so its connect times out (T124).
+if run_in_client 1 p 'swmprob0 gw=[RT]' "$SW" &&
+    last_line 'swmprob0 gw=[RT]' "$SW" | grep -q "gw=R nat=T124$"; then
+	pass "no uplink: no rules, no forwarding -- the gateway, nothing past"
+else
+	last_line 'swmprob0' "$SW" | sed 's/^/    /'
+	fail "no uplink: the gateway did not answer, or a packet went past"
+fi
 sudo -n kill -STOP "$TPID3" 2>/dev/null
 sudo -n kill -9 "$VPID" 2>/dev/null
 if wait_count 'trunk: tag 1 held until' 100 0 && sleep 1 &&

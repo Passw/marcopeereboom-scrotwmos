@@ -25,7 +25,7 @@
 #include <poll.h>
 #include <string.h>
 
-#define NL_ACK_READS	16		/* reads past one an ack: other messages */
+#define NL_ACK_READS	16	/* reads past one an ack: other messages */
 
 void *
 nl_put(struct nlbuf *b, size_t n)

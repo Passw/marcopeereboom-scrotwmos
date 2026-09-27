@@ -44,10 +44,11 @@ net_tap_plan(uint32_t index, struct net_tap *nt)
 	memset(nt, 0, sizeof(*nt));
 	nt->fd = -1;
 	base = NET_TAP_BASE + index * 4U;	/* this guest's /30 */
-	nt->host_addr = base + 1U;
-	nt->guest_addr = base + 2U;
-	nt->netmask = 0xFFFFFFFCU;		/* /30 */
-	r = snprintf(nt->ifname, sizeof(nt->ifname), NET_TAP_PREFIX "%u", index);
+	nt->host_addr = base + NET_TAP_HOST;
+	nt->guest_addr = base + NET_TAP_GUEST;
+	nt->netmask = NET_TAP_MASK;
+	r = snprintf(nt->ifname, sizeof(nt->ifname), NET_TAP_PREFIX "%u",
+	    index);
 	if (r < 0 || (size_t)r >= sizeof(nt->ifname))
 		return (-1);
 	return (0);
@@ -160,9 +161,10 @@ net_tap_open(struct net_tap *nt)
 		goto fail_s;
 	(void)close(s);
 	/*
-	 * Strict reverse-path filtering on the tap is defense in depth (the
-	 * enforced anti-spoof is an nftables rule in net_nat, which does not
-	 * depend on the host's global rp_filter mode).  Disable IPv6 on the
+	 * Strict reverse-path filtering on the tap: net_nat's rules hold a
+	 * guest to the block and to a /30's .2, and this holds it to its own
+	 * .2 -- unless the host's conf/all/rp_filter is 2, as the kernel
+	 * takes the looser of the two (not handled).  Disable IPv6 on the
 	 * tap: guests are IPv4-only, routed and NAT'd, so a v6 path would be
 	 * an unfiltered way to the host and other guests.
 	 */

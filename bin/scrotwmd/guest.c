@@ -48,6 +48,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
@@ -1490,7 +1491,7 @@ guest_debug_knobs(void)
  * first call.  Any end is its exit, and PID 1 powers off on it.
  */
 static void __attribute__((__noreturn__))
-guest_net_agent(int s, const char *lower)
+guest_net_agent(int s, const char *lower, int flush)
 {
 	struct net_agent	a;
 	struct bus_conn		bus;
@@ -1517,6 +1518,7 @@ guest_net_agent(int s, const char *lower)
 	a.lower = lower;
 	a.peer_minor = bus.peer_minor;
 	a.say = guest_say;
+	a.flush = flush;
 	guest_say("net: the agent is on the bus\n");
 	for (;;) {
 		/* The vport gives no EOF: the VMM halts on a hang-up. */
@@ -1567,34 +1569,57 @@ net_links(int s, char *trunk, char *uplink)
 #define GUEST_DHCP_RETRY_MS	5000
 
 /*
- * PID 1's watch on the net VM (guest_net_trunk), every child reaped: with
- * an uplink, its lease -- the engine served, and started again
- * GUEST_DHCP_RETRY_MS after one ends -- as it waits, a second at a time;
- * without, a plain wait.  The agent's status when it ends, or -1 when it
- * cannot be reaped.
+ * A DEL's flush, asked by the agent (net_agent_flush_serve), said.  0, or
+ * -1: a bad record, a failed flush or an answer that did not go, and the
+ * net VM stops.
  */
 static int
-net_watch(pid_t agent, const char *uplink)
+flush_serve(int fd)
+{
+	uint32_t	tag;
+	char		line[64];
+
+	switch (net_agent_flush_serve(fd, net_nat_ct_flush, &tag)) {
+	case 0:
+		return (0);
+	case 1:
+		(void)snprintf(line, sizeof(line), "net: tag %u: its "
+		    "conntrack flushed\n", tag);
+		guest_say(line);
+		return (0);
+	default:
+		say_err("net: a DEL's flush", errno);
+		return (-1);
+	}
+}
+
+/*
+ * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
+ * second at a time: each DEL's flush the agent asks for (flush_serve);
+ * with an uplink, its lease -- the engine served, and started again
+ * GUEST_DHCP_RETRY_MS after one ends.  The agent's status when it ends,
+ * or -1 when it cannot be reaped or a flush fails.
+ */
+static int
+net_watch(pid_t agent, const char *uplink, int flush)
 {
 	struct net_dhcp	nd;
-	struct pollfd	pfd;
+	struct pollfd	pfd[2];
 	long		next = 0;
 	pid_t		p;
 	int		st;
 
-	if (uplink[0] == '\0') {
-		while ((p = waitpid(-1, &st, 0)) != agent)
-			if (p < 0 && errno != EINTR)
-				return (-1);
-		return (st);
-	}
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
+	pfd[0].fd = flush;
+	pfd[0].events = POLLIN;
 	for (;;) {
-		pfd.fd = nd.fd;			/* -1: poll only waits */
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		(void)poll(&pfd, 1, 1000);
-		if (pfd.revents != 0 && net_dhcp_dispatch(&nd) != 0) {
+		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
+		pfd[1].events = POLLIN;
+		pfd[0].revents = pfd[1].revents = 0;
+		(void)poll(pfd, 2, 1000);
+		if (pfd[0].revents != 0 && flush_serve(flush) != 0)
+			return (-1);
+		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
 			net_dhcp_stop(&nd);
 			next = now_ms() + GUEST_DHCP_RETRY_MS;
 		}
@@ -1604,10 +1629,29 @@ net_watch(pid_t agent, const char *uplink)
 			return (st);
 		if (p < 0 && errno != ECHILD && errno != EINTR)
 			return (-1);
-		if (nd.fd == -1 && now_ms() >= next &&
+		if (uplink[0] != '\0' && nd.fd == -1 && now_ms() >= next &&
 		    net_dhcp_start(&nd, uplink, 0) != 0)
 			next = now_ms() + GUEST_DHCP_RETRY_MS;
 	}
+}
+
+/*
+ * The router, with an uplink: net_nat.c's rules for the ports under
+ * "<trunk>." -- committed before the uplink comes up, which net_dhcp_start
+ * does -- then forwarding on.  0 or -1.  With no uplink, nothing.
+ */
+static int
+net_router(const char *trunk, const char *uplink)
+{
+	char	ports[IFNAMSIZ + 1];
+
+	if (uplink[0] == '\0')
+		return (0);
+	(void)snprintf(ports, sizeof(ports), "%s.", trunk);
+	if (net_nat_ensure(ports, uplink) != 0 ||
+	    net_nat_uplink_close(ports) != 0 || net_ip_forward(1) != 0)
+		return (-1);
+	return (0);
 }
 
 /*
@@ -1615,22 +1659,24 @@ net_watch(pid_t agent, const char *uplink)
  * first, then the trunk's device -- a VLAN device will not open on a
  * lower device that is down -- as PID 1, with every capability; then the
  * agent, forked, which brings each port up and down as the compositor
- * relays the monitor's plan: no port at boot.  With an uplink,
- * PID 1 holds its lease (net_watch): net_dhcp, as the monitor runs it in
- * dom0 -- the engine this init exec'd again, sandboxed -- IPv6 off on the
- * uplink, each record checked and applied here, never by the agent.
- * Nothing is forwarded.  No user, no share, no compositor.  PID 1 powers
- * off when the agent ends, or when anything before it fails: a trunk half
- * set up is not served on.
+ * relays the monitor's plan: no port at boot, and a DEL's flush asked
+ * of PID 1 on a socket of its own.  With an uplink, the router's
+ * rules, then PID 1 holds its lease (net_watch): net_dhcp, as the
+ * monitor runs it in dom0 -- the engine this init exec'd again, sandboxed
+ * -- IPv6 off on the uplink, each record checked and applied here, never
+ * by the agent.  No user, no share, no compositor.  PID 1 powers off when
+ * the agent ends, or when anything before it fails: a trunk half set up
+ * is not served on.
  */
 static void __attribute__((__noreturn__))
 guest_net_trunk(void)
 {
 	char	trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
 	pid_t	pid;
-	int	s, st;
+	int	s, st, fl[2];
 
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1) {
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0) {
 		say_err("net: socket", errno);
 		guest_halt(RB_POWER_OFF);
 	}
@@ -1638,7 +1684,8 @@ guest_net_trunk(void)
 		guest_say("net: no trunk device\n");
 		guest_halt(RB_POWER_OFF);
 	}
-	if (net_port_policy() != 0 || net_if_up(s, trunk) != 0) {
+	if (net_port_policy() != 0 || net_if_up(s, trunk) != 0 ||
+	    net_router(trunk, uplink) != 0) {
 		say_err("net: the trunk", errno);
 		guest_halt(RB_POWER_OFF);
 	}
@@ -1646,13 +1693,16 @@ guest_net_trunk(void)
 		say_err("net: fork", errno);
 		guest_halt(RB_POWER_OFF);
 	}
-	if (pid == 0)
-		guest_net_agent(s, trunk);
+	if (pid == 0) {
+		(void)close(fl[0]);
+		guest_net_agent(s, trunk, fl[1]);
+	}
 	(void)close(s);
-	st = net_watch(pid, uplink);
+	(void)close(fl[1]);
+	st = net_watch(pid, uplink, fl[0]);
 	if (st == -1)
-		(void)strlcpy(line, "net: the agent ended, unreaped\n",
-		    sizeof(line));
+		(void)strlcpy(line, "net: the agent ended, unreaped, or a "
+		    "flush failed\n", sizeof(line));
 	else if (WIFSIGNALED(st))
 		(void)snprintf(line, sizeof(line), "net: the agent ended: "
 		    "signal %d\n", WTERMSIG(st));

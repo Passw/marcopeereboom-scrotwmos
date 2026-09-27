@@ -21,9 +21,47 @@ CONFIG_VLAN_8021Q=y
 # them for the browser's sandbox).
 # CONFIG_USER_NS is not set
 
-# XXX no netfilter yet.  A DEL's DROPPED says no state keyed on the
-# tag or its /30 remains; removing the port's device flushes its
-# addresses, routes and neighbours, but not a conntrack entry, which is
-# keyed on the tuple.  With no netfilter there is none; stage 3 brings it
-# back with a conntrack zone a tag, flushed in net_port_down.
-# CONFIG_NETFILTER is not set
+# Netfilter for the router: net_nat.c's nf_tables rules -- the nat
+# chain type (NFT_NAT), masquerade (NFT_MASQ, a symbol of its own), the ct
+# expression (NFT_CT) -- and ctnetlink (NF_CT_NETLINK) for a DEL's flush
+# of the tag's conntrack, by the source address its plan gives: a DEL's
+# DROPPED says no state keyed on the tag remains.  The set is
+# host.fragment's; ADVANCED so that each piece is chosen, not implied.
+CONFIG_NETFILTER=y
+CONFIG_NETFILTER_ADVANCED=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_IPV4=y
+CONFIG_NF_NAT=y
+CONFIG_NFT_NAT=y
+CONFIG_NFT_MASQ=y
+CONFIG_NFT_CT=y
+CONFIG_NF_CT_NETLINK=y
+# And nothing else that parses a client's packets or keeps what the rules
+# never ask for: no ALG helper (FTP, IRC, SIP -- ring-0 payload parsers),
+# no tracker for SCTP or GRE (a hidden symbol, which only PPTP, off,
+# selects), no conntrack events, no xtables, no packet log, no reject,
+# no IPVS, no bridge netfilter, no secmark, no ingress or egress hook.
+# Each named, as the base configs set some =m, which a kernel with no
+# modules takes as =y.
+# CONFIG_NF_CONNTRACK_FTP is not set
+# CONFIG_NF_CONNTRACK_IRC is not set
+# CONFIG_NF_CONNTRACK_SIP is not set
+# CONFIG_NF_NAT_FTP is not set
+# CONFIG_NF_NAT_IRC is not set
+# CONFIG_NF_NAT_SIP is not set
+# CONFIG_NF_CT_PROTO_SCTP is not set
+# CONFIG_NF_CT_PROTO_GRE is not set
+# CONFIG_NF_CONNTRACK_EVENTS is not set
+# CONFIG_NF_CONNTRACK_SECMARK is not set
+# CONFIG_NETFILTER_XTABLES is not set
+# CONFIG_IP_NF_IPTABLES is not set
+# CONFIG_NETFILTER_NETLINK_LOG is not set
+# CONFIG_NF_LOG_SYSLOG is not set
+# CONFIG_NF_LOG_ARP is not set
+# CONFIG_NF_LOG_IPV4 is not set
+# CONFIG_NF_REJECT_IPV4 is not set
+# CONFIG_IP_VS is not set
+# CONFIG_BRIDGE_NETFILTER is not set
+# CONFIG_NETFILTER_INGRESS is not set
+# CONFIG_NETFILTER_EGRESS is not set

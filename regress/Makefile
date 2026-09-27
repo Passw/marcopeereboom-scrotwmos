@@ -247,6 +247,10 @@ $(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession
 $(B)/dhcp_serve: dhcp_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
 
+# A host past the net VM's uplink for test_vm_switch.sh: bytes to count.
+$(B)/bulk_serve: bulk_serve.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
+
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
 
@@ -831,7 +835,8 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 # that is missing.
 # The rootfs the VM's volume is made from: the one check-container uses.
 ROOTFS ?= $(HOME)/scrotwmos-root
-check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
+check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
+    $(B)/bulk_serve
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -943,7 +948,7 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@sudo -n $(B)/test_net_uplink
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
-	@sudo -n sh test_net_isolation.sh $(B)
+	@sudo -n env FAIL_ON_SKIP=1 sh test_net_isolation.sh $(B)
 	@echo ""
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
 	@sudo -n env FAIL_ON_SKIP=1 sh test_net_dhcp.sh $(B)

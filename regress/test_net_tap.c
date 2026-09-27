@@ -30,6 +30,7 @@
 #include "lib/libbus/bus_msg.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_tap.h"
 
 #include <sys/ioctl.h>
@@ -46,6 +47,7 @@
 #include <linux/if_vlan.h>
 #include <linux/sockios.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -132,6 +134,95 @@ test_plan(void)
 	    "plan: an index past the block is refused");
 	CHECK(net_tap_plan(0xFFFFFFFFU, &nt) == -1,
 	    "plan: a wild index is refused");
+}
+
+/* --- PID 1's side of a DEL's flush (net_agent_flush_serve) --------------- */
+
+static uint32_t	flushed;	/* the tag stub_flush was given; 0 none */
+static int	flush_fails;
+
+static int
+stub_flush(uint32_t tag)
+{
+	flushed = tag;
+	return (flush_fails ? -1 : 0);
+}
+
+/* Whether a bad record from the agent is refused: -1 EINVAL, no flush. */
+static int
+refused(int sv[2], const void *rec, size_t len)
+{
+	uint32_t	tag;
+	uint8_t		b;
+
+	flushed = 0;
+	errno = 0;
+	return (write(sv[0], rec, len) == (ssize_t)len &&
+	    net_agent_flush_serve(sv[1], stub_flush, &tag) == -1 &&
+	    errno == EINVAL && flushed == 0 &&
+	    recv(sv[0], &b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+}
+
+/*
+ * The agent is played by the test on the other end of a pair.  Nothing
+ * to read: 0.  A tag: flushed by that tag, and 0 sent.  A record of 3 or
+ * 8 bytes, tag 0 or one past the ports: refused.  A failed flush: -1, no
+ * answer.  An agent that sends tags and reads no answer: the answers
+ * fill the pair's buffer, and the serve fails with EAGAIN -- it never
+ * waits.  The agent gone: 0, or -1 when it left answers unread.
+ */
+static void
+test_flush_serve(void)
+{
+	uint32_t	tag, t, big[2] = { 3, 3 };
+	uint8_t		b = 1;
+	int		sv[2], i, r = 0;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	flushed = 0;
+	CHECK(net_agent_flush_serve(sv[1], stub_flush, &tag) == 0 &&
+	    flushed == 0, "flush serve: nothing to read: 0, no flush");
+	t = 3;
+	CHECK(write(sv[0], &t, sizeof(t)) == (ssize_t)sizeof(t) &&
+	    net_agent_flush_serve(sv[1], stub_flush, &tag) == 1 &&
+	    tag == 3 && flushed == 3 && read(sv[0], &b, 1) == 1 && b == 0,
+	    "flush serve: tag 3: that tag flushed, then 0 sent");
+	CHECK(refused(sv, &t, 3), "flush serve: a 3-byte record: refused");
+	CHECK(refused(sv, big, sizeof(big)),
+	    "flush serve: an 8-byte record: refused, not cut to its tag");
+	t = 0;
+	CHECK(refused(sv, &t, sizeof(t)), "flush serve: tag 0: refused");
+	t = NET_SWITCH_PORTS + 1;
+	CHECK(refused(sv, &t, sizeof(t)),
+	    "flush serve: a tag past the ports: refused");
+	t = 3;
+	flush_fails = 1;
+	CHECK(write(sv[0], &t, sizeof(t)) == (ssize_t)sizeof(t) &&
+	    net_agent_flush_serve(sv[1], stub_flush, &tag) == -1 &&
+	    recv(sv[0], &b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN,
+	    "flush serve: a failed flush: -1, no answer");
+	flush_fails = 0;
+	for (i = 0; i < 100000; i++) {
+		if (write(sv[0], &t, sizeof(t)) != (ssize_t)sizeof(t))
+			break;
+		if ((r = net_agent_flush_serve(sv[1], stub_flush, &tag)) != 1)
+			break;
+	}
+	CHECK(r == -1 && errno == EAGAIN && i > 0 && i < 100000,
+	    "flush serve: an agent that reads no answer: EAGAIN, no wait");
+	/* Gone with answers unread, the agent leaves ECONNRESET: -1. */
+	(void)close(sv[0]);
+	CHECK(net_agent_flush_serve(sv[1], stub_flush, &tag) == -1 &&
+	    errno == ECONNRESET,
+	    "flush serve: the agent gone, answers unread: -1");
+	(void)close(sv[1]);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	(void)close(sv[0]);
+	CHECK(net_agent_flush_serve(sv[1], stub_flush, &tag) == 0,
+	    "flush serve: the agent gone (EOF): 0");
+	(void)close(sv[1]);
 }
 
 /* --- the privileged half ------------------------------------------------- */
@@ -404,6 +495,60 @@ agent(struct net_agent *a, uint64_t type, uint64_t tag, uint64_t addr,
 }
 
 /*
+ * A DEL's flush asked of PID 1, PID 1 played by the test on the
+ * other end of a pair: the answer queued first, so the agent's read
+ * returns at once.  0: the tag written, then DROPPED.  1: no DROPPED, -1.
+ * The tag read and no answer, PID 1 gone (the read's EOF): -1.  PID 1
+ * gone before (the write's EPIPE): -1, no DROPPED.  Leaves a.flush -1.
+ */
+static void
+test_agent_flush(struct net_agent *a)
+{
+	struct bus_msg	r;
+	uint32_t	tag = 0;
+	uint8_t		b;
+	pid_t		pid;
+	int		sv[2], st;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		(void)close(sv[1]);
+		_exit(read(sv[0], &tag, sizeof(tag)) == (ssize_t)sizeof(tag) ?
+		    0 : 1);
+	}
+	(void)close(sv[0]);
+	a->flush = sv[1];
+	CHECK(agent(a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 &&
+	    r.hdr.type == 0 && waitpid(pid, &st, 0) == pid &&
+	    WIFEXITED(st) && WEXITSTATUS(st) == 0,
+	    "agent: PID 1 took the tag and went (EOF): stopped, no DROPPED");
+	(void)close(sv[1]);
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	a->flush = sv[1];
+	b = 0;
+	CHECK(write(sv[0], &b, 1) == 1 &&
+	    agent(a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
+	    r.u.net_port_dropped.tag == 5 &&
+	    read(sv[0], &tag, sizeof(tag)) == (ssize_t)sizeof(tag) && tag == 5,
+	    "agent: a DEL asks PID 1 to flush its tag, then DROPPED");
+	b = 1;
+	CHECK(write(sv[0], &b, 1) == 1 &&
+	    agent(a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 && r.hdr.type == 0,
+	    "agent: a flush PID 1 did not do: stopped, no DROPPED");
+	(void)read(sv[0], &tag, sizeof(tag));
+	(void)close(sv[0]);
+	CHECK(agent(a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 && r.hdr.type == 0,
+	    "agent: PID 1 gone before the tag (EPIPE): stopped, no DROPPED");
+	(void)close(sv[1]);
+	a->flush = -1;
+}
+
+/*
  * The agent's contract (bus_msg.h's receiver rules), on the tap as its
  * lower device: an ADD at the plan goes up; a held tag, a tag past the
  * ports or another address is refused and said, with no reply; every
@@ -425,6 +570,7 @@ test_agent(int s, const char *lower)
 	a.lower = lower;
 	a.peer_minor = 2;
 	a.say = agent_say;
+	a.flush = -1;
 	(void)net_tap_plan(3, &p3);
 	(void)net_tap_plan(4, &p4);
 	(void)snprintf(name, sizeof(name), "%s.3", lower);
@@ -460,6 +606,7 @@ test_agent(int s, const char *lower)
 	a.peer_minor = 2;
 	CHECK(agent(&a, BUS_MSG_PING, 0, 0, &r) == 0 && r.hdr.type == 0 &&
 	    strstr(said, "PING") != NULL, "agent: a PING: said, dropped");
+	test_agent_flush(&a);
 	a.s = -1;
 	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1,
 	    "agent: a DEL that fails but for ENODEV stops the agent");
@@ -504,6 +651,7 @@ caged(int what, int s, const char *lower, int rd, int wr)
 		a.lower = lower;
 		a.peer_minor = BUS_MINOR_NET_PORT;
 		a.say = cage_say;
+		a.flush = -1;
 		(void)net_tap_plan(6, &p);
 		memset(&in, 0, sizeof(in));
 		in.hdr.type = BUS_MSG_NET_PORT_ADD;
@@ -755,6 +903,7 @@ main(void)
 {
 	test_plan();
 	test_add_ok();
+	test_flush_serve();
 	test_privileged();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&
