@@ -56,6 +56,14 @@ extern int	privsep_monitor_fd;
 extern int	privsep_sync_fd;
 
 /*
+ * The compositor's end of the async channel (mon_async.h), set with it by
+ * privsep_init; -1 when not in privsep mode (privsep does not start
+ * without it).  The monitor sends the alerts on it; the compositor only
+ * reads.
+ */
+extern int	privsep_async_fd;
+
+/*
  * Compositor exit status that asks the root monitor to power the box
  * off (dom0 power button).  The compositor is unprivileged and never
  * calls reboot(2) itself; it exits with this status, the monitor reaps

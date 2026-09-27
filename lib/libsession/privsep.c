@@ -33,8 +33,10 @@
 #include "lib/libsession/helper.h"
 #include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
@@ -85,6 +87,7 @@ struct monitor_session {
 	char		name[SESSION_NAME_MAX];
 	pid_t		child_pid;
 	uid_t		uid;		/* session_uid, for the uniqueness check */
+	int		kind;		/* SESSION_KIND_*: names its end */
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
@@ -118,6 +121,7 @@ struct monitor_session {
 
 int				privsep_monitor_fd = -1;
 int				privsep_sync_fd = -1;
+int				privsep_async_fd = -1;
 
 /*
  * The screen-unlock brute-force throttle.  It lives here, in the root
@@ -208,6 +212,9 @@ static int			monitor_time_dir = -1;
 static int			monitor_time_init;	/* the box's init */
 static long long		monitor_time_floor_ms;	/* last written */
 #define MONITOR_TIME_FLOOR_MS	(3600LL * 1000)		/* hourly */
+
+/* The async channel's monitor end (mon_async.h): the alerts, droppable. */
+static struct mon_async		monitor_alerts = { .fd = -1 };
 
 static void	monitor_trunk_kill(const char *why);
 
@@ -874,6 +881,34 @@ monitor_sigterm(int sig)
 	monitor_quit = 1;
 }
 
+/*
+ * A session ended that no one asked to end (an exit 0 is neither said
+ * nor raised): said, with why -- the SESSION_EXIT_* strings are
+ * useless if the one who reaps it stays silent -- and raised on the
+ * async channel, the user's to see (a VM's end named by its VMM's code;
+ * a container's never hostile).  The reaper, and a destroy whose kill
+ * reaps an end the session came to on its own, both come here.
+ */
+static void
+monitor_session_ended(struct monitor_session *ms, int status)
+{
+	const char	*es;
+	uint32_t	 code;
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+		es = session_exit_str(WEXITSTATUS(status));
+		warnx("session %s: exited %d%s%s", ms->name,
+		    WEXITSTATUS(status), es != NULL ? ": " : "",
+		    es != NULL ? es : "");
+	} else if (WIFSIGNALED(status))
+		warnx("session %s: killed by signal %d", ms->name,
+		    WTERMSIG(status));
+	code = alert_for_end(ms->kind == SESSION_KIND_VM, status);
+	if (code != 0)
+		mon_async_raise(&monitor_alerts, code, monitor_slot_tag(ms),
+		    ms->name, (uint64_t)monitor_now_ms());
+}
+
 /* Reap dead session children, clean up their cgroups. */
 static void
 reap_sessions(void)
@@ -906,28 +941,7 @@ reap_sessions(void)
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
-				/*
-				 * Say WHY it died — SESSION_EXIT_*
-				 * strings are useless if the only
-				 * reaper stays silent.
-				 */
-				if (WIFEXITED(status) &&
-				    WEXITSTATUS(status) != 0) {
-					const char	*es;
-
-					es = session_exit_str(
-					    WEXITSTATUS(status));
-					warnx("session %s: exited %d%s%s",
-					    msessions[i].name,
-					    WEXITSTATUS(status),
-					    es != NULL ? ": " : "",
-					    es != NULL ? es : "");
-				} else if (WIFSIGNALED(status)) {
-					warnx("session %s: killed by "
-					    "signal %d",
-					    msessions[i].name,
-					    WTERMSIG(status));
-				}
+				monitor_session_ended(&msessions[i], status);
 				/*
 				 * A template's monitor lock and its dirty
 				 * mark: a clean exit (exit 0) clears the mark,
@@ -1633,6 +1647,7 @@ handle_create(int ctl_fd)
 	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
+	ms->kind = cfg.kind;
 	ms->lock_fd = lock_fd;		/* -1 unless a template */
 	ms->active = 1;
 
@@ -1699,7 +1714,7 @@ handle_destroy(int ctl_fd)
 	struct helper_resp	 resp;
 	struct monitor_session	*ms;
 	char			 errbuf[128];
-	int			 i, timeout;
+	int			 i, timeout, st;
 
 	if (readn(ctl_fd, &dreq, sizeof(dreq)) != 0) {
 		warnx("monitor: failed to read DESTROY body");
@@ -1756,7 +1771,17 @@ handle_destroy(int ctl_fd)
 	if (timeout > MONITOR_TIMEOUT_MAX_MS)
 		timeout = MONITOR_TIMEOUT_MAX_MS;
 
-	(void)session_kill(ms->child_pid, timeout, NULL);
+	/*
+	 * Kill and clean up.  An end the kill did not cause -- a crash the
+	 * compositor saw first by its bus closing, or a launch whose daemon
+	 * died before the handshake -- is the session's own: said by name
+	 * and raised as the reaper would, since session_kill reaps it and
+	 * the reaper never sees it.  session_kill says no end its own
+	 * SIGTERM or SIGKILL caused: that is the destroy asked for.
+	 */
+	(void)session_kill(ms->child_pid, timeout, &st);
+	if (st != -1)
+		monitor_session_ended(ms, st);
 	/*
 	 * session_kill reaps the child itself, so reap_sessions never sees
 	 * it -- release the template lock here or the flock leaks for the
@@ -1881,7 +1906,7 @@ handle_screen_verify(int ctl_fd)
  * fork — close them to shrink the attack surface.
  */
 static void
-monitor_close_fds(int ctl_fd, int seat_fd, int chan_fd)
+monitor_close_fds(int ctl_fd, int seat_fd, int chan_fd, int async_fd)
 {
 	long	maxfd;
 	int	devnull, fd;
@@ -1902,7 +1927,7 @@ monitor_close_fds(int ctl_fd, int seat_fd, int chan_fd)
 
 	for (fd = STDERR_FILENO + 1; fd < (int)maxfd; fd++) {
 		if (fd != ctl_fd && fd != monitor_saved_stdout &&
-		    fd != seat_fd && fd != chan_fd)
+		    fd != seat_fd && fd != chan_fd && fd != async_fd)
 			(void)close(fd);
 	}
 }
@@ -2488,7 +2513,8 @@ monitor_trunk_tick(void)
 }
 
 static void
-monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
+monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
+    int async_fd)
 {
 	struct sigaction	sa;
 	struct pollfd		pfd[7];
@@ -2501,7 +2527,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	int			trunk_wait;	/* ms, monitor_trunk_tick */
 
 	/* Close unnecessary fds inherited from before fork. */
-	monitor_close_fds(ctl_fd, seat_fd, chan_fd);
+	monitor_close_fds(ctl_fd, seat_fd, chan_fd, async_fd);
 	seat_client = -1;
 
 	/*
@@ -2536,6 +2562,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	 */
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk.chan = chan_fd;
+	mon_async_init(&monitor_alerts, async_fd);
 	monitor_trunk_find();
 	monitor_uplink_open();
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -2606,6 +2633,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 		 * flag check and reap.
 		 */
 		reap_sessions();
+		/*
+		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);
+		 * the async end is never polled.
+		 */
+		mon_async_pass(&monitor_alerts, (uint64_t)monitor_now_ms());
 
 		pfd[0].fd = ctl_fd;
 		pfd[0].events = POLLIN;
@@ -2902,7 +2934,7 @@ privsep_init(void)
 	gid_t		 rgid;
 	int		 seat_fd;
 	pid_t		 pid;
-	int		 sv[2], nv[2];
+	int		 sv[2], nv[2], av[2];
 
 	euid = geteuid();
 
@@ -3022,6 +3054,20 @@ privsep_init(void)
 	}
 
 	/*
+	 * The async channel (mon_async.h): the alerts, which a loss leaves
+	 * nothing wrong by.  One way: the monitor shuts its own end for
+	 * reading.  Without it privsep does not start either.
+	 */
+	if (mon_async_pair(av) != 0) {
+		warn("privsep: no async channel");
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		(void)close(nv[0]);
+		(void)close(nv[1]);
+		return (-1);
+	}
+
+	/*
 	 * The seat listener has to exist before the compositor does.
 	 * The child connects as soon as wlroots reaches libseat, and
 	 * a listener created after the fork is a race the child loses
@@ -3044,6 +3090,8 @@ privsep_init(void)
 		(void)close(sv[1]);
 		(void)close(nv[0]);
 		(void)close(nv[1]);
+		(void)close(av[0]);
+		(void)close(av[1]);
 		return (-1);
 	}
 
@@ -3055,6 +3103,7 @@ privsep_init(void)
 		 */
 		(void)close(sv[0]);
 		(void)close(nv[1]);
+		(void)close(av[1]);
 		/*
 		 * Die when the launcher dies.  The monitor is root and
 		 * holds the sessions; orphaned, it would keep them and
@@ -3103,7 +3152,7 @@ privsep_init(void)
 			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
 		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
 		monitor_time_boot();	/* the floor, before any record */
-		monitor_loop(sv[1], pid, seat_fd, nv[0]);
+		monitor_loop(sv[1], pid, seat_fd, nv[0], av[0]);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);
 	}
@@ -3115,8 +3164,10 @@ privsep_init(void)
 	if (seat_fd >= 0)
 		(void)close(seat_fd);
 	(void)close(nv[0]);
-	/* Its failures below end the compositor. */
+	(void)close(av[0]);
+	/* Their failures below end the compositor. */
 	privsep_sync_fd = nv[1];
+	privsep_async_fd = av[1];
 
 	/*
 	 * The compositor runs as the user, so it gets the user's login

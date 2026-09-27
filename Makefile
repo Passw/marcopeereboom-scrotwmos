@@ -87,7 +87,7 @@ check-seat: swm-wl libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
 
 # The musl dom0 swm-wl the dom0 legs run is built as root, in its chroot.
-check-root: libswm libbus libsession libcompat libkeys agent swm-ntp
+check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scrotwmd
 	sudo -n env MUSLROOT="$(MUSLROOT)" sh scripts/appliance/mk-musl-swmwl.sh
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-root
 

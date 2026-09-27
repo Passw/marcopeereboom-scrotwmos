@@ -27,7 +27,9 @@
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/alert.h"
 #include "lib/libsession/driver.h"
+#include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_switch.h"
@@ -37,6 +39,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +61,7 @@
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		5000	/* SIGTERM → SIGKILL grace */
 #define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
+#define MON_ASYNC_REFUSED_MS		1000	/* a refusal said this often */
 /*
  * How many messages one session may have served in a single wakeup
  * before the loop hands the thread back.  Large enough that a frame
@@ -1524,6 +1528,61 @@ mon_sync_readable(int fd, uint32_t mask, void *data)
 	return (0);
 }
 
+static struct wl_event_source	*mon_async_source;
+
+/*
+ * The async channel (mon_async.h): at most a burst a wakeup, each alert
+ * taken said by its id, its session and its words, until the band
+ * shows them.  Refusals are
+ * counted and said at most once a second, with the last reason, never a
+ * record's bytes.  The monitor's end gone, what refusals are left are
+ * said, the source goes and the end is closed, said once; nothing else
+ * rides on it.
+ */
+static int
+mon_async_readable(int fd, uint32_t mask, void *data)
+{
+	static size_t			 refused;
+	static char			 why[MON_ASYNC_WHY];
+	static long long		 said_ms = -MON_ASYNC_REFUSED_MS;
+	struct mon_async_rec		 out[MON_ASYNC_BURST];
+	const struct alert_words	*w;
+	struct timespec			 now;
+	long long			 now_ms;
+	char				 id[ALERT_ID_LEN];
+	size_t				 n, i;
+	int				 ended;
+
+	(void)mask;
+	(void)data;
+	ended = 0;
+	n = mon_async_read(fd, out, MON_ASYNC_BURST, &refused, why,
+	    sizeof(why), &ended);
+	for (i = 0; i < n; i++) {
+		w = alert_words(out[i].code);	/* the check took it */
+		alert_id(id, out[i].code, out[i].object);
+		warnx("alert %s %s: %s (%" PRIu32 ")", id, out[i].name,
+		    w->what, out[i].count);
+	}
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	now_ms = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+	if (refused > 0 && (now_ms - said_ms >= MON_ASYNC_REFUSED_MS ||
+	    ended)) {
+		warnx("async channel: %zu records refused, the last: %s",
+		    refused, why);
+		refused = 0;
+		said_ms = now_ms;
+	}
+	if (ended) {
+		warnx("async channel: the monitor's end is gone");
+		wl_event_source_remove(mon_async_source);
+		mon_async_source = NULL;
+		(void)close(privsep_async_fd);
+		privsep_async_fd = -1;
+	}
+	return (0);
+}
+
 /* --- input forwarding ---------------------------------------------------- */
 
 /*
@@ -2309,6 +2368,21 @@ session_bus_init(struct wl_display *dpy)
 		    WL_EVENT_READABLE, mon_sync_readable, NULL);
 		if (mon_sync_source == NULL)
 			err(1, "sync channel: cannot watch it");
+	}
+	/*
+	 * The async channel: nothing on it changes what the system does,
+	 * so a compositor that cannot watch it goes on, and closes it: the
+	 * monitor then counts every alert as lost and says so.
+	 */
+	if (privsep_async_fd >= 0) {
+		mon_async_source = wl_event_loop_add_fd(
+		    wl_display_get_event_loop(dpy), privsep_async_fd,
+		    WL_EVENT_READABLE, mon_async_readable, NULL);
+		if (mon_async_source == NULL) {
+			warn("async channel: cannot watch it; alerts lost");
+			(void)close(privsep_async_fd);
+			privsep_async_fd = -1;
+		}
 	}
 }
 

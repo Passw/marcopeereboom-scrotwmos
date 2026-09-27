@@ -25,9 +25,9 @@
  * An alert's id is its code and the object it is about,
  * #DSCCEEEE.OOOOOOOO.  One table gives each code three lines: what
  * happened, what to do, where the log is.  doc/running.md carries the
- * same table; test_alert holds the two together.  The monitor will
- * raise most of them (the async pair) and the compositor will show them
- * (the band); nothing raises or shows one yet.
+ * same table; test_alert holds the two together.  The monitor raises
+ * them on the async pair; today only a session's end and ALERT_LOST,
+ * which the compositor logs until the band shows them.
  */
 
 #include <stddef.h>

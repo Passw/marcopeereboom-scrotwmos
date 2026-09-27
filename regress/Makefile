@@ -1106,6 +1106,10 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo "=== Running monitor_keys tests as root (a foreign owner) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
 	@echo ""
+	@echo "=== Running the async channel end to end as root ==="
+	@FAIL_ON_SKIP=1 sh test_async_alerts.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@echo ""
 	@# Last: these two run the musl dom0 swm-wl (top-level check-root
 	@# builds it), so one stale never keeps the suites above from running.
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
