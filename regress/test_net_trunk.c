@@ -26,6 +26,7 @@
 
 #define _GNU_SOURCE	/* unshare(2) */
 
+#include "lib/libsession/alert.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
@@ -34,6 +35,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
 #include "regress/fail_on.h"
+#include "vmm/vmm_exit.h"
 
 #include <sys/mount.h>
 #include <sys/socket.h>
@@ -279,34 +281,103 @@ test_reap_backoff(void)
 {
 	struct net_trunk	tr;
 	uint64_t		now = T0;
-	int			m, t, i;
+	int			m, t, i, said;
 
 	net_trunk_init(&tr);
 	pair(&m, &t);
 	net_trunk_started(&tr, 100, m, now);
 	tr.sent = BIT(3);
-	CHECK(net_trunk_reaped(&tr, 101, now) == 0 && tr.pid == 100 &&
-	    net_trunk_reaped(&tr, -1, now) == 0,
+	CHECK(net_trunk_reaped(&tr, 101, 0, now) == 0 && tr.pid == 100 &&
+	    net_trunk_reaped(&tr, -1, 0, now) == 0,
 	    "reaped: another pid is not the trunk");
-	CHECK(net_trunk_reaped(&tr, 100, now) == 1 && tr.pid == -1 &&
+	CHECK(net_trunk_reaped(&tr, 100, 0, now) != 0 && tr.pid == -1 &&
 	    tr.ctl == -1 && tr.sent == 0 && fcntl(m, F_GETFD) == -1,
 	    "reaped: the end closed, the book cleared");
 	CHECK(net_trunk_due_ms(&tr, 1, now + NET_TRUNK_RETRY_MS - 1) == 1 &&
 	    net_trunk_due_ms(&tr, 1, now + NET_TRUNK_RETRY_MS) == 0,
 	    "backoff: the first end waits NET_TRUNK_RETRY_MS");
-	for (i = 0; i < 20; i++) {
+	CHECK(net_trunk_capped(&tr) == 0,
+	    "capped: the first end is not at the longest wait");
+	for (i = 0, said = 0; i < 20; i++) {
 		now = tr.next_ms;
 		net_trunk_started(&tr, 200, -1, now);
-		(void)net_trunk_reaped(&tr, 200, now + 1);
+		(void)net_trunk_reaped(&tr, 200, 0, now + 1);
+		said += net_trunk_capped(&tr);
 	}
 	CHECK(tr.next_ms - (now + 1) == NET_TRUNK_BACKOFF_MS,
 	    "backoff: doubling, capped at NET_TRUNK_BACKOFF_MS");
+	CHECK(said == 1, "capped: said once for twenty ends at the cap");
 	now = tr.next_ms;
 	net_trunk_started(&tr, 300, -1, now);
-	(void)net_trunk_reaped(&tr, 300, now + NET_TRUNK_STABLE_MS);
-	CHECK(tr.next_ms == now + NET_TRUNK_STABLE_MS + NET_TRUNK_RETRY_MS,
+	tr.lived = 1;				/* its READY taken */
+	(void)net_trunk_reaped(&tr, 300, 0, now + NET_TRUNK_STABLE_MS);
+	CHECK(tr.next_ms == now + NET_TRUNK_STABLE_MS + NET_TRUNK_RETRY_MS &&
+	    net_trunk_capped(&tr) == 0,
 	    "backoff: a trunk that lived NET_TRUNK_STABLE_MS resets it");
+	for (i = 0, said = 0; i < 20; i++) {
+		now = tr.next_ms;
+		net_trunk_started(&tr, 400, -1, now);
+		(void)net_trunk_reaped(&tr, 400, 0, now + 1);
+		said += net_trunk_capped(&tr);
+	}
+	CHECK(said == 1, "capped: after a reset, said once again at the cap");
 	(void)close(t);
+}
+
+/* waitpid statuses, as the kernel lays them out. */
+#define EXITED(c)	((c) << 8)
+#define SIGNALED(s)	(s)
+
+/*
+ * The end's alert from the reap itself: its own end; the monitor's
+ * kill only when the kill ended it; no kill carried to the next start;
+ * the cap reached by starts that failed; and a trunk killed before its
+ * READY -- overdue, every time -- never resets the backoff.
+ */
+static void
+test_reap_end(void)
+{
+	struct net_trunk	tr;
+	uint64_t		now = T0;
+	int			i, said;
+
+	net_trunk_init(&tr);
+	net_trunk_started(&tr, 500, -1, now);
+	CHECK(net_trunk_reaped(&tr, 500, EXITED(VMM_EXIT_CRASH), now) ==
+	    ALERT_NET_CRASH, "end: its own crash");
+	net_trunk_started(&tr, 501, -1, now);
+	net_trunk_killed(&tr);
+	CHECK(net_trunk_reaped(&tr, 501, SIGNALED(SIGKILL), now) ==
+	    ALERT_NET_KILL, "end: the monitor's kill, which ended it");
+	net_trunk_started(&tr, 502, -1, now);
+	net_trunk_killed(&tr);
+	CHECK(net_trunk_reaped(&tr, 502, SIGNALED(SIGSYS), now) ==
+	    ALERT_NET_FILTER,
+	    "end: killed, but dead of its filter first: its filter");
+	net_trunk_started(&tr, 503, -1, now);
+	CHECK(net_trunk_reaped(&tr, 503, SIGNALED(SIGKILL), now) ==
+	    ALERT_NET_KILLED, "end: no kill carried to the next start");
+
+	net_trunk_init(&tr);
+	for (i = 0, said = 0; i < 20; i++) {
+		net_trunk_start_failed(&tr, now);
+		said += net_trunk_capped(&tr);
+		now = tr.next_ms;
+	}
+	CHECK(said == 1, "capped: starts that failed reach the cap, said once");
+
+	net_trunk_init(&tr);
+	for (i = 0, said = 0; i < 20; i++) {
+		net_trunk_started(&tr, 600, -1, now);
+		net_trunk_killed(&tr);
+		now += 2 * NET_TRUNK_STABLE_MS;	/* overdue, well past */
+		(void)net_trunk_reaped(&tr, 600, SIGNALED(SIGKILL), now);
+		said += net_trunk_capped(&tr);
+		now = tr.next_ms;
+	}
+	CHECK(said == 1 && tr.fails > 0,
+	    "backoff: killed before its READY, long lived or not, no reset: "
+	    "the cap comes");
 }
 
 static void
@@ -611,7 +682,7 @@ test_chan_ports(void)
 	CHECK(chan_rec(c, &fd).op == MON_SYNC_DEL &&
 	    chan_rec(c, &fd).op == MON_SYNC_ADD,
 	    "ports: the owed DEL first, then the ADD");
-	CHECK(net_trunk_reaped(&tr, 100, T0) == 1 && tr.dropping == 0 &&
+	CHECK(net_trunk_reaped(&tr, 100, 0, T0) != 0 && tr.dropping == 0 &&
 	    tr.chan_sent == 0 && tr.del_owed == 0,
 	    "ports: the reap: nothing held, nothing on the channel");
 	(void)close(ports[3]);
@@ -813,7 +884,7 @@ test_guards(void)
 	    "guards: a release whose control DEL fails: free, and kill");
 
 	/* No trunk at all. */
-	(void)net_trunk_reaped(&tr, 102, T0);
+	(void)net_trunk_reaped(&tr, 102, 0, T0);
 	tr.chan_sent = BIT(4);
 	CHECK(net_trunk_release(&tr, 4, T0) == 0 && tr.dropping == 0 &&
 	    net_trunk_chan_owed(&tr, ports) == 0 &&
@@ -839,6 +910,7 @@ main(void)
 	test_wait_stall();
 	test_gone_killed();
 	test_reap_backoff();
+	test_reap_end();
 	test_config();
 	test_config_real_user();
 	test_chan_ready();

@@ -26,8 +26,9 @@
  * #DSCCEEEE.OOOOOOOO.  One table gives each code three lines: what
  * happened, what to do, where the log is.  doc/running.md carries the
  * same table; test_alert holds the two together.  The monitor raises
- * a dead end on the sync channel and the rest on the async pair, the
- * compositor its refused spawns; the guru's band shows them (wl_guru.c).
+ * a dead end on the sync channel and the rest on the async pair -- the
+ * net VM's end among them -- the compositor its refused spawns; the
+ * guru's band shows them (wl_guru.c).
  */
 
 #include <stddef.h>
@@ -43,6 +44,7 @@
 #define ALERT_S_SESSION		2	/* the monitor: a session ended */
 #define ALERT_S_SPAWN		3	/* the compositor: a spawn refused */
 #define ALERT_S_ALERT		4	/* the alerts themselves */
+#define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
 
 /* swmdata, the one dead end: nothing of the world can start. */
 #define ALERT_SWMDATA_TWO	ALERT_CODE(1, ALERT_S_DISK, 1, 1)
@@ -68,6 +70,21 @@
  * never ALERT_OBJ_NONE, whichever raises it.
  */
 #define ALERT_LOST		ALERT_CODE(0, ALERT_S_ALERT, 1, 1)
+/*
+ * The net VM's end: the monitor starts it again, so each is
+ * recoverable.  Its own ends, as a VM session's are told apart; one the
+ * monitor killed it for, the reason in its 'trunk:' line; and its
+ * restarts at the longest wait.  Name ".", object ALERT_OBJ_NONE.
+ */
+#define ALERT_NET_HOSTILE	ALERT_CODE(0, ALERT_S_NET, 1, 2)
+#define ALERT_NET_CRASH		ALERT_CODE(0, ALERT_S_NET, 1, 3)
+#define ALERT_NET_REBOOT	ALERT_CODE(0, ALERT_S_NET, 1, 4)
+#define ALERT_NET_FILTER	ALERT_CODE(0, ALERT_S_NET, 1, 5)
+#define ALERT_NET_FAILED	ALERT_CODE(0, ALERT_S_NET, 2, 1)
+#define ALERT_NET_KILLED	ALERT_CODE(0, ALERT_S_NET, 2, 2)
+#define ALERT_NET_STOPPED	ALERT_CODE(0, ALERT_S_NET, 2, 3)
+#define ALERT_NET_KILL		ALERT_CODE(0, ALERT_S_NET, 3, 1)
+#define ALERT_NET_BACKOFF	ALERT_CODE(0, ALERT_S_NET, 4, 1)
 
 struct alert_words {
 	uint32_t	 code;
@@ -90,8 +107,8 @@ const struct alert_words	*alert_words(uint32_t code);
 int				 alert_dead(uint32_t code);
 /*
  * How severe a code is, for what to keep when not all can be: 3 a dead
- * end, 2 a hostile end or a VMM killed by its filter, 1 any other code
- * the table has; 0 for one it does not.
+ * end; 2 a hostile end or a VMM killed by its filter, a session's or the
+ * net VM's; 1 any other code the table has; 0 for one it does not.
  */
 int				 alert_rank(uint32_t code);
 /* The code and its object as "#DSCCEEEE.OOOOOOOO" into id. */
@@ -106,5 +123,13 @@ void				 alert_id(char id[ALERT_ID_LEN], uint32_t code,
  * (ALERT_END_FILTER).  status as waitpid(2) gives it.
  */
 uint32_t			 alert_for_end(int vm, int status);
+/*
+ * The alert for the net VM's end: ALERT_NET_KILL when the monitor
+ * killed it (killed) and that kill ended it (SIGKILL), else its own end
+ * as alert_for_end tells a VM's apart, in the net subsystem -- and an
+ * exit 0, which ends no session but stops the net VM,
+ * ALERT_NET_STOPPED.  Never 0.
+ */
+uint32_t			 alert_for_trunk_end(int killed, int status);
 
 #endif

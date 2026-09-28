@@ -26,6 +26,7 @@
 
 #include "lib/libsession/alert.h"
 #include "lib/libsession/mon_async.h"
+#include "lib/libsession/net_trunk.h"	/* NET_TRUNK_NAME */
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
 #include "regress/fail_on.h"
@@ -218,6 +219,16 @@ test_record(void)
 	    "record: no session, no object: the named none, never 0");
 	CHECK(pack(&r, ALERT_LOST, ALERT_END_HOSTILE, 7, NULL) == 0,
 	    "record: ALERT_LOST carries a count above 1");
+	CHECK(pack(&r, ALERT_NET_KILL, ALERT_OBJ_NONE, 1,
+	    MON_ASYNC_NAME_NONE) == 0 &&
+	    mon_async_check(&r, why, sizeof(why)) == 0 &&
+	    pack(&r, ALERT_NET_BACKOFF, ALERT_OBJ_NONE, 1,
+	    MON_ASYNC_NAME_NONE) == 0 &&
+	    mon_async_check(&r, why, sizeof(why)) == 0 &&
+	    pack(&r, ALERT_NET_CRASH, ALERT_OBJ_NONE, 1, NET_TRUNK_NAME) ==
+	    -1 && strncmp(said, "name ", 5) == 0,
+	    "record: the net VM's alerts pack and check, named \".\" -- its "
+	    "trunk's own name, with a dot, never");
 	memset(longname, 'a', SESSION_NAME_MAX);
 	longname[SESSION_NAME_MAX] = '\0';
 	CHECK(pack(&r, ALERT_END_CRASH, 2, 1, longname) == -1 &&

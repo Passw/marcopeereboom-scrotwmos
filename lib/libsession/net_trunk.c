@@ -59,6 +59,7 @@
 
 #include "lib/libsession/net_trunk.h"
 
+#include "lib/libsession/alert.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
@@ -97,8 +98,21 @@ net_trunk_due_ms(const struct net_trunk *t, int live, uint64_t now)
 static void
 backoff(struct net_trunk *t, uint64_t now)
 {
-	t->next_ms = now + session_backoff(&t->fails, NET_TRUNK_RETRY_MS,
+	uint64_t	wait;
+
+	wait = session_backoff(&t->fails, NET_TRUNK_RETRY_MS,
 	    NET_TRUNK_BACKOFF_MS);
+	t->next_ms = now + wait;
+	t->at_cap = wait >= NET_TRUNK_BACKOFF_MS;
+}
+
+int
+net_trunk_capped(struct net_trunk *t)
+{
+	if (!t->at_cap || t->cap_said)
+		return (0);
+	t->cap_said = 1;
+	return (1);
 }
 
 void
@@ -109,6 +123,7 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->killed = 0;
 	t->gen++;
 	t->ready = 0;
+	t->lived = 0;
 	t->ready_by = now + NET_TRUNK_RELAY_MS;
 	t->sent = 0;
 	t->chan_sent = 0;
@@ -259,6 +274,7 @@ net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r, int fd)
 	switch (r->op) {
 	case MON_SYNC_READY:
 		t->ready = 1;
+		t->lived = 1;
 		return (NET_TRUNK_REC_READY);
 	case MON_SYNC_LOST:
 		return (NET_TRUNK_REC_KILL);
@@ -311,18 +327,24 @@ net_trunk_killed(struct net_trunk *t)
 	t->ready = 0;
 }
 
-int
-net_trunk_reaped(struct net_trunk *t, pid_t pid, uint64_t now)
+uint32_t
+net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 {
+	uint32_t	code;
+
 	if (pid == -1 || pid != t->pid)
 		return (0);
+	code = alert_for_trunk_end(t->killed, status);
 	if (t->ctl != -1)
 		(void)close(t->ctl);
-	if (now - t->start_ms >= NET_TRUNK_STABLE_MS)
+	/* Lived: it came up (READY) and stayed -- not killed at its due. */
+	if (t->lived && now - t->start_ms >= NET_TRUNK_STABLE_MS) {
 		t->fails = 0;
+		t->cap_said = 0;
+	}
 	net_trunk_started(t, -1, -1, 0);
 	backoff(t, now);
-	return (1);
+	return (code);
 }
 
 int

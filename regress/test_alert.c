@@ -100,6 +100,10 @@ table_legs(void)
 	check(alert_rank(ALERT_SWMDATA_TWO) == 3 &&
 	    alert_rank(ALERT_END_HOSTILE) == 2 &&
 	    alert_rank(ALERT_END_FILTER) == 2 &&
+	    alert_rank(ALERT_NET_HOSTILE) == 2 &&
+	    alert_rank(ALERT_NET_FILTER) == 2 &&
+	    alert_rank(ALERT_NET_CRASH) == 1 &&
+	    alert_rank(ALERT_NET_BACKOFF) == 1 &&
 	    alert_rank(ALERT_END_CRASH) == 1 && alert_rank(ALERT_LOST) == 1 &&
 	    alert_rank(0) == 0 && alert_rank(0x05010001) == 0,
 	    "rank: a dead end, then a hostile or filtered VM, then the rest; "
@@ -125,6 +129,9 @@ defined_legs(void)
 		ALERT_END_FILTER, ALERT_END_FAILED, ALERT_END_KILLED,
 		ALERT_SPAWN_NOSESSION, ALERT_SPAWN_NODAEMON, ALERT_SPAWN_DOM0,
 		ALERT_LOST,
+		ALERT_NET_HOSTILE, ALERT_NET_CRASH, ALERT_NET_REBOOT,
+		ALERT_NET_FILTER, ALERT_NET_FAILED, ALERT_NET_KILLED,
+		ALERT_NET_STOPPED, ALERT_NET_KILL, ALERT_NET_BACKOFF,
 		ALERT_SWMDATA_TWO, ALERT_SWMDATA_NONE, ALERT_SWMDATA_KEY,
 		ALERT_SWMDATA_OPEN,
 	};
@@ -188,6 +195,33 @@ end_legs(void)
 	check(alert_for_end(0, CONTINUED) == 0 &&
 	    alert_for_end(1, CONTINUED) == 0,
 	    "a continued child is no end");
+}
+
+/* The net VM's ends: each told apart, none without a code. */
+static void
+trunk_end_legs(void)
+{
+	check(alert_for_trunk_end(1, SIGNALED(SIGKILL)) == ALERT_NET_KILL,
+	    "net: the monitor's kill, which ended it, is its own");
+	check(alert_for_trunk_end(1, EXITED(VMM_EXIT_CRASH)) ==
+	    ALERT_NET_CRASH &&
+	    alert_for_trunk_end(1, SIGNALED(SIGSYS)) == ALERT_NET_FILTER,
+	    "net: a kill of a VMM already dead of its own: that end, first");
+	check(alert_for_trunk_end(0, SIGNALED(SIGKILL)) == ALERT_NET_KILLED,
+	    "net: a SIGKILL not the monitor's (the OOM killer) is a kill");
+	check(alert_for_trunk_end(0, EXITED(0)) == ALERT_NET_STOPPED,
+	    "net: an exit 0 is no clean end: the net VM stopped");
+	check(alert_for_trunk_end(0, EXITED(VMM_EXIT_HOSTILE)) ==
+	    ALERT_NET_HOSTILE &&
+	    alert_for_trunk_end(0, EXITED(VMM_EXIT_CRASH)) == ALERT_NET_CRASH &&
+	    alert_for_trunk_end(0, EXITED(VMM_EXIT_REBOOT)) ==
+	    ALERT_NET_REBOOT &&
+	    alert_for_trunk_end(0, EXITED(VMM_EXIT_FAILURE)) ==
+	    ALERT_NET_FAILED,
+	    "net: its hostile, crash, reboot and error, as a VM's are named");
+	check(alert_for_trunk_end(0, SIGNALED(SIGSYS)) == ALERT_NET_FILTER &&
+	    alert_for_trunk_end(0, SIGNALED(SIGSEGV)) == ALERT_NET_KILLED,
+	    "net: its filter's SIGSYS named, another signal a kill");
 }
 
 /* The next field of a markdown table row, trimmed; NULL at its end. */
@@ -273,6 +307,7 @@ main(int argc, char *argv[])
 	defined_legs();
 	id_legs();
 	end_legs();
+	trunk_end_legs();
 	doc_legs(argc > 1 ? argv[1] : "../doc/running.md");
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0);

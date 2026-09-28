@@ -30,6 +30,7 @@
 #define LOG_OWN		"Log: the serial console, each alert's own lines."
 #define LOG_SESSION	"Log: the serial console, 'session <name>:' lines."
 #define LOG_SPAWN	"Log: the serial console, 'spawn_custom:' lines."
+#define LOG_NET		"Log: the serial console, 'trunk:' and 'net:' lines."
 
 /* In code order; doc/running.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -77,6 +78,42 @@ static const struct alert_words	table[] = {
 	    "Alerts were lost: they came faster than they could be shown.",
 	    "Read the log: each alert's cause is there, lost or not.",
 	    LOG_OWN },
+	{ ALERT_NET_HOSTILE,
+	    "The net VM lied to one of its devices and was stopped.",
+	    "It starts again; if it does so again, suspect its image.",
+	    LOG_NET },
+	{ ALERT_NET_CRASH,
+	    "The net VM's guest crashed; it starts again.",
+	    "Nothing, if it comes back; else read the log.",
+	    LOG_NET },
+	{ ALERT_NET_REBOOT,
+	    "The net VM's guest asked to reboot; it starts again.",
+	    "Nothing, if it comes back; else read the log.",
+	    LOG_NET },
+	{ ALERT_NET_FILTER,
+	    "The net VM's VMM made a call its filter forbids, and was killed.",
+	    "Report it: a hole in the filter, or an escape.",
+	    LOG_NET },
+	{ ALERT_NET_FAILED,
+	    "The net VM ended with an error; it starts again.",
+	    "Nothing, if it comes back; the log says why it ended.",
+	    LOG_NET },
+	{ ALERT_NET_KILLED,
+	    "The net VM was killed by a signal; it starts again.",
+	    "Nothing, if it comes back; the log names the signal.",
+	    LOG_NET },
+	{ ALERT_NET_STOPPED,
+	    "The net VM stopped by itself; it starts again.",
+	    "Nothing, if it comes back; its 'net:' lines say why.",
+	    LOG_NET },
+	{ ALERT_NET_KILL,
+	    "The monitor stopped the net VM; it starts again.",
+	    "Nothing, if it comes back; its 'trunk:' line says why.",
+	    LOG_NET },
+	{ ALERT_NET_BACKOFF,
+	    "The net VM keeps ending; its starts now wait the longest.",
+	    "Read the log: the network is down until it stays up.",
+	    LOG_NET },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",
@@ -126,7 +163,8 @@ alert_rank(uint32_t code)
 		return (0);
 	if (alert_dead(code))
 		return (3);
-	if (code == ALERT_END_HOSTILE || code == ALERT_END_FILTER)
+	if (code == ALERT_END_HOSTILE || code == ALERT_END_FILTER ||
+	    code == ALERT_NET_HOSTILE || code == ALERT_NET_FILTER)
 		return (2);
 	return (1);
 }
@@ -158,4 +196,24 @@ alert_for_end(int vm, int status)
 	case VMM_EXIT_REBOOT:	return (ALERT_END_REBOOT);
 	}
 	return (ALERT_END_FAILED);
+}
+
+uint32_t
+alert_for_trunk_end(int killed, int status)
+{
+	/*
+	 * The monitor's kill only when it caused the end: a VMM already
+	 * dead of its own -- a crash, its filter -- is that, first.
+	 */
+	if (killed && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
+		return (ALERT_NET_KILL);
+	switch (alert_for_end(1, status)) {
+	case ALERT_END_HOSTILE:	return (ALERT_NET_HOSTILE);
+	case ALERT_END_CRASH:	return (ALERT_NET_CRASH);
+	case ALERT_END_REBOOT:	return (ALERT_NET_REBOOT);
+	case ALERT_END_FILTER:	return (ALERT_NET_FILTER);
+	case ALERT_END_FAILED:	return (ALERT_NET_FAILED);
+	case ALERT_END_KILLED:	return (ALERT_NET_KILLED);
+	default:		return (ALERT_NET_STOPPED);
+	}
 }

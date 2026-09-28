@@ -1058,12 +1058,26 @@ monitor_session_ended(struct monitor_session *ms, int status)
 		    ms->name, (uint64_t)monitor_now_ms());
 }
 
+/*
+ * The net VM's restarts come to the longest wait, said once until a trunk
+ * lives: its ends, or its starts that failed.
+ */
+static void
+monitor_trunk_capped(void)
+{
+	if (net_trunk_capped(&monitor_trunk))
+		mon_async_raise(&monitor_alerts, ALERT_NET_BACKOFF,
+		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
+		    (uint64_t)monitor_now_ms());
+}
+
 /* Reap dead session children, clean up their cgroups. */
 static void
 reap_sessions(void)
 {
-	pid_t	pid;
-	int	status, i;
+	pid_t		pid;
+	uint32_t	code;
+	int		status, i;
 
 	for (;;) {
 		pid = waitpid(-1, &status, WNOHANG);
@@ -1075,13 +1089,23 @@ reap_sessions(void)
 		}
 		if (net_dhcp_reaped(&monitor_dhcp, pid, status))
 			continue;	/* its socket's hang-up stops it */
-		if (net_trunk_reaped(&monitor_trunk, pid,
-		    (uint64_t)monitor_now_ms())) {
+		if ((code = net_trunk_reaped(&monitor_trunk, pid, status,
+		    (uint64_t)monitor_now_ms())) != 0) {
 			if (WIFSIGNALED(status))
 				warnx("trunk: killed by signal %d",
 				    WTERMSIG(status));
 			else
 				warnx("trunk: exited %d", WEXITSTATUS(status));
+			/*
+			 * Its end to the glass -- at the longest wait,
+			 * said once, only a hostile or filtered end still --
+			 * and its restarts come to the longest wait.
+			 */
+			if (!monitor_trunk.cap_said || alert_rank(code) >= 2)
+				mon_async_raise(&monitor_alerts, code,
+				    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
+				    (uint64_t)monitor_now_ms());
+			monitor_trunk_capped();
 			(void)session_cleanup(NET_TRUNK_NAME);
 			/* A fresh net VM holds nothing: no slot waits. */
 			monitor_held_free_all();
@@ -1121,7 +1145,7 @@ kill_all_sessions(void)
 	monitor_trunk_off = 1;
 	if (monitor_trunk.pid != -1) {
 		(void)session_kill(monitor_trunk.pid, 5000, NULL);
-		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid,
+		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid, 0,
 		    (uint64_t)monitor_now_ms());
 		(void)session_cleanup(NET_TRUNK_NAME);
 	}
@@ -2773,8 +2797,10 @@ monitor_trunk_tick(void)
 					    "handed its bus");
 			}
 		}
-		if (pid < 0)
+		if (pid < 0) {
 			net_trunk_start_failed(&monitor_trunk, now);
+			monitor_trunk_capped();
+		}
 	}
 	if (net_trunk_ctl_owed(&monitor_trunk, ports, now) != 0)
 		monitor_trunk_kill("stopped taking ports");

@@ -78,10 +78,20 @@ struct net_trunk {
 	uint64_t	start_ms;	/* when this trunk started */
 	uint64_t	next_ms;	/* no start before */
 	unsigned	fails;		/* ends in a row, for the backoff */
+	int		at_cap;		/* the last wait was the longest */
+	int		cap_said;	/* BACKOFF said; until a reset */
+	int		lived;		/* READY this start: it may reset */
 };
 
 /* No trunk, an empty book, no wait. */
 void	net_trunk_init(struct net_trunk *t);
+
+/*
+ * Whether the backoff has come to its longest wait and has not said so
+ * since it last reset (a trunk that lived NET_TRUNK_STABLE_MS): 1 once,
+ * then 0 until then -- the monitor's ALERT_NET_BACKOFF.
+ */
+int	net_trunk_capped(struct net_trunk *t);
 
 /*
  * Milliseconds until a trunk is due to start: 0 when it is due now (none
@@ -175,12 +185,16 @@ int	net_trunk_wants_write(const struct net_trunk *t);
 void	net_trunk_killed(struct net_trunk *t);
 
 /*
- * pid ended: if it is the trunk, close the control end, clear the book --
- * every dropping tag with it, as the VMM that held the switch is gone: the
- * caller frees every held slot -- and set the wait before the next start.
- * 1 when it was the trunk.
+ * pid ended with status (as waitpid gives it): if it is the trunk, close
+ * the control end, clear the book -- every dropping tag with it, as the
+ * VMM that held the switch is gone: the caller frees every held slot --
+ * and set the wait before the next start; a trunk that sent READY and
+ * lived NET_TRUNK_STABLE_MS resets the backoff.  The end's alert
+ * (alert_for_trunk_end: the monitor's kill named only when it caused the
+ * end), never 0; 0 when pid is not the trunk's.
  */
-int	net_trunk_reaped(struct net_trunk *t, pid_t pid, uint64_t now);
+uint32_t	net_trunk_reaped(struct net_trunk *t, pid_t pid, int status,
+		    uint64_t now);
 
 /*
  * The trunk's config, made from nothing -- no compositor word: its name,
