@@ -209,5 +209,15 @@ struct prov_sig {
 };
 int	provision_hold(struct prov_sig *s);
 void	provision_release(struct prov_sig *s);
+/*
+ * len bytes of pages of their own for keys, what naming them in a
+ * message: pinned before a secret is in them (an unpinned key could page
+ * to swap, so failing to pin is fatal) and kept out of a core.
+ * Page-granular mlock/munlock do not nest: pages of their own are never
+ * unlocked under a secret that shares them.  provision_pages_free wipes,
+ * unpins and unmaps them (NULL: nothing).  NULL, said.
+ */
+void	*provision_pages(size_t len, const char *what);
+void	 provision_pages_free(void *p, size_t len);
 
 #endif /* SWMTOOL_PROVISION_H */

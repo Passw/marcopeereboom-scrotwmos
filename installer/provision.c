@@ -683,29 +683,46 @@ provision_release(struct prov_sig *s)
 	(void)sigprocmask(SIG_SETMASK, &s->omask, NULL);
 }
 
-/*
- * The keys' own pages, pinned before a secret exists.  An unpinned master
- * could page to swap, so failing to pin is fatal: no key is made.
- */
+void *
+provision_pages(size_t len, const char *what)
+{
+	void	*p;
+
+	p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+	    -1, 0);
+	if (p == MAP_FAILED) {
+		warn("mmap %s", what);
+		return (NULL);
+	}
+	if (mlock(p, len) != 0) {
+		warn("mlock %s", what);
+		(void)munmap(p, len);
+		return (NULL);
+	}
+#ifdef MADV_DONTDUMP
+	(void)madvise(p, len, MADV_DONTDUMP);
+#endif
+	return (p);
+}
+
+void
+provision_pages_free(void *p, size_t len)
+{
+	if (p == NULL)
+		return;
+	explicit_bzero(p, len);
+	(void)munlock(p, len);
+	(void)munmap(p, len);
+}
+
+/* The keys' own pages, pinned before a secret exists: no key is made. */
 static struct prov_keys *
 keys_pages(void)
 {
 	struct prov_keys	*k;
 
-	k = mmap(NULL, sizeof(*k), PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (k == MAP_FAILED) {
-		warn("mmap provision keys");
+	if ((k = provision_pages(sizeof(*k), "provision keys")) == NULL)
 		return (NULL);
-	}
-	if (mlock(k, sizeof(*k)) != 0) {
-		warn("mlock provision keys");
-		(void)munmap(k, sizeof(*k));
-		return (NULL);
-	}
-#ifdef MADV_DONTDUMP
-	(void)madvise(k, sizeof(*k), MADV_DONTDUMP);
-#endif
 	k->espfd = -1;
 	k->swmfd = -1;
 	k->storefd = -1;
@@ -777,9 +794,7 @@ keys_done(struct prov_keys *k, int failed)
 	(void)swmdata_close(k, 1);
 	if (k->swmfd >= 0)
 		(void)close(k->swmfd);
-	explicit_bzero(k, sizeof(*k));
-	(void)munlock(k, sizeof(*k));
-	(void)munmap(k, sizeof(*k));
+	provision_pages_free(k, sizeof(*k));
 }
 
 /* Wipe every slot's password in place (a second time does nothing). */

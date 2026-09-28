@@ -106,6 +106,22 @@ struct appliance {
 int	appliance_media(const char *dir, struct appliance_media *m);
 
 /*
+ * The release key built in (RELEASE_KEY): the key the stub trusts, which
+ * an appliance's boot image must be signed with; *test says it is the TEST
+ * key.  NULL, said, when none is built in.
+ */
+const uint8_t	*appliance_release_key(int *test);
+
+/*
+ * The whole of the regular file path under dirfd (AT_FDCWD: a path), at
+ * least min and at most max bytes, never through a link, into a malloc'd
+ * buffer with a NUL after it, its length in *lenp.  The caller frees it.
+ * NULL on failure, said naming what.
+ */
+uint8_t	*appliance_read(int dirfd, const char *path, const char *what,
+	    size_t min, size_t max, size_t *lenp);
+
+/*
  * The keymap the release directory dir says its image carries (one layout
  * name, by the answer's rule).  Caller frees; NULL with the reason said.
  */
@@ -138,6 +154,20 @@ unsigned long long	appliance_ram(void);
  * never a username.  0, or -1.
  */
 int	appliance_passwords(struct appliance *a, const char *file, int batch);
+
+/*
+ * A --passwords file: read whole with read(2) into one locked buffer, a NUL
+ * after it, so no stdio buffer keeps a copy; it must be a regular file of
+ * the caller's own that no other user can read or write, at most
+ * APPLIANCE_PASSFILE_MAX bytes.  NULL, said.  appliance_passfile_free
+ * wipes and frees it.  appliance_passline takes its next line, at *cur,
+ * "username password": 1 with *user and *pass pointing into it and *cur
+ * past it, 0 at its end, -1 for a line that is not one.
+ */
+#define APPLIANCE_PASSFILE_MAX	8192
+char	*appliance_passfile(const char *file);
+void	 appliance_passfile_free(char *buf);
+int	 appliance_passline(char **cur, char **user, char **pass);
 
 /* The ESP's size in MiB: the stub and every slot's blobs, with room. */
 unsigned long	appliance_esp_mib(const struct appliance *a);

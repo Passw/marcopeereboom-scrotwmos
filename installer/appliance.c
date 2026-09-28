@@ -94,13 +94,9 @@ media_path(const char *dir, const char *name)
 	return (p);
 }
 
-/*
- * The whole of the regular file path, at most max bytes (and at least
- * min), never through a link, into a malloc'd buffer with a NUL after
- * it.  NULL on failure, said.
- */
-static uint8_t *
-media_read(const char *path, size_t min, size_t max, size_t *lenp)
+uint8_t *
+appliance_read(int dirfd, const char *path, const char *what, size_t min,
+    size_t max, size_t *lenp)
 {
 	struct stat	 sb;
 	uint8_t		*buf = NULL;
@@ -108,13 +104,13 @@ media_read(const char *path, size_t min, size_t max, size_t *lenp)
 	size_t		 off = 0;
 	int		 fd;
 
-	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("%s", path);
+	if ((fd = openat(dirfd, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", what);
 		return (NULL);
 	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
 	    (size_t)sb.st_size < min || (size_t)sb.st_size > max) {
-		warnx("%s: not a regular file of %zu to %zu bytes", path, min,
+		warnx("%s: not a regular file of %zu to %zu bytes", what, min,
 		    max);
 		goto fail;
 	}
@@ -126,7 +122,7 @@ media_read(const char *path, size_t min, size_t max, size_t *lenp)
 		if ((r = read(fd, buf + off, (size_t)sb.st_size - off)) <= 0) {
 			if (r < 0 && errno == EINTR)
 				continue;
-			warnx("%s: short read", path);
+			warnx("%s: short read", what);
 			goto fail;
 		}
 		off += (size_t)r;
@@ -150,7 +146,8 @@ appliance_keymap(const char *dir)
 
 	if ((path = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
 		return (NULL);
-	if ((km = media_read(path, 1, APPLIANCE_KEYMAP_MAX, &len)) != NULL) {
+	if ((km = appliance_read(AT_FDCWD, path, path, 1, APPLIANCE_KEYMAP_MAX,
+	    &len)) != NULL) {
 		if (km[len - 1] == '\n')
 			km[--len] = '\0';
 		/* The answer's own rule for a layout. */
@@ -165,20 +162,28 @@ appliance_keymap(const char *dir)
 	return ((char *)km);
 }
 
+const uint8_t *
+appliance_release_key(int *test)
+{
+	if (release_pk == NULL)
+		warnx("this swmtool was built with no release key "
+		    "(RELEASE_KEY): it lays no appliance down, and updates "
+		    "none");
+	*test = release_test;
+	return (release_pk);
+}
+
 int
 appliance_media(const char *dir, struct appliance_media *m)
 {
 	struct stat	 sb;
 	char		*impath = NULL;
-	int		 rc = -1;
+	int		 rc = -1, test;
 
 	memset(m, 0, sizeof(*m));
-	if (release_pk == NULL) {
-		warnx("this swmtool was built with no release key "
-		    "(RELEASE_KEY): it lays no appliance down");
+	if (appliance_release_key(&test) == NULL)
 		return (-1);
-	}
-	if (release_test)
+	if (test)
 		warnx("the TEST release key (RFC 8032, its secret public), and "
 		    "the test probes in every world: dev/regress only -- never "
 		    "ship this install");
@@ -200,8 +205,9 @@ appliance_media(const char *dir, struct appliance_media *m)
 		goto out;
 	}
 	/* The image, signed: the stub's blob cap bounds what is read. */
-	if ((m->image = media_read(impath, KEYS_IMAGE_PREFIX_LEN + 1,
-	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &m->imagelen)) == NULL)
+	if ((m->image = appliance_read(AT_FDCWD, impath, impath,
+	    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD,
+	    &m->imagelen)) == NULL)
 		goto out;
 	if ((m->keymap = appliance_keymap(dir)) == NULL)
 		goto out;
@@ -630,30 +636,20 @@ keep_pass(struct appliance *a, size_t n, char *s)
 	return (0);
 }
 
-/* The largest --passwords file: every slot's line, with room. */
-#define APPLIANCE_PASSFILE_MAX	8192
-
-/*
- * The passwords from file: "username password" lines, bound by name.  The
- * file is read whole with read(2) into one locked buffer, wiped after, so
- * no stdio buffer keeps a copy; it must be a regular file no other user
- * can read or write.  Errors name a line or a slot by number, never a
- * username: a capture of the console must not list the worlds.
- */
-static int
-passwords_file(struct appliance *a, const char *file)
+char *
+appliance_passfile(const char *file)
 {
 	struct stat	 sb;
-	char		*buf = NULL, *line, *next, *sp;
-	size_t		 len = 0, n;
+	char		*buf = NULL;
+	size_t		 len = 0;
 	ssize_t		 r;
-	int		 fd, i, rc = -1;
+	int		 fd;
 
 	/* O_NONBLOCK: a FIFO fails the regular-file check, it does not hang. */
 	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0) {
 		warn("--passwords %s", file);
-		return (-1);
+		return (NULL);
 	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
 	    sb.st_uid != geteuid() || (sb.st_mode & 077) != 0 ||
@@ -661,11 +657,11 @@ passwords_file(struct appliance *a, const char *file)
 		warnx("--passwords %s: a regular file of the installer's own, "
 		    "mode 0600 or less, at most %d bytes", file,
 		    APPLIANCE_PASSFILE_MAX);
-		goto out;
+		goto fail;
 	}
 	if ((buf = malloc(APPLIANCE_PASSFILE_MAX + 1)) == NULL) {
 		warn("malloc");
-		goto out;
+		goto fail;
 	}
 	(void)mlock(buf, APPLIANCE_PASSFILE_MAX + 1);
 	/* To its end: a file that grew past the cap is refused, not cut. */
@@ -674,30 +670,78 @@ passwords_file(struct appliance *a, const char *file)
 			if (errno == EINTR)
 				continue;
 			warn("--passwords %s", file);
-			goto out;
+			goto fail;
 		}
 		len += (size_t)r;
 		if (len > APPLIANCE_PASSFILE_MAX) {
 			warnx("--passwords %s: over %d bytes", file,
 			    APPLIANCE_PASSFILE_MAX);
-			goto out;
+			goto fail;
 		}
 	}
 	buf[len] = '\0';
-	for (n = 1, line = buf; *line != '\0'; n++, line = next) {
-		if ((next = strchr(line, '\n')) != NULL)
-			*next++ = '\0';
-		else
-			next = line + strlen(line);
-		if (line[0] != '\0' && line[strlen(line) - 1] == '\r')
-			line[strlen(line) - 1] = '\0';
-		if ((sp = strchr(line, ' ')) == NULL) {
+	(void)close(fd);
+	return (buf);
+fail:
+	appliance_passfile_free(buf);
+	(void)close(fd);
+	return (NULL);
+}
+
+void
+appliance_passfile_free(char *buf)
+{
+	if (buf == NULL)
+		return;
+	explicit_bzero(buf, APPLIANCE_PASSFILE_MAX + 1);
+	(void)munlock(buf, APPLIANCE_PASSFILE_MAX + 1);
+	free(buf);
+}
+
+int
+appliance_passline(char **cur, char **user, char **pass)
+{
+	char	*line = *cur, *next, *sp;
+
+	if (*line == '\0')
+		return (0);
+	if ((next = strchr(line, '\n')) != NULL)
+		*next++ = '\0';
+	else
+		next = line + strlen(line);
+	*cur = next;
+	if (line[0] != '\0' && line[strlen(line) - 1] == '\r')
+		line[strlen(line) - 1] = '\0';
+	if ((sp = strchr(line, ' ')) == NULL)
+		return (-1);
+	*sp++ = '\0';
+	*user = line;
+	*pass = sp;
+	return (1);
+}
+
+/*
+ * The passwords from file (appliance_passfile): "username password" lines,
+ * bound by name.  Errors name a line or a slot by number, never a
+ * username: a capture of the console must not list the worlds.
+ */
+static int
+passwords_file(struct appliance *a, const char *file)
+{
+	char	*buf, *cur, *user, *pass;
+	size_t	 n;
+	int	 i, got, rc = -1;
+
+	if ((buf = appliance_passfile(file)) == NULL)
+		return (-1);
+	for (n = 1, cur = buf; (got = appliance_passline(&cur, &user,
+	    &pass)) != 0; n++) {
+		if (got < 0) {
 			warnx("--passwords: line %zu: not \"username password\"",
 			    n);
 			goto out;
 		}
-		*sp++ = '\0';
-		if ((i = slot_of(a, line)) < 0) {
+		if ((i = slot_of(a, user)) < 0) {
 			warnx("--passwords: line %zu: no world has that "
 			    "username", n);
 			goto out;
@@ -707,7 +751,7 @@ passwords_file(struct appliance *a, const char *file)
 			    i + 1);
 			goto out;
 		}
-		if (keep_pass(a, (size_t)i, sp) != 0)
+		if (keep_pass(a, (size_t)i, pass) != 0)
 			goto out;
 	}
 	for (n = 0; n < a->nslot; n++)
@@ -717,12 +761,7 @@ passwords_file(struct appliance *a, const char *file)
 		}
 	rc = 0;
 out:
-	if (buf != NULL) {
-		explicit_bzero(buf, APPLIANCE_PASSFILE_MAX + 1);
-		(void)munlock(buf, APPLIANCE_PASSFILE_MAX + 1);
-		free(buf);
-	}
-	(void)close(fd);
+	appliance_passfile_free(buf);
 	return (rc);
 }
 
