@@ -1036,8 +1036,17 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				ss->net = SWM_SESSION_NET_HOST;
 			else if (strcasecmp(value, "nat") == 0)
 				ss->net = SWM_SESSION_NET_NAT;
-			else if (strcasecmp(value, "switch") == 0)
+			else if (strcasecmp(value, "switch") == 0) {
+				/*
+				 * Nat is the port whenever a net
+				 * VM routes; switch, its old name, is the
+				 * port always, until an announced removal.
+				 */
+				warnx("session %s: net = switch is nat's old "
+				    "name; nat takes the switch when the net "
+				    "VM routes", ss->name);
 				ss->net = SWM_SESSION_NET_SWITCH;
+			}
 			else {
 				ALLOCSTR(emsg, "invalid net: %s "
 				    "(none|loopback|host|nat|switch)", value);

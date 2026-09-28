@@ -395,8 +395,9 @@ PROBE0_BODY=$(subst "$PROBE0_BODY")
 	printf 'modkey\t\t\t= Mod4\n'
 	printf 'wayland_output_width\t= 1024\n'
 	printf 'wayland_output_height\t= 768\n'
+	# SW2 is nat: with a net VM and an uplink it takes the switch.
 	for _v in "$NO:none:$NO_UID" "$SW:switch:$SW_UID" \
-	    "$SW2:switch:$SW2_UID"; do
+	    "$SW2:nat:$SW2_UID"; do
 		_n=${_v%%:*}
 		_r=${_v#*:}
 		printf 'session_isolation[%s]\t= vm\n' "$_n"

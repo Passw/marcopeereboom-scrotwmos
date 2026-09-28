@@ -218,6 +218,7 @@ static long long		monitor_time_floor_ms;	/* last written */
 static struct mon_async		monitor_alerts = { .fd = -1 };
 
 static void	monitor_trunk_kill(const char *why);
+static int	monitor_trunk_can_run(void);
 
 /*
  * The trunk's VMM is a file the operator's tree may be trusted with --
@@ -1796,6 +1797,18 @@ handle_create(int ctl_fd)
 	 * launch and handed to the VMM; the VMM keeps its own empty netns.
 	 */
 	cfg.net_tag = monitor_slot_tag(ms);
+	/*
+	 * Nat means the port.
+	 * With a trunk that can run and an uplink for it, a nat VM takes the
+	 * switch and the net VM routes it; without (no net VM, as in a rescue
+	 * world, or no uplink), the dom0's tap and NAT below, as before.
+	 */
+	if (cfg.net == SESSION_NET_NAT && monitor_trunk_can_run() &&
+	    monitor_uplink != -1) {
+		warnx("session %s: nat, on the switch: the net VM routes it",
+		    cfg.name != NULL ? cfg.name : "-");
+		cfg.net = SESSION_NET_SWITCH;
+	}
 	if (cfg.net == SESSION_NET_NAT && !monitor_nat_nic) {
 		warnx("session %s: nat, but the dom0 takes no lease; no NIC",
 		    cfg.name != NULL ? cfg.name : "-");
@@ -2660,6 +2673,19 @@ monitor_chan_drain(void)
 }
 
 /*
+ * Whether a trunk can run: a trusted swm-vmm found, not turned off (a bad
+ * net_dns or net_ntp), the monitor not ending, and its channel to the
+ * compositor open.  The tick starts one on it; a nat VM takes the switch
+ * on it (with an uplink, handle_create).
+ */
+static int
+monitor_trunk_can_run(void)
+{
+	return (!monitor_trunk_off && !monitor_quit &&
+	    monitor_trunk_vmm[0] != '\0' && monitor_trunk.chan != -1);
+}
+
+/*
  * The trunk, each pass of the loop: read what the compositor relayed and
  * judge the relay's deadlines; start one when a switch port is live and
  * the wait is over, and hand the compositor its bus; then send every live
@@ -2687,8 +2713,7 @@ monitor_trunk_tick(void)
 		if (ports[i] >= 0)
 			live++;
 	}
-	startable = !monitor_trunk_off && !monitor_quit &&
-	    monitor_trunk_vmm[0] != '\0' && monitor_trunk.chan != -1;
+	startable = monitor_trunk_can_run();
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
 		if (!monitor_trunk_vmm_ok(bad, sizeof(bad))) {
