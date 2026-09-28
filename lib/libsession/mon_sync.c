@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <unistd.h>
 
+#include "lib/libsession/alert.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS, SO_PASSRIGHTS */
 #include "lib/libsession/net_tap.h"
@@ -39,12 +40,23 @@ chan_tag(uint64_t tag)
 	return (tag >= 1 && tag <= NET_SWITCH_PORTS);
 }
 
+/* A trunk's generation: never 0, never MON_SYNC_GEN_NONE. */
+static int
+chan_gen(uint64_t gen)
+{
+	return (gen != 0 && gen != MON_SYNC_GEN_NONE);
+}
+
 int
 mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 {
 	struct net_tap	nt;
 
-	if (r->gen == 0)
+	if (r->op == MON_SYNC_DEADEND)
+		return (fd == -1 && r->gen == MON_SYNC_GEN_NONE &&
+		    r->tag <= UINT32_MAX && alert_dead((uint32_t)r->tag) &&
+		    alert_words((uint32_t)r->tag) != NULL && r->addr == 0);
+	if (!chan_gen(r->gen))
 		return (0);
 	switch (r->op) {
 	case MON_SYNC_TRUNK:
@@ -64,7 +76,7 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 int
 mon_sync_mon_valid(const struct mon_sync_rec *r, int fd)
 {
-	if (r->gen == 0 || fd != -1)
+	if (!chan_gen(r->gen) || fd != -1)
 		return (0);
 	if (r->op == MON_SYNC_TIME)
 		return (r->tag == NET_TIME_OFFSET || r->tag == NET_TIME_STEP);

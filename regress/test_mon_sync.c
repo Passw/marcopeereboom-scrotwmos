@@ -25,6 +25,8 @@
  */
 
 #include "lib/libbus/bus_conn.h"
+#include "lib/libsession/alert.h"
+#include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_switch.h"
@@ -276,6 +278,124 @@ test_checks(void)
 	CHECK(!mon_sync_mon_valid(&r, 5), "mon: TIME with a descriptor");
 	r = rec(MON_SYNC_TIME, 0, NET_TIME_OFFSET, 0);
 	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME of generation 0");
+}
+
+/*
+ * The dead end: the compositor takes it with gen MON_SYNC_GEN_NONE, a
+ * dead end's code the table has, nothing else set; the monitor never.
+ * And MON_SYNC_GEN_NONE is no trunk's: every net op refuses it.
+ */
+static void
+test_deadend(void)
+{
+	static const struct {
+		struct mon_sync_rec	 r;
+		int			 fd, ok;
+		const char		*what;
+	} t[] = {
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0 },
+		    -1, 1, "deadend: swmdata twice" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE,
+		    ALERT_SWMDATA_OPEN, 0 },
+		    -1, 1, "deadend: swmdata not opened" },
+		{ { MON_SYNC_DEADEND, 0, ALERT_SWMDATA_TWO, 0 },
+		    -1, 0, "deadend: gen 0" },
+		{ { MON_SYNC_DEADEND, 1, ALERT_SWMDATA_TWO, 0 },
+		    -1, 0, "deadend: gen 1, the first trunk's" },
+		{ { MON_SYNC_DEADEND, 7, ALERT_SWMDATA_TWO, 0 },
+		    -1, 0, "deadend: a later trunk's gen" },
+		{ { 0, 0, 0, 0 },
+		    -1, 0, "a zeroed record" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, 0, 0 },
+		    -1, 0, "deadend: code 0" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_DISK_LINE, 0 },
+		    -1, 0, "deadend: a recoverable code" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE,
+		    ALERT_CODE(1, ALERT_S_DISK, 1, 0x99), 0 },
+		    -1, 0, "deadend: a dead end the table does not have" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE,
+		    (1ULL << 32) | ALERT_SWMDATA_TWO, 0 },
+		    -1, 0, "deadend: a code above 32 bits" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 1 },
+		    -1, 0, "deadend: a stray addr" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0 },
+		    5, 0, "deadend: a descriptor" },
+		{ { MON_SYNC_TRUNK, MON_SYNC_GEN_NONE, 0, 0 },
+		    5, 0, "TRUNK at MON_SYNC_GEN_NONE" },
+		{ { MON_SYNC_DEL, MON_SYNC_GEN_NONE, 3, 0 },
+		    -1, 0, "DEL at MON_SYNC_GEN_NONE" },
+	};
+	static const struct {
+		struct mon_sync_rec	 r;
+		const char		*what;
+	} m[] = {
+		{ { MON_SYNC_READY, MON_SYNC_GEN_NONE, 0, 0 },
+		    "mon: READY at MON_SYNC_GEN_NONE" },
+		{ { MON_SYNC_DROPPED, MON_SYNC_GEN_NONE, 3, 0 },
+		    "mon: DROPPED at MON_SYNC_GEN_NONE" },
+		{ { MON_SYNC_LOST, MON_SYNC_GEN_NONE, 0, 0 },
+		    "mon: LOST at MON_SYNC_GEN_NONE" },
+		{ { MON_SYNC_TIME, MON_SYNC_GEN_NONE, NET_TIME_OFFSET, 0 },
+		    "mon: TIME at MON_SYNC_GEN_NONE" },
+		{ { MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_TWO, 0 },
+		    "mon: a dead end, as sent" },
+		{ { MON_SYNC_DEADEND, 1, ALERT_SWMDATA_TWO, 0 },
+		    "mon: a dead end with a trunk's gen" },
+		{ { MON_SYNC_DEADEND, 1, 0, 0 },
+		    "mon: a dead end with a trunk's gen and no code" },
+	};
+	struct mon_sync_rec	r;
+	size_t			i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+		CHECK(mon_sync_comp_valid(&t[i].r, t[i].fd) == t[i].ok,
+		    t[i].what);
+	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
+	r.gen = MON_SYNC_GEN_NONE - 1;
+	CHECK(mon_sync_comp_valid(&r, -1),
+	    "comp: a trunk's gen one below MON_SYNC_GEN_NONE");
+	/* ADD at its plan: refused by the gen alone. */
+	r = rec(MON_SYNC_ADD, MON_SYNC_GEN_NONE, 3, plan(3));
+	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD at MON_SYNC_GEN_NONE");
+	for (i = 0; i < sizeof(m) / sizeof(m[0]); i++)
+		CHECK(!mon_sync_mon_valid(&m[i].r, -1), m[i].what);
+}
+
+/*
+ * The two channels are apart: the async pair full to EAGAIN, a dead end
+ * on the sync pair still goes, whole, and is read as sent.
+ */
+static void
+test_deadend_apart(void)
+{
+	struct mon_async_rec	 a;
+	struct mon_sync_rec	 r, in;
+	char			 why[MON_ASYNC_WHY];
+	int			 av[2], sv[2], fd, n;
+
+	if (mon_async_pair(av) != 0 || mon_sync_pair(sv) != 0) {
+		perror("pair");
+		exit(1);
+	}
+	if (mon_async_pack(&a, ALERT_END_FAILED, 1, 1, "full", why,
+	    sizeof(why)) != 0) {
+		fprintf(stderr, "pack: %s\n", why);
+		exit(1);
+	}
+	for (n = 0; net_rec_send(av[0], &a, sizeof(a), -1) == 0; n++)
+		;
+	CHECK(n > 0 && errno == EAGAIN,
+	    "apart: the async pair fills to EAGAIN");
+	r = rec(MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_NONE, 0);
+	CHECK(net_rec_send(sv[0], &r, sizeof(r), -1) == 0,
+	    "apart: a dead end goes on the sync pair");
+	CHECK(net_rec_recv(sv[1], &in, sizeof(in), &fd) == 0 && fd == -1 &&
+	    memcmp(&in, &r, sizeof(r)) == 0 && mon_sync_comp_valid(&in, fd),
+	    "apart: and is read whole, and taken");
+	(void)close(av[0]);
+	(void)close(av[1]);
+	(void)close(sv[0]);
+	(void)close(sv[1]);
 }
 
 /* An ACK of the minor, as bus_conn_hello_take reads one. */
@@ -603,6 +723,8 @@ main(void)
 	test_pair();
 	test_transport();
 	test_checks();
+	test_deadend();
+	test_deadend_apart();
 	test_relay();
 	test_relay_time();
 	test_bus_pair();

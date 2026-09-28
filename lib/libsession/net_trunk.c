@@ -49,7 +49,9 @@
  * back; then the control DEL, and the slot is free.  No READY, or a
  * DROPPED NET_TRUNK_RELAY_MS late, and the monitor kills the trunk; its
  * reap frees every held slot, as a fresh net VM holds nothing.  The
- * monitor's tick is the one sender on the channel too.
+ * monitor's tick is the one sender of the net's records on the channel
+ * too; the only other record the monitor will send, a dead end, goes
+ * once, before the loop.
  *
  * Not thread-safe: the monitor's loop alone calls it.  Time is the
  * caller's CLOCK_MONOTONIC, milliseconds.

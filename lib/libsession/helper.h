@@ -33,9 +33,10 @@
  * Response flow (monitor → compositor):
  *   helper_resp     bus_fd via SCM_RIGHTS (CREATE) or status (DESTROY)
  *
- * Nothing asynchronous rides this wire today: it is request and reply.  The
- * monitor's one asynchronous path to the compositor is the sync channel
- * (mon_sync.h): "sync" for nothing lost unseen, not for blocking.
+ * Nothing asynchronous rides this wire: it is request and reply.  The
+ * monitor's two unprompted paths to the compositor are the sync channel
+ * (mon_sync.h: "sync" for nothing lost unseen, not for blocking) and the
+ * async channel (mon_async.h: what may be dropped).
  */
 
 #include "lib/libsession/session.h"

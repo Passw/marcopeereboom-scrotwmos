@@ -21,12 +21,16 @@
  * mon_sync -- the monitor's sync channel to the compositor
  * (doc/open-questions.html #open-chan): what the monitor says unprompted
  * that is never lost unseen, each record acted on as it is read.  "Sync" is
- * that promise, not a blocking call: neither end ever blocks on it.  It
- * is the one asynchronous path from the monitor to the compositor,
- * beside the helper wire, which stays request and reply.  It carries the
- * net VM's port plan (#open-netvm, 5d): the monitor plans the ports; the
- * compositor relays the plan on the trunk's bus (net_relay.h) and what
- * the agent answers back.  Nothing is lost unseen: the monitor holds an
+ * that promise, not a blocking call: neither end ever blocks on it.  Beside
+ * it the helper wire stays request and reply, and the async channel
+ * (mon_async.h) carries what may be dropped.  It carries a dead end
+ * (MON_SYNC_DEADEND), the first of a boot; the net VM's port plan
+ * (net_chan.h): the monitor plans the ports, the compositor relays
+ * the plan on the trunk's bus (net_relay.h) and what the agent answers
+ * back; and the net VM's time, compositor to monitor (MON_SYNC_TIME,
+ * net_time.h).  A dead end will go once, into a pair still empty,
+ * before the monitor's loop, when the band can take it; the
+ * monitor sends none yet.  Nothing is lost unseen: the monitor holds an
  * ADD or a DEL until there is room, and a TRUNK it cannot send restarts
  * the trunk; the compositor does not hold its answers: a READY or a
  * DROPPED it cannot send is lost, which the monitor's deadline
@@ -34,9 +38,9 @@
  * halt on its bus's hang-up.  Fixed records, one release, no version, over
  * the switch's record transport (net_rec_send, net_rec_recv in
  * net_switch.h: never blocking; errno EAGAIN, the peer gone, EPROTO).
- * Each record names the trunk's generation, bumped at each start, each
- * kill and each reap (net_trunk.h), so nothing from one trunk is taken
- * for the next's.
+ * Each of the net's records names the trunk's generation, bumped at each
+ * start, each kill and each reap (net_trunk.h), so nothing from one trunk
+ * is taken for the next's; a dead end is about no trunk.
  */
 
 #include <stddef.h>
@@ -51,19 +55,33 @@
 #define MON_SYNC_DROPPED	5	/* C->M: tag, as the agent answered */
 #define MON_SYNC_LOST		6	/* C->M: the trunk's bus closed */
 #define MON_SYNC_TIME		7	/* C->M: tag the op, addr d (net_time.h) */
+#define MON_SYNC_DEADEND	8	/* M->C: tag the dead end's code */
+
+/*
+ * A record about no trunk: a dead end's gen.  Never 0, which a record
+ * left zeroed would carry, and never a trunk's, which count up from 1.
+ */
+#define MON_SYNC_GEN_NONE	UINT64_MAX
 
 /*
  * The most records either end reads in one wakeup: every port's ADD and
- * DEL and two more.  A peer that writes without a pause holds the other's
- * loop no longer.
+ * DEL and two more (a trunk's, a dead end's).  A peer that writes without
+ * a pause holds the other's loop no longer.
  */
 #define MON_SYNC_BURST		(2 * NET_SWITCH_PORTS + 2)
 
 struct mon_sync_rec {
 	uint64_t	op;	/* MON_SYNC_*, never 0 */
-	uint64_t	gen;	/* the trunk's generation, never 0 */
-	uint64_t	tag;	/* ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS;
-				 * TIME: NET_TIME_OFFSET or _STEP */
+	/*
+	 * The net's ops: the trunk's generation, never 0 and never
+	 * MON_SYNC_GEN_NONE.  DEADEND: exactly MON_SYNC_GEN_NONE.
+	 */
+	uint64_t	gen;
+	/*
+	 * ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS; TIME: NET_TIME_OFFSET or
+	 * _STEP; DEADEND: its code.
+	 */
+	uint64_t	tag;
 	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end;
 				 * TIME: d, int64_t two's complement */
 };
@@ -85,11 +103,13 @@ int	mon_sync_pair(int sv[2]);
 
 /*
  * Whether a record, with fd as it came (-1 for none), is one the
- * compositor takes: TRUNK with a descriptor, ADD at the tag's plan, DEL;
- * gen never 0; a tag 1..NET_SWITCH_PORTS where one is used; every field
- * an op does not use 0.  And one the monitor takes: READY, DROPPED,
- * LOST, TIME of either op and any d, the same rules, never a
- * descriptor.  1 or 0.
+ * compositor takes: TRUNK with a descriptor, ADD at the tag's plan, DEL,
+ * each with a trunk's gen (neither 0 nor MON_SYNC_GEN_NONE); DEADEND with
+ * gen MON_SYNC_GEN_NONE and a tag that is a dead end's code the table
+ * has (alert.h), never above 32 bits; a tag 1..NET_SWITCH_PORTS where a
+ * port is named; every field an op does not use 0.  And one the monitor
+ * takes: READY, DROPPED, LOST, TIME of either op and any d, the net's
+ * rules, never a descriptor, never a DEADEND.  1 or 0.
  */
 int	mon_sync_comp_valid(const struct mon_sync_rec *r, int fd);
 int	mon_sync_mon_valid(const struct mon_sync_rec *r, int fd);
