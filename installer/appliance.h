@@ -113,15 +113,6 @@ int	appliance_media(const char *dir, struct appliance_media *m);
 const uint8_t	*appliance_release_key(int *test);
 
 /*
- * The whole of the regular file path under dirfd (AT_FDCWD: a path), at
- * least min and at most max bytes, never through a link, into a malloc'd
- * buffer with a NUL after it, its length in *lenp.  The caller frees it.
- * NULL on failure, said naming what.
- */
-uint8_t	*appliance_read(int dirfd, const char *path, const char *what,
-	    size_t min, size_t max, size_t *lenp);
-
-/*
  * The keymap the release directory dir says its image carries (one layout
  * name, by the answer's rule).  Caller frees; NULL with the reason said.
  */
@@ -206,10 +197,11 @@ void	appliance_free(struct appliance *a);
  * its own with its boot field that image's header digest, A's boot blob
  * the release, A's config its own naming it -- each written in that
  * order by provision_replace_at, A's config last, the commit -- and every
- * file and directory of the ESP given stamp, a failed write's too.  Only
- * the four blobs change: keys.wrap, the disk and home blobs, every root
- * and home are as they were.  Refused, nothing is written.  The keys are
- * in pages of their own, pinned (provision_pages: failing to pin is a
+ * file of the ESP written again, every entry given stamp
+ * (provision_stamp_tree), a failed write's too.  Only the four blobs
+ * change: the bytes of keys.wrap and of the disk and home blobs, every
+ * root and home are as they were.  Refused, nothing is written.  The keys
+ * are in pages of their own, pinned (provision_pages: failing to pin is a
  * refusal).  Messages name a slot by letter, never a username.  0, or -1
  * said.
  */

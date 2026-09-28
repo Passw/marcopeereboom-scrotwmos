@@ -81,7 +81,8 @@
  *     A/B world at one version): A's boot blob is the release, B's A's old
  *     image, each config's files as they were and its boot field its new
  *     image's header digest, keys.wrap as it was, no .new left, every
- *     entry the update's one time; A's version and date again taken, an
+ *     entry the update's one time, every file born again (statx btime)
+ *     in name order; A's version and date again taken, an
  *     older release taken with --downgrade, and B going back (A and B
  *     named the other way round) too.  Refused, the ESP as it was
  *     (contents and modify times), both passwords wiped, no username said:
@@ -134,13 +135,16 @@
  *     shared: its mounts (the ESP, swmdata, the image) never reach that
  *     host (what it mapped is then closed, its ESP freed: cleanup, not a
  *     proof -- the stand-in's namespace ends with it);
+ *   - the install's ESP: each file born (vfat's creation time) in name
+ *     order, the install having written each again;
  *   - the install's ESP found by its FAT32 label, as mkfs.vfat wrote it
  *     (or, this host with an ESP of its own, named among those found);
  *   - swmtool upgrade: a passwords file of one line or three, or none
  *     and no terminal, refused before the ESP is mounted; then on the
  *     install's ESP (SWM_EFI, the hook, on a loop device): A the release,
  *     B A's old image, each paired, the stub and keys.wrap as they were,
- *     one time on every entry, the ESP no one's after; the release it
+ *     one time on every entry, every file born again in name order, the
+ *     ESP no one's after; the release it
  *     replaced, older, refused, and taken with --downgrade; off a loop
  *     device the hook is not honoured;
  *   - read-boot-log copies a log's regular files only: a link or a
@@ -1652,6 +1656,99 @@ up_swap(struct up_state *s)
 		s->cfglen[k] = t.cfglen[1 - k];
 	}
 	explicit_bzero(&t, sizeof(t));
+}
+
+/* The files an update test's ESP holds, at most. */
+#define UP_FILES	64
+
+/* Two names, as provision_stamp_tree sorts them. */
+static int
+name_sort(const struct dirent **a, const struct dirent **b)
+{
+	return (strcmp((*a)->d_name, (*b)->d_name));
+}
+
+/*
+ * The creation time (statx btime) of each regular file under top, walked
+ * as provision_stamp_tree walks: a directory's names in order, one
+ * entered where its name sorts.  Into bt from *n, at most max.  0, or -1
+ * (a file with no creation time, or more than max).
+ */
+static int
+btimes(const char *top, struct statx_timestamp *bt, size_t max, size_t *n)
+{
+	struct dirent	**nl;
+	struct statx	  sx;
+	char		  p[1024];
+	int		  k, i, rc = 0;
+
+	if ((k = scandir(top, &nl, NULL, name_sort)) < 0)
+		return (-1);
+	for (i = 0; i < k; i++) {
+		if (rc == 0 && strcmp(nl[i]->d_name, ".") != 0 &&
+		    strcmp(nl[i]->d_name, "..") != 0) {
+			(void)snprintf(p, sizeof(p), "%s/%s", top,
+			    nl[i]->d_name);
+			if (statx(AT_FDCWD, p, AT_SYMLINK_NOFOLLOW, STATX_TYPE |
+			    STATX_BTIME, &sx) != 0)
+				rc = -1;
+			else if (S_ISDIR(sx.stx_mode))
+				rc = btimes(p, bt, max, n);
+			else if ((sx.stx_mask & STATX_BTIME) == 0 || *n >= max)
+				rc = -1;
+			else
+				bt[(*n)++] = sx.stx_btime;
+		}
+		free(nl[i]);
+	}
+	free(nl);
+	return (rc);
+}
+
+/* Is a later than b? */
+static int
+bt_after(const struct statx_timestamp *a, const struct statx_timestamp *b)
+{
+	return (a->tv_sec > b->tv_sec || (a->tv_sec == b->tv_sec &&
+	    a->tv_nsec > b->tv_nsec));
+}
+
+/* Are n creation times in the walk's order: none before the one before? */
+static int
+bt_in_order(const struct statx_timestamp *bt, size_t n)
+{
+	size_t	k;
+
+	for (k = 1; k < n; k++)
+		if (bt_after(&bt[k - 1], &bt[k])) {
+			printf("\n    file %zu born before the one walked "
+			    "before it", k);
+			return (0);
+		}
+	return (1);
+}
+
+/*
+ * An ESP's files, their creation times was (n) before an update and is
+ * (m) after: one to one, each born again after it was, in the walk's
+ * order.  Said when not.
+ */
+static int
+reborn(const struct statx_timestamp *was, size_t n,
+    const struct statx_timestamp *is, size_t m)
+{
+	size_t	k;
+
+	if (n != m || n == 0) {
+		printf("\n    %zu files, then %zu", n, m);
+		return (0);
+	}
+	for (k = 0; k < n; k++)
+		if (!bt_after(&is[k], &was[k])) {
+			printf("\n    file %zu not born again", k);
+			return (0);
+		}
+	return (bt_in_order(is, m));
 }
 
 /* A device path: "/dev/" and a 255-byte name. */
@@ -3660,7 +3757,8 @@ main(int argc, char **argv)
 		char		 bn[KEYS_BLOB_NAME_LEN + 1], e[512], env[64];
 		struct keys_config cc;
 		uint8_t		 dg[KEYS_IMAGE_SHA_LEN], *keep;
-		size_t		 klen, k;
+		size_t		 klen, k, nb0, nb1;
+		struct statx_timestamp bt0[UP_FILES], bt1[UP_FILES];
 		pid_t		 pid;
 		int		 st;
 
@@ -3685,7 +3783,10 @@ main(int argc, char **argv)
 		TEST("upgrade: A boots the release, B A's old, each paired");
 		u.esp = "up1";
 		u.rel = "r6";
+		at("up1", e, sizeof(e));
+		nb0 = nb1 = 0;
 		ok = esp_at("up1", UP_VERSION, UP_DATE, 0, "") == 0 &&
+		    btimes(e, bt0, UP_FILES, &nb0) == 0 &&
 		    up_state_of("up1", &was) == 0 &&
 		    caught(up_run, &u, buf, sizeof(buf)) == 0 && u.wiped &&
 		    up_state_of("up1", &is) == 0 && up_done(&was, &is, "r6");
@@ -3702,6 +3803,17 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("a .new is left, or a time is not the update's");
+
+		/*
+		 * Every file born again, the ones not changed too, in name
+		 * order: no creation time says which were written.
+		 */
+		TEST("upgrade: every ESP file born again, in name order");
+		if (ok && btimes(e, bt1, UP_FILES, &nb1) == 0 &&
+		    reborn(bt0, nb0, bt1, nb1))
+			PASS();
+		else
+			FAILM("a creation time kept, or out of order");
 
 		/* Each refusal leaves the ESP as it was, times and all. */
 		u.esp = "up2";
@@ -4854,6 +4966,8 @@ main(int argc, char **argv)
 			    "marcob cherry12\n";
 			struct up_state		 uw, ui;
 			struct timespec		 ut;
+			struct statx_timestamp	 rb0[UP_FILES], rb1[UP_FILES];
+			size_t			 nr0, nr1;
 			char			 efi[600], pwu[600], rel8[600];
 			char			 espdev[80], *uv[8], *dv[10];
 			char			 relo[600];
@@ -4925,10 +5039,28 @@ main(int argc, char **argv)
 			else
 				FAILM("taken");
 
+			/*
+			 * The install wrote every ESP file again, in name
+			 * order, after the stub: vfat's creation times say
+			 * nothing of which world's blobs were made when.
+			 */
+			TEST("the install's ESP: each file born in name order");
+			nr0 = nr1 = 0;
+			ok = mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0 &&
+			    btimes(mnt, rb0, UP_FILES, &nr0) == 0 &&
+			    bt_in_order(rb0, nr0);
+			(void)umount(mnt);
+			if (ok)
+				PASS();
+			else
+				FAILM("no creation time, or out of order");
+
 			TEST("swmtool upgrade on the install's ESP: A new, B "
 			    "A's old");
 			ok = mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			ok = ok && up_state_of("esp", &uw) == 0;
+			nr0 = 0;
+			ok = ok && btimes(mnt, rb0, UP_FILES, &nr0) == 0;
 			(void)umount(mnt);
 			(void)setenv("SWM_EFI", efi, 1);
 			rc = run_log("lu", NULL, NULL, uv);
@@ -4953,6 +5085,9 @@ main(int argc, char **argv)
 			    (stub = slurp(p, &slen)) != NULL &&
 			    (got = slurp(img, &glen)) != NULL && slen == glen &&
 			    memcmp(stub, got, slen) == 0;
+			/* Every file born again, the stub and keys.wrap too. */
+			ok = ok && btimes(mnt, rb1, UP_FILES, &nr1) == 0 &&
+			    reborn(rb0, nr0, rb1, nr1);
 			free(stub);
 			free(got);
 			(void)umount(mnt);

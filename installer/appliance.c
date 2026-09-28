@@ -94,49 +94,6 @@ media_path(const char *dir, const char *name)
 	return (p);
 }
 
-uint8_t *
-appliance_read(int dirfd, const char *path, const char *what, size_t min,
-    size_t max, size_t *lenp)
-{
-	struct stat	 sb;
-	uint8_t		*buf = NULL;
-	ssize_t		 r;
-	size_t		 off = 0;
-	int		 fd;
-
-	if ((fd = openat(dirfd, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("%s", what);
-		return (NULL);
-	}
-	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-	    (size_t)sb.st_size < min || (size_t)sb.st_size > max) {
-		warnx("%s: not a regular file of %zu to %zu bytes", what, min,
-		    max);
-		goto fail;
-	}
-	if ((buf = malloc((size_t)sb.st_size + 1)) == NULL) {
-		warn("malloc");
-		goto fail;
-	}
-	while (off < (size_t)sb.st_size) {
-		if ((r = read(fd, buf + off, (size_t)sb.st_size - off)) <= 0) {
-			if (r < 0 && errno == EINTR)
-				continue;
-			warnx("%s: short read", what);
-			goto fail;
-		}
-		off += (size_t)r;
-	}
-	buf[off] = '\0';
-	(void)close(fd);
-	*lenp = off;
-	return (buf);
-fail:
-	free(buf);
-	(void)close(fd);
-	return (NULL);
-}
-
 char *
 appliance_keymap(const char *dir)
 {
@@ -146,7 +103,7 @@ appliance_keymap(const char *dir)
 
 	if ((path = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
 		return (NULL);
-	if ((km = appliance_read(AT_FDCWD, path, path, 1, APPLIANCE_KEYMAP_MAX,
+	if ((km = provision_read(AT_FDCWD, path, path, 1, APPLIANCE_KEYMAP_MAX,
 	    &len)) != NULL) {
 		if (km[len - 1] == '\n')
 			km[--len] = '\0';
@@ -205,7 +162,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 		goto out;
 	}
 	/* The image, signed: the stub's blob cap bounds what is read. */
-	if ((m->image = appliance_read(AT_FDCWD, impath, impath,
+	if ((m->image = provision_read(AT_FDCWD, impath, impath,
 	    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD,
 	    &m->imagelen)) == NULL)
 		goto out;
@@ -1019,7 +976,11 @@ appliance_laydown(void *arg)
 		if (fd >= 0)
 			(void)close(fd);
 	}
-	/* Then every file and directory on the ESP: the install's one time. */
+	/*
+	 * Then every file on the ESP written again, in name order, and every
+	 * file and directory given the install's one time: no creation time
+	 * groups one world's blobs.
+	 */
 	if (rc == 0) {
 		struct timespec	ts[2];
 

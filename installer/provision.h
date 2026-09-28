@@ -197,12 +197,27 @@ uint8_t	*provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
 int	provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 	    size_t len);
 /*
- * Every entry under dirfd, and below, given ts, then the directory itself
+ * The whole of the regular file path under dirfd (AT_FDCWD: a path), at
+ * least min and at most max bytes, never through a link, into a malloc'd
+ * buffer with a NUL after it, its length in *lenp.  The caller frees it.
+ * NULL on failure, said naming what.
+ */
+uint8_t	*provision_read(int dirfd, const char *path, const char *what,
+	    size_t min, size_t max, size_t *lenp);
+/*
+ * Every entry under dirfd, and below, in name order (a directory entered
+ * where its name sorts): each regular file written again with its own
+ * bytes (provision_replace_at), then given ts; then the directory itself
  * (last: its children's are set without touching its own; a FAT root has
  * no directory entry and keeps no time, and takes the call).  The ESP is
  * anyone's to read, and its times would say which world's files were
  * written when (all its files one time; the store gets
- * the same from provision).  Nothing there is a link.  0, or -1.
+ * the same from provision).  A creation time is one too: vfat keeps one,
+ * set when a file is made and by no call after, and a file renamed over
+ * another brings its own.  Each file born again in this one pass, in
+ * name order, none says which world's were written before.  An entry
+ * that fails is said and the rest still done: a failed update's ESP is
+ * given its one time all the same.  Nothing there is a link.  0, or -1.
  */
 int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
 /*

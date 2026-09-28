@@ -38,8 +38,9 @@
  * boot, B's config, A's boot, then A's config, the commit point: a crash
  * inside B's pair leaves A as it was; inside A's, A's pair does not match,
  * the stub refuses it, and B, A's old boot image, boots.  Then, the blobs
- * written whole or not, every file and directory on the ESP is given one
- * time again.
+ * written whole or not, every ESP file is written again, the decoy's too,
+ * and every file and directory given one time (provision_stamp_tree): no
+ * modify or creation time says which world changed.
  *
  * The ESP is the partition labelled ESP (the installer's), or --esp, in
  * a mount namespace of the command's own, at /efi (a rescue root carries
@@ -121,7 +122,7 @@ blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	(void)snprintf(what, sizeof(what), "slot %s's %s blob", slot_name[s],
 	    kind == KEYS_BLOB_BOOT ? "boot" : "config");
 	if (keys_blob_name(master, kind, user, b->name) != 0 ||
-	    (b->buf = appliance_read(espfd, b->name, what, KEYS_BLOB_OVERHEAD,
+	    (b->buf = provision_read(espfd, b->name, what, KEYS_BLOB_OVERHEAD,
 	    max, &b->len)) == NULL)
 		return (-1);
 	(void)mlock(b->buf, b->len);	/* best effort: it opens in place */
@@ -203,7 +204,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		warnx("upgrade: A and B are one username: two slots are two");
 		goto early;
 	}
-	if ((wrap = appliance_read(espfd, PROVISION_WRAP_NAME,
+	if ((wrap = provision_read(espfd, PROVISION_WRAP_NAME,
 	    PROVISION_WRAP_NAME, KEYS_WRAP_WIRE_LEN, KEYS_WRAP_WIRE_LEN,
 	    &wlen)) == NULL)
 		goto early;
@@ -327,8 +328,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	rc = 0;
 out:
 	/*
-	 * Every ESP file one time again, written whole or not: none says
-	 * which slot changed.
+	 * Every ESP file written again and one time again, the blobs written
+	 * whole or not: none says which world changed.
 	 */
 	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
 		warnx("upgrade: the ESP's times are not one");
@@ -467,7 +468,7 @@ release_read(const char *rel, size_t *len)
 
 	if (strncmp(rel, "https://", 8) != 0 &&
 	    strncmp(rel, "http://", 7) != 0)
-		return (appliance_read(AT_FDCWD, rel, "the release",
+		return (provision_read(AT_FDCWD, rel, "the release",
 		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
 		    KEYS_BLOB_OVERHEAD, len));
 	if ((fd = mkstemp(tmp)) < 0) {
@@ -482,7 +483,7 @@ release_read(const char *rel, size_t *len)
 		    "--max-filesize", max, "-o", tmp, rel, NULL };
 
 		img = run_tool("fetch the release", av, NULL) != 0 ? NULL :
-		    appliance_read(AT_FDCWD, tmp, "the release",
+		    provision_read(AT_FDCWD, tmp, "the release",
 		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
 		    KEYS_BLOB_OVERHEAD, len);
 	}

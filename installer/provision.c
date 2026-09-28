@@ -73,6 +73,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -263,11 +264,54 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 	return (0);
 }
 
+uint8_t *
+provision_read(int dirfd, const char *path, const char *what, size_t min,
+    size_t max, size_t *lenp)
+{
+	struct stat	 sb;
+	uint8_t		*buf = NULL;
+	ssize_t		 r;
+	size_t		 off = 0;
+	int		 fd;
+
+	if ((fd = openat(dirfd, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", what);
+		return (NULL);
+	}
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    (size_t)sb.st_size < min || (size_t)sb.st_size > max) {
+		warnx("%s: not a regular file of %zu to %zu bytes", what, min,
+		    max);
+		goto fail;
+	}
+	if ((buf = malloc((size_t)sb.st_size + 1)) == NULL) {
+		warn("malloc");
+		goto fail;
+	}
+	while (off < (size_t)sb.st_size) {
+		if ((r = read(fd, buf + off, (size_t)sb.st_size - off)) <= 0) {
+			if (r < 0 && errno == EINTR)
+				continue;
+			warnx("%s: short read", what);
+			goto fail;
+		}
+		off += (size_t)r;
+	}
+	buf[off] = '\0';
+	(void)close(fd);
+	*lenp = off;
+	return (buf);
+fail:
+	free(buf);
+	(void)close(fd);
+	return (NULL);
+}
+
 int
 provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
     size_t len)
 {
-	char	tmp[KEYS_BLOB_NAME_LEN + sizeof(PROVISION_NEW_SUFFIX)];
+	char	tmp[NAME_MAX + 1];
 	uint8_t	chunk[65536];
 	size_t	off, n;
 	ssize_t	r;
@@ -275,7 +319,7 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 
 	if (snprintf(tmp, sizeof(tmp), "%s" PROVISION_NEW_SUFFIX, name) >=
 	    (int)sizeof(tmp)) {
-		warnx("a blob's name is too long");
+		warnx("a name is too long");
 		return (-1);
 	}
 	/* One a crash left is stale: gone first. */
@@ -402,11 +446,22 @@ provision_now(struct timespec *ts)
 	return (0);
 }
 
+/* Two names, for qsort. */
+static int
+name_cmp(const void *a, const void *b)
+{
+	return (strcmp(*(char *const *)a, *(char *const *)b));
+}
+
 int
 provision_stamp_tree(int dirfd, const struct timespec ts[2])
 {
 	DIR		*d;
 	struct dirent	*de;
+	struct stat	 sb;
+	char		**names = NULL, **nn;
+	uint8_t		*buf;
+	size_t		 n = 0, i, len;
 	int		 fd, rc = 0;
 
 	if ((fd = dup(dirfd)) < 0 || (d = fdopendir(fd)) == NULL) {
@@ -415,27 +470,66 @@ provision_stamp_tree(int dirfd, const struct timespec ts[2])
 			(void)close(fd);
 		return (-1);
 	}
-	while (rc == 0 && (de = readdir(d)) != NULL) {
+	/* Its names first: a file written again changes the directory. */
+	while ((de = readdir(d)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 ||
 		    strcmp(de->d_name, "..") == 0)
 			continue;
-		if (de->d_type == DT_DIR) {
-			if ((fd = openat(dirfd, de->d_name, O_RDONLY |
-			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-				warn("stamp %s", de->d_name);
+		if ((nn = reallocarray(names, n + 1, sizeof(*names))) == NULL) {
+			warn("stamp the ESP");
+			rc = -1;
+			break;
+		}
+		names = nn;
+		if ((names[n] = strdup(de->d_name)) == NULL) {
+			warn("stamp the ESP");
+			rc = -1;
+			break;
+		}
+		n++;
+	}
+	(void)closedir(d);
+	if (n > 1)
+		qsort(names, n, sizeof(*names), name_cmp);
+	/* Each one that can be done is, the rest said: a failed update's. */
+	for (i = 0; i < n; i++) {
+		if (fstatat(dirfd, names[i], &sb, AT_SYMLINK_NOFOLLOW) != 0) {
+			/* A stale temp file an earlier name's write removed. */
+			if (errno != ENOENT) {
+				warn("stamp %s", names[i]);
 				rc = -1;
-				break;
 			}
-			rc = provision_stamp_tree(fd, ts);
-			(void)close(fd);
-		} else if (utimensat(dirfd, de->d_name, ts,
-		    AT_SYMLINK_NOFOLLOW) != 0) {
-			warn("stamp %s", de->d_name);
+			continue;
+		}
+		if (S_ISDIR(sb.st_mode)) {
+			if ((fd = openat(dirfd, names[i], O_RDONLY |
+			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+			    provision_stamp_tree(fd, ts) != 0)
+				rc = -1;
+			if (fd < 0)
+				warn("stamp %s", names[i]);
+			else
+				(void)close(fd);
+			continue;
+		}
+		/* Written again, its own bytes: born in this pass. */
+		if (S_ISREG(sb.st_mode)) {
+			if ((buf = provision_read(dirfd, names[i], names[i], 0,
+			    KEYS_BOOT_BLOB_MAX, &len)) == NULL ||
+			    provision_replace_at(dirfd, names[i], buf,
+			    len) != 0)
+				rc = -1;
+			free(buf);
+		}
+		if (utimensat(dirfd, names[i], ts, AT_SYMLINK_NOFOLLOW) != 0) {
+			warn("stamp %s", names[i]);
 			rc = -1;
 		}
 	}
-	(void)closedir(d);
-	if (rc == 0 && futimens(dirfd, ts) != 0) {
+	for (i = 0; i < n; i++)
+		free(names[i]);
+	free(names);
+	if (futimens(dirfd, ts) != 0) {
 		warn("stamp a directory of the ESP");
 		rc = -1;
 	}
