@@ -1010,7 +1010,7 @@ swmtool-test:
 swmtool-nokey:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet swmtool-test $(B)/test_session_ns
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns
 	@echo "=== Running the net device on a real tap, which must run ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet
 	@echo ""
