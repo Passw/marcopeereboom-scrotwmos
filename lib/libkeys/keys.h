@@ -592,9 +592,9 @@ int	keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
  * signing keys the appliance uses are made with this: the RELEASE key (signs
  * dom0 kernels; stashed offline) and the INSTALLER key (signs installer
  * kernels).  The ENDORSED CONFIG key, once designed to sign dom0.conf, is
- * unused: a world's dom0.conf is its sealed config blob, covered by the
- * world master only (open-questions.html, "sealed, not signed"), and its
- * private half in rescue was dropped.
+ * retired (open-questions.html): a world's dom0.conf is its
+ * sealed config blob, covered by the world master only ("sealed, not
+ * signed"), and its private half in rescue was dropped.
  *
  * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the roles
  * are kept apart by the keys alone, one key per purpose (the signify way)
