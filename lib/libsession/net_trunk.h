@@ -81,6 +81,8 @@ struct net_trunk {
 	int		at_cap;		/* the last wait was the longest */
 	int		cap_said;	/* BACKOFF said; until a reset */
 	int		lived;		/* READY this start: it may reset */
+	int		link_sent;	/* the carrier this start was sent;
+					 * -1 none */
 };
 
 /* No trunk, an empty book, no wait. */
@@ -154,6 +156,38 @@ int	net_trunk_chan_owed(struct net_trunk *t, const int *ports);
  * waits -- a trunk that takes them slowly is not stalled.
  */
 int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t now);
+
+/*
+ * The uplink's carrier for a ready trunk, up as net_uplink_running
+ * reads it: 1 up; 0, or -1 for a link gone, down.  A LINK when this
+ * start was not sent it yet, or was sent the other.  Not before READY:
+ * the net VM has booted, so its VMM serves both devices.  0 when sent,
+ * when there is nothing to send, or when it waits for room (the next
+ * tick sends it); -1 when the send failed otherwise: kill the trunk.
+ */
+int	net_trunk_link(struct net_trunk *t, int up);
+
+/*
+ * The monitor's line for the uplink's carrier: state the last reading
+ * (net_uplink_running's 1, 0 or -1; NET_TRUNK_CARRIER_NONE before the
+ * first), changes the changes since.  A change is said at once, then at
+ * most one line in NET_TRUNK_CARRIER_MS, which says the state then: a
+ * flapping cable writes a line a minute, not a line a flap.
+ */
+#define NET_TRUNK_CARRIER_NONE	(-2)
+#define NET_TRUNK_CARRIER_MS	60000
+struct net_trunk_carrier {
+	int		state;
+	unsigned int	changes;
+	int		owed;		/* a change not said yet */
+	uint64_t	quiet_ms;	/* no line before */
+};
+
+/* NONE, no change, nothing owed. */
+void	net_trunk_carrier_init(struct net_trunk_carrier *c);
+
+/* The reading r at now: 1 when a line is due, which says c's state. */
+int	net_trunk_carrier(struct net_trunk_carrier *c, int r, uint64_t now);
 
 /*
  * The port for tag is released: a DEL if the trunk was sent its ADD.  0

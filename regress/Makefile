@@ -317,7 +317,7 @@ $(B)/test_vballoon: test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c .
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vballoon.c ../vmm/virtio_balloon.c ../vmm/virtqueue.c
 
 $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c ../vmm/virtqueue.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
 $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vfs_fuse.c ../vmm/fuse_srv.c

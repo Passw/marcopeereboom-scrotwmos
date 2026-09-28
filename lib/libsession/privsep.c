@@ -208,6 +208,7 @@ static uid_t			monitor_trunk_owner;	/* the operator */
 static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
 static int			monitor_uplink = -1;	/* net_uplink.h */
+static struct net_trunk_carrier	monitor_carrier;	/* its line */
 
 /*
  * dom0's clock (net_time.h): the rules' state, and swmdata's
@@ -2483,6 +2484,34 @@ monitor_uplink_take(void)
 	return (monitor_uplink > 0 ? monitor_uplink : 0);
 }
 
+/*
+ * The uplink's carrier to the trunk, on the tick: the trunk the
+ * monitor holds an uplink for got it at its start (monitor_uplink_take).
+ * A link gone is down.  A line a change, at most one a minute
+ * (net_trunk_carrier).
+ */
+static void
+monitor_link(void)
+{
+	int	r;
+
+	if (monitor_uplink <= 0)
+		return;
+	r = net_uplink_running(monitor_uplink);
+	if (net_trunk_carrier(&monitor_carrier, r,
+	    (uint64_t)monitor_now_ms())) {
+		if (monitor_carrier.state == -1)
+			warnx("monitor: uplink %s is gone; only a monitor "
+			    "restart takes it again", privsep_uplink);
+		else
+			warnx("monitor: uplink %s carrier %s (%u changes)",
+			    privsep_uplink, monitor_carrier.state == 1 ?
+			    "up" : "down", monitor_carrier.changes);
+	}
+	if (net_trunk_link(&monitor_trunk, r) != 0)
+		monitor_trunk_kill("could not be sent its uplink's carrier");
+}
+
 /* Kill the trunk by its pid; it is sent nothing until the reap. */
 static void
 monitor_trunk_kill(const char *why)
@@ -2807,6 +2836,7 @@ monitor_trunk_tick(void)
 	if (net_trunk_chan_owed(&monitor_trunk, ports) != 0)
 		monitor_trunk_kill("could not be sent its ports on the sync "
 		    "channel");
+	monitor_link();
 	due = startable ? net_trunk_due_ms(&monitor_trunk, live, now) :
 	    NET_TRUNK_NOT_DUE;
 	return (due < 1000 ? (int)due : 1000);
@@ -2885,6 +2915,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	monitor_trunk.chan = chan_fd;
 	monitor_trunk_find();
 	monitor_uplink_open();
+	net_trunk_carrier_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
 	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
 	monitor_stderr_sock = fstat(STDERR_FILENO, &st) == 0 &&

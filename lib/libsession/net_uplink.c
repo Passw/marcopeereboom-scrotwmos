@@ -162,15 +162,38 @@ net_uplink_allowed(const struct net_uplink_from *f, char *why, size_t len)
 	return (0);
 }
 
-int
-net_uplink_bound(int fd)
+/* The link the packet socket fd is bound to: its index, or 0 for none. */
+static int
+bound_index(int fd)
 {
 	struct sockaddr_ll	sll;
 	socklen_t		len = sizeof(sll);
 
 	memset(&sll, 0, sizeof(sll));
-	return (getsockname(fd, (struct sockaddr *)&sll, &len) == 0 &&
-	    sll.sll_family == AF_PACKET && sll.sll_ifindex > 0);
+	if (getsockname(fd, (struct sockaddr *)&sll, &len) != 0 ||
+	    sll.sll_family != AF_PACKET || sll.sll_ifindex <= 0)
+		return (0);
+	return (sll.sll_ifindex);
+}
+
+int
+net_uplink_bound(int fd)
+{
+	return (bound_index(fd) > 0);
+}
+
+int
+net_uplink_running(int fd)
+{
+	struct ifreq	ifr;
+
+	memset(&ifr, 0, sizeof(ifr));
+	if ((ifr.ifr_ifindex = bound_index(fd)) == 0)
+		return (-1);
+	if (ioctl(fd, SIOCGIFNAME, &ifr) != 0 ||
+	    ioctl(fd, SIOCGIFFLAGS, &ifr) != 0)
+		return (-1);
+	return ((ifr.ifr_flags & IFF_RUNNING) != 0);
 }
 
 /* ------------------------------------------------------------------ */

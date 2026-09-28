@@ -107,7 +107,9 @@ port(int *ports, uint32_t tag)
 static int
 take(struct net_switch *sw, int t, uint32_t *tag)
 {
-	return (net_switch_ctl(sw, t, T0, tag) == 0 ? 0 : errno);
+	int	link;
+
+	return (net_switch_ctl(sw, t, T0, &link, tag) == 0 ? 0 : errno);
 }
 
 static void
@@ -844,12 +846,131 @@ test_nobufs(void)
 		if (net_trunk_chan_owed(&tr, ports) != 0 || tr.chan_sent != 0 ||
 		    !net_trunk_chan_wants_write(&tr))
 			exit(2);
+		if (net_trunk_link(&tr, 1) != 0 || tr.link_sent != -1)
+			exit(4);
 		(void)cl;
 		exit(0);	/* exit: a coverage build writes its counts */
 	}
 	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0,
-	    "nobufs: ENOBUFS waits for room on both sockets, nothing sent");
+	    "nobufs: ENOBUFS waits for room on both sockets, nothing sent, "
+	    "the carrier too");
+}
+
+/* The carrier of the one LINK the trunk's end t holds; -2 for none. */
+static int
+took_link(struct net_switch *sw, int t)
+{
+	uint32_t	tag;
+	int		link;
+
+	if (net_switch_ctl(sw, t, T0, &link, &tag) != 0 || link == -1)
+		return (-2);
+	return (link);
+}
+
+/*
+ * The uplink's carrier: nothing before READY; then one LINK a
+ * start and a change; none to a killed trunk; a full socket waits for
+ * the next tick; a trunk gone: -1, kill.
+ */
+static void
+test_link(void)
+{
+	struct net_trunk	tr;
+	struct net_switch	sw;
+	int			m, t, ch, c, i, sz = 1, want = 0;
+
+	net_trunk_init(&tr);
+	tr.ready = 1;
+	CHECK(net_trunk_link(&tr, 1) == 0 && tr.link_sent == -1,
+	    "link: no trunk: nothing sent");
+	chan_trunk(&tr, &m, &t, &ch, &c);
+	net_switch_init(&sw);
+	CHECK(tr.link_sent == -1 && net_trunk_link(&tr, 1) == 0 &&
+	    took_link(&sw, t) == -2, "link: before READY: nothing sent");
+	(void)got(&tr, MON_SYNC_READY, 1, 0);
+	CHECK(net_trunk_link(&tr, 1) == 0 && took_link(&sw, t) == 1 &&
+	    tr.link_sent == 1, "link: READY: the carrier sent, up");
+	CHECK(net_trunk_link(&tr, 1) == 0 && took_link(&sw, t) == -2,
+	    "link: no change: nothing sent");
+	CHECK(net_trunk_link(&tr, 0) == 0 && took_link(&sw, t) == 0 &&
+	    net_trunk_link(&tr, 1) == 0 && took_link(&sw, t) == 1,
+	    "link: each change sent once");
+	CHECK(net_trunk_link(&tr, -1) == 0 && took_link(&sw, t) == 0,
+	    "link: a link gone (-1) is down");
+
+	net_trunk_killed(&tr);
+	(void)net_trunk_reaped(&tr, 100, 0, T0);
+	(void)close(t);
+	pair(&m, &t);
+	net_trunk_started(&tr, 101, m, T0);
+	(void)got(&tr, MON_SYNC_READY, tr.gen, 0);
+	CHECK(net_trunk_link(&tr, 0) == 0 && took_link(&sw, t) == 0,
+	    "link: a new start is sent its carrier again, the same");
+	net_trunk_killed(&tr);
+	tr.ready = 1;		/* the guard on its own */
+	CHECK(net_trunk_link(&tr, 1) == 0 && took_link(&sw, t) == -2,
+	    "link: killed: nothing sent");
+	tr.ready = 0;
+
+	(void)net_trunk_reaped(&tr, 101, 0, T0);
+	(void)close(t);
+	pair(&m, &t);
+	net_trunk_started(&tr, 102, m, T0);
+	(void)got(&tr, MON_SYNC_READY, tr.gen, 0);
+	(void)setsockopt(m, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+	for (i = 0; i < 100000; i++) {
+		want = tr.link_sent != 1;
+		if (net_trunk_link(&tr, want) != 0 || tr.link_sent != want)
+			break;
+	}
+	CHECK(i < 100000 && tr.link_sent != want &&
+	    net_trunk_link(&tr, want) == 0,
+	    "link: a full socket: 0, and the change waits");
+	while (took_link(&sw, t) != -2)
+		continue;
+	CHECK(net_trunk_link(&tr, want) == 0 && tr.link_sent == want &&
+	    took_link(&sw, t) == want, "link: with room, the change goes");
+	(void)close(t);
+	CHECK(net_trunk_link(&tr, !want) == -1,
+	    "link: the trunk's end gone: -1, kill");
+	net_switch_close(&sw);
+	(void)net_trunk_reaped(&tr, 102, 0, T0);
+	(void)close(ch);
+	(void)close(c);
+}
+
+/*
+ * The monitor's line for the uplink's carrier: the first reading said at
+ * once; a change said at once past the quiet; flaps inside it counted, and
+ * one line at its end with the state then; no change, no line.
+ */
+static void
+test_carrier(void)
+{
+	struct net_trunk_carrier	c;
+	uint64_t			q = T0 + NET_TRUNK_CARRIER_MS;
+
+	net_trunk_carrier_init(&c);
+	CHECK(c.state == NET_TRUNK_CARRIER_NONE && c.changes == 0,
+	    "carrier: init: no reading, no change");
+	CHECK(net_trunk_carrier(&c, 1, T0) == 1 && c.state == 1 &&
+	    c.changes == 0, "carrier: the first reading: said, no change");
+	CHECK(net_trunk_carrier(&c, 1, T0 + 1000) == 0,
+	    "carrier: the same reading: nothing said");
+	CHECK(net_trunk_carrier(&c, 0, T0 + 2000) == 0 &&
+	    net_trunk_carrier(&c, 1, T0 + 3000) == 0 &&
+	    net_trunk_carrier(&c, 0, q - 1) == 0 && c.changes == 3,
+	    "carrier: flaps inside the quiet: counted, not said");
+	CHECK(net_trunk_carrier(&c, 0, q) == 1 && c.state == 0 &&
+	    c.changes == 3,
+	    "carrier: the quiet's end: one line, the state then");
+	CHECK(net_trunk_carrier(&c, 0, q + 2 * NET_TRUNK_CARRIER_MS) == 0,
+	    "carrier: no change since: nothing said");
+	CHECK(net_trunk_carrier(&c, -1, q + 2 * NET_TRUNK_CARRIER_MS) == 1 &&
+	    c.state == -1 && c.changes == 4,
+	    "carrier: a change past the quiet: said at once, a link gone too");
 }
 
 /*
@@ -918,6 +1039,8 @@ main(void)
 	test_chan_recs();
 	test_chan_full();
 	test_nobufs();
+	test_link();
+	test_carrier();
 	test_guards();
 	fprintf(stderr, "%d/%d passed, %d skipped\n", tests - failures, tests,
 	    skips);

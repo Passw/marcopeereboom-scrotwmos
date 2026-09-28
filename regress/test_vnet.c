@@ -411,16 +411,23 @@ negotiate(uint32_t feat_lo, uint32_t feat_hi)
 	    VIRTIO_S_FEATURES_OK);
 }
 
-/* The probe: both queues at the sane layout, DRIVER_OK. */
+/* After the features: both queues at the sane layout, DRIVER_OK. */
 static void
-driver_up(void)
+queues_live(void)
 {
 	int	i;
 
-	negotiate(VNET_F_MAC, VF_VERSION_1);
 	for (i = 0; i < VNET_NQUEUES; i++)
 		(void)queue_setup(i, QNUM, Q_DESC(i), Q_AVAIL(i), Q_USED(i));
 	reg_write(R_STATUS, STATUS_LIVE);
+}
+
+/* The probe: MAC taken, then the queues. */
+static void
+driver_up(void)
+{
+	negotiate(VNET_F_MAC, VF_VERSION_1);
+	queues_live();
 }
 
 /* --- the host peer (the far side of the tap) ----------------------------- */
@@ -2033,6 +2040,8 @@ drv_swap(struct drv_state *s)
 #define UPL_MTU_SMALL	1000			/* a frame past it: EMSGSIZE */
 
 static const uint8_t	upl_mac[6] = { 0x52, 0x54, 0x00, 0xab, 0xcd, 0xef };
+/* A MAC of the plan's (02:00), which the uplink refuses. */
+static const uint8_t	plan_mac[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x05 };
 
 /* A frame to the uplink's MAC, len bytes, seed after the header. */
 static void
@@ -2150,6 +2159,42 @@ upl_flap_child(int ps, int rd, int wr)
 	_exit(0);
 }
 
+/*
+ * The uplink's link in a user and network namespace of its own: a tap
+ * named UPL_NAME with mac, IPv6 off, up; *tap its descriptor, *ctl an
+ * AF_INET socket for its ioctls, *ifr its name.  TAP_SKIP when the box
+ * gives no namespace or tun.
+ */
+static int
+upl_tap(int *tap, int *ctl, struct ifreq *ifr, const uint8_t *mac)
+{
+	int	v6;
+
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+		return (TAP_SKIP);
+	if ((*tap = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0)
+		return (TAP_SKIP);
+	memset(ifr, 0, sizeof(*ifr));
+	ifr->ifr_flags = IFF_TAP | IFF_NO_PI;
+	(void)snprintf(ifr->ifr_name, sizeof(ifr->ifr_name), "%s", UPL_NAME);
+	if (ioctl(*tap, TUNSETIFF, ifr) != 0)
+		return (TAP_SKIP);
+	v6 = open("/proc/sys/net/ipv6/conf/" UPL_NAME "/disable_ipv6",
+	    O_WRONLY | O_CLOEXEC);
+	if (v6 >= 0) {
+		if (write(v6, "1", 1) != 1)
+			return (TAP_SKIP);
+		(void)close(v6);
+	}
+	if ((*ctl = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
+		err(1, "uplink: socket");
+	ifr->ifr_hwaddr.sa_family = 1;		/* ARPHRD_ETHER */
+	memcpy(ifr->ifr_hwaddr.sa_data, mac, 6);
+	if (ioctl(*ctl, SIOCSIFHWADDR, ifr) != 0 || upl_updown(*ctl, 1) != 0)
+		err(1, "uplink: the link");
+	return (0);
+}
+
 static int
 real_uplink(void)
 {
@@ -2159,33 +2204,13 @@ real_uplink(void)
 	uint8_t			mac[6];
 	uint16_t		slot;
 	pid_t			pid;
-	int			tap, ctl, ps, sv[2], pr[2], pg[2], st, i, v6;
+	int			tap, ctl, ps, sv[2], pr[2], pg[2], st, i;
 	char			c;
 
 	failures = 0;
 	(void)alarm(TAP_WATCHDOG_S);
-	if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+	if (upl_tap(&tap, &ctl, &ifr, plan_mac) != 0)
 		return (TAP_SKIP);
-	if ((tap = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0)
-		return (TAP_SKIP);
-	memset(&ifr, 0, sizeof(ifr));
-	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
-	(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", UPL_NAME);
-	if (ioctl(tap, TUNSETIFF, &ifr) != 0)
-		return (TAP_SKIP);
-	v6 = open("/proc/sys/net/ipv6/conf/" UPL_NAME "/disable_ipv6",
-	    O_WRONLY | O_CLOEXEC);
-	if (v6 >= 0) {
-		if (write(v6, "1", 1) != 1)
-			return (TAP_SKIP);
-		(void)close(v6);
-	}
-	if ((ctl = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
-		err(1, "uplink: socket");
-	ifr.ifr_hwaddr.sa_family = 1;		/* ARPHRD_ETHER */
-	memcpy(ifr.ifr_hwaddr.sa_data, "\x02\x00\x00\x00\x00\x05", 6);
-	if (ioctl(ctl, SIOCSIFHWADDR, &ifr) != 0 || upl_updown(ctl, 1) != 0)
-		err(1, "uplink: the link");
 
 	/* Refused: not a packet socket, not SOCK_RAW, bound to nothing, a
 	 * link with a MAC of the plan's. */
@@ -2403,10 +2428,44 @@ real_uplink(void)
 	return (failures != 0);
 }
 
+/*
+ * An uplink leg, leg, in a child of its own: its namespace and devices
+ * die with it.  what names it in the SKIP and the rows.
+ */
+static void
+upl_leg(int (*leg)(void), const char *what)
+{
+	const char	*strict = getenv("FAIL_ON_SKIP");
+	pid_t		 pid;
+	int		 status = 0;
+	char		 msg[128];
+
+	(void)fflush(stderr);
+	pid = fork();
+	if (pid < 0)
+		err(1, "fork");
+	if (pid == 0)
+		exit(leg());
+	(void)alarm(TAP_WATCHDOG_S + 10);
+	if (waitpid(pid, &status, 0) != pid)
+		err(1, "waitpid");
+	(void)alarm(WATCHDOG_S);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
+		fprintf(stderr, "SKIP: the %s leg: no user and network "
+		    "namespace, or no tun here\n", what);
+		(void)snprintf(msg, sizeof(msg), "%s: the %s leg ran "
+		    "(FAIL_ON_SKIP=1)", what, what);
+		CHECK(strict == NULL || strcmp(strict, "1") != 0, msg);
+		return;
+	}
+	(void)snprintf(msg, sizeof(msg), "%s: every case on the %s leg "
+	    "passed", what, what);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, msg);
+}
+
 static void
 test_real_uplink(void)
 {
-	const char	*strict = getenv("FAIL_ON_SKIP");
 	static const struct {
 		uint8_t		mac[6];
 		int		ok;
@@ -2418,33 +2477,14 @@ test_real_uplink(void)
 		{ { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }, 0 },
 		{ { 0x02, 0x01, 0x00, 0x00, 0x00, 0x01 }, 1 },
 	};
-	pid_t		 pid;
 	size_t		 i;
-	int		 status = 0, ok = 1;
+	int		 ok = 1;
 
 	for (i = 0; i < sizeof(macs) / sizeof(macs[0]); i++)
 		ok &= (vnet_uplink_mac_ok(macs[i].mac) == 0) == macs[i].ok;
 	CHECK(ok, "uplink: a NIC's MAC taken; zero, multicast, a plan's and "
 	    "the trunk's refused");
-	(void)fflush(stderr);
-	pid = fork();
-	if (pid < 0)
-		err(1, "fork");
-	if (pid == 0)
-		exit(real_uplink());
-	(void)alarm(TAP_WATCHDOG_S + 10);
-	if (waitpid(pid, &status, 0) != pid)
-		err(1, "waitpid");
-	(void)alarm(WATCHDOG_S);
-	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
-		fprintf(stderr, "SKIP: the uplink leg: no user and network "
-		    "namespace, or no tun here\n");
-		CHECK(strict == NULL || strcmp(strict, "1") != 0,
-		    "uplink: the uplink leg ran (FAIL_ON_SKIP=1)");
-		return;
-	}
-	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "uplink: every case on the uplink passed");
+	upl_leg(real_uplink, "uplink");
 }
 
 /* --- cases: the trunk (-T) ------------------------------------------------ */
@@ -2979,6 +3019,156 @@ test_mac_plan(void)
 	    "none the trunk's");
 }
 
+/*
+ * The uplink's line as the VMM drives it (vq_irq, wrapped at the link):
+ * how often raised, and its level now.  Written on the device's thread.
+ */
+static int	upl_raised, upl_level;
+
+void	__real_vq_irq(struct vm *, int, int);
+void	__wrap_vq_irq(struct vm *, int, int);
+
+void
+__wrap_vq_irq(struct vm *v, int irq, int level)
+{
+	if (irq == VUPL_IRQ) {
+		if (level)
+			(void)__atomic_add_fetch(&upl_raised, 1,
+			    __ATOMIC_SEQ_CST);
+		__atomic_store_n(&upl_level, level, __ATOMIC_SEQ_CST);
+	}
+	__real_vq_irq(v, irq, level);
+}
+
+static int
+upl_line(int *level)
+{
+	*level = __atomic_load_n(&upl_level, __ATOMIC_SEQ_CST);
+	return (__atomic_load_n(&upl_raised, __ATOMIC_SEQ_CST));
+}
+
+/* The uplink's config interrupt within ms. */
+static int
+wait_config(int ms)
+{
+	int	i;
+
+	for (i = 0; i < ms; i++) {
+		if ((reg_read(R_INT_STATUS) & INT_CONFIG) != 0)
+			return (1);
+		(void)poll(NULL, 0, 1);
+	}
+	return (0);
+}
+
+/* The uplink's status, config bytes 6 and 7, little-endian. */
+static uint16_t
+link_status(void)
+{
+	uint8_t	d[8];
+
+	memset(d, 0, sizeof(d));
+	(void)vnet_mmio(&vm, dev_base + R_CONFIG + VNET_CFG_STATUS, 2, d, 0);
+	return ((uint16_t)(d[0] | d[1] << 8));
+}
+
+/*
+ * The uplink's carrier: device 0 the trunk, the uplink on a tap
+ * of its own; the monitor's LINK is the uplink's status, and a change a
+ * config interrupt and the next generation.
+ */
+static int
+real_link(void)
+{
+	struct drv_state	other;
+	struct ifreq		ifr;
+	uint8_t			d[8];
+	int			tap, ctl, ps, lv;
+
+	failures = 0;
+	(void)alarm(TAP_WATCHDOG_S);
+	if (upl_tap(&tap, &ctl, &ifr, upl_mac) != 0)
+		return (TAP_SKIP);
+	trunk_start();
+	driver_up();
+	reg_write(R_DEV_FEAT_SEL, 0);
+	CHECK(reg_read(R_DEV_FEAT) == VNET_F_MAC,
+	    "link: the trunk offers no STATUS");
+	negotiate(VNET_F_MAC | VNET_F_STATUS, VF_VERSION_1);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	    "link: the trunk refuses STATUS");
+	driver_up();
+
+	memset(&other, 0, sizeof(other));
+	other.base = VUPL_MMIO_BASE;
+	other.q_off = 2;
+	drv_swap(&other);
+	ps = upl_socket(SOCK_RAW, 1);
+	if (vnet_uplink(&vm, ps) != 0)
+		errx(1, "link: vnet_uplink");
+	reg_write(R_DEV_FEAT_SEL, 0);
+	CHECK(reg_read(R_DEV_FEAT) == (VNET_F_MAC | VNET_F_STATUS),
+	    "link: the uplink offers MAC and STATUS");
+	negotiate(VNET_F_MAC | VNET_F_STATUS, VF_VERSION_1);
+	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	    "link: the uplink takes STATUS");
+	queues_live();
+	CHECK(!wait_config(200) && link_status() == VNET_S_LINK_UP &&
+	    reg_read(R_CONFIG_GEN) == 0 && upl_line(&lv) == 0,
+	    "link: up at the start, generation 0, no interrupt");
+
+	ctl_send(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0, -1);
+	CHECK(wait_config(WAIT_MS) && link_status() == 0 &&
+	    reg_read(R_CONFIG_GEN) == 1 && upl_line(&lv) == 1 && lv == 1,
+	    "link: LINK down is status 0, the line raised once, generation 1");
+	reg_write(R_INT_ACK, INT_CONFIG);
+	CHECK((reg_read(R_INT_STATUS) & INT_CONFIG) == 0 &&
+	    upl_line(&lv) == 1 && lv == 0,
+	    "link: the ack clears the config interrupt, the line down");
+	ctl_send(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0, -1);
+	CHECK(!wait_config(200) && link_status() == 0 &&
+	    reg_read(R_CONFIG_GEN) == 1 && upl_line(&lv) == 1,
+	    "link: LINK down again is no change: no interrupt, generation 1");
+	ctl_send(NET_SWITCH_CTL_LINK_UP, 0, 0, 0, -1);
+	CHECK(wait_config(WAIT_MS) && link_status() == VNET_S_LINK_UP &&
+	    reg_read(R_CONFIG_GEN) == 2 && upl_line(&lv) == 2 && lv == 1,
+	    "link: LINK up is generation 2, the line raised again");
+	memset(d, 0, sizeof(d));
+	(void)vnet_mmio(&vm, dev_base + R_CONFIG + VNET_CFG_STATUS, 2, d, 1);
+	CHECK(link_status() == VNET_S_LINK_UP && reg_read(R_CONFIG_GEN) == 2 &&
+	    vmm_halt == 0, "link: a guest's write to the status changes "
+	    "nothing");
+	/* Down, not the start's up, so a reset back to up shows. */
+	reg_write(R_INT_ACK, INT_CONFIG);
+	ctl_send(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0, -1);
+	CHECK(wait_config(WAIT_MS) && link_status() == 0 &&
+	    reg_read(R_CONFIG_GEN) == 3 && upl_line(&lv) == 3 && lv == 1,
+	    "link: LINK down again after up is generation 3");
+	reg_write(R_STATUS, 0);
+	CHECK(upl_line(&lv) == 3 && lv == 0 &&
+	    (reg_read(R_INT_STATUS) & INT_CONFIG) == 0,
+	    "link: a driver's reset lowers the line");
+	negotiate(VNET_F_MAC | VNET_F_STATUS, VF_VERSION_1);
+	queues_live();
+	CHECK(link_status() == 0 && reg_read(R_CONFIG_GEN) == 3,
+	    "link: the carrier and its generation outlive the reset");
+
+	drv_swap(&other);
+	CHECK(reg_read(R_STATUS) == STATUS_LIVE && link_status() == 0 &&
+	    (reg_read(R_INT_STATUS) & INT_CONFIG) == 0,
+	    "link: the trunk's config and interrupt untouched");
+	(void)close(ps);
+	(void)close(ctl);
+	(void)close(tap);
+	return (failures != 0);
+}
+
+static void
+test_real_link(void)
+{
+	upl_leg(real_link, "link");
+}
+
 int
 main(void)
 {
@@ -3048,6 +3238,7 @@ main(void)
 	test_hostile_idx();
 	test_real_tap();
 	test_real_uplink();
+	test_real_link();
 
 	CHECK(halts > 0 && vmm_halt != 0, "halt: the recorder saw the halts");
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);

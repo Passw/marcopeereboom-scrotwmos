@@ -68,6 +68,7 @@
 #define VIRTIO_S_FEATURES_OK	8
 #define VIRTIO_S_NEEDS_RESET	0x40
 #define INT_VRING		0x1	/* used-buffer notification */
+#define INT_CONFIG		0x2	/* the device's config changed */
 #define AVAIL_F_NO_INTERRUPT	1	/* driver: skip the used irq */
 
 /* Split virtqueue descriptor (spec 2.7.5). */
@@ -160,10 +161,11 @@ struct virtio_blk_req {
 /*
  * virtio-net device class (spec 5.1): queue 0 is receive, queue 1 is
  * transmit.  We offer one feature of our own, MAC (the config mac[6] is
- * valid), plus the VERSION_1 high-word bit -- no checksum offload, no
- * GSO, no control queue, no mergeable rx buffers.  Under VERSION_1 every
- * packet on both queues is prefixed by a 12-byte virtio_net_hdr; with no
- * offloads its only live field is num_buffers, which is 1.
+ * valid; the uplink a second, STATUS, below), plus the VERSION_1
+ * high-word bit -- no checksum offload, no GSO, no control queue, no
+ * mergeable rx buffers.  Under VERSION_1 every packet on both queues is
+ * prefixed by a 12-byte virtio_net_hdr; with no offloads its only live
+ * field is num_buffers, which is 1.
  */
 #define VNET_F_MAC		(1U << 5)	/* config mac[6] is valid */
 #define VNET_RXQ		0		/* receiveq, host to guest */
@@ -173,6 +175,14 @@ struct virtio_blk_req {
 #define VNET_HDR_NUM_BUFFERS	10		/* u16 num_buffers, in the hdr */
 #define VNET_CFG_MAC		0		/* u8 mac[6], from R_CONFIG */
 #define VNET_CFG_MAC_LEN	6
+/*
+ * The uplink alone offers STATUS: the config's u16 status after
+ * mac[6], its one live bit LINK_UP -- the uplink's carrier, which the
+ * monitor sends; a change raises a config interrupt.
+ */
+#define VNET_F_STATUS		(1U << 16)	/* config status is valid */
+#define VNET_CFG_STATUS		6		/* u16 status, little-endian */
+#define VNET_S_LINK_UP		1
 
 /*
  * Split ring layout (spec 2.7.6, 2.7.8) as byte offsets from each

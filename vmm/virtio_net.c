@@ -29,7 +29,8 @@
  * VM has a second device, its uplink (vnet_uplink): a raw packet socket
  * on a link the monitor moved into a netns of its own.  We shuttle
  * opaque Ethernet frames across each.  The device offers one
- * feature of its own, MAC, plus the VERSION_1 high-word bit: no checksum
+ * feature of its own, MAC -- and the uplink a second, STATUS, its
+ * carrier -- plus the VERSION_1 high-word bit: no checksum
  * offload, no GSO, no mergeable rx buffers, no control queue.  Under
  * VERSION_1 every frame on both queues is prefixed by a 12-byte
  * virtio_net_hdr whose only live field is num_buffers, which is 1 -- one
@@ -196,7 +197,9 @@ vnet_mac_plan(uint32_t addr, int trunk, uint8_t *mac)
 /*
  * One device: device 0 is every guest's, a tap, a port or the trunk;
  * device 1 is the net VM's uplink.  Each has its own window, line, io
- * thread and mutex, and shares nothing with the other.
+ * thread and mutex.  One thing crosses: device 0's thread, taking the
+ * monitor's LINK, stores device 1's link_want and writes its wake pipe
+ * (ctl_take) -- so vnet_stop joins device 0 before it closes device 1's.
  */
 struct vnet {
 	struct vm		*vm;
@@ -225,6 +228,15 @@ struct vnet {
 	int			kind;		/* VNET_TAP, _TRUNK, _UPLINK */
 	struct net_switch	sw;		/* the trunk's ports */
 	uint8_t			 mac[VNET_CFG_MAC_LEN];
+	/*
+	 * The uplink's carrier: link its status byte, 0 or
+	 * VNET_S_LINK_UP; the config generation cfg_gen; and link_want
+	 * what device 0's thread took from the monitor, -1 for none,
+	 * applied on this device's thread.
+	 */
+	uint8_t			 link;
+	uint32_t		 cfg_gen;
+	int			 link_want;
 };
 
 static struct vnet vnets[2] = {
@@ -247,6 +259,32 @@ static struct vnet vnets[2] = {
 		.wake = { -1, -1 },
 	},
 };
+
+/* The features a device offers in word 0: the MAC; the uplink's STATUS. */
+static uint32_t
+vnet_feat(const struct vnet *d)
+{
+	return (VNET_F_MAC | (d->kind == VNET_UPLINK ? VNET_F_STATUS : 0));
+}
+
+/*
+ * The uplink's carrier as device 0's thread took it (link_want), on the
+ * uplink's own thread under its mutex: a change is its status, the next
+ * config generation and a config interrupt.
+ */
+static void
+link_apply(struct vm *vm, struct vnet *d)
+{
+	int	w;
+
+	if ((w = __atomic_exchange_n(&d->link_want, -1, __ATOMIC_SEQ_CST)) ==
+	    -1 || w == d->link)
+		return;
+	d->link = w;
+	d->cfg_gen++;
+	d->isr |= INT_CONFIG;
+	vq_irq(vm, d->irq, 1);
+}
 
 /* The used-buffer interrupt: note it in the isr, then raise the line. */
 static void
@@ -586,8 +624,9 @@ tx_drain(struct vm *vm, struct vnet *d)
  * Device reset: status 0 from the driver, or power-on.  Everything the
  * driver negotiated is forgotten, and a parked tx frame goes with the
  * ring that held it -- a reset is a full teardown, and a stale frame
- * across it is meaningless (the guest's stack will retransmit).  Mutex
- * held.
+ * across it is meaningless (the guest's stack will retransmit).  The
+ * line goes down with the isr; the uplink's carrier and its config
+ * generation are the device's, and stay.  Mutex held.
  */
 static void
 vnet_reset(struct vnet *d)
@@ -597,6 +636,8 @@ vnet_reset(struct vnet *d)
 	memset(d->drv_feat, 0, sizeof(d->drv_feat));
 	d->status = 0;
 	d->isr = 0;
+	if (d->vm != NULL)
+		vq_irq(d->vm, d->irq, 0);
 	d->dev_feat_sel = 0;
 	d->drv_feat_sel = 0;
 	d->queue_sel = 0;
@@ -606,9 +647,10 @@ vnet_reset(struct vnet *d)
 /*
  * Driver status writes.  FEATURES_OK is granted only when the driver
  * accepted VERSION_1 -- non-negotiable for a v2 device -- and nothing
- * outside what we offered: MAC may be taken or left, no other bit may
- * be set.  NEEDS_RESET is the device's bit, never the driver's to set,
- * and once we set it, it outlives every write but zero.
+ * outside what we offered (vnet_feat): MAC, and on the uplink STATUS,
+ * may be taken or left, no other bit may be set.  NEEDS_RESET is the
+ * device's bit, never the driver's to set, and once we set it, it
+ * outlives every write but zero.
  */
 static void
 status_write(struct vnet *d, uint32_t v)
@@ -620,7 +662,7 @@ status_write(struct vnet *d, uint32_t v)
 	v &= ~VIRTIO_S_NEEDS_RESET;
 	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
 	    (d->drv_feat[1] != VF_VERSION_1 ||
-	    (d->drv_feat[0] & ~VNET_F_MAC) != 0))
+	    (d->drv_feat[0] & ~vnet_feat(d)) != 0))
 		v &= ~VIRTIO_S_FEATURES_OK;
 	d->status = v | (d->status & VIRTIO_S_NEEDS_RESET);
 }
@@ -662,7 +704,7 @@ mmio_read(struct vnet *d, uint64_t off)
 		return (VNET_VENDOR);
 	case R_DEV_FEAT:
 		if (d->dev_feat_sel == 0)
-			return (VNET_F_MAC);
+			return (vnet_feat(d));
 		return (d->dev_feat_sel == 1 ? VF_VERSION_1 : 0);
 	case R_QUEUE_NUM_MAX:
 		return (q != NULL ? VNET_QUEUE_MAX : 0);
@@ -673,6 +715,7 @@ mmio_read(struct vnet *d, uint64_t off)
 	case R_STATUS:
 		return (d->status);
 	case R_CONFIG_GEN:
+		return (d->cfg_gen);
 	default:
 		return (0);
 	}
@@ -734,8 +777,9 @@ mmio_write(struct vm *vm, struct vnet *d, uint64_t off, uint32_t v)
 /*
  * Config space (offsets from R_CONFIG), read at natural width: the
  * driver reads mac[6] a byte at a time.  It is read-only -- the guest
- * does not set its own MAC here -- so writes vanish.  Bytes past the
- * MAC read as zero; a read wider than the field returns what overlaps
+ * does not set its own MAC here -- so writes vanish.  The uplink's
+ * status is the u16 at 6, its high byte zero; other bytes past the MAC
+ * read as zero; a read wider than the field returns what overlaps
  * it and zero beyond, never a byte from outside the image.
  */
 static void
@@ -749,9 +793,11 @@ cfg_access(struct vnet *d, uint64_t c, uint32_t len, uint8_t *data,
 		return;
 	memset(data, 0, len);
 	for (i = 0; i < len; i++) {
-		off = c + i;		/* mac[6] is the whole config, at offset 0 */
+		off = c + i;
 		if (off < VNET_CFG_MAC_LEN)
 			data[i] = d->mac[off];
+		else if (d->kind == VNET_UPLINK && off == VNET_CFG_STATUS)
+			data[i] = d->link;
 	}
 }
 
@@ -811,20 +857,29 @@ io_drain_wake(struct vnet *d)
 
 /*
  * One record on the trunk's control socket, from the monitor
- * (net_switch_ctl): a port added or deleted.  A port the switch refuses
- * is logged, as there is no reply.  The monitor gone ends the link, and
- * tap_gone halts the trunk as a peer's hang-up; a record the two
- * binaries disagree on, or any other failure, halts it as a failure, so
- * the monitor, which learns the trunk's end from its pid, can tell a
- * broken release from its own close.  Mutex held.
+ * (net_switch_ctl): a port added or deleted, or the uplink's carrier.
+ * A port the switch refuses is logged, as there is no reply.  The
+ * monitor gone ends the link, and tap_gone halts the trunk as a peer's
+ * hang-up; a record the two binaries disagree on, or any other failure,
+ * halts it as a failure, so the monitor, which learns the trunk's end
+ * from its pid, can tell a broken release from its own close.  Mutex
+ * held.
  */
 static void
 ctl_take(struct vm *vm, struct vnet *d)
 {
 	uint32_t	tag;
+	int		link;
 
-	if (net_switch_ctl(&d->sw, d->tap_fd, now_ns(), &tag) == 0)
+	if (net_switch_ctl(&d->sw, d->tap_fd, now_ns(), &link, &tag) == 0) {
+		/* The uplink's carrier: to its own thread, which applies it. */
+		if (link != -1 && vnets[1].enabled) {
+			__atomic_store_n(&vnets[1].link_want,
+			    link ? VNET_S_LINK_UP : 0, __ATOMIC_SEQ_CST);
+			io_wake(&vnets[1]);
+		}
 		return;
+	}
 	switch (errno) {
 	case EAGAIN:
 		return;
@@ -928,6 +983,8 @@ io_thread(void *arg)
 			pthread_mutex_unlock(&d->mtx);
 			continue;	/* tap_fd is -1 now: the next pass ends */
 		}
+		if (d->kind == VNET_UPLINK)
+			link_apply(vm, d);
 		pfd[1].fd = d->tap_fd;
 		pfd[1].events = 0;
 		/* Armed, an rx notify need not wake us: POLLIN is set. */
@@ -1118,6 +1175,9 @@ vnet_uplink(struct vm *vm, int fd)
 	}
 	memcpy(d->mac, sll.sll_addr, VNET_CFG_MAC_LEN);
 	d->kind = VNET_UPLINK;
+	/* Up before the probe, which reads it: the monitor says otherwise. */
+	d->link = VNET_S_LINK_UP;
+	d->link_want = -1;
 	return (dev_start(vm, d, fd));
 }
 
@@ -1142,6 +1202,7 @@ vnet_stop(void)
 	struct vnet	*d;
 	size_t		 i;
 
+	/* In order: device 0's thread writes device 1's wake pipe. */
 	for (i = 0; i < sizeof(vnets) / sizeof(vnets[0]); i++) {
 		d = &vnets[i];
 		if (!d->enabled)

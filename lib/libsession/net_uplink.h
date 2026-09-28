@@ -89,6 +89,14 @@ int	net_uplink_allowed(const struct net_uplink_from *f, char *why,
 int	net_uplink_bound(int fd);
 
 /*
+ * The carrier of the link the uplink's socket is bound to: its
+ * IFF_RUNNING, asked through the socket itself, so in the uplink's netns
+ * (SIOCGIFNAME for its index, then SIOCGIFFLAGS).  1 or 0; -1 when the
+ * socket is bound to no link, or the link is gone.
+ */
+int	net_uplink_running(int fd);
+
+/*
  * Check ifname (net_uplink_check), then make the uplink, in a child of
  * the caller, which must be root in dom0's netns: the child opens a
  * netlink socket, closes every other descriptor but its answer's, enters

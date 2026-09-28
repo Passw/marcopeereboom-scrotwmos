@@ -200,6 +200,19 @@ if_up(const char *name)
 	return (rc);
 }
 
+/* A link set down.  0 or -1. */
+static int
+if_down(const char *name)
+{
+	struct ifreq	ifr;
+
+	net_ifr(&ifr, name);
+	if (if_ioctl(SIOCGIFFLAGS, &ifr) != 0)
+		return (-1);
+	ifr.ifr_flags &= ~IFF_UP;
+	return (if_ioctl(SIOCSIFFLAGS, &ifr));
+}
+
 /* A tap or a tun, held open by the test.  The fd, or -1. */
 static int
 tun_add(const char *name, short flags)
@@ -562,6 +575,54 @@ test_bound(void)
 	(void)close(fd);
 }
 
+/* Wait up to 5 s for the uplink's carrier to read want; what it read. */
+static int
+running_wait(int fd, int want)
+{
+	int	i, r = -2;
+
+	for (i = 0; i < 100 && (r = net_uplink_running(fd)) != want; i++)
+		(void)poll(NULL, 0, 50);
+	return (r);
+}
+
+/*
+ * The uplink's carrier, read through its socket in its netns: a
+ * veth's is its peer's, up, then down, then up; a socket bound to no
+ * link, or not a packet socket, and a link gone read -1.
+ */
+static void
+test_running(void)
+{
+	int	fd, s;
+	char	why[160];
+
+	if (link_add("upc0", "veth", "upc1") != 0 ||
+	    (fd = net_uplink_open("upc0", why, sizeof(why))) == -1) {
+		CHECK(0, "running: an uplink to watch");
+		return;
+	}
+	CHECK(if_up("upc1") == 0 && running_wait(fd, 1) == 1,
+	    "running: its peer up: carrier");
+	CHECK(if_down("upc1") == 0 && running_wait(fd, 0) == 0,
+	    "running: its peer down: no carrier");
+	CHECK(if_up("upc1") == 0 && running_wait(fd, 1) == 1,
+	    "running: its peer up again: carrier");
+	s = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, 0);
+	CHECK(s != -1 && net_uplink_running(s) == -1,
+	    "running: a packet socket bound to no link: -1");
+	if (s != -1)
+		(void)close(s);
+	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	CHECK(s != -1 && net_uplink_running(s) == -1,
+	    "running: not a packet socket: -1");
+	if (s != -1)
+		(void)close(s);
+	CHECK(link_del("upc1") == 0 && running_wait(fd, -1) == -1,
+	    "running: its link gone: -1");
+	(void)close(fd);
+}
+
 /*
  * Whether the monitor may take the uplink (net_uplink_allowed), a table,
  * in the test's first namespaces: /tmp as the host has it, the config a
@@ -697,6 +758,7 @@ main(void)
 		test_check();
 		test_open();
 		test_bound();
+		test_running();
 	}
 	fprintf(stderr, "--- %d/%d passed, %d skipped ---\n",
 	    tests - failures, tests, skips);

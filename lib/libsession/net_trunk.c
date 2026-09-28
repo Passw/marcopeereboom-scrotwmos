@@ -84,6 +84,7 @@ net_trunk_init(struct net_trunk *t)
 	t->pid = -1;
 	t->ctl = -1;
 	t->chan = -1;
+	t->link_sent = -1;
 }
 
 uint64_t
@@ -124,6 +125,7 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->gen++;
 	t->ready = 0;
 	t->lived = 0;
+	t->link_sent = -1;
 	t->ready_by = now + NET_TRUNK_RELAY_MS;
 	t->sent = 0;
 	t->chan_sent = 0;
@@ -243,6 +245,45 @@ net_trunk_del(struct net_trunk *t, uint32_t tag)
 	r.op = NET_SWITCH_CTL_DEL;
 	r.tag = tag;
 	return (net_switch_ctl_send(t->ctl, &r, -1));
+}
+
+int
+net_trunk_link(struct net_trunk *t, int up)
+{
+	struct net_switch_ctl	r;
+
+	up = up == 1;
+	if (t->pid == -1 || t->killed || !t->ready || up == t->link_sent)
+		return (0);
+	memset(&r, 0, sizeof(r));
+	r.op = up ? NET_SWITCH_CTL_LINK_UP : NET_SWITCH_CTL_LINK_DOWN;
+	if (net_switch_ctl_send(t->ctl, &r, -1) != 0)
+		return (errno == EAGAIN || errno == ENOBUFS ? 0 : -1);
+	t->link_sent = up;
+	return (0);
+}
+
+void
+net_trunk_carrier_init(struct net_trunk_carrier *c)
+{
+	memset(c, 0, sizeof(*c));
+	c->state = NET_TRUNK_CARRIER_NONE;
+}
+
+int
+net_trunk_carrier(struct net_trunk_carrier *c, int r, uint64_t now)
+{
+	if (r != c->state) {
+		if (c->state != NET_TRUNK_CARRIER_NONE)
+			c->changes++;
+		c->state = r;
+		c->owed = 1;
+	}
+	if (!c->owed || now < c->quiet_ms)
+		return (0);
+	c->owed = 0;
+	c->quiet_ms = now + NET_TRUNK_CARRIER_MS;
+	return (1);
 }
 
 int
