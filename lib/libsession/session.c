@@ -26,6 +26,7 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_ntp.h"
 #include "lib/libdigest/sha256.h"
 
 #include <arpa/inet.h>
@@ -2245,10 +2246,18 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * At most twenty-six: the program, the bus, a kernel and an initramfs
  * each with its digest (-k -K -i -I), a disk (-b), a share dirfd and its
  * group (-s -g), a NIC and its ip= (-n -N), a VM's RAM (-m), a VM's user
- * (-u), and the NULL end.  The trunk's uplink (-L) and its clients'
- * resolver (-D) come only where -s, -g, -N and -u never do.
+ * (-u), and the NULL end.  The trunk's uplink (-L), its clients'
+ * resolver (-D) and its time servers (-P), six, come only where -s, -g,
+ * -N and -u, eight, never do.  The trunk's text, each number at its
+ * longest: six descriptors (-f -k -i -b -T -L), 12 bytes each with the
+ * NUL; the resolver, 16; four time servers, 64; its RAM (-m), 21 -- 173
+ * bytes.  Past the buffer, the argv fails, never truncates.
  */
 _Static_assert(SESSION_ARGV_MAX >= 26, "the bus argv fits");
+_Static_assert(SESSION_ARGBUF_MAX >= 6 * 12 + INET_ADDRSTRLEN +
+    NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
+_Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
+    NET_DHCP_NTP_MAX * sizeof(uint32_t), "net_ntp holds the lease's most");
 
 int
 session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
@@ -2328,6 +2337,16 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			(void)inet_ntop(AF_INET, &in, a, sizeof(a));
 			if ((argv[ac++] = argfmt(buf, len, &off, "%s", a)) ==
 			    NULL)
+				return (-1);
+		}
+		/* Its time servers, the operator's (net_ntp, 3d-3). */
+		if (cfg->net_ntp_n > 0) {
+			char	l[NET_DHCP_NTP_MAX * INET_ADDRSTRLEN];
+
+			argv[ac++] = (char *)"-P";
+			if (net_ntp_list(cfg->net_ntp, cfg->net_ntp_n, l,
+			    sizeof(l)) != 0 || (argv[ac++] = argfmt(buf, len,
+			    &off, "%s", l)) == NULL)
 				return (-1);
 		}
 	}

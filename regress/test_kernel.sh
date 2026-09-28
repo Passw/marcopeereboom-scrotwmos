@@ -90,10 +90,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and sixty-four over swm-vmm; the qemu boot leg (hello plus
+# verifier) and sixty-eight over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) needs qemu; the qemu wire leg (three) only stands
 # in where swm-vmm cannot run.
-PLAN=$((71 + (1 - VMM_OK) * 3))
+PLAN=$((75 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -279,7 +279,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 59
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 63
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -414,6 +414,20 @@ else
 		else
 			tail -2 "$WORK/vmm-D.log" | sed 's/^/    /'
 			fail "swm-vmm refused -D ${_d%%:*} for the wrong reason"
+		fi
+	done
+	# The net VM's time servers (-P, 3d-3): a list, and only beside -L.
+	for _d in "9.9.9:not 1 to 4" "1.1.1.1,,2.2.2.2:not 1 to 4" \
+	    "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5:not 1 to 4" \
+	    "9.9.9.9:-P needs -L"; do
+		if timeout 30 "$VMM" -T 9 -P "${_d%%:*}" -d "$OUT" -t 1 \
+		    9< /dev/null < /dev/null > "$WORK/vmm-P.log" 2>&1; then
+			fail "swm-vmm accepted -P ${_d%%:*}"
+		elif grep -q -- "${_d#*:}" "$WORK/vmm-P.log"; then
+			pass "swm-vmm refuses -P ${_d%%:*}: ${_d#*:}"
+		else
+			tail -2 "$WORK/vmm-P.log" | sed 's/^/    /'
+			fail "swm-vmm refused -P ${_d%%:*} for the wrong reason"
 		fi
 	done
 	# A bus the trunk takes is one that takes no descriptor: a

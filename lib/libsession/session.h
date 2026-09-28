@@ -245,7 +245,7 @@ session_image_path_valid(const char *path)
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
 #define SESSION_ARGV_MAX	26
-#define SESSION_ARGBUF_MAX	128
+#define SESSION_ARGBUF_MAX	192
 /* Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
  * and the trunk's uplink. */
 #define SESSION_KEEP_MAX	7
@@ -383,6 +383,10 @@ struct session_config {
 						 * monitor's copy; 0 none */
 	uint32_t		 net_dns;	/* trunk: its clients' resolver
 						 * (-D), host order; 0 none */
+	uint32_t		 net_ntp[4];	/* trunk: its time servers (-P),
+						 * host order; NET_DHCP_NTP_MAX
+						 */
+	int			 net_ntp_n;	/* how many; 0 none */
 	char			 net_ip[80];	/* a VM NIC: kernel ip= value */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */

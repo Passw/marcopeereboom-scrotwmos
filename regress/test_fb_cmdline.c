@@ -280,6 +280,41 @@ main(void)
 		    "an empty, short, tailed, big, padded or repeated one: -1");
 	}
 
+	/* The net VM's time servers the operator named. */
+	{
+		uint32_t	a[NET_NTP_MAX];
+		const char	*p;
+
+		check(net_ntp_cmdline("console=ttyS0 swm_net=trunk", a) == 0 &&
+		    net_ntp_cmdline("noswm_ntp=9.9.9.9", a) == 0 &&
+		    net_ntp_cmdline(NULL, a) == 0,
+		    "no swm_ntp token: none named");
+		check(net_ntp_cmdline("quiet swm_ntp=192.0.2.1 x", a) == 1 &&
+		    a[0] == 0xC0000201U &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4\n",
+		    a) == 4 && a[0] == 0x01010101U && a[3] == 0x04040404U,
+		    "one and four: taken, host order, in order, to the token's "
+		    "end");
+		check(net_ntp_cmdline("swm_ntp=", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=,", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1,", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1,,2.2.2.2", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1, 2.2.2.2", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1,1.1.1.1", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=0.0.0.0", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1x", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,"
+		    "5.5.5.5", a) == -1 &&
+		    net_ntp_cmdline("swm_ntp=1.1.1.1 swm_ntp=2.2.2.2", a) == -1,
+		    "an empty, tailed, gapped, spaced, repeated, zero, tailed, "
+		    "five-long or twice-given list: -1");
+		p = "1.1.1.1,2.2.2.2";
+		check(net_ntp_quads(&p, a) == 2 && *p == '\0' &&
+		    (p = "3.3.3.3 x", net_ntp_quads(&p, a)) == 1 && *p == ' ',
+		    "the list alone, as the VMM's -P reads it: past it, at its "
+		    "end");
+	}
+
 	/* A client's resolver: the dns0 of its ip=. */
 	check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
 	    "off:100.64.0.9 quiet") == 0x64400009U &&

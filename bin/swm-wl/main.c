@@ -43,6 +43,7 @@
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
+#include "lib/libsession/net_ntp.h"
 #include "lib/libsession/privsep.h"
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
@@ -9050,6 +9051,28 @@ net_dns_early(const struct stat *upst)
 	}
 }
 
+/*
+ * net_ntp, early, for the monitor (privsep.h, net_ntp_conf), as net_dns:
+ * read only beside a net_uplink, from the file read for it (upst).
+ */
+static void
+net_ntp_early(const struct stat *upst)
+{
+	struct stat	st;
+	char		v[NET_DHCP_NTP_MAX * INET_ADDRSTRLEN];
+	int		found;
+
+	found = conf_early(conf_file, "net_ntp", v, sizeof(v), &st);
+	if (found == 1 && privsep_uplink[0] == '\0')
+		warnx("%s: net_ntp without a net_uplink: none taken",
+		    conf_file);
+	if (net_ntp_conf(found, v, &st, privsep_uplink[0] != '\0', upst,
+	    privsep_ntp.a, &privsep_ntp.n) == -1) {
+		privsep_ntp.n = 0;
+		privsep_ntp.bad = 1;
+	}
+}
+
 void
 config_fatal(const char *fmt, ...)
 {
@@ -9513,11 +9536,13 @@ main(int argc, char **argv)
 		privsep_uplink_ino = upst.st_ino;
 	}
 	/*
-	 * Its clients' resolver (net_dns): beside a net_uplink alone,
-	 * from that same file as it was read; anything but one address the
-	 * monitor refuses (privsep.h).
+	 * Its clients' resolver (net_dns, 3c) and the net VM's time servers
+	 * (net_ntp): beside a net_uplink alone, from that same file as it
+	 * was read; anything but what each takes the monitor refuses
+	 * (privsep.h).
 	 */
 	net_dns_early(&upst);
+	net_ntp_early(&upst);
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.

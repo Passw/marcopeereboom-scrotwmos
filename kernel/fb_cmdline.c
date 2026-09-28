@@ -301,6 +301,39 @@ net_dns_cmdline(const char *line, uint32_t *a)
 	return (1);
 }
 
+int
+net_ntp_quads(const char **pp, uint32_t *a)
+{
+	const char	*p = *pp;
+	int		 i, n = 0;
+
+	do {
+		if (n == NET_NTP_MAX || cmdline_quad(&p, &a[n]) != 0 ||
+		    a[n] == 0)
+			return (-1);
+		for (i = 0; i < n; i++)
+			if (a[i] == a[n])
+				return (-1);
+		n++;
+	} while (*p++ == ',');
+	*pp = p - 1;
+	return (n);
+}
+
+int
+net_ntp_cmdline(const char *line, uint32_t *a)
+{
+	const char	*p;
+	int		 n;
+
+	if (line == NULL || (p = cmdline_token(line, NET_NTP_KEY)) == NULL)
+		return (0);
+	if ((n = net_ntp_quads(&p, a)) == -1 || !cmdline_end(p) ||
+	    cmdline_token(p, NET_NTP_KEY) != NULL)
+		return (-1);
+	return (n);
+}
+
 uint32_t
 ip_dns0_cmdline(const char *line)
 {

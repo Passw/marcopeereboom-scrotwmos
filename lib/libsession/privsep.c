@@ -176,6 +176,9 @@ ino_t				privsep_uplink_ino;
 uint32_t			privsep_dns;
 int				privsep_dns_bad;
 
+/* net_ntp in the config; see privsep.h. */
+struct privsep_ntp		privsep_ntp;
+
 /*
  * The dom0's DHCP engine (monitor_dhcp_tick).  File scope: reap_sessions
  * reaps the engine too, and says how it ended.
@@ -2177,6 +2180,13 @@ monitor_uplink_open(void)
 		monitor_trunk_off = 1;
 		return;
 	}
+	/* The net VM's time servers, the same way (net_ntp_conf). */
+	if (privsep_ntp.bad) {
+		warnx("monitor: net_ntp: not a list of time servers the net "
+		    "VM may ask; no net trunk");
+		monitor_trunk_off = 1;
+		return;
+	}
 	if ((monitor_uplink = net_uplink_open(privsep_uplink, why,
 	    sizeof(why))) == -1)
 		warnx("monitor: no uplink: %s", why);
@@ -2477,8 +2487,12 @@ monitor_trunk_tick(void)
 			session_vm_files_close(&cfg);
 		} else {
 			cfg.net_uplink = monitor_uplink_take();
-			if (cfg.net_uplink > 0)
+			if (cfg.net_uplink > 0) {
 				cfg.net_dns = privsep_dns;
+				memcpy(cfg.net_ntp, privsep_ntp.a,
+				    sizeof(cfg.net_ntp));
+				cfg.net_ntp_n = privsep_ntp.n;
+			}
 			pid = monitor_launch(&cfg);
 			ctl = cfg.net_port;	/* the monitor's control end */
 			cfg.net_port = 0;

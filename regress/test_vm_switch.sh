@@ -30,7 +30,9 @@
 # resolver: a client's is its gateway, and the net VM sends it on to
 # the config's net_dns, over the lease's dead one, a resolver on the
 # LAN's side, which answers; a client whose resolv.conf is
-# systemd-resolved's link has the gateway's file made where it points.  A released
+# systemd-resolved's link has the gateway's file made where it points.
+# The time: the net VM's ntpd asks the config's net_ntp, never the
+# lease's server, and dom0 hears the step it took.  A released
 # port's DEL goes to the agent, which has PID 1 flush the tag's conntrack
 # and whose DROPPED frees the slot.  The trunk killed, the monitor starts
 # another and the plan is replayed; stopped, the relay's deadline kills
@@ -93,7 +95,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=52
+PLAN=54
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -150,12 +152,17 @@ BULK=""
 DNSD="$ROOT/build/regress/dns_serve"
 RESOLVER=10.9.0.54
 DNSS=""
-# The net VM's time: the lease names 10.9.0.123 (dhcp_serve's option
-# 42), where ntp_serve keeps a clock 181 s ahead -- past the 128 ms the
-# net VM's ntpd steps for, and far past any OFFSET dom0 takes.
+# The net VM's time: the config's net_ntp names 10.9.0.124, where
+# ntp_serve keeps a clock 181 s ahead -- past the 128 ms the net VM's
+# ntpd steps for, and far past any OFFSET dom0 takes.  The lease names
+# 10.9.0.123 (dhcp_serve's option 42), where another keeps one 3600 s
+# ahead: net_ntp must win, and the step's size says which did.
+# The lease's alone has only its unit rows (test_net_dns).
 NTPD="$ROOT/build/regress/ntp_serve"
 NTPS=10.9.0.123
 NTPP=""
+NTPC=10.9.0.124
+NTPCP=""
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmsw.XXXXXX")
 mkdir -p "$ROOT/build/regress"
@@ -188,6 +195,7 @@ cleanup() {
 	[ -n "$BULK" ] && sudo -n kill "$BULK" 2>/dev/null
 	[ -n "$DNSS" ] && sudo -n kill "$DNSS" 2>/dev/null
 	[ -n "$NTPP" ] && sudo -n kill "$NTPP" 2>/dev/null
+	[ -n "$NTPCP" ] && sudo -n kill "$NTPCP" 2>/dev/null
 	sudo -n ip netns del "$UNS" 2>/dev/null
 	sudo -n ip link del "$UPL" 2>/dev/null
 	sudo -n umount "$WORK/sw2vol" 2>/dev/null
@@ -257,6 +265,7 @@ uplink_wire() {
 	    sudo -n ip -n "$UNS" addr add "$NET/32" dev lo &&
 	    sudo -n ip -n "$UNS" addr add "$RESOLVER/32" dev lo &&
 	    sudo -n ip -n "$UNS" addr add "$NTPS/32" dev lo &&
+	    sudo -n ip -n "$UNS" addr add "$NTPC/32" dev lo &&
 	    sudo -n ip netns exec "$UNS" ethtool -K "$UPS" tx off tso off \
 	    gso off > /dev/null &&
 	    ! ip -o link show "$UPL" | grep -q "[<,]UP[,>]" &&
@@ -308,9 +317,12 @@ BULK=$!
 sudo -n ip netns exec "$UNS" "$DNSD" "$RESOLVER" "$NET" 3600 \
     > "$WORK/dns.log" 2>&1 &
 DNSS=$!
-sudo -n ip netns exec "$UNS" "$NTPD" "$NTPS" 181 3600 \
+sudo -n ip netns exec "$UNS" "$NTPD" "$NTPS" 3600 7200 \
     > "$WORK/ntp.log" 2>&1 &
 NTPP=$!
+sudo -n ip netns exec "$UNS" "$NTPD" "$NTPC" 181 7200 \
+    > "$WORK/ntpc.log" 2>&1 &
+NTPCP=$!
 
 # The second switch client's resolv.conf made systemd-resolved's link,
 # which dangles until its PID 1 makes the gateway's file where it points
@@ -410,6 +422,7 @@ PROBE0_BODY=$(subst "$PROBE0_BODY")
 	printf 'bind[dnsprobe]\t\t= MOD+Shift+d\n'
 	printf 'net_uplink\t\t= %s\n' "$UPL"
 	printf 'net_dns\t\t\t= %s\n' "$RESOLVER"
+	printf 'net_ntp\t\t\t= %s\n' "$NTPC"
 } > "$CONF"
 # The monitor takes net_uplink only from a file no group or other can
 # write (net_uplink_allowed); under umask 002 this one would be.
@@ -939,8 +952,9 @@ else
 	fail "the uplink's socket is held by another, or the trunk has none"
 fi
 
-# The net VM's time: PID 1 runs swm-ntp on the lease's server; its
-# ntpd steps the net VM 181 s at its first answer, and the STEP it sends
+# The net VM's time: PID 1 runs swm-ntp on net_ntp's server, the
+# monitor having put it on the net VM's command line, never the
+# lease's; its ntpd steps the net VM 181 s at its first answer, and the STEP it sends
 # -- the net VM's clock minus dom0's, on /dev/ptp0 -- crosses to the
 # monitor, which, a dev run, takes it and applies none.  dom0 never
 # moves, so each OFFSET after is 181 s: past its budget, taken clamped
@@ -948,13 +962,16 @@ fi
 # each made of eight replies -- six 5 s apart, then 30 s (upstream's
 # intervals) -- so some five minutes after the step; the row waits
 # eight.
-if wait_count "net: ntp: swm-ntp on $NTPS" 300 0 &&
-    grep -q "^ntp_serve: .* answered\$" "$WORK/ntp.log"; then
-	pass "the net VM's ntpd asks the lease's time server"
+if wait_count "net: ntp: swm-ntp on $NTPC (net_ntp)" 300 0 &&
+    grep -a "cmdline: " "$LOG" | grep "swm_net=trunk" |
+    grep -q "swm_ntp=$NTPC\( \|\$\)" &&
+    grep -q "^ntp_serve: .* answered\$" "$WORK/ntpc.log"; then
+	pass "net_ntp reaches the net VM, over the lease's; its ntpd asks it"
 else
-	grep -a "net: ntp\|swm-ntp" "$LOG" | tail -4 | sed 's/^/    /'
-	tail -2 "$WORK/ntp.log" | sed 's/^/    /'
-	fail "no swm-ntp on the lease's time server, or it was not asked"
+	grep -a "net: ntp\|swm-ntp\|swm_ntp" "$LOG" | tail -4 |
+	    sed 's/^/    /'
+	tail -2 "$WORK/ntpc.log" | sed 's/^/    /'
+	fail "no swm-ntp on net_ntp's server alone, or it was not asked"
 fi
 if wait_count "time: step of [0-9]* ns taken; a dev run applies none" 900 0 &&
     _st=$(sed -n 's/.*time: step of \([0-9]*\) ns taken.*/\1/p' "$LOG" |
@@ -989,6 +1006,7 @@ fi
 srv_start badrouter
 _ref=$(grep -ac "net: dhcp: .*refused a lease from the engine" "$LOG")
 _nos=$(grep -ac "net: ntp: no servers" "$LOG")
+_ntpc=$(grep -ac "net: ntp: swm-ntp on $NTPC (net_ntp)" "$LOG")
 _st=$(grep -ac 'trunk: started' "$LOG")
 _up3=$(grep -ac 'net: eth0.3 up' "$LOG")
 sudo -n kill -9 "$TPID" 2>/dev/null
@@ -1017,6 +1035,15 @@ else
 	fail "no lease after a minute with no server, or the trunk ended"
 fi
 wait_count 'net: eth0.3 up' 300 "$_up3" || true
+# The trunk started anew and leased again: net_ntp's server again, the
+# monitor having carried it to the new net VM, the new lease not in its
+# place.
+if wait_count "net: ntp: swm-ntp on $NTPC (net_ntp)" 600 "$_ntpc"; then
+	pass "a trunk started anew runs swm-ntp on net_ntp's server again"
+else
+	grep -a "net: ntp" "$LOG" | tail -4 | sed 's/^/    /'
+	fail "a trunk started anew did not run swm-ntp on net_ntp's server"
+fi
 
 # The second client dies: its port's DEL goes to the agent, whose DROPPED
 # frees the slot -- then the control DEL, and no process holds its switch
@@ -1347,6 +1374,17 @@ else
 	grep -a "trunk:" "$LOG" | tail -4 | sed 's/^/    /'
 	echo "    $PEER3: $(holders "$PEER3")"
 	fail "the relay's deadline did not free the slot"
+fi
+
+# The lease's time server, up the whole run, asked by no one: net_ntp's
+# alone was, through every trunk.
+if grep -q "^ntp_serve: on $NTPS:123" "$WORK/ntp.log" &&
+    sudo -n kill -0 "$NTPP" 2> /dev/null &&
+    ! grep -q "answered" "$WORK/ntp.log"; then
+	pass "the lease's time server, up all run, was asked by no one"
+else
+	tail -3 "$WORK/ntp.log" | sed 's/^/    /'
+	fail "the lease's time server was down, or asked"
 fi
 
 # The relay ends once the compositor and all it lent the socket to have.

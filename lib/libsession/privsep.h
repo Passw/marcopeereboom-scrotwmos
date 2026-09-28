@@ -22,6 +22,8 @@
 #include <net/if.h>		/* IFNAMSIZ */
 #include <stdint.h>
 
+#include "lib/libsession/net_dhcp.h"	/* NET_DHCP_NTP_MAX */
+
 /*
  * privsep — privilege separation for the compositor.
  *
@@ -153,6 +155,20 @@ extern ino_t		privsep_uplink_ino;
  */
 extern uint32_t		privsep_dns;
 extern int		privsep_dns_bad;
+
+/*
+ * net_ntp in the same config, beside net_uplink alone: the net VM's
+ * time servers the operator names, host order (net_ntp_conf), n 0 for
+ * none -- the net VM then takes the lease's.  bad when it was there but
+ * is not a list net_ntp_conf takes: the monitor starts no trunk.  Fail
+ * closed.
+ */
+struct privsep_ntp {
+	uint32_t	a[NET_DHCP_NTP_MAX];
+	int		n;
+	int		bad;
+};
+extern struct privsep_ntp	privsep_ntp;
 
 /*
  * Fork and set up privilege separation.

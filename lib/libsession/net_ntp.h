@@ -16,8 +16,9 @@
 
 /*
  * net_ntp -- which servers the net VM's ntpd asks (see
- * doc/open-questions.html): the applied lease's option 42, each server
- * held to net_dns_ok as a resolver is.  The net VM's PID 1 decides, and
+ * see below): the operator's net_ntp (dom0.conf),
+ * else the applied lease's option 42, each server held to net_dns_ok as a
+ * resolver is.  The net VM's PID 1 decides, and
  * starts swm-ntp on the list (bin/swm-ntp).  No NTP is parsed here.
  */
 
@@ -33,15 +34,31 @@
 #define NET_NTP_UID	123
 
 struct net_dhcp;
+struct stat;
 
 /*
- * The servers wanted now: the applied lease's option 42 servers that pass
- * net_dns_ok against it, in its order, into want (host order); none with
- * no lease.  The count, 0..NET_DHCP_NTP_MAX; *refused is the first
- * address refused on the way (0: none), for the log.
+ * net_ntp as the config gives it, decided for the monitor as
+ * net_dns_conf decides net_dns: found is conf_early's result for the key,
+ * v its value and st the file it read; uplink whether a net_uplink was
+ * read, from upst.  0: none (absent, or no net_uplink).  1: a (host order)
+ * and *n -- 1..NET_DHCP_NTP_MAX addresses, "," between, no space, none
+ * twice, each passing net_dns_ok.  -1: anything else, or another file
+ * than net_uplink's (the monitor starts no trunk).
  */
-int	net_ntp_want(const struct net_dhcp *nd, uint32_t *want,
-	    uint32_t *refused);
+int	net_ntp_conf(int found, const char *v, const struct stat *st,
+	    int uplink, const struct stat *upst, uint32_t *a, int *n);
+
+/*
+ * The servers wanted now, into want (host order), in order: with no bound
+ * lease, none -- there is no route, and a start would spend the boot's
+ * one step.  Then conf's nconf servers (net_ntp) that pass net_dns_ok
+ * against the lease -- none passing is none, never the lease's -- or,
+ * with nconf 0, the lease's option 42 servers that do.  The count,
+ * 0..NET_DHCP_NTP_MAX; *refused is the first address refused on the way
+ * (0: none), for the log.
+ */
+int	net_ntp_want(const uint32_t *conf, int nconf,
+	    const struct net_dhcp *nd, uint32_t *want, uint32_t *refused);
 
 /*
  * swm-ntp's -f list for n servers (host order): "a.b.c.d[,a.b.c.d...]".

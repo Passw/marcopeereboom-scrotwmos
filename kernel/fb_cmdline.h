@@ -83,6 +83,20 @@ int	net_role_cmdline(const char *line);
 int	net_dns_cmdline(const char *line, uint32_t *a);
 
 /*
+ * The net VM's time servers the operator named (net_ntp, 3d-3), a list as
+ * the trunk's VMM takes it (-P) and writes it: 1..NET_NTP_MAX dotted
+ * quads, "," between, none 0.0.0.0 and none twice.  net_ntp_quads reads
+ * one at *pp, into a (host order), *pp past it: the count, or -1.
+ * net_ntp_cmdline reads swm_ntp=<list>: 0 when absent; the count for a
+ * list that ends its token; -1 for anything else, or twice (the net VM
+ * powers off).
+ */
+#define NET_NTP_KEY		"swm_ntp="
+#define NET_NTP_MAX		4	/* NET_DHCP_NTP_MAX */
+int	net_ntp_quads(const char **pp, uint32_t *a);
+int	net_ntp_cmdline(const char *line, uint32_t *a);
+
+/*
  * A client's resolver: the dns0 field, the eighth, of its ip= token
  * (client::gw:mask:::off:dns0), host order; 0 when there is none or it is
  * not an address.

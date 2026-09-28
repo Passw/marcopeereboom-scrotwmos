@@ -2020,11 +2020,43 @@ test_bus_argv(void)
 	    strcmp(argv[15], "-L") == 0 && strcmp(argv[17], "-D") == 0 &&
 	    strcmp(argv[18], "9.9.9.9") == 0 && argv[19] == NULL,
 	    "bus argv: the trunk's resolver: -D <address> after -L");
+	/* Its time servers, net_ntp: -P after -D, the list. */
+	cfg.net_ntp[0] = 0xDFFFFF01U;
+	cfg.net_ntp[1] = 0xDFFFFF02U;
+	cfg.net_ntp[2] = 0xDFFFFF03U;
+	cfg.net_ntp[3] = 0xDFFFFF04U;
+	cfg.net_ntp_n = 4;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[17], "-D") == 0 && strcmp(argv[19], "-P") == 0 &&
+	    strcmp(argv[20], "223.255.255.1,223.255.255.2,223.255.255.3,"
+	    "223.255.255.4") == 0 && argv[21] == NULL,
+	    "bus argv: the trunk's time servers, four: -P after -D");
+	/* Every number of the trunk's at its longest still fits. */
+	{
+		struct session_config	sv = cfg;
+
+		cfg.bus_fd = cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd =
+		    cfg.net_fd = cfg.net_uplink = INT_MAX;
+		cfg.net_dns = 0xDFFFFFFEU;
+		cfg.net_ntp[0] = 0xDFFFFFFAU;
+		cfg.net_ntp[1] = 0xDFFFFFFBU;
+		cfg.net_ntp[2] = 0xDFFFFFFCU;
+		cfg.net_ntp[3] = 0xDFFFFFFDU;
+		cfg.kind = SESSION_KIND_VM;
+		cfg.vm_ram = ~0ULL;
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+		    strcmp(argv[20], "223.255.255.250,223.255.255.251,"
+		    "223.255.255.252,223.255.255.253") == 0 &&
+		    strcmp(argv[22], "18446744073709551615") == 0,
+		    "bus argv: the trunk's longest text fits its buffer");
+		cfg = sv;
+	}
 	cfg.net_uplink = 0;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    argv[15] == NULL, "bus argv: no uplink, no -D either");
+	    argv[15] == NULL, "bus argv: no uplink, no -D or -P either");
 	cfg.net_uplink = 15;
 	cfg.net_dns = 0;
+	cfg.net_ntp_n = 0;
 
 	/* Every kept descriptor at once is the most the keep set holds. */
 	cfg.share = 1;

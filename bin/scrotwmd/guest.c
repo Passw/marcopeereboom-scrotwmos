@@ -1709,11 +1709,14 @@ dns_tick(const struct dns_rules *rules, uint32_t conf,
 
 /*
  * The net VM's time: swm-ntp -- OpenBSD's ntpd, bin/swm-ntp -- on
- * the servers the lease names (net_ntp_want), started again
+ * the operator's servers (net_ntp, swm_ntp=, 3d-3), else the lease's
+ * (net_ntp_want), started again
  * GUEST_NTP_RETRY_MS after it ends, and stopped when the list changes.
  * Its records go to the agent on the time socket, whose other end is
  * PID 1's, tfd, for the net VM's life.
  */
+_Static_assert(NET_NTP_MAX == NET_DHCP_NTP_MAX,
+    "swm_ntp= carries as many servers as a lease");
 #define GUEST_NTP_RETRY_MS	5000
 #define GUEST_NTP_PROG		"/swm-ntp"
 
@@ -1725,7 +1728,10 @@ struct ntp_run {
 	int		n;		/* its servers, host order */
 	uint32_t	srv[NET_DHCP_NTP_MAX];
 	long		next;		/* no start before */
-	int		said;		/* "no servers" said */
+	int		said;		/* which "none" said: 1 no servers,
+					 * 2 all refused; 0 neither */
+	int		nconf;		/* net_ntp's servers; 0 none */
+	uint32_t	conf[NET_DHCP_NTP_MAX];
 	int		logfd;		/* its stdout and stderr; -1 */
 	char		log[LOG_LINE_MAX];
 	size_t		have;		/* bytes of log held */
@@ -1801,7 +1807,8 @@ ntp_start(struct ntp_run *r, const uint32_t *srv, int n)
 	r->started = 1;
 	r->n = n;
 	memcpy(r->srv, srv, sizeof(*srv) * (size_t)n);
-	(void)snprintf(line, sizeof(line), "net: ntp: swm-ntp on %s\n", list);
+	(void)snprintf(line, sizeof(line), "net: ntp: swm-ntp on %s (%s)\n",
+	    list, r->nconf > 0 ? "net_ntp" : "the lease");
 	guest_say(line);
 }
 
@@ -1844,7 +1851,7 @@ ntp_tick(struct ntp_run *r, const struct net_dhcp *nd,
 	uint32_t	want[NET_DHCP_NTP_MAX], refused;
 	int		n;
 
-	n = net_ntp_want(nd, want, &refused);
+	n = net_ntp_want(r->conf, r->nconf, nd, want, &refused);
 	if (r->pid != -1) {
 		if (r->stopping == 0 && (n != r->n ||
 		    memcmp(want, r->srv, sizeof(*want) * (size_t)n) != 0)) {
@@ -1858,11 +1865,13 @@ ntp_tick(struct ntp_run *r, const struct net_dhcp *nd,
 		return (0);
 	}
 	if (n == 0) {
-		if (!r->said)
-			guest_say(refused != 0 ? "net: ntp: the lease's "
-			    "servers refused: none\n" : "net: ntp: no "
-			    "servers\n");
-		r->said = 1;
+		/* Each "none" once: no lease, then one refusing them all. */
+		if (r->said != (refused == 0 ? 1 : 2))
+			guest_say(refused == 0 ? "net: ntp: no servers\n" :
+			    r->nconf > 0 ? "net: ntp: net_ntp's servers "
+			    "refused: none\n" : "net: ntp: the lease's "
+			    "servers refused: none\n");
+		r->said = refused == 0 ? 1 : 2;
 		return (0);
 	}
 	r->said = 0;
@@ -1987,7 +1996,8 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
  * by the agent.  The clients' resolver: the operator's net_dns,
  * swm_dns= on the command line, checked again here -- a bad one is a
  * config error, not served on -- else the lease's.  The net VM's time:
- * swm-ntp on the lease's servers (ntp_tick), its records to the
+ * swm-ntp on the operator's servers (net_ntp, swm_ntp=, checked
+ * again here the same way), else the lease's (ntp_tick), its records to the
  * agent on the time socket, relayed as NET_TIME.  No user, no share,
  * no compositor.  PID 1 powers off when the agent ends, or when anything
  * before it fails: a trunk half set up is not served on.
@@ -1998,14 +2008,21 @@ guest_net_trunk(const char *cmdline)
 	struct dns_rules	rules;
 	struct ntp_run		ntp;
 	char			trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
-	uint32_t		conf = 0;
+	uint32_t		conf = 0, ntpconf[NET_NTP_MAX];
 	pid_t			pid;
-	int			s, st, fl[2], tm[2], named;
+	int			s, st, fl[2], tm[2], named, nntp, i, bad;
 
 	memset(&rules, 0, sizeof(rules));
 	if ((named = net_dns_cmdline(cmdline, &conf)) == -1 ||
 	    (named == 1 && !net_dns_ok(conf, NULL))) {
 		guest_say("net: a bad swm_dns\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	bad = (nntp = net_ntp_cmdline(cmdline, ntpconf)) == -1;
+	for (i = 0; i < nntp; i++)
+		bad |= !net_dns_ok(ntpconf[i], NULL);
+	if (bad) {
+		guest_say("net: a bad swm_ntp\n");
 		guest_halt(RB_POWER_OFF);
 	}
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
@@ -2042,6 +2059,8 @@ guest_net_trunk(const char *cmdline)
 	ntp.pid = -1;
 	ntp.logfd = -1;
 	ntp.budget = LOG_BUDGET;
+	ntp.nconf = nntp;
+	memcpy(ntp.conf, ntpconf, sizeof(*ntpconf) * (size_t)nntp);
 	(void)strlcpy(log_prefix, "[swm-ntp] ", sizeof(log_prefix));
 	log_prefix_len = strlen(log_prefix);
 	st = net_watch(pid, uplink, fl[0], &rules, conf, &ntp);
@@ -2063,7 +2082,7 @@ guest_init(void)
 {
 	static char		cmdline[CMDLINE_MAX];
 	struct guest_user	u;
-	uint32_t		dns;
+	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
 	int			oldroot, switched, logp[2];
 
@@ -2098,9 +2117,16 @@ guest_init(void)
 		guest_halt(RB_POWER_OFF);
 	switch (net_role_cmdline(cmdline)) {
 	case NET_ROLE_NONE:
-		/* Only the trunk's VMM writes swm_dns, beside swm_net=trunk. */
+		/*
+		 * Only the trunk's VMM writes swm_dns and swm_ntp, beside
+		 * swm_net=trunk.
+		 */
 		if (net_dns_cmdline(cmdline, &dns) != 0) {
 			guest_say("net: swm_dns without swm_net=trunk\n");
+			guest_halt(RB_POWER_OFF);
+		}
+		if (net_ntp_cmdline(cmdline, ntp) != 0) {
+			guest_say("net: swm_ntp without swm_net=trunk\n");
 			guest_halt(RB_POWER_OFF);
 		}
 		break;

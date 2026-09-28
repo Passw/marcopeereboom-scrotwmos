@@ -283,30 +283,30 @@ test_ntp(void)
 	char		buf[80];
 
 	memset(&nd, 0, sizeof(nd));
-	CHECK(net_ntp_want(&nd, want, &ref) == 0 && ref == 0,
+	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 0 && ref == 0,
 	    "ntp: no lease, no servers");
 	lease(&nd, 0, 0, 0);
-	CHECK(net_ntp_want(&nd, want, &ref) == 0 && ref == 0,
+	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 0 && ref == 0,
 	    "ntp: a lease with no option 42, no servers");
 	nd.lease.nntp = 3;
 	nd.lease.ntp[0] = htonl(A(127, 0, 0, 123));
 	nd.lease.ntp[1] = htonl(A(10, 9, 0, 123));
 	nd.lease.ntp[2] = htonl(A(10, 9, 0, 50));	/* the lease's own */
-	CHECK(net_ntp_want(&nd, want, &ref) == 1 && want[0] ==
+	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 1 && want[0] ==
 	    A(10, 9, 0, 123) && ref == A(127, 0, 0, 123),
 	    "ntp: 127/8 and the lease's own refused, as a resolver's are");
 	nd.lease.nntp = NET_DHCP_NTP_MAX;
 	nd.lease.ntp[0] = htonl(A(9, 9, 9, 9));
 	nd.lease.ntp[2] = htonl(A(8, 8, 8, 8));
 	nd.lease.ntp[3] = htonl(A(1, 1, 1, 1));
-	CHECK(net_ntp_want(&nd, want, &ref) == NET_DHCP_NTP_MAX &&
+	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == NET_DHCP_NTP_MAX &&
 	    want[0] == A(9, 9, 9, 9) && want[3] == A(1, 1, 1, 1) && ref == 0,
 	    "ntp: four servers, in the lease's order");
 	nd.lease.nntp = NET_DHCP_NTP_MAX + 1;
-	CHECK(net_ntp_want(&nd, want, &ref) == NET_DHCP_NTP_MAX,
+	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == NET_DHCP_NTP_MAX,
 	    "ntp: a count past the most read no further");
 	nd.bound = 0;
-	CHECK(net_ntp_want(&nd, want, &ref) == 0,
+	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 0,
 	    "ntp: a lease not applied, no servers");
 	CHECK(net_ntp_list(want, 2, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "9.9.9.9,10.9.0.123") == 0,
@@ -321,6 +321,118 @@ test_ntp(void)
 	    "ntp list: a buffer a byte short, refused; exact, taken");
 }
 
+/*
+ * The operator's servers (net_ntp, 3d-3): over the lease's, each held to
+ * the lease as the lease's are; none passing is none, never the lease's;
+ * no lease, none at all -- no route, and the boot's one step unspent.
+ */
+static void
+test_ntp_conf_want(void)
+{
+	struct net_dhcp	nd;
+	uint32_t	want[NET_DHCP_NTP_MAX], ref;
+	const uint32_t	conf[] = { A(192, 0, 2, 1), A(10, 9, 0, 50),
+			    A(192, 0, 2, 2) };
+	const uint32_t	own[] = { A(10, 9, 0, 50), A(10, 9, 0, 255) };
+
+	memset(&nd, 0, sizeof(nd));
+	CHECK(net_ntp_want(conf, 3, &nd, want, &ref) == 0 && ref == 0,
+	    "ntp conf: no lease, no servers -- not net_ntp's either");
+	lease(&nd, 0, 0, 0);
+	nd.lease.nntp = 1;
+	nd.lease.ntp[0] = htonl(A(10, 9, 0, 123));
+	CHECK(net_ntp_want(conf, 3, &nd, want, &ref) == 2 &&
+	    want[0] == A(192, 0, 2, 1) && want[1] == A(192, 0, 2, 2) &&
+	    ref == A(10, 9, 0, 50),
+	    "ntp conf: net_ntp's, in order, over the lease's; the lease's own "
+	    "address refused");
+	CHECK(net_ntp_want(own, 2, &nd, want, &ref) == 0 &&
+	    ref == A(10, 9, 0, 50),
+	    "ntp conf: all refused against the lease: none, never the lease's");
+	CHECK(net_ntp_want(conf, 0, &nd, want, &ref) == 1 &&
+	    want[0] == A(10, 9, 0, 123),
+	    "ntp conf: none named, the lease's");
+	nd.lease.nntp = 0;
+	CHECK(net_ntp_want(conf, 3, &nd, want, &ref) == 2 &&
+	    want[0] == A(192, 0, 2, 1),
+	    "ntp conf: a lease with no option 42: net_ntp's still");
+}
+
+/*
+ * net_ntp as the monitor takes it (net_ntp_conf), a row a case, as
+ * net_dns's table: absent, no net_uplink, another file, and each list
+ * the format refuses.
+ */
+static void
+test_ntp_conf(void)
+{
+	static const struct {
+		int		 found, uplink, same;
+		const char	*v;
+		int		 want, n;
+		uint32_t	 a0, a3;
+	} t[] = {
+		{ 0, 1, 1, "", 0, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.1", 1, 1, A(192, 0, 2, 1), 0 },
+		{ 1, 1, 1, "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4", 1, 4,
+		    A(192, 0, 2, 1), A(192, 0, 2, 4) },
+		{ 1, 1, 1, "255.255.255.1,255.255.255.2,255.255.255.3,"
+		    "255.255.255.4", -1, 0, 0, 0 },
+		{ 1, 1, 1, "223.255.255.1,223.255.255.2,223.255.255.3,"
+		    "223.255.255.4", 1, 4, A(223, 255, 255, 1),
+		    A(223, 255, 255, 4) },
+		{ 1, 1, 1, "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5", -1, 0,
+		    0, 0 },
+		{ 1, 0, 1, "192.0.2.1", 0, 0, 0, 0 },
+		{ -1, 0, 1, "", 0, 0, 0, 0 },
+		{ -1, 1, 1, "", -1, 0, 0, 0 },
+		{ 1, 1, 1, "", -1, 0, 0, 0 },
+		{ 1, 1, 1, ",", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.1,", -1, 0, 0, 0 },
+		{ 1, 1, 1, ",192.0.2.1", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.1,,192.0.2.2", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.1, 192.0.2.2", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.1,192.0.2.1", -1, 0, 0, 0 },
+		{ 1, 1, 1, "pool.ntp.org", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.01", -1, 0, 0, 0 },
+		{ 1, 1, 1, "192.0.2.1,010.0.0.1", -1, 0, 0, 0 },
+		{ 1, 1, 1, "127.0.0.1", -1, 0, 0, 0 },
+		{ 1, 1, 1, "0.1.2.3", -1, 0, 0, 0 },
+		{ 1, 1, 1, "224.0.1.1", -1, 0, 0, 0 },
+		{ 1, 1, 1, "169.254.169.123", -1, 0, 0, 0 },
+		{ 1, 1, 1, "100.64.0.1", -1, 0, 0, 0 },
+		{ 1, 1, 0, "192.0.2.1", -1, 0, 0, 0 },
+	};
+	struct stat	st, up;
+	uint32_t	a[NET_DHCP_NTP_MAX];
+	size_t		i;
+	int		r, n;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		memset(&st, 0, sizeof(st));
+		memset(&up, 0, sizeof(up));
+		st.st_dev = up.st_dev = 7;
+		st.st_ino = up.st_ino = 42;
+		if (!t[i].same)
+			st.st_ino = 43;
+		memset(a, 0, sizeof(a));
+		n = 0;
+		r = net_ntp_conf(t[i].found, t[i].v, &st, t[i].uplink, &up, a,
+		    &n);
+		if (r != t[i].want || (r == 1 && (n != t[i].n ||
+		    a[0] != t[i].a0 || (n == 4 && a[3] != t[i].a3)))) {
+			fprintf(stderr, "FAIL: ntp conf row %zu (%d, \"%s\", "
+			    "uplink %d, same %d): got %d (%d), want %d (%d)\n",
+			    i, t[i].found, t[i].v, t[i].uplink, t[i].same, r,
+			    n, t[i].want, t[i].n);
+			failures++;
+		}
+		tests++;
+	}
+	fprintf(stderr, "  ok: ntp conf: the net_ntp table ran (%zu rows)\n",
+	    i);
+}
+
 int
 main(void)
 {
@@ -329,6 +441,8 @@ main(void)
 	test_want();
 	test_ip();
 	test_ntp();
+	test_ntp_conf_want();
+	test_ntp_conf();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);
 }

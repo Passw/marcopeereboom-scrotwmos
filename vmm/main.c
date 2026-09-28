@@ -65,7 +65,8 @@
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]
- *                [[-f fd] [-s fd -g gid] [-n fd [-N ip]] | -T fd]
+ *                [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |
+ *                 -T fd [-L fd [-D resolver] [-P servers]]]
  */
 
 #include "vmm/vmm.h"
@@ -420,16 +421,19 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
-    const struct guest_user *user, const char *ipcfg, int trunk, uint32_t dns)
+    const struct guest_user *user, const char *ipcfg, int trunk, uint32_t dns,
+    const uint32_t *ntp, int nntp)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
 	char		dnsarg[sizeof(" " NET_DNS_KEY) + INET_ADDRSTRLEN];
+	char		ntparg[sizeof(" " NET_NTP_KEY) + NET_NTP_MAX *
+			    INET_ADDRSTRLEN];
 	char		fbarg[64];
 	char		usrarg[sizeof(" swm_user=") + SESSION_USER_MAX + 32];
 	char		sharearg[sizeof(" swm_share=") + 16];
 	char		iparg[80];
-	int		n;
+	int		n, i;
 
 	/*
 	 * The pixel window is the one thing that stays on the command
@@ -508,6 +512,20 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 			errx(VMM_EXIT_FAILURE, "dns cmdline too long");
 	}
 	/*
+	 * The net VM's time servers the operator named (-P, 3d-3), printed
+	 * the same way, from the parsed addresses.
+	 */
+	ntparg[0] = '\0';
+	for (i = 0; i < nntp; i++) {
+		in.s_addr = htonl(ntp[i]);
+		n = (int)strlen(ntparg);
+		if (inet_ntop(AF_INET, &in, a, sizeof(a)) == NULL ||
+		    snprintf(ntparg + n, sizeof(ntparg) - (size_t)n, "%s%s",
+		    i == 0 ? " " NET_NTP_KEY : ",", a) >=
+		    (int)(sizeof(ntparg) - (size_t)n))
+			errx(VMM_EXIT_FAILURE, "ntp cmdline too long");
+	}
+	/*
 	 * The trunk's guest is told its role, and only -T tells it (the
 	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
 	 * userland to debug, so its boot does not print to the serial
@@ -516,10 +534,11 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * its own, is had on no other, and an invariant TSC makes the
 	 * guest pick tsc.
 	 */
-	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s%s",
+	n = snprintf(buf, len,
+	    "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s%s%s",
 	    fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock " NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
-	    "", dnsarg);
+	    "", dnsarg, ntparg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -544,6 +563,9 @@ main(int argc, char **argv)
 	int			 net = -1, ctl = -1, upl = -1;
 	const char		*netip = NULL;
 	struct in_addr		 dns = { 0 };
+	uint32_t		 ntp[NET_NTP_MAX];
+	int			 nntp = 0;
+	const char		*np;
 
 	/*
 	 * One write(2) per log line; see bin/swm-wl/main.c for why.  Both
@@ -585,13 +607,26 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "signal");
 
 	while ((ch = getopt(argc, argv,
-	    "b:D:d:F:f:g:I:i:K:k:L:m:N:n:s:T:t:u:")) != -1) {
+	    "b:D:d:F:f:g:I:i:K:k:L:m:N:n:P:s:T:t:u:")) != -1) {
 		switch (ch) {
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
 			    dns.s_addr == 0)
 				errx(VMM_EXIT_FAILURE, "-D %s: not an address",
 				    optarg);
+			break;
+		case 'P':
+			/*
+			 * Read as the guest reads swm_ntp= (cmdline_quad, each
+			 * part decimal), not by inet_pton as -D: the monitor
+			 * sends only what inet_ntop wrote, and it is printed
+			 * again from the parsed addresses.
+			 */
+			np = optarg;
+			if ((nntp = net_ntp_quads(&np, ntp)) == -1 ||
+			    *np != '\0')
+				errx(VMM_EXIT_FAILURE, "-P %s: not 1 to %d "
+				    "time servers", optarg, NET_NTP_MAX);
 			break;
 		case 'b':
 			disk = parse_num(optarg, 0, "b");
@@ -650,7 +685,7 @@ main(int argc, char **argv)
 			    " [-F flavor] [-k fd [-K sha256] [-i fd [-I sha256]]]"
 			    " [-t seconds] [-b fd] [-m bytes] [-u name:uid:gid]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
-			    " -T fd [-L fd [-D resolver]]]");
+			    " -T fd [-L fd [-D resolver] [-P servers]]]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -685,6 +720,9 @@ main(int argc, char **argv)
 	if (dns.s_addr != 0 && upl < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-D needs -L: the resolver is reached out the uplink");
+	if (nntp > 0 && upl < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-P needs -L: the time servers are reached out the uplink");
 	if (ctl >= 0)
 		stdio_no_socket();
 	if (ctl >= 0 && bus >= 0)
@@ -796,7 +834,7 @@ main(int argc, char **argv)
 		fb = 1;
 	}
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, user,
-	    netip, ctl >= 0, ntohl(dns.s_addr));
+	    netip, ctl >= 0, ntohl(dns.s_addr), ntp, nntp);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = 0;

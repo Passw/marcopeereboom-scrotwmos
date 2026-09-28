@@ -30,6 +30,9 @@
 
 #include "lib/libswm/swm.h"
 #include "lib/libswm/swm_internal.h"
+#include "lib/libsession/net_dhcp.h"	/* NET_DHCP_NTP_MAX */
+
+#include <arpa/inet.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -447,6 +450,9 @@ TEST(conf_dom0_net_values)
 	/* The monitor's net_dns: taken by the full parse, no selector. */
 	ASSERT_EQ(conf_parse("net_dns = 9.9.9.9\n"), 0);
 	ASSERT_EQ(conf_parse("net_dns[x] = 9.9.9.9\n"), -1);
+	/* net_ntp too; its list is the monitor's to judge. */
+	ASSERT_EQ(conf_parse("net_ntp = 192.0.2.1,192.0.2.2\n"), 0);
+	ASSERT_EQ(conf_parse("net_ntp[x] = 192.0.2.1\n"), -1);
 	ASSERT_EQ(conf_parse("net_uplink[x] = eth0\n"), -1);
 	/* The key it replaced is an error, not ignored. */
 	ASSERT_EQ(conf_parse("dhcp = 1\n"), -1);
@@ -616,6 +622,29 @@ TEST(conf_early_reads_a_key)
 	unlink(path);
 	ASSERT_EQ(conf_early(path, "net_uplink", v, sizeof(v), NULL), 0);
 	ASSERT_EQ(conf_early(NULL, "net_uplink", v, sizeof(v), NULL), 0);
+}
+
+/*
+ * net_ntp early, in the buffer swm-wl gives it (net_ntp_early): the
+ * longest list, four 15-byte addresses and three commas, 63 bytes, taken
+ * whole; a byte more, refused -- which the monitor takes as no trunk.
+ */
+TEST(conf_early_takes_the_longest_net_ntp)
+{
+	char	path[64], v[NET_DHCP_NTP_MAX * INET_ADDRSTRLEN];
+	const char *l = "223.255.255.251,223.255.255.252,223.255.255.253,"
+	    "223.255.255.254";
+
+	ASSERT_EQ(strlen(l), sizeof(v) - 1);
+	conf_tmp(path, sizeof(path), "net_ntp = 223.255.255.251,"
+	    "223.255.255.252,223.255.255.253,223.255.255.254\n");
+	ASSERT_EQ(conf_early(path, "net_ntp", v, sizeof(v), NULL), 1);
+	ASSERT_STR_EQ(v, l);
+	unlink(path);
+	conf_tmp(path, sizeof(path), "net_ntp = 223.255.255.251,"
+	    "223.255.255.252,223.255.255.253,223.255.255.254x\n");
+	ASSERT_EQ(conf_early(path, "net_ntp", v, sizeof(v), NULL), -1);
+	unlink(path);
 }
 
 /* --- Window predicate tests ----------------------------------------------- */
@@ -2546,6 +2575,7 @@ main(void)
 	run_conf_early_agrees_with_the_full_parse();
 	run_conf_early_bool_agrees_with_the_full_parse();
 	run_conf_early_reads_a_key();
+	run_conf_early_takes_the_longest_net_ntp();
 
 	printf("\nWindow predicates:\n");
 	run_win_floating_default_is_false();
