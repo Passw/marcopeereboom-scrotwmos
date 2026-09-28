@@ -423,6 +423,14 @@ boot_world() {
 			# home is the session's own, 0700
 			sed 's/^/    home: /' "$W/bootlog/home.ls" 2>/dev/null
 			_why="firefox left no profile in the world's own home"
+		elif ! awk 'NR == 1 { a = $1 } $1 != a || $2 != a { bad = 1 }
+		    END { exit bad || NR < 2 }' "$W/bootlog/images.times" \
+		    2>/dev/null; then
+			# The world ran and powered off: the monitor gave its
+			# images back the store's one time.
+			sed 's/^/    times: /' "$W/bootlog/images.times" \
+			    2>/dev/null
+			_why="the image store's times are not one"
 		elif _pw=$(stale_why "$_t0" "$W/bootlog/mnt.probe" \
 		    "$W/bootlog/net.probe") && [ -n "$_pw" ]; then
 			_why=$_pw

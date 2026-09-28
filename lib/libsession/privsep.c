@@ -699,9 +699,29 @@ monitor_alloc_session(void)
  * call twice.  The template lock is not here: each path says whether its
  * end was clean.
  */
+/*
+ * The image store's one time, kept (session_store_stamp): after swmdata is
+ * mounted -- a crash, or a boot before this one, leaves moved times -- and
+ * after a session's mappings close.  No store (no swmdata), nothing to do.
+ */
+static void
+monitor_store_stamp(void)
+{
+	int	fd;
+
+	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	if (session_store_stamp(fd) != 0)
+		warn("monitor: the image store's one time");
+	(void)close(fd);
+}
+
 static void
 monitor_session_release(struct monitor_session *ms)
 {
+	int	mapped = ms->have_dc || ms->have_dc_home;
+
 	if (ms->port != -1 && !ms->held) {
 		/*
 		 * If the net VM was told of the port, its DEL goes there and
@@ -730,10 +750,13 @@ monitor_session_release(struct monitor_session *ms)
 		(void)dmcrypt_close(&ms->dc_home);
 		ms->have_dc_home = 0;
 	}
-	if (!ms->have_dc)
-		return;
-	(void)dmcrypt_close(&ms->dc);
-	ms->have_dc = 0;
+	if (ms->have_dc) {
+		(void)dmcrypt_close(&ms->dc);
+		ms->have_dc = 0;
+	}
+	/* Closed, so written: its use moved the times the store keeps one. */
+	if (mapped)
+		monitor_store_stamp();
 }
 
 /*
@@ -1175,6 +1198,8 @@ monitor_disks_open(void)
 	}
 	explicit_bzero(key, sizeof(key));
 	(void)fclose(ff);
+	if (monitor_ndisks > 0)
+		monitor_store_stamp();
 }
 
 /*

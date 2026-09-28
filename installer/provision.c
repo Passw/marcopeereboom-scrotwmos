@@ -333,11 +333,12 @@ provision_now(struct timespec *ts)
 }
 
 /*
- * Every image in the store given the install's one time, access and
- * modify: each was made and filled in turn, and their times would say
- * which is whose to any world that opens swmdata (the
- * ESP gets the same time from the installer).  Their change and birth
- * times cannot be set; they fall within the install.  0, or -1.
+ * Every image in the store, and the store, given the install's one time,
+ * access and modify: each was made and filled in turn, and their times
+ * would say which is whose to any world that opens swmdata (the ESP
+ * gets the same time from the installer).  Their
+ * change and birth times cannot be set; they fall within the install.  0,
+ * or -1.
  */
 static int
 store_stamp(int storefd, const struct prov_install *in)
@@ -352,6 +353,15 @@ store_stamp(int storefd, const struct prov_install *in)
 			warn("stamp image %zu", i);
 			return (-1);
 		}
+	/*
+	 * The store itself last (each image made moved its time): the time
+	 * the monitor gives every image back after a world's use moves
+	 * theirs (session_store_stamp).
+	 */
+	if (futimens(storefd, ts) != 0) {
+		warn("stamp the image store");
+		return (-1);
+	}
 	return (0);
 }
 

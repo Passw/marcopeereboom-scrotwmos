@@ -105,8 +105,10 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 		 * noexec whatever the line says: the dom0 runs nothing from
 		 * a world's disk.  A container that binds one remounts its
 		 * bind with its own flags (session.c), and runs from it.
+		 * noatime: a read moves no time the image store keeps one
+		 * (session_store_stamp).
 		 */
-		e->flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+		e->flags = MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME;
 		if (strstr(opt, "ro") != NULL)
 			e->flags |= MS_RDONLY;
 		if (strstr(opt, "crypt") != NULL)
@@ -252,7 +254,8 @@ dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src)
 		warn("dom0 init: mount %s (%s) at %s", e->dev, src, mnt);
 		return (-1);
 	}
-	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec)",
+	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec,"
+	    "noatime)",
 	    e->dev, src, mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
 	    e->crypt ? ",crypt" : "");
 	return (0);

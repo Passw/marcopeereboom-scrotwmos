@@ -403,7 +403,8 @@ main(void)
 		n++;
 		if (strcmp(e.mnt, "/swmdata") == 0 && e.crypt &&
 		    (e.flags & MS_NOEXEC) && !(e.flags & MS_RDONLY) &&
-		    (e.flags & (MS_NOSUID | MS_NODEV)) == (MS_NOSUID | MS_NODEV))
+		    (e.flags & (MS_NOSUID | MS_NODEV | MS_NOATIME)) ==
+		    (MS_NOSUID | MS_NODEV | MS_NOATIME))
 			got_swm = 1;
 		else if (strcmp(e.mnt, "/srv/session-root") == 0 &&
 		    (e.flags & MS_RDONLY) && (e.flags & MS_NOEXEC) &&
@@ -417,7 +418,8 @@ main(void)
 	}
 	(void)fclose(f);
 	(void)unlink(path);
-	check(got_swm, "/swmdata is mounted, crypt and noexec, nosuid+nodev");
+	check(got_swm, "/swmdata is mounted, crypt and noexec, nosuid+nodev, "
+	    "noatime");
 	check(got_srv, "/srv/<name> is mounted, read-only as asked, and "
 	    "noexec though the line does not say it");
 	check(got_dot, "/srv/<name> takes '.', '_' and '-' in the name; "

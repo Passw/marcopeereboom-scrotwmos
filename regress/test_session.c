@@ -1259,6 +1259,81 @@ test_caps_keep(void)
 }
 
 /*
+ * The store's one time (session_store_stamp): each regular file in it is
+ * given the store's modify time, access and modify, and the store its own
+ * access time the same; a link is not followed (its target keeps its
+ * times), a directory in it is not touched, and an fd not a directory is
+ * refused.
+ */
+static void
+test_store_stamp(void)
+{
+	char		 dir[] = "/tmp/stamptest.XXXXXX", p[256], out[] =
+			    "/tmp/stampout.XXXXXX";
+	struct timespec	 anchor[2] = {
+			    { 1790000000, 0 }, { 1790000000, 0 } };
+	struct timespec	 moved[2] = {
+			    { 1790000777, 5 }, { 1790000999, 7 } };
+	struct stat	 sa, sb, so, sd, ss;
+	int		 dfd, ofd, ok;
+
+	TEST(store_stamp);
+	if (mkdtemp(dir) == NULL || (ofd = mkstemp(out)) < 0)
+		FAIL("store_stamp: temp");
+	(void)close(ofd);
+	(void)snprintf(p, sizeof(p), "%s/a", dir);
+	(void)close(open(p, O_WRONLY | O_CREAT, 0600));
+	(void)utimensat(AT_FDCWD, p, moved, 0);
+	(void)snprintf(p, sizeof(p), "%s/b", dir);
+	(void)close(open(p, O_WRONLY | O_CREAT, 0600));
+	(void)snprintf(p, sizeof(p), "%s/l", dir);
+	(void)symlink(out, p);
+	(void)utimensat(AT_FDCWD, out, moved, 0);
+	(void)snprintf(p, sizeof(p), "%s/d", dir);
+	(void)mkdir(p, 0700);
+	(void)utimensat(AT_FDCWD, p, moved, 0);
+	/* Last, as the installer does: the store's own time. */
+	(void)utimensat(AT_FDCWD, dir, anchor, 0);
+	dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ok = dfd >= 0 && session_store_stamp(dfd) == 0;
+	(void)snprintf(p, sizeof(p), "%s/a", dir);
+	ok = ok && stat(p, &sa) == 0;
+	(void)snprintf(p, sizeof(p), "%s/b", dir);
+	ok = ok && stat(p, &sb) == 0 && stat(out, &so) == 0;
+	(void)snprintf(p, sizeof(p), "%s/d", dir);
+	ok = ok && stat(p, &sd) == 0 && fstat(dfd, &ss) == 0;
+#define AT(s, t)	((s).st_atim.tv_sec == (t).tv_sec && \
+			    (s).st_atim.tv_nsec == (t).tv_nsec && \
+			    (s).st_mtim.tv_sec == (t).tv_sec && \
+			    (s).st_mtim.tv_nsec == (t).tv_nsec)
+	ok = ok && AT(sa, anchor[0]) && AT(sb, anchor[0]) &&
+	    AT(ss, anchor[0]) &&
+	    so.st_mtim.tv_sec == moved[1].tv_sec &&
+	    sd.st_mtim.tv_sec == moved[1].tv_sec;
+#undef AT
+	if (dfd >= 0)
+		(void)close(dfd);
+	/* Not a directory: refused. */
+	ofd = open(out, O_RDONLY | O_CLOEXEC);
+	ok = ok && ofd >= 0 && session_store_stamp(ofd) == -1;
+	if (ofd >= 0)
+		(void)close(ofd);
+	(void)snprintf(p, sizeof(p), "%s/a", dir);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/b", dir);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/l", dir);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/d", dir);
+	(void)rmdir(p);
+	(void)rmdir(dir);
+	(void)unlink(out);
+	ASSERT(ok, "store_stamp: a file off the store's time, a link "
+	    "followed, a directory touched, or a non-directory taken");
+	PASS();
+}
+
+/*
  * The restart wait: base after the first end, doubled for each after,
  * capped at max; the count stops at 32 so a long run of ends neither
  * wraps it nor shifts past 64 bits.
@@ -5027,6 +5102,7 @@ main(int argc, char *argv[])
 	test_id_real();
 	test_backoff();
 	test_rescue_ok();
+	test_store_stamp();
 	test_caps_keep();
 	test_exec_open();
 	test_share_open();

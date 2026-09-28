@@ -114,6 +114,12 @@ shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
 mount -o ro,norecovery,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP" \
     "$W/swm"
 mkdir -p "$OUTDIR"
+# The image store's times (one time): the store's
+# own and each image's access and modify, in seconds, no link followed.
+# The names are random, and every world holding the disk key sees them.
+(cd "$W/swm/images" && stat -c '%X %Y %n' . *) > "$OUTDIR/images.times"
+chown "${SUDO_USER:-root}" "$OUTDIR/images.times" 2>/dev/null || true
+chmod 0644 "$OUTDIR/images.times"
 if [ -d "$W/swm/log" ] && [ -n "$(ls -A "$W/swm/log")" ]; then
 	# Regular files only: every world holds the disk key and can plant a
 	# link here, and the chmod below would follow a copied one.

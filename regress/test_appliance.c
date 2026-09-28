@@ -115,6 +115,7 @@
 
 #include "installer/appliance.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/session.h"	/* session_store_stamp */
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -488,9 +489,48 @@ plant_log(const char *smnt)
 	return (mkdir(p, 0755));
 }
 
+/* The store under swmdata mounted at smnt given its one time.  0, or -1. */
+static int
+stamp_store(const char *smnt)
+{
+	char	p[700];
+	int	fd, rc;
+
+	(void)snprintf(p, sizeof(p), "%s/" SESSION_IMAGE_STORE, smnt);
+	if ((fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = session_store_stamp(fd);
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * Are the lines of s, "<atime> <mtime> <name>", two or more, every time in
+ * them one value?  1 if so.
+ */
+static int
+one_time_lines(const char *s)
+{
+	long long	a, m, t = -1;
+	int		n = 0, used;
+
+	while (sscanf(s, "%lld %lld %*s%n", &a, &m, &used) == 2) {
+		if (t == -1)
+			t = a;
+		if (a != t || m != t)
+			return (0);
+		n++;
+		s += used;
+		while (*s == '\n')
+			s++;
+	}
+	return (*s == '\0' && n >= 2);
+}
+
 /*
  * read-boot-log.sh on dev as marco, into dir/bl: what it copied is the
- * planted file alone, the link and the directory left behind.  1 if so.
+ * planted file alone, the link and the directory left behind, and beside
+ * it the store's times, one.  1 if so.
  */
 static int
 read_log_only_files(const char *dev)
@@ -530,12 +570,22 @@ read_log_only_files(const char *dev)
 		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
 			continue;
 		n++;
-		ok = strcmp(de->d_name, "ok") == 0;
+		ok = strcmp(de->d_name, "ok") == 0 ||
+		    strcmp(de->d_name, "images.times") == 0;
 	}
 	(void)closedir(d);
 	(void)snprintf(p, sizeof(p), "%s/ok", out);
 	got = ok ? (char *)slurp(p, &len) : NULL;
-	ok = ok && n == 1 && got != NULL && strcmp(got, "ok\n") == 0;
+	if (!ok || n != 2)
+		printf("\n    %zu files, or one not ok or images.times", n);
+	ok = ok && n == 2 && got != NULL && strcmp(got, "ok\n") == 0;
+	free(got);
+	/* The store's times beside it: the install's one, the store's too. */
+	(void)snprintf(p, sizeof(p), "%s/images.times", out);
+	got = ok ? (char *)slurp(p, &len) : NULL;
+	if (ok && got != NULL && !one_time_lines(got))
+		printf("\n    not one time:\n%s", got);
+	ok = ok && got != NULL && one_time_lines(got);
 	free(got);
 	return (ok);
 }
@@ -3620,7 +3670,13 @@ main(int argc, char **argv)
 		}
 		/* The two homes are two keys: the A/B one is not rescue's. */
 		ok = ok && memcmp(hkey, rkey, sizeof(hkey)) != 0;
-		planted = swm_up && plant_log(smnt) == 0;
+		/*
+		 * The homes were opened as a world opens them, and their times
+		 * moved: the store's one time given back, as the monitor does
+		 * after a world's use (session_store_stamp).
+		 */
+		planted = swm_up && plant_log(smnt) == 0 &&
+		    stamp_store(smnt) == 0;
 		if (swm_up)
 			dom0_umount(smnt, &dcs);
 		if (ok && no_mappers())

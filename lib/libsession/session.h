@@ -235,6 +235,15 @@ session_image_path_valid(const char *path)
 	    0 && session_image_label_valid(path + rl + 1));
 }
 /*
+ * Every image in the store opened as dirfd given the store's own time,
+ * access and modify, and the store its own access time the same (one
+ * time for all).  A world's
+ * use moves its images' times; the store's keeps the install's, for only
+ * an install or an update adds to it.  Regular files alone, never through
+ * a link.  0, or -1 when any was not stamped.
+ */
+int	session_store_stamp(int dirfd);
+/*
  * The most a kernel or initramfs may be.  Its own cap, no longer tied
  * to the guest's RAM: RAM is now per-session (session_ram) and can be
  * gigabytes, but a kernel or initramfs the launcher must read and hash

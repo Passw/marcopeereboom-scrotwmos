@@ -2025,8 +2025,16 @@ main(void)
 		goto cleanup;
 
 	/* Before anything reads them: a read under relatime moves atime. */
-	TEST("the five images carry the install's one time, access and modify");
+	TEST("the five images and the store carry the install's one time");
 	ok = 1;
+	{
+		struct stat	st;
+
+		ok = stat(store, &st) == 0 &&
+		    st.st_mtim.tv_sec == TEST_STAMP &&
+		    st.st_mtim.tv_nsec == 0 &&
+		    st.st_atim.tv_sec == TEST_STAMP && st.st_atim.tv_nsec == 0;
+	}
 	for (i = 0; ok && i < 5; i++) {
 		struct stat	st;
 

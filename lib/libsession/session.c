@@ -30,6 +30,7 @@
 #include "lib/libdigest/sha256.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 
 #include <err.h>
 #include <errno.h>
@@ -954,6 +955,43 @@ session_rescue_ok(struct session_config *cfg, const char *rescue,
 	cfg->seccomp = SESSION_SECCOMP_NONE;
 	cfg->net = SESSION_NET_HOST;
 	return (0);
+}
+
+int
+session_store_stamp(int dirfd)
+{
+	struct stat	 sb, st;
+	struct timespec	 ts[2];
+	struct dirent	*de;
+	DIR		*d;
+	int		 fd, rv = 0;
+
+	if (fstat(dirfd, &sb) != 0)
+		return (-1);
+	ts[0] = ts[1] = sb.st_mtim;
+	/* fdopendir takes its fd: a copy, so dirfd stays the caller's. */
+	if ((fd = fcntl(dirfd, F_DUPFD_CLOEXEC, 3)) < 0)
+		return (-1);
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return (-1);
+	}
+	rewinddir(d);
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0)
+			continue;
+		if (fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    !S_ISREG(st.st_mode))
+			continue;
+		if (utimensat(dirfd, de->d_name, ts, AT_SYMLINK_NOFOLLOW) != 0)
+			rv = -1;
+	}
+	(void)closedir(d);
+	/* And the store's own access time: the one time is both. */
+	if (futimens(dirfd, ts) != 0)
+		rv = -1;
+	return (rv);
 }
 
 int
