@@ -2015,6 +2015,7 @@ main(int argc, char **argv)
 	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") !=
 	    NULL &&
 	    strstr(conf, "session_uid[ab]\t= 500001\n") != NULL &&
+	    strstr(conf, "session_pids_max[ab]\t= 8192\n") != NULL &&
 	    strstr(conf, "bar_format\t\t= marcob ") != NULL &&
 	    conf_label(b.app.conf[0], "session_image", "ab", p,
 	    sizeof(p)) == 0 && strcmp(p, b.app.image[0].label) == 0;

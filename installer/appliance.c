@@ -314,7 +314,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		    "session_net[%s]\t= host\n"
 		    "session_gpu[%s]\t= 0\n"
 		    "session_env[%s]\t= TERM=foot\n"
-		    "session_pids_max[%s]\t= 512\n"
+		    "session_pids_max[%s]\t= 8192\n"
 		    "session_mem_max[%s]\t= 4G\n"
 		    "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
 		    SESSION_RESOLV_PATH " ro\n"
