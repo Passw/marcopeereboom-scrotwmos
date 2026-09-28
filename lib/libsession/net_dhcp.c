@@ -1392,6 +1392,12 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 	}
 	if (nd->bound && memcmp(&l, &nd->lease, sizeof(l)) == 0)
 		return (0);	/* a renewal: nothing changed */
+	/* The router's rules for it first: in force before its address. */
+	if (nd->apply != NULL && nd->apply(nd, &l, nd->apply_arg) != 0) {
+		warnx("%s: dhcp: %s: the lease's rules failed; refused",
+		    nd->who, nd->ifname);
+		return (-1);
+	}
 	if (lease_apply(nd, &l) != 0) {
 		lease_remove(nd);
 		return (-1);

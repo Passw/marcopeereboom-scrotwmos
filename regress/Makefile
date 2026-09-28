@@ -49,7 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_alert $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_cap $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch
@@ -168,8 +168,8 @@ $(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsessi
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_net_cap: test_net_cap.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_cap.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_router: test_net_router.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_net_uplink: test_net_uplink.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_uplink.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -1107,8 +1107,8 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@sudo -n $(B)/test_net_nat
 	@sudo -n $(B)/test_net_uplink
 	@echo ""
-	@echo "=== Running net source and cap as root (a client's rate and cap) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_cap
+	@echo "=== Running net router rules as root (a client's source, rate and cap; the lease's rules) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_router
 	@echo ""
 	@echo "=== Running a switch client's resolver bind as root (the binds) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_resolv

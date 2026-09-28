@@ -73,6 +73,8 @@
 #include <sys/syscall.h>
 #include <sys/timex.h>
 #include <sys/wait.h>
+
+#include <arpa/inet.h>		/* ntohl: a lease's rules */
 #ifdef __linux__
 #include <linux/capability.h>
 #include <linux/netlink.h>
@@ -88,7 +90,7 @@ struct monitor_session {
 	pid_t		child_pid;
 	uid_t		uid;		/* session_uid, for the uniqueness check */
 	int		kind;		/* SESSION_KIND_*: names its end */
-	int		nat;		/* a nat NIC: its entries flushed at the end */
+	int		nat;		/* a nat NIC: flushed at its end */
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
@@ -2829,6 +2831,21 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	if (privsep_dhcp && getpid() == 1 && !monitor_dhcp_on)
 		warnx("monitor: dom0_net = dhcp, but no DHCP client in this "
 		    "build or no resolver file: no address");
+	/*
+	 * The nat clients' rules before any lease: out
+	 * nowhere until one, then the masquerade out its NIC alone and its
+	 * subnet dropped, set before its address (net_nat_lease_hook).  No
+	 * rules, no address.
+	 */
+	if (monitor_dhcp_on && (net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
+	    net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0) != 0)) {
+		warn("monitor: the nat clients' rules");
+		monitor_dhcp_on = 0;
+	}
+	if (monitor_dhcp_on) {
+		monitor_dhcp.apply = net_nat_lease_hook;
+		monitor_dhcp.apply_arg = NET_TAP_PREFIX;
+	}
 	monitor_nat_nic = getpid() != 1 || monitor_dhcp_on;
 	monitor_dhcp_start_ms = monitor_now_ms();
 	monitor_dhcp_next_ms = monitor_dhcp_start_ms;

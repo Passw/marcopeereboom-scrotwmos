@@ -86,6 +86,15 @@ struct net_dhcp {
 	struct net_dhcp_lease	lease;		/* the applied lease */
 	const char		*resolv;	/* resolver file; NULL: none */
 	const char		*who;		/* its owner, in its log */
+	/*
+	 * The router's rules for a lease about to be applied:
+	 * called by net_dhcp_dispatch with the new lease before its address
+	 * goes on, nd still holding the old; non-zero refuses the lease.
+	 * NULL: none.  Set after net_dhcp_init.
+	 */
+	int			(*apply)(const struct net_dhcp *,
+				    const struct net_dhcp_lease *, const void *);
+	const void		*apply_arg;
 };
 
 /*
@@ -122,8 +131,12 @@ int	net_dhcp_start(struct net_dhcp *nd, const char *ifname,
 int	net_dhcp_ifindex_max(void);
 
 /*
- * Read one record from the engine, check it and apply it.  -1 when the
- * engine is gone or broke the protocol: the caller stops it.  Stub: -1.
+ * Read one record from the engine, check it and apply it -- nd's apply
+ * first, when set, before the address goes on.  -1 when the engine is
+ * gone or broke the protocol, or apply refused the lease (nothing of it
+ * applied): the caller stops the engine, which takes the address away.
+ * A lease whose address then fails is removed, apply's rules kept -- they
+ * only block too much.  Stub: -1.
  */
 int	net_dhcp_dispatch(struct net_dhcp *nd);
 

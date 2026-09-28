@@ -31,6 +31,7 @@
 
 #define _GNU_SOURCE	/* unshare(2), CLONE_NEWNET */
 
+#include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_ntp.h"
@@ -615,6 +616,91 @@ test_ct_want(void)
 	    "lowered");
 }
 
+/*
+ * The lease's rules (net_nat_lease) in masq and lease, which
+ * net_nat_ensure made: out any device (NULL), out none (""), out one NIC
+ * with its subnet dropped, the old subnet kept once, and a second
+ * ensure leaves them.
+ */
+static void
+test_lease(void)
+{
+	struct seen	s;
+
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_lease(NET_TAP_PREFIX, NULL, 0, 0, 0, 0) == 0 &&
+	    rule_walk("masq", &s) == 1 && s.masq &&
+	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
+	    s.oif[0] == '\0' && rule_count("lease") == 0,
+	    "lease: none held (a dev run): the masquerade out any device, "
+	    "nothing in lease");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0) == 0 &&
+	    rule_count("masq") == 0 && rule_walk("lease", &s) == 1 &&
+	    s.oif_len == 1 && s.verdict[1] == NF_DROP,
+	    "lease: none yet (\"\"): no masquerade, a port's every packet out "
+	    "dropped");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0x0A090000U,
+	    0xFFFFFF00U, 0, 0) == 0 && rule_walk("masq", &s) == 1 &&
+	    strcmp(s.oif, "eth0") == 0 && s.oif_len == (int)sizeof("eth0"),
+	    "lease: the masquerade out the lease's NIC alone");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("lease", &s) == 2 && strcmp(s.oif, "eth0") == 0 &&
+	    s.daddr[2] == 0x0A090000U && s.verdict[1] == NF_DROP &&
+	    s.verdict[2] == NF_DROP,
+	    "lease: a port's packet out any other device, and to the lease's "
+	    "subnet, dropped");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
+	    0xFFFFFF00U, 0x0A090000U, 0xFFFFFF00U) == 0 &&
+	    rule_walk("lease", &s) == 3 && s.daddr[2] == 0xC0000200U &&
+	    s.daddr[3] == 0x0A090000U,
+	    "lease: a new subnet dropped, and the old one till the next");
+	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
+	    0xFFFFFF00U, 0xC0000200U, 0xFFFFFF00U) == 0 &&
+	    rule_count("lease") == 2,
+	    "lease: the same subnet again, dropped once");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0 &&
+	    rule_walk("masq", &s) == 1 && strcmp(s.oif, "eth0") == 0 &&
+	    rule_count("lease") == 2,
+	    "lease: a launch's ensure leaves masq and lease as they were");
+}
+
+/*
+ * A lease's subnets for its rules (net_nat_lease_nets), from the hook
+ * both routers use: none held, the old one's zero; the same subnet
+ * again; another, its mask its own.
+ */
+static void
+test_lease_nets(void)
+{
+	struct net_dhcp		nd;
+	struct net_dhcp_lease	l;
+	uint32_t		n, m, on, om;
+
+	memset(&nd, 0, sizeof(nd));
+	memset(&l, 0, sizeof(l));
+	l.addr = htonl(0x0A090032U);		/* 10.9.0.50/24 */
+	l.mask = htonl(0xFFFFFF00U);
+	net_nat_lease_nets(&nd, &l, &n, &m, &on, &om);
+	CHECK(n == 0x0A090000U && m == 0xFFFFFF00U && on == 0 && om == 0,
+	    "lease nets: none held: the new subnet, no old one");
+	nd.bound = 1;
+	nd.lease.addr = htonl(0x0A09004DU);	/* 10.9.0.77/24 */
+	nd.lease.mask = htonl(0xFFFFFF00U);
+	net_nat_lease_nets(&nd, &l, &n, &m, &on, &om);
+	CHECK(n == 0x0A090000U && on == 0x0A090000U && om == 0xFFFFFF00U,
+	    "lease nets: the same subnet held: old and new the same");
+	nd.lease.addr = htonl(0xC0000205U);	/* 192.0.2.5/25 */
+	nd.lease.mask = htonl(0xFFFFFF80U);
+	net_nat_lease_nets(&nd, &l, &n, &m, &on, &om);
+	CHECK(n == 0x0A090000U && m == 0xFFFFFF00U && on == 0xC0000200U &&
+	    om == 0xFFFFFF80U,
+	    "lease nets: another held: its own subnet and mask");
+}
+
 int
 main(void)
 {
@@ -622,6 +708,7 @@ main(void)
 	uint32_t	 srv[2] = { 0x0A09007BU, 0x09090909U };
 
 	test_ct_want();
+	test_lease_nets();
 	if (geteuid() != 0) {
 		CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
 		    "ensure: without CAP_NET_ADMIN the kernel refuses it");
@@ -639,18 +726,22 @@ main(void)
 	    "ensure: the ruleset is committed");
 	CHECK(table_present(), "ensure: the table is present afterwards");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("postrouting", &s) == 1 && s.masq &&
-	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY && s.oif[0] == '\0',
-	    "ensure: one masquerade, its ports at random, out any device");
+	CHECK(rule_walk("postrouting", &s) == 1 && !s.masq &&
+	    s.verdict[1] == NFT_JUMP && strcmp(s.chain[1], "masq") == 0 &&
+	    rule_count("masq") == 0 && rule_count("lease") == 0,
+	    "ensure: postrouting jumps to masq; masq and lease empty till "
+	    "net_nat_lease");
 	CHECK(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("forward", &s) == 11 && s.ct[1] && !s.ct[2] &&
+	CHECK(rule_walk("forward", &s) == 12 && s.ct[1] && !s.ct[2] &&
 	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
 	    NF_CT_STATE_UNTRACKED_BIT) &&
-	    strcmp(s.first[11], "payload") == 0 && s.verdict[6] != NFT_JUMP,
-	    "ensure: eleven forward drops, in the order written: invalid or "
-	    "untracked first; no uplink, no jump to dns-fwd");
+	    strcmp(s.first[12], "payload") == 0 && s.verdict[6] == NFT_JUMP &&
+	    strcmp(s.chain[6], "lease") == 0,
+	    "ensure: twelve forward rules, in the order written: invalid or "
+	    "untracked first; no uplink, no jump to dns-fwd; after the cap, "
+	    "the jump to lease");
 	CHECK(s.dynset[4] == 2 && s.ct[4] && s.verdict[4] == NF_DROP &&
 	    s.rate == NET_NAT_RATE && s.unit == 1 &&
 	    s.burst == NET_NAT_BURST && s.rate_type == NFT_LIMIT_PKTS &&
@@ -675,22 +766,22 @@ main(void)
 	    "any other device, each dropped with no route back out its device");
 	CHECK(rule_count("ntp-out") <= 0,
 	    "ensure: no uplink, no ntp-out rule");
+	test_lease();
 	CHECK(net_nat_ensure("tr0.", "up0") == 0,
 	    "ensure: a second call, the net VM's ports and uplink, commits");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("postrouting", &s) == 1 && s.masq &&
-	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
-	    strcmp(s.oif, "up0") == 0,
-	    "ensure: with an uplink, the masquerade goes out it alone");
+	CHECK(rule_walk("postrouting", &s) == 1 && !s.masq &&
+	    s.verdict[1] == NFT_JUMP,
+	    "ensure: with an uplink too, postrouting only jumps to masq");
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 13 &&
 	    s.ct[1] && s.dynset[4] == 2 && s.dynset[5] == 1 &&
 	    s.verdict[6] == NFT_JUMP && strcmp(s.chain[6], "dns-fwd") == 0 &&
-	    strcmp(s.first[12], "meta") == 0 &&
+	    s.verdict[7] == NFT_JUMP && strcmp(s.chain[7], "lease") == 0 &&
 	    strcmp(s.first[13], "payload") == 0,
 	    "ensure: one input; thirteen forward: after the source drops the "
 	    "rate and the cap, then the jump to dns-fwd -- DNS flows counted "
-	    "-- the uplink pin");
+	    "-- and then to lease");
 	CHECK(rule_count("source") == 2,
 	    "ensure: a second call rebuilds the source chain, no more");
 	memset(&s, 0, sizeof(s));

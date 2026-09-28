@@ -1926,6 +1926,8 @@ net_watch(pid_t agent, const char *uplink, int flush,
 	int		st;
 
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
+	nd.apply = net_nat_lease_hook;	/* the lease's rules, first */
+	nd.apply_arg = rules->ports;
 	pfd[0].fd = flush;
 	pfd[0].events = POLLIN;
 	for (;;) {
@@ -2037,7 +2039,9 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
 	if (net_nat_ct_size(NET_NAT_BUCKETS) != 0)
 		return (-1);
 	mem_say();
+	/* The lease's rules, out nowhere till one. */
 	if (net_nat_ensure(rules->ports, uplink) != 0 ||
+	    net_nat_lease(rules->ports, "", 0, 0, 0, 0) != 0 ||
 	    net_nat_uplink_close(rules->ports) != 0 || net_ip_forward(1) != 0)
 		return (-1);
 	return (0);

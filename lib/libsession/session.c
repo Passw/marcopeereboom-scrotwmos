@@ -2042,11 +2042,20 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		/*
 		 * The table sized for every client's cap -- as PID 1 alone: a
 		 * dev run leaves its host's alone -- and the rules in force
-		 * before forwarding is on.
+		 * before forwarding is on.  A dev run holds no lease: its
+		 * masquerade goes out any device, its host's routes its
+		 * operator's -- on a public LAN its nat guest reaches that
+		 * LAN.  As PID 1 the monitor set the lease's rules before any
+		 * launch -- out nowhere, then its lease's (net_nat_lease_hook)
+		 * -- and a launch leaves them be.  That order is the
+		 * invariant: empty, masq and lease would let a client out
+		 * un-NATed; a nat launch as PID 1 happens only with the
+		 * monitor's DHCP on (monitor_nat_nic), which set them first.
 		 */
 		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
 		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
-		    net_ip_forward(1) != 0) {
+		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
+		    0, 0, 0) != 0) || net_ip_forward(1) != 0) {
 			net_tap_close(&nt);
 			snprintf(errbuf, errlen,
 			    "net: cannot set up routing and NAT");

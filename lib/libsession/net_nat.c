@@ -18,6 +18,7 @@
 #include "net_nl.h"
 #include "net_tap.h"
 #include "net_ntp.h"		/* NET_NTP_UID */
+#include "net_dhcp.h"		/* a lease, for its rules */
 
 #include <sys/socket.h>
 
@@ -48,6 +49,8 @@
 #define NAT_CHAIN_DNS	"dns"		/* net_nat_dns */
 #define NAT_CHAIN_DNSFWD "dns-fwd"
 #define NAT_CHAIN_NTPOUT "ntp-out"	/* net_nat_ensure, an uplink's */
+#define NAT_CHAIN_MASQ	"masq"		/* net_nat_lease */
+#define NAT_CHAIN_LEASE	"lease"
 #define NAT_CHAIN_SRC	"source"	/* prerouting, before defrag */
 #define NAT_SET_CAP	"cap"		/* a client source's flows */
 #define NAT_SET_CAP_ID	1		/* its id in a batch */
@@ -428,13 +431,13 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 }
 
 /*
- * The masquerade: a source in the client block, out oif (its whole name)
- * when oif is not NULL, out any device when it is.
+ * The masquerade, masq's: a source in the client block, out oif (its
+ * whole name) when oif is not NULL, out any device when it is.
  */
 static void
 nat_masq(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif)
 {
-	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_POST);
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_MASQ);
 
 	match_addr(b, 12, NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_EQ);
 	if (oif != NULL)
@@ -462,16 +465,17 @@ ct_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 }
 
 /*
- * A rule of the forward chain on the way out: when iif is not NULL, the
- * ingress interface's name begins with iif; ip daddr dnet/dmask when
- * dmask is not zero; and the egress interface's first len bytes are not
- * oif -- drop it.
+ * A rule of chain (forward, or lease) on the way out: when iif is not
+ * NULL, the ingress interface's name begins with iif; ip daddr
+ * dnet/dmask when dmask is not zero; and the egress interface's first
+ * len bytes are not oif -- drop it.
  */
 static void
-out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
-    uint32_t dnet, uint32_t dmask, const char *oif, uint16_t len)
+out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *iif, uint32_t dnet, uint32_t dmask, const char *oif,
+    uint16_t len)
 {
-	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+	size_t	exprs = rule_begin(b, req, seq, chain);
 
 	if (iif != NULL)
 		match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif),
@@ -483,15 +487,17 @@ out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
 	rule_end(b, exprs);
 }
 
-/* A rule of the forward chain: from a port (the prefix iif), jump. */
+/* A rule of from: from a port (the prefix iif; NULL, any), jump to. */
 static void
-jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
-    const char *chain)
+jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *from,
+    const char *iif, const char *to)
 {
-	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+	size_t	exprs = rule_begin(b, req, seq, from);
 
-	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
-	expr_verdict(b, NFT_JUMP, chain);
+	if (iif != NULL)
+		match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif),
+		    NFT_CMP_EQ);
+	expr_verdict(b, NFT_JUMP, to);
 	rule_end(b, exprs);
 }
 
@@ -759,13 +765,18 @@ net_nat_ensure(const char *ports, const char *oif)
 	nat_set(&b, req, seq++, NAT_SET_CAP, NAT_SET_CAP_ID);
 
 	/*
-	 * Postrouting nat: masquerade the client block out the uplink.  Flush
-	 * first so the single rule is idempotent across launches.
+	 * The lease's chains, made here and never flushed here, so a launch
+	 * keeps what net_nat_lease last put there: masq, which
+	 * postrouting jumps to -- the masquerade, out the lease's NIC -- and
+	 * lease, which forward does.  Postrouting is flushed first, so its
+	 * one jump is idempotent across launches.
 	 */
+	nat_chain_jump(&b, req, seq++, NAT_CHAIN_MASQ);
+	nat_chain_jump(&b, req, seq++, NAT_CHAIN_LEASE);
 	nat_chain(&b, req, seq++, NAT_CHAIN_POST, NAT_TYPE_NAT,
 	    NF_INET_POST_ROUTING, SRCNAT_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_POST);
-	nat_masq(&b, req, seq++, oif);
+	jump_rule(&b, req, seq++, NAT_CHAIN_POST, NULL, NAT_CHAIN_MASQ);
 
 	/*
 	 * Input filter: a client reaches no address of the router at all.
@@ -781,24 +792,24 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/*
 	 * Forward filter: a client reaches the internet and nothing else it
-	 * may not.  All rules key on the port.  Drop, in order: an invalid
-	 * packet, which NAT would pass on unmasqueraded; a source that is
-	 * not the client block (spoofed); one that is not the /30's .2, the
-	 * one address net_tap_plan gives a client -- with strict reverse
-	 * path each port is then its one address, which a DEL's flush is by;
-	 * client to client; client to 10/8, 172.16/12, 192.168/16 and
-	 * 169.254/16.  A LAN outside those ranges is not blocked
-	 * yet.  With an uplink, a client's
-	 * packet out any other device: a route the agent's ioctls could make
-	 * (an address on a port) leads nowhere.  And to the client block out
-	 * anything but a port: a reply de-NATed after its port went, before
-	 * its flush, is not routed out by default.  Everything else from a
-	 * port falls through and is masqueraded.  The chain policy stays
-	 * accept, so what does not come from a port is the uplink chains'
-	 * to judge.  With an uplink, after the source drops, a port's packet
-	 * jumps to dns-fwd, which net_nat_dns fills: the one path to the LAN
-	 * a client has, its resolver's 53; made here, never flushed
-	 * here, so a second call keeps it.
+	 * may not.  All rules key on the port.  In order: an invalid or
+	 * untracked packet, which NAT would pass on unmasqueraded, dropped; a
+	 * source that is not the client block (spoofed), and one that is not
+	 * the /30's .2 -- the one address net_tap_plan gives a client, which
+	 * a DEL's flush is by -- dropped; a new flow past its source's rate or
+	 * cap dropped; with an uplink, the jump to dns-fwd, which net_nat_dns
+	 * fills: the one path to the LAN a client has, its resolver's 53;
+	 * the jump to lease, which net_nat_lease fills: a client's packet out
+	 * any device but the lease's -- a route the agent's ioctls could make
+	 * (an address on a port) leads nowhere -- and to the lease's own
+	 * subnet, a LAN outside the ranges next, dropped; client to client,
+	 * and client to 10/8, 172.16/12, 192.168/16 and 169.254/16, dropped;
+	 * and from anywhere, to the client block out anything but a port: a
+	 * reply de-NATed after its port went, before its flush, is not routed
+	 * out by default.  Everything else from a port falls through and is
+	 * masqueraded.  The chain policy stays accept, so what does not come
+	 * from a port is the uplink chains' to judge.  dns-fwd is made here,
+	 * never flushed here, so a second call keeps it.
 	 */
 	if (oif != NULL)
 		nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
@@ -816,7 +827,9 @@ net_nat_ensure(const char *ports, const char *oif)
 	source_limit_rule(&b, req, seq++, ports, NAT_SET_CAP, NAT_SET_CAP_ID,
 	    elem_connlimit);
 	if (oif != NULL)
-		jump_rule(&b, req, seq++, ports, NAT_CHAIN_DNSFWD);
+		jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
+		    NAT_CHAIN_DNSFWD);
+	jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NAT_CHAIN_LEASE);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, NET_TAP_BASE, NET_TAP_BLOCK_MASK);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
@@ -827,11 +840,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	    0, 0, 0, LAN192_NET, LAN192_MASK);		/* -> 192.168.0.0/16 */
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    0, 0, 0, LAN169_NET, LAN169_MASK);		/* -> 169.254.0.0/16 */
-	if (oif != NULL)
-		out_rule(&b, req, seq++, ports, 0, 0, oif,
-		    (uint16_t)(strlen(oif) + 1));
-	out_rule(&b, req, seq++, NULL, NET_TAP_BASE, NET_TAP_BLOCK_MASK,
-	    ports, (uint16_t)strlen(ports));
+	out_rule(&b, req, seq++, NAT_CHAIN_FWD, NULL, NET_TAP_BASE,
+	    NET_TAP_BLOCK_MASK, ports, (uint16_t)strlen(ports));
 
 	/*
 	 * With an uplink, the net VM's own output: its ntpd's is dropped
@@ -845,12 +855,49 @@ net_nat_ensure(const char *ports, const char *oif)
 	}
 
 	/*
-	 * The acked messages: the table, four chains, four flushes, two sets
-	 * and fifteen rules; with an uplink, the dns-fwd chain and two rules
-	 * more, and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
+	 * The acked messages: the table, six chains, four flushes, two sets
+	 * and sixteen rules; with an uplink, the dns-fwd chain and its jump,
+	 * and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
 	 * collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 32 : 26));
+	return (nat_commit(&b, seq, oif != NULL ? 34 : 29));
+}
+
+int
+net_nat_lease(const char *ports, const char *oif, uint32_t net,
+    uint32_t mask, uint32_t onet, uint32_t omask)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		want = 2;	/* the two flushes */
+
+	nat_begin(&b, seq++);
+	nat_flush(&b, req, seq++, NAT_CHAIN_MASQ);
+	nat_flush(&b, req, seq++, NAT_CHAIN_LEASE);
+	/* The masquerade: out oif, any device (NULL), or none (""). */
+	if (oif == NULL || oif[0] != '\0') {
+		nat_masq(&b, req, seq++, oif);
+		want++;
+	}
+	/* A port's packet out any other device -- all of them for "". */
+	if (oif != NULL) {
+		out_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, 0, 0, oif,
+		    (uint16_t)(strlen(oif) + 1));
+		want++;
+	}
+	/* To the lease's own subnet, and to the one in force till now. */
+	if (mask != 0) {
+		nat_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, 0, 0, 0,
+		    net & mask, mask);
+		want++;
+	}
+	if (omask != 0 && ((onet & omask) != (net & mask) || omask != mask)) {
+		nat_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, 0, 0, 0,
+		    onet & omask, omask);
+		want++;
+	}
+	return (nat_commit(&b, seq, want));
 }
 
 int
@@ -1050,4 +1097,24 @@ net_nat_ct_size(unsigned int buckets)
 	if (r < 0 || (size_t)r >= sizeof(buf))
 		return (-1);
 	return (net_sysctl("netfilter", "nf_conntrack_buckets", buf, 0));
+}
+
+void
+net_nat_lease_nets(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
+    uint32_t *net, uint32_t *mask, uint32_t *onet, uint32_t *omask)
+{
+	*mask = ntohl(l->mask);
+	*net = ntohl(l->addr) & *mask;
+	*omask = nd->bound ? ntohl(nd->lease.mask) : 0;
+	*onet = nd->bound ? ntohl(nd->lease.addr) & *omask : 0;
+}
+
+int
+net_nat_lease_hook(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
+    const void *ports)
+{
+	uint32_t	net, mask, onet, omask;
+
+	net_nat_lease_nets(nd, l, &net, &mask, &onet, &omask);
+	return (net_nat_lease(ports, nd->ifname, net, mask, onet, omask));
 }

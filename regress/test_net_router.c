@@ -15,7 +15,7 @@
  */
 
 /*
- * test_net_cap -- in packets (net_nat.c): a client's source
+ * test_net_router -- in packets (net_nat.c): a client's source
  * checked before conntrack, and a rate and a cap a source.  A router
  * netns runs net_nat_ensure for two clients, A (100.64.0.2) and B
  * (100.64.0.6), an internet I on its uplink up0 and a second network J
@@ -33,8 +33,14 @@
  * -- its next dropped with a token in hand, A's taken, and, the net
  * VM's, B's DNS through its gateway capped too; after B's DEL (tag 1),
  * its rate's bucket full again, a whole burst taken.  Entries are read
- * over ctnetlink, never by a receiver's count.  UDP's timeout is 300 s
- * in the router, so B's flows outlive the minute.
+ * over ctnetlink, never by a receiver's count.  UDP's timeout is 300 s in
+ * the router, so B's flows outlive the minute.
+ *
+ * Then the lease's rules (net_nat_lease): its on-link subnet
+ * dropped and a host past its router reached; the net VM's resolver on
+ * that subnet reached through a gateway alone; out the lease's NIC alone,
+ * or any device with none held; out nowhere before one; the old subnet
+ * kept till the next; and a launch's ensure leaves them be.
  *
  * Needs root.  FAIL_ON_SKIP=1 makes a skip the failure.
  */
@@ -95,6 +101,7 @@ static int	tests;
 #define ADDR_J		A4(198, 51, 100, 1)
 #define UP1		A4(198, 51, 100, 254)
 #define RESOLVER	A4(192, 168, 0, 53)
+#define BEYOND		A4(192, 0, 2, 1)	/* past the lease's router */
 #define MASK30		A4(255, 255, 255, 252)
 #define MASK24		A4(255, 255, 255, 0)
 
@@ -310,6 +317,7 @@ wire(int vlan)
 	    addr_up(pa, GW_A, 30) != 0 || addr_up(pb, GW_B, 30) != 0 ||
 	    addr_up("up0", UP0, 24) != 0 || addr_up("up1", UP1, 24) != 0 ||
 	    up("lo") != 0 || route(RESOLVER, 0xFFFFFFFFU, ADDR_I, 1) != 0 ||
+	    route(BEYOND & MASK24, MASK24, ADDR_I, 1) != 0 ||
 	    net_sysctl("ipv4", "ip_forward", "1\n", 0) != 0 ||
 	    net_if_sysctl("ipv4", pa, "rp_filter", "0\n", 0) != 0 ||
 	    net_if_sysctl("ipv4", pb, "rp_filter", "0\n", 0) != 0)
@@ -317,6 +325,7 @@ wire(int vlan)
 	/* The rules, then what their conntrack now has: counts, timeouts. */
 	(void)snprintf(rest, sizeof(rest), "%s", vlan ? "tr0." : "swmt");
 	if (net_nat_ensure(rest, vlan ? "up0" : NULL) != 0 ||
+	    net_nat_lease(rest, vlan ? "up0" : NULL, 0, 0, 0, 0) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_acct", "1\n", 0) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_udp_timeout", "300\n",
 	    0) != 0)
@@ -325,7 +334,9 @@ wire(int vlan)
 	    client(ns_a, "gA", vlan ? "lA" : NULL, 2, ADDR_A, GW_A) != 0 ||
 	    client(ns_b, "gB", vlan ? "lB" : NULL, 3, ADDR_B, GW_B) != 0 ||
 	    enter(ns_i) != 0 || addr_up("iI", ADDR_I, 24) != 0 ||
-	    addr_up("lo", RESOLVER, 32) != 0 || enter(ns_j) != 0 ||
+	    addr_up("lo", RESOLVER, 32) != 0 ||
+	    addr_up("lo", BEYOND, 32) != 0 ||
+	    enter(ns_j) != 0 ||
 	    addr_up("iJ", ADDR_J, 24) != 0)
 		goto out;
 	rv = 0;
@@ -608,6 +619,81 @@ a_burst(int c)
 	return (c >= NET_NAT_BURST - 6 && c <= NET_NAT_BURST + 6);
 }
 
+/* The lease's rules in R (net_nat_lease): 0, or -1. */
+static int
+lease(int vlan, const char *oif, uint32_t net, uint32_t onet)
+{
+	int	rv;
+
+	if (enter(ns_r) != 0)
+		return (-1);
+	rv = net_nat_lease(vlan ? "tr0." : "swmt", oif, net,
+	    net != 0 ? MASK24 : 0, onet, onet != 0 ? MASK24 : 0);
+	(void)enter(base);
+	return (rv);
+}
+
+/*
+ * Run vlan (its rows named with m): the lease's rules.  Its
+ * on-link subnet (I's, 203.0.113.0/24) dropped and a host past its
+ * router (192.0.2.1) reached; the net VM's resolver on that subnet still
+ * reached through a gateway, the resolver's hole ahead of the drop; out
+ * the lease's NIC alone -- J out up1 is not, with the masquerade out any
+ * device (a dev run's dom0) it is; out nowhere before a lease; a new
+ * subnet dropped with the old one kept; and a launch's ensure leaves it
+ * all be.
+ */
+static void
+lease_rows(int vlan)
+{
+	const char	*m = vlan ? "vlan" : "tap";
+	const char	*ports = vlan ? "tr0." : "swmt";
+	char		name[160];
+	int		ok;
+
+	ok = lease(vlan, "up0", ADDR_I & MASK24, 0) == 0;
+	(void)snprintf(name, sizeof(name), "%s: the lease's own subnet is "
+	    "dropped; a host past its router is reached", m);
+	CHECK(ok && arrives(ns_a, 7301, ADDR_I, 4701, ns_i, ADDR_I) == 0 &&
+	    arrives(ns_a, 7302, BEYOND, 4702, ns_i, BEYOND) == 1, name);
+	if (vlan) {
+		ok = enter(ns_r) == 0 &&
+		    net_nat_dns(ports, "up0", ADDR_I) == 0 &&
+		    enter(base) == 0;
+		(void)snprintf(name, sizeof(name), "%s: a resolver on the "
+		    "lease's subnet is reached through a gateway alone", m);
+		CHECK(ok &&
+		    arrives(ns_a, 7303, GW_A, 53, ns_i, ADDR_I) == 1 &&
+		    arrives(ns_a, 7304, ADDR_I, 53, ns_i, ADDR_I) == 0, name);
+		if (enter(ns_r) == 0) {
+			(void)net_nat_dns(ports, "up0", 0);
+			(void)enter(base);
+		}
+	}
+	(void)snprintf(name, sizeof(name), "%s: out the lease's NIC alone; "
+	    "with none held (a dev run), out any device", m);
+	ok = arrives(ns_a, 7305, ADDR_J, 4705, ns_j, ADDR_J) == 0 &&
+	    lease(vlan, NULL, 0, 0) == 0 &&
+	    arrives(ns_a, 7306, ADDR_J, 4706, ns_j, ADDR_J) == 1;
+	CHECK(ok, name);
+	(void)snprintf(name, sizeof(name), "%s: before a lease, out nowhere",
+	    m);
+	CHECK(lease(vlan, "", 0, 0) == 0 &&
+	    arrives(ns_a, 7307, BEYOND, 4707, ns_i, BEYOND) == 0, name);
+	(void)snprintf(name, sizeof(name), "%s: a new subnet dropped, the "
+	    "old one kept till the next", m);
+	CHECK(lease(vlan, "up0", ADDR_J & MASK24, ADDR_I & MASK24) == 0 &&
+	    arrives(ns_a, 7308, ADDR_I, 4708, ns_i, ADDR_I) == 0 &&
+	    arrives(ns_a, 7309, BEYOND, 4709, ns_i, BEYOND) == 1, name);
+	ok = lease(vlan, "up0", ADDR_I & MASK24, 0) == 0 &&
+	    enter(ns_r) == 0 && net_nat_ensure(ports, vlan ? "up0" : NULL) ==
+	    0 && enter(base) == 0;
+	(void)snprintf(name, sizeof(name), "%s: a launch's ensure leaves the "
+	    "lease's rules be", m);
+	CHECK(ok && arrives(ns_a, 7310, ADDR_I, 4710, ns_i, ADDR_I) == 0 &&
+	    arrives(ns_a, 7311, BEYOND, 4711, ns_i, BEYOND) == 1, name);
+}
+
 /* One run, its rows named with m. */
 static void
 run(int vlan)
@@ -675,9 +761,10 @@ run(int vlan)
 		CHECK(ok &&
 		    arrives(ns_b, 7206, GW_B, 53, ns_i, RESOLVER) == 0 &&
 		    arrives(ns_a, 7207, GW_A, 53, ns_i, RESOLVER) == 1, name);
-		(void)enter(ns_r);
-		(void)net_nat_dns("tr0.", "up0", 0);
-		(void)enter(base);
+		if (enter(ns_r) == 0) {
+			(void)net_nat_dns("tr0.", "up0", 0);
+			(void)enter(base);
+		}
 	}
 
 	/* The DEL, its rate's bucket full again: a whole burst. */
@@ -690,6 +777,7 @@ run(int vlan)
 	(void)snprintf(name, sizeof(name), "%s: after its DEL a client's "
 	    "whole burst is taken (%d): no old count holds it", m, c);
 	CHECK(ok && a_burst(c), name);
+	lease_rows(vlan);
 	unwire();
 }
 

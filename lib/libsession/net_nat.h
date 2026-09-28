@@ -30,22 +30,22 @@
  * defrag and conntrack, drops from a port a source that does not route
  * back out that port, and from any device a source in the block that
  * does not (fib saddr . iif oif), so a spoofed packet touches no other
- * client's entries; postrouting masquerades the client block (out the
- * uplink, oif, when named), each flow's port at random; an input filter
+ * client's entries; postrouting jumps to masq, where net_nat_lease puts
+ * the masquerade, each flow's port at random; an input filter
  * drops a client to any address of the router; a forward filter drops,
  * in this order, from a port: an invalid or untracked packet, a source
  * outside the block, a source that is not the /30's .2, a new flow past
  * its source's rate (NET_NAT_RATE a second past a burst of
  * NET_NAT_BURST, limit in the set rate) or past NET_NAT_CAP of its
- * source's (connlimit in the set cap), client to
- * client, and client to 10/8, 172.16/12, 192.168/16 and 169.254/16; with
- * oif, out any other device; and from anywhere, to the block out
- * anything but a port.  Everything else from a port falls through and is
- * masqueraded.  A LAN outside those ranges is reachable,
- * and with no oif (dom0, whose uplink is whichever NIC holds the lease)
- * the masquerade goes out any device.  Each chain is flushed then
- * rebuilt, so a call per launch always leaves the same rules; the set
- * and its counts are kept.  The table is our own.
+ * source's (connlimit in the set cap), what the lease chain drops (out
+ * any device but the lease's, to its subnet), client to client, and
+ * client to 10/8, 172.16/12, 192.168/16 and 169.254/16; and from
+ * anywhere, to the block out anything but a port.  Everything else from
+ * a port falls through and is masqueraded.  Each base chain is flushed
+ * then rebuilt, so a call per launch always leaves the same rules; masq,
+ * lease, dns-fwd and the sets are made, never flushed, so what
+ * net_nat_lease and net_nat_dns put there and the counts are kept.  The
+ * table is our own.
  *
  * Needs CAP_NET_ADMIN.
  */
@@ -79,13 +79,50 @@
 				    NET_NAT_TIME_WAIT) + NET_NAT_RESERVE)
 
 /*
- * Ensure the swm-nat table and its masquerade + isolation ruleset exist,
- * for the clients whose interfaces begin with ports; oif the uplink's
- * whole name, or NULL for a masquerade out any device.  Idempotent.  0 on
- * success, -1 on any failure (the kernel refused a message, or the socket
- * could not be spoken to).
+ * Ensure the swm-nat table and its isolation ruleset exist, for the
+ * clients whose interfaces begin with ports; oif the net VM's uplink's
+ * whole name, which makes its dns-fwd and ntp-out, or NULL (dom0).
+ * Idempotent.  0 on success, -1 on any failure (the kernel refused a
+ * message, or the socket could not be spoken to).
  */
 int	net_nat_ensure(const char *ports, const char *oif);
+
+/*
+ * The lease's rules, masq and lease rebuilt in one
+ * transaction, net_nat_ensure having made them: the masquerade out oif
+ * (its whole name), or out any device (NULL: a dev run's dom0, which
+ * holds no lease), or out none (""); a port's packet out any device but
+ * oif dropped (all of them for ""); and with mask, a port's packet to
+ * net/mask, the lease's on-link subnet, dropped -- and to onet/omask,
+ * the one in force till now, whose route lives until the new address
+ * replaces it (it only blocks too much, and goes at the next change).
+ * Host order.  Before each lease is applied (net_dhcp's apply); ""
+ * before the first.  0, or -1.
+ */
+int	net_nat_lease(const char *ports, const char *oif, uint32_t net,
+	    uint32_t mask, uint32_t onet, uint32_t omask);
+
+struct net_dhcp;
+struct net_dhcp_lease;
+
+/*
+ * A lease's subnets for net_nat_lease, host order: net/mask the new
+ * lease l's, onet/omask the one nd holds (0 when it holds none).  l is
+ * one net_dhcp_lease_valid took: /8 to /30, its router on it -- a mask
+ * of 0 here would read as no subnet.
+ */
+void	net_nat_lease_nets(const struct net_dhcp *nd,
+	    const struct net_dhcp_lease *l, uint32_t *net, uint32_t *mask,
+	    uint32_t *onet, uint32_t *omask);
+
+/*
+ * net_dhcp's apply for a router, dom0's and the net VM's alike: the
+ * lease's rules (net_nat_lease) for the clients whose interfaces begin
+ * with ports (a string), out nd's NIC -- the one the lease is on -- with
+ * net_nat_lease_nets' subnets.  0, or -1.
+ */
+int	net_nat_lease_hook(const struct net_dhcp *nd,
+	    const struct net_dhcp_lease *l, const void *ports);
 
 /*
  * Close the uplink: in the same table, two chains of their own (so

@@ -47,8 +47,10 @@ main(int argc, char *argv[])
 	}
 	if (argc == 3 && strcmp(argv[1], "uplink") == 0)
 		return (net_nat_uplink_close(argv[2]) == 0 ? 0 : 1);
+	/* The lease's rules as a router sets them: out OIF, or any device. */
 	if (argc == 2 || argc == 3)
 		return (net_nat_ensure(argv[1], argc == 3 ? argv[2] : NULL) ==
-		    0 ? 0 : 1);
+		    0 && net_nat_lease(argv[1], argc == 3 ? argv[2] : NULL, 0,
+		    0, 0, 0) == 0 ? 0 : 1);
 	return (2);
 }

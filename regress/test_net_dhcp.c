@@ -711,6 +711,87 @@ test_valid(void)
 #undef BENT
 }
 
+/* The apply hook's calls: how many, the lease it saw, what it returns. */
+static int			applied;
+static int			apply_rv;
+static struct net_dhcp_lease	apply_saw;
+static int			apply_bound;
+
+static int
+stub_apply(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
+    const void *arg)
+{
+	(void)arg;
+	applied++;
+	apply_saw = *l;
+	apply_bound = nd->bound;
+	return (apply_rv);
+}
+
+/*
+ * The router's rules before a lease's address (apply): a
+ * refusal refuses the lease, nothing applied; taken, the address is
+ * tried after it -- on a NIC that does not exist that fails, which it
+ * could not do first; a renewal and a LOST call no rules.
+ */
+static void
+test_dispatch_apply(void)
+{
+	struct net_dhcp		nd;
+	struct net_dhcp_lease	l, old;
+	int			sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0)
+		err(1, "socketpair");
+	memset(&nd, 0, sizeof(nd));
+	nd.fd = sv[0];
+	nd.pid = -1;
+	(void)strlcpy(nd.ifname, "swmnone0", sizeof(nd.ifname));
+	nd.resolv = "/nonexistent/resolv.conf";
+	nd.who = "monitor";
+	nd.apply = stub_apply;
+
+	/*
+	 * An old lease held: a refusal keeps it whole -- the new one's
+	 * address never tried, which would fail here and remove the old.
+	 */
+	applied = 0;
+	apply_rv = -1;
+	nd.bound = 1;
+	nd.lease = good();
+	nd.lease.addr = ip4("10.9.0.77");
+	old = nd.lease;
+	l = good();
+	(void)send(sv[1], &l, sizeof(l), 0);
+	CHECK(net_dhcp_dispatch(&nd) == -1 && applied == 1 && nd.bound &&
+	    memcmp(&nd.lease, &old, sizeof(old)) == 0 &&
+	    memcmp(&apply_saw, &l, sizeof(l)) == 0 && apply_bound == 1,
+	    "dispatch: the rules refused: the lease refused, the old one "
+	    "kept whole");
+	nd.bound = 0;
+	applied = 0;
+	apply_rv = 0;
+	(void)send(sv[1], &l, sizeof(l), 0);
+	CHECK(net_dhcp_dispatch(&nd) == -1 && applied == 1 && !nd.bound,
+	    "dispatch: the rules first, then the address (which fails here)");
+	applied = 0;
+	nd.bound = 1;
+	nd.lease = good();
+	(void)send(sv[1], &l, sizeof(l), 0);
+	CHECK(net_dhcp_dispatch(&nd) == 0 && applied == 0,
+	    "dispatch: a renewal that changes nothing calls no rules");
+	memset(&l, 0, sizeof(l));
+	l.magic = NET_DHCP_MAGIC;
+	l.op = NET_DHCP_OP_LOST;
+	nd.bound = 0;
+	(void)send(sv[1], &l, sizeof(l), 0);
+	CHECK(net_dhcp_dispatch(&nd) == 0 && applied == 0,
+	    "dispatch: a LOST calls no rules: the old ones only block too "
+	    "much");
+	(void)close(sv[1]);
+	(void)close(sv[0]);
+}
+
 /*
  * The monitor's dispatch of engine records, over a socketpair, on a NIC
  * that does not exist: every refusal returns before any ioctl, and so
@@ -772,6 +853,8 @@ test_dispatch(void)
 	(void)close(sv[1]);
 	CHECK(net_dhcp_dispatch(&nd) == -1, "dispatch: the hang-up ends it");
 	(void)close(sv[0]);
+
+	test_dispatch_apply();
 
 	nd.pid = 4242;
 	CHECK(net_dhcp_reaped(&nd, 4243, 0) == 0 && nd.pid == 4242,
