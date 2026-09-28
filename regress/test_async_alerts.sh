@@ -40,6 +40,12 @@ exited() {
 	return 1
 }
 
+# When pid $1 started (/proc stat field 22), or '': a pid seen again
+# is the same process only if this is the same.
+started() {
+	sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
+}
+
 # TERM, a bounded wait ($2 tenths of a second), then KILL, then reap.
 kill_bounded() {
 	[ -n "$1" ] || return 0
@@ -76,6 +82,7 @@ PLAN=12
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$SCROTWMD" ] || skip "no scrotwmd at $SCROTWMD"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
+cgroup_guard
 command -v unshare > /dev/null 2>&1 || skip "no unshare (util-linux)"
 
 # Not under /tmp: a container's /tmp is its own.  World-readable, since
@@ -90,14 +97,19 @@ cleanup() {
 	trap : INT TERM HUP
 	# The root swm-wl is sudo's child, or its grandchild under sudo's
 	# pty monitor: KILL on sudo would orphan it.  Found by the PID we
-	# started, never by name.
+	# started, never by name, and killed only while it is still the
+	# process found: its start time the same.
 	_wm=""
 	for _c in $(pgrep -P "$WM_PID" 2>/dev/null); do
-		_wm="$_wm $_c $(pgrep -P "$_c" 2>/dev/null)"
+		for _g in $_c $(pgrep -P "$_c" 2>/dev/null); do
+			_wm="$_wm $_g:$(started "$_g")"
+		done
 	done
 	kill_bounded "$WM_PID" 120
-	for _c in $_wm; do
-		exited "$_c" || sudo -n kill -9 "$_c" 2>/dev/null || true
+	for _p in $_wm; do
+		_c=${_p%%:*}
+		[ -n "${_p#*:}" ] && [ "$(started "$_c")" = "${_p#*:}" ] &&
+		    sudo -n kill -9 "$_c" 2>/dev/null || true
 	done
 	# KEEP_LOG=path keeps the compositor's log past the run.
 	[ -n "${KEEP_LOG:-}" ] && cp "$LOG" "$KEEP_LOG" 2>/dev/null
@@ -149,80 +161,84 @@ sudo -n unshare -m sh -c 'mount --make-rprivate / &&
     sh "$WORK" "$SWM_WL" "$CONF" > "$LOG" 2>&1 &
 WM_PID=$!
 
-# Wait up to $2 tenths of a second for $1 in the log; 0 when it came.
-wait_log() {
-	_i=0
-	while [ $_i -lt "$2" ]; do
-		grep -Eq "$1" "$LOG" 2>/dev/null && return 0
-		exited "$WM_PID" && return 1
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	return 1
-}
 # The pid a session launched as, from the compositor's log; '' if none.
 launched() {
 	sed -n "s/^.*session $1: launched (pid \([0-9]*\), bus fd.*$/\1/p" \
 	    "$LOG" | head -1
 }
-said() {
-	if [ "$1" = 0 ]; then
-		pass "$2"
-	else
-		fail "$2"
-		tail -8 "$LOG" | sed 's/^/    /'
+# A failure shows the log's tail.
+fail() {
+	tally_fail "$@"
+	tail -8 "$LOG" | sed 's/^/    /'
+}
+# Up to a minute for the first line matching $1 in the log.
+seen() {
+	# The compositor gone, the log is all there will be.
+	if exited "$WM_PID"; then
+		grep -Eq "$1" "$LOG"
+		return
 	fi
+	wait_lines_above "$LOG" "$1" 0 600
 }
 
-wait_log 'Running on Wayland display' 600
-said $? "the compositor starts, as root, in its own /run"
+seen 'Running on Wayland display' &&
+    pass "the compositor starts, as root, in its own /run" ||
+    fail "the compositor starts, as root, in its own /run"
 
 # The destroy: a daemon alive when the monitor kills it.  Whether that
 # raised anything is read at the end, after the last alert: the channel
 # is in order, and this one was destroyed first.
-wait_log "session $SLEEP: launch failed" 600
-said $? "the sleeping daemon's launch fails, and the monitor destroys it"
+seen "session $SLEEP: launch failed" &&
+    pass "the sleeping daemon's launch fails, and the monitor destroys it" ||
+    fail "the sleeping daemon's launch fails, and the monitor destroys it"
 
 # The crash: the reaper passes SIGSEGV on as exit 139, the relay as
 # signal 11.
-wait_log "session $SEGV: killed by signal 11" 600
-said $? "the monitor says the crash: signal 11, not exit 139"
-wait_log "alert #02020002\.[0-9A-F]{8} $SEGV: A session was killed by a" \
-    600
-said $? "the compositor says its alert: #02020002, killed, by name"
+seen "session $SEGV: killed by signal 11" &&
+    pass "the monitor says the crash: signal 11, not exit 139" ||
+    fail "the monitor says the crash: signal 11, not exit 139"
+seen "alert #02020002\.[0-9A-F]{8} $SEGV: A session was killed by a" &&
+    pass "the compositor says its alert: #02020002, killed, by name" ||
+    fail "the compositor says its alert: #02020002, killed, by name"
 
 # The error: a container's daemon exits 2.
-wait_log "session $ERR: exited 2" 600
-said $? "the monitor says the error's end: exited 2"
-wait_log "alert #02020001\.[0-9A-F]{8} $ERR: A session ended with an error" \
-    600
-said $? "the compositor says its alert: #02020001, the error, by name"
+seen "session $ERR: exited 2" &&
+    pass "the monitor says the error's end: exited 2" ||
+    fail "the monitor says the error's end: exited 2"
+seen "alert #02020001\.[0-9A-F]{8} $ERR: A session ended with an error" &&
+    pass "the compositor says its alert: #02020001, the error, by name" ||
+    fail "the compositor says its alert: #02020001, the error, by name"
 grep -q "alert #02020001\.[0-9A-F]* $ERR:" "$LOG" &&
-    ! grep -q "alert #02010002\.[0-9A-F]* $ERR:" "$LOG"
-said $? "a container's exit 2 is an error, never a hostile alert"
+    ! grep -q "alert #02010002\.[0-9A-F]* $ERR:" "$LOG" &&
+    pass "a container's exit 2 is an error, never a hostile alert" ||
+    fail "a container's exit 2 is an error, never a hostile alert"
 
 # The kill: scrotwmd up, then signal 9 to the session's host pid, the
 # relay.
-wait_log "session $KILL: launched \(pid [0-9]+" 600
-said $? "the session to kill launched"
+seen "session $KILL: launched \(pid [0-9]+" &&
+    pass "the session to kill launched" ||
+    fail "the session to kill launched"
 _pid=$(launched "$KILL")
 # Only the session's own pid: its uid, not a pid another line wrote.
 [ -n "$_pid" ] &&
     [ "$(awk '/^Uid:/ { print $2 }' "/proc/$_pid/status" 2>/dev/null)" = \
     "$KILL_UID" ] && sudo -n kill -9 "$_pid"
-wait_log "session $KILL: killed by signal 9" 600
-said $? "the monitor says the kill: signal 9"
-wait_log "alert #02020002\.[0-9A-F]{8} $KILL: A session was killed by a signal" \
-    600
-said $? "the compositor says its alert: #02020002, killed, by name"
+seen "session $KILL: killed by signal 9" &&
+    pass "the monitor says the kill: signal 9" ||
+    fail "the monitor says the kill: signal 9"
+seen "alert #02020002\.[0-9A-F]{8} $KILL: A session was killed by a" &&
+    pass "the compositor says its alert: #02020002, killed, by name" ||
+    fail "the compositor says its alert: #02020002, killed, by name"
 grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&
-    ! grep -q "alerts: .*refused" "$LOG"
-said $? "the alerts came, and no record was refused on the way"
+    ! grep -q "alerts: .*refused" "$LOG" &&
+    pass "the alerts came, and no record was refused on the way" ||
+    fail "the alerts came, and no record was refused on the way"
 # The monitor takes each end by statusp and names it: no pid line.
 grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&
     ! grep -Eq "session $SLEEP: (exited|killed)|alert #[0-9A-F.]* $SLEEP:" \
     "$LOG" &&
-    ! grep -Eq "session child [0-9]+ (exited|killed)" "$LOG"
-said $? "the destroy's own SIGTERM: nothing said, nothing raised"
+    ! grep -Eq "session child [0-9]+ (exited|killed)" "$LOG" &&
+    pass "the destroy's own SIGTERM: nothing said, nothing raised" ||
+    fail "the destroy's own SIGTERM: nothing said, nothing raised"
 
 tally_done
