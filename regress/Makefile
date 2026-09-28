@@ -47,7 +47,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_alert $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
+TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_alert $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
@@ -94,6 +94,10 @@ $(B)/test_safe_text: test_safe_text.c ../lib/libswm/safe_text.c ../lib/libswm/sa
 # The dom0's alert codes, against doc/running.md's table.
 $(B)/test_alert: test_alert.c ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
 	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c ../lib/libsession/alert.c
+
+# The guru's set: what waits to be shown, what goes when it is full.
+$(B)/test_guru_set: test_guru_set.c ../bin/swm-wl/guru_set.c ../bin/swm-wl/guru_set.h ../lib/libsession/alert.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guru_set.c ../bin/swm-wl/guru_set.c ../lib/libsession/alert.c $(COMPAT)
 
 $(B)/test_libswm: test_libswm.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
@@ -516,6 +520,11 @@ cover: | $(B)
 	$(COVER)/alert ../doc/running.md
 	gcov -n -b -c $(COVER)/alert-alert.gcda > $(COVER)/alert.txt 2>&1
 	@$(call COVER_GATE,alert.c,$(COVER)/alert.txt)
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/guru test_guru_set.c \
+		../bin/swm-wl/guru_set.c ../lib/libsession/alert.c $(COMPAT)
+	$(COVER)/guru
+	gcov -n -b -c $(COVER)/guru-guru_set.gcda > $(COVER)/guru.txt 2>&1
+	@$(call COVER_GATE,guru_set.c,$(COVER)/guru.txt)
 	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/chan test_mon_sync.c \
 		../lib/libsession/mon_sync.c ../lib/libsession/net_relay.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
@@ -679,6 +688,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running the dom0 alert codes tests ==="
 	@$(B)/test_alert ../doc/running.md
+	@echo ""
+	@echo "=== Running the guru's set (what waits to be shown) ==="
+	@$(B)/test_guru_set
 	@echo ""
 	@echo "=== Running conflex (config lexer) unit tests ==="
 	@$(B)/test_conflex
