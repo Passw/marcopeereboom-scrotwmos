@@ -170,37 +170,38 @@ test_offset_budget(void)
 	struct net_time	t;
 	int64_t		b, sum;
 
-	/* The first: 500 ppm of the time since boot. */
+	/* The first: 500 ppm of the time since boot, the rest clamped. */
 	fresh(&t);
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 50 * MS + 1, 100 * S) !=
-	    NULL && t.offsets == 0,
-	    "offset: at 100 s, 50 ms + 1 ns is past 500 ppm");
+	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 50 * MS + 1, 100 * S) ==
+	    NULL && t.taken == 50 * MS && t.offsets == 1 && t.closed,
+	    "offset: at 100 s, 50 ms + 1 ns: taken as 50 ms, 500 ppm; the "
+	    "window closed");
+	fresh(&t);
 	CHECK(net_time_judge(&t, NET_TIME_OFFSET, -50 * MS, 100 * S) == NULL &&
-	    t.offsets == 1 && t.last_ns == 100 * S && t.closed,
-	    "offset: at 100 s, -50 ms taken; it closes the window");
+	    t.taken == -50 * MS && t.offsets == 1 && t.last_ns == 100 * S,
+	    "offset: at 100 s, -50 ms: taken whole");
 	/* Then one a 32 s, 500 ppm of the time since the last. */
 	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 0, 100 * S +
-	    NET_TIME_INTERVAL - 1) != NULL,
+	    NET_TIME_INTERVAL - 1) != NULL && t.offsets == 1,
 	    "offset: 1 ns short of 32 s after the last: refused");
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 16 * MS + 1, 100 * S +
-	    NET_TIME_INTERVAL) != NULL,
-	    "offset: at 32 s, 16 ms + 1 ns: past 500 ppm");
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 16 * MS, 100 * S +
-	    NET_TIME_INTERVAL) == NULL && t.offsets == 2,
-	    "offset: at 32 s, 16 ms: taken");
+	CHECK(net_time_judge(&t, NET_TIME_OFFSET, -16 * MS - 1, 100 * S +
+	    NET_TIME_INTERVAL) == NULL && t.taken == -16 * MS &&
+	    t.offsets == 2, "offset: at 32 s, -16 ms - 1 ns: taken as -16 ms");
 	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 0, 99 * S) != NULL,
 	    "offset: a time before the last one: refused");
 	/* The cap, where 500 ppm would give more. */
 	fresh(&t);
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, NET_TIME_OFFSET_MAX + 1,
-	    1000 * S) != NULL && net_time_judge(&t, NET_TIME_OFFSET,
-	    -NET_TIME_OFFSET_MAX - 1, 1000 * S) != NULL,
-	    "offset: at 1000 s, 128 ms + 1 ns either way: past the cap");
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, -NET_TIME_OFFSET_MAX,
-	    1000 * S) == NULL, "offset: at 1000 s, -128 ms: taken");
+	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 181 * S, 1000 * S) == NULL &&
+	    t.taken == NET_TIME_OFFSET_MAX,
+	    "offset: at 1000 s, 181 s: taken as 128 ms, the cap");
 	fresh(&t);
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, INT64_MIN, 1000 * S) !=
-	    NULL, "offset: INT64_MIN: refused, no overflow");
+	CHECK(net_time_judge(&t, NET_TIME_OFFSET, -NET_TIME_OFFSET_MAX,
+	    1000 * S) == NULL && t.taken == -NET_TIME_OFFSET_MAX,
+	    "offset: at 1000 s, -128 ms: taken whole");
+	fresh(&t);
+	CHECK(net_time_judge(&t, NET_TIME_OFFSET, INT64_MIN, 1000 * S) ==
+	    NULL && t.taken == -NET_TIME_OFFSET_MAX,
+	    "offset: INT64_MIN: taken as -128 ms, no overflow");
 	/*
 	 * A hostile net VM that sends, each second of a day, 0.5 s and then
 	 * 128 ms: what dom0 takes, summed, is at most 500 ppm of the day.
@@ -209,10 +210,10 @@ test_offset_budget(void)
 	sum = 0;
 	for (b = S; b <= 86400 * S; b += S) {
 		if (net_time_judge(&t, NET_TIME_OFFSET, S / 2, b) == NULL)
-			sum += S / 2;
+			sum += t.taken;
 		if (net_time_judge(&t, NET_TIME_OFFSET, NET_TIME_OFFSET_MAX,
 		    b) == NULL)
-			sum += NET_TIME_OFFSET_MAX;
+			sum += t.taken;
 	}
 	CHECK(sum <= 86400 * S / NET_TIME_PPM_DIV && sum > 40 * S,
 	    "offset: 0.5 s and 128 ms each second of a day: 43.2 s at most "
@@ -225,8 +226,8 @@ test_offset_budget(void)
 	/* A STEP moves CLOCK_REALTIME, never BOOTTIME: no budget opens. */
 	fresh(&t);
 	CHECK(net_time_judge(&t, NET_TIME_STEP, 200 * S, 20 * S) == NULL &&
-	    net_time_judge(&t, NET_TIME_OFFSET, 16 * MS, 21 * S) != NULL &&
-	    net_time_judge(&t, NET_TIME_OFFSET, 10 * MS, 21 * S) == NULL,
+	    net_time_judge(&t, NET_TIME_OFFSET, 16 * MS, 21 * S) == NULL &&
+	    t.taken == 10500 * 1000,
 	    "offset: after a 200 s STEP at 20 s, 21 s of BOOTTIME: 10.5 ms");
 }
 
@@ -259,11 +260,11 @@ test_step_window(void)
 	    "step: after an OFFSET was taken: refused");
 	fresh(&t);
 	CHECK(net_time_judge(&t, NET_TIME_STEP, NET_TIME_STEP_MIN, 20 * S) !=
-	    NULL, "step: 180 s exactly: the PLL's, refused");
+	    NULL, "step: 128 ms exactly: the PLL's, refused");
 	fresh(&t);
 	CHECK(net_time_judge(&t, NET_TIME_STEP, -NET_TIME_STEP_MIN - 1,
 	    20 * S) == NULL && t.back,
-	    "step: -180 s - 1 ns: taken, backward");
+	    "step: -128 ms - 1 ns: taken, backward");
 	fresh(&t);
 	CHECK(net_time_judge(&t, NET_TIME_STEP, NET_TIME_STEP_MAX, 20 * S) ==
 	    NULL, "step: 366 days: taken");
@@ -285,9 +286,12 @@ test_step_window(void)
 	net_time_ready(&t, 10 * S);
 	CHECK(net_time_judge(&t, NET_TIME_STEP, 181 * S, 20 * S) != NULL,
 	    "step: one before READY closes the window: none after READY");
-	fresh(&t);
-	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 1 * S, 20 * S) != NULL &&
-	    net_time_judge(&t, NET_TIME_STEP, 181 * S, 21 * S) == NULL,
+	net_time_init(&t);
+	CHECK(net_time_judge(&t, NET_TIME_OFFSET, 1 * S, 20 * S) != NULL,
+	    "step: an OFFSET before the floor is judged: refused");
+	net_time_judged(&t, NET_TIME_FLOOR_MIN, 0);
+	net_time_ready(&t, 10 * S);
+	CHECK(net_time_judge(&t, NET_TIME_STEP, 181 * S, 21 * S) == NULL,
 	    "step: a refused OFFSET leaves the window open");
 }
 

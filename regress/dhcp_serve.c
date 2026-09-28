@@ -16,9 +16,9 @@
 
 /*
  * dhcp_serve -- a scripted DHCP server for test_net_dhcp.sh.  It answers
- * on one interface, from 10.9.0.1, with 10.9.0.50/24, router 10.9.0.1 and
- * name servers 10.9.0.53 and 9.9.9.9, and a lease of LEASE seconds.  The
- * mode bends it:
+ * on one interface, from 10.9.0.1, with 10.9.0.50/24, router 10.9.0.1,
+ * name servers 10.9.0.53 and 9.9.9.9, time server 10.9.0.123 (option 42,
+ * 3d), and a lease of LEASE seconds.  The mode bends it:
  *
  *	ok		every DISCOVER an OFFER, every REQUEST an ACK
  *	nak		a REQUEST gets a NAK
@@ -30,6 +30,8 @@
  *	ownaddr		the name servers are the lease's own address and
  *			169.254.1.1, both refused as a resolver
  *	nodns		no name servers at all
+ *	badntp		the time server is 127.0.0.123, refused as a
+ *			resolver is
  *
  * It prints one line per message it answers, and exits after SECONDS.
  *
@@ -174,6 +176,8 @@ main(int argc, char *argv[])
 				inet_pton(AF_INET, dns_second(mode), o + 4);
 				o += 8;
 			}
+			opt4(&o, 42, strcmp(mode, "badntp") == 0 ?
+			    "127.0.0.123" : "10.9.0.123");
 		}
 		*o++ = 255;
 

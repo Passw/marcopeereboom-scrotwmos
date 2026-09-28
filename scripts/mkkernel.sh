@@ -229,16 +229,29 @@ else
 	# agent above: the kernel names this file as a prerequisite of
 	# initramfs_data.cpio, so rewriting it every run rebuilds the cpio,
 	# relinks vmlinux and makes a new blob out of identical inputs.
-	cat > "$OUT/initramfs.list.tmp" <<EOF
+	# The net VM's has swm-ntp too, static, which its PID 1 runs;
+	# a list of its own, so guest-std's stays as it was.
+	ILIST="$OUT/initramfs.list"
+	[ "$FLAVOR" = netvm ] && ILIST="$OUT/initramfs-netvm.list"
+	cat > "$ILIST.tmp" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 dir /proc 0755 0 0
 file /init $OUT/init 0755 0 0
 EOF
-	cmp -s "$OUT/initramfs.list.tmp" "$OUT/initramfs.list" 2>/dev/null &&
-	    rm -f "$OUT/initramfs.list.tmp" ||
-	    mv "$OUT/initramfs.list.tmp" "$OUT/initramfs.list"
-	ISRC="$OUT/initramfs.list"
+	if [ "$FLAVOR" = netvm ]; then
+		NTP="$BUILD/bin/swm-ntp/swm-ntp"
+		[ -x "$NTP" ] || die "no swm-ntp at $NTP (build with: make swm-ntp)"
+		if readelf -l "$NTP" | grep -q INTERP; then
+			die "$NTP is not static"
+		fi
+		cmp -s "$NTP" "$OUT/swm-ntp" || cp -p "$NTP" "$OUT/swm-ntp"
+		echo "file /swm-ntp $OUT/swm-ntp 0755 0 0" >> "$ILIST.tmp"
+	fi
+	cmp -s "$ILIST.tmp" "$ILIST" 2>/dev/null &&
+	    rm -f "$ILIST.tmp" ||
+	    mv "$ILIST.tmp" "$ILIST"
+	ISRC="$ILIST"
 	IUID=0; IGID=0
 fi
 

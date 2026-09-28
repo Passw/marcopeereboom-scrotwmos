@@ -21,6 +21,14 @@ CONFIG_VLAN_8021Q=y
 # them for the browser's sandbox).
 # CONFIG_USER_NS is not set
 
+# The net VM's clock beside dom0's: ptp_kvm's /dev/ptp0, read with
+# PTP_SYS_OFFSET_PRECISE (bin/swm-ntp), its cross-timestamp on the
+# kvm-clock the VMM names on the command line.  defconfig has both;
+# stated, so a base that drops them (or KVM_GUEST, which the KVM clock
+# needs on x86) fails the build rather than the clock.
+CONFIG_PTP_1588_CLOCK=y
+CONFIG_PTP_1588_CLOCK_KVM=y
+
 # Netfilter for the router: net_nat.c's nf_tables rules -- the nat
 # chain type (NFT_NAT), masquerade (NFT_MASQ, a symbol of its own), the ct
 # expression (NFT_CT) -- and ctnetlink (NF_CT_NETLINK) for a DEL's flush

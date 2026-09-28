@@ -60,6 +60,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_agent.c \
 	../../lib/libsession/net_dhcp.c \
 	../../lib/libsession/net_dns.c \
+	../../lib/libsession/net_ntp.c \
 	../../lib/libsession/net_nat.c \
 	../../lib/libsession/net_nl.c
 OBJS = $(B)/main.o $(B)/guest.o $(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o)))

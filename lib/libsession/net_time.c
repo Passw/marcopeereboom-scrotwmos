@@ -71,17 +71,17 @@ mag(int64_t d)
 static const char *
 judge_offset(struct net_time *t, int64_t d, int64_t boot_ns)
 {
-	int64_t	since;
+	int64_t	since, lim;
 
 	since = boot_ns - (t->offsets ? t->last_ns : 0);
 	if (since < 0)
 		return ("before the last one");
 	if (t->offsets && since < NET_TIME_INTERVAL)
 		return ("sooner than 32 s after the last one");
-	if (mag(d) > NET_TIME_OFFSET_MAX)
-		return ("more than 128 ms");
-	if (mag(d) > since / NET_TIME_PPM_DIV)
-		return ("more than 500 ppm of the time since the last one");
+	lim = since / NET_TIME_PPM_DIV;
+	if (lim > NET_TIME_OFFSET_MAX)
+		lim = NET_TIME_OFFSET_MAX;
+	t->taken = d > lim ? lim : d < -lim ? -lim : d;
 	t->offsets++;
 	t->last_ns = boot_ns;
 	t->closed = 1;
@@ -101,7 +101,7 @@ judge_step(struct net_time *t, int64_t d, int64_t boot_ns)
 	if (boot_ns - t->ready_ns > NET_TIME_WINDOW)
 		return ("more than 60 s after the net VM was ready");
 	if (mag(d) <= NET_TIME_STEP_MIN)
-		return ("180 s or less: the PLL's");
+		return ("128 ms or less: the PLL's");
 	if (mag(d) > NET_TIME_STEP_MAX)
 		return ("more than a year");
 	if (d < 0)
@@ -167,7 +167,7 @@ net_time_take(struct net_time *t, uint64_t op, int64_t d, int64_t boot_ns,
 	if (op == NET_TIME_STEP)
 		net_time_step_tx(&tx, d);
 	else
-		net_time_offset_tx(&tx, d);
+		net_time_offset_tx(&tx, t->taken);
 	*rc = adj(CLOCK_REALTIME, &tx);
 	return (NULL);
 }

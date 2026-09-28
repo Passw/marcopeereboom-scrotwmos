@@ -26,6 +26,7 @@
 
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
+#include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
 
@@ -270,6 +271,56 @@ test_ip(void)
 	    "one that does not fit: -1, never cut");
 }
 
+/*
+ * The net VM's time servers (3d, net_ntp_want): the lease's option 42,
+ * each held to net_dns_ok, in its order; and swm-ntp's -f list.
+ */
+static void
+test_ntp(void)
+{
+	struct net_dhcp	nd;
+	uint32_t	want[NET_DHCP_NTP_MAX], ref, big[NET_DHCP_NTP_MAX + 1];
+	char		buf[80];
+
+	memset(&nd, 0, sizeof(nd));
+	CHECK(net_ntp_want(&nd, want, &ref) == 0 && ref == 0,
+	    "ntp: no lease, no servers");
+	lease(&nd, 0, 0, 0);
+	CHECK(net_ntp_want(&nd, want, &ref) == 0 && ref == 0,
+	    "ntp: a lease with no option 42, no servers");
+	nd.lease.nntp = 3;
+	nd.lease.ntp[0] = htonl(A(127, 0, 0, 123));
+	nd.lease.ntp[1] = htonl(A(10, 9, 0, 123));
+	nd.lease.ntp[2] = htonl(A(10, 9, 0, 50));	/* the lease's own */
+	CHECK(net_ntp_want(&nd, want, &ref) == 1 && want[0] ==
+	    A(10, 9, 0, 123) && ref == A(127, 0, 0, 123),
+	    "ntp: 127/8 and the lease's own refused, as a resolver's are");
+	nd.lease.nntp = NET_DHCP_NTP_MAX;
+	nd.lease.ntp[0] = htonl(A(9, 9, 9, 9));
+	nd.lease.ntp[2] = htonl(A(8, 8, 8, 8));
+	nd.lease.ntp[3] = htonl(A(1, 1, 1, 1));
+	CHECK(net_ntp_want(&nd, want, &ref) == NET_DHCP_NTP_MAX &&
+	    want[0] == A(9, 9, 9, 9) && want[3] == A(1, 1, 1, 1) && ref == 0,
+	    "ntp: four servers, in the lease's order");
+	nd.lease.nntp = NET_DHCP_NTP_MAX + 1;
+	CHECK(net_ntp_want(&nd, want, &ref) == NET_DHCP_NTP_MAX,
+	    "ntp: a count past the most read no further");
+	nd.bound = 0;
+	CHECK(net_ntp_want(&nd, want, &ref) == 0,
+	    "ntp: a lease not applied, no servers");
+	CHECK(net_ntp_list(want, 2, buf, sizeof(buf)) == 0 &&
+	    strcmp(buf, "9.9.9.9,10.9.0.123") == 0,
+	    "ntp list: two, comma between");
+	CHECK(net_ntp_list(want, 1, buf, sizeof(buf)) == 0 &&
+	    strcmp(buf, "9.9.9.9") == 0, "ntp list: one");
+	CHECK(net_ntp_list(want, 0, buf, sizeof(buf)) == -1 &&
+	    net_ntp_list(big, NET_DHCP_NTP_MAX + 1, buf, sizeof(buf)) == -1,
+	    "ntp list: none, and past the most, refused");
+	CHECK(net_ntp_list(want, 2, buf, 18) == -1 &&
+	    net_ntp_list(want, 2, buf, 19) == 0,
+	    "ntp list: a buffer a byte short, refused; exact, taken");
+}
+
 int
 main(void)
 {
@@ -277,6 +328,7 @@ main(void)
 	test_conf();
 	test_want();
 	test_ip();
+	test_ntp();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);
 }

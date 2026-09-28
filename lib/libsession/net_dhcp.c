@@ -106,6 +106,7 @@ _Static_assert(NET_DHCP_UID != NET_TRUNK_UID,
 #define OPT_MASK		1
 #define OPT_ROUTER		3
 #define OPT_DNS			6
+#define OPT_NTP			42
 #define OPT_REQIP		50
 #define OPT_LEASE		51
 #define OPT_TYPE		53
@@ -205,7 +206,7 @@ size_t
 net_dhcp_build(uint8_t *buf, size_t len, const struct net_dhcp_req *rq)
 {
 	static const uint8_t	params[] = { OPT_MASK, OPT_ROUTER, OPT_DNS,
-				    OPT_LEASE, OPT_SERVER, OPT_T1, OPT_T2 };
+				    OPT_NTP, OPT_LEASE, OPT_SERVER, OPT_T1, OPT_T2 };
 	uint8_t			*ip = buf, *udp = buf + IP_HDR;
 	uint8_t			*bp = udp + UDP_HDR, *o;
 	uint8_t			 type, cid[CLIENTID_LEN], maxsize[2];
@@ -283,6 +284,8 @@ opt_bit(uint8_t code)
 		return (6);
 	case OPT_T2:
 		return (7);
+	case OPT_NTP:
+		return (8);
 	default:
 		return (-1);
 	}
@@ -312,6 +315,13 @@ opt_decode(uint8_t code, const uint8_t *v, size_t olen,
 		for (n = 0; n < olen / 4 && n < NET_DHCP_DNS_MAX; n++)
 			memcpy(&rp->dns[n], v + 4 * n, 4);
 		rp->ndns = (uint32_t)n;
+		return (0);
+	case OPT_NTP:
+		if (olen == 0 || olen % 4 != 0)
+			return (-1);
+		for (n = 0; n < olen / 4 && n < NET_DHCP_NTP_MAX; n++)
+			memcpy(&rp->ntp[n], v + 4 * n, 4);
+		rp->nntp = (uint32_t)n;
 		return (0);
 	}
 	if (olen != 4)
@@ -493,6 +503,13 @@ net_dhcp_lease_valid(const struct net_dhcp_lease *l)
 		    l->dns[i] != 0)
 			return (0);
 	}
+	if (l->nntp > NET_DHCP_NTP_MAX)
+		return (0);
+	for (i = 0; i < NET_DHCP_NTP_MAX; i++) {
+		if (i < l->nntp ? !addr_unicast(ntohl(l->ntp[i])) :
+		    l->ntp[i] != 0)
+			return (0);
+	}
 	return (1);
 }
 
@@ -646,6 +663,9 @@ engine_bind(struct engine *e, const struct net_dhcp_reply *rp, long long now)
 	for (i = 0; i < rp->ndns && i < NET_DHCP_DNS_MAX; i++)
 		if (addr_unicast(ntohl(rp->dns[i])))
 			l.dns[l.ndns++] = rp->dns[i];
+	for (i = 0; i < rp->nntp && i < NET_DHCP_NTP_MAX; i++)
+		if (addr_unicast(ntohl(rp->ntp[i])))
+			l.ntp[l.nntp++] = rp->ntp[i];
 	engine_tell(e, &l);
 
 	e->addr = rp->yiaddr;

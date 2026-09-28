@@ -26,6 +26,8 @@
  * state: a fresh net VM holds nothing, and the plan is replayed to it.
  */
 
+#include <sys/types.h>
+
 #include <stdint.h>
 
 #include "lib/libbus/bus_msg.h"
@@ -68,10 +70,24 @@ int	net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 int	net_agent_flush_serve(int fd, int (*flush)(uint32_t), uint32_t *tag);
 
 /*
+ * A record from the time socket (3d: swm-ntp's, n bytes of buf as read):
+ * a struct bus_net_time that bus_msg_validate_net_time takes, put in
+ * *out as the NET_TIME to send, for a compositor at minor 3 or more.  1
+ * when *out is to be sent; 0 when nothing is -- a record of another
+ * length or op -- n 0 among them, a record of no bytes -- or a
+ * compositor before minor 3, said; -1 on a failed read (n < 0 but
+ * EINTR), and the net VM stops.  PID 1 holds the other end for the net
+ * VM's life: the socket gone is the caller's POLLHUP, never an n.
+ */
+int	net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
+	    struct bus_msg *out);
+
+/*
  * The agent's cage, entered once its wire is open and its connection
  * set up: CAP_NET_ADMIN alone -- permitted, effective and bounding; none
  * inheritable or ambient; no_new_privs -- then a filter that lets through
- * read, write, writev, exit and five interface ioctls (SIOCSIFVLAN,
+ * read, write, writev, ppoll (the bus and the time socket), exit and
+ * five interface ioctls (SIOCSIFVLAN,
  * SIOCSIFADDR, SIOCSIFNETMASK, SIOCSIFFLAGS, SIOCGIFFLAGS) and kills the
  * process on anything else.  What that holds: no open, so no sysctl --
  * ip_forward among them; no socket, so no netlink; no route ioctl, as it

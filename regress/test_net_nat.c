@@ -33,6 +33,7 @@
 
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
 
 #include <sys/socket.h>
@@ -168,8 +169,12 @@ struct seen {
 	int		verdict[SEEN_RULES + 1];	/* 0: none */
 	char		chain[SEEN_RULES + 1][16];	/* a jump's */
 	int		dnat[SEEN_RULES + 1];
-	int		dport[SEEN_RULES + 1];	/* th dport compared to 53 */
+	int		dport[SEEN_RULES + 1];	/* the th dport compared to */
 	int		dport_next;	/* the last payload loaded th dport */
+	uint32_t	uid[SEEN_RULES + 1];	/* the skuid compared to */
+	int		uid_next;	/* the last meta loaded SKUID */
+	uint32_t	daddr[SEEN_RULES + 1];	/* ip daddr compared to, host */
+	int		daddr_next;	/* the last payload loaded ip daddr */
 	int		oif_len;	/* the oifname cmp's bytes */
 };
 
@@ -229,13 +234,29 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 		s->dport_next = 1;
 		return;
 	}
-	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 && s->dport_next &&
-	    data != NULL && (d = nla_find(NLA_DATA(data), NLA_LEN(data),
-	    NFTA_CMP_DATA)) != NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d),
-	    NFTA_DATA_VALUE)) != NULL && NLA_LEN(v) == 2 &&
-	    memcmp(NLA_DATA(v), "\0\065", 2) == 0)
-		s->dport[rule] = 1;
-	s->dport_next = 0;
+	if (rule <= SEEN_RULES && strcmp(name, "payload") == 0 &&
+	    nla_be32(data, NFTA_PAYLOAD_BASE) == NFT_PAYLOAD_NETWORK_HEADER &&
+	    nla_be32(data, NFTA_PAYLOAD_OFFSET) == 16 &&
+	    nla_be32(data, NFTA_PAYLOAD_LEN) == 4) {
+		s->daddr_next = 1;
+		return;
+	}
+	if (strcmp(name, "bitwise") == 0)
+		return;		/* the mask between a load and its cmp */
+	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 && data != NULL &&
+	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_CMP_DATA)) !=
+	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VALUE)) !=
+	    NULL) {
+		if (s->dport_next && NLA_LEN(v) == 2)
+			s->dport[rule] = NLA_DATA(v)[0] << 8 | NLA_DATA(v)[1];
+		if (s->uid_next && NLA_LEN(v) == 4)
+			memcpy(&s->uid[rule], NLA_DATA(v), 4);
+		if (s->daddr_next && NLA_LEN(v) == 4) {
+			memcpy(&s->daddr[rule], NLA_DATA(v), 4);
+			s->daddr[rule] = ntohl(s->daddr[rule]);
+		}
+	}
+	s->dport_next = s->uid_next = s->daddr_next = 0;
 	if (rule <= SEEN_RULES && strcmp(name, "nat") == 0)
 		s->dnat[rule] = nla_be32(data, NFTA_NAT_TYPE) == NFT_NAT_DNAT;
 	if (rule <= SEEN_RULES && strcmp(name, "immediate") == 0)
@@ -243,6 +264,7 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 	if (strcmp(name, "meta") == 0) {
 		s->oif_next = nla_be32(data, NFTA_META_KEY) == NFT_META_OIFNAME;
 		s->l4_next = nla_be32(data, NFTA_META_KEY) == NFT_META_L4PROTO;
+		s->uid_next = nla_be32(data, NFTA_META_KEY) == NFT_META_SKUID;
 		return;
 	}
 	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 && s->l4_next &&
@@ -393,14 +415,15 @@ test_dns(void)
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("dns", &s) == 2 && s.proto[1] == 17 &&
 	    s.proto[2] == 6 && s.imm[1] == a && s.imm[2] == a && s.dnat[1] &&
-	    s.dnat[2] && strcmp(s.first[1], "meta") == 0 && s.dport[1] &&
-	    s.dport[2], "dns: from a port, UDP and TCP to 53, DNAT'd to the "
+	    s.dnat[2] && strcmp(s.first[1], "meta") == 0 && s.dport[1] == 53 &&
+	    s.dport[2] == 53, "dns: from a port, UDP and TCP to 53, DNAT'd to the "
 	    "resolver");
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("dns-fwd", &s) == 2 && s.ct[1] && s.ct[2] &&
 	    s.proto[1] == 17 && s.proto[2] == 6 && s.verdict[1] == NF_ACCEPT &&
 	    s.verdict[2] == NF_ACCEPT && strcmp(s.oif, "up0") == 0 &&
-	    s.oif_len == (int)sizeof("up0") && s.dport[1] && s.dport[2],
+	    s.oif_len == (int)sizeof("up0") && s.dport[1] == 53 &&
+	    s.dport[2] == 53,
 	    "dns-fwd: a DNAT'd flow to its 53, UDP and TCP, out up0 by its "
 	    "whole name: accepted");
 	CHECK(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0 &&
@@ -510,6 +533,7 @@ int
 main(void)
 {
 	struct seen	 s;
+	uint32_t	 srv[2] = { 0x0A09007BU, 0x09090909U };
 
 	if (geteuid() != 0) {
 		CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
@@ -538,6 +562,8 @@ main(void)
 	    strcmp(s.first[9], "payload") == 0 && s.verdict[4] != NFT_JUMP,
 	    "ensure: nine forward drops, in the order written: invalid "
 	    "first; no uplink, no jump to dns-fwd");
+	CHECK(rule_count("ntp-out") <= 0,
+	    "ensure: no uplink, no ntp-out rule");
 	CHECK(net_nat_ensure("tr0.", "up0") == 0,
 	    "ensure: a second call, the net VM's ports and uplink, commits");
 	memset(&s, 0, sizeof(s));
@@ -553,6 +579,29 @@ main(void)
 	    strcmp(s.first[11], "payload") == 0,
 	    "ensure: one input; eleven forward: after the source drops a jump "
 	    "to dns-fwd, the uplink pin");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("ntp-out", &s) == 1 && s.uid[1] == NET_NTP_UID &&
+	    s.verdict[1] == NF_DROP,
+	    "ensure: ntp-out: every packet of _ntp (uid 123) dropped, "
+	    "until its servers are named");
+	CHECK(net_nat_ntp("up0", NULL, 0) == -1 &&
+	    rule_count("ntp-out") == 1, "ntp: no servers: refused, nothing "
+	    "written");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_ntp("up0", srv, 2) == 0 &&
+	    rule_walk("ntp-out", &s) == 3 && s.uid[1] == NET_NTP_UID &&
+	    s.uid[2] == NET_NTP_UID && s.uid[3] == NET_NTP_UID &&
+	    s.daddr[1] == srv[0] && s.daddr[2] == srv[1] &&
+	    s.proto[1] == 17 && s.dport[1] == 123 && s.dport[2] == 123 &&
+	    s.verdict[1] == NF_ACCEPT && s.verdict[2] == NF_ACCEPT &&
+	    strcmp(s.oif, "up0") == 0 && s.oif_len == (int)sizeof("up0") &&
+	    s.verdict[3] == NF_DROP,
+	    "ntp: _ntp's udp to each server's 123 out up0 by its whole name "
+	    "accepted, the rest of _ntp dropped");
+	memset(&s, 0, sizeof(s));
+	CHECK(net_nat_ntp("up0", srv + 1, 1) == 0 &&
+	    rule_walk("ntp-out", &s) == 2 && s.daddr[1] == srv[1],
+	    "ntp: a new list rewrites the chain whole");
 	test_dns();
 	test_ct_flush();
 

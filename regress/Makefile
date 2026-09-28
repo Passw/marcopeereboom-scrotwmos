@@ -49,10 +49,10 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_net_chan $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
-NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve
+NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch
 SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
 
@@ -255,6 +255,30 @@ $(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession
 
 $(B)/dhcp_serve: dhcp_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
+
+# swm-ntp's own code, against the objects make swm-ntp built; the
+# kernel's calls stubbed by --wrap (test_swm_ntp.c says which).
+NTP_OBJ = $(BUILDDIR)/bin/swm-ntp
+NTP_OBJS = $(NTP_OBJ)/swm_ntp.o $(NTP_OBJ)/compat.o $(NTP_OBJ)/pledge.o \
+	$(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o $(NTP_OBJ)/v_imsg.o \
+	$(NTP_OBJ)/v_imsg-buffer.o
+NTP_CFLAGS = -D_GNU_SOURCE -I../bin/swm-ntp -I../bin/swm-ntp/compat -I../bin/swm-ntp/VENDOR \
+	-include ../bin/swm-ntp/compat/compat.h
+NTP_WRAP = -Wl,--wrap=ioctl,--wrap=open,--wrap=adjtimex,--wrap=clock_gettime \
+	-Wl,--wrap=gettimeofday,--wrap=readlink,--wrap=pipe2,--wrap=calloc,--wrap=strdup \
+	-Wl,--wrap=session_caps_drop_phase2
+$(B)/test_swm_ntp: test_swm_ntp.c $(NTP_OBJS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(NTP_CFLAGS) $(LDFLAGS) $(NTP_WRAP) -o $@ test_swm_ntp.c \
+		$(NTP_OBJS) -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+# The time server past the net VM's uplink: its clock and an offset.
+$(B)/ntp_serve: ntp_serve.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ ntp_serve.c
+
+# swm-ntp started as the net VM's PID 1 starts it (test_swm_ntp_live.sh).
+$(B)/ntp_launch: ntp_launch.c $(LIBSESSION) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ ntp_launch.c \
+		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # A host past the net VM's uplink for test_vm_switch.sh: bytes to count.
 $(B)/dns_serve: dns_serve.c | $(B)
@@ -498,6 +522,26 @@ cover: | $(B)
 	$(COVER)/time
 	gcov -n -b -c $(COVER)/time-net_time.gcda > $(COVER)/time.txt 2>&1
 	@$(call COVER_GATE,net_time.c,$(COVER)/time.txt)
+	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/ntpdns test_net_dns.c \
+		../lib/libsession/net_ntp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+	$(COVER)/ntpdns
+	gcov -n -b -c $(COVER)/ntpdns-net_ntp.gcda > $(COVER)/ntpdns.txt 2>&1
+	@$(call COVER_GATE,net_ntp.c,$(COVER)/ntpdns.txt)
+	# swm-ntp's own C (make swm-ntp first): -DCOVER records pledge's
+	# filter rather than install it, as a child the filter kills writes
+	# no coverage; the kill rows are the plain build's.
+	$(CC) $(CFLAGS) -DCOVER -Wno-unused-function $(NTP_CFLAGS) -O0 --coverage \
+		$(NTP_WRAP) -Wl,--wrap=seccomp_install_rules -o $(COVER)/ntp \
+		test_swm_ntp.c ../bin/swm-ntp/swm_ntp.c ../bin/swm-ntp/compat.c \
+		../bin/swm-ntp/pledge.c $(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o \
+		$(NTP_OBJ)/v_imsg.o $(NTP_OBJ)/v_imsg-buffer.o \
+		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+	$(COVER)/ntp
+	gcov -n -b -c $(COVER)/ntp-swm_ntp.gcda $(COVER)/ntp-compat.gcda \
+		$(COVER)/ntp-pledge.gcda > $(COVER)/ntp.txt 2>&1
+	@$(call COVER_GATE,swm_ntp.c,$(COVER)/ntp.txt)
+	@$(call COVER_GATE,compat.c,$(COVER)/ntp.txt)
+	@$(call COVER_GATE,pledge.c,$(COVER)/ntp.txt)
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -677,6 +721,9 @@ check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS
 	@echo ""
 	@echo "=== Running dom0's clock tests (the monitor's rules, a stub clock) ==="
 	@$(B)/test_net_time
+	@echo ""
+	@echo "=== Running swm-ntp tests (the net VM's ntpd: ours, stubs, pledge) ==="
+	@$(B)/test_swm_ntp
 	@echo ""
 	@echo "=== Running net uplink tests (namespaces of its own) ==="
 	@$(B)/test_net_uplink
@@ -988,6 +1035,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo ""
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
 	@sudo -n env FAIL_ON_SKIP=1 sh test_net_dhcp.sh $(B)
+	@echo ""
+	@echo "=== Running swm-ntp live as root (its sandbox, namespaces) ==="
+	@sudo -n env FAIL_ON_SKIP=1 sh test_swm_ntp_live.sh $(B)
 	@echo ""
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt

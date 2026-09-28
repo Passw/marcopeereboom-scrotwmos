@@ -40,6 +40,7 @@
  */
 
 #include "bin/scrotwmd/guest.h"
+#include "bin/swm-ntp/swm_ntp.h"
 
 #include "kernel/count.h"
 #include "kernel/fb_cmdline.h"
@@ -50,6 +51,7 @@
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
+#include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
@@ -75,6 +77,7 @@
 #include <net/if.h>
 #include <net/if_arp.h>
 
+#include <linux/capability.h>
 #include <linux/module.h>
 
 #include <dirent.h>
@@ -1175,8 +1178,9 @@ relay_line(const char *line, size_t len, unsigned long *budget)
 		return;
 	if (LOG_LINE_COST(len) >= *budget) {
 		*budget = 0;
-		guest_say("compositor log budget spent; "
-		    "the rest is dropped\n");
+		(void)snprintf(out, sizeof(out), "%.*slog budget spent; the "
+		    "rest is dropped\n", (int)log_prefix_len, log_prefix);
+		guest_say(out);
 		return;
 	}
 	*budget -= LOG_LINE_COST(len);
@@ -1519,14 +1523,19 @@ guest_debug_knobs(void)
  * port a VLAN on lower, the trunk's device.  Its log is guest_say, which
  * decided to tag each line when PID 1 said "hello", before this fork --
  * it would ask getpid, which the cage does not let through, only on a
- * first call.  Any end is its exit, and PID 1 powers off on it.
+ * first call.  The time socket, shut for writing, carries swm-ntp's
+ * records, each relayed as NET_TIME (net_agent_time).  Any end is its
+ * exit, and PID 1 powers off on it.
  */
 static void __attribute__((__noreturn__))
-guest_net_agent(int s, const char *lower, int flush)
+guest_net_agent(int s, const char *lower, int flush, int tfd)
 {
 	struct net_agent	a;
 	struct bus_conn		bus;
 	struct bus_msg		in, reply;
+	struct pollfd		pfd[2];
+	uint8_t			buf[sizeof(struct bus_net_time) + 1];
+	ssize_t			n;
 	int			fd, rc;
 
 	if ((fd = open_wire()) < 0) {
@@ -1536,6 +1545,10 @@ guest_net_agent(int s, const char *lower, int flush)
 	wire_wait(fd);
 	/* Judged by fstat, which the cage does not let through. */
 	bus_conn_init(&bus, fd, BUS_ROLE_SESSION);
+	if (shutdown(tfd, SHUT_WR) != 0) {
+		say_err("net: the time socket", errno);
+		_exit(1);
+	}
 	if (net_agent_cage() != 0) {
 		say_err("net: the agent's cage", errno);
 		_exit(1);
@@ -1551,7 +1564,26 @@ guest_net_agent(int s, const char *lower, int flush)
 	a.say = guest_say;
 	a.flush = flush;
 	guest_say("net: the agent is on the bus\n");
+	pfd[0].fd = fd;
+	pfd[1].fd = tfd;
+	pfd[0].events = pfd[1].events = POLLIN;
 	for (;;) {
+		if (ppoll(pfd, 2, NULL, NULL) < 0) {
+			if (errno == EINTR)
+				continue;
+			_exit(1);
+		}
+		if (pfd[1].revents & (POLLHUP | POLLERR | POLLNVAL))
+			_exit(1);	/* PID 1's end, gone */
+		if (pfd[1].revents != 0) {
+			n = read(tfd, buf, sizeof(buf));
+			if ((rc = net_agent_time(&a, buf, n, &reply)) < 0)
+				_exit(1);
+			if (rc == 1 && bus_conn_send(&bus, &reply) != 0)
+				_exit(1);
+		}
+		if (pfd[0].revents == 0)
+			continue;
 		/* The vport gives no EOF: the VMM halts on a hang-up. */
 		if (bus_conn_recv(&bus, &in) != 0)
 			_exit(1);
@@ -1675,20 +1707,209 @@ dns_tick(const struct dns_rules *rules, uint32_t conf,
 }
 
 /*
+ * The net VM's time: swm-ntp -- OpenBSD's ntpd, bin/swm-ntp -- on
+ * the servers the lease names (net_ntp_want), started again
+ * GUEST_NTP_RETRY_MS after it ends, and stopped when the list changes.
+ * Its records go to the agent on the time socket, whose other end is
+ * PID 1's, tfd, for the net VM's life.
+ */
+#define GUEST_NTP_RETRY_MS	5000
+#define GUEST_NTP_PROG		"/swm-ntp"
+
+struct ntp_run {
+	int		tfd;		/* the time socket, PID 1's end */
+	pid_t		pid;		/* swm-ntp; -1: none */
+	int		started;	/* one ran this boot: no step now */
+	long		stopping;	/* SIGTERM'd then, not reaped; 0 */
+	int		n;		/* its servers, host order */
+	uint32_t	srv[NET_DHCP_NTP_MAX];
+	long		next;		/* no start before */
+	int		said;		/* "no servers" said */
+	int		logfd;		/* its stdout and stderr; -1 */
+	char		log[LOG_LINE_MAX];
+	size_t		have;		/* bytes of log held */
+	unsigned long	budget;		/* its log, the net VM's life */
+};
+
+/*
+ * swm-ntp, forked and exec'd: stdin /dev/null; stdout and stderr a pipe
+ * PID 1 relays under a budget (ntp_log), as it does a compositor's, so a
+ * process that parses the network does not spend the console; the time
+ * socket on SWM_NTP_TIME_FD, and no other descriptor -- each moved past
+ * 10 close-on-exec first, which no dup2 onto its own number can undo;
+ * SWM_NTP_CAPS alone, no_new_privs; its chroot, SWM_NTP_EMPTY, made.
+ * Its first start of the boot steps the net VM when far off; any later
+ * one is marked SWM_NTP_NOSTEP.  In the child, nothing returns.
+ */
+static void
+ntp_start(struct ntp_run *r, const uint32_t *srv, int n)
+{
+	char		 list[NET_DHCP_NTP_MAX * (INET_ADDRSTRLEN + 1)];
+	char		*argv[] = { (char *)"swm-ntp", (char *)"-d",
+			    (char *)"-f", list, NULL };
+	/*
+	 * TZ, a rule and no zone file: with none, glibc's localtime
+	 * opens /etc/localtime each call, and the parent's filter kills
+	 * an open (bin/swm-ntp/pledge.c).  The net VM has no zones.
+	 */
+	char		*envp[] = { (char *)"TZ=UTC0", NULL, NULL };
+	char		 line[sizeof(list) + 32];
+	pid_t		 pid;
+	int		 lp[2], t, w, nul;
+
+	if (net_ntp_list(srv, n, list, sizeof(list)) != 0)
+		return;
+	if (r->started)
+		envp[1] = (char *)SWM_NTP_NOSTEP "=1";
+	(void)mkdir("/var", 0755);
+	(void)mkdir(SWM_NTP_EMPTY, 0755);
+	if (pipe2(lp, O_CLOEXEC) != 0) {
+		say_err("net: ntp: pipe", errno);
+		r->next = now_ms() + GUEST_NTP_RETRY_MS;
+		return;
+	}
+	if ((pid = fork()) < 0) {
+		say_err("net: ntp: fork", errno);
+		(void)close(lp[0]);
+		(void)close(lp[1]);
+		r->next = now_ms() + GUEST_NTP_RETRY_MS;
+		return;
+	}
+	if (pid == 0) {
+		if ((t = fcntl(r->tfd, F_DUPFD_CLOEXEC, 10)) == -1 ||
+		    (w = fcntl(lp[1], F_DUPFD_CLOEXEC, 10)) == -1 ||
+		    (nul = open("/dev/null", O_RDONLY | O_CLOEXEC)) == -1 ||
+		    dup2(nul, STDIN_FILENO) != STDIN_FILENO ||
+		    dup2(w, STDOUT_FILENO) != STDOUT_FILENO ||
+		    dup2(w, STDERR_FILENO) != STDERR_FILENO ||
+		    dup2(t, SWM_NTP_TIME_FD) != SWM_NTP_TIME_FD ||
+		    close_range(SWM_NTP_TIME_FD + 1, ~0U, 0) != 0 ||
+		    (close(3) != 0 && errno != EBADF) ||
+		    session_caps_drop_phase1(SWM_NTP_CAPS) != 0 ||
+		    session_caps_drop_phase2(SWM_NTP_CAPS) != 0)
+			_exit(126);
+		(void)execve(GUEST_NTP_PROG, argv, envp);
+		_exit(127);
+	}
+	(void)close(lp[1]);
+	if (r->logfd != -1)
+		(void)close(r->logfd);
+	r->logfd = lp[0];
+	r->have = 0;
+	r->pid = pid;
+	r->started = 1;
+	r->n = n;
+	memcpy(r->srv, srv, sizeof(*srv) * (size_t)n);
+	(void)snprintf(line, sizeof(line), "net: ntp: swm-ntp on %s\n", list);
+	guest_say(line);
+}
+
+/*
+ * swm-ntp's log, readable: relayed line by line under "[swm-ntp] " --
+ * the net VM runs no compositor, whose prefix it would be -- within the
+ * budget; its end, the last part line relayed and the pipe closed.
+ */
+static void
+ntp_log(struct ntp_run *r)
+{
+	ssize_t	n;
+
+	n = read(r->logfd, r->log + r->have, sizeof(r->log) - r->have);
+	if (n > 0) {
+		r->have += (size_t)n;
+		relay_lines(r->log, &r->have, &r->budget);
+		return;
+	}
+	if (n < 0 && (errno == EINTR || errno == EAGAIN))
+		return;
+	if (r->have > 0)
+		relay_line(r->log, r->have, &r->budget);
+	r->have = 0;
+	(void)close(r->logfd);
+	r->logfd = -1;
+}
+
+/*
+ * The servers wanted now, against those swm-ntp runs on: a change stops
+ * it -- SIGTERM, then SIGKILL after GUEST_NTP_RETRY_MS -- and it is
+ * started on the new ones once reaped, their rules (net_nat_ntp: _ntp
+ * reaches these alone) committed first.  -1 when those rules do not
+ * commit: the net VM stops.
+ */
+static int
+ntp_tick(struct ntp_run *r, const struct net_dhcp *nd,
+    const struct dns_rules *rules)
+{
+	uint32_t	want[NET_DHCP_NTP_MAX], refused;
+	int		n;
+
+	n = net_ntp_want(nd, want, &refused);
+	if (r->pid != -1) {
+		if (r->stopping == 0 && (n != r->n ||
+		    memcmp(want, r->srv, sizeof(*want) * (size_t)n) != 0)) {
+			guest_say("net: ntp: the servers changed; swm-ntp "
+			    "stopped\n");
+			(void)kill(r->pid, SIGTERM);
+			r->stopping = now_ms();
+		} else if (r->stopping != 0 &&
+		    now_ms() - r->stopping > GUEST_NTP_RETRY_MS)
+			(void)kill(r->pid, SIGKILL);
+		return (0);
+	}
+	if (n == 0) {
+		if (!r->said)
+			guest_say(refused != 0 ? "net: ntp: the lease's "
+			    "servers refused: none\n" : "net: ntp: no "
+			    "servers\n");
+		r->said = 1;
+		return (0);
+	}
+	r->said = 0;
+	if (now_ms() < r->next)
+		return (0);
+	if (net_nat_ntp(rules->uplink, want, n) != 0) {
+		say_err("net: ntp: the rules", errno);
+		return (-1);
+	}
+	ntp_start(r, want, n);
+	return (0);
+}
+
+/* swm-ntp reaped: said, and started again after a pause. */
+static void
+ntp_reaped(struct ntp_run *r, int st)
+{
+	char	line[64];
+
+	if (WIFSIGNALED(st))
+		(void)snprintf(line, sizeof(line), "net: ntp: swm-ntp ended: "
+		    "signal %d\n", WTERMSIG(st));
+	else
+		(void)snprintf(line, sizeof(line), "net: ntp: swm-ntp ended: "
+		    "status %d\n", WEXITSTATUS(st));
+	guest_say(line);
+	r->pid = -1;
+	r->stopping = 0;
+	r->next = now_ms() + GUEST_NTP_RETRY_MS;
+}
+
+/*
  * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
  * second at a time: each DEL's flush the agent asks for (flush_serve);
  * with an uplink, its lease -- the engine served, and started again
  * GUEST_DHCP_RETRY_MS after one ends -- and the clients' resolver, each
- * pass (dns_tick: net_dns, conf, from the first).  The agent's status
+ * pass (dns_tick: net_dns, conf, from the first).  And the net VM's time,
+ * each pass (ntp_tick): swm-ntp on the lease's servers, its log relayed
+ * (ntp_log).  The agent's status
  * when it ends, or -1 when it cannot be reaped, a flush fails, or the
- * resolver's rules do not commit.
+ * resolver's or the time servers' rules do not commit.
  */
 static int
 net_watch(pid_t agent, const char *uplink, int flush,
-    const struct dns_rules *rules, uint32_t conf)
+    const struct dns_rules *rules, uint32_t conf, struct ntp_run *ntp)
 {
 	struct net_dhcp	nd;
-	struct pollfd	pfd[2];
+	struct pollfd	pfd[3];
 	long		next = 0;
 	uint32_t	in_force = 0;
 	pid_t		p;
@@ -1701,18 +1922,28 @@ net_watch(pid_t agent, const char *uplink, int flush,
 		if (uplink[0] != '\0' &&
 		    dns_tick(rules, conf, &nd, &in_force) != 0)
 			return (-1);
+		if (uplink[0] != '\0' && ntp_tick(ntp, &nd, rules) != 0)
+			return (-1);
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
 		pfd[1].events = POLLIN;
-		pfd[0].revents = pfd[1].revents = 0;
-		(void)poll(pfd, 2, 1000);
+		pfd[2].fd = ntp->logfd;		/* -1 too */
+		pfd[2].events = POLLIN;
+		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
+		(void)poll(pfd, 3, 1000);
+		if (pfd[2].revents != 0)
+			ntp_log(ntp);
 		if (pfd[0].revents != 0 && flush_serve(flush) != 0)
 			return (-1);
 		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
 			net_dhcp_stop(&nd);
 			next = now_ms() + GUEST_DHCP_RETRY_MS;
 		}
-		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent)
-			(void)net_dhcp_reaped(&nd, p, st);
+		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
+			if (p == ntp->pid)
+				ntp_reaped(ntp, st);
+			else
+				(void)net_dhcp_reaped(&nd, p, st);
+		}
 		if (p == agent)
 			return (st);
 		if (p < 0 && errno != ECHILD && errno != EINTR)
@@ -1754,7 +1985,9 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
  * -- IPv6 off on the uplink, each record checked and applied here, never
  * by the agent.  The clients' resolver: the operator's net_dns,
  * swm_dns= on the command line, checked again here -- a bad one is a
- * config error, not served on -- else the lease's.  No user, no share,
+ * config error, not served on -- else the lease's.  The net VM's time:
+ * swm-ntp on the lease's servers (ntp_tick), its records to the
+ * agent on the time socket, relayed as NET_TIME.  No user, no share,
  * no compositor.  PID 1 powers off when the agent ends, or when anything
  * before it fails: a trunk half set up is not served on.
  */
@@ -1762,10 +1995,11 @@ static void __attribute__((__noreturn__))
 guest_net_trunk(const char *cmdline)
 {
 	struct dns_rules	rules;
+	struct ntp_run		ntp;
 	char			trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
 	uint32_t		conf = 0;
 	pid_t			pid;
-	int			s, st, fl[2], named;
+	int			s, st, fl[2], tm[2], named;
 
 	memset(&rules, 0, sizeof(rules));
 	if ((named = net_dns_cmdline(cmdline, &conf)) == -1 ||
@@ -1774,7 +2008,8 @@ guest_net_trunk(const char *cmdline)
 		guest_halt(RB_POWER_OFF);
 	}
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
-	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0) {
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, tm) != 0) {
 		say_err("net: socket", errno);
 		guest_halt(RB_POWER_OFF);
 	}
@@ -1795,11 +2030,20 @@ guest_net_trunk(const char *cmdline)
 	}
 	if (pid == 0) {
 		(void)close(fl[0]);
-		guest_net_agent(s, trunk, fl[1]);
+		(void)close(tm[0]);
+		guest_net_agent(s, trunk, fl[1], tm[1]);
 	}
 	(void)close(s);
 	(void)close(fl[1]);
-	st = net_watch(pid, uplink, fl[0], &rules, conf);
+	(void)close(tm[1]);
+	memset(&ntp, 0, sizeof(ntp));
+	ntp.tfd = tm[0];
+	ntp.pid = -1;
+	ntp.logfd = -1;
+	ntp.budget = LOG_BUDGET;
+	(void)strlcpy(log_prefix, "[swm-ntp] ", sizeof(log_prefix));
+	log_prefix_len = strlen(log_prefix);
+	st = net_watch(pid, uplink, fl[0], &rules, conf, &ntp);
 	if (st == -1)
 		(void)strlcpy(line, "net: the agent ended, unreaped, or a "
 		    "flush or rule failed\n", sizeof(line));

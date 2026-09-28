@@ -29,7 +29,7 @@
 
 B="${1:-../build/regress}"
 . "$(dirname "$0")/tally.sh"
-PLAN=38
+PLAN=40
 
 command -v ip >/dev/null 2>&1 || skip "iproute2 (ip) not installed"
 [ "$(id -u)" = 0 ] || skip "needs root for network namespaces"
@@ -180,7 +180,7 @@ finish badrouter
 
 # --- baddns: one bad name server costs that server, not the lease -------------
 leg baddns 3600 4
-if await "run: bound 10.9.0.50/24 router 10.9.0.1 dns 1" 40 &&
+if await "run: bound 10.9.0.50/24 router 10.9.0.1 dns 1 ntp 1" 40 &&
     grep -qx "nameserver 9.9.9.9" "$W/resolv" &&
     ! grep -q "127.0.0.53" "$W/resolv"; then
 	pass "baddns: bound with the one good name server"
@@ -191,6 +191,13 @@ grep -qx "run: dns 9.9.9.9 refused none" "$W/run.log" &&
     pass "baddns: the clients' resolver is the one the parse kept" ||
     { show; fail "baddns: the clients' resolver is not 9.9.9.9"; }
 finish baddns
+
+# --- badntp: a loopback time server costs that server, not the lease ---------
+leg badntp 3600 4
+await "run: bound 10.9.0.50/24 router 10.9.0.1 dns 2 ntp 0" 40 &&
+    pass "badntp: 127.0.0.123 dropped at bind, the lease kept" ||
+    { show; fail "badntp: the loopback time server was kept, or no lease"; }
+finish badntp
 
 # --- the clients' resolver from a lease: refused servers, no server ---------
 leg refdns 3600 4

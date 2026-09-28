@@ -2289,7 +2289,12 @@ monitor_time_rec(const struct net_chan_rec *r)
 			    what, (long long)d, why, n);
 		return;
 	}
-	if (!monitor_time_init)
+	if (r->tag == NET_TIME_OFFSET && monitor_time.taken != d &&
+	    !monitor_time_init)
+		warnx("time: offset of %lld ns taken as %lld, its budget; a dev "
+		    "run applies none", (long long)d,
+		    (long long)monitor_time.taken);
+	else if (!monitor_time_init)
 		warnx("time: %s of %lld ns taken; a dev run applies none",
 		    what, (long long)d);
 	else if (rc == -1)

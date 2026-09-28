@@ -64,6 +64,36 @@ flush_tag(const struct net_agent *a, uint32_t tag)
 }
 
 int
+net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
+    struct bus_msg *out)
+{
+	struct bus_net_time	r;
+
+	memset(out, 0, sizeof(*out));
+	if (n < 0 && errno == EINTR)
+		return (0);
+	if (n < 0)
+		return (-1);
+	if (n != (ssize_t)sizeof(r)) {	/* 0 too: a record of no bytes */
+		a->say("net: time: a record of another length\n");
+		return (0);
+	}
+	memcpy(&r, buf, sizeof(r));
+	if (bus_msg_validate_net_time(&r) != 0) {
+		a->say("net: time: a record of another op\n");
+		return (0);
+	}
+	if (a->peer_minor < BUS_MINOR_NET_TIME) {
+		a->say("net: time: the compositor takes none\n");
+		return (0);
+	}
+	out->hdr.type = BUS_MSG_NET_TIME;
+	out->hdr.len = sizeof(out->u.net_time);
+	out->u.net_time = r;
+	return (1);
+}
+
+int
 net_agent_flush_serve(int fd, int (*flush)(uint32_t), uint32_t *tag)
 {
 	uint8_t	ok = 0;
@@ -95,6 +125,7 @@ net_agent_cage(void)
 		SECCOMP_ALLOW(SYS_read),
 		SECCOMP_ALLOW(SYS_write),
 		SECCOMP_ALLOW(SYS_writev),
+		SECCOMP_ALLOW(SYS_ppoll),
 		SECCOMP_ALLOW(SYS_exit),
 		SECCOMP_ALLOW(SYS_exit_group),
 		SECCOMP_ALLOW(SYS_rt_sigreturn),

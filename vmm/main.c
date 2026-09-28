@@ -511,11 +511,15 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * The trunk's guest is told its role, and only -T tells it (the
 	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
 	 * userland to debug, so its boot does not print to the serial
-	 * port byte by byte (quiet; a panic still prints).
+	 * port byte by byte (quiet; a panic still prints).  Its clock is
+	 * kvm-clock: ptp_kvm's cross-timestamp, dom0's clock beside
+	 * its own, is had on no other, and an invariant TSC makes the
+	 * guest pick tsc.
 	 */
 	n = snprintf(buf, len, "console=ttyS0 panic=-1 reboot=acpi%s%s%s%s%s%s",
 	    fbarg, usrarg, sharearg, iparg, trunk ?
-	    " quiet " NET_ROLE_KEY NET_ROLE_TRUNK_WORD : "", dnsarg);
+	    " quiet clocksource=kvm-clock " NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
+	    "", dnsarg);
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }

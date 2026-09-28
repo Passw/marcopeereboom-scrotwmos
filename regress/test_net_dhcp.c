@@ -257,6 +257,13 @@ test_build(void)
 	end = o < bp + 300 && *o == 255;
 	CHECK(type == NET_DHCP_DISCOVER && !has50 && !has54 && end,
 	    "build: a DISCOVER names no address and no server, and ends");
+	for (o = bp + 240; o < bp + 300 && *o != 255 && *o != 55;
+	    o += 2 + o[1])
+		;
+	CHECK(o < bp + 300 && *o == 55 && memchr(o + 2, 42, o[1]) != NULL &&
+	    memchr(o + 2, 6, o[1]) != NULL,
+	    "build: the parameters asked name the time servers (42), as the "
+	    "name servers");
 
 	rq.type = NET_DHCP_REQUEST;
 	rq.reqip = ip4("10.9.0.50");
@@ -469,6 +476,24 @@ test_parse(void)
 	OPTS(HEAD, 6, 5, 1, 1, 1, 1, 1, 255);
 	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a name server list not in 4s is refused");
+	OPTS(HEAD, 42, 4, 10, 9, 0, 123, 255);
+	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.nntp == 1 &&
+	    rp.ntp[0] == ip4("10.9.0.123"),
+	    "parse: one time server (option 42, 3d) is read");
+	OPTS(HEAD, 42, 20, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
+	    5, 5, 5, 5, 255);
+	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 &&
+	    rp.nntp == NET_DHCP_NTP_MAX && rp.ntp[3] == ip4("4.4.4.4"),
+	    "parse: five time servers keep four");
+	OPTS(HEAD, 42, 6, 1, 1, 1, 1, 1, 1, 255);
+	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	    "parse: a time server list not in 4s is refused");
+	OPTS(HEAD, 42, 0, 255);
+	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	    "parse: an empty time server option is refused");
+	OPTS(HEAD, 42, 4, 1, 1, 1, 1, 42, 4, 2, 2, 2, 2, 255);
+	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	    "parse: a second time server option is refused");
 	OPTS(HEAD, 3, 0, 255);
 	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: an empty router option is refused");
@@ -675,6 +700,14 @@ test_valid(void)
 	    "valid: a loopback name server is refused");
 	BENT(l.dns[1] = ip4("1.1.1.1"),
 	    "valid: a name server past the count is refused");
+	BENT((l.nntp = NET_DHCP_NTP_MAX + 1, l.ntp[0] = ip4("1.1.1.1"),
+	    l.ntp[1] = ip4("2.2.2.2"), l.ntp[2] = ip4("3.3.3.3"),
+	    l.ntp[3] = ip4("4.4.4.4")),
+	    "valid: five time servers is refused, four good ones held");
+	BENT((l.nntp = 1, l.ntp[0] = ip4("127.0.0.123")),
+	    "valid: a loopback time server is refused");
+	BENT(l.ntp[0] = ip4("10.9.0.123"),
+	    "valid: a time server past the count is refused");
 #undef BENT
 }
 

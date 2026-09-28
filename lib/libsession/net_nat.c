@@ -17,6 +17,7 @@
 #include "net_nat.h"
 #include "net_nl.h"
 #include "net_tap.h"
+#include "net_ntp.h"		/* NET_NTP_UID */
 
 #include <sys/socket.h>
 
@@ -42,6 +43,7 @@
 #define NAT_CHAIN_UPFWD	"uplink-fwd"
 #define NAT_CHAIN_DNS	"dns"		/* net_nat_dns */
 #define NAT_CHAIN_DNSFWD "dns-fwd"
+#define NAT_CHAIN_NTPOUT "ntp-out"	/* net_nat_ensure, an uplink's */
 #define NAT_TYPE_NAT	"nat"
 #define NAT_TYPE_FILTER	"filter"
 
@@ -58,6 +60,7 @@
 #define SRCNAT_PRIO	100		/* NF_IP_PRI_NAT_SRC */
 #define DSTNAT_PRIO	((uint32_t)NF_IP_PRI_NAT_DST)	/* an s32, as sent */
 #define DNS_PORT	53
+#define NTP_PORT	123
 #define FILTER_PRIO	0		/* NF_IP_PRI_FILTER */
 
 /*
@@ -511,6 +514,43 @@ dns_fwd_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif,
 	rule_end(b, exprs);
 }
 
+/* Match the socket of uid NET_NTP_UID, the net VM's ntpd. */
+static void
+match_ntp_uid(struct nlbuf *b)
+{
+	uint32_t	uid = NET_NTP_UID;
+
+	expr_meta(b, NFT_META_SKUID);
+	expr_cmp(b, NFT_CMP_EQ, &uid, sizeof(uid));
+}
+
+/* ntp-out's accept: that uid's udp to srv (host order) on 123, out oif. */
+static void
+ntp_out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif,
+    uint32_t srv)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_NTPOUT);
+
+	match_ntp_uid(b);
+	match_if(b, NFT_META_OIFNAME, oif, (uint16_t)(strlen(oif) + 1),
+	    NFT_CMP_EQ);
+	match_addr(b, 16, srv, 0xFFFFFFFFU, NFT_CMP_EQ);	/* ip daddr */
+	match_dport(b, IPPROTO_UDP, NTP_PORT);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+}
+
+/* ntp-out's last: the rest of that uid dropped. */
+static void
+ntp_drop_rule(struct nlbuf *b, uint16_t req, uint32_t seq)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_NTPOUT);
+
+	match_ntp_uid(b);
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
 /*
  * Close the batch, send it, and collect the `want` acks (nl_talk): a
  * failure of any message fails the whole transaction.  0 when every
@@ -627,11 +667,23 @@ net_nat_ensure(const char *ports, const char *oif)
 	    ports, (uint16_t)strlen(ports));
 
 	/*
-	 * The acked messages: the table, three chains, three flushes, and
-	 * eleven rules; with an uplink, the dns-fwd chain and two rules more
-	 * -- an NLMSG_ERROR each to collect.
+	 * With an uplink, the net VM's own output: its ntpd's is dropped
+	 * until net_nat_ntp names its servers.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 21 : 18));
+	if (oif != NULL) {
+		nat_chain(&b, req, seq++, NAT_CHAIN_NTPOUT, NAT_TYPE_FILTER,
+		    NF_INET_LOCAL_OUT, FILTER_PRIO);
+		nat_flush(&b, req, seq++, NAT_CHAIN_NTPOUT);
+		ntp_drop_rule(&b, req, seq++);
+	}
+
+	/*
+	 * The acked messages: the table, three chains, three flushes, and
+	 * eleven rules; with an uplink, the dns-fwd chain and two rules more,
+	 * and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
+	 * collect.
+	 */
+	return (nat_commit(&b, seq, oif != NULL ? 24 : 18));
 }
 
 int
@@ -697,6 +749,30 @@ net_nat_dns(const char *ports, const char *oif, uint32_t dns)
 		want += 4;
 	}
 	return (nat_commit(&b, seq, want));
+}
+
+int
+net_nat_ntp(const char *oif, const uint32_t *srv, int n)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		i;
+
+	if (n < 1 || n > NET_DHCP_NTP_MAX) {
+		errno = EINVAL;
+		return (-1);
+	}
+	nat_begin(&b, seq++);
+	nat_table(&b, req, seq++);
+	nat_chain(&b, req, seq++, NAT_CHAIN_NTPOUT, NAT_TYPE_FILTER,
+	    NF_INET_LOCAL_OUT, FILTER_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_NTPOUT);
+	for (i = 0; i < n; i++)
+		ntp_out_rule(&b, req, seq++, oif, srv[i]);
+	ntp_drop_rule(&b, req, seq++);
+	/* The table, the chain, its flush, n accepts and the drop. */
+	return (nat_commit(&b, seq, 4 + n));
 }
 
 /*

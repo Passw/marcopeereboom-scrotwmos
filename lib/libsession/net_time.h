@@ -19,7 +19,8 @@
  * doc/open-questions.html).  The net VM's ntpd keeps the net VM's clock;
  * one number crosses, d = the net VM's clock minus dom0's, in ns, and
  * the monitor decides here what dom0 does with it: an OFFSET to the
- * kernel's PLL, within a budget; one STEP a boot, OpenNTPD's -s rule; a
+ * kernel's PLL, within a budget; one STEP a boot past what the PLL takes
+ * at once (ntpd -s at boot); a
  * floor that only dom0's own clock writes.  Every time here is
  * CLOCK_BOOTTIME, never CLOCK_REALTIME, which the monitor moves.  No
  * system call is made here: net_time_offset_tx and net_time_step_tx fill
@@ -48,7 +49,7 @@ struct timex;
  */
 #define NET_TIME_SEND		(34LL * NET_TIME_NS)
 #define NET_TIME_PPM_DIV	2000			/* 500 ppm */
-#define NET_TIME_STEP_MIN	(180LL * NET_TIME_NS)	/* OpenNTPD -s */
+#define NET_TIME_STEP_MIN	NET_TIME_OFFSET_MAX	/* ntpd -s at boot */
 #define NET_TIME_STEP_MAX	(366LL * 86400 * NET_TIME_NS)
 #define NET_TIME_WINDOW		(60LL * NET_TIME_NS)	/* after READY */
 
@@ -74,6 +75,7 @@ struct net_time {
 	int	back;		/* stepped back: no floor this boot */
 	int	offsets;	/* OFFSETs applied */
 	int64_t	last_ns;	/* the last applied OFFSET's BOOTTIME */
+	int64_t	taken;		/* the last OFFSET taken, clamped */
 	int64_t	real0;		/* the clock when judged, s */
 	int64_t	boot0;		/* BOOTTIME then, ns */
 };
@@ -103,9 +105,12 @@ void	net_time_ready(struct net_time *t, int64_t boot_ns);
  * A record, op and d, at boot_ns: NULL when dom0 takes it -- the state
  * then says so (the budget spent, the window closed) whether or not the
  * kernel then takes it -- else why not, for the log.  OFFSET: after the
- * floor is judged; |d| at most NET_TIME_OFFSET_MAX and at most 500 ppm of
- * the time since the last applied one (or the boot); NET_TIME_INTERVAL
- * after it.  An OFFSET taken closes the window.  STEP: after the floor is
+ * floor is judged, NET_TIME_INTERVAL after the last one taken; taken is
+ * d clamped to the budget -- NET_TIME_OFFSET_MAX, and 500 ppm of the time
+ * since the last one (or the boot) -- so dom0 follows a clock too far
+ * off to take at once no faster than the budget, and a slew the net VM
+ * makes, at the kernel's 500 ppm, is followed as it goes.  An OFFSET
+ * taken closes the window.  STEP: after the floor is
  * judged; the first of the boot, before any OFFSET, within
  * NET_TIME_WINDOW of the first READY; NET_TIME_STEP_MIN < |d| <=
  * NET_TIME_STEP_MAX.  Any STEP judged closes the window.
@@ -118,7 +123,7 @@ const char	*net_time_judge(struct net_time *t, uint64_t op, int64_t d,
  * | ADJ_STATUS | ADJ_TIMECONST, status STA_PLL | STA_UNSYNC -- the
  * kernel's status word is replaced, and STA_UNSYNC keeps the kernel off
  * the RTC -- the constant NET_TIME_TC; no error bound is claimed, since
- * none holds (dom0 may be 180 s off and never stepped).  For a STEP:
+ * none holds (dom0 follows a far error at its budget).  For a STEP:
  * ADJ_SETOFFSET | ADJ_NANO, time normalized (tv_usec in ns, 0 to 1e9).
  */
 void	net_time_offset_tx(struct timex *tx, int64_t d);

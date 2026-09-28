@@ -160,9 +160,9 @@ main(int argc, char *argv[])
 			(void)inet_ntop(AF_INET, &nd.lease.addr, a, sizeof(a));
 			(void)inet_ntop(AF_INET, &nd.lease.router, r,
 			    sizeof(r));
-			printf("run: bound %s/%d router %s dns %u\n", a,
-			    __builtin_popcount(ntohl(nd.lease.mask)), r,
-			    (unsigned)nd.lease.ndns);
+			printf("run: bound %s/%d router %s dns %u ntp %u\n",
+			    a, __builtin_popcount(ntohl(nd.lease.mask)), r,
+			    (unsigned)nd.lease.ndns, (unsigned)nd.lease.nntp);
 			last = nd.lease;
 			say_dns(&nd);
 		} else if (!nd.bound && was) {

@@ -898,12 +898,86 @@ test_privileged(void)
 	net_tap_close(&nt);		/* idempotent */
 }
 
+/*
+ * The time socket's record into NET_TIME (3d, net_agent_time), and the
+ * socket's two ends shut as the agent and swm-ntp shut them: the one way
+ * each takes fails.
+ */
+static void
+test_agent_time(void)
+{
+	struct net_agent	a;
+	struct bus_net_time	r;
+	struct bus_msg		out;
+	uint8_t			big[sizeof(r) + 1];
+	int			sv[2];
+	char			c = 'x';
+
+	memset(&a, 0, sizeof(a));
+	a.lower = "eth0";
+	a.say = agent_say;
+	a.peer_minor = BUS_MINOR_NET_TIME;
+	r.op = BUS_NET_TIME_STEP;
+	r.ns = (uint64_t)-181000000000LL;
+	CHECK(net_agent_time(&a, &r, sizeof(r), &out) == 1 &&
+	    out.hdr.type == BUS_MSG_NET_TIME &&
+	    out.hdr.len == sizeof(out.u.net_time) &&
+	    out.u.net_time.op == BUS_NET_TIME_STEP &&
+	    (int64_t)out.u.net_time.ns == -181000000000LL,
+	    "time: a STEP of -181 s: NET_TIME, as it came");
+	memset(big, 0, sizeof(big));
+	memcpy(big, &r, sizeof(r));
+	said[0] = '\0';
+	CHECK(net_agent_time(&a, big, sizeof(big), &out) == 0 &&
+	    out.hdr.type == 0 && strstr(said, "another length") != NULL,
+	    "time: a record a byte long: none sent, said");
+	CHECK(net_agent_time(&a, big, sizeof(r) - 1, &out) == 0,
+	    "time: a record a byte short: none sent");
+	r.op = 3;
+	said[0] = '\0';
+	CHECK(net_agent_time(&a, &r, sizeof(r), &out) == 0 &&
+	    strstr(said, "another op") != NULL, "time: op 3: none, said");
+	r.op = BUS_NET_TIME_OFFSET;
+	a.peer_minor = BUS_MINOR_NET_TIME - 1;
+	said[0] = '\0';
+	CHECK(net_agent_time(&a, &r, sizeof(r), &out) == 0 &&
+	    strstr(said, "takes none") != NULL,
+	    "time: a compositor at minor 2: none sent, said");
+	said[0] = '\0';
+	CHECK(net_agent_time(&a, &r, 0, &out) == 0 &&
+	    strstr(said, "another length") != NULL,
+	    "time: a record of no bytes: none sent, said -- never taken for "
+	    "EOF, which is POLLHUP");
+	errno = EBADF;
+	CHECK(net_agent_time(&a, &r, -1, &out) == -1,
+	    "time: a failed read: the net VM stops");
+	errno = EINTR;
+	CHECK(net_agent_time(&a, &r, -1, &out) == 0,
+	    "time: EINTR: nothing, and on");
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
+		CHECK(0, "time: socketpair");
+		return;
+	}
+	(void)shutdown(sv[0], SHUT_RD);		/* swm-ntp's */
+	(void)shutdown(sv[1], SHUT_WR);		/* the agent's */
+	CHECK(send(sv[1], &c, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
+	    errno == EPIPE, "time: the agent's end writes nothing");
+	CHECK(recv(sv[0], &c, 1, MSG_DONTWAIT) == 0,
+	    "time: swm-ntp's end reads nothing");
+	CHECK(send(sv[0], &r, sizeof(r), MSG_DONTWAIT) ==
+	    (ssize_t)sizeof(r) && recv(sv[1], big, sizeof(big), 0) ==
+	    (ssize_t)sizeof(r), "time: swm-ntp to the agent, a record");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
 int
 main(void)
 {
 	test_plan();
 	test_add_ok();
 	test_flush_serve();
+	test_agent_time();
 	test_privileged();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&

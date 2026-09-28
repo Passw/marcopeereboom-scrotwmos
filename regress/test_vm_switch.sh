@@ -92,7 +92,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=48
+PLAN=51
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -149,6 +149,12 @@ BULK=""
 DNSD="$ROOT/build/regress/dns_serve"
 RESOLVER=10.9.0.54
 DNSS=""
+# The net VM's time: the lease names 10.9.0.123 (dhcp_serve's option
+# 42), where ntp_serve keeps a clock 181 s ahead -- past the 128 ms the
+# net VM's ntpd steps for, and far past any OFFSET dom0 takes.
+NTPD="$ROOT/build/regress/ntp_serve"
+NTPS=10.9.0.123
+NTPP=""
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmsw.XXXXXX")
 mkdir -p "$ROOT/build/regress"
@@ -180,6 +186,7 @@ cleanup() {
 	[ -n "$SRV" ] && sudo -n kill "$SRV" 2>/dev/null
 	[ -n "$BULK" ] && sudo -n kill "$BULK" 2>/dev/null
 	[ -n "$DNSS" ] && sudo -n kill "$DNSS" 2>/dev/null
+	[ -n "$NTPP" ] && sudo -n kill "$NTPP" 2>/dev/null
 	sudo -n ip netns del "$UNS" 2>/dev/null
 	sudo -n ip link del "$UPL" 2>/dev/null
 	rm -rf "$VOLDIR"
@@ -237,7 +244,7 @@ uplink_wire() {
 		_i=$((_i + 1))
 	done
 	command -v ethtool > /dev/null 2>&1 && [ -x "$DHCPD" ] &&
-	    [ -x "$BULKD" ] && [ -x "$DNSD" ] &&
+	    [ -x "$BULKD" ] && [ -x "$DNSD" ] && [ -x "$NTPD" ] &&
 	    sudo -n ip netns add "$UNS" &&
 	    sudo -n ip link add "$UPL" type veth peer name "$UPS" \
 	    netns "$UNS" &&
@@ -247,13 +254,15 @@ uplink_wire() {
 	    sudo -n ip -n "$UNS" link set lo up &&
 	    sudo -n ip -n "$UNS" addr add "$NET/32" dev lo &&
 	    sudo -n ip -n "$UNS" addr add "$RESOLVER/32" dev lo &&
+	    sudo -n ip -n "$UNS" addr add "$NTPS/32" dev lo &&
 	    sudo -n ip netns exec "$UNS" ethtool -K "$UPS" tx off tso off \
 	    gso off > /dev/null &&
 	    ! ip -o link show "$UPL" | grep -q "[<,]UP[,>]" &&
 	    [ -z "$(ip -o addr show dev "$UPL")" ]
 }
 if ! uplink_wire; then
-	fail "the uplink's wire: no ethtool, dhcp_serve, bulk_serve or dns_serve" \
+	fail "the uplink's wire: no ethtool, dhcp_serve, bulk_serve, dns_serve" \
+	    "or ntp_serve" \
 	    "(make check-vm builds them), no veth, or its end in use"
 	skip_note "no uplink" $((PLAN - 1))
 	tally_done
@@ -297,6 +306,9 @@ BULK=$!
 sudo -n ip netns exec "$UNS" "$DNSD" "$RESOLVER" "$NET" 3600 \
     > "$WORK/dns.log" 2>&1 &
 DNSS=$!
+sudo -n ip netns exec "$UNS" "$NTPD" "$NTPS" 181 3600 \
+    > "$WORK/ntp.log" 2>&1 &
+NTPP=$!
 
 # One volume a VM, owned by its session uid.
 for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
@@ -894,6 +906,47 @@ else
 	fail "the uplink's socket is held by another, or the trunk has none"
 fi
 
+# The net VM's time: PID 1 runs swm-ntp on the lease's server; its
+# ntpd steps the net VM 181 s at its first answer, and the STEP it sends
+# -- the net VM's clock minus dom0's, on /dev/ptp0 -- crosses to the
+# monitor, which, a dev run, takes it and applies none.  dom0 never
+# moves, so each OFFSET after is 181 s: past its budget, taken clamped
+# to it.  The first comes when ntpd says synced: its second adjustment,
+# each made of eight replies -- six 5 s apart, then 30 s (upstream's
+# intervals) -- so some five minutes after the step; the row waits
+# eight.
+if wait_count "net: ntp: swm-ntp on $NTPS" 300 0 &&
+    grep -q "^ntp_serve: .* answered\$" "$WORK/ntp.log"; then
+	pass "the net VM's ntpd asks the lease's time server"
+else
+	grep -a "net: ntp\|swm-ntp" "$LOG" | tail -4 | sed 's/^/    /'
+	tail -2 "$WORK/ntp.log" | sed 's/^/    /'
+	fail "no swm-ntp on the lease's time server, or it was not asked"
+fi
+if wait_count "time: step of [0-9]* ns taken; a dev run applies none" 900 0 &&
+    _st=$(sed -n 's/.*time: step of \([0-9]*\) ns taken.*/\1/p' "$LOG" |
+    head -1) && [ "$_st" -gt 180500000000 ] &&
+    [ "$_st" -lt 181500000000 ] &&
+    [ "$(grep -ac 'time: step of .* taken' "$LOG")" = 1 ] &&
+    [ "$(grep -ac 'time: step of .* refused' "$LOG")" = 0 ]; then
+	pass "the net VM's 181 s step reaches dom0 as one STEP, taken, not applied"
+else
+	grep -a "time: \|ntp\|clock\|peer \|NET_TIME\|pledge" "$LOG" |
+	    tail -20 | sed 's/^/    /'
+	fail "no STEP of 181 s reached the dev monitor"
+fi
+if wait_count "time: offset of 18[0-9]\{10\} ns taken as [0-9]*, its budget" \
+    4800 0 &&
+    [ "$(grep -ac 'time: offset of .* ns taken; a dev run' "$LOG")" = 0 ]
+then
+	pass "each OFFSET after, 181 s off a dom0 that never moved, is taken "\
+	    "clamped to its budget"
+else
+	grep -a "time: \|ntp\|clock\|peer \|NET_TIME\|signal" "$LOG" |
+	    tail -20 | sed 's/^/    /'
+	fail "no OFFSET came, or one 181 s off was taken whole"
+fi
+
 # A bad lease, then none, on a trunk started anew for them -- the ports
 # replayed, its engine's first: the server hands out a router off its
 # subnet, and PID 1 refuses each record (net_dhcp_dispatch) and applies
@@ -902,6 +955,7 @@ fi
 # server answers, the trunk the same.
 srv_start badrouter
 _ref=$(grep -ac "net: dhcp: .*refused a lease from the engine" "$LOG")
+_nos=$(grep -ac "net: ntp: no servers" "$LOG")
 _st=$(grep -ac 'trunk: started' "$LOG")
 _up3=$(grep -ac 'net: eth0.3 up' "$LOG")
 sudo -n kill -9 "$TPID" 2>/dev/null
@@ -909,9 +963,11 @@ wait_count 'trunk: started' 300 "$_st" || true
 TPID=$(trunk_pid)
 CTLM=$(peerof "$(fdino "$TPID" "$(argafter "$TPID" -T)")")
 if wait_count "net: dhcp: .*refused a lease from the engine" 900 "$_ref" &&
-    ! lease_present && [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID"
+    ! lease_present && [ "$(trunk_pid)" = "$TPID" ] && ! exited "$TPID" &&
+    wait_count "net: ntp: no servers" 100 "$_nos"
 then
-	pass "a lease whose router is off its subnet: refused, none applied"
+	pass "a lease whose router is off its subnet: refused, none applied; "\
+	    "no lease, no time servers"
 else
 	grep -a "dhcp" "$LOG" | tail -4 | sed 's/^/    /'
 	fail "a bad lease was not refused, or was applied, or the trunk ended"

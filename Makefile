@@ -31,6 +31,10 @@ swm-wl: libswm libbus libsession libkeys libcompat
 scrotwmd: libbus libcompat
 	cd bin/scrotwmd && $(MAKE) BUILDDIR=$(BUILDDIR)
 
+# The net VM's ntpd: OpenBSD's, vendored, static, for its initramfs.
+swm-ntp: libsession libcompat
+	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
+
 scrotwmctl: libbus libcompat
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 
@@ -55,7 +59,7 @@ stub:
 clean:
 	rm -rf $(BUILDDIR)
 
-test: libswm libbus libsession libcompat libkeys swmtool
+test: libswm libbus libsession libcompat libkeys swmtool swm-ntp
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
 
 check-x11: swm-x11 libcompat
@@ -83,7 +87,7 @@ check-seat: swm-wl libsession libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
 
 # The musl dom0 swm-wl the dom0 legs run is built as root, in its chroot.
-check-root: libswm libbus libsession libcompat agent
+check-root: libswm libbus libsession libcompat agent swm-ntp
 	sudo -n sh scripts/appliance/mk-musl-swmwl.sh
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-root
 
@@ -94,7 +98,7 @@ agent: libbus libcompat
 	BUILDDIR=$(BUILDDIR) sh scripts/mkagent.sh
 
 # Every VM's kernel: guest-std, and the net VM's (the trunk, -T).
-kernel: agent
+kernel: agent swm-ntp
 	sh scripts/mkkernel.sh
 	sh scripts/mkkernel.sh -f netvm
 
@@ -150,4 +154,4 @@ regress: swm-x11
 #
 .NOTPARALLEL:
 
-.PHONY: agent kernel kernel-host vmm stub check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress
+.PHONY: swm-ntp agent kernel kernel-host vmm stub check-kernel check-hostboot check-vm check-install check-boot check-stub check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress

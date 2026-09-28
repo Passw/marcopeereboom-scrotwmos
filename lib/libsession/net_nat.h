@@ -82,6 +82,17 @@ int	net_nat_uplink_close(const char *ports);
 int	net_nat_dns(const char *ports, const char *oif, uint32_t dns);
 
 /*
+ * The net VM's ntpd's way out: ntp-out, filter at output, which
+ * net_nat_ensure makes with an uplink and leaves dropping every packet
+ * of uid NET_NTP_UID -- rebuilt in one transaction to let that uid send
+ * udp to 123 on each of the n servers in srv (host order, 1 to
+ * NET_DHCP_NTP_MAX), out oif (its whole name), and drop the rest of it:
+ * no 53, no client, no other host or device.  The net VM's PID 1,
+ * before it starts swm-ntp on them.  0 on success, -1 on failure.
+ */
+int	net_nat_ntp(const char *oif, const uint32_t *srv, int n);
+
+/*
  * Flush the conntrack entries whose original source is the planned
  * address of tag (net_tap_plan): one CT_DELETE filtered by that source
  * (CTA_FILTER), which the kernel's ctnetlink flushes by.  The net VM's

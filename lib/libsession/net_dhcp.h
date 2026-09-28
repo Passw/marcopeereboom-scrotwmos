@@ -54,6 +54,8 @@
 
 /* The name servers a lease carries at most. */
 #define NET_DHCP_DNS_MAX	3
+/* The time servers (option 42, 3d) a lease carries at most. */
+#define NET_DHCP_NTP_MAX	4
 
 /*
  * One record, engine to monitor.  Addresses are network byte order.
@@ -70,6 +72,8 @@ struct net_dhcp_lease {
 	uint32_t	router;		/* 0: no default route */
 	uint32_t	ndns;
 	uint32_t	dns[NET_DHCP_DNS_MAX];
+	uint32_t	nntp;
+	uint32_t	ntp[NET_DHCP_NTP_MAX];
 };
 
 /* The monitor's side of one engine. */
@@ -166,6 +170,8 @@ struct net_dhcp_reply {
 	uint32_t	router;		/* option 3, the first; 0: absent */
 	uint32_t	ndns;
 	uint32_t	dns[NET_DHCP_DNS_MAX];
+	uint32_t	nntp;		/* option 42 */
+	uint32_t	ntp[NET_DHCP_NTP_MAX];
 	uint32_t	lease;		/* option 51, seconds; 0: absent */
 	uint32_t	t1, t2;		/* options 58, 59; 0: absent */
 };
