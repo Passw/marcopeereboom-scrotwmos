@@ -30,6 +30,11 @@
  *     of these is counted: a disk of the other kind with the label (XFS
  *     for a crypt line, LUKS2 for a plain one), a label one byte longer,
  *     a LUKS1 header with the label where LUKS2 keeps it;
+ *   - dom0_label_dev (root, loop devices), a FAT32 volume label (the
+ *     installer's ESP, which swmtool upgrade finds by it): the one disk
+ *     with it, its padding spaces not part of it; none counted of a label
+ *     one byte longer, an XFS disk with the label, a FAT32 sector with no
+ *     0x55aa; two: none (-2), each named;
  *   - dom0_fstab_mount_one (root): a line that does not say noexec is
  *     mounted noexec all the same, and a program on it cannot be exec'd.
  *     In a child, in a mount namespace of its own, chrooted into a scratch
@@ -72,24 +77,30 @@ check(int cond, const char *what)
 
 /*
  * Root, loop devices: a disk labelled for a LABEL= line, one resolves to
- * it, two resolve to none and are named (dom0_fstab_resolve, label_dev).
- * The label is this run's own, so no disk of the host can answer it.  A
- * loop image carries only what label_dev reads: the magic, LUKS's version
- * and the label.
+ * it, two resolve to none and are named (dom0_fstab_resolve,
+ * dom0_label_dev).  The label is this run's own, so no disk of the host
+ * can answer it.  A loop image carries only what dom0_label_dev reads: the
+ * magic, LUKS's version, or FAT32's type and 0x55aa, and the label.
  */
 #define LOOPS	2
 
 static char	loop_img[LOOPS][64], loop_dev[LOOPS][64];
 
-/* The headers loop_up writes: XFS, or LUKS of that version. */
+/* The headers loop_up writes: XFS, LUKS of that version, or FAT32. */
 #define HDR_XFS		0
 #define HDR_LUKS1	1
 #define HDR_LUKS2	2
+#define HDR_VFAT	3
+#define HDR_VFAT_NOSIG	4
+#define HDR_VFAT_NOTYPE	5
 
 /*
  * A 1 MiB image with a header labelled lab, on a loop: HDR_XFS, or
  * HDR_LUKS1 or HDR_LUKS2, its version big-endian at 6 and lab at 24 (the
- * LUKS2 label; in LUKS1 that is inside its cipher name).
+ * LUKS2 label; in LUKS1 that is inside its cipher name), or HDR_VFAT, a
+ * FAT32 boot sector: its type at 82, lab at 71 padded with spaces to 11,
+ * 0x55 0xaa at 510 (HDR_VFAT_NOSIG: no 0x55 0xaa, HDR_VFAT_NOTYPE: no
+ * type).
  */
 static int
 loop_up(int i, int kind, const char *lab)
@@ -100,7 +111,18 @@ loop_up(int i, int kind, const char *lab)
 	int		fd;
 
 	memset(hdr, 0, sizeof(hdr));
-	if (kind != HDR_XFS) {
+	if (kind >= HDR_VFAT) {
+		if (strlen(lab) > 11)
+			return (-1);
+		if (kind != HDR_VFAT_NOTYPE)
+			memcpy(hdr + 82, "FAT32   ", 8);
+		memset(hdr + 71, ' ', 11);
+		memcpy(hdr + 71, lab, strlen(lab));
+		if (kind != HDR_VFAT_NOSIG) {
+			hdr[510] = 0x55;
+			hdr[511] = 0xaa;
+		}
+	} else if (kind != HDR_XFS) {
 		memcpy(hdr, "LUKS\xba\xbe", 6);
 		hdr[7] = kind;
 		memcpy(hdr + 24, lab, strlen(lab));
@@ -246,14 +268,15 @@ label_legs(int crypt)
 	    "none, at once, -2 (not -1, no disk), out not written", kind);
 	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 && time(NULL) - t0 < 5,
 	    what);
-	(void)snprintf(want[0], sizeof(want[0]), "labelled '%s': %s\n", lab,
-	    loop_dev[0]);
-	(void)snprintf(want[1], sizeof(want[1]), "labelled '%s': %s\n", lab,
-	    loop_dev[1]);
+	/* The dom0's lines, as its alert's log hint names them. */
+	(void)snprintf(want[0], sizeof(want[0]),
+	    "dom0 init: labelled '%s': %s\n", lab, loop_dev[0]);
+	(void)snprintf(want[1], sizeof(want[1]),
+	    "dom0 init: labelled '%s': %s\n", lab, loop_dev[1]);
 	(void)snprintf(what, sizeof(what), "two %s: each named, on a line of "
 	    "its own", kind);
 	check(strstr(said, want[0]) != NULL && strstr(said, want[1]) != NULL &&
-	    strstr(said, "2 disks") != NULL, what);
+	    strstr(said, "dom0 init: 2 disks") != NULL, what);
 	if (rc != -2 || strstr(said, "2 disks") == NULL)
 		printf("    %s said: %s", kind, said);
 	loop_down(1);
@@ -277,6 +300,94 @@ other_kind_legs(void)
 	    "a crypt line: an XFS disk with the label not counted");
 	check(resolves_to(lab, 0, loop_dev[1]),
 	    "a plain line: a LUKS2 disk with the label not counted");
+	loop_down(1);
+	loop_down(0);
+}
+
+/* dom0_label_dev of a FAT32 label: rc 0 and dev, or said. */
+static int
+vfat_is(const char *lab, const char *dev, int want)
+{
+	char	out[300];
+	int	rc;
+
+	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
+	rc = dom0_label_dev("upgrade", lab, DOM0_LABEL_VFAT, out, sizeof(out));
+	if (rc == want && (want != 0 || strcmp(out, dev) == 0) &&
+	    (want == 0 || strcmp(out, UNWRITTEN) == 0))
+		return (1);
+	printf("    want %d %s: rc %d, out %s\n", want, dev != NULL ? dev :
+	    "none", rc, out);
+	return (0);
+}
+
+/*
+ * A FAT32 volume label, the ESP's: the one disk with it, its padding not
+ * part of it; a label one byte longer, an XFS disk with it (and the FAT32
+ * one by a plain line), a sector with no 0x55aa or no type not counted;
+ * two: none, each named.
+ */
+static void
+vfat_legs(void)
+{
+	char	lab[32], labx[40], said[1024], path[] = "/tmp/said.XXXXXX";
+	char	want[2][200];
+	ssize_t	n;
+	int	fd, keep, rc;
+
+	run_label(lab, sizeof(lab));
+	(void)snprintf(labx, sizeof(labx), "%sx", lab);
+	if (loop_up(0, HDR_VFAT, lab) != 0)
+		errx(1, "loop_up");
+	check(vfat_is(lab, loop_dev[0], 0),
+	    "one FAT32 disk with the label: resolved to it, less its padding");
+	if (loop_up(1, HDR_VFAT, labx) != 0)
+		errx(1, "loop_up");
+	check(vfat_is(lab, loop_dev[0], 0),
+	    "FAT32: a label one byte longer, not counted");
+	loop_down(1);
+	if (loop_up(1, HDR_XFS, lab) != 0)
+		errx(1, "loop_up");
+	check(vfat_is(lab, loop_dev[0], 0),
+	    "FAT32: an XFS disk with the label, not counted");
+	check(resolves_to(lab, 0, loop_dev[1]),
+	    "a plain line: a FAT32 disk with the label not counted");
+	loop_down(1);
+	if (loop_up(1, HDR_VFAT_NOSIG, lab) != 0)
+		errx(1, "loop_up");
+	check(vfat_is(lab, loop_dev[0], 0),
+	    "FAT32: a sector with no 0x55aa, not counted");
+	loop_down(1);
+	if (loop_up(1, HDR_VFAT_NOTYPE, lab) != 0)
+		errx(1, "loop_up");
+	check(vfat_is(lab, loop_dev[0], 0),
+	    "FAT32: a sector with no FAT32 type, not counted");
+	loop_down(1);
+	if (loop_up(1, HDR_VFAT, lab) != 0)
+		errx(1, "loop_up");
+	if ((fd = mkstemp(path)) < 0 || (keep = dup(2)) < 0)
+		err(1, "vfat_legs");
+	(void)unlink(path);
+	fflush(stderr);
+	if (dup2(fd, 2) < 0)
+		err(1, "dup2");
+	rc = vfat_is(lab, NULL, -2);
+	fflush(stderr);
+	if (dup2(keep, 2) < 0)
+		err(1, "dup2");
+	(void)close(keep);
+	n = pread(fd, said, sizeof(said) - 1, 0);
+	said[n > 0 ? n : 0] = '\0';
+	(void)close(fd);
+	/* Its caller's lines: who begins them. */
+	(void)snprintf(want[0], sizeof(want[0]), "upgrade: labelled '%s': %s\n",
+	    lab, loop_dev[0]);
+	(void)snprintf(want[1], sizeof(want[1]), "upgrade: labelled '%s': %s\n",
+	    lab, loop_dev[1]);
+	check(rc && strstr(said, want[0]) != NULL &&
+	    strstr(said, want[1]) != NULL &&
+	    strstr(said, "upgrade: 2 disks") != NULL,
+	    "two FAT32 disks with the label: none, each named");
 	loop_down(1);
 	loop_down(0);
 }
@@ -484,6 +595,7 @@ main(void)
 		label_legs(0);
 		other_kind_legs();
 		luks1_leg();
+		vfat_legs();
 		mount_leg();
 	}
 

@@ -60,6 +60,28 @@ int	dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e);
 int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out,
 	    size_t outlen);
 
+/*
+ * The one block device whose superblock carries label, of kind: an XFS
+ * label (a plain line), a LUKS2 label (a crypt line: the XFS inside is
+ * ciphertext until the monitor opens it; a LUKS1 header never), or a FAT32
+ * volume label (the installer's ESP, less its padding).  /sys/class/block
+ * is scanned and each /dev node opened (devtmpfs made them).  Every device
+ * present at the scan is read (one that appears after it is the hotplug
+ * path's): with two or more carrying the label, none is taken, each is
+ * named on a line of its own that who begins (the dom0's "dom0 init", as
+ * its alert's log hint says), and no wait mends it (the dom0 still boots;
+ * a refused swmdata stays shut, and every image session is refused).
+ * Taking the first met, in an order no one controls, would open a stale
+ * clone of this box's own disk (a silent rollback) as readily as the disk
+ * itself.  0 and out, the one; -1 none; -2 more.  out is written only on
+ * 0.
+ */
+#define DOM0_LABEL_XFS		0
+#define DOM0_LABEL_LUKS2	1
+#define DOM0_LABEL_VFAT		2
+int	dom0_label_dev(const char *who, const char *label, int kind, char *out,
+	    size_t outlen);
+
 /* Make e->mnt (two levels) and mount src there with e's flags.  0, or -1. */
 int	dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src);
 

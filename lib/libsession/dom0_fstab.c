@@ -54,6 +54,15 @@
 #define LUKS_VERSION_2		2
 #define LUKS_LABEL_OFF		24
 #define LUKS_LABEL_LEN		48
+/*
+ * FAT32 boot sector: "FAT32   " at 82, the volume label at 71, eleven
+ * bytes padded with spaces, 0x55 0xaa at 510.  The installer makes its ESP
+ * FAT32 (mkfs.vfat -F 32).
+ */
+#define FAT32_TYPE_OFF		82
+#define FAT32_LABEL_OFF		71
+#define FAT32_LABEL_LEN		11
+#define FAT_SIG_OFF		510
 #define DEV_PATH_MAX		300	/* "/dev/" and a 255-byte name */
 
 /*
@@ -124,25 +133,14 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 }
 
 /*
- * Resolve LABEL=<name> to a block device by reading the superblock label
+ * Resolve a label to a block device by reading the superblock label
  * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
  * hardware the disks are partitions with unpredictable names (never the qemu
- * /dev/vdN).  Scan /sys/class/block and open each /dev node (devtmpfs made
- * them).  A plain disk matches its XFS label; a crypt disk its LUKS2 label
- * (the XFS inside is ciphertext until the monitor opens it), a LUKS1 header
- * never.
- *
- * Every device present at the scan is read (one that appears after it is
- * the hotplug path's): with two or more carrying the label, the disk is
- * refused -- none is taken, each is named, and no wait mends it.  The box
- * still boots; a refused swmdata stays shut, and every image session is
- * refused.  Taking the first met, in an order no one controls, would open a
- * stale clone of this box's own disk (a silent rollback) as readily as the
- * disk itself.  0 and out, the one; -1 none; -2 more.  out is written only
- * on 0.
+ * /dev/vdN).  See dom0_fstab.h.
  */
-static int
-label_dev(const char *label, int crypt, char *out, size_t outlen)
+int
+dom0_label_dev(const char *who, const char *label, int kind, char *out,
+    size_t outlen)
 {
 	DIR		*d;
 	struct dirent	*e;
@@ -168,14 +166,24 @@ label_dev(const char *label, int crypt, char *out, size_t outlen)
 		}
 		(void)close(fd);
 		fn[0] = '\0';
-		if (!crypt && memcmp(sb, "XFSB", 4) == 0) {
+		if (kind == DOM0_LABEL_XFS && memcmp(sb, "XFSB", 4) == 0) {
 			memcpy(fn, sb + XFS_LABEL_OFF, XFS_LABEL_LEN);
 			fn[XFS_LABEL_LEN] = '\0';
-		} else if (crypt && memcmp(sb, "LUKS\xba\xbe", 6) == 0 &&
+		} else if (kind == DOM0_LABEL_LUKS2 &&
+		    memcmp(sb, "LUKS\xba\xbe", 6) == 0 &&
 		    sb[LUKS_VERSION_OFF] == 0 &&
 		    sb[LUKS_VERSION_OFF + 1] == LUKS_VERSION_2) {
 			memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
 			fn[LUKS_LABEL_LEN] = '\0';
+		} else if (kind == DOM0_LABEL_VFAT &&
+		    memcmp(sb + FAT32_TYPE_OFF, "FAT32   ", 8) == 0 &&
+		    sb[FAT_SIG_OFF] == 0x55 && sb[FAT_SIG_OFF + 1] == 0xaa) {
+			size_t	n = FAT32_LABEL_LEN;
+
+			while (n > 0 && sb[FAT32_LABEL_OFF + n - 1] == ' ')
+				n--;
+			memcpy(fn, sb + FAT32_LABEL_OFF, n);
+			fn[n] = '\0';
 		}
 		if (fn[0] == '\0' || strcmp(fn, label) != 0)
 			continue;
@@ -184,15 +192,15 @@ label_dev(const char *label, int crypt, char *out, size_t outlen)
 			(void)snprintf(first, sizeof(first), "%s", dev);
 		} else {
 			if (found == 2)
-				warnx("dom0 init: labelled '%s': %s", label,
+				warnx("%s: labelled '%s': %s", who, label,
 				    first);
-			warnx("dom0 init: labelled '%s': %s", label, dev);
+			warnx("%s: labelled '%s': %s", who, label, dev);
 		}
 	}
 	(void)closedir(d);
 	if (found > 1) {
-		warnx("dom0 init: %d disks labelled '%s': none taken -- "
-		    "remove all but one", found, label);
+		warnx("%s: %d disks labelled '%s': none taken -- "
+		    "remove all but one", who, found, label);
 		return (-2);
 	}
 	if (found == 0)
@@ -224,7 +232,8 @@ dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
 		(void)snprintf(out, outlen, "%s", e->dev);
 		return (0);
 	}
-	while ((rc = label_dev(e->dev + 6, e->crypt, out, outlen)) != 0) {
+	while ((rc = dom0_label_dev("dom0 init", e->dev + 6, e->crypt ?
+	    DOM0_LABEL_LUKS2 : DOM0_LABEL_XFS, out, outlen)) != 0) {
 		if (rc == -2)
 			return (-2);	/* two: named, and no wait mends it */
 		if (waited >= DOM0_DISK_WAIT_MS) {
