@@ -294,3 +294,45 @@ dom0_fstab_mount_plain(void)
 	}
 	(void)fclose(ff);
 }
+
+/*
+ * The image store's one time (session.h): here, with the disks it lives
+ * on, so swmtool, which links this file of libsession alone, gives an
+ * update's store the time the monitor gives it back.
+ */
+int
+session_store_stamp(int dirfd)
+{
+	struct stat	 sb, st;
+	struct timespec	 ts[2];
+	struct dirent	*de;
+	DIR		*d;
+	int		 fd, rv = 0;
+
+	if (fstat(dirfd, &sb) != 0)
+		return (-1);
+	ts[0] = ts[1] = sb.st_mtim;
+	/* fdopendir takes its fd: a copy, so dirfd stays the caller's. */
+	if ((fd = fcntl(dirfd, F_DUPFD_CLOEXEC, 3)) < 0)
+		return (-1);
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return (-1);
+	}
+	rewinddir(d);
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0)
+			continue;
+		if (fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    !S_ISREG(st.st_mode))
+			continue;
+		if (utimensat(dirfd, de->d_name, ts, AT_SYMLINK_NOFOLLOW) != 0)
+			rv = -1;
+	}
+	(void)closedir(d);
+	/* And the store's own access time: the one time is both. */
+	if (futimens(dirfd, ts) != 0)
+		rv = -1;
+	return (rv);
+}
