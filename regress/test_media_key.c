@@ -157,6 +157,34 @@ run_key(const char *before, const char *after, char *out, size_t cap,
 	return (ok ? 0 : -1);
 }
 
+/*
+ * Does key() open $TTY once, and read and set it on that one descriptor?
+ * A virtual console resets its termios at its last close (the VT driver),
+ * so a stty in an open of its own is undone as it exits -- on metal, not
+ * on the pty the legs below run on, which keeps its settings.  1 if so.
+ */
+static int
+tty_opened_once(void)
+{
+	char	buf[65536], *k, *e, *p;
+	FILE	*f;
+	size_t	n;
+	int	seen = 0;
+
+	if ((f = fopen(MEDIA_INIT, "re")) == NULL)
+		return (0);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	(void)fclose(f);
+	buf[n] = '\0';
+	if ((k = strstr(buf, "\nkey() {\n")) == NULL ||
+	    (e = strstr(k, "\n}\n")) == NULL)
+		return (0);
+	*e = '\0';
+	for (p = k; (p = strstr(p, "\"$TTY\"")) != NULL; p++)
+		seen++;
+	return (seen == 1 && strstr(k, "exec 3< \"$TTY\"") != NULL);
+}
+
 int
 main(void)
 {
@@ -181,6 +209,8 @@ main(void)
 	if (access(MEDIA_INIT, R_OK) != 0)
 		err(1, "%s", MEDIA_INIT);
 	printf("=== media-init key(): Esc reboots, Enter powers off ===\n");
+	check(tty_opened_once(), "key() opens the tty once: a virtual console's "
+	    "settings go back to cooked at its last close");
 	for (i = 0; i < sizeof(legs) / sizeof(legs[0]); i++) {
 		rc = run_key(legs[i].before, legs[i].after, out, sizeof(out),
 		    &sane);
