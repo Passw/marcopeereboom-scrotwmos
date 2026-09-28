@@ -380,7 +380,7 @@ static const struct {
 	{ "office",		"libreoffice zathura zathura-pdf-mupdf" },
 	{ "rescue",		"cryptsetup device-mapper xfsprogs dosfstools "
 	    "e2fsprogs gptfdisk parted nvme-cli smartmontools hdparm ddrescue "
-	    "testdisk efibootmgr pv" },
+	    "testdisk efibootmgr pv curl" },
 	{ "shell",		"binutils vim gvim tmux rsync curl wget git less "
 	    "man-pages mdocml file htop lsof strace iputils bind-utils openssh "
 	    "jq zip unzip psmisc procps-ng pciutils usbutils tree ripgrep" },

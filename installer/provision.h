@@ -159,7 +159,7 @@ int	provision_check(const struct prov_install *in);
 int	provision_pass_ok(const char *pass);
 
 /*
- * The pieces of an install an update does again,
+ * The pieces of an install an update does again (installer/upgrade.c),
  * one way for both.
  *
  * provision_image_bad: why the signed boot image img ([sig || header ||
@@ -185,6 +185,17 @@ size_t	provision_config(const struct keys_config *files, const uint8_t *img,
 uint8_t	*provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	    const char *user, const uint8_t *pt, size_t ptlen,
 	    char name[KEYS_BLOB_NAME_LEN + 1], size_t *envlen);
+/*
+ * Write buf over the file name under dirfd as FAT allows atomically:
+ * name PROVISION_NEW_SUFFIX (a stale one removed first), 0600, never
+ * through a link; written, fsync'd, renamed over name, fsync'd again (on
+ * vfat only that writes the renamed entry), the directory fsync'd; then
+ * read back past the cache and compared.  A failure before the rename
+ * leaves name as it was and no temp file.  0, or -1 said.
+ */
+#define PROVISION_NEW_SUFFIX	".new"
+int	provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
+	    size_t len);
 /*
  * Every entry under dirfd, and below, given ts, then the directory itself
  * (last: its children's are set without touching its own; a FAT root has

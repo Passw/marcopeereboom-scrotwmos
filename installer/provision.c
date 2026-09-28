@@ -263,6 +263,75 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 	return (0);
 }
 
+int
+provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
+    size_t len)
+{
+	char	tmp[KEYS_BLOB_NAME_LEN + sizeof(PROVISION_NEW_SUFFIX)];
+	uint8_t	chunk[65536];
+	size_t	off, n;
+	ssize_t	r;
+	int	fd, renamed = 0;
+
+	if (snprintf(tmp, sizeof(tmp), "%s" PROVISION_NEW_SUFFIX, name) >=
+	    (int)sizeof(tmp)) {
+		warnx("a blob's name is too long");
+		return (-1);
+	}
+	/* One a crash left is stale: gone first. */
+	if (unlinkat(dirfd, tmp, 0) != 0 && errno != ENOENT) {
+		warn("remove a stale blob");
+		return (-1);
+	}
+	if ((fd = openat(dirfd, tmp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0) {
+		warn("create a blob");
+		return (-1);
+	}
+	if (write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
+		warn("write a blob");
+		goto fail;
+	}
+	if (renameat(dirfd, tmp, dirfd, name) != 0) {
+		warn("rename a blob");
+		goto fail;
+	}
+	renamed = 1;
+	/* On vfat the file's fsync writes its renamed entry; then the dir. */
+	if (fsync(fd) != 0 || fsync(dirfd) != 0) {
+		warn("sync a blob");
+		goto fail;
+	}
+	/* Read back from the disk, not the cache, and compared. */
+	(void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	for (off = 0; off < len; off += (size_t)r) {
+		n = len - off < sizeof(chunk) ? len - off : sizeof(chunk);
+		if ((r = pread(fd, chunk, n, (off_t)off)) <= 0) {
+			if (r < 0 && errno == EINTR) {
+				r = 0;
+				continue;
+			}
+			break;
+		}
+		if (memcmp(chunk, buf + off, (size_t)r) != 0)
+			break;
+	}
+	if (off != len || pread(fd, chunk, 1, (off_t)len) != 0) {
+		warnx("a blob read back is not what was written");
+		goto fail;
+	}
+	if (close(fd) != 0) {
+		warn("close a blob");
+		return (-1);
+	}
+	return (0);
+fail:
+	(void)close(fd);
+	if (!renamed)
+		(void)unlinkat(dirfd, tmp, 0);
+	return (-1);
+}
+
 /*
  * A world credential the boot stub can type: printable ASCII only (its
  * console reads nothing else, bin/swmstub read_line), min to max bytes: a

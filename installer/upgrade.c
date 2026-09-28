@@ -1,0 +1,649 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * swmtool upgrade -- the boot update, run in rescue (open-questions.html,
+ * #open-update: "The boot update: boot alone, no
+ * root").
+ *
+ *   swmtool upgrade [--downgrade] [--passwords FILE] [--esp DEV] RELEASE
+ *
+ * RELEASE is a signed dom0 image, [sig || header || image], by path or
+ * fetched over http(s) to a private temp file.  It is checked the way the
+ * stub runs it before anything is asked.  Then slot A's username and
+ * password, then slot B's: both must open keys.wrap to one master.  A
+ * release older than A's boot image, by version and then date, is refused
+ * unless --downgrade; so is A's boot image older than B's, which B would
+ * get (A and B named the other way round).
+ *
+ * Boot is not root: only the ESP's sealed boot blobs and each slot's
+ * sealed config change, never a root, a home or swmdata.  B is sealed
+ * with A's old boot image and A with the new one; each slot keeps its own
+ * config, its files byte for byte, and only its boot field changes to the
+ * digest of its new image's header, the pair the stub holds it to.  Each
+ * blob is written as FAT allows atomically (provision_replace_at), B's
+ * boot, B's config, A's boot, then A's config, the commit point: a crash
+ * inside B's pair leaves A as it was; inside A's, A's pair does not match,
+ * the stub refuses it, and B, A's old boot image, boots.  Then, the blobs
+ * written whole or not, every file and directory on the ESP is given one
+ * time again.
+ *
+ * The ESP is the partition labelled ESP (the installer's), or --esp, in
+ * a mount namespace of the command's own, at /efi (a rescue root carries
+ * the mount point), vfat, nosuid, nodev, noexec, noatime, only for the
+ * update.  upgrade_boot does the update on an ESP directory already open.
+ */
+
+#include "installer/appliance.h"
+#include "lib/libcompat/timingsafe.h"
+#include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
+
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* Where rescue mounts the ESP for the update (fill.c makes it). */
+#define UPGRADE_EFI		"/efi"
+/* A fetched release, until it is read. */
+#define UPGRADE_FETCH_TEMPLATE	"/tmp/.swmrelXXXXXX"
+/* A device path: "/dev/" and a 255-byte name. */
+#define UPGRADE_DEV_MAX		300
+/* A loop device's name, before its number. */
+#define UPGRADE_LOOP		"/dev/loop"
+
+static const char *const	slot_name[UPGRADE_SLOTS] = { "A", "B" };
+
+/*
+ * The secrets the update holds, in pages of their own, pinned and kept
+ * out of a core (provision_pages): the world master each slot opens, and
+ * each slot's new config before it is sealed.
+ */
+struct upgrade_keys {
+	uint8_t	master[UPGRADE_SLOTS][KEYS_MASTER_LEN];
+	uint8_t	cfg[UPGRADE_SLOTS][KEYS_CONFIG_MAX];
+};
+
+/* A blob of slot s read from the ESP: its name, its bytes, what it holds. */
+struct upgrade_blob {
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t	*buf;
+	size_t	 len;
+	uint8_t	*pt;		/* opened in place, in buf */
+	size_t	 ptlen;
+};
+
+/* Wipe and free a blob read (it held a plaintext). */
+static void
+blob_free(struct upgrade_blob *b)
+{
+	if (b->buf != NULL) {
+		explicit_bzero(b->buf, b->len);
+		(void)munlock(b->buf, b->len);
+		free(b->buf);
+	}
+	memset(b, 0, sizeof(*b));
+}
+
+/*
+ * The blob kind of slot s under master, read from espfd and opened in
+ * place, at most max bytes sealed.  A read that fails is said by slot and
+ * kind, never by name or username; the caller says the rest.  0, or -1.
+ */
+static int
+blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const char *user, int s, size_t max, struct upgrade_blob *b)
+{
+	char	what[32];
+
+	(void)snprintf(what, sizeof(what), "slot %s's %s blob", slot_name[s],
+	    kind == KEYS_BLOB_BOOT ? "boot" : "config");
+	if (keys_blob_name(master, kind, user, b->name) != 0 ||
+	    (b->buf = appliance_read(espfd, b->name, what, KEYS_BLOB_OVERHEAD,
+	    max, &b->len)) == NULL)
+		return (-1);
+	(void)mlock(b->buf, b->len);	/* best effort: it opens in place */
+	return (keys_blob_open(master, b->name, b->buf, b->len, &b->pt,
+	    &b->ptlen));
+}
+
+/* Is a older than b: by version, then date. */
+static int
+older(const struct keys_image_hdr *a, const struct keys_image_hdr *b)
+{
+	return (a->version < b->version || (a->version == b->version &&
+	    a->date < b->date));
+}
+
+/* Refuse a, older than b, whose it would be: both by version and date. */
+static void
+older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
+    const struct keys_image_hdr *hb)
+{
+	warnx("upgrade: %s (version %u, date %llu) is older than slot %s's "
+	    "(version %u, date %llu): refused without --downgrade", a,
+	    ha->version, (unsigned long long)ha->date, b, hb->version,
+	    (unsigned long long)hb->date);
+}
+
+/*
+ * Seal ptlen bytes of pt as slot s's blob kind and write it over the old
+ * (provision_replace_at).  0, or -1 said.
+ */
+static int
+blob_write(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const char *user, const uint8_t *pt, size_t ptlen)
+{
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t	*env;
+	size_t	 envlen;
+	int	 rc;
+
+	if ((env = provision_seal(master, kind, user, pt, ptlen, name,
+	    &envlen)) == NULL)
+		return (-1);
+	rc = provision_replace_at(espfd, name, env, envlen);
+	free(env);
+	return (rc);
+}
+
+int
+upgrade_boot(int espfd, const struct upgrade_in *in)
+{
+	struct upgrade_keys	*k = NULL;
+	struct upgrade_blob	 aboot, bboot, cfg[UPGRADE_SLOTS];
+	struct keys_image_hdr	 hnew, hold, hb;
+	struct keys_config	 c[UPGRADE_SLOTS];
+	struct keys_wrap	 kw;
+	struct prov_sig		 sig;
+	struct timespec		 ts[2];
+	const char		*why;
+	uint8_t			*wrap, dg[KEYS_IMAGE_SHA_LEN];
+	size_t			 wlen, n[UPGRADE_SLOTS];
+	int			 s, wrote = 0, rc = -1;
+
+	memset(&aboot, 0, sizeof(aboot));
+	memset(&bboot, 0, sizeof(bboot));
+	memset(cfg, 0, sizeof(cfg));
+	/* The release, as the stub would run it: before anything else. */
+	if ((why = provision_image_bad(in->release_pk, in->image,
+	    in->imagelen, &hnew)) != NULL) {
+		warnx("upgrade: the release: %s", why);
+		goto early;
+	}
+	if (in->stamp.tv_sec <= 0 || in->stamp.tv_nsec != 0 ||
+	    in->stamp.tv_sec % 2 != 0) {
+		warnx("upgrade: no time for the ESP (whole, even seconds)");
+		goto early;
+	}
+	/* One username is one slot: A and B would be one pair of blobs. */
+	if (strcmp(in->user[UPGRADE_A], in->user[UPGRADE_B]) == 0) {
+		warnx("upgrade: A and B are one username: two slots are two");
+		goto early;
+	}
+	if ((wrap = appliance_read(espfd, PROVISION_WRAP_NAME,
+	    PROVISION_WRAP_NAME, KEYS_WRAP_WIRE_LEN, KEYS_WRAP_WIRE_LEN,
+	    &wlen)) == NULL)
+		goto early;
+	rc = keys_deserialize(&kw, wrap, wlen);
+	free(wrap);
+	if (rc != 0) {
+		warnx("upgrade: %s does not parse", PROVISION_WRAP_NAME);
+		rc = -1;
+		goto early;
+	}
+	rc = -1;
+	if (provision_hold(&sig) != 0)
+		goto early;
+	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL)
+		goto out;
+
+	/*
+	 * Each slot's credential opens keys.wrap, each wiped at its last
+	 * use; the two masters are one, or A and B are not one world.
+	 */
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		int	slot = keys_unwrap(&kw, in->user[s], in->pass[s],
+		    k->master[s]);
+
+		explicit_bzero(in->pass[s], strlen(in->pass[s]));
+		if (slot < 0) {
+			warnx("upgrade: slot %s: no world opens with that "
+			    "username and password", slot_name[s]);
+			goto out;
+		}
+	}
+	if (timingsafe_bcmp(k->master[UPGRADE_A], k->master[UPGRADE_B],
+	    KEYS_MASTER_LEN) != 0) {
+		warnx("upgrade: A and B are not one world");
+		goto out;
+	}
+	explicit_bzero(k->master[UPGRADE_B], KEYS_MASTER_LEN);
+
+	/* A's boot image now, as the stub runs it: B's to be. */
+	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
+	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
+		warnx("upgrade: slot A's boot blob is not there, or does not "
+		    "open");
+		goto out;
+	}
+	if ((why = provision_image_bad(in->release_pk, aboot.pt, aboot.ptlen,
+	    &hold)) != NULL) {
+		warnx("upgrade: slot A: %s", why);
+		goto out;
+	}
+	if (older(&hnew, &hold) && !in->downgrade) {
+		older_said("the release", &hnew, "A", &hold);
+		goto out;
+	}
+	/*
+	 * Nor does B go back unasked: A's image, B's to be, older than the
+	 * one B runs is A and B named the other way round.  One B cannot
+	 * open or run is overwritten as it is.
+	 */
+	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
+	    in->user[UPGRADE_B], UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
+	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
+	    &hb) == NULL && older(&hold, &hb) && !in->downgrade) {
+		older_said("slot A's boot image", &hold, "B", &hb);
+		goto out;
+	}
+	blob_free(&bboot);
+	/* Each slot's config: its files kept, its boot field anew. */
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
+		    in->user[s], s, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD,
+		    &cfg[s]) != 0 || keys_config_parse(cfg[s].pt,
+		    cfg[s].ptlen, &c[s]) != 0) {
+			warnx("upgrade: slot %s's config is not there, or does "
+			    "not open or parse", slot_name[s]);
+			goto out;
+		}
+	/*
+	 * A torn A -- its config names another boot image -- is a crash
+	 * inside A's pair: its boot image is not the one it booted, and is
+	 * no fallback for B.
+	 */
+	if (keys_image_hdr_digest(aboot.pt, aboot.ptlen, dg) != 0 ||
+	    timingsafe_bcmp(c[UPGRADE_A].f[KEYS_CONFIG_BOOT], dg,
+	    sizeof(dg)) != 0) {
+		warnx("upgrade: slot A's boot image and config are not one "
+		    "pair: nothing done");
+		goto out;
+	}
+	if ((n[UPGRADE_B] = provision_config(&c[UPGRADE_B], aboot.pt,
+	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0 ||
+	    (n[UPGRADE_A] = provision_config(&c[UPGRADE_A], in->image,
+	    in->imagelen, k->cfg[UPGRADE_A])) == 0) {
+		warnx("upgrade: a config the stub would refuse");
+		goto out;
+	}
+
+	/*
+	 * B's pair, then A's boot image, then A's config: the commit.  From
+	 * the first, a stale temp file's removal on, the ESP has changed:
+	 * whatever follows, its times are made one again.
+	 */
+	ts[0] = ts[1] = in->stamp;
+	wrote = 1;
+	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
+	    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
+	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
+	    in->user[UPGRADE_B], k->cfg[UPGRADE_B], n[UPGRADE_B]) != 0) {
+		warnx("upgrade: slot B is not written whole; slot A is as it "
+		    "was");
+		goto out;
+	}
+	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
+	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
+	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
+	    in->user[UPGRADE_A], k->cfg[UPGRADE_A], n[UPGRADE_A]) != 0) {
+		warnx("upgrade: slot A is not written whole; slot B boots A's "
+		    "old boot image");
+		goto out;
+	}
+	rc = 0;
+out:
+	/*
+	 * Every ESP file one time again, written whole or not: none says
+	 * which slot changed.
+	 */
+	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
+		warnx("upgrade: the ESP's times are not one");
+		rc = -1;
+	}
+	blob_free(&aboot);
+	blob_free(&bboot);
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		blob_free(&cfg[s]);
+	explicit_bzero(c, sizeof(c));
+	provision_pages_free(k, sizeof(*k));
+	provision_release(&sig);
+early:
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		explicit_bzero(in->pass[s], strlen(in->pass[s]));
+	explicit_bzero(&kw, sizeof(kw));
+	return (rc);
+}
+
+static void
+upgrade_usage(void)
+{
+	fprintf(stderr, "usage: swmtool upgrade [--downgrade] "
+	    "[--passwords <file>] [--esp <dev>] <release>\n");
+}
+
+/*
+ * A copy of s in memory locked best effort, s wiped; its length, what
+ * cred_free wipes and unlocks, in *lenp.  NULL, said.
+ */
+static char *
+cred_keep(char *s, size_t *lenp)
+{
+	size_t	 len = strlen(s);
+	char	*c;
+
+	if ((c = malloc(len + 1)) == NULL) {
+		warn("malloc");
+		explicit_bzero(s, len);
+		return (NULL);
+	}
+	(void)mlock(c, len + 1);
+	memcpy(c, s, len + 1);
+	explicit_bzero(s, len);
+	*lenp = len;
+	return (c);
+}
+
+/*
+ * Wipe and free a credential cred_keep made, len its length then: a
+ * password is wiped in place before, its strlen 0 by now.
+ */
+static void
+cred_free(char *c, size_t len)
+{
+	if (c == NULL)
+		return;
+	explicit_bzero(c, len);
+	(void)munlock(c, len + 1);
+	free(c);
+}
+
+/*
+ * A's credential, then B's, from file (appliance_passfile: two lines,
+ * "username password", A's then B's) or asked on the terminal, each
+ * once, echo off.  Into user and pass, cred_keep's, their lengths in
+ * ulen and plen.  Messages name a slot by letter or a line by number,
+ * never a username.  0, or -1.
+ */
+static int
+creds(const char *file, char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
+    char *pass[UPGRADE_SLOTS], size_t plen[UPGRADE_SLOTS])
+{
+	char	 prompt[64], *buf, *cur, *u, *p;
+	int	 s, got;
+
+	if (file != NULL) {
+		if ((buf = appliance_passfile(file)) == NULL)
+			return (-1);
+		cur = buf;
+		for (s = 0; s < UPGRADE_SLOTS; s++) {
+			if ((got = appliance_passline(&cur, &u, &p)) <= 0) {
+				warnx("--passwords: line %d: not \"username "
+				    "password\" (A's, then B's)", s + 1);
+				break;
+			}
+			if ((user[s] = cred_keep(u, &ulen[s])) == NULL ||
+			    (pass[s] = cred_keep(p, &plen[s])) == NULL)
+				break;
+		}
+		if (s == UPGRADE_SLOTS &&
+		    appliance_passline(&cur, &u, &p) != 0) {
+			warnx("--passwords: more than two lines (A's, then "
+			    "B's)");
+			s = 0;
+		}
+		appliance_passfile_free(buf);
+		return (s == UPGRADE_SLOTS ? 0 : -1);
+	}
+	if (!isatty(STDIN_FILENO)) {
+		warnx("no --passwords file, and no terminal to ask on");
+		return (-1);
+	}
+	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		(void)snprintf(prompt, sizeof(prompt), "Slot %s username",
+		    slot_name[s]);
+		if ((u = ask_secret(prompt)) == NULL)
+			return (-1);
+		user[s] = cred_keep(u, &ulen[s]);
+		free(u);
+		(void)snprintf(prompt, sizeof(prompt), "Slot %s password",
+		    slot_name[s]);
+		if (user[s] == NULL || (p = ask_secret(prompt)) == NULL)
+			return (-1);
+		pass[s] = cred_keep(p, &plen[s]);
+		free(p);
+		if (pass[s] == NULL)
+			return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The release: a path, or an http(s) URL fetched by curl (argv, no shell)
+ * to a private temp file, read and removed.  Read whole, within the
+ * stub's cap.  NULL, said.
+ */
+static uint8_t *
+release_read(const char *rel, size_t *len)
+{
+	char		 tmp[] = UPGRADE_FETCH_TEMPLATE, max[32];
+	uint8_t		*img;
+	int		 fd;
+
+	if (strncmp(rel, "https://", 8) != 0 &&
+	    strncmp(rel, "http://", 7) != 0)
+		return (appliance_read(AT_FDCWD, rel, "the release",
+		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
+		    KEYS_BLOB_OVERHEAD, len));
+	if ((fd = mkstemp(tmp)) < 0) {
+		warn("mkstemp");
+		return (NULL);
+	}
+	(void)close(fd);
+	(void)snprintf(max, sizeof(max), "%lu",
+	    (unsigned long)(KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD));
+	{
+		const char *const	av[] = { "curl", "-fsS",
+		    "--max-filesize", max, "-o", tmp, rel, NULL };
+
+		img = run_tool("fetch the release", av, NULL) != 0 ? NULL :
+		    appliance_read(AT_FDCWD, tmp, "the release",
+		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
+		    KEYS_BLOB_OVERHEAD, len);
+	}
+	(void)unlink(tmp);
+	return (img);
+}
+
+/* A loop device, whole or a partition of one: /dev/loopN, /dev/loopNpM. */
+static int
+esp_is_loop(const char *dev)
+{
+	const char	*p;
+
+	if (strncmp(dev, UPGRADE_LOOP, sizeof(UPGRADE_LOOP) - 1) != 0)
+		return (0);
+	p = dev + sizeof(UPGRADE_LOOP) - 1;
+	if (*p < '0' || *p > '9')
+		return (0);
+	while (*p >= '0' && *p <= '9')
+		p++;
+	if (*p == 'p' && p[1] >= '0' && p[1] <= '9')
+		for (p++; *p >= '0' && *p <= '9'; p++)
+			;
+	return (*p == '\0');
+}
+
+/*
+ * Mount esp at efi in a mount namespace of our own, private (nothing
+ * mounted reaches the host, or outlives us), run upgrade_boot on it,
+ * unmount it and flush the device: vfat has no sync_fs, and what the
+ * unmount writes reaches the disk only with a flush.  0, or -1.
+ */
+static int
+upgrade_mounted(const char *esp, const char *efi, const struct upgrade_in *in)
+{
+	int	fd, rc;
+
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		warn("a mount namespace of its own");
+		return (-1);
+	}
+	if (mount(esp, efi, "vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC |
+	    MS_NOATIME, NULL) != 0) {
+		warn("mount %s at %s", esp, efi);
+		return (-1);
+	}
+	if ((fd = open(efi, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", efi);
+		rc = -1;
+	} else {
+		rc = upgrade_boot(fd, in);
+		(void)close(fd);
+	}
+	if (umount2(efi, UMOUNT_NOFOLLOW) != 0) {
+		warn("umount %s", efi);
+		rc = -1;
+	}
+	if ((fd = open(esp, O_RDONLY | O_CLOEXEC)) < 0 || fsync(fd) != 0) {
+		warn("flush %s", esp);
+		rc = -1;
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	return (rc);
+}
+
+int
+cmd_upgrade(int argc, char **argv)
+{
+	struct upgrade_in	 in;
+	struct keys_image_hdr	 h;
+	char			 dev[UPGRADE_DEV_MAX];
+	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	const char		*passfile = NULL, *esp = NULL, *efi, *why;
+	uint8_t			*img = NULL;
+	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
+	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
+	size_t			 len;
+	int			 i, s, rc = 1, test;
+
+	memset(&in, 0, sizeof(in));
+	for (i = 1; i < argc - 1; i++) {
+		if (strcmp(argv[i], "--downgrade") == 0)
+			in.downgrade = 1;
+		else if (strcmp(argv[i], "--passwords") == 0 && i + 2 < argc)
+			passfile = argv[++i];
+		else if (strcmp(argv[i], "--esp") == 0 && i + 2 < argc)
+			esp = argv[++i];
+		else
+			break;
+	}
+	if (i != argc - 1 || argv[i][0] == '-') {
+		upgrade_usage();
+		return (2);
+	}
+	/*
+	 * Never dump core, and never again: a credential is held from the
+	 * first prompt to its last wipe, and a signal at a prompt (SIGQUIT)
+	 * would dump it.  Unconditional, before anything is read; it makes
+	 * our /proc entries root's too.
+	 */
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+
+	/* The release, whole and checked, before anything is asked. */
+	if ((in.release_pk = appliance_release_key(&test)) == NULL)
+		return (1);
+	if (test)
+		warnx("the TEST release key (RFC 8032, its secret public): "
+		    "dev/regress only");
+	if ((img = release_read(argv[argc - 1], &len)) == NULL)
+		return (1);
+	if ((why = provision_image_bad(in.release_pk, img, len, &h)) != NULL) {
+		warnx("upgrade: the release: %s", why);
+		goto out;
+	}
+	in.image = img;
+	in.imagelen = len;
+	if (geteuid() != 0) {
+		warnx("upgrade must run as root (it mounts the ESP)");
+		goto out;
+	}
+
+	/*
+	 * The ESP: --esp, or the one partition labelled as the installer
+	 * labels it.  /efi, but SWM_EFI, a test hook honoured on a loop
+	 * device only, and said aloud.
+	 */
+	if (esp == NULL) {
+		if (dom0_label_dev("upgrade", INSTALL_LABEL_ESP,
+		    DOM0_LABEL_VFAT, dev, sizeof(dev)) != 0) {
+			warnx("no one partition labelled %s: name it (--esp)",
+			    INSTALL_LABEL_ESP);
+			goto out;
+		}
+		esp = dev;
+	}
+	efi = UPGRADE_EFI;
+	if (esp_is_loop(esp) && getenv("SWM_EFI") != NULL) {
+		efi = getenv("SWM_EFI");
+		warnx("SWM_EFI: a test hook: the ESP mounts at %s", efi);
+	}
+	if (creds(passfile, user, ulen, pass, plen) != 0)
+		goto out;
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		in.user[s] = user[s];
+		in.pass[s] = pass[s];
+	}
+	if (provision_now(&in.stamp) != 0 ||
+	    upgrade_mounted(esp, efi, &in) != 0)
+		goto out;
+	printf("upgraded: slot A boots the release (version %u), slot B "
+	    "A's old boot image\n", h.version);
+	rc = 0;
+out:
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		cred_free(user[s], ulen[s]);
+		cred_free(pass[s], plen[s]);
+	}
+	free(img);
+	return (rc);
+}

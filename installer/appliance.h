@@ -193,6 +193,42 @@ int	appliance_laydown(void *arg);
 /* Free a, wiping every password and config first. */
 void	appliance_free(struct appliance *a);
 
+/*
+ * The boot update (installer/upgrade.c), on the ESP open as espfd: the
+ * release, checked as the stub runs it (provision_image_bad) before
+ * anything else; slot A's and B's credentials, each wiped at its last
+ * use, opening keys.wrap to one master (a wrong one, or two worlds, or
+ * one username twice: refused); A's boot image, as the stub runs it,
+ * and a release older than it by version, then date, refused unless
+ * downgrade, as is A's boot image older than the one B runs (B would go
+ * back); A's config naming A's boot image (a torn A: refused).  Then
+ * B's boot blob is A's old boot image sealed under B's name, B's config
+ * its own with its boot field that image's header digest, A's boot blob
+ * the release, A's config its own naming it -- each written in that
+ * order by provision_replace_at, A's config last, the commit -- and every
+ * file and directory of the ESP given stamp, a failed write's too.  Only
+ * the four blobs change: keys.wrap, the disk and home blobs, every root
+ * and home are as they were.  Refused, nothing is written.  The keys are
+ * in pages of their own, pinned (provision_pages: failing to pin is a
+ * refusal).  Messages name a slot by letter, never a username.  0, or -1
+ * said.
+ */
+#define UPGRADE_A	0
+#define UPGRADE_B	1
+#define UPGRADE_SLOTS	2
+struct upgrade_in {
+	const uint8_t	*release_pk;	/* KEYS_SIGN_PK_LEN */
+	const uint8_t	*image;		/* [sig || header || image] */
+	size_t		 imagelen;
+	const char	*user[UPGRADE_SLOTS];
+	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	int		 downgrade;
+	struct timespec	 stamp;		/* provision_now's: whole, even */
+};
+int	upgrade_boot(int espfd, const struct upgrade_in *in);
+/* `swmtool upgrade ...': the boot update, run in rescue. */
+int	cmd_upgrade(int argc, char **argv);
+
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);
 /*

@@ -706,7 +706,9 @@ usage(void)
 	    "                       <answer-file>\n"
 	    "       swmtool fill root <repo> <agent> <session> <sets>\n"
 	    "                         <home|nohome> <mnt>\n"
-	    "       swmtool fill home <uid> <mnt>\n");
+	    "       swmtool fill home <uid> <mnt>\n"
+	    "       swmtool upgrade [--downgrade] [--passwords <file>]\n"
+	    "                       [--esp <dev>] <release>\n");
 }
 
 int
@@ -752,6 +754,8 @@ main(int argc, char **argv)
 		return (cmd_plan(argc - 1, argv + 1));
 	if (strcmp(argv[1], "fill") == 0)
 		return (cmd_fill(argc - 1, argv + 1));
+	if (strcmp(argv[1], "upgrade") == 0)
+		return (cmd_upgrade(argc - 1, argv + 1));
 
 	usage();
 	return (2);

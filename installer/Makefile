@@ -47,10 +47,12 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # swmtool stays standalone: survey plus the install engine and the shared
 # config lexer, no libswm archive, no compositor.  provision.c (the M7
 # provisioner: keys.wrap, the ESP blobs, the encrypted images) links
-# libkeys for the key hierarchy.  The
-# closefrom shim is compiled in as source (empty where libc has closefrom)
-# rather than linking the libcompat archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c
+# libkeys for the key hierarchy; upgrade.c (the boot update) finds the ESP
+# by its label as the dom0 finds its disks (dom0_fstab.c).  The
+# closefrom and timingsafe_bcmp shims are compiled in as source (empty
+# where libc has closefrom) rather than linking the libcompat archive, as
+# is dom0_fstab.c rather than the libsession archive.
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c upgrade.c ../lib/libswm/conflex.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dom0_fstab.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
@@ -63,7 +65,7 @@ LDLIBS += -lcrypt
 
 all: $(PROG)
 
-$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libkeys/keys.h ../lib/libsession/session.h provision.h $(KEYSLIB) | $(PROGDIR)
+$(PROG): $(SRCS) $(PROG).release install.h appliance.h ../lib/libswm/conflex.h ../lib/libcompat/closefrom.h ../lib/libcompat/timingsafe.h ../lib/libkeys/keys.h ../lib/libsession/session.h ../lib/libsession/dom0_fstab.h provision.h $(KEYSLIB) | $(PROGDIR)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) $(KEYSLIB) $(LDLIBS)
 
 # (Re)build libkeys before we link.  Pass an ABSOLUTE BUILDDIR so the sub-make
