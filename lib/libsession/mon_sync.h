@@ -28,9 +28,9 @@
  * (net_chan.h): the monitor plans the ports, the compositor relays
  * the plan on the trunk's bus (net_relay.h) and what the agent answers
  * back; and the net VM's time, compositor to monitor (MON_SYNC_TIME,
- * net_time.h).  A dead end will go once, into a pair still empty,
- * before the monitor's loop, when the band can take it; the
- * monitor sends none yet.  Nothing is lost unseen: the monitor holds an
+ * net_time.h).  A dead end goes once, into a pair still empty,
+ * before the monitor's loop (monitor_disk_alert), and the band takes it
+ * as it is read.  Nothing is lost unseen: the monitor holds an
  * ADD or a DEL until there is room, and a TRUNK it cannot send restarts
  * the trunk; the compositor does not hold its answers: a READY or a
  * DROPPED it cannot send is lost, which the monitor's deadline

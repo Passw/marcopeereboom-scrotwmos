@@ -1126,13 +1126,71 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 }
 
 /*
- * Layer 1: open and mount each crypt line of dom0.fstab -- the
+ * 1 if path is the root of a mount, as the kernel says (statx's
+ * STATX_ATTR_MOUNT_ROOT, Linux 5.8): not a device number against its
+ * parent's, which a btrfs subvolume or a bind mount would fool, and not
+ * through a symlink.
+ */
+static int
+monitor_mounted(const char *path)
+{
+	struct statx	sx;
+
+	return (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, 0, &sx) == 0 &&
+	    (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0);
+}
+
+/*
+ * A disk line not opened, raised: a dead end (swmdata's) on
+ * the sync channel, the first of the boot only (a later one is said, not
+ * sent); a recoverable code on the async channel.  Before the loop, into
+ * pairs made moments before and still empty: nothing waits for room.  A
+ * dead end that cannot be sent means the compositor is gone, which the
+ * helper wire's hang-up ends.
+ */
+static void
+monitor_disk_alert(int sync_fd, uint32_t code)
+{
+	static int		sent;
+	struct mon_sync_rec	r;
+	char			id[ALERT_ID_LEN];
+
+	if (!alert_dead(code)) {
+		mon_async_raise(&monitor_alerts, code, ALERT_OBJ_NONE, NULL,
+		    (uint64_t)monitor_now_ms());
+		return;
+	}
+	alert_id(id, code, ALERT_OBJ_NONE);
+	if (sent) {
+		warnx("monitor: dead end %s: %s; one went already", id,
+		    alert_words(code)->what);
+		return;
+	}
+	memset(&r, 0, sizeof(r));
+	r.op = MON_SYNC_DEADEND;
+	r.gen = MON_SYNC_GEN_NONE;
+	r.tag = code;
+	if (net_rec_send(sync_fd, &r, sizeof(r), -1) != 0) {
+		warn("monitor: dead end %s not sent", id);
+		return;
+	}
+	sent = 1;
+	warnx("monitor: dead end %s sent: %s", id, alert_words(code)->what);
+}
+
+/*
+ * Layer 1 (M7 D1): read dom0.fstab, and open and mount each crypt line -- the
  * swmdata FDE -- with the shared disk key from the boot handoff, before the
  * monitor serves a request (the session images live on it).  The key is
  * taken once and wiped here, so it is resident only for this call.  With no
  * key a crypt disk stays shut (fail closed) and image sessions then refuse.
  * The mappings live for the box's life.  The node names start with '.',
  * which no session name may (validate_name), so they cannot collide.
+ * Every line not opened is raised (monitor_disk_alert).  Plain lines are
+ * PID 1's, mounted before the fork, when there was no channel to say so;
+ * one that is not a mount point now failed or was refused there, and is
+ * raised here.
  */
 #define MONITOR_DISKS_MAX	4
 static struct dmcrypt	monitor_disks[MONITOR_DISKS_MAX];
@@ -1140,13 +1198,13 @@ static char		monitor_disk_mnt[MONITOR_DISKS_MAX][256];
 static int		monitor_ndisks;
 
 static void
-monitor_disks_open(void)
+monitor_disks_open(int sync_fd)
 {
 	struct dom0_fstab_ent	 e;
 	FILE			*ff;
 	uint8_t			 key[KEYS_DISK_KEY_LEN];
 	char			 src[300], node[SESSION_PATH_MAX], err[128];
-	int			 have, n = 0, fd;
+	int			 have, n = 0, fd, rc, swm;
 
 	/*
 	 * Take the key first: with no fstab, or no crypt line in it, it is
@@ -1158,27 +1216,51 @@ monitor_disks_open(void)
 		explicit_bzero(key, sizeof(key));
 		return;
 	}
-	while (dom0_fstab_next(ff, &e)) {
-		if (!e.crypt)
+	while ((rc = dom0_fstab_next(ff, &e)) != 0) {
+		if (rc < 0) {
+			monitor_disk_alert(sync_fd, ALERT_DISK_LINE);
 			continue;
+		}
+		swm = strcmp(e.mnt, SESSION_SWMDATA_ROOT) == 0;
+		if (!e.crypt) {
+			if (!monitor_mounted(e.mnt)) {
+				warnx("monitor: %s is not mounted", e.mnt);
+				monitor_disk_alert(sync_fd, swm ?
+				    ALERT_SWMDATA_OPEN : ALERT_DISK_LINE);
+			}
+			continue;
+		}
 		if (!have) {
 			warnx("monitor: no disk key: %s stays shut", e.mnt);
+			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_KEY :
+			    ALERT_DISK_LINE);
 			continue;
 		}
 		if (n >= MONITOR_DISKS_MAX) {
-			warnx("monitor: more than %d crypt disks", n);
-			break;
+			warnx("monitor: more than %d crypt disks: %s stays "
+			    "shut", n, e.mnt);
+			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_OPEN :
+			    ALERT_DISK_LINE);
+			continue;	/* each line after is raised too */
 		}
-		if (dom0_fstab_resolve(&e, src, sizeof(src)) != 0)
+		if ((rc = dom0_fstab_resolve(&e, src, sizeof(src))) != 0) {
+			warnx("monitor: %s stays shut", e.mnt);
+			monitor_disk_alert(sync_fd, !swm ? ALERT_DISK_LINE :
+			    rc == -2 ? ALERT_SWMDATA_TWO : ALERT_SWMDATA_NONE);
 			continue;
+		}
 		if (monitor_node_dir(err, sizeof(err)) != 0) {
-			warnx("monitor: %s", err);
-			break;
+			warnx("monitor: %s: %s stays shut", err, e.mnt);
+			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_OPEN :
+			    ALERT_DISK_LINE);
+			continue;
 		}
 		(void)snprintf(node, sizeof(node), "%s/.disk%d",
 		    MONITOR_IMAGE_NODE_DIR, n);
 		if ((fd = open(src, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0) {
 			warn("monitor: open %s", src);
+			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_OPEN :
+			    ALERT_DISK_LINE);
 			continue;
 		}
 		/* dmcrypt_open owns fd (closes it on failure too). */
@@ -1186,10 +1268,14 @@ monitor_disks_open(void)
 		    DMCRYPT_LUKS2_OFFSET_SECTORS, node,
 		    &monitor_disks[n]) != 0) {
 			warnx("monitor: cannot open %s (%s)", e.dev, src);
+			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_KEY :
+			    ALERT_DISK_LINE);
 			continue;
 		}
 		if (dom0_fstab_mount_one(&e, monitor_disks[n].node) != 0) {
 			(void)dmcrypt_close(&monitor_disks[n]);
+			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_OPEN :
+			    ALERT_DISK_LINE);
 			continue;
 		}
 		(void)snprintf(monitor_disk_mnt[n], sizeof(monitor_disk_mnt[n]),
@@ -2609,7 +2695,6 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 */
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk.chan = chan_fd;
-	mon_async_init(&monitor_alerts, async_fd);
 	monitor_trunk_find();
 	monitor_uplink_open();
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -3197,8 +3282,14 @@ privsep_init(void)
 		 */
 		if (getpid() == 1)
 			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
-		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
-		monitor_loop(sv[1], pid, seat_fd, nv[0], av[0]);
+		/*
+		 * The alerts' end first: a disk line monitor_disks_open
+		 * cannot open is raised on it (monitor_disk_alert).
+		 */
+		mon_async_init(&monitor_alerts, av[0]);
+		monitor_disks_open(nv[0]);	/* layer 1: swmdata */
+		/* The async end as it stands: -1 if the compositor went. */
+		monitor_loop(sv[1], pid, seat_fd, nv[0], monitor_alerts.fd);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);
 	}

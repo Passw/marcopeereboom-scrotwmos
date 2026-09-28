@@ -243,8 +243,8 @@ label_legs(int crypt)
 	t0 = time(NULL);
 	rc = resolve_said(lab, crypt, out, sizeof(out), said, sizeof(said));
 	(void)snprintf(what, sizeof(what), "two disks with the %s label: "
-	    "none, at once, out not written", kind);
-	check(rc == -1 && strcmp(out, UNWRITTEN) == 0 && time(NULL) - t0 < 5,
+	    "none, at once, -2 (not -1, no disk), out not written", kind);
+	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 && time(NULL) - t0 < 5,
 	    what);
 	(void)snprintf(want[0], sizeof(want[0]), "labelled '%s': %s\n", lab,
 	    loop_dev[0]);
@@ -254,7 +254,7 @@ label_legs(int crypt)
 	    "its own", kind);
 	check(strstr(said, want[0]) != NULL && strstr(said, want[1]) != NULL &&
 	    strstr(said, "2 disks") != NULL, what);
-	if (rc != -1 || strstr(said, "2 disks") == NULL)
+	if (rc != -2 || strstr(said, "2 disks") == NULL)
 		printf("    %s said: %s", kind, said);
 	loop_down(1);
 	loop_down(0);
@@ -375,7 +375,8 @@ main(void)
 	char			 label[SESSION_IMAGE_LABEL_MAX + 2];
 	FILE			*f;
 	int			 fd, n = 0, got_swm = 0, got_srv = 0, got_dot = 0;
-	int			 bad = 0;
+	int			 got_ind = 0, got_crlf = 0;
+	int			 bad = 0, refused = 0, rc;
 
 	printf("dom0 path rules (fstab mount points, image labels):\n");
 	if ((fd = mkstemp(path)) < 0 || (f = fdopen(fd, "w+")) == NULL) {
@@ -384,6 +385,11 @@ main(void)
 	}
 	fputs("# a comment\n"
 	    "\n"
+	    " \t \n"
+	    "\t# an indented comment\n"
+	    "\r\n"
+	    "\t /dev/vdo /srv/indented xfs rw\n"
+	    "/dev/vdp /srv/crlf xfs\r\n"
 	    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n"
 	    "/dev/vdb /srv/session-root xfs ro\n"
 	    "/dev/vdl /srv/a.b_c-d xfs rw\n"
@@ -399,7 +405,11 @@ main(void)
 	    "/dev/vdj /srv/work\n"
 	    "/dev/vdk /srv/w\x1b[m xfs rw\n", f);
 	rewind(f);
-	while (dom0_fstab_next(f, &e)) {
+	while ((rc = dom0_fstab_next(f, &e)) != 0) {
+		if (rc < 0) {
+			refused++;
+			continue;
+		}
 		n++;
 		if (strcmp(e.mnt, "/swmdata") == 0 && e.crypt &&
 		    (e.flags & MS_NOEXEC) && !(e.flags & MS_RDONLY) &&
@@ -413,6 +423,12 @@ main(void)
 		else if (strcmp(e.mnt, "/srv/a.b_c-d") == 0 &&
 		    (e.flags & MS_NOEXEC) && !(e.flags & MS_RDONLY))
 			got_dot = 1;
+		else if (strcmp(e.mnt, "/srv/indented") == 0 &&
+		    strcmp(e.dev, "/dev/vdo") == 0 && !(e.flags & MS_RDONLY))
+			got_ind = 1;
+		else if (strcmp(e.mnt, "/srv/crlf") == 0 &&
+		    strcmp(e.fs, "xfs") == 0)
+			got_crlf = 1;
 		else
 			bad = 1;
 	}
@@ -424,8 +440,11 @@ main(void)
 	    "noexec though the line does not say it");
 	check(got_dot, "/srv/<name> takes '.', '_' and '-' in the name; "
 	    "rw, and noexec all the same");
-	check(n == 3 && !bad, "every other mount point (/srv itself, /srv/., "
-	    "/srv/.., a path, /etc...), and a short line, is skipped");
+	check(got_ind && got_crlf, "an indented line and a CRLF one are "
+	    "taken, each field whole");
+	check(n == 5 && !bad && refused == 11, "every other mount point (/srv "
+	    "itself, /srv/., /srv/.., a path, /etc...) and a short line is "
+	    "refused, and counted: 11");
 
 	check(session_image_label_valid("ab.a") &&
 	    session_image_label_valid("world/ab.home") &&

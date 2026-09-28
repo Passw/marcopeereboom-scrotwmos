@@ -86,20 +86,25 @@ mnt_ok(const char *mnt)
 int
 dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 {
-	char	line[640], opt[32];
+	char	line[640], opt[32], *p;
 
 	while (fgets(line, sizeof(line), f) != NULL) {
-		if (line[0] == '#' || line[0] == '\n')
+		/* Blank, white or a comment, however indented: skipped. */
+		p = line + strspn(line, " \t\r\n");
+		if (*p == '#' || *p == '\0')
 			continue;
 		memset(e, 0, sizeof(*e));
 		opt[0] = '\0';
-		if (sscanf(line, "%255s %255s %63s %31s", e->dev, e->mnt,
-		    e->fs, opt) < 3)
-			continue;
+		if (sscanf(p, "%255s %255s %63s %31s", e->dev, e->mnt,
+		    e->fs, opt) < 3) {
+			warnx("dom0 fstab: a line without a device, a mount "
+			    "point and a type is not mounted");
+			return (-1);
+		}
 		if (!mnt_ok(e->mnt)) {
 			warnx("dom0 fstab: a disk may mount only at /swmdata "
 			    "or /srv/<name>; that line is not mounted");
-			continue;
+			return (-1);
 		}
 		/*
 		 * noexec whatever the line says: the dom0 runs nothing from
@@ -221,7 +226,7 @@ dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out, size_t outlen)
 	}
 	while ((rc = label_dev(e->dev + 6, e->crypt, out, outlen)) != 0) {
 		if (rc == -2)
-			return (-1);	/* two: named, and no wait mends it */
+			return (-2);	/* two: named, and no wait mends it */
 		if (waited >= DOM0_DISK_WAIT_MS) {
 			warnx("dom0 init: no %s disk labelled '%s' for %s "
 			    "after %dms", e->crypt ? "LUKS2" : "XFS",
@@ -267,11 +272,13 @@ dom0_fstab_mount_plain(void)
 	struct dom0_fstab_ent	 e;
 	FILE			*ff = fopen(DOM0_FSTAB_PATH, "r");
 	char			 src[300];
+	int			 rc;
 
 	if (ff == NULL)
 		return;
-	while (dom0_fstab_next(ff, &e)) {
-		if (e.crypt)
+	/* A refused line is the monitor's to raise, after the fork. */
+	while ((rc = dom0_fstab_next(ff, &e)) != 0) {
+		if (rc < 0 || e.crypt)
 			continue;	/* the monitor opens it with the key */
 		if (dom0_fstab_resolve(&e, src, sizeof(src)) == 0)
 			(void)dom0_fstab_mount_one(&e, src);

@@ -45,14 +45,16 @@ struct dom0_fstab_ent {
 };
 
 /*
- * Next line of f into *e, skipping comments and any line whose mount point
- * is not /swmdata or /srv/<name> (warned).  1 read, 0 at end.
+ * Next line of f into *e, skipping comments and blank lines.  1 read; -1
+ * a line refused, warned (fewer than three fields, or a mount point not
+ * /swmdata or /srv/<name>), which the caller counts and reads on past;
+ * 0 at end.
  */
 int	dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e);
 
 /*
- * Resolve e->dev (path or LABEL=) to a device path in out.  0, or -1: no
- * such disk in time, or more than one with the label (each named, at once).
+ * Resolve e->dev (path or LABEL=) to a device path in out.  0; -1 no such
+ * disk in time; -2 more than one with the label (each named, at once).
  * out is written only on 0.
  */
 int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, char *out,
