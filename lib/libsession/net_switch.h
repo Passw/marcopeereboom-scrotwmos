@@ -230,18 +230,22 @@ int	net_switch_pair(int sv[2]);
  * The one pair maker for a socket with an end that must not carry
  * descriptors: an AF_UNIX pair of type (SOCK_SEQPACKET, SOCK_STREAM),
  * close-on-exec both ends, with SO_PASSRIGHTS off (Linux 6.16) on each
- * end off names -- the kernel checks the receiver's flag, so an end that
- * is off takes none.  NET_RIGHTS_ON, 0, turns none off: both ends take
- * descriptors, as a client's bus does (session_bus_pair).  The switch's
- * ports (both), the monitor's sync channel (its end), the trunk's bus
- * (both) and its control socket (the monitor's end).  0, or -1 with
- * errno, both ends -1 and nothing open.
+ * end flags names -- the kernel checks the receiver's flag, so an end
+ * that is off takes none.  NET_RIGHTS_ON, 0, turns none off: both ends
+ * take descriptors, as a client's bus does (session_bus_pair).  And
+ * NET_RIGHTS_SHUT_0 shuts sv[0] for reading: it only sends, and Linux
+ * mirrors that to sv[1], whose every send is EPIPE; an end so shut polls
+ * readable for ever.  The switch's ports (both), the monitor's sync
+ * channel (its end), its async channel (both, its end shut), the trunk's
+ * bus (both) and its control socket (the monitor's end, shut).  0, or -1
+ * with errno, both ends -1 and nothing open.
  */
 #define NET_RIGHTS_ON		0	/* both ends take descriptors */
 #define NET_RIGHTS_OFF_0	1	/* sv[0] takes none */
 #define NET_RIGHTS_OFF_1	2	/* sv[1] takes none */
 #define NET_RIGHTS_OFF_BOTH	3
-int	net_rights_pair(int type, int off, int sv[2]);
+#define NET_RIGHTS_SHUT_0	4	/* sv[0] shut for reading */
+int	net_rights_pair(int type, int flags, int sv[2]);
 
 /*
  * Whether the ethertype at off in v -- wherever the segments cut it -- is

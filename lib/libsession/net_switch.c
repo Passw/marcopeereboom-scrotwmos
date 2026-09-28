@@ -154,7 +154,7 @@ refill(struct net_switch_port *p, uint64_t now)
 }
 
 int
-net_rights_pair(int type, int off, int sv[2])
+net_rights_pair(int type, int flags, int sv[2])
 {
 	int	i, no = 0, saved;
 
@@ -162,18 +162,20 @@ net_rights_pair(int type, int off, int sv[2])
 		sv[0] = sv[1] = -1;
 		return (-1);
 	}
-	for (i = 0; i < 2; i++) {
-		if ((off & 1 << i) != 0 && setsockopt(sv[i], SOL_SOCKET,
-		    SO_PASSRIGHTS, &no, sizeof(no)) != 0) {
-			saved = errno;
-			(void)close(sv[0]);
-			(void)close(sv[1]);
-			sv[0] = sv[1] = -1;
-			errno = saved;
-			return (-1);
-		}
-	}
+	for (i = 0; i < 2; i++)
+		if ((flags & 1 << i) != 0 && setsockopt(sv[i], SOL_SOCKET,
+		    SO_PASSRIGHTS, &no, sizeof(no)) != 0)
+			goto fail;
+	if ((flags & NET_RIGHTS_SHUT_0) != 0 && shutdown(sv[0], SHUT_RD) != 0)
+		goto fail;
 	return (0);
+fail:
+	saved = errno;
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	sv[0] = sv[1] = -1;
+	errno = saved;
+	return (-1);
 }
 
 int

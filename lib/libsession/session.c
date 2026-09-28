@@ -1877,17 +1877,10 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * (net_switch.h).  No address: the net VM plans its ports itself.
 	 */
 	if (cfg->net == SESSION_NET_TRUNK) {
-		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_0,
-		    sv) != 0) {
+		if (net_rights_pair(SOCK_SEQPACKET,
+		    NET_RIGHTS_OFF_0 | NET_RIGHTS_SHUT_0, sv) != 0) {
 			snprintf(errbuf, errlen,
 			    "net: no trunk control pair: %s", strerror(errno));
-			return (-1);
-		}
-		if (shutdown(sv[0], SHUT_RD) != 0) {
-			snprintf(errbuf, errlen,
-			    "net: the trunk control end: %s", strerror(errno));
-			(void)close(sv[0]);
-			(void)close(sv[1]);
 			return (-1);
 		}
 		cfg->net_fd = sv[1];

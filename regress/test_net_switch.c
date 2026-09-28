@@ -387,6 +387,49 @@ pair_fails(int how, int want)
 	    WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/*
+ * NET_RIGHTS_SHUT_0: sv[0] shut for reading, so sv[1] cannot send; and a
+ * shutdown the kernel refuses (fail_call, in a child) leaves -1 with its
+ * errno, both ends -1, and nothing open.
+ */
+static void
+test_rights_shut(void)
+{
+	pid_t	pid;
+	int	sv[2], st, low, next;
+	char	c = 'x';
+
+	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_SHUT_0, sv) != 0) {
+		CHECK(0, "shut: the pair");
+		return;
+	}
+	CHECK(send(sv[1], &c, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
+	    errno == EPIPE && send(sv[0], &c, 1, MSG_DONTWAIT) == 1,
+	    "shut: the first end only sends; the second's send is EPIPE");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	(void)fflush(stderr);
+	if ((pid = fork()) == 0) {
+		if ((low = open("/dev/null", O_RDONLY)) == -1 ||
+		    (next = open("/dev/null", O_RDONLY)) == -1)
+			_exit(2);
+		(void)close(low);
+		(void)close(next);
+		if (fail_call(SYS_shutdown, EINVAL) != 0)
+			_exit(3);
+		errno = 0;
+		/* exit, not _exit: the coverage run counts this child. */
+		exit(net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_SHUT_0,
+		    sv) == -1 && errno == EINVAL && sv[0] == -1 &&
+		    sv[1] == -1 && fcntl(low, F_GETFD) == -1 &&
+		    fcntl(next, F_GETFD) == -1 ? 0 : 1);
+	}
+	CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0,
+	    "shut: refused: -1, its errno, nothing open");
+}
+
 static void
 test_pair_fails(void)
 {
@@ -1867,6 +1910,7 @@ main(void)
 	fprintf(stderr, "=== net_switch ===\n");
 	test_pair();
 	test_pair_fails();
+	test_rights_shut();
 	test_add_refused();
 	test_add();
 	test_add_passrights();

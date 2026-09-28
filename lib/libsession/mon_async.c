@@ -35,19 +35,8 @@
 int
 mon_async_pair(int sv[2])
 {
-	int	saved;
-
-	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_BOTH, sv) != 0)
-		return (-1);
-	if (shutdown(sv[0], SHUT_RD) != 0) {
-		saved = errno;
-		(void)close(sv[0]);
-		(void)close(sv[1]);
-		sv[0] = sv[1] = -1;
-		errno = saved;
-		return (-1);
-	}
-	return (0);
+	return (net_rights_pair(SOCK_SEQPACKET,
+	    NET_RIGHTS_OFF_BOTH | NET_RIGHTS_SHUT_0, sv));
 }
 
 int
