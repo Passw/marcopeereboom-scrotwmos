@@ -384,7 +384,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 
-		if (!session_locked() &&
+		if (!dom0_owns_input() &&
 		    wlr_xwayland_surface_override_redirect_wants_focus(
 		    xsurface)) {
 			struct wlr_keyboard	*kb;
@@ -540,10 +540,11 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	 * never while locked: the keyboard is the lock screen's, and a
 	 * tooltip closing under the lock would hand it, and the password
 	 * typed next, to the window behind (as the map side, above, is
-	 * gated the same way).
+	 * gated the same way).  A dead end holds the seat the same way
+	 * (dom0_owns_input).
 	 */
 	if (ww->w.ws == NULL) {
-		if (!session_locked() && s->focus != NULL) {
+		if (!dom0_owns_input() && s->focus != NULL) {
 			struct wl_win		*fw = WL_WIN(s->focus);
 			struct wlr_keyboard	*kb;
 			struct wlr_surface	*surf;

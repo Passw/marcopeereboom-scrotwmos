@@ -206,11 +206,15 @@ struct wl_output {
 	struct wl_list		link;
 };
 
+/* Linux evdev keycodes fit in 0..KEY_MAX (0x2FF = 767). */
+#define KEY_BITSET_SIZE		((768 + 7) / 8)
+
 struct wl_keyboard {
 	struct wlr_keyboard	*wlr_keyboard;
 	struct wl_listener	modifiers;
 	struct wl_listener	key;
 	struct wl_listener	destroy;
+	uint8_t			pressed[KEY_BITSET_SIZE];	/* this one's */
 };
 
 /* --- Cast macros --------------------------------------------------------- */
@@ -288,6 +292,9 @@ void	do_stack(void);
 bool	focus_view(struct wl_win *);
 /* The seat goes nowhere: the one path off a window to no window. */
 void	unfocus_current(void);
+/* The dom0 takes the seat (the lock, a dead end) and gives it back. */
+void	seat_take(const char *);
+void	seat_give_back(void);
 void	recheck_pointer_focus(void);
 void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
@@ -322,6 +329,8 @@ void	layer_close_for_output(struct wlr_output *);
 void	lock_setup(struct wl_display *);
 void	lock_cleanup(void);
 void	lock_new_output(struct wlr_output *);
+/* The layout changed: each cover follows its output. */
+void	lock_layout(void);
 bool	session_locked(void);
 /* Where the keyboard belongs while locked; NULL if not locked. */
 struct wlr_surface	*lock_focus_surface(void);
@@ -341,6 +350,32 @@ int	dom0_lock_active(void);
 void	dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8,
 	    size_t utf8_len);
 void	dom0_lock_cleanup(void);
+
+/* The dom0 lock's line of alerts waiting: redrawn when the count changes. */
+void	dom0_lock_alerts_changed(void);
+
+/* --- wl_guru.c ----------------------------------------------------------- */
+
+/*
+ * The dom0's alerts, drawn as the guru's band (wl_guru.c).  guru_raise
+ * puts one into the set (guru_set.h) and says it: the monitor's, from its
+ * two channels' readers, and the compositor's own; guru_refresh draws
+ * what waits, once a burst.  A dead end takes the keyboard: guru_key has
+ * every press while it is up, guru_button a click on the band.
+ * dom0_owns_input: the lock or a dead end has the input, and nothing is
+ * forwarded to a client, an input method or a session.
+ */
+void	guru_setup(struct wlr_scene_tree *);
+void	guru_cleanup(void);
+void	guru_raise(uint32_t code, uint32_t object, const char *name,
+	    uint32_t count);
+void	guru_refresh(void);
+bool	guru_dead_end(void);
+void	guru_key(xkb_keysym_t);
+bool	guru_button(double lx, double ly, uint32_t button, bool pressed,
+	    bool real);
+int	guru_waiting(void);
+bool	dom0_owns_input(void);
 
 /* --- wl_bar.c ------------------------------------------------------------ */
 

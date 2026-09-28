@@ -40,6 +40,7 @@
 #include <linux/input-event-codes.h>
 #include <arpa/inet.h>			/* net_dns */
 
+#include "lib/libsession/alert.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
@@ -582,6 +583,8 @@ bar_extra_setup(void)
 #ifdef SWM_DOM0
 	if (swm_is_pid1) {
 		warnx("bar_action: " DOM0_RUNS_NOTHING);
+		guru_raise(ALERT_SPAWN_DOM0, ALERT_OBJ_NONE, NULL, 1);
+		guru_refresh();
 		return;
 	}
 #endif
@@ -1249,9 +1252,10 @@ focus_view(struct wl_win *ww)
 	 * the lock screen would otherwise hand it on — a guest's
 	 * surface going away is enough, and the passphrase would be
 	 * typed into whatever came next.  Said here rather than at the
-	 * callers because every one of them is the same mistake.
+	 * callers because every one of them is the same mistake.  A dead
+	 * end holds the seat the same way (dom0_owns_input).
 	 */
-	if (session_locked())
+	if (dom0_owns_input())
 		return (false);
 
 	/*
@@ -1428,6 +1432,45 @@ focus_view(struct wl_win *ww)
 	recheck_pointer_focus();
 
 	return (true);
+}
+
+/*
+ * The dom0 takes the seat: the lock coming up, or a dead end.  One
+ * sequence for both, so neither forgets what the other does: every grab
+ * ended, an interactive move or resize ended, the pointer's constraint
+ * and the shortcuts inhibitor let go, the focused window told it lost
+ * the seat (a guest's through its LEAVE, so no key stays held in it),
+ * and the keyboard and pointer focus cleared.  The screen still names
+ * its focus, for seat_give_back.
+ */
+void
+seat_take(const char *site)
+{
+	lock_end_seat_grabs(site);
+	end_interactive();
+	deactivate_constraint();
+	deactivate_kb_shortcuts_inhibitor();
+	if (wscr.base.focus != NULL)
+		unfocus_win(WL_WIN(wscr.base.focus));
+	wlr_seat_keyboard_notify_clear_focus(seat);
+	wlr_seat_pointer_notify_clear_focus(seat);
+}
+
+/*
+ * The dom0 gives the seat back: to the window the screen names, or,
+ * when it names none -- a window that mapped meanwhile was refused the
+ * seat -- to the one a workspace switch would pick.  focus_view still
+ * refuses while the dom0 owns the input.
+ */
+void
+seat_give_back(void)
+{
+	struct swm_win	*w = wscr.base.focus;
+
+	if (w == NULL && wscr.base.r_focus != NULL)
+		w = ws_focus_target(wscr.base.r_focus->ws);
+	if (w != NULL)
+		(void)focus_view(WL_WIN(w));
 }
 
 /*
@@ -3777,6 +3820,9 @@ action_spawn_custom(const char *name)
 	if (cs == NULL) {
 		warnx("spawn_custom: workspace %d has no session and no "
 		    "session_default; refusing the spawn", sr->ws->idx + 1);
+		guru_raise(ALERT_SPAWN_NOSESSION, (uint32_t)sr->ws->idx + 1,
+		    NULL, 1);
+		guru_refresh();
 		return;
 	}
 	if (!cs->host) {
@@ -3793,6 +3839,9 @@ action_spawn_custom(const char *name)
 		    cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
 			warnx("spawn_custom: session %s has no daemon; "
 			    "refusing host-side spawn", cs->name);
+			guru_raise(ALERT_SPAWN_NODAEMON,
+			    (uint32_t)sr->ws->idx + 1, cs->name, 1);
+			guru_refresh();
 			return;
 		}
 	}
@@ -3801,6 +3850,9 @@ action_spawn_custom(const char *name)
 	if (bs == NULL && swm_is_pid1) {
 		warnx("spawn_custom: '%s' routes to session %s, which has no "
 		    "daemon: " DOM0_RUNS_NOTHING, name, cs->name);
+		guru_raise(ALERT_SPAWN_DOM0, (uint32_t)sr->ws->idx + 1,
+		    cs->name, 1);
+		guru_refresh();
 		return;
 	}
 #endif
@@ -4409,6 +4461,8 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 #ifdef SWM_DOM0
 	if (swm_is_pid1) {
 		warnx("search: " DOM0_RUNS_NOTHING);
+		guru_raise(ALERT_SPAWN_DOM0, ALERT_OBJ_NONE, NULL, 1);
+		guru_refresh();
 		search_resp_action = SEARCH_NONE;
 		return (-1);
 	}
@@ -5306,29 +5360,28 @@ new_input_method_handler(struct wl_listener *listener, void *data)
  * keybindings on the initial press — otherwise holding a key fires
  * actions 25x/sec (e.g., bar_toggle flickers the bar, restart loops).
  *
- * Linux evdev keycodes fit in 0..KEY_MAX (0x2FF = 767).  A 96-byte
- * bitset covers the full range cheaply.
+ * A 96-byte bitset covers the full range cheaply, one per keyboard: a
+ * key one device holds is not a repeat on another, so a client's
+ * virtual keyboard holding Enter cannot mask a real Enter (a dead end's
+ * continue, the lock's passphrase).
  */
-#define KEY_BITSET_SIZE		((768 + 7) / 8)
-static uint8_t		pressed_keys[KEY_BITSET_SIZE];
-
 static inline bool
-key_is_pressed(uint32_t keycode)
+key_is_pressed(struct wl_keyboard *wlkb, uint32_t keycode)
 {
 	if (keycode >= 768)
 		return (false);
-	return ((pressed_keys[keycode / 8] & (1u << (keycode % 8))) != 0);
+	return ((wlkb->pressed[keycode / 8] & (1u << (keycode % 8))) != 0);
 }
 
 static inline void
-key_set_pressed(uint32_t keycode, bool pressed)
+key_set_pressed(struct wl_keyboard *wlkb, uint32_t keycode, bool pressed)
 {
 	if (keycode >= 768)
 		return;
 	if (pressed)
-		pressed_keys[keycode / 8] |= (1u << (keycode % 8));
+		wlkb->pressed[keycode / 8] |= (1u << (keycode % 8));
 	else
-		pressed_keys[keycode / 8] &= ~(1u << (keycode % 8));
+		wlkb->pressed[keycode / 8] &= ~(1u << (keycode % 8));
 }
 
 /*
@@ -5407,7 +5460,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	    syms[0] <= XKB_KEY_XF86Switch_VT_12) {
 		wlr_session_change_vt(session,
 		    syms[0] - XKB_KEY_XF86Switch_VT_1 + 1);
-		key_set_pressed(event->keycode, true);
+		key_set_pressed(wlkb, event->keycode, true);
 		return;
 	}
 
@@ -5425,7 +5478,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 */
 	if (nsyms == 1 &&
 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
-	    !key_is_pressed(event->keycode)) {
+	    !key_is_pressed(wlkb, event->keycode)) {
 		struct swm_binding	*bp;
 
 		bp = binding_lookup(mods, KEYBIND, (uint32_t)syms[0]);
@@ -5433,7 +5486,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			bp = binding_lookup(SWM_MOD_ANY, KEYBIND,
 			    (uint32_t)syms[0]);
 		if (bp != NULL && bp->action == FN_POWEROFF) {
-			key_set_pressed(event->keycode, true);
+			key_set_pressed(wlkb, event->keycode, true);
 			action_poweroff();
 			return;
 		}
@@ -5444,7 +5497,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 * lock and released during lock must clear the pressed table,
 	 * otherwise the first press after unlock is misdetected as repeat. */
 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
-		key_set_pressed(event->keycode, false);
+		key_set_pressed(wlkb, event->keycode, false);
 		goto forward;
 	}
 
@@ -5458,12 +5511,12 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 */
 	if (session_locked()) {
 		if (dom0_lock_active()) {
-			if (!key_is_pressed(event->keycode)) {
+			if (!key_is_pressed(wlkb, event->keycode)) {
 				char		 utf8[8];
 				xkb_keysym_t	 sym;
 				int		 n;
 
-				key_set_pressed(event->keycode, true);
+				key_set_pressed(wlkb, event->keycode, true);
 				sym = xkb_state_key_get_one_sym(kb->xkb_state,
 				    event->keycode + EVDEV_XKB_OFFSET);
 				n = xkb_state_key_get_utf8(kb->xkb_state,
@@ -5479,6 +5532,20 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		goto forward;
 	}
 
+	/*
+	 * A dead end has the keyboard, as the lock does: every press is
+	 * its own, and Enter continues.  The power button went above.
+	 */
+	if (guru_dead_end()) {
+		/* A real keyboard only: no client's virtual one. */
+		if (!key_is_pressed(wlkb, event->keycode) &&
+		    wlr_input_device_get_virtual_keyboard(&kb->base) == NULL)
+			guru_key(xkb_state_key_get_one_sym(kb->xkb_state,
+			    event->keycode + EVDEV_XKB_OFFSET));
+		key_set_pressed(wlkb, event->keycode, true);
+		return;
+	}
+
 	/* If shortcuts are inhibited for the focused surface, forward all keys. */
 	if (active_kb_shortcuts_inhibitor != NULL &&
 	    active_kb_shortcuts_inhibitor->active)
@@ -5491,9 +5558,9 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 * bar_toggle flickers the bar, restart loops).  Repeats are
 	 * still forwarded to the focused client.
 	 */
-	if (key_is_pressed(event->keycode))
+	if (key_is_pressed(wlkb, event->keycode))
 		goto forward;
-	key_set_pressed(event->keycode, true);
+	key_set_pressed(wlkb, event->keycode, true);
 
 	{
 		struct swm_binding	*bp;
@@ -5574,13 +5641,14 @@ forward:
 	 * events to the IM instead of the client.  This lets the IM
 	 * intercept keys for composition.
 	 *
-	 * Never forward to the IM during session lock: the lock surface
-	 * must receive all keystrokes exclusively.  A third-party IM
-	 * process must not see unlock credentials.
+	 * Never forward to the IM while the dom0 owns the input (the lock,
+	 * a dead end): the lock surface must receive all keystrokes
+	 * exclusively.  A third-party IM process must not see unlock
+	 * credentials.
 	 */
 	if (active_input_method != NULL &&
 	    active_input_method->keyboard_grab != NULL &&
-	    !session_locked()) {
+	    !dom0_owns_input()) {
 		wlr_input_method_keyboard_grab_v2_set_keyboard(
 		    active_input_method->keyboard_grab, kb);
 		wlr_input_method_keyboard_grab_v2_send_key(
@@ -5590,7 +5658,7 @@ forward:
 	}
 
 	/* Forward to bus session if focused window is remote. */
-	if (!session_locked() && wscr.base.focus != NULL &&
+	if (!dom0_owns_input() && wscr.base.focus != NULL &&
 	    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
 		struct wl_win	*bw = WL_WIN(wscr.base.focus);
 		uint32_t	 bus_mods;
@@ -5626,7 +5694,7 @@ keyboard_handle_modifiers(struct wl_listener *listener, void *data)
 	 */
 	if (active_input_method != NULL &&
 	    active_input_method->keyboard_grab != NULL &&
-	    !session_locked()) {
+	    !dom0_owns_input()) {
 		wlr_input_method_keyboard_grab_v2_set_keyboard(
 		    active_input_method->keyboard_grab,
 		    wlkb->wlr_keyboard);
@@ -5980,6 +6048,8 @@ linux_button_to_swm(uint32_t btn)
 	}
 }
 
+static bool	pointer_is_virtual(struct wlr_pointer *);
+
 static void
 cursor_button_handler(struct wl_listener *listener, void *data)
 {
@@ -5994,6 +6064,16 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+
+	/*
+	 * A click on the guru's band continues, before any binding or a
+	 * grab's end; the press and its release are the band's, never a
+	 * window's.
+	 */
+	if (!session_locked() && guru_button(cursor->x, cursor->y,
+	    event->button, event->state == WL_POINTER_BUTTON_STATE_PRESSED,
+	    !pointer_is_virtual(event->pointer)))
+		return;
 
 	/* End interactive move/resize on button release. */
 	if (grab_mode != CURSOR_NORMAL &&
@@ -6494,7 +6574,7 @@ new_keyboard(struct wlr_input_device *device)
 			wlr_seat_keyboard_notify_enter(seat, ls,
 			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
 		}
-	} else if (wscr.base.focus != NULL) {
+	} else if (!dom0_owns_input() && wscr.base.focus != NULL) {
 		struct wl_win		*fw = WL_WIN(wscr.base.focus);
 		struct wlr_surface	*focused_surface;
 
@@ -6646,6 +6726,26 @@ new_virtual_keyboard_handler(struct wl_listener *listener, void *data)
 
 	(void)listener;
 	new_keyboard(&vkb->keyboard.base);
+}
+
+/* The virtual pointers are the manager's own list: pointer_is_virtual. */
+static struct wlr_virtual_pointer_manager_v1	*vptr_mgr;
+
+/*
+ * Whether a pointer is a client's (virtual-pointer-v1), not a device:
+ * the dom0's band takes no continue from one.
+ */
+static bool
+pointer_is_virtual(struct wlr_pointer *p)
+{
+	struct wlr_virtual_pointer_v1	*vp;
+
+	if (vptr_mgr == NULL)
+		return (false);
+	wl_list_for_each(vp, &vptr_mgr->virtual_pointers, link)
+		if (&vp->pointer == p)
+			return (true);
+	return (false);
 }
 
 /*
@@ -6964,6 +7064,9 @@ output_layout_change_handler(struct wl_listener *listener, void *data)
 	layer_arrange_all();
 	do_stack();
 	update_output_config();
+	/* What covers an output follows it: the lock's covers, the band. */
+	lock_layout();
+	guru_refresh();
 }
 
 static void
@@ -7396,6 +7499,8 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	/* If locked, cover the new output with a lock surface. */
 	lock_new_output(output);
+	/* And the band: an output that comes under a dead end is covered. */
+	guru_refresh();
 
 	update_output_config();
 
@@ -8071,7 +8176,7 @@ xdg_toplevel_request_move(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, request_move);
 
-	if (!ww->w.mapped || session_locked())
+	if (!ww->w.mapped || dom0_owns_input())
 		return;
 
 	focus_view(ww);
@@ -8086,7 +8191,7 @@ xdg_toplevel_request_resize(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, request_resize);
 
-	if (!ww->w.mapped || session_locked())
+	if (!ww->w.mapped || dom0_owns_input())
 		return;
 
 	focus_view(ww);
@@ -9770,6 +9875,8 @@ main(int argc, char **argv)
 	    wlr_scene_tree_create(&scene->tree);
 	if (layer_trees[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY] == NULL)
 		errx(1, "wlr_scene_tree_create overlay failed");
+	/* The guru's band: above every client's surface, below the lock. */
+	guru_setup(&scene->tree);
 	lock_tree = wlr_scene_tree_create(&scene->tree);
 	if (lock_tree == NULL)
 		errx(1, "wlr_scene_tree_create lock_tree failed");
@@ -9894,8 +10001,6 @@ main(int argc, char **argv)
 	if (wlr_pointer_gestures_v1_create(wl_dpy) == NULL)
 		warnx("wlr_pointer_gestures_v1_create failed");
 	{
-		struct wlr_virtual_pointer_manager_v1	*vptr_mgr;
-
 		/*
 		 * Init the link first so the teardown remove is safe even
 		 * when the manager fails to create and the signal is never
@@ -10350,6 +10455,7 @@ main(int argc, char **argv)
 	session_cfg_cleanup(&wscr.base);
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
+	guru_cleanup();
 	xwayland_cleanup();
 	layer_cleanup();
 	bar_cleanup();

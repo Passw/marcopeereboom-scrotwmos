@@ -105,6 +105,7 @@ enum {
 	DOM0_LINE_TITLE,		/* welcome / host banner */
 	DOM0_LINE_STATUS,		/* READY. or the failure */
 	DOM0_LINE_PASS,			/* the masked password + cursor */
+	DOM0_LINE_ALERTS,		/* how many alerts wait, never what */
 	DOM0_LINE_N
 };
 
@@ -169,26 +170,18 @@ lock_hide_normal(void)
 	bar_lock_hide();
 	wlr_scene_node_set_enabled(&lock_tree->node, true);
 
-	lock_end_seat_grabs("coming up");
-	end_interactive();
-	deactivate_constraint();
-	deactivate_kb_shortcuts_inhibitor();
-
 	/*
-	 * Clear keyboard focus so keystrokes between lock activation
-	 * and lock surface map do not reach the previously focused
-	 * application window.
-	 */
-	wlr_seat_keyboard_notify_clear_focus(seat);
-
-	/*
-	 * The pointer too.  Its focus stays on the surface it was over
-	 * until it moves, and a button or a wheel sent there goes to a
-	 * window the lock covers.  Unconditionally, a held button
+	 * Take the seat (seat_take): keystrokes between lock activation
+	 * and the lock surface's map reach no window, and the pointer's
+	 * focus goes too -- a button or a wheel sent where it was would
+	 * reach a window the lock covers.  Unconditionally, a held button
 	 * included: the release then goes nowhere, which is the price of
 	 * a lock nothing reaches behind.
 	 */
-	wlr_seat_pointer_notify_clear_focus(seat);
+	seat_take("coming up");
+
+	/* The band hides; its alerts wait, and the lock counts them. */
+	guru_refresh();
 }
 
 /*
@@ -261,6 +254,7 @@ lock_show_normal(void)
 		wlr_scene_node_set_enabled(&layer_trees[i]->node, true);
 	bar_lock_show();
 	wlr_scene_node_set_enabled(&lock_tree->node, false);
+	guru_refresh();		/* the alerts that waited */
 }
 
 /*
@@ -409,6 +403,33 @@ lock_cover_all_outputs(void)
 		    &lo->output_destroy);
 
 		wl_list_insert(&lock_outputs, &lo->link);
+	}
+}
+
+/*
+ * The layout changed (main.c output_layout_change_handler): each cover
+ * follows its output, to its new place and size, and the native locker's
+ * lines are drawn again for it.  A cover left where the output was would
+ * show what it should hide.
+ */
+void
+lock_layout(void)
+{
+	struct lock_output	*lo;
+	struct wlr_box		 box;
+	int			 w, h;
+
+	wl_list_for_each(lo, &lock_outputs, link) {
+		if (lo->scene_tree == NULL)
+			continue;
+		wlr_output_layout_get_box(output_layout, lo->output, &box);
+		wlr_scene_node_set_position(&lo->scene_tree->node, box.x,
+		    box.y);
+		wlr_output_effective_resolution(lo->output, &w, &h);
+		if (lo->fallback_rect != NULL)
+			wlr_scene_rect_set_size(lo->fallback_rect, w, h);
+		if (dom0_active)
+			dom0_lock_render_output(lo);
 	}
 }
 
@@ -686,9 +707,8 @@ lock_unlock_handler(struct wl_listener *listener, void *data)
 	/* Restore normal stacking and focus. */
 	do_stack();
 
-	/* Restore keyboard focus to the previously focused window. */
-	if (wscr.base.focus != NULL)
-		focus_view(WL_WIN(wscr.base.focus));
+	/* The seat back to the focused window, or the one to focus. */
+	seat_give_back();
 }
 
 static void
@@ -923,6 +943,16 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 		    dom0_cursor_on ? DOM0_CURSOR : " ");
 		break;
 	}
+	case DOM0_LINE_ALERTS: {
+		int	n = guru_waiting();
+
+		if (n > 0)
+			snprintf(buf, buflen, "%d ALERT%s WAITING", n,
+			    n > 1 ? "S" : "");
+		else
+			buf[0] = '\0';
+		break;
+	}
 	case DOM0_LINE_STATUS:
 	default:
 		if (dom0_fail)
@@ -1005,6 +1035,17 @@ dom0_tty_arm(void)
 		return;
 	}
 	wl_event_source_timer_update(dom0_tty, DOM0_TTY_MS);
+}
+
+/* The count of alerts waiting changed: type its line again. */
+void
+dom0_lock_alerts_changed(void)
+{
+	if (!dom0_active)
+		return;
+	dom0_typed[DOM0_LINE_ALERTS] = 0;
+	dom0_tty_arm();
+	dom0_lock_update_line(DOM0_LINE_ALERTS);
 }
 
 /* The status line changed: type it again. */
@@ -1166,8 +1207,7 @@ dom0_lock_deactivate(void)
 	lock_show_normal();
 
 	do_stack();
-	if (wscr.base.focus != NULL)
-		focus_view(WL_WIN(wscr.base.focus));
+	seat_give_back();
 }
 
 /*

@@ -282,10 +282,10 @@ layer_surface_map(struct wl_listener *listener, void *data)
 	 * Handle keyboard interactivity: if EXCLUSIVE, grab keyboard
 	 * focus to this surface.
 	 *
-	 * Never steal focus while the session is locked; the lock
-	 * surface owns the keyboard exclusively.
+	 * Never steal focus while the dom0 owns the input: the lock
+	 * surface, or a dead end, has the keyboard exclusively.
 	 */
-	if (session_locked())
+	if (dom0_owns_input())
 		return;
 
 	if (wlr_ls->current.keyboard_interactive ==
@@ -327,7 +327,7 @@ layer_surface_unmap(struct wl_listener *listener, void *data)
 	 */
 	if (wlr_ls->current.keyboard_interactive ==
 	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
-	    !session_locked()) {
+	    !dom0_owns_input()) {
 		struct swm_win		*w;
 		struct wl_win		*ww;
 		struct wlr_surface	*surf;

@@ -25,6 +25,7 @@
  */
 
 #include "wl.h"
+#include "lib/libsession/alert.h"
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
 
 #include <ctype.h>
@@ -288,6 +289,8 @@ run_deferred_autoruns(void)
 #ifdef SWM_DOM0
 		if (swm_is_pid1) {
 			warnx("autorun: " DOM0_RUNS_NOTHING);
+			guru_raise(ALERT_SPAWN_DOM0, ALERT_OBJ_NONE, NULL, 1);
+			guru_refresh();
 			free(cmd->cmdline);
 			free(cmd);
 			continue;

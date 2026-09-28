@@ -16,7 +16,7 @@
 
 /*
  * test_alert -- the dom0's alert codes (alert.c).  The table: in code
- * order, each code once, none 0, three lines each that fit the band, a
+ * order, each code once, none 0, three lines each of at most 64 columns, a
  * dead end only for swmdata.  The id's layout, and the alert each end
  * of a session raises, a hostile one only for a VM.  The docs:
  * doc/running.md's alert table is the C table, row for row.
@@ -46,8 +46,10 @@ check(int cond, const char *what)
 }
 
 /*
- * This test's cap on a line's length, in characters; tied to the
- * band's width.
+ * This test's cap on a line's length, in characters.  The band draws
+ * each line centred in its output's width and cuts what does not fit
+ * (wl_guru.c), so no width holds every output: this keeps the words
+ * short, not a promise that they fit.
  */
 #define BAND_COLS	64
 
@@ -93,7 +95,7 @@ table_legs(void)
 	}
 	check(order, "in code order, each code once, none 0, each found by "
 	    "its code");
-	check(lines, "three lines each, none empty, each fits the band");
+	check(lines, "three lines each, none empty, none over 64 columns");
 	check(dead, "a dead end is swmdata's, and only swmdata's");
 	check(alert_rank(ALERT_SWMDATA_TWO) == 3 &&
 	    alert_rank(ALERT_END_HOSTILE) == 2 &&

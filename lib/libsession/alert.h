@@ -26,8 +26,9 @@
  * #DSCCEEEE.OOOOOOOO.  One table gives each code three lines: what
  * happened, what to do, where the log is.  doc/running.md carries the
  * same table; test_alert holds the two together.  The monitor raises
- * them on the async pair; today only a session's end and ALERT_LOST,
- * which the compositor logs until the band shows them.
+ * them on the async pair, today only a session's end and ALERT_LOST,
+ * the compositor its refused spawns; the guru's band shows them
+ * (wl_guru.c).
  */
 
 #include <stddef.h>
