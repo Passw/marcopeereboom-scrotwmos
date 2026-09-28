@@ -145,8 +145,6 @@ int				privsep_allow_host_rootfs;
  */
 int				privsep_allow_hotplug;
 
-/* boot_log in dom0.conf; see privsep.h.  Default 0. */
-int				privsep_boot_log;
 
 /*
  * Compositor identity — saved before fork, used by the monitor
@@ -834,46 +832,153 @@ note_compositor_exit(int status)
 }
 
 /*
- * boot_log: save the kernel log -- the dom0's own log lines go into it
- * (PID 1 points stderr at /dev/kmsg) -- to a new file under /swmdata/log,
- * so a metal box with no serial console leaves a record behind.  Runs at the
- * monitor's exit tail, before poweroff or reboot, while swmdata is mounted.
- * Best effort: a failure only loses the log.
+ * The dom0's log: PID 1 points every
+ * stderr at /dev/kmsg, and this reads it back, one record a read, for
+ * the save below and the F3 panel's LOG_TAIL.  fn has each record; a
+ * record overwritten under the reader (EPIPE) is skipped.
+ */
+static void
+monitor_kmsg_each(void (*fn)(char *, size_t, void *), void *arg)
+{
+	char	rec[8192];
+	ssize_t	n;
+	int	kfd;
+
+	if ((kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
+		return;
+	for (;;) {
+		n = read(kfd, rec, sizeof(rec) - 1);
+		if (n < 0 && errno == EPIPE)
+			continue;
+		if (n <= 0)
+			break;
+		rec[n] = '\0';
+		fn(rec, (size_t)n, arg);
+	}
+	(void)close(kfd);
+}
+
+/*
+ * A /dev/kmsg record's text when userspace wrote it, else NULL: the
+ * header is "pri,seq,time,flags;" and a kernel record's facility (pri's
+ * high bits) is 0, which a writer cannot claim (the kernel makes it
+ * LOG_USER).  The text ends at the record's first newline; the lines
+ * after it are the record's dictionary.  rec is NUL-terminated, cut.
+ */
+char *
+kmsg_user_text(char *rec)
+{
+	char	*semi, *end;
+	long	 pri;
+
+	errno = 0;
+	pri = strtol(rec, &end, 10);
+	if (errno != 0 || end == rec || *end != ',' || pri < 0 ||
+	    (pri >> 3) == 0 || (semi = strchr(end, ';')) == NULL)
+		return (NULL);
+	semi++;
+	semi[strcspn(semi, "\n")] = '\0';
+	return (semi);
+}
+
+/*
+ * The save: at the monitor's exit tail, before poweroff or reboot, the
+ * whole kernel log to /swmdata/log/boot-0.log, the last MONITOR_BOOT_LOGS
+ * boots kept and the older rotated out, so
+ * a metal box with no serial console leaves its record behind.  PID 1
+ * alone: a dev run's monitor never writes the host.  Best effort: a
+ * failure only loses the log.
  */
 #define MONITOR_BOOT_LOG_DIR	SESSION_SWMDATA_ROOT "/log"
+#define MONITOR_BOOT_LOGS	5
+
+static void
+monitor_boot_log_write(char *rec, size_t n, void *arg)
+{
+	int	*lfd = arg;
+
+	if (*lfd >= 0 && write(*lfd, rec, n) != (ssize_t)n) {
+		(void)close(*lfd);
+		*lfd = -1;
+	}
+}
+
 static void
 monitor_boot_log_save(void)
 {
-	char	path[64], rec[8192];
-	ssize_t	n;
-	int	kfd, lfd;
+	char	from[64], to[64];
+	int	i, lfd;
 
-	if (!privsep_boot_log)
+	if (getpid() != 1)
 		return;
 	if (mkdir(MONITOR_BOOT_LOG_DIR, 0700) != 0 && errno != EEXIST)
 		return;
-	(void)snprintf(path, sizeof(path), "%s/boot-%lld.log",
-	    MONITOR_BOOT_LOG_DIR, (long long)time(NULL));
-	lfd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+	for (i = MONITOR_BOOT_LOGS - 1; i > 0; i--) {
+		(void)snprintf(from, sizeof(from), "%s/boot-%d.log",
+		    MONITOR_BOOT_LOG_DIR, i - 1);
+		(void)snprintf(to, sizeof(to), "%s/boot-%d.log",
+		    MONITOR_BOOT_LOG_DIR, i);
+		(void)rename(from, to);
+	}
+	(void)snprintf(to, sizeof(to), "%s/boot-0.log", MONITOR_BOOT_LOG_DIR);
+	lfd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
 	    0600);
 	if (lfd < 0)
 		return;
-	kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-	if (kfd >= 0) {
-		/* One record per read; EPIPE means one was overwritten. */
-		for (;;) {
-			n = read(kfd, rec, sizeof(rec));
-			if (n < 0 && errno == EPIPE)
-				continue;
-			if (n <= 0)
-				break;
-			if (write(lfd, rec, (size_t)n) != n)
-				break;
-		}
-		(void)close(kfd);
+	monitor_kmsg_each(monitor_boot_log_write, &lfd);
+	if (lfd >= 0) {
+		(void)fsync(lfd);
+		(void)close(lfd);
 	}
-	(void)fsync(lfd);
-	(void)close(lfd);
+}
+
+/* LOG_TAIL's ring: the last HELPER_LOG_LINES user records. */
+struct monitor_log_ring {
+	struct helper_log_tail	*t;
+	uint32_t		 seen;
+};
+
+static void
+monitor_log_keep(char *rec, size_t n, void *arg)
+{
+	struct monitor_log_ring	*r = arg;
+	char			*text;
+
+	(void)n;
+	if ((text = kmsg_user_text(rec)) == NULL)
+		return;
+	(void)strlcpy(r->t->line[r->seen % HELPER_LOG_LINES], text,
+	    HELPER_LOG_LINE);
+	r->seen++;
+}
+
+/*
+ * LOG_TAIL: the kernel log's last user records, oldest first, for the
+ * F3 panel.  No body; the reply is a status and the fixed tail.
+ */
+static int
+handle_log_tail(int ctl_fd)
+{
+	static struct helper_log_tail	 ring, out;
+	struct monitor_log_ring		 r = { &ring, 0 };
+	struct helper_resp		 resp;
+	uint32_t			 i, first;
+
+	memset(&ring, 0, sizeof(ring));
+	memset(&out, 0, sizeof(out));
+	monitor_kmsg_each(monitor_log_keep, &r);
+	out.n = r.seen < HELPER_LOG_LINES ? r.seen : HELPER_LOG_LINES;
+	first = r.seen < HELPER_LOG_LINES ? 0 : r.seen % HELPER_LOG_LINES;
+	for (i = 0; i < out.n; i++)
+		memcpy(out.line[i], ring.line[(first + i) % HELPER_LOG_LINES],
+		    HELPER_LOG_LINE);
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	    writen(ctl_fd, &out, sizeof(out)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
 }
 
 void
@@ -2926,6 +3031,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				if (handle_destroy(ctl_fd) != 0)
 					goto fatal;
 				break;
+			case HELPER_OP_LOG_TAIL:
+				if (handle_log_tail(ctl_fd) != 0)
+					goto fatal;
+				break;
 			case HELPER_OP_SCREEN_VERIFY:
 				if (handle_screen_verify(ctl_fd) != 0)
 					goto fatal;
@@ -3008,7 +3117,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 */
 	monitor_keys_clear();
 
-	/* The clock's floor, and boot_log (test images), on swmdata. */
+	/* The clock's floor, and the dom0's log, on swmdata. */
 	monitor_time_floor(1);
 	if (monitor_time_dir != -1)
 		(void)close(monitor_time_dir);	/* else swmdata stays busy */

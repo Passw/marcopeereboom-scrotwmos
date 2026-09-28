@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		13	/* v13: - the reserved notify: the
+#define HELPER_VERSION		14	/* v14: LOG_TAIL, the F3 panel's lines;
+					 * v13: - the reserved notify: the
 					 * one async path is mon_sync.h */
 /*
  * The CREATE request's fixed strings, in wire order: name, rootfs, image,
@@ -61,6 +62,7 @@
 #define HELPER_OP_CREATE	1
 #define HELPER_OP_DESTROY	2
 #define HELPER_OP_SCREEN_VERIFY	3
+#define HELPER_OP_LOG_TAIL	4	/* the kernel log's last user lines */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -159,6 +161,23 @@ struct helper_destroy {
 struct helper_screen_verify {
 	char		pass[KEYS_SCREEN_PASS_MAX + 1];	/* NUL-terminated */
 };
+
+/*
+ * LOG_TAIL (the dom0's F3 panel): no
+ * request body; the reply is a helper_resp (status 0, no fd, no error)
+ * then this, zeroed and filled: the kernel log's last records written
+ * from userspace (a kernel record never), oldest first, each's text
+ * NUL-terminated and cut to fit.  The compositor checks n and each NUL.
+ */
+#define HELPER_LOG_LINES	14
+#define HELPER_LOG_LINE		200
+struct helper_log_tail {
+	uint32_t	n;		/* lines filled, <= HELPER_LOG_LINES */
+	uint32_t	pad;		/* 0 */
+	char		line[HELPER_LOG_LINES][HELPER_LOG_LINE];
+};
+_Static_assert(sizeof(struct helper_log_tail) ==
+    8 + HELPER_LOG_LINES * HELPER_LOG_LINE, "helper_log_tail is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

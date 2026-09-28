@@ -837,6 +837,98 @@ test_screen_verify_no_monitor(void)
 
 /* --- main ---------------------------------------------------------------- */
 
+
+/* --- the F3 panel's log --------------------------------------------------- */
+
+/* A record's text when userspace wrote it; the kernel's, and junk, NULL. */
+static void
+test_kmsg_user_text(void)
+{
+	char	user[] = "12,10,123456,-;init: monitor: x\n SUBSYSTEM=y\n";
+	char	kern[] = "6,11,123457,-;usb 1-1: new device\n";
+	char	junk[] = "garbage";
+	char	nocomma[] = "12;text";
+	char	neg[] = "-8,1,2,-;text";
+
+	ASSERT_STR(kmsg_user_text(user), "init: monitor: x",
+	    "a user record's text, cut at its dictionary");
+	ASSERT(kmsg_user_text(kern) == NULL, "a kernel record is not shown");
+	ASSERT(kmsg_user_text(junk) == NULL, "junk is not a record");
+	ASSERT(kmsg_user_text(nocomma) == NULL, "a header needs its fields");
+	ASSERT(kmsg_user_text(neg) == NULL, "a negative priority is junk");
+	PASS("test_kmsg_user_text");
+}
+
+/*
+ * LOG_TAIL against a fake monitor: the request is the bare command, and
+ * the reply's lines arrive; a hostile reply (n past the cap, a line with
+ * no NUL) is clamped and cut, never read past.
+ */
+static void
+test_log_tail(void)
+{
+	struct helper_log_tail	t, sent;
+	struct helper_resp	resp;
+	struct helper_cmd	cmd;
+	pid_t			pid;
+	int			sv[2], i, status, rv;
+
+	for (i = 0; i < 2; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_LOG_TAIL)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			if (i == 0) {
+				sent.n = 2;
+				(void)snprintf(sent.line[0], HELPER_LOG_LINE,
+				    "init: monitor: one");
+				(void)snprintf(sent.line[1], HELPER_LOG_LINE,
+				    "init: session w: two");
+			} else {
+				sent.n = 99;
+				memset(sent.line, 'x', sizeof(sent.line));
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_log_tail(&t);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the request on the wire was malformed");
+		ASSERT(rv == 0, "a good reply is taken");
+		if (i == 0) {
+			ASSERT(t.n == 2, "two lines");
+			ASSERT_STR(t.line[1], "init: session w: two",
+			    "the lines, oldest first");
+		} else {
+			ASSERT(t.n == HELPER_LOG_LINES, "n clamped to the cap");
+			ASSERT(strlen(t.line[0]) == HELPER_LOG_LINE - 1,
+			    "a line with no NUL is cut, not read past");
+		}
+	}
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_log_tail(&t) == -1 && t.n == 0,
+	    "no monitor: -1 and nothing");
+	PASS("test_log_tail");
+}
 int
 main(void)
 {
@@ -863,6 +955,8 @@ main(void)
 	test_screen_verify_longest();
 	test_screen_verify_overlong();
 	test_screen_verify_no_monitor();
+	test_kmsg_user_text();
+	test_log_tail();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);

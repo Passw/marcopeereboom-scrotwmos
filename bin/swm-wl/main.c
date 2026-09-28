@@ -9575,8 +9575,8 @@ main(int argc, char **argv)
 	 * session daemon, XWayland, its xkbcomp) can land between a
 	 * message and its newline.  The harnesses grep lines out of
 	 * exactly that shared log.  Line-buffered, a line is one write,
-	 * and a write is atomic against other writers -- and, under
-	 * boot_log, one /dev/kmsg record.  The buffer is ours: with a NULL
+	 * and a write is atomic against other writers -- and, on
+	 * the appliance, one /dev/kmsg record.  The buffer is ours: with a NULL
 	 * buffer glibc allocates one but musl (the dom0) leaves stderr
 	 * unbuffered, so every piece of a line was its own write.
 	 */
@@ -9640,7 +9640,6 @@ main(int argc, char **argv)
 	if (getpid() == 1) {
 		struct dom0_net_early	 dn;
 		extern int		 privsep_allow_hotplug;
-		extern int		 privsep_boot_log;
 		extern int		 privsep_dhcp;
 		int			 kfd;
 
@@ -9674,24 +9673,25 @@ main(int argc, char **argv)
 		    sizeof(privsep_rescue), NULL) != 1)
 			privsep_rescue[0] = '\0';
 		/*
-		 * boot_log (test images): every log line -- ours, the monitor's,
-		 * the compositor's, the sessions' -- goes into the kernel log,
-		 * which the monitor saves to swmdata at poweroff/reboot.  Lift the
-		 * /dev/kmsg rate limit first, or bursts of lines are dropped.
+		 * The dom0's log: every
+		 * log line -- ours, the monitor's, the compositor's, the
+		 * sessions' -- goes into the kernel log, which the kernel still
+		 * echoes to the serial console, the F3 panel reads back
+		 * through the monitor, and the monitor saves to swmdata at
+		 * poweroff/reboot.  Lift the /dev/kmsg rate limit first, or
+		 * bursts of lines are dropped.  There is no boot_log key:
+		 * it is always so.
 		 */
-		privsep_boot_log = conf_early_bool(conf_file, "boot_log");
-		if (privsep_boot_log) {
-			kfd = open("/proc/sys/kernel/printk_devkmsg",
-			    O_WRONLY | O_CLOEXEC);
-			if (kfd >= 0) {
-				(void)write(kfd, "on\n", 3);
+		kfd = open("/proc/sys/kernel/printk_devkmsg",
+		    O_WRONLY | O_CLOEXEC);
+		if (kfd >= 0) {
+			(void)write(kfd, "on\n", 3);
+			(void)close(kfd);
+		}
+		if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0) {
+			(void)dup2(kfd, STDERR_FILENO);
+			if (kfd != STDERR_FILENO)
 				(void)close(kfd);
-			}
-			if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0) {
-				(void)dup2(kfd, STDERR_FILENO);
-				if (kfd != STDERR_FILENO)
-					(void)close(kfd);
-			}
 		}
 	}
 #endif

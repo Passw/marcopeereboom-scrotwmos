@@ -110,11 +110,10 @@ extern int	privsep_allow_host_rootfs;
 extern int	privsep_allow_hotplug;
 
 /*
- * boot_log in dom0.conf (default 0): at poweroff/reboot the monitor saves the
- * kernel log to /swmdata/log (metal has no serial console).  Set before
- * privsep_init(), like privsep_allow_hotplug.
+ * A /dev/kmsg record's text when userspace wrote it, NULL for the
+ * kernel's (privsep.c): the F3 panel's filter, and its unit test's.
  */
-extern int	privsep_boot_log;
+char	*kmsg_user_text(char *rec);
 
 /*
  * dom0_net = dhcp in dom0.conf (default none): the root monitor takes a
@@ -207,5 +206,8 @@ void	privsep_power_off(void);
  * caller must wipe its own copy.
  */
 int	privsep_screen_verify(const char *pass);
+/* The F3 panel's lines, LOG_TAIL (helper.h); 0 or -1. */
+struct helper_log_tail;
+int	privsep_log_tail(struct helper_log_tail *);
 
 #endif /* _SESSION_PRIVSEP_H_ */

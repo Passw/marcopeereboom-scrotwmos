@@ -463,6 +463,50 @@ privsep_screen_verify(const char *pass)
 	return (rv);
 }
 
+/*
+ * The F3 panel's lines: LOG_TAIL, the kernel log's last user records,
+ * oldest first, into *t.  0, or -1 with t->n 0 (no monitor, a broken
+ * reply).  Each line is made NUL-terminated here whatever came.
+ */
+int
+privsep_log_tail(struct helper_log_tail *t)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	uint32_t		i;
+	int			fd;
+
+	memset(t, 0, sizeof(*t));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_LOG_TAIL;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+		warnx("driver-privsep: failed to send log-tail request");
+		return (-1);
+	}
+	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+		warnx("driver-privsep: failed to receive log-tail response");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, t, sizeof(*t)) != 0) {
+		warnx("driver-privsep: bad log-tail response");
+		memset(t, 0, sizeof(*t));
+		return (-1);
+	}
+	if (t->n > HELPER_LOG_LINES)
+		t->n = HELPER_LOG_LINES;
+	for (i = 0; i < HELPER_LOG_LINES; i++)
+		t->line[i][HELPER_LOG_LINE - 1] = '\0';
+	return (0);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,
