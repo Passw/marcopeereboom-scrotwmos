@@ -23,17 +23,19 @@
  * a panel a real keyboard opened only a real Esc closes, so no program can
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F9 and F10 open, above the lock, and the lock keeps its seat.
- * Built: F1 help, F2 top, F9 about, F10 power; F3 to F8 are not yet, F11
- * and F12 reserved.  Its words are ours but the world's and the sessions'
- * names, which are escaped.
+ * Built: F1 help, F2 top, F6 disks, F9 about, F10 power; F3 to F5, F7
+ * and F8 are not yet, F11 and F12 reserved.  Its words are ours but the
+ * world's, the sessions' and the disks' names, which are escaped.
  */
 
 #include "wl.h"
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
+#include <sys/statvfs.h>
 #include <sys/utsname.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <limits.h>
 #include <stdio.h>
@@ -231,6 +233,137 @@ f2_line(char *raw, size_t len, int idx)
 	    f2_num(pids, sizeof(pids), r->pids));
 }
 
+/*
+ * F6 disks: the whole disks the kernel has, each its size and whether
+ * it is removable, and how full the booted world's swmdata is; no
+ * label, no model, nothing of another world.  Sampled on open.
+ */
+#define F6_ROWS		4
+
+struct f6_row {
+	char		name[NAME_MAX + 1];
+	long long	mib;
+	bool		removable;
+};
+
+static struct f6_row		 f6[F6_ROWS];
+static int			 f6_n, f6_more;
+static long long		 f6_used, f6_total;	/* swmdata, MiB */
+
+/* A number read from /sys/class/block/name/file, or F2_NONE. */
+static long long
+f6_sys(const char *name, const char *file)
+{
+	char		 path[PATH_MAX];
+	FILE		*f;
+	long long	 v = F2_NONE;
+
+	if (snprintf(path, sizeof(path), "/sys/class/block/%s/%s", name,
+	    file) >= (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
+		return (F2_NONE);
+	if (fscanf(f, "%lld", &v) != 1)
+		v = F2_NONE;
+	(void)fclose(f);
+	return (v);
+}
+
+/*
+ * A whole disk, not a partition (it has no partition file), and not the
+ * kernel's own loop, ram, zram or device-mapper nodes.
+ */
+static bool
+f6_disk(const char *name)
+{
+	static const char	*skip[] = { "loop", "ram", "zram", "dm-" };
+	size_t			 i;
+
+	for (i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
+		if (strncmp(name, skip[i], strlen(skip[i])) == 0)
+			return (false);
+	return (f6_sys(name, "partition") == F2_NONE);
+}
+
+static void
+f6_sample(void)
+{
+	struct statvfs	 sv;
+	struct dirent	*de;
+	DIR		*d;
+	long long	 sectors;
+
+	f6_n = f6_more = 0;
+	if ((d = opendir("/sys/class/block")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.' || !f6_disk(de->d_name))
+				continue;
+			if (f6_n == F6_ROWS) {
+				f6_more++;
+				continue;
+			}
+			(void)snprintf(f6[f6_n].name, sizeof(f6[f6_n].name),
+			    "%s", de->d_name);
+			sectors = f6_sys(de->d_name, "size");
+			f6[f6_n].mib = sectors == F2_NONE ? F2_NONE :
+			    sectors / 2048;
+			f6[f6_n].removable = f6_sys(de->d_name,
+			    "removable") == 1;
+			f6_n++;
+		}
+		(void)closedir(d);
+	}
+	f6_used = f6_total = F2_NONE;
+	if (statvfs(SESSION_SWMDATA_ROOT, &sv) == 0 && sv.f_blocks > 0) {
+		f6_total = (long long)(sv.f_blocks * sv.f_frsize / 1048576);
+		f6_used = (long long)((sv.f_blocks - sv.f_bfree) *
+		    sv.f_frsize / 1048576);
+	}
+}
+
+/* MiB as GiB with one decimal, or "-". */
+static const char *
+f6_gib(char *buf, size_t len, long long mib)
+{
+	if (mib == F2_NONE)
+		return ("-");
+	(void)snprintf(buf, len, "%lld.%lld GiB", mib / 1024,
+	    (mib % 1024) * 10 / 1024);
+	return (buf);
+}
+
+/* Line idx of F6 into raw. */
+static void
+f6_line(char *raw, size_t len, int idx)
+{
+	char	a[32], b[32];
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Disks    Esc closes");
+		return;
+	}
+	if (idx == 1) {
+		(void)snprintf(raw, len, "  %-12s %12s", "device", "size");
+		return;
+	}
+	if (idx - 2 < f6_n) {
+		(void)snprintf(raw, len, "  %-12s %12s%s", f6[idx - 2].name,
+		    f6_gib(a, sizeof(a), f6[idx - 2].mib),
+		    f6[idx - 2].removable ? "  removable" : "");
+		return;
+	}
+	if (idx == 6 && f6_more > 0) {
+		(void)snprintf(raw, len, "  and %d more", f6_more);
+		return;
+	}
+	if (idx == 7) {
+		if (f6_total == F2_NONE)
+			(void)snprintf(raw, len, "  swmdata  not mounted");
+		else
+			(void)snprintf(raw, len, "  swmdata  %s used of %s",
+			    f6_gib(a, sizeof(a), f6_used),
+			    f6_gib(b, sizeof(b), f6_total));
+	}
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
@@ -239,10 +372,10 @@ panel_words(char *raw, size_t len, int n, int idx)
 		"Panels",
 		"MOD+F1     this help",
 		"MOD+F2     top: the sessions, and ending one",
+		"MOD+F6     disks",
 		"MOD+F9     about this machine",
 		"MOD+F10    power off",
-		"MOD+F3..F8 not yet",
-		"",
+		"MOD+F3..F5, F7, F8 not yet",
 		"Esc closes"
 	};
 	static const char	*power[PANEL_LINES] = {
@@ -263,6 +396,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 2:
 		f2_line(raw, len, idx);
+		break;
+	case 6:
+		f6_line(raw, len, idx);
 		break;
 	case 10:
 		(void)snprintf(raw, len, "%s", power[idx]);
@@ -523,7 +659,7 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n != 1 && n != 2 && n != 9 && n != 10) {
+	if (n != 1 && n != 2 && n != 6 && n != 9 && n != 10) {
 		warnx("panel %d: %s", n, n > 10 ? "reserved" : "not yet");
 		return;
 	}
@@ -533,7 +669,8 @@ panel_toggle(int n, bool real)
 	if (n == 2) {
 		f2_sel = 0;
 		f2_sample();
-	}
+	} else if (n == 6)
+		f6_sample();
 	panel_draw();
 	if (sheet == NULL) {
 		warnx("panel %d: no output to draw it on", n);

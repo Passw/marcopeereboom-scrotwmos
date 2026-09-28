@@ -859,6 +859,10 @@ panel_legs(void)
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 2: closed", 0),
 	    "MOD+F2 draws top; a client's Enter ends nothing; Esc closes");
+	check(alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
+	    green("p6") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 6: closed", 0), "MOD+F6 draws disks; Esc closes");
 	check(alt("F3") == 0 && seen(log, "panel 3: not yet", 0) &&
 	    lines(log, "panel 3: open") == 0, "MOD+F3 is not yet");
 
