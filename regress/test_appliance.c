@@ -959,25 +959,32 @@ secrets_none(const char *s)
 	return (1);
 }
 
-/* fill_root_files on dir/<root>, its home and rescue flags; stderr caught. */
+/*
+ * fill_root_files on dir/<root>, its home and rescue flags, the release's
+ * stub standing in for the swmtool it copies (none when notool); stderr
+ * caught.
+ */
 struct files {
 	const char	*root;
 	int		 home;
 	int		 rescue;
+	int		 notool;
 };
 
 static int
 files_in(void *arg)
 {
 	struct files	*f = arg;
-	char		 r[512], agent[512];
+	char		 r[512], agent[512], tool[512];
 	int		 fd, rc;
 
 	at(f->root, r, sizeof(r));
 	at("rel/" APPLIANCE_AGENT, agent, sizeof(agent));
+	at("rel/" APPLIANCE_STUB, tool, sizeof(tool));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_root_files(fd, agent, "ab", f->home, f->rescue);
+	rc = fill_root_files(fd, agent, f->notool ? NULL : tool, "ab",
+	    f->home, f->rescue);
 	(void)close(fd);
 	return (rc);
 }
@@ -2892,7 +2899,8 @@ main(int argc, char **argv)
 		at("fr", p, sizeof(p));
 		ok = ok && stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755 &&
 		    is("fr/.old_root", S_IFDIR) && is("fr/home/ab", S_IFDIR) &&
-		    absent("fr/swmdata") && absent("fr/efi");
+		    absent("fr/swmdata") && absent("fr/efi") &&
+		    absent("fr/opt/scrotwmos");
 		at("fr/opt/scrotwmd/scrotwmd", p, sizeof(p));
 		at("rel/" APPLIANCE_AGENT, q, sizeof(q));
 		got = slurp(p, &glen);
@@ -2909,7 +2917,7 @@ main(int argc, char **argv)
 		FAILM(buf);
 
 	TEST("no home image: no home mount point; a resolver link is kept; "
-	    "rescue: the disks' mount points");
+	    "rescue: the disks' mount points, swmtool");
 	at("fr2", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	at("fr2/etc", p, sizeof(p));
@@ -2924,8 +2932,9 @@ main(int argc, char **argv)
 	    is("fr2/.old_root", S_IFDIR) && is("fr2/swmdata", S_IFDIR) &&
 	    is("fr2/efi", S_IFDIR);
 	if (ok) {
-		uint8_t	*got;
-		size_t	 glen;
+		uint8_t		*got, *want;
+		size_t		 glen, wlen;
+		struct stat	 sb;
 
 		/* No libc-locales at all: made, with the one line. */
 		at("fr2/etc/default/libc-locales", p, sizeof(p));
@@ -2933,11 +2942,42 @@ main(int argc, char **argv)
 		ok = got != NULL &&
 		    strcmp((char *)got, "en_US.UTF-8 UTF-8\n") == 0;
 		free(got);
+		/*
+		 * The swmtool it was given, 0755: rescue runs it.  What
+		 * fill_root gives (the swmtool running, exe_near, and rescue
+		 * by the root's sets) runs only past xbps-install, in
+		 * check-appliance's qemu install: there a rescue root with
+		 * no swmtool to copy fails the install.  A copy not made at
+		 * all is caught by neither.
+		 */
+		at("fr2/" APPLIANCE_TOOL_DIR "/" APPLIANCE_TOOL, p, sizeof(p));
+		at("rel/" APPLIANCE_STUB, q, sizeof(q));
+		got = slurp(p, &glen);
+		want = slurp(q, &wlen);
+		ok = ok && got != NULL && want != NULL && glen == wlen &&
+		    memcmp(got, want, glen) == 0 && stat(p, &sb) == 0 &&
+		    (sb.st_mode & 07777) == 0755;
+		free(got);
+		free(want);
 	}
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
+
+	TEST("rescue with no swmtool to copy: refused");
+	at("fr3", p, sizeof(p));
+	(void)mkdir(p, 0755);
+	fl.root = "fr3";
+	fl.home = 0;
+	fl.rescue = 1;
+	fl.notool = 1;
+	if (caught(files_in, &fl, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "no swmtool") != NULL)
+		PASS();
+	else
+		FAILM("taken");
+	fl.notool = 0;
 
 	TEST("the locale files: a link, a FIFO, over the cap -- refused");
 	ok = 1;

@@ -35,6 +35,9 @@
 #define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || header || dom0 image] */
 #define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
 #define APPLIANCE_AGENT		"scrotwmd"	/* the static session agent */
+/* Where a rescue root carries swmtool, from its root: swmtool upgrade. */
+#define APPLIANCE_TOOL_DIR	"opt/scrotwmos/bin"
+#define APPLIANCE_TOOL		"swmtool"
 
 /* The session uid every world's session runs as (session_uid). */
 #define APPLIANCE_SESSION_UID	500001
@@ -167,10 +170,11 @@ int	cmd_fill(int argc, char **argv);
  * as rootfd and never through a link or into a FIFO in it: the locale
  * enabled in libc-locales and made the default, the desktop's
  * fonts and foot, the resolver file, the root 0755, .old_root, the home's
- * mount point when home, swmdata and efi when rescue, the agent.  0, or -1
- * with the reason on stderr.
+ * mount point when home, swmdata and efi when rescue, the agent, and when
+ * rescue the swmtool tool at APPLIANCE_TOOL_DIR, 0755.  0, or -1 with the
+ * reason on stderr.
  */
-int	fill_root_files(int rootfd, const char *agent, const char *session,
-	    int home, int rescue);
+int	fill_root_files(int rootfd, const char *agent, const char *tool,
+	    const char *session, int home, int rescue);
 
 #endif /* SWMTOOL_APPLIANCE_H */
