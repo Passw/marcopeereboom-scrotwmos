@@ -873,8 +873,18 @@ panel_legs(void)
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0),
 	    "MOD+F8 draws machine; Esc closes");
-	check(alt("F3") == 0 && seen(log, "panel 3: not yet", 0) &&
-	    lines(log, "panel 3: open") == 0, "MOD+F3 is not yet");
+	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
+	    green("p3") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 3: closed", 0),
+	    "MOD+F3 draws the log (here: no monitor to read it); Esc closes");
+	check(alt("F4") == 0 && seen(log, "panel 4: open", 0) &&
+	    green("p4") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 4: closed", 0),
+	    "MOD+F4 draws the alerts; Esc closes");
+	check(alt("F5") == 0 && seen(log, "panel 5: not yet", 0) &&
+	    lines(log, "panel 5: open") == 0, "MOD+F5 is not yet");
 
 	/* Under the lock: only F9 and F10, and the log says which. */
 	(void)snprintf(out, sizeof(out), "%s/plock.out", work);

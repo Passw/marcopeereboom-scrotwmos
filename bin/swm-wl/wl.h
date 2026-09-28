@@ -375,6 +375,8 @@ void	guru_key(xkb_keysym_t);
 bool	guru_button(double lx, double ly, uint32_t button, bool pressed,
 	    bool real);
 int	guru_waiting(void);
+struct guru_alert;
+int	guru_list(int i, struct guru_alert *out, bool *waiting);
 bool	dom0_owns_input(void);
 
 /* --- wl_panel.c ---------------------------------------------------------- */

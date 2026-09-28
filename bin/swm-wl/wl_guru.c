@@ -45,6 +45,7 @@
 #define GURU_LINES	5
 #define GURU_LINE_H	16	/* a line's height when no font is up */
 #define GURU_EAT_MAX	8	/* buttons held down on the band at once */
+#define GURU_DONE_MAX	8	/* continued alerts F4 remembers */
 #define GURU_EAT_VIRTUAL 0x80000000U	/* a client's press (BTN_* < 0x300) */
 #define GURU_RAW	256	/* a line's words */
 /* safe_text makes a byte at most \xNN, four; "+@stp;" goes before. */
@@ -69,6 +70,9 @@ struct guru_output {
 
 static struct wlr_scene_tree	*guru_tree;
 static struct guru_set		 alerts;
+/* The alerts continued this boot, newest first: F4's, in RAM only. */
+static struct guru_alert	 done[GURU_DONE_MAX];
+static int			 done_n;
 static struct wl_list		 guru_outputs;
 static struct wl_event_source	*blink;
 static bool			 frame_on = true, shown, dead_shown;
@@ -375,7 +379,44 @@ guru_continue(void)
 		return;
 	guru_log(h.code, h.object, h.name, h.count, "dismissed");
 	(void)guru_set_dismiss(&alerts);
+	memmove(&done[1], &done[0], sizeof(done[0]) * (GURU_DONE_MAX - 1));
+	done[0] = h;
+	if (done_n < GURU_DONE_MAX)
+		done_n++;
 	guru_refresh();
+}
+
+/*
+ * F4's alerts (wl_panel.c): i counts those waiting, oldest first, then
+ * the lost line, then those continued this boot, newest first.  1 and
+ * *out with *waiting set, or 0 past the last.
+ */
+int
+guru_list(int i, struct guru_alert *out, bool *waiting)
+{
+	if (i < alerts.n) {
+		*out = alerts.a[i];
+		*waiting = true;
+		return (1);
+	}
+	i -= alerts.n;
+	if (alerts.lost > 0) {
+		if (i == 0) {
+			memset(out, 0, sizeof(*out));
+			out->code = ALERT_LOST;
+			out->object = alerts.worst;
+			out->count = alerts.lost;
+			*waiting = true;
+			return (1);
+		}
+		i--;
+	}
+	if (i < done_n) {
+		*out = done[i];
+		*waiting = false;
+		return (1);
+	}
+	return (0);
 }
 
 bool
@@ -472,6 +513,7 @@ guru_cleanup(void)
 		guru_output_destroy(go);
 	guru_tree = NULL;
 	memset(&alerts, 0, sizeof(alerts));
+	done_n = 0;
 	shown = dead_shown = false;
 	eat_n = 0;
 	frame_on = true;

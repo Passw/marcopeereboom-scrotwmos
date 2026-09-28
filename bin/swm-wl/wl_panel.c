@@ -23,13 +23,17 @@
  * a panel a real keyboard opened only a real Esc closes, so no program can
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F9 and F10 open, above the lock, and the lock keeps its seat.
- * Built: F1 help, F2 top, F6 disks, F7 devices, F8 machine, F9 about,
- * F10 power; F3 to F5 are not yet, F11 and F12 reserved.  Its words are
- * ours but the world's, the sessions' and the disks' names and the cpu's
- * model, which are escaped.
+ * Built: F1 help, F2 top, F3 log, F4 alerts, F6 disks, F7 devices, F8
+ * machine, F9 about, F10 power; F5 is not yet, F11 and F12 reserved.
+ * Its words are ours but the world's, the sessions' and the disks' names,
+ * the cpu's model and the log's lines, which are escaped.
  */
 
 #include "wl.h"
+#include "bin/swm-wl/guru_set.h"
+#include "lib/libsession/alert.h"
+#include "lib/libsession/helper.h"
+#include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
@@ -37,6 +41,7 @@
 
 #include <dirent.h>
 #include <err.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -520,6 +525,72 @@ f8_line(char *raw, size_t len, int idx)
 	}
 }
 
+/*
+ * F4 alerts: the guru's, as the band shows them one at a time: those
+ * waiting and the lost line, then those continued this boot, each its
+ * id, what happened, its session and how often.  RAM only; drawn on
+ * open.
+ */
+static void
+f4_line(char *raw, size_t len, int idx)
+{
+	const struct alert_words	*w;
+	struct guru_alert		 a;
+	char				 id[ALERT_ID_LEN], n[32];
+	bool				 waiting;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Alerts    %d waiting    Esc closes",
+		    guru_waiting());
+		return;
+	}
+	if (idx == 1 && !guru_list(0, &a, &waiting)) {
+		(void)snprintf(raw, len, "  none this boot");
+		return;
+	}
+	if (!guru_list(idx - 1, &a, &waiting))
+		return;
+	alert_id(id, a.code, a.object);
+	w = alert_words(a.code);
+	n[0] = '\0';
+	if (a.count > 1)
+		(void)snprintf(n, sizeof(n), " x%" PRIu32, a.count);
+	(void)snprintf(raw, len, "%c %s  %s%s%s%s", waiting ? '>' : ' ', id,
+	    w != NULL ? w->what : "?", a.name[0] != '\0' ? "  " : "", a.name,
+	    n);
+}
+
+/*
+ * F3 log: this boot's last lines from the kernel log, the monitor's to
+ * read (LOG_TAIL): every line written from userspace -- the dom0's, and
+ * the sessions' daemons', which write the same log -- never the kernel's.
+ * Sampled on open and once a second while open.
+ */
+#define F3_LINES	(1 + HELPER_LOG_LINES)
+
+static struct helper_log_tail	 f3;
+static bool			 f3_ok;
+
+static void
+f3_sample(void)
+{
+	f3_ok = privsep_log_tail(&f3) == 0;
+}
+
+/* Line idx of F3 into raw. */
+static void
+f3_line(char *raw, size_t len, int idx)
+{
+	if (idx == 0)
+		(void)snprintf(raw, len, "Log    this boot, newest last    "
+		    "Esc closes");
+	else if (!f3_ok && idx == 1)
+		(void)snprintf(raw, len, "  no log here: no monitor to read "
+		    "it");
+	else if (f3_ok && (uint32_t)(idx - 1) < f3.n)
+		(void)snprintf(raw, len, "  %s", f3.line[idx - 1]);
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
@@ -527,11 +598,11 @@ panel_words(char *raw, size_t len, int n, int idx)
 	static const char	*help[PANEL_LINES] = {
 		"Panels",
 		"MOD+F1  this help           MOD+F2  top: the sessions",
+		"MOD+F3  log                 MOD+F4  alerts",
 		"MOD+F6  disks               MOD+F7  devices",
 		"MOD+F8  machine             MOD+F9  about",
 		"MOD+F10 power off",
-		"MOD+F3..F5 not yet",
-		"",
+		"MOD+F5  not yet (the net VM)",
 		"Esc closes"
 	};
 	static const char	*power[PANEL_LINES] = {
@@ -552,6 +623,12 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 2:
 		f2_line(raw, len, idx);
+		break;
+	case 3:
+		f3_line(raw, len, idx);
+		break;
+	case 4:
+		f4_line(raw, len, idx);
 		break;
 	case 6:
 		f6_line(raw, len, idx);
@@ -653,7 +730,7 @@ panel_draw(void)
 	char			 raw[PANEL_RAW], esc[PANEL_ESC];
 	char			 text[PANEL_TEXT];
 	float			 green[4], black[4];
-	int			 i, lh, bw, bh, px, py, iw;
+	int			 i, lh, bw, bh, px, py, iw, nl, step;
 
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
@@ -693,7 +770,10 @@ panel_draw(void)
 	wlr_scene_node_set_position(&frame->node, px, py);
 	wlr_scene_node_set_position(&inner->node, px + PANEL_BORDER,
 	    py + PANEL_BORDER);
-	for (i = 0; i < PANEL_LINES && bar_font_ready(); i++) {
+	/* F3 is a log: more lines, one line apart; the others two. */
+	nl = panel_open == 3 ? F3_LINES : PANEL_LINES;
+	step = panel_open == 3 ? lh : 2 * lh;
+	for (i = 0; i < nl && bar_font_ready(); i++) {
 		panel_words(raw, sizeof(raw), panel_open, i);
 		if (raw[0] == '\0')
 			continue;
@@ -707,7 +787,7 @@ panel_draw(void)
 		if (sb == NULL)
 			continue;
 		wlr_scene_node_set_position(&sb->node,
-		    px + 2 * PANEL_BORDER, py + lh + i * 2 * lh);
+		    px + 2 * PANEL_BORDER, py + lh + i * step);
 		panel_drawn = true;
 	}
 }
@@ -718,14 +798,17 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
-/* F2 is sampled and drawn again once a second, only while it is open. */
+/* F2 and F3 are sampled and drawn again once a second, only while open. */
 static int
 f2_tick(void *data)
 {
 	(void)data;
-	if (panel_open != 2)
+	if (panel_open == 2)
+		f2_sample();
+	else if (panel_open == 3)
+		f3_sample();
+	else
 		return (0);
-	f2_sample();
 	panel_draw();
 	if (f2_timer != NULL)
 		(void)wl_event_source_timer_update(f2_timer, F2_TICK_MS);
@@ -834,7 +917,7 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n < 1 || n > 10 || (n >= 3 && n <= 5)) {
+	if (n < 1 || n > 10 || n == 5) {
 		warnx("panel %d: %s", n, n > 10 ? "reserved" : "not yet");
 		return;
 	}
@@ -855,6 +938,9 @@ panel_toggle(int n, bool real)
 	case 8:
 		f8_sample();
 		break;
+	case 3:
+		f3_sample();
+		break;
 	default:
 		break;
 	}
@@ -866,7 +952,7 @@ panel_toggle(int n, bool real)
 		return;
 	}
 	warnx("panel %d: open", n);
-	f2_arm(n == 2);
+	f2_arm(n == 2 || n == 3);
 	if (took)
 		seat_take("under a panel");
 }
