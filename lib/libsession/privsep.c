@@ -1473,10 +1473,6 @@ handle_create(int ctl_fd)
 		send_error(ctl_fd, errbuf);
 		goto out_free;
 	}
-	if (cfg.rescue)
-		warnx("monitor: session %s: rescue, root with every "
-		    "capability", cfg.name);
-
 	/* Validate (monitor is root — paranoid about all input). */
 	if (helper_validate(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
@@ -1611,6 +1607,11 @@ handle_create(int ctl_fd)
 		send_error(ctl_fd, errbuf);
 		goto out_net;
 	}
+
+	/* After every check, so a refused CREATE logs no grant. */
+	if (cfg.rescue)
+		warnx("monitor: session %s: rescue, root with every "
+		    "capability", cfg.name);
 
 	/* The privileged part: create the namespace jail. */
 	child_pid = monitor_launch(&cfg);

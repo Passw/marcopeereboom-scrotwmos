@@ -170,6 +170,14 @@ session_name_valid(const char *name)
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
+ * Inside a world's root image: the agent (bus mode's daemon, which the
+ * installer's fill puts there), and the resolver file a container binds
+ * read-only from the dom0's (the dom0's DHCP client writes it).  A rescue
+ * session is pinned to both (session_rescue_ok).
+ */
+#define SESSION_AGENT_PATH	"/opt/scrotwmd/scrotwmd"
+#define SESSION_RESOLV_PATH	"/etc/resolv.conf"
+/*
  * An image's label: its path under SESSION_IMAGE_ROOT, the id the monitor
  * keys it by (keys_data_key(master, label)).  The one rule, for the monitor
  * that opens an image and the installer that makes it: 1 to
@@ -508,9 +516,11 @@ int	session_runs_as_own_uid(int kind, uid_t session_uid);
  * The monitor's rescue authority, in one place so the test can reach it.
  * rescue is the rescue world's session name (privsep.h privsep_rescue),
  * "" or NULL for none: then cfg->rescue is cleared and 0 returned.  Given
- * one, only a container of that name is admitted, and it is given its
- * power: cfg->rescue, run as root, no seccomp, the host's network.  Any
- * other session is refused: -1, with a message in errbuf (if non-NULL).
+ * one, only a container of that name is admitted, pinned to its agent in
+ * bus mode on its own image (the resolver bind alone),
+ * and it is given its power: cfg->rescue, run as root, no seccomp, the
+ * host's network.  Any other session, or that one in any other shape, is
+ * refused: -1, with a message in errbuf (if non-NULL).
  */
 int	session_rescue_ok(struct session_config *cfg, const char *rescue,
 	    char *errbuf, size_t errlen);

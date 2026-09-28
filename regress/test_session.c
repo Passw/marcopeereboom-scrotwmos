@@ -1078,21 +1078,45 @@ test_id_real(void)
 }
 
 /*
+ * The shape the installer gives a rescue session: its agent in bus mode,
+ * its own image, the resolver bind read-only, TERM in its environment.
+ */
+static void
+rescue_config(struct session_config *cfg)
+{
+	default_config(cfg);
+	cfg->kind = SESSION_KIND_CONTAINER;
+	cfg->name = "rescue";
+	cfg->rootfs = NULL;
+	cfg->image = SESSION_IMAGE_ROOT "/0123456789abcdef";
+	cfg->daemon_path = SESSION_AGENT_PATH;
+	cfg->mounts[0].src = SESSION_RESOLV_PATH;
+	cfg->mounts[0].dst = SESSION_RESOLV_PATH;
+	cfg->mounts[0].flags = SESSION_MOUNT_RO;
+	cfg->nmounts = 1;
+	cfg->envp[0] = "TERM=foot";
+	cfg->nenvp = 1;
+}
+
+/*
  * The monitor's rescue authority (session_rescue_ok): no rescue world, and
  * every session is as it was, power cleared; a rescue world, and only a
  * container of its name is admitted, given root, no seccomp and the host's
- * network; any other session is refused beside it.
+ * network; any other session is refused beside it.  What runs as root is
+ * pinned: each thing the compositor could choose instead -- custom exec,
+ * another program, no image, a share, another mount or the resolver's
+ * read-write -- is refused, the power not given.
  */
 static void
 test_rescue_ok(void)
 {
-	struct session_config	cfg;
-	char			errbuf[256];
+	static const char *const argv[] = { "sh", NULL };
+	struct session_config	 cfg;
+	char			 errbuf[256];
+	int			 i;
 
 	TEST(rescue_ok);
-	default_config(&cfg);
-	cfg.kind = SESSION_KIND_CONTAINER;
-	cfg.name = "rescue";
+	rescue_config(&cfg);
 	cfg.run_uid = cfg.run_gid = SESSION_UID_FLOOR;
 	cfg.seccomp = SESSION_SECCOMP_BASIC;
 	cfg.rescue = 1;
@@ -1107,8 +1131,12 @@ test_rescue_ok(void)
 	    cfg.seccomp == SESSION_SECCOMP_NONE &&
 	    cfg.net == SESSION_NET_HOST,
 	    "rescue_ok: its container is root, no seccomp, host network");
-	default_config(&cfg);
-	cfg.kind = SESSION_KIND_CONTAINER;
+	rescue_config(&cfg);
+	cfg.nmounts = 0;
+	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
+	    0 && cfg.rescue == 1,
+	    "rescue_ok: with no resolver bind, admitted too");
+	rescue_config(&cfg);
 	cfg.name = "other";
 	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
 	    -1 && cfg.rescue == 0 && strstr(errbuf, "alone") != NULL,
@@ -1122,6 +1150,46 @@ test_rescue_ok(void)
 	ASSERT(session_rescue_ok(&cfg, "rescue", errbuf, sizeof(errbuf)) ==
 	    -1 && cfg.rescue == 0,
 	    "rescue_ok: a plain daemon of its name is refused");
+
+	/* Each shape but the one: refused, and no power. */
+	for (i = 0; i < 8; i++) {
+		rescue_config(&cfg);
+		switch (i) {
+		case 0:
+			cfg.argv = argv;
+			break;
+		case 1:
+			cfg.daemon_path = "/bin/sh";
+			break;
+		case 2:
+			cfg.image = NULL;
+			cfg.rootfs = "/";
+			break;
+		case 3:
+			cfg.share = 1;
+			break;
+		case 4:
+			cfg.mounts[0].flags = SESSION_MOUNT_RW;
+			break;
+		case 5:
+			cfg.mounts[0].src = "/run/x";
+			break;
+		case 6:
+			cfg.mounts[0].dst = SESSION_AGENT_PATH;
+			break;
+		case 7:
+			cfg.mounts[1] = cfg.mounts[0];
+			cfg.nmounts = 2;
+			break;
+		}
+		if (session_rescue_ok(&cfg, "rescue", errbuf,
+		    sizeof(errbuf)) != -1 || cfg.rescue != 0 ||
+		    strstr(errbuf, "nothing more") == NULL) {
+			printf("(shape %d) ", i);
+			FAIL("rescue_ok: a shape the compositor chose is "
+			    "admitted");
+		}
+	}
 	PASS();
 }
 
@@ -4406,8 +4474,9 @@ test_seccomp_basic_launch(void)
 /*
  * What the session reports of itself, as its exit status: 1 its effective
  * capabilities are none, 2 its /dev lacks the host's kmsg, 4 /swmdata took
- * no write, 8 no_new_privs is set, 16 a seccomp filter is on.  A rescue
- * session reports 0; any other, all five.
+ * no write, 8 no_new_privs is set, 16 a seccomp filter is on, 32 it sees
+ * the host's /dev/shm (a mark planted there).  A rescue session reports
+ * 0; any other, the first five: no session sees the host's /dev/shm.
  */
 #define RESCUE_PROBE							\
 	"r=0; s=/proc/self/status; "					\
@@ -4416,6 +4485,7 @@ test_seccomp_basic_launch(void)
 	"echo rescue > /swmdata/probe 2>/dev/null || r=$((r | 4)); "	\
 	"grep -q '^NoNewPrivs:[[:space:]]*1' $s && r=$((r | 8)); "	\
 	"grep -q '^Seccomp:[[:space:]]*[12]' $s && r=$((r | 16)); "	\
+	"[ -e /dev/shm/.rsctest-mark ] && r=$((r | 32)); "		\
 	"exit $r"
 
 /*
@@ -4490,9 +4560,16 @@ rescue_launch_child(int rescue, const char *t)
 	cfg.net = SESSION_NET_HOST;
 	cfg.seccomp = rescue ? SESSION_SECCOMP_NONE : SESSION_SECCOMP_BASIC;
 	cfg.rescue = rescue;
-	if ((pid = session_launch(&cfg)) <= 0)
+	/* The mark: a file in the host's /dev/shm, for the session to miss. */
+	if ((fd = open("/dev/shm/.rsctest-mark", O_WRONLY | O_CREAT |
+	    O_CLOEXEC, 0600)) < 0)
+		return (113);
+	(void)close(fd);
+	pid = session_launch(&cfg);
+	st = pid > 0 ? session_wait(pid) : 0;
+	(void)unlink("/dev/shm/.rsctest-mark");
+	if (pid <= 0)
 		return (109);
-	st = session_wait(pid);
 	(void)session_cleanup("rsctest");
 	if (!WIFEXITED(st))
 		return (110);
@@ -4544,8 +4621,8 @@ test_rescue_launch(void)
 			printf("(%s: status %d) ", i ? "rescue" : "not rescue",
 			    WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 			FAIL(i ? "rescue launch: caps, no filter, the host's "
-			    "/dev and /swmdata" : "rescue launch: none of it "
-			    "without rescue");
+			    "/dev and /swmdata, its own /dev/shm" :
+			    "rescue launch: none of it without rescue");
 		}
 	}
 	PASS();

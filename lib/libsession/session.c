@@ -295,16 +295,28 @@ setup_dev(void)
 
 /*
  * A rescue session's devices and disks (privsep.h privsep_rescue): the
- * host's own /dev, with every submount, in place of setup_dev's floor, and
- * the host's /swmdata, both read-write.  The mount points are the rescue
- * root's own (the installer makes them: the root is read-only).  Called
- * after pivot_root, before the old root is detached.
+ * host's own /dev, with every submount but /dev/shm (its own), in place
+ * of setup_dev's floor, and the host's /swmdata, both read-write.  The
+ * mount points are the rescue root's own (the installer makes them: the
+ * root is read-only).  Called after pivot_root, before the old root is
+ * detached.
  */
 static int
 setup_rescue(void)
 {
 	if (mount(OLD_ROOT "/dev", "/dev", NULL, MS_BIND | MS_REC, NULL) != 0) {
 		warn("rescue: bind /dev");
+		return (-1);
+	}
+	/*
+	 * Its own /dev/shm over the dom0's, as setup_dev gives every other
+	 * session: the dom0's is the compositor's to write, and nothing the
+	 * compositor writes may be in rescue's view (a file a root program
+	 * reads as a script, named by the environment the compositor sends).
+	 */
+	if (mount("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=1777,size=256m") != 0) {
+		warn("rescue: its own /dev/shm");
 		return (-1);
 	}
 	if (mount(OLD_ROOT SESSION_SWMDATA_ROOT, SESSION_SWMDATA_ROOT, NULL,
@@ -886,6 +898,29 @@ session_runs_as_own_uid(int kind, uid_t session_uid)
 	    session_uid != 0);
 }
 
+/*
+ * Is cfg the one shape a rescue session takes: bus mode (no argv), the
+ * agent, an image, no share, and at most the read-only resolver bind?  1
+ * or 0.
+ */
+static int
+rescue_pinned(const struct session_config *cfg)
+{
+	const struct session_mount	*m = &cfg->mounts[0];
+
+	if (cfg->argv != NULL || cfg->share || cfg->image == NULL ||
+	    cfg->image[0] == '\0' || cfg->daemon_path == NULL ||
+	    strcmp(cfg->daemon_path, SESSION_AGENT_PATH) != 0)
+		return (0);
+	if (cfg->nmounts > 1 || (cfg->nmounts == 1 &&
+	    (m->src == NULL || m->dst == NULL ||
+	    strcmp(m->src, SESSION_RESOLV_PATH) != 0 ||
+	    strcmp(m->dst, SESSION_RESOLV_PATH) != 0 ||
+	    m->flags != SESSION_MOUNT_RO)))
+		return (0);
+	return (1);
+}
+
 int
 session_rescue_ok(struct session_config *cfg, const char *rescue,
     char *errbuf, size_t errlen)
@@ -898,6 +933,19 @@ session_rescue_ok(struct session_config *cfg, const char *rescue,
 		if (errbuf != NULL)
 			(void)snprintf(errbuf, errlen, "a rescue world runs "
 			    "its rescue session alone");
+		return (-1);
+	}
+	/*
+	 * What runs as root is not the compositor's to choose: its agent in
+	 * bus mode, on its own image (keyed under its own master), with the
+	 * resolver bind alone; setup_rescue keeps anything the compositor
+	 * writes out of its view.  The compositor still owns rescue's keyboard
+	 * and screen (open-update's residual).
+	 */
+	if (!rescue_pinned(cfg)) {
+		if (errbuf != NULL)
+			(void)snprintf(errbuf, errlen, "a rescue session is "
+			    "its agent on its own image, and nothing more");
 		return (-1);
 	}
 	cfg->rescue = 1;

@@ -26,7 +26,7 @@
  */
 
 #include "installer/appliance.h"
-#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _AGENT_PATH */
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -310,14 +310,14 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		 * read-only; its home is read-write at /home/<session>.
 		 */
 		fprintf(f,
-		    "session_daemon[%s]\t= /opt/scrotwmd/scrotwmd\n"
+		    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
 		    "session_net[%s]\t= host\n"
 		    "session_gpu[%s]\t= 0\n"
 		    "session_env[%s]\t= TERM=foot\n"
 		    "session_pids_max[%s]\t= 512\n"
 		    "session_mem_max[%s]\t= 4G\n"
-		    "session_mount[%s]\t= /etc/resolv.conf /etc/resolv.conf "
-		    "ro\n"
+		    "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
+		    SESSION_RESOLV_PATH " ro\n"
 		    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
 		    w->name, w->name, w->name, w->name, w->name, w->name,
 		    w->name, w->name, home);
