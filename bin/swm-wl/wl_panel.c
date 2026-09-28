@@ -23,9 +23,10 @@
  * a panel a real keyboard opened only a real Esc closes, so no program can
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F9 and F10 open, above the lock, and the lock keeps its seat.
- * Built: F1 help, F2 top, F6 disks, F9 about, F10 power; F3 to F5, F7
- * and F8 are not yet, F11 and F12 reserved.  Its words are ours but the
- * world's, the sessions' and the disks' names, which are escaped.
+ * Built: F1 help, F2 top, F6 disks, F7 devices, F8 machine, F9 about,
+ * F10 power; F3 to F5 are not yet, F11 and F12 reserved.  Its words are
+ * ours but the world's, the sessions' and the disks' names and the cpu's
+ * model, which are escaped.
  */
 
 #include "wl.h"
@@ -364,18 +365,196 @@ f6_line(char *raw, size_t len, int idx)
 	}
 }
 
+/*
+ * F7 devices: the kernel's input devices by kind and count, no name,
+ * sorted by what they can send (capabilities/ev): a relative axis is a
+ * pointer, an absolute one a touchpad, tablet or touch screen, a key
+ * that repeats a keyboard; and whether one plugged in now is taken.
+ * Sampled on open.
+ */
+#define EV_BIT(ev, b)	(((ev) >> (b)) & 1UL)
+
+static int	f7_kbd, f7_ptr, f7_abs, f7_other;
+
+static void
+f7_sample(void)
+{
+	char		 path[PATH_MAX];
+	struct dirent	*de;
+	unsigned long	 ev;
+	FILE		*f;
+	DIR		*d;
+	int		 ok;
+
+	f7_kbd = f7_ptr = f7_abs = f7_other = 0;
+	if ((d = opendir("/sys/class/input")) == NULL)
+		return;
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "input", 5) != 0 ||
+		    snprintf(path, sizeof(path),
+		    "/sys/class/input/%s/capabilities/ev", de->d_name) >=
+		    (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
+			continue;
+		ok = fscanf(f, "%lx", &ev) == 1;
+		(void)fclose(f);
+		if (!ok)
+			continue;
+		if (EV_BIT(ev, 2))		/* EV_REL */
+			f7_ptr++;
+		else if (EV_BIT(ev, 3))		/* EV_ABS */
+			f7_abs++;
+		else if (EV_BIT(ev, 20))	/* EV_REP */
+			f7_kbd++;
+		else
+			f7_other++;
+	}
+	(void)closedir(d);
+}
+
+/* Line idx of F7 into raw. */
+static void
+f7_line(char *raw, size_t len, int idx)
+{
+	extern bool	allow_hotplug;
+
+	switch (idx) {
+	case 0:
+		(void)snprintf(raw, len, "Devices    Esc closes");
+		break;
+	case 1:
+		(void)snprintf(raw, len, "  %-28s %5s", "kind", "count");
+		break;
+	case 2:
+		(void)snprintf(raw, len, "  %-28s %5d", "keyboards", f7_kbd);
+		break;
+	case 3:
+		(void)snprintf(raw, len, "  %-28s %5d", "pointers", f7_ptr);
+		break;
+	case 4:
+		(void)snprintf(raw, len, "  %-28s %5d",
+		    "touchpads, tablets, touch", f7_abs);
+		break;
+	case 5:
+		(void)snprintf(raw, len, "  %-28s %5d",
+		    "other (buttons, switches)", f7_other);
+		break;
+	case 7:
+		(void)snprintf(raw, len, "  a device plugged in now: %s",
+		    allow_hotplug ? "taken (allow_hotplug)" :
+		    "refused, once the boot's devices are in");
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * F8 machine: the cpus, the memory and how long it has been up, from
+ * /proc; never the kernel's command line.  Sampled on open.
+ */
+static long		 f8_cpus;
+static long long	 f8_mem, f8_avail;	/* MiB */
+static long long	 f8_up;			/* seconds */
+static char		 f8_model[128];
+
+/* The number after key in /proc/meminfo, in MiB, or F2_NONE. */
+static long long
+f8_meminfo(const char *key)
+{
+	char		 line[128], k[64];
+	long long	 v = F2_NONE, n;
+	FILE		*f;
+
+	if ((f = fopen("/proc/meminfo", "re")) == NULL)
+		return (F2_NONE);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "%63[^:]: %lld", k, &n) == 2 &&
+		    strcmp(k, key) == 0) {
+			v = n / 1024;
+			break;
+		}
+	(void)fclose(f);
+	return (v);
+}
+
+static void
+f8_sample(void)
+{
+	char		 line[256], *p;
+	double		 up;
+	FILE		*f;
+
+	f8_cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	f8_mem = f8_meminfo("MemTotal");
+	f8_avail = f8_meminfo("MemAvailable");
+	f8_up = F2_NONE;
+	if ((f = fopen("/proc/uptime", "re")) != NULL) {
+		if (fscanf(f, "%lf", &up) == 1 && up >= 0)
+			f8_up = (long long)up;
+		(void)fclose(f);
+	}
+	f8_model[0] = '\0';
+	if ((f = fopen("/proc/cpuinfo", "re")) != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL)
+			if (strncmp(line, "model name", 10) == 0 &&
+			    (p = strchr(line, ':')) != NULL) {
+				p += strspn(p + 1, " \t") + 1;
+				p[strcspn(p, "\n")] = '\0';
+				(void)snprintf(f8_model, sizeof(f8_model), "%s",
+				    p);
+				break;
+			}
+		(void)fclose(f);
+	}
+}
+
+/* Line idx of F8 into raw. */
+static void
+f8_line(char *raw, size_t len, int idx)
+{
+	char	a[32], b[32];
+
+	switch (idx) {
+	case 0:
+		(void)snprintf(raw, len, "Machine    Esc closes");
+		break;
+	case 2:
+		(void)snprintf(raw, len, "  cpus      %ld", f8_cpus);
+		break;
+	case 3:
+		if (f8_model[0] != '\0')
+			(void)snprintf(raw, len, "  cpu       %s", f8_model);
+		break;
+	case 4:
+		(void)snprintf(raw, len, "  memory    %s, %s available",
+		    f6_gib(a, sizeof(a), f8_mem),
+		    f6_gib(b, sizeof(b), f8_avail));
+		break;
+	case 5:
+		if (f8_up == F2_NONE)
+			(void)snprintf(raw, len, "  up        -");
+		else
+			(void)snprintf(raw, len,
+			    "  up        %lldd %02lld:%02lld", f8_up / 86400,
+			    f8_up % 86400 / 3600, f8_up % 3600 / 60);
+		break;
+	default:
+		break;
+	}
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
 {
 	static const char	*help[PANEL_LINES] = {
 		"Panels",
-		"MOD+F1     this help",
-		"MOD+F2     top: the sessions, and ending one",
-		"MOD+F6     disks",
-		"MOD+F9     about this machine",
-		"MOD+F10    power off",
-		"MOD+F3..F5, F7, F8 not yet",
+		"MOD+F1  this help           MOD+F2  top: the sessions",
+		"MOD+F6  disks               MOD+F7  devices",
+		"MOD+F8  machine             MOD+F9  about",
+		"MOD+F10 power off",
+		"MOD+F3..F5 not yet",
+		"",
 		"Esc closes"
 	};
 	static const char	*power[PANEL_LINES] = {
@@ -399,6 +578,12 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 6:
 		f6_line(raw, len, idx);
+		break;
+	case 7:
+		f7_line(raw, len, idx);
+		break;
+	case 8:
+		f8_line(raw, len, idx);
 		break;
 	case 10:
 		(void)snprintf(raw, len, "%s", power[idx]);
@@ -659,18 +844,30 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n != 1 && n != 2 && n != 6 && n != 9 && n != 10) {
+	if (n < 1 || n > 10 || (n >= 3 && n <= 5)) {
 		warnx("panel %d: %s", n, n > 10 ? "reserved" : "not yet");
 		return;
 	}
 	took = panel_open == PANEL_NONE && !session_locked();
 	panel_open = n;
 	panel_real = real;
-	if (n == 2) {
+	switch (n) {
+	case 2:
 		f2_sel = 0;
 		f2_sample();
-	} else if (n == 6)
+		break;
+	case 6:
 		f6_sample();
+		break;
+	case 7:
+		f7_sample();
+		break;
+	case 8:
+		f8_sample();
+		break;
+	default:
+		break;
+	}
 	panel_draw();
 	if (sheet == NULL) {
 		warnx("panel %d: no output to draw it on", n);

@@ -863,6 +863,16 @@ panel_legs(void)
 	    green("p6") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 6: closed", 0), "MOD+F6 draws disks; Esc closes");
+	check(alt("F7") == 0 && seen(log, "panel 7: open", 0) &&
+	    green("p7") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 7: closed", 0),
+	    "MOD+F7 draws devices; Esc closes");
+	check(alt("F8") == 0 && seen(log, "panel 8: open", 0) &&
+	    green("p8") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 8: closed", 0),
+	    "MOD+F8 draws machine; Esc closes");
 	check(alt("F3") == 0 && seen(log, "panel 3: not yet", 0) &&
 	    lines(log, "panel 3: open") == 0, "MOD+F3 is not yet");
 
