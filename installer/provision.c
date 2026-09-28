@@ -69,6 +69,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -330,6 +331,46 @@ provision_now(struct timespec *ts)
 	ts->tv_sec -= ts->tv_sec % 2;
 	ts->tv_nsec = 0;
 	return (0);
+}
+
+int
+provision_stamp_tree(int dirfd, const struct timespec ts[2])
+{
+	DIR		*d;
+	struct dirent	*de;
+	int		 fd, rc = 0;
+
+	if ((fd = dup(dirfd)) < 0 || (d = fdopendir(fd)) == NULL) {
+		warn("stamp the ESP");
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	while (rc == 0 && (de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0)
+			continue;
+		if (de->d_type == DT_DIR) {
+			if ((fd = openat(dirfd, de->d_name, O_RDONLY |
+			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+				warn("stamp %s", de->d_name);
+				rc = -1;
+				break;
+			}
+			rc = provision_stamp_tree(fd, ts);
+			(void)close(fd);
+		} else if (utimensat(dirfd, de->d_name, ts,
+		    AT_SYMLINK_NOFOLLOW) != 0) {
+			warn("stamp %s", de->d_name);
+			rc = -1;
+		}
+	}
+	(void)closedir(d);
+	if (rc == 0 && futimens(dirfd, ts) != 0) {
+		warn("stamp a directory of the ESP");
+		rc = -1;
+	}
+	return (rc);
 }
 
 /*
@@ -595,24 +636,12 @@ fill_image(const struct prov_install *in, size_t idx, const char *mnt)
 }
 
 /*
- * Hold off SIGINT/SIGTERM/SIGHUP/SIGQUIT until every return path has
- * cleaned up: a signal mid-run would strand a key, a mapping or a half
- * install.  A pending one lands when prov_release restores the mask.
  * SIGPIPE is ignored so a tool that exits before reading its passphrase
- * fails the step (EPIPE) instead of killing us before cleanup.  The
- * process is not dumpable for the call: no core carries the caller's
- * passwords or libkeys' working copies, and an unprivileged process of
- * our uid cannot read our memory.  The tools themselves run with the
- * default signal state (execute.c).  0, or -1.
+ * fails the step (EPIPE) instead of killing us before cleanup.  The tools
+ * themselves run with the default signal state (execute.c).
  */
-struct prov_sig {
-	sigset_t		omask;
-	struct sigaction	opipe;
-	int			odump;
-};
-
-static int
-prov_hold(struct prov_sig *s)
+int
+provision_hold(struct prov_sig *s)
 {
 	struct sigaction	ign;
 	sigset_t		block;
@@ -644,8 +673,8 @@ prov_hold(struct prov_sig *s)
 	return (0);
 }
 
-static void
-prov_release(struct prov_sig *s)
+void
+provision_release(struct prov_sig *s)
 {
 	/* 2 (suid_dumpable) is not settable: then it stays 0, the safe way. */
 	if (s->odump == 0 || s->odump == 1)
@@ -766,23 +795,36 @@ passwords_done(const struct prov_install *in)
 				    strlen(in->worlds[w].slot[i].pass));
 }
 
-/*
- * s's config as it is sealed, into pt (KEYS_CONFIG_MAX): the three files
- * its caller gave, and the boot field the provisioner fills -- the digest
- * of the header of s's boot image, the pair the stub holds them to.  Its
- * length, or 0.
- */
-static size_t
-slot_config(const struct prov_slot *s, uint8_t *pt)
+size_t
+provision_config(const struct keys_config *files, const uint8_t *img,
+    size_t imglen, uint8_t *pt)
 {
-	struct keys_config	c = s->config;
+	struct keys_config	c = *files;
 	uint8_t			dg[KEYS_IMAGE_SHA_LEN];
 
-	if (keys_image_hdr_digest(s->image, s->imagelen, dg) != 0)
+	if (keys_image_hdr_digest(img, imglen, dg) != 0)
 		return (0);
 	c.f[KEYS_CONFIG_BOOT] = dg;
 	c.len[KEYS_CONFIG_BOOT] = sizeof(dg);
 	return (keys_config_build(&c, pt, KEYS_CONFIG_MAX));
+}
+
+const char *
+provision_image_bad(const uint8_t *release_pk, const uint8_t *img,
+    size_t len, struct keys_image_hdr *h)
+{
+	/* One the stub reads: the blob within its cap. */
+	if (img == NULL || len <= KEYS_IMAGE_PREFIX_LEN ||
+	    len > KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD)
+		return ("no boot image, or one too large for the stub");
+	/* One it runs: release-signed under the key the stub trusts. */
+	if (keys_image_verify(release_pk, img, len, h) != 0)
+		return ("the boot image is not signed by the release key");
+	/* The stub holds it to its architecture and handoff: so does this. */
+	if (h->arch != KEYS_IMAGE_ARCH || h->handoff != KEYS_HANDOFF_VERSION)
+		return ("the boot image is for another architecture or "
+		    "handoff");
+	return (NULL);
 }
 
 /*
@@ -795,6 +837,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
     const uint8_t *release_pk, uint8_t *pt)
 {
 	struct keys_image_hdr	h;
+	const char		*why;
 
 	/* A world the stub cannot type is a world that cannot boot. */
 	if (s->user == NULL ||
@@ -809,29 +852,13 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 		    KEYS_WORLD_PASS_MAX);
 		return (0);
 	}
-	/*
-	 * The boot image: one the stub reads (the blob within its cap) and
-	 * one it runs -- release-signed under the key the stub trusts.
-	 */
-	if (s->image == NULL || s->imagelen <= KEYS_IMAGE_PREFIX_LEN ||
-	    s->imagelen > KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD) {
-		warnx("provision: world %zu slot %zu: no boot image, or one "
-		    "too large for the stub", w, i);
-		return (0);
-	}
-	if (keys_image_verify(release_pk, s->image, s->imagelen, &h) != 0) {
-		warnx("provision: world %zu slot %zu: the boot image is not "
-		    "signed by the release key", w, i);
-		return (0);
-	}
-	/* The stub holds it to its architecture and handoff: so does this. */
-	if (h.arch != KEYS_IMAGE_ARCH || h.handoff != KEYS_HANDOFF_VERSION) {
-		warnx("provision: world %zu slot %zu: the boot image is for "
-		    "another architecture or handoff", w, i);
+	if ((why = provision_image_bad(release_pk, s->image, s->imagelen,
+	    &h)) != NULL) {
+		warnx("provision: world %zu slot %zu: %s", w, i, why);
 		return (0);
 	}
 	/* The config the stub would refuse is refused here. */
-	if (slot_config(s, pt) == 0) {
+	if (provision_config(&s->config, s->image, s->imagelen, pt) == 0) {
 		warnx("provision: world %zu slot %zu: a config the stub would "
 		    "refuse", w, i);
 		return (0);
@@ -956,9 +983,33 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 	return (1);
 }
 
+uint8_t *
+provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const char *user, const uint8_t *pt, size_t ptlen,
+    char name[KEYS_BLOB_NAME_LEN + 1], size_t *envlen)
+{
+	uint8_t	*env;
+	size_t	 cap = ptlen + KEYS_BLOB_OVERHEAD;
+
+	if (keys_blob_name(master, kind, user, name) != 0) {
+		warnx("provision: keys_blob_name");
+		return (NULL);
+	}
+	if ((env = malloc(cap)) == NULL) {
+		warn("malloc");
+		return (NULL);
+	}
+	if ((*envlen = keys_blob_seal(master, name, pt, ptlen, env,
+	    cap)) == 0) {
+		warnx("provision: keys_blob_seal");
+		free(env);
+		return (NULL);
+	}
+	return (env);
+}
+
 /*
- * Seal ptlen bytes of pt under master as the blob keys_blob_name(master,
- * kind, user) names, a new file under k->espfd, recorded so a failure
+ * provision_seal as a new file under k->espfd, recorded so a failure
  * removes it.  0, or -1.
  */
 static int
@@ -967,21 +1018,13 @@ seal_blob(struct prov_keys *k, const uint8_t master[KEYS_MASTER_LEN],
 {
 	char	*name = k->blob[k->nblob];
 	uint8_t	*env;
-	size_t	 cap = ptlen + KEYS_BLOB_OVERHEAD, envlen;
+	size_t	 envlen;
 	int	 rc = -1;
 
-	if (keys_blob_name(master, kind, user, name) != 0) {
-		warnx("provision: keys_blob_name");
+	if ((env = provision_seal(master, kind, user, pt, ptlen, name,
+	    &envlen)) == NULL)
 		return (-1);
-	}
-	if ((env = malloc(cap)) == NULL) {
-		warn("malloc");
-		return (-1);
-	}
-	if ((envlen = keys_blob_seal(master, name, pt, ptlen, env,
-	    cap)) == 0)
-		warnx("provision: keys_blob_seal");
-	else if (write_new_at(k->espfd, name, env, envlen) == 0) {
+	if (write_new_at(k->espfd, name, env, envlen) == 0) {
 		k->nblob++;
 		rc = 0;
 	}
@@ -1174,7 +1217,7 @@ provision(const struct prov_install *in)
 	}
 	if (in->swmdata != NULL && (swmfd = swmdata_open(in->swmdata)) < 0)
 		goto early;
-	if (prov_hold(&sig) != 0)
+	if (provision_hold(&sig) != 0)
 		goto early;
 	if ((k = keys_pages()) == NULL)
 		goto out;
@@ -1239,7 +1282,8 @@ provision(const struct prov_install *in)
 			if (seal_blob(k, k->master[w], KEYS_BLOB_BOOT,
 			    s->user, s->image, s->imagelen) != 0)
 				goto out;
-			n = slot_config(s, pt);
+			n = provision_config(&s->config, s->image,
+			    s->imagelen, pt);
 			if (seal_blob(k, k->master[w], KEYS_BLOB_CONFIG,
 			    s->user, pt, n) != 0)
 				goto out;
@@ -1294,7 +1338,7 @@ out:
 	if (k != NULL)
 		passwords_done(in);	/* keys were made: on every path */
 	keys_done(k, rc != 0);
-	prov_release(&sig);
+	provision_release(&sig);
 early:
 	if (espfd >= 0)
 		(void)close(espfd);

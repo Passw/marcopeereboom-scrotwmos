@@ -17,6 +17,7 @@
 #ifndef SWMTOOL_PROVISION_H
 #define SWMTOOL_PROVISION_H
 
+#include <signal.h>	/* sigset_t, struct sigaction */
 #include <stddef.h>	/* size_t */
 #include <stdint.h>	/* uint64_t, uint8_t */
 #include <time.h>	/* struct timespec */
@@ -156,5 +157,57 @@ int	provision_check(const struct prov_install *in);
  * password asks again at once.  1 or 0.
  */
 int	provision_pass_ok(const char *pass);
+
+/*
+ * The pieces of an install an update does again,
+ * one way for both.
+ *
+ * provision_image_bad: why the signed boot image img ([sig || header ||
+ * image], len bytes) is not one the stub runs -- it reads it (the blob
+ * within its cap) and it verifies under release_pk, for this architecture
+ * and KEYS_HANDOFF_VERSION -- or NULL, h its header.  The reason names no
+ * world or slot: the caller says whose.
+ */
+const char	*provision_image_bad(const uint8_t *release_pk,
+		    const uint8_t *img, size_t len, struct keys_image_hdr *h);
+/*
+ * A slot's config as it is sealed, into pt (KEYS_CONFIG_MAX): the three
+ * files of files, and the boot field the stub holds them to -- the digest
+ * of the header of the signed boot image img.  Its length, or 0.
+ */
+size_t	provision_config(const struct keys_config *files, const uint8_t *img,
+	    size_t imglen, uint8_t *pt);
+/*
+ * ptlen bytes of pt sealed under master as the blob keys_blob_name(master,
+ * kind, user) names: that name into name, the envelope malloc'd (the
+ * caller frees it), its length in *envlen.  NULL, said.
+ */
+uint8_t	*provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
+	    const char *user, const uint8_t *pt, size_t ptlen,
+	    char name[KEYS_BLOB_NAME_LEN + 1], size_t *envlen);
+/*
+ * Every entry under dirfd, and below, given ts, then the directory itself
+ * (last: its children's are set without touching its own; a FAT root has
+ * no directory entry and keeps no time, and takes the call).  The ESP is
+ * anyone's to read, and its times would say which world's files were
+ * written when (all its files one time; the store gets
+ * the same from provision).  Nothing there is a link.  0, or -1.
+ */
+int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
+/*
+ * Hold off SIGINT/SIGTERM/SIGHUP/SIGQUIT until every return path has
+ * cleaned up: a signal mid-run would strand a key, a mapping or a half
+ * install.  A pending one lands when provision_release restores the
+ * mask.  SIGPIPE is ignored.  The process is not dumpable while held: no
+ * core carries a password or libkeys' working copies, and an unprivileged
+ * process of our uid cannot read our memory.  0, or -1 said.
+ */
+struct prov_sig {
+	sigset_t		omask;
+	struct sigaction	opipe;
+	int			odump;
+};
+int	provision_hold(struct prov_sig *s);
+void	provision_release(struct prov_sig *s);
 
 #endif /* SWMTOOL_PROVISION_H */

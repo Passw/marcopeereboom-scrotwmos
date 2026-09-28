@@ -35,7 +35,6 @@
 
 #include <linux/fs.h>	/* BLKGETSIZE64 */
 
-#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -594,54 +593,6 @@ appliance_compute(const struct install_answer *ans,
 	return (provision_now(&a->in.stamp));
 }
 
-/*
- * Every entry under dirfd, and below, given ts, then the directory itself
- * (last: its children's are set without touching its own; a FAT root has
- * no directory entry and keeps no time, and takes the call).  The ESP is
- * anyone's to read, and its times would say which world's files were
- * written when (all its files one time; the store gets
- * the same from provision).  Nothing there is a link.  0, or -1.
- */
-static int
-stamp_tree(int dirfd, const struct timespec ts[2])
-{
-	DIR		*d;
-	struct dirent	*de;
-	int		 fd, rc = 0;
-
-	if ((fd = dup(dirfd)) < 0 || (d = fdopendir(fd)) == NULL) {
-		warn("stamp the ESP");
-		if (fd >= 0)
-			(void)close(fd);
-		return (-1);
-	}
-	while (rc == 0 && (de = readdir(d)) != NULL) {
-		if (strcmp(de->d_name, ".") == 0 ||
-		    strcmp(de->d_name, "..") == 0)
-			continue;
-		if (de->d_type == DT_DIR) {
-			if ((fd = openat(dirfd, de->d_name, O_RDONLY |
-			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-				warn("stamp %s", de->d_name);
-				rc = -1;
-				break;
-			}
-			rc = stamp_tree(fd, ts);
-			(void)close(fd);
-		} else if (utimensat(dirfd, de->d_name, ts,
-		    AT_SYMLINK_NOFOLLOW) != 0) {
-			warn("stamp %s", de->d_name);
-			rc = -1;
-		}
-	}
-	(void)closedir(d);
-	if (rc == 0 && futimens(dirfd, ts) != 0) {
-		warn("stamp a directory of the ESP");
-		rc = -1;
-	}
-	return (rc);
-}
-
 /* The slot whose username is user, or -1. */
 static int
 slot_of(const struct appliance *a, const char *user)
@@ -1035,7 +986,7 @@ appliance_laydown(void *arg)
 
 		ts[0] = ts[1] = a->in.stamp;
 		if ((fd = open(a->esp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0 || stamp_tree(fd, ts) != 0)
+		    O_CLOEXEC)) < 0 || provision_stamp_tree(fd, ts) != 0)
 			rc = -1;
 		if (fd >= 0)
 			(void)close(fd);
