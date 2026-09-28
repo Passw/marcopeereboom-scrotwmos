@@ -87,6 +87,7 @@ struct swm_action	actions[FN_INVALID + 2] = {  /* +1 sentinel, +1 FN_INVALID */
 	[KF_MVRG_PREV]		= { "mvrg_prev",	0, {.id = -1} },
 	[FN_MVWS_N]		= { "mvws_%d",		0, {0} },
 	[FN_NAME_WORKSPACE]	= { "name_workspace",	0, {0} },
+	[FN_PANEL_N]		= { "panel_%d",		0, {0} },
 	[FN_POWEROFF]		= { "poweroff",		0, {0} },
 	[FN_PRIOR_LAYOUT]	= { "prior_layout",	0, {.id = SWM_ARG_ID_PRIOR_LAYOUT} },
 	[FN_QUIT]		= { "quit",		0, {0} },
@@ -196,6 +197,7 @@ binding_action_is_structural(enum swm_actionid action)
 	case FN_WS_EMPTY:
 	case FN_WS_EMPTY_MOVE:
 	case FN_MVWS_N:
+	case FN_PANEL_N:
 	case FN_SPAWN_CUSTOM:
 	case FN_POWEROFF:
 	case FN_QUIT:
@@ -324,7 +326,7 @@ update_modkey(uint16_t mod)
 {
 	struct swm_binding		*bp;
 	struct swm_binding		**affected;
-	int				 count, i;
+	int				 count, dropped, i;
 
 	/*
 	 * Modifying bp->mod in-place corrupts the RB tree because mod is
@@ -350,10 +352,25 @@ update_modkey(uint16_t mod)
 			RB_REMOVE(swm_binding_tree, &bindings, affected[i]);
 			affected[i]->mod = (affected[i]->mod & ~mod_key) | mod;
 		}
+		/*
+		 * A new modkey that is itself a modifier a binding also
+		 * holds (modkey = Control and MOD+Ctrl+1) folds two bindings
+		 * into one key: the first in the tree's order keeps it, the
+		 * plain MOD one, and the other is dropped and said.
+		 */
+		dropped = 0;
 		for (i = 0; i < count; i++) {
-			if (RB_INSERT(swm_binding_tree, &bindings, affected[i]))
-				errx(1, "update_modkey: RB_INSERT duplicate");
+			if (RB_INSERT(swm_binding_tree, &bindings,
+			    affected[i]) == NULL)
+				continue;
+			free(affected[i]->spawn_name);
+			free(affected[i]);
+			dropped++;
 		}
+		if (dropped > 0)
+			warnx("modkey: %d binding%s held the new modkey too "
+			    "and fold into others on the same keys; dropped",
+			    dropped, dropped > 1 ? "s" : "");
 		free(affected);
 	}
 
@@ -536,6 +553,8 @@ setconfbinding(uint8_t asop, const char *selector, const char *value, int flags,
 
 #define MOD	mod_key
 #define MODSHIFT (mod_key | SWM_MOD_SHIFT)
+#define MODCTRL (mod_key | SWM_MOD_CONTROL)
+#define MODCTRLSHIFT (mod_key | SWM_MOD_CONTROL | SWM_MOD_SHIFT)
 
 void
 setup_keybindings(void)
@@ -604,6 +623,24 @@ setup_keybindings(void)
 	BINDKEYN(MODSHIFT,	SWM_XK_F10,		FN_MVWS_N,	20);
 	BINDKEYN(MODSHIFT,	SWM_XK_F11,		FN_MVWS_N,	21);
 	BINDKEYN(MODSHIFT,	SWM_XK_F12,		FN_MVWS_N,	22);
+	/*
+	 * Workspaces 11..22 on the number row as well: MOD+Ctrl switches,
+	 * MOD+Ctrl+Shift moves a window.  The dom0 gives MOD+F1..F12 to
+	 * its panels; this row is where 11..22 live there.  Not the F-row
+	 * with Ctrl: with modkey = Mod1 that is Ctrl+Alt+Fn, the VT switch.
+	 */
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_1,		FN_MVWS_N,	11);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_2,		FN_MVWS_N,	12);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_3,		FN_MVWS_N,	13);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_4,		FN_MVWS_N,	14);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_5,		FN_MVWS_N,	15);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_6,		FN_MVWS_N,	16);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_7,		FN_MVWS_N,	17);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_8,		FN_MVWS_N,	18);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_9,		FN_MVWS_N,	19);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_0,		FN_MVWS_N,	20);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_minus,		FN_MVWS_N,	21);
+	BINDKEYN(MODCTRLSHIFT,	SWM_XK_equal,		FN_MVWS_N,	22);
 	BINDKEY(MODSHIFT,	SWM_XK_slash,		FN_NAME_WORKSPACE);
 	BINDKEY(MODSHIFT,	SWM_XK_q,		FN_QUIT);
 	BINDKEY(MOD,		SWM_XK_r,		FN_RAISE);
@@ -662,6 +699,18 @@ setup_keybindings(void)
 	BINDKEYN(MOD,		SWM_XK_F10,		FN_WS_N,	20);
 	BINDKEYN(MOD,		SWM_XK_F11,		FN_WS_N,	21);
 	BINDKEYN(MOD,		SWM_XK_F12,		FN_WS_N,	22);
+	BINDKEYN(MODCTRL,	SWM_XK_1,		FN_WS_N,	11);
+	BINDKEYN(MODCTRL,	SWM_XK_2,		FN_WS_N,	12);
+	BINDKEYN(MODCTRL,	SWM_XK_3,		FN_WS_N,	13);
+	BINDKEYN(MODCTRL,	SWM_XK_4,		FN_WS_N,	14);
+	BINDKEYN(MODCTRL,	SWM_XK_5,		FN_WS_N,	15);
+	BINDKEYN(MODCTRL,	SWM_XK_6,		FN_WS_N,	16);
+	BINDKEYN(MODCTRL,	SWM_XK_7,		FN_WS_N,	17);
+	BINDKEYN(MODCTRL,	SWM_XK_8,		FN_WS_N,	18);
+	BINDKEYN(MODCTRL,	SWM_XK_9,		FN_WS_N,	19);
+	BINDKEYN(MODCTRL,	SWM_XK_0,		FN_WS_N,	20);
+	BINDKEYN(MODCTRL,	SWM_XK_minus,		FN_WS_N,	21);
+	BINDKEYN(MODCTRL,	SWM_XK_equal,		FN_WS_N,	22);
 	BINDKEY(MOD,		SWM_XK_Right,		FN_WS_NEXT);
 	BINDKEY(MOD,		SWM_XK_Left,		FN_WS_PREV);
 	BINDKEY(MOD,		SWM_XK_Up,		FN_WS_NEXT_ALL);

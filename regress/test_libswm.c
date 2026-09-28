@@ -1446,6 +1446,76 @@ TEST(binding_modkey_control_exhaustive)
 	swm_shutdown(c);
 }
 
+/*
+ * Workspaces 11..22 on the number row (doc/open-questions.html
+ * the F keys): MOD+Ctrl switches, MOD+Ctrl+Shift moves a window, for
+ * every build.  MOD+F1..F12 stay workspaces here; only the dom0 build
+ * gives them to its panels.
+ */
+TEST(binding_number_row_ws)
+{
+	static const uint32_t	 keys[12] = { SWM_XK_1, SWM_XK_2, SWM_XK_3,
+	    SWM_XK_4, SWM_XK_5, SWM_XK_6, SWM_XK_7, SWM_XK_8, SWM_XK_9,
+	    SWM_XK_0, SWM_XK_minus, SWM_XK_equal };
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	int			 i, ws = 0, mv = 0;
+
+	c = swm_init(NULL, NULL, NULL);
+	for (i = 0; i < 12; i++) {
+		bp = binding_lookup(SWM_MOD_1 | SWM_MOD_CONTROL, KEYBIND,
+		    keys[i]);
+		ws += bp != NULL && bp->action == FN_WS_N && bp->num == 11 + i;
+		bp = binding_lookup(SWM_MOD_1 | SWM_MOD_CONTROL |
+		    SWM_MOD_SHIFT, KEYBIND, keys[i]);
+		mv += bp != NULL && bp->action == FN_MVWS_N &&
+		    bp->num == 11 + i;
+	}
+	ASSERT(ws == 12);
+	ASSERT(mv == 12);
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_F1);
+	ASSERT(bp != NULL && bp->action == FN_WS_N && bp->num == 11);
+	swm_shutdown(c);
+}
+
+/*
+ * modkey = Control folds MOD+Ctrl+1 into MOD+1: the plain one keeps the
+ * key (workspace 1), the other is dropped, and nothing exits.
+ */
+TEST(binding_modkey_control_folds)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init(NULL, NULL, NULL);
+	update_modkey(SWM_MOD_CONTROL);
+	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_1);
+	ASSERT(bp != NULL && bp->action == FN_WS_N && bp->num == 1);
+	bp = binding_lookup(SWM_MOD_CONTROL | SWM_MOD_SHIFT, KEYBIND,
+	    SWM_XK_1);
+	ASSERT(bp != NULL && bp->action == FN_MVWS_N && bp->num == 1);
+	swm_shutdown(c);
+}
+
+/* panel_N binds like ws_N; panel_0 is refused. */
+TEST(binding_panel_parses)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+	char			*emsg = NULL;
+
+	c = swm_init(NULL, NULL, NULL);
+	ASSERT_EQ(setconfbinding(SWM_ASOP_BASIC, "panel_3", "MOD+F3", 0,
+	    &emsg), 0);
+	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_F3);
+	ASSERT(bp != NULL && bp->action == FN_PANEL_N && bp->num == 3);
+	ASSERT(binding_action_is_structural(FN_PANEL_N) == 1);
+	ASSERT(setconfbinding(SWM_ASOP_BASIC, "panel_0", "MOD+F4", 0,
+	    &emsg) != 0);
+	free(emsg);
+	swm_shutdown(c);
+}
+
 /* --- Binding action classification tests ---------------------------------- */
 
 /*
@@ -2654,6 +2724,9 @@ main(void)
 	run_binding_count_default_keys();
 	run_binding_modkey_update();
 	run_binding_modkey_control_exhaustive();
+	run_binding_number_row_ws();
+	run_binding_modkey_control_folds();
+	run_binding_panel_parses();
 
 	printf("\nBinding action classification:\n");
 	run_structural_focus_actions();

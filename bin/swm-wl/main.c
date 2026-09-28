@@ -4721,6 +4721,8 @@ action_focus_pointer(void)
 static bool
 dispatch_binding(struct swm_binding *bp)
 {
+	extern int	workspace_limit;
+
 	switch (bp->action) {
 	case FN_FOCUS_NEXT:		action_focus_next(); break;
 	case FN_FOCUS_PREV:		action_focus_prev(); break;
@@ -4751,8 +4753,27 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_WS_NEXT:		action_ws_next(); break;
 	case FN_WS_PREV:		action_ws_prev(); break;
 	case FN_WS_PRIOR:		action_ws_prior(); break;
-	case FN_WS_N:			action_ws(bp->num - 1); break;
-	case FN_MVWS_N:			action_mvws(bp->num - 1); break;
+	case FN_WS_N:
+	case FN_MVWS_N:
+		/*
+		 * A key for a workspace past workspace_limit is refused: the
+		 * bar never shows it, so a window sent there is lost from
+		 * view.  Raise the limit and every key works.
+		 */
+		if (bp->num > workspace_limit) {
+			warnx("workspace %d is past workspace_limit (%d): "
+			    "refused", bp->num, workspace_limit);
+			break;
+		}
+		if (bp->action == FN_WS_N)
+			action_ws(bp->num - 1);
+		else
+			action_mvws(bp->num - 1);
+		break;
+	case FN_PANEL_N:
+		/* The dom0's, taken before the lock (keyboard_handle_key). */
+		warnx("panel_%d: panels are the dom0 build's", bp->num);
+		break;
 	case FN_FOCUS_PRIOR:		action_focus_prior(); break;
 	case FN_RAISE:			action_raise(); break;
 	case FN_BELOW_TOGGLE:		action_below_toggle(); break;
