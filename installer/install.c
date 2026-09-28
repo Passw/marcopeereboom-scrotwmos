@@ -405,10 +405,13 @@ cmd_install(int argc, char **argv)
 			goto out;
 		}
 		if (strlen(passphrase) < INSTALL_PASSPHRASE_MIN) {
-			warnx("passphrase too short (minimum %d characters)",
-			    INSTALL_PASSPHRASE_MIN);
+			warnx("the passphrase is empty");
 			goto out;
 		}
+		if (strlen(passphrase) < INSTALL_PASSPHRASE_ADVISE)
+			warnx("a passphrase under %d characters is easy to "
+			    "guess from a stolen disk; taking it",
+			    INSTALL_PASSPHRASE_ADVISE);
 		/* Keep it off swap for its brief life (best effort). */
 		if (mlock(passphrase, strlen(passphrase) + 1) != 0)
 			warn("mlock passphrase");

@@ -35,9 +35,13 @@
 
 /*
  * The shortest secret the installer takes: the LUKS passphrase, and a world
- * password (provision refuses one shorter): one floor for both.
+ * password (provision refuses one shorter): one character, never empty.
+ * Below INSTALL_PASSPHRASE_ADVISE the installer says so and takes it: the
+ * weakest world password bounds the FDE against an offline attack on the
+ * ESP, and that is a recommendation, not a rule (open-questions.html).
  */
-#define INSTALL_PASSPHRASE_MIN	8
+#define INSTALL_PASSPHRASE_MIN		1
+#define INSTALL_PASSPHRASE_ADVISE	12
 
 /*
  * swmtool install's exit when it refused before writing anything to the

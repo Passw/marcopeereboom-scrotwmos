@@ -39,7 +39,7 @@
 # usage: sudo -E sh scripts/appliance/mk-appliance-iso.sh
 #   env: SWM_WORLDS   space-separated world usernames (empty => passwordless)
 #        SWM_WPASS<n>  password for world <n> (1-based, aligned to SWM_WORLDS),
-#                      8+ chars (INSTALL_PASSPHRASE_MIN)
+#                      1+ chars (INSTALL_PASSPHRASE_MIN; under 12 is said)
 #        OUT          output image        (default: build/appliance-usb.img)
 #        SWMSTUB      the EFI stub         (default: build/swmstub/swmstub.efi)
 #        MKKEYS       the sealer           (default: build/regress/mkkeys)

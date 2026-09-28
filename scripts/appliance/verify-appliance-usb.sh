@@ -67,7 +67,7 @@
 #
 # usage: sh verify-appliance-usb.sh [image] [outdir]
 #   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
-#                       [a-z0-9] only (the lock leg types them), 8+ chars
+#                       [a-z0-9] only (the lock leg types them), 1+ chars
 #        DISK_BUS       usb (default: the stick) or nvme (a disk the
 #                       installer laid down, booted as it is on metal)
 set -u

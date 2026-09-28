@@ -654,12 +654,20 @@ slot_of(const struct appliance *a, const char *user)
 	return (-1);
 }
 
-/* Keep s as slot n's password, in locked memory; s is wiped either way. */
+/*
+ * Keep s as slot n's password, in locked memory; s is wiped either way.  A
+ * short one is taken, and said to be a bad idea (INSTALL_PASSPHRASE_ADVISE),
+ * naming the slot by number, as every passwords message does.
+ */
 static int
 keep_pass(struct appliance *a, size_t n, char *s)
 {
 	size_t	len = strlen(s);
 
+	if (len < INSTALL_PASSPHRASE_ADVISE)
+		warnx("slot %zu: a password under %d characters is easy to "
+		    "guess from a stolen disk; taking it", n + 1,
+		    INSTALL_PASSPHRASE_ADVISE);
 	if ((a->pass[n] = malloc(len + 1)) == NULL) {
 		warn("malloc");
 		explicit_bzero(s, len);

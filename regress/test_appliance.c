@@ -327,16 +327,17 @@ answer_at(const char *name, const char *kbd, const char *disk,
 	free(s);
 }
 
-/* The passwords file at dir/<name>, mode; short makes slot 3's 7 bytes. */
+/* The passwords file at dir/<name>, mode; badone makes slot 4's non-ASCII. */
 static void
-passwords_at(const char *name, mode_t mode, int shortone)
+passwords_at(const char *name, mode_t mode, int badone)
 {
 	char	p[512], buf[512];
 	size_t	i, n = 0;
 
 	for (i = 0; i < 4; i++)
 		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "%s %s\n",
-		    users[i], shortone && i == 3 ? "seven77" : passes[i]);
+		    users[i], badone && i == 3 ? "caf\xc3\xa9-cafe" :
+		    passes[i]);
 	at(name, p, sizeof(p));
 	put(p, buf, n, mode);
 }
@@ -2451,6 +2452,26 @@ main(int argc, char **argv)
 		FAILM(buf);
 	unbuild(&b);
 
+	/* No floor but one character: under 12 is said, by slot, and taken. */
+	TEST("a short password is taken and said, by its slot number alone");
+	(void)caught(build, &b, buf, sizeof(buf));
+	at("pwshort", p, sizeof(p));
+	puts_to(p, "marco b\nmarcob cherry-orchard-12\nrescue rescue12\n"
+	    "decoy decoy123\n", 0600);
+	pw.file = "pwshort";
+	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
+	    strcmp(b.app.world[0].slot[0].pass, "b") == 0 &&
+	    strstr(buf, "slot 1: a password under 12") != NULL &&
+	    strstr(buf, "slot 2:") == NULL &&
+	    strstr(buf, "slot 3: a password under 12") != NULL &&
+	    strstr(buf, "marco") == NULL && strstr(buf, "rescue") == NULL &&
+	    strstr(buf, "decoy") == NULL;
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+	unbuild(&b);
+
 	TEST("a bad passwords file is refused, naming no username");
 	ok = 1;
 	{
@@ -2502,13 +2523,13 @@ main(int argc, char **argv)
 	unbuild(&b);
 
 	/*
-	 * Asked on a terminal: a password short of the floor first, asked
+	 * Asked on a terminal: an empty password first, asked
 	 * again at once for the same slot, then each slot's twice.
 	 */
-	TEST("asked on a terminal: twice each, a short one asked again");
+	TEST("asked on a terminal: twice each, an empty one asked again");
 	(void)caught(build, &b, buf, sizeof(buf));
 	{
-		static const char *const	typed[] = { "shrt7x",
+		static const char *const	typed[] = { "",
 		    "banana12", "banana12", "cherry12", "cherry12",
 		    "rescue12", "rescue12", "decoy123", "decoy123" };
 		static const char		want[] =
@@ -2526,9 +2547,10 @@ main(int argc, char **argv)
 		rc = tty_passwords(&tl);
 		ok = rc == 0 && strcmp(tl.out, want) == 0 &&
 		    count_of(tl.err, "again") == 1 &&
-		    strstr(tl.err, "slot 1: the password must be 8-") !=
+		    strstr(tl.err, "slot 1: the password must be 1-") !=
 		    NULL && secrets_none(tl.err);
-		for (i = 0; ok && i < tl.ntyped; i++)
+		/* The empty entry is in every string: the rest are not. */
+		for (i = 1; ok && i < tl.ntyped; i++)
 			ok = strstr(tl.out, typed[i]) == NULL &&
 			    strstr(tl.err, typed[i]) == NULL &&
 			    strstr(tl.echo, typed[i]) == NULL;
@@ -2542,13 +2564,13 @@ main(int argc, char **argv)
 		FAILM("a slot's password, a prompt, or what was said is wrong");
 	unbuild(&b);
 
-	TEST("a password under the floor is refused before the disk");
+	TEST("a password the stub cannot type is refused before the disk");
 	(void)caught(build, &b, buf, sizeof(buf));
-	passwords_at("pwshort", 0600, 1);
-	pw.file = "pwshort";
+	passwords_at("pwbad", 0600, 1);
+	pw.file = "pwbad";
 	if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
 	    caught(check_in, &b.app.in, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "the password must be 8-") != NULL)
+	    strstr(buf, "the password must be 1-") != NULL)
 		PASS();
 	else
 		FAILM(buf);
@@ -3194,17 +3216,17 @@ main(int argc, char **argv)
 		/* Each refusal before the disk leaves it zeros. */
 		TEST("refused before the disk: the disk is left as it was");
 		/* Fixtures first: an err() after loop_disk leaks nothing. */
-		passwords_at("pwshort", 0600, 1);
+		passwords_at("pwbad", 0600, 1);
 		passwords_at("pw644", 0644, 0);
 		release_at("relbad", 1);
 		ok = loop_disk("d0.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
 			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
 			answer_at("ide.conf", "de", dev, "UTC", REPO, NULL);
-			ok = install("i.conf", "pwshort", "rel", "fill",
+			ok = install("i.conf", "pwbad", "rel", "fill",
 			    "l0", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l0", "the password must be 8-") &&
+			    logged("l0", "the password must be 1-") &&
 			    install("i.conf", "pw644", "rel", "fill",
 			    "l1", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) && logged("l1", "mode 0600") &&

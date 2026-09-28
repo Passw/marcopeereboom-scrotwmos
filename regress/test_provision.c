@@ -24,7 +24,7 @@
  * decoy, a rescue with a home) is provisioned with no swmdata, then
  *   - every bad input is refused before anything is made: the release
  *     key, the worlds and slots, each credential rule (empty, too long,
- *     non-ASCII, a control byte, DEL, shorter than INSTALL_PASSPHRASE_MIN;
+ *     non-ASCII, a control byte, DEL; one character is taken;
  *     provision_pass_ok, the installer's ask-again, the same password
  *     rule), a username twice, a boot image that is missing, too short,
  *     too large for the stub or not signed by the release key, one signed
@@ -1128,16 +1128,12 @@ main(void)
 	w[1].slot[0].pass = pw("del\x7f-delete");
 	REFUSE("a password with DEL is refused",
 	    "world 1 slot 0: the password");
-	/* The floor: one short of INSTALL_PASSPHRASE_MIN (8) is refused. */
-	w[1].slot[0].pass = pw("seven77");
-	REFUSE("a password shorter than INSTALL_PASSPHRASE_MIN is refused",
-	    "the password must be 8-");
 	/* The rule an installer asks again by is the one it refuses by. */
 	TEST("provision_pass_ok is the password rule provision holds to");
 	memset(longpass, 'p', KEYS_WORLD_PASS_MAX + 1);
 	longpass[KEYS_WORLD_PASS_MAX + 1] = '\0';
 	ok = !provision_pass_ok(NULL) && !provision_pass_ok("") &&
-	    !provision_pass_ok("seven77") && provision_pass_ok("eight888") &&
+	    provision_pass_ok("s") && provision_pass_ok("seven77") &&
 	    !provision_pass_ok("caf\xc3\xa9-cafe") &&
 	    !provision_pass_ok("tab\there-too") &&
 	    !provision_pass_ok("del\x7f-delete") &&
@@ -1627,12 +1623,12 @@ main(void)
 	else
 		FAILM("refused, or does not unwrap");
 
-	TEST("a password of exactly INSTALL_PASSPHRASE_MIN (8) is accepted");
+	TEST("a password of exactly INSTALL_PASSPHRASE_MIN (1) is accepted");
 	stick(w);
-	w[1].slot[0].pass = pw("eight888");
+	w[1].slot[0].pass = pw("s");
 	in = install_of(q, w, NWORLD);
-	if (fresh("eightpw", q, sizeof(q)) && (in.esp = q,
-	    provision(&in)) == 0 && unwrap(q, "decoy", "eight888", vkey) == 0)
+	if (fresh("onepw", q, sizeof(q)) && (in.esp = q,
+	    provision(&in)) == 0 && unwrap(q, "decoy", "s", vkey) == 0)
 		PASS();
 	else
 		FAILM("refused, or does not unwrap");
