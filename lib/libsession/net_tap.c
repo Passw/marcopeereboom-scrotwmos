@@ -75,7 +75,7 @@ net_ifr_addr(struct ifreq *ifr, const char *name, uint32_t addr)
 }
 
 /* Write val to /proc/sys/net/<dir>/<rest> (net_tap.h). */
-static int
+int
 net_sysctl(const char *dir, const char *rest, const char *val, int absent_ok)
 {
 	char	path[160];

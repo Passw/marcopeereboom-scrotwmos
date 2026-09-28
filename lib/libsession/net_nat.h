@@ -26,19 +26,26 @@
  * and a client cannot dodge them by spoofing.
  *
  * net_nat_ensure() puts, in one idempotent transaction, a dedicated ip
- * table (swm-nat) with three base chains: postrouting masquerades the
- * client block (out the uplink, oif, when named), each flow's port at
- * random; an input filter drops a client to any address of the router;
- * a forward filter drops, in this order, from a port: an invalid packet,
- * a source outside the block, a source that is not the /30's .2, client
- * to client, and client to 10/8, 172.16/12, 192.168/16 and 169.254/16;
- * with oif, out any other device; and from anywhere, to the block out
+ * table (swm-nat) with four base chains: source, at prerouting before
+ * defrag and conntrack, drops from a port a source that does not route
+ * back out that port, and from any device a source in the block that
+ * does not (fib saddr . iif oif), so a spoofed packet touches no other
+ * client's entries; postrouting masquerades the client block (out the
+ * uplink, oif, when named), each flow's port at random; an input filter
+ * drops a client to any address of the router; a forward filter drops,
+ * in this order, from a port: an invalid or untracked packet, a source
+ * outside the block, a source that is not the /30's .2, a new flow past
+ * its source's rate (NET_NAT_RATE a second past a burst of
+ * NET_NAT_BURST, limit in the set rate) or past NET_NAT_CAP of its
+ * source's (connlimit in the set cap), client to
+ * client, and client to 10/8, 172.16/12, 192.168/16 and 169.254/16; with
+ * oif, out any other device; and from anywhere, to the block out
  * anything but a port.  Everything else from a port falls through and is
- * masqueraded.  A LAN outside those ranges is reachable (XXX), and
- * with no oif (dom0, whose uplink is whichever NIC holds the lease) the
- * masquerade goes out any device.  Each chain is flushed then rebuilt,
- * so a call per launch always leaves the same rules.  The table is our
- * own.
+ * masqueraded.  A LAN outside those ranges is reachable,
+ * and with no oif (dom0, whose uplink is whichever NIC holds the lease)
+ * the masquerade goes out any device.  Each chain is flushed then
+ * rebuilt, so a call per launch always leaves the same rules; the set
+ * and its counts are kept.  The table is our own.
  *
  * Needs CAP_NET_ADMIN.
  */
@@ -47,6 +54,29 @@
 #define _NET_NAT_H_
 
 #include <stdint.h>
+
+/*
+ * One conntrack table for every client, and a cap and a rate a source:
+ * a client's new flows past NET_NAT_CAP live
+ * ones are dropped (Firefox opens up to 900 connections, Chrome 256),
+ * and past NET_NAT_RATE a second after a burst of NET_NAT_BURST -- the
+ * cap counts no flow in TIME_WAIT or CLOSE, and the rate bounds those:
+ * with TIME_WAIT at NET_NAT_TIME_WAIT seconds, a source holds at most
+ * NET_NAT_BURST + NET_NAT_RATE * NET_NAT_TIME_WAIT of them.  The table
+ * holds both for each of NET_NAT_CLIENTS (MONITOR_MAX_SESSIONS) and
+ * NET_NAT_RESERVE of the router's own; the net VM's hash has
+ * NET_NAT_BUCKETS buckets.
+ */
+#define NET_NAT_CAP		1024
+#define NET_NAT_RATE		16
+#define NET_NAT_BURST		256
+#define NET_NAT_TIME_WAIT	30
+#define NET_NAT_CLIENTS		32
+#define NET_NAT_RESERVE		1024
+#define NET_NAT_BUCKETS		16384
+#define NET_NAT_CT_NEED		(NET_NAT_CLIENTS * (NET_NAT_CAP + \
+				    NET_NAT_BURST + NET_NAT_RATE * \
+				    NET_NAT_TIME_WAIT) + NET_NAT_RESERVE)
 
 /*
  * Ensure the swm-nat table and its masquerade + isolation ruleset exist,
@@ -95,10 +125,31 @@ int	net_nat_ntp(const char *oif, const uint32_t *srv, int n);
 /*
  * Flush the conntrack entries whose original source is the planned
  * address of tag (net_tap_plan): one CT_DELETE filtered by that source
- * (CTA_FILTER), which the kernel's ctnetlink flushes by.  The net VM's
- * PID 1 on a port's DEL, before its DROPPED.  Needs NF_CT_NETLINK.  0, or
- * -1 with errno.
+ * (CTA_FILTER), which the kernel's ctnetlink flushes by.  The cap's count
+ * for it needs nothing: a new flow's add evicts up to 65 tuples whose
+ * entry is gone, and the set's collection, each second, the rest -- a
+ * source flushed is never held past its cap.  The net VM's PID 1 on a
+ * port's DEL, before its DROPPED; dom0 at a nat session's end.  Needs
+ * NF_CT_NETLINK.  0, or -1 with errno.
  */
 int	net_nat_ct_flush(uint32_t tag);
+
+/*
+ * The table's size for a current nf_conntrack_max of cur:
+ * NET_NAT_CT_NEED, or cur when that is more -- never lowered.  And
+ * TIME_WAIT's for a current cur seconds: NET_NAT_TIME_WAIT, or cur when
+ * that is less -- never raised.
+ */
+uint32_t	net_nat_ct_want(uint32_t cur);
+uint32_t	net_nat_tw_want(uint32_t cur);
+
+/*
+ * nf_conntrack_max brought to net_nat_ct_want of what it is,
+ * nf_conntrack_tcp_timeout_time_wait to net_nat_tw_want of its, and with
+ * buckets non-zero, nf_conntrack_buckets to that.  PID 1 alone, in the
+ * first network namespace: a dev run leaves its host's table alone.  0,
+ * or -1.
+ */
+int	net_nat_ct_size(unsigned int buckets);
 
 #endif

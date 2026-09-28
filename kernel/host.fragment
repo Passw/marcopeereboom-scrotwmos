@@ -165,6 +165,15 @@ CONFIG_NFT_MASQ=y
 # The "ct" expression: net_nat_uplink_close drops what opens a connection
 # in from the uplink (ct state new) and lets replies through.
 CONFIG_NFT_CT=y
+# The source checked before conntrack (fib saddr . iif oif) and a cap on
+# each client source's flows (connlimit in a set) and new flows (limit
+# in a set); ctnetlink
+# for a nat session's flush at its end.  NFT_FIB and NETFILTER_CONNCOUNT,
+# which they select, have no prompt.
+CONFIG_NFT_FIB_IPV4=y
+CONFIG_NFT_CONNLIMIT=y
+CONFIG_NFT_LIMIT=y
+CONFIG_NF_CT_NETLINK=y
 # Conntrack ALG helpers are ring-0 payload parsers (FTP PORT / IRC DCC /
 # SIP-SDP) with a long CVE history and no use to an IPv4 masquerade; the base
 # ships them =y, so pin them off the TCB (drift then catches a reintroduction).

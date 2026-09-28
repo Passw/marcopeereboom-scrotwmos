@@ -1965,6 +1965,59 @@ net_watch(pid_t agent, const char *uplink, int flush,
 }
 
 /*
+ * The first number in the file at path after key (NULL: at its start);
+ * 0 when there is none.
+ */
+static unsigned long
+file_num(const char *path, const char *key)
+{
+	char		buf[256];
+	char		*p = buf, *end;
+	unsigned long	v;
+	ssize_t		n;
+	int		fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+		return (0);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	buf[n] = '\0';
+	if (key != NULL && (p = strstr(buf, key)) == NULL)
+		return (0);
+	if (key != NULL)
+		p += strlen(key);
+	while (*p == ' ')
+		p++;
+	errno = 0;
+	v = strtoul(p, &end, 10);
+	return (errno != 0 || end == p ? 0 : v);
+}
+
+/*
+ * The net VM's free memory and its conntrack table's size, said once:
+ * "net: memory available <kB> kB; conntrack max <n>, buckets <n>,
+ * time_wait <s>".  The
+ * table at its full count must fit in half the memory (NET_NAT_CAP);
+ * the e2e reads the line.
+ */
+static void
+mem_say(void)
+{
+	char	line[128];
+
+	(void)snprintf(line, sizeof(line), "net: memory available %lu kB; "
+	    "conntrack max %lu, buckets %lu, time_wait %lu\n",
+	    file_num("/proc/meminfo", "MemAvailable:"),
+	    file_num("/proc/sys/net/netfilter/nf_conntrack_max", NULL),
+	    file_num("/proc/sys/net/netfilter/nf_conntrack_buckets", NULL),
+	    file_num("/proc/sys/net/netfilter/"
+	    "nf_conntrack_tcp_timeout_time_wait", NULL));
+	guest_say(line);
+}
+
+/*
  * The router, with an uplink: net_nat.c's rules for the ports under
  * "<trunk>." -- committed before the uplink comes up, which net_dhcp_start
  * does -- then forwarding on; rules says where the clients' resolver's
@@ -1977,6 +2030,13 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
 		return (0);
 	(void)snprintf(rules->ports, sizeof(rules->ports), "%s.", trunk);
 	rules->uplink = uplink;
+	/*
+	 * The table sized for every client's cap, its hash widened, before
+	 * any flow; and the memory it may take said, for the record.
+	 */
+	if (net_nat_ct_size(NET_NAT_BUCKETS) != 0)
+		return (-1);
+	mem_say();
 	if (net_nat_ensure(rules->ports, uplink) != 0 ||
 	    net_nat_uplink_close(rules->ports) != 0 || net_ip_forward(1) != 0)
 		return (-1);

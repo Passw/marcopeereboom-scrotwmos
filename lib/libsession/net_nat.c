@@ -31,7 +31,11 @@
 #include <linux/netfilter/nfnetlink_conntrack.h>
 #include <linux/netfilter/nf_nat.h>	/* NF_NAT_RANGE_PROTO_RANDOM_FULLY */
 
+#include <endian.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -44,6 +48,11 @@
 #define NAT_CHAIN_DNS	"dns"		/* net_nat_dns */
 #define NAT_CHAIN_DNSFWD "dns-fwd"
 #define NAT_CHAIN_NTPOUT "ntp-out"	/* net_nat_ensure, an uplink's */
+#define NAT_CHAIN_SRC	"source"	/* prerouting, before defrag */
+#define NAT_SET_CAP	"cap"		/* a client source's flows */
+#define NAT_SET_CAP_ID	1		/* its id in a batch */
+#define NAT_SET_RATE	"rate"		/* a client source's new flows */
+#define NAT_SET_RATE_ID	2
 #define NAT_TYPE_NAT	"nat"
 #define NAT_TYPE_FILTER	"filter"
 
@@ -62,6 +71,7 @@
 #define DNS_PORT	53
 #define NTP_PORT	123
 #define FILTER_PRIO	0		/* NF_IP_PRI_FILTER */
+#define SOURCE_PRIO	((uint32_t)NF_IP_PRI_RAW_BEFORE_DEFRAG)	/* -450 */
 
 /*
  * Start an nftables message: its nlmsghdr and nfgenmsg (net_nl.h builds
@@ -80,14 +90,25 @@ nat_msg(struct nlbuf *b, uint16_t type, uint16_t flags, uint32_t seq,
 	nl_msg(b, type, flags, seq, &nfg, sizeof(nfg));
 }
 
-/* One expression: a NFTA_LIST_ELEM wrapping its name and its data nest. */
+/*
+ * One expression's nest, attribute type: its name, then (the caller's)
+ * its data nest.  A rule's expressions are NFTA_LIST_ELEMs; a dynset's
+ * own is the bare NFTA_DYNSET_EXPR.
+ */
 static size_t
-expr_begin(struct nlbuf *b, const char *name)
+expr_nest(struct nlbuf *b, uint16_t type, const char *name)
 {
-	size_t	elem = nl_nest(b, NFTA_LIST_ELEM);
+	size_t	elem = nl_nest(b, type);
 
 	nl_attr_str(b, NFTA_EXPR_NAME, name);
 	return (elem);
+}
+
+/* One expression of a rule. */
+static size_t
+expr_begin(struct nlbuf *b, const char *name)
+{
+	return (expr_nest(b, NFTA_LIST_ELEM, name));
 }
 
 /*
@@ -552,6 +573,132 @@ ntp_drop_rule(struct nlbuf *b, uint16_t req, uint32_t seq)
 }
 
 /*
+ * fib: the device a route back to the packet's source leaves by, looked
+ * up as if from the device it came in on, into reg1 -- 0 when none does.
+ * With the source compared, a packet whose source is not on the device
+ * it came in on has none.
+ */
+static void
+expr_fib_oif(struct nlbuf *b)
+{
+	size_t	e = expr_begin(b, "fib");
+	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr_be32(b, NFTA_FIB_DREG, NFT_REG_1);
+	nl_attr_be32(b, NFTA_FIB_RESULT, NFT_FIB_RESULT_OIF);
+	nl_attr_be32(b, NFTA_FIB_FLAGS, NFTA_FIB_F_SADDR | NFTA_FIB_F_IIF);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+}
+
+/*
+ * A rule of the source chain: from a port (the prefix ports, op EQ) or,
+ * op NEQ, a source in the client block from any other device -- a source
+ * that does not route back out the device it came in on is dropped.
+ */
+static void
+source_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *ports,
+    uint32_t op)
+{
+	uint32_t	none = 0;
+	size_t		exprs = rule_begin(b, req, seq, NAT_CHAIN_SRC);
+
+	match_if(b, NFT_META_IIFNAME, ports, (uint16_t)strlen(ports), op);
+	if (op == NFT_CMP_NEQ)
+		match_addr(b, 12, NET_TAP_BASE, NET_TAP_BLOCK_MASK,
+		    NFT_CMP_EQ);				/* ip saddr */
+	expr_fib_oif(b);
+	expr_cmp(b, NFT_CMP_EQ, &none, sizeof(none));
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * A per-source set, name, id in a batch: an IPv4 source a key, each
+ * element's expression its count or its rate.  Evaluated from a rule
+ * (NFT_SET_EVAL); no timeout, which a connlimit's own collection
+ * forbids, and no size given -- the kernel's 65535, far past one source
+ * a port: a full set would let its rule pass.  Created if absent.
+ */
+static void
+nat_set(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
+    uint32_t id)
+{
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWSET,
+	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	nl_attr_str(b, NFTA_SET_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_SET_NAME, name);
+	nl_attr_be32(b, NFTA_SET_FLAGS, NFT_SET_EVAL);
+	nl_attr_be32(b, NFTA_SET_KEY_LEN, 4);
+	nl_attr_be32(b, NFTA_SET_ID, id);
+	nl_msg_end(b);
+}
+
+/* The cap's element: over NET_NAT_CAP flows (connlimit, inverted). */
+static void
+elem_connlimit(struct nlbuf *b)
+{
+	size_t	x = expr_nest(b, NFTA_DYNSET_EXPR, "connlimit");
+	size_t	xd = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr_be32(b, NFTA_CONNLIMIT_COUNT, NET_NAT_CAP);
+	nl_attr_be32(b, NFTA_CONNLIMIT_FLAGS, NFT_CONNLIMIT_F_INV);
+	nl_nest_end(b, xd);
+	nl_nest_end(b, x);
+}
+
+/*
+ * The rate's element: over NET_NAT_RATE new flows a second, past a burst
+ * of NET_NAT_BURST (limit, inverted).
+ */
+static void
+elem_limit(struct nlbuf *b)
+{
+	uint64_t	rate = htobe64(NET_NAT_RATE), unit = htobe64(1);
+	size_t		x = expr_nest(b, NFTA_DYNSET_EXPR, "limit");
+	size_t		xd = nl_nest(b, NFTA_EXPR_DATA);
+
+	nl_attr(b, NFTA_LIMIT_RATE, &rate, sizeof(rate));
+	nl_attr(b, NFTA_LIMIT_UNIT, &unit, sizeof(unit));
+	nl_attr_be32(b, NFTA_LIMIT_BURST, NET_NAT_BURST);
+	nl_attr_be32(b, NFTA_LIMIT_TYPE, NFT_LIMIT_PKTS);
+	nl_attr_be32(b, NFTA_LIMIT_FLAGS, NFT_LIMIT_F_INV);
+	nl_nest_end(b, xd);
+	nl_nest_end(b, x);
+}
+
+/*
+ * A per-source drop: from a port (the prefix iif), a new flow's source
+ * added to the set name (id), whose element expression (elem) decides:
+ * dropped when it holds.  The rate (elem_limit), then the cap
+ * (elem_connlimit): what the cap does not count -- a flow closed, in
+ * TIME_WAIT -- the rate bounds.
+ */
+static void
+source_limit_rule(struct nlbuf *b, uint16_t req, uint32_t seq,
+    const char *iif, const char *name, uint32_t id,
+    void (*elem)(struct nlbuf *))
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_FWD);
+	size_t	e, data;
+
+	match_if(b, NFT_META_IIFNAME, iif, (uint16_t)strlen(iif), NFT_CMP_EQ);
+	match_ct(b, NFT_CT_STATE, NF_CT_STATE_BIT(IP_CT_NEW));
+	expr_payload(b, NFT_PAYLOAD_NETWORK_HEADER, 12, 4);	/* ip saddr */
+	e = expr_begin(b, "dynset");
+	data = nl_nest(b, NFTA_EXPR_DATA);
+	nl_attr_str(b, NFTA_DYNSET_SET_NAME, name);
+	nl_attr_be32(b, NFTA_DYNSET_SET_ID, id);
+	nl_attr_be32(b, NFTA_DYNSET_OP, NFT_DYNSET_OP_ADD);
+	nl_attr_be32(b, NFTA_DYNSET_SREG_KEY, NFT_REG_1);
+	elem(b);
+	nl_nest_end(b, data);
+	nl_nest_end(b, e);
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/*
  * Close the batch, send it, and collect the `want` acks (nl_talk): a
  * failure of any message fails the whole transaction.  0 when every
  * message was acked.
@@ -594,6 +741,22 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/* The table, created if absent. */
 	nat_table(&b, req, seq++);
+
+	/*
+	 * The source, before conntrack and before defrag: from a port, a
+	 * source that does not route back out that port -- another tag's
+	 * .2, anything but the client's own /30 -- is dropped before it can
+	 * touch another client's entries or reassembly; and from any device,
+	 * a source in the client block that does not -- a LAN host sending
+	 * as a client.  Strict reverse path on the port is a second wall.
+	 */
+	nat_chain(&b, req, seq++, NAT_CHAIN_SRC, NAT_TYPE_FILTER,
+	    NF_INET_PRE_ROUTING, SOURCE_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_SRC);
+	source_rule(&b, req, seq++, ports, NFT_CMP_EQ);
+	source_rule(&b, req, seq++, ports, NFT_CMP_NEQ);
+	nat_set(&b, req, seq++, NAT_SET_RATE, NAT_SET_RATE_ID);
+	nat_set(&b, req, seq++, NAT_SET_CAP, NAT_SET_CAP_ID);
 
 	/*
 	 * Postrouting nat: masquerade the client block out the uplink.  Flush
@@ -643,11 +806,15 @@ net_nat_ensure(const char *ports, const char *oif)
 	    NF_INET_FORWARD, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_FWD);
 	ct_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, (uint16_t)strlen(ports),
-	    NFT_CMP_EQ, NF_CT_STATE_INVALID_BIT);
+	    NFT_CMP_EQ, NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_NEQ, 0, 0);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NET_TAP_GUEST,
 	    ~NET_TAP_MASK, NFT_CMP_NEQ, 0, 0);
+	source_limit_rule(&b, req, seq++, ports, NAT_SET_RATE, NAT_SET_RATE_ID,
+	    elem_limit);
+	source_limit_rule(&b, req, seq++, ports, NAT_SET_CAP, NAT_SET_CAP_ID,
+	    elem_connlimit);
 	if (oif != NULL)
 		jump_rule(&b, req, seq++, ports, NAT_CHAIN_DNSFWD);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
@@ -678,12 +845,12 @@ net_nat_ensure(const char *ports, const char *oif)
 	}
 
 	/*
-	 * The acked messages: the table, three chains, three flushes, and
-	 * eleven rules; with an uplink, the dns-fwd chain and two rules more,
-	 * and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
+	 * The acked messages: the table, four chains, four flushes, two sets
+	 * and fifteen rules; with an uplink, the dns-fwd chain and two rules
+	 * more, and ntp-out, its flush and its drop -- an NLMSG_ERROR each to
 	 * collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 24 : 18));
+	return (nat_commit(&b, seq, oif != NULL ? 32 : 26));
 }
 
 int
@@ -818,4 +985,69 @@ net_nat_ct_flush(uint32_t tag)
 	rv = nl_talk(fd, &b, 1);
 	(void)close(fd);
 	return (rv);
+}
+
+uint32_t
+net_nat_ct_want(uint32_t cur)
+{
+	return (cur > NET_NAT_CT_NEED ? cur : NET_NAT_CT_NEED);
+}
+
+uint32_t
+net_nat_tw_want(uint32_t cur)
+{
+	return (cur < NET_NAT_TIME_WAIT ? cur : NET_NAT_TIME_WAIT);
+}
+
+/*
+ * /proc/sys/net/netfilter/<leaf>, a number, brought to want of what it
+ * is: written only when that differs.  0, or -1.
+ */
+static int
+ct_bring(const char *leaf, uint32_t (*want)(uint32_t))
+{
+	char		buf[80];
+	ssize_t		n;
+	unsigned long	cur;
+	char		*end;
+	int		fd, r;
+
+	r = snprintf(buf, sizeof(buf), "/proc/sys/net/netfilter/%s", leaf);
+	if (r < 0 || (size_t)r >= sizeof(buf) ||
+	    (fd = open(buf, O_RDONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (-1);
+	buf[n] = '\0';
+	errno = 0;
+	cur = strtoul(buf, &end, 10);
+	if (errno != 0 || end == buf || (*end != '\n' && *end != '\0') ||
+	    cur > UINT32_MAX)
+		return (-1);
+	if (want((uint32_t)cur) == cur)
+		return (0);
+	r = snprintf(buf, sizeof(buf), "%u\n", want((uint32_t)cur));
+	if (r < 0 || (size_t)r >= sizeof(buf))
+		return (-1);
+	return (net_sysctl("netfilter", leaf, buf, 0));
+}
+
+int
+net_nat_ct_size(unsigned int buckets)
+{
+	char	buf[24];
+	int	r;
+
+	if (ct_bring("nf_conntrack_max", net_nat_ct_want) != 0 ||
+	    ct_bring("nf_conntrack_tcp_timeout_time_wait",
+	    net_nat_tw_want) != 0)
+		return (-1);
+	if (buckets == 0)
+		return (0);
+	r = snprintf(buf, sizeof(buf), "%u\n", buckets);
+	if (r < 0 || (size_t)r >= sizeof(buf))
+		return (-1);
+	return (net_sysctl("netfilter", "nf_conntrack_buckets", buf, 0));
 }

@@ -46,6 +46,7 @@
 #include <linux/netfilter/nfnetlink_conntrack.h>
 #include <linux/netfilter/nf_nat.h>
 
+#include <endian.h>
 #include <errno.h>
 #include <poll.h>
 #include <sched.h>
@@ -176,6 +177,14 @@ struct seen {
 	uint32_t	daddr[SEEN_RULES + 1];	/* ip daddr compared to, host */
 	int		daddr_next;	/* the last payload loaded ip daddr */
 	int		oif_len;	/* the oifname cmp's bytes */
+	uint32_t	fib[SEEN_RULES + 1];	/* a fib's flags; 0: none */
+	uint32_t	fib_result[SEEN_RULES + 1];
+	int		dynset[SEEN_RULES + 1];	/* 1 "cap", 2 "rate" */
+	uint32_t	cap_count;	/* its connlimit's count */
+	uint32_t	cap_flags;
+	uint64_t	rate, unit;	/* the rate's limit */
+	uint32_t	burst, rate_flags, rate_type;
+	uint32_t	mask[SEEN_RULES + 1];	/* a bitwise's mask, as sent */
 };
 
 /* The big-endian u32 of attribute type in nest; 0 if none. */
@@ -189,6 +198,19 @@ nla_be32(struct nlattr *nest, uint16_t type)
 	    type)) != NULL && NLA_LEN(a) == (int)sizeof(v))
 		memcpy(&v, NLA_DATA(a), sizeof(v));
 	return (ntohl(v));
+}
+
+/* The big-endian u64 of attribute type in nest; 0 if none. */
+static uint64_t
+nla_be64(struct nlattr *nest, uint16_t type)
+{
+	struct nlattr	*a;
+	uint64_t	 v = 0;
+
+	if (nest != NULL && (a = nla_find(NLA_DATA(nest), NLA_LEN(nest),
+	    type)) != NULL && NLA_LEN(a) == (int)sizeof(v))
+		memcpy(&v, NLA_DATA(a), sizeof(v));
+	return (be64toh(v));
 }
 
 /* An immediate: the 4 data bytes it loads, or its verdict and chain. */
@@ -241,8 +263,48 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 		s->daddr_next = 1;
 		return;
 	}
-	if (strcmp(name, "bitwise") == 0)
-		return;		/* the mask between a load and its cmp */
+	if (strcmp(name, "bitwise") == 0) {
+		/* The mask between a load and its cmp, kept. */
+		if (rule <= SEEN_RULES && data != NULL &&
+		    (d = nla_find(NLA_DATA(data), NLA_LEN(data),
+		    NFTA_BITWISE_MASK)) != NULL && (v = nla_find(NLA_DATA(d),
+		    NLA_LEN(d), NFTA_DATA_VALUE)) != NULL && NLA_LEN(v) == 4)
+			memcpy(&s->mask[rule], NLA_DATA(v), 4);
+		return;
+	}
+	if (rule <= SEEN_RULES && strcmp(name, "fib") == 0) {
+		s->fib[rule] = nla_be32(data, NFTA_FIB_FLAGS);
+		s->fib_result[rule] = nla_be32(data, NFTA_FIB_RESULT);
+	}
+	if (rule <= SEEN_RULES && strcmp(name, "dynset") == 0 &&
+	    data != NULL && (v = nla_find(NLA_DATA(data), NLA_LEN(data),
+	    NFTA_DYNSET_SET_NAME)) != NULL &&
+	    strcmp((const char *)NLA_DATA(v), "cap") == 0 &&
+	    nla_be32(data, NFTA_DYNSET_OP) == NFT_DYNSET_OP_ADD &&
+	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_DYNSET_EXPR)) !=
+	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_EXPR_NAME)) !=
+	    NULL && strcmp((const char *)NLA_DATA(v), "connlimit") == 0) {
+		s->dynset[rule] = 1;
+		v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_EXPR_DATA);
+		s->cap_count = nla_be32(v, NFTA_CONNLIMIT_COUNT);
+		s->cap_flags = nla_be32(v, NFTA_CONNLIMIT_FLAGS);
+	}
+	if (rule <= SEEN_RULES && strcmp(name, "dynset") == 0 &&
+	    data != NULL && (v = nla_find(NLA_DATA(data), NLA_LEN(data),
+	    NFTA_DYNSET_SET_NAME)) != NULL &&
+	    strcmp((const char *)NLA_DATA(v), "rate") == 0 &&
+	    nla_be32(data, NFTA_DYNSET_OP) == NFT_DYNSET_OP_ADD &&
+	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_DYNSET_EXPR)) !=
+	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_EXPR_NAME)) !=
+	    NULL && strcmp((const char *)NLA_DATA(v), "limit") == 0 &&
+	    (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_EXPR_DATA)) != NULL) {
+		s->dynset[rule] = 2;
+		s->rate = nla_be64(v, NFTA_LIMIT_RATE);
+		s->unit = nla_be64(v, NFTA_LIMIT_UNIT);
+		s->burst = nla_be32(v, NFTA_LIMIT_BURST);
+		s->rate_type = nla_be32(v, NFTA_LIMIT_TYPE);
+		s->rate_flags = nla_be32(v, NFTA_LIMIT_FLAGS);
+	}
 	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 && data != NULL &&
 	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_CMP_DATA)) !=
 	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VALUE)) !=
@@ -529,12 +591,37 @@ test_ct_flush(void)
 	    "flush: tag 0 is no tag");
 }
 
+/*
+ * The table's size (net_nat_ct_want): the need when the kernel has less,
+ * the kernel's own when it has more -- never lowered.
+ */
+static void
+test_ct_want(void)
+{
+	const uint32_t	need = NET_NAT_CT_NEED;
+
+	CHECK(need == 57344 && net_nat_ct_want(0) == need &&
+	    net_nat_ct_want(1024) == need,
+	    "ct size: below the need (a small VM's 1024), the need: 32 "
+	    "clients' cap, burst and 30 s of their rate, and 1024");
+	CHECK(net_nat_tw_want(120) == 30 && net_nat_tw_want(30) == 30 &&
+	    net_nat_tw_want(10) == 10,
+	    "ct size: TIME_WAIT at most 30 s, never raised");
+	CHECK(net_nat_ct_want(need) == need,
+	    "ct size: at the need, the need");
+	CHECK(net_nat_ct_want(262144) == 262144 &&
+	    net_nat_ct_want(UINT32_MAX) == UINT32_MAX,
+	    "ct size: above it (a Docker host's 262144), kept -- never "
+	    "lowered");
+}
+
 int
 main(void)
 {
 	struct seen	 s;
 	uint32_t	 srv[2] = { 0x0A09007BU, 0x09090909U };
 
+	test_ct_want();
 	if (geteuid() != 0) {
 		CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
 		    "ensure: without CAP_NET_ADMIN the kernel refuses it");
@@ -558,10 +645,34 @@ main(void)
 	CHECK(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("forward", &s) == 9 && s.ct[1] && !s.ct[2] &&
-	    strcmp(s.first[9], "payload") == 0 && s.verdict[4] != NFT_JUMP,
-	    "ensure: nine forward drops, in the order written: invalid "
-	    "first; no uplink, no jump to dns-fwd");
+	CHECK(rule_walk("forward", &s) == 11 && s.ct[1] && !s.ct[2] &&
+	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
+	    NF_CT_STATE_UNTRACKED_BIT) &&
+	    strcmp(s.first[11], "payload") == 0 && s.verdict[6] != NFT_JUMP,
+	    "ensure: eleven forward drops, in the order written: invalid or "
+	    "untracked first; no uplink, no jump to dns-fwd");
+	CHECK(s.dynset[4] == 2 && s.ct[4] && s.verdict[4] == NF_DROP &&
+	    s.rate == NET_NAT_RATE && s.unit == 1 &&
+	    s.burst == NET_NAT_BURST && s.rate_type == NFT_LIMIT_PKTS &&
+	    s.rate_flags == NFT_LIMIT_F_INV && !s.dynset[3],
+	    "ensure: the rate fourth -- after the source drops -- a new flow's "
+	    "source added to rate, dropped over NET_NAT_RATE a second past a "
+	    "burst of NET_NAT_BURST");
+	CHECK(s.dynset[5] == 1 && s.ct[5] && s.verdict[5] == NF_DROP &&
+	    s.cap_count == NET_NAT_CAP &&
+	    s.cap_flags == NFT_CONNLIMIT_F_INV && !s.dynset[6],
+	    "ensure: the cap fifth, a new flow's source added to cap, dropped "
+	    "over NET_NAT_CAP");
+	memset(&s, 0, sizeof(s));
+	CHECK(rule_walk("source", &s) == 2 &&
+	    strcmp(s.first[1], "meta") == 0 &&
+	    strcmp(s.first[2], "meta") == 0 && s.daddr[2] == 0 &&
+	    s.fib[1] == (NFTA_FIB_F_SADDR | NFTA_FIB_F_IIF) &&
+	    s.fib[2] == (NFTA_FIB_F_SADDR | NFTA_FIB_F_IIF) &&
+	    s.fib_result[1] == NFT_FIB_RESULT_OIF &&
+	    s.verdict[1] == NF_DROP && s.verdict[2] == NF_DROP,
+	    "ensure: the source chain: from a port, then a block source from "
+	    "any other device, each dropped with no route back out its device");
 	CHECK(rule_count("ntp-out") <= 0,
 	    "ensure: no uplink, no ntp-out rule");
 	CHECK(net_nat_ensure("tr0.", "up0") == 0,
@@ -572,13 +683,16 @@ main(void)
 	    strcmp(s.oif, "up0") == 0,
 	    "ensure: with an uplink, the masquerade goes out it alone");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 11 &&
-	    s.ct[1] && s.verdict[4] == NFT_JUMP &&
-	    strcmp(s.chain[4], "dns-fwd") == 0 &&
-	    strcmp(s.first[10], "meta") == 0 &&
-	    strcmp(s.first[11], "payload") == 0,
-	    "ensure: one input; eleven forward: after the source drops a jump "
-	    "to dns-fwd, the uplink pin");
+	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 13 &&
+	    s.ct[1] && s.dynset[4] == 2 && s.dynset[5] == 1 &&
+	    s.verdict[6] == NFT_JUMP && strcmp(s.chain[6], "dns-fwd") == 0 &&
+	    strcmp(s.first[12], "meta") == 0 &&
+	    strcmp(s.first[13], "payload") == 0,
+	    "ensure: one input; thirteen forward: after the source drops the "
+	    "rate and the cap, then the jump to dns-fwd -- DNS flows counted "
+	    "-- the uplink pin");
+	CHECK(rule_count("source") == 2,
+	    "ensure: a second call rebuilds the source chain, no more");
 	memset(&s, 0, sizeof(s));
 	CHECK(rule_walk("ntp-out", &s) == 1 && s.uid[1] == NET_NTP_UID &&
 	    s.verdict[1] == NF_DROP,

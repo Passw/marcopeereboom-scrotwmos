@@ -33,7 +33,11 @@
 struct mon_sync_rec;
 struct session_config;
 
-#define NET_TRUNK_RAM		(64ULL << 20)	/* the guest's RAM; chosen */
+/*
+ * The net VM's RAM: its conntrack table at the full count (NET_NAT_CT_NEED)
+ * in half its free memory.
+ */
+#define NET_TRUNK_RAM		(128ULL << 20)
 #define NET_TRUNK_VMM_MEM	(64ULL << 20)	/* the VMM's own, over it */
 #define NET_TRUNK_RETRY_MS	1000		/* the first restart's wait */
 #define NET_TRUNK_BACKOFF_MS	64000		/* the longest wait */

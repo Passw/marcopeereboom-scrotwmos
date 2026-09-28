@@ -88,6 +88,7 @@ struct monitor_session {
 	pid_t		child_pid;
 	uid_t		uid;		/* session_uid, for the uniqueness check */
 	int		kind;		/* SESSION_KIND_*: names its end */
+	int		nat;		/* a nat NIC: its entries flushed at the end */
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
@@ -155,6 +156,8 @@ static uid_t			monitor_compositor_uid;
 static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
+_Static_assert(NET_NAT_CLIENTS == MONITOR_MAX_SESSIONS,
+    "the conntrack table is sized for every session a client");
 
 /* dom0_net = dhcp in dom0.conf; see privsep.h.  Default 0. */
 int				privsep_dhcp;
@@ -744,6 +747,17 @@ monitor_session_release(struct monitor_session *ms)
 			ms->port = -1;
 			break;
 		}
+	}
+	/*
+	 * A nat session's conntrack entries and its cap's count go with it
+	 * (its /30 is its uid's): a dead session's flows hold no room for
+	 * days, and a uid used again is never held past its cap.
+	 */
+	if (ms->nat) {
+		if (net_nat_ct_flush(ms->uid) != 0)
+			warn("session %s: flush its conntrack entries",
+			    ms->name);
+		ms->nat = 0;
 	}
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
@@ -1882,6 +1896,7 @@ handle_create(int ctl_fd)
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
 	ms->kind = cfg.kind;
+	ms->nat = cfg.net == SESSION_NET_NAT;
 	ms->lock_fd = lock_fd;		/* -1 unless a template */
 	ms->active = 1;
 

@@ -95,7 +95,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=54
+PLAN=55
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -951,6 +951,29 @@ then
 else
 	echo "    -L inode $UINO: $(holders "$UINO")"
 	fail "the uplink's socket is held by another, or the trunk has none"
+fi
+
+# The net VM's conntrack table at its full count: 57344
+# entries (NET_NAT_CT_NEED) of some 384 bytes, NET_NAT_CAP tuples of 96
+# in each of 32 clients' counts, 16384 buckets of 8 -- in half the
+# memory its PID 1 says it has, or a full table starves the net VM
+# itself; and the table PID 1 wrote is that size, TIME_WAIT at most 30 s
+# (net_nat_ct_size).
+_ml=$(grep -a "net: memory available [0-9]* kB" "$LOG" | head -1)
+_kb=$(echo "$_ml" | sed -n 's/.*available \([0-9]*\) kB.*/\1/p')
+_mx=$(echo "$_ml" | sed -n 's/.*conntrack max \([0-9]*\),.*/\1/p')
+_bk=$(echo "$_ml" | sed -n 's/.*buckets \([0-9]*\),.*/\1/p')
+_tw=$(echo "$_ml" | sed -n 's/.*time_wait \([0-9]*\).*/\1/p')
+_need=$(( (57344 * 384 + 32 * 1024 * 96 + 16384 * 8) / 1024 ))
+if [ -n "$_kb" ] && [ $((_kb / 2)) -ge "$_need" ] &&
+    [ "${_mx:-0}" -ge 57344 ] && [ "$_bk" = 16384 ] &&
+    [ "${_tw:-999}" -le 30 ]; then
+	pass "the net VM's full conntrack table fits in half its free memory"
+	echo "    measured: $_need kB of $_kb kB available"
+else
+	grep -a "net: memory" "$LOG" | head -2 | sed 's/^/    /'
+	fail "the net VM's conntrack table: $_need kB of ${_kb:-no} kB," \
+	    "max ${_mx:-none}, buckets ${_bk:-none}, time_wait ${_tw:-none}"
 fi
 
 # The net VM's time: PID 1 runs swm-ntp on net_ntp's server, the

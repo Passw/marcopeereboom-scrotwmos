@@ -114,6 +114,13 @@ void	net_ifr(struct ifreq *ifr, const char *name);
 void	net_ifr_addr(struct ifreq *ifr, const char *name, uint32_t addr);
 
 /*
+ * Write val to /proc/sys/net/<dir>/<rest>; `absent_ok` tolerates a
+ * missing leaf.  -1 on failure.
+ */
+int	net_sysctl(const char *dir, const char *rest, const char *val,
+	    int absent_ok);
+
+/*
  * Write val ("1\n") to /proc/sys/net/<dir>/conf/<ifname>/<leaf>.
  * `absent_ok` tolerates a missing leaf (a kernel without IPv6).  -1 on
  * failure.

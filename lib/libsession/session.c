@@ -2039,8 +2039,14 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 			    nt.ifname, strerror(errno));
 			return (-1);
 		}
-		if (net_ip_forward(1) != 0 ||
-		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0) {
+		/*
+		 * The table sized for every client's cap -- as PID 1 alone: a
+		 * dev run leaves its host's alone -- and the rules in force
+		 * before forwarding is on.
+		 */
+		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
+		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
+		    net_ip_forward(1) != 0) {
 			net_tap_close(&nt);
 			snprintf(errbuf, errlen,
 			    "net: cannot set up routing and NAT");
