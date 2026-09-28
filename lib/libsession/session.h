@@ -278,6 +278,16 @@ session_image_path_valid(const char *path)
 const char	*session_exit_str(int code);
 /* swm-vmm's own ends, for a VM session's record; NULL if not one. */
 const char	*vmm_exit_str(int code);
+/*
+ * A session's exit code named, as the monitor and the compositor both
+ * log it; vm is 1 for a VM session, 0 for a container.  A VM has two code
+ * spaces and needs both: its VMM's own ends first, then, when the launch
+ * died before the VMM ran, the launcher's, which say the isolation itself
+ * was never set up.  A container's, the launcher's -- which its daemon
+ * can exit with itself, so a container's 110 to 127 is its word, not
+ * proof.  NULL if neither names it.
+ */
+const char	*session_end_str(int vm, int code);
 
 struct session_mount {
 	const char	*src;		/* host path (caller expands ~) */

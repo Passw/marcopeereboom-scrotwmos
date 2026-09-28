@@ -896,7 +896,8 @@ monitor_session_ended(struct monitor_session *ms, int status)
 	uint32_t	 code;
 
 	if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
-		es = session_exit_str(WEXITSTATUS(status));
+		es = session_end_str(ms->kind == SESSION_KIND_VM,
+		    WEXITSTATUS(status));
 		warnx("session %s: exited %d%s%s", ms->name,
 		    WEXITSTATUS(status), es != NULL ? ": " : "",
 		    es != NULL ? es : "");

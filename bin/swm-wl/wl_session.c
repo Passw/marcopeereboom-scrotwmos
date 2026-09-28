@@ -2399,21 +2399,8 @@ bus_session_pid_reaped(pid_t pid, int status)
 		if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
 			const char	*es;
 
-			/*
-			 * A VM has two code spaces and needs both: the
-			 * VMM's own ends (a hostile guest, a crashed one,
-			 * one that asked to reboot — which is what a guest
-			 * whose compositor died does), and, when the launch
-			 * died before the VMM ever ran, the launcher's —
-			 * which are the codes that say the isolation itself
-			 * was never set up, and are the last thing that
-			 * should print as a bare number.
-			 */
-			es = NULL;
-			if (bs->cfg.kind == SESSION_KIND_VM)
-				es = vmm_exit_str(WEXITSTATUS(status));
-			if (es == NULL)
-				es = session_exit_str(WEXITSTATUS(status));
+			es = session_end_str(bs->cfg.kind == SESSION_KIND_VM,
+			    WEXITSTATUS(status));
 			warnx("session %s: pid %d exited %d%s%s",
 			    bs->name, (int)pid, WEXITSTATUS(status),
 			    es != NULL ? ": " : "",

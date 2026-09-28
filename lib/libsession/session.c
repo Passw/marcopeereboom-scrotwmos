@@ -94,6 +94,16 @@ vmm_exit_str(int code)
 }
 
 const char *
+session_end_str(int vm, int code)
+{
+	const char	*s = NULL;
+
+	if (vm)
+		s = vmm_exit_str(code);
+	return (s != NULL ? s : session_exit_str(code));
+}
+
+const char *
 session_exit_str(int code)
 {
 	switch (code) {

@@ -32,6 +32,7 @@
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libdigest/sha256.h"
+#include "vmm/vmm_exit.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -3735,6 +3736,30 @@ test_kill_exited_child(void)
 	PASS();
 }
 
+/*
+ * A session's exit code named by kind: a VM's by its VMM's ends first,
+ * then the launcher's; a container's by the launcher's only.
+ */
+static void
+test_end_str(void)
+{
+	const char	*s;
+
+	TEST(end_str);
+	s = session_end_str(1, VMM_EXIT_CRASH);
+	ASSERT(s != NULL && strcmp(s, vmm_exit_str(VMM_EXIT_CRASH)) == 0,
+	    "a VM's crash, by its VMM's words");
+	s = session_end_str(1, SESSION_EXIT_ROOTFS);
+	ASSERT(s != NULL && strcmp(s, session_exit_str(SESSION_EXIT_ROOTFS))
+	    == 0, "a VM whose launch died before the VMM: the launcher's");
+	ASSERT(session_end_str(0, VMM_EXIT_CRASH) ==
+	    session_exit_str(VMM_EXIT_CRASH),
+	    "a container's code is never read as a VMM's");
+	ASSERT(session_end_str(1, 77) == NULL && session_end_str(0, 77) == NULL,
+	    "a code neither names: NULL");
+	PASS();
+}
+
 static void
 test_validate_kind(void)
 {
@@ -4874,6 +4899,7 @@ main(int argc, char *argv[])
 	printf("\n--- launch (may skip without CAP_SYS_ADMIN) ---\n");
 	test_launch_no_rootfs();
 	test_launch_invalid_config();
+	test_end_str();
 	test_validate_kind();
 	test_validate_net_nic();
 	test_net_open_switch();
