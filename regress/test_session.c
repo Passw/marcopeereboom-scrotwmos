@@ -4295,11 +4295,33 @@ test_cgroup_limits(void)
 	ASSERT(buf[0] != '\0',
 	    "cgroup.procs should list at least one PID");
 
-	/* Kill session and clean up cgroup. */
+	/*
+	 * Kill session and clean up cgroup; the cleanup says the most
+	 * tasks the group held (pids.peak), on stderr, caught here.
+	 */
 	ASSERT(session_kill(pid, 2000, NULL) == 0,
 	    "session_kill should succeed");
-	ASSERT(session_cleanup("cgtest") == 0,
-	    "cleanup should succeed");
+	{
+		char	errf[] = "/tmp/cgtest-err.XXXXXX", said[256];
+		int	efd, saved, rc;
+		ssize_t	n;
+
+		ASSERT((efd = mkstemp(errf)) >= 0, "mkstemp");
+		(void)fflush(stderr);
+		saved = dup(STDERR_FILENO);
+		(void)dup2(efd, STDERR_FILENO);
+		rc = session_cleanup("cgtest");
+		(void)fflush(stderr);
+		(void)dup2(saved, STDERR_FILENO);
+		(void)close(saved);
+		n = pread(efd, said, sizeof(said) - 1, 0);
+		(void)close(efd);
+		(void)unlink(errf);
+		said[n > 0 ? n : 0] = '\0';
+		ASSERT(rc == 0, "cleanup should succeed");
+		ASSERT(strstr(said, "session cgtest: pids.peak ") != NULL,
+		    "cleanup should say the group's pids.peak");
+	}
 
 	/* Verify cgroup directory was removed. */
 	{

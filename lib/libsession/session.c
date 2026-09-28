@@ -4295,6 +4295,26 @@ session_cleanup(const char *name)
 		return (-1);
 
 	/*
+	 * The most tasks -- threads, each -- it held at once, said before
+	 * the group goes: what its pids.max must allow.  A kernel with no
+	 * pids.peak, or no group, says nothing.
+	 */
+	if (snprintf_safe(kpath, sizeof(kpath),
+	    SESSION_CGROUP_ROOT "/%s/pids.peak", name) != 0)
+		return (-1);
+	if ((i = open(kpath, O_RDONLY | O_CLOEXEC)) >= 0) {
+		char	peak[32];
+		ssize_t	n = read(i, peak, sizeof(peak) - 1);
+
+		(void)close(i);
+		if (n > 0) {
+			peak[n] = '\0';
+			peak[strcspn(peak, "\n")] = '\0';
+			warnx("session %s: pids.peak %s", name, peak);
+		}
+	}
+
+	/*
 	 * Whatever the session left running goes first: cgroup.kill
 	 * takes every process in the group, so a namespace that
 	 * outlived its host pid dies here.  The write can fail two
