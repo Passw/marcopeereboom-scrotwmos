@@ -1239,7 +1239,7 @@ _crc=$?
 # process, and 124 is non-zero, so "-ne 0" would let a compositor that
 # printed the refusal and then failed to exit pass a case whose whole
 # property is that it exits.
-if [ "$_crc" -eq 1 ] && \
+if [ "$_crc" -eq 122 ] && \
     grep -q "share session_uid .*; give each its own" "$CDIR/out.log" && \
     ! grep -q 'session vm1: launched' "$CDIR/out.log" && \
     ! grep -q 'Running on Wayland display' "$CDIR/out.log" && \
@@ -1266,7 +1266,7 @@ EOF
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$NDIR" \
     "$SWM_WL" -f "$NDIR/swm.conf" > "$NDIR/out.log" 2>&1
 _nrc=$?
-if [ "$_nrc" -eq 1 ] && \
+if [ "$_nrc" -eq 122 ] && \
     grep -q "session vm1: session_uid is required for an isolated session" \
     "$NDIR/out.log" && \
     ! grep -q 'session vm1: launched' "$NDIR/out.log" && \
@@ -1296,7 +1296,7 @@ EOF
 timeout 30 env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$FDIR" \
     "$SWM_WL" -f "$FDIR/swm.conf" > "$FDIR/out.log" 2>&1
 _frc=$?
-if [ "$_frc" -eq 1 ] && \
+if [ "$_frc" -eq 122 ] && \
     grep -q "invalid session_uid: 499999" "$FDIR/out.log" && \
     ! grep -q 'session vm1: launched' "$FDIR/out.log" && \
     [ -z "$(ls -A "$FDIR" 2>/dev/null | grep '^wayland-')" ]; then
