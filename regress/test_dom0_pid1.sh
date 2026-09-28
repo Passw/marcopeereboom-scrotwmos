@@ -29,7 +29,9 @@
 # and none reaches an exec.  The compositor itself runs under its exec
 # filter: its own /proc status says so (Seccomp 2, NoNewPrivs 1), not only
 # its log.  A config PID 1 cannot run on -- the removed key dhcp, or one
-# the compositor refuses -- powers the box off, said.  test_host_boot.sh
+# the compositor refuses -- powers the box off, said.  The power key
+# powers it off as PID 1 alone: in a dev run it ends the run, said, and
+# the host stays up.  test_host_boot.sh
 # is the same on the signed image, in qemu.
 #
 # usage: test_dom0_pid1.sh   (root: check-root, FAIL_ON_SKIP=1)
@@ -39,7 +41,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/bits_src.sh"
 
-PLAN=11
+PLAN=13
 NSUID=100000	# the namespace's uid 0, on the host
 
 [ "$(id -u)" -eq 0 ] || skip "needs root (check-root): a uid range to map"
@@ -119,6 +121,8 @@ unshare --user --map-users="0:$NSUID:65536" --map-groups="0:$NSUID:65536" \
 NSPID=$!
 wait "$NSPID"
 NSPID=""
+# Reaped with it: cleanup must never KILL that pid, now another's.
+rm -f "$WORK/wm.pid"
 
 if ! grep -q 'Running on Wayland display' "$WORK/wm.log" 2> /dev/null; then
 	sed 's/^/    /' "$WORK/ns.log" "$WORK/wm.log" 2> /dev/null | tail -15
@@ -198,5 +202,71 @@ powers_off "bogus_key = 1" r2.log \
 powers_off "modkey = Mod1" r3.log \
     "the compositor refused its config; powering off" \
     "no session_default: PID 1 powers off"
+
+# The power key -- the dom0 config's bind, the button's keysym -- sent
+# once the compositor is up.  As PID 1 the box powers off (its
+# namespace, 130).  A dev run -- sh PID 1 of the namespace, swm-wl its
+# child, as a sudo run -- ends and the host stays up: swm-wl 0, and sh
+# lives on to say so.  Were the gate missing, reboot(2) from a child
+# namespace ends that namespace's init (sh, 130), never the host.
+# Bounded at 30 s: a key that never arrives is the timeout's 137.
+printf 'modkey = Mod1\nsession_default = host\nbind[poweroff] = XF86PowerOff\n' \
+    > "$WORK/p.conf"
+cat > "$WORK/power.sh" <<'EOF'
+W=$1 how=$2 log=$3
+mount --bind "$W/passwd" /etc/passwd &&
+    mount --bind "$W/group" /etc/group || exit 2
+if [ "$how" = pid1 ]; then
+	env -i WLR_BACKENDS=headless timeout -s KILL 30 unshare --pid \
+	    --fork --kill-child "$W/swm-wl" -f "$W/p.conf" > "$W/$log" 2>&1 &
+	dir=/run/swm
+else
+	mkdir -m 0700 "$W/run" && chown 989:989 "$W/run" || exit 2
+	env -i WLR_BACKENDS=headless SUDO_UID=989 SUDO_GID=989 \
+	    XDG_RUNTIME_DIR="$W/run" timeout -s KILL 30 unshare --pid \
+	    --fork --kill-child sh -c '"$1" -f "$2"; echo "sh: rc=$?"' _ \
+	    "$W/swm-wl" "$W/p.conf" > "$W/$log" 2>&1 &
+	dir=$W/run
+fi
+wm=$!
+i=0
+while kill -0 $wm 2> /dev/null &&
+    ! grep -q 'Running on Wayland display' "$W/$log" 2> /dev/null &&
+    [ $i -lt 200 ]; do
+	sleep 0.1; i=$((i + 1))
+done
+d=$(sed -n 's/.*Running on Wayland display //p' "$W/$log" | head -1)
+case $d in /*) ;; *) d=$dir/$d ;; esac
+WAYLAND_DISPLAY=$d wtype -k XF86PowerOff
+wait $wm
+EOF
+chmod 0644 "$WORK/p.conf" "$WORK/power.sh"
+# $1 pid1 or dev, its log $2; the status in RC.
+power_key() {
+	unshare --user --map-users="0:$NSUID:65536" \
+	    --map-groups="0:$NSUID:65536" --setuid 0 --setgid 0 --mount \
+	    --uts --net --ipc sh "$WORK/power.sh" "$WORK" "$1" "$2" \
+	    > "$WORK/ns-$2" 2>&1
+	RC=$?
+}
+power_key pid1 k1.log
+if [ "$RC" = 130 ] &&
+    grep -qF "monitor: the compositor asked to power off" "$WORK/k1.log"; then
+	pass "the power key as PID 1: said, powered off"
+else
+	echo "    status $RC (130: powered off)"
+	sed 's/^/    /' "$WORK/k1.log" "$WORK/ns-k1.log" 2> /dev/null | tail -8
+	fail "the power key as PID 1: said, powered off"
+fi
+power_key dev k2.log
+if [ "$RC" = 0 ] && grep -qx "sh: rc=0" "$WORK/k2.log" &&
+    grep -qF "monitor: the compositor asked to power off" "$WORK/k2.log" &&
+    grep -qF "monitor: power off refused: not PID 1" "$WORK/k2.log"; then
+	pass "the power key in a dev run: refused, the run ends, its sh lives"
+else
+	echo "    status $RC (0: ended, its sh alive; 130: powered off)"
+	sed 's/^/    /' "$WORK/k2.log" "$WORK/ns-k2.log" 2> /dev/null | tail -8
+	fail "the power key in a dev run: refused, the run ends, its sh lives"
+fi
 
 tally_done

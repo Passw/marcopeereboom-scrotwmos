@@ -772,7 +772,8 @@ static pid_t			monitor_child_pid = -1;
  * Set when the compositor exits with PRIVSEP_EXIT_POWEROFF (dom0 power
  * button) or, as PID 1, PRIVSEP_EXIT_CONFIG (a config it refused).  Read
  * on the monitor's exit path: after the sessions and seat are down,
- * reboot(RB_POWER_OFF) instead of the reboot or _exit(0) it would do.
+ * reboot(RB_POWER_OFF) as PID 1 (privsep_power_off) instead of the
+ * reboot or _exit(0) it would do.
  */
 static int			monitor_poweroff;
 
@@ -783,8 +784,10 @@ note_compositor_exit(int status)
 	monitor_child_pid = -1;
 	if (!WIFEXITED(status))
 		return;
-	if (WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF)
+	if (WEXITSTATUS(status) == PRIVSEP_EXIT_POWEROFF) {
+		warnx("monitor: the compositor asked to power off");
 		monitor_poweroff = 1;
+	}
 	if (WEXITSTATUS(status) == PRIVSEP_EXIT_CONFIG && getpid() == 1) {
 		warnx("monitor: the compositor refused its config; powering "
 		    "off, as a reboot would refuse it again");
@@ -838,6 +841,11 @@ monitor_boot_log_save(void)
 void
 privsep_power_off(void)
 {
+	if (getpid() != 1) {
+		warnx("monitor: power off refused: not PID 1, so not the "
+		    "box's to switch off; this run ends, the host stays up");
+		return;
+	}
 	sync();
 	(void)reboot(RB_POWER_OFF);
 	warn("power off: reboot(RB_POWER_OFF)");
@@ -2832,9 +2840,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd)
 	}
 
 	/*
-	 * dom0 power button: the compositor asked for poweroff and we are
-	 * root.  Sessions and seat are down, so shut the box down.  Only
-	 * returns on failure, then falls through below.
+	 * dom0 power button: the compositor asked for poweroff.  Sessions
+	 * and seat are down, so shut the box down -- as PID 1 alone
+	 * (privsep_power_off).  Only returns on failure or off PID 1, then
+	 * falls through below.
 	 */
 	if (monitor_poweroff)
 		privsep_power_off();

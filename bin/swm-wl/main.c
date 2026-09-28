@@ -287,10 +287,10 @@ static struct wl_event_source	*privsep_watch_source;
 
 #ifdef SWM_DOM0
 /* Set by action_poweroff(); main() exits PRIVSEP_EXIT_POWEROFF so the root
- * monitor powers the box off (dom0 power button).  SWM_DOM0 is set ONLY by
- * the dom0 appliance build, so this whole feature is absent from the naked
- * and byol compositors -- the power button cannot act there, by compilation
- * and not merely by config. */
+ * monitor, as PID 1, powers the box off (dom0 power button).  SWM_DOM0 is
+ * set ONLY by the dom0 appliance build, so this whole feature is absent from
+ * the naked and byol compositors -- the power button cannot act there, by
+ * compilation and not merely by config. */
 static int			poweroff_requested;
 #endif
 
@@ -2513,7 +2513,7 @@ action_quit(void)
  * We do not reboot(2) here: the compositor is unprivileged.  We terminate
  * the loop so the normal teardown runs (which sends BUS_shutdown to the
  * containers), then main() exits with PRIVSEP_EXIT_POWEROFF and the root
- * monitor powers the box off.
+ * monitor, as PID 1, powers the box off.
  */
 static void
 action_poweroff(void)
@@ -10340,7 +10340,8 @@ main(int argc, char **argv)
 	 * for an orderly shutdown.  We are the unprivileged compositor and
 	 * never power the box off ourselves -- we exit with
 	 * PRIVSEP_EXIT_POWEROFF and the root monitor (our parent) reaps that
-	 * status and calls reboot(2).  Absent entirely from naked/byol.
+	 * status and, as PID 1, calls reboot(2).  Absent entirely from
+	 * naked/byol.
 	 */
 	if (poweroff_requested)
 		return (PRIVSEP_EXIT_POWEROFF);

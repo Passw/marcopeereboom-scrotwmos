@@ -58,7 +58,9 @@ extern int	privsep_net_fd;
  * Compositor exit status that asks the root monitor to power the box
  * off (dom0 power button).  The compositor is unprivileged and never
  * calls reboot(2) itself; it exits with this status, the monitor reaps
- * it, tears the sessions and seat down, and calls reboot(RB_POWER_OFF).
+ * it, tears the sessions and seat down, and calls reboot(RB_POWER_OFF)
+ * as PID 1 alone: off it (a dev run, any build) the run ends and the host
+ * stays up.
  * A value outside the 0/1/errx range so it can't be a normal exit.
  */
 #define PRIVSEP_EXIT_POWEROFF	120
@@ -153,8 +155,10 @@ int	privsep_init(void);
 
 /*
  * Power the machine off: sync, then reboot(RB_POWER_OFF), reboot(2) being
- * Linux's one syscall for every machine-state change.  Returns only on
- * failure, said.  The monitor's exit path, and PID 1 before the fork on
+ * Linux's one syscall for every machine-state change -- as PID 1 alone:
+ * any other process is not the box's to switch off (a PID 1 in a pid
+ * namespace of its own ends only that namespace).  Returns on failure or
+ * off PID 1, said.  The monitor's exit path, and PID 1 before the fork on
  * a config it cannot run on.
  */
 void	privsep_power_off(void);
