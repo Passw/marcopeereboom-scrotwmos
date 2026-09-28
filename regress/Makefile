@@ -1025,7 +1025,7 @@ check-session: $(B)/test_session
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
 
 # The installer's tests alone: the answer file, the wizard, the lay-down.
-check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release
+check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release $(B)/test_provision
 	@echo "=== Running answer-file parser tests ==="
 	@$(B)/test_answer
 	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
@@ -1034,6 +1034,8 @@ check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_releas
 	@$(B)/test_appliance
 	@echo "=== Running the appliance's slot configs, as a release build ==="
 	@$(B)/test_appliance_release
+	@echo "=== Running the provisioner test (its image half needs root) ==="
+	@$(B)/test_provision
 
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
