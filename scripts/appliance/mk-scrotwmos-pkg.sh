@@ -169,7 +169,7 @@ cat > "$DEST/etc/scrotwmos/dom0.conf" <<'CONF'
 # compositor comes up and renders the bar.  host is the placeholder startup
 # needs; as PID 1 the dom0 refuses every spawn routed to it.  An installed
 # slot's config names its world (container or vm) instead.
-modkey			= Mod1
+modkey			= Mod4
 session_default		= host
 bar_font		= Terminus:pixelsize=16
 # allow_hotplug = 0 (default): the appliance honors only input present at

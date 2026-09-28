@@ -1139,8 +1139,13 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region -r
 	@echo ""
-	@# Last: these two run the musl dom0 swm-wl (top-level check-root
+	@# Last: these run the musl dom0 swm-wl (top-level check-root
 	@# builds it), so one stale never keeps the suites above from running.
+	@echo "=== Running the dom0 panels (the musl dom0 swm-wl, as a user) ==="
+	@env FAIL_ON_SKIP=1 $(B)/test_guru_band \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
+	    -p $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild/bin/swm-wl/dom0/swm-wl
+	@echo ""
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_noexec.sh $(B)/test_session_ns

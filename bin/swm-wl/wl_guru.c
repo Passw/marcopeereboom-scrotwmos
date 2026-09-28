@@ -387,7 +387,7 @@ guru_dead_end(void)
 bool
 dom0_owns_input(void)
 {
-	return (session_locked() || dead_shown);
+	return (session_locked() || dead_shown || panel_shown());
 }
 
 int
@@ -405,9 +405,10 @@ guru_key(xkb_keysym_t sym)
 }
 
 /*
- * A button over the band, or anywhere under a dead end (its cover is
- * the output), is the band's, and so is its release: 1.  Only a real
- * pointer's left button continues; a client's virtual one does nothing
+ * A button over the band, anywhere under a dead end (its cover is the
+ * output) or anywhere while a panel is open, is the dom0's, and so is its
+ * release: 1.  Only a real pointer's left button on the band continues,
+ * and never while a panel is open; a client's virtual one does nothing
  * here, and reaches nothing under it.  The hit is the scene's own, so a
  * border blinked off is not the band.
  */
@@ -431,10 +432,13 @@ guru_button(double lx, double ly, uint32_t button, bool pressed, bool real)
 		eat[i] = eat[--eat_n];
 		return (true);
 	}
-	if (!shown ||
+	/* An open panel (wl_panel.c) takes every click, and continues none. */
+	if (panel_shown())
+		;
+	else if (!shown ||
 	    wlr_scene_node_at(&guru_tree->node, lx, ly, NULL, NULL) == NULL)
 		return (false);
-	if (real && button == BTN_LEFT)
+	else if (real && button == BTN_LEFT)
 		guru_continue();
 	/* Full: its release goes on, unpaired, as if the band had none. */
 	if (eat_n < GURU_EAT_MAX)

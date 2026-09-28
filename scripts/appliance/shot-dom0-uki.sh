@@ -48,7 +48,7 @@ mkdir -p "$OUT" "$W/esp/EFI/BOOT"
 cp "$STUB" "$W/esp/EFI/BOOT/BOOTX64.EFI"
 # The world config the stub serves over the image: the package default.
 mkdir -p "$W/conf"
-printf 'modkey = Mod1\nsession_default = host\nbar_font = Terminus:pixelsize=16\n' \
+printf 'modkey = Mod4\nsession_default = host\nbar_font = Terminus:pixelsize=16\n' \
     > "$W/conf/$USER_NAME.conf"
 : > "$W/conf/$USER_NAME.fstab"
 printf 'dom0uki\n' > "$W/conf/$USER_NAME.hostname"

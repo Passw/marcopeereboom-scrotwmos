@@ -46,7 +46,9 @@
  * itself; the amber one is the controls: the bar shows, a window is
  * focused, a client's binding runs.
  *
- * usage: test_guru_band swm-wl ppm_region [-r]
+ * With -p, the dom0 build's panels (panel_legs), run as a user.
+ *
+ * usage: test_guru_band swm-wl ppm_region [-r | -p dom0-swm-wl]
  */
 
 #define _GNU_SOURCE
@@ -73,6 +75,7 @@
 
 #define AMBER		"ffb000"
 #define RED		"ff3326"
+#define GREEN		"33ff66"
 #define WAIT_TENTHS	150		/* a log line, 15 s */
 #define BLINK_SHOTS	40		/* a blink seen both ways */
 
@@ -412,7 +415,7 @@ user_legs(void)
 	char	conf[PATH_MAX + 16], log[PATH_MAX + 16], p[PATH_MAX + 32];
 	char	out[PATH_MAX + 16], win[PATH_MAX + 16];
 	pid_t	lk, cw, mh;
-	int	i, on = 0, off = 0, text = 0, b, c, e, k, l;
+	int	i, on = 0, off = 0, text = 0, b, c, e, k, l, w;
 
 	(void)snprintf(conf, sizeof(conf), "%s/a.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/a.log", work);
@@ -435,6 +438,22 @@ user_legs(void)
 	    NULL }, win);
 	check(seen(win, "^MAPPED$", 0),
 	    "a window maps, under the band's strip");
+
+	/*
+	 * A workspace key past workspace_limit (10 here) is refused and
+	 * said, the number row both ways, and the window keeps its focus.
+	 */
+	w = lines(win, "^FOCUS_OUT$");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "ctrl", "-k",
+	    "1", "-m", "ctrl", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "workspace 11 is past workspace_limit \\(10\\): "
+	    "refused", 0) &&
+	    run((const char *[]){ "wtype", "-M", "alt", "-M", "ctrl", "-M",
+	    "shift", "-k", "1", "-m", "shift", "-m", "ctrl", "-m", "alt",
+	    NULL }) == 0 &&
+	    seen(log, "workspace 11 is past workspace_limit \\(10\\): "
+	    "refused", 1) && lines(win, "^FOCUS_OUT$") == w,
+	    "a workspace key past workspace_limit is refused and said");
 
 	/* The pointer held still where the band will come. */
 	check(point(640, 60) == 0 && seen(win, "^PTR enter ", 0),
@@ -732,6 +751,131 @@ root_legs(void)
 	stop();
 }
 
+static const char	panel_conf[] =
+    "modkey\t\t\t= Mod1\n"
+    "session_default\t\t= host\n"
+    "workspace_limit\t\t= 22\n"
+    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+    "wayland_output_width\t= 1280\n"
+    "wayland_output_height\t= 800\n";
+
+/*
+ * Shots of both outputs as work/name-1.ppm and -2: 1 when either shows
+ * the panels' green, 0 when neither does, -1 when a shot failed.  The
+ * panel is drawn on the focused output, whichever that is.
+ */
+static int
+green(const char *name)
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[PATH_MAX + 32], n[64];
+	int			 i, g = 0;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p, sizeof(p)) != 0)
+			return (-1);
+		if (some(p, GREEN, 0, 0, 1280, 800))
+			g = 1;
+	}
+	return (g);
+}
+
+/* A key with alt held, by a client's keyboard; 0 when wtype took it. */
+static int
+alt(const char *key)
+{
+	return (run((const char *[]){ "wtype", "-M", "alt", "-k", key, "-m",
+	    "alt", NULL }));
+}
+
+/*
+ * The dom0 build's panels (-p): MOD+F1..F12, drawn green over the
+ * focused output; its keys are the panel's; MOD+Fn only opens and Esc
+ * closes; F10's Enter is refused from a client's keyboard (the real one
+ * that powers off is not reached headless); under the lock only F9 and
+ * F10 open, drawn over it, and what does not open is read from the log,
+ * not from missing pixels.  With workspace_limit = 22 the number row
+ * reaches workspace 11.
+ */
+static void
+panel_legs(void)
+{
+	char	conf[PATH_MAX + 16], log[PATH_MAX + 16];
+	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
+	pid_t	cw, lk;
+	int	fi, fo;
+
+	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
+	(void)snprintf(log, sizeof(log), "%s/p.log", work);
+	(void)snprintf(win, sizeof(win), "%s/pwin.out", work);
+	if (write_file(conf, panel_conf) != 0)
+		skip("cannot write the config");
+	start(conf, log, 0);
+	check(display(log) == 0, "the dom0 compositor starts, headless");
+	if (lines(log, "no usable font") != 0)
+		skip("no usable font here: the panels would have no words");
+	cw = spawn((const char *[]){ tc, "-t", "panelwin", "-d", "60000",
+	    NULL }, win);
+	check(seen(win, "^FOCUS_IN$", 0) && green("pbase") == 0,
+	    "a window has the keyboard, and nothing is green");
+
+	fo = lines(win, "^FOCUS_OUT$");
+	check(alt("F1") == 0 && seen(log, "panel 1: open", 0) &&
+	    green("p1") == 1 && seen(win, "^FOCUS_OUT$", fo),
+	    "MOD+F1 draws help green over the output, and takes the keyboard");
+	fi = lines(win, "^FOCUS_IN$");
+	check(alt("q") == 0 && alt("F1") == 0 && green("p1again") == 1 &&
+	    lines(log, "panel 1: closed") == 0 &&
+	    lines(log, "reloading config") == 0,
+	    "its keys are the panel's (MOD+q reloads nothing), and MOD+F1 "
+	    "again only redraws it: MOD+Fn never closes");
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 1: closed", 0), "Esc closes it");
+	check(seen(win, "^FOCUS_IN$", fi) && green("p1off") == 0,
+	    "closed, nothing is green and the window has the keyboard back");
+
+	check(alt("F9") == 0 && seen(log, "panel 9: open", 0) &&
+	    green("p9") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 9: closed", 0),
+	    "MOD+F9 draws about; Esc closes it");
+	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 10: a client's keyboard cannot power off", 0) &&
+	    alive() && lines(log, "powering off") == 0,
+	    "on F10 a client's Enter does not power the machine off");
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 10: closed", 0), "Esc closes F10");
+	check(alt("F2") == 0 && seen(log, "panel 2: not yet", 0) &&
+	    lines(log, "panel 2: open") == 0, "MOD+F2 is not yet");
+
+	/* Under the lock: only F9 and F10, and the log says which. */
+	(void)snprintf(out, sizeof(out), "%s/plock.out", work);
+	lk = spawn((const char *[]){ lc, "-u", "-d", "8000", NULL }, out);
+	check(seen(out, "^LOCKED$", 0) && alt("F2") == 0 &&
+	    seen(log, "panel 2: not under the lock", 0) &&
+	    alt("F9") == 0 && seen(log, "panel 9: open", 1) &&
+	    green("pl9") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 9: closed", 1),
+	    "under the lock MOD+F2 opens nothing and MOD+F9 does, drawn "
+	    "over the lock");
+	check(seen(out, "^UNLOCKED$", 0), "the lock goes");
+	reap(lk);
+
+	/* The number row: workspace 11 is empty, so the window loses it. */
+	fo = lines(win, "^FOCUS_OUT$");
+	fi = lines(win, "^FOCUS_IN$");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "ctrl", "-k",
+	    "1", "-m", "ctrl", "-m", "alt", NULL }) == 0 &&
+	    seen(win, "^FOCUS_OUT$", fo) && alt("1") == 0 &&
+	    seen(win, "^FOCUS_IN$", fi),
+	    "MOD+Ctrl+1 goes to workspace 11, and MOD+1 back");
+	reap(cw);
+	stop();
+}
+
 static void
 cleanup(void)
 {
@@ -769,20 +913,26 @@ main(int argc, char *argv[])
 	static const char	*tools[] = { "grim", "wtype", "wlrctl" };
 	char			 which[64];
 	size_t			 i;
-	int			 root;
+	int			 root = 0, panels = 0;
 
-	if (argc < 3 || argc > 4 ||
-	    (argc == 4 && strcmp(argv[3], "-r") != 0)) {
+	if (argc == 4 && strcmp(argv[3], "-r") == 0)
+		root = 1;
+	else if (argc == 5 && strcmp(argv[3], "-p") == 0)
+		panels = 1;
+	else if (argc != 3) {
 		fprintf(stderr, "usage: test_guru_band swm-wl ppm_region "
-		    "[-r]\n");
+		    "[-r | -p dom0-swm-wl]\n");
 		return (2);
 	}
-	swm = argv[1];
+	swm = panels ? argv[4] : argv[1];
 	ppm = argv[2];
-	root = argc == 4;
 	beside(tc, sizeof(tc), "wl_test_client");
 	beside(lc, sizeof(lc), "wl_lock_client");
-	printf("=== guru band%s ===\n", root ? " (root, the monitor)" : "");
+	printf("=== guru band%s ===\n", root ? " (root, the monitor)" :
+	    panels ? " (the dom0 build's panels)" : "");
+	if (panels && access(swm, X_OK) != 0)
+		skip("no dom0 swm-wl (sudo sh scripts/appliance/"
+		    "mk-musl-swmwl.sh)");
 	if (access(swm, X_OK) != 0 || access(ppm, X_OK) != 0 ||
 	    access(tc, X_OK) != 0 || access(lc, X_OK) != 0)
 		skip("no swm-wl, ppm_region, wl_test_client or wl_lock_client");
@@ -800,6 +950,8 @@ main(int argc, char *argv[])
 	(void)signal(SIGPIPE, SIG_IGN);
 	if (root)
 		root_legs();
+	else if (panels)
+		panel_legs();
 	else
 		user_legs();
 	printf("--- %d/%d passed, %d failed ---\n", tests - failures, tests,

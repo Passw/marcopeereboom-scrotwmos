@@ -72,17 +72,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#ifndef SWM_NAME
-#define SWM_NAME	"scrotwmos"
-#endif
-#ifndef SWM_VERSION
-#define SWM_VERSION	"0.1.0"
-#endif
-
 #ifdef SWM_BUILDSTR
-static const char	*buildstr = SWM_BUILDSTR;
+const char	*buildstr = SWM_BUILDSTR;
 #else
-static const char	*buildstr = SWM_VERSION;
+const char	*buildstr = SWM_VERSION;
 #endif
 
 #define MIN_WIN_SIZE		50	/* minimum window dimension in pixels */
@@ -2559,7 +2552,7 @@ action_quit(void)
  * containers), then main() exits with PRIVSEP_EXIT_POWEROFF and the root
  * monitor, as PID 1, powers the box off.
  */
-static void
+void
 action_poweroff(void)
 {
 	poweroff_requested = 1;
@@ -5511,6 +5504,17 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			action_poweroff();
 			return;
 		}
+		/*
+		 * A panel's MOD+Fn, beside the power key: under the lock
+		 * and a dead end too, which panel_toggle sorts.
+		 */
+		if (bp != NULL && bp->action == FN_PANEL_N) {
+			key_set_pressed(wlkb, event->keycode, true);
+			panel_toggle(bp->num,
+			    wlr_input_device_get_virtual_keyboard(&kb->base) ==
+			    NULL);
+			return;
+		}
 	}
 #endif
 
@@ -5520,6 +5524,21 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
 		key_set_pressed(wlkb, event->keycode, false);
 		goto forward;
+	}
+
+	/*
+	 * An open panel has every press, ahead of the lock and a dead end:
+	 * it is on top of both.  A client's keyboard reaches it too, but
+	 * the panel says what that may do (panel_key).
+	 */
+	if (panel_shown()) {
+		if (!key_is_pressed(wlkb, event->keycode))
+			panel_key(xkb_state_key_get_one_sym(kb->xkb_state,
+			    event->keycode + EVDEV_XKB_OFFSET),
+			    wlr_input_device_get_virtual_keyboard(&kb->base) ==
+			    NULL);
+		key_set_pressed(wlkb, event->keycode, true);
+		return;
 	}
 
 	/*
@@ -7085,9 +7104,10 @@ output_layout_change_handler(struct wl_listener *listener, void *data)
 	layer_arrange_all();
 	do_stack();
 	update_output_config();
-	/* What covers an output follows it: the lock's covers, the band. */
+	/* What covers an output follows it: the lock's covers, the band, a panel. */
 	lock_layout();
 	guru_refresh();
+	panel_refresh();
 }
 
 static void
@@ -8942,6 +8962,31 @@ load_config(FILE *primary)
 
 	int	rv = 0;
 
+#ifdef SWM_DOM0
+	/*
+	 * The dom0's own defaults, over libswm's and under the config's, so
+	 * a config can still rebind them: MOD+F1..F12 open the panels, and
+	 * MOD+Shift+F1..F12 send nowhere (workspaces 11..22 are on the
+	 * number row, libswm).  Compiled in, not in each dom0.conf: no
+	 * appliance ships without its panels.
+	 */
+	{
+		extern uint16_t		 mod_key;
+		static const uint32_t	 fk[12] = { SWM_XK_F1, SWM_XK_F2,
+		    SWM_XK_F3, SWM_XK_F4, SWM_XK_F5, SWM_XK_F6, SWM_XK_F7,
+		    SWM_XK_F8, SWM_XK_F9, SWM_XK_F10, SWM_XK_F11,
+		    SWM_XK_F12 };
+		int			 i;
+
+		for (i = 0; i < 12; i++) {
+			setbinding(mod_key, KEYBIND, fk[i], 0, FN_PANEL_N,
+			    i + 1, NULL);
+			setbinding(mod_key | SWM_MOD_SHIFT, KEYBIND, fk[i], 0,
+			    FN_INVALID, 0, NULL);
+		}
+	}
+#endif
+
 	/*
 	 * A configuration is the base file and its overlay together: a
 	 * line the overlay got wrong is a line this configuration got
@@ -9902,6 +9947,7 @@ main(int argc, char **argv)
 	if (lock_tree == NULL)
 		errx(1, "wlr_scene_tree_create lock_tree failed");
 	wlr_scene_node_set_enabled(&lock_tree->node, false);
+	panel_setup(&scene->tree);	/* above the lock: F9 and F10 open there */
 
 	/* Output layout. */
 	output_layout = wlr_output_layout_create(wl_dpy);
@@ -10476,6 +10522,7 @@ main(int argc, char **argv)
 	session_cfg_cleanup(&wscr.base);
 	wl_display_destroy_clients(wl_dpy);
 	lock_cleanup();
+	panel_cleanup();
 	guru_cleanup();
 	xwayland_cleanup();
 	layer_cleanup();

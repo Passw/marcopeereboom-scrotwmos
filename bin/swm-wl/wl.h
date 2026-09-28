@@ -377,6 +377,35 @@ bool	guru_button(double lx, double ly, uint32_t button, bool pressed,
 int	guru_waiting(void);
 bool	dom0_owns_input(void);
 
+/* --- wl_panel.c ---------------------------------------------------------- */
+
+/*
+ * The dom0's panels (wl_panel.c), MOD+F1..F12: panel_toggle opens one
+ * (never closes it: Esc does), panel_key has every key press while one is
+ * open, and panel_refresh follows the lock and the layout.  An open panel
+ * is the dom0's input (dom0_owns_input).  real: a real keyboard, not a
+ * program's virtual one.
+ */
+void	panel_setup(struct wlr_scene_tree *);
+void	panel_cleanup(void);
+bool	panel_shown(void);
+void	panel_toggle(int n, bool real);
+void	panel_key(xkb_keysym_t sym, bool real);
+void	panel_refresh(void);
+
+/* What F9 says: the compositor's name, version and build (main.c). */
+#ifndef SWM_NAME
+#define SWM_NAME	"scrotwmos"
+#endif
+#ifndef SWM_VERSION
+#define SWM_VERSION	"0.1.0"
+#endif
+extern const char	*buildstr;
+
+#ifdef SWM_DOM0
+void	action_poweroff(void);
+#endif
+
 /* --- wl_bar.c ------------------------------------------------------------ */
 
 void	bar_setup(struct wlr_scene_tree *);
