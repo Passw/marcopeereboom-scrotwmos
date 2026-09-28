@@ -2529,6 +2529,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 
 	/* Close unnecessary fds inherited from before fork. */
 	monitor_close_fds(ctl_fd, seat_fd, chan_fd, async_fd);
+	/*
+	 * The floor, before any record: after the sweep, which would close
+	 * the directory it keeps, and after monitor_disks_open mounted a
+	 * crypt swmdata.
+	 */
+	monitor_time_boot();
 	seat_client = -1;
 
 	/*
@@ -3152,7 +3158,6 @@ privsep_init(void)
 		if (getpid() == 1)
 			(void)monitor_keys_load(KEYS_HANDOFF_PATH);
 		monitor_disks_open();	/* layer 1: swmdata, key then wiped */
-		monitor_time_boot();	/* the floor, before any record */
 		monitor_loop(sv[1], pid, seat_fd, nv[0], av[0]);
 		/* NOTREACHED (monitor_loop scrubs the master + _exit/reboots). */
 		_exit(0);
