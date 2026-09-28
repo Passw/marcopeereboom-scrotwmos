@@ -130,14 +130,16 @@ session_user_ensure(uid_t uid, gid_t gid, const char *name, const char *home,
  * which reaps it.  Best-effort: a session without a bus still runs.
  * Must be called as root, after the runtime mounts, before the drop.
  *
- * SECURITY: this execs the rootfs's dbus-daemon as real host root (there
- * is no user namespace), before the uid/cap drop and outside seccomp.
- * That is contained only because the rootfs is trusted and read-only and
- * no untrusted code runs yet -- the browser's process does not exist
- * until after the drop.  A container tier that ever roots on an
- * untrusted (BYOL) rootfs must not start the bus this way: start it
- * after the drop as the session uid, or only in the VM tier, where the
- * VM is the boundary.
+ * SECURITY: this execs the rootfs's dbus-daemon as root, before the
+ * uid/cap drop and outside seccomp.  In the container tier (session.c)
+ * that is real host root (there is no user namespace), contained only
+ * because its rootfs is trusted and read-only and no untrusted code runs
+ * yet -- the browser's process does not exist until after the drop.  The
+ * VM tier (guest.c) roots on the userland's volume, which is not trusted:
+ * this is the volume's first code on guest-std, run as the guest's root,
+ * and the VM is the boundary.  A container tier that ever roots on an untrusted (BYOL)
+ * rootfs must not start the bus this way: start it after the drop as
+ * the session uid.
  */
 void
 session_dbus_system_start(void)

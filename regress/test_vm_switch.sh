@@ -29,7 +29,8 @@
 # host reaches neither gateway nor client through the lease.  The
 # resolver: a client's is its gateway, and the net VM sends it on to
 # the config's net_dns, over the lease's dead one, a resolver on the
-# LAN's side, which answers.  A released
+# LAN's side, which answers; a client whose resolv.conf is
+# systemd-resolved's link has the gateway's file made where it points.  A released
 # port's DEL goes to the agent, which has PID 1 flush the tag's conntrack
 # and whose DROPPED frees the slot.  The trunk killed, the monitor starts
 # another and the plan is replayed; stopped, the relay's deadline kills
@@ -92,7 +93,7 @@ TRUNK_UID=499998	# NET_TRUNK_UID, session_uid.h
 WIRETEST="$ROOT/build/regress/vm_wire_test"
 
 . "$ROOT/regress/tally.sh"
-PLAN=51
+PLAN=52
 
 [ -x "$SWM_WL" ] || skip "no swm-wl at $SWM_WL"
 [ -x "$VMM" ] || skip "no swm-vmm (make vmm)"
@@ -189,6 +190,7 @@ cleanup() {
 	[ -n "$NTPP" ] && sudo -n kill "$NTPP" 2>/dev/null
 	sudo -n ip netns del "$UNS" 2>/dev/null
 	sudo -n ip link del "$UPL" 2>/dev/null
+	sudo -n umount "$WORK/sw2vol" 2>/dev/null
 	rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
 }
@@ -310,6 +312,20 @@ sudo -n ip netns exec "$UNS" "$NTPD" "$NTPS" 181 3600 \
     > "$WORK/ntp.log" 2>&1 &
 NTPP=$!
 
+# The second switch client's resolv.conf made systemd-resolved's link,
+# which dangles until its PID 1 makes the gateway's file where it points
+# (resolv_bind).  The volume is fresh -- no guest has written it -- so
+# the host may mount it this once.
+stub_link() {
+	mkdir -p "$WORK/sw2vol" && sudo -n mount -o loop,nodev,nosuid,noexec \
+	    "$1" "$WORK/sw2vol" || return 1
+	sudo -n ln -sfn ../run/systemd/resolve/stub-resolv.conf \
+	    "$WORK/sw2vol/etc/resolv.conf"
+	_r=$?
+	sudo -n umount "$WORK/sw2vol" || return 1
+	return $_r
+}
+
 # One volume a VM, owned by its session uid.
 for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
 	_d="$VOLDIR/${_v%%:*}.img"
@@ -317,6 +333,11 @@ for _v in "$NO:$NO_UID" "$SW:$SW_UID" "$SW2:$SW2_UID"; do
 	    > "$WORK/vol.log" 2>&1; then
 		sed 's/^/    /' "$WORK/vol.log"
 		skip_note "the volume tool failed" "$PLAN"
+		tally_done
+	fi
+	if [ "${_v%%:*}" = "$SW2" ] && ! stub_link "$_d"; then
+		skip_note "the second client's resolv.conf not made a link" \
+		    "$PLAN"
 		tally_done
 	fi
 	sudo -n chown "${_v#*:}:${_v#*:}" "$_d"
@@ -871,7 +892,7 @@ fi
 if wait_count "net: dns: clients to $RESOLVER (net_dns)" 100 0 &&
     grep -a "cmdline: " "$LOG" | grep "swm_net=trunk" |
     grep -q "swm_dns=$RESOLVER" &&
-    grep -aq "resolv: $GW1: bound" "$LOG"; then
+    grep -aqF "resolv: $GW1: bound" "$LOG"; then
 	pass "net_dns reaches the net VM, over the lease's; a client's is its gateway"
 else
 	grep -a "net: dns\|resolv:\|swm_dns" "$LOG" | tail -4 | sed 's/^/    /'
@@ -886,6 +907,18 @@ else
 	last_line 'swmdns' "$SW" | sed 's/^/    /'
 	tail -3 "$WORK/dns.log" | sed 's/^/    /'
 	fail "a client did not resolve through its gateway"
+fi
+# The second client's resolv.conf is that link: its PID 1 made the
+# gateway's file where the link points, and the client resolves there.
+if grep -aqF "resolv: $GW2: made" "$LOG" &&
+    run_in_client 3 d 'swmdns [0-9]' "$SW2" &&
+    last_line 'swmdns [0-9]' "$SW2" |
+    grep -q "swmdns $NET nameserver $GW2\$"; then
+	pass "a client's resolv.conf a link: its gateway's file made where it points"
+else
+	grep -a "resolv:" "$LOG" | tail -3 | sed 's/^/    /'
+	last_line 'swmdns' "$SW2" | sed 's/^/    /'
+	fail "a linked resolv.conf: no file made, or the client did not resolve"
 fi
 upns ip route add 100.64.0.0/10 via "$LEASE" > /dev/null 2>&1
 _g=$(upns timeout 3 bash -c "exec 3<>/dev/tcp/$GW1/9" 2>&1; echo "rc=$?")

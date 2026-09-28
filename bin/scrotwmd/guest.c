@@ -825,9 +825,10 @@ share_mount(const char *cmdline)
 
 /*
  * A switch client's resolver: its gateway, the dns0 its ip= carries,
- * bound over the volume's /etc/resolv.conf (resolv_bind) -- or the
- * volume's own kept, said.  A client with no dns0 (a nat VM) keeps its
- * volume's.  Never fatal: a guest with the volume's resolver still runs.
+ * where the volume's /etc/resolv.conf names it -- a file bound over, or
+ * one a link names made on /run (resolv_bind) -- or the volume's own
+ * kept, said.  A client with no dns0 (a nat VM) keeps its volume's.
+ * Never fatal: a guest with the volume's resolver still runs.
  */
 static void
 resolv_place(const char *cmdline)
@@ -2111,7 +2112,6 @@ guest_init(void)
 		guest_halt(RB_POWER_OFF);
 	}
 	share_mount(cmdline);
-	resolv_place(cmdline);
 	user_places(&u);
 
 	/* Lift the fd/process ceilings before the compositor and its apps
@@ -2122,6 +2122,14 @@ guest_init(void)
 	 * the guest's programs -- as root PID 1 before the compositor is
 	 * forked; /run is the tmpfs runtime_mounts made. */
 	session_user_ensure(u.uid, u.gid, u.name, NULL, NULL);
+	/*
+	 * The resolver after the user's /run places, the passwd copies and the
+	 * runtime directory -- a link into one is refused -- and before the
+	 * volume's first code on guest-std, the bus.  The bus's /run/dbus
+	 * comes after: a link there costs the volume its own bus, nothing
+	 * more.
+	 */
+	resolv_place(cmdline);
 	session_dbus_system_start();
 
 	if (pipe2(logp, O_CLOEXEC) != 0) {
