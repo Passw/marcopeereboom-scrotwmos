@@ -61,7 +61,6 @@
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		5000	/* SIGTERM → SIGKILL grace */
 #define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
-#define MON_ASYNC_REFUSED_MS		1000	/* a refusal said this often */
 /*
  * How many messages one session may have served in a single wakeup
  * before the loop hands the thread back.  Large enough that a frame
@@ -1483,8 +1482,11 @@ trunk_open(uint64_t gen, int fd)
  * The sync channel: at most MON_SYNC_BURST records a wakeup, as
  * the monitor reads it.  TRUNK opens the trunk's bus; ADD and DEL go on
  * it as NET_PORT_ADD and NET_PORT_DEL, composing nothing; a record not
- * the monitor's to send is dropped, its descriptor closed.  The channel's
- * end is the monitor's, and its watchdog ends the compositor.
+ * the monitor's to send is dropped, its descriptor closed.  A failed read
+ * but EAGAIN and EPROTO is the channel ended, as the monitor takes its
+ * own: said, with why, and our end closed, so a monitor still alive reads
+ * its EOF and closes its end (monitor_chan_drain); a monitor gone ends the
+ * compositor by the helper wire's watchdog.
  */
 static int
 mon_sync_readable(int fd, uint32_t mask, void *data)
@@ -1501,10 +1503,12 @@ mon_sync_readable(int fd, uint32_t mask, void *data)
 				refused++;
 				continue;
 			}
-			/* The monitor's end closed: its watchdog ends us. */
-			if (errno == ENOTCONN) {
+			if (errno != EAGAIN) {
+				warn("sync channel: ended");
 				wl_event_source_remove(mon_sync_source);
 				mon_sync_source = NULL;
+				(void)close(privsep_sync_fd);
+				privsep_sync_fd = -1;
 			}
 			break;
 		}
@@ -1529,56 +1533,41 @@ mon_sync_readable(int fd, uint32_t mask, void *data)
 }
 
 static struct wl_event_source	*mon_async_source;
+static struct mon_async		 mon_async_end = { .fd = -1 };
 
 /*
  * The async channel (mon_async.h): at most a burst a wakeup, each alert
  * taken said by its id, its session and its words, until the band
- * shows them.  Refusals are
- * counted and said at most once a second, with the last reason, never a
- * record's bytes.  The monitor's end gone, what refusals are left are
- * said, the source goes and the end is closed, said once; nothing else
- * rides on it.
+ * shows them.  The read
+ * refuses, and says, what it does not take; the monitor's end gone, it
+ * closes ours, and the source goes: nothing else rides on it.
  */
 static int
 mon_async_readable(int fd, uint32_t mask, void *data)
 {
-	static size_t			 refused;
-	static char			 why[MON_ASYNC_WHY];
-	static long long		 said_ms = -MON_ASYNC_REFUSED_MS;
 	struct mon_async_rec		 out[MON_ASYNC_BURST];
 	const struct alert_words	*w;
 	struct timespec			 now;
-	long long			 now_ms;
 	char				 id[ALERT_ID_LEN];
 	size_t				 n, i;
 	int				 ended;
 
+	(void)fd;
 	(void)mask;
 	(void)data;
-	ended = 0;
-	n = mon_async_read(fd, out, MON_ASYNC_BURST, &refused, why,
-	    sizeof(why), &ended);
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	n = mon_async_read(&mon_async_end, out, MON_ASYNC_BURST,
+	    (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000,
+	    &ended);
 	for (i = 0; i < n; i++) {
 		w = alert_words(out[i].code);	/* the check took it */
 		alert_id(id, out[i].code, out[i].object);
 		warnx("alert %s %s: %s (%" PRIu32 ")", id, out[i].name,
 		    w->what, out[i].count);
 	}
-	(void)clock_gettime(CLOCK_MONOTONIC, &now);
-	now_ms = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-	if (refused > 0 && (now_ms - said_ms >= MON_ASYNC_REFUSED_MS ||
-	    ended)) {
-		warnx("async channel: %zu records refused, the last: %s",
-		    refused, why);
-		refused = 0;
-		said_ms = now_ms;
-	}
 	if (ended) {
-		warnx("async channel: the monitor's end is gone");
 		wl_event_source_remove(mon_async_source);
 		mon_async_source = NULL;
-		(void)close(privsep_async_fd);
-		privsep_async_fd = -1;
 	}
 	return (0);
 }
@@ -2381,6 +2370,10 @@ session_bus_init(struct wl_display *dpy)
 		if (mon_async_source == NULL) {
 			warn("async channel: cannot watch it; alerts lost");
 			(void)close(privsep_async_fd);
+			privsep_async_fd = -1;
+		} else {
+			/* Ours alone from here: the read closes it. */
+			mon_async_init(&mon_async_end, privsep_async_fd);
 			privsep_async_fd = -1;
 		}
 	}

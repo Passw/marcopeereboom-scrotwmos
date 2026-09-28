@@ -68,13 +68,17 @@ _Static_assert(sizeof(struct mon_async_rec) == 12 + SESSION_NAME_MAX &&
     offsetof(struct mon_async_rec, name) == 12,
     "the async channel's record, both ends");
 
-/* The monitor's end and what it has dropped. */
+/*
+ * One end of the pair: the monitor's, and what it has dropped, or the
+ * compositor's, and what it has refused.  Either says what it counts at
+ * most one line a second.
+ */
 struct mon_async {
-	int		fd;		/* -1 once the compositor is gone */
-	uint32_t	lost;		/* dropped, not yet told; saturates */
-	uint32_t	worst;		/* the most severe code lost, 0 none */
-	uint32_t	unsaid;		/* drops since the last log line */
-	uint64_t	said_ms;	/* when a drop was last logged */
+	int		fd;		/* -1 once the other end is gone */
+	uint32_t	lost;		/* the monitor's: dropped, not told */
+	uint32_t	worst;		/* the monitor's, while lost: worst */
+	uint32_t	unsaid;		/* counted since the last log line */
+	uint64_t	said_ms;	/* when that line went out */
 };
 
 /*
@@ -108,7 +112,7 @@ int	mon_async_pack(struct mon_async_rec *r, uint32_t code,
 int	mon_async_check(const struct mon_async_rec *r, char *why,
 	    size_t whylen);
 
-/* The monitor's end, fd, nothing dropped. */
+/* An end of the pair, fd, nothing counted. */
 void	mon_async_init(struct mon_async *m, int fd);
 
 /*
@@ -133,16 +137,17 @@ void	mon_async_raise(struct mon_async *m, uint32_t code, uint32_t object,
 void	mon_async_pass(struct mon_async *m, uint64_t now);
 
 /*
- * The compositor's read: up to max records into out, each that passes
- * mon_async_check and carries no descriptor; one that does not is
- * counted in *refused, its descriptor closed, and the last one's reason
- * put in why (MON_ASYNC_WHY), for the caller to log.  *ended is set
- * when the monitor's end is closed or the read fails otherwise; EAGAIN
- * ends the burst.  The number taken.  The caller zeroes *refused and
- * *ended: *refused is added to, *ended only set, and why left as it
- * was when nothing is refused.
+ * The compositor's read, from its end m, at now: up to max records into
+ * out, each that passes mon_async_check and carries no descriptor.  One
+ * that does not is refused: its descriptor closed, counted, and said with
+ * its reason, never its bytes, at most one line a second.  EAGAIN ends
+ * the burst.  Any other failed read but EPROTO is the monitor's end gone,
+ * as the monitor takes its own (#open-chan): the refusals not yet said
+ * are, the end is closed (m->fd -1), and *ended is 1; else 0.  The number
+ * taken.  The compositor's end has no pass: a refusal held is said with
+ * the next one a second on, or when the end goes.
  */
-size_t	mon_async_read(int fd, struct mon_async_rec *out, size_t max,
-	    size_t *refused, char *why, size_t whylen, int *ended);
+size_t	mon_async_read(struct mon_async *m, struct mon_async_rec *out,
+	    size_t max, uint64_t now, int *ended);
 
 #endif

@@ -29,7 +29,7 @@
 #include <string.h>
 #include <unistd.h>
 
-/* A drop is logged at most once in this many milliseconds. */
+/* A drop or a refusal is said at most once in this many milliseconds. */
 #define SAY_MS		1000
 
 int
@@ -43,6 +43,7 @@ int
 mon_async_check(const struct mon_async_rec *r, char *why, size_t whylen)
 {
 	const char	*bad = NULL;
+	char		 id[ALERT_ID_LEN];
 	size_t		 len, i;
 
 	len = strnlen(r->name, sizeof(r->name));
@@ -70,8 +71,9 @@ mon_async_check(const struct mon_async_rec *r, char *why, size_t whylen)
 	}
 	if (bad == NULL)
 		return (0);
-	(void)snprintf(why, whylen, "%s (#%08X object %08X count %u)",
-	    bad, (unsigned)r->code, (unsigned)r->object, (unsigned)r->count);
+	alert_id(id, r->code, r->object);
+	(void)snprintf(why, whylen, "%s (%s count %u)", bad, id,
+	    (unsigned)r->count);
 	return (-1);
 }
 
@@ -79,6 +81,7 @@ int
 mon_async_pack(struct mon_async_rec *r, uint32_t code, uint32_t object,
     uint32_t count, const char *name, char *why, size_t whylen)
 {
+	char	id[ALERT_ID_LEN];
 	size_t	len;
 
 	memset(r, 0, sizeof(*r));
@@ -89,8 +92,8 @@ mon_async_pack(struct mon_async_rec *r, uint32_t code, uint32_t object,
 		name = MON_ASYNC_NAME_NONE;
 	len = strnlen(name, sizeof(r->name));
 	if (len == sizeof(r->name)) {
-		(void)snprintf(why, whylen, "name too long (#%08X)",
-		    (unsigned)code);
+		alert_id(id, code, object);
+		(void)snprintf(why, whylen, "name too long (%s)", id);
 		return (-1);
 	}
 	memcpy(r->name, name, len);
@@ -104,32 +107,56 @@ mon_async_init(struct mon_async *m, int fd)
 	m->fd = fd;
 }
 
-/* The compositor is gone: close the end, and say so once. */
+/* An end is gone: close ours, and say so once, whose end it was. */
 static void
-end_close(struct mon_async *m, int err)
+end_close(struct mon_async *m, int err, const char *whose)
 {
-	warnx("monitor: alerts: the compositor's end is gone (%s)",
-	    strerror(err));
+	warnx("%s is gone (%s)", whose, strerror(err));
 	(void)close(m->fd);
 	m->fd = -1;
 }
 
-/* Count code as lost, and log it unless a line went out in SAY_MS. */
+/*
+ * One more thing to say: said now, with how many there were since the last
+ * line, this one among them, unless a line went out in SAY_MS.  What is
+ * held is not lost: flush says it.
+ */
 static void
-drop(struct mon_async *m, uint32_t code, int err, uint64_t now)
+say(struct mon_async *m, uint64_t now, const char *what)
 {
-	if (m->lost < UINT32_MAX)
-		m->lost++;
-	if (alert_rank(code) > alert_rank(m->worst))
-		m->worst = code;
 	if (m->unsaid < UINT32_MAX)
 		m->unsaid++;
 	if (now < m->said_ms + SAY_MS)
 		return;
-	warnx("monitor: alert #%08X dropped (%s); %u dropped since the "
-	    "last line", (unsigned)code, strerror(err), (unsigned)m->unsaid);
+	warnx("%s; %u since the last line", what, (unsigned)m->unsaid);
 	m->said_ms = now;
 	m->unsaid = 0;
+}
+
+/* Say now how many are held, however soon after the last line. */
+static void
+flush(struct mon_async *m, uint64_t now, const char *whose)
+{
+	warnx("%s: %u held since the last line", whose, (unsigned)m->unsaid);
+	m->said_ms = now;
+	m->unsaid = 0;
+}
+
+/* Count code about object as lost, and say it. */
+static void
+drop(struct mon_async *m, uint32_t code, uint32_t object, int err,
+    uint64_t now)
+{
+	char	id[ALERT_ID_LEN], line[128];
+
+	if (m->lost == 0 || alert_rank(code) > alert_rank(m->worst))
+		m->worst = code;
+	if (m->lost < UINT32_MAX)
+		m->lost++;
+	alert_id(id, code, object);
+	(void)snprintf(line, sizeof(line), "monitor: alert %s dropped (%s)",
+	    id, strerror(err));
+	say(m, now, line);
 }
 
 static int
@@ -152,15 +179,15 @@ mon_async_raise(struct mon_async *m, uint32_t code, uint32_t object,
 		return;
 	}
 	if (m->fd == -1) {
-		drop(m, code, EPIPE, now);
+		drop(m, code, object, EPIPE, now);
 		return;
 	}
 	if (net_rec_send(m->fd, &r, sizeof(r), -1) == 0)
 		return;
 	err = errno;
 	if (gone(err))
-		end_close(m, err);
-	drop(m, code, err, now);
+		end_close(m, err, "monitor: alerts: the compositor's end");
+	drop(m, code, object, err, now);
 }
 
 void
@@ -179,53 +206,63 @@ mon_async_pass(struct mon_async *m, uint64_t now)
 		    why, sizeof(why)) != 0) {
 			warnx("monitor: alert refused: %s", why);
 			m->lost = 0;
-			m->worst = 0;
-		} else if (net_rec_send(m->fd, &r, sizeof(r), -1) == 0) {
+		} else if (net_rec_send(m->fd, &r, sizeof(r), -1) == 0)
 			m->lost = 0;
-			m->worst = 0;
-		} else {
+		else {
 			err = errno;
 			if (gone(err))
-				end_close(m, err);
+				end_close(m, err,
+				    "monitor: alerts: the compositor's end");
 		}
 	}
-	if (m->unsaid > 0 && now >= m->said_ms + SAY_MS) {
-		warnx("monitor: %u alerts dropped since the last line",
-		    (unsigned)m->unsaid);
-		m->said_ms = now;
-		m->unsaid = 0;
-	}
+	if (m->unsaid > 0 && now >= m->said_ms + SAY_MS)
+		flush(m, now, "monitor: alerts");
+}
+
+/* A record the compositor does not take: counted, and said. */
+static void
+refuse(struct mon_async *m, uint64_t now, const char *why)
+{
+	char	line[MON_ASYNC_WHY + 32];
+
+	(void)snprintf(line, sizeof(line), "alerts: a record refused: %s",
+	    why);
+	say(m, now, line);
 }
 
 size_t
-mon_async_read(int fd, struct mon_async_rec *out, size_t max,
-    size_t *refused, char *why, size_t whylen, int *ended)
+mon_async_read(struct mon_async *m, struct mon_async_rec *out, size_t max,
+    uint64_t now, int *ended)
 {
+	char	why[MON_ASYNC_WHY];
 	size_t	n = 0, i;
-	int	rfd;
+	int	rfd, err;
 
-	for (i = 0; i < max; i++) {
-		if (net_rec_recv(fd, &out[n], sizeof(out[n]), &rfd) != 0) {
-			if (errno == EPROTO) {
-				(void)snprintf(why, whylen,
-				    "not one alert: its length or a control "
-				    "message");
-				(*refused)++;
+	*ended = 0;
+	for (i = 0; i < max && m->fd != -1; i++) {
+		if (net_rec_recv(m->fd, &out[n], sizeof(out[n]), &rfd) != 0) {
+			err = errno;
+			if (err == EAGAIN)
+				break;
+			if (err == EPROTO) {
+				refuse(m, now, "not one alert: its length or "
+				    "a control message");
 				continue;
 			}
-			if (errno != EAGAIN)
-				*ended = 1;
+			if (m->unsaid > 0)
+				flush(m, now, "alerts");
+			end_close(m, err, "alerts: the monitor's end");
+			*ended = 1;
 			break;
 		}
 		/* No alert carries a descriptor: close one, refuse it. */
 		if (rfd != -1) {
 			(void)close(rfd);
-			(void)snprintf(why, whylen, "a descriptor");
-			(*refused)++;
+			refuse(m, now, "a descriptor");
 			continue;
 		}
-		if (mon_async_check(&out[n], why, whylen) != 0) {
-			(*refused)++;
+		if (mon_async_check(&out[n], why, sizeof(why)) != 0) {
+			refuse(m, now, why);
 			continue;
 		}
 		n++;

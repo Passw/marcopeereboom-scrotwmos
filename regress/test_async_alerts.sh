@@ -216,7 +216,7 @@ wait_log "alert #02020002\.[0-9A-F]{8} $KILL: A session was killed by a signal" 
     600
 said $? "the compositor says its alert: #02020002, killed, by name"
 grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&
-    ! grep -q "async channel: .* refused" "$LOG"
+    ! grep -q "alerts: .*refused" "$LOG"
 said $? "the alerts came, and no record was refused on the way"
 # The monitor takes each end by statusp and names it: no pid line.
 grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&

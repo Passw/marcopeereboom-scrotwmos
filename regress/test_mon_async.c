@@ -70,13 +70,23 @@ pack(struct mon_async_rec *r, uint32_t code, uint32_t object,
 	    sizeof(said)));
 }
 
-/* mon_async_read, the last refusal's reason kept in said. */
+/*
+ * mon_async_read on fd, as the compositor's end, at T0, a line said then:
+ * a refusal is held, not said, and counted into *refused.  A read that
+ * ends closes fd.
+ */
 static size_t
 take(int fd, struct mon_async_rec *out, size_t max, size_t *refused,
     int *ended)
 {
-	return (mon_async_read(fd, out, max, refused, said, sizeof(said),
-	    ended));
+	struct mon_async	c;
+	size_t			n;
+
+	mon_async_init(&c, fd);
+	c.said_ms = T0;
+	n = mon_async_read(&c, out, max, T0, ended);
+	*refused += c.unsaid;
+	return (n);
 }
 
 static void
@@ -316,7 +326,7 @@ test_raise(void)
 	mon_async_pass(&m, T0 + 1100);
 	ended = 0;
 	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(m.lost == 0 && m.worst == 0 && n == 1 &&
+	CHECK(m.lost == 0 && n == 1 &&
 	    out[0].code == ALERT_LOST && out[0].count == 3 &&
 	    out[0].object == ALERT_END_HOSTILE &&
 	    strcmp(out[0].name, MON_ASYNC_NAME_NONE) == 0,
@@ -324,6 +334,15 @@ test_raise(void)
 	mon_async_pass(&m, T0 + 1200);
 	CHECK(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0,
 	    "pass: nothing lost, nothing sent");
+
+	/* Told, the worst starts again: the next loss names its own. */
+	for (sent = 0; sent < 1000000 && m.lost == 0; sent++)
+		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 1300);
+	CHECK(m.lost == 1 && m.worst == ALERT_END_CRASH,
+	    "raise: after an ALERT_LOST, a lesser loss is the worst");
+	(void)drain(comp);
+	mon_async_pass(&m, T0 + 1400);
+	(void)drain(comp);
 
 	/* The counts saturate; they never wrap to none. */
 	m.lost = m.unsaid = UINT32_MAX - 1;
@@ -475,7 +494,7 @@ test_raise_edges(void)
 	mon_async_raise(&m, ALERT_END_REBOOT, 3, "work", T0 + 1000);
 	captured(line, sizeof(line));
 	CHECK(m.unsaid == 0 && m.said_ms == T0 + 1000 && m.worst ==
-	    ALERT_END_CRASH && strstr(line, "alert #02010004 dropped") != NULL,
+	    ALERT_END_CRASH && strstr(line, "alert #02010004.00000003 dropped") != NULL,
 	    "raise: a second on, the drop is said, by its own code");
 	mon_async_pass(&m, T0 + 5000);
 	CHECK(m.said_ms == T0 + 1000,
@@ -483,7 +502,7 @@ test_raise_edges(void)
 	capture();
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "a/b", T0 + 5000);
 	captured(line, sizeof(line));
-	CHECK(strstr(line, "alert refused: name (#02010003") != NULL,
+	CHECK(strstr(line, "alert refused: name (#02010003.00000003") != NULL,
 	    "raise: a refusal is said with its reason");
 	(void)close(pv[0]);
 	(void)close(pv[1]);
@@ -491,13 +510,33 @@ test_raise_edges(void)
 	    "stays");
 }
 
+/*
+ * The compositor's end c on fd, its last line said at said: a read at
+ * now into out, stderr captured into line.
+ */
+static size_t
+take_said(int fd, uint64_t said_at, uint64_t now, struct mon_async_rec *out,
+    size_t max, int *ended, char *line, size_t len)
+{
+	struct mon_async	c;
+	size_t			n;
+
+	mon_async_init(&c, fd);
+	c.said_ms = said_at;
+	capture();
+	n = mon_async_read(&c, out, max, now, ended);
+	captured(line, len);
+	return (n);
+}
+
 static void
 test_read(void)
 {
 	struct mon_async_rec	good, bad, out[MON_ASYNC_BURST];
+	struct mon_async	c;
 	size_t			n, refused = 0;
-	int			sv[2], ended = 0, i, fd;
-	char			shortrec[4] = { 1, 2, 3, 4 };
+	int			sv[2], pv[2], ended = 0, i;
+	char			shortrec[4] = { 1, 2, 3, 4 }, line[512], c1;
 
 	pair(sv);
 	(void)pack(&good, ALERT_END_CRASH, 2, 1, "work");
@@ -509,53 +548,72 @@ test_read(void)
 	(void)net_rec_send(sv[0], &good, sizeof(good), -1);
 	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
 	CHECK(n == 2 && refused == 2 && ended == 0,
-	    "read: a bad record and a short one refused, counted, the good "
-	    "taken");
-	CHECK(strcmp(said, "not one alert: its length or a control "
-	    "message") == 0,
-	    "read: the last refusal's reason, for the caller to log");
+	    "read: a bad record and a short one refused, counted, held "
+	    "within the second, the good taken");
+	(void)net_rec_send(sv[0], shortrec, sizeof(shortrec), -1);
+	n = take_said(sv[1], 0, T0, out, MON_ASYNC_BURST, &ended, line,
+	    sizeof(line));
+	CHECK(n == 0 && strstr(line, "alerts: a record refused: not one "
+	    "alert: its length or a control message; 1 since the last "
+	    "line") != NULL,
+	    "read: a refusal a second on is said, with its reason");
+	(void)net_rec_send(sv[0], &bad, sizeof(bad), -1);
+	n = take_said(sv[1], 0, T0, out, MON_ASYNC_BURST, &ended, line,
+	    sizeof(line));
+	CHECK(n == 0 && strstr(line, "refused: object (#02010003.00000000 "
+	    "count 1)") != NULL,
+	    "read: the check's reason, by its fields, never the name");
 	for (i = 0; i < MON_ASYNC_BURST + 1; i++)
 		(void)net_rec_send(sv[0], &good, sizeof(good), -1);
-	/* The caller's counts are added to, its reason left: none refused. */
-	refused = 5;
 	ended = 1;
-	(void)snprintf(said, sizeof(said), "kept");
 	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == MON_ASYNC_BURST && refused == 5 && ended == 1 &&
-	    strcmp(said, "kept") == 0,
-	    "read: at most a burst a wakeup; the caller's counts and reason "
-	    "kept");
-	ended = 0;
+	CHECK(n == MON_ASYNC_BURST && ended == 0,
+	    "read: at most a burst a wakeup; the channel open says so");
+
+	/* The monitor's end gone: what waits is read, then ours closed. */
+	(void)net_rec_send(sv[0], &bad, sizeof(bad), -1);
 	(void)close(sv[0]);
-	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == 1 && ended == 1,
-	    "read: what waits is read, then the monitor's end is gone");
-	(void)close(sv[1]);
+	mon_async_init(&c, sv[1]);
+	c.said_ms = T0;
+	capture();
+	n = mon_async_read(&c, out, MON_ASYNC_BURST, T0, &ended);
+	captured(line, sizeof(line));
+	CHECK(n == 1 && ended == 1 && c.fd == -1 && c.unsaid == 0 &&
+	    fcntl(sv[1], F_GETFD) == -1,
+	    "read: what waits is read, then the monitor's end is gone, and "
+	    "ours closed");
+	CHECK(strstr(line, "alerts: 1 held since the last line") != NULL &&
+	    strstr(line, "alerts: the monitor's end is gone") != NULL,
+	    "read: the held refusal is said before the end, and the end once");
+	CHECK(mon_async_read(&c, out, MON_ASYNC_BURST, T0, &ended) == 0 &&
+	    ended == 0, "read: a closed end reads nothing");
 
 	/* On a pair that takes one, a descriptor is closed and refused. */
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_ON, sv) != 0)
 		err(1, "net_rights_pair");
-	if ((fd = open("/dev/null", O_RDONLY)) == -1)
-		err(1, "/dev/null");
-	(void)net_rec_send(sv[0], &good, sizeof(good), fd);
-	(void)close(fd);
-	refused = 0;
-	ended = 0;
-	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == 0 && refused == 1 && fcntl(fd, F_GETFD) == -1,
+	/*
+	 * The write end of a pipe, our copy closed: EOF on its read end
+	 * proves the copy that came was closed too.
+	 */
+	if (pipe(pv) != 0 || fcntl(pv[0], F_SETFL, O_NONBLOCK) != 0)
+		err(1, "pipe");
+	(void)net_rec_send(sv[0], &good, sizeof(good), pv[1]);
+	(void)close(pv[1]);
+	n = take_said(sv[1], 0, T0, out, MON_ASYNC_BURST, &ended, line,
+	    sizeof(line));
+	CHECK(n == 0 && read(pv[0], &c1, 1) == 0 &&
+	    strstr(line, "alerts: a record refused: a descriptor") != NULL,
 	    "read: a record with a descriptor refused, the descriptor closed");
-	CHECK(strcmp(said, "a descriptor") == 0,
-	    "read: the reason: a descriptor");
+	(void)close(pv[0]);
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 
 	/* A read that fails otherwise (not a socket) ends it too. */
 	if (pipe(sv) != 0)
 		err(1, "pipe");
-	ended = 0;
-	CHECK(take(sv[0], out, 1, &refused, &ended) == 0 && ended == 1,
-	    "read: any other failure ends it");
-	(void)close(sv[0]);
+	CHECK(take(sv[0], out, 1, &refused, &ended) == 0 && ended == 1 &&
+	    fcntl(sv[0], F_GETFD) == -1,
+	    "read: any other failure ends it, and closes ours");
 	(void)close(sv[1]);
 }
 
