@@ -361,9 +361,11 @@ warn_deferred(const char *encrypt)
 	    "  * Backups: NONE configured.  There is no backup target and no\n"
 	    "    snapshot shipping -- you have no backups.  DEFERRED, and it\n"
 	    "    sucks; do not run anything you cannot lose.\n"
-	    "  * Timekeeping: NONE.  dom0 runs no daemons, so the clock does\n"
-	    "    not sync; no NTP runs.\n"
-	    "    DEFERRED -- expect clock drift.\n");
+	    "  * Timekeeping: this install does not sync the clock.  Time comes\n"
+	    "    from the net VM (ntpd), and this install runs none (dom0_net\n"
+	    "    = dhcp); the clock only never goes back past the time it\n"
+	    "    last saved (hourly, and at power-off).  DEFERRED -- expect\n"
+	    "    clock drift.\n");
 }
 
 /*

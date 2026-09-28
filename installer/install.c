@@ -463,7 +463,8 @@ cmd_install(int argc, char **argv)
 		if (!ok)
 			goto out;
 		(void)snprintf(what, sizeof(what), "lay the worlds down: "
-		    "%zu worlds, %zu slots, %zu images, keys.wrap, the stub last",
+		    "%zu worlds, %zu slots, %zu images, keys.wrap, then the boot "
+		    "loader",
 		    app.in.nworld, app.nslot, app.in.nimage);
 		calls.shred = appliance_shred;
 		calls.parts = appliance_parts;
