@@ -1863,6 +1863,20 @@ bus_session_for_name(const char *name)
 	return (NULL);
 }
 
+/*
+ * End the named session, as its own hang-up would (bus_session_gone):
+ * the dom0's F2 panel.  0, or -1 when no such session runs.
+ */
+int
+session_bus_end(const char *name)
+{
+	struct bus_session	*bs;
+
+	if ((bs = bus_session_for_name(name)) == NULL)
+		return (-1);
+	return (bus_session_gone(bs, "ended from the F2 panel"));
+}
+
 int
 bus_session_is_vm(const struct bus_session *bs)
 {

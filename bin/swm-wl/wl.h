@@ -509,6 +509,7 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t delta_discrete);
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
 struct bus_session *bus_session_for_name(const char *name);
+int	session_bus_end(const char *name);
 /*
  * May a window of this session (NULL: a native, host window) sit on
  * this workspace?  Its own session's, or an unnamed one, for a bus

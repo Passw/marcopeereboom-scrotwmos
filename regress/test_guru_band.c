@@ -755,6 +755,9 @@ static const char	panel_conf[] =
     "modkey\t\t\t= Mod1\n"
     "session_default\t\t= host\n"
     "workspace_limit\t\t= 22\n"
+    "session_isolation[work]\t= container\n"
+    "session_daemon[work]\t= /nonexistent/scrotwmd\n"
+    "session_uid[work]\t= 500001\n"
     "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
     "wayland_output_width\t= 1280\n"
     "wayland_output_height\t= 800\n";
@@ -847,8 +850,17 @@ panel_legs(void)
 	    "on F10 a client's Enter does not power the machine off");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 10: closed", 0), "Esc closes F10");
-	check(alt("F2") == 0 && seen(log, "panel 2: not yet", 0) &&
-	    lines(log, "panel 2: open") == 0, "MOD+F2 is not yet");
+	check(alt("F2") == 0 && seen(log, "panel 2: open", 0) &&
+	    green("p2") == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Return",
+	    NULL }) == 0 &&
+	    seen(log, "panel 2: a client's keyboard cannot end a session",
+	    0) && lines(log, "ending session") == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 2: closed", 0),
+	    "MOD+F2 draws top; a client's Enter ends nothing; Esc closes");
+	check(alt("F3") == 0 && seen(log, "panel 3: not yet", 0) &&
+	    lines(log, "panel 3: open") == 0, "MOD+F3 is not yet");
 
 	/* Under the lock: only F9 and F10, and the log says which. */
 	(void)snprintf(out, sizeof(out), "%s/plock.out", work);

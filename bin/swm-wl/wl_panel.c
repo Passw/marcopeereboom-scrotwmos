@@ -23,18 +23,23 @@
  * a panel a real keyboard opened only a real Esc closes, so no program can
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F9 and F10 open, above the lock, and the lock keeps its seat.
- * Built: F1 help, F9 about, F10 power; F2 to F8 are not yet, F11 and F12
- * reserved.  Its words are ours but the world's name, which is escaped.
+ * Built: F1 help, F2 top, F9 about, F10 power; F3 to F8 are not yet, F11
+ * and F12 reserved.  Its words are ours but the world's and the sessions'
+ * names, which are escaped.
  */
 
 #include "wl.h"
+#include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
 #include <sys/utsname.h>
 
 #include <err.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PANEL_NONE	(-1)	/* no panel open; 1..12 are */
@@ -59,6 +64,29 @@ static bool			 panel_drawn;	/* its words are on the glass */
 
 static void	panel_close(void);
 
+/*
+ * F2 top: a row per session the config names, its numbers from the
+ * session's cgroup, never a name from inside it.  Sampled on open and
+ * once a second while open, never otherwise.
+ */
+#define F2_ROWS		6
+#define F2_NONE		(-1)	/* a counter that could not be read */
+#define F2_TICK_MS	1000
+
+struct f2_row {
+	char		name[SWM_SESSION_NAME_MAX];
+	bool		up;	/* its bus session runs */
+	long long	mem;	/* MiB */
+	long long	pids;
+	long long	usec;	/* cpu.stat usage_usec */
+	int		cpu;	/* tenths of a percent since the last sample */
+};
+
+static struct f2_row		 f2[F2_ROWS];
+static int			 f2_n, f2_more, f2_sel;
+static uint64_t			 f2_ms;		/* when f2 was sampled */
+static struct wl_event_source	*f2_timer;
+
 static void
 argb_to_float(uint32_t argb, float c[4])
 {
@@ -68,17 +96,152 @@ argb_to_float(uint32_t argb, float c[4])
 	c[3] = 1.0f;
 }
 
+/*
+ * One counter of session name's cgroup: the file's first number, or the
+ * number after key on its line (cpu.stat); F2_NONE when it cannot be
+ * read.  The name is the config's, which only [A-Za-z0-9_-] passes.
+ */
+static long long
+f2_counter(const char *name, const char *file, const char *key)
+{
+	char		 path[PATH_MAX], line[128], k[64];
+	FILE		*f;
+	long long	 v = F2_NONE, n;
+
+	if (snprintf(path, sizeof(path), SESSION_CGROUP_ROOT "/%s/%s", name,
+	    file) >= (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
+		return (F2_NONE);
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (key == NULL) {
+			if (sscanf(line, "%lld", &n) == 1)
+				v = n;
+			break;
+		}
+		if (sscanf(line, "%63s %lld", k, &n) == 2 &&
+		    strcmp(k, key) == 0) {
+			v = n;
+			break;
+		}
+	}
+	(void)fclose(f);
+	return (v);
+}
+
+static uint64_t
+f2_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+/*
+ * Sample every session the config names (not the host, not a name only
+ * a workspace gave): up or not, memory, tasks, and the share of one cpu
+ * since the last sample of the same row.
+ */
+static void
+f2_sample(void)
+{
+	struct swm_session	*ss;
+	struct f2_row		 old[F2_ROWS];
+	uint64_t		 now = f2_now_ms(), dt;
+	long long		 mem;
+	int			 i, j, oldn = f2_n;
+
+	memcpy(old, f2, sizeof(old));
+	dt = now - f2_ms;
+	f2_ms = now;
+	f2_n = f2_more = 0;
+	if (ctx == NULL || ctx->num_screens < 1)
+		return;
+	TAILQ_FOREACH(ss, &ctx->screens[0].sessions, entry) {
+		if (ss->host || !ss->defined)
+			continue;
+		if (f2_n == F2_ROWS) {
+			f2_more++;
+			continue;
+		}
+		i = f2_n++;
+		(void)snprintf(f2[i].name, sizeof(f2[i].name), "%s",
+		    ss->name);
+		f2[i].up = bus_session_for_name(ss->name) != NULL;
+		mem = f2_counter(ss->name, "memory.current", NULL);
+		f2[i].mem = mem == F2_NONE ? F2_NONE : mem / (1024 * 1024);
+		f2[i].pids = f2_counter(ss->name, "pids.current", NULL);
+		f2[i].usec = f2_counter(ss->name, "cpu.stat", "usage_usec");
+		f2[i].cpu = F2_NONE;
+		for (j = 0; j < oldn; j++)
+			if (strcmp(old[j].name, f2[i].name) == 0 &&
+			    old[j].usec != F2_NONE && f2[i].usec != F2_NONE &&
+			    f2[i].usec >= old[j].usec && dt > 0)
+				f2[i].cpu = (int)((f2[i].usec - old[j].usec) /
+				    (long long)dt);
+	}
+	if (f2_sel >= f2_n)
+		f2_sel = f2_n > 0 ? f2_n - 1 : 0;
+}
+
+/* A number, or "-" when it could not be read. */
+static const char *
+f2_num(char *buf, size_t len, long long v)
+{
+	if (v == F2_NONE)
+		return ("-");
+	(void)snprintf(buf, len, "%lld", v);
+	return (buf);
+}
+
+/* Line idx of F2 into raw. */
+static void
+f2_line(char *raw, size_t len, int idx)
+{
+	const struct f2_row	*r;
+	char			 cpu[16], mem[24], pids[24];
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Top    Up/Down selects, Enter ends "
+		    "the session, Esc closes");
+		return;
+	}
+	if (idx == 1) {
+		(void)snprintf(raw, len, "  %-16s %-5s %7s %9s %6s", "session",
+		    "state", "cpu %", "mem MiB", "tasks");
+		return;
+	}
+	if (f2_n == 0 && idx == 2) {
+		(void)snprintf(raw, len, "  no sessions");
+		return;
+	}
+	if (idx - 2 >= f2_n) {
+		if (idx - 2 == f2_n && f2_more > 0)
+			(void)snprintf(raw, len, "  and %d more", f2_more);
+		return;
+	}
+	r = &f2[idx - 2];
+	if (r->cpu == F2_NONE)
+		(void)snprintf(cpu, sizeof(cpu), "-");
+	else
+		(void)snprintf(cpu, sizeof(cpu), "%d.%d", r->cpu / 10,
+		    r->cpu % 10);
+	(void)snprintf(raw, len, "%c %-16s %-5s %7s %9s %6s",
+	    idx - 2 == f2_sel ? '>' : ' ', r->name, r->up ? "up" : "down",
+	    cpu, f2_num(mem, sizeof(mem), r->mem),
+	    f2_num(pids, sizeof(pids), r->pids));
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
 {
 	static const char	*help[PANEL_LINES] = {
 		"Panels",
-		"",
 		"MOD+F1     this help",
+		"MOD+F2     top: the sessions, and ending one",
 		"MOD+F9     about this machine",
 		"MOD+F10    power off",
-		"MOD+F2..F8 not yet",
+		"MOD+F3..F8 not yet",
 		"",
 		"Esc closes"
 	};
@@ -97,6 +260,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 	switch (n) {
 	case 1:
 		(void)snprintf(raw, len, "%s", help[idx]);
+		break;
+	case 2:
+		f2_line(raw, len, idx);
 		break;
 	case 10:
 		(void)snprintf(raw, len, "%s", power[idx]);
@@ -254,12 +420,75 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
+
+/* F2 is sampled and drawn again once a second, only while it is open. */
+static int
+f2_tick(void *data)
+{
+	(void)data;
+	if (panel_open != 2)
+		return (0);
+	f2_sample();
+	panel_draw();
+	if (f2_timer != NULL)
+		(void)wl_event_source_timer_update(f2_timer, F2_TICK_MS);
+	return (0);
+}
+
+static void
+f2_arm(bool on)
+{
+	if (on && f2_timer == NULL)
+		f2_timer = wl_event_loop_add_timer(
+		    wl_display_get_event_loop(wl_dpy), f2_tick, NULL);
+	if (f2_timer != NULL)
+		(void)wl_event_source_timer_update(f2_timer,
+		    on ? F2_TICK_MS : 0);
+}
+
+/*
+ * A key on F2: Up and Down select a session; Enter ends it, the existing
+ * DESTROY, only when a real keyboard opened the panel and pressed Enter.
+ */
+static void
+f2_key(xkb_keysym_t sym, bool real)
+{
+	switch (sym) {
+	case XKB_KEY_Up:
+		if (f2_sel > 0)
+			f2_sel--;
+		break;
+	case XKB_KEY_Down:
+		if (f2_sel < f2_n - 1)
+			f2_sel++;
+		break;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		if (!real || !panel_real) {
+			warnx("panel 2: a client's keyboard cannot end a "
+			    "session");
+			return;
+		}
+		if (f2_n == 0 || !f2[f2_sel].up) {
+			warnx("panel 2: nothing running to end");
+			return;
+		}
+		warnx("panel 2: ending session %s", f2[f2_sel].name);
+		(void)session_bus_end(f2[f2_sel].name);
+		f2_sample();
+		break;
+	default:
+		return;
+	}
+	panel_draw();
+}
 static void
 panel_close(void)
 {
 	if (panel_open == PANEL_NONE)
 		return;
 	warnx("panel %d: closed", panel_open);
+	f2_arm(false);
 	panel_open = PANEL_NONE;
 	panel_draw();
 	/* Refused while the lock or a dead end still has it. */
@@ -294,13 +523,17 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n != 1 && n != 9 && n != 10) {
+	if (n != 1 && n != 2 && n != 9 && n != 10) {
 		warnx("panel %d: %s", n, n > 10 ? "reserved" : "not yet");
 		return;
 	}
 	took = panel_open == PANEL_NONE && !session_locked();
 	panel_open = n;
 	panel_real = real;
+	if (n == 2) {
+		f2_sel = 0;
+		f2_sample();
+	}
 	panel_draw();
 	if (sheet == NULL) {
 		warnx("panel %d: no output to draw it on", n);
@@ -309,6 +542,7 @@ panel_toggle(int n, bool real)
 		return;
 	}
 	warnx("panel %d: open", n);
+	f2_arm(n == 2);
 	if (took)
 		seat_take("under a panel");
 }
@@ -330,6 +564,10 @@ panel_key(xkb_keysym_t sym, bool real)
 			return;
 		}
 		panel_close();
+		return;
+	}
+	if (panel_open == 2) {
+		f2_key(sym, real);
 		return;
 	}
 	if (panel_open != 10 ||
@@ -378,6 +616,9 @@ void
 panel_cleanup(void)
 {
 	panel_open = PANEL_NONE;
+	if (f2_timer != NULL)
+		wl_event_source_remove(f2_timer);
+	f2_timer = NULL;
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
 	sheet = NULL;
