@@ -1,0 +1,808 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_guru_band -- the guru's band, drawn by the real swm-wl
+ * (doc/open-questions.html #open-guru, #open-chan), headless on
+ * two outputs, its pixels read from grim's shots by ppm_region.  Every
+ * wait is on the thing itself: a line in a log, or a shot that shows it;
+ * none is a sleep standing in for it.
+ *
+ * Only a real keyboard or pointer continues a band; every
+ * device here is a client's (wtype, wlrctl), so the legs prove that a
+ * client cannot: its Enter, its click and its binding under a dead end
+ * change nothing.  A real device's continue is not reached headless.
+ * Every client's exit status is checked, and a window's own words are
+ * the witness of what reached it.
+ *
+ * As a user: a refused spawn raises its alert; the band is amber on both
+ * outputs, its border blinks; a click below the band reaches the window
+ * there, and a click on the band reaches no window and continues
+ * nothing; nothing of the band shows over a client's lock, the count of
+ * what waits is said, and the band is back when the lock goes; after a
+ * reload the same refusal is counted into the alert that waits.
+ *
+ * As root (-r), the real monitor, in a mount namespace of the test's own:
+ * a tmpfs /run, and /etc under an overlay (its layers on that tmpfs)
+ * carrying the test's dom0.fstab, so the host's /etc is never written.
+ * A /swmdata line not mounted is the monitor's dead end, sent once on
+ * the sync channel; a /srv line not mounted, recoverable, on the async
+ * channel, and a mounted one not raised.  The band is red over a black
+ * output; a window that maps under it is not given the seat, and a
+ * client's keys and click reach nothing.  Each channel's burst draws by
+ * itself; the amber one is the controls: the bar shows, a window is
+ * focused, a client's binding runs.
+ *
+ * usage: test_guru_band swm-wl ppm_region [-r]
+ */
+
+#define _GNU_SOURCE
+
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <regex.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "lib/libcompat/strl.h"
+
+#define AMBER		"ffb000"
+#define RED		"ff3326"
+#define WAIT_TENTHS	150		/* a log line, 15 s */
+#define BLINK_SHOTS	40		/* a blink seen both ways */
+
+static int		 tests, failures, in_ns;
+static const char	*swm, *ppm;
+static char		 work[PATH_MAX], rundir[PATH_MAX + 8], sock[64];
+static char		 tc[PATH_MAX], lc[PATH_MAX];	/* the test clients */
+static pid_t		 wm = -1;
+
+static void
+check(int cond, const char *what)
+{
+	tests++;
+	if (cond)
+		printf("  PASS: %s\n", what);
+	else {
+		printf("  FAIL: %s\n", what);
+		failures++;
+	}
+	(void)fflush(stdout);
+}
+
+/* Nothing ran: say why; with FAIL_ON_SKIP=1 that is the failure. */
+static void __attribute__((__noreturn__))
+skip(const char *why)
+{
+	const char	*f = getenv("FAIL_ON_SKIP");
+
+	printf("SKIP: %s\n", why);
+	if (f != NULL && strcmp(f, "1") == 0) {
+		printf("FAIL_ON_SKIP: this suite did not run at all\n");
+		exit(1);
+	}
+	exit(0);
+}
+
+static void
+tenth(void)
+{
+	struct timespec	ts = { 0, 100000000 };
+
+	(void)nanosleep(&ts, NULL);
+}
+
+/* 1 while the compositor runs; it is reaped, or not ours, when gone. */
+static int
+alive(void)
+{
+	if (wm == -1)
+		return (0);
+	if (waitpid(wm, NULL, WNOHANG) != 0) {
+		wm = -1;
+		return (0);
+	}
+	return (1);
+}
+
+/*
+ * How many lines of file match the extended regex pat, each without its
+ * newline so '$' ends it; -1 for a bad pat.
+ */
+static int
+lines(const char *file, const char *pat)
+{
+	regex_t	 re;
+	FILE	*f;
+	char	 line[1024];
+	int	 n = 0;
+
+	if (regcomp(&re, pat, REG_EXTENDED | REG_NOSUB) != 0)
+		return (-1);
+	if ((f = fopen(file, "r")) != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL) {
+			line[strcspn(line, "\n")] = '\0';
+			if (regexec(&re, line, 0, NULL, 0) == 0)
+				n++;
+		}
+		(void)fclose(f);
+	}
+	regfree(&re);
+	return (n);
+}
+
+/*
+ * Until file has more than above lines matching pat: 1, or 0 when
+ * WAIT_TENTHS passed, or the compositor is gone and the log is all.
+ */
+static int
+seen(const char *file, const char *pat, int above)
+{
+	int	i;
+
+	for (i = 0; i < WAIT_TENTHS; i++) {
+		if (lines(file, pat) > above)
+			return (1);
+		if (!alive())
+			return (lines(file, pat) > above);
+		tenth();
+	}
+	return (0);
+}
+
+/* The display the compositor serves, from its log; 0 when it came. */
+static int
+display(const char *log)
+{
+	FILE	*f;
+	char	 line[1024], *p, path[PATH_MAX + 80];
+	int	 i;
+
+	for (i = 0; i < WAIT_TENTHS && alive(); i++, tenth()) {
+		if ((f = fopen(log, "r")) == NULL)
+			continue;
+		sock[0] = '\0';
+		while (fgets(line, sizeof(line), f) != NULL)
+			if ((p = strstr(line, "Running on Wayland display ")) !=
+			    NULL && sscanf(p + 27, "%63s", sock) == 1)
+				break;
+		(void)fclose(f);
+		(void)snprintf(path, sizeof(path), "%s/%s", rundir, sock);
+		if (sock[0] != '\0' && access(path, F_OK) == 0)
+			return (0);
+	}
+	return (-1);
+}
+
+/* A child on the compositor's display: out to file (NULL: /dev/null). */
+static pid_t
+spawn(const char *const argv[], const char *out)
+{
+	pid_t	pid;
+	int	fd;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+	(void)setenv("WAYLAND_DISPLAY", sock, 1);
+	(void)setenv("XDG_RUNTIME_DIR", rundir, 1);
+	(void)unsetenv("DISPLAY");
+	if ((fd = open(out != NULL ? out : "/dev/null",
+	    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644)) != -1) {
+		(void)dup2(fd, STDOUT_FILENO);
+		(void)dup2(fd, STDERR_FILENO);
+		if (fd > STDERR_FILENO)
+			(void)close(fd);
+	}
+	execvp(argv[0], (char *const *)(uintptr_t)argv);
+	_exit(127);
+}
+
+/* Run argv on the compositor's display; its exit status, or -1. */
+static int
+run(const char *const argv[])
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = spawn(argv, NULL)) == -1)
+		return (-1);
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
+}
+
+static void
+reap(pid_t pid)
+{
+	if (pid <= 0)
+		return;
+	(void)kill(pid, SIGTERM);
+	(void)waitpid(pid, NULL, 0);
+}
+
+/* A shot of output into work/name.ppm; 0 when taken. */
+static int
+shot(const char *output, const char *name, char *path, size_t len)
+{
+	(void)snprintf(path, len, "%s/%s.ppm", work, name);
+	return (run((const char *[]){ "grim", "-t", "ppm", "-o", output, path,
+	    NULL }));
+}
+
+/* ppm_region's verdict: 0 in [lo, hi] %, 1 outside, 2 an error. */
+static int
+region(const char *path, const char *color, int x0, int y0, int x1, int y1,
+    const char *lo, const char *hi)
+{
+	char	a[4][16];
+
+	(void)snprintf(a[0], sizeof(a[0]), "%d", x0);
+	(void)snprintf(a[1], sizeof(a[1]), "%d", y0);
+	(void)snprintf(a[2], sizeof(a[2]), "%d", x1);
+	(void)snprintf(a[3], sizeof(a[3]), "%d", y1);
+	if (color == NULL)
+		return (run((const char *[]){ ppm, path, a[0], a[1], a[2], a[3],
+		    lo, hi, NULL }));
+	return (run((const char *[]){ ppm, "-c", color, path, a[0], a[1],
+	    a[2], a[3], lo, hi, NULL }));
+}
+
+/* Some of color in the region: text on the band's interior. */
+static int
+some(const char *path, const char *color, int x0, int y0, int x1, int y1)
+{
+	return (region(path, color, x0, y0, x1, y1, "1", "60") == 0);
+}
+
+/*
+ * None of color in the region (NULL: nothing but black): under 0.01%, and
+ * said so, not an error.
+ */
+static int
+none(const char *path, const char *color, int x0, int y0, int x1, int y1)
+{
+	return (region(path, color, x0, y0, x1, y1, "0.01", "100") == 1);
+}
+
+/* Any of color in the region at all: the band is up. */
+static int
+any(const char *path, const char *color, int x0, int y0, int x1, int y1)
+{
+	return (region(path, color, x0, y0, x1, y1, "0.01", "100") == 0);
+}
+
+/*
+ * The pointer to x y on the first output, pinned to its corner first; 0
+ * when wlrctl took both moves.
+ */
+static int
+point(int x, int y)
+{
+	char	xs[16], ys[16];
+
+	(void)snprintf(xs, sizeof(xs), "%d", x);
+	(void)snprintf(ys, sizeof(ys), "%d", y);
+	if (run((const char *[]){ "wlrctl", "pointer", "move", "-5000",
+	    "-5000", NULL }) != 0)
+		return (-1);
+	return (run((const char *[]){ "wlrctl", "pointer", "move", xs, ys,
+	    NULL }));
+}
+
+/* A client's left click; 0 when wlrctl took it. */
+static int
+click(void)
+{
+	return (run((const char *[]){ "wlrctl", "pointer", "click", "left",
+	    NULL }));
+}
+
+/* swm-wl on conf, its log into log: headless, two outputs. */
+static void
+start(const char *conf, const char *log, int root)
+{
+	int	fd;
+
+	if ((wm = fork()) != 0)
+		return;
+	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+	if ((fd = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+	    0644)) == -1)
+		_exit(127);
+	(void)dup2(fd, STDOUT_FILENO);
+	(void)dup2(fd, STDERR_FILENO);
+	if (fd > STDERR_FILENO)
+		(void)close(fd);
+	(void)setenv("HOME", root ? "/" : work, 1);
+	(void)setenv("WLR_BACKENDS", "headless", 1);
+	(void)setenv("WLR_RENDERER", "pixman", 1);
+	(void)setenv("WLR_HEADLESS_OUTPUTS", "2", 1);
+	(void)setenv("XDG_RUNTIME_DIR", rundir, 1);
+	(void)unsetenv("WAYLAND_DISPLAY");
+	(void)unsetenv("DISPLAY");
+	(void)unsetenv("LD_PRELOAD");
+	if (root)
+		execl(swm, swm, "-f", conf, "--rootfsislash-is-ok-with-me",
+		    (char *)NULL);
+	else
+		execl(swm, swm, "-f", conf, (char *)NULL);
+	_exit(127);
+}
+
+static void
+stop(void)
+{
+	int	i;
+
+	if (wm == -1)
+		return;
+	(void)kill(wm, SIGTERM);
+	for (i = 0; i < 100 && alive(); i++)
+		tenth();
+	if (alive()) {
+		(void)kill(wm, SIGKILL);
+		(void)waitpid(wm, NULL, 0);
+	}
+	wm = -1;
+}
+
+static int
+write_file(const char *path, const char *text)
+{
+	FILE	*f;
+	int	 fd, rc;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
+	    0644)) == -1)
+		return (-1);
+	if ((f = fdopen(fd, "w")) == NULL) {
+		(void)close(fd);
+		return (-1);
+	}
+	rc = fputs(text, f) == EOF ? -1 : 0;
+	return (fclose(f) != 0 ? -1 : rc);
+}
+
+/* The band's interior: under its top border, over its five lines. */
+#define IN	40, 20, 1240, 200
+/* The band's strip, the top of the output. */
+#define STRIP	0, 0, 1280, 220
+
+static const char	user_conf[] =
+    "modkey\t\t\t= Mod1\n"
+    "session_default\t\t= work\n"
+    "session_isolation[work]\t= container\n"
+    "session_daemon[work]\t= /nonexistent/scrotwmd\n"
+    "session_uid[work]\t= 500001\n"
+    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+    "wayland_output_width\t= 1280\n"
+    "wayland_output_height\t= 800\n";
+
+#define REFUSED	"alert #03010002\\.00000001 work: .* "
+
+static void
+user_legs(void)
+{
+	char	conf[PATH_MAX + 16], log[PATH_MAX + 16], p[PATH_MAX + 32];
+	char	out[PATH_MAX + 16], win[PATH_MAX + 16];
+	pid_t	lk, cw, mh;
+	int	i, on = 0, off = 0, text = 0, b, c, e, k, l;
+
+	(void)snprintf(conf, sizeof(conf), "%s/a.conf", work);
+	(void)snprintf(log, sizeof(log), "%s/a.log", work);
+	(void)snprintf(win, sizeof(win), "%s/win.out", work);
+	if (write_file(conf, user_conf) != 0)
+		skip("cannot write the config");
+	start(conf, log, 0);
+	check(display(log) == 0,
+	    "the compositor starts, headless, two outputs");
+	/* No words: the strip is amber only while the border is lit. */
+	if (lines(log, "no usable font") != 0)
+		skip("no usable font here: the band would have no words");
+
+	check(shot("HEADLESS-1", "base", p, sizeof(p)) == 0 &&
+	    none(p, AMBER, STRIP),
+	    "before an alert, no amber on the band's strip");
+
+	/* A window under the band, its own words its witness. */
+	cw = spawn((const char *[]){ tc, "-t", "guruwin", "-d", "60000",
+	    NULL }, win);
+	check(seen(win, "^MAPPED$", 0),
+	    "a window maps, under the band's strip");
+
+	/* The pointer held still where the band will come. */
+	check(point(640, 60) == 0 && seen(win, "^PTR enter ", 0),
+	    "the pointer rests on the window, where the band will be");
+	l = lines(win, "^PTR leave$");
+
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Return", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, REFUSED "raised", 0),
+	    "a refused spawn raises its alert");
+	check(seen(win, "^PTR leave$", l),
+	    "the band come under the still pointer takes it from the window");
+
+	/* Shots until the border was seen on and off; each takes its time. */
+	for (i = 0; i < BLINK_SHOTS && (on == 0 || off == 0); i++) {
+		if (shot("HEADLESS-1", "blink", p, sizeof(p)) != 0)
+			continue;
+		if (some(p, AMBER, IN))
+			text++;
+		if (region(p, AMBER, 0, 0, 1280, 4, "90", "100") == 0)
+			on++;
+		else if (none(p, AMBER, 0, 0, 1280, 4))
+			off++;
+	}
+	check(text > 0 && text == on + off,
+	    "the band's interior carries amber text in every shot");
+	check(on > 0 && off > 0, "its border blinks, seen on and off");
+
+	check(shot("HEADLESS-2", "two", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP), "the second output has its band too");
+
+	/*
+	 * Below the band a click is the window's: the desktop is usable.
+	 * wlrctl's round trip fences the click: the shot is after it.
+	 */
+	check(point(640, 600) == 0 && click() == 0 &&
+	    seen(win, "^PTR button 272 pressed$", 0) &&
+	    shot("HEADLESS-1", "below", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP) && lines(log, "dismissed") == 0,
+	    "a click below the band reaches the window, and leaves the band");
+
+	/*
+	 * One move straight up onto the band: the window loses the
+	 * pointer to it, so the click lands on the band.  Back down, the
+	 * window's enter fences what came before it.
+	 */
+	b = lines(win, "^PTR button ");
+	e = lines(win, "^PTR enter ");
+	l = lines(win, "^PTR leave$");
+	check(run((const char *[]){ "wlrctl", "pointer", "move", "0", "-540",
+	    NULL }) == 0 && seen(win, "^PTR leave$", l) && click() == 0 &&
+	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "540",
+	    NULL }) == 0 &&
+	    seen(win, "^PTR enter ", e) && lines(win, "^PTR button ") == b &&
+	    lines(log, "dismissed") == 0 &&
+	    shot("HEADLESS-1", "on", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP),
+	    "a client's click on the band reaches no window, and does not "
+	    "continue it");
+
+	/*
+	 * Nor a binding: Mod+Button1 is move, which floats the focused
+	 * window, and a window floated is configured anew.  Mod held by a
+	 * client's keyboard (the window hears it go down), a click on the
+	 * band floats nothing; the same click below it does, the control.
+	 * The move back down, the window's enter, fences the first.
+	 */
+	k = lines(win, "^MODS [1-9]");
+	mh = spawn((const char *[]){ "wtype", "-M", "alt", "-s", "6000", "-m",
+	    "alt", NULL }, NULL);
+	e = lines(win, "^PTR enter ");
+	c = lines(win, "^CONFIGURED ");
+	check(seen(win, "^MODS [1-9]", k) &&
+	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "-540",
+	    NULL }) == 0 && click() == 0 &&
+	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "540",
+	    NULL }) == 0 && seen(win, "^PTR enter ", e) &&
+	    lines(win, "^CONFIGURED ") == c && lines(log, "dismissed") == 0,
+	    "Mod and a client's click on the band run no binding");
+	check(click() == 0 && seen(win, "^CONFIGURED ", c),
+	    "the same below the band floats the window: the control");
+	reap(mh);
+
+	/*
+	 * The lock: its covers hide whatever is under them, so the pixels
+	 * prove only that nothing of the band shows over it (the band's
+	 * tree disabled under it is untested).
+	 */
+	(void)snprintf(out, sizeof(out), "%s/lock.out", work);
+	lk = spawn((const char *[]){ lc, "-u", "-d", "8000", NULL }, out);
+	check(seen(out, "^LOCKED$", 0) &&
+	    seen(log, "guru: 1 alert waits under the lock", 0) &&
+	    shot("HEADLESS-1", "locked", p, sizeof(p)) == 0 &&
+	    none(p, AMBER, STRIP),
+	    "nothing of the band shows over the lock, and the count is said");
+	check(seen(out, "^UNLOCKED$", 0) &&
+	    shot("HEADLESS-1", "unlocked", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP), "the lock gone, the band is back");
+	reap(lk);
+
+	check(run((const char *[]){ "wtype", "-M", "alt", "-k", "q", "-m",
+	    "alt", NULL }) == 0 && seen(log, "reloading config", 0),
+	    "a reload");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Return", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, REFUSED "merged", 0),
+	    "after it, the same refusal counts into the alert that waits");
+	reap(cw);
+	stop();
+}
+
+static const char	root_conf[] =
+    "modkey\t\t\t= Mod1\n"
+    "session_default\t\t= host\n"
+    "bar_at_bottom\t\t= 1\n"
+    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+    "wayland_output_width\t= 1280\n"
+    "wayland_output_height\t= 800\n";
+
+#define SWM_LINE	"/dev/null /swmdata ext4 defaults\n"
+#define SRV_LINE	"/dev/null /srv/guruband ext4 defaults\n"
+#define OK_LINE		"/dev/null /srv/guruok ext4 defaults\n"
+
+#define DEADEND	"#81010004\\.FFFFFFFF"
+#define DISK	"#01020001\\.FFFFFFFF"
+
+/* The test's own tmpfs: nothing set-id, no device, nothing run from it. */
+#define TMPFS	(MS_NOSUID | MS_NODEV | MS_NOEXEC)
+
+/*
+ * The test's own mounts: private, a tmpfs /run holding the overlay's
+ * layers (root's alone), /etc as that overlay, and a tmpfs /srv with
+ * guruok mounted in it when /srv exists (the host is never written:
+ * no mount point is made on it).  With /srv, 1; without, 0; -1 failed.
+ */
+static int
+namespace(void)
+{
+	char	opt[256];
+	int	srv;
+
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", "/run", "tmpfs", TMPFS, "mode=0755") != 0)
+		return (-1);
+	in_ns = 1;
+	(void)snprintf(opt, sizeof(opt), "lowerdir=/etc,upperdir=%s,"
+	    "workdir=%s", "/run/guru-etc-up", "/run/guru-etc-work");
+	if (mkdir("/run/guru-etc-up", 0755) != 0 ||
+	    mkdir("/run/guru-etc-work", 0700) != 0 ||
+	    mount("overlay", "/etc", "overlay", 0, opt) != 0)
+		return (-1);
+	if (mkdir("/etc/scrotwmos", 0755) != 0 && errno != EEXIST)
+		return (-1);
+	(void)umount2("/swmdata", MNT_DETACH);	/* a host that has one */
+	srv = access("/srv", F_OK) == 0;
+	if (srv && (mount("tmpfs", "/srv", "tmpfs", TMPFS, "mode=0755") != 0 ||
+	    mkdir("/srv/guruok", 0755) != 0 ||
+	    mkdir("/srv/guruband", 0755) != 0 ||
+	    mount("tmpfs", "/srv/guruok", "tmpfs", TMPFS, NULL) != 0))
+		return (-1);
+	return (srv);
+}
+
+/* Start as root on fstab; 0 when the compositor serves. */
+static int
+root_start(const char *fstab, const char *name, char *log, size_t len)
+{
+	char	conf[PATH_MAX + 16];
+
+	stop();
+	(void)snprintf(conf, sizeof(conf), "%s/r.conf", work);
+	(void)snprintf(log, len, "%s/%s.log", work, name);
+	if (write_file("/etc/scrotwmos/dom0.fstab", fstab) != 0 ||
+	    write_file(conf, root_conf) != 0)
+		return (-1);
+	start(conf, log, 1);
+	return (display(log));
+}
+
+static void
+root_legs(void)
+{
+	char		 log[PATH_MAX + 16], p[PATH_MAX + 32];
+	char		 win[PATH_MAX + 16];
+	const char	*uid = getenv("SUDO_UID");
+	char		*end = NULL;
+	unsigned long	 u = 0;
+	pid_t		 cp;
+	int		 i, up = 0, srv;
+
+	if (geteuid() != 0)
+		skip("-r needs root");
+	errno = 0;
+	if (uid != NULL && uid[0] != '\0')
+		u = strtoul(uid, &end, 10);
+	if (u == 0 || errno != 0 || end == NULL || *end != '\0' ||
+	    u >= UINT32_MAX)
+		skip("-r needs sudo from a user: the compositor drops to it");
+	/*
+	 * Root's work, which the user may pass through and not read; the
+	 * user's is the runtime dir alone, for its socket.
+	 */
+	(void)snprintf(rundir, sizeof(rundir), "%s/run", work);
+	if (chmod(work, 0711) != 0 || mkdir(rundir, 0700) != 0 ||
+	    chown(rundir, (uid_t)u, (gid_t)-1) != 0)
+		skip("cannot give the runtime dir to the user");
+	if ((srv = namespace()) < 0)
+		skip("no mount namespace, tmpfs /run or overlay /etc");
+
+	check(root_start(SWM_LINE SRV_LINE OK_LINE SWM_LINE, "r", log,
+	    sizeof(log)) == 0,
+	    "the compositor starts as root, with the test's dom0.fstab");
+	if (lines(log, "no usable font") != 0)
+		skip("no usable font here: the band would have no words");
+	check(seen(log, "monitor: dead end " DEADEND " sent", 0) &&
+	    seen(log, "one went already", 0) &&
+	    lines(log, "monitor: dead end .* sent") == 1,
+	    "the monitor sends swmdata's dead end once, on the sync channel");
+	check(seen(log, "alert " DEADEND " \\.: .* raised", 0),
+	    "the compositor raises it");
+	check(seen(log, "alert " DISK " \\.: .* raised", 0),
+	    "and the /srv line not mounted, on the async channel");
+	if (srv)
+		check(lines(log, "monitor: /srv/guruok is not mounted") == 0 &&
+		    lines(log, "monitor: /srv/guruband is not mounted") == 1,
+		    "a line that is mounted is not raised");
+	else
+		printf("  SKIP: no /srv here: a mounted line\n");
+	check(shot("HEADLESS-1", "dead", p, sizeof(p)) == 0 &&
+	    some(p, RED, IN) && none(p, NULL, 0, 300, 1280, 800),
+	    "the dead end is red, over a black output, its bar too");
+
+	/*
+	 * A window that maps under it is not given the seat: wlrctl finds
+	 * it (0) but not active (1, no match, never a crash), and it never
+	 * hears it has the keyboard.
+	 */
+	(void)snprintf(win, sizeof(win), "%s/rwin.out", work);
+	cp = spawn((const char *[]){ tc, "-t", "guruwin", "-d", "30000",
+	    NULL }, win);
+	for (i = 0; i < WAIT_TENTHS && !up; i++, tenth())
+		up = run((const char *[]){ "wlrctl", "toplevel", "find",
+		    "title:guruwin", NULL }) == 0;
+	check(up && run((const char *[]){ "wlrctl", "toplevel", "find",
+	    "title:guruwin", "state:active", NULL }) == 1 &&
+	    lines(win, "^(FOCUS_IN|ACTIVATED)$") == 0,
+	    "a window that maps under the dead end is not focused");
+
+	/* A client's keys and click: its binding not run, nothing continued. */
+	check(run((const char *[]){ "wtype", "-M", "alt", "-k", "q", "-m",
+	    "alt", NULL }) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    point(640, 600) == 0 && click() == 0 &&
+	    lines(log, "reloading config") == 0 &&
+	    lines(log, "dismissed") == 0 &&
+	    lines(win, "^(KEY|PTR) ") == 0 &&
+	    shot("HEADLESS-1", "still", p, sizeof(p)) == 0 &&
+	    some(p, RED, IN),
+	    "a client's binding, Enter and click do nothing to it");
+	reap(cp);
+
+	/*
+	 * Each channel's burst draws by itself.  With no dead end the bar
+	 * shows below the band (the black output's control), a window is
+	 * focused, hears a client's click and key, and a client's binding
+	 * runs (the controls of the legs under the dead end).
+	 */
+	check(root_start(SRV_LINE, "srv", log, sizeof(log)) == 0 &&
+	    seen(log, "alert " DISK " \\.: .* raised", 0) &&
+	    shot("HEADLESS-1", "srv", p, sizeof(p)) == 0 &&
+	    some(p, AMBER, IN) && any(p, NULL, 0, 300, 1280, 800),
+	    "the async channel alone: the band drawn, amber, the bar below");
+	(void)snprintf(win, sizeof(win), "%s/rwin2.out", work);
+	cp = spawn((const char *[]){ tc, "-t", "guruwin", "-d", "30000",
+	    NULL }, win);
+	check(seen(win, "^FOCUS_IN$", 0) &&
+	    run((const char *[]){ "wlrctl", "toplevel", "find",
+	    "title:guruwin", "state:active", NULL }) == 0,
+	    "with no dead end, the window that maps is focused");
+	check(point(640, 600) == 0 && click() == 0 &&
+	    seen(win, "^PTR button 272 pressed$", 0) &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(win, "^KEY [0-9]+ pressed$", 0),
+	    "and a client's click and key reach it: the witness's control");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-k", "q", "-m",
+	    "alt", NULL }) == 0 && seen(log, "reloading config", 0),
+	    "and a client's binding runs");
+	reap(cp);
+	check(root_start(SWM_LINE, "swm", log, sizeof(log)) == 0 &&
+	    seen(log, "alert " DEADEND " \\.: .* raised", 0) &&
+	    shot("HEADLESS-1", "swm", p, sizeof(p)) == 0 &&
+	    some(p, RED, IN),
+	    "the sync channel alone: the band drawn, red");
+	stop();
+}
+
+static void
+cleanup(void)
+{
+	char	cmd[PATH_MAX + 32];
+
+	stop();
+	/* The test's mounts go first, then what it wrote, all its own. */
+	if (in_ns) {
+		(void)umount2("/srv", MNT_DETACH);
+		(void)umount2("/etc", MNT_DETACH);
+		(void)umount2("/run", MNT_DETACH);
+	}
+	if (getenv("KEEP") != NULL || work[0] == '\0')
+		return;
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", work);
+	(void)system(cmd);
+}
+
+/* The client next to ppm_region, in the same build directory. */
+static void
+beside(char *out, size_t len, const char *name)
+{
+	char	*sl;
+
+	(void)strlcpy(out, ppm, len);
+	if ((sl = strrchr(out, '/')) != NULL)
+		(void)strlcpy(sl + 1, name, len - (size_t)(sl + 1 - out));
+	else
+		(void)strlcpy(out, name, len);
+}
+
+int
+main(int argc, char *argv[])
+{
+	static const char	*tools[] = { "grim", "wtype", "wlrctl" };
+	char			 which[64];
+	size_t			 i;
+	int			 root;
+
+	if (argc < 3 || argc > 4 ||
+	    (argc == 4 && strcmp(argv[3], "-r") != 0)) {
+		fprintf(stderr, "usage: test_guru_band swm-wl ppm_region "
+		    "[-r]\n");
+		return (2);
+	}
+	swm = argv[1];
+	ppm = argv[2];
+	root = argc == 4;
+	beside(tc, sizeof(tc), "wl_test_client");
+	beside(lc, sizeof(lc), "wl_lock_client");
+	printf("=== guru band%s ===\n", root ? " (root, the monitor)" : "");
+	if (access(swm, X_OK) != 0 || access(ppm, X_OK) != 0 ||
+	    access(tc, X_OK) != 0 || access(lc, X_OK) != 0)
+		skip("no swm-wl, ppm_region, wl_test_client or wl_lock_client");
+	for (i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) {
+		(void)snprintf(which, sizeof(which), "command -v %s "
+		    ">/dev/null", tools[i]);
+		if (system(which) != 0)
+			skip("no grim, wtype or wlrctl");
+	}
+	(void)snprintf(work, sizeof(work), "/var/tmp/guruband.XXXXXX");
+	if (mkdtemp(work) == NULL)
+		skip("no work dir");
+	(void)snprintf(rundir, sizeof(rundir), "%s", work);
+	(void)atexit(cleanup);
+	(void)signal(SIGPIPE, SIG_IGN);
+	if (root)
+		root_legs();
+	else
+		user_legs();
+	printf("--- %d/%d passed, %d failed ---\n", tests - failures, tests,
+	    failures);
+	return (failures != 0 || tests == 0);
+}

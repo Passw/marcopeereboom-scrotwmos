@@ -30,6 +30,7 @@
  *   FOCUS_IN
  *   FOCUS_OUT
  *   KEY <keycode> pressed|released
+ *   MODS <depressed>
  *   CLOSED
  *   MAPPED
  *   DONE
@@ -447,10 +448,11 @@ kbd_modifiers(void *data, struct wl_keyboard *kbd, uint32_t serial,
 	(void)data;
 	(void)kbd;
 	(void)serial;
-	(void)mods_depressed;
 	(void)mods_latched;
 	(void)mods_locked;
 	(void)group;
+	printf("MODS %u\n", mods_depressed);
+	fflush(stdout);
 }
 
 static void

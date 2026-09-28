@@ -671,6 +671,10 @@ $(B)/wl_vkbd: wl_vkbd.c $(B)/virtual-keyboard-unstable-v1-client.h \
 $(B)/ppm_region: ppm_region.c | $(B)
 	$(CC) $(CFLAGS) -o $@ ppm_region.c
 
+# The guru's band, drawn by the real swm-wl, read back by ppm_region.
+$(B)/test_guru_band: test_guru_band.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_guru_band.c $(COMPAT)
+
 $(B):
 	mkdir -p $@
 
@@ -867,9 +871,12 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region $(B)/test_session_ns
+check-wl: $(B)/wl_test_client $(B)/wl_testapp $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
 	@echo "=== Running Wayland integration tests ==="
 	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@echo ""
+	@echo "=== Running the guru's band (headless, two outputs) ==="
+	@$(B)/test_guru_band $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo ""
 	@echo "=== Running dom0 autorun test (the musl dom0 swm-wl) ==="
 	@sh test_dom0_autorun.sh
@@ -1078,7 +1085,7 @@ swmtool-test:
 swmtool-nokey:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns
+check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
 	@echo "=== Running the net device on a real tap, which must run ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet
 	@echo ""
@@ -1125,6 +1132,10 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo "=== Running the async channel end to end as root ==="
 	@FAIL_ON_SKIP=1 sh test_async_alerts.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@echo ""
+	@echo "=== Running the guru's dead end as root (a test fstab) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_guru_band \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region -r
 	@echo ""
 	@# Last: these two run the musl dom0 swm-wl (top-level check-root
 	@# builds it), so one stale never keeps the suites above from running.
