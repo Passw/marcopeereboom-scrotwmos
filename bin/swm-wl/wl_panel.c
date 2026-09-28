@@ -33,7 +33,6 @@
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
-#include <sys/statvfs.h>
 #include <sys/utsname.h>
 
 #include <dirent.h>
@@ -72,7 +71,7 @@ static void	panel_close(void);
  * session's cgroup, never a name from inside it.  Sampled on open and
  * once a second while open, never otherwise.
  */
-#define F2_ROWS		6
+#define F2_ROWS		5
 #define F2_NONE		(-1)	/* a counter that could not be read */
 #define F2_TICK_MS	1000
 
@@ -236,10 +235,11 @@ f2_line(char *raw, size_t len, int idx)
 
 /*
  * F6 disks: the whole disks the kernel has, each its size and whether
- * it is removable, and how full the booted world's swmdata is; no
- * label, no model, nothing of another world.  Sampled on open.
+ * it is removable; no label, no model, and nothing of swmdata: its
+ * filesystem is every world's, so even how full it is would say what
+ * the other worlds hold.  Sampled on open.
  */
-#define F6_ROWS		4
+#define F6_ROWS		5
 
 struct f6_row {
 	char		name[NAME_MAX + 1];
@@ -249,7 +249,6 @@ struct f6_row {
 
 static struct f6_row		 f6[F6_ROWS];
 static int			 f6_n, f6_more;
-static long long		 f6_used, f6_total;	/* swmdata, MiB */
 
 /* A number read from /sys/class/block/name/file, or F2_NONE. */
 static long long
@@ -269,55 +268,49 @@ f6_sys(const char *name, const char *file)
 }
 
 /*
- * A whole disk, not a partition (it has no partition file), and not the
- * kernel's own loop, ram, zram or device-mapper nodes.
+ * A whole disk, not a partition (it has no partition file), not empty
+ * (a drive with no medium, an unbound nbd), and not the kernel's own
+ * loop, ram, zram or device-mapper nodes.
  */
 static bool
 f6_disk(const char *name)
 {
-	static const char	*skip[] = { "loop", "ram", "zram", "dm-" };
-	size_t			 i;
+	static const char *const	 skip[] = { "loop", "ram", "zram",
+	    "dm-" };
+	size_t				 i;
+	long long			 sectors;
 
 	for (i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
 		if (strncmp(name, skip[i], strlen(skip[i])) == 0)
 			return (false);
-	return (f6_sys(name, "partition") == F2_NONE);
+	sectors = f6_sys(name, "size");
+	return (f6_sys(name, "partition") == F2_NONE && sectors != F2_NONE &&
+	    sectors > 0);
 }
 
 static void
 f6_sample(void)
 {
-	struct statvfs	 sv;
 	struct dirent	*de;
 	DIR		*d;
-	long long	 sectors;
 
 	f6_n = f6_more = 0;
-	if ((d = opendir("/sys/class/block")) != NULL) {
-		while ((de = readdir(d)) != NULL) {
-			if (de->d_name[0] == '.' || !f6_disk(de->d_name))
-				continue;
-			if (f6_n == F6_ROWS) {
-				f6_more++;
-				continue;
-			}
-			(void)snprintf(f6[f6_n].name, sizeof(f6[f6_n].name),
-			    "%s", de->d_name);
-			sectors = f6_sys(de->d_name, "size");
-			f6[f6_n].mib = sectors == F2_NONE ? F2_NONE :
-			    sectors / 2048;
-			f6[f6_n].removable = f6_sys(de->d_name,
-			    "removable") == 1;
-			f6_n++;
+	if ((d = opendir("/sys/class/block")) == NULL)
+		return;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.' || !f6_disk(de->d_name))
+			continue;
+		if (f6_n == F6_ROWS) {
+			f6_more++;
+			continue;
 		}
-		(void)closedir(d);
+		(void)snprintf(f6[f6_n].name, sizeof(f6[f6_n].name), "%s",
+		    de->d_name);
+		f6[f6_n].mib = f6_sys(de->d_name, "size") / 2048;
+		f6[f6_n].removable = f6_sys(de->d_name, "removable") == 1;
+		f6_n++;
 	}
-	f6_used = f6_total = F2_NONE;
-	if (statvfs(SESSION_SWMDATA_ROOT, &sv) == 0 && sv.f_blocks > 0) {
-		f6_total = (long long)(sv.f_blocks * sv.f_frsize / 1048576);
-		f6_used = (long long)((sv.f_blocks - sv.f_bfree) *
-		    sv.f_frsize / 1048576);
-	}
+	(void)closedir(d);
 }
 
 /* MiB as GiB with one decimal, or "-". */
@@ -331,38 +324,22 @@ f6_gib(char *buf, size_t len, long long mib)
 	return (buf);
 }
 
-/* Line idx of F6 into raw. */
+/* Line idx of F6 into raw: rows 2 to F6_ROWS + 1, then "and N more". */
 static void
 f6_line(char *raw, size_t len, int idx)
 {
-	char	a[32], b[32];
+	char	a[32];
 
-	if (idx == 0) {
+	if (idx == 0)
 		(void)snprintf(raw, len, "Disks    Esc closes");
-		return;
-	}
-	if (idx == 1) {
+	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-12s %12s", "device", "size");
-		return;
-	}
-	if (idx - 2 < f6_n) {
+	else if (idx - 2 < f6_n)
 		(void)snprintf(raw, len, "  %-12s %12s%s", f6[idx - 2].name,
 		    f6_gib(a, sizeof(a), f6[idx - 2].mib),
 		    f6[idx - 2].removable ? "  removable" : "");
-		return;
-	}
-	if (idx == 6 && f6_more > 0) {
+	else if (idx == F6_ROWS + 2 && f6_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6_more);
-		return;
-	}
-	if (idx == 7) {
-		if (f6_total == F2_NONE)
-			(void)snprintf(raw, len, "  swmdata  not mounted");
-		else
-			(void)snprintf(raw, len, "  swmdata  %s used of %s",
-			    f6_gib(a, sizeof(a), f6_used),
-			    f6_gib(b, sizeof(b), f6_total));
-	}
 }
 
 /*
@@ -741,7 +718,6 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
-
 /* F2 is sampled and drawn again once a second, only while it is open. */
 static int
 f2_tick(void *data)
@@ -774,6 +750,12 @@ f2_arm(bool on)
 static void
 f2_key(xkb_keysym_t sym, bool real)
 {
+	/* On an F2 a real keyboard opened, no client moves the selection. */
+	if (panel_real && !real) {
+		warnx("panel 2: a client's keyboard cannot move the "
+		    "selection");
+		return;
+	}
 	switch (sym) {
 	case XKB_KEY_Up:
 		if (f2_sel > 0)
@@ -790,6 +772,10 @@ f2_key(xkb_keysym_t sym, bool real)
 			    "session");
 			return;
 		}
+		if (!panel_drawn) {
+			warnx("panel 2: not drawn; nothing ended");
+			return;
+		}
 		if (f2_n == 0 || !f2[f2_sel].up) {
 			warnx("panel 2: nothing running to end");
 			return;
@@ -803,6 +789,7 @@ f2_key(xkb_keysym_t sym, bool real)
 	}
 	panel_draw();
 }
+
 static void
 panel_close(void)
 {
@@ -830,6 +817,9 @@ panel_toggle(int n, bool real)
 	bool	took;
 
 	if (n == panel_open) {
+		/* A real press takes a client's F2 over, from the top row. */
+		if (n == 2 && real && !panel_real)
+			f2_sel = 0;
 		panel_real = panel_real || real;
 		panel_draw();
 		return;

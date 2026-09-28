@@ -3889,7 +3889,15 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	if (snprintf_safe(path, sizeof(path), SESSION_CGROUP_ROOT "/%s",
 	    cfg->name) != 0)
 		return (-1);
-	if (mkdir(path, 0700) != 0 && errno != EEXIST)
+	/*
+	 * 0755, pinned past the umask: the dom0's F2 panel, the compositor
+	 * unprivileged, reads its counters (memory.current, pids.current,
+	 * cpu.stat); the control files stay root's to write, and a container
+	 * sees no sibling's from its own cgroup namespace.
+	 */
+	if (mkdir(path, 0755) != 0 && errno != EEXIST)
+		return (-1);
+	if (chmod(path, 0755) != 0)
 		return (-1);
 
 	/* Write resource limits. */

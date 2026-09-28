@@ -1872,7 +1872,8 @@ session_bus_end(const char *name)
 {
 	struct bus_session	*bs;
 
-	if ((bs = bus_session_for_name(name)) == NULL)
+	/* One already ending (its source gone, its destroy queued): not twice. */
+	if ((bs = bus_session_for_name(name)) == NULL || bs->bus_source == NULL)
 		return (-1);
 	return (bus_session_gone(bs, "ended from the F2 panel"));
 }
