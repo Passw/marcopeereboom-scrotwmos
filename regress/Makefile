@@ -965,7 +965,7 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 ROOTFS ?= $(HOME)/scrotwmos-root
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve \
-    $(B)/bulk_serve
+    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
