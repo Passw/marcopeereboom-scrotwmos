@@ -52,7 +52,7 @@ BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
 NET_ISO = $(B)/net_apply $(B)/net_udp
-NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch
+NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link
 SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
 
@@ -272,6 +272,11 @@ $(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession
 
 $(B)/dhcp_serve: dhcp_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
+
+# 4c-2 on a wire, in C (root): the engine told the link came up again,
+# dhcp_serve its server; the monitor side built in, as test_net_dhcp.
+$(B)/test_dhcp_link: test_dhcp_link.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ test_dhcp_link.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # swm-ntp's own code, against the objects make swm-ntp built; the
 # kernel's calls stubbed by --wrap (test_swm_ntp.c says which).
@@ -1118,6 +1123,9 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo ""
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
 	@sudo -n env FAIL_ON_SKIP=1 sh test_net_dhcp.sh $(B)
+	@echo ""
+	@echo "=== Running the DHCP engine told its link came up ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dhcp_link $(B)/dhcp_serve
 	@echo ""
 	@echo "=== Running swm-ntp live as root (its sandbox, namespaces) ==="
 	@sudo -n env FAIL_ON_SKIP=1 sh test_swm_ntp_live.sh $(B)

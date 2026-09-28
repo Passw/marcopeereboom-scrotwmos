@@ -168,28 +168,6 @@ int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t now);
 int	net_trunk_link(struct net_trunk *t, int up);
 
 /*
- * The monitor's line for the uplink's carrier: state the last reading
- * (net_uplink_running's 1, 0 or -1; NET_TRUNK_CARRIER_NONE before the
- * first), changes the changes since.  A change is said at once, then at
- * most one line in NET_TRUNK_CARRIER_MS, which says the state then: a
- * flapping cable writes a line a minute, not a line a flap.
- */
-#define NET_TRUNK_CARRIER_NONE	(-2)
-#define NET_TRUNK_CARRIER_MS	60000
-struct net_trunk_carrier {
-	int		state;
-	unsigned int	changes;
-	int		owed;		/* a change not said yet */
-	uint64_t	quiet_ms;	/* no line before */
-};
-
-/* NONE, no change, nothing owed. */
-void	net_trunk_carrier_init(struct net_trunk_carrier *c);
-
-/* The reading r at now: 1 when a line is due, which says c's state. */
-int	net_trunk_carrier(struct net_trunk_carrier *c, int r, uint64_t now);
-
-/*
  * The port for tag is released: a DEL if the trunk was sent its ADD.  0
  * when sent or nothing to send; -1 when the DEL failed: kill the trunk.
  */

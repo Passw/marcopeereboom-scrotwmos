@@ -971,6 +971,40 @@ test_agent_time(void)
 	(void)close(sv[1]);
 }
 
+#define C0	1000000ULL	/* the carrier rows' clock, in ms */
+
+/*
+ * A carrier's line: the first reading said at once; a change said
+ * at once past the quiet; flaps inside it counted, and one line at its
+ * end with the state then; no change, no line.
+ */
+static void
+test_carrier(void)
+{
+	struct net_carrier_line	c;
+	uint64_t		q = C0 + NET_CARRIER_LINE_MS;
+
+	net_carrier_line_init(&c);
+	CHECK(c.state == NET_CARRIER_NONE && c.changes == 0,
+	    "carrier: init: no reading, no change");
+	CHECK(net_carrier_line(&c, 1, C0) == 1 && c.state == 1 &&
+	    c.changes == 0, "carrier: the first reading: said, no change");
+	CHECK(net_carrier_line(&c, 1, C0 + 1000) == 0,
+	    "carrier: the same reading: nothing said");
+	CHECK(net_carrier_line(&c, 0, C0 + 2000) == 0 &&
+	    net_carrier_line(&c, 1, C0 + 3000) == 0 &&
+	    net_carrier_line(&c, 0, q - 1) == 0 && c.changes == 3,
+	    "carrier: flaps inside the quiet: counted, not said");
+	CHECK(net_carrier_line(&c, 0, q) == 1 && c.state == 0 &&
+	    c.changes == 3,
+	    "carrier: the quiet's end: one line, the state then");
+	CHECK(net_carrier_line(&c, 0, q + 2 * NET_CARRIER_LINE_MS) == 0,
+	    "carrier: no change since: nothing said");
+	CHECK(net_carrier_line(&c, -1, q + 2 * NET_CARRIER_LINE_MS) == 1 &&
+	    c.state == -1 && c.changes == 4,
+	    "carrier: a change past the quiet: said at once, a link gone too");
+}
+
 int
 main(void)
 {
@@ -979,6 +1013,7 @@ main(void)
 	test_flush_serve();
 	test_agent_time();
 	test_privileged();
+	test_carrier();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&
 	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0)

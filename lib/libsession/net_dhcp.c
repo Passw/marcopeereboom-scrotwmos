@@ -27,6 +27,7 @@
 
 #ifdef NET_DHCP_BUILT
 
+#include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_uid.h"
@@ -47,7 +48,10 @@
 
 #include <linux/filter.h>
 #include <linux/if_ether.h>
+#include <linux/if_link.h>
 #include <linux/if_packet.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <linux/seccomp.h>
 
 #include <err.h>
@@ -541,16 +545,16 @@ net_dhcp_resolv_format(const struct net_dhcp_lease *l, char *buf,
 /* The engine: exec'd, unprivileged, speaks DHCP on a packet socket    */
 /* ------------------------------------------------------------------ */
 
-enum { S_INIT, S_SELECTING, S_REQUESTING, S_BOUND, S_RENEWING, S_REBINDING };
+/*
+ * REBOOTING: the link came up again with an address held, which
+ * the engine asks for again (RFC 2131 4.3.2, INIT-REBOOT).
+ */
+enum { S_INIT, S_SELECTING, S_REQUESTING, S_BOUND, S_RENEWING, S_REBINDING,
+    S_REBOOTING };
 
-/* Retransmit bounds, in seconds (RFC 2131 4.1, capped low: one desk). */
-#define ENGINE_BACKOFF_MIN	4
-#define ENGINE_BACKOFF_MAX	16
-#define ENGINE_REQUEST_TRIES	4
+/* A renewal's retransmit bounds, in seconds; the rest is net_dhcp.h's. */
 #define ENGINE_RETRY_MIN	2
 #define ENGINE_RETRY_MAX	60
-/* No OFFER this long: exit, so the monitor can pick a NIC again. */
-#define ENGINE_SELECT_MAX	60
 
 /* The transaction id step: an odd constant (Knuth's), so ids cycle 2^32. */
 #define XID_STEP		2654435761U
@@ -564,6 +568,7 @@ struct engine {
 	struct net_dhcp_reply	offer;
 	long long		next, t1, t2, expiry;	/* ms */
 	long long		select_start;		/* ms */
+	long long		disc;			/* the last DISCOVER */
 };
 
 /*
@@ -689,35 +694,63 @@ engine_retry(long long now, long long until)
 	return (now + half < until ? now + half : until);
 }
 
+/*
+ * A held address never outlives its lease, in any state: at expiry it is
+ * lost (and engine_run waits no longer than that).  Silence to an
+ * INIT-REBOOT keeps the address and looks for a server (4.4.2): a switch
+ * port may forward nothing for 30 s after link up.
+ */
 static void
 engine_timeout(struct engine *e, long long now)
 {
+	if (e->addr != 0 && now >= e->expiry) {
+		engine_lose(e, now);
+		return;
+	}
 	switch (e->state) {
 	case S_INIT:
 		engine_xid(e);
-		e->backoff = ENGINE_BACKOFF_MIN;
+		e->backoff = NET_DHCP_BACKOFF_MIN;
 		e->state = S_SELECTING;
 		e->select_start = now;
 		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
+		e->disc = now;
 		e->next = now + e->backoff * 1000;
 		break;
 	case S_SELECTING:
-		if (now - e->select_start >= ENGINE_SELECT_MAX * 1000)
+		/*
+		 * No server: exit, so the monitor can pick a NIC again --
+		 * with no address held.  One held stays until a NAK, a new
+		 * lease or its expiry: a server that
+		 * starts late breaks no client flow.
+		 */
+		if (e->addr == 0 &&
+		    now - e->select_start >= NET_DHCP_SELECT_MAX * 1000)
 			_exit(ENGINE_EXIT_NOOFFER);
-		if (e->backoff < ENGINE_BACKOFF_MAX)
+		if (e->backoff < NET_DHCP_BACKOFF_MAX)
 			e->backoff *= 2;
 		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
+		e->disc = now;
 		e->next = now + e->backoff * 1000;
 		break;
 	case S_REQUESTING:
-		if (e->tries++ >= ENGINE_REQUEST_TRIES) {
+		if (e->tries++ >= NET_DHCP_REQUEST_TRIES) {
 			e->state = S_INIT;
 			e->next = now;
 			break;
 		}
 		engine_send(e, NET_DHCP_REQUEST, 0, e->offer.yiaddr,
 		    e->offer.server);
-		e->next = now + ENGINE_BACKOFF_MIN * 1000;
+		e->next = now + NET_DHCP_BACKOFF_MIN * 1000;
+		break;
+	case S_REBOOTING:
+		if (e->tries++ >= NET_DHCP_REBOOT_TRIES) {
+			e->state = S_INIT;
+			e->next = now;
+			break;
+		}
+		engine_send(e, NET_DHCP_REQUEST, 0, e->addr, 0);
+		e->next = now + NET_DHCP_BACKOFF_MIN * 1000;
 		break;
 	case S_BOUND:
 		engine_xid(e);
@@ -728,10 +761,6 @@ engine_timeout(struct engine *e, long long now)
 			e->state = S_REBINDING;
 		/* FALLTHROUGH */
 	case S_REBINDING:
-		if (now >= e->expiry) {
-			engine_lose(e, now);
-			break;
-		}
 		/*
 		 * The engine has no address of its own to unicast from, so a
 		 * renewal is broadcast with ciaddr set: the REBINDING form,
@@ -742,6 +771,57 @@ engine_timeout(struct engine *e, long long now)
 		    e->expiry);
 		break;
 	}
+}
+
+/*
+ * The link came up again.  An address held, in any state: ask for
+ * it again, INIT-REBOOT, the timers kept.  None: DISCOVER, from S_INIT,
+ * at once -- but not sooner than NET_DHCP_BACKOFF_MIN after the last, so
+ * a flap cannot storm.
+ */
+static void
+engine_link(struct engine *e, long long now)
+{
+	long long	soon;
+
+	if (e->addr != 0) {
+		engine_xid(e);
+		e->state = S_REBOOTING;
+		e->tries = 0;
+		e->next = now;
+		return;
+	}
+	e->state = S_INIT;
+	soon = e->disc + NET_DHCP_BACKOFF_MIN * 1000;
+	if (soon < e->next)
+		e->next = soon;
+}
+
+/*
+ * The monitor's socket is readable: LINK_UP, one byte, is the one record
+ * it sends.  0 taken, or nothing there yet; -1 for anything else -- EOF,
+ * an empty or a longer record, another byte: the engine ends.
+ */
+static int
+engine_monitor(struct engine *e)
+{
+	struct msghdr	msg;
+	struct iovec	iov;
+	uint8_t		b[2];
+	ssize_t		n;
+
+	memset(&msg, 0, sizeof(msg));
+	iov.iov_base = b;
+	iov.iov_len = sizeof(b);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	if ((n = recvmsg(e->mon, &msg, MSG_DONTWAIT)) < 0)
+		return (errno == EAGAIN || errno == EINTR ? 0 : -1);
+	if (n != 1 || b[0] != NET_DHCP_LINK_UP ||
+	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0)
+		return (-1);
+	engine_link(e, engine_now());
+	return (0);
 }
 
 /*
@@ -817,8 +897,19 @@ engine_packet(struct engine *e, const uint8_t *frame, size_t n,
 			engine_bind(e, &rp, now);
 		else if (rp.type == NET_DHCP_NAK) {
 			e->state = S_INIT;
-			e->next = now + ENGINE_BACKOFF_MIN * 1000;
+			e->next = now + NET_DHCP_BACKOFF_MIN * 1000;
 		}
+		break;
+	case S_REBOOTING:
+		/*
+		 * Any server may answer (a new LAN's NAK, a failover
+		 * partner's ACK): the xid is the match.  An ACK for another
+		 * address is none that 4.3.2 allows.
+		 */
+		if (rp.type == NET_DHCP_ACK && rp.yiaddr == e->addr)
+			engine_bind(e, &rp, now);
+		else if (rp.type == NET_DHCP_NAK)
+			engine_lose(e, now);
 		break;
 	case S_RENEWING:
 	case S_REBINDING:
@@ -916,6 +1007,9 @@ engine_run(const uint8_t mac[ETH_ALEN], int ifindex, pid_t parent)
 		now = engine_now();
 		if (now >= e.next)
 			engine_timeout(&e, now);
+		/* A held address: no wait, from any path, past its expiry. */
+		if (e.addr != 0 && e.next > e.expiry)
+			e.next = e.expiry;
 		wait = e.next - now;
 		if (wait < 0)
 			wait = 0;
@@ -930,8 +1024,8 @@ engine_run(const uint8_t mac[ETH_ALEN], int ifindex, pid_t parent)
 				continue;
 			_exit(ENGINE_EXIT_SETUP);
 		}
-		/* The monitor never writes: anything on its socket ends it. */
-		if (pfd[1].revents != 0)
+		/* The monitor writes LINK_UP alone: anything else ends it. */
+		if (pfd[1].revents != 0 && engine_monitor(&e) != 0)
 			_exit(ENGINE_EXIT_MONITOR);
 		if (pfd[0].revents & (POLLERR | POLLHUP | POLLNVAL))
 			_exit(ENGINE_EXIT_NIC);
@@ -1038,14 +1132,98 @@ engine_exec(int pkt, int mon, const uint8_t mac[ETH_ALEN], int ifindex,
 /* The monitor: picks the NIC, starts the engine, applies what it says */
 /* ------------------------------------------------------------------ */
 
-/* A cable in: carrier reads 1 (it cannot be read on a NIC that is down). */
+/*
+ * The link ifname over rtnetlink, RTM_GETLINK by name: its flags, its
+ * carrier and its carrier_up_count (-1 each when absent).  The kernel
+ * answers inside the send, so the read waits for nothing.  0, or -1.
+ */
 static int
-nic_carrier(const char *name)
+link_state(const char *ifname, unsigned int *flags, int *carrier,
+    long *ups)
 {
-	char	buf[8];
+	struct nlbuf		 b;
+	struct ifinfomsg	 ifi, *got;
+	struct nlmsghdr		*h;
+	struct rtattr		*a;
+	uint8_t			 r[16384];
+	ssize_t			 n;
+	int			 fd, len, rc = -1;
 
-	return (net_if_attr(name, "carrier", buf, sizeof(buf)) == 0 &&
-	    strcmp(buf, "1\n") == 0);
+	*carrier = -1;
+	*ups = -1;
+	memset(&b, 0, sizeof(b));
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	nl_msg(&b, RTM_GETLINK, NLM_F_REQUEST, 1, &ifi, sizeof(ifi));
+	nl_attr_str(&b, IFLA_IFNAME, ifname);
+	nl_msg_end(&b);
+	if (b.over || (fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1)
+		return (-1);
+	if (send(fd, b.buf, b.len, 0) != (ssize_t)b.len ||
+	    (n = recv(fd, r, sizeof(r), MSG_DONTWAIT | MSG_TRUNC)) <= 0 ||
+	    (size_t)n > sizeof(r))
+		goto out;
+	h = (struct nlmsghdr *)r;
+	len = (int)n;
+	if (!NLMSG_OK(h, len) || h->nlmsg_type != RTM_NEWLINK ||
+	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*got)))
+		goto out;
+	got = NLMSG_DATA(h);
+	*flags = got->ifi_flags;
+	len = (int)IFLA_PAYLOAD(h);
+	for (a = IFLA_RTA(got); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type == IFLA_CARRIER &&
+		    RTA_PAYLOAD(a) >= sizeof(uint8_t))
+			*carrier = *(uint8_t *)RTA_DATA(a) != 0;
+		else if (a->rta_type == IFLA_CARRIER_UP_COUNT &&
+		    RTA_PAYLOAD(a) >= sizeof(uint32_t))
+			*ups = (long)*(uint32_t *)RTA_DATA(a);
+	}
+	rc = 0;
+out:
+	(void)close(fd);
+	return (rc);
+}
+
+int
+net_dhcp_carrier(const char *ifname)
+{
+	unsigned int	flags;
+	long		ups;
+	int		carrier;
+
+	if (link_state(ifname, &flags, &carrier, &ups) != 0 ||
+	    (flags & IFF_UP) == 0)
+		return (-1);	/* no carrier to read on a link that is down */
+	return (carrier);
+}
+
+long
+net_dhcp_ups(const char *ifname)
+{
+	unsigned int	flags;
+	long		ups;
+	int		carrier;
+
+	if (link_state(ifname, &flags, &carrier, &ups) != 0)
+		return (-1);
+	return (net_dhcp_ups_of(flags, ups));
+}
+
+int
+net_dhcp_link(struct net_dhcp *nd, long ups)
+{
+	uint8_t	b = NET_DHCP_LINK_UP;
+
+	if (!net_dhcp_edge(&nd->ups, ups))
+		return (0);
+	if (nd->fd == -1)
+		return (1);
+	if (send(nd->fd, &b, sizeof(b), MSG_DONTWAIT | MSG_NOSIGNAL) !=
+	    (ssize_t)sizeof(b))
+		return (-1);
+	return (1);
 }
 
 /*
@@ -1069,7 +1247,7 @@ nic_pick(char *name, size_t len, int max)
 			continue;
 		if (!net_if_wired(p->if_name) || net_if_up_nov6(p->if_name) != 0)
 			continue;
-		up = nic_carrier(p->if_name);
+		up = net_dhcp_carrier(p->if_name) == 1;
 		if (best == 0 || up > best_up ||
 		    (up == best_up && p->if_index < best)) {
 			best = p->if_index;
@@ -1251,6 +1429,7 @@ net_dhcp_init(struct net_dhcp *nd, const char *resolv, const char *who)
 	memset(nd, 0, sizeof(*nd));
 	nd->fd = -1;
 	nd->pid = -1;
+	nd->ups = -1;
 	nd->resolv = resolv;
 	nd->who = who;
 	return (resolv_write(resolv, NULL));
@@ -1382,6 +1561,7 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 		if (nd->bound)
 			warnx("%s: dhcp: %s: the lease is gone", nd->who,
 			    nd->ifname);
+		nd->holds = 0;
 		lease_remove(nd);
 		return (0);
 	}
@@ -1390,8 +1570,15 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 		    nd->ifname);
 		return (-1);
 	}
-	if (nd->bound && memcmp(&l, &nd->lease, sizeof(l)) == 0)
-		return (0);	/* a renewal: nothing changed */
+	if (nd->bound && memcmp(&l, &nd->lease, sizeof(l)) == 0) {
+		/* A renewal, nothing changed; after an edge, said once. */
+		if (nd->holds)
+			warnx("%s: dhcp: %s: the lease holds", nd->who,
+			    nd->ifname);
+		nd->holds = 0;
+		return (0);
+	}
+	nd->holds = 0;
 	/* The router's rules for it first: in force before its address. */
 	if (nd->apply != NULL && nd->apply(nd, &l, nd->apply_arg) != 0) {
 		warnx("%s: dhcp: %s: the lease's rules failed; refused",
@@ -1459,6 +1646,7 @@ net_dhcp_init(struct net_dhcp *nd, const char *resolv, const char *who)
 	(void)resolv;
 	nd->fd = -1;
 	nd->pid = -1;
+	nd->ups = -1;
 	nd->who = who;
 	return (-1);
 }
@@ -1500,4 +1688,45 @@ net_dhcp_stop(struct net_dhcp *nd)
 	(void)nd;
 }
 
+int
+net_dhcp_carrier(const char *ifname)
+{
+	(void)ifname;
+	return (-1);
+}
+
+long
+net_dhcp_ups(const char *ifname)
+{
+	(void)ifname;
+	return (-1);
+}
+
+int
+net_dhcp_link(struct net_dhcp *nd, long ups)
+{
+	(void)nd;
+	(void)ups;
+	return (0);
+}
+
 #endif /* NET_DHCP_BUILT */
+
+long
+net_dhcp_ups_of(unsigned int flags, long count)
+{
+	if ((flags & IFF_UP) == 0 || count < 0)
+		return (-1);
+	return (count);
+}
+
+int
+net_dhcp_edge(long *was, long now)
+{
+	long	old = *was;
+
+	if (now < 0)
+		return (0);
+	*was = now;
+	return (old >= 0 && now != old);
+}

@@ -20,7 +20,9 @@
  * the monitor's check of an engine record and its dispatch of one (over a
  * socketpair, the refusals, which touch no NIC), and the resolver file.
  * No root.  The live exchange is test_net_dhcp.sh (root, network
- * namespaces).  Built with SWM_DOM0_DHCP from net_dhcp.c directly.
+ * namespaces); the link's up edge on a wire, test_dhcp_link.c.
+ * And the up edge's pieces: the edge, the IFF_UP gate, net_dhcp_link.
+ * Built with SWM_DOM0_DHCP from net_dhcp.c directly.
  *
  * Every parse reads a copy of the packet that ends flush against a page
  * with no access: a read one byte past the length it was given faults,
@@ -37,6 +39,7 @@
 #include <netinet/in.h>
 
 #include <err.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -882,6 +885,144 @@ test_resolv(void)
 	    "resolv: a file that does not fit is refused, not cut");
 }
 
+/*
+ * nd's dispatch of the record l sent on peer, and what it said on
+ * stderr, into out.
+ */
+static int
+dispatch_said(struct net_dhcp *nd, int peer, const struct net_dhcp_lease *l,
+    char *out, size_t len)
+{
+	ssize_t	n;
+	int	p[2], saved, rv;
+
+	(void)fflush(stderr);
+	if (pipe(p) != 0 || (saved = dup(STDERR_FILENO)) == -1 ||
+	    dup2(p[1], STDERR_FILENO) == -1)
+		err(1, "dispatch_said");
+	(void)close(p[1]);
+	(void)send(peer, l, sizeof(*l), 0);
+	rv = net_dhcp_dispatch(nd);
+	(void)fflush(stderr);
+	(void)dup2(saved, STDERR_FILENO);
+	(void)close(saved);
+	n = read(p[0], out, len - 1);
+	out[n > 0 ? n : 0] = '\0';
+	(void)close(p[0]);
+	return (rv);
+}
+
+/*
+ * "The lease holds": said once by the renewal that changes nothing
+ * after an edge's line (holds), then not again; a LOST clears it.
+ */
+static void
+test_holds(void)
+{
+	struct net_dhcp		nd;
+	struct net_dhcp_lease	l;
+	char			said[512];
+	int			sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0)
+		err(1, "socketpair");
+	memset(&nd, 0, sizeof(nd));
+	nd.fd = sv[0];
+	nd.pid = -1;
+	(void)strlcpy(nd.ifname, "swmnone0", sizeof(nd.ifname));
+	nd.who = "monitor";
+	nd.bound = 1;
+	nd.lease = good();
+	l = good();
+	nd.holds = 1;
+	CHECK(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
+	    strstr(said, "the lease holds") != NULL && nd.holds == 0,
+	    "holds: after an edge, the same lease: said once");
+	CHECK(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
+	    strstr(said, "the lease holds") == NULL,
+	    "holds: the next renewal: not said again");
+	nd.holds = 1;
+	memset(&l, 0, sizeof(l));
+	l.magic = NET_DHCP_MAGIC;
+	l.op = NET_DHCP_OP_LOST;
+	CHECK(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
+	    nd.holds == 0 && strstr(said, "the lease is gone") != NULL,
+	    "holds: a LOST clears it");
+	(void)close(sv[1]);
+	(void)close(sv[0]);
+}
+
+/*
+ * The up edge: net_dhcp_edge's table; the IFF_UP gate on a
+ * reading; and net_dhcp_link against a socketpair end as the engine --
+ * one LINK_UP an edge, the state kept with no engine, a full socket and a
+ * gone engine each -1 at once, no SIGPIPE.
+ */
+static void
+test_link(void)
+{
+	struct net_dhcp	nd;
+	sigset_t	sp;
+	long		was = -1;
+	uint8_t		b[4], fill[1] = { 0 };
+	int		sv[2], n, ok;
+
+	CHECK(net_dhcp_edge(&was, -1) == 0 && was == -1,
+	    "edge: no reading: none, the state kept");
+	CHECK(net_dhcp_edge(&was, 5) == 0 && was == 5,
+	    "edge: the first reading: the baseline, none");
+	CHECK(net_dhcp_edge(&was, 5) == 0, "edge: the same count: none");
+	CHECK(net_dhcp_edge(&was, -1) == 0 && was == 5,
+	    "edge: no reading between: the state kept");
+	CHECK(net_dhcp_edge(&was, 6) == 1 && was == 6,
+	    "edge: a count that grew: one edge");
+	CHECK(net_dhcp_edge(&was, 1) == 1 && was == 1,
+	    "edge: a count made again (a new link): one edge");
+
+	CHECK(net_dhcp_ups_of(0x1003, 7) == 7, "ups: a link up: its count");
+	CHECK(net_dhcp_ups_of(0x1002, 7) == -1,
+	    "ups: a link not up: no reading");
+	CHECK(net_dhcp_ups_of(0x1003, -1) == -1,
+	    "ups: no count in the kernel's answer: no reading");
+
+	if (net_dhcp_init(&nd, NULL, "test") != 0 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "link: setup");
+	CHECK(nd.ups == -1, "link: init: no reading yet");
+	nd.fd = sv[0];
+	ok = net_dhcp_link(&nd, 5) == 0 && net_dhcp_link(&nd, 5) == 0 &&
+	    net_dhcp_link(&nd, 6) == 1 && net_dhcp_link(&nd, 6) == 0 &&
+	    net_dhcp_link(&nd, 7) == 1;
+	for (n = 0; recv(sv[1], b, sizeof(b), MSG_DONTWAIT) == 1 &&
+	    b[0] == NET_DHCP_LINK_UP; n++)
+		continue;
+	CHECK(ok && n == 2, "link: counts 5,5,6,6,7: two LINK_UP records, "
+	    "one byte each");
+	nd.fd = -1;
+	CHECK(net_dhcp_link(&nd, 8) == 1 && nd.ups == 8,
+	    "link: an edge with no engine: 1, the state kept");
+	nd.fd = sv[0];
+	CHECK(net_dhcp_link(&nd, 8) == 0 && net_dhcp_link(&nd, 9) == 1 &&
+	    recv(sv[1], b, sizeof(b), MSG_DONTWAIT) == 1,
+	    "link: then an engine: the next change sends");
+
+	(void)alarm(5);
+	while (send(sv[0], fill, sizeof(fill), MSG_DONTWAIT) == 1)
+		continue;
+	CHECK(net_dhcp_link(&nd, 10) == -1,
+	    "link: a full socket: -1 at once, never a wait");
+	/* SIGPIPE at its default and not blocked, as a monitor has it. */
+	(void)signal(SIGPIPE, SIG_DFL);
+	sigemptyset(&sp);
+	sigaddset(&sp, SIGPIPE);
+	(void)sigprocmask(SIG_UNBLOCK, &sp, NULL);
+	(void)close(sv[1]);
+	CHECK(net_dhcp_link(&nd, 11) == -1,
+	    "link: the engine gone: -1, no SIGPIPE");
+	(void)alarm(0);
+	(void)close(sv[0]);
+}
+
 int
 main(void)
 {
@@ -893,6 +1034,8 @@ main(void)
 	test_valid();
 	test_dispatch();
 	test_resolv();
+	test_link();
+	test_holds();
 	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures != 0);
 }

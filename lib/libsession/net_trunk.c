@@ -263,29 +263,6 @@ net_trunk_link(struct net_trunk *t, int up)
 	return (0);
 }
 
-void
-net_trunk_carrier_init(struct net_trunk_carrier *c)
-{
-	memset(c, 0, sizeof(*c));
-	c->state = NET_TRUNK_CARRIER_NONE;
-}
-
-int
-net_trunk_carrier(struct net_trunk_carrier *c, int r, uint64_t now)
-{
-	if (r != c->state) {
-		if (c->state != NET_TRUNK_CARRIER_NONE)
-			c->changes++;
-		c->state = r;
-		c->owed = 1;
-	}
-	if (!c->owed || now < c->quiet_ms)
-		return (0);
-	c->owed = 0;
-	c->quiet_ms = now + NET_TRUNK_CARRIER_MS;
-	return (1);
-}
-
 int
 net_trunk_release(struct net_trunk *t, uint32_t tag, uint64_t now)
 {

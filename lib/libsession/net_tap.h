@@ -173,4 +173,27 @@ int	net_port_down(int s, const char *lower, uint32_t tag);
 int	net_port_add_valid(uint64_t tag, uint64_t addr, uint64_t held,
 	    uint64_t maxtag);
 
+/*
+ * A carrier's line: state the last reading (the monitor's
+ * net_uplink_running, 1, 0 or -1; the net VM's carrier_up_count;
+ * NET_CARRIER_NONE before the first), changes the changes since.  A
+ * change is said at once, then at most one line in NET_CARRIER_LINE_MS,
+ * which says the state then: a flapping cable writes a line a minute,
+ * not a line a flap.
+ */
+#define NET_CARRIER_NONE	(-2)
+#define NET_CARRIER_LINE_MS	60000
+struct net_carrier_line {
+	int		state;
+	unsigned int	changes;
+	int		owed;		/* a change not said yet */
+	uint64_t	quiet_ms;	/* no line before */
+};
+
+/* NONE, no change, nothing owed. */
+void	net_carrier_line_init(struct net_carrier_line *c);
+
+/* The reading r at now: 1 when a line is due, which says c's state. */
+int	net_carrier_line(struct net_carrier_line *c, int r, uint64_t now);
+
 #endif

@@ -1632,6 +1632,9 @@ net_links(int s, char *trunk, char *uplink)
  */
 #define GUEST_DHCP_RETRY_MS	5000
 
+/* How often PID 1 reads the uplink's carrier. */
+#define GUEST_UPLINK_TICK_MS	1000
+
 /*
  * A DEL's flush, asked by the agent (net_agent_flush_serve), said.  0, or
  * -1: a bad record, a failed flush or an answer that did not go, and the
@@ -1904,28 +1907,66 @@ ntp_reaped(struct ntp_run *r, int st)
 }
 
 /*
+ * The uplink's carrier, from net_watch each GUEST_UPLINK_TICK_MS:
+ * its carrier_up_count through net_dhcp_link -- an up edge tells the
+ * engine, which asks for its address again.  With no engine, net_watch's
+ * carrier gate starts one once the cable is back.  An edge says a line,
+ * at most one a minute (lim), with the kernel's count, which counts the
+ * flaps a read misses; when that line is this tick's edge, sent, dispatch
+ * says next whether the lease holds.  The baseline says none; a LINK_UP
+ * the engine could not take is said.
+ */
+static void
+uplink_tick(struct net_dhcp *nd, const char *uplink,
+    struct net_carrier_line *lim)
+{
+	char	line[96];
+	int	r, sent;
+
+	r = net_dhcp_link(nd, net_dhcp_ups(uplink));
+	sent = r == 1 && nd->fd != -1;
+	if (r == -1)
+		guest_say("net: uplink edge not sent to the engine\n");
+	if (nd->ups < 0)
+		return;
+	if (lim->state == NET_CARRIER_NONE) {
+		lim->state = (int)nd->ups;	/* the baseline: no line */
+		return;
+	}
+	if (net_carrier_line(lim, (int)nd->ups, (uint64_t)now_ms())) {
+		(void)snprintf(line, sizeof(line), "net: uplink carrier up "
+		    "again (%u, count %ld)\n", lim->changes, nd->ups);
+		guest_say(line);
+		nd->holds = sent;
+	}
+}
+
+/*
  * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
  * second at a time: each DEL's flush the agent asks for (flush_serve);
  * with an uplink, its lease -- the engine served, and started again
  * GUEST_DHCP_RETRY_MS after one ends -- and the clients' resolver, each
  * pass (dns_tick: net_dns, conf, from the first).  And the net VM's time,
  * each pass (ntp_tick): swm-ntp on the lease's servers, its log relayed
- * (ntp_log).  The agent's status
- * when it ends, or -1 when it cannot be reaped, a flush fails, or the
- * resolver's or the time servers' rules do not commit.
+ * (ntp_log).  The uplink's carrier on a 1 s deadline
+ * (uplink_tick).  The agent's status when it ends, or -1 when it cannot
+ * be reaped, a flush fails, or the resolver's or the time servers' rules
+ * do not commit.
  */
 static int
 net_watch(pid_t agent, const char *uplink, int flush,
     const struct dns_rules *rules, uint32_t conf, struct ntp_run *ntp)
 {
-	struct net_dhcp	nd;
-	struct pollfd	pfd[3];
-	long		next = 0;
-	uint32_t	in_force = 0;
-	pid_t		p;
-	int		st;
+	struct net_dhcp		nd;
+	struct net_carrier_line	lim;
+	struct pollfd		pfd[3];
+	long			next = 0, tick = 0;
+	uint32_t		in_force = 0;
+	pid_t			p;
+	int			st;
 
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
+	net_carrier_line_init(&lim);
 	nd.apply = net_nat_lease_hook;	/* the lease's rules, first */
 	nd.apply_arg = rules->ports;
 	pfd[0].fd = flush;
@@ -1936,6 +1977,10 @@ net_watch(pid_t agent, const char *uplink, int flush,
 			return (-1);
 		if (uplink[0] != '\0' && ntp_tick(ntp, &nd, rules) != 0)
 			return (-1);
+		if (uplink[0] != '\0' && now_ms() >= tick) {
+			tick = now_ms() + GUEST_UPLINK_TICK_MS;
+			uplink_tick(&nd, uplink, &lim);
+		}
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
 		pfd[1].events = POLLIN;
 		pfd[2].fd = ntp->logfd;		/* -1 too */
@@ -1960,7 +2005,13 @@ net_watch(pid_t agent, const char *uplink, int flush,
 			return (st);
 		if (p < 0 && errno != ECHILD && errno != EINTR)
 			return (-1);
+		/*
+		 * An engine with carrier, or before the link is up (none
+		 * can be read): with the cable out, a lapsed lease forks no
+		 * engine a minute; the cable back, the next pass starts one.
+		 */
 		if (uplink[0] != '\0' && nd.fd == -1 && now_ms() >= next &&
+		    net_dhcp_carrier(uplink) != 0 &&
 		    net_dhcp_start(&nd, uplink, 0) != 0)
 			next = now_ms() + GUEST_DHCP_RETRY_MS;
 	}

@@ -942,38 +942,6 @@ test_link(void)
 }
 
 /*
- * The monitor's line for the uplink's carrier: the first reading said at
- * once; a change said at once past the quiet; flaps inside it counted, and
- * one line at its end with the state then; no change, no line.
- */
-static void
-test_carrier(void)
-{
-	struct net_trunk_carrier	c;
-	uint64_t			q = T0 + NET_TRUNK_CARRIER_MS;
-
-	net_trunk_carrier_init(&c);
-	CHECK(c.state == NET_TRUNK_CARRIER_NONE && c.changes == 0,
-	    "carrier: init: no reading, no change");
-	CHECK(net_trunk_carrier(&c, 1, T0) == 1 && c.state == 1 &&
-	    c.changes == 0, "carrier: the first reading: said, no change");
-	CHECK(net_trunk_carrier(&c, 1, T0 + 1000) == 0,
-	    "carrier: the same reading: nothing said");
-	CHECK(net_trunk_carrier(&c, 0, T0 + 2000) == 0 &&
-	    net_trunk_carrier(&c, 1, T0 + 3000) == 0 &&
-	    net_trunk_carrier(&c, 0, q - 1) == 0 && c.changes == 3,
-	    "carrier: flaps inside the quiet: counted, not said");
-	CHECK(net_trunk_carrier(&c, 0, q) == 1 && c.state == 0 &&
-	    c.changes == 3,
-	    "carrier: the quiet's end: one line, the state then");
-	CHECK(net_trunk_carrier(&c, 0, q + 2 * NET_TRUNK_CARRIER_MS) == 0,
-	    "carrier: no change since: nothing said");
-	CHECK(net_trunk_carrier(&c, -1, q + 2 * NET_TRUNK_CARRIER_MS) == 1 &&
-	    c.state == -1 && c.changes == 4,
-	    "carrier: a change past the quiet: said at once, a link gone too");
-}
-
-/*
  * The book's guards, each on its own: no trunk, a killed one, no channel.
  */
 static void
@@ -1040,7 +1008,6 @@ main(void)
 	test_chan_full();
 	test_nobufs();
 	test_link();
-	test_carrier();
 	test_guards();
 	fprintf(stderr, "%d/%d passed, %d skipped\n", tests - failures, tests,
 	    skips);

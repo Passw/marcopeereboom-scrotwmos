@@ -33,7 +33,25 @@
  *	badntp		the time server is 127.0.0.123, refused as a
  *			resolver is
  *
- * It prints one line per message it answers, and exits after SECONDS.
+ * The INIT-REBOOT modes (4c-2, test_dhcp_link.c) tell a reboot REQUEST
+ * -- ciaddr 0, option 50, no option 54 -- from a select one (option 54)
+ * and a renewal (ciaddr set), and answer the reboot one from 10.9.0.2:
+ *
+ *	reboot		ACK it, the first name server 10.9.0.54 (the lease
+ *			changes, so the client's bind is seen)
+ *	rebootnak	NAK it; after that the address is 10.9.0.60
+ *	rebootsilent	no answer to it; the ACK after one names 10.9.0.54
+ *	rebootforeign	ACK it with 10.9.0.70, not the address asked for
+ *	expiry		after the first ACK, no answer to anything
+ *	renew		T1 1 s, T2 30 s; no answer to a renewal
+ *	rebind		T1 1 s, T2 2 s; no answer to a renewal
+ *	silentdisc	no answer to a DISCOVER
+ *	silentreq	no answer to a select REQUEST
+ *
+ * It prints one line per message it answers; and before it, one per
+ * DISCOVER or REQUEST it reads: "seen MS DISCOVER xid X", or "seen MS
+ * REQUEST CLASS xid X ciaddr A req A sid A" (none for an absent option),
+ * MS its CLOCK_MONOTONIC in ms.  It exits after SECONDS.
  *
  * usage: dhcp_serve IFNAME MODE LEASE SECONDS
  */
@@ -63,6 +81,52 @@ opt4(uint8_t **o, int code, const char *a)
 	*(*o)++ = 4;
 	memcpy(*o, &in, 4);
 	*o += 4;
+}
+
+/*
+ * The options of a request at o, len bytes: the type (53), the address
+ * asked for (50) and the server named (54); 0 for one absent.
+ */
+static void
+opts(const uint8_t *o, size_t len, int *type, uint32_t *req, uint32_t *sid)
+{
+	size_t	i = 0;
+
+	*type = 0;
+	*req = *sid = 0;
+	while (i < len && o[i] != 255) {
+		if (o[i] == 0) {
+			i++;
+			continue;
+		}
+		if (i + 2 > len || i + 2 + o[i + 1] > len)
+			break;
+		if (o[i] == 53 && o[i + 1] == 1)
+			*type = o[i + 2];
+		else if (o[i] == 50 && o[i + 1] == 4)
+			memcpy(req, o + i + 2, 4);
+		else if (o[i] == 54 && o[i + 1] == 4)
+			memcpy(sid, o + i + 2, 4);
+		i += 2 + (size_t)o[i + 1];
+	}
+}
+
+/* An address as text, "none" for 0. */
+static const char *
+a4(uint32_t a, char *buf)
+{
+	if (a == 0)
+		return ("none");
+	return (inet_ntop(AF_INET, &a, buf, INET_ADDRSTRLEN));
+}
+
+static long long
+mono_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 /* The first name server of mode, the offered address yi at hand. */
@@ -95,11 +159,14 @@ main(int argc, char *argv[])
 	struct sockaddr_in	sa, to;
 	struct pollfd		pfd;
 	uint8_t			in[1500], out[548], *o;
-	const char		*mode, *yi;
+	const char		*mode, *yi, *cls;
+	char			b1[INET_ADDRSTRLEN], b2[INET_ADDRSTRLEN];
+	char			b3[INET_ADDRSTRLEN];
 	time_t			end;
 	ssize_t			n;
-	uint32_t		lease;
-	int			s, one = 1, type, acks = 0;
+	uint32_t		lease, ciaddr, req, sid, xid;
+	int			s, one = 1, type, acks = 0, naks = 0, reboot;
+	int			reboots = 0;
 
 	if (argc != 5)
 		errx(2, "usage: dhcp_serve IFNAME MODE LEASE SECONDS");
@@ -129,18 +196,46 @@ main(int argc, char *argv[])
 			continue;
 		if ((n = recv(s, in, sizeof(in), 0)) < 240 + 3 || in[0] != 1)
 			continue;
-		/* The message type: the engine sends option 53 first. */
-		type = in[240] == 53 && in[241] == 1 ? in[242] : 0;
+		opts(in + 240, (size_t)n - 240, &type, &req, &sid);
 		if (type != 1 && type != 3)
 			continue;
+		memcpy(&ciaddr, in + 12, 4);
+		memcpy(&xid, in + 4, 4);
+		cls = sid != 0 ? "select" : ciaddr != 0 ? "renew" : "reboot";
+		reboot = type == 3 && sid == 0 && ciaddr == 0 && req != 0;
+		reboots += reboot;
+		if (type == 1)
+			printf("dhcp_serve: seen %lld DISCOVER xid %08x\n",
+			    mono_ms(), ntohl(xid));
+		else
+			printf("dhcp_serve: seen %lld REQUEST %s xid %08x "
+			    "ciaddr %s req %s sid %s\n", mono_ms(), cls,
+			    ntohl(xid), a4(ciaddr, b1), a4(req, b2),
+			    a4(sid, b3));
+		fflush(stdout);
 		if (type == 3 && strcmp(mode, "silent2") == 0 && acks >= 2) {
 			printf("dhcp_serve: REQUEST, silent\n");
 			fflush(stdout);
 			continue;
 		}
+		if ((reboot && strcmp(mode, "rebootsilent") == 0) ||
+		    (strcmp(mode, "expiry") == 0 && acks >= 1) ||
+		    (type == 3 && !reboot && ciaddr != 0 &&
+		    (strcmp(mode, "renew") == 0 ||
+		    strcmp(mode, "rebind") == 0)) ||
+		    (type == 1 && strcmp(mode, "silentdisc") == 0) ||
+		    (type == 3 && sid != 0 && strcmp(mode, "silentreq") == 0)) {
+			printf("dhcp_serve: %s, silent\n", type == 1 ?
+			    "DISCOVER" : "REQUEST");
+			fflush(stdout);
+			continue;
+		}
 
-		yi = strcmp(mode, "change") == 0 && acks >= 1 ?
+		yi = (strcmp(mode, "change") == 0 && acks >= 1) ||
+		    (strcmp(mode, "rebootnak") == 0 && naks >= 1) ?
 		    "10.9.0.60" : "10.9.0.50";
+		if (reboot && strcmp(mode, "rebootforeign") == 0)
+			yi = "10.9.0.70";
 		memset(out, 0, sizeof(out));
 		out[0] = 2;
 		out[1] = 1;
@@ -154,11 +249,24 @@ main(int argc, char *argv[])
 		*o++ = 1;
 		if (type == 1)
 			*o++ = 2;			/* OFFER */
-		else if (strcmp(mode, "nak") == 0)
+		else if (strcmp(mode, "nak") == 0 ||
+		    (reboot && strcmp(mode, "rebootnak") == 0))
 			*o++ = 6;			/* NAK */
 		else
 			*o++ = 5;			/* ACK */
-		opt4(&o, 54, "10.9.0.1");
+		opt4(&o, 54, reboot ? "10.9.0.2" : "10.9.0.1");
+		if (out[242] == 6)
+			naks++;
+		if (out[242] != 6 && (strcmp(mode, "renew") == 0 ||
+		    strcmp(mode, "rebind") == 0)) {
+			*o++ = 58;
+			*o++ = 4;
+			*o++ = 0; *o++ = 0; *o++ = 0; *o++ = 1;
+			*o++ = 59;
+			*o++ = 4;
+			*o++ = 0; *o++ = 0; *o++ = 0;
+			*o++ = strcmp(mode, "renew") == 0 ? 30 : 2;
+		}
 		if (out[242] != 6) {
 			*o++ = 51;
 			*o++ = 4;
@@ -172,7 +280,11 @@ main(int argc, char *argv[])
 			if (strcmp(mode, "nodns") != 0) {
 				*o++ = 6;
 				*o++ = 8;
-				inet_pton(AF_INET, dns_first(mode, yi), o);
+				inet_pton(AF_INET, (reboot &&
+				    strcmp(mode, "reboot") == 0) ||
+				    (!reboot && reboots > 0 &&
+				    strcmp(mode, "rebootsilent") == 0) ?
+				    "10.9.0.54" : dns_first(mode, yi), o);
 				inet_pton(AF_INET, dns_second(mode), o + 4);
 				o += 8;
 			}

@@ -379,3 +379,26 @@ net_if_up_nov6(const char *name)
 	(void)close(s);
 	return (rc);
 }
+
+void
+net_carrier_line_init(struct net_carrier_line *c)
+{
+	memset(c, 0, sizeof(*c));
+	c->state = NET_CARRIER_NONE;
+}
+
+int
+net_carrier_line(struct net_carrier_line *c, int r, uint64_t now)
+{
+	if (r != c->state) {
+		if (c->state != NET_CARRIER_NONE)
+			c->changes++;
+		c->state = r;
+		c->owed = 1;
+	}
+	if (!c->owed || now < c->quiet_ms)
+		return (0);
+	c->owed = 0;
+	c->quiet_ms = now + NET_CARRIER_LINE_MS;
+	return (1);
+}

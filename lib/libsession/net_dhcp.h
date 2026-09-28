@@ -58,6 +58,24 @@
 #define NET_DHCP_NTP_MAX	4
 
 /*
+ * The engine's timing (RFC 2131 4.1, capped low: one desk): a DISCOVER's
+ * backoff in seconds; a REQUEST's and an INIT-REBOOT's tries, a
+ * count; and the seconds an engine that holds no address looks for a
+ * server before it exits (one that holds one looks until its expiry).
+ */
+#define NET_DHCP_BACKOFF_MIN	4
+#define NET_DHCP_BACKOFF_MAX	16
+#define NET_DHCP_REQUEST_TRIES	4
+#define NET_DHCP_REBOOT_TRIES	2
+#define NET_DHCP_SELECT_MAX	60
+
+/*
+ * The one record the monitor sends the engine, one byte: the link
+ * came up again.  Anything else on that socket ends the engine.
+ */
+#define NET_DHCP_LINK_UP	1
+
+/*
  * One record, engine to monitor.  Addresses are network byte order.
  * BOUND carries a lease; LOST says the lease is gone (NAK or expiry).
  */
@@ -95,6 +113,14 @@ struct net_dhcp {
 	int			(*apply)(const struct net_dhcp *,
 				    const struct net_dhcp_lease *, const void *);
 	const void		*apply_arg;
+	/*
+	 * The link's carrier_up_count as net_dhcp_link last read it, -1
+	 * before the first reading; and holds, set by the caller when it
+	 * says an edge: the next renewal that changes nothing says "the
+	 * lease holds".
+	 */
+	long			 ups;
+	int			 holds;
 };
 
 /*
@@ -139,6 +165,38 @@ int	net_dhcp_ifindex_max(void);
  * only block too much.  Stub: -1.
  */
 int	net_dhcp_dispatch(struct net_dhcp *nd);
+
+/*
+ * The link's carrier_up_count over rtnetlink (RTM_GETLINK: the net VM
+ * has no sysfs), or -1 when it cannot be read or the link is not admin
+ * up (a reading of a link that is down would make its own bring-up an
+ * edge).  net_dhcp_ups_of is that judgement of the link's flags and
+ * count (-1: absent).  Stub: -1.
+ */
+long	net_dhcp_ups(const char *ifname);
+long	net_dhcp_ups_of(unsigned int flags, long count);
+
+/*
+ * The link's carrier, over rtnetlink too: 1 up, 0 down, -1 unreadable
+ * or a link that is not up.  Stub: -1.
+ */
+int	net_dhcp_carrier(const char *ifname);
+
+/*
+ * An up edge: *was the last reading, now this one (-1: none).  No
+ * reading keeps *was and is 0; the first sets it and is 0; a change is
+ * 1 -- a count that grew, or a link made again.
+ */
+int	net_dhcp_edge(long *was, long now);
+
+/*
+ * The reading ups (net_dhcp_ups) through net_dhcp_edge on nd->ups; on an
+ * edge, with an engine, LINK_UP to it (MSG_DONTWAIT, MSG_NOSIGNAL).  1 an
+ * edge (sent, or no engine to send to), 0 none, -1 the send failed: the
+ * engine is gone, which dispatch and the reap see, or wedged, and the
+ * edge is lost.  Stub: 0.
+ */
+int	net_dhcp_link(struct net_dhcp *nd, long ups);
 
 /*
  * A reaper saw `pid` exit: when it is this engine, log how and forget the
