@@ -1132,83 +1132,24 @@ engine_exec(int pkt, int mon, const uint8_t mac[ETH_ALEN], int ifindex,
 /* The monitor: picks the NIC, starts the engine, applies what it says */
 /* ------------------------------------------------------------------ */
 
-/*
- * The link ifname over rtnetlink, RTM_GETLINK by name: its flags, its
- * carrier and its carrier_up_count (-1 each when absent).  The kernel
- * answers inside the send, so the read waits for nothing.  0, or -1.
- */
-static int
-link_state(const char *ifname, unsigned int *flags, int *carrier,
-    long *ups)
-{
-	struct nlbuf		 b;
-	struct ifinfomsg	 ifi, *got;
-	struct nlmsghdr		*h;
-	struct rtattr		*a;
-	uint8_t			 r[16384];
-	ssize_t			 n;
-	int			 fd, len, rc = -1;
-
-	*carrier = -1;
-	*ups = -1;
-	memset(&b, 0, sizeof(b));
-	memset(&ifi, 0, sizeof(ifi));
-	ifi.ifi_family = AF_UNSPEC;
-	nl_msg(&b, RTM_GETLINK, NLM_F_REQUEST, 1, &ifi, sizeof(ifi));
-	nl_attr_str(&b, IFLA_IFNAME, ifname);
-	nl_msg_end(&b);
-	if (b.over || (fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) == -1)
-		return (-1);
-	if (send(fd, b.buf, b.len, 0) != (ssize_t)b.len ||
-	    (n = recv(fd, r, sizeof(r), MSG_DONTWAIT | MSG_TRUNC)) <= 0 ||
-	    (size_t)n > sizeof(r))
-		goto out;
-	h = (struct nlmsghdr *)r;
-	len = (int)n;
-	if (!NLMSG_OK(h, len) || h->nlmsg_type != RTM_NEWLINK ||
-	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*got)))
-		goto out;
-	got = NLMSG_DATA(h);
-	*flags = got->ifi_flags;
-	len = (int)IFLA_PAYLOAD(h);
-	for (a = IFLA_RTA(got); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		if (a->rta_type == IFLA_CARRIER &&
-		    RTA_PAYLOAD(a) >= sizeof(uint8_t))
-			*carrier = *(uint8_t *)RTA_DATA(a) != 0;
-		else if (a->rta_type == IFLA_CARRIER_UP_COUNT &&
-		    RTA_PAYLOAD(a) >= sizeof(uint32_t))
-			*ups = (long)*(uint32_t *)RTA_DATA(a);
-	}
-	rc = 0;
-out:
-	(void)close(fd);
-	return (rc);
-}
-
 int
 net_dhcp_carrier(const char *ifname)
 {
-	unsigned int	flags;
-	long		ups;
-	int		carrier;
+	struct nl_link	l;
 
-	if (link_state(ifname, &flags, &carrier, &ups) != 0 ||
-	    (flags & IFF_UP) == 0)
+	if (nl_link_get(ifname, 0, &l) != 0 || (l.flags & IFF_UP) == 0)
 		return (-1);	/* no carrier to read on a link that is down */
-	return (carrier);
+	return (l.carrier);
 }
 
 long
 net_dhcp_ups(const char *ifname)
 {
-	unsigned int	flags;
-	long		ups;
-	int		carrier;
+	struct nl_link	l;
 
-	if (link_state(ifname, &flags, &carrier, &ups) != 0)
+	if (nl_link_get(ifname, 0, &l) != 0)
 		return (-1);
-	return (net_dhcp_ups_of(flags, ups));
+	return (net_dhcp_ups_of(l.flags, l.ups));
 }
 
 int

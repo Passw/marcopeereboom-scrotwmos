@@ -23,6 +23,8 @@
  * netns of its own (net_uplink.c).
  */
 
+#include <net/if.h>			/* IFNAMSIZ */
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -70,5 +72,35 @@ void	 nl_nest_end(struct nlbuf *b, size_t off);
  * refusal when there was one.
  */
 int	 nl_talk(int fd, const struct nlbuf *b, int want);
+
+/*
+ * A link as rtnetlink says it (RTM_GETLINK): the net VM has no sysfs,
+ * and one message gives one link's name, index and MACs at once.
+ * A MAC is 0 unless the kernel gave exactly NL_LINK_MAC bytes; the
+ * permanent one is 0 when the link has none.
+ */
+#define NL_LINK_MAC	6
+struct nl_link {
+	int		index;
+	char		name[IFNAMSIZ];
+	unsigned int	type;			/* ARPHRD_* */
+	unsigned int	flags;			/* IFF_* */
+	int		master;			/* IFLA_MASTER; 0: none */
+	int		carrier;		/* -1: absent */
+	long		ups;			/* carrier_up_count; -1 */
+	uint8_t		own[NL_LINK_MAC];
+	uint8_t		perm[NL_LINK_MAC];
+};
+
+/* One link, by index, or by name when index is 0: 0, or -1 (none). */
+int	 nl_link_get(const char *name, int index, struct nl_link *l);
+
+/*
+ * The links in the caller's netns that keep (NULL: every one) takes,
+ * into l[0..max): their count; -1 on a failure, or when more are kept
+ * than fit -- none is ever dropped unsaid.
+ */
+int	 nl_link_all(struct nl_link *l, int max,
+	    int (*keep)(const struct nl_link *, void *), void *arg);
 
 #endif

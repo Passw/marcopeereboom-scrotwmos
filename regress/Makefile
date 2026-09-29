@@ -183,7 +183,7 @@ $(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c
 # The trunk's book against a socketpair trunk end, trapping on undefined
 # behavior as the switch core's test does.
 $(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c ../lib/libsession/net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
 
 # The sync channel's records and the relay's rules, as the monitor
 # and the compositor take them.
@@ -1110,7 +1110,7 @@ check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vne
 	@echo ""
 	@echo "=== Running net nat tests as root (the live rule) ==="
 	@sudo -n $(B)/test_net_nat
-	@sudo -n $(B)/test_net_uplink
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_uplink
 	@echo ""
 	@echo "=== Running net router rules as root (a client's source, rate and cap; the lease's rules) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_router

@@ -209,6 +209,25 @@ static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
 static int			monitor_uplink = -1;	/* net_uplink.h */
 static struct net_carrier_line	monitor_carrier;	/* its line */
+/*
+ * The uplink taken again: its pin and the watch's book; a take on
+ * the tick, not waited for -- its answer's end in the loop's poll, due by
+ * by_ms; the last CLOCK_BOOTTIME less
+ * CLOCK_MONOTONIC, for a resume; and when each uplink alert was last said,
+ * at most one a minute.
+ */
+static struct net_trunk_uplink	monitor_upl;
+static struct {
+	int		ch;		/* the answer's end; -1: none */
+	pid_t		pid;		/* the child; -1: reaped */
+	char		name[IFNAMSIZ];
+	uint64_t	by_ms;
+} monitor_take = { -1, -1, "", 0 };
+static int64_t			monitor_boot_gap = -1;
+#define MONITOR_UPL_ALERTS	4		/* 5/1 .. 5/4 */
+static uint64_t			monitor_upl_said[MONITOR_UPL_ALERTS];
+#define MONITOR_LINKS_MAX	64
+#define MONITOR_UPL_QUIET_MS	60000
 
 /*
  * dom0's clock (net_time.h): the rules' state, and swmdata's
@@ -225,6 +244,7 @@ static struct mon_async		monitor_alerts = { .fd = -1 };
 
 static void	monitor_trunk_kill(const char *why);
 static int	monitor_trunk_can_run(void);
+static void	monitor_upl_alert(uint32_t code);
 
 /*
  * The trunk's VMM is a file the operator's tree may be trusted with --
@@ -1078,7 +1098,7 @@ reap_sessions(void)
 {
 	pid_t		pid;
 	uint32_t	code;
-	int		status, i;
+	int		status, i, quiet;
 
 	for (;;) {
 		pid = waitpid(-1, &status, WNOHANG);
@@ -1090,6 +1110,11 @@ reap_sessions(void)
 		}
 		if (net_dhcp_reaped(&monitor_dhcp, pid, status))
 			continue;	/* its socket's hang-up stops it */
+		if (pid == monitor_take.pid) {
+			monitor_take.pid = -1;	/* its answer's end says */
+			continue;
+		}
+		quiet = monitor_trunk.quiet && pid == monitor_trunk.pid;
 		if ((code = net_trunk_reaped(&monitor_trunk, pid, status,
 		    (uint64_t)monitor_now_ms())) != 0) {
 			if (WIFSIGNALED(status))
@@ -1102,11 +1127,15 @@ reap_sessions(void)
 			 * said once, only a hostile or filtered end still --
 			 * and its restarts come to the longest wait.
 			 */
-			if (!monitor_trunk.cap_said || alert_rank(code) >= 2)
+			if (!(quiet && code == ALERT_NET_KILL) &&
+			    (!monitor_trunk.cap_said ||
+			    alert_rank(code) >= 2))
 				mon_async_raise(&monitor_alerts, code,
 				    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
 				    (uint64_t)monitor_now_ms());
-			monitor_trunk_capped();
+			/* A take's restart is no end, nor a wait. */
+			if (!quiet)
+				monitor_trunk_capped();
 			(void)session_cleanup(NET_TRUNK_NAME);
 			/* A fresh net VM holds nothing: no slot waits. */
 			monitor_held_free_all();
@@ -2426,7 +2455,8 @@ static void
 monitor_uplink_open(void)
 {
 	struct net_uplink_from	f;
-	char			why[256];
+	struct nl_link		l;
+	char			why[256], drv[NET_TRUNK_DRIVER];
 
 	if (privsep_uplink[0] == '\0')
 		return;
@@ -2459,55 +2489,251 @@ monitor_uplink_open(void)
 		monitor_trunk_off = 1;
 		return;
 	}
-	if ((monitor_uplink = net_uplink_open(privsep_uplink, why,
-	    sizeof(why))) == -1)
+	/*
+	 * The first take, by the index read with its MACs: the pin,
+	 * kept for a take again -- none for a NIC with no permanent MAC,
+	 * whose MAC is random at each probe.  Not there: said, and never
+	 * taken (hotplug off).
+	 */
+	if (nl_link_get(privsep_uplink, 0, &l) != 0) {
+		warnx("monitor: uplink %s is not there; not taken",
+		    privsep_uplink);
+		monitor_upl_alert(ALERT_NET_UPLINK_ABSENT);
+		return;
+	}
+	/* By the kernel's name: the configured one may be an altname. */
+	net_uplink_driver(l.name, drv, sizeof(drv));
+	net_trunk_pin_of(&l, drv, &monitor_upl.pin);
+	if (net_trunk_pin_none(&monitor_upl.pin))
+		warnx("monitor: uplink %s has no permanent MAC: it is not "
+		    "taken again once it goes", privsep_uplink);
+	if ((monitor_uplink = net_uplink_open(l.name, l.index,
+	    net_trunk_pin_none(&monitor_upl.pin) ? NULL : &monitor_upl.pin,
+	    why, sizeof(why))) == -1) {
 		warnx("monitor: no uplink: %s", why);
-	else
+		net_trunk_uplink_failed(&monitor_upl,
+		    (uint64_t)monitor_now_ms());
+	} else {
 		warnx("monitor: uplink %s, in a netns of its own",
 		    privsep_uplink);
+		net_trunk_uplink_taken(&monitor_upl,
+		    (uint64_t)monitor_now_ms());
+	}
 }
 
-/*
- * The uplink for the next trunk: the monitor's copy, while it is bound to
- * its link.  A link that went away unbound it for good (net_uplink_bound):
- * it is dropped, said, and the trunks run without one.  0 for none.
- */
+/* The uplink for the next trunk: the monitor's copy, 0 for none. */
 static int
 monitor_uplink_take(void)
 {
-	if (monitor_uplink != -1 && !net_uplink_bound(monitor_uplink)) {
-		warnx("monitor: uplink %s is gone; the trunk runs without one",
-		    privsep_uplink);
-		(void)close(monitor_uplink);
-		monitor_uplink = -1;
-	}
 	return (monitor_uplink > 0 ? monitor_uplink : 0);
+}
+
+/* An uplink alert, at most one of each a minute. */
+static void
+monitor_upl_alert(uint32_t code)
+{
+	uint64_t	now = (uint64_t)monitor_now_ms();
+	size_t		i = (code & 0xffff) - 1;
+
+	if (i < MONITOR_UPL_ALERTS) {
+		if (monitor_upl_said[i] != 0 &&
+		    now - monitor_upl_said[i] < MONITOR_UPL_QUIET_MS)
+			return;
+		monitor_upl_said[i] = now;
+	}
+	mon_async_raise(&monitor_alerts, code, ALERT_OBJ_NONE,
+	    MON_ASYNC_NAME_NONE, now);
+}
+
+/*
+ * The uplink's socket unbound: its NIC went away.  No restart
+ * (by design): the socket closed, and monitor_link sends the trunk
+ * LINK down, so its net VM keeps its lease and flows; the dead socket in
+ * its VMM is inert.  GONE is said only if no take follows within
+ * NET_TRUNK_GONE_GRACE_MS; a NIC with no pin never comes back, which
+ * ABSENT says now.
+ */
+static void
+monitor_uplink_gone(void)
+{
+	(void)close(monitor_uplink);
+	monitor_uplink = -1;
+	warnx("monitor: uplink %s is gone; the net VM keeps its lease, with "
+	    "no carrier", privsep_uplink);
+	if (net_trunk_pin_none(&monitor_upl.pin))
+		monitor_upl_alert(ALERT_NET_UPLINK_ABSENT);
+}
+
+/*
+ * A take's answer: its end readable (ready), or the tick past its
+ * due.  Past due, the child is killed and its end closed, never waited
+ * for -- a child stuck on a dying NIC may not die at once; the reap
+ * collects it.  The socket: the uplink, and the trunk restarted to get
+ * it, quietly -- the 'trunk:' line says why.
+ */
+static void
+monitor_uplink_took(int ready, uint64_t now)
+{
+	char	why[256];
+	int	fd;
+
+	if (monitor_take.ch == -1 || (!ready && now < monitor_take.by_ms))
+		return;
+	if (!ready) {
+		if (monitor_take.pid > 0)
+			(void)kill(monitor_take.pid, SIGKILL);
+		(void)close(monitor_take.ch);
+		monitor_take.ch = -1;
+		warnx("monitor: uplink %s back as %s, not taken: no answer in "
+		    "%d ms", privsep_uplink, monitor_take.name,
+		    NET_UPLINK_WAIT_MS);
+		net_trunk_uplink_failed(&monitor_upl, now);
+		return;
+	}
+	fd = net_uplink_open_end(monitor_take.ch, monitor_take.pid, why,
+	    sizeof(why));
+	monitor_take.ch = -1;
+	monitor_take.pid = -1;
+	if (fd == -1) {
+		warnx("monitor: uplink %s back as %s, not taken: %s",
+		    privsep_uplink, monitor_take.name, why);
+		net_trunk_uplink_failed(&monitor_upl, now);
+		return;
+	}
+	monitor_uplink = fd;
+	net_trunk_uplink_taken(&monitor_upl, now);
+	net_carrier_line_init(&monitor_carrier);
+	warnx("monitor: uplink %s taken again, as %s", privsep_uplink,
+	    monitor_take.name);
+	if (monitor_trunk.pid != -1 && !monitor_trunk.killed) {
+		monitor_trunk.quiet = 1;
+		monitor_trunk_kill("takes its uplink again");
+	}
+}
+
+/* A link the uplink's watch reads (net_nl's keep): the pin's, or the name. */
+static int
+monitor_upl_keep(const struct nl_link *l, void *arg)
+{
+	(void)arg;
+	return (net_trunk_pin_near(&monitor_upl.pin, l) ||
+	    strcmp(l->name, privsep_uplink) == 0);
+}
+
+/*
+ * The uplink's watch on the tick, before a trunk starts: gone,
+ * taken again by its pin under any name, or another NIC under its name
+ * refused -- the book decides (net_trunk_uplink_tick).  The links are
+ * read only when a take is due, at most once a second, and only those
+ * that may matter, each driver asked for alone; never while a take's
+ * child lives.
+ */
+static void
+monitor_uplink_tick(uint64_t now)
+{
+	static uint64_t	read_ms;
+	static int	over_said;
+	struct nl_link	links[MONITOR_LINKS_MAX];
+	char		drv[MONITOR_LINKS_MAX][NET_TRUNK_DRIVER], why[256];
+	const char	*dp[MONITOR_LINKS_MAX];
+	int		n = 0, i, w;
+
+	if (privsep_uplink[0] == '\0')
+		return;
+	if (net_trunk_uplink_gone_due(&monitor_upl, now))
+		monitor_upl_alert(ALERT_NET_UPLINK_GONE);
+	if (monitor_take.ch != -1 || monitor_take.pid != -1)
+		return;
+	if (net_trunk_uplink_due(&monitor_upl, now)) {
+		if (now - read_ms < 1000)
+			return;
+		read_ms = now;
+		if ((n = nl_link_all(links, MONITOR_LINKS_MAX,
+		    monitor_upl_keep, NULL)) < 0) {
+			if (!over_said)
+				warnx("monitor: uplink %s: the links could "
+				    "not be read", privsep_uplink);
+			over_said = 1;
+			n = 0;
+		}
+	}
+	for (i = 0; i < n; i++) {
+		net_uplink_driver(links[i].name, drv[i], sizeof(drv[i]));
+		dp[i] = drv[i];
+	}
+	switch (net_trunk_uplink_tick(&monitor_upl, monitor_uplink > 0 &&
+	    net_uplink_bound(monitor_uplink), links, dp, n, privsep_uplink,
+	    now, &w)) {
+	case NET_TRUNK_UPLINK_GONE:
+		monitor_uplink_gone();
+		break;
+	case NET_TRUNK_UPLINK_TAKE:
+		(void)strlcpy(monitor_take.name, links[w].name,
+		    sizeof(monitor_take.name));
+		monitor_take.ch = net_uplink_open_start(links[w].name,
+		    links[w].index, &monitor_upl.pin, &monitor_take.pid, why,
+		    sizeof(why));
+		monitor_take.by_ms = now + NET_UPLINK_WAIT_MS;
+		if (monitor_take.ch == -1) {
+			monitor_take.pid = -1;
+			warnx("monitor: uplink %s back as %s, not taken: %s",
+			    privsep_uplink, links[w].name, why);
+			net_trunk_uplink_failed(&monitor_upl, now);
+		}
+		break;
+	case NET_TRUNK_UPLINK_REFUSE:
+		/* Said once for each NIC by the book: no minute's limit. */
+		warnx("monitor: uplink %s: another NIC holds its name (%s, "
+		    "%02x:%02x:%02x:%02x:%02x:%02x); not taken",
+		    privsep_uplink, links[w].name, links[w].own[0],
+		    links[w].own[1], links[w].own[2], links[w].own[3],
+		    links[w].own[4], links[w].own[5]);
+		mon_async_raise(&monitor_alerts, ALERT_NET_UPLINK_REFUSED,
+		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
+		break;
+	default:
+		break;
+	}
+	if (net_trunk_uplink_capped(&monitor_upl))
+		monitor_upl_alert(ALERT_NET_UPLINK_NOTTAKEN);
 }
 
 /*
  * The uplink's carrier to the trunk, on the tick: the trunk the
  * monitor holds an uplink for got it at its start (monitor_uplink_take).
- * A link gone is down.  A line a change, at most one a minute
+ * No uplink (gone): down, sent until the trunk takes it.  A resume:
+ * down held NET_TRUNK_RESUME_HOLD_MS, then the reading -- apart, so
+ * the VMM applies both and the net VM's carrier moves: it asks for its
+ * lease again.  A line a change, at most one a minute
  * (net_carrier_line).
  */
 static void
 monitor_link(void)
 {
-	int	r;
+	static uint64_t	down_until;
+	struct timespec	b, m;
+	uint64_t	now = (uint64_t)monitor_now_ms();
+	int		r;
 
-	if (monitor_uplink <= 0)
-		return;
-	r = net_uplink_running(monitor_uplink);
-	if (net_carrier_line(&monitor_carrier, r,
-	    (uint64_t)monitor_now_ms())) {
-		if (monitor_carrier.state == -1)
-			warnx("monitor: uplink %s is gone; only a monitor "
-			    "restart takes it again", privsep_uplink);
-		else
-			warnx("monitor: uplink %s carrier %s (%u changes)",
-			    privsep_uplink, monitor_carrier.state == 1 ?
-			    "up" : "down", monitor_carrier.changes);
+	if (clock_gettime(CLOCK_BOOTTIME, &b) == 0 &&
+	    clock_gettime(CLOCK_MONOTONIC, &m) == 0 &&
+	    net_trunk_resumed(&monitor_boot_gap, net_trunk_boot_gap(&b, &m)) &&
+	    monitor_uplink > 0) {
+		warnx("monitor: a resume: the uplink's carrier sent again");
+		down_until = now + NET_TRUNK_RESUME_HOLD_MS;
 	}
+	if (monitor_uplink <= 0 || now < down_until) {
+		if (net_trunk_link(&monitor_trunk, 0) != 0)
+			monitor_trunk_kill("could not be sent its uplink's "
+			    "carrier");
+		return;
+	}
+	r = net_uplink_running(monitor_uplink);
+	if (net_carrier_line(&monitor_carrier, r, now))
+		warnx("monitor: uplink %s carrier %s (%u changes)",
+		    privsep_uplink, monitor_carrier.state == 1 ? "up" :
+		    monitor_carrier.state == 0 ? "down" : "unread",
+		    monitor_carrier.changes);
 	if (net_trunk_link(&monitor_trunk, r) != 0)
 		monitor_trunk_kill("could not be sent its uplink's carrier");
 }
@@ -2778,6 +3004,9 @@ monitor_trunk_tick(void)
 	if (net_trunk_overdue(&monitor_trunk, now))
 		monitor_trunk_kill("had no reply through the compositor "
 		    "within the relay's deadline");
+	/* The uplink before a start: none starts on a gone one. */
+	monitor_uplink_took(0, now);
+	monitor_uplink_tick(now);
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port : -1;
 		if (ports[i] >= 0)
@@ -2847,7 +3076,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
     int async_fd)
 {
 	struct sigaction	sa;
-	struct pollfd		pfd[7];
+	struct pollfd		pfd[8];
 	struct helper_cmd	cmd;
 	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
@@ -3028,9 +3257,13 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[6].events = POLLIN |
 		    (net_trunk_chan_wants_write(&monitor_trunk) ? POLLOUT : 0);
 		pfd[6].revents = 0;
+		/* An uplink's take: the child's answer. */
+		pfd[7].fd = monitor_take.ch;
+		pfd[7].events = POLLIN;
+		pfd[7].revents = 0;
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
-		nfds = poll(pfd, 7, trunk_wait);
+		nfds = poll(pfd, 8, trunk_wait);
 		if (nfds < 0) {
 			if (errno == EINTR)
 				continue;
@@ -3066,6 +3299,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 */
 		if (pfd[5].fd >= 0 && (pfd[5].revents & (POLLHUP | POLLERR)))
 			monitor_trunk_kill("hung up its control end");
+
+		if (pfd[7].fd >= 0 && pfd[7].revents != 0)
+			monitor_uplink_took(1, (uint64_t)monitor_now_ms());
 
 		/* A lease from the DHCP engine, or its end. */
 		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {

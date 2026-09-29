@@ -31,6 +31,7 @@
 #define LOG_SESSION	"Log: the serial console, 'session <name>:' lines."
 #define LOG_SPAWN	"Log: the serial console, 'spawn_custom:' lines."
 #define LOG_NET		"Log: the serial console, 'trunk:' and 'net:' lines."
+#define LOG_UPLINK	"Log: the serial console, 'monitor: uplink' lines."
 
 /* In code order; doc/running.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -114,6 +115,22 @@ static const struct alert_words	table[] = {
 	    "The net VM keeps ending; its starts now wait the longest.",
 	    "Read the log: the network is down until it stays up.",
 	    LOG_NET },
+	{ ALERT_NET_UPLINK_GONE,
+	    "The uplink NIC went away; the clients have no network.",
+	    "Plug it back in: it is taken again, under any name.",
+	    LOG_UPLINK },
+	{ ALERT_NET_UPLINK_REFUSED,
+	    "Another NIC holds the uplink's name; it was not taken.",
+	    "Unplug it and plug the uplink in; or power off and on.",
+	    LOG_UPLINK },
+	{ ALERT_NET_UPLINK_ABSENT,
+	    "The uplink NIC is absent, or cannot be taken again: no network.",
+	    "Attach an uplink NIC, then power off and on.",
+	    LOG_UPLINK },
+	{ ALERT_NET_UPLINK_NOTTAKEN,
+	    "The uplink NIC is back but could not be taken.",
+	    "The log says why; fix that, and it is tried again.",
+	    LOG_UPLINK },
 	{ ALERT_SWMDATA_TWO,
 	    "Two disks are labelled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",

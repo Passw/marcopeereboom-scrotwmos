@@ -18,6 +18,7 @@
 
 #include "net_uplink.h"
 #include "net_nl.h"
+#include "net_trunk.h"
 #include "net_tap.h"
 #include "session.h"		/* session_tree_file_ok */
 #include "lib/libcompat/closefrom.h"
@@ -77,6 +78,18 @@ if_driver(int s, const char *name, char *drv, size_t len)
 	if (ioctl(s, SIOCETHTOOL, &ifr) == 0)
 		(void)snprintf(drv, len, "%.*s", (int)sizeof(di.driver),
 		    di.driver);
+}
+
+void
+net_uplink_driver(const char *ifname, char *drv, size_t len)
+{
+	int	s;
+
+	drv[0] = '\0';
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return;
+	if_driver(s, ifname, drv, len);
+	(void)close(s);
 }
 
 /* Whether any address, IPv4 or IPv6, sits on the named link. */
@@ -383,13 +396,15 @@ answer(int ch, const char *why, int fd)
  * past stdio; then the move, the link set up, the socket.
  */
 static void __attribute__((__noreturn__))
-uplink_child(const char *name, int ch, int nl)
+uplink_child(const char *name, int idx, const struct net_trunk_pin *pin,
+    int ch, int nl)
 {
 	struct ifinfomsg	 ifi;
 	struct ifreq		 ifr;
+	struct nl_link		 l;
 	struct nlbuf		*b;
-	char			 why[160];
-	int			 idx, ns, s = -1, fd, hc, hn;
+	char			 why[160], drv[NET_TRUNK_DRIVER];
+	int			 ns, s = -1, fd, hc, hn, v;
 
 	why[0] = '\0';
 	if ((hc = fcntl(ch, F_DUPFD_CLOEXEC, 10)) < 0 ||
@@ -400,8 +415,25 @@ uplink_child(const char *name, int ch, int nl)
 	closefrom(CHILD_FD_NL + 1);
 	ch = CHILD_FD_CH;
 	nl = CHILD_FD_NL;
-	if ((idx = (int)if_nametoindex(name)) == 0) {
-		(void)say(why, sizeof(why), "link %s does not exist", name);
+	/*
+	 * The link again, by index, the last read before the move: its
+	 * driver by the name it has, then the link read again, so the
+	 * driver and the MACs are one link's (net_trunk_move).
+	 */
+	if (nl_link_get(NULL, idx, &l) != 0) {
+		(void)say(why, sizeof(why), "link %s: index %d is gone", name,
+		    idx);
+		goto fail;
+	}
+	net_uplink_driver(l.name, drv, sizeof(drv));
+	if (nl_link_get(NULL, idx, &l) != 0) {
+		(void)say(why, sizeof(why), "link %s: index %d is gone", name,
+		    idx);
+		goto fail;
+	}
+	if ((v = net_trunk_move(&l, name, pin, drv)) != NET_TRUNK_MOVE_OK) {
+		(void)say(why, sizeof(why), "link %s, not moved: %s", name,
+		    net_trunk_move_why(v));
 		goto fail;
 	}
 	if (unshare(CLONE_NEWNET) != 0 ||
@@ -502,11 +534,16 @@ take_answer(int ch, char *why, size_t len)
 }
 
 int
-net_uplink_open(const char *ifname, char *why, size_t len)
+net_uplink_open_start(const char *ifname, int index,
+    const struct net_trunk_pin *pin, pid_t *pid, char *why, size_t len)
 {
-	pid_t	pid;
-	int	sv[2], nl, fd;
+	char	nm[IF_NAMESIZE];
+	int	sv[2], nl;
 
+	if (index <= 0 || if_indextoname((unsigned int)index, nm) == NULL ||
+	    strcmp(nm, ifname) != 0)
+		return (say(why, len, "link %s is not index %d", ifname,
+		    index));
 	if (net_uplink_check(ifname, why, len) != 0)
 		return (-1);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
@@ -517,21 +554,44 @@ net_uplink_open(const char *ifname, char *why, size_t len)
 		(void)close(sv[1]);
 		return (say(why, len, "netlink: %s", strerror(errno)));
 	}
-	if ((pid = fork()) == -1) {
+	if ((*pid = fork()) == -1) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
 		(void)close(nl);
 		return (say(why, len, "fork: %s", strerror(errno)));
 	}
-	if (pid == 0)
-		uplink_child(ifname, sv[1], nl);
+	if (*pid == 0)
+		uplink_child(ifname, index, pin, sv[1], nl);
 	(void)close(sv[1]);
 	(void)close(nl);
-	fd = take_answer(sv[0], why, len);
-	(void)close(sv[0]);
+	return (sv[0]);
+}
+
+int
+net_uplink_open_end(int ch, pid_t pid, char *why, size_t len)
+{
+	int	fd;
+
+	fd = take_answer(ch, why, len);
+	(void)close(ch);
 	/* It has answered, or will not: its end, then its reap. */
-	(void)kill(pid, SIGKILL);
-	while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
-		continue;
+	if (pid > 0) {
+		(void)kill(pid, SIGKILL);
+		while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+			continue;
+	}
 	return (fd);
+}
+
+int
+net_uplink_open(const char *ifname, int index,
+    const struct net_trunk_pin *pin, char *why, size_t len)
+{
+	pid_t	pid;
+	int	ch;
+
+	if ((ch = net_uplink_open_start(ifname, index, pin, &pid, why,
+	    len)) == -1)
+		return (-1);
+	return (net_uplink_open_end(ch, pid, why, len));
 }

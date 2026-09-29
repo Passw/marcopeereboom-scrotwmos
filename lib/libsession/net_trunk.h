@@ -27,7 +27,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
+#include "lib/libsession/net_nl.h"		/* struct nl_link */
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 
 struct mon_sync_rec;
@@ -83,6 +85,8 @@ struct net_trunk {
 	int		lived;		/* READY this start: it may reset */
 	int		link_sent;	/* the carrier this start was sent;
 					 * -1 none */
+	int		quiet;		/* a restart for a take: its
+					 * end no failure */
 };
 
 /* No trunk, an empty book, no wait. */
@@ -216,5 +220,117 @@ uint32_t	net_trunk_reaped(struct net_trunk *t, pid_t pid, int status,
  */
 int	net_trunk_config(struct session_config *cfg, const char *daemon,
 	    char *errbuf, size_t errlen);
+
+/*
+ * The uplink taken again by its pinned MAC, found by it under any name,
+ * no restart when it goes.
+ * The pin of a link: its permanent MAC and its driver;
+ * a veth, which has no permanent MAC, its own; any other link with no
+ * permanent MAC none -- its MAC is random at each probe, so it is never
+ * the same NIC again.  A pin of all zeros is none, and never matches.
+ */
+#define NET_TRUNK_DRIVER	32		/* ETHTOOL_GDRVINFO's, cut */
+struct net_trunk_pin {
+	uint8_t		mac[NL_LINK_MAC];
+	char		driver[NET_TRUNK_DRIVER];
+};
+void	net_trunk_pin_of(const struct nl_link *l, const char *driver,
+	    struct net_trunk_pin *p);
+int	net_trunk_pin_is(const struct net_trunk_pin *p,
+	    const struct nl_link *l, const char *driver);
+int	net_trunk_pin_none(const struct net_trunk_pin *p);
+/* Whether l may be the pin's (its MAC, own or permanent, is the pin's). */
+int	net_trunk_pin_near(const struct net_trunk_pin *p,
+	    const struct nl_link *l);
+
+/*
+ * Whether link l, read just before its move into the uplink's netns, may
+ * be moved as name: still name, down, no port of a master, Ethernet,
+ * and pin's (NULL: no pin) with driver.  OK, or the first reason not;
+ * net_trunk_move_why says each.
+ */
+#define NET_TRUNK_MOVE_OK	0
+#define NET_TRUNK_MOVE_RENAMED	1
+#define NET_TRUNK_MOVE_UP	2
+#define NET_TRUNK_MOVE_PORT	3
+#define NET_TRUNK_MOVE_NOTETHER	4
+#define NET_TRUNK_MOVE_PIN	5
+int	net_trunk_move(const struct nl_link *l, const char *name,
+	    const struct net_trunk_pin *pin, const char *driver);
+const char *net_trunk_move_why(int verdict);
+
+/*
+ * The monitor's book for the uplink, on its tick, pure.  held: a socket
+ * is bound to it.  A take that fails, or a link that goes within
+ * NET_TRUNK_STABLE_MS of its take, waits the next: 1 s doubling to 64 s;
+ * the wait resets once a take has been held NET_TRUNK_STABLE_MS.  Only a
+ * take that failed counts toward the cap's NOTTAKEN.  refused: the pin
+ * of the link last refused under the name, said once.  gone_ms: when it
+ * went, for GONE said only if no take follows within
+ * NET_TRUNK_GONE_GRACE_MS (a dock that re-enumerates at resume).
+ */
+struct net_trunk_uplink {
+	struct net_trunk_pin	pin;
+	int			held;
+	struct net_trunk_pin	refused;
+	int			refusing;	/* refused holds one */
+	int			refused_index;	/* its link, when no pin */
+	unsigned int		fails;
+	uint64_t		next_ms;
+	uint64_t		taken_ms;
+	uint64_t		gone_ms;	/* 0: not gone, or said */
+	int			at_cap;		/* a failed take: the longest */
+	int			capped;		/* NOTTAKEN said at the cap */
+};
+#define NET_TRUNK_UPLINK_NONE	0
+#define NET_TRUNK_UPLINK_GONE	1	/* held, unbound: drop it */
+#define NET_TRUNK_UPLINK_TAKE	2	/* the pin's link: take it */
+#define NET_TRUNK_UPLINK_REFUSE	3	/* another link under the name */
+#define NET_TRUNK_UPLINK_RETRY_MS	1000
+#define NET_TRUNK_UPLINK_BACKOFF_MS	64000
+#define NET_TRUNK_GONE_GRACE_MS		10000
+
+/*
+ * The tick's verdict.  bound: net_uplink_bound, when held.  links[0..n)
+ * the links now that may matter (net_trunk_pin_near, or under name),
+ * drivers[i] each one's; name the configured one.  *which the link to
+ * take or refuse, an index into links.
+ */
+int	net_trunk_uplink_tick(struct net_trunk_uplink *u, int bound,
+	    const struct nl_link *links, const char *const *drivers, int n,
+	    const char *name, uint64_t now, int *which);
+
+/* The take worked (held from now) or failed (the wait, toward the cap). */
+void	net_trunk_uplink_taken(struct net_trunk_uplink *u, uint64_t now);
+void	net_trunk_uplink_failed(struct net_trunk_uplink *u, uint64_t now);
+
+/* Whether a take is due to be looked for: not held, a pin, the wait over. */
+int	net_trunk_uplink_due(const struct net_trunk_uplink *u, uint64_t now);
+
+/*
+ * Whether the failed takes' wait has come to its longest and has not
+ * said so since a take was held: 1 once -- the monitor's NOTTAKEN.
+ */
+int	net_trunk_uplink_capped(struct net_trunk_uplink *u);
+
+/*
+ * Whether GONE is to be said now: gone NET_TRUNK_GONE_GRACE_MS ago and
+ * not taken since, with a pin -- a NIC with none never comes back, and
+ * ABSENT says so.  1 once a going.
+ */
+int	net_trunk_uplink_gone_due(struct net_trunk_uplink *u, uint64_t now);
+
+/*
+ * A host resume: net_trunk_boot_gap, CLOCK_BOOTTIME less
+ * CLOCK_MONOTONIC in ms, grown by more than NET_TRUNK_RESUME_MS since
+ * *last -- the box slept.  *last is -1 before the first call, which sets
+ * it and is 0.  1 or 0.  The monitor then holds the trunk's LINK down
+ * for NET_TRUNK_RESUME_HOLD_MS, so the VMM applies down and up apart.
+ */
+#define NET_TRUNK_RESUME_MS	1000
+#define NET_TRUNK_RESUME_HOLD_MS	3000
+int64_t	net_trunk_boot_gap(const struct timespec *boot,
+	    const struct timespec *mono);
+int	net_trunk_resumed(int64_t *last, int64_t gap);
 
 #endif

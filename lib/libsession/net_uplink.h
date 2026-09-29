@@ -96,21 +96,44 @@ int	net_uplink_bound(int fd);
  */
 int	net_uplink_running(int fd);
 
+/* The driver ethtool names for ifname (for the pin), or "" for none. */
+void	net_uplink_driver(const char *ifname, char *drv, size_t len);
+
+struct net_trunk_pin;
+
 /*
- * Check ifname (net_uplink_check), then make the uplink, in a child of
- * the caller, which must be root in dom0's netns: the child opens a
- * netlink socket, closes every other descriptor but its answer's, enters
- * a netns of its own and moves the link into it (RTM_NEWLINK,
- * IFLA_NET_NS_FD); there, with lo left down, it turns IPv6 off on the
- * link, turns GRO and LRO off and reads them back, sets MTU 1500, brings
- * it up, and opens socket(AF_PACKET, SOCK_RAW, 0): a filter, locked, that
- * passes only frames to this host, broadcast or multicast, untagged, and
- * no longer than NET_UPLINK_FRAME_MAX; PACKET_IGNORE_OUTGOING, so a frame
- * it sends is not copied back to it; then the bind to the link, every
- * protocol.  The socket comes back by SCM_RIGHTS,
- * close-on-exec.  The child is reaped within NET_UPLINK_WAIT_MS, or
- * killed and reaped.  The socket, or -1 with why.
+ * Take the link index, named ifname (by its index, read with its pin
+ * in one message; a name made again since is refused): check it
+ * (net_uplink_check), then make the uplink, in a child of the caller,
+ * which must be root in dom0's netns: the child opens a netlink socket,
+ * closes every other descriptor but its answer's, enters a netns of its
+ * own and moves the link into it (RTM_NEWLINK, IFLA_NET_NS_FD); there,
+ * with lo left down, it turns IPv6 off on the link, turns GRO and LRO
+ * off and reads them back, sets MTU 1500, brings it up, and opens
+ * socket(AF_PACKET, SOCK_RAW, 0): a filter, locked, that passes only
+ * frames to this host, broadcast or multicast, untagged, and no longer
+ * than NET_UPLINK_FRAME_MAX; PACKET_IGNORE_OUTGOING, so a frame it sends
+ * is not copied back to it; then the bind to the link, every protocol.
+ * The socket comes back by SCM_RIGHTS, close-on-exec.  The child is
+ * reaped within NET_UPLINK_WAIT_MS, or killed and reaped.  The child,
+ * just before the move, reads the link by index again and refuses
+ * unless it is still ifname, down, no port of a master, Ethernet, and
+ * pin's (net_trunk_pin_is; NULL: no pin, a test's) -- the window from
+ * that read to the move cannot close, and only root in dom0 acts in it.
+ * The socket, or -1 with why.
  */
-int	net_uplink_open(const char *ifname, char *why, size_t len);
+int	net_uplink_open(const char *ifname, int index,
+	    const struct net_trunk_pin *pin, char *why, size_t len);
+
+/*
+ * The same, not waited for (the monitor's tick): the child's answer
+ * end, *pid set, or -1 with why.  net_uplink_open_end reads the answer
+ * (the end readable, or at NET_UPLINK_WAIT_MS), then kills and reaps the
+ * child -- unless pid is -1, one already reaped: the socket, or -1.
+ */
+int	net_uplink_open_start(const char *ifname, int index,
+	    const struct net_trunk_pin *pin, pid_t *pid, char *why,
+	    size_t len);
+int	net_uplink_open_end(int ch, pid_t pid, char *why, size_t len);
 
 #endif

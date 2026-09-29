@@ -941,6 +941,328 @@ test_link(void)
 	(void)close(c);
 }
 
+/* A link for the pin's rows: name, own MAC's last byte, perm's (0: none). */
+static struct nl_link
+link_of(const char *name, int index, uint8_t own, uint8_t perm,
+    uint8_t perm0)
+{
+	struct nl_link	l;
+
+	memset(&l, 0, sizeof(l));
+	(void)snprintf(l.name, sizeof(l.name), "%s", name);
+	l.index = index;
+	l.type = 1;			/* ARPHRD_ETHER */
+	memcpy(l.own, "\x02\x00\x00\x00\x00", 5);
+	l.own[5] = own;
+	if (perm != 0) {
+		memcpy(l.perm, "\x00\x1b\x21\x00\x00", 5);
+		l.perm[0] = perm0;
+		l.perm[5] = perm;
+	}
+	return (l);
+}
+
+/*
+ * The uplink's pin: the permanent MAC; a veth's own; any other link
+ * with none, no pin; a zero pin never matches; the driver must too; a
+ * link near the pin by either MAC.
+ */
+static void
+test_pin(void)
+{
+	struct net_trunk_pin	p;
+	struct nl_link		a, b, c, d;
+
+	a = link_of("eth0", 2, 0xaa, 0xbb, 0x3c);
+	net_trunk_pin_of(&a, "r8152", &p);
+	CHECK(memcmp(p.mac, a.perm, 6) == 0 && strcmp(p.driver, "r8152") == 0,
+	    "pin: the permanent MAC, not the own one, with the driver");
+	b = link_of("eth0", 2, 0xaa, 0, 0);
+	net_trunk_pin_of(&b, "veth", &p);
+	CHECK(memcmp(p.mac, b.own, 6) == 0 && strcmp(p.driver, "veth") == 0,
+	    "pin: a veth with none: its own MAC");
+	net_trunk_pin_of(&b, "ax88179_178a", &p);
+	CHECK(net_trunk_pin_none(&p) && p.driver[0] == '\0' &&
+	    !net_trunk_pin_is(&p, &b, "ax88179_178a"),
+	    "pin: a NIC with no permanent MAC: none, and none matches");
+	memset(b.own, 0, sizeof(b.own));
+	net_trunk_pin_of(&b, "veth", &p);
+	CHECK(net_trunk_pin_none(&p), "pin: a veth with no MAC at all: none");
+	c = link_of("eth0", 2, 0xaa, 0xbb, 0x00);
+	net_trunk_pin_of(&c, "r8152", &p);
+	CHECK(!net_trunk_pin_none(&p) && p.mac[0] == 0x00 &&
+	    p.mac[1] == 0x1b && p.mac[5] == 0xbb,
+	    "pin: a permanent MAC that starts with 00 is one");
+	net_trunk_pin_of(&a, "r8152", &p);
+	d = link_of("eth3", 9, 0xbb, 0xcc, 0x3c);
+	CHECK(net_trunk_pin_is(&p, &a, "r8152") &&
+	    !net_trunk_pin_is(&p, &a, "cdc_ether") &&
+	    !net_trunk_pin_is(&p, &d, "r8152"),
+	    "pin: the same link matches; another driver or MAC does not");
+	/* A spoof: its own MAC set to the pin. */
+	memcpy(d.own, a.perm, 6);
+	CHECK(!net_trunk_pin_is(&p, &d, "r8152") && net_trunk_pin_near(&p, &d),
+	    "pin: a NIC whose own MAC is set to the pin: near, not it");
+	d = link_of("eth3", 9, 0xbb, 0xcc, 0x3c);
+	CHECK(net_trunk_pin_near(&p, &a) && !net_trunk_pin_near(&p, &d),
+	    "pin: near by the permanent MAC; another is not");
+	memset(&p, 0, sizeof(p));
+	CHECK(!net_trunk_pin_near(&p, &a), "pin: none is near nothing");
+}
+
+/*
+ * The child's last read before the move: still the name, down, no
+ * port, Ethernet, the pin's with its driver -- else the first reason, each
+ * said apart.
+ */
+static void
+test_move(void)
+{
+	static const struct {
+		const char	*what;
+		int		 want;
+	} why[] = {
+		{ "renamed", NET_TRUNK_MOVE_RENAMED },
+		{ "up", NET_TRUNK_MOVE_UP },
+		{ "a port", NET_TRUNK_MOVE_PORT },
+		{ "not Ethernet", NET_TRUNK_MOVE_NOTETHER },
+		{ "not the pin", NET_TRUNK_MOVE_PIN },
+		{ "another driver", NET_TRUNK_MOVE_PIN },
+	};
+	struct net_trunk_pin	p;
+	struct nl_link		l, m;
+	const char		*drv;
+	char			name[96];
+	size_t			i, j;
+	int			ok;
+
+	l = link_of("eth1", 4, 0xaa, 0xbb, 0x3c);
+	net_trunk_pin_of(&l, "r8152", &p);
+	CHECK(net_trunk_move(&l, "eth1", &p, "r8152") == NET_TRUNK_MOVE_OK &&
+	    net_trunk_move(&l, "eth1", NULL, "") == NET_TRUNK_MOVE_OK,
+	    "move: the pin's link, down, no port, Ethernet: moved; no pin "
+	    "too");
+	for (i = 0; i < sizeof(why) / sizeof(why[0]); i++) {
+		m = l;
+		drv = "r8152";
+		switch (i) {
+		case 0:	(void)snprintf(m.name, sizeof(m.name), "eth9"); break;
+		case 1:	m.flags = IFF_UP; break;
+		case 2:	m.master = 7; break;
+		case 3:	m.type = 65534; break;	/* ARPHRD_NONE */
+		case 4:	m.perm[5] ^= 1; break;
+		default: drv = "cdc_ether"; break;
+		}
+		(void)snprintf(name, sizeof(name), "move: %s: refused, and "
+		    "why", why[i].what);
+		CHECK(net_trunk_move(&m, "eth1", &p, drv) == why[i].want, name);
+	}
+	ok = 1;
+	for (i = NET_TRUNK_MOVE_OK; i <= NET_TRUNK_MOVE_PIN; i++)
+		for (j = i + 1; j <= NET_TRUNK_MOVE_PIN; j++)
+			ok &= strcmp(net_trunk_move_why((int)i),
+			    net_trunk_move_why((int)j)) != 0;
+	CHECK(ok && strstr(net_trunk_move_why(NET_TRUNK_MOVE_PIN), "pinned") !=
+	    NULL, "move: each reason said apart");
+}
+
+/*
+ * The uplink's watch on the tick: gone, and GONE said only past the
+ * grace; taken again by its pin under any name; another NIC under the
+ * name refused once, and again after a take; the takes' wait.
+ */
+static void
+test_uplink(void)
+{
+	struct net_trunk_uplink	u;
+	struct nl_link		l[3], z[2], pinned;
+	const char		*dv[3] = { "r8152", "r8152", "e1000e" };
+	uint64_t		t = T0, want = 1000;
+	int			w, i, ok;
+
+	/* Held, gone, GONE's grace. */
+	memset(&u, 0, sizeof(u));
+	pinned = link_of("eth0", 2, 0xaa, 0xbb, 0x3c);
+	net_trunk_pin_of(&pinned, "r8152", &u.pin);
+	net_trunk_uplink_taken(&u, t);
+	CHECK(net_trunk_uplink_tick(&u, 1, l, dv, 0, "eth0", t + 1000,
+	    &w) == NET_TRUNK_UPLINK_NONE && u.held &&
+	    !net_trunk_uplink_due(&u, t + 1000),
+	    "uplink: held and bound: nothing, no take due");
+	t += NET_TRUNK_STABLE_MS;
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 0, "eth0", t, &w) ==
+	    NET_TRUNK_UPLINK_GONE && !u.held && u.fails == 0 &&
+	    net_trunk_uplink_due(&u, t),
+	    "uplink: unbound: gone; held a minute: no failure, a take due");
+	CHECK(!net_trunk_uplink_gone_due(&u, t + NET_TRUNK_GONE_GRACE_MS - 1) &&
+	    net_trunk_uplink_gone_due(&u, t + NET_TRUNK_GONE_GRACE_MS) &&
+	    !net_trunk_uplink_gone_due(&u, t + 2 * NET_TRUNK_GONE_GRACE_MS),
+	    "uplink: GONE said only past its grace, once");
+	net_trunk_uplink_taken(&u, t);
+	(void)net_trunk_uplink_tick(&u, 0, l, dv, 0, "eth0",
+	    t + NET_TRUNK_STABLE_MS, &w);
+	net_trunk_uplink_taken(&u, t + NET_TRUNK_STABLE_MS + 1000);
+	CHECK(!net_trunk_uplink_gone_due(&u, t + NET_TRUNK_STABLE_MS +
+	    NET_TRUNK_GONE_GRACE_MS),
+	    "uplink: taken within the grace: GONE never said");
+
+	/* Found by the pin, under any name; refused under the name. */
+	memset(&u, 0, sizeof(u));
+	net_trunk_pin_of(&pinned, "r8152", &u.pin);
+	l[0] = link_of("eth1", 7, 0x01, 0x99, 0x3c);	/* another NIC */
+	l[1] = link_of("eth2", 8, 0xaa, 0xbb, 0x3c);	/* the pin's, renamed */
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 2, "eth0", t, &w) ==
+	    NET_TRUNK_UPLINK_TAKE && w == 1,
+	    "uplink: the pin's NIC under another name: taken");
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t, &w) ==
+	    NET_TRUNK_UPLINK_NONE && w == -1,
+	    "uplink: no NIC of the pin, none under the name: nothing");
+	l[0] = link_of("eth0", 7, 0x01, 0x99, 0x3c);
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t, &w) ==
+	    NET_TRUNK_UPLINK_REFUSE && w == 0 &&
+	    net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t + 90000, &w) ==
+	    NET_TRUNK_UPLINK_NONE,
+	    "uplink: another NIC under the name: refused once, then quiet");
+	l[2] = link_of("eth0", 11, 0x02, 0x98, 0x3c);
+	CHECK(net_trunk_uplink_tick(&u, 0, &l[2], &dv[2], 1, "eth0", t,
+	    &w) == NET_TRUNK_UPLINK_REFUSE,
+	    "uplink: a third NIC under the name: refused, said again");
+	net_trunk_uplink_taken(&u, t);
+	(void)net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0",
+	    t + NET_TRUNK_STABLE_MS, &w);
+	CHECK(net_trunk_uplink_tick(&u, 0, &l[2], &dv[2], 1, "eth0",
+	    t + NET_TRUNK_STABLE_MS, &w) == NET_TRUNK_UPLINK_REFUSE,
+	    "uplink: after a take, the same foreign NIC refused again");
+	l[0] = link_of("eth0", 11, 0xaa, 0xbb, 0x3c);
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0",
+	    t + NET_TRUNK_STABLE_MS, &w) == NET_TRUNK_UPLINK_TAKE && w == 0,
+	    "uplink: the pin's NIC back under the name: taken");
+
+	/* Two NICs with no pin under the name, one then another: each said. */
+	z[0] = link_of("eth0", 21, 0x05, 0, 0);
+	z[1] = link_of("eth0", 22, 0x06, 0, 0);
+	CHECK(net_trunk_uplink_tick(&u, 0, z, dv, 1, "eth0", t + 200000, &w) ==
+	    NET_TRUNK_UPLINK_REFUSE &&
+	    net_trunk_uplink_tick(&u, 0, z, dv, 1, "eth0", t + 200000, &w) ==
+	    NET_TRUNK_UPLINK_NONE &&
+	    net_trunk_uplink_tick(&u, 0, &z[1], dv, 1, "eth0", t + 200000,
+	    &w) == NET_TRUNK_UPLINK_REFUSE,
+	    "uplink: NICs with no pin under the name: each refused, once");
+
+	/* The takes' wait: exact, its edge, the cap, the reset. */
+	memset(&u, 0, sizeof(u));
+	net_trunk_pin_of(&pinned, "r8152", &u.pin);
+	CHECK(!net_trunk_uplink_capped(&u), "uplink: no wait yet: nothing "
+	    "said");
+	net_trunk_uplink_failed(&u, t);
+	CHECK(!net_trunk_uplink_capped(&u), "uplink: one failure, a 1 s "
+	    "wait: not the longest, nothing said");
+	memset(&u, 0, sizeof(u));
+	net_trunk_pin_of(&pinned, "r8152", &u.pin);
+	ok = 1;
+	for (i = 1; i <= 8; i++) {
+		net_trunk_uplink_failed(&u, t);
+		ok &= u.next_ms - t == want;
+		if (want < NET_TRUNK_UPLINK_BACKOFF_MS)
+			want *= 2;
+	}
+	for (i = 0; i < 70; i++)
+		net_trunk_uplink_failed(&u, t);
+	CHECK(ok && u.next_ms - t == NET_TRUNK_UPLINK_BACKOFF_MS,
+	    "uplink: the wait 1, 2, 4 .. 64 s, and 64 s after 70");
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", u.next_ms - 1,
+	    &w) == NET_TRUNK_UPLINK_NONE &&
+	    net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", u.next_ms, &w) ==
+	    NET_TRUNK_UPLINK_TAKE, "uplink: nothing before the wait, a take "
+	    "at it");
+	CHECK(net_trunk_uplink_capped(&u) && !net_trunk_uplink_capped(&u),
+	    "uplink: at the longest wait: said once");
+	t = u.next_ms;
+	net_trunk_uplink_taken(&u, t);
+	(void)net_trunk_uplink_tick(&u, 1, l, dv, 1, "eth0", t + 1000, &w);
+	CHECK(u.fails != 0, "uplink: held, bound, not a minute yet: the "
+	    "failures kept");
+	(void)net_trunk_uplink_tick(&u, 1, l, dv, 1, "eth0",
+	    t + NET_TRUNK_STABLE_MS, &w);
+	net_trunk_uplink_failed(&u, t + NET_TRUNK_STABLE_MS);
+	CHECK(u.fails == 1 && u.next_ms == t + NET_TRUNK_STABLE_MS + 1000 &&
+	    !u.capped, "uplink: held a minute: the wait starts over");
+
+	/* A flapping NIC: waited out, but never NOTTAKEN -- it was taken. */
+	memset(&u, 0, sizeof(u));
+	net_trunk_pin_of(&pinned, "r8152", &u.pin);
+	for (i = 0; i < 12; i++) {
+		net_trunk_uplink_taken(&u, t);
+		(void)net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t + 5000,
+		    &w);
+		t = u.next_ms;
+	}
+	CHECK(u.fails >= 7 &&
+	    !net_trunk_uplink_capped(&u),
+	    "uplink: gone within a minute each time: waited out, no NOTTAKEN");
+
+	memset(&u, 0, sizeof(u));
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t, &w) ==
+	    NET_TRUNK_UPLINK_NONE && !net_trunk_uplink_due(&u, t),
+	    "uplink: no pin: never a take, never a refusal");
+	net_trunk_uplink_taken(&u, t);
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t + 1000, &w) ==
+	    NET_TRUNK_UPLINK_GONE &&
+	    !net_trunk_uplink_gone_due(&u, t + 1000 + NET_TRUNK_GONE_GRACE_MS),
+	    "uplink: no pin, gone: never GONE (ABSENT says it)");
+}
+
+/*
+ * A resume: CLOCK_BOOTTIME's lead on CLOCK_MONOTONIC, in ms, a
+ * nanosecond borrow too; grown past the bound, once.
+ */
+static void
+test_resumed(void)
+{
+	struct timespec	b, m;
+	int64_t		last = -1;
+
+	b.tv_sec = 105;
+	b.tv_nsec = 100000000;
+	m.tv_sec = 100;
+	m.tv_nsec = 900000000;
+	CHECK(net_trunk_boot_gap(&b, &m) == 4200 &&
+	    net_trunk_boot_gap(&m, &m) == 0,
+	    "resume: the gap in ms, a nanosecond borrow taken");
+	CHECK(!net_trunk_resumed(&last, 5000) && last == 5000,
+	    "resume: the first reading, a sleep before the monitor: none");
+	CHECK(!net_trunk_resumed(&last, 5000 + NET_TRUNK_RESUME_MS),
+	    "resume: grown by no more than the bound: none");
+	CHECK(net_trunk_resumed(&last, 5000 + 3 * NET_TRUNK_RESUME_MS) &&
+	    !net_trunk_resumed(&last, 5000 + 3 * NET_TRUNK_RESUME_MS),
+	    "resume: grown past it: one, once");
+}
+
+/*
+ * A take's restart: the monitor's kill of a trunk to hand it the new
+ * uplink is no failure -- no wait before the next, the failures kept.
+ */
+static void
+test_quiet(void)
+{
+	struct net_trunk	tr;
+	uint64_t		now = T0 + 5000;
+
+	net_trunk_init(&tr);
+	tr.fails = 3;
+	net_trunk_started(&tr, 100, -1, T0);
+	tr.quiet = 1;
+	net_trunk_killed(&tr);
+	CHECK(net_trunk_reaped(&tr, 100, SIGNALED(SIGKILL), now) ==
+	    ALERT_NET_KILL && tr.fails == 3 && tr.next_ms == now &&
+	    tr.quiet == 0, "quiet: a take's restart: no wait, no failure");
+	net_trunk_started(&tr, 101, -1, now);
+	net_trunk_killed(&tr);
+	(void)net_trunk_reaped(&tr, 101, SIGNALED(SIGKILL), now);
+	CHECK(tr.fails == 4 && tr.next_ms > now,
+	    "quiet: any other kill: a failure, and the wait");
+}
+
 /*
  * The book's guards, each on its own: no trunk, a killed one, no channel.
  */
@@ -1008,6 +1330,11 @@ main(void)
 	test_chan_full();
 	test_nobufs();
 	test_link();
+	test_pin();
+	test_move();
+	test_uplink();
+	test_resumed();
+	test_quiet();
 	test_guards();
 	fprintf(stderr, "%d/%d passed, %d skipped\n", tests - failures, tests,
 	    skips);

@@ -31,6 +31,7 @@
 
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_uplink.h"
 
 #include <sys/ioctl.h>
@@ -41,6 +42,7 @@
 
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <linux/ethtool.h>
 #include <linux/if_link.h>
 #include <linux/if_packet.h>
@@ -383,6 +385,14 @@ peer_socket(const char *name)
 	return (ps);
 }
 
+/* The first take as the monitor does it: by the name's index, no pin. */
+static int
+take_name(const char *name, char *why, size_t len)
+{
+	return (net_uplink_open(name, (int)if_nametoindex(name), NULL, why,
+	    len));
+}
+
 /*
  * In the uplink's netns (entered through its socket, SIOCGSKNS), in a
  * child: exactly lo, down, and upv0, up at MTU 1500 with IPv6 and GRO
@@ -453,7 +463,7 @@ test_open(void)
 	int			fd, ps, i, rc, on = 0;
 
 	why[0] = '\0';
-	CHECK(net_uplink_open("upu0", why, sizeof(why)) == -1 &&
+	CHECK(take_name("upu0", why, sizeof(why)) == -1 &&
 	    strstr(why, "is up") != NULL,
 	    "open: a refused link: -1, and why");
 	memset(&ev, 0, sizeof(ev));
@@ -466,7 +476,7 @@ test_open(void)
 	ev.data = 0;
 	CHECK(if_ioctl(SIOCETHTOOL, &ifr) == 0 && ev.data == 1,
 	    "open: GRO on before, for the maker to turn off");
-	fd = net_uplink_open("upv0", why, sizeof(why));
+	fd = take_name("upv0", why, sizeof(why));
 	if (fd == -1)
 		fprintf(stderr, "    open: %s\n", why);
 	CHECK(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC,
@@ -552,6 +562,155 @@ link_del(const char *name)
 	return (nl_talk(nl, &b, 1));
 }
 
+/* nl_link_all's keep for the take rows: upk0 alone. */
+static int
+keep_upk0(const struct nl_link *l, void *arg)
+{
+	(void)arg;
+	return (strcmp(l->name, "upk0") == 0);
+}
+
+/*
+ * A real NIC's permanent MAC, read as the pin reads it: on each
+ * host link ethtool gives a permanent MAC for, nl_link_get's is the same.
+ * Read-only, in the test's first netns.  No such link here: a skip.
+ */
+static void
+test_host_perm(void)
+{
+	struct if_nameindex	*ifs, *p;
+	struct {
+		struct ethtool_perm_addr	h;
+		uint8_t				mac[32];
+	}			 pa;
+	struct nl_link		 l;
+	struct ifreq		 ifr;
+	static const uint8_t	 zero[6];
+	int			 seen = 0, ok = 1;
+
+	if ((ifs = if_nameindex()) == NULL) {
+		SKIP("host: no link list: the permanent MAC row not run");
+		return;
+	}
+	for (p = ifs; p->if_index != 0; p++) {
+		memset(&pa, 0, sizeof(pa));
+		pa.h.cmd = ETHTOOL_GPERMADDR;
+		pa.h.size = sizeof(pa.mac);
+		net_ifr(&ifr, p->if_name);
+		ifr.ifr_data = (void *)&pa;
+		if (if_ioctl(SIOCETHTOOL, &ifr) != 0 || pa.h.size != 6 ||
+		    memcmp(pa.h.data, zero, 6) == 0)
+			continue;
+		seen++;
+		memset(&l, 0xa5, sizeof(l));
+		ok &= nl_link_get(p->if_name, 0, &l) == 0 &&
+		    memcmp(l.perm, pa.h.data, 6) == 0;
+	}
+	if_freenameindex(ifs);
+	if (seen == 0) {
+		SKIP("host: no NIC with a permanent MAC: the row not run");
+		return;
+	}
+	CHECK(ok, "host: a real NIC's permanent MAC, read as the pin reads "
+	    "it, is ethtool's");
+}
+
+/*
+ * The take by index: the link as rtnetlink says it (net_nl.h, the
+ * struct poisoned first); every link; a tun, not Ethernet; a take of the
+ * name at another link's index refused, the name left here; a pin that
+ * is not the link's refused in the child, before the move; the take not
+ * waited for, its end through poll.
+ */
+static void
+test_take(void)
+{
+	struct net_trunk_pin	pin;
+	struct nl_link		l, all[64];
+	struct pollfd		pfd;
+	char			why[160];
+	pid_t			pid;
+	int			n, i, found, ch, fd, tun;
+
+	if (link_add("upk0", "veth", "upk1") != 0 ||
+	    if_mac("upk0", mac_up) != 0) {
+		CHECK(0, "take: a veth to take");
+		return;
+	}
+	memset(&l, 0xa5, sizeof(l));
+	CHECK(nl_link_get("upk0", 0, &l) == 0 &&
+	    l.index == (int)if_nametoindex("upk0") &&
+	    strcmp(l.name, "upk0") == 0 && l.type == ARPHRD_ETHER &&
+	    memcmp(l.own, mac_up, 6) == 0 && l.perm[0] == 0 &&
+	    l.perm[5] == 0 && l.master == 0 && (l.flags & IFF_UP) == 0,
+	    "take: a veth read: its index, name, Ethernet, its MAC, none "
+	    "permanent");
+	memset(&l, 0xa5, sizeof(l));
+	CHECK(nl_link_get(NULL, (int)if_nametoindex("upk1"), &l) == 0 &&
+	    strcmp(l.name, "upk1") == 0 && nl_link_get("upnone", 0, &l) == -1,
+	    "take: read by index; a name with no link: -1");
+	n = nl_link_all(all, 64, NULL, NULL);
+	for (i = 0, found = 0; i < n; i++)
+		found += all[i].index == (int)if_nametoindex("upk0") &&
+		    memcmp(all[i].own, mac_up, 6) == 0;
+	CHECK(n >= 3 && found == 1, "take: every link, the veth among them");
+	CHECK(nl_link_all(all, 64, keep_upk0, NULL) == 1 &&
+	    strcmp(all[0].name, "upk0") == 0,
+	    "take: the links a keep takes, alone");
+	memset(&all[1], 0xa5, sizeof(all[1]));
+	l = all[1];
+	CHECK(nl_link_all(all, 1, NULL, NULL) == -1 &&
+	    memcmp(&all[1], &l, sizeof(l)) == 0,
+	    "take: more links than fit: -1, none dropped unsaid, none past");
+	CHECK(nl_link_all(all, 1, keep_upk0, NULL) == 1,
+	    "take: exactly as many kept as fit: all of them");
+	if (link_add("upbr0", "bridge", NULL) == 0 &&
+	    link_master("upk1", "upbr0") == 0) {
+		CHECK(nl_link_get("upk1", 0, &l) == 0 &&
+		    l.master == (int)if_nametoindex("upbr0"),
+		    "take: a port read: its master's index");
+		(void)link_del("upbr0");
+	} else
+		SKIP("take: no bridge here: the master row not run");
+	if ((tun = tun_add("upt0", IFF_TUN)) != -1) {
+		CHECK(nl_link_get("upt0", 0, &l) == 0 &&
+		    l.type != ARPHRD_ETHER && l.own[0] == 0 && l.own[5] == 0,
+		    "take: a tun: not Ethernet, no MAC");
+		(void)close(tun);
+	} else
+		SKIP("take: no tun here: the non-Ethernet row not run");
+
+	why[0] = '\0';
+	CHECK(net_uplink_open("upk0", (int)if_nametoindex("upk1"), NULL, why,
+	    sizeof(why)) == -1 && strstr(why, "index") != NULL &&
+	    if_nametoindex("upk0") != 0,
+	    "take: the name at another link's index: refused, left here");
+	(void)nl_link_get("upk0", 0, &l);
+	net_trunk_pin_of(&l, "veth", &pin);
+	pin.mac[5] ^= 1;
+	why[0] = '\0';
+	CHECK(net_uplink_open("upk0", l.index, &pin, why, sizeof(why)) ==
+	    -1 && strstr(why, "not the pinned NIC") != NULL &&
+	    if_nametoindex("upk0") != 0,
+	    "take: not the pinned NIC: refused in the child, left here");
+	pin.mac[5] ^= 1;
+	ch = net_uplink_open_start("upk0", l.index, &pin, &pid, why,
+	    sizeof(why));
+	pfd.fd = ch;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	fd = -1;
+	if (ch != -1) {
+		(void)poll(&pfd, 1, NET_UPLINK_WAIT_MS);
+		fd = net_uplink_open_end(ch, pid, why, sizeof(why));
+	}
+	CHECK(fd >= 0 && net_uplink_bound(fd) && if_nametoindex("upk0") == 0,
+	    "take: not waited for: its end through poll, the socket, the "
+	    "link gone from here");
+	if (fd >= 0)
+		(void)close(fd);
+}
+
 /*
  * An uplink whose link goes away (a NIC unplugged; here a veth, deleted
  * by its peer): bound while it is there, unbound for good after.
@@ -563,7 +722,7 @@ test_bound(void)
 	int	fd, i, bound = 1;
 
 	if (link_add("upw0", "veth", "upw1") != 0 ||
-	    (fd = net_uplink_open("upw0", why, sizeof(why))) == -1) {
+	    (fd = take_name("upw0", why, sizeof(why))) == -1) {
 		CHECK(0, "bound: an uplink to delete");
 		return;
 	}
@@ -598,7 +757,7 @@ test_running(void)
 	char	why[160];
 
 	if (link_add("upc0", "veth", "upc1") != 0 ||
-	    (fd = net_uplink_open("upc0", why, sizeof(why))) == -1) {
+	    (fd = take_name("upc0", why, sizeof(why))) == -1) {
 		CHECK(0, "running: an uplink to watch");
 		return;
 	}
@@ -741,6 +900,7 @@ main(void)
 
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	test_allowed();
+	test_host_perm();
 	if (own_ns() != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
 	    mount("sysfs", "/sys", "sysfs", 0, NULL) != 0 ||
@@ -759,6 +919,7 @@ main(void)
 		test_open();
 		test_bound();
 		test_running();
+		test_take();
 	}
 	fprintf(stderr, "--- %d/%d passed, %d skipped ---\n",
 	    tests - failures, tests, skips);
