@@ -163,12 +163,16 @@
 #include <sys/file.h>	/* flock */
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
+#include <linux/filter.h>
 #include <linux/fs.h>	/* BLKGETSIZE64 */
+#include <linux/seccomp.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -1137,7 +1141,7 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_force[] = "--force", w_passwords[] = "--passwords",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
 		w_upgrade[] = "upgrade", w_esp[] = "--esp",
-		w_downgrade[] = "--downgrade";
+		w_downgrade[] = "--downgrade", w_passwd[] = "passwd";
 
 /*
  * Run swmtool install --batch [--force] --passwords <pw> [--log dir/<tools>]
@@ -1538,6 +1542,128 @@ up_refused(struct up *u, const char *want, char *buf, size_t cap)
 	free(s0);
 	free(s1);
 	return (ok);
+}
+
+/* A password change of dir/<esp>, run by chpw_run. */
+struct chpw {
+	const char	*esp;
+	const char	*user;
+	const char	*old;
+	const char	*new;
+	time_t		 stamp;		/* 0: UP_STAMP */
+	long		 deny;		/* __NR_* failing EIO: a child's */
+	int		 wiped;		/* after: both passwords zeroed */
+};
+
+/*
+ * renameat(2)'s number as the libc calls it: renameat2 where the kernel
+ * has no renameat.
+ */
+#ifdef __NR_renameat
+#define RENAME_NR	__NR_renameat
+#else
+#define RENAME_NR	__NR_renameat2
+#endif
+
+/*
+ * From here on, system call nr on fd, its first argument, fails EIO in
+ * this process and its children: fsync of the ESP's directory, which
+ * provision_replace_at syncs only after its rename, or its rename.  The
+ * fd is the low word of args[0] (little-endian).  0, or -1.
+ */
+static int
+deny_on(long nr, int fd)
+{
+	struct sock_filter	f[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)nr, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+		    offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)fd, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog	prog = { sizeof(f) / sizeof(f[0]), f };
+
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
+		return (-1);
+	return (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog));
+}
+
+/* upgrade_passwd of p, on the ESP opened as a directory. */
+static int
+chpw_run(void *arg)
+{
+	struct chpw		*p = arg;
+	struct upgrade_passwd_in in;
+	char			 e[512], old[160], new[160];
+	int			 fd, rc;
+
+	at(p->esp, e, sizeof(e));
+	(void)snprintf(old, sizeof(old), "%s", p->old);
+	(void)snprintf(new, sizeof(new), "%s", p->new);
+	memset(&in, 0, sizeof(in));
+	in.user = p->user;
+	in.oldpass = old;
+	in.newpass = new;
+	in.stamp.tv_sec = p->stamp != 0 ? p->stamp : UP_STAMP;
+	if ((fd = open(e, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		err(1, "%s", e);
+	if (p->deny != 0 && deny_on(p->deny, fd) != 0)
+		err(1, "deny a call");
+	rc = upgrade_passwd(fd, &in);
+	(void)close(fd);
+	p->wiped = old[0] == '\0' && new[0] == '\0';
+	return (rc);
+}
+
+/*
+ * upgrade_passwd of p refused, saying want and no username; the ESP as it
+ * was, contents and times; both passwords wiped.
+ */
+static int
+chpw_refused(struct chpw *p, const char *want, char *buf, size_t cap)
+{
+	char	*s0, *s1;
+	size_t	 n0, n1;
+	int	 ok;
+
+	s0 = snap(p->esp, &n0);
+	ok = caught(chpw_run, p, buf, cap) != 0 && strstr(buf, want) != NULL &&
+	    strstr(buf, "marco") == NULL && p->wiped;
+	s1 = snap(p->esp, &n1);
+	if (!(ok = ok && n0 == n1 && memcmp(s0, s1, n0) == 0))
+		printf("\n    want '%s', got: %s", want, buf);
+	free(s0);
+	free(s1);
+	return (ok);
+}
+
+/*
+ * upgrade_passwd of p in a child, system call nr on the ESP's fd failing
+ * (deny_on): refused, saying want and no username; both passwords wiped.
+ * The ESP is the caller's to look at.
+ */
+static int
+chpw_denied(struct chpw *p, long nr, const char *want)
+{
+	char	buf[4096];
+	pid_t	pid;
+	int	st, ok;
+
+	(void)fflush(stdout);
+	if ((pid = fork()) == 0) {
+		p->deny = nr;
+		ok = caught(chpw_run, p, buf, sizeof(buf)) != 0 && p->wiped &&
+		    strstr(buf, want) != NULL && strstr(buf, "marco") == NULL;
+		if (!ok)
+			printf("\n    want '%s', got: %s", want, buf);
+		(void)fflush(stdout);
+		_exit(ok ? 0 : 1);
+	}
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0);
 }
 
 /*
@@ -2227,6 +2353,310 @@ mounted_under(const char *s)
 			found = 1;
 	(void)fclose(f);
 	return (found);
+}
+
+/* dir/<name> copied whole, times too, to dir/<name>.was, its path in was. */
+static void
+esp_keep(const char *name, char *was, size_t cap)
+{
+	char	e[512], cmd[1200];
+
+	at(name, e, sizeof(e));
+	(void)snprintf(was, cap, "%s.was", e);
+	(void)snprintf(cmd, sizeof(cmd), "cp -a '%s' '%s'", e, was);
+	if (system(cmd) != 0)
+		errx(1, "%s", cmd);
+}
+
+/* Does dir/<name> hold, bytes alone, what was holds, but skip (or NULL)? */
+static int
+esp_kept(const char *name, const char *was, const char *skip)
+{
+	char	e[512], cmd[1400];
+
+	at(name, e, sizeof(e));
+	(void)snprintf(cmd, sizeof(cmd), "diff -r -q %s%s '%s' '%s' "
+	    ">/dev/null", skip != NULL ? "-x " : "", skip != NULL ? skip : "",
+	    was, e);
+	return (system(cmd) == 0);
+}
+
+/*
+ * A password changed (upgrade_passwd) on an ESP the provisioner laid:
+ * marco's slot opens with the new one alone, to the same master;
+ * marcob's slot as it was; every other ESP file its bytes; the ESP one
+ * time; no name said.  Then each refusal leaves the ESP as it was.  A
+ * keys.wrap not written: before its rename the old password opens it,
+ * after it the new one does, each said; each way the ESP one time.
+ */
+static void
+passwd_legs(void)
+{
+	struct chpw	cw;
+	uint8_t		m0[KEYS_MASTER_LEN], m1[KEYS_MASTER_LEN], *keep;
+	struct timespec	t;
+	char		buf[4096], e[512], was[600], p[600];
+	size_t		klen;
+	pid_t		pid;
+	int		ok, hold, st;
+
+	TEST("passwd: the new password opens the world, the old no more");
+	if (esp_at("pw1", UP_VERSION, UP_DATE, 0, "") != 0)
+		errx(1, "esp_at pw1");
+	at("pw1", e, sizeof(e));
+	esp_keep("pw1", was, sizeof(was));
+	memset(&cw, 0, sizeof(cw));
+	cw.esp = "pw1";
+	cw.user = users[0];
+	cw.old = passes[0];
+	cw.new = "a-new-one-42";
+	memset(&t, 0, sizeof(t));
+	ok = unwrap(e, users[0], passes[0], m0) == 0 &&
+	    caught(chpw_run, &cw, buf, sizeof(buf)) == 0 && cw.wiped &&
+	    strstr(buf, "marco") == NULL &&
+	    unwrap(e, users[0], "a-new-one-42", m1) == 0 &&
+	    memcmp(m0, m1, sizeof(m0)) == 0 &&
+	    unwrap(e, users[0], passes[0], m1) != 0 &&
+	    unwrap(e, users[1], passes[1], m1) == 0 &&
+	    memcmp(m0, m1, sizeof(m0)) == 0 && !has_new("pw1") &&
+	    one_mtime(e, &t, 0) && t.tv_sec == UP_STAMP &&
+	    esp_kept("pw1", was, PROVISION_WRAP_NAME);
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("passwd refused: a wrong password now, no name said");
+	cw.old = "wrong-one";
+	cw.new = "another-one-7";
+	if (chpw_refused(&cw, "no world opens with that username and "
+	    "password", buf, sizeof(buf)))
+		PASS();
+	else
+		FAILM("taken");
+	TEST("passwd refused: an empty new password");
+	cw.old = "a-new-one-42";
+	cw.new = "";
+	if (chpw_refused(&cw, "the new password must be 1-", buf,
+	    sizeof(buf)))
+		PASS();
+	else
+		FAILM("taken");
+	TEST("passwd refused: a new password the stub cannot type");
+	cw.new = "caf\xc3\xa9-cafe";
+	if (chpw_refused(&cw, "the new password must be 1-", buf,
+	    sizeof(buf)))
+		PASS();
+	else
+		FAILM("taken");
+	TEST("passwd refused: another update holds the ESP");
+	cw.new = "another-one-7";
+	hold = esp_held("pw1");
+	ok = hold >= 0 && chpw_refused(&cw, "another update", buf,
+	    sizeof(buf));
+	if (hold >= 0)
+		(void)close(hold);
+	if (ok)
+		PASS();
+	else
+		FAILM("taken");
+	TEST("passwd refused: an ESP time not whole, even seconds");
+	cw.stamp = UP_STAMP + 1;
+	if (chpw_refused(&cw, "no time for the ESP", buf, sizeof(buf)))
+		PASS();
+	else
+		FAILM("taken");
+	cw.stamp = 0;
+
+	/*
+	 * The keys' pages cannot be pinned, in a child: RLIMIT_MEMLOCK 0,
+	 * and as root no capability past it.  Refused before keys.wrap is
+	 * read.
+	 */
+	TEST("passwd refused: a master that cannot be locked in memory");
+	(void)fflush(stdout);
+	if ((pid = fork()) == 0) {
+		struct rlimit	rl = { 0, 0 };
+
+		_exit(session_caps_drop_phase2(0) == 0 &&
+		    setrlimit(RLIMIT_MEMLOCK, &rl) == 0 &&
+		    chpw_refused(&cw, "mlock the world's master", buf,
+		    sizeof(buf)) ? 0 : 1);
+	}
+	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0)
+		PASS();
+	else
+		FAILM("taken, or refused for another reason");
+
+	TEST("passwd refused: no keys.wrap, then one that does not parse");
+	if (esp_at("pw4", UP_VERSION, UP_DATE, 0, "") != 0)
+		errx(1, "esp_at pw4");
+	cw.esp = "pw4";
+	cw.old = passes[0];
+	at("pw4/" PROVISION_WRAP_NAME, p, sizeof(p));
+	ok = (keep = slurp(p, &klen)) != NULL && unlink(p) == 0 &&
+	    chpw_refused(&cw, PROVISION_WRAP_NAME ": No such file", buf,
+	    sizeof(buf));
+	if (keep != NULL) {
+		memset(keep, 0, klen);
+		put(p, keep, klen, 0600);
+		free(keep);
+	}
+	ok = ok && chpw_refused(&cw, "passwd: " PROVISION_WRAP_NAME " does "
+	    "not parse", buf, sizeof(buf));
+	if (ok)
+		PASS();
+	else
+		FAILM("taken");
+
+	/*
+	 * A temp keys.wrap that cannot be removed, a directory so named:
+	 * nothing written, before the rename; the old password still
+	 * opens it, said; the ESP one time, written or not.
+	 */
+	TEST("passwd: keys.wrap not written: the old password opens it");
+	if (esp_at("pw2", UP_VERSION, UP_DATE, 0, "") != 0)
+		errx(1, "esp_at pw2");
+	at("pw2", e, sizeof(e));
+	at("pw2/" PROVISION_WRAP_NAME PROVISION_NEW_SUFFIX, p, sizeof(p));
+	if (mkdir(p, 0755) != 0)
+		err(1, "%s", p);
+	esp_keep("pw2", was, sizeof(was));
+	cw.esp = "pw2";
+	memset(&t, 0, sizeof(t));
+	ok = unwrap(e, users[0], passes[0], m0) == 0 &&
+	    caught(chpw_run, &cw, buf, sizeof(buf)) != 0 && cw.wiped &&
+	    strstr(buf, "remove a stale blob") != NULL &&
+	    strstr(buf, "keys.wrap is not written; the old password still "
+	    "opens it") != NULL && strstr(buf, "marco") == NULL &&
+	    unwrap(e, users[0], passes[0], m1) == 0 &&
+	    memcmp(m0, m1, sizeof(m0)) == 0 &&
+	    unwrap(e, users[0], "another-one-7", m1) != 0 &&
+	    esp_kept("pw2", was, NULL) && one_mtime(e, &t, 0) &&
+	    t.tv_sec == UP_STAMP;
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	/*
+	 * The ESP's directory not synced, in a child (a seccomp filter): a
+	 * failure past the rename.  The new password opens it, said; every
+	 * other file its bytes; the ESP one time.
+	 */
+	TEST("passwd: keys.wrap renamed, not synced: the new one may open");
+	if (esp_at("pw3", UP_VERSION, UP_DATE, 0, "") != 0)
+		errx(1, "esp_at pw3");
+	at("pw3", e, sizeof(e));
+	esp_keep("pw3", was, sizeof(was));
+	if (unwrap(e, users[0], passes[0], m0) != 0)
+		errx(1, "unwrap pw3");
+	cw.esp = "pw3";
+	memset(&t, 0, sizeof(t));
+	ok = chpw_denied(&cw, __NR_fsync, "keys.wrap may hold the new wrap: "
+	    "try the new password, then the password now") &&
+	    unwrap(e, users[0], "another-one-7", m1) == 0 &&
+	    memcmp(m0, m1, sizeof(m0)) == 0 &&
+	    unwrap(e, users[0], passes[0], m1) != 0 && !has_new("pw3") &&
+	    esp_kept("pw3", was, PROVISION_WRAP_NAME) &&
+	    one_mtime(e, &t, 0) && t.tv_sec == UP_STAMP;
+	if (ok)
+		PASS();
+	else
+		FAILM("not refused so, or not the new wrap");
+
+	/*
+	 * The rename itself fails, in a child: the temp file written, then
+	 * removed.  The old password opens keys.wrap, said; every file its
+	 * bytes, no temp left; the ESP one time.
+	 */
+	TEST("passwd: keys.wrap not renamed: the old password opens it");
+	if (esp_at("pw5", UP_VERSION, UP_DATE, 0, "") != 0)
+		errx(1, "esp_at pw5");
+	at("pw5", e, sizeof(e));
+	esp_keep("pw5", was, sizeof(was));
+	if (unwrap(e, users[0], passes[0], m0) != 0)
+		errx(1, "unwrap pw5");
+	cw.esp = "pw5";
+	memset(&t, 0, sizeof(t));
+	ok = chpw_denied(&cw, RENAME_NR, "keys.wrap is not written; the old "
+	    "password still opens it") &&
+	    unwrap(e, users[0], passes[0], m1) == 0 &&
+	    memcmp(m0, m1, sizeof(m0)) == 0 &&
+	    unwrap(e, users[0], "another-one-7", m1) != 0 &&
+	    !has_new("pw5") && esp_kept("pw5", was, NULL) &&
+	    one_mtime(e, &t, 0) && t.tv_sec == UP_STAMP;
+	explicit_bzero(m0, sizeof(m0));
+	explicit_bzero(m1, sizeof(m1));
+	if (ok)
+		PASS();
+	else
+		FAILM("not refused so, or a temp file left");
+}
+
+/*
+ * swmtool passwd on the install's ESP (espdev, mounted by the command at
+ * efi, read here at mnt): a second line of another username refused, and
+ * an empty new password before any advice on it; marco's slot under a new
+ * password, then back; marcob's untouched; the ESP unmounted after each.
+ */
+static void
+passwd_on_install(char *espdev, const char *efi, const char *mnt)
+{
+	char		pf[600], lines[160], *pv[8];
+	uint8_t		m[KEYS_MASTER_LEN];
+	int		ok, rc;
+
+	TEST("swmtool passwd on the install's ESP, and back");
+	at("pwch", pf, sizeof(pf));
+	pv[0] = swmtool;
+	pv[1] = w_passwd;
+	pv[2] = w_passwords;
+	pv[3] = pf;
+	pv[4] = w_esp;
+	pv[5] = espdev;
+	pv[6] = NULL;
+	(void)setenv("SWM_EFI", efi, 1);
+	/* Line 2 another username: refused, first. */
+	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
+	    users[0], passes[0], users[1]);
+	puts_to(pf, lines, 0600);
+	rc = run_log("lpw0", NULL, NULL, pv);
+	ok = rc != 0 && logged("lpw0", "line 2: not the same username");
+	/* An empty new password: refused before the advice to take it. */
+	(void)snprintf(lines, sizeof(lines), "%s %s\n%s \n", users[0],
+	    passes[0], users[0]);
+	puts_to(pf, lines, 0600);
+	rc = run_log("lpw1", NULL, NULL, pv);
+	ok = ok && rc != 0 && logged("lpw1", "the new password must be 1-") &&
+	    !logged_quiet("lpw1", "easy to guess");
+	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
+	    users[0], passes[0], users[0]);
+	puts_to(pf, lines, 0600);
+	rc = run_log("lpw", NULL, NULL, pv);
+	ok = ok && rc == 0 &&
+	    logged("lpw", "passwd: the new password opens") &&
+	    !mounted_under(dir) &&
+	    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0 &&
+	    unwrap(mnt, users[0], "a-new-one-42", m) == 0 &&
+	    unwrap(mnt, users[0], passes[0], m) != 0 &&
+	    unwrap(mnt, users[1], passes[1], m) == 0;
+	(void)umount(mnt);
+	(void)snprintf(lines, sizeof(lines), "%s a-new-one-42\n%s %s\n",
+	    users[0], users[0], passes[0]);
+	puts_to(pf, lines, 0600);
+	rc = run_log("lpw2", NULL, NULL, pv);
+	(void)unsetenv("SWM_EFI");
+	ok = ok && rc == 0 && mount(espdev, mnt, "vfat", MS_RDONLY, NULL) ==
+	    0 && unwrap(mnt, users[0], passes[0], m) == 0;
+	(void)umount(mnt);
+	explicit_bzero(m, sizeof(m));
+	explicit_bzero(lines, sizeof(lines));
+	if (ok)
+		PASS();
+	else
+		FAILM("not changed, not back, or not unmounted");
 }
 
 /* Is a loop device backed by a file whose path holds s? */
@@ -3917,6 +4347,8 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("taken");
+
+		passwd_legs();
 		u.pass[1] = passes[1];
 
 		TEST("upgrade refused: A and B of two worlds");
@@ -4498,6 +4930,29 @@ main(int argc, char **argv)
 				PASS();
 			else
 				FAILM("taken, or a temp file left");
+
+			/* A password changed: its words, then root, first. */
+			TEST("swmtool passwd: a usage, then root first");
+			uv[1] = w_passwd;
+			uv[2] = w_downgrade;
+			uv[3] = NULL;
+			ok = run_log("pwc0", NULL, NULL, uv) == 2 &&
+			    logged("pwc0", "usage: swmtool passwd");
+			uv[2] = w_esp;
+			uv[3] = (char *)"/dev/null";
+			uv[4] = w_passwords;
+			uv[5] = nopw;
+			uv[6] = NULL;
+			ok = ok && run_log("pwc1", NULL, NULL, uv) == 1 &&
+			    logged("pwc1", geteuid() != 0 ? "must run as root" :
+			    "--passwords");
+			if (geteuid() != 0)
+				ok = ok && !logged_quiet("pwc1", "--passwords");
+			uv[1] = w_upgrade;
+			if (ok)
+				PASS();
+			else
+				FAILM("taken, or root not first");
 		}
 	}
 
@@ -5171,6 +5626,8 @@ main(int argc, char **argv)
 				PASS();
 			else
 				FAILM("taken unasked, or not taken asked");
+
+			passwd_on_install(espdev, efi, mnt);
 
 			/* The hook, off a loop device: not honoured. */
 			TEST("swmtool upgrade off a loop device: no hook");

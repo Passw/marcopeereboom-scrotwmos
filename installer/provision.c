@@ -309,13 +309,17 @@ fail:
 
 int
 provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
-    size_t len)
+    size_t len, int *renamed)
 {
 	char	tmp[NAME_MAX + 1];
 	uint8_t	chunk[65536];
 	size_t	off, n;
 	ssize_t	r;
-	int	fd, renamed = 0;
+	int	fd, unasked;
+
+	if (renamed == NULL)
+		renamed = &unasked;
+	*renamed = 0;
 
 	if (snprintf(tmp, sizeof(tmp), "%s" PROVISION_NEW_SUFFIX, name) >=
 	    (int)sizeof(tmp)) {
@@ -340,7 +344,7 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 		warn("rename a blob");
 		goto fail;
 	}
-	renamed = 1;
+	*renamed = 1;
 	/* On vfat the file's fsync writes its renamed entry; then the dir. */
 	if (fsync(fd) != 0 || fsync(dirfd) != 0) {
 		warn("sync a blob");
@@ -371,7 +375,7 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 	return (0);
 fail:
 	(void)close(fd);
-	if (!renamed)
+	if (!*renamed)
 		(void)unlinkat(dirfd, tmp, 0);
 	return (-1);
 }
@@ -517,7 +521,7 @@ provision_stamp_tree(int dirfd, const struct timespec ts[2])
 			if ((buf = provision_read(dirfd, names[i], names[i], 0,
 			    KEYS_BOOT_BLOB_MAX, &len)) == NULL ||
 			    provision_replace_at(dirfd, names[i], buf,
-			    len) != 0)
+			    len, NULL) != 0)
 				rc = -1;
 			free(buf);
 		}

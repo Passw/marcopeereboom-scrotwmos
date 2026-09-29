@@ -221,6 +221,28 @@ int	upgrade_boot(int espfd, const struct upgrade_in *in);
 /* `swmtool upgrade ...': the boot update, run in rescue. */
 int	cmd_upgrade(int argc, char **argv);
 
+/*
+ * A world password changed (installer/upgrade.c), on the ESP open as
+ * espfd: the update's lock; user's slot of keys.wrap opened with oldpass
+ * and wrapped again under newpass (keys_rewrap: the master and every key
+ * under it unchanged, nothing re-encrypted, the slot's rounds kept); the
+ * new keys.wrap written as FAT allows atomically; then every ESP file one
+ * time again (stamp), written or not.  newpass must be one the stub can
+ * type (provision_pass_ok).  Both passwords are wiped at their last use.
+ * Refused, nothing is written; a write that fails says whether the old
+ * password still opens keys.wrap (before the rename) or the new one may
+ * (after it).  No message names the username.  0, or -1.
+ */
+struct upgrade_passwd_in {
+	const char	*user;
+	char		*oldpass;	/* wiped at its last use */
+	char		*newpass;	/* wiped at its last use */
+	struct timespec	 stamp;		/* provision_now's: whole, even */
+};
+int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
+/* `swmtool passwd ...': a world password changed, run in rescue. */
+int	cmd_passwd(int argc, char **argv);
+
 /* `swmtool fill root|home ...': an image's fill (installer/fill.c). */
 int	cmd_fill(int argc, char **argv);
 /*

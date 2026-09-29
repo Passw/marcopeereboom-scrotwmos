@@ -708,7 +708,8 @@ usage(void)
 	    "                         <home|nohome> <mnt>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool upgrade [--downgrade] [--passwords <file>]\n"
-	    "                       [--esp <dev>] <release>\n");
+	    "                       [--esp <dev>] <release>\n"
+	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n");
 }
 
 int
@@ -756,6 +757,8 @@ main(int argc, char **argv)
 		return (cmd_fill(argc - 1, argv + 1));
 	if (strcmp(argv[1], "upgrade") == 0)
 		return (cmd_upgrade(argc - 1, argv + 1));
+	if (strcmp(argv[1], "passwd") == 0)
+		return (cmd_passwd(argc - 1, argv + 1));
 
 	usage();
 	return (2);

@@ -169,7 +169,7 @@ blob_write(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	if ((env = provision_seal(master, kind, user, pt, ptlen, name,
 	    &envlen)) == NULL)
 		return (-1);
-	rc = provision_replace_at(espfd, name, env, envlen);
+	rc = provision_replace_at(espfd, name, env, envlen, NULL);
 	free(env);
 	return (rc);
 }
@@ -210,6 +210,32 @@ update_unlock(int espfd)
 }
 
 /*
+ * keys.wrap on espfd, read and parsed into kw, the bytes read wiped; one
+ * that does not parse said after who.  0, or -1 with kw wiped.
+ */
+static int
+wrap_open(int espfd, const char *who, struct keys_wrap *kw)
+{
+	uint8_t	*wrap;
+	size_t	 wlen;
+	int	 rc;
+
+	if ((wrap = provision_read(espfd, PROVISION_WRAP_NAME,
+	    PROVISION_WRAP_NAME, KEYS_WRAP_WIRE_LEN, KEYS_WRAP_WIRE_LEN,
+	    &wlen)) == NULL)
+		return (-1);
+	rc = keys_deserialize(kw, wrap, wlen);
+	explicit_bzero(wrap, wlen);
+	free(wrap);
+	if (rc != 0) {
+		warnx("%s: %s does not parse", who, PROVISION_WRAP_NAME);
+		explicit_bzero(kw, sizeof(*kw));
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * A's and B's credentials open keys.wrap on espfd to one world's master,
  * into k->master[UPGRADE_A]: each password wiped at its last use, B's copy
  * of the master at once.  One username is one slot, and two masters are
@@ -220,8 +246,6 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
     char *const pass[UPGRADE_SLOTS], struct upgrade_keys *k)
 {
 	struct keys_wrap	 kw;
-	uint8_t			*wrap;
-	size_t			 wlen;
 	int			 s, rc;
 
 	/* One username is one slot: A and B would be one pair of blobs. */
@@ -229,17 +253,8 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 		warnx("upgrade: A and B are one username: two slots are two");
 		return (-1);
 	}
-	if ((wrap = provision_read(espfd, PROVISION_WRAP_NAME,
-	    PROVISION_WRAP_NAME, KEYS_WRAP_WIRE_LEN, KEYS_WRAP_WIRE_LEN,
-	    &wlen)) == NULL)
+	if (wrap_open(espfd, "upgrade", &kw) != 0)
 		return (-1);
-	rc = keys_deserialize(&kw, wrap, wlen);
-	free(wrap);
-	if (rc != 0) {
-		warnx("upgrade: %s does not parse", PROVISION_WRAP_NAME);
-		explicit_bzero(&kw, sizeof(kw));
-		return (-1);
-	}
 	rc = -1;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		int	slot = keys_unwrap(&kw, user[s], pass[s],
@@ -458,6 +473,22 @@ cred_free(char *c, size_t len)
 }
 
 /*
+ * Asked on the terminal under prompt, echo off (ask_secret), kept as
+ * cred_keep keeps it, its length in *lenp.  NULL, said.
+ */
+static char *
+ask_keep(const char *prompt, size_t *lenp)
+{
+	char	*s, *c;
+
+	if ((s = ask_secret(prompt)) == NULL)
+		return (NULL);
+	c = cred_keep(s, lenp);
+	free(s);
+	return (c);
+}
+
+/*
  * A's credential, then B's, from file (appliance_passfile: two lines,
  * "username password", A's then B's) or asked on the terminal, each
  * once, echo off.  Into user and pass, cred_keep's, their lengths in
@@ -503,17 +534,11 @@ creds(const char *file, char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s username",
 		    slot_name[s]);
-		if ((u = ask_secret(prompt)) == NULL)
+		if ((user[s] = ask_keep(prompt, &ulen[s])) == NULL)
 			return (-1);
-		user[s] = cred_keep(u, &ulen[s]);
-		free(u);
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s password",
 		    slot_name[s]);
-		if (user[s] == NULL || (p = ask_secret(prompt)) == NULL)
-			return (-1);
-		pass[s] = cred_keep(p, &plen[s]);
-		free(p);
-		if (pass[s] == NULL)
+		if ((pass[s] = ask_keep(prompt, &plen[s])) == NULL)
 			return (-1);
 	}
 	return (0);
@@ -735,5 +760,212 @@ out:
 		cred_free(pass[s], plen[s]);
 	}
 	free(img);
+	return (rc);
+}
+
+/* A new password the stub cannot type (provision_pass_ok): 1, said. */
+static int
+newpass_bad(const char *pass)
+{
+	if (provision_pass_ok(pass))
+		return (0);
+	warnx("passwd: the new password must be %d-%d printable ASCII chars",
+	    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+	return (1);
+}
+
+int
+upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
+{
+	struct keys_wrap	 kw;
+	struct prov_sig		 sig;
+	struct timespec		 ts[2];
+	uint8_t			*master = NULL;
+	uint8_t			 out[KEYS_WRAP_WIRE_LEN];
+	size_t			 olen;
+	int			 slot, renamed = 0, wrote = 0, rc = -1;
+
+	memset(&kw, 0, sizeof(kw));
+	if (newpass_bad(in->newpass) || stamp_bad(&in->stamp) ||
+	    update_lock(espfd) != 0 || provision_hold(&sig) != 0)
+		goto early;
+	if ((master = provision_pages(KEYS_MASTER_LEN, "the world's master"))
+	    == NULL || wrap_open(espfd, "passwd", &kw) != 0)
+		goto out;
+	slot = keys_unwrap(&kw, in->user, in->oldpass, master);
+	explicit_bzero(in->oldpass, strlen(in->oldpass));
+	if (slot < 0) {
+		warnx("passwd: no world opens with that username and "
+		    "password");
+		goto out;
+	}
+	/* The master kept, and every key under it: only the wrap is new. */
+	if (keys_rewrap(&kw, (unsigned int)slot, master, in->user,
+	    in->newpass, kw.slot[slot].rounds) != 0) {
+		warnx("passwd: the slot does not wrap again");
+		goto out;
+	}
+	explicit_bzero(in->newpass, strlen(in->newpass));
+	if ((olen = keys_serialize(&kw, out, sizeof(out))) == 0) {
+		warnx("passwd: %s does not serialize", PROVISION_WRAP_NAME);
+		goto out;
+	}
+	ts[0] = ts[1] = in->stamp;
+	wrote = 1;
+	if (provision_replace_at(espfd, PROVISION_WRAP_NAME, out, olen,
+	    &renamed) != 0) {
+		/* Past the rename the new wrap may be on the disk, or not. */
+		if (renamed)
+			warnx("passwd: %s may hold the new wrap: try the new "
+			    "password, then the password now",
+			    PROVISION_WRAP_NAME);
+		else
+			warnx("passwd: %s is not written; the old password "
+			    "still opens it", PROVISION_WRAP_NAME);
+		goto out;
+	}
+	rc = 0;
+out:
+	/* Every ESP file one time again, whether it was written or not. */
+	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
+		warnx("passwd: the ESP's times are not one");
+		rc = -1;
+	}
+	explicit_bzero(out, sizeof(out));
+	explicit_bzero(&kw, sizeof(kw));
+	provision_pages_free(master, KEYS_MASTER_LEN);
+	provision_release(&sig);
+early:
+	update_unlock(espfd);
+	explicit_bzero(in->oldpass, strlen(in->oldpass));
+	explicit_bzero(in->newpass, strlen(in->newpass));
+	return (rc);
+}
+
+static void
+passwd_usage(void)
+{
+	fprintf(stderr, "usage: swmtool passwd [--passwords <file>] "
+	    "[--esp <dev>]\n");
+}
+
+/*
+ * The username, its password now and its new one: from file (two lines,
+ * "username password", the one now then the new, one username), or asked
+ * on the terminal, the new one twice.  Into user, old and new,
+ * cred_keep's, their lengths in len[].  A new password the stub cannot
+ * type is refused here, before the ESP is mounted; one under
+ * INSTALL_PASSPHRASE_ADVISE is taken and said to be a bad idea.  No
+ * message names the username.  0, or -1.
+ */
+static int
+passwd_creds(const char *file, char **user, char **old, char **new,
+    size_t len[3])
+{
+	char	*buf, *cur, *u, *p, *u2, *again;
+	int	 same, got;
+
+	if (file != NULL) {
+		if ((buf = appliance_passfile(file)) == NULL)
+			return (-1);
+		cur = buf;
+		got = -1;
+		if (appliance_passline(&cur, &u, &p) <= 0 ||
+		    (*user = cred_keep(u, &len[0])) == NULL ||
+		    (*old = cred_keep(p, &len[1])) == NULL)
+			warnx("--passwords: line 1: not \"username password\"");
+		else if (appliance_passline(&cur, &u2, &p) <= 0 ||
+		    strcmp(u2, *user) != 0)
+			warnx("--passwords: line 2: not the same username and "
+			    "its new password");
+		else if ((*new = cred_keep(p, &len[2])) == NULL)
+			;
+		else if (appliance_passline(&cur, &u, &p) != 0)
+			warnx("--passwords: more than two lines");
+		else
+			got = 0;
+		appliance_passfile_free(buf);
+		if (got != 0)
+			return (-1);
+	} else {
+		if (!isatty(STDIN_FILENO)) {
+			warnx("no --passwords file, and no terminal to ask on");
+			return (-1);
+		}
+		/* No stdio buffer keeps what is typed: only ask_secret's. */
+		(void)setvbuf(stdin, NULL, _IONBF, 0);
+		if ((*user = ask_keep("Username", &len[0])) == NULL ||
+		    (*old = ask_keep("Password now", &len[1])) == NULL ||
+		    (*new = ask_keep("New password", &len[2])) == NULL ||
+		    (again = ask_secret("Again")) == NULL)
+			return (-1);
+		same = strcmp(again, *new) == 0;
+		explicit_bzero(again, strlen(again));
+		free(again);
+		if (!same) {
+			warnx("passwd: they differ; nothing done");
+			return (-1);
+		}
+	}
+	if (newpass_bad(*new))
+		return (-1);
+	if (len[2] < INSTALL_PASSPHRASE_ADVISE)
+		warnx("passwd: a password under %d characters is easy to "
+		    "guess from a stolen disk; taking it",
+		    INSTALL_PASSPHRASE_ADVISE);
+	return (0);
+}
+
+static int
+passwd_on(int espfd, void *arg)
+{
+	return (upgrade_passwd(espfd, arg));
+}
+
+int
+cmd_passwd(int argc, char **argv)
+{
+	struct upgrade_passwd_in in;
+	char			 dev[UPGRADE_DEV_MAX];
+	char			*user = NULL, *old = NULL, *new = NULL;
+	const char		*passfile = NULL, *esp = NULL, *efi;
+	size_t			 len[3] = { 0, 0, 0 };
+	int			 i, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
+			passfile = argv[++i];
+		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
+			esp = argv[++i];
+		else {
+			passwd_usage();
+			return (2);
+		}
+	}
+	/* Never dumpable: a credential is held from the first prompt. */
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	if (geteuid() != 0) {
+		warnx("passwd must run as root (it mounts the ESP)");
+		return (1);
+	}
+	if ((esp = esp_of(esp, dev)) == NULL)
+		goto out;
+	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	if (passwd_creds(passfile, &user, &old, &new, len) != 0)
+		goto out;
+	in.user = user;
+	in.oldpass = old;
+	in.newpass = new;
+	if (provision_now(&in.stamp) != 0 ||
+	    upgrade_mounted(esp, efi, passwd_on, &in) != 0)
+		goto out;
+	printf("passwd: the new password opens the world; the old one no "
+	    "longer does\n");
+	rc = 0;
+out:
+	cred_free(user, len[0]);
+	cred_free(old, len[1]);
+	cred_free(new, len[2]);
 	return (rc);
 }

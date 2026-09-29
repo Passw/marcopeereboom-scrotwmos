@@ -191,11 +191,13 @@ uint8_t	*provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
  * through a link; written, fsync'd, renamed over name, fsync'd again (on
  * vfat only that writes the renamed entry), the directory fsync'd; then
  * read back past the cache and compared.  A failure before the rename
- * leaves name as it was and no temp file.  0, or -1 said.
+ * leaves name as it was and no temp file; one after it, name may hold
+ * buf.  *renamed, unless NULL, says which: 1 renamed, 0 not.  0, or -1
+ * said.
  */
 #define PROVISION_NEW_SUFFIX	".new"
 int	provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
-	    size_t len);
+	    size_t len, int *renamed);
 /*
  * The whole of the regular file path under dirfd (AT_FDCWD: a path), at
  * least min and at most max bytes, never through a link, into a malloc'd
