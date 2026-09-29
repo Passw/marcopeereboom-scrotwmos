@@ -15,13 +15,20 @@
  */
 
 /*
- * bulk_serve -- a host past the net VM's uplink for test_vm_switch.sh
+ * bulk_serve -- a host past the net VM's uplink for test_vm_switch:
  * on ADDR:PORT, each connection is sent BYTES bytes of 'z' and
  * closed, until SECONDS have passed.  Full-size frames, through the NAT,
  * that a client counts.  Prints one line a connection: its peer and the
  * bytes sent.
  *
- * usage: bulk_serve ADDR PORT BYTES SECONDS
+ * With "hold" (4c-2's carrier leg): each connection's accept stamped,
+ * half its bytes sent and stamped, then held until SIGUSR1 (or SECONDS),
+ * the rest sent, and its close stamped -- CLOCK_MONOTONIC ms, the clock
+ * test_vm_switch stamps its link's down and up with -- so a row can say
+ * the flow spanned the outage.  The send timeout is then 60 s: a link
+ * down 3 s and TCP's backoff after it is no short count.
+ *
+ * usage: bulk_serve ADDR PORT BYTES SECONDS [hold]
  */
 
 #include <sys/socket.h>
@@ -31,12 +38,38 @@
 #include <netinet/in.h>
 
 #include <err.h>
+#include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+static long long
+mono_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* Up to n bytes of buf sent on c: the count sent. */
+static long
+send_n(int c, const char *buf, size_t max, long n)
+{
+	long	sent;
+	ssize_t	r;
+
+	for (sent = 0; sent < n; sent += r) {
+		r = n - sent < (long)max ? n - sent : (long)max;
+		if ((r = send(c, buf, (size_t)r, MSG_NOSIGNAL)) <= 0)
+			break;
+	}
+	return (sent);
+}
 
 int
 main(int argc, char *argv[])
@@ -46,13 +79,21 @@ main(int argc, char *argv[])
 	static char		buf[65536];
 	struct pollfd		pfd;
 	struct timeval		to = { 10, 0 };
+	struct timespec		left;
+	sigset_t		usr1;
 	long			total, sent;
 	time_t			end;
-	ssize_t			n;
-	int			s, c, one = 1;
+	int			s, c, one = 1, hold = 0;
 
-	if (argc != 5)
-		errx(2, "usage: bulk_serve ADDR PORT BYTES SECONDS");
+	if (argc == 6 && strcmp(argv[5], "hold") == 0) {
+		hold = 1;
+		to.tv_sec = 60;
+	} else if (argc != 5)
+		errx(2, "usage: bulk_serve ADDR PORT BYTES SECONDS [hold]");
+	/* Blocked before any connection, so no SIGUSR1 is lost. */
+	(void)sigemptyset(&usr1);
+	(void)sigaddset(&usr1, SIGUSR1);
+	(void)sigprocmask(SIG_BLOCK, &usr1, NULL);
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons((uint16_t)atoi(argv[2]));
@@ -79,15 +120,27 @@ main(int argc, char *argv[])
 			continue;
 		/* A client that stalls or resets is a short count, said. */
 		(void)setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof(to));
-		for (sent = 0; sent < total; sent += n) {
-			n = total - sent < (long)sizeof(buf) ?
-			    total - sent : (long)sizeof(buf);
-			if ((n = send(c, buf, (size_t)n, MSG_NOSIGNAL)) <= 0)
-				break;
+		if (!hold)
+			sent = send_n(c, buf, sizeof(buf), total);
+		else {
+			printf("bulk_serve: accepted %lld\n", mono_ms());
+			sent = send_n(c, buf, sizeof(buf), total / 2);
+			printf("bulk_serve: half %lld\n", mono_ms());
+			left.tv_sec = end - time(NULL);
+			left.tv_nsec = 0;
+			while (left.tv_sec > 0 &&
+			    sigtimedwait(&usr1, NULL, &left) == -1 &&
+			    errno == EINTR)
+				;
+			if (sent == total / 2)
+				sent += send_n(c, buf, sizeof(buf),
+				    total - total / 2);
 		}
 		printf("bulk_serve: %s sent %ld\n", inet_ntoa(peer.sin_addr),
 		    sent);
 		(void)close(c);
+		if (hold)
+			printf("bulk_serve: closed %lld\n", mono_ms());
 	}
 	return (0);
 }

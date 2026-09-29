@@ -305,12 +305,16 @@ $(B)/ntp_launch: ntp_launch.c $(LIBSESSION) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ ntp_launch.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-# A host past the net VM's uplink for test_vm_switch.sh: bytes to count.
+# A host past the net VM's uplink for test_vm_switch: bytes to count.
 $(B)/dns_serve: dns_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ dns_serve.c
 
 $(B)/bulk_serve: bulk_serve.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
+
+# The switch, live, end to end (5b-5d, 3a-3d, stage 4), as root.
+$(B)/test_vm_switch: test_vm_switch.c e2e.c e2e.h tally.c tally.h vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vm_switch.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_shm_alloc: test_shm_alloc.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_shm_alloc.c $(COMPAT)
@@ -975,9 +979,16 @@ check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/netpro
 # that is missing.
 # The rootfs the VM's volume is made from: the one check-container uses.
 ROOTFS ?= $(HOME)/scrotwmos-root
+# The switch suite alone: the net VM's end-to-end run.
+check-vm-switch: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/dhcp_serve $(B)/dns_serve \
+    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch
+	@echo "=== Running VM switch port tests ==="
+	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl
+
 check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve \
-    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test
+    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch
 	@echo "=== Running volume tool tests ==="
 	@sh test_mkvolume.sh
 	@echo ""
@@ -997,7 +1008,8 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_switch.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="
 	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
@@ -1203,11 +1215,11 @@ clean:
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
-		$(B)/keys_open_disk $(B)/handoff_scan \
+		$(B)/keys_open_disk $(B)/handoff_scan $(B)/test_vm_switch \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
 		$(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
 		$(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-vm-switch check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean

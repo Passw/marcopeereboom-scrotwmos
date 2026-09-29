@@ -15,7 +15,7 @@
  */
 
 /*
- * dns_serve -- the LAN's resolver for test_vm_switch.sh: on ADDR:53
+ * dns_serve -- the LAN's resolver for test_vm_switch: on ADDR:53
  * (UDP), every A query is answered with ANSWER, any other type with no
  * record, until SECONDS have passed.  A test fixture, not a resolver: it
  * reads the question's name only to find where it ends.  Prints one line
