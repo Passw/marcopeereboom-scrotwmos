@@ -88,6 +88,7 @@
  *     (contents and modify times), both passwords wiped, no username said:
  *     a release not the release key's, for another architecture or
  *     handoff, older by version or by date; a time not whole even seconds;
+ *     another update holding the ESP's lock;
  *     A and B one username; a wrong password for A, for B; A and B of two
  *     worlds; A's boot image not the release key's; no keys.wrap, one that
  *     does not parse; A's boot blob or B's config gone; a torn A; B going
@@ -159,6 +160,7 @@
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 
+#include <sys/file.h>	/* flock */
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -1536,6 +1538,26 @@ up_refused(struct up *u, const char *want, char *buf, size_t cap)
 	free(s0);
 	free(s1);
 	return (ok);
+}
+
+/*
+ * dir/<esp> opened and locked as an update locks the ESP (flock, LOCK_EX):
+ * another update running.  Its fd, to close; -1.
+ */
+static int
+esp_held(const char *esp)
+{
+	char	e[512];
+	int	fd;
+
+	at(esp, e, sizeof(e));
+	if ((fd = open(e, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
 }
 
 /* What an A/B ESP holds, read the stub's way, before or after an update. */
@@ -3760,7 +3782,7 @@ main(int argc, char **argv)
 		size_t		 klen, k, nb0, nb1;
 		struct statx_timestamp bt0[UP_FILES], bt1[UP_FILES];
 		pid_t		 pid;
-		int		 st;
+		int		 st, held;
 
 		release_of("r6", 0, UP_VERSION + 1, UP_DATE, "");
 		release_of("r6bad", 1, UP_VERSION + 1, UP_DATE, "");
@@ -3860,6 +3882,16 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 		u.stamp = 0;
+		/* One update at a time: another's lock, nothing read. */
+		TEST("upgrade refused: another update holds the ESP");
+		held = esp_held("up2");
+		if (held >= 0 && up_refused(&u, "another update holds the ESP",
+		    buf, sizeof(buf)))
+			PASS();
+		else
+			FAILM("taken");
+		if (held >= 0)
+			(void)close(held);
 		TEST("upgrade refused: A and B one username");
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];

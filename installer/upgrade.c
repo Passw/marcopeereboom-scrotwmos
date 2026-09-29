@@ -46,12 +46,16 @@
  * a mount namespace of the command's own, at /efi (a rescue root carries
  * the mount point), vfat, nosuid, nodev, noexec, noatime, only for the
  * update.  upgrade_boot does the update on an ESP directory already open.
+ *
+ * One update at a time: each holds an exclusive flock on the ESP's
+ * directory from before its credentials are used to its end.
  */
 
 #include "installer/appliance.h"
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 
+#include <sys/file.h>		/* flock */
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -182,6 +186,30 @@ stamp_bad(const struct timespec *t)
 }
 
 /*
+ * One update at a time: an exclusive flock on the ESP's own directory,
+ * which every update mounts (in namespaces of their own, one superblock,
+ * one inode) and writes; held to its end (update_unlock).  Two at once
+ * would each read, change and write the same configs.  0, or -1 said:
+ * nothing done.
+ */
+static int
+update_lock(int espfd)
+{
+	if (flock(espfd, LOCK_EX | LOCK_NB) != 0) {
+		warn("upgrade: another update holds the ESP: refused");
+		return (-1);
+	}
+	return (0);
+}
+
+/* The lock update_lock took, let go; none taken, nothing. */
+static void
+update_unlock(int espfd)
+{
+	(void)flock(espfd, LOCK_UN);
+}
+
+/*
  * A's and B's credentials open keys.wrap on espfd to one world's master,
  * into k->master[UPGRADE_A]: each password wiped at its last use, B's copy
  * of the master at once.  One username is one slot, and two masters are
@@ -278,7 +306,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		warnx("upgrade: the release: %s", why);
 		goto early;
 	}
-	if (stamp_bad(&in->stamp) || provision_hold(&sig) != 0)
+	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
+	    provision_hold(&sig) != 0)
 		goto early;
 	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
 	    world_open(espfd, in->user, in->pass, k) != 0)
@@ -379,6 +408,7 @@ out:
 	provision_pages_free(k, sizeof(*k));
 	provision_release(&sig);
 early:
+	update_unlock(espfd);
 	for (s = 0; s < UPGRADE_SLOTS; s++)
 		explicit_bzero(in->pass[s], strlen(in->pass[s]));
 	return (rc);
