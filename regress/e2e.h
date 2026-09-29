@@ -1,0 +1,260 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef REGRESS_E2E_H
+#define REGRESS_E2E_H
+
+/*
+ * What an end-to-end suite in C needs that a shell had from its tools:
+ * a log read by regex, /proc read for a process's parent, ids, caps,
+ * argv and sockets, a unix socket's peer, children started dropped and
+ * in a netns, links and addresses over rtnetlink, and a supervisor that
+ * cleans up whatever way the suite ends.  Linux only; root for most.
+ */
+
+#include <sys/types.h>
+
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* CLOCK_MONOTONIC in milliseconds; the clock dhcp_serve stamps with. */
+long long	e2e_ms(void);
+/* Sleep ms, a signal's flag or not. */
+void		e2e_sleep(int);
+/* Set by the handlers e2e_signals installs; the waits return on it. */
+extern volatile sig_atomic_t	e2e_stop_flag;
+/* INT, TERM and HUP set e2e_stop_flag; PIPE is ignored. */
+void		e2e_signals(void);
+
+/*
+ * The log: a file another process appends to, read as complete lines
+ * only, a NUL in it made 0x01 so a regex runs past it.  An offset is a
+ * byte offset in the file, and "since" the first byte a count or a find
+ * reads.  Patterns are POSIX extended regexes, matched per line.
+ */
+struct e2e_log {
+	char		 path[1024];
+	char		*buf;
+	size_t		 len;		/* complete lines */
+	size_t		 cap;
+	size_t		 read;		/* bytes read from the file */
+	dev_t		 dev;		/* the file first read */
+	ino_t		 ino;
+};
+
+int	e2e_log_open(struct e2e_log *, const char *);
+void	e2e_log_close(struct e2e_log *);
+/*
+ * Read what was appended: 0.  A file that cannot be read on (replaced,
+ * cut short, past the cap, an error) aborts the run.
+ */
+int	e2e_log_poll(struct e2e_log *);
+size_t	e2e_log_end(struct e2e_log *);
+int	e2e_log_count(struct e2e_log *, const char *, size_t);
+/* The first match at or past since: its line's offset, or -1. */
+long	e2e_log_find(struct e2e_log *, const char *, size_t);
+/* The last match at or past since, into buf: 0, or -1 for none. */
+int	e2e_log_last(struct e2e_log *, const char *, size_t, char *,
+	    size_t);
+/* The line at offset, into buf. */
+void	e2e_log_line(struct e2e_log *, long, char *, size_t);
+/* Wait ms for a match at or past since: its offset, or -1. */
+long	e2e_log_wait(struct e2e_log *, const char *, size_t, int);
+/* The last n lines matching re past since, indented, on stdout. */
+void	e2e_log_show(struct e2e_log *, const char *, size_t, int);
+/* Whether one line matches re: 1, 0; a bad pattern aborts. */
+int	e2e_match(const char *, const char *);
+
+/*
+ * /proc.  A pid that is gone reads as -1 or empty; a read refused is -1
+ * with errno EACCES, which a caller counts a failure, never a skip.
+ */
+pid_t	e2e_ppid(pid_t);
+int	e2e_comm(pid_t, char *, size_t);
+int	e2e_exited(pid_t);
+/* Field 22 of stat: clock ticks from boot to its start; 0 if gone. */
+unsigned long long	e2e_start(pid_t);
+/* The argv element after the first one equal to word, into buf. */
+int	e2e_argafter(pid_t, const char *, char *, size_t);
+/* Whether an argv element is word, whole. */
+int	e2e_arghas(pid_t, const char *);
+/* Uid and Gid lines, real, effective, saved, fs: 0, or -1. */
+int	e2e_ids(pid_t, uid_t [4], gid_t [4]);
+/* All eight are id. */
+int	e2e_ids_are(pid_t, unsigned int);
+/* CapInh, CapPrm, CapEff, CapBnd, CapAmb: 0 when all five parsed. */
+int	e2e_caps(pid_t, uint64_t [5]);
+/* The socket inode behind fd, or 0. */
+unsigned long	e2e_fdino(pid_t, int);
+/* The socket inodes pid holds, a multiset, sorted: the count, or -1. */
+int	e2e_sockets(pid_t, unsigned long *, int);
+/*
+ * The pids holding socket inode ino, over every task's fd table,
+ * sorted, once each: the count, or -1 (EACCES, or more than max).  A
+ * process gone during the walk is not one.
+ */
+int	e2e_holders(unsigned long, pid_t *, int);
+/* Whether holders(ino) is exactly the n pids given, in any order. */
+int	e2e_held_by(unsigned long, const pid_t *, int);
+/* The pids whose effective uid is uid: the count, or -1. */
+int	e2e_uid_procs(uid_t, pid_t *, int);
+/* The children of pid: the count, or -1. */
+int	e2e_children(pid_t, pid_t *, int);
+/* Its descendants, parents first, each one's parent in the second. */
+int	e2e_descendants(pid_t, pid_t *, pid_t *, int);
+/* A unix socket's peer inode over NETLINK_SOCK_DIAG, or 0. */
+unsigned long	e2e_unix_peer(unsigned long);
+
+/*
+ * A pid this program did not fork is only a candidate: it is trusted
+ * when its parent, comm, uids (all four) and start (after the tick
+ * given) are those its role has, read again after a pidfd holds it.
+ * The pidfd, or -1.
+ */
+int	e2e_pid_trust(pid_t, pid_t, const char *, uid_t,
+	    unsigned long long);
+int	e2e_pidfd(pid_t);
+int	e2e_signal(int, int);
+/* Wait ms for the process behind a pidfd to end: 0 ended, -1. */
+int	e2e_pidfd_wait(int, int);
+
+/*
+ * The operator: SUDO_UID and SUDO_GID, and the home getpwuid gives the
+ * uid.  0, or -1 when there is none.
+ */
+struct e2e_op {
+	uid_t	uid;
+	gid_t	gid;
+	char	home[1024];
+	char	name[64];
+};
+int	e2e_operator(struct e2e_op *);
+
+/*
+ * The drop: groups cleared, then gid, then uid, all of real, effective
+ * and saved; the caps in keep (bits of CAP_*) kept permitted, effective
+ * and ambient, every other cleared, and CapEff read back as keep.  0, or
+ * -1.  PR_SET_PDEATHSIG is cleared by it: a caller sets it after.
+ */
+int	e2e_drop(uid_t, gid_t, uint64_t);
+
+/*
+ * A child: its netns entered (-1: this one), dropped (drop 0: stays
+ * root), PR_SET_PDEATHSIG last, its parent checked, its stdout and
+ * stderr to out (-1: /dev/null), every other fd closed, and exec'd with
+ * envp (NULL: an empty one).  The pid, the pidfd in *pfd, or -1 with
+ * errno the child's.
+ */
+struct e2e_child {
+	char *const	*argv;
+	char *const	*envp;
+	int		 netns;
+	int		 drop;
+	uid_t		 uid;
+	gid_t		 gid;
+	uint64_t	 keep;
+	int		 out;
+	int		 in;		/* -1: /dev/null */
+};
+pid_t	e2e_spawn(const struct e2e_child *, int *);
+/* TERM through the pidfd, ms, KILL, and the reap: its status. */
+int	e2e_stop(pid_t, int, int);
+
+/*
+ * Whether uid and gid can read pid's environ: 1 read, 0 EACCES, -1
+ * anything else (gone: ENOENT, ESRCH).
+ */
+int	e2e_uid_reads(pid_t, uid_t, gid_t);
+/*
+ * The control: a sleep exec'd under uid and gid, read by a second
+ * process of those ids: 1 read, 0 EACCES, -1 anything else.
+ */
+int	e2e_peer_reads(uid_t, gid_t);
+
+/* Netns: the one this thread started in, a new one, entering one. */
+int	e2e_ns_base(void);
+int	e2e_ns_new(void);
+int	e2e_ns_enter(int);
+
+/*
+ * Links, in the netns entered.  A veth: name here, its MAC mac (NULL:
+ * the kernel's), peer in the netns peer_ns, one RTM_NEWLINK.  An
+ * address host order.  0, or -1 with errno.
+ */
+int	e2e_veth(const char *, const uint8_t *, const char *, int);
+int	e2e_link_del(const char *);
+int	e2e_link_set(const char *, int);
+int	e2e_link_exists(const char *);
+int	e2e_addr_add(const char *, uint32_t, uint8_t);
+/* The address added and the link up. */
+int	e2e_addr_up(const char *, uint32_t, uint8_t);
+/* One rtnetlink message built by the caller, in the netns entered, acked. */
+struct nlbuf;
+int	e2e_rtnl(struct nlbuf *);
+/* A route to dst/mask via gw, host order, added (1) or deleted (0); a /32
+ * a host route. */
+int	e2e_route(uint32_t, uint32_t, uint32_t, int);
+/* tx checksum, TSO and GSO off, read back off. */
+int	e2e_offload_off(const char *);
+/* The neighbour entry of addr on name dropped: 0, or -1. */
+int	e2e_neigh_del(const char *, uint32_t);
+/* Whether addr's entry on name is REACHABLE with lladdr mac. */
+int	e2e_neigh_reachable(const char *, uint32_t, const uint8_t *);
+/* A UDP datagram to addr:port. */
+int	e2e_udp_send(uint32_t, uint16_t);
+/*
+ * A TCP connect to addr:port for ms: 'R' refused, 'T' timed out, 'C'
+ * connected, 'E' anything else (errno kept).
+ */
+int	e2e_connect(uint32_t, uint16_t, int);
+
+/*
+ * A witness on a link, in the netns entered: its fd; then the TCP SYNs
+ * it saw from src (0: any) to dst:dport (host order), drained: the
+ * count, or -1 (a frame dropped among them too).
+ */
+int	e2e_syn_open(const char *);
+int	e2e_syn_count(int, uint32_t, uint32_t, uint16_t);
+
+/* An address, host order, as dotted quad into buf. */
+const char	*e2e_ntoa(uint32_t, char *, size_t);
+
+/*
+ * The supervisor.  It holds the lock, sets itself the subreaper, and
+ * runs fn in a child, whose output it relays to its own and, out not
+ * NULL, to that file; whatever way the child ends -- or past its
+ * deadline, TERMed then KILLed -- every descendant left gets CONT and
+ * TERM, then KILL after grace_ms, any survivor said, and the state file
+ * the child appended (e2e_state) is swept and each of its lines judged.
+ * A state file there at the start is a run not swept: a refusal, and
+ * "how" says how to sweep it.  Its exit status: the child's, or 1 when
+ * anything was left.
+ */
+int	e2e_supervise(const char *, const char *, const char *, const char *,
+	    int (*)(void *), void *, int, int);
+/* A run's state swept alone, under the lock: 0 clean, 1 left. */
+int	e2e_sweep(const char *, const char *);
+/* A directory root's alone, 0700, made if need be: 0, or -1. */
+int	e2e_private_dir(const char *);
+/*
+ * One line of the state file: "link NAME", "cgroup PATH", "dir PATH",
+ * "uid N", "mounts DIR", "loops DIR".  Written before the thing it
+ * names is made.
+ */
+void	e2e_state(const char *, ...) __attribute__((format(printf, 1, 2)));
+
+#endif /* REGRESS_E2E_H */

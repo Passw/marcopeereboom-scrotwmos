@@ -39,6 +39,8 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libcompat/strl.h"
 
+#include "e2e.h"
+
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -109,130 +111,16 @@ static struct {
 	int		 nedge;
 } L;
 
-static long long
-mono_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
-
-static int
-enter(int ns)
-{
-	return (setns(ns, CLONE_NEWNET));
-}
-
-/* A new netns, left again at once: its descriptor, or -1. */
-static int
-ns_new(void)
-{
-	int	fd = -1;
-
-	if (unshare(CLONE_NEWNET) == 0)
-		fd = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
-	if (enter(L.base) != 0)
-		return (-1);
-	return (fd);
-}
-
-/* One rtnetlink message, in the netns entered, acked. */
-static int
-rtnl(struct nlbuf *b)
-{
-	int	fd, rv;
-
-	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) == -1)
-		return (-1);
-	rv = nl_talk(fd, b, 1);
-	(void)close(fd);
-	return (rv);
-}
-
-/* A veth, name here and peer in the netns peer_ns. */
-static int
-link_veth(const char *name, const char *peer, int peer_ns)
-{
-	struct nlbuf		b;
-	struct ifinfomsg	ifi;
-	size_t			li, data, pi;
-	void			*p;
-
-	memset(&b, 0, sizeof(b));
-	memset(&ifi, 0, sizeof(ifi));
-	ifi.ifi_family = AF_UNSPEC;
-	nl_msg(&b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
-	    NLM_F_EXCL, 1, &ifi, sizeof(ifi));
-	nl_attr_str(&b, IFLA_IFNAME, name);
-	li = nl_nest(&b, IFLA_LINKINFO);
-	nl_attr_str(&b, IFLA_INFO_KIND, "veth");
-	data = nl_nest(&b, IFLA_INFO_DATA);
-	pi = nl_nest(&b, VETH_INFO_PEER);
-	if ((p = nl_put(&b, sizeof(ifi))) != NULL)
-		memcpy(p, &ifi, sizeof(ifi));
-	nl_attr_str(&b, IFLA_IFNAME, peer);
-	nl_attr(&b, IFLA_NET_NS_FD, &peer_ns, sizeof(peer_ns));
-	nl_nest_end(&b, pi);
-	nl_nest_end(&b, data);
-	nl_nest_end(&b, li);
-	nl_msg_end(&b);
-	return (rtnl(&b));
-}
-
-/* The server's address on ds0, and ds0 up, in S. */
-static int
-server_link(void)
-{
-	struct nlbuf		b;
-	struct ifaddrmsg	ifa;
-	uint32_t		a;
-	int			s, rv;
-
-	memset(&b, 0, sizeof(b));
-	memset(&ifa, 0, sizeof(ifa));
-	ifa.ifa_family = AF_INET;
-	ifa.ifa_prefixlen = 24;
-	if ((ifa.ifa_index = if_nametoindex("ds0")) == 0)
-		return (-1);
-	(void)inet_pton(AF_INET, "10.9.0.1", &a);
-	nl_msg(&b, RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
-	    NLM_F_EXCL, 1, &ifa, sizeof(ifa));
-	nl_attr(&b, IFA_LOCAL, &a, sizeof(a));
-	nl_attr(&b, IFA_ADDRESS, &a, sizeof(a));
-	nl_msg_end(&b);
-	if (rtnl(&b) != 0)
-		return (-1);
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
-		return (-1);
-	rv = net_if_up(s, "ds0");
-	(void)close(s);
-	return (rv);
-}
-
 /* ds0 up (1) or down (0), from S; back in C after. */
 static int
 ds0(int up)
 {
-	struct ifreq	ifr;
-	int		s, rv = -1;
+	int	rv;
 
-	if (enter(L.ns_s) != 0)
+	if (e2e_ns_enter(L.ns_s) != 0)
 		return (-1);
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) != -1) {
-		memset(&ifr, 0, sizeof(ifr));
-		(void)strlcpy(ifr.ifr_name, "ds0", sizeof(ifr.ifr_name));
-		if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
-			if (up)
-				ifr.ifr_flags |= IFF_UP;
-			else
-				ifr.ifr_flags &= ~IFF_UP;
-			rv = ioctl(s, SIOCSIFFLAGS, &ifr);
-		}
-		(void)close(s);
-	}
-	if (enter(L.ns_c) != 0)
+	rv = e2e_link_set("ds0", up);
+	if (e2e_ns_enter(L.ns_c) != 0)
 		return (-1);
 	return (rv);
 }
@@ -290,7 +178,7 @@ watch_read(void)
 		    h = NLMSG_NEXT(h, len))
 			if (h->nlmsg_type == RTM_DELADDR &&
 			    L.dels++ == 0)
-				L.del_ms = mono_ms();
+				L.del_ms = e2e_ms();
 	}
 }
 
@@ -302,10 +190,10 @@ static int
 pump(int ms, int (*done)(void))
 {
 	struct pollfd	pfd[3];
-	long long	end = mono_ms() + ms, t;
+	long long	end = e2e_ms() + ms, t;
 	int		r;
 
-	while (mono_ms() < end) {
+	while (e2e_ms() < end) {
 		if (done != NULL && done())
 			return (1);
 		pfd[0].fd = L.dead ? -1 : L.nd.fd;
@@ -321,7 +209,7 @@ pump(int ms, int (*done)(void))
 		L.was_bound = L.nd.bound;
 		serve_read();
 		watch_read();
-		if ((t = mono_ms()) >= L.tick) {
+		if ((t = e2e_ms()) >= L.tick) {
 			L.tick = t + 1000;
 			/* The edge's time before the send: its reply after. */
 			r = net_dhcp_link(&L.nd, net_dhcp_ups("dc0"));
@@ -348,7 +236,7 @@ bound(void)
 {
 	if (!pump(10000, is_bound))
 		return (0);
-	L.bound_ms = mono_ms();
+	L.bound_ms = e2e_ms();
 	(void)pump(300, NULL);
 	L.dels = 0;
 	L.del_ms = 0;
@@ -426,10 +314,13 @@ leg_up(const char *mode, int lease)
 	L.nlog = L.dels = L.lost = L.dead = L.was_bound = L.nedge = 0;
 	L.del_ms = 0;
 	L.tick = 0;
-	if ((L.ns_c = ns_new()) == -1 || (L.ns_s = ns_new()) == -1)
+	if ((L.ns_c = e2e_ns_new()) == -1 || (L.ns_s = e2e_ns_new()) == -1)
 		return (-1);
-	if (enter(L.ns_c) != 0 || link_veth("dc0", "ds0", L.ns_s) != 0 ||
-	    enter(L.ns_s) != 0 || server_link() != 0 || enter(L.ns_c) != 0)
+	if (e2e_ns_enter(L.ns_c) != 0 ||
+	    e2e_veth("dc0", NULL, "ds0", L.ns_s) != 0 ||
+	    e2e_ns_enter(L.ns_s) != 0 ||
+	    e2e_addr_up("ds0", 0x0a090001, 24) != 0 ||
+	    e2e_ns_enter(L.ns_c) != 0)
 		return (-1);
 	L.watch = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    NETLINK_ROUTE);
@@ -448,7 +339,7 @@ leg_up(const char *mode, int lease)
 		return (-1);
 	if (L.srv == 0) {
 		if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 ||
-		    enter(L.ns_s) != 0 || dup2(p[1], STDOUT_FILENO) == -1)
+		    e2e_ns_enter(L.ns_s) != 0 || dup2(p[1], STDOUT_FILENO) == -1)
 			_exit(127);
 		execl(L.serve, "dhcp_serve", "ds0", mode, l, secs,
 		    (char *)NULL);
@@ -473,7 +364,7 @@ leg_up(const char *mode, int lease)
 	L.nedge += net_dhcp_link(&L.nd, net_dhcp_ups("dc0")) == 1;
 	if (net_dhcp_start(&L.nd, "dc0", 0) != 0)
 		return (-1);
-	L.tick = mono_ms();
+	L.tick = e2e_ms();
 	return (0);
 }
 
@@ -493,7 +384,7 @@ leg_down(void)
 	if (L.watch != -1)
 		(void)close(L.watch);
 	L.out = L.watch = -1;
-	(void)enter(L.base);
+	(void)e2e_ns_enter(L.base);
 	(void)close(L.ns_c);
 	(void)close(L.ns_s);
 }
@@ -525,10 +416,10 @@ edge_wait(int ms)
 static const struct seen *
 disc_wait(int nth, int ms)
 {
-	long long	end = mono_ms() + ms;
+	long long	end = e2e_ms() + ms;
 	int		i, n;
 
-	while (mono_ms() < end) {
+	while (e2e_ms() < end) {
 		(void)pump(100, NULL);
 		for (i = 0, n = 0; i < L.nlog; i++)
 			if (L.log[i].disc && ++n == nth)
@@ -605,11 +496,11 @@ leg_reboot(void)
 	if (!bound())
 		return (leg_fail("reboot"));
 	pid = L.nd.pid;
-	t = mono_ms();
+	t = e2e_ms();
 	/* Down past a tick: the edge is the up, read after it, not the down. */
 	if (flap(1500) != 0)
 		return (leg_skip("reboot"));
-	up = mono_ms();
+	up = e2e_ms();
 	n = L.nedge;
 	(void)pump(4000, NULL);
 	r = first("reboot", t);
@@ -641,7 +532,7 @@ leg_twice(void)
 		return (leg_skip("twice"));
 	if (!bound())
 		return (leg_fail("twice"));
-	t = mono_ms();
+	t = e2e_ms();
 	if (flap(300) != 0 || (e = edge_wait(2500)) == 0)
 		return (leg_fail("twice"));
 	(void)pump(500, NULL);
@@ -668,7 +559,7 @@ leg_nak(void)
 		return (leg_skip("nak"));
 	if (!bound())
 		return (leg_fail("nak"));
-	t = mono_ms();
+	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("nak"));
 	(void)pump(6000, NULL);
@@ -696,7 +587,7 @@ leg_silent(void)
 		return (leg_skip("silent"));
 	if (!bound())
 		return (leg_fail("silent"));
-	t = mono_ms();
+	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("silent"));
 	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 4000, NULL);
@@ -728,7 +619,7 @@ leg_dark(void)
 		return (leg_skip("dark"));
 	if (!bound())
 		return (leg_fail("dark"));
-	t = mono_ms();
+	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("dark"));
 	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 2000, NULL);
@@ -761,7 +652,7 @@ leg_long(void)
 		return (leg_skip("long"));
 	if (!bound())
 		return (leg_fail("long"));
-	t = mono_ms();
+	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("long"));
 	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS +
@@ -784,7 +675,7 @@ leg_foreign(void)
 		return (leg_skip("foreign"));
 	if (!bound())
 		return (leg_fail("foreign"));
-	t = mono_ms();
+	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("foreign"));
 	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 3000, NULL);
@@ -815,10 +706,10 @@ leg_expiry(void)
 		return (leg_fail("expiry"));
 	b = L.bound_ms;
 	x = b + 16000;
-	(void)pump((int)(b + 2000 - mono_ms()), NULL);
+	(void)pump((int)(b + 2000 - e2e_ms()), NULL);
 	if (flap(300) != 0)
 		return (leg_skip("expiry"));
-	(void)pump((int)(x + 500 - mono_ms()), NULL);
+	(void)pump((int)(x + 500 - e2e_ms()), NULL);
 	d = first(NULL, b);
 	CHECK(count("reboot", b) == NET_DHCP_REBOOT_TRIES && d != NULL &&
 	    L.del_ms != 0 && d->ms < L.del_ms,
@@ -843,7 +734,7 @@ leg_renew(const char *mode, int past_t2)
 		return (leg_fail(mode));
 	b = L.bound_ms;
 	r = NULL;
-	while (mono_ms() < b + 6000) {
+	while (e2e_ms() < b + 6000) {
 		(void)pump(100, NULL);
 		r = first("renew", past_t2 ? b + 2000 : b);
 		if (r != NULL)
@@ -901,7 +792,7 @@ leg_late(void)
 	d2 = disc_wait(2, 3 * MIN_MS);
 	if (d2 == NULL)
 		return (leg_fail("late"));
-	(void)pump((int)(d2->ms + MIN_MS + 200 - mono_ms()), NULL);
+	(void)pump((int)(d2->ms + MIN_MS + 200 - e2e_ms()), NULL);
 	if (flap(100) != 0 || (e = edge_wait(1500)) == 0 ||
 	    e > d2->ms + 2 * MIN_MS - 1000)
 		return (leg_fail("late"));
@@ -930,7 +821,7 @@ leg_requesting(void)
 	(void)pump(500, NULL);
 	if (d == NULL || count("select", 0) < 1)
 		return (leg_fail("requesting"));
-	(void)pump((int)(d->ms + MIN_MS + 1000 - mono_ms()), NULL);
+	(void)pump((int)(d->ms + MIN_MS + 1000 - e2e_ms()), NULL);
 	if (flap(100) != 0 || (e = edge_wait(1500)) == 0)
 		return (leg_fail("requesting"));
 	(void)pump(1500, NULL);

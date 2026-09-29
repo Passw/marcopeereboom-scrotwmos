@@ -47,7 +47,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_safe_text $(B)/test_alert $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_alert $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 # Helpers the root-only dataplane isolation test drives.
@@ -168,8 +168,11 @@ $(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsessi
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_net_router: test_net_router.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_router: test_net_router.c e2e.c e2e.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c e2e.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+$(B)/test_e2elib: test_e2elib.c e2e.c e2e.h tally.c tally.h vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2elib.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_net_uplink: test_net_uplink.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_uplink.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -275,8 +278,8 @@ $(B)/dhcp_serve: dhcp_serve.c | $(B)
 
 # 4c-2 on a wire, in C (root): the engine told the link came up again,
 # dhcp_serve its server; the monitor side built in, as test_net_dhcp.
-$(B)/test_dhcp_link: test_dhcp_link.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ test_dhcp_link.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # swm-ntp's own code, against the objects make swm-ntp built; the
 # kernel's calls stubbed by --wrap (test_swm_ntp.c says which).
@@ -689,6 +692,10 @@ $(B):
 check: $(B)/fuzz_bus_msg $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk
 	@sh test_tally.sh
 	@echo ""
+	@echo "=== Running the e2e library (the C tally, the log, /proc, the spawn, the sweep) ==="
+	@# The root rows skip here; check-root runs them.
+	@FAIL_ON_SKIP= $(B)/test_e2elib
+	@echo ""
 	@echo "=== Running dom0 payload (two programs) tests ==="
 	@sh test_dom0_payload.sh $$(ls -t $(BUILDDIR)/pkg/scrotwmos-*.x86_64-musl.xbps 2>/dev/null | head -1)
 	@echo ""
@@ -1095,7 +1102,10 @@ swmtool-test:
 swmtool-nokey:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
+check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
+	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_e2elib
+	@echo ""
 	@echo "=== Running the net device on a real tap, which must run ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet
 	@echo ""

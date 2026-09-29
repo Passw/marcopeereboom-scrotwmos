@@ -51,6 +51,7 @@
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
 
+#include "e2e.h"
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 
@@ -108,69 +109,25 @@ static int	tests;
 /* The test's own netns, where it returns, and the five it makes. */
 static int	base, ns_r, ns_a, ns_b, ns_i, ns_j;
 
-static int
-enter(int ns)
-{
-	return (setns(ns, CLONE_NEWNET));
-}
-
 /* A new netns, reverse path off before any device: its descriptor. */
 static int
 ns_new(void)
 {
-	int	fd = -1;
+	int	fd, ok;
 
-	if (unshare(CLONE_NEWNET) == 0 &&
-	    net_sysctl("ipv4", "conf/all/rp_filter", "0\n", 0) == 0 &&
-	    net_sysctl("ipv4", "conf/default/rp_filter", "0\n", 0) == 0)
-		fd = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
-	if (enter(base) != 0)
+	if ((fd = e2e_ns_new()) == -1)
 		return (-1);
+	if (e2e_ns_enter(fd) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	ok = net_sysctl("ipv4", "conf/all/rp_filter", "0\n", 0) == 0 &&
+	    net_sysctl("ipv4", "conf/default/rp_filter", "0\n", 0) == 0;
+	if (e2e_ns_enter(base) != 0 || !ok) {
+		(void)close(fd);
+		return (-1);
+	}
 	return (fd);
-}
-
-/* One rtnetlink message, in the netns entered, acked. */
-static int
-rtnl(struct nlbuf *b)
-{
-	int	fd, rv;
-
-	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) == -1)
-		return (-1);
-	rv = nl_talk(fd, b, 1);
-	(void)close(fd);
-	return (rv);
-}
-
-/* A veth, name here and peer in the netns peer_ns. */
-static int
-link_veth(const char *name, const char *peer, int peer_ns)
-{
-	struct nlbuf		b;
-	struct ifinfomsg	ifi;
-	size_t			li, data, pi;
-	void			*p;
-
-	memset(&b, 0, sizeof(b));
-	memset(&ifi, 0, sizeof(ifi));
-	ifi.ifi_family = AF_UNSPEC;
-	nl_msg(&b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
-	    NLM_F_EXCL, 1, &ifi, sizeof(ifi));
-	nl_attr_str(&b, IFLA_IFNAME, name);
-	li = nl_nest(&b, IFLA_LINKINFO);
-	nl_attr_str(&b, IFLA_INFO_KIND, "veth");
-	data = nl_nest(&b, IFLA_INFO_DATA);
-	pi = nl_nest(&b, VETH_INFO_PEER);
-	if ((p = nl_put(&b, sizeof(ifi))) != NULL)
-		memcpy(p, &ifi, sizeof(ifi));
-	nl_attr_str(&b, IFLA_IFNAME, peer);
-	nl_attr(&b, IFLA_NET_NS_FD, &peer_ns, sizeof(peer_ns));
-	nl_nest_end(&b, pi);
-	nl_nest_end(&b, data);
-	nl_nest_end(&b, li);
-	nl_msg_end(&b);
-	return (rtnl(&b));
 }
 
 /* A VLAN device name, id on lower. */
@@ -198,76 +155,7 @@ link_vlan(const char *name, const char *lower, uint16_t id)
 	nl_nest_end(&b, data);
 	nl_nest_end(&b, li);
 	nl_msg_end(&b);
-	return (rtnl(&b));
-}
-
-/* An address, host order, of prefix bits on name; the link up. */
-static int
-addr_up(const char *name, uint32_t addr, uint8_t prefix)
-{
-	struct nlbuf		b;
-	struct ifaddrmsg	ifa;
-	uint32_t		a = htonl(addr);
-	int			s, rv;
-
-	memset(&b, 0, sizeof(b));
-	memset(&ifa, 0, sizeof(ifa));
-	ifa.ifa_family = AF_INET;
-	ifa.ifa_prefixlen = prefix;
-	if ((ifa.ifa_index = if_nametoindex(name)) == 0)
-		return (-1);
-	nl_msg(&b, RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
-	    NLM_F_EXCL, 1, &ifa, sizeof(ifa));
-	nl_attr(&b, IFA_LOCAL, &a, sizeof(a));
-	nl_attr(&b, IFA_ADDRESS, &a, sizeof(a));
-	nl_msg_end(&b);
-	if (rtnl(&b) != 0)
-		return (-1);
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
-		return (-1);
-	rv = net_if_up(s, name);
-	(void)close(s);
-	return (rv);
-}
-
-/* A link up, no address. */
-static int
-up(const char *name)
-{
-	int	s, rv;
-
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
-		return (-1);
-	rv = net_if_up(s, name);
-	(void)close(s);
-	return (rv);
-}
-
-/* A route to dst/mask via gw (host order), added (1) or deleted (0). */
-static int
-route(uint32_t dst, uint32_t mask, uint32_t gw, int add)
-{
-	struct rtentry		rt;
-	struct sockaddr_in	*sin;
-	int			s, rv;
-
-	memset(&rt, 0, sizeof(rt));
-	sin = (struct sockaddr_in *)&rt.rt_dst;
-	sin->sin_family = AF_INET;
-	sin->sin_addr.s_addr = htonl(dst);
-	sin = (struct sockaddr_in *)&rt.rt_genmask;
-	sin->sin_family = AF_INET;
-	sin->sin_addr.s_addr = htonl(mask);
-	sin = (struct sockaddr_in *)&rt.rt_gateway;
-	sin->sin_family = AF_INET;
-	sin->sin_addr.s_addr = htonl(gw);
-	rt.rt_flags = RTF_UP | RTF_GATEWAY | (mask == 0xFFFFFFFFU ?
-	    RTF_HOST : 0);
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
-		return (-1);
-	rv = ioctl(s, add ? SIOCADDRT : SIOCDELRT, &rt);
-	(void)close(s);
-	return (rv);
+	return (e2e_rtnl(&b));
 }
 
 /* A client's end, gA or gB (on its lower lX, a VLAN in "vlan"). */
@@ -277,13 +165,13 @@ client(int ns, const char *dev, const char *lower, uint16_t id,
 {
 	int	rv = -1;
 
-	if (enter(ns) != 0)
+	if (e2e_ns_enter(ns) != 0)
 		return (-1);
-	if ((lower == NULL || (up(lower) == 0 &&
+	if ((lower == NULL || (e2e_link_set(lower, 1) == 0 &&
 	    link_vlan(dev, lower, id) == 0)) &&
-	    addr_up(dev, addr, 30) == 0 && route(0, 0, gw, 1) == 0)
+	    e2e_addr_up(dev, addr, 30) == 0 && e2e_route(0, 0, gw, 1) == 0)
 		rv = 0;
-	(void)enter(base);
+	(void)e2e_ns_enter(base);
 	return (rv);
 }
 
@@ -301,23 +189,26 @@ wire(int vlan)
 
 	if ((ns_r = ns_new()) == -1 || (ns_a = ns_new()) == -1 ||
 	    (ns_b = ns_new()) == -1 || (ns_i = ns_new()) == -1 ||
-	    (ns_j = ns_new()) == -1 || enter(ns_r) != 0)
+	    (ns_j = ns_new()) == -1 || e2e_ns_enter(ns_r) != 0)
 		return (-1);
 	if (vlan) {
-		if (link_veth("tr0", "lA", ns_a) != 0 ||
-		    link_veth("trb", "lB", ns_b) != 0 || up("tr0") != 0 ||
-		    up("trb") != 0 || link_vlan(pa, "tr0", 2) != 0 ||
+		if (e2e_veth("tr0", NULL, "lA", ns_a) != 0 ||
+		    e2e_veth("trb", NULL, "lB", ns_b) != 0 ||
+		    e2e_link_set("tr0", 1) != 0 ||
+		    e2e_link_set("trb", 1) != 0 ||
+		    link_vlan(pa, "tr0", 2) != 0 ||
 		    link_vlan(pb, "trb", 3) != 0)
 			goto out;
-	} else if (link_veth(pa, "gA", ns_a) != 0 ||
-	    link_veth(pb, "gB", ns_b) != 0)
+	} else if (e2e_veth(pa, NULL, "gA", ns_a) != 0 ||
+	    e2e_veth(pb, NULL, "gB", ns_b) != 0)
 		goto out;
-	if (link_veth("up0", "iI", ns_i) != 0 ||
-	    link_veth("up1", "iJ", ns_j) != 0 ||
-	    addr_up(pa, GW_A, 30) != 0 || addr_up(pb, GW_B, 30) != 0 ||
-	    addr_up("up0", UP0, 24) != 0 || addr_up("up1", UP1, 24) != 0 ||
-	    up("lo") != 0 || route(RESOLVER, 0xFFFFFFFFU, ADDR_I, 1) != 0 ||
-	    route(BEYOND & MASK24, MASK24, ADDR_I, 1) != 0 ||
+	if (e2e_veth("up0", NULL, "iI", ns_i) != 0 ||
+	    e2e_veth("up1", NULL, "iJ", ns_j) != 0 ||
+	    e2e_addr_up(pa, GW_A, 30) != 0 || e2e_addr_up(pb, GW_B, 30) != 0 ||
+	    e2e_addr_up("up0", UP0, 24) != 0 ||
+	    e2e_addr_up("up1", UP1, 24) != 0 || e2e_link_set("lo", 1) != 0 ||
+	    e2e_route(RESOLVER, 0xFFFFFFFFU, ADDR_I, 1) != 0 ||
+	    e2e_route(BEYOND & MASK24, MASK24, ADDR_I, 1) != 0 ||
 	    net_sysctl("ipv4", "ip_forward", "1\n", 0) != 0 ||
 	    net_if_sysctl("ipv4", pa, "rp_filter", "0\n", 0) != 0 ||
 	    net_if_sysctl("ipv4", pb, "rp_filter", "0\n", 0) != 0)
@@ -330,18 +221,18 @@ wire(int vlan)
 	    net_sysctl("netfilter", "nf_conntrack_udp_timeout", "300\n",
 	    0) != 0)
 		goto out;
-	if (enter(base) != 0 ||
+	if (e2e_ns_enter(base) != 0 ||
 	    client(ns_a, "gA", vlan ? "lA" : NULL, 2, ADDR_A, GW_A) != 0 ||
 	    client(ns_b, "gB", vlan ? "lB" : NULL, 3, ADDR_B, GW_B) != 0 ||
-	    enter(ns_i) != 0 || addr_up("iI", ADDR_I, 24) != 0 ||
-	    addr_up("lo", RESOLVER, 32) != 0 ||
-	    addr_up("lo", BEYOND, 32) != 0 ||
-	    enter(ns_j) != 0 ||
-	    addr_up("iJ", ADDR_J, 24) != 0)
+	    e2e_ns_enter(ns_i) != 0 || e2e_addr_up("iI", ADDR_I, 24) != 0 ||
+	    e2e_addr_up("lo", RESOLVER, 32) != 0 ||
+	    e2e_addr_up("lo", BEYOND, 32) != 0 ||
+	    e2e_ns_enter(ns_j) != 0 ||
+	    e2e_addr_up("iJ", ADDR_J, 24) != 0)
 		goto out;
 	rv = 0;
 out:
-	(void)enter(base);
+	(void)e2e_ns_enter(base);
 	return (rv);
 }
 
@@ -362,7 +253,7 @@ udp_bound(int ns, uint32_t addr, uint16_t port)
 	struct sockaddr_in	sin;
 	int			fd = -1, one = 1;
 
-	if (enter(ns) != 0)
+	if (e2e_ns_enter(ns) != 0)
 		return (-1);
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -375,7 +266,7 @@ udp_bound(int ns, uint32_t addr, uint16_t port)
 		(void)close(fd);
 		fd = -1;
 	}
-	(void)enter(base);
+	(void)e2e_ns_enter(base);
 	return (fd);
 }
 
@@ -447,10 +338,10 @@ forged(int ns, uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport,
 	struct sockaddr_in	d;
 	int			fd, i, one = 1, rv = 0;
 
-	if (enter(ns) != 0)
+	if (e2e_ns_enter(ns) != 0)
 		return (-1);
 	fd = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_RAW);
-	(void)enter(base);
+	(void)e2e_ns_enter(base);
 	if (fd == -1 || setsockopt(fd, IPPROTO_IP, IP_HDRINCL, &one,
 	    sizeof(one)) != 0) {
 		if (fd != -1)
@@ -545,10 +436,10 @@ ct_count(uint32_t src, uint16_t sport, uint64_t *pkts)
 
 	if (pkts != NULL)
 		*pkts = 0;
-	if (enter(ns_r) != 0)
+	if (e2e_ns_enter(ns_r) != 0)
 		return (-1);
 	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
-	(void)enter(base);
+	(void)e2e_ns_enter(base);
 	if (fd == -1)
 		return (-1);
 	memset(&req, 0, sizeof(req));
@@ -625,11 +516,11 @@ lease(int vlan, const char *oif, uint32_t net, uint32_t onet)
 {
 	int	rv;
 
-	if (enter(ns_r) != 0)
+	if (e2e_ns_enter(ns_r) != 0)
 		return (-1);
 	rv = net_nat_lease(vlan ? "tr0." : "swmt", oif, net,
 	    net != 0 ? MASK24 : 0, onet, onet != 0 ? MASK24 : 0);
-	(void)enter(base);
+	(void)e2e_ns_enter(base);
 	return (rv);
 }
 
@@ -657,17 +548,17 @@ lease_rows(int vlan)
 	CHECK(ok && arrives(ns_a, 7301, ADDR_I, 4701, ns_i, ADDR_I) == 0 &&
 	    arrives(ns_a, 7302, BEYOND, 4702, ns_i, BEYOND) == 1, name);
 	if (vlan) {
-		ok = enter(ns_r) == 0 &&
+		ok = e2e_ns_enter(ns_r) == 0 &&
 		    net_nat_dns(ports, "up0", ADDR_I) == 0 &&
-		    enter(base) == 0;
+		    e2e_ns_enter(base) == 0;
 		(void)snprintf(name, sizeof(name), "%s: a resolver on the "
 		    "lease's subnet is reached through a gateway alone", m);
 		CHECK(ok &&
 		    arrives(ns_a, 7303, GW_A, 53, ns_i, ADDR_I) == 1 &&
 		    arrives(ns_a, 7304, ADDR_I, 53, ns_i, ADDR_I) == 0, name);
-		if (enter(ns_r) == 0) {
+		if (e2e_ns_enter(ns_r) == 0) {
 			(void)net_nat_dns(ports, "up0", 0);
-			(void)enter(base);
+			(void)e2e_ns_enter(base);
 		}
 	}
 	(void)snprintf(name, sizeof(name), "%s: out the lease's NIC alone; "
@@ -686,8 +577,9 @@ lease_rows(int vlan)
 	    arrives(ns_a, 7308, ADDR_I, 4708, ns_i, ADDR_I) == 0 &&
 	    arrives(ns_a, 7309, BEYOND, 4709, ns_i, BEYOND) == 1, name);
 	ok = lease(vlan, "up0", ADDR_I & MASK24, 0) == 0 &&
-	    enter(ns_r) == 0 && net_nat_ensure(ports, vlan ? "up0" : NULL) ==
-	    0 && enter(base) == 0;
+	    e2e_ns_enter(ns_r) == 0 &&
+	    net_nat_ensure(ports, vlan ? "up0" : NULL) == 0 &&
+	    e2e_ns_enter(base) == 0;
 	(void)snprintf(name, sizeof(name), "%s: a launch's ensure leaves the "
 	    "lease's rules be", m);
 	CHECK(ok && arrives(ns_a, 7310, ADDR_I, 4710, ns_i, ADDR_I) == 0 &&
@@ -719,9 +611,9 @@ run(int vlan)
 	(void)snprintf(name, sizeof(name), "%s: another's .2, sent by a "
 	    "client: dropped before conntrack, its entry untouched", m);
 	CHECK(ok && ct_count(ADDR_B, 7201, &p2) >= 1 && p2 == p1, name);
-	ok = enter(ns_j) == 0 &&
-	    route(ADDR_I & MASK24, MASK24, UP1, 1) == 0 &&
-	    enter(base) == 0 &&
+	ok = e2e_ns_enter(ns_j) == 0 &&
+	    e2e_route(ADDR_I & MASK24, MASK24, UP1, 1) == 0 &&
+	    e2e_ns_enter(base) == 0 &&
 	    forged(ns_j, ADDR_B, 7201, ADDR_I, 4501, 1) == 0;
 	(void)usleep(200000);
 	(void)snprintf(name, sizeof(name), "%s: a client's .2, sent by a "
@@ -752,25 +644,25 @@ run(int vlan)
 	    arrives(ns_a, 7204, ADDR_I, 4504, ns_i, ADDR_I) == 1, name);
 	if (vlan) {
 		/* DNS through a gateway goes to the resolver. */
-		ok = enter(ns_r) == 0 &&
+		ok = e2e_ns_enter(ns_r) == 0 &&
 		    net_nat_dns("tr0.", "up0", RESOLVER) == 0 &&
-		    enter(base) == 0;
+		    e2e_ns_enter(base) == 0;
 		(void)snprintf(name, sizeof(name), "%s: at its cap a "
 		    "client's DNS through its gateway is dropped too; "
 		    "another's reaches the resolver", m);
 		CHECK(ok &&
 		    arrives(ns_b, 7206, GW_B, 53, ns_i, RESOLVER) == 0 &&
 		    arrives(ns_a, 7207, GW_A, 53, ns_i, RESOLVER) == 1, name);
-		if (enter(ns_r) == 0) {
+		if (e2e_ns_enter(ns_r) == 0) {
 			(void)net_nat_dns("tr0.", "up0", 0);
-			(void)enter(base);
+			(void)e2e_ns_enter(base);
 		}
 	}
 
 	/* The DEL, its rate's bucket full again: a whole burst. */
 	(void)sleep(16);
-	ok = enter(ns_r) == 0 && net_nat_ct_flush(1) == 0 &&
-	    enter(base) == 0 &&
+	ok = e2e_ns_enter(ns_r) == 0 && net_nat_ct_flush(1) == 0 &&
+	    e2e_ns_enter(base) == 0 &&
 	    forged(ns_b, ADDR_B, 40000, ADDR_I, 4605, NET_NAT_BURST) == 0;
 	(void)usleep(300000);
 	c = ct_count(ADDR_B, 0, NULL);
