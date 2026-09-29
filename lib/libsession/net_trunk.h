@@ -64,6 +64,7 @@ struct net_trunk {
 	int		ctl;		/* the monitor's control end; -1 */
 	int		chan;		/* mon_sync.h, the monitor's end; -1 */
 	int		killed;		/* killed, not reaped: send nothing */
+	int		kill_ours;	/* the monitor's kill ended it */
 	uint64_t	gen;		/* + 1 at each start, kill and reap */
 	int		ready;		/* READY of this gen taken */
 	uint64_t	ready_by;	/* READY due by then */
@@ -195,10 +196,22 @@ int	net_trunk_chan_wants_write(const struct net_trunk *t);
 /* Whether to poll the control end for POLLOUT (never for input). */
 int	net_trunk_wants_write(const struct net_trunk *t);
 
-/* The trunk was killed (a hang-up, a stall, a failed send, a reply
+/*
+ * The trunk was killed (a hang-up, a stall, a failed send, a reply
  * overdue, LOST): a new generation, so nothing the dying trunk sends is
- * taken, and nothing is sent until the reap. */
-void	net_trunk_killed(struct net_trunk *t);
+ * taken, and nothing is sent until the reap.  ours is 0 when it had
+ * ended before the monitor's kill -- of its own, or killed by another --
+ * so its alert says what it died of, not the monitor's kill.
+ */
+void	net_trunk_killed(struct net_trunk *t, int ours);
+/*
+ * Whether a /proc/<pid>/stat line says the task is exiting: its flags
+ * word (field 9) carries PF_EXITING, set before a dying task gives up
+ * its files -- so a trunk whose bus closed as it died reads so, where it
+ * is not a zombie yet.  1, 0, or -1 when the line does not parse.
+ */
+#define NET_TRUNK_PF_EXITING	0x00000004U	/* include/linux/sched.h */
+int	net_trunk_exiting(const char *stat);
 
 /*
  * pid ended with status (as waitpid gives it): if it is the trunk, close

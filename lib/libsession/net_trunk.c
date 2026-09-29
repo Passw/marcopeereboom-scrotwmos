@@ -73,6 +73,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -125,6 +126,7 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->pid = pid;
 	t->ctl = ctl;
 	t->killed = 0;
+	t->kill_ours = 0;
 	t->gen++;
 	t->ready = 0;
 	t->lived = 0;
@@ -342,11 +344,39 @@ net_trunk_chan_wants_write(const struct net_trunk *t)
 }
 
 void
-net_trunk_killed(struct net_trunk *t)
+net_trunk_killed(struct net_trunk *t, int ours)
 {
 	t->killed = 1;
+	t->kill_ours = ours;
+	/* An end of its own is a failure, a take's restart or not. */
+	if (!ours)
+		t->quiet = 0;
 	t->gen++;
 	t->ready = 0;
+}
+
+int
+net_trunk_exiting(const char *stat)
+{
+	const char	*p;
+	char		*e;
+	unsigned long	 flags;
+	int		 f;
+
+	/* The comm may hold spaces and parens: fields follow the last. */
+	if ((p = strrchr(stat, ')')) == NULL || p[1] != ' ')
+		return (-1);
+	p += 2;				/* field 3, the state */
+	for (f = 3; f < 9; f++) {
+		if ((p = strchr(p, ' ')) == NULL)
+			return (-1);
+		p++;
+	}
+	errno = 0;
+	flags = strtoul(p, &e, 10);
+	if (e == p || errno != 0 || (*e != ' ' && *e != '\0'))
+		return (-1);
+	return ((flags & NET_TRUNK_PF_EXITING) != 0);
 }
 
 uint32_t
@@ -357,7 +387,7 @@ net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 
 	if (pid == -1 || pid != t->pid)
 		return (0);
-	code = alert_for_trunk_end(t->killed, status);
+	code = alert_for_trunk_end(t->killed && t->kill_ours, status);
 	if (t->ctl != -1)
 		(void)close(t->ctl);
 	/* Lived: it came up (READY) and stayed -- not killed at its due. */

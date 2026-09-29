@@ -2738,15 +2738,57 @@ monitor_link(void)
 		monitor_trunk_kill("could not be sent its uplink's carrier");
 }
 
+/*
+ * Whether the trunk has ended, or is ending, of itself: waitable (the
+ * child left for the reap, WNOWAIT), or exiting -- its bus closes before
+ * it is a zombie, and a kill then would be taken for the monitor's.
+ */
+static int
+monitor_trunk_ended(pid_t pid)
+{
+	siginfo_t	si;
+	char		path[64], buf[1024];
+	ssize_t		n;
+	int		fd;
+
+	memset(&si, 0, sizeof(si));
+	if (waitid(P_PID, pid, &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+	    si.si_pid != 0)
+		return (1);
+	(void)snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+		return (0);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	buf[n] = '\0';
+	return (net_trunk_exiting(buf) == 1);
+}
+
 /* Kill the trunk by its pid; it is sent nothing until the reap. */
 static void
 monitor_trunk_kill(const char *why)
 {
+	int	ours;
+
 	if (monitor_trunk.pid == -1 || monitor_trunk.killed)
 		return;
-	warnx("trunk: pid %d %s, killing it", (int)monitor_trunk.pid, why);
-	(void)kill(monitor_trunk.pid, SIGKILL);
-	net_trunk_killed(&monitor_trunk);
+	/*
+	 * A trunk that has ended already -- of its own, or killed by
+	 * another -- still is fenced, but its end is not the monitor's,
+	 * and its alert names what it died of.
+	 */
+	ours = !monitor_trunk_ended(monitor_trunk.pid);
+	if (ours) {
+		warnx("trunk: pid %d %s, killing it", (int)monitor_trunk.pid,
+		    why);
+		(void)kill(monitor_trunk.pid, SIGKILL);
+	} else {
+		warnx("trunk: pid %d %s; it had ended", (int)monitor_trunk.pid,
+		    why);
+	}
+	net_trunk_killed(&monitor_trunk, ours);
 }
 
 /* CLOCK_BOOTTIME in ns: the time rules' clock, which no step moves. */

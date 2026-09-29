@@ -227,7 +227,7 @@ test_wait_stall(void)
 	    !net_trunk_wants_write(&tr) && tr.pend_ms == 0,
 	    "ctl: as the trunk reads, the rest go, and nothing waits");
 	CHECK(n == NET_SWITCH_PORTS, "the trunk took all 32, once each");
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(!net_trunk_wants_write(&tr), "killed: the end is polled no more");
 	for (i = 0; i < NET_SWITCH_PORTS; i++) {
 		(void)close(ports[i]);
@@ -260,7 +260,7 @@ test_gone_killed(void)
 	    "ctl: the trunk is gone (EPIPE): kill it");
 	CHECK(net_trunk_del(&tr, 1) == -1 && tr.sent == 0,
 	    "del to a gone trunk fails: kill it; the port is off the book");
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 && tr.sent == 0 &&
 	    !net_trunk_wants_write(&tr),
 	    "killed: nothing is sent until the reap");
@@ -341,6 +341,7 @@ test_reap_end(void)
 {
 	struct net_trunk	tr;
 	uint64_t		now = T0;
+	uint64_t		gen;
 	int			i, said;
 
 	net_trunk_init(&tr);
@@ -348,17 +349,43 @@ test_reap_end(void)
 	CHECK(net_trunk_reaped(&tr, 500, EXITED(VMM_EXIT_CRASH), now) ==
 	    ALERT_NET_CRASH, "end: its own crash");
 	net_trunk_started(&tr, 501, -1, now);
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(net_trunk_reaped(&tr, 501, SIGNALED(SIGKILL), now) ==
 	    ALERT_NET_KILL, "end: the monitor's kill, which ended it");
 	net_trunk_started(&tr, 502, -1, now);
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(net_trunk_reaped(&tr, 502, SIGNALED(SIGSYS), now) ==
 	    ALERT_NET_FILTER,
 	    "end: killed, but dead of its filter first: its filter");
 	net_trunk_started(&tr, 503, -1, now);
 	CHECK(net_trunk_reaped(&tr, 503, SIGNALED(SIGKILL), now) ==
 	    ALERT_NET_KILLED, "end: no kill carried to the next start");
+	net_trunk_started(&tr, 504, -1, now);
+	tr.quiet = 1;
+	gen = tr.gen;
+	net_trunk_killed(&tr, 0);
+	CHECK(tr.killed && tr.gen == gen + 1 && !tr.quiet &&
+	    net_trunk_reaped(&tr, 504, SIGNALED(SIGKILL), now) ==
+	    ALERT_NET_KILLED, "end: dead before the monitor's kill (another's "
+	    "SIGKILL): fenced all the same, a take's quiet dropped, its "
+	    "alert what killed it");
+
+	/* The exiting flag read from a stat line, parsed by its last paren. */
+	CHECK(net_trunk_exiting("123 (swm-vmm) S 1 123 123 0 -1 4210756 5 "
+	    "0") == 1 &&
+	    net_trunk_exiting("123 (swm-vmm) S 1 123 123 0 -1 4210752 5 "
+	    "0") == 0 &&
+	    net_trunk_exiting("123 (a) b (c) R 1 2 3 4 5 4") == 1,
+	    "exiting: PF_EXITING in field 9, set and not; a comm with parens");
+	CHECK(net_trunk_exiting("123 swm-vmm S 1") == -1 &&
+	    net_trunk_exiting("123 (x)R 1 2 3 4 5 4 0") == -1 &&
+	    net_trunk_exiting("123 (x) R 1 2 3") == -1 &&
+	    net_trunk_exiting("123 (x) R 1 2 3 4 5 z 0") == -1 &&
+	    net_trunk_exiting("123 (x) R 1 2 3 4 5 4x 0") == -1 &&
+	    net_trunk_exiting("123 (x) R 1 2 3 4 5 "
+	    "99999999999999999999999 0") == -1,
+	    "exiting: no paren, none after it, short, not a number, "
+	    "overflow: -1");
 
 	net_trunk_init(&tr);
 	for (i = 0, said = 0; i < 20; i++) {
@@ -371,7 +398,7 @@ test_reap_end(void)
 	net_trunk_init(&tr);
 	for (i = 0, said = 0; i < 20; i++) {
 		net_trunk_started(&tr, 600, -1, now);
-		net_trunk_killed(&tr);
+		net_trunk_killed(&tr, 1);
 		now += 2 * NET_TRUNK_STABLE_MS;	/* overdue, well past */
 		(void)net_trunk_reaped(&tr, 600, SIGNALED(SIGKILL), now);
 		said += net_trunk_capped(&tr);
@@ -571,7 +598,7 @@ test_chan_ready(void)
 	    NET_TRUNK_REC_NONE && got(&tr, MON_SYNC_TIME, 1, 3) ==
 	    NET_TRUNK_REC_BAD,
 	    "chan: a TIME of another generation stale, of op 3 refused");
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(tr.gen == 2 && !tr.ready &&
 	    got(&tr, MON_SYNC_TIME, 2, NET_TIME_OFFSET) == NET_TRUNK_REC_NONE &&
 	    got(&tr, MON_SYNC_READY, 2, 0) == NET_TRUNK_REC_NONE &&
@@ -726,7 +753,7 @@ test_chan_full(void)
 	    tr.chan_sent != (1ULL << NET_SWITCH_PORTS) - 1,
 	    "full: the channel full: some ADDs wait, and room is asked for");
 	k = tr;
-	net_trunk_killed(&k);
+	net_trunk_killed(&k, 1);
 	CHECK(!net_trunk_chan_wants_write(&k),
 	    "full: killed, with ADDs waiting: no room asked for");
 	for (n = 0, i = 0; i < 100 && net_trunk_chan_wants_write(&tr); i++) {
@@ -806,7 +833,7 @@ test_chan_recs(void)
 	    tr.dropping == 0, "recs: the control DEL failed: free, and kill");
 
 	/* After a kill a release frees at once, and nothing is owed. */
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	tr.chan_sent = BIT(5);
 	CHECK(net_trunk_release(&tr, 5, T0) == 0 && tr.dropping == 0 &&
 	    tr.del_owed == 0, "recs: a release after the kill: free at once");
@@ -900,7 +927,7 @@ test_link(void)
 	CHECK(net_trunk_link(&tr, -1) == 0 && took_link(&sw, t) == 0,
 	    "link: a link gone (-1) is down");
 
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	(void)net_trunk_reaped(&tr, 100, 0, T0);
 	(void)close(t);
 	pair(&m, &t);
@@ -908,7 +935,7 @@ test_link(void)
 	(void)got(&tr, MON_SYNC_READY, tr.gen, 0);
 	CHECK(net_trunk_link(&tr, 0) == 0 && took_link(&sw, t) == 0,
 	    "link: a new start is sent its carrier again, the same");
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	tr.ready = 1;		/* the guard on its own */
 	CHECK(net_trunk_link(&tr, 1) == 0 && took_link(&sw, t) == -2,
 	    "link: killed: nothing sent");
@@ -1252,12 +1279,12 @@ test_quiet(void)
 	tr.fails = 3;
 	net_trunk_started(&tr, 100, -1, T0);
 	tr.quiet = 1;
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(net_trunk_reaped(&tr, 100, SIGNALED(SIGKILL), now) ==
 	    ALERT_NET_KILL && tr.fails == 3 && tr.next_ms == now &&
 	    tr.quiet == 0, "quiet: a take's restart: no wait, no failure");
 	net_trunk_started(&tr, 101, -1, now);
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	(void)net_trunk_reaped(&tr, 101, SIGNALED(SIGKILL), now);
 	CHECK(tr.fails == 4 && tr.next_ms > now,
 	    "quiet: any other kill: a failure, and the wait");
@@ -1281,7 +1308,7 @@ test_guards(void)
 	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0,
 	    "guards: no channel: nothing sent on it");
 	tr.chan = ch;
-	net_trunk_killed(&tr);
+	net_trunk_killed(&tr, 1);
 	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0 &&
 	    !net_trunk_wants_write(&tr) && !net_trunk_chan_wants_write(&tr) &&
 	    !net_trunk_overdue(&tr, UINT64_MAX),
