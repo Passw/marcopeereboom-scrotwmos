@@ -79,7 +79,7 @@ main(int argc, char **argv)
 
 	/* The production path: map the LUKS2 data area, ioctl-only, no cryptsetup. */
 	if (dmcrypt_open(ifd, key, sizeof(key), DMCRYPT_LUKS2_OFFSET_SECTORS,
-	    node, &dc) != 0) {
+	    node, NULL, &dc) != 0) {
 		fprintf(stderr, "dmcrypt_open at LUKS2 offset failed\n");
 		return (2);
 	}

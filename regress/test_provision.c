@@ -516,7 +516,7 @@ dom0_mount(const char *img, const uint8_t key[KEYS_DATA_KEY_LEN],
 	    (fd = open(img, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0)
 		return (-1);
 	if (dmcrypt_open(fd, key, KEYS_DATA_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, dc) != 0)
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, dc) != 0)
 		return (-1);
 	if (mount(dc->node, mnt, "xfs", 0, NULL) != 0) {
 		(void)dmcrypt_close(dc);
@@ -666,7 +666,7 @@ open_is_xfs(const char *img, const uint8_t vkey[KEYS_DATA_KEY_LEN])
 	if ((fd = open(img, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0)
 		return (-1);
 	if (dmcrypt_open(fd, vkey, KEYS_DATA_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &dc) != 0)
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0)
 		return (-1);
 	if ((nfd = open(dc.node, O_RDONLY | O_CLOEXEC)) >= 0) {
 		rc = 0;

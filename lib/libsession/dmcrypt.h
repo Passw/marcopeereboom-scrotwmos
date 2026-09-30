@@ -95,7 +95,15 @@ struct dmcrypt {
  *   - `node_path` must live in a root-only directory.
  */
 int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
-	    uint64_t data_offset, const char *node_path, struct dmcrypt *dc);
+	    uint64_t data_offset, const char *node_path, const char *prefix,
+	    struct dmcrypt *dc);
+/*
+ * prefix: the name's 4 bytes before its hex, NULL the monitor's "swm-".
+ * swmtool open's, in rescue, the monitor reaps as rescue ends: every
+ * mapping named so removed, deferred, said.  0, or -1 said.
+ */
+#define DMCRYPT_OPEN_PREFIX	"swo-"
+int	dmcrypt_reap(const char *prefix);
 
 /*
  * Tear a mapping down: remove the dm device, detach + close the loop, unlink

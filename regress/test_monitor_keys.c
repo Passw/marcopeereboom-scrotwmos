@@ -452,7 +452,7 @@ share_root(const char *root, const uint8_t *master, const uint8_t *key)
 	}
 	/* dmcrypt_open owns fd. */
 	if (dmcrypt_open(fd, key, KEYS_SHARE_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &dc) != 0)
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0)
 		return (0);
 	ok = run(mkfs);
 	(void)dmcrypt_close(&dc);

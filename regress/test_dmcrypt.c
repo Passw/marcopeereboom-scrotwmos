@@ -32,8 +32,10 @@
 
 #include "lib/libsession/dmcrypt.h"
 
+#include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>	/* major, minor */
 
 #include <linux/loop.h>
 
@@ -226,7 +228,7 @@ main(void)
 
 	/* Probe: a plain open must work if the dm-crypt target exists. */
 	TEST("open a plain image (offset 0) with key A");
-	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node, NULL,
 	    &dc) != 0) {
 		SKIPM("kernel has no dm-crypt target (CONFIG_DM_CRYPT)");
 		goto cleanup;
@@ -254,7 +256,7 @@ main(void)
 		FAILM("plaintext leaked to the backing image");
 
 	TEST("reopen with the SAME key round-trips the pattern");
-	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node, NULL,
 	    &dc) != 0)
 		FAILM("reopen with key A failed");
 	else {
@@ -268,7 +270,7 @@ main(void)
 	}
 
 	TEST("reopen with a WRONG key yields garbage, not the pattern");
-	if (dmcrypt_open(open_img_fd(img), key_b, sizeof(key_b), 0, node,
+	if (dmcrypt_open(open_img_fd(img), key_b, sizeof(key_b), 0, node, NULL,
 	    &dc) != 0)
 		FAILM("reopen with key B failed");
 	else {
@@ -284,7 +286,7 @@ main(void)
 
 	TEST("a LUKS-offset open of a non-LUKS image is refused");
 	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a),
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, &dc) == -1)
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) == -1)
 		PASS();
 	else {
 		(void)dmcrypt_close(&dc);
@@ -297,7 +299,7 @@ main(void)
 	 * loop+crypt stacks over one file would corrupt it.
 	 */
 	TEST("a second open of a live image is refused (one-writer flock)");
-	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node, NULL,
 	    &dc) != 0)
 		FAILM("first open for the lock test failed");
 	else {
@@ -308,7 +310,7 @@ main(void)
 		    (int)getpid());
 		/* Same image, different node: must fail on the flock. */
 		blocked = dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0,
-		    node2, &dc2) != 0;
+		    node2, NULL, &dc2) != 0;
 		if (!blocked)
 			(void)dmcrypt_close(&dc2);
 		(void)dmcrypt_close(&dc);
@@ -324,7 +326,7 @@ main(void)
 	 * is mounted.
 	 */
 	TEST("two images get distinct opaque names (no collision)");
-	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node, NULL,
 	    &dc) == 0) {
 		char	node2[128];
 		int	ok2;
@@ -332,7 +334,7 @@ main(void)
 		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
 		    (int)getpid());
 		ok2 = dmcrypt_open(open_img_fd(img2), key_a, sizeof(key_a), 0,
-		    node2, &dc2) == 0 && strcmp(dc.name, dc2.name) != 0;
+		    node2, NULL, &dc2) == 0 && strcmp(dc.name, dc2.name) != 0;
 		if (ok2)
 			(void)dmcrypt_close(&dc2);
 		(void)dmcrypt_close(&dc);
@@ -358,7 +360,7 @@ main(void)
 		lfd = test_loop_attach(img2, bdev, sizeof(bdev));
 		bfd = lfd >= 0 ? open(bdev, O_RDWR | O_CLOEXEC) : -1;
 		if (bfd >= 0 && dmcrypt_open(bfd, key_b, sizeof(key_b), 0, node,
-		    &dc) == 0) {
+		    NULL, &dc) == 0) {
 			ok = dc.loop_nr == -1 && dc.loop_fd == -1 &&
 			    write_pattern(0x33) == 0;
 			/*
@@ -367,7 +369,7 @@ main(void)
 			 * past a holder that keeps it.
 			 */
 			if (ok && dmcrypt_open(open(bdev, O_RDWR | O_CLOEXEC),
-			    key_b, sizeof(key_b), 0, node2, &dc2) == 0) {
+			    key_b, sizeof(key_b), 0, node2, NULL, &dc2) == 0) {
 				(void)dmcrypt_close(&dc2);
 				ok = 0;
 			}
@@ -375,7 +377,7 @@ main(void)
 			if (ok && read_head(bdev, back) == 0 &&
 			    !all_val(back, 0x33) &&
 			    dmcrypt_open(open(bdev, O_RDWR | O_CLOEXEC),
-			    key_b, sizeof(key_b), 0, node, &dc) == 0) {
+			    key_b, sizeof(key_b), 0, node, NULL, &dc) == 0) {
 				ok = read_head(node, back) == 0 &&
 				    all_val(back, 0x33);
 				(void)dmcrypt_close(&dc);
@@ -391,6 +393,59 @@ main(void)
 		else
 			FAILM("block device open, ciphertext or round trip");
 	}
+
+	/*
+	 * The monitor's reap as rescue ends (dmcrypt_reap): what swmtool open
+	 * left mapped, under its prefix, removed, loop and flock with it; the
+	 * monitor's own, "swm-", left be.
+	 */
+	TEST("the reap of swmtool open's prefix takes those mappings alone");
+	if (dmcrypt_open(open_img_fd(img), key_a, sizeof(key_a), 0, node,
+	    DMCRYPT_OPEN_PREFIX, &dc) == 0) {
+		char	node2[128], sys[300];
+		int	ok2, lfd, i, locked = 0;
+
+		memset(&dc2, 0, sizeof(dc2));
+		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
+		    (int)getpid());
+		(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
+		    major(dc.dev), minor(dc.dev));
+		ok2 = strncmp(dc.name, DMCRYPT_OPEN_PREFIX, 4) == 0 &&
+		    dmcrypt_open(open_img_fd(img2), key_a, sizeof(key_a), 0,
+		    node2, NULL, &dc2) == 0;
+		/* The fds go as swmtool's did: the loop keeps the flock. */
+		(void)close(dc.img_fd);
+		(void)close(dc.loop_fd);
+		dc.img_fd = dc.loop_fd = -1;
+		ok2 = ok2 && dmcrypt_reap(DMCRYPT_OPEN_PREFIX) == 0 &&
+		    access(sys, F_OK) != 0;
+		(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
+		    major(dc2.dev), minor(dc2.dev));
+		ok2 = ok2 && access(sys, F_OK) == 0;
+		/* The loop, and with it the flock, goes a moment after. */
+		for (i = 0; ok2 && !locked && i < 50; i++) {
+			if ((lfd = open(img, O_RDONLY | O_CLOEXEC)) < 0)
+				break;
+			locked = flock(lfd, LOCK_EX | LOCK_NB) == 0;
+			(void)close(lfd);
+			if (!locked)
+				(void)usleep(100000);
+		}
+		ok2 = ok2 && locked;
+		/* Not reaped (a failure): taken down here all the same. */
+		(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
+		    major(dc.dev), minor(dc.dev));
+		if (access(sys, F_OK) == 0)
+			(void)dmcrypt_close(&dc);
+		(void)unlink(node);
+		if (dc2.name[0] != '\0')
+			(void)dmcrypt_close(&dc2);
+		if (ok2)
+			PASS();
+		else
+			FAILM("taken the other, or left its own");
+	} else
+		FAILM("the open under the prefix failed");
 
 cleanup:
 	(void)unlink(img);

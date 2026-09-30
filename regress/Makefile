@@ -1061,13 +1061,15 @@ check-keys: $(B)/test_keys
 
 # The session launcher's tests alone, the dom0 fstab's, and the
 # monitor's keys and share, as root.
-check-session: $(B)/test_session $(B)/test_dom0_paths $(B)/test_monitor_keys
+check-session: $(B)/test_session $(B)/test_dom0_paths $(B)/test_monitor_keys $(B)/test_dmcrypt
 	@echo "=== Running session unit tests as root ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo "=== Running dom0 path rules as root (LABEL= lines on loop devices) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
 	@echo "=== Running monitor_keys tests as root (the share mounted) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
+	@echo "=== Running dm-crypt tests as root (open's reaped) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 
 # The installer's tests alone: the answer file, the wizard, the lay-down.
 check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release $(B)/test_provision $(B)/test_media_key

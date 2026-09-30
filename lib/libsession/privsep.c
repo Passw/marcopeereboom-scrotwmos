@@ -797,6 +797,9 @@ monitor_session_release(struct monitor_session *ms)
 		(void)dmcrypt_close(&ms->dc);
 		ms->have_dc = 0;
 	}
+	/* What rescue's swmtool open left mapped goes with rescue. */
+	if (privsep_rescue[0] != '\0' && strcmp(ms->name, privsep_rescue) == 0)
+		mapped |= dmcrypt_reap(DMCRYPT_OPEN_PREFIX) == 0;
 	/* Closed, so written: its use moved the times the store keeps one. */
 	if (mapped)
 		monitor_store_stamp();
@@ -1534,7 +1537,7 @@ monitor_disks_open(int sync_fd)
 		}
 		/* dmcrypt_open owns fd (closes it on failure too). */
 		if (dmcrypt_open(fd, key, sizeof(key),
-		    DMCRYPT_LUKS2_OFFSET_SECTORS, node,
+		    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL,
 		    &monitor_disks[n]) != 0) {
 			warnx("monitor: cannot open %s (%s)", e.dev, src);
 			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_KEY :
@@ -1582,7 +1585,7 @@ monitor_image_map(const char *path, const uint8_t *key, size_t keylen,
 			return (-1);	/* confinement/stat error: no retry */
 		/* dmcrypt_open owns ifd (closes it on failure too). */
 		if (dmcrypt_open(ifd, key, keylen, DMCRYPT_LUKS2_OFFSET_SECTORS,
-		    node, dc) == 0)
+		    node, NULL, dc) == 0)
 			return (0);
 		if (tries >= 4) {
 			(void)snprintf(errbuf, errlen,

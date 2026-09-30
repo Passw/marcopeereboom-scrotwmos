@@ -38,6 +38,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>	/* makedev */
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -111,7 +112,7 @@ dm_hdr(struct dm_ioctl *di, uint32_t data_size, uint32_t flags,
  * never collides, and opaque so `dmsetup ls` (any root) learns nothing about
  * which world is mounted. */
 static int
-dmcrypt_name(struct dmcrypt *dc)
+dmcrypt_name(struct dmcrypt *dc, const char *prefix)
 {
 	static const char	hex[] = "0123456789abcdef";
 	unsigned char		rnd[DMCRYPT_NAME_RND];
@@ -121,7 +122,7 @@ dmcrypt_name(struct dmcrypt *dc)
 		warn("dmcrypt: getentropy");
 		return (-1);
 	}
-	memcpy(dc->name, "swm-", 4);
+	memcpy(dc->name, prefix != NULL ? prefix : "swm-", 4);
 	for (i = 0; i < sizeof(rnd); i++) {
 		dc->name[4 + 2 * i] = hex[rnd[i] >> 4];
 		dc->name[4 + 2 * i + 1] = hex[rnd[i] & 0x0f];
@@ -384,7 +385,8 @@ image_lock(int fd)
 
 int
 dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
-    uint64_t data_offset, const char *node_path, struct dmcrypt *dc)
+    uint64_t data_offset, const char *node_path, const char *prefix,
+    struct dmcrypt *dc)
 {
 	char		loopdev[DMCRYPT_DEVPATH_MAX];
 	uint64_t	sectors;
@@ -419,7 +421,7 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)close(ifd);
 		return (-1);
 	}
-	if (dmcrypt_name(dc) != 0) {
+	if (dmcrypt_name(dc, prefix) != 0) {
 		(void)close(ifd);
 		return (-1);
 	}
@@ -531,4 +533,36 @@ dmcrypt_close(struct dmcrypt *dc)
 		dc->img_fd = -1;
 	}
 	return (rc);
+}
+
+int
+dmcrypt_reap(const char *prefix)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[300], name[DM_NAME_LEN];
+	ssize_t		 n;
+	int		 fd, cfd;
+
+	if ((cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) < 0 ||
+	    (d = opendir("/sys/block")) == NULL) {
+		warn("dmcrypt: reap %s", prefix);
+		(void)close(cfd);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		(void)snprintf(p, sizeof(p), "/sys/block/%s/dm/name",
+		    de->d_name);
+		if (strncmp(de->d_name, "dm-", 3) != 0 ||
+		    (fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		n = read(fd, name, sizeof(name) - 1);
+		(void)close(fd);
+		if (n > 0 && (name[n - 1] = '\0', strncmp(name, prefix, 4)) ==
+		    0 && dm_remove(cfd, name, DM_DEFERRED_REMOVE) == 0)
+			warnx("dmcrypt: %s, left mapped, removed", name);
+	}
+	(void)close(cfd);
+	(void)closedir(d);
+	return (0);
 }
