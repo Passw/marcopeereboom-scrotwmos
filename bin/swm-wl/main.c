@@ -6730,6 +6730,74 @@ hotplug_lock_cb(void *data)
 }
 #endif
 
+/*
+ * F7's record of the input devices (wl.h): slots 0..input_nrec - 1 are
+ * filled; a full record reuses the oldest gone, else the oldest, in its
+ * place (a slot's listener is live, so no slot moves).
+ */
+static struct input_rec	input_rec[INPUT_RECS];
+static int		input_nrec;
+
+const struct input_rec *
+input_recs(int *n)
+{
+	*n = input_nrec;
+	return (input_rec);
+}
+
+static void
+input_rec_gone(struct wl_listener *listener, void *data)
+{
+	struct input_rec	*r = wl_container_of(listener, r, destroy);
+
+	(void)data;
+	r->gone = true;
+	wl_list_remove(&r->destroy.link);
+}
+
+static void
+input_rec_add(struct wlr_input_device *device, bool refused)
+{
+	struct input_rec	*r;
+	struct timespec		 ts;
+	const char		*sys;
+	int			 i, use = -1;
+
+	if (input_nrec < INPUT_RECS)
+		use = input_nrec++;
+	else {
+		for (i = 0; i < INPUT_RECS; i++)
+			if (input_rec[i].gone && (use == -1 ||
+			    input_rec[i].at_ms < input_rec[use].at_ms))
+				use = i;
+		if (use == -1)
+			for (use = 0, i = 1; i < INPUT_RECS; i++)
+				if (input_rec[i].at_ms < input_rec[use].at_ms)
+					use = i;
+		if (!input_rec[use].gone)
+			wl_list_remove(&input_rec[use].destroy.link);
+	}
+	r = &input_rec[use];
+	memset(r, 0, sizeof(*r));
+	(void)strlcpy(r->name, device->name != NULL ? device->name :
+	    "(unnamed)", sizeof(r->name));
+	r->kind = device->type == WLR_INPUT_DEVICE_KEYBOARD ?
+	    INPUT_REC_KEYBOARD : device->type == WLR_INPUT_DEVICE_POINTER ?
+	    INPUT_REC_POINTER : device->type == WLR_INPUT_DEVICE_TOUCH ?
+	    INPUT_REC_TOUCH : device->type == WLR_INPUT_DEVICE_TABLET ?
+	    INPUT_REC_TABLET : device->type == WLR_INPUT_DEVICE_TABLET_PAD ?
+	    INPUT_REC_PAD : INPUT_REC_SWITCH;
+	if (wlr_input_device_is_libinput(device) &&
+	    (sys = libinput_device_get_sysname(
+	    wlr_libinput_get_device_handle(device))) != NULL)
+		(void)strlcpy(r->sysname, sys, sizeof(r->sysname));
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	r->at_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+	r->refused = refused;
+	r->destroy.notify = input_rec_gone;
+	wl_signal_add(&device->events.destroy, &r->destroy);
+}
+
 static void
 new_input_handler(struct wl_listener *listener, void *data)
 {
@@ -6746,6 +6814,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 	    device->type == WLR_INPUT_DEVICE_POINTER ? "pointer" :
 	    device->type == WLR_INPUT_DEVICE_TOUCH ? "touch" : "device",
 	    device->name != NULL ? device->name : "(unnamed)");
+	input_rec_add(device, hotplug_locked && !allow_hotplug);
 
 	/*
 	 * Appliance hotplug lock: once the boot coldplug window has closed, a

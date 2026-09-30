@@ -396,6 +396,31 @@ void	panel_toggle(int n, bool real);
 void	panel_key(xkb_keysym_t sym, bool real);
 void	panel_refresh(void);
 
+/*
+ * The input devices the backend handed the compositor (main.c), for F7
+ * (the panel): each its name (the device's own
+ * words), kind, libinput sysname, when it came (CLOCK_MONOTONIC ms),
+ * whether the hotplug lock refused it, and whether it is gone.  At most
+ * INPUT_RECS; a full record reuses the oldest gone, else the oldest.
+ */
+#define INPUT_RECS		16
+#define INPUT_REC_KEYBOARD	1
+#define INPUT_REC_POINTER	2
+#define INPUT_REC_TOUCH		3
+#define INPUT_REC_TABLET	4
+#define INPUT_REC_PAD		5
+#define INPUT_REC_SWITCH	6
+struct input_rec {
+	char			 name[64];
+	char			 sysname[32];	/* "event5"; "" unknown */
+	int			 kind;		/* INPUT_REC_* */
+	uint64_t		 at_ms;
+	bool			 refused;
+	bool			 gone;
+	struct wl_listener	 destroy;	/* live while !gone */
+};
+const struct input_rec	*input_recs(int *);
+
 /* What F9 says: the compositor's name, version and build (main.c). */
 #ifndef SWM_NAME
 #define SWM_NAME	"scrotwmos"

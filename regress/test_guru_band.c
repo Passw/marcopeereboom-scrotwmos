@@ -1041,6 +1041,13 @@ cells(const char *name, int x0, int y0, int x1, int y1)
  */
 #define F8_CORE_CELLS	131, 382, 729, 398
 #define F8_FAN		462, 478
+/*
+ * F7, one row apart: its first USB device, line 15, row 19: y 382..398
+ * (the test boxes have one); its first output, line 24, row 28: y
+ * 562..578, a headless one here.  The old F7's last line was row 17.
+ */
+#define F7_USB		382, 398
+#define F7_OUTPUT	562, 578
 
 /*
  * Whether either output's shot shows the panels' green in rows y0..y1
@@ -1317,10 +1324,12 @@ panel_legs(void)
 	    seen(log, "panel 6: closed", 0),
 	    "Esc goes back to the disks, and Esc again closes");
 	check(alt("F7") == 0 && seen(log, "panel 7: open", 0) &&
-	    green("p7") == 1 &&
+	    green("p7") == 1 && rows("p7usb", F7_USB) == 1 &&
+	    rows("p7out", F7_OUTPUT) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 7: closed", 0),
-	    "MOD+F7 draws devices; Esc closes");
+	    "MOD+F7 names devices: a USB device's row and an output's; Esc "
+	    "closes");
 	check(alt("F8") == 0 && seen(log, "panel 8: open", 0) &&
 	    green("p8") == 1, "MOD+F8 draws machine");
 	/* Its cpu graph needs two of the rings' seconds: wait for it. */

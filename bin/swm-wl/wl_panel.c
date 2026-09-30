@@ -83,6 +83,7 @@ static bool			 panel_drawn;	/* its words are on the glass */
 
 static void	panel_close(void);
 static void	panel_draw(void);
+static struct wlr_output *panel_where(void);
 
 /*
  * F2 top: a row per session the config names, its numbers from the
@@ -1130,88 +1131,264 @@ f6_detail_line(char *raw, size_t len, int idx)
 	} else if (idx == 6 + F6_PARTS && f6p_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6p_more);
 }
-
 /*
- * F7 devices: the kernel's input devices by kind and count, no name,
- * sorted by what they can send (capabilities/ev): a relative axis is a
- * pointer, an absolute one a touchpad, tablet or touch screen, a key
- * that repeats a keyboard; and whether one plugged in now is taken.
- * Sampled on open.
+ * F7 devices: the dom0's devices, named.  The input devices
+ * the compositor was handed, from its record (main.c): each its name --
+ * the device's own words, escaped when drawn: a BadUSB names itself what
+ * it likes -- its kind, where it is plugged (its phys), when it came,
+ * and whether it was taken, refused by the hotplug lock, or is gone,
+ * newest first.  Then the USB devices, not the hubs, each its port,
+ * vendor and product and class, not its name (its lock, f7_line) and no
+ * time (a sysfs node's times move).  Then the outputs, each its name,
+ * make and model, mode, scale and place, and the one with the focus.
+ * Nothing from inside a world.  One row apart, sampled on open.
  */
-#define EV_BIT(ev, b)	(((ev) >> (b)) & 1UL)
+#define F7_INPUTS	10
+#define F7_USBS		6
+#define F7_OUTS		4
+#define F7_LINES	29
 
-static int	f7_kbd, f7_ptr, f7_abs, f7_other;
+struct f7_in {
+	char		name[64];
+	char		phys[48];
+	int		kind;		/* INPUT_REC_* */
+	uint64_t	at_ms;
+	bool		refused, gone;
+};
+
+struct f7_usb {
+	char		port[NAME_MAX + 1];
+	unsigned int	vid, pid, cls;
+};
+
+struct f7_out {
+	char		name[32];
+	char		what[64];	/* make and model */
+	int		w, h, mhz, x, y;
+	float		scale;
+	bool		focus;
+};
+
+static struct f7_in	f7i[INPUT_RECS];
+static int		f7i_n;
+static struct f7_usb	f7u[F7_USBS];
+static int		f7u_n, f7u_more;
+static struct f7_out	f7o[F7_OUTS];
+static int		f7o_n, f7o_more;
+
+/* The first line of path into buf, its newline cut; "" if none. */
+static void
+f7_read(const char *path, char *buf, size_t len)
+{
+	FILE	*f;
+
+	buf[0] = '\0';
+	if ((f = fopen(path, "re")) == NULL)
+		return;
+	if (fgets(buf, (int)len, f) == NULL)
+		buf[0] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	(void)fclose(f);
+}
 
 static void
 f7_sample(void)
 {
-	char		 path[PATH_MAX];
-	struct dirent	*de;
-	unsigned long	 ev;
-	FILE		*f;
-	DIR		*d;
-	int		 ok;
+	const struct input_rec		*rec;
+	struct wlr_output_layout_output	*lo;
+	struct wlr_output		*focus = panel_where();
+	struct f7_in			 t;
+	struct dirent			*de;
+	DIR				*d;
+	char				 path[PATH_MAX], v[16];
+	int				 i, j, n;
 
-	f7_kbd = f7_ptr = f7_abs = f7_other = 0;
-	if ((d = opendir("/sys/class/input")) == NULL)
-		return;
-	while ((de = readdir(d)) != NULL) {
-		if (strncmp(de->d_name, "input", 5) != 0 ||
+	/* The record, newest first: a device refused now is never "more". */
+	rec = input_recs(&n);
+	for (f7i_n = 0; f7i_n < n; f7i_n++) {
+		(void)strlcpy(f7i[f7i_n].name, rec[f7i_n].name,
+		    sizeof(f7i[f7i_n].name));
+		f7i[f7i_n].kind = rec[f7i_n].kind;
+		f7i[f7i_n].at_ms = rec[f7i_n].at_ms;
+		f7i[f7i_n].refused = rec[f7i_n].refused;
+		f7i[f7i_n].gone = rec[f7i_n].gone;
+		f7i[f7i_n].phys[0] = '\0';
+		if (!rec[f7i_n].gone && rec[f7i_n].sysname[0] != '\0' &&
 		    snprintf(path, sizeof(path),
-		    "/sys/class/input/%s/capabilities/ev", de->d_name) >=
-		    (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
-			continue;
-		ok = fscanf(f, "%lx", &ev) == 1;
-		(void)fclose(f);
-		if (!ok)
-			continue;
-		if (EV_BIT(ev, 2))		/* EV_REL */
-			f7_ptr++;
-		else if (EV_BIT(ev, 3))		/* EV_ABS */
-			f7_abs++;
-		else if (EV_BIT(ev, 20))	/* EV_REP */
-			f7_kbd++;
-		else
-			f7_other++;
+		    "/sys/class/input/%s/device/phys", rec[f7i_n].sysname) <
+		    (int)sizeof(path))
+			f7_read(path, f7i[f7i_n].phys, sizeof(f7i[f7i_n].phys));
 	}
-	(void)closedir(d);
+	for (i = 1; i < f7i_n; i++)
+		for (j = i; j > 0 && f7i[j - 1].at_ms < f7i[j].at_ms; j--) {
+			t = f7i[j];
+			f7i[j] = f7i[j - 1];
+			f7i[j - 1] = t;
+		}
+
+	/* The USB devices: B-P, not an interface (B-P:C.I), not a hub. */
+	f7u_n = f7u_more = 0;
+	if ((d = opendir("/sys/bus/usb/devices")) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (strchr(de->d_name, '-') == NULL ||
+			    strchr(de->d_name, ':') != NULL)
+				continue;
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/usb/devices/%s/bDeviceClass", de->d_name);
+			f7_read(path, v, sizeof(v));
+			if (v[0] == '\0' || strtoul(v, NULL, 16) == 0x09)
+				continue;
+			if (f7u_n == F7_USBS) {
+				f7u_more++;
+				continue;
+			}
+			(void)strlcpy(f7u[f7u_n].port, de->d_name,
+			    sizeof(f7u[f7u_n].port));
+			f7u[f7u_n].cls = (unsigned int)strtoul(v, NULL, 16);
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/usb/devices/%s/idVendor", de->d_name);
+			f7_read(path, v, sizeof(v));
+			f7u[f7u_n].vid = (unsigned int)strtoul(v, NULL, 16);
+			(void)snprintf(path, sizeof(path),
+			    "/sys/bus/usb/devices/%s/idProduct", de->d_name);
+			f7_read(path, v, sizeof(v));
+			f7u[f7u_n].pid = (unsigned int)strtoul(v, NULL, 16);
+			f7u_n++;
+		}
+		(void)closedir(d);
+	}
+
+	/* The outputs, as the layout has them. */
+	f7o_n = f7o_more = 0;
+	wl_list_for_each(lo, &output_layout->outputs, link) {
+		if (f7o_n == F7_OUTS) {
+			f7o_more++;
+			continue;
+		}
+		(void)strlcpy(f7o[f7o_n].name, lo->output->name,
+		    sizeof(f7o[f7o_n].name));
+		(void)snprintf(f7o[f7o_n].what, sizeof(f7o[f7o_n].what),
+		    "%.31s %.31s", lo->output->make != NULL ?
+		    lo->output->make : "", lo->output->model != NULL ?
+		    lo->output->model : "");
+		f7o[f7o_n].w = lo->output->width;
+		f7o[f7o_n].h = lo->output->height;
+		f7o[f7o_n].mhz = lo->output->refresh;
+		f7o[f7o_n].scale = lo->output->scale;
+		f7o[f7o_n].x = lo->x;
+		f7o[f7o_n].y = lo->y;
+		f7o[f7o_n].focus = lo->output == focus;
+		f7o_n++;
+	}
 }
 
-/* Line idx of F7 into raw. */
+/* A USB device's class (usb.org's base class codes), in words. */
+static const char *
+f7_class(unsigned int cls)
+{
+	switch (cls) {
+	case 0x00:
+		return ("each interface its own");
+	case 0x02:
+		return ("communications");
+	case 0x03:
+		return ("human interface");
+	case 0x06:
+		return ("image");
+	case 0x07:
+		return ("printer");
+	case 0x08:
+		return ("mass storage");
+	case 0x0a:
+		return ("cdc data");
+	case 0x0b:
+		return ("smart card");
+	case 0x0e:
+		return ("video");
+	case 0x11:
+		return ("billboard");
+	case 0xdc:
+		return ("diagnostic");
+	case 0xe0:
+		return ("wireless");
+	case 0xef:
+		return ("miscellaneous");
+	case 0xfe:
+		return ("application");
+	case 0xff:
+		return ("vendor's own");
+	default:
+		return ("-");
+	}
+}
+
+/*
+ * Line idx of F7 into raw: the inputs from line 2, the USB devices from
+ * line 15, the outputs from line 24.
+ */
 static void
 f7_line(char *raw, size_t len, int idx)
 {
-	extern bool	allow_hotplug;
+	extern bool		 allow_hotplug;
+	static const char	*kind[] = { "", "keyboard", "pointer", "touch",
+				    "tablet", "pad", "switch" };
+	const struct f7_in	*in;
+	const struct f7_usb	*u;
+	const struct f7_out	*o;
+	char			 came[32];
+	uint64_t		 s;
 
-	switch (idx) {
-	case 0:
-		(void)snprintf(raw, len, "sampled on open    Esc closes");
-		break;
-	case 1:
-		(void)snprintf(raw, len, "  %-28s %5s", "kind", "count");
-		break;
-	case 2:
-		(void)snprintf(raw, len, "  %-28s %5d", "keyboards", f7_kbd);
-		break;
-	case 3:
-		(void)snprintf(raw, len, "  %-28s %5d", "pointers", f7_ptr);
-		break;
-	case 4:
-		(void)snprintf(raw, len, "  %-28s %5d",
-		    "touchpads, tablets, touch", f7_abs);
-		break;
-	case 5:
-		(void)snprintf(raw, len, "  %-28s %5d",
-		    "other (buttons, switches)", f7_other);
-		break;
-	case 7:
-		(void)snprintf(raw, len, "  a device plugged in now: %s",
-		    allow_hotplug ? "taken (allow_hotplug)" :
-		    "refused, once the boot's devices are in");
-		break;
-	default:
-		break;
-	}
+	if (idx == 0)
+		(void)snprintf(raw, len, "sampled on open    Esc closes    a "
+		    "device plugged in now: %s", allow_hotplug ? "taken" :
+		    "refused, once the boot's are in");
+	else if (idx == 1)
+		(void)snprintf(raw, len, "  %-13s %-8s %9s  %-22s %s", "input",
+		    "kind", "came", "where", "name");
+	else if (idx == 2 && f7i_n == 0)
+		(void)snprintf(raw, len, "  none handed to the compositor");
+	else if (idx >= 2 && idx - 2 < f7i_n && idx - 2 < F7_INPUTS) {
+		/* The name last: escaped, it can be four cells a byte. */
+		in = &f7i[idx - 2];
+		s = in->at_ms / 1000;
+		(void)snprintf(came, sizeof(came), "%" PRIu64 ":%02" PRIu64
+		    ":%02" PRIu64, s / 3600, s % 3600 / 60, s % 60);
+		(void)snprintf(raw, len, "  %-13s %-8s %9s  %-22.22s %.28s",
+		    in->refused ? (in->gone ? "refused, gone" : "refused") :
+		    (in->gone ? "gone" : "taken"),
+		    in->kind >= INPUT_REC_KEYBOARD &&
+		    in->kind <= INPUT_REC_SWITCH ? kind[in->kind] : "-", came,
+		    in->phys[0] != '\0' ? in->phys : "-", in->name);
+	} else if (idx == 2 + F7_INPUTS && f7i_n > F7_INPUTS)
+		(void)snprintf(raw, len, "  and %d more", f7i_n - F7_INPUTS);
+	else if (idx == 14)
+		(void)snprintf(raw, len, "  %-12s %-9s %s", "usb", "id",
+		    "class");
+	else if (idx == 15 && f7u_n == 0)
+		(void)snprintf(raw, len, "  no USB devices");
+	else if (idx >= 15 && idx - 15 < f7u_n) {
+		/*
+		 * Not its product string: reading it takes the device's
+		 * lock, held through its probe, which a BadUSB stretches for
+		 * seconds a transfer -- on the compositor's loop.
+		 */
+		u = &f7u[idx - 15];
+		(void)snprintf(raw, len, "  %-12.12s %04x:%04x %02x %s",
+		    u->port, u->vid & 0xffff, u->pid & 0xffff, u->cls & 0xff,
+		    f7_class(u->cls));
+	} else if (idx == 15 + F7_USBS && f7u_more > 0)
+		(void)snprintf(raw, len, "  and %d more", f7u_more);
+	else if (idx == 23)
+		(void)snprintf(raw, len, "  %-12s %-32s %-16s %5s  %s",
+		    "output", "make, model", "mode", "scale", "at");
+	else if (idx >= 24 && idx - 24 < f7o_n) {
+		o = &f7o[idx - 24];
+		(void)snprintf(raw, len, "  %-12.12s %-32.32s %5dx%-5d%3d Hz "
+		    "%5.2f  %d,%d%s", o->name, o->what, o->w, o->h,
+		    (o->mhz + 500) / 1000, (double)o->scale, o->x, o->y,
+		    o->focus ? "  the focus" : "");
+	} else if (idx == 24 + F7_OUTS && f7o_more > 0)
+		(void)snprintf(raw, len, "  and %d more", f7o_more);
 }
 
 /*
@@ -2724,11 +2901,11 @@ panel_draw(void)
 	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
-	    panel_open == 8 ? F8_LINES :
+	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
 	    PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
-	    panel_open == 6 ? 1 : 2;
+	    panel_open == 6 || panel_open == 7 ? 1 : 2;
 	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
 	    (int)f3.n - (g.rows - 7) : 0;
 	for (i = 0; i < nl - skip; i++) {
