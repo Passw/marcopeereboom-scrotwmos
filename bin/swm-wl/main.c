@@ -1450,16 +1450,20 @@ seat_take(const char *site)
 }
 
 /*
- * The dom0 gives the seat back: to the window the screen names, or,
- * when it names none -- a window that mapped meanwhile was refused the
- * seat -- to the one a workspace switch would pick.  focus_view still
- * refuses while the dom0 owns the input.
+ * The dom0 gives the seat back: to a layer surface that holds the
+ * keyboard exclusively (layer_give_keyboard), else to the window the
+ * screen names, or, when it names none -- a window that mapped meanwhile
+ * was refused the seat -- to the one a workspace switch would pick.
+ * focus_view still refuses while the dom0 owns the input.
  */
 void
 seat_give_back(void)
 {
 	struct swm_win	*w = wscr.base.focus;
 
+	/* A layer surface that holds the keyboard exclusively, first. */
+	if (layer_give_keyboard())
+		return;
 	if (w == NULL && wscr.base.r_focus != NULL)
 		w = ws_focus_target(wscr.base.r_focus->ws);
 	if (w != NULL)

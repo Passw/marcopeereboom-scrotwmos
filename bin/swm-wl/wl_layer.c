@@ -482,6 +482,40 @@ layer_setup(struct wl_display *display)
 }
 
 /*
+ * The keyboard back to a layer surface that holds it exclusively, when
+ * the dom0 gives the seat back (seat_give_back): the topmost mapped one,
+ * the newest on a tie (the list is newest first), before any window: a
+ * launcher up when a band, the lock or a dead end came has it again
+ * after, and one that mapped meanwhile (layer_surface_map refused it)
+ * gets it.  1 when one took it; 0 when none, or while the dom0 still
+ * owns the input.
+ */
+int
+layer_give_keyboard(void)
+{
+	struct layer_surface	*ls, *top = NULL;
+	struct wlr_keyboard	*kb;
+
+	if (dom0_owns_input())
+		return (0);
+	wl_list_for_each(ls, &layer_surface_list, link) {
+		if (!ls->mapped ||
+		    ls->wlr_layer_surface->current.keyboard_interactive !=
+		    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE)
+			continue;
+		if (top == NULL || ls->current_layer > top->current_layer)
+			top = ls;
+	}
+	if (top == NULL)
+		return (0);
+	if ((kb = wlr_seat_get_keyboard(seat)) != NULL)
+		wlr_seat_keyboard_notify_enter(seat,
+		    top->wlr_layer_surface->surface, kb->keycodes,
+		    kb->num_keycodes, &kb->modifiers);
+	return (1);
+}
+
+/*
  * Close all layer surfaces bound to a dying output.
  * Called from output_destroy_handler in main.c BEFORE the output is freed.
  * Destroying the wlr_layer_surface triggers the destroy listener, which

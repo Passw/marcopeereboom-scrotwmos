@@ -404,6 +404,60 @@ write_file(const char *path, const char *text)
 /* The band's strip, the top of the output. */
 #define STRIP	0, 0, 1280, 220
 
+static const char	layer_conf[] =
+    "modkey\t\t\t= Mod1\n"
+    "session_default\t\t= host\n"
+    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+    "wayland_output_width\t= 1280\n"
+    "wayland_output_height\t= 800\n";
+
+/*
+ * The seat given back goes first to a layer surface that holds the
+ * keyboard exclusively (layer_give_keyboard): a launcher up over a
+ * window when the lock comes has the keyboard again when it goes, and
+ * the window under it does not.  The lock stands in for a band, which a
+ * client cannot continue; both give the seat back the same way.
+ */
+static void
+layer_legs(void)
+{
+	char	conf[PATH_MAX + 16], log[PATH_MAX + 16];
+	char	win[PATH_MAX + 16], lay[PATH_MAX + 16], out[PATH_MAX + 16];
+	pid_t	cw, cl, lk, kb;
+	int	lf, wf;
+
+	(void)snprintf(conf, sizeof(conf), "%s/y.conf", work);
+	(void)snprintf(log, sizeof(log), "%s/y.log", work);
+	(void)snprintf(win, sizeof(win), "%s/ywin.out", work);
+	(void)snprintf(lay, sizeof(lay), "%s/ylay.out", work);
+	(void)snprintf(out, sizeof(out), "%s/ylock.out", work);
+	if (write_file(conf, layer_conf) != 0)
+		skip("cannot write the config");
+	start(conf, log, 0);
+	check(display(log) == 0, "the compositor starts, for the launcher");
+	/* Headless has no keyboard until a client makes one: this one lasts. */
+	kb = spawn((const char *[]){ "wtype", "-s", "20000", NULL }, NULL);
+	cw = spawn((const char *[]){ tc, "-t", "underwin", "-d", "30000",
+	    NULL }, win);
+	check(seen(win, "^FOCUS_IN$", 0), "a window has the keyboard");
+	cl = spawn((const char *[]){ tc, "-l", "3", "-t", "launcher", "-d",
+	    "30000", NULL }, lay);
+	check(seen(lay, "^FOCUS_IN$", 0),
+	    "a launcher (an exclusive layer surface) takes it");
+	lf = lines(lay, "^FOCUS_IN$");
+	wf = lines(win, "^FOCUS_IN$");
+	lk = spawn((const char *[]){ lc, "-u", "-d", "3000", NULL }, out);
+	check(seen(out, "^LOCKED$", 0) && seen(out, "^UNLOCKED$", 0) &&
+	    seen(lay, "^FOCUS_IN$", lf) && lines(win, "^FOCUS_IN$") == wf,
+	    "the lock gone, the launcher has the keyboard again, not the "
+	    "window under it");
+	reap(lk);
+	reap(cl);
+	reap(kb);
+	reap(cw);
+	stop();
+}
+
 static const char	user_conf[] =
     "modkey\t\t\t= Mod1\n"
     "session_default\t\t= work\n"
@@ -592,6 +646,7 @@ user_legs(void)
 	    "a reload keeps the alert that waits");
 	reap(cw);
 	stop();
+	layer_legs();
 }
 
 static const char	root_conf[] =

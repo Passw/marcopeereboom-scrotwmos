@@ -323,6 +323,7 @@ void	layer_setup(struct wl_display *);
 void	layer_cleanup(void);
 void	layer_arrange_all(void);
 void	layer_close_for_output(struct wlr_output *);
+int	layer_give_keyboard(void);
 
 /* --- wl_lock.c ----------------------------------------------------------- */
 
