@@ -42,7 +42,9 @@
  * net VM routes nothing.  The trunk's alerts.  Last, stage 4's own
  * run: the uplink's carrier down and up under a flow that spans it, three
  * flaps inside a minute, the uplink unplugged and plugged back under
- * another name, and another NIC under its name while it is gone.
+ * another name, and another NIC under its name while it is gone.  Then stage 5's containers:
+ * a nat container on the switch, its tap its port, beside a VM; then a
+ * nat container alone, with no net VM, which gets no network.
  *
  * Read from the processes and the logs, never from counts.  A pid read
  * from a log is only a candidate (a guest writes that log too): it is
@@ -53,7 +55,7 @@
  * and send no ICMP).
  *
  * The C port of test_vm_switch.sh: its 55 rows at their positions, then
- * 2 for 4a and 20 for stage 4.  Shell line, function, what is read:
+ * 2, 20 and 11 more.  Shell line, function, what is read:
  *
  *   1  :451  run1   the monitor's caps: no CAP_SYS_TIME, the dev run line
  *   2  :616  run1   the tags' lines; none for vmnone
@@ -109,6 +111,17 @@
  *  56-57    rows4a  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
  *                   run 2's deadline
  *  58-77    run3    stage 4
+ *  78       run4    a nat container on the switch, as tag 2, said
+ *  79       run4    the monitor's tap and the trunk's tun fd: one file
+ *  80       run4    its probe: nat=R, gw, the VM, the LAN T124; witness
+ *  81       run4    the VM's probe of the container: T124
+ *  82       run4    its resolver its gateway, read-only; a name resolved
+ *  83       run4    its uid, no caps, its own netns
+ *  84       run4    a new trunk takes the tap; the container out again
+ *  85       run4    its end: held, DROPPED, down, flushed; no tun fd left
+ *  86       run5    no net VM: said, no network
+ *  87       run5    no port, no trunk, no swmc link
+ *  88       run5    its probe fails at once
  *
  * A baseline the shell took as a count is here a byte offset taken at the
  * same point; a wait is for a match past it.
@@ -131,6 +144,7 @@
 
 #include <arpa/inet.h>
 #include <linux/capability.h>
+#include <linux/kcmp.h>
 #include <linux/loop.h>
 #include <linux/openat2.h>
 #include <net/if.h>
@@ -152,11 +166,14 @@
 #include "e2e.h"
 #include "tally.h"
 #include "vmsw_re.h"
+#include "root_store.h"
 
-#define PLAN		77
+#define PLAN		88
 #define PLAN_RUN1	49		/* rows 1-49 */
 #define PLAN_RUN2	6		/* rows 50-55 */
 #define PLAN_S4		20		/* rows 58-77 */
+#define PLAN_RUN4	8		/* rows 78-85 */
+#define PLAN_RUN5	3		/* rows 86-88 */
 
 #define NO		"vmnone"
 #define NO_UID		500002
@@ -164,6 +181,8 @@
 #define SW_UID		500001
 #define SW2		"vmsw2"
 #define SW2_UID		500003
+#define CT		"ctsw"
+#define CT_UID		500004
 #define TRUNK_UID	499998		/* NET_TRUNK_UID, session_uid.h */
 /*
  * The servers parse what the guests send: a uid of their own, no home,
@@ -219,6 +238,21 @@ static const uint8_t	other_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x02 };
 			"echo $((${EPOCHREALTIME/./}-${t/./}));done|sort -n|" \
 			"awk \"{a[NR]=\\$1;s+=\\$1}END{print \\\"swmrtt\\\"," \
 			"a[1],int(s/NR),a[990],a[NR]}\""
+/*
+ * Stage 5's: a container's probe (tag 2: its gateway .9; the VM, tag 1,
+ * at .6), what it is, and the VM's probe of the container.
+ */
+#define PROBEC_BODY	R_FN ";echo swmprobc nat=$(r 198.51.100.1 9) " \
+			"gw=$(r 100.64.0.9 3) x=$(r 100.64.0.6 3) " \
+			"lan=$(r 10.9.0.1 3)"
+#define INFOC_BODY	"set -- $(getent ahostsv4 x.test);" \
+			"f=$(readlink -f /etc/resolv.conf);echo swmprobi " \
+			"id=$UID cap=$(grep CapEff /proc/$$/status|" \
+			"cut -f2) ns=$(readlink /proc/$$/ns/net) " \
+			"ro=$(grep -c \" $f ro[, ]\" /proc/$$/mountinfo) " \
+			"rs=$(head -1 $f|tr \" \" _) dns=$1"
+#define PROBE4_BODY	R_FN ";echo swmprob4 nat=$(r 198.51.100.1 9) " \
+			"ct=$(r 100.64.0.10 3)"
 
 struct srv {
 	pid_t		 pid;
@@ -263,7 +297,7 @@ static struct {
 	int		 base;
 	int		 nsrv;			/* srv logs so far */
 	struct srv	 srv, bulk, dns, ntpp, ntpcp;
-	struct run	 r1, r2, r3;
+	struct run	 r1, r2, r3, r4, r5;
 	struct run	*r;			/* the one running */
 	int		 row;
 } V;
@@ -515,19 +549,21 @@ started_pid(const char *line)
 }
 
 /*
- * A VMM the monitor started, its pid from a log line: the line is said
- * before the child's exec, so the child is swm-wl, root's, for a moment
- * yet.  Five seconds for it to become the role's swm-vmm, while it is
- * still the monitor's child.  Its pidfd, or -1 said.
+ * A child the monitor started, its pid from a log line: the line is said
+ * before the child's exec, or its drop, so it is swm-wl, root's, for a
+ * moment yet.  Five seconds for it to become the role's -- comm, uid --
+ * while it is still the monitor's child.  Its pidfd, or -1 said.  A VMM
+ * is swm-vmm; a container's relay stays swm-wl, the monitor's copy,
+ * dropped to the container's uid.
  */
 static int
-trust_vmm(pid_t pid, uid_t uid, const char *what)
+trust_role(pid_t pid, const char *comm, uid_t uid, const char *what)
 {
 	long long	until = e2e_ms() + 5000;
 	int		fd;
 
 	for (;;) {
-		if ((fd = e2e_pid_trust(pid, V.r->mon, "swm-vmm", uid,
+		if ((fd = e2e_pid_trust(pid, V.r->mon, comm, uid,
 		    V.r->mon_start)) != -1)
 			return (fd);
 		if (e2e_ppid(pid) != V.r->mon || e2e_ms() >= until)
@@ -536,6 +572,12 @@ trust_vmm(pid_t pid, uid_t uid, const char *what)
 	}
 	printf("    %s pid %d from the log not trusted\n", what, (int)pid);
 	return (-1);
+}
+
+static int
+trust_vmm(pid_t pid, uid_t uid, const char *what)
+{
+	return (trust_role(pid, "swm-vmm", uid, what));
 }
 
 /*
@@ -562,9 +604,9 @@ trunk_pid(int *pfd)
 	return (pid);
 }
 
-/* A session's VMM from its launched line, trusted likewise. */
+/* A session's launched pid from its line, trusted as comm and uid. */
 static pid_t
-launched(const char *name, uid_t uid, int *pfd)
+launched_as(const char *name, const char *comm, uid_t uid, int *pfd)
 {
 	char	re[256], line[512];
 	char	*p;
@@ -575,13 +617,20 @@ launched(const char *name, uid_t uid, int *pfd)
 	if ((p = strstr(line, ": launched (pid ")) == NULL)
 		return (0);
 	pid = (pid_t)strtol(p + 16, NULL, 10);
-	if ((fd = trust_vmm(pid, uid, name)) == -1)
+	if ((fd = trust_role(pid, comm, uid, name)) == -1)
 		return (0);
 	if (pfd != NULL)
 		*pfd = fd;
 	else
 		(void)close(fd);
 	return (pid);
+}
+
+/* A session's VMM. */
+static pid_t
+launched(const char *name, uid_t uid, int *pfd)
+{
+	return (launched_as(name, "swm-vmm", uid, pfd));
 }
 
 /* Wait two minutes for a session to launch or fail: 0 launched. */
@@ -1211,8 +1260,8 @@ static int
 left_now(int say)
 {
 	static const unsigned	 uids[] = { TRUNK_UID, SW_UID, NO_UID,
-		SW2_UID };
-	static const char	*cgs[] = { SW, SW2, NO, "net.trunk" };
+		SW2_UID, CT_UID };
+	static const char	*cgs[] = { SW, SW2, NO, CT, "net.trunk" };
 	char			 path[256];
 	struct stat		 st;
 	pid_t			 p[8];
@@ -2790,6 +2839,379 @@ out:
 		(void)close(tnfd);
 }
 
+/*
+ * The fds of pid that are /dev/net/tun, into fds: their count, or -1.
+ * A tap has no name of its own in /proc: each one reads as the node.
+ */
+static int
+tun_fds(pid_t pid, int *fds, int max)
+{
+	char		 dir[64], path[320], link[64];
+	struct dirent	*d;
+	DIR		*dp;
+	ssize_t		 n;
+	int		 k = 0;
+
+	(void)snprintf(dir, sizeof(dir), "/proc/%d/fd", (int)pid);
+	if ((dp = opendir(dir)) == NULL)
+		return (-1);
+	while ((d = readdir(dp)) != NULL) {
+		if (d->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/%s", dir, d->d_name);
+		if ((n = readlink(path, link, sizeof(link) - 1)) <= 0)
+			continue;
+		link[n] = '\0';
+		if (strcmp(link, "/dev/net/tun") != 0)
+			continue;
+		if (k == max) {
+			(void)closedir(dp);
+			return (-1);
+		}
+		fds[k++] = atoi(d->d_name);
+	}
+	(void)closedir(dp);
+	return (k);
+}
+
+/*
+ * The monitor's one tun fd and the trunk's one are the same open file,
+ * the tap: kcmp, KCMP_FILE.  -1 for a kcmp that cannot answer (ENOSYS,
+ * EPERM), which fails its row, never skips it.
+ */
+static int
+same_tap(pid_t mon, pid_t trunk)
+{
+	int	mf[4], tf[4];
+
+	if (tun_fds(mon, mf, 4) != 1 || tun_fds(trunk, tf, 4) != 1)
+		return (0);
+	switch (syscall(SYS_kcmp, mon, trunk, KCMP_FILE, mf[0], tf[0])) {
+	case 0:
+		return (1);
+	case -1:
+		printf("    kcmp: %s\n", strerror(errno));
+		return (-1);
+	default:
+		return (0);
+	}
+}
+
+/* Whether a swmc link is in the host's netns: a container's tap left. */
+static int
+swmc_left(void)
+{
+	struct if_nameindex	*ni, *p;
+	int			 left = 0;
+
+	if ((ni = if_nameindex()) == NULL)
+		return (1);
+	for (p = ni; p->if_index != 0; p++)
+		if (strncmp(p->if_name, "swmc", 4) == 0) {
+			printf("    %s is in the host's netns\n", p->if_name);
+			left = 1;
+		}
+	if_freenameindex(ni);
+	return (left);
+}
+
+/* The inode of a namespace link, or 0. */
+static unsigned long
+ns_ino(const char *path)
+{
+	struct stat	st;
+
+	return (stat(path, &st) == 0 ? (unsigned long)st.st_ino : 0);
+}
+
+/*
+ * The container's home under the runtime dir, CT_UID's: the launcher
+ * binds it as root before its drop, so the dir above need not be.
+ */
+static int
+ct_home(char *home, size_t len)
+{
+	(void)snprintf(home, len, "%s/ct-home", V.work);
+	if (mkdir(home, 0700) != 0 && errno != EEXIST)
+		return (-1);
+	return (chown(home, CT_UID, CT_UID));
+}
+
+/*
+ * The container's root in the roots' store: ROOTFS
+ * bound at /srv/vmsw in a mount namespace of the run's own, once, which
+ * the monitor it starts inherits (root_store.h).  The launcher makes
+ * nothing in a root, so ROOTFS's .old_root is made here if absent, said.
+ * The path, or NULL.
+ */
+static const char *
+ct_root(void)
+{
+	static char	path[64];
+	char		p[PATH_MAX];
+
+	if (path[0] != '\0')
+		return (path);
+	(void)snprintf(p, sizeof(p), "%s/.old_root", V.rootfs);
+	if (mkdir(p, 0755) == 0)
+		printf("    setup: made %s (a mount point the launcher no "
+		    "longer makes)\n", p);
+	else if (errno != EEXIST)
+		return (NULL);
+	if (root_store_bind(V.rootfs, "vmsw", path, sizeof(path)) != 0) {
+		path[0] = '\0';
+		return (NULL);
+	}
+	return (path);
+}
+
+/*
+ * A nat container's lines: the operator's rootfs in the store (root),
+ * build's scrotwmd by a read-only mount of its directory and a home it
+ * owns, both in the launcher's /tmp (a nat container mounts nothing under
+ * /run, and the tree carries no mount point of theirs), workspace 4, its
+ * two programs.
+ */
+static void
+conf_ct(FILE *f, const char *home, const char *root)
+{
+	char	d[PATH_MAX];
+
+	(void)snprintf(d, sizeof(d), "%s/build/bin/scrotwmd", V.root);
+	fprintf(f, "session_isolation[%s]\t= container\n", CT);
+	fprintf(f, "session_uid[%s]\t= %u\n", CT, (unsigned)CT_UID);
+	fprintf(f, "session_rootfs[%s]\t= %s\n", CT, root);
+	fprintf(f, "session_daemon[%s]\t= /tmp/scrotwmd/scrotwmd\n", CT);
+	fprintf(f, "session_net[%s]\t= nat\n", CT);
+	fprintf(f, "session_mount[%s]\t= %s /tmp/scrotwmd ro\n", CT, d);
+	fprintf(f, "session_mount[%s]\t= %s /tmp/ct-home rw\n", CT, home);
+	fprintf(f, "session_env[%s]\t= HOME=/tmp/ct-home\n", CT);
+	fprintf(f, "workspace_session[4]\t= %s\n", CT);
+	conf_prog(f, "probec", PROBEC_BODY, "c");
+	conf_prog(f, "infoc", INFOC_BODY, "i");
+}
+
+/* The tag a session's port line names, or 0. */
+static unsigned
+port_tag(const char *name)
+{
+	char		 re[256], line[512];
+	const char	*p;
+
+	last(re_f(re, sizeof(re), RE_PORT_F, name), 0, line, sizeof(line));
+	return ((p = strstr(line, "net port tag ")) == NULL ? 0 :
+	    (unsigned)atoi(p + 13));
+}
+
+/*
+ * Run 4, stage 5's container on the switch: one switch VM, the control,
+ * and a nat container, its tap its port -- the monitor's fd, the trunk's
+ * the same open file; out through the NAT and nothing else; what it is;
+ * a trunk restart; its end: rows 78-85.
+ */
+static void
+run4(void)
+{
+	struct wit	 w;
+	const char	*root = NULL;
+	char		 upl[IFNAMSIZ], ups[IFNAMSIZ], home[PATH_MAX];
+	char		 re[256], line[1024], tag[16], want[64];
+	char		*dns[] = { V.dnsd, (char *)"10.9.0.54",
+		    (char *)"198.51.100.1", (char *)"3600", NULL };
+	FILE		*f;
+	size_t		 m, md;
+	pid_t		 tpid = 0, tnew = 0;
+	int		 vpfd = -1, cpfd = -1, tpfd = -1, tnfd = -1, i, ok;
+	int		 fds[4];
+
+	lname(upl, 'j');
+	lname(ups, 'k');
+	srv_stop(&V.srv);
+	srv_stop(&V.dns);
+	if (V.uns != -1)
+		(void)close(V.uns);
+	(void)strlcpy(V.upl, upl, sizeof(V.upl));
+	(void)strlcpy(V.ups, ups, sizeof(V.ups));
+	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(upl, ups, 1) == 0 &&
+	    dhcp_start("ok", ups) == 0 &&
+	    srv_spawn(&V.dns, "dns-s5.log", dns) == 0 &&
+	    ct_home(home, sizeof(home)) == 0 && (root = ct_root()) != NULL &&
+	    (f = conf_open("swm-s5.conf")) != NULL;
+	if (ok) {
+		conf_head(f);
+		conf_session(f, SW, "switch", SW_UID);
+		conf_ct(f, home, root);
+		fprintf(f, "workspace_session[1]\t= %s\n", SW);
+		fprintf(f, "session_default\t\t= %s\n", SW);
+		conf_prog(f, "probe4", PROBE4_BODY, "p");
+		fprintf(f, "net_uplink\t\t= %s\n", upl);
+		fprintf(f, "net_dns\t\t\t= 10.9.0.54\n");
+		(void)fclose(f);
+		(void)wait_released(SW);
+		(void)wait_released(CT);
+		ok = wm_start(&V.r4, "wm-s5.log", 0) == 0 &&
+		    wm_display(&V.r4) == 0 && wait_launch(SW) == 0 &&
+		    wait_launch(CT) == 0 &&
+		    launched(SW, SW_UID, &vpfd) > 0 &&
+		    launched_as(CT, "swm-wl", CT_UID, &cpfd) > 0 &&
+		    wait_re(RE_STARTED, 0, 30000) != -1 &&
+		    (tpid = trunk_pid(&tpfd)) > 0 &&
+		    wait_re(RE_READY, 0, 90000) != -1 &&
+		    wait_re(RE_LEASE, 0, 90000) != -1;
+	}
+	if (!ok) {
+		if (V.r == &V.r4)
+			show("session|trunk|launch|dhcp", 0, 8);
+		tally_fail("stage 5's container run did not come up: a VM, "
+		    "the container, a trunk ready, a lease");
+		tally_skip_note(PLAN_RUN4 - 1, "no container run");
+		V.row += PLAN_RUN4;
+		goto out;
+	}
+	(void)snprintf(tag, sizeof(tag), "%u", port_tag(CT));
+
+	row();
+	if (!tally_check(seen(re_f(re, sizeof(re), RE_CT_SWITCH_F, CT), 0) &&
+	    strcmp(tag, "2") == 0, "5: a nat container takes the switch, as "
+	    "tag 2"))
+		show("session " CT, 0, 6);
+	/* Its ADD sent once the tap is in its netns: eth0.2 up. */
+	(void)wait_re(re_f(re, sizeof(re), RE_UP_F, tag), 0, 60000);
+	row();
+	if (!tally_check(same_tap(V.r->mon, tpid) == 1,
+	    "5: the monitor's tap and the trunk's one tun fd: one open file"))
+		tally_detail("tun fds: monitor %d, trunk %d",
+		    tun_fds(V.r->mon, fds, 4), tun_fds(tpid, fds, 4));
+	row();
+	ok = probe_in_client("4", "c", RE_PROBEC, "", line, sizeof(line),
+	    &w) == 0 && e2e_match(RE_F_CT, line) && w.nat >= 1 && w.lan == 0;
+	if (!tally_check(ok, "5: the container reaches the host past the "
+	    "uplink (NAT); not its gateway, the VM or the LAN"))
+		tally_detail("%s; SYNs on the wire: nat %d lan %d", line,
+		    w.nat, w.lan);
+	row();
+	ok = run_in_client("1", "p", RE_PROBE4_F, SW, line, sizeof(line)) ==
+	    0 && e2e_match(RE_F_P4, line);
+	if (!tally_check(ok, "5: the VM does not reach the container"))
+		tally_detail("%s", line);
+	/*
+	 * Its resolver its gateway, bound read-only, and a name resolved
+	 * through it: the net VM asked net_dns, from the lease.
+	 */
+	row();
+	md = e2e_log_end(&V.dns.log);
+	ok = run_in_client("4", "i", RE_PROBEI, "", line, sizeof(line)) == 0;
+	ok = ok && strstr(line, " ro=1 rs=nameserver_100.64.0.9 "
+	    "dns=198.51.100.1") != NULL &&
+	    e2e_log_wait(&V.dns.log, RE_DNS_SEEN, md, 5000) != -1;
+	if (!tally_check(ok, "5: its resolver its gateway, read-only; a "
+	    "name resolved through the net VM"))
+		tally_detail("%s", line);
+	/* What it runs as: its uid, no caps, a netns not this test's. */
+	row();
+	(void)snprintf(want, sizeof(want), "ns=net:[%lu] ",
+	    ns_ino("/proc/self/ns/net"));
+	ok = strstr(line, " id=500004 cap=0000000000000000 ns=net:[") !=
+	    NULL && strstr(line, want) == NULL;
+	if (!tally_check(ok, "5: the container: its uid, no caps, its own "
+	    "netns"))
+		tally_detail("%s; this test's %s", line, want);
+	/* The trunk killed: the new one takes the tap again. */
+	row();
+	m = mark();
+	(void)e2e_signal(tpfd, SIGKILL);
+	ok = wait_re(RE_STARTED, m, 30000) != -1 &&
+	    (tnew = trunk_pid(&tnfd)) > 0 && tnew != tpid &&
+	    wait_re(re_f(re, sizeof(re), RE_UP_F, tag), m, 90000) != -1 &&
+	    wait_re(RE_LEASE, m, 90000) != -1 && same_tap(V.r->mon, tnew) == 1;
+	ok = ok && probe_in_client("4", "c", RE_PROBEC, "", line,
+	    sizeof(line), &w) == 0 && e2e_match(RE_F_CT, line) && w.nat >= 1;
+	if (!tally_check(ok, "5: a new trunk takes the tap again; the "
+	    "container out again"))
+		tally_detail("trunk %d; %s", (int)tnew, line);
+	/*
+	 * Its end: the slot held, the net VM's DROPPED, eth0.2 down and its
+	 * conntrack flushed; no tun fd held, the device gone with the netns.
+	 */
+	row();
+	m = mark();
+	(void)e2e_signal(cpfd, SIGKILL);
+	ok = wait_re(re_f(re, sizeof(re), RE_HELD_F, tag), m, 30000) != -1 &&
+	    wait_re(re_f(re, sizeof(re), RE_DROPPED_F, tag), m, 30000) !=
+	    -1 && seen(re_f(re, sizeof(re), RE_DOWN_F, tag), m) &&
+	    seen(re_f(re, sizeof(re), RE_FLUSH_F, tag), m);
+	for (i = 0; i < 100 && (tun_fds(V.r->mon, fds, 4) != 0 ||
+	    tun_fds(tnew, fds, 4) != 0); i++)
+		e2e_sleep(100);
+	if (!tally_check(ok && tun_fds(V.r->mon, fds, 4) == 0 &&
+	    tun_fds(tnew, fds, 4) == 0 && !swmc_left(), "5: the container "
+	    "gone: held, DROPPED, down, flushed; no tun fd, no swmc link"))
+		show("trunk: tag|eth0\\.|tag [0-9]+: its", m, 8);
+out:
+	if (V.r == &V.r4)
+		wm_stop(&V.r4);
+	srv_stop(&V.srv);
+	srv_stop(&V.dns);
+	if (vpfd != -1)
+		(void)close(vpfd);
+	if (cpfd != -1)
+		(void)close(cpfd);
+	if (tpfd != -1)
+		(void)close(tpfd);
+	if (tnfd != -1)
+		(void)close(tnfd);
+}
+
+/*
+ * Run 5: no net_uplink, a nat container alone.  No net VM routes it, so
+ * it has no network, said -- never the dom0's tap: rows 86-88.
+ */
+static void
+run5(void)
+{
+	char	home[PATH_MAX], re[256], line[1024];
+	FILE	*f;
+	const char	*root = NULL;
+	int	ok;
+
+	ok = ct_home(home, sizeof(home)) == 0 && (root = ct_root()) != NULL &&
+	    (f = conf_open("swm-s5none.conf")) != NULL;
+	if (ok) {
+		conf_head(f);
+		conf_ct(f, home, root);
+		fprintf(f, "session_default\t\t= %s\n", CT);
+		(void)fclose(f);
+		(void)wait_released(CT);
+		ok = wm_start(&V.r5, "wm-s5none.log", 0) == 0 &&
+		    wm_display(&V.r5) == 0 && wait_launch(CT) == 0;
+	}
+	if (!ok) {
+		if (V.r == &V.r5)
+			show("session|launch", 0, 8);
+		tally_fail("the container-alone run did not come up");
+		tally_skip_note(PLAN_RUN5 - 1, "no container-alone run");
+		V.row += PLAN_RUN5;
+		goto out;
+	}
+	row();
+	if (!tally_check(seen(re_f(re, sizeof(re), RE_CT_NONE_F, CT), 0),
+	    "5: no net VM routes a nat container: said, no network"))
+		show("session " CT, 0, 6);
+	row();
+	if (!tally_check(!seen(re_f(re, sizeof(re), RE_PORT_F, CT), 0) &&
+	    !seen(RE_STARTED, 0) && !swmc_left(),
+	    "5: no port, no trunk, no tap -- and not the dom0's"))
+		show("session " CT "|trunk|tap", 0, 6);
+	row();
+	ok = run_in_client("4", "c", RE_PROBEC, "", line, sizeof(line)) == 0 &&
+	    e2e_match(RE_F_CTNONE, line);
+	if (!tally_check(ok, "5: its probe fails at once: no route"))
+		tally_detail("%s", line);
+out:
+	if (V.r == &V.r5)
+		wm_stop(&V.r5);
+}
+
 /* The load, the nice and the rev, said at the start and the end. */
 static void
 context(const char *when)
@@ -2832,7 +3254,7 @@ static void
 uid_guard(void)
 {
 	static const unsigned	uids[] = { TRUNK_UID, SW_UID, NO_UID, SW2_UID,
-		SRV_UID };
+		CT_UID, SRV_UID };
 	pid_t			p[8];
 	size_t			i;
 	int			n;
@@ -2874,9 +3296,9 @@ preflight(int *made_root)
 static int
 dirs(int made_root)
 {
-	static const char	*cgs[] = { SW, SW2, NO, "net.trunk" };
+	static const char	*cgs[] = { SW, SW2, NO, CT, "net.trunk" };
 	static const unsigned	 uids[] = { TRUNK_UID, SW_UID, NO_UID,
-		SW2_UID, SRV_UID };
+		SW2_UID, CT_UID, SRV_UID };
 	struct statvfs		 sv;
 	char			 p[PATH_MAX];
 	size_t			 i;
@@ -3043,6 +3465,23 @@ run(void *arg)
 		V.row += PLAN_S4;
 	} else
 		run3();
+	if (gate() != 0) {
+		tally_fail("a run left processes or cgroups: stage 5's "
+		    "container runs cannot be read");
+		(void)left_now(1);
+		tally_skip_note(PLAN_RUN4 + PLAN_RUN5 - 1, "no container run");
+		V.row += PLAN_RUN4 + PLAN_RUN5;
+	} else {
+		run4();
+		if (gate() != 0) {
+			tally_fail("the container run left processes or "
+			    "cgroups: the container-alone run cannot be read");
+			(void)left_now(1);
+			tally_skip_note(PLAN_RUN5 - 1, "no container-alone run");
+			V.row += PLAN_RUN5;
+		} else
+			run5();
+	}
 	srv_stop(&V.srv);
 	srv_stop(&V.bulk);
 	srv_stop(&V.dns);

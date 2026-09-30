@@ -155,12 +155,16 @@ int	net_trunk_chan_owed(struct net_trunk *t, const int *ports);
 
 /*
  * Send an ADD for every live port the trunk was not sent: ports[tag - 1]
- * is the port's switch end, or -1.  0 when all went or one waits for room
- * (net_trunk_wants_write); -1 when the trunk must be killed: gone, a send
- * that failed otherwise, or none taken for NET_TRUNK_STALL_MS while one
- * waits -- a trunk that takes them slowly is not stalled.
+ * is the port's switch end, or -1; a tag whose bit is in taps
+ * (NET_TRUNK_TAG_BIT) is a container's tap, its ADD an ADD_TAP.  0 when
+ * all went or one waits for room (net_trunk_wants_write); -1 when the
+ * trunk must be killed: gone, a send that failed otherwise, or none taken
+ * for NET_TRUNK_STALL_MS while one waits -- a trunk that takes them
+ * slowly is not stalled.
  */
-int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t now);
+#define NET_TRUNK_TAG_BIT(tag)	(1ULL << ((tag) - 1))
+int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports,
+	    uint64_t taps, uint64_t now);
 
 /*
  * The uplink's carrier for a ready trunk, up as net_uplink_running
@@ -204,6 +208,19 @@ int	net_trunk_wants_write(const struct net_trunk *t);
  * so its alert says what it died of, not the monitor's kill.
  */
 void	net_trunk_killed(struct net_trunk *t, int ours);
+
+/*
+ * Stage 5: where a nat session's network goes.  A VM: the switch when a
+ * trunk can run and an uplink is held; else the dom0's tap when the dom0
+ * holds a lease (a dev run always); else none.  A container: the switch
+ * on the same terms, its tap its port; else none, never the dom0's tap
+ * at all; none too as uid 0, which could turn its netns's
+ * IPv6 back on through /proc/sys/net.  SESSION_NET_SWITCH,
+ * SESSION_NET_NAT (the dom0's tap) or SESSION_NET_NONE.
+ */
+int	net_trunk_nat_path(int container, int can_run, int uplink,
+	    int dom0_lease, uid_t run_uid);
+
 /*
  * Whether a /proc/<pid>/stat line says the task is exiting: its flags
  * word (field 9) carries PF_EXITING, set before a dying task gives up

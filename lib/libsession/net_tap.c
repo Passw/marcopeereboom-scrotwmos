@@ -150,7 +150,12 @@ net_tap_open(struct net_tap *nt)
 	if (fd == -1)
 		return (-1);
 	net_ifr(&ifr, nt->ifname);
-	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	/*
+	 * IFF_TUN_EXCL: a device of that name already there -- a stale
+	 * persistent one, with its owner and its filter -- is EBUSY, never
+	 * attached to.
+	 */
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL;
 	if (ioctl(fd, TUNSETIFF, &ifr) == -1)
 		goto fail;
 

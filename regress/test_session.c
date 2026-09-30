@@ -56,10 +56,13 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <linux/if_tun.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/sock_diag.h>
 #include <linux/unix_diag.h>
+#include <net/if.h>
 #include "lib/libcompat/strl.h"
 
 /*
@@ -1807,13 +1810,18 @@ test_validate_net_nic(void)
 		{ SESSION_NET_SWITCH, SESSION_KIND_VM, SESSION_UID_FLOOR,
 		    NULL },
 		{ SESSION_NET_NAT, SESSION_KIND_DAEMON, SESSION_UID_FLOOR,
-		    "net nat is only valid for a VM session" },
+		    "net nat is only valid for a VM or a container session" },
 		{ SESSION_NET_SWITCH, SESSION_KIND_DAEMON, SESSION_UID_FLOOR,
-		    "net switch is only valid for a VM session" },
+		    "net switch is only valid for a VM or a container "
+		    "session" },
+		/* A container's nat, or switch, is its tap on the switch. */
 		{ SESSION_NET_NAT, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
-		    "net nat is only valid for a VM session" },
+		    NULL },
 		{ SESSION_NET_SWITCH, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
-		    "net switch is only valid for a VM session" },
+		    NULL },
+		/* Its /30 is its tag's: its uid is no index. */
+		{ SESSION_NET_NAT, SESSION_KIND_CONTAINER, NET_TAP_MAX_INDEX,
+		    NULL },
 		{ SESSION_NET_NAT, SESSION_KIND_VM, NET_TAP_MAX_INDEX - 1,
 		    NULL },
 		{ SESSION_NET_SWITCH, SESSION_KIND_VM, NET_TAP_MAX_INDEX - 1,
@@ -2037,8 +2045,8 @@ test_privsep_no_sync_pair(void)
 static void
 test_net_open_switch(void)
 {
-	static const int	kinds[] = { SESSION_KIND_DAEMON,
-				    SESSION_KIND_CONTAINER };
+	/* A container's port is its tap: test_ct_port_made. */
+	static const int	kinds[] = { SESSION_KIND_DAEMON };
 	struct session_config	cfg;
 	struct net_switch	sw;
 	struct net_tap		nt;
@@ -6285,6 +6293,608 @@ test_vm_pdeathsig(void)
 	PASS();
 }
 
+
+/* --- a container on the switch (stage 5) ------------------------------ */
+
+/*
+ * A container's nat, or switch, is valid, its uid no index; a mount of the
+ * compositor's on /etc/resolv.conf, the /etc above it, /run or anything
+ * under /run is refused for it, each named -- not for a container with no
+ * network, nor /etc below or a name that only begins as /run.
+ */
+static void
+test_validate_ct_resolver(void)
+{
+	static const char	*bad[] = { "/etc/resolv.conf", "/etc", "/run",
+		"/run/systemd" };
+	struct session_config	 cfg;
+	char			 errbuf[256], want[64];
+	size_t			 i;
+	int			 ok = 1;
+
+	TEST(validate_ct_resolver);
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.mounts[0].src = "/var/tmp";
+	cfg.mounts[0].flags = SESSION_MOUNT_RO;
+	cfg.nmounts = 1;
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		cfg.mounts[0].dst = bad[i];
+		(void)snprintf(want, sizeof(want), "no mount on %s", bad[i]);
+		cfg.net = SESSION_NET_NAT;
+		errbuf[0] = '\0';
+		ok = ok && session_config_validate(&cfg, errbuf,
+		    sizeof(errbuf)) == -1 && strstr(errbuf, want) != NULL;
+		cfg.net = SESSION_NET_SWITCH;
+		errbuf[0] = '\0';
+		ok = ok && session_config_validate(&cfg, errbuf,
+		    sizeof(errbuf)) == -1 && strstr(errbuf, want) != NULL;
+	}
+	ASSERT(ok, "a nat or switch container: a mount on /etc/resolv.conf, "
+	    "/etc, /run, /run/systemd refused, each named");
+	cfg.net = SESSION_NET_NAT;
+	cfg.mounts[0].dst = "/etc/ssl";
+	ok = session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0;
+	cfg.mounts[0].dst = "/runner";
+	ok = ok && session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0;
+	ASSERT(ok, "a nat container: /etc/ssl and /runner stand");
+	cfg.net = SESSION_NET_NONE;
+	cfg.mounts[0].dst = "/etc/resolv.conf";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "a container with no net: its resolver bind stands");
+	PASS();
+}
+
+/*
+ * A tap named name left persistent, no fd attached (on), or taken back and
+ * gone (off).  Only such a one tells IFF_TUN_EXCL: a second open of a name
+ * still attached is EBUSY without the flag too.  0, or -1.
+ */
+static int
+tap_persist(const char *name, int on)
+{
+	struct ifreq	ifr;
+	int		fd, rv;
+
+	if ((fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) == -1)
+		return (-1);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	rv = ioctl(fd, TUNSETIFF, &ifr) == 0 &&
+	    ioctl(fd, TUNSETPERSIST, on) == 0 ? 0 : -1;
+	(void)close(fd);
+	return (rv);
+}
+
+/* A link's flags, MAC and IPv4 address in this netns: 0, or -1. */
+static int
+ct_link(const char *name, short *flags, uint8_t mac[6], int *addr)
+{
+	struct ifreq	ifr;
+	int		s, rv = -1;
+
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+		*flags = ifr.ifr_flags;
+		if (ioctl(s, SIOCGIFHWADDR, &ifr) == 0) {
+			memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+			*addr = ioctl(s, SIOCGIFADDR, &ifr) == 0;
+			rv = 0;
+		}
+	}
+	(void)close(s);
+	return (rv);
+}
+
+/*
+ * The monitor's half: a tap, swmc<tag>, its flags exactly IFF_TAP |
+ * IFF_NO_PI, the plan's MAC, down, no address; one left persistent
+ * is refused (IFF_TUN_EXCL), never attached to.
+ */
+static void
+test_ct_port_made(void)
+{
+	struct session_config	cfg, cfg2;
+	struct ifreq		ifr;
+	char			errbuf[256];
+	uint8_t			mac[6];
+	static const uint8_t	want[6] = { 0x02, 0x00, 100, 64, 0, 14 };
+	short			flags = 0;
+	int			addr = 1;
+
+	TEST(ct_port_made);
+	if (geteuid() != 0)
+		SKIP("ct port: not root");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.net = SESSION_NET_SWITCH;
+	cfg.net_tag = 3;
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0 &&
+	    cfg.net_port > 0 && cfg.net_fd == 0, errbuf);
+	memset(&ifr, 0, sizeof(ifr));
+	ASSERT(ioctl(cfg.net_port, TUNGETIFF, &ifr) == 0 &&
+	    ifr.ifr_flags == (IFF_TAP | IFF_NO_PI) &&
+	    strcmp(ifr.ifr_name, "swmc3") == 0 &&
+	    (fcntl(cfg.net_port, F_GETFL) & O_NONBLOCK) != 0 &&
+	    (fcntl(cfg.net_port, F_GETFD) & FD_CLOEXEC) != 0,
+	    "ct port: swmc3, IFF_TAP | IFF_NO_PI, non-blocking, cloexec");
+	ASSERT(ct_link("swmc3", &flags, mac, &addr) == 0 &&
+	    memcmp(mac, want, 6) == 0 && (flags & IFF_UP) == 0 && !addr,
+	    "ct port: the plan's MAC, down, no address");
+	default_config(&cfg2);
+	cfg2.kind = SESSION_KIND_CONTAINER;
+	cfg2.net = SESSION_NET_SWITCH;
+	cfg2.net_tag = 3;
+	(void)close(cfg.net_port);
+	ASSERT(if_nametoindex("swmc3") == 0,
+	    "ct port: its last fd closed, the tap is gone");
+	errbuf[0] = '\0';
+	ASSERT(tap_persist("swmc3", 1) == 0 &&
+	    session_net_open(&cfg2, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "busy") != NULL && cfg2.net_port == 0,
+	    "ct port: a swmc3 left persistent: refused, never attached to");
+	ASSERT(tap_persist("swmc3", 0) == 0 && if_nametoindex("swmc3") == 0,
+	    "ct port: the one left taken back, gone");
+	PASS();
+}
+
+/* One line of the container's report that starts with key, into v. */
+static int
+ct_said(const char *out, const char *key, char *v, size_t len)
+{
+	FILE	*fp;
+	char	 line[512];
+	size_t	 kl = strlen(key);
+	int	 rv = -1;
+
+	if ((fp = fopen(out, "r")) == NULL)
+		return (-1);
+	while (rv == -1 && fgets(line, sizeof(line), fp) != NULL)
+		if (strncmp(line, key, kl) == 0) {
+			line[strcspn(line, "\n")] = '\0';
+			(void)strlcpy(v, line + kl, len);
+			rv = 0;
+		}
+	(void)fclose(fp);
+	return (rv);
+}
+
+/*
+ * A container's own dir under /var/tmp, uid's and 0700, and its script
+ * there, root's: "d=/tmp/w" (the dir as the container sees it, ct_cfg),
+ * then body.  The script's host path into script.  0, or -1.
+ */
+static int
+ct_dir(char *d, size_t dlen, char *script, size_t slen, uid_t uid,
+    const char *body)
+{
+	int	fd, rv;
+
+	(void)strlcpy(d, "/var/tmp/scrotwm-ct.XXXXXX", dlen);
+	if (mkdtemp(d) == NULL || chown(d, uid, uid) != 0 ||
+	    chmod(d, 0700) != 0)
+		return (-1);
+	(void)snprintf(script, slen, "%s/s.sh", d);
+	if ((fd = open(script, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0755)) == -1)
+		return (-1);
+	rv = dprintf(fd, "#!/bin/sh\nd=/tmp/w\n%s", body) > 0 ? 0 : -1;
+	if (close(fd) != 0)
+		rv = -1;
+	return (rv);
+}
+
+/* The dir, its script, its report and its cue gone. */
+static void
+ct_dir_rm(const char *d)
+{
+	static const char	*f[] = { "s.sh", "out", "o.tmp", "go" };
+	char			 p[SESSION_PATH_MAX];
+	size_t			 i;
+
+	for (i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", d, f[i]);
+		(void)unlink(p);
+	}
+	(void)rmdir(d);
+}
+
+/*
+ * A container on the switch, as tag's port, running script (a path in it),
+ * the host dir d at /tmp/w: the launcher's tmpfs, where a nat container's
+ * mount may go (not /run, nor a dir the tree has not).
+ */
+static void
+ct_cfg(struct session_config *cfg, const char *name, uint32_t tag,
+    const char *d, const char *script, const char **argv)
+{
+	default_config(cfg);
+	cfg->name = name;
+	cfg->rootfs = "/";
+	cfg->kind = SESSION_KIND_CONTAINER;
+	cfg->daemon_path = script;
+	cfg->net = SESSION_NET_SWITCH;
+	cfg->net_tag = tag;
+	argv[0] = script;
+	argv[1] = NULL;
+	cfg->argv = argv;
+	cfg->mounts[0].src = d;
+	cfg->mounts[0].dst = "/tmp/w";
+	cfg->mounts[0].flags = SESSION_MOUNT_RW;
+	cfg->nmounts = 1;
+}
+
+/* The NETLINK_ROUTE sockets of this netns, their inodes: the count. */
+static int
+ct_nl_inodes(unsigned long *ino, int max)
+{
+	FILE		*fp;
+	char		 line[256];
+	unsigned long	 i;
+	int		 eth, n = 0;
+
+	if ((fp = fopen("/proc/net/netlink", "re")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), fp) != NULL && n < max)
+		if (sscanf(line, "%*s %d %*s %*s %*s %*s %*s %*s %*s %lu",
+		    &eth, &i) == 2 && eth == NETLINK_ROUTE)
+			ino[n++] = i;
+	(void)fclose(fp);
+	return (n);
+}
+
+/*
+ * pid's tun fds and NETLINK_ROUTE sockets of this netns (by inode),
+ * added to *tun and *nl.  0, or -1 when its fds cannot be read.
+ */
+static int
+ct_fds(pid_t pid, const unsigned long *ino, int nino, int *tun, int *nl)
+{
+	char		 dir[64], p[320], l[64];
+	struct dirent	*de;
+	DIR		*dp;
+	unsigned long	 i;
+	ssize_t		 n;
+	int		 k;
+
+	(void)snprintf(dir, sizeof(dir), "/proc/%d/fd", (int)pid);
+	if ((dp = opendir(dir)) == NULL)
+		return (-1);
+	while ((de = readdir(dp)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
+		if ((n = readlink(p, l, sizeof(l) - 1)) <= 0)
+			continue;
+		l[n] = '\0';
+		if (strcmp(l, "/dev/net/tun") == 0)
+			(*tun)++;
+		else if (sscanf(l, "socket:[%lu]", &i) == 1)
+			for (k = 0; k < nino; k++)
+				if (ino[k] == i)
+					(*nl)++;
+	}
+	(void)closedir(dp);
+	return (0);
+}
+
+/*
+ * Every process of the cgroup at path and those below it, its fds
+ * counted (ct_fds): the processes scanned, or -1 when one could not be.
+ */
+static int
+ct_cgroup_scan(const char *path, const unsigned long *ino, int nino,
+    int *tun, int *nl)
+{
+	char		 p[SESSION_PATH_MAX];
+	struct dirent	*de;
+	DIR		*dp;
+	FILE		*fp;
+	int		 pid, n = 0, m;
+
+	(void)snprintf(p, sizeof(p), "%s/cgroup.procs", path);
+	if ((fp = fopen(p, "re")) == NULL)
+		return (-1);
+	while (n != -1 && fscanf(fp, "%d", &pid) == 1)
+		n = ct_fds(pid, ino, nino, tun, nl) == 0 ? n + 1 : -1;
+	(void)fclose(fp);
+	if (n == -1 || (dp = opendir(path)) == NULL)
+		return (-1);
+	while (n != -1 && (de = readdir(dp)) != NULL) {
+		if (de->d_type != DT_DIR || de->d_name[0] == '.')
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/%s", path, de->d_name);
+		m = ct_cgroup_scan(p, ino, nino, tun, nl);
+		n = m == -1 ? -1 : n + m;
+	}
+	(void)closedir(dp);
+	return (n);
+}
+
+/* Wait ten seconds for a file: 1 when it is there. */
+static int
+ct_wait_file(const char *path)
+{
+	struct stat	st;
+	int		i;
+
+	for (i = 0; i < 1000; i++) {
+		if (stat(path, &st) == 0)
+			return (1);
+		(void)poll(NULL, 0, 10);
+	}
+	return (0);
+}
+
+/*
+ * The launcher's half, as a session's own uid: the tap moved into the
+ * container's netns as eth0, the plan's address and route, IPv6 off but
+ * on lo, its gateway its resolver, read-only; while it runs, no process
+ * of its cgroup holds a tun fd or a NETLINK_ROUTE socket of this netns
+ * (read from here; the control: this test's own, seen); and none of it
+ * left in this netns after.
+ */
+static void
+test_ct_port_launch(void)
+{
+	static const char	 body[] =
+	    "{ echo \"addr $(grep -c '100.64.0.22' /proc/net/fib_trie)\"\n"
+	    "  echo \"route $(awk '$2 == \"00000000\" { print $1, $3 }' "
+	    "/proc/net/route)\"\n"
+	    "  echo \"v6 $(cat /proc/sys/net/ipv6/conf/eth0/disable_ipv6) "
+	    "$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6)\"\n"
+	    "  echo \"ns $(head -1 /etc/resolv.conf)\"\n"
+	    "  echo \"ro $(grep -c ' /etc/resolv.conf ro[, ]' "
+	    "/proc/self/mountinfo)\"\n"
+	    "  echo \"id $(id -u)\"; } > $d/o.tmp && mv $d/o.tmp $d/out\n"
+	    "i=0; while [ ! -e $d/go ] && [ $i -lt 300 ]; do sleep 0.1; "
+	    "i=$((i + 1)); done\n";
+	struct session_config	 cfg;
+	struct sockaddr_nl	 sa;
+	struct stat		 st;
+	const char		*argv[2];
+	char			 d[64], script[SESSION_PATH_MAX];
+	char			 out[SESSION_PATH_MAX], go[SESSION_PATH_MAX];
+	char			 errbuf[256], v[256], want[32];
+	unsigned long		 ino[64];
+	unsigned		 e0;
+	pid_t			 pid;
+	int			 status, fd, ctl, ok, ready, nino, scanned;
+	int			 tun = 0, nl = 0, ctun = 0, cnl = 0;
+
+	TEST(ct_port_launch);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	e0 = if_nametoindex("eth0");
+	if (ct_dir(d, sizeof(d), script, sizeof(script), SESSION_UID_FLOOR,
+	    body) != 0)
+		FAIL("ct launch: its dir and script");
+	(void)snprintf(out, sizeof(out), "%s/out", d);
+	(void)snprintf(go, sizeof(go), "%s/go", d);
+	(void)session_cleanup("cttest");
+	ct_cfg(&cfg, "cttest", 5, d, "/tmp/w/s.sh", argv);
+	cfg.run_uid = cfg.run_gid = SESSION_UID_FLOOR;
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0, errbuf);
+	fd = cfg.net_port;
+	/* The control: a NETLINK_ROUTE socket of this test's, bound. */
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	ctl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (ctl != -1 && bind(ctl, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		(void)close(ctl);
+		ctl = -1;
+	}
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "ct launch: the launch");
+	ready = ct_wait_file(out);
+	nino = ct_nl_inodes(ino, 64);
+	(void)ct_fds(getpid(), ino, nino, &ctun, &cnl);
+	scanned = ct_cgroup_scan(SESSION_CGROUP_ROOT "/cttest", ino, nino,
+	    &tun, &nl);
+	(void)close(open(go, O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
+	status = session_wait(pid);
+	(void)session_cleanup("cttest");
+	(void)close(fd);
+	if (ctl != -1)
+		(void)close(ctl);
+	ASSERT(ready && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "ct launch: the container reported and exited 0");
+	ASSERT(ctl != -1 && ctun >= 1 && cnl >= 1 && scanned >= 2 &&
+	    tun == 0 && nl == 0,
+	    "ct launch: no process of its cgroup holds a tun fd or a "
+	    "NETLINK_ROUTE socket of this netns (this test's own seen)");
+	ok = ct_said(out, "addr ", v, sizeof(v)) == 0 && atoi(v) > 0;
+	ASSERT(ok, "ct launch: eth0 holds the plan's address, 100.64.0.22");
+	ok = ct_said(out, "route ", v, sizeof(v)) == 0 &&
+	    strcmp(v, "eth0 15004064") == 0;
+	ASSERT(ok, "ct launch: the default route via 100.64.0.21, on eth0");
+	ok = ct_said(out, "v6 ", v, sizeof(v)) == 0 && strcmp(v, "1 0") == 0;
+	ASSERT(ok, "ct launch: IPv6 off on eth0, on on lo");
+	ok = ct_said(out, "ns ", v, sizeof(v)) == 0 &&
+	    strcmp(v, "nameserver 100.64.0.21") == 0;
+	ASSERT(ok, "ct launch: its resolver its gateway");
+	/* A regular resolv.conf is bound over; a link's file is in /run. */
+	ok = lstat("/etc/resolv.conf", &st) == 0 && (!S_ISREG(st.st_mode) ||
+	    (ct_said(out, "ro ", v, sizeof(v)) == 0 && strcmp(v, "1") == 0));
+	ASSERT(ok, "ct launch: its resolv.conf bound read-only");
+	(void)snprintf(want, sizeof(want), "%u", (unsigned)SESSION_UID_FLOOR);
+	ok = ct_said(out, "id ", v, sizeof(v)) == 0 && strcmp(v, want) == 0;
+	ASSERT(ok, "ct launch: it runs as the session's uid");
+	ASSERT(if_nametoindex("swmc5") == 0 && if_nametoindex("eth0") == e0,
+	    "ct launch: no swmc5 left in this netns, and eth0 as it was");
+	ct_dir_rm(d);
+	PASS();
+}
+
+/*
+ * A launch with /etc/resolv.conf link (none: no resolv.conf), in a mount
+ * namespace of a child's own with a tmpfs /etc: the launcher's status.
+ */
+static int
+ct_link_launch(const char *link, uint32_t tag, const char *d)
+{
+	struct session_config	 cfg;
+	const char		*argv[2];
+	char			 errbuf[256];
+	pid_t			 c, pid;
+	int			 st;
+
+	if ((c = fork()) == -1)
+		return (-1);
+	if (c == 0) {
+		if (unshare(CLONE_NEWNS) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    mount("tmpfs", "/etc", "tmpfs", MS_NOSUID | MS_NODEV,
+		    "mode=0755") != 0 ||
+		    (link != NULL && symlink(link, "/etc/resolv.conf") != 0))
+			_exit(200);
+		ct_cfg(&cfg, "ctlink", tag, d, "/tmp/w/s.sh", argv);
+		if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0)
+			_exit(201);
+		if ((pid = session_launch(&cfg)) <= 0)
+			_exit(202);
+		st = session_wait(pid);
+		_exit(WIFEXITED(st) ? WEXITSTATUS(st) : 203);
+	}
+	if (waitpid(c, &st, 0) != c)
+		return (-1);
+	(void)session_cleanup("ctlink");
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+/*
+ * The resolver where resolv.conf is a link: into /run (systemd-resolved's,
+ * relative or not), the file made where it points; a link out of /run,
+ * one with a "..", one longer than a path, or no resolv.conf: refused, the
+ * launch failed.
+ */
+static void
+test_ct_resolver_link(void)
+{
+	static const char	body[] =
+	    "echo \"ns $(head -1 /etc/resolv.conf)\" > $d/o.tmp && "
+	    "mv $d/o.tmp $d/out\n";
+	char			d[64], script[SESSION_PATH_MAX];
+	char			out[SESSION_PATH_MAX], v[256];
+	char			longl[SESSION_PATH_MAX + 16];
+	int			ok;
+
+	TEST(ct_resolver_link);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (ct_dir(d, sizeof(d), script, sizeof(script), 0, body) != 0)
+		FAIL("ct resolver: its dir and script");
+	(void)snprintf(out, sizeof(out), "%s/out", d);
+	ok = ct_link_launch("../run/systemd/resolve/stub-resolv.conf", 9,
+	    d) == 0 && ct_said(out, "ns ", v, sizeof(v)) == 0 &&
+	    strcmp(v, "nameserver 100.64.0.37") == 0;
+	(void)unlink(out);
+	ASSERT(ok, "ct resolver: a link into /run: the file made where it "
+	    "points, its gateway");
+	ok = ct_link_launch("/run/resolvconf/resolv.conf", 9, d) ==
+	    0 && ct_said(out, "ns ", v, sizeof(v)) == 0 &&
+	    strcmp(v, "nameserver 100.64.0.37") == 0;
+	(void)unlink(out);
+	ASSERT(ok, "ct resolver: an absolute link into /run: the same");
+	memset(longl, 'a', sizeof(longl) - 1);
+	memcpy(longl, "/run/", 5);
+	longl[sizeof(longl) - 1] = '\0';
+	ok = ct_link_launch("/etc/hosts", 9, d) ==
+	    SESSION_EXIT_ROOTFS &&
+	    ct_link_launch("/run/../etc/hosts", 9, d) ==
+	    SESSION_EXIT_ROOTFS &&
+	    ct_link_launch(longl, 9, d) == SESSION_EXIT_ROOTFS &&
+	    ct_link_launch(NULL, 9, d) == SESSION_EXIT_ROOTFS;
+	ASSERT(ok, "ct resolver: a link out of /run, a \"..\", one longer "
+	    "than a path, none: the launch refused");
+	ASSERT(if_nametoindex("swmc9") == 0, "ct resolver: no swmc9 left");
+	ct_dir_rm(d);
+	PASS();
+}
+
+/*
+ * The device the launcher moves by the tag's name is proved its port's by
+ * the port's fd: a swmc<tag> not the port's tap is refused after its
+ * move, SESSION_EXIT_NET; the port's own tap never left.
+ */
+static void
+test_ct_port_other(void)
+{
+	struct session_config	 cfg, other;
+	const char		*argv[2];
+	char			 errbuf[256];
+	pid_t			 pid;
+	int			 status, fd;
+
+	TEST(ct_port_other);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	(void)session_cleanup("ctother");
+	default_config(&other);
+	other.kind = SESSION_KIND_CONTAINER;
+	other.net = SESSION_NET_SWITCH;
+	other.net_tag = 12;
+	ASSERT(session_net_open(&other, errbuf, sizeof(errbuf)) == 0, errbuf);
+	ct_cfg(&cfg, "ctother", 11, "/var/tmp", "/bin/true", argv);
+	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		(void)close(other.net_port);
+		FAIL(errbuf);
+	}
+	fd = cfg.net_port;
+	cfg.net_port = other.net_port;	/* swmc12's fd; swmc11 by name */
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "ct other: the launch");
+	status = session_wait(pid);
+	(void)session_cleanup("ctother");
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == SESSION_EXIT_NET &&
+	    if_nametoindex("swmc12") != 0,
+	    "ct other: a swmc11 not its port's tap: SESSION_EXIT_NET; swmc12 "
+	    "never left");
+	(void)close(fd);
+	(void)close(other.net_port);
+	ASSERT(if_nametoindex("swmc11") == 0 && if_nametoindex("swmc12") == 0,
+	    "ct other: both gone with their last fds");
+	PASS();
+}
+
+/* A container on the switch whose tap is not there: SESSION_EXIT_NET. */
+static void
+test_ct_port_none(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[2];
+	pid_t			 pid;
+	int			 status;
+
+	TEST(ct_port_none);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	(void)session_cleanup("ctnone");
+	default_config(&cfg);
+	cfg.name = "ctnone";
+	cfg.rootfs = "/";
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.daemon_path = "/bin/true";
+	cfg.net = SESSION_NET_SWITCH;
+	cfg.net_tag = 6;
+	argv[0] = "/bin/true";
+	argv[1] = NULL;
+	cfg.argv = argv;
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "ct none: the launch");
+	status = session_wait(pid);
+	(void)session_cleanup("ctnone");
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == SESSION_EXIT_NET &&
+	    strcmp(session_exit_str(SESSION_EXIT_NET),
+	    "the network's bring-up failed") == 0,
+	    "ct none: no tap to move: SESSION_EXIT_NET, said as the network");
+	PASS();
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -6397,6 +7007,7 @@ main(int argc, char *argv[])
 	test_end_str();
 	test_validate_kind();
 	test_validate_net_nic();
+	test_validate_ct_resolver();
 	test_net_open_switch();
 	test_validate_vm_paths();
 	test_vm_files_open();
@@ -6437,6 +7048,11 @@ main(int argc, char *argv[])
 	/* Environment passthrough — needs root. */
 	printf("\n--- envp e2e (may skip) ---\n");
 	test_envp_custom_mode();
+	test_ct_port_made();
+	test_ct_port_launch();
+	test_ct_resolver_link();
+	test_ct_port_other();
+	test_ct_port_none();
 	test_envp_bus_mode();
 
 	/* Seccomp integration — needs root. */

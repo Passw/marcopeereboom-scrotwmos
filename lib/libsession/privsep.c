@@ -77,6 +77,7 @@
 #include <arpa/inet.h>		/* ntohl: a lease's rules */
 #ifdef __linux__
 #include <linux/capability.h>
+#include <linux/if_tun.h>
 #include <linux/netlink.h>
 #include <linux/openat2.h>
 #endif
@@ -97,10 +98,14 @@ struct monitor_session {
 	 * A switch session's port: the pair's switch end, held for the
 	 * session's life so it outlives a restart of the net VM's VMM
 	 * (doc/open-questions.html #open-netvm); -1 = none.  The client end
-	 * is the VMM's alone.  The monitor never polls or reads it: a frame
-	 * the guest sends must never wake root.
+	 * is the VMM's alone.  The monitor never polls it or looks at a
+	 * frame: a frame the guest sends must never wake root.  A container's
+	 * port is its tap, sent only once it is seen in the
+	 * container's netns (tap_moved, monitor_tap_ready).
 	 */
 	int		port;
+	int		tap;
+	int		tap_moved;
 	/*
 	 * Released, but its port's tag not yet dropped by the net VM:
 	 * the slot is not free, and port stays open, until the DROPPED, or
@@ -1803,7 +1808,7 @@ handle_create(int ctl_fd)
 	char			 errbuf[256];
 	char			 name_copy[SESSION_NAME_MAX];
 	pid_t			 child_pid;
-	int			 bus_fd, i, lock_fd = -1;
+	int			 bus_fd, i, lock_fd = -1, ct;
 
 	/* Read request header. */
 	strtab = NULL;
@@ -2016,21 +2021,28 @@ handle_create(int ctl_fd)
 	 */
 	cfg.net_tag = monitor_slot_tag(ms);
 	/*
-	 * Nat means the port.
-	 * With a trunk that can run and an uplink for it, a nat VM takes the
-	 * switch and the net VM routes it; without (no net VM, as in a rescue
-	 * world, or no uplink), the dom0's tap and NAT below, as before.
+	 * A nat session means the port.
+	 * With a trunk that can run and an uplink for it, a nat VM or
+	 * container takes the switch and the net VM routes it; without (no
+	 * net VM, as in a rescue world, or no uplink), a VM the dom0's tap
+	 * and NAT below, as before, or none -- a container none, never the
+	 * dom0's tap (net_trunk_nat_path).  A container's switch, nat's old
+	 * name, is chosen the same: the monitor decides where it goes.
 	 */
-	if (cfg.net == SESSION_NET_NAT && monitor_trunk_can_run() &&
-	    monitor_uplink != -1) {
-		warnx("session %s: nat, on the switch: the net VM routes it",
-		    cfg.name != NULL ? cfg.name : "-");
-		cfg.net = SESSION_NET_SWITCH;
-	}
-	if (cfg.net == SESSION_NET_NAT && !monitor_nat_nic) {
-		warnx("session %s: nat, but the dom0 takes no lease; no NIC",
-		    cfg.name != NULL ? cfg.name : "-");
-		cfg.net = SESSION_NET_NONE;
+	if (cfg.net == SESSION_NET_NAT || (cfg.net == SESSION_NET_SWITCH &&
+	    cfg.kind == SESSION_KIND_CONTAINER)) {
+		ct = cfg.kind == SESSION_KIND_CONTAINER;
+		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
+		    monitor_uplink != -1, monitor_nat_nic, cfg.run_uid);
+		if (cfg.net == SESSION_NET_SWITCH)
+			warnx("session %s: nat, on the switch: the net VM "
+			    "routes it", cfg.name != NULL ? cfg.name : "-");
+		else if (cfg.net == SESSION_NET_NONE)
+			warnx("session %s: nat, %s", cfg.name != NULL ?
+			    cfg.name : "-", !ct ? "but the dom0 takes no "
+			    "lease; no NIC" : cfg.run_uid == 0 ? "as uid 0: "
+			    "no network" : "but no net VM routes it: no "
+			    "network");
 	}
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
@@ -2068,6 +2080,7 @@ handle_create(int ctl_fd)
 	 */
 	if (cfg.net_port > 0) {
 		ms->port = cfg.net_port;
+		ms->tap = cfg.kind == SESSION_KIND_CONTAINER;
 		cfg.net_port = 0;
 	}
 	/* The child has them, or nobody does. */
@@ -3159,6 +3172,42 @@ monitor_chan_drain(void)
 }
 
 /*
+ * A container's tap goes to the trunk only from the container's netns
+ * (stage 5): its device's netns (TUNGETDEVNETNS) the launcher's, not
+ * the monitor's -- never a tap still here, whose frames would be the
+ * dom0's own going up the trunk as the container's.  Asked until it is
+ * seen moved: a tap never comes back (tun has no netns refund, and the
+ * container no CAP_NET_ADMIN in dom0's user namespace), and the ioctl
+ * waits on rtnl.  The launcher drained it (child_net_port); a launcher
+ * that cannot move it exits, SESSION_EXIT_NET, and the session ends: the
+ * move's deadline is the launch's own.  The stat of
+ * the launcher's netns, a relay of another uid and not dumpable, needs
+ * the monitor's CAP_SYS_PTRACE.  1 when it may go.
+ */
+static int
+monitor_tap_ready(struct monitor_session *ms)
+{
+	struct stat	dev, ns, self;
+	char		path[64];
+	int		fd, ok;
+
+	if (ms->tap_moved)
+		return (1);
+	if ((fd = ioctl(ms->port, TUNGETDEVNETNS)) == -1)
+		return (0);
+	ok = fstat(fd, &dev) == 0;
+	(void)close(fd);
+	(void)snprintf(path, sizeof(path), "/proc/%d/ns/net",
+	    (int)ms->child_pid);
+	ok = ok && stat(path, &ns) == 0 &&
+	    stat("/proc/self/ns/net", &self) == 0 &&
+	    dev.st_dev == ns.st_dev && dev.st_ino == ns.st_ino &&
+	    (dev.st_dev != self.st_dev || dev.st_ino != self.st_ino);
+	ms->tap_moved = ok;
+	return (ok);
+}
+
+/*
  * Whether a trunk can run: a trusted swm-vmm found, not turned off (a bad
  * net_dns or net_ntp), the monitor not ending, and its channel to the
  * compositor open.  The tick starts one on it; a nat VM takes the switch
@@ -3188,6 +3237,7 @@ monitor_trunk_tick(void)
 	pid_t			pid;
 	int			ports[MONITOR_MAX_SESSIONS], i, ctl, live = 0;
 	int			startable;
+	uint64_t		taps = 0;
 
 	monitor_chan_drain();
 	now = (uint64_t)monitor_now_ms();
@@ -3199,6 +3249,12 @@ monitor_trunk_tick(void)
 	monitor_uplink_tick(now);
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port : -1;
+		if (ports[i] >= 0 && msessions[i].tap) {
+			taps |= NET_TRUNK_TAG_BIT(i + 1);
+			if ((monitor_trunk.sent & NET_TRUNK_TAG_BIT(i + 1)) ==
+			    0 && !monitor_tap_ready(&msessions[i]))
+				ports[i] = -1;	/* not in its netns yet */
+		}
 		if (ports[i] >= 0)
 			live++;
 	}
@@ -3250,7 +3306,7 @@ monitor_trunk_tick(void)
 			monitor_trunk_capped();
 		}
 	}
-	if (net_trunk_ctl_owed(&monitor_trunk, ports, now) != 0)
+	if (net_trunk_ctl_owed(&monitor_trunk, ports, taps, now) != 0)
 		monitor_trunk_kill("stopped taking ports");
 	if (net_trunk_chan_owed(&monitor_trunk, ports) != 0)
 		monitor_trunk_kill("could not be sent its ports on the sync "

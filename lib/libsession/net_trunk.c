@@ -79,7 +79,7 @@
 
 _Static_assert(NET_SWITCH_PORTS <= 64, "a bit a port in the book");
 
-#define TAG_BIT(tag)	(1ULL << ((tag) - 1))
+#define TAG_BIT(tag)	NET_TRUNK_TAG_BIT(tag)
 
 void
 net_trunk_init(struct net_trunk *t)
@@ -206,7 +206,8 @@ net_trunk_start_failed(struct net_trunk *t, uint64_t now)
 }
 
 int
-net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t now)
+net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t taps,
+    uint64_t now)
 {
 	struct net_switch_ctl	r;
 	uint32_t		tag;
@@ -217,7 +218,8 @@ net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t now)
 		if (ports[tag - 1] < 0 || (t->sent & TAG_BIT(tag)) != 0)
 			continue;
 		memset(&r, 0, sizeof(r));
-		r.op = NET_SWITCH_CTL_ADD;
+		r.op = (taps & TAG_BIT(tag)) != 0 ? NET_SWITCH_CTL_ADD_TAP :
+		    NET_SWITCH_CTL_ADD;
 		r.tag = tag;
 		r.rate = NET_SWITCH_PORT_RATE;
 		r.burst = NET_SWITCH_PORT_BURST;
@@ -353,6 +355,19 @@ net_trunk_killed(struct net_trunk *t, int ours)
 		t->quiet = 0;
 	t->gen++;
 	t->ready = 0;
+}
+
+int
+net_trunk_nat_path(int container, int can_run, int uplink, int dom0_lease,
+    uid_t run_uid)
+{
+	if (container && run_uid == 0)
+		return (SESSION_NET_NONE);
+	if (can_run && uplink)
+		return (SESSION_NET_SWITCH);
+	if (!container && dom0_lease)
+		return (SESSION_NET_NAT);
+	return (SESSION_NET_NONE);
 }
 
 int

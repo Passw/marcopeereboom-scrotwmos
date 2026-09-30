@@ -44,6 +44,7 @@
 #include <netinet/in.h>
 
 #include <linux/capability.h>
+#include <linux/if_tun.h>
 #include <linux/if_vlan.h>
 #include <linux/sockios.h>
 
@@ -847,6 +848,48 @@ test_ports(const char *lower)
 	(void)close(s);
 }
 
+/*
+ * A tap named name left persistent, no fd attached (on), or taken back and
+ * gone (off).  Only such a one tells IFF_TUN_EXCL: a second open of a name
+ * still attached is EBUSY without the flag too.  0, or -1.
+ */
+static int
+tap_persist(const char *name, int on)
+{
+	struct ifreq	ifr;
+	int		fd, rv;
+
+	if ((fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) == -1)
+		return (-1);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	rv = ioctl(fd, TUNSETIFF, &ifr) == 0 &&
+	    ioctl(fd, TUNSETPERSIST, on) == 0 ? 0 : -1;
+	(void)close(fd);
+	return (rv);
+}
+
+/*
+ * An open of index's tap, one of its name left persistent: EBUSY, no fd,
+ * never attached to; the one left taken back after.
+ */
+static int
+tap_open_busy(uint32_t index)
+{
+	struct net_tap	again;
+	int		busy;
+
+	(void)net_tap_plan(index, &again);
+	if (tap_persist(again.ifname, 1) != 0)
+		return (0);
+	errno = 0;
+	busy = net_tap_open(&again) == -1 && errno == EBUSY &&
+	    again.fd == -1;
+	return (tap_persist(again.ifname, 0) == 0 &&
+	    if_nametoindex(again.ifname) == 0 && busy);
+}
+
 static void
 test_privileged(void)
 {
@@ -886,6 +929,9 @@ test_privileged(void)
 	    "open: strict rp_filter is set on the tap (anti-spoof)");
 	CHECK(if_disable_ipv6(nt.ifname) != '0',
 	    "open: IPv6 is disabled on the tap (no unfiltered v6 path)");
+	CHECK(tap_open_busy(8),
+	    "open: a tap of that name left persistent: EBUSY, never attached "
+	    "to (IFF_TUN_EXCL)");
 
 	CHECK(net_ip_forward(1) == 0 && forward_reads('1'),
 	    "forward: ip_forward is enabled");

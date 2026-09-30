@@ -316,7 +316,7 @@ int	session_store_stamp(int dirfd);
 #define SESSION_EXIT_REAPER	117	/* reaper fork failed */
 #define SESSION_EXIT_CGROUP	118	/* cgroup setup failed */
 #define SESSION_EXIT_SECCOMP	119	/* seccomp filter install failed */
-#define SESSION_EXIT_NET	120	/* loopback bring-up failed */
+#define SESSION_EXIT_NET	120	/* the network's bring-up failed */
 #define SESSION_EXIT_PDEATH	121	/* parent-death signal refused */
 #define SESSION_EXIT_EXEC	127	/* execve(2) failed */
 

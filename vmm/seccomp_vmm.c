@@ -238,6 +238,10 @@ static const struct seccomp_rule share_rules[] = {
  * ioctl to FIONREAD, the switch's look at an empty read.  sendmsg
  * reaches every socket the trunk holds; the header says which of them
  * take a descriptor (none, when the launcher leaks no socket).
+ * A container's port is its tap (stage 5): read and written with
+ * readv and writev, proved by fstat, all in the base set; no tun ioctl
+ * is answered (TUNSET*, TUNGET*, SIOCSIF*), so the trunk can change
+ * nothing of a tap -- its owner, its persistence, its filter, its MAC.
  */
 static const struct seccomp_rule trunk_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT),

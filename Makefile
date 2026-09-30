@@ -111,10 +111,10 @@ kernel-host: agent
 vmm:
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
 
-check-vm: swm-wl libcompat
+check-vm: swm-wl scrotwmd libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS)
 
-check-vm-switch: swm-wl libcompat libsession
+check-vm-switch: swm-wl scrotwmd libcompat libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch ROOTFS=$(ROOTFS)
 
 check-kernel: libbus libsession libcompat

@@ -136,6 +136,34 @@ test_start(void)
 	    "due: a failed start waits NET_TRUNK_RETRY_MS, counted down");
 }
 
+/* A tap's tag goes as ADD_TAP, a socket's as ADD (stage 5). */
+static void
+test_ctl_owed_tap(void)
+{
+	struct net_trunk	tr;
+	struct net_switch_ctl	r1, r5;
+	int			ports[NET_SWITCH_PORTS], m, t, f1 = -1, f5 = -1;
+
+	net_trunk_init(&tr);
+	noports(ports);
+	pair(&m, &t);
+	(void)port(ports, 1);
+	(void)port(ports, 5);
+	net_trunk_started(&tr, 100, m, T0);
+	CHECK(net_trunk_ctl_owed(&tr, ports, BIT(5), T0) == 0 &&
+	    net_rec_recv(t, &r1, sizeof(r1), &f1) == 0 &&
+	    net_rec_recv(t, &r5, sizeof(r5), &f5) == 0 &&
+	    r1.tag == 1 && r1.op == NET_SWITCH_CTL_ADD &&
+	    r5.tag == 5 && r5.op == NET_SWITCH_CTL_ADD_TAP && f1 != -1 &&
+	    f5 != -1, "ctl: a tap's tag an ADD_TAP, a socket's an ADD");
+	if (f1 != -1)
+		close(f1);
+	if (f5 != -1)
+		close(f5);
+	close(t);
+	net_trunk_started(&tr, -1, -1, T0);
+}
+
 static void
 test_ctl_owed_del(void)
 {
@@ -150,17 +178,17 @@ test_ctl_owed_del(void)
 	pair(&m, &t);
 	c1 = port(ports, 1);
 	c5 = port(ports, 5);
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 && tr.sent == 0,
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == 0 && tr.sent == 0,
 	    "ctl: no trunk, nothing sent");
 	net_trunk_started(&tr, 100, m, T0);
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 &&
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == 0 &&
 	    tr.sent == (BIT(1) | BIT(5)) && !net_trunk_wants_write(&tr),
 	    "ctl: an ADD for each live port, the book says so");
 	CHECK(take(&sw, t, &tag) == 0 && tag == 1 &&
 	    take(&sw, t, &tag) == 0 && tag == 5 &&
 	    take(&sw, t, &tag) == EAGAIN,
 	    "the trunk takes ADD 1 and ADD 5, and nothing else");
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 &&
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == 0 &&
 	    take(&sw, t, &tag) == EAGAIN, "ctl again: nothing sent twice");
 	CHECK(net_trunk_del(&tr, 1) == 0 && tr.sent == BIT(5) &&
 	    take(&sw, t, &tag) == 0 && tag == 1 &&
@@ -195,13 +223,14 @@ test_wait_stall(void)
 	for (i = 1; i <= NET_SWITCH_PORTS; i++)
 		cl[i - 1] = port(ports, (uint32_t)i);
 	net_trunk_started(&tr, 100, m, T0);
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 &&
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == 0 &&
 	    tr.sent != 0 && tr.sent != (1ULL << NET_SWITCH_PORTS) - 1 &&
 	    net_trunk_wants_write(&tr),
 	    "ctl: a full end: some ADDs went, the rest wait for room");
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0 + NET_TRUNK_STALL_MS) == 0,
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0 + NET_TRUNK_STALL_MS) == 0,
 	    "ctl: waiting NET_TRUNK_STALL_MS is not a stall yet");
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0 + NET_TRUNK_STALL_MS + 1) == -1,
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0,
+	    T0 + NET_TRUNK_STALL_MS + 1) == -1,
 	    "ctl: waiting past it is: kill the trunk");
 	/*
 	 * A trunk that takes them slowly is not stalled: each ADD it takes
@@ -209,16 +238,17 @@ test_wait_stall(void)
 	 * first wait the next owed send still goes on.
 	 */
 	n = take(&sw, t, &tag) == 0;
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0 + NET_TRUNK_STALL_MS + 1) == 0,
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0,
+	    T0 + NET_TRUNK_STALL_MS + 1) == 0,
 	    "ctl: an ADD taken restarts the stall clock (slow is not stuck)");
-	CHECK(net_trunk_ctl_owed(&tr, ports,
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0,
 	    T0 + 2 * NET_TRUNK_STALL_MS + 2) == -1,
 	    "ctl: and it runs again: none taken since, a stall");
 	/* The trunk reads; each call sends what the room takes. */
 	for (i = 0; i < 100 && net_trunk_wants_write(&tr); i++) {
 		for (; take(&sw, t, &tag) == 0; n++)
 			continue;
-		(void)net_trunk_ctl_owed(&tr, ports,
+		(void)net_trunk_ctl_owed(&tr, ports, 0,
 		    T0 + 2 * NET_TRUNK_STALL_MS + 3);
 	}
 	for (; take(&sw, t, &tag) == 0; n++)
@@ -253,15 +283,15 @@ test_gone_killed(void)
 	pair(&m, &t);
 	c1 = port(ports, 1);
 	net_trunk_started(&tr, 100, m, T0);
-	(void)net_trunk_ctl_owed(&tr, ports, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)close(t);
 	c2 = port(ports, 2);
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == -1,
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == -1,
 	    "ctl: the trunk is gone (EPIPE): kill it");
 	CHECK(net_trunk_del(&tr, 1) == -1 && tr.sent == 0,
 	    "del to a gone trunk fails: kill it; the port is off the book");
 	net_trunk_killed(&tr, 1);
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 && tr.sent == 0 &&
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == 0 && tr.sent == 0 &&
 	    !net_trunk_wants_write(&tr),
 	    "killed: nothing is sent until the reap");
 	tr.sent = BIT(2);
@@ -336,6 +366,22 @@ test_reap_backoff(void)
  * the cap reached by starts that failed; and a trunk killed before its
  * READY -- overdue, every time -- never resets the backoff.
  */
+/* The cells where a container would get the dom0's tap, or uid 0 a path. */
+static int
+nat_path_container_cells(void)
+{
+	int	r, u, l, bad = 0;
+
+	for (r = 0; r < 2; r++)
+		for (u = 0; u < 2; u++)
+			for (l = 0; l < 2; l++)
+				bad += net_trunk_nat_path(1, r, u, l, 1000) ==
+				    SESSION_NET_NAT ||
+				    net_trunk_nat_path(1, r, u, l, 0) !=
+				    SESSION_NET_NONE;
+	return (bad);
+}
+
 static void
 test_reap_end(void)
 {
@@ -369,6 +415,24 @@ test_reap_end(void)
 	    ALERT_NET_KILLED, "end: dead before the monitor's kill (another's "
 	    "SIGKILL): fenced all the same, a take's quiet dropped, its "
 	    "alert what killed it");
+
+	/* Stage 5: a nat session's path, a VM's and a container's. */
+	CHECK(net_trunk_nat_path(0, 1, 1, 0, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(0, 1, 1, 1, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(0, 1, 0, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 1, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(0, 0, 0, 0, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(0, 1, 1, 0, 0) == SESSION_NET_SWITCH,
+	    "nat path: a VM on the switch with a trunk and an uplink; else "
+	    "the dom0's tap with a lease; else none");
+	CHECK(net_trunk_nat_path(1, 1, 1, 0, 1000) == SESSION_NET_SWITCH &&
+	    net_trunk_nat_path(1, 1, 0, 1, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 0, 1, 1, 1000) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 1, 1, 1, 0) == SESSION_NET_NONE,
+	    "nat path: a container on the switch with a trunk and an uplink; "
+	    "else none; as uid 0 none");
+	CHECK(nat_path_container_cells() == 0, "nat path: a container never "
+	    "the dom0's tap, and as uid 0 never any path, in every cell");
 
 	/* The exiting flag read from a stat line, parsed by its last paren. */
 	CHECK(net_trunk_exiting("123 (swm-vmm) S 1 123 123 0 -1 4210756 5 "
@@ -641,7 +705,7 @@ test_chan_ports(void)
 	net_switch_init(&sw);
 	noports(ports);
 	cl = port(ports, 2);
-	CHECK(net_trunk_ctl_owed(&tr, ports, T0) == 0 &&
+	CHECK(net_trunk_ctl_owed(&tr, ports, 0, T0) == 0 &&
 	    take(&sw, t, &tag) == 0,
 	    "ports: the trunk took tag 2's control ADD");
 	(void)got(&tr, MON_SYNC_READY, 1, 0);
@@ -696,7 +760,7 @@ test_chan_ports(void)
 	ports[1] = -1;
 	(void)close(cl);
 	cl = port(ports, 3);
-	(void)net_trunk_ctl_owed(&tr, ports, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)take(&sw, t, &tag);
 	(void)net_trunk_chan_owed(&tr, ports);
 	(void)chan_rec(c, &fd);
@@ -705,7 +769,7 @@ test_chan_ports(void)
 	ports[2] = -1;
 	(void)close(cl);
 	cl = port(ports, 4);
-	(void)net_trunk_ctl_owed(&tr, ports, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)take(&sw, t, &tag);
 	(void)net_trunk_chan_owed(&tr, ports);
 	CHECK(chan_rec(c, &fd).op == MON_SYNC_DEL &&
@@ -743,7 +807,7 @@ test_chan_full(void)
 	(void)setsockopt(ch, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
 	for (i = 0; i < 100 && tr.sent != (1ULL << NET_SWITCH_PORTS) - 1;
 	    i++) {
-		(void)net_trunk_ctl_owed(&tr, ports, T0);
+		(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 		while (take(&sw, t, &tag) == 0)
 			continue;
 	}
@@ -818,7 +882,7 @@ test_chan_recs(void)
 	CHECK(net_trunk_chan_owed(&tr, ports) == 0 && tr.chan_sent == 0 &&
 	    chan_rec(c, &fd).op == 0,
 	    "recs: a live port the switch has not taken: not on the channel");
-	(void)net_trunk_ctl_owed(&tr, ports, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, 0, T0);
 	(void)take(&sw, t, &tag);
 	(void)net_trunk_chan_owed(&tr, ports);
 	(void)chan_rec(c, &fd);
@@ -866,7 +930,8 @@ test_nobufs(void)
 		tr.ready = 1;
 		if (fail_call(SYS_sendmsg, ENOBUFS) != 0)
 			exit(3);
-		if (net_trunk_ctl_owed(&tr, ports, T0) != 0 || tr.sent != 0 ||
+		if (net_trunk_ctl_owed(&tr, ports, 0, T0) != 0 ||
+		    tr.sent != 0 ||
 		    !net_trunk_wants_write(&tr))
 			exit(1);
 		tr.sent = BIT(2);
@@ -1345,6 +1410,7 @@ main(void)
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();
 	test_ctl_owed_del();
+	test_ctl_owed_tap();
 	test_wait_stall();
 	test_gone_killed();
 	test_reap_backoff();

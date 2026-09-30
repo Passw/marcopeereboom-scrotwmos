@@ -126,6 +126,27 @@
 #define RE_F_DNS2	"swmdns 198\\.51\\.100\\.1 nameserver " \
 			"100\\.64\\.0\\.13$"
 #define RE_F_PROBE0	"gw=R nat=T124$"
+/* A container on the switch (stage 5; runs 4 and 5). */
+#define RE_CT_SWITCH_F	"session %s: nat, on the switch: the net VM routes it$"
+#define RE_CT_NONE_F	"session %s: nat, but no net VM routes it: no network$"
+#define RE_PORT_F	"session %s: net port tag [0-9]+, guest "
+/*
+ * A container's program says its line through its scrotwmd's log, not a
+ * guest's relay: a VM's line begins "[compositor ", never with a time.
+ */
+#define RE_PROBEC	"^[0-9:.]+ \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
+			"swmprobc nat=[RT]"
+#define RE_PROBEI	"^[0-9:.]+ \\[INFO\\] \\[main\\.c:[0-9]+\\] \\[.* " \
+			"swmprobi id=[0-9]+ "
+#define RE_PROBE4_F	"\\[compositor %s\\] .*swmprob4 nat=[RT]"
+#define RE_F_CT		"nat=R gw=T124 x=T124 lan=T124$"
+#define RE_F_CTNONE	"nat=T1 "
+#define RE_F_P4		"nat=R ct=T124$"
+#define RE_HELD_F	"trunk: tag %s held until"
+#define RE_DROPPED_F	"trunk: tag %s dropped by the net VM"
+#define RE_UP_F		"net: eth0\\.%s up$"
+#define RE_DOWN_F	"net: eth0\\.%s down$"
+#define RE_FLUSH_F	"net: tag %s: its conntrack flushed"
 /* The servers' logs. */
 #define RE_SRV_UP	"^dhcp_serve: up on "
 #define RE_SRV_REBOOT	"^dhcp_serve: seen [0-9]+ REQUEST reboot xid "
@@ -356,6 +377,39 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_F_DNS2, NULL, "swmdns 198.51.100.1 nameserver 100.64.0.13",
 	    "swmdns 198.51.100.1 nameserver 100.64.0.9" },
 	{ RE_F_PROBE0, NULL, "swmprob0 gw=R nat=T124", "swmprob0 gw=R nat=R" },
+	{ RE_CT_SWITCH_F, "ctsw", "swm-wl: session ctsw: nat, on the switch: "
+	    "the net VM routes it", "swm-wl: session ctsw: nat, but no net VM "
+	    "routes it: no network" },
+	{ RE_CT_NONE_F, "ctsw", "swm-wl: session ctsw: nat, but no net VM "
+	    "routes it: no network", "swm-wl: session ctsw: nat, as uid 0: no "
+	    "network" },
+	{ RE_PORT_F, "ctsw", "swm-wl: session ctsw: net port tag 2, guest "
+	    "100.64.0.10", "swm-wl: session ctswx: net port tag 2, guest "
+	    "100.64.0.10" },
+	{ RE_PROBEC, NULL, "00:01:02.345 [INFO] [main.c:1713] [bash -c 'r(){ "
+	    "m=$(timeout:77] swmprobc nat=R gw=T124 x=T124 lan=T124",
+	    "[compositor vmsw1] 00:01:02.345 [INFO] [main.c:1713] [bash:7] "
+	    "swmprobc nat=R gw=T124 x=T124 lan=T124" },
+	{ RE_PROBEI, NULL, "00:01:02.345 [INFO] [main.c:1713] [bash -c "
+	    "'set --:78] swmprobi id=500004 cap=0000000000000000",
+	    "00:01:02.345 [INFO] [main.c:1713] [bash -c 'set --:78] swmprobi "
+	    "id= cap=0000000000000000" },
+	{ RE_PROBE4_F, "vmsw1", "[compositor vmsw1] swmprob4 nat=R ct=T124",
+	    "[compositor vmsw1] swmprobe nat=R ct=T124" },
+	{ RE_F_CT, NULL, "swmprobc nat=R gw=T124 x=T124 lan=T124",
+	    "swmprobc nat=R gw=T124 x=T124 lan=R" },
+	{ RE_F_CTNONE, NULL, "swmprobc nat=T1 gw=T1", "swmprobc nat=T124 "
+	    "gw=T124" },
+	{ RE_F_P4, NULL, "swmprob4 nat=R ct=T124", "swmprob4 nat=R ct=R" },
+	{ RE_HELD_F, "2", "swm-wl: trunk: tag 2 held until the net VM drops "
+	    "it", "swm-wl: trunk: tag 22 held until the net VM drops it" },
+	{ RE_DROPPED_F, "2", "swm-wl: trunk: tag 2 dropped by the net VM; "
+	    "control DEL", "swm-wl: trunk: tag 3 dropped by the net VM; "
+	    "control DEL" },
+	{ RE_UP_F, "2", "net: eth0.2 up", "net: eth0.22 up" },
+	{ RE_DOWN_F, "2", "net: eth0.2 down", "net: eth0.2 up" },
+	{ RE_FLUSH_F, "2", "net: tag 2: its conntrack flushed",
+	    "net: tag 20: its conntrack flushed" },
 	{ RE_SRV_UP, NULL, "dhcp_serve: up on swmu4242b, mode ok",
 	    "dhcp_serve: seen 5 DISCOVER xid 00000001" },
 	{ RE_SRV_REBOOT, NULL, "dhcp_serve: seen 5123 REQUEST reboot xid "
