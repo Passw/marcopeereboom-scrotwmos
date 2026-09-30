@@ -101,8 +101,6 @@ _Static_assert(KEYS_DATA_KEY_LEN * 8 == 512, "LUKS2 key size is the data key");
 #define PROVISION_SLOT_ITERS	"1000"
 /* Random bytes in that throwaway keyslot passphrase (hex-encoded). */
 #define PROVISION_SLOTPASS_LEN	32
-/* A dm name, "swmdata-<pid>" or "swmimg-<pid>-<idx>". */
-#define PROVISION_MAPNAME_MAX	64
 
 
 /* The blobs an install writes: two per slot, two per world. */
@@ -911,20 +909,16 @@ keys_pages(void)
 	return (k);
 }
 
-/*
- * Close the image being made: its mount, then its mapping; detach as
- * unmount_private, deferred as map_close.  0, or -1.
- */
-static int
-image_close(struct prov_keys *k, int detach)
+int
+provision_image_close(char *mnt, char *map, int detach)
 {
 	int	rc;
 
-	rc = unmount_private(k->imgmnt, detach);
+	rc = unmount_private(mnt, detach);
 	if (rc != 0 && !detach)
 		return (-1);
 	/* Detached, the mapping closes deferred whatever the unmount did. */
-	if (map_close(k->imgmap, detach) != 0)
+	if (map_close(map, detach) != 0)
 		rc = -1;
 	return (rc);
 }
@@ -972,7 +966,7 @@ keys_done(struct prov_keys *k, int failed)
 	}
 	if (k->espfd >= 0)
 		(void)close(k->espfd);
-	(void)image_close(k, 1);
+	(void)provision_image_close(k->imgmnt, k->imgmap, 1);
 	(void)swmdata_close(k, 1);
 	if (k->swmfd >= 0)
 		(void)close(k->swmfd);
@@ -1328,7 +1322,7 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 	if (im->fill != NULL && (mount_private(mapper, MS_NOSUID | MS_NODEV,
 	    k->imgmnt) != 0 || fill_image(in, idx, k->imgmnt) != 0))
 		goto out;
-	rc = image_close(k, 0);
+	rc = provision_image_close(k->imgmnt, k->imgmap, 0);
 out:
 	explicit_bzero(k->vkey, sizeof(k->vkey));
 	if (im->share)
@@ -1339,6 +1333,43 @@ out:
 fail:
 	warnx("provision: image %zu not made", idx);
 	return (-1);
+}
+
+int
+provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
+    const char *label, char *map, char *mnt)
+{
+	static const uint8_t	 none[KEYS_DATA_KEY_LEN];
+	struct secret		 vk = { -1, NULL, 0, "" };
+	char			 path[sizeof("/proc//fd/") + 2 * 20];
+	char			 mapper[sizeof("/dev/mapper/") +
+				    PROVISION_MAPNAME_MAX];
+	int			 rc;
+
+	map[0] = mnt[0] = '\0';
+	/* The key made in the memfd's locked pages: its one copy. */
+	if (secret_open(&vk, none, sizeof(none)) != 0)
+		return (-1);
+	(void)snprintf(path, sizeof(path), "/proc/%ld/fd/%d", (long)getpid(),
+	    fd);
+	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/swmimg-%ld-add",
+	    (long)getpid());
+	if ((rc = keys_data_key(master, label, vk.map)) != 0)
+		warnx("keys_data_key");
+	else {
+		/* fd's file, flocked: cryptsetup's own lock would wait. */
+		const char *const	av[] = { "cryptsetup", "open", "--type",
+		    "luks2", "--disable-locks", "--volume-key-file", vk.path,
+		    path, mapper + sizeof("/dev/mapper/") - 1, NULL };
+
+		rc = run_tool("cryptsetup open", av, NULL);
+	}
+	secret_close(&vk);
+	if (rc != 0)
+		return (-1);
+	(void)snprintf(map, PROVISION_MAPNAME_MAX, "%s",
+	    mapper + sizeof("/dev/mapper/") - 1);
+	return (mount_private(mapper, MS_NOSUID | MS_NODEV, mnt));
 }
 
 /*

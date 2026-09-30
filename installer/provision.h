@@ -231,6 +231,15 @@ uint8_t	*provision_read(int dirfd, const char *path, const char *what,
  */
 int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
 /*
+ * The root open as fd, mapped under keys_data_key(master, label) by a
+ * locked memfd, into map, and mounted, into mnt; closed, either way, as
+ * make_image closes one, detach on a failure.  0, or -1.
+ */
+#define PROVISION_MAPNAME_MAX	64	/* "swmimg-<pid>-<n>" and the like */
+int	provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
+	    const char *label, char *map, char *mnt);
+int	provision_image_close(char *mnt, char *map, int detach);
+/*
  * Hold off SIGINT/SIGTERM/SIGHUP/SIGQUIT until every return path has
  * cleaned up: a signal mid-run would strand a key, a mapping or a half
  * install.  A pending one lands when provision_release restores the
