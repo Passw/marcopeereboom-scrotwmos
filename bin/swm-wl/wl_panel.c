@@ -80,6 +80,7 @@ static bool			 panel_real;	/* a real keyboard opened it */
 static bool			 panel_drawn;	/* its words are on the glass */
 
 static void	panel_close(void);
+static void	panel_draw(void);
 
 /*
  * F2 top: a row per session the config names, its numbers from the
@@ -776,9 +777,96 @@ f8_line(char *raw, size_t len, int idx)
 /*
  * F4 alerts: the guru's, as the band shows them one at a time: those
  * waiting and the lost line, then those continued this boot, each its
- * id, what happened, its session and how often.  RAM only; drawn on
- * open.
+ * id, what happened, its session and how often, F4_LIST at a time about
+ * the selected one; then the selected one taken apart -- its code's
+ * digits named, what happened, what to do, where the log is.  RAM only.
+ * One row apart, as F3.
  */
+#define F4_LIST		8
+#define F4_DETAIL	(2 + F4_LIST + 1)	/* the first line of it */
+#define F4_LINES	(F4_DETAIL + 11)
+
+static int	f4_sel;
+
+/* The subsystems' names, S of #DSCCEEEE (alert.h). */
+static const char *const	f4_sub[] = {
+	"?", "disk", "session", "spawn", "alerts", "net"
+};
+
+/* How many alerts F4 lists: those waiting, the lost line, those done. */
+static int
+f4_count(void)
+{
+	struct guru_alert	a;
+	bool			waiting;
+	int			n = 0;
+
+	while (guru_list(n, &a, &waiting))
+		n++;
+	return (n);
+}
+
+/* The detail's line d (0..10) of alert a into raw. */
+static void
+f4_detail(char *raw, size_t len, int d, const struct guru_alert *a)
+{
+	const struct alert_words	*w = alert_words(a->code);
+	uint32_t			 sub, cls, err;
+	char				 id[ALERT_ID_LEN], obj[32];
+
+	sub = (a->code >> 24) & 0x0f;	/* one hex digit, below D's */
+	cls = (a->code >> 16) & 0xff;
+	err = a->code & 0xffff;
+	if (a->object == ALERT_OBJ_NONE)
+		(void)snprintf(obj, sizeof(obj), "no object");
+	else
+		(void)snprintf(obj, sizeof(obj), "object %08" PRIX32,
+		    a->object);
+	switch (d) {
+	case 0:
+		alert_id(id, a->code, a->object);
+		(void)snprintf(raw, len, "  %s%s%s", id,
+		    a->name[0] != '\0' ? "  " : "", a->name);
+		break;
+	case 1:
+		(void)snprintf(raw, len, "  %c  %" PRIX32 "  %02" PRIX32
+		    "  %04" PRIX32 "   %08" PRIX32, alert_dead(a->code) ? '8' :
+		    '0', sub, cls, err, a->object);
+		break;
+	case 2:
+		(void)snprintf(raw, len, "  |  |  |   |      `- %s", obj);
+		break;
+	case 3:
+		(void)snprintf(raw, len, "  |  |  |   `- error %04" PRIX32, err);
+		break;
+	case 4:
+		(void)snprintf(raw, len, "  |  |  `- class %02" PRIX32, cls);
+		break;
+	case 5:
+		(void)snprintf(raw, len, "  |  `- subsystem %" PRIX32 ": %s",
+		    sub, sub < sizeof(f4_sub) / sizeof(f4_sub[0]) ?
+		    f4_sub[sub] : "?");
+		break;
+	case 6:
+		(void)snprintf(raw, len, "  `- %s", alert_dead(a->code) ?
+		    "8: a dead end" : "0: recoverable");
+		break;
+	case 8:
+		(void)snprintf(raw, len, "  what happened   %s",
+		    w != NULL ? w->what : "?");
+		break;
+	case 9:
+		(void)snprintf(raw, len, "  what to do      %s",
+		    w != NULL ? w->todo : "?");
+		break;
+	case 10:
+		(void)snprintf(raw, len, "  %s", w != NULL ? w->log : "");
+		break;
+	default:
+		break;
+	}
+}
+
 static void
 f4_line(char *raw, size_t len, int idx)
 {
@@ -786,26 +874,64 @@ f4_line(char *raw, size_t len, int idx)
 	struct guru_alert		 a;
 	char				 id[ALERT_ID_LEN], n[32];
 	bool				 waiting;
+	int				 top, i;
 
 	if (idx == 0) {
-		(void)snprintf(raw, len, "%d waiting    Esc closes",
-		    guru_waiting());
+		(void)snprintf(raw, len, "%d waiting    Up/Down selects    "
+		    "Esc closes", guru_waiting());
 		return;
 	}
-	if (idx == 1 && !guru_list(0, &a, &waiting)) {
-		(void)snprintf(raw, len, "  none this boot");
+	if (idx == 1) {
+		if (!guru_list(0, &a, &waiting))
+			(void)snprintf(raw, len, "  none this boot");
+		else
+			(void)snprintf(raw, len, "  %-7s  %-18s  %s", "",
+			    "alert", "what happened");
 		return;
 	}
-	if (!guru_list(idx - 1, &a, &waiting))
+	if (idx >= F4_DETAIL) {
+		if (guru_list(f4_sel, &a, &waiting))
+			f4_detail(raw, len, idx - F4_DETAIL, &a);
+		return;
+	}
+	if (idx >= 2 + F4_LIST)
+		return;
+	top = f4_sel < F4_LIST ? 0 : f4_sel - F4_LIST + 1;
+	i = top + idx - 2;
+	if (!guru_list(i, &a, &waiting))
 		return;
 	alert_id(id, a.code, a.object);
 	w = alert_words(a.code);
 	n[0] = '\0';
 	if (a.count > 1)
 		(void)snprintf(n, sizeof(n), " x%" PRIu32, a.count);
-	(void)snprintf(raw, len, "%c %s  %s%s%s%s", waiting ? '>' : ' ', id,
-	    w != NULL ? w->what : "?", a.name[0] != '\0' ? "  " : "", a.name,
-	    n);
+	(void)snprintf(raw, len, "%c %-7s  %s  %s%s%s%s", i == f4_sel ? '>' :
+	    ' ', waiting ? "waiting" : "done", id, w != NULL ? w->what : "?",
+	    a.name[0] != '\0' ? "  " : "", a.name, n);
+}
+
+/*
+ * A key on F4: Up and Down select an alert, only a real keyboard's on
+ * an F4 a real keyboard opened, as F2's.
+ */
+static void
+f4_key(xkb_keysym_t sym, bool real)
+{
+	int	n;
+
+	if (panel_real && !real) {
+		warnx("panel 4: a client's keyboard cannot move the "
+		    "selection");
+		return;
+	}
+	n = f4_count();
+	if (sym == XKB_KEY_Up && f4_sel > 0)
+		f4_sel--;
+	else if (sym == XKB_KEY_Down && f4_sel < n - 1)
+		f4_sel++;
+	else
+		return;
+	panel_draw();
 }
 
 /*
@@ -1358,8 +1484,9 @@ panel_draw(void)
 	 * A log longer than the body holds loses its oldest lines, never
 	 * its newest.
 	 */
-	nl = panel_open == 3 ? F3_LINES : PANEL_LINES;
-	step = panel_open == 3 ? 1 : 2;
+	nl = panel_open == 3 ? F3_LINES : panel_open == 4 ? F4_LINES :
+	    PANEL_LINES;
+	step = panel_open == 3 || panel_open == 4 ? 1 : 2;
 	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
 	    (int)f3.n - (g.rows - 7) : 0;
 	for (i = 0; i < nl - skip; i++) {
@@ -1566,6 +1693,9 @@ panel_toggle(int n, bool real)
 	case 8:
 		f8_sample();
 		break;
+	case 4:
+		f4_sel = 0;
+		break;
 	case 3:
 		f3_sample();
 		break;
@@ -1609,6 +1739,10 @@ panel_key(xkb_keysym_t sym, bool real)
 	}
 	if (panel_open == 2) {
 		f2_key(sym, real);
+		return;
+	}
+	if (panel_open == 4) {
+		f4_key(sym, real);
 		return;
 	}
 	if (panel_open != 10 ||

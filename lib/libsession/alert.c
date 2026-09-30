@@ -25,13 +25,13 @@
 #include <stdio.h>
 
 #define LOG_DISK							\
-	"Log: the serial console, 'dom0 init:' and 'monitor:' lines."
-#define LOG_FSTAB	"Log: the serial console, 'dom0' and 'monitor:' lines."
-#define LOG_OWN		"Log: the serial console, each alert's own lines."
-#define LOG_SESSION	"Log: the serial console, 'session <name>:' lines."
-#define LOG_SPAWN	"Log: the serial console, 'spawn_custom:' lines."
-#define LOG_NET		"Log: the serial console, 'trunk:' and 'net:' lines."
-#define LOG_UPLINK	"Log: the serial console, 'monitor: uplink' lines."
+	"Log: MOD+F3, 'dom0 init:' and 'monitor:' lines."
+#define LOG_FSTAB	"Log: MOD+F3, 'dom0' and 'monitor:' lines."
+#define LOG_OWN		"Log: MOD+F3, each alert's own lines."
+#define LOG_SESSION	"Log: MOD+F3, 'session <name>:' lines."
+#define LOG_SPAWN	"Log: MOD+F3, 'spawn_custom:' lines."
+#define LOG_NET		"Log: MOD+F3, 'trunk:' and 'net:' lines."
+#define LOG_UPLINK	"Log: MOD+F3, 'monitor: uplink' lines."
 
 /* In code order; doc/running.md has the same rows. */
 static const struct alert_words	table[] = {
@@ -69,7 +69,7 @@ static const struct alert_words	table[] = {
 	    LOG_SPAWN },
 	{ ALERT_SPAWN_NODAEMON,
 	    "A program was not started: its session is not running.",
-	    "Start the session again; its 'session <name>:' lines say why.",
+	    "Its 'session <name>:' lines say why it will not start.",
 	    LOG_SPAWN },
 	{ ALERT_SPAWN_DOM0,
 	    "A program was not started: the dom0 runs none of its own.",

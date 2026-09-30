@@ -977,6 +977,7 @@ static const char	panel_conf[] =
     "session_isolation[work]\t= container\n"
     "session_daemon[work]\t= /nonexistent/scrotwmd\n"
     "session_uid[work]\t= 500001\n"
+    "workspace_session[2]\t= work\n"
     "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
     "wayland_output_width\t= 1280\n"
     "wayland_output_height\t= 800\n";
@@ -1077,6 +1078,11 @@ rows(const char *name, int y0, int y1)
  * writes twenty lines of its own, so the 20th is there.
  */
 #define F3_DEEP		482, 498
+/*
+ * F4, one row apart: its detail's "what happened", line 19, row 23:
+ * y 462..478; drawn only for an alert.
+ */
+#define F4_WHAT		462, 478
 
 /*
  * Whether either output's shot shows the panel over all of it: its
@@ -1208,10 +1214,10 @@ panel_legs(void)
 	    "MOD+F3 draws the log (here: no monitor to read it, one row); "
 	    "Esc closes");
 	check(alt("F4") == 0 && seen(log, "panel 4: open", 0) &&
-	    green("p4") == 1 &&
+	    green("p4") == 1 && rows("p4none", F4_WHAT) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 4: closed", 0),
-	    "MOD+F4 draws the alerts; Esc closes");
+	    "MOD+F4 draws the alerts (here: none, no detail); Esc closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
 	    green("p5") == 1 && rows("p5rows", F5_ROWS) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
@@ -1241,6 +1247,23 @@ panel_legs(void)
 	    seen(win, "^FOCUS_OUT$", fo) && alt("1") == 0 &&
 	    seen(win, "^FOCUS_IN$", fi),
 	    "MOD+Ctrl+1 goes to workspace 11, and MOD+1 back");
+
+	/*
+	 * Last, since a band then has the keyboard: an alert to take apart.
+	 * Workspace 2 is work's, which cannot start as a user, so a spawn
+	 * there raises #03010002.00000002; F4 draws its detail.
+	 */
+	check(alt("2") == 0 &&
+	    run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Return", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "alert #03010002\\.00000002 work: .* raised", 0),
+	    "a spawn into work, which will not start, raises its alert");
+	check(alt("F4") == 0 && seen(log, "panel 4: open", 1) &&
+	    rows("p4alert", F4_WHAT) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 4: closed", 1),
+	    "MOD+F4 takes the alert apart: its detail, what happened; Esc "
+	    "closes");
 	reap(cw);
 	stop();
 }
