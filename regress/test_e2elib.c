@@ -1059,7 +1059,7 @@ root_paths(int ns, int ns2)
 	/* From ns2: ARP learns ns's end. */
 	(void)e2e_ns_enter(ns2);
 	(void)e2e_neigh_del("e2eb", 0x0a090032);
-	(void)e2e_udp_send(0x0a090032, 9);
+	(void)e2e_udp_send(0x0a090032, 9, 0);
 	for (i = 0; i < 30 &&
 	    !e2e_neigh_reachable("e2eb", 0x0a090032, root_mac); i++)
 		e2e_sleep(100);

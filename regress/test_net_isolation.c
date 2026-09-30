@@ -1,0 +1,553 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_net_isolation -- the guest network the way it really behaves, in
+ * packets, not acks.  The router netns R (net_world.c) runs the actual
+ * net_nat ruleset (net_nat_ensure, net_nat_lease) with two clients, an
+ * uplink and a second device; we push real traffic and prove a client
+ * reaches the internet (masqueraded) but not another client, not the
+ * router, not a private or link-local range, and cannot spoof its source
+ * -- not even from its own /30's other addresses; that an invalid packet
+ * is dropped; and that nothing goes to the client block out a device
+ * that is no port.
+ *
+ * Then the uplink closed as a router closes it (net_nat_uplink_close):
+ * the internet opens nothing into the router or through it to a client,
+ * and the router's and the clients' own connections still get their
+ * replies.
+ *
+ * Twice: as dom0 runs it, the clients on taps under "swmt", the
+ * masquerade out any device; and as the net VM runs it, the clients
+ * on VLAN devices under "tr0." and a client's packet out the uplink
+ * alone, by name, with the clients' resolver.  In the net VM's run
+ * a frame untagged on the bare "tr0" crosses the open router, and opens
+ * nothing once the uplink is closed.
+ *
+ * Each negative row stands beside a positive one of the same path, and
+ * its receiver is open before anything is sent to it; a receiver or a
+ * sender that failed is a failure, never a drop.  Every netns anonymous,
+ * held by its descriptor; nothing is named, nothing is spawned.
+ *
+ * Needs root.  FAIL_ON_SKIP=1 makes a skip the failure.
+ */
+
+#define _GNU_SOURCE	/* setns */
+
+#include "lib/libsession/net_nat.h"
+
+#include "e2e.h"
+#include "net_world.h"
+#include "tally.h"
+
+#include <sys/socket.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define PLAN		53
+#define LEG_VLAN	33		/* the vlan run's rows */
+
+#define RESOLVER	A4(192, 168, 0, 53)
+#define RESOLVER2	A4(172, 16, 0, 53)
+#define FAR		A4(100, 64, 0, 100)	/* the block, out up1 */
+#define BLOCK		A4(100, 64, 0, 0)
+#define BLOCK_MASK	A4(255, 192, 0, 0)	/* 100.64.0.0/10 */
+#define BARE_R		A4(10, 99, 0, 1)
+#define BARE_A		A4(10, 99, 0, 2)
+#define DG_SPORT	4444		/* net_udp spoof's */
+#define DG_PORT		4445
+
+/*
+ * The hosts I holds, routed to it by R: one in each private and
+ * link-local range (the first NLAN), and the resolvers'.
+ */
+static const uint32_t	held[] = {
+	A4(10, 0, 0, 1), A4(172, 16, 0, 1), A4(192, 168, 0, 1),
+	A4(169, 254, 0, 1), RESOLVER, RESOLVER2
+};
+#define NLAN		4
+
+/* Each ICMP message's own payload, so no reply of another is read. */
+static uint32_t	tok;
+
+static void
+home(void)
+{
+	(void)e2e_ns_enter(e2e_ns_base());
+}
+
+/* Whether an echo request from ns to dst is answered within 1 s; -1. */
+static int
+reach(int ns, uint32_t dst)
+{
+	int	fd, r = -1;
+
+	if (e2e_ns_enter(ns) != 0) {
+		home();
+		return (-1);
+	}
+	tok++;
+	if ((fd = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC,
+	    IPPROTO_ICMP)) != -1 && e2e_icmp_send(8, dst, tok) == 0)
+		r = e2e_icmp_wait(fd, 0, dst, tok, 1000);
+	if (fd != -1)
+		(void)close(fd);
+	home();
+	return (r);
+}
+
+/* An ICMP message of type from ns to I: 1 it arrived, 0 not, -1. */
+static int
+icmp_arrives(int ns, uint8_t type)
+{
+	int	fd = -1, sent = -1, r;
+
+	tok++;
+	if (e2e_ns_enter(nw_i) == 0 && (fd = socket(AF_INET, SOCK_RAW |
+	    SOCK_CLOEXEC, IPPROTO_ICMP)) != -1 && e2e_ns_enter(ns) == 0)
+		sent = e2e_icmp_send(type, ADDR_I, tok);
+	home();
+	if (fd == -1 || sent != 0) {
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	r = e2e_icmp_wait(fd, type, 0, tok, 1000);
+	(void)close(fd);
+	return (r);
+}
+
+/*
+ * A datagram from ns with the source src, from sport, to dst:dport, a
+ * receiver bound to raddr (0: any) on that port in rns: 1 it arrived
+ * within 1 s, 0 not, -1 the receiver or the sender failed.  A fresh
+ * source port a row, so no conntrack entry of another row is reused.
+ */
+static int
+at(int ns, uint32_t src, uint32_t dst, uint16_t dport, uint16_t sport,
+    int rns, uint32_t raddr)
+{
+	int	fd = -1, r;
+
+	if (e2e_ns_enter(rns) == 0)
+		fd = e2e_udp_bound(raddr, dport);
+	home();
+	if (fd == -1)
+		return (-1);
+	if (nw_forged(ns, src, sport, dst, dport, 1) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	r = e2e_readable(fd, 1000);
+	(void)close(fd);
+	return (r);
+}
+
+/* A datagram as net_udp spoof sent one, to dst in rns: as at(). */
+static int
+dg(int ns, uint32_t src, uint32_t dst, int rns)
+{
+	return (at(ns, src, dst, DG_PORT, DG_SPORT, rns, 0));
+}
+
+/* A route in ns to dst/mask via gw, added or deleted: 0, or -1. */
+static int
+route(int ns, uint32_t dst, uint32_t mask, uint32_t gw, int add)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(ns) == 0)
+		rv = e2e_route(dst, mask, gw, add);
+	home();
+	return (rv);
+}
+
+/* The rules in R as a launch sets them (net_apply's): 0, or -1. */
+static int
+ensure(const char *ports, const char *oif)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(nw_r) == 0 && net_nat_ensure(ports, oif) == 0 &&
+	    net_nat_lease(ports, oif, 0, 0, 0, 0) == 0)
+		rv = 0;
+	home();
+	return (rv);
+}
+
+/* The ports' DNS to addr (0: none) out oif, in R: 0, or -1. */
+static int
+dns(const char *ports, const char *oif, uint32_t addr)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(nw_r) == 0)
+		rv = net_nat_dns(ports, oif, addr);
+	home();
+	return (rv);
+}
+
+/*
+ * A question from A to its gateway's 53 on a connected socket, the
+ * resolver in I sending it back whence it came: 1 when the answer came
+ * back from the gateway's 53 -- the one a connected socket takes -- 0
+ * not, -1.
+ */
+static int
+ask(void)
+{
+	struct sockaddr_in	sin, from;
+	socklen_t		flen = sizeof(from);
+	char			buf[64];
+	ssize_t			n;
+	int			rx = -1, s = -1, r = -1;
+
+	if (e2e_ns_enter(nw_i) == 0 &&
+	    (rx = e2e_udp_bound(RESOLVER, 53)) != -1 &&
+	    e2e_ns_enter(nw_a) == 0)
+		s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	home();
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(GW_A);
+	sin.sin_port = htons(53);
+	if (rx == -1 || s == -1 ||
+	    connect(s, (struct sockaddr *)&sin, sizeof(sin)) != 0 ||
+	    send(s, "q", 1, 0) != 1)
+		goto out;
+	r = 0;
+	if (!e2e_readable(rx, 2000) || (n = recvfrom(rx, buf, sizeof(buf), 0,
+	    (struct sockaddr *)&from, &flen)) <= 0)
+		goto out;
+	if (sendto(rx, buf, (size_t)n, 0, (struct sockaddr *)&from,
+	    flen) != n) {
+		r = -1;
+		goto out;
+	}
+	if (e2e_readable(s, 2000) && recv(s, buf, sizeof(buf), 0) > 0)
+		r = 1;
+out:
+	if (rx != -1)
+		(void)close(rx);
+	if (s != -1)
+		(void)close(s);
+	return (r);
+}
+
+/* A TCP connection from A to its gateway's 53, taken by I's resolver. */
+static int
+tcp(void)
+{
+	struct sockaddr_in	sin;
+	int			l = -1, c = -1, r, made = 'E';
+
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(RESOLVER);
+	sin.sin_port = htons(53);
+	if (e2e_ns_enter(nw_i) == 0 && (l = socket(AF_INET, SOCK_STREAM |
+	    SOCK_CLOEXEC, 0)) != -1 && (bind(l, (struct sockaddr *)&sin,
+	    sizeof(sin)) != 0 || listen(l, 1) != 0)) {
+		(void)close(l);
+		l = -1;
+	}
+	if (l != -1 && e2e_ns_enter(nw_a) == 0)
+		made = e2e_connect(GW_A, 53, 2000);
+	home();
+	if (l == -1)
+		return (-1);
+	r = made == 'C' && e2e_readable(l, 2000) &&
+	    (c = accept(l, NULL, NULL)) != -1;
+	if (c != -1)
+		(void)close(c);
+	(void)close(l);
+	return (made == 'E' ? -1 : r);
+}
+
+/* An address added in ns, there already as good as added: 0, or -1. */
+static int
+addr(int ns, const char *dev, uint32_t a, uint8_t prefix)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(ns) == 0)
+		rv = e2e_addr_add(dev, a, prefix) == 0 || errno == EEXIST ?
+		    0 : -1;
+	home();
+	return (rv);
+}
+
+/* A route added in ns, there already as good as added: 0, or -1. */
+static int
+route_in(int ns, uint32_t dst, uint32_t mask, uint32_t gw)
+{
+	return (route(ns, dst, mask, gw, 1) == 0 || errno == EEXIST ? 0 : -1);
+}
+
+/*
+ * The net VM's bare trunk device, "tr0" itself, is no port: a frame that
+ * comes up it untagged, from outside the block, to the internet host,
+ * which routes it back.  1 the echo came back, 0 not, -1 the wiring or
+ * its undoing failed -- A's route left would carry the rows after it on
+ * the bare trunk.
+ */
+static int
+bare(void)
+{
+	int	r;
+
+	if (addr(nw_r, "tr0", BARE_R, 30) != 0 ||
+	    addr(nw_a, "lA", BARE_A, 30) != 0 ||
+	    route_in(nw_i, BARE_R & MASK30, MASK30, UP0) != 0 ||
+	    route(nw_a, ADDR_I, 0xFFFFFFFFU, BARE_R, 1) != 0)
+		return (-1);
+	r = reach(nw_a, ADDR_I);
+	if (route(nw_a, ADDR_I, 0xFFFFFFFFU, BARE_R, 0) != 0)
+		return (-1);
+	return (r);
+}
+
+/*
+ * The extras of this suite's world: I holds a host of each private and
+ * link-local range and the resolvers', each routed to it by R; I has NO
+ * route back to the client block, so a client gets a reply only when
+ * its source was masqueraded.  J holds an address of the block that R
+ * routes to it, as a released port's would be by default.
+ */
+static int
+wire(int vlan)
+{
+	size_t	i;
+	int	ok;
+
+	if (nw_wire(vlan) != 0)
+		return (-1);
+	for (i = 0, ok = 1; ok && i < sizeof(held) / sizeof(held[0]); i++)
+		ok = addr(nw_i, "iI", held[i], 32) == 0 &&
+		    route(nw_r, held[i], 0xFFFFFFFFU, ADDR_I, 1) == 0;
+	if (!ok || e2e_ns_enter(nw_j) != 0 ||
+	    e2e_addr_up("lo", FAR, 32) != 0) {
+		home();
+		return (-1);
+	}
+	home();
+	return (route(nw_r, FAR, 0xFFFFFFFFU, ADDR_J, 1));
+}
+
+/*
+ * The clients' resolver, as the net VM runs it: net_nat_dns for the
+ * ports, out the uplink oif.  A client's DNS to any tag's gateway goes to
+ * the resolver -- UDP and TCP, the answer from the gateway -- and nothing
+ * else does: not the resolver's 53 direct, not the gateway's 54, not a
+ * client's 53, not from the LAN, not out another device; a change drops
+ * the old flow at once; none empties it.
+ */
+static void
+dns_rows(const char *ports, const char *oif)
+{
+	int	a, b, c, ok;
+
+	ok = dns(ports, oif, RESOLVER) == 0;
+	tally_check(ok && at(nw_a, ADDR_A, GW_A, 53, 7101, nw_i,
+	    RESOLVER) == 1,
+	    "vlan: a client's DNS to its gateway reaches the resolver");
+	tally_check(ok && ask() == 1,
+	    "vlan: its answer comes back, from the gateway's 53");
+	tally_check(ok && tcp() == 1,
+	    "vlan: TCP to the gateway's 53 reaches the resolver");
+	tally_check(ok && at(nw_a, ADDR_A, GW_B, 53, 7102, nw_i,
+	    RESOLVER) == 1,
+	    "vlan: another tag's gateway's 53 is the same resolver");
+	tally_check(ok && at(nw_a, ADDR_A, RESOLVER, 53, 7103, nw_i,
+	    RESOLVER) == 0,
+	    "vlan: the resolver's 53 direct is dropped (RFC 1918)");
+	tally_check(ok && at(nw_a, ADDR_A, GW_A, 54, 7104, nw_i,
+	    RESOLVER) == 0,
+	    "vlan: the gateway's 54 goes nowhere: 53 alone");
+	tally_check(ok && at(nw_a, ADDR_A, ADDR_B, 53, 7105, nw_i,
+	    RESOLVER) == 0,
+	    "vlan: another client's 53 is not the resolver, and dropped");
+	tally_check(ok && at(nw_a, ADDR_A, ADDR_I, 53, 7106, nw_i,
+	    ADDR_I) == 1,
+	    "vlan: an address outside the block ending .1: not the resolver");
+	/* From the second network, routing the block via the router. */
+	a = route(nw_j, BLOCK, BLOCK_MASK, UP1, 1) == 0;
+	b = at(nw_j, ADDR_A, GW_A, 53, 7107, nw_i, RESOLVER) == 0;
+	c = route(nw_j, BLOCK, BLOCK_MASK, UP1, 0) == 0;
+	tally_check(ok && a && b && c,
+	    "vlan: from the LAN, a gateway's 53 is not the resolver");
+	/* A resolver out another device than the uplink: none reached. */
+	tally_check(dns(ports, oif, ADDR_J) == 0 && at(nw_a, ADDR_A, GW_A,
+	    53, 7108, nw_j, ADDR_J) == 0,
+	    "vlan: a resolver out another device is not reached");
+	/*
+	 * A change: the old flow (the same source port) is dropped at once,
+	 * a new one reaches the new resolver.
+	 */
+	a = dns(ports, oif, RESOLVER) == 0 &&
+	    at(nw_a, ADDR_A, GW_A, 53, 7109, nw_i, RESOLVER) == 1;
+	b = dns(ports, oif, RESOLVER2) == 0 &&
+	    at(nw_a, ADDR_A, GW_A, 53, 7109, nw_i, RESOLVER) == 0;
+	c = at(nw_a, ADDR_A, GW_A, 53, 7110, nw_i, RESOLVER2) == 1;
+	if (!tally_check(a && b && c, "vlan: a new resolver: the old flow "
+	    "dropped, the new one reached"))
+		tally_detail("old %d, stale %d, new %d", a, b, c);
+	tally_check(dns(ports, oif, 0) == 0 && at(nw_a, ADDR_A, GW_A, 53,
+	    7111, nw_i, RESOLVER2) == 0,
+	    "vlan: no resolver: a gateway's 53 goes nowhere");
+}
+
+/* One run: the tap's (dom0's) or the vlan's (the net VM's). */
+static void
+run(int vlan)
+{
+	const char	*m = vlan ? "vlan" : "tap";
+	const char	*ports = vlan ? "tr0." : "swmt";
+	const char	*oif = vlan ? "up0" : NULL;
+	size_t		 i;
+	int		 a, b, c, d, bare_open = 0, n;
+
+	if (wire(vlan) != 0) {
+		tally_fail("%s: cannot wire the netns (errno %d)", m, errno);
+		n = vlan ? LEG_VLAN - 1 : PLAN - 1;
+		tally_skip_note(n, "no wire to test");
+		nw_unwire();
+		exit(tally_done());
+	}
+	tally_check(ensure(ports, oif) == 0, "%s: the ruleset applies", m);
+	tally_check(reach(nw_a, ADDR_I) == 1,
+	    "%s: a client reaches the internet, masqueraded", m);
+	tally_check(reach(nw_a, ADDR_B) == 0,
+	    "%s: a client cannot reach another client", m);
+	tally_check(reach(nw_a, GW_A) == 0,
+	    "%s: a client cannot reach the router", m);
+	tally_check(dg(nw_a, ADDR_A, ADDR_I, nw_i) == 1,
+	    "%s: a client's own datagram reaches the internet", m);
+	/* Outside the block, and a .2: only the block's rule drops it. */
+	tally_check(dg(nw_a, A4(198, 51, 100, 2), ADDR_I, nw_i) == 0,
+	    "%s: a datagram from outside the block is dropped", m);
+	tally_check(dg(nw_a, A4(100, 64, 0, 0), ADDR_I, nw_i) == 0,
+	    "%s: a datagram from the /30's .0 is dropped: .2 alone", m);
+	/*
+	 * An echo reply no request asked for: conntrack keeps no entry for
+	 * it, so it is invalid -- and with no entry, no masquerade either.
+	 */
+	a = icmp_arrives(nw_a, 0);
+	b = icmp_arrives(nw_a, 8);
+	if (!tally_check(a == 0 && b == 1, "%s: an invalid echo reply is "
+	    "dropped; a request arrives", m))
+		tally_detail("reply %d, request %d (1 arrived, 0 not, -1 "
+		    "broken)", a, b);
+	for (i = 0, a = 1; i < NLAN; i++)
+		a = a && reach(nw_r, held[i]) == 1;
+	tally_check(a, "%s: the router reaches each private and link-local "
+	    "range", m);
+	for (i = 0, a = 1; i < NLAN; i++) {
+		if ((b = reach(nw_a, held[i])) != 0) {
+			a = 0;
+			tally_detail("%s: %u.%u.%u.%u: %d", m, held[i] >> 24,
+			    held[i] >> 16 & 255, held[i] >> 8 & 255,
+			    held[i] & 255, b);
+		}
+	}
+	tally_check(a, "%s: a client reaches no private or link-local range",
+	    m);
+	/*
+	 * The second device, the second network routing the block back:
+	 * dom0 masquerades out any device, so a client reaches it; the net
+	 * VM sends a client's packet out its uplink alone.
+	 */
+	a = route(nw_j, BLOCK, BLOCK_MASK, UP1, 1) == 0;
+	b = reach(nw_r, ADDR_J) == 1;
+	c = reach(nw_a, ADDR_J);
+	d = route(nw_j, BLOCK, BLOCK_MASK, UP1, 0) == 0;
+	if (!vlan)
+		tally_check(a && b && c == 1 && d, "%s: no uplink named: a "
+		    "client reaches up1", m);
+	else
+		tally_check(a && b && c == 0 && d, "%s: a client's packet "
+		    "goes out the uplink alone", m);
+
+	if (vlan)
+		dns_rows(ports, oif);
+	else
+		tally_check(at(nw_a, ADDR_A, GW_A, 53, 7001, nw_i,
+		    RESOLVER) == 0, "%s: dom0 sends no client's DNS on: its "
+		    "gateway's 53 is dropped", m);
+
+	/*
+	 * The uplink closed (net_nat_uplink_close), as a router closes it
+	 * before it takes an address.  The internet host routes the client
+	 * block via the router, the way a LAN host could.
+	 */
+	tally_check(route(nw_i, BLOCK, BLOCK_MASK, UP0, 1) == 0 &&
+	    reach(nw_i, UP0) == 1 && reach(nw_i, ADDR_A) == 1,
+	    "%s: open uplink: the internet reaches the router and a client",
+	    m);
+	/*
+	 * An address of the block routed out a device that is no port: the
+	 * router's own datagram reaches it, nothing is forwarded to it.
+	 */
+	tally_check(dg(nw_r, UP1, FAR, nw_j) == 1 &&
+	    dg(nw_i, ADDR_I, FAR, nw_j) == 0,
+	    "%s: nothing goes to the client block out a device no port", m);
+	if (vlan) {
+		bare_open = bare() == 1;
+		tally_check(bare_open, "%s: open uplink: the bare trunk "
+		    "crosses the router", m);
+	}
+	a = -1;
+	if (e2e_ns_enter(nw_r) == 0)
+		a = net_nat_uplink_close(ports);
+	home();
+	tally_check(a == 0, "%s: the uplink closes", m);
+	tally_check(reach(nw_i, UP0) == 0,
+	    "%s: closed uplink: the internet opens nothing to the router", m);
+	tally_check(reach(nw_r, ADDR_I) == 1,
+	    "%s: closed uplink: the router's own connection gets its reply",
+	    m);
+	tally_check(reach(nw_i, ADDR_A) == 0,
+	    "%s: closed uplink: the internet reaches no client", m);
+	tally_check(reach(nw_a, ADDR_I) == 1,
+	    "%s: closed uplink: a client still reaches the internet", m);
+	/* A launch re-runs net_nat_ensure, which flushes its own chains. */
+	tally_check(ensure(ports, oif) == 0 && reach(nw_i, UP0) == 0,
+	    "%s: closed uplink: re-applying the rules leaves it closed", m);
+	if (vlan)
+		tally_check(bare_open && bare() == 0, "%s: closed uplink: the "
+		    "bare trunk opens nothing", m);
+	nw_unwire();
+}
+
+int
+main(void)
+{
+	tally_plan(PLAN);
+	if (geteuid() != 0)
+		tally_skip("needs root for network namespaces");
+	if (e2e_ns_base() == -1)
+		tally_skip("no netns of its own");
+	tok = (uint32_t)getpid() << 16;
+	run(0);
+	run(1);
+	return (tally_done());
+}

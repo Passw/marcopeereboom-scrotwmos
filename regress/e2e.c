@@ -48,7 +48,9 @@
 #include <linux/if_packet.h>
 #include <linux/if_ether.h>
 #include <netinet/ip.h>
+#include <netinet/ip_icmp.h>
 #include <netinet/tcp.h>
+#include <netinet/udp.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1718,12 +1720,63 @@ out:
 }
 
 int
-e2e_udp_send(uint32_t addr, uint16_t port)
+e2e_vlan(const char *name, const char *lower, uint16_t id)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	uint32_t		 idx;
+	size_t			 li, data;
+	int			 rv;
+
+	if ((idx = if_nametoindex(lower)) == 0)
+		return (-1);
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_EXCL, 1, &ifi, sizeof(ifi));
+	nl_attr_str(b, IFLA_IFNAME, name);
+	nl_attr(b, IFLA_LINK, &idx, sizeof(idx));
+	li = nl_nest(b, IFLA_LINKINFO);
+	nl_attr_str(b, IFLA_INFO_KIND, "vlan");
+	data = nl_nest(b, IFLA_INFO_DATA);
+	nl_attr(b, IFLA_VLAN_ID, &id, sizeof(id));
+	nl_nest_end(b, data);
+	nl_nest_end(b, li);
+	nl_msg_end(b);
+	rv = e2e_rtnl(b);
+	free(b);
+	return (rv);
+}
+
+int
+e2e_udp_bound(uint32_t addr, uint16_t port)
+{
+	struct sockaddr_in	sin;
+	int			s, one = 1;
+
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(addr);
+	sin.sin_port = htons(port);
+	if (setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0 ||
+	    bind(s, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+		(void)close(s);
+		return (-1);
+	}
+	return (s);
+}
+
+int
+e2e_udp_send(uint32_t addr, uint16_t port, uint16_t sport)
 {
 	struct sockaddr_in	sin;
 	int			s, rv;
 
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+	if ((s = e2e_udp_bound(0, sport)) == -1)
 		return (-1);
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -1733,6 +1786,130 @@ e2e_udp_send(uint32_t addr, uint16_t port)
 	    0 : -1;
 	(void)close(s);
 	return (rv);
+}
+
+int
+e2e_readable(int fd, int ms)
+{
+	struct pollfd	pfd;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	return (poll(&pfd, 1, ms) == 1);
+}
+
+int
+e2e_forged(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport,
+    int n)
+{
+	uint8_t			pkt[sizeof(struct iphdr) +
+				    sizeof(struct udphdr)];
+	struct iphdr		*ip = (struct iphdr *)pkt;
+	struct udphdr		*u = (struct udphdr *)(pkt + sizeof(*ip));
+	struct sockaddr_in	d;
+	int			s, i, one = 1, rv = 0;
+
+	if ((s = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_RAW)) == -1)
+		return (-1);
+	if (setsockopt(s, IPPROTO_IP, IP_HDRINCL, &one, sizeof(one)) != 0) {
+		(void)close(s);
+		return (-1);
+	}
+	memset(pkt, 0, sizeof(pkt));
+	ip->version = 4;
+	ip->ihl = 5;
+	ip->tot_len = htons(sizeof(pkt));
+	ip->ttl = 64;
+	ip->protocol = IPPROTO_UDP;
+	ip->saddr = htonl(src);
+	ip->daddr = htonl(dst);
+	u->dest = htons(dport);
+	u->len = htons(sizeof(*u));
+	memset(&d, 0, sizeof(d));
+	d.sin_family = AF_INET;
+	d.sin_addr.s_addr = ip->daddr;
+	for (i = 0; i < n && rv == 0; i++) {
+		u->source = htons((uint16_t)(sport + i));
+		if (sendto(s, pkt, sizeof(pkt), 0, (struct sockaddr *)&d,
+		    sizeof(d)) != (ssize_t)sizeof(pkt))
+			rv = -1;
+	}
+	(void)close(s);
+	return (rv);
+}
+
+/* An ICMP message: its header, and tok, network order. */
+struct icmp_tok {
+	struct icmphdr	h;
+	uint32_t	tok;
+};
+
+/* The Internet checksum of len bytes (RFC 1071), as the packet holds it. */
+static uint16_t
+icmp_cksum(const void *p, size_t len)
+{
+	const uint8_t	*b = p;
+	uint32_t	 sum = 0;
+
+	for (; len > 1; len -= 2, b += 2)
+		sum += (uint32_t)(b[0] << 8 | b[1]);
+	if (len == 1)
+		sum += (uint32_t)(b[0] << 8);
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (htons((uint16_t)~sum));
+}
+
+int
+e2e_icmp_send(uint8_t type, uint32_t dst, uint32_t tok)
+{
+	struct icmp_tok		ic;
+	struct sockaddr_in	d;
+	int			s, rv;
+
+	if ((s = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP)) == -1)
+		return (-1);
+	memset(&ic, 0, sizeof(ic));
+	ic.h.type = type;
+	ic.h.un.echo.id = htons((uint16_t)tok);
+	ic.h.un.echo.sequence = htons((uint16_t)(tok >> 16));
+	ic.tok = htonl(tok);
+	ic.h.checksum = icmp_cksum(&ic, sizeof(ic));
+	memset(&d, 0, sizeof(d));
+	d.sin_family = AF_INET;
+	d.sin_addr.s_addr = htonl(dst);
+	rv = sendto(s, &ic, sizeof(ic), 0, (struct sockaddr *)&d,
+	    sizeof(d)) == (ssize_t)sizeof(ic) ? 0 : -1;
+	(void)close(s);
+	return (rv);
+}
+
+int
+e2e_icmp_wait(int fd, uint8_t type, uint32_t src, uint32_t tok, int ms)
+{
+	struct icmp_tok	 ic;
+	struct iphdr	 ip;
+	uint8_t		 buf[256];
+	long long	 end = e2e_ms() + ms;
+	ssize_t		 n;
+	size_t		 hl;
+	int		 left;
+
+	while ((left = (int)(end - e2e_ms())) > 0) {
+		if (!e2e_readable(fd, left) ||
+		    (n = recv(fd, buf, sizeof(buf), 0)) < (ssize_t)sizeof(ip))
+			continue;
+		memcpy(&ip, buf, sizeof(ip));
+		hl = ip.ihl * 4U;
+		if (hl < sizeof(ip) || (size_t)n < hl + sizeof(ic))
+			continue;
+		memcpy(&ic, buf + hl, sizeof(ic));
+		if (ic.h.type == type && ntohl(ic.tok) == tok &&
+		    (src == 0 || ntohl(ip.saddr) == src))
+			return (1);
+	}
+	return (0);
 }
 
 int

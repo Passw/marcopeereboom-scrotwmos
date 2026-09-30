@@ -49,9 +49,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_alert $(B)/test_guru_set $(B)/test_conflex $(B)/test_answer $(B)/test_plan $(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
-# Helpers the root-only dataplane isolation test drives.
-NET_ISO = $(B)/net_apply $(B)/net_udp
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc
 ISOLATION_TESTS = $(B)/test_isolation
@@ -82,7 +80,7 @@ endif
 NS_TESTS = $(B)/test_ns_security $(B)/ns_verifier $(B)/test_launch_app $(B)/test_session_ns
 NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
-all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(NET_ISO) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
+all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these include; see lib/libswm/Makefile.  A key name resolves through the
@@ -168,8 +166,12 @@ $(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsessi
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
-$(B)/test_net_router: test_net_router.c e2e.c e2e.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c e2e.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_net_router: test_net_router.c e2e.c e2e.h net_world.c net_world.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_router.c e2e.c net_world.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+
+# The dataplane isolation test (root): net_nat's ruleset in packets.
+$(B)/test_net_isolation: test_net_isolation.c e2e.c e2e.h net_world.c net_world.h tally.c tally.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_isolation.c e2e.c net_world.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 $(B)/test_e2elib: test_e2elib.c e2e.c e2e.h tally.c tally.h vmsw_re.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_e2elib.c e2e.c tally.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -265,13 +267,6 @@ $(B)/xbps_standin: xbps_standin.c | $(B)
 # probes, and they still parse), and no leg past them.
 $(B)/test_appliance_release: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check
 	$(CC) $(CFLAGS) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-
-# Helpers for the dataplane isolation test (test_net_isolation.sh, root).
-$(B)/net_apply: net_apply.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ net_apply.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-
-$(B)/net_udp: net_udp.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ net_udp.c
 
 # Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the
 # monitor side built in (SWM_DOM0_DHCP), and a scripted server.
@@ -1130,7 +1125,7 @@ swmtool-test:
 swmtool-nokey:
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_ISO) $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
+check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_e2elib
 	@echo ""
@@ -1157,7 +1152,7 @@ check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_ISO) $(NET_DHCP) $(B)/test_d
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_resolv
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
-	@sudo -n env FAIL_ON_SKIP=1 sh test_net_isolation.sh $(B)
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_isolation
 	@echo ""
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_dhcp_wire $(B)

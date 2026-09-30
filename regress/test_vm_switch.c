@@ -526,7 +526,7 @@ lease_present_on(const char *ifname)
 	if (e2e_ns_enter(V.uns) != 0)
 		return (0);
 	(void)e2e_neigh_del(ifname, LEASE);
-	(void)e2e_udp_send(LEASE, 9);
+	(void)e2e_udp_send(LEASE, 9, 0);
 	e2e_sleep(1000);
 	rv = e2e_neigh_reachable(ifname, LEASE, upl_mac);
 	(void)e2e_ns_enter(V.base);

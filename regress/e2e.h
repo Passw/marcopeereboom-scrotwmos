@@ -214,8 +214,28 @@ int	e2e_offload_off(const char *);
 int	e2e_neigh_del(const char *, uint32_t);
 /* Whether addr's entry on name is REACHABLE with lladdr mac. */
 int	e2e_neigh_reachable(const char *, uint32_t, const uint8_t *);
-/* A UDP datagram to addr:port. */
-int	e2e_udp_send(uint32_t, uint16_t);
+/* A VLAN device name, its id on the link lower. */
+int	e2e_vlan(const char *, const char *, uint16_t);
+/* A UDP socket bound to addr:port, host order (0: any), or -1. */
+int	e2e_udp_bound(uint32_t, uint16_t);
+/* A UDP datagram to addr:port, from sport (0: the kernel's). */
+int	e2e_udp_send(uint32_t, uint16_t, uint16_t);
+/* Whether fd is readable within ms: 1, or 0. */
+int	e2e_readable(int, int);
+/*
+ * n UDP datagrams with the forged source src, from the source ports
+ * sport, sport + 1, ... to dst:dport, on a raw socket: 0, or -1.
+ */
+int	e2e_forged(uint32_t, uint16_t, uint32_t, uint16_t, int);
+/*
+ * An ICMP message of type to dst on a raw socket, no request before it,
+ * its id, sequence and payload from tok: 0, or -1.  Then, on fd, a raw
+ * ICMP socket: whether a message of type from src (0: any), tok its
+ * payload, arrives within ms -- the payload, not the id: a masquerade
+ * draws an echo's id afresh.  1, or 0.
+ */
+int	e2e_icmp_send(uint8_t, uint32_t, uint32_t);
+int	e2e_icmp_wait(int, uint8_t, uint32_t, uint32_t, int);
 /*
  * A TCP connect to addr:port for ms: 'R' refused, 'T' timed out, 'C'
  * connected, 'E' anything else (errno kept).
