@@ -1072,6 +1072,11 @@ rows(const char *name, int y0, int y1)
  * with no monitor.
  */
 #define F3_ROWS		142, 218
+/*
+ * F3's line 20, row 24: y 482..498; LOG_TAIL held 14 before v16.  -P
+ * writes twenty lines of its own, so the 20th is there.
+ */
+#define F3_DEEP		482, 498
 
 /*
  * Whether either output's shot shows the panel over all of it: its
@@ -1242,9 +1247,10 @@ panel_legs(void)
 
 /*
  * The dom0 build's panels as root (-P), from the real monitor: F3 draws
- * the log's lines the monitor read (three the test writes to /dev/kmsg
- * first, so the third row is there), and F5 draws the network in all its
- * rows -- with no monitor both draw a row saying so, and nothing below.
+ * the log's lines the monitor read (twenty the test writes to
+ * /dev/kmsg first, so its 20th row is there), and F5 draws the network
+ * in all its rows -- with no monitor both draw a row saying so, and
+ * nothing below.
  */
 static void
 root_panel_legs(void)
@@ -1259,16 +1265,17 @@ root_panel_legs(void)
 		skip("no usable font here: the panels would have no words");
 	if ((fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC)) == -1)
 		ok = 0;
-	for (i = 0; ok && i < 3; i++)
+	for (i = 0; ok && i < 20; i++)
 		ok = write(fd, "test_guru_band: a line for F3\n", 30) == 30;
 	if (fd != -1)
 		(void)close(fd);
-	check(ok, "three lines written to the kernel log");
+	check(ok, "twenty lines written to the kernel log");
 	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
-	    rows("P3rows", F3_ROWS) == 1 &&
+	    rows("P3rows", F3_ROWS) == 1 && rows("P3deep", F3_DEEP) == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 3: closed", 0),
-	    "MOD+F3 draws the log's lines from the monitor; Esc closes");
+	    "MOD+F3 draws the log's lines from the monitor, twenty and more, "
+	    "past the old fourteen; Esc closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
 	    rows("P5rows", F5_ROWS) == 1 &&
 	    lines(log, "bad net-status response") == 0 &&

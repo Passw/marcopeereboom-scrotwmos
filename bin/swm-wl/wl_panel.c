@@ -1263,7 +1263,7 @@ panel_draw(void)
 	char			 raw[PANEL_RAW], left[PANEL_RAW], right[PANEL_RAW];
 	char			 tab[32], host[256], clock[32];
 	float			 green[4], black[4], dim[4];
-	int			 i, c, r, n, w, t, x0, x1, y0, y1, nl, step;
+	int			 i, c, r, n, w, t, x0, x1, y0, y1, nl, step, skip;
 
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
@@ -1355,11 +1355,15 @@ panel_draw(void)
 	/*
 	 * The body: the panel's lines from row 5, two rows apart (F3, a
 	 * log, one); its line 0, its keys, on the hint line at the foot.
+	 * A log longer than the body holds loses its oldest lines, never
+	 * its newest.
 	 */
 	nl = panel_open == 3 ? F3_LINES : PANEL_LINES;
 	step = panel_open == 3 ? 1 : 2;
-	for (i = 0; i < nl; i++) {
-		panel_words(raw, sizeof(raw), panel_open, i);
+	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
+	    (int)f3.n - (g.rows - 7) : 0;
+	for (i = 0; i < nl - skip; i++) {
+		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
 		if (raw[0] == '\0')
 			continue;
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;

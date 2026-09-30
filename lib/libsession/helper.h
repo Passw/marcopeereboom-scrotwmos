@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		15	/* v15: NET_STATUS, the F5 panel's;
+#define HELPER_VERSION		16	/* v16: LOG_TAIL, 30 lines, not 14;
+					 * v15: NET_STATUS, the F5 panel's;
 					 * v14: LOG_TAIL, the F3 panel's lines;
 					 * v13: - the reserved notify: the
 					 * one async path is mon_sync.h */
@@ -171,7 +172,7 @@ struct helper_screen_verify {
  * from userspace (a kernel record never), oldest first, each's text
  * NUL-terminated and cut to fit.  The compositor checks n and each NUL.
  */
-#define HELPER_LOG_LINES	14
+#define HELPER_LOG_LINES	30	/* what the full-screen F3 holds */
 #define HELPER_LOG_LINE		200
 struct helper_log_tail {
 	uint32_t	n;		/* lines filled, <= HELPER_LOG_LINES */
