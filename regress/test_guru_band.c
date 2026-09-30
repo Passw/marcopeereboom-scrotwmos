@@ -1108,6 +1108,18 @@ rows(const char *name, int y0, int y1)
  */
 #define F2_LIVE_GRAPH	790, 142, 1230, 158
 #define F2_FIRST_PROC	182, 198
+/*
+ * F6's list, two rows apart: its first disk, row 7, its graph from
+ * column 63 (x 630) for 60 cells on a base at y 157, the box x
+ * 640..1220, y 142..158; its first mount, line 10, row 23: y 462..478.
+ * Opened, one row apart: the reads' graph, row 6, from column 26, the
+ * box x 270..850, y 122..138; the first partition, line 6, row 10: y
+ * 202..218, a row the list leaves empty (its lines are on odd rows).
+ */
+#define F6_LIST_GRAPH	640, 142, 1220, 158
+#define F6_MOUNT	462, 478
+#define F6_READS	270, 122, 850, 138
+#define F6_PART		202, 218
 
 /*
  * Whether either output's shot shows the panel over all of it: its
@@ -1269,9 +1281,27 @@ panel_legs(void)
 	    seen(log, "panel 2: closed", 0),
 	    "Esc goes back to the sessions, and Esc again closes");
 	check(alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
-	    green("p6") == 1 &&
+	    green("p6") == 1, "MOD+F6 draws disks");
+	/* Its first disk's graph needs two of the rings' seconds. */
+	for (i = 0; i < WAIT_TENTHS && (g = cells("p6io", F6_LIST_GRAPH)) == 0;
+	    i++)
+		tenth();
+	check(g == 1 && rows("p6mnt", F6_MOUNT) == 1 &&
+	    rows("p6list", F6_PART) == 0,
+	    "F6 lists a disk with its reads and writes as a graph, and a "
+	    "mount below (this box's root is on a disk)");
+	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 6: opening disk", 0) &&
+	    rows("p6part", F6_PART) == 1 && rows("p6nomnt", F6_MOUNT) == 0 &&
+	    cells("p6rd", F6_READS) == 1,
+	    "Enter opens the disk: its reads' graph and its partitions");
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 6: back to the disks", 0) &&
+	    lines(log, "panel 6: closed") == 0 &&
+	    rows("p6back", F6_PART) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
-	    seen(log, "panel 6: closed", 0), "MOD+F6 draws disks; Esc closes");
+	    seen(log, "panel 6: closed", 0),
+	    "Esc goes back to the disks, and Esc again closes");
 	check(alt("F7") == 0 && seen(log, "panel 7: open", 0) &&
 	    green("p7") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
