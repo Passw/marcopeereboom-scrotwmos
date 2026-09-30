@@ -165,6 +165,38 @@ test_worlds(void)
 	    "swap_fill: empty, 1, YES and a second one are refused");
 	check(!parses(D "swap_fill = no\n") && !parses(B "swap_fill = yes\n"),
 	    "swap_fill: refused for an answer with no worlds");
+#define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
+	check(parse(D W5 "share = ab,work\n", &ans) == 0 &&
+	    streq(ans.share, "ab,work") && parses(D W5 "share = work,ab\n") &&
+	    parses(D "share = ab,work\n" W5),
+	    "share: two A/B worlds taken, in any order, before the worlds");
+	answer_free(&ans);
+	check(parse(D W5, &ans) == 0 && ans.share == NULL,
+	    "share: none unless given");
+	answer_free(&ans);
+	check(!parses(D W5 "share = ab,nope\n") &&
+	    !parses(D W5 "share = ab,work,nope\n") &&
+	    !parses(D W5 "share = ab,decoy\n") &&
+	    !parses(D W5 "share = ab,work,decoy\n") &&
+	    !parses(D W5 "share = ab,rescue\n") &&
+	    !parses(D W5 "share = ab,ab\n") &&
+	    !parses(D W5 "share = ab,work,ab\n") &&
+	    !parses(D W5 "share = ab\n") && !parses(D W5 "share = \n") &&
+	    !parses(D W5 "share = ab,\n") && !parses(D W5 "share = Ab,work\n"),
+	    "share: an unknown world, the decoy, rescue, a world twice, one "
+	    "world, empty, a bad name are refused");
+	check(!parses(D "share = ab,work\n") && !parses(B "share = ab,work\n"),
+	    "share: refused for an answer with no worlds");
+	{
+		const char	*ab[2] = { "ab", "work" };
+
+		check(answer_valid_share("work,ab", ab, 2) &&
+		    !answer_valid_share("work", ab, 2) &&
+		    !answer_valid_share("ab,work", ab, 1) &&
+		    !answer_valid_share("ab,work,ab", ab, 2),
+		    "share: the wizard's check is the parser's");
+	}
+#undef W5
 #undef B
 	check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),
 	    "worlds: a world's keys come in any order");

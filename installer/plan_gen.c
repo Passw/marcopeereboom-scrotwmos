@@ -460,8 +460,9 @@ ask_user(const char *prompt)
 	return (u);
 }
 
-/* The worlds' names, so no name is given twice. */
+/* The worlds' names, so no name is given twice, and which are A/B. */
 static char	*names[INSTALL_WORLDS_MAX];
+static int	 names_ab[INSTALL_WORLDS_MAX];
 static size_t	 nnames;
 
 static int
@@ -537,6 +538,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		printf("Give it a name that does not say what it is: the plan "
 		    "and the disk carry it.\n");
 	name = ask_world_name(decoy ? NULL : kind);
+	names_ab[nnames - 1] = ab;
 	if (ab) {
 		printf("Two slots, one home: each boots its own root image, so "
 		    "one is the\nfallback while the other is updated.  The "
@@ -606,14 +608,17 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 
 /*
  * The worlds (dom0): an A/B world first, then any more -- another A/B,
- * one rescue, one decoy -- until done or INSTALL_WORLDS_MAX.  Returns
- * whether a decoy was given.
+ * one rescue, one decoy -- until done or INSTALL_WORLDS_MAX; then, with
+ * two A/B worlds or more, the ones that share space.  Returns whether a
+ * decoy was given.
  */
 static int
 ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 {
 	const char	*kinds[5];
+	const char	*ab[INSTALL_WORLDS_MAX];
 	char		*k;
+	size_t		 i, nab = 0;
 	int		 rescue = 0, decoy = 0, n;
 
 	printf("\nWorlds.  Each world is its own encrypted desktop; the "
@@ -639,6 +644,23 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		rescue |= strcmp(k, "rescue") == 0;
 		decoy |= strcmp(k, "decoy") == 0;
 		ask_world(f, k, fetch, query, repo);
+		free(k);
+	}
+	for (i = 0; i < nnames; i++)
+		if (names_ab[i])
+			ab[nab++] = names[i];
+	while (nab >= 2) {
+		if ((k = ask("\nWorlds that share space (comma list, empty: "
+		    "none)", NULL)) == NULL)
+			errx(1, "aborted");
+		if (k[0] == '\0' || answer_valid_share(k, ab, nab)) {
+			if (k[0] != '\0')
+				fprintf(f, "share          = %s\n", k);
+			free(k);
+			break;
+		}
+		warnx("'%s' will not do: two or more A/B worlds, each once",
+		    k);
 		free(k);
 	}
 	return (decoy);

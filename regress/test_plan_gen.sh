@@ -30,7 +30,8 @@
 # sets and the advanced questions.  Each plan must be written only once
 # it parses; an abort leaves the file that was there; the stdout form
 # prints the plan whole, after the questions; the worlds stop at
-# INSTALL_WORLDS_MAX.  A
+# INSTALL_WORLDS_MAX, and with two A/B worlds or more the share is asked
+# (a bad list asked again), with one it is not.  A
 # dom0's advanced questions ask the swap size (auto by default; a bad one
 # asked again) and swap_fill (yes by default, saying what no leaves; not
 # asked when the swap is none); a byol, or a run without them, is asked
@@ -50,7 +51,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=51
+PLAN=52
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -504,6 +505,8 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 	for _i in 2 3 4 5 6 7; do
 		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" ""
 	done
+	# The share: a world twice, one alone, then two.
+	printf '%s\n' w1,w1 w1 ab,w1
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
 [ "$_rc" = 0 ] && [ "$(grep -c '^world\[' "$W/cap.plan")" = 8 ] &&
@@ -511,5 +514,14 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
     grep -q "'ab' will not do: a new short name" "$W/cap.out" &&
     pass "the worlds stop at eight; a name given twice is asked again" ||
     { tail -5 "$W/cap.out"; fail "the world cap does not hold"; }
+# Two A/B worlds or more: the share asked once, after the worlds.
+[ "$(grep -o 'Worlds that share space' "$W/cap.out" | wc -l)" = 3 ] &&
+    grep -q "'w1,w1' will not do: two or more A/B" "$W/cap.out" &&
+    grep -q "'w1' will not do: two or more A/B" "$W/cap.out" &&
+    grep -qx "share          = ab,w1" "$W/cap.plan" &&
+    ! grep -q "Worlds that share space" "$W/dom0.out" &&
+    ! grep -q "^share" "$W/dom0.plan" &&
+    pass "share: asked with two A/B worlds, again if bad; not with one" ||
+    { tail -8 "$W/cap.out"; fail "share: asked wrong, or not written"; }
 
 tally_done
