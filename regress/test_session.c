@@ -5942,8 +5942,9 @@ test_seccomp_basic_launch(void)
  * What the session reports of itself, as its exit status: 1 its effective
  * capabilities are none, 2 its /dev lacks the host's kmsg, 4 /swmdata took
  * no write, 8 no_new_privs is set, 16 a seccomp filter is on, 32 it sees
- * the host's /dev/shm (a mark planted there).  A rescue session reports
- * 0; any other, the first five: no session sees the host's /dev/shm.
+ * the host's /dev/shm (a mark planted there), 64 its /mnt is not a tmpfs
+ * of its own, nosuid, device nodes allowed.  A rescue session reports 0;
+ * any other, the first five and 64: no session sees the host's /dev/shm.
  */
 #define RESCUE_PROBE							\
 	"r=0; s=/proc/self/status; "					\
@@ -5953,6 +5954,10 @@ test_seccomp_basic_launch(void)
 	"grep -q '^NoNewPrivs:[[:space:]]*1' $s && r=$((r | 8)); "	\
 	"grep -q '^Seccomp:[[:space:]]*[12]' $s && r=$((r | 16)); "	\
 	"[ -e /dev/shm/.rsctest-mark ] && r=$((r | 32)); "		\
+	"m=$(awk '$5 == \"/mnt\" { for (i = 7; $i != \"-\"; i++); "	\
+	"print $6, $(i + 1) }' /proc/self/mountinfo); "			\
+	"case \"$m\" in *nodev*) r=$((r | 64)) ;; "			\
+	"*nosuid*\\ tmpfs) ;; *) r=$((r | 64)) ;; esac; "		\
 	"exit $r"
 
 /*
@@ -6071,7 +6076,7 @@ test_rescue_launch(void)
 		char	t[] = "/tmp/rsctest.XXXXXX";
 		int	ok;
 
-		want = i ? 0 : 1 | 2 | 4 | 8 | 16;
+		want = i ? 0 : 1 | 2 | 4 | 8 | 16 | 64;
 		/* The parent's, so it is removed whatever the child did. */
 		if (mkdtemp(t) == NULL)
 			FAIL("rescue launch: mkdtemp");
@@ -6088,7 +6093,7 @@ test_rescue_launch(void)
 			printf("(%s: status %d) ", i ? "rescue" : "not rescue",
 			    WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 			FAIL(i ? "rescue launch: caps, no filter, the host's "
-			    "/dev and /swmdata, its own /dev/shm" :
+			    "/dev and /swmdata, its own /dev/shm and /mnt" :
 			    "rescue launch: none of it without rescue");
 		}
 	}

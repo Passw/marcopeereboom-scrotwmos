@@ -333,6 +333,11 @@ setup_rescue(void)
 		warn("rescue: bind " SESSION_SWMDATA_ROOT);
 		return (-1);
 	}
+	/* Its own /mnt, nosuid, nodes allowed: where swmtool open mounts. */
+	if (mount("tmpfs", "/mnt", "tmpfs", MS_NOSUID, "mode=0755") != 0) {
+		warn("rescue: its own /mnt");
+		return (-1);
+	}
 	return (0);
 }
 
@@ -3715,7 +3720,8 @@ remount_recursive_ro(const struct session_config *cfg)
 
 		/* Skip a rescue session's devices and disks: its tools. */
 		if (cfg->rescue && (strncmp(mpoints[j], "/dev/", 5) == 0 ||
-		    strcmp(mpoints[j], SESSION_SWMDATA_ROOT) == 0))
+		    strcmp(mpoints[j], SESSION_SWMDATA_ROOT) == 0 ||
+		    strcmp(mpoints[j], "/mnt") == 0))
 			continue;
 
 		/* Skip the share bind: it is writable by design. */
