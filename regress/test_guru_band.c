@@ -1088,6 +1088,20 @@ rows(const char *name, int y0, int y1)
  * Unlocked it is power off; under the lock there are two items, no lock.
  */
 #define F10_THIRD	182, 198
+/*
+ * F2 opened on a session, one row apart: its processes' table header,
+ * line 4, row 8: y 162..178.  The list's rows are two apart from row 5,
+ * so row 8 is blank there.
+ */
+#define F2_OPENED	162, 178
+/*
+ * F2's first session row, row 7, its graph from column 78 (x 780) for
+ * 46 cells, on a base at y 157: the box x 790..1230, y 142..158.  Opened,
+ * its first process, line 5, row 9: y 182..198, drawn only for a
+ * process ("no processes" is on line 4).
+ */
+#define F2_LIVE_GRAPH	790, 142, 1230, 158
+#define F2_FIRST_PROC	182, 198
 
 /*
  * Whether either output's shot shows the panel over all of it: its
@@ -1221,15 +1235,24 @@ panel_legs(void)
 	    seen(log, "panel 10: closed", 0), "Esc closes F10");
 	check(alt("F2") == 0 && seen(log, "panel 2: open", 0) &&
 	    green("p2") == 1 &&
-	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Return",
-	    "-k", "Delete", "-k", "y", NULL }) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Delete",
+	    "-k", "y", NULL }) == 0 &&
 	    seen(log, "panel 2: a client's keyboard cannot end a session",
 	    0) && lines(log, "asking to end") == 0 &&
 	    lines(log, "ending session") == 0 &&
+	    rows("p2list", F2_OPENED) == 0,
+	    "MOD+F2 draws top; a client's Delete and y end nothing, nor ask");
+	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 2: opening session work", 0) &&
+	    rows("p2open", F2_OPENED) == 1,
+	    "Enter opens the session: its processes' table is drawn");
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 2: back to the sessions", 0) &&
+	    lines(log, "panel 2: closed") == 0 &&
+	    rows("p2back", F2_OPENED) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 2: closed", 0),
-	    "MOD+F2 draws top; a client's Enter, Delete and y end nothing, "
-	    "nor ask; Esc closes");
+	    "Esc goes back to the sessions, and Esc again closes");
 	check(alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
 	    green("p6") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
@@ -1321,8 +1344,9 @@ panel_legs(void)
 static void
 root_panel_legs(void)
 {
-	char	log[PATH_MAX + 16];
-	int	fd, i, ok = 1;
+	char	log[PATH_MAX + 16], text[4 * PATH_MAX], d[PATH_MAX + 16];
+	char	src[PATH_MAX], cmd[2 * PATH_MAX + 64];
+	int	fd, i, ok = 1, g = 0;
 
 	(void)root_setup();
 	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
@@ -1349,6 +1373,43 @@ root_panel_legs(void)
 	    seen(log, "panel 5: closed", 0),
 	    "MOD+F5 draws the network from the monitor, every row; Esc "
 	    "closes");
+
+	/*
+	 * A session with a cgroup: a container on the real scrotwmd, under
+	 * the monitor (rootfs "/", which -P's start allows).  F2's row for
+	 * it has its graph, and F2 opened on it lists its processes, read
+	 * from its cgroup and /proc.
+	 */
+	if (realpath(smd, src) == NULL)
+		skip("no scrotwmd beside the build's swm-wl (make scrotwmd)");
+	/*
+	 * A copy in the work dir, which the session's uid can search
+	 * (root_setup's 0711): the build's may sit where it cannot.
+	 */
+	(void)snprintf(d, sizeof(d), "%s/scrotwmd", work);
+	(void)snprintf(cmd, sizeof(cmd), "install -m 0755 '%s' '%s'", src, d);
+	if (system(cmd) != 0)
+		skip("cannot copy scrotwmd into the work dir");
+	(void)snprintf(text, sizeof(text), "%s"
+	    "session_default\t\t= live\n"
+	    "session_isolation[live]\t= container\n"
+	    "session_rootfs[live]\t= /\n"
+	    "session_uid[live]\t= 500001\n"
+	    "session_daemon[live]\t= %s\n", root_conf, d);
+	check(root_start("", text, "Plive", log, sizeof(log)) == 0 &&
+	    seen(log, "session live: launched", 0),
+	    "under its monitor, with a container live on the real scrotwmd");
+	check(alt("F2") == 0 && seen(log, "panel 2: open", 0),
+	    "MOD+F2 opens on it");
+	/* Its graph needs two of the rings' seconds: wait for it. */
+	for (i = 0; i < WAIT_TENTHS && (g = cells("PF2graph",
+	    F2_LIVE_GRAPH)) == 0; i++)
+		tenth();
+	check(g == 1, "F2's row for live has its cpu graph");
+	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 2: opening session live", 0) &&
+	    rows("PF2proc", F2_FIRST_PROC) == 1,
+	    "F2 opened on live lists its processes from its cgroup");
 	stop();
 }
 

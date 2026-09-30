@@ -261,8 +261,8 @@ f2_line(char *raw, size_t len, int idx)
 		return;
 	}
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down selects    Delete ends "
-		    "the session (y confirms)    Esc closes");
+		(void)snprintf(raw, len, "Up/Down selects    Enter opens    "
+		    "Delete ends (y confirms)    Esc closes");
 		return;
 	}
 	/* 73 columns of words; the graph from F2_GRAPH_COL, past them. */
@@ -304,6 +304,234 @@ f2_line(char *raw, size_t len, int idx)
 	    r->kind == SWM_SESSION_CONTAINER ? "container" : "none", uid,
 	    r->up ? "up" : "down", cpu, f2_num(mem, sizeof(mem), r->mem),
 	    f2_num(pids, sizeof(pids), r->pids), up);
+}
+
+/*
+ * F2 opened on a session: Enter on its row.  A
+ * container's processes, from its cgroup's cgroup.procs (a leaf the
+ * monitor made, root's, which the world cannot write) and /proc: each
+ * its pid, its share of one cpu since the last sample, its resident
+ * memory, its name (the world's own words, escaped when drawn) and how
+ * long it has run; the busiest first, F2_PROCS rows about the selection.
+ * At most F2_PIDS_MAX are read a sample, since a world makes as many as
+ * its cap allows, and the rest are counted.  A VM is opaque: its
+ * processes are the guest's.  Sampled on open and once a second, only
+ * while open.  One row apart.
+ */
+#define F2_PROCS	20
+#define F2_PIDS_MAX	512
+#define F2_DLINES	(5 + F2_PROCS + 2)
+
+struct f2_proc {
+	pid_t		pid;
+	long long	ticks;		/* utime + stime */
+	int		cpu;		/* tenths of a percent; F2_NONE */
+	long long	rss;		/* KiB */
+	long long	age;		/* seconds */
+	char		comm[16];
+};
+
+static struct f2_proc	 f2p[F2_PIDS_MAX], f2p_old[F2_PIDS_MAX];
+static int		 f2p_n, f2p_oldn, f2p_more, f2p_sel;
+static uint64_t		 f2p_ms;
+static char		 f2_open[SWM_SESSION_NAME_MAX];	/* "" for the list */
+
+/* One /proc/pid/stat into p: 0, or -1 when it is gone or unreadable. */
+static int
+f2_proc_read(pid_t pid, struct f2_proc *p, long hz, long page, double up)
+{
+	char		 path[64], buf[1024], *o, *c;
+	long long	 ut, st, start, rss;
+	FILE		*f;
+	size_t		 n;
+
+	(void)snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
+	if ((f = fopen(path, "re")) == NULL)
+		return (-1);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	(void)fclose(f);
+	buf[n] = '\0';
+	/* The name is between the first '(' and the last ')': it may hold
+	 * either. */
+	if ((o = strchr(buf, '(')) == NULL || (c = strrchr(buf, ')')) == NULL ||
+	    c < o)
+		return (-1);
+	*c = '\0';
+	(void)strlcpy(p->comm, o + 1, sizeof(p->comm));
+	/* Fields 3 on: state 3, utime 14, stime 15, starttime 22, rss 24. */
+	if (sscanf(c + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u "
+	    "%lld %lld %*d %*d %*d %*d %*d %*d %lld %*u %lld", &ut, &st,
+	    &start, &rss) != 4)
+		return (-1);
+	p->pid = pid;
+	p->ticks = ut + st;
+	p->cpu = F2_NONE;
+	p->rss = rss * page / 1024;
+	p->age = up > (double)start / hz ? (long long)(up - (double)start /
+	    hz) : 0;
+	return (0);
+}
+
+/* The busiest first, then the biggest. */
+static int
+f2_proc_cmp(const void *a, const void *b)
+{
+	const struct f2_proc	*x = a, *y = b;
+
+	if (x->cpu != y->cpu)
+		return (x->cpu < y->cpu ? 1 : -1);
+	if (x->rss != y->rss)
+		return (x->rss < y->rss ? 1 : -1);
+	return (x->pid < y->pid ? -1 : x->pid > y->pid);
+}
+
+static void
+f2_proc_sample(void)
+{
+	char		 path[PATH_MAX], line[32];
+	uint64_t	 now = f2_now_ms(), dt;
+	long		 hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
+	double		 up = 0;
+	FILE		*f;
+	long		 v;
+	int		 j;
+
+	memcpy(f2p_old, f2p, sizeof(f2p));
+	f2p_oldn = f2p_n;
+	dt = now - f2p_ms;
+	f2p_ms = now;
+	f2p_n = f2p_more = 0;
+	if (f2_open[0] == '\0' || hz < 1 || page < 1)
+		return;
+	/* A VM's processes are the guest's: no table, so nothing to read. */
+	for (j = 0; j < f2_n; j++)
+		if (strcmp(f2[j].name, f2_open) == 0 &&
+		    f2[j].kind == SWM_SESSION_VM)
+			return;
+	if ((f = fopen("/proc/uptime", "re")) != NULL) {
+		if (fscanf(f, "%lf", &up) != 1)
+			up = 0;
+		(void)fclose(f);
+	}
+	if (snprintf(path, sizeof(path), SESSION_CGROUP_ROOT "/%s/cgroup.procs",
+	    f2_open) >= (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "%ld", &v) != 1 || v < 1)
+			continue;
+		if (f2p_n == F2_PIDS_MAX) {
+			f2p_more++;
+			continue;
+		}
+		if (f2_proc_read((pid_t)v, &f2p[f2p_n], hz, page, up) != 0)
+			continue;
+		for (j = 0; j < f2p_oldn; j++)
+			if (f2p_old[j].pid == f2p[f2p_n].pid &&
+			    f2p[f2p_n].ticks >= f2p_old[j].ticks && dt > 0)
+				f2p[f2p_n].cpu = (int)((f2p[f2p_n].ticks -
+				    f2p_old[j].ticks) * 1000000 /
+				    ((long long)hz * (long long)dt));
+		f2p_n++;
+	}
+	(void)fclose(f);
+	qsort(f2p, (size_t)f2p_n, sizeof(f2p[0]), f2_proc_cmp);
+	if (f2p_sel >= f2p_n)
+		f2p_sel = f2p_n > 0 ? f2p_n - 1 : 0;
+}
+
+/* F2 opened: line idx into raw. */
+static void
+f2_detail_line(char *raw, size_t len, int idx)
+{
+	const struct f2_row	*r = NULL;
+	const struct f2_proc	*p;
+	char			 mem[48], age[48];
+	int			 i, top;
+
+	for (i = 0; i < f2_n; i++)
+		if (strcmp(f2[i].name, f2_open) == 0)
+			r = &f2[i];
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down selects    Esc back to the "
+		    "sessions");
+		return;
+	}
+	if (r == NULL) {
+		if (idx == 1)
+			(void)snprintf(raw, len, "  %s: no longer in the config",
+			    f2_open);
+		return;
+	}
+	if (idx == 1) {
+		(void)snprintf(raw, len, "  %s   %s   %s   uid %" PRIu32
+		    "   %s tasks   %s MiB", r->name,
+		    r->kind == SWM_SESSION_VM ? "vm" :
+		    r->kind == SWM_SESSION_CONTAINER ? "container" : "none",
+		    r->up ? "up" : "down", r->uid,
+		    f2_num(age, sizeof(age), r->pids),
+		    f2_num(mem, sizeof(mem), r->mem));
+		return;
+	}
+	if (idx == 2) {
+		if (r->up)
+			(void)snprintf(raw, len, "  cpu, last 60 s");
+		return;
+	}
+	if (r->kind == SWM_SESSION_VM) {
+		if (idx == 4)
+			(void)snprintf(raw, len, "  memory    %s MiB in use, its "
+			    "VMM's", f2_num(mem, sizeof(mem), r->mem));
+		else if (idx == 6)
+			(void)snprintf(raw, len, "  A VM is opaque: its "
+			    "processes are the guest's own business.");
+		else if (idx == 7)
+			(void)snprintf(raw, len, "  Its balloon needs a record "
+			    "from its VMM, which keeps none yet.");
+		return;
+	}
+	/* The table's header, or, on its line, that there is none. */
+	if (idx == 4) {
+		if (f2p_n == 0)
+			(void)snprintf(raw, len, "  no processes%s", r->up ?
+			    "" : ": the session is down");
+		else
+			(void)snprintf(raw, len, "  %7s  %6s  %9s  %-15s  %10s",
+			    "pid", "cpu %", "mem", "command", "since");
+		return;
+	}
+	if (idx >= 5 && idx < 5 + F2_PROCS) {
+		top = f2p_sel < F2_PROCS ? 0 : f2p_sel - F2_PROCS + 1;
+		i = top + idx - 5;
+		if (i >= f2p_n)
+			return;
+		p = &f2p[i];
+		if (p->rss >= 1024 * 1024)
+			(void)snprintf(mem, sizeof(mem), "%lld.%lld GiB",
+			    p->rss / (1024 * 1024), p->rss % (1024 * 1024) *
+			    10 / (1024 * 1024));
+		else if (p->rss >= 1024)
+			(void)snprintf(mem, sizeof(mem), "%lld MiB",
+			    p->rss / 1024);
+		else
+			(void)snprintf(mem, sizeof(mem), "%lld KiB", p->rss);
+		(void)snprintf(age, sizeof(age), "%lldd %02lld:%02lld",
+		    p->age / 86400, p->age % 86400 / 3600, p->age % 3600 / 60);
+		if (p->cpu == F2_NONE)
+			(void)snprintf(raw, len, "%c %7ld  %6s  %9s  %-15s  %10s",
+			    i == f2p_sel ? '>' : ' ', (long)p->pid, "-", mem,
+			    p->comm, age);
+		else
+			(void)snprintf(raw, len, "%c %7ld  %4d.%d  %9s  %-15s  "
+			    "%10s", i == f2p_sel ? '>' : ' ', (long)p->pid,
+			    p->cpu / 10, p->cpu % 10, mem, p->comm, age);
+		return;
+	}
+	if (idx == 5 + F2_PROCS && f2p_more > 0)
+		(void)snprintf(raw, len, "  and %d more, not read: the first "
+		    "%d are", f2p_more, F2_PIDS_MAX);
+	else if (idx == 5 + F2_PROCS + 1)
+		(void)snprintf(raw, len, "  %d processes; a name is the "
+		    "world's own words, escaped", f2p_n + f2p_more);
 }
 
 /*
@@ -1256,7 +1484,10 @@ panel_words(char *raw, size_t len, int n, int idx)
 		(void)snprintf(raw, len, "%s", help[idx]);
 		break;
 	case 2:
-		f2_line(raw, len, idx);
+		if (f2_open[0] != '\0')
+			f2_detail_line(raw, len, idx);
+		else
+			f2_line(raw, len, idx);
 		break;
 	case 3:
 		f3_line(raw, len, idx);
@@ -1450,14 +1681,17 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 
 	if (panel_open == 2)
 		for (j = 0; j < f2_n; j++) {
-			r = 5 + (1 + j) * 2;	/* its line, 2 + j */
-			if (!f2[j].up || r > g->rows - 3)
+			/* Its line, 2 + j; opened, line 2, one row apart. */
+			r = f2_open[0] != '\0' ? 6 : 5 + (1 + j) * 2;
+			if (!f2[j].up || r > g->rows - 3 || (f2_open[0] != '\0' &&
+			    strcmp(f2[j].name, f2_open) != 0))
 				continue;
 			for (i = 0, max = 1000; i < f2[j].nhist; i++)
 				if (f2[j].hist[i] > max)
 					max = f2[j].hist[i];
-			panel_graph(g, r, F2_GRAPH_COL, f2[j].hist,
-			    f2[j].nhist, max, fg, dim);
+			panel_graph(g, r, f2_open[0] != '\0' ? 20 :
+			    F2_GRAPH_COL, f2[j].hist, f2[j].nhist, max, fg,
+			    dim);
 		}
 	if (panel_open != 8)
 		return;
@@ -1603,8 +1837,10 @@ panel_draw(void)
 	 * its newest.
 	 */
 	nl = panel_open == 3 ? F3_LINES : panel_open == 4 ? F4_LINES :
+	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    PANEL_LINES;
-	step = panel_open == 3 || panel_open == 4 ? 1 : 2;
+	step = panel_open == 3 || panel_open == 4 ||
+	    (panel_open == 2 && f2_open[0] != '\0') ? 1 : 2;
 	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
 	    (int)f3.n - (g.rows - 7) : 0;
 	for (i = 0; i < nl - skip; i++) {
@@ -1648,6 +1884,8 @@ f2_tick(void *data)
 	(void)data;
 	f2_sample();
 	f8_ring();
+	if (panel_open == 2 && f2_open[0] != '\0')
+		f2_proc_sample();
 	if (panel_open == 3)
 		f3_sample();
 	else if (panel_open == 5)
@@ -1709,7 +1947,28 @@ f2_key(xkb_keysym_t sym, bool real)
 		panel_draw();
 		return;
 	}
+	/* Opened on a session: Up and Down move through its processes. */
+	if (f2_open[0] != '\0') {
+		if (sym == XKB_KEY_Up && f2p_sel > 0)
+			f2p_sel--;
+		else if (sym == XKB_KEY_Down && f2p_sel < f2p_n - 1)
+			f2p_sel++;
+		else
+			return;
+		panel_draw();
+		return;
+	}
 	switch (sym) {
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		if (f2_n == 0)
+			return;
+		(void)strlcpy(f2_open, f2[f2_sel].name, sizeof(f2_open));
+		warnx("panel 2: opening session %s", f2_open);
+		f2p_n = f2p_sel = 0;
+		f2p_ms = f2_now_ms();
+		f2_proc_sample();
+		break;
 	case XKB_KEY_Up:
 		if (f2_sel > 0)
 			f2_sel--;
@@ -1750,6 +2009,7 @@ panel_close(void)
 	warnx("panel %d: closed", panel_open);
 	f2_arm(false);
 	f2_ask[0] = '\0';	/* a question dies with its panel */
+	f2_open[0] = '\0';	/* and a session opened, the list next */
 	panel_open = PANEL_NONE;
 	panel_draw();
 	/* Refused while the lock or a dead end still has it. */
@@ -1774,6 +2034,7 @@ panel_toggle(int n, bool real)
 		if (n == 2 && real && !panel_real) {
 			f2_sel = 0;
 			f2_ask[0] = '\0';
+			f2_open[0] = '\0';
 		}
 		/* And F10's: a client's selection never meets a real Enter. */
 		if (n == 10 && real && !panel_real)
@@ -1803,6 +2064,7 @@ panel_toggle(int n, bool real)
 	case 2:
 		f2_sel = 0;
 		f2_ask[0] = '\0';
+		f2_open[0] = '\0';
 		f2_sample();
 		break;
 	case 6:
@@ -1857,6 +2119,13 @@ panel_key(xkb_keysym_t sym, bool real)
 		if (panel_real && !real) {
 			warnx("panel %d: a client's Esc cannot close a panel a "
 			    "keyboard opened", panel_open);
+			return;
+		}
+		/* F2 opened on a session: Esc goes back to the sessions. */
+		if (panel_open == 2 && f2_open[0] != '\0') {
+			warnx("panel 2: back to the sessions");
+			f2_open[0] = '\0';
+			panel_draw();
 			return;
 		}
 		panel_close();
