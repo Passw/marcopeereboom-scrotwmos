@@ -1461,27 +1461,188 @@ f5_line(char *raw, size_t len, int idx)
 	}
 }
 
+/*
+ * About, line i (0..3): the release, the build when it says more, the
+ * kernel, the world's name (outside words, escaped when drawn).  F9's,
+ * and F1's About.
+ */
+static void
+about_line(char *raw, size_t len, int i)
+{
+	struct utsname	u;
+	char		host[256];
+
+	switch (i) {
+	case 0:
+		(void)snprintf(raw, len, "%s %s", SWM_NAME, SWM_VERSION);
+		break;
+	case 1:
+		/* A build string only when it says more. */
+		if (strcmp(buildstr, SWM_VERSION) != 0)
+			(void)snprintf(raw, len, "build %s", buildstr);
+		break;
+	case 2:
+		if (uname(&u) == 0)
+			(void)snprintf(raw, len, "kernel %s", u.release);
+		break;
+	case 3:
+		if (gethostname(host, sizeof(host)) == 0) {
+			host[sizeof(host) - 1] = '\0';
+			(void)snprintf(raw, len, "world %.64s", host);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * F1 help, in sections: real help, navigated in the panel;
+ * and "f1 gains f9": About among them.  The sections down the left, Up
+ * and Down to move, the one selected on the right; one row apart.  The
+ * keys are the defaults of the dom0 build (lib/libswm/keybind.c, the
+ * installer's per-world programs, the panels).
+ */
+#define F1_SECTIONS	7
+#define F1_TEXT		14	/* a section's lines at most */
+#define F1_LINES	(3 + F1_TEXT)
+
+static int	f1_sel;
+
+static const char *const	f1_name[F1_SECTIONS] = {
+	"keys", "workspaces", "panels", "worlds", "alerts", "power", "about"
+};
+
+static const char *const	f1_text[F1_SECTIONS - 1][F1_TEXT] = {
+	{ "KEYS",
+	  "MOD+Shift+Return    a terminal, in this workspace's world",
+	  "MOD+p               the menu, in this workspace's world",
+	  "MOD+x               close the window;  MOD+Shift+x  kill it",
+	  "MOD+j / MOD+k       the next / the previous window",
+	  "MOD+Return          swap it with the main one",
+	  "MOD+Space           the next layout;  MOD+t  float or tile it",
+	  "MOD+e               maximize;  MOD+Shift+e  full screen",
+	  "MOD+h / MOD+l       shrink / grow the main area",
+	  "MOD+s               a screenshot;  MOD+Shift+s  of the window",
+	  "MOD+Shift+Delete    lock the screen",
+	  "MOD+q               read the config again",
+	  "",
+	  "MOD is the Super key.  Bare F1..F12 go to the program." },
+	{ "WORKSPACES",
+	  "MOD+1 .. MOD+0            workspaces 1 to 10",
+	  "MOD+Ctrl+1 .. 0, -, =     workspaces 11 to 22",
+	  "MOD+Shift+1 .. 0          move the window to 1 to 10",
+	  "MOD+Ctrl+Shift+1 .. =     move it to 11 to 22",
+	  "MOD+Left / MOD+Right      the previous / the next workspace",
+	  "MOD+a                     the workspace you were on",
+	  "MOD+/                     find a workspace;  MOD+f  a window",
+	  "",
+	  "A workspace shows one session, a world's container or VM:",
+	  "a program started there runs in that session." },
+	{ "PANELS",
+	  "MOD+F1   help: this, and about",
+	  "MOD+F2   top: the sessions; Enter opens one",
+	  "MOD+F3   log: this boot's last lines",
+	  "MOD+F4   alerts: each taken apart",
+	  "MOD+F5   network: the uplink, the net VM, the sessions",
+	  "MOD+F6   disks",
+	  "MOD+F7   devices",
+	  "MOD+F8   machine: cpu, heat, memory, battery",
+	  "MOD+F9   about",
+	  "MOD+F10  power: lock, reboot, power off",
+	  "",
+	  "MOD+Fn opens a panel; Esc closes it.  Under the lock only",
+	  "F9 and F10 open." },
+	{ "WORLDS AND SESSIONS",
+	  "A world is what you open at boot, with its name and",
+	  "password: its own encrypted disks and key, and its own",
+	  "sessions.",
+	  "",
+	  "A session is where programs run inside a world: a sealed",
+	  "container or a virtual machine.  MOD+F2 lists them; Enter",
+	  "opens one and shows what runs in it.",
+	  "",
+	  "The dom0 draws the screen and these panels, and runs",
+	  "nothing of its own." },
+	{ "ALERTS",
+	  "Amber, a Recoverable Alert: something stopped; the rest",
+	  "goes on.",
+	  "Red, a Software Failure: something the dom0 needs is gone.",
+	  "",
+	  "Either has the keyboard until it is continued: Esc, or a",
+	  "click on it (and Enter for red).  MOD+F4 lists them and",
+	  "takes each apart; MOD+F3 has the log.",
+	  "",
+	  "An alert never asks for a password.  One that does is not",
+	  "the dom0's." },
+	{ "POWER",
+	  "Power is the dom0's: MOD+F10, or the power button.",
+	  "",
+	  "A world cannot halt the machine: halt in a world is",
+	  "refused, by design.",
+	  "",
+	  "To end a world's session: MOD+F2, select it, Delete, y.",
+	  "Its next program starts it again." }
+};
+
+static void
+f1_line(char *raw, size_t len, int idx)
+{
+	char		right[PANEL_RAW];
+	const char	*t = "";
+	int		i;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down a section    Esc closes");
+		return;
+	}
+	if (idx == 1) {
+		(void)snprintf(raw, len, "  %-16s  %s", "SECTIONS",
+		    f1_sel == F1_SECTIONS - 1 ? "ABOUT" : f1_text[f1_sel][0]);
+		return;
+	}
+	i = idx - 3;		/* the section list and its text */
+	if (i < 0 || i >= F1_TEXT)
+		return;
+	right[0] = '\0';
+	if (f1_sel == F1_SECTIONS - 1)
+		about_line(right, sizeof(right), i);
+	else if (i + 1 < F1_TEXT && f1_text[f1_sel][i + 1] != NULL)
+		t = f1_text[f1_sel][i + 1];
+	if (right[0] == '\0' && t[0] != '\0')
+		(void)strlcpy(right, t, sizeof(right));
+	(void)snprintf(raw, len, "%c %-16s  %s", i < F1_SECTIONS &&
+	    i == f1_sel ? '>' : ' ', i < F1_SECTIONS ? f1_name[i] : "", right);
+}
+
+/*
+ * A key on F1: Up and Down move between the sections, only a real
+ * keyboard's on an F1 a real keyboard opened, as F2's.
+ */
+static void
+f1_key(xkb_keysym_t sym, bool real)
+{
+	if (panel_real && !real) {
+		warnx("panel 1: a client's keyboard cannot move the section");
+		return;
+	}
+	if (sym == XKB_KEY_Up && f1_sel > 0)
+		f1_sel--;
+	else if (sym == XKB_KEY_Down && f1_sel < F1_SECTIONS - 1)
+		f1_sel++;
+	else
+		return;
+	panel_draw();
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
 {
-	static const char	*help[PANEL_LINES] = {
-		"Esc closes",
-		"MOD+F1  this help           MOD+F2  top: the sessions",
-		"MOD+F3  log                 MOD+F4  alerts",
-		"MOD+F5  network             MOD+F6  disks",
-		"MOD+F7  devices             MOD+F8  machine",
-		"MOD+F9  about               MOD+F10 power off",
-		"",
-		"Under the lock only F9 and F10 open."
-	};
-	struct utsname		 u;
-	char			 host[256];
-
 	raw[0] = '\0';
 	switch (n) {
 	case 1:
-		(void)snprintf(raw, len, "%s", help[idx]);
+		f1_line(raw, len, idx);
 		break;
 	case 2:
 		if (f2_open[0] != '\0')
@@ -1516,26 +1677,10 @@ panel_words(char *raw, size_t len, int n, int idx)
 			(void)snprintf(raw, len, "Esc closes");
 			break;
 		case 2:
-			(void)snprintf(raw, len, "%s %s", SWM_NAME,
-			    SWM_VERSION);
-			break;
 		case 3:
-			/* A build string only when it says more. */
-			if (strcmp(buildstr, SWM_VERSION) != 0)
-				(void)snprintf(raw, len, "build %s",
-				    buildstr);
-			break;
 		case 4:
-			if (uname(&u) == 0)
-				(void)snprintf(raw, len, "kernel %s",
-				    u.release);
-			break;
 		case 5:
-			/* The world's name: outside words, escaped below. */
-			if (gethostname(host, sizeof(host)) == 0) {
-				host[sizeof(host) - 1] = '\0';
-				(void)snprintf(raw, len, "world %s", host);
-			}
+			about_line(raw, len, idx - 2);
 			break;
 		default:
 			break;
@@ -1836,10 +1981,11 @@ panel_draw(void)
 	 * A log longer than the body holds loses its oldest lines, never
 	 * its newest.
 	 */
-	nl = panel_open == 3 ? F3_LINES : panel_open == 4 ? F4_LINES :
+	nl = panel_open == 1 ? F1_LINES : panel_open == 3 ? F3_LINES :
+	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    PANEL_LINES;
-	step = panel_open == 3 || panel_open == 4 ||
+	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ? 1 : 2;
 	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
 	    (int)f3.n - (g.rows - 7) : 0;
@@ -2076,6 +2222,9 @@ panel_toggle(int n, bool real)
 	case 8:
 		f8_sample();
 		break;
+	case 1:
+		f1_sel = 0;
+		break;
 	case 10:
 		f10_sel = session_locked() ? F10_REBOOT : F10_LOCK;
 		break;
@@ -2133,6 +2282,10 @@ panel_key(xkb_keysym_t sym, bool real)
 	}
 	if (panel_open == 2) {
 		f2_key(sym, real);
+		return;
+	}
+	if (panel_open == 1) {
+		f1_key(sym, real);
 		return;
 	}
 	if (panel_open == 4) {
