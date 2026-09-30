@@ -1034,6 +1034,13 @@ cells(const char *name, int x0, int y0, int x1, int y1)
  */
 #define F8_CPU_CELLS	520, 142, 1090, 158
 #define F8_MEM_CELLS	131, 266, 140, 274
+/*
+ * Its cores' bars, line 8, row 19, from column 13: a base at y 397, a bar
+ * or a tick a core above it, the box x 131..729, y 382..398, no words; the
+ * fan's line, line 10, row 23: y 462..478, drawn fan or none.
+ */
+#define F8_CORE_CELLS	131, 382, 729, 398
+#define F8_FAN		462, 478
 
 /*
  * Whether either output's shot shows the panels' green in rows y0..y1
@@ -1322,6 +1329,9 @@ panel_legs(void)
 		tenth();
 	check(g == 1 && cells("p8mem", F8_MEM_CELLS) == 1,
 	    "F8 draws its cpu graph and its memory bar");
+	check(cells("p8cores", F8_CORE_CELLS) == 1 &&
+	    rows("p8fan", F8_FAN) == 1,
+	    "F8 draws a bar a core, and its fan's line (a fan, or none)");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0), "Esc closes F8");
 	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&

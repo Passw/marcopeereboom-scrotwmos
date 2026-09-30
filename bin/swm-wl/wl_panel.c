@@ -102,6 +102,8 @@ struct f2_row {
 	uint32_t	uid;	/* session_uid; 0 unset */
 	uint64_t	up_ms;	/* when it was first seen up, this run */
 	long long	mem;	/* MiB */
+	long long	swap;	/* MiB, memory.swap.current */
+	long long	ram;	/* MiB a VM was given; F2_NONE */
 	long long	pids;
 	long long	usec;	/* cpu.stat usage_usec */
 	int		cpu;	/* tenths of a percent since the last sample */
@@ -214,6 +216,11 @@ f2_sample(void)
 		f2[i].uid = ss->uid;
 		mem = f2_counter(ss->name, "memory.current", NULL);
 		f2[i].mem = mem == F2_NONE ? F2_NONE : mem / (1024 * 1024);
+		mem = f2_counter(ss->name, "memory.swap.current", NULL);
+		f2[i].swap = mem == F2_NONE ? F2_NONE : mem / (1024 * 1024);
+		f2[i].ram = ss->isolation != SWM_SESSION_VM ? F2_NONE :
+		    (long long)((ss->vm_ram != 0 ? ss->vm_ram :
+		    SESSION_VM_RAM_DEFAULT) >> 20);
 		f2[i].pids = f2_counter(ss->name, "pids.current", NULL);
 		f2[i].usec = f2_counter(ss->name, "cpu.stat", "usage_usec");
 		f2[i].cpu = F2_NONE;
@@ -447,7 +454,7 @@ f2_detail_line(char *raw, size_t len, int idx)
 {
 	const struct f2_row	*r = NULL;
 	const struct f2_proc	*p;
-	char			 mem[48], age[48];
+	char			 mem[48], age[48], swap[48];
 	int			 i, top;
 
 	for (i = 0; i < f2_n; i++)
@@ -466,12 +473,13 @@ f2_detail_line(char *raw, size_t len, int idx)
 	}
 	if (idx == 1) {
 		(void)snprintf(raw, len, "  %s   %s   %s   uid %" PRIu32
-		    "   %s tasks   %s MiB", r->name,
+		    "   %.24s tasks   %.24s MiB   swap %.24s MiB", r->name,
 		    r->kind == SWM_SESSION_VM ? "vm" :
 		    r->kind == SWM_SESSION_CONTAINER ? "container" : "none",
 		    r->up ? "up" : "down", r->uid,
 		    f2_num(age, sizeof(age), r->pids),
-		    f2_num(mem, sizeof(mem), r->mem));
+		    f2_num(mem, sizeof(mem), r->mem),
+		    f2_num(swap, sizeof(swap), r->swap));
 		return;
 	}
 	if (idx == 2) {
@@ -481,14 +489,17 @@ f2_detail_line(char *raw, size_t len, int idx)
 	}
 	if (r->kind == SWM_SESSION_VM) {
 		if (idx == 4)
-			(void)snprintf(raw, len, "  memory    %s MiB in use, its "
-			    "VMM's", f2_num(mem, sizeof(mem), r->mem));
+			(void)snprintf(raw, len, "  memory    %s MiB given, %s "
+			    "MiB resident (its VMM's), swap %s MiB",
+			    f2_num(age, sizeof(age), r->ram),
+			    f2_num(mem, sizeof(mem), r->mem),
+			    f2_num(swap, sizeof(swap), r->swap));
 		else if (idx == 6)
 			(void)snprintf(raw, len, "  A VM is opaque: its "
 			    "processes are the guest's own business.");
 		else if (idx == 7)
-			(void)snprintf(raw, len, "  Its balloon needs a record "
-			    "from its VMM, which keeps none yet.");
+			(void)snprintf(raw, len, "  Its balloon: the pages its "
+			    "guest hands back leave the resident.");
 		return;
 	}
 	/* The table's header, or, on its line, that there is none. */
@@ -1204,16 +1215,28 @@ f7_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F8 machine: the cpus, the memory and how long it has been up, from
- * /proc; never the kernel's command line.  Sampled on open.
+ * F8 machine: the cpus, each core's use, the memory and the
+ * swap, the battery, its draw and its time left, the fan, and how long
+ * it has been up, from /proc and /sys; never the kernel's command line.
+ * Sampled on open and once a second while open; the rings from the
+ * start.  Each session's memory is on F2, opened or listed.
  */
+#define F8_LINES	11
+#define F8_CORES	64	/* the cores drawn a bar each */
+#define F8_BAR_COL	13	/* where the memory's and the cores' bars start */
 static long		 f8_cpus;
 static long long	 f8_mem, f8_avail, f8_cache;	/* MiB */
+static long long	 f8_swap, f8_swap_free;		/* MiB */
 static long long	 f8_up;			/* seconds */
 static char		 f8_model[128];
 static char		 f8_load[32];		/* /proc/loadavg's three */
 static int		 f8_bat = F2_NONE;	/* percent */
 static char		 f8_bat_status[16];
+static long long	 f8_bat_mw = F2_NONE;	/* its draw, milliwatts */
+static long long	 f8_bat_min = F2_NONE;	/* to empty or to full */
+static int		 f8_fan = F2_NONE;	/* rpm */
+static char		 f8_fan_name[32], f8_fan_path[64];
+static bool		 f8_fan_looked;
 
 /*
  * The graphs' rings, once a second: the whole machine's cpu in tenths
@@ -1226,6 +1249,9 @@ static int		 f8_cpu_hist[PANEL_HIST], f8_ncpu;
 static int		 f8_temp_hist[PANEL_HIST], f8_ntemp;
 static long long	 f8_ptotal = F2_NONE, f8_pidle;
 static int		 f8_cpu_now = F2_NONE, f8_temp_now = F2_NONE;
+/* Each core's use since the last second; the cores the last had. */
+static long long	 f8_core_ptotal[F8_CORES], f8_core_pidle[F8_CORES];
+static int		 f8_core_now[F8_CORES], f8_ncore, f8_core_had;
 static char		 f8_temp_name[32], f8_temp_path[64];
 static bool		 f8_temp_looked;
 
@@ -1270,27 +1296,49 @@ f8_temp_find(void)
 static void
 f8_ring(void)
 {
-	long long	 v[8], total = 0, idle;
+	char		 line[256], name[16];
+	long long	 v[8], total, idle;
 	FILE		*f;
-	int		 i;
+	int		 i, c;
 
 	f8_cpu_now = F2_NONE;
+	f8_ncore = 0;
+	/* The whole machine's line, then a line a core; then the rest. */
 	if ((f = fopen("/proc/stat", "re")) != NULL) {
-		if (fscanf(f, "cpu %lld %lld %lld %lld %lld %lld %lld %lld",
-		    &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-		    &v[7]) == 8) {
-			for (i = 0; i < 8; i++)
+		while (fgets(line, sizeof(line), f) != NULL &&
+		    strncmp(line, "cpu", 3) == 0) {
+			if (sscanf(line, "%15s %lld %lld %lld %lld %lld %lld "
+			    "%lld %lld", name, &v[0], &v[1], &v[2], &v[3],
+			    &v[4], &v[5], &v[6], &v[7]) != 9)
+				continue;
+			for (i = 0, total = 0; i < 8; i++)
 				total += v[i];
 			idle = v[3] + v[4];
-			if (f8_ptotal != F2_NONE && total > f8_ptotal &&
-			    idle >= f8_pidle)
-				f8_cpu_now = (int)(1000 - 1000 *
-				    (idle - f8_pidle) / (total - f8_ptotal));
-			f8_ptotal = total;
-			f8_pidle = idle;
+			if (strcmp(name, "cpu") == 0) {
+				if (f8_ptotal != F2_NONE && total > f8_ptotal &&
+				    idle >= f8_pidle)
+					f8_cpu_now = (int)(1000 - 1000 *
+					    (idle - f8_pidle) /
+					    (total - f8_ptotal));
+				f8_ptotal = total;
+				f8_pidle = idle;
+				continue;
+			}
+			if (f8_ncore == F8_CORES)
+				continue;
+			c = f8_ncore++;
+			f8_core_now[c] = F2_NONE;
+			if (c < f8_core_had && total > f8_core_ptotal[c] &&
+			    idle >= f8_core_pidle[c])
+				f8_core_now[c] = (int)(1000 - 1000 *
+				    (idle - f8_core_pidle[c]) /
+				    (total - f8_core_ptotal[c]));
+			f8_core_ptotal[c] = total;
+			f8_core_pidle[c] = idle;
 		}
 		(void)fclose(f);
 	}
+	f8_core_had = f8_ncore;
 	panel_hist_push(f8_cpu_hist, &f8_ncpu, f8_cpu_now);
 	if (!f8_temp_looked)
 		f8_temp_find();
@@ -1301,6 +1349,55 @@ f8_ring(void)
 		(void)fclose(f);
 	}
 	panel_hist_push(f8_temp_hist, &f8_ntemp, f8_temp_now);
+}
+
+/* A number of /sys/class/power_supply/psy/file, not below 0, or F2_NONE. */
+static long long
+f8_psy(const char *psy, const char *file)
+{
+	char		 path[PATH_MAX];
+	FILE		*f;
+	long long	 v = F2_NONE;
+
+	if (snprintf(path, sizeof(path), "/sys/class/power_supply/%s/%s",
+	    psy, file) >= (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
+		return (F2_NONE);
+	if (fscanf(f, "%lld", &v) != 1 || v < 0)
+		v = F2_NONE;
+	(void)fclose(f);
+	return (v);
+}
+
+/*
+ * The battery's draw and its time to empty (discharging) or to full
+ * (charging), from its energy in uWh and power in uW, or its charge in
+ * uAh, current in uA and voltage in uV, whichever its driver has.
+ */
+static void
+f8_draw(const char *psy)
+{
+	long long	 rate, now, full, uv;
+	bool		 charging;
+
+	f8_bat_mw = f8_bat_min = F2_NONE;
+	charging = strcmp(f8_bat_status, "Charging") == 0;
+	if ((rate = f8_psy(psy, "power_now")) != F2_NONE) {
+		now = f8_psy(psy, "energy_now");
+		full = f8_psy(psy, "energy_full");
+		f8_bat_mw = rate / 1000;
+	} else if ((rate = f8_psy(psy, "current_now")) != F2_NONE) {
+		now = f8_psy(psy, "charge_now");
+		full = f8_psy(psy, "charge_full");
+		if ((uv = f8_psy(psy, "voltage_now")) != F2_NONE)
+			f8_bat_mw = rate / 1000 * (uv / 1000) / 1000;
+	} else
+		return;
+	if (rate <= 0 || now == F2_NONE)
+		return;
+	if (charging && full != F2_NONE && full >= now)
+		f8_bat_min = (full - now) * 60 / rate;
+	else if (strcmp(f8_bat_status, "Discharging") == 0)
+		f8_bat_min = now * 60 / rate;
 }
 
 /* The first battery the kernel has: its charge and whether it drains. */
@@ -1315,6 +1412,7 @@ f8_battery(void)
 
 	f8_bat = F2_NONE;
 	f8_bat_status[0] = '\0';
+	f8_bat_mw = f8_bat_min = F2_NONE;
 	if ((dir = opendir("/sys/class/power_supply")) == NULL)
 		return;
 	while (f8_bat == F2_NONE && (d = readdir(dir)) != NULL) {
@@ -1330,6 +1428,21 @@ f8_battery(void)
 		(void)fclose(f);
 		if (strcmp(v, "Battery") != 0)
 			continue;
+		/*
+		 * Not a device's own (a HID mouse's, a BadUSB's): its
+		 * capacity is a control transfer to it, 5 s at most, on the
+		 * loop, each tick.
+		 */
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/scope", d->d_name);
+		if ((f = fopen(path, "re")) != NULL) {
+			v[0] = '\0';
+			if (fgets(v, sizeof(v), f) != NULL)
+				v[strcspn(v, "\n")] = '\0';
+			(void)fclose(f);
+			if (strcmp(v, "Device") == 0)
+				continue;
+		}
 		(void)snprintf(path, sizeof(path),
 		    "/sys/class/power_supply/%s/capacity", d->d_name);
 		if ((f = fopen(path, "re")) != NULL) {
@@ -1346,8 +1459,55 @@ f8_battery(void)
 				    "\n")] = '\0';
 			(void)fclose(f);
 		}
+		if (f8_bat != F2_NONE)
+			f8_draw(d->d_name);
 	}
 	(void)closedir(dir);
+}
+
+/*
+ * The fan, fan1_input of the first hwmon of these kinds, found once: a
+ * desktop's Super I/O and monitor chips.  A laptop's fan is its EC's or
+ * SMM's (thinkpad, asus-wmi, dell_smm), which runs firmware on each
+ * read, and a GPU's its firmware's: none of those, on the compositor's
+ * loop once a second: register-read fans only.  Not all of these
+ * read registers either: nct6775 on some ASUS and MSI boards reads
+ * through ACPI WMI, and the nct7 and w83 parts on I2C are SMBus
+ * transfers; the dom0 kernel builds none of them now.
+ */
+static void
+f8_fan_find(void)
+{
+	static const char	*chip[] = { "nct6", "nct7", "it8", "f71",
+				    "w83" };
+	char			 path[64], name[32];
+	FILE			*f;
+	size_t			 j;
+	int			 i;
+
+	f8_fan_looked = true;
+	for (i = 0; i < 32; i++) {
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/hwmon/hwmon%d/name", i);
+		if ((f = fopen(path, "re")) == NULL)
+			continue;
+		name[0] = '\0';
+		if (fgets(name, sizeof(name), f) != NULL)
+			name[strcspn(name, "\n")] = '\0';
+		(void)fclose(f);
+		for (j = 0; j < sizeof(chip) / sizeof(chip[0]); j++)
+			if (strncmp(name, chip[j], strlen(chip[j])) == 0)
+				break;
+		if (j == sizeof(chip) / sizeof(chip[0]))
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/hwmon/hwmon%d/fan1_input", i);
+		if (access(path, R_OK) != 0)
+			continue;
+		(void)strlcpy(f8_fan_path, path, sizeof(f8_fan_path));
+		(void)strlcpy(f8_fan_name, name, sizeof(f8_fan_name));
+		return;
+	}
 }
 
 /* The number after key in /proc/meminfo, in MiB, or F2_NONE. */
@@ -1381,6 +1541,16 @@ f8_sample(void)
 	f8_mem = f8_meminfo("MemTotal");
 	f8_avail = f8_meminfo("MemAvailable");
 	f8_cache = f8_meminfo("Cached");
+	f8_swap = f8_meminfo("SwapTotal");
+	f8_swap_free = f8_meminfo("SwapFree");
+	if (!f8_fan_looked)
+		f8_fan_find();
+	f8_fan = F2_NONE;
+	if (f8_fan_path[0] != '\0' && (f = fopen(f8_fan_path, "re")) != NULL) {
+		if (fscanf(f, "%d", &f8_fan) != 1 || f8_fan < 0)
+			f8_fan = F2_NONE;
+		(void)fclose(f);
+	}
 	f8_load[0] = '\0';
 	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
 		if (fgets(line, sizeof(line), f) != NULL &&
@@ -1416,12 +1586,13 @@ f8_sample(void)
 
 /*
  * Line idx of F8 into raw.  Lines 2 and 3 keep to 46 columns: their
- * graphs start at F8_GRAPH_COL; line 5 is the memory's bar, no words.
+ * graphs start at F8_GRAPH_COL; line 5 is the memory's bar, no words;
+ * line 8's bars, a core each, start at F8_BAR_COL.
  */
 static void
 f8_line(char *raw, size_t len, int idx)
 {
-	char	a[32], b[32], c[32], d[32];
+	char	a[64], b[64], c[32], d[32];
 
 	switch (idx) {
 	case 0:
@@ -1459,12 +1630,45 @@ f8_line(char *raw, size_t len, int idx)
 		    f6_gib(d, sizeof(d), f8_avail));
 		break;
 	case 6:
-		if (f8_bat == F2_NONE)
+		if (f8_bat == F2_NONE) {
 			(void)snprintf(raw, len, "  battery   none");
+			break;
+		}
+		a[0] = b[0] = '\0';
+		if (f8_bat_mw != F2_NONE)
+			(void)snprintf(a, sizeof(a), ", %lld.%lld W",
+			    f8_bat_mw / 1000, f8_bat_mw % 1000 / 100);
+		if (f8_bat_min != F2_NONE)
+			(void)snprintf(b, sizeof(b), ", %lld:%02lld %s",
+			    f8_bat_min / 60, f8_bat_min % 60,
+			    strcmp(f8_bat_status, "Charging") == 0 ?
+			    "to full" : "left");
+		(void)snprintf(raw, len, "  battery   %d %%, %.15s%s%s",
+		    f8_bat, f8_bat_status[0] != '\0' ? f8_bat_status : "-",
+		    a, b);
+		break;
+	case 8:
+		(void)snprintf(raw, len, "  cores");
+		break;
+	case 9:
+		if (f8_swap == F2_NONE || f8_swap == 0)
+			(void)snprintf(raw, len, "  swap      none");
 		else
-			(void)snprintf(raw, len, "  battery   %d %%, %.15s",
-			    f8_bat, f8_bat_status[0] != '\0' ?
-			    f8_bat_status : "-");
+			(void)snprintf(raw, len, "  swap      %s of %s used",
+			    f6_gib(a, sizeof(a), f8_swap_free == F2_NONE ?
+			    F2_NONE : f8_swap - f8_swap_free),
+			    f6_gib(b, sizeof(b), f8_swap));
+		break;
+	case 10:
+		if (f8_fan_path[0] == '\0')
+			(void)snprintf(raw, len, "  fan       not read: no "
+			    "register-read fan");
+		else if (f8_fan == F2_NONE)
+			(void)snprintf(raw, len, "  fan       -   %.16s",
+			    f8_fan_name);
+		else
+			(void)snprintf(raw, len, "  fan       %d rpm   %.16s",
+			    f8_fan, f8_fan_name);
 		break;
 	case 7:
 		if (f8_up == F2_NONE)
@@ -2304,7 +2508,7 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
     const float dim[4])
 {
 	int	j, i, max, r, cells, x0, w, used, cache, hh, y;
-	int	sum[PANEL_HIST];
+	int	sum[PANEL_HIST], bx, bw, bh, busy;
 
 	if (panel_open == 2)
 		for (j = 0; j < f2_n; j++) {
@@ -2358,14 +2562,35 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 	if (f8_temp_path[0] != '\0')
 		panel_graph(g, 9, F8_GRAPH_COL, f8_temp_hist, f8_ntemp,
 		    F8_TEMP_MAX, fg, dim);
-	/* Line 5, row 13: the memory. */
-	cells = g->cols - 4 - 13;
+	cells = g->cols - 4 - F8_BAR_COL;
 	if (cells > PANEL_HIST)
 		cells = PANEL_HIST;
+	w = cells * g->cw * g->k;
+	x0 = g->px + F8_BAR_COL * g->cw * g->k;
+	/*
+	 * Line 8, row 19: a bar a core, three quarters of a row high at all
+	 * its time busy, a tick when idle, over a dim axis, as a graph's.
+	 */
+	if (cells >= 4 && f8_ncore > 0 && 19 <= g->rows - 3) {
+		hh = g->lh * g->k * 3 / 4;
+		y = g->py + 19 * g->lh * g->k + (g->lh * g->k + hh) / 2;
+		panel_rect(x0, y, w, 1, dim);
+		for (j = 0; j < f8_ncore; j++) {
+			if (f8_core_now[j] == F2_NONE)
+				continue;
+			bx = x0 + j * w / f8_ncore;
+			bw = x0 + (j + 1) * w / f8_ncore - bx - g->k;
+			busy = f8_core_now[j] < 0 ? 0 : f8_core_now[j] > 1000 ?
+			    1000 : f8_core_now[j];
+			bh = busy * hh / 1000;
+			if (bh < g->k)
+				bh = g->k;
+			panel_rect(bx, y - bh, bw < 1 ? 1 : bw, bh, fg);
+		}
+	}
+	/* Line 5, row 13: the memory. */
 	if (cells < 4 || f8_mem < 1 || f8_avail == F2_NONE || 13 > g->rows - 3)
 		return;
-	w = cells * g->cw * g->k;
-	x0 = g->px + 13 * g->cw * g->k;
 	hh = g->lh * g->k / 2;
 	y = g->py + 13 * g->lh * g->k + (g->lh * g->k - hh) / 2;
 	used = (int)((long long)w * (f8_mem - f8_avail) / f8_mem);
@@ -2499,6 +2724,7 @@ panel_draw(void)
 	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
+	    panel_open == 8 ? F8_LINES :
 	    PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
