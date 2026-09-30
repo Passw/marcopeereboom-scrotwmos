@@ -1199,6 +1199,33 @@ test_ab_slots(void)
 	    "ab: home name KAT (no user), not the disk name");
 	check(keys_blob_name(master, KEYS_BLOB_HOME, "marco", db) == -1 &&
 	    db[0] == '\0', "ab: a user on the home name is refused");
+	/* sha512sum of 32 x 0x11 then "swm-share-blob-name", first 8. */
+	check(keys_blob_name(master, KEYS_BLOB_SHARE, NULL, nb) == 0 &&
+	    strcmp(nb, "8927218f35d12a56") == 0 &&
+	    keys_blob_name(master, KEYS_BLOB_HOME, NULL, db) == 0 &&
+	    strcmp(nb, db) != 0 && strcmp(nb, da) != 0,
+	    "ab: share name KAT (no user), not the home or disk name");
+	check(keys_blob_name(master, KEYS_BLOB_SHARE, "marco", db) == -1 &&
+	    db[0] == '\0', "ab: a user on the share name is refused");
+	{
+		uint8_t	sk[KEYS_SHARE_KEY_LEN];
+		uint8_t	env[KEYS_SHARE_KEY_LEN + KEYS_BLOB_OVERHEAD], *pt;
+		size_t	elen, ptlen;
+
+		/* The share key opens under its own name, not home's. */
+		memset(sk, 0x7c, sizeof(sk));
+		(void)keys_blob_name(master, KEYS_BLOB_HOME, NULL, db);
+		elen = keys_blob_seal(master, nb, sk, sizeof(sk), env,
+		    sizeof(env));
+		check(elen == sizeof(env) && keys_blob_open(master, db, env,
+		    elen, &pt, &ptlen) != 0,
+		    "ab: a share blob does not open as the home blob");
+		elen = keys_blob_seal(master, nb, sk, sizeof(sk), env,
+		    sizeof(env));
+		check(keys_blob_open(master, nb, env, elen, &pt, &ptlen) ==
+		    0 && ptlen == sizeof(sk) && eq(pt, sk, sizeof(sk)),
+		    "ab: a share blob opens under the share name");
+	}
 
 	/* The argument contract: fail closed, out emptied. */
 	check(keys_blob_name(master, KEYS_BLOB_DISK, "marco", db) == -1 &&

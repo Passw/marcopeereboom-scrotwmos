@@ -219,6 +219,15 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   dom0.fstab and hostname, which one prebuilt image holds
  *                   only as defaults.  The stub opens it and serves it
  *                   beside the handoff (keys_config_cpio).
+ *   KEYS_BLOB_SHARE  a world's share, one per master, every world's:
+ *                   KEYS_SHARE_BLOB_LEN bytes, the share image's key
+ *                   (KEYS_SHARE_KEY_LEN, random, made at provisioning)
+ *                   then its label (its name in the store) padded with
+ *                   NULs -- or all zeros, "none", for a world that does
+ *                   not share (the decoy never does), so the store shows
+ *                   one blob of one size per world.  It lives in the
+ *                   image store on swmdata, not the ESP: the monitor,
+ *                   which holds the master, opens it.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -226,8 +235,12 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_DISK		1
 #define KEYS_BLOB_HOME		2
 #define KEYS_BLOB_CONFIG	3
+#define KEYS_BLOB_SHARE		4
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
+#define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
+/* A share blob's plaintext: the key, the label NUL-padded to an id's max. */
+#define KEYS_SHARE_BLOB_LEN	(KEYS_SHARE_KEY_LEN + KEYS_DATA_ID_MAX)
 /* The tools seal and open both keys through one buffer size. */
 _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
     "the disk and home keys are one size");
@@ -236,7 +249,7 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
  * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
  * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT and
  * KEYS_BLOB_CONFIG (no longer than KEYS_WORLD_USER_MAX) and must be NULL
- * for KEYS_BLOB_DISK and KEYS_BLOB_HOME.
+ * for KEYS_BLOB_DISK, KEYS_BLOB_HOME and KEYS_BLOB_SHARE.
  * 0 on success; -1 on a bad kind or user, with out set to "".
  */
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,

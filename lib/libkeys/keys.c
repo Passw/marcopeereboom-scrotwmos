@@ -49,10 +49,11 @@
  * being mutually NON-PREFIX (no label a prefix of another).  That holds today
  * (they diverge within the first few bytes; "swm-screen-salt", "swm-data-key"
  * and "swm-disk-blob-name" share only "swm-" or "swm-d", none a prefix of
- * another; "swm-config-blob-name" and "swm-home-blob-name" diverge after
- * "swm-").  KEEP IT SO: never add a label that is a prefix of an existing
- * one -- a prefix would let attacker-controlled data reconstruct the longer
- * label's input stream and cross domains.
+ * another; "swm-config-blob-name", "swm-home-blob-name" and
+ * "swm-share-blob-name" diverge after "swm-" or "swm-s").  KEEP IT SO:
+ * never add a label that is a prefix of an existing one -- a prefix would
+ * let attacker-controlled data reconstruct the longer label's input stream
+ * and cross domains.
  * (screen_salt_label and disk_name_label frame only the master, no attacker
  * data, so they are doubly safe, but the rule stands for the user-, id- and
  * filename-framed labels: blob_name, data_key, blob_key.)
@@ -61,11 +62,13 @@ static const char blob_name_label[] = "swmstub-blob-name";
 static const char disk_name_label[] = "swm-disk-blob-name";
 static const char home_name_label[] = "swm-home-blob-name";
 static const char config_name_label[] = "swm-config-blob-name";
+static const char share_name_label[] = "swm-share-blob-name";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
 _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(disk_name_label) <= NAME_LABEL_MAX &&
-    sizeof(home_name_label) <= NAME_LABEL_MAX,
+    sizeof(home_name_label) <= NAME_LABEL_MAX &&
+    sizeof(share_name_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
@@ -186,13 +189,16 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * slot has its own config.  The le64 frames the user as in keys_blob_key.
 	 * The master is a uniform secret, so a hash suffices.
 	 */
-	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME) {
+	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
+	    kind == KEYS_BLOB_SHARE) {
 		const char	*label;
 
 		if (kind == KEYS_BLOB_DISK)
 			label = disk_name_label;
-		else
+		else if (kind == KEYS_BLOB_HOME)
 			label = home_name_label;
+		else
+			label = share_name_label;
 		if (user != NULL)
 			return (-1);
 		llen = strlen(label);
