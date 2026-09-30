@@ -1027,19 +1027,44 @@ rows(const char *name, int y0, int y1)
 }
 
 /*
- * F5's rows 5 and 6 (the sessions, Wi-Fi) at 1280x800: the panel is
- * 17 lines high and centred, a row two lines apart, so row 5 starts at
- * 11 lines down and row 6 at 13 from its top: y 455..500 is one of them
- * for any line height 16..24.  Drawn only from the monitor's answer; with
- * none, F5 draws its first two rows.
+ * The panel fills the output, a grid of the bar font's
+ * cells: at 1280x800 with the test's 20-pixel font, 128 columns of 10 by
+ * 40 rows of 20, drawn once (k = 1), from the output's corner.  A panel's
+ * line i (1..) is at grid row 5 + (i - 1) * 2, one row apart for F3.
+ *
+ * F5's lines 5 and 6 (the sessions, Wi-Fi), rows 13 and 15: y 262..318.
+ * Drawn only from the monitor's answer; with none, F5 draws its line 1.
  */
-#define F5_ROWS		455, 500
+#define F5_ROWS		262, 318
 /*
- * F3's third log row (row 3, a line apart) at the same size: 300..330
- * holds it for a line height 20..24 (the test's font is 20), and neither
- * row F3 draws with no monitor.
+ * F3's lines 3 to 6, rows 7 to 10: y 142..218, below the line F3 draws
+ * with no monitor.
  */
-#define F3_ROWS		300, 330
+#define F3_ROWS		142, 218
+
+/*
+ * Whether either output's shot shows the panel over all of it: its
+ * title bar (row 0) green behind its words, at least half, and its
+ * border's foot, a line at y 770 (row 38), across the bottom: 1, 0, or
+ * -1 when a shot failed.
+ */
+static int
+fills(const char *name)
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[PATH_MAX + 32], n[64];
+	int			 i, g = 0;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p, sizeof(p)) != 0)
+			return (-1);
+		if (region(p, GREEN, 0, 2, 1280, 18, "50", "100") == 0 &&
+		    region(p, GREEN, 0, 768, 1280, 773, "15", "100") == 0)
+			g = 1;
+	}
+	return (g);
+}
 
 /* A key with alt held, by a client's keyboard; 0 when wtype took it. */
 static int
@@ -1084,6 +1109,9 @@ panel_legs(void)
 	check(alt("F1") == 0 && seen(log, "panel 1: open", 0) &&
 	    green("p1") == 1 && seen(win, "^FOCUS_OUT$", fo),
 	    "MOD+F1 draws help green over the output, and takes the keyboard");
+	check(fills("p1fill") == 1,
+	    "the panel fills the output: its title bar across the top, its "
+	    "border at the foot");
 	fi = lines(win, "^FOCUS_IN$");
 	check(alt("q") == 0 && alt("F1") == 0 && green("p1again") == 1 &&
 	    lines(log, "panel 1: closed") == 0 &&

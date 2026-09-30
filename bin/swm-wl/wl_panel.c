@@ -54,16 +54,22 @@
 #include <unistd.h>
 
 #define PANEL_NONE	(-1)	/* no panel open; 1..12 are */
-#define PANEL_BORDER	6
 #define PANEL_LINES	8
-#define PANEL_LINE_H	16	/* a line's height when no font is up */
-#define PANEL_W_MAX	960
+#define PANEL_ROWS	36	/* the grid has at least these, */
+#define PANEL_COLS	112	/* and these, when k allows */
 #define PANEL_RAW	256	/* a line's words */
 #define PANEL_ESC	(4 * PANEL_RAW)	/* safe_text: a byte at most \xNN */
 #define PANEL_TEXT	(sizeof("+@stp;") - 1 + PANEL_ESC)
 
 #define PANEL_GREEN	0xff33ff66U
 #define PANEL_BLACK	0xff000000U
+#define PANEL_DIM	0xff1f9f3fU	/* the tabs not open, the hints */
+
+/* The tabs and the title bar: each panel's name. */
+static const char	*panel_name[11] = {
+	"", "help", "top", "log", "alerts", "network", "disks", "devices",
+	"machine", "about", "power"
+};
 
 static struct wlr_scene_tree	*panel_tree;	/* above the lock */
 static struct wlr_scene_tree	*sheet;		/* one open panel, drawn */
@@ -214,13 +220,13 @@ f2_line(char *raw, size_t len, int idx)
 	char			 cpu[16], mem[24], pids[24];
 
 	if (idx == 0 && f2_ask[0] != '\0') {
-		(void)snprintf(raw, len, "Top    End session %s?  y ends it, "
+		(void)snprintf(raw, len, "End session %s?  y ends it, "
 		    "any other key keeps it", f2_ask);
 		return;
 	}
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Top    Up/Down selects, Delete ends "
-		    "the session, Esc closes");
+		(void)snprintf(raw, len, "Up/Down selects    Delete ends "
+		    "the session (y confirms)    Esc closes");
 		return;
 	}
 	if (idx == 1) {
@@ -347,7 +353,7 @@ f6_line(char *raw, size_t len, int idx)
 	char	a[32];
 
 	if (idx == 0)
-		(void)snprintf(raw, len, "Disks    Esc closes");
+		(void)snprintf(raw, len, "sampled on open    Esc closes");
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-12s %12s", "device", "size");
 	else if (idx - 2 < f6_n)
@@ -412,7 +418,7 @@ f7_line(char *raw, size_t len, int idx)
 
 	switch (idx) {
 	case 0:
-		(void)snprintf(raw, len, "Devices    Esc closes");
+		(void)snprintf(raw, len, "sampled on open    Esc closes");
 		break;
 	case 1:
 		(void)snprintf(raw, len, "  %-28s %5s", "kind", "count");
@@ -509,7 +515,7 @@ f8_line(char *raw, size_t len, int idx)
 
 	switch (idx) {
 	case 0:
-		(void)snprintf(raw, len, "Machine    Esc closes");
+		(void)snprintf(raw, len, "sampled on open    Esc closes");
 		break;
 	case 2:
 		(void)snprintf(raw, len, "  cpus      %ld", f8_cpus);
@@ -551,7 +557,7 @@ f4_line(char *raw, size_t len, int idx)
 	bool				 waiting;
 
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Alerts    %d waiting    Esc closes",
+		(void)snprintf(raw, len, "%d waiting    Esc closes",
 		    guru_waiting());
 		return;
 	}
@@ -593,7 +599,7 @@ static void
 f3_line(char *raw, size_t len, int idx)
 {
 	if (idx == 0)
-		(void)snprintf(raw, len, "Log    this boot, newest last    "
+		(void)snprintf(raw, len, "this boot, newest last, once a second    "
 		    "Esc closes");
 	else if (!f3_ok && idx == 1)
 		(void)snprintf(raw, len, "  no log here: no monitor to read "
@@ -639,7 +645,7 @@ f5_line(char *raw, size_t len, int idx)
 	int		bits;
 
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Network                        "
+		(void)snprintf(raw, len, "once a second    "
 		    "Esc closes");
 		return;
 	}
@@ -749,21 +755,21 @@ static void
 panel_words(char *raw, size_t len, int n, int idx)
 {
 	static const char	*help[PANEL_LINES] = {
-		"Panels",
+		"Esc closes",
 		"MOD+F1  this help           MOD+F2  top: the sessions",
 		"MOD+F3  log                 MOD+F4  alerts",
 		"MOD+F5  network             MOD+F6  disks",
 		"MOD+F7  devices             MOD+F8  machine",
 		"MOD+F9  about               MOD+F10 power off",
 		"",
-		"Esc closes"
+		"Under the lock only F9 and F10 open."
 	};
 	static const char	*power[PANEL_LINES] = {
-		"Power",
+		"Enter powers the machine off    Esc closes",
 		"",
 		"Enter powers the machine off.",
 		"",
-		"Esc closes",
+		"Only a real keyboard's Enter, on a panel a real keyboard opened.",
 		"", "", ""
 	};
 	struct utsname		 u;
@@ -801,7 +807,7 @@ panel_words(char *raw, size_t len, int n, int idx)
 	case 9:
 		switch (idx) {
 		case 0:
-			(void)snprintf(raw, len, "About");
+			(void)snprintf(raw, len, "Esc closes");
 			break;
 		case 2:
 			(void)snprintf(raw, len, "%s %s", SWM_NAME,
@@ -824,9 +830,6 @@ panel_words(char *raw, size_t len, int n, int idx)
 				host[sizeof(host) - 1] = '\0';
 				(void)snprintf(raw, len, "world %s", host);
 			}
-			break;
-		case 7:
-			(void)snprintf(raw, len, "Esc closes");
 			break;
 		default:
 			break;
@@ -870,23 +873,77 @@ panel_watch(struct wlr_output *o)
 	}
 }
 
+/* The panel's grid on its output: cells of cw x lh drawn k times over. */
+struct panel_grid {
+	int	cw, lh, k;
+	int	cols, rows;
+	int	px, py;		/* the grid's corner, centred on the output */
+};
+
 /*
- * Draw the open panel: a black cover over its output, a green frame, and
- * its lines inside, each through safe_text and drawn with markup off.
- * Drawn anew on open and on a layout change, never otherwise.
+ * Words at cell (row, col), w cells wide, fg on bg: rendered once at the
+ * bar font's size and drawn k times that, nearest-neighbour, so a bitmap
+ * font stays sharp.  Through safe_text, markup off.  0, or -1 when
+ * nothing was drawn.
+ */
+static int
+panel_put(const struct panel_grid *g, int row, int col, int w,
+    const char *raw, uint32_t fg, uint32_t bg)
+{
+	struct wlr_scene_buffer	*sb;
+	struct wlr_buffer	*buf;
+	char			 esc[PANEL_ESC], text[PANEL_TEXT];
+
+	if (col >= g->cols || w < 1)
+		return (-1);
+	if (col + w > g->cols)
+		w = g->cols - col;
+	(void)safe_text(esc, sizeof(esc), raw);
+	(void)snprintf(text, sizeof(text), "+@stp;%s", esc);
+	if ((buf = bar_text_buffer(text, w * g->cw, g->lh, 0, fg, bg)) == NULL)
+		return (-1);
+	sb = wlr_scene_buffer_create(sheet, buf);
+	wlr_buffer_drop(buf);
+	if (sb == NULL)
+		return (-1);
+	wlr_scene_buffer_set_dest_size(sb, w * g->cw * g->k, g->lh * g->k);
+	wlr_scene_buffer_set_filter_mode(sb, WLR_SCALE_FILTER_NEAREST);
+	wlr_scene_node_set_position(&sb->node, g->px + col * g->cw * g->k,
+	    g->py + row * g->lh * g->k);
+	return (0);
+}
+
+/* A green line of the frame. */
+static void
+panel_rect(int x, int y, int w, int h, const float color[4])
+{
+	struct wlr_scene_rect	*r;
+
+	if ((r = wlr_scene_rect_create(sheet, w, h, color)) != NULL)
+		wlr_scene_node_set_position(&r->node, x, y);
+}
+
+/*
+ * Draw the open panel over its whole output: a black
+ * cover; a grid of the bar font's cells scaled to the output; the title
+ * bar, inverse, with the panel's name, the alerts waiting, the world and
+ * the clock; the tabs F1..F10; a border round the body; the panel's lines
+ * inside it and its keys on the hint line at the foot.  Every line goes
+ * through safe_text, drawn with markup off.  Drawn anew on open, on a
+ * layout change, and once a second while open, for the clock.
  */
 static void
 panel_draw(void)
 {
+	struct panel_grid	 g;
 	struct wlr_output	*o;
-	struct wlr_scene_buffer	*sb;
-	struct wlr_scene_rect	*frame, *inner;
-	struct wlr_buffer	*buf;
 	struct wlr_box		 box;
-	char			 raw[PANEL_RAW], esc[PANEL_ESC];
-	char			 text[PANEL_TEXT];
+	struct tm		 tm;
+	time_t			 now;
+	char			 raw[PANEL_RAW], left[PANEL_RAW], right[PANEL_RAW];
+	char			 tab[32], host[256], clock[32];
 	float			 green[4], black[4];
-	int			 i, lh, bw, bh, px, py, iw, nl, step;
+	int			 i, c, r, n, w, t, x0, x1, y0, y1, nl, step;
 
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
@@ -905,46 +962,91 @@ panel_draw(void)
 	wlr_scene_node_set_position(&sheet->node, box.x, box.y);
 	argb_to_float(PANEL_GREEN, green);
 	argb_to_float(PANEL_BLACK, black);
-
-	lh = bar_font_ready() ? bar_font_height() : PANEL_LINE_H;
-	if (lh < 1)
-		lh = PANEL_LINE_H;
-	bw = box.width - 4 * PANEL_BORDER;
-	if (bw > PANEL_W_MAX)
-		bw = PANEL_W_MAX;
-	bh = (2 * PANEL_LINES + 1) * lh;
-	px = (box.width - bw) / 2;
-	py = (box.height - bh) / 2;
-	if (py < 0)
-		py = 0;
 	(void)wlr_scene_rect_create(sheet, box.width, box.height, black);
-	iw = bw - 4 * PANEL_BORDER;
-	if (iw <= 0 || (frame = wlr_scene_rect_create(sheet, bw, bh,
-	    green)) == NULL || (inner = wlr_scene_rect_create(sheet,
-	    bw - 2 * PANEL_BORDER, bh - 2 * PANEL_BORDER, black)) == NULL)
+	if (!bar_font_ready())
 		return;
-	wlr_scene_node_set_position(&frame->node, px, py);
-	wlr_scene_node_set_position(&inner->node, px + PANEL_BORDER,
-	    py + PANEL_BORDER);
-	/* F3 is a log: more lines, one line apart; the others two. */
+
+	/*
+	 * The grid: a cell is the bar font's, drawn k times its size, k
+	 * the most that keeps PANEL_ROWS rows and PANEL_COLS columns on
+	 * the output; the grid then takes as many as the output holds.
+	 */
+	g.cw = bar_text_width("M");
+	g.lh = bar_font_height();
+	if (g.cw < 1 || g.lh < 1)
+		return;
+	g.k = box.height / (PANEL_ROWS * g.lh);
+	if (g.k < 1)
+		g.k = 1;
+	while (g.k > 1 && box.width / (g.cw * g.k) < PANEL_COLS)
+		g.k--;
+	g.cols = box.width / (g.cw * g.k);
+	g.rows = box.height / (g.lh * g.k);
+	g.px = (box.width - g.cols * g.cw * g.k) / 2;
+	g.py = (box.height - g.rows * g.lh * g.k) / 2;
+	if (g.cols < 8 || g.rows < 8)
+		return;
+
+	/* The title bar, inverse: the panel on the left; right, the rest. */
+	(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
+	    panel_open, panel_open >= 1 && panel_open <= 10 ?
+	    panel_name[panel_open] : "");
+	host[0] = '\0';
+	if (gethostname(host, sizeof(host)) != 0)
+		host[0] = '\0';
+	host[sizeof(host) - 1] = '\0';
+	now = time(NULL);
+	clock[0] = '\0';
+	if (localtime_r(&now, &tm) != NULL)
+		(void)strftime(clock, sizeof(clock), "%H:%M:%S %Z", &tm);
+	n = guru_waiting();
+	(void)snprintf(right, sizeof(right), "%d alert%s waiting   world %.64s   "
+	    "%s ", n, n == 1 ? "" : "s", host, clock);
+	(void)panel_put(&g, 0, 0, g.cols, "", PANEL_BLACK, PANEL_GREEN);
+	(void)panel_put(&g, 0, 0, g.cols / 2, left, PANEL_BLACK,
+	    PANEL_GREEN);
+	w = (int)strlen(right);
+	if (w < g.cols / 2)
+		(void)panel_put(&g, 0, g.cols - w, w, right, PANEL_BLACK,
+		    PANEL_GREEN);
+
+	/* The tabs: F1..F10, the open one inverse. */
+	for (i = 1, c = 2; i <= 10 && c < g.cols; i++) {
+		(void)snprintf(tab, sizeof(tab), " F%d %s ", i, panel_name[i]);
+		w = (int)strlen(tab);
+		(void)panel_put(&g, 2, c, w, tab,
+		    i == panel_open ? PANEL_BLACK : PANEL_DIM,
+		    i == panel_open ? PANEL_GREEN : PANEL_BLACK);
+		c += w + 1;
+	}
+
+	/* The border round the body, a line through its cells' middles. */
+	t = g.k > 1 ? g.k : 1;
+	x0 = g.px + g.cw * g.k / 2;
+	x1 = g.px + (g.cols - 1) * g.cw * g.k + g.cw * g.k / 2;
+	y0 = g.py + 3 * g.lh * g.k + g.lh * g.k / 2;
+	y1 = g.py + (g.rows - 2) * g.lh * g.k + g.lh * g.k / 2;
+	panel_rect(x0, y0, x1 - x0 + t, t, green);
+	panel_rect(x0, y1, x1 - x0 + t, t, green);
+	panel_rect(x0, y0, t, y1 - y0 + t, green);
+	panel_rect(x1, y0, t, y1 - y0 + t, green);
+
+	/*
+	 * The body: the panel's lines from row 5, two rows apart (F3, a
+	 * log, one); its line 0, its keys, on the hint line at the foot.
+	 */
 	nl = panel_open == 3 ? F3_LINES : PANEL_LINES;
-	step = panel_open == 3 ? lh : 2 * lh;
-	for (i = 0; i < nl && bar_font_ready(); i++) {
+	step = panel_open == 3 ? 1 : 2;
+	for (i = 0; i < nl; i++) {
 		panel_words(raw, sizeof(raw), panel_open, i);
 		if (raw[0] == '\0')
 			continue;
-		(void)safe_text(esc, sizeof(esc), raw);
-		(void)snprintf(text, sizeof(text), "+@stp;%s", esc);
-		if ((buf = bar_text_buffer(text, iw, lh, 0, PANEL_GREEN,
-		    PANEL_BLACK)) == NULL)
-			continue;
-		sb = wlr_scene_buffer_create(sheet, buf);
-		wlr_buffer_drop(buf);
-		if (sb == NULL)
-			continue;
-		wlr_scene_node_set_position(&sb->node,
-		    px + 2 * PANEL_BORDER, py + lh + i * step);
-		panel_drawn = true;
+		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
+		if (r > g.rows - 3 && i != 0)
+			break;
+		if (panel_put(&g, r, i == 0 ? 2 : 3, g.cols - 6, raw,
+		    i == 0 ? PANEL_DIM : PANEL_GREEN, PANEL_BLACK) == 0)
+			panel_drawn = true;
 	}
 }
 
@@ -954,7 +1056,10 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
-/* F2, F3 and F5 are sampled and drawn again once a second, only open. */
+/*
+ * Once a second while a panel is open: F2, F3 and F5 sampled again, and
+ * every panel drawn again, for the title bar's clock.
+ */
 static int
 f2_tick(void *data)
 {
@@ -965,7 +1070,7 @@ f2_tick(void *data)
 		f3_sample();
 	else if (panel_open == 5)
 		f5_sample();
-	else
+	else if (panel_open == PANEL_NONE)
 		return (0);
 	panel_draw();
 	if (f2_timer != NULL)
@@ -1136,7 +1241,7 @@ panel_toggle(int n, bool real)
 		return;
 	}
 	warnx("panel %d: open", n);
-	f2_arm(n == 2 || n == 3 || n == 5);
+	f2_arm(true);	/* the clock, and F2, F3 and F5 sampled */
 	if (took)
 		seat_take("under a panel");
 }
