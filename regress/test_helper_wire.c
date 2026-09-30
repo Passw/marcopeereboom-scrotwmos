@@ -1022,6 +1022,112 @@ test_net_status(void)
 	    "no monitor: -1 and nothing");
 	PASS("test_net_status");
 }
+
+/*
+ * DISK_STATUS against a fake monitor: the request is the bare command,
+ * and a good reply arrives whole; a hostile one's names with no NUL are
+ * cut; an n or an nimg past its bound, a kind of 0 or past its last, or
+ * the counts apart, is refused, all zeroed.
+ */
+static void
+test_disk_status(void)
+{
+	static struct helper_disk_status	s, sent;
+	struct helper_resp			resp;
+	struct helper_cmd			cmd;
+	pid_t					pid;
+	int					sv[2], i, status, rv;
+
+	for (i = 0; i < 7; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_DISK_STATUS)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			sent.n = 2;
+			sent.nimg = 3;
+			(void)snprintf(sent.s[0].name, SESSION_NAME_MAX, "ab");
+			sent.s[0].kind = HELPER_DISK_CONTAINER;
+			sent.s[0].nimg = 2;
+			sent.s[0].img[0].dev = 0xfd00;
+			sent.s[0].img[0].bytes = 5ULL << 30;
+			sent.s[0].img[1].dev = 0xfd01;
+			sent.s[0].img[1].bytes = HELPER_DISK_UNREAD;
+			(void)snprintf(sent.s[1].name, SESSION_NAME_MAX, "vm1");
+			sent.s[1].kind = HELPER_DISK_VM;
+			sent.s[1].nimg = 1;
+			sent.s[1].img[0].dev = 0xfd02;
+			switch (i) {
+			case 1:
+				memset(sent.s[1].name, 'x', SESSION_NAME_MAX);
+				break;
+			case 2:
+				sent.n = HELPER_DISK_SESSIONS + 1;
+				break;
+			case 3:
+				sent.s[1].kind = 0;
+				break;
+			case 4:
+				sent.s[0].kind = HELPER_DISK_CONTAINER + 1;
+				break;
+			case 5:
+				sent.s[1].nimg = HELPER_DISK_IMAGES + 1;
+				sent.nimg = 2 + HELPER_DISK_IMAGES + 1;
+				break;
+			case 6:
+				sent.nimg = 4;
+				break;
+			default:
+				break;
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_disk_status(&s);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the request on the wire was malformed");
+		if (i == 0) {
+			ASSERT(rv == 0, "a good reply is taken");
+			ASSERT(s.n == 2 && s.nimg == 3 && s.s[0].nimg == 2 &&
+			    s.s[0].img[1].dev == 0xfd01 &&
+			    s.s[0].img[0].bytes == 5ULL << 30 &&
+			    s.s[0].img[1].bytes == HELPER_DISK_UNREAD &&
+			    s.s[1].kind == HELPER_DISK_VM,
+			    "the reply arrives whole");
+			ASSERT_STR(s.s[1].name, "vm1", "a session's name");
+		} else if (i == 1) {
+			ASSERT(rv == 0, "a reply with a long name is taken");
+			ASSERT(strlen(s.s[1].name) == SESSION_NAME_MAX - 1,
+			    "a name with no NUL is cut, not read past");
+		} else
+			ASSERT(rv == -1 && s.n == 0 && s.nimg == 0 &&
+			    s.s[0].kind == 0 && s.s[0].name[0] == '\0',
+			    "an n or nimg past its bound, a kind of 0 or out "
+			    "of range, the counts apart: refused, zeroed");
+	}
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_disk_status(&s) == -1 && s.n == 0,
+	    "no monitor: -1 and nothing");
+	PASS("test_disk_status");
+}
 int
 main(void)
 {
@@ -1051,6 +1157,7 @@ main(void)
 	test_kmsg_user_text();
 	test_log_tail();
 	test_net_status();
+	test_disk_status();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);

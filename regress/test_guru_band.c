@@ -1109,15 +1109,19 @@ rows(const char *name, int y0, int y1)
 #define F2_LIVE_GRAPH	790, 142, 1230, 158
 #define F2_FIRST_PROC	182, 198
 /*
- * F6's list, two rows apart: its first disk, row 7, its graph from
- * column 63 (x 630) for 60 cells on a base at y 157, the box x
- * 640..1220, y 142..158; its first mount, line 10, row 23: y 462..478.
- * Opened, one row apart: the reads' graph, row 6, from column 26, the
- * box x 270..850, y 122..138; the first partition, line 6, row 10: y
- * 202..218, a row the list leaves empty (its lines are on odd rows).
+ * F6, one row apart: its first disk, line 2, row 6, its graph from
+ * column 63 (x 630) for 60 cells on a base at y 137, the box x
+ * 640..1220, y 122..138; its first mount, line 10, row 14: y 282..298;
+ * the sessions' images' header (or why there are none), line 16, row
+ * 20: y 402..418, and the first image's row, line 17, row 21: y
+ * 422..438.  Opened: the reads' graph, row 6, from column 26, the box
+ * x 270..850, y 122..138; the first partition, line 6, row 10: y
+ * 202..218, where the list has a fifth disk, which the test boxes lack.
  */
-#define F6_LIST_GRAPH	640, 142, 1220, 158
-#define F6_MOUNT	462, 478
+#define F6_LIST_GRAPH	640, 122, 1220, 138
+#define F6_MOUNT	282, 298
+#define F6_IMG_HEAD	402, 418
+#define F6_IMAGE	422, 438
 #define F6_READS	270, 122, 850, 138
 #define F6_PART		202, 218
 
@@ -1290,6 +1294,9 @@ panel_legs(void)
 	    rows("p6list", F6_PART) == 0,
 	    "F6 lists a disk with its reads and writes as a graph, and a "
 	    "mount below (this box's root is on a disk)");
+	check(rows("p6nomon", F6_IMG_HEAD) == 1 &&
+	    rows("p6noimg", F6_IMAGE) == 0,
+	    "F6's images, with no monitor to ask: says so, and no row");
 	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
 	    seen(log, "panel 6: opening disk", 0) &&
 	    rows("p6part", F6_PART) == 1 && rows("p6nomnt", F6_MOUNT) == 0 &&
@@ -1455,6 +1462,13 @@ root_panel_legs(void)
 	    seen(log, "panel 2: opening session live", 0) &&
 	    rows("PF2proc", F2_FIRST_PROC) == 1,
 	    "F2 opened on live lists its processes from its cgroup");
+	/* F6 asks the monitor for the sessions' images: live has a row. */
+	check(run((const char *[]){ "wtype", "-k", "Escape", "-k", "Escape",
+	    NULL }) == 0 && seen(log, "panel 2: closed", 0) &&
+	    alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
+	    rows("PF6head", F6_IMG_HEAD) == 1 &&
+	    rows("PF6img", F6_IMAGE) == 1,
+	    "F6 has live's row among the sessions' images, from DISK_STATUS");
 	stop();
 }
 

@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		16	/* v16: LOG_TAIL, 30 lines, not 14;
+#define HELPER_VERSION		17	/* v17: DISK_STATUS, the F6 panel's;
+					 * v16: LOG_TAIL, 30 lines, not 14;
 					 * v15: NET_STATUS, the F5 panel's;
 					 * v14: LOG_TAIL, the F3 panel's lines;
 					 * v13: - the reserved notify: the
@@ -66,6 +67,7 @@
 #define HELPER_OP_SCREEN_VERIFY	3
 #define HELPER_OP_LOG_TAIL	4	/* the kernel log's last user lines */
 #define HELPER_OP_NET_STATUS	5	/* the network, as the monitor holds it */
+#define HELPER_OP_DISK_STATUS	6	/* the sessions' images, their du */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -232,6 +234,48 @@ struct helper_net_status {
 _Static_assert(sizeof(struct helper_net_status) ==
     32 + 2 * HELPER_NET_NAME + 16 + 4 * HELPER_NET_DNS + 12,
     "helper_net_status is packed");
+
+/*
+ * DISK_STATUS (the dom0's F6 panel): no
+ * request body; the reply is a helper_resp (status 0, no fd, no error)
+ * then this, zeroed and filled: each session the monitor runs, its kind
+ * and its images -- the root, or a VM's disk, first, then the home --
+ * each its dm device and what its backing file takes on swmdata, its du
+ * for each.  Only this world's: the monitor runs
+ * no other's.  Every kind is non-zero; the compositor refuses any other
+ * value, an n or an nimg past its bound or the two counts apart, and
+ * makes each name NUL-terminated.
+ */
+#define HELPER_DISK_SESSIONS	32	/* MONITOR_MAX_SESSIONS */
+#define HELPER_DISK_IMAGES	2	/* the root or a VM's disk, the home */
+
+#define HELPER_DISK_DAEMON	1
+#define HELPER_DISK_VM		2
+#define HELPER_DISK_CONTAINER	3
+
+#define HELPER_DISK_UNREAD	UINT64_MAX	/* bytes: its fstat failed */
+
+struct helper_disk_image {
+	uint64_t	dev;		/* the dm device, makedev() */
+	uint64_t	bytes;		/* its backing file's blocks, x 512 */
+};
+struct helper_disk_session {
+	char			 name[SESSION_NAME_MAX];
+	uint32_t		 kind;		/* HELPER_DISK_* */
+	uint32_t		 nimg;		/* <= HELPER_DISK_IMAGES */
+	struct helper_disk_image img[HELPER_DISK_IMAGES];
+};
+struct helper_disk_status {
+	uint32_t			n;	/* <= HELPER_DISK_SESSIONS */
+	uint32_t			nimg;	/* the sessions' together */
+	struct helper_disk_session	s[HELPER_DISK_SESSIONS];
+};
+_Static_assert(sizeof(struct helper_disk_session) ==
+    SESSION_NAME_MAX + 8 + 16 * HELPER_DISK_IMAGES,
+    "helper_disk_session is packed");
+_Static_assert(sizeof(struct helper_disk_status) ==
+    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),
+    "helper_disk_status is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

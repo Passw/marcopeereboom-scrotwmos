@@ -1115,6 +1115,62 @@ handle_net_status(int ctl_fd)
 	return (0);
 }
 
+_Static_assert(HELPER_DISK_SESSIONS == MONITOR_MAX_SESSIONS,
+    "a session a row");
+
+/* One mapped image: its dm device and what its backing file takes. */
+static void
+monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
+{
+	struct stat	st;
+
+	img->dev = (uint64_t)dc->dev;
+	img->bytes = dc->img_fd >= 0 && fstat(dc->img_fd, &st) == 0 ?
+	    (uint64_t)st.st_blocks * 512 : HELPER_DISK_UNREAD;
+}
+
+/*
+ * DISK_STATUS: each session the monitor runs, its kind and its images,
+ * the root (a VM's disk) then the home, each its dm device and its du,
+ * for the F6 panel.  No body; the reply is a status and the record.
+ */
+static int
+handle_disk_status(int ctl_fd)
+{
+	static struct helper_disk_status	 out;
+	struct helper_disk_session		*s;
+	struct helper_resp			 resp;
+	int					 i;
+
+	memset(&out, 0, sizeof(out));
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		if (!msessions[i].active)
+			continue;
+		s = &out.s[out.n++];
+		(void)strlcpy(s->name, msessions[i].name, sizeof(s->name));
+		s->kind = msessions[i].kind == SESSION_KIND_VM ?
+		    HELPER_DISK_VM : msessions[i].kind ==
+		    SESSION_KIND_CONTAINER ? HELPER_DISK_CONTAINER :
+		    HELPER_DISK_DAEMON;
+		/* A home is a container image's (session_config_validate). */
+		if (msessions[i].have_dc) {
+			monitor_disk_image(&msessions[i].dc,
+			    &s->img[s->nimg++]);
+			if (msessions[i].have_dc_home)
+				monitor_disk_image(&msessions[i].dc_home,
+				    &s->img[s->nimg++]);
+		}
+		out.nimg += s->nimg;
+	}
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	    writen(ctl_fd, &out, sizeof(out)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
+}
+
 void
 privsep_power_off(void)
 {
@@ -3636,6 +3692,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_NET_STATUS:
 				if (handle_net_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_DISK_STATUS:
+				if (handle_disk_status(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SCREEN_VERIFY:

@@ -39,6 +39,7 @@
 
 #include <sys/socket.h>
 #include <sys/statvfs.h>
+#include <sys/sysmacros.h>
 #include <sys/utsname.h>
 
 #include <arpa/inet.h>
@@ -540,7 +541,8 @@ f2_detail_line(char *raw, size_t len, int idx)
  * whether it is removable, and its reads and writes a second with the
  * last minute as a graph; below, the dom0's mounts on those disks, each
  * its df, /swmdata's too ("swmdata's df is the only true
- * number").  Enter opens a disk: its reads and writes apart, and its
+ * number"); then the sessions' images, each its du, from the monitor.
+ * One row apart.  Enter opens a disk: its reads and writes apart, and its
  * partitions, each its size and, mounted, where and its df.  "open a
  * disk should not open a world": nothing is read from inside a
  * partition -- no label, no UUID, no image on it -- and a mount on a
@@ -553,7 +555,8 @@ f2_detail_line(char *raw, size_t len, int idx)
 #define F6_MOUNTS	8
 #define F6_MROWS	4	/* the mounts the list has room for */
 #define F6_PARTS	8
-#define F6_LINES	15
+#define F6_IMAGES	10	/* the images the list has room for */
+#define F6_LINES	(17 + F6_IMAGES + 1)
 #define F6_DLINES	(6 + F6_PARTS + 1)
 #define F6_GRAPH_COL	63	/* the list's graph: col 3, 58 of words, 2 */
 #define F6_DGRAPH_COL	26	/* an opened disk's two, past 21 of words */
@@ -591,6 +594,34 @@ static int			 f6m_n, f6m_more;
 static struct f6_part		 f6p[F6_PARTS];
 static int			 f6p_n, f6p_more;
 static char			 f6_open[NAME_MAX + 1];	/* "" the list */
+
+/*
+ * The sessions' images, from the monitor (DISK_STATUS): each session's
+ * root (a VM's disk) and home, what each takes on swmdata, its du, and
+ * its reads and writes a second (/sys/dev/block/M:m/stat); a session
+ * with none, one row.  Asked on open and once a second while F6 is
+ * open, as F5's; no rings.
+ */
+#define F6_IMG_NONE	1	/* the session has no image */
+#define F6_IMG_ROOT	2
+#define F6_IMG_DISK	3	/* a VM's */
+#define F6_IMG_HOME	4
+
+struct f6_img {
+	char		session[SWM_SESSION_NAME_MAX];
+	uint32_t	kind;		/* HELPER_DISK_* */
+	int		which;		/* F6_IMG_* */
+	uint64_t	dev;
+	long long	mib;		/* its du; F2_NONE */
+	long long	rd, wr;		/* sectors; F2_NONE */
+	int		kib[2];		/* read, written a second; F2_NONE */
+};
+
+static struct helper_disk_status f6ds;
+static struct f6_img		 f6i[F6_IMAGES];
+static int			 f6i_n, f6i_more;
+static bool			 f6i_ok;	/* the monitor answered */
+static uint64_t			 f6i_ms;	/* the last asked */
 
 /* A number read from /sys/class/block/name/file, or F2_NONE. */
 static long long
@@ -666,45 +697,55 @@ f6_sample(void)
 }
 
 /*
- * One second onto F6's rings: each disk's reads and writes since the
- * last, in KiB a second, from its stat (fields 3 and 7, 512-byte
- * sectors).
+ * A block device's stat at path (fields 3 and 7, 512-byte sectors): its
+ * reads and writes since *rd and *wr, dt ms ago, in KiB a second into
+ * kib (F2_NONE when not known), and *rd and *wr the counts now.
  */
+static void
+f6_io(const char *path, long long *rd, long long *wr, uint64_t dt,
+    int kib[2])
+{
+	FILE		*f;
+	long long	 now[2] = { F2_NONE, F2_NONE }, was[2], v;
+	int		 j;
+
+	if ((f = fopen(path, "re")) != NULL) {
+		if (fscanf(f, "%*s %*s %lld %*s %*s %*s %lld", &now[0],
+		    &now[1]) != 2)
+			now[0] = now[1] = F2_NONE;
+		(void)fclose(f);
+	}
+	was[0] = *rd;
+	was[1] = *wr;
+	for (j = 0; j < 2; j++) {
+		kib[j] = F2_NONE;
+		if (now[j] == F2_NONE || was[j] == F2_NONE ||
+		    now[j] < was[j] || dt == 0)
+			continue;
+		v = (now[j] - was[j]) * 1000 / 2 / (long long)dt;
+		kib[j] = v > INT_MAX ? INT_MAX : (int)v;
+	}
+	*rd = now[0];
+	*wr = now[1];
+}
+
+/* One second onto F6's rings: each disk's reads and writes. */
 static void
 f6_ring(void)
 {
 	char		 path[PATH_MAX];
-	FILE		*f;
-	long long	 rd, wr, v[2];
 	uint64_t	 now = f2_now_ms(), dt;
-	int		 i, j, n, kib[2];
+	int		 i, n, kib[2];
 
 	if (!f6_looked)
 		f6_sample();
 	dt = f6_ms == 0 ? 0 : now - f6_ms;
 	f6_ms = now;
 	for (i = 0; i < f6_n; i++) {
-		rd = wr = F2_NONE;
+		kib[0] = kib[1] = F2_NONE;
 		if (snprintf(path, sizeof(path), "/sys/class/block/%s/stat",
-		    f6[i].name) < (int)sizeof(path) &&
-		    (f = fopen(path, "re")) != NULL) {
-			if (fscanf(f, "%*s %*s %lld %*s %*s %*s %lld",
-			    &rd, &wr) != 2)
-				rd = wr = F2_NONE;
-			(void)fclose(f);
-		}
-		v[0] = rd - f6[i].rd;
-		v[1] = wr - f6[i].wr;
-		for (j = 0; j < 2; j++) {
-			kib[j] = F2_NONE;
-			if (rd == F2_NONE || f6[i].rd == F2_NONE || v[j] < 0 ||
-			    dt == 0)
-				continue;
-			v[j] = v[j] * 1000 / 2 / (long long)dt;
-			kib[j] = v[j] > INT_MAX ? INT_MAX : (int)v[j];
-		}
-		f6[i].rd = rd;
-		f6[i].wr = wr;
+		    f6[i].name) < (int)sizeof(path))
+			f6_io(path, &f6[i].rd, &f6[i].wr, dt, kib);
 		n = f6[i].nhist;
 		panel_hist_push(f6[i].rd_hist, &n, kib[0]);
 		panel_hist_push(f6[i].wr_hist, &f6[i].nhist, kib[1]);
@@ -818,6 +859,66 @@ f6_mounts(void)
 	(void)fclose(f);
 }
 
+/*
+ * Ask the monitor for the sessions' images, and each one's reads and
+ * writes since the last ask: an image listed then keeps its counts.
+ */
+static void
+f6_images(void)
+{
+	struct f6_img				 old[F6_IMAGES], *im;
+	const struct helper_disk_session	*s;
+	char					 path[PATH_MAX];
+	uint64_t				 now, was;
+	uint32_t				 i;
+	int					 j, k, n, oldn;
+
+	memcpy(old, f6i, sizeof(old));
+	oldn = f6i_n;
+	now = f2_now_ms();
+	was = f6i_ms;
+	f6i_ms = now;
+	f6i_n = f6i_more = 0;
+	f6i_ok = privsep_disk_status(&f6ds) == 0;
+	for (i = 0; i < f6ds.n; i++) {
+		s = &f6ds.s[i];
+		n = s->nimg == 0 ? 1 : (int)s->nimg;
+		for (k = 0; k < n; k++) {
+			if (f6i_n == F6_IMAGES) {
+				f6i_more++;
+				continue;
+			}
+			im = &f6i[f6i_n++];
+			memset(im, 0, sizeof(*im));
+			(void)strlcpy(im->session, s->name,
+			    sizeof(im->session));
+			im->kind = s->kind;
+			im->mib = im->rd = im->wr = F2_NONE;
+			im->kib[0] = im->kib[1] = F2_NONE;
+			if (s->nimg == 0) {
+				im->which = F6_IMG_NONE;
+				continue;
+			}
+			im->which = k == 1 ? F6_IMG_HOME :
+			    s->kind == HELPER_DISK_VM ? F6_IMG_DISK : F6_IMG_ROOT;
+			im->dev = s->img[k].dev;
+			if (s->img[k].bytes != HELPER_DISK_UNREAD)
+				im->mib = (long long)(s->img[k].bytes >> 20);
+			for (j = 0; j < oldn; j++)
+				if (old[j].which == im->which &&
+				    old[j].dev == im->dev &&
+				    strcmp(old[j].session, im->session) == 0) {
+					im->rd = old[j].rd;
+					im->wr = old[j].wr;
+				}
+			(void)snprintf(path, sizeof(path),
+			    "/sys/dev/block/%u:%u/stat", major((dev_t)im->dev),
+			    minor((dev_t)im->dev));
+			f6_io(path, &im->rd, &im->wr, now - was, im->kib);
+		}
+	}
+}
+
 /* The opened disk's partitions by number; none, the disk itself. */
 static void
 f6_parts(const char *disk)
@@ -873,12 +974,13 @@ f6_gib(char *buf, size_t len, long long mib)
 	return (buf);
 }
 
-/* A ring's newest KiB a second, as words, or "-". */
-static const char *
-f6_rate(char *buf, size_t len, const int *hist, int n)
-{
-	int	kib = n > 0 ? hist[n - 1] : F2_NONE;
+/* A ring's newest sample. */
+#define F6_LAST(h, n)	((n) > 0 ? (h)[(n) - 1] : F2_NONE)
 
+/* KiB a second as words, or "-". */
+static const char *
+f6_rate(char *buf, size_t len, int kib)
+{
 	if (kib == F2_NONE)
 		return ("-");
 	if (kib < 1024)
@@ -893,14 +995,15 @@ f6_rate(char *buf, size_t len, const int *hist, int n)
 }
 
 /*
- * Line idx of F6's list into raw: the disks from line 2, two rows apart,
- * then the mounts from line 10.
+ * Line idx of F6's list into raw, one row apart: the disks from line 2,
+ * the mounts from line 10, the sessions' images from line 17.
  */
 static void
 f6_line(char *raw, size_t len, int idx)
 {
 	const struct f6_row	*r;
 	const struct f6_mount	*m;
+	const struct f6_img	*im;
 	char			 a[32], b[32], c[32];
 	int			 more;
 
@@ -917,8 +1020,8 @@ f6_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "%c %-10.10s %10s %11s %11s  %-9s",
 		    idx - 2 == f6_sel ? '>' : ' ', r->name,
 		    f6_gib(a, sizeof(a), r->mib),
-		    f6_rate(b, sizeof(b), r->rd_hist, r->nhist),
-		    f6_rate(c, sizeof(c), r->wr_hist, r->nhist),
+		    f6_rate(b, sizeof(b), F6_LAST(r->rd_hist, r->nhist)),
+		    f6_rate(c, sizeof(c), F6_LAST(r->wr_hist, r->nhist)),
 		    r->removable ? "removable" : "");
 	} else if (idx == F6_ROWS + 2 && f6_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6_more);
@@ -936,6 +1039,27 @@ f6_line(char *raw, size_t len, int idx)
 	} else if (idx == 10 + F6_MROWS &&
 	    (more = f6m_n - F6_MROWS + f6m_more) > 0)
 		(void)snprintf(raw, len, "  and %d more", more);
+	else if (idx == 16 && !f6i_ok)
+		(void)snprintf(raw, len, "  the sessions' images: no monitor "
+		    "to ask");
+	else if (idx == 16 && f6i_n == 0)
+		(void)snprintf(raw, len, "  the sessions' images: no sessions");
+	else if (idx == 16)
+		(void)snprintf(raw, len, "  %-12s %-9s %-5s %10s %11s %11s",
+		    "session", "kind", "image", "du", "read/s", "write/s");
+	else if (idx >= 17 && idx - 17 < f6i_n) {
+		im = &f6i[idx - 17];
+		(void)snprintf(raw, len, "  %-12.12s %-9s %-5s %10s %11s %11s",
+		    im->session, im->kind == HELPER_DISK_VM ? "vm" :
+		    im->kind == HELPER_DISK_CONTAINER ? "container" : "daemon",
+		    im->which == F6_IMG_ROOT ? "root" :
+		    im->which == F6_IMG_DISK ? "disk" :
+		    im->which == F6_IMG_HOME ? "home" : "-",
+		    f6_gib(a, sizeof(a), im->mib),
+		    f6_rate(b, sizeof(b), im->kib[0]),
+		    f6_rate(c, sizeof(c), im->kib[1]));
+	} else if (idx == 17 + F6_IMAGES && f6i_more > 0)
+		(void)snprintf(raw, len, "  and %d more", f6i_more);
 }
 
 /*
@@ -969,10 +1093,10 @@ f6_detail_line(char *raw, size_t len, int idx)
 		    r->removable ? "   removable" : "");
 	else if (idx == 2)
 		(void)snprintf(raw, len, "  reads   %11s",
-		    f6_rate(a, sizeof(a), r->rd_hist, r->nhist));
+		    f6_rate(a, sizeof(a), F6_LAST(r->rd_hist, r->nhist)));
 	else if (idx == 3)
 		(void)snprintf(raw, len, "  writes  %11s",
-		    f6_rate(a, sizeof(a), r->wr_hist, r->nhist));
+		    f6_rate(a, sizeof(a), F6_LAST(r->wr_hist, r->nhist)));
 	else if (idx == 5)
 		(void)snprintf(raw, len, "  %-12s %10s  %-6s %-20s %10s %10s "
 		    "%10s", "partition", "size", "fs", "on", "size", "used",
@@ -2224,7 +2348,7 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 				panel_graph(g, 7, F6_DGRAPH_COL, f6[j].wr_hist,
 				    f6[j].nhist, max, fg, dim);
 			} else if (f6_open[0] == '\0' &&
-			    (r = 5 + (1 + j) * 2) <= g->rows - 3)
+			    (r = 6 + j) <= g->rows - 3)
 				panel_graph(g, r, F6_GRAPH_COL, sum,
 				    f6[j].nhist, max, fg, dim);
 		}
@@ -2378,7 +2502,7 @@ panel_draw(void)
 	    PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
-	    (panel_open == 6 && f6_open[0] != '\0') ? 1 : 2;
+	    panel_open == 6 ? 1 : 2;
 	skip = panel_open == 3 && f3_ok && (int)f3.n > g.rows - 7 ?
 	    (int)f3.n - (g.rows - 7) : 0;
 	for (i = 0; i < nl - skip; i++) {
@@ -2413,8 +2537,8 @@ panel_shown(void)
 
 /*
  * Once a second: F2's rows and F6's and F8's rings sampled, onto the
- * graphs; while a panel is open, F3, F5 and F8 sampled again, and the
- * panel drawn again, for the title bar's clock.
+ * graphs; while a panel is open, F3, F5, F6's images and F8 sampled
+ * again, and the panel drawn again, for the title bar's clock.
  */
 static int
 f2_tick(void *data)
@@ -2427,6 +2551,8 @@ f2_tick(void *data)
 		f2_proc_sample();
 	if (panel_open == 3)
 		f3_sample();
+	else if (panel_open == 6)
+		f6_images();
 	else if (panel_open == 5)
 		f5_sample();
 	else if (panel_open == 8)
@@ -2654,6 +2780,7 @@ panel_toggle(int n, bool real)
 		f6_open[0] = '\0';
 		f6_sample();
 		f6_mounts();
+		f6_images();
 		break;
 	case 7:
 		f7_sample();

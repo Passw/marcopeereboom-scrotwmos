@@ -556,6 +556,60 @@ privsep_net_status(struct helper_net_status *s)
 	return (0);
 }
 
+/*
+ * The F6 panel's sessions' images: DISK_STATUS, into *s.  0, or -1 with
+ * *s zeroed (no monitor, a broken reply, an n or an nimg past its bound
+ * or the counts apart, a kind out of range).  The names are made
+ * NUL-terminated here whatever came.
+ */
+int
+privsep_disk_status(struct helper_disk_status *s)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	uint32_t		i, nimg = 0;
+	int			fd;
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_DISK_STATUS;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+		warnx("driver-privsep: failed to send disk-status request");
+		return (-1);
+	}
+	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+		warnx("driver-privsep: failed to receive disk-status "
+		    "response");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
+	    s->n > HELPER_DISK_SESSIONS)
+		goto bad;
+	for (i = 0; i < s->n; i++) {
+		if (s->s[i].kind < HELPER_DISK_DAEMON ||
+		    s->s[i].kind > HELPER_DISK_CONTAINER ||
+		    s->s[i].nimg > HELPER_DISK_IMAGES)
+			goto bad;
+		nimg += s->s[i].nimg;
+		s->s[i].name[SESSION_NAME_MAX - 1] = '\0';
+	}
+	if (nimg != s->nimg)
+		goto bad;
+	return (0);
+bad:
+	warnx("driver-privsep: bad disk-status response");
+	memset(s, 0, sizeof(*s));
+	return (-1);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

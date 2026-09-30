@@ -227,5 +227,8 @@ int	privsep_log_tail(struct helper_log_tail *);
 /* The F5 panel's network, NET_STATUS (helper.h); 0 or -1. */
 struct helper_net_status;
 int	privsep_net_status(struct helper_net_status *);
+/* The F6 panel's sessions' images, DISK_STATUS (helper.h); 0 or -1. */
+struct helper_disk_status;
+int	privsep_disk_status(struct helper_disk_status *);
 
 #endif /* _SESSION_PRIVSEP_H_ */
