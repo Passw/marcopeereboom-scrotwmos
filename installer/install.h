@@ -78,6 +78,9 @@ struct install_world {
 	char	*isolation;	/* "container" or "vm"; decoy is a vm	*/
 	char	*packages;	/* package sets, "shell,firefox"	*/
 	char	*apps;		/* its own packages, "htop,mpv"; "" none */
+	char	*net;		/* world_menu's: its network,		*/
+	char	*lang;		/* a container's LANG and		*/
+	char	*pids_max;	/* process limit; NULL: none		*/
 };
 
 struct install_answer {
@@ -132,6 +135,22 @@ int	answer_valid(const char *key, const char *value);
 char	*exe_near(const char *rel);
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
+/*
+ * A world's session field: its answer key, the
+ * wizard's question, and a container's menu or a VM's; a kind with no
+ * row for a key takes none.
+ */
+struct world_menu {
+	const char		*key;
+	const char		*ask;
+	int			 vm;
+	const char		*def;	/* a VM's nat: on a dom0 with DHCP */
+	const char *const	*v;	/* NULL-terminated */
+};
+/* The i'th menu, NULL past the last: the answer file's and the wizard's. */
+const struct world_menu	*world_menu(size_t i);
+/* The languages, world_lang's menu: the locales fill enables. */
+extern const char *const	answer_langs[];
 /* Is gateway another host on the subnet of address (a CIDR)? */
 int	answer_valid_gateway(const char *address, const char *gateway);
 /* Is s a world's name (the world keys' selector)? */

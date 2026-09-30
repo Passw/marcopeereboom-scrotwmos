@@ -247,12 +247,12 @@ int	cmd_passwd(int argc, char **argv);
 int	cmd_fill(int argc, char **argv);
 /*
  * A world root's own files, once its packages are in, under the root open
- * as rootfd and never through a link or into a FIFO in it: the locale
- * enabled in libc-locales and made the default, the desktop's
- * fonts and foot, the resolver file, the root 0755, .old_root, the home's
- * mount point when home, swmdata and efi when rescue, the agent, and when
- * rescue the swmtool tool at APPLIANCE_TOOL_DIR, 0755.  0, or -1 with the
- * reason on stderr.
+ * as rootfd and never through a link or into a FIFO in it: each
+ * language's locale enabled in libc-locales, one made the default, the
+ * desktop's fonts and foot, the resolver file, the root 0755, .old_root,
+ * the home's mount point when home, swmdata and efi when rescue, the
+ * agent, and when rescue the swmtool tool at APPLIANCE_TOOL_DIR, 0755.
+ * 0, or -1 with the reason on stderr.
  */
 int	fill_root_files(int rootfd, const char *agent, const char *tool,
 	    const char *session, int home, int rescue);

@@ -19,8 +19,9 @@
  * to the struct it describes and defaults the one optional key; every
  * way a file can be wrong — a missing required key, a cleartext
  * password, an unknown or duplicate key, a selector or an operator the
- * flat grammar does not allow — is refused.  Links answer.c and
- * conflex.c and nothing else; the run sits under a watchdog.
+ * flat grammar does not allow — is refused.  A world's session fields
+ * come from their menus, default by kind, and each refusal holds.  Links
+ * answer.c and conflex.c and nothing else; the run sits under a watchdog.
  *
  * The negative cases make the parser print diagnostics to stderr; that
  * noise during the run is expected, not a failure.
@@ -278,6 +279,52 @@ test_worlds(void)
 	    "byol: package sets are taken");
 	answer_free(&ans);
 #undef B
+}
+
+/*
+ * A world's session fields: its kind's defaults,
+ * each from its menu, every refusal.
+ */
+static void
+test_world_fields(void)
+{
+	struct install_answer	ans;
+
+#define ST	"network = static\naddress = 192.168.1.20/24\n" \
+		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
+	check(parse(D W4, &ans) == 0 && streq(ans.world[0].net, "host") &&
+	    streq(ans.world[0].lang, "C.UTF-8") &&
+	    streq(ans.world[0].pids_max, "8192") &&
+	    streq(ans.world[1].net, "host") &&
+	    streq(ans.world[2].net, "nat") && ans.world[2].lang == NULL &&
+	    ans.world[2].pids_max == NULL,
+	    "fields: none given, its kind's defaults; a vm's net alone");
+	answer_free(&ans);
+	check(parse(D ST W4 "world_net[ab] = loopback\n"
+	    "world_lang[ab] = en_US.UTF-8\nworld_pids_max[ab] = 4096\n",
+	    &ans) == 0 && streq(ans.world[0].net, "loopback") &&
+	    streq(ans.world[0].lang, "en_US.UTF-8") &&
+	    streq(ans.world[0].pids_max, "4096") &&
+	    streq(ans.world[2].net, "none"),
+	    "fields: each from its menu; a vm with no dom0 network, none");
+	answer_free(&ans);
+	check(!answer_valid("world_lang", "de_DE.UTF-8") &&
+	    answer_valid("world_pids_max", "16384") &&
+	    !parses(D W4 "world_pids_max[ab] = 512\n") &&
+	    !parses(D W4 "world_net[ab] = switch\n") &&
+	    !parses(D W4 "world_lang[ab] = host\n") &&
+	    !parses(D W4 "world_net[ab] = nat\n") &&
+	    !parses(D W4 "world_net[decoy] = host\n"),
+	    "refused: a value on no menu, or not on its kind's");
+	check(!parses(D W4 "world_lang[decoy] = C.UTF-8\n") &&
+	    !parses(D W4 "world_pids_max[decoy] = 8192\n"),
+	    "refused: a language or a process limit on a vm");
+	check(!parses(D W4 "world_net[rescue] = host\n"),
+	    "refused: a session field on rescue, its default even");
+	check(parses(D W4 "world_net[decoy] = nat\n") &&
+	    !parses(D ST W4 "world_net[decoy] = nat\n"),
+	    "refused: nat on a dom0 with no network");
+#undef ST
 }
 
 static void
@@ -609,6 +656,7 @@ main(void)
 
 	test_worlds();
 	test_network();
+	test_world_fields();
 	test_edges();
 
 	printf("--- %d/%d passed ---\n", tests - failures, tests);

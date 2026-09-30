@@ -405,6 +405,54 @@ v_pkgsets(const char *s)
 	return (v_list(s, sizeof(pkgsets) / sizeof(pkgsets[0]), v_pkgset));
 }
 
+/*
+ * A world's session fields, each from its closed
+ * menu, never free text: a config the compositor refuses costs both
+ * slots.  A container's network, language and process limit (512 is too
+ * few for firefox); a VM's network alone, its locale in its image.
+ * switch and trunk are on no menu.
+ */
+const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8", NULL };
+static const char *const	net_ct[] = { "host", "loopback", "none", NULL };
+static const char *const	net_vm[] = { "nat", "none", NULL };
+static const char *const	pids[] = { "4096", "8192", "16384", NULL };
+static const struct world_menu	menus[] = {
+	{ "world_net", "Network, host shares the dom0's network", 0, "host",
+	    net_ct },
+	{ "world_net", "Network", 1, "nat", net_vm },
+	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs },
+	{ "world_pids_max", "Process limit", 0, "8192", pids },
+};
+
+#define NMENUS	(sizeof(menus) / sizeof(menus[0]))
+
+const struct world_menu *
+world_menu(size_t i)
+{
+	return (i < NMENUS ? &menus[i] : NULL);
+}
+
+static int
+on_menu(const char *const *m, const char *s)
+{
+	for (; *m != NULL; m++)
+		if (strcmp(*m, s) == 0)
+			return (1);
+	return (0);
+}
+
+/* A session field: a word on a menu; on its kind's, world_shape. */
+static int
+v_menu(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < NMENUS; i++)
+		if (on_menu(menus[i].v, s))
+			return (0);
+	return (-1);
+}
+
 const char *
 answer_pkgset(size_t i)
 {
@@ -516,6 +564,9 @@ static const struct field world_fields[] = {
 	{ "world_isolation",	offsetof(struct install_world, isolation),	0, v_isolation },
 	{ "world_packages",	offsetof(struct install_world, packages),	0, v_pkgsets },
 	{ "world_apps",		offsetof(struct install_world, apps),		0, v_apps },
+	{ "world_net",		offsetof(struct install_world, net),		0, v_menu },
+	{ "world_lang",		offsetof(struct install_world, lang),		0, v_menu },
+	{ "world_pids_max",	offsetof(struct install_world, pids_max),	0, v_menu },
 };
 
 #define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
@@ -665,13 +716,17 @@ answer_default(char **slot, const char *def)
 		err(1, "strdup");
 }
 
-/* One world's shape: its kind and users, its isolation.  -1: why, printed. */
+/*
+ * One world's shape: its kind and users, its isolation, its session
+ * fields (dhcp: the dom0 has a network).  -1: why, printed.
+ */
 static int
-world_shape(const char *path, struct install_world *w)
+world_shape(const char *path, struct install_world *w, int dhcp)
 {
-	char	buf[128], *u[2];
-	int	nu, decoy, rescue;
-	size_t	j;
+	const struct world_menu	*m;
+	char			 buf[128], *u[2], **s;
+	int			 nu, decoy, rescue, vm;
+	size_t			 j;
 
 	for (j = 0; j < NWORLD_FIELDS; j++) {
 		if (world_fields[j].required &&
@@ -705,6 +760,31 @@ world_shape(const char *path, struct install_world *w)
 		    "rescue package set", path, w->name);
 		return (-1);
 	}
+	/*
+	 * Each session field on its kind's menu, none on rescue, whose
+	 * session is pinned (session_rescue_ok), and nat alone on a dom0
+	 * with a network (without one, it has no NIC).  Not given: the
+	 * default, a VM's none on a dom0 with no network.
+	 */
+	vm = strcmp(w->isolation, "vm") == 0;
+	for (j = 0; j < NWORLD_FIELDS; j++) {
+		if (world_fields[j].validate != v_menu)
+			continue;
+		s = field_slot(w, &world_fields[j]);
+		for (m = menus; m < menus + NMENUS; m++)
+			if (strcmp(m->key, world_fields[j].name) == 0 &&
+			    m->vm == vm)
+				break;
+		if (*s != NULL && (rescue || m == menus + NMENUS ||
+		    !on_menu(m->v, *s) || (!dhcp && strcmp(*s, "nat") == 0))) {
+			warnx("%s: world %s: %s = %s: not on a %s world's menu",
+			    path, w->name, world_fields[j].name, *s, rescue ?
+			    "rescue" : vm ? "vm" : "container");
+			return (-1);
+		}
+		if (m < menus + NMENUS)
+			answer_default(s, vm && !dhcp ? "none" : m->def);
+	}
 	return (0);
 }
 
@@ -722,7 +802,8 @@ answer_worlds(const char *path, struct install_answer *ans)
 	int	 n;
 
 	for (i = 0; i < ans->nworld; i++) {
-		if (world_shape(path, &ans->world[i]) != 0)
+		if (world_shape(path, &ans->world[i],
+		    strcmp(ans->network, "dhcp") == 0) != 0)
 			return (-1);
 		if (strcmp(ans->world[i].kind, "ab") == 0)
 			nab++;
@@ -877,8 +958,8 @@ answer_parse(const char *path, struct install_answer *ans)
 		answer_free(ans);
 		return (-1);
 	}
-	if ((dom0 && ans->nworld > 0 && answer_worlds(path, ans) != 0) ||
-	    answer_network(path, ans) != 0) {
+	if (answer_network(path, ans) != 0 ||
+	    (dom0 && ans->nworld > 0 && answer_worlds(path, ans) != 0)) {
 		answer_free(ans);
 		return (-1);
 	}

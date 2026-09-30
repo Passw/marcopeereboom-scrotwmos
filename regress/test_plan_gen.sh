@@ -21,11 +21,16 @@
 # package set, an empty decoy name (a decoy is offered no name that says
 # what it is); a world's other packages, each asked of the repo (a
 # stand-in xbps-query) at the question, a name not there asked again,
-# empty none, even with no network.  A byol run answers a login, its
-# package sets and the advanced questions.  Each plan must be written
-# only once it parses; an abort leaves the file that was there; the
-# stdout form prints the plan whole, after the questions; the worlds
-# stop at INSTALL_WORLDS_MAX.  A
+# empty none, even with no network.  An A/B container is asked its
+# network (host by default, saying it shares the dom0's; nat, a VM's,
+# asked again), language and process limit, each from its menu; the
+# decoy, a VM, its network alone, nat by default; the rescue world
+# nothing.  A hand-written plan naming nat for a VM on a dom0 with no
+# network is refused by name.  A byol run answers a login, its package
+# sets and the advanced questions.  Each plan must be written only once
+# it parses; an abort leaves the file that was there; the stdout form
+# prints the plan whole, after the questions; the worlds stop at
+# INSTALL_WORLDS_MAX.  A
 # dom0's advanced questions ask the swap size (auto by default; a bad one
 # asked again) and swap_fill (yes by default, saying what no leaves; not
 # asked when the swap is none); a byol, or a run without them, is asked
@@ -45,7 +50,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=48
+PLAN=51
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -113,17 +118,17 @@ wizard() {
 printf '%s\n' \
     "" "" \
     "" \
-    "" root marco marco marcob "" "shell,emacs" \
+    "" root marco marco marcob "" nat loopback "" 16384 "shell,emacs" \
     "shell,firefox,c-development" "htop mpv" htop,nosuch htop,mpv \
     "" "" rescue "" "" \
-    decoy "" orchid guest "" mpv \
+    decoy "" orchid guest "" "" mpv \
     "" > "$W/dom0.in"
 _ls0=$(ls -d /tmp/swmrepo.* 2>/dev/null)
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
 [ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates" ||
     { show "$W/dom0.out"; fail "dom0: the wizard failed (rc $_rc)"; }
-grep -qx "Network: dhcp" "$W/dom0.out" && ! grep -q "Network (" \
+grep -qx "Network: dhcp" "$W/dom0.out" && ! grep -q "Network (dhcp" \
     "$W/dom0.out" && ! grep -q static "$W/dom0.out" &&
     grep -qx "network        = dhcp" "$W/dom0.plan" &&
     ! grep -q "^address\|^gateway\|^dns" "$W/dom0.plan" &&
@@ -169,6 +174,23 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     grep -q "Rescue is root in a container." "$W/dom0.out" &&
     pass "dom0: A/B and rescue, with their defaults; rescue is not asked its isolation" ||
     { show "$W/dom0.plan"; fail "dom0: the worlds are wrong"; }
+# A container asked its network (nat, a VM's, asked again), language and
+# process limit; a decoy VM its network alone, nat by default; rescue none.
+grep -q "host shares the dom0's network (host/loopback/none) \[host\]" \
+    "$W/dom0.out" &&
+    grep -q "please answer one of: host/loopback/none" "$W/dom0.out" &&
+    grep -qx "world_net\[ab\]	= loopback" "$W/dom0.plan" &&
+    grep -qx "world_lang\[ab\]	= C.UTF-8" "$W/dom0.plan" &&
+    grep -qx "world_pids_max\[ab\]	= 16384" "$W/dom0.plan" &&
+    pass "dom0: an A/B container is asked its session fields from menus" ||
+    { show "$W/dom0.out"; fail "dom0: the A/B session fields are wrong"; }
+grep -q "Network (nat/none) \[nat\]" "$W/dom0.out" &&
+    grep -qx "world_net\[orchid\]	= nat" "$W/dom0.plan" &&
+    ! grep -q "^world_lang\[orchid\]\|^world_pids_max\[orchid\]" \
+    "$W/dom0.plan" &&
+    ! grep -q "^world_\(net\|lang\|pids_max\)\[rescue\]" "$W/dom0.plan" &&
+    pass "dom0: a decoy VM is asked its network alone; rescue nothing" ||
+    { show "$W/dom0.plan"; fail "dom0: the decoy's or rescue's fields"; }
 ! grep -q "^encrypt\|^packages\|^user\|^password" "$W/dom0.plan" &&
     pass "dom0: no encrypt, byol packages or login in the plan" ||
     fail "dom0: the plan carries byol keys"
@@ -200,11 +222,14 @@ grep -q "sdy .*removable" "$W/dom0.out" &&
     pass "dom0: a USB disk is listed, and the default stays the fixed disk" ||
     fail "dom0: the USB disk is missing or became the default"
 # A plan written by hand may still name a static address: install, not
-# the wizard, refuses it, since no install lays one down yet.
-sed 's|^network .*|network        = static\
+# the wizard, refuses it, since no install lays one down yet.  Its decoy
+# names no network, so takes none: nat with no dom0 network is refused
+# before, by name.
+sed -e 's|^network .*|network        = static\
 address        = 192.168.1.20/24\
 gateway        = 192.168.1.1\
-dns            = 192.168.1.1|' "$W/dom0.plan" > "$W/static.plan"
+dns            = 192.168.1.1|' -e '/^world_net\[orchid\]/d' "$W/dom0.plan" \
+    > "$W/static.plan"
 if "$SWMTOOL" install --dry-run "$W/static.plan" > "$W/inst.out" 2>&1; then
 	fail "install took a static address it cannot lay down"
 else
@@ -212,6 +237,15 @@ else
 	    "$W/inst.out" &&
 	    pass "install refuses a static address (not yet laid down)" ||
 	    { show "$W/inst.out"; fail "install refused it for another reason"; }
+fi
+printf 'world_net[orchid]\t= nat\n' >> "$W/static.plan"
+if "$SWMTOOL" install --dry-run "$W/static.plan" > "$W/inst.out" 2>&1; then
+	fail "install took nat for a VM on a dom0 with no network"
+else
+	grep -q "world orchid: world_net = nat: not on a vm world's menu" \
+	    "$W/inst.out" &&
+	    pass "a VM's nat on a dom0 with no network is refused, said" ||
+	    { show "$W/inst.out"; fail "nat refused for another reason"; }
 fi
 ls -a "$W" | grep -q '^\.swmplan' &&
     fail "a temp plan was left beside the plan" ||
@@ -313,7 +347,7 @@ on_media
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
 # a dom0's only.
-printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" "" done \
+printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" "" "" "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -328,7 +362,8 @@ grep -q "earlier system wrote there stays readable to$" "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks swap_fill, says what no leaves, writes it" ||
     { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
-printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" done > "$W/dom0f.in"
+printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" "" "" "" done \
+    > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
     pass "dom0: swap_fill defaults to yes" ||
@@ -339,7 +374,7 @@ grep -qx "swap           = 8G" "$W/dom0r.plan" &&
     { show "$W/dom0r.plan";
       fail "dom0: the swap size not asked or not written"; }
 # A bad size is asked again; none asks no fill.
-printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" "" done \
+printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" "" "" "" "" done \
     > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
@@ -356,8 +391,8 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.
-printf '%s\n' "" "" yes "" "" "" "" "$W/repo-dir" "" a b "" "" nosuch htop \
-    done > "$W/appdir.in"
+printf '%s\n' "" "" yes "" "" "" "" "$W/repo-dir" "" a b "" "" "" "" \
+    "" nosuch htop done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch' is not in $W/repo-dir" "$W/appdir.out" &&
     grep -qx "world_apps\[ab\]	= htop" "$W/appdir.plan" &&
@@ -365,7 +400,7 @@ wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
     { show "$W/appdir.out"; fail "other packages from a path repo are wrong"; }
 # No network (the fetch fails): a name cannot be found, so is asked again;
 # empty asks nothing of the repo, and is taken.
-printf '%s\n' "" "" "" "" a b "" "" htop "" done > "$W/nonet.in"
+printf '%s\n' "" "" "" "" a b "" "" "" "" "" htop "" done > "$W/nonet.in"
 FETCH=false
 wizard "$W/nonet.in" "$W/nonet.out" "$W/nonet.plan"
 FETCH=
@@ -390,7 +425,7 @@ on_media
     pass "a blank disk carries no --force hint" ||
     fail "a blank disk was given the --force hint"
 # On the media, which runs the install itself: erased, not how to.
-printf '%s\n' sdx "" "" "" a b "" "" "" done > "$W/sdxm.in"
+printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" done > "$W/sdxm.in"
 wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
 [ "$_rc" = 0 ] && grep -q "sdx holds data: the install erases it\.$" \
     "$W/sdxm.out" && ! grep -q -- "--force" "$W/sdxm.out" &&
@@ -399,7 +434,7 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keymap still the release's.
-printf '%s\n' "" sdx "" "" "" a b "" "" "" done > "$W/box.in"
+printf '%s\n' "" sdx "" "" "" a b "" "" "" "" "" "" done > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
 wizard "$W/box.in" "$W/box.out" "$W/box.plan"
@@ -448,7 +483,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' sdy "" "" "" a b "" "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -463,11 +498,11 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" a0 b0 "" "" ""
+	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" ""
 	# The first extra world is first given the name already taken, "ab".
-	printf '%s\n' ab ab w1 a1 b1 "" "" ""
+	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" ""
 	for _i in 2 3 4 5 6 7; do
-		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" ""
+		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" ""
 	done
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"

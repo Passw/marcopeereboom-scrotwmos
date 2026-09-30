@@ -512,8 +512,9 @@ show_pkgsets(void)
 
 /*
  * One world: its name, its users (two for A/B), its isolation (a decoy
- * is a vm, a rescue a container), its package sets and its own packages,
- * each in repo (repo_has), written to f as world keys.
+ * is a vm, a rescue a container), its session fields, its package sets
+ * and its own packages, each in repo (repo_has), written to f as world
+ * keys.
  */
 static int	repo_has(const char *, const char *, const char *, int, char *,
 		    size_t, char *, char **);
@@ -523,8 +524,10 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
+	const struct world_menu	*m;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp;
-	char			*bad, arch[64];
+	char			*bad, *v, arch[64];
+	size_t			 i;
 	int			 ab = strcmp(kind, "ab") == 0, ok;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
@@ -552,6 +555,21 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 			err(1, "strdup");
 	} else
 		iso = ask_choice("Isolation", isos, "container");
+	fprintf(f, "world[%s]\t= %s\n", name, kind);
+	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
+	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
+	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
+	/*
+	 * Its session fields, rescue's pinned.  The wizard's dom0 has DHCP:
+	 * a VM's nat is on its menu.
+	 */
+	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
+		if (m->vm != (strcmp(iso, "vm") == 0))
+			continue;
+		v = ask_choice(m->ask, m->v, m->def);
+		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
+		free(v);
+	}
 	show_pkgsets();
 	pk = ask_valid("Package sets (comma list)",
 	    rescue ? "shell,rescue" : "shell,firefox",
@@ -576,11 +594,6 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 				warnx("'%s' is not in %s", bad, repo);
 		}
 	}
-
-	fprintf(f, "world[%s]\t= %s\n", name, kind);
-	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
-	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
-	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
 	free(name);

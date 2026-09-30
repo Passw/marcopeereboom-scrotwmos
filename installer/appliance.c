@@ -184,8 +184,9 @@ out:
  * One slot's dom0.conf: the stick's keys and bar, less its test probes,
  * and its world.  A program is bound only when the world's package sets
  * bring it; foot always comes (the session essentials).  Every workspace
- * spawns into the world, where the stick's, with no world, routes to host:
- * the dom0 runs no program of its own.  NULL on failure.
+ * spawns into the world, the session_default, where the stick's, with no
+ * world, routes to host: the dom0 runs no program of its own.  NULL on
+ * failure.
  */
 static char *
 slot_conf(const struct install_answer *ans, const struct install_world *w,
@@ -261,36 +262,37 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"
 	    "session_uid[%s]\t= %d\n"
 	    "session_color[%s]\t= %s\n"
-	    "workspace_session[1]\t= %s\n"
-	    "workspace_session[2]\t= %s\n",
+	    "session_net[%s]\t= %s\n",
 	    w->name, w->isolation, w->name, root, w->name,
-	    APPLIANCE_SESSION_UID, w->name, color, w->name, w->name);
+	    APPLIANCE_SESSION_UID, w->name, color, w->name, w->net);
 	if (container) {
 		/*
-		 * The container shares the dom0's network and reads the
-		 * resolver file the dom0's DHCP client writes, bound
-		 * read-only; its home is read-write at /home/<session>.
+		 * The container's network, language and process limit are
+		 * its world's; a host network reads the resolver file the
+		 * dom0's DHCP client writes, bound read-only.  Its home is
+		 * read-write at /home/<session>.
 		 */
 		fprintf(f,
 		    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
-		    "session_net[%s]\t= host\n"
 		    "session_gpu[%s]\t= 0\n"
 		    "session_env[%s]\t= TERM=foot\n"
-		    "session_pids_max[%s]\t= 8192\n"
+		    "session_env[%s]\t= LANG=%s\n"
+		    "session_pids_max[%s]\t= %s\n"
 		    "session_mem_max[%s]\t= 4G\n"
-		    "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
-		    SESSION_RESOLV_PATH " ro\n"
 		    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
-		    w->name, w->name, w->name, w->name, w->name, w->name,
-		    w->name, w->name, home);
+		    w->name, w->name, w->name, w->name, w->lang, w->name,
+		    w->pids_max, w->name, w->name, home);
+		if (strcmp(w->net, "host") == 0)
+			fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH
+			    " " SESSION_RESOLV_PATH " ro\n", w->name);
 	} else {
 		/*
 		 * An image VM boots the signed guest-std blob the dom0
-		 * package carries, found and verified by the launcher.
+		 * package carries, found and verified by the launcher; its
+		 * memory is the launcher's default.
 		 */
-		fprintf(f,
-		    "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n"
-		    "session_ram[%s]\t= 1G\n", w->name, w->name);
+		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n",
+		    w->name);
 	}
 	if (fclose(f) != 0) {
 		warn("fclose");

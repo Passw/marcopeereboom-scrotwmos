@@ -35,10 +35,14 @@
  *     (conf_check: its keys, its binds' key names); a program is bound only
  *     when its set is there; hotplug and dhcp follow the answer; each
  *     slot's color is its place in its world (A's, B's; a one-slot
- *     world's A's); built with the TEST key each config has the
- *     verifier's probes, built with a release key none, and still parses
- *     (test_appliance_release: this file again, without the TEST flag,
- *     run to the slot configs and no further);
+ *     world's A's); the session_default owns every workspace, no
+ *     workspace_session laid; a world's session fields, by default and
+ *     as answered -- a container's network, LANG (TERM kept) and process
+ *     limit, the resolver bind with host alone, a VM's network alone (nat
+ *     with DHCP, none without) and no session_ram; built with the TEST
+ *     key each config has the verifier's probes, built with a release key
+ *     none, and still parses (test_appliance_release: this file again,
+ *     without the TEST flag, run to the slot configs and no further);
  *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at
  *     least one, whatever the disk), none, or sized, as
  *     partition 2 with swmdata after it; a disk with just room taken, one
@@ -70,9 +74,10 @@
  *   - a root's own files, laid under its root fd (under the umask the
  *     install gives each fill, 022): the locale, the fonts, foot, the
  *     resolver file (a link there kept), the root 0755, .old_root, the
- *     home's mount point only with a home, the agent, and the locale line
- *     enabled in libc-locales; a link in the image never sends a write out
- *     of it, and a planted link, FIFO or oversize locale file is refused;
+ *     home's mount point only with a home, the agent, and each language's
+ *     locale line enabled in libc-locales (the answer's one list); a link
+ *     in the image never sends a write out of it, and a planted link, FIFO
+ *     or oversize locale file is refused;
  *   - swmtool: built with no release key it refuses; a test hook is not
  *     honoured on a disk that is not a loop device, the release beside the
  *     binary is read; a dry run with worlds renders the plan and no
@@ -3176,30 +3181,101 @@ main(int argc, char **argv)
 	else
 		FAILM("a config is wrong");
 
-	/* The dom0 runs no program of its own (doc/appliance-os.md). */
+	/*
+	 * The dom0 runs no program of its own (doc/appliance-os.md): the
+	 * world is the session_default, which owns every workspace no
+	 * workspace_session names, and none is laid.
+	 */
 	TEST("each slot spawns into its world on every workspace, not host");
 	ok = 1;
 	for (i = 0; ok && i < 4; i++) {
 		static const char *const	world[4] = { "ab", "ab",
 		    "rescue", "orchid" };
-		char				 want[3][64];
-		size_t				 k;
+		char				 want[64];
 
-		(void)snprintf(want[0], sizeof(want[0]),
+		(void)snprintf(want, sizeof(want),
 		    "session_default\t\t= %s\n", world[i]);
-		(void)snprintf(want[1], sizeof(want[1]),
-		    "workspace_session[1]\t= %s\n", world[i]);
-		(void)snprintf(want[2], sizeof(want[2]),
-		    "workspace_session[2]\t= %s\n", world[i]);
-		for (k = 0; ok && k < 3; k++)
-			ok = strstr(b.app.conf[i], want[k]) != NULL;
-		ok = ok && strstr(b.app.conf[i], "session_default\t\t= host")
-		    == NULL;
+		ok = strstr(b.app.conf[i], want) != NULL &&
+		    strstr(b.app.conf[i], "workspace_session") == NULL &&
+		    strstr(b.app.conf[i], "session_default\t\t= host") == NULL;
 	}
 	if (ok)
 		PASS();
 	else
 		FAILM("a slot routes a workspace to the host");
+
+	/*
+	 * A world's session fields, by default and as
+	 * answered: a container's network, LANG beside TERM and process
+	 * limit, the resolver bind with host alone; rescue's the defaults; a
+	 * VM's network alone, nat with DHCP, none without, no session_ram.
+	 */
+	TEST("each world's session fields, by default and as answered");
+	{
+		static const struct {
+			const char	*extra, *ab[3], *vm;
+			size_t		 mount;
+		} leg[] = {
+			{ EXTRA_DEFAULT, { "host", "C.UTF-8", "8192" }, "nat",
+			    1 },
+			{ "network = static\naddress = 192.168.1.20/24\n"
+			    "gateway = 192.168.1.1\ndns = 192.168.1.1\n"
+			    "world_net[ab] = loopback\n"
+			    "world_lang[ab] = en_US.UTF-8\n"
+			    "world_pids_max[ab] = 16384\n",
+			    { "loopback", "en_US.UTF-8", "16384" }, "none", 0 },
+		};
+		struct built	nb;
+		char		w[4][128];
+		size_t		k, s;
+
+		ok = 1;
+		for (k = 0; ok && k < sizeof(leg) / sizeof(leg[0]); k++) {
+			memset(&nb, 0, sizeof(nb));
+			nb.answer = "sf.conf";
+			nb.release = b.release;
+			nb.disk = b.disk;
+			nb.disk_bytes = b.disk_bytes;
+			nb.ram_bytes = b.ram_bytes;
+			answer_at("sf.conf", "us", FAKE_DISK, "UTC", REPO,
+			    leg[k].extra);
+			ok = caught(build, &nb, buf, sizeof(buf)) == 0;
+			(void)snprintf(w[0], sizeof(w[0]),
+			    "session_net[ab]\t= %s\n", leg[k].ab[0]);
+			(void)snprintf(w[1], sizeof(w[1]),
+			    "session_env[ab]\t= LANG=%s\n", leg[k].ab[1]);
+			(void)snprintf(w[2], sizeof(w[2]),
+			    "session_pids_max[ab]\t= %s\n", leg[k].ab[2]);
+			(void)snprintf(w[3], sizeof(w[3]),
+			    "session_net[orchid]\t= %s\n", leg[k].vm);
+			for (s = 0; ok && s < 2; s++)
+				ok = count_of(nb.app.conf[s], w[0]) == 1 &&
+				    count_of(nb.app.conf[s], w[1]) == 1 &&
+				    count_of(nb.app.conf[s], w[2]) == 1 &&
+				    count_of(nb.app.conf[s], "session_env[ab]"
+				    "\t= TERM=foot\n") == 1 &&
+				    count_of(nb.app.conf[s], "session_mount[ab]"
+				    "\t= /etc/resolv.conf /etc/resolv.conf "
+				    "ro\n") == leg[k].mount;
+			ok = ok && strstr(nb.app.conf[2],
+			    "session_net[rescue]\t= host\n") != NULL &&
+			    strstr(nb.app.conf[2], "session_env[rescue]\t= "
+			    "LANG=C.UTF-8\n") != NULL &&
+			    strstr(nb.app.conf[2], "session_pids_max[rescue]"
+			    "\t= 8192\n") != NULL &&
+			    count_of(nb.app.conf[3], w[3]) == 1 &&
+			    strstr(nb.app.conf[3], "session_ram") == NULL &&
+			    strstr(nb.app.conf[3], "session_env") == NULL &&
+			    strstr(nb.app.conf[3], "session_pids_max") == NULL;
+			if (!ok)
+				printf("\n    leg %zu: %s", k, buf);
+			unbuild(&nb);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a session field's line is wrong");
 
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
 	/* Built with the TEST key: the verifier's probes. */
@@ -3962,11 +4038,15 @@ main(int argc, char **argv)
 	(void)mkdir(p, 0755);
 	at("fr/etc/fonts/conf.d/70-no-bitmaps.conf", p, sizeof(p));
 	puts_to(p, "no\n", 0644);
-	/* libc-locales: the line commented out, trailing space; another. */
+	/*
+	 * libc-locales: each language's line commented out, trailing space;
+	 * another; one that starts as a language's, its charset another.
+	 */
 	at("fr/etc/default", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	at("fr/etc/default/libc-locales", p, sizeof(p));
-	puts_to(p, "#en_US.UTF-8 UTF-8  \n#de_DE.UTF-8 UTF-8\n", 0644);
+	puts_to(p, "#C.UTF-8 UTF-8  \n#en_US.UTF-8 UTF-8  \n"
+	    "#de_DE.UTF-8 UTF-8\n#en_US.UTF-8 ISO-8859-1\n", 0644);
 	fl.root = "fr";
 	fl.home = 1;
 	/*
@@ -4003,11 +4083,12 @@ main(int argc, char **argv)
 		ok = got != NULL &&
 		    strcmp((char *)got, "LANG=en_US.UTF-8\nLC_COLLATE=C\n") == 0;
 		free(got);
-		/* The line enabled, plain; the other left as it was. */
+		/* Each language's line enabled, plain; the other as it was. */
 		at("fr/etc/default/libc-locales", p, sizeof(p));
 		got = slurp(p, &glen);
-		ok = ok && got != NULL && strcmp((char *)got,
-		    "en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n") == 0;
+		ok = ok && got != NULL && strcmp((char *)got, "C.UTF-8 UTF-8\n"
+		    "en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n"
+		    "#en_US.UTF-8 ISO-8859-1\n") == 0;
 		free(got);
 		at("fr/etc/fonts/conf.d/70-yes-bitmaps.conf", p, sizeof(p));
 		l = readlink(p, q, sizeof(q) - 1);
@@ -4063,11 +4144,11 @@ main(int argc, char **argv)
 		size_t		 glen, wlen;
 		struct stat	 sb;
 
-		/* No libc-locales at all: made, with the one line. */
+		/* No libc-locales at all: made, each language's line. */
 		at("fr2/etc/default/libc-locales", p, sizeof(p));
 		got = slurp(p, &glen);
-		ok = got != NULL &&
-		    strcmp((char *)got, "en_US.UTF-8 UTF-8\n") == 0;
+		ok = got != NULL && strcmp((char *)got,
+		    "C.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n") == 0;
 		free(got);
 		/*
 		 * The swmtool it was given, 0755: rescue runs it.  What
