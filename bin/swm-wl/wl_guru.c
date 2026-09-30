@@ -41,6 +41,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern bool	guru_grab;	/* lib/libswm/swm.c: the band grabs the seat */
+
 #define GURU_BLINK_MS	500
 #define GURU_BORDER	6
 #define GURU_LINES	5
@@ -339,11 +341,12 @@ guru_refresh(void)
 			wl_event_source_timer_update(blink, 0);
 		frame_on = true;	/* the next band: its border first */
 		eat_n = 0;
-		if (was_shown && !session_locked())
+		/* Only a band that took the seat (guru_grab) gives it back. */
+		if (was_shown && !session_locked() && guru_grab) {
 			seat_give_back();
-		/* The window under a still pointer has it back. */
-		if (was_shown && !session_locked())
+			/* The window under a still pointer has it back. */
 			recheck_pointer_focus();
+		}
 		return;
 	}
 	/* Every output in the layout drawn; one that left it, hidden. */
@@ -364,12 +367,15 @@ guru_refresh(void)
 		    wl_display_get_event_loop(wl_dpy), guru_blink, NULL);
 	if (blink != NULL)
 		wl_event_source_timer_update(blink, GURU_BLINK_MS);
-	/* Either band has the keyboard, from its first draw to its last. */
-	if (!was_shown)
+	/*
+	 * Either band takes the keyboard from its first draw to its last,
+	 * unless guru_grab is off: then it shows but grabs nothing.
+	 */
+	if (!was_shown && guru_grab) {
 		seat_take("under a band");
-	/* A band come under a still pointer takes it from the window. */
-	if (!was_shown)
+		/* A band come under a still pointer takes it from the window. */
 		recheck_pointer_focus();
+	}
 }
 
 /* Continue: the alert shown is dismissed, the next shown. */
@@ -422,17 +428,21 @@ guru_list(int i, struct guru_alert *out, bool *waiting)
 	return (0);
 }
 
-/* A band is up, amber or red: it has the keyboard. */
+/*
+ * A band is up, amber or red, and it has the keyboard -- unless guru_grab
+ * is off (a headless or keyboardless run), where a grab no real key can
+ * dismiss would be a lockout, so the band shows but grabs nothing.
+ */
 bool
 guru_has_keyboard(void)
 {
-	return (shown);
+	return (shown && guru_grab);
 }
 
 bool
 dom0_owns_input(void)
 {
-	return (session_locked() || shown || panel_shown());
+	return (session_locked() || (shown && guru_grab) || panel_shown());
 }
 
 int

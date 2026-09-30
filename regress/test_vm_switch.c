@@ -1051,6 +1051,9 @@ static void
 conf_head(FILE *f)
 {
 	fprintf(f, "bar_enabled\t\t= 0\n");
+	/* No real seat headless: a band that grabbed the keyboard would be a
+	 * lockout no wtype key could clear, so its bindings would not fire. */
+	fprintf(f, "guru_grab\t\t= 0\n");
 	fprintf(f, "modkey\t\t\t= Mod4\n");
 	fprintf(f, "wayland_output_width\t= 1024\n");
 	fprintf(f, "wayland_output_height\t= 768\n");

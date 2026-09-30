@@ -64,6 +64,10 @@ bool		disable_padding_always = false;
  * only when swm-wl is PID 1 (the appliance); a normal session ignores it.
  */
 bool		allow_hotplug = false;
+/* Either band grabs the seat so a person must Esc past it; 0 for a
+ * headless or keyboardless run, where a grab no key can dismiss is a
+ * lockout.  Default on; the appliance keeps it. */
+bool		guru_grab = true;
 
 /*
  * Save the kernel log (which the dom0's own log lines are sent into) to
@@ -234,6 +238,7 @@ setup_defaults(void)
 	disable_padding = false;
 	disable_padding_always = false;
 	allow_hotplug = false;
+	guru_grab = true;
 	boot_log = false;
 	dom0_net = DOM0_NET_NONE;
 	bar_enabled = true;

@@ -79,6 +79,7 @@ conf_atoi(const char *s, int dflt)
  */
 extern struct swm_ctx	*ctx;	/* for per-screen iteration */
 extern bool		allow_hotplug;
+extern bool		guru_grab;
 extern bool		boot_log;
 extern int		dom0_net;
 extern char		*bar_argv[];
@@ -679,6 +680,7 @@ layout_order_reset(void)
  */
 enum {
 	SWM_S_ALLOW_HOTPLUG,
+	SWM_S_GURU_GRAB,
 	SWM_S_BOOT_LOG,
 	SWM_S_DHCP,
 	SWM_S_DOM0_NET,
@@ -945,6 +947,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	switch (flags) {
 	case SWM_S_ALLOW_HOTPLUG:
 		allow_hotplug = (conf_atoi(value, 0) != 0);
+		break;
+	case SWM_S_GURU_GRAB:
+		guru_grab = (conf_atoi(value, 0) != 0);
 		break;
 	case SWM_S_BOOT_LOG:
 		boot_log = (conf_atoi(value, 0) != 0);
@@ -1757,6 +1762,7 @@ setconfenv(uint8_t asop, const char *selector, const char *value,
 
 struct config_option configopt[] = {
 	{ "allow_hotplug",			setconfvalue,		SWM_S_ALLOW_HOTPLUG },
+	{ "guru_grab",				setconfvalue,		SWM_S_GURU_GRAB },
 	{ "boot_log",				setconfvalue,		SWM_S_BOOT_LOG },
 	{ "dhcp",				setconfvalue,		SWM_S_DHCP },	/* gone */
 	{ "dom0_net",				setconfvalue,		SWM_S_DOM0_NET },
