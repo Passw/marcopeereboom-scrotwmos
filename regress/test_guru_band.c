@@ -23,17 +23,19 @@
  *
  * Only a real keyboard or pointer continues a band; every
  * device here is a client's (wtype, wlrctl), so the legs prove that a
- * client cannot: its Enter, its click and its binding under a dead end
- * change nothing.  A real device's continue is not reached headless.
- * Every client's exit status is checked, and a window's own words are
- * the witness of what reached it.
+ * client cannot: its Esc, its Enter, its click and its binding under a
+ * band change nothing.  A real device's continue is not reached
+ * headless.  Every client's exit status is checked, and a window's own
+ * words are the witness of what reached it.
  *
  * As a user: a refused spawn raises its alert; the band is amber on both
- * outputs, its border blinks; a click below the band reaches the window
- * there, and a click on the band reaches no window and continues
- * nothing; nothing of the band shows over a client's lock, the count of
- * what waits is said, and the band is back when the lock goes; after a
- * reload the same refusal is counted into the alert that waits.
+ * outputs, its border blinks between amber and black, and the bar under
+ * it never shows; a click below the band reaches the window there, and a
+ * click on the band reaches no window and continues nothing; the band has
+ * the keyboard, so the window loses it and a client's keys reach nothing;
+ * nothing of the band shows over a client's lock, the count of what
+ * waits is said, and the band is back when the lock goes; a reload
+ * (SIGHUP) keeps the alert that waits.
  *
  * As root (-r), the real monitor, in a mount namespace of the test's own:
  * a tmpfs /run, and /etc under an overlay (its layers on that tmpfs)
@@ -43,8 +45,9 @@
  * channel, and a mounted one not raised.  The band is red over a black
  * output; a window that maps under it is not given the seat, and a
  * client's keys and click reach nothing.  Each channel's burst draws by
- * itself; the amber one is the controls: the bar shows, a window is
- * focused, a client's binding runs.
+ * itself; the amber band has the keyboard as the dead end does, its
+ * control the bar showing below; with no band, a window is focused and
+ * a client's click, key and binding reach it: the controls of the rest.
  *
  * With -p, the dom0 build's panels (panel_legs), run as a user.
  *
@@ -419,7 +422,7 @@ user_legs(void)
 	char	conf[PATH_MAX + 16], log[PATH_MAX + 16], p[PATH_MAX + 32];
 	char	out[PATH_MAX + 16], win[PATH_MAX + 16];
 	pid_t	lk, cw, mh;
-	int	i, on = 0, off = 0, text = 0, b, c, e, k, l, w;
+	int	i, on = 0, off = 0, bleed = 0, text = 0, b, c, e, k, l, w;
 
 	(void)snprintf(conf, sizeof(conf), "%s/a.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/a.log", work);
@@ -479,12 +482,18 @@ user_legs(void)
 			text++;
 		if (region(p, AMBER, 0, 0, 1280, 4, "90", "100") == 0)
 			on++;
-		else if (none(p, AMBER, 0, 0, 1280, 4))
+		else if (none(p, AMBER, 0, 0, 1280, 4)) {
 			off++;
+			/* Off is black, never gone: the bar is under it. */
+			if (!none(p, NULL, 0, 0, 1280, 4))
+				bleed++;
+		}
 	}
 	check(text > 0 && text == on + off,
 	    "the band's interior carries amber text in every shot");
 	check(on > 0 && off > 0, "its border blinks, seen on and off");
+	check(off > 0 && bleed == 0,
+	    "blinked off, its border is black: the bar under it never shows");
 
 	check(shot("HEADLESS-2", "two", p, sizeof(p)) == 0 &&
 	    any(p, AMBER, STRIP), "the second output has its band too");
@@ -519,26 +528,44 @@ user_legs(void)
 	    "continue it");
 
 	/*
-	 * Nor a binding: Mod+Button1 is move, which floats the focused
-	 * window, and a window floated is configured anew.  Mod held by a
-	 * client's keyboard (the window hears it go down), a click on the
-	 * band floats nothing; the same click below it does, the control.
-	 * The move back down, the window's enter, fences the first.
+	 * The band has the keyboard, as a dead end does: the window lost
+	 * it when the band came, and a client's keys reach neither the
+	 * window nor a binding, and continue nothing -- its Esc included;
+	 * a real keyboard's Esc continues it (not reached headless).  The
+	 * pointer below the band stays the window's (above).
 	 */
-	k = lines(win, "^MODS [1-9]");
-	mh = spawn((const char *[]){ "wtype", "-M", "alt", "-s", "6000", "-m",
-	    "alt", NULL }, NULL);
-	e = lines(win, "^PTR enter ");
+	check(seen(win, "^FOCUS_OUT$", w), "the band takes the keyboard from "
+	    "the window");
+	k = lines(win, "^(KEY|MODS) ");
+	check(run((const char *[]){ "wtype", "-k", "Escape", "-M", "alt",
+	    "-k", "q", "-m", "alt", NULL }) == 0, "a client types Esc and Mod+q");
+	/* The window hears a motion after the keys: what they sent is in. */
+	e = lines(win, "^PTR motion ");
+	check(run((const char *[]){ "wlrctl", "pointer", "move", "0", "1",
+	    NULL }) == 0 && seen(win, "^PTR motion ", e) &&
+	    lines(win, "^(KEY|MODS) ") == k &&
+	    lines(log, "dismissed") == 0 &&
+	    lines(log, "reloading config") == 0 &&
+	    shot("HEADLESS-1", "keys", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP),
+	    "a client's Esc and Mod+q reach no window and no binding, and do "
+	    "not continue the band");
+
+	/*
+	 * Nor a button binding: Mod+Button1 is move, which floats the
+	 * focused window, and a window floated is configured anew.  Mod
+	 * held by a client's keyboard, a click below the band reaches the
+	 * window and floats nothing; the window's button line fences it.
+	 */
 	c = lines(win, "^CONFIGURED ");
-	check(seen(win, "^MODS [1-9]", k) &&
-	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "-540",
-	    NULL }) == 0 && click() == 0 &&
-	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "540",
-	    NULL }) == 0 && seen(win, "^PTR enter ", e) &&
-	    lines(win, "^CONFIGURED ") == c && lines(log, "dismissed") == 0,
-	    "Mod and a client's click on the band run no binding");
-	check(click() == 0 && seen(win, "^CONFIGURED ", c),
-	    "the same below the band floats the window: the control");
+	b = lines(win, "^PTR button 272 pressed$");
+	mh = spawn((const char *[]){ "wtype", "-M", "alt", "-s", "3000", "-m",
+	    "alt", NULL }, NULL);
+	check(point(640, 600) == 0 && click() == 0 &&
+	    seen(win, "^PTR button 272 pressed$", b) &&
+	    lines(win, "^CONFIGURED ") == c,
+	    "Mod held and a click below the band: the click reaches the "
+	    "window, no binding runs");
 	reap(mh);
 
 	/*
@@ -558,13 +585,11 @@ user_legs(void)
 	    any(p, AMBER, STRIP), "the lock gone, the band is back");
 	reap(lk);
 
-	check(run((const char *[]){ "wtype", "-M", "alt", "-k", "q", "-m",
-	    "alt", NULL }) == 0 && seen(log, "reloading config", 0),
-	    "a reload");
-	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
-	    "Return", "-m", "shift", "-m", "alt", NULL }) == 0 &&
-	    seen(log, REFUSED "merged", 0),
-	    "after it, the same refusal counts into the alert that waits");
+	/* Its keys are the band's, so the reload is SIGHUP's. */
+	check(kill(wm, SIGHUP) == 0 && seen(log, "reloading config", 0) &&
+	    shot("HEADLESS-1", "reload", p, sizeof(p)) == 0 &&
+	    any(p, AMBER, STRIP) && lines(log, "dismissed") == 0,
+	    "a reload keeps the alert that waits");
 	reap(cw);
 	stop();
 }
@@ -732,10 +757,11 @@ root_legs(void)
 	reap(cp);
 
 	/*
-	 * Each channel's burst draws by itself.  With no dead end the bar
-	 * shows below the band (the black output's control), a window is
-	 * focused, hears a client's click and key, and a client's binding
-	 * runs (the controls of the legs under the dead end).
+	 * Each channel's burst draws by itself.  Amber, the bar shows below
+	 * the band (the black output's control), and the band has the
+	 * keyboard as the dead end does: a window that maps is not focused,
+	 * a client's click below the band reaches it, its key and binding
+	 * do not.
 	 */
 	check(root_start(SRV_LINE, root_conf, "srv", log, sizeof(log)) == 0 &&
 	    seen(log, "alert " DISK " \\.: .* raised", 0) &&
@@ -745,10 +771,34 @@ root_legs(void)
 	(void)snprintf(win, sizeof(win), "%s/rwin2.out", work);
 	cp = spawn((const char *[]){ tc, "-t", "guruwin", "-d", "30000",
 	    NULL }, win);
+	for (i = 0, up = 0; i < WAIT_TENTHS && !up; i++, tenth())
+		up = run((const char *[]){ "wlrctl", "toplevel", "find",
+		    "title:guruwin", NULL }) == 0;
+	check(up && run((const char *[]){ "wlrctl", "toplevel", "find",
+	    "title:guruwin", "state:active", NULL }) == 1 &&
+	    lines(win, "^(FOCUS_IN|ACTIVATED)$") == 0,
+	    "a window that maps under the amber band is not focused");
+	check(point(640, 600) == 0 && click() == 0 &&
+	    seen(win, "^PTR button 272 pressed$", 0) &&
+	    run((const char *[]){ "wtype", "-k", "Return", "-M", "alt", "-k",
+	    "q", "-m", "alt", NULL }) == 0 &&
+	    run((const char *[]){ "wlrctl", "pointer", "move", "0", "1",
+	    NULL }) == 0 && seen(win, "^PTR motion ", 0) &&
+	    lines(win, "^KEY ") == 0 && lines(log, "reloading config") == 0,
+	    "a client's click below it reaches the window; its key and "
+	    "binding do not");
+	reap(cp);
+
+	/* With no band: the controls of every leg above. */
+	check(root_start("", root_conf, "none", log, sizeof(log)) == 0,
+	    "the compositor starts with nothing to raise");
+	(void)snprintf(win, sizeof(win), "%s/rwin3.out", work);
+	cp = spawn((const char *[]){ tc, "-t", "guruwin", "-d", "30000",
+	    NULL }, win);
 	check(seen(win, "^FOCUS_IN$", 0) &&
 	    run((const char *[]){ "wlrctl", "toplevel", "find",
 	    "title:guruwin", "state:active", NULL }) == 0,
-	    "with no dead end, the window that maps is focused");
+	    "with no band, the window that maps is focused");
 	check(point(640, 600) == 0 && click() == 0 &&
 	    seen(win, "^PTR button 272 pressed$", 0) &&
 	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&

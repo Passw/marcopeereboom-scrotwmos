@@ -1428,7 +1428,7 @@ focus_view(struct wl_win *ww)
 }
 
 /*
- * The dom0 takes the seat: the lock coming up, or a dead end.  One
+ * The dom0 takes the seat: the lock coming up, or a band.  One
  * sequence for both, so neither forgets what the other does: every grab
  * ended, an interactive move or resize ended, the pointer's constraint
  * and the shortcuts inhibitor let go, the focused window told it lost
@@ -5527,7 +5527,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * An open panel has every press, ahead of the lock and a dead end:
+	 * An open panel has every press, ahead of the lock and a band:
 	 * it is on top of both.  A client's keyboard reaches it too, but
 	 * the panel says what that may do (panel_key).
 	 */
@@ -5573,10 +5573,11 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	}
 
 	/*
-	 * A dead end has the keyboard, as the lock does: every press is
-	 * its own, and Enter continues.  The power button went above.
+	 * A band, amber or red, has the keyboard, as the lock does: every
+	 * press is its own; Esc continues it, and a dead end's Enter.  The
+	 * power button went above.
 	 */
-	if (guru_dead_end()) {
+	if (guru_has_keyboard()) {
 		/* A real keyboard only: no client's virtual one. */
 		if (!key_is_pressed(wlkb, event->keycode) &&
 		    wlr_input_device_get_virtual_keyboard(&kb->base) == NULL)
@@ -6127,7 +6128,8 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 	 * from the keyboard; if no keyboard is active, mods = 0.
 	 */
 	if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
-		if (session_locked())
+		/* A band has the keyboard: no Mod+click binding either. */
+		if (session_locked() || guru_has_keyboard())
 			goto passthrough;
 
 		kb = wlr_seat_get_keyboard(seat);

@@ -360,9 +360,9 @@ void	dom0_lock_alerts_changed(void);
  * The dom0's alerts, drawn as the guru's band (wl_guru.c).  guru_raise
  * puts one into the set (guru_set.h) and says it: the monitor's, from its
  * two channels' readers, and the compositor's own; guru_refresh draws
- * what waits, once a burst.  A dead end takes the keyboard: guru_key has
- * every press while it is up, guru_button a click on the band.
- * dom0_owns_input: the lock or a dead end has the input, and nothing is
+ * what waits, once a burst.  A band, amber or red, takes the keyboard:
+ * guru_key has every press while it is up, guru_button a click on it.
+ * dom0_owns_input: the lock, a band or a panel has the input, and nothing is
  * forwarded to a client, an input method or a session.
  */
 void	guru_setup(struct wlr_scene_tree *);
@@ -370,7 +370,7 @@ void	guru_cleanup(void);
 void	guru_raise(uint32_t code, uint32_t object, const char *name,
 	    uint32_t count);
 void	guru_refresh(void);
-bool	guru_dead_end(void);
+bool	guru_has_keyboard(void);
 void	guru_key(xkb_keysym_t);
 bool	guru_button(double lx, double ly, uint32_t button, bool pressed,
 	    bool real);

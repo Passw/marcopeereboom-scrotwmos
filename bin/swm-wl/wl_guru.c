@@ -19,11 +19,12 @@
  * the band).  They wait in the guru's set (guru_set.h),
  * raised by the monitor's two channels' readers and by the compositor
  * itself, never by a client.  The first is drawn as the Amiga's band
- * across the top of every output: amber for recoverable, the desktop
- * usable below and the keyboard never taken; red for a dead end, over a
- * black output, taking the keyboard until Enter.  A click on the band
- * continues.  The band's color is a rect whose blink toggles it on and
- * off; its lines are rendered once per draw, never per blink, and a
+ * across the top of every output: amber for recoverable, the pointer
+ * usable below; red for a dead end, over a black output.  Either takes
+ * the keyboard until it is continued: a real keyboard's Esc, a dead
+ * end's Enter too, or a click on the band.  The band's border blinks
+ * between its color and black, never off, so the bar under it never
+ * shows; its lines are rendered once per draw, never per blink, and a
  * burst of alerts draws once (guru_refresh).  Under the lock the band is
  * hidden and the alerts wait; the dom0 lock shows how many.
  */
@@ -147,9 +148,9 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 	switch (idx) {
 	case 0:
 		(void)snprintf(raw, sizeof(raw), alert_dead(a->code) ?
-		    "Software Failure.    Press left mouse button or Enter "
-		    "to continue." :
-		    "Recoverable Alert.    Press left mouse button to "
+		    "Software Failure.    Press left mouse button, Enter or "
+		    "Esc to continue." :
+		    "Recoverable Alert.    Press left mouse button or Esc to "
 		    "continue.");
 		break;
 	case 1:
@@ -243,7 +244,8 @@ guru_render_output(struct guru_output *go, const struct guru_alert *a,
 	if (lh < 1)
 		lh = GURU_LINE_H;
 	fg = dead ? GURU_RED : GURU_AMBER;
-	argb_to_float(fg, c);
+	/* Off, the border is black, never gone: the bar is under it. */
+	argb_to_float(frame_on ? fg : GURU_BLACK, c);
 
 	bh = (2 * GURU_LINES + 1) * lh;
 	wlr_scene_node_set_position(&go->tree->node, box.x, box.y);
@@ -251,7 +253,6 @@ guru_render_output(struct guru_output *go, const struct guru_alert *a,
 	wlr_scene_node_set_enabled(&go->cover->node, dead);
 	wlr_scene_rect_set_color(go->frame, c);
 	wlr_scene_rect_set_size(go->frame, box.width, bh);
-	wlr_scene_node_set_enabled(&go->frame->node, frame_on);
 	wlr_scene_node_set_position(&go->inner->node, GURU_BORDER,
 	    GURU_BORDER);
 	/* An output narrower than the border gets no inside, not a negative. */
@@ -290,18 +291,21 @@ static int
 guru_blink(void *data)
 {
 	struct guru_output	*go;
+	float			 c[4];
 
 	(void)data;
 	frame_on = !frame_on;
+	argb_to_float(!frame_on ? GURU_BLACK : dead_shown ? GURU_RED :
+	    GURU_AMBER, c);
 	wl_list_for_each(go, &guru_outputs, link)
-		wlr_scene_node_set_enabled(&go->frame->node, frame_on);
+		wlr_scene_rect_set_color(go->frame, c);
 	wl_event_source_timer_update(blink, GURU_BLINK_MS);
 	return (0);
 }
 
 /*
  * Show the first alert, or nothing: hidden under the lock, and when none
- * waits.  A dead end takes the keyboard and the pointer's focus, as the
+ * waits.  Either band takes the keyboard and the pointer's focus, as the
  * lock does; its end gives the keyboard back to the focused window.
  */
 void
@@ -310,7 +314,7 @@ guru_refresh(void)
 	struct swm_region	*r;
 	struct guru_output	*go;
 	struct guru_alert	 head;
-	bool			 was_dead = dead_shown, was_shown = shown;
+	bool			 was_shown = shown;
 	int			 waiting;
 
 	if (guru_tree == NULL)
@@ -335,7 +339,7 @@ guru_refresh(void)
 			wl_event_source_timer_update(blink, 0);
 		frame_on = true;	/* the next band: its border first */
 		eat_n = 0;
-		if (was_dead && !session_locked())
+		if (was_shown && !session_locked())
 			seat_give_back();
 		/* The window under a still pointer has it back. */
 		if (was_shown && !session_locked())
@@ -360,10 +364,9 @@ guru_refresh(void)
 		    wl_display_get_event_loop(wl_dpy), guru_blink, NULL);
 	if (blink != NULL)
 		wl_event_source_timer_update(blink, GURU_BLINK_MS);
-	if (dead_shown && !was_dead)
-		seat_take("under a dead end");
-	else if (!dead_shown && was_dead)
-		seat_give_back();
+	/* Either band has the keyboard, from its first draw to its last. */
+	if (!was_shown)
+		seat_take("under a band");
 	/* A band come under a still pointer takes it from the window. */
 	if (!was_shown)
 		recheck_pointer_focus();
@@ -419,16 +422,17 @@ guru_list(int i, struct guru_alert *out, bool *waiting)
 	return (0);
 }
 
+/* A band is up, amber or red: it has the keyboard. */
 bool
-guru_dead_end(void)
+guru_has_keyboard(void)
 {
-	return (dead_shown);
+	return (shown);
 }
 
 bool
 dom0_owns_input(void)
 {
-	return (session_locked() || dead_shown || panel_shown());
+	return (session_locked() || shown || panel_shown());
 }
 
 int
@@ -437,11 +441,15 @@ guru_waiting(void)
 	return (guru_set_waiting(&alerts));
 }
 
-/* A real keyboard's key under a dead end: Enter continues it. */
+/*
+ * A real keyboard's key under a band: Esc continues either, Enter a dead
+ * end.
+ */
 void
 guru_key(xkb_keysym_t sym)
 {
-	if (dead_shown && (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter))
+	if (shown && (sym == XKB_KEY_Escape || (dead_shown &&
+	    (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter))))
 		guru_continue();
 }
 
@@ -450,8 +458,8 @@ guru_key(xkb_keysym_t sym)
  * output) or anywhere while a panel is open, is the dom0's, and so is its
  * release: 1.  Only a real pointer's left button on the band continues,
  * and never while a panel is open; a client's virtual one does nothing
- * here, and reaches nothing under it.  The hit is the scene's own, so a
- * border blinked off is not the band.
+ * here, and reaches nothing under it.  The hit is the scene's own: the
+ * border is always there, its color or black.
  */
 bool
 guru_button(double lx, double ly, uint32_t button, bool pressed, bool real)
