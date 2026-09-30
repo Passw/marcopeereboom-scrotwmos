@@ -89,15 +89,34 @@ static void	panel_close(void);
 #define F2_ROWS		5
 #define F2_NONE		(-1)	/* a counter that could not be read */
 #define F2_TICK_MS	1000
+#define PANEL_HIST	60	/* a graph's samples, one a second */
+#define F2_GRAPH_COL	78	/* where F2's graph starts, past its words */
 
 struct f2_row {
 	char		name[SWM_SESSION_NAME_MAX];
 	bool		up;	/* its bus session runs */
+	int		kind;	/* SWM_SESSION_* */
+	uint32_t	uid;	/* session_uid; 0 unset */
+	uint64_t	up_ms;	/* when it was first seen up, this run */
 	long long	mem;	/* MiB */
 	long long	pids;
 	long long	usec;	/* cpu.stat usage_usec */
 	int		cpu;	/* tenths of a percent since the last sample */
+	int		hist[PANEL_HIST];	/* cpu, oldest first; F2_NONE */
+	int		nhist;
 };
+
+/* A sample onto a graph's history, oldest first, the oldest dropped. */
+static void
+panel_hist_push(int *hist, int *n, int v)
+{
+	if (*n < PANEL_HIST) {
+		hist[(*n)++] = v;
+		return;
+	}
+	memmove(hist, hist + 1, sizeof(hist[0]) * (PANEL_HIST - 1));
+	hist[PANEL_HIST - 1] = v;
+}
 
 static struct f2_row		 f2[F2_ROWS];
 static int			 f2_n, f2_more, f2_sel;
@@ -157,8 +176,10 @@ f2_now_ms(void)
 
 /*
  * Sample every session the config names (not the host, not a name only
- * a workspace gave): up or not, memory, tasks, and the share of one cpu
- * since the last sample of the same row.
+ * a workspace gave): up or not, its kind and uid, memory, tasks, and the
+ * share of one cpu since the last sample of the same row, onto that
+ * row's graph.  A row's history and the time it came up go with its
+ * name, since the rows are built anew each sample.
  */
 static void
 f2_sample(void)
@@ -167,7 +188,7 @@ f2_sample(void)
 	struct f2_row		 old[F2_ROWS];
 	uint64_t		 now = f2_now_ms(), dt;
 	long long		 mem;
-	int			 i, j, oldn = f2_n;
+	int			 i, j, m, oldn = f2_n;
 
 	memcpy(old, f2, sizeof(old));
 	dt = now - f2_ms;
@@ -186,17 +207,30 @@ f2_sample(void)
 		(void)snprintf(f2[i].name, sizeof(f2[i].name), "%s",
 		    ss->name);
 		f2[i].up = bus_session_for_name(ss->name) != NULL;
+		f2[i].kind = ss->isolation;
+		f2[i].uid = ss->uid;
 		mem = f2_counter(ss->name, "memory.current", NULL);
 		f2[i].mem = mem == F2_NONE ? F2_NONE : mem / (1024 * 1024);
 		f2[i].pids = f2_counter(ss->name, "pids.current", NULL);
 		f2[i].usec = f2_counter(ss->name, "cpu.stat", "usage_usec");
 		f2[i].cpu = F2_NONE;
-		for (j = 0; j < oldn; j++)
-			if (strcmp(old[j].name, f2[i].name) == 0 &&
-			    old[j].usec != F2_NONE && f2[i].usec != F2_NONE &&
-			    f2[i].usec >= old[j].usec && dt > 0)
-				f2[i].cpu = (int)((f2[i].usec - old[j].usec) /
+		f2[i].nhist = 0;
+		f2[i].up_ms = f2[i].up ? now : 0;
+		for (j = 0, m = -1; j < oldn && m == -1; j++)
+			if (strcmp(old[j].name, f2[i].name) == 0)
+				m = j;
+		if (m != -1) {
+			if (old[m].usec != F2_NONE && f2[i].usec != F2_NONE &&
+			    f2[i].usec >= old[m].usec && dt > 0)
+				f2[i].cpu = (int)((f2[i].usec - old[m].usec) /
 				    (long long)dt);
+			memcpy(f2[i].hist, old[m].hist, sizeof(f2[i].hist));
+			f2[i].nhist = old[m].nhist;
+			if (f2[i].up && old[m].up)
+				f2[i].up_ms = old[m].up_ms;
+		}
+		panel_hist_push(f2[i].hist, &f2[i].nhist,
+		    f2[i].up ? f2[i].cpu : F2_NONE);
 	}
 	if (f2_sel >= f2_n)
 		f2_sel = f2_n > 0 ? f2_n - 1 : 0;
@@ -217,7 +251,8 @@ static void
 f2_line(char *raw, size_t len, int idx)
 {
 	const struct f2_row	*r;
-	char			 cpu[16], mem[24], pids[24];
+	char			 cpu[16], mem[24], pids[24], uid[16], up[24];
+	long long		 s;
 
 	if (idx == 0 && f2_ask[0] != '\0') {
 		(void)snprintf(raw, len, "End session %s?  y ends it, "
@@ -229,9 +264,11 @@ f2_line(char *raw, size_t len, int idx)
 		    "the session (y confirms)    Esc closes");
 		return;
 	}
+	/* 73 columns of words; the graph from F2_GRAPH_COL, past them. */
 	if (idx == 1) {
-		(void)snprintf(raw, len, "  %-16s %-5s %7s %9s %6s", "session",
-		    "state", "cpu %", "mem MiB", "tasks");
+		(void)snprintf(raw, len, "  %-12s %-9s %8s %-5s %6s %8s %6s "
+		    "%10s  cpu, last 60 s", "session", "kind", "uid", "state",
+		    "cpu %", "mem MiB", "tasks", "up");
 		return;
 	}
 	if (f2_n == 0 && idx == 2) {
@@ -249,10 +286,23 @@ f2_line(char *raw, size_t len, int idx)
 	else
 		(void)snprintf(cpu, sizeof(cpu), "%d.%d", r->cpu / 10,
 		    r->cpu % 10);
-	(void)snprintf(raw, len, "%c %-16s %-5s %7s %9s %6s",
-	    idx - 2 == f2_sel ? '>' : ' ', r->name, r->up ? "up" : "down",
-	    cpu, f2_num(mem, sizeof(mem), r->mem),
-	    f2_num(pids, sizeof(pids), r->pids));
+	if (r->uid == 0)
+		(void)snprintf(uid, sizeof(uid), "-");
+	else
+		(void)snprintf(uid, sizeof(uid), "%" PRIu32, r->uid);
+	if (!r->up || r->up_ms == 0)
+		(void)snprintf(up, sizeof(up), "-");
+	else {
+		s = (long long)((f2_now_ms() - r->up_ms) / 1000);
+		(void)snprintf(up, sizeof(up), "%lldd %02lld:%02lld",
+		    s / 86400, s % 86400 / 3600, s % 3600 / 60);
+	}
+	(void)snprintf(raw, len, "%c %-12.12s %-9s %8s %-5s %6s %8s %6s %10s",
+	    idx - 2 == f2_sel ? '>' : ' ', r->name,
+	    r->kind == SWM_SESSION_VM ? "vm" :
+	    r->kind == SWM_SESSION_CONTAINER ? "container" : "none", uid,
+	    r->up ? "up" : "down", cpu, f2_num(mem, sizeof(mem), r->mem),
+	    f2_num(pids, sizeof(pids), r->pids), up);
 }
 
 /*
@@ -452,9 +502,147 @@ f7_line(char *raw, size_t len, int idx)
  * /proc; never the kernel's command line.  Sampled on open.
  */
 static long		 f8_cpus;
-static long long	 f8_mem, f8_avail;	/* MiB */
+static long long	 f8_mem, f8_avail, f8_cache;	/* MiB */
 static long long	 f8_up;			/* seconds */
 static char		 f8_model[128];
+static char		 f8_load[32];		/* /proc/loadavg's three */
+static int		 f8_bat = F2_NONE;	/* percent */
+static char		 f8_bat_status[16];
+
+/*
+ * The graphs' rings, once a second: the whole machine's cpu in tenths
+ * of a percent (/proc/stat), and the cpu's temperature in tenths of a
+ * degree from the first hwmon sensor of a cpu kind, found once.
+ */
+#define F8_GRAPH_COL	50
+#define F8_TEMP_MAX	1000	/* 100.0 C: a graph's full height */
+static int		 f8_cpu_hist[PANEL_HIST], f8_ncpu;
+static int		 f8_temp_hist[PANEL_HIST], f8_ntemp;
+static long long	 f8_ptotal = F2_NONE, f8_pidle;
+static int		 f8_cpu_now = F2_NONE, f8_temp_now = F2_NONE;
+static char		 f8_temp_name[32], f8_temp_path[64];
+static bool		 f8_temp_looked;
+
+/*
+ * The cpu's sensor, its temp1_input: the first of these kinds any hwmon
+ * has, in this order.  Each is a register read; no ACPI zone (acpitz),
+ * whose read runs the firmware, often through the EC, for tens of
+ * milliseconds -- on the compositor's loop, once a second.
+ */
+static void
+f8_temp_find(void)
+{
+	static const char	*cpu[] = { "coretemp", "k10temp", "zenpower",
+				    "cpu_thermal" };
+	char			 path[64], name[32];
+	FILE			*f;
+	size_t			 j;
+	int			 i;
+
+	f8_temp_looked = true;
+	for (j = 0; j < sizeof(cpu) / sizeof(cpu[0]); j++)
+		for (i = 0; i < 32; i++) {
+			(void)snprintf(path, sizeof(path),
+			    "/sys/class/hwmon/hwmon%d/name", i);
+			if ((f = fopen(path, "re")) == NULL)
+				continue;
+			name[0] = '\0';
+			if (fgets(name, sizeof(name), f) != NULL)
+				name[strcspn(name, "\n")] = '\0';
+			(void)fclose(f);
+			if (strcmp(name, cpu[j]) != 0)
+				continue;
+			(void)snprintf(f8_temp_path, sizeof(f8_temp_path),
+			    "/sys/class/hwmon/hwmon%d/temp1_input", i);
+			(void)strlcpy(f8_temp_name, name,
+			    sizeof(f8_temp_name));
+			return;
+		}
+}
+
+/* One second onto F8's graphs: the cpu since the last, and the heat. */
+static void
+f8_ring(void)
+{
+	long long	 v[8], total = 0, idle;
+	FILE		*f;
+	int		 i;
+
+	f8_cpu_now = F2_NONE;
+	if ((f = fopen("/proc/stat", "re")) != NULL) {
+		if (fscanf(f, "cpu %lld %lld %lld %lld %lld %lld %lld %lld",
+		    &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
+		    &v[7]) == 8) {
+			for (i = 0; i < 8; i++)
+				total += v[i];
+			idle = v[3] + v[4];
+			if (f8_ptotal != F2_NONE && total > f8_ptotal &&
+			    idle >= f8_pidle)
+				f8_cpu_now = (int)(1000 - 1000 *
+				    (idle - f8_pidle) / (total - f8_ptotal));
+			f8_ptotal = total;
+			f8_pidle = idle;
+		}
+		(void)fclose(f);
+	}
+	panel_hist_push(f8_cpu_hist, &f8_ncpu, f8_cpu_now);
+	if (!f8_temp_looked)
+		f8_temp_find();
+	f8_temp_now = F2_NONE;
+	if (f8_temp_path[0] != '\0' && (f = fopen(f8_temp_path, "re")) != NULL) {
+		if (fscanf(f, "%d", &i) == 1 && i > 0)
+			f8_temp_now = i / 100;
+		(void)fclose(f);
+	}
+	panel_hist_push(f8_temp_hist, &f8_ntemp, f8_temp_now);
+}
+
+/* The first battery the kernel has: its charge and whether it drains. */
+static void
+f8_battery(void)
+{
+	struct dirent	*d;
+	DIR		*dir;
+	FILE		*f;
+	char		 path[PATH_MAX], v[32];
+	int		 n;
+
+	f8_bat = F2_NONE;
+	f8_bat_status[0] = '\0';
+	if ((dir = opendir("/sys/class/power_supply")) == NULL)
+		return;
+	while (f8_bat == F2_NONE && (d = readdir(dir)) != NULL) {
+		if (d->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/type", d->d_name);
+		if ((f = fopen(path, "re")) == NULL)
+			continue;
+		v[0] = '\0';
+		if (fgets(v, sizeof(v), f) != NULL)
+			v[strcspn(v, "\n")] = '\0';
+		(void)fclose(f);
+		if (strcmp(v, "Battery") != 0)
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/capacity", d->d_name);
+		if ((f = fopen(path, "re")) != NULL) {
+			if (fscanf(f, "%d", &n) == 1 && n >= 0 && n <= 100)
+				f8_bat = n;
+			(void)fclose(f);
+		}
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/status", d->d_name);
+		if ((f = fopen(path, "re")) != NULL) {
+			if (fgets(f8_bat_status, sizeof(f8_bat_status),
+			    f) != NULL)
+				f8_bat_status[strcspn(f8_bat_status,
+				    "\n")] = '\0';
+			(void)fclose(f);
+		}
+	}
+	(void)closedir(dir);
+}
 
 /* The number after key in /proc/meminfo, in MiB, or F2_NONE. */
 static long long
@@ -486,6 +674,19 @@ f8_sample(void)
 	f8_cpus = sysconf(_SC_NPROCESSORS_ONLN);
 	f8_mem = f8_meminfo("MemTotal");
 	f8_avail = f8_meminfo("MemAvailable");
+	f8_cache = f8_meminfo("Cached");
+	f8_load[0] = '\0';
+	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
+		if (fgets(line, sizeof(line), f) != NULL &&
+		    (p = strchr(line, ' ')) != NULL &&
+		    (p = strchr(p + 1, ' ')) != NULL &&
+		    (p = strchr(p + 1, ' ')) != NULL) {
+			*p = '\0';
+			(void)strlcpy(f8_load, line, sizeof(f8_load));
+		}
+		(void)fclose(f);
+	}
+	f8_battery();
 	f8_up = F2_NONE;
 	if ((f = fopen("/proc/uptime", "re")) != NULL) {
 		if (fscanf(f, "%lf", &up) == 1 && up >= 0)
@@ -507,29 +708,59 @@ f8_sample(void)
 	}
 }
 
-/* Line idx of F8 into raw. */
+/*
+ * Line idx of F8 into raw.  Lines 2 and 3 keep to 46 columns: their
+ * graphs start at F8_GRAPH_COL; line 5 is the memory's bar, no words.
+ */
 static void
 f8_line(char *raw, size_t len, int idx)
 {
-	char	a[32], b[32];
+	char	a[32], b[32], c[32], d[32];
 
 	switch (idx) {
 	case 0:
-		(void)snprintf(raw, len, "sampled on open    Esc closes");
+		(void)snprintf(raw, len, "once a second    Esc closes");
+		break;
+	case 1:
+		if (f8_model[0] != '\0')
+			(void)snprintf(raw, len, "  cpu       %.60s, %ld "
+			    "threads", f8_model, f8_cpus);
+		else
+			(void)snprintf(raw, len, "  cpu       %ld threads",
+			    f8_cpus);
 		break;
 	case 2:
-		(void)snprintf(raw, len, "  cpus      %ld", f8_cpus);
+		if (f8_cpu_now == F2_NONE)
+			(void)snprintf(raw, len, "  cpu use     -   load %s",
+			    f8_load);
+		else
+			(void)snprintf(raw, len, "  cpu use   %3d %%   load %s",
+			    (f8_cpu_now + 5) / 10, f8_load);
 		break;
 	case 3:
-		if (f8_model[0] != '\0')
-			(void)snprintf(raw, len, "  cpu       %s", f8_model);
+		if (f8_temp_now == F2_NONE)
+			(void)snprintf(raw, len, "  temp      no cpu sensor");
+		else
+			(void)snprintf(raw, len, "  temp      %3d C   %.16s",
+			    (f8_temp_now + 5) / 10, f8_temp_name);
 		break;
 	case 4:
-		(void)snprintf(raw, len, "  memory    %s, %s available",
-		    f6_gib(a, sizeof(a), f8_mem),
-		    f6_gib(b, sizeof(b), f8_avail));
+		(void)snprintf(raw, len, "  memory    %s: used %s, cache %s, "
+		    "available %s", f6_gib(a, sizeof(a), f8_mem),
+		    f6_gib(b, sizeof(b), f8_mem == F2_NONE ||
+		    f8_avail == F2_NONE ? F2_NONE : f8_mem - f8_avail),
+		    f6_gib(c, sizeof(c), f8_cache),
+		    f6_gib(d, sizeof(d), f8_avail));
 		break;
-	case 5:
+	case 6:
+		if (f8_bat == F2_NONE)
+			(void)snprintf(raw, len, "  battery   none");
+		else
+			(void)snprintf(raw, len, "  battery   %d %%, %.15s",
+			    f8_bat, f8_bat_status[0] != '\0' ?
+			    f8_bat_status : "-");
+		break;
+	case 7:
 		if (f8_up == F2_NONE)
 			(void)snprintf(raw, len, "  up        -");
 		else
@@ -924,6 +1155,95 @@ panel_rect(int x, int y, int w, int h, const float color[4])
 }
 
 /*
+ * A graph in row, from col for at most PANEL_HIST cells to the border:
+ * one bar a sample, the newest on the right, three quarters of a row
+ * high at max, a sample of 0 a tick, one not read (F2_NONE) a gap, over
+ * a dim axis.  Rects, not glyphs: safe_text lets no byte past ASCII by.
+ */
+static void
+panel_graph(const struct panel_grid *g, int row, int col, const int *hist,
+    int n, int max, const float fg[4], const float dim[4])
+{
+	int	cells, w, h, hh, x0, x, bw, base, i, lead;
+
+	cells = g->cols - 4 - col;
+	if (cells > PANEL_HIST)
+		cells = PANEL_HIST;
+	if (cells < 4 || max < 1 || n < 1)
+		return;
+	w = cells * g->cw * g->k;
+	hh = g->lh * g->k * 3 / 4;
+	if (hh < 2)
+		hh = 2;
+	x0 = g->px + col * g->cw * g->k;
+	base = g->py + row * g->lh * g->k + (g->lh * g->k + hh) / 2;
+	panel_rect(x0, base, w, 1, dim);
+	lead = PANEL_HIST - n;
+	for (i = 0; i < n; i++) {
+		if (hist[i] == F2_NONE)
+			continue;
+		x = x0 + (lead + i) * w / PANEL_HIST;
+		bw = x0 + (lead + i + 1) * w / PANEL_HIST - x - 1;
+		if (bw < 1)
+			bw = 1;
+		h = (int)((long long)(hist[i] < max ? hist[i] : max) * hh / max);
+		if (h < g->k)
+			h = g->k;
+		panel_rect(x, base - h, bw, h, fg);
+	}
+}
+
+/*
+ * The open panel's graphs, beside its words: F2's cpu for each session
+ * that is up, its scale one cpu or the most the window saw; F8's cpu,
+ * its temperature, and its memory as a bar, used then cache, dim.
+ */
+static void
+panel_graphs(const struct panel_grid *g, const float fg[4],
+    const float dim[4])
+{
+	int	j, i, max, r, cells, x0, w, used, cache, hh, y;
+
+	if (panel_open == 2)
+		for (j = 0; j < f2_n; j++) {
+			r = 5 + (1 + j) * 2;	/* its line, 2 + j */
+			if (!f2[j].up || r > g->rows - 3)
+				continue;
+			for (i = 0, max = 1000; i < f2[j].nhist; i++)
+				if (f2[j].hist[i] > max)
+					max = f2[j].hist[i];
+			panel_graph(g, r, F2_GRAPH_COL, f2[j].hist,
+			    f2[j].nhist, max, fg, dim);
+		}
+	if (panel_open != 8)
+		return;
+	panel_graph(g, 7, F8_GRAPH_COL, f8_cpu_hist, f8_ncpu, 1000, fg, dim);
+	if (f8_temp_path[0] != '\0')
+		panel_graph(g, 9, F8_GRAPH_COL, f8_temp_hist, f8_ntemp,
+		    F8_TEMP_MAX, fg, dim);
+	/* Line 5, row 13: the memory. */
+	cells = g->cols - 4 - 13;
+	if (cells > PANEL_HIST)
+		cells = PANEL_HIST;
+	if (cells < 4 || f8_mem < 1 || f8_avail == F2_NONE || 13 > g->rows - 3)
+		return;
+	w = cells * g->cw * g->k;
+	x0 = g->px + 13 * g->cw * g->k;
+	hh = g->lh * g->k / 2;
+	y = g->py + 13 * g->lh * g->k + (g->lh * g->k - hh) / 2;
+	used = (int)((long long)w * (f8_mem - f8_avail) / f8_mem);
+	cache = f8_cache == F2_NONE ? 0 :
+	    (int)((long long)w * f8_cache / f8_mem);
+	if (used + cache > w)
+		cache = w - used;
+	panel_rect(x0, y + hh, w, 1, dim);
+	if (used > 0)
+		panel_rect(x0, y, used, hh, fg);
+	if (cache > 0)
+		panel_rect(x0 + used, y, cache, hh, dim);
+}
+
+/*
  * Draw the open panel over its whole output: a black
  * cover; a grid of the bar font's cells scaled to the output; the title
  * bar, inverse, with the panel's name, the alerts waiting, the world and
@@ -942,7 +1262,7 @@ panel_draw(void)
 	time_t			 now;
 	char			 raw[PANEL_RAW], left[PANEL_RAW], right[PANEL_RAW];
 	char			 tab[32], host[256], clock[32];
-	float			 green[4], black[4];
+	float			 green[4], black[4], dim[4];
 	int			 i, c, r, n, w, t, x0, x1, y0, y1, nl, step;
 
 	if (sheet != NULL)
@@ -962,6 +1282,7 @@ panel_draw(void)
 	wlr_scene_node_set_position(&sheet->node, box.x, box.y);
 	argb_to_float(PANEL_GREEN, green);
 	argb_to_float(PANEL_BLACK, black);
+	argb_to_float(PANEL_DIM, dim);
 	(void)wlr_scene_rect_create(sheet, box.width, box.height, black);
 	if (!bar_font_ready())
 		return;
@@ -1048,6 +1369,7 @@ panel_draw(void)
 		    i == 0 ? PANEL_DIM : PANEL_GREEN, PANEL_BLACK) == 0)
 			panel_drawn = true;
 	}
+	panel_graphs(&g, green, dim);
 }
 
 bool
@@ -1057,23 +1379,35 @@ panel_shown(void)
 }
 
 /*
- * Once a second while a panel is open: F2, F3 and F5 sampled again, and
- * every panel drawn again, for the title bar's clock.
+ * The graphs' rings are filled from the start on the dom0 build, so a
+ * panel opened has its last minute; elsewhere only while one is open.
+ */
+#ifdef SWM_DOM0
+#define PANEL_RINGS	true
+#else
+#define PANEL_RINGS	false
+#endif
+
+/*
+ * Once a second: F2's rows and F8's rings sampled, onto the graphs;
+ * while a panel is open, F3, F5 and F8 sampled again, and the panel drawn
+ * again, for the title bar's clock.
  */
 static int
 f2_tick(void *data)
 {
 	(void)data;
-	if (panel_open == 2)
-		f2_sample();
-	else if (panel_open == 3)
+	f2_sample();
+	f8_ring();
+	if (panel_open == 3)
 		f3_sample();
 	else if (panel_open == 5)
 		f5_sample();
-	else if (panel_open == PANEL_NONE)
-		return (0);
-	panel_draw();
-	if (f2_timer != NULL)
+	else if (panel_open == 8)
+		f8_sample();
+	if (panel_open != PANEL_NONE)
+		panel_draw();
+	if (f2_timer != NULL && (panel_open != PANEL_NONE || PANEL_RINGS))
 		(void)wl_event_source_timer_update(f2_timer, F2_TICK_MS);
 	return (0);
 }
@@ -1081,6 +1415,10 @@ f2_tick(void *data)
 static void
 f2_arm(bool on)
 {
+	/* The rings' tick keeps its own second: an open never resets it. */
+	if (PANEL_RINGS && f2_timer != NULL)
+		return;
+	on = on || PANEL_RINGS;
 	if (on && f2_timer == NULL)
 		f2_timer = wl_event_loop_add_timer(
 		    wl_display_get_event_loop(wl_dpy), f2_tick, NULL);
@@ -1308,6 +1646,8 @@ panel_setup(struct wlr_scene_tree *root)
 	panel_tree = wlr_scene_tree_create(root);
 	if (panel_tree == NULL)
 		errx(1, "panel_setup: wlr_scene_tree_create failed");
+	if (PANEL_RINGS)
+		f2_arm(true);	/* the graphs' rings, from the start */
 }
 
 /* Before the display goes; the tree goes with the scene. */

@@ -1004,6 +1004,37 @@ green(const char *name)
 }
 
 /*
+ * Whether either output's shot shows any of the panels' green in the box
+ * x0,y0..x1,y1: 1, 0, or -1 when a shot failed.  A graph's bars.
+ */
+static int
+cells(const char *name, int x0, int y0, int x1, int y1)
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[PATH_MAX + 32], n[64];
+	int			 i, g = 0;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p, sizeof(p)) != 0)
+			return (-1);
+		if (any(p, GREEN, x0, y0, x1, y1))
+			g = 1;
+	}
+	return (g);
+}
+
+/*
+ * F8's graphs at 1280x800 (k = 1): the cpu's, line 2, row 7, from
+ * column 50: bars three quarters of a row high on a base at y 157, from
+ * x 500; the box x 520..1090, y 142..158 holds bars and no words.  The
+ * memory's bar, line 5, row 13, from column 13: y 265..275 from x 130;
+ * its first cells hold the used part of any machine.
+ */
+#define F8_CPU_CELLS	520, 142, 1090, 158
+#define F8_MEM_CELLS	131, 266, 140, 274
+
+/*
  * Whether either output's shot shows the panels' green in rows y0..y1
  * across the panel's middle (x 200..1000, inside its border at 1280
  * wide): 1, 0, or -1 when a shot failed.  A line the panel drew there
@@ -1089,7 +1120,7 @@ panel_legs(void)
 	char	conf[PATH_MAX + 16], log[PATH_MAX + 16];
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
-	int	fi, fo;
+	int	fi, fo, g = 0, i;
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
 	(void)snprintf(log, sizeof(log), "%s/p.log", work);
@@ -1156,10 +1187,15 @@ panel_legs(void)
 	    seen(log, "panel 7: closed", 0),
 	    "MOD+F7 draws devices; Esc closes");
 	check(alt("F8") == 0 && seen(log, "panel 8: open", 0) &&
-	    green("p8") == 1 &&
-	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
-	    seen(log, "panel 8: closed", 0),
-	    "MOD+F8 draws machine; Esc closes");
+	    green("p8") == 1, "MOD+F8 draws machine");
+	/* Its cpu graph needs two of the rings' seconds: wait for it. */
+	for (i = 0; i < WAIT_TENTHS && (g = cells("p8cpu", F8_CPU_CELLS)) == 0;
+	    i++)
+		tenth();
+	check(g == 1 && cells("p8mem", F8_MEM_CELLS) == 1,
+	    "F8 draws its cpu graph and its memory bar");
+	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 8: closed", 0), "Esc closes F8");
 	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
 	    green("p3") == 1 && rows("p3rows", F3_ROWS) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
