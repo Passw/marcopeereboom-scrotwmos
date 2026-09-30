@@ -791,12 +791,15 @@ dom0_net_parse(const char *value)
 	return (-1);
 }
 
-/* conf_early's search: the key, and where its value goes. */
+/* conf_early's search: the key, and where its value goes; or each line. */
 struct conf_early_arg {
 	const char	*key;
 	char		*val;
 	size_t		 len;
 	int		 found;
+	int		(*each)(const char *, const char *, const char *,
+			    void *);
+	void		*earg;
 };
 
 /* Every name is read: the schema is the full parse's. */
@@ -820,6 +823,9 @@ conf_early_apply(const char *name, const char *selector, enum conf_asop op,
 	struct conf_early_arg	*a = arg;
 	size_t			 n = strlen(value);
 
+	if (a->each != NULL)
+		return (op == CONF_ASOP_BASIC ? a->each(name, selector, value,
+		    a->earg) : 0);
 	if (strcasecmp(name, a->key) != 0)
 		return (0);
 	if (selector != NULL || op != CONF_ASOP_BASIC) {
@@ -840,7 +846,7 @@ int
 conf_early(const char *path, const char *key, char *val, size_t len,
     struct stat *st)
 {
-	struct conf_early_arg	 a = { key, val, len, 0 };
+	struct conf_early_arg	 a = { key, val, len, 0, NULL, NULL };
 	struct stat		 sb;
 	FILE			*fp;
 
@@ -860,6 +866,19 @@ conf_early(const char *path, const char *key, char *val, size_t len,
 	if (a.found && st != NULL)
 		*st = sb;
 	return (a.found);
+}
+
+int
+conf_early_each(const char *path, int (*each)(const char *, const char *,
+    const char *, void *), void *arg)
+{
+	struct conf_early_arg	 a = { NULL, NULL, 0, 0, each, arg };
+	FILE			*fp;
+
+	if (path == NULL || (fp = fopen(path, "re")) == NULL)
+		return (-1);
+	return (conf_lex(fp, path, conf_early_known, conf_early_apply,
+	    &a) != 0 ? -1 : 0);
 }
 
 int

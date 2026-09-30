@@ -1099,6 +1099,134 @@ rescue_config(struct session_config *cfg)
 }
 
 /*
+ * The sealed config's pins (session_pin_line, session_pin_ok), fed as PID 1
+ * feeds them from a slot's config: a container and a VM session on images
+ * of their own, and a bare dom0's, a container on a rootfs and a daemon
+ * with no uid.  Unarmed (swm-wl not PID 1: a byol or a bare wl), any
+ * launch is the monitor's other checks'; armed, a launch as its pin
+ * names it is taken, no image, home or uid included, and one on another
+ * session's
+ * image or home, another uid, a name the config does not give, refused;
+ * a line not taken, or more sessions than the table, refuses them all.
+ */
+static void
+test_pin_ok(void)
+{
+	static const char *const	line[][3] = {
+	    { "session_image", "ab", SESSION_IMAGE_ROOT "/aaaa" },
+	    { "session_home", "ab", SESSION_IMAGE_ROOT "/hhhh" },
+	    { "session_uid", "ab", "500001" },
+	    { "session_isolation", "vm1", "vm" },
+	    { "session_image", "vm1", SESSION_IMAGE_ROOT "/vvvv" },
+	    { "session_uid", "vm1", "500002" },
+	    { "session_default", NULL, "ab" },
+	    { "bind", "term", "MOD+Shift+Return" },
+	    { "session_rootfs", "work", "/srv/rootfs" },
+	    { "session_uid", "work", "500003" },
+	    { "session_daemon", "d", "/usr/bin/scrotwmd" },
+	    { "bar_enabled", NULL, "1" } };
+	char				big[SESSION_PATH_MAX + 8];
+	static struct session_pins	pins;
+	struct session_config		cfg;
+	char				errbuf[256], sel[16];
+	size_t				i;
+
+	TEST(pin_ok);
+	memset(&pins, 0, sizeof(pins));
+	for (i = 0; i < sizeof(line) / sizeof(line[0]); i++)
+		(void)session_pin_line(line[i][0], line[i][1], line[i][2],
+		    &pins);
+	rescue_config(&cfg);
+	cfg.name = "ab";
+	cfg.image = SESSION_IMAGE_ROOT "/vvvv";
+	ASSERT(pins.n == 4 && !pins.bad &&
+	    session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_ok: unarmed, the pins judge nothing");
+	pins.armed = 1;
+	cfg.image = SESSION_IMAGE_ROOT "/aaaa";
+	cfg.home = SESSION_IMAGE_ROOT "/hhhh";
+	cfg.session_uid = 500001;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_ok: the container as its pin names it is taken");
+	cfg.name = "VM1";
+	cfg.image = SESSION_IMAGE_ROOT "/vvvv";
+	cfg.home = NULL;
+	cfg.session_uid = 500002;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_ok: the vm as its pin names it is taken, any case");
+	/* A bare dom0's: a rootfs dir, no image; a daemon with no uid. */
+	cfg.name = "work";
+	cfg.image = NULL;
+	cfg.rootfs = "/srv/rootfs";
+	cfg.session_uid = 500003;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_ok: a container on a rootfs, no image or home, is taken");
+	cfg.name = "d";
+	cfg.rootfs = NULL;
+	cfg.session_uid = 0;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_ok: a session with no image, home or uid is taken");
+	cfg.session_uid = 500003;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_ok: that session on a uid it was not given is refused");
+	cfg.image = SESSION_IMAGE_ROOT "/vvvv";
+	cfg.name = "ab";
+	cfg.home = SESSION_IMAGE_ROOT "/hhhh";
+	cfg.session_uid = 500001;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "sealed config") != NULL,
+	    "pin_ok: a session on another session's image is refused");
+	cfg.name = "vm1";
+	cfg.session_uid = 500002;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_ok: a session on another session's home is refused");
+	cfg.home = NULL;
+	cfg.session_uid = 500001;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_ok: a session on another uid is refused");
+	cfg.name = "other";
+	cfg.session_uid = 500002;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_ok: a session the sealed config does not name is refused");
+	cfg.name = NULL;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_ok: a session with no name is refused");
+	cfg.name = "vm1";
+	(void)session_pin_line("session_uid", "vm2", "5x", &pins);
+	ASSERT(pins.bad && session_pin_ok(&cfg, &pins, errbuf,
+	    sizeof(errbuf)) == -1, "pin_ok: a uid not a number refuses all");
+	for (i = 0; i < 5; i++) {
+		static const char *const	bad[5] = { "", "4294967295",
+		    "99999999999999999999", NULL, NULL };
+
+		memset(&pins, 0, sizeof(pins));
+		memset(big, 'a', sizeof(big) - 1);
+		big[sizeof(big) - 1] = '\0';
+		if (i < 3)
+			(void)session_pin_line("session_uid", "vm1", bad[i],
+			    &pins);
+		else
+			(void)session_pin_line(i == 3 ? "session_image" :
+			    "session_home", "vm1", big, &pins);
+		if (!pins.bad)
+			break;
+	}
+	big[SESSION_NAME_MAX] = '\0';
+	memset(&pins, 0, sizeof(pins));
+	(void)session_pin_line("session_uid", big, "500001", &pins);
+	ASSERT(i == 5 && pins.bad, "pin_ok: an empty, no-user or overflowing "
+	    "uid, a path too long, a name too long are not taken");
+	memset(&pins, 0, sizeof(pins));
+	for (i = 0; i <= SESSION_PINS_MAX; i++) {
+		(void)snprintf(sel, sizeof(sel), "s%zu", i);
+		(void)session_pin_line("session_uid", sel, "500001", &pins);
+	}
+	ASSERT(pins.bad && pins.n == SESSION_PINS_MAX,
+	    "pin_ok: more sessions than the table refuses all");
+	PASS();
+}
+
+/*
  * The monitor's rescue authority (session_rescue_ok): no rescue world, and
  * every session is as it was, power cleared; a rescue world, and only a
  * container of its name is admitted, given root, no seccomp and the host's
@@ -5124,6 +5252,7 @@ main(int argc, char *argv[])
 	test_id_real();
 	test_backoff();
 	test_rescue_ok();
+	test_pin_ok();
 	test_store_stamp();
 	test_caps_keep();
 	test_exec_open();

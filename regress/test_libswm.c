@@ -624,6 +624,47 @@ TEST(conf_early_reads_a_key)
 	ASSERT_EQ(conf_early(NULL, "net_uplink", v, sizeof(v), NULL), 0);
 }
 
+/* conf_early_each's callback: each line into buf, "key[sel]=val;". */
+static int
+early_line(const char *key, const char *sel, const char *val, void *arg)
+{
+	char	*buf = arg;
+	size_t	 n = strlen(buf);
+
+	(void)snprintf(buf + n, 512 - n, "%s[%s]=%s;", key, sel != NULL ? sel :
+	    "", val);
+	return (strcmp(val, "stop") == 0);
+}
+
+/*
+ * Every '=' line early (conf_early_each, the sessions' pins): each key
+ * with its selector and value, in order, a '+=' not; the callback's
+ * nonzero, a file that does not lex or is not there, -1.
+ */
+TEST(conf_early_each_reads_every_line)
+{
+	char	path[64], buf[512];
+
+	conf_tmp(path, sizeof(path), "session_image[ab] = /swmdata/images/a\n"
+	    "session_uid[vm1] = 500002\nbar_enabled = 1\n"
+	    "session_env[ab] += X=1\n");
+	buf[0] = '\0';
+	ASSERT_EQ(conf_early_each(path, early_line, buf), 0);
+	ASSERT_STR_EQ(buf, "session_image[ab]=/swmdata/images/a;"
+	    "session_uid[vm1]=500002;bar_enabled[]=1;");
+	unlink(path);
+	conf_tmp(path, sizeof(path), "a = stop\nb = 1\n");
+	buf[0] = '\0';
+	ASSERT_EQ(conf_early_each(path, early_line, buf), -1);
+	ASSERT_STR_EQ(buf, "a[]=stop;");
+	unlink(path);
+	conf_tmp(path, sizeof(path), "a = 1\nbar_enabled 0\n");
+	ASSERT_EQ(conf_early_each(path, early_line, buf), -1);
+	unlink(path);
+	ASSERT_EQ(conf_early_each(path, early_line, buf), -1);
+	ASSERT_EQ(conf_early_each(NULL, early_line, buf), -1);
+}
+
 /*
  * net_ntp early, in the buffer swm-wl gives it (net_ntp_early): the
  * longest list, four 15-byte addresses and three commas, 63 bytes, taken
@@ -2645,6 +2686,7 @@ main(void)
 	run_conf_early_agrees_with_the_full_parse();
 	run_conf_early_bool_agrees_with_the_full_parse();
 	run_conf_early_reads_a_key();
+	run_conf_early_each_reads_every_line();
 	run_conf_early_takes_the_longest_net_ntp();
 
 	printf("\nWindow predicates:\n");

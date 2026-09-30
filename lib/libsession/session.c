@@ -43,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>	/* strncasecmp */
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
@@ -955,6 +956,61 @@ session_rescue_ok(struct session_config *cfg, const char *rescue,
 	cfg->seccomp = SESSION_SECCOMP_NONE;
 	cfg->net = SESSION_NET_HOST;
 	return (0);
+}
+
+int
+session_pin_line(const char *key, const char *sel, const char *val,
+    void *arg)
+{
+	struct session_pins	*p = arg;
+	char			*dst = NULL, *end;
+	unsigned long		 u;
+	size_t			 i;
+
+	if (strncasecmp(key, "session_", 8) != 0 || sel == NULL)
+		return (0);
+	for (i = 0; i < p->n && strcasecmp(p->pin[i].name, sel) != 0; i++)
+		;
+	if (i == p->n && (i == SESSION_PINS_MAX || strlcpy(p->pin[p->n++].name,
+	    sel, SESSION_NAME_MAX) >= SESSION_NAME_MAX)) {
+		p->bad = 1;
+		return (0);
+	}
+	if (strcasecmp(key, "session_image") == 0)
+		dst = p->pin[i].image;
+	else if (strcasecmp(key, "session_home") == 0)
+		dst = p->pin[i].home;
+	else if (strcasecmp(key, "session_uid") == 0) {
+		/* strtoul's ERANGE is ULONG_MAX: no uid. */
+		u = strtoul(val, &end, 10);
+		if (end == val || *end != '\0' || u >= (uid_t)-1)
+			p->bad = 1;
+		p->pin[i].uid = (uid_t)u;
+	}
+	if (dst != NULL && strlcpy(dst, val, SESSION_PATH_MAX) >=
+	    SESSION_PATH_MAX)
+		p->bad = 1;
+	return (0);
+}
+
+int
+session_pin_ok(const struct session_config *cfg,
+    const struct session_pins *p, char *errbuf, size_t errlen)
+{
+	size_t	i;
+
+	if (!p->armed)
+		return (0);
+	for (i = 0; !p->bad && cfg->name != NULL && i < p->n; i++)
+		if (strcasecmp(p->pin[i].name, cfg->name) == 0 &&
+		    strcmp(p->pin[i].image, cfg->image != NULL ? cfg->image :
+		    "") == 0 && strcmp(p->pin[i].home, cfg->home != NULL ?
+		    cfg->home : "") == 0 && p->pin[i].uid == cfg->session_uid)
+			return (0);
+	if (errbuf != NULL)
+		(void)snprintf(errbuf, errlen, "a session only as the sealed "
+		    "config names it: its image, home and uid");
+	return (-1);
 }
 
 int

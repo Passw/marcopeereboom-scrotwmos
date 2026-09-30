@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "lib/libsession/net_dhcp.h"	/* NET_DHCP_NTP_MAX */
+#include "lib/libsession/session.h"	/* struct session_pins */
 
 /*
  * privsep — privilege separation for the compositor.
@@ -151,6 +152,9 @@ extern int	privsep_dhcp;
  */
 #define PRIVSEP_RESCUE_MAX	64	/* SESSION_NAME_MAX */
 extern char	privsep_rescue[PRIVSEP_RESCUE_MAX];
+
+/* And each session's pin, the same way (session.h).  Fail closed. */
+extern struct session_pins	privsep_pins;
 
 /*
  * net_uplink in the config: the link the net VM's trunk takes as its

@@ -672,6 +672,10 @@ int		 dom0_net_parse(const char *value);
 int		 conf_early(const char *path, const char *key, char *val,
 		    size_t len, struct stat *st);
 
+/* Every '=' line early to each(key, selector, value): 0, or -1 (unread). */
+int		 conf_early_each(const char *path, int (*each)(const char *,
+		    const char *, const char *, void *), void *arg);
+
 /* A boolean key, early: on only when it is there and conf_atoi's 1. */
 int		 conf_early_bool(const char *path, const char *key);
 

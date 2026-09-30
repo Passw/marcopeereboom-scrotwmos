@@ -541,6 +541,30 @@ int	session_rescue_ok(struct session_config *cfg, const char *rescue,
 	    char *errbuf, size_t errlen);
 
 /*
+ * The sealed config's pin on each session it names: its session_image,
+ * session_home and session_uid ("", 0: none), read by PID 1 before the fork
+ * (privsep_pins, conf_early_each: session_pin_line; a line not taken marks
+ * them bad).  Armed, session_pin_ok takes a launch only as its pin names
+ * it, and bad none: -1, said in errbuf (if non-NULL).
+ */
+#define SESSION_PINS_MAX	32	/* MONITOR_MAX_SESSIONS */
+struct session_pins {
+	int		 armed;
+	int		 bad;
+	size_t		 n;
+	struct {
+		char	 name[SESSION_NAME_MAX];
+		char	 image[SESSION_PATH_MAX];
+		char	 home[SESSION_PATH_MAX];
+		uid_t	 uid;
+	}		 pin[SESSION_PINS_MAX];
+};
+int	session_pin_line(const char *key, const char *sel, const char *val,
+	    void *arg);
+int	session_pin_ok(const struct session_config *cfg,
+	    const struct session_pins *p, char *errbuf, size_t errlen);
+
+/*
  * Build a child's environment (PATH + XDG_RUNTIME_DIR, deduped, then
  * the caller's).  Exposed for the unit test; full_envp must hold
  * SESSION_ENVP_MAX entries.

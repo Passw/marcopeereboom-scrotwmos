@@ -169,6 +169,11 @@ _Static_assert(PRIVSEP_RESCUE_MAX == SESSION_NAME_MAX,
     "the rescue session's name is a session name");
 char				privsep_rescue[PRIVSEP_RESCUE_MAX];
 
+/* The sessions' pins; see privsep.h.  Unarmed by default. */
+_Static_assert(SESSION_PINS_MAX == MONITOR_MAX_SESSIONS,
+    "a pin for every session the monitor runs");
+struct session_pins		privsep_pins;
+
 /* net_uplink in the config; see privsep.h.  "" for none. */
 char				privsep_uplink[IFNAMSIZ];
 const char			*privsep_uplink_conf;
@@ -1897,10 +1902,12 @@ handle_create(int ctl_fd)
 	 * with its power, and it runs alone -- any other session is refused.
 	 * PID 1 read the name from the sealed config before the fork; the
 	 * compositor cannot ask for this, only be refused.  After the forces
-	 * above: this is the one session they do not bind.
+	 * above: this is the one session they do not bind.  Any session only
+	 * as that config pins it (privsep_pins), never on another's image.
 	 */
 	if (session_rescue_ok(&cfg, privsep_rescue, errbuf,
-	    sizeof(errbuf)) != 0) {
+	    sizeof(errbuf)) != 0 || session_pin_ok(&cfg, &privsep_pins,
+	    errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_free;
 	}

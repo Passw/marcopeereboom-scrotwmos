@@ -9715,6 +9715,11 @@ main(int argc, char **argv)
 		if (conf_early(conf_file, "rescue", privsep_rescue,
 		    sizeof(privsep_rescue), NULL) != 1)
 			privsep_rescue[0] = '\0';
+		/* And each session's image, home and uid: its pin. */
+		privsep_pins.armed = 1;
+		if (conf_early_each(conf_file, session_pin_line,
+		    &privsep_pins) != 0)
+			privsep_pins.bad = 1;
 		/*
 		 * The dom0's log: every
 		 * log line -- ours, the monitor's, the compositor's, the
