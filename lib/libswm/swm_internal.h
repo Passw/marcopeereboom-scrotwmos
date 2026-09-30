@@ -379,6 +379,15 @@ struct swm_session {
 						   (refused for a container or
 						   a vm) */
 	int			 isolation;	/* SWM_SESSION_* */
+	/*
+	 * What the boot launched it as, after its session_uid checks: a
+	 * spawn starts a session that is down again only as that, never
+	 * as a reload has changed it.  A reload keeps
+	 * these; no parse sets them.
+	 */
+	int			 booted;	/* the boot tried to launch it */
+	int			 boot_isolation;
+	uint32_t		 boot_uid;
 	uint32_t		 color;		/* 0xAARRGGBB, 0 = use global */
 	int			 clipboard;	/* SWM_CLIP_* */
 	int			 net;		/* SWM_SESSION_NET_* */

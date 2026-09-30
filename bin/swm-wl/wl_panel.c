@@ -95,6 +95,8 @@ struct f2_row {
 
 static struct f2_row		 f2[F2_ROWS];
 static int			 f2_n, f2_more, f2_sel;
+/* The session Delete asked to end, by name: rows move on each sample. */
+static char			 f2_ask[SWM_SESSION_NAME_MAX];
 static uint64_t			 f2_ms;		/* when f2 was sampled */
 static struct wl_event_source	*f2_timer;
 
@@ -211,8 +213,13 @@ f2_line(char *raw, size_t len, int idx)
 	const struct f2_row	*r;
 	char			 cpu[16], mem[24], pids[24];
 
+	if (idx == 0 && f2_ask[0] != '\0') {
+		(void)snprintf(raw, len, "Top    End session %s?  y ends it, "
+		    "any other key keeps it", f2_ask);
+		return;
+	}
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Top    Up/Down selects, Enter ends "
+		(void)snprintf(raw, len, "Top    Up/Down selects, Delete ends "
 		    "the session, Esc closes");
 		return;
 	}
@@ -978,8 +985,10 @@ f2_arm(bool on)
 }
 
 /*
- * A key on F2: Up and Down select a session; Enter ends it, the existing
- * DESTROY, only when a real keyboard opened the panel and pressed Enter.
+ * A key on F2: Up and Down select a session; Delete asks to end it and y
+ * ends it, the existing DESTROY, only when a real keyboard opened the
+ * panel and pressed both.  Enter ends nothing: it is the
+ * key a person presses for "done".
  */
 static void
 f2_key(xkb_keysym_t sym, bool real)
@@ -988,6 +997,24 @@ f2_key(xkb_keysym_t sym, bool real)
 	if (panel_real && !real) {
 		warnx("panel 2: a client's keyboard cannot move the "
 		    "selection");
+		return;
+	}
+	/*
+	 * Asked: y ends the session named when Delete asked, any other key
+	 * keeps it.  The question and its answer are a real keyboard's on
+	 * a drawn F2 a real keyboard opened.
+	 */
+	if (f2_ask[0] != '\0') {
+		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
+			warnx("panel 2: ending session %s", f2_ask);
+			(void)session_bus_end(f2_ask);
+			f2_ask[0] = '\0';
+			f2_sample();
+		} else {
+			warnx("panel 2: session %s kept", f2_ask);
+			f2_ask[0] = '\0';
+		}
+		panel_draw();
 		return;
 	}
 	switch (sym) {
@@ -999,8 +1026,8 @@ f2_key(xkb_keysym_t sym, bool real)
 		if (f2_sel < f2_n - 1)
 			f2_sel++;
 		break;
-	case XKB_KEY_Return:
-	case XKB_KEY_KP_Enter:
+	case XKB_KEY_Delete:
+	case XKB_KEY_KP_Delete:
 		if (!real || !panel_real) {
 			warnx("panel 2: a client's keyboard cannot end a "
 			    "session");
@@ -1014,9 +1041,8 @@ f2_key(xkb_keysym_t sym, bool real)
 			warnx("panel 2: nothing running to end");
 			return;
 		}
-		warnx("panel 2: ending session %s", f2[f2_sel].name);
-		(void)session_bus_end(f2[f2_sel].name);
-		f2_sample();
+		(void)strlcpy(f2_ask, f2[f2_sel].name, sizeof(f2_ask));
+		warnx("panel 2: asking to end session %s", f2_ask);
 		break;
 	default:
 		return;
@@ -1031,6 +1057,7 @@ panel_close(void)
 		return;
 	warnx("panel %d: closed", panel_open);
 	f2_arm(false);
+	f2_ask[0] = '\0';	/* a question dies with its panel */
 	panel_open = PANEL_NONE;
 	panel_draw();
 	/* Refused while the lock or a dead end still has it. */
@@ -1052,8 +1079,10 @@ panel_toggle(int n, bool real)
 
 	if (n == panel_open) {
 		/* A real press takes a client's F2 over, from the top row. */
-		if (n == 2 && real && !panel_real)
+		if (n == 2 && real && !panel_real) {
 			f2_sel = 0;
+			f2_ask[0] = '\0';
+		}
 		panel_real = panel_real || real;
 		panel_draw();
 		return;
@@ -1078,6 +1107,7 @@ panel_toggle(int n, bool real)
 	switch (n) {
 	case 2:
 		f2_sel = 0;
+		f2_ask[0] = '\0';
 		f2_sample();
 		break;
 	case 6:

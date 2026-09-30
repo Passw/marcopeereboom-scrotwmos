@@ -65,7 +65,7 @@ test: libswm libbus libsession libcompat libkeys swmtool swm-ntp
 check-x11: swm-x11 libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11
 
-check-wl: swm-wl
+check-wl: swm-wl scrotwmd
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-wl
 
 check-e2e: libbus libcompat scrotwmd

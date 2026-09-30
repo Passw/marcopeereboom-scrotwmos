@@ -51,6 +51,9 @@
  *
  * With -p, the dom0 build's panels (panel_legs), run as a user.
  *
+ * After the user legs (relaunch_legs): a session that is down starts
+ * again on the next spawn into it, with no alert.
+ *
  * With -P, the same build as root under its real monitor (root_panel_legs):
  * F3 and F5 drawn from what the monitor answers.
  *
@@ -90,6 +93,7 @@ static int		 tests, failures, in_ns;
 static const char	*swm, *ppm;
 static char		 work[PATH_MAX], rundir[PATH_MAX + 8], sock[64];
 static char		 tc[PATH_MAX], lc[PATH_MAX];	/* the test clients */
+static char		 smd[PATH_MAX];		/* the build's scrotwmd */
 static pid_t		 wm = -1;
 
 static void
@@ -649,6 +653,101 @@ user_legs(void)
 	layer_legs();
 }
 
+/* The pid in the last "session live: launched (pid N" line; -1 none. */
+static pid_t
+live_pid(const char *log)
+{
+	FILE	*f;
+	char	 line[512], *p;
+	long	 n;
+	pid_t	 pid = -1;
+
+	if ((f = fopen(log, "r")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if ((p = strstr(line, "session live: launched (pid ")) != NULL &&
+		    (n = strtol(p + 28, NULL, 10)) > 1)
+			pid = (pid_t)n;
+	(void)fclose(f);
+	return (pid);
+}
+
+/*
+ * A session that is down starts again on the next spawn into it, the
+ * boot's way: a none session running the real scrotwmd,
+ * its daemon killed (the test's own child's child), is gone; the
+ * spawn's key starts it again and the program lands, with no alert --
+ * and no reboot is needed.
+ */
+static void
+relaunch_legs(void)
+{
+	char	conf[PATH_MAX + 16], log[PATH_MAX + 16];
+	char	text[4 * PATH_MAX], d[PATH_MAX], t[PATH_MAX];
+	pid_t	pid;
+
+	/* A session's daemon is an absolute path (no PATH search). */
+	if (realpath(smd, d) == NULL || realpath(tc, t) == NULL)
+		skip("no scrotwmd beside the build's swm-wl (make scrotwmd)");
+	(void)snprintf(conf, sizeof(conf), "%s/l.conf", work);
+	(void)snprintf(log, sizeof(log), "%s/l.log", work);
+	(void)snprintf(text, sizeof(text),
+	    "modkey\t\t\t= Mod1\n"
+	    "session_default\t\t= live\n"
+	    "session_isolation[live]\t= none\n"
+	    "session_daemon[live]\t= %s\n"
+	    "program[term]\t\t= %s -t relaunched -d 30000\n"
+	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+	    "wayland_output_width\t= 1280\n"
+	    "wayland_output_height\t= 800\n", d, t);
+	if (write_file(conf, text) != 0)
+		skip("cannot write the config");
+	start(conf, log, 0);
+	check(display(log) == 0 && seen(log, "session live: launched", 0),
+	    "the compositor starts, and session live with it");
+	pid = live_pid(log);
+	check(pid > 1 && kill(pid, SIGKILL) == 0 &&
+	    seen(log, "session live: .*session gone", 0),
+	    "its daemon killed, session live is gone");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Return", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "session live is down; starting it again", 0) &&
+	    seen(log, "session live: launched", 1) &&
+	    seen(log, "session live: surface [0-9]+ created", 0) &&
+	    lines(log, "alert #03010002") == 0,
+	    "the next spawn into it starts it again, and its program maps; "
+	    "no alert");
+
+	/*
+	 * A reload that changes its isolation: down again, the session is
+	 * not the one the boot launched, and the spawn fails closed.
+	 */
+	(void)snprintf(text, sizeof(text),
+	    "modkey\t\t\t= Mod1\n"
+	    "session_default\t\t= live\n"
+	    "session_isolation[live]\t= container\n"
+	    "session_uid[live]\t= 500001\n"
+	    "session_daemon[live]\t= %s\n"
+	    "program[term]\t\t= %s -t relaunched -d 30000\n"
+	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+	    "wayland_output_width\t= 1280\n"
+	    "wayland_output_height\t= 800\n", d, t);
+	pid = live_pid(log);
+	check(write_file(conf, text) == 0 && kill(wm, SIGHUP) == 0 &&
+	    seen(log, "reloading config", 0) && pid > 1 &&
+	    kill(pid, SIGKILL) == 0 &&
+	    seen(log, "session live: .*session gone", 1),
+	    "reloaded as a container, its daemon killed, it is gone again");
+	check(run((const char *[]){ "wtype", "-M", "alt", "-M", "shift", "-k",
+	    "Return", "-m", "shift", "-m", "alt", NULL }) == 0 &&
+	    seen(log, "session live is down, and not as the boot launched", 0) &&
+	    seen(log, "alert #03010002", 0) &&
+	    lines(log, "session live is down; starting it again") == 1,
+	    "a session a reload changed does not start again; the spawn is "
+	    "refused");
+	stop();
+}
+
 static const char	root_conf[] =
     "modkey\t\t\t= Mod1\n"
     "session_default\t\t= host\n"
@@ -1011,12 +1110,14 @@ panel_legs(void)
 	check(alt("F2") == 0 && seen(log, "panel 2: open", 0) &&
 	    green("p2") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Return",
-	    NULL }) == 0 &&
+	    "-k", "Delete", "-k", "y", NULL }) == 0 &&
 	    seen(log, "panel 2: a client's keyboard cannot end a session",
-	    0) && lines(log, "ending session") == 0 &&
+	    0) && lines(log, "asking to end") == 0 &&
+	    lines(log, "ending session") == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 2: closed", 0),
-	    "MOD+F2 draws top; a client's Enter ends nothing; Esc closes");
+	    "MOD+F2 draws top; a client's Enter, Delete and y end nothing, "
+	    "nor ask; Esc closes");
 	check(alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
 	    green("p6") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
@@ -1169,6 +1270,7 @@ main(int argc, char *argv[])
 	ppm = argv[2];
 	beside(tc, sizeof(tc), "wl_test_client");
 	beside(lc, sizeof(lc), "wl_lock_client");
+	beside(smd, sizeof(smd), "../bin/scrotwmd/scrotwmd");
 	printf("=== guru band%s ===\n", root ? " (root, the monitor)" :
 	    rpanels ? " (the dom0 build's panels, root, the monitor)" :
 	    panels ? " (the dom0 build's panels)" : "");
@@ -1196,8 +1298,10 @@ main(int argc, char *argv[])
 		root_panel_legs();
 	else if (panels)
 		panel_legs();
-	else
+	else {
 		user_legs();
+		relaunch_legs();
+	}
 	printf("--- %d/%d passed, %d failed ---\n", tests - failures, tests,
 	    failures);
 	return (failures != 0 || tests == 0);

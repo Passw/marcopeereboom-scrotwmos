@@ -3832,6 +3832,32 @@ action_spawn_custom(const char *name)
 		 * not fall through to the host.
 		 */
 		bs = bus_session_for_name(cs->name);
+		/*
+		 * A session that is down -- ended from F2, or its daemon
+		 * gone -- starts again here, the way the boot starts it
+		 * (session_bus_launch, which waits for its handshake), and
+		 * the spawn goes to it.  Only a defined session with a
+		 * daemon that the boot launched, and only as the boot
+		 * launched it: a reload that changed its isolation or
+		 * its uid (past the boot's session_uid checks) gets no
+		 * start; it and a stub or a daemonless one fail closed
+		 * below.
+		 */
+		if (bs == NULL && cs->defined && cs->daemon_path != NULL &&
+		    cs->daemon_path[0] != '\0') {
+			if (!cs->booted || cs->isolation != cs->boot_isolation ||
+			    cs->uid != cs->boot_uid)
+				warnx("spawn_custom: session %s is down, and not "
+				    "as the boot launched it (a reload changed "
+				    "its isolation or uid); not starting it",
+				    cs->name);
+			else {
+				warnx("spawn_custom: session %s is down; "
+				    "starting it again", cs->name);
+				if (session_bus_launch(cs) == 0)
+					bs = bus_session_for_name(cs->name);
+			}
+		}
 		if (bs == NULL && (cs->daemon_path != NULL ||
 		    cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
 			warnx("spawn_custom: session %s has no daemon; "

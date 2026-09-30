@@ -2599,6 +2599,10 @@ session_bus_launch_configured(void)
 			 * other session up; killing the whole compositor
 			 * takes the good sessions down with the bad one.
 			 */
+			/* What a later start again must match. */
+			ss->booted = 1;
+			ss->boot_isolation = ss->isolation;
+			ss->boot_uid = ss->uid;
 			if (session_bus_launch(ss) != 0) {
 				warnx("session %s: launch failed — skipping; "
 				    "its workspace will refuse spawns",
