@@ -38,8 +38,8 @@
  *     a release key none, and still parses (test_appliance_release: this
  *     file again, without the TEST flag, run to the slot configs and no
  *     further);
- *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at most
- *     an eighth of the disk, none under 256 MiB), none, or sized, as
+ *   - the layout: swap auto (RAM and a tenth, rounded up to a GiB, at
+ *     least one, whatever the disk), none, or sized, as
  *     partition 2 with swmdata after it; a disk with just room taken, one
  *     MiB less and a swap under 256 MiB refused; the ESP at its floor, and
  *     past it (within bounds) for a large image;
@@ -3759,18 +3759,16 @@ main(int argc, char **argv)
 		} lay[] = {
 			/* RAM and a tenth, rounded up to a GiB. */
 			{ 64 * GIB, 4 * GIB, "auto", 5120 },
-			/* At most an eighth of the disk. */
-			{ 64 * GIB, 16 * GIB, "auto", 8192 },
+			/* No share of the disk caps it: 232 GiB, 32 GiB. */
+			{ 64 * GIB, 16 * GIB, "auto", 18432 },
+			{ 232 * GIB, 32 * GIB, "auto", 36864 },
 			/* RAM unknown: a GiB. */
 			{ 64 * GIB, 0, "auto", 1024 },
-			/* An eighth under 256 MiB: none. */
-			{ 1792 * MIB, 4 * GIB, "auto", 0 },
 			{ 64 * GIB, 4 * GIB, "none", 0 },
 			{ 64 * GIB, 4 * GIB, "2G", 2048 },
 			{ 64 * GIB, 4 * GIB, "300M", 300 },
-			/* The floor, asked for; an eighth that is the floor. */
+			/* The floor, asked for. */
 			{ 64 * GIB, 4 * GIB, "256M", 256 },
-			{ 2 * GIB, 4 * GIB, "auto", 256 },
 			/* Exactly room for swmdata. */
 			{ ROOM, 4 * GIB, "none", 0 },
 		};
@@ -3813,6 +3811,8 @@ main(int argc, char **argv)
 			{ 1 * GIB, "none", "no room for swmdata" },
 			{ ROOM - MIB, "none", "no room for swmdata" },
 			{ 64 * GIB, "63G", "no room for swmdata" },
+			/* auto on a disk too small for it: asks a size. */
+			{ 4 * GIB, "auto", "answer a smaller swap" },
 		};
 
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -3822,7 +3822,10 @@ main(int argc, char **argv)
 			b.answer = "sw.conf";
 			b.disk_bytes = bad[i].disk;
 			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
-			    strstr(buf, bad[i].want) == NULL) {
+			    strstr(buf, bad[i].want) == NULL ||
+			    /* No swap: nothing smaller to answer. */
+			    (strcmp(bad[i].swap, "none") == 0 &&
+			    strstr(buf, "smaller swap") != NULL)) {
 				printf("\n    leg %zu: %s", i, buf);
 				ok = 0;
 			}
@@ -4650,7 +4653,9 @@ main(int argc, char **argv)
 		at("sys/sdz/removable", p, sizeof(p));
 		puts_to(p, "0\n", 0644);
 		at("sys", sys, sizeof(sys));
-		answer_at("s.conf", "us", "/dev/sdz", "UTC", REPO, NULL);
+		/* A swap of its own: auto is this machine's RAM, any size. */
+		answer_at("s.conf", "us", "/dev/sdz", "UTC", REPO,
+		    "swap = 1G\n");
 		at("s.conf", ans, sizeof(ans));
 		at("pw", pwf, sizeof(pwf));
 
@@ -5047,8 +5052,11 @@ main(int argc, char **argv)
 		release_at("relbad", 1);
 		ok = loop_disk("d0.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
-			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
-			answer_at("ide.conf", "de", dev, "UTC", REPO, NULL);
+			/* A swap of its own: auto is this machine's RAM. */
+			answer_at("i.conf", "us", dev, "UTC", REPO,
+			    "swap = 512M\n");
+			answer_at("ide.conf", "de", dev, "UTC", REPO,
+			    "swap = 512M\n");
 			ok = install("i.conf", "pwbad", "rel", "fill",
 			    "l0", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
@@ -5084,7 +5092,8 @@ main(int argc, char **argv)
 		TEST("failed fill: exit 1, disk written; no keys.wrap or stub");
 		ok = loop_disk("d1.img", 512, dev, sizeof(dev)) == 0;
 		if (ok) {
-			answer_at("i.conf", "us", dev, "UTC", REPO, NULL);
+			answer_at("i.conf", "us", dev, "UTC", REPO,
+			    "swap = 512M\n");
 			(void)snprintf(q, sizeof(q), "%sp1", dev);
 			at("esp1", mnt, sizeof(mnt));
 			(void)mkdir(mnt, 0700);

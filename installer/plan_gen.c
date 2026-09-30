@@ -721,8 +721,9 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		free(s);
 		/*
 		 * The wizard's dom0 has worlds: its swap is asked, auto by
-		 * default (the RAM and a tenth, up to an eighth of the disk;
-		 * on a small disk it comes out none); none asks no fill.
+		 * default (the RAM and a tenth: room for a dump of all of
+		 * RAM; a disk too small for it asks a size); none asks no
+		 * fill.
 		 */
 		fill = 0;
 		if (dom0) {

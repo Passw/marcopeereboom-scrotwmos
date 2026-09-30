@@ -121,8 +121,8 @@ char	*appliance_keymap(const char *dir);
 /*
  * Build a's provision input from ans (a dom0 with worlds) and a->media for
  * t: the disk laid out (a->layout) -- the ESP (appliance_esp_mib), swap
- * (ans->swap; auto: RAM and a tenth, rounded up to a GiB, at most an
- * eighth of the disk, none under INSTALL_SWAP_MIN_MIB), swmdata the
+ * (ans->swap; auto: RAM and a tenth, rounded up to a GiB, at least
+ * one), swmdata the
  * rest, each partition named; each image thin, filled by t->fill.
  * Refused: an answer keyboard other than the media's keymap, a timezone
  * other than UTC, a repo that is not https or a local path, a disk with no

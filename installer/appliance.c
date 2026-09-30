@@ -393,9 +393,9 @@ label_new(void)
 
 /*
  * The disk's layout, a->layout: the ESP (sized for the slots), swap as the
- * answer says (auto: RAM and a tenth, rounded up to a GiB, at most an
- * eighth of the disk, none under INSTALL_SWAP_MIN_MIB; a size, which the
- * answer's rule holds to that floor), filled or not as the answer says,
+ * answer says (auto: RAM and a tenth, rounded up to a GiB, at least one,
+ * room for a dump of all of RAM; a size, which the answer's rule holds to
+ * INSTALL_SWAP_MIN_MIB), filled or not as the answer says,
  * swmdata the rest, which must hold APPLIANCE_SWMDATA_MIN_BYTES; and the
  * partitions' names.  0, or -1.
  */
@@ -415,10 +415,6 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 		swap = (swap + gib - 1) / gib * gib;
 		if (swap < gib)
 			swap = gib;
-		if (swap > t->disk_bytes / 8)
-			swap = t->disk_bytes / 8 / mib * mib;
-		if (swap < INSTALL_SWAP_MIN_MIB * mib)
-			swap = 0;
 	} else
 		swap = strtoull(ans->swap, &end, 10) * (*end == 'G' ? gib : mib);
 	a->layout.swap_mib = (unsigned long)(swap / mib);
@@ -427,8 +423,9 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 	used = 2 * mib + a->layout.esp_mib * mib + swap;
 	if (t->disk_bytes < used + APPLIANCE_SWMDATA_MIN_BYTES) {
 		warnx("disk %s: %llu MiB leave no room for swmdata beside the "
-		    "ESP (%lu MiB) and swap (%lu MiB)", t->disk,
-		    t->disk_bytes / mib, a->layout.esp_mib, a->layout.swap_mib);
+		    "ESP (%lu MiB) and swap (%lu MiB)%s", t->disk,
+		    t->disk_bytes / mib, a->layout.esp_mib, a->layout.swap_mib,
+		    swap != 0 ? ": answer a smaller swap" : "");
 		return (-1);
 	}
 	a->layout.esp = part_name(t->disk, 1);

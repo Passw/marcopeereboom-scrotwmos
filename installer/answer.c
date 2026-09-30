@@ -176,7 +176,8 @@ v_yesno(const char *s)
 }
 
 /*
- * swap (a dom0 with worlds): "auto" (RAM at install, and a tenth, capped),
+ * swap (a dom0 with worlds): "auto" (RAM at install and a tenth, rounded
+ * up to a GiB, at least one),
  * "none", or a size: digits and M or G, 1 to 6 digits, at least
  * INSTALL_SWAP_MIN_MIB.
  */
