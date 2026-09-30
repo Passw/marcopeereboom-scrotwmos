@@ -32,6 +32,9 @@
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
  *
+ *   swmtool fill share <gid> <mnt>
+ *	The share: its top root's, gid's, 2770 (session_share_open).
+ *
  * Only what a world needs, nothing more.
  */
 
@@ -76,7 +79,8 @@ fill_usage(void)
 {
 	fprintf(stderr, "usage: swmtool fill root <repo> <agent> <session> "
 	    "<sets> <apps> <home|nohome> <mnt>\n"
-	    "       swmtool fill home <uid> <mnt>\n");
+	    "       swmtool fill home <uid> <mnt>\n"
+	    "       swmtool fill share <gid> <mnt>\n");
 }
 
 /* <mnt>/<rel> into buf; 0, or -1 when it does not fit. */
@@ -594,13 +598,14 @@ copy_tree(const char *from, const char *to, uid_t uid)
 	return (rc);
 }
 
-/* A world home. */
+/* A world home, or (share) the share's top. */
 static int
-fill_home(int argc, char **argv)
+fill_home(int argc, char **argv, int share)
 {
 	const char	*mnt;
 	char		*end;
 	unsigned long	 uid;
+	int		 bad;
 
 	if (argc != 3) {
 		fill_usage();
@@ -611,13 +616,18 @@ fill_home(int argc, char **argv)
 	mnt = argv[2];
 	if (errno != 0 || *end != '\0' || argv[1][0] == '\0' ||
 	    uid < SESSION_UID_FLOOR || uid >= UINT32_MAX || mnt[0] != '/') {
-		warnx("fill home: a session uid (from %u) and a mount by "
-		    "absolute path", SESSION_UID_FLOOR);
+		warnx("fill %s: a session id (from %u) and a mount by "
+		    "absolute path", argv[0], SESSION_UID_FLOOR);
 		return (2);
 	}
-	if (copy_tree("/etc/skel", mnt, (uid_t)uid) != 0 ||
-	    chown(mnt, (uid_t)uid, (uid_t)uid) != 0 || chmod(mnt, 0700) != 0) {
-		warn("fill home %s", mnt);
+	if (share)
+		bad = chown(mnt, 0, (gid_t)uid) != 0 || chmod(mnt, 02770) != 0;
+	else
+		bad = copy_tree("/etc/skel", mnt, (uid_t)uid) != 0 ||
+		    chown(mnt, (uid_t)uid, (uid_t)uid) != 0 ||
+		    chmod(mnt, 0700) != 0;
+	if (bad) {
+		warn("fill %s %s", argv[0], mnt);
 		return (1);
 	}
 	return (0);
@@ -628,8 +638,10 @@ cmd_fill(int argc, char **argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "root") == 0)
 		return (fill_root(argc - 1, argv + 1));
-	if (argc >= 2 && strcmp(argv[1], "home") == 0)
-		return (fill_home(argc - 1, argv + 1));
+	if (argc >= 2 && (strcmp(argv[1], "home") == 0 ||
+	    strcmp(argv[1], "share") == 0))
+		return (fill_home(argc - 1, argv + 1,
+		    strcmp(argv[1], "share") == 0));
 	fill_usage();
 	return (2);
 }

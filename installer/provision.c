@@ -26,8 +26,9 @@
  * sealed disk key and, with a home, home key -- then formats swmdata under
  * the disk key and mounts it, makes each image in its store under a key it
  * holds (a root keyed keys_data_key(master, label), the label the monitor
- * keys it by; a home under its home key) and fills it by its command,
- * gives every image one access and modify time (store_stamp),
+ * keys it by; a home under its home key; a share under a random key,
+ * sealed in the store under each sharing world's master) and fills it by
+ * its command, gives every image one access and modify time (store_stamp),
  * closes swmdata, and last writes keys.wrap, each slot wrapping its world's
  * master under its (username, password).  So the credential the operator
  * types at boot and every volume key the dom0 uses descend from keys made
@@ -108,8 +109,9 @@ _Static_assert(KEYS_DATA_KEY_LEN * 8 == 512, "LUKS2 key size is the data key");
 #define PROVISION_ESP_FILES_MAX	\
 	(2 * KEYS_MAX_SLOTS + 2 * PROV_WORLDS_MAX)
 
-_Static_assert(KEYS_HOME_KEY_LEN == KEYS_DATA_KEY_LEN,
-    "a home key is a LUKS2 volume key, like a data key");
+_Static_assert(KEYS_HOME_KEY_LEN == KEYS_DATA_KEY_LEN &&
+    KEYS_SHARE_KEY_LEN == KEYS_DATA_KEY_LEN,
+    "a home or share key is a LUKS2 volume key, like a data key");
 _Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
     "an image label is a keys_data_key id");
 
@@ -129,12 +131,18 @@ struct prov_keys {
 	uint8_t			master[PROV_WORLDS_MAX][KEYS_MASTER_LEN];
 	uint8_t			home[PROV_WORLDS_MAX][KEYS_HOME_KEY_LEN];
 	uint8_t			vkey[KEYS_DATA_KEY_LEN];
+	/* The share's key, then its label: its blob's plaintext. */
+	uint8_t			share[KEYS_SHARE_BLOB_LEN];
 	uint8_t			slot_raw[PROVISION_SLOTPASS_LEN];
 	char			slot_hex[PROVISION_SLOTPASS_LEN * 2 + 1];
 	uint8_t			wrapbuf[KEYS_WRAP_WIRE_LEN];
 	char			blob[PROVISION_ESP_FILES_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nblob;
+	/* The share's blobs, in the store. */
+	char			sblob[PROV_WORLDS_MAX]
+				    [KEYS_BLOB_NAME_LEN + 1];
+	size_t			nsblob;
 	int			espfd;
 	int			swmfd;
 	int			storefd;
@@ -541,24 +549,31 @@ provision_stamp_tree(int dirfd, const struct timespec ts[2])
 }
 
 /*
- * Every image in the store, and the store, given the install's one time,
- * access and modify: each was made and filled in turn, and their times
- * would say which is whose to any world that opens swmdata (the ESP
- * gets the same time from the installer).  Their
- * change and birth times cannot be set; they fall within the install.  0,
- * or -1.
+ * Every image and share blob in the store, and the store, given the
+ * install's one time, access and modify: each was made and filled in
+ * turn, and their times would say which is whose to any world that opens
+ * swmdata (the ESP gets the same time from the
+ * installer).  Their change and birth times cannot be set; they fall
+ * within the install.  0, or -1.
  */
 static int
-store_stamp(int storefd, const struct prov_install *in)
+store_stamp(const struct prov_keys *k, const struct prov_install *in)
 {
 	struct timespec	ts[2];
 	size_t		i;
+	int		storefd = k->storefd;
 
 	ts[0] = ts[1] = in->stamp;
 	for (i = 0; i < in->nimage; i++)
 		if (utimensat(storefd, in->images[i].label, ts,
 		    AT_SYMLINK_NOFOLLOW) != 0) {
 			warn("stamp image %zu", i);
+			return (-1);
+		}
+	for (i = 0; i < k->nsblob; i++)
+		if (utimensat(storefd, k->sblob[i], ts,
+		    AT_SYMLINK_NOFOLLOW) != 0) {
+			warn("stamp share blob %zu", i);
 			return (-1);
 		}
 	/*
@@ -1070,6 +1085,11 @@ image_ok(const struct prov_install *in, size_t i)
 		warnx("provision: image %zu: its world has no home", i);
 		return (0);
 	}
+	if (im->share && (im->home || !in->worlds[im->world].share)) {
+		warnx("provision: image %zu: a share of a world that shares",
+		    i);
+		return (0);
+	}
 	if (!session_image_label_valid(im->label) ||
 	    strchr(im->label, '/') != NULL) {
 		warnx("provision: image %zu: its label is 1-%d bytes, no '/', "
@@ -1112,7 +1132,7 @@ static int
 install_ok(const struct prov_install *in, uint8_t *pt)
 {
 	const char	*user[KEYS_MAX_SLOTS];
-	size_t		 nslot = 0, w, i, j;
+	size_t		 nslot = 0, w, i, j, n;
 
 	if (in->release_pk == NULL || in->esp == NULL ||
 	    in->worlds == NULL || in->nworld == 0 ||
@@ -1162,6 +1182,15 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 	for (i = 0; i < in->nimage; i++)
 		if (!image_ok(in, i))
 			return (0);
+	/* Two sharing worlds or more and one share image, or neither. */
+	for (w = 0, i = 0; w < in->nworld; w++)
+		i += in->worlds[w].share != 0;
+	for (j = 0, n = 0; j < in->nimage; j++)
+		n += in->images[j].share != 0;
+	if (!((i == 0 && n == 0) || (i >= 2 && n == 1))) {
+		warnx("provision: a share is one image of two worlds or more");
+		return (0);
+	}
 	return (1);
 }
 
@@ -1215,8 +1244,48 @@ seal_blob(struct prov_keys *k, const uint8_t master[KEYS_MASTER_LEN],
 }
 
 /*
+ * One share blob per world in the store, each sealed under its master
+ * (the monitor, which holds the master and mounts swmdata, opens it): a
+ * sharing world's the share's key, made here, and label, k->share; every
+ * other's "none", zeros of one length.  The store shows one blob of one
+ * size per world, whatever shares; a decoy never holds the key.  0, or -1.
+ */
+static int
+share_blobs(struct prov_keys *k, const struct prov_install *in)
+{
+	static const uint8_t	 none[KEYS_SHARE_BLOB_LEN];
+	uint8_t			*env;
+	size_t			 w, i, envlen;
+	int			 rc;
+
+	for (i = 0; i < in->nimage; i++)
+		if (in->images[i].share) {
+			if (keys_random(k->share, KEYS_SHARE_KEY_LEN) != 0) {
+				warnx("keys_random (share key)");
+				return (-1);
+			}
+			memcpy(k->share + KEYS_SHARE_KEY_LEN,
+			    in->images[i].label, strlen(in->images[i].label));
+		}
+	for (w = 0; w < in->nworld; w++) {
+		if ((env = provision_seal(k->master[w], KEYS_BLOB_SHARE, NULL,
+		    in->worlds[w].share ? k->share : none, KEYS_SHARE_BLOB_LEN,
+		    k->sblob[k->nsblob], &envlen)) == NULL)
+			return (-1);
+		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
+		    envlen);
+		free(env);
+		if (rc != 0)
+			return (-1);
+		k->nsblob++;
+	}
+	return (0);
+}
+
+/*
  * One image, idx: made under the store, formatted under its key -- a
- * root's derived from its label, a home's the world's home key -- and,
+ * root's derived from its label, a home's the world's home key, a share's
+ * the one share_blobs made and sealed -- and,
  * with a fill, mounted and filled, then closed.  cryptsetup takes it by a
  * path bound to the open store, /proc/<pid>/fd/<storefd>/<label>: whatever
  * becomes of the store's name, it reaches the directory this call made
@@ -1245,7 +1314,9 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 	(void)snprintf(name, sizeof(name), "swmimg-%ld-%zu", (long)getpid(),
 	    idx);
 	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/%s", name);
-	if (im->home)
+	if (im->share)
+		memcpy(k->vkey, k->share, sizeof(k->vkey));
+	else if (im->home)
 		memcpy(k->vkey, k->home[im->world], sizeof(k->vkey));
 	else if (keys_data_key(k->master[im->world], im->label,
 	    k->vkey) != 0) {
@@ -1260,6 +1331,8 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 	rc = image_close(k, 0);
 out:
 	explicit_bzero(k->vkey, sizeof(k->vkey));
+	if (im->share)
+		explicit_bzero(k->share, sizeof(k->share));	/* last use */
 	free(path);
 	if (rc == 0)
 		return (0);
@@ -1481,6 +1554,10 @@ provision(const struct prov_install *in)
 		warn("fsync %s", in->esp);
 		goto out;
 	}
+	/* With swmdata, every world's share blob first, under its master. */
+	if (k->swmfd >= 0 && (swmdata_make(k) != 0 ||
+	    share_blobs(k, in) != 0))
+		goto out;
 	worlds_done(k, in, 0);
 
 	/*
@@ -1489,14 +1566,12 @@ provision(const struct prov_install *in)
 	 * keys.wrap.  With no swmdata the disk key's last use was its blobs.
 	 */
 	if (k->swmfd >= 0) {
-		if (swmdata_make(k) != 0)
-			goto out;
 		for (i = 0; i < in->nimage; i++) {
 			if (make_image(k, in, i) != 0)
 				goto out;
 			worlds_done(k, in, i + 1);
 		}
-		if (store_stamp(k->storefd, in) != 0 ||
+		if (store_stamp(k, in) != 0 ||
 		    swmdata_close(k, 0) != 0)
 			goto out;
 		if (fsync(k->swmfd) != 0) {

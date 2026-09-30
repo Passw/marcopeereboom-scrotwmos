@@ -42,6 +42,12 @@
 /* The session uid every world's session runs as (session_uid). */
 #define APPLIANCE_SESSION_UID	500001
 /*
+ * The share's group (share_gid): above the session uid floor, no session's
+ * uid and no dom0 group.  The share's top is root's, this group's, 2770;
+ * each sharing world's session joins it.
+ */
+#define APPLIANCE_SHARE_GID	510000
+/*
  * The least room swmdata must have: its LUKS2 header and the smallest
  * image.  Every image is thin, as large as swmdata itself, growing only as
  * it is written, so nothing more is reserved.

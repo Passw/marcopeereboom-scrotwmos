@@ -38,13 +38,14 @@
  * for the stub or not signed by release_pk (the key the stub trusts), a
  * config keys_config_build refuses, more than PROVISION_IMAGES_MAX images
  * or images with no swmdata, an image of no world or a home its world
- * lacks, an image label the monitor would not key by
- * (session_image_label_valid) or with a '/', two images with one label, an
- * image size under PROVISION_IMAGE_MIN_BYTES or not whole
- * PROVISION_SECTOR_BYTES sectors, a fill with no command or more than
- * PROVISION_FILL_ARGS_MAX words, an ESP that is a link or already holds a
- * keys.wrap, a swmdata that is not a block device or
- * regular file by an absolute path (or is a link).
+ * lacks, a share of a world that does not share, a share image that is
+ * not the one of two sharing worlds or more, an image label the monitor
+ * would not key by (session_image_label_valid) or with a '/', two images
+ * with one label, an image size under PROVISION_IMAGE_MIN_BYTES or not
+ * whole PROVISION_SECTOR_BYTES sectors, a fill with no command or more
+ * than PROVISION_FILL_ARGS_MAX words, an ESP that is a link or already
+ * holds a keys.wrap, a swmdata that is not a block device or regular file
+ * by an absolute path (or is a link).
  *
  * Then, in this ONE process, make the swmdata disk key (D1), a master per
  * world and a home key per world that has a home, in locked memory; write
@@ -57,10 +58,13 @@
  * there and LUKS2-format it the way the daemonless dom0 opens it
  * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
  * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
- * label) for a root, the world's home key for a home; mount it, run its
- * fill on it, and close it; give every image one access and modify time;
- * close swmdata; and last write keys.wrap, each
- * slot wrapping its world's master under its (user, pass).  An ESP with a
+ * label) for a root, the world's home key for a home, a random key for
+ * the share, sealed with its label under each sharing world's master as
+ * a KEYS_BLOB_SHARE blob in the store (every other world's blob there
+ * says "none", one size); mount it, run its fill on it, and close it;
+ * give every image one access and modify time; close swmdata; and last
+ * write keys.wrap, each slot wrapping its world's master under its
+ * (user, pass).  An ESP with a
  * keys.wrap is a whole install: any failure removes every blob the call
  * wrote and closes what it opened, detached and deferred, so no mount or
  * mapping outlives its last holder; swmdata stays formatted, its images
@@ -84,8 +88,8 @@
 /* A world's slots: A, or A and B. */
 #define PROV_SLOTS_MAX			2
 #define PROV_WORLDS_MAX			KEYS_MAX_SLOTS
-/* An install's images: a root per slot and a home per world. */
-#define PROVISION_IMAGES_MAX		(KEYS_MAX_SLOTS + PROV_WORLDS_MAX)
+/* An install's images: a root per slot, a home per world, a share. */
+#define PROVISION_IMAGES_MAX		(KEYS_MAX_SLOTS + PROV_WORLDS_MAX + 1)
 /* The name the stub reads keys.wrap by. */
 #define PROVISION_WRAP_NAME		"keys.wrap"
 /* The encryption sector: dmcrypt.c maps with sector_size:4096. */
@@ -111,11 +115,13 @@ struct prov_world {
 	struct prov_slot	 slot[PROV_SLOTS_MAX];
 	size_t			 nslot;
 	int			 home;		/* the world has a home */
+	int			 share;		/* the world shares space */
 };
 struct prov_image {
 	size_t			 world;		/* its world, by index */
 	const char		*label;		/* its name in the store */
 	int			 home;		/* the world's home */
+	int			 share;		/* the sharing worlds' share */
 	uint64_t		 bytes;		/* 0: the default */
 	/*
 	 * Run as root on the mounted image, its mount path added as the

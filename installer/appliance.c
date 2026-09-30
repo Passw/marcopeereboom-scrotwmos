@@ -21,8 +21,10 @@
  * carry, with a world config of its own (dom0.conf, fstab, hostname) and
  * a root of its own, named anew at random (label_new); a container
  * world has a home, named the same way, its slots share, a VM world's home is
- * inside its image.  The configs are the ones the stick proved, less its
- * test probes.  Nothing here touches a disk.
+ * inside its image.  The A/B worlds the answer names share one more image,
+ * the share, mounted by the dom0 at SESSION_SHARE_ROOT.  The configs are
+ * the ones the stick proved, less its test probes.  Nothing here touches
+ * a disk.
  */
 
 #include "installer/appliance.h"
@@ -294,6 +296,10 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n",
 		    w->name);
 	}
+	if (ans->share != NULL && answer_has_set(ans->share, w->name))
+		fprintf(f, "share_dir\t\t= " SESSION_SHARE_ROOT "\n"
+		    "share_gid\t\t= %d\n"
+		    "session_share[%s]\t= 1\n", APPLIANCE_SHARE_GID, w->name);
 	if (fclose(f) != 0) {
 		warn("fclose");
 		free(buf);
@@ -441,8 +447,8 @@ appliance_compute(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a)
 {
 	const char	*fill = t->fill;
-	char		 uidstr[16];
-	size_t		 w, i, n;
+	char		 uidstr[16], gidstr[16];
+	size_t		 w, i, n, sw = 0;
 
 	a->diskfd = -1;
 	if (strcmp(ans->keyboard, a->media.keymap) != 0) {
@@ -477,6 +483,9 @@ appliance_compute(const struct install_answer *ans,
 		}
 		container = strcmp(aw->isolation, "container") == 0;
 		pw->home = container;
+		if ((pw->share = ans->share != NULL &&
+		    answer_has_set(ans->share, aw->name)) && sw == 0)
+			sw = w + 1;
 		if (container && (home = label_new()) == NULL)
 			return (-1);
 		for (i = 0; *u != '\0'; i++) {
@@ -535,6 +544,15 @@ appliance_compute(const struct install_answer *ans,
 		if (container && add_image(a, w, home, 1,
 		    argv_of(4, fill, "fill", "home", uidstr)) != 0)
 			return (-1);
+	}
+	/* The share, of the first world that shares: root's, the group's. */
+	if (sw != 0) {
+		(void)snprintf(gidstr, sizeof(gidstr), "%d",
+		    APPLIANCE_SHARE_GID);
+		if (add_image(a, sw - 1, label_new(), 0,
+		    argv_of(4, fill, "fill", "share", gidstr)) != 0)
+			return (-1);
+		a->image[a->in.nimage - 1].share = 1;
 	}
 	if (layout_of(ans, t, a) != 0)
 		return (-1);

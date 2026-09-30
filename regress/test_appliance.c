@@ -220,6 +220,9 @@ static int	tests_run, tests_passed, tests_skipped;
 			    APPLIANCE_SWMDATA_MIN_BYTES)
 /* What an answer adds when the leg says nothing. */
 #define EXTRA_DEFAULT	"allow_hotplug = yes\n"
+/* A second A/B world, work, given first: work and ab share. */
+#define SHARE_EXTRA	EXTRA_DEFAULT "share = ab,work\nworld[work] = ab\n" \
+			"world_users[work] = ann,annb\n"
 #define REPO		"https://repo-fastly.voidlinux.org/current"
 /* mapper_ns's own exit: its namespace could not be set up. */
 #define MAPPER_NS_UNSET	125
@@ -2859,6 +2862,174 @@ killed_left(pid_t pid, const char *esp, prov_mnt *pts, int npts)
 	return (ok);
 }
 
+/*
+ * The share blobs in store (names of KEYS_BLOB_NAME_LEN): how many, all
+ * regular files of one size; -1 if not.
+ */
+static int
+store_blobs(const char *store)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	char		 p[700];
+	off_t		 size = -1;
+	DIR		*d;
+	int		 n = 0;
+
+	if ((d = opendir(store)) == NULL)
+		return (-1);
+	while (n >= 0 && (de = readdir(d)) != NULL) {
+		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN)
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, de->d_name);
+		if (lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+		    (size != -1 && sb.st_size != size))
+			n = -1;
+		else {
+			size = sb.st_size;
+			n++;
+		}
+	}
+	(void)closedir(d);
+	return (n);
+}
+
+/*
+ * As root: the share (SHARE_EXTRA, work and ab) laid down on a loop disk
+ * with no swap.  Each slot's config carries the share keys only in a
+ * sharing world; the store holds one share blob a world, one size, each
+ * opening under its master: work's and ab's to one key and label,
+ * rescue's and the decoy's to none; ab's not under rescue's; the blobs
+ * keep the images' one modify time (reading them moves their access
+ * time); the share image opens with the key, its top root's, the share
+ * group's, 2770.  Nothing is left mapped.
+ */
+static void
+share_legs(void)
+{
+	static const char *const	u[6] = { "ann", "annb", "marco",
+	    "marcob", "rescue", "decoy" };
+	static const char *const	pwd[6] = { "apple123", "grape123",
+	    "banana12", "cherry12", "rescue12", "decoy123" };
+	static const char		sh[] = "share_dir\t\t= /share\n"
+	    "share_gid\t\t= 510000\n";
+	uint8_t				m[6][KEYS_MASTER_LEN];
+	uint8_t				disk[KEYS_DISK_KEY_LEN];
+	static const uint8_t		none[KEYS_SHARE_BLOB_LEN];
+	uint8_t				pt[6][KEYS_SHARE_BLOB_LEN];
+	uint8_t				*blob, *opened;
+	struct keys_config		cfg;
+	struct dmcrypt			dcs, dci;
+	struct stat			sb, si;
+	char				dev[64], p[600], esp[600], smnt[256];
+	char				mnt2[256], name[KEYS_BLOB_NAME_LEN + 1];
+	char				pw[512], buf[8192], conf[4096];
+	ssize_t				n[6];
+	size_t				i, len, olen, pl = 0;
+	int				ok, sok = 0;
+
+	TEST("a share: its keys in its worlds' configs, sealed in the store");
+	for (i = 0; i < 6; i++)
+		pl += (size_t)snprintf(pw + pl, sizeof(pw) - pl, "%s %s\n",
+		    u[i], pwd[i]);
+	at("pwsh", p, sizeof(p));
+	put(p, pw, pl, 0600);
+	ok = loop_disk("dsh.img", 512, dev, sizeof(dev)) == 0;
+	if (!ok) {
+		FAILM("no loop disk");
+		return;
+	}
+	answer_at("sh.conf", "us", dev, "UTC", REPO,
+	    SHARE_EXTRA "swap = none\n");
+	ok = install("sh.conf", "pwsh", "rel", "fill", "lsh", 0) == 0;
+	at("espsh", esp, sizeof(esp));
+	(void)mkdir(esp, 0700);
+	(void)snprintf(p, sizeof(p), "%sp1", dev);
+	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	for (i = 0; ok && i < 6; i++) {
+		ok = unwrap(esp, u[i], pwd[i], m[i]) == 0 &&
+		    (len = (size_t)open_blob(esp, m[i], KEYS_BLOB_CONFIG, u[i],
+		    (uint8_t *)buf, sizeof(buf) - 1)) > 0 &&
+		    keys_config_parse((uint8_t *)buf, len, &cfg) == 0 &&
+		    cfg.len[KEYS_CONFIG_CONF] < sizeof(conf);
+		if (!ok)
+			break;
+		memcpy(conf, cfg.f[KEYS_CONFIG_CONF],
+		    cfg.len[KEYS_CONFIG_CONF]);
+		conf[cfg.len[KEYS_CONFIG_CONF]] = '\0';
+		ok = (strstr(conf, sh) != NULL) == (i < 4) &&
+		    (strstr(conf, "session_share[") != NULL) == (i < 4);
+	}
+	ok = ok && open_blob(esp, m[0], KEYS_BLOB_DISK, NULL, disk,
+	    sizeof(disk)) == KEYS_DISK_KEY_LEN;
+	(void)umount(esp);
+	/* swmdata is partition 2: no swap. */
+	(void)snprintf(p, sizeof(p), "%sp2", dev);
+	ok = ok && dom0_mount(p, disk, "swmsh", &dcs, smnt, sizeof(smnt)) ==
+	    0;
+	if (ok) {
+		(void)snprintf(p, sizeof(p), "%s/images", smnt);
+		for (i = 0; i < 6; i++)
+			n[i] = open_blob(p, m[i], KEYS_BLOB_SHARE, NULL, pt[i],
+			    sizeof(pt[i]));
+		/*
+		 * Every world's blob opens, one length: work's and ab's (A/B
+		 * slots, one master each) to one key and label, rescue's and
+		 * the decoy's to none; the store holds one blob a world.
+		 */
+		for (i = 0, ok = 1; i < 6; i++)
+			ok = ok && n[i] == KEYS_SHARE_BLOB_LEN;
+		ok = ok && memcmp(pt[0], pt[2], sizeof(pt[0])) == 0 &&
+		    memcmp(pt[0], pt[1], sizeof(pt[0])) == 0 &&
+		    memcmp(pt[2], pt[3], sizeof(pt[0])) == 0 &&
+		    memcmp(pt[0], none, KEYS_SHARE_KEY_LEN) != 0 &&
+		    strnlen((char *)pt[0] + KEYS_SHARE_KEY_LEN,
+		    SESSION_IMAGE_LABEL_MAX) == 2 * APPLIANCE_LABEL_BYTES &&
+		    memcmp(pt[4], none, sizeof(none)) == 0 &&
+		    memcmp(pt[5], none, sizeof(none)) == 0 &&
+		    store_blobs(p) == 4;
+		/* ab's blob, read by rescue's master: it does not open. */
+		ok = ok && keys_blob_name(m[2], KEYS_BLOB_SHARE, NULL, name) ==
+		    0 && snprintf(p, sizeof(p), "%s/images/%s", smnt,
+		    name) > 0 && (blob = slurp(p, &len)) != NULL;
+		if (ok) {
+			ok = keys_blob_open(m[4], name, blob, len, &opened,
+			    &olen) != 0 && stat(p, &sb) == 0;
+			free(blob);
+		}
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/images/%.*s", smnt,
+			    2 * APPLIANCE_LABEL_BYTES,
+			    (char *)pt[0] + KEYS_SHARE_KEY_LEN);
+			ok = stat(p, &si) == 0 &&
+			    sb.st_mtim.tv_sec == si.st_mtim.tv_sec &&
+			    sb.st_mtim.tv_nsec == si.st_mtim.tv_nsec;
+		}
+		sok = ok && dom0_mount(p, pt[0], "sharesh", &dci, mnt2,
+		    sizeof(mnt2)) == 0;
+		ok = sok && stat(mnt2, &sb) == 0 && sb.st_uid == 0 &&
+		    sb.st_gid == APPLIANCE_SHARE_GID &&
+		    (sb.st_mode & 07777) == 02770;
+		if (sok)
+			dom0_umount(mnt2, &dci);
+		dom0_umount(smnt, &dcs);
+	}
+	loop_free(dev);
+	explicit_bzero(m, sizeof(m));
+	explicit_bzero(pt, sizeof(pt));
+	explicit_bzero(disk, sizeof(disk));
+	if (ok && no_mappers())
+		PASS();
+	else {
+		at("lsh", p, sizeof(p));
+		if ((blob = slurp(p, &len)) != NULL) {
+			printf("\n%s", (char *)blob);
+			free(blob);
+		}
+		FAILM("the share, its blobs or its configs are wrong");
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3366,6 +3537,60 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a binding is wrong");
+
+	/*
+	 * A share of two A/B worlds (work, given first, is world 0): one
+	 * image more, the last, of the first sharer, filled root's and the
+	 * group's; share keys in the sharers' slot configs (they parse), in
+	 * no other, and in none with no share.
+	 */
+	TEST("a share: its image; share keys in its worlds' configs only");
+	{
+		static const char	 sh[] = "share_dir\t\t= /share\n"
+		    "share_gid\t\t= 510000\n";
+		struct built		 s;
+		const struct prov_image	*im;
+		char			 cmd[1400], want[64];
+
+		memset(&s, 0, sizeof(s));
+		s.answer = "s.conf";
+		s.release = "rel";
+		s.disk = FAKE_DISK;
+		s.disk_bytes = 64 * GIB;
+		s.ram_bytes = 4 * GIB;
+		answer_at("s.conf", "us", FAKE_DISK, "UTC", REPO, SHARE_EXTRA);
+		ok = caught(build, &s, buf, sizeof(buf)) == 0 &&
+		    s.app.in.nimage == 10 && s.app.nslot == 6;
+		im = &s.app.image[9];
+		ok = ok && im->share && im->world == 0 && !im->home &&
+		    label_is_new(im->label) && strcmp(im->fill[2], "share") ==
+		    0 && strcmp(im->fill[3], "510000") == 0 &&
+		    im->fill[4] == NULL;
+		for (i = 0; ok && i < 9; i++)
+			ok = !s.app.image[i].share;
+		for (i = 0; ok && i < 4; i++)
+			ok = s.app.world[i].share == (i < 2);
+		for (i = 0; ok && i < s.app.nslot; i++) {
+			(void)snprintf(want, sizeof(want),
+			    "session_share[%s]\t= 1\n", i < 2 ? "work" : "ab");
+			ok = i < 4 ? strstr(s.app.conf[i], sh) != NULL &&
+			    strstr(s.app.conf[i], want) != NULL :
+			    strstr(s.app.conf[i], "share") == NULL;
+		}
+		for (i = 0; ok && i < b.app.nslot; i++)
+			ok = strstr(b.app.conf[i], "share") == NULL;
+		at("conf.share", p, sizeof(p));
+		if (ok)
+			puts_to(p, s.app.conf[0], 0600);
+		(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' '%s' 2>&1",
+		    bindir, p);
+		ok = ok && system(cmd) == 0;
+		unbuild(&s);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
 
 #ifndef APPLIANCE_RELEASE_PK_IS_TEST
 	/*
@@ -5103,9 +5328,9 @@ main(int argc, char **argv)
 		 * The fill stand-in: a root gets its world's name, sets, own
 		 * packages and home word as a mark (no mirror here) and the
 		 * directories the packages script makes first, as it makes
-		 * them; a home the real fill; fill-bad's root fails.  Each
-		 * says a word on its stdout and one on its stderr, as a
-		 * fill's xbps does.
+		 * them; a home and the share the real fill; fill-bad's root
+		 * fails.  Each says a word on its stdout and one on its
+		 * stderr, as a fill's xbps does.
 		 */
 		at("fill", fill, sizeof(fill));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
@@ -5114,7 +5339,7 @@ main(int argc, char **argv)
 		    "root) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
 		    "    echo \"$5 $6 $7 $8\" > \"$9/mark\" &&\n"
 		    "    chmod 0755 \"$9\" ;;\n"
-		    "home) exec '%s' fill home \"$3\" \"$4\" ;;\n"
+		    "home|share) exec '%s' fill \"$2\" \"$3\" \"$4\" ;;\n"
 		    "*) exit 2 ;;\n"
 		    "esac\n", swmtool);
 		puts_to(fill, buf, 0755);
@@ -5425,7 +5650,10 @@ main(int argc, char **argv)
 			(void)snprintf(store, sizeof(store), "%s/images", smnt);
 			if ((d = opendir(store)) != NULL) {
 				while (ok && (de = readdir(d)) != NULL) {
-					if (de->d_name[0] == '.')
+					/* The share blobs: below. */
+					if (de->d_name[0] == '.' ||
+					    strlen(de->d_name) ==
+					    KEYS_BLOB_NAME_LEN)
 						continue;
 					n++;
 					(void)snprintf(img, sizeof(img),
@@ -5476,6 +5704,16 @@ main(int argc, char **argv)
 				(void)closedir(d);
 			}
 			ok = ok && n == 6 && named;
+			/* No share: a blob a world all the same, each none. */
+			ok = ok && store_blobs(store) == 3;
+			for (k = 0; ok && k < 3; k++) {
+				memset(buf, 1, KEYS_SHARE_BLOB_LEN);
+				ok = open_blob(store, master[k],
+				    KEYS_BLOB_SHARE, NULL, (uint8_t *)buf,
+				    sizeof(buf)) == KEYS_SHARE_BLOB_LEN;
+				for (j = 0; ok && j < KEYS_SHARE_BLOB_LEN; j++)
+					ok = buf[j] == 0;
+			}
 			for (k = 0; ok && k < 4; k++) {
 				(void)snprintf(img, sizeof(img), "%s/%s", store,
 				    roots[k]);
@@ -5773,6 +6011,8 @@ main(int argc, char **argv)
 		explicit_bzero(hkey, sizeof(hkey));
 		explicit_bzero(rkey, sizeof(rkey));
 
+		share_legs();
+
 		/*
 		 * The old install's partition 1 -- its keys.wrap and sealed
 		 * disk key -- is shredded where the new layout does not
@@ -5953,7 +6193,7 @@ main(int argc, char **argv)
 			static const char *const	logs[] = { "l0", "l1",
 			    "l2", "l3", "l3h", "l4", "l4n", "l5", "t5", "l6",
 			    "l7", "l8", "l9", "l10", "lu", "lu0", "lu1", "lu2",
-			    "lu3" };
+			    "lu3", "lsh" };
 
 			for (k = 0; k < (int)(sizeof(logs) /
 			    sizeof(logs[0])); k++)

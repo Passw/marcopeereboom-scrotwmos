@@ -170,6 +170,12 @@ session_name_valid(const char *name)
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
+ * Where the monitor mounts the world's share, an image in the store under
+ * the key its share blob there seals (KEYS_BLOB_SHARE), at boot: a sharing
+ * world's share_dir.
+ */
+#define SESSION_SHARE_ROOT	"/share"
+/*
  * Inside a world's root image: the agent (bus mode's daemon, which the
  * installer's fill puts there), and the resolver file a container binds
  * read-only from the dom0's (the dom0's DHCP client writes it).  A rescue

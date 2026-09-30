@@ -1222,7 +1222,7 @@ main(void)
 	in.swmdata = swm;
 	in.nimage = PROVISION_IMAGES_MAX + 1;
 	REFUSE("more than PROVISION_IMAGES_MAX images is refused",
-	    "at most 16 images");
+	    "at most 17 images");
 	in.nimage = 1;
 	in.swmdata = NULL;
 	im[0].label = "ab.a";
@@ -1271,6 +1271,19 @@ main(void)
 	REFUSE("a home for a world with none is refused",
 	    "image 0: its world has no home");
 	im[0].home = 0;
+	im[0].share = 1;
+	REFUSE("a share of a world that does not share is refused",
+	    "image 0: a share of a world that shares");
+	w[0].share = w[1].share = 1;
+	im[0].share = 0;
+	REFUSE("two sharing worlds with no share image are refused",
+	    "a share is one image of two worlds or more");
+	w[0].share = 0;
+	im[0].share = 1;
+	REFUSE("a share of one world is refused",
+	    "a share is one image of two worlds or more");
+	w[1].share = 0;
+	im[0].share = 0;
 	{
 		static const char *const badl[] = { "", ".", "..", "../x",
 		    "a/../b", "a b", "a\nb" };
@@ -2048,8 +2061,9 @@ main(void)
 	else
 		FAILM("an image's time is not the install's");
 
-	TEST("the store holds the five images, each 0600, none labelled");
-	ok = count_all(store) == 5 && all_mode(store, 0600);
+	/* And a share blob a world (none here), the same shape. */
+	TEST("the store: five images, a blob a world, each 0600, no label");
+	ok = count_all(store) == 5 + NWORLD && all_mode(store, 0600);
 	for (i = 0; ok && i < 5; i++) {
 		(void)snprintf(p, sizeof(p), "%s/%s", store, im[i].label);
 		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
@@ -2222,7 +2236,7 @@ main(void)
 	swm_mounted = 0;
 
 	/* ---- a swmdata with no images: formatted, its store empty ---- */
-	TEST("a swmdata with no images: formatted, its store made and empty");
+	TEST("a swmdata with no images: its store holds a blob a world only");
 	(void)snprintf(q, sizeof(q), "%s/swm-empty.img", dir);
 	stick(w);
 	in = install_of(esp, w, NWORLD);
@@ -2241,7 +2255,8 @@ main(void)
 		(void)snprintf(store, sizeof(store), "%s/%s", smnt,
 		    SESSION_IMAGE_STORE);
 		ok = lstat(store, &sb) == 0 && S_ISDIR(sb.st_mode) &&
-		    (sb.st_mode & 07777) == 0755 && count_all(store) == 0;
+		    (sb.st_mode & 07777) == 0755 &&
+		    count_all(store) == NWORLD;
 		dom0_umount(smnt, &dcs);
 	}
 	if (ok && nothing_left())
