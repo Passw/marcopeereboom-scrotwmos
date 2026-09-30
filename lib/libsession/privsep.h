@@ -209,5 +209,8 @@ int	privsep_screen_verify(const char *pass);
 /* The F3 panel's lines, LOG_TAIL (helper.h); 0 or -1. */
 struct helper_log_tail;
 int	privsep_log_tail(struct helper_log_tail *);
+/* The F5 panel's network, NET_STATUS (helper.h); 0 or -1. */
+struct helper_net_status;
+int	privsep_net_status(struct helper_net_status *);
 
 #endif /* _SESSION_PRIVSEP_H_ */

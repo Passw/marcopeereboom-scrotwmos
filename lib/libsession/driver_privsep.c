@@ -507,6 +507,55 @@ privsep_log_tail(struct helper_log_tail *t)
 	return (0);
 }
 
+/*
+ * The F5 panel's network: NET_STATUS, into *s.  0, or -1 with *s zeroed
+ * (no monitor, a broken reply, a state out of range).  The names are made
+ * NUL-terminated and ndns capped here whatever came.
+ */
+int
+privsep_net_status(struct helper_net_status *s)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	int			fd;
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_NET_STATUS;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
+		warnx("driver-privsep: failed to send net-status request");
+		return (-1);
+	}
+	if (recv_resp(privsep_monitor_fd, &resp, &fd) != 0) {
+		warnx("driver-privsep: failed to receive net-status response");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
+	    resp.errlen != 0 ||
+	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
+	    s->uplink < HELPER_NET_UPLINK_NONE ||
+	    s->uplink > HELPER_NET_UPLINK_NOT ||
+	    s->trunk < HELPER_NET_TRUNK_OFF ||
+	    s->trunk > HELPER_NET_TRUNK_STOP ||
+	    s->dom0 < HELPER_NET_DOM0_HOST ||
+	    s->dom0 > HELPER_NET_DOM0_BOUND) {
+		warnx("driver-privsep: bad net-status response");
+		memset(s, 0, sizeof(*s));
+		return (-1);
+	}
+	s->uplink_name[HELPER_NET_NAME - 1] = '\0';
+	s->dom0_if[HELPER_NET_NAME - 1] = '\0';
+	if (s->ndns > HELPER_NET_DNS)
+		s->ndns = HELPER_NET_DNS;
+	return (0);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

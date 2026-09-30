@@ -48,7 +48,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		14	/* v14: LOG_TAIL, the F3 panel's lines;
+#define HELPER_VERSION		15	/* v15: NET_STATUS, the F5 panel's;
+					 * v14: LOG_TAIL, the F3 panel's lines;
 					 * v13: - the reserved notify: the
 					 * one async path is mon_sync.h */
 /*
@@ -63,6 +64,7 @@
 #define HELPER_OP_DESTROY	2
 #define HELPER_OP_SCREEN_VERIFY	3
 #define HELPER_OP_LOG_TAIL	4	/* the kernel log's last user lines */
+#define HELPER_OP_NET_STATUS	5	/* the network, as the monitor holds it */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -178,6 +180,57 @@ struct helper_log_tail {
 };
 _Static_assert(sizeof(struct helper_log_tail) ==
     8 + HELPER_LOG_LINES * HELPER_LOG_LINE, "helper_log_tail is packed");
+
+/*
+ * NET_STATUS (the dom0's F5 panel): no
+ * request body; the reply is a helper_resp (status 0, no fd, no error)
+ * then this, zeroed and filled from what the monitor holds.  The net VM's
+ * own lease is the net VM's: no record brings it to the dom0, so it is
+ * not here.  Every state is non-zero; the compositor refuses any other
+ * value and makes each name NUL-terminated.  Addresses are network byte
+ * order, as the lease's (net_dhcp.h).
+ */
+#define HELPER_NET_UPLINK_NONE	1	/* none named in the config */
+#define HELPER_NET_UPLINK_HELD	2	/* held for the net VM, in its netns */
+#define HELPER_NET_UPLINK_NOT	3	/* named, not held: refused or gone */
+
+#define HELPER_NET_TRUNK_OFF	1	/* cannot run: net_dns, net_ntp, the end,
+					 * no channel (monitor_trunk_can_run) */
+#define HELPER_NET_TRUNK_NO_VMM	2	/* no swm-vmm the trunk may run */
+#define HELPER_NET_TRUNK_IDLE	3	/* none runs: no switch port is live */
+#define HELPER_NET_TRUNK_WAIT	4	/* none runs: its start waits */
+#define HELPER_NET_TRUNK_START	5	/* runs, no READY yet */
+#define HELPER_NET_TRUNK_READY	6	/* runs, READY taken */
+#define HELPER_NET_TRUNK_STOP	7	/* killed, not yet reaped */
+
+#define HELPER_NET_DOM0_HOST	1	/* not PID 1: the host's network */
+#define HELPER_NET_DOM0_NONE	2	/* PID 1, no dom0_net = dhcp */
+#define HELPER_NET_DOM0_WAIT	3	/* dhcp, no lease yet */
+#define HELPER_NET_DOM0_BOUND	4	/* dhcp, a lease applied */
+
+#define HELPER_NET_NAME		16	/* IFNAMSIZ */
+#define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
+struct helper_net_status {
+	uint32_t	uplink;		/* HELPER_NET_UPLINK_* */
+	uint32_t	trunk;		/* HELPER_NET_TRUNK_* */
+	uint32_t	dom0;		/* HELPER_NET_DOM0_* */
+	uint32_t	fails;		/* the trunk's ends in a row */
+	uint64_t	gen;		/* the trunk's generation */
+	uint64_t	up_s;		/* the running trunk's age; 0: none */
+	char		uplink_name[HELPER_NET_NAME];
+	char		dom0_if[HELPER_NET_NAME];	/* DOM0_WAIT, _BOUND */
+	uint32_t	addr;		/* DOM0_BOUND: the lease's */
+	uint32_t	mask;
+	uint32_t	router;		/* 0: no default route */
+	uint32_t	ndns;		/* <= HELPER_NET_DNS */
+	uint32_t	dns[HELPER_NET_DNS];
+	uint32_t	on_switch;	/* sessions on a switch port */
+	uint32_t	on_tap;		/* on the dom0's tap */
+	uint32_t	without;	/* on neither */
+};
+_Static_assert(sizeof(struct helper_net_status) ==
+    32 + 2 * HELPER_NET_NAME + 16 + 4 * HELPER_NET_DNS + 12,
+    "helper_net_status is packed");
 
 /*
  * Serialize a session_config into a helper_req header + string table.

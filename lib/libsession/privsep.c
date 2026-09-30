@@ -1019,6 +1019,86 @@ handle_log_tail(int ctl_fd)
 	return (0);
 }
 
+_Static_assert(HELPER_NET_NAME == IFNAMSIZ, "an interface's name");
+_Static_assert(HELPER_NET_DNS == NET_DHCP_DNS_MAX, "a lease's name servers");
+
+/*
+ * NET_STATUS: the network as the monitor holds it -- the uplink, the net
+ * VM's trunk, the dom0's own lease, and how many sessions sit where --
+ * for the F5 panel.  No body; the reply is a status and the record.
+ */
+static int
+handle_net_status(int ctl_fd)
+{
+	struct helper_net_status	 out;
+	struct helper_resp		 resp;
+	uint64_t			 now;
+	int				 i, live = 0;
+
+	memset(&out, 0, sizeof(out));
+	now = (uint64_t)monitor_now_ms();
+	if (privsep_uplink[0] == '\0')
+		out.uplink = HELPER_NET_UPLINK_NONE;
+	else {
+		out.uplink = monitor_uplink != -1 ? HELPER_NET_UPLINK_HELD :
+		    HELPER_NET_UPLINK_NOT;
+		(void)strlcpy(out.uplink_name, privsep_uplink,
+		    sizeof(out.uplink_name));
+	}
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		if (!msessions[i].active)
+			continue;
+		if (msessions[i].port >= 0) {
+			out.on_switch++;
+			live++;
+		} else if (msessions[i].nat)
+			out.on_tap++;
+		else
+			out.without++;
+	}
+	out.gen = monitor_trunk.gen;
+	out.fails = monitor_trunk.fails;
+	if (monitor_trunk.pid != -1) {
+		out.trunk = monitor_trunk.killed ? HELPER_NET_TRUNK_STOP :
+		    monitor_trunk.ready ? HELPER_NET_TRUNK_READY :
+		    HELPER_NET_TRUNK_START;
+		out.up_s = now > monitor_trunk.start_ms ?
+		    (now - monitor_trunk.start_ms) / 1000 : 0;
+	} else if (!monitor_trunk_can_run())
+		out.trunk = monitor_trunk_vmm[0] == '\0' ?
+		    HELPER_NET_TRUNK_NO_VMM : HELPER_NET_TRUNK_OFF;
+	else
+		out.trunk = net_trunk_due_ms(&monitor_trunk, live, now) ==
+		    NET_TRUNK_NOT_DUE ? HELPER_NET_TRUNK_IDLE :
+		    HELPER_NET_TRUNK_WAIT;
+	if (getpid() != 1)
+		out.dom0 = HELPER_NET_DOM0_HOST;
+	else if (!monitor_dhcp_on)
+		out.dom0 = HELPER_NET_DOM0_NONE;
+	else {
+		out.dom0 = monitor_dhcp.bound ? HELPER_NET_DOM0_BOUND :
+		    HELPER_NET_DOM0_WAIT;
+		(void)strlcpy(out.dom0_if, monitor_dhcp.ifname,
+		    sizeof(out.dom0_if));
+		if (monitor_dhcp.bound) {
+			out.addr = monitor_dhcp.lease.addr;
+			out.mask = monitor_dhcp.lease.mask;
+			out.router = monitor_dhcp.lease.router;
+			out.ndns = monitor_dhcp.lease.ndns < HELPER_NET_DNS ?
+			    monitor_dhcp.lease.ndns : HELPER_NET_DNS;
+			memcpy(out.dns, monitor_dhcp.lease.dns,
+			    out.ndns * sizeof(out.dns[0]));
+		}
+	}
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1) != 0 ||
+	    writen(ctl_fd, &out, sizeof(out)) != 0)
+		return (-1);	/* the stream is dead */
+	return (0);
+}
+
 void
 privsep_power_off(void)
 {
@@ -3425,6 +3505,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_LOG_TAIL:
 				if (handle_log_tail(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_NET_STATUS:
+				if (handle_net_status(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SCREEN_VERIFY:

@@ -23,10 +23,10 @@
  * a panel a real keyboard opened only a real Esc closes, so no program can
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F9 and F10 open, above the lock, and the lock keeps its seat.
- * Built: F1 help, F2 top, F3 log, F4 alerts, F6 disks, F7 devices, F8
- * machine, F9 about, F10 power; F5 is not yet, F11 and F12 reserved.
- * Its words are ours but the world's, the sessions' and the disks' names,
- * the cpu's model and the log's lines, which are escaped.
+ * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
+ * devices, F8 machine, F9 about, F10 power; F11 and F12 reserved.
+ * Its words are ours but the world's, the sessions', the disks' and the
+ * links' names, the cpu's model and the log's lines, which are escaped.
  */
 
 #include "wl.h"
@@ -37,7 +37,11 @@
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
+#include <sys/socket.h>
 #include <sys/utsname.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -591,6 +595,148 @@ f3_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  %s", f3.line[idx - 1]);
 }
 
+/*
+ * F5 network: the uplink, the net VM, the dom0's own address and where
+ * the sessions sit, as the monitor holds them (NET_STATUS).  The net VM's
+ * lease is the net VM's and not here.  Wi-Fi waits on the net VM owning
+ * the card.  Sampled on open and once a second while open.
+ */
+static struct helper_net_status	 f5;
+static bool			 f5_ok;
+
+static void
+f5_sample(void)
+{
+	f5_ok = privsep_net_status(&f5) == 0;
+}
+
+/* An IPv4 address, network byte order, into a (INET_ADDRSTRLEN). */
+static const char *
+f5_ip(char *a, size_t len, uint32_t ip)
+{
+	struct in_addr	in;
+
+	in.s_addr = ip;
+	if (inet_ntop(AF_INET, &in, a, (socklen_t)len) == NULL)
+		(void)snprintf(a, len, "?");
+	return (a);
+}
+
+/* Line idx of F5 into raw. */
+static void
+f5_line(char *raw, size_t len, int idx)
+{
+	char		a[INET_ADDRSTRLEN], b[INET_ADDRSTRLEN];
+	char		c[INET_ADDRSTRLEN];
+	uint64_t	up;
+	int		bits;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Network                        "
+		    "Esc closes");
+		return;
+	}
+	if (!f5_ok) {
+		if (idx == 1)
+			(void)snprintf(raw, len, "  no network to show: no "
+			    "monitor to ask");
+		return;
+	}
+	switch (idx) {
+	case 1:
+		if (f5.uplink == HELPER_NET_UPLINK_NONE)
+			(void)snprintf(raw, len, "  uplink    none named");
+		else
+			(void)snprintf(raw, len, "  uplink    %s, %s",
+			    f5.uplink_name, f5.uplink == HELPER_NET_UPLINK_HELD ?
+			    "held for the net VM" : "not held (F3 says why)");
+		break;
+	case 2:
+		up = f5.up_s;
+		switch (f5.trunk) {
+		case HELPER_NET_TRUNK_OFF:
+			(void)snprintf(raw, len, "  net VM    off for this run "
+			    "(F3 says why)");
+			break;
+		case HELPER_NET_TRUNK_NO_VMM:
+			(void)snprintf(raw, len, "  net VM    none: no swm-vmm "
+			    "it may run");
+			break;
+		case HELPER_NET_TRUNK_IDLE:
+			(void)snprintf(raw, len, "  net VM    not running: no "
+			    "session on the switch");
+			break;
+		case HELPER_NET_TRUNK_WAIT:
+			(void)snprintf(raw, len, "  net VM    not running: its "
+			    "start waits, %u ended in a row", f5.fails);
+			break;
+		case HELPER_NET_TRUNK_START:
+			(void)snprintf(raw, len, "  net VM    starting, "
+			    "generation %" PRIu64, f5.gen);
+			break;
+		case HELPER_NET_TRUNK_READY:
+			(void)snprintf(raw, len, "  net VM    ready, generation "
+			    "%" PRIu64 ", up %" PRIu64 "d %02" PRIu64 ":%02"
+			    PRIu64, f5.gen, up / 86400, up % 86400 / 3600,
+			    up % 3600 / 60);
+			break;
+		default:
+			(void)snprintf(raw, len, "  net VM    stopping");
+			break;
+		}
+		break;
+	case 3:
+		switch (f5.dom0) {
+		case HELPER_NET_DOM0_HOST:
+			(void)snprintf(raw, len, "  dom0      a dev run: the "
+			    "host's network");
+			break;
+		case HELPER_NET_DOM0_NONE:
+			(void)snprintf(raw, len, "  dom0      no address of its "
+			    "own");
+			break;
+		case HELPER_NET_DOM0_WAIT:
+			(void)snprintf(raw, len, "  dom0      %s, asking DHCP "
+			    "for an address", f5.dom0_if);
+			break;
+		default:
+			bits = __builtin_popcount(ntohl(f5.mask));
+			if (f5.router != 0)
+				(void)snprintf(raw, len, "  dom0      %s, %s/%d "
+				    "via %s", f5.dom0_if,
+				    f5_ip(a, sizeof(a), f5.addr), bits,
+				    f5_ip(b, sizeof(b), f5.router));
+			else
+				(void)snprintf(raw, len, "  dom0      %s, %s/%d, "
+				    "no route", f5.dom0_if,
+				    f5_ip(a, sizeof(a), f5.addr), bits);
+			break;
+		}
+		break;
+	case 4:
+		if (f5.dom0 != HELPER_NET_DOM0_BOUND || f5.ndns == 0)
+			break;
+		(void)snprintf(raw, len, "  dns       %s%s%s%s%s",
+		    f5_ip(a, sizeof(a), f5.dns[0]),
+		    f5.ndns > 1 ? " " : "",
+		    f5.ndns > 1 ? f5_ip(b, sizeof(b), f5.dns[1]) : "",
+		    f5.ndns > 2 ? " " : "",
+		    f5.ndns > 2 ? f5_ip(c, sizeof(c), f5.dns[2]) : "");
+		break;
+	case 5:
+		(void)snprintf(raw, len, "  sessions  %u on the switch, %u on "
+		    "the dom0's tap, %u without", f5.on_switch, f5.on_tap,
+		    f5.without);
+		break;
+	case 6:
+		(void)snprintf(raw, len, "  Wi-Fi     not yet: the net VM "
+		    "must own the card first");
+		break;
+	default:
+		break;
+	}
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
@@ -599,10 +745,10 @@ panel_words(char *raw, size_t len, int n, int idx)
 		"Panels",
 		"MOD+F1  this help           MOD+F2  top: the sessions",
 		"MOD+F3  log                 MOD+F4  alerts",
-		"MOD+F6  disks               MOD+F7  devices",
-		"MOD+F8  machine             MOD+F9  about",
-		"MOD+F10 power off",
-		"MOD+F5  not yet (the net VM)",
+		"MOD+F5  network             MOD+F6  disks",
+		"MOD+F7  devices             MOD+F8  machine",
+		"MOD+F9  about               MOD+F10 power off",
+		"",
 		"Esc closes"
 	};
 	static const char	*power[PANEL_LINES] = {
@@ -629,6 +775,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 4:
 		f4_line(raw, len, idx);
+		break;
+	case 5:
+		f5_line(raw, len, idx);
 		break;
 	case 6:
 		f6_line(raw, len, idx);
@@ -798,7 +947,7 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
-/* F2 and F3 are sampled and drawn again once a second, only while open. */
+/* F2, F3 and F5 are sampled and drawn again once a second, only open. */
 static int
 f2_tick(void *data)
 {
@@ -807,6 +956,8 @@ f2_tick(void *data)
 		f2_sample();
 	else if (panel_open == 3)
 		f3_sample();
+	else if (panel_open == 5)
+		f5_sample();
 	else
 		return (0);
 	panel_draw();
@@ -917,8 +1068,8 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n < 1 || n > 10 || n == 5) {
-		warnx("panel %d: %s", n, n > 10 ? "reserved" : "not yet");
+	if (n < 1 || n > 10) {
+		warnx("panel %d: reserved", n);
 		return;
 	}
 	took = panel_open == PANEL_NONE && !session_locked();
@@ -941,6 +1092,9 @@ panel_toggle(int n, bool real)
 	case 3:
 		f3_sample();
 		break;
+	case 5:
+		f5_sample();
+		break;
 	default:
 		break;
 	}
@@ -952,7 +1106,7 @@ panel_toggle(int n, bool real)
 		return;
 	}
 	warnx("panel %d: open", n);
-	f2_arm(n == 2 || n == 3);
+	f2_arm(n == 2 || n == 3 || n == 5);
 	if (took)
 		seat_take("under a panel");
 }

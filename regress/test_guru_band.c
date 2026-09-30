@@ -48,7 +48,11 @@
  *
  * With -p, the dom0 build's panels (panel_legs), run as a user.
  *
- * usage: test_guru_band swm-wl ppm_region [-r | -p dom0-swm-wl]
+ * With -P, the same build as root under its real monitor (root_panel_legs):
+ * F3 and F5 drawn from what the monitor answers.
+ *
+ * usage: test_guru_band swm-wl ppm_region [-r | -p dom0-swm-wl |
+ *     -P dom0-swm-wl]
  */
 
 #define _GNU_SOURCE
@@ -618,9 +622,10 @@ namespace(void)
 	return (srv);
 }
 
-/* Start as root on fstab; 0 when the compositor serves. */
+/* Start as root on fstab and text; 0 when the compositor serves. */
 static int
-root_start(const char *fstab, const char *name, char *log, size_t len)
+root_start(const char *fstab, const char *text, const char *name, char *log,
+    size_t len)
 {
 	char	conf[PATH_MAX + 16];
 
@@ -628,10 +633,41 @@ root_start(const char *fstab, const char *name, char *log, size_t len)
 	(void)snprintf(conf, sizeof(conf), "%s/r.conf", work);
 	(void)snprintf(log, len, "%s/%s.log", work, name);
 	if (write_file("/etc/scrotwmos/dom0.fstab", fstab) != 0 ||
-	    write_file(conf, root_conf) != 0)
+	    write_file(conf, text) != 0)
 		return (-1);
 	start(conf, log, 1);
 	return (display(log));
+}
+
+/*
+ * As root from sudo (-r, -P): root's work, which the user may pass
+ * through and not read; the user's is the runtime dir alone, for its
+ * socket; then the test's mounts.  namespace()'s 1 or 0.
+ */
+static int
+root_setup(void)
+{
+	const char	*uid = getenv("SUDO_UID");
+	char		*end = NULL;
+	unsigned long	 u = 0;
+	int		 srv;
+
+	if (geteuid() != 0)
+		skip("-r and -P need root");
+	errno = 0;
+	if (uid != NULL && uid[0] != '\0')
+		u = strtoul(uid, &end, 10);
+	if (u == 0 || errno != 0 || end == NULL || *end != '\0' ||
+	    u >= UINT32_MAX)
+		skip("-r and -P need sudo from a user: the compositor drops "
+		    "to it");
+	(void)snprintf(rundir, sizeof(rundir), "%s/run", work);
+	if (chmod(work, 0711) != 0 || mkdir(rundir, 0700) != 0 ||
+	    chown(rundir, (uid_t)u, (gid_t)-1) != 0)
+		skip("cannot give the runtime dir to the user");
+	if ((srv = namespace()) < 0)
+		skip("no mount namespace, tmpfs /run or overlay /etc");
+	return (srv);
 }
 
 static void
@@ -639,33 +675,12 @@ root_legs(void)
 {
 	char		 log[PATH_MAX + 16], p[PATH_MAX + 32];
 	char		 win[PATH_MAX + 16];
-	const char	*uid = getenv("SUDO_UID");
-	char		*end = NULL;
-	unsigned long	 u = 0;
 	pid_t		 cp;
 	int		 i, up = 0, srv;
 
-	if (geteuid() != 0)
-		skip("-r needs root");
-	errno = 0;
-	if (uid != NULL && uid[0] != '\0')
-		u = strtoul(uid, &end, 10);
-	if (u == 0 || errno != 0 || end == NULL || *end != '\0' ||
-	    u >= UINT32_MAX)
-		skip("-r needs sudo from a user: the compositor drops to it");
-	/*
-	 * Root's work, which the user may pass through and not read; the
-	 * user's is the runtime dir alone, for its socket.
-	 */
-	(void)snprintf(rundir, sizeof(rundir), "%s/run", work);
-	if (chmod(work, 0711) != 0 || mkdir(rundir, 0700) != 0 ||
-	    chown(rundir, (uid_t)u, (gid_t)-1) != 0)
-		skip("cannot give the runtime dir to the user");
-	if ((srv = namespace()) < 0)
-		skip("no mount namespace, tmpfs /run or overlay /etc");
-
-	check(root_start(SWM_LINE SRV_LINE OK_LINE SWM_LINE, "r", log,
-	    sizeof(log)) == 0,
+	srv = root_setup();
+	check(root_start(SWM_LINE SRV_LINE OK_LINE SWM_LINE, root_conf, "r",
+	    log, sizeof(log)) == 0,
 	    "the compositor starts as root, with the test's dom0.fstab");
 	if (lines(log, "no usable font") != 0)
 		skip("no usable font here: the band would have no words");
@@ -722,7 +737,7 @@ root_legs(void)
 	 * focused, hears a client's click and key, and a client's binding
 	 * runs (the controls of the legs under the dead end).
 	 */
-	check(root_start(SRV_LINE, "srv", log, sizeof(log)) == 0 &&
+	check(root_start(SRV_LINE, root_conf, "srv", log, sizeof(log)) == 0 &&
 	    seen(log, "alert " DISK " \\.: .* raised", 0) &&
 	    shot("HEADLESS-1", "srv", p, sizeof(p)) == 0 &&
 	    some(p, AMBER, IN) && any(p, NULL, 0, 300, 1280, 800),
@@ -743,7 +758,7 @@ root_legs(void)
 	    "alt", NULL }) == 0 && seen(log, "reloading config", 0),
 	    "and a client's binding runs");
 	reap(cp);
-	check(root_start(SWM_LINE, "swm", log, sizeof(log)) == 0 &&
+	check(root_start(SWM_LINE, root_conf, "swm", log, sizeof(log)) == 0 &&
 	    seen(log, "alert " DEADEND " \\.: .* raised", 0) &&
 	    shot("HEADLESS-1", "swm", p, sizeof(p)) == 0 &&
 	    some(p, RED, IN),
@@ -783,6 +798,44 @@ green(const char *name)
 	}
 	return (g);
 }
+
+/*
+ * Whether either output's shot shows the panels' green in rows y0..y1
+ * across the panel's middle (x 200..1000, inside its border at 1280
+ * wide): 1, 0, or -1 when a shot failed.  A line the panel drew there
+ * is green; a line it did not, black.
+ */
+static int
+rows(const char *name, int y0, int y1)
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[PATH_MAX + 32], n[64];
+	int			 i, g = 0;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p, sizeof(p)) != 0)
+			return (-1);
+		if (some(p, GREEN, 200, y0, 1000, y1))
+			g = 1;
+	}
+	return (g);
+}
+
+/*
+ * F5's rows 5 and 6 (the sessions, Wi-Fi) at 1280x800: the panel is
+ * 17 lines high and centred, a row two lines apart, so row 5 starts at
+ * 11 lines down and row 6 at 13 from its top: y 455..500 is one of them
+ * for any line height 16..24.  Drawn only from the monitor's answer; with
+ * none, F5 draws its first two rows.
+ */
+#define F5_ROWS		455, 500
+/*
+ * F3's third log row (row 3, a line apart) at the same size: 300..330
+ * holds it for a line height 20..24 (the test's font is 20), and neither
+ * row F3 draws with no monitor.
+ */
+#define F3_ROWS		300, 330
 
 /* A key with alt held, by a client's keyboard; 0 when wtype took it. */
 static int
@@ -874,17 +927,22 @@ panel_legs(void)
 	    seen(log, "panel 8: closed", 0),
 	    "MOD+F8 draws machine; Esc closes");
 	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
-	    green("p3") == 1 &&
+	    green("p3") == 1 && rows("p3rows", F3_ROWS) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 3: closed", 0),
-	    "MOD+F3 draws the log (here: no monitor to read it); Esc closes");
+	    "MOD+F3 draws the log (here: no monitor to read it, one row); "
+	    "Esc closes");
 	check(alt("F4") == 0 && seen(log, "panel 4: open", 0) &&
 	    green("p4") == 1 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 4: closed", 0),
 	    "MOD+F4 draws the alerts; Esc closes");
-	check(alt("F5") == 0 && seen(log, "panel 5: not yet", 0) &&
-	    lines(log, "panel 5: open") == 0, "MOD+F5 is not yet");
+	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
+	    green("p5") == 1 && rows("p5rows", F5_ROWS) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 5: closed", 0),
+	    "MOD+F5 draws the network (here: no monitor to ask, one row); "
+	    "Esc closes");
 
 	/* Under the lock: only F9 and F10, and the log says which. */
 	(void)snprintf(out, sizeof(out), "%s/plock.out", work);
@@ -909,6 +967,45 @@ panel_legs(void)
 	    seen(win, "^FOCUS_IN$", fi),
 	    "MOD+Ctrl+1 goes to workspace 11, and MOD+1 back");
 	reap(cw);
+	stop();
+}
+
+/*
+ * The dom0 build's panels as root (-P), from the real monitor: F3 draws
+ * the log's lines the monitor read (three the test writes to /dev/kmsg
+ * first, so the third row is there), and F5 draws the network in all its
+ * rows -- with no monitor both draw a row saying so, and nothing below.
+ */
+static void
+root_panel_legs(void)
+{
+	char	log[PATH_MAX + 16];
+	int	fd, i, ok = 1;
+
+	(void)root_setup();
+	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
+	    "the dom0 compositor starts as root, under its monitor");
+	if (lines(log, "no usable font") != 0)
+		skip("no usable font here: the panels would have no words");
+	if ((fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC)) == -1)
+		ok = 0;
+	for (i = 0; ok && i < 3; i++)
+		ok = write(fd, "test_guru_band: a line for F3\n", 30) == 30;
+	if (fd != -1)
+		(void)close(fd);
+	check(ok, "three lines written to the kernel log");
+	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
+	    rows("P3rows", F3_ROWS) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 3: closed", 0),
+	    "MOD+F3 draws the log's lines from the monitor; Esc closes");
+	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
+	    rows("P5rows", F5_ROWS) == 1 &&
+	    lines(log, "bad net-status response") == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 5: closed", 0),
+	    "MOD+F5 draws the network from the monitor, every row; Esc "
+	    "closes");
 	stop();
 }
 
@@ -949,22 +1046,26 @@ main(int argc, char *argv[])
 	static const char	*tools[] = { "grim", "wtype", "wlrctl" };
 	char			 which[64];
 	size_t			 i;
-	int			 root = 0, panels = 0;
+	int			 root = 0, panels = 0, rpanels = 0;
 
 	if (argc == 4 && strcmp(argv[3], "-r") == 0)
 		root = 1;
+	else if (argc == 5 && strcmp(argv[3], "-P") == 0)
+		rpanels = 1;
 	else if (argc == 5 && strcmp(argv[3], "-p") == 0)
 		panels = 1;
 	else if (argc != 3) {
 		fprintf(stderr, "usage: test_guru_band swm-wl ppm_region "
-		    "[-r | -p dom0-swm-wl]\n");
+		    "[-r | -p dom0-swm-wl | -P dom0-swm-wl]\n");
 		return (2);
 	}
+	panels = panels || rpanels;
 	swm = panels ? argv[4] : argv[1];
 	ppm = argv[2];
 	beside(tc, sizeof(tc), "wl_test_client");
 	beside(lc, sizeof(lc), "wl_lock_client");
 	printf("=== guru band%s ===\n", root ? " (root, the monitor)" :
+	    rpanels ? " (the dom0 build's panels, root, the monitor)" :
 	    panels ? " (the dom0 build's panels)" : "");
 	if (panels && access(swm, X_OK) != 0)
 		skip("no dom0 swm-wl (sudo sh scripts/appliance/"
@@ -986,6 +1087,8 @@ main(int argc, char *argv[])
 	(void)signal(SIGPIPE, SIG_IGN);
 	if (root)
 		root_legs();
+	else if (rpanels)
+		root_panel_legs();
 	else if (panels)
 		panel_legs();
 	else

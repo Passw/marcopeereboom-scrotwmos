@@ -1182,6 +1182,11 @@ check-root: $(SESSION_TESTS) $(B)/test_e2elib $(NET_ISO) $(NET_DHCP) $(B)/test_d
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
 	    -p $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild/bin/swm-wl/dom0/swm-wl
 	@echo ""
+	@echo "=== Running the dom0 panels as root (the musl dom0 swm-wl, its monitor) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_guru_band \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
+	    -P $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev)/muslbuild/bin/swm-wl/dom0/swm-wl
+	@echo ""
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_noexec.sh $(B)/test_session_ns

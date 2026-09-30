@@ -929,6 +929,99 @@ test_log_tail(void)
 	    "no monitor: -1 and nothing");
 	PASS("test_log_tail");
 }
+
+/*
+ * NET_STATUS against a fake monitor: the request is the bare command, and
+ * a good reply arrives whole; a hostile one's names with no NUL are cut and
+ * its ndns capped; a state of 0 or past its last is refused, all zeroed.
+ */
+static void
+test_net_status(void)
+{
+	struct helper_net_status	s, sent;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	int				sv[2], i, status, rv;
+
+	for (i = 0; i < 5; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_NET_STATUS)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			sent.uplink = HELPER_NET_UPLINK_HELD;
+			sent.trunk = HELPER_NET_TRUNK_READY;
+			sent.dom0 = HELPER_NET_DOM0_BOUND;
+			(void)snprintf(sent.uplink_name, HELPER_NET_NAME, "eth1");
+			(void)snprintf(sent.dom0_if, HELPER_NET_NAME, "eth0");
+			sent.gen = 3;
+			sent.ndns = 2;
+			sent.on_switch = 2;
+			switch (i) {
+			case 1:
+				memset(sent.uplink_name, 'x', HELPER_NET_NAME);
+				memset(sent.dom0_if, 'y', HELPER_NET_NAME);
+				sent.ndns = 99;
+				break;
+			case 2:
+				sent.uplink = 0;
+				break;
+			case 3:
+				sent.trunk = HELPER_NET_TRUNK_STOP + 1;
+				break;
+			case 4:
+				sent.dom0 = HELPER_NET_DOM0_BOUND + 1;
+				break;
+			default:
+				break;
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_net_status(&s);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the request on the wire was malformed");
+		if (i == 0) {
+			ASSERT(rv == 0, "a good reply is taken");
+			ASSERT(s.trunk == HELPER_NET_TRUNK_READY && s.gen == 3 &&
+			    s.on_switch == 2 && s.ndns == 2,
+			    "the reply arrives whole");
+			ASSERT_STR(s.uplink_name, "eth1", "the uplink's name");
+		} else if (i == 1) {
+			ASSERT(rv == 0, "a reply with long names is taken");
+			ASSERT(strlen(s.uplink_name) == HELPER_NET_NAME - 1 &&
+			    strlen(s.dom0_if) == HELPER_NET_NAME - 1,
+			    "a name with no NUL is cut, not read past");
+			ASSERT(s.ndns == HELPER_NET_DNS, "ndns capped");
+		} else
+			ASSERT(rv == -1 && s.uplink == 0 && s.trunk == 0 &&
+			    s.dom0 == 0 && s.uplink_name[0] == '\0',
+			    "a state of 0 or out of range: refused, zeroed");
+	}
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_net_status(&s) == -1 && s.trunk == 0,
+	    "no monitor: -1 and nothing");
+	PASS("test_net_status");
+}
 int
 main(void)
 {
@@ -957,6 +1050,7 @@ main(void)
 	test_screen_verify_no_monitor();
 	test_kmsg_user_text();
 	test_log_tail();
+	test_net_status();
 
 	printf("\n%d passed, %d failed\n", pass_count, fail_count);
 	return (fail_count > 0 ? 1 : 0);
