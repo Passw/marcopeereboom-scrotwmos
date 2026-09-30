@@ -29,7 +29,7 @@
 #include <ctype.h>	/* isspace */
 #include <err.h>	/* warnx */
 #include <stdlib.h>	/* free, realloc */
-#include <string.h>	/* strspn, strcspn, memcpy */
+#include <string.h>	/* strspn, strcspn, memcpy, explicit_bzero */
 
 /* The grammar's word separators: space, tab, newline. */
 #define CONFLEX_WS	" \t\n"
@@ -74,6 +74,7 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 			}
 			memcpy(line + linelen, more, morelen + 1);
 			linelen += morelen;
+			explicit_bzero(more, moresize);
 			free(more);
 			if (line[linelen - 1] == '\n')
 				line[--linelen] = '\0';
@@ -178,6 +179,7 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 		free(name);
 	}
 
+	explicit_bzero(line, linesize);
 	free(line);
 	fclose(fp);
 	return (0);
@@ -188,6 +190,7 @@ bad:
 	 * rest of the errors: the operator fixes the line the message
 	 * names and runs it again.
 	 */
+	explicit_bzero(line, linesize);
 	free(line);
 	fclose(fp);
 	return (-1);
