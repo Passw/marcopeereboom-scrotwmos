@@ -42,7 +42,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=43
+PLAN=45
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -67,6 +67,15 @@ mkdir -p "$W/rel" "$W/norel"
 echo de > "$W/rel/keymap"
 # The media's mark, as the media has it; nomedia is not there.
 echo key=test > "$W/media"
+# xbps-fetch's stand-in: -o <out> <url>, and <url> must be in fetch.ok;
+# no test fetches the network.  The mirrors it knows hold the repodata.
+_arch=$(uname -m)-repodata
+printf '%s\n' '#!/bin/sh' \
+    "[ \"\$1\" = -o ] && grep -qxF \"\$3\" '$W/fetch.ok' || exit 1" \
+    'echo repodata > "$2"' > "$W/fetch"
+chmod +x "$W/fetch"
+printf '%s\n' "https://repo-fastly.voidlinux.org/current/$_arch" \
+    "http://mirror.test/current/$_arch" > "$W/fetch.ok"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 # The release directory beside the wizard, REL, and the media's mark,
@@ -77,11 +86,12 @@ off_media() { REL="$W/norel"; MARK="$W/nomedia"; }
 on_media
 wizard() {
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" -o "$3" \
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" -F "$W/fetch" \
+		    -o "$3" \
 		    < "$1" > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" < "$1" \
-		    > "$2" 2>&1
+		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" -F "$W/fetch" \
+		    < "$1" > "$2" 2>&1
 	fi
 	_rc=$?
 }
@@ -215,6 +225,32 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
+
+# --- a repo without the packages is asked again, not found at the end ---
+# A mirror's root (its repodata is under /current), then a directory
+# with none: each said and asked again; then the mirror's /current.
+mkdir -p "$W/repo-empty" "$W/repo-dir"
+: > "$W/repo-dir/$_arch"
+printf '%s\n' byol "" "" u pw-9-long pw-9-long "" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes http://mirror.test \
+    "$W/repo-empty" http://mirror.test/current "" > "$W/mirror.in"
+wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
+[ "$_rc" = 0 ] &&
+    grep -q "'http://mirror.test' has no $_arch: not a package" \
+    "$W/mirror.out" &&
+    grep -q "'$W/repo-empty' has no $_arch" "$W/mirror.out" &&
+    grep -qx "repo           = http://mirror.test/current" "$W/mirror.plan" &&
+    grep -q "'http://mirror.test/current': plain http: anyone on the path" \
+    "$W/mirror.out" &&
+    pass "a repo without the packages is said, and the repo asked again" ||
+    { show "$W/mirror.out"; fail "a repo without the packages was taken"; }
+printf '%s\n' byol "" "" u pw-9-long pw-9-long "" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes "$W/repo-dir" "" \
+    > "$W/rdir.in"
+wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"
+[ "$_rc" = 0 ] && grep -qx "repo           = $W/repo-dir" "$W/rdir.plan" &&
+    pass "a directory with the repodata is taken as the repo" ||
+    { show "$W/rdir.out"; fail "a directory with the repodata was refused"; }
 
 # --- a password at ask_secret's cap (crypt's) is taken; one past, refused -
 _pw511=$(printf '%511s' '' | tr ' ' a)

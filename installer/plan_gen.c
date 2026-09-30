@@ -32,10 +32,13 @@
 #include "installer/install.h"
 
 #include <sys/stat.h>		/* fchmod on the plan file */
+#include <sys/utsname.h>	/* the repodata's arch */
+#include <sys/wait.h>
 
 #include <dirent.h>		/* suggest zones in a region */
 #include <limits.h>		/* PATH_MAX */
 #include <err.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -602,12 +605,60 @@ ask_worlds(FILE *f)
 }
 
 /* The advanced questions, each with its default; skipped unless asked. */
+/*
+ * Does repo hold the packages' index, <arch>[-musl]-repodata, as xbps
+ * reads it?  A path is looked at; a URL is fetched by fetch (xbps-fetch,
+ * or a test's stand-in) into a directory of our own, its words to
+ * /dev/null, its exit the answer.  arch is its file's name, for the caller to say.  1 or 0.
+ */
+static int
+repo_has(const char *fetch, const char *repo, int musl, char *arch,
+    size_t alen)
+{
+	struct utsname	 u;
+	struct stat	 sb;
+	char		 dir[] = "/tmp/swmrepo.XXXXXX", out[PATH_MAX];
+	char		 url[PATH_MAX];
+	pid_t		 pid;
+	int		 st, fd, ok = 0;
+
+	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s%s-repodata",
+	    u.machine, musl ? "-musl" : "") >= alen ||
+	    (size_t)snprintf(url, sizeof(url), "%s/%s", repo, arch) >=
+	    sizeof(url))
+		return (0);
+	if (repo[0] == '/')
+		return (stat(url, &sb) == 0 && S_ISREG(sb.st_mode));
+	if (mkdtemp(dir) == NULL) {
+		warn("mkdtemp");
+		return (0);
+	}
+	(void)snprintf(out, sizeof(out), "%s/r", dir);
+	fflush(stdout);
+	if ((pid = fork()) == -1)
+		warn("fork");
+	else if (pid == 0) {
+		if ((fd = open("/dev/null", O_RDWR)) != -1) {
+			(void)dup2(fd, 0);
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execlp(fetch, fetch, "-o", out, url, (char *)NULL);
+		_exit(127);
+	} else if (waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0)
+		ok = 1;
+	(void)unlink(out);
+	(void)rmdir(dir);
+	return (ok);
+}
+
 static void
-ask_advanced(FILE *f, int dom0)
+ask_advanced(FILE *f, int dom0, const char *fetch)
 {
 	const char *const	 yesno[] = { "no", "yes", NULL };
-	char			*adv, *s;
-	int			 fill;
+	char			*adv, *s, arch[64];
+	int			 fill, musl;
 
 	adv = ask_choice("\nAdvanced questions", yesno, "no");
 	if (strcmp(adv, "yes") == 0) {
@@ -650,12 +701,21 @@ ask_advanced(FILE *f, int dom0)
 		 * worlds are asked after this, and the wizard's dom0 has at
 		 * least WIZARD_DOM0_WORLDS_MIN (ask_worlds asks an A/B first).
 		 */
-		s = ask_valid(dom0 ? "Package repository (the worlds' "
-		    "packages)" : "Package repository",
-		    install_musl(dom0, dom0 ? WIZARD_DOM0_WORLDS_MIN : 0) ?
-		    INSTALL_REPO_DEFAULT_MUSL :
-		    INSTALL_REPO_DEFAULT,
-		    "repo", 0, "an https URL or an absolute path");
+		musl = install_musl(dom0, dom0 ? WIZARD_DOM0_WORLDS_MIN : 0);
+		/* Asked again until it holds the packages: never at the end. */
+		for (;;) {
+			s = ask_valid(dom0 ? "Package repository (the worlds' "
+			    "packages)" : "Package repository", musl ?
+			    INSTALL_REPO_DEFAULT_MUSL : INSTALL_REPO_DEFAULT,
+			    "repo", 0, "an https URL or an absolute path");
+			if (repo_has(fetch, s, musl, arch, sizeof(arch)))
+				break;
+			warnx("'%s' has no %s: not a package repository "
+			    "(a Void mirror's is under /current)", s, arch);
+			free(s);
+		}
+		if (answer_repo_plain(s))
+			printf("'%s': %s.\n", s, ANSWER_REPO_PLAIN);
 		fprintf(f, "repo           = %s\n", s);
 		free(s);
 	}
@@ -727,7 +787,7 @@ cmd_plan(int argc, char **argv)
 	const char	*const bases[] = { "dom0", "byol", NULL };
 	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
-	const char	*mark = WIZARD_MEDIA_MARK;
+	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
 	char		*rel;
 	char		*encrypt = NULL, *user = NULL, *pass = NULL;
@@ -744,10 +804,12 @@ cmd_plan(int argc, char **argv)
 			release = argv[++ai];	/* the media's, for the tests */
 		else if (strcmp(argv[ai], "-M") == 0 && ai + 1 < argc)
 			mark = argv[++ai];	/* the media's mark, the tests' */
+		else if (strcmp(argv[ai], "-F") == 0 && ai + 1 < argc)
+			fetch = argv[++ai];	/* the repo's fetch, the tests' */
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
 			    "[-S <sysfs block dir>] [-R <release dir>] "
-			    "[-M <media mark>]\n");
+			    "[-M <media mark>] [-F <fetch>]\n");
 			return (2);
 		}
 	}
@@ -858,7 +920,7 @@ cmd_plan(int argc, char **argv)
 			    "install time (swmtool install --passphrase-file), "
 			    "never stored here.\n");
 	}
-	ask_advanced(f, dom0);
+	ask_advanced(f, dom0, fetch);
 	if (dom0)
 		decoy = ask_worlds(f);
 

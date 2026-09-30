@@ -456,16 +456,9 @@ appliance_compute(const struct install_answer *ans,
 		    "its own is not laid down yet)", ans->timezone);
 		return (-1);
 	}
-	/*
-	 * The mirror over https, or a local repo: package signatures say who
-	 * made a package, not that it is the latest; plain http lets anyone
-	 * on the path serve an old one.
-	 */
-	if (strncmp(ans->repo, "https://", 8) != 0 && ans->repo[0] != '/') {
-		warnx("repo %s: a dom0 with worlds takes an https mirror or a "
-		    "local repo", ans->repo);
-		return (-1);
-	}
+	/* A mirror over plain http is the operator's to name; said. */
+	if (answer_repo_plain(ans->repo))
+		warnx("repo %s: %s", ans->repo, ANSWER_REPO_PLAIN);
 	if ((a->disk = strdup(t->disk)) == NULL ||
 	    (a->esp = strdup(t->esp)) == NULL) {
 		warn("strdup");

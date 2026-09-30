@@ -3832,7 +3832,7 @@ main(int argc, char **argv)
 		FAILM("taken, or refused for another reason");
 
 	/* ---- the answer's refusals ---- */
-	TEST("another keyboard, another zone, a plain-http repo: refused");
+	TEST("another keyboard, another zone: refused; plain http said");
 	ok = 1;
 	{
 		static const struct {
@@ -3842,8 +3842,6 @@ main(int argc, char **argv)
 			    "the install media's image has us" },
 			{ "us", "Europe/Amsterdam", "https://m.example/current",
 			    "runs UTC" },
-			{ "us", "UTC", "http://m.example/current",
-			    "an https mirror or a local repo" },
 		};
 
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -3861,6 +3859,15 @@ main(int argc, char **argv)
 		    "/srv/void-repo", NULL);
 		if (caught(build, &b, buf, sizeof(buf)) != 0) {
 			printf("\n    a local repo: %s", buf);
+			ok = 0;
+		}
+		unbuild(&b);
+		/* A LAN mirror over plain http: taken, its risk said. */
+		answer_at("abad.conf", "us", FAKE_DISK, "UTC",
+		    "http://m.example/current", NULL);
+		if (caught(build, &b, buf, sizeof(buf)) != 0 ||
+		    strstr(buf, ANSWER_REPO_PLAIN) == NULL) {
+			printf("\n    a plain-http mirror: %s", buf);
 			ok = 0;
 		}
 		unbuild(&b);

@@ -423,6 +423,12 @@ answer_pkgset_packages(const char *name)
 }
 
 int
+answer_repo_plain(const char *repo)
+{
+	return (strncmp(repo, "http://", 7) == 0);
+}
+
+int
 answer_has_set(const char *sets, const char *set)
 {
 	const char	*p;

@@ -141,6 +141,15 @@ const char	*answer_pkgset(size_t i);
 const char	*answer_pkgset_packages(const char *name);
 /* Does the comma list sets name set?  1 or 0. */
 int	answer_has_set(const char *sets, const char *set);
+/*
+ * Is repo a mirror over plain http?  1 or 0.  Taken, and said: package
+ * signatures say who made a package, not that it is the latest, so
+ * anyone on the path can serve an old one.  A mirror on the operator's
+ * own network has no certificate a public CA signs; https is the default.
+ */
+int	answer_repo_plain(const char *repo);
+#define ANSWER_REPO_PLAIN	"plain http: anyone on the path can serve " \
+	"old packages"
 
 /*
  * The libc of what an install's packages go into, the one rule: musl only
